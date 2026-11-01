@@ -1,0 +1,16 @@
+name: c-deps
+description: The compiler and the libraries libft's tests and the tools link
+inputs:
+  extra:
+    description: more Debian packages for this job
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo=; [ "$(id -u)" = 0 ] || sudo=sudo
+        $sudo apt-get update -q
+        $sudo apt-get install -yq --no-install-recommends \
+          build-essential pkg-config libtiff-dev liblcms2-dev libjpeg-dev \
+          ${{ inputs.extra }}
