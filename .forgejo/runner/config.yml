@@ -1,0 +1,13 @@
+# forgejo-runner daemon settings (compose.yml mounts this)
+log:
+  level: info
+runner:
+  file: .runner
+  capacity: 2
+  timeout: 3h
+container:
+  # the jobs reach the Forgejo server by its tailnet name, as the host does
+  network: host
+  privileged: false
+cache:
+  enabled: true

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Public repo hygiene: no vendor data, recon notes, traces or scans.
-# Usage: .github/hygiene.sh [<rev-range>]
+# Usage: .forgejo/hygiene.sh [<rev-range>]
 #   Checks every file in HEAD, and with a range every path its commits
 #   added too: a file added and then deleted stays in the history.
 set -eu

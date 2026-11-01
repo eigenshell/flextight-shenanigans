@@ -22,7 +22,9 @@ const [chrome, url, dl, mode, hold] = process.argv.slice(2);
 const prof = mkdtempSync(join(tmpdir(), "ftweb-e2e-"));
 const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0",
   "--user-data-dir=" + prof, "--no-first-run", "--no-default-browser-check",
-  "--disable-gpu", "--window-size=1100,900", "about:blank"],
+  "--disable-gpu", "--window-size=1100,900",
+  // Chrome will not sandbox itself as root (CI containers run as root)
+  ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "about:blank"],
   // stderr through: the test shows it when Chrome never comes up
   { stdio: ["ignore", "ignore", "inherit"] });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
