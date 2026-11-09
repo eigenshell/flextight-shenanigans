@@ -8,10 +8,19 @@ LIBFT = ../../libft
 DETAIL = ../detail
 FTIO = ../../ftio
 SANCHO = ../../sancho
-SRC = ftpoc.c $(SANCHO)/sc_live.c $(FTIO)/ftio_posix.c $(FTIO)/sgio.c $(DETAIL)/ring.c $(DETAIL)/worker.c
+# Sancho, the scanner bridge (sancho/); ftpoc links its sources directly
+SANCHO_SRC = $(SANCHO)/sc_connect.c $(SANCHO)/sc_commands.c \
+	$(SANCHO)/sc_firmware.c $(SANCHO)/sc_message.c $(SANCHO)/sc_motion.c \
+	$(SANCHO)/sc_stream.c $(SANCHO)/sc_scan.c \
+	$(SANCHO)/sc_safety.c \
+	$(SANCHO)/sc_maint.c \
+	$(SANCHO)/sc_live.c
+SANCHO_H = $(SANCHO)/sancho.h $(SANCHO)/sc_internal.h $(SANCHO)/sc_commands.h \
+	$(SANCHO)/sc_firmware.h $(SANCHO)/sc_maint.h $(SANCHO)/sc_safety.h $(SANCHO)/sc_scan.h $(SANCHO)/sc_stream.h $(SANCHO)/sc_motion.h $(SANCHO)/sc_live.h
+SRC = ftpoc.c $(SANCHO_SRC) $(FTIO)/ftio_posix.c $(FTIO)/sgio.c $(DETAIL)/ring.c $(DETAIL)/worker.c
 INC = -I$(LIBFT) -I$(DETAIL) -I$(FTIO) -I$(SANCHO)
 
-ftpoc: $(SRC) $(FTIO)/*.h $(SANCHO)/sc_live.h $(DETAIL)/ring.h $(DETAIL)/worker.h $(LIBFT)/libft.a
+ftpoc: $(SRC) $(FTIO)/*.h $(SANCHO_H) $(DETAIL)/ring.h $(DETAIL)/worker.h $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(INC) -o $@ $(SRC) $(LIBFT)/libft.a -lm -pthread
 
 # no hardware: the sg result mapping, and ftpoc's commands against a
@@ -19,10 +28,10 @@ ftpoc: $(SRC) $(FTIO)/*.h $(SANCHO)/sc_live.h $(DETAIL)/ring.h $(DETAIL)/worker.
 $(FTIO)/test/test_sgio: $(FTIO)/test/test_sgio.c $(FTIO)/sgio.c $(FTIO)/sgio.h
 	$(CC) $(CFLAGS) -I$(FTIO) -I$(LIBFT)/test -o $@ $(FTIO)/test/test_sgio.c $(FTIO)/sgio.c
 
-ftpoc_fake: ftpoc.c $(SANCHO)/sc_live.c $(FTIO)/test/ftio_fake.c \
+ftpoc_fake: ftpoc.c $(SANCHO_SRC) $(FTIO)/test/ftio_fake.c \
 		$(DETAIL)/ring.c $(DETAIL)/worker.c \
-		$(FTIO)/*.h $(SANCHO)/sc_live.h $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(INC) -o $@ ftpoc.c $(SANCHO)/sc_live.c \
+		$(FTIO)/*.h $(SANCHO_H) $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(INC) -o $@ ftpoc.c $(SANCHO_SRC) \
 	    $(FTIO)/test/ftio_fake.c \
 	    $(DETAIL)/ring.c $(DETAIL)/worker.c $(LIBFT)/libft.a -lm -pthread
 

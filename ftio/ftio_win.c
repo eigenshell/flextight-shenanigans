@@ -58,6 +58,26 @@ io_scanner_handle scanner_open(const char* path) {
 
 void scanner_close(io_scanner_handle d) { CloseHandle(d); }
 
+/* How many candidates sc_find_and_open_scanner should try: one if
+ * --device was given, otherwise \\.\Scanner0..15. */
+uint32_t io_candidate_count(void) {
+  if(g_device) {
+    return 1;
+  } else {
+    return 16;
+  }
+}
+
+/* Open candidate number index; NO_SCANNER if absent or unusable. */
+io_scanner_handle io_open_candidate(uint32_t index) {
+  char path[PATH_BUF_MAX + 1];
+
+  if(scanner_candidate_path((int)index, path, sizeof path) == 0) {
+    return NO_SCANNER;
+  }
+  return scanner_open(path);
+}
+
 /* Send one 44-byte SRB; SCSI payload rides lpOutBuffer (METHOD_OUT_DIRECT).
  * Returns bytes transferred, or a negative code:
  *  -1 DeviceIoControl rejected, -2 timed out (cancelled), -3 completion error

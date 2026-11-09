@@ -17,6 +17,7 @@
 #define FTIO_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -26,7 +27,6 @@ typedef HANDLE io_scanner_handle;
 #define PATH_BUF_MAX MAX_PATH
 #define SCANNER_DEVICE_NAME "\\\\.\\ScannerN"
 #else
-#include <stdint.h>
 typedef uint8_t BYTE;
 typedef uint16_t WORD;
 typedef uint32_t DWORD; /* 32 bits, so now_ms() differences wrap as

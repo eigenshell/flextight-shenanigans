@@ -8,7 +8,11 @@
  *                   INQUIRY answer), loader ("SCSI Loader"), micro (the
  *                   microcode, "FlexTight II M333"), micro-empty (the
  *                   microcode, its polls come back empty), micro-scan
- *                   (the microcode, scanning: see below)
+ *                   (the microcode, scanning: see below); for the
+ *                   microcode upload: loader-up (the loader, then the
+ *                   microcode once the upload's run trailer arrived),
+ *                   loader-gone (the loader, then no answer at all) and
+ *                   micro-late (no INQUIRY answer, then the microcode)
  *   FTIO_FAKE_LOG   every command, one line: "<dev> <dir> <len> <cdb hex>
  *                   [<data hex>]" (data for host -> device only)
  *
@@ -30,9 +34,10 @@
 
 io_scanner_handle g_scanner = -1;
 static const char* g_device;
-static DWORD g_now;  /* virtual ms: sleep_ms moves it */
-static int g_busy;   /* micro-scan: next poll is busy */
-static long g_lines; /* micro-scan: full lines so far */
+static DWORD g_now;    /* virtual ms: sleep_ms moves it */
+static int g_busy;     /* micro-scan: next poll is busy */
+static long g_lines;   /* micro-scan: full lines so far */
+static int g_uploaded; /* the upload's run trailer has arrived */
 
 static const char* persona(int i) {
   static char buf[32];
@@ -51,6 +56,16 @@ static const char* persona(int i) {
   memcpy(buf, s, n);
   buf[n] = 0;
   return buf;
+}
+
+/* What persona p answers as now: the upload personas change once the
+ * run trailer has arrived. */
+static const char* acting(const char* p) {
+  if(!p) return NULL;
+  if(strcmp(p, "loader-up") == 0) return g_uploaded ? "micro" : "loader";
+  if(strcmp(p, "loader-gone") == 0) return g_uploaded ? "gone" : "loader";
+  if(strcmp(p, "micro-late") == 0) return g_uploaded ? "micro" : "dead";
+  return p;
 }
 
 void os_layer_init(void) {}
@@ -80,6 +95,20 @@ io_scanner_handle scanner_open(const char* path) {
 
 void scanner_close(io_scanner_handle d) { (void)d; }
 
+/* one with --device, else one per persona */
+uint32_t io_candidate_count(void) {
+  uint32_t n = 0;
+  if(g_device) return 1;
+  while(persona((int)n)) n++;
+  return n;
+}
+
+io_scanner_handle io_open_candidate(uint32_t index) {
+  char path[PATH_BUF_MAX + 1];
+  if(scanner_candidate_path((int)index, path, sizeof path) == 0) return -1;
+  return scanner_open(path);
+}
+
 static void log_cmd(io_scanner_handle device, const BYTE* cdb, int cdb_len,
                     BYTE dir, const BYTE* data, DWORD len) {
   const char* path = getenv("FTIO_FAKE_LOG");
@@ -99,11 +128,18 @@ static void log_cmd(io_scanner_handle device, const BYTE* cdb, int cdb_len,
 int io_send_command_to(io_scanner_handle device, const BYTE* cdb, int cdb_len,
                        BYTE dir, BYTE* data, DWORD data_len, DWORD timeout_ms) {
   static const BYTE head[8] = {0x06, 0x00, 0x02, 0x02, 0x1f, 0, 0, 0};
-  const char* p = persona(device);
+  const char* p = acting(persona(device));
   DWORD i;
   (void)timeout_ms;
   log_cmd(device, cdb, cdb_len, dir, data, data_len);
   if(!p) return -1;
+  if(strcmp(p, "gone") == 0) return -3;
+  /* the upload's run trailer: WRITE BUFFER of the 10-byte header alone */
+  if(cdb[0] == 0x3b &&
+     dir == SCSI_TO_DEVICE &&
+     data_len == 10 &&
+     strcmp(p, "loader") == 0)
+    g_uploaded = 1;
   if(cdb[0] == 0x12) {
     const char* id;
     if(strcmp(p, "dead") == 0) return -3;

@@ -1,10 +1,14 @@
-#include "sancho.h"
-
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "../libft/ft_upload.h"
+#include "sancho.h"
+#include "sc_internal.h"
+
+uint8_t g_inq[96];
+int32_t g_inq_n;
 
 typedef enum {
   ANSWER_NONE,       /* no reply (yet) */
@@ -26,7 +30,16 @@ static inquiry_answer classify_answer(int response,
   }
 }
 
-scanner_info sc_find_and_open_scanner(void) {
+/* The kept scanner becomes the open one: g_scanner, g_inq, g_inq_n. */
+static void make_current(const scanner_info* info) {
+  g_scanner = info->device_handle;
+  memcpy(g_inq, info->inquiry_response, sizeof g_inq);
+  /* safe: an INQUIRY answer is at most 96 bytes */
+  g_inq_n = (int32_t)info->inquiry_length;
+}
+
+scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
+                                      sc_inquiry_report* report) {
   static const BYTE inquiry_command[6] = {0x12, 0,    0,
                                           0,    0x60, 0};  // Who are you?
   scanner_info result;  // a place to hold the result of the inquiry
@@ -55,6 +68,9 @@ scanner_info sc_find_and_open_scanner(void) {
       response =
         io_send_command_to(candidate, inquiry_command, 6, SCSI_FROM_DEVICE,
                            response_buffer, sizeof response_buffer, 3000);
+      if(response >= 0 && report != NULL) {
+        report(i, response_buffer, response);
+      }
 
       switch(classify_answer(response, response_buffer)) {
         case ANSWER_NONE:
@@ -69,10 +85,13 @@ scanner_info sc_find_and_open_scanner(void) {
                  sizeof result.inquiry_response);
           result.inquiry_length = (uint32_t)response;
           result.is_loader = 0;
-          g_scanner = candidate;
+          make_current(&result);
           return result;
         case ANSWER_LOADER:
-          if(loader_found.device_handle == NO_SCANNER) {
+          /* after an upload a loader is never kept: only the microcode
+           * may answer now */
+          if(mode == SC_PREFER_MICROCODE &&
+             loader_found.device_handle == NO_SCANNER) {
             loader_found.device_handle = candidate;
             memcpy(loader_found.inquiry_response, response_buffer,
                    sizeof loader_found.inquiry_response);
@@ -85,11 +104,18 @@ scanner_info sc_find_and_open_scanner(void) {
       }
     }
 
+    if(done_asking == false && report != NULL) {
+      report(i, NULL, -1);
+    }
     if(keep_candidate == false) {
       scanner_close(candidate);
     }
   }
-  g_scanner = loader_found.device_handle;
+  if(loader_found.device_handle == NO_SCANNER) {
+    g_scanner = NO_SCANNER;
+  } else {
+    make_current(&loader_found);
+  }
   return loader_found;
 }
 

@@ -16,8 +16,8 @@
  *
  * Device: the scanner answers on all 8 LUNs of its target, so Windows makes
  * several \\.\ScannerN; only one is live (session-4 box: Scanner4). The
- * others fail every command with UNEXPECTED_BUS_FREE. open_scanner() picks
- * the one whose INQUIRY says Imacon.
+ * others fail every command with UNEXPECTED_BUS_FREE.
+ * sc_find_and_open_scanner() picks the one whose INQUIRY says Imacon.
  *
  * SAFETY: every descriptor sent is one FlexColor sent, byte for byte. The
  * only fields ever patched are the resolution (BE u32 @10, goto/move on the
@@ -54,7 +54,16 @@
 #include "ft_upload.h"
 #include "ftio.h"
 #include "ring.h"
+#include "sancho.h"
+#include "sc_commands.h"
+#include "sc_firmware.h"
+#include "sc_internal.h"
 #include "sc_live.h"
+#include "sc_maint.h"
+#include "sc_motion.h"
+#include "sc_safety.h"
+#include "sc_scan.h"
+#include "sc_stream.h"
 #include "worker.h"
 
 #define TIMEOUT_MS 5000
@@ -79,93 +88,37 @@ static int detail_start(const char* out);
 
 /* ---------------------------------------------------------------- transport */
 
-/* Current resolution field (ppi x 10000), as far as this process has
- * commanded it. Seeded by park(), updated by move/step. Display only. */
-static long g_pos = -1;
-static int g_pos_known = 0;
-
-/* Like FlexColor's FindDevices: open every \\.\ScannerN (Linux: every
- * Imacon /dev/sgN, or --device) and keep the one
- * whose INQUIRY names Imacon. Other indexes can be stale or foreign
- * devices that never answer. A fresh handle can fail its first few
- * INQUIRYs with ERROR_IO_DEVICE (FlexColor sees 2-4), so retry briefly. */
-/* The kept device's INQUIRY answer (g_inq_n bytes; 0: none yet). */
-static BYTE g_inq[96];
-static int g_inq_n;
-
-enum { PROBE_PREFER_MICROCODE, PROBE_MICROCODE_ONLY };
-
-/* The \\.\ScannerN that answers INQUIRY as Imacon (g_scanner, g_inq set), or
- * NO_SCANNER. The loader and the microcode can answer on
- * different N (seen: Scanner0 loader, Scanner4 microcode), so the
- * microcode wins: a loader is kept only while no later N answers with
- * the microcode (PROBE_PREFER_MICROCODE), or never (PROBE_MICROCODE_ONLY,
- * after an upload). */
-static io_scanner_handle probe_scanner(int want) {
-  static const BYTE inq[6] = {0x12, 0, 0, 0, 0x60, 0};
-  io_scanner_handle loader = NO_SCANNER;
-  BYTE loader_inq[96];
-  int i, attempt, loader_n = 0;
+/* Like FlexColor's FindDevices: sc_find_and_open_scanner (sancho.h)
+ * opens every \\.\ScannerN (Linux: every Imacon /dev/sgN, or --device)
+ * and keeps the one whose INQUIRY names Imacon; this prints what each
+ * candidate answered. */
+static void print_inquiry_answer(uint32_t candidate_index,
+                                 const uint8_t* inquiry_response,
+                                 int32_t inquiry_length) {
   char path[PATH_BUF_MAX + 1];
-
-  for(i = 0; scanner_candidate_path(i, path, sizeof path); i++) {
-    io_scanner_handle h;
-    int keep = 0;
-    h = scanner_open(path);
-    if(h == NO_SCANNER) continue;
-    g_scanner = h;
-    for(attempt = 0; attempt < 8; attempt++) {
-      BYTE buf[96];
-      int r;
-      memset(buf, 0, sizeof buf);
-      r = scsi_send_command(inq, 6, 0x40, buf, sizeof buf, 3000);
-      if(r >= 0) {
-        printf("%s: %.8s %.16s %.4s\n", path, buf + 8, buf + 16, buf + 32);
-        if(memcmp(buf + 8, "Imacon", 6) != 0) break;
-        if(!ft_is_loader(buf, (size_t)r)) {
-          if(loader != NO_SCANNER) scanner_close(loader);
-          memcpy(g_inq, buf, sizeof g_inq);
-          g_inq_n = r;
-          return h;
-        }
-        if(want == PROBE_PREFER_MICROCODE && loader == NO_SCANNER) {
-          loader = h; /* unless the microcode answers later */
-          memcpy(loader_inq, buf, sizeof loader_inq);
-          loader_n = r;
-          keep = 1;
-        }
-        break;
-      }
-    }
-    if(attempt == 8) printf("%s: no INQUIRY answer, skipping\n", path);
-    if(!keep) scanner_close(h);
-    g_scanner = NO_SCANNER;
-  }
-  if(loader != NO_SCANNER) {
-    g_scanner = loader;
-    memcpy(g_inq, loader_inq, sizeof g_inq);
-    g_inq_n = loader_n;
-  }
-  return loader;
+  if(scanner_candidate_path((int)candidate_index, path, sizeof path) == 0)
+    path[0] = 0;
+  if(inquiry_length < 0)
+    printf("%s: no INQUIRY answer, skipping\n", path);
+  else
+    printf("%s: %.8s %.16s %.4s\n", path, inquiry_response + 8,
+           inquiry_response + 16, inquiry_response + 32);
 }
 
-static io_scanner_handle open_scanner(void) {
-  io_scanner_handle h = probe_scanner(PROBE_PREFER_MICROCODE);
-  if(h != NO_SCANNER) return h;
-  fprintf(stderr, "ftpoc: no " SCANNER_DEVICE_NAME
-                  " answered as Imacon. Is the scanner powered,\n"
-                  "and FlexColor (or anything else holding it) closed?\n");
-  exit(1);
+/* Sancho's messages (sancho.h), where ftpoc always printed them; stdout
+ * is flushed so a pipe (ftwebd) sees each line as it happens */
+static void print_message(sc_message_stream stream, const char* text) {
+  if(stream == SC_MESSAGE_ERROR) {
+    fputs(text, stderr);
+  } else {
+    fputs(text, stdout);
+    fflush(stdout);
+  }
 }
 
 /* ----------------------------------------------------------------- commands */
 
-static const BYTE CDB_INQUIRY[6] = {0x12, 0, 0, 0, 0x60, 0};
-static const BYTE CDB_POLL[6] = {0xdf, 0, 0, 0, 0x02, 0};
-static const BYTE CDB_WIN[10] = {0x24, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
-static const BYTE CDB_GRAB[10] = {0x28, 0, 0, 0, 0x28, 0, 0, 0, 0, 0};
-static const BYTE CDB_PAGE[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-static const BYTE CDB_SCANSTOP[6] = {0xdb, 0, 0, 0, 0, 0}; /* kHwiScanStop */
+/* The CDBs (CDB_INQUIRY, CDB_PAGE, ...) live in sancho/sc_commands.c. */
 
 /* SetWindow 84-byte descriptors, generated byte-for-byte from the session-4
  * sidecars (flextrace_bufs.bin, cand 0x60, when=0) — NOT typed by hand: an
@@ -196,29 +149,7 @@ static const BYTE END_WIN[] = {
   0x00, 0x00, 0x1e, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb4,
 };
 typedef char END_WIN_is_84[sizeof END_WIN == 84 ? 1 : -1];
-/* session 4 seq 67521: monitor idle heartbeat @9000000 (template for moves) */
-static const BYTE IDLE_WIN[] = {
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4c, 0x00, 0x00, 0x00, 0x89,
-  0x54, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x07, 0xce, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x04, 0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0xb7, 0x31,
-  0x00, 0x0d, 0xa8, 0xe4, 0x00, 0x00, 0x64, 0xc8, 0x00, 0x00, 0x00, 0x03,
-  0x00, 0x00, 0x1e, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb4,
-};
-typedef char IDLE_WIN_is_84[sizeof IDLE_WIN == 84 ? 1 : -1];
-/* session 4 seq 67705: FlexColor shutdown descriptor @36000000 (rest position)
- */
-static const BYTE EXIT_WIN[] = {
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4c, 0x00, 0x00, 0x02, 0x25,
-  0x51, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0xb7, 0x31,
-  0x00, 0x0d, 0xa8, 0xe4, 0x00, 0x00, 0x5f, 0xb4, 0x00, 0x00, 0x00, 0x02,
-  0x00, 0x00, 0x1e, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb4,
-};
-typedef char EXIT_WIN_is_84[sizeof EXIT_WIN == 84 ? 1 : -1];
+/* IDLE_WIN and EXIT_WIN (the moves' templates) live in sancho/sc_motion.c */
 /* session 6 (pid 1428) seq 64676: 2000 ppi crop, 1818 px x 2807 lines from line
  * 9314 */
 static const BYTE SCAN_2000[] = {
@@ -300,8 +231,7 @@ typedef char END_3F_is_84[sizeof END_3F == 84 ? 1 : -1];
  * The six 3f frames differ ONLY in @18; each end descriptor is its scan
  * descriptor with bytes 8-52 zeroed. Never command outside the observed
  * range. */
-#define POS_OFF 10
-#define POS_MAX 63000000L
+#define POS_OFF SC_POSITION_OFFSET
 #define F_X 14
 #define F_Y 18
 #define F_PX 22
@@ -326,8 +256,6 @@ static const struct preset {
 };
 /* 3f autoframe start lines for frames 1-6 of the 24x36x6 holder */
 static const long F3_Y[6] = {50, 967, 1910, 2852, 3795, 4737};
-/* holder length in lines at 525 ppi (preview @26); scales with resolution */
-#define HOLDER_LINES_525 FT_PREVIEW_LINES_AT_525
 
 /* Lens and CCD positions (BE u32, motor steps; 2026-10-12 sweep): moving
  * either one changes magnification and focus, and with them the white
@@ -350,18 +278,10 @@ typedef char F_CCD_is_libft[F_CCD == FT_DESCRIPTOR_CCD_OFFSET &&
                               : -1];
 static long g_ccd = -1, g_optic = -1; /* -1: keep the template's */
 
-/* With the CCD past the lens (1020000 / 997296) the calibration lines
- * flickered, the white batch never came and the carriage did not move to
- * the start line. Scans keep the lens >= FT_GAP_MIN_STEPS steps below the CCD
- * (see libft/ft_focus.h). */
+/* sc_are_positions_ok (sc_safety.h): 1 when the CCD/lens pair is safe,
+ * else 0 with the reason on stderr. */
 static int pos_ok(long a, long b) {
-  if(ft_are_positions_safe(a, b)) return 1;
-  fprintf(stderr,
-          "CCD/lens %ld/%ld outside the safe range (CCD "
-          "%ld..%ld, lens %ld..%ld, lens - CCD >= %ld)\n",
-          a, b, FT_CCD_MIN_STEPS, FT_CCD_MAX_STEPS, FT_LENS_MIN_STEPS,
-          FT_LENS_MAX_STEPS, FT_GAP_MIN_STEPS);
-  return 0;
+  return sc_are_positions_ok(a, b, print_message) ? 1 : 0;
 }
 
 static int parse_pos(const char* v) {
@@ -513,18 +433,10 @@ static int parse_hold(const char* v, DWORD* ms) {
   return 0;
 }
 
-static long desc_pos(const BYTE* d) { return ft_read_big_endian32(d, POS_OFF); }
-
-static void set_pos(BYTE* d, long pos) {
-  ft_write_big_endian32(d, POS_OFF, pos);
-}
-
 static int cmd_inquiry(void) {
-  BYTE buf[96];
+  BYTE buf[SC_INQUIRY_LENGTH];
   int r, i;
-  memset(buf, 0, sizeof buf);
-  r = scsi_send_command(CDB_INQUIRY, 6, SCSI_FROM_DEVICE, buf, sizeof buf,
-                        TIMEOUT_MS);
+  r = sc_inquiry(buf);
   if(r < 0) {
     printf("INQUIRY: %s\n", scsi_error_text(r));
     return 1;
@@ -551,62 +463,18 @@ static int cmd_inquiry(void) {
   return 0;
 }
 
-static const char* poll_name(unsigned v) {
-  switch(v) {
-    case 0x0000:
-      return "idle";
-    case 0x0400:
-      return "busy";
-    case 0x1060:
-      return "DATA READY";
-    case 0x9299:
-      return "monitor-live";
-    case 0x0800:
-      return "pending (7639)";
-    case 0x0500:
-      return "move ack";
-    case 0x4894:
-      return "settling";
-    case 0xbb12:
-      return "position done";
-    case 0x38c9:
-      return "upload commit";
-    case 0x9000:
-      return "scan armed";
-    default:
-      return "?";
-  }
-}
-
-/* One ScannerReady poll; returns the 16-bit status (big-endian on the wire)
- * or a negative transport code. */
-static int poll_once(void) {
-  BYTE buf[2];
-  int r;
-  memset(buf, 0, sizeof buf);
-  r = scsi_send_command(CDB_POLL, 6, SCSI_FROM_DEVICE, buf, sizeof buf,
-                        TIMEOUT_MS);
-  if(r < 0) return r;
-#ifndef _WIN32
-  /* SG_IO completes an underrun as a short read (scsiscan: -3); a
-   * short status reply is no status, never "idle" (the zeroed buffer) */
-  if(r != (int)sizeof buf) return SCSI_SHORT_REPLY;
-#endif
-  return (buf[0] << 8) | buf[1];
-}
-
 static int cmd_poll(int n, int quiet) {
   int i;
   for(i = 0; i < n; i++) {
-    int v = poll_once();
+    int v = sc_poll_once();
     if(v < 0) {
       printf("poll %d: %s\n", i, scsi_error_text(v));
       return 1;
     }
     if(!quiet)
-      printf("poll %d: %04x  %s\n", i, v, poll_name((unsigned)v));
+      printf("poll %d: %04x  %s\n", i, v, sc_poll_name((unsigned)v));
     else if(i == 0 || i == n - 1)
-      printf("poll %d: %04x  %s\n", i, v, poll_name((unsigned)v));
+      printf("poll %d: %04x  %s\n", i, v, sc_poll_name((unsigned)v));
   }
   return 0;
 }
@@ -618,7 +486,7 @@ static int win_exchange(BYTE desc[84], int trace) {
   BYTE send[84];
   int r, i;
   memcpy(send, desc, 84);
-  r = scsi_send_command(CDB_WIN, 10, SCSI_TO_DEVICE, desc, 84, TIMEOUT_MS);
+  r = sc_window_exchange(desc);
   if(trace) {
     printf("  sent:");
     for(i = 0; i < 84; i++) printf(" %02x", send[i]);
@@ -631,10 +499,7 @@ static int win_exchange(BYTE desc[84], int trace) {
 
 /* Send one template verbatim (copied: the device overlays status). */
 static int send_win(const BYTE* tmpl, const char* label) {
-  BYTE desc[84];
-  int r;
-  memcpy(desc, tmpl, 84);
-  r = win_exchange(desc, 0);
+  int r = sc_send_window(tmpl);
   if(r < 0) printf("SetWindow (%s): %s\n", label, scsi_error_text(r));
   return r < 0 ? 1 : 0;
 }
@@ -655,70 +520,8 @@ static int cmd_win(void) {
   return 0;
 }
 
-/* Wait until the device reports idle (df == 0000) after a command that
- * may take a moment to start: a 0000 only counts once something else was
- * seen, or after 3 s of uninterrupted 0000. Prints status changes only. */
-static int wait_settled(DWORD timeout_ms) {
-  DWORD start = now_ms(), now;
-  int v, last = -1, seen_busy = 0;
-  for(;;) {
-    v = poll_once();
-    if(v < 0) return v;
-    now = now_ms() - start;
-    if(v != last)
-      printf("  ... %04x %s (%lu ms)\n", v, poll_name((unsigned)v),
-             (unsigned long)now);
-    last = v;
-    if(v != 0x0000)
-      seen_busy = 1;
-    else if(seen_busy || now > 3000)
-      return 0;
-    if(now > timeout_ms) return -100;
-    sleep_ms(150);
-  }
-}
-
-/* Absolute move: idle template with the position patched, then settle. */
-static int move_to(long pos, const char* why) {
-  BYTE desc[84];
-  int r;
-  if(!(pos >= 0 && pos <= POS_MAX)) {
-    fprintf(stderr, "refusing position %ld (observed range 0..%ld)\n", pos,
-            POS_MAX);
-    return 1;
-  }
-  memcpy(desc, IDLE_WIN, 84);
-  set_pos(desc, pos);
-  printf("move -> %ld (%s)\n", pos, why);
-  r = win_exchange(desc, 0);
-  if(r < 0) {
-    printf("SetWindow: %s\n", scsi_error_text(r));
-    return 1;
-  }
-  r = wait_settled(60000);
-  if(r != 0) {
-    printf("warning: carriage did not report idle (%d)\n", r);
-    return 1;
-  }
-  g_pos = pos;
-  g_pos_known = 1;
-  printf("at %ld, idle\n", pos);
-  return 0;
-}
-
-/* Rest position = FlexColor's own shutdown descriptor, sent verbatim. */
-static int cmd_park(void) {
-  printf("park -> %ld (FlexColor shutdown descriptor)\n", desc_pos(EXIT_WIN));
-  if(send_win(EXIT_WIN, "park")) return 1;
-  if(wait_settled(60000)) {
-    printf("warning: carriage did not report idle\n");
-    return 1;
-  }
-  g_pos = desc_pos(EXIT_WIN);
-  g_pos_known = 1;
-  printf("parked at %ld, idle\n", g_pos);
-  return 0;
-}
+/* Rest position = FlexColor's own shutdown descriptor (sc_park). */
+static int cmd_park(void) { return sc_park(print_message) != 0; }
 
 /* End-of-scan descriptor x2: what FlexColor sends both after the last
  * ReadExt of a full preview and when the user stops a preview halfway
@@ -733,113 +536,49 @@ static int cmd_stop(void) {
 static int cmd_scanstop(void) {
   /* scsiscan rejects a NULL carrier (GLE 87): try no-data flags with a
    * dummy buffer first, then a 2-byte data-in. */
-  BYTE dummy[2] = {0, 0};
-  int r = scsi_send_command(CDB_SCANSTOP, 6, 0x00, dummy, 0, TIMEOUT_MS);
+  int r = sc_scan_stop_no_data();
   printf("ScanStop (no data): %s\n", r >= 0 ? "ok" : scsi_error_text(r));
   if(r < 0) {
-    r = scsi_send_command(CDB_SCANSTOP, 6, SCSI_FROM_DEVICE, dummy, 2,
-                          TIMEOUT_MS);
+    r = sc_scan_stop_data_in();
     printf("ScanStop (2-byte in): %s\n", r >= 0 ? "ok" : scsi_error_text(r));
   }
   return r < 0;
 }
 
-static int cmd_goto(long pos) { return move_to(pos, "absolute"); }
-
-static int cmd_move(long delta, int steps) {
-  int s;
-  if(steps < 1) steps = 1;
-  if(steps > 50) {
-    fprintf(stderr, "steps capped at 50\n");
-    return 1;
-  }
-  if(!(delta != 0 && delta >= -5000000L && delta <= 5000000L)) {
-    fprintf(stderr,
-            "per-step delta must be within +/-5000000 "
-            "(given %ld)\n",
-            delta);
-    return 1;
-  }
-  if(!g_pos_known) {
-    printf("position unknown — parking first for a known reference\n");
-    if(cmd_park()) return 1;
-  }
-  for(s = 0; s < steps; s++) {
-    if(g_abort) {
-      printf("interrupted after %d of %d steps\n", s, steps);
-      return 1;
-    }
-    if(move_to(g_pos + delta, "relative step")) return 1;
-  }
-  return 0;
+static int cmd_goto(long pos) {
+  return sc_move_to(pos, "absolute", print_message) != 0;
 }
 
+static int cmd_move(long delta, int steps) {
+  return sc_move_by(delta, steps, &g_abort, print_message) != 0;
+}
+
+/* FlexColor's page burst (sc_standard_pages); verbose prints each page's
+ * first bytes, errors are always printed. */
 static int read_pages(int verbose) {
-  /* CDB: 3c 00 SS SS OO OO LL LL LL 00. The microcode treats READ BUFFER
-   * as a memory read: segment @2, offset @4 (16-bit big-endian each),
-   * 24-bit big-endian length @6. So "buffer e0, offset 0x400" is memory
-   * E000:0400 (Faul Pixs, boot flash) and d8 is D800:xxxx. The id/off
-   * fields below encode the same bytes; see cmd_maint for raw peeks. */
-  static const struct {
-    BYTE id;
-    DWORD off;
-    WORD len;
-    const char* name;
-  } pages[] = {
-    {0xd8, 0x000000, 0x0042, "descriptor page"},
-    {0xd8, 0x000037, 0x000a, "descriptor tail"},
-    {0xe0, 0x000400, 0x0016, "FaulPixs header"},
-    {0xe0, 0x000400, 0x013e, "FaulPixs table"},
-    {0xe0, 0x000000, 0x0400, "buffer e0/400"},
-  };
   size_t i;
-  for(i = 0; i < sizeof pages / sizeof pages[0]; i++) {
-    BYTE cdb[10], buf[1024];
+  for(i = 0; i < SC_STANDARD_PAGE_COUNT; i++) {
+    const sc_page* page = &sc_standard_pages[i];
+    BYTE buf[1024];
     int r, j;
-    memcpy(cdb, CDB_PAGE, 10);
-    cdb[2] = pages[i].id;
-    cdb[3] = (BYTE)(pages[i].off >> 16);
-    cdb[4] = (BYTE)(pages[i].off >> 8);
-    cdb[5] = (BYTE)(pages[i].off & 0xff);
-    cdb[7] = (BYTE)(pages[i].len >> 8);
-    cdb[8] = (BYTE)(pages[i].len & 0xff);
-    memset(buf, 0, sizeof buf);
-    r = scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buf, pages[i].len,
-                          TIMEOUT_MS);
+    r = sc_read_page(page, buf);
     if(r < 0) {
-      printf("%s: %s\n", pages[i].name, scsi_error_text(r));
+      printf("%s: %s\n", page->name, scsi_error_text(r));
       continue;
     }
     if(!verbose) continue;
-    printf("%s (%02x/%06lx, %u bytes):", pages[i].name, pages[i].id,
-           (unsigned long)pages[i].off, pages[i].len);
+    printf("%s (%02x/%06lx, %u bytes):", page->name, page->id,
+           (unsigned long)page->offset, page->length);
     for(j = 0; j < r && j < 48; j++) printf(" %02x", buf[j]);
     printf("%s\n", r > 48 ? " ..." : "");
   }
   return 0;
 }
 
-#define MAINT_SETTLE_MS 3000 /* bus silence after a maintenance write */
-
-/* Poll until idle (0000), printing every status; 1 after 10 s. Poll 0800
- * = flag 7639 "3b/24 command pending" (the df reply is 08 00 while it is
- * set), not a motor state. */
+/* Poll until idle (sc_maint_wait_idle), printing every status; 1 after
+ * 10 s. */
 static int maint_wait_idle(void) {
-  DWORD start = now_ms();
-  int v;
-  for(;;) {
-    v = poll_once();
-    printf("  poll %04x %s\n", v < 0 ? 0 : v,
-           v < 0 ? "poll failed" : poll_name((unsigned)v));
-    if(v == 0x0000) return 0;
-    if(now_ms() - start > 10000) {
-      printf(
-        "not idle after 10 s: STOP, power-cycle and re-upload "
-        "(README: Maintenance writes)\n");
-      return 1;
-    }
-    sleep_ms(200);
-  }
+  return sc_maint_wait_idle(print_message) != 0;
 }
 
 /* maint dump-flash <file>: the non-volatile memory, as a backup in case a
@@ -849,48 +588,14 @@ static int maint_wait_idle(void) {
  * pieces; the first is byte for byte FlexColor's "buffer e0/400" read.
  * Reads only; run it twice and compare the files. */
 static int maint_dump_flash(const char* path) {
-  static const struct {
-    unsigned seg;
-    unsigned long len;
-  } part[] = {
-    {0xe000, 0x10000},
-    {0xf000, 0x10000},
-    {0xc000, FT_MAINT_LOADER_BYTES},
-  };
-  static BYTE img[2 * 0x10000 + FT_MAINT_LOADER_BYTES];
-  BYTE cdb[10];
-  unsigned seg, off;
+  static BYTE img[SC_FLASH_DUMP_BYTES];
   unsigned long sum = 0, fnv = 2166136261UL;
-  size_t at = 0, i, p;
-  ft_err e;
+  size_t at, i;
   FILE* f;
-  int r, v;
+  int32_t got = sc_maint_read_flash(img, print_message);
 
-  v = poll_once();
-  if(v != 0x0000) {
-    fprintf(stderr, "maint: scanner not idle (%04x %s); refusing\n",
-            v < 0 ? 0 : v, v < 0 ? "poll failed" : poll_name((unsigned)v));
-    return 1;
-  }
-  for(p = 0; p < sizeof part / sizeof part[0]; p++) {
-    seg = part[p].seg;
-    for(off = 0; off < part[p].len; off += FT_MAINT_MAX_PEEK_BYTES) {
-      if(ft_build_memory_read(seg, off, FT_MAINT_MAX_PEEK_BYTES, cdb, &e) < 0) {
-        fprintf(stderr, "%s\n", e.message);
-        return 1;
-      }
-      r = scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, img + at,
-                            FT_MAINT_MAX_PEEK_BYTES, TIMEOUT_MS);
-      if(r != FT_MAINT_MAX_PEEK_BYTES) {
-        printf("%04x:%04x: %s; dump incomplete, nothing written\n", seg, off,
-               r < 0 ? scsi_error_text(r) : "short read");
-        maint_wait_idle();
-        return 1;
-      }
-      at += FT_MAINT_MAX_PEEK_BYTES;
-      if(off % 0x4000 == 0x3c00) printf("  %04x:%04x done\n", seg, off);
-    }
-  }
+  if(got < 0) return 1;
+  at = (size_t)got;
   for(i = 0; i < at; i++) {
     sum += img[i];
     fnv = ((fnv ^ img[i]) * 16777619UL) & 0xffffffffUL;
@@ -930,7 +635,7 @@ static int cmd_maint(int argc, char** argv) {
    * (FT_MAINT_HEADER_BYTES + FT_MAINT_MAX_DATA_BYTES, smaller) */
   BYTE cdb[10], buf[FT_MAINT_MAX_PEEK_BYTES], data[FT_MAINT_MAX_DATA_BYTES];
   ft_err e;
-  int len, i, v, r, peek = 0;
+  int len, i, r, peek = 0;
   unsigned seg = 0, off = 0;
   size_t n = 0;
 
@@ -988,20 +693,13 @@ static int cmd_maint(int argc, char** argv) {
     return 2;
   }
 
-  v = poll_once();
-  if(v != 0x0000) {
-    fprintf(stderr, "maint: scanner not idle (%04x %s); refusing\n",
-            v < 0 ? 0 : v, v < 0 ? "poll failed" : poll_name((unsigned)v));
-    return 1;
-  }
+  if(sc_maint_check_idle(print_message)) return 1;
   printf("cdb:");
   for(i = 0; i < 10; i++) printf(" %02x", cdb[i]);
   printf("\n");
 
   if(peek) {
-    memset(buf, 0, sizeof buf);
-    r =
-      scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buf, (DWORD)len, TIMEOUT_MS);
+    r = sc_maint_peek(cdb, buf, (uint32_t)len);
     if(r < 0) {
       printf("peek: %s\n", scsi_error_text(r));
       return 1;
@@ -1017,16 +715,11 @@ static int cmd_maint(int argc, char** argv) {
   printf("data:");
   for(i = 0; i < len; i++) printf(" %02x", buf[i]);
   printf("\n");
-  r = scsi_send_command(cdb, 10, SCSI_TO_DEVICE, buf, (DWORD)len, TIMEOUT_MS);
+  r = sc_maint_send(cdb, buf, (uint32_t)len);
   printf("send: %s\n", r < 0 ? scsi_error_text(r) : "ok (check with peek)");
   if(r < 0) return 1;
-  /* The completed 3b sets "pending" (7639, poll 0800) and the main loop
-   * runs it only while the last CDB opcode (8f42) is still 3b: any
-   * command sent before that (a poll) overwrites 8f42, the packet is never
-   * run and 7639 stays set until the next scan. So stay off the bus for
-   * a while first. */
-  sleep_ms(MAINT_SETTLE_MS);
-  if(maint_wait_idle()) {
+  /* sc_maint_await_write: stay off the bus, then wait for idle */
+  if(sc_maint_await_write(print_message)) {
     printf("still pending: the write was probably NOT executed\n");
     return 1;
   }
@@ -1228,45 +921,16 @@ static int cmd_getwin(void) {
  * queue is drained, then: i = INQUIRY (live ring indices, state), g = GET
  * WINDOW, p = peek 4000:8ed0 (drum pos + target). Default kinds "i".
  * A stall stops reading for ms at line L (host-stall test). */
-#define MAX_PROBES 16
-static struct {
-  long line;
-  char kinds[4];
-} g_probe[MAX_PROBES];
-static int g_nprobe;
-static long g_stall_line = -1;
-static DWORD g_stall_ms;
 static int g_hooks_on; /* set around the image flood only */
 
-static int parse_probe(const char* s) {
-  while(*s) {
-    char* e;
-    long l = strtol(s, &e, 10);
-    size_t k = 0;
-    if(e == s || l < 0 || g_nprobe == MAX_PROBES) return 1;
-    g_probe[g_nprobe].line = l;
-    if(*e == ':')
-      for(e++; *e && *e != ',' && k < 3; e++) {
-        if(!strchr("igp", *e)) return 1;
-        g_probe[g_nprobe].kinds[k++] = *e;
-      }
-    if(!k) g_probe[g_nprobe].kinds[k++] = 'i';
-    g_probe[g_nprobe].kinds[k] = 0;
-    g_nprobe++;
-    if(*e == ',')
-      e++;
-    else if(*e)
-      return 1;
-    s = e;
-  }
-  return 0;
-}
-
-static void run_probe(long line, const char* kinds, DWORD t) {
+/* --probe at image line line (sc_stream.h sc_probe_function): i =
+ * INQUIRY (live ring indices, state), g = GET WINDOW, p = peek 4000:8ed0
+ * (drum pos + target). */
+static void run_probe(int64_t line, const char* kinds, uint32_t t) {
   BYTE cdb[10], buf[96];
   ft_err e;
   int r, i;
-  printf("\nprobe line %ld (+%lu ms):\n", line, (unsigned long)t);
+  printf("\nprobe line %ld (+%lu ms):\n", (long)line, (unsigned long)t);
   for(; *kinds; kinds++) {
     if(*kinds == 'i') {
       cmd_inquiry();
@@ -1289,154 +953,47 @@ static void run_probe(long line, const char* kinds, DWORD t) {
   fflush(stdout);
 }
 
-/* Pipelined flood: keep DEPTH ReadExt requests queued (ftio.h read_queue:
- * overlapped on Windows, sg's async interface on Linux) so the port
- * driver issues them back-to-back (FlexColor reaches ~1700 reads/s;
- * one-at-a-time reads top out at ~460/s).
- * Most reads come back EMPTY (an underrun: 0 bytes, SRB 0x12 on
- * Windows; 10 marker bytes on Linux): the CCD delivers ~130 lines/s and the
- * flood is really a polling loop. Reads continue until n full blocks are kept.
- * Completes in order; returns the clean in-order prefix written to f. */
-#define DEPTH 8
+/* A flood's full lines go to its file, or (no file: a detailed pass) to
+ * the pass worker's ring. */
+static int32_t keep_line(void* context, const uint8_t* line, uint32_t length) {
+  FILE* f = context;
+  if(f) return fwrite(line, 1, length, f) != length;
+  return detail_put(line, length) ? 1 : 0;
+}
 
-static long read_flood(long n, WORD blklen, FILE* f) {
-  read_queue* q;
-  BYTE cdb[10];
-  long issued = 0, done = 0, kept = 0, shorts = 0, short_bytes = 0;
-  DWORD last_full;
-  int i, err = 0, hook_due = 0, stalled = 0;
-  char probed[MAX_PROBES] = {0};
-  DWORD t0 = now_ms(), dt;
-
-  memcpy(cdb, CDB_GRAB, 10);
-  cdb[7] = (BYTE)(blklen >> 8);
-  cdb[8] = (BYTE)(blklen & 0xff);
-  q = read_queue_open(DEPTH, cdb, blklen, TIMEOUT_MS);
-  if(!q) return 0;
-
-  last_full = now_ms();
-  while(kept < n) {
-    if(g_abort && !err) {
-      printf("\ninterrupted\n");
-      err = 1;
-    }
-    /* top up the queue: empty reads are normal, so the number of reads
-     * is open-ended; stop issuing once the queue could fill n */
-    if(g_hooks_on && !err) {
-      hook_due = !stalled && g_stall_line >= 0 && kept >= g_stall_line;
-      for(i = 0; i < g_nprobe; i++)
-        if(!probed[i] && kept >= g_probe[i].line) hook_due = 1;
-    }
-    /* a hook runs on an empty queue: stop issuing until it has */
-    if(hook_due && done == issued) {
-      for(i = 0; i < g_nprobe; i++)
-        if(!probed[i] && kept >= g_probe[i].line) {
-          probed[i] = 1;
-          run_probe(kept, g_probe[i].kinds, now_ms() - t0);
-        }
-      if(!stalled && g_stall_line >= 0 && kept >= g_stall_line) {
-        stalled = 1;
-        printf("\nstall at line %ld: no reads for %lu ms\n", kept,
-               (unsigned long)g_stall_ms);
-        fflush(stdout);
-        sleep_ms(g_stall_ms);
-      }
-      hook_due = 0;
-      last_full = now_ms();
-    }
-    while(!err &&
-          !hook_due &&
-          kept + (issued - done) < n &&
-          issued - done < DEPTH) {
-      if(read_queue_issue(q, (int)(issued % DEPTH), issued)) {
-        err = 1;
-        break;
-      }
-      issued++;
-    }
-    if(done == issued) {
-      if(hook_due) continue;
-      break;
-    }
-    if(now_ms() - last_full > 5000) {
-      printf("\nno full block for 5 s; scan data ended?\n");
-      err = 1;
-    }
-    /* reap the oldest */
-    {
-      int slot = (int)(done % DEPTH);
-      BYTE* buf = read_queue_buffer(q, slot);
-      DWORD got = 0;
-      int r = read_queue_wait(q, slot, done, TIMEOUT_MS, &got);
-      if(r == READ_TIMEOUT) {
-        printf("\nflood read %ld: timed out\n", done);
-        err = 1;
-        break;
-      }
-      if(r == READ_SHORT) {
-        /* a short transfer, the host is ahead of the CCD: no
-         * line. Its bytes are never kept: on Windows there are
-         * none, on Linux every empty read brings 10 (ff ff ff ff
-         * ff ff 00 00 00 00), and any kept would shift every
-         * later line of the file. Counted in the summary only
-         * (one line per read would bury ftwebd's log). */
-        shorts++;
-        short_bytes += got;
-      } else if(r != READ_FULL) {
-        err = 1; /* read_queue_wait said why */
-      } else if(!err) {
-        if(f && fwrite(buf, 1, got, f) != got)
-          err = 1;
-        else if(!f && detail_put(buf, got))
-          err = 1;
-        else
-          kept++;
-        last_full = now_ms();
-      }
-      done++;
-      if(g_progress) {
-        if(g_pg_track && !err && got == blklen && (kept % 50 == 0 || kept == n))
-          pg_lines(kept, n);
-      } else if(!err && kept && kept % 500 == 0 && got == blklen) {
-        printf("  %ld/%ld\r", kept, n), fflush(stdout);
-      }
-    }
+/* --progress lines (every 50 kept), else the \r line counter */
+static void report_flood_read(int64_t kept, int64_t total, bool failed,
+                              bool is_full_line) {
+  if(g_progress) {
+    if(g_pg_track &&
+       !failed &&
+       is_full_line &&
+       (kept % 50 == 0 || kept == total))
+      pg_lines((long)kept, (long)total);
+  } else if(!failed && kept && kept % 500 == 0 && is_full_line) {
+    printf("  %ld/%ld\r", (long)kept, (long)total), fflush(stdout);
   }
-  read_queue_close(q, err);
-  dt = now_ms() - t0;
-  printf("  [flood: %ld reads in %lu ms; %ld full, %ld short (%ld bytes)]\n",
-         done, (unsigned long)dt, kept, shorts, short_bytes);
-  return kept;
+}
+
+/* The flood (sc_read_flood) into f (NULL: the detail ring); the clean
+ * in-order prefix it kept. */
+static long read_flood(long n, WORD blklen, FILE* f) {
+  sc_flood flood;
+  memset(&flood, 0, sizeof flood);
+  flood.sink = keep_line;
+  flood.sink_context = f;
+  flood.report = report_flood_read;
+  flood.probe = run_probe;
+  flood.hooks_on = g_hooks_on != 0;
+  flood.abort = &g_abort;
+  flood.message = print_message;
+  return (long)sc_read_flood(n, blklen, &flood);
 }
 
 /* End descriptor x2, as FlexColor after the last line or on Stop. */
 static int send_end(const struct preset* p) {
   printf("end of scan (%s end descriptor x2)\n", p->name);
   return send_win(p->end, "end") || send_win(p->end, "end");
-}
-
-/* Poll (265 ms, like FlexColor) until the carriage move that follows a
- * calibration batch is over: idle, and at least min_ms since the batch. */
-static int wait_move(DWORD min_ms, DWORD timeout_ms, const char* what) {
-  DWORD t0 = now_ms();
-  int v, last = -1;
-  for(;;) {
-    sleep_ms(265);
-    v = poll_once();
-    if(v < 0) {
-      printf("poll: %s\n", scsi_error_text(v));
-      return 1;
-    }
-    if(v != last)
-      printf("  ... %04x %s (%lu ms)\n", v, poll_name((unsigned)v),
-             (unsigned long)(now_ms() - t0));
-    last = v;
-    if(v == 0x0000 && now_ms() - t0 >= min_ms) return 0;
-    if(now_ms() - t0 > timeout_ms) {
-      printf("%s: carriage never went idle\n", what);
-      return 1;
-    }
-  }
 }
 
 /* One scan, as FlexColor does it for previews, crops and each 3f frame
@@ -1459,10 +1016,10 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
   static int scanned; /* a scan descriptor went out before */
   BYTE desc[84];
   FILE *f, *fc;
-  long got, maxl;
+  long got;
   uint32_t lines, res, px;
   WORD blklen;
-  int v, last = -1;
+  int v;
   DWORD start;
   char meta[260];
 
@@ -1476,14 +1033,7 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
   }
   if(g_ccd >= 0 || g_lamp >= 0) {
     /* the end descriptor carries these too (bytes 53+) */
-    memcpy(xscan, p->scan, 84);
-    if(g_ccd >= 0) {
-      ft_write_big_endian32(xscan, F_CCD, g_ccd);
-      ft_write_big_endian32(xscan, F_OPTIC, g_optic);
-    }
-    if(g_lamp >= 0) xscan[F_LAMP] = (BYTE)g_lamp;
-    memcpy(xend, xscan, 84);
-    memset(xend + 8, 0, 53 - 8);
+    sc_apply_scan_overrides(p->scan, g_ccd, g_optic, g_lamp, xscan, xend);
     xp.name = p->name;
     xp.what = p->what;
     xp.scan = xscan;
@@ -1494,21 +1044,11 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
   res = ft_read_big_endian32(desc, POS_OFF);
   px = ft_read_big_endian32(desc, F_PX);
   lines = ft_read_big_endian32(desc, F_LINES);
-  maxl = (long)((double)HOLDER_LINES_525 * res / 5250000.0);
   if(y >= 0) {
-    if(y + (long)lines > maxl) {
-      fprintf(stderr,
-              "start line %ld"
-              " + %" PRIu32
-              " lines is past the holder end "
-              "(%ld"
-              "lines at %" PRIu32 " ppi)\n",
-              y, lines, maxl, res / 10000);
-      return 1;
-    }
+    if(sc_check_holder_end(y, lines, res, print_message)) return 1;
     ft_write_big_endian32(desc, F_Y, y);
   }
-  if(keep <= 0 || keep > (long)lines) keep = lines;
+  keep = (long)sc_cap_lines(keep, lines);
   if(!scanned && hold_ms < g_first_hold)
     hold_ms = g_first_hold; /* first scan of the process */
   blklen = (WORD)(px * 6);
@@ -1528,7 +1068,7 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
   save_faul(meta);
   printf("scan descriptor\n");
   {
-    int r = win_exchange(desc, 0);
+    int r = sc_window_exchange(desc);
     if(r < 0) {
       printf("SetWindow (scan): %s\n", scsi_error_text(r));
       return 1;
@@ -1536,24 +1076,15 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
     scanned = 1;
   }
   start = now_ms();
-  if(wait_settled(120000)) {
+  if(sc_wait_settled(120000, print_message)) {
     printf("device never settled; stopping\n");
     send_end(p);
     return 1;
   }
   printf("holding %lu ms before calibration\n", (unsigned long)hold_ms);
-  while(now_ms() - start < hold_ms) {
-    v = poll_once();
-    if(v < 0) {
-      printf("poll: %s\n", scsi_error_text(v));
-      send_end(p);
-      return 1;
-    }
-    if(v != last)
-      printf("  ... %04x %s (%lu ms)\n", v, poll_name((unsigned)v),
-             (unsigned long)(now_ms() - start));
-    last = v;
-    sleep_ms(265);
+  if(sc_hold(start, hold_ms, print_message)) {
+    send_end(p);
+    return 1;
   }
 
   /* Calibration: count FULL lines — at high resolution many reads come
@@ -1575,7 +1106,7 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
   }
   /* carriage move between the batches (~550 ms); reading during it
    * means the scan never starts */
-  if(wait_move(1000, 30000, "between calibration batches")) {
+  if(sc_wait_move(1000, 30000, "between calibration batches", print_message)) {
     if(fc) fclose(fc);
     send_end(p);
     return 1;
@@ -1597,26 +1128,7 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
   /* move to the start line (2.5 s preview, ~7.5 s for a crop deep in
    * the holder); the flood starts on busy -> idle */
   printf("waiting for carriage at the start line (up to 90 s)\n");
-  {
-    int seen_busy = 0;
-    start = now_ms();
-    last = -1;
-    for(;;) {
-      v = poll_once();
-      if(v < 0) break;
-      if(v != last)
-        printf("  ... %04x %s (%lu ms)\n", v, poll_name((unsigned)v),
-               (unsigned long)(now_ms() - start));
-      last = v;
-      if(v == 0x1060 || (v == 0x0000 && seen_busy)) break;
-      if(v != 0x0000) seen_busy = 1;
-      if(now_ms() - start > 90000) {
-        v = -100;
-        break;
-      }
-      sleep_ms(150);
-    }
-  }
+  v = sc_wait_start_line(print_message);
   if(v != 0x1060 && v != 0x0000) {
     printf("carriage never reached the start line (%d); stopping\n", v);
     send_end(p);
@@ -1679,189 +1191,15 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
   return got == keep ? 0 : 1;
 }
 
-/* MICROCOD.3XX upload (libft/ft_upload.h): 16 chunks of a 10-byte header
- * + 4096 code bytes, then the 10-byte run trailer, then poll until idle.
- * Refused unless INQUIRY names the loader ("SCSI Loader"), as FlexColor
- * only uploads then: the resident microcode parses the same packets as
- * maintenance commands. Ends on the microcode's handle (await_microcode). */
-static int await_microcode(void);
-
+/* MICROCOD.3XX upload (sc_upload_microcode): 1 when it failed */
 static int upload_microcode(const char* file) {
-  static BYTE code[FT_UPLOAD_CHUNK_BYTES], buf[FT_UPLOAD_CHUNK_BYTES + 10];
-  BYTE cdb[10], inq[96];
-  FILE* f;
-  ft_err e;
-  int i, r, v, len;
-  DWORD start;
-  long sz;
-
-  memset(inq, 0, sizeof inq);
-  r = scsi_send_command(CDB_INQUIRY, 6, SCSI_FROM_DEVICE, inq, sizeof inq,
-                        TIMEOUT_MS);
-  if(r < 0) {
-    printf("INQUIRY: %s; not uploading\n", scsi_error_text(r));
-    return 1;
-  }
-  if(!ft_is_loader(inq, (size_t)r)) {
-    fprintf(stderr,
-            "upload: device is not the loader (product \"%.16s\"); "
-            "refusing. Power-cycle first.\n",
-            inq + 16);
-    return 1;
-  }
-  f = fopen(file, "rb");
-  if(!f) {
-    perror(file);
-    return 1;
-  }
-  fseek(f, 0, SEEK_END);
-  sz = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  if(sz != (long)FT_UPLOAD_CHUNK_BYTES * FT_UPLOAD_CHUNK_COUNT) {
-    fprintf(stderr, "%s is %ld bytes, expected 65536 (MICROCOD.3XX)\n", file,
-            sz);
-    fclose(f);
-    return 1;
-  }
-  {
-    /* FlexColor reads the D800 page from the loader right before the
-     * chunks (cold-boot traces); do the same */
-    static const BYTE pg[10] = {0x3c, 0, 0xd8, 0, 0, 0, 0, 0, 0x42, 0};
-    r = scsi_send_command(pg, 10, SCSI_FROM_DEVICE, buf, 0x42, TIMEOUT_MS);
-    printf("loader page d800 (0x42): %s\n", r < 0 ? scsi_error_text(r) : "ok");
-  }
-  for(i = 0; i < FT_UPLOAD_CHUNK_COUNT; i++) {
-    if(fread(code, 1, sizeof code, f) != sizeof code) {
-      fclose(f);
-      return 1;
-    }
-    len = ft_build_upload_chunk(i, code, cdb, buf, sizeof buf, &e);
-    if(len < 0) {
-      fprintf(stderr, "%s\n", e.message);
-      fclose(f);
-      return 1;
-    }
-    r = scsi_send_command(cdb, 10, SCSI_TO_DEVICE, buf, (DWORD)len, 10000);
-    printf("chunk %2d (to %02x00:0000): %s\n", i, 0x30 + i,
-           r < 0 ? scsi_error_text(r) : "ok");
-    if(r < 0) {
-      /* never send the run trailer after a partial load */
-      fclose(f);
-      printf("upload aborted; power-cycle and retry\n");
-      return 1;
-    }
-  }
-  fclose(f);
-  len = ft_build_upload_trailer(cdb, buf, sizeof buf, &e);
-  if(len < 0) {
-    fprintf(stderr, "%s\n", e.message);
-    return 1;
-  }
-  r = scsi_send_command(cdb, 10, SCSI_TO_DEVICE, buf, (DWORD)len, 10000);
-  printf("trailer: %s\n", r < 0 ? scsi_error_text(r) : "ok");
-  printf("waiting for firmware commit (poll until idle)\n");
-  start = now_ms();
-  {
-    int last = 0x10000, fails = 0;
-    for(;;) {
-      v = poll_once();
-      if(v == 0x0000) break;
-      if(v != last) {
-        if(v < 0)
-          printf("  %5lu ms: poll %s\n", (unsigned long)(now_ms() - start),
-                 scsi_error_text(v));
-        else
-          printf("  %5lu ms: %04x %s\n", (unsigned long)(now_ms() - start), v,
-                 poll_name((unsigned)v));
-        last = v;
-      }
-      /* the microcode may answer on another \\.\ScannerN than the
-       * loader did: after 2 s of failed polls, probe again */
-      if(v < 0 && ++fails >= 10) {
-        fails = 0;
-        if(g_scanner != NO_SCANNER) scanner_close(g_scanner);
-        g_scanner = NO_SCANNER;
-        if(probe_scanner(PROBE_MICROCODE_ONLY) == NO_SCANNER)
-          printf("  no microcode answering yet\n");
-        last = 0x10000;
-      } else if(v >= 0) {
-        fails = 0;
-      }
-      if(now_ms() - start > 60000) {
-        printf("timed out; upload may have failed\n");
-        return 1;
-      }
-      sleep_ms(200);
-    }
-  }
-  printf("device idle after %lu ms\n", (unsigned long)(now_ms() - start));
-  if(await_microcode()) return 1;
-  printf("upload complete. Don't upload again until a power cycle\n");
-  return 0;
+  return sc_upload_microcode(file, print_message, print_inquiry_answer) != 0;
 }
 
-/* After the commit the microcode, not the loader, must answer INQUIRY;
- * it can come up on another \\.\ScannerN (seen: Scanner0 -> Scanner4),
- * so probe again (INQUIRY only) for up to 30 s. 0: g_scanner is the
- * microcode's handle. */
-static int await_microcode(void) {
-  DWORD start = now_ms();
-  int r;
-  memset(g_inq, 0, sizeof g_inq);
-  r = g_scanner == NO_SCANNER
-        ? -1
-        : scsi_send_command(CDB_INQUIRY, 6, SCSI_FROM_DEVICE, g_inq,
-                            sizeof g_inq, TIMEOUT_MS);
-  g_inq_n = r < 0 ? 0 : r;
-  if(r >= 0 &&
-     memcmp(g_inq + 8, "Imacon", 6) == 0 &&
-     !ft_is_loader(g_inq, (size_t)r)) {
-    printf("microcode: %.16s %.4s\n", g_inq + 16, g_inq + 32);
-    return 0;
-  }
-  printf("the microcode does not answer on this handle yet; probing\n");
-  for(;;) {
-    if(g_scanner != NO_SCANNER) scanner_close(g_scanner);
-    g_scanner = NO_SCANNER;
-    if(probe_scanner(PROBE_MICROCODE_ONLY) != NO_SCANNER) return 0;
-    if(now_ms() - start > 30000) break;
-    sleep_ms(1000);
-  }
-  fprintf(stderr,
-          "ftpoc: the microcode did not answer within 30 s of the upload\n"
-          "(only the loader, or nothing). Power the scanner off (>= 10 s) and\n"
-          "on, then retry.\n");
-  return 1;
-}
-
-/* --microcode PATH (NULL: beside ftpoc.exe, then the current directory) */
-static const char* g_microcode;
-
-/* The MICROCOD.3XX to upload (libft ft_find_microcode_paths) into path; 0, or 1
+/* The MICROCOD.3XX to upload into path (sc_find_microcode); 0, or 1
  * with the paths tried on stderr. Nothing else is ever tried. */
 static int find_microcode(char* path, size_t cap) {
-  static char cand[2][FT_UPLOAD_PATH_BYTES];
-  char exe[PATH_BUF_MAX + 1];
-  int i, k;
-  own_exe_path(exe);
-  k = ft_find_microcode_paths(g_microcode, exe, cand);
-  for(i = 0; i < k; i++) {
-    FILE* f = fopen(cand[i], "rb");
-    if(f && strlen(cand[i]) < cap) {
-      fclose(f);
-      strcpy(path, cand[i]);
-      return 0;
-    }
-    if(f) fclose(f);
-  }
-  fprintf(stderr, "ftpoc: no microcode file. Tried:\n");
-  for(i = 0; i < k; i++)
-    fprintf(stderr, "  %s%s\n", cand[i],
-            i == k - 1 && !g_microcode ? " (current directory)" : "");
-  if(k == 0) fprintf(stderr, "  (--microcode: empty or too long a path)\n");
-  fprintf(stderr, "Put %s beside ftpoc.exe or give --microcode PATH.\n",
-          FT_MICROCODE_FILE);
-  return 1;
+  return sc_find_microcode(path, cap, print_message) != 0;
 }
 
 static int cmd_upload(const char* file) {
@@ -2176,7 +1514,7 @@ static void load_lens(void) {
  * CROP_REFUSED when a check refused the request before anything was sent, 1
  * when the scan failed. */
 #define CROP_REFUSED 2
-#define CROP_X_MAX 32.0 /* mm across: the holder's crop limit */
+#define CROP_X_MAX SC_CROP_X_MAX_MM
 struct crop_req {
   double ppi, x, y, w, h; /* mm */
   int bin;                /* 0: the fastest (ft_get_bin_for_ppi) */
@@ -2187,95 +1525,38 @@ struct crop_req {
   const char* out;
 };
 
-static long crop_bin(const struct crop_req* r) {
-  double s;
-  if(!r->bin) return ft_get_bin_for_ppi(r->ppi);
-  if(ft_is_bin_usable(r->ppi, r->bin)) return r->bin;
-  /* explicit positions (-p): any optics the scanner reaches, down to
-   * FT_SCALE_REACH_MIN_PPI (the curve stops at FT_SCALE_MIN_PPI) */
-  s = r->ppi * r->bin;
-  if(r->ccd >= 0 &&
-     r->bin >= 1 &&
-     12 % r->bin == 0 &&
-     s >= FT_SCALE_REACH_MIN_PPI - 1e-6 &&
-     s <= FT_SCALE_MAX_PPI + 1e-6)
-    return r->bin;
-  return -1;
+/* The crop's window, for sc_safety.h. */
+static sc_crop_window crop_window(const struct crop_req* r) {
+  sc_crop_window window;
+  window.ppi = r->ppi;
+  window.x = r->x;
+  window.y = r->y;
+  window.w = r->w;
+  window.h = r->h;
+  window.bin = r->bin;
+  window.ccd = r->ccd;
+  window.lens = r->optic;
+  window.focus_offset = r->focus_offset;
+  window.ccd_only = r->ccd_only != 0;
+  return window;
 }
 
-/* Every check crop_scan makes before it sends anything: 0 with the
- * CCD/lens pair it would use in *ccd / *optic, or CROP_REFUSED (reason
- * printed). */
+static long crop_bin(const struct crop_req* r) {
+  sc_crop_window window = crop_window(r);
+  return sc_crop_bin(&window);
+}
+
+/* Every check crop_scan makes before it sends anything (sc_check_crop):
+ * 0 with the CCD/lens pair it would use in *ccd / *optic, or
+ * CROP_REFUSED (reason printed). */
 static int crop_check(const struct crop_req* r, long* ccd_out,
                       long* optic_out) {
-  long bin;
-  int64_t ccd = r->ccd, optic = r->optic;
-  double scale, cx;
-
-  /* every range check is written so that NaN fails it */
-  if(!isfinite(r->ppi) ||
-     !isfinite(r->x) ||
-     !isfinite(r->y) ||
-     !isfinite(r->w) ||
-     !isfinite(r->h)) {
-    fprintf(stderr, "crop: non-finite window\n");
+  sc_crop_window window = crop_window(r);
+  int64_t ccd, optic;
+  if(sc_check_crop(&window, &g_lens, &ccd, &optic, print_message))
     return CROP_REFUSED;
-  }
-  if(!(r->ppi >= 525 && r->ppi <= 6300)) {
-    fprintf(stderr, "crop: ppi 525..6300\n");
-    return CROP_REFUSED;
-  }
-  /* the preview covers 0.92..33.14 mm across and ~232 mm along; crops
-   * stay within the holder's crop limits, 32 x 231 mm */
-  if(!(r->x >= 0 &&
-       r->w > 0 &&
-       r->x + r->w <= CROP_X_MAX &&
-       r->y >= 0 &&
-       r->h > 0 &&
-       r->y + r->h <= 231.0)) {
-    fprintf(stderr,
-            "crop: window outside the holder area FlexColor "
-            "scanned (x+w <= 32 mm, y+h <= 231 mm)\n");
-    return CROP_REFUSED;
-  }
-  /* bin divides 12 (byte 55 = 12 / bin in every capture); by default
-   * the largest that keeps the optical scale ppi x bin within 6300 (the
-   * fastest); a smaller one is a lower magnification (ft_plan.h) */
-  bin = crop_bin(r);
-  if(bin < 0) {
-    fprintf(stderr,
-            "crop: bin %d not usable at %g ppi (the optics ppi x "
-            "bin must be %.0f..%.0f)\n",
-            r->bin, r->ppi, FT_SCALE_MIN_PPI, FT_SCALE_MAX_PPI);
-    return CROP_REFUSED;
-  }
-  scale = r->ppi * bin;
-  if((long)(r->w / 25.4 * r->ppi + 0.5) * 6 > 60000) {
-    fprintf(stderr, "crop: line too long for one ReadExt\n");
-    return CROP_REFUSED;
-  }
-  if(ccd < 0) {
-    if(ft_find_optics_positions(&g_lens, scale, &ccd, &optic)) {
-      fprintf(stderr,
-              "crop: %g ppi x bin %ld = optical scale %.0f; "
-              "focus is known for %.0f..%.0f (or give -p)\n",
-              r->ppi, bin, scale, FT_SCALE_MIN_PPI, FT_SCALE_MAX_PPI);
-      return CROP_REFUSED;
-    }
-    ccd += r->focus_offset;
-    if(!r->ccd_only) optic += r->focus_offset;
-  }
-  if(!pos_ok(ccd, optic)) return CROP_REFUSED;
-  /* mm across are measured at the 6000 scale; other scales magnify
-   * about the optical axis */
-  cx = ft_get_ccd_pixel_from_mm(r->x, scale);
-  if(!(cx >= FT_CCD_FIRST_PIXEL &&
-       cx + r->w / 25.4 * scale <= FT_CCD_FIRST_PIXEL + FT_CCD_PIXEL_COUNT)) {
-    fprintf(stderr, "crop: window runs off the CCD at this scale\n");
-    return CROP_REFUSED;
-  }
-  *ccd_out = ccd;
-  *optic_out = optic;
+  *ccd_out = (long)ccd;
+  *optic_out = (long)optic;
   return 0;
 }
 
@@ -4589,17 +3870,18 @@ int main(int argc, char** argv) {
     if(strcmp(argv[i], "--progress") == 0)
       g_progress = 1;
     else if(strcmp(argv[i], "--probe") == 0 && i + 1 < argc) {
-      if(parse_probe(argv[++i])) {
+      if(sc_parse_probes(argv[++i])) {
         fprintf(stderr, "ftpoc: --probe L[:igp][,L...]\n");
         return 2;
       }
     } else if(strcmp(argv[i], "--stall") == 0 && i + 1 < argc) {
+      long stall_line;
       unsigned long ms;
-      if(sscanf(argv[++i], "%ld:%lu", &g_stall_line, &ms) != 2) {
+      if(sscanf(argv[++i], "%ld:%lu", &stall_line, &ms) != 2) {
         fprintf(stderr, "ftpoc: --stall L:ms\n");
         return 2;
       }
-      g_stall_ms = (DWORD)ms;
+      sc_set_stall(stall_line, (uint32_t)ms);
     } else if(strcmp(argv[i], "--microcode") == 0) {
       if(i + 1 >= argc) {
         fprintf(stderr, "ftpoc: --microcode needs a path\n");
@@ -4747,12 +4029,18 @@ int main(int argc, char** argv) {
 
   os_layer_init();
 
+  /* every command needs a live device */
+  if(sc_find_and_open_scanner(SC_PREFER_MICROCODE, print_inquiry_answer)
+       .device_handle == NO_SCANNER) {
+    fprintf(stderr, "ftpoc: no " SCANNER_DEVICE_NAME
+                    " answered as Imacon. Is the scanner powered,\n"
+                    "and FlexColor (or anything else holding it) closed?\n");
+    return 1;
+  }
+
   if(strcmp(cmd, "inquiry") == 0 || strcmp(cmd, "devices") == 0) {
-    g_scanner = open_scanner();
     rc = cmd_inquiry();
   } else {
-    /* every other command needs a live device */
-    g_scanner = open_scanner();
     /* commands that scan or move: Ctrl+C stops at the next safe point
      * (end handshake sent, no new scan or move) instead of killing
      * the process mid-scan */
