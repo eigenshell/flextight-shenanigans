@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * ftio_posix.c — ftpoc's OS layer on Linux (ftio.h): SG_IO on /dev/sgN.
+ * ftio_posix.c — ft's OS layer on Linux (ftio.h): SG_IO on /dev/sgN.
  *
  * The scanner sits on an sg node of its own (seen: /dev/sg1, SCSI
  * 0:0:2:0 on an Adaptec 2940AU) and keeps it across the microcode upload.
@@ -168,7 +168,7 @@ static void fill_hdr(sg_io_hdr_t* h, const BYTE* cdb, int cdb_len, BYTE dir,
   h->timeout = timeout_ms;
 }
 
-/* the completed h as ftpoc's code (bytes or -2/-3), the failure kept */
+/* the completed h as ft's code (bytes or -2/-3), the failure kept */
 static int finish(const sg_io_hdr_t* h, const BYTE* sense) {
   unsigned got;
   int r = sgio_result(h->status, h->host_status, h->driver_status, h->resid,
@@ -492,7 +492,7 @@ void catch_ctrl_c(volatile int* flag) {
   /* before any other thread starts: they inherit the mask */
   if(pthread_sigmask(SIG_BLOCK, &g_sigs, NULL) != 0 ||
      pthread_create(&t, NULL, sig_thread, NULL) != 0) {
-    fprintf(stderr, "ftpoc: cannot catch Ctrl+C\n");
+    fprintf(stderr, "ft: cannot catch Ctrl+C\n");
     exit(1);
   }
   pthread_detach(t);

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-FTDEV = ROOT / "tools" / "ftdev"
+FTDEV = ROOT / "ftdev"
 pytestmark = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None,
     reason="needs make and a C compiler")
@@ -63,7 +63,7 @@ def test_plan_sizes(ftdev, tmp_path):
     assert "window %d: frame 3, 3000 px, %s ppi, bin %s\n" % (
         g[2], f[3]["ppi"], f[3]["bin"]) in r.stdout
     assert r.stdout.endswith(
-        "%d window(s); next: ftpoc scan --job %s\n" % (g[3], job))
+        "%d window(s); next: ft scan --job %s\n" % (g[3], job))
 
 
 def test_plan_output_file_and_px(ftdev, tmp_path):

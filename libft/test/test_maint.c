@@ -17,7 +17,7 @@ int main(void) {
     0x01, 0x40, 0x00, 0x76, 0x88, 0, 0, 0, 0, 0x00, 0x10, 0x00, 0x00, 0x00};
   static const unsigned char want_peek_cdb[10] = {0x3c, 0x00, 0x40, 0x00, 0x76,
                                                   0x40, 0x00, 0x00, 0x7c, 0};
-  /* FlexColor's own Faul Pixs read (session traces, ftpoc save_faul) */
+  /* FlexColor's own Faul Pixs read (session traces, ft save_faul) */
   static const unsigned char want_faul_cdb[10] = {0x3c, 0x00, 0xe0, 0x00, 0x04,
                                                   0x00, 0x00, 0x01, 0x3e, 0};
   static const unsigned char want_flash_top_cdb[10] = {

@@ -3,7 +3,7 @@
 #define SC_INTERNAL_H
 
 /* Sancho's shared state, one owner file each. Private to sancho/ and to
- * ftpoc.c while it still reaches into it; these globals become a handle
+ * ft/main.c while it still reaches into it; these globals become a handle
  * later. */
 
 #include <stdint.h>

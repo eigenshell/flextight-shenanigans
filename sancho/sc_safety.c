@@ -6,10 +6,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../libft/ft_focus.h"
-#include "../libft/ft_geom.h"
-#include "../libft/ft_plan.h"
-#include "../libft/ft_preview.h"
+#include "ft_focus.h"
+#include "ft_geom.h"
+#include "ft_plan.h"
+#include "ft_preview.h"
 #include "sc_internal.h"
 
 /* the resolution field of the standard 525 ppi preview */

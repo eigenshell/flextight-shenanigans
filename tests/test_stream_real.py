@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The streaming frame detector (libft/ft_stream_detect) on real previews
+"""The streaming frame detector (libft/science/ft_stream_detect) on real previews
 from the box, line by line as they arrived, against the box's own
 whole-strip detection of the same preview (strip.preview.job, ft_detect):
 the same frames, each stream box holding the box's frame and within a
@@ -90,11 +90,11 @@ def test_stream_finds_the_box_frames(strip):
 def test_engine_streams_the_same_frames(strip):
     """the page's engine (ftweb_cli --stream: raw lines in random chunks,
     calibrated line by line) finds stream_dump's frames to the 0.001 mm"""
-    r = subprocess.run(["make", "-s", "-C", str(ROOT / "tools" / "ftweb"),
+    r = subprocess.run(["make", "-s", "-C", str(ROOT / "quixote" / "engine"),
                         "ftweb_cli"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     want, _ = stream(strip)
-    r = subprocess.run([str(ROOT / "tools" / "ftweb" / "ftweb_cli"),
+    r = subprocess.run([str(ROOT / "quixote" / "engine" / "ftweb_cli"),
                         "--stream", str(strip / "strip"), "--chunk", "0"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr

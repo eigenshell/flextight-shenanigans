@@ -5,7 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../libft/ft_focus.h"
+#include "ft_focus.h"
+#include "ft_geom.h"
 #include "sancho.h"
 
 /* The guards every scan passes before anything is sent: the CCD/lens
@@ -13,9 +14,9 @@
  * says why it refused (message) and sends nothing itself. */
 
 /* mm across: the holder's crop limit */
-#define SC_CROP_X_MAX_MM 32.0
+#define SC_CROP_X_MAX_MM FT_CROP_X_MAX_MM
 /* mm along: the holder's crop limit */
-#define SC_CROP_Y_MAX_MM 231.0
+#define SC_CROP_Y_MAX_MM FT_CROP_Y_MAX_MM
 
 /* With the CCD past the lens (1020000 / 997296) the calibration lines
  * flickered, the white batch never came and the carriage did not move to

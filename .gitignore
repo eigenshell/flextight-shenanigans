@@ -25,7 +25,7 @@ tools/ghidra_out/
 # scanner trace captures (tools/spti_logger output)
 traces/
 
-# generated darktable styles (tools/xml2dtstyle.py)
+# local darktable styles (vendor-derived, never commit)
 styles/
 
 # never commit vendor-owned or personal data (public repo):
@@ -48,12 +48,13 @@ notes/
 docs/
 
 # libft build outputs
-libft/*.o
-libft/libft.a
+libft/*/*.o
+libft/*.a
 libft/test/test_*
 !libft/test/test_*.c
 libft/test/png_dump
 libft/test/window_dump
+libft/test/strip_raw
 libft/test/stream_dump
 libft/test/web/*.o
 
@@ -63,23 +64,23 @@ notes/ssh-askpass.sh
 # Claude Code instructions (local)
 CLAUDE.md
 
-# ftpoc (Linux) build output
-tools/poc/ftpoc
-tools/poc/ftpoc_fake
-tools/poc/test/test_sgio
+# ft (Linux) build output
+ft/ft
+ft/ft_fake
+ft/ft.exe
 
 # ftdev build output
-tools/ftdev/ftdev
-tools/ftwebd/ftwebd
-tools/ftwebd/ftwebd.exe
-tools/ftweb/ftweb_cli
-tools/ftweb/*.o
-tools/ftweb/*.wasm
-tools/ftweb/wasm/
-tools/ftwebd/www/ftweb.wasm
-tools/detail/test_ring
+ftdev/ftdev
+sancho/server/ftwebd
+sancho/server/ftwebd.exe
+quixote/engine/ftweb_cli
+quixote/engine/*.o
+quixote/engine/*.wasm
+quixote/engine/wasm/
+quixote/www/ftweb.wasm
 
 # sancho build output
 sancho/*.o
 sancho/libsancho.a
+sancho/core.syms
 ftio/test/test_sgio

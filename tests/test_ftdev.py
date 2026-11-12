@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-FTDEV = ROOT / "tools" / "ftdev"
+FTDEV = ROOT / "ftdev"
 needs_cc = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None,
     reason="needs make and a C compiler")
@@ -25,7 +25,7 @@ def load_ftraw(monkeypatch):
     # ftraw imports PIL only to save PNGs; the stages under test don't
     monkeypatch.setitem(sys.modules, "PIL", types.SimpleNamespace(Image=None))
     spec = importlib.util.spec_from_file_location(
-        "ftraw", ROOT / "tools/poc/ftraw.py")
+        "ftraw", ROOT / "tools/ftraw.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -81,6 +81,15 @@ def ftdev():
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     return FTDEV / "ftdev"
+
+
+@needs_cc
+def test_version(ftdev):
+    # pinned: the release name is a wire literal
+    r = subprocess.run([str(ftdev), "--version"], capture_output=True,
+                       text=True)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "ftdev 1.0.0-alpha1\n",
+                                                  "")
 
 
 @needs_cc

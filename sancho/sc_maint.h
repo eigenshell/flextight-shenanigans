@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#include "../libft/ft_maint.h"
+#include "ft_maint.h"
 #include "sancho.h"
 
 /* Maintenance: one whitelisted microcode maintenance packet or memory

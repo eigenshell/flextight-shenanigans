@@ -158,7 +158,7 @@ BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
 BOOL CloseHandle(HANDLE hObject);
 DWORD GetLastError(void);
 
-/* --- names used by tools/poc/ftpoc.c --- */
+/* --- names used by ft/main.c --- */
 #define GENERIC_READ 0x80000000UL
 #define GENERIC_WRITE 0x40000000UL
 #define FILE_SHARE_READ 0x1
@@ -182,7 +182,7 @@ BOOL WINAPI SetConsoleCtrlHandler(PHANDLER_ROUTINE, BOOL);
 #define MOVEFILE_REPLACE_EXISTING 0x1
 BOOL WINAPI MoveFileExA(LPCSTR, LPCSTR, DWORD);
 
-/* --- names used by tools/detail/ring.c and ftpoc's detailed scans --- */
+/* --- names used by libft/host/ring.c and ft's detailed scans --- */
 BOOL WINAPI SetEvent(HANDLE);
 HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T,
                            LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Writes a synthetic share window scan for tests/test_ftdev.py:
- * <base>.raw, .raw.cal and .raw.txt, as ftpoc scan --job does for a share
+ * <base>.raw, .raw.cal and .raw.txt, as ft scan --job does for a share
  * job. One full frame, 1500 ppi bin 1, at holder 100..136 mm; the preview
  * put it at 101 (it crept 1 mm); window 99..139 mm; a patch of bare film
  * base inside the frame (renders as a neutral dark grey). */

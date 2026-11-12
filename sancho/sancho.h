@@ -36,11 +36,11 @@ typedef void sc_inquiry_report(uint32_t candidate_index,
                                const uint8_t* inquiry_response,
                                int32_t inquiry_length);
 
-/* Where a message would have gone when ftpoc printed it itself. */
+/* Where a message would have gone when ft printed it itself. */
 typedef enum {
-  /* ordinary progress (ftpoc: stdout) */
+  /* ordinary progress (ft: stdout) */
   SC_MESSAGE_OUT,
-  /* a problem the user must see (ftpoc: stderr) */
+  /* a problem the user must see (ft: stderr) */
   SC_MESSAGE_ERROR
 } sc_message_stream;
 

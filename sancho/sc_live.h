@@ -15,7 +15,7 @@
 /* How long to stay off the bus after a write, in milliseconds. The
  * scanner runs a write (0x3b) later, in its main loop. If another command
  * (even a status poll or a read) arrives before that, the write is lost.
- * The handoff says "a few ms"; ftpoc maint waits 3000 ms when idle. */
+ * The handoff says "a few ms"; ft maint waits 3000 ms when idle. */
 #define SC_LIVE_DEFAULT_SETTLE_MS 10
 
 /* INQUIRY byte 0x35 is the microcode's scan state (verified, test H1). */

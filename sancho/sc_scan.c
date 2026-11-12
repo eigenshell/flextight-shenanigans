@@ -7,8 +7,8 @@
 #include <string.h>
 
 #include "../ftio/ftio.h"
-#include "../libft/ft_endian.h"
-#include "../libft/ft_preview.h"
+#include "ft_endian.h"
+#include "ft_preview.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
 

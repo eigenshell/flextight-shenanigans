@@ -3,7 +3,7 @@
 In-process inline hook on `kernel32!DeviceIoControl`, injected into
 `FlexColor.exe` at launch, logging every call (including Imacon's private
 `IOCTL_SCSISCAN_CMD` — its numeric value is recovered from the trace) as JSONL.
-The device protocol it helped document is summarized in `tools/poc/`.
+The device protocol it helped document is summarized in `ft/`.
 
 ## Files
 

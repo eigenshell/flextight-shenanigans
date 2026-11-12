@@ -24,7 +24,7 @@ int32_t sc_find_microcode(char* path, size_t cap, sc_message_function* message);
  * Refused unless INQUIRY names the loader, as FlexColor only uploads
  * then: the resident microcode parses the same packets as maintenance
  * commands.
- * message   receives every step (as ftpoc prints it); NULL: silent
+ * message   receives every step (as ft prints it); NULL: silent
  * report    passed on to sc_find_and_open_scanner while probing
  * Returns 0 with g_scanner on the microcode's handle, or -1. */
 int32_t sc_upload_microcode(const char* file_name, sc_message_function* message,

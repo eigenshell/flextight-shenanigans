@@ -85,8 +85,8 @@ def test_e0_marker(stock, tmp_path):
     assert r.returncode == 0, r.stderr
     assert diff(synthetic(), out.read_bytes()) == [(0xDF20, 0xFF, 0xA5)]
     m = (tmp_path / "e0.bin.txt").read_text()
-    assert "ftpoc upload e0.bin" in m
-    assert "ftpoc maint peek 3000:DF20 1" in m
+    assert "ft upload e0.bin" in m
+    assert "ft maint peek 3000:DF20 1" in m
     assert ("power-cycle restores stock; never send WriteBuffer flash "
             "sub-cmds 0x10/0x20/0x30/0x50") in m
     assert hashlib.sha256(synthetic()).hexdigest() in m

@@ -55,7 +55,7 @@ void synth_default(synth_spec* s, ft_film film);
 void synth_add(synth_spec* s, double y0, double len, int blank);
 float* synth_preview(const synth_spec* s); /* caller frees */
 
-/* A window scan as ftpoc writes it for a share job: raw lines with the
+/* A window scan as ft writes it for a share job: raw lines with the
  * tri-linear rows offset (aligned row l = R of raw l + 2k, G of l + k, B
  * of l; k = 12 / bin), dark 300 and white 5000 everywhere, 200 + 50
  * calibration lines. Film fills the window; frames and base-like patches

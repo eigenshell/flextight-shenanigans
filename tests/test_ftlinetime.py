@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 spec = importlib.util.spec_from_file_location(
-    "ftlinetime", Path(__file__).parent.parent / "tools/poc/ftlinetime.py")
+    "ftlinetime", Path(__file__).parent.parent / "tools/ftlinetime.py")
 ftlinetime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ftlinetime)
 

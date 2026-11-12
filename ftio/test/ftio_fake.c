@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * ftio_fake.c — a scripted stand-in for ftio_posix.c, so ftpoc's commands
- * run without a scanner (tests/test_ftpoc_posix.py). Builds ftpoc_fake.
+ * ftio_fake.c — a scripted stand-in for ftio_posix.c, so ft's commands
+ * run without a scanner (tests/test_ft_posix.py). Builds ft_fake.
  *
  *   FTIO_FAKE_DEVS  comma-separated personas of /dev/fake0, 1, ...:
  *                   none (absent), foreign (another vendor), dead (no
@@ -15,6 +15,12 @@
  *                   micro-late (no INQUIRY answer, then the microcode)
  *   FTIO_FAKE_LOG   every command, one line: "<dev> <dir> <len> <cdb hex>
  *                   [<data hex>]" (data for host -> device only)
+ *   FTIO_FAKE_IMAGE micro-scan only, unset or empty = off: a file of image
+ *                   lines (libft/test/strip_raw). Each scan (SetWindow)
+ *                   then reads its first flood as dark lines (300), its
+ *                   second as white (5000), and its image lines from the
+ *                   file: line k is the read's length of bytes from k x
+ *                   that length on, the file wrapping round.
  *
  * Answers: INQUIRY by persona, ScannerReady 00 00 (idle), READ BUFFER
  * bytes i & 0xff, SetWindow accepted unchanged. The flood queue fails to
@@ -38,6 +44,12 @@ static DWORD g_now;    /* virtual ms: sleep_ms moves it */
 static int g_busy;     /* micro-scan: next poll is busy */
 static long g_lines;   /* micro-scan: full lines so far */
 static int g_uploaded; /* the upload's run trailer has arrived */
+/* FTIO_FAKE_IMAGE: the file's bytes (NULL: off) and length */
+static BYTE* g_image;
+static long g_image_size;
+static int g_image_loaded; /* the file has been looked for */
+static int g_floods;       /* floods since the last SetWindow */
+static long g_image_lines; /* image lines since the last SetWindow */
 
 static const char* persona(int i) {
   static char buf[32];
@@ -163,7 +175,12 @@ int io_send_command_to(io_scanner_handle device, const BYTE* cdb, int cdb_len,
     for(i = 0; i < data_len; i++) data[i] = (BYTE)i;
     return (int)data_len;
   }
-  if(cdb[0] == 0x24 && strcmp(p, "micro-scan") == 0) g_busy = 1;
+  if(cdb[0] == 0x24 && strcmp(p, "micro-scan") == 0) {
+    g_busy = 1;
+    /* a new scan: calibration floods first, the image from line 0 */
+    g_floods = 0;
+    g_image_lines = 0;
+  }
   return (int)data_len;
 }
 
@@ -180,11 +197,94 @@ const char* scsi_error_text(int r) {
   return buf;
 }
 
+/* FTIO_FAKE_IMAGE: a scan's floods, in the order they come after its
+ * SetWindow */
+typedef enum flood_kind {
+  /* the first calibration flood: dark lines */
+  FLOOD_DARK,
+  /* the second calibration flood: white (open beam) lines */
+  FLOOD_WHITE,
+  /* every flood after: image lines from the file */
+  FLOOD_IMAGE
+} flood_kind;
+
+/* What the n-th flood since the SetWindow holds. */
+static flood_kind classify_flood(int n) {
+  if(n == 0) return FLOOD_DARK;
+  if(n == 1) return FLOOD_WHITE;
+  return FLOOD_IMAGE;
+}
+
+/* the counts the calibration lines read (as libft/test/synth.c) */
+#define DARK_COUNTS 300
+#define WHITE_COUNTS 5000
+
 struct read_queue {
   BYTE* buf;
   WORD blklen;
   long seq;
+  /* FTIO_FAKE_IMAGE: what this flood's full lines hold */
+  flood_kind kind;
 };
+
+/* FTIO_FAKE_IMAGE, read once: NULL when unset, empty or unreadable */
+static BYTE* load_image_file(void) {
+  const char* path = getenv("FTIO_FAKE_IMAGE");
+  FILE* f;
+  long n;
+  if(g_image_loaded) return g_image;
+  g_image_loaded = 1;
+  if(!path || !*path || !(f = fopen(path, "rb"))) return NULL;
+  if(fseek(f, 0, SEEK_END) == 0 &&
+     (n = ftell(f)) > 0 &&
+     fseek(f, 0, SEEK_SET) == 0 &&
+     (g_image = malloc((size_t)n)) != NULL) {
+    if(fread(g_image, 1, (size_t)n, f) == (size_t)n) {
+      g_image_size = n;
+    } else {
+      free(g_image);
+      g_image = NULL;
+    }
+  }
+  fclose(f);
+  return g_image;
+}
+
+/* Every 16-bit count of buf set to counts, little-endian: the low 8 bits
+ * first. */
+static void fill_counts(BYTE* buf, WORD len, unsigned counts) {
+  WORD i;
+  for(i = 0; i + 1 < len; i += 2) {
+    buf[i] = (BYTE)(counts & 0xff);
+    buf[i + 1] = (BYTE)(counts >> 8);
+  }
+}
+
+/* The next image line: len bytes from the file at line x len, wrapping
+ * round at its end. */
+static void copy_image_line(BYTE* buf, WORD len) {
+  WORD i;
+  long at = (long)((g_image_lines++ * (long)len) % g_image_size);
+  for(i = 0; i < len; i++) {
+    buf[i] = g_image[at++];
+    if(at == g_image_size) at = 0;
+  }
+}
+
+/* One full line of FTIO_FAKE_IMAGE's scan into buf. */
+static void image_line(flood_kind kind, BYTE* buf, WORD len) {
+  switch(kind) {
+    case FLOOD_DARK:
+      fill_counts(buf, len, DARK_COUNTS);
+      break;
+    case FLOOD_WHITE:
+      fill_counts(buf, len, WHITE_COUNTS);
+      break;
+    case FLOOD_IMAGE:
+      copy_image_line(buf, len);
+      break;
+  }
+}
 
 read_queue* read_queue_open(int depth, const BYTE cdb[10], WORD blklen,
                             DWORD timeout_ms) {
@@ -196,6 +296,7 @@ read_queue* read_queue_open(int depth, const BYTE cdb[10], WORD blklen,
   if(!p || strcmp(p, "micro-scan") != 0 || !(q = calloc(1, sizeof *q)))
     return NULL;
   q->blklen = blklen;
+  q->kind = classify_flood(g_floods++);
   if(!(q->buf = malloc(blklen))) {
     free(q);
     return NULL;
@@ -225,6 +326,11 @@ int read_queue_wait(read_queue* q, int slot, long seq, DWORD timeout_ms,
     memcpy(q->buf, empty, sizeof empty);
     *got = sizeof empty;
     return READ_SHORT;
+  }
+  if(load_image_file()) {
+    image_line(q->kind, q->buf, q->blklen);
+    *got = q->blklen;
+    return READ_FULL;
   }
   memset(q->buf, 0x01, q->blklen);
   q->buf[0] = (BYTE)(g_lines++ & 0x7f);

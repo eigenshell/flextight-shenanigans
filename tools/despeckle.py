@@ -59,10 +59,10 @@ Known limitations (documented trade-offs, pinned by the test suite):
 
 CLI: despeckle.py input.tif output.tif [--sensitivity N] [--max-defect-size N]
      [--mask-out path]   (TIFF and PNG, 8- or 16-bit, gray or RGB; the
-     codecs below are minimal-baseline, stdlib-only, following the zero-dependency
-     approach of flextight/fff.py — they handle single-strip uncompressed
-     TIFF and non-interlaced PNG with all five scanline filters, which covers
-     what this pipeline writes and the files scanner tooling emits.)
+     codecs below are minimal-baseline, stdlib-only, zero-dependency — they
+     handle single-strip uncompressed TIFF and non-interlaced PNG with all
+     five scanline filters, which covers what this pipeline writes and the
+     files scanner tooling emits.)
 """
 
 from __future__ import annotations
@@ -315,7 +315,7 @@ def despeckle(
 _TIFF_MAGIC_LE = b"II*\x00"
 _TIFF_TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8}
 
-# Tag numbers, pinned from TIFF 6.0 (same authority as flextight/fff.py).
+# Tag numbers, pinned from TIFF 6.0.
 _T_WIDTH = 256
 _T_HEIGHT = 257
 _T_BITS_PER_SAMPLE = 258

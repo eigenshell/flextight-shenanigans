@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * ftio.h — ftpoc's OS layer: the scanner transport and the few OS calls
+ * ftio.h — ft's OS layer: the scanner transport and the few OS calls
  * around it. One header, two implementations:
  *
  *   ftio_win.c    Windows: the scsiscan.sys 44-byte SRB + ioctl 0x190012
@@ -9,8 +9,8 @@
  *
  * Everything that decides WHAT goes on the wire (CDBs, descriptors, the
  * loader-vs-microcode choice, the flood's line counting) stays in
- * ftpoc.c; this layer only moves the bytes and reports how it went, in
- * ftpoc's own codes (scsi_send_command: bytes, or -1 rejected, -2 timed out, -3
+ * ft/main.c; this layer only moves the bytes and reports how it went, in
+ * ft's own codes (scsi_send_command: bytes, or -1 rejected, -2 timed out, -3
  * completed with an error).
  */
 #ifndef FTIO_H
@@ -109,7 +109,7 @@ int replace_file(const char* tmp, const char* path);
 /* Free bytes for the caller in dir (NULL: the current directory): 0, or
  * -1 (os_error_text says why). */
 int disk_free_bytes(const char* dir, double* bytes);
-/* The last OS error, as ftpoc prints it ("GLE=5" / "errno 13: ..."). */
+/* The last OS error, as ft prints it ("GLE=5" / "errno 13: ..."). */
 const char* os_error_text(void);
 
 io_scanner_handle io_open_candidate(

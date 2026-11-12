@@ -57,20 +57,19 @@ int main(void) {
   {
     static char p[2][FT_UPLOAD_PATH_BYTES], lng[FT_UPLOAD_PATH_BYTES + 8];
     CHECK(strcmp(FT_MICROCODE_FILE, "MICROCOD.3XX") == 0);
-    CHECK(ft_find_microcode_paths("D:\\fw\\m.3xx", "C:\\web\\ftpoc.exe", p) ==
-          1);
+    CHECK(ft_find_microcode_paths("D:\\fw\\m.3xx", "C:\\web\\ft.exe", p) == 1);
     CHECK(strcmp(p[0], "D:\\fw\\m.3xx") == 0);
-    CHECK(ft_find_microcode_paths("", "C:\\web\\ftpoc.exe", p) == 0);
-    CHECK(ft_find_microcode_paths("C:\\web\\ftpoc.exe", NULL, p) == 1);
+    CHECK(ft_find_microcode_paths("", "C:\\web\\ft.exe", p) == 0);
+    CHECK(ft_find_microcode_paths("C:\\web\\ft.exe", NULL, p) == 1);
     CHECK(ft_find_microcode_paths(
-            NULL, "c:\\flextight_shenanigans\\web\\ftpoc.exe", p) == 2);
+            NULL, "c:\\flextight_shenanigans\\web\\ft.exe", p) == 2);
     CHECK(strcmp(p[0], "c:\\flextight_shenanigans\\web\\MICROCOD.3XX") == 0);
     CHECK(strcmp(p[1], "MICROCOD.3XX") == 0);
-    CHECK(ft_find_microcode_paths(NULL, "/opt/ft/bin/ftpoc", p) == 2);
+    CHECK(ft_find_microcode_paths(NULL, "/opt/ft/bin/ft", p) == 2);
     CHECK(strcmp(p[0], "/opt/ft/bin/MICROCOD.3XX") == 0);
-    CHECK(ft_find_microcode_paths(NULL, "C:\\a/b\\ftpoc.exe", p) == 2);
+    CHECK(ft_find_microcode_paths(NULL, "C:\\a/b\\ft.exe", p) == 2);
     CHECK(strcmp(p[0], "C:\\a/b\\MICROCOD.3XX") == 0);
-    CHECK(ft_find_microcode_paths(NULL, "ftpoc.exe", p) == 1);
+    CHECK(ft_find_microcode_paths(NULL, "ft.exe", p) == 1);
     CHECK(strcmp(p[0], "MICROCOD.3XX") == 0);
     CHECK(ft_find_microcode_paths(NULL, NULL, p) == 1);
     CHECK(strcmp(p[0], "MICROCOD.3XX") == 0);

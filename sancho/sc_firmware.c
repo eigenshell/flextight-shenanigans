@@ -9,7 +9,7 @@
 #include <string.h>
 
 #include "../ftio/ftio.h"
-#include "../libft/ft_upload.h"
+#include "ft_upload.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
 
@@ -28,7 +28,7 @@
 /* the loader's D800 page: what FlexColor reads before the chunks */
 #define LOADER_PAGE_LENGTH 0x42
 
-/* --microcode PATH (NULL: beside ftpoc.exe, then the current directory) */
+/* --microcode PATH (NULL: beside ft.exe, then the current directory) */
 const char* g_microcode;
 
 int32_t sc_find_microcode(char* path, size_t cap,
@@ -48,7 +48,7 @@ int32_t sc_find_microcode(char* path, size_t cap,
     if(file != NULL) fclose(file);
   }
 
-  sc_say(message, SC_MESSAGE_ERROR, "ftpoc: no microcode file. Tried:\n");
+  sc_say(message, SC_MESSAGE_ERROR, "ft: no microcode file. Tried:\n");
   for(uint32_t i = 0; i < count; i++) {
     /* the last candidate is the current directory, unless --microcode
      * named the file */
@@ -61,8 +61,7 @@ int32_t sc_find_microcode(char* path, size_t cap,
            "  (--microcode: empty or too long a path)\n");
   }
   sc_say(message, SC_MESSAGE_ERROR,
-         "Put %s beside ftpoc.exe or give --microcode PATH.\n",
-         FT_MICROCODE_FILE);
+         "Put %s beside ft.exe or give --microcode PATH.\n", FT_MICROCODE_FILE);
   return -1;
 }
 
@@ -98,7 +97,7 @@ static int32_t await_microcode(sc_message_function* message,
     sleep_ms(AWAIT_PROBE_MS);
   }
   sc_say(message, SC_MESSAGE_ERROR,
-         "ftpoc: the microcode did not answer within 30 s of the upload\n"
+         "ft: the microcode did not answer within 30 s of the upload\n"
          "(only the loader, or nothing). Power the scanner off (>= 10 s) and\n"
          "on, then retry.\n");
   return -1;

@@ -1,19 +1,19 @@
+# Test environment only: the pytest suite under tests/ (it drives the C
+# builds and tools/*.py). No Python package is built or installed.
 [project]
-name = "flextight"
+name = "ft"
 version = "0.1.0"
-description = "Linux driver and tooling for Imacon/Hasselblad Flextight SCSI scanners"
+description = "Test environment for ft, ftdev, libft, sancho and quixote"
 requires-python = ">=3.10"
 license = "GPL-2.0-or-later"
 license-files = ["LICENSE"]
 
-[project.scripts]
-flextight = "flextight.cli:main"
-
 [project.optional-dependencies]
 test = ["rawpy", "numpy", "opencv-python-headless"]
 
+[tool.uv]
+package = false
+
 [tool.pytest.ini_options]
-pythonpath = ["src", "."]
+pythonpath = ["."]
 testpaths = ["tests"]
-markers = ["hardware: requires attached scanner"]
-addopts = "-m 'not hardware'"

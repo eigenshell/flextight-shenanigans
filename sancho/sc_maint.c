@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "../ftio/ftio.h"
-#include "../libft/ft_maint.h"
+#include "ft_maint.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
 

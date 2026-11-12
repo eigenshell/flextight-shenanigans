@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The web page's engine (tools/ftweb) makes the CLI's JPEGs: ftweb_cli
+"""The web page's engine (quixote/engine) makes the CLI's JPEGs: ftweb_cli
 (the engine driven from files) against ftdev cut + ftdev print --roll on
 synthetic window scans, one frame a call (the engine balances each frame
 on its own: per-frame balance); and the engine compiled to wasm32 makes
@@ -17,8 +17,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 LIBFT = ROOT / "libft"
-FTDEV = ROOT / "tools" / "ftdev"
-FTWEB = ROOT / "tools" / "ftweb"
+FTDEV = ROOT / "ftdev"
+FTWEB = ROOT / "quixote" / "engine"
 needs_cc = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None,
     reason="needs make and a C compiler")
@@ -47,6 +47,14 @@ def tools():
     make("-C", FTWEB)
     make("-C", LIBFT, "test/window_dump")
     return FTDEV / "ftdev", FTWEB / "ftweb_cli"
+
+
+@needs_cc
+def test_version(tools):
+    # pinned: the release name is a wire literal
+    r = subprocess.run([str(tools[1]), "--version"], capture_output=True,
+                       text=True)
+    assert (r.returncode, r.stdout) == (0, "ftweb 1.0.0-alpha1\n")
 
 
 def windows(d):

@@ -8,7 +8,7 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "flextight"
+name = "ft"
 version = "0.1.0"
 source = { virtual = "." }
 

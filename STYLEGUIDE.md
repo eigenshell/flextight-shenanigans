@@ -3,7 +3,7 @@
 Write code that a beginner can read top to bottom and understand without
 looking anything up. When in doubt, choose the longer, plainer version.
 
-The examples come from our own code (sancho/, libft/ft_endian.c).
+The examples come from our own code (sancho/, libft/core/ft_endian.c).
 
 
 ## 1. Names

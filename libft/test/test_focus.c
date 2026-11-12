@@ -412,5 +412,17 @@ int main(void) {
     CHECK(ft_fit_lens(Mbad, C, L, 8, &l, &rc, &rl) == -1);
     CHECK(l.film_steps == ft_lens_default.film_steps);
   }
+  /* ft_get_lens_at: pinned to ft's old lens_at (charz.txt), the same
+   * code and flags, so exact */
+  {
+    ft_lens l = ft_lens_default;
+    double c = 0, o = 0;
+    ft_get_lens_at(&l, 0.5, &c, &o);
+    CHECK(c == -1825595190.7320309);
+    CHECK(o == -1825545404.430156);
+    ft_get_lens_at(&l, 3150.0, &c, &o);
+    CHECK(c == 462680.41570857842);
+    CHECK(o == 860813.2270745784);
+  }
   return TEST_DONE();
 }

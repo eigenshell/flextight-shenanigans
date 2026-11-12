@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../libft/ft_upload.h"
+#include "ft_upload.h"
 #include "sancho.h"
 #include "sc_internal.h"
 

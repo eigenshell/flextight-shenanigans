@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * ftio_win.c — ftpoc's OS layer on Windows (ftio.h).
+ * ftio_win.c — ft's OS layer on Windows (ftio.h).
  *
  * Talks to the scanner directly through the Microsoft scsiscan.sys driver,
  * replicating the exact 44-byte SRB + ioctl 0x190012 transport that
  * FlexColor.exe uses (validated against 67k+ hooked DeviceIoControl calls,
- * sessions 2-6). Moved here unchanged from ftpoc.c.
+ * sessions 2-6). Moved here unchanged from ftpoc.c (now ft/main.c).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -27,7 +27,7 @@ static BYTE g_srb_status;
 static BYTE g_sense[14];
 
 static void die(const char* what) {
-  fprintf(stderr, "ftpoc: %s failed, GetLastError=%lu\n", what, GetLastError());
+  fprintf(stderr, "ft: %s failed, GetLastError=%lu\n", what, GetLastError());
   exit(1);
 }
 
@@ -149,7 +149,7 @@ const char* scsi_error_text(int r) {
   return buf;
 }
 
-/* Pipelined flood (ftpoc.c read_flood): each slot owns its SRB (the
+/* Pipelined flood (ft/main.c read_flood): each slot owns its SRB (the
  * driver writes status/sense back through pointers into it), buffer,
  * event and OVERLAPPED; the port driver issues the queued requests
  * back-to-back. */
