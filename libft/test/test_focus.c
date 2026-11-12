@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ft_focus.h"
+#include "ft_focus_io.h"
 #include "test/ftest.h"
 
 int main(void) {

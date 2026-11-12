@@ -23,14 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_stats.h"
+
 #define PI 3.14159265358979323846
-/* all channels above: open beam */
-#define OPEN_TRANSMITTANCE 0.85f
-/* All channels below: holder metal (or Dmax). Metal reads ~0.0006-0.0014
- * per channel with noise on the hardware (2026-10-12); at 0.005, 95 % of
- * its pixels count, against at most 14 % on any colour-negative film line.
- * Slide Dmax lines can be as dark: hole-row light keeps them film. */
-#define METAL_TRANSMITTANCE 0.005f
 /* a line is open / metal when this share of it is */
 #define LINE_SHARE 0.80
 /* the open share of a line that marks hole rows */
@@ -201,15 +196,15 @@ static const float* get_pixel(const float* transmittance, int32_t pixels,
 }
 
 static bool is_open(const float* pixel) {
-  return pixel[0] > OPEN_TRANSMITTANCE &&
-         pixel[1] > OPEN_TRANSMITTANCE &&
-         pixel[2] > OPEN_TRANSMITTANCE;
+  return pixel[0] > FT_OPEN_TRANSMITTANCE &&
+         pixel[1] > FT_OPEN_TRANSMITTANCE &&
+         pixel[2] > FT_OPEN_TRANSMITTANCE;
 }
 
 static bool is_dark(const float* pixel) {
-  return pixel[0] < METAL_TRANSMITTANCE &&
-         pixel[1] < METAL_TRANSMITTANCE &&
-         pixel[2] < METAL_TRANSMITTANCE;
+  return pixel[0] < FT_METAL_TRANSMITTANCE &&
+         pixel[1] < FT_METAL_TRANSMITTANCE &&
+         pixel[2] < FT_METAL_TRANSMITTANCE;
 }
 
 /* the open-beam share of line across the image band */
@@ -229,77 +224,15 @@ static pixel_state get_state(const detector* d, int32_t line, int32_t column) {
   return (pixel_state)d->states[(int64_t)raw_line * d->pixels + column];
 }
 
-/* The k-th smallest of values[0..count), by quickselect (Hoare
- * partition). Reorders values. */
-static double select_kth_float(float* values, int64_t count, int64_t k) {
-  int64_t low = 0;
-  int64_t high = count - 1;
-  while(low < high) {
-    float pivot = values[(low + high) / 2];
-    int64_t left = low;
-    int64_t right = high;
-    while(left <= right) {
-      while(values[left] < pivot) left++;
-      while(values[right] > pivot) right--;
-      if(left <= right) {
-        float swap = values[left];
-        values[left] = values[right];
-        values[right] = swap;
-        left++;
-        right--;
-      }
-    }
-    /* keep searching only the side that holds position k */
-    if(k <= right) {
-      high = right;
-    } else if(k >= left) {
-      low = left;
-    } else {
-      break;
-    }
-  }
-  return values[k];
-}
-
-/* the same as select_kth_float, for doubles */
-static double select_kth_double(double* values, int32_t count, int32_t k) {
-  int32_t low = 0;
-  int32_t high = count - 1;
-  while(low < high) {
-    double pivot = values[(low + high) / 2];
-    int32_t left = low;
-    int32_t right = high;
-    while(left <= right) {
-      while(values[left] < pivot) left++;
-      while(values[right] > pivot) right--;
-      if(left <= right) {
-        double swap = values[left];
-        values[left] = values[right];
-        values[right] = swap;
-        left++;
-        right--;
-      }
-    }
-    if(k <= right) {
-      high = right;
-    } else if(k >= left) {
-      low = left;
-    } else {
-      break;
-    }
-  }
-  return values[k];
-}
-
 /* The median and the noise (1.4826 x MAD) of values[0..count).
  * Reorders values. */
 static void get_median_and_noise(float* values, int64_t count, double* median,
                                  double* noise) {
-  *median = select_kth_float(values, count, count / 2);
+  *median = (double)ft_select_kth_float(values, count, count / 2);
   for(int64_t index = 0; index < count; index++) {
     values[index] = (float)fabs(values[index] - *median);
   }
-  *noise = MAD_TO_SIGMA * select_kth_float(values, count, count / 2);
+  *noise = MAD_TO_SIGMA * (double)ft_select_kth_float(values, count, count / 2);
 }
 
 /* The widest run of indexes in [0, count) with low <= values[i] < high,
@@ -536,7 +469,7 @@ static int32_t measure_base_levels(const detector* d, const uint8_t* halo,
       int64_t position = is_negative ? (int64_t)(sample_count * 0.99)
                                      : (int64_t)(sample_count * 0.01);
       double extreme =
-        select_kth_float(samples[channel], sample_count, position);
+        (double)ft_select_kth_float(samples[channel], sample_count, position);
       double low = is_negative ? extreme * pow(10, -0.1) : 0;
       double high = is_negative ? 2 : extreme * pow(10, 0.1);
       int64_t kept = 0;
@@ -576,12 +509,12 @@ static int32_t measure_base_levels(const detector* d, const uint8_t* halo,
       scratch[segment] = segment_bases[segment * 3 + channel];
     }
     base[channel] =
-      (float)select_kth_double(scratch, segment_count, segment_count / 2);
+      (float)ft_select_kth_double(scratch, segment_count, segment_count / 2);
     for(int32_t segment = 0; segment < segment_count; segment++) {
       scratch[segment] = segment_noises[segment * 3 + channel];
     }
     noise[channel] =
-      select_kth_double(scratch, segment_count, segment_count / 2);
+      ft_select_kth_double(scratch, segment_count, segment_count / 2);
   }
 
   /* per line: linear between the segment centres */
@@ -735,7 +668,7 @@ static int32_t fit_line_robustly(const double* x, const double* y,
     for(int32_t index = 0; index < count; index++) {
       residuals[index] = fabs(y[index] - intercept);
     }
-    rms = MAD_TO_SIGMA * select_kth_double(residuals, count, count / 2);
+    rms = MAD_TO_SIGMA * ft_select_kth_double(residuals, count, count / 2);
     free(residuals);
   }
   for(uint32_t iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
@@ -862,8 +795,9 @@ static bool fit_edge(const detector* d, const gap* the_gap, int32_t direction,
   for(int32_t index = 0; index < point_count; index++)
     scratch[index] = y[index];
   int32_t inlier_count = fit_line_robustly(
-    x, y, point_count, select_kth_double(scratch, point_count, point_count / 2),
-    clip, false, is_inlier, &intercept, &fitted_slope, &rms);
+    x, y, point_count,
+    ft_select_kth_double(scratch, point_count, point_count / 2), clip, false,
+    is_inlier, &intercept, &fitted_slope, &rms);
   if(inlier_count >= EDGE_FOUND_SHARE * column_count &&
      rms * d->mm_per_line <= EDGE_RMS_MM) {
     is_found = true;
@@ -880,8 +814,9 @@ static bool fit_edge(const detector* d, const gap* the_gap, int32_t direction,
   int32_t start_position =
     direction < 0 ? point_count * 9 / 10 : point_count / 10;
   inlier_count = fit_line_robustly(
-    x, y, point_count, select_kth_double(scratch, point_count, start_position),
-    clip, true, is_inlier, &intercept, &fitted_slope, &rms);
+    x, y, point_count,
+    ft_select_kth_double(scratch, point_count, start_position), clip, true,
+    is_inlier, &intercept, &fitted_slope, &rms);
   /* the points past the line, on the gap side */
   int32_t beyond_count = 0;
   for(int32_t index = 0; index < point_count; index++) {
@@ -1501,7 +1436,8 @@ int32_t ft_detect_frames(const float* transmittance, uint32_t lines,
       }
     }
     if(slope_count > 0) {
-      double median = select_kth_double(slopes, slope_count, slope_count / 2);
+      double median =
+        ft_select_kth_double(slopes, slope_count, slope_count / 2);
       if(fabs(median) > tan(MIN_TILT_DEGREES * PI / 180)) {
         d->tilt_tangent = median;
         trusted_count = analyse_gaps(d);
@@ -1567,12 +1503,6 @@ cleanup:
   return result;
 }
 
-static double clamp(double value, double low, double high) {
-  if(value < low) return low;
-  if(value > high) return high;
-  return value;
-}
-
 /* Windows are clamped to the holder's crop limits: the preview reaches
  * past them (across 0.92..33.14 mm, along ~232 mm), so sprockets-in
  * windows and frames cut by the strip end would otherwise fail
@@ -1593,7 +1523,7 @@ void ft_convert_layout_to_job(const ft_layout* layout, const ft_holder* holder,
     /* A channel may exceed T = 1, and -log10(FT_TRANSMITTANCE_FLOOR) is a
      * hair above 4.5; the job reader accepts [0, 4.5] only. */
     job->film_base_density[channel] =
-      clamp(-log10(transmittance), 0, MAX_FILM_BASE_DENSITY);
+      ft_clamp(-log10(transmittance), 0, MAX_FILM_BASE_DENSITY);
   }
   job->has_film_base = true;
   for(uint32_t index = 0; index < layout->frame_count && index < FT_MAX_FRAMES;
@@ -1605,10 +1535,11 @@ void ft_convert_layout_to_job(const ft_layout* layout, const ft_holder* holder,
       has_sprockets ? layout->holes_start_mm : detected->across_start_mm;
     double across_end =
       has_sprockets ? layout->holes_end_mm : detected->across_end_mm;
-    double along_start = clamp(detected->start_mm, 0, holder->scan_length_mm);
-    double along_end = clamp(detected->end_mm, 0, holder->scan_length_mm);
-    across_start = clamp(across_start, 0, holder->scan_width_mm);
-    across_end = clamp(across_end, 0, holder->scan_width_mm);
+    double along_start =
+      ft_clamp(detected->start_mm, 0, holder->scan_length_mm);
+    double along_end = ft_clamp(detected->end_mm, 0, holder->scan_length_mm);
+    across_start = ft_clamp(across_start, 0, holder->scan_width_mm);
+    across_end = ft_clamp(across_end, 0, holder->scan_width_mm);
     frame->index = detected->index;
     frame->type = detected->type;
     frame->is_included = true;

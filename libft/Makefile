@@ -8,10 +8,10 @@ include libft.mk
 override CFLAGS += $(LIBFT_INC) -I.
 CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c core/ft_focus.c \
   core/ft_focus_io.c core/ft_plan.c core/ft_preview.c core/ft_maint.c core/ft_upload.c \
-  core/ft_progress.c core/ft_image.c core/ft_detect.c core/ft_job.c core/ft_job_io.c
+  core/ft_progress.c core/ft_image.c core/ft_detect.c core/ft_job.c core/ft_job_io.c \
+  core/ft_text.c core/ft_stats.c
 CODEC = codec/ft_zip.c codec/ft_png.c codec/ft_tiff_ifd.c codec/ft_tiff.c codec/ft_dng.c \
   codec/ft_dng_io.c codec/ft_jpeg.c codec/ft_jpeg_io.c codec/ft_icc.c codec/ft_output.c codec/ft_out.c
-# science/ft_draw_frames.c is not built (an unfinished rewrite, C23)
 SCIENCE = science/ft_calib.c science/ft_stream.c science/ft_stream_detect.c science/ft_develop.c \
   science/ft_curve.c science/ft_density.c science/ft_render.c science/ft_render_auto.c \
   science/ft_resize.c science/ft_atrous.c science/ft_noise_model.c science/ft_nr.c \
@@ -24,7 +24,7 @@ PLAN = plan/ft_dplan.c plan/ft_dmax.c plan/ft_share.c plan/ft_share_cut.c \
 SRC = $(CORE) $(CODEC) $(SCIENCE) $(PLAN)
 OBJ = $(SRC:.c=.o)
 ARCHIVES = libft.a libft_core.a libft_codec.a libft_science.a libft_plan.a
-TESTS = test/test_ft test/test_geom test/test_focus test/test_calib test/test_job test/test_png test/test_detect test/test_preview test/test_plan test/test_dmax test/test_maint test/test_upload test/test_develop test/test_curve test/test_render test/test_render_auto test/test_tiff test/test_density test/test_stream test/test_dplan test/test_detail test/test_share test/test_share_cut test/test_dng test/test_output test/test_icc test/test_resize test/test_jpeg test/test_icc_linear test/test_atrous test/test_noise_model test/test_nr test/test_sharpen test/test_look test/test_print test/test_frontier test/test_lut3d test/test_emulsion test/test_print_file test/test_progress test/test_jpeg_ref test/test_zip test/test_share_print test/test_stream_detect test/test_ring test/test_job_window test/test_detail_job test/test_share_job test/test_sharpness test/test_version
+TESTS = test/test_ft test/test_geom test/test_focus test/test_calib test/test_job test/test_png test/test_detect test/test_preview test/test_plan test/test_dmax test/test_maint test/test_upload test/test_develop test/test_curve test/test_render test/test_render_auto test/test_tiff test/test_density test/test_stream test/test_dplan test/test_detail test/test_share test/test_share_cut test/test_dng test/test_output test/test_icc test/test_resize test/test_jpeg test/test_icc_linear test/test_atrous test/test_noise_model test/test_nr test/test_sharpen test/test_look test/test_print test/test_frontier test/test_lut3d test/test_emulsion test/test_print_file test/test_progress test/test_jpeg_ref test/test_zip test/test_share_print test/test_stream_detect test/test_ring test/test_job_window test/test_detail_job test/test_share_job test/test_sharpness test/test_version test/test_text test/test_stats
 # the render core, the 2b encoders, the share planner, the output colour
 # units, the NR / sharpen units, looks and the print chain also build for
 # the browser (WASM): libm and mem* only
@@ -35,7 +35,7 @@ PURE = science/ft_curve.o science/ft_render.o science/ft_render_auto.o \
        science/ft_nr.o science/ft_sharpen.o science/ft_look.o \
        science/ft_print.o science/ft_pm_classic.o science/ft_pm_stock.o \
        science/ft_pm_frontier.o science/ft_pm_lut3d.o science/ft_emulsion.o \
-       science/ft_print_file.o core/ft_endian.o
+       science/ft_print_file.o core/ft_endian.o core/ft_text.o core/ft_stats.o
 # lcms2 is a test oracle only: libft itself never links it
 LCMS_LIBS ?= $(shell pkg-config --libs lcms2 2>/dev/null || echo -llcms2)
 # libjpeg-turbo is a test oracle only (test_jpeg, test_jpeg_ref): libft's

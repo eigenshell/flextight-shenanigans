@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ft_atrous.h"
+#include "ft_stats.h"
 
 /* the blocks the noise sigma is measured in */
 #define BLOCK 32
@@ -73,39 +74,12 @@ void ft_unstabilise_variance(const float* stabilised, size_t count,
   }
 }
 
-/* The k-th smallest of values[0..count), by quickselect (Hoare
- * partition). Reorders values. */
-static float select_kth(float* values, int64_t count, int64_t k) {
-  int64_t low = 0;
-  int64_t high = count - 1;
-  while(low < high) {
-    float pivot = values[low + (high - low) / 2];
-    int64_t left = low;
-    int64_t right = high;
-    while(left <= right) {
-      while(values[left] < pivot) left++;
-      while(values[right] > pivot) right--;
-      if(left <= right) {
-        float swap = values[left];
-        values[left] = values[right];
-        values[right] = swap;
-        left++;
-        right--;
-      }
-    }
-    if(k <= right) {
-      high = right;
-    } else if(k >= left) {
-      low = left;
-    } else {
-      break;
-    }
-  }
-  return values[k];
-}
-
-double ft_measure_noise_sigma(const float* plane, uint32_t width,
-                              uint32_t height, void* scratch) {
+/* The noise sigma of a width x height plane: MAD / 0.6745 of the finest
+ * a-trous scale over the flattest quarter of its 32 x 32 blocks (by the
+ * energy of scale 2, so edges and texture do not count), divided by
+ * FT_ATROUS_NOISE_STD[0]. scratch: 4 planes. */
+static double measure_noise_sigma(const float* plane, uint32_t width,
+                                  uint32_t height, void* scratch) {
   size_t pixel_count = (size_t)width * height;
   float* smooth1 = scratch;
   float* smooth2 = smooth1 + pixel_count;
@@ -141,7 +115,8 @@ double ft_measure_noise_sigma(const float* plane, uint32_t width,
   }
   /* the flattest quarter (or all, with fewer than 4 blocks) */
   int64_t kept_blocks = block_count < 4 ? block_count : block_count / 4;
-  float cut = select_kth(energies + block_count, block_count, kept_blocks - 1);
+  float cut =
+    ft_select_kth_float(energies + block_count, block_count, kept_blocks - 1);
   /* |the finest scale| of the kept blocks into smooth3 (no longer
    * needed) */
   int64_t sample_count = 0;
@@ -159,7 +134,7 @@ double ft_measure_noise_sigma(const float* plane, uint32_t width,
       }
     }
   }
-  return select_kth(smooth3, sample_count, sample_count / 2) /
+  return ft_select_kth_float(smooth3, sample_count, sample_count / 2) /
          MAD_TO_SIGMA_DIVISOR /
          FT_ATROUS_NOISE_STD[0];
 }
@@ -177,7 +152,7 @@ void ft_estimate_noise_profile(const float* pixels, uint32_t width,
       plane[index] = clean(pixels[3 * index + channel]);
     }
     double sigma =
-      ft_measure_noise_sigma(plane, width, height, plane + pixel_count);
+      measure_noise_sigma(plane, width, height, plane + pixel_count);
     profile[2 * channel] = 0;
     profile[2 * channel + 1] = sigma * sigma;
   }
@@ -200,8 +175,7 @@ double ft_measure_grain_sigma(const float* pixels, uint32_t width,
                                 get_density(pixels[3 * index + 2])) *
                                INVERSE_SQRT3);
   }
-  return ft_measure_noise_sigma(luminance, width, height,
-                                luminance + pixel_count);
+  return measure_noise_sigma(luminance, width, height, luminance + pixel_count);
 }
 
 /* the opponent planes Y, C1, C2 of three channel values, at index */

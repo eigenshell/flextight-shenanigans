@@ -15,9 +15,6 @@
 #include "ftio.h"
 #include "sancho.h"
 
-/* SCSI command timeout (main.c, load.c, cmd_scanner.c) */
-#define TIMEOUT_MS 5000
-
 /* Lens and CCD positions (BE u32, motor steps; 2026-10-12 sweep): moving
  * either one changes magnification and focus, and with them the white
  * level (fewer CCD pixels per mm of film collect more light). Neither is an
@@ -54,7 +51,7 @@ int cli_write_strip_png(const char* path, const float* t, int lines, int px,
 
 /* load.c */
 extern ft_lens g_lens;
-void cli_save_faul(const char* path);
+void cli_save_faul(const char* path, const BYTE* table, uint32_t length);
 void* cli_load_file(const char* path, long* size);
 long cli_meta_long(const char* scan, const char* key);
 float* cli_load_corrected(const char* scan, int px, int bin, int x,
@@ -101,11 +98,14 @@ int cli_read_pages(int verbose);
 int cli_cmd_live(int argc, char** argv);
 int cli_cmd_grab(long blocks, WORD blklen, const char* out);
 int cli_cmd_getwin(void);
+
+/* microcode.c: --microcode PATH (NULL: beside the program, then the
+ * current directory) */
+extern const char* g_microcode;
 int cli_cmd_upload(const char* file);
 int cli_auto_upload(void);
 
 /* run_scan.c */
-extern const BYTE END_WIN[84];
 extern long g_ccd, g_optic;
 extern int g_lamp;
 int cli_pos_ok(long a, long b);

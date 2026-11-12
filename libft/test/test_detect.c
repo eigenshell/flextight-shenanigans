@@ -5,6 +5,7 @@
 #include "ft_detect.h"
 #include "ft_holder.h"
 #include "ft_job.h"
+#include "ft_job_io.h"
 #include "test/ftest.h"
 #include "test/synth.h"
 

@@ -8,31 +8,21 @@
 
 #include "cli_internal.h"
 #include "ft_calib.h"
-#include "sc_internal.h"
+#include "ft_focus_io.h"
+#include "ft_job_io.h"
 
 /* Save the device's Faul Pixs table (e0 @ 0x400, 318 B; ASCII, per
- * channel a "100 0" line then "<ccd pixel>\t<+999 | -n>" lines) so the
- * host can interpolate the defective CCD pixels, as FlexColor does. */
-void cli_save_faul(const char* path) {
-  BYTE cdb[10], buf[0x13e];
+ * channel a "100 0" line then "<ccd pixel>\t<+999 | -n>" lines; sancho
+ * reads it during a scan) so the host can interpolate the defective CCD
+ * pixels, as FlexColor does. */
+void cli_save_faul(const char* path, const BYTE* table, uint32_t length) {
   FILE* f;
-  int r;
-  memcpy(cdb, CDB_PAGE, 10);
-  cdb[2] = 0xe0;
-  cdb[4] = 0x04;
-  cdb[7] = 0x01;
-  cdb[8] = 0x3e;
-  r = scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buf, sizeof buf, TIMEOUT_MS);
-  if(r < 0) {
-    printf("Faul Pixs: %s\n", scsi_error_text(r));
-    return;
-  }
   f = fopen(path, "wb");
   if(!f) {
     perror(path);
     return;
   }
-  fwrite(buf, 1, (size_t)r, f);
+  fwrite(table, 1, (size_t)length, f);
   fclose(f);
 }
 

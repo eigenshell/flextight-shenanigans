@@ -7,7 +7,7 @@
 #include "sancho.h"
 #include "sc_internal.h"
 
-uint8_t g_inq[96];
+uint8_t g_inq[SC_KEPT_INQUIRY_LENGTH];
 int32_t g_inq_n;
 
 typedef enum {
@@ -126,4 +126,9 @@ void sc_close_scanner(scanner_info* info) {
     scanner_close(info->device_handle);
     info->device_handle = NO_SCANNER;
   }
+}
+
+int32_t sc_get_kept_inquiry(uint8_t response[SC_KEPT_INQUIRY_LENGTH]) {
+  memcpy(response, g_inq, sizeof g_inq);
+  return g_inq_n;
 }

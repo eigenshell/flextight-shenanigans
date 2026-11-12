@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* ft_sharpness: pinned to ft's old green_sharpness and textured_band
- * (values from the pre-split ftpoc code, characterization run,
+ * (values from the pre-split ft code, characterization run,
  * 2026-11-11; the same code and flags, so exact ==). The strip is
  * strip_raw's synth recipe: 5 full frames at 4 + 38 k mm, 36 mm long, on
  * the standard preview's axes, frames from ft_detect_frames. */

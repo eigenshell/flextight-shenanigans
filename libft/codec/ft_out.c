@@ -14,6 +14,12 @@
 /* the quick-look PNG's gamma */
 #define PREVIEW_GAMMA 2.2
 
+/* Write an 8-bit PNG for a quick look: gamma 2.2 transmittance, not
+ * inverted. Returns 0, or -1 with error filled. The table below names it
+ * before its body. */
+static int32_t write_preview_png(const char* path, const ft_image* image,
+                                 ft_err* error);
+
 static const ft_writer WRITERS[] = {
   {.name = "dng",
    .extension = ".dng",
@@ -22,7 +28,7 @@ static const ft_writer WRITERS[] = {
   {.name = "png",
    .extension = ".png",
    .description = "8-bit preview, gamma 2.2, not inverted",
-   .write = ft_write_preview_png},
+   .write = write_preview_png},
   {.name = "positive",
    .extension = "_positive.png",
    .description =
@@ -41,8 +47,8 @@ const ft_writer* ft_find_writer(const char* name) {
   return NULL;
 }
 
-int32_t ft_write_preview_png(const char* path, const ft_image* image,
-                             ft_err* error) {
+static int32_t write_preview_png(const char* path, const ft_image* image,
+                                 ft_err* error) {
   if(image->pixels == NULL || image->width < 1 || image->height < 1) {
     return ft_fail(error, "png: empty image");
   }

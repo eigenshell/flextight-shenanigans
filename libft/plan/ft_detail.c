@@ -14,6 +14,7 @@
 #include "ft_detect.h"
 #include "ft_geom.h"
 #include "ft_icc.h"
+#include "ft_stats.h"
 #include "ft_stream.h"
 #include "ft_tiff.h"
 
@@ -429,14 +430,6 @@ static const ft_detected_frame* match_frame(const ft_layout* layout,
   return best;
 }
 
-/* qsort's comparison: ascending doubles */
-static int compare_doubles(const void* first, const void* second) {
-  double a = *(const double*)first;
-  double b = *(const double*)second;
-  if(a < b) return -1;
-  return a > b ? 1 : 0;
-}
-
 /* Write a frame's sidecar <path>.txt. Returns false on an error. */
 static bool write_sidecar(const ft_detail* detail, uint32_t index,
                           const ft_detail_frame_result* frame) {
@@ -626,7 +619,7 @@ int32_t ft_close_detail(ft_detail* detail, ft_detail_result* result,
   }
   double median_shift_mm = 0;
   if(match_count > 0) {
-    qsort(shifts, match_count, sizeof shifts[0], compare_doubles);
+    qsort(shifts, match_count, sizeof shifts[0], ft_compare_doubles);
     if(match_count % 2 == 1) {
       median_shift_mm = shifts[match_count / 2];
     } else {

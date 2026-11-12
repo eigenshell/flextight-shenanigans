@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ft_job.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
@@ -14,6 +13,7 @@
 
 #include "ft_holder.h"
 #include "ft_plan.h"
+#include "ft_text.h"
 
 /* the words in the file, in the order of their enums */
 static const char* const FRAME_TYPE_WORDS[] = {"full", "half", "panorama",
@@ -231,17 +231,6 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity) {
   return buffer.length;
 }
 
-/* Cut white space from both ends of text, in place. */
-static char* trim(char* text) {
-  while(isspace((unsigned char)*text)) text++;
-  char* end = text + strlen(text);
-  while(end > text && isspace((unsigned char)end[-1])) {
-    end--;
-    *end = '\0';
-  }
-  return text;
-}
-
 /* The parsers below return true when value was well formed and fill
  * *out; false leaves *out as it may be. */
 
@@ -257,13 +246,6 @@ static bool parse_yes_no(const char* value, bool* out) {
   return false;
 }
 
-/* a finite decimal number, nothing after it but white space */
-static bool parse_number(const char* value, double* out) {
-  char* end;
-  *out = strtod(value, &end);
-  return end != value && *trim(end) == '\0' && isfinite(*out);
-}
-
 /* a whole number, nothing after it but white space */
 static bool parse_integer(const char* value, int64_t* out) {
   char* end;
@@ -271,7 +253,7 @@ static bool parse_integer(const char* value, int64_t* out) {
   /* strtoll: long long is at least 64 bits on every platform */
   long long number = strtoll(value, &end, 10);
   *out = number;
-  return end != value && *trim(end) == '\0' && errno != ERANGE;
+  return end != value && *ft_trim(end) == '\0' && errno != ERANGE;
 }
 
 /* a whole number within minimum..maximum */
@@ -380,7 +362,7 @@ static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
       return parse_integer_in(value, FT_RING_MEGABYTES_MIN,
                               FT_RING_MEGABYTES_MAX, &job->ring_megabytes);
     case STRIP_SHARE:
-      return parse_number(value, &job->share_pixels) &&
+      return ft_parse_number(value, &job->share_pixels) &&
              is_share_in_range(job->share_pixels);
     case STRIP_HALF_FRAMES:
       return parse_yes_no(value, &job->half_frames_at_full_frame_ppi);
@@ -403,7 +385,7 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
     case FRAME_INCLUDE:
       return parse_yes_no(value, &frame->is_included);
     case FRAME_PPI:
-      return parse_number(value, &frame->ppi);
+      return ft_parse_number(value, &frame->ppi);
     case FRAME_WINDOW: {
       char extra;
       bool is_valid = sscanf(value, "%lf %lf %lf %lf %c",
@@ -416,7 +398,7 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
              isfinite(frame->width_mm);
     }
     case FRAME_TILT:
-      return parse_number(value, &frame->tilt_degrees);
+      return ft_parse_number(value, &frame->tilt_degrees);
     case FRAME_SPROCKETS:
       return parse_yes_no(value, &frame->has_sprockets);
     case FRAME_STRAIGHTEN:
@@ -442,7 +424,7 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
     case FRAME_GROUP:
       return parse_integer_in(value, 0, FT_MAX_FRAMES, &frame->group);
     case FRAME_SHARE_PIXELS:
-      return parse_number(value, &frame->share_pixels) &&
+      return ft_parse_number(value, &frame->share_pixels) &&
              is_share_in_range(frame->share_pixels);
   }
   return false;
@@ -513,7 +495,7 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
     /* '#' starts a comment anywhere on the line */
     char* hash = strchr(line, '#');
     if(hash != NULL) *hash = '\0';
-    char* content = trim(line);
+    char* content = ft_trim(line);
     if(content[0] == '\0') continue;
 
     if(content[0] == '[') {
@@ -572,8 +554,8 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
     /* split "key = value" at the '=' */
     *value = '\0';
     value++;
-    char* key = trim(content);
-    value = trim(value);
+    char* key = ft_trim(content);
+    value = ft_trim(value);
 
     int32_t key_index;
     if(is_in_strip) {

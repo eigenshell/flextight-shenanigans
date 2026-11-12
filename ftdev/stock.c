@@ -19,6 +19,7 @@
 
 #include "ft_dng.h"
 #include "share.h"
+#include "util.h"
 
 #define SPREAD_WARN 0.05
 #define FEW_FRAMES 6

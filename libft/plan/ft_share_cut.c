@@ -14,6 +14,7 @@
 #include "ft_holder.h"
 #include "ft_noise_model.h"
 #include "ft_preview.h"
+#include "ft_stats.h"
 
 #define MM_PER_INCH 25.4
 /* the frame type words, in the order of ft_frame_type */
@@ -295,14 +296,6 @@ static int32_t match_frame(const ft_layout* layout,
   return best;
 }
 
-/* qsort's comparison: ascending doubles */
-static int compare_doubles(const void* first, const void* second) {
-  double a = *(const double*)first;
-  double b = *(const double*)second;
-  if(a < b) return -1;
-  return a > b ? 1 : 0;
-}
-
 /* round to the nearest integer, halves up */
 static int64_t round_to_int64(double value) {
   return (int64_t)floor(value + 0.5);
@@ -427,7 +420,7 @@ int32_t ft_cut_share_frames(const uint16_t* raw, uint32_t lines,
   }
   double median_shift = 0;
   if(shift_count > 0) {
-    qsort(shifts, shift_count, sizeof shifts[0], compare_doubles);
+    qsort(shifts, shift_count, sizeof shifts[0], ft_compare_doubles);
     if(shift_count % 2 == 1) {
       median_shift = shifts[shift_count / 2];
     } else {

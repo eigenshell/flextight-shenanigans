@@ -30,8 +30,10 @@
 #include "ft_output.h"
 #include "ft_resize.h"
 #include "ft_share_cut.h"
+#include "ft_share_cut_io.h"
 #include "ft_share_print.h"
 #include "render_flags.h"
+#include "util.h"
 
 static ft_render g_render; /* ~380 KB */
 static ft_edit g_edit;     /* ~100 KB */

@@ -8,6 +8,7 @@
 #include "cli_internal.h"
 #include "ft_plan.h"
 #include "ft_share_cut.h"
+#include "ft_share_cut_io.h"
 #include "ft_share_job.h"
 
 /* frames --share: pick the frames, price every bin (ft_share.h), keep

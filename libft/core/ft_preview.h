@@ -17,8 +17,8 @@
 
 #include <stdint.h>
 
-#include "ft_detect.h"
 #include "ft_focus.h"
+#include "ft_geom.h"
 
 /* the holder's length in lines at 525 ppi (~232 mm) */
 #define FT_PREVIEW_LINES_AT_525 4795L

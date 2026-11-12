@@ -8,7 +8,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 
 #include "ft.h"
 #include "ft_focus.h"
@@ -140,11 +139,6 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity);
  * unknown key bogus". Returns 0, or -1 with error filled. */
 int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
                      ft_err* error);
-
-/* The same as ft_format_job and ft_parse_job, through a stream
- * (ft_job_io.c; not in the browser build). Return 0, or -1. */
-int32_t ft_write_job(const ft_job* job, FILE* file);
-int32_t ft_read_job(ft_job* job, FILE* file, ft_err* error);
 
 /* Check a job can be scanned: known holder, windows inside it, ppi and
  * bin usable, focus positions safe for lens, the detail and share rules.

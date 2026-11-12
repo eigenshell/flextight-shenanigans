@@ -5,6 +5,7 @@
 
 #include "ft_focus.h"
 #include "ft_job.h"
+#include "ft_job_io.h"
 #include "test/ftest.h"
 
 static FILE* text(const char* s) {

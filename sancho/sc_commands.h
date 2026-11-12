@@ -55,6 +55,22 @@ extern const sc_page sc_standard_pages[SC_STANDARD_PAGE_COUNT];
 /* Reads page into buffer (zeroed first; at least page->length bytes). */
 int32_t sc_read_page(const sc_page* page, uint8_t* buffer);
 
+/* bytes in the Faul Pixs table (E000:0400) */
+#define SC_FAULTY_PIXELS_LENGTH 0x13e
+
+/* Reads the Faul Pixs table (the defective CCD pixels, E000:0400; the
+ * "FaulPixs table" page) into buffer (zeroed first). */
+int32_t sc_read_faulty_pixels(uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]);
+
+/* One READ(10) of image data: up to block_length bytes into buffer
+ * (left as it is: only the bytes moved are the scanner's). */
+int32_t sc_read_block(uint8_t* buffer, uint16_t block_length);
+
+/* GET WINDOW (0x25, handler 3000:22ee) into descriptor (zeroed first):
+ * the scanner's window buffer, with the live CCD (8ed8) and lens (8ee0)
+ * positions big-endian at @56 / @60. */
+int32_t sc_get_window(uint8_t descriptor[SC_WINDOW_LENGTH]);
+
 /* 0xdb ScanStop with no data phase (a dummy buffer: scsiscan rejects a
  * NULL carrier). */
 int32_t sc_scan_stop_no_data(void);

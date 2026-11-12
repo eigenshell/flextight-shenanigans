@@ -9,7 +9,7 @@ FTIO = ../ftio
 # libft's core only: the layering promise (libft/test/layering.sh)
 INC = -I$(FTIO) -I$(LIBFT)/core
 
-OBJ = sc_connect.o sc_commands.o sc_firmware.o sc_message.o sc_motion.o sc_stream.o sc_scan.o sc_safety.o sc_maint.o sc_live.o
+OBJ = sc_connect.o sc_commands.o sc_firmware.o sc_message.o sc_motion.o sc_stream.o sc_scan.o sc_run.o sc_safety.o sc_maint.o sc_live.o
 CORE_A = $(LIBFT)/libft_core.a
 
 all: libsancho.a check-core
@@ -47,8 +47,11 @@ sc_motion.o: sc_motion.c sc_motion.h sc_internal.h sancho.h $(FTIO)/ftio.h $(LIB
 sc_stream.o: sc_stream.c sc_stream.h sc_internal.h sancho.h $(FTIO)/ftio.h $(LIBFT)/core/ft_endian.h $(LIBFT)/core/ft_upload.h sc_commands.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ sc_stream.c
 
-sc_scan.o: sc_scan.c sc_scan.h sc_internal.h sancho.h $(FTIO)/ftio.h $(LIBFT)/core/ft_endian.h $(LIBFT)/core/ft_preview.h $(LIBFT)/core/ft_upload.h sc_commands.h
+sc_scan.o: sc_scan.c sc_scan.h sc_internal.h sancho.h $(FTIO)/ftio.h $(LIBFT)/core/ft_endian.h $(LIBFT)/core/ft_focus.h $(LIBFT)/core/ft_geom.h $(LIBFT)/core/ft_preview.h $(LIBFT)/core/ft_upload.h sc_commands.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ sc_scan.c
+
+sc_run.o: sc_run.c sc_run.h sc_internal.h sancho.h sc_commands.h sc_motion.h sc_safety.h sc_scan.h sc_stream.h $(FTIO)/ftio.h $(LIBFT)/core/ft.h $(LIBFT)/core/ft_endian.h $(LIBFT)/core/ft_focus.h $(LIBFT)/core/ft_geom.h
+	$(CC) $(CFLAGS) $(INC) -c -o $@ sc_run.c
 
 sc_safety.o: sc_safety.c sc_safety.h sc_internal.h sancho.h $(FTIO)/ftio.h $(LIBFT)/core/ft_endian.h $(LIBFT)/core/ft_focus.h $(LIBFT)/core/ft_geom.h $(LIBFT)/core/ft_plan.h $(LIBFT)/core/ft_preview.h $(LIBFT)/core/ft_upload.h sc_commands.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ sc_safety.c

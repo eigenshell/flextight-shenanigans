@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ft_share_cut.h"
+#include "ft_share_cut_io.h"
 #include "test/ftest.h"
 #include "test/synth.h"
 

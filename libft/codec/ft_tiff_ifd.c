@@ -95,7 +95,8 @@ void ft_add_ifd_long(ft_ifd* ifd, uint32_t tag, uint32_t value) {
   if(data != NULL) ft_write_little_endian32(data, value);
 }
 
-void ft_add_ifd_text(ft_ifd* ifd, uint32_t tag, const char* text) {
+/* Add a text tag (ASCII, NUL included). */
+static void add_ifd_text(ft_ifd* ifd, uint32_t tag, const char* text) {
   size_t length = strlen(text);
   /* + 1 for the NUL, which calloc already set */
   uint8_t* data =
@@ -109,9 +110,11 @@ void ft_add_ifd_bytes(ft_ifd* ifd, uint32_t tag, uint32_t type,
   if(data != NULL) memcpy(data, bytes, count);
 }
 
-void ft_add_ifd_rationals(ft_ifd* ifd, uint32_t tag, uint32_t type,
-                          const double* values, uint32_t count,
-                          int32_t denominator) {
+/* Add count signed (FT_TIFF_SRATIONAL) or unsigned (FT_TIFF_RATIONAL)
+ * rationals, each value over the fixed denominator. */
+static void add_ifd_rationals(ft_ifd* ifd, uint32_t tag, uint32_t type,
+                              const double* values, uint32_t count,
+                              int32_t denominator) {
   uint8_t* data = ft_add_ifd_entry(ifd, tag, type, count);
   if(data == NULL) return;
   for(uint32_t index = 0; index < count; index++) {
@@ -156,7 +159,7 @@ static void add_dng_tags(ft_ifd* ifd, const ft_image* image) {
                    DNG_BACKWARD_VERSION, 4);
   char camera[80];
   snprintf(camera, sizeof camera, "%s %s", image->make, image->model);
-  ft_add_ifd_text(ifd, TAG_UNIQUE_CAMERA_MODEL, camera);
+  add_ifd_text(ifd, TAG_UNIQUE_CAMERA_MODEL, camera);
   uint8_t* white_level =
     ft_add_ifd_entry(ifd, TAG_WHITE_LEVEL, FT_TIFF_LONG, 3);
   if(white_level != NULL) {
@@ -164,10 +167,9 @@ static void add_dng_tags(ft_ifd* ifd, const ft_image* image) {
     ft_write_little_endian32(white_level + 4, 65535);
     ft_write_little_endian32(white_level + 8, 65535);
   }
-  ft_add_ifd_rationals(ifd, TAG_COLOR_MATRIX1, FT_TIFF_SRATIONAL,
-                       image->xyz_to_rgb, 9, 10000000);
-  ft_add_ifd_rationals(ifd, TAG_AS_SHOT_NEUTRAL, FT_TIFF_RATIONAL, NEUTRAL, 3,
-                       1);
+  add_ifd_rationals(ifd, TAG_COLOR_MATRIX1, FT_TIFF_SRATIONAL,
+                    image->xyz_to_rgb, 9, 10000000);
+  add_ifd_rationals(ifd, TAG_AS_SHOT_NEUTRAL, FT_TIFF_RATIONAL, NEUTRAL, 3, 1);
   ft_add_ifd_short(ifd, TAG_CALIBRATION_ILLUMINANT1, ILLUMINANT_D65);
 }
 
@@ -195,25 +197,25 @@ void ft_add_ifd_common_tags(ft_ifd* ifd, const ft_image* image, uint32_t width,
   /* 1 = no compression */
   ft_add_ifd_short(ifd, TAG_COMPRESSION, 1);
   if(image->description[0] != '\0') {
-    ft_add_ifd_text(ifd, TAG_IMAGE_DESCRIPTION, image->description);
+    add_ifd_text(ifd, TAG_IMAGE_DESCRIPTION, image->description);
   }
-  ft_add_ifd_text(ifd, TAG_MAKE, image->make);
-  ft_add_ifd_text(ifd, TAG_MODEL, image->model);
+  add_ifd_text(ifd, TAG_MAKE, image->make);
+  add_ifd_text(ifd, TAG_MODEL, image->model);
   /* 1 = shown as stored */
   ft_add_ifd_short(ifd, TAG_ORIENTATION, 1);
   ft_add_ifd_short(ifd, TAG_SAMPLES_PER_PIXEL, samples_per_pixel);
   if(image->ppi > 0) {
-    ft_add_ifd_rationals(ifd, TAG_X_RESOLUTION, FT_TIFF_RATIONAL, &image->ppi,
-                         1, 1000);
-    ft_add_ifd_rationals(ifd, TAG_Y_RESOLUTION, FT_TIFF_RATIONAL, &image->ppi,
-                         1, 1000);
+    add_ifd_rationals(ifd, TAG_X_RESOLUTION, FT_TIFF_RATIONAL, &image->ppi, 1,
+                      1000);
+    add_ifd_rationals(ifd, TAG_Y_RESOLUTION, FT_TIFF_RATIONAL, &image->ppi, 1,
+                      1000);
   }
   /* 1 = chunky: RGB together per pixel */
   ft_add_ifd_short(ifd, TAG_PLANAR_CONFIGURATION, 1);
   /* 2 = inches */
   if(image->ppi > 0) ft_add_ifd_short(ifd, TAG_RESOLUTION_UNIT, 2);
-  ft_add_ifd_text(ifd, TAG_SOFTWARE, "flextight-shenanigans libft");
-  if(stamp[0] != '\0') ft_add_ifd_text(ifd, TAG_DATE_TIME, stamp);
+  add_ifd_text(ifd, TAG_SOFTWARE, "flextight-shenanigans libft");
+  if(stamp[0] != '\0') add_ifd_text(ifd, TAG_DATE_TIME, stamp);
   if(is_dng) add_dng_tags(ifd, image);
 }
 

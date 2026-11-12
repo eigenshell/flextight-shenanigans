@@ -51,12 +51,22 @@ typedef void sc_message_function(sc_message_stream stream, const char* text);
 /* Opens every candidate in turn and asks it INQUIRY (up to 8 times: a
  * fresh handle can fail its first few). Keeps the one that answers as
  * Imacon, following mode. On success g_scanner is the kept handle and
- * g_inq / g_inq_n (sc_internal.h) hold its answer.
+ * its answer is kept (sc_get_kept_inquiry gives it).
  * report    called for each answer and each silent candidate; NULL: none
  * Returns the kept scanner, or device_handle NO_SCANNER when none
- * answered (g_scanner is then NO_SCANNER, g_inq untouched). */
+ * answered (g_scanner is then NO_SCANNER, the kept answer untouched). */
 scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
                                       sc_inquiry_report* report);
+
+/* bytes in the kept INQUIRY answer */
+#define SC_KEPT_INQUIRY_LENGTH 96
+
+/* Copies the kept INQUIRY answer into response: the open scanner's, from
+ * sc_find_and_open_scanner, or the microcode's after sc_upload_microcode.
+ * Asks the scanner nothing.
+ * Returns how many bytes of it the scanner sent; 0 when there is none
+ * yet. */
+int32_t sc_get_kept_inquiry(uint8_t response[SC_KEPT_INQUIRY_LENGTH]);
 
 /* Closes the scanner (nothing when none is open) and resets its handle. */
 void sc_close_scanner(scanner_info* info);

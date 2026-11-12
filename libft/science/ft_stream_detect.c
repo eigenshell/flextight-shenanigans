@@ -8,10 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* all channels above: open beam (as ft_detect) */
-#define OPEN_TRANSMITTANCE 0.85f
-/* all channels below: holder metal (as ft_detect) */
-#define DARK_TRANSMITTANCE 0.005f
+#include "ft_detect.h"
+#include "ft_stats.h"
+
 /* the band this much open: no film on the line */
 #define NO_FILM_OPEN_SHARE 0.50
 /* the band this much dark: metal (negatives) */
@@ -59,46 +58,15 @@ static double get_density(double transmittance) {
 }
 
 static bool is_open(const float* pixel) {
-  return pixel[0] > OPEN_TRANSMITTANCE &&
-         pixel[1] > OPEN_TRANSMITTANCE &&
-         pixel[2] > OPEN_TRANSMITTANCE;
+  return pixel[0] > FT_OPEN_TRANSMITTANCE &&
+         pixel[1] > FT_OPEN_TRANSMITTANCE &&
+         pixel[2] > FT_OPEN_TRANSMITTANCE;
 }
 
 static bool is_dark(const float* pixel) {
-  return pixel[0] < DARK_TRANSMITTANCE &&
-         pixel[1] < DARK_TRANSMITTANCE &&
-         pixel[2] < DARK_TRANSMITTANCE;
-}
-
-/* The k-th smallest of values[0..count), by quickselect (Hoare
- * partition). Reorders values. */
-static float select_kth(float* values, int32_t count, int32_t k) {
-  int32_t low = 0;
-  int32_t high = count - 1;
-  while(low < high) {
-    float pivot = values[(low + high) / 2];
-    int32_t left = low;
-    int32_t right = high;
-    while(left <= right) {
-      while(values[left] < pivot) left++;
-      while(values[right] > pivot) right--;
-      if(left <= right) {
-        float swap = values[left];
-        values[left] = values[right];
-        values[right] = swap;
-        left++;
-        right--;
-      }
-    }
-    if(k <= right) {
-      high = right;
-    } else if(k >= left) {
-      low = left;
-    } else {
-      break;
-    }
-  }
-  return values[k];
+  return pixel[0] < FT_METAL_TRANSMITTANCE &&
+         pixel[1] < FT_METAL_TRANSMITTANCE &&
+         pixel[2] < FT_METAL_TRANSMITTANCE;
 }
 
 /* the column at mm across, rounded up or down */
@@ -191,7 +159,7 @@ static void update_base(ft_stream_detector* d) {
       values[index] = d->ring[index][channel];
     }
     d->base_density[channel] =
-      select_kth(values, d->ring_count, d->ring_count / 2);
+      ft_select_kth_float(values, d->ring_count, d->ring_count / 2);
   }
   d->has_base = true;
 }
@@ -245,12 +213,6 @@ static bool is_column_exposed(const ft_stream_detector* d, int32_t column) {
     if(exposed_count >= EXPOSED_SHARE * valid) return true;
   }
   return false;
-}
-
-static double clamp(double value, double low, double high) {
-  if(value < low) return low;
-  if(value > high) return high;
-  return value;
 }
 
 /* the type of a run of length_mm; is_bounded: a gap (or the grid) at
@@ -333,20 +295,20 @@ static uint32_t seal_run(ft_stream_detector* d, int64_t start, int64_t end,
   frame->end_line = end;
   double scan_length_mm = d->holder->scan_length_mm;
   double scan_width_mm = d->holder->scan_width_mm;
-  frame->start_mm =
-    clamp(axes->first_line_mm + start * mm_per_line - FT_STREAM_DETECT_PAD_MM,
-          0, scan_length_mm);
+  frame->start_mm = ft_clamp(
+    axes->first_line_mm + start * mm_per_line - FT_STREAM_DETECT_PAD_MM, 0,
+    scan_length_mm);
   frame->end_mm =
-    clamp(axes->first_line_mm + end * mm_per_line + FT_STREAM_DETECT_PAD_MM, 0,
-          scan_length_mm);
-  frame->across_start_mm = clamp(axes->first_pixel_mm +
-                                   first_column * axes->mm_per_pixel -
-                                   FT_STREAM_DETECT_PAD_MM,
-                                 0, scan_width_mm);
-  frame->across_end_mm = clamp(axes->first_pixel_mm +
-                                 end_column * axes->mm_per_pixel +
-                                 FT_STREAM_DETECT_PAD_MM,
-                               0, scan_width_mm);
+    ft_clamp(axes->first_line_mm + end * mm_per_line + FT_STREAM_DETECT_PAD_MM,
+             0, scan_length_mm);
+  frame->across_start_mm = ft_clamp(axes->first_pixel_mm +
+                                      first_column * axes->mm_per_pixel -
+                                      FT_STREAM_DETECT_PAD_MM,
+                                    0, scan_width_mm);
+  frame->across_end_mm = ft_clamp(axes->first_pixel_mm +
+                                    end_column * axes->mm_per_pixel +
+                                    FT_STREAM_DETECT_PAD_MM,
+                                  0, scan_width_mm);
   d->used_grid |= is_grid;
   return 1;
 }
@@ -406,9 +368,10 @@ static line_kind classify_line(ft_stream_detector* d, const float* line) {
       for(int32_t index = 0; index < BLOCK; index++) sum += first[index * 3];
       densities[block] = (float)get_density(sum / BLOCK);
     }
-    percentile3[channel] = select_kth(densities, block_count, low);
-    percentile97[channel] = select_kth(densities, block_count, high);
-    percentile50[channel] = select_kth(densities, block_count, block_count / 2);
+    percentile3[channel] = ft_select_kth_float(densities, block_count, low);
+    percentile97[channel] = ft_select_kth_float(densities, block_count, high);
+    percentile50[channel] =
+      ft_select_kth_float(densities, block_count, block_count / 2);
     if(percentile97[channel] - percentile3[channel] > FLAT_DENSITY) {
       is_flat = false;
     }

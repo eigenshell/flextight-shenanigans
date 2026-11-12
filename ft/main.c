@@ -28,6 +28,7 @@
  * overrides, each within the values FlexColor sent. Park is FlexColor's
  * shutdown descriptor.
  */
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,11 +37,8 @@
 #include "cli_internal.h"
 #include "ft_upload.h"
 #include "ft_version.h"
-#include "sc_internal.h"
 #include "sc_motion.h"
 #include "sc_stream.h"
-
-/* The CDBs (CDB_INQUIRY, CDB_PAGE, ...) live in sancho/sc_commands.c. */
 
 int cli_parse_pos(const char* v) {
   long a, b;
@@ -87,6 +85,15 @@ int cli_parse_hold(const char* v, DWORD* ms) {
   }
   *ms = (DWORD)s * 1000;
   return 0;
+}
+
+/* The open scanner answered as its loader (kept INQUIRY answer, nothing
+ * sent): it needs the microcode first. */
+static bool scanner_is_loader(void) {
+  uint8_t inquiry_response[SC_KEPT_INQUIRY_LENGTH];
+  int32_t inquiry_length = sc_get_kept_inquiry(inquiry_response);
+  /* safe: the kept length is never negative */
+  return ft_is_loader(inquiry_response, (size_t)inquiry_length);
 }
 
 /* Rest position = FlexColor's own shutdown descriptor (sc_park). */
@@ -294,7 +301,7 @@ int main(int argc, char** argv) {
 
     if(0) {
     } else if(strcmp(cmd, "upload") != 0 &&
-              ft_is_loader(g_inq, (size_t)g_inq_n) &&
+              scanner_is_loader() &&
               (rc = cli_auto_upload()) != 0) {
       /* still the loader: the command does not run */
     } else if(strcmp(cmd, "poll") == 0) {

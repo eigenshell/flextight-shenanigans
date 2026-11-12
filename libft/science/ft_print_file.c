@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "ft_emulsion.h"
+#include "ft_text.h"
 
 /* frame numbers run 0..MAX_INDEX */
 #define MAX_INDEX 9999
@@ -16,36 +17,6 @@
 /* the largest rotation */
 #define MAX_ROTATION 270
 #define NAME_RULE "is not 1..64 of A-Z a-z 0-9 . _ - (not starting with .)"
-
-/* the same white space as isspace in the C locale, without the locale */
-static bool is_space(char character) {
-  return character == ' ' ||
-         character == '\t' ||
-         character == '\r' ||
-         character == '\n' ||
-         character == '\f' ||
-         character == '\v';
-}
-
-/* Cut white space from both ends of text, in place. */
-static char* trim(char* text) {
-  while(is_space(*text)) text++;
-  size_t length = strlen(text);
-  while(length > 0 && is_space(text[length - 1])) {
-    length--;
-    text[length] = '\0';
-  }
-  return text;
-}
-
-/* the first character in text, or NULL (strchr is not on the purity
- * list, libft/test/purity.sh) */
-static char* find_character(char* text, char character) {
-  for(; *text != '\0'; text++) {
-    if(*text == character) return text;
-  }
-  return NULL;
-}
 
 /* count whole numbers in -limit..limit separated by spaces, nothing
  * else. Returns true and fills out. */
@@ -63,8 +34,7 @@ static bool parse_wholes(const char* text, uint32_t count, double limit,
     out[index] = (int32_t)value;
     text = end;
   }
-  while(is_space(*text)) text++;
-  return *text == '\0';
+  return ft_is_blank(text);
 }
 
 void ft_init_print_file(ft_print_file* print_file, const char* emulsion) {
@@ -188,7 +158,7 @@ typedef struct parser {
 static int32_t start_frame(parser* state, char* name, ft_err* error) {
   unsigned line_number = state->line_number;
   bool is_frame =
-    strlen(name) >= 6 && memcmp(name, "frame", 5) == 0 && is_space(name[5]);
+    strlen(name) >= 6 && memcmp(name, "frame", 5) == 0 && ft_is_space(name[5]);
   if(is_frame == false) {
     return ft_fail(error, "line %u: unknown section [%.40s]", line_number,
                    name);
@@ -307,9 +277,9 @@ int32_t ft_parse_print_file(const char* text, size_t text_length,
     if(position < text_length && text[position] == '\n') position++;
     line[length] = '\0';
     /* '#' always starts a comment */
-    char* hash = find_character(line, '#');
+    char* hash = ft_find_character(line, '#');
     if(hash != NULL) *hash = '\0';
-    char* content = trim(line);
+    char* content = ft_trim(line);
     if(content[0] == '\0') continue;
     if(content[0] == '[') {
       size_t content_length = strlen(content);
@@ -318,16 +288,17 @@ int32_t ft_parse_print_file(const char* text, size_t text_length,
                        (unsigned)state.line_number, content);
       }
       content[content_length - 1] = '\0';
-      if(start_frame(&state, trim(content + 1), error) != 0) return -1;
+      if(start_frame(&state, ft_trim(content + 1), error) != 0) return -1;
       continue;
     }
-    char* equals = find_character(content, '=');
+    char* equals = ft_find_character(content, '=');
     if(equals == NULL) {
       return ft_fail(error, "line %u: expected key = value",
                      (unsigned)state.line_number);
     }
     *equals = '\0';
-    if(read_key_value(&state, trim(content), trim(equals + 1), error) != 0) {
+    if(read_key_value(&state, ft_trim(content), ft_trim(equals + 1), error) !=
+       0) {
       return -1;
     }
   }
@@ -346,29 +317,8 @@ int32_t ft_parse_print_file(const char* text, size_t text_length,
   return 0;
 }
 
-/* Text going into a caller's buffer: length counts every byte asked
- * for; the buffer keeps what fits and stays NUL-terminated. */
-typedef struct text_buffer {
-  char* text;
-  size_t capacity;
-  size_t length;
-} text_buffer;
-
-static void append(text_buffer* buffer, const char* text) {
-  for(; *text != '\0'; text++, buffer->length++) {
-    if(buffer->length + 1 < buffer->capacity) {
-      buffer->text[buffer->length] = *text;
-    }
-  }
-  if(buffer->capacity > 0) {
-    size_t end =
-      buffer->length < buffer->capacity ? buffer->length : buffer->capacity - 1;
-    buffer->text[end] = '\0';
-  }
-}
-
 /* a whole number, written by hand (no snprintf in pure code) */
-static void append_integer(text_buffer* buffer, int32_t value) {
+static void append_integer(ft_text_buffer* buffer, int32_t value) {
   char digits[16];
   char out[16];
   uint32_t digit_count = 0;
@@ -391,44 +341,44 @@ static void append_integer(text_buffer* buffer, int32_t value) {
     length++;
   }
   out[length] = '\0';
-  append(buffer, out);
+  ft_append_text(buffer, out);
 }
 
 size_t ft_format_print_file(const ft_print_file* print_file, char* text,
                             size_t capacity) {
-  text_buffer buffer = {.text = text, .capacity = capacity, .length = 0};
+  ft_text_buffer buffer = {.text = text, .capacity = capacity, .length = 0};
   if(capacity > 0) text[0] = '\0';
-  append(&buffer, "emulsion = ");
-  append(&buffer, print_file->emulsion);
-  append(&buffer, "\n");
+  ft_append_text(&buffer, "emulsion = ");
+  ft_append_text(&buffer, print_file->emulsion);
+  ft_append_text(&buffer, "\n");
   for(uint32_t slot = 0; slot < print_file->frame_count; slot++) {
     const ft_print_file_frame* frame = &print_file->frames[slot];
     const ft_cmyd* clicks = &frame->clicks;
-    append(&buffer, "\n[frame ");
+    ft_append_text(&buffer, "\n[frame ");
     append_integer(&buffer, frame->index);
-    append(&buffer, "]\n");
+    ft_append_text(&buffer, "]\n");
     if(frame->name[0] != '\0') {
-      append(&buffer, "name = ");
-      append(&buffer, frame->name);
-      append(&buffer, "\n");
+      ft_append_text(&buffer, "name = ");
+      ft_append_text(&buffer, frame->name);
+      ft_append_text(&buffer, "\n");
     }
     /* cmyd = 0 0 0 0 only when nothing else is in the section */
     bool is_alone = frame->rotation_degrees == 0 && frame->name[0] == '\0';
     if(are_clicks_auto(*clicks) == false || is_alone) {
-      append(&buffer, "cmyd = ");
+      ft_append_text(&buffer, "cmyd = ");
       append_integer(&buffer, clicks->cyan);
-      append(&buffer, " ");
+      ft_append_text(&buffer, " ");
       append_integer(&buffer, clicks->magenta);
-      append(&buffer, " ");
+      ft_append_text(&buffer, " ");
       append_integer(&buffer, clicks->yellow);
-      append(&buffer, " ");
+      ft_append_text(&buffer, " ");
       append_integer(&buffer, clicks->density);
-      append(&buffer, "\n");
+      ft_append_text(&buffer, "\n");
     }
     if(frame->rotation_degrees != 0) {
-      append(&buffer, "rotate = ");
+      ft_append_text(&buffer, "rotate = ");
       append_integer(&buffer, frame->rotation_degrees);
-      append(&buffer, "\n");
+      ft_append_text(&buffer, "\n");
     }
   }
   return buffer.length;

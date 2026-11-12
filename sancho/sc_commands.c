@@ -7,13 +7,13 @@
 #include "../ftio/ftio.h"
 #include "sc_internal.h"
 
-const uint8_t CDB_INQUIRY[6] = {0x12, 0, 0, 0, 0x60, 0};
-const uint8_t CDB_POLL[6] = {0xdf, 0, 0, 0, 0x02, 0};
-const uint8_t CDB_WIN[10] = {0x24, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
+static const uint8_t CDB_INQUIRY[6] = {0x12, 0, 0, 0, 0x60, 0};
+static const uint8_t CDB_POLL[6] = {0xdf, 0, 0, 0, 0x02, 0};
+static const uint8_t CDB_WIN[10] = {0x24, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
 const uint8_t CDB_GRAB[10] = {0x28, 0, 0, 0, 0x28, 0, 0, 0, 0, 0};
-const uint8_t CDB_PAGE[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint8_t CDB_PAGE[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 /* kHwiScanStop */
-const uint8_t CDB_SCANSTOP[6] = {0xdb, 0, 0, 0, 0, 0};
+static const uint8_t CDB_SCANSTOP[6] = {0xdb, 0, 0, 0, 0, 0};
 
 /* CDB: 3c 00 SS SS OO OO LL LL LL 00. The microcode treats READ BUFFER
  * as a memory read: segment @2, offset @4 (16-bit big-endian each),
@@ -102,6 +102,34 @@ int32_t sc_read_page(const sc_page* page, uint8_t* buffer) {
   memset(buffer, 0, page->length);
   return scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buffer, page->length,
                            SC_COMMAND_TIMEOUT_MS);
+}
+
+/* the Faul Pixs table: the same bytes as sc_standard_pages' "FaulPixs
+ * table" */
+static const sc_page faulty_pixels_page = {
+  0xe0, 0x000400, SC_FAULTY_PIXELS_LENGTH, "FaulPixs table"};
+
+int32_t sc_read_faulty_pixels(uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]) {
+  return sc_read_page(&faulty_pixels_page, buffer);
+}
+
+int32_t sc_read_block(uint8_t* buffer, uint16_t block_length) {
+  uint8_t cdb[10];
+  memcpy(cdb, CDB_GRAB, sizeof cdb);
+  /* the 16-bit block length, high byte first */
+  cdb[7] = (uint8_t)(block_length >> 8);
+  cdb[8] = (uint8_t)(block_length & 0xff);
+  return scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buffer, block_length,
+                           SC_COMMAND_TIMEOUT_MS);
+}
+
+int32_t sc_get_window(uint8_t descriptor[SC_WINDOW_LENGTH]) {
+  /* GET WINDOW, the length (0x54 = SC_WINDOW_LENGTH) in CDB bytes 6-7
+   * as SET WINDOW */
+  static const uint8_t cdb[10] = {0x25, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
+  memset(descriptor, 0, SC_WINDOW_LENGTH);
+  return scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, descriptor,
+                           SC_WINDOW_LENGTH, SC_COMMAND_TIMEOUT_MS);
 }
 
 /* scsiscan rejects a NULL carrier (GLE 87): a dummy buffer, no data */

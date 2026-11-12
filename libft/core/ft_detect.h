@@ -8,22 +8,18 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_geom.h"
 #include "ft_holder.h"
 #include "ft_job.h"
 
-/* Where the lines and pixels of an image sit on the holder:
- *   along:  mm = first_line_mm + line * mm_per_line
- *   across: mm = first_pixel_mm + pixel * mm_per_pixel */
-typedef struct ft_axes {
-  /* holder mm along the strip at the centre of line 0 */
-  double first_line_mm;
-  /* mm along the strip from one line to the next */
-  double mm_per_line;
-  /* holder mm across the strip at the centre of pixel 0 */
-  double first_pixel_mm;
-  /* mm across the strip from one pixel to the next */
-  double mm_per_pixel;
-} ft_axes;
+/* The pixel thresholds both detectors use (ft_detect.c and
+ * ft_stream_detect.c). All channels above: open beam. */
+#define FT_OPEN_TRANSMITTANCE 0.85f
+/* All channels below: holder metal (or Dmax). Metal reads ~0.0006-0.0014
+ * per channel with noise on the hardware (2026-10-12); at 0.005, 95 % of
+ * its pixels count, against at most 14 % on any colour-negative film line.
+ * Slide Dmax lines can be as dark: hole-row light keeps them film. */
+#define FT_METAL_TRANSMITTANCE 0.005f
 
 /* One frame the detection found. */
 typedef struct ft_detected_frame {

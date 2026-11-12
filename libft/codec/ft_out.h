@@ -27,11 +27,6 @@ const ft_writer* ft_find_writer(const char* name);
 /* All writers; the last entry has name NULL. */
 const ft_writer* ft_get_writers(void);
 
-/* Write an 8-bit PNG for a quick look: gamma 2.2 transmittance, not
- * inverted. Returns 0, or -1 with error filled. */
-int32_t ft_write_preview_png(const char* path, const ft_image* image,
-                             ft_err* error);
-
 /* Write a 16-bit sRGB PNG of a rendered image (linear Rec.2020,
  * ft_render.h) through the output stage (ft_output.h: soft gamut, sRGB
  * curve), without ICC profile: a viewing aid; JPEG exports carry

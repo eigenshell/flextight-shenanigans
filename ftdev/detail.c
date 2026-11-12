@@ -33,6 +33,7 @@
 #include "ft_dplan.h"
 #include "ft_geom.h"
 #include "ft_job.h"
+#include "ft_job_io.h"
 #include "ft_plan.h"
 #include "ring.h"
 #include "util.h"
@@ -250,12 +251,12 @@ int ftdev_detail(int argc, char** argv) {
   }
 
   snprintf(path, sizeof path, "%s.txt", scan);
-  meta = load_file(path, &nmeta);
-  raw = load_file(scan, &nraw);
+  meta = ftdev_load(path, &nmeta);
+  raw = ftdev_load(scan, &nraw);
   snprintf(path, sizeof path, "%s.cal", scan);
-  cal = load_file(path, &ncal);
+  cal = ftdev_load(path, &ncal);
   snprintf(path, sizeof path, "%s.faul", scan);
-  faul = load_file(path, &nfaul);
+  faul = ftdev_load(path, &nfaul);
   if(!meta || !raw || !cal) {
     fprintf(stderr, "ftdev: cannot read %s with its .txt and .cal\n", scan);
     goto done;
@@ -284,7 +285,7 @@ int ftdev_detail(int argc, char** argv) {
     goto done;
   }
   if(dpath) {
-    dtext = load_file(dpath, &nd);
+    dtext = ftdev_load(dpath, &nd);
     if(!dtext || ft_parse_defects(dtext, (size_t)nd, &defects, &e)) {
       fprintf(stderr, "ftdev: %s: %s\n", dpath,
               dtext ? e.message : "cannot read");

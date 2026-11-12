@@ -16,7 +16,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 
 #include "ft.h"
 
@@ -192,13 +191,6 @@ ft_focus_mode ft_decide_focus_mode(const int64_t offsets[3], int64_t* shift);
  * untouched. */
 int32_t ft_parse_lens(ft_lens* lens, const char* text, size_t text_length,
                       ft_err* error);
-
-/* The same as ft_parse_lens, reading the whole stream. */
-int32_t ft_read_lens(ft_lens* lens, FILE* file, ft_err* error);
-
-/* Write lens to a stream in the focus.txt format. Returns 0, or -1 on a
- * write error. */
-int32_t ft_write_lens(const ft_lens* lens, FILE* file);
 
 /* Least-squares fit of a lens to in-focus points. The fit has no
  * correction table: it is fitted to the points as they are.

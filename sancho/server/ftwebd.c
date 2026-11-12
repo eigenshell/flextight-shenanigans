@@ -108,6 +108,7 @@
 #include "batch.h" /* BATCH_MAX: the snapshot's size */
 #include "ft_emulsion.h"
 #include "ft_focus.h"
+#include "ft_focus_io.h"
 #include "ft_holder.h"
 #include "ft_job.h"
 #include "ft_plan.h"

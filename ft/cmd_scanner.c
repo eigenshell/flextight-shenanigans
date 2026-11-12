@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The scanner's single commands (inquiry, poll, win, stop, goto, move,
- * pages, live, grab, getwin, upload), each a thin wrapper around Sancho,
- * and the automatic microcode upload after a power-up. */
+ * pages, live, grab, getwin), each a thin wrapper around Sancho. The
+ * microcode upload lives in microcode.c. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,10 +11,9 @@
 #include "ft_endian.h"
 #include "ft_upload.h"
 #include "sc_commands.h"
-#include "sc_firmware.h"
-#include "sc_internal.h"
 #include "sc_live.h"
 #include "sc_motion.h"
+#include "sc_run.h"
 
 int cli_cmd_inquiry(void) {
   BYTE buf[SC_INQUIRY_LENGTH];
@@ -90,7 +89,7 @@ int cli_send_win(const BYTE* tmpl, const char* label) {
 int cli_cmd_win(void) {
   BYTE desc[84];
   int r;
-  memcpy(desc, IDLE_WIN, 84);
+  sc_copy_idle_window(desc);
   r = win_exchange(desc, 1);
   if(r < 0) {
     printf("SetWindow: %s\n", scsi_error_text(r));
@@ -107,8 +106,10 @@ int cli_cmd_win(void) {
  * ReadExt of a full preview and when the user stops a preview halfway
  * (session 5, pid 412 seq 64719 / 80710). FlexColor does not park after. */
 int cli_cmd_stop(void) {
+  BYTE scan_unused[84], end[84];
+  sc_copy_scan_template(SC_TEMPLATE_PREVIEW, scan_unused, end);
   printf("end of scan (END_WIN x2)\n");
-  return cli_send_win(END_WIN, "end") || cli_send_win(END_WIN, "end");
+  return cli_send_win(end, "end") || cli_send_win(end, "end");
 }
 
 /* 0xdb ScanStop: in FlexColor's opcode table (kHwiScanStop) but never seen
@@ -252,7 +253,6 @@ int cli_cmd_live(int argc, char** argv) {
 }
 
 int cli_cmd_grab(long blocks, WORD blklen, const char* out) {
-  BYTE cdb[10];
   BYTE* buf;
   FILE* f;
   long b;
@@ -265,9 +265,6 @@ int cli_cmd_grab(long blocks, WORD blklen, const char* out) {
   }
   buf = malloc(blklen);
   if(!buf) return 1;
-  memcpy(cdb, CDB_GRAB, 10);
-  cdb[7] = (BYTE)(blklen >> 8);
-  cdb[8] = (BYTE)(blklen & 0xff);
 
   f = fopen(out, "wb");
   if(!f) {
@@ -277,8 +274,7 @@ int cli_cmd_grab(long blocks, WORD blklen, const char* out) {
   }
 
   for(b = 0; b < blocks; b++) {
-    int r =
-      scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buf, blklen, TIMEOUT_MS);
+    int r = sc_read_block(buf, blklen);
     if(r < 0) {
       printf("grab %ld: %s, stopping\n", b, scsi_error_text(r));
       bad = 1;
@@ -302,11 +298,9 @@ int cli_cmd_grab(long blocks, WORD blklen, const char* out) {
  * (8ed8) and lens (8ee0) positions big-endian at @56/@60 of its window
  * buffer and returns it. Length in CDB bytes 6-7, as SET WINDOW. */
 int cli_cmd_getwin(void) {
-  static const BYTE cdb[10] = {0x25, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
-  BYTE buf[0x100];
+  BYTE buf[SC_WINDOW_LENGTH];
   int r, i;
-  memset(buf, 0, sizeof buf);
-  r = scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buf, 0x54, TIMEOUT_MS);
+  r = sc_get_window(buf);
   if(r < 0) {
     printf("getwin: %s\n", scsi_error_text(r));
     return 1;
@@ -316,50 +310,5 @@ int cli_cmd_getwin(void) {
     printf("%s %02x", i % 16 == 0 ? "\n  " : "", buf[i]);
   printf("\n  @56 ccd %" PRIu32 " @60 lens %" PRIu32 "\n",
          ft_read_big_endian32(buf, F_CCD), ft_read_big_endian32(buf, F_OPTIC));
-  return 0;
-}
-
-/* MICROCOD.3XX upload (sc_upload_microcode): 1 when it failed */
-static int upload_microcode(const char* file) {
-  return sc_upload_microcode(file, cli_print_message,
-                             cli_print_inquiry_answer) != 0;
-}
-
-/* The MICROCOD.3XX to upload into path (sc_find_microcode); 0, or 1
- * with the paths tried on stderr. Nothing else is ever tried. */
-static int find_microcode(char* path, size_t cap) {
-  return sc_find_microcode(path, cap, cli_print_message) != 0;
-}
-
-int cli_cmd_upload(const char* file) {
-  char path[FT_UPLOAD_PATH_BYTES];
-  if(!file) {
-    if(find_microcode(path, sizeof path)) return 1;
-    file = path;
-  }
-  return upload_microcode(file);
-}
-
-/* main, before every command but upload and inquiry: the scanner answers
- * as its loader after a power-up; upload the microcode (as FlexColor
- * does at its start) and carry on on the microcode's handle. */
-int cli_auto_upload(void) {
-  char path[FT_UPLOAD_PATH_BYTES];
-  fflush(stdout); /* the probe's lines first in a pipe */
-  fprintf(stderr,
-          "ft: the scanner is in its loader (\"%.16s\", "
-          "after a power-up): uploading its microcode first\n",
-          g_inq + 16);
-  if(find_microcode(path, sizeof path)) return 1;
-  fprintf(stderr, "ft: microcode %s\n", path);
-  cli_pg_begin(FT_PROGRESS_UPLOAD, 1);
-  if(upload_microcode(path)) {
-    fprintf(stderr,
-            "ft: the microcode upload failed (above); the "
-            "command did not run\n");
-    return 1;
-  }
-  fprintf(stderr, "ft: microcode running; carrying on\n");
-  g_first_hold = FIRST_HOLD_COLD; /* after a power-up: lamp cold */
   return 0;
 }

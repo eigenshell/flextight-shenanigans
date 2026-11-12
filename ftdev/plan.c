@@ -7,6 +7,7 @@
 
 #include "ft_holder.h"
 #include "ft_job.h"
+#include "ft_job_io.h"
 #include "ft_share.h"
 #include "share.h"
 

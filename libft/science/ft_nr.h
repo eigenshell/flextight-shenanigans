@@ -16,8 +16,9 @@
  *                 and would lighten dense negatives.
  *   ft_reduce_grain   film grain, image structure (default off): density
  *                 D = -log10(max(T, 1e-5)) per channel, the same opponent
- *                 split, the grain sigma of Y measured on the frame
- *                 (ft_measure_noise_sigma), Y shrunk at k, chroma at k / 2. The
+ *                 split, the grain sigma of Y measured on the frame (MAD
+ *                 of the finest a-trous scale over its flattest blocks),
+ *                 Y shrunk at k, chroma at k / 2. The
  * film base needs no subtracting: a constant density changes no detail scale,
  * only c_5, and comes back on the way out.
  *
@@ -42,13 +43,6 @@ void ft_stabilise_variance(const float* values, size_t count, double slope,
 /* Its closed-form unbiased inverse, for denoised values. */
 void ft_unstabilise_variance(const float* stabilised, size_t count,
                              double slope, double offset, float* values);
-
-/* The noise sigma of a width x height plane: MAD / 0.6745 of the finest
- * a-trous scale over the flattest quarter of its 32 x 32 blocks (by the
- * energy of scale 2, so edges and texture do not count), divided by
- * FT_ATROUS_NOISE_STD[0]. scratch: 4 planes. */
-double ft_measure_noise_sigma(const float* plane, uint32_t width,
-                              uint32_t height, void* scratch);
 
 /* A constant-noise profile measured on the image (S = 0, O = sigma^2 per
  * channel), for frames without a NoiseProfile. */

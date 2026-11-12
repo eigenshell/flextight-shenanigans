@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* ft_share_job: pinned to ft's old share_request, group_todo,
- * focus_dof95 and share_focus_step (values from the pre-split ftpoc
+ * focus_dof95 and share_focus_step (values from the pre-split ft
  * code, characterization run, 2026-11-11; the same code and flags, so
  * exact ==). */
 #include <string.h>

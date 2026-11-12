@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 /* the whole file, NUL-terminated (size without the NUL); NULL on error */
-void* load_file(const char* path, long* size);
+void* ftdev_load(const char* path, long* size);
 /* value of key in a key=value text, or def */
 long meta_long(const char* meta, const char* key, long def);
 double meta_double(const char* meta, const char* key, double def);

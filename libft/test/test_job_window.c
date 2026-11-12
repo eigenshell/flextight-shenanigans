@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* ft_job_window: pinned to ft's old crop_reach, focus_span, job_window
- * and frame_focus_base (values from the pre-split ftpoc code,
+ * and frame_focus_base (values from the pre-split ft code,
  * characterization run, 2026-11-11; the same code and flags, so exact
  * ==). */
 #include <string.h>

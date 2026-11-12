@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "cli_internal.h"
+#include "ft_job_io.h"
 #include "ft_plan.h"
 
 int cli_cmd_frames(int argc, char** argv) {

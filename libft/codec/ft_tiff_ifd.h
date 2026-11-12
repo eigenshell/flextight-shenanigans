@@ -65,18 +65,9 @@ uint8_t* ft_add_ifd_entry(ft_ifd* ifd, uint32_t tag, uint32_t type,
 void ft_add_ifd_short(ft_ifd* ifd, uint32_t tag, uint32_t value);
 void ft_add_ifd_long(ft_ifd* ifd, uint32_t tag, uint32_t value);
 
-/* Add a text tag (ASCII, NUL included). */
-void ft_add_ifd_text(ft_ifd* ifd, uint32_t tag, const char* text);
-
 /* Add a tag of count bytes of the given type. */
 void ft_add_ifd_bytes(ft_ifd* ifd, uint32_t tag, uint32_t type,
                       const uint8_t* bytes, uint32_t count);
-
-/* Add count signed (FT_TIFF_SRATIONAL) or unsigned (FT_TIFF_RATIONAL)
- * rationals, each value over the fixed denominator. */
-void ft_add_ifd_rationals(ft_ifd* ifd, uint32_t tag, uint32_t type,
-                          const double* values, uint32_t count,
-                          int32_t denominator);
 
 /* Add count IEEE 754 doubles, little endian whatever the host. */
 void ft_add_ifd_doubles(ft_ifd* ifd, uint32_t tag, const double* values,

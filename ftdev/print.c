@@ -22,6 +22,7 @@
 #include "ft_dng.h"
 #include "ft_emulsion.h"
 #include "ft_job.h"
+#include "ft_job_io.h"
 #include "ft_jpeg.h"
 #include "ft_pm.h"
 #include "ft_print.h"
@@ -30,6 +31,7 @@
 #include "ft_share_print.h"
 #include "render_flags.h"
 #include "share.h"
+#include "util.h"
 
 #define PATH_CAP 4096
 

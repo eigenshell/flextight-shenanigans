@@ -8,10 +8,10 @@
  *   ftio_posix.c  Linux: SG_IO on /dev/sgN (Makefile)
  *
  * Everything that decides WHAT goes on the wire (CDBs, descriptors, the
- * loader-vs-microcode choice, the flood's line counting) stays in
- * ft/main.c; this layer only moves the bytes and reports how it went, in
- * ft's own codes (scsi_send_command: bytes, or -1 rejected, -2 timed out, -3
- * completed with an error).
+ * loader-vs-microcode choice, the flood's line counting) stays above, in
+ * Sancho (sancho/) and ft (ft/); this layer only moves the bytes and reports
+ * how it went, in ft's own codes (scsi_send_command: bytes, or -1 rejected, -2
+ * timed out, -3 completed with an error).
  */
 #ifndef FTIO_H
 #define FTIO_H

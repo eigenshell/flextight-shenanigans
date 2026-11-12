@@ -11,7 +11,8 @@
 static batch_job B[BATCH_MAX];
 static int last_id;
 
-int batch_ended(const batch_job* j) { return j->state >= JOB_DONE; }
+/* whether j has finished: done, failed or stopped */
+static int batch_ended(const batch_job* j) { return j->state >= JOB_DONE; }
 
 batch_job* batch_add(void) {
   batch_job* j = NULL;

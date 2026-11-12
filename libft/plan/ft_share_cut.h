@@ -28,7 +28,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 
 #include "ft.h"
 #include "ft_develop.h"
@@ -64,10 +63,6 @@ typedef struct ft_share_metadata {
  * missing. */
 int32_t ft_parse_share_metadata(const char* text, size_t text_length,
                                 ft_share_metadata* metadata, ft_err* error);
-
-/* Append the share keys for group of job to the scan's .txt.
- * Returns 0, or -1 on a write error. */
-int32_t ft_write_share_metadata(FILE* file, const ft_job* job, int32_t group);
 
 /* One frame cut from the window. */
 typedef struct ft_share_cut_frame {
@@ -144,10 +139,6 @@ typedef struct ft_share_sidecar {
 int32_t ft_format_share_sidecar(char* text, size_t capacity,
                                 const ft_share_metadata* metadata,
                                 const ft_share_cut_frame* frame);
-
-/* The same into a stream (ft_share_cut_io.c). Returns 0, or -1. */
-int32_t ft_write_share_sidecar(FILE* file, const ft_share_metadata* metadata,
-                               const ft_share_cut_frame* frame);
 
 /* Read a sidecar.
  * Returns 0, or -1 with error naming the key when box or export_scale is

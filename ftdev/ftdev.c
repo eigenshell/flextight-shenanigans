@@ -67,27 +67,6 @@ int ftdev_bench(int argc, char** argv);
 
 static ft_render g_render; /* ~380 KB of LUTs: not on the stack */
 
-void* ftdev_load(const char* path, long* size) {
-  FILE* f = fopen(path, "rb");
-  char* buf = NULL;
-  long n;
-  if(!f) return NULL;
-  if(fseek(f, 0, SEEK_END) == 0 &&
-     (n = ftell(f)) >= 0 &&
-     fseek(f, 0, SEEK_SET) == 0 &&
-     (buf = malloc((size_t)n + 1)) != NULL) {
-    if(fread(buf, 1, (size_t)n, f) != (size_t)n) {
-      free(buf);
-      buf = NULL;
-    } else {
-      buf[n] = 0;
-      *size = n;
-    }
-  }
-  fclose(f);
-  return buf;
-}
-
 static void usage(void) {
   const ft_writer* w;
   int i;

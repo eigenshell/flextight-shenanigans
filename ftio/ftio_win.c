@@ -5,7 +5,7 @@
  * Talks to the scanner directly through the Microsoft scsiscan.sys driver,
  * replicating the exact 44-byte SRB + ioctl 0x190012 transport that
  * FlexColor.exe uses (validated against 67k+ hooked DeviceIoControl calls,
- * sessions 2-6). Moved here unchanged from ftpoc.c (now ft/main.c).
+ * sessions 2-6). Moved here unchanged from ft's original single source file.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -149,10 +149,9 @@ const char* scsi_error_text(int r) {
   return buf;
 }
 
-/* Pipelined flood (ft/main.c read_flood): each slot owns its SRB (the
- * driver writes status/sense back through pointers into it), buffer,
- * event and OVERLAPPED; the port driver issues the queued requests
- * back-to-back. */
+/* Pipelined flood (sancho/sc_stream.c sc_read_flood): each slot owns its SRB
+ * (the driver writes status/sense back through pointers into it), buffer, event
+ * and OVERLAPPED; the port driver issues the queued requests back-to-back. */
 struct slot {
   BYTE srb[0x70];
   OVERLAPPED ov;

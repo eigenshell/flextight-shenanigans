@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "cli_internal.h"
+#include "ft_focus_io.h"
 #include "ft_share_job.h"
 #include "ft_sharpness.h"
 
