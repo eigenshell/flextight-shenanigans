@@ -41,7 +41,8 @@ make www                # ... and a copy in ../www for the page
 
 `make wasm` needs the [wasi-sdk](https://github.com/WebAssembly/wasi-sdk)
 (34; set `WASI_SDK`, default `~/.local/opt/wasi-sdk-34.0-x86_64-linux`).
-Only libft's browser-tier units link into it. `ftweb.wasm` imports four
+Only libft's browser-tier units link into it (`WEB` in
+`libft/sources.mk`, the list libft's purity-web check reads). `ftweb.wasm` imports four
 WASI calls from libc's own stdio and clock code (`fd_write`, `fd_close`,
 `fd_seek`, `clock_time_get`); the page stubs them.
 

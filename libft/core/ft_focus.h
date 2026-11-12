@@ -141,17 +141,6 @@ bool ft_are_positions_safe(int64_t ccd_steps, int64_t lens_steps);
 /* in-focus CCD/lens at magnification M on curve l (ft_focus.h model) */
 void ft_get_lens_at(const ft_lens* l, double M, double* c, double* o);
 
-/* The sharpness of a single-channel linear image: the rms Sobel gradient
- * of the 3x3-box-denoised image over its mean (~relative step per pixel;
- * independent of gain).
- *
- * image   height rows of width values
- *
- * Returns the sharpness; 0 when width or height is under 5 or the mean
- * is 0; NaN when memory runs out. */
-double ft_measure_sharpness(const float* image, uint32_t width,
-                            uint32_t height);
-
 /* What ft_find_peak found. The values match its old int results. */
 typedef enum ft_peak_result {
   /* the maximum is at an end: *peak is that x */
@@ -179,18 +168,6 @@ ft_peak_result ft_find_peak(const int64_t* x, const double* y, uint32_t count,
  * Returns FT_FOCUS_PER_FRAME when any offset is more than
  * FT_FOCUS_MARGIN_STEPS from the mean, else FT_FOCUS_SHIFTED. */
 ft_focus_mode ft_decide_focus_mode(const int64_t offsets[3], int64_t* shift);
-
-/* Read focus.txt: "key = number" lines for film, w, fl and p; '#'
- * comments; any number of "correct = <scale> <offset>" lines, scales
- * ascending.
- *
- * text         the file's contents
- * text_length  its length in bytes
- *
- * Returns 0 and fills *lens, or -1 with error filled and *lens
- * untouched. */
-int32_t ft_parse_lens(ft_lens* lens, const char* text, size_t text_length,
-                      ft_err* error);
 
 /* Least-squares fit of a lens to in-focus points. The fit has no
  * correction table: it is fitted to the points as they are.

@@ -16,6 +16,7 @@
 #include "ft_dng.h"
 #include "ft_emulsion.h"
 #include "ft_focus.h"
+#include "ft_focus_text.h"
 #include "ft_holder.h"
 #include "ft_job.h"
 #include "ft_output.h"

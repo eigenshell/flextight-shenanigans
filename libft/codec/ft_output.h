@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Output colour: a rendered image (linear Rec.2020, ft_render.h) -> an
  * encoded output space, ready to quantise and write.
+ * Colour science, not a file format: ft_out.h is the writer registry.
  *
  *   spaces   sRGB; Display P3 (P3 primaries, D65, the sRGB curve: what
  *            phones and browsers mean by "P3"); Adobe RGB (1998). All

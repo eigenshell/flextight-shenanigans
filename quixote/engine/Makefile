@@ -10,8 +10,11 @@ all: ftweb_cli purity-web
 ftweb_cli: ftweb_cli.c ftweb.c ftweb.h $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -o $@ ftweb_cli.c ftweb.c $(LIBFT)/libft.a -lm
 
-ftweb.o: ftweb.c ftweb.h
-	$(CC) $(CFLAGS) $(LIBFT_INC) -c -o $@ ftweb.c
+# -MMD -MP: the compiler writes ftweb.d, the headers ftweb.c included
+# (libft's too), read back at the end of this file
+DEPFLAGS = -MMD -MP
+ftweb.o: ftweb.c
+	$(CC) $(CFLAGS) $(DEPFLAGS) $(LIBFT_INC) -c -o $@ ftweb.c
 
 # the engine is browser tier
 purity-web: ftweb.o
@@ -28,13 +31,10 @@ WASI_SDK ?= $(HOME)/.local/opt/wasi-sdk-34.0-x86_64-linux
 WCC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1
 WCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_INC)
 WLDFLAGS = -Wl,-z,stack-size=1048576 -Wl,--gc-sections -Wl,--strip-all
-WEB_UNITS = ft ft_curve ft_render ft_render_auto ft_density ft_dplan \
-	ft_plan ft_dmax ft_geom ft_share ft_output ft_icc ft_resize ft_atrous \
-	ft_noise_model ft_nr ft_sharpen ft_look ft_print ft_pm_classic \
-	ft_pm_stock ft_pm_frontier ft_pm_lut3d ft_emulsion ft_print_file \
-	ft_image ft_job ft_focus ft_holder ft_jpeg ft_zip ft_share_cut \
-	ft_dng ft_calib ft_develop ft_detect ft_preview ft_share_print \
-	ft_stream_detect ft_endian ft_text ft_stats
+# libft's browser tier (WEB in libft/sources.mk), as bare unit names:
+# core/ft_geom.o becomes ft_geom (vpath below finds the .c)
+include $(LIBFT)/sources.mk
+WEB_UNITS = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNITS)))
 EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_emulsions ftw_resolutions ftw_holders ftw_lens ftw_dof95 ftw_job_load ftw_plan_load ftw_job_json \
@@ -58,13 +58,13 @@ www: ../www/ftweb.wasm
 
 # libft's sources, found in its component dirs
 vpath %.c $(addprefix $(LIBFT)/,$(LIBFT_DIRS))
-wasm/%.o: %.c $(LIBFT_H)
+wasm/%.o: %.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) -c -o $@ $<
+	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ $<
 
-wasm/ftweb.o: ftweb.c ftweb.h
+wasm/ftweb.o: ftweb.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) -c -o $@ ftweb.c
+	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ ftweb.c
 
 ftweb.wasm: wasm/ftweb.o $(WEB_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
@@ -76,8 +76,11 @@ ftweb_cli.wasm: ftweb_cli.c wasm/ftweb.o $(WEB_OBJ)
 comma = ,
 
 clean:
-	rm -rf ftweb_cli ftweb.o wasm ftweb.wasm ftweb_cli.wasm \
+	rm -rf ftweb_cli ftweb.o ftweb.d wasm ftweb.wasm ftweb_cli.wasm \
 	    ../www/ftweb.wasm
 
 FORCE:
 .PHONY: all clean purity-web wasm www FORCE
+
+# the header dependencies -MMD wrote, native and wasm
+-include ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d)

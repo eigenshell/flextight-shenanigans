@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The focus curve file (focus.txt) through a stream (ft_focus_io.c): for
- * the command line tools, not the browser. ft_focus.h has the buffer
- * versions. */
+ * the command line tools, not the browser. ft_focus_text.h has the
+ * buffer version. */
 #ifndef FT_FOCUS_IO_H
 #define FT_FOCUS_IO_H
 

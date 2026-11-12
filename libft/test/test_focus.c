@@ -6,6 +6,8 @@
 
 #include "ft_focus.h"
 #include "ft_focus_io.h"
+#include "ft_focus_text.h"
+#include "ft_sharpness.h"
 #include "test/ftest.h"
 
 int main(void) {

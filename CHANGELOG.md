@@ -49,8 +49,11 @@ web server), `--probe`, `--stall`, `--microcode PATH`, `--device PATH`,
 
 Sancho (`sancho/`) is the scanner bridge, the scanner-facing side:
 SCSI commands, microcode upload, motion, scan streaming and the safety
-checks. `ft` links it. It depends only on libft's core component, and a
-build check enforces that.
+checks. `ft` links it. Build checks enforce that it includes only
+libft's core headers and links only libft's scanner tier: the core
+units it needs (`SCANNER` in `libft/sources.mk`), checked to use no
+heap, files, clock or `exit()`, and no stdio except `vsnprintf` for
+error messages.
 
 `ftwebd` (`sancho/server/`) is Sancho's web server on the scanner
 machine. It serves the page and the strip folders, runs whitelisted `ft`

@@ -4,8 +4,6 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 /* slack when comparing a scale with its limits */
@@ -14,8 +12,6 @@
 #define MIN_PPI 525.0
 /* a position past this is nonsense, not a motor step */
 #define POSITION_LIMIT_STEPS 2e9
-/* the largest correction a focus file may give, tandem steps */
-#define CORRECTION_LIMIT_STEPS 50000
 
 /* The bins the scanner reads with, largest first. */
 static const int32_t BINS_LARGEST_FIRST[] = {12, 6, 4, 3, 2, 1};
@@ -144,60 +140,6 @@ bool ft_are_positions_safe(int64_t ccd_steps, int64_t lens_steps) {
          lens_steps >= FT_LENS_MIN_STEPS &&
          lens_steps <= FT_LENS_MAX_STEPS &&
          lens_steps - ccd_steps >= FT_GAP_MIN_STEPS;
-}
-
-/* Tenengrad on a 3x3-box-denoised image, over its mean: Sobel x and y
- * on the smoothed pixels with full box support, rms magnitude / 8 (a
- * ramp's per-pixel step) / mean. Dividing by the window mean, not by
- * each pixel (log gradient), keeps dense film from inflating its noise:
- * on a dense slide the log gradient was flat across a whole focus sweep
- * (hardware 2026-10-13). */
-double ft_measure_sharpness(const float* image, uint32_t width,
-                            uint32_t height) {
-  if(width < 5 || height < 5) return 0;
-  /* the box filter needs a pixel on every side, so it loses the border */
-  size_t smooth_width = width - 2;
-  size_t smooth_height = height - 2;
-  float* smooth = malloc(smooth_width * smooth_height * sizeof *smooth);
-  if(smooth == NULL) return NAN;
-
-  /* smooth[y][x] = the 3x3 mean around image[y + 1][x + 1] */
-  double sum = 0;
-  for(size_t y = 0; y < smooth_height; y++) {
-    for(size_t x = 0; x < smooth_width; x++) {
-      double box_sum = 0;
-      for(size_t row = 0; row < 3; row++) {
-        for(size_t column = 0; column < 3; column++) {
-          box_sum += image[(y + row) * width + x + column];
-        }
-      }
-      smooth[y * smooth_width + x] = (float)(box_sum / 9);
-      sum += box_sum / 9;
-    }
-  }
-  double mean = sum / ((double)smooth_width * smooth_height);
-
-  /* Sobel on the smoothed image, again skipping its border */
-  double gradient_sum = 0;
-  int64_t gradient_count = 0;
-  for(size_t y = 1; y < smooth_height - 1; y++) {
-    for(size_t x = 1; x < smooth_width - 1; x++) {
-      /* the rows above, at and below (y, x); [-1] and [1] are the
-       * pixels left and right of x */
-      const float* up = smooth + (y - 1) * smooth_width + x;
-      const float* middle = up + smooth_width;
-      const float* down = middle + smooth_width;
-      double gradient_x = (up[1] + 2.0 * middle[1] + down[1]) -
-                          (up[-1] + 2.0 * middle[-1] + down[-1]);
-      double gradient_y =
-        (down[-1] + 2.0 * down[0] + down[1]) - (up[-1] + 2.0 * up[0] + up[1]);
-      gradient_sum += gradient_x * gradient_x + gradient_y * gradient_y;
-      gradient_count++;
-    }
-  }
-  free(smooth);
-  if(mean > 0) return sqrt(gradient_sum / gradient_count) / (8 * mean);
-  return 0;
 }
 
 ft_peak_result ft_find_peak(const int64_t* x, const double* y, uint32_t count,
@@ -455,126 +397,6 @@ int32_t ft_fit_lens(const double* scale_ppi, const int64_t* ccd_steps,
   *lens = fitted;
   *rms_ccd_steps = sqrt(ccd_square_sum / count);
   *rms_lens_steps = sqrt(lens_square_sum / count);
-  return 0;
-}
-
-/* Parse text a line at a time, as fgets(line, 160) would see it: a line
- * of 159 or more characters (without its '\n') is "too long" unless it
- * is a comment. */
-int32_t ft_parse_lens(ft_lens* lens, const char* text, size_t text_length,
-                      ft_err* error) {
-  /* bits for the keys seen, so a missing one is noticed */
-  enum {
-    SEEN_FILM = 1,
-    SEEN_GAP_OFFSET = 2,
-    SEEN_FOCAL_LENGTH = 4,
-    SEEN_PIXEL_PITCH = 8,
-    SEEN_ALL = 15
-  };
-  ft_lens parsed = {0};
-  uint32_t seen = 0;
-  uint32_t line_number = 0;
-  size_t position = 0;
-
-  while(position < text_length) {
-    char line[160];
-    const char* line_start = text + position;
-    const char* newline = memchr(line_start, '\n', text_length - position);
-    size_t line_length =
-      newline != NULL ? (size_t)(newline - line_start) : text_length - position;
-    position += line_length + (newline != NULL ? 1 : 0);
-    line_number++;
-
-    /* copy what fits, so the checks below see a C string */
-    bool is_too_long = line_length >= sizeof line - 1;
-    size_t copy_length = is_too_long ? sizeof line - 1 : line_length;
-    memcpy(line, line_start, copy_length);
-    line[copy_length] = '\0';
-
-    const char* cursor = line;
-    while(*cursor == ' ' || *cursor == '\t') cursor++;
-    if(*cursor == '#' || *cursor == '\0' || *cursor == '\r') continue;
-    if(is_too_long) {
-      return ft_fail(error, "focus file line %u: too long",
-                     (unsigned)line_number);
-    }
-
-    /* %n stores how many characters sscanf used, to check nothing
-     * follows the numbers */
-    int used = 0;
-    bool is_correction = strncmp(cursor, "correct", 7) == 0 &&
-                         (cursor[7] == ' ' || cursor[7] == '=');
-    if(is_correction) {
-      double scale_ppi;
-      double offset_steps;
-      if(sscanf(cursor, "correct = %lf %lf %n", &scale_ppi, &offset_steps,
-                &used) != 2 ||
-         cursor[used] != '\0') {
-        return ft_fail(error,
-                       "focus file line %u: expected correct = scale offset",
-                       (unsigned)line_number);
-      }
-      if(isfinite(scale_ppi) == false ||
-         isfinite(offset_steps) == false ||
-         !(scale_ppi > 0) ||
-         fabs(offset_steps) > CORRECTION_LIMIT_STEPS) {
-        return ft_fail(error, "focus file line %u: correction out of range",
-                       (unsigned)line_number);
-      }
-      uint32_t count = parsed.correction_count;
-      if(count == FT_LENS_CORRECTION_MAX) {
-        return ft_fail(error, "focus file line %u: more than %d corrections",
-                       (unsigned)line_number, FT_LENS_CORRECTION_MAX);
-      }
-      if(count > 0 && !(scale_ppi > parsed.correction_scale_ppi[count - 1])) {
-        return ft_fail(error,
-                       "focus file line %u: correction scales must ascend",
-                       (unsigned)line_number);
-      }
-      parsed.correction_scale_ppi[count] = scale_ppi;
-      parsed.correction_offset_steps[count] = offset_steps;
-      parsed.correction_count = count + 1;
-      continue;
-    }
-
-    char key[16];
-    double value;
-    if(sscanf(cursor, "%15[a-z] = %lf %n", key, &value, &used) != 2 ||
-       cursor[used] != '\0') {
-      return ft_fail(error, "focus file line %u: expected key = number",
-                     (unsigned)line_number);
-    }
-    if(isfinite(value) == false) {
-      return ft_fail(error, "focus file line %u: value not finite",
-                     (unsigned)line_number);
-    }
-    /* the keys are the file format: keep their short names */
-    if(strcmp(key, "film") == 0) {
-      parsed.film_steps = value;
-      seen |= SEEN_FILM;
-    } else if(strcmp(key, "w") == 0) {
-      parsed.gap_offset_steps = value;
-      seen |= SEEN_GAP_OFFSET;
-    } else if(strcmp(key, "fl") == 0) {
-      parsed.focal_length_steps = value;
-      seen |= SEEN_FOCAL_LENGTH;
-    } else if(strcmp(key, "p") == 0) {
-      parsed.pixel_pitch_inches = value;
-      seen |= SEEN_PIXEL_PITCH;
-    } else {
-      return ft_fail(error, "focus file line %u: unknown key %s",
-                     (unsigned)line_number, key);
-    }
-  }
-  if(seen != SEEN_ALL) {
-    return ft_fail(error, "focus file: needs film, w, fl and p");
-  }
-  if(!(parsed.focal_length_steps > 0) ||
-     !(parsed.pixel_pitch_inches > 0) ||
-     isfinite(parsed.film_steps) == false) {
-    return ft_fail(error, "focus file: fl and p must be positive");
-  }
-  *lens = parsed;
   return 0;
 }
 

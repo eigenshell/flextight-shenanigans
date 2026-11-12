@@ -14,7 +14,9 @@ runs whitelisted `ft` tasks and streams their progress to the page.
     ./build_mingw.sh # ft.exe from Linux, with build.bat's mingw line
 
 `make` builds libft first. Run `ft` without arguments for the full usage
-text.
+text. The Windows box has no make, so build.bat lists the sources by hand;
+`tests/test_libft.py` fails when its lists drift from the Makefile,
+`sancho/sources.mk` and the libft units ft links.
 
 ## Commands
 

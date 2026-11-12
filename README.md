@@ -46,6 +46,21 @@ Independent, interoperability-driven work to run an **Imacon / Hasselblad
 Flextight II (Precision II)** film scanner without the discontinued
 FlexColor software — first on Windows, then on Linux.
 
+## Build
+
+From the top (GNU make; each directory also builds on its own, e.g.
+`make -C libft test`, `make -C ft ft ft_fake test`):
+
+    make            # libft, sancho, ft, ftdev, sancho/server, quixote/engine
+    make test       # the C tests: libft (suites, purity, layering), sancho, ft
+    make clean
+    make CC=clang   # any of the above with clang
+
+The wasm engine needs the wasi-sdk: `make -C quixote/engine wasm`
+(quixote/engine/README.md). The Python tests: `uv run --extra test --with
+pytest pytest -q` (they build what they need, and run libft's and ft's C
+tests too).
+
 ## Status
 
 - `ft/` — `ft`, the command-line tool that drives the scanner on Linux

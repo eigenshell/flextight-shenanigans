@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The focus curve file (focus.txt) through a stream. ft_focus.c (with
- * ft_parse_lens) also runs in the browser; these two are for the command
+/* The focus curve file (focus.txt) through a stream. ft_focus_text.c
+ * (ft_parse_lens) also runs in the browser; these two are for the command
  * line tools. */
 #include "ft_focus_io.h"
 
@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "ft_focus_text.h"
 
 /* the read buffer's first size; it doubles when full */
 #define FIRST_CAPACITY_BYTES 8192

@@ -92,11 +92,8 @@ jobs:
       - name: Build everything, failing on any warning
         run: |
           set -o pipefail
-          for d in libft sancho ft ftdev sancho/server quixote/engine; do
-            echo "::group::$d"
-            make -C "$d" 2>&1 | tee -a build.log
-            echo "::endgroup::"
-          done
+          # the root Makefile: each directory's default target, in order
+          make 2>&1 | tee -a build.log
           make -C quixote/engine wasm WASI_SDK="$WASI_SDK" 2>&1 | tee -a build.log
           # every libft suite built (not run: that is the test job), and
           # the layering check (sancho's check-core runs in its make above)
@@ -140,11 +137,9 @@ jobs:
           extra: chromium
       - uses: ./.forgejo/actions/wasi-sdk
       - uses: https://github.com/astral-sh/setup-uv@v10.3.3
-      - name: libft tests
-        run: make -C libft test
-      - name: ftio and ft tests
-        run: make -C ft test
-      - name: Python tests
+      # pytest runs the C tests too: tests/test_libft.py runs
+      # "make -C libft test", tests/test_ft_posix.py "make -C ft test"
+      - name: Python tests, with the C tests
         run: uv run --extra test --with pytest pytest -q
 
   # the C suites again under AddressSanitizer and UndefinedBehaviorSanitizer;
