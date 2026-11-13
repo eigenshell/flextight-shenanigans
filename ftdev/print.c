@@ -15,6 +15,7 @@
  * <frame>.jpg.txt and the JPEG comment. -o: one frame only.
  */
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +28,6 @@
 #include "ft_pm.h"
 #include "ft_print.h"
 #include "ft_print_file.h"
-#include "ft_render_auto.h"
 #include "ft_share_print.h"
 #include "render_flags.h"
 #include "share.h"
@@ -95,20 +95,12 @@ static int frame_of_name(const char* path) {
 
 /* the frame's DNG cropped to its box (the sidecar's, else all of it) */
 static int load_cut(const pframe* f, ft_image* im, ft_image* cut) {
-  int box[4];
   ft_err e;
   if(ft_read_dng(f->dng, im, &e)) {
     fprintf(stderr, "ftdev: %s\n", e.message);
     return 1;
   }
-  if(f->has_side) {
-    memcpy(box, f->sc.box, sizeof box);
-  } else {
-    box[0] = box[1] = 0;
-    box[2] = im->width;
-    box[3] = im->height;
-  }
-  if(ft_crop_image(im, box, cut, &e)) {
+  if(ft_crop_share_frame(im, f->has_side ? &f->sc : NULL, cut, &e)) {
     fprintf(stderr, "ftdev: %s: %s (sidecar from another DNG?)\n", f->dng,
             e.message);
     return 1;
@@ -127,7 +119,8 @@ int ftdev_print(int argc, char** argv) {
   ft_print_roll roll;
   float base[3];
   int i, n = 0, rc = 1, nbase = 0;
-  double bsum[3][FT_MAX_FRAMES];
+  bool estimated;
+  double bases[FT_MAX_FRAMES * 3];
   ft_err e;
 
   for(i = 0; i < argc; i++) {
@@ -256,8 +249,8 @@ int ftdev_print(int argc, char** argv) {
       goto out;
     }
     if(f->has_side && f->sc.has_film_base) {
-      int c;
-      for(c = 0; c < 3; c++) bsum[c][nbase] = f->sc.film_base_density[c];
+      memcpy(&bases[nbase * 3], f->sc.film_base_density,
+             sizeof f->sc.film_base_density);
       nbase++;
     }
     ft_init_image(&im);
@@ -277,15 +270,14 @@ int ftdev_print(int argc, char** argv) {
     proxies[i] = &f->proxy;
   }
 
-  /* the roll: base, [frame N] check, the balance across the frames */
-  if(nbase) {
-    int c;
-    for(c = 0; c < 3; c++) base[c] = (float)ft_get_print_median(bsum[c], nbase);
-  } else {
-    if(ft_estimate_base_from_frames(proxies, n, em->mode, base, &e)) {
-      fprintf(stderr, "ftdev: %s\n", e.message);
-      goto out;
-    }
+  /* the roll: base, [frame N] check, the balance across the frames
+   * (the roll's frames are the balance's region) */
+  if(ft_choose_share_base(bases, nbase, proxies, n, em->mode, base, &estimated,
+                          &e)) {
+    fprintf(stderr, "ftdev: %s\n", e.message);
+    goto out;
+  }
+  if(estimated) {
     fprintf(stderr,
             "ftdev: note: no film_base in the sidecars; "
             "estimated from the frames\n");

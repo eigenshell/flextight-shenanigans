@@ -25,7 +25,6 @@
 #include "ft_preview.h"
 #include "ft_print.h"
 #include "ft_print_file.h"
-#include "ft_render_auto.h"
 #include "ft_resize.h"
 #include "ft_share.h"
 #include "ft_share_cut.h"
@@ -618,7 +617,7 @@ static int land(const ft_share_metadata* m, const ft_share_cut_frame* c,
   /* the stats proxy: ftdev print's load_cut + ft_make_share_proxy */
   if(frame_image(wf, &im, e)) goto bad;
   ft_init_image(&cut);
-  if(ft_crop_image(&im, wf->sc.box, &cut, e)) {
+  if(ft_crop_share_frame(&im, &wf->sc, &cut, e)) {
     ft_free_image(&im);
     goto bad;
   }
@@ -710,13 +709,13 @@ static const ft_emulsion* emulsion(ftw* w) {
   return em;
 }
 
-/* per-frame balance: each frame measured alone (ft_measure_share_balance)
- * with its own film base (its sidecar's, else estimated from it), as
- * ftdev print does one frame a call */
+/* per-frame balance: each frame is its own region, measured alone
+ * (ft_measure_share_balance) with its own film base (its sidecar's, else
+ * estimated from it), as ftdev print does one frame a call */
 int ftw_measure(ftw* w) {
   const ft_emulsion* em = emulsion(w);
   float base[3];
-  int i, c, idx[FT_MAX_FRAMES], ni = 0, estimated = 0;
+  int i, idx[FT_MAX_FRAMES], ni = 0, estimated = 0;
   ft_err e;
 
   if(!em) return -1;
@@ -743,15 +742,13 @@ int ftw_measure(ftw* w) {
     outf(w, "warning: strip.print: %s\n", e.message);
   for(i = 0; i < w->n; i++) {
     const wframe* f = &w->f[i];
-    if(f->sc.has_film_base) {
-      for(c = 0; c < 3; c++) base[c] = (float)f->sc.film_base_density[c];
-    } else {
-      const ft_image* one[1];
-      one[0] = &f->proxy;
-      if(ft_estimate_base_from_frames(one, 1, em->mode, base, &e))
-        return fail_e(w, &e);
-      estimated = 1;
-    }
+    const ft_image* one[1];
+    bool was_estimated;
+    one[0] = &f->proxy;
+    if(ft_choose_share_base(f->sc.film_base_density, f->sc.has_film_base, one,
+                            1, em->mode, base, &was_estimated, &e))
+      return fail_e(w, &e);
+    if(was_estimated) estimated = 1;
     if(ft_measure_share_balance(em, base, &f->proxy, &w->rolls[i], &w->pfr[i],
                                 &e))
       return fail_e(w, &e);
@@ -899,7 +896,7 @@ int ftw_display(ftw* w, int frame, int long_edge, int* pw, int* ph) {
     w->disp_frame = 0;
     if(frame_image(f, &im, &e)) return fail_e(w, &e);
     ft_init_image(&cut);
-    if(ft_crop_image(&im, f->sc.box, &cut, &e)) {
+    if(ft_crop_share_frame(&im, &f->sc, &cut, &e)) {
       ft_free_image(&im);
       return fail_e(w, &e);
     }
@@ -1006,9 +1003,9 @@ int ftw_preview_load(ftw* w, const unsigned short* raw, size_t raw_n,
 static int preview_measure(ftw* w, const ft_emulsion* em, int i) {
   const ft_job* j = &w->job;
   pframe* p = &w->pv[i];
+  const ft_image* one[1];
   float base[3];
   ft_err e;
-  int c;
   if(p->measured) return 0;
   if((j->film == FT_FILM_SLIDE) != (em->mode == FT_RENDER_SLIDE))
     return fail(w, j->film == FT_FILM_SLIDE
@@ -1016,14 +1013,11 @@ static int preview_measure(ftw* w, const ft_emulsion* em, int i) {
                        "negatives"
                      : "the strip is negative film; the emulsion prints "
                        "slides");
-  if(j->has_film_base) {
-    for(c = 0; c < 3; c++) base[c] = (float)j->film_base_density[c];
-  } else {
-    const ft_image* one[1];
-    one[0] = &p->proxy;
-    if(ft_estimate_base_from_frames(one, 1, em->mode, base, &e))
-      return fail_e(w, &e);
-  }
+  /* the region is the frame alone; the base the job's, else its own */
+  one[0] = &p->proxy;
+  if(ft_choose_share_base(j->film_base_density, j->has_film_base, one, 1,
+                          em->mode, base, NULL, &e))
+    return fail_e(w, &e);
   if(ft_measure_share_balance(em, base, &p->proxy, &p->roll, &p->pf, &e))
     return fail_e(w, &e);
   p->measured = 1;

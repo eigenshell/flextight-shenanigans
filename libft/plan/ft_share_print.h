@@ -61,11 +61,34 @@ int32_t ft_finish_share_jpeg(const ft_image* cut, double scale, double sharpen,
                              size_t* jpeg_length, uint32_t* width,
                              uint32_t* height, ft_err* error);
 
+/* The frame box of image cut out into cut: the sidecar's box, or the
+ * whole image when sidecar is NULL. cut is ft_init_image'd by the caller.
+ * Returns 0, or -1 with error filled (the box is outside the image). */
+int32_t ft_crop_share_frame(const ft_image* image,
+                            const ft_share_sidecar* sidecar, ft_image* cut,
+                            ft_err* error);
+
 /* The stats proxy of a cut frame (ft_get_print_proxy_size, linear
  * resize); proxy is ft_init_image'd by the caller.
  * Returns 0, or -1 with error filled. */
 int32_t ft_make_share_proxy(const ft_image* cut, ft_image* proxy,
                             ft_err* error);
+
+/* The balance scope is the caller's: the region a print is measured over
+ * is the set of frames it passes here and to ft_measure_print_roll. A
+ * roll (ftdev print) passes all its frames; a frame balanced on its own
+ * (Quixote's frames and preview) passes just that frame. The arithmetic
+ * is the same either way.
+ *
+ * The film base of a region: the median, per channel, of the bases known
+ * for it (known: known_count r g b triples, at most FT_MAX_FRAMES; frames
+ * without one are left out), else, with none known, estimated from the
+ * region's stats proxies (ft_estimate_base_from_frames). *was_estimated
+ * (may be NULL) says which. Returns 0, or -1 with error filled. */
+int32_t ft_choose_share_base(const double* known, uint32_t known_count,
+                             const ft_image* const* proxies,
+                             uint32_t proxy_count, ft_render_mode mode,
+                             float base[3], bool* was_estimated, ft_err* error);
 
 /* Per-frame balance: the frame's own range and balance, measured from
  * its stats proxy alone (a roll of one frame), so a frame prints the
