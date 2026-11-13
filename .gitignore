@@ -59,6 +59,7 @@ libft/test/window_dump
 libft/test/strip_raw
 libft/test/stream_dump
 libft/test/web/*.o
+libft/test/scanner/*.o
 
 # ssh credential helper (local-only credential, notes/ already ignored)
 notes/ssh-askpass.sh

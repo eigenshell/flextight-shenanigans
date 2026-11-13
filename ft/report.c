@@ -8,6 +8,7 @@
 
 #include "cli_internal.h"
 #include "ft_plan.h"
+#include "io_host.h"
 
 /* Like FlexColor's FindDevices: sc_find_and_open_scanner (sancho.h)
  * opens every \\.\ScannerN (Linux: every Imacon /dev/sgN, or --device)
@@ -16,8 +17,8 @@
 void cli_print_inquiry_answer(uint32_t candidate_index,
                               const uint8_t* inquiry_response,
                               int32_t inquiry_length) {
-  char path[PATH_BUF_MAX + 1];
-  if(scanner_candidate_path((int)candidate_index, path, sizeof path) == 0)
+  char path[IO_PATH_MAX + 1];
+  if(io_candidate_path((int)candidate_index, path, sizeof path) == 0)
     path[0] = 0;
   if(inquiry_length < 0)
     printf("%s: no INQUIRY answer, skipping\n", path);

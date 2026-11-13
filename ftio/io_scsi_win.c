@@ -1,22 +1,25 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * ftio_win.c — ft's OS layer on Windows (ftio.h).
+ * io_scsi_win.c — ftio's SCSI seam on Windows (io_scsi.h). Also the
+ * device paths of io_host.h (--device), which the probe here shares.
  *
  * Talks to the scanner directly through the Microsoft scsiscan.sys driver,
  * replicating the exact 44-byte SRB + ioctl 0x190012 transport that
  * FlexColor.exe uses (validated against 67k+ hooked DeviceIoControl calls,
  * sessions 2-6). Moved here unchanged from ft's original single source file.
  */
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "ftio.h"
+#include "io_host.h"
+#include "io_scsi.h"
 
 #define IOCTL_SRB 0x190012
 
-io_scanner_handle g_scanner = INVALID_HANDLE_VALUE;
+io_scanner_handle g_io_scanner = INVALID_HANDLE_VALUE;
 static HANDLE g_evt = NULL;
 static const char* g_device; /* --device */
 
@@ -26,37 +29,50 @@ static const char* g_device; /* --device */
 static BYTE g_srb_status;
 static BYTE g_sense[14];
 
-static void die(const char* what) {
-  fprintf(stderr, "ft: %s failed, GetLastError=%lu\n", what, GetLastError());
-  exit(1);
+/* Formats one message (printf style) and hands it to say; nothing when
+ * say is NULL. */
+static void tell(io_text_function* say, void* context, const char* format,
+                 ...) {
+  char text[IO_PATH_MAX + 256];
+  va_list arguments;
+  if(say == NULL) return;
+  va_start(arguments, format);
+  vsnprintf(text, sizeof text, format, arguments);
+  va_end(arguments);
+  say(context, text);
 }
 
-void os_layer_init(void) {
+int32_t io_scsi_init(io_text_function* say, void* context) {
   g_evt = CreateEventA(NULL, TRUE, FALSE, NULL);
-  if(!g_evt) die("CreateEvent");
+  if(!g_evt) {
+    tell(say, context, "CreateEvent failed, GetLastError=%lu\n",
+         GetLastError());
+    return -1;
+  }
+  return 0;
 }
 
-void scanner_set_path(const char* path) { g_device = path; }
+void io_set_device_path(const char* path) { g_device = path; }
 
 /* \\.\Scanner0..15, as FlexColor's FindDevices */
-int scanner_candidate_path(int i, char* path, size_t cap) {
+int32_t io_candidate_path(int32_t i, char* path, size_t cap) {
   if(g_device) {
     if(i > 0 || strlen(g_device) >= cap) return 0;
     strcpy(path, g_device);
     return 1;
   }
   if(i >= 16 || cap < 24) return 0;
-  sprintf(path, "\\\\.\\Scanner%d", i);
+  sprintf(path, "\\\\.\\Scanner%d", (int)i);
   return 1;
 }
 
-io_scanner_handle scanner_open(const char* path) {
+static io_scanner_handle open_path(const char* path) {
   return CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
                      FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                      FILE_FLAG_OVERLAPPED, NULL);
 }
 
-void scanner_close(io_scanner_handle d) { CloseHandle(d); }
+void io_close_scanner(io_scanner_handle device) { CloseHandle(device); }
 
 /* How many candidates sc_find_and_open_scanner should try: one if
  * --device was given, otherwise \\.\Scanner0..15. */
@@ -68,33 +84,38 @@ uint32_t io_candidate_count(void) {
   }
 }
 
-/* Open candidate number index; NO_SCANNER if absent or unusable. */
-io_scanner_handle io_open_candidate(uint32_t index) {
-  char path[PATH_BUF_MAX + 1];
+/* Open candidate number index; IO_NO_SCANNER if absent or unusable
+ * (nothing is said on Windows). */
+io_scanner_handle io_open_candidate(uint32_t index, io_text_function* say,
+                                    void* context) {
+  char path[IO_PATH_MAX + 1];
 
-  if(scanner_candidate_path((int)index, path, sizeof path) == 0) {
-    return NO_SCANNER;
+  (void)say;
+  (void)context;
+  if(io_candidate_path((int32_t)index, path, sizeof path) == 0) {
+    return IO_NO_SCANNER;
   }
-  return scanner_open(path);
+  return open_path(path);
 }
 
 /* Send one 44-byte SRB; SCSI payload rides lpOutBuffer (METHOD_OUT_DIRECT).
  * Returns bytes transferred, or a negative code:
  *  -1 DeviceIoControl rejected, -2 timed out (cancelled), -3 completion error
  */
-int io_send_command_to(io_scanner_handle device, const BYTE* cdb, int cdb_len,
-                       BYTE dir, BYTE* data, DWORD data_len, DWORD timeout_ms) {
+int32_t io_send_command_to(io_scanner_handle device, const uint8_t* cdb,
+                           int32_t cdb_length, uint8_t dir, uint8_t* data,
+                           uint32_t data_length, uint32_t timeout_ms) {
   BYTE srb[0x70];
   OVERLAPPED ov;
   DWORD transferred = 0;
 
   memset(srb, 0, sizeof srb);
-  *(DWORD*)(srb + 0x04) = 44;       /* SRB header length      */
-  srb[0x08] = dir;                  /* 0x40 in / 0x80 out     */
-  srb[0x0c] = (BYTE)cdb_len;        /* 6 or 10 on the wire    */
-  srb[0x0d] = 0x0e;                 /* constant in all traces */
-  *(DWORD*)(srb + 0x10) = data_len; /* payload length (LE)    */
-  memcpy(srb + 0x14, cdb, cdb_len); /* 16-byte CDB slot       */
+  *(DWORD*)(srb + 0x04) = 44;          /* SRB header length      */
+  srb[0x08] = dir;                     /* 0x40 in / 0x80 out     */
+  srb[0x0c] = (BYTE)cdb_length;        /* 6 or 10 on the wire    */
+  srb[0x0d] = 0x0e;                    /* constant in all traces */
+  *(DWORD*)(srb + 0x10) = data_length; /* payload length (LE)    */
+  memcpy(srb + 0x14, cdb, cdb_length); /* 16-byte CDB slot       */
   *(DWORD*)(srb + 0x24) = (DWORD)(ULONG_PTR)(srb + 0x2c); /* postproc ptr  */
   *(DWORD*)(srb + 0x28) = (DWORD)(ULONG_PTR)(srb + 0x34); /* sense ptr     */
   *(DWORD*)(srb + 0x30) = (DWORD)(ULONG_PTR)data;         /* data ptr      */
@@ -104,38 +125,39 @@ int io_send_command_to(io_scanner_handle device, const BYTE* cdb, int cdb_len,
   ov.hEvent = g_evt;
   ResetEvent(g_evt);
 
-  if(!DeviceIoControl(device, IOCTL_SRB, srb, 44, data, data_len, &transferred,
-                      &ov)) {
-    if(GetLastError() != ERROR_IO_PENDING) return -1;
+  if(!DeviceIoControl(device, IOCTL_SRB, srb, 44, data, data_length,
+                      &transferred, &ov)) {
+    if(GetLastError() != ERROR_IO_PENDING) return IO_REJECTED;
     if(WaitForSingleObject(g_evt, timeout_ms) != WAIT_OBJECT_0) {
       CancelIo(device);
-      return -2;
+      return IO_TIMED_OUT;
     }
     if(!GetOverlappedResult(device, &ov, &transferred, TRUE)) {
       g_srb_status = srb[0x2c];
       memcpy(g_sense, srb + 0x34, sizeof g_sense);
-      return -3;
+      return IO_COMPLETED_WITH_ERROR;
     }
   }
-  return (int)transferred;
+  return (int32_t)transferred;
 }
 
-int scsi_send_command(const BYTE* cdb, int cdb_len, BYTE dir, BYTE* data,
-                      DWORD data_len, DWORD timeout_ms) {
-  return io_send_command_to(g_scanner, cdb, cdb_len, dir, data, data_len,
-                            timeout_ms);
+int32_t io_send_command(const uint8_t* cdb, int32_t cdb_length, uint8_t dir,
+                        uint8_t* data, uint32_t data_length,
+                        uint32_t timeout_ms) {
+  return io_send_command_to(g_io_scanner, cdb, cdb_length, dir, data,
+                            data_length, timeout_ms);
 }
 
-const char* scsi_error_text(int r) {
+const char* io_error_text(int32_t code) {
   static char buf[128];
-  switch(r) {
-    case -1:
+  switch(code) {
+    case IO_REJECTED:
       sprintf(buf, "DeviceIoControl rejected (GLE=%lu)", GetLastError());
       break;
-    case -2:
+    case IO_TIMED_OUT:
       sprintf(buf, "timed out after wait");
       break;
-    case -3:
+    case IO_COMPLETED_WITH_ERROR:
       sprintf(buf,
               "I/O completed with error (GLE=%lu) srb=%02x "
               "sense key=%x asc=%02x ascq=%02x",
@@ -143,7 +165,7 @@ const char* scsi_error_text(int r) {
               g_sense[13]);
       break;
     default:
-      sprintf(buf, "code %d", r);
+      sprintf(buf, "code %d", (int)code);
       break;
   }
   return buf;
@@ -159,17 +181,21 @@ struct slot {
   int busy;
 };
 
-struct read_queue {
+struct io_read_queue {
   struct slot* sl;
   int depth;
   BYTE cdb[10];
   WORD blklen;
   DWORD timeout_ms; /* the cancel's wait per slot */
+  /* where the queue's failures are told */
+  io_text_function* say;
+  void* context;
 };
 
-read_queue* read_queue_open(int depth, const BYTE cdb[10], WORD blklen,
-                            DWORD timeout_ms) {
-  read_queue* q = calloc(1, sizeof *q);
+io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
+                                  uint16_t block_length, uint32_t timeout_ms,
+                                  io_text_function* say, void* context) {
+  io_read_queue* q = calloc(1, sizeof *q);
   int i;
   if(!q) return NULL;
   q->sl = calloc(depth, sizeof *q->sl);
@@ -179,79 +205,88 @@ read_queue* read_queue_open(int depth, const BYTE cdb[10], WORD blklen,
   }
   q->depth = depth;
   memcpy(q->cdb, cdb, 10);
-  q->blklen = blklen;
+  q->blklen = block_length;
   q->timeout_ms = timeout_ms;
+  q->say = say;
+  q->context = context;
   for(i = 0; i < depth; i++) {
-    q->sl[i].buf = malloc(blklen);
+    q->sl[i].buf = malloc(block_length);
     q->sl[i].ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     if(!q->sl[i].buf || !q->sl[i].ov.hEvent) {
-      read_queue_close(q, 0);
+      io_read_queue_close(q, 0);
       return NULL;
     }
   }
   return q;
 }
 
-BYTE* read_queue_buffer(read_queue* q, int slot) { return q->sl[slot].buf; }
+uint8_t* io_read_queue_buffer(io_read_queue* queue, int32_t slot) {
+  return queue->sl[slot].buf;
+}
 
-int read_queue_issue(read_queue* q, int slot, long seq) {
-  struct slot* s = &q->sl[slot];
+int32_t io_read_queue_issue(io_read_queue* queue, int32_t slot, long seq) {
+  struct slot* s = &queue->sl[slot];
   BYTE* srb = s->srb;
   memset(srb, 0, sizeof s->srb);
   *(DWORD*)(srb + 0x04) = 44;
-  srb[0x08] = SCSI_FROM_DEVICE;
+  srb[0x08] = IO_FROM_DEVICE;
   srb[0x0c] = 10;
   srb[0x0d] = 0x0e;
-  *(DWORD*)(srb + 0x10) = q->blklen;
-  memcpy(srb + 0x14, q->cdb, 10);
+  *(DWORD*)(srb + 0x10) = queue->blklen;
+  memcpy(srb + 0x14, queue->cdb, 10);
   *(DWORD*)(srb + 0x24) = (DWORD)(ULONG_PTR)(srb + 0x2c);
   *(DWORD*)(srb + 0x28) = (DWORD)(ULONG_PTR)(srb + 0x34);
   ResetEvent(s->ov.hEvent);
   s->ov.Internal = s->ov.InternalHigh = 0;
-  if(!DeviceIoControl(g_scanner, IOCTL_SRB, srb, 44, s->buf, q->blklen, NULL,
-                      &s->ov) &&
+  if(!DeviceIoControl(g_io_scanner, IOCTL_SRB, srb, 44, s->buf, queue->blklen,
+                      NULL, &s->ov) &&
      GetLastError() != ERROR_IO_PENDING) {
-    printf("\nflood issue %ld: GLE=%lu\n", seq, GetLastError());
+    tell(queue->say, queue->context, "\nflood issue %ld: GLE=%lu\n", seq,
+         GetLastError());
     return -1;
   }
   s->busy = 1;
   return 0;
 }
 
-int read_queue_wait(read_queue* q, int slot, long seq, DWORD timeout_ms,
-                    DWORD* got) {
-  struct slot* s = &q->sl[slot];
+io_read_result io_read_queue_wait(io_read_queue* queue, int32_t slot, long seq,
+                                  uint32_t timeout_ms, uint32_t* got) {
+  struct slot* s = &queue->sl[slot];
+  DWORD moved = 0;
   *got = 0;
   if(WaitForSingleObject(s->ov.hEvent, timeout_ms) != WAIT_OBJECT_0)
-    return READ_TIMEOUT;
+    return IO_READ_TIMEOUT;
   s->busy = 0;
-  if(!GetOverlappedResult(g_scanner, &s->ov, got, TRUE)) {
+  if(!GetOverlappedResult(g_io_scanner, &s->ov, &moved, TRUE)) {
     DWORD gle = GetLastError();
+    *got = moved;
     /* SRB_STATUS_DATA_OVERRUN (0x12) also means UNDERRUN on
      * Windows: a short transfer, the host is ahead of the CCD.
      * Keep the bytes that did arrive and carry on. */
     if(gle == ERROR_MORE_DATA && (s->srb[0x2c] & 0x3f) == 0x12)
-      return READ_SHORT;
-    printf("\nflood read %ld: GLE=%lu srb=%02x\n", seq, gle, s->srb[0x2c]);
-    return READ_ERROR;
+      return IO_READ_SHORT;
+    tell(queue->say, queue->context, "\nflood read %ld: GLE=%lu srb=%02x\n",
+         seq, gle, s->srb[0x2c]);
+    return IO_READ_ERROR;
   }
-  return READ_FULL;
+  *got = moved;
+  return IO_READ_FULL;
 }
 
-void read_queue_close(read_queue* q, int cancel) {
+void io_read_queue_close(io_read_queue* queue, int32_t cancel) {
   int i;
   if(cancel) {
-    CancelIo(g_scanner);
-    for(i = 0; i < q->depth; i++)
-      if(q->sl[i].busy && q->sl[i].ov.hEvent)
-        WaitForSingleObject(q->sl[i].ov.hEvent, q->timeout_ms);
+    CancelIo(g_io_scanner);
+    for(i = 0; i < queue->depth; i++)
+      if(queue->sl[i].busy && queue->sl[i].ov.hEvent)
+        WaitForSingleObject(queue->sl[i].ov.hEvent, queue->timeout_ms);
   }
-  for(i = 0; i < q->depth; i++) {
-    free(q->sl[i].buf);
-    if(q->sl[i].ov.hEvent) CloseHandle(q->sl[i].ov.hEvent);
+  for(i = 0; i < queue->depth; i++) {
+    free(queue->sl[i].buf);
+    if(queue->sl[i].ov.hEvent) CloseHandle(queue->sl[i].ov.hEvent);
   }
-  free(q->sl);
-  free(q);
+  free(queue->sl);
+  free(queue);
 }
 
 typedef struct {
@@ -264,7 +299,7 @@ typedef struct {
 #define IOCTL_SCSI_GET_INQUIRY_DATA 0x0004100c
 #define IOCTL_STORAGE_RESET_BUS 0x002d5000
 
-int scsi_bus_reset(void) {
+int32_t io_bus_reset(io_text_function* say, void* context) {
   static BYTE info[16384];
   int port;
   for(port = 0; port < 8; port++) {
@@ -280,7 +315,8 @@ int scsi_bus_reset(void) {
     memset(info, 0, sizeof info);
     if(!DeviceIoControl(h, IOCTL_SCSI_GET_INQUIRY_DATA, NULL, 0, info,
                         sizeof info, &n, NULL)) {
-      printf("%s: inquiry list failed (GLE=%lu)\n", path, GetLastError());
+      tell(say, context, "%s: inquiry list failed (GLE=%lu)\n", path,
+           GetLastError());
       CloseHandle(h);
       continue;
     }
@@ -295,8 +331,8 @@ int scsi_bus_reset(void) {
       while(off && off + 16 + 36 <= n) {
         BYTE* e = info + off;
         BYTE* inq = e + 12;
-        printf("%s path %u target %u lun %u: type %u %.8s %.16s\n", path, e[0],
-               e[1], e[2], inq[0] & 0x1f, inq + 8, inq + 16);
+        tell(say, context, "%s path %u target %u lun %u: type %u %.8s %.16s\n",
+             path, e[0], e[1], e[2], inq[0] & 0x1f, inq + 8, inq + 16);
         if(memcmp(inq + 8, "Imacon", 6) == 0) {
           has_imacon = 1;
           path_id = e[0];
@@ -309,65 +345,27 @@ int scsi_bus_reset(void) {
     if(has_imacon) {
       STORAGE_BUS_RESET_REQUEST_ rq;
       if(foreign) {
-        printf("refusing: %s hosts other devices too\n", path);
+        tell(say, context, "refusing: %s hosts other devices too\n", path);
         CloseHandle(h);
-        return 1;
+        return -1;
       }
       rq.PathId = (BYTE)path_id;
       if(!DeviceIoControl(h, IOCTL_STORAGE_RESET_BUS, &rq, sizeof rq, NULL, 0,
                           &n, NULL)) {
-        printf("bus reset failed (GLE=%lu)\n", GetLastError());
+        tell(say, context, "bus reset failed (GLE=%lu)\n", GetLastError());
         CloseHandle(h);
-        return 1;
+        return -1;
       }
-      printf("bus reset issued on %s path %d\n", path, path_id);
+      tell(say, context, "bus reset issued on %s path %d\n", path, path_id);
       CloseHandle(h);
       return 0;
     }
     CloseHandle(h);
   }
-  printf("no SCSI port lists the Imacon\n");
-  return 1;
+  tell(say, context, "no SCSI port lists the Imacon\n");
+  return -1;
 }
 
-static volatile int* g_flag;
+uint32_t io_now_ms(void) { return GetTickCount(); }
 
-static BOOL WINAPI on_ctrl(DWORD type) {
-  if(type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) {
-    *g_flag = 1;
-    return TRUE;
-  }
-  return FALSE;
-}
-
-void catch_ctrl_c(volatile int* flag) {
-  g_flag = flag;
-  SetConsoleCtrlHandler(on_ctrl, TRUE);
-}
-
-DWORD
-now_ms(void) { return GetTickCount(); }
-
-void sleep_ms(DWORD ms) { Sleep(ms); }
-
-void own_exe_path(char exe[PATH_BUF_MAX + 1]) {
-  DWORD n = GetModuleFileNameA(NULL, exe, MAX_PATH);
-  exe[n > 0 && n < MAX_PATH ? n : 0] = 0;
-}
-
-int replace_file(const char* tmp, const char* path) {
-  return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
-}
-
-int disk_free_bytes(const char* dir, double* bytes) {
-  ULARGE_INTEGER avail;
-  if(!GetDiskFreeSpaceExA(dir, &avail, NULL, NULL)) return -1;
-  *bytes = (double)avail.QuadPart;
-  return 0;
-}
-
-const char* os_error_text(void) {
-  static char buf[32];
-  sprintf(buf, "GLE=%lu", GetLastError());
-  return buf;
-}
+void io_sleep_ms(uint32_t ms) { Sleep(ms); }

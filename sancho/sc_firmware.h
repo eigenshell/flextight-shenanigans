@@ -13,7 +13,7 @@
 /* How sc_upload_microcode ended. The plain results keep the numbers the
  * old int result had (0 worked, -1 failed). */
 typedef enum {
-  /* uploaded: g_scanner is the microcode's handle */
+  /* uploaded: g_io_scanner is the microcode's handle */
   SC_UPLOAD_DONE = 0,
   /* not uploaded or failed on the way (the messages said why) */
   SC_UPLOAD_FAILED = -1,
@@ -39,8 +39,9 @@ typedef enum {
  * image     the whole MICROCOD.3XX in memory (NULL: could not be read)
  * length    bytes in image (65536 for a good file)
  * message   receives every step (as ft prints it); NULL: silent
- * report    passed on to sc_find_and_open_scanner while probing
- * Returns SC_UPLOAD_DONE with g_scanner on the microcode's handle, or
+ * report    passed on to sc_find_and_open_scanner while probing (with
+ *           message)
+ * Returns SC_UPLOAD_DONE with g_io_scanner on the microcode's handle, or
  * one of the failures above. */
 sc_upload_result sc_upload_microcode(const uint8_t* image, size_t length,
                                      sc_message_function* message,

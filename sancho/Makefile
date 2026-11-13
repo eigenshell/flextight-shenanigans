@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Sancho, the scanner bridge: talks to the scanner through ftio and
-# hands results back to its caller. Builds libsancho.a; a program that
-# uses it also links ftio (ftio/ftio_posix.c + ftio/sgio.c) and libft.
+# Sancho, the scanner bridge: talks to the scanner through ftio's SCSI
+# seam (ftio/io_scsi.h) and hands results back to its caller. Builds
+# libsancho.a; a program that uses it also links ftio
+# (ftio/io_scsi_posix.c + ftio/sgio.c) and libft.
 CC ?= cc
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 LIBFT = ../libft

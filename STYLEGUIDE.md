@@ -19,7 +19,7 @@ No abbreviations unless everybody knows them (`rgb`, `scsi`, `ppi`, `mm`).
 | `h`, `buf`, `r` | `candidate`, `response_buffer`, `response` |
 | `g_inq`, `g_inq_n` | `inquiry_response`, `inquiry_length` |
 | `put_px`, `mm_to_idx` | `draw_pixel`, `get_index_from_mm` |
-| `srb_exec`, `ioq_reap` | `scsi_send_command`, `read_queue_wait` |
+| `srb_exec`, `ioq_reap` | `io_send_command`, `io_read_queue_wait` |
 
 ### Put the unit in the name
 `timeout_ms`, `origin_mm`, `length_bytes`, `position_steps`. A bare
@@ -77,8 +77,9 @@ type name". `float` (32-bit) and `double` (64-bit) are the same size on
 every platform we target. On the RP2350, `float` is the fast one.
 
 ### Operating-system types stay in ftio
-`BYTE`, `WORD`, `DWORD`, `HANDLE` come from Windows. Only `ftio_*.c` uses
-them; everything above uses the `uintN_t` types.
+`BYTE`, `WORD`, `DWORD`, `HANDLE` come from Windows. Only ftio's Windows
+files (`ftio/io_*_win.c`) use them; everything above, ftio's headers too,
+uses the `uintN_t` types.
 
 
 ## 3. Layout
@@ -97,7 +98,7 @@ No space between a keyword and its bracket: `if(`, `for(`, `while(`,
 ### `if` / `else`: write the `else` only when there is a real alternative
 ```c
 if(keep_candidate == false) {
-  scanner_close(candidate);
+  io_close_scanner(candidate);
 }
 ```
 Don't add an empty `else { }` just for form.
@@ -134,7 +135,7 @@ A small function decides (`classify_answer`). The caller acts on the answer
 
 ### Compare explicitly
 `if(done_asking == false)`, `if(ft_is_loader(...) == false)`,
-`if(candidate == NO_SCANNER)`. Don't make the reader decode `!`.
+`if(candidate == IO_NO_SCANNER)`. Don't make the reader decode `!`.
 
 ### Declare variables where you first need them
 ```c
@@ -146,7 +147,7 @@ Not all at the top of the function (that was old C89 style).
 ### Long calls: one argument group per line, closing bracket on its own line
 ```c
 response = io_send_command_to(candidate, inquiry_command, 6,
-  SCSI_FROM_DEVICE, response_buffer, sizeof response_buffer, 3000
+  IO_FROM_DEVICE, response_buffer, sizeof response_buffer, 3000
 );
 ```
 
@@ -195,7 +196,7 @@ them. Above the code, a comment can be as long as it needs.
 ### Every struct field gets a comment
 ```c
 typedef struct scanner_info {
-  /* open file number for the scanner; NO_SCANNER = none found */
+  /* open file number for the scanner; IO_NO_SCANNER = none found */
   io_scanner_handle device_handle;
   /* the scanner's answer to "who are you?" */
   uint8_t inquiry_response[96];
@@ -223,7 +224,7 @@ Every file starts with `/* SPDX-License-Identifier: GPL-2.0-or-later */`.
 - Pass `const thing *name` when it only reads.
 - If a function produces one small struct, just return it:
   `scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
-  sc_inquiry_report* report);`.
+  sc_inquiry_report* report, sc_message_function* message);`.
 - `**` (a pointer to a pointer) only when the function itself allocates
   memory for the caller. That's rare here.
 
@@ -232,10 +233,10 @@ Every file starts with `/* SPDX-License-Identifier: GPL-2.0-or-later */`.
 older C.
 
 ### "Nothing found" is a value, not a crash
-Use one clear marker value (`NO_SCANNER`) and say in the header which value
-means failure. Library code (libft, Sancho) **never prints and never calls
-`exit()`**: it hands the result back, and the caller decides what to tell
-the user.
+Use one clear marker value (`IO_NO_SCANNER`) and say in the header which
+value means failure. Library code (libft, Sancho, ftio) **never prints and
+never calls `exit()`**: it hands the result back, and the caller decides
+what to tell the user.
 
 ### Failing: -1 and a message; a question: `bool`
 A function that can fail returns `int32_t`: 0 when it worked, -1 when it

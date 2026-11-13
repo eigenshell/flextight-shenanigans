@@ -3,11 +3,11 @@
  * main.c — ft, the FlexTight II (Precision II) proof-of-concept console
  * tool.
  *
- * Talks to the scanner directly (ftio.h): on Windows through the Microsoft
- * scsiscan.sys driver, replicating the exact 44-byte SRB + ioctl 0x190012
- * transport that FlexColor.exe uses (validated against 67k+ hooked
- * DeviceIoControl calls, sessions 2-6; ftio_win.c), on Linux through SG_IO
- * on the scanner's /dev/sgN (ftio_posix.c).
+ * Talks to the scanner directly (io_scsi.h): on Windows through the
+ * Microsoft scsiscan.sys driver, replicating the exact 44-byte SRB + ioctl
+ * 0x190012 transport that FlexColor.exe uses (validated against 67k+ hooked
+ * DeviceIoControl calls, sessions 2-6; io_scsi_win.c), on Linux through
+ * SG_IO on the scanner's /dev/sgN (io_scsi_posix.c).
  *
  * Standalone process: FlexColor must be CLOSED (the driver opens exclusively;
  * CreateFile fails with ERROR_ACCESS_DENIED otherwise — that's the check).
@@ -37,6 +37,8 @@
 #include "cli_internal.h"
 #include "ft_upload.h"
 #include "ft_version.h"
+#include "io_host.h"
+#include "io_scsi.h"
 #include "sc_motion.h"
 #include "sc_stream.h"
 
@@ -73,17 +75,17 @@ volatile int g_abort;
  * power-up). An automatic microcode upload (a power-up: the lamp is
  * cold) raises it to FIRST_HOLD_COLD; their -h, parsed later, still
  * wins. */
-DWORD g_first_hold = 10000;
+uint32_t g_first_hold = 10000;
 
 /* -h: hold before calibration, 0..120 s */
-int cli_parse_hold(const char* v, DWORD* ms) {
+int cli_parse_hold(const char* v, uint32_t* ms) {
   char* end;
   long s = strtol(v, &end, 10);
   if(end == v || *end || !(s >= 0 && s <= 120)) {
     fprintf(stderr, "-h wants a hold of 0..120 s\n");
     return 1;
   }
-  *ms = (DWORD)s * 1000;
+  *ms = (uint32_t)s * 1000;
   return 0;
 }
 
@@ -94,6 +96,18 @@ static bool scanner_is_loader(void) {
   int32_t inquiry_length = sc_get_kept_inquiry(inquiry_response);
   /* safe: the kept length is never negative */
   return ft_is_loader(inquiry_response, (size_t)inquiry_length);
+}
+
+/* ftio's words on stdout, where it always printed them (busreset) */
+static void print_out(void* context, const char* text) {
+  (void)context;
+  fputs(text, stdout);
+}
+
+/* ftio's words on a failed start, as ft's own error */
+static void print_start_failure(void* context, const char* text) {
+  (void)context;
+  fprintf(stderr, "ft: %s", text);
 }
 
 /* Rest position = FlexColor's own shutdown descriptor (sc_park). */
@@ -137,7 +151,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "ft: --device needs a path\n");
         return 2;
       }
-      scanner_set_path(argv[++i]);
+      io_set_device_path(argv[++i]);
     } else
       argv[k++] = argv[i];
   argc = k;
@@ -249,7 +263,7 @@ int main(int argc, char** argv) {
       "  --microcode PATH   the MICROCOD.3XX to upload (default: beside\n"
       "                     ft.exe, then the current directory)\n"
       "  --device PATH      probe only this device (Linux: e.g. /dev/sg1;\n"
-      "                     default: every " SCANNER_DEVICE_NAME
+      "                     default: every " IO_SCANNER_DEVICE_NAME
       " whose vendor is\n"
       "                     Imacon)\n"
       "\n"
@@ -272,12 +286,14 @@ int main(int argc, char** argv) {
   }
   cmd = argv[1];
 
-  os_layer_init();
+  io_host_init();
+  if(io_scsi_init(print_start_failure, NULL) != 0) return 1;
 
   /* every command needs a live device */
-  if(sc_find_and_open_scanner(SC_PREFER_MICROCODE, cli_print_inquiry_answer)
-       .device_handle == NO_SCANNER) {
-    fprintf(stderr, "ft: no " SCANNER_DEVICE_NAME
+  if(sc_find_and_open_scanner(SC_PREFER_MICROCODE, cli_print_inquiry_answer,
+                              cli_print_message)
+       .device_handle == IO_NO_SCANNER) {
+    fprintf(stderr, "ft: no " IO_SCANNER_DEVICE_NAME
                     " answered as Imacon. Is the scanner powered,\n"
                     "and FlexColor (or anything else holding it) closed?\n");
     return 1;
@@ -296,8 +312,12 @@ int main(int argc, char** argv) {
        strcmp(cmd, "park") == 0 ||
        strcmp(cmd, "goto") == 0 ||
        strcmp(cmd, "move") == 0 ||
-       strcmp(cmd, "live") == 0)
-      catch_ctrl_c(&g_abort);
+       strcmp(cmd, "live") == 0) {
+      if(io_catch_ctrl_c(&g_abort) != 0) {
+        fprintf(stderr, "ft: cannot catch Ctrl+C\n");
+        return 1;
+      }
+    }
 
     if(0) {
     } else if(strcmp(cmd, "upload") != 0 &&
@@ -318,7 +338,7 @@ int main(int argc, char** argv) {
     } else if(strcmp(cmd, "goto") == 0 && argc > 2) {
       rc = cli_cmd_goto(atol(argv[2]));
     } else if(strcmp(cmd, "busreset") == 0) {
-      rc = scsi_bus_reset();
+      rc = io_bus_reset(print_out, NULL) == 0 ? 0 : 1;
     } else if(strcmp(cmd, "scanstop") == 0) {
       rc = cli_cmd_scanstop();
     } else if(strcmp(cmd, "stop") == 0) {
@@ -326,8 +346,8 @@ int main(int argc, char** argv) {
     } else if(strcmp(cmd, "pages") == 0) {
       rc = cli_read_pages(1);
     } else if(strcmp(cmd, "grab") == 0 && argc > 2) {
-      rc = cli_cmd_grab(atol(argv[2]), argc > 3 ? (WORD)atoi(argv[3]) : 3996,
-                        "grab.raw");
+      rc = cli_cmd_grab(atol(argv[2]),
+                        argc > 3 ? (uint16_t)atoi(argv[3]) : 3996, "grab.raw");
     } else if(strcmp(cmd, "crop") == 0) {
       rc = cli_cmd_crop(argc - 2, argv + 2);
     } else if(strcmp(cmd, "frames") == 0) {
@@ -356,6 +376,6 @@ int main(int argc, char** argv) {
                : g_abort      ? FT_PROGRESS_STOPPED
                : g_pg_refused ? FT_PROGRESS_REFUSED
                               : FT_PROGRESS_FAILED);
-  if(g_scanner != NO_SCANNER) scanner_close(g_scanner);
+  if(g_io_scanner != IO_NO_SCANNER) io_close_scanner(g_io_scanner);
   return rc;
 }

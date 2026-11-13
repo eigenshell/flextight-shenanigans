@@ -188,28 +188,31 @@ def _assert_same(bat, listed, wanted):
 @needs_nm
 def test_build_bat_links(tmp_path):
     """ft/build.bat: the cl and the mingw line name the same sources, the
-    Makefile's (ftio_win.c for the POSIX transport) and the libft units
+    Makefile's (ftio's Windows files for its POSIX ones) and the libft units
     ft links; and that list links"""
     lines = _bat_lines(BUILD_BAT, " main.c ")
     assert len(lines) == 2   # cl and mingw
     cl, mingw = (_bat_files(BUILD_BAT, l) for l in lines)
     assert cl == mingw, (f"only on the cl line: {sorted(cl - mingw)}; "
                          f"only on the mingw line: {sorted(mingw - cl)}")
-    # the Windows transport (ftio.h); ftio_posix.c and sgio.c are Linux's
-    posix = {FTIO / "ftio_posix.c", FTIO / "sgio.c"}
+    # ftio's Windows side (io_scsi.h, io_host.h); the POSIX files and
+    # sgio.c are Linux's
+    posix = {FTIO / "io_scsi_posix.c", FTIO / "io_host_posix.c",
+             FTIO / "sgio.c"}
+    win = {FTIO / "io_scsi_win.c", FTIO / "io_host_win.c"}
     make_src = _make_list(FT_DIR, "SRC")
     assert posix <= make_src
     # first what the Makefile names itself (ft's, Sancho's, libft/host's),
     # then the units libft.a gives ft
     libft_src = _make_list(LIBFT, "SRC")
     _assert_same("build.bat", mingw - libft_src,
-                 (make_src - posix) | {FTIO / "ftio_win.c"})
+                 (make_src - posix) | win)
     _assert_same("build.bat", mingw & libft_src,
                  _libft_linked(FT_DIR, "ft", tmp_path))
     # every ft/*.c is on the line
     own = {f for f in mingw if f.parent == FT_DIR}
     assert own == set(FT_DIR.glob("*.c"))
-    windows = own | {FTIO / "ftio_win.c"}
+    windows = own | win
     missing = _check_links(tmp_path, mingw - windows, windows)
     assert not missing, f"build.bat lacks the sources of {sorted(missing)}"
 

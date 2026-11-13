@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../ftio/ftio.h"
+#include "../ftio/io_scsi.h"
 #include "ft_upload.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
@@ -29,14 +29,14 @@
 
 /* After the commit the microcode, not the loader, must answer INQUIRY;
  * it can come up on another \\.\ScannerN (seen: Scanner0 -> Scanner4),
- * so probe again (INQUIRY only) for up to 30 s. 0: g_scanner is the
+ * so probe again (INQUIRY only) for up to 30 s. 0: g_io_scanner is the
  * microcode's handle, -1: it never answered (nothing said about that). */
 static int32_t await_microcode(sc_message_function* message,
                                sc_inquiry_report* report) {
-  uint32_t start_ms = now_ms();
+  uint32_t start_ms = io_now_ms();
   memset(g_inq, 0, sizeof g_inq);
   int32_t response = -1;
-  if(g_scanner != NO_SCANNER) response = sc_inquiry(g_inq);
+  if(g_io_scanner != IO_NO_SCANNER) response = sc_inquiry(g_inq);
   g_inq_n = response < 0 ? 0 : response;
 
   /* safe: inside this condition response is never negative */
@@ -51,12 +51,13 @@ static int32_t await_microcode(sc_message_function* message,
   sc_say(message, SC_MESSAGE_OUT,
          "the microcode does not answer on this handle yet; probing\n");
   for(;;) {
-    if(g_scanner != NO_SCANNER) scanner_close(g_scanner);
-    g_scanner = NO_SCANNER;
-    scanner_info found = sc_find_and_open_scanner(SC_MICROCODE_ONLY, report);
-    if(found.device_handle != NO_SCANNER) return 0;
-    if(now_ms() - start_ms > AWAIT_TIMEOUT_MS) break;
-    sleep_ms(AWAIT_PROBE_MS);
+    if(g_io_scanner != IO_NO_SCANNER) io_close_scanner(g_io_scanner);
+    g_io_scanner = IO_NO_SCANNER;
+    scanner_info found =
+      sc_find_and_open_scanner(SC_MICROCODE_ONLY, report, message);
+    if(found.device_handle != IO_NO_SCANNER) return 0;
+    if(io_now_ms() - start_ms > AWAIT_TIMEOUT_MS) break;
+    io_sleep_ms(AWAIT_PROBE_MS);
   }
   /* the caller words this one (sc_upload_result SC_UPLOAD_NO_ANSWER) */
   return -1;
@@ -72,10 +73,10 @@ static int32_t wait_for_commit(uint32_t start_ms, sc_message_function* message,
     int32_t status = sc_poll_once();
     if(status == 0x0000) return 0;
     if(status != last) {
-      unsigned long elapsed_ms = (unsigned long)(now_ms() - start_ms);
+      unsigned long elapsed_ms = (unsigned long)(io_now_ms() - start_ms);
       if(status < 0) {
         sc_say(message, SC_MESSAGE_OUT, "  %5lu ms: poll %s\n", elapsed_ms,
-               scsi_error_text(status));
+               io_error_text(status));
       } else {
         sc_say(message, SC_MESSAGE_OUT, "  %5lu ms: %04" PRIx32 " %s\n",
                elapsed_ms, (uint32_t)status, sc_poll_name((uint32_t)status));
@@ -91,19 +92,20 @@ static int32_t wait_for_commit(uint32_t start_ms, sc_message_function* message,
     }
     if(fails >= COMMIT_FAILS_BEFORE_PROBE) {
       fails = 0;
-      if(g_scanner != NO_SCANNER) scanner_close(g_scanner);
-      g_scanner = NO_SCANNER;
-      scanner_info found = sc_find_and_open_scanner(SC_MICROCODE_ONLY, report);
-      if(found.device_handle == NO_SCANNER) {
+      if(g_io_scanner != IO_NO_SCANNER) io_close_scanner(g_io_scanner);
+      g_io_scanner = IO_NO_SCANNER;
+      scanner_info found =
+        sc_find_and_open_scanner(SC_MICROCODE_ONLY, report, message);
+      if(found.device_handle == IO_NO_SCANNER) {
         sc_say(message, SC_MESSAGE_OUT, "  no microcode answering yet\n");
       }
       last = NO_STATUS;
     }
-    if(now_ms() - start_ms > COMMIT_TIMEOUT_MS) {
+    if(io_now_ms() - start_ms > COMMIT_TIMEOUT_MS) {
       sc_say(message, SC_MESSAGE_OUT, "timed out; upload may have failed\n");
       return -1;
     }
-    sleep_ms(COMMIT_POLL_MS);
+    io_sleep_ms(COMMIT_POLL_MS);
   }
 }
 
@@ -124,12 +126,12 @@ static int32_t send_chunks(const uint8_t* image, uint8_t* packet,
       return -1;
     }
     /* safe: length is positive here */
-    int32_t response = scsi_send_command(command, 10, SCSI_TO_DEVICE, packet,
-                                         (uint32_t)length, UPLOAD_TIMEOUT_MS);
+    int32_t response = io_send_command(command, 10, IO_TO_DEVICE, packet,
+                                       (uint32_t)length, UPLOAD_TIMEOUT_MS);
     /* chunk i goes to segment 3000 + i * 0x100 */
     sc_say(message, SC_MESSAGE_OUT,
            "chunk %2" PRIu32 " (to %02" PRIx32 "00:0000): %s\n", i, 0x30 + i,
-           response < 0 ? scsi_error_text(response) : "ok");
+           response < 0 ? io_error_text(response) : "ok");
     if(response < 0) {
       sc_say(message, SC_MESSAGE_OUT,
              "upload aborted; power-cycle and retry\n");
@@ -149,7 +151,7 @@ sc_upload_result sc_upload_microcode(const uint8_t* image, size_t length,
   int32_t response = sc_inquiry(inquiry_response);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "INQUIRY: %s; not uploading\n",
-           scsi_error_text(response));
+           io_error_text(response));
     return SC_UPLOAD_FAILED;
   }
   /* safe: response is not negative here */
@@ -172,10 +174,10 @@ sc_upload_result sc_upload_microcode(const uint8_t* image, size_t length,
    * chunks (cold-boot traces); do the same */
   static const uint8_t page_command[10] = {
     0x3c, 0, 0xd8, 0, 0, 0, 0, 0, LOADER_PAGE_LENGTH, 0};
-  response = scsi_send_command(page_command, 10, SCSI_FROM_DEVICE, packet,
-                               LOADER_PAGE_LENGTH, SC_COMMAND_TIMEOUT_MS);
+  response = io_send_command(page_command, 10, IO_FROM_DEVICE, packet,
+                             LOADER_PAGE_LENGTH, SC_COMMAND_TIMEOUT_MS);
   sc_say(message, SC_MESSAGE_OUT, "loader page d800 (0x42): %s\n",
-         response < 0 ? scsi_error_text(response) : "ok");
+         response < 0 ? io_error_text(response) : "ok");
 
   if(send_chunks(image, packet, sizeof packet, message) != 0) {
     return SC_UPLOAD_FAILED;
@@ -190,19 +192,19 @@ sc_upload_result sc_upload_microcode(const uint8_t* image, size_t length,
     return SC_UPLOAD_FAILED;
   }
   /* safe: trailer_length is positive here */
-  response = scsi_send_command(command, 10, SCSI_TO_DEVICE, packet,
-                               (uint32_t)trailer_length, UPLOAD_TIMEOUT_MS);
+  response = io_send_command(command, 10, IO_TO_DEVICE, packet,
+                             (uint32_t)trailer_length, UPLOAD_TIMEOUT_MS);
   sc_say(message, SC_MESSAGE_OUT, "trailer: %s\n",
-         response < 0 ? scsi_error_text(response) : "ok");
+         response < 0 ? io_error_text(response) : "ok");
   sc_say(message, SC_MESSAGE_OUT,
          "waiting for firmware commit (poll until idle)\n");
 
-  uint32_t start_ms = now_ms();
+  uint32_t start_ms = io_now_ms();
   if(wait_for_commit(start_ms, message, report) != 0) {
     return SC_UPLOAD_FAILED;
   }
   sc_say(message, SC_MESSAGE_OUT, "device idle after %lu ms\n",
-         (unsigned long)(now_ms() - start_ms));
+         (unsigned long)(io_now_ms() - start_ms));
   if(await_microcode(message, report) != 0) return SC_UPLOAD_NO_ANSWER;
   sc_say(message, SC_MESSAGE_OUT,
          "upload complete. Don't upload again until a power cycle\n");

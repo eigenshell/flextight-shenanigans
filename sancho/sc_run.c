@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../ftio/ftio.h"
+#include "../ftio/io_scsi.h"
 #include "ft_endian.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
@@ -180,7 +180,7 @@ static void read_page_burst(sc_message_function* message) {
     int32_t response = sc_read_page(page, buffer);
     if(response < 0) {
       sc_say(message, SC_MESSAGE_OUT, "%s: %s\n", page->name,
-             scsi_error_text(response));
+             io_error_text(response));
     }
   }
 }
@@ -193,8 +193,7 @@ static void read_faulty_pixels(const sc_scan_sinks* sinks,
   uint8_t table[SC_FAULTY_PIXELS_LENGTH];
   int32_t response = sc_read_faulty_pixels(table);
   if(response < 0) {
-    sc_say(message, SC_MESSAGE_OUT, "Faul Pixs: %s\n",
-           scsi_error_text(response));
+    sc_say(message, SC_MESSAGE_OUT, "Faul Pixs: %s\n", io_error_text(response));
     return;
   }
   /* safe: response is not negative here */
@@ -207,7 +206,7 @@ static int32_t send_end_once(const uint8_t* end, sc_message_function* message) {
   int32_t response = sc_send_window(end);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "SetWindow (end): %s\n",
-           scsi_error_text(response));
+           io_error_text(response));
     return -1;
   }
   return 0;
@@ -383,13 +382,13 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
   int32_t response = sc_window_exchange(descriptor);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "SetWindow (scan): %s\n",
-           scsi_error_text(response));
+           io_error_text(response));
     return -1;
   }
   has_scanned = true;
   memcpy(result->window, descriptor, sizeof result->window);
 
-  uint32_t start_ms = now_ms();
+  uint32_t start_ms = io_now_ms();
   int32_t ran =
     run_after_descriptor(start_ms, hold_ms, request, sinks, result, message);
   send_end(request->name, end, message);

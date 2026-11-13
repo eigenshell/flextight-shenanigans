@@ -11,6 +11,7 @@
 
 #include "cli_internal.h"
 #include "ft_upload.h"
+#include "io_host.h"
 #include "sancho.h"
 #include "sc_commands.h"
 #include "sc_firmware.h"
@@ -23,7 +24,7 @@ const char* g_microcode;
 /* Prints a problem on stderr as Sancho's messages were printed (one
  * buffer of the same size, so a very long path is cut off the same). */
 static void print_error(const char* format, ...) {
-  char text[PATH_BUF_MAX + 512];
+  char text[IO_PATH_MAX + 512];
   va_list arguments;
   va_start(arguments, format);
   vsnprintf(text, sizeof text, format, arguments);
@@ -37,8 +38,8 @@ static void print_error(const char* format, ...) {
  * 0, or 1 with the paths tried on stderr. Nothing else is ever tried. */
 static int find_microcode(char* path, size_t cap) {
   static char candidates[2][FT_UPLOAD_PATH_BYTES];
-  char exe[PATH_BUF_MAX + 1];
-  own_exe_path(exe);
+  char exe[IO_PATH_MAX + 1];
+  io_own_exe_path(exe);
   uint32_t count = ft_find_microcode_paths(g_microcode, exe, candidates);
 
   for(uint32_t i = 0; i < count; i++) {

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../ftio/ftio.h"
+#include "../ftio/io_scsi.h"
 #include "sc_internal.h"
 
 static const uint8_t CDB_INQUIRY[6] = {0x12, 0, 0, 0, 0x60, 0};
@@ -30,20 +30,20 @@ const sc_page sc_standard_pages[SC_STANDARD_PAGE_COUNT] = {
 
 int32_t sc_inquiry(uint8_t response[SC_INQUIRY_LENGTH]) {
   memset(response, 0, SC_INQUIRY_LENGTH);
-  return scsi_send_command(CDB_INQUIRY, 6, SCSI_FROM_DEVICE, response,
-                           SC_INQUIRY_LENGTH, SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(CDB_INQUIRY, 6, IO_FROM_DEVICE, response,
+                         SC_INQUIRY_LENGTH, SC_COMMAND_TIMEOUT_MS);
 }
 
 int32_t sc_poll_once(void) {
   uint8_t status[2];
   memset(status, 0, sizeof status);
-  int32_t response = scsi_send_command(CDB_POLL, 6, SCSI_FROM_DEVICE, status,
-                                       sizeof status, SC_COMMAND_TIMEOUT_MS);
+  int32_t response = io_send_command(CDB_POLL, 6, IO_FROM_DEVICE, status,
+                                     sizeof status, SC_COMMAND_TIMEOUT_MS);
   if(response < 0) return response;
 #ifndef _WIN32
   /* SG_IO completes an underrun as a short read (scsiscan: -3); a
    * short status reply is no status, never "idle" (the zeroed buffer) */
-  if(response != (int32_t)sizeof status) return SCSI_SHORT_REPLY;
+  if(response != (int32_t)sizeof status) return IO_SHORT_REPLY;
 #endif
   /* big-endian: the first byte is the high 8 bits */
   return (status[0] << 8) | status[1];
@@ -77,8 +77,8 @@ const char* sc_poll_name(uint32_t status) {
 }
 
 int32_t sc_window_exchange(uint8_t descriptor[SC_WINDOW_LENGTH]) {
-  return scsi_send_command(CDB_WIN, 10, SCSI_TO_DEVICE, descriptor,
-                           SC_WINDOW_LENGTH, SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(CDB_WIN, 10, IO_TO_DEVICE, descriptor,
+                         SC_WINDOW_LENGTH, SC_COMMAND_TIMEOUT_MS);
 }
 
 int32_t sc_send_window(const uint8_t* template_descriptor) {
@@ -100,8 +100,8 @@ int32_t sc_read_page(const sc_page* page, uint8_t* buffer) {
   cdb[7] = (uint8_t)(page->length >> 8);
   cdb[8] = (uint8_t)(page->length & 0xff);
   memset(buffer, 0, page->length);
-  return scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buffer, page->length,
-                           SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(cdb, 10, IO_FROM_DEVICE, buffer, page->length,
+                         SC_COMMAND_TIMEOUT_MS);
 }
 
 /* the Faul Pixs table: the same bytes as sc_standard_pages' "FaulPixs
@@ -119,8 +119,8 @@ int32_t sc_read_block(uint8_t* buffer, uint16_t block_length) {
   /* the 16-bit block length, high byte first */
   cdb[7] = (uint8_t)(block_length >> 8);
   cdb[8] = (uint8_t)(block_length & 0xff);
-  return scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buffer, block_length,
-                           SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(cdb, 10, IO_FROM_DEVICE, buffer, block_length,
+                         SC_COMMAND_TIMEOUT_MS);
 }
 
 int32_t sc_get_window(uint8_t descriptor[SC_WINDOW_LENGTH]) {
@@ -128,19 +128,19 @@ int32_t sc_get_window(uint8_t descriptor[SC_WINDOW_LENGTH]) {
    * as SET WINDOW */
   static const uint8_t cdb[10] = {0x25, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
   memset(descriptor, 0, SC_WINDOW_LENGTH);
-  return scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, descriptor,
-                           SC_WINDOW_LENGTH, SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(cdb, 10, IO_FROM_DEVICE, descriptor, SC_WINDOW_LENGTH,
+                         SC_COMMAND_TIMEOUT_MS);
 }
 
 /* scsiscan rejects a NULL carrier (GLE 87): a dummy buffer, no data */
 int32_t sc_scan_stop_no_data(void) {
   uint8_t dummy[2] = {0, 0};
-  return scsi_send_command(CDB_SCANSTOP, 6, 0x00, dummy, 0,
-                           SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(CDB_SCANSTOP, 6, 0x00, dummy, 0,
+                         SC_COMMAND_TIMEOUT_MS);
 }
 
 int32_t sc_scan_stop_data_in(void) {
   uint8_t dummy[2] = {0, 0};
-  return scsi_send_command(CDB_SCANSTOP, 6, SCSI_FROM_DEVICE, dummy, 2,
-                           SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(CDB_SCANSTOP, 6, IO_FROM_DEVICE, dummy, 2,
+                         SC_COMMAND_TIMEOUT_MS);
 }

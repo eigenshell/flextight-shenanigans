@@ -8,7 +8,7 @@ runs whitelisted `ft` tasks and streams their progress to the page.
 
 ## Build
 
-    make             # Linux: ./ft (SG_IO, ftio/ftio_posix.c)
+    make             # Linux: ./ft (SG_IO, ftio/io_scsi_posix.c)
     make test        # hardware-free tests (sg result mapping, ft_fake)
     build.bat        # Windows: ft.exe, 32-bit (cl or i686-w64-mingw32-gcc)
     ./build_mingw.sh # ft.exe from Linux, with build.bat's mingw line

@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../ftio/ftio.h"
+#include "../ftio/io_scsi.h"
 #include "ft_endian.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
@@ -69,13 +69,13 @@ static void set_descriptor_position(uint8_t* descriptor, int32_t position) {
 }
 
 int32_t sc_wait_settled(uint32_t timeout_ms, sc_message_function* message) {
-  uint32_t start_ms = now_ms();
+  uint32_t start_ms = io_now_ms();
   int32_t last = -1;
   bool seen_busy = false;
   for(;;) {
     int32_t status = sc_poll_once();
     if(status < 0) return status;
-    uint32_t elapsed_ms = now_ms() - start_ms;
+    uint32_t elapsed_ms = io_now_ms() - start_ms;
     if(status != last) {
       sc_say(message, SC_MESSAGE_OUT, "  ... %04" PRIx32 " %s (%lu ms)\n",
              (uint32_t)status, sc_poll_name((uint32_t)status),
@@ -88,29 +88,29 @@ int32_t sc_wait_settled(uint32_t timeout_ms, sc_message_function* message) {
       return 0;
     }
     if(elapsed_ms > timeout_ms) return SC_NOT_SETTLED;
-    sleep_ms(SETTLE_POLL_MS);
+    io_sleep_ms(SETTLE_POLL_MS);
   }
 }
 
 int32_t sc_wait_move(uint32_t min_ms, uint32_t timeout_ms, const char* what,
                      sc_message_function* message) {
-  uint32_t start_ms = now_ms();
+  uint32_t start_ms = io_now_ms();
   int32_t last = -1;
   for(;;) {
-    sleep_ms(MOVE_POLL_MS);
+    io_sleep_ms(MOVE_POLL_MS);
     int32_t status = sc_poll_once();
     if(status < 0) {
-      sc_say(message, SC_MESSAGE_OUT, "poll: %s\n", scsi_error_text(status));
+      sc_say(message, SC_MESSAGE_OUT, "poll: %s\n", io_error_text(status));
       return -1;
     }
     if(status != last) {
       sc_say(message, SC_MESSAGE_OUT, "  ... %04" PRIx32 " %s (%lu ms)\n",
              (uint32_t)status, sc_poll_name((uint32_t)status),
-             (unsigned long)(now_ms() - start_ms));
+             (unsigned long)(io_now_ms() - start_ms));
     }
     last = status;
-    if(status == 0x0000 && now_ms() - start_ms >= min_ms) return 0;
-    if(now_ms() - start_ms > timeout_ms) {
+    if(status == 0x0000 && io_now_ms() - start_ms >= min_ms) return 0;
+    if(io_now_ms() - start_ms > timeout_ms) {
       sc_say(message, SC_MESSAGE_OUT, "%s: carriage never went idle\n", what);
       return -1;
     }
@@ -132,8 +132,7 @@ int32_t sc_move_to(int64_t position, const char* why,
   sc_say(message, SC_MESSAGE_OUT, "move -> %" PRId64 " (%s)\n", position, why);
   int32_t response = sc_window_exchange(descriptor);
   if(response < 0) {
-    sc_say(message, SC_MESSAGE_OUT, "SetWindow: %s\n",
-           scsi_error_text(response));
+    sc_say(message, SC_MESSAGE_OUT, "SetWindow: %s\n", io_error_text(response));
     return -1;
   }
   response = sc_wait_settled(MOVE_TIMEOUT_MS, message);
@@ -155,7 +154,7 @@ int32_t sc_park(sc_message_function* message) {
   int32_t response = sc_send_window(EXIT_WIN);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "SetWindow (park): %s\n",
-           scsi_error_text(response));
+           io_error_text(response));
     return -1;
   }
   if(sc_wait_settled(MOVE_TIMEOUT_MS, message) != 0) {

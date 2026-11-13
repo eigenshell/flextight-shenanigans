@@ -12,6 +12,7 @@
 #include "ft_detail_job.h"
 #include "ft_geom.h"
 #include "ft_plan.h"
+#include "io_host.h"
 #include "worker.h"
 
 /* A detailed-scan pass in progress (sub-project 2b): cmd_scan collects
@@ -92,13 +93,13 @@ void cli_write_crop(const char* out, const ft_job* j, const ft_job_frame* fr,
 
 /* flood bytes of a detailed pass: calibration lines to RAM, image lines
  * to the ring (never blocking: a full ring stops the scan) */
-int cli_detail_put(const BYTE* p, DWORD n) {
+int cli_detail_put(const uint8_t* p, uint32_t n) {
   struct detail_run* r = g_detail;
   if(!r) return 0;
   if(r->phase == 0) {
     size_t take = n;
     if(take > r->cal_cap - r->cal_n) take = r->cal_cap - r->cal_n;
-    memcpy((BYTE*)r->cal + r->cal_n, p, take);
+    memcpy((uint8_t*)r->cal + r->cal_n, p, take);
     r->cal_n += take;
     return 0;
   }
@@ -290,7 +291,7 @@ int cli_scan_detail(ft_job* j, const char* path, const char* jobbase,
   for(k = (int)strlen(dir); k > 0 && dir[k - 1] != '/' && dir[k - 1] != '\\';
       k--);
   dir[k] = 0;
-  if(disk_free_bytes(k ? dir : NULL, &freeb) == 0) {
+  if(io_disk_free_bytes(k ? dir : NULL, &freeb) == 0) {
     printf("%s: %d pass(es), ~%.0f min, %.0f MB of files, %.0f MB free\n", path,
            npass, secs / 60, need / 1048576, freeb / 1048576);
     if(freeb < need * 1.05) {
@@ -300,7 +301,7 @@ int cli_scan_detail(ft_job* j, const char* path, const char* jobbase,
       return 1;
     }
   } else {
-    printf("WARNING: free space unknown (%s)\n", os_error_text());
+    printf("WARNING: free space unknown (%s)\n", io_os_error_text());
   }
 
   ft_init_image(&meta);

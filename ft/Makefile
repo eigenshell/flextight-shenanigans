@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# ft on Linux: SG_IO on the scanner's /dev/sgN (ftio/ftio_posix.c).
-# Windows: build.bat (ftio/ftio_win.c).
+# ft on Linux: SG_IO on the scanner's /dev/sgN (ftio/io_scsi_posix.c,
+# ftio/io_host_posix.c). Windows: build.bat (ftio/io_scsi_win.c,
+# ftio/io_host_win.c).
 CC ?= cc
 # the usage text is one long string (fine for gcc, past C99's minimum)
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic -Wno-overlength-strings
@@ -16,7 +17,7 @@ SANCHO_SRC = $(addprefix $(SANCHO)/,$(SANCHO_UNITS))
 SANCHO_H = $(wildcard $(SANCHO)/*.h)
 # ft's own files (ft/); cli_internal.h is their shared header
 FT_SRC = main.c strip_png.c load.c report.c cmd_maint.c cmd_scanner.c microcode.c run_scan.c run_focus.c run_detail.c run_share.c cmd_job.c
-SRC = $(FT_SRC) $(SANCHO_SRC) $(FTIO)/ftio_posix.c $(FTIO)/sgio.c $(DETAIL)/ring.c $(DETAIL)/worker.c
+SRC = $(FT_SRC) $(SANCHO_SRC) $(FTIO)/io_scsi_posix.c $(FTIO)/io_host_posix.c $(FTIO)/sgio.c $(DETAIL)/ring.c $(DETAIL)/worker.c
 INC = $(LIBFT_INC) -I$(FTIO) -I$(SANCHO)
 
 ft: $(SRC) cli_internal.h $(FTIO)/*.h $(SANCHO_H) $(DETAIL)/ring.h $(DETAIL)/worker.h $(LIBFT_H) $(LIBFT)/libft.a

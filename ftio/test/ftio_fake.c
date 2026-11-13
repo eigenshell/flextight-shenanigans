@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * ftio_fake.c — a scripted stand-in for ftio_posix.c, so ft's commands
- * run without a scanner (tests/test_ft_posix.py). Builds ft_fake.
+ * ftio_fake.c — a scripted stand-in for io_scsi_posix.c and
+ * io_host_posix.c (io_scsi.h and io_host.h in one file), so ft's
+ * commands run without a scanner (tests/test_ft_posix.py). Builds
+ * ft_fake.
  *
  *   FTIO_FAKE_DEVS  comma-separated personas of /dev/fake0, 1, ...:
  *                   none (absent), foreign (another vendor), dead (no
@@ -29,23 +31,24 @@
  * ff 00 00 00 00) and a full line (bytes 0x01, line k's first byte k &
  * 0x7f), and one ScannerReady after every SetWindow and every flood says
  * 08 00 (busy) so the settle and carriage waits go on. Time is virtual:
- * sleep_ms moves now_ms on.
+ * io_sleep_ms moves io_now_ms on.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "ftio.h"
+#include "io_host.h"
+#include "io_scsi.h"
 
-io_scanner_handle g_scanner = -1;
+io_scanner_handle g_io_scanner = -1;
 static const char* g_device;
-static DWORD g_now;    /* virtual ms: sleep_ms moves it */
+static uint32_t g_now; /* virtual ms: io_sleep_ms moves it */
 static int g_busy;     /* micro-scan: next poll is busy */
 static long g_lines;   /* micro-scan: full lines so far */
 static int g_uploaded; /* the upload's run trailer has arrived */
 /* FTIO_FAKE_IMAGE: the file's bytes (NULL: off) and length */
-static BYTE* g_image;
+static uint8_t* g_image;
 static long g_image_size;
 static int g_image_loaded; /* the file has been looked for */
 static int g_floods;       /* floods since the last SetWindow */
@@ -80,22 +83,28 @@ static const char* acting(const char* p) {
   return p;
 }
 
-void os_layer_init(void) {}
+int32_t io_scsi_init(io_text_function* say, void* context) {
+  (void)say;
+  (void)context;
+  return 0;
+}
 
-void scanner_set_path(const char* path) { g_device = path; }
+void io_host_init(void) {}
 
-int scanner_candidate_path(int i, char* path, size_t cap) {
+void io_set_device_path(const char* path) { g_device = path; }
+
+int32_t io_candidate_path(int32_t i, char* path, size_t cap) {
   if(g_device) {
     if(i > 0 || strlen(g_device) >= cap) return 0;
     strcpy(path, g_device);
     return 1;
   }
   if(!persona(i) || cap < 16) return 0;
-  sprintf(path, "/dev/fake%d", i);
+  sprintf(path, "/dev/fake%d", (int)i);
   return 1;
 }
 
-io_scanner_handle scanner_open(const char* path) {
+static io_scanner_handle open_path(const char* path) {
   int i;
   const char* p;
   if(sscanf(path, "/dev/fake%d", &i) != 1 ||
@@ -105,7 +114,7 @@ io_scanner_handle scanner_open(const char* path) {
   return i;
 }
 
-void scanner_close(io_scanner_handle d) { (void)d; }
+void io_close_scanner(io_scanner_handle device) { (void)device; }
 
 /* one with --device, else one per persona */
 uint32_t io_candidate_count(void) {
@@ -115,21 +124,24 @@ uint32_t io_candidate_count(void) {
   return n;
 }
 
-io_scanner_handle io_open_candidate(uint32_t index) {
-  char path[PATH_BUF_MAX + 1];
-  if(scanner_candidate_path((int)index, path, sizeof path) == 0) return -1;
-  return scanner_open(path);
+io_scanner_handle io_open_candidate(uint32_t index, io_text_function* say,
+                                    void* context) {
+  char path[IO_PATH_MAX + 1];
+  (void)say;
+  (void)context;
+  if(io_candidate_path((int32_t)index, path, sizeof path) == 0) return -1;
+  return open_path(path);
 }
 
-static void log_cmd(io_scanner_handle device, const BYTE* cdb, int cdb_len,
-                    BYTE dir, const BYTE* data, DWORD len) {
+static void log_cmd(io_scanner_handle device, const uint8_t* cdb, int cdb_len,
+                    uint8_t dir, const uint8_t* data, uint32_t len) {
   const char* path = getenv("FTIO_FAKE_LOG");
   FILE* f;
-  DWORD i;
+  uint32_t i;
   if(!path || !(f = fopen(path, "a"))) return;
   fprintf(f, "%d %02x %lu ", device, dir, (unsigned long)len);
-  for(i = 0; i < (DWORD)cdb_len; i++) fprintf(f, "%02x", cdb[i]);
-  if(dir == SCSI_TO_DEVICE) {
+  for(i = 0; i < (uint32_t)cdb_len; i++) fprintf(f, "%02x", cdb[i]);
+  if(dir == IO_TO_DEVICE) {
     fputc(' ', f);
     for(i = 0; i < len; i++) fprintf(f, "%02x", data[i]);
   }
@@ -137,18 +149,19 @@ static void log_cmd(io_scanner_handle device, const BYTE* cdb, int cdb_len,
   fclose(f);
 }
 
-int io_send_command_to(io_scanner_handle device, const BYTE* cdb, int cdb_len,
-                       BYTE dir, BYTE* data, DWORD data_len, DWORD timeout_ms) {
-  static const BYTE head[8] = {0x06, 0x00, 0x02, 0x02, 0x1f, 0, 0, 0};
+int32_t io_send_command_to(io_scanner_handle device, const uint8_t* cdb,
+                           int32_t cdb_len, uint8_t dir, uint8_t* data,
+                           uint32_t data_len, uint32_t timeout_ms) {
+  static const uint8_t head[8] = {0x06, 0x00, 0x02, 0x02, 0x1f, 0, 0, 0};
   const char* p = acting(persona(device));
-  DWORD i;
+  uint32_t i;
   (void)timeout_ms;
   log_cmd(device, cdb, cdb_len, dir, data, data_len);
   if(!p) return -1;
   if(strcmp(p, "gone") == 0) return -3;
   /* the upload's run trailer: WRITE BUFFER of the 10-byte header alone */
   if(cdb[0] == 0x3b &&
-     dir == SCSI_TO_DEVICE &&
+     dir == IO_TO_DEVICE &&
      data_len == 10 &&
      strcmp(p, "loader") == 0)
     g_uploaded = 1;
@@ -163,7 +176,7 @@ int io_send_command_to(io_scanner_handle device, const BYTE* cdb, int cdb_len,
     memcpy(data + 8, id, 28);
     return 36;
   }
-  if(dir == SCSI_FROM_DEVICE) {
+  if(dir == IO_FROM_DEVICE) {
     if(cdb[0] == 0xdf) {
       memset(data, 0, data_len);
       if(g_busy && data_len >= 1) {
@@ -172,7 +185,7 @@ int io_send_command_to(io_scanner_handle device, const BYTE* cdb, int cdb_len,
       }
       return strcmp(p, "micro-empty") == 0 ? 0 : (int)data_len;
     }
-    for(i = 0; i < data_len; i++) data[i] = (BYTE)i;
+    for(i = 0; i < data_len; i++) data[i] = (uint8_t)i;
     return (int)data_len;
   }
   if(cdb[0] == 0x24 && strcmp(p, "micro-scan") == 0) {
@@ -184,16 +197,16 @@ int io_send_command_to(io_scanner_handle device, const BYTE* cdb, int cdb_len,
   return (int)data_len;
 }
 
-int scsi_send_command(const BYTE* cdb, int cdb_len, BYTE dir, BYTE* data,
-                      DWORD data_len, DWORD timeout_ms) {
-  return io_send_command_to(g_scanner, cdb, cdb_len, dir, data, data_len,
+int32_t io_send_command(const uint8_t* cdb, int32_t cdb_len, uint8_t dir,
+                        uint8_t* data, uint32_t data_len, uint32_t timeout_ms) {
+  return io_send_command_to(g_io_scanner, cdb, cdb_len, dir, data, data_len,
                             timeout_ms);
 }
 
-const char* scsi_error_text(int r) {
+const char* io_error_text(int32_t code) {
   static char buf[32];
-  if(r == SCSI_SHORT_REPLY) return "short reply (underrun)";
-  sprintf(buf, "fake code %d", r);
+  if(code == IO_SHORT_REPLY) return "short reply (underrun)";
+  sprintf(buf, "fake code %d", (int)code);
   return buf;
 }
 
@@ -219,16 +232,16 @@ static flood_kind classify_flood(int n) {
 #define DARK_COUNTS 300
 #define WHITE_COUNTS 5000
 
-struct read_queue {
-  BYTE* buf;
-  WORD blklen;
+struct io_read_queue {
+  uint8_t* buf;
+  uint16_t blklen;
   long seq;
   /* FTIO_FAKE_IMAGE: what this flood's full lines hold */
   flood_kind kind;
 };
 
 /* FTIO_FAKE_IMAGE, read once: NULL when unset, empty or unreadable */
-static BYTE* load_image_file(void) {
+static uint8_t* load_image_file(void) {
   const char* path = getenv("FTIO_FAKE_IMAGE");
   FILE* f;
   long n;
@@ -252,18 +265,18 @@ static BYTE* load_image_file(void) {
 
 /* Every 16-bit count of buf set to counts, little-endian: the low 8 bits
  * first. */
-static void fill_counts(BYTE* buf, WORD len, unsigned counts) {
-  WORD i;
+static void fill_counts(uint8_t* buf, uint16_t len, unsigned counts) {
+  uint16_t i;
   for(i = 0; i + 1 < len; i += 2) {
-    buf[i] = (BYTE)(counts & 0xff);
-    buf[i + 1] = (BYTE)(counts >> 8);
+    buf[i] = (uint8_t)(counts & 0xff);
+    buf[i + 1] = (uint8_t)(counts >> 8);
   }
 }
 
 /* The next image line: len bytes from the file at line x len, wrapping
  * round at its end. */
-static void copy_image_line(BYTE* buf, WORD len) {
-  WORD i;
+static void copy_image_line(uint8_t* buf, uint16_t len) {
+  uint16_t i;
   long at = (long)((g_image_lines++ * (long)len) % g_image_size);
   for(i = 0; i < len; i++) {
     buf[i] = g_image[at++];
@@ -272,7 +285,7 @@ static void copy_image_line(BYTE* buf, WORD len) {
 }
 
 /* One full line of FTIO_FAKE_IMAGE's scan into buf. */
-static void image_line(flood_kind kind, BYTE* buf, WORD len) {
+static void image_line(flood_kind kind, uint8_t* buf, uint16_t len) {
   switch(kind) {
     case FLOOD_DARK:
       fill_counts(buf, len, DARK_COUNTS);
@@ -286,13 +299,16 @@ static void image_line(flood_kind kind, BYTE* buf, WORD len) {
   }
 }
 
-read_queue* read_queue_open(int depth, const BYTE cdb[10], WORD blklen,
-                            DWORD timeout_ms) {
-  const char* p = persona(g_scanner);
-  read_queue* q;
+io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
+                                  uint16_t blklen, uint32_t timeout_ms,
+                                  io_text_function* say, void* context) {
+  const char* p = persona(g_io_scanner);
+  io_read_queue* q;
   (void)depth;
   (void)timeout_ms;
-  log_cmd(g_scanner, cdb, 10, SCSI_FROM_DEVICE, NULL, blklen);
+  (void)say;
+  (void)context;
+  log_cmd(g_io_scanner, cdb, 10, IO_FROM_DEVICE, NULL, blklen);
   if(!p || strcmp(p, "micro-scan") != 0 || !(q = calloc(1, sizeof *q)))
     return NULL;
   q->blklen = blklen;
@@ -304,41 +320,41 @@ read_queue* read_queue_open(int depth, const BYTE cdb[10], WORD blklen,
   return q;
 }
 
-BYTE* read_queue_buffer(read_queue* q, int slot) {
+uint8_t* io_read_queue_buffer(io_read_queue* q, int32_t slot) {
   (void)slot;
   return q->buf; /* one buffer: reaped before the next reap */
 }
 
-int read_queue_issue(read_queue* q, int slot, long seq) {
+int32_t io_read_queue_issue(io_read_queue* q, int32_t slot, long seq) {
   (void)q;
   (void)slot;
   (void)seq;
   return 0;
 }
 
-int read_queue_wait(read_queue* q, int slot, long seq, DWORD timeout_ms,
-                    DWORD* got) {
-  static const BYTE empty[10] = {0xff, 0xff, 0xff, 0xff, 0xff,
-                                 0xff, 0,    0,    0,    0};
+io_read_result io_read_queue_wait(io_read_queue* q, int32_t slot, long seq,
+                                  uint32_t timeout_ms, uint32_t* got) {
+  static const uint8_t empty[10] = {0xff, 0xff, 0xff, 0xff, 0xff,
+                                    0xff, 0,    0,    0,    0};
   (void)slot;
   (void)timeout_ms;
   if(seq % 2 == 0) {
     memcpy(q->buf, empty, sizeof empty);
     *got = sizeof empty;
-    return READ_SHORT;
+    return IO_READ_SHORT;
   }
   if(load_image_file()) {
     image_line(q->kind, q->buf, q->blklen);
     *got = q->blklen;
-    return READ_FULL;
+    return IO_READ_FULL;
   }
   memset(q->buf, 0x01, q->blklen);
-  q->buf[0] = (BYTE)(g_lines++ & 0x7f);
+  q->buf[0] = (uint8_t)(g_lines++ & 0x7f);
   *got = q->blklen;
-  return READ_FULL;
+  return IO_READ_FULL;
 }
 
-void read_queue_close(read_queue* q, int cancel) {
+void io_read_queue_close(io_read_queue* q, int32_t cancel) {
   (void)cancel;
   if(!q) return;
   g_busy = 1; /* the carriage moves after a batch */
@@ -346,28 +362,30 @@ void read_queue_close(read_queue* q, int cancel) {
   free(q);
 }
 
-int scsi_bus_reset(void) {
-  printf("fake: no bus reset\n");
-  return 1;
+int32_t io_bus_reset(io_text_function* say, void* context) {
+  if(say != NULL) say(context, "fake: no bus reset\n");
+  return -1;
 }
 
-void catch_ctrl_c(volatile int* flag) { (void)flag; }
+int32_t io_catch_ctrl_c(volatile int* flag) {
+  (void)flag;
+  return 0;
+}
 
-DWORD
-now_ms(void) { return g_now; }
+uint32_t io_now_ms(void) { return g_now; }
 
-void sleep_ms(DWORD ms) { g_now += ms; }
+void io_sleep_ms(uint32_t ms) { g_now += ms; }
 
-void own_exe_path(char exe[PATH_BUF_MAX + 1]) { exe[0] = 0; }
+void io_own_exe_path(char exe[IO_PATH_MAX + 1]) { exe[0] = 0; }
 
-int replace_file(const char* tmp, const char* path) {
+int32_t io_replace_file(const char* tmp, const char* path) {
   return rename(tmp, path) ? -1 : 0;
 }
 
-int disk_free_bytes(const char* dir, double* bytes) {
+int32_t io_disk_free_bytes(const char* dir, double* bytes) {
   (void)dir;
   *bytes = 1e12;
   return 0;
 }
 
-const char* os_error_text(void) { return "fake"; }
+const char* io_os_error_text(void) { return "fake"; }

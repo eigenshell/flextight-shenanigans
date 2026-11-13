@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#include "../ftio/ftio.h"
+#include "../ftio/io_scsi.h"
 #include "sancho.h"
 
 /* sc_connect.c: the kept device's INQUIRY answer (g_inq_n bytes; 0: none
@@ -19,6 +19,11 @@ extern int32_t g_inq_n;
 /* sc_commands.c: READ(10) of image data (sc_stream.c patches in the
  * block length) */
 extern const uint8_t CDB_GRAB[10];
+
+/* the longest message sc_say passes on (with its NUL): room for a whole
+ * host path (4096 bytes on Linux; ftio names one when a candidate does
+ * not open) and the words around it */
+#define SC_MESSAGE_MAX (4096 + 512)
 
 /* sc_message.c: formats a message (printf style) and hands it to message;
  * nothing when message is NULL */

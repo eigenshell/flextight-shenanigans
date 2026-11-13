@@ -4,8 +4,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../ftio/io_scsi.h"
 #include "ft_maint.h"
-#include "ftio.h"
 
 /* INQUIRY: "who are you?", asking for 96 bytes */
 #define INQUIRY_LENGTH 96
@@ -20,9 +20,9 @@ int32_t sc_live_read_scan_state(void) {
   uint8_t inquiry_response[INQUIRY_LENGTH];
   memset(inquiry_response, 0, sizeof inquiry_response);
 
-  int response = scsi_send_command(inquiry_command, sizeof inquiry_command,
-                                   SCSI_FROM_DEVICE, inquiry_response,
-                                   sizeof inquiry_response, COMMAND_TIMEOUT_MS);
+  int response = io_send_command(inquiry_command, sizeof inquiry_command,
+                                 IO_FROM_DEVICE, inquiry_response,
+                                 sizeof inquiry_response, COMMAND_TIMEOUT_MS);
   /* A negative response is an error code. A short answer (the loader's,
    * for instance) does not reach byte 0x35 at all. */
   if(response <= INQUIRY_SCAN_STATE_OFFSET) {
@@ -49,9 +49,9 @@ sc_live_result sc_live_poke_and_verify(uint32_t offset, const uint8_t* data,
   }
 
   /* safe: packet_length is positive inside this branch */
-  int response = scsi_send_command(write_command, sizeof write_command,
-                                   SCSI_TO_DEVICE, write_packet,
-                                   (uint32_t)packet_length, COMMAND_TIMEOUT_MS);
+  int response =
+    io_send_command(write_command, sizeof write_command, IO_TO_DEVICE,
+                    write_packet, (uint32_t)packet_length, COMMAND_TIMEOUT_MS);
   if(response < 0) {
     *scsi_code = response;
     return SC_LIVE_SEND_FAILED;
@@ -59,7 +59,7 @@ sc_live_result sc_live_poke_and_verify(uint32_t offset, const uint8_t* data,
 
   /* Stay off the bus so the scanner's main loop runs the write before
    * the next command (our read) replaces it. */
-  sleep_ms(settle_ms);
+  io_sleep_ms(settle_ms);
 
   /* Read the same bytes back (READ BUFFER 0x3c = memory read). The
    * whitelist above already limits offset/length, so this cannot fail. */
@@ -69,9 +69,8 @@ sc_live_result sc_live_poke_and_verify(uint32_t offset, const uint8_t* data,
     return SC_LIVE_REFUSED;
   }
   memset(read_back, 0, length);
-  response =
-    scsi_send_command(peek_command, sizeof peek_command, SCSI_FROM_DEVICE,
-                      read_back, length, COMMAND_TIMEOUT_MS);
+  response = io_send_command(peek_command, sizeof peek_command, IO_FROM_DEVICE,
+                             read_back, length, COMMAND_TIMEOUT_MS);
   if(response < 0) {
     *scsi_code = response;
     return SC_LIVE_PEEK_FAILED;

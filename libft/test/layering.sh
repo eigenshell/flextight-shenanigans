@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # libft's layering: a file includes headers from its own component or a
 # lower one; codec and science are siblings (neither includes the other);
-# sancho includes only core; sancho/server, a host program, core and
-# science (its own rule below). A libft header is always named bare (the -I
-# dirs find it): a path ("../science/x.h") would dodge the check, so it
-# fails. Usage: sh test/layering.sh (from libft/)
+# sancho includes only core, and of ftio only io_scsi.h; sancho/server, a
+# host program, core and science (its own rule below). A libft header is
+# always named bare (the -I dirs find it): a path ("../science/x.h") would
+# dodge the check, so it fails. Usage: sh test/layering.sh (from libft/)
 rank() { case $1 in core) echo 0;; codec|science) echo 1;; plan) echo 2;; host) echo 3;; *) echo 9;; esac; }
 where() { for d in core codec science plan host; do [ -f "$d/$1" ] && { echo $d; return; }; done; echo none; }
 # incs FILE: every #include's name, "" or <>, whatever the spacing
@@ -35,13 +35,22 @@ for d in core codec science plan host; do
     done
   done
 done
-# sancho: libft's core only (ftio.h and its own headers are not libft's)
+# sancho: libft's core only (ftio's and its own headers are not libft's)
 for f in ../sancho/*.c ../sancho/*.h; do
   [ -f "$f" ] || continue
   for h in $(incs "$f"); do
     case $h in */*) continue;; esac
     hd=$(where "$h"); [ "$hd" = none ] || [ "$hd" = core ] && continue
     echo "layering: $f includes $hd/$h (sancho: core only)"; bad=1
+  done
+done
+# sancho's library: of ftio, the SCSI seam only (io_scsi.h: what a
+# bare-metal port provides), never the host's utilities (io_host.h)
+for f in ../sancho/*.c ../sancho/*.h; do
+  [ -f "$f" ] || continue
+  for h in $(incs "$f"); do
+    case ${h##*/} in io_host.h) ;; *) continue;; esac
+    echo "layering: $f includes $h (sancho: io_scsi.h only, not io_host.h)"; bad=1
   done
 done
 # sancho/server (ftwebd) is not scanner code: a host program on the

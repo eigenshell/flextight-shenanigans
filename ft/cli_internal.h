@@ -12,7 +12,6 @@
 #include "ft_job_window.h"
 #include "ft_preview.h"
 #include "ft_progress.h"
-#include "ftio.h"
 #include "sancho.h"
 
 /* Lens and CCD positions (BE u32, motor steps; 2026-10-12 sweep): moving
@@ -40,10 +39,10 @@ extern volatile int g_abort;
 /* the first scan's minimum hold (ms) after an automatic microcode
  * upload: the lamp is cold (see g_first_hold) */
 #define FIRST_HOLD_COLD 35000
-extern DWORD g_first_hold;
+extern uint32_t g_first_hold;
 int cli_parse_pos(const char* v);
 int cli_parse_lamp(const char* v);
-int cli_parse_hold(const char* v, DWORD* ms);
+int cli_parse_hold(const char* v, uint32_t* ms);
 
 /* strip_png.c */
 int cli_write_strip_png(const char* path, const float* t, int lines, int px,
@@ -51,7 +50,7 @@ int cli_write_strip_png(const char* path, const float* t, int lines, int px,
 
 /* load.c */
 extern ft_lens g_lens;
-void cli_save_faul(const char* path, const BYTE* table, uint32_t length);
+void cli_save_faul(const char* path, const uint8_t* table, uint32_t length);
 void* cli_load_file(const char* path, long* size);
 long cli_meta_long(const char* scan, const char* key);
 float* cli_load_corrected(const char* scan, int px, int bin, int x,
@@ -88,7 +87,7 @@ int cli_cmd_maint(int argc, char** argv);
 /* cmd_scanner.c */
 int cli_cmd_inquiry(void);
 int cli_cmd_poll(int n, int quiet);
-int cli_send_win(const BYTE* tmpl, const char* label);
+int cli_send_win(const uint8_t* tmpl, const char* label);
 int cli_cmd_win(void);
 int cli_cmd_stop(void);
 int cli_cmd_scanstop(void);
@@ -96,7 +95,7 @@ int cli_cmd_goto(long pos);
 int cli_cmd_move(long delta, int steps);
 int cli_read_pages(int verbose);
 int cli_cmd_live(int argc, char** argv);
-int cli_cmd_grab(long blocks, WORD blklen, const char* out);
+int cli_cmd_grab(long blocks, uint16_t blklen, const char* out);
 int cli_cmd_getwin(void);
 
 /* microcode.c: --microcode PATH (NULL: beside the program, then the
@@ -118,9 +117,9 @@ int cli_pos_ok(long a, long b);
 int cli_crop_check(const ft_crop_request* r, long* ccd_out, long* optic_out);
 int cli_synth_scan(const char* name, const char* what, double ppi, long bin,
                    long x_out, long y_line, long px, long lines, long ccd,
-                   long optic, long keep, DWORD hold, const char* out);
+                   long optic, long keep, uint32_t hold, const char* out);
 int cli_crop_scan(const ft_crop_request* r);
-int cli_preview_scan(const ft_preview* m, long keep, DWORD hold,
+int cli_preview_scan(const ft_preview* m, long keep, uint32_t hold,
                      const char* out);
 int cli_cmd_crop(int argc, char** argv);
 int cli_scan_args(int argc, char** argv);
@@ -147,7 +146,7 @@ int cli_cmd_calibrate_focus(int argc, char** argv);
 extern struct detail_run* g_detail;
 void cli_write_crop(const char* out, const ft_job* j, const ft_job_frame* fr,
                     long off);
-int cli_detail_put(const BYTE* p, DWORD n);
+int cli_detail_put(const uint8_t* p, uint32_t n);
 int cli_detail_start(const char* out);
 int cli_detail_plan(const float* t, int lines, int px, const ft_axes* ax,
                     double ppi, const char* select, ft_job* j);

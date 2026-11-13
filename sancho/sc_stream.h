@@ -7,8 +7,8 @@
 
 #include "sancho.h"
 
-/* The line flood: keep SC_FLOOD_DEPTH ReadExt requests queued (ftio.h
- * read_queue: overlapped on Windows, sg's async interface on Linux) so
+/* The line flood: keep SC_FLOOD_DEPTH ReadExt requests queued (io_scsi.h
+ * io_read_queue: overlapped on Windows, sg's async interface on Linux) so
  * the port driver issues them back-to-back (FlexColor reaches ~1700
  * reads/s; one-at-a-time reads top out at ~460/s). Most reads come back
  * EMPTY (an underrun: 0 bytes, SRB 0x12 on Windows; 10 marker bytes on

@@ -5,8 +5,8 @@
 #include <stdint.h>
 
 /* The scanner's basic commands, each one CDB to the open scanner
- * (g_scanner, see ftio.h). Every function returns what scsi_send_command
- * returned: the bytes moved, or a negative ftio code (scsi_error_text
+ * (g_io_scanner, see io_scsi.h). Every function returns what io_send_command
+ * returned: the bytes moved, or a negative io_result (io_error_text
  * says what it means). Nothing here prints. */
 
 /* how long one basic command may take */
@@ -21,7 +21,7 @@ int32_t sc_inquiry(uint8_t response[SC_INQUIRY_LENGTH]);
 
 /* One ScannerReady poll: the 16-bit status (big-endian on the wire), or
  * a negative transport code. On POSIX a short reply is
- * SCSI_SHORT_REPLY, never "idle". */
+ * IO_SHORT_REPLY, never "idle". */
 int32_t sc_poll_once(void);
 
 /* The name of a ScannerReady status ("idle", "busy", ...; "?" when

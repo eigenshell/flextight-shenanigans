@@ -3,10 +3,10 @@
 #define SANCHO_H
 #include <stdint.h>
 
-#include "../ftio/ftio.h"
+#include "../ftio/io_scsi.h"
 
 typedef struct scanner_info {
-  /* the scanner's handle; NO_SCANNER = none found */
+  /* the scanner's handle; IO_NO_SCANNER = none found */
   io_scanner_handle device_handle;
   /* the scanner's answer to "who are you?" (imacon / loader) */
   uint8_t inquiry_response[96];
@@ -28,8 +28,8 @@ typedef enum {
 } sc_connect_mode;
 
 /* Told about every candidate's INQUIRY answer while probing.
- * candidate_index  the candidate's number (scanner_candidate_path gives
- *                  its path)
+ * candidate_index  the candidate's number (on a host, io_host.h's
+ *                  io_candidate_path gives its path)
  * inquiry_response the answer; NULL when the candidate never answered
  * inquiry_length   bytes in the answer; -1 when it never answered */
 typedef void sc_inquiry_report(uint32_t candidate_index,
@@ -50,13 +50,18 @@ typedef void sc_message_function(sc_message_stream stream, const char* text);
 
 /* Opens every candidate in turn and asks it INQUIRY (up to 8 times: a
  * fresh handle can fail its first few). Keeps the one that answers as
- * Imacon, following mode. On success g_scanner is the kept handle and
- * its answer is kept (sc_get_kept_inquiry gives it).
+ * Imacon, following mode. On success g_io_scanner is the kept handle
+ * and its answer is kept (sc_get_kept_inquiry gives it).
  * report    called for each answer and each silent candidate; NULL: none
- * Returns the kept scanner, or device_handle NO_SCANNER when none
- * answered (g_scanner is then NO_SCANNER, the kept answer untouched). */
+ * message   told (SC_MESSAGE_ERROR) about a candidate that could not be
+ *           opened for a reason the user must see (busy, forbidden);
+ *           NULL: silent
+ * Returns the kept scanner, or device_handle IO_NO_SCANNER when none
+ * answered (g_io_scanner is then IO_NO_SCANNER, the kept answer
+ * untouched). */
 scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
-                                      sc_inquiry_report* report);
+                                      sc_inquiry_report* report,
+                                      sc_message_function* message);
 
 /* bytes in the kept INQUIRY answer */
 #define SC_KEPT_INQUIRY_LENGTH 96

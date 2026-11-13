@@ -10,12 +10,13 @@
 #include "ft_calib.h"
 #include "ft_focus_io.h"
 #include "ft_job_io.h"
+#include "io_host.h"
 
 /* Save the device's Faul Pixs table (e0 @ 0x400, 318 B; ASCII, per
  * channel a "100 0" line then "<ccd pixel>\t<+999 | -n>" lines; sancho
  * reads it during a scan) so the host can interpolate the defective CCD
  * pixels, as FlexColor does. */
-void cli_save_faul(const char* path, const BYTE* table, uint32_t length) {
+void cli_save_faul(const char* path, const uint8_t* table, uint32_t length) {
   FILE* f;
   f = fopen(path, "wb");
   if(!f) {
@@ -286,8 +287,8 @@ int cli_save_job(const char* path, const ft_job* j) {
     rc = ft_write_job(j, f) != 0;
     rc |= fclose(f) != 0;
   }
-  if(!rc && replace_file(tmp, path)) {
-    fprintf(stderr, "cannot replace %s (%s)\n", path, os_error_text());
+  if(!rc && io_replace_file(tmp, path)) {
+    fprintf(stderr, "cannot replace %s (%s)\n", path, io_os_error_text());
     rc = 1;
   }
   if(rc) {

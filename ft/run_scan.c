@@ -11,6 +11,7 @@
 #include "cli_internal.h"
 #include "ft_endian.h"
 #include "ft_maint.h"
+#include "io_scsi.h"
 #include "sc_commands.h"
 #include "sc_maint.h"
 #include "sc_motion.h"
@@ -50,7 +51,7 @@
  * descriptor that goes with it. */
 struct preset {
   const char* name;
-  const BYTE *scan, *end;
+  const uint8_t *scan, *end;
   const char* what;
 };
 
@@ -98,7 +99,7 @@ int g_lamp = -1; /* -1: keep the template's */
  * INQUIRY (live ring indices, state), g = GET WINDOW, p = peek 4000:8ed0
  * (drum pos + target). */
 static void run_probe(int64_t line, const char* kinds, uint32_t t) {
-  BYTE cdb[10], buf[96];
+  uint8_t cdb[10], buf[96];
   ft_err e;
   int r, i;
   printf("\nprobe line %ld (+%lu ms):\n", (long)line, (unsigned long)t);
@@ -112,7 +113,7 @@ static void run_probe(int64_t line, const char* kinds, uint32_t t) {
       memset(buf, 0, sizeof buf);
       r = sc_maint_peek(cdb, buf, 8);
       if(r < 0) {
-        printf("peek 8ed0: %s\n", scsi_error_text(r));
+        printf("peek 8ed0: %s\n", io_error_text(r));
         continue;
       }
       printf("peek 4000:8ed0:");
@@ -233,7 +234,7 @@ static void close_image(void* context, int64_t kept, int64_t wanted,
  * it (the resolution, pixels and lines from the one sent). */
 static void write_metadata(const struct preset* p, const sc_scan_result* r,
                            scan_files* files) {
-  const BYTE* desc = r->window;
+  const uint8_t* desc = r->window;
   FILE* f;
   sprintf(files->meta, "%s.txt", files->out);
   f = fopen(files->meta, "w");
@@ -277,7 +278,7 @@ static void write_metadata(const struct preset* p, const sc_scan_result* r,
  * y >= 0 moves the window along the strip (only @18 changes, exactly as
  * between FlexColor's 3f frames). keep > 0 stops after that many lines
  * with the end descriptor, as FlexColor's Stop does. */
-static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
+static int cmd_scan(const struct preset* p, long y, long keep, uint32_t hold_ms,
                     const char* out) {
   scan_files files;
   sc_scan_request request;
@@ -332,8 +333,8 @@ static int cmd_scan(const struct preset* p, long y, long keep, DWORD hold_ms,
 
 /* A captured preset (PRESETS) through cmd_scan. */
 static int scan_preset(const struct preset_template* t, long y, long keep,
-                       DWORD hold_ms, const char* out) {
-  BYTE scan[84], end[84];
+                       uint32_t hold_ms, const char* out) {
+  uint8_t scan[84], end[84];
   struct preset p;
   sc_copy_scan_template(t->template_id, scan, end);
   p.name = t->name;
@@ -353,7 +354,7 @@ static int scan_preset(const struct preset_template* t, long y, long keep,
  * CCD/lens @56/@60: the in-focus pair for the optical scale ppi x bin
  * (ft_find_optics_positions on the focus curve, see cli_load_lens), or -p.
  * mm in, clamped to the area the captured scans covered. */
-static BYTE CROP_SCAN[84], CROP_END[84];
+static uint8_t CROP_SCAN[84], CROP_END[84];
 
 /* The crop's window, for sc_safety.h. */
 static sc_crop_window crop_window(const ft_crop_request* r) {
@@ -396,9 +397,9 @@ int cli_crop_check(const ft_crop_request* r, long* ccd_out, long* optic_out) {
  * here, so all of them follow the same proven construction. */
 int cli_synth_scan(const char* name, const char* what, double ppi, long bin,
                    long x_out, long y_line, long px, long lines, long ccd,
-                   long optic, long keep, DWORD hold, const char* out) {
+                   long optic, long keep, uint32_t hold, const char* out) {
   static struct preset sp;
-  BYTE unused_end[84];
+  uint8_t unused_end[84];
   int i, rc;
 
   sc_copy_scan_template(SC_TEMPLATE_2000, CROP_SCAN, unused_end);
@@ -409,8 +410,8 @@ int cli_synth_scan(const char* name, const char* what, double ppi, long bin,
   ft_write_big_endian32(CROP_SCAN, F_LINES, lines);
   ft_write_big_endian32(CROP_SCAN, F_CCD, ccd);
   ft_write_big_endian32(CROP_SCAN, F_OPTIC, optic);
-  CROP_SCAN[F_BIN] = (BYTE)bin;
-  CROP_SCAN[55] = (BYTE)(12 / bin);
+  CROP_SCAN[F_BIN] = (uint8_t)bin;
+  CROP_SCAN[55] = (uint8_t)(12 / bin);
   memcpy(CROP_END, CROP_SCAN, 84);
   memset(CROP_END + 8, 0, 53 - 8);
   printf("%s descriptor:", name);
@@ -448,7 +449,7 @@ int cli_crop_scan(const ft_crop_request* r) {
  * peak and soft). o3150/1000/1500: synthesized over the same window at
  * their optics (bin 6 / 6 / 4), on the focus curve: the fastest way to
  * those resolutions. */
-int cli_preview_scan(const ft_preview* m, long keep, DWORD hold,
+int cli_preview_scan(const ft_preview* m, long keep, uint32_t hold,
                      const char* out) {
   static char what[80];
   double x0, w, len, scale = m->ppi * m->bin;
@@ -456,7 +457,7 @@ int cli_preview_scan(const ft_preview* m, long keep, DWORD hold,
   long x_out, px;
 
   if(m->bin == 12) {
-    static BYTE pv[84], preview_scan[84], preview_end[84];
+    static uint8_t pv[84], preview_scan[84], preview_end[84];
     static struct preset pp;
     int rc;
     sc_copy_scan_template(SC_TEMPLATE_PREVIEW, preview_scan, preview_end);
@@ -529,7 +530,7 @@ int cli_cmd_crop(int argc, char** argv) {
     else if(strcmp(argv[i], "-b") == 0)
       r.bin = atoi(argv[i + 1]);
     else if(strcmp(argv[i], "-h") == 0) {
-      DWORD hold;
+      uint32_t hold;
       if(cli_parse_hold(argv[i + 1], &hold)) return 2;
       r.hold = hold;
     } else if(strcmp(argv[i], "-o") == 0)
@@ -554,7 +555,7 @@ int cli_scan_args(int argc, char** argv) {
   const ft_preview* pm = NULL;
   long keep = 0, y = -1;
   int frame = -1, i, rc = 0;
-  DWORD hold = 10000;
+  uint32_t hold = 10000;
   const char* out = "scan.raw";
   char name[32];
 

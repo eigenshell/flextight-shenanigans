@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../ftio/ftio.h"
+#include "../ftio/io_scsi.h"
 #include "ft_maint.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
@@ -16,20 +16,20 @@
 #define PROGRESS_EVERY 0x4000
 
 int32_t sc_maint_wait_idle(sc_message_function* message) {
-  uint32_t start_ms = now_ms();
+  uint32_t start_ms = io_now_ms();
   for(;;) {
     int32_t status = sc_poll_once();
     sc_say(message, SC_MESSAGE_OUT, "  poll %04" PRIx32 " %s\n",
            status < 0 ? 0 : (uint32_t)status,
            status < 0 ? "poll failed" : sc_poll_name((uint32_t)status));
     if(status == 0x0000) return 0;
-    if(now_ms() - start_ms > IDLE_TIMEOUT_MS) {
+    if(io_now_ms() - start_ms > IDLE_TIMEOUT_MS) {
       sc_say(message, SC_MESSAGE_OUT,
              "not idle after 10 s: STOP, power-cycle and re-upload "
              "(README: Maintenance writes)\n");
       return -1;
     }
-    sleep_ms(IDLE_POLL_MS);
+    io_sleep_ms(IDLE_POLL_MS);
   }
 }
 
@@ -69,14 +69,14 @@ int32_t sc_maint_read_flash(uint8_t* image, sc_message_function* message) {
         return -1;
       }
       int32_t response =
-        scsi_send_command(command, 10, SCSI_FROM_DEVICE, image + at,
-                          FT_MAINT_MAX_PEEK_BYTES, SC_COMMAND_TIMEOUT_MS);
+        io_send_command(command, 10, IO_FROM_DEVICE, image + at,
+                        FT_MAINT_MAX_PEEK_BYTES, SC_COMMAND_TIMEOUT_MS);
       if(response != FT_MAINT_MAX_PEEK_BYTES) {
         sc_say(message, SC_MESSAGE_OUT,
                "%04" PRIx32 ":%04" PRIx32
                ": %s; dump incomplete, nothing written\n",
                segment, offset,
-               response < 0 ? scsi_error_text(response) : "short read");
+               response < 0 ? io_error_text(response) : "short read");
         sc_maint_wait_idle(message);
         return -1;
       }
@@ -94,17 +94,17 @@ int32_t sc_maint_read_flash(uint8_t* image, sc_message_function* message) {
 int32_t sc_maint_peek(const uint8_t command[10], uint8_t* buffer,
                       uint32_t length) {
   memset(buffer, 0, length);
-  return scsi_send_command(command, 10, SCSI_FROM_DEVICE, buffer, length,
-                           SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(command, 10, IO_FROM_DEVICE, buffer, length,
+                         SC_COMMAND_TIMEOUT_MS);
 }
 
 int32_t sc_maint_send(const uint8_t command[10], uint8_t* packet,
                       uint32_t length) {
-  return scsi_send_command(command, 10, SCSI_TO_DEVICE, packet, length,
-                           SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(command, 10, IO_TO_DEVICE, packet, length,
+                         SC_COMMAND_TIMEOUT_MS);
 }
 
 int32_t sc_maint_await_write(sc_message_function* message) {
-  sleep_ms(SC_MAINT_SETTLE_MS);
+  io_sleep_ms(SC_MAINT_SETTLE_MS);
   return sc_maint_wait_idle(message);
 }
