@@ -48,45 +48,48 @@ FlexColor software — first on Windows, then on Linux.
 
 ## Status
 
-- `tools/poc/` — `ftpoc`, a Windows console tool that drives the scanner
-  directly (preview, crops at any resolution up to 6300 ppi, 3f strips),
-  and `ftraw.py`, which turns its output into images. Its README and
-  comments are, for now, the protocol documentation: command set,
-  firmware upload, scan descriptor, per-scan sequence and the host-side
-  image corrections.
-- `tools/ftdev/` — `ftdev`, which develops an `ftpoc` scan on any OS:
+- `ft/` — `ft`, the command-line tool that drives the scanner on Linux
+  (SG_IO) and Windows (preview, crops at any resolution up to 6300 ppi,
+  3f strips, frame detection and focus), a thin CLI over Sancho; see
+  `ft/README.md`. `tools/ftraw.py` turns its raw output into images.
+- `ftdev/` — `ftdev`, which develops an `ft` scan on any OS:
   dark/white correction, the scanner's Faul Pixs table plus your own
   defect map (`-d`), RGB realignment and the job's crop, then one file
   per selected format (`-f dng,png,positive`). DNG is linear 16-bit
   LinearRaw for darktable, RawTherapee or Lightroom. `positive` renders
-  the frame (`--film neg|slide|bw`; `libft/ft_render.h`): film base from
+  the frame (`--film neg|slide|bw`; `libft/science/ft_render.h`): film base from
   the preview, automatic range and exposure, tint pairs in CC, paper
   grade and curve presets, as a 16-bit sRGB PNG. Formats are entries in
-  `libft/ft_out.c`; FlexColor 3F (.fff) output is planned there as a
-  legacy option. Scan to share (`ftpoc frames --share`, then
+  `libft/codec/ft_out.c`; FlexColor 3F (.fff) output is planned there as a
+  legacy option. Scan to share (`ft frames --share`, then
   `ftdev cut` and `ftdev export`): a low-magnification scan per window of
   frames, a working DNG per frame, and a 2000 px JPEG in sRGB, Display P3
   or Adobe RGB with soft gamut compression and an embedded ICC profile
-  (`libft/ft_output.h`; `export` needs libjpeg-turbo). Export reduces
+  (`libft/codec/ft_output.h`; `export` needs libjpeg-turbo). Export reduces
   sensor noise from the scan's own calibration (`--nr-sensor`, the DNG's
-  NoiseProfile tag; `libft/ft_nr.h`), film grain on request
+  NoiseProfile tag; `libft/science/ft_nr.h`), film grain on request
   (`--nr-grain`) and sharpens after the resize (`--sharpen`;
-  `libft/ft_sharpen.h`).
-- Detailed scans (3150 / 6300 ppi archive files): `ftpoc frames
+  `libft/science/ft_sharpen.h`).
+- Detailed scans (3150 / 6300 ppi archive files): `ft frames
   --detail neg|pos` previews at the scan's own optics, measures focus per
   selected frame and groups the frames into passes by depth of focus;
-  `ftpoc scan --job` then develops and writes every frame *while the
+  `ft scan --job` then develops and writes every frame *while the
   scanner runs* (a RAM ring between the scanner and the disk, one write
   per file): `neg` is a linear 16-bit digital negative (tiled DNG, or
   TIFF) for Negative Lab Pro, `pos` a flat archive positive (16-bit
   density above the film base, Cineon-style, mono or RGB for b/w).
   `ftdev detail` re-develops a pass kept with `--keep-raw yes`; `ftdev
-  bench` measures whether a machine keeps up (`tools/detail/`).
-- `src/flextight/` — the Python package for the Linux (SG_IO) stack.
+  bench` measures whether a machine keeps up (`libft/host/`).
+- `sancho/` — Sancho, the scanner bridge: the scanner-facing side (SCSI
+  commands, microcode upload, motion, scan streaming, safety checks),
+  linked into `ft`. `sancho/server/` is `ftwebd`, Sancho's web server
+  (on the scanner machine): it runs whitelisted `ft` tasks and serves the
+  page and the strip's files.
+- `quixote/` — Quixote, the browser side: the web page (`quixote/www/`)
+  and its engine (`quixote/engine/`), libft compiled to wasm, which does
+  all the image work in the browser.
 - `tools/spti_logger/` — the DeviceIoControl tracer used to observe the
   protocol.
-- `tools/xml2dtstyle.py` — converts film profiles from *your own*
-  FlexColor installation into darktable styles.
 
 ## What is NOT in this repository
 

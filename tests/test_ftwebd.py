@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""ftwebd, the scanner box's web server, against a fake ftpoc
-(tests/fixtures/ftwebd/fake_ftpoc.py): the argv built per op, the event
+"""ftwebd, the scanner box's web server, against a fake ft
+(tests/fixtures/ftwebd/fake_ft.py): the argv built per op, the event
 stream and its resume, one task at a time, stop, the scan's chain (share
 windows, then ARC as a detailed scan), the page's files (ETag) and the
 checks on names and bodies (strip.job, strip.print)."""
@@ -21,8 +21,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "tools" / "ftwebd"
-FAKE = ROOT / "tests" / "fixtures" / "ftwebd" / "fake_ftpoc.py"
+SRC = ROOT / "sancho" / "server"
+FAKE = ROOT / "tests" / "fixtures" / "ftwebd" / "fake_ft.py"
 pytestmark = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or
     sys.platform == "win32", reason="needs make, a C compiler and POSIX")
@@ -45,11 +45,12 @@ def free_port():
 class Server:
     def __init__(self, binary, cwd, delay, args=(), env=None):
         self.port = free_port()
-        env = dict(os.environ, FAKE_FTPOC_DELAY=str(delay), **(env or {}))
+        env = dict(os.environ, FAKE_FT_DELAY=str(delay), **(env or {}))
         self.cwd = cwd
         self.p = subprocess.Popen(
-            [str(binary), "--port", str(self.port), "--ftpoc", str(FAKE),
-             "--www", str(SRC / "www"), *map(str, args)], cwd=cwd, env=env,
+            [str(binary), "--port", str(self.port), "--ft", str(FAKE),
+             "--www", str(ROOT / "quixote" / "www"), *map(str, args)],
+            cwd=cwd, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for _ in range(100):
             try:
@@ -126,9 +127,9 @@ def slow(binary, tmp_path):
 
 @pytest.fixture
 def held(binary, tmp_path):
-    """scans wait while s.hold exists (fake_ftpoc.py FAKE_FTPOC_HOLD)"""
+    """scans wait while s.hold exists (fake_ft.py FAKE_FT_HOLD)"""
     hold = tmp_path / "hold"
-    s = Server(binary, tmp_path, 0.001, env={"FAKE_FTPOC_HOLD": str(hold)})
+    s = Server(binary, tmp_path, 0.001, env={"FAKE_FT_HOLD": str(hold)})
     s.hold = hold
     yield s
     hold.unlink(missing_ok=True)
@@ -146,7 +147,7 @@ def previewed(s, name="a"):
 
 def argv_log(s):
     return [json.loads(l) for l in
-            (s.cwd / "fake_ftpoc.log").read_text().splitlines()]
+            (s.cwd / "fake_ft.log").read_text().splitlines()]
 
 
 def only(text, keep):
@@ -188,7 +189,7 @@ def test_preview_argv_events_and_files(srv):
 
 def test_scan_share_only(srv):
     """a scan's job is its own file, strip_j<id>.job (a copy of strip.job
-    when the POST sends none); ftpoc names the outputs after it"""
+    when the POST sends none); ft names the outputs after it"""
     previewed(srv)
     code, t = srv.req("POST", "/api/tasks", {"op": "scan", "strip": "a"})
     assert code == 202 and t["id"] == 2
@@ -197,7 +198,7 @@ def test_scan_share_only(srv):
                                  "--progress"]
     d = srv.cwd / "strips" / "a"
     assert (d / "strip_j2_win01.raw").exists()
-    # ftpoc marks the finished windows done in the job it ran
+    # ft marks the finished windows done in the job it ran
     assert "done = yes" in (d / "strip_j2.job").read_text()
     assert "done = yes" not in (d / "strip.job").read_text()
 
@@ -265,7 +266,7 @@ def test_microcode_passed_to_every_step(binary, tmp_path):
 
 
 def test_microcode_must_exist(binary, tmp_path):
-    r = subprocess.run([str(binary), "--port", str(free_port()), "--ftpoc",
+    r = subprocess.run([str(binary), "--port", str(free_port()), "--ft",
                         str(FAKE), "--microcode", str(tmp_path / "none")],
                        cwd=tmp_path, capture_output=True, text=True,
                        timeout=10)
@@ -287,7 +288,7 @@ def test_scan_refusals(arc, body, msg):
     arc.req("POST", "/api/strips", {"name": "a"})
     assert arc.req("POST", "/api/tasks",
                    dict(op="scan", strip="a", **body)) == (422, {"error": msg})
-    assert not (arc.cwd / "fake_ftpoc.log").exists()
+    assert not (arc.cwd / "fake_ft.log").exists()
 
 
 def test_arc_needs_an_archive_folder(srv):
@@ -317,7 +318,7 @@ def test_stop_after_the_steps_output(binary, tmp_path):
     exits 0): the job ends stopped and its next step never runs"""
     linger = tmp_path / "linger"
     s = Server(binary, tmp_path, 0.001, args=["--archive", tmp_path / "nas"],
-               env={"FAKE_FTPOC_LINGER": str(linger)})
+               env={"FAKE_FT_LINGER": str(linger)})
     try:
         previewed(s)
         linger.touch()
@@ -349,7 +350,7 @@ def test_stop_after_the_steps_output(binary, tmp_path):
 
 def test_post_ends_while_its_scan_runs(held):
     """the POST that starts a scan is answered and its connection closed
-    while the scan runs: the child (ftpoc) holds none of ftwebd's sockets
+    while the scan runs: the child (ft) holds none of ftwebd's sockets
     (it did: EOF came only as the scan ended, and the browser's few
     connections per host ran out)"""
     previewed(held)
@@ -412,7 +413,7 @@ def test_ring_wraps_and_slots_recycle(binary, tmp_path):
     """more than 4096 lines and more than 8 jobs: an ended job's slot is
     recycled oldest first (gone: 404), and an ended job replays only the
     lines the shared ring still holds, from since=0 or an older since"""
-    s = Server(binary, tmp_path, 0, env={"FAKE_FTPOC_ROWS": "40000"})
+    s = Server(binary, tmp_path, 0, env={"FAKE_FT_ROWS": "40000"})
     try:
         previewed(s)
         job = only((s.cwd / "strips" / "a" / "strip.job").read_text(), {1})
@@ -509,7 +510,7 @@ def test_job_that_cannot_start(held):
 
 def test_put_job_while_queued(held):
     """PUT /api/tasks/{id}/job replaces a queued job's file (checked like
-    strip.job); once the job has started: 409, the file as ftpoc has it.
+    strip.job); once the job has started: 409, the file as ft has it.
     One lock covers state and file: a PUT lands before the start or not
     at all"""
     previewed(held)
@@ -534,7 +535,7 @@ def test_put_job_while_queued(held):
         (422, {"error": "job 1 has no share job"})
     held.hold.unlink()
     assert held.wait(b["id"])["exit"] == 0
-    # ftpoc scanned what the PUT left: frames 2 and 3 done
+    # ft scanned what the PUT left: frames 2 and 3 done
     kept = (d / ("strip_j%d.job" % b["id"])).read_text()
     done = dict(re.findall(r"\[frame (\d)\][^\[]*?\ndone = (\w+)", kept))
     assert (done["1"], done["2"], done["3"]) == ("no", "yes", "yes")
@@ -549,8 +550,8 @@ def test_failed_job_skipped(binary, tmp_path):
     """a job that fails is marked failed; the next one runs"""
     hold = tmp_path / "hold"
     s = Server(binary, tmp_path, 0.001,
-               env={"FAKE_FTPOC_HOLD": str(hold),
-                    "FAKE_FTPOC_FAIL": "strip_j2.job"})
+               env={"FAKE_FT_HOLD": str(hold),
+                    "FAKE_FT_FAIL": "strip_j2.job"})
     try:
         previewed(s)
         hold.touch()
@@ -583,7 +584,7 @@ def test_delete_queued_and_running(held):
         (200, {"ok": True, "was": "queued"})
     assert not (d / "strip_j3.job").exists()
     assert held.req("GET", "/api/tasks/3")[1] is None
-    # job 2's fake ftpoc has started (it traps SIGINT before it logs)
+    # job 2's fake ft has started (it traps SIGINT before it logs)
     for _ in range(250):
         if ["scan", "--job", "strips/a/strip_j2.job"] in \
                 [a[:3] for a in argv_log(held)]:
@@ -762,7 +763,7 @@ def test_stop(slow):
 def test_task_refusals(srv, body):
     srv.req("POST", "/api/strips", {"name": "a"})
     assert srv.req("POST", "/api/tasks", body)[0] == 422
-    assert not (srv.cwd / "fake_ftpoc.log").exists()
+    assert not (srv.cwd / "fake_ft.log").exists()
 
 
 @pytest.mark.parametrize("name", ["", ".a", "a/b", "..", "a b", "x" * 65])
@@ -891,9 +892,11 @@ def test_build_bat_links(tmp_path):
     assert len(line) == 1
     srcs = [str(SRC / f) for f in ("ftwebd.c", "http.c", "task.c",
                                    "batch.c", "proc_posix.c")]
-    srcs += [str(ROOT / "libft" / f) for f in
-             re.findall(r"%LIBFT%\\(\w+\.c)", line[0])]
-    r = subprocess.run(["cc", "-std=c99", "-O0", "-I", str(ROOT / "libft"),
+    srcs += [str(ROOT / "libft" / f.replace("\\", "/")) for f in
+             re.findall(r"%LIBFT%\\((?:\w+\\)?\w+\.c)", line[0])]
+    inc = [a for d in ("core", "codec", "science", "plan", "host")
+           for a in ("-I", str(ROOT / "libft" / d))]
+    r = subprocess.run(["cc", "-std=c99", "-O0", *inc,
                         "-o", str(tmp_path / "ftwebd"), *srcs, "-lm",
                         "-pthread"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -920,7 +923,7 @@ def ranged(s, path, start):
 
 
 def test_range_reads_a_growing_file(srv):
-    """the live bar reads strip.raw as ftpoc writes it: bytes=N- -> 206
+    """the live bar reads strip.raw as ft writes it: bytes=N- -> 206
     with what is there now (at most 1 MB a reply), 416 when nothing new;
     no Range: the whole file as before"""
     srv.req("POST", "/api/strips", {"name": "a"})
@@ -938,6 +941,14 @@ def test_range_reads_a_growing_file(srv):
     assert h["Content-Range"] == "bytes 1024-%d/%d" % ((1 << 20) + 1023,
                                                        1024 + (3 << 20))
     assert len(srv.req("GET", p, raw=True)[1]) == 1024 + (3 << 20)
+
+
+def test_status_version(binary, srv):
+    # pinned: the release name is a wire literal
+    assert srv.req("GET", "/api/status") == (200, {"version": "1.0.0-alpha1"})
+    r = subprocess.run([str(binary), "--version"], capture_output=True,
+                       text=True)
+    assert (r.returncode, r.stdout) == (0, "ftwebd 1.0.0-alpha1\n")
 
 
 def test_recent_scans_placeholder(srv):
@@ -1058,7 +1069,7 @@ def test_scan_job_per_task(srv):
 
 def test_scan_job_from_the_post(srv):
     """job= on the POST: checked like a PUT strip.job, kept as
-    strip_j<id>.job, the job ftpoc scans"""
+    strip_j<id>.job, the job ft scans"""
     previewed(srv)
     d = srv.cwd / "strips" / "a"
     job = only((d / "strip.job").read_text(), {2, 3})
@@ -1085,4 +1096,4 @@ def test_scan_needs_a_job(srv):
     srv.req("POST", "/api/strips", {"name": "a"})
     assert srv.req("POST", "/api/tasks", {"op": "scan", "strip": "a"}) == \
         (422, {"error": "no strip.job to scan (send job=)"})
-    assert not (srv.cwd / "fake_ftpoc.log").exists()
+    assert not (srv.cwd / "fake_ft.log").exists()

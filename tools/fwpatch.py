@@ -3,7 +3,7 @@
 
 Black-box CCD-board experiments (notes/plans/2026-10-19-blackbox-ccd-loop.md)
 upload a modified microcode into the scanner's RAM: power-cycle, then
-``ftpoc upload <patched.bin>`` while the scanner answers as its loader. The
+``ft upload <patched.bin>`` while the scanner answers as its loader. The
 image lives in RAM only; a power cycle restores stock. Flash is never
 touched (never send WriteBuffer flash sub-commands 0x10/0x20/0x30/0x50).
 
@@ -16,7 +16,7 @@ Patches (file offsets; stock -> new):
 
   e0-marker          0xDF20 FF -> A5. Free space (0xFF fill); proves the
                      loader accepts a modified image. Read back after the
-                     upload with ``ftpoc maint peek 3000:DF20 1``.
+                     upload with ``ft maint peek 3000:DF20 1``.
   bincode:<bin>=<c>  FUN_185e variant-1 immediates written to port 0x340
                      bits 4-7, one per bin. Each site is the imm8 of
                      ``C6 46 FF imm`` (mov byte [bp-1], imm). Stock codes:
@@ -49,7 +49,7 @@ STOCK_SHA256 = "d8d7188574c52b255cf7940bef7cc9192f744693aabc1f735758b7fecdec65f3
 E0_OFFSET = 0xDF20
 E0_STOCK = 0xFF
 E0_NEW = 0xA5
-E0_PEEK = "ftpoc maint peek 3000:DF20 1"
+E0_PEEK = "ft maint peek 3000:DF20 1"
 
 # bin -> (file offset of imm8, stock code). Each preceded by C6 46 FF.
 BINCODE_SITES = {
@@ -196,7 +196,7 @@ def manifest(in_path, stock, out_path, out, sites):
     for s in sites:
         lines.append("  %-18s 0x%04X %02X -> %02X" % (
             s.patch, s.offset, s.old, s.new))
-    lines.append("upload (after a cold boot, loader mode): ftpoc upload %s"
+    lines.append("upload (after a cold boot, loader mode): ft upload %s"
                  % os.path.basename(out_path))
     if any(s.offset == E0_OFFSET for s in sites):
         lines.append("E0 check: %s   (expect A5)" % E0_PEEK)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""ftdev print (libft/ft_print.h) end to end on the synthetic share window,
+"""ftdev print (libft/science/ft_print.h) end to end on the synthetic share window,
 and tools/cube2c.py, the emulsions' 3D-table compiler."""
 import math
 import shutil
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-FTDEV = ROOT / "tools" / "ftdev"
+FTDEV = ROOT / "ftdev"
 LIBFT = ROOT / "libft"
 CUBE2C = ROOT / "tools" / "cube2c.py"
 needs_cc = pytest.mark.skipif(
@@ -227,8 +227,9 @@ def test_cube2c_header_in_sync(tmp_path):
     out = tmp_path / "luts.h"
     subprocess.run([sys.executable, str(CUBE2C), str(LIBFT / "emulsions"),
                     str(out)], check=True)
-    assert out.read_bytes() == (LIBFT / "ft_emulsion_luts.h").read_bytes(), \
-        "libft/ft_emulsion_luts.h is stale: run make luts in libft/"
+    assert out.read_bytes() == \
+        (LIBFT / "science" / "ft_emulsion_luts.h").read_bytes(), \
+        "libft/science/ft_emulsion_luts.h is stale: run make luts in libft/"
 
 
 @needs_cc
@@ -255,7 +256,9 @@ def test_cube2c_compiles_a_table(tmp_path):
         " return 0; }\n")
     exe = tmp_path / "t"
     r = subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Wpedantic",
-                        "-Werror", "-I", str(tmp_path), "-I", str(LIBFT),
+                        "-Werror", "-I", str(tmp_path),
+                        *[a for d in ("core", "codec", "science", "plan")
+                          for a in ("-I", str(LIBFT / d))],
                         "-o", str(exe), str(prog)], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stderr

@@ -77,5 +77,14 @@ int main(void) {
         h->scan_length_mm);
   CHECK(ft_find_holder("60x180") == NULL);
   CHECK(ft_find_holder(NULL) == NULL);
+  /* ft_get_index_from_mm: pinned to ft's old mm_to_idx (charz.txt) */
+  CHECK(ft_get_index_from_mm(12.0, 0.0, 0.1, 400) == 120);
+  CHECK(ft_get_index_from_mm(-5.0, 0.0, 0.1, 400) == -1);
+  CHECK(ft_get_index_from_mm(99.0, 0.0, 0.1, 400) == 401);
+  CHECK(ft_get_index_from_mm(NAN, 0.0, 0.1, 400) == -1);
+  CHECK(ft_get_index_from_mm(40.0, 0.0, 0.1, 400) == 400);
+  CHECK(ft_get_index_from_mm(0.05, 0.0, 0.1, 400) == 1);
+  /* the crop window's limits (Sancho's SC_CROP_X/Y_MAX_MM alias them) */
+  CHECK(FT_CROP_X_MAX_MM == 32.0 && FT_CROP_Y_MAX_MM == 231.0);
   return TEST_DONE();
 }

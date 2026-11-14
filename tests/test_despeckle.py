@@ -3,7 +3,7 @@
 
 The Flextight Precision II has no infrared channel, so defect cleanup is
 purely software-side (FlexColor's own ApplyDust is a scanner-hardware pass;
-see tools/xml2dtstyle.py's docstring). This suite pins the behaviour of the
+it is not reproduced here). This suite pins the behaviour of the
 software despeckler against synthetic fixtures: a clean 16-bit image built
 from a smooth gradient, two hard step edges, and fine sinusoidal texture,
 dusted with disks of 3-9 px diameter and 1-2 px wide scratch lines.

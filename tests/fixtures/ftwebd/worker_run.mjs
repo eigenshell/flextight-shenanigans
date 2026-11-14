@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The page's worker (tools/ftwebd/www/ftweb.js) under node (>= 22): its
+// The page's worker (quixote/www/ftweb.js) under node (>= 22): its
 // self/fetch stand-ins, then the calls of a JSON file, in order, as the
 // page sends them. tests/test_page.py.
 //

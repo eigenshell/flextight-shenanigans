@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * sgio.h — the pure half of ftio_posix.c: how an SG_IO request is built
- * and how its completion maps to ftpoc's codes. No I/O, so the mapping is
+ * and how its completion maps to ft's codes. No I/O, so the mapping is
  * tested without a scanner (test_sgio.c).
  */
 #ifndef SGIO_H
 #define SGIO_H
 
-/* sg_io_hdr.dxfer_direction for ftpoc's SRB direction byte (0x40 in,
+/* sg_io_hdr.dxfer_direction for ft's SRB direction byte (0x40 in,
  * 0x80 out, 0 none) and payload length: no payload is always "none". */
 int sgio_dir(unsigned char dir, unsigned len);
 

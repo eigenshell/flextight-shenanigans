@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The web page (tools/ftwebd/www): its worker (ftweb.js, the engine's
+"""The web page (quixote/www): its worker (ftweb.js, the engine's
 wasm behind messages) under node, and the whole page end to end in a
-headless Chromium against ftwebd and the fake ftpoc: the JPEGs it
+headless Chromium against ftwebd and the fake ft: the JPEGs it
 downloads are ftdev cut + ftdev print --roll's, byte for byte. Skipped
 without the wasi-sdk, node >= 22 (and Chromium for the end-to-end)."""
 import json
@@ -20,9 +20,9 @@ from tests.test_ftweb import (FTWEB, LENS_2P, LENS_P, NODE, PPIS, WASI_SDK,
 from tests.test_ftwebd import Server
 
 ROOT = Path(__file__).resolve().parent.parent
-WWW = ROOT / "tools" / "ftwebd" / "www"
+WWW = ROOT / "quixote" / "www"
 FIX = ROOT / "tests" / "fixtures" / "ftwebd"
-FTDEV = ROOT / "tools" / "ftdev" / "ftdev"
+FTDEV = ROOT / "ftdev" / "ftdev"
 CHROME = next((c for c in (shutil.which(n) for n in (
     "chromium", "chromium-browser", "google-chrome", "google-chrome-stable"))
     if c), None)
@@ -34,9 +34,9 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def built():
-    make("-C", ROOT / "tools" / "ftweb", "www", "WASI_SDK=%s" % WASI_SDK)
-    make("-C", ROOT / "tools" / "ftwebd")
-    make("-C", ROOT / "tools" / "ftdev")
+    make("-C", ROOT / "quixote" / "engine", "www", "WASI_SDK=%s" % WASI_SDK)
+    make("-C", ROOT / "sancho" / "server")
+    make("-C", ROOT / "ftdev")
     make("-C", ROOT / "libft", "test/window_dump")
     return WWW / "ftweb.wasm"
 
@@ -608,11 +608,11 @@ def run_page(built, tmp_path, rule=None, mode="full", preview_delay=0.12):
     dl = tmp_path / "dl"
     dl.mkdir()
     hold = tmp_path / "hold"
-    srv = Server(ROOT / "tools" / "ftwebd" / "ftwebd", box, 0.03,
-                 env={"FAKE_FTPOC_WINDOW": str(win),
-                      "FAKE_FTPOC_PREVIEW": str(tmp_path / "pv" / "strip"),
-                      "FAKE_FTPOC_HOLD": str(hold),
-                      "FAKE_FTPOC_PREVIEW_DELAY": str(preview_delay)})
+    srv = Server(ROOT / "sancho" / "server" / "ftwebd", box, 0.03,
+                 env={"FAKE_FT_WINDOW": str(win),
+                      "FAKE_FT_PREVIEW": str(tmp_path / "pv" / "strip"),
+                      "FAKE_FT_HOLD": str(hold),
+                      "FAKE_FT_PREVIEW_DELAY": str(preview_delay)})
     px = Proxy(srv.port, rule) if rule else None
     try:
         r = subprocess.run([NODE, "--no-warnings", str(FIX / "page_e2e.mjs"),
@@ -650,7 +650,7 @@ def test_page_stream_replays_and_stops(built, tmp_path):
     assert re.findall(r"^\[frame (\d+)\]", out["job"], re.M) == \
         [str(n) for n in range(1, out["nf"] + 1)]
     assert out["pvJob"] == 404
-    log = [json.loads(l) for l in (box / "fake_ftpoc.log").read_text()
+    log = [json.loads(l) for l in (box / "fake_ft.log").read_text()
            .splitlines()]
     assert [a[0] for a in log] == ["frames"]
 
@@ -728,7 +728,7 @@ def test_page_batch_queue(built, tmp_path):
     assert {"strip_j4_win01.raw", "strip_j5_win01.raw"} <= files
     assert "strip_j2_win01.raw" not in files  # stopped before its window
     assert "strip_j3.job" not in files       # the dropped job's file
-    log = [json.loads(l) for l in (box / "fake_ftpoc.log").read_text()
+    log = [json.loads(l) for l in (box / "fake_ft.log").read_text()
            .splitlines()]
     assert [a[2] for a in log if a[0] == "scan"] == \
         ["strips/%s/strip_j%d.job" % (s, i) for i in (2, 4, 5, 6)]
@@ -750,7 +750,7 @@ def test_page_lost_window_does_not_wedge(built, tmp_path):
         out["bad"]
     assert out["landedFail"] == [] and out["landed"] == [1]
     assert not out["restarted"]
-    log = [json.loads(l) for l in (box / "fake_ftpoc.log").read_text()
+    log = [json.loads(l) for l in (box / "fake_ft.log").read_text()
            .splitlines()]
     assert [a[0] for a in log] == ["frames", "scan"]
     assert out["badAfter"] == ""
@@ -843,7 +843,7 @@ def check_end_to_end(tmp_path, out, box, dl):
     # in a job of its own (its own window files)
     assert out["question"] == ("Frame 1 is already scanned. A new crop "
                                "needs a rescan.")
-    log = [json.loads(l) for l in (box / "fake_ftpoc.log").read_text()
+    log = [json.loads(l) for l in (box / "fake_ft.log").read_text()
            .splitlines()]
     assert [a[0] for a in log] == ["frames", "scan", "scan"]
     assert {"strip_j2_win01.raw", "strip_j3_win01.raw"} <= set(out["files"])

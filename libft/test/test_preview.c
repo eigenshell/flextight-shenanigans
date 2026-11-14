@@ -53,7 +53,7 @@ int main(void) {
   CHECK(ft_get_preview_row_offset(h) % h->detection_factor == 0);
   CHECK(ft_get_preview_row_offset(n) % n->detection_factor == 0);
 
-  /* standard axes = the formula frames used before (ftpoc preview_axes) */
+  /* standard axes = the formula frames used before (ft preview_axes) */
   ft_get_preview_axes(s, 2, &ax);
   CHECK_NEAR(ax.mm_per_line, 25.4 / 525, 1e-12);
   CHECK_NEAR(ax.first_line_mm, 25.4 / 525, 1e-12);
@@ -113,7 +113,7 @@ int main(void) {
     CHECK_NEAR(out[(1 * 2 + 1) * 3 + 2], 227.5, 1e-6);
   }
 
-  /* the standard preview's descriptor: ftpoc's SCAN_WIN (session 5 seq
+  /* the standard preview's descriptor: ft's SCAN_WIN (session 5 seq
    * 73, FlexColor's CCD/lens 254935 / 1004246 @56/@60) with only the
    * focus pair moved to the built-in curve at 6300: 259254 / 1005789 */
   {

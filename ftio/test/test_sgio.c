@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sgio.c: SG_IO directions and how completions map to ftpoc's codes. The
+/* sgio.c: SG_IO directions and how completions map to ft's codes. The
  * literals are Linux's (scsi/sg.h; the midlayer's host bytes), pinned
  * here, not taken from sgio.c. */
 #include <string.h>
@@ -38,7 +38,7 @@ int main(void) {
   CHECK(sgio_result(0, 0, 0x06, 0, 2, &got) == SGIO_TIMEOUT);
 
   /* right after the microcode trailer: DID_NO_CONNECT (1), zeroed
-   * sense, for ~3 s (stage 1, src/flextight/upload.py) */
+   * sense, for ~3 s (stage 1 of the upload) */
   got = 99;
   CHECK(sgio_result(0, 0x01, 0, 0, 2, &got) == SGIO_ERROR && got == 0);
   CHECK(strcmp(sgio_host_name(0x01), "DID_NO_CONNECT") == 0);
@@ -55,8 +55,7 @@ int main(void) {
   {
     /* SetWindow, every session: 84-byte descriptor, 0x005400 asked */
     static const unsigned char win[10] = {0x24, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
-    /* microcode chunk (tests/test_upload.py CHUNK_CDB): 10-byte
-     * header + 4096 code = 4106; the trailer: 10 */
+    /* microcode chunk: 10-byte header + 4096 code = 4106; the trailer: 10 */
     static const unsigned char chunk[10] = {0x3b, 0x01, 0,    0,    0,
                                             0,    0,    0x10, 0x0a, 0};
     static const unsigned char trailer[10] = {0x3b, 0x01, 0,    0,    0,

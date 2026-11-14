@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The page end to end in a headless Chromium (DevTools protocol over
 // node's WebSocket; node >= 22): a user's choices, keys and drags against
-// ftwebd + the fake ftpoc, the downloads saved to a folder.
+// ftwebd + the fake ft, the downloads saved to a folder.
 // tests/test_page.py checks them.
 //
 //   node page_e2e.mjs <chromium> <http://127.0.0.1:port/> <download dir> [fail|batch|replay] [hold file]
@@ -10,7 +10,7 @@
 // window does not come (a proxy in front of ftwebd drops it until the
 // page asks GET /_proxy/open); then it lands as a later window would.
 // batch: confirms while a job scans collect into the next job (scans wait
-// while the hold file exists: fake_ftpoc.py).
+// while the hold file exists: fake_ft.py).
 // replay: frame 1 confirmed while the preview runs, the page reloaded
 // (the preview replayed), then Stop.
 import { spawn } from "node:child_process";

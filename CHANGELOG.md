@@ -1,0 +1,132 @@
+# Changelog
+
+## 1.0.0-alpha1 (unreleased)
+
+The first numbered release. Every binary reports it: `ft --version`,
+`ftdev --version` and `ftwebd --version` print `<name> 1.0.0-alpha1`,
+`ftweb_cli --version` prints `ftweb 1.0.0-alpha1` (`ft --version` needs
+no scanner), and ftwebd's `GET /api/status` returns
+`{"version":"1.0.0-alpha1"}`. The version lives in one header,
+`libft/core/ft_version.h`.
+
+### ft, the command-line tool
+
+`ft` (`ft/`) drives a Flextight II (Precision II) over SCSI: SG_IO on
+Linux, and on Windows the same SCSI path FlexColor uses. It is a thin
+CLI over Sancho; it parses arguments, plans scans with libft and writes
+the files. Commands:
+
+- `inquiry`, `poll`, `pages`, `win`, `getwin`: identity, readiness and
+  status reads.
+- `park`, `goto`, `move`, `stop`: motion (slow and clamped) and the
+  end-of-scan descriptor.
+- `scan [preset]`: preview (525 ppi), 1000, 2000 and 3f strips, plus
+  whole-holder previews at 1000 and 1500 ppi.
+- `crop <ppi> <x> <y> <w> <h>`: a synthesized window in mm at any
+  resolution from 525 to 6300 ppi.
+- `grab`: raw ReadExt blocks.
+- `frames`: a preview, frame detection and a 3-point focus check, written
+  as an editable `strip.job` and `strip.png`. `frames --detail neg|pos`
+  plans a detailed scan (3150 or 6300 ppi, focus per frame, passes
+  grouped by depth of focus). `frames --share px` plans scan-to-share
+  windows.
+- `scan --job strip.job`: scans a job's frames (resumable). Detailed
+  jobs write DNG or TIFF while the scanner runs; share jobs write
+  window scans for `ftdev cut`.
+- `calibrate-focus`: fits this scanner's focus curve on a textured
+  window and writes `focus.txt`.
+- `maint` and `live poke`: a short whitelist of maintenance reads and
+  writes, idle only. Everything else is refused.
+- `upload`: the microcode upload. After a power-up, every other command
+  except `inquiry` does it automatically. The microcode comes from your
+  own FlexColor installation and is not shipped.
+
+Global options: `--progress` (machine-readable progress lines for the
+web server), `--probe`, `--stall`, `--microcode PATH`, `--device PATH`,
+`--version`.
+
+### Sancho and ftwebd
+
+Sancho (`sancho/`) is the scanner bridge, the scanner-facing side:
+SCSI commands, microcode upload, motion, scan streaming and the safety
+checks. `ft` links it. It depends only on libft's core component, and a
+build check enforces that.
+
+`ftwebd` (`sancho/server/`) is Sancho's web server on the scanner
+machine. It serves the page and the strip folders, runs whitelisted `ft`
+tasks in a batch of up to 8 queued jobs, streams their output as
+server-sent events, and checks every file the page writes before it
+keeps it. It is LAN only, single user, with no auth.
+
+### Quixote, the web page
+
+Quixote is the browser side. `quixote/www/` is the one-page web UI.
+`quixote/engine/` is its engine: libft's browser-tier units compiled to
+wasm (`ftweb.wasm`, built with wasi-sdk). It does the image and planning
+work in the browser: previews, frame boxes, share JPEGs, print
+emulsions and the job planner. `ftweb_cli` is the same engine as a
+native command-line program (and as a WASI program), used by the tests.
+
+### ftdev
+
+`ftdev` (`ftdev/`) develops an `ft` scan on any OS:
+
+- Dark/white correction, the scanner's defect table plus your own
+  defect map, RGB realignment and the job's crop.
+- Output as linear 16-bit DNG, an 8-bit preview PNG or a rendered
+  positive (16-bit sRGB PNG).
+- `ftdev detail` re-develops a kept detailed-scan pass into DNG or TIFF.
+- `ftdev bench` measures whether a machine keeps up with a detailed scan.
+- `ftdev cut` and `ftdev export` make the share files: a working DNG per
+  frame, then a JPEG in sRGB, Display P3 or Adobe RGB with an embedded
+  ICC profile, noise reduction and sharpening.
+- `ftdev print`, `ftdev emulsions` and `ftdev stock learn`: print
+  emulsions and looks.
+- `ftdev plan` sizes a share job.
+
+### libft
+
+libft is the hardware-free library, now split into five layered
+components:
+
+- `core`: geometry, holders, focus, jobs, previews, frame detection,
+  progress, upload and the version header.
+- `codec`: PNG, TIFF, DNG, JPEG, ICC and zip writers.
+- `science`: calibration, streaming, development, rendering, noise
+  reduction, sharpening, looks and the print chain.
+- `plan`: detailed-scan, share and job-window planning.
+- `host`: the ring buffer and pass worker between the scanner and the
+  disk.
+
+A file may include only its own component or a lower one; `make -C libft
+layering` checks this. Planning code that used to sit in the CLI (crop
+reach, focus span, job, detail and share windows, sharpness measures)
+moved into libft, with unit tests pinned to the old code's values.
+
+### Builds
+
+- Linux: `make` in `ft/`, `ftdev/`, `sancho/server/` and `quixote/engine/`
+  (`make -C quixote/engine wasm` for the engine), with gcc or clang and
+  no warnings.
+- Windows: `ft/build.bat` builds a 32-bit `ft.exe` with cl or
+  i686-w64-mingw32-gcc, and `ft/build_mingw.sh` runs the mingw line from
+  Linux. `sancho/server/build.bat` builds ftwebd.
+- CI runs on Forgejo Actions.
+
+### Changed
+
+- `ftpoc` is renamed `ft`. The source moved from `tools/poc/` to `ft/`,
+  and the binaries are `ft`, `ft_fake` and `ft.exe`. Every message prefix
+  changed from `ftpoc:` to `ft:`. ftwebd's `--ftpoc` option is now
+  `--ft`, and it runs `./ft` (`ft.exe` on Windows) by default.
+- The single CLI source file is split into modules under `ft/`.
+- The repository is regrouped by role: `ft/`, `ftdev/`, `sancho/`,
+  `sancho/server/`, `quixote/www/`, `quixote/engine/`, and libft's
+  component directories.
+
+### Removed
+
+- The Python package (`src/flextight`: its CLI, transport, trace and
+  upload code) and its tests. The Python side is now only the test
+  suite and a few tools.
+- `tools/xml2dtstyle.py`, the darktable style generator, and its tests.

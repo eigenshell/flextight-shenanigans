@@ -3,7 +3,7 @@
 Write code that a beginner can read top to bottom and understand without
 looking anything up. When in doubt, choose the longer, plainer version.
 
-The examples come from our own code (sancho/, libft/ft_endian.c).
+The examples come from our own code (sancho/, libft/core/ft_endian.c).
 
 
 ## 1. Names
@@ -222,13 +222,14 @@ Every file starts with `/* SPDX-License-Identifier: GPL-2.0-or-later */`.
   (`sc_close_scanner(&scanner)` resets its handle).
 - Pass `const thing *name` when it only reads.
 - If a function produces one small struct, just return it:
-  `scanner_info sc_find_and_open_scanner(void);`.
+  `scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
+  sc_inquiry_report* report);`.
 - `**` (a pointer to a pointer) only when the function itself allocates
   memory for the caller. That's rare here.
 
 ### `(void)` for "no arguments"
-`scanner_info sc_find_and_open_scanner(void);`. Empty `()` means "unknown
-arguments" in older C.
+`int32_t sc_poll_once(void);`. Empty `()` means "unknown arguments" in
+older C.
 
 ### "Nothing found" is a value, not a crash
 Use one clear marker value (`NO_SCANNER`) and say in the header which value

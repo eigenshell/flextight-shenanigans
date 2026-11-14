@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Compile .cube 3D tables into C for the lut3d print module (libft/ft_pm.h).
+"""Compile .cube 3D tables into C for the lut3d print module
+(libft/science/ft_pm.h).
 
     python3 tools/cube2c.py <dir with .cube files> <out.h>
 
 Each <name>.cube becomes `static const ft_cube CUBE_<name>` (the name in
 lower case, anything but a-z0-9 as '_'), for an emulsion entry in
-libft/ft_emulsion.c to use. Accepts LUT_3D_SIZE 2..33, the 0..1 domain and
-values in 0..1 (sRGB-encoded); the header is the same bytes for the same
+libft/science/ft_emulsion.c to use. Accepts LUT_3D_SIZE 2..33, the 0..1
+domain and values in 0..1 (sRGB-encoded); the header is the same bytes for the same
 files, so it can be committed and checked (tests/test_print.py).
 """
 import re

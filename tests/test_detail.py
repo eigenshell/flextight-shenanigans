@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Detailed-scan passes (sub-project 2b) end to end through ftdev: a kept
-raw pass re-developed through the ring and worker thread ftpoc runs during
+raw pass re-developed through the ring and worker thread ft runs during
 a scan, against the classic whole-image develop of the same lines."""
 import math
 import shutil
@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-FTDEV = ROOT / "tools" / "ftdev"
+FTDEV = ROOT / "ftdev"
 needs_cc = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None,
     reason="needs make and a C compiler")
@@ -226,7 +226,10 @@ def test_bench(ftdev, tmp_path):
 
 @needs_cc
 def test_ring_unit_tests():
-    """The ring between the scanner and the pass worker (tools/detail)."""
-    r = subprocess.run(["make", "-C", str(ROOT / "tools" / "detail"), "test"],
+    """The ring between the scanner and the pass worker (libft/host)."""
+    r = subprocess.run(["make", "-C", str(ROOT / "libft"), "test/test_ring"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run([str(ROOT / "libft" / "test" / "test_ring")],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * ftio_win.c — ftpoc's OS layer on Windows (ftio.h).
+ * ftio_win.c — ft's OS layer on Windows (ftio.h).
  *
  * Talks to the scanner directly through the Microsoft scsiscan.sys driver,
  * replicating the exact 44-byte SRB + ioctl 0x190012 transport that
  * FlexColor.exe uses (validated against 67k+ hooked DeviceIoControl calls,
- * sessions 2-6). Moved here unchanged from ftpoc.c.
+ * sessions 2-6). Moved here unchanged from ftpoc.c (now ft/main.c).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -27,7 +27,7 @@ static BYTE g_srb_status;
 static BYTE g_sense[14];
 
 static void die(const char* what) {
-  fprintf(stderr, "ftpoc: %s failed, GetLastError=%lu\n", what, GetLastError());
+  fprintf(stderr, "ft: %s failed, GetLastError=%lu\n", what, GetLastError());
   exit(1);
 }
 
@@ -57,6 +57,26 @@ io_scanner_handle scanner_open(const char* path) {
 }
 
 void scanner_close(io_scanner_handle d) { CloseHandle(d); }
+
+/* How many candidates sc_find_and_open_scanner should try: one if
+ * --device was given, otherwise \\.\Scanner0..15. */
+uint32_t io_candidate_count(void) {
+  if(g_device) {
+    return 1;
+  } else {
+    return 16;
+  }
+}
+
+/* Open candidate number index; NO_SCANNER if absent or unusable. */
+io_scanner_handle io_open_candidate(uint32_t index) {
+  char path[PATH_BUF_MAX + 1];
+
+  if(scanner_candidate_path((int)index, path, sizeof path) == 0) {
+    return NO_SCANNER;
+  }
+  return scanner_open(path);
+}
 
 /* Send one 44-byte SRB; SCSI payload rides lpOutBuffer (METHOD_OUT_DIRECT).
  * Returns bytes transferred, or a negative code:
@@ -129,7 +149,7 @@ const char* scsi_error_text(int r) {
   return buf;
 }
 
-/* Pipelined flood (ftpoc.c read_flood): each slot owns its SRB (the
+/* Pipelined flood (ft/main.c read_flood): each slot owns its SRB (the
  * driver writes status/sense back through pointers into it), buffer,
  * event and OVERLAPPED; the port driver issues the queued requests
  * back-to-back. */

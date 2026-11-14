@@ -7,6 +7,9 @@ from pathlib import Path
 import pytest
 
 LIBFT = Path(__file__).resolve().parent.parent / "libft"
+# libft's components (libft/libft.mk), one -I each
+LIBFT_INC = [a for d in ("core", "codec", "science", "plan", "host")
+             for a in ("-I", str(LIBFT / d))]
 needs_cc = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None,
     reason="needs make and a C compiler")
@@ -28,7 +31,7 @@ def test_png_writer_decodes_with_zlib(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     exe = LIBFT / "test" / "png_dump"
-    r = subprocess.run(["cc", "-std=c99", "-I", str(LIBFT), "-o", str(exe),
+    r = subprocess.run(["cc", "-std=c99", *LIBFT_INC, "-o", str(exe),
                         str(LIBFT / "test" / "png_dump.c"),
                         str(LIBFT / "libft.a"), "-lm"],
                        capture_output=True, text=True)
@@ -77,8 +80,7 @@ def test_zip_opens_with_zipfile(tmp_path):
 
 import re
 
-TOOLS = LIBFT.parent / "tools"
-BUILD_BAT = TOOLS / "poc" / "build.bat"
+BUILD_BAT = LIBFT.parent / "ft" / "build.bat"
 PROJECT_SYM = re.compile(r"(?:ft|ring|worker|sc)_\w+")
 needs_nm = pytest.mark.skipif(
     shutil.which("cc") is None or shutil.which("nm") is None,
@@ -86,18 +88,19 @@ needs_nm = pytest.mark.skipif(
 
 
 def _bat_sources(line):
-    root = {"LIBFT": LIBFT, "DETAIL": TOOLS / "detail",
+    root = {"LIBFT": LIBFT, "DETAIL": LIBFT / "host",
             "SANCHO": LIBFT.parent / "sancho"}
-    return sorted({root[d] / f for d, f in
-                   re.findall(r"%(LIBFT|DETAIL|SANCHO)%\\(\w+\.c)", line)})
+    return sorted({root[d] / f.replace("\\", "/") for d, f in
+                   re.findall(r"%(LIBFT|DETAIL|SANCHO)%\\((?:\w+\\)?\w+\.c)",
+                              line)})
 
 
 @needs_nm
 def test_build_bat_links(tmp_path):
-    """build.bat lists ftpoc's sources by hand and only the box builds it,
+    """build.bat lists ft's sources by hand and only the box builds it,
     so compile its list here and require every project symbol to resolve."""
     lines = [l for l in BUILD_BAT.read_text().splitlines()
-             if "ftpoc.c" in l and not l.lstrip().upper().startswith("REM")]
+             if " main.c " in l and not l.lstrip().upper().startswith("REM")]
     assert len(lines) == 2   # cl and mingw
     # the Windows transport (ftio.h); ftio_posix.c is the Makefile's
     assert all(" %FTIO%\\ftio_win.c " in l for l in lines)
@@ -106,8 +109,7 @@ def test_build_bat_links(tmp_path):
     objs = []
     for s in srcs:
         o = tmp_path / (s.stem + ".o")
-        r = subprocess.run(["cc", "-std=c99", "-c", "-I", str(LIBFT),
-                            "-I", str(TOOLS / "detail"),
+        r = subprocess.run(["cc", "-std=c99", "-c", *LIBFT_INC,
                             "-I", str(LIBFT.parent / "ftio"),
                             "-o", str(o), str(s)],
                            capture_output=True, text=True)
@@ -120,8 +122,13 @@ def test_build_bat_links(tmp_path):
         return {f.split()[-1] for f in r.stdout.splitlines()
                 if f.strip() and not f.endswith(":")}
 
-    # ftpoc.c needs <windows.h>: take its calls from the source text.
-    poc = (TOOLS / "poc" / "ftpoc.c").read_text()
+    # ft's own files (bare names on the line, in ft/) need <windows.h>:
+    # take their calls from the source text; every ft/*.c must be listed.
+    ft_dir = LIBFT.parent / "ft"
+    ft_srcs = re.findall(r"(?<=\s)(\w+\.c)(?=\s)", lines[0])
+    assert ft_srcs == re.findall(r"(?<=\s)(\w+\.c)(?=\s)", lines[1])
+    assert sorted(ft_srcs) == sorted(p.name for p in ft_dir.glob("*.c"))
+    poc = "".join((ft_dir / f).read_text() for f in ft_srcs)
     wanted = syms("-u") | set(re.findall(r"\b(%s)\s*\(" % PROJECT_SYM.pattern,
                                          poc))
     missing = {s for s in wanted - syms("--defined-only")
