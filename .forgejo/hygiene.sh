@@ -22,7 +22,7 @@ reason_of() {
       fc4891win/* | flexcolor-*/* | tools/ghidra_*/* | tools/*-src/* | \
       tools/unshield-build/*)
       echo "private or vendor directory" ;;
-    *MICROCOD* | *.dll | *.exe | *.cab | *.pkg | *.icc | *.icm)
+    *MICROCOD.* | *.dll | *.exe | *.cab | *.pkg | *.icc | *.icm)
       echo "vendor binary, firmware or profile" ;;
     *.fff | *.3fr | *.raw | *.raw.* | *.dng | *.tif | *.tiff | *.jpg | \
       *.jpeg | *.png)
