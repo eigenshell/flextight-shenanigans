@@ -21,8 +21,9 @@
 //   GET /_proxy/open); then it lands as a later window would.
 // viewer: a second tab (another device) watches, takes over (the first
 //   tab's job ends), restarts from failed.
-// live: the live bar's rows while the preview scans, then Invert on and
-//   off once it has ended.
+// live: the live bar's rows while the preview scans, Invert on and off
+//   while it streams (the strip in so far), left on to its end, then off
+//   and on again.
 // noholder: the landing without a holder id: SCAN refused (planning is
 //   blocked), no strip made.
 // mapok / mapsweep / mapanyway: the map seeded for frame 1's window
@@ -443,20 +444,35 @@ const barNow = `(()=>{const c=document.getElementById("live"),x=c.getContext("2d
     for(let i=0;i<a.length;i+=4)s+=a[i]+a[i+1]+a[i+2];return s/(a.length/4)};
     r.dense=m(f.x+q/2,q/2);r.thin=m(f.x+f.w-q,q/2)}return r})()`;
 
+const invOn = 'document.getElementById("inv").getAttribute("aria-pressed")==="true" && invShown()',
+  invOff = 'document.getElementById("inv").getAttribute("aria-pressed")==="false" && !invShown()';
 async function live(out) {
   out.during = await ev(barNow);
   out.invDuring = await ev('(document.getElementById("inv")||{}).disabled');
+  await ev('window.stripPrints=0;{const p=W.postMessage.bind(W);W.postMessage=m=>{if(m.op==="stripPrint")stripPrints++;p(m)}}');
+  // while the preview streams: the strip in so far printed, then off
+  // (the bar as scanned) and on again, left on to the end
+  await ev('document.getElementById("inv").click()');
+  await until(invOn, "inverted while streaming", 30000);
+  out.invLive = await ev(barNow);
+  out.liveRows = await ev("inv.key");
+  await ev('document.getElementById("inv").click()');
+  await until(invOff, "plain while streaming");
+  out.plainLive = await ev(barNow);
+  await ev('document.getElementById("inv").click()');
   await previewEnd();
   out.lines = await ev(fileText("files/strip.raw.txt") + '.then(t=>+String(t).match(/^lines=(\\d+)$/m)[1])');
   out.invAfter = await ev('document.getElementById("inv").disabled');
-  out.plain = await ev(barNow);
-  await ev('window.stripPrints=0;{const p=W.postMessage.bind(W);W.postMessage=m=>{if(m.op==="stripPrint")stripPrints++;p(m)}}');
-  await ev('document.getElementById("inv").click()');
-  await until('document.getElementById("inv").getAttribute("aria-pressed")==="true" && stripPrints>0 && invShown()', "inverted", 30000);
+  await until(invOn + ' && inv.key.endsWith("|end")', "inverted at the end", 30000);
   out.stripPrints = await ev("stripPrints");
   out.inverted = await ev(barNow);
   await ev('document.getElementById("inv").click()');
-  await until('document.getElementById("inv").getAttribute("aria-pressed")==="false"', "plain again");
+  await until(invOff, "plain again");
+  out.plain = await ev(barNow);
+  await ev('document.getElementById("inv").click()');
+  await until(invOn, "inverted again", 30000);
+  await ev('document.getElementById("inv").click()');
+  await until(invOff, "plain once more");
   out.back = await ev(barNow);
 }
 

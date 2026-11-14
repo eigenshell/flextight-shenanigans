@@ -204,10 +204,10 @@ def test_worker_live_rows(built, tmp_path):
 
 def test_worker_strip_print(built, tmp_path):
     """Invert: the streamed strip printed whole through the preview's
-    science (strip.print's emulsion, a frame's own balance): a positive
-    (a frame's dense half prints lighter than its thin half), where the
-    live bar shows the negative (the dense half darker); none before the
-    stream has rows or for a frame it has not"""
+    science (strip.print's emulsion, the whole strip's own balance): a
+    positive (a frame's dense half prints lighter than its thin half),
+    where the live bar shows the negative (the dense half darker); none
+    before the stream has rows or below 16 px"""
     pytest.importorskip("numpy")
     import numpy as np
     pv = (FIX / "preview.job").read_text()
@@ -218,22 +218,22 @@ def test_worker_strip_print(built, tmp_path):
     f = lambda p: {"file": str(p)}
     rep = worker(tmp_path, [
         {"op": "printNew", "a": ["generic-neg"]},
-        {"op": "stripPrint", "a": [1, 4795]},
+        {"op": "stripPrint", "a": [4795]},
         {"op": "streamBegin", "a": [f(cal), meta, None, False]},
         {"op": "streamFeed", "a": [f(raw)]},
         {"op": "streamEnd"},
-        {"op": "stripPrint", "a": [1, 8000], "out": str(tmp_path / "inv")},
-        {"op": "stripPrint", "a": [9, 800]},
+        {"op": "stripPrint", "a": [8000], "out": str(tmp_path / "inv")},
+        {"op": "stripPrint", "a": [8]},
         {"op": "liveBegin", "a": [f(cal), 666]},
         {"op": "liveRows", "a": [f(raw), 666], "out": str(tmp_path / "live")},
-        {"op": "stripPrint", "a": [1, 1600]},
+        {"op": "stripPrint", "a": [1600]},
     ])
     assert rep[1] == {"err": "strip: no preview rows"}
     d = rep[5]["r"]
     # never up: every stream row (2 fewer than the raw's: the RGB lines
     # realigned), px wide
     assert (d["w"], d["h"], d["rows"]) == (666, 4795, 4795)
-    assert rep[6] == {"err": "no such frame in the preview"}
+    assert rep[6] == {"err": "display: too small"}
     s = rep[9]["r"]                            # the screen's: at most 1600
     assert s["h"] == 1600 and s["rows"] == 4795 and abs(s["w"] - 222) <= 1
     inv = np.frombuffer((tmp_path / "inv").read_bytes(), "u1") \
@@ -248,6 +248,59 @@ def test_worker_strip_print(built, tmp_path):
     thin = slice(l1 - q, l1 - q // 2)
     assert inv[dense, c0:c1].mean() > 1.5 * inv[thin, c0:c1].mean()
     assert live[dense, c0:c1].mean() < live[thin, c0:c1].mean()
+
+
+def test_worker_strip_print_whole_strip(built, tmp_path):
+    """Invert's balance is the whole strip's, not one frame's: a later
+    frame (6) made denser changes how frame 1 prints (with frame 1's own
+    balance it would not); while the stream is half in, the rows so far
+    alone (frame 1 prints as on a strip without the dense frame 6), and
+    measured again as the rest comes"""
+    pytest.importorskip("numpy")
+    import numpy as np
+    pv = (FIX / "preview.job").read_text()
+    meta = "px=666\nx=2\nbin=12\n"
+    boxes = worker(tmp_path, [{"op": "job", "a": [pv]},
+                              {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
+    b1 = next(b for b in boxes if b["n"] == 1)
+    b6 = next(b for b in boxes if b["n"] == 6)
+    row = 666 * 6
+    # the half: past frame 1, before frame 6
+    half = (int(b1["x"] + b1["w"]) + int(b6["x"])) // 2 * row
+    f = lambda p: {"file": str(p)}
+    prints = {}
+    for name, more in (("a", None), ("b", {6: 0.8})):
+        d = tmp_path / name
+        d.mkdir()
+        raw, cal, _ = preview_files(d, boxes, more=more)
+        r = raw.read_bytes()
+        (d / "r0").write_bytes(r[:half])
+        (d / "r1").write_bytes(r[half:])
+        rep = worker(d, [
+            {"op": "printNew", "a": ["generic-neg"]},
+            {"op": "streamBegin", "a": [f(cal), meta, None, False]},
+            {"op": "streamFeed", "a": [f(d / "r0")]},
+            {"op": "stripPrint", "a": [8000], "out": str(d / "half")},
+            {"op": "streamFeed", "a": [f(d / "r1")]},
+            {"op": "streamEnd"},
+            {"op": "stripPrint", "a": [8000], "out": str(d / "full")},
+        ])
+        for k, i in (("half", 3), ("full", 6)):
+            s = rep[i]["r"]
+            im = np.frombuffer((d / k).read_bytes(), "u1") \
+                .reshape(s["h"], s["w"], 4)[..., :3].astype(float)
+            l0, l1 = int(b1["x"]) + 10, int(b1["x"] + b1["w"]) - 10
+            c0, c1 = int(b1["y"]) + 10, int(b1["y"] + b1["h"]) - 10
+            prints[name, k] = im[l0:l1, c0:c1]
+    # the rows so far: frame 6 not in yet, frame 1 the same either way
+    assert np.array_equal(prints["a", "half"], prints["b", "half"])
+    # the whole strip: frame 6's density moves frame 1's print
+    diff = np.abs(prints["a", "full"] - prints["b", "full"]).mean()
+    assert diff > 3, diff
+    # measured again once the rest came: the half's balance not kept
+    moved = max(np.abs(prints[n, "full"] - prints[n, "half"]).mean()
+                for n in "ab")
+    assert moved > 2, moved
 
 
 def test_worker_lens(built, tmp_path):
@@ -378,12 +431,13 @@ def test_worker_resolutions_and_holders(built, tmp_path):
 BASE_D = (0.21, 0.40, 0.60)          # an orange mask: D r g b
 
 
-def preview_files(d, boxes, px=666, lines=4797, dark=400.0, white=14000.0):
+def preview_files(d, boxes, px=666, lines=4797, dark=400.0, white=14000.0,
+                  more=None):
     """a synthetic standard preview (strip.raw, .cal, .txt) of the
     preview job's frames: film base outside, each frame dense (a
     negative's highlight) along its first half, thin along its second.
     dark, white: the calibration's counts (the fake scanner's: 300,
-    5000)"""
+    5000); more: frame number -> density added over its whole box"""
     import numpy as np
     dens = np.zeros((lines, px, 3))
     dens[:] = BASE_D
@@ -393,6 +447,7 @@ def preview_files(d, boxes, px=666, lines=4797, dark=400.0, white=14000.0):
         mid = (l0 + l1) // 2
         dens[l0:mid, c0:c1] += 1.2
         dens[mid:l1, c0:c1] += 0.3
+        dens[l0:l1, c0:c1] += (more or {}).get(b["n"], 0)
     raw = dark + 10 ** -dens * (white - dark)
     cal = np.concatenate([np.full((200, px, 3), dark),
                           np.full((50, px, 3), white)])
@@ -1048,27 +1103,42 @@ def not_yet(px, head):
     return [("status", 404)] if px.n == 1 else None
 
 
+def slow_not_yet(px, head):
+    """not_yet, and the raw's reads paced slower: time to switch Invert
+    on and off while the preview streams"""
+    r = not_yet(px, head)
+    if r is None and RAW.match(head) and re.search(r"(?im)^range:", head):
+        return [("delay", 1.0)]
+    return r
+
+
 @needs_chrome
 def test_page_live_bar(built, tmp_path):
     """the live bar while the preview scans: strip.raw not there yet (404)
     is only "not yet": rows still fill in as the data comes, sized from
     the image's lines (the calibration floods' events left out), the film
     as scanned (a frame's dense half darker than its thin half); Invert
-    only once the preview is complete: the whole strip printed through
-    the engine (stripPrint), a positive; off again: the bar as it was"""
-    out, box, _ = run_page(built, tmp_path, "live", not_yet)
+    while it streams too: the strip in so far printed through the engine
+    (stripPrint, the whole strip's balance), a positive, printed again as
+    rows come and at the end; off again: the bar as scanned"""
+    out, box, _ = run_page(built, tmp_path, "live", slow_not_yet)
     # the 404 was served, and strip.raw read after it
     assert sum(1 for h in out["heads"] if RAW.match(h)) >= 2
     d = out["during"]
     assert d["open"] and d["n"] > 0, d
     assert d["lit"] > 0.9 * d["px"], d        # drawn, not black
     assert d["w"] == out["lines"] == 4795 and d["h"] == 666, d
-    assert out["invDuring"] is True           # not before the end
+    assert out["invDuring"] is False          # while it streams
+    v = out["invLive"]
+    assert v["open"] and v["pressed"] == "true", v
+    assert v["dense"] > 1.5 * v["thin"], v   # the positive, so far
+    p = out["plainLive"]
+    assert p["open"] and p["dense"] < p["thin"], p
     assert out["invAfter"] is False
     e = out["plain"]
     assert e["dense"] < e["thin"], e         # the negative, as scanned
     i = out["inverted"]
-    assert out["stripPrints"] >= 1
+    assert out["stripPrints"] >= 2            # so far, and the end
     assert i["pressed"] == "true" and i["dense"] > 1.5 * i["thin"], i
     assert out["back"]["pressed"] == "false"
     assert out["back"]["sum"] == e["sum"]

@@ -95,6 +95,13 @@ struct ftw {
   uint32_t st_fcount[3];
   ft_stream_detector st_det;
   int st_grid;
+  /* the whole strip's balance (ftw_strip_print): measured over the rows
+   * in hand, again once more have come, the emulsion or the base changed */
+  long st_bal_n; /* the rows it was measured over, 0 none */
+  const ft_emulsion* st_bal_em;
+  int st_bal_base; /* job.has_film_base then */
+  ft_print_roll st_roll;
+  ft_print_frame st_pf;
   int disp_frame; /* the cached screen copy's frame, 0 none */
   int disp_edge;  /* and the long edge it was asked at */
   ft_image disp;
@@ -1136,23 +1143,59 @@ int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px) {
   return (int)lines;
 }
 
-int ftw_strip_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
+/* the whole strip's own balance: the region is every row the stream has
+ * (all its frames and what lies between, not one frame's crop); the base
+ * the job's (the stream's first frame's), else estimated from the strip */
+static int strip_measure(ftw* w, const ft_emulsion* em) {
+  const ft_job* j = &w->job;
+  const ft_image* one[1];
+  ft_image strip, proxy;
+  float base[3];
+  ft_err e;
+  int rc;
+  if(w->st_bal_n == w->st_n &&
+     w->st_bal_em == em &&
+     w->st_bal_base == j->has_film_base)
+    return 0;
+  if((j->film == FT_FILM_SLIDE) != (em->mode == FT_RENDER_SLIDE))
+    return fail(w, j->film == FT_FILM_SLIDE
+                     ? "the strip is slide film; the emulsion prints "
+                       "negatives"
+                     : "the strip is negative film; the emulsion prints "
+                       "slides");
+  ft_init_image(&strip);
+  strip.width = (uint32_t)w->st_px;
+  strip.height = (uint32_t)w->st_n;
+  strip.pixels = w->st_t;
+  ft_init_image(&proxy);
+  if(ft_make_share_proxy(&strip, &proxy, &e)) return fail_e(w, &e);
+  one[0] = &proxy;
+  rc = ft_choose_share_base(j->film_base_density, j->has_film_base, one, 1,
+                            em->mode, base, NULL, &e) ||
+       ft_measure_share_balance(em, base, &proxy, &w->st_roll, &w->st_pf, &e);
+  ft_free_image(&proxy);
+  if(rc) return fail_e(w, &e);
+  w->st_bal_n = w->st_n;
+  w->st_bal_em = em;
+  w->st_bal_base = j->has_film_base;
+  return 0;
+}
+
+int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
   static const ft_cmyd none;
   const ft_emulsion* em;
   ft_image strip, d;
-  int i, rc;
+  int rc;
   if(!w->st_on || w->st_n < 1) return fail(w, "strip: no preview rows");
-  for(i = 0; i < w->npv && w->pv[i].frame != frame; i++);
-  if(i == w->npv) return fail(w, "no such frame in the preview");
   if(long_edge < 16) return fail(w, "display: too small");
-  if(!(em = emulsion(w)) || preview_measure(w, em, i)) return -1;
+  if(!(em = emulsion(w)) || strip_measure(w, em)) return -1;
   /* the stream's rows as they are (lines x px), resized for the screen */
   ft_init_image(&strip);
   strip.width = (uint32_t)w->st_px;
   strip.height = (uint32_t)w->st_n;
   strip.pixels = w->st_t;
   if(fit(w, &strip, long_edge, &d)) return -1;
-  rc = rgba_out(w, em, &w->pv[i].roll, &w->pv[i].pf, none, &d, 0, pw, ph);
+  rc = rgba_out(w, em, &w->st_roll, &w->st_pf, none, &d, 0, pw, ph);
   ft_free_image(&d);
   return rc ? rc : (int)w->st_n;
 }
@@ -1167,7 +1210,7 @@ static void stream_free(ftw* w) {
   ft_free_stream_detector(&w->st_det);
   w->st_dark = w->st_white = w->st_prev = w->st_t = NULL;
   w->st_on = 0;
-  w->st_n = w->st_cap = w->st_raw = 0;
+  w->st_n = w->st_cap = w->st_raw = w->st_bal_n = 0;
 }
 
 int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,

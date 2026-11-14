@@ -143,13 +143,14 @@ int ftw_preview_px(void);
  * column (raw - dark) / (white - dark), clamped, gamma 1/2.2; the same
  * whatever the chunking. ftw_strip_print: once the stream has its rows
  * (ftw_stream_*), the whole strip printed with strip.print's emulsion and
- * preview frame `frame`'s own balance (as ftw_preview_display: the job's
- * film base, no clicks, no turn) at most long_edge px along -> out: RGBA
- * rows, across the strip (*pw x *ph); returns the stream's rows they
- * stand for. */
+ * the strip's own balance: measured over every row the stream has so far
+ * (the frames and the gaps between, never one frame's crop; measured
+ * again as more come), the job's film base else estimated from it, no
+ * clicks, no turn; at most long_edge px along -> out: RGBA rows, across
+ * the strip (*pw x *ph); returns the stream's rows they stand for. */
 int ftw_live_begin(ftw* w, const unsigned short* cal, size_t cal_n, int px);
 int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px);
-int ftw_strip_print(ftw* w, int frame, int long_edge, int* pw, int* ph);
+int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph);
 /* the streamed preview: frames found as the preview arrives.
  * ftw_stream_begin: strip.raw.cal (written before the raw), .faul
  * (NULL/0: none), strip.raw.txt (a standard preview) and the film (slide

@@ -165,12 +165,13 @@ const ops = {
       return { w: px, h, rgba: out() };
     });
   },
-  // the streamed strip printed with preview frame f's balance, at most
-  // edge px along -> {w, h, rows: the stream rows they stand for, rgba}
-  stripPrint(f, edge) {
+  // the streamed strip printed with the whole strip's balance (every row
+  // in so far), at most edge px along -> {w, h, rows: the stream rows
+  // they stand for, rgba}
+  stripPrint(edge) {
     const p = X.ftw_alloc(8);
     try {
-      const rows = ok(X.ftw_strip_print(w, f, edge, p, p + 4));
+      const rows = ok(X.ftw_strip_print(w, edge, p, p + 4));
       const d = new Int32Array(M.buffer, p, 2);
       return { w: d[0], h: d[1], rows, rgba: out() };
     } finally {
