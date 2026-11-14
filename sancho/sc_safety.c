@@ -119,9 +119,23 @@ int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
     return -1;
   }
   double scale = r->ppi * bin;
-  if((long)(r->w / MM_PER_INCH * r->ppi + 0.5) * BYTES_PER_PIXEL >
-     MAX_LINE_BYTES) {
+  /* the pixels and lines ft crop (ft/run_scan.c crop_scan) will send, rounded
+   * as it does */
+  long pixels = (long)(r->w / MM_PER_INCH * r->ppi + 0.5);
+  long lines = (long)(r->h / MM_PER_INCH * r->ppi + 0.5);
+  if(pixels * BYTES_PER_PIXEL > MAX_LINE_BYTES) {
     sc_say(message, SC_MESSAGE_ERROR, "crop: line too long for one ReadExt\n");
+    return -1;
+  }
+  /* a window under half an output pixel would go out as @22 or @26 = 0 */
+  if(pixels <= 0) {
+    sc_say(message, SC_MESSAGE_ERROR,
+           "crop: w %g mm rounds to 0 pixels at %g ppi\n", r->w, r->ppi);
+    return -1;
+  }
+  if(lines <= 0) {
+    sc_say(message, SC_MESSAGE_ERROR,
+           "crop: h %g mm rounds to 0 lines at %g ppi\n", r->h, r->ppi);
     return -1;
   }
   if(ccd < 0) {

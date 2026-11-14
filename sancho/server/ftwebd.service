@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # ftwebd on the Debian scanner box (README.md: Debian). /root/run is the
-# run folder: ft, ftwebd, MICROCOD.3XX, www/ and (optional) focus.txt;
+# run folder: ftwebd, MICROCOD.3XX, www/, (optional) focus.txt and the
+# ledger.txt ftwebd keeps;
 # change the paths below if yours differs. Root: the scanner's /dev/sgN
 # is root-only (seen: /dev/sg1 root:root 0600).
 #   cp ftwebd.service /etc/systemd/system/
@@ -14,10 +15,11 @@ Wants=network-online.target
 User=root
 WorkingDirectory=/root/run
 ExecStart=/root/run/ftwebd --microcode /root/run/MICROCOD.3XX
-# stop: SIGTERM reaches ftwebd and a running ft (same cgroup); a scan
-# ends at its next line read and sends the end descriptor first
+# stop: SIGTERM; ftwebd aborts a running scan at its next line read
+# (the end descriptor goes out first), parks the scanner, then exits
 TimeoutStopSec=60
 Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

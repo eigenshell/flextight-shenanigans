@@ -63,10 +63,10 @@ tests too).
 
 ## Status
 
-- `ft/` — `ft`, the command-line tool that drives the scanner on Linux
-  (SG_IO) and Windows (preview, crops at any resolution up to 6300 ppi,
-  3f strips, frame detection and focus), a thin CLI over Sancho; see
-  `ft/README.md`. `tools/ftraw.py` turns its raw output into images.
+- `ft/` — `ft`, the command-line bench tool that drives the scanner on
+  Linux (SG_IO) and Windows (identity, motion, previews, crops at any
+  resolution up to 6300 ppi, 3f strips, maintenance, the microcode
+  upload), a thin CLI over Sancho; see `ft/README.md`. `tools/ftraw.py` turns its raw output into images.
 - `ftdev/` — `ftdev`, which develops an `ft` scan on any OS:
   dark/white correction, the scanner's Faul Pixs table plus your own
   defect map (`-d`), RGB realignment and the job's crop, then one file
@@ -76,8 +76,8 @@ tests too).
   the preview, automatic range and exposure, tint pairs in CC, paper
   grade and curve presets, as a 16-bit sRGB PNG. Formats are entries in
   `libft/codec/ft_out.c`; FlexColor 3F (.fff) output is planned there as a
-  legacy option. Scan to share (`ft frames --share`, then
-  `ftdev cut` and `ftdev export`): a low-magnification scan per window of
+  legacy option. Scan to share (`ftdev cut` and `ftdev export` on a
+  share job's window scans): a low-magnification scan per window of
   frames, a working DNG per frame, and a 2000 px JPEG in sRGB, Display P3
   or Adobe RGB with soft gamut compression and an embedded ICC profile
   (`libft/codec/ft_output.h`; `export` needs libjpeg-turbo). Export reduces
@@ -85,20 +85,20 @@ tests too).
   NoiseProfile tag; `libft/science/ft_nr.h`), film grain on request
   (`--nr-grain`) and sharpens after the resize (`--sharpen`;
   `libft/science/ft_sharpen.h`).
-- Detailed scans (3150 / 6300 ppi archive files): `ft frames
-  --detail neg|pos` previews at the scan's own optics, measures focus per
-  selected frame and groups the frames into passes by depth of focus;
-  `ft scan --job` then develops and writes every frame *while the
-  scanner runs* (a RAM ring between the scanner and the disk, one write
-  per file): `neg` is a linear 16-bit digital negative (tiled DNG, or
-  TIFF) for Negative Lab Pro, `pos` a flat archive positive (16-bit
-  density above the film base, Cineon-style, mono or RGB for b/w).
-  `ftdev detail` re-develops a pass kept with `--keep-raw yes`; `ftdev
-  bench` measures whether a machine keeps up (`libft/host/`).
+- Detailed scans (3150 / 6300 ppi archive files): `ftdev detail`
+  develops a detailed pass's raw scan with its job: `neg` is a linear
+  16-bit digital negative (tiled DNG, or TIFF) for Negative Lab Pro,
+  `pos` a flat archive positive (16-bit density above the film base,
+  Cineon-style, mono or RGB for b/w); `ftdev bench` measures whether a
+  machine keeps up developing while the scanner runs (`libft/host/`).
+  `ft`'s job commands that planned and ran such scans are gone; the
+  scanner side is ftwebd's archive tasks.
 - `sancho/` — Sancho, the scanner bridge: the scanner-facing side (SCSI
-  commands, microcode upload, motion, scan streaming, safety checks),
-  linked into `ft`. `sancho/server/` is `ftwebd`, Sancho's web server
-  (on the scanner machine): it runs whitelisted `ft` tasks and serves the
+  commands, microcode upload, motion, scan streaming, safety checks, and
+  the task queue with its ledger and session lock); `ft` links its scan
+  units, `ftwebd` all of it. `sancho/server/` is `ftwebd`, Sancho's web server (on the
+  scanner machine): it runs the page's scan tasks through Sancho's queue
+  in its own process, one controlling page at a time, and serves the
   page and the strip's files.
 - `quixote/` — Quixote, the browser side: the web page (`quixote/www/`)
   and its engine (`quixote/engine/`), libft compiled to wasm, which does

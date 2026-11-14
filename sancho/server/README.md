@@ -1,5 +1,11 @@
 # ftwebd — the scanner box's web server
 
+> **In transition.** ftwebd now runs the scanner itself (Sancho's task
+> queue, in-process: it never starts `ft`) and speaks the JSON task
+> routes below, with a session token. The review page described here
+> still uses the old routes and does not work against this server until
+> it is moved to the new ones.
+
 A landing page and a review screen (spec: the 2026-10-18 landing /
 review design). The landing page: quick scan (scan to archive: not yet),
 a resolution per strip in ppi with the 36x24 frame's MP (Dmax: #N/A, no
@@ -59,34 +65,34 @@ The box does no image or planning work. The page does, in C compiled to
 wasm (`quixote/engine`, `ftweb.wasm` in a worker): it plans the share
 windows, cuts each window scan as it lands, measures each frame's colour
 balance and prints, with the same bytes as `ftdev cut` + `ftdev print
---roll` (one frame a call). The server runs whitelisted `ft` tasks and streams their
-output (the client never sends a command line), and keeps the strip's
-files, checking `strip.job` and `strip.print` with libft before it writes
-them.
+--roll` (one frame a call). ftwebd owns the scanner: it runs the page's
+tasks (one scan window each) through Sancho's queue in its own process,
+streams what happens, keeps the strip's files (checking `strip.job` and
+`strip.print` with libft before it writes them) and the ledger of past
+scans (`ledger.txt`).
 
 ## Run it (Windows scanner box)
 
 ```
 build.bat                      REM winlibs mingw (posix threads) on PATH
 REM on a PC with the wasi-sdk: make -C quixote/engine www  -> www\ftweb.wasm
-copy ftwebd.exe, ..\..\ft\ft.exe and www\ (index.html, review.js,
-ftweb.js, ftweb.wasm) into one folder:
-  web\ftwebd.exe  web\ft.exe  web\www\...
+copy ftwebd.exe and www\ (index.html, review.js, ftweb.js, ftweb.wasm)
+into one folder, with MICROCOD.3XX beside ftwebd.exe:
+  web\ftwebd.exe  web\MICROCOD.3XX  web\www\...
 cd web
 ftwebd --archive D:\scans       REM --port 8080 --strips strips --www www
-                                REM --ft ft.exe --archive-ppi 6300
-                                REM --microcode ..\..\ft\MICROCOD.3XX
+                                REM --microcode MICROCOD.3XX
 ```
 
 Then open `http://<box>:8080/` from a phone or PC on the LAN (Windows
-Firewall: allow TCP 8080 from the local subnet). Start it from a console
-window (Stop sends Ctrl+Break to ft's process group, which needs one),
-from ft's folder: ft reads `focus.txt` there, and the page's
-planner gets it from ftwebd. After a power-up ft uploads the
-scanner's microcode by itself before the task (the status says so):
-put `MICROCOD.3XX` beside `ft.exe`, or start ftwebd with
-`--microcode PATH` (e.g. `--microcode ..\..\ft\MICROCOD.3XX`), which it
-passes to every ft task.
+Firewall: allow TCP 8080 from the local subnet). FlexColor must be
+closed: ftwebd holds the scanner while it runs. Start it from its
+folder: `focus.txt` (the lens model, read once at start) and
+`ledger.txt` are there. After a power-up ftwebd uploads the scanner's
+microcode by itself (at start, or before the next scan when the scanner
+comes back later): `MICROCOD.3XX` from `--microcode`, else beside
+ftwebd, else the current directory. Ctrl+C stops it cleanly: a running
+scan is aborted and the scanner parked.
 
 ## Debian
 
@@ -96,17 +102,14 @@ The Linux scanner box (Debian 13, Adaptec 2940AU; the scanner is
 ```
 apt install build-essential pkg-config git libjpeg-dev liblcms2-dev libtiff-dev
 git clone <this repo> /root/flexcolor && cd /root/flexcolor
-make -C ft ft                    # ./ft (SG_IO)
-make -C sancho/server            # ./ftwebd
+make -C sancho/server            # ./ftwebd (SG_IO)
 # ftweb.wasm needs the wasi-sdk, which the box lacks: on a PC
 #   make -C quixote/engine www
 #   scp quixote/www/ftweb.wasm root@<box>:/root/flexcolor/quixote/www/
 mkdir -p /root/run && cd /root/run
-ln -s /root/flexcolor/ft/ft /root/flexcolor/sancho/server/ftwebd .
+ln -s /root/flexcolor/sancho/server/ftwebd .
 ln -s /root/flexcolor/quixote/www www
 cp <MICROCOD.3XX> .              # vendor file, never in the repo
-./ft inquiry                     # "FlexTight II M333" (the microcode) or
-                                 # "SCSI Loader" (after a power-up)
 setsid nohup ./ftwebd --microcode /root/run/MICROCOD.3XX \
     > /root/run/ftwebd.log 2>&1 < /dev/null &
 ```
@@ -114,11 +117,10 @@ setsid nohup ./ftwebd --microcode /root/run/MICROCOD.3XX \
 Then open `http://<box>:8080/` (ftwebd listens on every interface).
 Run as root: the scanner's sg node is root-only (`/dev/sg1` root:root
 0600). Strips go to `/root/run/strips/`; `focus.txt` is optional
-(written by `ft calibrate-focus`; without it the built-in curve, and
-`/api/focus.txt` answers 404). Restart: `pkill -x ftwebd`, then the
-`setsid` line again (a running ft task is its own process group and
-finishes on its own). The links mean a rebuild changes what the next
-task runs: don't rebuild during a scan.
+(without it the built-in curve, and `/api/focus.txt` answers 404).
+Stop: `pkill -x ftwebd` (SIGTERM: the running scan is aborted, the
+scanner parked), then the `setsid` line again. Don't rebuild during a
+scan: the link means the next start runs the new binary.
 
 `ftwebd.service` runs the same from systemd (`systemd-analyze verify`
 accepts it; not yet enabled on the box):
@@ -126,26 +128,17 @@ accepts it; not yet enabled on the box):
 daemon-reload && systemctl enable --now ftwebd` (stop the `setsid` one
 first: both want port 8080).
 
-Strips live in `strips\<name>\`: `strip.raw` (+ `.cal`, written first,
-and `.txt`) and `strip.png` from the preview, `strip.preview.job` (the
-box's own detection of the preview, ft_detect: kept beside the page's for
-comparison, not used for frames), `strip.job` (the page's: the frames its
-streaming detector found as the preview arrived, crops included, as
-planned; written when the preview ends, or stops with a frame, and on a
-crop or a scan),
-`strip_j<id>.job` per scan job (the job the page planned; ft marks its
-windows done in it) and `strip_j<id>_winNN.raw` (+ `.cal`, `.txt`) per
-scanned window (ft names them after the job, so a rescan, a later
-job, never overwrites them; strips from before keep their `strip_winNN`
-/ `strip_rK_winNN` names), `strip.scan` (the landing page's
-choices), `strip.review` (each frame's decision) and `strip.print`
-(emulsion, names, clicks and turns). Reloading the page restores the
-strip from these files: the preview replayed through the streaming
-detector gives the same frames, the edits re-attach by frame number, the
-windows are cut again in the browser.
-Every file the box writes (a PUT, a job file, a kept preview job) goes
-to `<file>.tmp` and is renamed over it, under one lock: a GET racing a
-write gets the old file or the new one, whole.
+Strips live in `strips\<name>\`: per task `<name>.raw` with
+`<name>.raw.cal` (written first), `<name>.raw.faul` and `<name>.raw.txt`
+beside it, as ft wrote them; a focus crop k of a task as
+`<name>_f<k>.raw` and its sidecars (an archive task's files go under
+`--archive`). Beside them `strip.preview.job`, `strip.job`, `strip.scan`
+(the landing page's choices), `strip.review` (each frame's decision),
+`strip.print` (emulsion, names, clicks and turns), `strip.focus` (the
+page's measured focus for the strip) and `strip.resume` (the unfinished
+tasks of a job that was ended, one per line; the page deletes it).
+Every file ftwebd writes goes to `<file>.tmp` and is renamed over it: a
+GET racing a write gets the old file or the new one, whole.
 
 ## Preview
 
@@ -157,31 +150,25 @@ balance and can be named, turned, nudged, cropped, confirmed or skipped
 at once; it stays as shown (later lines only add frames). Frames
 confirmed while the preview runs go to the batch once it has ended.
 
-## Scan
+## Tasks
 
-Scan runs up to three steps in one task, each after the last one ends
-well: the share windows (`ft scan --job strip_j<id>.job`, each window
-focused first: a bracket on the first window, the rest carry its
-offset on the curve, a 3-crop check where a window's scale is above
-1.25 x the measured one. The status names the frame and the crop, that
-frame pulses on the strip, and a small plot shows sharpness against the
-offset and the offset taken: measured, checked or carried). The box
-still takes `arc=` (frames as a detailed scan of their own into
-`<archive>\<strip>\` as `strip_j<id>`: `ft frames --detail neg --ppi 6300 --select
-...`, then `ft scan --job` on that job; refused without `--archive`),
-but the page no longer offers it: scan to archive is its own scan type,
-not yet built. Stop ends the step that runs and the chain.
+A task is one scan window: `preview` (the whole holder, the standard
+525 ppi preview), `share` or `archive` (a window in micrometres at a ppi
+and bin, at a focus offset, or after a focus sweep the page scores and
+answers). The queue holds 32; they run one after the other on one
+executor thread; a failed task is marked so and the next runs; a task
+is checked against the optics' limits when it is added, before anything
+moves. `then: "wait"` holds the position 30 s for the next task, `home`
+parks at once.
 
-Scans and previews are jobs of the box's batch (8 slots; 8 at most
-queued or running, ended jobs' slots reused oldest first): they run one
-after the other in the order queued; one that fails or is stopped is
-marked so and the next runs. The page follows each job by its own event
-stream, from its first line to its `ftwebd exit` line, so a job's last
-window lands even when the next has started (the box keeps one ring of
-lines across jobs: an ended job's lines stay until newer ones overwrite
-them). ft children inherit none of ftwebd's sockets (close-on-exec;
-on Windows not inheritable), so a connection ends when ftwebd closes it,
-not when the scan it started ends.
+One page controls the scanner at a time (`POST /api/session` gives its
+token); other devices are viewers: the queue, the progress lines and the
+ledger, no image data. A controller with no open event stream and no
+request for 30 s is gone; during a job that ends the job: the running
+task is aborted (its files deleted), the queue cleared, the scanner
+parked, the unfinished tasks written to `strip.resume` and a `job` line
+to the ledger. Another device may take over (`?force=1`): the same
+happens first.
 
 ## The page's files
 
@@ -198,40 +185,45 @@ NAS.
 
 ## API
 
-LAN, no auth; JSON answers (errors: `{"error": "..."}`) unless said.
-Form bodies are `application/x-www-form-urlencoded`.
+LAN; JSON answers (errors: `{"error": "..."}`) unless said. A request
+carries the controller's token as the header `X-Sancho-Token` or the
+query's `token=` (an EventSource cannot send headers); routes marked
+*viewer* answer without one, the rest say 401 (no token) or 403 (another
+token). `POST /api/strips` takes a form body
+(`application/x-www-form-urlencoded`), the task routes JSON.
 
 | | |
 |---|---|
-| `GET /`, `/index.html`, `/<file>` | the page's files (from `--www`; ETag, 304 while unchanged) |
-| `GET /api/focus.txt` | this scanner's focus fit; 404: none (the built-in curve) |
-| `GET /api/strips` | `[{name, job, png, print}]` |
+| `GET /`, `/index.html`, `/<file>` | *viewer*; the page's files (from `--www`; ETag, 304 while unchanged) |
+| `GET /api/status` | *viewer*; `{"version"}` |
+| `GET /api/scans` | *viewer*; recent scans: `[]` (to come) |
+| `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
+| `DELETE /api/session` | release; 409 `busy` during a job |
+| `GET /api/tasks` | *viewer*; `{rev, is_park_failed, is_ledger_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
+| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"share","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; an archive task: `"dir"` under `--archive`): 202 `{id}`; 422 a bad body or an unsafe window or offset; 404 no such strip; 409 the name exists; 507 the queue is full |
+| `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
+| `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
+| `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}` |
+| `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar, and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens |
+| `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next start; GET 404: none (the built-in curve) |
+| `GET /api/ledger` | *viewer*; the ledger, text: one `task id=..` line per ended task, one `job strip=..` line per ended job (the last 256) |
+| `PUT /api/ledger/{id}` | `{"stats":"..."}` on task id's line, once: 200; 202 held until the task's line is written; 404; 409 already; 422 |
+| `GET /api/strips` | *viewer*; `[{name, job, png, print}]` |
 | `POST /api/strips` `name=[&type=quick&ppi=&holder=&emulsion=]` | the folder created; with the landing page's choices, kept as `strip.scan` (+ `created =`); 422 on a bad name or choice |
-| `GET /api/scans` | recent scans: `[]` (to come) |
 | `GET /api/strips/{s}/files` | `[{name, size}]` |
-| `GET /api/strips/{s}/files/{f}` | one file; `Range: bytes=N-`: 206 with what is there, 416 nothing new (the live bar). `strip_j<id>.job`: a job's frames (the page rebuilds the batch from them after a reload) |
-| `GET\|PUT /api/strips/{s}/strip.job`, `strip.print`, `strip.preview.job` | the whole file; PUT checked with libft (422) |
-| `GET\|PUT /api/strips/{s}/strip.review` | `<frame> pending\|confirmed\|skipped` lines; PUT checked |
-| `POST /api/tasks` `op=preview&strip=&film=neg\|slide` | 202 `{id}`: a job queued at the batch's tail (it starts at once when idle); 404 no such strip; 422 a bad request; 507 when 8 jobs are queued or running |
-| `POST /api/tasks` `op=scan&strip=&share=1&job=<text>[&arc=1,3-4&film=]` | the same; `job` is the share job, checked and kept as `strip_j<id>.job` (absent: a copy of `strip.job`); 422 on a bad one |
-| `PUT /api/tasks/{id}/job` | a queued scan's job replaced (checked; body: the job's text): 200; 409 once it has started (one lock: the PUT lands before the start or not at all); 422 bad, or a preview job; 404 none |
-| `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"queued"}`: dropped (its job file too), or `"was":"running"`: stopped (it ends `stopped`, the next runs); 409 ended; 404 none |
-| `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}`: every queued job dropped, box-wide |
-| `POST /api/tasks/{id}/stop` | the running job stopped (as DELETE on it); 409 not running; 404 none |
-| `GET /api/tasks/{id}`, `/api/tasks/current` | `{id, op, strip, state, exit, stopped, lines}`, state `queued\|running\|done\|failed\|stopped`; current: the running job, else the latest; `null` when none |
-| `GET /api/tasks/{id}/events?since=k` | SSE, a job's lines, `id:` its line number (1: the command; the last: `ftwebd exit <code>`), from `since` or `Last-Event-ID`; a queued job's stream waits for its start; `event: end` after its last line, `event: gone` when it was dropped or its slot reused (lines already overwritten are skipped) |
-| `GET /api/batch/events?since=rev` | SSE, `id:` the revision: `{"rev", "jobs": [{id, op, strip, state, exit}]}` at once (unless `since` or `Last-Event-ID` is the current revision) and on every change |
+| `GET /api/strips/{s}/files/{f}` | one file; `Range: bytes=N-`: 206 with what is there, 416 nothing new (the live bar) |
+| `GET\|PUT /api/strips/{s}/strip.job`, `strip.print`, `strip.preview.job`, `strip.review`, `strip.focus` | the whole file; PUT checked (422) |
+| `GET\|DELETE /api/strips/{s}/strip.resume` | an ended job's unfinished tasks, one JSON task per line |
 
 ## Linux
 
-`make` builds `ftwebd` (POSIX); `tests/test_ftwebd.py` drives it against
-`tests/fixtures/ftwebd/fake_ft.py`, and `tests/test_page.py` drives
-the page in a headless Chromium. A local demo with real (synthetic)
-pixels:
+`make` builds `ftwebd` (SG_IO); `make ftwebd_fake` the same on ftio's
+scripted fake scanner (`ftio/test/ftio_fake.c`), which
+`tests/test_ftwebd.py` drives; `make test` runs the JSON reader's own
+tests. A local run without a scanner:
 
 ```
-make -C quixote/engine www
-make -C libft test/window_dump && libft/test/window_dump /tmp/win
-FAKE_FT_WINDOW=/tmp/win ftwebd --ft tests/fixtures/ftwebd/fake_ft.py \
-    --www quixote/www --archive /tmp/archive
+make -C quixote/engine www && make -C sancho/server ftwebd_fake
+mkdir -p /tmp/run && cd /tmp/run
+FTIO_FAKE_DEVS=micro-scan <repo>/sancho/server/ftwebd_fake --www <repo>/quixote/www
 ```

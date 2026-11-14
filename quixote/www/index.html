@@ -22,10 +22,10 @@ label{display:inline-flex;gap:6px;align-items:center;font-size:13px;margin-right
 .go{background:var(--amber);color:#1a0f00;border-color:var(--amber);font-weight:700;letter-spacing:.12em}
 #scan{width:100%;font-size:20px;padding:16px;margin-top:20px}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--dim);font-weight:400}
-.note{color:var(--dim);font-size:12px}#st{min-height:1.4em;font-size:13px;padding:4px 0}#st.err{color:var(--red)}
+.note{color:var(--dim);font-size:12px}#st{min-height:1.4em;font-size:13px;padding:4px 0}#st.err,.err{color:var(--red)}
 #rv{display:none}
 </style></head><body>
-<header><b>Flextight</b><span id="crumb">quick scan</span><a href="#">new scan</a><a href="#settings">settings</a></header>
+<header><b>Flextight</b><span id="crumb">quick scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
 <main id="landing">
 <h2>Scan</h2>
 <div class="row"><button class="card" aria-pressed="true">Quick scan<small>share-ready prints</small></button><button class="card" disabled>Scan to archive<small>currently unavailable</small></button></div>
@@ -50,9 +50,19 @@ const W=new Worker("ftweb.js"),calls=new Map();let cid=0;
 W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
 const ft=(op,...a)=>new Promise((y,n)=>{calls.set(++cid,[y,n]);W.postMessage({id:cid,op,a})});
 function st(m,err){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err)}
-async function api(p,o){const r=await fetch(p,o),t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
+// the session (spec: one controlling page): its token on every request
+// (kept per tab: a reload claims it again); held or busy: a viewer
+let tok=ss("tok")||"",epoch=0;
+function ss(k,v){try{return v===undefined?sessionStorage.getItem(k):sessionStorage.setItem(k,v)}catch(e){return null}}
+const H=h=>Object.assign({},h,tok?{"X-Sancho-Token":tok}:{}),ctl=()=>!!tok;
+async function api(p,o){o=Object.assign({},o);o.headers=H(o.headers);const r=await fetch(p,o),t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
  if(!r.ok)throw new Error(j&&j.error?j.error:r.status+" "+r.statusText);return j}
-async function get(p,bin){const r=await fetch(p);if(!r.ok)return null;return bin?new Uint8Array(await r.arrayBuffer()):r.text()}
+async function get(p,bin){const r=await fetch(p,{headers:H()});if(!r.ok)return null;return bin?new Uint8Array(await r.arrayBuffer()):r.text()}
+const post=(p,o)=>api(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(o)});
+// a redo: an ended task of strip s still holding name is dropped first (DELETE frees it)
+async function redo(s,n){for(const x of(await api("/api/tasks")).tasks)if(x.strip===s&&x.name===n&&/^(done|failed|stopped)$/.test(x.state))await api("/api/tasks/"+x.id,{method:"DELETE"})}
+async function claim(force){const r=await fetch("/api/session"+(force?"?force=1":""),{method:"POST",headers:H()}),j=await r.json().catch(()=>({}));
+ if(r.ok){tok=j.token;epoch=j.epoch}else tok="";ss("tok",tok);$("vw").hidden=ctl();return r.ok||j.error}
 const form=o=>({method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(o)});
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
 let cur="",ems=[],res=[],choice={};
@@ -62,7 +72,9 @@ function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getF
 function pickRes(ppi){choice.ppi=ppi;ls("ppi",""+ppi);for(const b of $("res").children)b.setAttribute("aria-pressed",+b.dataset.ppi===ppi)}
 // the engine's lists and this scanner's focus fit, once
 let booted=null;
-const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");const l=await get("/api/focus.txt");if(l)await ft("lens",l).catch(e=>st("focus.txt: "+e.message,1))})();
+// this scanner's lens: 404 is the built-in curve; a viewer cannot read it
+const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});
+ if(r.ok)await ft("lens",await r.text()).catch(e=>st("focus.txt: "+e.message,1));else if(r.status!==404)st("focus.txt: "+r.status,1)})();
 async function landing(){
  try{await boot();res=await ft("resolutions",PPI);const hs=await ft("holders");
   $("em").innerHTML="";for(const e of ems)$("em").append(new Option(e.name,e.id));
@@ -77,17 +89,21 @@ async function landing(){
 $("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);
 const filmOf=id=>((ems.find(e=>e.id===id)||{}).mode==="slide"?"slide":"neg");
 // SCAN: a new strip with the choices, its preview, the review screen
-$("scan").onclick=async()=>{$("scan").disabled=true;try{
- const t=await api("/api/tasks/current");if(t&&t.state==="running")throw new Error("the scanner is busy: "+t.op+" "+t.strip);
+$("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Error("another device controls the scanner (Take over)");
+ const t=(await api("/api/tasks")).tasks.find(x=>/running|waiting/.test(x.state));if(t)throw new Error("the scanner is busy: "+t.kind+" "+t.strip);
  const l=await api("/api/strips");let c=0;while(l.some(x=>x.name===today()+"_"+String.fromCharCode(97+c)))c++;
  const name=today()+"_"+String.fromCharCode(97+c%26);
  await api("/api/strips",form({name,type:"quick",ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value}));
- cur=name;await api("/api/tasks",form({op:"preview",strip:name,film:filmOf($("em").value)}));location.hash="s="+encodeURIComponent(name)}
+ cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
  catch(e){st(e.message,1)}finally{$("scan").disabled=false}};
 // screens by the hash: "" landing, #settings, #s=<strip> its review
 async function route(){await PR;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||"quick scan";
  if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
-(async()=>{try{const t=await api("/api/tasks/current");if(t&&t.state==="running"&&!location.hash)location.hash="s="+t.strip}catch(e){}route()})();
+$("tko").onclick=async()=>{if(!confirm("Take over the scanner? The other device's job ends (its finished scans stay)."))return;
+ const r=await claim(1);if(r!==true)return st("take over: "+r,1);booted=null;watchQ();route()};
+// released when the page goes (refused while a job runs: a reload claims it again)
+addEventListener("pagehide",()=>{if(ctl())fetch("/api/session",{method:"DELETE",headers:H(),keepalive:true})});
+(async()=>{await PR;await claim(0);watchQ();try{const t=(await api("/api/tasks")).tasks.find(x=>x.state==="running");if(t&&!location.hash)location.hash="s="+t.strip}catch(e){}route()})();
 </script></body></html>

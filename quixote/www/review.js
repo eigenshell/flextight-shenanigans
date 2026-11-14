@@ -34,7 +34,7 @@ dialog{background:var(--panel);color:var(--ink);border:1px solid var(--amber);ma
 #km td{padding:3px 10px 3px 0;border:0}kbd{color:var(--amber);font:inherit}`;
 const HTML = `<div class="bar"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas></div>
 <div class="prog"><div id="pb"></div></div>
-<div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><button id="clr" hidden>Clear queue</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
+<div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><button id="clr" hidden>Clear queue</button><button id="rsm" hidden>Restart from failed</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
 <div class="note"><span id="fet"></span> <span id="fbad"></span> <span id="gridn"></span></div>
 <canvas id="fz" hidden></canvas>
 <div id="thumbs"></div>
@@ -58,7 +58,6 @@ let frames = [],
   landed = [],
   sel = 0,
   task = null,
-  run = { kind: "", n: 1, i: 1 },
   scanPx = 0,
   info = {},
   meta = "";
@@ -68,15 +67,16 @@ let pvOk = 0,
   scanning = new Set(),
   rescan = new Set(),
   cropped = new Set(),
-  groups = {},
-  dofs = {},
   zoomed = 0;
-// this strip's jobs in the box's batch, by id: {id, op, state, frames,
-// groups, dofs, rescan, watched, exited, closed}; frames whose job ended
-// without them (to retry: never sent again by themselves)
-let bj = new Map(),
+// this strip's tasks in the scanner's queue (one per window, the preview
+// one too), by id: {id, kind, op, name, state, srv, frames, reason, crops,
+// closed, rescan, body, keys, dof, sharp, more}; state is the page's
+// (a preview stays running until its last line is fed), srv the box's;
+// frames whose task ended without them (to retry: never sent again by
+// themselves); es: the one event stream
+let tk = new Map(),
   failed = new Set(),
-  bes = null;
+  es = null;
 // windows cut here (a replayed job announces them again)
 const cutDone = new Set();
 // frames of a window scanned but not fetched (no rescan for them; a
@@ -128,16 +128,13 @@ async function review(s) {
   sel = 0;
   kk = {};
   scanning.clear();
-  bj.clear();
+  tk.clear();
   failed.clear();
   cutDone.clear();
-  for (const e of ess.values()) e.close();
-  ess.clear();
   task = null;
   rescan.clear();
   cropped.clear();
-  groups = {};
-  dofs = {};
+  wins.clear();
   pvOk = 0;
   pvImg = null;
   unfetched.clear();
@@ -156,8 +153,10 @@ async function review(s) {
   $("log").textContent = "";
   $("pb").style.width = "0";
   $("again").hidden = true;
+  $("rsm").hidden = true;
   drawBig();
-  const t = await api("/api/tasks/current").catch(() => null);
+  const snap = await api("/api/tasks").catch(() => ({ tasks: [] }));
+  if (!ctl()) return viewer(snap);
   info = parseKV((await get(S("files/strip.scan"))) || "");
   scanPx = 0;
   if (info.ppi)
@@ -166,19 +165,17 @@ async function review(s) {
     } catch (e) {
       st(e.message, 1);
     }
-  // the batch followed once the running preview's stream is reset (its
-  // replayed lines feed the new one)
-  if (t && t.state === "running" && t.strip === s) {
-    watch(t);
-    if (t.op === "preview") {
-      liveReset();
-      await streamStart();
-      batchWatch();
-      return;
-    }
-  }
-  batchWatch();
-  await load();
+  resumeOffer();
+  // this strip's preview in the queue and not yet taken in by a page (no
+  // strip.preview.job): streamed, the raw read from its start as the
+  // live bar reads it; else the strip from its files. The queue's tasks
+  // then follow from the snapshot
+  const p = snap.tasks.find((x) => x.strip === s && x.kind === "preview");
+  if (p && !(await get(F("strip.preview.job")))) {
+    liveReset();
+    await streamStart();
+  } else await load();
+  if (s === cur) await onQueue(snap);
 }
 function parseKV(t) {
   const o = {};
@@ -227,7 +224,7 @@ async function load() {
   ]);
   if (s !== cur) return;
   if (!raw || !cal) {
-    $("again").hidden = !!(task && task.state === "running");
+    $("again").hidden = !!pvOpen();
     if (!$("rst").classList.contains("err")) st("no preview yet");
     return;
   }
@@ -252,8 +249,7 @@ async function load() {
   if (s !== cur) return;
   frames = (await ft("jobJson", meta)).frames;
   gridNote();
-  noFile();
-  pvImg = await img(F("strip.png") + "?t=" + Date.now());
+  pvImg = await bar(raw);
   // the frames from the preview at once; scanned windows (tens of MB each)
   // are cut after, each frame redrawn as its print lands
   drawStrip();
@@ -263,12 +259,13 @@ async function load() {
   if (first) await pick(first.n);
   st("");
   const l = await api(S("files")).catch(() => []),
-    wins = winFiles(l.map((x) => x.name));
-  for (const [i, n] of wins.entries())
+    ws = await winFiles(l.map((x) => x.name));
+  for (const n of ws) wins.add(n);
+  for (const [i, n] of ws.entries())
     landQ = landQ
       .then(async () => {
         if (s !== cur) return;
-        st("loading scanned window " + (i + 1) + "/" + wins.length + " …");
+        st("loading scanned window " + (i + 1) + "/" + ws.length + " …");
         const before = landed.slice();
         await cut(n, 1);
         const nw = landed.filter((x) => !before.includes(x));
@@ -278,7 +275,7 @@ async function load() {
         jobs();
         drawStrip();
         if (landed.includes(sel)) await pick(sel);
-        if (i === wins.length - 1) st("");
+        if (i === ws.length - 1) st("");
       })
       .catch((e) => st(e.message, 1));
 }
@@ -301,11 +298,11 @@ async function ownJob() {
   await putJob();
 }
 // the page's strip.job: its frames planned (ft_share_plan_sizes: skipped
-// and under construction 0); not while a preview runs (ft frames writes
-// it then; a scan job has its own strip_j<id>.job)
+// and under construction 0); not while the preview is still coming (its
+// end writes it)
 async function putJob() {
   if (!frames.length) return;
-  if (task && task.state === "running" && task.op === "preview") {
+  if (pvOpen()) {
     jobDirty = 1;
     return;
   }
@@ -328,7 +325,7 @@ const gridNote = () =>
     : "");
 // the streamed preview: a new strip's frames from nothing
 async function streamStart() {
-  sv = { begun: 0, pend: [], at: 0, grid: 0, dead: 0 };
+  sv = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1 };
   frames = [];
   sel = 0;
   waiting = 0;
@@ -389,13 +386,27 @@ async function sealed(r) {
   await thumbs(r.frames.map((f) => f.n));
 }
 // the preview ended (ok) or stopped: the rest of its lines, the open run
-// sealed (ok) or dropped (stopped); strip.job if a frame was sealed
-async function previewDone(ok) {
-  const s = cur;
-  if (!sv.begun || lv.bad || sv.dead) return load();
-  await liveGrow(0, 1);
-  await streamGrow(null, 1);
+// sealed (ok) or dropped (stopped); strip.preview.job (the frames the
+// stream found, ok only) and strip.job if a frame was sealed
+async function previewDone(ok, j) {
+  const s = cur,
+    end = () => {
+      j.closed = 1;
+      j.state = j.srv;
+      sv.live = 0;
+    };
+  if (!lv.bad && !sv.dead) {
+    // the box may have ended before a line event reached this page: the
+    // bar's length from strip.raw.txt then
+    const m =
+      $("live").width < 2 &&
+      ((await get(F("strip.raw.txt"))) || "").match(/^lines=(\d+)$/m);
+    await liveGrow(m ? +m[1] : 0, 1);
+    await streamGrow(null, 1);
+  }
   if (s !== cur) return;
+  if (!sv.begun || lv.bad || sv.dead) return end(), load();
+  end();
   if (ok)
     await sealed(
       await ft("streamEnd").catch(
@@ -403,8 +414,13 @@ async function previewDone(ok) {
       ),
     );
   meta = (await get(F("strip.raw.txt"))) || meta;
+  if (ok && frames.length)
+    await api(S("strip.preview.job"), {
+      method: "PUT",
+      body: await ft("jobText"),
+    }).catch((e) => st("strip.preview.job: " + e.message, 1));
   await putJob();
-  pvImg = await img(F("strip.png") + "?t=" + Date.now());
+  pvImg = copyBar();
   drawStrip();
   jobs();
   if (!frames.length) {
@@ -412,57 +428,92 @@ async function previewDone(ok) {
     st(ok ? "no frame found" : "stopped: no frame sealed");
   }
 }
-const img = (src) =>
-  new Promise((y) => {
-    const i = new Image();
-    i.onload = () => y(i);
-    i.onerror = () => y(null);
-    i.src = src;
-  });
-// window scans: earlier runs first (old strips: strip_rK_winNN, then
-// strip_winNN), then per job in id order (strip_j<id>_winNN)
-function winFiles(names) {
-  const k = (n) => {
-    const m = n.match(/^strip_(?:r(\d+)_|j(\d+)_)?win(\d\d)\.raw$/);
-    return m
-      ? [m[1] ? 0 : m[2] ? 2 : 1, m[1] ? +m[1] : m[2] ? +m[2] : 0, +m[3]]
-      : null;
-  };
-  return names.filter(k).sort((a, b) => {
-    const x = k(a),
-      y = k(b);
-    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
-  });
+// the strip bar: the preview's raw drawn whole (no strip.png: the box
+// does no image work), or the live bar copied once the preview ended
+async function bar(raw) {
+  const px = await ft("previewPx"),
+    L = px * 6,
+    n = Math.floor(raw.length / L);
+  if (!n) return null;
+  const d = await ft(
+      "liveRows",
+      raw.subarray(0, n * L),
+      px,
+      !slideOf(),
+      1,
+    ),
+    o = new OffscreenCanvas(d.w, d.h),
+    c = document.createElement("canvas");
+  o.getContext("2d").putImageData(
+    new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h),
+    0,
+    0,
+  );
+  c.width = d.h;
+  c.height = d.w;
+  const x = c.getContext("2d");
+  x.setTransform(0, 1, 1, 0, 0, 0);
+  x.drawImage(o, 0, 0);
+  return c;
+}
+function copyBar() {
+  const l = $("live");
+  if (l.width < 2) return null;
+  const c = document.createElement("canvas");
+  c.width = lv.line || l.width;
+  c.height = l.height;
+  c.getContext("2d").drawImage(l, 0, 0);
+  return c;
+}
+// a window task's name: its frames, then its window hashed (ft("tasks"));
+// _g<k>: a rescan of the same window
+const WIN = /^w(\d\d(?:\.\d\d)*)_h[0-9a-f]{8}(?:_g\d+)?$/,
+  framesOf = (n) => n.match(WIN)[1].split(".").map(Number);
+// this strip's window scans, in the order they were scanned (the
+// ledger's task ids; those it no longer holds first)
+async function winFiles(names) {
+  const led = (await get("/api/ledger")) || "",
+    id = {};
+  for (const m of led.matchAll(
+    /^task id=(\d+) .*?strip=(\S+) kind=\w+ name=(\S+) .*result=done/gm,
+  ))
+    if (m[2] === cur) id[m[3]] = +m[1];
+  return names
+    .filter((n) => n.endsWith(".raw") && WIN.test(n.slice(0, -4)))
+    .map((n) => n.slice(0, -4))
+    .sort((a, b) => (id[a] || 0) - (id[b] || 0) || (a < b ? -1 : 1));
 }
 // a scanned window: its raw streamed (fetchBig), then cut. Never throws:
 // a window not fetched is said (#fbad) and its frames wait for a reload
 async function cut(name, quiet) {
-  const s = cur;
+  const s = cur,
+    file = name + ".raw";
   let fr = [],
     mb = "";
   if (cutDone.has(name)) return;
   try {
-    const [cal, mt, faul] = await Promise.all([
-      get(F(name + ".cal"), 1),
-      get(F(name + ".txt"), 1),
-      get(F(name + ".faul"), 1),
+    const [cal, txt, faul] = await Promise.all([
+      get(F(file + ".cal"), 1),
+      get(F(file + ".txt")),
+      get(F(file + ".faul"), 1),
     ]);
     if (s !== cur) return;
-    if (!cal || !mt) return quiet || st(name + ": files missing", 1);
-    fr = (new TextDecoder().decode(mt).match(/^share_frame=\d+/gm) || []).map(
-      (x) => +x.slice(12),
-    );
-    const raw = await fetchBig(F(name), (k, n) => {
+    if (!cal || !txt) return quiet || st(file + ": files missing", 1);
+    fr = framesOf(name);
+    // the share keys ft scan --job appended to the .txt: the page's now
+    const ks = keysOf(name) || (await ft("shareKeys", fr, scanPx)),
+      mt = new TextEncoder().encode(txt + ks);
+    const raw = await fetchBig(F(file), (k, n) => {
       if (s !== cur) return 0;
       const m = MB(k) + "/" + MB(n);
       if (m !== mb) {
         mb = m;
-        fetching(name + ": fetching " + m + " MB");
+        fetching(file + ": fetching " + m + " MB");
       }
       return 1;
     });
     if (s !== cur) return;
-    if (!raw) return quiet || st(name + ": files missing", 1);
+    if (!raw) return quiet || st(file + ": files missing", 1);
     for (const x of fr) unfetched.delete(x);
     delete fe[name];
     fetchBad();
@@ -476,12 +527,12 @@ async function cut(name, quiet) {
       landed.sort((a, b) => a - b);
       cutDone.add(name);
     } catch (e) {
-      if (!quiet) st(name + ": " + e.message, 1);
+      if (!quiet) st(file + ": " + e.message, 1);
     }
   } catch (e) {
     if (s !== cur) return;
     for (const x of fr) unfetched.add(x);
-    fe[name] = name + ": " + e.message;
+    fe[name] = file + ": " + e.message;
     fetchBad();
   } finally {
     if (s === cur) fetching("");
@@ -503,10 +554,9 @@ async function fetchBig(p, on) {
     const k0 = k;
     let e = "";
     try {
-      const r = await fetch(
-        p,
-        k ? { headers: { Range: "bytes=" + k + "-" } } : {},
-      );
+      const r = await fetch(p, {
+        headers: H(k ? { Range: "bytes=" + k + "-" } : {}),
+      });
       if (r.status === 404 && !buf) return null;
       if (!r.ok) throw new Error(r.status + " " + r.statusText);
       if (!buf) {
@@ -594,7 +644,7 @@ async function liveGrow(n, force) {
     // ftwebd answers 1 MB a read: a few in a row to catch up (a reload)
     for (let i = 0; i < (force ? 1e4 : 8); i++) {
       const r = await fetch(F("strip.raw"), {
-        headers: { Range: "bytes=" + lv.off + "-" },
+        headers: H({ Range: "bytes=" + lv.off + "-" }),
       });
       if (r.status === 416) break;
       if (r.status !== 206) throw new Error(r.status);
@@ -638,8 +688,8 @@ function drawStrip() {
   const c = $("live"),
     i = pvImg;
   if (!i) return;
-  c.width = i.naturalWidth;
-  c.height = i.naturalHeight;
+  c.width = i.naturalWidth || i.width;
+  c.height = i.naturalHeight || i.height;
   const x = c.getContext("2d");
   x.drawImage(i, 0, 0);
   for (const f of frames) {
@@ -939,8 +989,7 @@ async function crop(f, b) {
     await ft("frameBox", f.n, [b.x, b.y, b.w, b.h], meta);
     Object.assign(f, { x: b.x, y: b.y, w: b.w, h: b.h });
     cropped.add(f.n);
-    if (!(task && task.state === "running" && task.op === "preview"))
-      await putJob();
+    if (!pvOpen()) await putJob();
     bigPrint = null;
     await drawBig();
     drawStrip();
@@ -1149,33 +1198,29 @@ function decide(d) {
   }
   maybeStart();
 }
-// a frame out of its queued job: the job re-planned without it (PUT), or
-// dropped when it was its last frame (DELETE: a job that started
-// meanwhile is stopped, the frame out of it). PUT 409 (started), DELETE
-// 409 (ended): it stays in, said. A decision made after it (want: the
-// last one per frame) wins: then nothing changes here
+// a frame out of its queued window task: the task dropped (DELETE; one
+// that started meanwhile is stopped: its other frames to retry) and its
+// other frames, still confirmed, sent again at once as their own window
+// (re-planned). A decision made after it (want: the last one per frame)
+// wins: then nothing changes here
 const want = {};
 const unconfirm = (f, j, d) =>
   (bq = bq
     .then(async () => {
       if (want[f.n] !== d) return maybeStart();
-      const stays = (w) => {
-        for (const g of frames) badge(g);
-        jobs();
-        st("frame " + f.n + ": its job has just " + w + "; it stays in", 1);
-      };
-      if (j.frames.includes(f.n)) {
-        const ns = j.frames.filter((n) => n !== f.n);
-        if (ns.length) {
-          if (!(await put(j, ns))) return stays("started");
-        } else {
-          const r = await fetch("/api/tasks/" + j.id, { method: "DELETE" }),
-            o = await r.json().catch(() => ({}));
-          if (r.status === 409) return stays("ended");
-          if (!r.ok && r.status !== 404)
-            throw new Error(o.error || r.status + " " + r.statusText);
-          if (o.was === "running") j.frames = [];
-          else bj.delete(j.id);
+      let rest = [];
+      if (!j.closed && j.frames.includes(f.n)) {
+        const r = await fetch("/api/tasks/" + j.id, {
+            method: "DELETE",
+            headers: H(),
+          }),
+          o = await r.json().catch(() => ({}));
+        if (!r.ok && r.status !== 404)
+          throw new Error(o.error || r.status + " " + r.statusText);
+        if (o.was === "stopping") j.stopping = 1;
+        else {
+          tk.delete(j.id);
+          rest = j.frames.filter((n) => n !== f.n);
         }
       }
       dec[f.n] = d;
@@ -1183,6 +1228,7 @@ const unconfirm = (f, j, d) =>
       badge(f);
       jobs();
       drawStrip();
+      if (rest.length) enqueue(rest);
     })
     .catch((e) => st(e.message, 1)));
 // a frame of the job that runs (not yet landed): no decision change, its
@@ -1218,13 +1264,13 @@ function jobs() {
   }
   batInd();
 }
-// the batch, said: this strip's frames still to come; Clear (shown with
-// a queued job) drops the queued jobs, box-wide, their frames to retry
+// the queue, said: this strip's frames still to come; Clear (shown with
+// a queued task) drops the queued tasks, box-wide, their frames to retry
 function batInd() {
   const left = new Set();
   let q = 0;
-  for (const j of bj.values())
-    if (!j.closed && j.op === "scan") {
+  for (const j of tk.values())
+    if (!j.closed && j.kind !== "preview") {
       if (j.state === "queued") q = 1;
       for (const n of j.frames)
         if (!landed.includes(n) || rescan.has(n)) left.add(n);
@@ -1244,100 +1290,42 @@ const clearQ = () =>
   (bq = bq
     .then(async () => {
       await api("/api/tasks?state=queued", { method: "DELETE" });
-      for (const [id, j] of bj)
-        if (j.state === "queued") {
-          for (const n of j.frames) failed.add(n);
-          bj.delete(id);
+      for (const [id, j] of tk)
+        if (j.state === "queued" && j.kind !== "preview") {
+          for (const n of j.frames) if (dec[n] === "confirmed") failed.add(n);
+          tk.delete(id);
         }
       jobs();
       for (const f of frames) badge(f);
       st("queue cleared: its frames to retry (Confirm)");
     })
     .catch((e) => st(e.message, 1)));
-// a job of this strip the page did not plan (a reload, another tab):
-// its frames from its job file on the box; an ended one's frames not
-// done are to retry. Kept once its file is read: a fetch that fails
-// leaves it to the next snapshot. An ended one without a file never
-// started (the box removed it): this strip's confirmed frames not landed
-// and in no open job are to retry, not sent again by themselves
-async function adopt(x) {
-  if (bj.has(x.id)) return;
-  const j = {
-    id: x.id,
-    op: x.op,
-    state: x.state,
-    frames: [],
-    groups: {},
-    dofs: {},
-  };
-  const left = [];
-  if (x.op === "scan") {
-    let t;
-    try {
-      t = await get(F("strip_j" + x.id + ".job"));
-    } catch (e) {
-      return;
-    }
-    if (t == null && ended(x.state)) j.nofile = 1;
-    for (const c of (t || "").split(/^(?=\[frame \d+\])/m)) {
-      const m = c.match(/^\[frame (\d+)\]/);
-      if (!m || !/^include = yes/m.test(c)) continue;
-      const n = +m[1],
-        g = c.match(/^group = (\d+)/m);
-      j.frames.push(n);
-      if (g) j.groups[n] = +g[1];
-      if (/^done = no/m.test(c)) left.push(n);
-    }
-  }
-  bj.set(x.id, j);
-  noFile();
-  if (ended(x.state)) {
-    j.closed = 1;
-    if (x.state !== "done") for (const n of left) failed.add(n);
-  }
-  // the job followed here already (its replayed lines may come before its
-  // file): its windows' frames now known
-  if (task && task.id === x.id) {
-    groups = j.groups;
-    dofs = j.dofs;
-    if (run.kind === "window")
-      scanning = new Set(
-        Object.keys(groups)
-          .filter((n) => groups[n] === run.g)
-          .map(Number)
-          .filter((n) => !landed.includes(n) || rescan.has(n)),
-      );
-  }
-}
-// adopted ended jobs without a file, once the frames are known (a
-// reload's first snapshot may come before them)
-function noFile() {
-  if (!frames.length) return;
-  for (const j of bj.values())
-    if (j.nofile === 1) {
-      j.nofile = 2;
-      for (const f of frames)
-        if (
-          !blocked(f) &&
-          dec[f.n] === "confirmed" &&
-          !landed.includes(f.n) &&
-          !jobOf(f.n)
-        )
-          failed.add(f.n);
-    }
-}
 const ended = (s) => /^(done|failed|stopped)$/.test(s);
-// the open job a frame is in: queued, running, or ended with its end not
-// handled here yet (its windows landing)
+// the open window task a frame is in: queued, running, waiting, or ended
+// with its end not handled here yet (its window landing)
 const jobOf = (n) =>
-  [...bj.values()].find((j) => !j.closed && j.frames.includes(n));
-// full: a POST got 507; live: the box's queued|running job ids, as the
-// last snapshot had them
+  [...tk.values()].find(
+    (j) => !j.closed && j.kind !== "preview" && j.frames.includes(n),
+  );
+// this strip's preview, while its lines are still coming (the page's
+// view: until the last line read from strip.raw is fed, whatever the box
+// says)
+const pvOpen = () =>
+  [...tk.values()].find((j) => j.kind === "preview" && !j.closed);
+// a window task whose sweep waits for the page's answer (or is not
+// answered yet): the windows after it wait for its offset
+const sweeping = () =>
+  [...tk.values()].some(
+    (j) => !j.closed && j.body && j.body.focus.sweep && !j.answered,
+  );
+// full: a POST got 507; live: the box's queued|running|waiting task
+// ids, as the last snapshot had them
 let startT = 0,
   startMs = 3000,
   bq = Promise.resolve(),
   full = 0,
   live = new Set();
+const wins = new Set();
 const todoFrames = () =>
   frames
     .filter(
@@ -1350,17 +1338,17 @@ const todoFrames = () =>
     )
     .map((f) => f.n);
 // each decision starts the countdown again; at its end the confirmed
-// frames not in a job go to the batch. Not while this strip's preview is
+// frames not in a task go to the queue. Not while this strip's preview is
 // open (its frames still coming): its end starts the countdown
 function maybeStart() {
-  if (!frames.length) return;
-  if ([...bj.values()].some((j) => j.op === "preview" && !j.closed)) return;
+  if (!frames.length || !ctl()) return;
+  if (pvOpen()) return;
   const todo = todoFrames();
   if (!todo.length) return;
   if (!scanPx) return st("no resolution for this strip (strip.scan)", 1);
   clearTimeout(startT);
   $("tt").textContent =
-    ([...bj.values()].some((j) => !j.closed && j.op === "scan")
+    ([...tk.values()].some((j) => !j.closed && j.kind !== "preview")
       ? "adding "
       : "starting the scan of ") +
     todo.length +
@@ -1381,10 +1369,13 @@ function cancelStart() {
   $("toast").hidden = true;
   st("scan not started: confirm or skip a frame to start it");
 }
-// frames -> the batch: merged into this strip's tail job while it is
-// still queued (PUT its job), else a job of their own (POST); a rescan
-// is a job of its own. One change to the batch at a time (bq); a frame
-// no longer confirmed when its turn comes stays out
+// frames -> the queue: one task per window of their plan not yet queued
+// or landed (by name); a rescan is planned apart (its own window). Each
+// window's focus from strip.focus (ft("tasks"), ft scan --job's rule):
+// while a window sweeps (nothing saved, or a check at a higher scale),
+// the windows after it wait for its answer (ft measured one window and
+// carried the rest). One change to the queue at a time (bq); a frame no
+// longer confirmed when its turn comes stays out
 const enqueue = (todo) =>
   (bq = bq
     .then(async () => {
@@ -1392,43 +1383,23 @@ const enqueue = (todo) =>
       if (!todo.length) return;
       const re = todo.filter((n) => rescan.has(n)),
         add = todo.filter((n) => !rescan.has(n));
-      if (re.length) await post(re, 1);
-      if (add.length) {
-        const t = tail();
-        if (
-          !t ||
-          !(await put(
-            t,
-            t.frames.concat(add).sort((a, b) => a - b),
-          ))
-        )
-          await post(add);
-      }
+      if (re.length) await postPlan(re, 1);
+      if (add.length) await postPlan(add, 0);
       jobs();
       for (const f of frames) badge(f);
     })
     .catch((e) => st(e.message, 1)));
-// this strip's last scan job, if it is still queued (and not a rescan)
-function tail() {
-  let t = null;
-  for (const j of bj.values())
-    if (j.op === "scan" && (!t || j.id > t.id)) t = j;
-  return t && t.state === "queued" && !t.rescan ? t : null;
-}
-// frames ns planned (the rest skipped): the job's text, its windows'
-// groups and depth of field. One pixel count per window: a cropped or
-// partial frame needs more ppi for it, and its window scans at that;
-// said, not hidden
+// frames ns planned (the rest skipped): each frame's depth of field. One
+// pixel count per window: a cropped or partial frame needs more ppi for
+// it, and its window scans at that; said, not hidden
 async function planFor(ns) {
-  const r = await ft(
-      "plan",
-      frames.map((f) => (ns.includes(f.n) ? scanPx : 0)),
-    ),
-    j = await ft("jobJson", meta),
-    gs = {},
+  await ft(
+    "plan",
+    frames.map((f) => (ns.includes(f.n) ? scanPx : 0)),
+  );
+  const j = await ft("jobJson", meta),
     ds = {};
-  for (const f of j.frames)
-    if (f.group) ((gs[f.n] = f.group), (ds[f.group] = f.dof));
+  for (const f of j.frames) if (f.group) ds[f.n] = f.dof;
   const top = Math.max(...j.frames.map((f) => f.ppi)),
     why = ns.filter((n) => cropped.has(n));
   $("ppin").textContent =
@@ -1449,100 +1420,181 @@ async function planFor(ns) {
             " more ppi for that"
           : "")
       : "";
-  return { text: r.text, groups: gs, dofs: ds };
+  return ds;
 }
-// a new job at the batch's tail; a full batch (507) keeps the frames
-// back until a job ends
-async function post(ns, re) {
-  const p = await planFor(ns),
-    r = await fetch(
-      "/api/tasks",
-      form({ op: "scan", strip: cur, share: 1, job: p.text }),
-    );
-  const o = await r.json().catch(() => ({}));
-  if (r.status === 507) {
-    full = 1;
-    st(
-      "the batch is full: frame" +
-        (ns.length > 1 ? "s " : " ") +
-        ns.join(", ") +
-        " wait for a job to end",
-      1,
-    );
-    return null;
+// the windows of frames ns as tasks at the queue's tail; a full queue
+// (507) keeps the frames back until a task ends
+async function postPlan(ns, re) {
+  const ds = await planFor(ns),
+    ts = await ft("tasks", cur, "share", await get(S("strip.focus")));
+  for (const t of ts) {
+    if (sweeping()) return;
+    const fr = framesOf(t.name);
+    if (t.none) {
+      for (const n of fr) failed.add(n);
+      st("frames " + fr.join(", ") + ": " + t.none + ": not scanned", 1);
+      continue;
+    }
+    if ([...tk.values()].some((j) => !j.closed && j.name === t.name)) continue;
+    let name = t.name;
+    if (wins.has(name)) {
+      if (!re) continue;
+      for (let g = 1; wins.has(name); g++) name = t.name + "_g" + g;
+    }
+    const body = Object.assign({}, t.task, { name });
+    let o;
+    try {
+      // a retry of a window whose task ended: that task dropped first
+      await redo(cur, name);
+      o = await post("/api/tasks", body);
+    } catch (e) {
+      if (!/queue full|too many strips/.test(e.message)) throw e;
+      full = 1;
+      return st(
+        "the queue is full: frame" +
+          (ns.length > 1 ? "s " : " ") +
+          ns.join(", ") +
+          " wait for a task to end",
+        1,
+      );
+    }
+    const j = {
+      id: o.id,
+      kind: "share",
+      op: "scan",
+      name,
+      state: "queued",
+      srv: "queued",
+      frames: body.frames.slice(),
+      body,
+      keys: t.keys,
+      dof: ds[fr[0]] || 0,
+      rescan: re,
+      sharp: [],
+      more: [],
+    };
+    own(j);
   }
-  if (!r.ok) throw new Error(o.error || r.status + " " + r.statusText);
-  const j = {
-    id: o.id,
-    op: "scan",
-    state: "queued",
-    frames: ns.slice(),
-    groups: p.groups,
-    dofs: p.dofs,
-    rescan: re ? 1 : 0,
-  };
-  bj.set(j.id, j);
+}
+// a task this page sent: the event stream may have brought it first
+// (without what the page sent): merged there; a sweep already waiting is
+// answered now
+function own(j) {
+  const x = tk.get(j.id);
+  if (x) {
+    for (const k of ["body", "keys", "dof", "rescan"]) x[k] = j[k];
+    j = x;
+  } else tk.set(j.id, j);
+  keep(j);
+  if (j.srv === "waiting") answer(j);
   return j;
 }
-// a queued job's frames replaced (its job file); false if it has
-// started meanwhile (409)
-async function put(j, ns) {
-  const p = await planFor(ns),
-    r = await fetch("/api/tasks/" + j.id + "/job", {
-      method: "PUT",
-      body: p.text,
-    });
-  if (r.status === 409) {
-    j.state = "running";
-    return false;
+// what the page sent for a task, kept per tab (a reload answers its
+// sweep and cuts its window with them): body, share keys, scores so far
+const keep = (j) =>
+  ss(
+    "t:" + cur + ":" + j.name,
+    JSON.stringify({ body: j.body, keys: j.keys, sharp: j.sharp, more: j.more }),
+  );
+const kept = (name) => {
+  try {
+    return JSON.parse(ss("t:" + cur + ":" + name) || "null");
+  } catch (e) {
+    return null;
   }
-  if (!r.ok) {
-    const o = await r.json().catch(() => ({}));
-    throw new Error(o.error || r.status + " " + r.statusText);
-  }
-  Object.assign(j, { frames: ns.slice(), groups: p.groups, dofs: p.dofs });
-  return true;
-}
+};
+const keysOf = (name) => {
+  const j = [...tk.values()].find((x) => x.name === name);
+  return (j && j.keys) || (kept(name) || {}).keys || null;
+};
 
-// the batch (SSE, a snapshot per change): its jobs' states; a job of
-// this strip that runs is followed; one that ended unseen is replayed
-// from its first line (the box keeps its lines) for its windows. After
-// a 507 the frames wait until a job leaves the queued|running set (ended
+// the queue (one event stream: "queue" snapshots, "session" changes, the
+// tasks' "line"s): this strip's tasks followed; a sweep waiting answered;
+// an ended task's frames that did not land to retry. After a 507 the
+// frames wait until a task leaves the queued|running|waiting set (ended
 // or dropped: a slot free), not for any snapshot
-function batchWatch() {
-  if (bes) bes.close();
-  bes = new EventSource("/api/batch/events");
-  bes.onmessage = (e) => onBatch(JSON.parse(e.data));
+function watchQ() {
+  if (es) es.close();
+  es = new EventSource("/api/tasks/events" + (tok ? "?token=" + tok : ""));
+  es.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)));
+  es.addEventListener("session", (e) => onSession(JSON.parse(e.data)));
+  es.addEventListener("line", (e) => {
+    const d = JSON.parse(e.data);
+    onLine(d.text, d.id);
+  });
 }
-const onBatch = (b) =>
+// the box's own troubles, on every screen
+const warn = (q) =>
+  ($("wn").textContent = [
+    q.is_park_failed
+      ? "the scanner could not park: no task starts until it does (the box tries again every 5 s)"
+      : "",
+    q.is_ledger_failed ? "the box cannot write its ledger (ledger.txt)" : "",
+  ]
+    .filter((x) => x)
+    .join(" · "));
+const onQueue = (q) =>
   (bq = bq
     .then(async () => {
       const s = cur,
-        top = Math.max(0, ...b.jobs.map((x) => x.id)),
-        now = new Set(b.jobs.filter((x) => !ended(x.state)).map((x) => x.id)),
+        top = Math.max(0, ...q.tasks.map((x) => x.id)),
+        now = new Set(q.tasks.filter((x) => !ended(x.state)).map((x) => x.id)),
         freed = [...live].some((id) => !now.has(id));
       live = now;
-      for (const x of b.jobs) if (x.strip === s) await adopt(x);
-      if (s !== cur) return;
-      for (const x of b.jobs) {
-        if (x.strip !== cur) continue;
-        const j = bj.get(x.id);
-        if (!j) continue;
-        j.state = x.state;
-        if (x.state === "running" && (!task || task.id !== x.id))
-          watch({ id: x.id, state: "running", strip: x.strip, op: x.op });
-        else if (ended(x.state) && !j.closed && !j.watched)
-          watch({ id: x.id, state: x.state, strip: x.strip, op: x.op });
+      warn(q);
+      if (!s || location.hash.slice(1, 3) !== "s=") return;
+      if (!ctl()) return viewerQ(q);
+      for (const x of q.tasks) {
+        if (x.strip !== s) continue;
+        let j = tk.get(x.id);
+        if (!j) {
+          const k = kept(x.name) || {};
+          j = {
+            id: x.id,
+            kind: x.kind,
+            op: x.kind === "preview" ? "preview" : "scan",
+            name: x.name,
+            state: x.state,
+            srv: x.state,
+            frames: x.frames,
+            body: k.body,
+            keys: k.keys,
+            sharp: k.sharp || [],
+            more: k.more || [],
+          };
+          tk.set(x.id, j);
+          // ended before this page saw it: its frames not landed to retry
+          // (a preview this page streams: its end is handled below)
+          if (ended(x.state) && !(x.kind === "preview" && sv.live)) {
+            j.closed = 1;
+            if (x.state !== "done")
+              for (const n of x.frames)
+                if (!landed.includes(n) && dec[n] === "confirmed")
+                  failed.add(n);
+            continue;
+          }
+        }
+        j.srv = x.state;
+        j.reason = x.reason;
+        j.crops = x.crops;
+        // the preview stays running here until its last line is fed
+        if (j.kind !== "preview" || !ended(x.state)) j.state = x.state;
+        if (/running|waiting/.test(x.state)) follow(j);
+        if (x.state === "waiting") answer(j);
+        if (ended(x.state) && !j.closed && !j.ending) {
+          j.ending = 1;
+          done(j);
+        }
       }
-      // queued jobs gone from the box (dropped); a snapshot older than a job
-      // just posted does not list it yet
-      for (const [id, j] of bj)
+      // queued tasks gone from the box (dropped elsewhere); a snapshot
+      // older than a task just posted does not list it yet
+      for (const [id, j] of tk)
         if (
           j.state === "queued" &&
           id < top &&
-          !b.jobs.some((x) => x.id === id)
+          !q.tasks.some((x) => x.id === id)
         )
-          bj.delete(id);
+          tk.delete(id);
       jobs();
       for (const f of frames) badge(f);
       if (full && freed) {
@@ -1551,51 +1603,71 @@ const onBatch = (b) =>
       }
     })
     .catch((e) => st(e.message, 1)));
+// another page took control: this one watches from now on
+function onSession(x) {
+  if (!ctl() || x.epoch === epoch) return;
+  tok = "";
+  ss("tok", "");
+  $("vw").hidden = false;
+  watchQ();
+  if (cur && location.hash.slice(1, 3) === "s=")
+    review(cur).then(() =>
+      st("another device took over the scanner: this page only watches", 1),
+    );
+}
+// a viewer: the strip's tasks and their progress (from the stream's
+// lines), never image data
+function viewer(q) {
+  st("another device controls the scanner: watching (Take over to control it)");
+  return onQueue(q);
+}
+function viewerQ(q) {
+  const t = $("jobs");
+  t.innerHTML = "<tr><th>Task</th><th>Frames</th><th>State</th></tr>";
+  tk.clear();
+  task = null;
+  for (const x of q.tasks) {
+    if (x.strip !== cur) continue;
+    const r = t.insertRow();
+    r.insertCell().textContent = x.kind + " " + x.name;
+    r.insertCell().textContent = x.frames.join(", ");
+    r.insertCell().textContent = x.state + (x.reason ? ": " + x.reason : "");
+    const j = Object.assign({ op: x.kind }, x);
+    tk.set(x.id, j);
+    if (/running|waiting/.test(x.state)) task = j;
+  }
+  $("stop").disabled = true;
+}
 
-// tasks: start (a preview), follow (SSE: a stream per job, from its
-// first line to its end), stop
-async function start(o) {
-  o.strip = cur;
-  const r = await api("/api/tasks", form(o));
-  $("pb").style.width = "0";
-  bj.set(r.id, {
-    id: r.id,
-    op: o.op,
-    state: "queued",
-    frames: [],
-    groups: {},
-    dofs: {},
-  });
-  watch({ id: r.id, state: "running", strip: cur, op: o.op });
+// a task the box works on now: its log, its frames scanning, Stop
+function follow(j) {
+  if (task !== j) {
+    $("log").textContent = "";
+    task = j;
+    fzReset();
+    $("pb").style.width = "0";
+  }
+  busy(true);
+  if (j.kind !== "preview") {
+    scanning = new Set(
+      j.frames.filter((n) => !landed.includes(n) || rescan.has(n)),
+    );
+    for (const f of frames) badge(f);
+  }
 }
 function busy(b) {
   $("stop").disabled = !b;
   $("again").hidden = true;
 }
-const ess = new Map();
-function watch(t) {
-  const j = bj.get(t.id);
-  if (t.state === "running") {
-    if (!task || task.id !== t.id) $("log").textContent = "";
-    task = t;
-    busy(true);
-  }
-  if (ess.has(t.id) || (j && j.watched)) return;
-  if (j) j.watched = 1;
-  const es = new EventSource("/api/tasks/" + t.id + "/events?since=0");
-  ess.set(t.id, es);
-  es.onmessage = (e) => onLine(e.data, t.id, t.op);
-  const end = () => {
-    es.close();
-    ess.delete(t.id);
-    const k = bj.get(t.id);
-    if (k && !k.exited) done(-1, t.id, t.op);
-  };
-  es.addEventListener("end", end);
-  es.addEventListener("gone", end);
-}
-function onLine(t, id, op) {
-  const mine = !!task && task.id === id;
+const what = (j) =>
+  j.kind === "preview"
+    ? "preview"
+    : "frame" + (j.frames.length > 1 ? "s " : " ") + j.frames.join(", ");
+const offsetsOf = (j) =>
+  j.body && j.body.focus.sweep ? j.body.focus.sweep.concat(j.more || []) : [];
+function onLine(t, id) {
+  const j = tk.get(id),
+    mine = !!j && task === j;
   if (mine) {
     const lg = $("log");
     lg.textContent += t + "\n";
@@ -1603,65 +1675,33 @@ function onLine(t, id, op) {
       lg.textContent = lg.textContent.slice(-15e3);
   }
   const w = t.split(" ");
-  if (w[0] !== "progress") {
-    if (t.startsWith("ftwebd exit")) {
-      const j = bj.get(id);
-      if (j) j.exited = 1;
-      done(+w[2], id, op);
-    }
-    return;
-  }
+  if (w[0] !== "progress") return;
   if (w[1] === "file") {
-    const m = t.match(/[\\/]([^\\/]+)[\\/](strip_(?:j\d+_)?win\d\d\.raw)$/);
-    if (m && m[1] === cur && op === "scan") land(m[2]);
+    const m = t.match(/[\\/]([^\\/]+)[\\/]([^\\/]+)\.raw$/);
+    if (m && m[1] === cur && WIN.test(m[2]) && ctl()) land(m[2]);
     return;
   }
-  if (!mine) return; // a job replayed after its end: its files only
-  if (w[1] === "begin") {
-    const j = bj.get(id);
-    if (j) {
-      groups = j.groups;
-      dofs = j.dofs;
-    }
-    run = { kind: w[2], n: +w[3] || 1, i: 1 };
-    fzReset();
-    st(
-      w[2] === "upload"
-        ? "the scanner was powered up: uploading its microcode first …"
-        : w[2] + " …",
-    );
-  } else if (w[1] === "unit") {
-    run.i = +w[3];
-    run.g = +w[4];
-    fzReset();
-    if (run.kind === "window") {
-      const g = +w[4];
-      scanning = new Set(
-        Object.keys(groups)
-          .filter((n) => groups[n] === g)
-          .map(Number)
-          .filter((n) => !landed.includes(n) || rescan.has(n)),
-      );
-      for (const f of frames) badge(f);
-      jobs();
-    }
-    st(run.kind + " " + run.i + "/" + run.n);
-  } else if (w[1] === "lines") {
+  if (!j || cur !== j.strip && j.strip !== undefined) return;
+  if (w[1] === "lines") {
     const [k, n] = w[2].split("/").map(Number);
-    $("pb").style.width =
-      (((run.i - 1 + k / n) / run.n) * 100).toFixed(1) + "%";
-    st(run.kind + " " + run.i + "/" + run.n + " · line " + k + "/" + n);
-    if (op === "preview") liveGrow(n);
-  } else if (/^(focus|focused|sharp)$/.test(w[1])) onFocus(w);
-  else if (w[1] === "end") {
-    if (w[2] === "ok") $("pb").style.width = "100%";
-    st(run.kind + " " + w[2], w[2] !== "ok");
+    $("pb").style.width = ((k / n) * 100).toFixed(1) + "%";
+    st(what(j) + " · line " + k + "/" + n);
+    if (j.kind === "preview" && ctl()) liveGrow(n);
+  } else if (w[1] === "focus") {
+    const o = offsetsOf(j)[+w[2] - 1];
+    st(
+      what(j) +
+        " · focusing · crop " +
+        w[2] +
+        (o === undefined ? "" : " at " + (o > 0 ? "+" : "") + o),
+    );
   }
 }
 let landQ = Promise.resolve();
 const land = (n) =>
   (landQ = landQ
     .then(async () => {
+      wins.add(n);
       const before = landed.slice(),
         was = new Set(rescan);
       await cut(n);
@@ -1675,97 +1715,206 @@ const land = (n) =>
       if (nw.includes(sel)) pick(sel);
     })
     .catch((e) => st(e.message, 1)));
-// a job's end, once its windows landed: its frames that did not land
-// (and were not only left unfetched) are to retry. A preview followed
-// here: its streamed frames sealed (else, a replay, the strip reloaded);
-// strip.job, if held back while a preview ran, written now
-async function done(code, id, op) {
+// a task's end, once its window landed: its frames that did not land
+// (and were not only left unfetched) are to retry. A preview: its
+// streamed frames sealed (else the strip from its files); strip.job, if
+// held back while the preview ran, written now
+async function done(j) {
   const s = cur,
-    mine = !!task && task.id === id;
-  if (mine) {
-    busy(false);
-    task.state = "done";
-  }
-  if (
-    mine &&
-    code !== 0 &&
-    /ft: (no microcode file|the microcode upload failed|the microcode did not answer)/.test(
-      $("log").textContent,
-    )
-  )
-    st(
-      "the scanner is in its loader (after a power-up) and its microcode upload failed: see the log (MICROCOD.3XX beside ft.exe, or ftwebd --microcode)",
-      1,
-    );
-  else if (mine && code !== 0 && !/stopped|ok/.test($("rst").textContent))
-    st("failed (exit " + code + "); see the log", 1);
+    mine = task === j;
+  if (mine) busy(false);
+  if (j.srv === "done") $("pb").style.width = "100%";
+  if (mine && j.srv === "failed")
+    st(what(j) + ": " + (j.reason || "failed") + "; see the log", 1);
+  else if (mine && j.srv === "done" && j.kind !== "preview")
+    st(what(j) + ": scanned");
   await landQ;
   if (s !== cur) return;
-  const j = bj.get(id);
-  if (j && !j.closed) {
-    j.closed = 1;
-    if (!ended(j.state)) j.state = code === 0 ? "done" : "failed";
-    for (const n of j.frames) {
-      scanning.delete(n);
-      if ((!landed.includes(n) || rescan.has(n)) && !unfetched.has(n))
-        failed.add(n);
-    }
-  }
-  if (op === "preview") {
-    if (mine) await previewDone(code === 0);
-    else await load();
-    noFile();
+  if (j.kind === "preview") {
+    await previewDone(j.srv === "done", j);
     maybeStart();
-  } else {
-    if (jobDirty) await putJob();
-    for (const f of frames) badge(f);
-    jobs();
-    maybeStart();
+    return;
   }
+  j.closed = 1;
+  j.state = j.srv;
+  for (const n of j.frames) {
+    scanning.delete(n);
+    if (
+      (!landed.includes(n) || rescan.has(n)) &&
+      !unfetched.has(n) &&
+      dec[n] === "confirmed"
+    )
+      failed.add(n);
+  }
+  if (jobDirty) await putJob();
+  for (const f of frames) badge(f);
+  jobs();
+  maybeStart();
 }
 
-// focus: ft's crops as the status, the frame and a sharpness plot; a
-// share window's peak shaded +-DOF95/2 (its frames' dof, ftw_dof95): how
-// far it may drift (or be carried) and stay at >= 95 % sharpness
+// a sweep task waiting (spec: the page answers it): its new crops
+// fetched and scored by the engine (ft's focus bracket, re-expressed),
+// the answer sent: an offset (the window scans; then strip.focus, this
+// strip's measured focus, and the scores to the ledger), more crops, or
+// no peak: the task deleted and said (no fallback to the curve)
+async function answer(j) {
+  if (j.answering || j.closed || j.answered) return;
+  const b = j.body;
+  if (!b || !b.focus.sweep)
+    return st(
+      what(j) +
+        ": its focus sweep waits for an answer this page cannot give (the sweep was sent from another page)",
+      1,
+    );
+  if ((j.crops || 0) <= j.sharp.length) return;
+  j.answering = 1;
+  const s = cur,
+    offs = offsetsOf(j),
+    win = b.window,
+    n = b.focus.sweep.length;
+  try {
+    await ft("sweepReset");
+    fz = [];
+    for (const [o, v] of j.sharp) {
+      await ft("sweepPoint", o, v == null ? NaN : v);
+      fz.push([o, v]);
+    }
+    for (let k = j.sharp.length + 1; k <= j.crops; k++) {
+      const f = F(j.name + "_f" + k + ".raw"),
+        [raw, cal, txt, faul] = await Promise.all([
+          get(f, 1),
+          get(f + ".cal", 1),
+          get(f + ".txt"),
+          get(f + ".faul", 1),
+        ]);
+      if (s !== cur) return;
+      if (!raw || !cal || !txt)
+        throw new Error(j.name + "_f" + k + ".raw: files missing");
+      const r = await ft("sweepAdd", offs[k - 1], raw, cal, txt, faul);
+      j.sharp.push([offs[k - 1], r.sharp]);
+      fz.push([offs[k - 1], r.sharp]);
+      plot();
+    }
+    keep(j);
+    const d = await ft("sweepDecide", n, win.ppi, win.bin),
+      P = "/api/tasks/" + j.id + "/focus";
+    if (d.offset != null) {
+      await api(P, { method: "PUT", body: JSON.stringify({ offset: d.offset }) });
+      j.answered = 1;
+      const h = j.dof ? Math.round(j.dof / 2) : 0;
+      fzAt = [d.offset, "", h];
+      plot();
+      st(
+        what(j) +
+          " · focus " +
+          (d.offset > 0 ? "+" : "") +
+          d.offset +
+          " (" +
+          (n < 5 ? "checked" : "measured") +
+          ")" +
+          (h ? " · DOF ±" + h + " steps" : ""),
+      );
+      await api(S("strip.focus"), {
+        method: "PUT",
+        body:
+          "offset = " +
+          d.offset +
+          "\nscale = " +
+          win.ppi * win.bin +
+          "\nwhen = " +
+          new Date().toISOString().slice(0, 19) +
+          "Z\n",
+      });
+      await stats(j, d.stats);
+      // the windows held behind this sweep: their offsets now
+      enqueue(todoFrames());
+    } else if (d.sweep) {
+      j.more = j.more.concat(d.sweep);
+      keep(j);
+      await api(P, { method: "PUT", body: JSON.stringify({ sweep: d.sweep }) });
+    } else {
+      j.nopeak = 1;
+      await stats(j, d.stats);
+      await api("/api/tasks/" + j.id, { method: "DELETE" });
+      st(
+        what(j) +
+          ": no focus peak (" +
+          d.none +
+          "): not scanned; Confirm sends them again",
+        1,
+      );
+    }
+  } catch (e) {
+    j.nopeak = 1;
+    st(what(j) + ": focus: " + e.message + ": not scanned", 1);
+    await api("/api/tasks/" + j.id, { method: "DELETE" }).catch(() => {});
+  } finally {
+    j.answering = 0;
+  }
+  // the next crops may have come while this answer was on its way
+  if (j.srv === "waiting" && !j.closed && !j.answered && !j.nopeak)
+    answer(j);
+}
+// a task's scores on its ledger line (once; held by the box until the
+// line is written)
+const stats = (j, t) =>
+  api("/api/ledger/" + j.id, {
+    method: "PUT",
+    body: JSON.stringify({ stats: t }),
+  }).catch((e) => st("ledger: " + e.message, 1));
+
+// an ended job's tasks (strip.resume, the box's): offered while the
+// strip is open; Restart sends them again as they were, then deletes the
+// file (the page's to delete)
+async function resumeOffer() {
+  const t = (await get(S("strip.resume"))) || "",
+    ls_ = t.split("\n").filter((l) => l);
+  $("rsm").hidden = !ls_.length;
+  $("rsm").textContent = "Restart from failed (" + ls_.length + ")";
+  $("rsm").onclick = () =>
+    (bq = bq
+      .then(async () => {
+        $("rsm").hidden = true;
+        for (const l of ls_) {
+          const b = JSON.parse(l),
+            o = await redo(cur, b.name).then(() => post("/api/tasks", b)),
+            j = {
+              id: o.id,
+              kind: b.kind,
+              op: b.kind === "preview" ? "preview" : "scan",
+              name: b.name,
+              state: "queued",
+              srv: "queued",
+              frames: b.frames || [],
+              body: b,
+              keys: null,
+              sharp: [],
+              more: [],
+            };
+          own(j);
+          for (const n of j.frames) failed.delete(n);
+          if (b.kind === "preview") {
+            liveReset();
+            await streamStart();
+          }
+        }
+        await api(S("strip.resume"), { method: "DELETE" });
+        st("restarted " + ls_.length + " task" + (ls_.length > 1 ? "s" : ""));
+        jobs();
+        for (const f of frames) badge(f);
+      })
+      .catch((e) => st("restart: " + e.message, 1)));
+}
+
+// focus: the crops' sharpness against their offsets and the offset
+// taken; a window's peak shaded +-DOF95/2 (its frames' dof, ftw_dof95):
+// how far it may drift and stay at >= 95 % sharpness
 let fz = [],
   fzAt = null;
 function fzReset() {
   fz = [];
   fzAt = null;
   $("fz").hidden = true;
-}
-function onFocus(w) {
-  const u = run.kind + " " + run.i + "/" + run.n + " · ";
-  if (w[1] === "focus")
-    st(
-      u +
-        "focusing" +
-        (w[4] ? " frame " + w[4] : "") +
-        " · crop " +
-        w[2] +
-        (w[6] ? " at " + w[6] : ""),
-    );
-  else if (w[1] === "sharp") {
-    fz.push([+w[2], +w[3]]);
-    plot();
-  } else {
-    const h =
-      run.kind === "window" && w[3] !== "none" && dofs[run.g]
-        ? Math.round(dofs[run.g] / 2)
-        : 0;
-    fzAt = [+w[2], w[2] + " " + w[3], h];
-    st(
-      u +
-        (w[3] === "carried"
-          ? "focus " + w[2] + " carried: no crops"
-          : w[3] === "none"
-            ? "no focus peak: " + w[2] + " as it was"
-            : "focus " + w[2] + " (" + w[3] + ")") +
-        (h ? " · DOF ±" + h + " steps" : ""),
-      w[3] === "none",
-    );
-    plot();
-  }
 }
 function plot() {
   const c = $("fz"),
@@ -2059,16 +2208,23 @@ function wire() {
   };
   $("stop").onclick = async () => {
     try {
-      await api("/api/tasks/" + task.id + "/stop", { method: "POST" });
+      await api("/api/tasks/" + task.id, { method: "DELETE" });
       cancelStart();
-      st("stopping at the next line …");
+      st("stopping …");
     } catch (e) {
       st(e.message, 1);
     }
   };
   $("again").onclick = async () => {
     try {
-      await start({ op: "preview", film: filmOf(emOf()) });
+      await redo(cur, "strip");
+      await post("/api/tasks", {
+        strip: cur,
+        kind: "preview",
+        name: "strip",
+        then: "wait",
+      });
+      $("pb").style.width = "0";
       liveReset();
       await streamStart();
     } catch (e) {

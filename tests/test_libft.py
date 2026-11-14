@@ -217,21 +217,48 @@ def test_build_bat_links(tmp_path):
     assert not missing, f"build.bat lacks the sources of {sorted(missing)}"
 
 
+def _libft_defining(archive, libft_src):
+    """the libft units that define an ft_ symbol archive leaves undefined"""
+    def nm(*args):
+        r = subprocess.run(["nm", *args], capture_output=True, text=True,
+                           check=True)
+        return r.stdout.splitlines()
+    wanted = {l.split()[-1] for l in nm("-u", str(archive))
+              if l.split() and l.split()[-1].startswith("ft_")}
+    member, stems = None, set()
+    for l in nm("--defined-only", str(LIBFT / "libft.a")):
+        if l.endswith(".o:"):
+            member = l[:-3]
+        elif l.split() and l.split()[-1] in wanted:
+            stems.add(member)
+    return {s for s in libft_src if s.stem in stems}
+
+
 @needs_nm
 def test_server_build_bat_links(tmp_path):
-    """sancho/server/build.bat: the Makefile's files (proc_win.c for
-    proc_posix.c) and the libft units ftwebd links; and that list links"""
+    """sancho/server/build.bat: the Makefile's files, Sancho's (both lists
+    of sancho/sources.mk: ftwebd links libsancho.a there), ftio's Windows
+    side for the POSIX one, and the libft units ftwebd links; and that
+    list links"""
     lines = _bat_lines(SERVER_BAT, " ftwebd.c ")
-    assert len(lines) == 1   # mingw only
+    assert len(lines) == 1   # mingw only (pthreads, dirent)
     bat = _bat_files(SERVER_BAT, lines[0])
-    make_src = _make_list(SERVER, "SRC")
-    assert SERVER / "proc_posix.c" in make_src
+    sancho = ROOT / "sancho"
+    r = subprocess.run(["make", "-C", str(sancho), "libsancho.a"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    units = (_make_list(sancho, "SANCHO_UNITS") |
+             _make_list(sancho, "SANCHO_HOST_UNITS"))
+    win = {FTIO / "io_scsi_win.c", FTIO / "io_host_win.c"}
     libft_src = _make_list(LIBFT, "SRC")
     _assert_same("sancho/server/build.bat", bat - libft_src,
-                 (make_src - {SERVER / "proc_posix.c"}) |
-                 {SERVER / "proc_win.c"})
+                 _make_list(SERVER, "SRC") | units | win)
+    # the units ftwebd's link pulls, and those every Sancho unit on the
+    # line needs (a .c on the line is linked whole, used or not)
     _assert_same("sancho/server/build.bat", bat & libft_src,
-                 _libft_linked(SERVER, "ftwebd", tmp_path))
+                 _libft_linked(SERVER, "ftwebd", tmp_path) |
+                 _libft_defining(sancho / "libsancho.a", libft_src))
     own = {f for f in bat if f.parent == SERVER}
-    missing = _check_links(tmp_path, bat - own, own)
+    scanned = own | win
+    missing = _check_links(tmp_path, bat - scanned, scanned)
     assert not missing, f"build.bat lacks the sources of {sorted(missing)}"

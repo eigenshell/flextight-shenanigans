@@ -167,6 +167,52 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n);
  * store-only zip -> out */
 int ftw_zip(ftw* w, const char* base);
 
+/* ------------------------------------------------------------ queue */
+
+/* The plan's windows (ftw_plan or ftw_plan_load: every group with an
+ * included frame not yet done) as the scanner queue's tasks, in the JSON
+ * ftwebd's POST /api/tasks takes: window in integer micrometres (the mm
+ * rounded here, once), ppi an integer, the group's bin, its frames, a
+ * name stable for the same window ("w<frames>_h<hash>": the frames, then
+ * FNV-1a 32 of the window's numbers), then "wait". kind: "share" or
+ * "archive". focus, focus_n: strip.focus ("offset = N", "scale = S",
+ * "when = ...": the strip's last measured offset; NULL/0: none). The
+ * focus is cli_scan_share's rule: the saved offset when the window's
+ * scale (ppi x bin) is at most FT_SHARE_FOCUS_RECHECK x the saved one; a
+ * 3-crop sweep centred on it when above; a 5-crop sweep centred on the
+ * curve when none is saved (ft_get_share_focus_step apart, inside
+ * +-FT_BRACKET_MAX_STEPS or the sweep's own span) on a 1 mm band at the
+ * group's first frame that leaves FT_FOCUS_W_MIN_MM across.
+ * -> out: [{"task":{...},"keys":"<share keys>","scale","step","n"}] with
+ * "none":"<why>" instead of "task" for a window no focus can be planned
+ * for; the window count. keys: what ft scan --job appended to a
+ * window's .txt (ft_write_share_metadata): ftw_cut needs them. */
+int ftw_tasks(ftw* w, const char* strip, const char* kind, const char* focus,
+              size_t focus_n);
+/* The share keys for a landed window by its frames (the base job's
+ * boxes; share = px): ftw_tasks' keys for a window the plan no longer
+ * holds. -> out: the text. */
+int ftw_share_keys(ftw* w, const int* frames, int n, double px);
+/* A focus sweep scored (the page's half of a sweep task): reset, then
+ * each crop: ftw_sweep_add with its files (<name>_f<k>.raw, .cal, .faul
+ * or NULL/0, .txt: px, x, bin read there) as ft's focus bracket read
+ * them (flat field, faulty pixels at x, the colour rows realigned,
+ * ft_measure_green_sharpness), or ftw_sweep_point with a score;
+ * out: {"sharp"}. ftw_sweep_decide: the first sweep had n crops, at ppi
+ * and bin: cli_focus_bracket's rule with one follow-up: out
+ * {"offset":N} (ft_find_peak's top, rounded) | {"sweep":[..]} (the peak
+ * at an end of the first sweep: the offsets not yet scanned of a sweep
+ * of n centred there) | {"none":"<why>"} (a flat response, under 3 %, no
+ * peak, or the peak still at an end after the follow-up); each with
+ * "stats" (the scores, for the ledger) and "step". Returns 0 or -1. */
+int ftw_sweep_reset(ftw* w);
+int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
+                  size_t raw_n, const unsigned short* cal, size_t cal_n,
+                  const char* faul, size_t faul_n, const char* meta,
+                  size_t meta_n);
+int ftw_sweep_point(ftw* w, double offset, double sharpness);
+int ftw_sweep_decide(ftw* w, int n, double ppi, int bin);
+
 /* the page's heap */
 void* ftw_alloc(size_t n);
 void ftw_release(void* p);

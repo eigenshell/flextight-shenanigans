@@ -8,7 +8,7 @@ line=$(tr -d '\r' < build.bat | grep -v '^REM' |
        grep -m1 'i686-w64-mingw32-gcc ' | sed 's/^ *//')
 [ -n "$line" ] || { echo "build_mingw: no mingw line in build.bat" >&2; exit 1; }
 line=$(printf '%s\n' "$line" |
-       sed -e 's|%LIBFT%|../libft|g' -e 's|%DETAIL%|../libft/host|g' \
+       sed -e 's|%LIBFT%|../libft|g' \
            -e 's|%FTIO%|../ftio|g' -e 's|%SANCHO%|../sancho|g' \
            -e 's|\\|/|g' \
            -e "s|^i686-w64-mingw32-gcc |${MINGW_CC:-i686-w64-mingw32-gcc} |")

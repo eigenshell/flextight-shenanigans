@@ -113,6 +113,8 @@ const ops = {
       X.ftw_release(p);
     }
   },
+  // the plan's text, else the base job's (strip.preview.job)
+  jobText: () => (ok(X.ftw_job_text(w)), text()),
   jobJson: t => withPut([t || null], p => (ok(X.ftw_job_json(w, p, t ? enc.encode(t).length : 0)), JSON.parse(text()))),
   // a crop: box [x, y, w, h] in the preview's pixels -> the base job's text
   frameBox(f, box, meta) {
@@ -173,6 +175,32 @@ const ops = {
   streamEnd: () => (ok(X.ftw_stream_end(w)), JSON.parse(text())),
   // a job the page wrote (strip.job): its windows onto the stream's frames
   streamWindows: t => withPut([t], p => ok(X.ftw_stream_windows(w, p, enc.encode(t).length))),
+  // the plan's windows as the queue's tasks (kind share|archive, focus:
+  // strip.focus or null) -> [{task | none, name, keys, scale, step, n}]
+  tasks: (strip, kind, focus) =>
+    withPut([strip, kind, focus || null], (ps, pk, pf) =>
+      (ok(X.ftw_tasks(w, ps, pk, pf, focus ? enc.encode(focus).length : 0)), JSON.parse(text()))),
+  // a landed window's share keys by its frames (share px)
+  shareKeys(frames, px) {
+    const p = X.ftw_alloc(frames.length * 4);
+    try {
+      new Int32Array(M.buffer, p, frames.length).set(frames);
+      return (ok(X.ftw_share_keys(w, p, frames.length, px)), text());
+    } finally {
+      X.ftw_release(p);
+    }
+  },
+  // a focus sweep: reset, each crop (offset, raw, .cal, .txt, .faul or
+  // null) -> {sharp}, then the decision (the first sweep's n, ppi, bin)
+  // -> {offset} | {sweep} | {none}, with stats and step
+  sweepReset: () => (X.ftw_sweep_reset(w), null),
+  sweepAdd(offset, raw, cal, meta, faul) {
+    return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) =>
+      (ok(X.ftw_sweep_add(w, offset, pr, raw.length, pc, cal.length, pf,
+                          faul ? faul.length : 0, pm, meta.length)), JSON.parse(text())));
+  },
+  sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
+  sweepDecide: (n, ppi, bin) => (ok(X.ftw_sweep_decide(w, n, ppi, bin)), JSON.parse(text())),
   jpeg: f =>(ok(X.ftw_jpeg(w, f)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
   zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
 };

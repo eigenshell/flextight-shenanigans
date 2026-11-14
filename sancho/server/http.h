@@ -14,6 +14,8 @@ typedef int sock_t;
 #endif
 
 #define HTTP_BODY_MAX (256 * 1024) /* job and .print files are a few KB */
+/* a session token at its longest, NUL included (Sancho's are 32 hex) */
+#define HTTP_TOKEN_MAX 72
 
 typedef struct {
   sock_t s;
@@ -22,8 +24,10 @@ typedef struct {
   char query[512]; /* raw */
   char last_event_id[24];
   char if_none_match[48];
-  long range_from; /* Range: bytes=N- ; -1 = none */
-  char* body;      /* NUL-terminated, malloc'd (or NULL) */
+  long range_from;            /* Range: bytes=N- ; -1 = none */
+  char token[HTTP_TOKEN_MAX]; /* X-Sancho-Token, else the query's
+                                 token= (EventSource); "" = none */
+  char* body;                 /* NUL-terminated, malloc'd (or NULL) */
   size_t nbody;
 } http_req;
 
@@ -55,6 +59,11 @@ void http_file_from(sock_t s, const char* path, long from);
 void http_static(sock_t s, const char* path, const char* inm);
 /* starts an event stream (text/event-stream, no length) */
 int http_sse_head(sock_t s);
+/* an event stream's socket gives up on a peer that stopped answering:
+ * a send blocked limit_ms fails, and data unacknowledged for limit_ms
+ * breaks the connection (Linux TCP_USER_TIMEOUT, Windows TCP_MAXRT),
+ * so a dead Wi-Fi client's stream ends within about two keep-alives */
+void http_sse_limits(sock_t s, unsigned long limit_ms);
 
 /* key's value from a=1&b=2 (query or form body), URL-decoded; 0 or -1 */
 int http_param(const char* qs, const char* key, char* out, size_t n);

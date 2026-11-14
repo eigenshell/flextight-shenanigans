@@ -1,22 +1,25 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The web page (quixote/www): its worker (ftweb.js, the engine's
 wasm behind messages) under node, and the whole page end to end in a
-headless Chromium against ftwebd and the fake ft: the JPEGs it
-downloads are ftdev cut + ftdev print --roll's, byte for byte. Skipped
-without the wasi-sdk, node >= 22 (and Chromium for the end-to-end)."""
+headless Chromium against ftwebd on its fake scanner (ftwebd_fake): the
+session, one task per window, the focus sweeps the page answers, the
+viewer, take over and restart from failed; the JPEGs it downloads are
+ftdev cut + ftdev print --roll's, byte for byte. Skipped without the
+wasi-sdk, node >= 22 (and Chromium for the end-to-end)."""
 import json
 import re
 import shutil
 import socket
 import subprocess
 import threading
+import time
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from tests.test_ftweb import (FTWEB, LENS_2P, LENS_P, NODE, PPIS, WASI_SDK,
-                               dof95, make)
+from tests.test_ftweb import (FTWEB, LENS_2P, LENS_P, NODE, PPIS, SIZES,
+                               WASI_SDK, dof95, make)
 from tests.test_ftwebd import Server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,7 +38,7 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def built():
     make("-C", ROOT / "quixote" / "engine", "www", "WASI_SDK=%s" % WASI_SDK)
-    make("-C", ROOT / "sancho" / "server")
+    make("-C", ROOT / "sancho" / "server", "ftwebd_fake")
     make("-C", ROOT / "ftdev")
     make("-C", ROOT / "libft", "test/window_dump")
     return WWW / "ftweb.wasm"
@@ -310,12 +313,13 @@ def test_worker_resolutions_and_holders(built, tmp_path):
 BASE_D = (0.21, 0.40, 0.60)          # an orange mask: D r g b
 
 
-def preview_files(d, boxes, px=666, lines=4797):
+def preview_files(d, boxes, px=666, lines=4797, dark=400.0, white=14000.0):
     """a synthetic standard preview (strip.raw, .cal, .txt) of the
     preview job's frames: film base outside, each frame dense (a
-    negative's highlight) along its first half, thin along its second"""
+    negative's highlight) along its first half, thin along its second.
+    dark, white: the calibration's counts (the fake scanner's: 300,
+    5000)"""
     import numpy as np
-    dark, white = 400.0, 14000.0
     dens = np.zeros((lines, px, 3))
     dens[:] = BASE_D
     for b in boxes:
@@ -509,13 +513,55 @@ def test_worker_stream_grid(built, tmp_path):
         assert abs(f["x"] - (b["x"] - 6.2)) < 4
 
 
+def test_worker_tasks_and_sweep(built, tmp_path):
+    """the queue's tasks, a landed window's keys and a sweep's answer
+    through the page's worker (the wasm) are the native engine's
+    (tests/test_ftweb.py pins those)"""
+    pv = (FIX / "preview.job").read_text()
+    focus = "offset = -620\nscale = 1600\n"
+    rep = worker(tmp_path, [
+        {"op": "job", "a": [pv]},
+        {"op": "plan", "a": [list(SIZES)]},
+        {"op": "tasks", "a": ["webtest", "share", None]},
+        {"op": "tasks", "a": ["webtest", "share", focus]},
+        {"op": "tasks", "a": ["webtest", "scan", None]},
+        {"op": "shareKeys", "a": [[1, 2], 2450]},
+        {"op": "sweepReset"},
+        {"op": "sweepPoint", "a": [-4300, 0.10]},
+        {"op": "sweepPoint", "a": [-2150, 0.20]},
+        {"op": "sweepPoint", "a": [0, 0.30]},
+        {"op": "sweepPoint", "a": [2150, 0.25]},
+        {"op": "sweepPoint", "a": [4300, 0.15]},
+        {"op": "sweepDecide", "a": [5, 1729, 1]},
+    ])
+    run = lambda *a: subprocess.run([str(FTWEB / "ftweb_cli"), *map(str, a)],
+                                    capture_output=True, text=True).stdout
+    (tmp_path / "f").write_text(focus)
+    job = FIX / "preview.job"
+    assert rep[2]["r"] == json.loads(run("--tasks", job, "webtest", "share",
+                                         "-", "-", *SIZES))
+    assert rep[3]["r"] == json.loads(run("--tasks", job, "webtest", "share",
+                                         tmp_path / "f", "-", *SIZES))
+    assert rep[4] == {"err": "tasks: kind is share or archive"}
+    assert rep[5]["r"] == run("--keys", job, 2450, 1, 2)
+    assert rep[12]["r"] == {"offset": 358, "peak": 358.333, "step": 2150,
+                            "stats": "sharp=-4300:0.1000,-2150:0.2000,"
+                                     "0:0.3000,2150:0.2500,4300:0.1500"}
+
+
 class Proxy:
     """a TCP pipe in front of ftwebd (one request per connection, as
-    ftwebd answers), the box's slow Wi-Fi breaking: rule(head) -> None
-    (passed), or n: the answer cut after n bytes (0: the connection
-    dropped unanswered). GET /_proxy/open (from the page) sets .open"""
+    ftwebd answers), the box's slow Wi-Fi breaking. rule(proxy, head) ->
+    None (passed) or a list of what to do first, in order: ("hold", path)
+    waits while the file exists (at most 25 s: the box fails a sweep
+    after 30 s without an answer), ("delay", s) waits s, ("crop", a)
+    answers with the upstream's bytes replaced by a focus crop of
+    amplitude a (its sharpness grows with a), ("cut", n) the answer cut
+    after n bytes (0: the connection dropped unanswered). GET
+    /_proxy/open (from the page) sets .open"""
     def __init__(self, port, rule):
         self.up, self.rule, self.open, self.cut = port, rule, False, []
+        self.heads = []
         self.ls = socket.create_server(("127.0.0.1", 0))
         self.port = self.ls.getsockname()[1]
         threading.Thread(target=self.loop, daemon=True).start()
@@ -536,13 +582,24 @@ class Proxy:
                 return c.close()
             data += d
         head = data.split(b"\r\n\r\n")[0].decode("latin-1")
+        self.heads.append(head.split("\r\n")[0])
         if head.startswith("GET /_proxy/open "):
             self.open = True
             c.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
             return c.close()
-        n = self.rule(self, head)
-        if n is not None:
-            self.cut.append((head.split("\r\n")[0], n))
+        n, amp = None, None
+        for what, v in self.rule(self, head) or []:
+            if what == "hold":
+                t0 = time.time()
+                while Path(v).exists() and time.time() - t0 < 25:
+                    time.sleep(0.05)
+            elif what == "delay":
+                time.sleep(v)
+            elif what == "crop":
+                amp = v
+            elif what == "cut":
+                n = v
+                self.cut.append((head.split("\r\n")[0], n))
         if n == 0:
             return c.close()
         u = socket.create_connection(("127.0.0.1", self.up))
@@ -558,17 +615,23 @@ class Proxy:
             except OSError:
                 pass
         threading.Thread(target=up, daemon=True).start()
-        sent = 0
+        sent, whole = 0, b""
         try:
             while True:
                 d = u.recv(65536)
                 if not d:
                     break
+                if amp is not None:
+                    whole += d
+                    continue
                 if n is not None and sent + len(d) >= n:
                     c.sendall(d[:n - sent])
                     break
                 c.sendall(d)
                 sent += len(d)
+            if amp is not None:
+                h, _, body = whole.partition(b"\r\n\r\n")
+                c.sendall(h + b"\r\n\r\n" + crop_bytes(len(body), amp))
         except OSError:
             pass
         for x in (u, c):
@@ -582,190 +645,301 @@ class Proxy:
         self.ls.close()
 
 
-def run_page(built, tmp_path, rule=None, mode="full", preview_delay=0.12):
-    """the page in Chromium: landing (2450 ppi), SCAN, the live bar, the
-    review by keys while the preview streams (qwerty on frame 1, confirmed
-    before the preview ends; dvorak on frame 2 with a name), a crop
-    dragged on frame 3, 4 and 5 skipped, 6 (half) refused: the scan
-    starts by itself; Download and All; then a crop on a scanned frame:
-    the dialog, R, its rescan. rule: a Proxy's between page and box;
-    mode "fail": the scan's window does not come, then does; "replay": a
-    reload and Stop while the preview runs. preview_delay: seconds per
-    preview progress line (96 lines)"""
+def crop_bytes(n, amp):
+    """a focus crop's raw (n bytes of 16-bit RGB) as the box would send
+    it: stripes 4 samples wide, 2650 +- amp counts (the fake scanner's
+    dark 300 and white 5000 around them): the larger amp, the sharper"""
+    import numpy as np
+    i = np.arange(n // 2)
+    v = 2650 + amp * (2 * ((i // 3 // 4) % 2) - 1)
+    return v.astype("<u2").tobytes()
+
+
+# the preview's raw paced: each Range reply of strip.raw waits this long
+# (the fake scanner writes it in a moment; the page streams it as the
+# box's Wi-Fi would)
+PACE = 0.3
+# a focus crop's amplitude by its number: the first sweep (5 crops)
+# rising to its end, the follow-up (crops 6, 7) peaking at 6 between two
+# equal ones: the parabola's top is crop 6's offset exactly
+AMP = {1: 100, 2: 200, 3: 300, 4: 400, 5: 500, 6: 600, 7: 500, 8: 400}
+RAW = re.compile(r"GET /api/strips/[^/ ]+/files/strip\.raw ")
+CROP = re.compile(r"GET /api/strips/[^/ ]+/files/\S+_f(\d+)\.raw ")
+WIN = re.compile(r"GET /api/strips/[^/ ]+/files/w[\d.]+_h[0-9a-f]{8}"
+                 r"(_g\d+)?\.raw ")
+
+
+def page_rule(rule, hold, crops):
+    """the pacing and the crops, after a test's own rule"""
+    def r(px, head):
+        a = rule(px, head) if rule else None
+        if a is not None:
+            return a
+        if RAW.match(head) and re.search(r"(?im)^range:", head):
+            return [("delay", PACE)]
+        m = CROP.match(head)
+        if m:
+            return [("hold", hold)] + \
+                ([("crop", AMP[int(m.group(1))])] if crops else [])
+        return None
+    return r
+
+
+def run_page(built, tmp_path, mode, rule=None, crops=True):
+    """the page in Chromium (page_e2e.mjs, mode) against ftwebd_fake,
+    whose scans read the synthetic preview's raw (FTIO_FAKE_IMAGE), through
+    the proxy: rule first, then the pacing and (crops) the focus crops'
+    peak"""
     pytest.importorskip("numpy")
     meta = "px=666\nx=2\nbin=12\n"
     boxes = worker(tmp_path, [
         {"op": "job", "a": [(FIX / "preview.job").read_text()]},
         {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
     (tmp_path / "pv").mkdir()
-    preview_files(tmp_path / "pv", boxes)
-    win = tmp_path / "wd" / "win"
-    win.parent.mkdir()
-    subprocess.run([str(ROOT / "libft" / "test" / "window_dump"), str(win)],
-                   check=True)
+    raw, _, _ = preview_files(tmp_path / "pv", boxes, dark=300.0,
+                              white=5000.0)
     box = tmp_path / "box"
     box.mkdir()
     dl = tmp_path / "dl"
     dl.mkdir()
     hold = tmp_path / "hold"
-    srv = Server(ROOT / "sancho" / "server" / "ftwebd", box, 0.03,
-                 env={"FAKE_FT_WINDOW": str(win),
-                      "FAKE_FT_PREVIEW": str(tmp_path / "pv" / "strip"),
-                      "FAKE_FT_HOLD": str(hold),
-                      "FAKE_FT_PREVIEW_DELAY": str(preview_delay)})
-    px = Proxy(srv.port, rule) if rule else None
+    srv = Server(ROOT / "sancho" / "server" / "ftwebd_fake", box,
+                 env={"FTIO_FAKE_IMAGE": str(raw)}, alive_ms=30000)
+    px = Proxy(srv.port, page_rule(rule, hold, crops))
     try:
         r = subprocess.run([NODE, "--no-warnings", str(FIX / "page_e2e.mjs"),
-                            CHROME, "http://127.0.0.1:%d/" %
-                            (px or srv).port, str(dl), mode, str(hold)],
-                           capture_output=True, text=True, timeout=300)
+                            CHROME, "http://127.0.0.1:%d/" % px.port,
+                            str(dl), mode, str(hold)],
+                           capture_output=True, text=True, timeout=600)
     finally:
-        if px:
-            px.close()
+        px.close()
         hold.unlink(missing_ok=True)
         srv.close()
-    assert r.returncode == 0, r.stderr[-4000:]
+    assert r.returncode == 0, r.stderr[-3000:] + "\n---\n" + \
+        srv.output()[-1500:]
     out = json.loads(r.stdout)
-    out["cut"] = px.cut if px else []
+    out["cut"] = px.cut
+    out["heads"] = px.heads
     return out, box, dl
 
 
-@pytest.mark.skipif(CHROME is None, reason="needs Chromium")
-def test_page_end_to_end(built, tmp_path):
-    check_end_to_end(tmp_path, *run_page(built, tmp_path))
+def ledger_line(ledger, name):
+    return next(l for l in ledger.splitlines() if " name=%s " % name in l)
 
 
-@pytest.mark.skipif(CHROME is None, reason="needs Chromium")
-def test_page_stream_replays_and_stops(built, tmp_path):
-    """frame 1 clicked and confirmed while the preview runs; the page
-    reloaded mid-preview replays the raw from its start: the same frame 1,
-    its decision and click re-attached by number; Stop: the sealed frames
-    stay (the open run dropped) and strip.job holds them; the box keeps
-    no strip.preview.job of a stopped preview"""
-    out, box, _ = run_page(built, tmp_path, mode="replay", preview_delay=0.25)
-    assert out["mid"]["running"] and out["confirmedMid"]
-    assert out["f1After"] == out["f1Mid"]
-    assert out["state1"] == "confirmed" and out["clicks1"] == [1, 0, 0, 0]
-    assert 2 <= out["nf"] < 6 and out["thumbsN"] == out["nf"]
-    assert re.findall(r"^\[frame (\d+)\]", out["job"], re.M) == \
-        [str(n) for n in range(1, out["nf"] + 1)]
-    assert out["pvJob"] == 404
-    log = [json.loads(l) for l in (box / "fake_ft.log").read_text()
-           .splitlines()]
-    assert [a[0] for a in log] == ["frames"]
+needs_chrome = pytest.mark.skipif(CHROME is None, reason="needs Chromium")
 
 
-WIN = re.compile(r"GET /api/strips/[^/ ]+/files/strip_j\d+_win01\.raw ")
+@pytest.fixture(scope="module")
+def full(built, tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("full")
+    return (tmp,) + run_page(built, tmp, "full")
+
+
+@needs_chrome
+def test_page_end_to_end(full):
+    check_end_to_end(*full)
+
+
+@needs_chrome
+def test_page_answers_a_sweep(full):
+    """window {1, 2, 3} with nothing saved: a 5-crop sweep; the crops rise
+    to its end, so the page asks one more sweep beyond it (crops 6 and
+    7), whose top (crop 6, between two equal ones) is the offset it
+    answers; then strip.focus and the scores on the task's ledger line;
+    window {5} waited for that answer and carries the offset (its scale
+    within 1.25 x)"""
+    _, out, box, _ = full
+    t1, t2 = out["tasks"][:2]
+    sweep = t1["body"]["focus"]["sweep"]
+    assert len(sweep) == 5 and t1["body"]["frames"] == [1, 2, 3]
+    step = sweep[1] - sweep[0]
+    six = sweep[4] + step
+    line = ledger_line(out["ledger"], t1["name"])
+    assert " offset=%d " % six in line
+    assert " sweep=%s,%d,%d " % (",".join(map(str, sweep)), six,
+                                 six + step) in line
+    st = re.search(r' stats="sharp=([^"]+)"', line).group(1).split(",")
+    assert [int(x.split(":")[0]) for x in st] == sweep + [six, six + step]
+    w = t1["body"]["window"]
+    assert out["focusFile"].startswith("offset = %d\nscale = %d\nwhen = " %
+                                       (six, w["ppi"] * w["bin"]))
+    assert re.fullmatch(r"offset = -?\d+\nscale = \d+\nwhen = "
+                        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n", out["focusFile"])
+    assert t2["body"]["focus"] == {"offset": six}
+    assert t2["body"]["frames"] == [5]
+    # crop 8 was never asked for (at most 8 a task; 7 here)
+    assert not any(re.search(r"_f8\.raw ", h) for h in out["heads"])
 
 
 def broken(px, head):
-    """the window's first GET (the whole file) cut after 3 MB, the next
-    (the resume) dropped unanswered; the rest through"""
+    """the first window's first GET (the whole file) cut after 3 MB, the
+    next (the resume) dropped unanswered; the rest through"""
     if not WIN.match(head):
         return None
     px.n = getattr(px, "n", 0) + 1
-    return {1: 3 << 20, 2: 0}.get(px.n)
+    n = {1: 3 << 20, 2: 0}.get(px.n)
+    return None if n is None else [("cut", n)]
 
 
-@pytest.mark.skipif(CHROME is None, reason="needs Chromium")
+@needs_chrome
 def test_page_resumes_a_broken_transfer(built, tmp_path):
     """the box's Wi-Fi breaks while the page fetches a window (hundreds
     of MB at ~100 KB/s on the box): the page goes on from the bytes it
     has (Range), and its prints are the CLI's as before"""
-    out, box, dl = run_page(built, tmp_path, broken)
+    out, box, dl = run_page(built, tmp_path, "full", broken)
     assert [n for _, n in out["cut"]] == [3 << 20, 0]
     check_end_to_end(tmp_path, out, box, dl)
 
 
-@pytest.mark.skipif(CHROME is None, reason="needs Chromium")
+@needs_chrome
+def test_page_stream_replays(built, tmp_path):
+    """frame 1 clicked and confirmed while the preview streams; the page
+    reloaded meanwhile replays the raw from its start: the same frame 1,
+    its decision and click re-attached by number; the preview's end: six
+    frames, strip.job the page's, strip.preview.job the stream's (none
+    before the end)"""
+    out, box, _ = run_page(built, tmp_path, "replay")
+    assert out["mid"]["open"] and out["mid"]["frames"] < 6
+    assert out["confirmedMid"] and out["pvJobMid"] == 404
+    assert out["f1After"] == out["f1Mid"] == out["f1End"]
+    assert out["state1"] == "confirmed" and out["clicks1"] == [1, 0, 0, 0]
+    assert out["nf"] == out["thumbsN"] == 6
+    assert re.findall(r"^\[frame (\d+)\]", out["job"], re.M) == \
+        [str(n) for n in range(1, 7)]
+    assert re.findall(r"^\[frame (\d+)\]", out["pvJob"], re.M) == \
+        [str(n) for n in range(1, 7)]
+    assert (box / "strips" / out["strip"] / "strip.preview.job").read_text() \
+        == out["pvJob"]
+    # nothing was scanned: no window task
+    assert not list((box / "strips" / out["strip"]).glob("w*.raw"))
+
+
+@needs_chrome
 def test_page_batch_queue(built, tmp_path):
-    """the first confirm starts a job; frames confirmed while it scans
-    collect into the next job (the batch's tail, re-planned by PUT while
-    it is queued), which runs after it"""
-    out, box, dl = run_page(built, tmp_path, mode="batch")
+    """one task per window: a sweep held waiting and stopped (its frame
+    to retry); with a saved focus, windows carry it; frames confirmed
+    while another task holds the queue's head queue up, each its own
+    window; unconfirm drops a queued window and sends its other frames
+    again (re-planned, another name); a reload rebuilds the queue from
+    the box; Clear drops the queued ones (to retry); the rest lands"""
+    out, box, dl = run_page(built, tmp_path, "batch")
     s = out["strip"]
-    # a full batch (507): re-armed once a job ended, not by every snapshot
-    assert out["rearm"] == [[0, 0, 1, 1], 0]
-    # adopted jobs: a failed fetch tried again; an ended job without its
-    # file leaves its confirmed frames to retry
-    assert out["adopt"] == [False, True, "retry", []]
-    assert out["first"] == [[2, "running", [1]]]
-    assert out["jobs"] == [[2, "running", [1]], [3, "queued", [2, 3]]]
-    inc = dict(re.findall(r"\[frame (\d)\]\ntype = \w+\ninclude = (\w+)",
-                          out["tailJob"]))
-    assert inc == {"1": "no", "2": "yes", "3": "yes", "4": "no", "5": "no",
-                   "6": "no"}
-    assert out["badges"] == ["scanning", "queued", "queued"]
-    # unconfirm: a queued frame out of its job (PUT), the job's last
-    # frame out drops it (DELETE); a frame of the running job cannot
-    # (Skip disabled, Stop offered)
-    inc = dict(re.findall(r"\[frame (\d)\]\ntype = \w+\ninclude = (\w+)",
-                          out["tailAfter"]))
-    assert (inc["2"], inc["3"]) == ("yes", "no")
-    assert out["badge3"] == "pending"
-    assert out["dropped"] is None
-    assert out["skipOff"] == [True, False]
-    assert out["running"] == ("frame 1 is in the job scanning now: Stop "
-                              "ends that job (its frames to retry)")
-    assert out["skipOn"] is False
-    # while the batch's changes wait, the last decision holds: a frame
-    # unconfirmed before its enqueue ran is not sent; one confirmed again
-    # before its unconfirm ran stays in its job
-    assert out["late"] == [False, "pending"]
-    assert out["again"] == [[2], "confirmed"]
-    # a reload: the same jobs, rebuilt from the box
-    assert out["before"] == out["after"] == [[2, "running", [1]],
-                                             [4, "queued", [2]]]
-    assert out["badgesAfter"] == ["scanning", "queued", "pending"]
-    assert out["bat"] == "Scanning · 2 frames left"
-    # stopped: frame 1 to retry; Confirm sent it again (job 5)
-    assert out["retry"] == "retry"
-    assert out["landed"] == [1, 2]
-    # Clear: job 7 (frame 5) dropped before it ran
-    assert out["cleared"] == ["scanning", "retry"]
-    assert out["landed2"] == [1, 2, 4]
+    # Stop on the waiting sweep: stopped, frame 1 to retry
+    assert out["stopOn"] == [False, "scanning"]
+    assert out["stopped"] == [["stopped", "deleted"]]
+    q = out["queued"]
+    assert [t[2] for t in q if t[1] == "queued"] == [[1], [2], [4, 5]]
+    assert out["bodyQueued"]["focus"] == {"offset": -300}
+    assert out["bodyQueued"]["then"] == "wait"
+    assert out["badges"] == ["queued"] * 4
+    # 5 out: {4, 5} dropped, {4} again under another name
+    after = [t for t in out["afterOut"] if t[1] == "queued"]
+    assert [t[2] for t in after] == [[1], [2], [4]]
+    assert after[2][3] != q[-1][3] and after[2][3].startswith("w04_h")
+    assert out["badge5"] == "pending"
+    # the reload: the same queued tasks, rebuilt from the box's snapshot
+    assert out["before"] == out["after"] == after
+    assert out["badgesAfter"] == ["queued", "queued", "queued", "pending"]
+    assert out["bat"] == "Scanning · 3 frames left"
+    # Clear: queued tasks dropped, their frames to retry
+    assert out["cleared"] == ["retry", "retry", "retry"]
+    # 2 confirmed again lands once the head is free
+    assert out["landed"] == [2]
     files = set(out["files"])
-    assert {"strip_j4_win01.raw", "strip_j5_win01.raw"} <= files
-    assert "strip_j2_win01.raw" not in files  # stopped before its window
-    assert "strip_j3.job" not in files       # the dropped job's file
-    log = [json.loads(l) for l in (box / "fake_ft.log").read_text()
-           .splitlines()]
-    assert [a[2] for a in log if a[0] == "scan"] == \
-        ["strips/%s/strip_j%d.job" % (s, i) for i in (2, 4, 5, 6)]
+    assert any(re.fullmatch(r"w02_h[0-9a-f]{8}\.raw", f) for f in files)
+    assert not any(f.startswith("w01.") or f.startswith("w01_") and
+                   f.endswith(".raw") and "_f" not in f for f in files)
+    # the ledger: the stopped sweep, the cleared ones, the landed window
+    led = out["ledger"]
+    assert re.search(r"name=w01_h\S+ .* result=stopped reason=\"deleted\"",
+                     led)
+    assert re.search(r"name=w02_h\S+ .* offset=-300 .*result=done", led)
 
 
 def lost(px, head):
     """the window does not come at all until the page opens the proxy"""
-    return 0 if WIN.match(head) and not px.open else None
+    return [("cut", 0)] if WIN.match(head) and not px.open else None
 
 
-@pytest.mark.skipif(CHROME is None, reason="needs Chromium")
+@needs_chrome
 def test_page_lost_window_does_not_wedge(built, tmp_path):
     """a window that cannot be fetched: said, by name and how far it got;
-    no rescan started for it; a window landing after it still lands, its
-    frame's print the CLI's"""
-    out, box, dl = run_page(built, tmp_path, lost, "fail")
+    no rescan started for it; a window landing after it still lands"""
+    out, box, dl = run_page(built, tmp_path, "fail", lost)
     assert out["cut"] and all(n == 0 for _, n in out["cut"])
-    assert re.match(r"strip_j2_win01\.raw: stopped at 0 MB: ", out["bad"]), \
+    assert re.match(r"w01_h[0-9a-f]{8}\.raw: stopped at 0 MB: ", out["bad"]), \
         out["bad"]
     assert out["landedFail"] == [] and out["landed"] == [1]
     assert not out["restarted"]
-    log = [json.loads(l) for l in (box / "fake_ft.log").read_text()
-           .splitlines()]
-    assert [a[0] for a in log] == ["frames", "scan"]
     assert out["badAfter"] == ""
-    s = out["strip"]
-    strip = box / "strips" / s
-    job = tmp_path / "job1.job"
-    job.write_text(out["job1"])
-    subprocess.run([str(FTDEV), "cut", str(strip / "strip_j2_win01.raw")],
-                   check=True, capture_output=True)
-    r = subprocess.run([str(FTDEV), "print", str(strip / "strip_j2_frame01.dng"),
-                        "--roll", str(strip / "strip.print"), "--job",
-                        str(job)], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    assert (dl / (s + "_frame01.jpg")).read_bytes() == \
-        (strip / "strip_j2_frame01.jpg").read_bytes()
+
+
+@needs_chrome
+def test_page_preview_again(built, tmp_path):
+    """Preview again after a preview that ended: the ended task, which
+    still holds the name, is dropped first (DELETE frees it), then a
+    second preview runs and the page streams it"""
+    out, box, _ = run_page(built, tmp_path, "again")
+    assert len(out["first"]) == 1
+    assert "exists" not in out["said"], out["said"]
+    assert out["midOpen"]
+    assert [p[1:] for p in out["previews"]] == [["strip", "done"]]
+    assert out["previews"][0][0] != out["first"][0]
+    assert out["nf"] == 6
+
+
+@pytest.fixture(scope="module")
+def two(built, tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("viewer")
+    return run_page(built, tmp, "viewer")
+
+
+@needs_chrome
+def test_page_viewer_gets_no_image_data(two):
+    """a second device while the first controls: a viewer; its queue
+    and state shown, Take over offered; it never asks for a strip's files
+    (no image data, no preview lines), and a change it tries is refused"""
+    out, _, _ = two
+    assert out["viewerTko"]
+    assert out["viewerSt"].startswith("another device controls the scanner")
+    rows = out["viewerJobs"]
+    assert rows[0] == ["Task", "Frames", "State"]
+    assert any(r[1] == "1, 2" and r[2] == "waiting" for r in rows[1:]) or \
+        any(r[1] == "1" and r[2] == "waiting" for r in rows[1:])
+    urls = out["viewerUrls"]
+    assert "POST /api/session" in urls and "GET /api/tasks" in urls
+    assert not [u for u in urls if "/api/strips/" in u or "focus.txt" in u]
+    assert out["viewerScan"] == "no token: claim the session first"
+
+
+@needs_chrome
+def test_page_take_over(two):
+    """Take over (confirmed): the job of the first device ends (its
+    waiting sweep stopped, "job ended"), the first device watches from
+    then on"""
+    out, _, _ = two
+    assert out["aTko"] and out["aSt"] == ("another device took over the "
+                                          "scanner: this page only watches")
+    assert [x for x in out["aTasks"] if x[1] != "done"] == \
+        [[out["aTasks"][-1][0], "stopped", "job ended"]]
+
+
+@needs_chrome
+def test_page_restart_from_failed(two):
+    """the ended job's task (strip.resume) offered on the new controller;
+    Restart sends it again as it was, deletes the file; its sweep is
+    answered there and the window lands"""
+    out, box, _ = two
+    assert out["resumeText"] == "Restart from failed (1)"
+    body = json.loads(out["resume"])
+    assert body["kind"] == "share" and body["focus"]["sweep"]
+    assert out["resumeAfter"] == 404
+    t = [x for x in out["bTasks"] if x[3] == body["name"]]
+    assert t and t[-1][1] == "done"
+    assert not (box / "strips" / out["strip"] / "strip.resume").exists()
+    assert re.search(r"name=%s .* result=done" % re.escape(body["name"]),
+                     out["ledger"])
 
 
 def check_end_to_end(tmp_path, out, box, dl):
@@ -781,24 +955,25 @@ def check_end_to_end(tmp_path, out, box, dl):
     assert out["res"][2].startswith("2450ppi · 8.0 MPDmax ≈ ")
     assert out["holder"].startswith("Filmchrome 24x36x6")
     assert out["recent"] == "coming soon"
-    assert re.match(r"type = quick\nppi = 2450\nholder = 24x217\n"
+    assert re.fullmatch(r"[0-9a-f]{32}", out["token"])
+    assert re.match(r"type = quick\nppi = 1220\nholder = 24x217\n"
                     r"emulsion = generic-neg\ncreated = ", out["scanFile"])
-    # the streamed preview: frame 1 shown and confirmed while it ran, the
-    # same frame (locked) at its end; strip.job the page's, the box's
-    # strip.preview.job (ft_detect's) untouched beside it
-    assert out["mid"]["running"] and out["mid"]["frames"] < 6
+    # the streamed preview: frame 1 shown and confirmed while it came, the
+    # same frame (locked) at its end; strip.preview.job the page's PUT of
+    # the stream's frames
+    assert out["mid"]["open"] and out["mid"]["frames"] < 6
     assert out["confirmedMid"]
     assert out["f1End"] == out["f1Mid"] and out["state1"] == "confirmed"
-    assert out["previewJob"] == (FIX / "preview.job").read_text()
+    assert re.findall(r"^\[frame (\d+)\]", out["previewJob"], re.M) == \
+        [str(n) for n in range(1, 7)]
+    assert (strip / "strip.preview.job").read_text() == out["previewJob"]
     # the review: keys (qwerty, then dvorak), a name, decisions kept
     assert out["print"] == ("emulsion = generic-neg\n\n[frame 1]\n"
                             "cmyd = 2 -1 0 0\nrotate = 90\n\n[frame 2]\n"
                             "name = dog\ncmyd = 0 0 0 1\nrotate = 90\n")
     assert out["review"] == ("1 confirmed\n2 confirmed\n3 confirmed\n"
-                             "4 skipped\n5 skipped\n6 skipped\n")
-    # half (and partial) frames wait for per-frame resolution: under
-    # construction (the streaming detector: frame 6, 20 mm between gaps,
-    # is half)
+                             "4 skipped\n5 confirmed\n6 skipped\n")
+    # half (and partial) frames wait for per-frame resolution
     assert out["uc"] == "under construction"
     assert out["ucSaid"] == ("frame 6 (half): under construction: "
                              "half frames wait for per-frame resolution")
@@ -807,69 +982,77 @@ def check_end_to_end(tmp_path, out, box, dl):
     w1 = re.findall(r"window = (\S+) (\S+) (\S+)", out["after"])
     assert w1[:2] == w0[:2] and w1[3:] == w0[3:]
     assert float(w1[2][2]) < float(w0[2][2]) - 1
-    # the scan started by itself: confirmed frames in, skipped and
-    # partial out; the cropped frame 3 raises the ppi, and the page says so
-    j1 = out["job1"]
-    inc = re.findall(r"\[frame (\d)\]\ntype = \w+\ninclude = (\w+)", j1)
-    assert inc == [("1", "yes"), ("2", "yes"), ("3", "yes"), ("4", "no"),
-                   ("5", "no"), ("6", "no")]
-    assert "share = 3472" in j1
-    # the window's ppi, from the job the page planned (frame 3 cropped
-    # shorter needs more for its 3472 px)
-    top = max(int(m) for m in re.findall(r"^ppi = (\d+)", j1, re.M))
-    assert top > 2450 + 1
-    assert out["ppin"] == ("note: this scan runs at %d ppi, not 2450: "
-                           "every frame gets 3472 px on its long side, and "
-                           "frame 3 (cropped) needs more ppi for that" % top)
-    assert out["landed1"] == [1]              # one window, one fake frame
-    # frames 2 and 3 were in the job, but the fake window holds frame 1
-    # only: to retry
-    assert out["states"] == ["done", "retry", "retry", "skipped",
-                             "skipped", "under construction"]
+    # the scan started by itself, one task per window: {1, 2, 3} and {5}
+    # (skipped and partial out), each as ftwebd takes it
+    t1, t2 = out["tasks"][:2]
+    assert [t1["body"]["frames"], t2["body"]["frames"]] == [[1, 2, 3], [5]]
+    for t in (t1, t2):
+        b = t["body"]
+        assert list(b) == ["strip", "kind", "name", "window", "focus",
+                           "frames", "then"]
+        assert (b["strip"], b["kind"], b["name"], b["then"]) == \
+            (s, "share", t["name"], "wait")
+        assert all(isinstance(v, int) for v in b["window"].values())
+        assert re.fullmatch(r"w\d\d(\.\d\d)*_h[0-9a-f]{8}", t["name"])
+    # the cropped frame 3 raises its window's ppi, and the page says so
+    assert t1["body"]["window"]["ppi"] >= t2["body"]["window"]["ppi"] > 1220
+    assert any(re.fullmatch(r"note: this scan runs at [\d.]+ ppi, not 1220: "
+                            r"every frame gets 1729 px on its long side, "
+                            r"and frame 3 \(cropped\) needs more ppi for "
+                            r"that", x) for x in out["ppin"]), out["ppin"]
+    # both windows landed: every confirmed frame done
+    assert sorted(out["landed1"]) == [1, 2, 3, 5]
+    assert out["states"] == ["done", "done", "done", "skipped", "done",
+                             "under construction"]
     seen = "\n".join(out["seen"])
-    assert "window 1/1 · focusing frame 1 · crop 1 at -500" in seen
-    # the depth of field: the window's peak shaded +-DOF95/2 (its frames'
-    # dof, ftw_dof95 at the planned ppi and bin) and said
-    sec = j1.split("\n[frame 1]")[1]
-    ppi = float(sec.split("\nppi = ")[1].split()[0])
-    b = int(sec.split("\nbin = ")[1].split()[0])
-    # the engine's %.0f, then the page's Math.round (halves up, not
-    # Python's to even)
-    h = int(round(dof95(ppi * b, b)) / 2 + 0.5)
-    assert "window 1/1 · focus +250 (measured) · DOF ±%d steps |band %d" \
-        % (h, h) in seen, seen
+    assert re.search(r"frames 1, 2, 3 · focusing · crop 2 at -\d+", seen), seen
+    # the depth of field: the window's peak shaded +-DOF95/2 (the frame's
+    # dof at its planned ppi and bin) and said
+    w = t1["body"]["window"]
+    m = re.search(r"frames 1, 2, 3 · focus \+?(-?\d+) \(measured\) · DOF ±(\d+)"
+                  r" steps \|band (\d+)", seen)
+    assert m and m.group(2) == m.group(3)
+    assert abs(int(m.group(2)) - dof95(w["ppi"] * w["bin"], w["bin"]) / 2) \
+        < 2
     assert out["plot"]
-    # a crop on a scanned frame asked; R rescanned it in a run of its own,
-    # in a job of its own (its own window files)
+    # a crop on a scanned frame asked; R rescanned it in a window of its
+    # own (another name), carrying the saved focus
     assert out["question"] == ("Frame 1 is already scanned. A new crop "
                                "needs a rescan.")
-    log = [json.loads(l) for l in (box / "fake_ft.log").read_text()
-           .splitlines()]
-    assert [a[0] for a in log] == ["frames", "scan", "scan"]
-    assert {"strip_j2_win01.raw", "strip_j3_win01.raw"} <= set(out["files"])
+    r = out["rescanTask"]
+    assert r["frames"] == [1] and r["name"] not in (t1["name"], t2["name"])
+    assert "offset" in r["focus"]
     assert 1 in out["landed"]
+    assert "%s.raw" % r["name"] in out["files"]
     # the keymap overlay lists the dvorak keys
     assert "'" in out["keymapText"] and "turn right" in out["keymapText"]
-    # the downloads (after the first run) are the CLI's prints of it
-    job = tmp_path / "job1.job"
-    job.write_text(j1)
-    for w in sorted(strip.glob("strip_j2_win*.raw")):
-        subprocess.run([str(FTDEV), "cut", str(w)], check=True,
-                       capture_output=True)
-    dngs = [str(strip / "strip_j2_frame01.dng")]
-    r = subprocess.run([str(FTDEV), "print", *dngs, "--roll",
-                        str(strip / "strip.print"), "--job", str(job)],
-                       capture_output=True, text=True)
+    # the downloads (after the first run) are the CLI's prints of it:
+    # ftdev cut on the window with the share keys the page appended (the
+    # box writes the scan's own keys only)
+    cli = tmp_path / "cli"
+    cli.mkdir()
+    for x in ("", ".cal", ".faul"):
+        shutil.copy(strip / (t1["name"] + ".raw" + x),
+                    cli / ("strip_win01.raw" + x))
+    (cli / "strip_win01.raw.txt").write_text(
+        (strip / (t1["name"] + ".raw.txt")).read_text() + t1["keys"])
+    subprocess.run([str(FTDEV), "cut", str(cli / "strip_win01.raw")],
+                   check=True, capture_output=True)
+    shutil.copy(strip / "strip.job", cli / "strip.job")
+    r = subprocess.run([str(FTDEV), "print", str(cli / "strip_frame01.dng"),
+                        "--roll", str(strip / "strip.print"), "--job",
+                        str(cli / "strip.job")], capture_output=True,
+                       text=True)
     assert r.returncode == 0, r.stderr
     page = dl / (s + "_frame01.jpg")
-    assert page.read_bytes() == (strip / "strip_j2_frame01.jpg").read_bytes()
+    assert page.read_bytes() == (cli / "strip_frame01.jpg").read_bytes()
     assert (dl / (s + "_frame01.jpg.txt")).read_bytes() == \
-        (strip / "strip_j2_frame01.jpg.txt").read_bytes()
+        (cli / "strip_frame01.jpg.txt").read_bytes()
     assert "\ncmyd=2 -1 0 0\n" in page.with_suffix(".jpg.txt").read_text()
     assert "\nrotate=90\n" in page.with_suffix(".jpg.txt").read_text()
     with zipfile.ZipFile(dl / (s + ".zip")) as z:
         assert z.testzip() is None
-        assert z.namelist() == [s + "_frame01.jpg", s + "_frame01.jpg.txt"]
-        for n in z.namelist():
-            assert z.read(n) == \
-                (strip / ("strip_j2" + n[len(s):])).read_bytes(), n
+        names = z.namelist()
+        assert names[:2] == [s + "_frame01.jpg", s + "_frame01.jpg.txt"]
+        assert "dog.jpg" in names
+        assert z.read(s + "_frame01.jpg") == page.read_bytes()

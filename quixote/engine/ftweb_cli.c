@@ -30,6 +30,21 @@
  *
  * libft's Dmax estimate (ft_estimate_dmax on today's optics limits) as
  * %.6f, or null without one.
+ *
+ *   ftweb_cli --tasks job strip kind focus|- [lens|-] px...
+ *
+ * The job (strip.job) planned with one px per frame (ftw_plan), then
+ * ftw_tasks' JSON (focus: a strip.focus, -: none; lens: a focus.txt).
+ *
+ *   ftweb_cli --keys job px frame...
+ *
+ * ftw_share_keys' text for those frames of the job.
+ *
+ *   ftweb_cli --sweep n ppi bin item...
+ *
+ * A sweep scored: each item offset=score (ftw_sweep_point) or
+ * offset@crop.raw (ftw_sweep_add with crop.raw, .cal, .faul, .txt), then
+ * ftw_sweep_decide's JSON.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -136,6 +151,112 @@ out:
   return rc;
 }
 
+/* the error said, 1 */
+static int said(ftw* w) {
+  fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+  return 1;
+}
+
+/* a file's text into an engine call; 1 when it cannot be read */
+static int load_into(ftw* w, const char* path,
+                     int (*call)(ftw*, const char*, size_t)) {
+  size_t n;
+  char* t = load(path, &n);
+  int rc;
+  if(!t) {
+    fprintf(stderr, "ftweb_cli: %s: cannot read\n", path);
+    return 1;
+  }
+  rc = call(w, t, n);
+  free(t);
+  return rc < 0 ? said(w) : 0;
+}
+
+/* --tasks job strip kind focus lens px... */
+static int tasks(ftw* w, int argc, char** argv) {
+  double px[64];
+  size_t nf = 0;
+  char* focus = NULL;
+  int n = 0, i, rc;
+  if(argc < 6) return 2;
+  if(strcmp(argv[4], "-") != 0 && load_into(w, argv[4], ftw_lens)) return 1;
+  if(load_into(w, argv[0], ftw_job_load)) return 1;
+  for(i = 5; i < argc && n < 64; i++) px[n++] = atof(argv[i]);
+  if(ftw_plan(w, px, n) < 0) return said(w);
+  if(strcmp(argv[3], "-") != 0) {
+    focus = load(argv[3], &nf);
+    if(!focus) {
+      fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[3]);
+      return 1;
+    }
+  }
+  rc = ftw_tasks(w, argv[1], argv[2], focus, nf);
+  free(focus);
+  if(rc < 0) return said(w);
+  printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
+  return 0;
+}
+
+/* --keys job px frame... */
+static int keys(ftw* w, int argc, char** argv) {
+  int frames[64], n = 0, i;
+  if(argc < 3) return 2;
+  if(load_into(w, argv[0], ftw_job_load)) return 1;
+  for(i = 2; i < argc && n < 64; i++) frames[n++] = atoi(argv[i]);
+  if(ftw_share_keys(w, frames, n, atof(argv[1])) < 0) return said(w);
+  printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
+  return 0;
+}
+
+/* --sweep n ppi bin item... */
+static int sweep(ftw* w, int argc, char** argv) {
+  char path[1024];
+  int i;
+  if(argc < 3) return 2;
+  ftw_sweep_reset(w);
+  for(i = 3; i < argc; i++) {
+    char* at = strchr(argv[i], '@');
+    char* eq = strchr(argv[i], '=');
+    double offset = atof(argv[i]);
+    if(eq) {
+      if(ftw_sweep_point(w, offset, atof(eq + 1)) < 0) return said(w);
+    } else if(at) {
+      size_t nr, nc, nm, nfa = 0;
+      void *raw = load(at + 1, &nr), *cal, *meta, *faul;
+      int rc;
+      snprintf(path, sizeof path, "%s.cal", at + 1);
+      cal = load(path, &nc);
+      snprintf(path, sizeof path, "%s.txt", at + 1);
+      meta = load(path, &nm);
+      snprintf(path, sizeof path, "%s.faul", at + 1);
+      faul = load(path, &nfa);
+      rc = raw && cal && meta
+             ? ftw_sweep_add(w, offset, raw, nr, cal, nc, faul, nfa, meta, nm)
+             : -1;
+      if(rc >= 0)
+        printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
+      free(raw);
+      free(cal);
+      free(meta);
+      free(faul);
+      if(rc < 0) {
+        if(!raw || !cal || !meta) {
+          fprintf(stderr, "ftweb_cli: %s: cannot read\n", at + 1);
+          return 1;
+        }
+        return said(w);
+      }
+    } else {
+      return 2;
+    }
+  }
+  if(ftw_sweep_decide(w, atoi(argv[0]), atof(argv[1]), atoi(argv[2])) < 0) {
+    return said(w);
+  }
+  printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
+  return 0;
+}
+
 static void usage(void) {
   fprintf(stderr,
           "usage: ftweb_cli --print strip.print [--job strip.job]"
@@ -146,6 +267,10 @@ static void usage(void) {
           "\n"
           "       ftweb_cli --resolutions ppi...\n"
           "       ftweb_cli --dmax ppi\n"
+          "       ftweb_cli --tasks job strip kind focus|- lens|- px...\n"
+          "       ftweb_cli --keys job px frame...\n"
+          "       ftweb_cli --sweep n ppi bin offset=score|offset@crop.raw"
+          "...\n"
           "       ftweb_cli --version\n");
 }
 
@@ -176,6 +301,16 @@ int main(int argc, char** argv) {
       printf("null\n");
     ftw_free(w);
     return 0;
+  }
+  if(argc > 1 && (strcmp(argv[1], "--tasks") == 0 ||
+                  strcmp(argv[1], "--keys") == 0 ||
+                  strcmp(argv[1], "--sweep") == 0)) {
+    rc = strcmp(argv[1], "--tasks") == 0  ? tasks(w, argc - 2, argv + 2)
+         : strcmp(argv[1], "--keys") == 0 ? keys(w, argc - 2, argv + 2)
+                                          : sweep(w, argc - 2, argv + 2);
+    if(rc == 2) usage();
+    ftw_free(w);
+    return rc;
   }
   if(argc > 2 && strcmp(argv[1], "--resolutions") == 0) {
     double ppi[64];

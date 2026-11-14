@@ -23,10 +23,14 @@ all:
 
 # libft test: its suites, purity, purity-web, purity-scanner and layering;
 # sancho check-core: Sancho calls only libft's scanner tier;
+# sancho test: the window, queue, ledger and session tests;
+# sancho/server test: ftwebd's JSON reader and writer;
 # ft test: the sg result mapping and the fake scanner build
 test:
 	$(MAKE) -C libft test
 	$(MAKE) -C sancho check-core
+	$(MAKE) -C sancho test
+	$(MAKE) -C sancho/server test
 	$(MAKE) -C ft test
 
 clean:

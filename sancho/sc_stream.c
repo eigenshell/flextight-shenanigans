@@ -174,7 +174,8 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
     }
     done++;
     if(flood->report != NULL) {
-      flood->report(kept, total, failed, got == block_length);
+      flood->report(flood->report_context, kept, total, failed,
+                    got == block_length);
     }
   }
   io_read_queue_close(queue, failed);

@@ -7,7 +7,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #ifndef _WIN32
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 #include "http.h"
@@ -15,6 +18,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h> /* after http.h's winsock2.h */
+#include <ws2tcpip.h>
 #endif
 
 static const char* reason(int code) {
@@ -27,6 +31,10 @@ static const char* reason(int code) {
       return "Not Modified";
     case 400:
       return "Bad Request";
+    case 401:
+      return "Unauthorized";
+    case 403:
+      return "Forbidden";
     case 404:
       return "Not Found";
     case 405:
@@ -163,6 +171,7 @@ int http_read(http_req* r) {
   r->last_event_id[0] = 0;
   r->if_none_match[0] = 0;
   r->range_from = -1;
+  r->token[0] = 0;
   while(!end) {
     int got;
     if(k + 1 >= sizeof head) return 413;
@@ -191,6 +200,10 @@ int http_read(http_req* r) {
     snprintf(r->if_none_match, sizeof r->if_none_match, "%.47s", v);
   q = strchr(target, '?');
   snprintf(r->query, sizeof r->query, "%s", q ? q + 1 : "");
+  if(header(head, "X-Sancho-Token", v, sizeof v))
+    snprintf(r->token, sizeof r->token, "%s", v);
+  else if(http_param(r->query, "token", r->token, sizeof r->token))
+    r->token[0] = 0;
   if(url_decode(target, q ? (size_t)(q - target) : strlen(target), 0, r->path,
                 sizeof r->path))
     return 400;
@@ -380,4 +393,30 @@ int http_sse_head(sock_t s) {
     "Cache-Control: no-store\r\n"
     "Connection: close\r\n\r\n";
   return http_send_all(s, h, sizeof h - 1);
+}
+
+void http_sse_limits(sock_t s, unsigned long limit_ms) {
+#ifdef _WIN32
+  DWORD ms = (DWORD)limit_ms;
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&ms, sizeof ms);
+#ifdef TCP_MAXRT
+  {
+    /* seconds, at least 1 */
+    DWORD seconds = (DWORD)(limit_ms / 1000 > 0 ? limit_ms / 1000 : 1);
+    setsockopt(s, IPPROTO_TCP, TCP_MAXRT, (const char*)&seconds,
+               sizeof seconds);
+  }
+#endif
+#else
+  struct timeval tv;
+  tv.tv_sec = (time_t)(limit_ms / 1000);
+  tv.tv_usec = (suseconds_t)(limit_ms % 1000 * 1000);
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#ifdef TCP_USER_TIMEOUT
+  {
+    unsigned int ms = (unsigned int)limit_ms;
+    setsockopt(s, IPPROTO_TCP, TCP_USER_TIMEOUT, &ms, sizeof ms);
+  }
+#endif
+#endif
 }

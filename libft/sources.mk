@@ -40,7 +40,7 @@ PURE = science/ft_curve.o science/ft_render.o science/ft_render_auto.o \
 # keeps Sancho inside it. test/purity_scanner.sh: no heap, files, stdio
 # (but ft.o's vsnprintf), clock or exit.
 SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
-          core/ft_maint.o core/ft_plan.o core/ft_upload.o
+          core/ft_maint.o core/ft_plan.o core/ft_preview.o core/ft_upload.o
 
 # the browser tier (WASM with a libc): heap and formatting into buffers
 # are fine; file and stream I/O, threads and processes are not

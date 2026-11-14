@@ -28,9 +28,14 @@
 #include "ft_resize.h"
 #include "ft_share.h"
 #include "ft_share_cut.h"
+#include "ft_share_job.h"
 #include "ft_share_print.h"
+#include "ft_sharpness.h"
 #include "ft_stream_detect.h"
 #include "ft_zip.h"
+
+/* the crops one sweep task may score (ftwebd allows 8) */
+#define SWEEP_MAX 16
 
 /* a landed frame, as ftdev cut leaves it on disk: the DNG's samples,
  * ppi and noise profile, and the sidecar as read back */
@@ -88,6 +93,10 @@ struct ftw {
   int disp_frame; /* the cached screen copy's frame, 0 none */
   int disp_edge;  /* and the long edge it was asked at */
   ft_image disp;
+  /* the focus sweep being scored (ftw_sweep_*): offsets ascending */
+  int64_t sw_off[SWEEP_MAX];
+  double sw_sharp[SWEEP_MAX];
+  int sw_n;
   unsigned char* out;
   size_t nout, cap;
   char text[FT_SHARE_TEXT_BYTES];
@@ -1320,6 +1329,496 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n) {
       }
     }
   return got;
+}
+
+/* ------------------------------------------------------------ queue */
+
+/* micrometres in a millimetre: the queue's window unit */
+#define UM_PER_MM 1000.0
+/* the crops of a first sweep: nothing saved; a check above the saved
+ * scale (cli_scan_share: FOCUS_N, and the 3-crop check) */
+#define SWEEP_FULL 5
+#define SWEEP_CHECK 3
+/* the band a focus crop scans along, centred on its frame (mm) */
+#define FOCUS_BAND_MM 1.0
+/* (max - min) / max below this: a flat response (cli_focus_bracket's) */
+#define SWEEP_MIN_CONTRAST 0.03
+/* the CCD's colour rows lie this many lines apart at bin 1 */
+#define ALIGN_ROWS_AT_BIN1 12
+/* a crop's .txt: px and bin within these */
+#define CROP_PX_MAX 20000
+#define CROP_BIN_MAX 12
+/* FNV-1a 32 (a window's name) */
+#define FNV_OFFSET 2166136261u
+#define FNV_PRIME 16777619u
+/* the ledger's stats text, NUL included (ftwebd: 1..159 characters) */
+#define STATS_MAX 160
+/* the share keys of one window, NUL included */
+#define KEYS_MAX 8192
+/* a strip.focus line, NUL included */
+#define FOCUS_LINE_MAX 128
+
+/* The strip's last measured focus (strip.focus). */
+typedef struct saved_focus {
+  /* both keys were there */
+  int is_saved;
+  /* the offset from the curve (tandem steps) and the scale (ppi x bin)
+   * it was measured at */
+  int64_t offset;
+  double scale;
+} saved_focus;
+
+/* mm as the queue's integer micrometres (half away from zero) */
+static int32_t to_um(double mm) { return (int32_t)lround(mm * UM_PER_MM); }
+
+/* an offset rounded half away from zero (cli_focus_bracket's) */
+static int64_t round_offset(double x) {
+  return (int64_t)(x < 0 ? x - 0.5 : x + 0.5);
+}
+
+/* strip.focus: "offset = N" and "scale = S" lines (others, as when =,
+ * are the reader's); both or neither. 0, or -1 (said) */
+static int read_saved_focus(ftw* w, const char* text, size_t n,
+                            saved_focus* saved) {
+  size_t at = 0;
+  int has_offset = 0, has_scale = 0;
+  memset(saved, 0, sizeof *saved);
+  while(text != NULL && at < n) {
+    const char* start = text + at;
+    const char* newline = memchr(start, '\n', n - at);
+    size_t length = newline != NULL ? (size_t)(newline - start) : n - at;
+    char line[FOCUS_LINE_MAX], *end;
+    at += length + 1;
+    if(length == 0) continue;
+    if(length >= sizeof line) return fail(w, "strip.focus: a line too long");
+    memcpy(line, start, length);
+    line[length] = 0;
+    if(strncmp(line, "offset = ", 9) == 0) {
+      long long value = strtoll(line + 9, &end, 10);
+      if(end == line + 9 || *end != 0) {
+        return fail(w, "strip.focus: offset is not a whole number");
+      }
+      saved->offset = value;
+      has_offset = 1;
+    } else if(strncmp(line, "scale = ", 8) == 0) {
+      double value = strtod(line + 8, &end);
+      if(end == line + 8 || *end != 0 || !(value > 0) || !isfinite(value)) {
+        return fail(w, "strip.focus: scale is not a positive number");
+      }
+      saved->scale = value;
+      has_scale = 1;
+    }
+  }
+  if(has_offset != has_scale) {
+    return fail(w, "strip.focus: needs offset and scale together");
+  }
+  saved->is_saved = has_offset;
+  return 0;
+}
+
+/* n offsets step apart centred on centre, the whole sweep inside
+ * +-max(its span, FT_BRACKET_MAX_STEPS) (cli_focus_bracket's clamp) */
+static void sweep_offsets(int64_t centre, long step, int n, int64_t* out) {
+  int64_t span = (int64_t)(n - 1) * step;
+  int64_t limit = span > FT_BRACKET_MAX_STEPS ? span : FT_BRACKET_MAX_STEPS;
+  int64_t low = centre - (int64_t)(n / 2) * step;
+  int i;
+  if(low < -limit) low = -limit;
+  if(low + span > limit) low = limit - span;
+  for(i = 0; i < n; i++) out[i] = low + (int64_t)i * step;
+}
+
+/* ft_write_share_metadata's text (ft_share_cut_io.c, stdio, not the
+ * browser tier) for the frames of j: group g's included ones (g > 0),
+ * else those listed in frames. share: the target px. Its length, or -1
+ * when it does not fit capacity. */
+static int share_keys_text(const ft_job* j, int g, const int* frames, int n,
+                           double share, char* text, size_t capacity) {
+  size_t length = 0;
+  int i, k, written;
+  written =
+    snprintf(text, capacity, "film=%s\nholder=%s\nshare=%g\nhf_half_res=%d\n",
+             j->film == FT_FILM_SLIDE ? "slide" : "negative", j->holder, share,
+             j->half_frames_at_full_frame_ppi ? 1 : 0);
+  if(written < 0 || (size_t)written >= capacity) return -1;
+  length = (size_t)written;
+  if(j->has_film_base) {
+    written = snprintf(text + length, capacity - length,
+                       "film_base=%.4f %.4f %.4f\n", j->film_base_density[0],
+                       j->film_base_density[1], j->film_base_density[2]);
+    if(written < 0 || (size_t)written >= capacity - length) return -1;
+    length += (size_t)written;
+  }
+  for(i = 0; i < (int)j->frame_count; i++) {
+    const ft_job_frame* f = &j->frames[i];
+    int is_picked = 0;
+    if(g > 0) {
+      is_picked = f->is_included && f->group == g;
+    } else {
+      for(k = 0; k < n; k++) is_picked |= frames[k] == (int)f->index;
+    }
+    /* the cast to unsigned also catches values below 0 */
+    if(is_picked == 0 || (unsigned)f->type > 3) continue;
+    written = snprintf(text + length, capacity - length,
+                       "share_frame=%u %s %.3f %.3f %.3f %.3f\n",
+                       (unsigned)f->index, TYPES[f->type], f->along_start_mm,
+                       f->length_mm, f->across_start_mm, f->width_mm);
+    if(written < 0 || (size_t)written >= capacity - length) return -1;
+    length += (size_t)written;
+  }
+  return (int)length;
+}
+
+/* The focus crop of group g's window q: a 1 mm band at the centre of the
+ * group's first included frame that leaves FT_FOCUS_W_MIN_MM inside the
+ * window's reach (cli_share_focus); 0 with crop (mm: x, y, w, h), or -1
+ * when no frame does. */
+static int focus_band(const ft_job* j, int g, const ft_crop_request* q,
+                      double crop[4]) {
+  double a = q->x + FT_FOCUS_X_MARGIN_MM,
+         b = q->x + q->w - FT_FOCUS_X_MARGIN_MM;
+  int i;
+  for(i = 0; i < (int)j->frame_count; i++) {
+    const ft_job_frame* f = &j->frames[i];
+    double low, high;
+    if(!f->is_included || f->group != g) continue;
+    low = f->across_start_mm > a ? f->across_start_mm : a;
+    high = f->across_start_mm + f->width_mm < b
+             ? f->across_start_mm + f->width_mm
+             : b;
+    if(!(high - low >= FT_FOCUS_W_MIN_MM)) continue;
+    crop[0] = low;
+    crop[1] = f->along_start_mm + f->length_mm / 2 - FOCUS_BAND_MM / 2;
+    crop[2] = high - low;
+    crop[3] = FOCUS_BAND_MM;
+    return 0;
+  }
+  return -1;
+}
+
+/* group g of plan j as one task (or a "none") -> out */
+static int task_json(ftw* w, const ft_job* j, const ft_holder* h, int g,
+                     const char* strip, const char* kind,
+                     const saved_focus* saved, int first) {
+  static char keys[KEYS_MAX];
+  ft_crop_request q;
+  int32_t window[4];
+  int64_t offsets[SWEEP_FULL];
+  double share = j->share_pixels, scale, crop[4] = {0, 0, 0, 0};
+  char name[64], numbers[96];
+  size_t length;
+  uint32_t hash = FNV_OFFSET;
+  long ppi, ppi_max, step;
+  int i, n = 0, rc, is_sweep, has_band, has_share = 0;
+  int64_t centre = 0;
+
+  if(ft_make_share_request(j, h, g, &q) != 0)
+    return fail(w, "tasks: a group without a frame");
+  /* the queue's ppi is an integer: the nearest, the scale kept at or
+   * under the optics' top */
+  ppi = lround(q.ppi);
+  ppi_max = (long)(FT_SCALE_MAX_PPI / q.bin);
+  if(ppi > ppi_max) ppi = ppi_max;
+  window[0] = to_um(q.x);
+  window[1] = to_um(q.y);
+  window[2] = to_um(q.w);
+  window[3] = to_um(q.h);
+  /* the name: the frames, then the window's numbers hashed */
+  snprintf(numbers, sizeof numbers, "%ld,%ld,%ld,%ld,%ld,%d", (long)window[0],
+           (long)window[1], (long)window[2], (long)window[3], ppi, q.bin);
+  for(i = 0; numbers[i] != 0; i++) {
+    hash ^= (unsigned char)numbers[i];
+    hash *= FNV_PRIME;
+  }
+  length = (size_t)snprintf(name, sizeof name, "w");
+  for(i = 0; i < (int)j->frame_count; i++) {
+    const ft_job_frame* f = &j->frames[i];
+    if(!f->is_included || f->group != g) continue;
+    /* the group's target: its first included frame's */
+    if(has_share == 0) share = ft_get_frame_share_pixels(j, f);
+    has_share = 1;
+    if(length + 8 >= sizeof name)
+      return fail(w, "tasks: too many frames in a window");
+    length += (size_t)snprintf(name + length, sizeof name - length, "%s%02u",
+                               length > 1 ? "." : "", (unsigned)f->index);
+  }
+  if(length + 11 >= sizeof name)
+    return fail(w, "tasks: too many frames in a window");
+  snprintf(name + length, sizeof name - length, "_h%08lx", (unsigned long)hash);
+  if(share_keys_text(j, g, NULL, 0, share, keys, sizeof keys) < 0) {
+    return fail(w, "tasks: the share keys are too long");
+  }
+
+  /* the focus: cli_scan_share's rule on the saved offset */
+  scale = q.ppi * q.bin;
+  step = ft_get_share_focus_step(&w->lens, scale, q.bin);
+  is_sweep =
+    !(saved->is_saved && scale <= saved->scale * FT_SHARE_FOCUS_RECHECK);
+  if(is_sweep) {
+    n = saved->is_saved ? SWEEP_CHECK : SWEEP_FULL;
+    centre = saved->is_saved ? saved->offset : 0;
+    sweep_offsets(centre, step, n, offsets);
+  }
+  has_band = focus_band(j, g, &q, crop) == 0;
+
+  rc = outf(w, "%s{", first ? "" : ",");
+  if(is_sweep && !has_band) {
+    rc = rc ? rc
+            : outf(w,
+                   "\"none\":\"no frame of the window leaves %g mm across "
+                   "for a focus crop\",",
+                   FT_FOCUS_W_MIN_MM);
+  } else {
+    rc = rc ? rc : outf(w, "\"task\":{\"strip\":");
+    rc = rc ? rc : out_str(w, strip);
+    rc = rc ? rc : outf(w, ",\"kind\":\"%s\",\"name\":\"%s\",", kind, name);
+    rc = rc ? rc
+            : outf(w,
+                   "\"window\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,\"h\":%ld,"
+                   "\"ppi\":%ld,\"bin\":%d},",
+                   (long)window[0], (long)window[1], (long)window[2],
+                   (long)window[3], ppi, q.bin);
+    if(is_sweep) {
+      rc = rc ? rc : outf(w, "\"focus\":{\"sweep\":[");
+      for(i = 0; i < n && rc == 0; i++) {
+        rc = outf(w, "%s%lld", i ? "," : "", (long long)offsets[i]);
+      }
+      rc = rc ? rc
+              : outf(w,
+                     "],\"crop\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,"
+                     "\"h\":%ld}},",
+                     (long)to_um(crop[0]), (long)to_um(crop[1]),
+                     (long)to_um(crop[2]), (long)to_um(crop[3]));
+    } else {
+      rc =
+        rc ? rc
+           : outf(w, "\"focus\":{\"offset\":%lld},", (long long)saved->offset);
+    }
+    rc = rc ? rc : outf(w, "\"frames\":[");
+    for(i = 0, n = 0; i < (int)j->frame_count && rc == 0; i++) {
+      const ft_job_frame* f = &j->frames[i];
+      if(!f->is_included || f->group != g) continue;
+      rc = outf(w, "%s%u", n ? "," : "", (unsigned)f->index);
+      n++;
+    }
+    rc = rc ? rc : outf(w, "],\"then\":\"wait\"},");
+  }
+  rc = rc ? rc : outf(w, "\"name\":\"%s\",\"keys\":", name);
+  rc = rc ? rc : out_str(w, keys);
+  rc = rc ? rc
+          : outf(w, ",\"scale\":%g,\"step\":%ld,\"n\":%d}", scale, step,
+                 is_sweep ? (saved->is_saved ? SWEEP_CHECK : SWEEP_FULL) : 0);
+  return rc;
+}
+
+int ftw_tasks(ftw* w, const char* strip, const char* kind, const char* focus,
+              size_t focus_n) {
+  const ft_job* j = w->has_plan ? &w->plan : NULL;
+  const ft_holder* h;
+  saved_focus saved;
+  int g, groups = 0, count = 0, rc, i;
+  if(j == NULL) return fail(w, "tasks: no plan");
+  if(strcmp(kind, "share") != 0 && strcmp(kind, "archive") != 0) {
+    return fail(w, "tasks: kind is share or archive");
+  }
+  h = ft_find_holder(j->holder);
+  if(h == NULL) return fail(w, "tasks: unknown holder");
+  if(read_saved_focus(w, focus, focus_n, &saved) != 0) return -1;
+  for(i = 0; i < (int)j->frame_count; i++) {
+    if(j->frames[i].is_included && j->frames[i].group > groups) {
+      groups = j->frames[i].group;
+    }
+  }
+  out_reset(w);
+  rc = outf(w, "[");
+  for(g = 1; g <= groups && rc == 0; g++) {
+    if(ft_get_group_todo(j, g) == 0) continue;
+    rc = task_json(w, j, h, g, strip, kind, &saved, count == 0);
+    count++;
+  }
+  rc = rc ? rc : outf(w, "]");
+  return rc ? -1 : count;
+}
+
+int ftw_share_keys(ftw* w, const int* frames, int n, double px) {
+  static char keys[KEYS_MAX];
+  const ft_job* j = job_now(w);
+  int length;
+  if(j == NULL) return fail(w, "no strip.job");
+  if(n < 1 || !(px > 0)) return fail(w, "keys: frames and a px");
+  length = share_keys_text(j, 0, frames, n, px, keys, sizeof keys);
+  if(length < 0) return fail(w, "keys: too long");
+  out_reset(w);
+  return outf(w, "%s", keys);
+}
+
+int ftw_sweep_reset(ftw* w) {
+  w->sw_n = 0;
+  return 0;
+}
+
+int ftw_sweep_point(ftw* w, double offset, double sharpness) {
+  int64_t o;
+  int k;
+  if(!isfinite(offset) || offset != floor(offset)) {
+    return fail(w, "sweep: an offset is a whole number");
+  }
+  o = (int64_t)offset;
+  if(w->sw_n == SWEEP_MAX) return fail(w, "sweep: too many crops");
+  for(k = 0; k < w->sw_n; k++) {
+    if(w->sw_off[k] == o) return fail(w, "sweep: an offset twice");
+  }
+  /* insert sorted by offset (cli_focus_bracket's) */
+  for(k = w->sw_n; k > 0 && w->sw_off[k - 1] > o; k--) {
+    w->sw_off[k] = w->sw_off[k - 1];
+    w->sw_sharp[k] = w->sw_sharp[k - 1];
+  }
+  w->sw_off[k] = o;
+  w->sw_sharp[k] = sharpness;
+  w->sw_n++;
+  out_reset(w);
+  return isfinite(sharpness) ? outf(w, "{\"sharp\":%.6f}", sharpness)
+                             : outf(w, "{\"sharp\":null}");
+}
+
+int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
+                  size_t raw_n, const unsigned short* cal, size_t cal_n,
+                  const char* faul, size_t faul_n, const char* meta,
+                  size_t meta_n) {
+  long px = meta_key(meta, meta_n, "px"), x = meta_key(meta, meta_n, "x"),
+       bin = meta_key(meta, meta_n, "bin");
+  size_t lines, cal_lines;
+  float *dark = NULL, *white = NULL, *t = NULL;
+  double sharpness;
+  ft_err e;
+  int rc = -1;
+  if(px < 1 || px > CROP_PX_MAX || bin < 1 || bin > CROP_BIN_MAX) {
+    return fail(w, "sweep: the crop's .txt has no px or bin");
+  }
+  if(raw == NULL || cal == NULL) return fail(w, "no scan or no calibration");
+  lines = raw_n / ((size_t)px * 6);
+  cal_lines = cal_n / ((size_t)px * 6);
+  if(lines < 1 || cal_lines < 1) return fail(w, "sweep: an empty crop");
+  dark = malloc((size_t)px * 3 * sizeof *dark);
+  white = malloc((size_t)px * 3 * sizeof *white);
+  t = malloc(lines * (size_t)px * 3 * sizeof *t);
+  if(dark == NULL || white == NULL || t == NULL) {
+    fail(w, "out of memory");
+    goto out;
+  }
+  if(ft_split_calibration(cal, (uint32_t)cal_lines, (uint32_t)px, dark, white,
+                          &e) != 0) {
+    fail_e(w, &e);
+    goto out;
+  }
+  ft_apply_flat_field(raw, (uint32_t)lines, (uint32_t)px, dark, white, t);
+  if(faul != NULL && x >= 0) {
+    int32_t faulty[3][FT_FAULTY_PIXEL_MAX];
+    uint32_t count[3];
+    ft_parse_faulty_pixels(faul, faul_n, faulty, count);
+    if(ft_repair_faulty_pixels(t, (uint32_t)lines, (uint32_t)px, faulty, count,
+                               (int32_t)x, (uint32_t)bin) != 0) {
+      fail(w, "out of memory");
+      goto out;
+    }
+  }
+  lines = ft_align_rgb_rows(t, (uint32_t)lines, (uint32_t)px,
+                            (uint32_t)(ALIGN_ROWS_AT_BIN1 / bin));
+  sharpness = ft_measure_green_sharpness(t, (int)lines, (int)px);
+  rc = ftw_sweep_point(w, offset, sharpness);
+out:
+  free(dark);
+  free(white);
+  free(t);
+  return rc;
+}
+
+/* the scores as the ledger's stats: "sharp=<offset>:<score>,..." (as
+ * many as fit) */
+static void sweep_stats(const ftw* w, char stats[STATS_MAX]) {
+  size_t length = (size_t)snprintf(stats, STATS_MAX, "sharp=");
+  int k;
+  for(k = 0; k < w->sw_n; k++) {
+    char one[48];
+    int written = snprintf(one, sizeof one, "%s%lld:%.4f", k ? "," : "",
+                           (long long)w->sw_off[k], w->sw_sharp[k]);
+    if(written < 0 || length + (size_t)written >= STATS_MAX) break;
+    memcpy(stats + length, one, (size_t)written + 1);
+    length += (size_t)written;
+  }
+}
+
+int ftw_sweep_decide(ftw* w, int n, double ppi, int bin) {
+  char stats[STATS_MAX], why[160];
+  int64_t next[SWEEP_MAX];
+  long step;
+  double low, high, peak;
+  int top = 0, bottom = 0, k, i, count = 0, rc;
+  ft_peak_result found;
+  if(n < SWEEP_CHECK || n > SWEEP_MAX || !(ppi > 0) || bin < 1) {
+    return fail(w, "sweep: n, ppi and bin");
+  }
+  step = ft_get_share_focus_step(&w->lens, ppi * bin, bin);
+  sweep_stats(w, stats);
+  why[0] = 0;
+  for(k = 1; k < w->sw_n; k++) {
+    if(w->sw_sharp[k] > w->sw_sharp[top]) top = k;
+    if(w->sw_sharp[k] < w->sw_sharp[bottom]) bottom = k;
+  }
+  high = w->sw_n > 0 ? w->sw_sharp[top] : NAN;
+  low = w->sw_n > 0 ? w->sw_sharp[bottom] : NAN;
+  out_reset(w);
+  if(w->sw_n < 3 ||
+     !isfinite(high) ||
+     !isfinite(low) ||
+     !(high > 0) ||
+     (high - low) / high < SWEEP_MIN_CONTRAST) {
+    snprintf(why, sizeof why, "flat response (%.4f..%.4f): no usable peak", low,
+             high);
+  } else {
+    found = ft_find_peak(w->sw_off, w->sw_sharp, (uint32_t)w->sw_n, &peak);
+    if(found == FT_PEAK_NONE) {
+      snprintf(why, sizeof why, "no usable sharpness peak");
+    } else if(found == FT_PEAK_FOUND) {
+      rc = outf(w, "{\"offset\":%lld,\"peak\":%.3f,",
+                (long long)round_offset(peak), peak);
+      rc = rc ? rc : outf(w, "\"step\":%ld,\"stats\":", step);
+      rc = rc ? rc : out_str(w, stats);
+      return rc ? rc : outf(w, "}");
+    } else if(w->sw_n > n) {
+      snprintf(why, sizeof why,
+               "peak still at the end of the sweep (%+lld): no usable peak",
+               (long long)w->sw_off[top]);
+    } else {
+      /* the first sweep's peak at an end: one more sweep of n centred
+       * there, the offsets not yet scanned (cli_focus_bracket's move) */
+      int64_t all[SWEEP_MAX];
+      sweep_offsets(w->sw_off[top], step, n, all);
+      for(i = 0; i < n; i++) {
+        int is_new = 1;
+        for(k = 0; k < w->sw_n; k++) is_new &= w->sw_off[k] != all[i];
+        if(is_new) next[count++] = all[i];
+      }
+      if(count == 0) {
+        snprintf(why, sizeof why,
+                 "peak at the end of the reach (%+lld): no usable peak",
+                 (long long)w->sw_off[top]);
+      }
+    }
+  }
+  if(why[0] != 0) {
+    rc = outf(w, "{\"none\":");
+    rc = rc ? rc : out_str(w, why);
+  } else {
+    rc = outf(w, "{\"sweep\":[");
+    for(i = 0; i < count && rc == 0; i++) {
+      rc = outf(w, "%s%lld", i ? "," : "", (long long)next[i]);
+    }
+    rc = rc ? rc : outf(w, "]");
+  }
+  rc = rc ? rc : outf(w, ",\"step\":%ld,\"stats\":", step);
+  rc = rc ? rc : out_str(w, stats);
+  return rc ? rc : outf(w, "}");
 }
 
 int ftw_zip(ftw* w, const char* base) {

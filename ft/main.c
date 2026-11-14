@@ -65,16 +65,14 @@ int cli_parse_lamp(const char* v) {
   return 0;
 }
 
-/* Ctrl+C / Ctrl+Break (scan --job, frames, calibrate-focus): read_flood
+/* Ctrl+C / Ctrl+Break (scan, crop, park, goto, move, live): read_flood
  * stops, cmd_scan still sends the end descriptor, and no new scan starts. */
 volatile int g_abort;
 
 /* The first scan of the process holds at least this long before its
- * calibration, whatever the caller asks (lamp warm-up); frames, scan --job
- * and calibrate-focus set it with -h, 0..120 s (e.g. 35 s after a cold
- * power-up). An automatic microcode upload (a power-up: the lamp is
- * cold) raises it to FIRST_HOLD_COLD; their -h, parsed later, still
- * wins. */
+ * calibration, whatever the caller asks (lamp warm-up). An automatic
+ * microcode upload (a power-up: the lamp is cold) raises it to
+ * FIRST_HOLD_COLD. */
 uint32_t g_first_hold = 10000;
 
 /* -h: hold before calibration, 0..120 s */
@@ -198,45 +196,6 @@ int main(int argc, char** argv) {
       "                     -b CCD px per output px (default the fastest);\n"
       "                        smaller = lower magnification, more light\n"
       "                     -> crop.raw (+ .cal .faul .txt)\n"
-      "  frames [--film neg|slide] [--ppi n] [--sprockets yes|no]\n"
-      "         [--preview standard|1000|1500] [-h s] [-o strip]\n"
-      "                     preview (lamp 255), detect frames, 3-point "
-      "focus\n"
-      "                     check -> strip.job (edit it) + strip.png;\n"
-      "                     fb.raw* are scratch focus crops\n"
-      "                     -h first-scan hold, 0..120 s (default 10; 35 "
-      "cold)\n"
-      "                     --preview 525 ppi (standard, ~40 s), 1000 (~2.7\n"
-      "                       min) or 1500 (~5.7 min); strip.raw keeps it\n"
-      "                     prints per-frame optics options (bin: time,\n"
-      "                       light, Dmax); pick one with the job's bin key\n"
-      "  frames --detail neg|pos --ppi 3150|6300 [--select 1,3-6]\n"
-      "         [--fmt dng|tiff] [--bw off|mono|rgb] [--keep-raw yes|no]\n"
-      "         [--ring-mb N] [--film neg|slide] [-h s] [-o strip]\n"
-      "                     detailed scan: preview at the scan's optics,\n"
-      "                     focus per selected frame (bin 1), passes "
-      "grouped\n"
-      "                     by depth of focus -> strip.job; scan --job then\n"
-      "                     writes strip_frameNN.dng (neg: digital "
-      "negative)\n"
-      "                     or .tif (pos: archive positive, density) while\n"
-      "                     the scan runs (ring of --ring-mb, default 64)\n"
-      "         [--share px [--select 1,3-6] [--hf-half-res on|off]]\n"
-      "                     scan to share: px on each frame's long side\n"
-      "                       (2000); the selected frames (default all\n"
-      "                       but partial) grouped into windows at the\n"
-      "                       optics with the most light; no focus check\n"
-      "  scan --job strip.job [-h s]  scan the job's included frames\n"
-      "                     (resumable; strip_frameNN.raw + .txt with the "
-      "tight\n"
-      "                     crop, named after the job file); a share job\n"
-      "                     scans windows: strip_winNN.raw, then ftdev cut\n"
-      "                     -h first-scan hold, 0..120 s (default 10; 35 "
-      "cold)\n"
-      "  calibrate-focus <x> <y> <w> [-h s]  fit this scanner's focus curve\n"
-      "                     on a textured window (mm) -> focus.txt\n"
-      "                     -h first-scan hold, 0..120 s (default 10; 35 "
-      "cold)\n"
       "  maint io <0x342|0x344> <byte> --confirm\n"
       "  maint mem 4000:<off> <hexbytes> --confirm   (4000:7640..76bb)\n"
       "  maint peek <3000|4000|c000|e000|f000>:<off> <len>   (len <= 0x400)\n"
@@ -253,9 +212,10 @@ int main(int argc, char** argv) {
       "  upload [file]      MICROCOD.3XX upload (loader mode only!); file:\n"
       "                     as --microcode\n"
       "  --version          ft's release (no device needed)\n"
-      "  --progress         (frames, scan) machine-readable progress lines\n"
-      "                     for the web server: progress begin|unit|lines|\n"
-      "                     file|end ... (libft/core/ft_progress.h)\n"
+      "  --progress         (scan, crop) no line counter; machine-readable\n"
+      "                     progress lines instead "
+      "(libft/core/ft_progress.h):\n"
+      "                     begin (an automatic upload), end (scan)\n"
       "  --probe L[:igp],.. (scan, crop) at image line L: INQUIRY (i), GET\n"
       "                     WINDOW (g), peek drum 4000:8ed0 (p); default i\n"
       "  --stall L:ms       (scan, crop) stop reading for ms at image line "
@@ -274,11 +234,8 @@ int main(int argc, char** argv) {
       "carries on.\n"
       "CLOSE FlexColor first. Motion is slow and clamped. The first scan of "
       "a\n"
-      "run holds at least 10 s (35 s after an automatic microcode upload),\n"
-      "except that frames, scan --job and calibrate-focus -h set that first\n"
-      "hold (0..120 s). Ctrl+C: scans (scan,\n"
-      "crop, frames, scan --job, calibrate-focus) stop at the next line "
-      "read\n"
+      "run holds at least 10 s (35 s after an automatic microcode upload).\n"
+      "Ctrl+C: scans (scan, crop) stop at the next line read\n"
       "and send END; park and goto finish their current move (Ctrl+C is "
       "held\n"
       "until then); move stops before its next step. Nothing new starts.\n");
@@ -307,8 +264,6 @@ int main(int argc, char** argv) {
      * the process mid-scan */
     if(strcmp(cmd, "scan") == 0 ||
        strcmp(cmd, "crop") == 0 ||
-       strcmp(cmd, "frames") == 0 ||
-       strcmp(cmd, "calibrate-focus") == 0 ||
        strcmp(cmd, "park") == 0 ||
        strcmp(cmd, "goto") == 0 ||
        strcmp(cmd, "move") == 0 ||
@@ -350,10 +305,6 @@ int main(int argc, char** argv) {
                         argc > 3 ? (uint16_t)atoi(argv[3]) : 3996, "grab.raw");
     } else if(strcmp(cmd, "crop") == 0) {
       rc = cli_cmd_crop(argc - 2, argv + 2);
-    } else if(strcmp(cmd, "frames") == 0) {
-      rc = cli_cmd_frames(argc - 2, argv + 2);
-    } else if(strcmp(cmd, "calibrate-focus") == 0) {
-      rc = cli_cmd_calibrate_focus(argc - 2, argv + 2);
     } else if(strcmp(cmd, "scan") == 0) {
       rc = cli_scan_args(argc - 2, argv + 2);
     } else if(strcmp(cmd, "maint") == 0) {
@@ -371,11 +322,10 @@ int main(int argc, char** argv) {
     }
   }
 
-  if(strcmp(cmd, "frames") == 0 || strcmp(cmd, "scan") == 0)
-    cli_pg_end(rc == 0        ? FT_PROGRESS_OK
-               : g_abort      ? FT_PROGRESS_STOPPED
-               : g_pg_refused ? FT_PROGRESS_REFUSED
-                              : FT_PROGRESS_FAILED);
+  if(strcmp(cmd, "scan") == 0)
+    cli_pg_end(rc == 0   ? FT_PROGRESS_OK
+               : g_abort ? FT_PROGRESS_STOPPED
+                         : FT_PROGRESS_FAILED);
   if(g_io_scanner != IO_NO_SCANNER) io_close_scanner(g_io_scanner);
   return rc;
 }

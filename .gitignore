@@ -75,6 +75,8 @@ ft/ft.exe
 # ftdev build output
 ftdev/ftdev
 sancho/server/ftwebd
+sancho/server/ftwebd_fake
+sancho/server/test/test_body
 sancho/server/ftwebd.exe
 quixote/engine/ftweb_cli
 quixote/engine/*.o
@@ -88,4 +90,7 @@ sancho/*.o
 sancho/*.d
 sancho/libsancho.a
 sancho/core.syms
+sancho/test/test_*
+!sancho/test/test_*.c
+sancho/test/window.log
 ftio/test/test_sgio

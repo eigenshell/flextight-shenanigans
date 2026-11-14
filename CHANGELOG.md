@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+### Sancho: a task queue
+
+- A scan is now a task: one window in micrometres at a ppi and bin, at
+  a focus offset or after a focus sweep the caller scores, or the
+  standard preview. Sancho checks each task against the optics' limits
+  when it is added, before anything moves, and runs the queue one task
+  after the other (`sancho/sc_queue.h`); the window becomes descriptor
+  fields with integer arithmetic only (`sancho/sc_window.h`).
+- A ledger keeps one line per ended task and per ended job, with stats
+  the page adds later (`sancho/sc_ledger.h`); a failed write is
+  reported, not lost.
+- A session lock (`sancho/sc_session.h`): one controller at a time; a
+  controller gone for 30 s during a job ends the job (the running task
+  aborted, the queue cleared, the scanner parked, the unfinished tasks
+  kept for a restart).
+
+### ftwebd runs the scanner in-process
+
+- ftwebd links libsancho and runs every scan in its own process through
+  the queue; it no longer starts `ft`. It opens the scanner, uploads the
+  microcode after a power-up (also when the scanner comes back later),
+  parks it on stop, and writes each task's files as `ft` wrote them.
+- JSON task routes (`/api/tasks`), one event stream (queue, session and
+  progress lines), the ledger (`/api/ledger`, `ledger.txt`) and
+  `strip.resume`. One page controls the scanner with a session token
+  (`POST /api/session`, header `X-Sancho-Token`); other devices are
+  viewers. See `sancho/server/README.md`.
+- Removed: the batch of `ft` tasks, the old task and batch event routes,
+  and the `--ft` and `--archive-ppi` options; added
+  `--session-alive-ms`. The systemd unit restarts after 5 s.
+
+### ft: the job commands are removed
+
+- `frames`, `scan --job` and `calibrate-focus` are gone, with the code
+  that planned, focused and developed jobs inside `ft`. `ft` keeps the
+  scanner commands: `inquiry`, `poll`, `park`, `goto`, `move`, `scan`
+  (presets and the 1000 / 1500 ppi previews), `crop`, `maint`, `live`,
+  `upload` and the other bench commands. What the remaining commands
+  send is unchanged.
+
 ## 1.0.0-alpha1 (unreleased)
 
 The first numbered release. Every binary reports it: `ft --version`,

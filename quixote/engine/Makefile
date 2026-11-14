@@ -46,7 +46,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_preview_load ftw_preview_display ftw_preview_print \
 	ftw_preview_px ftw_live_rows ftw_stream_begin ftw_stream_feed \
 	ftw_stream_end ftw_stream_windows \
-	ftw_release
+	ftw_tasks ftw_share_keys ftw_sweep_reset ftw_sweep_add ftw_sweep_point \
+	ftw_sweep_decide ftw_release
 
 wasm: ftweb.wasm ftweb_cli.wasm
 

@@ -233,6 +233,7 @@ static int64_t read_lines(int64_t total, uint16_t block_length,
   flood.sink = sink;
   flood.sink_context = sinks->context;
   flood.report = sinks->report;
+  flood.report_context = sinks->report_context;
   flood.probe = sinks->probe;
   flood.hooks_on = hooks_on;
   flood.abort = request->abort;

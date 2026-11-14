@@ -124,6 +124,17 @@ jobs:
             echo "::error::the Windows build printed warnings"
             exit 1
           fi
+      - name: Compile Sancho's queue for Windows
+        run: |
+          set -o pipefail
+          for f in sc_thread sc_queue sc_ledger sc_session; do
+            i686-w64-mingw32-gcc -std=c99 -O2 -Wall -Wextra -Wpedantic \
+              -Iftio -Ilibft/core -Isancho -c sancho/$f.c -o /tmp/$f.o
+          done 2>&1 | tee mingw.log
+          if grep -n "warning:" mingw.log; then
+            echo "::error::Sancho's Windows compile printed warnings"
+            exit 1
+          fi
 
   test:
     if: github.event_name != 'push'
@@ -162,3 +173,7 @@ jobs:
         run: make -C libft check
       - name: ftio and ft tests
         run: make -C ft test
+      - name: Sancho tests
+        run: make -C sancho test
+      - name: ftwebd's JSON tests
+        run: make -C sancho/server test

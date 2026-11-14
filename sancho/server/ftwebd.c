@@ -1,92 +1,74 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ftwebd: the scanner box's web server. Serves the page, the strip
- * folders and their files, runs whitelisted ft tasks and streams their
- * output (SSE). LAN only, single user, no auth. The box does no image or
- * planning work: the page does (ftweb.wasm); here files are only checked
- * before they are kept.
+/* ftwebd: Sancho's web server. Owns the scanner (libsancho in-process:
+ * the task queue, its ledger and the session lock), serves the page,
+ * the strip folders and their files, takes the page's tasks as JSON and
+ * streams what happens (SSE). LAN only; one controlling page at a time
+ * (the session token is a lock, not security). The server does no image
+ * or planning work: the page does (ftweb.wasm); here files are only
+ * checked before they are kept.
  *
- *   ftwebd [--port 8080] [--strips strips] [--www www] [--ft ft.exe]
- *          [--archive dir] [--archive-ppi 3150|6300] [--microcode file]
+ *   ftwebd [--port 8080] [--strips strips] [--www www] [--archive dir]
+ *          [--microcode file] [--session-alive-ms 30000]
  *
- * --microcode is passed on to every ft task (the MICROCOD.3XX ft
- * uploads when the scanner answers as its loader after a power-up);
- * without it ft looks beside its exe, then in the current directory.
+ * --microcode: the MICROCOD.3XX uploaded when the scanner answers as its
+ * loader (after a power-up); without it ftwebd looks beside itself,
+ * then in the current directory. --session-alive-ms: how long a
+ * controller with no event stream and no request stays alive (tests
+ * shorten it). Run it from its folder: focus.txt (the lens model, read
+ * once at start) and ledger.txt are there.
  *
- * Run it from ft's own directory: ft reads focus.txt from its
- * current directory, and the page's planner gets it from here.
+ * A request carries the controller's token as the header X-Sancho-Token
+ * or the query's token= (an EventSource cannot send headers). Without
+ * one (a viewer) only the routes marked "viewer" answer: no token 401,
+ * another token 403.
  *
- *   GET  /, /index.html, /<file>          the page's files (from --www;
- *                                         ETag, 304 while unchanged)
- *   GET  /api/focus.txt                   this scanner's focus fit (404:
- *                                         none, the built-in curve)
- *   GET  /api/strips                      [{name, job, png, print}]
+ *   GET  /, /index.html, /<file>        viewer; the page's files (ETag)
+ *   GET  /api/status                    viewer; {"version"}
+ *   GET  /api/scans                     viewer; recent scans: [] (to come)
+ *   POST /api/session[?force=1]         viewer; claim: 200 {token, epoch},
+ *                                       409 held | busy (force: the job
+ *                                       ends, then granted)
+ *   DELETE /api/session                 release (409 busy during a job)
+ *   GET  /api/tasks                     viewer; the snapshot {rev,
+ *                                       is_park_failed, is_ledger_failed,
+ *                                       tasks:[{id, strip, kind, name,
+ *                                       frames, state, reason, crops}]}
+ *   POST /api/tasks                     a task (JSON): 202 {id}; 422 bad
+ *                                       or unsafe, 404 no such strip,
+ *                                       409 name exists, 507 full
+ *   PUT  /api/tasks/{id}/focus          a waiting task's answer:
+ *                                       {"offset":N} | {"sweep":[..]}
+ *   DELETE /api/tasks/{id}              drop a queued task; stop a running
+ *                                       or waiting one
+ *   DELETE /api/tasks?state=queued      {"dropped":n}
+ *   GET  /api/tasks/events?since=rev    viewer; SSE: events queue, session
+ *                                       and line, id = rev (since= or
+ *                                       Last-Event-ID; none: the latest
+ *                                       queue and session first)
+ *   GET|PUT /api/focus.txt              the lens model (PUT: checked,
+ *                                       used from the next start)
+ *   GET  /api/ledger                    viewer; ledger.txt
+ *   PUT  /api/ledger/{id}               {"stats":"..."} on task id's line
+ *   GET  /api/strips                    viewer; [{name, job, png, print}]
  *   POST /api/strips  name=[&type=quick&ppi=&holder=&emulsion=]
- *                                         create the folder; with the
- *                                         landing page's choices, kept
- *                                         as strip.scan (+ created =)
- *   GET  /api/status                      {"version"}: the release
- *   GET  /api/scans                       recent scans: [] (to come)
- *   GET  /api/strips/{s}/files            [{name, size}]
- *   GET  /api/strips/{s}/files/{f}        one file (Range: bytes=N-:
- *                                         206 with what is there, 416
- *                                         nothing new: the live bar)
- *   GET|PUT /api/strips/{s}/strip.job     whole file (PUT: validated)
- *   GET|PUT /api/strips/{s}/strip.print   whole file (PUT: validated)
- *   GET|PUT /api/strips/{s}/strip.preview.job   (a crop; as strip.job)
- *   GET|PUT /api/strips/{s}/strip.review  "<frame> pending|confirmed|
- *                                         skipped" lines (PUT: checked)
- *   POST /api/tasks  op=preview&strip=&film=neg|slide
- *                    op=scan&strip=[&share=0|1][&job=][&arc=1,3-4&film=]
- *                    (job: the share job's text, kept as strip_j<id>.job;
- *                    none: a copy of strip.job. ft's outputs are
- *                    named after it: strip_j<id>_winNN.raw)
- *                    202 {id}: queued at the batch's tail, started at
- *                    once when idle (404 no such strip, 422 a bad
- *                    request or job, 507: 8 jobs queued or running)
- *   GET  /api/tasks/current, /api/tasks/{id}
- *                    {id, op, strip, state, exit, stopped, lines}; state
- *                    queued|running|done|failed|stopped; current: the
- *                    running job, else the latest; null: none
- *   GET  /api/tasks/{id}/events?since=k   SSE, id = line number (since=
- *                                         or Last-Event-ID); a queued
- *                                         job's waits for its start;
- *                                         event end after its last line
- *                                         (ftwebd exit <code>), gone:
- *                                         dropped or its slot reused
- *   POST /api/tasks/{id}/stop             the running job (409 not
- *                                         running, 404 none)
- *   PUT  /api/tasks/{id}/job              a queued scan's job (validated,
- *                                         422; a preview's: 422); 409
- *                                         once it has started, 404 none
- *   DELETE /api/tasks/{id}                {"ok","was":"queued"}: dropped
- *                                         (its job file too), "running":
- *                                         stopped; 409 ended, 404 none
- *   DELETE /api/tasks?state=queued        {"dropped":n}: every queued job
- *                                         dropped (box-wide)
- *   GET  /api/batch/events?since=rev      SSE, id = rev: {"rev","jobs":
- *                                         [{id, op, strip, state, exit}]}
- *                                         at once (unless since= or
- *                                         Last-Event-ID is the current
- *                                         rev) and on every change
+ *   GET  /api/strips/{s}/files          [{name, size}]
+ *   GET  /api/strips/{s}/files/{f}      one file (Range: bytes=N-: 206,
+ *                                       416 nothing new: the live bar)
+ *   GET|PUT /api/strips/{s}/strip.job, strip.print, strip.preview.job,
+ *           strip.review, strip.focus   whole file (PUT: checked)
+ *   GET|DELETE /api/strips/{s}/strip.resume   an ended job's unfinished
+ *                                       tasks, one per line
  *
- * The batch: 8 slots, jobs run one after the other in the order queued;
- * one that fails or is stopped is marked so and the next runs; ended
- * jobs' slots are reused oldest first, their lines readable (one ring
- * across jobs) until newer lines overwrite them.
- *
- * Every file written goes to <file>.tmp and is renamed over it, under
- * one lock: a GET racing a write gets the old file or the new one. The
- * sockets are close-on-exec (Windows: not inheritable): ft children
- * hold none of them.
- *
- * A good preview's job is kept as strip.preview.job: the page plans
- * every size choice from it (the planner excludes frames). */
+ * Every file written goes to <file>.tmp and is renamed over it: a GET
+ * racing a write gets the old file or the new one. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE /* accept4 */
 #endif
 #include <dirent.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,25 +87,46 @@
 #endif
 #include <time.h>
 
-#include "batch.h" /* BATCH_MAX: the snapshot's size */
+#include "body.h"
+#include "control.h"
 #include "ft_emulsion.h"
 #include "ft_focus.h"
 #include "ft_focus_io.h"
+#include "ft_focus_text.h"
 #include "ft_holder.h"
 #include "ft_job.h"
 #include "ft_plan.h"
 #include "ft_print_file.h"
 #include "ft_version.h"
 #include "http.h"
-#include "proc.h"
+#include "io_host.h"
+#include "io_scsi.h"
+#include "outputs.h"
+#include "sc_ledger.h"
+#include "sc_queue.h"
+#include "scanner.h"
 #include "task.h"
 
+/* the lamp every queue scan uses (ft's jobs) */
+#define QUEUE_LAMP 255
+/* a strip.focus at its longest (the page's text; Sancho keeps it) */
+#define STRIP_FOCUS_MAX 4096
+/* the event stream's buffer: one snapshot and many lines */
+#define EVENTS_BUFFER (256 * 1024)
+/* the stream's keep-alive comes this often per alive_ms (a dead peer is
+ * noticed within about two of them, plus the socket's send limit) */
+#define HEARTBEATS_PER_ALIVE 3
+/* the queue's event pump looks at least this often */
+#define PUMP_WAIT_MS 1000
+
 static const char *g_strips = "strips", *g_www = "www";
+static const char* g_archive;
 static ft_lens g_lens;
-static const char *g_archive, *g_archive_ppi = "6300";
-static const char* g_microcode;
 static pthread_mutex_t g_put_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_time_mu = PTHREAD_MUTEX_INITIALIZER;
+static sc_ledger g_ledger;
+static sc_queue g_queue;
+static sc_thread g_pump;
 
 static void sock_close(sock_t s) {
 #ifdef _WIN32
@@ -133,10 +136,7 @@ static void sock_close(sock_t s) {
 #endif
 }
 
-/* s kept from the children: an ft that held a connection's socket
- * kept it open past ftwebd's close (no EOF: a POST's answer "lasted" as
- * long as the scan it started, and the browser's few connections per
- * host ran out). The listening socket is set before any child runs */
+/* s kept from any child process the platform might start */
 static void sock_private(sock_t s) {
 #ifdef _WIN32
   SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
@@ -146,9 +146,6 @@ static void sock_private(sock_t s) {
 #endif
 }
 
-/* accept, the connection kept from the children. Linux: at once
- * (accept4), so a child started meanwhile never gets it; elsewhere set
- * right after (a child started in between could still take it) */
 static sock_t accept_private(sock_t ls) {
   sock_t c;
 #if defined(__linux__) && defined(SOCK_CLOEXEC)
@@ -165,10 +162,11 @@ static sock_t accept_private(sock_t ls) {
   return c;
 }
 
-/* strip and file names: [A-Za-z0-9._-], 1..64, no leading '.' */
+/* strip and file names: [A-Za-z0-9._-], 1..63 (Sancho's names), no
+ * leading '.' */
 static int name_ok(const char* s) {
   size_t i, n = strlen(s);
-  if(n < 1 || n > 64 || s[0] == '.') return 0;
+  if(n < 1 || n >= SC_TASK_NAME_MAX || s[0] == '.') return 0;
   for(i = 0; i < n; i++) {
     char c = s[i];
     if(!((c >= 'a' && c <= 'z') ||
@@ -279,7 +277,7 @@ static void api_strips_create(sock_t s, const http_req* r) {
   FILE* f;
   if(http_param(body, "name", name, sizeof name) || !name_ok(name)) {
     http_error(s, 422,
-               "a strip name is 1..64 of A-Z a-z 0-9 . _ - "
+               "a strip name is 1..63 of A-Z a-z 0-9 . _ - "
                "(not starting with .)");
     return;
   }
@@ -365,8 +363,21 @@ static int review_ok(const char* b, size_t n, char* msg, size_t cap) {
   return 0;
 }
 
+/* strip.focus: the page's text, kept as it is: printable ASCII lines,
+ * at most STRIP_FOCUS_MAX bytes; 0 or -1 with msg */
+static int focus_text_ok(const char* b, size_t n, char* msg, size_t cap) {
+  size_t i;
+  if(n > STRIP_FOCUS_MAX)
+    return snprintf(msg, cap, "strip.focus: at most %d bytes", STRIP_FOCUS_MAX),
+           -1;
+  for(i = 0; i < n; i++)
+    if(b[i] != '\n' && (b[i] < ' ' || b[i] > '~'))
+      return snprintf(msg, cap, "strip.focus: printable ASCII lines only"), -1;
+  return 0;
+}
+
 /* the body checked by the C that reads the file (the job also against
- * this scanner's optics: ft moves by it), then kept as dir/name */
+ * this scanner's optics), then kept as dir/name */
 static void api_put(sock_t s, const char* dir, const char* name,
                     const http_req* r) {
   static ft_job j;
@@ -378,6 +389,8 @@ static void api_put(sock_t s, const char* dir, const char* name,
   pthread_mutex_lock(&g_put_mu);
   if(strcmp(name, "strip.review") == 0
        ? review_ok(body, r->nbody, e.message, sizeof e.message)
+     : strcmp(name, "strip.focus") == 0
+       ? focus_text_ok(body, r->nbody, e.message, sizeof e.message)
      : strcmp(name, "strip.print") != 0
        ? ft_parse_job(&j, body, r->nbody, &e) ||
            ft_validate_job(&j, &g_lens, &e)
@@ -396,186 +409,17 @@ static void api_put(sock_t s, const char* dir, const char* name,
     http_json(s, 200, "{\"ok\":true}");
 }
 
-/* 1 if the form text has key= (decodable or not) */
-static int has_param(const char* qs, const char* key) {
-  size_t kl = strlen(key);
-  const char* p = qs;
-  while(p && *p) {
-    if(strncmp(p, key, kl) == 0 && p[kl] == '=') return 1;
-    p = strchr(p, '&');
-    p = p ? p + 1 : NULL;
-  }
-  return 0;
-}
-
-/* a job's text checked as ft reads it, and against this scanner's
- * optics (ft moves by it); 0, or -1 with msg */
-static int job_ok(const char* text, size_t n, char* msg, size_t cap) {
-  static ft_job j;
-  ft_err e;
-  int rc;
-  pthread_mutex_lock(&g_put_mu);
-  rc = ft_parse_job(&j, text, n, &e) || ft_validate_job(&j, &g_lens, &e);
-  pthread_mutex_unlock(&g_put_mu);
-  if(rc) snprintf(msg, cap, "%s", e.message);
-  return rc ? -1 : 0;
-}
-
-static void api_task_start(sock_t s, const http_req* r) {
-  char op[16], strip[80], film[16], share[8], arc[80], err[300], p[400];
-  char msg[310], *job;
-  const char* body = r->body ? r->body : "";
-  task_req rq;
-  int id, rc;
-  if(http_param(body, "op", op, sizeof op) ||
-     http_param(body, "strip", strip, sizeof strip) ||
-     !name_ok(strip)) {
-    http_error(s, 422, "op and a valid strip name are required");
-    return;
-  }
-  snprintf(p, sizeof p, "%s/%s", g_strips, strip);
-  if(!is_dir(p)) {
-    http_error(s, 404, "no such strip");
-    return;
-  }
-  rq.op = op;
-  rq.strip = strip;
-  rq.film = http_param(body, "film", film, sizeof film) ? NULL : film;
-  rq.share =
-    http_param(body, "share", share, sizeof share) || strcmp(share, "0") != 0;
-  rq.arc = http_param(body, "arc", arc, sizeof arc) || !arc[0] ? NULL : arc;
-  if(rq.arc && g_archive && strcmp(op, "scan") == 0) {
-    /* <archive>/<strip>/ for ft's -o */
-    snprintf(p, sizeof p, "%s/%s", g_archive, strip);
-    if(make_dir(g_archive) || make_dir(p)) {
-      http_error(s, 500, "cannot create the archive folder");
-      return;
-    }
-  }
-  /* job=: the share job's text (else the box copies strip.job); read
-   * only for a share step, refused when it does not decode (a NUL, a
-   * bad %XX, over HTTP_BODY_MAX) */
-  job = NULL;
-  if(strcmp(op, "scan") == 0 && rq.share && has_param(body, "job")) {
-    job = malloc(HTTP_BODY_MAX);
-    if(!job) {
-      http_error(s, 500, "out of memory");
-      return;
-    }
-    rc = http_param(body, "job", job, HTTP_BODY_MAX);
-    if(rc)
-      snprintf(err, sizeof err,
-               "not form text (a NUL, a bad %%XX "
-               "or too long)");
-    if(rc || job_ok(job, strlen(job), err, sizeof err)) {
-      snprintf(msg, sizeof msg, "job: %s", err);
-      free(job);
-      http_error(s, 422, msg);
-      return;
-    }
-  }
-  rq.job = job;
-  rq.njob = job ? strlen(job) : 0;
-  rc = task_start(&rq, &id, err, sizeof err);
-  free(job);
-  if(rc == 1)
-    http_error(s, 507, err);
-  else if(rc)
-    http_error(s, 422, err);
-  else
-    http_json(s, 202, "{\"id\":%d}", id);
-}
-
-/* PUT /api/tasks/{id}/job: a queued job's share job, checked first */
-static void api_task_job(sock_t s, int id, const http_req* r) {
-  char msg[300];
-  const char* body = r->body ? r->body : "";
-  int rc;
-  if(job_ok(body, r->nbody, msg, sizeof msg)) {
-    http_error(s, 422, msg);
-    return;
-  }
-  rc = task_put_job(id, body, r->nbody, msg, sizeof msg);
-  if(rc == -2)
-    http_error(s, 404, "no such task");
-  else if(rc == 1)
-    http_error(s, 409, msg);
-  else if(rc == -1)
-    http_error(s, 422, msg);
-  else if(rc)
-    http_error(s, 500, msg);
-  else
-    http_json(s, 200, "{\"ok\":true}");
-}
-
-static void api_events(sock_t s, int id, const http_req* r) {
-  char v[24], *buf;
-  long since = 0;
-  int ended = 0;
-  if(http_param(r->query, "since", v, sizeof v) == 0) since = atol(v);
-  if(r->last_event_id[0]) since = atol(r->last_event_id);
-  if(since < 0) since = 0;
-  buf = malloc(256 * 1024);
-  if(!buf) {
-    http_error(s, 500, "out of memory");
-    return;
-  }
-  if(http_sse_head(s) == 0)
-    for(;;) {
-      long n = task_events(id, &since, buf, 256 * 1024, 15, &ended);
-      if(n < 0) {
-        static const char gone[] = "event: gone\ndata: \n\n";
-        http_send_all(s, gone, sizeof gone - 1);
-        break;
-      }
-      if(n == 0 && !ended) {
-        static const char ka[] = ": keepalive\n\n";
-        if(http_send_all(s, ka, sizeof ka - 1)) break;
-        continue;
-      }
-      if(n > 0 && http_send_all(s, buf, (size_t)n)) break;
-      if(ended) {
-        static const char end[] = "event: end\ndata: \n\n";
-        http_send_all(s, end, sizeof end - 1);
-        break;
-      }
-    }
-  free(buf);
-}
-
-/* the batch's snapshots, one per change: the first at once, unless the
- * client (since=, Last-Event-ID) has the current revision. The snapshot
- * is copied out under the lock and sent without it */
-static void api_batch_events(sock_t s, const http_req* r) {
-  char v[24], buf[BATCH_MAX * 512 + 64];
-  long rev = -1;
-  if(http_param(r->query, "since", v, sizeof v) == 0) rev = atol(v);
-  if(r->last_event_id[0]) rev = atol(r->last_event_id);
-  if(rev < 0) rev = -1;
-  if(http_sse_head(s)) return;
-  for(;;) {
-    long n = task_batch(&rev, buf, sizeof buf, 15);
-    if(n < 0) break;
-    if(n == 0) {
-      static const char ka[] = ": keepalive\n\n";
-      if(http_send_all(s, ka, sizeof ka - 1)) break;
-      continue;
-    }
-    if(http_send_all(s, buf, (size_t)n)) break;
-  }
-}
-
 /* the files the page writes (PUT, checked) */
 static int kept_file(const char* f) {
   return strcmp(f, "strip.job") == 0 ||
          strcmp(f, "strip.print") == 0 ||
          strcmp(f, "strip.preview.job") == 0 ||
-         strcmp(f, "strip.review") == 0;
+         strcmp(f, "strip.review") == 0 ||
+         strcmp(f, "strip.focus") == 0;
 }
 
 /* path split on '/' (empty segments skipped): seg[0..n) point into a
- * copy; -1 past max. No strtok: a thread serves each connection, and
- * strtok's hidden state mixed paths in flight together (stray 404s) */
+ * copy; -1 past max. No strtok: a thread serves each connection */
 static int split(const char* path, char* copy, size_t cap, char** seg,
                  int max) {
   int n = 0;
@@ -593,15 +437,366 @@ static int split(const char* path, char* copy, size_t cap, char** seg,
   return n;
 }
 
+/* a task id from the path: 1..UINT32_MAX, digits only; 0: not one */
+static uint32_t task_id(const char* text) {
+  uint64_t id = 0;
+  if(*text == 0 || strlen(text) > 10) return 0;
+  for(; *text; text++) {
+    if(*text < '0' || *text > '9') return 0;
+    id = id * 10 + (uint64_t)(*text - '0');
+  }
+  return id > UINT32_MAX ? 0 : (uint32_t)id;
+}
+
+static void api_session_claim(sock_t s, const http_req* r) {
+  char force[8];
+  control_grant grant;
+  bool is_force = http_param(r->query, "force", force, sizeof force) == 0 &&
+                  strcmp(force, "1") == 0;
+  if(control_claim(r->token, is_force, &grant) != 0) {
+    http_error(s, 500, "no random bytes for a token");
+    return;
+  }
+  switch(grant.result) {
+    case SC_CLAIM_GRANTED:
+    case SC_CLAIM_END_JOB_THEN_GRANTED:
+      http_json(s, 200, "{\"token\":\"%s\",\"epoch\":%" PRIu32 "}", grant.token,
+                grant.epoch);
+      break;
+    case SC_CLAIM_HELD:
+      http_error(s, 409, "held");
+      break;
+    case SC_CLAIM_BUSY:
+      http_error(s, 409, "busy");
+      break;
+  }
+}
+
+static void api_session_release(sock_t s, const http_req* r) {
+  switch(control_release(r->token)) {
+    case SC_RELEASE_DONE:
+      http_json(s, 200, "{\"ok\":true}");
+      break;
+    case SC_RELEASE_BUSY:
+      http_error(s, 409, "busy");
+      break;
+    case SC_RELEASE_NOT_CONTROLLER:
+      http_error(s, 403, "not the controller");
+      break;
+  }
+}
+
+static void api_tasks_list(sock_t s) {
+  static sc_task_status tasks[SC_QUEUE_SLOTS];
+  static char text[BODY_SNAPSHOT_MAX];
+  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  sc_queue_status status;
+  pthread_mutex_lock(&mu);
+  uint32_t count = sc_queue_snapshot(&g_queue, tasks, &status);
+  int32_t length = body_write_snapshot(task_events_top(), tasks, count, &status,
+                                       text, sizeof text);
+  if(length < 0)
+    http_error(s, 500, "snapshot too long");
+  else
+    http_send(s, 200, "application/json", text, (size_t)length);
+  pthread_mutex_unlock(&mu);
+}
+
+static void api_task_add(sock_t s, const http_req* r) {
+  static sc_task task;
+  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  char reason[SC_REASON_MAX], dir[OUTPUTS_PATH_MAX];
+  uint32_t id = SC_NO_TASK;
+  pthread_mutex_lock(&mu);
+  if(body_parse_task(r->body ? r->body : "", r->nbody, &task, reason) != 0) {
+    pthread_mutex_unlock(&mu);
+    http_error(s, 422, reason);
+    return;
+  }
+  snprintf(dir, sizeof dir, "%s/%s", g_strips, task.strip);
+  if(!name_ok(task.strip) || !is_dir(dir)) {
+    pthread_mutex_unlock(&mu);
+    http_error(s, 404, "no such strip");
+    return;
+  }
+  if(task.kind == SC_TASK_ARCHIVE && g_archive == NULL) {
+    pthread_mutex_unlock(&mu);
+    http_error(s, 422, "no archive folder (ftwebd --archive)");
+    return;
+  }
+  sc_add_result result = sc_queue_add(&g_queue, &task, &id, reason);
+  pthread_mutex_unlock(&mu);
+  switch(result) {
+    case SC_ADD_QUEUED:
+      http_json(s, 202, "{\"id\":%" PRIu32 "}", id);
+      break;
+    case SC_ADD_BAD:
+    case SC_ADD_UNSAFE:
+      http_error(s, 422, reason);
+      break;
+    case SC_ADD_NAME_EXISTS:
+      http_error(s, 409, reason);
+      break;
+    case SC_ADD_FULL:
+      http_error(s, 507, reason);
+      break;
+  }
+}
+
+static void api_task_focus(sock_t s, uint32_t id, const http_req* r) {
+  char reason[SC_REASON_MAX];
+  sc_focus answer;
+  if(body_parse_focus(r->body ? r->body : "", r->nbody, &answer, reason) != 0) {
+    http_error(s, 422, reason);
+    return;
+  }
+  switch(sc_queue_answer_focus(&g_queue, id, &answer, reason)) {
+    case SC_ANSWER_ACCEPTED:
+      http_json(s, 200, "{\"ok\":true}");
+      break;
+    case SC_ANSWER_UNKNOWN:
+      http_error(s, 404, "no such task");
+      break;
+    case SC_ANSWER_NOT_WAITING:
+      http_error(s, 409, "not waiting");
+      break;
+    case SC_ANSWER_BAD:
+      http_error(s, 422, "focus: an offset or 1..8 offsets");
+      break;
+    case SC_ANSWER_TOO_MANY_CROPS:
+      http_error(s, 422, "focus: more than 8 crops in all");
+      break;
+    case SC_ANSWER_UNSAFE:
+      http_error(s, 422, reason);
+      break;
+  }
+}
+
+static void api_task_delete(sock_t s, uint32_t id) {
+  switch(sc_queue_delete(&g_queue, id)) {
+    case SC_DELETE_DROPPED:
+      http_json(s, 200, "{\"ok\":true,\"was\":\"dropped\"}");
+      break;
+    case SC_DELETE_STOPPING:
+      http_json(s, 200, "{\"ok\":true,\"was\":\"stopping\"}");
+      break;
+    case SC_DELETE_UNKNOWN:
+      http_error(s, 404, "no such task");
+      break;
+  }
+}
+
+/* The event stream: the latest queue and session events (or those
+ * after since), then each as it comes; a keep-alive comment when
+ * nothing was sent for a while. Ends when a send fails (the socket's
+ * limits bound a dead peer) or ftwebd stops. A controller's stream
+ * keeps it alive meanwhile. */
+static void api_events(sock_t s, const http_req* r) {
+  static const char keepalive[] = ": keepalive\n\n";
+  char v[24];
+  uint64_t since = TASK_EVENTS_FRESH;
+  uint32_t heartbeat_ms = control_alive_ms() / HEARTBEATS_PER_ALIVE;
+  if(http_param(r->query, "since", v, sizeof v) == 0)
+    since = strtoull(v, NULL, 10);
+  if(r->last_event_id[0]) since = strtoull(r->last_event_id, NULL, 10);
+  char* buf = malloc(EVENTS_BUFFER);
+  if(!buf) {
+    http_error(s, 500, "out of memory");
+    return;
+  }
+  bool is_controller = control_stream_opened(r->token);
+  http_sse_limits(s, heartbeat_ms);
+  if(http_sse_head(s) == 0) {
+    uint32_t sent_ms = control_now_ms();
+    for(;;) {
+      long n = task_events_read(&since, buf, EVENTS_BUFFER, heartbeat_ms);
+      if(n < 0) break;
+      if(n > 0) {
+        /* safe: n > 0 */
+        if(http_send_all(s, buf, (size_t)n)) break;
+        sent_ms = control_now_ms();
+        continue;
+      }
+      if(control_now_ms() - sent_ms < heartbeat_ms) continue;
+      if(http_send_all(s, keepalive, sizeof keepalive - 1)) break;
+      sent_ms = control_now_ms();
+    }
+  }
+  if(is_controller) control_stream_closed(r->token);
+  free(buf);
+}
+
+static void api_focus_put(sock_t s, const http_req* r) {
+  ft_lens lens;
+  ft_err e;
+  const char* body = r->body ? r->body : "";
+  if(ft_parse_lens(&lens, body, r->nbody, &e) != 0) {
+    http_error(s, 422, e.message);
+    return;
+  }
+  if(task_write_file("focus.txt", body, r->nbody) != 0) {
+    http_error(s, 500, "cannot write focus.txt");
+    return;
+  }
+  http_json(s, 200, "{\"ok\":true}");
+}
+
+static void api_ledger_get(sock_t s) {
+  size_t capacity = SC_LEDGER_LINES * SC_LEDGER_LINE_MAX + 1;
+  char* text = malloc(capacity);
+  if(text == NULL) {
+    http_error(s, 500, "out of memory");
+    return;
+  }
+  size_t length = sc_ledger_text(&g_ledger, text, capacity);
+  http_send(s, 200, "text/plain; charset=utf-8", text,
+            length < capacity ? length : capacity - 1);
+  free(text);
+}
+
+static void api_ledger_put(sock_t s, uint32_t id, const http_req* r) {
+  char reason[BODY_REASON_MAX], stats[SC_LEDGER_STATS_MAX];
+  if(body_parse_stats(r->body ? r->body : "", r->nbody, stats, reason) != 0) {
+    http_error(s, 422, reason);
+    return;
+  }
+  switch(sc_ledger_add_stats(&g_ledger, id, stats)) {
+    case SC_STATS_ADDED:
+      http_json(s, 200, "{\"ok\":true}");
+      break;
+    case SC_STATS_PENDING:
+      http_json(s, 202, "{\"ok\":true,\"pending\":true}");
+      break;
+    case SC_STATS_UNKNOWN:
+      http_error(s, 404, "no such task in the ledger");
+      break;
+    case SC_STATS_ALREADY:
+      http_error(s, 409, "stats already");
+      break;
+    case SC_STATS_BAD:
+      http_error(s, 422, "stats: 1..159 printable characters, no '\"'");
+      break;
+    case SC_STATS_NOT_STORED:
+      http_error(s, 500, "cannot write the ledger");
+      break;
+  }
+}
+
+/* The routes a viewer (no token) may use. */
+static bool is_viewer_route(int n, char** seg, const char* method) {
+  bool is_get = strcmp(method, "GET") == 0;
+  bool is_post = strcmp(method, "POST") == 0;
+  if(n <= 1) return true;
+  if(n == 2 &&
+     is_get &&
+     (strcmp(seg[1], "status") == 0 ||
+      strcmp(seg[1], "scans") == 0 ||
+      strcmp(seg[1], "tasks") == 0 ||
+      strcmp(seg[1], "ledger") == 0 ||
+      strcmp(seg[1], "strips") == 0))
+    return true;
+  if(n == 3 &&
+     is_get &&
+     strcmp(seg[1], "tasks") == 0 &&
+     strcmp(seg[2], "events") == 0)
+    return true;
+  return n == 2 && is_post && strcmp(seg[1], "session") == 0;
+}
+
+static void route_strips(sock_t s, http_req* r, int n, char** seg, int get,
+                         int post, int put, int del) {
+  char dir[300], p[600];
+  if(n == 2 && get) {
+    api_strips_list(s);
+    return;
+  }
+  if(n == 2 && post) {
+    api_strips_create(s, r);
+    return;
+  }
+  if(n < 4 || !name_ok(seg[2])) {
+    http_error(s, 404, "not found");
+    return;
+  }
+  snprintf(dir, sizeof dir, "%s/%s", g_strips, seg[2]);
+  if(!is_dir(dir)) {
+    http_error(s, 404, "no such strip");
+    return;
+  }
+  if(n == 4 && strcmp(seg[3], "files") == 0 && get)
+    api_files(s, dir);
+  else if(n == 5 && strcmp(seg[3], "files") == 0 && get && name_ok(seg[4])) {
+    snprintf(p, sizeof p, "%s/%s", dir, seg[4]);
+    http_file_from(s, p, r->range_from);
+  } else if(n == 4 && kept_file(seg[3]) && get) {
+    snprintf(p, sizeof p, "%s/%s", dir, seg[3]);
+    http_file(s, p);
+  } else if(n == 4 && kept_file(seg[3]) && put)
+    api_put(s, dir, seg[3], r);
+  else if(n == 4 && strcmp(seg[3], "strip.resume") == 0 && get) {
+    snprintf(p, sizeof p, "%s/strip.resume", dir);
+    http_file(s, p);
+  } else if(n == 4 && strcmp(seg[3], "strip.resume") == 0 && del) {
+    snprintf(p, sizeof p, "%s/strip.resume", dir);
+    if(remove(p) != 0)
+      http_error(s, 404, "no such file");
+    else
+      http_json(s, 200, "{\"ok\":true}");
+  } else
+    http_error(s, 404, "not found");
+}
+
+static void route_tasks(sock_t s, http_req* r, int n, char** seg, int get,
+                        int post, int put, int del) {
+  if(n == 2 && get) {
+    api_tasks_list(s);
+    return;
+  }
+  if(n == 2 && post) {
+    api_task_add(s, r);
+    return;
+  }
+  if(n == 2 && del) {
+    char st[16];
+    if(http_param(r->query, "state", st, sizeof st) ||
+       strcmp(st, "queued") != 0) {
+      http_error(s, 422, "DELETE /api/tasks?state=queued only");
+      return;
+    }
+    http_json(s, 200, "{\"dropped\":%" PRIu32 "}",
+              sc_queue_clear_queued(&g_queue));
+    return;
+  }
+  if(n == 3 && strcmp(seg[2], "events") == 0 && get) {
+    api_events(s, r);
+    return;
+  }
+  uint32_t id = n >= 3 ? task_id(seg[2]) : 0;
+  if(id == 0) {
+    http_error(s, 404, "not found");
+    return;
+  }
+  if(n == 3 && del)
+    api_task_delete(s, id);
+  else if(n == 4 && strcmp(seg[3], "focus") == 0 && put)
+    api_task_focus(s, id, r);
+  else
+    http_error(s, 404, "not found");
+}
+
 static void route(http_req* r) {
   sock_t s = r->s;
-  char copy[512], *seg[8], dir[300], p[600], js[600];
+  char copy[512], *seg[8], p[600];
   int n = split(r->path, copy, sizeof copy, seg, 8);
   int get = strcmp(r->method, "GET") == 0;
   int post = strcmp(r->method, "POST") == 0;
   int put = strcmp(r->method, "PUT") == 0;
   int del = strcmp(r->method, "DELETE") == 0;
 
+  if(n < 0) {
+    http_error(s, 404, "not found");
+    return;
+  }
   if(n <= 1 && (n == 0 || name_ok(seg[0]))) { /* the page's files */
     snprintf(p, sizeof p, "%s/%s", g_www, n ? seg[0] : "index.html");
     if(get)
@@ -614,8 +809,33 @@ static void route(http_req* r) {
     http_error(s, 404, "not found");
     return;
   }
-  if(n == 2 && strcmp(seg[1], "focus.txt") == 0 && get) {
-    http_file(s, "focus.txt");
+  /* any request with the controller's token keeps it alive; the rest
+   * of the routes need it */
+  control_check check = control_touch(r->token);
+  if(is_viewer_route(n, seg, r->method) == false) {
+    switch(check) {
+      case CONTROL_OK:
+        break;
+      case CONTROL_NO_TOKEN:
+        http_error(s, 401, "no token: claim the session first");
+        return;
+      case CONTROL_WRONG_TOKEN:
+        http_error(s, 403, "not the controller");
+        return;
+    }
+  }
+  if(n == 2 && strcmp(seg[1], "session") == 0 && (post || del)) {
+    if(post)
+      api_session_claim(s, r);
+    else
+      api_session_release(s, r);
+    return;
+  }
+  if(n == 2 && strcmp(seg[1], "focus.txt") == 0 && (get || put)) {
+    if(get)
+      http_file(s, "focus.txt");
+    else
+      api_focus_put(s, r);
     return;
   }
   if(n == 2 && strcmp(seg[1], "status") == 0 && get) {
@@ -626,93 +846,22 @@ static void route(http_req* r) {
     http_json(s, 200, "[]");
     return;
   }
-  if(n == 3 &&
-     strcmp(seg[1], "batch") == 0 &&
-     strcmp(seg[2], "events") == 0 &&
-     get) {
-    api_batch_events(s, r);
-    return;
-  }
-  if(strcmp(seg[1], "strips") == 0) {
-    if(n == 2 && get) {
-      api_strips_list(s);
-      return;
-    }
-    if(n == 2 && post) {
-      api_strips_create(s, r);
-      return;
-    }
-    if(n < 4 || !name_ok(seg[2])) {
-      http_error(s, 404, "not found");
-      return;
-    }
-    snprintf(dir, sizeof dir, "%s/%s", g_strips, seg[2]);
-    if(!is_dir(dir)) {
-      http_error(s, 404, "no such strip");
-      return;
-    }
-    if(n == 4 && strcmp(seg[3], "files") == 0 && get)
-      api_files(s, dir);
-    else if(n == 5 && strcmp(seg[3], "files") == 0 && get && name_ok(seg[4])) {
-      snprintf(p, sizeof p, "%s/%s", dir, seg[4]);
-      http_file_from(s, p, r->range_from);
-    } else if(n == 4 && kept_file(seg[3]) && get) {
-      snprintf(p, sizeof p, "%s/%s", dir, seg[3]);
-      http_file(s, p);
-    } else if(n == 4 && kept_file(seg[3]) && put)
-      api_put(s, dir, seg[3], r);
+  if(strcmp(seg[1], "ledger") == 0) {
+    uint32_t id = n == 3 ? task_id(seg[2]) : 0;
+    if(n == 2 && get)
+      api_ledger_get(s);
+    else if(n == 3 && put && id != 0)
+      api_ledger_put(s, id, r);
     else
       http_error(s, 404, "not found");
     return;
   }
+  if(strcmp(seg[1], "strips") == 0) {
+    route_strips(s, r, n, seg, get, post, put, del);
+    return;
+  }
   if(strcmp(seg[1], "tasks") == 0) {
-    int id;
-    if(n == 2 && post) {
-      api_task_start(s, r);
-      return;
-    }
-    if(n == 2 && del) {
-      char st[16];
-      if(http_param(r->query, "state", st, sizeof st) ||
-         strcmp(st, "queued") != 0) {
-        http_error(s, 422, "DELETE /api/tasks?state=queued only");
-        return;
-      }
-      http_json(s, 200, "{\"dropped\":%d}", task_clear());
-      return;
-    }
-    if(n < 3) {
-      http_error(s, 404, "not found");
-      return;
-    }
-    id = strcmp(seg[2], "current") == 0 ? 0 : atoi(seg[2]);
-    if(n == 3 && get) {
-      task_json(id, js, sizeof js);
-      http_send(s, 200, "application/json", js, strlen(js));
-    } else if(n == 3 && del && id > 0) {
-      int rc = task_delete(id);
-      if(rc == -2)
-        http_error(s, 404, "no such task");
-      else if(rc == -1)
-        http_error(s, 409, "ended");
-      else
-        http_json(s, 200, "{\"ok\":true,\"was\":\"%s\"}",
-                  rc ? "running" : "queued");
-    } else if(n == 4 && strcmp(seg[3], "events") == 0 && get && id > 0) {
-      api_events(s, id, r);
-    } else if(n == 4 && strcmp(seg[3], "job") == 0 && put && id > 0) {
-      api_task_job(s, id, r);
-    } else if(n == 4 && strcmp(seg[3], "stop") == 0 && post && id > 0) {
-      int rc = task_stop(id);
-      if(rc == -2)
-        http_error(s, 404, "no such task");
-      else if(rc)
-        http_error(s, 409, "not running");
-      else
-        http_json(s, 200, "{\"ok\":true}");
-    } else {
-      http_error(s, 404, "not found");
-    }
+    route_tasks(s, r, n, seg, get, post, put, del);
     return;
   }
   http_error(s, 404, "not found");
@@ -736,10 +885,9 @@ static void* serve(void* arg) {
 
 static void usage(void) {
   fprintf(stderr,
-          "usage: ftwebd [--port 8080] [--strips strips] "
-          "[--www www] [--ft ft]\n"
-          "              [--archive dir] [--archive-ppi 3150|6300]"
-          " [--microcode file]\n"
+          "usage: ftwebd [--port 8080] [--strips strips] [--www www]\n"
+          "              [--archive dir] [--microcode file]"
+          " [--session-alive-ms 30000]\n"
           "       ftwebd --version\n");
 }
 
@@ -747,28 +895,115 @@ static void load_lens(void) {
   FILE* f = fopen("focus.txt", "r");
   ft_err e;
   g_lens = ft_lens_default;
-  if(!f) return;
+  if(!f) {
+    printf("focus.txt: none; the built-in curve\n");
+    return;
+  }
   if(ft_read_lens(&g_lens, f, &e)) {
     fprintf(stderr, "focus.txt: %s; using the built-in curve\n", e.message);
     g_lens = ft_lens_default;
   } else {
-    printf("focus.txt: this scanner's fit checks the jobs\n");
+    printf("focus.txt: this scanner's fit\n");
   }
   fclose(f);
 }
 
+/* ftio's words while it starts */
+static void say_start(void* context, const char* text) {
+  (void)context;
+  fprintf(stderr, "ftwebd: %s", text);
+}
+
+/* The pump: every change of the queue as a "queue" event. */
+static void pump(void* argument) {
+  static sc_task_status tasks[SC_QUEUE_SLOTS];
+  sc_queue_status status;
+  uint64_t seen = 0;
+  bool is_first = true;
+  (void)argument;
+  for(;;) {
+    uint32_t count = sc_queue_snapshot(&g_queue, tasks, &status);
+    if(is_first || status.revision != seen) {
+      task_event_queue(tasks, count, &status);
+      seen = status.revision;
+      is_first = false;
+    }
+    sc_queue_wait_for_change(&g_queue, seen, PUMP_WAIT_MS);
+  }
+}
+
+/* Stops cleanly: the watchdog, then the queue (a running scan aborted,
+ * the scanner parked), then the streams; exits 0, or 1 when the park
+ * failed. */
+static void stop_and_exit(void) {
+  fprintf(stderr, "ftwebd: stopping\n");
+  control_stop();
+  int32_t parked = sc_queue_stop(&g_queue);
+  task_events_stop();
+  scanner_close();
+  fprintf(stderr, "ftwebd: stopped%s\n",
+          parked == 0 ? "" : " (the park failed)");
+  fflush(stdout);
+  fflush(stderr);
+  exit(parked == 0 ? 0 : 1);
+}
+
+#ifdef _WIN32
+static BOOL WINAPI on_console_event(DWORD event) {
+  (void)event;
+  stop_and_exit();
+  return TRUE;
+}
+
+/* nothing to block on Windows: the handler comes with catch_stop */
+static int block_stop(void) { return 0; }
+
+/* Ctrl+C, Ctrl+Break, closing the console: stop_and_exit (once
+ * everything it stops is running). 0 or -1 */
+static int catch_stop(void) {
+  return SetConsoleCtrlHandler(on_console_event, TRUE) ? 0 : -1;
+}
+#else
+static sigset_t g_stop_signals;
+
+static void* wait_for_stop(void* argument) {
+  int signal_number;
+  (void)argument;
+  while(sigwait(&g_stop_signals, &signal_number) != 0) {
+  }
+  stop_and_exit();
+  return NULL;
+}
+
+/* SIGINT and SIGTERM blocked in every thread (before any starts: a
+ * signal during SG_IO orphans the command); one that comes stays
+ * pending until catch_stop's thread takes it. 0 or -1 */
+static int block_stop(void) {
+  sigemptyset(&g_stop_signals);
+  sigaddset(&g_stop_signals, SIGINT);
+  sigaddset(&g_stop_signals, SIGTERM);
+  return pthread_sigmask(SIG_BLOCK, &g_stop_signals, NULL) != 0 ? -1 : 0;
+}
+
+/* One thread takes them: stop_and_exit. Started once everything it
+ * stops is running (it reads their state). 0 or -1 */
+static int catch_stop(void) {
+  pthread_t thread;
+  if(pthread_create(&thread, NULL, wait_for_stop, NULL) != 0) return -1;
+  pthread_detach(thread);
+  return 0;
+}
+#endif
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
-  const char* ft = "ft.exe";
   WSADATA wsa;
-#else
-  const char* ft = "./ft";
 #endif
-  static char abs_ft_path[1024];
+  const char* microcode = NULL;
   struct sockaddr_in a;
-  task_cfg cfg;
   sock_t ls;
   int i, port = 8080, one = 1;
+  long alive_ms = SC_SESSION_ALIVE_MS;
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
     printf("ftwebd %s\n", FT_VERSION);
@@ -785,37 +1020,28 @@ int main(int argc, char** argv) {
       g_strips = argv[++i];
     else if(strcmp(argv[i], "--www") == 0)
       g_www = argv[++i];
-    else if(strcmp(argv[i], "--ft") == 0)
-      ft = argv[++i];
     else if(strcmp(argv[i], "--archive") == 0)
       g_archive = argv[++i];
     else if(strcmp(argv[i], "--microcode") == 0)
-      g_microcode = argv[++i];
-    else if(strcmp(argv[i], "--archive-ppi") == 0) {
-      g_archive_ppi = argv[++i];
-      if(strcmp(g_archive_ppi, "3150") && strcmp(g_archive_ppi, "6300")) {
-        usage();
-        return 2;
-      }
-    } else {
+      microcode = argv[++i];
+    else if(strcmp(argv[i], "--session-alive-ms") == 0)
+      alive_ms = atol(argv[++i]);
+    else {
       usage();
       return 2;
     }
   }
-  if(port < 1 || port > 65535) {
+  if(port < 1 ||
+     port > 65535 ||
+     alive_ms < 100 ||
+     alive_ms > SC_SESSION_ALIVE_MS) {
     usage();
     return 2;
   }
-  if(proc_abspath(ft, abs_ft_path, sizeof abs_ft_path)) {
-    fprintf(stderr, "ftwebd: no ft at %s (--ft)\n", ft);
-    return 1;
-  }
-  if(g_microcode) {
-    FILE* f = strlen(g_microcode) < 300 ? fopen(g_microcode, "rb")
-                                        : NULL; /* task.c's args */
+  if(microcode) {
+    FILE* f = fopen(microcode, "rb");
     if(!f) {
-      fprintf(stderr, "ftwebd: no microcode at %s (--microcode)\n",
-              g_microcode);
+      fprintf(stderr, "ftwebd: no microcode at %s (--microcode)\n", microcode);
       return 1;
     }
     fclose(f);
@@ -824,21 +1050,64 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot create %s\n", g_strips);
     return 1;
   }
+  if(block_stop() != 0) {
+    fprintf(stderr, "ftwebd: cannot block the stop signals\n");
+    return 1;
+  }
   load_lens();
-  cfg.ft = abs_ft_path;
-  cfg.strips = g_strips;
-  cfg.archive = g_archive;
-  cfg.archive_ppi = g_archive_ppi;
-  cfg.microcode = g_microcode;
-  task_init(&cfg);
+#ifndef _WIN32
+  /* a client gone mid-answer: send fails instead of killing ftwebd
+   * (io_host_init does it too; the fake's does not) */
+  signal(SIGPIPE, SIG_IGN);
+#endif
+  io_host_init();
+  if(io_scsi_init(say_start, NULL) != 0) return 1;
+  task_init();
+
+  outputs_config outputs;
+  outputs.strips = g_strips;
+  outputs.archive = g_archive;
+  outputs.ledger = "ledger.txt";
+  outputs_init(&outputs);
+  sc_ledger_init(&g_ledger, outputs_store_ledger, NULL);
+  uint32_t ledger_lines;
+  if(outputs_load_ledger(&g_ledger, &ledger_lines) != 0) return 1;
+  printf("ledger.txt: %" PRIu32 " lines\n", ledger_lines);
+
+  scanner_config scanner;
+  scanner.microcode = microcode;
+  scanner.message = outputs_message;
+  scanner_init(&scanner);
+  if(scanner_open() != 0)
+    fprintf(stderr, "ftwebd: no scanner yet; each task tries again\n");
+
+  sc_queue_config config;
+  memset(&config, 0, sizeof config);
+  config.lens = &g_lens;
+  config.lamp = QUEUE_LAMP;
+  config.first_hold_ms = scanner_first_hold_ms();
+  config.outputs = outputs_for_queue();
+  config.scanner = scanner_for_queue();
+  config.ledger = &g_ledger;
+  config.now_ms = control_clock;
+  config.wall_seconds = control_wall_clock;
+  config.message = outputs_message;
+  sc_queue_init(&g_queue, &config);
+  /* safe: alive_ms was checked to be 100..SC_SESSION_ALIVE_MS */
+  control_init(&g_queue, (uint32_t)alive_ms);
+  if(sc_queue_start(&g_queue) != 0 ||
+     control_start() != 0 ||
+     sc_thread_start(&g_pump, pump, NULL) != 0 ||
+     catch_stop() != 0) {
+    fprintf(stderr, "ftwebd: cannot start its threads\n");
+    return 1;
+  }
 
 #ifdef _WIN32
   if(WSAStartup(MAKEWORD(2, 2), &wsa)) {
     fprintf(stderr, "ftwebd: WSAStartup failed\n");
     return 1;
   }
-#else
-  signal(SIGPIPE, SIG_IGN);
 #endif
   ls = socket(AF_INET, SOCK_STREAM, 0);
   sock_private(ls);
@@ -849,10 +1118,9 @@ int main(int argc, char** argv) {
   a.sin_port = htons((unsigned short)port);
   if(bind(ls, (struct sockaddr*)&a, sizeof a) || listen(ls, 16)) {
     fprintf(stderr, "ftwebd: cannot listen on port %d\n", port);
-    return 1;
+    stop_and_exit();
   }
-  printf("ftwebd: http://<this machine>:%d/  (ft %s, strips in %s)\n", port,
-         abs_ft_path, g_strips);
+  printf("ftwebd: http://<this machine>:%d/  (strips in %s)\n", port, g_strips);
   fflush(stdout);
   for(;;) {
     pthread_t th;

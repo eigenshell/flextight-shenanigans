@@ -120,6 +120,8 @@ typedef struct sc_scan_sinks {
   sc_line_sink* image_line;
   sc_image_end* image_end;
   sc_flood_report* report;
+  /* handed to report (not context: a wrapper may sit in between) */
+  void* report_context;
   sc_probe_function* probe;
 } sc_scan_sinks;
 

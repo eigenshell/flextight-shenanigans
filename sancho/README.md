@@ -18,3 +18,34 @@ nothing; its messages go to `message`.
 
 FlexColor's captured scan setups live in `sc_run.c`
 (`sc_copy_scan_template`).
+
+## One window: `sc_scan_window` (sc_window.h)
+
+A window in micrometres at a ppi and bin, with a focus offset, is
+checked against the optics' limits (`sc_plan_window`) and turned into
+descriptor fields with integer arithmetic only, then scanned as a crop.
+`sc_scan_preview` is the standard whole-holder preview. `ft crop` and
+`ft scan preview1000|1500` send their mm windows through
+`sc_scan_fields`, the same construction.
+
+## Tasks: the queue (sc_queue.h)
+
+`ftwebd` runs every scan as a task of Sancho's queue, on one executor
+thread: a preview, or a share or archive window at a focus offset or
+after a focus sweep the caller scores and answers. A task is checked
+when it is added, before anything moves; a `waiting` task holds the
+queue's head until answered, timed out or deleted. Beside it:
+`sc_ledger.h` (one line per ended task and job, stats added later),
+`sc_session.h` (one controller at a time; a controller gone during a job
+ends the job) and `sc_thread.h` (threads on POSIX and Win32). These
+units are in `libsancho.a` only (`SANCHO_HOST_UNITS` in `sources.mk`):
+`ft` links no threads.
+
+## Tests
+
+`make test` runs the queue's, the ledger's and the session's tests and
+`test/test_window` on ftio's scripted fake scanner. `test_window` also
+compares the fake's CDB log for four scans with logs captured from `ft`;
+those logs are not in the repository: it reads them from `SC_FIXTURES`
+and skips that comparison (`SKIP: no CDB fixture ...`) when one is
+missing.

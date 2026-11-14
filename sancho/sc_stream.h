@@ -26,9 +26,9 @@ typedef int32_t sc_line_sink(void* context, const uint8_t* line,
 
 /* Told after every read that came back: kept full lines so far, of total;
  * failed once the flood has failed; is_full_line when this read was a
- * whole line. */
-typedef void sc_flood_report(int64_t kept, int64_t total, bool failed,
-                             bool is_full_line);
+ * whole line. context is the flood's report_context. */
+typedef void sc_flood_report(void* context, int64_t kept, int64_t total,
+                             bool failed, bool is_full_line);
 
 /* Runs one --probe at kept line line, elapsed_ms into the flood; kinds is
  * a string of i (INQUIRY), g (GET WINDOW), p (peek). The read queue is
@@ -43,6 +43,8 @@ typedef struct sc_flood {
   void* sink_context;
   /* NULL: no per-read report */
   sc_flood_report* report;
+  /* handed to report */
+  void* report_context;
   /* runs the --probe hooks; NULL: none */
   sc_probe_function* probe;
   /* the --probe / --stall hooks apply (the image flood only) */

@@ -12,7 +12,7 @@ INC = -I$(FTIO) -I$(LIBFT)/core
 
 # SANCHO_UNITS: the sources (sources.mk, shared with ft/Makefile)
 include sources.mk
-OBJ = $(SANCHO_UNITS:.c=.o)
+OBJ = $(SANCHO_UNITS:.c=.o) $(SANCHO_HOST_UNITS:.c=.o)
 # libft's scanner tier (SCANNER in libft/sources.mk)
 SCANNER_A = $(LIBFT)/libft_scanner.a
 
@@ -43,11 +43,44 @@ DEPFLAGS = -MMD -MP
 %.o: %.c
 	$(CC) $(CFLAGS) $(DEPFLAGS) $(INC) -c -o $@ $<
 
+# the tests, on ftio's scripted fake scanner (ftio/test/ftio_fake.c):
+# each test_window mode runs in a fresh process (sc_run's first-scan hold
+# and the fake's virtual clock are per process) and compares the fake's
+# CDB log with one captured from ft, <mode>.cdb in SC_FIXTURES. Those
+# logs are kept out of the repository: a missing one is skipped (said),
+# the scan's own checks still run.
+SC_FIXTURES ?= ../notes/fixtures/sancho
+TEST_INC = $(INC) -I. -I$(LIBFT)
+FAKE = $(FTIO)/test/ftio_fake.c
+TEST_LIBS = libsancho.a $(SCANNER_A) -lm -pthread
+FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
+WINDOW_LOG = test/window.log
+TESTS = test/test_window test/test_ledger test/test_session test/test_queue
+WINDOW_CASES = share detail preview crop
+
+$(TESTS): test/%: test/%.c $(FAKE) libsancho.a $(SCANNER_A) \
+		$(LIBFT)/test/ftest.h
+	$(CC) $(CFLAGS) $(TEST_INC) -o $@ $< $(FAKE) $(TEST_LIBS)
+
+test: $(TESTS)
+	./test/test_ledger
+	./test/test_session
+	./test/test_queue
+	./test/test_window pins
+	rm -f $(WINDOW_LOG)
+	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./test/test_window refuse
+	@for c in $(WINDOW_CASES); do \
+	    rm -f $(WINDOW_LOG); \
+	    $(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) \
+	        ./test/test_window $$c $(SC_FIXTURES)/$$c.cdb || exit 1; \
+	done
+	rm -f $(WINDOW_LOG)
+
 clean:
-	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms
+	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG)
 
 FORCE:
-.PHONY: all check-core clean FORCE
+.PHONY: all check-core test clean FORCE
 
 # the header dependencies -MMD wrote (none before the first build)
 -include $(OBJ:.o=.d)

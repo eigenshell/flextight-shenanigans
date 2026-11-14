@@ -1,87 +1,70 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft tasks: the client names an op, ftwebd builds the argv (never the
- * client). Tasks are the batch's jobs (batch.h): queued in order, run one
- * at a time (the scanner has one holder), the next as one ends (whether
- * it ended well, failed or was stopped). A job's
- * output is numbered lines (1..): line 1 is the built command, the last
- * "ftwebd exit <code>". Events resume with since = the last number
- * seen. */
+/* The page's files written whole (task_write_file), and the event
+ * stream's events (GET /api/tasks/events): one numbering (rev) for
+ * every event ftwebd sends. A line of a task (its progress, its
+ * scanner's messages) is kept in a ring of TASK_RING; of the queue's
+ * snapshot and the session only the latest is kept (a newer one says
+ * everything an older one did). Thread-safe: one lock (the ring's). */
 #ifndef FTWEBD_TASK_H
 #define FTWEBD_TASK_H
+
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
-typedef struct {
-  const char* ft;          /* absolute path */
-  const char* strips;      /* strip folders, relative to the cwd */
-  const char* archive;     /* ARC frames' folder (NULL: none) */
-  const char* archive_ppi; /* "3150" or "6300" */
-  const char* microcode;   /* ft --microcode (NULL: ft's
-                              default, beside its exe) */
-} task_cfg;
+#include "body.h"
+#include "sc_queue.h"
 
-/* what the client asked for (checked by task_start) */
-typedef struct {
-  const char* op;    /* "preview" or "scan" */
-  const char* strip; /* a checked name */
-  const char* film;  /* "neg" | "slide" (preview, ARC) */
-  int share;         /* scan: the share windows of strip.job */
-  const char* arc;   /* scan: ARC frames "1,3-4" (NULL: none) */
-  const char* job;   /* scan + share: the job's text, kept as
-                        strip_j<id>.job (NULL: a copy of
-                        strip.job) */
-  size_t njob;
-} task_req;
+/* lines kept; older ones are dropped */
+#define TASK_RING 4096
+/* a line's text at its longest, NUL included (longer: cut) */
+#define TASK_LINE_MAX 320
+/* task_events_read's since for a stream that names none: it gets the
+ * latest queue and session events, then what comes */
+#define TASK_EVENTS_FRESH UINT64_MAX
+/* the room task_events_read needs for one event (the snapshot) */
+#define TASK_EVENT_TEXT_MAX (BODY_SNAPSHOT_MAX + 64)
 
-void task_init(const task_cfg* cfg);
-/* queues a job at the batch's tail (it starts at once when the scanner
- * is idle). preview: ft frames (film neg|slide) -> strip.job +
- * strip.png. scan: up to three steps, each run after the last one exits
- * 0: the share windows (scan --job strip_j<id>.job; ft names the
- * outputs after the job: strip_j<id>_winNN.raw), then the ARC frames as
- * a detailed scan into <archive>/<strip>/ (frames --detail neg --select
- * -o strip_j<id>, then scan --job on that job). Each step's command is
- * an event line (a step that cannot start: its error, then the exit
- * line, -1; failed, and the next runs). 0 with *id set; 1 the batch is
- * full (err); -1 bad request,
- * no job to scan, or (idle, nothing queued) its first step cannot start
- * (err; no job kept) */
-int task_start(const task_req* rq, int* id, char* err, size_t errn);
-/* the running job stopped: it ends "stopped" and no further step of it
- * starts, whether the signal reached the step or it had already exited.
- * 0 stopping, -1 not running, -2 no such task */
-int task_stop(int id);
 /* b[0..n) as path: written to path.tmp and renamed over it, so a reader
  * has the old file or the new one, whole, and a failed write leaves path
  * as it was. 0 or -1 */
 int task_write_file(const char* path, const char* b, size_t n);
-/* a queued share scan's job file replaced by text[0..n) (checked by the
- * caller), under the lock that starts jobs: it lands before the start or
- * not at all. 0 written; 1 the job has started (err); -1 not a share
- * scan (err); -2 no such task; -3 cannot write (err) */
-int task_put_job(int id, const char* text, size_t n, char* err, size_t errn);
-/* a queued job dropped (its job file removed), or the running one
- * stopped (as task_stop; the next runs). 0 dropped, 1 stopping, -1 it
- * has ended, -2 no such task */
-int task_delete(int id);
-/* every queued job dropped (as task_delete); how many */
-int task_clear(void);
-/* {"id":..,"op":..,"strip":..,"state":"queued|running|done|failed|stopped","exit":..,
- * "stopped":..,"lines":..} for id, or the running (else the latest) job
- * when id is 0. 0, or -1 if there is none (out: "null") */
-int task_json(int id, char* out, size_t n);
-/* SSE text for job id's lines after `since` ("id: k\ndata: line\n\n"
- * each), waiting up to wait_s for one (a queued job: until it starts).
- * Returns the bytes written (0: none yet), -1 no such job (or dropped).
- * *since moves past what was written; *ended = the job has ended and
- * every line was written. An ended job's lines stay until newer jobs'
- * lines overwrite them (the ring is shared) */
-long task_events(int id, long* since, char* out, size_t n, int wait_s,
-                 int* ended);
-/* SSE text for the batch: "id: rev\ndata: {"rev":..,"jobs":[..]}\n\n"
- * (batch_json's list) once the batch's revision (+1 on every add, PUT,
- * start, end, drop) differs from *rev (-1: at once), waiting up to
- * wait_s. The bytes written (0: no change yet), -1 if it does not fit;
- * *rev = the revision written */
-long task_batch(long* rev, char* out, size_t n, int wait_s);
+
+/* path's old text (none: empty) with b[0..n) after it, written as
+ * task_write_file does. 0 or -1 */
+int task_append_file(const char* path, const char* b, size_t n);
+
+/* Makes the event lock ready (before any thread uses the events). */
+void task_init(void);
+
+/* A line of task id (0: none, ftwebd's own) as an event "line":
+ * {"id":N,"text":"..."}. Returns its number. */
+uint64_t task_event_line(uint32_t id, const char* text);
+
+/* The queue's snapshot as an event "queue" (body_write_snapshot), the
+ * latest only. Returns its number. */
+uint64_t task_event_queue(const sc_task_status* tasks, uint32_t count,
+                          const sc_queue_status* status);
+
+/* The session as an event "session" (body_write_session), the latest
+ * only. Returns its number. */
+uint64_t task_event_session(bool has_controller, uint32_t epoch);
+
+/* The newest event's number (0: none yet). */
+uint64_t task_events_top(void);
+
+/* SSE text for the events after *since ("id: N\nevent: E\ndata: J\n\n"
+ * each, in number order), waiting up to wait_ms for one. A line that
+ * was dropped from the ring is skipped; of the queue and the session
+ * only the latest is sent. TASK_EVENTS_FRESH: the latest queue and
+ * session events at once. out holds at least TASK_EVENT_TEXT_MAX. May
+ * return early (0) before wait_ms: the caller reads again.
+ * Returns the bytes written (0: nothing new yet), -1 once
+ * task_events_stop was called. *since moves past what was written. */
+long task_events_read(uint64_t* since, char* out, size_t capacity,
+                      uint32_t wait_ms);
+
+/* Wakes every task_events_read for good (ftwebd stops). */
+void task_events_stop(void);
 
 #endif

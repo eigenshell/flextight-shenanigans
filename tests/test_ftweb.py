@@ -462,3 +462,209 @@ def test_wasm_dof95_is_native(wasm, tools, tmp_path):
                            text=True)
         assert n.returncode == 0 and w.returncode == 0, w.stderr
         assert w.stdout == n.stdout
+
+
+# --- the scanner queue's tasks and the page's focus sweep (sc_queue,
+# spec section 10): ftw_tasks, ftw_share_keys, ftw_sweep_* through
+# ftweb_cli. Every expected number below is derived by hand in the
+# comment beside it, from the old CLI's rule (ft scan --job's
+# cli_scan_share and cli_focus_bracket) and libft's formulas.
+
+PREVIEW_JOB = ROOT / "tests" / "fixtures" / "ftwebd" / "preview.job"
+# the review's sizes: frames 1, 2 and 5 at 4 MP (2450 px), 3 at 6 MP
+# (3000 px), 4 skipped, 6 (partial) out: windows {1, 2}, {3}, {5}
+SIZES = (2450, 2450, 3000, 0, 2450, 0)
+# frames 1 and 2's keys, as ft scan --job appended them to the window's
+# .txt (ft_write_share_metadata: the job's film and holder, the group's
+# target px, hf_half_res, then each frame's preview box in holder mm:
+# along start, length, across start, width; preview.job: frame 1 at
+# 4.000 + 36.000 along, 1.600 + 24.400 across, frame 2 at 42.000)
+KEYS_12 = ("film=negative\nholder=24x217\nshare=2450\nhf_half_res=0\n"
+           "share_frame=1 full 4.000 36.000 1.600 24.400\n"
+           "share_frame=2 full 42.000 36.000 1.600 24.400\n")
+
+
+def cli_out(tools, *args):
+    r = subprocess.run([str(tools[1]), *map(str, args)], capture_output=True,
+                       text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def cli_tasks(tools, tmp_path, focus=None, kind="share", strip="webtest"):
+    f = "-"
+    if focus is not None:
+        f = tmp_path / "strip.focus"
+        f.write_text(focus)
+    return json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, strip, kind, f,
+                              "-", *SIZES))
+
+
+@needs_cc
+def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
+    """the plan's windows as ftwebd's task bodies (body.c's keys, in
+    body_write_task's order), integer um, a 5-crop sweep with nothing
+    saved; names stable for the same window; the share keys for the cut"""
+    got = cli_tasks(tools, tmp_path)
+    assert [t["name"] for t in got] == \
+        ["w01.02_h7c3c0632", "w03_hda0e3130", "w05_h42b00719"]
+    # window 1: ft_make_share_request's mm x 1000: along from frame 1's
+    # 4.0 - 2.0 margin to frame 2's 78.0 + 2.0 (2.000 + 78.000 mm), across
+    # the CCD's reach at 1729 ppi clipped to the holder's 0..32 mm less
+    # FT_JOB_EDGE_MM 0.01 each side (0.010 + 31.980 mm). ppi: the
+    # planner's 1729.x rounded (test_page pins 1729). Focus: nothing
+    # saved -> 5 crops centred on the curve, ft_get_share_focus_step at
+    # scale 1729: DOF95 = 980 (1 + m) / m^2, m = 3.4799e-4 x 1729 =
+    # 0.60167 -> 4336; / 2 = 2168 -> to 50: 2150. The crop: frame 1's
+    # 1 mm band at its centre along (4 + 36 / 2 = 22.0 -> 21.5 + 1.0),
+    # across its own 1.600 + 24.400 (inside 0.31..31.69)
+    assert got[0]["task"] == {
+        "strip": "webtest", "kind": "share", "name": "w01.02_h7c3c0632",
+        "window": {"x": 10, "y": 2000, "w": 31980, "h": 78000, "ppi": 1729,
+                   "bin": 1},
+        "focus": {"sweep": [-4300, -2150, 0, 2150, 4300],
+                  "crop": {"x": 1600, "y": 21500, "w": 24400, "h": 1000}},
+        "frames": [1, 2], "then": "wait"}
+    assert list(got[0]["task"]) == ["strip", "kind", "name", "window",
+                                    "focus", "frames", "then"]
+    assert (got[0]["step"], got[0]["n"], got[0]["keys"]) == \
+        (2150, 5, KEYS_12)
+    # frame 3 alone at 3000 px: 2117 ppi (test_page pins it); step at
+    # 2117: m = 0.73669 -> DOF95 3136; / 2 = 1568 -> 1550
+    assert got[1]["task"]["window"]["ppi"] == 2117
+    assert got[1]["task"]["focus"]["sweep"] == [-3100, -1550, 0, 1550,
+                                                3100]
+    # the same plan again: the same names and bodies
+    assert cli_tasks(tools, tmp_path) == got
+    # archive: the same windows as archive tasks
+    arc = cli_tasks(tools, tmp_path, kind="archive")
+    assert [t["task"]["kind"] for t in arc] == ["archive"] * 3
+
+
+@needs_cc
+def test_engine_tasks_focus_from_strip_focus(tools, tmp_path):
+    """cli_scan_share's rule on the strip's saved offset: carried as
+    {offset} at a scale up to 1.25 x the saved one, a 3-crop sweep
+    centred on it above, clamped inside +-4000 steps"""
+    # saved at scale 1729: window 1 (1729) and window 2 (2117 <= 1.25 x
+    # 1729 = 2161.25) carry -620, no crops
+    got = cli_tasks(tools, tmp_path, "offset = -620\nscale = 1729\n"
+                    "when = 2026-11-14T10:00:00\n")
+    assert [t["task"]["focus"] for t in got] == [{"offset": -620}] * 3
+    assert [t["n"] for t in got] == [0, 0, 0]
+    # saved at 1600: 1.25 x 1600 = 2000; window 2 (2117) is above: 3
+    # crops 1550 apart centred on -620: -2170, -620, 930
+    got = cli_tasks(tools, tmp_path, "offset = -620\nscale = 1600\n")
+    assert got[0]["task"]["focus"] == {"offset": -620}
+    assert got[1]["task"]["focus"]["sweep"] == [-2170, -620, 930]
+    assert got[1]["n"] == 3
+    # centred on 3500 the sweep would end at 5050: moved inside +4000
+    # (FT_BRACKET_MAX_STEPS; the span 3100 is less): 900, 2450, 4000
+    got = cli_tasks(tools, tmp_path, "offset = 3500\nscale = 1600\n")
+    assert got[1]["task"]["focus"]["sweep"] == [900, 2450, 4000]
+    # half a saved focus is refused, not taken as none
+    (tmp_path / "half").write_text("offset = -620\n")
+    r = subprocess.run([str(tools[1]), "--tasks", str(PREVIEW_JOB), "s",
+                        "share", str(tmp_path / "half"), "-",
+                        *map(str, SIZES)], capture_output=True, text=True)
+    assert r.returncode == 1
+    assert r.stderr == ("ftweb_cli: strip.focus: needs offset and scale "
+                        "together\n")
+
+
+@needs_cc
+def test_engine_share_keys_by_frames(tools):
+    """a landed window's keys from its frames (a reload): the text
+    ft_write_share_metadata wrote for the same frames"""
+    assert cli_out(tools, "--keys", PREVIEW_JOB, 2450, 1, 2) == KEYS_12
+
+
+def sweep(tools, n, ppi, b, points):
+    return json.loads(cli_out(tools, "--sweep", n, ppi, b,
+                              *("%d=%s" % p for p in points)).splitlines()[-1])
+
+
+STATS5 = "sharp=-4300:0.1000,-2150:0.2000,0:0.3000"
+
+
+@needs_cc
+def test_engine_sweep_rule(tools):
+    """the page's answer to a sweep (cli_focus_bracket's rule, one
+    follow-up): the parabola's top through the best crop and its
+    neighbours; the peak at an end -> the sweep moved there (only the
+    offsets not yet scanned); still at an end, or flat -> no peak.
+    1729 ppi bin 1: step 2150 (test above)"""
+    # ft_find_peak through (-2150, .20) (0, .30) (2150, .25): x1 - h (y2 -
+    # y0) / (2 (y0 - 2 y1 + y2)) = 0 - 2150 x .05 / (2 x -.15) = 358.33
+    r = sweep(tools, 5, 1729, 1, [(-4300, "0.10"), (-2150, "0.20"),
+                                  (0, "0.30"), (2150, "0.25"),
+                                  (4300, "0.15")])
+    assert r == {"offset": 358, "peak": 358.333, "step": 2150,
+                 "stats": STATS5 + ",2150:0.2500,4300:0.1500"}
+    # rising to +4300: a sweep of 5 centred there, 0..8600 (inside its
+    # own span 8600 > 4000), the two not scanned
+    rise = [(-4300, "0.10"), (-2150, "0.20"), (0, "0.30"), (2150, "0.40"),
+            (4300, "0.50")]
+    r = sweep(tools, 5, 1729, 1, rise)
+    assert r["sweep"] == [6450, 8600] and "offset" not in r
+    # the follow-up's top at 6450 between .50 and .55: 6450 + 358.33
+    r = sweep(tools, 5, 1729, 1, rise + [(6450, "0.60"), (8600, "0.55")])
+    assert r["offset"] == 6808
+    # still rising after the follow-up: no peak (no fallback)
+    r = sweep(tools, 5, 1729, 1, rise + [(6450, "0.60"), (8600, "0.70")])
+    assert r["none"] == ("peak still at the end of the sweep (+8600): no "
+                         "usable peak")
+    # a 3-crop check at 2117 (step 1550) falling to -2170: centred
+    # there -> -3720, -2170, -620 (inside +-4000): -3720 is new
+    r = sweep(tools, 3, 2117, 1, [(-2170, "0.5"), (-620, "0.4"),
+                                  (930, "0.3")])
+    assert r["sweep"] == [-3720] and r["step"] == 1550
+    # (max - min) / max = .002 / .302 < 3 %: flat
+    r = sweep(tools, 3, 2117, 1, [(-2170, "0.300"), (-620, "0.301"),
+                                  (930, "0.302")])
+    assert r["none"] == "flat response (0.3000..0.3020): no usable peak"
+    # the top at -8600, the reach's end (+-8600 for 5 crops 2150 apart):
+    # nothing new to scan there
+    r = sweep(tools, 5, 1729, 1, [(-8600, "0.5"), (-6450, "0.4"),
+                                  (-4300, "0.3"), (-2150, "0.2"),
+                                  (0, "0.1")])
+    assert r["none"] == ("peak at the end of the reach (-8600): no usable "
+                         "peak")
+
+
+def crop_files(d, name, rows):
+    """a focus crop as ftwebd keeps it: <name>.raw (lines x 16 px x RGB),
+    .raw.cal (200 dark lines at 300, 50 white at 5000: the fake
+    scanner's), .raw.txt (px, x, bin)"""
+    import numpy as np
+    px = 16
+    raw = np.repeat(np.asarray(rows, "<u2")[:, :, None], 3, axis=2)
+    assert raw.shape[1] == px
+    (d / name).write_bytes(raw.astype("<u2").tobytes())
+    cal = np.concatenate([np.full((200, px, 3), 300),
+                          np.full((50, px, 3), 5000)]).astype("<u2")
+    (d / (name + ".cal")).write_bytes(cal.tobytes())
+    (d / (name + ".txt")).write_text("preset=crop\npx=16\nx=0\nbin=1\n")
+    return d / name
+
+
+@needs_cc
+def test_engine_sweep_scores_the_crops(tools, tmp_path):
+    """a crop scored as ft's focus bracket scored it (flat field, rows
+    realigned, green sharpness): an even crop scores 0 (no gradient), a
+    sharp edge more than the same edge blurred; three even crops: flat"""
+    pytest.importorskip("numpy")
+    import numpy as np
+    even = [[3000] * 16] * 40
+    edge = [[1000] * 8 + [4000] * 8] * 40
+    soft = [list(np.linspace(1000, 4000, 16).round().astype(int))] * 40
+    paths = [crop_files(tmp_path, n, r) for n, r in
+             (("e.raw", even), ("s.raw", edge), ("b.raw", soft))]
+    out = cli_out(tools, "--sweep", 3, 1729, 1, "-500@%s" % paths[0],
+                  "0@%s" % paths[1], "500@%s" % paths[2]).splitlines()
+    scores = [json.loads(l)["sharp"] for l in out[:3]]
+    assert scores[0] == 0 and scores[1] > scores[2] > 0
+    out = cli_out(tools, "--sweep", 3, 1729, 1,
+                  *("%d@%s" % (o, paths[0]) for o in (-500, 0, 500)))
+    assert json.loads(out.splitlines()[-1])["none"] == \
+        "flat response (0.0000..0.0000): no usable peak"
