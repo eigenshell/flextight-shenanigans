@@ -4,7 +4,8 @@
 # Sancho will run bare-metal on the RP2350: no heap to speak of, no file
 # system, no clock, no process to exit. So their objects may import only:
 #   - libm (the same list as purity.sh)
-#   - mem*, strlen, strcmp, strncmp: no state, no allocation
+#   - mem*, strlen, strcmp, strncmp: no state, no allocation; also bcmp,
+#     which clang emits for memcmp(...) == 0
 #   - each other: any symbol one of the checked objects defines. A
 #     scanner unit that calls a libft unit outside the tier fails.
 #   - __stack_chk_fail, the native stack protector, and __mem*_chk,
@@ -21,7 +22,7 @@
 # Reads Linux/ELF `nm` output.
 # Usage: sh test/purity_scanner.sh file.o...
 libm='(exp|exp2|expm1|log|log2|log10|log1p|pow|sqrt|cbrt|ceil|floor|round|lround|trunc|rint|lrint|nearbyint|fabs|fmin|fmax|fmod|sin|cos|sincos|tan|atan|atan2)f?'
-allowed="mem(cpy|set|move|cmp|chr)|strlen|strcmp|strncmp|$libm|__stack_chk_fail|__mem(cpy|set|move)_chk"
+allowed="mem(cpy|set|move|cmp|chr)|bcmp|strlen|strcmp|strncmp|$libm|__stack_chk_fail|__mem(cpy|set|move)_chk"
 defined="${TMPDIR:-/tmp}/purity_scanner.$$"
 nm --defined-only "$@" | awk 'NF == 3 { print $3 }' | LC_ALL=C sort -u > "$defined"
 bad=0

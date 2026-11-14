@@ -37,8 +37,9 @@ typedef enum {
   SC_WINDOW_REFUSED = 2
 } sc_window_outcome;
 
-/* Told about a scan's progress (FT_PROGRESS_LINES only, here); the
- * caller formats it (ft_format_progress) if it wants a line. */
+/* Told about a scan's progress (FT_PROGRESS_CALIBRATION and
+ * FT_PROGRESS_LINES only, here); the caller formats it
+ * (ft_format_progress) if it wants a line. */
 typedef void sc_progress_function(void* context, const ft_progress* event);
 
 /* What every scan of one task shares: what ft kept in globals before
@@ -61,8 +62,9 @@ typedef struct sc_task_context {
   /* where the data goes (sc_run.h); report, report_context and probe
    * may be empty */
   const sc_scan_sinks* sinks;
-  /* told FT_PROGRESS_LINES every 50 kept lines and at the last; NULL:
-   * none */
+  /* told every 50 kept lines and at each flood's last:
+   * FT_PROGRESS_CALIBRATION in the calibration floods (200, then 50
+   * lines), FT_PROGRESS_LINES in the image flood; NULL: none */
   sc_progress_function* progress;
   /* handed to progress */
   void* progress_context;

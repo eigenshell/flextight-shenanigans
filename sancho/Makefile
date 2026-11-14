@@ -55,7 +55,8 @@ FAKE = $(FTIO)/test/ftio_fake.c
 TEST_LIBS = libsancho.a $(SCANNER_A) -lm -pthread
 FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
 WINDOW_LOG = test/window.log
-TESTS = test/test_window test/test_ledger test/test_session test/test_queue
+TESTS = test/test_window test/test_ledger test/test_session test/test_queue \
+	test/test_focusmap
 WINDOW_CASES = share detail preview crop
 
 $(TESTS): test/%: test/%.c $(FAKE) libsancho.a $(SCANNER_A) \
@@ -66,6 +67,7 @@ test: $(TESTS)
 	./test/test_ledger
 	./test/test_session
 	./test/test_queue
+	./test/test_focusmap
 	./test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./test/test_window refuse

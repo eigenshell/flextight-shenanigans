@@ -282,8 +282,9 @@ typedef void sc_output_discard(void* context, uint32_t id, const sc_task* task);
  * block for long. */
 typedef void sc_resume_write(void* context, const char* strip, const char* text,
                              size_t length);
-/* A running task's progress: FT_PROGRESS_LINES (sc_window) and
- * FT_PROGRESS_FOCUS (crop k = step, before each focus crop). */
+/* A running task's progress: FT_PROGRESS_CALIBRATION and
+ * FT_PROGRESS_LINES (sc_window) and FT_PROGRESS_FOCUS (crop k = step,
+ * before each focus crop). */
 typedef void sc_task_progress(void* context, uint32_t id,
                               const ft_progress* event);
 typedef struct sc_queue_outputs {

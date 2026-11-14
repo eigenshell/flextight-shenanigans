@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_ftweb import (FTWEB, LENS_2P, LENS_P, NODE, PPIS, SIZES,
-                               WASI_SDK, dof95, make)
+from tests.test_ftweb import (FTWEB, LENS_2P, LENS_P, MAP_A, NODE, PPIS,
+                               SIZES, WASI_SDK, dof95, make)
 from tests.test_ftwebd import Server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -150,39 +150,104 @@ def test_worker_frame_box(built, tmp_path):
 
 
 def test_worker_live_rows(built, tmp_path):
-    """the live bar: raw preview lines as they arrive -> RGBA rows; the
-    first chunk's brightest sample per channel is the white for the whole
-    preview (rows painted earlier never change), negatives inverted,
-    gamma 1/2.2; chunks of whole lines only"""
+    """the live bar: strip.raw.cal first (its dark and white lines told
+    apart by level, wherever they sit), then raw preview lines as they
+    arrive -> RGBA rows: the film as scanned (never inverted), per column
+    (raw - dark) / (white - dark), clamped, gamma 1/2.2; the same whatever
+    the chunking; whole lines of the calibration's px only"""
     import numpy as np
-    px = 4
-
-    first = np.zeros((2, px, 3), "<u2")
-    first[0] = (14000, 12000, 10000)           # open light, per channel
-    first[1] = (7000, 6000, 5000)              # half of each white
-    later = np.full((1, px, 3), 0, "<u2")
-    later[0] = (3500, 3000, 2500)              # a quarter
-    for n, a in (("a", first), ("b", later)):
-        (tmp_path / n).write_bytes(a.tobytes())
+    px = 2
+    dark = np.array([[100, 200, 300], [50, 50, 50]])
+    white = np.array([[1100, 2200, 3300], [450, 850, 1250]])
+    # white lines first, one half-lit (the lamp's turn: neither), dark
+    # after: classified by level, not by position
+    cal = np.concatenate([np.repeat(white[None], 12, 0),
+                          ((dark + white) // 2)[None],
+                          np.repeat(dark[None], 15, 0)]).astype("<u2")
+    raw = np.array([[[350, 700, 1050], [50, 2000, 0]],      # 1/4; 0, >1, <0
+                    [[1100, 2200, 3300], [250, 450, 650]]],  # 1; 1/2
+                   "<u2")
+    (tmp_path / "cal").write_bytes(cal.tobytes())
+    (tmp_path / "raw").write_bytes(raw.tobytes())
+    (tmp_path / "r0").write_bytes(raw[:1].tobytes())
+    (tmp_path / "r1").write_bytes(raw[1:].tobytes())
+    (tmp_path / "few").write_bytes(np.concatenate(
+        [np.repeat(white[None], 9, 0),
+         np.repeat(dark[None], 9, 0)]).astype("<u2").tobytes())
+    f = lambda n: {"file": str(tmp_path / n)}
     rep = worker(tmp_path, [
-        {"op": "liveRows", "a": [{"file": str(tmp_path / "a")}, px, 1, 1],
-         "out": str(tmp_path / "a.rgba")},
-        {"op": "liveRows", "a": [{"file": str(tmp_path / "b")}, px, 1, 0],
-         "out": str(tmp_path / "b.rgba")},
-        {"op": "liveRows", "a": [{"file": str(tmp_path / "b")}, px, 0, 0],
-         "out": str(tmp_path / "c.rgba")},
-        {"op": "liveRows", "a": [{"file": str(tmp_path / "b")}, 5, 1, 0]},
+        {"op": "liveRows", "a": [f("raw"), px]},
+        {"op": "liveBegin", "a": [f("cal"), px]},
+        {"op": "liveRows", "a": [f("raw"), px], "out": str(tmp_path / "a")},
+        {"op": "liveRows", "a": [f("r0"), px], "out": str(tmp_path / "b0")},
+        {"op": "liveRows", "a": [f("r1"), px], "out": str(tmp_path / "b1")},
+        {"op": "liveRows", "a": [f("raw"), 4]},
+        {"op": "liveRows", "a": [f("raw"), 5]},
+        {"op": "liveBegin", "a": [f("few"), px]},
+        {"op": "liveRows", "a": [f("raw"), px]},
     ])
-    a = np.frombuffer((tmp_path / "a.rgba").read_bytes(), "u1")
-    assert rep[0]["r"]["h"] == 2 and rep[0]["r"]["w"] == px
-    a = a.reshape(2, px, 4)
-    assert a[0, 0].tolist() == [0, 0, 0, 255]
-    assert a[1, 0].tolist() == [69, 69, 69, 255]
-    b = np.frombuffer((tmp_path / "b.rgba").read_bytes(), "u1")
-    assert b.reshape(px, 4)[0].tolist() == [119, 119, 119, 255]
-    c = np.frombuffer((tmp_path / "c.rgba").read_bytes(), "u1")
-    assert c.reshape(px, 4)[0].tolist() == [136, 136, 136, 255]
-    assert rep[3] == {"err": "live: not whole lines of 5 px"}
+    assert rep[0] == {"err": "live: no calibration for these lines"}
+    assert rep[1] == {"r": None}
+    assert rep[2]["r"]["h"] == 2 and rep[2]["r"]["w"] == px
+    a = np.frombuffer((tmp_path / "a").read_bytes(), "u1").reshape(2, px, 4)
+    # by hand: 0.25 ** (1 / 2.2) = 0.5325 -> 136; 0.5 -> 0.7297 -> 186
+    assert a[0].tolist() == [[136, 136, 136, 255], [0, 255, 0, 255]]
+    assert a[1].tolist() == [[255, 255, 255, 255], [186, 186, 186, 255]]
+    b = (tmp_path / "b0").read_bytes() + (tmp_path / "b1").read_bytes()
+    assert b == (tmp_path / "a").read_bytes()
+    assert rep[5] == {"err": "live: no calibration for these lines"}
+    assert rep[6] == {"err": "live: not whole lines of 5 px"}
+    # too few reference lines: refused, and the old calibration dropped
+    assert rep[7] == {"err": "calibration: 9 dark / 9 white lines"}
+    assert rep[8] == {"err": "live: no calibration for these lines"}
+
+
+def test_worker_strip_print(built, tmp_path):
+    """Invert: the streamed strip printed whole through the preview's
+    science (strip.print's emulsion, a frame's own balance): a positive
+    (a frame's dense half prints lighter than its thin half), where the
+    live bar shows the negative (the dense half darker); none before the
+    stream has rows or for a frame it has not"""
+    pytest.importorskip("numpy")
+    import numpy as np
+    pv = (FIX / "preview.job").read_text()
+    meta = "px=666\nx=2\nbin=12\n"
+    boxes = worker(tmp_path, [{"op": "job", "a": [pv]},
+                              {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
+    raw, cal, txt = preview_files(tmp_path, boxes)
+    f = lambda p: {"file": str(p)}
+    rep = worker(tmp_path, [
+        {"op": "printNew", "a": ["generic-neg"]},
+        {"op": "stripPrint", "a": [1, 4795]},
+        {"op": "streamBegin", "a": [f(cal), meta, None, False]},
+        {"op": "streamFeed", "a": [f(raw)]},
+        {"op": "streamEnd"},
+        {"op": "stripPrint", "a": [1, 8000], "out": str(tmp_path / "inv")},
+        {"op": "stripPrint", "a": [9, 800]},
+        {"op": "liveBegin", "a": [f(cal), 666]},
+        {"op": "liveRows", "a": [f(raw), 666], "out": str(tmp_path / "live")},
+        {"op": "stripPrint", "a": [1, 1600]},
+    ])
+    assert rep[1] == {"err": "strip: no preview rows"}
+    d = rep[5]["r"]
+    # never up: every stream row (2 fewer than the raw's: the RGB lines
+    # realigned), px wide
+    assert (d["w"], d["h"], d["rows"]) == (666, 4795, 4795)
+    assert rep[6] == {"err": "no such frame in the preview"}
+    s = rep[9]["r"]                            # the screen's: at most 1600
+    assert s["h"] == 1600 and s["rows"] == 4795 and abs(s["w"] - 222) <= 1
+    inv = np.frombuffer((tmp_path / "inv").read_bytes(), "u1") \
+        .reshape(d["h"], d["w"], 4)[..., :3].astype(float).sum(2)
+    live = np.frombuffer((tmp_path / "live").read_bytes(), "u1") \
+        .reshape(4797, 666, 4)[..., :3].astype(float).sum(2)
+    b = boxes[0]                              # x along (rows), y across
+    l0, l1 = int(b["x"]), int(b["x"] + b["w"])
+    c0, c1 = int(b["y"]) + 10, int(b["y"] + b["h"]) - 10
+    q = (l1 - l0) // 4
+    dense = slice(l0 + q // 2, l0 + q)
+    thin = slice(l1 - q, l1 - q // 2)
+    assert inv[dense, c0:c1].mean() > 1.5 * inv[thin, c0:c1].mean()
+    assert live[dense, c0:c1].mean() < live[thin, c0:c1].mean()
 
 
 def test_worker_lens(built, tmp_path):
@@ -522,6 +587,7 @@ def test_worker_tasks_and_sweep(built, tmp_path):
     rep = worker(tmp_path, [
         {"op": "job", "a": [pv]},
         {"op": "plan", "a": [list(SIZES)]},
+        {"op": "focusmapUse", "a": ["24x217-a", 0, 0]},
         {"op": "tasks", "a": ["webtest", "share", None]},
         {"op": "tasks", "a": ["webtest", "share", focus]},
         {"op": "tasks", "a": ["webtest", "scan", None]},
@@ -538,15 +604,59 @@ def test_worker_tasks_and_sweep(built, tmp_path):
                                     capture_output=True, text=True).stdout
     (tmp_path / "f").write_text(focus)
     job = FIX / "preview.job"
-    assert rep[2]["r"] == json.loads(run("--tasks", job, "webtest", "share",
-                                         "-", "-", *SIZES))
     assert rep[3]["r"] == json.loads(run("--tasks", job, "webtest", "share",
-                                         tmp_path / "f", "-", *SIZES))
-    assert rep[4] == {"err": "tasks: kind is share or archive"}
-    assert rep[5]["r"] == run("--keys", job, 2450, 1, 2)
-    assert rep[12]["r"] == {"offset": 358, "peak": 358.333, "step": 2150,
+                                         "-", "-", "-", "24x217-a", 0, 0,
+                                         *SIZES))
+    assert rep[4]["r"] == json.loads(run("--tasks", job, "webtest", "share",
+                                         tmp_path / "f", "-", "-",
+                                         "24x217-a", 0, 0, *SIZES))
+    assert rep[5] == {"err": "tasks: kind is share or archive"}
+    assert rep[6]["r"] == run("--keys", job, 2450, 1, 2)
+    assert rep[13]["r"] == {"offset": 358, "peak": 358.333, "step": 2150,
                             "stats": "sharp=-4300:0.1000,-2150:0.2000,"
                                      "0:0.3000,2150:0.2500,4300:0.1500"}
+
+
+def test_worker_focusmap(built, tmp_path):
+    """the focus map's calls through the page's worker (the wasm) are the
+    native engine's (tests/test_ftweb.py pins those); no holder: no plan"""
+    pv = (FIX / "preview.job").read_text()
+    rep = worker(tmp_path, [
+        {"op": "job", "a": [pv]},
+        {"op": "plan", "a": [list(SIZES)]},
+        {"op": "focusmapLoad", "a": [MAP_A]},                        # 2
+        {"op": "tasks", "a": ["webtest", "share", None]},           # 3
+        {"op": "focusmapUse", "a": ["24x217-a", 0, 0]},
+        {"op": "tasks", "a": ["webtest", "share", None]},           # 5
+        {"op": "focusmapHolders"},                                   # 6
+        {"op": "focusmapSweep", "a": [1750, 34, -410, 20261114]},    # 7
+        {"op": "focusmapPass", "a": [1750, 8, 20261114]},            # 8
+        {"op": "focusCalibration", "a": [1729, 1]},                  # 9
+        {"op": "sweepReset"},
+        {"op": "sweepPoint", "a": [-2770, 0.2]},
+        {"op": "sweepPoint", "a": [-620, 0.3]},
+        {"op": "sweepPoint", "a": [1530, 0.25]},
+        {"op": "checkDecide", "a": [-620, 1729, 1]},                 # 14
+        {"op": "focusmapLoad", "a": ["garbage"]},                    # 15
+    ])
+    m = tmp_path / "focusmap.txt"
+    m.write_text(MAP_A)
+    run = lambda *a: subprocess.run([str(FTWEB / "ftweb_cli"), *map(str, a)],
+                                    capture_output=True, text=True).stdout
+    assert rep[2]["r"] == 2
+    assert rep[3] == {"err": "tasks: no holder picked (the focus map needs "
+                             "it)"}
+    assert rep[5]["r"] == json.loads(run("--tasks", FIX / "preview.job",
+                                         "webtest", "share", "-", "-", m,
+                                         "24x217-a", 0, 0, *SIZES))
+    assert rep[6]["r"] == ["24x217-a"]
+    assert rep[7]["r"] == "24x217-a 1750 34 -410 1 20261114\n"
+    assert rep[8]["r"] == "24x217-a 1750 8 -620 4 20261114\n"
+    assert (rep[9]["r"]["bucket"], rep[9]["r"]["cells"]) == (1750, 2)
+    assert rep[14]["r"] == json.loads(run("--check", -620, 1729, 1,
+                                          "-2770=0.2", "-620=0.3",
+                                          "1530=0.25"))
+    assert rep[15] == {"err": "focusmap: the first line is not # focusmap 1"}
 
 
 class Proxy:
@@ -557,7 +667,8 @@ class Proxy:
     after 30 s without an answer), ("delay", s) waits s, ("crop", a)
     answers with the upstream's bytes replaced by a focus crop of
     amplitude a (its sharpness grows with a), ("cut", n) the answer cut
-    after n bytes (0: the connection dropped unanswered). GET
+    after n bytes (0: the connection dropped unanswered), ("status", k)
+    answered k (no body) without asking the upstream. GET
     /_proxy/open (from the page) sets .open"""
     def __init__(self, port, rule):
         self.up, self.rule, self.open, self.cut = port, rule, False, []
@@ -587,7 +698,7 @@ class Proxy:
             self.open = True
             c.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
             return c.close()
-        n, amp = None, None
+        n, amp, status = None, None, None
         for what, v in self.rule(self, head) or []:
             if what == "hold":
                 t0 = time.time()
@@ -600,6 +711,12 @@ class Proxy:
             elif what == "cut":
                 n = v
                 self.cut.append((head.split("\r\n")[0], n))
+            elif what == "status":
+                status = v
+        if status is not None:
+            c.sendall(b"HTTP/1.1 %d Not There\r\nContent-Length: 0\r\n"
+                      b"Connection: close\r\n\r\n" % status)
+            return c.close()
         if n == 0:
             return c.close()
         u = socket.create_connection(("127.0.0.1", self.up))
@@ -741,14 +858,20 @@ def test_page_end_to_end(full):
     check_end_to_end(*full)
 
 
+def bucket(window):
+    """the focus map's bucket of a task's window (ft_get_focusmap_bucket)"""
+    return int(window["ppi"] * window["bin"] / 50 + 0.5) * 50
+
+
 @needs_chrome
 def test_page_answers_a_sweep(full):
     """window {1, 2, 3} with nothing saved: a 5-crop sweep; the crops rise
     to its end, so the page asks one more sweep beyond it (crops 6 and
     7), whose top (crop 6, between two equal ones) is the offset it
     answers; then strip.focus and the scores on the task's ledger line;
-    window {5} waited for that answer and carries the offset (its scale
-    within 1.25 x)"""
+    window {5} waited for that answer: it carries the offset when its
+    bucket has no cell, else sweeps its own (empty) cell; the peak is in
+    the map"""
     _, out, box, _ = full
     t1, t2 = out["tasks"][:2]
     sweep = t1["body"]["focus"]["sweep"]
@@ -762,12 +885,31 @@ def test_page_answers_a_sweep(full):
     st = re.search(r' stats="sharp=([^"]+)"', line).group(1).split(",")
     assert [int(x.split(":")[0]) for x in st] == sweep + [six, six + step]
     w = t1["body"]["window"]
-    assert out["focusFile"].startswith("offset = %d\nscale = %d\nwhen = " %
-                                       (six, w["ppi"] * w["bin"]))
-    assert re.fullmatch(r"offset = -?\d+\nscale = \d+\nwhen = "
-                        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n", out["focusFile"])
-    assert t2["body"]["focus"] == {"offset": six}
+    # the sweep's peak is the map's cell at the crop's block (spec 4):
+    # bucket 50 x round(ppi x bin / 50), block floor(crop centre / 5 mm)
+    c = t1["body"]["focus"]["crop"]
+    cb = int((c["y"] + c["h"] / 2) / 5000)
+    assert re.search(r"^24x217-a %d %d %d 1 \d{8}$" %
+                     (bucket(w), cb, six), out["map"], re.M), out["map"]
+    w2 = t2["body"]["window"]
     assert t2["body"]["frames"] == [5]
+    if bucket(w2) == bucket(w):
+        # the same bucket, its own cell empty: window {5} sweeps too
+        # (decision 4), the same rise to its follow-up
+        s2 = t2["body"]["focus"]["sweep"]
+        assert len(s2) == 5
+        last, lw = s2[4] + (s2[1] - s2[0]), w2
+    else:
+        # another bucket, no cell there: today's rule carries the offset
+        # (its scale within 1.25 x)
+        assert t2["body"]["focus"] == {"offset": six}
+        last, lw = six, w
+    # strip.focus: the holder, checked, what the last answer used
+    assert re.fullmatch(r"holder = 24x217-a\nchecked = 1\noffset = -?\d+\n"
+                        r"scale = \d+\nsource = sweep\nwhen = "
+                        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n", out["focusFile"])
+    assert "\noffset = %d\nscale = %d\n" % (last, lw["ppi"] * lw["bin"]) in \
+        out["focusFile"]
     # crop 8 was never asked for (at most 8 a task; 7 here)
     assert not any(re.search(r"_f8\.raw ", h) for h in out["heads"])
 
@@ -804,7 +946,7 @@ def test_page_stream_replays(built, tmp_path):
     assert out["confirmedMid"] and out["pvJobMid"] == 404
     assert out["f1After"] == out["f1Mid"] == out["f1End"]
     assert out["state1"] == "confirmed" and out["clicks1"] == [1, 0, 0, 0]
-    assert out["nf"] == out["thumbsN"] == 6
+    assert out["nf"] == out["marksN"] == 6
     assert re.findall(r"^\[frame (\d+)\]", out["job"], re.M) == \
         [str(n) for n in range(1, 7)]
     assert re.findall(r"^\[frame (\d+)\]", out["pvJob"], re.M) == \
@@ -833,6 +975,9 @@ def test_page_batch_queue(built, tmp_path):
     assert out["bodyQueued"]["focus"] == {"offset": -300}
     assert out["bodyQueued"]["then"] == "wait"
     assert out["badges"] == ["queued"] * 4
+    assert out["labelsQueued"] == ["1 queued", "2 queued", "3 pending",
+                                   "4 queued", "5 queued",
+                                   "6"]
     # 5 out: {4, 5} dropped, {4} again under another name
     after = [t for t in out["afterOut"] if t[1] == "queued"]
     assert [t[2] for t in after] == [[1], [2], [4]]
@@ -844,6 +989,9 @@ def test_page_batch_queue(built, tmp_path):
     assert out["bat"] == "Scanning · 3 frames left"
     # Clear: queued tasks dropped, their frames to retry
     assert out["cleared"] == ["retry", "retry", "retry"]
+    assert out["labelsCleared"] == ["1 retry", "2 retry", "3 pending",
+                                    "4 retry", "5 pending",
+                                    "6"]
     # 2 confirmed again lands once the head is free
     assert out["landed"] == [2]
     files = set(out["files"])
@@ -887,6 +1035,43 @@ def test_page_preview_again(built, tmp_path):
     assert [p[1:] for p in out["previews"]] == [["strip", "done"]]
     assert out["previews"][0][0] != out["first"][0]
     assert out["nf"] == 6
+
+
+def not_yet(px, head):
+    """the live bar's first read of strip.raw answered 404, as when the
+    progress events come before the box has opened strip.raw (on the real
+    scanner the calibration floods report first; the fake's virtual time
+    ends the preview at once, so the next read is the preview's end)"""
+    if not (RAW.match(head) and re.search(r"(?im)^range:", head)):
+        return None
+    px.n = getattr(px, "n", 0) + 1
+    return [("status", 404)] if px.n == 1 else None
+
+
+@needs_chrome
+def test_page_live_bar(built, tmp_path):
+    """the live bar while the preview scans: strip.raw not there yet (404)
+    is only "not yet": rows still fill in as the data comes, sized from
+    the image's lines (the calibration floods' events left out), the film
+    as scanned (a frame's dense half darker than its thin half); Invert
+    only once the preview is complete: the whole strip printed through
+    the engine (stripPrint), a positive; off again: the bar as it was"""
+    out, box, _ = run_page(built, tmp_path, "live", not_yet)
+    # the 404 was served, and strip.raw read after it
+    assert sum(1 for h in out["heads"] if RAW.match(h)) >= 2
+    d = out["during"]
+    assert d["open"] and d["n"] > 0, d
+    assert d["lit"] > 0.9 * d["px"], d        # drawn, not black
+    assert d["w"] == out["lines"] == 4795 and d["h"] == 666, d
+    assert out["invDuring"] is True           # not before the end
+    assert out["invAfter"] is False
+    e = out["plain"]
+    assert e["dense"] < e["thin"], e         # the negative, as scanned
+    i = out["inverted"]
+    assert out["stripPrints"] >= 1
+    assert i["pressed"] == "true" and i["dense"] > 1.5 * i["thin"], i
+    assert out["back"]["pressed"] == "false"
+    assert out["back"]["sum"] == e["sum"]
 
 
 @pytest.fixture(scope="module")
@@ -964,6 +1149,15 @@ def check_end_to_end(tmp_path, out, box, dl):
     assert out["mid"]["open"] and out["mid"]["frames"] < 6
     assert out["confirmedMid"]
     assert out["f1End"] == out["f1Mid"] and out["state1"] == "confirmed"
+    # no thumbnail row: each frame's number and state drawn on its box on
+    # the strip bar, as the page holds its state
+    assert out["noThumbs"]
+    assert out["statesEnd"] == ["confirmed", "confirmed", "pending",
+                                "pending", "pending", "under construction"]
+    # (frame 6, a half frame, too narrow for its word: its number only)
+    assert out["labelsEnd"] == ["1 confirmed", "2 confirmed", "3 pending",
+                                "4 pending", "5 pending",
+                                "6"]
     assert re.findall(r"^\[frame (\d+)\]", out["previewJob"], re.M) == \
         [str(n) for n in range(1, 7)]
     assert (strip / "strip.preview.job").read_text() == out["previewJob"]
@@ -1004,6 +1198,9 @@ def check_end_to_end(tmp_path, out, box, dl):
     assert sorted(out["landed1"]) == [1, 2, 3, 5]
     assert out["states"] == ["done", "done", "done", "skipped", "done",
                              "under construction"]
+    assert out["labelsLanded"] == ["1 done", "2 done", "3 done",
+                                   "4 skipped", "5 done",
+                                   "6"]
     seen = "\n".join(out["seen"])
     assert re.search(r"frames 1, 2, 3 · focusing · crop 2 at -\d+", seen), seen
     # the depth of field: the window's peak shaded +-DOF95/2 (the frame's
@@ -1056,3 +1253,180 @@ def check_end_to_end(tmp_path, out, box, dl):
         assert names[:2] == [s + "_frame01.jpg", s + "_frame01.jpg.txt"]
         assert "dog.jpg" in names
         assert z.read(s + "_frame01.jpg") == page.read_bytes()
+
+
+@needs_chrome
+def test_page_no_holder_blocks_planning(built, tmp_path):
+    """no holder id picked: SCAN refused, no strip made (spec: planning
+    is blocked)"""
+    out, box, _ = run_page(built, tmp_path, "noholder")
+    assert out["said"] == ("pick the holder id (the focus map needs it: "
+                           "planning is blocked)")
+    assert out["before"] == out["after"] == 0
+    assert out["hash"] == ""
+
+
+def crop_amps(table):
+    """the proxy answers focus crop k with amplitude table[k]"""
+    def rule(px, head):
+        m = CROP.match(head)
+        return [("crop", table[int(m.group(1))])] if m else None
+    return rule
+
+
+@needs_chrome
+def test_page_check_in_spec(built, tmp_path):
+    """spec 5: the strip's first window has a cell (0): a 3-crop check
+    around it; the peak in the middle: in spec: conf + 1 (3 -> 4), the
+    window scanned at the map offset, no further crops"""
+    out, box, _ = run_page(built, tmp_path, "mapok",
+                           rule=crop_amps({1: 100, 2: 300, 3: 100}))
+    seed, s = out["seed"], out["seed"]["step"]
+    assert out["body"]["focus"]["sweep"] == [-s, 0, s]
+    assert re.search(r"^24x217-a %d %d 0 4 \d{8}$" %
+                     (seed["bucket"], seed["block"]), out["map"], re.M), \
+        out["map"]
+    assert not any(re.search(r"_f4\.raw ", h) for h in out["heads"])
+    assert re.search(r" offset=0 .*result=done",
+                     ledger_line(out["ledger"], out["body"]["name"]))
+    assert "checked = 1\n" in out["focusFile"]
+    assert "\nsource = check\n" in out["focusFile"]
+
+
+@needs_chrome
+def test_page_check_out_of_spec_sweeps(built, tmp_path):
+    """the check's crops rise to its end: out of spec, the page asks;
+    "Sweep and update": the 5-crop sweep's offsets not yet scanned (-2
+    and +2 steps), then one follow-up past the end (+3, +4 steps: 7
+    crops, 8 at most); the peak (crop 6, +3 steps) overwrites the cell
+    with conf 1 and the window scans there"""
+    out, box, _ = run_page(built, tmp_path, "mapsweep")
+    seed, s = out["seed"], out["seed"]["step"]
+    assert out["asked"].startswith(
+        "frame 1: the focus check is out of spec (peak at an end crop "
+        "(+%d))." % s)
+    # 30 s from the wait, 3 s kept for the answer's way back
+    assert 20 <= countdown(out) <= 27
+    assert out["more"] == [-2 * s, 2 * s, 3 * s, 4 * s]
+    assert re.search(r"^24x217-a %d %d %d 1 \d{8}$" %
+                     (seed["bucket"], seed["block"], 3 * s), out["map"],
+                     re.M), out["map"]
+    assert re.search(r" offset=%d .*result=done" % (3 * s),
+                     ledger_line(out["ledger"], out["body"]["name"]))
+
+
+def countdown(out):
+    """the out-of-spec dialog's seconds left when it opened"""
+    return int(re.search(r" Choose within (\d+) s\.$", out["asked"]).group(1))
+
+
+@needs_chrome
+def test_page_check_countdown_counts_from_the_wait(built, tmp_path):
+    """Sancho's 30 s answer timer runs from when the task began to wait,
+    before the page fetched and scored its crops: crop 1 8 s late leaves
+    the dialog at most 30 - 8 - 3 = 19 s"""
+    def rule(px, head):
+        m = CROP.match(head)
+        return [("delay", 8), ("crop", AMP[1])] \
+            if m and m.group(1) == "1" else None
+    out, box, _ = run_page(built, tmp_path, "mapsweep", rule=rule)
+    assert 10 <= countdown(out) <= 19
+    assert out["checked"] == 1
+
+
+@needs_chrome
+def test_page_check_sweep_off_grid_cell(built, tmp_path):
+    """the cell at 2 steps (the check's crops clamped into the reach, or
+    not): "Sweep and update" adds one step past each end of the check's
+    crops, 5 crops on one grid; their peak inside: the cell overwritten
+    (conf 1), the window scanned there, no calibration warning"""
+    out, box, _ = run_page(built, tmp_path, "mapsweep2",
+                           rule=crop_amps({1: 300, 2: 200, 3: 100, 4: 250,
+                                           5: 50}))
+    seed, s = out["seed"], out["seed"]["step"]
+    sw = out["body"]["focus"]["sweep"]
+    assert seed["cell"] == 2 * s and seed["cell"] in sw
+    assert out["more"] == [sw[0] - s, sw[-1] + s]
+    m = re.search(r"^24x217-a %d %d (-?\d+) 1 \d{8}$" %
+                  (seed["bucket"], seed["block"]), out["map"], re.M)
+    assert m, out["map"]
+    assert re.search(r" offset=%s .*result=done" % m.group(1),
+                     ledger_line(out["ledger"], out["body"]["name"]))
+    assert "calibration" not in out["fmw"]
+    assert out["checked"] == 1
+
+
+@needs_chrome
+def test_page_check_sweep_cell_off_the_zero_grid(built, tmp_path):
+    """the cell at -350, off any 0-centred grid: the check's crops
+    -350 +- s, the sweep's -350 +- 2s, then one follow-up past the end
+    (-350 + 3s, + 4s: 7 crops); the peak (-350 + 3s) is the cell, conf 1"""
+    out, box, _ = run_page(built, tmp_path, "mapsweepn")
+    seed, s = out["seed"], out["seed"]["step"]
+    assert out["body"]["focus"]["sweep"] == [-350 - s, -350, -350 + s]
+    assert out["more"] == [-350 - 2 * s, -350 + 2 * s, -350 + 3 * s,
+                           -350 + 4 * s]
+    assert re.search(r"^24x217-a %d %d %d 1 \d{8}$" %
+                     (seed["bucket"], seed["block"], -350 + 3 * s),
+                     out["map"], re.M), out["map"]
+    assert re.search(r" offset=%d .*result=done" % (-350 + 3 * s),
+                     ledger_line(out["ledger"], out["body"]["name"]))
+    assert "calibration" not in out["fmw"]
+
+
+@needs_chrome
+def test_page_check_failed_sweep_leaves_strip_unchecked(built, tmp_path):
+    """"Sweep and update" whose sweep and follow-up keep rising: no peak,
+    not scanned; the strip stays unchecked (its next plan checks again),
+    the cell untouched"""
+    out, box, _ = run_page(built, tmp_path, "mapedge",
+                           rule=crop_amps({1: 100, 2: 200, 3: 300, 4: 50,
+                                           5: 400, 6: 500, 7: 600}))
+    seed = out["seed"]
+    assert out["checked"] == 0
+    assert "checked = 1" not in str(out["focusFile"])
+    assert re.search(r"^24x217-a %d %d 0 3 20261101$" %
+                     (seed["bucket"], seed["block"]), out["map"], re.M)
+
+
+@needs_chrome
+def test_page_check_out_of_spec_scan_anyway(built, tmp_path):
+    """"Scan anyway": the window scans at the map offset; the cell is as
+    it was (nothing PUT to the map but the seed); no more crops"""
+    out, box, _ = run_page(built, tmp_path, "mapanyway")
+    seed = out["seed"]
+    assert re.search(r"^24x217-a %d %d 0 3 20261101$" %
+                     (seed["bucket"], seed["block"]), out["map"], re.M)
+    assert len([h for h in out["heads"]
+                if h.startswith("PUT /api/focusmap ")]) == 1
+    assert not any(re.search(r"_f4\.raw ", h) for h in out["heads"])
+    assert out["more"] == []
+    assert out["checked"] == 1
+    assert re.search(r" offset=0 .*result=done",
+                     ledger_line(out["ledger"], out["body"]["name"]))
+
+
+@needs_chrome
+def test_page_calibration_edge(built, tmp_path):
+    """rule (a), spec 10: a sweep's peak still at the end of its reach
+    after the follow-up: "focus calibration required at <scale>" (never
+    blocking: the window is not scanned, frame 1 is to retry); nothing
+    stored"""
+    out, box, _ = run_page(built, tmp_path, "edge",
+                           rule=crop_amps({k: 100 * k for k in range(1, 9)}))
+    b = bucket(out["body"]["window"])
+    assert ("focus calibration required at %d: no peak inside the sweep's "
+            "reach" % b) in out["fmw"]
+    assert out["map"].count("\n") == 2
+    assert out["state1"] == "retry"
+
+
+@needs_chrome
+def test_page_in_scan_watch(full):
+    """spec 7: every landed window watched by its band ratio against the
+    strip's median, no extra moves; advisory and untuned: said, nothing
+    done"""
+    _, out, _, _ = full
+    assert re.fullmatch(r"focus watch \(advisory, untuned\): 2 windows "
+                        r"watched, (none soft|soft: .+)", out["fadv"]), \
+        out["fadv"]

@@ -326,20 +326,22 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   return 0;
 }
 
-/* sc_scan_descriptor's report wrapper: the caller's own report, plus
- * the context's progress every PROGRESS_EVERY_LINES kept lines. */
+/* sc_scan_descriptor's report wrappers: the caller's own report, plus
+ * the context's progress every PROGRESS_EVERY_LINES kept lines, tagged
+ * by flood (FT_PROGRESS_CALIBRATION or FT_PROGRESS_LINES). */
 typedef struct progress_report {
   /* the task's context (progress, progress_context) */
   const sc_task_context* context;
-  /* the caller's report, called after; NULL: none */
+  /* the caller's reports, called after; NULL: none */
   sc_flood_report* report;
-  /* handed to report */
+  sc_flood_report* calibration_report;
+  /* handed to both */
   void* report_context;
 } progress_report;
 
-static void report_progress(void* context, int64_t kept, int64_t total,
-                            bool failed, bool is_full_line) {
-  const progress_report* wrapper = context;
+static void tell_progress(const progress_report* wrapper, ft_progress_type type,
+                          int64_t kept, int64_t total, bool failed,
+                          bool is_full_line) {
   const sc_task_context* task = wrapper->context;
   if(task->progress != NULL &&
      failed == false &&
@@ -347,13 +349,31 @@ static void report_progress(void* context, int64_t kept, int64_t total,
      (kept % PROGRESS_EVERY_LINES == 0 || kept == total)) {
     ft_progress event;
     memset(&event, 0, sizeof event);
-    event.type = FT_PROGRESS_LINES;
+    event.type = type;
     event.step = kept;
     event.total = total;
     task->progress(task->progress_context, &event);
   }
+}
+
+static void report_progress(void* context, int64_t kept, int64_t total,
+                            bool failed, bool is_full_line) {
+  const progress_report* wrapper = context;
+  tell_progress(wrapper, FT_PROGRESS_LINES, kept, total, failed, is_full_line);
   if(wrapper->report != NULL) {
     wrapper->report(wrapper->report_context, kept, total, failed, is_full_line);
+  }
+}
+
+static void report_calibration_progress(void* context, int64_t kept,
+                                        int64_t total, bool failed,
+                                        bool is_full_line) {
+  const progress_report* wrapper = context;
+  tell_progress(wrapper, FT_PROGRESS_CALIBRATION, kept, total, failed,
+                is_full_line);
+  if(wrapper->calibration_report != NULL) {
+    wrapper->calibration_report(wrapper->report_context, kept, total, failed,
+                                is_full_line);
   }
 }
 
@@ -386,9 +406,11 @@ int32_t sc_scan_descriptor(const sc_scan_request* request,
   progress_report wrapper;
   wrapper.context = context;
   wrapper.report = context->sinks->report;
+  wrapper.calibration_report = context->sinks->calibration_report;
   wrapper.report_context = context->sinks->report_context;
   sc_scan_sinks sinks = *context->sinks;
   sinks.report = report_progress;
+  sinks.calibration_report = report_calibration_progress;
   sinks.report_context = &wrapper;
   return sc_run_scan(&run, &sinks, result, context->message);
 }

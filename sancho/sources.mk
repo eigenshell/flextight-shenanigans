@@ -8,4 +8,5 @@ SANCHO_UNITS = sc_connect.c sc_commands.c sc_firmware.c sc_message.c \
 # the queue, its ledger and the session lock, with their threads: in
 # libsancho.a only (ftwebd links them; ft does not, so ft/build.bat
 # stays without threads)
-SANCHO_HOST_UNITS = sc_thread.c sc_queue.c sc_ledger.c sc_session.c
+SANCHO_HOST_UNITS = sc_thread.c sc_queue.c sc_ledger.c sc_session.c \
+	sc_focusmap.c

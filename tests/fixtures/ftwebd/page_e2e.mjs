@@ -21,6 +21,19 @@
 //   GET /_proxy/open); then it lands as a later window would.
 // viewer: a second tab (another device) watches, takes over (the first
 //   tab's job ends), restarts from failed.
+// live: the live bar's rows while the preview scans, then Invert on and
+//   off once it has ended.
+// noholder: the landing without a holder id: SCAN refused (planning is
+//   blocked), no strip made.
+// mapok / mapsweep / mapanyway: the map seeded for frame 1's window
+//   (its centre cell at 0, conf 3), frame 1 alone confirmed: the
+//   pre-scan check (3 crops around 0); in spec (mapok), out of spec
+//   then "Sweep and update" (mapsweep) or "Scan anyway" (mapanyway).
+// mapsweep2 / mapsweepn: mapsweep with the cell at 2 steps / at -350
+//   (off the sweep's 0-centred grid).
+// mapedge: mapsweep whose sweep finds no peak: the window ends unscanned.
+// edge: nothing in the map, frame 1 alone: its sweep rises to the end
+//   of the reach: "focus calibration required", not scanned.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -101,7 +114,11 @@ const fileText = f => '(async()=>{const r=await fetch(S(' + JSON.stringify(f) + 
 const fileHas = (f, re) => fileText(f) + '.then(t=>' + re + '.test(t))';
 // this strip's window tasks as the page holds them: [id, state, frames, name]
 const tasksNow = '[...tk.values()].filter(j=>j.kind!=="preview").map(j=>[j.id,j.state,j.frames,j.name]).sort((a,b)=>a[0]-b[0])';
-const badges = ns => ev("[" + ns + '].map(n=>document.getElementById("th"+n).querySelector(".b").textContent)');
+// the states drawn on the strip bar's frame boxes, and their labels
+// (number and state word) as drawn, per frame
+const badges = ns => ev("[" + ns + '].map(n=>marks.find(m=>m.n===n).state)');
+const labels = () => ev("marks.map(m=>m.text)");
+const markIs = (n, s) => 'marks.some(m=>m.n===' + n + '&&m.state===' + JSON.stringify(s) + ')';
 const pick = async n => { await ev("pick(" + n + ")"); await until("sel === " + n, "frame " + n); };
 
 // the landing page, SCAN, the review: the live bar and frame 1 while the
@@ -114,6 +131,8 @@ async function scan(out) {
   out.recent = await ev('document.getElementById("recent").textContent');
   out.token = await ev("tok");
   await ev('document.querySelector("#res .res[data-ppi=\\"1220\\"]").click()');
+  // the holder loaded (the focus map's key), remembered per browser
+  await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
@@ -122,7 +141,7 @@ async function scan(out) {
   out.mid = await ev('({open: !!pvOpen(), frames: frames.length})');
   out.f1Mid = await ev("JSON.stringify(frame(1))");
 }
-const previewEnd = () => until('!pvOpen() && jobPut && document.querySelectorAll(".th").length === 6', "preview end", 90000);
+const previewEnd = () => until('!pvOpen() && jobPut && frames.length === 6 && marks.length === 6', "preview end", 90000);
 
 async function full(out) {
   // the scan waits for the last decision (the countdown restarts on each)
@@ -151,6 +170,9 @@ async function full(out) {
   await previewEnd();
   out.f1End = await ev("JSON.stringify(frame(1))");
   out.state1 = await ev("stateOf(frame(1))");
+  out.labelsEnd = await labels();
+  out.statesEnd = await ev('frames.map(f=>stateOf(f))');
+  out.noThumbs = await ev('!document.getElementById("thumbs") && !document.querySelector(".th")');
   out.previewJob = await ev(fileText("strip.preview.job"));
   // frame 3: a crop (its right edge dragged in), kept as the job's window
   await ev("pick(3)");
@@ -162,7 +184,7 @@ async function full(out) {
   await until("sel === 4", "frame 4");
   // frame 6 (half) is under construction: Enter refused
   await pick(6);
-  out.uc = await ev('document.getElementById("th6").querySelector(".b").textContent');
+  out.uc = (await badges([6]))[0];
   await key("Enter");
   out.ucSaid = await ev('document.getElementById("rst").textContent');
   // 4 skipped (x), 5 confirmed: none pending, the scan starts
@@ -183,9 +205,12 @@ async function full(out) {
   out.review = await ev(fileText("strip.review"));
   out.job = await ev(fileText("strip.job"));
   out.focusFile = await ev(fileText("strip.focus"));
+  out.map = await ev('get("/api/focusmap")');
+  out.fadv = await ev('document.getElementById("fadv").textContent');
   out.ledger = await ev('get("/api/ledger")');
   out.landed1 = await ev("landed.slice()");
   out.states = await ev('frames.map(f=>stateOf(f))');
+  out.labelsLanded = await labels();
   out.ppin = await ev("ppinSeen.filter(x=>x)");
   out.plot = await ev("!!plotted");
   // downloads: frame 1 and every landed frame
@@ -231,7 +256,7 @@ async function replay(out) {
   out.clicks1 = await ev('ft("printGet",1)');
   await previewEnd();
   out.nf = await ev("frames.length");
-  out.thumbsN = await ev('document.querySelectorAll(".th").length');
+  out.marksN = await ev("marks.length");
   out.job = await ev(fileText("strip.job"));
   out.pvJob = await ev(fileText("strip.preview.job"));
   out.f1End = await ev("JSON.stringify(frame(1))");
@@ -253,7 +278,7 @@ async function batch(out) {
   await until('task && task.state === "waiting" && !document.getElementById("stop").disabled', "sweep waiting", 30000);
   out.stopOn = await ev('[document.getElementById("stop").disabled,stateOf(frame(1))]');
   await ev('document.getElementById("stop").click()');
-  await until('document.getElementById("th1").querySelector(".b").textContent === "retry"', "frame 1 to retry", 30000);
+  await until(markIs(1, "retry"), "frame 1 to retry", 30000);
   out.stopped = await ev('[...tk.values()].filter(j=>j.kind==="share").map(j=>[j.state,j.reason])');
   rmSync(hold);
   // a saved focus from here on: windows carry it (no crops)
@@ -278,6 +303,7 @@ async function batch(out) {
   out.queued = await ev(tasksNow);
   out.bodyQueued = await ev("jobOf(5).body");
   out.badges = await badges([1, 2, 4, 5]);
+  out.labelsQueued = await labels();
   // Backspace on 5: its window dropped, 4 sent again alone (re-planned)
   await ev("startMs=200");
   await pick(5);
@@ -290,7 +316,7 @@ async function batch(out) {
   await until(fileHas("strip.review", '/^5 pending$/m'), "review kept");
   out.before = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
   await cdp("Page.reload", {}, sid);
-  await until('typeof tk === "object" && document.querySelectorAll(".th").length === 6 && [...tk.values()].filter(j=>j.kind==="share"&&!j.closed).length === 3', "rebuilt", 30000);
+  await until('typeof tk === "object" && marks.length === 6 && [...tk.values()].filter(j=>j.kind==="share"&&!j.closed).length === 3', "rebuilt", 30000);
   out.after = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
   out.badgesAfter = await badges([1, 2, 4, 5]);
   out.bat = await ev('document.getElementById("bat").textContent');
@@ -298,8 +324,9 @@ async function batch(out) {
   // queued), their frames to retry
   await until('!document.getElementById("clr").hidden', "clear shown");
   await ev('document.getElementById("clr").click()');
-  await until('document.getElementById("th2").querySelector(".b").textContent === "retry"', "cleared", 20000);
+  await until(markIs(2, "retry"), "cleared", 20000);
   out.cleared = await badges([1, 2, 4]);
+  out.labelsCleared = await labels();
   // Confirm on 2: sent again; the blocker deleted: it lands
   await ev("startMs=200");
   await pick(2);
@@ -403,14 +430,114 @@ async function viewer(out) {
   out.ledger = await ev('get("/api/ledger")', b);
 }
 
+// the strip bar's pixels: drawn columns, the lit ones; frame 1's dense
+// and thin halves (inside its box, clear of the stroke) and the whole sum
+const barNow = `(()=>{const c=document.getElementById("live"),x=c.getContext("2d"),
+  n=Math.min(lv.line||c.width,c.width),r={open:!!pvOpen(),n,w:c.width,h:c.height,
+  pressed:(document.getElementById("inv")||{ariaPressed:null}).getAttribute?.("aria-pressed")};
+  if(!n)return r;const d=x.getImageData(0,0,n,c.height).data;let lit=0,sum=0;
+  for(let i=0;i<d.length;i+=4){const v=d[i]+d[i+1]+d[i+2];sum+=v;if(v>30)lit++}
+  Object.assign(r,{lit,px:n*c.height,sum});const f=frame(1);
+  if(f){const q=Math.floor(f.w/4),m=(x0,w)=>{const a=x.getImageData(Math.round(x0),
+    Math.round(f.y+12),Math.round(w),Math.round(f.h-24)).data;let s=0;
+    for(let i=0;i<a.length;i+=4)s+=a[i]+a[i+1]+a[i+2];return s/(a.length/4)};
+    r.dense=m(f.x+q/2,q/2);r.thin=m(f.x+f.w-q,q/2)}return r})()`;
+
+async function live(out) {
+  out.during = await ev(barNow);
+  out.invDuring = await ev('(document.getElementById("inv")||{}).disabled');
+  await previewEnd();
+  out.lines = await ev(fileText("files/strip.raw.txt") + '.then(t=>+String(t).match(/^lines=(\\d+)$/m)[1])');
+  out.invAfter = await ev('document.getElementById("inv").disabled');
+  out.plain = await ev(barNow);
+  await ev('window.stripPrints=0;{const p=W.postMessage.bind(W);W.postMessage=m=>{if(m.op==="stripPrint")stripPrints++;p(m)}}');
+  await ev('document.getElementById("inv").click()');
+  await until('document.getElementById("inv").getAttribute("aria-pressed")==="true" && stripPrints>0 && invShown()', "inverted", 30000);
+  out.stripPrints = await ev("stripPrints");
+  out.inverted = await ev(barNow);
+  await ev('document.getElementById("inv").click()');
+  await until('document.getElementById("inv").getAttribute("aria-pressed")==="false"', "plain again");
+  out.back = await ev(barNow);
+}
+
+// frame 1 confirmed, 2..5 skipped, the scan started
+async function onlyFrame1() {
+  await pick(1);
+  await key("Enter");
+  await until(fileHas("strip.review", '/^1 confirmed$/m'), "frame 1 confirmed");
+  for (const n of [2, 3, 4, 5]) {
+    await pick(n);
+    await key("x");
+  }
+  await ev("startMs=300");
+  await ev("maybeStart()");
+}
+const share1 = '[...tk.values()].find(j=>j.kind==="share")';
+async function mapCheck(out, button, cell = "0", ends = 0) {
+  await ev("startMs=1e9");
+  await previewEnd();
+  // the seed: frame 1's window as the page plans it, its centre cell
+  out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",fmHolder,0,0);' +
+    'const t=(await ft("tasks",cur,"share",null))[0];' +
+    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+t.bucket+" "+t.block+" "+(' + cell + ')+" 3 20261101\\n"});' +
+    'fm.ok=0;await mapBoot();return {bucket:t.bucket,block:t.block,step:t.step,cell:(' + cell + ')}})()');
+  await onlyFrame1();
+  await until(share1, "check posted", 30000);
+  out.body = await ev(share1 + ".body");
+  if (button) {
+    await until('document.getElementById("fmd").open', "out-of-spec dialog", 60000);
+    out.asked = await ev('document.getElementById("fmq").textContent');
+    await ev('document.getElementById("' + button + '").click()');
+  }
+  await until((ends ? "" : "landed.includes(1) && ") +
+              '[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
+              "window ended", 120000);
+  out.more = await ev(share1 + ".more");
+  out.checked = await ev("fmChecked");
+  out.ledger = await ev('get("/api/ledger")');
+  out.map = await ev('get("/api/focusmap")');
+  out.focusFile = await ev(fileText("strip.focus"));
+  out.fmw = await ev('document.getElementById("fmw").textContent');
+}
+const mapok = (out) => mapCheck(out, null);
+const mapsweep = (out) => mapCheck(out, "fms");
+const mapanyway = (out) => mapCheck(out, "fma");
+const mapsweep2 = (out) => mapCheck(out, "fms", "2*t.step");
+const mapsweepn = (out) => mapCheck(out, "fms", "-350");
+const mapedge = (out) => mapCheck(out, "fms", "0", 1);
+async function edge(out) {
+  await ev("startMs=1e9");
+  await previewEnd();
+  await onlyFrame1();
+  await until('/focus calibration required/.test(document.getElementById("fmw").textContent)',
+              "calibration warning", 120000);
+  out.fmw = await ev('document.getElementById("fmw").textContent');
+  out.body = await ev(share1 + ".body");
+  await until('[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)', "window ended", 60000);
+  out.map = await ev('get("/api/focusmap")');
+  out.state1 = await ev("stateOf(frame(1))");
+}
+
+async function noholder(out) {
+  await cdp("Page.navigate", { url }, sid);
+  await until('document.querySelectorAll("#res .res").length === 6', "landing");
+  await ev('(()=>{const h=document.getElementById("hid");h.value="";h.dispatchEvent(new Event("change"))})()');
+  out.before = await ev('api("/api/strips").then(l=>l.length)');
+  await ev('document.getElementById("scan").click()');
+  await until('/holder id/.test(document.getElementById("st").textContent)', "refused");
+  out.said = await ev('document.getElementById("st").textContent');
+  out.after = await ev('api("/api/strips").then(l=>l.length)');
+  out.hash = await ev("location.hash");
+}
+
 try { main: {
   await connect();
   sid = await tab();
   await cdp("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dl,
                                              eventsEnabled: true });
   const out = {};
-  await scan(out);
-  await ({ full, replay, batch, fail, viewer, again })[mode](out);
+  if (mode !== "noholder") await scan(out);
+  await ({ full, replay, batch, fail, viewer, again, live, noholder, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, edge })[mode](out);
   console.log(JSON.stringify(out));
 } } catch (e) {
   console.error(String(e && e.stack || e));

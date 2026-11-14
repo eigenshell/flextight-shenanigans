@@ -491,13 +491,16 @@ def cli_out(tools, *args):
     return r.stdout
 
 
-def cli_tasks(tools, tmp_path, focus=None, kind="share", strip="webtest"):
-    f = "-"
+def cli_tasks(tools, tmp_path, focus=None, kind="share", strip="webtest",
+              fmap=None, holder="24x217-a", fill=0, checked=0):
+    f = m = "-"
     if focus is not None:
         f = tmp_path / "strip.focus"
         f.write_text(focus)
+    if fmap is not None:
+        m = map_file(tmp_path, fmap)
     return json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, strip, kind, f,
-                              "-", *SIZES))
+                              "-", m, holder, fill, checked, *SIZES))
 
 
 @needs_cc
@@ -565,8 +568,9 @@ def test_engine_tasks_focus_from_strip_focus(tools, tmp_path):
     # half a saved focus is refused, not taken as none
     (tmp_path / "half").write_text("offset = -620\n")
     r = subprocess.run([str(tools[1]), "--tasks", str(PREVIEW_JOB), "s",
-                        "share", str(tmp_path / "half"), "-",
-                        *map(str, SIZES)], capture_output=True, text=True)
+                        "share", str(tmp_path / "half"), "-", "-",
+                        "24x217-a", "0", "0", *map(str, SIZES)],
+                       capture_output=True, text=True)
     assert r.returncode == 1
     assert r.stderr == ("ftweb_cli: strip.focus: needs offset and scale "
                         "together\n")
@@ -668,3 +672,247 @@ def test_engine_sweep_scores_the_crops(tools, tmp_path):
                   *("%d@%s" % (o, paths[0]) for o in (-500, 0, 500)))
     assert json.loads(out.splitlines()[-1])["none"] == \
         "flat response (0.0000..0.0000): no usable peak"
+
+
+# --- the focus map (spec 2026-11-14): ftw_focusmap_*, through ftweb_cli.
+# Cells: holder 24x217-a, bucket 1750 (1729 ppi) block 8 and bucket 2100
+# (2117 ppi) block 19: windows 1 and 2 of preview.job (see below).
+MAP_A = ("# focusmap 1\n"
+         "24x217-a 1750 8 -620 3 20261101\n"
+         "24x217-a 2100 19 450 1 20261101\n")
+
+
+def map_file(tmp_path, text, name="focusmap.txt"):
+    p = tmp_path / name
+    p.write_text(text)
+    return p
+
+
+@needs_cc
+def test_engine_focusmap_records(tools, tmp_path):
+    """the holders in the map; a sweep's peak (conf 1, today) and a passed
+    check (conf + 1) as the line the page PUTs; refusals"""
+    m = map_file(tmp_path, MAP_A + "24x217-b 4000 3 10 1 20261101\n")
+    assert json.loads(cli_out(tools, "--focusmap", m, "x", "holders")) == \
+        ["24x217-a", "24x217-b"]
+    assert cli_out(tools, "--focusmap", m, "24x217-a", "sweep", 1750, 34,
+                   -410, 20261114) == "24x217-a 1750 34 -410 1 20261114\n"
+    assert cli_out(tools, "--focusmap", m, "24x217-a", "pass", 1750, 8,
+                   20261114) == "24x217-a 1750 8 -620 4 20261114\n"
+    r = subprocess.run([str(tools[1]), "--focusmap", str(m), "24x217-a",
+                        "pass", "1750", "9", "20261114"],
+                       capture_output=True, text=True)
+    assert (r.returncode, r.stderr) == \
+        (1, "ftweb_cli: focus map: no measured cell there\n")
+    r = subprocess.run([str(tools[1]), "--focusmap", "-", "a b", "holders"],
+                       capture_output=True, text=True)
+    assert r.stderr == ("ftweb_cli: focus map: a holder id is 1..31 of "
+                        "A-Z a-z 0-9 . _ -\n")
+    bad = map_file(tmp_path, "garbage\n", "bad.txt")
+    r = subprocess.run([str(tools[1]), "--focusmap", str(bad), "a",
+                        "holders"], capture_output=True, text=True)
+    assert (r.returncode, r.stderr) == \
+        (1, "ftweb_cli: focusmap: the first line is not # focusmap 1\n")
+
+
+@needs_cc
+def test_engine_focus_calibration(tools, tmp_path):
+    """rule (b), spec 10: >= 3 measured cells at the bucket (all holders)
+    and |median| > DOF95 at the bucket's scale, bin 1"""
+    d = dof95(1750, 1)
+
+    def calib(offsets):
+        text = "# focusmap 1\n" + "".join(
+            "%s 1750 %d %d 1 20261101\n" % ("ab"[i % 2], i, o)
+            for i, o in enumerate(offsets))
+        m = map_file(tmp_path, text, "c.txt")
+        return json.loads(cli_out(tools, "--focusmap", m, "a", "calib",
+                                  1729, 1))
+    r = calib([round(d) + 40, round(d) + 50, round(d) + 60])
+    assert (r["bucket"], r["cells"], r["median"], r["warn"]) == \
+        (1750, 3, round(d) + 50, 1)
+    assert r["dof95"] == pytest.approx(d, abs=0.05)
+    r = calib([round(d) - 60, round(d) - 50, round(d) - 40])
+    assert (r["cells"], r["warn"]) == (3, 0)
+    # two cells, however far: no warning
+    r = calib([99000, 99000])
+    assert (r["cells"], r["warn"]) == (2, 0)
+
+
+@needs_cc
+def test_engine_tasks_from_the_focus_map(tools, tmp_path):
+    """spec 2, 4, 5: a window's offset from the cell at its centre block
+    (holder x bucket x block); the strip's first window a 3-crop check
+    around its cell (once per strip); an empty or suspect cell a 5-crop
+    sweep; a bucket where this holder has no cell: today's strip.focus
+    rule (decision 4)"""
+    got = cli_tasks(tools, tmp_path, fmap=MAP_A)
+    # window 1 (frames 1, 2): 1729 ppi -> bucket 50 x round(34.58) =
+    # 1750; along 2.0 + 78.0 mm -> centre 41.0 -> block 8 (40..45 mm).
+    # Its crop sits in block 8 on an included frame, as near 41.0 as a
+    # 1 mm band fits: frame 1 (4..40) misses the block, frame 2 (42..78)
+    # covers 42..45 -> centre clamped to 42.5 -> y 42.000 + 1.000. Cell
+    # -620: 3 crops 2150 apart around it (inside +-4300): -2770, -620,
+    # 1530
+    assert got[0]["task"]["focus"] == {
+        "sweep": [-2770, -620, 1530],
+        "crop": {"x": 1600, "y": 42000, "w": 24400, "h": 1000}}
+    assert {k: got[0][k] for k in ("source", "bucket", "block", "crop_block",
+                                    "n", "cell", "scan", "curl")} == \
+        {"source": "check", "bucket": 1750, "block": 8, "crop_block": 8,
+         "n": 3, "cell": -620, "scan": -620, "curl": 0}
+    # window 2 (frame 3, 2117 ppi -> 2100): along 78 + 40 -> centre 98 ->
+    # block 19: its cell, no crops
+    assert got[1]["task"]["focus"] == {"offset": 450}
+    assert (got[1]["source"], got[1]["bucket"], got[1]["block"],
+            got[1]["n"], got[1]["scan"]) == ("map", 2100, 19, 0, 450)
+    # window 3 (frame 5, 1729 -> 1750): centre 174 -> block 34, no cell:
+    # the 5-crop sweep on the curve, its crop in block 34 (frame 5's
+    # 156..192 holds 173.5 + 1.0)
+    assert got[2]["task"]["focus"] == {
+        "sweep": [-4300, -2150, 0, 2150, 4300],
+        "crop": {"x": 1600, "y": 173500, "w": 24400, "h": 1000}}
+    assert (got[2]["source"], got[2]["crop_block"], got[2]["n"]) == \
+        ("sweep", 34, 5)
+    # the strip already checked: window 1 carries its cell
+    got = cli_tasks(tools, tmp_path, fmap=MAP_A, checked=1)
+    assert got[0]["task"]["focus"] == {"offset": -620}
+    assert got[0]["source"] == "map"
+    # another holder has no cell anywhere: today's rule for every window
+    # (nothing saved: 5-crop sweeps, the old crop at frame 1's centre)
+    got = cli_tasks(tools, tmp_path, fmap=MAP_A, holder="24x217-b")
+    assert [t["source"] for t in got] == ["sweep"] * 3
+    assert got[0]["task"]["focus"]["crop"]["y"] == 21500
+    # a cell at 2100 only: windows 1 and 3 (1750) carry strip.focus
+    # (saved at 1729: within 1.25 x), window 2 its cell
+    got = cli_tasks(tools, tmp_path, "offset = -300\nscale = 1729\n",
+                    fmap="# focusmap 1\n24x217-a 2100 19 450 1 20261101\n")
+    assert [t["source"] for t in got] == ["strip", "map", "strip"]
+    assert [t["task"]["focus"] for t in got] == \
+        [{"offset": -300}, {"offset": 450}, {"offset": -300}]
+    # a suspect cell is empty: a sweep (in the centre block's crop)
+    got = cli_tasks(tools, tmp_path,
+                    fmap="# focusmap 1\n24x217-a 1750 8 -620 0 20261101\n")
+    assert (got[0]["source"], got[0]["n"]) == ("sweep", 5)
+    assert got[0]["task"]["focus"]["crop"]["y"] == 42000
+    # a bad holder id: refused
+    r = subprocess.run([str(tools[1]), "--tasks", str(PREVIEW_JOB), "s",
+                        "share", "-", "-", "-", "a b", "0", "0",
+                        *map(str, SIZES)], capture_output=True, text=True)
+    assert (r.returncode, r.stderr) == \
+        (1, "ftweb_cli: focus map: a holder id is 1..31 of A-Z a-z 0-9 . _ "
+            "-\n")
+
+
+MAP_BOW = ("# focusmap 1\n24x217-a 1750 2 124 1 20261101\n"
+           "24x217-a 1750 20 -200 1 20261101\n"
+           "24x217-a 1750 40 200 1 20261101\n")
+
+
+@needs_cc
+def test_engine_tasks_fill_gaps(tools, tmp_path):
+    """the "fill gaps" setting (off by default): an empty block inside
+    the measured span gets the bow fit, marked "fill"; never a check"""
+    got = cli_tasks(tools, tmp_path, fmap=MAP_BOW)
+    assert [t["source"] for t in got] == ["sweep", "sweep", "sweep"]
+    got = cli_tasks(tools, tmp_path, fmap=MAP_BOW, fill=1)
+    # y = (b - 20)^2 - 200 through blocks 2, 20, 40: block 8 -> -56,
+    # block 34 -> -4; window 2 (bucket 2100, no cell): today's rule
+    assert [t["source"] for t in got] == ["fill", "sweep", "fill"]
+    assert got[0]["task"]["focus"] == {"offset": -56}
+    assert got[2]["task"]["focus"] == {"offset": -4}
+
+
+@needs_cc
+def test_engine_tasks_curl(tools, tmp_path):
+    """measured cells inside one window more than DOF95 / 2 apart: the
+    curl warning; the centre cell still used. DOF95 at the bucket's scale,
+    bin 1 (decision 6): 1750 -> 4252 / 2 = 2126, not the window's 1729
+    (2168)"""
+    got = cli_tasks(tools, tmp_path, checked=1,
+                    fmap="# focusmap 1\n24x217-a 1750 1 -300 1 20261101\n"
+                         "24x217-a 1750 8 -620 1 20261101\n"
+                         "24x217-a 1750 15 1600 1 20261101\n")
+    # window 1 covers blocks 0 (from 2.0 mm) .. 15 (to 80.0 mm): -620..1600
+    assert got[0]["curl"] == 2220
+    assert got[0]["task"]["focus"] == {"offset": -620}
+    # window 3 (blocks 30..38) holds none of them
+    assert got[2]["curl"] == 0
+    # 2150 apart: past the bucket's 2126 (inside the window's 2168)
+    assert dof95(1750, 1) / 2 < 2150 < dof95(1729, 1) / 2
+    got = cli_tasks(tools, tmp_path, checked=1,
+                    fmap="# focusmap 1\n24x217-a 1750 1 -620 1 20261101\n"
+                         "24x217-a 1750 15 1530 1 20261101\n")
+    assert got[0]["curl"] == 2150
+
+
+def check(tools, cell, ppi, b, points):
+    return json.loads(cli_out(tools, "--check", cell, ppi, b,
+                              *("%d=%s" % p for p in points)))
+
+
+CHECK3 = [(-2770, "0.20"), (-620, "0.30"), (1530, "0.25")]
+
+
+@needs_cc
+def test_engine_check_rule(tools):
+    """the pre-scan check (spec 5, decision 8): in spec when the peak is
+    inside the crops and within DOF95/2 of the cell; out of spec at an
+    end crop, far from the cell, flat. 1729 ppi bin 1: DOF95 4336 ->
+    2168"""
+    # the parabola's top: -620 - 2150 x .05 / (2 x -.15) = -261.67
+    r = check(tools, -620, 1729, 1, CHECK3)
+    assert r == {"in_spec": 1, "peak": -261.667,
+                 "stats": "sharp=-2770:0.2000,-620:0.3000,1530:0.2500"}
+    r = check(tools, -620, 1729, 1, [(-2770, "0.30"), (-620, "0.20"),
+                                     (1530, "0.10")])
+    assert (r["in_spec"], r["why"], r["peak"]) == \
+        (0, "peak at an end crop (-2770)", -2770)
+    # the same crops judged against a cell at +2000: 2262 steps away
+    r = check(tools, 2000, 1729, 1, CHECK3)
+    assert r["in_spec"] == 0
+    assert r["why"].startswith("peak -262 is 2262 steps from the map's "
+                               "+2000 (more than DOF95/2 = 21")
+    r = check(tools, -620, 1729, 1, [(-2770, "0.300"), (-620, "0.301"),
+                                     (1530, "0.302")])
+    assert r == {"in_spec": 0,
+                 "why": "flat response (0.3000..0.3020): no usable peak",
+                 "stats": "sharp=-2770:0.3000,-620:0.3010,1530:0.3020"}
+
+
+@needs_cc
+def test_engine_sweep_edge(tools):
+    """rule (a), spec 10: a sweep whose peak stays at the clamp edge says
+    so ("edge"), the page warns that calibration is needed; a flat one
+    does not"""
+    rise = [(-4300, "0.10"), (-2150, "0.20"), (0, "0.30"), (2150, "0.40"),
+            (4300, "0.50")]
+    r = sweep(tools, 5, 1729, 1, rise + [(6450, "0.60"), (8600, "0.70")])
+    assert r["edge"] == 1 and "none" in r
+    r = sweep(tools, 5, 1729, 1, [(-8600, "0.5"), (-6450, "0.4"),
+                                  (-4300, "0.3"), (-2150, "0.2"),
+                                  (0, "0.1")])
+    assert r["edge"] == 1
+    r = sweep(tools, 3, 2117, 1, [(-2170, "0.300"), (-620, "0.301"),
+                                  (930, "0.302")])
+    assert "edge" not in r
+
+
+@needs_cc
+def test_engine_region_sharpness(tools, tmp_path):
+    """the in-scan reference (spec 7): a region of a window's raw scored
+    as a crop is: the whole crop scores what ftw_sweep_add gives it; its
+    even half scores 0"""
+    pytest.importorskip("numpy")
+    edge = [[1000] * 8 + [4000] * 8] * 40
+    p = crop_files(tmp_path, "s.raw", edge)
+    whole = json.loads(cli_out(tools, "--region", 0, 16, 0, 40, p))
+    swept = json.loads(cli_out(tools, "--sweep", 3, 1729, 1, "0@%s" % p,
+                               "1=0.1", "2=0.2").splitlines()[0])
+    assert whole == swept and whole["sharp"] > 0
+    assert json.loads(cli_out(tools, "--region", 8, 8, 0, 40, p)) == \
+        {"sharp": 0.0}
+    r = subprocess.run([str(tools[1]), "--region", "10", "8", "0", "40",
+                        str(p)], capture_output=True, text=True)
+    assert (r.returncode, r.stderr) == \
+        (1, "ftweb_cli: region: outside the scan\n")

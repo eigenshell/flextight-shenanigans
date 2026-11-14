@@ -15,7 +15,7 @@
  * then in the current directory. --session-alive-ms: how long a
  * controller with no event stream and no request stays alive (tests
  * shorten it). Run it from its folder: focus.txt (the lens model, read
- * once at start) and ledger.txt are there.
+ * once at start), ledger.txt and focusmap.txt are there.
  *
  * A request carries the controller's token as the header X-Sancho-Token
  * or the query's token= (an EventSource cannot send headers). Without
@@ -49,6 +49,10 @@
  *                                       used from the next start)
  *   GET  /api/ledger                    viewer; ledger.txt
  *   PUT  /api/ledger/{id}               {"stats":"..."} on task id's line
+ *   GET|PUT /api/focusmap               the focus map (focusmap.h): text;
+ *                                       PUT merges lines (400 bad, 507 full)
+ *   POST /api/focusmap/save             to flash now (also at a job's end)
+ *   GET  /api/focusmap/status           {state, cells, dirty, store_failed}
  *   GET  /api/strips                    viewer; [{name, job, png, print}]
  *   POST /api/strips  name=[&type=quick&ppi=&holder=&emulsion=]
  *   GET  /api/strips/{s}/files          [{name, size}]
@@ -89,6 +93,7 @@
 
 #include "body.h"
 #include "control.h"
+#include "focusmap.h"
 #include "ft_emulsion.h"
 #include "ft_focus.h"
 #include "ft_focus_io.h"
@@ -102,6 +107,7 @@
 #include "io_host.h"
 #include "io_scsi.h"
 #include "outputs.h"
+#include "sc_focusmap.h"
 #include "sc_ledger.h"
 #include "sc_queue.h"
 #include "scanner.h"
@@ -125,6 +131,7 @@ static ft_lens g_lens;
 static pthread_mutex_t g_put_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_time_mu = PTHREAD_MUTEX_INITIALIZER;
 static sc_ledger g_ledger;
+static sc_focusmap g_focusmap;
 static sc_queue g_queue;
 static sc_thread g_pump;
 
@@ -846,6 +853,10 @@ static void route(http_req* r) {
     http_json(s, 200, "[]");
     return;
   }
+  if(strcmp(seg[1], "focusmap") == 0) {
+    focusmap_route(&g_focusmap, s, r, n, seg, get, put, post);
+    return;
+  }
   if(strcmp(seg[1], "ledger") == 0) {
     uint32_t id = n == 3 ? task_id(seg[2]) : 0;
     if(n == 2 && get)
@@ -914,12 +925,14 @@ static void say_start(void* context, const char* text) {
   fprintf(stderr, "ftwebd: %s", text);
 }
 
-/* The pump: every change of the queue as a "queue" event. */
+/* The pump: every change of the queue as a "queue" event; the focus
+ * map stored at each job's end. */
 static void pump(void* argument) {
   static sc_task_status tasks[SC_QUEUE_SLOTS];
   sc_queue_status status;
   uint64_t seen = 0;
-  bool is_first = true;
+  uint32_t newest_id = 0;
+  bool is_first = true, had_job = false;
   (void)argument;
   for(;;) {
     uint32_t count = sc_queue_snapshot(&g_queue, tasks, &status);
@@ -928,6 +941,17 @@ static void pump(void* argument) {
       seen = status.revision;
       is_first = false;
     }
+    /* a task newer than any seen is a job, even one that came and went
+     * between two looks */
+    if(count > 0 && tasks[count - 1].id > newest_id) {
+      newest_id = tasks[count - 1].id;
+      had_job = true;
+    }
+    /* the job's end (the queue empty again): the focus map stored once
+     * (spec 8; a failed store stays dirty, tried at the next end) */
+    bool has_job = sc_queue_has_job(&g_queue);
+    if(had_job && !has_job) sc_focusmap_flush(&g_focusmap);
+    had_job = has_job;
     sc_queue_wait_for_change(&g_queue, seen, PUMP_WAIT_MS);
   }
 }
@@ -939,6 +963,7 @@ static void stop_and_exit(void) {
   fprintf(stderr, "ftwebd: stopping\n");
   control_stop();
   int32_t parked = sc_queue_stop(&g_queue);
+  sc_focusmap_flush(&g_focusmap);
   task_events_stop();
   scanner_close();
   fprintf(stderr, "ftwebd: stopped%s\n",
@@ -1073,6 +1098,7 @@ int main(int argc, char** argv) {
   uint32_t ledger_lines;
   if(outputs_load_ledger(&g_ledger, &ledger_lines) != 0) return 1;
   printf("ledger.txt: %" PRIu32 " lines\n", ledger_lines);
+  if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return 1;
 
   scanner_config scanner;
   scanner.microcode = microcode;

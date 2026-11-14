@@ -9,16 +9,27 @@
 // the downloads and the keymaps (qwerty, dvorak). Shares index.html's globals ($, ft, api, get, cur,
 // ...). Numbers and pixels come from the engine (ftweb.js); this is glue.
 "use strict";
+// a frame's state's colour: its box on the strip bar and its word beside
+// the large view (pending: the ink)
+const SC = {
+  pending: "#e9e2d8",
+  confirmed: "#ff9a1f",
+  queued: "#5fb0ff",
+  scanning: "#ffd04a",
+  done: "#7fd17f",
+  retry: "#e5482f",
+  skipped: "#8a7d70",
+  "under construction": "#b48ae0",
+};
 const CSS = `#rv .bar{background:linear-gradient(#262019,#120f0d);border-block:1px solid var(--line);padding:8px 0;margin-top:6px}
-#live{display:block;width:100%;height:auto;max-height:140px;object-fit:contain;cursor:pointer;image-rendering:auto}
+.sw{position:relative}#live{display:block;width:100%;height:auto;max-height:140px;object-fit:contain;cursor:pointer;image-rendering:auto}
+#marks{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
 .prog{margin:8px 0 2px;height:6px;background:var(--panel);border:1px solid var(--line);overflow:hidden}.prog div{height:100%;width:0;background:var(--amber);transition:width .3s}
 #rv .st{flex:1;font-size:13px;min-height:1.4em}#rv .st.err,#fbad{color:var(--red)}.stop{border-color:var(--red);color:var(--red)}
 #fz{display:block;width:240px;height:64px}
-#thumbs{display:flex;gap:8px;overflow-x:auto;padding:8px 0}
-.th{position:relative;flex:none;border:2px solid transparent;background:#000;cursor:pointer;padding:0;min-height:0}
-.th canvas{display:block;height:84px}.th.sel{border-color:var(--amber)}
-.th span{position:absolute;left:3px;font-size:10px;line-height:1.3;padding:0 4px;background:#000b}.th .n{top:3px}.th .b{bottom:3px}
-.b.confirmed,.b.queued{color:var(--amber)}.b.scanning{color:#ffd04a}.b.done{color:var(--ok)}.b.skipped,.b.under{color:var(--dim)}.b.retry{color:var(--red)}
+${Object.entries(SC)
+  .map(([k, c]) => ".b." + k.split(" ")[0] + "{color:" + c + "}")
+  .join("")}
 .view{display:grid;grid-template-columns:1fr 260px;gap:14px;align-items:start}
 @media (max-width:760px){.view{grid-template-columns:1fr}}
 #bw{background:#000;text-align:center;overflow:hidden}#bw.z{overflow:auto;max-height:80vh;text-align:left}
@@ -32,12 +43,11 @@ details{color:var(--dim);font-size:12px;margin-top:12px}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--amber);max-width:420px}
 #km{position:fixed;inset:10% 10% auto;background:var(--panel);border:1px solid var(--line);padding:14px;z-index:6;max-height:80vh;overflow:auto}
 #km td{padding:3px 10px 3px 0;border:0}kbd{color:var(--amber);font:inherit}`;
-const HTML = `<div class="bar"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas></div>
+const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
 <div class="prog"><div id="pb"></div></div>
-<div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><button id="clr" hidden>Clear queue</button><button id="rsm" hidden>Restart from failed</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
+<div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><button id="inv" aria-pressed="false" disabled title="the strip printed (once the preview is complete)">Invert</button><button id="clr" hidden>Clear queue</button><button id="rsm" hidden>Restart from failed</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
 <div class="note"><span id="fet"></span> <span id="fbad"></span> <span id="gridn"></span></div>
 <canvas id="fz" hidden></canvas>
-<div id="thumbs"></div>
 <div class="view"><div id="bw"><canvas id="big" width="0" height="0"></canvas></div>
 <aside><div>frame <b id="fno">—</b> · <span id="fst" class="b"></span></div>
 <div class="row"><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
@@ -46,10 +56,11 @@ const HTML = `<div class="bar"><canvas id="live" width="1" height="1" aria-label
 <div class="row"><button id="prev" aria-label="previous frame">‹</button><button id="skip">Skip</button><button id="ok" class="go">Confirm</button><button id="next" aria-label="next frame">›</button></div>
 <div class="row"><button id="dl">Download</button><button id="all">All (zip)</button></div>
 <p class="note"><a href="#" id="kh">keys (?)</a></p></aside></div>
-<h2>Jobs</h2><table id="jobs"></table><div id="ppin" class="note"></div><div id="notes" class="note"></div>
+<h2>Jobs</h2><table id="jobs"></table><div id="ppin" class="note"></div><div id="notes" class="note"></div><div id="fmw" class="note err" style="white-space:pre-line"></div><div id="fadv" class="note"></div>
 <details><summary>Log</summary><pre id="log"></pre></details>
 <div id="toast" hidden><span id="tt"></span><button id="tc">Cancel</button></div>
 <dialog id="dlg"><p id="dq"></p><div class="row"><button id="dr">Rescan (R)</button><button id="dk">Keep old crop (K)</button><button id="dx">Cancel (Esc)</button></div></dialog>
+<dialog id="fmd"><p id="fmq"></p><div class="row"><button id="fms">Sweep and update</button><button id="fma">Scan anyway</button></div></dialog>
 <div id="km" hidden></div>`;
 
 // ---------------------------------------------------------------- state
@@ -137,6 +148,7 @@ async function review(s) {
   wins.clear();
   pvOk = 0;
   pvImg = null;
+  invReset();
   unfetched.clear();
   fe = {};
   fetchBad();
@@ -146,9 +158,13 @@ async function review(s) {
   jobPut = 0;
   jobDirty = 0;
   gridNote();
-  $("thumbs").innerHTML = "";
+  drawMarks();
   $("jobs").innerHTML = "";
   $("notes").textContent = "";
+  $("fmw").textContent = "";
+  $("fadv").textContent = "";
+  for (const k of Object.keys(bandOf)) delete bandOf[k];
+  for (const k of Object.keys(refOf)) delete refOf[k];
   $("ppin").textContent = "";
   $("log").textContent = "";
   $("pb").style.width = "0";
@@ -166,6 +182,11 @@ async function review(s) {
       st(e.message, 1);
     }
   resumeOffer();
+  await mapBoot().catch((e) => fmSay("focus map: " + e.message));
+  const fk = parseKV((await get(S("strip.focus"))) || "");
+  fmHolder = fk.holder || ls("hid") || "";
+  fmChecked = fk.checked === "1" ? 1 : 0;
+  if (fm.warn) fmSay(fm.warn);
   // this strip's preview in the queue and not yet taken in by a page (no
   // strip.preview.job): streamed, the raw read from its start as the
   // live bar reads it; else the strip from its files. The queue's tasks
@@ -249,13 +270,12 @@ async function load() {
   if (s !== cur) return;
   frames = (await ft("jobJson", meta)).frames;
   gridNote();
-  pvImg = await bar(raw);
+  pvImg = await bar(raw, cal);
   // the frames from the preview at once; scanned windows (tens of MB each)
   // are cut after, each frame redrawn as its print lands
   drawStrip();
   jobs();
   const first = frames.find((f) => stateOf(f) === "pending") || frames[0];
-  await thumbs();
   if (first) await pick(first.n);
   st("");
   const l = await api(S("files")).catch(() => []),
@@ -271,7 +291,6 @@ async function load() {
         const nw = landed.filter((x) => !before.includes(x));
         if (s !== cur) return;
         await reprint();
-        await thumbs(landed.slice());
         jobs();
         drawStrip();
         if (landed.includes(sel)) await pick(sel);
@@ -330,7 +349,7 @@ async function streamStart() {
   sel = 0;
   waiting = 0;
   pvOk = 0;
-  $("thumbs").innerHTML = "";
+  drawMarks();
   meta = PVM();
   await edits();
   jobs();
@@ -374,16 +393,13 @@ async function sealed(r) {
     gridNote();
   }
   if (!r.frames.length) return;
-  for (const f of r.frames) {
-    frames.push(f);
-    addThumb(f);
-  }
+  for (const f of r.frames) frames.push(f);
+  drawMarks();
   jobs();
   if (!sel || waiting) {
     const p = r.frames.find((f) => stateOf(f) === "pending") || r.frames[0];
     await pick(p.n);
   }
-  await thumbs(r.frames.map((f) => f.n));
 }
 // the preview ended (ok) or stopped: the rest of its lines, the open run
 // sealed (ok) or dropped (stopped); strip.preview.job (the frames the
@@ -428,32 +444,35 @@ async function previewDone(ok, j) {
     st(ok ? "no frame found" : "stopped: no frame sealed");
   }
 }
-// the strip bar: the preview's raw drawn whole (no strip.png: the box
-// does no image work), or the live bar copied once the preview ended
-async function bar(raw) {
+// the strip bar: the preview's raw drawn whole as the live bar draws it
+// (no strip.png: the box does no image work), or the live bar copied once
+// the preview ended
+async function bar(raw, cal) {
   const px = await ft("previewPx"),
     L = px * 6,
     n = Math.floor(raw.length / L);
   if (!n) return null;
-  const d = await ft(
-      "liveRows",
-      raw.subarray(0, n * L),
-      px,
-      !slideOf(),
-      1,
-    ),
-    o = new OffscreenCanvas(d.w, d.h),
+  await ft("liveBegin", cal, px);
+  return barOf(await ft("liveRows", raw.subarray(0, n * L), px), n);
+}
+// engine rows (d.w px across each) -> a bar canvas `lines` wide, `across`
+// high: the d.h rows drawn over the first `rows` lines (default one a
+// line, d.w px across; lines past them stay black)
+function barOf(d, lines, rows = d.h, across = d.w) {
+  const o = new OffscreenCanvas(d.w, d.h),
     c = document.createElement("canvas");
   o.getContext("2d").putImageData(
     new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h),
     0,
     0,
   );
-  c.width = d.h;
-  c.height = d.w;
+  c.width = Math.max(lines, rows);
+  c.height = across;
   const x = c.getContext("2d");
+  x.fillStyle = "#000";
+  x.fillRect(0, 0, c.width, c.height);
   x.setTransform(0, 1, 1, 0, 0, 0);
-  x.drawImage(o, 0, 0);
+  x.drawImage(o, 0, 0, c.height, rows);
   return c;
 }
 function copyBar() {
@@ -519,6 +538,11 @@ async function cut(name, quiet) {
     fetchBad();
     try {
       const r = await ft("cut", raw, cal, mt, faul);
+      // the watch before the frames count as landed (advisory: its
+      // trouble is said, never in the way)
+      await watch(name, r.frames.map((f) => f.frame), raw, cal, mt, txt, faul).catch((e) =>
+        fmSay("focus watch: " + e.message),
+      );
       for (const f of r.frames) {
         if (!landed.includes(f.frame)) landed.push(f.frame);
         rescan.delete(f.frame);
@@ -601,9 +625,10 @@ async function reprint() {
 }
 
 // the strip bar: the preview as it comes in, then strip.png with the boxes
+// cal: the engine has strip.raw.cal (liveBegin); bad: the engine refused
 let lv = {
   off: 0,
-  first: 1,
+  cal: 0,
   rest: new Uint8Array(0),
   n: 0,
   px: 0,
@@ -616,7 +641,7 @@ function liveReset() {
   const c = $("live");
   lv = {
     off: 0,
-    first: 1,
+    cal: 0,
     rest: new Uint8Array(0),
     n: 0,
     px: 0,
@@ -625,31 +650,56 @@ function liveReset() {
     at: 0,
     bad: 0,
   };
+  invReset();
   c.width = 1;
   c.height = 1;
+  drawMarks();
 }
+// the live bar's next rows: n the image's lines (sizes the bar, until
+// rows are drawn); force: the preview ended, read to the end. Not there
+// yet (no strip.raw.cal, strip.raw 404, the Wi-Fi gone) or more to read:
+// tried again in a moment while the preview runs (the box's events may
+// all have come already); only the engine refusing (or the end not
+// reached) stops it
 async function liveGrow(n, force) {
   if (lv.bad || (!force && (lv.busy || Date.now() - lv.at < 900))) return;
   while (lv.busy) await new Promise((y) => setTimeout(y, 50));
   lv.busy = 1;
   lv.at = Date.now();
+  let engine = 0,
+    more = 1;
   try {
     if (!lv.px) lv.px = await ft("previewPx");
     const c = $("live");
-    if (n && c.width !== n) {
+    if (n && !lv.line && c.width !== n) {
       c.width = n;
       c.height = lv.px;
       lv.n = n;
+      drawMarks();
+    }
+    if (!lv.cal) {
+      const cal = await get(F("strip.raw.cal"), 1);
+      if (!cal) throw new Error("no strip.raw.cal yet");
+      engine = 1;
+      await ft("liveBegin", cal, lv.px);
+      engine = 0;
+      lv.cal = 1;
     }
     // ftwebd answers 1 MB a read: a few in a row to catch up (a reload)
     for (let i = 0; i < (force ? 1e4 : 8); i++) {
       const r = await fetch(F("strip.raw"), {
         headers: H({ Range: "bytes=" + lv.off + "-" }),
       });
-      if (r.status === 416) break;
+      if (r.status === 416) {
+        more = 0;
+        break;
+      }
       if (r.status !== 206) throw new Error(r.status);
       const b = new Uint8Array(await r.arrayBuffer());
-      if (!b.length) break;
+      if (!b.length) {
+        more = 0;
+        break;
+      }
       lv.off += b.length;
       const all = new Uint8Array(lv.rest.length + b.length);
       all.set(lv.rest);
@@ -658,9 +708,10 @@ async function liveGrow(n, force) {
         k = Math.floor(all.length / L);
       lv.rest = all.slice(k * L);
       if (k) {
-        const chunk = all.slice(0, k * L),
-          d = await ft("liveRows", chunk, lv.px, !slideOf(), lv.first);
-        lv.first = 0;
+        const chunk = all.slice(0, k * L);
+        engine = 1;
+        const d = await ft("liveRows", chunk, lv.px);
+        engine = 0;
         const o = new OffscreenCanvas(d.w, d.h);
         o.getContext("2d").putImageData(
           new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h),
@@ -676,77 +727,166 @@ async function liveGrow(n, force) {
         lv.line += d.h;
         await streamGrow(chunk);
       }
-      if (b.length < 1 << 20) break;
+      if (b.length < 1 << 20) {
+        more = 0;
+        break;
+      }
     }
   } catch (e) {
-    lv.bad = 1;
+    // the end must be whole: else the strip from its files (previewDone)
+    if (engine || force) lv.bad = 1;
+    more = 1;
   } finally {
     lv.busy = 0;
   }
+  const s = cur,
+    me = lv;
+  if (more && !force && !lv.bad && !lv.timer)
+    lv.timer = setTimeout(() => {
+      me.timer = 0;
+      if (s === cur && lv === me && pvOpen() && ctl()) liveGrow(0);
+    }, 1000);
+}
+// Invert: the strip printed (the engine's preview science over the
+// stream's rows: strip.print's emulsion, the own balance of the frame
+// selected when it was switched on), once the preview is complete; off:
+// the bar as scanned. key: what img was printed for (strip, emulsion,
+// boxes): printed again when they change, not on every pick (a print
+// takes the worker about a second)
+let inv = { on: 0, img: null, key: "", busy: 0, shown: 0 };
+// the printed strip's px along (the bar shows ~1000 css px of it; a
+// print of all ~4800 lines takes the worker seconds)
+const INV_EDGE = 1600;
+function invReset() {
+  inv = { on: 0, img: null, key: "", busy: 0, shown: 0 };
+  const b = $("inv");
+  if (b) {
+    b.setAttribute("aria-pressed", "false");
+    b.disabled = true;
+  }
+}
+const invShown = () => !!(inv.on && inv.shown);
+function invToggle() {
+  inv.on = inv.on ? 0 : 1;
+  inv.key = "";
+  $("inv").setAttribute("aria-pressed", inv.on ? "true" : "false");
+  drawStrip();
+}
+async function invRender() {
+  const s = cur,
+    f = frame(sel) || frames[0];
+  if (!f || inv.busy || !pvImg) return;
+  const k = [s, emOf()]
+    .concat(frames.map((g) => [g.n, g.x, g.y, g.w, g.h].join(" ")))
+    .join("|");
+  if (k === inv.key) return;
+  inv.busy = 1;
+  try {
+    const d = await ft("stripPrint", f.n, INV_EDGE);
+    if (s !== cur) return;
+    inv.img = barOf(d, pvImg.width, d.rows, pvImg.height);
+    inv.key = k;
+  } catch (e) {
+    st("invert: " + e.message, 1);
+    inv.on = 0;
+    $("inv").setAttribute("aria-pressed", "false");
+  } finally {
+    inv.busy = 0;
+  }
+  if (s === cur) drawStrip();
 }
 function drawStrip() {
-  const c = $("live"),
-    i = pvImg;
-  if (!i) return;
-  c.width = i.naturalWidth || i.width;
-  c.height = i.naturalHeight || i.height;
-  const x = c.getContext("2d");
-  x.drawImage(i, 0, 0);
-  for (const f of frames) {
-    const s = stateOf(f);
-    x.lineWidth = f.n === sel ? 8 : 4;
-    x.strokeStyle =
-      f.n === sel
-        ? "#ff9a1f"
-        : s === "done"
-          ? "#7fd17f"
-          : s === "skipped" || blocked(f)
-            ? "#5a4e44"
-            : "#fff8";
-    x.strokeRect(f.x, f.y, f.w, f.h);
+  const c = $("live");
+  // Invert: only with the whole strip (the preview complete) and a frame
+  $("inv").disabled = !(pvImg && pvOk && frames.length && !pvOpen());
+  if ($("inv").disabled && inv.on) {
+    inv.on = 0;
+    $("inv").setAttribute("aria-pressed", "false");
   }
+  if (inv.on) invRender();
+  const i = inv.on && inv.img ? inv.img : pvImg;
+  inv.shown = !!i && i === inv.img;
+  if (i) {
+    c.width = i.naturalWidth || i.width;
+    c.height = i.naturalHeight || i.height;
+    c.getContext("2d").drawImage(i, 0, 0);
+  }
+  drawMarks();
 }
-
-// thumbnails: each frame as it will print (scanned: the scan's print)
-function addThumb(f) {
-  const b = document.createElement("button");
-  b.className = "th";
-  b.id = "th" + f.n;
-  b.innerHTML =
-    '<canvas></canvas><span class="n">' +
-    f.n +
-    '</span><span class="b"></span>';
-  b.onclick = () => pick(f.n);
-  $("thumbs").append(b);
-  badge(f);
-}
-async function thumbs(only) {
-  const t = $("thumbs");
-  if (!only) {
-    t.innerHTML = "";
-    for (const f of frames) addThumb(f);
-  } // every state at once, the prints after
-  for (const f of frames)
-    if (!only || only.includes(f.n)) {
-      badge(f);
-      await paintTo($("th" + f.n).querySelector("canvas"), f.n, 240).catch(
-        () => {},
-      );
-    }
-}
-function badge(f) {
-  if (f.n === sel) {
-    const r = inRun(f);
+// the frames over the bar (#marks: the bar itself stays the image, the
+// live rows drawn into it): each box in its state's colour, its number
+// and state on a dark backing (the word left out where the box is too
+// narrow), the selected one ringed white; sized in css px (the bar is
+// scaled to fit). Skip as the selected frame allows. marks: what was
+// drawn, per frame
+let marks = [];
+const MONO = 'ui-monospace,"SF Mono","DejaVu Sans Mono",Consolas,monospace';
+function drawMarks() {
+  const f0 = frame(sel);
+  if (f0) {
+    const r = inRun(f0);
     $("skip").disabled = r;
-    $("skip").title = r ? RUN(f) : "";
+    $("skip").title = r ? RUN(f0) : "";
   }
-  const b = $("th" + f.n);
-  if (!b) return;
-  const s = stateOf(f);
-  b.classList.toggle("sel", f.n === sel);
-  const e = b.querySelector(".b");
-  e.className = "b " + s;
-  e.textContent = s;
+  const c = $("live"),
+    o = $("marks"),
+    w = c.width,
+    h = c.height;
+  o.width = w;
+  o.height = h;
+  marks = [];
+  const cw = Math.min(c.clientWidth, (c.clientHeight * w) / h),
+    k = cw > 0 && w > 1 ? w / cw : 1,
+    x = o.getContext("2d"),
+    pad = 3 * k,
+    big = 13 * k,
+    small = 11 * k;
+  x.textBaseline = "top";
+  for (const f of frames) {
+    const s = stateOf(f),
+      on = f.n === sel,
+      lw = (on ? 4 : 2) * k;
+    x.lineWidth = lw;
+    x.strokeStyle = SC[s];
+    x.strokeRect(f.x + lw / 2, f.y + lw / 2, f.w - lw, f.h - lw);
+    if (on) {
+      x.lineWidth = 2 * k;
+      x.strokeStyle = "#fff";
+      const d = lw + k;
+      x.strokeRect(f.x + d, f.y + d, f.w - 2 * d, f.h - 2 * d);
+    }
+    // the lines that fit: the number, the state whole or a word a line
+    const room = f.w - 2 * lw - 4 * pad,
+      L = [[String(f.n), "bold " + big + "px " + MONO, "#fff", big]];
+    x.font = "bold " + big + "px " + MONO;
+    if (x.measureText(L[0][0]).width <= room) {
+      x.font = small + "px " + MONO;
+      const ws = x.measureText(s).width <= room ? [s] : s.split(" ");
+      if (ws.every((t) => x.measureText(t).width <= room))
+        for (const t of ws) L.push([t, x.font, SC[s], small]);
+    }
+    const tall = () => L.reduce((a, l) => a + l[3] * 1.15, 2 * pad);
+    while (L.length > 1 && tall() > f.h - 2 * lw - 2 * pad) L.pop();
+    if (L.length === 2 && L[1][0] !== s) L.pop();
+    let tw = 0;
+    const th = tall() - pad;
+    for (const [t, fo] of L) {
+      x.font = fo;
+      tw = Math.max(tw, x.measureText(t).width);
+    }
+    const x0 = f.x + lw + (on ? 3 * k : 0) + pad,
+      y0 = f.y + lw + (on ? 3 * k : 0) + pad;
+    x.fillStyle = "#000c";
+    x.fillRect(x0, y0, tw + 2 * pad, th + pad);
+    let y = y0 + pad;
+    for (const [t, fo, col, sz] of L) {
+      x.font = fo;
+      x.fillStyle = col;
+      x.fillText(t, x0 + pad, y);
+      y += sz * 1.15;
+    }
+    marks.push({ n: f.n, state: s, text: L.map((l) => l[0]).join(" ") });
+  }
 }
 async function paintTo(c, n, edge) {
   const d = landed.includes(n)
@@ -792,7 +932,10 @@ async function drawBig() {
   c.style.width = "";
   const b = f,
     m = 0.12 * Math.max(b.w, b.h),
-    I = pvImg || (lv.line && $("live").width > 1 ? $("live") : null),
+    I =
+      (inv.on && inv.img) ||
+      pvImg ||
+      (lv.line && $("live").width > 1 ? $("live") : null),
     iw = I ? I.naturalWidth || I.width : b.x + b.w + m,
     ih = I ? I.naturalHeight || I.height : b.y + b.h + m;
   const V = { x: Math.max(0, b.x - m), y: Math.max(0, b.y - m) };
@@ -822,16 +965,17 @@ async function drawBig() {
   x.rotate((r * Math.PI) / 180);
   x.scale(k, k);
   x.translate(-G.vx, -G.vy);
+  // the frame from the strip bar stands in at once (turned with it); the
+  // print at full size replaces it
+  const B = drag ? drag.box : f;
   if (I) {
     x.globalAlpha = 0.4;
     x.drawImage(I, V.x, V.y, V.w, V.h, V.x, V.y, V.w, V.h);
     x.globalAlpha = 1;
+    if (!bigPrint) x.drawImage(I, B.x, B.y, B.w, B.h, B.x, B.y, B.w, B.h);
   }
   x.setTransform(1, 0, 0, 1, 0, 0);
-  // the thumbnail stands in at once; the print at full size replaces it
-  const S = toScreen(drag ? drag.box : f),
-    tc = $("th" + f.n) && $("th" + f.n).querySelector("canvas");
-  if (!bigPrint && tc && tc.width > 1) x.drawImage(tc, S.x, S.y, S.w, S.h);
+  const S = toScreen(B);
   if (!bigPrint) {
     const n = f.n;
     bigPrint = await paintTo(
@@ -993,7 +1137,6 @@ async function crop(f, b) {
     bigPrint = null;
     await drawBig();
     drawStrip();
-    thumbs([f.n]);
     jobs();
     maybeStart();
   } catch (e) {
@@ -1032,7 +1175,7 @@ async function pick(n) {
   sel = n;
   waiting = 0;
   bigPrint = null;
-  for (const g of frames) badge(g);
+  drawMarks();
   $("fno").textContent = n;
   $("fst").className = "b " + stateOf(f);
   $("fst").textContent = stateOf(f);
@@ -1044,8 +1187,6 @@ async function pick(n) {
   $("all").disabled = !landed.length;
   drawStrip();
   await drawBig();
-  const t = $("th" + n);
-  if (t) t.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function keys(k) {
   $("keys").innerHTML = "";
@@ -1085,7 +1226,7 @@ const click = (i, d) =>
       await drawBig();
     }
     savePrint();
-    thumbs([n]);
+    drawMarks();
   });
 const reset = () =>
   serial(async () => {
@@ -1097,7 +1238,7 @@ const reset = () =>
     bigPrint = null;
     await drawBig();
     savePrint();
-    thumbs([n]);
+    drawMarks();
   });
 const turn = (d) =>
   serial(async () => {
@@ -1107,7 +1248,7 @@ const turn = (d) =>
     bigPrint = null;
     await drawBig();
     savePrint();
-    thumbs([n]);
+    drawMarks();
   });
 let putT = 0;
 function savePrint() {
@@ -1181,7 +1322,6 @@ function decide(d) {
   if (d === "confirmed") failed.delete(f.n); // a retry: sent again
   dec[f.n] = d;
   saveReview();
-  badge(f);
   jobs();
   drawStrip();
   if (d !== "pending") {
@@ -1225,7 +1365,6 @@ const unconfirm = (f, j, d) =>
       }
       dec[f.n] = d;
       saveReview();
-      badge(f);
       jobs();
       drawStrip();
       if (rest.length) enqueue(rest);
@@ -1296,7 +1435,7 @@ const clearQ = () =>
           tk.delete(id);
         }
       jobs();
-      for (const f of frames) badge(f);
+      drawMarks();
       st("queue cleared: its frames to retry (Confirm)");
     })
     .catch((e) => st(e.message, 1)));
@@ -1326,6 +1465,140 @@ let startT = 0,
   full = 0,
   live = new Set();
 const wins = new Set();
+// the focus map (Sancho's focusmap.txt, spec 2026-11-14): read once per
+// page; the engine's copy is kept in step with every line this page
+// PUTs. fmHolder: this strip's holder id (strip.focus, else the
+// browser's last pick); fmChecked: its pre-scan check is done
+const fm = { ok: 0, holders: [], warn: "" };
+let fmHolder = "",
+  fmChecked = 0;
+const ymd = () => {
+  const d = new Date();
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+};
+async function mapBoot() {
+  if (fm.ok || !ctl()) return;
+  const [t, s] = await Promise.all([
+    get("/api/focusmap"),
+    api("/api/focusmap/status").catch(() => null),
+  ]);
+  fm.warn = "";
+  try {
+    await ft("focusmapLoad", t || "");
+  } catch (e) {
+    await ft("focusmapLoad", "");
+    fm.warn = "focus map unreadable (" + e.message + "): treated as empty";
+  }
+  fm.holders = await ft("focusmapHolders");
+  fm.ok = 1;
+  if (s && s.state === "missing" && !s.cells)
+    fm.warn = "no focus map: first strips will sweep";
+  if (s && s.state === "corrupt")
+    fm.warn =
+      "focus map corrupt (kept as focusmap.txt.bad): starting empty, first strips will sweep";
+  if (s && s.store_failed)
+    fm.warn = "focus map not saved to flash: retried at the next job end";
+}
+// a line into Sancho's map (the engine's copy has it already)
+const mapPut = (line) =>
+  api("/api/focusmap", { method: "PUT", body: line }).catch((e) =>
+    fmSay("focus map: " + e.message),
+  );
+// the focus map's warnings, one per line, until the strip changes
+function fmSay(m) {
+  const el = $("fmw"),
+    old = el.textContent ? el.textContent.split("\n") : [];
+  if (!old.includes(m)) el.textContent = old.concat(m).join("\n");
+}
+// the passive in-scan watch (spec 7): no extra moves; advisory, the
+// thresholds untuned (libft's FT_FOCUS_CHECK_T_REF / _T_NR). Each
+// landed window: its frames' band ratio (their median) against the
+// landed windows' median; the checked window also against its own
+// check crop at the same offset
+const T_REF = 0.8,
+  T_NR = 0.7,
+  bandOf = {},
+  refOf = {};
+const med = (a) => {
+  const s = a.slice().sort((x, y) => x - y),
+    h = s.length >> 1;
+  return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2;
+};
+async function watch(name, fs, raw, cal, mt, txt, faul) {
+  const rs = [];
+  for (const n of fs) {
+    const r = await ft("bandRatio", n);
+    if (r.ratio != null) rs.push(r.ratio);
+  }
+  if (rs.length) bandOf[name] = med(rs);
+  const j = [...tk.values()].find((x) => x.name === name),
+    px = +((/(^|\n)px=(\d+)/.exec(txt) || [])[2] || 0);
+  if (j && j.src === "check" && j.body && j.body.focus.crop && px) {
+    const c = j.body.focus.crop,
+      win = j.body.window,
+      k = 25400 / win.ppi,
+      y0 = Math.round((c.y - win.y) / k),
+      ny = Math.round(c.h / k),
+      at = j.sharp.find(([o]) => o === j.scan);
+    if (at && at[1] > 0) {
+      // only the region's lines go to the engine
+      const r = await ft(
+        "regionSharp",
+        raw.subarray(y0 * px * 6, (y0 + ny) * px * 6),
+        cal,
+        mt,
+        faul,
+        Math.round((c.x - win.x) / k),
+        Math.round(c.w / k),
+        0,
+        ny,
+      );
+      if (r.sharp != null) refOf[name] = r.sharp / at[1];
+    }
+  }
+  watchSay();
+}
+function watchSay() {
+  const names = Object.keys(bandOf),
+    m = names.length >= 2 ? med(names.map((n) => bandOf[n])) : 0,
+    soft = names
+      .filter((n) => m > 0 && bandOf[n] < T_NR * m)
+      .map((n) => n + " (band ratio " + (bandOf[n] / m).toFixed(2) + " of the strip's median)")
+      .concat(
+        Object.keys(refOf)
+          .filter((n) => refOf[n] < T_REF)
+          .map((n) => n + " (" + refOf[n].toFixed(2) + " of its check crop)"),
+      );
+  $("fadv").textContent =
+    "focus watch (advisory, untuned): " +
+    names.length +
+    " window" +
+    (names.length === 1 ? "" : "s") +
+    " watched, " +
+    (soft.length ? "soft: " + soft.join("; ") : "none soft");
+}
+// strip.focus: the holder, whether checked, and what the strip used
+// last (spec 9: offset, scale, source, when)
+const focusPut = (o) =>
+  api(S("strip.focus"), {
+    method: "PUT",
+    body:
+      "holder = " +
+      fmHolder +
+      "\n" +
+      (fmChecked ? "checked = 1\n" : "") +
+      (o
+        ? "offset = " +
+          o.offset +
+          "\nscale = " +
+          o.scale +
+          "\nsource = " +
+          o.source +
+          "\nwhen = " +
+          new Date().toISOString().slice(0, 19) +
+          "Z\n"
+        : ""),
+  });
 const todoFrames = () =>
   frames
     .filter(
@@ -1386,7 +1659,7 @@ const enqueue = (todo) =>
       if (re.length) await postPlan(re, 1);
       if (add.length) await postPlan(add, 0);
       jobs();
-      for (const f of frames) badge(f);
+      drawMarks();
     })
     .catch((e) => st(e.message, 1)));
 // frames ns planned (the rest skipped): each frame's depth of field. One
@@ -1425,6 +1698,12 @@ async function planFor(ns) {
 // the windows of frames ns as tasks at the queue's tail; a full queue
 // (507) keeps the frames back until a task ends
 async function postPlan(ns, re) {
+  if (!fmHolder)
+    return st(
+      "no holder id for this strip: pick it on the landing page (planning is blocked)",
+      1,
+    );
+  await ft("focusmapUse", fmHolder, ls("fill") === "1" ? 1 : 0, fmChecked);
   const ds = await planFor(ns),
     ts = await ft("tasks", cur, "share", await get(S("strip.focus")));
   for (const t of ts) {
@@ -1436,6 +1715,16 @@ async function postPlan(ns, re) {
       continue;
     }
     if ([...tk.values()].some((j) => !j.closed && j.name === t.name)) continue;
+    if (t.curl)
+      fmSay(
+        "frames " +
+          fr.join(", ") +
+          ": the film looks curled within the window (measured cells " +
+          t.curl +
+          " steps apart, more than DOF95/2): the centre cell is used",
+      );
+    if (t.source === "fill")
+      st("frames " + fr.join(", ") + " · focus " + t.scan + " (interpolated)");
     let name = t.name;
     if (wins.has(name)) {
       if (!re) continue;
@@ -1468,12 +1757,27 @@ async function postPlan(ns, re) {
       frames: body.frames.slice(),
       body,
       keys: t.keys,
+      src: t.source,
+      bucket: t.bucket,
+      block: t.block,
+      cblock: t.crop_block,
+      cell: t.cell,
+      scan: t.scan,
+      step: t.step,
       dof: ds[fr[0]] || 0,
       rescan: re,
       sharp: [],
       more: [],
     };
     own(j);
+    // strip.focus records what the strip used (spec 9); a filled value
+    // is marked interpolated (spec 4)
+    if (t.source === "map" || t.source === "fill")
+      await focusPut({
+        offset: t.scan,
+        scale: body.window.ppi * body.window.bin,
+        source: t.source === "fill" ? "interpolated" : "map",
+      });
   }
 }
 // a task this page sent: the event stream may have brought it first
@@ -1482,19 +1786,30 @@ async function postPlan(ns, re) {
 function own(j) {
   const x = tk.get(j.id);
   if (x) {
-    for (const k of ["body", "keys", "dof", "rescan"]) x[k] = j[k];
+    for (const k of ["body", "keys", "dof", "rescan", ...FMK]) x[k] = j[k];
     j = x;
   } else tk.set(j.id, j);
   keep(j);
   if (j.srv === "waiting") answer(j);
   return j;
 }
+// the focus map's facts of a task the page planned (its answer needs
+// them after a reload too)
+const FMK = ["src", "bucket", "block", "cblock", "cell", "scan", "step", "swept"];
 // what the page sent for a task, kept per tab (a reload answers its
-// sweep and cuts its window with them): body, share keys, scores so far
+// sweep and cuts its window with them): body, share keys, scores so far,
+// when it began to wait, the focus map's facts
 const keep = (j) =>
   ss(
     "t:" + cur + ":" + j.name,
-    JSON.stringify({ body: j.body, keys: j.keys, sharp: j.sharp, more: j.more }),
+    JSON.stringify({
+      body: j.body,
+      keys: j.keys,
+      sharp: j.sharp,
+      more: j.more,
+      wait: j.wait,
+      fm: Object.fromEntries(FMK.map((k) => [k, j[k]])),
+    }),
   );
 const kept = (name) => {
   try {
@@ -1561,7 +1876,9 @@ const onQueue = (q) =>
             keys: k.keys,
             sharp: k.sharp || [],
             more: k.more || [],
+            wait: k.wait,
           };
+          Object.assign(j, k.fm || {});
           tk.set(x.id, j);
           // ended before this page saw it: its frames not landed to retry
           // (a preview this page streams: its end is handled below)
@@ -1577,6 +1894,12 @@ const onQueue = (q) =>
         j.srv = x.state;
         j.reason = x.reason;
         j.crops = x.crops;
+        // when this page first saw the task wait for these crops (Sancho
+        // has no clock to give): its answer timer runs from about then
+        if (x.state === "waiting" && (!j.wait || j.wait[0] !== x.crops)) {
+          j.wait = [x.crops, Date.now()];
+          if (j.body) keep(j);
+        }
         // the preview stays running here until its last line is fed
         if (j.kind !== "preview" || !ended(x.state)) j.state = x.state;
         if (/running|waiting/.test(x.state)) follow(j);
@@ -1596,7 +1919,7 @@ const onQueue = (q) =>
         )
           tk.delete(id);
       jobs();
-      for (const f of frames) badge(f);
+      drawMarks();
       if (full && freed) {
         full = 0;
         maybeStart();
@@ -1652,7 +1975,7 @@ function follow(j) {
     scanning = new Set(
       j.frames.filter((n) => !landed.includes(n) || rescan.has(n)),
     );
-    for (const f of frames) badge(f);
+    drawMarks();
   }
 }
 function busy(b) {
@@ -1682,7 +2005,12 @@ function onLine(t, id) {
     return;
   }
   if (!j || cur !== j.strip && j.strip !== undefined) return;
-  if (w[1] === "lines") {
+  if (w[1] === "calibration") {
+    // the 200 + 50 calibration lines: no strip.raw yet, no live bar
+    const [k, n] = w[2].split("/").map(Number);
+    $("pb").style.width = ((k / n) * 100).toFixed(1) + "%";
+    st(what(j) + " · calibrating · line " + k + "/" + n);
+  } else if (w[1] === "lines") {
     const [k, n] = w[2].split("/").map(Number);
     $("pb").style.width = ((k / n) * 100).toFixed(1) + "%";
     st(what(j) + " · line " + k + "/" + n);
@@ -1710,7 +2038,7 @@ const land = (n) =>
       );
       for (const x of nw) scanning.delete(x);
       await reprint();
-      thumbs(nw);
+      drawMarks();
       jobs();
       if (nw.includes(sel)) pick(sel);
     })
@@ -1747,7 +2075,7 @@ async function done(j) {
       failed.add(n);
   }
   if (jobDirty) await putJob();
-  for (const f of frames) badge(f);
+  drawMarks();
   jobs();
   maybeStart();
 }
@@ -1796,53 +2124,70 @@ async function answer(j) {
       plot();
     }
     keep(j);
-    const d = await ft("sweepDecide", n, win.ppi, win.bin),
-      P = "/api/tasks/" + j.id + "/focus";
-    if (d.offset != null) {
-      await api(P, { method: "PUT", body: JSON.stringify({ offset: d.offset }) });
-      j.answered = 1;
-      const h = j.dof ? Math.round(j.dof / 2) : 0;
-      fzAt = [d.offset, "", h];
-      plot();
-      st(
-        what(j) +
-          " · focus " +
-          (d.offset > 0 ? "+" : "") +
-          d.offset +
-          " (" +
-          (n < 5 ? "checked" : "measured") +
-          ")" +
-          (h ? " · DOF ±" + h + " steps" : ""),
-      );
-      await api(S("strip.focus"), {
-        method: "PUT",
-        body:
-          "offset = " +
-          d.offset +
-          "\nscale = " +
-          win.ppi * win.bin +
-          "\nwhen = " +
-          new Date().toISOString().slice(0, 19) +
-          "Z\n",
-      });
-      await stats(j, d.stats);
-      // the windows held behind this sweep: their offsets now
-      enqueue(todoFrames());
-    } else if (d.sweep) {
-      j.more = j.more.concat(d.sweep);
-      keep(j);
-      await api(P, { method: "PUT", body: JSON.stringify({ sweep: d.sweep }) });
-    } else {
-      j.nopeak = 1;
-      await stats(j, d.stats);
-      await api("/api/tasks/" + j.id, { method: "DELETE" });
-      st(
-        what(j) +
-          ": no focus peak (" +
-          d.none +
-          "): not scanned; Confirm sends them again",
-        1,
-      );
+    const P = "/api/tasks/" + j.id + "/focus";
+    // the pre-scan check (spec 5): judged, never followed up (not a
+    // return: the crops that came meanwhile are answered below)
+    if (j.src === "check" && !j.swept) await checkAnswer(j, P, win);
+    else {
+      // "sweep and update" after a check: every crop scored, decided as
+      // the 5-crop sweep it became (decision 9)
+      const d = await ft("sweepDecide", j.swept ? 5 : n, win.ppi, win.bin);
+      if (d.offset != null) {
+        // the peak into the map (spec 4) before the answer: Sancho holds
+        // the line before the window can end the job (decision 14)
+        // (a map that refuses it still lets the window scan at its peak)
+        if (j.cblock >= 0 && j.bucket)
+          try {
+            await mapPut(
+              await ft("focusmapSweep", j.bucket, j.cblock, d.offset, ymd()),
+            );
+          } catch (e) {
+            fmSay(
+              what(j) + ": focus map: " + e.message + ": the cell not updated",
+            );
+          }
+        await api(P, { method: "PUT", body: JSON.stringify({ offset: d.offset }) });
+        j.answered = 1;
+        fmChecked = 1;
+        const h = j.dof ? Math.round(j.dof / 2) : 0;
+        fzAt = [d.offset, "", h];
+        plot();
+        st(
+          what(j) +
+            " · focus " +
+            (d.offset > 0 ? "+" : "") +
+            d.offset +
+            " (" +
+            (n < 5 ? "checked" : "measured") +
+            ")" +
+            (h ? " · DOF ±" + h + " steps" : ""),
+        );
+        await focusPut({
+          offset: d.offset,
+          scale: win.ppi * win.bin,
+          source: "sweep",
+        });
+        await stats(j, d.stats);
+        await calibCheck(win, 0);
+        // the windows held behind this sweep: their offsets now
+        enqueue(todoFrames());
+      } else if (d.sweep) {
+        j.more = j.more.concat(d.sweep);
+        keep(j);
+        await api(P, { method: "PUT", body: JSON.stringify({ sweep: d.sweep }) });
+      } else {
+        j.nopeak = 1;
+        await stats(j, d.stats);
+        await api("/api/tasks/" + j.id, { method: "DELETE" });
+        st(
+          what(j) +
+            ": no focus peak (" +
+            d.none +
+            "): not scanned; Confirm sends them again",
+          1,
+        );
+        if (d.edge) await calibCheck(win, 1);
+      }
     }
   } catch (e) {
     j.nopeak = 1;
@@ -1854,6 +2199,124 @@ async function answer(j) {
   // the next crops may have come while this answer was on its way
   if (j.srv === "waiting" && !j.closed && !j.answered && !j.nopeak)
     answer(j);
+}
+// spec 10: "focus calibration required at <scale>" (never blocks):
+// edge, a sweep found no peak inside its reach (rule a); else the
+// map's median at the bucket is past DOF95 (rule b)
+async function calibCheck(win, edge) {
+  const c = await ft("focusCalibration", win.ppi, win.bin);
+  if (edge)
+    fmSay(
+      "focus calibration required at " +
+        c.bucket +
+        ": no peak inside the sweep's reach",
+    );
+  else if (c.warn)
+    fmSay(
+      "focus calibration required at " +
+        c.bucket +
+        ": the map's median offset " +
+        c.median +
+        " steps is past DOF95 " +
+        Math.round(c.dof95),
+    );
+}
+// the out-of-spec choice: "sweep" | "anyway" | "timeout". The box fails
+// a waiting task SC_FOCUS_ANSWER_MS (30 s) after it began to wait
+// (decision 10): counted from when the page saw j wait, ANSWER_MARGIN_MS
+// kept for the answer's way back; nothing left: no dialog, a timeout
+const ANSWER_MS = 30000,
+  ANSWER_MARGIN_MS = 3000;
+const outOfSpec = (q, j) =>
+  new Promise((y) => {
+    const d = $("fmd"),
+      since = j.wait ? j.wait[1] : Date.now();
+    let left = Math.floor(
+      (ANSWER_MS - ANSWER_MARGIN_MS - (Date.now() - since)) / 1000,
+    );
+    if (left <= 0) return y("timeout");
+    const say = () =>
+        ($("fmq").textContent = q + " Choose within " + left + " s."),
+      end = (v) => {
+        clearInterval(t);
+        d.close();
+        y(v);
+      },
+      t = setInterval(() => {
+        left--;
+        if (left <= 0) end("timeout");
+        else say();
+      }, 1000);
+    say();
+    $("fms").onclick = () => end("sweep");
+    $("fma").onclick = () => end("anyway");
+    d.oncancel = (e) => e.preventDefault();
+    d.showModal();
+  });
+// "sweep and update"'s 5 crops: the check's 3 and one step past each
+// end, on the check's grid (decided as one 5-crop sweep, its follow-up
+// within Sancho's 8); moved a whole step inward at the sweep's reach
+// (ftweb.c sweep_offsets: +-max(4 steps, FT_BRACKET_MAX_STEPS 4000))
+const sweep5 = (check, step) => {
+  const reach = Math.max(4 * step, 4000);
+  let low = Math.min(...check) - step;
+  while (low < -reach) low += step;
+  while (low + 4 * step > reach) low -= step;
+  return [0, 1, 2, 3, 4].map((k) => low + k * step);
+};
+// the pre-scan check answered (spec 5): in spec, the cell's pass PUT
+// and the window scans at its map offset; out of spec, the user
+// picks: "sweep and update" (the 5-crop sweep's offsets not yet
+// scanned) or "scan anyway" (the map offset, the cell unchanged)
+async function checkAnswer(j, P, win) {
+  const c = await ft("checkDecide", j.cell, win.ppi, win.bin);
+  await stats(j, c.stats);
+  if (c.in_spec) {
+    await mapPut(await ft("focusmapPass", j.bucket, j.block, ymd()));
+    await api(P, { method: "PUT", body: JSON.stringify({ offset: j.scan }) });
+    j.answered = 1;
+    fmChecked = 1;
+    st(what(j) + " · focus " + (j.scan > 0 ? "+" : "") + j.scan + " (map, checked)");
+    await focusPut({ offset: j.scan, scale: win.ppi * win.bin, source: "check" });
+    await calibCheck(win, 0);
+    enqueue(todoFrames());
+    return;
+  }
+  const pick_ = await outOfSpec(
+    what(j) + ": the focus check is out of spec (" + c.why + ").",
+    j,
+  );
+  if (pick_ === "sweep") {
+    const had = offsetsOf(j),
+      more = sweep5(had, j.step).filter((o) => !had.includes(o));
+    j.swept = 1;
+    j.more = j.more.concat(more);
+    keep(j);
+    await api(P, { method: "PUT", body: JSON.stringify({ sweep: more }) });
+    st(what(j) + ": sweeping to update the map");
+    return;
+  }
+  if (pick_ === "anyway") {
+    await api(P, { method: "PUT", body: JSON.stringify({ offset: j.scan }) });
+    j.answered = 1;
+    fmChecked = 1;
+    st(
+      what(j) +
+        " · focus " +
+        (j.scan > 0 ? "+" : "") +
+        j.scan +
+        " (map; the check was out of spec)",
+      1,
+    );
+    await focusPut({ offset: j.scan, scale: win.ppi * win.bin, source: "map" });
+    enqueue(todoFrames());
+    return;
+  }
+  st(
+    what(j) +
+      ": no answer within 30 s: the box fails the window (as any unanswered sweep); Confirm sends it again",
+    1,
+  );
 }
 // a task's scores on its ledger line (once; held by the box until the
 // line is written)
@@ -1901,7 +2364,7 @@ async function resumeOffer() {
         await api(S("strip.resume"), { method: "DELETE" });
         st("restarted " + ls_.length + " task" + (ls_.length > 1 ? "s" : ""));
         jobs();
-        for (const f of frames) badge(f);
+        drawMarks();
       })
       .catch((e) => st("restart: " + e.message, 1)));
 }
@@ -2145,7 +2608,8 @@ function onKey(e) {
     e.ctrlKey ||
     e.metaKey ||
     e.altKey ||
-    $("dlg").open
+    $("dlg").open ||
+    $("fmd").open
   )
     return;
   if (e.target === $("name")) {
@@ -2202,6 +2666,7 @@ function wire() {
   $("all").onclick = zipAll;
   $("tc").onclick = cancelStart;
   $("clr").onclick = clearQ;
+  $("inv").onclick = invToggle;
   $("kh").onclick = (e) => {
     e.preventDefault();
     keymap();
@@ -2233,6 +2698,7 @@ function wire() {
   };
   addEventListener("keydown", onKey);
   addEventListener("resize", () => {
+    drawMarks();
     if (sel && !zoomed) {
       bigPrint = null;
       drawBig();

@@ -30,6 +30,11 @@
  * as it was. 0 or -1 */
 int task_write_file(const char* path, const char* b, size_t n);
 
+/* task_write_file with the bytes flushed to the disk (fsync, _commit on
+ * Windows) before the rename: a power loss leaves the old file or the
+ * new one. 0 or -1 */
+int task_sync_file(const char* path, const char* b, size_t n);
+
 /* path's old text (none: empty) with b[0..n) after it, written as
  * task_write_file does. 0 or -1 */
 int task_append_file(const char* path, const char* b, size_t n);

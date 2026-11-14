@@ -134,13 +134,22 @@ int ftw_preview_display(ftw* w, int frame, int long_edge, int* pw, int* ph);
 int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph);
 /* the standard preview's px per line (strip.raw's lines while it scans) */
 int ftw_preview_px(void);
-/* the live bar while the preview scans: whole raw lines (px x 3 samples
+/* the live bar while the preview scans. ftw_live_begin: strip.raw.cal
+ * (written before the raw; bytes as ftw_preview_load's) and the px per
+ * line: its dark and white lines, told apart by their level
+ * (ft_split_calibration). ftw_live_rows: whole raw lines (px x 3 samples
  * each, as strip.raw holds them) -> out: RGBA rows, one per line; the
- * line count. first: these lines start a preview, their brightest sample
- * per channel is its white until the next first. neg: inverted. No
- * calibration: the colour is only roughly right. */
-int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px, int neg,
-                  int first);
+ * line count. The film as scanned (a negative stays a negative): per
+ * column (raw - dark) / (white - dark), clamped, gamma 1/2.2; the same
+ * whatever the chunking. ftw_strip_print: once the stream has its rows
+ * (ftw_stream_*), the whole strip printed with strip.print's emulsion and
+ * preview frame `frame`'s own balance (as ftw_preview_display: the job's
+ * film base, no clicks, no turn) at most long_edge px along -> out: RGBA
+ * rows, across the strip (*pw x *ph); returns the stream's rows they
+ * stand for. */
+int ftw_live_begin(ftw* w, const unsigned short* cal, size_t cal_n, int px);
+int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px);
+int ftw_strip_print(ftw* w, int frame, int long_edge, int* pw, int* ph);
 /* the streamed preview: frames found as the preview arrives.
  * ftw_stream_begin: strip.raw.cal (written before the raw), .faul
  * (NULL/0: none), strip.raw.txt (a standard preview) and the film (slide
@@ -177,13 +186,21 @@ int ftw_zip(ftw* w, const char* base);
  * FNV-1a 32 of the window's numbers), then "wait". kind: "share" or
  * "archive". focus, focus_n: strip.focus ("offset = N", "scale = S",
  * "when = ...": the strip's last measured offset; NULL/0: none). The
- * focus is cli_scan_share's rule: the saved offset when the window's
+ * focus (spec 2026-11-14): when the holder (ftw_focusmap_use, required)
+ * has a map cell at the window's bucket, the map's rule: the cell at the
+ * window's centre block; the strip's first window, unchecked, a 3-crop
+ * check around it; an empty or suspect cell the bow fill (fill on) or a
+ * 5-crop sweep on a 1 mm band in the centre block. Otherwise
+ * cli_scan_share's rule: the saved offset when the window's
  * scale (ppi x bin) is at most FT_SHARE_FOCUS_RECHECK x the saved one; a
  * 3-crop sweep centred on it when above; a 5-crop sweep centred on the
  * curve when none is saved (ft_get_share_focus_step apart, inside
  * +-FT_BRACKET_MAX_STEPS or the sweep's own span) on a 1 mm band at the
  * group's first frame that leaves FT_FOCUS_W_MIN_MM across.
- * -> out: [{"task":{...},"keys":"<share keys>","scale","step","n"}] with
+ * -> out: [{"task":{...},"keys":"<share keys>","scale","step","n","source"
+ * (map|fill|check|sweep|strip),"bucket","block","crop_block","curl" (the
+ * spread of measured cells in the window when over DOF95/2, else 0),
+ * "cell" (check), "scan" (the offset scanned at, not for a sweep)}] with
  * "none":"<why>" instead of "task" for a window no focus can be planned
  * for; the window count. keys: what ft scan --job appended to a
  * window's .txt (ft_write_share_metadata): ftw_cut needs them. */
@@ -203,7 +220,8 @@ int ftw_share_keys(ftw* w, const int* frames, int n, double px);
  * {"offset":N} (ft_find_peak's top, rounded) | {"sweep":[..]} (the peak
  * at an end of the first sweep: the offsets not yet scanned of a sweep
  * of n centred there) | {"none":"<why>"} (a flat response, under 3 %, no
- * peak, or the peak still at an end after the follow-up); each with
+ * peak, or the peak still at an end after the follow-up; with "edge":1
+ * when the peak stayed at an end: calibration rule (a)); each with
  * "stats" (the scores, for the ledger) and "step". Returns 0 or -1. */
 int ftw_sweep_reset(ftw* w);
 int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
@@ -212,6 +230,49 @@ int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
                   size_t meta_n);
 int ftw_sweep_point(ftw* w, double offset, double sharpness);
 int ftw_sweep_decide(ftw* w, int n, double ppi, int bin);
+/* The pre-scan check judged (spec 5): the crops scored as for a sweep
+ * (ftw_sweep_reset, _add or _point), cell the map's offset they were
+ * centred on, at ppi and bin. out: {"in_spec":1,"peak","stats"} or
+ * {"in_spec":0,"why","peak" (when there is one),"stats"}: out of spec
+ * at an end crop, more than DOF95/2 (at ppi x bin) from cell, a flat
+ * response or no peak. Never asks for more crops. Returns 0 or -1. */
+int ftw_check_decide(ftw* w, double cell, double ppi, int bin);
+
+/* ------------------------------------------------------------ focus map */
+
+/* The focus map (spec 2026-11-14, libft's ft_focusmap): Sancho's
+ * focusmap.txt as the page read it (GET /api/focusmap; NULL/0: empty).
+ * Returns the cells, or -1 (a corrupt text: the map emptied, error
+ * said). The page keeps it in step: every line it PUTs comes from
+ * ftw_focusmap_sweep or ftw_focusmap_pass, which change it here first. */
+int ftw_focusmap_load(ftw* w, const char* text, size_t n);
+/* the holder ids in the map, in order -> out: ["id",...]; their count */
+int ftw_focusmap_holders(ftw* w);
+/* What planning uses: the holder loaded (ft_is_focusmap_holder), the
+ * "fill gaps" setting (0/1, off by default) and whether this strip's
+ * pre-scan check was done (0/1). ftw_tasks refuses until this is set. */
+int ftw_focusmap_use(ftw* w, const char* holder, int fill, int checked);
+/* A sweep's peak at (the holder, bucket, block): offset, conf 1, date
+ * (YYYYMMDD) -> out: the cell's line, to PUT. */
+int ftw_focusmap_sweep(ftw* w, int bucket, int block, double offset, int date);
+/* A passed check there: conf + 1, date -> out: the cell's line. -1 when
+ * there is no measured cell. */
+int ftw_focusmap_pass(ftw* w, int bucket, int block, int date);
+/* The calibration rule (b) at ppi x bin's bucket: -> out
+ * {"bucket","cells","median","dof95","warn"} (warn 1: "focus
+ * calibration required at <bucket>"; dof95 at the bucket, bin 1). */
+int ftw_focus_calibration(ftw* w, double ppi, int bin);
+
+/* The in-scan watch (spec 7, advisory, untuned). ftw_band_ratio: a
+ * landed frame's green band ratio (ft_measure_band_ratio) -> out
+ * {"ratio"} (null: none). ftw_region_sharpness: lines y0..y0+ny, pixels
+ * x0..x0+nx of a window scan's raw (its .cal, .faul or NULL/0, .txt: px,
+ * x, bin), scored as ftw_sweep_add scores a crop -> out {"sharp"}. */
+int ftw_band_ratio(ftw* w, int frame);
+int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
+                         const unsigned short* cal, size_t cal_n,
+                         const char* faul, size_t faul_n, const char* meta,
+                         size_t meta_n, int x0, int nx, int y0, int ny);
 
 /* the page's heap */
 void* ftw_alloc(size_t n);

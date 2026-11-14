@@ -484,12 +484,56 @@ static void test_detail(void) {
   CHECK(result.kept_lines == 9921);
 }
 
-/* ft frames' standard preview (frames -h 0: hold 0) */
+/* the progress events of one scan, in order */
+#define EVENTS_MAX 256
+static ft_progress g_events[EVENTS_MAX];
+static uint32_t g_event_count;
+
+static void keep_progress(void* context, const ft_progress* event) {
+  (void)context;
+  if(g_event_count < EVENTS_MAX) g_events[g_event_count] = *event;
+  g_event_count++;
+}
+
+/* g_events is every calibration_events line count (step/total) tagged
+ * FT_PROGRESS_CALIBRATION, then lines tagged FT_PROGRESS_LINES, ending at
+ * image_total/image_total */
+static void check_progress(const int64_t (*calibration)[2],
+                           uint32_t calibration_count, int64_t image_total) {
+  CHECK(g_event_count > calibration_count && g_event_count <= EVENTS_MAX);
+  for(uint32_t i = 0; i < calibration_count && i < g_event_count; i++) {
+    CHECK(g_events[i].type == FT_PROGRESS_CALIBRATION);
+    CHECK(g_events[i].step == calibration[i][0]);
+    CHECK(g_events[i].total == calibration[i][1]);
+  }
+  for(uint32_t i = calibration_count; i < g_event_count && i < EVENTS_MAX;
+      i++) {
+    CHECK(g_events[i].type == FT_PROGRESS_LINES);
+    CHECK(g_events[i].total == image_total);
+  }
+  if(g_event_count <= EVENTS_MAX) {
+    CHECK(g_events[g_event_count - 1].step == image_total);
+  }
+}
+
+/* the calibration floods' events: every 50 lines of 200, then of 50 */
+static const int64_t CALIBRATION_EVENTS[][2] = {
+  {50, 200}, {100, 200}, {150, 200}, {200, 200}, {50, 50}};
+#define CALIBRATION_EVENT_COUNT \
+  (sizeof CALIBRATION_EVENTS / sizeof CALIBRATION_EVENTS[0])
+
+/* ft frames' standard preview (frames -h 0: hold 0); its progress, the
+ * calibration floods tagged apart from the image's */
 static void test_preview(void) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
+  g_event_count = 0;
+  context.progress = keep_progress;
   CHECK(sc_scan_preview(0, 0, &context, &result) == SC_WINDOW_SCANNED);
   CHECK(result.kept_lines == 4795);
+  /* image: 50, 100, .., 4750, then 4795 */
+  CHECK(g_event_count == CALIBRATION_EVENT_COUNT + 4795 / 50 + 1);
+  check_progress(CALIBRATION_EVENTS, CALIBRATION_EVENT_COUNT, 4795);
 }
 
 /* ft crop 1000 5 5 5 5 -n 3 -h 0 (lamp kept, hold 0,
@@ -498,8 +542,13 @@ static void test_crop(void) {
   sc_task_context context = make_context(-1, DEFAULT_FIRST_HOLD_MS);
   sc_scan_result result;
   sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
+  g_event_count = 0;
+  context.progress = keep_progress;
   CHECK(sc_scan_window(&window, 3, 0, &context, &result) == SC_WINDOW_SCANNED);
   CHECK(result.kept_lines == 3);
+  /* an image flood shorter than a calibration one is still lines */
+  CHECK(g_event_count == CALIBRATION_EVENT_COUNT + 1);
+  check_progress(CALIBRATION_EVENTS, CALIBRATION_EVENT_COUNT, 3);
 }
 
 static char* read_file(const char* path, long* length) {

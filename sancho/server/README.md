@@ -14,8 +14,10 @@ network and cloud not yet), recent scans (not yet) and SCAN: a new strip
 (`YYYY-MM-DD_a`, the choices kept as `strip.scan`) and its preview.
 
 The review screen: the strip bar fills as the preview scans (the raw
-lines read with byte ranges, drawn by the engine; rough colour, no
-calibration), then each frame on its own: thumbnails with a state
+lines read with byte ranges, drawn by the engine: the film as scanned,
+flat-fielded with `strip.raw.cal`'s dark and white; Invert, once the
+preview is complete, shows the whole strip printed with the selected
+frame's balance), then each frame on its own: thumbnails with a state
 (pending, confirmed, skipped, queued, scanning, done, retry), the selected one
 large as it will print (the preview printed with its clicks and turn;
 once scanned, the scan's print), its name (the files' name; empty: the
@@ -204,7 +206,7 @@ token). `POST /api/strips` takes a form body
 | `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
 | `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}` |
-| `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar, and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens |
+| `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens |
 | `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next start; GET 404: none (the built-in curve) |
 | `GET /api/ledger` | *viewer*; the ledger, text: one `task id=..` line per ended task, one `job strip=..` line per ended job (the last 256) |
 | `PUT /api/ledger/{id}` | `{"stats":"..."}` on task id's line, once: 200; 202 held until the task's line is written; 404; 409 already; 422 |

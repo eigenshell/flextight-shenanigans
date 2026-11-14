@@ -156,12 +156,26 @@ const ops = {
   previewDisplay: (f, edge) => rgbaOf(X.ftw_preview_display, f, edge),
   previewPrint: (f, edge) => rgbaOf(X.ftw_preview_print, f, edge),
   previewPx: () => X.ftw_preview_px(),
-  // raw preview lines (bytes, whole lines) -> {w, h, rgba} for the live bar
-  liveRows(raw, px, neg, first) {
+  // the live bar: strip.raw.cal (bytes) and px first; then raw preview
+  // lines (bytes, whole lines) -> {w, h, rgba}, the film as scanned
+  liveBegin: (cal, px) => withPut([cal], p => (ok(X.ftw_live_begin(w, p, cal.length, px)), null)),
+  liveRows(raw, px) {
     return withPut([raw], p => {
-      const h = ok(X.ftw_live_rows(w, p, raw.length >> 1, px, neg ? 1 : 0, first ? 1 : 0));
+      const h = ok(X.ftw_live_rows(w, p, raw.length >> 1, px));
       return { w: px, h, rgba: out() };
     });
+  },
+  // the streamed strip printed with preview frame f's balance, at most
+  // edge px along -> {w, h, rows: the stream rows they stand for, rgba}
+  stripPrint(f, edge) {
+    const p = X.ftw_alloc(8);
+    try {
+      const rows = ok(X.ftw_strip_print(w, f, edge, p, p + 4));
+      const d = new Int32Array(M.buffer, p, 2);
+      return { w: d[0], h: d[1], rows, rgba: out() };
+    } finally {
+      X.ftw_release(p);
+    }
   },
   // the streamed preview: strip.raw.cal, .txt, .faul (or null), slide ->
   // an empty base job; then whole raw lines (bytes) as they come and the
@@ -201,6 +215,33 @@ const ops = {
   },
   sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
   sweepDecide: (n, ppi, bin) => (ok(X.ftw_sweep_decide(w, n, ppi, bin)), JSON.parse(text())),
+  // the focus map: Sancho's text ("" or null: empty) -> its cells; the
+  // holder ids in it; planning's holder, fill gaps (0|1) and whether the
+  // strip was checked (0|1)
+  focusmapLoad: (t) =>
+    withPut([t || null], (p) => ok(X.ftw_focusmap_load(w, p, t ? enc.encode(t).length : 0))),
+  focusmapHolders: () => (ok(X.ftw_focusmap_holders(w)), JSON.parse(text())),
+  focusmapUse: (holder, fill, checked) =>
+    withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p, fill ? 1 : 0, checked ? 1 : 0)), null)),
+  // a sweep's peak / a passed check into the engine's map -> the line to PUT
+  focusmapSweep: (bucket, block, offset, date) =>
+    (ok(X.ftw_focusmap_sweep(w, bucket, block, offset, date)), text()),
+  focusmapPass: (bucket, block, date) => (ok(X.ftw_focusmap_pass(w, bucket, block, date)), text()),
+  // calibration rule (b) at ppi x bin's bucket -> {bucket, cells, median, dof95, warn}
+  focusCalibration: (ppi, bin) => (ok(X.ftw_focus_calibration(w, ppi, bin)), JSON.parse(text())),
+  // the pre-scan check over the crops scored (sweepPoint/sweepAdd), cell
+  // the map's offset -> {in_spec, peak?, why?, stats}
+  checkDecide: (cell, ppi, bin) => (ok(X.ftw_check_decide(w, cell, ppi, bin)), JSON.parse(text())),
+  // the in-scan watch (advisory): a landed frame's band ratio -> {ratio};
+  // a region of a window scan (raw lines from y0 only: the page slices
+  // them) scored as a crop -> {sharp}
+  bandRatio: (frame) => (ok(X.ftw_band_ratio(w, frame)), JSON.parse(text())),
+  regionSharp(raw, cal, meta, faul, x0, nx, y0, ny) {
+    return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) =>
+      (ok(X.ftw_region_sharpness(w, pr, raw.length, pc, cal.length, pf,
+                                 faul ? faul.length : 0, pm, meta.length, x0, nx, y0, ny)),
+       JSON.parse(text())));
+  },
   jpeg: f =>(ok(X.ftw_jpeg(w, f)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
   zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
 };

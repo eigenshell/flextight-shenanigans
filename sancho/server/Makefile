@@ -10,7 +10,7 @@ LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c body.c outputs.c scanner.c control.c
+SRC = ftwebd.c http.c task.c body.c outputs.c scanner.c control.c focusmap.c
 FTIO_POSIX = $(FTIO)/io_scsi_posix.c $(FTIO)/io_host_posix.c $(FTIO)/sgio.c
 FTIO_FAKE = $(FTIO)/test/ftio_fake.c
 LIBSANCHO = $(SANCHO)/libsancho.a

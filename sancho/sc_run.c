@@ -221,18 +221,18 @@ static void send_end(const char* name, const uint8_t* end,
   send_end_once(end, message);
 }
 
-/* One flood (sc_read_flood) of total lines into sink. Returns the clean
- * in-order prefix it kept. */
+/* One flood (sc_read_flood) of total lines into sink, told to report
+ * (NULL: none). Returns the clean in-order prefix it kept. */
 static int64_t read_lines(int64_t total, uint16_t block_length,
-                          sc_line_sink* sink, bool hooks_on,
-                          const sc_scan_request* request,
+                          sc_line_sink* sink, sc_flood_report* report,
+                          bool hooks_on, const sc_scan_request* request,
                           const sc_scan_sinks* sinks,
                           sc_message_function* message) {
   sc_flood flood;
   memset(&flood, 0, sizeof flood);
   flood.sink = sink;
   flood.sink_context = sinks->context;
-  flood.report = sinks->report;
+  flood.report = report;
   flood.report_context = sinks->report_context;
   flood.probe = sinks->probe;
   flood.hooks_on = hooks_on;
@@ -254,7 +254,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 200 lines\n");
   int64_t got =
     read_lines(FIRST_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               false, request, sinks, message);
+               sinks->calibration_report, false, request, sinks, message);
   if(got < FIRST_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
            "calibration got %" PRId64 "/200 lines; stopping\n", got);
@@ -269,8 +269,9 @@ static int32_t read_calibration(uint16_t block_length,
     return -1;
   }
   sc_say(message, SC_MESSAGE_OUT, "calibration: 50 lines\n");
-  got = read_lines(SECOND_CALIBRATION_LINES, block_length,
-                   sinks->calibration_line, false, request, sinks, message);
+  got =
+    read_lines(SECOND_CALIBRATION_LINES, block_length, sinks->calibration_line,
+               sinks->calibration_report, false, request, sinks, message);
   sinks->calibration_end(sinks->context);
   if(got < SECOND_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
@@ -316,8 +317,8 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
   int64_t wanted = result->wanted_lines;
   if(sinks->image_begin(sinks->context, wanted, block_length) != 0) return -1;
   result->kept_lines =
-    read_lines(wanted, block_length, sinks->image_line, request->image_hooks_on,
-               request, sinks, message);
+    read_lines(wanted, block_length, sinks->image_line, sinks->report,
+               request->image_hooks_on, request, sinks, message);
   result->image_read = true;
   sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
   return 0;

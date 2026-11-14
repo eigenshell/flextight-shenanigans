@@ -8,7 +8,10 @@
  *                                  uploads the microcode first (before
  *                                  the command's own run; no units)
  *   progress unit window 2 5      unit 2 of the run: the job's window 5
- *   progress lines 812/1890        lines read of the current unit
+ *   progress calibration 50/200    calibration lines read of the
+ *                                  current unit's flood (200, then 50:
+ *                                  before any image line)
+ *   progress lines 812/1890        image lines read of the current unit
  *   progress focus 2               focus crop 2 of the current unit
  *                                  (before its own scan; no lines)
  *   progress focus 2 frame 4 at -500   the same, on frame 4's band at
@@ -38,7 +41,8 @@ typedef enum ft_progress_type {
   FT_PROGRESS_END,
   FT_PROGRESS_FOCUS,
   FT_PROGRESS_SHARP,
-  FT_PROGRESS_FOCUSED
+  FT_PROGRESS_FOCUSED,
+  FT_PROGRESS_CALIBRATION
 } ft_progress_type;
 
 /* What one unit of a run is. */
@@ -76,9 +80,10 @@ typedef struct ft_progress {
   int32_t number;
   /* unit: its number in the job (0..); focus: the frame (0: none given) */
   int32_t label;
-  /* lines: lines read so far (0..total); focus: the crop (1..) */
+  /* lines, calibration: lines read so far (0..total); focus: the crop
+   * (1..) */
   int64_t step;
-  /* lines: lines in the unit */
+  /* lines: lines in the unit; calibration: lines in the flood */
   int64_t total;
   /* focus (with a frame), sharp, focused: the focus offset */
   int64_t offset;

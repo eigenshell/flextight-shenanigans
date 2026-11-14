@@ -31,7 +31,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;p
 <div class="row"><button class="card" aria-pressed="true">Quick scan<small>share-ready prints</small></button><button class="card" disabled>Scan to archive<small>currently unavailable</small></button></div>
 <h2>Resolution</h2><div class="row" id="res"></div>
 <h2>Film</h2>
-<div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div>
+<div class="row"><select id="holder" aria-label="Holder"></select><input id="hid" list="hids" aria-label="Holder id" placeholder="holder id (focus map)" maxlength="31"><datalist id="hids"></datalist><select id="em" aria-label="Emulsion"></select></div>
 <h2>Output</h2>
 <div class="row"><label><input type="radio" name="out" checked> Local storage</label><label class="off"><input type="radio" name="out" disabled> Network location · under construction</label><label class="off"><input type="radio" name="out" disabled> Cloud · under construction</label></div>
 <button id="scan" class="go">SCAN</button>
@@ -39,7 +39,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;p
 <h2>Recent scans</h2>
 <table><thead><tr><th>Date / time</th><th>Type</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table>
 </main>
-<main id="settings" hidden><h2>Settings &amp; maintenance</h2><p class="note">Under construction.</p></main>
+<main id="settings" hidden><h2>Settings &amp; maintenance</h2><label><input type="checkbox" id="fill"> Fill focus-map gaps (bow fit; marked interpolated, never stored)</label><p class="note">Under construction.</p></main>
 <main id="rv"></main>
 <script src="review.js" defer></script>
 <script>
@@ -82,18 +82,22 @@ async function landing(){
   $("res").innerHTML="";for(const r of res){const b=document.createElement("button");b.className="res";b.dataset.ppi=r.ppi;
    b.innerHTML="<b>"+r.ppi+"</b><small>ppi · "+r.mp.toFixed(1)+" MP</small><small>Dmax"+(r.dmax==null?": #N/A":" ≈ "+r.dmax.toFixed(1))+"</small>";
    b.onclick=()=>pickRes(r.ppi);$("res").append(b)}
-  pickRes(+ls("ppi")||1730);if(ls("em"))$("em").value=ls("em");if(ls("holder"))$("holder").value=ls("holder")}catch(e){st("engine: "+e.message,1)}
+  pickRes(+ls("ppi")||1730);if(ls("em"))$("em").value=ls("em");if(ls("holder"))$("holder").value=ls("holder");$("hid").value=ls("hid")||""}catch(e){st("engine: "+e.message,1)}
+ try{await mapBoot();$("hids").innerHTML="";for(const h of fm.holders)$("hids").append(new Option(h));if(fm.warn)st(fm.warn,1)}catch(e){st("focus map: "+e.message,1)}
  try{const sc=await api("/api/scans"),tb=$("recent");tb.innerHTML="";
   if(!sc.length)tb.innerHTML='<tr><td colspan="4" class="note">coming soon</td></tr>'}catch(e){}
  const last=ls("last");$("cont").innerHTML=last?'continue <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
-$("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);
+$("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);$("hid").onchange=()=>ls("hid",$("hid").value.trim());
+$("fill").checked=ls("fill")==="1";$("fill").onchange=()=>ls("fill",$("fill").checked?"1":"0");
 const filmOf=id=>((ems.find(e=>e.id===id)||{}).mode==="slide"?"slide":"neg");
 // SCAN: a new strip with the choices, its preview, the review screen
 $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Error("another device controls the scanner (Take over)");
  const t=(await api("/api/tasks")).tasks.find(x=>/running|waiting/.test(x.state));if(t)throw new Error("the scanner is busy: "+t.kind+" "+t.strip);
+ const hid=$("hid").value.trim();if(!/^[A-Za-z0-9._-]{1,31}$/.test(hid))throw new Error("pick the holder id (the focus map needs it: planning is blocked)");ls("hid",hid);
  const l=await api("/api/strips");let c=0;while(l.some(x=>x.name===today()+"_"+String.fromCharCode(97+c)))c++;
  const name=today()+"_"+String.fromCharCode(97+c%26);
  await api("/api/strips",form({name,type:"quick",ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value}));
+ await api("/api/strips/"+name+"/strip.focus",{method:"PUT",body:"holder = "+hid+"\n"});
  cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
  catch(e){st(e.message,1)}finally{$("scan").disabled=false}};
 // screens by the hash: "" landing, #settings, #s=<strip> its review

@@ -107,7 +107,8 @@ typedef void sc_image_end(void* context, int64_t kept, int64_t wanted,
  *   image_begin        at the start line; failing stops the scan
  *   image_line         each image line
  *   image_end          after the image flood, before its end descriptor
- * report and probe run inside every flood (sc_flood); NULL: none. */
+ * report runs inside the image flood, calibration_report inside each
+ * calibration flood, probe inside every flood (sc_flood); NULL: none. */
 typedef struct sc_scan_sinks {
   /* handed to every function below */
   void* context;
@@ -120,7 +121,9 @@ typedef struct sc_scan_sinks {
   sc_line_sink* image_line;
   sc_image_end* image_end;
   sc_flood_report* report;
-  /* handed to report (not context: a wrapper may sit in between) */
+  sc_flood_report* calibration_report;
+  /* handed to report and calibration_report (not context: a wrapper may
+   * sit in between) */
   void* report_context;
   sc_probe_function* probe;
 } sc_scan_sinks;

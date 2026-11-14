@@ -3,6 +3,10 @@
  * gets the next number under the events' lock; a line is kept in the
  * ring with it, a queue or session event replaces the one before. A
  * reader merges them by number. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+/* fileno, fsync */
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "task.h"
 
 #include <inttypes.h>
@@ -15,7 +19,11 @@
 #include "http.h"
 #include "sc_thread.h"
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h> /* after http.h's winsock2.h */
+#endif
+#ifndef _WIN32
+#include <unistd.h>
 #endif
 
 /* a line's text escaped at its longest (six bytes a character) */
@@ -87,7 +95,19 @@ static int replace(const char* tmp, const char* path, int rc) {
   return rc ? -1 : 0;
 }
 
-int task_write_file(const char* path, const char* b, size_t n) {
+/* f's bytes on the disk, not only in the system's cache: 0 or -1 */
+static int sync_file(FILE* f) {
+  if(fflush(f) != 0) return -1;
+#ifdef _WIN32
+  return _commit(_fileno(f)) == 0 ? 0 : -1;
+#else
+  return fsync(fileno(f)) == 0 ? 0 : -1;
+#endif
+}
+
+/* path.tmp written (synced when is_synced), renamed over path */
+static int write_whole(const char* path, const char* b, size_t n,
+                       int is_synced) {
   char tmp[420];
   FILE* f;
   int rc;
@@ -99,10 +119,19 @@ int task_write_file(const char* path, const char* b, size_t n) {
     return -1;
   }
   rc = fwrite(b, 1, n, f) != n;
+  if(is_synced) rc |= sync_file(f) != 0;
   rc |= fclose(f) != 0;
   rc = replace(tmp, path, rc);
   pthread_mutex_unlock(&file_mu);
   return rc;
+}
+
+int task_write_file(const char* path, const char* b, size_t n) {
+  return write_whole(path, b, n, 0);
+}
+
+int task_sync_file(const char* path, const char* b, size_t n) {
+  return write_whole(path, b, n, 1);
 }
 
 int task_append_file(const char* path, const char* b, size_t n) {
