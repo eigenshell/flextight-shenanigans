@@ -72,7 +72,8 @@ typedef struct sc_ledger_task {
   uint32_t duration_ms;
   /* "done", "failed" or "stopped" */
   const char* result;
-  /* why, for failed and stopped; NULL or "": none */
+  /* why, for failed and stopped; a note for done (an archive DNG's
+   * final name: "saved as <dir>/03_2.dng"); NULL or "": none */
   const char* reason;
 } sc_ledger_task;
 

@@ -39,17 +39,20 @@ static double get_own_long_side_mm(const ft_share_frame* frame) {
                                             : frame->width_mm;
 }
 
+/* The long side the price is pinned to: 36 mm (the full frame's) for every
+ * frame when every frame scans at the strip's ppi; else the frame's own. */
 double ft_get_share_long_side_mm(const ft_share_frame* frame,
-                                 bool half_frames_at_full_frame_ppi) {
-  if(half_frames_at_full_frame_ppi && frame->type == FT_FRAME_HALF) {
-    return FT_SHARE_FULL_FRAME_LONG_MM;
-  }
+                                 bool every_frame_at_strip_ppi) {
+  if(every_frame_at_strip_ppi) return FT_SHARE_FULL_FRAME_LONG_MM;
   return get_own_long_side_mm(frame);
 }
 
+/* The pixels wanted on the frame's own long side: the target, or
+ * target x own long / 36 mm when every frame scans at the strip's ppi
+ * (a 72 mm frame gets twice the target, at the same ppi). */
 double ft_get_share_target_pixels(const ft_share_frame* frame,
                                   const ft_share_options* options) {
-  if(options->half_frames_at_full_frame_ppi && frame->type == FT_FRAME_HALF) {
+  if(options->half_frames_at_full_frame_ppi) {
     return options->target_pixels *
            get_own_long_side_mm(frame) /
            FT_SHARE_FULL_FRAME_LONG_MM;

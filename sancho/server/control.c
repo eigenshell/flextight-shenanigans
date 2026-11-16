@@ -35,6 +35,7 @@ static struct {
   sc_queue* queue;
   /* as given to control_init */
   uint32_t alive_ms;
+  control_gone_function* gone;
   /* counts the tokens handed out */
   uint32_t epoch;
   /* the watchdog: asked to stop, running */
@@ -78,8 +79,10 @@ static void publish_session(void) {
   task_event_session(C.session.has_controller, C.epoch);
 }
 
-void control_init(sc_queue* queue, uint32_t alive_ms) {
+void control_init(sc_queue* queue, uint32_t alive_ms,
+                  control_gone_function* gone) {
   sc_lock_init(&C.lock);
+  C.gone = gone;
   sc_session_init(&C.session, alive_ms);
   C.queue = queue;
   C.alive_ms = alive_ms;
@@ -116,7 +119,8 @@ static int32_t read_random(uint8_t bytes[SC_TOKEN_BYTES]) {
 #endif
 }
 
-int32_t control_claim(const char* presented, bool force, control_grant* grant) {
+int32_t control_claim(const char* presented, bool force, bool attach,
+                      control_grant* grant) {
   uint8_t bytes[SC_TOKEN_BYTES];
   memset(grant, 0, sizeof *grant);
   if(read_random(bytes) != 0) return -1;
@@ -125,6 +129,21 @@ int32_t control_claim(const char* presented, bool force, control_grant* grant) {
   memcpy(before, C.session.token, sizeof before);
   bool had_controller = C.session.has_controller;
   bool has_job = sc_queue_has_job(C.queue);
+  bool is_detached = has_job && sc_queue_is_detached(C.queue);
+  bool is_own = presented[0] != 0 &&
+                sc_session_touch(&C.session, presented, control_now_ms());
+  if(is_detached && is_own == false && force == false && attach == false) {
+    /* a detached job: watch it (409 busy), attach, or force */
+    grant->result = SC_CLAIM_BUSY;
+    sc_lock_give(&C.lock);
+    return 0;
+  }
+  if(is_detached && force) {
+    sc_queue_end_job(C.queue);
+    say("ftwebd: control taken over: the detached job ends");
+  }
+  /* a detached job is no one's to end: the session sees none */
+  if(is_detached) has_job = false;
   grant->result =
     sc_session_claim(&C.session, control_now_ms(), has_job, force,
                      presented[0] != 0 ? presented : NULL, bytes, grant->token);
@@ -145,9 +164,32 @@ int32_t control_claim(const char* presented, bool force, control_grant* grant) {
   return 0;
 }
 
+control_detach_result control_detach(const char* token,
+                                     char reason[SC_REASON_MAX]) {
+  reason[0] = 0;
+  sc_lock_take(&C.lock);
+  control_detach_result answer = CONTROL_DETACHED;
+  if(token[0] == 0 ||
+     sc_session_touch(&C.session, token, control_now_ms()) == false) {
+    answer = CONTROL_DETACH_NOT_CONTROLLER;
+  } else if(sc_queue_detach(C.queue, reason) != 0) {
+    answer = CONTROL_DETACH_REFUSED;
+  } else {
+    /* the page lets go; the job runs on with no controller */
+    sc_session_release(&C.session, token, false);
+    publish_session();
+    say("ftwebd: the job is detached: it runs without the page");
+  }
+  sc_lock_give(&C.lock);
+  return answer;
+}
+
 sc_release_result control_release(const char* token) {
   sc_lock_take(&C.lock);
-  bool has_job = sc_queue_has_job(C.queue);
+  /* a detached job does not hold the session: an attached page may let
+   * go again */
+  bool has_job =
+    sc_queue_has_job(C.queue) && sc_queue_is_detached(C.queue) == false;
   sc_release_result result = sc_session_release(&C.session, token, has_job);
   if(result == SC_RELEASE_DONE) publish_session();
   sc_lock_give(&C.lock);
@@ -180,10 +222,18 @@ static void watch(void* argument) {
   if(period_ms == 0) period_ms = 1;
   sc_lock_take(&C.lock);
   while(C.is_stop_asked == false) {
-    bool has_job = sc_queue_has_job(C.queue);
+    /* a detached job runs on without a controller */
+    bool has_job =
+      sc_queue_has_job(C.queue) && sc_queue_is_detached(C.queue) == false;
     if(sc_session_check_gone(&C.session, control_now_ms(), has_job)) {
       sc_queue_end_job(C.queue);
       say("ftwebd: the controller is gone: the job ends");
+    }
+    /* no page to save the data: it goes (a refresh within alive_ms
+     * resumes) */
+    if(C.gone != NULL &&
+       sc_session_is_alive(&C.session, control_now_ms()) == false) {
+      C.gone();
     }
     sc_lock_wait(&C.lock, period_ms);
   }

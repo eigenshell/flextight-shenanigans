@@ -77,7 +77,18 @@ ftdev/ftdev
 sancho/server/ftwebd
 sancho/server/ftwebd_fake
 sancho/server/test/test_body
+sancho/server/test/test_task
+sancho/server/test/test_net
+sancho/server/test/test_target
+sancho/server/test/test_tls
 sancho/server/ftwebd.exe
+# ftwebd's network target: credentials, never committed
+target.txt
+# ftwebd's https key and self-signed certificate (tls.c), never committed
+sancho.key
+sancho.crt
+# ftwebd's saved WebDAV connections: credentials, never committed
+connections.txt
 quixote/engine/ftweb_cli
 quixote/engine/*.o
 quixote/engine/*.d
@@ -94,3 +105,7 @@ sancho/test/test_*
 !sancho/test/test_*.c
 sancho/test/window.log
 ftio/test/test_sgio
+
+# ftwebd strips dir and stray logs at the repo root
+/strips/
+/*.log

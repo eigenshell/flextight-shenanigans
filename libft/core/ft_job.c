@@ -17,7 +17,7 @@
 
 /* the words in the file, in the order of their enums */
 static const char* const FRAME_TYPE_WORDS[] = {"full", "half", "panorama",
-                                               "partial"};
+                                               "partial", "user"};
 static const char* const DETAIL_WORDS[] = {"none", "neg", "pos"};
 static const char* const DETAIL_FORMAT_WORDS[] = {"dng", "tiff"};
 static const char* const BW_WORDS[] = {"off", "mono", "rgb"};
@@ -52,12 +52,13 @@ typedef enum strip_key {
   STRIP_KEEP_RAW,
   STRIP_RING_MEGABYTES,
   STRIP_SHARE,
-  STRIP_HALF_FRAMES
+  STRIP_HALF_FRAMES,
+  STRIP_NEXT_FRAME
 } strip_key;
 static const char* const STRIP_KEYS[] = {
-  "holder",    "film",    "focus",      "focus_offset",
-  "film_base", "detail",  "detail_fmt", "detail_bw",
-  "keep_raw",  "ring_mb", "share",      "hf_half_res"};
+  "holder", "film",        "focus",     "focus_offset", "film_base",
+  "detail", "detail_fmt",  "detail_bw", "keep_raw",     "ring_mb",
+  "share",  "hf_half_res", "next_frame"};
 
 /* The keys of a [frame N] section, in the order of FRAME_KEYS. */
 typedef enum frame_key {
@@ -225,6 +226,19 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity) {
            "side\nhf_half_res = %s\n",
            job->share_pixels, yes_or_no(job->half_frames_at_full_frame_ppi));
   }
+  {
+    /* written only when it says something: a next_frame of highest + 1 is
+     * exactly what a job without the key is read back as, so a first
+     * preview and a plain add stay byte-identical to today's files, while a
+     * retired number (next_frame above highest + 1) is kept */
+    uint32_t highest = 0;
+    for(uint32_t index = 0; index < job->frame_count; index++) {
+      if(job->frames[index].index > highest) highest = job->frames[index].index;
+    }
+    if(job->next_frame > highest + 1) {
+      append(out, "next_frame = %u\n", (unsigned)job->next_frame);
+    }
+  }
   for(uint32_t index = 0; index < job->frame_count; index++) {
     append_frame(out, job, &job->frames[index]);
   }
@@ -366,6 +380,15 @@ static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
              is_share_in_range(job->share_pixels);
     case STRIP_HALF_FRAMES:
       return parse_yes_no(value, &job->half_frames_at_full_frame_ppi);
+    case STRIP_NEXT_FRAME: {
+      /* 1..MAX_FRAME_NUMBER: a number a [frame N] header can carry */
+      int32_t number;
+      if(parse_integer_in(value, 1, MAX_FRAME_NUMBER, &number) == false) {
+        return false;
+      }
+      job->next_frame = (uint32_t)number;
+      return true;
+    }
   }
   return false;
 }
@@ -589,6 +612,19 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
   }
   if(frame != NULL && finish_frame(frame, seen, error) != 0) return -1;
   if(strip_line == 0) return ft_fail(error, "no [strip] section");
+  {
+    /* old files have no next_frame: the highest number + 1; a file that
+     * names a number in use takes the one past it, so no number is ever
+     * handed out twice */
+    uint32_t highest = 0;
+    for(uint32_t index = 0; index < job->frame_count; index++) {
+      if(job->frames[index].index > highest) highest = job->frames[index].index;
+    }
+    if(job->next_frame <= highest) job->next_frame = highest + 1;
+    /* a [strip] with no frames and no key: 1, never 0 (the next add would
+     * write [frame 0]) */
+    if(job->next_frame < 1) job->next_frame = 1;
+  }
   if(job->holder[0] == '\0') {
     return ft_fail(error, "line %u: [strip] has no holder",
                    (unsigned)strip_line);

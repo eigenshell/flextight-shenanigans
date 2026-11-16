@@ -50,10 +50,17 @@ uint32_t control_clock(void* context);
 /* Seconds since 1970, sc_queue's wall clock (context unused). */
 int64_t control_wall_clock(void* context);
 
+/* Called by the watchdog at each look while no controller is alive (none,
+ * or gone alive_ms), whatever the job: the page's unsaved data is let
+ * go (outputs' ring). Runs with control's lock held: it may take only a
+ * leaf lock. */
+typedef void control_gone_function(void);
+
 /* No controller; alive_ms: a controller with no stream and no request
- * this long is gone (SC_SESSION_ALIVE_MS; shorter in the tests). Also
- * publishes the first session event. */
-void control_init(sc_queue* queue, uint32_t alive_ms);
+ * this long is gone (SC_SESSION_ALIVE_MS; shorter in the tests); gone:
+ * NULL for none. Also publishes the first session event. */
+void control_init(sc_queue* queue, uint32_t alive_ms,
+                  control_gone_function* gone);
 
 /* alive_ms as given. */
 uint32_t control_alive_ms(void);
@@ -62,11 +69,29 @@ uint32_t control_alive_ms(void);
 control_check control_touch(const char* token);
 
 /* POST /api/session: presented ("": none) may be the controller's own,
- * granted again. Ends the job first when the claim says so. 0 with
- * grant filled, or -1 when no random bytes could be had. */
-int32_t control_claim(const char* presented, bool force, control_grant* grant);
+ * granted again. Ends the job first when the claim says so. A detached
+ * job (sc_queue_detach): a plain claim is busy; attach grants control
+ * and the job runs on, still detached; force ends it, then grants. 0
+ * with grant filled, or -1 when no random bytes could be had. */
+int32_t control_claim(const char* presented, bool force, bool attach,
+                      control_grant* grant);
 
-/* DELETE /api/session. */
+/* POST /api/session/detach's answers. */
+typedef enum {
+  /* the job runs on without the page; there is no controller now */
+  CONTROL_DETACHED,
+  /* the token is not the controller's (403) */
+  CONTROL_DETACH_NOT_CONTROLLER,
+  /* sc_queue_detach refused (409; reason says why) */
+  CONTROL_DETACH_REFUSED
+} control_detach_result;
+
+/* POST /api/session/detach: the controller (token) lets go of its job,
+ * which runs on (reason: SC_REASON_MAX). */
+control_detach_result control_detach(const char* token,
+                                     char reason[SC_REASON_MAX]);
+
+/* DELETE /api/session (a detached job does not hold it). */
 sc_release_result control_release(const char* token);
 
 /* An event stream opened with token ("": none). true when it is the

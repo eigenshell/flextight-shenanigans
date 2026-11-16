@@ -61,6 +61,18 @@ function withPut(args, f) {
   }
 }
 const load = fn => t => (withPut([t], p => ok(fn(w, p, enc.encode(t).length))), null);
+// f(pointer, count) with list (numbers, or null: 0, 0) as an Int32Array
+// in the heap, released after
+function withInts(list, f) {
+  if (list == null || list.length === 0) return f(0, 0);
+  const p = X.ftw_alloc(list.length * 4);
+  try {
+    new Int32Array(M.buffer, p, list.length).set(list);
+    return f(p, list.length);
+  } finally {
+    X.ftw_release(p);
+  }
+}
 function ints(n, f) {
   const p = X.ftw_alloc(n * 4);
   try {
@@ -126,6 +138,31 @@ const ops = {
       X.ftw_release(p);
     }
   },
+  // a drawn frame: box [x, y, w, h] in the preview's pixels (as frameBox)
+  // -> {n, text}
+  frameAdd(box, meta) {
+    const p = X.ftw_alloc(32);
+    try {
+      new Float64Array(M.buffer, p, 4).set(box);
+      return withPut([meta || null], pm => (ok(X.ftw_frame_add(w, p, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
+    } finally {
+      X.ftw_release(p);
+    }
+  },
+  // frame f split at preview px `at` along -> {n: [left, right], text}
+  frameSplit(f, at, meta) {
+    return withPut([meta || null], pm => (ok(X.ftw_frame_split(w, f, at, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
+  },
+  // frame f merged with the next in strip order -> {n: [kept], text}
+  frameMerge(f, meta) {
+    return withPut([meta || null], pm => (ok(X.ftw_frame_merge(w, f, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
+  },
+  // a snapshot's job text -> {n: [changed], text}
+  framesSet: t => withPut([t], p => (ok(X.ftw_frames_set(w, p, enc.encode(t).length)), JSON.parse(text()))),
+  // re-detect: the old job's user frames into the new detection
+  framesRedetect(old, meta) {
+    return withPut([old, meta || null], (po, pm) => (ok(X.ftw_frames_redetect(w, po, enc.encode(old).length, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
+  },
   printLoad: t => load(X.ftw_print_load)(t),
   printNew: id => withPut([id], p => (ok(X.ftw_print_new(w, p)), null)),
   printEmulsion: id => withPut([id], p => ok(X.ftw_print_emulsion(w, p))),
@@ -136,6 +173,8 @@ const ops = {
   name: f => (ok(X.ftw_print_name(w, f)), text()),
   setName: (f, n) => withPut([n], p => (ok(X.ftw_print_set_name(w, f, p)), null)),
   printText: () => (ok(X.ftw_print_text(w)), text()),
+  // every frame of strip.print -> [{n, cmyd, rot, name}]
+  printState: () => (ok(X.ftw_print_state(w)), JSON.parse(text())),
   // one window: its raw, .cal, .txt and .faul (or null) as bytes
   cut(raw, cal, meta, faul) {
     return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) => {
@@ -190,11 +229,11 @@ const ops = {
   streamEnd: () => (ok(X.ftw_stream_end(w)), JSON.parse(text())),
   // a job the page wrote (strip.job): its windows onto the stream's frames
   streamWindows: t => withPut([t], p => ok(X.ftw_stream_windows(w, p, enc.encode(t).length))),
-  // the plan's windows as the queue's tasks (kind share|archive, focus:
-  // strip.focus or null) -> [{task | none, name, keys, scale, step, n}]
-  tasks: (strip, kind, focus) =>
-    withPut([strip, kind, focus || null], (ps, pk, pf) =>
-      (ok(X.ftw_tasks(w, ps, pk, pf, focus ? enc.encode(focus).length : 0)), JSON.parse(text()))),
+  // the plan's windows as the queue's tasks (kind share|archive; the
+  // focus from the holder + bucket's offset) -> [{task | none, name,
+  // keys, scale, step, n, source, bucket, scan}]
+  tasks: (strip, kind) =>
+    withPut([strip, kind], (ps, pk) => (ok(X.ftw_tasks(w, ps, pk)), JSON.parse(text()))),
   // a landed window's share keys by its frames (share px)
   shareKeys(frames, px) {
     const p = X.ftw_alloc(frames.length * 4);
@@ -216,18 +255,33 @@ const ops = {
   },
   sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
   sweepDecide: (n, ppi, bin) => (ok(X.ftw_sweep_decide(w, n, ppi, bin)), JSON.parse(text())),
-  // the focus map: Sancho's text ("" or null: empty) -> its cells; the
-  // holder ids in it; planning's holder, fill gaps (0|1) and whether the
-  // strip was checked (0|1)
+  // the focus map: Sancho's text ("" or null: empty) -> its records; the
+  // holder ids in it; planning's holder, the peek switch (0|1) and
+  // whether the strip was checked (0|1)
   focusmapLoad: (t) =>
     withPut([t || null], (p) => ok(X.ftw_focusmap_load(w, p, t ? enc.encode(t).length : 0))),
   focusmapHolders: () => (ok(X.ftw_focusmap_holders(w)), JSON.parse(text())),
-  focusmapUse: (holder, fill, checked) =>
-    withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p, fill ? 1 : 0, checked ? 1 : 0)), null)),
-  // a sweep's peak / a passed check into the engine's map -> the line to PUT
+  focusmapUse: (holder, peek, checked) =>
+    withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p, peek ? 1 : 0, checked ? 1 : 0)), null)),
+  // an archive sweep's peak into the engine's map (its cell) -> the line
+  // to PUT; a share sweep's or a passed check's peak as the holder +
+  // bucket's offset -> its line
   focusmapSweep: (bucket, block, offset, date) =>
     (ok(X.ftw_focusmap_sweep(w, bucket, block, offset, date)), text()),
-  focusmapPass: (bucket, block, date) => (ok(X.ftw_focusmap_pass(w, bucket, block, date)), text()),
+  focusmapOffset: (bucket, offset, date) => (ok(X.ftw_focusmap_offset(w, bucket, offset, date)), text()),
+  focusmapCheck: (bucket, peak, date) => (ok(X.ftw_focusmap_check(w, bucket, peak, date)), text()),
+  // the live edge check over one window's lines: begin (bucket, .cal,
+  // .txt, its first line along in mm, the preview's .txt or null), raw
+  // lines, end -> {blocks, low, high, strips}; join (new strip 0|1) ->
+  // the edge line to PUT ("" none)
+  edgeBegin(bucket, cal, meta, along, preview) {
+    return withPut([cal, meta, preview || null], (pc, pm, pp) =>
+      (ok(X.ftw_edge_begin(w, bucket, pc, cal.length, pm, enc.encode(meta).length, along, pp,
+                           preview ? enc.encode(preview).length : 0)), null));
+  },
+  edgeLines: (raw) => withPut([raw], (p) => (ok(X.ftw_edge_lines(w, p, raw.length)), JSON.parse(text()))),
+  edgeEnd: () => (ok(X.ftw_edge_end(w)), JSON.parse(text())),
+  edgeJoin: (fresh) => (ok(X.ftw_edge_join(w, fresh ? 1 : 0)), text()),
   // calibration rule (b) at ppi x bin's bucket -> {bucket, cells, median, dof95, warn}
   focusCalibration: (ppi, bin) => (ok(X.ftw_focus_calibration(w, ppi, bin)), JSON.parse(text())),
   // the pre-scan check over the crops scored (sweepPoint/sweepAdd), cell
@@ -245,15 +299,58 @@ const ops = {
   },
   jpeg: f =>(ok(X.ftw_jpeg(w, f)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
   zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
+  // archive mode: the missing 6300 blocks' sweeps and the estimate; then
+  // one task per frame (film bw|colour, conn: the saved connection id,
+  // frames: numbers, or null for all)
+  archiveSweeps: (strip, film, frames) => withInts(frames, (pf, nf) =>
+    withPut([strip, film], (ps, pm) =>
+      (ok(X.ftw_archive_sweeps(w, ps, pm, pf, nf)), JSON.parse(text())))),
+  archiveTasks: (strip, film, conn, frames) => withInts(frames, (pf, nf) =>
+    withPut([strip, film, conn], (ps, pm, pc) =>
+      (ok(X.ftw_archive_tasks(w, ps, pm, pc, pf, nf)), JSON.parse(text())))),
 };
 
-// one call at a time, in order
-let queue = ready;
+// one call at a time. A quick call (JUMP) goes ahead of the heavy calls
+// (HEAVY) queued after the last other call; it never passes anything
+// else, so calls that depend on each other keep their order. A heavy
+// call already running is not stopped (wasm cannot be). Between calls
+// the worker yields (a message to itself), so calls posted meanwhile are
+// queued, and sorted, before the next one starts
+const HEAVY = new Set(["cut", "measure", "bandRatio", "regionSharp", "stripPrint",
+                       "streamFeed"]);
+const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation", "name",
+                      "printText", "printState", "display", "previewPrint",
+                      "previewDisplay", "previewPx"]);
+const waiting = [];
+let running = false;
+async function run() {
+  if (running) return;
+  running = true;
+  // the yield's channel, closed when the queue is empty (an open port
+  // would keep node's test driver alive)
+  const ch = new MessageChannel();
+  let wake = null;
+  ch.port1.onmessage = () => wake();
+  const tick = () => new Promise(y => { wake = y; ch.port2.postMessage(0); });
+  while (waiting.length) {
+    const { id, op, a } = waiting.shift();
+    try {
+      await ready;
+      const r = ops[op](...(a || []));
+      const t = r && (r.rgba || r.jpg || (r instanceof Uint8Array ? r : null));
+      self.postMessage({ id, r }, t ? [t.buffer] : []);
+    } catch (err) {
+      self.postMessage({ id, err: String(err && err.message || err) });
+    }
+    await tick();
+  }
+  ch.port1.close();
+  running = false;
+}
 self.onmessage = e => {
-  const { id, op, a } = e.data;
-  queue = queue.then(() => {
-    const r = ops[op](...(a || []));
-    const t = r && (r.rgba || r.jpg || (r instanceof Uint8Array ? r : null));
-    self.postMessage({ id, r }, t ? [t.buffer] : []);
-  }).catch(err => self.postMessage({ id, err: String(err && err.message || err) }));
+  let at = waiting.length;
+  if (JUMP.has(e.data.op))
+    while (at > 0 && HEAVY.has(waiting[at - 1].op)) at--;
+  waiting.splice(at, 0, e.data);
+  run();
 };

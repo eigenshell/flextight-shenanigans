@@ -31,12 +31,12 @@
  * libft's Dmax estimate (ft_estimate_dmax on today's optics limits) as
  * %.6f, or null without one.
  *
- *   ftweb_cli --tasks job strip kind focus|- lens|- map|- holder fill
- *             checked px...
+ *   ftweb_cli --tasks job strip kind lens|- map|- holder peek checked
+ *             px...
  *
  * The job (strip.job) planned with one px per frame (ftw_plan), then
- * ftw_tasks' JSON (focus: a strip.focus, -: none; lens: a focus.txt; map:
- * a focusmap.txt; holder, fill, checked: ftw_focusmap_use).
+ * ftw_tasks' JSON (lens: a focus.txt; map: a focusmap.txt; holder, peek,
+ * checked: ftw_focusmap_use).
  *
  *   ftweb_cli --keys job px frame...
  *
@@ -49,10 +49,18 @@
  * ftw_sweep_decide's JSON.
  *
  *   ftweb_cli --focusmap map|- holder holders|sweep bucket block offset
- *             date|pass bucket block date|calib ppi bin
+ *             date|offset bucket offset date|check bucket peak date|calib
+ *             ppi bin
  *
  * The focus map calls: the map's file loaded (-: empty), the holder
  * set (ftw_focusmap_use), then one call; its out printed.
+ *
+ *   ftweb_cli --edge map|- holder bucket along new window.raw
+ *
+ * The live edge check over a window's scan (window.raw, .cal, .txt):
+ * ftw_edge_begin (along: its first line, mm), the lines fed whole,
+ * ftw_edge_end, then ftw_edge_join (new: 0/1); both outs printed, one a
+ * line.
  *
  *   ftweb_cli --check cell ppi bin offset=score...
  *
@@ -61,6 +69,13 @@
  *   ftweb_cli --region x0 nx y0 ny window.raw
  *
  * ftw_region_sharpness's JSON on that region of the scan.
+ *
+ *   ftweb_cli --edit job.txt meta.txt add x y w h | split frame at |
+ *             merge frame | set snapshot.txt | box frame x y w h |
+ *             redetect old.txt
+ *
+ * The frame ops: one JSON line per op, the op's out, and a refusal ends it
+ * with exit 1.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -188,33 +203,22 @@ static int load_into(ftw* w, const char* path,
   return rc < 0 ? said(w) : 0;
 }
 
-/* --tasks job strip kind focus lens map holder fill checked px... */
+/* --tasks job strip kind lens map holder peek checked px... */
 static int tasks(ftw* w, int argc, char** argv) {
   double px[64];
-  size_t nf = 0;
-  char* focus = NULL;
-  int n = 0, i, rc;
-  if(argc < 10) return 2;
-  if(strcmp(argv[4], "-") != 0 && load_into(w, argv[4], ftw_lens)) return 1;
-  if(strcmp(argv[5], "-") != 0 && load_into(w, argv[5], ftw_focusmap_load)) {
+  int n = 0, i;
+  if(argc < 9) return 2;
+  if(strcmp(argv[3], "-") != 0 && load_into(w, argv[3], ftw_lens)) return 1;
+  if(strcmp(argv[4], "-") != 0 && load_into(w, argv[4], ftw_focusmap_load)) {
     return 1;
   }
-  if(ftw_focusmap_use(w, argv[6], atoi(argv[7]), atoi(argv[8])) < 0) {
+  if(ftw_focusmap_use(w, argv[5], atoi(argv[6]), atoi(argv[7])) < 0) {
     return said(w);
   }
   if(load_into(w, argv[0], ftw_job_load)) return 1;
-  for(i = 9; i < argc && n < 64; i++) px[n++] = atof(argv[i]);
+  for(i = 8; i < argc && n < 64; i++) px[n++] = atof(argv[i]);
   if(ftw_plan(w, px, n) < 0) return said(w);
-  if(strcmp(argv[3], "-") != 0) {
-    focus = load(argv[3], &nf);
-    if(!focus) {
-      fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[3]);
-      return 1;
-    }
-  }
-  rc = ftw_tasks(w, argv[1], argv[2], focus, nf);
-  free(focus);
-  if(rc < 0) return said(w);
+  if(ftw_tasks(w, argv[1], argv[2]) < 0) return said(w);
   printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
   return 0;
 }
@@ -294,8 +298,10 @@ static int focusmap(ftw* w, int argc, char** argv) {
   } else if(strcmp(argv[2], "sweep") == 0 && argc == 7) {
     rc = ftw_focusmap_sweep(w, atoi(argv[3]), atoi(argv[4]), atof(argv[5]),
                             atoi(argv[6]));
-  } else if(strcmp(argv[2], "pass") == 0 && argc == 6) {
-    rc = ftw_focusmap_pass(w, atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
+  } else if(strcmp(argv[2], "offset") == 0 && argc == 6) {
+    rc = ftw_focusmap_offset(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]));
+  } else if(strcmp(argv[2], "check") == 0 && argc == 6) {
+    rc = ftw_focusmap_check(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]));
   } else if(strcmp(argv[2], "calib") == 0 && argc == 5) {
     rc = ftw_focus_calibration(w, atof(argv[3]), atoi(argv[4]));
   } else {
@@ -307,6 +313,46 @@ static int focusmap(ftw* w, int argc, char** argv) {
   /* a cell's line ends in its own '\n' */
   printf("%.*s%s", (int)n, out, n > 0 && out[n - 1] == '\n' ? "" : "\n");
   return 0;
+}
+
+/* --edge map holder bucket along new window.raw */
+static int edge(ftw* w, int argc, char** argv) {
+  char path[1024];
+  size_t nr, nc, nm;
+  void *raw, *cal, *meta;
+  int rc = -1;
+  if(argc != 6) return 2;
+  if(strcmp(argv[0], "-") != 0 && load_into(w, argv[0], ftw_focusmap_load)) {
+    return 1;
+  }
+  if(ftw_focusmap_use(w, argv[1], 0, 0) < 0) return said(w);
+  raw = load(argv[5], &nr);
+  snprintf(path, sizeof path, "%s.cal", argv[5]);
+  cal = load(path, &nc);
+  snprintf(path, sizeof path, "%s.txt", argv[5]);
+  meta = load(path, &nm);
+  if(raw &&
+     cal &&
+     meta &&
+     ftw_edge_begin(w, atoi(argv[2]), cal, nc, meta, nm, atof(argv[3]), NULL,
+                    0) == 0 &&
+     ftw_edge_lines(w, raw, nr) >= 0) {
+    printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
+    rc = ftw_edge_end(w);
+  }
+  if(rc >= 0) {
+    printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
+    rc = ftw_edge_join(w, atoi(argv[4]));
+  }
+  if(rc >= 0) printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
+  free(raw);
+  free(cal);
+  free(meta);
+  if(!raw || !cal || !meta) {
+    fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[5]);
+    return 1;
+  }
+  return rc < 0 ? said(w) : 0;
 }
 
 /* --check cell ppi bin offset=score... */
@@ -367,16 +413,121 @@ static void usage(void) {
           "\n"
           "       ftweb_cli --resolutions ppi...\n"
           "       ftweb_cli --dmax ppi\n"
-          "       ftweb_cli --tasks job strip kind focus|- lens|- map|- holder"
-          " fill checked px...\n"
+          "       ftweb_cli --tasks job strip kind lens|- map|- holder"
+          " peek checked px...\n"
           "       ftweb_cli --keys job px frame...\n"
           "       ftweb_cli --sweep n ppi bin offset=score|offset@crop.raw"
           "...\n"
           "       ftweb_cli --focusmap map|- holder holders|sweep b k o d"
-          "|pass b k d|calib ppi bin\n"
+          "|offset b o d|check b p d|calib ppi bin\n"
+          "       ftweb_cli --edge map|- holder bucket along new window.raw\n"
           "       ftweb_cli --check cell ppi bin offset=score...\n"
           "       ftweb_cli --region x0 nx y0 ny window.raw\n"
+          "       ftweb_cli --edit job meta add x y w h|split f at|"
+          "merge f|set snapshot|box f x y w h|redetect old\n"
           "       ftweb_cli --version\n");
+}
+
+/* the crop's out is the job text: one JSON line {"text":...} of it */
+static void print_text_json(const char* text, size_t n) {
+  size_t i;
+  printf("{\"text\":\"");
+  for(i = 0; i < n; i++) {
+    switch(text[i]) {
+      case '"':
+      case '\\':
+        printf("\\%c", text[i]);
+        break;
+      case '\n':
+        printf("\\n");
+        break;
+      default:
+        putchar(text[i]);
+        break;
+    }
+  }
+  printf("\"}\n");
+}
+
+/* the frame ops: ftweb_cli --edit job.txt meta.txt add x y w h |
+ * split frame at | merge frame | set snapshot.txt | box frame x y w h |
+ * redetect old.txt (the loaded job is the fresh detection); one JSON line
+ * per op, the op's out, and a refusal ends it with exit 1 */
+static int edit(ftw* w, int argc, char** argv) {
+  size_t nj, nm, ns;
+  char* job = load(argv[0], &nj);
+  char* meta = load(argv[1], &nm);
+  int i, rc = 0;
+  if(!job || !meta || ftw_job_load(w, job, nj)) {
+    fprintf(stderr, "ftweb_cli: %s: %s\n", job ? argv[1] : argv[0],
+            job && meta ? ftw_error(w) : "cannot read");
+    free(job);
+    free(meta);
+    return 1;
+  }
+  free(job);
+  for(i = 2; i < argc && rc == 0; i++) {
+    const char* op = argv[i];
+    int is_text = 0;
+    if(strcmp(op, "add") == 0 && i + 4 < argc) {
+      double box[4];
+      box[0] = atof(argv[++i]);
+      box[1] = atof(argv[++i]);
+      box[2] = atof(argv[++i]);
+      box[3] = atof(argv[++i]);
+      rc = ftw_frame_add(w, box, meta, nm);
+    } else if(strcmp(op, "split") == 0 && i + 2 < argc) {
+      int frame = atoi(argv[++i]);
+      double at = atof(argv[++i]);
+      rc = ftw_frame_split(w, frame, at, meta, nm);
+    } else if(strcmp(op, "merge") == 0 && i + 1 < argc) {
+      rc = ftw_frame_merge(w, atoi(argv[++i]), meta, nm);
+    } else if(strcmp(op, "set") == 0 && i + 1 < argc) {
+      char* snapshot = load(argv[++i], &ns);
+      if(snapshot) {
+        rc = ftw_frames_set(w, snapshot, ns);
+      } else {
+        fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[i]);
+        rc = 2;
+      }
+      free(snapshot);
+    } else if(strcmp(op, "box") == 0 && i + 5 < argc) {
+      int frame = atoi(argv[++i]);
+      double box[4];
+      box[0] = atof(argv[++i]);
+      box[1] = atof(argv[++i]);
+      box[2] = atof(argv[++i]);
+      box[3] = atof(argv[++i]);
+      rc = ftw_frame_box(w, frame, box, meta, nm);
+      is_text = 1;
+    } else if(strcmp(op, "redetect") == 0 && i + 1 < argc) {
+      char* old = load(argv[++i], &ns);
+      if(old) {
+        rc = ftw_frames_redetect(w, old, ns, meta, nm);
+      } else {
+        fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[i]);
+        rc = 2;
+      }
+      free(old);
+    } else {
+      /* 2: the command line is wrong (an error already said) */
+      fprintf(stderr, "ftweb_cli: --edit: bad op %s\n", op);
+      rc = 2;
+    }
+    if(rc < 0) {
+      /* an op's refusal is -1: the message, and the exit code the tests
+       * read (0 or 1) */
+      fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+      rc = 1;
+    }
+    if(rc == 0 && is_text) {
+      print_text_json((const char*)ftw_out(w), ftw_out_len(w));
+    } else if(rc == 0) {
+      printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
+    }
+  }
+  free(meta);
+  return rc ? 1 : 0;
 }
 
 int main(int argc, char** argv) {
@@ -412,11 +563,13 @@ int main(int argc, char** argv) {
                   strcmp(argv[1], "--sweep") == 0 ||
                   strcmp(argv[1], "--focusmap") == 0 ||
                   strcmp(argv[1], "--check") == 0 ||
+                  strcmp(argv[1], "--edge") == 0 ||
                   strcmp(argv[1], "--region") == 0)) {
     rc = strcmp(argv[1], "--tasks") == 0      ? tasks(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--keys") == 0     ? keys(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--focusmap") == 0 ? focusmap(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--check") == 0    ? check(w, argc - 2, argv + 2)
+         : strcmp(argv[1], "--edge") == 0     ? edge(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--region") == 0   ? region(w, argc - 2, argv + 2)
                                               : sweep(w, argc - 2, argv + 2);
     if(rc == 2) usage();
@@ -436,6 +589,11 @@ int main(int argc, char** argv) {
     printf("\n");
     ftw_free(w);
     return 0;
+  }
+  if(argc > 3 && strcmp(argv[1], "--edit") == 0) {
+    rc = edit(w, argc - 2, argv + 2);
+    ftw_free(w);
+    return rc;
   }
   for(i = 1; i < argc; i++) {
     if(strcmp(argv[i], "--print") == 0 && i + 1 < argc)

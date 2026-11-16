@@ -35,7 +35,7 @@ typedef enum ft_film {
   FT_FILM_SLIDE
 } ft_film;
 
-/* How much of a full frame a detected frame covers. */
+/* What kind of frame it is. */
 typedef enum ft_frame_type {
   /* a whole frame */
   FT_FRAME_FULL,
@@ -44,7 +44,12 @@ typedef enum ft_frame_type {
   /* a panorama: longer than a full frame */
   FT_FRAME_PANORAMA,
   /* a frame cut off by the strip's end */
-  FT_FRAME_PARTIAL
+  FT_FRAME_PARTIAL,
+  /* drawn, split or merged by the user: the detector never classifies it
+   * again */
+  FT_FRAME_USER,
+  /* the number of types; not a type */
+  FT_FRAME_TYPE_COUNT
 } ft_frame_type;
 
 /* How the focus is set for a strip. */

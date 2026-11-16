@@ -74,6 +74,51 @@ int main(void) {
   CHECK(b.frames[0].bin == 0 &&
         ft_get_frame_bin(&b.frames[0]) == 2); /* fastest */
 
+  /* the fifth type: written and read back as "user" */
+  a.frames[0].type = FT_FRAME_USER;
+  f = tmpfile();
+  CHECK(ft_write_job(&a, f) == 0);
+  rewind(f);
+  CHECK(ft_read_job(&b, f, &e) == 0);
+  fclose(f);
+  CHECK(b.frames[0].type == FT_FRAME_USER);
+  {
+    char text[8192];
+    size_t n = ft_format_job(&a, text, sizeof text);
+    CHECK(n < sizeof text && strstr(text, "type = user\n") != NULL);
+    CHECK(ft_parse_job(&b, text, n, &e) == 0);
+    CHECK(b.frames[0].type == FT_FRAME_USER);
+  }
+
+  /* next_frame round trip: the highest + 1 for an old file, and never
+   * below a number in use */
+  a.frames[0].type = FT_FRAME_FULL;
+  a.next_frame = 9;
+  {
+    char text[8192];
+    size_t n = ft_format_job(&a, text, sizeof text);
+    CHECK(n < sizeof text && strstr(text, "next_frame = 9\n") != NULL);
+    CHECK(ft_parse_job(&b, text, n, &e) == 0);
+    CHECK(b.next_frame == 9);
+  }
+  a.next_frame = 0;
+  {
+    char text[8192];
+    size_t n = ft_format_job(&a, text, sizeof text);
+    CHECK(strstr(text, "next_frame") == NULL);
+    CHECK(ft_parse_job(&b, text, n, &e) == 0);
+    CHECK(b.next_frame == 3); /* frames 1 and 2 */
+  }
+  {
+    /* a file that names a number in use: the one past it */
+    char text[] =
+      "[strip]\nholder = 24x217\nnext_frame = 1\n"
+      "\n[frame 4]\ntype = full\ninclude = yes\nppi = 2000\n"
+      "window = 4.000 1.600 36.000 24.400\n";
+    CHECK(ft_parse_job(&b, text, strlen(text), &e) == 0);
+    CHECK(b.next_frame == 5);
+  }
+
   /* bin: per-frame optics; written, read back, options listed */
   {
     char buf[4096];

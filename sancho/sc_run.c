@@ -377,6 +377,10 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
          ft_read_big_endian32(descriptor, LENS_OFFSET),
          (unsigned)descriptor[SC_LAMP_OFFSET]);
 
+  if(sinks->scan_begin != NULL &&
+     sinks->scan_begin(sinks->context, descriptor, result) != 0) {
+    return -1;
+  }
   sc_say(message, SC_MESSAGE_OUT, "page burst\n");
   read_page_burst(message);
   read_faulty_pixels(sinks, message);

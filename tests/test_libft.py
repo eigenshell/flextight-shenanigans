@@ -251,8 +251,11 @@ def test_server_build_bat_links(tmp_path):
              _make_list(sancho, "SANCHO_HOST_UNITS"))
     win = {FTIO / "io_scsi_win.c", FTIO / "io_host_win.c"}
     libft_src = _make_list(LIBFT, "SRC")
+    # Windows has no network output: net_win.c refuses for net.c
+    server = (_make_list(SERVER, "SRC") - {SERVER / "net.c"}) | \
+        {SERVER / "net_win.c"}
     _assert_same("sancho/server/build.bat", bat - libft_src,
-                 _make_list(SERVER, "SRC") | units | win)
+                 server | units | win)
     # the units ftwebd's link pulls, and those every Sancho unit on the
     # line needs (a .c on the line is linked whole, used or not)
     _assert_same("sancho/server/build.bat", bat & libft_src,

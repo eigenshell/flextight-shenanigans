@@ -59,7 +59,8 @@ typedef struct ft_share_frame {
 typedef struct ft_share_options {
   /* the long side, pixels; FT_SHARE_TARGET_PIXELS */
   double target_pixels;
-  /* half frames at the full frame's ppi */
+  /* every frame scans at the strip's ppi (a full frame's 36 mm price):
+   * the strip key hf_half_res, its name kept for the files that have it */
   bool half_frames_at_full_frame_ppi;
   /* FT_SHARE_MARGIN_MM */
   double margin_mm;
@@ -97,14 +98,14 @@ typedef struct ft_share_estimate {
 /* The default options for a holder of scan_length_mm. */
 void ft_init_share_options(ft_share_options* options, double scan_length_mm);
 
-/* The long side the target is pinned to: max(length, width); half frames
- * at the full frame's ppi count as FT_SHARE_FULL_FRAME_LONG_MM. */
+/* The long side the target is pinned to: max(length, width), or 36 mm (a
+ * full frame's) for every frame when every frame scans at the strip's ppi
+ * (hf_half_res). */
 double ft_get_share_long_side_mm(const ft_share_frame* frame,
-                                 bool half_frames_at_full_frame_ppi);
+                                 bool every_frame_at_strip_ppi);
 
-/* The pixels wanted on the frame's own long side: the target, or for a
- * half frame at the full frame's ppi, target x long /
- * FT_SHARE_FULL_FRAME_LONG_MM. */
+/* The pixels wanted on the frame's own long side: the target, or
+ * target x own long / 36 mm when every frame scans at the strip's ppi. */
 double ft_get_share_target_pixels(const ft_share_frame* frame,
                                   const ft_share_options* options);
 

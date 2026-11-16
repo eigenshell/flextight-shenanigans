@@ -9,7 +9,7 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_focus.c core/ft_focus_text.c core/ft_focus_io.c core/ft_plan.c \
   core/ft_preview.c core/ft_maint.c core/ft_upload.c core/ft_progress.c \
   core/ft_image.c core/ft_job.c core/ft_job_io.c core/ft_text.c core/ft_stats.c \
-  core/ft_focusmap.c
+  core/ft_focusmap.c core/ft_edgeband.c
 CODEC = codec/ft_zip.c codec/ft_png.c codec/ft_tiff_ifd.c codec/ft_tiff.c codec/ft_dng.c \
   codec/ft_dng_io.c codec/ft_jpeg.c codec/ft_jpeg_io.c codec/ft_icc.c codec/ft_output.c codec/ft_out.c
 SCIENCE = science/ft_calib.c science/ft_detect.c science/ft_stream.c \
@@ -56,4 +56,5 @@ WEB = core/ft.o $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \
       science/ft_calib.o science/ft_develop.o science/ft_detect.o \
       core/ft_preview.o plan/ft_share_print.o science/ft_stream_detect.o \
       plan/ft_job_window.o plan/ft_detail_job.o plan/ft_share_job.o \
-      science/ft_sharpness.o core/ft_focusmap.o science/ft_focus_check.o
+      science/ft_sharpness.o core/ft_focusmap.o science/ft_focus_check.o \
+      core/ft_edgeband.o

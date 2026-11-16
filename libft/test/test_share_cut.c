@@ -213,6 +213,16 @@ int main(void) {
     CHECK(m.frames[1].index == 4 && m.frames[1].type == FT_FRAME_HALF);
     CHECK_NEAR(m.frames[1].along_start_mm, 60, 1e-9);
     CHECK_NEAR(m.frames[1].width_mm, 24, 1e-9);
+    /* the fifth type word, through a window's share_frame line */
+    {
+      char text[256];
+      ft_share_metadata window;
+      snprintf(text, sizeof text,
+               "ppi=1729\npx=666\nx=2\ny=0\nbin=1\nshare=2000\n"
+               "hf_half_res=1\nshare_frame=7 user 4.000 36.000 1.600 24.400\n");
+      CHECK(ft_parse_share_metadata(text, strlen(text), &window, &e) == 0);
+      CHECK(window.frame_count == 1 && window.frames[0].type == FT_FRAME_USER);
+    }
     /* each required key */
     {
       static const char* req[] = {
@@ -384,5 +394,41 @@ int main(void) {
       CHECK(ft_format_share_sidecar(NULL, 0, &m, &c) == len);
     }
   }
+
+  /* every frame at the strip's ppi (hf_half_res): the target is the
+   * planned frame's own long side / 36, not the detected box's. The
+   * window's film is 24 mm across; the plan's half frames are 20 mm
+   * across (a crop): 800 x 20 / 36 px on the box's long side */
+  memset(&w, 0, sizeof w);
+  w.ppi = 1050;
+  w.bin = 2;
+  w.y0_mm = 38;
+  w.len_mm = 41;
+  w.x0_mm = 1.0;
+  w.w_mm = 31;
+  w.nfr = 2;
+  w.fy0[0] = 41.5;
+  w.flen[0] = 18;
+  w.fy0[1] = 60.5;
+  w.flen[1] = 18;
+  synth_window(&w, &s);
+  CHECK(s.raw != NULL);
+  meta_for(&w, &s, 800, &m);
+  m.half_frames_at_full_frame_ppi = 1;
+  add_frame(&m, 4, FT_FRAME_HALF, 40, 18);
+  add_frame(&m, 5, FT_FRAME_HALF, 59, 18);
+  m.frames[0].width_mm = 20;
+  m.frames[1].width_mm = 20;
+  CHECK(ft_cut_share_frames(s.raw, s.lines, s.cal, s.cal_lines, NULL, 0, NULL,
+                            &m, &r, &e) == 0);
+  CHECK(r.frame_count == 2);
+  for(i = 0; i < (int)r.frame_count; i++) {
+    const ft_share_cut_frame* c = &r.frames[i];
+    CHECK(!c->is_estimated);
+    CHECK_NEAR(c->box[3], 24 * w.ppi / 25.4, 0.3 * w.ppi / 25.4);
+    CHECK_NEAR(c->export_scale, 800.0 * 20 / 36 / c->box[3], 1e-9);
+  }
+  ft_free_share_cut(&r);
+  synth_window_free(&s);
   return TEST_DONE();
 }

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import zipfile
 from pathlib import Path
@@ -420,7 +421,8 @@ def test_wasm_module_imports_and_exports(wasm):
     assert {i["name"] for i in imports} == WASM_IMPORTS
     for name in ("ftw_new", "ftw_cut", "ftw_measure", "ftw_jpeg",
                  "ftw_display", "ftw_zip", "ftw_alloc", "ftw_dof95",
-                 "memory"):
+                 "ftw_frame_add", "ftw_frame_split", "ftw_frame_merge",
+                 "ftw_frames_set", "ftw_frames_redetect", "memory"):
         assert name in exports
     assert wasm[0].stat().st_size < 400_000       # light: ~200 KB
 
@@ -491,23 +493,20 @@ def cli_out(tools, *args):
     return r.stdout
 
 
-def cli_tasks(tools, tmp_path, focus=None, kind="share", strip="webtest",
-              fmap=None, holder="24x217-a", fill=0, checked=0):
-    f = m = "-"
-    if focus is not None:
-        f = tmp_path / "strip.focus"
-        f.write_text(focus)
+def cli_tasks(tools, tmp_path, kind="share", strip="webtest", fmap=None,
+              holder="24x217-a", peek=0, checked=0):
+    m = "-"
     if fmap is not None:
         m = map_file(tmp_path, fmap)
-    return json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, strip, kind, f,
-                              "-", m, holder, fill, checked, *SIZES))
+    return json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, strip, kind,
+                              "-", m, holder, peek, checked, *SIZES))
 
 
 @needs_cc
 def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
     """the plan's windows as ftwebd's task bodies (body.c's keys, in
     body_write_task's order), integer um, a 5-crop sweep with nothing
-    saved; names stable for the same window; the share keys for the cut"""
+    measured; names stable for the same window; the share keys for the cut"""
     got = cli_tasks(tools, tmp_path)
     assert [t["name"] for t in got] == \
         ["w01.02_h7c3c0632", "w03_hda0e3130", "w05_h42b00719"]
@@ -515,8 +514,8 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
     # 4.0 - 2.0 margin to frame 2's 78.0 + 2.0 (2.000 + 78.000 mm), across
     # the CCD's reach at 1729 ppi clipped to the holder's 0..32 mm less
     # FT_JOB_EDGE_MM 0.01 each side (0.010 + 31.980 mm). ppi: the
-    # planner's 1729.x rounded (test_page pins 1729). Focus: nothing
-    # saved -> 5 crops centred on the curve, ft_get_share_focus_step at
+    # planner's 1729.x rounded (test_page pins 1729). Focus: never
+    # measured -> 5 crops centred on the curve, ft_get_share_focus_step at
     # scale 1729: DOF95 = 980 (1 + m) / m^2, m = 3.4799e-4 x 1729 =
     # 0.60167 -> 4336; / 2 = 2168 -> to 50: 2150. The crop: frame 1's
     # 1 mm band at its centre along (4 + 36 / 2 = 22.0 -> 21.5 + 1.0),
@@ -542,38 +541,6 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
     # archive: the same windows as archive tasks
     arc = cli_tasks(tools, tmp_path, kind="archive")
     assert [t["task"]["kind"] for t in arc] == ["archive"] * 3
-
-
-@needs_cc
-def test_engine_tasks_focus_from_strip_focus(tools, tmp_path):
-    """cli_scan_share's rule on the strip's saved offset: carried as
-    {offset} at a scale up to 1.25 x the saved one, a 3-crop sweep
-    centred on it above, clamped inside +-4000 steps"""
-    # saved at scale 1729: window 1 (1729) and window 2 (2117 <= 1.25 x
-    # 1729 = 2161.25) carry -620, no crops
-    got = cli_tasks(tools, tmp_path, "offset = -620\nscale = 1729\n"
-                    "when = 2026-11-14T10:00:00\n")
-    assert [t["task"]["focus"] for t in got] == [{"offset": -620}] * 3
-    assert [t["n"] for t in got] == [0, 0, 0]
-    # saved at 1600: 1.25 x 1600 = 2000; window 2 (2117) is above: 3
-    # crops 1550 apart centred on -620: -2170, -620, 930
-    got = cli_tasks(tools, tmp_path, "offset = -620\nscale = 1600\n")
-    assert got[0]["task"]["focus"] == {"offset": -620}
-    assert got[1]["task"]["focus"]["sweep"] == [-2170, -620, 930]
-    assert got[1]["n"] == 3
-    # centred on 3500 the sweep would end at 5050: moved inside +4000
-    # (FT_BRACKET_MAX_STEPS; the span 3100 is less): 900, 2450, 4000
-    got = cli_tasks(tools, tmp_path, "offset = 3500\nscale = 1600\n")
-    assert got[1]["task"]["focus"]["sweep"] == [900, 2450, 4000]
-    # half a saved focus is refused, not taken as none
-    (tmp_path / "half").write_text("offset = -620\n")
-    r = subprocess.run([str(tools[1]), "--tasks", str(PREVIEW_JOB), "s",
-                        "share", str(tmp_path / "half"), "-", "-",
-                        "24x217-a", "0", "0", *map(str, SIZES)],
-                       capture_output=True, text=True)
-    assert r.returncode == 1
-    assert r.stderr == ("ftweb_cli: strip.focus: needs offset and scale "
-                        "together\n")
 
 
 @needs_cc
@@ -674,12 +641,12 @@ def test_engine_sweep_scores_the_crops(tools, tmp_path):
         "flat response (0.0000..0.0000): no usable peak"
 
 
-# --- the focus map (spec 2026-11-14): ftw_focusmap_*, through ftweb_cli.
-# Cells: holder 24x217-a, bucket 1750 (1729 ppi) block 8 and bucket 2100
-# (2117 ppi) block 19: windows 1 and 2 of preview.job (see below).
-MAP_A = ("# focusmap 1\n"
-         "24x217-a 1750 8 -620 3 20261101\n"
-         "24x217-a 2100 19 450 1 20261101\n")
+# --- the focus map (specs 2026-11-14, 2026-11-16): ftw_focusmap_*, through
+# ftweb_cli. Offsets: holder 24x217-a at bucket 1750 (1729 ppi: windows 1
+# and 3 of preview.job) and 2100 (2117 ppi: window 2).
+MAP_A = ("# focusmap 2\n"
+         "24x217-a 1750 offset -620 3 20261101\n"
+         "24x217-a 2100 offset 450 1 20261101\n")
 
 
 def map_file(tmp_path, text, name="focusmap.txt"):
@@ -690,20 +657,27 @@ def map_file(tmp_path, text, name="focusmap.txt"):
 
 @needs_cc
 def test_engine_focusmap_records(tools, tmp_path):
-    """the holders in the map; a sweep's peak (conf 1, today) and a passed
-    check (conf + 1) as the line the page PUTs; refusals"""
+    """the holders in the map; an archive sweep's peak as its cell (conf
+    1, today); a share sweep's peak as the holder + bucket's offset (conf
+    1) and a passed peek's (its peak rounded, conf + 1) as the line the
+    page PUTs; refusals"""
     m = map_file(tmp_path, MAP_A + "24x217-b 4000 3 10 1 20261101\n")
     assert json.loads(cli_out(tools, "--focusmap", m, "x", "holders")) == \
         ["24x217-a", "24x217-b"]
-    assert cli_out(tools, "--focusmap", m, "24x217-a", "sweep", 1750, 34,
-                   -410, 20261114) == "24x217-a 1750 34 -410 1 20261114\n"
-    assert cli_out(tools, "--focusmap", m, "24x217-a", "pass", 1750, 8,
-                   20261114) == "24x217-a 1750 8 -620 4 20261114\n"
+    assert cli_out(tools, "--focusmap", m, "24x217-a", "sweep", 6300, 34,
+                   -410, 20261114) == "24x217-a 6300 34 -410 1 20261114\n"
+    assert cli_out(tools, "--focusmap", m, "24x217-a", "offset", 1750,
+                   -410, 20261116) == \
+        "24x217-a 1750 offset -410 1 20261116\n"
+    # MAP_A's 1750 offset (conf 3): the peak -261.5 rounds away from zero
+    assert cli_out(tools, "--focusmap", m, "24x217-a", "check", 1750,
+                   -261.5, 20261116) == \
+        "24x217-a 1750 offset -262 4 20261116\n"
     r = subprocess.run([str(tools[1]), "--focusmap", str(m), "24x217-a",
-                        "pass", "1750", "9", "20261114"],
+                        "check", "3000", "-261.5", "20261116"],
                        capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
-        (1, "ftweb_cli: focus map: no measured cell there\n")
+        (1, "ftweb_cli: focus map: no offset stored at that scale\n")
     r = subprocess.run([str(tools[1]), "--focusmap", "-", "a b", "holders"],
                        capture_output=True, text=True)
     assert r.stderr == ("ftweb_cli: focus map: a holder id is 1..31 of "
@@ -712,7 +686,7 @@ def test_engine_focusmap_records(tools, tmp_path):
     r = subprocess.run([str(tools[1]), "--focusmap", str(bad), "a",
                         "holders"], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
-        (1, "ftweb_cli: focusmap: the first line is not # focusmap 1\n")
+        (1, "ftweb_cli: focusmap: the first line is not # focusmap 2\n")
 
 
 @needs_cc
@@ -741,109 +715,156 @@ def test_engine_focus_calibration(tools, tmp_path):
 
 @needs_cc
 def test_engine_tasks_from_the_focus_map(tools, tmp_path):
-    """spec 2, 4, 5: a window's offset from the cell at its centre block
-    (holder x bucket x block); the strip's first window a 3-crop check
-    around its cell (once per strip); an empty or suspect cell a 5-crop
-    sweep; a bucket where this holder has no cell: today's strip.focus
-    rule (decision 4)"""
+    """spec 2026-11-16, rules 1 and 2: a window scans at its holder +
+    bucket's offset, no crops; the peek switch on: the strip's first
+    window (not yet checked) a 3-crop check around it; a holder + bucket
+    never measured: the 5-crop sweep from 0, peek or not"""
     got = cli_tasks(tools, tmp_path, fmap=MAP_A)
-    # window 1 (frames 1, 2): 1729 ppi -> bucket 50 x round(34.58) =
-    # 1750; along 2.0 + 78.0 mm -> centre 41.0 -> block 8 (40..45 mm).
-    # Its crop sits in block 8 on an included frame, as near 41.0 as a
-    # 1 mm band fits: frame 1 (4..40) misses the block, frame 2 (42..78)
-    # covers 42..45 -> centre clamped to 42.5 -> y 42.000 + 1.000. Cell
-    # -620: 3 crops 2150 apart around it (inside +-4300): -2770, -620,
-    # 1530
+    # windows 1 and 3: 1729 ppi -> 50 x round(34.58) = 1750; window 2:
+    # 2117 -> 2100
+    assert [t["task"]["focus"] for t in got] == \
+        [{"offset": -620}, {"offset": 450}, {"offset": -620}]
+    assert [(t["source"], t["bucket"], t["n"], t["scan"]) for t in got] == \
+        [("offset", 1750, 0, -620), ("offset", 2100, 0, 450),
+         ("offset", 1750, 0, -620)]
+    # the peek: window 1, 3 crops 2150 apart around -620 (inside +-4300)
+    # on frame 1's centre band (4 + 36 / 2 = 22.0 -> 21.5 + 1.0)
+    got = cli_tasks(tools, tmp_path, fmap=MAP_A, peek=1)
     assert got[0]["task"]["focus"] == {
         "sweep": [-2770, -620, 1530],
-        "crop": {"x": 1600, "y": 42000, "w": 24400, "h": 1000}}
-    assert {k: got[0][k] for k in ("source", "bucket", "block", "crop_block",
-                                    "n", "cell", "scan", "curl")} == \
-        {"source": "check", "bucket": 1750, "block": 8, "crop_block": 8,
-         "n": 3, "cell": -620, "scan": -620, "curl": 0}
-    # window 2 (frame 3, 2117 ppi -> 2100): along 78 + 40 -> centre 98 ->
-    # block 19: its cell, no crops
-    assert got[1]["task"]["focus"] == {"offset": 450}
-    assert (got[1]["source"], got[1]["bucket"], got[1]["block"],
-            got[1]["n"], got[1]["scan"]) == ("map", 2100, 19, 0, 450)
-    # window 3 (frame 5, 1729 -> 1750): centre 174 -> block 34, no cell:
-    # the 5-crop sweep on the curve, its crop in block 34 (frame 5's
-    # 156..192 holds 173.5 + 1.0)
-    assert got[2]["task"]["focus"] == {
-        "sweep": [-4300, -2150, 0, 2150, 4300],
-        "crop": {"x": 1600, "y": 173500, "w": 24400, "h": 1000}}
-    assert (got[2]["source"], got[2]["crop_block"], got[2]["n"]) == \
-        ("sweep", 34, 5)
-    # the strip already checked: window 1 carries its cell
-    got = cli_tasks(tools, tmp_path, fmap=MAP_A, checked=1)
-    assert got[0]["task"]["focus"] == {"offset": -620}
-    assert got[0]["source"] == "map"
-    # another holder has no cell anywhere: today's rule for every window
-    # (nothing saved: 5-crop sweeps, the old crop at frame 1's centre)
-    got = cli_tasks(tools, tmp_path, fmap=MAP_A, holder="24x217-b")
-    assert [t["source"] for t in got] == ["sweep"] * 3
-    assert got[0]["task"]["focus"]["crop"]["y"] == 21500
-    # a cell at 2100 only: windows 1 and 3 (1750) carry strip.focus
-    # (saved at 1729: within 1.25 x), window 2 its cell
-    got = cli_tasks(tools, tmp_path, "offset = -300\nscale = 1729\n",
-                    fmap="# focusmap 1\n24x217-a 2100 19 450 1 20261101\n")
-    assert [t["source"] for t in got] == ["strip", "map", "strip"]
-    assert [t["task"]["focus"] for t in got] == \
-        [{"offset": -300}, {"offset": 450}, {"offset": -300}]
-    # a suspect cell is empty: a sweep (in the centre block's crop)
+        "crop": {"x": 1600, "y": 21500, "w": 24400, "h": 1000}}
+    assert (got[0]["source"], got[0]["n"], got[0]["scan"]) == \
+        ("check", 3, -620)
+    assert [t["source"] for t in got[1:]] == ["offset", "offset"]
+    # the strip already checked: no peek
+    got = cli_tasks(tools, tmp_path, fmap=MAP_A, peek=1, checked=1)
+    assert [t["source"] for t in got] == ["offset"] * 3
+    # another holder, never measured: the 5-crop sweeps, peek or not
+    for peek in (0, 1):
+        got = cli_tasks(tools, tmp_path, fmap=MAP_A, holder="24x217-b",
+                        peek=peek)
+        assert [(t["source"], t["n"]) for t in got] == [("sweep", 5)] * 3
+        assert got[0]["task"]["focus"]["sweep"] == \
+            [-4300, -2150, 0, 2150, 4300]
+        assert "scan" not in got[0]
+    # 2100 measured only: windows 1 and 3 sweep, window 2 its offset
     got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 1\n24x217-a 1750 8 -620 0 20261101\n")
-    assert (got[0]["source"], got[0]["n"]) == ("sweep", 5)
-    assert got[0]["task"]["focus"]["crop"]["y"] == 42000
+                    fmap="# focusmap 2\n24x217-a 2100 offset 450 1 "
+                         "20261101\n")
+    assert [t["source"] for t in got] == ["sweep", "offset", "sweep"]
+    # the peek near the reach: 3 crops around 3500 moved inside +-4300
+    got = cli_tasks(tools, tmp_path, peek=1,
+                    fmap="# focusmap 2\n24x217-a 1750 offset 3500 1 "
+                         "20261101\n")
+    assert got[0]["task"]["focus"]["sweep"] == [0, 2150, 4300]
+    # archive mode's cells are no offset: a sweep
+    got = cli_tasks(tools, tmp_path,
+                    fmap="# focusmap 2\n24x217-a 1750 8 -620 3 20261101\n")
+    assert [t["source"] for t in got] == ["sweep", "sweep", "sweep"]
+    # a version 1 map: each holder + bucket's cells -> their median
+    # (-620, -400, 100: -400; the suspect 9000 out)
+    got = cli_tasks(tools, tmp_path,
+                    fmap="# focusmap 1\n24x217-a 1750 8 -620 3 20261101\n"
+                         "24x217-a 1750 20 -400 1 20261101\n"
+                         "24x217-a 1750 30 100 1 20261101\n"
+                         "24x217-a 1750 31 9000 0 20261101\n")
+    assert [got[0]["task"]["focus"], got[2]["task"]["focus"]] == \
+        [{"offset": -400}, {"offset": -400}]
+    assert got[1]["source"] == "sweep"
     # a bad holder id: refused
     r = subprocess.run([str(tools[1]), "--tasks", str(PREVIEW_JOB), "s",
-                        "share", "-", "-", "-", "a b", "0", "0",
+                        "share", "-", "-", "a b", "0", "0",
                         *map(str, SIZES)], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
         (1, "ftweb_cli: focus map: a holder id is 1..31 of A-Z a-z 0-9 . _ "
             "-\n")
 
 
-MAP_BOW = ("# focusmap 1\n24x217-a 1750 2 124 1 20261101\n"
-           "24x217-a 1750 20 -200 1 20261101\n"
-           "24x217-a 1750 40 200 1 20261101\n")
-
-
 @needs_cc
-def test_engine_tasks_fill_gaps(tools, tmp_path):
-    """the "fill gaps" setting (off by default): an empty block inside
-    the measured span gets the bow fit, marked "fill"; never a check"""
-    got = cli_tasks(tools, tmp_path, fmap=MAP_BOW)
-    assert [t["source"] for t in got] == ["sweep", "sweep", "sweep"]
-    got = cli_tasks(tools, tmp_path, fmap=MAP_BOW, fill=1)
-    # y = (b - 20)^2 - 200 through blocks 2, 20, 40: block 8 -> -56,
-    # block 34 -> -4; window 2 (bucket 2100, no cell): today's rule
-    assert [t["source"] for t in got] == ["fill", "sweep", "fill"]
-    assert got[0]["task"]["focus"] == {"offset": -56}
-    assert got[2]["task"]["focus"] == {"offset": -4}
+def test_engine_peek_skips_a_window_without_room(tools, tmp_path):
+    """a window with no room for a focus crop (frames 1 and 2 cut to
+    1 mm across, under FT_FOCUS_W_MIN_MM 2) scans at its stored offset
+    rather than "none", and the peek moves to the first window with
+    room (window 2); never measured and no room: none"""
+    job = tmp_path / "narrow.job"
+    job.write_text(PREVIEW_JOB.read_text()
+                   .replace("window = 4.000 1.600 36.000 24.400",
+                            "window = 4.000 1.600 36.000 1.000")
+                   .replace("window = 42.000 1.600 36.000 24.400",
+                            "window = 42.000 1.600 36.000 1.000"))
 
-
-@needs_cc
-def test_engine_tasks_curl(tools, tmp_path):
-    """measured cells inside one window more than DOF95 / 2 apart: the
-    curl warning; the centre cell still used. DOF95 at the bucket's scale,
-    bin 1 (decision 6): 1750 -> 4252 / 2 = 2126, not the window's 1729
-    (2168)"""
-    got = cli_tasks(tools, tmp_path, checked=1,
-                    fmap="# focusmap 1\n24x217-a 1750 1 -300 1 20261101\n"
-                         "24x217-a 1750 8 -620 1 20261101\n"
-                         "24x217-a 1750 15 1600 1 20261101\n")
-    # window 1 covers blocks 0 (from 2.0 mm) .. 15 (to 80.0 mm): -620..1600
-    assert got[0]["curl"] == 2220
+    def tasks(fmap, peek):
+        m = map_file(tmp_path, fmap)
+        return json.loads(cli_out(tools, "--tasks", job, "webtest", "share",
+                                  "-", m, "24x217-a", peek, 0, *SIZES))
+    got = tasks(MAP_A, 1)
+    assert [(t["source"], t["n"]) for t in got] == \
+        [("offset", 0), ("check", 3), ("offset", 0)]
     assert got[0]["task"]["focus"] == {"offset": -620}
-    # window 3 (blocks 30..38) holds none of them
-    assert got[2]["curl"] == 0
-    # 2150 apart: past the bucket's 2126 (inside the window's 2168)
-    assert dof95(1750, 1) / 2 < 2150 < dof95(1729, 1) / 2
-    got = cli_tasks(tools, tmp_path, checked=1,
-                    fmap="# focusmap 1\n24x217-a 1750 1 -620 1 20261101\n"
-                         "24x217-a 1750 15 1530 1 20261101\n")
-    assert got[0]["curl"] == 2150
+    assert got[0]["scan"] == -620
+    # the peek off: the same window at its offset
+    got = tasks(MAP_A, 0)
+    assert got[0]["task"]["focus"] == {"offset": -620}
+    # 1750 never measured: window 1 cannot sweep, "none"; window 3 can
+    got = tasks("# focusmap 2\n24x217-a 2100 offset 450 1 20261101\n", 1)
+    assert "task" not in got[0] and "none" in got[0]
+    assert [t["source"] for t in got] == ["sweep", "check", "sweep"]
+
+
+def edge_window(tmp_path, rises, lines, ppi=2540, px=64):
+    """a window's scan (w.raw, .cal, .txt): lines[k] lines of a profile
+    whose two long edges rise over rises[k] px (0.1 to 0.9 of the flat
+    field: their 10-90 % spread 0.8 x the rise)"""
+    def ramp(n, start, width):
+        return [0.1 + 0.8 * min(1, 0 if i <= start else (i - start) / width)
+                for i in range(n)]
+    dark, white = 1000, 61000
+    raw = b""
+    for rise, n in zip(rises, lines):
+        half = ramp(px // 2, 10, rise)
+        row = []
+        for v in half + half[::-1]:
+            row += [int(round(dark + (white - dark) * v))] * 3
+        raw += struct.pack("<%dH" % len(row), *row) * n
+    w = tmp_path / "w.raw"
+    w.write_bytes(raw)
+    cal = b"".join(struct.pack("<%dH" % (px * 3), *([level] * (px * 3)))
+                   for level in [dark] * 12 + [white] * 12)
+    (tmp_path / "w.raw.cal").write_bytes(cal)
+    (tmp_path / "w.raw.txt").write_text(
+        "crop=0\nppi=%d\npx=%d\nx=0\nlines=%d\nbin=1\n"
+        % (ppi, px, sum(lines)))
+    return w
+
+
+@needs_cc
+def test_engine_edge_check(tools, tmp_path):
+    """spec 2026-11-16 rule 3 through the engine: a window's lines per 5
+    mm block (2540 ppi: 10 um a pixel, 0.01 mm a line; from 2.0 mm),
+    each block's mask-edge spread judged against the holder + bucket's
+    history; the in-band ones joined, as the edge line to PUT"""
+    w = edge_window(tmp_path, [10, 15], [300, 600])
+    # history: 5 strips, 10 blocks, mean 80 um, sd 2 (m2 = 9 x 4 um^2)
+    m = map_file(tmp_path, "# focusmap 2\nh 2550 edge 5 10 80000 36000000\n")
+    out = cli_out(tools, "--edge", m, "h", 2550, 2.0, 1, w).splitlines()
+    first, last = json.loads(out[0]), json.loads(out[1])
+    # 8 px = 80 um: in (80 +- 1.96 x 2); 12 px = 120 um: out; block 2
+    # (1 mm of lines): not measured
+    assert [(b["block"], b["edges"], b["spread"], b["verdict"])
+            for b in first["blocks"]] == \
+        [(0, 2, 80.0, "in"), (1, 2, 120.0, "out")]
+    assert (first["low"], first["high"], first["strips"]) == \
+        (76.08, 83.92, 5)
+    assert [(b["block"], b["spread"], b["verdict"])
+            for b in last["blocks"]] == [(2, None, "none")]
+    # block 0 alone joins; the strip counted
+    assert out[2] == "h 2550 edge 6 11 80000 36000000"
+    # no history: every measured block learns and joins (no band yet)
+    out = cli_out(tools, "--edge", "-", "h", 2550, 2.0, 0, w).splitlines()
+    assert json.loads(out[0])["low"] is None
+    assert [b["verdict"] for b in json.loads(out[0])["blocks"]] == \
+        ["learning", "learning"]
+    assert out[2].startswith("h 2550 edge 0 2 100000 ")
 
 
 def check(tools, cell, ppi, b, points):
@@ -916,3 +937,338 @@ def test_engine_region_sharpness(tools, tmp_path):
                         str(p)], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
         (1, "ftweb_cli: region: outside the scan\n")
+
+
+# --- the frame edits (spec: partial, half and free-form frames): the
+# --edit CLI mode drives the four ops on the fixture job. The metadata is
+# a file (the CLI loads it), one JSON line per op.
+
+def edit_run(tmp, *args):
+    """ftweb_cli --edit on the fixture job: the metadata is a file (the CLI
+    loads it), one JSON line per op"""
+    meta = tmp / "preview.txt"
+    meta.write_text("px=666\nx=2\nbin=12\n")
+    return subprocess.run([str(FTWEB / "ftweb_cli"), "--edit",
+                           str(PREVIEW_JOB), str(meta),
+                           *map(str, args)], capture_output=True, text=True)
+
+
+def edit_last(r):
+    """the last op's out, parsed; a refusal is the test's failure"""
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.splitlines()[-1])
+
+
+def frame_numbers(text):
+    return re.findall(r"^\[frame (\d+)\]", text, re.M)
+
+
+def window_mm(text, number):
+    """frame `number`'s window, the job text's mm (y0 x0 length width)"""
+    block = text.split("[frame %d]" % number, 1)[1].split("[frame ", 1)[0]
+    values = re.search(r"^window = ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)",
+                       block, re.M)
+    return [float(v) for v in values.groups()]
+
+
+@needs_cc
+def test_engine_frame_add(tools, tmp_path):
+    """a drawn frame: numbered next_frame, in strip order (its along start
+    is past frame 1's, so it is second), the others alone; too small and
+    overlapping refused"""
+    # the across margin below the film: the frames end at 26.0 mm and the
+    # holder is 32 mm across, so a band at 27.1..30.5 mm touches nothing
+    # (70 px is 3.4 mm; the numbers are preview px: 100 along, 560 across,
+    # 400 x 70)
+    r = edit_run(tmp_path, "add", 100, 560, 400, 70)
+    out = edit_last(r)
+    assert out["n"] == [7]
+    assert "[frame 7]\ntype = user" in out["text"]
+    assert frame_numbers(out["text"]) == ["1", "7", "2", "3", "4", "5", "6"]
+    # 10 px across is 0.5 mm: under the minimum
+    r = edit_run(tmp_path, "add", 100, 560, 10, 10)
+    assert r.returncode == 1 and "under the minimum" in r.stderr
+    # over frame 1
+    r = edit_run(tmp_path, "add", 100, 40, 400, 300)
+    assert r.returncode == 1 and "overlaps frame 1" in r.stderr
+
+
+@needs_cc
+def test_engine_frame_split(tools, tmp_path):
+    """frame 3 split at its middle: the upper part keeps 3, the other takes
+    7, and the two touch; a split leaving 1 mm along is refused"""
+    r = edit_run(tmp_path, "split", 3, 2025)
+    out = edit_last(r)
+    assert out["n"] == [3, 7]
+    assert frame_numbers(out["text"]) == ["1", "2", "3", "7", "4", "5", "6"]
+    left, right = window_mm(out["text"], 3), window_mm(out["text"], 7)
+    assert left[0] == pytest.approx(80, abs=0.01)
+    assert left[0] + left[2] == pytest.approx(right[0], abs=0.002)
+    assert left[2] + right[2] == pytest.approx(36, abs=0.002)
+    assert "[frame 3]\ntype = user" in out["text"]
+    assert "[frame 7]\ntype = user" in out["text"]
+    r = edit_run(tmp_path, "split", 3, 100)
+    assert r.returncode == 1 and "part under 3 mm along" in r.stderr
+
+
+@needs_cc
+def test_engine_frame_merge(tools, tmp_path):
+    """add 7, merge 5 with 6 (the union takes the gap: no prompt), then a
+    later add takes the next number, 8; the last frame cannot merge"""
+    r = edit_run(tmp_path, "add", 100, 560, 400, 70, "merge", 5)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert json.loads(lines[0])["n"] == [7]
+    merged = json.loads(lines[1])
+    assert merged["n"] == [5]
+    assert frame_numbers(merged["text"]) == ["1", "7", "2", "3", "4", "5"]
+    assert "type = user" in merged["text"].split("[frame 5]", 1)[1]
+    # frame 5 at 156.000 + 36 and frame 6 at 194.000 + 20: the union is
+    # 156.000 + 58, the 2 mm gap included
+    assert window_mm(merged["text"], 5) == \
+        pytest.approx([156, 1.6, 58, 24.4], abs=0.002)
+    r = edit_run(tmp_path, "add", 100, 560, 400, 70, "merge", 5,
+                 "add", 520, 560, 400, 70)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout.splitlines()[-1])["n"] == [8]
+    r = edit_run(tmp_path, "merge", 6)
+    assert r.returncode == 1 and "last frame in strip order" in r.stderr
+
+
+@needs_cc
+def test_engine_frames_set(tools, tmp_path):
+    """a snapshot restores the frames (the add's 7 goes), and the number
+    it made is not handed out again: the next add is 8"""
+    r = edit_run(tmp_path, "add", 100, 560, 400, 70,
+                 "set", PREVIEW_JOB,
+                 "add", 520, 560, 400, 70)
+    assert r.returncode == 0, r.stderr
+    added, restored, again = map(json.loads, r.stdout.splitlines())
+    assert added["n"] == [7]
+    assert restored["n"] == []
+    assert frame_numbers(restored["text"]) == ["1", "2", "3", "4", "5", "6"]
+    assert again["n"] == [8]
+    assert frame_numbers(again["text"]) == ["1", "8", "2", "3", "4", "5", "6"]
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_frames_redetect(wasm, tmp_path):
+    """the re-detect op at the wasm boundary: a user frame 9 keeps its
+    number in a fresh detection, the detected frames keep theirs and the
+    result parses as the wrapper's {n, shift, text}"""
+    pv = PREVIEW_JOB.read_text()
+    head, rest = pv.split("\n[frame 1]", 1)
+    old = (head + "\nnext_frame = 10\n[frame 1]" + rest +
+           "\n\n[frame 9]\ntype = user\ninclude = yes\nppi = 1729\n"
+           "window = 210.000 27.000 3.000 3.000\n")
+    job = tmp_path / "new.job"
+    job.write_text(pv)
+    snapshot = tmp_path / "old.job"
+    snapshot.write_text(old)
+    js = r'''
+const fs = require("fs");
+const [wasmPath, jobPath, oldPath] = process.argv.slice(1);
+const enc = new TextEncoder(), dec = new TextDecoder();
+const wasi = {
+  fd_write: () => 0,
+  fd_close: () => 0,
+  fd_seek: () => 70,
+  clock_time_get: () => 0,
+};
+(async () => {
+  const r = await WebAssembly.instantiate(fs.readFileSync(wasmPath),
+                                          { wasi_snapshot_preview1: wasi });
+  const X = r.instance.exports;
+  if (X._initialize) X._initialize();
+  const mem = () => new Uint8Array(X.memory.buffer);
+  const put = s => {
+    const b = enc.encode(s), p = X.ftw_alloc(b.length);
+    mem().set(b, p);
+    return [p, b.length];
+  };
+  const cstr = p => {
+    const m = mem();
+    let e = p;
+    while (m[e]) e++;
+    return dec.decode(m.subarray(p, e));
+  };
+  const out = () => dec.decode(
+    new Uint8Array(X.memory.buffer, X.ftw_out(w), X.ftw_out_len(w)));
+  const w = X.ftw_new();
+  const [jp, jn] = put(fs.readFileSync(jobPath, "utf8"));
+  const [op, on] = put(fs.readFileSync(oldPath, "utf8"));
+  if (X.ftw_job_load(w, jp, jn) < 0) throw new Error(cstr(X.ftw_error(w)));
+  if (X.ftw_frames_redetect(w, op, on, 0, 0) < 0)
+    throw new Error(cstr(X.ftw_error(w)));
+  console.log(out());
+})().catch(e => {
+  console.error(e.message);
+  process.exit(1);
+});
+'''
+    r = subprocess.run([NODE, "-e", js, str(wasm[0]), str(job),
+                        str(snapshot)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    result = json.loads(r.stdout)
+    assert result["n"] == [9] and result["shift"] is not None
+    assert frame_numbers(result["text"]) == ["1", "2", "3", "4", "5", "6", "9"]
+
+
+@needs_cc
+def test_engine_split_round_trip(tools, tmp_path):
+    """a split's parts touch exactly in the job text: after a reload of
+    the text (undo, redo, a page load) the right part splits again, and
+    the left part's end is the right part's start to the micrometre"""
+    r = edit_run(tmp_path, "add", 100.173, 560, 400, 70,
+                 "split", 7, 301.337)
+    out = edit_last(r)
+    assert out["n"] == [7, 8]
+    left, right = window_mm(out["text"], 7), window_mm(out["text"], 8)
+    assert round((left[0] + left[2]) * 1000) == round(right[0] * 1000)
+    snapshot = tmp_path / "split.job"
+    snapshot.write_text(out["text"])
+    # the reload, then a split of the right part
+    r = edit_run(tmp_path, "add", 100.173, 560, 400, 70,
+                 "split", 7, 301.337, "set", snapshot, "split", 8, 400)
+    again = edit_last(r)
+    assert again["n"] == [8, 9]
+    # a reload, then a split of the left part (it touches 8)
+    r = edit_run(tmp_path, "add", 100.173, 560, 400, 70,
+                 "split", 7, 301.337, "set", snapshot, "split", 7, 200)
+    assert edit_last(r)["n"] == [7, 9]
+    # a merge's union and a reload: the union splits again
+    r = edit_run(tmp_path, "add", 100.173, 560, 400, 70,
+                 "split", 7, 301.337, "set", snapshot, "merge", 7)
+    merged = edit_last(r)
+    snapshot.write_text(merged["text"])
+    r = edit_run(tmp_path, "add", 100.173, 560, 400, 70, "set", snapshot,
+                 "split", 7, 333.333)
+    assert edit_last(r)["n"] == [7, 9]
+
+
+def edit_job(tmp, job_text, *args):
+    """ftweb_cli --edit on a job of the test's own (as edit_run)"""
+    job = tmp / "own.job"
+    job.write_text(job_text)
+    meta = tmp / "preview.txt"
+    meta.write_text("px=666\nx=2\nbin=12\n")
+    return subprocess.run([str(FTWEB / "ftweb_cli"), "--edit", str(job),
+                           str(meta), *map(str, args)],
+                          capture_output=True, text=True)
+
+
+def two_frames(first_mm, second_mm, confidence="high"):
+    """a job of two full frames (no share), frame 1 at first_mm along and
+    frame 2 at second_mm, in that order in the file"""
+    frame = ("\n[frame %d]\ntype = full\ninclude = yes\nppi = 1729\n"
+             "bin = 1\nwindow = %.3f 1.600 36.000 24.400\n"
+             "confidence = %s\n")
+    return ("[strip]\nholder = 24x217\nfilm = negative\nfocus = shifted\n" +
+            frame % (1, first_mm, confidence) +
+            frame % (2, second_mm, confidence))
+
+
+@needs_cc
+def test_engine_merge_on_an_unsorted_job(tools, tmp_path):
+    """a job whose file lists frame 1 (100 mm) before frame 2 (40 mm):
+    frame 1 is last in strip order, so its merge is refused (it read past
+    the frames); frame 2's merge takes 1"""
+    r = edit_job(tmp_path, two_frames(100, 40), "merge", 1)
+    assert r.returncode == 1 and "last frame in strip order" in r.stderr
+    out = edit_last(edit_job(tmp_path, two_frames(100, 40), "merge", 2))
+    assert out["n"] == [1]
+    assert window_mm(out["text"], 1) == pytest.approx([40, 1.6, 96, 24.4],
+                                                     abs=0.002)
+
+
+@needs_cc
+def test_engine_crop_keeps_strip_order(tools, tmp_path):
+    """frame 6 cropped to the strip's start (below the film across): the
+    job is in strip order after it, and frame 5, last now, cannot merge"""
+    r = edit_run(tmp_path, "box", 6, 10, 560, 400, 70)
+    out = edit_last(r)
+    assert frame_numbers(out["text"]) == ["6", "1", "2", "3", "4", "5"]
+    r = edit_run(tmp_path, "box", 6, 10, 560, 400, 70, "merge", 5)
+    assert r.returncode == 1 and "last frame in strip order" in r.stderr
+
+
+@needs_cc
+def test_engine_split_and_merge_parts_are_sure(tools, tmp_path):
+    """a USER frame is the user's: a split's parts and a merge's union of
+    low-confidence frames are not low any more"""
+    def confidence(text, number):
+        block = text.split("[frame %d]" % number, 1)[1].split("[frame ", 1)[0]
+        return re.search(r"^confidence = (\w+)", block, re.M).group(1)
+    job = two_frames(4, 42, "low")
+    out = edit_last(edit_job(tmp_path, job, "split", 1, 400))
+    assert out["n"] == [1, 3]
+    assert confidence(out["text"], 1) == "high"
+    assert confidence(out["text"], 3) == "high"
+    out = edit_last(edit_job(tmp_path, job, "merge", 1))
+    assert confidence(out["text"], 1) == "high"
+
+
+def shifted_old(shift_mm, drop=(), user=""):
+    """the fixture job as an older detection: every frame shift_mm earlier
+    along (so the fresh one has moved by +shift_mm), the numbers in drop
+    gone, next_frame 10 and the user's frames appended"""
+    text = PREVIEW_JOB.read_text()
+    head, rest = text.split("\n[frame 1]", 1)
+    blocks = ("[frame 1]" + rest).split("\n[frame ")
+    kept = []
+    for b in blocks:
+        b = b if b.startswith("[frame ") else "[frame " + b
+        n = int(re.match(r"\[frame (\d+)\]", b).group(1))
+        if n in drop:
+            continue
+        kept.append(re.sub(
+            r"^window = ([\d.]+)",
+            lambda m: "window = %.3f" % (float(m.group(1)) - shift_mm),
+            b, flags=re.M))
+    return head + "\nnext_frame = 10\n" + "\n".join(kept) + user
+
+
+USER_FRAME = ("\n[frame %d]\ntype = user\ninclude = yes\nppi = 1729\n"
+              "window = %.3f 27.000 3.500 3.000\n")
+
+
+@needs_cc
+def test_engine_redetect_shift_and_numbers(tools, tmp_path):
+    """the fresh detection is 2 mm on: the shift is [2, 0], user frame 9
+    moves with it and keeps 9, a detected frame with no old match (6, not
+    in the old job) numbers from next_frame (10)"""
+    old = tmp_path / "old.job"
+    old.write_text(shifted_old(2, drop=(6,), user=USER_FRAME % (9, 100)))
+    out = edit_last(edit_run(tmp_path, "redetect", old))
+    assert out["n"] == [9]
+    assert out["shift"] == pytest.approx([2, 0], abs=1e-3)
+    assert sorted(map(int, frame_numbers(out["text"]))) == \
+        [1, 2, 3, 4, 5, 9, 10]
+    assert window_mm(out["text"], 9)[0] == pytest.approx(102, abs=1e-3)
+    assert window_mm(out["text"], 10)[0] == pytest.approx(194, abs=1e-3)
+
+
+@needs_cc
+def test_engine_redetect_clamp_must_fit(tools, tmp_path):
+    """two user frames at the holder's end, moved 3 mm on by the shift:
+    the clamp to the end (231 mm) would lay 9 over 8, refused"""
+    old = tmp_path / "old.job"
+    old.write_text(shifted_old(3, user=USER_FRAME % (8, 223) +
+                               USER_FRAME % (9, 227)))
+    r = edit_run(tmp_path, "redetect", old)
+    assert r.returncode == 1 and "overlaps frame" in r.stderr, r.stderr
+
+
+@needs_cc
+def test_engine_frame_cap(tools, tmp_path):
+    """64 frames: an add and a split are refused, a merge is not"""
+    frame = ("\n[frame %d]\ntype = full\ninclude = yes\nppi = 1729\n"
+             "bin = 1\nwindow = %.3f 1.600 3.200 24.400\n")
+    job = ("[strip]\nholder = 24x217\nfilm = negative\nfocus = shifted\n" +
+           "".join(frame % (n + 1, 4 + 3.3 * n) for n in range(64)))
+    r = edit_job(tmp_path, job, "add", 100, 560, 400, 70)
+    assert r.returncode == 1 and "64 at most" in r.stderr
+    r = edit_job(tmp_path, job, "split", 1, 1000)
+    assert r.returncode == 1 and "64 at most" in r.stderr
+    assert edit_last(edit_job(tmp_path, job, "merge", 1))["n"] == [1]

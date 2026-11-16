@@ -18,7 +18,8 @@
 
 #define MM_PER_INCH 25.4
 /* the frame type words, in the order of ft_frame_type */
-static const char* const TYPE_WORDS[] = {"full", "half", "panorama", "partial"};
+static const char* const TYPE_WORDS[] = {"full", "half", "panorama", "partial",
+                                         "user"};
 #define TYPE_COUNT (sizeof TYPE_WORDS / sizeof TYPE_WORDS[0])
 /* the detection grid: about this many ppi */
 #define DETECTION_PPI 500
@@ -511,11 +512,10 @@ int32_t ft_cut_share_frames(const uint16_t* raw, uint32_t lines,
     cut->box[1] = (int32_t)(frame_first_column - first_column);
     cut->box[2] = (int32_t)(frame_end_row - frame_first_row);
     cut->box[3] = (int32_t)(frame_end_column - frame_first_column);
-    ft_share_frame found_frame = *preview;
-    found_frame.length_mm = along_end[index] - along_start[index];
-    found_frame.width_mm = across_end[index] - across_start[index];
+    /* the target is the planned frame's (its own long side, as priced):
+     * the window's detection only places the box */
     double long_side = cut->box[2] > cut->box[3] ? cut->box[2] : cut->box[3];
-    double target = ft_get_share_target_pixels(&found_frame, &share_options);
+    double target = ft_get_share_target_pixels(preview, &share_options);
     cut->export_scale = target < long_side ? target / long_side : 1.0;
   }
   status = 0;

@@ -95,8 +95,21 @@ typedef int32_t sc_image_begin(void* context, int64_t lines,
 typedef void sc_image_end(void* context, int64_t kept, int64_t wanted,
                           uint16_t block_length);
 
+/* the calibration lines every scan sends: 200 dark, then 50 white */
+#define SC_RUN_CALIBRATION_LINES 250
+
+struct sc_scan_result;
+
+/* Before anything is sent: the scan's descriptor as it will go out (the
+ * start line in), and result's geometry (resolution, pixels,
+ * window_lines, block_length, wanted_lines) filled. 0 goes on, anything
+ * else stops the scan (nothing was sent). */
+typedef int32_t sc_scan_begin(void* context, const uint8_t* descriptor,
+                              const struct sc_scan_result* result);
+
 /* Where a scan's data goes. Every function gets context. Called in this
  * order, each at most once (the line sinks once per line):
+ *   scan_begin         before the page burst (NULL: none)
  *   faulty_pixels      after the page burst, unless the table's read
  *                      failed (the scan goes on either way)
  *   calibration_begin  after the hold; failing stops the scan
@@ -126,6 +139,8 @@ typedef struct sc_scan_sinks {
    * sit in between) */
   void* report_context;
   sc_probe_function* probe;
+  /* NULL: none */
+  sc_scan_begin* scan_begin;
 } sc_scan_sinks;
 
 /* What a scan did, for the caller's own records (e.g. a .txt). */

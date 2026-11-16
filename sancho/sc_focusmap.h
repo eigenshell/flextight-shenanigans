@@ -3,7 +3,8 @@
 #define SC_FOCUSMAP_H
 
 /* The focus map in Sancho's RAM (notes/specs/2026-11-14-focus-map-design.md
- * 1 and 8). The page PUTs changed cells: they merge here (all lines or
+ * 1 and 8; the holder + bucket offsets and edge histories of
+ * 2026-11-16-focus-trust-design.md). The page PUTs changed lines: they merge here (all lines or
  * none) and mark the map dirty. The caller's store function writes it
  * whole, only when flushed (a job's end, POST /api/focusmap/save), never
  * per sweep. As sc_ledger: no file paths here; where it lives
@@ -41,7 +42,7 @@ typedef enum sc_focusmap_origin {
 /* What the page is told (GET /api/focusmap/status). */
 typedef struct sc_focusmap_status {
   sc_focusmap_origin origin;
-  /* cells in RAM */
+  /* records in RAM: cells and holder + bucket records */
   uint32_t cells;
   /* changed since the last store */
   bool is_dirty;
@@ -73,8 +74,9 @@ void sc_focusmap_destroy(sc_focusmap* focusmap);
 
 /* Loads the stored map (at start-up); text NULL: there was none. A text
  * longer than FT_FOCUSMAP_TEXT_MAX is corrupt (read one byte more to
- * see it). Clean afterwards. Returns the origin; corrupt: reason
- * filled, the map empty. */
+ * see it). Clean afterwards, but for a version 1 file: migrated
+ * (ft_parse_focusmap), dirty, so the next flush stores version 2.
+ * Returns the origin; corrupt: reason filled, the map empty. */
 sc_focusmap_origin sc_focusmap_load(sc_focusmap* focusmap, const char* text,
                                     size_t length,
                                     char reason[SC_FOCUSMAP_REASON_MAX]);

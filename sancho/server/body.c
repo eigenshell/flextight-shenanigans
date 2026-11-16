@@ -324,11 +324,15 @@ typedef enum {
   TASK_WINDOW,
   TASK_FOCUS,
   TASK_FRAMES,
-  TASK_THEN
+  TASK_THEN,
+  TASK_OUT,
+  TASK_NOTE,
+  TASK_CONN
 } task_key;
 static const char* const TASK_KEYS[] = {"strip",  "kind",  "name",   "dir",
-                                        "window", "focus", "frames", "then"};
-#define TASK_KEY_COUNT 8
+                                        "window", "focus", "frames", "then",
+                                        "out",    "note",  "conn"};
+#define TASK_KEY_COUNT 11
 
 /* the word of each kind, and of each then */
 static const char* kind_word(sc_task_kind kind) {
@@ -339,6 +343,8 @@ static const char* kind_word(sc_task_kind kind) {
       return "share";
     case SC_TASK_ARCHIVE:
       return "archive";
+    case SC_TASK_FOCUS:
+      return "focus";
   }
   return "?";
 }
@@ -387,6 +393,36 @@ static bool is_crop_name(const char* name) {
          name[length - digits - 1] == 'f';
 }
 
+/* the archive note: 1..127 of [A-Za-z0-9 .,=_+-] (sc_queue's rule,
+ * which also takes "") */
+static bool is_note_text(const char* note) {
+  if(note[0] == 0) return false;
+  for(const char* at = note; *at != 0; at++) {
+    char c = *at;
+    bool is_ok = (c >= 'A' && c <= 'Z') ||
+                 (c >= 'a' && c <= 'z') ||
+                 (c >= '0' && c <= '9') ||
+                 strchr(" .,=_+-", c) != NULL;
+    if(is_ok == false) return false;
+  }
+  return true;
+}
+
+/* the connection id: [a-z0-9-], 1..31, not starting '-' (sc_target's
+ * rule; the body's reason is shorter) */
+static bool is_connection_id(const char* id) {
+  size_t length = strlen(id);
+  if(length < 1 || length >= SC_CONNECTION_ID_MAX) return false;
+  for(size_t index = 0; index < length; index++) {
+    char character = id[index];
+    bool is_ok = (character >= 'a' && character <= 'z') ||
+                 (character >= '0' && character <= '9') ||
+                 (index > 0 && character == '-');
+    if(is_ok == false) return false;
+  }
+  return true;
+}
+
 /* A task's fields after its keys were read: the combinations. 0, or
  * -1. */
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
@@ -405,12 +441,28 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
       break;
     case SC_TASK_SHARE:
     case SC_TASK_ARCHIVE:
+    case SC_TASK_FOCUS:
       if(seen[TASK_WINDOW] == false) return refuse(r, "needs window");
       if(seen[TASK_FOCUS] == false) return refuse(r, "needs focus");
       break;
   }
   if(seen[TASK_DIR] && task->kind != SC_TASK_ARCHIVE) {
     return refuse(r, "dir: archive tasks only");
+  }
+  if(seen[TASK_OUT] && task->kind != SC_TASK_ARCHIVE) {
+    return refuse(r, "out: archive tasks only");
+  }
+  if(seen[TASK_CONN] && task->kind != SC_TASK_ARCHIVE) {
+    return refuse(r, "conn: archive tasks only");
+  }
+  if(seen[TASK_NOTE] && task->kind != SC_TASK_ARCHIVE) {
+    return refuse(r, "note: archive tasks only");
+  }
+  if(task->kind == SC_TASK_ARCHIVE && seen[TASK_OUT] && seen[TASK_CONN]) {
+    return refuse(r, "conn: not with out=local");
+  }
+  if(task->kind == SC_TASK_ARCHIVE && !seen[TASK_OUT] && !seen[TASK_CONN]) {
+    return refuse(r, "conn: one of out=local or conn");
   }
   if(is_crop_name(task->name)) {
     return refuse(r, "name: not <name>_f<number> (a focus crop's)");
@@ -455,8 +507,10 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
           task->kind = SC_TASK_SHARE;
         } else if(strcmp(word, "archive") == 0) {
           task->kind = SC_TASK_ARCHIVE;
+        } else if(strcmp(word, "focus") == 0) {
+          task->kind = SC_TASK_FOCUS;
         } else {
-          answer = refuse(&r, "kind: preview, share or archive");
+          answer = refuse(&r, "kind: preview, share, archive or focus");
         }
         break;
       case TASK_THEN:
@@ -485,6 +539,29 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
         break;
       case TASK_FRAMES:
         answer = read_frames(&r, task->frames);
+        break;
+      case TASK_OUT:
+        answer = read_string(&r, word, sizeof word, "out");
+        if(answer != 0) break;
+        if(strcmp(word, "local") == 0) {
+          task->output = SC_OUTPUT_LOCAL;
+        } else {
+          answer = refuse(&r, "out: local (a target task names conn)");
+        }
+        break;
+      case TASK_NOTE:
+        answer = read_string(&r, task->note, sizeof task->note, "note");
+        if(answer == 0 && is_note_text(task->note) == false) {
+          answer = refuse(&r, "note: 1..127 of A-Z a-z 0-9 space . , = _ + -");
+        }
+        break;
+      case TASK_CONN:
+        answer =
+          read_string(&r, task->connection, sizeof task->connection, "conn");
+        if(answer == 0 && is_connection_id(task->connection) == false) {
+          answer = refuse(&r, "conn: [a-z0-9-], 1..31");
+        }
+        if(answer == 0) task->output = SC_OUTPUT_CONNECTION;
         break;
     }
     if(answer != 0) return -1;
@@ -645,6 +722,17 @@ int32_t body_write_task(const sc_task* task, char* out, size_t capacity) {
       put(&w, ",\"focus\":{\"offset\":%" PRId64 "}", focus->offset);
     }
   }
+  if(task->kind == SC_TASK_ARCHIVE && task->output == SC_OUTPUT_LOCAL) {
+    put(&w, ",\"out\":\"local\"");
+  }
+  if(task->connection[0] != 0) {
+    put(&w, ",\"conn\":");
+    put_string(&w, task->connection);
+  }
+  if(task->note[0] != 0) {
+    put(&w, ",\"note\":");
+    put_string(&w, task->note);
+  }
   put(&w, ",\"frames\":");
   put_frames(&w, task->frames);
   put(&w, ",\"then\":\"%s\"}", then_word(task->then));
@@ -659,9 +747,10 @@ int32_t body_write_snapshot(uint64_t revision, const sc_task_status* tasks,
   put(&w,
       "{\"rev\":%" PRIu64
       ",\"is_park_failed\":%s,\"is_ledger_failed\":%s,"
-      "\"tasks\":[",
+      "\"detached\":%s,\"tasks\":[",
       revision, status->is_park_failed ? "true" : "false",
-      status->is_ledger_failed ? "true" : "false");
+      status->is_ledger_failed ? "true" : "false",
+      status->is_detached ? "true" : "false");
   for(uint32_t index = 0; index < count; index++) {
     const sc_task_status* task = &tasks[index];
     put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", index == 0 ? "" : ",",
@@ -669,6 +758,10 @@ int32_t body_write_snapshot(uint64_t revision, const sc_task_status* tasks,
     put_string(&w, task->strip);
     put(&w, ",\"kind\":\"%s\",\"name\":", kind_word(task->kind));
     put_string(&w, task->name);
+    if(task->connection[0] != 0) {
+      put(&w, ",\"conn\":");
+      put_string(&w, task->connection);
+    }
     put(&w, ",\"frames\":");
     put_frames(&w, task->frames);
     put(&w, ",\"state\":\"%s\",\"reason\":", state_word(task->state));

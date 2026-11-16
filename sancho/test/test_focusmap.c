@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_focusmap: loading (missing, loaded, corrupt), merges all or none and
- * dirty, a store only when flushed and dirty, a failed store kept dirty
- * and visible. */
+/* sc_focusmap: loading (missing, loaded, corrupt, a version 1 file
+ * migrated), merges all or none and dirty, a store only when flushed and
+ * dirty, a failed store kept dirty and visible, the holder + bucket
+ * records stored and loaded back. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -9,11 +10,31 @@
 #include "sc_focusmap.h"
 #include "test/ftest.h"
 
-static const char HEADER[] =
-  "# focusmap 1\n# holder scale block offset conf date\n";
-static const char ONE[] =
+#define HEADER_TEXT                                    \
+  "# focusmap 2\n"                                     \
+  "# holder scale offset offset conf date\n"           \
+  "# holder scale edge strips blocks mean_nm m2_nm2\n" \
+  "# holder scale block offset conf date [suspect]\n"
+static const char HEADER[] = HEADER_TEXT;
+static const char ONE[] = HEADER_TEXT "24x217 4000 12 -350 3 20261114\n";
+/* a holder + bucket's offset and edge history beside a cell */
+static const char TRUST[] = HEADER_TEXT
+  "24x217 4000 offset -340 2 20261116\n"
+  "24x217 4000 edge 6 120 23000 1500000000\n"
+  "24x217 6300 12 -350 3 20261114\n";
+/* version 1: cells only */
+static const char OLD[] =
   "# focusmap 1\n# holder scale block offset conf date\n"
-  "24x217 4000 12 -350 3 20261114\n";
+  "24x217 4000 12 -350 3 20261114\n"
+  "24x217 4000 13 -300 1 20261115\n"
+  "24x217 4000 14 -100 1 20261113\n"
+  "24x217 4000 15 900 0 20261116 suspect\n";
+static const char OLD_MIGRATED[] = HEADER_TEXT
+  "24x217 4000 offset -300 1 20261115\n"
+  "24x217 4000 12 -350 3 20261114\n"
+  "24x217 4000 13 -300 1 20261115\n"
+  "24x217 4000 14 -100 1 20261113\n"
+  "24x217 4000 15 900 0 20261116 suspect\n";
 
 static sc_focusmap g_focusmap;
 static char g_stored[FT_FOCUSMAP_TEXT_MAX];
@@ -88,14 +109,49 @@ int main(void) {
   /* a corrupt one: empty, the reason */
   CHECK(sc_focusmap_load(&g_focusmap, "garbage\n", 8, reason) ==
         SC_FOCUSMAP_CORRUPT);
-  CHECK(strcmp(reason, "focusmap: the first line is not # focusmap 1") == 0);
+  CHECK(strcmp(reason, "focusmap: the first line is not # focusmap 2") == 0);
   CHECK(sc_focusmap_get_status(&g_focusmap).cells == 0);
   /* longer than any map: corrupt (the caller read one byte too many) */
   memcpy(g_big, ONE, strlen(ONE));
   memset(g_big + strlen(ONE), '\n', sizeof g_big - strlen(ONE));
   CHECK(sc_focusmap_load(&g_focusmap, g_big, FT_FOCUSMAP_TEXT_MAX + 1,
                          reason) == SC_FOCUSMAP_CORRUPT);
-  CHECK(strcmp(reason, "focusmap: longer than 98432 bytes") == 0);
+  CHECK(strcmp(reason, "focusmap: longer than 110848 bytes") == 0);
+
+  /* holder + bucket records: merged, stored, loaded back the same */
+  sc_focusmap_load(&g_focusmap, NULL, 0, reason);
+  CHECK(sc_focusmap_merge(&g_focusmap, TRUST, strlen(TRUST), &changed,
+                          reason) == FT_FOCUSMAP_OK);
+  CHECK(changed == 3 && sc_focusmap_get_status(&g_focusmap).cells == 2);
+  CHECK(sc_focusmap_flush(&g_focusmap) == 0 && strcmp(g_stored, TRUST) == 0);
+  CHECK(sc_focusmap_load(&g_focusmap, g_stored, strlen(g_stored), reason) ==
+        SC_FOCUSMAP_LOADED);
+  CHECK(!sc_focusmap_get_status(&g_focusmap).is_dirty);
+  sc_focusmap_text(&g_focusmap, text, sizeof text);
+  CHECK(strcmp(text, TRUST) == 0);
+  /* an edge line on its own changes the history, keeps the offset */
+  const char* edge = "24x217 4000 edge 7 130 23100 1600000000\n";
+  CHECK(sc_focusmap_merge(&g_focusmap, edge, strlen(edge), &changed, reason) ==
+        FT_FOCUSMAP_OK);
+  sc_focusmap_text(&g_focusmap, text, sizeof text);
+  CHECK(strstr(text,
+               "24x217 4000 offset -340 2 20261116\n"
+               "24x217 4000 edge 7 130 23100 1600000000\n") != NULL);
+
+  /* migration: a version 1 file loads, its holder + bucket gets the
+   * median of its measured cells (the suspect one out), the cells kept;
+   * dirty, so the next flush stores version 2 */
+  g_stores = 0;
+  CHECK(sc_focusmap_load(&g_focusmap, OLD, strlen(OLD), reason) ==
+        SC_FOCUSMAP_LOADED);
+  status = sc_focusmap_get_status(&g_focusmap);
+  CHECK(status.is_dirty && status.cells == 5);
+  CHECK(sc_focusmap_flush(&g_focusmap) == 0 && g_stores == 1);
+  CHECK(strcmp(g_stored, OLD_MIGRATED) == 0);
+  /* the stored version 2 loads clean: nothing migrated again */
+  CHECK(sc_focusmap_load(&g_focusmap, g_stored, strlen(g_stored), reason) ==
+        SC_FOCUSMAP_LOADED);
+  CHECK(!sc_focusmap_get_status(&g_focusmap).is_dirty);
 
   sc_focusmap_destroy(&g_focusmap);
   return TEST_DONE();

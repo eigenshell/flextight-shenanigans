@@ -69,11 +69,40 @@ int ftw_job_text(ftw* w);
 int ftw_job_json(ftw* w, const char* preview_txt, size_t n);
 /* a crop: frame's box in the preview image's pixels (as ftw_job_json
  * gives it: x along, y across, w, h; preview_txt as there) becomes the
- * base job's window, checked as the box checks jobs (inside the holder).
+ * base job's window, checked as the box checks jobs (inside the holder);
+ * the crop also marks the frame is_done = false (its old scan is stale).
  * -> out: the base job's text (strip.preview.job). The plan is not
  * rerun: call ftw_plan. */
 int ftw_frame_box(ftw* w, int frame, const double* box, const char* preview_txt,
                   size_t n);
+/* the job's frames and next_frame from a snapshot's text (undo, redo, the
+ * page's strip.job on load): the [strip] section stays, the plan's fields
+ * are cleared, the changed frames are cut again, the retired numbers' cuts
+ * dropped (their strip.print entries stay: an undo or redo brings the
+ * number back) -> out: {"n":[changed],"text":the job's text} */
+int ftw_frames_set(ftw* w, const char* text, size_t n);
+/* a drawn frame: box in the preview's pixels (as ftw_frame_box), a USER
+ * frame numbered next_frame; refused when it is under 3 x 3 mm, overlaps
+ * another frame, is outside the holder or the job holds 64 -> out:
+ * {"n":[the number],"text":...} */
+int ftw_frame_add(ftw* w, const double* box, const char* preview_txt, size_t n);
+/* frame split at the preview's along position at: two USER frames touching
+ * there, the upper one keeping the number, the other next_frame; refused
+ * for a part under 3 mm along -> out: {"n":[left,right],"text":...} */
+int ftw_frame_split(ftw* w, int frame, double at, const char* preview_txt,
+                    size_t n);
+/* frame merged with the next in strip order: one USER frame, their union
+ * (the gap included, no prompt), the lower number kept, the other retired;
+ * refused for the last frame or a union over a third frame -> out:
+ * {"n":[the kept number],"text":...} */
+int ftw_frame_merge(ftw* w, int frame, const char* preview_txt, size_t n);
+/* a re-detect: the old job's user frames into the new detection (w->job),
+ * their numbers kept and moved by the median shift of the frames that
+ * matched; a detected frame over a user frame is dropped; the rest number
+ * from next_frame -> out: {"n":[the user frames],"shift":[along, across] or
+ * null,"text":...} */
+int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
+                        const char* preview_txt, size_t m);
 
 /* strip.print: load (or start one: ftw_print_new), change the emulsion
  * (frames whose clicks it does not take go back to auto; their count),
@@ -94,6 +123,9 @@ int ftw_print_rotation(ftw* w, int frame);
 int ftw_print_name(ftw* w, int frame);
 int ftw_print_set_name(ftw* w, int frame, const char* name);
 int ftw_print_text(ftw* w);
+/* every [frame N] of strip.print -> out: [{"n", "cmyd": [c, m, y, d],
+ * "rot", "name"}], by frame number. Returns their count. */
+int ftw_print_state(ftw* w);
 
 /* one window scan (ft scan --job): its raw lines, the .cal, the .faul
  * (NULL/0: none), the .txt and a defects file (NULL/0: none) -> its
@@ -185,28 +217,20 @@ int ftw_zip(ftw* w, const char* base);
  * rounded here, once), ppi an integer, the group's bin, its frames, a
  * name stable for the same window ("w<frames>_h<hash>": the frames, then
  * FNV-1a 32 of the window's numbers), then "wait". kind: "share" or
- * "archive". focus, focus_n: strip.focus ("offset = N", "scale = S",
- * "when = ...": the strip's last measured offset; NULL/0: none). The
- * focus (spec 2026-11-14): when the holder (ftw_focusmap_use, required)
- * has a map cell at the window's bucket, the map's rule: the cell at the
- * window's centre block; the strip's first window, unchecked, a 3-crop
- * check around it; an empty or suspect cell the bow fill (fill on) or a
- * 5-crop sweep on a 1 mm band in the centre block. Otherwise
- * cli_scan_share's rule: the saved offset when the window's
- * scale (ppi x bin) is at most FT_SHARE_FOCUS_RECHECK x the saved one; a
- * 3-crop sweep centred on it when above; a 5-crop sweep centred on the
- * curve when none is saved (ft_get_share_focus_step apart, inside
- * +-FT_BRACKET_MAX_STEPS or the sweep's own span) on a 1 mm band at the
+ * "archive". The focus (spec 2026-11-16, ft_plan_focusmap): the holder
+ * (ftw_focusmap_use, required) + the window's bucket's stored offset,
+ * no crops; with the peek switch on, the strip's first window not yet
+ * checked a 3-crop check around it; a holder + bucket never measured a
+ * 5-crop sweep from 0 (ft_get_share_focus_step apart, inside
+ * +-FT_BRACKET_MAX_STEPS or the sweep's own span), on a 1 mm band at the
  * group's first frame that leaves FT_FOCUS_W_MIN_MM across.
  * -> out: [{"task":{...},"keys":"<share keys>","scale","step","n","source"
- * (map|fill|check|sweep|strip),"bucket","block","crop_block","curl" (the
- * spread of measured cells in the window when over DOF95/2, else 0),
- * "cell" (check), "scan" (the offset scanned at, not for a sweep)}] with
- * "none":"<why>" instead of "task" for a window no focus can be planned
- * for; the window count. keys: what ft scan --job appended to a
- * window's .txt (ft_write_share_metadata): ftw_cut needs them. */
-int ftw_tasks(ftw* w, const char* strip, const char* kind, const char* focus,
-              size_t focus_n);
+ * (offset|check|sweep),"bucket","scan" (the stored offset, not for a
+ * sweep)}] with "none":"<why>" instead of "task" for a window no focus
+ * can be planned for; the window count. keys: what ft scan --job
+ * appended to a window's .txt (ft_write_share_metadata): ftw_cut needs
+ * them. */
+int ftw_tasks(ftw* w, const char* strip, const char* kind);
 /* The share keys for a landed window by its frames (the base job's
  * boxes; share = px): ftw_tasks' keys for a window the plan no longer
  * holds. -> out: the text. */
@@ -241,24 +265,53 @@ int ftw_check_decide(ftw* w, double cell, double ppi, int bin);
 
 /* ------------------------------------------------------------ focus map */
 
-/* The focus map (spec 2026-11-14, libft's ft_focusmap): Sancho's
- * focusmap.txt as the page read it (GET /api/focusmap; NULL/0: empty).
- * Returns the cells, or -1 (a corrupt text: the map emptied, error
- * said). The page keeps it in step: every line it PUTs comes from
- * ftw_focusmap_sweep or ftw_focusmap_pass, which change it here first. */
+/* The focus map (specs 2026-11-14 and 2026-11-16, libft's
+ * ft_focusmap): Sancho's focusmap.txt as the page read it (GET
+ * /api/focusmap; NULL/0: empty). Returns its records (cells and holder
+ * + bucket records), or -1 (a corrupt text: the map emptied, error
+ * said). The page keeps it in step: every
+ * line it PUTs comes from ftw_focusmap_sweep, ftw_focusmap_offset,
+ * ftw_focusmap_check or ftw_edge_join, which change it here first. */
 int ftw_focusmap_load(ftw* w, const char* text, size_t n);
 /* the holder ids in the map, in order -> out: ["id",...]; their count */
 int ftw_focusmap_holders(ftw* w);
 /* What planning uses: the holder loaded (ft_is_focusmap_holder), the
- * "fill gaps" setting (0/1, off by default) and whether this strip's
- * pre-scan check was done (0/1). ftw_tasks refuses until this is set. */
-int ftw_focusmap_use(ftw* w, const char* holder, int fill, int checked);
-/* A sweep's peak at (the holder, bucket, block): offset, conf 1, date
- * (YYYYMMDD) -> out: the cell's line, to PUT. */
+ * peek switch (0/1, off by default) and whether this strip's peek was
+ * done (0/1). ftw_tasks refuses until this is set. */
+int ftw_focusmap_use(ftw* w, const char* holder, int peek, int checked);
+/* An archive sweep's peak at (the holder, bucket, block): the cell's
+ * offset, conf 1, date (YYYYMMDD) -> out: the cell's line, to PUT. */
 int ftw_focusmap_sweep(ftw* w, int bucket, int block, double offset, int date);
-/* A passed check there: conf + 1, date -> out: the cell's line. -1 when
- * there is no measured cell. */
-int ftw_focusmap_pass(ftw* w, int bucket, int block, int date);
+/* A share sweep's peak as the holder + bucket's offset: conf 1, date
+ * -> out: its offset line, to PUT. */
+int ftw_focusmap_offset(ftw* w, int bucket, double offset, int date);
+/* A passed check (the peek): its peak (rounded half away from zero) the
+ * holder + bucket's offset, conf + 1, date -> out: the offset line. -1
+ * when no offset is stored there. */
+int ftw_focusmap_check(ftw* w, int bucket, double peak, int date);
+
+/* The live edge check (spec 2026-11-16 rule 3, libft's ft_edgeband): one
+ * window scan's lines as they come. ftw_edge_begin: the holder's
+ * (ftw_focusmap_use) bucket, the window's .cal lines (bytes) and .txt
+ * (px, ppi),
+ * its first line along the strip (mm) and the preview's .txt (NULL/0:
+ * no marks). ftw_edge_lines: raw lines (px x RGB 16-bit; n bytes),
+ * ftw_edge_end: the
+ * scan ended; both -> out: {"blocks":[{"block","mm":[a,z],"at":[a,z]
+ * (preview lines along, with a preview),"edges","spread" (um or null),
+ * "verdict" (none|learning|in|out)}],"low","high" (the band, null while
+ * it learns),"strips"} with the blocks measured since the last call.
+ * ftw_edge_join: the ended scan's in-band (or learning) blocks into the
+ * history (is_new_strip: the strip's first scan to join) -> out: the
+ * edge line to PUT ("" when none joined); the blocks joined; the scan
+ * let go. Returns 0, the count, or -1 (said). */
+int ftw_edge_begin(ftw* w, int bucket, const unsigned short* cal, size_t cal_n,
+                   const char* meta, size_t meta_n, double along_mm,
+                   const char* preview_txt, size_t preview_n);
+int ftw_edge_lines(ftw* w, const unsigned short* raw, size_t n);
+int ftw_edge_end(ftw* w);
+int ftw_edge_join(ftw* w, int is_new_strip);
+
 /* The calibration rule (b) at ppi x bin's bucket: -> out
  * {"bucket","cells","median","dof95","warn"} (warn 1: "focus
  * calibration required at <bucket>"; dof95 at the bucket, bin 1). */
@@ -278,5 +331,24 @@ int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
 /* the page's heap */
 void* ftw_alloc(size_t n);
 void ftw_release(void* p);
+
+/* Archive mode (archive spec, decisions 3 and 7; plan gap 7): the
+ * plan's frames (frames: their numbers; NULL or n 0: all) at the film's
+ * ppi/bin ("bw" 6300/1, "colour" 3150/2), the 10 mm blocks under them
+ * ("area" a: map cells 2a and 2a + 1) with neither cell measured at
+ * 6300, each as a focus task (5 crops on a 1 mm band of a frame, near
+ * the block's middle), "block" the 5 mm map block its answer is written
+ * at, and the estimate (s). -> out: {"ppi","bin","bucket","sweeps":
+ * [{"area","block","frame","task","step"}],"sweep_s","scan_s"} */
+int ftw_archive_sweeps(ftw* w, const char* strip, const char* film,
+                       const int* frames, int n);
+/* One archive task per frame with a measured 5 mm cell under it: the
+ * frame + 1 mm a side (clamped to the holder), the median of its cells
+ * (1-4 usually), names %02u, the last "home", conn "<id>" (the saved
+ * connection the task names; [a-z0-9-], 1..31), note "frame=N tilt=T".
+ * -> out: {"tasks":[{"frame","cells","curl","task"}],"none":[{"frame",
+ * "why"}]} */
+int ftw_archive_tasks(ftw* w, const char* strip, const char* film,
+                      const char* connection, const int* frames, int n);
 
 #endif

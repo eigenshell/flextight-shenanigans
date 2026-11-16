@@ -90,7 +90,7 @@ int32_t focusmap_init(sc_focusmap* focusmap, const char* path) {
   return 0;
 }
 
-static void send_text(sc_focusmap* focusmap, sock_t s) {
+static void send_text(sc_focusmap* focusmap, http_conn* s) {
   char* text = malloc(FT_FOCUSMAP_TEXT_MAX);
   if(text == NULL) {
     http_error(s, 500, "out of memory");
@@ -102,7 +102,7 @@ static void send_text(sc_focusmap* focusmap, sock_t s) {
   free(text);
 }
 
-static void merge(sc_focusmap* focusmap, sock_t s, const http_req* r) {
+static void merge(sc_focusmap* focusmap, http_conn* s, const http_req* r) {
   char reason[SC_FOCUSMAP_REASON_MAX];
   uint32_t changed = 0;
   switch(sc_focusmap_merge(focusmap, r->body ? r->body : "", r->nbody, &changed,
@@ -119,7 +119,7 @@ static void merge(sc_focusmap* focusmap, sock_t s, const http_req* r) {
   }
 }
 
-static void send_status(sc_focusmap* focusmap, sock_t s) {
+static void send_status(sc_focusmap* focusmap, http_conn* s) {
   sc_focusmap_status status = sc_focusmap_get_status(focusmap);
   http_json(s, 200,
             "{\"state\":\"%s\",\"cells\":%u,\"dirty\":%s,"
@@ -129,8 +129,8 @@ static void send_status(sc_focusmap* focusmap, sock_t s) {
             status.is_store_failed ? "true" : "false");
 }
 
-void focusmap_route(sc_focusmap* focusmap, sock_t s, const http_req* r, int n,
-                    char** seg, int get, int put, int post) {
+void focusmap_route(sc_focusmap* focusmap, http_conn* s, const http_req* r,
+                    int n, char** seg, int get, int put, int post) {
   if(n == 2 && get) {
     send_text(focusmap, s);
     return;

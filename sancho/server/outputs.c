@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* outputs.h. The scan's files are ft's (ft/run_scan.c's sinks: the
- * same names, bytes and .txt), one scan at a time, so their state is
- * one static struct the executor alone touches. */
+/* outputs.h. A preview, share or focus scan writes no file: its records
+ * go into the data ring (sc_data.h, the wire), one scan at a time, so
+ * the state is static and the executor's alone. */
+/* fdopen (the local DNG's O_EXCL open); the fake's row delay:
+ * nanosleep (ftio's fake io_sleep_ms is virtual) */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "outputs.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,39 +18,44 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "ft_endian.h"
 #include "ft_preview.h"
 #include "ft_progress.h"
 #include "http.h"
+#include "net.h"
+#include "sc_archive.h"
+#include "sc_window.h"
+#include "target.h"
 #include "task.h"
 
-/* the descriptor's fields the .txt shows (ft/run_scan.c F_X .. F_LAMP) */
+/* the descriptor's fields the HEADER shows (ft/run_scan.c F_X ..
+ * F_LAMP) */
 #define DESCRIPTOR_X 14
 #define DESCRIPTOR_Y 18
 #define DESCRIPTOR_BIN 51
 #define DESCRIPTOR_LAMP 76
-/* the sidecars beside a scan's .raw */
-#define SUFFIX_CALIBRATION ".cal"
-#define SUFFIX_FAULTY ".faul"
-#define SUFFIX_METADATA ".txt"
-/* a scan's files: the .raw and its three sidecars */
-#define SCAN_FILES 4
+/* an archive task's one file */
+#define SUFFIX_DNG ".dng"
 /* a message's line at its longest (longer: cut) */
 #define MESSAGE_LINE_MAX TASK_LINE_MAX
-/* a scan's crops: 0 the window, 1..SC_FOCUS_CROPS_MAX the focus crops */
-#define CROPS (SC_FOCUS_CROPS_MAX + 1)
-
-/* A scan's file its sinks created, as a bit of scan_files.written. */
-typedef enum {
-  WROTE_RAW = 1u << 0,
-  WROTE_CALIBRATION = 1u << 1,
-  WROTE_FAULTY = 1u << 2,
-  WROTE_METADATA = 1u << 3
-} wrote_bit;
+/* an upload's stall that counts as a failure (sc_upload_config) */
+#define UPLOAD_IO_TIMEOUT_MS 10000
+/* a segment's bytes, generated then written (the local writer) */
+#define CHUNK_BYTES 65536
+/* DateTime's text, "YYYY:MM:DD HH:MM:SS", NUL included */
+#define DATE_TIME_MAX 20
+/* a HEADER's or END's text at its longest, NUL included */
+#define RECORD_TEXT_MAX 512
+/* the records before a scan's first IMAGE: HEADER, FAUL, the CAL lines */
+#define RECORDS_BEFORE_IMAGE (2 + SC_RUN_CALIBRATION_LINES)
 
 static outputs_config g_config;
 
@@ -54,33 +65,105 @@ static outputs_config g_config;
  * after it was joined */
 static uint32_t g_current_id;
 
-/* One scan's files (ft's scan_files). */
-typedef struct scan_files {
-  /* the image file's path */
-  char raw[OUTPUTS_PATH_MAX];
-  /* a sidecar's path */
-  char meta[OUTPUTS_PATH_MAX + 8];
-  /* raw.cal and raw; NULL: not open */
-  FILE *calibration, *image;
-  /* the files this scan created (wrote_bit): close and discard remove
-   * only these, never an earlier scan's of the same name */
-  uint32_t written;
-} scan_files;
+/* every preview, share and focus scan's records, for the page */
+static sc_data g_data;
 
-static scan_files g_scan;
+/* The scan streaming now (the sinks' context). */
+typedef struct scan_stream {
+  /* its task and crop (0: the window, k: focus crop k) */
+  uint32_t id, crop;
+  /* "preview" or "crop" (ft's preset names) */
+  const char* preset;
+  /* its FAUL record went (pushed by the sink, or empty at the
+   * calibration's start when the table's read failed) */
+  bool has_faulty;
+  /* a push failed (aborted, or the ring dropped): the scan stops */
+  bool is_broken;
+} scan_stream;
 
-/* What the task scanning or waiting now wrote, kept from its open to
- * the next task's: discard removes these and nothing else. The
+static scan_stream g_stream;
+
+/* An archive task's file line: the target's path, or the local DNG */
+static char g_file[OUTPUTS_PATH_MAX];
+/* the archive scan's writer created its file */
+static bool g_wrote_dng;
+
+/* What the archive task scanning or waiting now wrote, kept from its
+ * open to the next task's: discard removes it and nothing else. The
  * executor's (open, close); discard reads it on the executor, or on
  * the stop thread after the executor was joined. */
 static struct {
   /* the task; 0: none */
   uint32_t id;
-  /* per crop: the files its kept scan created (wrote_bit) */
-  uint32_t written[CROPS];
+  /* its local DNG as written (a taken name: _2, ...); "": none */
+  char dng[OUTPUTS_PATH_MAX];
 } g_task_files;
 
-void outputs_init(const outputs_config* config) { g_config = *config; }
+/* An archive scan's core (dark, gain, the work line) at the widest
+ * line; uint32_t for the 4-byte alignment sc_flatfield_init needs */
+static uint32_t g_archive_core[SC_FLATFIELD_CORE_BYTES_MAX / 4];
+/* Debian's side of the ring seam (spec gap 2): one static buffer for
+ * every bin, the widest bin-1 ring. The RP2350's SRAM/PSRAM split does
+ * not apply here */
+static uint32_t g_archive_ring[SC_FLATFIELD_RING_BYTES_MAX / 4];
+static bool g_is_ring_taken;
+/* the archive being scanned (one scan at a time: the executor's) */
+static sc_archive g_archive;
+/* the task g_archive belongs to; 0: none */
+static uint32_t g_archive_id;
+/* the last task g_archive was set up for, kept after close (the
+ * verdict's); 0: none */
+static uint32_t g_last_archive_id;
+static uint8_t g_chunk[CHUNK_BYTES];
+
+/* The local writer: <archive>/<dir>/<name>.dng, or its first free
+ * <name>_2.dng, _3, ... (never an existing file). */
+typedef struct local_writer {
+  /* <archive>/<dir>/<name>.dng */
+  char wanted[OUTPUTS_PATH_MAX];
+  /* the file written */
+  char path[OUTPUTS_PATH_MAX];
+  FILE* file;
+} local_writer;
+
+static local_writer g_local;
+
+/* The upload writer: sc_upload to the target, <dir or strip>/<name>.dng
+ * below its url. The target is copied at the open (a PUT of the
+ * settings is refused during a job). */
+static sc_upload g_upload;
+static sc_target g_target_copy;
+static sc_net_ops g_net_ops;
+static sc_upload_config g_upload_config;
+static char g_upload_path[OUTPUTS_PATH_MAX];
+/* the archive task's writer is g_upload's */
+static bool g_is_upload;
+/* the archive's done note: "saved as <dir>/<name>_2.dng" when its name
+ * was taken, else "" (give_verdict's) */
+static char g_note[SC_REASON_MAX];
+
+void outputs_init(const outputs_config* config) {
+  g_config = *config;
+  sc_data_init(&g_data);
+}
+
+sc_data* outputs_data(void) { return &g_data; }
+
+static void* take_ring(void* context, size_t bytes, uint32_t bin) {
+  (void)context;
+  (void)bin;
+  if(g_is_ring_taken || bytes > sizeof g_archive_ring) return NULL;
+  g_is_ring_taken = true;
+  return g_archive_ring;
+}
+
+static void give_ring(void* context, void* memory) {
+  (void)context;
+  (void)memory;
+  g_is_ring_taken = false;
+}
+
+static const sc_ring_allocator RINGS = {NULL, take_ring, give_ring};
 
 static int32_t make_folder(const char* path) {
 #ifdef _WIN32
@@ -127,185 +210,372 @@ int32_t outputs_task_folder(const sc_task* task, char path[OUTPUTS_PATH_MAX]) {
   return make_folder(path);
 }
 
-/* <folder>/<name>.raw, or <name>_f<crop>.raw, into raw; is_made: the
- * folder made as needed (outputs_task_folder), else only named. 0, or
- * -1. */
-static int32_t raw_path(const sc_task* task, uint32_t crop, bool is_made,
-                        char raw[OUTPUTS_PATH_MAX]) {
+/* <folder>/<name>.dng into path; is_made: the folder made as needed
+ * (outputs_task_folder), else only named. 0, or -1. */
+static int32_t dng_path(const sc_task* task, bool is_made,
+                        char path[OUTPUTS_PATH_MAX]) {
   char folder[OUTPUTS_PATH_MAX];
   int32_t found =
     is_made ? outputs_task_folder(task, folder) : folder_path(task, folder);
   if(found != 0) return -1;
   int written =
-    crop == 0 ? snprintf(raw, OUTPUTS_PATH_MAX, "%s/%s.raw", folder, task->name)
-              : snprintf(raw, OUTPUTS_PATH_MAX, "%s/%s_f%" PRIu32 ".raw",
-                         folder, task->name, crop);
+    snprintf(path, OUTPUTS_PATH_MAX, "%s/%s%s", folder, task->name, SUFFIX_DNG);
   /* safe: written is not negative (checked first) */
-  if(written < 0 ||
-     (size_t)written + sizeof SUFFIX_FAULTY >= OUTPUTS_PATH_MAX) {
+  return written < 0 || (size_t)written >= OUTPUTS_PATH_MAX ? -1 : 0;
+}
+
+#ifdef FTWEBD_FAKE
+/* tests only (never in ftwebd): FTWEBD_FAKE_AUTO_ACK=1 frees each
+ * record as it is pushed, as a page that saves at once would */
+static void fake_auto_ack(uint32_t id) {
+  const char* auto_ack = getenv("FTWEBD_FAKE_AUTO_ACK");
+  if(auto_ack != NULL && strcmp(auto_ack, "1") == 0) {
+    sc_data_ack(&g_data, id, UINT32_MAX);
+  }
+}
+#else
+static void fake_auto_ack(uint32_t id) { (void)id; }
+#endif
+
+/* One record of the scan into the ring (waits while it is full). 0, or
+ * -1: the scan stops. */
+static int32_t push(scan_stream* stream, sc_data_type type,
+                    const uint8_t* bytes, uint32_t length) {
+  if(stream->is_broken) return -1;
+  if(sc_data_push(&g_data, stream->id, type, bytes, length, g_config.abort) <
+     0) {
+    stream->is_broken = true;
     return -1;
   }
+  fake_auto_ack(stream->id);
   return 0;
 }
 
-/* Of raw and its sidecars, those in written (wrote_bit) removed. */
-static void remove_scan_files(const char* raw, uint32_t written) {
-  static const char* const SUFFIXES[SCAN_FILES] = {
-    "", SUFFIX_CALIBRATION, SUFFIX_FAULTY, SUFFIX_METADATA};
-  static const uint32_t BITS[SCAN_FILES] = {WROTE_RAW, WROTE_CALIBRATION,
-                                            WROTE_FAULTY, WROTE_METADATA};
-  char path[OUTPUTS_PATH_MAX + 8];
-  for(uint32_t index = 0; index < SCAN_FILES; index++) {
-    if((written & BITS[index]) == 0) continue;
-    snprintf(path, sizeof path, "%s%s", raw, SUFFIXES[index]);
-    remove(path);
-  }
+static int32_t push_text(scan_stream* stream, sc_data_type type,
+                         const char* text) {
+  /* safe: the texts are under RECORD_TEXT_MAX */
+  return push(stream, type, (const uint8_t*)text, (uint32_t)strlen(text));
 }
 
-/* ft's cli_save_faul: the Faul Pixs table as raw.faul */
-static void save_faulty_pixels(void* context, const uint8_t* table,
+/* the HEADER: the scan's geometry from the descriptor as it goes out
+ * (ft's .raw.txt keys; lines: the image lines expected) and the index
+ * of its first IMAGE */
+static int32_t begin_scan(void* context, const uint8_t* descriptor,
+                          const sc_scan_result* r) {
+  scan_stream* stream = context;
+  /* the executor alone pushes: the HEADER takes this index */
+  int64_t at = sc_data_next_index(&g_data, stream->id);
+  if(at < 0) {
+    stream->is_broken = true;
+    return -1;
+  }
+  char text[RECORD_TEXT_MAX];
+  snprintf(text, sizeof text,
+           "crop=%" PRIu32 "\npreset=%s\nppi=%" PRIu32 "\npx=%" PRIu32
+           "\nx=%" PRIu32 "\nlines=%" PRId64 "\ny=%" PRIu32
+           "\nbin=%u\nblklen=%u\ncal_lines=%d\nccd=%" PRIu32 "\noptic=%" PRIu32
+           "\nlamp=%u\nimage_base=%" PRId64 "\n",
+           stream->crop, stream->preset, r->resolution / 10000, r->pixels,
+           ft_read_big_endian32(descriptor, DESCRIPTOR_X), r->wanted_lines,
+           ft_read_big_endian32(descriptor, DESCRIPTOR_Y),
+           descriptor[DESCRIPTOR_BIN], r->block_length,
+           SC_RUN_CALIBRATION_LINES,
+           ft_read_big_endian32(descriptor, FT_DESCRIPTOR_CCD_OFFSET),
+           ft_read_big_endian32(descriptor, FT_DESCRIPTOR_LENS_OFFSET),
+           descriptor[DESCRIPTOR_LAMP], at + RECORDS_BEFORE_IMAGE);
+  return push_text(stream, SC_DATA_HEADER, text);
+}
+
+/* ft's cli_save_faul: the Faul Pixs table, as the FAUL record */
+static void take_faulty_pixels(void* context, const uint8_t* table,
                                uint32_t length) {
-  scan_files* files = context;
-  snprintf(files->meta, sizeof files->meta, "%s%s", files->raw, SUFFIX_FAULTY);
-  FILE* file = fopen(files->meta, "wb");
-  if(file == NULL) {
-    fprintf(stderr, "%s: %s\n", files->meta, strerror(errno));
-    return;
-  }
-  files->written |= WROTE_FAULTY;
-  fwrite(table, 1, (size_t)length, file);
-  fclose(file);
+  scan_stream* stream = context;
+  stream->has_faulty = true;
+  push(stream, SC_DATA_FAUL, table, length);
 }
 
-static int32_t open_calibration(void* context) {
-  scan_files* files = context;
-  snprintf(files->meta, sizeof files->meta, "%s%s", files->raw,
-           SUFFIX_CALIBRATION);
-  files->calibration = fopen(files->meta, "wb");
-  if(files->calibration == NULL) {
-    fprintf(stderr, "%s: %s\n", files->meta, strerror(errno));
-    return -1;
+/* the FAUL record always comes before the CAL lines: empty when the
+ * table's read failed */
+static int32_t begin_calibration(void* context) {
+  scan_stream* stream = context;
+  if(stream->has_faulty == false) {
+    stream->has_faulty = true;
+    return push(stream, SC_DATA_FAUL, NULL, 0);
   }
-  files->written |= WROTE_CALIBRATION;
-  return 0;
+  return stream->is_broken ? -1 : 0;
 }
 
-static int32_t keep_calibration_line(void* context, const uint8_t* line,
+static int32_t take_calibration_line(void* context, const uint8_t* line,
                                      uint32_t length) {
-  scan_files* files = context;
-  return fwrite(line, 1, length, files->calibration) != length ? 1 : 0;
+  return push(context, SC_DATA_CAL, line, length) != 0 ? 1 : 0;
 }
 
-static void close_calibration(void* context) {
-  scan_files* files = context;
-  if(files->calibration != NULL) fclose(files->calibration);
-  files->calibration = NULL;
-}
+/* the calibration's end and ft's start_detail without a detailed pass:
+ * nothing to do */
+static void end_nothing(void* context) { (void)context; }
 
-/* ft's start_detail without a detailed pass: nothing to start */
 static int32_t start_nothing(void* context) {
   (void)context;
   return 0;
 }
 
-static int32_t open_image(void* context, int64_t lines, uint16_t block_length) {
-  scan_files* files = context;
-  (void)block_length;
-  char text[OUTPUTS_PATH_MAX + 64];
-  snprintf(text, sizeof text, "reading %" PRId64 " lines -> %s\n", lines,
-           files->raw);
+static int32_t begin_image(void* context, int64_t lines,
+                           uint16_t block_length) {
+  scan_stream* stream = context;
+  char text[128];
+  snprintf(text, sizeof text, "reading %" PRId64 " lines of %u B\n", lines,
+           block_length);
   outputs_message(SC_MESSAGE_OUT, text);
-  files->image = fopen(files->raw, "wb");
-  if(files->image == NULL) {
-    fprintf(stderr, "%s: %s\n", files->raw, strerror(errno));
+  return stream->is_broken ? -1 : 0;
+}
+
+static int32_t take_image_line(void* context, const uint8_t* line,
+                               uint32_t length) {
+  return push(context, SC_DATA_IMAGE, line, length) != 0 ? 1 : 0;
+}
+
+static void end_image(void* context, int64_t kept, int64_t wanted,
+                      uint16_t block_length) {
+  (void)context;
+  char text[128];
+  snprintf(text, sizeof text, "read %" PRId64 " x %u B%s\n", kept, block_length,
+           kept == wanted ? "" : " (INCOMPLETE)");
+  outputs_message(SC_MESSAGE_OUT, text);
+}
+
+/* path created for writing, never over an existing file (O_EXCL);
+ * NULL with errno */
+static FILE* create_new(const char* path) {
+#ifdef _WIN32
+  int fd = _open(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                 _S_IREAD | _S_IWRITE);
+  if(fd < 0) return NULL;
+  FILE* file = _fdopen(fd, "wb");
+  if(file == NULL) _close(fd);
+#else
+  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+  if(fd < 0) return NULL;
+  FILE* file = fdopen(fd, "wb");
+  if(file == NULL) close(fd);
+#endif
+  if(file == NULL) remove(path);
+  return file;
+}
+
+/* the local writer's begin: the first free name of wanted, _2, _3, ...
+ * (sc_suffixed_name), created atomically; never overwrites */
+static sc_upload_result local_begin(void* context, uint64_t total,
+                                    char reason[SC_REASON_MAX]) {
+  local_writer* writer = context;
+  (void)total;
+  for(uint32_t n = 1; n <= SC_UPLOAD_SUFFIX_MAX; n++) {
+    if(sc_suffixed_name(writer->wanted, n, writer->path, sizeof writer->path) !=
+       0) {
+      snprintf(reason, SC_REASON_MAX, "local: %.200s: too long",
+               writer->wanted);
+      return SC_UPLOAD_FAILED;
+    }
+    writer->file = create_new(writer->path);
+    if(writer->file == NULL && errno == EEXIST) continue;
+    if(writer->file == NULL) {
+      snprintf(reason, SC_REASON_MAX, "local: %.200s: %s", writer->path,
+               strerror(errno));
+      return SC_UPLOAD_FAILED;
+    }
+    g_wrote_dng = true;
+    return SC_UPLOAD_OK;
+  }
+  snprintf(reason, SC_REASON_MAX, "local: %.200s: _2 to _%d taken too",
+           writer->wanted, SC_UPLOAD_SUFFIX_MAX);
+  return SC_UPLOAD_FAILED;
+}
+
+#ifdef FTWEBD_FAKE
+/* tests only (never in ftwebd): FTWEBD_FAKE_ROW_DELAY_MS=M sleeps M ms
+ * before each DNG row segment, so a job outlives the session's life */
+static void fake_row_delay(uint64_t length) {
+  const char* delay = getenv("FTWEBD_FAKE_ROW_DELAY_MS");
+  if(delay == NULL || length != g_archive.dng.row_bytes) return;
+  long ms = strtol(delay, NULL, 10);
+  if(ms <= 0 || ms > 60000) return;
+  struct timespec wait = {ms / 1000, (ms % 1000) * 1000000L};
+  while(nanosleep(&wait, &wait) != 0 && errno == EINTR) continue;
+}
+#else
+static void fake_row_delay(uint64_t length) { (void)length; }
+#endif
+
+static sc_upload_result local_segment(void* context, uint64_t length,
+                                      sc_upload_source* source,
+                                      void* source_context,
+                                      char reason[SC_REASON_MAX]) {
+  local_writer* writer = context;
+  fake_row_delay(length);
+  for(uint64_t at = 0; at < length; at += CHUNK_BYTES) {
+    size_t count =
+      length - at < CHUNK_BYTES ? (size_t)(length - at) : CHUNK_BYTES;
+    source(source_context, at, g_chunk, count);
+    if(fwrite(g_chunk, 1, count, writer->file) != count) {
+      snprintf(reason, SC_REASON_MAX, "local: %.200s: %s", writer->path,
+               strerror(errno));
+      return SC_UPLOAD_FAILED;
+    }
+  }
+  return SC_UPLOAD_OK;
+}
+
+static sc_upload_result local_end(void* context, char reason[SC_REASON_MAX]) {
+  local_writer* writer = context;
+  int closed = fclose(writer->file);
+  writer->file = NULL;
+  if(closed != 0) {
+    snprintf(reason, SC_REASON_MAX, "local: %.200s: %s", writer->path,
+             strerror(errno));
+    return SC_UPLOAD_FAILED;
+  }
+  return SC_UPLOAD_OK;
+}
+
+/* after a failure or an abort: the partial file removed */
+static void local_cancel(void* context) {
+  local_writer* writer = context;
+  if(writer->file != NULL) fclose(writer->file);
+  writer->file = NULL;
+  remove(writer->path);
+}
+
+/* the upload's lines ("reconnecting to target (2s)") as line events of
+ * the task scanning */
+static void upload_report(void* context, const char* line) {
+  (void)context;
+  task_event_line(g_current_id, line);
+}
+
+static sc_upload_result upload_begin(void* context, uint64_t total,
+                                     char reason[SC_REASON_MAX]) {
+  (void)context;
+  return sc_upload_begin(&g_upload, &g_upload_config, g_upload_path, total,
+                         reason);
+}
+
+static sc_upload_result upload_segment(void* context, uint64_t length,
+                                       sc_upload_source* source,
+                                       void* source_context,
+                                       char reason[SC_REASON_MAX]) {
+  (void)context;
+  fake_row_delay(length);
+  return sc_upload_segment(&g_upload, length, source, source_context, reason);
+}
+
+static sc_upload_result upload_end(void* context, char reason[SC_REASON_MAX]) {
+  (void)context;
+  return sc_upload_end(&g_upload, reason);
+}
+
+static void upload_cancel(void* context) {
+  (void)context;
+  sc_upload_cancel(&g_upload);
+}
+
+/* after each upload: the credentials do not stay in the statics */
+static void forget_upload(void) {
+  volatile uint8_t* upload = (volatile uint8_t*)&g_upload;
+  for(size_t i = 0; i < sizeof g_upload; i++) upload[i] = 0;
+  volatile uint8_t* target = (volatile uint8_t*)&g_target_copy;
+  for(size_t i = 0; i < sizeof g_target_copy; i++) target[i] = 0;
+}
+
+/* The upload writer set up for task: the connection's target as it is
+ * now, the path <dir or strip>/<name>.dng. 0, or -1 (no such connection,
+ * or the path too long). */
+static int32_t open_upload(const sc_task* task) {
+  if(target_connection_get(task->connection, &g_target_copy) != 0) {
     return -1;
   }
-  files->written |= WROTE_RAW;
+  g_net_ops = net_posix_ops(g_config.ca_file);
+  memset(&g_upload_config, 0, sizeof g_upload_config);
+  g_upload_config.target = &g_target_copy;
+  g_upload_config.net = &g_net_ops;
+  g_upload_config.abort = g_config.abort;
+  g_upload_config.give_up_ms = g_config.give_up_ms;
+  g_upload_config.io_timeout_ms = UPLOAD_IO_TIMEOUT_MS;
+  g_upload_config.report = upload_report;
+  const char* below = task->dir[0] != 0 ? task->dir : task->strip;
+  int written = snprintf(g_upload_path, sizeof g_upload_path, "%s/%s%s", below,
+                         task->name, SUFFIX_DNG);
+  /* safe: written is not negative (checked first) */
+  if(written < 0 || (size_t)written >= sizeof g_upload_path) return -1;
   return 0;
 }
 
-static int32_t keep_image_line(void* context, const uint8_t* line,
-                               uint32_t length) {
-  scan_files* files = context;
-  return fwrite(line, 1, length, files->image) != length ? 1 : 0;
-}
-
-static void close_image(void* context, int64_t kept, int64_t wanted,
-                        uint16_t block_length) {
-  scan_files* files = context;
-  fclose(files->image);
-  files->image = NULL;
-  char text[OUTPUTS_PATH_MAX + 64];
-  snprintf(text, sizeof text, "wrote %" PRId64 " x %u B -> %s%s\n", kept,
-           block_length, files->raw, kept == wanted ? "" : " (INCOMPLETE)");
-  outputs_message(SC_MESSAGE_OUT, text);
-}
-
-/* ft's write_metadata: raw.txt, the scan's geometry from the descriptor
- * as the scanner left it (resolution, pixels and lines from the one
- * sent), the same keys and format */
-static void write_metadata(const char* preset, const sc_scan_result* r,
-                           scan_files* files) {
-  const uint8_t* desc = r->window;
-  snprintf(files->meta, sizeof files->meta, "%s%s", files->raw,
-           SUFFIX_METADATA);
-  FILE* f = fopen(files->meta, "w");
-  if(f == NULL) return;
-  files->written |= WROTE_METADATA;
-  fprintf(f,
-          "preset=%s\n"
-          "ppi=%" PRIu32
-          "\n"
-          "px=%" PRIu32
-          "\n"
-          "x=%" PRIu32
-          "\n"
-          "lines=%" PRIu32
-          "\n"
-          "y=%" PRIu32
-          "\n"
-          "bin=%u\n"
-          "blklen=%u\n"
-          "kept=%ld\n"
-          "cal_lines=250\n"
-          "ccd=%" PRIu32
-          "\n"
-          "optic=%" PRIu32
-          "\n"
-          "lamp=%u\n",
-          preset, r->resolution / 10000, r->pixels,
-          ft_read_big_endian32(desc, DESCRIPTOR_X), r->window_lines,
-          ft_read_big_endian32(desc, DESCRIPTOR_Y), desc[DESCRIPTOR_BIN],
-          r->block_length, (long)r->kept_lines,
-          ft_read_big_endian32(desc, FT_DESCRIPTOR_CCD_OFFSET),
-          ft_read_big_endian32(desc, FT_DESCRIPTOR_LENS_OFFSET),
-          desc[DESCRIPTOR_LAMP]);
-  fclose(f);
-}
-
-static int32_t open_output(void* context, uint32_t id, const sc_task* task,
-                           uint32_t crop, sc_scan_sinks* sinks) {
-  (void)context;
-  memset(&g_scan, 0, sizeof g_scan);
-  /* a new task: what the last one wrote is no longer discardable */
-  if(g_task_files.id != id) {
-    memset(&g_task_files, 0, sizeof g_task_files);
-    g_task_files.id = id;
+/* key's value in strip's strip.scan ("key = value" lines) into value;
+ * "" when absent */
+static void scan_value(const char* strip, const char* key, char* value,
+                       size_t capacity) {
+  char path[OUTPUTS_PATH_MAX];
+  char line[256];
+  value[0] = 0;
+  snprintf(path, sizeof path, "%s/%s/strip.scan", g_config.strips, strip);
+  FILE* file = http_fopen_read(path);
+  if(file == NULL) return;
+  size_t key_length = strlen(key);
+  while(fgets(line, sizeof line, file) != NULL) {
+    if(strncmp(line, key, key_length) != 0 ||
+       strncmp(line + key_length, " = ", 3) != 0) {
+      continue;
+    }
+    snprintf(value, capacity, "%s", line + key_length + 3);
+    value[strcspn(value, "\r\n")] = 0;
+    break;
   }
-  if(raw_path(task, crop, true, g_scan.raw) != 0) {
-    fprintf(stderr, "ftwebd: task %" PRIu32 ": no folder for its files\n", id);
+  fclose(file);
+}
+
+/* ImageDescription (plan decision (h)): the holder, film, ppi, bin,
+ * strip and emulsion, then the task's note */
+static void describe(const sc_task* task, char* text, size_t capacity) {
+  char id[64], type[64], film[16], emulsion[64];
+  scan_value(task->strip, "holder_id", id, sizeof id);
+  scan_value(task->strip, "holder", type, sizeof type);
+  scan_value(task->strip, "film", film, sizeof film);
+  scan_value(task->strip, "emulsion", emulsion, sizeof emulsion);
+  snprintf(text, capacity,
+           "holder=%s holder_type=%s film=%s ppi=%" PRId32 " bin=%" PRId32
+           " strip=%s emulsion=%s%s%s",
+           id, type, film, task->window.ppi, task->window.bin, task->strip,
+           emulsion, task->note[0] != 0 ? " " : "", task->note);
+}
+
+/* g_archive set up for task's window with writer, its sinks into
+ * sinks. 0, or -1 (said on stderr). */
+static int32_t open_archive(uint32_t id, const sc_task* task,
+                            const sc_archive_writer* writer,
+                            sc_scan_sinks* sinks) {
+  sc_window window = task->window;
+  window.focus_offset = task->focus.offset;
+  sc_window_fields fields;
+  if(sc_plan_window(&window, g_config.lens, &fields, NULL) != 0) {
+    fprintf(stderr, "ftwebd: task %" PRIu32 ": the window is refused\n", id);
     return -1;
   }
-  g_current_id = id;
-  sinks->context = &g_scan;
-  sinks->faulty_pixels = save_faulty_pixels;
-  sinks->calibration_begin = open_calibration;
-  sinks->calibration_line = keep_calibration_line;
-  sinks->calibration_end = close_calibration;
-  sinks->calibration_done = start_nothing;
-  sinks->image_begin = open_image;
-  sinks->image_line = keep_image_line;
-  sinks->image_end = close_image;
+  char description[SC_DNG_DESCRIPTION_MAX];
+  char stamp[DATE_TIME_MAX] = "";
+  describe(task, description, sizeof description);
+  struct tm local;
+  if(task_local_time(time(NULL), &local) == 0) {
+    strftime(stamp, sizeof stamp, "%Y:%m:%d %H:%M:%S", &local);
+  }
+  /* safe: first_pixel is under the CCD's width, far below 2^31 */
+  if(sc_archive_init(&g_archive, g_archive_core, sizeof g_archive_core, &RINGS,
+                     fields.pixels, fields.bin, (int32_t)fields.first_pixel,
+                     (uint32_t)task->window.ppi, description, stamp,
+                     writer) != 0) {
+    fprintf(stderr, "ftwebd: task %" PRIu32 ": %s\n", id, g_archive.reason);
+    return -1;
+  }
+  g_archive_id = id;
+  g_last_archive_id = id;
+  sc_archive_sinks(&g_archive, sinks);
   return 0;
 }
 
@@ -315,54 +585,188 @@ static const char* preset_name(const sc_task* task) {
   return task->kind == SC_TASK_PREVIEW ? "preview" : "crop";
 }
 
+/* A preview, share or focus scan: its records into the ring, which
+ * becomes task id's (waiting for the page to take an earlier task's
+ * records). 0, or -1 (aborted meanwhile). */
+static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
+                           sc_scan_sinks* sinks) {
+  memset(&g_stream, 0, sizeof g_stream);
+  g_stream.id = id;
+  g_stream.crop = crop;
+  g_stream.preset = preset_name(task);
+  g_current_id = id;
+  if(sc_data_begin(&g_data, id, g_config.abort) != 0) {
+    g_current_id = 0;
+    fprintf(stderr, "ftwebd: task %" PRIu32 ": stopped before its scan\n", id);
+    return -1;
+  }
+  sinks->context = &g_stream;
+  sinks->scan_begin = begin_scan;
+  sinks->faulty_pixels = take_faulty_pixels;
+  sinks->calibration_begin = begin_calibration;
+  sinks->calibration_line = take_calibration_line;
+  sinks->calibration_end = end_nothing;
+  sinks->calibration_done = start_nothing;
+  sinks->image_begin = begin_image;
+  sinks->image_line = take_image_line;
+  sinks->image_end = end_image;
+  return 0;
+}
+
+static int32_t open_output(void* context, uint32_t id, const sc_task* task,
+                           uint32_t crop, sc_scan_sinks* sinks) {
+  (void)context;
+  g_file[0] = 0;
+  g_wrote_dng = false;
+  g_note[0] = 0;
+  g_is_upload = false;
+  /* a new task: what the last one wrote is no longer discardable */
+  if(g_task_files.id != id) {
+    memset(&g_task_files, 0, sizeof g_task_files);
+    g_task_files.id = id;
+  }
+  if(task->kind != SC_TASK_ARCHIVE) return open_stream(id, task, crop, sinks);
+  /* an archive task: one DNG of its window (decision 8); a focus crop
+   * of it has no file to go to (the focus kind sweeps instead) */
+  if(task->output == SC_OUTPUT_UNSET) {
+    fprintf(stderr, "ftwebd: task %" PRIu32 ": no destination\n", id);
+    return -1;
+  }
+  if(task->output == SC_OUTPUT_CONNECTION) {
+    if(crop != 0 || open_upload(task) != 0) {
+      forget_upload();
+      fprintf(stderr, "ftwebd: task %" PRIu32 ": no path for its DNG\n", id);
+      return -1;
+    }
+    /* the file line names the target's path (the final one at close) */
+    snprintf(g_file, sizeof g_file, "%s", g_upload_path);
+    g_current_id = id;
+    g_is_upload = true;
+    sc_archive_writer writer = {NULL, upload_begin, upload_segment, upload_end,
+                                upload_cancel};
+    int32_t opened = open_archive(id, task, &writer, sinks);
+    if(opened != 0) forget_upload();
+    return opened;
+  }
+  if(crop != 0 || dng_path(task, true, g_local.wanted) != 0) {
+    fprintf(stderr, "ftwebd: task %" PRIu32 ": no file for its DNG\n", id);
+    return -1;
+  }
+  memcpy(g_local.path, g_local.wanted, sizeof g_local.path);
+  memcpy(g_file, g_local.path, sizeof g_file);
+  g_current_id = id;
+  sc_archive_writer writer = {&g_local, local_begin, local_segment, local_end,
+                              local_cancel};
+  return open_archive(id, task, &writer, sinks);
+}
+
+/* the archive's DNG (g_file) as a file line of task id */
+static void say_file(uint32_t id) {
+  ft_progress event;
+  memset(&event, 0, sizeof event);
+  event.type = FT_PROGRESS_FILE;
+  size_t length = strlen(g_file);
+  char line[TASK_LINE_MAX];
+  /* a path longer than the line can carry: no file line */
+  if(length >= sizeof event.path) return;
+  memcpy(event.path, g_file, length + 1);
+  if(ft_format_progress(&event, line, sizeof line) < sizeof line) {
+    line[strcspn(line, "\n")] = 0;
+    task_event_line(id, line);
+  }
+}
+
+/* g_note for a DNG saved under another name than planned: the folder
+ * of planned (its last component) and final's own name */
+static void note_final_name(const char* planned, const char* final) {
+  if(strcmp(planned, final) == 0) return;
+  const char* name = strrchr(final, '/');
+  name = name != NULL ? name + 1 : final;
+  const char* slash = strrchr(planned, '/');
+  /* safe: slash, when there, is in planned */
+  size_t end = slash != NULL ? (size_t)(slash - planned) : 0;
+  size_t start = end;
+  while(start > 0 && planned[start - 1] != '/') start--;
+  snprintf(g_note, sizeof g_note, "saved as %.*s%s%.200s", (int)(end - start),
+           planned + start, end > start ? "/" : "", name);
+}
+
+/* An archive scan's end: kept, the DNG stays (unless its writer failed
+ * at the end: then it goes too, said on stderr, and give_verdict fails
+ * the task); else the writer is cancelled. The ring is given back. A
+ * DNG saved under a free name (_2, ...): the file line and the note
+ * name it. The upload's credentials are wiped. */
+static void close_archive(uint32_t id, bool keep) {
+  char reason[SC_REASON_MAX];
+  bool is_whole = sc_archive_result(&g_archive, reason) == SC_UPLOAD_OK;
+  if(keep && is_whole == false) {
+    fprintf(stderr, "ftwebd: task %" PRIu32 ": %s\n", id, reason);
+  }
+  if(keep == false || is_whole == false) {
+    sc_archive_abandon(&g_archive);
+    g_wrote_dng = false;
+  }
+  sc_archive_release(&g_archive);
+  if(keep && is_whole && g_is_upload) {
+    snprintf(g_file, sizeof g_file, "%s", g_upload.path);
+    note_final_name(g_upload.wanted, g_upload.path);
+  } else if(keep && is_whole) {
+    memcpy(g_file, g_local.path, sizeof g_file);
+    note_final_name(g_local.wanted, g_local.path);
+  }
+  if(keep && is_whole) {
+    if(g_is_upload == false && g_wrote_dng) {
+      memcpy(g_task_files.dng, g_local.path, sizeof g_task_files.dng);
+    }
+    say_file(id);
+  }
+  if(g_is_upload) forget_upload();
+  g_is_upload = false;
+  g_archive_id = 0;
+  g_current_id = 0;
+}
+
+/* A streamed scan's end: whole, its END record; else the task leaves no
+ * data (ERROR). */
+static void close_stream(uint32_t id, uint32_t crop,
+                         const sc_scan_result* result, bool keep) {
+  char text[RECORD_TEXT_MAX];
+  if(keep && g_stream.is_broken == false) {
+    snprintf(text, sizeof text,
+             "crop=%" PRIu32 " kept=%" PRId64 " wanted=%" PRId64, crop,
+             result->kept_lines, result->wanted_lines);
+    push_text(&g_stream, SC_DATA_END, text);
+  } else {
+    snprintf(text, sizeof text, "crop %" PRIu32 ": the scan failed", crop);
+    sc_data_fail(&g_data, id, text);
+  }
+  sc_data_close(&g_data, id);
+  g_current_id = 0;
+}
+
 static void close_output(void* context, uint32_t id, const sc_task* task,
                          uint32_t crop, const sc_scan_result* result,
                          bool keep) {
   (void)context;
-  /* a scan that stopped early may leave a file open */
-  close_calibration(&g_scan);
-  if(g_scan.image != NULL) {
-    fclose(g_scan.image);
-    g_scan.image = NULL;
-  }
-  if(keep == false) {
-    remove_scan_files(g_scan.raw, g_scan.written);
-    g_current_id = 0;
+  if(task->kind != SC_TASK_ARCHIVE) {
+    close_stream(id, crop, result, keep);
     return;
   }
-  if(result->image_read) write_metadata(preset_name(task), result, &g_scan);
-  if(g_task_files.id == id && crop < CROPS) {
-    g_task_files.written[crop] = g_scan.written;
-  }
-  ft_progress event;
-  memset(&event, 0, sizeof event);
-  event.type = FT_PROGRESS_FILE;
-  size_t raw_length = strlen(g_scan.raw);
-  char line[TASK_LINE_MAX];
-  /* a path longer than the line can carry: no file line */
-  if(raw_length < sizeof event.path) {
-    memcpy(event.path, g_scan.raw, raw_length + 1);
-  }
-  if(raw_length < sizeof event.path &&
-     ft_format_progress(&event, line, sizeof line) < sizeof line) {
-    line[strcspn(line, "\n")] = 0;
-    task_event_line(id, line);
-  }
+  if(g_archive_id != 0 && g_archive_id == id) close_archive(id, keep);
   g_current_id = 0;
 }
 
-/* Removes the files task id's kept scans created, and only those (an
- * earlier scan's of the same name stay); no folder is made. */
+/* An aborted task leaves nothing: an archive task's DNG as written
+ * (never a taken name's) removed; any other task's records dropped (the
+ * page gets ERROR). Never waits (the queue's lock is held). */
 static void discard_output(void* context, uint32_t id, const sc_task* task) {
   (void)context;
-  if(g_task_files.id != id) return;
-  char raw[OUTPUTS_PATH_MAX];
-  for(uint32_t crop = 0; crop < CROPS; crop++) {
-    if(g_task_files.written[crop] == 0) continue;
-    if(raw_path(task, crop, false, raw) == 0) {
-      remove_scan_files(raw, g_task_files.written[crop]);
-    }
+  if(task->kind != SC_TASK_ARCHIVE) {
+    sc_data_fail(&g_data, id, "stopped");
+    return;
   }
+  if(g_task_files.id != id) return;
+  if(g_task_files.dng[0] != 0) remove(g_task_files.dng);
   memset(&g_task_files, 0, sizeof g_task_files);
 }
 
@@ -389,6 +793,33 @@ static void report_progress(void* context, uint32_t id,
   task_event_line(id, line);
 }
 
+/* The queue's verdict on task id's scan: its archive's own failure
+ * (the writer's: a refused, failed or fatal upload or local file);
+ * none for other tasks, an open that failed before its archive was set
+ * up, or a scan that merely stopped (the queue's reason stands). */
+static sc_verdict give_verdict(void* context, uint32_t id, const sc_task* task,
+                               char reason[SC_REASON_MAX]) {
+  (void)context;
+  (void)task;
+  if(g_last_archive_id != id) return SC_VERDICT_NONE;
+  sc_upload_result result = sc_archive_result(&g_archive, reason);
+  if(strcmp(reason, SC_ARCHIVE_STOPPED) == 0) {
+    reason[0] = 0;
+    return SC_VERDICT_NONE;
+  }
+  switch(result) {
+    case SC_UPLOAD_OK:
+      /* the done task's note: its DNG's final name, when not planned */
+      snprintf(reason, SC_REASON_MAX, "%s", g_note);
+      return SC_VERDICT_NONE;
+    case SC_UPLOAD_FAILED:
+      return SC_VERDICT_TASK;
+    case SC_UPLOAD_FATAL:
+      return SC_VERDICT_JOB;
+  }
+  return SC_VERDICT_NONE;
+}
+
 sc_queue_outputs outputs_for_queue(void) {
   sc_queue_outputs outputs;
   memset(&outputs, 0, sizeof outputs);
@@ -397,6 +828,7 @@ sc_queue_outputs outputs_for_queue(void) {
   outputs.discard = discard_output;
   outputs.write_resume = write_resume;
   outputs.progress = report_progress;
+  outputs.verdict = give_verdict;
   return outputs;
 }
 

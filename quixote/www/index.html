@@ -4,51 +4,65 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Flextight</title>
 <style>
-:root{--bg:#0d0b0a;--panel:#171311;--line:#2c2420;--ink:#e9e2d8;--dim:#8a7d70;--amber:#ff9a1f;--red:#e5482f;--ok:#7fd17f;--mono:ui-monospace,"SF Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,monospace}
-*{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;background:radial-gradient(120% 60% at 50% 0,#1d1512 0,var(--bg) 60%);color:var(--ink);font:15px/1.4 var(--mono);min-height:100vh}
-header{display:flex;gap:.8em;align-items:baseline;padding:14px 16px 6px;letter-spacing:.18em;text-transform:uppercase}
-header b{color:var(--amber);font-size:13px}header span{color:var(--dim);font-size:11px;flex:1}header a{color:var(--dim);font-size:11px}
-main{padding:0 16px 24px;max-width:1100px;margin:0 auto}
-h2{font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--dim);font-weight:400;margin:18px 0 8px}
-select,input,button{font:inherit;font-size:14px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:8px 10px;min-height:40px}
-button{cursor:pointer}button:disabled{opacity:.4;cursor:default}
-.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.card{flex:1 1 200px;text-align:left;padding:12px 14px}.card small{display:block;color:var(--dim);font-size:12px;margin-top:2px}
-[aria-pressed=true]{border-color:var(--amber);color:var(--amber)}
-.res{min-width:118px;text-align:left;padding:8px 12px}.res b{display:block;font-size:20px}.res small{display:block;color:var(--dim);font-size:11px}
-.res[aria-pressed=true] small{color:var(--ink)}
-label{display:inline-flex;gap:6px;align-items:center;font-size:13px;margin-right:14px}label.off{color:var(--dim)}
-.go{background:var(--amber);color:#1a0f00;border-color:var(--amber);font-weight:700;letter-spacing:.12em}
-#scan{width:100%;font-size:20px;padding:16px;margin-top:20px}
-table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--dim);font-weight:400}
-.note{color:var(--dim);font-size:12px}#st{min-height:1.4em;font-size:13px;padding:4px 0}#st.err,.err{color:var(--red)}
-#rv{display:none}
+:root{--paper:#f1ebdd;--plate:#fff;--ink:#111;--dim:#5e584d;--red:#d92e1f;--blue:#1f4fd8;--yel:#ffd100;--bed:#161616;--bed2:#262626;--d:Impact,Haettenschweiler,"Arial Narrow Bold","DejaVu Sans Condensed",sans-serif;--m:ui-monospace,"SF Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,Menlo,monospace;--b:4px solid var(--ink);--s:8px 8px 0 var(--ink)}
+*{box-sizing:border-box}[hidden]{display:none!important}a{color:inherit}body{margin:0;background:var(--paper);color:var(--ink);font:13px/1.45 var(--m);display:grid;grid-template-columns:92px 1fr}
+nav{background:var(--ink);display:flex;flex-direction:column;gap:10px;padding:8px;position:sticky;top:0;height:100vh}
+nav b{color:var(--yel);font:900 22px var(--d);writing-mode:vertical-rl;rotate:180deg;margin:4px auto 10px}
+nav a{background:var(--bed2);color:var(--paper);border:3px solid #000;min-height:66px;font:700 10px var(--m);padding:4px;text-align:center;text-decoration:none}
+nav i{display:block;font:900 26px var(--d)}[aria-current=page]{background:var(--yel);color:var(--ink)}nav :focus-visible{outline-color:var(--yel)}body>div{padding:16px;min-width:0;max-width:1150px}
+header{display:flex;flex-wrap:wrap;gap:12px;border-bottom:var(--b);margin-bottom:26px;font-weight:700}#crumb{flex:1}
+section,aside{position:relative;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:34px 14px 16px;margin-bottom:26px}
+h2{position:absolute;top:-4px;left:-4px;margin:0;background:var(--ink);color:var(--paper);font:900 17px var(--d);letter-spacing:.06em;padding:3px 12px}h2 em{font-style:normal;color:var(--yel);margin-right:8px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 26px}
+button,select{font:700 13px var(--m);color:var(--ink);background:var(--plate);border:var(--b);min-height:44px;padding:6px 12px}select{flex:1;min-width:0}
+button{box-shadow:4px 4px 0 var(--ink);cursor:pointer;transition:translate .05s}nav,h2,header,button,th{text-transform:uppercase}.res,.card,th{text-align:left}
+.go{width:100%;min-height:110px;background:var(--red);color:#fff;font:900 72px var(--d);letter-spacing:.1em;box-shadow:10px 10px 0 var(--ink);margin-bottom:20px}
+.card{flex:1 1 200px;padding:14px;font:900 28px/1 var(--d);box-shadow:var(--s)}
+button:active,[aria-pressed=true]{translate:4px 4px;box-shadow:none}[aria-pressed=true]{background:var(--blue);color:#fff}
+:disabled{color:var(--dim);background:repeating-linear-gradient(-45deg,#e2dac6 0 8px,var(--paper) 8px 16px);box-shadow:none;cursor:not-allowed}
+:focus-visible{outline:4px solid var(--blue);outline-offset:2px}.row,label{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.card[aria-pressed=true]{background:var(--red);translate:8px 8px}.card small{display:block;font:700 11px var(--m);margin-top:8px}
+#res{display:grid;grid-template-columns:repeat(6,1fr);border:var(--b);box-shadow:var(--s)}
+.res{border:0;border-right:3px dashed var(--ink);box-shadow:none;padding:8px;translate:0!important;text-transform:none}.res:last-child{border:0}
+.res *{display:block}.res b{font:900 32px/1 var(--d)}.res small{font-size:10px}
+#hid,#name,#tgt input{font:700 22px var(--m);letter-spacing:.12em;border:var(--b);background:var(--ink);color:var(--yel);padding:8px;min-height:48px;width:100%}
+label{border-bottom:3px dashed #0003;min-height:44px;font-weight:700}
+label small{margin-left:auto;font-size:10px;background:var(--ink);color:var(--paper);padding:0 5px}[type=radio]{width:20px;height:20px;accent-color:var(--red)}
+table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3px dashed #0003}th{font-size:10px;border-bottom:var(--b)}
+.note,.off{color:var(--dim)}.note{font-size:12px}#st,.err{min-height:1.4em;font-weight:700}.err:not(:empty){border-left:4px solid var(--red);padding-left:8px}
+@media(max-width:700px){body,.grid{grid-template-columns:minmax(0,1fr)}nav{position:static;height:auto;flex-direction:row}nav b{writing-mode:initial;rotate:none;margin:auto 4px}nav a{flex:1;min-height:52px}nav i{font-size:18px}
+#res{grid-template-columns:1fr 1fr 1fr}.res:nth-child(3){border-right:0}.res:nth-child(-n+3){border-bottom:3px dashed var(--ink)}.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
+<nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#settings"><i>03</i>Setup</a></nav><div>
 <header><b>Flextight</b><span id="crumb">quick scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
 <main id="landing">
-<h2>Scan</h2>
-<div class="row"><button class="card" aria-pressed="true">Quick scan<small>share-ready prints</small></button><button class="card" disabled>Scan to archive<small>currently unavailable</small></button></div>
-<h2>Resolution</h2><div class="row" id="res"></div>
-<h2>Film</h2>
-<div class="row"><select id="holder" aria-label="Holder"></select><input id="hid" list="hids" aria-label="Holder id" placeholder="holder id (focus map)" maxlength="31"><datalist id="hids"></datalist><select id="em" aria-label="Emulsion"></select></div>
-<h2>Output</h2>
-<div class="row"><label><input type="radio" name="out" checked> Local storage</label><label class="off"><input type="radio" name="out" disabled> Network location · under construction</label><label class="off"><input type="radio" name="out" disabled> Cloud · under construction</label></div>
-<button id="scan" class="go">SCAN</button>
+<section><h2><em>A</em>Scan type</h2><div class="row"><button class="card" aria-pressed="true">Quick scan<small>share-ready prints</small></button><button class="card">Scan to archive<small>raw DNG per frame</small></button></div></section>
+<div class="grid"><section><h2><em>B</em>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><input id="hid" list="hids" aria-label="Holder id" placeholder="holder id (focus map)" maxlength="31"><datalist id="hids"></datalist><select id="em" aria-label="Emulsion"></select></div></section>
+<section id="output"><h2><em>C</em>Output</h2></section></div>
+<section><h2><em>D</em>Resolution</h2><div id="res"></div></section>
+<button id="scan" class="go" disabled>SCAN</button>
 <div id="st"></div><div id="cont" class="note"></div>
-<h2>Recent scans</h2>
-<table><thead><tr><th>Date / time</th><th>Type</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table>
+<section><h2><em>E</em>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Type</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table></section>
 </main>
-<main id="settings" hidden><h2>Settings &amp; maintenance</h2><label><input type="checkbox" id="fill"> Fill focus-map gaps (bow fit; marked interpolated, never stored)</label><p class="note">Under construction.</p></main>
-<main id="rv"></main>
-<script src="review.js" defer></script>
+<main id="settings" hidden><section><h2><em>S</em>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section></main>
+<main id="rv"></main></div>
+<script src="stream.js" defer></script><script src="review.js" defer></script><script src="archive.js" defer></script>
+<script src="target.js" defer></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
-const W=new Worker("ftweb.js"),calls=new Map();let cid=0;
-W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
-const ft=(op,...a)=>new Promise((y,n)=>{calls.set(++cid,[y,n]);W.postMessage({id:cid,op,a})});
+const W=new Worker("ftweb.js"),WS=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
+W.onmessage=WS.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
+// two engines, each its own heap: WS the strip's (preview, stream and its
+// job), W the frames' (windows, prints, queue planning); print state and
+// the lens to both. eg: bumped when a call that changes what a print
+// reads is sent and when it ends (review.js's print cache)
+const FO=/^(frame(Add|Split|Merge)|frames(Set|Redetect))$/,SL=/^(live|stream|strip|preview|job|plan$|frameBox|shareKeys)/,BL=/^(lens|planLoad|print(Load|New|Emulsion)|clicks|rotate|setName)$/,EG=/^(cut|measure|print(Load|New|Emulsion)|previewLoad|streamBegin|streamWindows|frameBox)$/;
+const wpost=(w,op,t,a)=>new Promise((y,n)=>{calls.set(++cid,[y,n]);w.postMessage({id:cid,op,a},t)});
+const ft=(op,...a)=>ft.t(op,[],...a);ft.on=(w,op,...a)=>wpost(w,op,[],a);
+ft.t=(op,t,...a)=>{const b=EG.test(op)||FO.test(op);if(b)eg++;const p=BL.test(op)?both(op,a):wpost(SL.test(op)||FO.test(op)?WS:W,op,t,a);return b?p.finally(()=>eg++):p};
 function st(m,err){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err)}
 // the session (spec: one controlling page): its token on every request
 // (kept per tab: a reload claims it again); held or busy: a viewer
@@ -57,16 +71,14 @@ function ss(k,v){try{return v===undefined?sessionStorage.getItem(k):sessionStora
 const H=h=>Object.assign({},h,tok?{"X-Sancho-Token":tok}:{}),ctl=()=>!!tok;
 async function api(p,o){o=Object.assign({},o);o.headers=H(o.headers);const r=await fetch(p,o),t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
  if(!r.ok)throw new Error(j&&j.error?j.error:r.status+" "+r.statusText);return j}
-async function get(p,bin){const r=await fetch(p,{headers:H()});if(!r.ok)return null;return bin?new Uint8Array(await r.arrayBuffer()):r.text()}
 const post=(p,o)=>api(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(o)});
 // a redo: an ended task of strip s still holding name is dropped first (DELETE frees it)
 async function redo(s,n){for(const x of(await api("/api/tasks")).tasks)if(x.strip===s&&x.name===n&&/^(done|failed|stopped)$/.test(x.state))await api("/api/tasks/"+x.id,{method:"DELETE"})}
 async function claim(force){const r=await fetch("/api/session"+(force?"?force=1":""),{method:"POST",headers:H()}),j=await r.json().catch(()=>({}));
- if(r.ok){tok=j.token;epoch=j.epoch}else tok="";ss("tok",tok);$("vw").hidden=ctl();return r.ok||j.error}
+ if(r.ok){tok=j.token;epoch=j.epoch}else tok="";ss("tok",tok);if(typeof outSession==="function")outSession();$("vw").hidden=ctl();return r.ok||j.error}
 const form=o=>({method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(o)});
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
 let cur="",ems=[],res=[],choice={};
-const S=f=>"/api/strips/"+cur+"/"+f,F=f=>S("files/"+f);
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
 // the landing page: choices from the engine, remembered per browser
 function pickRes(ppi){choice.ppi=ppi;ls("ppi",""+ppi);for(const b of $("res").children)b.setAttribute("aria-pressed",+b.dataset.ppi===ppi)}
@@ -88,8 +100,6 @@ async function landing(){
   if(!sc.length)tb.innerHTML='<tr><td colspan="4" class="note">coming soon</td></tr>'}catch(e){}
  const last=ls("last");$("cont").innerHTML=last?'continue <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
 $("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);$("hid").onchange=()=>ls("hid",$("hid").value.trim());
-$("fill").checked=ls("fill")==="1";$("fill").onchange=()=>ls("fill",$("fill").checked?"1":"0");
-const filmOf=id=>((ems.find(e=>e.id===id)||{}).mode==="slide"?"slide":"neg");
 // SCAN: a new strip with the choices, its preview, the review screen
 $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Error("another device controls the scanner (Take over)");
  const t=(await api("/api/tasks")).tasks.find(x=>/running|waiting/.test(x.state));if(t)throw new Error("the scanner is busy: "+t.kind+" "+t.strip);
@@ -99,15 +109,13 @@ $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Erro
  await api("/api/strips",form({name,type:"quick",ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value}));
  await api("/api/strips/"+name+"/strip.focus",{method:"PUT",body:"holder = "+hid+"\n"});
  cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
- catch(e){st(e.message,1)}finally{$("scan").disabled=false}};
+ catch(e){st(e.message,1)}finally{outGate()}};
 // screens by the hash: "" landing, #settings, #s=<strip> its review
 async function route(){await PR;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||"quick scan";
+ // the rail (Review: the last strip)
+ const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h?2:0)&&"page"));
  if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
-$("tko").onclick=async()=>{if(!confirm("Take over the scanner? The other device's job ends (its finished scans stay)."))return;
- const r=await claim(1);if(r!==true)return st("take over: "+r,1);booted=null;watchQ();route()};
-// released when the page goes (refused while a job runs: a reload claims it again)
-addEventListener("pagehide",()=>{if(ctl())fetch("/api/session",{method:"DELETE",headers:H(),keepalive:true})});
 (async()=>{await PR;await claim(0);watchQ();try{const t=(await api("/api/tasks")).tasks.find(x=>x.state==="running");if(t&&!location.hash)location.hash="s="+t.strip}catch(e){}route()})();
 </script></body></html>

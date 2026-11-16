@@ -51,6 +51,9 @@ sc_focusmap_origin sc_focusmap_load(sc_focusmap* focusmap, const char* text,
     focusmap->origin = SC_FOCUSMAP_CORRUPT;
   } else {
     focusmap->origin = SC_FOCUSMAP_LOADED;
+    /* a version 1 file migrated: stored again (version 2) at the next
+     * flush */
+    focusmap->is_dirty = focusmap->map.is_migrated;
   }
   sc_focusmap_origin origin = focusmap->origin;
   sc_lock_give(&focusmap->lock);
@@ -99,7 +102,7 @@ sc_focusmap_status sc_focusmap_get_status(sc_focusmap* focusmap) {
   sc_focusmap_status status;
   sc_lock_take(&focusmap->lock);
   status.origin = focusmap->origin;
-  status.cells = focusmap->map.count;
+  status.cells = focusmap->map.count + focusmap->map.trust_count;
   status.is_dirty = focusmap->is_dirty;
   status.is_store_failed = focusmap->is_store_failed;
   sc_lock_give(&focusmap->lock);

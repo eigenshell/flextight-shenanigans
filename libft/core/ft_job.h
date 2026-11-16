@@ -117,6 +117,10 @@ typedef struct ft_job {
   double share_pixels;
   /* share: scan half frames at the full frame's ppi */
   bool half_frames_at_full_frame_ppi;
+  /* the next free frame number: one more than the highest ever used, so a
+   * retired number (a merge) never comes back. 0 in memory before the
+   * parse fills it; always >= 1 after ft_parse_job */
+  uint32_t next_frame;
   /* frames in frames[] */
   uint32_t frame_count;
   ft_job_frame frames[FT_MAX_FRAMES];

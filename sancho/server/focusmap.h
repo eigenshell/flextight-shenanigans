@@ -30,7 +30,7 @@
 int32_t focusmap_init(sc_focusmap* focusmap, const char* path);
 
 /* The routes above; n and seg as route() split the path. */
-void focusmap_route(sc_focusmap* focusmap, sock_t s, const http_req* r, int n,
-                    char** seg, int get, int put, int post);
+void focusmap_route(sc_focusmap* focusmap, http_conn* s, const http_req* r,
+                    int n, char** seg, int get, int put, int post);
 
 #endif

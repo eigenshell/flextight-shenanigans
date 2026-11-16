@@ -53,8 +53,9 @@ int32_t body_parse_stats(const char* text, size_t length,
 int32_t body_write_task(const sc_task* task, char* out, size_t capacity);
 
 /* The queue's snapshot: {"rev":R,"is_park_failed":b,"is_ledger_failed":
- * b,"tasks":[{"id","strip","kind","name","frames":[..],"state",
- * "reason","crops"}]} with frames as the page sent them (an array).
+ * b,"detached":b,"tasks":[{"id","strip","kind","name","frames":[..],
+ * "state","reason","crops"}]} with frames as the page sent them (an
+ * array).
  * Returns the length, or -1 when it does not fit capacity. */
 int32_t body_write_snapshot(uint64_t revision, const sc_task_status* tasks,
                             uint32_t count, const sc_queue_status* status,
