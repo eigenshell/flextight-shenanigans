@@ -1,0 +1,66 @@
+# The code atlas (tools/archmap): on every push to main, rebuild the
+# clickable function map and publish it as code-atlas.atlas on the
+# "atlas" branch, one orphan commit, force-pushed (generated output, no
+# history worth keeping). Forgejo shows .atlas files in a sandboxed
+# iframe through an external renderer in app.ini:
+#
+#   [markup.atlas]
+#   ENABLED = true
+#   FILE_EXTENSIONS = .atlas
+#   RENDER_COMMAND = cat
+#   IS_INPUT_FILE = false
+#   RENDER_CONTENT_MODE = iframe
+#
+# The push uses the automatic token, so it starts no workflow run.
+#
+# The same data goes to Postgres as tables (codeatlas.* in solar_dw, read
+# by the SolarDashboard Evidence page "Code atlas"). Secret ATLAS_PG_URL:
+# postgresql://codeatlas:<pw>@10.10.10.107:5432/solar_dw (role codeatlas
+# owns schema codeatlas only; evidence_ro may read it).
+name: atlas
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  DAGRE_URL: https://cdnjs.cloudflare.com/ajax/libs/dagre/0.8.5/dagre.min.js
+  DAGRE_SHA256: 62eb9787ccfdbdf4148d4d99d31dbf9ee4770eafee81e637d759b52aac22cd51
+
+jobs:
+  atlas:
+    runs-on: docker
+    container:
+      image: node:26-trixie
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - name: Build
+        # dagre inlined: the iframe must not depend on a CDN
+        run: |
+          curl -fsSL -o /tmp/dagre.min.js "$DAGRE_URL"
+          echo "$DAGRE_SHA256  /tmp/dagre.min.js" | sha256sum -c -
+          python3 tools/archmap/build.py --out /tmp/atlas/code-atlas.atlas \
+            --dagre /tmp/dagre.min.js --csv /tmp/atlas-csv
+      - name: Load into Postgres
+        env:
+          ATLAS_PG_URL: ${{ secrets.ATLAS_PG_URL }}
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends postgresql-client >/dev/null
+          tools/archmap/load_pg.sh /tmp/atlas-csv
+      - name: Publish to the atlas branch
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd /tmp/atlas
+          printf '%s\n' "# Code atlas" "" \
+            "Generated from ${GITHUB_SHA} by .forgejo/workflows/atlas.yml." \
+            "Open code-atlas.atlas to browse it." > README.md
+          git init -q -b atlas
+          git config user.name "forgejo-actions"
+          git config user.email "actions@noreply.localhost"
+          git add -A
+          git commit -qm "atlas: ${GITHUB_SHA}"
+          host="${GITHUB_SERVER_URL#https://}"
+          git push -qf "https://oauth2:${TOKEN}@${host}/${GITHUB_REPOSITORY}.git" atlas
