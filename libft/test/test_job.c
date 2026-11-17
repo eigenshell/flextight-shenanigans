@@ -134,7 +134,7 @@ int main(void) {
     /* 3150: bins 2 and 1; 2000: 3, 2 and 1 */
     CHECK(strstr(buf, "# bin options at 3150 ppi") != NULL);
     CHECK(strstr(buf,
-                 "# bin options at 2000 ppi (time, light, Dmax~): "
+                 "# bin options at 2000 ppi (time, light): "
                  "3: ") != NULL);
     rewind(f);
     CHECK(ft_read_job(&b, f, &e) == 0);
@@ -584,9 +584,9 @@ int main(void) {
       "include = yes\n"
       "ppi = 1729.5\n"
       "bin = 2   # 0 = fastest; smaller = more light, slower\n"
-      "# bin options at 1729.5 ppi (time, light, Dmax~): 3: 96 s 1.3x 3.11 "
+      "# bin options at 1729.5 ppi (time, light): 3: 96 s 1.3x "
       "| "
-      "2: 139 s 2.1x 3.32 | 1: 268 s 4.0x 3.60\n"
+      "2: 139 s 2.1x | 1: 268 s 4.0x\n"
       "window = 4.100 1.600 36.200 24.400   # y0 x0 length width, mm\n"
       "tilt = 0.12\n"
       "sprockets = no\n"

@@ -22,14 +22,21 @@
  * then <base>.raw fed N lines a call (0: 1..400 lines, from a fixed
  * seed), as the live bar reads it; one line per call that sealed frames
  * ("feed <lines in>: <json>"), "end: <json>", then the base job's text.
- *   ftweb_cli --resolutions ppi...
+ *   ftweb_cli --resolutions [--lens focus.txt] [--dmax dmax.txt] ppi...
  *
- * ftw_resolutions' JSON for those ppi.
+ * ftw_resolutions' JSON for those ppi, on that lens and those
+ * measurements (ftw_lens, ftw_dmax_load; without: none, so every dmax
+ * is null).
  *
- *   ftweb_cli --dmax ppi
+ *   ftweb_cli --dmax dmax.txt ppi
  *
- * libft's Dmax estimate (ft_estimate_dmax on today's optics limits) as
- * %.6f, or null without one.
+ * libft's Dmax estimate (ft_estimate_dmax on today's optics limits, the
+ * built-in lens and that table) as %.6f, or null without one.
+ *
+ *   ftweb_cli --dmax-measure scan.raw taken [dmax.txt]
+ *
+ * ftw_dmax_measure on the scan's .cal and .txt (dmax.txt loaded first
+ * when given): the new dmax.txt on stdout.
  *
  *   ftweb_cli --tasks job strip kind lens|- map|- holder peek checked
  *             px...
@@ -83,6 +90,7 @@
 
 #include "ft.h"
 #include "ft_dmax.h"
+#include "ft_dmax_text.h"
 #include "ft_version.h"
 #include "ftweb.h"
 
@@ -411,8 +419,10 @@ static void usage(void) {
           " bin\n"
           "       ftweb_cli --stream <base> [--chunk N] [--slide]"
           "\n"
-          "       ftweb_cli --resolutions ppi...\n"
-          "       ftweb_cli --dmax ppi\n"
+          "       ftweb_cli --resolutions [--lens focus.txt]"
+          " [--dmax dmax.txt] ppi...\n"
+          "       ftweb_cli --dmax dmax.txt ppi\n"
+          "       ftweb_cli --dmax-measure scan.raw taken [dmax.txt]\n"
           "       ftweb_cli --tasks job strip kind lens|- map|- holder"
           " peek checked px...\n"
           "       ftweb_cli --keys job px frame...\n"
@@ -547,16 +557,52 @@ int main(int argc, char** argv) {
   }
   w = ftw_new();
   if(!w) return 1;
-  if(argc == 3 && strcmp(argv[1], "--dmax") == 0) {
+  if(argc == 4 && strcmp(argv[1], "--dmax") == 0) {
+    static ft_dmax_table table;
     const ft_optics_limits lim = {FT_SCALE_MIN_PPI, FT_SCALE_MAX_PPI,
-                                  &ft_lens_default};
+                                  &ft_lens_default, &table};
     double d;
-    if(ft_estimate_dmax(&lim, atof(argv[2]), &d))
+    size_t n;
+    char* t = load(argv[2], &n);
+    ft_err e;
+    ftw_free(w);
+    if(!t || ft_parse_dmax_table(&table, t, n, &e)) {
+      fprintf(stderr, "ftweb_cli: %s: %s\n", argv[2],
+              t ? e.message : "cannot read");
+      free(t);
+      return 1;
+    }
+    free(t);
+    if(ft_estimate_dmax(&lim, atof(argv[3]), &d, NULL))
       printf("%.6f\n", d);
     else
       printf("null\n");
-    ftw_free(w);
     return 0;
+  }
+  if((argc == 4 || argc == 5) && strcmp(argv[1], "--dmax-measure") == 0) {
+    char path[1024];
+    size_t ncal = 0, nmeta = 0;
+    unsigned char* cal;
+    char* meta;
+    if(argc == 5 && load_into(w, argv[4], ftw_dmax_load)) {
+      ftw_free(w);
+      return 1;
+    }
+    snprintf(path, sizeof path, "%s.cal", argv[2]);
+    cal = load(path, &ncal);
+    snprintf(path, sizeof path, "%s.txt", argv[2]);
+    meta = load(path, &nmeta);
+    rc = !cal || !meta ? 1
+         : ftw_dmax_measure(w, cal, ncal, meta, nmeta, argv[3],
+                            strlen(argv[3])) < 0 ? said(w)
+                                                 : 0;
+    if(!cal || !meta)
+      fprintf(stderr, "ftweb_cli: %s: no .cal or .txt\n", argv[2]);
+    if(rc == 0) fwrite(ftw_out(w), 1, ftw_out_len(w), stdout);
+    free(cal);
+    free(meta);
+    ftw_free(w);
+    return rc;
   }
   if(argc > 1 && (strcmp(argv[1], "--tasks") == 0 ||
                   strcmp(argv[1], "--keys") == 0 ||
@@ -579,7 +625,20 @@ int main(int argc, char** argv) {
   if(argc > 2 && strcmp(argv[1], "--resolutions") == 0) {
     double ppi[64];
     int n = 0;
-    for(i = 2; i < argc && n < 64; i++) ppi[n++] = atof(argv[i]);
+    for(i = 2; i < argc && n < 64; i++) {
+      int (*call)(ftw*, const char*, size_t) =
+        strcmp(argv[i], "--lens") == 0   ? ftw_lens
+        : strcmp(argv[i], "--dmax") == 0 ? ftw_dmax_load
+                                         : NULL;
+      if(call && i + 1 < argc) {
+        if(load_into(w, argv[++i], call)) {
+          ftw_free(w);
+          return 1;
+        }
+        continue;
+      }
+      ppi[n++] = atof(argv[i]);
+    }
     if(ftw_resolutions(w, ppi, n) < 0) {
       fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
       ftw_free(w);

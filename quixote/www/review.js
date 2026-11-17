@@ -564,6 +564,22 @@ async function streamStart() {
 // calibration and faulty pixels came before its image)
 async function streamGrow(p, b) {
   if (sv.dead) return;
+// Dmax from a fresh scan's calibration lines (ftw_dmax_measure), kept on
+// the box (dmax.txt) for the landing page. Never from a replayed scan: an
+// old lamp would be dated today. Why a burst could not be measured goes
+// to the landing page's Dmax (dmaxWhy), not over the scan's status.
+let dmaxWhy = "";
+async function dmaxFrom(cal, head) {
+  if (!ctl()) return;
+  try {
+    const t = await ft("dmaxMeasure", cal, metaOf(head), today());
+    await api("/api/dmax.txt", { method: "PUT", body: t });
+    dmaxWhy = "";
+  } catch (e) {
+    dmaxWhy = e.message;
+    console.warn("Dmax not measured: " + e.message);
+  }
+}
   if (b && b.length) sv.pend.push(b);
   try {
     if (!sv.begun) {
@@ -573,6 +589,7 @@ async function streamGrow(p, b) {
       sv.begun = 1;
       pvOk = 1;
     }
+      dmaxFrom(cal, p.head);
     while (sv.pend.length) {
       const b = sv.pend.shift();
       // its last use: moved to the worker (detached here), not copied

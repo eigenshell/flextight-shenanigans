@@ -32,12 +32,14 @@ const char* ftw_text(const ftw* w);
 int ftw_emulsions(ftw* w);
 
 /* the landing page's resolutions, one per ppi[i] -> out: [{"ppi","mp",
- * "px","dmax"}]: mp = a 36x24 frame's megapixels (one decimal), px = its
- * long side (the planner's target, FT_SHARE_FULL_FRAME_LONG_MM), dmax = libft's
- * rough per-read Dmax (R) estimate (ft_estimate_dmax on today's optics
- * limits: FT_SCALE_MIN_PPI, FT_SCALE_MAX_PPI, ft_lens_default) to one decimal,
- * or null where it has none (the page shows #N/A). -1 for a ppi no bin reaches.
- */
+ * "px","dmax"[,"dmax_scale","dmax_taken"]}]: mp = a 36x24 frame's
+ * megapixels (one decimal), px = its long side (the planner's target,
+ * FT_SHARE_FULL_FRAME_LONG_MM), dmax = the per-read Dmax (R) from this
+ * scanner's measurements (ft_estimate_dmax on today's optics limits
+ * FT_SCALE_MIN_PPI, FT_SCALE_MAX_PPI, the lens of ftw_lens and the table of
+ * ftw_dmax_load / ftw_dmax_measure) to one decimal, with the scale and
+ * date of the measurement it came from; null where there is none (no
+ * measurement yet: the page shows #N/A). -1 for a ppi no bin reaches. */
 int ftw_resolutions(ftw* w, const double* ppi, int n);
 /* the holders -> out: [{"name","label","frames"}] */
 int ftw_holders(ftw* w);
@@ -45,6 +47,17 @@ int ftw_holders(ftw* w);
 /* the planner's focus fit: the box's focus.txt (default: libft's
  * built-in curve, ft_lens_default) */
 int ftw_lens(ftw* w, const char* text, size_t n);
+/* this scanner's measured Dmax: its dmax.txt (ft_dmax_text.h) replaces
+ * the engine's table; empty text: no measurements */
+int ftw_dmax_load(ftw* w, const char* text, size_t n);
+/* measure Dmax from a scan's calibration lines (ft_measure_dmax): cal
+ * its .cal (cal_n bytes), meta its .txt (px, ppi, bin), taken one word
+ * (the page's date). The measurement replaces the table's row at its
+ * scale -> out: the table's new dmax.txt, for the box. -1 when the burst
+ * cannot be measured (too few lines, clipped, not clean). */
+int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
+                     const char* meta, size_t meta_n, const char* taken,
+                     size_t taken_n);
 /* the 95 % depth of field in tandem focus steps at an optical scale
  * (ppi x bin) and bin, on that lens (ft_estimate_depth_of_field95) */
 double ftw_dof95(const ftw* w, double scale, int bin);

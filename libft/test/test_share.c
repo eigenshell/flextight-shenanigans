@@ -153,7 +153,6 @@ int main(void) {
   CHECK_NEAR(est.seconds, est.scan_seconds + est.focus_seconds, 1e-12);
   CHECK_NEAR(est.relative_light,
              ft_estimate_relative_light(&ft_lens_default, 1500), 1e-12);
-  CHECK_NEAR(est.dmax, ft_estimate_dmax_for_light(est.relative_light), 1e-12);
   /* window clipped to the holder at the strip start */
   strip(1, FT_FRAME_FULL, 1, 36, 38);
   CHECK(ft_estimate_share(fr, 1, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
@@ -228,7 +227,7 @@ int main(void) {
     int ok = 0;
     while(nb--) ok |= (int32_t)b[nb] == c[i].bin;
     CHECK(ok);                                   /* a bin ft_plan accepts */
-    CHECK(i == 0 || c[i].dmax >= c[i - 1].dmax); /* less magnif. */
+    CHECK(i == 0 || c[i].relative_light >= c[i - 1].relative_light);
   }
   for(i = 0; i < n; i++) { /* one bracket a strip: later windows carry it */
     CHECK_NEAR(c[i].focus_seconds,
@@ -258,9 +257,9 @@ int main(void) {
   o.half_frames_at_full_frame_ppi = 1;
   CHECK_NEAR(ft_get_share_ppi_needed(fr, 3, &o), 1412, 1e-9);
   o.half_frames_at_full_frame_ppi = 0;
-  /* ties in Dmax go to the faster candidate */
+  /* ties in light go to the faster candidate */
   memset(c, 0, 2 * sizeof c[0]);
-  c[0].dmax = c[1].dmax = 3.73;
+  c[0].relative_light = c[1].relative_light = 4.4;
   c[0].seconds = 100;
   c[1].seconds = 90;
   CHECK(ft_pick_most_light(c, 2) == 1);

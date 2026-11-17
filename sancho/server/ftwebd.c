@@ -22,7 +22,7 @@
  * --target-give-up-ms: how long an upload segment keeps retrying a
  * target before the file fails (output spec 6; tests shorten it). Run
  * it from its folder: focus.txt (the lens model, read
- * once at start), ledger.txt, focusmap.txt and connections.txt are there
+ * once at start), dmax.txt (the page's measured Dmax), ledger.txt, focusmap.txt and connections.txt are there
  * (target.txt, the old one-target file, is imported once as "default").
  * https on --port (tls.h: the key and self-signed certificate made in
  * --tls-dir; plain http there is answered with a 301 to https);
@@ -76,6 +76,9 @@
  *                                       queue and session first)
  *   GET|PUT /api/focus.txt              the lens model (PUT: checked,
  *                                       used from the next start)
+ *   GET|PUT /api/dmax.txt               the Dmax the page measured from
+ *                                       the calibration lines
+ *                                       (ft_dmax_text.h; PUT: checked)
  *   GET  /api/ledger                    viewer; ledger.txt
  *   PUT  /api/ledger/{id}               {"stats":"..."} on task id's line
  *   GET|PUT /api/focusmap               the focus map (focusmap.h): text;
@@ -137,6 +140,7 @@
 #include "body.h"
 #include "control.h"
 #include "focusmap.h"
+#include "ft_dmax_text.h"
 #include "ft_emulsion.h"
 #include "ft_focus.h"
 #include "ft_focus_io.h"
@@ -984,6 +988,21 @@ static void api_focus_put(http_conn* s, const http_req* r) {
   http_json(s, 200, "{\"ok\":true}");
 }
 
+static void api_dmax_put(http_conn* s, const http_req* r) {
+  ft_dmax_table table;
+  ft_err e;
+  const char* body = r->body ? r->body : "";
+  if(ft_parse_dmax_table(&table, body, r->nbody, &e) != 0) {
+    http_error(s, 422, e.message);
+    return;
+  }
+  if(task_write_file("dmax.txt", body, r->nbody) != 0) {
+    http_error(s, 500, "cannot write dmax.txt");
+    return;
+  }
+  http_json(s, 200, "{\"ok\":true}");
+}
+
 static void api_ledger_get(http_conn* s) {
   size_t capacity = SC_LEDGER_LINES * SC_LEDGER_LINE_MAX + 1;
   char* text = malloc(capacity);
@@ -1190,6 +1209,13 @@ static void route(http_req* r) {
       http_file(s, "focus.txt");
     else
       api_focus_put(s, r);
+    return;
+  }
+  if(n == 2 && strcmp(seg[1], "dmax.txt") == 0 && (get || put)) {
+    if(get)
+      http_file(s, "dmax.txt");
+    else
+      api_dmax_put(s, r);
     return;
   }
   if(n == 2 && strcmp(seg[1], "status") == 0 && get) {

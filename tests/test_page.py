@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_ftweb import (FTWEB, LENS_2P, LENS_P, MAP_A, NODE, PPIS,
-                               SIZES, WASI_SDK, dof95, jpeg_size, make)
+from tests.test_ftweb import (DMAX_TXT, FTWEB, LENS_2P, LENS_P, MAP_A, NODE,
+                               PPIS, SIZES, WASI_SDK, dof95, jpeg_size, make)
 from tests.test_ftwebd import Server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,10 +50,12 @@ def built():
     return WWW / "ftweb.wasm"
 
 
-def native_resolutions():
-    """the native engine's landing-page resolutions (ftweb_cli)"""
+def native_resolutions(dmax=None):
+    """the native engine's landing-page resolutions (ftweb_cli), on a
+    measured Dmax table (a dmax.txt) when given"""
     make("-C", FTWEB)
-    r = subprocess.run([str(FTWEB / "ftweb_cli"), "--resolutions",
+    table = ["--dmax", str(dmax)] if dmax else []
+    r = subprocess.run([str(FTWEB / "ftweb_cli"), "--resolutions", *table,
                         *map(str, PPIS)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     return json.loads(r.stdout)
@@ -612,12 +614,16 @@ def test_worker_print_state(built, tmp_path):
 
 def test_worker_resolutions_and_holders(built, tmp_path):
     """the landing page's choices come from C: MP and the planner's px per
-    ppi (36x24 geometry), Dmax the native engine's (libft's estimator),
-    a ppi no bin reaches refused; the holders with their labels"""
+    ppi (36x24 geometry), Dmax the native engine's from the scanner's
+    dmax.txt (none before it: null), a ppi no bin reaches refused; the
+    holders with their labels"""
     rep = worker(tmp_path, [
         {"op": "resolutions", "a": [list(PPIS)]},
         {"op": "resolutions", "a": [[500]]},
         {"op": "holders"},
+        {"op": "dmaxLoad", "a": [DMAX_TXT]},
+        {"op": "resolutions", "a": [list(PPIS)]},
+        {"op": "dmaxLoad", "a": ["junk\n"]},
     ])
     assert [{k: v for k, v in r.items() if k != "dmax"}
             for r in rep[0]["r"]] == [
@@ -628,7 +634,13 @@ def test_worker_resolutions_and_holders(built, tmp_path):
         {"ppi": 3460, "mp": 16.0, "px": 4904},
         {"ppi": 4000, "mp": 21.4, "px": 5669}]
     assert rep[0]["r"] == native_resolutions()
-    assert all(r["dmax"] is not None for r in rep[0]["r"])
+    assert all(r["dmax"] is None for r in rep[0]["r"])
+    table = tmp_path / "dmax.txt"
+    table.write_text(DMAX_TXT)
+    assert rep[4]["r"] == native_resolutions(table)
+    assert all(r["dmax"] is not None for r in rep[4]["r"])
+    assert rep[5] == {"err": "dmax file line 1: expected scale, 2 line "
+                             "counts, 9 numbers and a date"}
     assert rep[1] == {"err": "500 ppi: out of the optics' range"}
     assert rep[2]["r"] == [{
         "name": "24x217", "frames": 6,
@@ -1846,6 +1858,7 @@ def test_page_viewer_gets_no_image_data(two):
     urls = out["viewerUrls"]
     assert "POST /api/session" in urls and "GET /api/tasks" in urls
     assert not [u for u in urls if "/api/strips/" in u or "focus.txt" in u
+                or "dmax.txt" in u
                 or "/data" in u or "/ack" in u]
     assert out["viewerScan"] == "no token: claim the session first"
 
@@ -1882,14 +1895,17 @@ def test_page_restart_from_failed(two):
 def check_end_to_end(tmp_path, out, box):
     s = out["strip"]
     strip = box / "strips" / s
-    # the landing page: the engine's numbers, Dmax the estimator's
-    # (one decimal; #N/A where it has none)
+    # the landing page: the engine's numbers, Dmax measured (one decimal;
+    # #N/A where it has none: this box has no dmax.txt yet)
     want = ["%dppi · %.1f MPDmax%s" % (
         r["ppi"], r["mp"],
-        ": #N/A" if r["dmax"] is None else " ≈ %.1f" % r["dmax"])
+        ": #N/A" if r["dmax"] is None else " %.1f" % r["dmax"])
         for r in native_resolutions()]
     assert out["res"] == want
-    assert out["res"][2].startswith("2450ppi · 8.0 MPDmax ≈ ")
+    assert out["res"][2] == "2450ppi · 8.0 MPDmax: #N/A"
+    # the fake scanner's dark lines have no noise: nothing measured, so
+    # nothing kept (a real burst is test_ftweb's)
+    assert not (box / "dmax.txt").exists()
     assert out["holder"].startswith("Filmchrome 24x36x6")
     assert out["recent"] == "coming soon"
     assert re.fullmatch(r"[0-9a-f]{32}", out["token"])

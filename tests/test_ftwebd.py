@@ -680,6 +680,8 @@ def test_force_takes_over_and_ends_the_job(ctl):
     ("PUT", "/api/tasks/1/focus", {"offset": 0}),
     ("GET", "/api/focus.txt", None),
     ("PUT", "/api/focus.txt", "film = 1\n"),
+    ("GET", "/api/dmax.txt", None),
+    ("PUT", "/api/dmax.txt", "junk\n"),
     ("PUT", "/api/ledger/1", {"stats": "x"}),
     ("POST", "/api/strips", {"name": "b"}),
     ("GET", "/api/tasks/1/data", None),
@@ -1273,6 +1275,22 @@ def test_focus_txt(ctl):
     # an unknown key: refused (libft's parser knows the keys)
     assert ctl.req("PUT", "/api/focus.txt", good + "x = 1\n") == \
         (422, {"error": "focus file line 5: unknown key x"})
+
+
+def test_dmax_txt(ctl):
+    """the page's measured Dmax: kept as sent, checked by libft's parser"""
+    assert ctl.req("GET", "/api/dmax.txt", raw=True)[0] == 404
+    code, e = ctl.req("PUT", "/api/dmax.txt", "6300 185 53 330\n")
+    assert code == 422 and e["error"].startswith("dmax file line 1")
+    assert not (ctl.cwd / "dmax.txt").exists()
+    good = ("# scale dark_lines white_lines ...\n"
+            "6300 185 53 330 345 345 3300 1990 2120 3.1 3.1 3.2 2026-11-17\n")
+    assert ctl.req("PUT", "/api/dmax.txt", good) == (200, {"ok": True})
+    assert (ctl.cwd / "dmax.txt").read_text() == good
+    assert ctl.req("GET", "/api/dmax.txt", raw=True) == (200, good.encode())
+    # no read noise: not a measurement
+    assert ctl.req("PUT", "/api/dmax.txt", good.replace(" 3.1 3.1 ", " 0 3.1 "))\
+        == (422, {"error": "dmax file line 2: values out of range"})
 
 
 # --- the page's files and the strip files (as before, with a token) ---

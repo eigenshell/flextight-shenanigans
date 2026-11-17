@@ -36,13 +36,6 @@ int main(void) {
   CHECK_NEAR(ft_estimate_relative_light(&ft_lens_default, 6300), 1.0, 1e-12);
   CHECK_NEAR(ft_estimate_relative_light(&ft_lens_default, 2000), 3.543, 0.01);
   CHECK_NEAR(ft_estimate_relative_light(&ft_lens_default, 1500), 4.400, 0.01);
-  /* Dmax: 3.0 at 6300 (measured), ~3.55 at 2000 (3.60 measured), the
-   * per-read ceiling caps it */
-  CHECK_NEAR(ft_estimate_dmax_for_light(1.0), 3.0, 1e-12);
-  CHECK_NEAR(ft_estimate_dmax_for_light(
-               ft_estimate_relative_light(&ft_lens_default, 2000)),
-             3.55, 0.01);
-  CHECK_NEAR(ft_estimate_dmax_for_light(100), FT_DMAX_CEILING, 1e-12);
 
   /* time: the measured line floods (2026-10-13) */
   CHECK_NEAR(ft_estimate_line_seconds(9133, 2), 433.5, 5); /* 1000 ppi bin 2 */

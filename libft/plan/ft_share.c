@@ -150,7 +150,6 @@ int32_t ft_estimate_share(const ft_share_frame* frames, uint32_t frame_count,
   estimate->bin = bin;
   estimate->scale_ppi = scale_ppi;
   estimate->relative_light = ft_estimate_relative_light(lens, scale_ppi);
-  estimate->dmax = ft_estimate_dmax_for_light(estimate->relative_light);
 
   /* The dynamic program. best_seconds[end]: the cheapest scan of frames
    * 0..end-1; last_window_first[end]: its last window's first frame. */
@@ -229,9 +228,10 @@ uint32_t ft_pick_most_light(const ft_share_estimate* candidates,
   uint32_t best = 0;
   for(uint32_t index = 1; index < candidate_count; index++) {
     const ft_share_estimate* candidate = &candidates[index];
-    bool has_more_light = candidate->dmax > candidates[best].dmax + TOLERANCE;
+    double best_light = candidates[best].relative_light;
+    bool has_more_light = candidate->relative_light > best_light + TOLERANCE;
     bool is_tie_but_faster =
-      fabs(candidate->dmax - candidates[best].dmax) <= TOLERANCE &&
+      fabs(candidate->relative_light - best_light) <= TOLERANCE &&
       candidate->seconds < candidates[best].seconds;
     if(has_more_light || is_tie_but_faster) best = index;
   }

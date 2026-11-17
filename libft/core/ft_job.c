@@ -133,20 +133,19 @@ static void append(text_buffer* buffer, const char* format, ...) {
 }
 
 /* A comment listing the frame's bin options:
- * "# bin options at P ppi: b: time, light, Dmax | ..." */
+ * "# bin options at P ppi: b: time, light | ..." */
 static void append_bin_options(text_buffer* out, const ft_job_frame* frame) {
   uint32_t bins[6];
   uint32_t bin_count = ft_find_bins_for_ppi(frame->ppi, bins);
   if(bin_count < 2) return;
-  append(out, "# bin options at %g ppi (time, light, Dmax~):", frame->ppi);
+  append(out, "# bin options at %g ppi (time, light):", frame->ppi);
   for(uint32_t index = 0; index < bin_count; index++) {
     double light =
       ft_estimate_relative_light(&ft_lens_default, frame->ppi * bins[index]);
     double seconds =
       ft_estimate_scan_seconds(frame->ppi, bins[index], frame->length_mm);
-    append(out, "%s %u: %.0f s %.1fx %.2f", index > 0 ? " |" : "",
-           (unsigned)bins[index], seconds, light,
-           ft_estimate_dmax_for_light(light));
+    append(out, "%s %u: %.0f s %.1fx", index > 0 ? " |" : "",
+           (unsigned)bins[index], seconds, light);
   }
   append(out, "\n");
 }

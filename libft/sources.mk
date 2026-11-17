@@ -18,7 +18,8 @@ SCIENCE = science/ft_calib.c science/ft_detect.c science/ft_stream.c \
   science/ft_resize.c science/ft_atrous.c science/ft_noise_model.c science/ft_nr.c \
   science/ft_sharpen.c science/ft_look.c science/ft_print.c science/ft_pm_classic.c \
   science/ft_pm_stock.c science/ft_pm_frontier.c science/ft_pm_lut3d.c science/ft_emulsion.c \
-  science/ft_print_file.c science/ft_sharpness.c science/ft_focus_check.c
+  science/ft_print_file.c science/ft_sharpness.c science/ft_focus_check.c \
+  science/ft_dmax_cal.c science/ft_dmax_text.c
 PLAN = plan/ft_dplan.c plan/ft_dmax.c plan/ft_share.c plan/ft_share_cut.c \
   plan/ft_share_cut_io.c plan/ft_share_print.c plan/ft_detail.c plan/ft_job_window.c \
   plan/ft_detail_job.c plan/ft_share_job.c
@@ -33,7 +34,8 @@ PURE = science/ft_curve.o science/ft_render.o science/ft_render_auto.o \
        science/ft_nr.o science/ft_sharpen.o science/ft_look.o \
        science/ft_print.o science/ft_pm_classic.o science/ft_pm_stock.o \
        science/ft_pm_frontier.o science/ft_pm_lut3d.o science/ft_emulsion.o \
-       science/ft_print_file.o core/ft_endian.o core/ft_text.o core/ft_stats.o
+       science/ft_print_file.o core/ft_endian.o core/ft_text.o core/ft_stats.o \
+       science/ft_dmax_cal.o
 
 # the scanner tier: the core units Sancho links, which will run on the
 # scanner's RP2350 (no heap to speak of, no file system). Derived from a
@@ -57,4 +59,4 @@ WEB = core/ft.o $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \
       core/ft_preview.o plan/ft_share_print.o science/ft_stream_detect.o \
       plan/ft_job_window.o plan/ft_detail_job.o plan/ft_share_job.o \
       science/ft_sharpness.o core/ft_focusmap.o science/ft_focus_check.o \
-      core/ft_edgeband.o
+      core/ft_edgeband.o science/ft_dmax_text.o

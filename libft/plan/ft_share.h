@@ -88,9 +88,8 @@ typedef struct ft_share_estimate {
   double seconds;
   double scan_seconds;
   double focus_seconds;
-  /* ft_estimate_relative_light and ft_estimate_dmax_for_light */
+  /* ft_estimate_relative_light: more light, more Dmax */
   double relative_light;
-  double dmax;
   uint32_t window_count;
   ft_share_window windows[FT_MAX_FRAMES];
 } ft_share_estimate;
@@ -136,7 +135,8 @@ int32_t ft_find_share_candidates(const ft_share_frame* frames,
                                  ft_share_estimate candidates[6],
                                  ft_err* error);
 
-/* The policy "most light": the highest Dmax, ties to the fastest.
+/* The policy "most light": the most light per sample (so the highest
+ * Dmax, whatever the lamp measured), ties to the fastest.
  * Returns the chosen candidate's index. */
 uint32_t ft_pick_most_light(const ft_share_estimate* candidates,
                             uint32_t candidate_count);

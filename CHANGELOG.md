@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Measured Dmax
+
+- Dmax is measured from the calibration lines every scan reads first:
+  log10(white - dark span / read noise of the dark lines), per channel
+  (`libft/science/ft_dmax_cal.h`). Only the dark lines before the white
+  ones count: the lamp-off lines after them carry stray light. The
+  modelled Dmax (3.0 at 6300 optics + the light ratio) is gone; with no
+  measurement the landing page shows #N/A.
+- The page measures each fresh preview and quick-share window, keeps the
+  table on the box (`/api/dmax.txt`), and the landing page shows the
+  measured Dmax per ppi (the nearest measured scale carried by the
+  lens's light ratio, capped at the ADC's top) with when and where it
+  was measured. It now also uses the scanner's own lens (focus.txt),
+  not the built-in curve.
+- `ftdev dmax <scan.raw>... [-o dmax.txt]` measures archived scans and
+  can seed a scanner's dmax.txt.
+- The share planner ranks bins by relative light (the same order); the
+  job's bin-options comment no longer prints a modelled Dmax.
+
 ### Sancho: a task queue
 
 - A scan is now a task: one window in micrometres at a ppi and bin, at

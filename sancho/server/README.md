@@ -310,6 +310,7 @@ token). `POST /api/strips` takes a form body
 | `DELETE /api/connections/{id}` | 200 `{"ok":true}`; 404; 409 during a job; 500 |
 | `GET\|PUT /api/target`, `POST /api/target/test` | *deprecated* alias for the connection id `default`: the four `key=value` lines (`password=set\|unset`), PUT merged (422 a bad field or no url), the probe as above. Windows (build.bat) builds no network output: every target connect is refused |
 | `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next start; GET 404: none (the built-in curve) |
+| `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
 | `GET /api/ledger` | *viewer*; the ledger, text: one `task id=..` line per ended task, one `job strip=..` line per ended job (the last 256) |
 | `PUT /api/ledger/{id}` | `{"stats":"..."}` on task id's line, once: 200; 202 held until the task's line is written; 404; 409 already; 422 |
 | `GET /api/strips` | *viewer*; `[{name, job, png, print}]` |

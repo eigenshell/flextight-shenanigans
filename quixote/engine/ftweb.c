@@ -13,6 +13,8 @@
 #include "ft_calib.h"
 #include "ft_develop.h"
 #include "ft_dmax.h"
+#include "ft_dmax_cal.h"
+#include "ft_dmax_text.h"
 #include "ft_dng.h"
 #include "ft_dplan.h"
 #include "ft_edgeband.h"
@@ -74,6 +76,8 @@ typedef struct {
 
 struct ftw {
   ft_lens lens;
+  /* this scanner's measured Dmax (dmax.txt; ftw_dmax_load, _measure) */
+  ft_dmax_table dmax;
   ft_job job; /* the preview's: every plan's base */
   int has_job;
   ft_job plan; /* strip.job as planned */
@@ -294,9 +298,10 @@ int ftw_emulsions(ftw* w) {
 }
 
 int ftw_resolutions(ftw* w, const double* ppi, int n) {
-  /* today's optics limits: the estimator takes them as parameters */
-  const ft_optics_limits lim = {FT_SCALE_MIN_PPI, FT_SCALE_MAX_PPI,
-                                &ft_lens_default};
+  /* today's optics limits, this scanner's lens and its measurements:
+   * the estimator takes them as parameters */
+  const ft_optics_limits lim = {FT_SCALE_MIN_PPI, FT_SCALE_MAX_PPI, &w->lens,
+                                &w->dmax};
   int i, rc;
   uint32_t bins[6];
   for(i = 0; i < n; i++)
@@ -317,12 +322,20 @@ int ftw_resolutions(ftw* w, const double* ppi, int n) {
                 FT_SHARE_FULL_FRAME_LONG_MM /
                 1e6;
     double dmax;
+    const ft_dmax_measure* source = NULL;
     rc =
       outf(w, "%s{\"ppi\":%g,\"mp\":%.1f,\"px\":%.0f,\"dmax\":", i ? "," : "",
            ppi[i], mp, ppi[i] * in);
-    if(!rc)
-      rc = ft_estimate_dmax(&lim, ppi[i], &dmax) ? outf(w, "%.1f}", dmax)
-                                                 : outf(w, "null}");
+    if(rc) break;
+    if(ft_estimate_dmax(&lim, ppi[i], &dmax, &source) == false) {
+      rc = outf(w, "null}");
+      continue;
+    }
+    /* where it was measured: the scale and when */
+    rc = outf(w, "%.1f,\"dmax_scale\":%g,\"dmax_taken\":", dmax,
+              source->scale_ppi);
+    rc = rc ? rc : out_str(w, source->taken);
+    rc = rc ? rc : outf(w, "}");
   }
   return rc ? rc : outf(w, "]");
 }
@@ -347,6 +360,46 @@ int ftw_holders(ftw* w) {
 int ftw_lens(ftw* w, const char* text, size_t n) {
   ft_err e;
   return ft_parse_lens(&w->lens, text, n, &e) ? fail_e(w, &e) : 0;
+}
+
+static double meta_number(const char* t, size_t n, const char* key);
+static long meta_key(const char* t, size_t n, const char* key);
+
+int ftw_dmax_load(ftw* w, const char* text, size_t n) {
+  ft_err e;
+  return ft_parse_dmax_table(&w->dmax, text, n, &e) ? fail_e(w, &e) : 0;
+}
+
+int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
+                     const char* meta, size_t meta_n, const char* taken,
+                     size_t taken_n) {
+  long px = meta_key(meta, meta_n, "px"), bin = meta_key(meta, meta_n, "bin");
+  double ppi = meta_number(meta, meta_n, "ppi");
+  ft_dmax_measure m;
+  ft_err e;
+  size_t i, line_bytes = (size_t)(px > 0 ? px : 0) * 6;
+  static char text[4096];
+  size_t len;
+  if(px < 1 || bin < 1 || !(ppi > 0) || cal_n == 0 || cal_n % line_bytes)
+    return fail(w, "dmax: the .txt's px, ppi and bin do not fit the .cal");
+  if(taken_n == 0 || taken_n >= sizeof m.taken)
+    return fail(w, "dmax: taken must be one word");
+  for(i = 0; i < taken_n; i++)
+    if(taken[i] <= ' ' || taken[i] == 0x7f)
+      return fail(w, "dmax: taken must be one word");
+  /* the .cal's bytes are little-endian u16, as the engine's other readers
+   * take them (wasm is little-endian) */
+  if(ft_measure_dmax((const uint16_t*)(const void*)cal,
+                     (uint32_t)(cal_n / line_bytes), (uint32_t)px, ppi * bin,
+                     &m, &e))
+    return fail_e(w, &e);
+  memcpy(m.taken, taken, taken_n);
+  m.taken[taken_n] = 0;
+  ft_put_dmax_measure(&w->dmax, &m);
+  len = ft_format_dmax_table(&w->dmax, text, sizeof text);
+  if(len >= sizeof text) return fail(w, "dmax: the table does not fit");
+  out_reset(w);
+  return outf(w, "%s", text);
 }
 
 double ftw_dof95(const ftw* w, double scale, int bin) {
@@ -380,10 +433,11 @@ static const ft_job* job_now(const ftw* w) {
   return w->has_plan ? &w->plan : w->has_job ? &w->job : NULL;
 }
 
-/* the "key=" line's value in the preview's metadata; -1 if none */
-static long meta_key(const char* t, size_t n, const char* key) {
+/* the "key=" line's value in the preview's metadata, a number; -1 if
+ * none */
+static double meta_number(const char* t, size_t n, const char* key) {
   size_t at = 0, kl = strlen(key);
-  long v = -1;
+  double v = -1;
   while(t && at < n) {
     const char *s = t + at, *nl = memchr(s, '\n', n - at);
     size_t len = nl ? (size_t)(nl - s) : n - at;
@@ -394,11 +448,16 @@ static long meta_key(const char* t, size_t n, const char* key) {
       char b[24];
       memcpy(b, s + kl + 1, len - kl - 1);
       b[len - kl - 1] = 0;
-      v = atol(b);
+      v = strtod(b, NULL);
     }
     at += len + 1;
   }
   return v;
+}
+
+/* the "key=" line's value as a whole number (cut, as atol); -1 if none */
+static long meta_key(const char* t, size_t n, const char* key) {
+  return (long)meta_number(t, n, key);
 }
 
 static long preview_x(const char* t, size_t n) { return meta_key(t, n, "x"); }

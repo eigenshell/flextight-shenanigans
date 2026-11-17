@@ -110,6 +110,14 @@ const ops = {
   },
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
   lens: t => load(X.ftw_lens)(t),
+  // this scanner's dmax.txt (text): the landing page's Dmax
+  dmaxLoad: t => load(X.ftw_dmax_load)(t),
+  // a fresh scan's .cal (bytes), .txt and today's date -> the new dmax.txt
+  dmaxMeasure(cal, meta, taken) {
+    return withPut([cal, meta, taken], (pc, pm, pt) =>
+      (ok(X.ftw_dmax_measure(w, pc, cal.length, pm, enc.encode(meta).length,
+                             pt, enc.encode(taken).length)), text()));
+  },
   dof95: (scale, bin) => X.ftw_dof95(w, scale, bin),
   job: t => load(X.ftw_job_load)(t),
   planLoad: t => load(X.ftw_plan_load)(t),

@@ -5,6 +5,7 @@ LIBFT = ../libft
 include $(LIBFT)/libft.mk
 DETAIL = $(LIBFT)/host
 SRC = ftdev.c detail.c util.c render_flags.c share.c stock.c print.c plan.c \
+	dmax.c \
 	$(DETAIL)/ring.c $(DETAIL)/worker.c
 
 ftdev: $(SRC) *.h $(DETAIL)/ring.h $(DETAIL)/worker.h \

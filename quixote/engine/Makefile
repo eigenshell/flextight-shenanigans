@@ -37,7 +37,7 @@ include $(LIBFT)/sources.mk
 WEB_UNITS = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNITS)))
 EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
-	ftw_emulsions ftw_resolutions ftw_holders ftw_lens ftw_dof95 ftw_job_load ftw_plan_load ftw_job_json \
+	ftw_emulsions ftw_resolutions ftw_holders ftw_lens ftw_dmax_load ftw_dmax_measure ftw_dof95 ftw_job_load ftw_plan_load ftw_job_json \
 	ftw_plan ftw_job_text ftw_frame_box \
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \
 	ftw_frames_redetect \

@@ -6,6 +6,7 @@ on its own: per-frame balance); and the engine compiled to wasm32 makes
 the same bytes as native (skipped without the wasi-sdk or node)."""
 import types
 import json
+import math
 import os
 import re
 import shutil
@@ -351,6 +352,34 @@ def test_engine_dof95_is_libft(tools, tmp_path):
 
 PPIS = (1220, 1730, 2450, 3000, 3460, 4000)     # the landing page's
 
+# a measured Dmax table (dmax.txt, ft_dmax_text.h): the preview's 6300 and
+# a 2000 window, numbers of the kind the scanner measures
+DMAX_TXT = ("# scale dark_lines white_lines dark_r dark_g dark_b span_r"
+            " span_g span_b sigma_r sigma_g sigma_b taken\n"
+            "6300 185 53 330 345 345 3300 1990 2120 3.1 3.1 3.2 2026-11-16\n"
+            "2000 185 53 333 347 347 11580 6915 7170 3.1 3.1 3.15"
+            " 2026-11-17\n")
+
+
+def write_burst(base, noise=3, span=3000, px=64):
+    """a preview's calibration lines as the scanner sends them (base.cal,
+    base.txt; 525 ppi x bin 12): 200 dark lines, +-noise in a
+    checkerboard (sigma = noise x sqrt(200 / 199)), then 50 white"""
+    values = []
+    for line in range(250):
+        for pixel in range(px):
+            for channel in range(3):
+                v = 300 + channel * 10
+                if line < 200:
+                    v += noise if (line + pixel) % 2 == 0 else -noise
+                else:
+                    v += span
+                values.append(v)
+    Path(str(base) + ".cal").write_bytes(
+        struct.pack("<%dH" % len(values), *values))
+    Path(str(base) + ".txt").write_text(
+        "px=%d\nppi=525\nbin=12\nx=2\n" % px)
+
 
 def cli_json(run, *args):
     r = run(list(map(str, args)))
@@ -359,19 +388,61 @@ def cli_json(run, *args):
 
 
 @needs_cc
-def test_engine_resolutions_dmax_is_libft(tools):
-    """the landing page's Dmax is libft's estimator (ft_estimate_dmax, on
-    today's optics limits) to one decimal; null where it has none"""
-    run = lambda a: subprocess.run([str(tools[1]), *a], capture_output=True,
-                                   text=True)
+def test_engine_dmax_is_measured(tools, tmp_path):
+    """the landing page's Dmax is measured, never modelled: null (#N/A)
+    without a measurement; a burst's span over its read noise
+    (ftw_dmax_measure), carried to each ppi by libft (ft_estimate_dmax),
+    to one decimal, with where and when it was measured"""
+    run = lambda a: subprocess.run([str(tools[1]), *map(str, a)],
+                                   capture_output=True, text=True)
     res = cli_json(run, "--resolutions", *PPIS)
     assert [r["ppi"] for r in res] == list(PPIS)
-    for r in res:
-        est = cli_json(run, "--dmax", r["ppi"])
+    assert all(r["dmax"] is None for r in res)
+
+    write_burst(tmp_path / "pv")
+    r = run(["--dmax-measure", tmp_path / "pv", "2026-11-17"])
+    assert r.returncode == 0, r.stderr
+    table = tmp_path / "dmax.txt"
+    table.write_text(r.stdout)
+    rows = [x.split() for x in r.stdout.splitlines() if x[:1] != "#"]
+    assert len(rows) == 1
+    assert rows[0][:3] == ["6300", "200", "50"]
+    assert rows[0][-1] == "2026-11-17"
+    sigma = 3 * math.sqrt(200 / 199)
+    assert [float(x) for x in rows[0][9:12]] == [pytest.approx(sigma,
+                                                               abs=1e-3)] * 3
+    dmax = math.log10(3000 / sigma)
+    assert cli_json(run, "--dmax", table, 6300) == pytest.approx(dmax,
+                                                                 abs=1e-3)
+    res = cli_json(run, "--resolutions", "--dmax", table, *PPIS)
+    for x in res:
+        est = cli_json(run, "--dmax", table, x["ppi"])
         assert est is not None
-        assert r["dmax"] == float("%.1f" % est)
-    assert cli_json(run, "--dmax", 6301) is None
-    assert cli_json(run, "--dmax", 0) is None
+        assert x["dmax"] == float("%.1f" % est)
+        assert x["dmax_scale"] == 6300 and x["dmax_taken"] == "2026-11-17"
+    # more light per sample at a lower scale: more Dmax
+    assert res[0]["dmax"] > res[-1]["dmax"]
+    assert cli_json(run, "--dmax", table, 6301) is None
+    assert cli_json(run, "--dmax", table, 0) is None
+
+    # a lamp twice as bright: the same scale's row replaced, +log10(2)
+    write_burst(tmp_path / "bright", span=6000)
+    r = run(["--dmax-measure", tmp_path / "bright", "2026-11-18", table])
+    assert r.returncode == 0, r.stderr
+    table.write_text(r.stdout)
+    rows = [x.split() for x in r.stdout.splitlines() if x[:1] != "#"]
+    assert len(rows) == 1 and rows[0][-1] == "2026-11-18"
+    assert cli_json(run, "--dmax", table, 6300) - dmax == \
+        pytest.approx(math.log10(2), abs=1e-3)
+
+    # refused: no read noise to measure (a flat burst), a burst too short
+    write_burst(tmp_path / "flat", noise=0)
+    r = run(["--dmax-measure", tmp_path / "flat", "2026-11-18"])
+    assert r.returncode == 1 and "no noise" in r.stderr
+    cal = tmp_path / "pv.cal"
+    cal.write_bytes(cal.read_bytes()[:64 * 6 * 30])
+    r = run(["--dmax-measure", tmp_path / "pv", "2026-11-18"])
+    assert r.returncode == 1 and "dark" in r.stderr
 
 
 WASI_SDK = Path(os.environ.get(
@@ -453,9 +524,17 @@ def test_wasm_makes_the_native_bytes(wasm, both, tmp_path):
 def test_wasm_dof95_is_native(wasm, tools, tmp_path):
     lens = tmp_path / "focus.txt"
     lens.write_text(LENS_2P)
+    dmax = tmp_path / "dmax.txt"
+    dmax.write_text(DMAX_TXT)
+    write_burst(tmp_path / "pv")
     for args in (["--dof95", "1729", "1"], ["--dof95", "3150", "2"],
                  ["--lens", str(lens), "--dof95", "3000", "1"],
-                 ["--resolutions", *map(str, PPIS)], ["--dmax", "1220"]):
+                 ["--resolutions", *map(str, PPIS)],
+                 ["--resolutions", "--lens", str(lens), "--dmax", str(dmax),
+                  *map(str, PPIS)],
+                 ["--dmax", str(dmax), "1220"],
+                 ["--dmax-measure", str(tmp_path / "pv"), "2026-11-17",
+                  str(dmax)]):
         n = subprocess.run([str(tools[1]), *args], capture_output=True,
                            text=True)
         w = subprocess.run([NODE, "--no-warnings",

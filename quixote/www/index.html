@@ -84,15 +84,18 @@ function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getF
 function pickRes(ppi){choice.ppi=ppi;ls("ppi",""+ppi);for(const b of $("res").children)b.setAttribute("aria-pressed",+b.dataset.ppi===ppi)}
 // the engine's lists and this scanner's focus fit, once
 let booted=null;
-// this scanner's lens: 404 is the built-in curve; a viewer cannot read it
+// this scanner's lens (404: the built-in curve) and measured Dmax (404:
+// none, #N/A); a viewer cannot read them
 const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});
- if(r.ok)await ft("lens",await r.text()).catch(e=>st("focus.txt: "+e.message,1));else if(r.status!==404)st("focus.txt: "+r.status,1)})();
+ if(r.ok)await ft("lens",await r.text()).catch(e=>st("focus.txt: "+e.message,1));else if(r.status!==404)st("focus.txt: "+r.status,1);
+ const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st("dmax.txt: "+e.message,1))})();
 async function landing(){
  try{await boot();res=await ft("resolutions",PPI);const hs=await ft("holders");
   $("em").innerHTML="";for(const e of ems)$("em").append(new Option(e.name,e.id));
   $("holder").innerHTML="";for(const h of hs)$("holder").append(new Option(h.label,h.name));
   $("res").innerHTML="";for(const r of res){const b=document.createElement("button");b.className="res";b.dataset.ppi=r.ppi;
-   b.innerHTML="<b>"+r.ppi+"</b><small>ppi · "+r.mp.toFixed(1)+" MP</small><small>Dmax"+(r.dmax==null?": #N/A":" ≈ "+r.dmax.toFixed(1))+"</small>";
+   b.innerHTML="<b>"+r.ppi+"</b><small>ppi · "+r.mp.toFixed(1)+" MP</small><small>Dmax"+(r.dmax==null?": #N/A":" "+r.dmax.toFixed(1))+"</small>";
+   b.title=r.dmax!=null?"Dmax measured "+r.dmax_taken+" at "+r.dmax_scale+" optics":"Dmax: none measured"+(typeof dmaxWhy=="string"&&dmaxWhy?" ("+dmaxWhy+")":" yet (a preview measures it)");
    b.onclick=()=>pickRes(r.ppi);$("res").append(b)}
   pickRes(+ls("ppi")||1730);if(ls("em"))$("em").value=ls("em");if(ls("holder"))$("holder").value=ls("holder");$("hid").value=ls("hid")||""}catch(e){st("engine: "+e.message,1)}
  try{await mapBoot();$("hids").innerHTML="";for(const h of fm.holders)$("hids").append(new Option(h));if(fm.warn)st(fm.warn,1)}catch(e){st("focus map: "+e.message,1)}
