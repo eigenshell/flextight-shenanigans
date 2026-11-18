@@ -18,6 +18,10 @@
 #include "ft_jpeg.h"
 #include "test/ftest.h"
 
+/* the standard tables (optimize_coding off) and an EXIF Orientation
+ * (0: none) for the next comparisons: the stream's settings */
+static int ref_standard, ref_orientation;
+
 /* libjpeg-turbo with the settings the old ft_write_jpeg used */
 static unsigned char* ref_encode(const unsigned char* rgb, int w, int h,
                                  int quality, double ppi,
@@ -36,7 +40,7 @@ static unsigned char* ref_encode(const unsigned char* rgb, int w, int h,
   c.in_color_space = JCS_RGB;
   jpeg_set_defaults(&c);
   jpeg_set_quality(&c, quality, TRUE);
-  c.optimize_coding = TRUE;
+  c.optimize_coding = ref_standard ? FALSE : TRUE;
   c.comp_info[0].h_samp_factor = c.comp_info[0].v_samp_factor = 1;
   c.comp_info[1].h_samp_factor = c.comp_info[1].v_samp_factor = 1;
   c.comp_info[2].h_samp_factor = c.comp_info[2].v_samp_factor = 1;
@@ -46,6 +50,14 @@ static unsigned char* ref_encode(const unsigned char* rgb, int w, int h,
     c.X_density = c.Y_density = (UINT16)(d < 1 ? 1 : d > 65535 ? 65535 : d);
   }
   jpeg_start_compress(&c, TRUE);
+  if(ref_orientation) {
+    /* Exif, MM TIFF header, IFD0: Orientation SHORT 1, no next IFD */
+    JOCTET exif[32] = {'E', 'x', 'i', 'f', 0, 0,    'M',  'M', 0, 42, 0,
+                       0,   0,   8,   0,   1, 0x01, 0x12, 0,   3, 0,  0,
+                       0,   1,   0,   0,   0, 0,    0,    0,   0, 0};
+    exif[25] = (JOCTET)ref_orientation;
+    jpeg_write_marker(&c, JPEG_APP0 + 1, exif, sizeof exif);
+  }
   if(icc && icc_n) jpeg_write_icc_profile(&c, icc, (unsigned int)icc_n);
   if(comment && *comment)
     jpeg_write_marker(&c, JPEG_COM, (const JOCTET*)comment,
@@ -91,7 +103,23 @@ static int same(const unsigned char* rgb, int w, int h, int q, double ppi,
   size_t mn = 0;
   ft_err e;
   int ok;
-  if(ft_encode_jpeg(rgb, w, h, q, ppi, icc, icc_n, com, &mine, &mn, &e)) {
+  ft_jpeg_settings set;
+  ft_init_jpeg_settings(&set);
+  set.quality = q;
+  set.ppi = ppi;
+  set.icc_profile = icc;
+  set.icc_profile_length = icc_n;
+  set.comment = com;
+  set.orientation = (uint32_t)ref_orientation;
+  set.is_standard_huffman = ref_standard != 0;
+  if(ref_standard == 0 && ref_orientation == 0) {
+    /* the old entry point: the same as the settings' defaults */
+    if(ft_encode_jpeg(rgb, w, h, q, ppi, icc, icc_n, com, &mine, &mn, &e)) {
+      fprintf(stderr, "ft_encode_jpeg: %s\n", e.message);
+      free(ref);
+      return 0;
+    }
+  } else if(ft_encode_jpeg_with(rgb, w, h, &set, &mine, &mn, &e)) {
     fprintf(stderr, "ft_encode_jpeg: %s\n", e.message);
     free(ref);
     return 0;
@@ -140,6 +168,26 @@ int main(void) {
   CHECK(big != NULL);
   for(s = 0; s < 150000; s++) big[s] = (unsigned char)rnd(256);
   CHECK(same(rgb, 64, 48, 80, 300, big, 150000, NULL));
+
+  /* the stream's settings: standard tables, with and without EXIF */
+  ref_standard = 1;
+  for(s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
+    for(kind = 0; kind < 4; kind++) {
+      fill(rgb, SZ[s][0], SZ[s][1], kind);
+      for(q = 0; q < sizeof Q / sizeof Q[0]; q++) {
+        ref_orientation = (int)((s + q + kind) % 9);
+        CHECK(same(rgb, SZ[s][0], SZ[s][1], Q[q], 0, NULL, 0, NULL));
+      }
+    }
+  ref_orientation = 5;
+  fill(rgb, 320, 200, 0);
+  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 1411.2, icc, icc_n,
+             "emulsion=portra400\n"));
+  CHECK(same(rgb, 64, 48, 80, 300, big, 150000, "x"));
+  /* the optimal tables with EXIF */
+  ref_standard = 0;
+  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 1411.2, icc, icc_n, "y"));
+  ref_orientation = 0;
   free(big);
 
   /* refusals */

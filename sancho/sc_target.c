@@ -11,8 +11,9 @@
 /* a key at its longest, NUL included ("password") */
 #define KEY_MAX 16
 
-/* the three words, in the enum's order */
-static const char* const RESUME_WORDS[] = {"untested", "none", "content-range"};
+/* the words, in the enum's order */
+static const char* const RESUME_WORDS[] = {"untested", "none", "content-range",
+                                           "tus"};
 
 const char* sc_target_resume_word(sc_resume_dialect resume) {
   switch(resume) {
@@ -22,6 +23,8 @@ const char* sc_target_resume_word(sc_resume_dialect resume) {
       return "none";
     case SC_RESUME_CONTENT_RANGE:
       return "content-range";
+    case SC_RESUME_TUS:
+      return "tus";
   }
   return "untested";
 }
@@ -122,7 +125,8 @@ static int32_t apply(sc_target* target, const char* key, const char* value,
       target->resume = SC_RESUME_UNTESTED;
       return 0;
     }
-    snprintf(reason, SC_REASON_MAX, "resume: untested|none|content-range");
+    snprintf(reason, SC_REASON_MAX,
+             "resume: untested|none|content-range|tus");
     return -1;
   }
   snprintf(reason, SC_REASON_MAX, "%s: not a target key", key);

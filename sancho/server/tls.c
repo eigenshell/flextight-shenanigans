@@ -93,7 +93,8 @@ typedef struct {
 typedef struct {
   mbedtls_ssl_context ssl;
   int fd;
-  /* a look for the peer's close: the bio's receive does not wait */
+  /* the bio's receive does not wait: a look for the peer's close
+   * (tls_closed) or a read that must not wait (tls_receive_within) */
   bool is_peek;
 } session;
 
@@ -447,6 +448,40 @@ static int tls_receive(http_conn* c, char* b, size_t n) {
   return -1;
 }
 
+/* Only decrypted bytes count as ready: mbedTLS reads a record's exact
+ * length from the socket, so a whole record never waits unseen in its
+ * buffer, and poll on the socket is the truth otherwise. The read
+ * itself does not wait (is_peek: the bio's MSG_DONTWAIT): a record not
+ * whole yet is WANT_READ, its part kept by mbedTLS for the next call. */
+static int tls_receive_within(http_conn* c, char* b, size_t n,
+                              uint32_t wait_ms) {
+  session* t = c->tls;
+  pthread_mutex_lock(&g_mu);
+  bool is_ready = mbedtls_ssl_get_bytes_avail(&t->ssl) > 0;
+  pthread_mutex_unlock(&g_mu);
+  if(is_ready == false) {
+    struct pollfd p = {t->fd, POLLIN, 0};
+    /* safe: wait_ms is a short wait (the data socket's 10 ms) */
+    int ready = poll(&p, 1, (int)wait_ms);
+    if(ready == 0) return HTTP_NOTHING_YET;
+    if(ready < 0) return errno == EINTR ? HTTP_NOTHING_YET : -1;
+  }
+  pthread_mutex_lock(&g_mu);
+  t->is_peek = true;
+  int got = mbedtls_ssl_read(&t->ssl, (unsigned char*)b, n);
+  t->is_peek = false;
+  pthread_mutex_unlock(&g_mu);
+  if(got > 0) return got;
+  if(is_again(got)) return HTTP_NOTHING_YET;
+  /* the peer's close, with or without close_notify */
+  if(got == 0 ||
+     got == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
+     got == MBEDTLS_ERR_SSL_CONN_EOF) {
+    return 0;
+  }
+  return -1;
+}
+
 /* readable: a record (its close_notify, a stray byte is dropped) or
  * the socket's end */
 static bool tls_closed(http_conn* c) {
@@ -462,7 +497,8 @@ static bool tls_closed(http_conn* c) {
   return got <= 0 && is_again(got) == false;
 }
 
-static const http_io tls_io = {tls_send, tls_receive, tls_closed};
+static const http_io tls_io = {tls_send, tls_receive, tls_receive_within,
+                               tls_closed};
 
 tls_open_result tls_open(http_conn* c) {
   unsigned char first;

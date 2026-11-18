@@ -12,9 +12,14 @@
 //   POST /api/connections/{id}/test  {"ok":true,"resume":...}
 //                                    | {"ok":false,"error":...}
 //   DELETE /api/connections/{id}     {"ok":true}
-//   POST /api/connections/{id}/upload?name=&size=&offset=[&exact=1]
+//   POST /api/connections/{id}/upload?name=&offset=[&size=][&exact=1]
 //                                    a quick-scan segment (review.js's
-//                                    connWrite): {"name","offset"}
+//                                    connWrite, and the live JPEG's
+//                                    connSink: size= on the last
+//                                    segment only): {"name","offset"}
+//                                    resume=tus: size= on every one,
+//                                    [&upload=] the URL the first
+//                                    answer added ({"upload"})
 // Errors are {"error":"..."} (http_error), so api()'s e.message is the
 // server's reason; the list GET is a text body, read with fetch so its
 // status (401/403) reaches the not-controller state.
@@ -24,8 +29,8 @@
 let conns = [], connsErr = "", connsOk = false;
 // the last pick's failure (a cancel), kept over a re-render until a choice
 let quickSaid = "";
-// sessionStorage, ss() from index.html: oq "folder" | "sheet" | "c:<id>"
-// (a connection, decision 16), oa a connection id
+// sessionStorage, ss() from index.html: oq "folder" | "c:<id>" (a
+// connection, decision 16), oa a connection id
 const OUT_Q = "oq", OUT_A = "oa";
 function parseConns(text) {
   const list = [];
@@ -59,11 +64,14 @@ const connOk = (c) => !!c && c.url !== "" && c.resume !== "untested";
 function isArchiveMode() {
   return typeof arcOn !== "undefined" && arcOn;
 }
+// quick scan writes each JPEG while the scan runs (decision 17): a
+// connection needs partial PUT; without the folder API (iOS, Firefox)
+// only a connection writes
+const quickConnFits = (c) => connOk(c) && c.resume !== "none";
 function outReady() {
   if (isArchiveMode()) return connOk(connSel());
-  if (quickConnId()) return connOk(quickConn());
-  if (typeof showDirectoryPicker === "function") return ss(OUT_Q) === "folder";
-  return canShareFiles();                  // the share sheet is the only writer
+  if (quickConnId()) return quickConnFits(quickConn());
+  return typeof showDirectoryPicker === "function" && ss(OUT_Q) === "folder";
 }
 // the only writer of #scan.disabled (output spec 9, plan Decision 12); it
 // shows the selected mode's row, so a mode change re-gates and re-shows
@@ -102,35 +110,37 @@ async function outQuickShow() {
   // a chosen connection that is gone (read and not there) is cleared
   if (quickConnId() && connsOk && !quickConn()) ss(OUT_Q, "");
   const id = quickConnId();
-  connOptions(document.getElementById("oq-conn"), id, "or a connection…");
   const hasDir = typeof showDirectoryPicker === "function";
-  const hasSheet = !hasDir && canShareFiles();
+  connOptions(document.getElementById("oq-conn"), id,
+              hasDir ? "or a connection…" : "choose a connection…");
+  say.classList.remove("err");
   if (id) {
     btn.hidden = !hasDir;
     const c = quickConn();
-    say.textContent = c ? "connection: " + connSay(c)
-      : typeof ctl === "function" && ctl() ? "connection: reading the list…"
-      : "connection: on the scanner, this device is a viewer";
+    const partial = !c || c.resume !== "none";
+    say.classList.toggle("err", !partial);
+    say.textContent = !c
+      ? (typeof ctl === "function" && ctl() ? "connection: reading the list…"
+        : "connection: on the scanner, this device is a viewer")
+      : partial ? "connection: " + connSay(c)
+      : "connection: " + c.name + ": this connection can't take partial uploads; choose another";
     return;
   }
-  if (!hasDir && !hasSheet) {
+  if (!hasDir) {
+    // iOS and Firefox: no folder picker, a connection only
     btn.hidden = true;
     ss(OUT_Q, "");
-    say.textContent = "unavailable in Firefox: no folder write API; use Chrome or Edge, or a connection";
+    say.textContent = "choose a connection (this browser has no folder write API)";
     return;
   }
   btn.hidden = false;
-  if (hasDir) {
-    btn.textContent = "Choose…";
-    const name = ss(OUT_Q) === "folder" ? await outputFolderName() : "";
-    say.textContent = ss(OUT_Q) === "folder"
-      ? (name ? "folder: " + name : "folder: choose it again in Output")
-      : quickSaid || "no folder chosen";   // a missing handle stays chosen: the write says so
-    return;
-  }
-  btn.hidden = true;                       // nothing to pick: the sheet writes
-  ss(OUT_Q, "sheet");                      // its destination, so the write finds it
-  say.textContent = "share sheet: each frame is sent when you tap Share";
+  btn.textContent = "Choose…";
+  const name = ss(OUT_Q) === "folder" ? await outputFolderName() : "";
+  say.textContent = ss(OUT_Q) === "folder"
+    ? (name ? "folder: " + name : "folder: choose it again in Output")
+    : quickSaid || "no folder chosen";   // a missing handle stays chosen: the write says so
+  say.classList.toggle("err", ss(OUT_Q) !== "folder" && !!quickSaid &&
+                              quickSaid !== "output folder: cancelled");
 }
 function outArchiveShow() {
   const sel = document.getElementById("oa-conn"),
@@ -174,7 +184,7 @@ async function outQuickPick() {
   const say = document.getElementById("oq-say");
   try {
     if (typeof showDirectoryPicker !== "function")
-      throw new Error("this browser writes through its share sheet");
+      throw new Error("this browser has no folder write API: choose a connection");
     await chooseOutputFolder();
     ss(OUT_Q, "folder");
     quickSaid = "";
@@ -204,7 +214,7 @@ function outPanel() {
     '<span class="note" id="oa-say"></span></div>';
   host.append(s);
   document.getElementById("oq-choose").onclick = outQuickPick;
-  // "": back to the folder (or the sheet); else that connection
+  // "": back to the folder; else that connection
   document.getElementById("oq-conn").onchange = async () => {
     const id = document.getElementById("oq-conn").value;
     ss(OUT_Q, id ? "c:" + id : "");

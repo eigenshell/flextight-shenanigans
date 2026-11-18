@@ -4,8 +4,8 @@
 
 /* Where the queue's tasks land (sc_queue_outputs). A preview, share or
  * focus scan writes no file: its records go into the data ring
- * (sc_data.h: the wire; GET /api/tasks/{id}/data sends them, POST
- * /api/tasks/{id}/ack frees them), and a scan that fails or a task that
+ * (sc_data.h: the wire; the data socket, data_socket.h, sends them and
+ * frees them on the page's acks), and a scan that fails or a task that
  * is stopped leaves no data (an ERROR record). An archive task writes
  * one calibrated DNG (sc_archive), <archive>/<dir>/<name>.dng and
  * nothing beside it (archive spec decision 8, plan spec gap 10), or with

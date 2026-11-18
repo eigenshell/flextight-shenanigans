@@ -406,16 +406,43 @@ static void test_plan(void) {
    * it */
   CHECK(ft_plan_focusmap(&g_map, "a", 1750, true, &centre) == 3);
   CHECK(centre == -620);
-  /* never measured: one 5-crop sweep from 0, peek or not */
-  CHECK(ft_plan_focusmap(&g_map, "a", 2100, false, &centre) == 5);
+  /* the bucket never measured, the holder at another: its nearest
+   * bucket's offset, no crops; the peek on: a check around it */
+  centre = 99;
+  CHECK(ft_plan_focusmap(&g_map, "a", 2100, false, &centre) == 0);
+  CHECK(centre == -620);
+  centre = 99;
+  CHECK(ft_plan_focusmap(&g_map, "a", 2100, true, &centre) == 3);
+  CHECK(centre == -620);
+  /* the holder never measured (an edge history alone is no offset): the
+   * built-in curve (0), no crops; the peek on: the 5-crop sweep from 0 */
+  centre = 99;
+  CHECK(ft_plan_focusmap(&g_map, "b", 1750, false, &centre) == 0);
   CHECK(centre == 0);
-  CHECK(ft_plan_focusmap(&g_map, "a", 2100, true, &centre) == 5);
-  /* an edge history alone is no offset */
-  CHECK(ft_plan_focusmap(&g_map, "b", 1750, false, &centre) == 5);
-  CHECK(ft_plan_focusmap(&g_map, "c", 1750, false, &centre) == 5);
+  CHECK(ft_plan_focusmap(&g_map, "b", 1750, true, &centre) == 5);
+  CHECK(centre == 0);
+  CHECK(ft_plan_focusmap(&g_map, "c", 1750, false, &centre) == 0);
+  CHECK(centre == 0);
+  CHECK(ft_plan_focusmap(&g_map, "c", 1750, true, &centre) == 5);
+  /* the nearest by |scale difference|; a tie: the lower scale (Sancho's
+   * map of 2026-11-16: 1731 ppi in 1750, measured at 1500 .. 1700) */
+  CHECK(parse("# focusmap 2\n1 1500 offset -961 1 20261115\n"
+              "1 1650 offset -1200 1 20261115\n"
+              "1 1700 offset -2472 1 20261115\n"
+              "1 1800 offset -3000 1 20261115\n") == FT_FOCUSMAP_OK);
+  CHECK(ft_plan_focusmap(&g_map, "1", 1750, false, &centre) == 0);
+  CHECK(centre == -2472);
+  CHECK(ft_plan_focusmap(&g_map, "1", 1850, false, &centre) == 0);
+  CHECK(centre == -3000);
+  CHECK(ft_plan_focusmap(&g_map, "1", 1600, false, &centre) == 0);
+  CHECK(centre == -1200);
+  CHECK(ft_plan_focusmap(&g_map, "1", 1550, true, &centre) == 3);
+  CHECK(centre == -961);
   /* cells (archive mode's) are not an offset */
   CHECK(parse("# focusmap 2\na 1750 8 -620 3 20261116\n") == FT_FOCUSMAP_OK);
-  CHECK(ft_plan_focusmap(&g_map, "a", 1750, false, &centre) == 5);
+  CHECK(ft_plan_focusmap(&g_map, "a", 1750, false, &centre) == 0);
+  CHECK(centre == 0);
+  CHECK(ft_plan_focusmap(&g_map, "a", 1750, true, &centre) == 5);
 }
 
 static void test_trust_records(void) {

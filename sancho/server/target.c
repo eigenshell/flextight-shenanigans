@@ -385,13 +385,18 @@ static int checked(const target_segment* q, const sc_target* target,
     refuse(a, 422, "name: printable, no '/', not starting with '.'");
     return 422;
   }
-  bool is_range_ok = q->size > 0 &&
-                     q->length > 0 &&
+  /* size 0: the total not known yet, the segment not the last */
+  bool is_sized = q->size > 0;
+  bool is_range_ok = q->length > 0 &&
                      q->length <= HTTP_BODY_MAX &&
-                     q->offset < q->size &&
-                     q->length <= q->size - q->offset;
+                     (is_sized == false ||
+                      (q->offset < q->size && q->length <= q->size - q->offset));
   if(is_range_ok == false) {
     refuse(a, 422, "segment: 1..256 KiB within size from offset");
+    return 422;
+  }
+  if(target->resume == SC_RESUME_NONE && is_sized == false) {
+    refuse(a, 422, "segment: size= on the one request (no partial PUT)");
     return 422;
   }
   if(target->resume == SC_RESUME_NONE && q->size > HTTP_BODY_MAX) {
@@ -401,6 +406,25 @@ static int checked(const target_segment* q, const sc_target* target,
   }
   if(target->resume == SC_RESUME_NONE && q->length != q->size) {
     refuse(a, 422, "segment: the whole file in one request (no partial PUT)");
+    return 422;
+  }
+  bool has_upload = q->upload != NULL && q->upload[0] != 0;
+  if(target->resume != SC_RESUME_TUS && has_upload) {
+    refuse(a, 422, "segment: upload= only on a tus connection");
+    return 422;
+  }
+  if(target->resume != SC_RESUME_TUS) return 0;
+  if(has_upload == false && is_sized == false) {
+    refuse(a, 422, "segment: size= on the first tus segment");
+    return 422;
+  }
+  if(q->offset > 0 && has_upload == false) {
+    refuse(a, 422, "segment: upload= on a later tus segment");
+    return 422;
+  }
+  /* no request goes to another origin: the credentials stay ours */
+  if(has_upload && sc_webdav_same_origin(target->url, q->upload) == false) {
+    refuse(a, 422, "upload: not on the connection's scheme, host and port");
     return 422;
   }
   return 0;
@@ -450,26 +474,49 @@ void target_upload(const target_segment* segment, const sc_net_ops* net,
    * write, its name answered, nothing written; so no orphan and _2,
    * and an exact .jpg.txt does not 409 over itself. Other bytes there:
    * the next free name, or 409 when exact. */
-  if(q->is_again || q->offset > 0) {
+  bool has_upload = q->upload != NULL && q->upload[0] != 0;
+  if(q->is_again || q->offset > 0 || has_upload) {
     config.landed_source = from_segment;
     config.landed_context = (void*)q;
     config.landed_length = q->length;
   }
-  /* about 5 KiB: on the request's thread, wiped below */
+  /* about 6 KiB: on the request's thread, wiped below */
   sc_upload u;
-  bool is_first = q->offset == 0;
+  bool is_tus = copy.resume == SC_RESUME_TUS;
+  /* tus: a segment with its upload URL resumes it (offset 0 too: the
+   * first PATCH lost after the creation) */
+  bool is_created = is_tus && has_upload;
+  bool is_first = q->offset == 0 && is_created == false;
   bool is_last = q->offset + q->length == q->size;
-  sc_upload_result r =
-    is_first ? sc_upload_begin(&u, &config, path, q->size, reason)
-             : sc_upload_resume(&u, &config, path, q->size, q->offset, reason);
+  /* a size not known yet: this request's end is the total so far */
+  uint64_t total = q->size > 0 ? q->size : q->offset + q->length;
+  sc_upload_result r;
+  if(is_tus && is_created == false) {
+    r = sc_upload_tus_begin(&u, &config, path, q->size, reason);
+  } else if(is_tus) {
+    r = sc_upload_tus_resume(&u, &config, q->upload, q->size, q->offset,
+                             reason);
+  } else if(is_first) {
+    r = sc_upload_begin(&u, &config, path, total, reason);
+  } else {
+    r = sc_upload_resume(&u, &config, path, total, q->offset, reason);
+  }
   if(r == SC_UPLOAD_OK && u.is_landed == false) {
     r = sc_upload_segment(&u, q->length, from_segment, (void*)q, reason);
   }
+  /* tus: the total is the upload's (its HEAD's, on a later segment) */
+  if(is_tus) is_last = u.acknowledged == u.total;
   if(r == SC_UPLOAD_OK && is_last) r = sc_upload_end(&u, reason);
+  if(is_tus) snprintf(a->upload, sizeof a->upload, "%s", u.location);
   if(r == SC_UPLOAD_OK) {
     a->status = 200;
     a->offset = q->offset + q->length;
-    decode_name(u.path, a->name, sizeof a->name);
+    /* a later tus segment's name: the page's (the upload URL names it) */
+    if(is_tus && is_first == false) {
+      snprintf(a->name, sizeof a->name, "%s", q->name);
+    } else {
+      decode_name(u.path, a->name, sizeof a->name);
+    }
     if(is_last == false) sc_upload_release(&u);
   } else if(is_first) {
     /* a partial first PUT is ours: the page's retry picks a name again */
@@ -511,17 +558,26 @@ void target_upload_relay(const target_segment* segment,
 }
 
 static void upload_route(http_conn* s, const http_req* r, const char* id) {
-  char name[TARGET_NAME_MAX], exact[4], again[4];
+  char name[TARGET_NAME_MAX], exact[4], again[4], upload[SC_UPLOAD_URL_MAX];
   target_segment q;
   memset(&q, 0, sizeof q);
   q.id = id;
   q.name = name;
+  upload[0] = 0;
+  bool has_upload = http_param(r->query, "upload", upload, sizeof upload) == 0;
+  if(has_upload && strlen(upload) + 1 >= sizeof upload) {
+    http_error(s, 422, "upload: too long");
+    return;
+  }
+  q.upload = upload;
+  char size[24];
+  bool has_size = http_param(r->query, "size", size, sizeof size) == 0;
   bool is_query_ok =
     http_param(r->query, "name", name, sizeof name) == 0 &&
-    query_u64(r->query, "size", &q.size) == 0 &&
+    (has_size == false || query_u64(r->query, "size", &q.size) == 0) &&
     query_u64(r->query, "offset", &q.offset) == 0;
   if(is_query_ok == false) {
-    http_error(s, 422, "query: name=, size=, offset=");
+    http_error(s, 422, "query: name=, offset=[, size=]");
     return;
   }
   q.is_exact =
@@ -534,16 +590,22 @@ static void upload_route(http_conn* s, const http_req* r, const char* id) {
   q.length = r->nbody;
   target_upload_answer a;
   target_upload_relay(&q, &a);
-  char escaped[SC_REASON_MAX * 2];
+  char escaped[SC_REASON_MAX * 2], url[SC_UPLOAD_URL_MAX * 2 + 16];
+  url[0] = 0;
+  if(a.upload[0] != 0) {
+    char text[SC_UPLOAD_URL_MAX * 2];
+    json_esc(text, sizeof text, a.upload);
+    snprintf(url, sizeof url, ",\"upload\":%s", text);
+  }
   if(a.status == 200) {
     json_esc(escaped, sizeof escaped, a.name);
-    http_json(s, 200, "{\"name\":%s,\"offset\":%" PRIu64 "}", escaped,
-              a.offset);
+    http_json(s, 200, "{\"name\":%s,\"offset\":%" PRIu64 "%s}", escaped,
+              a.offset, url);
     return;
   }
   json_esc(escaped, sizeof escaped, a.reason);
-  http_json(s, a.status, "{\"error\":%s,\"fatal\":%s}", escaped,
-            a.is_fatal ? "true" : "false");
+  http_json(s, a.status, "{\"error\":%s,\"fatal\":%s%s}", escaped,
+            a.is_fatal ? "true" : "false", url);
 }
 
 /* PUT /api/target: the alias's url is required, so an empty body no

@@ -240,13 +240,15 @@ const ft_focusmap_trust* ft_find_focusmap_trust(const ft_focusmap* map,
                                                 const char* holder,
                                                 int32_t bucket);
 
-/* A window's focus (rule 1 and 2): the crops it scans first, 0 (it
- * scans at *centre, the stored offset), FT_FOCUSMAP_CHECK_CROPS (a
- * check around *centre, the stored offset: is_peek) or
- * FT_FOCUSMAP_SWEEP_CROPS (a sweep around *centre = 0: the holder +
- * bucket never measured, peek or not). is_peek: the peek switch is on
- * and this is the strip's first window not yet checked. Nothing here
- * depends on the resolution but through the bucket. */
+/* A window's focus (rule 1 and 2): the crops it scans first and
+ * *centre, the offset it scans at or checks around: the holder +
+ * bucket's stored offset, else the holder's nearest measured bucket's
+ * (|scale difference|; a tie: the lower), else 0 (the built-in curve:
+ * the holder never measured). No crops (0) unless is_peek:
+ * FT_FOCUSMAP_CHECK_CROPS around *centre, or FT_FOCUSMAP_SWEEP_CROPS
+ * around 0 when the holder was never measured. is_peek: the peek switch
+ * is on and this is the strip's first window not yet checked. Nothing
+ * here depends on the resolution but through the bucket. */
 uint32_t ft_plan_focusmap(const ft_focusmap* map, const char* holder,
                           int32_t bucket, bool is_peek, int64_t* centre);
 

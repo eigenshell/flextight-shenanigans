@@ -202,17 +202,19 @@ waits until the page has acked the last task's records (an ERROR
 record's task excepted). The controller gone (no page for 30 s, the
 watchdog's bound) lets the ring go; a page back within it resumes.
 
-`GET /api/tasks/{id}/data?from=N` (controller) answers `200
-application/octet-stream`, one long response without a length
-(`Connection: close`), records as they come, from the first with index
-≥ N; the records below N are freed (the page has them). It ends once
-the task has ended and its last record went out; a second GET of the
-task ends the first at once. 404 no such task, 409 an archive task,
-410 the task ended and the ring holds none of its records. Sending
-keeps the controller alive; an idle stream does not (the event stream
-does). `POST /api/tasks/{id}/ack?record=N` frees the records below N
-(`4294967295`: all): 200, 410 the ring is not the task's, 422 no
-`record`.
+The data socket, `GET /api/data` upgraded to a WebSocket
+(`sancho/server/data_socket.h`), carries the records: one binary
+message per record, as below. The page says `hello <token>` first (no
+token 4401, another's 4403), then `open <task> <from>` (the records
+from index `from` on; those below are freed: the page has them) and
+`ack <task> <n>` once the records below `n` are written (`4294967295`:
+all). One data socket at a time: a newer one's hello takes over (4000
+to the older). 4404 no such task, 4409 an archive task, 4410 the task
+ended and the ring holds none of its records from `from` on. After the
+task's last record the socket stays open; the page closes it. Sancho
+pings every 15 s; nothing heard for 30 s, the socket ends. Received
+frames and sent records keep the controller alive; an idle socket does
+not (the event stream does).
 
 A record, little-endian:
 
@@ -299,11 +301,10 @@ token). `POST /api/strips` takes a form body
 | `GET /api/tasks` | *viewer*; `{rev, is_park_failed, is_ledger_failed, tasks: [{id, strip, kind, name, conn (archive to a connection), frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
 | `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"share","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; an archive task: exactly one of `"conn":"<id>"` (a saved, tested connection) or `"out":"local"` (server/CLI only, needs `--archive`), plus `"dir"`): 202 `{id}`; 422 a bad body, an unsafe window or offset, or a connection with no url or no Test; 404 no such strip; 409 the name exists, or the job is detached and this is not an archive task with an offset; 507 the queue is full. An archive DNG never overwrites a file: a taken name gets `_2`, `_3`, ... and the done task's reason says "saved as `<dir>/03_2.dng`" |
 | `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
-| `GET /api/tasks/{id}/data?from=N` | the task's records (Data stream, above) |
-| `POST /api/tasks/{id}/ack?record=N` | frees the records below N |
+| `GET /api/data` | *viewer* at the HTTP level (its `hello` carries the token); the data socket, a WebSocket (Data stream, above); 400 without `Upgrade` |
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
 | `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}` |
-| `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens |
+| `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens; one controller stream (a newer one takes over, the older ends) and two viewers' (a third: 503) at a time |
 | `GET /api/connections` | *controller only*; the saved WebDAV connections, text: `conn=<id>`, name, url, user, `password=set\|unset`, resume, a blank line after each record (empty: none) |
 | `PUT /api/connections/{id}` | `name=`, `url=`, `user=[, password=]`; `?create=1` creates (409 `id: exists`), no flag edits an existing one (404): 201 created / 200 edited with the list; 422 a bad field or the ninth connection; 409 during a job; 500 not stored |
 | `POST /api/connections/{id}/test` | the WebDAV probe: 200 `{ok, resume\|error}`, stored on that connection; 404; 409 during a job |

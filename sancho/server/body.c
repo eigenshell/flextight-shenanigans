@@ -739,16 +739,16 @@ int32_t body_write_task(const sc_task* task, char* out, size_t capacity) {
   return finish(&w);
 }
 
-int32_t body_write_snapshot(uint64_t revision, const sc_task_status* tasks,
-                            uint32_t count, const sc_queue_status* status,
+int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
+                            const sc_task_status* tasks, uint32_t count, const sc_queue_status* status,
                             char* out, size_t capacity) {
   writer w;
   start_writer(&w, out, capacity);
   put(&w,
-      "{\"rev\":%" PRIu64
+      "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
       ",\"is_park_failed\":%s,\"is_ledger_failed\":%s,"
       "\"detached\":%s,\"tasks\":[",
-      revision, status->is_park_failed ? "true" : "false",
+      revision, boot, status->is_park_failed ? "true" : "false",
       status->is_ledger_failed ? "true" : "false",
       status->is_detached ? "true" : "false");
   for(uint32_t index = 0; index < count; index++) {
@@ -772,11 +772,14 @@ int32_t body_write_snapshot(uint64_t revision, const sc_task_status* tasks,
   return finish(&w);
 }
 
-int32_t body_write_session(uint64_t revision, bool has_controller,
-                           uint32_t epoch, char* out, size_t capacity) {
+int32_t body_write_session(uint64_t revision, uint32_t boot,
+                           bool has_controller, uint32_t epoch, char* out,
+                           size_t capacity) {
   writer w;
   start_writer(&w, out, capacity);
-  put(&w, "{\"rev\":%" PRIu64 ",\"has_controller\":%s,\"epoch\":%" PRIu32 "}",
-      revision, has_controller ? "true" : "false", epoch);
+  put(&w,
+      "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
+      ",\"has_controller\":%s,\"epoch\":%" PRIu32 "}",
+      revision, boot, has_controller ? "true" : "false", epoch);
   return finish(&w);
 }

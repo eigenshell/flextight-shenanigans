@@ -123,9 +123,30 @@ int32_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort) {
     touch(data);
   }
   data->is_scanning = true;
+  memset(&data->stalls, 0, sizeof data->stalls);
   sc_lock_wake(&data->lock);
   sc_lock_give(&data->lock);
   return 0;
+}
+
+sc_data_stalls sc_data_get_stalls(sc_data* data) {
+  sc_lock_take(&data->lock);
+  sc_data_stalls stalls = data->stalls;
+  sc_lock_give(&data->lock);
+  return stalls;
+}
+
+/* one wait of the scanner ended (lock held) */
+static void count_stall(sc_data* data, uint32_t record, uint32_t ms) {
+  sc_data_stalls* s = &data->stalls;
+  s->count++;
+  s->total_ms += ms;
+  if(ms > s->longest_ms) s->longest_ms = ms;
+  if(ms < SC_DATA_STALL_KEEP_MS || s->kept_count == SC_DATA_STALLS_KEPT)
+    return;
+  s->kept[s->kept_count].record = record;
+  s->kept[s->kept_count].ms = ms;
+  s->kept_count++;
 }
 
 void sc_data_close(sc_data* data, uint32_t task) {
@@ -158,6 +179,8 @@ int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
   if(length > SC_DATA_PAYLOAD_MAX) return -1;
   size_t needed = SC_DATA_HEAD_BYTES + (size_t)length;
   sc_lock_take(&data->lock);
+  bool is_waiting = false;
+  uint32_t waited_from = 0;
   for(;;) {
     if(data->task != task || data->is_failed || is_aborted(abort)) {
       sc_lock_give(&data->lock);
@@ -175,8 +198,14 @@ int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
       return -1;
     }
     /* full: the scanner waits for the page */
+    if(is_waiting == false) {
+      is_waiting = true;
+      waited_from = now(data);
+    }
     sc_lock_wait(&data->lock, SC_DATA_WAIT_MS);
   }
+  /* unsigned: right across the clock's wrap */
+  if(is_waiting) count_stall(data, data->next, now(data) - waited_from);
   uint32_t index = append(data, type, bytes, length);
   sc_lock_give(&data->lock);
   return index;

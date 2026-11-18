@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* http.h */
 #include <ctype.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,8 @@ static const char* reason(int code) {
       return "Bad Gateway";
     case 507:
       return "Insufficient Storage";
+    case 503:
+      return "Service Unavailable";
     default:
       return "Error";
   }
@@ -73,6 +76,22 @@ static int plain_receive(http_conn* c, char* b, size_t n) {
   return k < 0 ? -1 : k;
 }
 
+static int plain_receive_within(http_conn* c, char* b, size_t n,
+                                uint32_t wait_ms) {
+  fd_set readable;
+  struct timeval wait;
+  wait.tv_sec = (time_t)(wait_ms / 1000);
+  wait.tv_usec = (suseconds_t)(wait_ms % 1000 * 1000);
+  FD_ZERO(&readable);
+  FD_SET(c->s, &readable);
+  /* safe: the first argument is ignored on Windows */
+  int ready = select((int)c->s + 1, &readable, NULL, NULL, &wait);
+  if(ready == 0) return HTTP_NOTHING_YET;
+  /* a signal broke the wait: nothing yet, the caller looks again */
+  if(ready < 0) return errno == EINTR ? HTTP_NOTHING_YET : -1;
+  return plain_receive(c, b, n);
+}
+
 static bool plain_closed(http_conn* c) {
   fd_set readable;
   struct timeval now = {0, 0};
@@ -84,7 +103,8 @@ static bool plain_closed(http_conn* c) {
   return recv(c->s, &b, 1, MSG_PEEK) <= 0;
 }
 
-const http_io http_plain_io = {plain_send, plain_receive, plain_closed};
+const http_io http_plain_io = {plain_send, plain_receive,
+                               plain_receive_within, plain_closed};
 
 bool http_peer_closed(http_conn* s) { return s->io->closed(s); }
 
@@ -194,8 +214,30 @@ static const char* header(const char* head, const char* name, char* out,
   return NULL;
 }
 
+/* Is name one of list's comma-separated items, ignoring case?
+ * ("keep-alive, Upgrade" holds "upgrade") */
+static bool has_item(const char* list, const char* name) {
+  size_t length = strlen(name);
+  const char* at = list;
+  while(*at != 0) {
+    while(*at == ' ' || *at == '\t' || *at == ',') at++;
+    size_t i = 0;
+    while(i < length &&
+          at[i] != 0 &&
+          tolower((unsigned char)at[i]) == tolower((unsigned char)name[i])) {
+      i++;
+    }
+    char after = at[i];
+    bool is_end = after == 0 || after == ',' || after == ' ' || after == '\t';
+    if(i == length && is_end) return true;
+    /* the rest of this item */
+    while(*at != 0 && *at != ',') at++;
+  }
+  return false;
+}
+
 int http_read(http_req* r) {
-  char head[8192], v[64], target[1024];
+  char head[8192], v[64], target[2560];
   size_t k = 0, have, want = 0;
   char *end = NULL, *q;
   long cl = 0;
@@ -208,6 +250,8 @@ int http_read(http_req* r) {
   r->token[0] = 0;
   r->host[0] = 0;
   r->target[0] = 0;
+  r->is_websocket = false;
+  r->websocket_key[0] = 0;
   while(!end) {
     int got;
     if(k + 1 >= sizeof head) return 413;
@@ -217,7 +261,7 @@ int http_read(http_req* r) {
     head[k] = 0;
     end = strstr(head, "\r\n\r\n");
   }
-  if(sscanf(head, "%7s %1023s", r->method, target) != 2) return 400;
+  if(sscanf(head, "%7s %2559s", r->method, target) != 2) return 400;
   snprintf(r->target, sizeof r->target, "%s", target);
   header(head, "Host", r->host, sizeof r->host);
   if(header(head, "Content-Length", v, sizeof v)) {
@@ -242,6 +286,19 @@ int http_read(http_req* r) {
     snprintf(r->token, sizeof r->token, "%s", v);
   else if(http_param(r->query, "token", r->token, sizeof r->token))
     r->token[0] = 0;
+  char upgrade[64], connection[128], version[8];
+  if(header(head, "Sec-WebSocket-Key", v, sizeof v) &&
+     strlen(v) < sizeof r->websocket_key) {
+    snprintf(r->websocket_key, sizeof r->websocket_key, "%s", v);
+  }
+  r->is_websocket =
+    header(head, "Upgrade", upgrade, sizeof upgrade) != NULL &&
+    has_item(upgrade, "websocket") &&
+    header(head, "Connection", connection, sizeof connection) != NULL &&
+    has_item(connection, "upgrade") &&
+    header(head, "Sec-WebSocket-Version", version, sizeof version) != NULL &&
+    strcmp(version, "13") == 0 &&
+    r->websocket_key[0] != 0;
   if(url_decode(target, q ? (size_t)(q - target) : strlen(target), 0, r->path,
                 sizeof r->path))
     return 400;
@@ -447,7 +504,7 @@ void http_static(http_conn* s, const char* path, const char* inm) {
 }
 
 void http_redirect(http_conn* s, const char* location) {
-  char h[1500];
+  char h[3072];
   int k = snprintf(h, sizeof h,
                    "HTTP/1.1 301 %s\r\nLocation: %s\r\n"
                    "Content-Length: 0\r\nConnection: close\r\n\r\n",

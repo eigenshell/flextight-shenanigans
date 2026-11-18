@@ -101,7 +101,9 @@ async function landing(){
  try{await mapBoot();$("hids").innerHTML="";for(const h of fm.holders)$("hids").append(new Option(h));if(fm.warn)st(fm.warn,1)}catch(e){st("focus map: "+e.message,1)}
  try{const sc=await api("/api/scans"),tb=$("recent");tb.innerHTML="";
   if(!sc.length)tb.innerHTML='<tr><td colspan="4" class="note">coming soon</td></tr>'}catch(e){}
- const last=ls("last");$("cont").innerHTML=last?'continue <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
+ // the strip scanning now, else this browser's last
+ let r="";try{r=((await api("/api/tasks")).tasks.find(x=>x.state==="running")||{}).strip}catch(e){}
+ const last=r||ls("last");$("cont").innerHTML=last?(r?"scanning":"continue")+' <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
 $("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);$("hid").onchange=()=>ls("hid",$("hid").value.trim());
 // SCAN: a new strip with the choices, its preview, the review screen
 $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Error("another device controls the scanner (Take over)");
@@ -120,5 +122,5 @@ async function route(){await PR;const h=location.hash.slice(1),s=h.startsWith("s
  const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h?2:0)&&"page"));
  if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
-(async()=>{await PR;await claim(0);watchQ();try{const t=(await api("/api/tasks")).tasks.find(x=>x.state==="running");if(t&&!location.hash)location.hash="s="+t.strip}catch(e){}route()})();
+(async()=>{await PR;await claim(0);watchQ();route()})();
 </script></body></html>

@@ -309,9 +309,10 @@ static void test_upload(void) {
 
 static void test_probe(void) {
   static fake_dav d;
-  /* the probe tries Content-Range, else none */
-  sc_resume_dialect want[] = {SC_RESUME_CONTENT_RANGE, SC_RESUME_NONE};
-  for(int i = 0; i < 2; i++) {
+  /* the probe tries Content-Range, else TUS (OPTIONS), else none */
+  sc_resume_dialect want[] = {SC_RESUME_CONTENT_RANGE, SC_RESUME_NONE,
+                              SC_RESUME_TUS};
+  for(int i = 0; i < 3; i++) {
     memset(&d, 0, sizeof d);
     d.dialect = want[i];
     sc_target t;
@@ -345,6 +346,77 @@ static void test_probe(void) {
   d.force_status = 500;
   CHECK(sc_webdav_probe(&t, &net, &got, r) == SC_UPLOAD_FAILED);
   CHECK(strcmp(r, "target: PUT 500") == 0);
+  dav_free(&d);
+}
+
+static void from_bytes(void* context, uint64_t offset, uint8_t* buffer,
+                       size_t length) {
+  memcpy(buffer, (const uint8_t*)context + offset, length);
+}
+
+/* resume=tus through sc_webdav itself: the origin rule, the creation
+ * (a Location path resolved on the connection's origin), PATCH
+ * segments, a drop resumed by the upload URL's offset */
+static void test_tus(void) {
+  CHECK(sc_webdav_same_origin("https://Cloud.lan/dav", "https://cloud.LAN/x"));
+  CHECK(sc_webdav_same_origin("https://h/dav", "https://h:443/data/t?x=1"));
+  CHECK(sc_webdav_same_origin("http://h:8080/dav", "http://h:8080"));
+  CHECK(sc_webdav_same_origin("https://h/dav", "http://h/data/t") == false);
+  CHECK(sc_webdav_same_origin("https://h/dav", "https://h:8443/d") == false);
+  CHECK(sc_webdav_same_origin("https://h/dav", "https://h.evil/d") == false);
+  CHECK(sc_webdav_same_origin("https://h/dav", "/data/t") == false);
+  CHECK(sc_webdav_same_origin("https://h/dav", "https://h/a b") == false);
+  static fake_dav d;
+  static uint8_t bytes[20000];
+  for(uint32_t i = 0; i < sizeof bytes; i++) bytes[i] = (uint8_t)(i * 13);
+  memset(&d, 0, sizeof d);
+  d.dialect = SC_RESUME_TUS;
+  sc_target t;
+  memset(&t, 0, sizeof t);
+  snprintf(t.url, sizeof t.url, "http://127.0.0.1:8081/dav");
+  t.resume = SC_RESUME_TUS;
+  sc_net_ops net = dav_ops(&d);
+  sc_upload_config c;
+  memset(&c, 0, sizeof c);
+  c.target = &t;
+  c.net = &net;
+  static sc_upload u;
+  char r[SC_REASON_MAX];
+  CHECK(sc_upload_tus_begin(&u, &c, "a.jpg", sizeof bytes, r) == SC_UPLOAD_OK);
+  CHECK(strcmp(u.location, "http://127.0.0.1:8081/data/1") == 0);
+  CHECK(strcmp(d.uploads[0].name, "/dav/a.jpg") == 0);
+  CHECK(sc_upload_segment(&u, 8000, from_bytes, bytes, r) == SC_UPLOAD_OK);
+  sc_upload_release(&u);
+  /* the next PATCH drops 500 B in */
+  d.drop_at = 8500;
+  char url[SC_UPLOAD_URL_MAX];
+  snprintf(url, sizeof url, "http://127.0.0.1:8081/data/1");
+  c.landed_length = 8000;
+  CHECK(sc_upload_tus_resume(&u, &c, url, 0, 8000, r) == SC_UPLOAD_OK);
+  CHECK(u.total == sizeof bytes);
+  CHECK(sc_upload_segment(&u, 8000, from_bytes, bytes + 8000, r) ==
+        SC_UPLOAD_FAILED);
+  sc_upload_release(&u);
+  CHECK(sc_upload_tus_resume(&u, &c, url, 0, 8000, r) == SC_UPLOAD_OK);
+  CHECK(u.acknowledged == 8500 && u.skip == 500);
+  CHECK(sc_upload_segment(&u, 8000, from_bytes, bytes + 8000, r) ==
+        SC_UPLOAD_OK);
+  sc_upload_release(&u);
+  c.landed_length = 4000;
+  CHECK(sc_upload_tus_resume(&u, &c, url, 0, 16000, r) == SC_UPLOAD_OK);
+  CHECK(sc_upload_segment(&u, 4000, from_bytes, bytes + 16000, r) ==
+        SC_UPLOAD_OK);
+  CHECK(sc_upload_end(&u, r) == SC_UPLOAD_OK);
+  dav_file* f = dav_find(&d, "/dav/a.jpg");
+  CHECK(f != NULL && f->length == sizeof bytes);
+  CHECK(f != NULL && memcmp(f->bytes, bytes, sizeof bytes) == 0);
+  /* another origin's upload URL: refused, nothing sent */
+  uint32_t requests = d.requests;
+  CHECK(sc_upload_tus_resume(&u, &c, "http://127.0.0.1:8082/data/1", 0, 8000,
+                             r) == SC_UPLOAD_FAILED);
+  CHECK(d.requests == requests);
+  /* no size: no creation (no defer-length) */
+  CHECK(sc_upload_tus_begin(&u, &c, "b.jpg", 0, r) == SC_UPLOAD_FAILED);
   dav_free(&d);
 }
 
@@ -524,6 +596,7 @@ int main(void) {
   test_fake_exchange();
   test_upload();
   test_probe();
+  test_tus();
   test_connection_close();
   test_early_answer();
   test_appears_meanwhile();

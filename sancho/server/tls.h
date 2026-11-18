@@ -8,6 +8,15 @@
  * https. The page needs a secure context (OPFS, the File System Access
  * API); plain http on a LAN IP is not one.
  *
+ * Memory: mbedTLS sizes a connection's record buffers at build time
+ * (MBEDTLS_SSL_IN_CONTENT_LEN, MBEDTLS_SSL_OUT_CONTENT_LEN, 16 KB each
+ * here); there is no per-configuration size (the max_fragment_length
+ * extension is the client's to ask for, and browsers do not). The
+ * RP2350's own mbedtls_config.h sets OUT to 4096 (Sancho's records go
+ * out in 4 KB TLS records; its handshake messages fit: the certificate
+ * is one P-256 key and a few names) and keeps IN at 16384 (a browser
+ * sends records up to 16 KB).
+ *
  * <dir>/sancho.key (ECDSA P-256, 0600) and <dir>/sancho.crt (CN Sancho,
  * 10 years; subjectAltName: every non-loopback IPv4 address of the
  * machine, 127.0.0.1, localhost, the host name and <host>.local) are

@@ -33,7 +33,10 @@ typedef enum {
   /* one PUT of the whole file; a drop fails the task */
   SC_RESUME_NONE,
   /* PUT with Content-Range (Apache mod_dav) */
-  SC_RESUME_CONTENT_RANGE
+  SC_RESUME_CONTENT_RANGE,
+  /* TUS 1.0.0 creation + PATCH (oCIS, OpenCloud: decision 18); the
+   * quick-scan relay's only; an archive there is one PUT */
+  SC_RESUME_TUS
 } sc_resume_dialect;
 
 typedef struct sc_target {

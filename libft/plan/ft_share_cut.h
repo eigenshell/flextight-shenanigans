@@ -45,6 +45,8 @@ typedef struct ft_share_metadata {
   int32_t pixel_count;
   int64_t first_pixel;
   int64_t first_line;
+  /* the window's planned lines (lines=); 0 when the .txt has none */
+  int64_t lines;
   /* the share keys */
   ft_film film;
   char holder[16];
@@ -110,6 +112,17 @@ int32_t ft_cut_share_frames(const uint16_t* raw, uint32_t lines,
                             const ft_defects* defects,
                             const ft_share_metadata* metadata,
                             ft_share_cut_result* result, ft_err* error);
+
+/* Where frame index's preview box (holder mm, no detection, no bleed)
+ * falls in the window's RGB-aligned scan, mapped as the cut maps it:
+ * box = first row (aligned line, along), first column (pixel, across),
+ * rows, columns; clamped to the scan's start, its pixel_count and, as
+ * the cut clamps it, its RGB-aligned lines (lines= less twice the row
+ * spacing; no lines=: not clamped along).
+ * Returns 0, or -1 with error filled (no such frame, or under 8 x 8 px
+ * left). */
+int32_t ft_locate_share_frame(const ft_share_metadata* metadata, uint32_t index,
+                              int64_t box[4], ft_err* error);
 
 /* Free the frames' images. */
 void ft_free_share_cut(ft_share_cut_result* result);

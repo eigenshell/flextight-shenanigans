@@ -24,7 +24,9 @@
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
 #include "ft_holder.h"
+#include "ft_icc.h"
 #include "ft_job.h"
+#include "ft_jpeg.h"
 #include "ft_output.h"
 #include "ft_plan.h"
 #include "ft_pm.h"
@@ -62,6 +64,31 @@ typedef struct {
   ft_share_sidecar sc;
   ft_image proxy; /* the stats proxy (ftdev print's) */
 } wframe;
+
+/* a frame's JPEG written while its window scans (ftw_jpeg_begin): the
+ * window's flat field and Faul Pixs, the frame's box in its aligned rows
+ * and columns, the last 2k + 1 lines it needs (k: the RGB row offset),
+ * one row in the making and the JPEG stream */
+typedef struct {
+  int frame;
+  int px, k, bin;
+  long x;
+  /* the box: aligned rows r0..r0 + nr, columns c0..c0 + nc */
+  long r0, nr;
+  int c0, nc;
+  long raw_in; /* raw lines seen */
+  long rows;   /* rows into the JPEG */
+  float *dark, *white, *line, *ring, *row;
+  unsigned char* bytes;
+  int32_t faul[3][FT_FAULTY_PIXEL_MAX];
+  uint32_t fcount[3];
+  const ft_emulsion* em;
+  ft_recipe recipe;
+  /* compiled at the frame's first row, freed after its last */
+  ft_print_render* pr;
+  ft_jpeg_stream* js;
+  char text[FT_SHARE_TEXT_BYTES];
+} wjpeg;
 
 /* a frame of the preview (strip.raw): its box cut from the developed
  * preview, x along, as a share frame is */
@@ -145,6 +172,10 @@ struct ftw {
   uint32_t eg_told;
   ft_axes eg_ax;
   int eg_has_ax;
+  /* the frames' JPEGs being written (ftw_jpeg_begin): handle i + 1; the
+   * output colour they share, compiled once */
+  wjpeg* jp[FT_MAX_FRAMES];
+  ft_output* jp_output;
   unsigned char* out;
   size_t nout, cap;
   char text[FT_SHARE_TEXT_BYTES];
@@ -154,6 +185,7 @@ struct ftw {
 static const char* TYPES[] = {"full", "half", "panorama", "partial", "user"};
 
 static void stream_free(ftw* w);
+static void jpeg_free(wjpeg* j);
 static int stream_recut(ftw* w, int frame, ft_err* e);
 static int recut_edited(ftw* w, int frame, ft_err* e);
 static void pv_drop(ftw* w, int frame);
@@ -265,6 +297,8 @@ void ftw_free(ftw* w) {
   free(w->live_dark);
   free(w->live_white);
   ft_free_image(&w->disp);
+  for(i = 0; i < FT_MAX_FRAMES; i++) jpeg_free(w->jp[i]);
+  free(w->jp_output);
   free(w->out);
   free(w);
 }
@@ -1954,6 +1988,267 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
   return rc ? rc : (int)w->st_n;
 }
 
+/* ------------------------------------------------------------ quick JPEG */
+
+static void jpeg_free(wjpeg* j) {
+  if(!j) return;
+  free(j->dark);
+  free(j->white);
+  free(j->line);
+  free(j->ring);
+  free(j->row);
+  free(j->bytes);
+  free(j->pr);
+  ft_free_jpeg_stream(j->js);
+  free(j);
+}
+
+/* the stream's pieces onto out */
+static int32_t jpeg_sink(void* context, const uint8_t* bytes, size_t length) {
+  ftw* w = context;
+  if(out_room(w, length)) return -1;
+  memcpy(w->out + w->nout, bytes, length);
+  w->nout += length;
+  return 0;
+}
+
+/* the EXIF Orientation that shows rows in scan order (lines across the
+ * film) as the share shows the frame: the image is the rows transposed
+ * (5, as the DNG), then the print's turn clockwise */
+static uint32_t turn_orientation(int degrees) {
+  switch(degrees) {
+    case 90:
+      return 2;
+    case 180:
+      return 7;
+    case 270:
+      return 4;
+    default:
+      return 5;
+  }
+}
+
+/* the Faul Pixs dump and the user's defects, per channel, as
+ * ft_repair_defects merges them */
+static int jpeg_faulty(wjpeg* j, const char* faul, size_t faul_n,
+                       const ft_defects* d) {
+  uint32_t i, c;
+  if(faul) ft_parse_faulty_pixels(faul, faul_n, j->faul, j->fcount);
+  for(i = 0; d && i < d->count; i++) {
+    for(c = 0; c < 3; c++) {
+      if(!(d->channels[i] & (1u << c))) continue;
+      if(j->fcount[c] == FT_FAULTY_PIXEL_MAX) return -1;
+      j->faul[c][j->fcount[c]++] = d->ccd_pixel[i];
+    }
+  }
+  return 0;
+}
+
+int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
+                   const char* faul, size_t faul_n, const char* meta,
+                   size_t meta_n, const char* defects, size_t defects_n) {
+  static ft_share_metadata m;
+  static ft_defects dfx;
+  static const ft_look_detail none;
+  ft_jpeg_settings set;
+  ft_print_auto automatic;
+  ft_cmyd clicks;
+  const ft_emulsion* em;
+  unsigned char* icc;
+  int64_t box[4];
+  wjpeg* j;
+  ft_err e;
+  int slot, rot, len, rc;
+  size_t row;
+
+  if(!(em = emulsion(w))) return -1;
+  if(!w->st_on || w->st_n < 1)
+    return fail(w, "jpeg: no strip preview rows (the strip's balance)");
+  if(strip_measure(w, em)) return -1;
+  if(ft_parse_share_metadata(meta, meta_n, &m, &e)) return fail_e(w, &e);
+  if(defects && ft_parse_defects(defects, defects_n, &dfx, &e))
+    return fail_e(w, &e);
+  if(ft_locate_share_frame(&m, (uint32_t)frame, box, &e)) return fail_e(w, &e);
+  row = (size_t)m.pixel_count * 6;
+  if(!cal || cal_n % row || !(cal_n / row))
+    return fail(w, "jpeg: no calibration of whole lines");
+  for(slot = 0; slot < FT_MAX_FRAMES; slot++) {
+    if(w->jp[slot] && w->jp[slot]->frame == frame)
+      return fail(w, "jpeg: that frame is open already");
+  }
+  for(slot = 0; slot < FT_MAX_FRAMES && w->jp[slot]; slot++);
+  if(slot == FT_MAX_FRAMES) return fail(w, "jpeg: too many frames open");
+  if(!w->jp_output) {
+    w->jp_output = malloc(sizeof *w->jp_output);
+    if(!w->jp_output) return fail(w, "out of memory");
+    if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, w->jp_output, &e)) {
+      free(w->jp_output);
+      w->jp_output = NULL;
+      return fail_e(w, &e);
+    }
+  }
+  j = calloc(1, sizeof *j);
+  if(!j) return fail(w, "out of memory");
+  j->frame = frame;
+  j->px = m.pixel_count;
+  j->bin = m.bin;
+  j->k = FT_CCD_ROW_SPACING_LINES / m.bin;
+  j->x = (long)m.first_pixel;
+  j->r0 = (long)box[0];
+  j->nr = (long)box[2];
+  j->c0 = (int)box[1];
+  j->nc = (int)box[3];
+  j->em = em;
+  j->dark = malloc((size_t)j->px * 3 * sizeof *j->dark);
+  j->white = malloc((size_t)j->px * 3 * sizeof *j->white);
+  j->line = malloc((size_t)j->px * 3 * sizeof *j->line);
+  j->ring = malloc((size_t)(2 * j->k + 1) * j->nc * 3 * sizeof *j->ring);
+  j->row = malloc((size_t)j->nc * 3 * sizeof *j->row);
+  j->bytes = malloc((size_t)j->nc * 3);
+  icc = malloc(FT_ICC_MAX_BYTES);
+  if(!j->dark ||
+     !j->white ||
+     !j->line ||
+     !j->ring ||
+     !j->row ||
+     !j->bytes ||
+     !icc) {
+    free(icc);
+    jpeg_free(j);
+    return fail(w, "out of memory");
+  }
+  rc = ft_split_calibration(cal, (uint32_t)(cal_n / row), (uint32_t)j->px,
+                            j->dark, j->white, &e)
+         ? fail_e(w, &e)
+         : 0;
+  if(!rc && jpeg_faulty(j, faul, faul ? faul_n : 0, defects ? &dfx : NULL))
+    rc = fail(w, "jpeg: too many faulty pixels in a channel");
+  /* the print: the strip's balance, the frame's clicks and turn */
+  clicks = ft_get_print_clicks(&w->pf, frame);
+  rot = ft_get_print_rotation(&w->pf, frame);
+  if(!rc && ft_make_print_recipe(em, &w->st_roll, &w->st_pf, clicks, &j->recipe,
+                                 &automatic, NULL, &e))
+    rc = fail_e(w, &e);
+  if(!rc) {
+    /* the share's text, with what this JPEG did: no NR, no sharpening */
+    len = ft_format_share_print_text(j->text, sizeof j->text, em, frame, clicks,
+                                     &automatic, &j->recipe, &none);
+    if(rot && len >= 0 && len < (int)sizeof j->text)
+      len += snprintf(j->text + len, sizeof j->text - (size_t)len,
+                      "rotate=%d\n", rot);
+    if(len < 0 || len >= (int)sizeof j->text)
+      rc = fail(w, "print text too long");
+  }
+  if(!rc) {
+    ft_init_jpeg_settings(&set);
+    set.ppi = m.ppi;
+    set.icc_profile = icc;
+    set.icc_profile_length =
+      ft_build_icc_profile(FT_SPACE_SRGB, icc, FT_ICC_MAX_BYTES);
+    set.comment = j->text;
+    set.orientation = turn_orientation(rot);
+    set.is_standard_huffman = true;
+    out_reset(w);
+    if(ft_begin_jpeg_stream((uint32_t)j->nc, (uint32_t)j->nr, &set, jpeg_sink,
+                            w, &j->js, &e))
+      rc = fail_e(w, &e);
+  }
+  free(icc);
+  if(rc) {
+    jpeg_free(j);
+    return -1;
+  }
+  w->jp[slot] = j;
+  return slot + 1;
+}
+
+static wjpeg* jpeg_at(ftw* w, int handle) {
+  if(handle < 1 || handle > FT_MAX_FRAMES || !w->jp[handle - 1]) {
+    fail(w, "jpeg: no such handle");
+    return NULL;
+  }
+  return w->jp[handle - 1];
+}
+
+/* aligned row a (its last raw line just in) printed into the JPEG */
+static int jpeg_row(ftw* w, wjpeg* j, long a) {
+  size_t s = (size_t)(2 * j->k + 1), n = (size_t)j->nc * 3, c;
+  const float* red = j->ring + (size_t)((a + 2 * j->k) % (long)s) * n;
+  const float* green = j->ring + (size_t)((a + j->k) % (long)s) * n;
+  const float* blue = j->ring + (size_t)(a % (long)s) * n;
+  ft_err e;
+  if(!j->pr) {
+    j->pr = malloc(sizeof *j->pr);
+    if(!j->pr) return fail(w, "out of memory");
+    if(ft_compile_print(j->em, &j->recipe, j->pr, &e)) return fail_e(w, &e);
+  }
+  /* develop's alignment, then the samples as the frame's DNG keeps them */
+  for(c = 0; c < n; c += 3) {
+    j->row[c] = (float)ft_quantise_dng_sample(red[c]) / 65535.0f;
+    j->row[c + 1] = (float)ft_quantise_dng_sample(green[c + 1]) / 65535.0f;
+    j->row[c + 2] = (float)ft_quantise_dng_sample(blue[c + 2]) / 65535.0f;
+  }
+  ft_apply_print(j->pr, j->row, j->row, (size_t)j->nc);
+  ft_apply_output(w->jp_output, j->row, j->row, (size_t)j->nc);
+  ft_quantise_output8(j->row, j->bytes, (size_t)j->nc,
+                      (size_t)j->rows * (size_t)j->nc);
+  if(ft_push_jpeg_rows(j->js, j->bytes, 1, &e)) return fail_e(w, &e);
+  j->rows++;
+  if(j->rows == j->nr) {
+    free(j->pr);
+    j->pr = NULL;
+  }
+  return 0;
+}
+
+int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
+  wjpeg* j = jpeg_at(w, handle);
+  size_t row, lines, i;
+  if(!j) return -1;
+  row = (size_t)j->px * 3;
+  if(n % (row * 2)) return fail(w, "jpeg: not whole lines");
+  lines = n / (row * 2);
+  out_reset(w);
+  for(i = 0; i < lines && j->rows < j->nr; i++) {
+    long l = j->raw_in++, a = l - 2 * j->k;
+    /* the frame's rows need raw lines r0 (blue) .. r0 + nr - 1 + 2k (red) */
+    if(l < j->r0) continue;
+    ft_apply_flat_field(raw + i * row, 1, (uint32_t)j->px, j->dark, j->white,
+                        j->line);
+    if(ft_repair_faulty_pixels(j->line, 1, (uint32_t)j->px, j->faul, j->fcount,
+                               (int32_t)j->x, (uint32_t)j->bin))
+      return fail(w, "out of memory");
+    memcpy(j->ring + (size_t)(l % (2 * j->k + 1)) * j->nc * 3,
+           j->line + (size_t)j->c0 * 3, (size_t)j->nc * 3 * sizeof *j->line);
+    if(a >= j->r0 && jpeg_row(w, j, a)) return -1;
+  }
+  return (int)(j->nr - j->rows);
+}
+
+int ftw_jpeg_end(ftw* w, int handle) {
+  wjpeg* j = jpeg_at(w, handle);
+  ft_err e;
+  int rc = 0;
+  if(!j) return -1;
+  out_reset(w);
+  if(ft_end_jpeg_stream(j->js, &e)) {
+    rc = fail_e(w, &e);
+  } else {
+    snprintf(w->text, sizeof w->text, "%s", j->text);
+  }
+  jpeg_free(j);
+  w->jp[handle - 1] = NULL;
+  return rc;
+}
+
+int ftw_jpeg_abort(ftw* w, int handle) {
+  wjpeg* j = jpeg_at(w, handle);
+  if(!j) return -1;
+  jpeg_free(j);
+  w->jp[handle - 1] = NULL;
+  return 0;
+}
+
 /* ------------------------------------------------------------ stream */
 
 static void stream_free(ftw* w) {
@@ -2357,11 +2652,12 @@ static int32_t last_block(double end_mm) {
 
 /* How a window finds its focus (spec 2026-11-16, rules 1 and 2). */
 typedef enum focus_source {
-  /* the holder + bucket's stored offset, no crops */
+  /* the planned offset (ft_plan_focusmap), no crops */
   SOURCE_OFFSET,
-  /* the peek: 3 crops around the stored offset */
+  /* the peek: 3 crops around the planned offset */
   SOURCE_CHECK,
-  /* never measured: the 5-crop sweep that sets the offset */
+  /* the peek, the holder never measured: the 5-crop sweep that sets the
+   * offset */
   SOURCE_SWEEP
 } focus_source;
 
@@ -2373,18 +2669,19 @@ typedef struct window_focus {
   /* check, sweep: the crops, n of them */
   int n;
   int64_t offsets[SWEEP_FULL];
-  /* offset, check: the stored offset (the window scans at it) */
+  /* offset, check: the planned offset (the window scans at it) */
   int64_t offset;
   /* a focus crop fits; its band (mm) */
   int has_band;
   double crop[4];
 } window_focus;
 
-/* the focus of group g's window q: the holder + bucket's offset; a check
- * around it when is_peek (the peek switch on, not yet peeked in this
- * plan); a sweep when never measured (ft_plan_focusmap). A window with
- * no room for a crop takes no peek: it scans at the stored offset, and
- * only a sweep it cannot do leaves it "none". */
+/* the focus of group g's window q (ft_plan_focusmap): the holder +
+ * bucket's offset, else the holder's nearest measured bucket's, else 0;
+ * crops only when is_peek (the peek switch on, not yet peeked in this
+ * plan): a check around it, a sweep when the holder was never measured.
+ * A window with no room for a crop takes no peek: it scans at that
+ * offset. */
 static void plan_focus(const ftw* w, const ft_job* j, int g,
                        const ft_crop_request* q, long step, int32_t bucket,
                        bool is_peek, window_focus* f) {
@@ -2409,7 +2706,7 @@ static void plan_focus(const ftw* w, const ft_job* j, int g,
   sweep_offsets(centre, step, f->n, f->offsets);
 }
 
-/* group g of plan j as one task (or a "none") -> out; *peek: the peek
+/* group g of plan j as one task -> out; *peek: the peek
  * still to do in this plan (the first window with room for a crop
  * takes it) */
 static int task_json(ftw* w, const ft_job* j, const ft_holder* h, int g,
@@ -2425,7 +2722,7 @@ static int task_json(ftw* w, const ft_job* j, const ft_holder* h, int g,
   size_t length;
   uint32_t hash = FNV_OFFSET;
   long ppi, ppi_max, step;
-  int i, n = 0, rc, is_sweep, has_band, has_share = 0;
+  int i, n = 0, rc, is_sweep, has_share = 0;
 
   if(ft_make_share_request(j, h, g, &q) != 0)
     return fail(w, "tasks: a group without a frame");
@@ -2471,49 +2768,40 @@ static int task_json(ftw* w, const ft_job* j, const ft_holder* h, int g,
   plan_focus(w, j, g, &q, step, bucket, *peek != 0, &f);
   if(f.has_band) *peek = 0;
   is_sweep = f.source != SOURCE_OFFSET;
-  has_band = f.has_band;
 
   rc = outf(w, "%s{", first ? "" : ",");
-  if(is_sweep && !has_band) {
+  rc = rc ? rc : outf(w, "\"task\":{\"strip\":");
+  rc = rc ? rc : out_str(w, strip);
+  rc = rc ? rc : outf(w, ",\"kind\":\"%s\",\"name\":\"%s\",", kind, name);
+  rc = rc ? rc
+          : outf(w,
+                 "\"window\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,\"h\":%ld,"
+                 "\"ppi\":%ld,\"bin\":%d},",
+                 (long)window[0], (long)window[1], (long)window[2],
+                 (long)window[3], ppi, q.bin);
+  if(is_sweep) {
+    rc = rc ? rc : outf(w, "\"focus\":{\"sweep\":[");
+    for(i = 0; i < f.n && rc == 0; i++) {
+      rc = outf(w, "%s%lld", i ? "," : "", (long long)f.offsets[i]);
+    }
     rc = rc ? rc
             : outf(w,
-                   "\"none\":\"no frame of the window leaves %g mm across "
-                   "for a focus crop\",",
-                   FT_FOCUS_W_MIN_MM);
+                   "],\"crop\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,"
+                   "\"h\":%ld}},",
+                   (long)to_um(f.crop[0]), (long)to_um(f.crop[1]),
+                   (long)to_um(f.crop[2]), (long)to_um(f.crop[3]));
   } else {
-    rc = rc ? rc : outf(w, "\"task\":{\"strip\":");
-    rc = rc ? rc : out_str(w, strip);
-    rc = rc ? rc : outf(w, ",\"kind\":\"%s\",\"name\":\"%s\",", kind, name);
-    rc = rc ? rc
-            : outf(w,
-                   "\"window\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,\"h\":%ld,"
-                   "\"ppi\":%ld,\"bin\":%d},",
-                   (long)window[0], (long)window[1], (long)window[2],
-                   (long)window[3], ppi, q.bin);
-    if(is_sweep) {
-      rc = rc ? rc : outf(w, "\"focus\":{\"sweep\":[");
-      for(i = 0; i < f.n && rc == 0; i++) {
-        rc = outf(w, "%s%lld", i ? "," : "", (long long)f.offsets[i]);
-      }
-      rc = rc ? rc
-              : outf(w,
-                     "],\"crop\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,"
-                     "\"h\":%ld}},",
-                     (long)to_um(f.crop[0]), (long)to_um(f.crop[1]),
-                     (long)to_um(f.crop[2]), (long)to_um(f.crop[3]));
-    } else {
-      rc =
-        rc ? rc : outf(w, "\"focus\":{\"offset\":%lld},", (long long)f.offset);
-    }
-    rc = rc ? rc : outf(w, "\"frames\":[");
-    for(i = 0, n = 0; i < (int)j->frame_count && rc == 0; i++) {
-      const ft_job_frame* f = &j->frames[i];
-      if(!f->is_included || f->group != g) continue;
-      rc = outf(w, "%s%u", n ? "," : "", (unsigned)f->index);
-      n++;
-    }
-    rc = rc ? rc : outf(w, "],\"then\":\"wait\"},");
+    rc =
+      rc ? rc : outf(w, "\"focus\":{\"offset\":%lld},", (long long)f.offset);
   }
+  rc = rc ? rc : outf(w, "\"frames\":[");
+  for(i = 0, n = 0; i < (int)j->frame_count && rc == 0; i++) {
+    const ft_job_frame* f = &j->frames[i];
+    if(!f->is_included || f->group != g) continue;
+    rc = outf(w, "%s%u", n ? "," : "", (unsigned)f->index);
+    n++;
+  }
+  rc = rc ? rc : outf(w, "],\"then\":\"wait\"},");
   rc = rc ? rc : outf(w, "\"name\":\"%s\",\"keys\":", name);
   rc = rc ? rc : out_str(w, keys);
   rc = rc ? rc
@@ -2906,14 +3194,33 @@ int ftw_focusmap_offset(ftw* w, int bucket, double offset, int date) {
 
 int ftw_focusmap_check(ftw* w, int bucket, double peak, int date) {
   ft_focusmap_trust trust;
+  const ft_focusmap_trust* had;
+  ft_focusmap_result result;
   if(w->fm_holder[0] == 0) return fail(w, "focus map: no holder picked");
-  if(!isfinite(peak) ||
-     date < 0 ||
-     ft_record_focusmap_check(&w->fm, w->fm_holder, bucket, round_offset(peak),
-                              (uint32_t)date, &trust) != FT_FOCUSMAP_OK) {
-    return fail(w, "focus map: no offset stored at that scale");
+  if(!isfinite(peak) || date < 0) {
+    return fail(w, "focus map: a bad check (peak or date)");
   }
-  return out_offset(w, &trust);
+  /* a check around another bucket's offset (the nearest): the bucket's
+   * first offset, conf 1 */
+  had = ft_find_focusmap_trust(&w->fm, w->fm_holder, bucket);
+  if(had != NULL && had->has_offset) {
+    result = ft_record_focusmap_check(&w->fm, w->fm_holder, bucket,
+                                      round_offset(peak), (uint32_t)date,
+                                      &trust);
+  } else {
+    result = ft_record_focusmap_offset(&w->fm, w->fm_holder, bucket,
+                                       round_offset(peak), (uint32_t)date,
+                                       &trust);
+  }
+  switch(result) {
+    case FT_FOCUSMAP_OK:
+      return out_offset(w, &trust);
+    case FT_FOCUSMAP_FULL:
+      return fail(w, "focus map: full (64 holder + scales)");
+    case FT_FOCUSMAP_BAD:
+      return fail(w, "focus map: a bad check (scale, offset or date)");
+  }
+  return -1;
 }
 
 int ftw_focus_calibration(ftw* w, double ppi, int bin) {

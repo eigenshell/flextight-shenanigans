@@ -218,6 +218,37 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
 int ftw_stream_feed(ftw* w, const unsigned short* raw, size_t n);
 int ftw_stream_end(ftw* w);
 int ftw_stream_windows(ftw* w, const char* text, size_t n);
+/* The quick scan's JPEG, written while the window scans (spec
+ * 2026-11-14 decision 17): one handle per frame, several open at once.
+ * ftw_jpeg_begin: the window's .cal (bytes), .faul and defects (NULL/0:
+ * none) and .txt (ppi, px, x, y, bin, the share_frame boxes), and frame,
+ * one of its share_frames. The box is the preview's (holder mm, mapped as
+ * ftw_cut maps it; no detection, no bleed). The print is the live strip
+ * preview's (ftw_strip_print: strip.print's emulsion, the strip's
+ * balance, measured now from the streamed preview's rows; refused
+ * without them) with the frame's clicks; no NR, no sharpening, no resize.
+ * The rows go in scan order (a row = a line across the film), the turn
+ * in the EXIF Orientation (5, or 2 / 7 / 4 for strip.print's 90 / 180 /
+ * 270). Returns the handle (1..), out: the JPEG's first bytes (SOI to
+ * SOS). ftw_jpeg_lines: the window's next raw lines (px x 3 samples of
+ * 2, n bytes), every line from the window's first, the same lines to
+ * every open handle; out: the bytes they encoded; returns the frame's
+ * rows still to come (0: call ftw_jpeg_end; lines after it are ignored).
+ * ftw_jpeg_end: out: the JPEG's last bytes (EOI), ftw_text: its .jpg.txt
+ * (ft_format_share_print_text with no NR or sharpening, rotate= when
+ * turned); refused (-1) before the last row. ftw_jpeg_abort: the handle
+ * let go, no bytes. Both end the handle either way. The bytes are
+ * ft_encode_jpeg_with's for the same rows (standard Huffman tables:
+ * there is no first pass), whatever the chunking. Memory per handle: the
+ * window's flat field (px x 3 floats, twice), 2k + 1 lines of the frame
+ * (k = 12 / bin), one JPEG block row and the print tables while its rows
+ * come. */
+int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
+                   const char* faul, size_t faul_n, const char* meta,
+                   size_t meta_n, const char* defects, size_t defects_n);
+int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n);
+int ftw_jpeg_end(ftw* w, int handle);
+int ftw_jpeg_abort(ftw* w, int handle);
 /* every landed frame's JPEG and text, <base>_frameNN.jpg(.txt), in a
  * store-only zip -> out */
 int ftw_zip(ftw* w, const char* base);
@@ -232,15 +263,16 @@ int ftw_zip(ftw* w, const char* base);
  * FNV-1a 32 of the window's numbers), then "wait". kind: "share" or
  * "archive". The focus (spec 2026-11-16, ft_plan_focusmap): the holder
  * (ftw_focusmap_use, required) + the window's bucket's stored offset,
- * no crops; with the peek switch on, the strip's first window not yet
- * checked a 3-crop check around it; a holder + bucket never measured a
- * 5-crop sweep from 0 (ft_get_share_focus_step apart, inside
- * +-FT_BRACKET_MAX_STEPS or the sweep's own span), on a 1 mm band at the
- * group's first frame that leaves FT_FOCUS_W_MIN_MM across.
+ * else the holder's nearest measured bucket's, else 0 (the built-in
+ * curve), no crops; with the peek switch on, the strip's first window
+ * not yet checked (with room for a crop) a 3-crop check around it, or a
+ * 5-crop sweep from 0 when the holder was never measured
+ * (ft_get_share_focus_step apart, inside +-FT_BRACKET_MAX_STEPS or the
+ * sweep's own span), on a 1 mm band at the group's first frame that
+ * leaves FT_FOCUS_W_MIN_MM across.
  * -> out: [{"task":{...},"keys":"<share keys>","scale","step","n","source"
- * (offset|check|sweep),"bucket","scan" (the stored offset, not for a
- * sweep)}] with "none":"<why>" instead of "task" for a window no focus
- * can be planned for; the window count. keys: what ft scan --job
+ * (offset|check|sweep),"bucket","scan" (the planned offset, not for a
+ * sweep)}]; the window count. keys: what ft scan --job
  * appended to a window's .txt (ft_write_share_metadata): ftw_cut needs
  * them. */
 int ftw_tasks(ftw* w, const char* strip, const char* kind);
@@ -299,8 +331,9 @@ int ftw_focusmap_sweep(ftw* w, int bucket, int block, double offset, int date);
  * -> out: its offset line, to PUT. */
 int ftw_focusmap_offset(ftw* w, int bucket, double offset, int date);
 /* A passed check (the peek): its peak (rounded half away from zero) the
- * holder + bucket's offset, conf + 1, date -> out: the offset line. -1
- * when no offset is stored there. */
+ * holder + bucket's offset, conf + 1, date (none stored there yet: the
+ * check was around the nearest bucket's offset, conf 1) -> out: the
+ * offset line. */
 int ftw_focusmap_check(ftw* w, int bucket, double peak, int date);
 
 /* The live edge check (spec 2026-11-16 rule 3, libft's ft_edgeband): one

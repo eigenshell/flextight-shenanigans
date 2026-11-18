@@ -80,7 +80,15 @@ typedef struct sc_http_response {
   /* Content-Length, -1: none (chunked or to the close) */
   int64_t content_length;
   bool is_chunked, is_close;
+  /* TUS: Upload-Offset and Upload-Length, -1: none */
+  int64_t upload_offset, upload_length;
+  /* TUS: Tus-Resumable came; Tus-Extension lists creation */
+  bool is_tus, has_creation;
 } sc_http_response;
+
+/* a TUS upload URL at its longest, NUL included (OpenCloud's carry a
+ * token) */
+#define SC_UPLOAD_URL_MAX 1024
 
 /* the highest number a taken name gets (03_2.dng .. 03_99.dng) */
 #define SC_UPLOAD_SUFFIX_MAX 99
@@ -121,6 +129,13 @@ struct sc_upload {
   /* the current segment's failures so far (0: none), the first one's
    * time */
   uint32_t failures, failing_since_ms;
+  /* resume=tus (decision 18): the segments PATCH location, the upload
+   * URL (absolute, the connection's origin); is_creating: the next
+   * answer's Location goes into location */
+  bool is_tus, is_creating;
+  /* tus resume: the segment's first skip bytes there already */
+  uint64_t skip;
+  char location[SC_UPLOAD_URL_MAX];
   uint8_t buffer[4096];
 };
 #define SC_UPLOAD_BYTES sizeof(sc_upload)
@@ -151,7 +166,8 @@ sc_upload_result sc_upload_begin(sc_upload* upload,
                                  char reason[SC_REASON_MAX]);
 
 /* the next length bytes of the file; source may be called again for
- * the same bytes on a retry (they must not change) */
+ * the same bytes on a retry (they must not change). tus: a PATCH at
+ * the upload's offset (Upload-Offset), past the skip of a resume */
 sc_upload_result sc_upload_segment(sc_upload* upload, uint64_t length,
                                    sc_upload_source* source, void* context,
                                    char reason[SC_REASON_MAX]);
@@ -173,6 +189,39 @@ sc_upload_result sc_upload_resume(sc_upload* upload,
                                   const char* path, uint64_t total_bytes,
                                   uint64_t offset, char reason[SC_REASON_MAX]);
 
+/* Is url on the connection url's origin (scheme, host in any case,
+ * port; any path)? The TUS upload URL is accepted only so: the
+ * credentials never go to another origin. */
+bool sc_webdav_same_origin(const char* connection_url, const char* url);
+
+/* resume=tus (decision 18), the first request of a file: the free name
+ * of path as sc_upload_begin finds it (HEAD path, path_2, ...; no
+ * MKCOL: path is a name at the url's root), then the creation: POST to
+ * the url's collection with Tus-Resumable 1.0.0, Upload-Length
+ * total_bytes (no defer-length) and Upload-Metadata filename (the
+ * name, base64); a 409 or 412 there takes the next name. The answer's
+ * Location (resolved against the request's URL) must be on the
+ * connection's origin; it goes into upload->location. HEAD and POST
+ * are retried as sc_upload_begin's (give_up_ms; the relay's 0: none).
+ * OK, FAILED or FATAL with reason. */
+sc_upload_result sc_upload_tus_begin(sc_upload* upload,
+                                     const sc_upload_config* config,
+                                     const char* path, uint64_t total_bytes,
+                                     char reason[SC_REASON_MAX]);
+
+/* resume=tus, a later request: upload_url the upload URL the first
+ * request answered (another origin: FAILED, no request sent), offset
+ * the page's bytes there (0 too: the first PATCH lost). HEAD it for
+ * Upload-Offset: offset goes on; past offset within landed_length the
+ * segment's first bytes are there (skip; all of it: is_landed); else
+ * FAILED with is_conflict. total_bytes 0: the HEAD's Upload-Length.
+ * No retry here (the relay's page retries). */
+sc_upload_result sc_upload_tus_resume(sc_upload* upload,
+                                      const sc_upload_config* config,
+                                      const char* upload_url,
+                                      uint64_t total_bytes, uint64_t offset,
+                                      char reason[SC_REASON_MAX]);
+
 /* the end of one request of a file sent in several: the connection
  * closed, the credentials wiped, the partial file left for the next
  * request */
@@ -184,7 +233,9 @@ void sc_upload_cancel(sc_upload* upload);
 
 /* POST /api/target/test's work: HEAD (an existing .sancho-probe is
  * left alone: FAILED), auth, PUT (If-None-Match: *), a Content-Range
- * PUT, GET, DELETE */
+ * PUT, GET, DELETE; content-range when the partial PUT took, else an
+ * OPTIONS with Tus-Resumable: tus when its Tus-Extension lists
+ * creation, else none */
 sc_upload_result sc_webdav_probe(const sc_target* target, const sc_net_ops* net,
                                  sc_resume_dialect* resume,
                                  char reason[SC_REASON_MAX]);

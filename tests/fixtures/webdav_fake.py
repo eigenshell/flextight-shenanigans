@@ -7,8 +7,17 @@ status on the next write, answer early_status to the next PUT before
 its body is read (then drain it and close), Connection: close on every
 answer (close_each); If-None-Match: * on a PUT over an existing file: 412;
 HEAD answers the file's size as Content-Length; GET with Range
-(bytes=a-b) answers 206 with the range; HTTPS with a cert/key pair."""
+(bytes=a-b) answers 206 with the range; HTTPS with a cert/key pair.
+Dialect "tus" (decision 18, as oCIS/OpenCloud): a Content-Range PUT is
+refused (501); OPTIONS answers Tus-Resumable 1.0.0 and Tus-Extension
+creation,creation-with-upload,checksum,expiration (no defer-length); a
+POST to a collection with Upload-Length and Upload-Metadata filename
+creates an upload at <origin>/data/<n> (outside the WebDAV path; 409
+when the name exists); PATCH appends at Upload-Offset (409 at another);
+HEAD of the upload answers Upload-Offset; the file appears whole at its
+name with its last byte."""
 import base64
+import urllib.parse
 import socket
 import ssl
 import threading
@@ -29,6 +38,8 @@ class Dav:
         self.early_status = 0
         self.close_each = False
         self.requests = []
+        # tus: upload path -> [name, length, bytes]
+        self.uploads = {}
         dav = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -56,10 +67,81 @@ class Dav:
                     return False
                 return True
 
+            def tus_answer(self, code, **headers):
+                self.send_response(code)
+                self.send_header("Content-Length", "0")
+                self.send_header("Tus-Resumable", "1.0.0")
+                for k, v in headers.items():
+                    self.send_header(k.replace("_", "-"), str(v))
+                if dav.close_each:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                self.end_headers()
+
+            def do_OPTIONS(self):
+                dav.requests.append(("OPTIONS", self.path))
+                if not self.authorised():
+                    return
+                if dav.dialect != "tus":
+                    return self.answer(405)
+                self.tus_answer(
+                    204, Tus_Version="1.0.0",
+                    Tus_Extension="creation,creation-with-upload,checksum,"
+                    "expiration", Tus_Checksum_Algorithm="md5,sha1,crc32")
+
+            def do_POST(self):
+                dav.requests.append(("POST", self.path))
+                if not self.authorised():
+                    return
+                n = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(n)
+                length = self.headers.get("Upload-Length")
+                meta = self.headers.get("Upload-Metadata", "")
+                if (dav.dialect != "tus" or not self.path.endswith("/") or
+                        length is None or not meta.startswith("filename ")):
+                    return self.answer(400)
+                name = base64.b64decode(meta[9:].split(",")[0]).decode()
+                path = self.path + urllib.parse.quote(name, safe="-._~")
+                if path in dav.files:
+                    return self.answer(409)
+                up = "/data/%d" % (len(dav.uploads) + 1)
+                dav.uploads[up] = [path, int(length), bytearray()]
+                host = self.headers.get("Host")
+                scheme = "https" if cert else "http"
+                self.tus_answer(201, Location="%s://%s%s" % (scheme, host, up))
+
+            def do_PATCH(self):
+                dav.requests.append(("PATCH", self.path))
+                if not self.authorised():
+                    return
+                n = int(self.headers.get("Content-Length", "0"))
+                u = dav.uploads.get(self.path)
+                at = int(self.headers.get("Upload-Offset", "-1"))
+                kind = self.headers.get("Content-Type")
+                if (u is None or at != len(u[2]) or
+                        kind != "application/offset+octet-stream"):
+                    self.rfile.read(n)
+                    return self.answer(409 if u else 404)
+                got = 0
+                while got < n:
+                    chunk = self.rfile.read(min(65536, n - got))
+                    if not chunk:
+                        return
+                    u[2].extend(chunk)
+                    got += len(chunk)
+                if len(u[2]) == u[1]:
+                    dav.files[u[0]] = bytearray(u[2])
+                self.tus_answer(204, Upload_Offset=len(u[2]))
+
             def do_HEAD(self):
                 dav.requests.append(("HEAD", self.path))
                 if not self.authorised():
                     return
+                u = dav.uploads.get(self.path)
+                if u is not None:
+                    return self.tus_answer(200, Upload_Offset=len(u[2]),
+                                           Upload_Length=u[1],
+                                           Cache_Control="no-store")
                 f = dav.files.get(self.path)
                 if f is None:
                     return self.answer(404)

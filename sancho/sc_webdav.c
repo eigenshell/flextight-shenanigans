@@ -36,9 +36,10 @@ static bool is_host_char(char c) {
          c == '-';
 }
 
-int32_t sc_parse_url(const char* text, sc_url* url,
-                     char reason[SC_REASON_MAX]) {
-  memset(url, 0, sizeof *url);
+/* text's scheme, host and port into url (its base left alone); *rest:
+ * past them, at the path ("" or '/'). 0, or -1 with reason. */
+static int32_t parse_origin(const char* text, sc_url* url, const char** rest,
+                            char reason[SC_REASON_MAX]) {
   const char* at = text;
   if(strncmp(at, "https://", 8) == 0) {
     url->is_tls = true;
@@ -77,6 +78,15 @@ int32_t sc_parse_url(const char* text, sc_url* url,
     }
     url->port = (uint16_t)port;
   }
+  *rest = at;
+  return 0;
+}
+
+int32_t sc_parse_url(const char* text, sc_url* url,
+                     char reason[SC_REASON_MAX]) {
+  memset(url, 0, sizeof *url);
+  const char* at;
+  if(parse_origin(text, url, &at, reason) != 0) return -1;
   size_t length = strlen(at);
   if(length >= sizeof url->base) {
     snprintf(reason, SC_REASON_MAX, "url: too long");
@@ -93,16 +103,12 @@ int32_t sc_parse_url(const char* text, sc_url* url,
   return 0;
 }
 
-void sc_basic_authorization(const char* user, const char* password, char* out,
-                            size_t capacity) {
+/* n bytes of plain as base64 into out from at (NUL-ended, cut at
+ * capacity, which must be at least at + 1) */
+static void base64(const char* plain, size_t n, char* out, size_t capacity,
+                   size_t at) {
   static const char ALPHABET[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  char plain[SC_TARGET_USER_MAX + SC_TARGET_PASSWORD_MAX + 2];
-  int written = snprintf(plain, sizeof plain, "%s:%s", user, password);
-  size_t n = written < 0 ? 0 : (size_t)written;
-  if(n >= sizeof plain) n = sizeof plain - 1;
-  if(capacity == 0) return;
-  size_t at = (size_t)snprintf(out, capacity, "Basic ");
   for(size_t i = 0; i < n && at + 4 < capacity; i += 3) {
     uint32_t v = (uint32_t)(uint8_t)plain[i] << 16;
     if(i + 1 < n) v |= (uint32_t)(uint8_t)plain[i + 1] << 8;
@@ -113,6 +119,17 @@ void sc_basic_authorization(const char* user, const char* password, char* out,
     out[at++] = i + 2 < n ? ALPHABET[v & 63] : '=';
   }
   out[at < capacity ? at : capacity - 1] = 0;
+}
+
+void sc_basic_authorization(const char* user, const char* password, char* out,
+                            size_t capacity) {
+  char plain[SC_TARGET_USER_MAX + SC_TARGET_PASSWORD_MAX + 2];
+  int written = snprintf(plain, sizeof plain, "%s:%s", user, password);
+  size_t n = written < 0 ? 0 : (size_t)written;
+  if(n >= sizeof plain) n = sizeof plain - 1;
+  if(capacity == 0) return;
+  size_t at = (size_t)snprintf(out, capacity, "Basic ");
+  base64(plain, n, out, capacity, at < capacity ? at : capacity - 1);
   /* the password does not stay on the stack */
   volatile char* wipe = plain;
   for(size_t i = 0; i < sizeof plain; i++) wipe[i] = 0;
@@ -266,10 +283,43 @@ static bool has_word(const char* text, const char* word) {
   return false;
 }
 
-/* the head's lines into response; 0, or -1 when it is not HTTP/1.x */
-static int32_t parse_head(char* head, sc_http_response* response) {
+/* a header's decimal value (the whole number), -1 when it is none */
+static int64_t header_number(const char* value) {
+  if(*value < '0' || *value > '9') return -1;
+  int64_t n = 0;
+  for(; *value >= '0' && *value <= '9'; value++) {
+    n = n * 10 + (*value - '0');
+    if(n > (int64_t)CHUNK_MAX) return -1;
+  }
+  return n;
+}
+
+/* does the comma list hold token exactly (any case, spaces around) */
+static bool has_token(const char* list, const char* token) {
+  size_t length = strlen(token);
+  const char* at = list;
+  while(*at != 0) {
+    while(*at == ' ' || *at == ',') at++;
+    size_t i = 0;
+    while(i < length && lower(at[i]) == token[i]) i++;
+    const char* end = at + i;
+    while(*end == ' ') end++;
+    if(i == length && (*end == ',' || *end == 0)) return true;
+    while(*at != 0 && *at != ',') at++;
+  }
+  return false;
+}
+
+/* The head's lines into response; location (not NULL): the Location
+ * header's value, "" when none or longer than capacity - 1. 0, or -1
+ * when it is not HTTP/1.x. */
+static int32_t parse_head(char* head, sc_http_response* response,
+                          char* location, size_t capacity) {
   memset(response, 0, sizeof *response);
   response->content_length = -1;
+  response->upload_offset = -1;
+  response->upload_length = -1;
+  if(location != NULL) location[0] = 0;
   bool is_status = strncmp(head, "HTTP/1.", 7) == 0 &&
                    head[7] >= '0' &&
                    head[7] <= '9' &&
@@ -298,6 +348,17 @@ static int32_t parse_head(char* head, sc_http_response* response) {
       response->is_chunked = has_word(value, "chunked");
     } else if(is_header(line, "connection", &value)) {
       response->is_close = has_word(value, "close");
+    } else if(is_header(line, "upload-offset", &value)) {
+      response->upload_offset = header_number(value);
+    } else if(is_header(line, "upload-length", &value)) {
+      response->upload_length = header_number(value);
+    } else if(is_header(line, "tus-resumable", &value)) {
+      response->is_tus = true;
+    } else if(is_header(line, "tus-extension", &value)) {
+      response->has_creation = has_token(value, "creation");
+    } else if(location != NULL && is_header(line, "location", &value)) {
+      size_t length = strlen(value);
+      if(length < capacity) memcpy(location, value, length + 1);
     }
     line = end + 2;
   }
@@ -328,7 +389,11 @@ static int32_t read_into(sc_upload* upload, bool is_head,
   if(k->body != NULL && k->capacity > 0) k->body[0] = 0;
   /* 1xx (100 Continue) comes before the answer itself */
   do {
-    if(read_head(k, head) != 0 || parse_head(head, response) != 0) return -1;
+    char* location = upload->is_creating ? upload->location : NULL;
+    if(read_head(k, head) != 0 ||
+       parse_head(head, response, location, sizeof upload->location) != 0) {
+      return -1;
+    }
   } while(response->status >= 100 && response->status < 200);
   if(k->source != NULL && response->status != 206) k->skip = k->from;
   bool has_body =
@@ -442,18 +507,21 @@ static bool append(char* text, size_t capacity, size_t* at, const char* format,
 }
 
 /* one request's head: method, the full path (the url's base, '/',
- * path), the headers; Content-Range when range_start >= 0 (a GET:
- * Range, the bytes asked for); is_new:
- * If-None-Match: * (the server refuses with 412 rather than
- * overwrite). 0, or -1 */
+ * path; a path starting with '/' as it is: a TUS upload URL's), the
+ * headers; Content-Range when range_start >= 0 (a GET: Range, the
+ * bytes asked for); is_new: If-None-Match: * (the server refuses with
+ * 412 rather than overwrite); extra (NULL: none): more header lines,
+ * each CRLF-ended. 0, or -1 */
 static int32_t send_head(sc_upload* u, const char* method, const char* path,
                          uint64_t length, int64_t range_start,
-                         uint64_t range_end, bool is_new) {
+                         uint64_t range_end, bool is_new, const char* extra) {
   char* text = (char*)u->buffer;
   size_t capacity = sizeof u->buffer, at = 0;
   bool is_default_port = u->url.port == (u->url.is_tls ? 443 : 80);
-  bool fits = append(text, capacity, &at, "%s %s/%s HTTP/1.1\r\nHost: %s",
-                     method, u->url.base, path, u->url.host);
+  bool is_absolute = path[0] == '/';
+  bool fits = append(text, capacity, &at, "%s %s%s%s HTTP/1.1\r\nHost: %s",
+                     method, is_absolute ? "" : u->url.base,
+                     is_absolute ? "" : "/", path, u->url.host);
   if(fits && is_default_port == false) {
     fits = append(text, capacity, &at, ":%u", (unsigned)u->url.port);
   }
@@ -465,6 +533,7 @@ static int32_t send_head(sc_upload* u, const char* method, const char* path,
   fits = fits &&
          append(text, capacity, &at, "Content-Length: %" PRIu64 "\r\n", length);
   if(fits && is_new) fits = append(text, capacity, &at, "If-None-Match: *\r\n");
+  if(fits && extra != NULL) fits = append(text, capacity, &at, "%s", extra);
   bool is_get = strcmp(method, "GET") == 0;
   if(fits && range_start >= 0 && is_get) {
     fits = append(text, capacity, &at, "Range: bytes=%" PRId64 "-%" PRIu64
@@ -510,21 +579,31 @@ static int32_t read_early_answer(sc_upload* u, sc_http_response* response) {
   return rc == 0 && is_2xx(response->status) == false ? 0 : -1;
 }
 
+/* exchange's request with extra header lines (send_head's) */
+static int32_t exchange_with(sc_upload* u, const char* method,
+                             const char* path, const char* extra,
+                             uint64_t length, sc_upload_source* source,
+                             void* context, sc_http_response* response,
+                             char reason[SC_REASON_MAX]);
+
 /* one request (its head; length body bytes from source; is_new as
  * send_head's) and its response into *response (body: as
  * sc_http_read_response keeps it). 0; -1 on an I/O error, the
  * connection closed (reason); -2 a connect refused for good (reason) */
-static int32_t exchange(sc_upload* u, const char* method, const char* path,
-                        uint64_t length, int64_t range_start, bool is_new,
-                        sc_upload_source* source, void* context,
-                        sc_http_response* response, char* body, size_t capacity,
-                        char reason[SC_REASON_MAX]) {
+static int32_t exchange_full(sc_upload* u, const char* method,
+                             const char* path, uint64_t length,
+                             int64_t range_start, bool is_new,
+                             const char* extra, sc_upload_source* source,
+                             void* context, sc_http_response* response,
+                             char* body, size_t capacity,
+                             char reason[SC_REASON_MAX]) {
   int32_t connected = ensure_connected(u, reason);
   if(connected != 0) return connected;
   uint64_t range_end =
     range_start >= 0 && length > 0 ? (uint64_t)range_start + length - 1 : 0;
   uint64_t sent = 0;
-  if(send_head(u, method, path, length, range_start, range_end, is_new) != 0 ||
+  if(send_head(u, method, path, length, range_start, range_end, is_new,
+               extra) != 0 ||
      (length > 0 && send_body(u, length, source, context, &sent) != 0)) {
     bool is_answered = read_early_answer(u, response) == 0;
     disconnect(u);
@@ -542,6 +621,24 @@ static int32_t exchange(sc_upload* u, const char* method, const char* path,
   return 0;
 }
 
+static int32_t exchange(sc_upload* u, const char* method, const char* path,
+                        uint64_t length, int64_t range_start, bool is_new,
+                        sc_upload_source* source, void* context,
+                        sc_http_response* response, char* body, size_t capacity,
+                        char reason[SC_REASON_MAX]) {
+  return exchange_full(u, method, path, length, range_start, is_new, NULL,
+                       source, context, response, body, capacity, reason);
+}
+
+static int32_t exchange_with(sc_upload* u, const char* method,
+                             const char* path, const char* extra,
+                             uint64_t length, sc_upload_source* source,
+                             void* context, sc_http_response* response,
+                             char reason[SC_REASON_MAX]) {
+  return exchange_full(u, method, path, length, -1, false, extra, source,
+                       context, response, NULL, 0, reason);
+}
+
 /* Does u->path hold, from byte from on, exactly length bytes equal to
  * the config's landed_source (the lost answer's write)? A GET with
  * Range; a 200 of the whole file is compared past from. 0 with
@@ -551,8 +648,8 @@ static int32_t same_bytes(sc_upload* u, uint64_t from, uint64_t length,
   *is_same = false;
   int32_t connected = ensure_connected(u, reason);
   if(connected != 0) return connected;
-  if(send_head(u, "GET", u->path, 0, (int64_t)from, from + length - 1,
-               false) != 0) {
+  if(send_head(u, "GET", u->path, 0, (int64_t)from, from + length - 1, false,
+               NULL) != 0) {
     disconnect(u);
     snprintf(reason, SC_REASON_MAX, "target: lost connection on GET");
     return -1;
@@ -733,7 +830,7 @@ static begin_step begin_steps(sc_upload* u, char reason[SC_REASON_MAX]) {
   /* the MKCOL's answer may have closed the connection */
   int32_t connected = ensure_connected(u, reason);
   if(connected != 0) return lost_step(connected);
-  if(send_head(u, "PUT", u->path, u->total, -1, 0, true) != 0) {
+  if(send_head(u, "PUT", u->path, u->total, -1, 0, true, NULL) != 0) {
     disconnect(u);
     snprintf(reason, SC_REASON_MAX, "target: lost connection on PUT");
     return STEP_RETRY;
@@ -830,6 +927,362 @@ static sc_upload_result single_segment(sc_upload* u, uint64_t length,
   return SC_UPLOAD_FAILED;
 }
 
+/* ---------------------------------------------------------------- TUS */
+
+/* the line every TUS request carries */
+#define TUS_RESUMABLE "Tus-Resumable: 1.0.0\r\n"
+/* a TUS request's extra lines at their longest (the creation's base64
+ * name) */
+#define TUS_EXTRA_MAX 512
+
+static bool is_same_host(const char* a, const char* b) {
+  for(; *a != 0 && lower(*a) == lower(*b); a++, b++) continue;
+  return *a == 0 && *b == 0;
+}
+
+/* url's path below origin's scheme, host and port when url has them and
+ * is printable ("" for none), else NULL */
+static const char* own_path(const sc_url* origin, const char* url) {
+  sc_url other;
+  const char* rest;
+  char why[SC_REASON_MAX];
+  memset(&other, 0, sizeof other);
+  if(parse_origin(url, &other, &rest, why) != 0) return NULL;
+  bool is_same = other.is_tls == origin->is_tls &&
+                 other.port == origin->port &&
+                 is_same_host(other.host, origin->host);
+  if(is_same == false) return NULL;
+  for(const char* c = rest; *c != 0; c++) {
+    if(*c <= ' ' || *c > '~') return NULL;
+  }
+  return rest;
+}
+
+bool sc_webdav_same_origin(const char* connection_url, const char* url) {
+  sc_url origin;
+  char why[SC_REASON_MAX];
+  if(sc_parse_url(connection_url, &origin, why) != 0) return false;
+  return own_path(&origin, url) != NULL;
+}
+
+/* the request path of u->location (checked on the origin before) */
+static const char* upload_path(const sc_upload* u) {
+  const char* path = own_path(&u->url, u->location);
+  return path == NULL || path[0] == 0 ? "/" : path;
+}
+
+/* "%XX" back to bytes (cut at capacity) */
+static void decode_percent(const char* text, char* out, size_t capacity) {
+  size_t at = 0;
+  for(const char* c = text; *c != 0 && at + 1 < capacity; c++) {
+    int32_t high = c[0] == '%' ? hex_digit(c[1]) : -1;
+    int32_t low = high >= 0 ? hex_digit(c[2]) : -1;
+    if(low >= 0) {
+      out[at++] = (char)(high * 16 + low);
+      c += 2;
+    } else {
+      out[at++] = *c;
+    }
+  }
+  out[at] = 0;
+}
+
+/* u->location, the creation's Location, made absolute (a path against
+ * the origin, a relative one against the collection the POST went to)
+ * and on the connection's origin: 0, or -1 with reason (location
+ * cleared) */
+static int32_t resolve_location(sc_upload* u, char reason[SC_REASON_MAX]) {
+  char raw[SC_UPLOAD_URL_MAX];
+  memcpy(raw, u->location, sizeof raw);
+  if(raw[0] == 0) {
+    snprintf(reason, SC_REASON_MAX, "target: no upload URL (Location) on POST");
+    return -1;
+  }
+  bool is_absolute =
+    strncmp(raw, "http://", 7) == 0 || strncmp(raw, "https://", 8) == 0;
+  bool is_default_port = u->url.port == (u->url.is_tls ? 443 : 80);
+  char origin[160];
+  snprintf(origin, sizeof origin, "%s://%s", u->url.is_tls ? "https" : "http",
+           u->url.host);
+  if(is_default_port == false) {
+    size_t at = strlen(origin);
+    snprintf(origin + at, sizeof origin - at, ":%u", (unsigned)u->url.port);
+  }
+  int n;
+  if(is_absolute) {
+    n = snprintf(u->location, sizeof u->location, "%s", raw);
+  } else if(raw[0] == '/') {
+    n = snprintf(u->location, sizeof u->location, "%s%s", origin, raw);
+  } else {
+    n = snprintf(u->location, sizeof u->location, "%s%s/%s", origin,
+                 u->url.base, raw);
+  }
+  if(n < 0 || (size_t)n >= sizeof u->location) {
+    u->location[0] = 0;
+    snprintf(reason, SC_REASON_MAX, "target: the upload URL is too long");
+    return -1;
+  }
+  if(own_path(&u->url, u->location) == NULL) {
+    u->location[0] = 0;
+    snprintf(reason, SC_REASON_MAX,
+             "target: the upload URL is on another origin (not followed)");
+    return -1;
+  }
+  return 0;
+}
+
+/* the creation POST for u->path's name and u->total bytes: STEP_OK with
+ * *status (201: u->location the raw Location), else a lost step */
+static begin_step tus_create(sc_upload* u, int32_t* status,
+                             char reason[SC_REASON_MAX]) {
+  char name[sizeof u->path], extra[TUS_EXTRA_MAX];
+  decode_percent(u->path, name, sizeof name);
+  int n = snprintf(extra, sizeof extra,
+                   TUS_RESUMABLE "Upload-Length: %" PRIu64
+                   "\r\nUpload-Metadata: filename ",
+                   u->total);
+  size_t at = n < 0 ? sizeof extra : (size_t)n;
+  size_t need = (strlen(name) + 2) / 3 * 4 + 3;
+  if(at + need >= sizeof extra) {
+    snprintf(reason, SC_REASON_MAX, "target: a bad path");
+    return STEP_FAILED;
+  }
+  base64(name, strlen(name), extra, sizeof extra, at);
+  at = strlen(extra);
+  snprintf(extra + at, sizeof extra - at, "\r\n");
+  sc_http_response h;
+  u->is_creating = true;
+  int32_t rc = exchange_with(u, "POST", "", extra, 0, NULL, NULL, &h, reason);
+  u->is_creating = false;
+  if(rc != 0) return lost_step(rc);
+  *status = h.status;
+  return STEP_OK;
+}
+
+/* the free name, then its creation; a name taken at the creation (409,
+ * 412): the next one */
+static begin_step tus_steps(sc_upload* u, char reason[SC_REASON_MAX]) {
+  for(;;) {
+    begin_step picked = pick_name(u, reason);
+    if(picked != STEP_OK || u->is_landed) return picked;
+    int32_t status = 0;
+    begin_step made = tus_create(u, &status, reason);
+    if(made != STEP_OK) return made;
+    if(status == 409 || status == 412) {
+      u->suffix++;
+      if(u->suffix <= last_suffix(u)) continue;
+      snprintf(reason, SC_REASON_MAX, "target: %.200s exists", u->wanted);
+      return STEP_FAILED;
+    }
+    if(is_2xx(status) == false) return judge_step(status, "POST", reason);
+    if(resolve_location(u, reason) != 0) return STEP_FAILED;
+    u->has_begun = true;
+    return STEP_OK;
+  }
+}
+
+/* the state both TUS calls start from: config, url, resume=tus; 0, or
+ * -1 with reason. No credentials yet. */
+static int32_t tus_start(sc_upload* u, const sc_upload_config* config,
+                         uint64_t total_bytes, char reason[SC_REASON_MAX]) {
+  memset(u, 0, sizeof *u);
+  u->config = *config;
+  u->total = total_bytes;
+  u->is_tus = true;
+  u->suffix = 1;
+  if(config->target->resume != SC_RESUME_TUS) {
+    snprintf(reason, SC_REASON_MAX, "target: not a tus connection");
+    return -1;
+  }
+  return sc_parse_url(config->target->url, &u->url, reason);
+}
+
+static void tus_authorize(sc_upload* u) {
+  const sc_target* target = u->config.target;
+  if(target->user[0] != 0) {
+    sc_basic_authorization(target->user, target->password, u->authorization,
+                           sizeof u->authorization);
+  }
+}
+
+static sc_upload_result as_result(begin_step step) {
+  switch(step) {
+    case STEP_OK:
+      return SC_UPLOAD_OK;
+    case STEP_FATAL:
+      return SC_UPLOAD_FATAL;
+    case STEP_RETRY:
+    case STEP_FAILED:
+      return SC_UPLOAD_FAILED;
+  }
+  return SC_UPLOAD_FAILED;
+}
+
+sc_upload_result sc_upload_tus_begin(sc_upload* upload,
+                                     const sc_upload_config* config,
+                                     const char* path, uint64_t total_bytes,
+                                     char reason[SC_REASON_MAX]) {
+  sc_upload* u = upload;
+  if(tus_start(u, config, total_bytes, reason) != 0) return SC_UPLOAD_FAILED;
+  size_t length = strlen(path);
+  bool is_path_ok = length > 0 &&
+                    length < sizeof u->wanted &&
+                    strchr(path, '/') == NULL;
+  if(is_path_ok == false || total_bytes == 0) {
+    snprintf(reason, SC_REASON_MAX,
+             is_path_ok ? "target: tus needs the size" : "target: a bad path");
+    return SC_UPLOAD_FAILED;
+  }
+  memcpy(u->wanted, path, length + 1);
+  tus_authorize(u);
+  begin_step step = STEP_FAILED;
+  for(;;) {
+    if(is_aborted(u)) {
+      snprintf(reason, SC_REASON_MAX, "aborted");
+      step = STEP_FAILED;
+      break;
+    }
+    step = tus_steps(u, reason);
+    if(step == STEP_RETRY && wait_to_retry(u, reason)) continue;
+    break;
+  }
+  u->failures = 0;
+  sc_upload_result r = as_result(step);
+  if(r == SC_UPLOAD_OK && u->is_landed) {
+    u->acknowledged = u->config.landed_length;
+    u->has_begun = true;
+  }
+  if(r != SC_UPLOAD_OK) {
+    disconnect(u);
+    wipe_credentials(u);
+  }
+  return r;
+}
+
+/* tus resume's finding: the HEAD's Upload-Offset against offset */
+static sc_upload_result tus_offset(sc_upload* u, uint64_t offset,
+                                   char reason[SC_REASON_MAX]) {
+  sc_http_response h;
+  int32_t rc = exchange_with(u, "HEAD", upload_path(u), TUS_RESUMABLE, 0, NULL,
+                             NULL, &h, reason);
+  if(rc != 0) return rc == -2 ? SC_UPLOAD_FATAL : SC_UPLOAD_FAILED;
+  if(h.status == 404 || h.status == 410) {
+    u->is_conflict = true;
+    snprintf(reason, SC_REASON_MAX, "target: the upload is gone (%d)",
+             (int)h.status);
+    return SC_UPLOAD_FAILED;
+  }
+  if(is_2xx(h.status) == false) return judge(h.status, "HEAD", reason);
+  if(u->total == 0 && h.upload_length > 0) u->total = (uint64_t)h.upload_length;
+  int64_t there = h.upload_offset;
+  uint64_t length = u->config.landed_length;
+  bool is_within = there >= (int64_t)offset &&
+                   (uint64_t)there <= offset + length &&
+                   (uint64_t)there <= u->total;
+  if(there < 0 || u->total == 0 || is_within == false) {
+    u->is_conflict = true;
+    snprintf(reason, SC_REASON_MAX,
+             "target: the upload holds %" PRId64 " B, not the %" PRIu64
+             " B sent before",
+             there, offset);
+    return SC_UPLOAD_FAILED;
+  }
+  /* bytes past offset: this segment's, from an earlier try (one writer
+   * per upload URL, in order) */
+  u->skip = (uint64_t)there - offset;
+  u->acknowledged = (uint64_t)there;
+  u->is_landed = length > 0 && u->skip == length;
+  return SC_UPLOAD_OK;
+}
+
+sc_upload_result sc_upload_tus_resume(sc_upload* upload,
+                                      const sc_upload_config* config,
+                                      const char* upload_url,
+                                      uint64_t total_bytes, uint64_t offset,
+                                      char reason[SC_REASON_MAX]) {
+  sc_upload* u = upload;
+  if(tus_start(u, config, total_bytes, reason) != 0) return SC_UPLOAD_FAILED;
+  bool is_own = strlen(upload_url) < sizeof u->location &&
+                own_path(&u->url, upload_url) != NULL;
+  if(is_own == false) {
+    snprintf(reason, SC_REASON_MAX,
+             "target: the upload URL is not on the connection's origin");
+    return SC_UPLOAD_FAILED;
+  }
+  if(total_bytes > 0 && offset >= total_bytes) {
+    snprintf(reason, SC_REASON_MAX, "target: a bad offset");
+    return SC_UPLOAD_FAILED;
+  }
+  snprintf(u->location, sizeof u->location, "%s", upload_url);
+  tus_authorize(u);
+  sc_upload_result r = tus_offset(u, offset, reason);
+  if(r != SC_UPLOAD_OK) {
+    disconnect(u);
+    wipe_credentials(u);
+    return r;
+  }
+  u->has_begun = true;
+  return SC_UPLOAD_OK;
+}
+
+/* a source past its first skip bytes */
+typedef struct skipped_source {
+  sc_upload_source* source;
+  void* context;
+  uint64_t skip;
+} skipped_source;
+
+static void from_skipped(void* context, uint64_t offset, uint8_t* buffer,
+                         size_t length) {
+  const skipped_source* s = context;
+  s->source(s->context, s->skip + offset, buffer, length);
+}
+
+/* resume=tus: the segment (past a resume's skip) as one PATCH at the
+ * upload's offset; no retry here (the relay's page retries, its resume
+ * HEADs the offset) */
+static sc_upload_result tus_segment(sc_upload* u, uint64_t length,
+                                    sc_upload_source* source, void* context,
+                                    char reason[SC_REASON_MAX]) {
+  uint64_t skip = u->skip;
+  if(skip > length || length - skip > u->total - u->acknowledged) {
+    snprintf(reason, SC_REASON_MAX,
+             "target: %" PRIu64 " B past the file's %" PRIu64 " B", length,
+             u->total);
+    return SC_UPLOAD_FAILED;
+  }
+  u->skip = 0;
+  if(skip == length) return SC_UPLOAD_OK;
+  char extra[TUS_EXTRA_MAX];
+  snprintf(extra, sizeof extra,
+           TUS_RESUMABLE "Upload-Offset: %" PRIu64
+           "\r\nContent-Type: application/offset+octet-stream\r\n",
+           u->acknowledged);
+  skipped_source from = {source, context, skip};
+  sc_http_response h;
+  int32_t rc = exchange_with(u, "PATCH", upload_path(u), extra, length - skip,
+                             from_skipped, &from, &h, reason);
+  if(rc != 0) return rc == -2 ? SC_UPLOAD_FATAL : SC_UPLOAD_FAILED;
+  if(is_fatal(h.status, reason)) return SC_UPLOAD_FATAL;
+  if(h.status == 409) {
+    u->is_conflict = true;
+    snprintf(reason, SC_REASON_MAX,
+             "target: 409 on PATCH (the upload is at another offset)");
+    return SC_UPLOAD_FAILED;
+  }
+  if(is_2xx(h.status) == false) return judge(h.status, "PATCH", reason);
+  u->acknowledged += length - skip;
+  bool is_at =
+    h.upload_offset < 0 || (uint64_t)h.upload_offset == u->acknowledged;
+  if(is_at == false) {
+    snprintf(reason, SC_REASON_MAX,
+             "target: the upload is at %" PRId64 " B after PATCH, not %" PRIu64,
+             h.upload_offset, u->acknowledged);
+    return SC_UPLOAD_FAILED;
+  }
+  return SC_UPLOAD_OK;
+}
+
 sc_upload_result sc_upload_segment(sc_upload* upload, uint64_t length,
                                    sc_upload_source* source, void* context,
                                    char reason[SC_REASON_MAX]) {
@@ -838,6 +1291,9 @@ sc_upload_result sc_upload_segment(sc_upload* upload, uint64_t length,
     disconnect(u);
     snprintf(reason, SC_REASON_MAX, "aborted");
     return SC_UPLOAD_FAILED;
+  }
+  if(u->has_begun && u->is_tus) {
+    return tus_segment(u, length, source, context, reason);
   }
   if(u->has_begun == false || length > u->total - u->acknowledged) {
     snprintf(reason, SC_REASON_MAX,
@@ -1024,14 +1480,15 @@ void sc_upload_cancel(sc_upload* upload) {
   sc_upload* u = upload;
   /* a PUT still open cannot carry another request */
   if(u->is_request_open) disconnect(u);
-  if(u->has_begun) {
+  /* a TUS upload's file appears only whole: nothing to delete */
+  if(u->has_begun && u->is_tus == false) {
     sc_http_response h;
     char why[SC_REASON_MAX];
     u->config.io_timeout_ms = CANCEL_TIMEOUT_MS;
     (void)exchange(u, "DELETE", u->path, 0, -1, false, NULL, NULL, &h, NULL, 0,
                    why);
-    u->has_begun = false;
   }
+  u->has_begun = false;
   disconnect(u);
   wipe_credentials(u);
 }
@@ -1082,6 +1539,20 @@ static int32_t try_partial(sc_upload* u, bool* works,
   return 0;
 }
 
+/* an OPTIONS of the url's collection with Tus-Resumable: *is_tus when
+ * the answer is TUS and its Tus-Extension lists creation (decision 18;
+ * the size is always known, so no creation-defer-length). 0, or -1 */
+static int32_t try_tus(sc_upload* u, bool* is_tus, char reason[SC_REASON_MAX]) {
+  sc_http_response h;
+  *is_tus = false;
+  if(exchange_with(u, "OPTIONS", "", TUS_RESUMABLE, 0, NULL, NULL, &h,
+                   reason) != 0) {
+    return -1;
+  }
+  *is_tus = is_2xx(h.status) && h.is_tus && h.has_creation;
+  return 0;
+}
+
 static sc_upload_result probe_steps(sc_upload* u, sc_resume_dialect* resume,
                                     char reason[SC_REASON_MAX]) {
   /* someone's file of the probe's name is left alone */
@@ -1102,9 +1573,13 @@ static sc_upload_result probe_steps(sc_upload* u, sc_resume_dialect* resume,
     snprintf(reason, SC_REASON_MAX, "target: PUT %d", (int)status);
     return SC_UPLOAD_FAILED;
   }
-  bool works = false;
+  bool works = false, is_tus = false;
   rc = try_partial(u, &works, reason);
-  *resume = rc == 0 && works ? SC_RESUME_CONTENT_RANGE : SC_RESUME_NONE;
+  /* content-range first, else tus, else none */
+  if(rc == 0 && works == false) rc = try_tus(u, &is_tus, reason);
+  *resume = SC_RESUME_NONE;
+  if(works) *resume = SC_RESUME_CONTENT_RANGE;
+  if(is_tus) *resume = SC_RESUME_TUS;
   char why[SC_REASON_MAX];
   (void)exchange(u, "DELETE", PROBE_PATH, 0, -1, false, NULL, NULL, &h, NULL, 0,
                  why);

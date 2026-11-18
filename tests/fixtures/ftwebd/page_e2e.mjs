@@ -39,6 +39,10 @@
 // mapsweep2 / mapsweepn: mapsweep with the offset at 2 steps / at -350
 //   (off the sweep's 0-centred grid).
 // mapedge: mapsweep whose sweep finds no peak: the window ends unscanned.
+// mapnear: mapok with the offset stored at the bucket 50 above only (the
+//   nearest): the check around it, its peak stored at the window's own.
+// peekoff: nothing in the map, the peek switch off (every other mode
+//   turns it on in scan()): frame 1's window at 0, no crops.
 // edge: nothing in the map, frame 1 alone: its sweep rises to the end
 //   of the reach: "focus calibration required", not scanned.
 // speed: frames 1 and 2 in one window, the rest skipped; worker calls
@@ -64,8 +68,20 @@
 // quickconn: quick scan to a connection (decision 16): frame 1's pair
 // relayed through Sancho in small segments to the fake DAV, a 502
 // retried, a second write's _2, a retry cancelled.
+// livestop: frame 1's window paced; Stop while its live JPEG is being
+//   written: the folder's file aborted, none left.
+// qsstall: quick scan to a connection whose segment after the header
+//   fails for a while (the retry waits): the lines coming meanwhile are
+//   not held for the write (the chain stays one drain), the file
+//   completes after it.
+// qsswitch: another strip opened while frame 1's live JPEG opens (its
+//   jpegBegin held): no file left, the engine's frame 1 free again.
 // arcview: archive's detach, then a second tab: the progress line, Take
 //   over asks first, Stop archive, the failed frames offered again.
+// arcconfirm: an archive strip whose frames are confirmed as in a quick
+//   review (the countdown run out) before Go: archive tasks only, no
+//   share window.
+// quickkind: quick scan, frame 1 confirmed: its window is a share task.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -197,10 +213,13 @@ const leaks = () => ev('(()=>{const p=' + JSON.stringify(PASS) + ',ls=[];' +
   'const say=["tg-say","st","rst"].map(i=>(document.getElementById(i)||{}).textContent||"").join("\\n");' +
   'return {pass:document.getElementById("tg-pass").value,ls:ls.join("\\n").includes(p),' +
   'dom:document.documentElement.outerHTML.includes(p)||document.body.innerText.includes(p),say:say.includes(p)}})()');
-// a fake File System Access folder: records each write in __files
+// a fake File System Access folder: records each file in __files
 // ({size, text}) and __blobs (the Blob, for the byte compares). Like the
 // real API, getFileHandle create:true makes the entry (0 bytes) before
-// any write, and removeEntry drops it. query/request set the words the
+// any write, a writable's writes land at its close (abort drops them),
+// and removeEntry drops the entry. __calls counts each file's write
+// calls; __closed[n] says, at its close, whether a quick-scan window's
+// data was still coming (its task's data not ended). query/request set the words the
 // handle answers (__queried/__requested count the asks), fail is a
 // statement run inside write (n is the file name; __writes counts the
 // writes that got through), reset starts a new folder and forgets the
@@ -212,6 +231,7 @@ const FSA = (query = "granted", request = "granted", fail = "", reset = true) =>
   if (${reset} || !window.__dir) {
     window.__files={};window.__blobs={};window.__picked=0;window.__queried=0;
     window.__requested=0;window.__writes=0;window.__aborts=0;window.__stored=null;
+    window.__calls={};window.__closed={};
     const nf = n => { const e = new Error("not found: " + n); e.name = "NotFoundError"; return e; };
     window.__dir = {
       name: "out",
@@ -224,16 +244,21 @@ const FSA = (query = "granted", request = "granted", fail = "", reset = true) =>
         }
         return {
           async createWritable() {
+            const parts = [];
             return {
               async write(b) {
                 await window.__fail(n);
-                const size = b.size !== undefined ? b.size : b.length;
-                const text = b.text && /\\.txt$/.test(n) ? await b.text() : "";
                 window.__writes++;
-                window.__files[n] = { size, text };
-                window.__blobs[n] = b;
+                window.__calls[n] = (window.__calls[n] || 0) + 1;
+                parts.push(b instanceof Blob ? b : new Blob([b]));
               },
-              async close() {},
+              async close() {
+                const b = new Blob(parts);
+                const text = /\\.txt$/.test(n) ? await b.text() : "";
+                window.__files[n] = { size: b.size, text };
+                window.__blobs[n] = b;
+                window.__closed[n] = [...tk.values()].some(j => j.kind === "share" && j.td && j.td.state === "open");
+              },
               async abort() { window.__aborts++; },
             };
           },
@@ -289,6 +314,9 @@ async function scan(out) {
   await ev('document.querySelector("#res .res[data-ppi=\\"1220\\"]").click()');
   // the holder loaded (the focus map's key), remembered per browser
   await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
+  // the peek switch on (the modes that sweep a holder never measured);
+  // peekoff leaves it off (the default)
+  if (mode !== "peekoff") await ev('ls("peek","1");document.getElementById("peek").checked=true');
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
@@ -369,12 +397,18 @@ async function full(out) {
   out.states = await ev('frames.map(f=>stateOf(f))');
   out.labelsLanded = await labels();
   out.plot = await ev("!!plotted");
+  // the live JPEGs of both windows (several frames open at once)
+  await until('(document.getElementById("qsw").textContent.match(/wrote /g)||[]).length === 5', "live written", 60000).catch(() => {});
+  out.live = { said: await ev('document.getElementById("qsw").textContent'),
+               err: await ev('document.getElementById("qsw").classList.contains("err")'),
+               files: await ev("Object.keys(window.__files).sort()") };
   // the write: frame 1 into the fake output folder (tests/test_page.py
-  // reads the pair); there is no zip
+  // reads the pair); there is no zip. The live JPEG took the name while
+  // the window scanned (decision 17): the Write's full pipeline is _2
   await pick(1);
   await until('!document.getElementById("dl").disabled', "write ready");
   await ev('document.getElementById("dl").click()');
-  const f1 = out.strip + "_frame01";
+  const f1 = out.strip + "_frame01_2";
   await until('!!window.__blobs[' + JSON.stringify(f1 + ".jpg") + '] && !!window.__blobs[' + JSON.stringify(f1 + ".jpg.txt") + ']', "written", 30000);
   out.jpeg1 = await fileB64(f1 + ".jpg");
   out.txt1 = await ev('window.__files[' + JSON.stringify(f1 + ".jpg.txt") + '].text');
@@ -495,8 +529,11 @@ async function batch(out) {
   await until(markIs(1, "retry"), "frame 1 to retry", 30000);
   out.stopped = await ev('[...tk.values()].filter(j=>j.kind==="share").map(j=>[j.state,j.reason])');
   rmSync(hold);
-  // a stored offset from here on: windows carry it (no crops)
+  // a stored offset from here on, the peek switch off: windows carry it
+  // (no crops; with the peek on, the first would check it and hold the
+  // windows after it behind its answer)
   await seedOffset(-300);
+  await ev('ls("peek","0")');
   // the queue's head held by another strip's waiting sweep
   out.blocker = await ev(BLOCK);
   await until('[...live].includes(' + out.blocker + ')', "blocker in", 20000);
@@ -1073,7 +1110,8 @@ async function framesMode(out) {
   await pick(6);
   await until('!document.getElementById("dl").disabled', "6 write ready");
   await ev('document.getElementById("dl").click()');
-  const write6 = out.strip + "_frame06.jpg";
+  // the live JPEG has the plain name (decision 17): the Write's is _2
+  const write6 = out.strip + "_frame06_2.jpg";
   await until('!!window.__blobs[' + JSON.stringify(write6) + ']', "6 written", 30000);
   out.halfJpeg = await fileB64(write6);
   // the reload keeps the frames and the stack
@@ -1274,14 +1312,14 @@ async function frames2Mode(out) {
   out.doneAllowed = [await rst(), await ev("rescan.has(1)")];
 }
 const share1 = '[...tk.values()].find(j=>j.kind==="share")';
-async function mapCheck(out, button, cell = "0", ends = 0) {
+async function mapCheck(out, button, cell = "0", ends = 0, near = 0) {
   await ev("startMs=1e9");
   await previewEnd();
   // the seed: frame 1's window as the page plans it, its holder +
   // bucket's offset; the peek switch on
   out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",fmHolder,0,0);' +
     'const t=(await ft("tasks",cur,"share"))[0];' +
-    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+t.bucket+" offset "+(' + cell + ')+" 3 20261101\\n"});' +
+    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+(t.bucket+' + near + ')+" offset "+(' + cell + ')+" 3 20261101\\n"});' +
     'ls("peek","1");document.getElementById("peek").checked=true;' +
     'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step,cell:(' + cell + ')}})()');
   await onlyFrame1();
@@ -1309,6 +1347,23 @@ const mapanyway = (out) => mapCheck(out, "fma");
 const mapsweep2 = (out) => mapCheck(out, "fms", "2*t.step");
 const mapsweepn = (out) => mapCheck(out, "fms", "-350");
 const mapedge = (out) => mapCheck(out, "fms", "0", 1);
+// the offset stored 50 above the window's bucket only (its nearest): the
+// check around it
+const mapnear = (out) => mapCheck(out, null, "0", 0, 50);
+// nothing in the map, the peek switch off: frame 1's window at the
+// built-in curve (0), no crops
+async function peekoff(out) {
+  await ev("startMs=1e9");
+  await previewEnd();
+  await onlyFrame1();
+  await until("!!" + share1, "window posted", 30000);
+  out.body = await ev(share1 + ".body");
+  await until('landed.includes(1) && [...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
+              "window ended", 120000);
+  out.map = await ev('get("/api/focusmap")');
+  out.ledger = await ev('get("/api/ledger")');
+  out.focusFile = await ev(fileText("strip.focus"));
+}
 async function edge(out) {
   await ev("startMs=1e9");
   await previewEnd();
@@ -1469,67 +1524,49 @@ async function connectionsPanel(out) {
   out.archScanOff = await ev('document.getElementById("scan").disabled');
 }
 
-// the share-sheet hooks: canShare says whether files are accepted, share
-// records what it was handed; NO_SHEET is the Firefox-desktop shape
-const SHEET = (can = true) => `(()=>{window.__shared=[];window.__canShare=0;
-  Object.defineProperty(navigator,"canShare",{value:(d)=>{window.__canShare++;window.__probe=d.files&&d.files[0]&&[d.files[0].name,d.files[0].type];return ${can};},writable:true,configurable:true});
-  Object.defineProperty(navigator,"share",{value:async(d)=>{window.__shared.push({title:d.title,files:d.files.map(f=>[f.name,f.type,f.size])});},writable:true,configurable:true});})()`;
-const NO_SHEET = `(()=>{
-  Object.defineProperty(navigator,"canShare",{value:undefined,writable:true,configurable:true});
-  Object.defineProperty(navigator,"share",{value:undefined,writable:true,configurable:true});})()`;
-// share output: the folder; no directory API -> the share sheet when it
-// takes files; neither -> the clear error. No downloads anywhere.
+// share output: the quick scan's live JPEG in the picked folder while
+// the window scans (decision 17); the review's Write after it (_2, the
+// full pipeline); no directory API -> the clear error (no share sheet);
+// then the Write's own cases in a fresh folder. No downloads anywhere.
+const QSW = 'document.getElementById("qsw").textContent';
 async function folder(out) {
   await previewEnd();
   await onlyFrame1();
   await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
   await ev("landQ");
+  const base = out.strip + "_frame01";
+  // 0. the live pair: there before the window's data ended, the .jpg in
+  // more than one write
+  await until('/^wrote /.test(' + QSW + ')', "live written", 60000);
+  out.live = { said: await ev(QSW), files: await ev("window.__files"),
+               calls: await ev("window.__calls"), closed: await ev("window.__closed"),
+               aborts: await ev("window.__aborts") };
+  out.liveJpeg = await fileB64(base + ".jpg");
   await pick(1);
   await until('!document.getElementById("dl").disabled', "write ready");
-  const base = out.strip + "_frame01";
-  // 1. Firefox desktop: no folder API and no file share -> the error
+  await ev('document.getElementById("dl").click()');
+  await until('/^wrote /.test(document.getElementById("rst").textContent)', "write after live", 30000);
+  out.after = { said: await ev('document.getElementById("rst").textContent'),
+                files: await ev("window.__files") };
+  out.afterJpeg = await fileB64(base + "_2.jpg");
+  // 1. Firefox / iOS: no folder API -> the error, nothing written
+  const was = await ev("window.__writes");
   await ev('(()=>{Object.defineProperty(window,"showDirectoryPicker",{value:undefined,writable:true,configurable:true})})()');
-  await ev(NO_SHEET);
   await ev('sessionStorage.setItem("oq","")');     // no folder: the session says so
   await ev('document.getElementById("dl").click()');
   await until('/cannot write to a folder/.test(document.getElementById("rst").textContent)', "no path said", 30000);
   out.noapi = { said: await ev('document.getElementById("rst").textContent'),
-                files: await ev("window.__files"), shared: await ev("window.__shared||[]") };
-  // 2. iOS-like: no folder API, canShare accepts -> print/cache, then share
-  await ev(SHEET(true));
-  await ev('sessionStorage.setItem("oq","sheet")');  // the sheet writes
-  await ev('document.getElementById("dl").click()');
-  await until('/printed: tap again to share/.test(document.getElementById("rst").textContent)', "printed", 30000);
-  out.sheet = { printed: await ev('document.getElementById("rst").textContent'),
-                firstShared: await ev("window.__shared"),
-                canShare: await ev("window.__canShare"),
-                probe: await ev("window.__probe"),
-                files: await ev("window.__files") };
-  await ev('document.getElementById("dl").click()');
-  await until('/sent to the share sheet/.test(document.getElementById("rst").textContent)', "shared", 30000);
-  out.sheet.sent = await ev('document.getElementById("rst").textContent');
-  out.sheet.shared = await ev("window.__shared");
-  // a third click prints again: the cache was cleared by the share
-  await ev('document.getElementById("dl").click()');
-  await until('/printed: tap again to share/.test(document.getElementById("rst").textContent)', "printed again", 30000);
-  out.sheet.again = await ev('document.getElementById("rst").textContent');
-  // the cache is keyed like bcKey: a change to what the print reads (eg
-  // bumped) prints again instead of sharing the stale pair
-  await ev('document.getElementById("rst").textContent="";eg++');
-  await ev('document.getElementById("dl").click()');
-  await until('/printed: tap again to share|sent to the share sheet/.test(document.getElementById("rst").textContent)', "stale cache", 30000);
-  out.sheet.stale = { said: await ev('document.getElementById("rst").textContent'),
-                      shared: await ev("window.__shared.length") };
-  // 3. the directory path wins; the share-sheet hooks are present but unused
+                writes: (await ev("window.__writes")) - was,
+                shared: await ev("typeof sheetCache") };
+  // 3. a fresh folder picked: the pair there
   await ev('sessionStorage.setItem("oq","folder")');
   await ev(FSA("prompt", "granted"));
   await ev('document.getElementById("oq-choose").click()');
   await until('window.__picked === 1', "folder picked", 10000);
-  await ev(SHEET(true));
   await ev('document.getElementById("dl").click()');
   await until('Object.keys(window.__blobs).length === 2 && /^wrote /.test(document.getElementById("rst").textContent)', "folder write", 30000);
   out.folder = { picked: await ev("window.__picked"), files: await ev("window.__files"),
-                 shared: await ev("window.__shared"), requested: await ev("window.__requested") };
+                 requested: await ev("window.__requested") };
   // 4. again: the remembered handle (no picker), permission asked again on
   // its "prompt"; the base names are taken, so _2 for both
   await ev('document.getElementById("dl").click()');
@@ -1542,14 +1579,14 @@ async function folder(out) {
   await ev('document.getElementById("dl").click()');
   await until('/output folder: permission denied/.test(document.getElementById("rst").textContent)', "denied", 30000);
   out.denied = { said: await ev('document.getElementById("rst").textContent'),
-                 files: await ev("window.__files"), shared: await ev("window.__shared"),
+                 files: await ev("window.__files"),
                  picked: await ev("window.__picked"), requested: await ev("window.__requested") };
   // 6. a write error: said; the created entry removed, no share
   await ev(FSA("granted", "granted", 'throw new Error("disk full");', false));
   await ev('document.getElementById("dl").click()');
   await until('/output folder: .*disk full/.test(document.getElementById("rst").textContent)', "write error", 30000);
   out.writebad = { said: await ev('document.getElementById("rst").textContent'),
-                   files: await ev("window.__files"), shared: await ev("window.__shared"),
+                   files: await ev("window.__files"),
                    aborts: await ev("window.__aborts") };
   // 7. the .txt fails after the .jpg landed: the pair is one unit, the
   // .jpg goes too
@@ -1615,21 +1652,33 @@ async function outrows(out) {
   await ev('document.querySelectorAll("#landing .card")[1].click()', t2);
   await until('/viewer/.test((document.getElementById("oa-say")||{}).textContent||"")', "new tab viewer", 10000, t2);
   out.reset.viewer = true;
-  // a sheet-only browser: the sheet is its destination, nothing to pick
+  // a connection without partial PUT (dav: resume=none) cannot take the
+  // live JPEG: SCAN stays off, the row says so (decision 17)
+  const body = "name=One\nurl=" + dav + "\nuser=u\npassword=p\n";
+  await ev('api("/api/connections/one?create=1",{method:"PUT",body:' + JSON.stringify(body) + '})');
+  await ev('api("/api/connections/one/test",{method:"POST"})');
+  await ev("outRefresh()");
+  await until('[...document.querySelectorAll("#oq-conn option")].some(o=>o.value==="one")', "quick select listed");
+  await ev('document.getElementById("oq-conn").value="one";' +
+           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
+  await until('sessionStorage.getItem("oq")==="c:one"', "connection picked");
+  out.none = { say: await ev('document.getElementById("oq-say").textContent'),
+               off: await ev('document.getElementById("scan").disabled'),
+               ready: await ev("outReady()"),
+               resume: await ev('conns.find(c=>c.id==="one").resume') };
+  // iOS / Firefox: no folder API, no share sheet: a connection only,
+  // SCAN off until one is chosen
+  await ev('document.getElementById("oq-conn").value="";' +
+           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
   await ev('(()=>{Object.defineProperty(window,"showDirectoryPicker",{value:undefined,writable:true,configurable:true})})()');
-  await ev(SHEET(true));
   await ev("outSession()");
-  await until('/^share sheet:/.test(document.getElementById("oq-say").textContent)', "sheet row", 10000);
-  out.sheet = { say: await ev('document.getElementById("oq-say").textContent'),
+  await until('/^choose a connection/.test(document.getElementById("oq-say").textContent)', "connection-only row", 10000);
+  out.noDir = { say: await ev('document.getElementById("oq-say").textContent'),
                 off: await ev('document.getElementById("scan").disabled'),
-                btn: await ev('document.getElementById("oq-choose").hidden') };
-  // Firefox desktop: no folder API and no share sheet
-  await ev(NO_SHEET);
-  await ev("outSession()");
-  await until('/unavailable in Firefox/.test(document.getElementById("oq-say").textContent)', "firefox row", 10000);
-  out.firefox = { say: await ev('document.getElementById("oq-say").textContent'),
-                  off: await ev('document.getElementById("scan").disabled'),
-                  btn: await ev('document.getElementById("oq-choose").hidden') };
+                btn: await ev('document.getElementById("oq-choose").hidden'),
+                q: await ev('sessionStorage.getItem("oq")'),
+                options: await ev('[...document.querySelectorAll("#oq-conn option")].map(o=>o.textContent)'),
+                sheet: await ev('typeof canShareFiles + "/" + typeof sheetCache') };
 }
 
 // the target panel over https: the fake DAV's self-signed cert, the result and the CA hint
@@ -1653,13 +1702,15 @@ const UPHOOK = `(()=>{if(!window.__f0)window.__f0=window.fetch;window.__up=[];wi
   window.__fail=-2;window.fetch=(u,o)=>{if(/\\/upload\\?/.test(u)){window.__up.push(String(u));
   if(window.__fail===-1||window.__k++===window.__fail)return Promise.resolve(new Response(
   '{"error":"target: 503 on PUT","fatal":false}',{status:502}))}return window.__f0(u,o)}})()`;
+// each upload request with whether a quick-scan window's data was still
+// coming then (the live JPEG's segments during the scan)
+const LIVEUP = `(()=>{window.__live=[];const f=window.fetch;window.fetch=(u,o)=>{
+  if(/\\/upload\\?/.test(u))window.__live.push([String(u),[...tk.values()].some(j=>
+  j.kind==="share"&&j.td&&j.td.state==="open"),o&&o.body?o.body.byteLength:0]);return f(u,o)}})()`;
 async function quickconn(out) {
   await previewEnd();
-  await onlyFrame1();
-  await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
-  await ev("landQ");
-  await pick(1);
-  await until('!document.getElementById("dl").disabled', "write ready");
+  // the connection chosen before the window scans: its JPEG goes there
+  // as it is encoded, in small segments (decision 17)
   const body = "name=Home\nurl=" + dav + "\nuser=u\npassword=p\n";
   await ev('api("/api/connections/home?create=1",{method:"PUT",body:' +
            JSON.stringify(body) + '})');
@@ -1670,6 +1721,15 @@ async function quickconn(out) {
            'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
   await until('sessionStorage.getItem("oq")==="c:home" && outReady()', "quick connection");
   out.say = await ev('document.getElementById("oq-say").textContent');
+  await ev("UP_SEG=16384");
+  await ev(LIVEUP);
+  await onlyFrame1();
+  await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
+  await ev("landQ");
+  await until('/^wrote /.test(document.getElementById("qsw").textContent)', "live relayed", 60000);
+  out.live = { said: await ev('document.getElementById("qsw").textContent'), up: await ev("window.__live") };
+  await pick(1);
+  await until('!document.getElementById("dl").disabled', "write ready");
   await ev("UP_SEG=1024;UP_RETRY=[300,300]");
   // the second request answered 502 once: the same segment again
   await ev(UPHOOK);
@@ -1681,7 +1741,7 @@ async function quickconn(out) {
   // again: the free names
   await ev(UPHOOK);
   await ev('document.getElementById("dl").click()');
-  await until('/^wrote .*_2\\.jpg/.test(document.getElementById("rst").textContent)', "relayed _2", 60000);
+  await until('/^wrote .*_3\\.jpg/.test(document.getElementById("rst").textContent)', "relayed _3", 60000);
   out.second = { said: await ev('document.getElementById("rst").textContent') };
   // every request refused: the retry's Cancel ends it
   await ev(UPHOOK);
@@ -1694,6 +1754,106 @@ async function quickconn(out) {
   out.cancel = { said: await ev('document.getElementById("rst").textContent'),
                  hidden: await ev('document.getElementById("dlc").hidden'),
                  dl: await ev('document.getElementById("dl").disabled') };
+}
+
+// quicktus: a resume=tus connection (decision 18): frame 1's JPEG kept
+// as encoded and uploaded (creation, PATCH) at its last row, while the
+// window's data still comes; then its .jpg.txt
+async function quicktus(out) {
+  await previewEnd();
+  const body = "name=Cloud\nurl=" + dav + "\nuser=u\npassword=p\n";
+  await ev('api("/api/connections/cloud?create=1",{method:"PUT",body:' +
+           JSON.stringify(body) + '})');
+  out.test = await ev('api("/api/connections/cloud/test",{method:"POST"})');
+  await ev("outRefresh()");
+  await until('[...document.querySelectorAll("#oq-conn option")].some(o=>o.value==="cloud")', "quick select listed");
+  await ev('document.getElementById("oq-conn").value="cloud";' +
+           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
+  await until('sessionStorage.getItem("oq")==="c:cloud" && outReady()', "quick connection");
+  out.say = await ev('document.getElementById("oq-say").textContent');
+  await ev("UP_SEG=16384");
+  await ev(LIVEUP);
+  await onlyFrame1();
+  await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
+  await ev("landQ");
+  await until('/^wrote /.test(document.getElementById("qsw").textContent)', "live relayed", 60000);
+  out.live = { said: await ev('document.getElementById("qsw").textContent'), up: await ev("window.__live") };
+}
+
+// qsstall: the connection's second request on (the first segment after
+// the header) refused 502 four times, retried after 2.5 s each: the
+// window's lines keep coming meanwhile; sampled, the live write's queue
+async function qsstall(out) {
+  await previewEnd();
+  const body = "name=Home\nurl=" + dav + "\nuser=u\npassword=p\n";
+  await ev('api("/api/connections/home?create=1",{method:"PUT",body:' +
+           JSON.stringify(body) + '})');
+  await ev('api("/api/connections/home/test",{method:"POST"})');
+  await ev("outRefresh()");
+  await until('[...document.querySelectorAll("#oq-conn option")].some(o=>o.value==="home")', "quick select listed");
+  await ev('document.getElementById("oq-conn").value="home";' +
+           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
+  await until('sessionStorage.getItem("oq")==="c:home" && outReady()', "quick connection");
+  await ev("UP_SEG=16384;UP_RETRY=[2500,2500,2500,2500]");
+  await ev(`(()=>{const f=window.fetch;window.__k=0;window.__stall=[];window.fetch=(u,o)=>{
+    if(/\\/upload\\?/.test(u)){const k=window.__k++;window.__stall.push(String(u));
+    if(k>=1&&k<=4)return Promise.resolve(new Response('{"error":"target: 503 on PUT","fatal":false}',{status:502}))}
+    return f(u,o)}})()`);
+  await onlyFrame1();
+  await until("window.__k >= 2", "stalled", 120000);
+  // the queue while the segment waits
+  const S = '(()=>{const q=[...qsOn.values()][0];return q?{jobs:q.jobs,got:q.got,fed:q.fed}:null})()';
+  const samples = [];
+  while ((await ev("window.__k")) < 6 && samples.length < 300) {
+    const v = await ev(S);
+    if (v) samples.push(v);
+    await sleep(100);
+  }
+  out.samples = samples;
+  await until('/^wrote /.test(document.getElementById("qsw").textContent)', "live relayed", 120000);
+  out.said = await ev('document.getElementById("qsw").textContent');
+  out.up = await ev("window.__stall");
+}
+
+// qsswitch: frame 1's jpegBegin held on WS; another strip opened while
+// it waits; then released: nothing left in the folder; back on the
+// strip, frame 1 opens on the engine again (its slot was let go)
+async function qsswitch(out) {
+  await previewEnd();
+  await ev(`(()=>{const pm=WS.postMessage.bind(WS);window.__jb=null;window.__held=0;
+    WS.postMessage=(m,t)=>{if(m&&m.op==="jpegBegin"&&!window.__jb){window.__jb=m.a;window.__held=1;
+    window.__go=()=>pm(m,t);return}return pm(m,t)}})()`);
+  await onlyFrame1();
+  await until("window.__held", "jpegBegin held", 120000);
+  const s = out.strip;
+  await ev('location.hash="#s=zz_other"');
+  await until('cur === "zz_other" && qsOn.size === 0', "other strip", 30000);
+  await ev("window.__go()");
+  await sleep(1500);
+  out.away = { files: await ev("window.__files"), aborts: await ev("window.__aborts"),
+               said: await ev('(document.getElementById("qsw")||{}).textContent||""') };
+  await ev('location.hash="#s=' + s + '"');
+  await until('cur === ' + JSON.stringify(s) + ' && pvOk && !sv.live', "back", 90000);
+  out.probe = await ev(`(async()=>{try{const r=await wpost(WS,"jpegBegin",[],window.__jb);
+    await wpost(WS,"jpegAbort",[],[r.handle]);return "ok"}catch(e){return String(e.message||e)}})()`);
+  out.files = await ev("window.__files");
+}
+
+// livestop: frame 1's window paced (tests/test_page.py), Stop while its
+// live JPEG is being written: the folder's writable aborted, no file left
+async function livestop(out) {
+  await previewEnd();
+  await onlyFrame1();
+  const base = out.strip + "_frame01";
+  await until('/writing \\S+ [1-9]\\d* %/.test(document.getElementById("qsw").textContent)', "live writing", 120000);
+  out.mid = { said: await ev('document.getElementById("qsw").textContent'),
+              files: await ev("window.__files"), calls: await ev("window.__calls") };
+  await ev('document.getElementById("stop").click()');
+  await until('/not kept/.test(document.getElementById("qsw").textContent)', "live aborted", 60000);
+  await until('[...tk.values()].every(j=>j.closed)', "stopped", 60000);
+  out.stopped = { said: await ev('document.getElementById("qsw").textContent'),
+                  files: await ev("window.__files"), aborts: await ev("window.__aborts"),
+                  tasks: await ev(tasksNow), base };
 }
 
 // a tested connection on the fake DAV: the archive row's choice, this session
@@ -1785,6 +1945,35 @@ async function arccancel(out) {
   out.status = await ev('document.getElementById("rst").textContent');
   out.tasks = await ev('api("/api/tasks").then(q=>q.tasks.filter(t=>t.kind!=="preview").length)');
 }
+// arcconfirm: every frame confirmed (Enter) while the estimate waits and
+// the countdown run out: nothing posted; then Go: the archive's tasks
+const kindsNow = 'api("/api/tasks").then(q=>q.tasks.map(t=>t.kind))';
+async function arcconfirm(out) {
+  await until('document.getElementById("arcq")', "estimate", 120000);
+  await ev("startMs=300");
+  for (const f of await ev("frames.map(f=>f.n)")) {
+    await pick(f);
+    await key("Enter");
+  }
+  await until(fileHas("strip.review", '/^1 confirmed$/m'), "frame 1 confirmed");
+  await ev("maybeStart()");
+  await sleep(3000);
+  out.confirmed = await ev('Object.values(dec).filter(d=>d==="confirmed").length');
+  out.kindsBefore = await ev(kindsNow);
+  if (out.kindsBefore.includes("share")) return;
+  await archive(out);
+  out.kinds = await ev(kindsNow);
+  out.bodies = await ev('api("/api/tasks").then(q=>q.tasks.filter(t=>t.kind==="archive").map(t=>t.conn))');
+}
+// quickkind: quick scan, frame 1 confirmed, the rest skipped: a share task
+async function quickkind(out) {
+  await ev("startMs=1e9");
+  await previewEnd();
+  await onlyFrame1();
+  await until("!!" + share1, "window posted", 30000);
+  out.kinds = await ev(kindsNow);
+  out.body = await ev(share1 + ".body");
+}
 // arcview: after archive's detach, a second tab (a viewer: the job is
 // detached) shows the progress line; Take over asks first (dismissed:
 // nothing ends); Stop archive attaches and stops the queued and running
@@ -1813,12 +2002,12 @@ try { main: {
   await connect();
   sid = await tab();
   const out = {};
-  const arc = { archive: archiveEnd, arccancel, arcview };
+  const arc = { archive: archiveEnd, arccancel, arcview, arcconfirm };
   if (arc[mode]) await arcScanStart(out, "colour");
   else if (mode !== "noholder" && mode !== "look" && mode !== "arcland" &&
            mode !== "outrows" && mode !== "conns" && mode !== "outtls")
     await scan(out);
-  await ({ full, replay, reopen, missing, batch, fail, viewer, again, live, noholder, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, edge, speed, edits: framesMode, edits2: frames2Mode, races, look, arcland, outrows, conns: connectionsPanel, folder, outtls, quickconn, ...arc })[mode](out);
+  await ({ full, replay, reopen, missing, batch, fail, viewer, again, live, noholder, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, look, arcland, outrows, conns: connectionsPanel, folder, outtls, quickconn, livestop, qsstall, qsswitch, quicktus, quickkind, ...arc })[mode](out);
   console.log(JSON.stringify(out));
 } } catch (e) {
   console.error(String(e && e.stack || e));

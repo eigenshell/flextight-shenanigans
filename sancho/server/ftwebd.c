@@ -12,6 +12,7 @@
  *          [--microcode file] [--session-alive-ms 30000]
  *          [--ca-file /etc/ssl/certs/ca-certificates.crt]
  *          [--target-give-up-ms 60000] [--tls-dir .] [--no-tls]
+ *          [--socket-ping-ms 15000]
  *
  * --microcode: the MICROCOD.3XX uploaded when the scanner answers as its
  * loader (after a power-up); without it ftwebd looks beside itself,
@@ -20,7 +21,9 @@
  * shorten it). --ca-file: the PEM roots an https target's certificate
  * must chain to (its name is checked too; nothing goes unverified).
  * --target-give-up-ms: how long an upload segment keeps retrying a
- * target before the file fails (output spec 6; tests shorten it). Run
+ * target before the file fails (output spec 6; tests shorten it).
+ * --socket-ping-ms: how often the data socket pings (dead after twice
+ * that without a frame; tests shorten it). Run
  * it from its folder: focus.txt (the lens model, read
  * once at start), dmax.txt (the page's measured Dmax), ledger.txt, focusmap.txt and connections.txt are there
  * (target.txt, the old one-target file, is imported once as "default").
@@ -47,8 +50,10 @@
  *                                       page)
  *   DELETE /api/session                 release (409 busy during a job
  *                                       that is not detached)
- *   GET  /api/tasks                     viewer; the snapshot {rev,
- *                                       is_park_failed, is_ledger_failed,
+ *   GET  /api/tasks                     viewer; the snapshot {rev, boot
+ *                                       (this run's id: rev starts at 0
+ *                                       each run), is_park_failed,
+ *                                       is_ledger_failed,
  *                                       detached,
  *                                       tasks:[{id, strip, kind, name,
  *                                       frames, state, reason, crops}]}
@@ -59,21 +64,17 @@
  *                                       {"offset":N} | {"sweep":[..]}
  *   DELETE /api/tasks/{id}              drop a queued task; stop a running
  *                                       or waiting one
- *   GET  /api/tasks/{id}/data?from=N    the task's records from index N on
- *                                       (sc_data.h's wire), as they come;
- *                                       records below N are freed. Ends
- *                                       once the task ended and all went
- *                                       out; a newer GET ends it at once.
- *                                       404 no such task, 409 an archive
- *                                       task (no stream), 410 its records
- *                                       are gone
- *   POST /api/tasks/{id}/ack?record=N   frees the records below N: 200,
- *                                       410 the ring is not the task's
+ *   GET  /api/data                      the data socket, a WebSocket
+ *                                       (data_socket.h): viewer at the
+ *                                       HTTP level, its hello carries the
+ *                                       token; 400 without Upgrade, 503
+ *                                       two not yet greeted
  *   DELETE /api/tasks?state=queued      {"dropped":n}
  *   GET  /api/tasks/events?since=rev    viewer; SSE: events queue, session
  *                                       and line, id = rev (since= or
- *                                       Last-Event-ID; none: the latest
- *                                       queue and session first)
+ *                                       Last-Event-ID; none, or past the
+ *                                       newest (an earlier run's): the
+ *                                       latest queue and session first)
  *   GET|PUT /api/focus.txt              the lens model (PUT: checked,
  *                                       used from the next start)
  *   GET|PUT /api/dmax.txt               the Dmax the page measured from
@@ -137,8 +138,12 @@
 #endif
 #include <time.h>
 
+#include <psa/crypto.h>
+
 #include "body.h"
+#include "caps.h"
 #include "control.h"
+#include "data_socket.h"
 #include "focusmap.h"
 #include "ft_dmax_text.h"
 #include "ft_emulsion.h"
@@ -162,6 +167,7 @@
 #include "target.h"
 #include "task.h"
 #include "tls.h"
+#include "ws.h"
 
 /* the lamp every queue scan uses (ft's jobs) */
 #define QUEUE_LAMP 255
@@ -174,10 +180,6 @@
 #define HEARTBEATS_PER_ALIVE 3
 /* the queue's event pump looks at least this often */
 #define PUMP_WAIT_MS 1000
-/* a data stream looks at its task and its peer at least this often */
-#define DATA_WAIT_MS 250
-/* a data stream that sends keeps its controller alive this often */
-#define DATA_TOUCH_MS 1000
 
 static const char *g_strips = "strips", *g_www = "www";
 static const char* g_archive;
@@ -667,8 +669,8 @@ static void api_tasks_list(http_conn* s) {
   sc_queue_status status;
   pthread_mutex_lock(&mu);
   uint32_t count = sc_queue_snapshot(&g_queue, tasks, &status);
-  int32_t length = body_write_snapshot(task_events_top(), tasks, count, &status,
-                                       text, sizeof text);
+  int32_t length = body_write_snapshot(task_events_top(), task_boot(), tasks,
+                                       count, &status, text, sizeof text);
   if(length < 0)
     http_error(s, 500, "snapshot too long");
   else
@@ -790,28 +792,42 @@ static void api_task_delete(http_conn* s, uint32_t id) {
 
 /* The event stream: the latest queue and session events (or those
  * after since), then each as it comes; a keep-alive comment when
- * nothing was sent for a while. Ends when a send fails (the socket's
- * limits bound a dead peer) or ftwebd stops. A controller's stream
- * keeps it alive meanwhile. */
+ * nothing was sent for a while. From the pool (caps.h): a controller's
+ * stream takes over from an older one, a viewer's is refused (503)
+ * when two are held. Ends when a send fails (the socket's limits bound
+ * a dead peer), the peer closed (a reload: its slot frees within a
+ * look), a newer controller stream took the slot, or ftwebd stops. A
+ * controller's stream keeps it alive meanwhile. */
 static void api_events(http_conn* s, const http_req* r) {
   static const char keepalive[] = ": keepalive\n\n";
   char v[24];
   uint64_t since = TASK_EVENTS_FRESH;
   uint32_t heartbeat_ms = control_alive_ms() / HEARTBEATS_PER_ALIVE;
+  /* the stream wakes at least this often: its slot, its peer */
+  uint32_t look_ms = heartbeat_ms < CAPS_LOOK_MS ? heartbeat_ms : CAPS_LOOK_MS;
   if(http_param(r->query, "since", v, sizeof v) == 0)
     since = strtoull(v, NULL, 10);
   if(r->last_event_id[0]) since = strtoull(r->last_event_id, NULL, 10);
+  bool is_controller = control_stream_opened(r->token);
+  caps_kind kind = is_controller ? CAPS_CONTROLLER_EVENTS : CAPS_VIEWER_EVENTS;
+  caps_slot slot;
+  if(caps_take(kind, CAPS_TAKE_WAIT_MS, &slot) == false) {
+    if(is_controller) control_stream_closed(r->token);
+    http_error(s, 503, "too many event streams: one controller, two viewers");
+    return;
+  }
   char* buf = malloc(EVENTS_BUFFER);
   if(!buf) {
+    if(is_controller) control_stream_closed(r->token);
+    caps_give(&slot);
     http_error(s, 500, "out of memory");
     return;
   }
-  bool is_controller = control_stream_opened(r->token);
   http_sse_limits(s, heartbeat_ms);
   if(http_sse_head(s) == 0) {
     uint32_t sent_ms = control_now_ms();
     for(;;) {
-      long n = task_events_read(&since, buf, EVENTS_BUFFER, heartbeat_ms);
+      long n = task_events_read(&since, buf, EVENTS_BUFFER, look_ms);
       if(n < 0) break;
       if(n > 0) {
         /* safe: n > 0 */
@@ -819,12 +835,14 @@ static void api_events(http_conn* s, const http_req* r) {
         sent_ms = control_now_ms();
         continue;
       }
+      if(caps_is_current(&slot) == false || http_peer_closed(s)) break;
       if(control_now_ms() - sent_ms < heartbeat_ms) continue;
       if(http_send_all(s, keepalive, sizeof keepalive - 1)) break;
       sent_ms = control_now_ms();
     }
   }
   if(is_controller) control_stream_closed(r->token);
+  caps_give(&slot);
   free(buf);
 }
 
@@ -843,123 +861,6 @@ static bool find_task(uint32_t id, sc_task_kind* kind, sc_task_state* state) {
   }
   pthread_mutex_unlock(&mu);
   return is_found;
-}
-
-static bool is_ended(sc_task_state state) {
-  switch(state) {
-    case SC_TASK_QUEUED:
-    case SC_TASK_RUNNING:
-    case SC_TASK_WAITING:
-      return false;
-    case SC_TASK_DONE:
-    case SC_TASK_FAILED:
-    case SC_TASK_STOPPED:
-      return true;
-  }
-  return true;
-}
-
-/* A query's number. */
-typedef enum { QUERY_GIVEN, QUERY_ABSENT, QUERY_BAD } query_number;
-
-/* a u32 from the query's key into *value (absent: fallback) */
-static query_number query_u32(const char* query, const char* key,
-                              uint32_t fallback, uint32_t* value) {
-  char v[16], *end;
-  *value = fallback;
-  if(http_param(query, key, v, sizeof v) != 0) return QUERY_ABSENT;
-  if(v[0] < '0' || v[0] > '9') return QUERY_BAD;
-  unsigned long long n = strtoull(v, &end, 10);
-  if(*end != 0 || n > UINT32_MAX) return QUERY_BAD;
-  *value = (uint32_t)n;
-  return QUERY_GIVEN;
-}
-
-/* GET /api/tasks/{id}/data?from=N: the records as they come (see the
- * wire in sc_data.h), one long response without a length that ends
- * when the task has ended and its last record went out, when a newer
- * reader takes over, or when the peer goes. Sending keeps the
- * controller alive; an idle stream does not (only the event stream and
- * requests do), so a dead peer cannot hold the session. */
-static void api_task_data(http_conn* s, uint32_t id, const http_req* r) {
-  static const char head[] =
-    "HTTP/1.1 200 OK\r\n"
-    "Content-Type: application/octet-stream\r\n"
-    "Cache-Control: no-store\r\n"
-    "Connection: close\r\n\r\n";
-  sc_data* data = outputs_data();
-  sc_task_kind kind;
-  sc_task_state state;
-  uint32_t cursor;
-  if(query_u32(r->query, "from", 0, &cursor) == QUERY_BAD) {
-    http_error(s, 422, "from: a record index 0..4294967295");
-    return;
-  }
-  if(find_task(id, &kind, &state) == false) {
-    http_error(s, 404, "no such task");
-    return;
-  }
-  if(kind == SC_TASK_ARCHIVE) {
-    http_error(s, 409, "an archive task has no data stream");
-    return;
-  }
-  uint32_t reader = sc_data_attach(data, id, cursor);
-  size_t length;
-  uint8_t* record = malloc(SC_DATA_RECORD_MAX);
-  if(record == NULL) {
-    http_error(s, 500, "out of memory");
-    return;
-  }
-  /* an ended task whose records are not in the ring, or not from
-   * cursor on (acked by an earlier reader: the read moved past them):
-   * gone */
-  uint32_t from = cursor;
-  sc_data_read_result got = sc_data_read(data, id, reader, &cursor, record,
-                                         SC_DATA_RECORD_MAX, &length, 0);
-  bool is_moved = got == SC_DATA_NOTHING && cursor != from;
-  if((got == SC_DATA_ELSEWHERE || is_moved) && is_ended(state)) {
-    free(record);
-    http_error(s, 410, "the task's records are gone");
-    return;
-  }
-  http_sse_limits(s, control_alive_ms());
-  if(http_send_all(s, head, sizeof head - 1) != 0) got = SC_DATA_REPLACED;
-  uint32_t touched_ms = control_now_ms();
-  bool is_last_look = false;
-  for(;;) {
-    if(got == SC_DATA_GOT) {
-      if(http_send_all(s, (const char*)record, length) != 0) break;
-      if(control_now_ms() - touched_ms >= DATA_TOUCH_MS) {
-        control_touch(r->token);
-        touched_ms = control_now_ms();
-      }
-    } else if(got == SC_DATA_REPLACED || is_last_look || http_peer_closed(s)) {
-      break;
-    } else if(find_task(id, &kind, &state) == false || is_ended(state)) {
-      /* ended: what came before the end still goes, then the end */
-      is_last_look = true;
-      got = sc_data_read(data, id, reader, &cursor, record, SC_DATA_RECORD_MAX,
-                         &length, 0);
-      continue;
-    }
-    got = sc_data_read(data, id, reader, &cursor, record, SC_DATA_RECORD_MAX,
-                       &length, DATA_WAIT_MS);
-  }
-  free(record);
-}
-
-/* POST /api/tasks/{id}/ack?record=N */
-static void api_task_ack(http_conn* s, uint32_t id, const http_req* r) {
-  uint32_t record;
-  if(query_u32(r->query, "record", 0, &record) != QUERY_GIVEN) {
-    http_error(s, 422, "record: a record index 0..4294967295");
-    return;
-  }
-  if(sc_data_ack(outputs_data(), id, record) == false) {
-    http_error(s, 410, "the ring holds no records of this task");
-    return;
-  }
-  http_json(s, 200, "{\"ok\":true}");
 }
 
 /* the watchdog: no page alive, the ring's unsaved data goes */
@@ -1049,12 +950,14 @@ static bool is_viewer_route(int n, char** seg, const char* method) {
   bool is_get = strcmp(method, "GET") == 0;
   bool is_post = strcmp(method, "POST") == 0;
   if(n <= 1) return true;
+  /* /api/data: the data socket's hello carries the token */
   if(n == 2 &&
      is_get &&
      (strcmp(seg[1], "status") == 0 ||
       strcmp(seg[1], "scans") == 0 ||
       strcmp(seg[1], "tasks") == 0 ||
       strcmp(seg[1], "ledger") == 0 ||
+      strcmp(seg[1], "data") == 0 ||
       strcmp(seg[1], "strips") == 0))
     return true;
   if(n == 3 &&
@@ -1142,10 +1045,6 @@ static void route_tasks(http_conn* s, http_req* r, int n, char** seg, int get,
     api_task_delete(s, id);
   else if(n == 4 && strcmp(seg[3], "focus") == 0 && put)
     api_task_focus(s, id, r);
-  else if(n == 4 && strcmp(seg[3], "data") == 0 && get)
-    api_task_data(s, id, r);
-  else if(n == 4 && strcmp(seg[3], "ack") == 0 && post)
-    api_task_ack(s, id, r);
   else
     http_error(s, 404, "not found");
 }
@@ -1189,6 +1088,14 @@ static void route(http_req* r) {
         http_error(s, 403, "not the controller");
         return;
     }
+  }
+  if(n == 2 && strcmp(seg[1], "data") == 0 && get) {
+    if(r->is_websocket == false) {
+      http_error(s, 400, "/api/data is a WebSocket (Upgrade: websocket)");
+      return;
+    }
+    data_socket_serve(s, r);
+    return;
   }
   if(n == 2 && strcmp(seg[1], "session") == 0 && (post || del)) {
     if(post)
@@ -1258,7 +1165,7 @@ static void route(http_req* r) {
 /* plain http on the https port: the same URL as https (Host as the
  * browser sent it, with the port) */
 static void redirect_https(http_req* r) {
-  char location[1300];
+  char location[sizeof r->host + sizeof r->target + 8];
   if(r->host[0] == 0 || strpbrk(r->host, " \t/\\") != NULL) {
     http_error(r->s, 400, "no Host: use https://");
     return;
@@ -1305,7 +1212,7 @@ static void usage(void) {
           "              [--archive dir] [--microcode file]"
           " [--session-alive-ms 30000]\n"
           "              [--ca-file pem] [--target-give-up-ms 60000]\n"
-          "              [--tls-dir .] [--no-tls]\n"
+          "              [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]\n"
           "       ftwebd --version\n");
 }
 
@@ -1437,6 +1344,7 @@ int main(int argc, char** argv) {
   sock_t ls;
   int i, port = 8080, one = 1;
   long alive_ms = SC_SESSION_ALIVE_MS, give_up_ms = 60000;
+  long ping_ms = DATA_SOCKET_PING_MS;
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
     printf("ftwebd %s\n", FT_VERSION);
@@ -1476,6 +1384,8 @@ int main(int argc, char** argv) {
       give_up_ms = atol(argv[++i]);
     else if(strcmp(argv[i], "--tls-dir") == 0)
       tls_dir = argv[++i];
+    else if(strcmp(argv[i], "--socket-ping-ms") == 0)
+      ping_ms = atol(argv[++i]);
     else {
       usage();
       return 2;
@@ -1486,7 +1396,9 @@ int main(int argc, char** argv) {
      alive_ms < 100 ||
      alive_ms > SC_SESSION_ALIVE_MS ||
      give_up_ms < 100 ||
-     give_up_ms > 3600000) {
+     give_up_ms > 3600000 ||
+     ping_ms < 100 ||
+     ping_ms > 60000) {
     usage();
     return 2;
   }
@@ -1511,6 +1423,11 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot block the stop signals\n");
     return 1;
   }
+  if(ws_init() != 0) {
+    fprintf(stderr, "ftwebd: crypto init failed (the data socket)\n");
+    return 1;
+  }
+  caps_init();
   load_lens();
 #ifndef _WIN32
   /* a client gone mid-answer: send fails instead of killing ftwebd
@@ -1519,7 +1436,14 @@ int main(int argc, char** argv) {
 #endif
   io_host_init();
   if(io_scsi_init(say_start, NULL) != 0) return 1;
-  task_init();
+  /* this run's id, random (PSA, ready since ws_init): the page tells a
+   * new run's events from an earlier run's by it */
+  uint32_t boot = 0;
+  if(psa_generate_random((uint8_t*)&boot, sizeof boot) != PSA_SUCCESS) {
+    fprintf(stderr, "ftwebd: no random boot id\n");
+    return 1;
+  }
+  task_init(boot);
 
   outputs_config outputs;
   outputs.strips = g_strips;
@@ -1566,6 +1490,8 @@ int main(int argc, char** argv) {
   sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
   /* safe: alive_ms was checked to be 100..SC_SESSION_ALIVE_MS */
   control_init(&g_queue, (uint32_t)alive_ms, drop_data);
+  /* safe: ping_ms was checked to be 100..60000 */
+  data_socket_init((uint32_t)ping_ms, find_task);
   if(sc_queue_start(&g_queue) != 0 ||
      control_start() != 0 ||
      sc_thread_start(&g_pump, pump, NULL) != 0 ||

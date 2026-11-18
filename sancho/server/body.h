@@ -52,18 +52,19 @@ int32_t body_parse_stats(const char* text, size_t length,
  * keeps). Returns the length, or -1 when it does not fit capacity. */
 int32_t body_write_task(const sc_task* task, char* out, size_t capacity);
 
-/* The queue's snapshot: {"rev":R,"is_park_failed":b,"is_ledger_failed":
+/* The queue's snapshot: {"rev":R,"boot":B,"is_park_failed":b,"is_ledger_failed":
  * b,"detached":b,"tasks":[{"id","strip","kind","name","frames":[..],
  * "state","reason","crops"}]} with frames as the page sent them (an
  * array).
  * Returns the length, or -1 when it does not fit capacity. */
-int32_t body_write_snapshot(uint64_t revision, const sc_task_status* tasks,
-                            uint32_t count, const sc_queue_status* status,
+int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
+                            const sc_task_status* tasks, uint32_t count, const sc_queue_status* status,
                             char* out, size_t capacity);
 
-/* The session: {"rev":R,"has_controller":b,"epoch":E}. Returns the
- * length, or -1 when it does not fit capacity. */
-int32_t body_write_session(uint64_t revision, bool has_controller,
+/* The session: {"rev":R,"boot":B,"has_controller":b,"epoch":E}. Returns
+ * the length, or -1 when it does not fit capacity. */
+int32_t body_write_session(uint64_t revision, uint32_t boot,
+                           bool has_controller,
                            uint32_t epoch, char* out, size_t capacity);
 
 /* text as a JSON string with its quotes ('"', '\\' and control

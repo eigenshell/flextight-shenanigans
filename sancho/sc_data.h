@@ -97,6 +97,29 @@ typedef uint32_t sc_data_clock_function(void* context);
  * caller stops the task as its Stop would. */
 typedef void sc_data_unread_function(void* context, uint32_t task);
 
+/* the longest waits sc_data_stalls keeps, in order */
+#define SC_DATA_STALLS_KEPT 16
+/* a wait shorter than this isn't kept one by one (it is counted) */
+#define SC_DATA_STALL_KEEP_MS 100
+
+/* One wait of the scanner on a full ring: the record it waited to push
+ * and for how long. */
+typedef struct sc_data_stall {
+  uint32_t record;
+  uint32_t ms;
+} sc_data_stall;
+
+/* The scanner's waits on a full ring during one scan: every wait
+ * counted, the first SC_DATA_STALLS_KEPT of at least
+ * SC_DATA_STALL_KEEP_MS kept, for the log. */
+typedef struct sc_data_stalls {
+  uint32_t count;
+  uint32_t total_ms;
+  uint32_t longest_ms;
+  uint32_t kept_count;
+  sc_data_stall kept[SC_DATA_STALLS_KEPT];
+} sc_data_stalls;
+
 typedef struct sc_data {
   /* guards everything below */
   sc_lock lock;
@@ -129,9 +152,14 @@ typedef struct sc_data {
   sc_data_clock_function* now_ms;
   sc_data_unread_function* unread;
   void* watch_context;
+  /* the scanner's waits on a full ring since the scan began */
+  sc_data_stalls stalls;
   /* the records */
   uint8_t bytes[SC_DATA_RING_BYTES];
 } sc_data;
+
+/* The waits of the scan since its sc_data_begin (for the log). */
+sc_data_stalls sc_data_get_stalls(sc_data* data);
 
 /* An empty ring. */
 void sc_data_init(sc_data* data);

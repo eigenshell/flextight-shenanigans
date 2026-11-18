@@ -23,7 +23,8 @@ from pathlib import Path
 import pytest
 
 from tests.test_ftweb import (DMAX_TXT, FTWEB, LENS_2P, LENS_P, MAP_A, NODE,
-                               PPIS, SIZES, WASI_SDK, dof95, jpeg_size, make)
+                               PPIS, SIZES, WASI_SDK, dof95, exif_orientation,
+                               jpeg_size, make)
 from tests.test_ftwebd import Server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -942,10 +943,12 @@ class Proxy:
     answers with the upstream's bytes replaced by a focus crop of
     amplitude a (its sharpness grows with a), ("cut", n) the answer cut
     after n bytes (0: the connection dropped unanswered), ("status", k)
-    answered k (no body) without asking the upstream, ("recs", r) a
-    task's data stream passed record by record (stream_recs: r's hold,
-    crop amplitudes and pace). GET /_proxy/open (from the page) sets
-    .open; GET /_proxy/mark is only its head (a mark in .heads)"""
+    answered k (no body) without asking the upstream. The data socket
+    (GET /api/data) is piped frame by frame (ws_pipe): the rule is put
+    to each "open" the page says (its head "WS open <id> <from>"), and
+    ("recs", r) shapes that task's records (Shaper). GET /_proxy/open
+    (from the page) sets .open; GET /_proxy/mark is only its head (a
+    mark in .heads)"""
     def __init__(self, port, rule):
         self.up, self.rule, self.open, self.cut = port, rule, False, []
         self.heads = []
@@ -977,7 +980,9 @@ class Proxy:
                 self.open = True
             c.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
             return c.close()
-        n, amp, status, recs = None, None, None, None
+        if head.startswith("GET /api/data "):
+            return self.ws_pipe(c, data)
+        n, amp, status = None, None, None
         for what, v in self.rule(self, head) or []:
             if what == "hold":
                 t0 = time.time()
@@ -992,8 +997,6 @@ class Proxy:
                 self.cut.append((head.split("\r\n")[0], n))
             elif what == "status":
                 status = v
-            elif what == "recs":
-                recs = v
         if status is not None:
             c.sendall(b"HTTP/1.1 %d Not There\r\nContent-Length: 0\r\n"
                       b"Connection: close\r\n\r\n" % status)
@@ -1015,9 +1018,7 @@ class Proxy:
         threading.Thread(target=up, daemon=True).start()
         sent, whole = 0, b""
         try:
-            if recs is not None:
-                stream_recs(c, u, recs, n)
-            while recs is None:
+            while True:
                 d = u.recv(65536)
                 if not d:
                     break
@@ -1041,6 +1042,119 @@ class Proxy:
                 pass
             x.close()
 
+    def ws_open(self, c, line):
+        """one open's rule (its head the "WS open" line): "hold" and
+        "delay" wait before the open goes up; "cut" 0 or "status" drop
+        the connection there (None); "cut" n after n bytes of the
+        records that follow; "recs" r shapes them. The Shaper, else
+        None"""
+        n, recs = None, {}
+        for what, v in self.rule(self, line) or []:
+            if what == "hold":
+                t0 = time.time()
+                while Path(v).exists() and time.time() - t0 < 25:
+                    time.sleep(0.05)
+            elif what == "delay":
+                time.sleep(v)
+            elif what == "cut":
+                n = v
+                self.cut.append((line, n))
+            elif what == "status":
+                n = 0
+            elif what == "recs":
+                recs = v
+        if n == 0:
+            return None
+        box = {"sent": 0}
+
+        def emit(rec):
+            frame = ws_frame(2, rec)
+            if n is not None and box["sent"] + len(frame) >= n:
+                c.sendall(frame[:n - box["sent"]])
+                raise Cut
+            c.sendall(frame)
+            box["sent"] += len(frame)
+        return Shaper(recs, emit)
+
+    def ws_pipe(self, c, data):
+        """the data socket (GET /api/data, a WebSocket) piped frame by
+        frame: the page's "open" and "ack" words into .heads ("WS open
+        <id> <from>", "WS ack <id> <n>"; hello, with its token, left
+        out), each open put to the rule first (ws_open); the box's
+        records then shaped (Shaper), its other frames passed"""
+        u = socket.create_connection(("127.0.0.1", self.up))
+        u.sendall(data)
+        lock = threading.Lock()
+        cur = {"shaper": None}
+
+        def drop():
+            for x in (u, c):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        def up():
+            buf = bytearray()
+            try:
+                while True:
+                    d = c.recv(65536)
+                    if not d:
+                        break
+                    buf += d
+                    while True:
+                        f = ws_take(buf)
+                        if f is None:
+                            break
+                        op, payload, raw = f
+                        line = "WS " + payload.decode("latin-1") \
+                            if op == 1 else ""
+                        if line.startswith("WS open "):
+                            self.heads.append(line)
+                            shaper = self.ws_open(c, line)
+                            if shaper is None:
+                                return drop()
+                            with lock:
+                                cur["shaper"] = shaper
+                        elif line.startswith("WS ack "):
+                            self.heads.append(line)
+                        u.sendall(raw)
+            except OSError:
+                pass
+            drop()
+        threading.Thread(target=up, daemon=True).start()
+        try:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                d = u.recv(65536)
+                if not d:
+                    raise OSError("no answer")
+                head += d
+            h, _, rest = head.partition(b"\r\n\r\n")
+            c.sendall(h + b"\r\n\r\n")
+            buf = bytearray(rest)
+            while True:
+                f = ws_take(buf)
+                if f is None:
+                    d = u.recv(65536)
+                    if not d:
+                        break
+                    buf += d
+                    continue
+                op, payload, raw = f
+                with lock:
+                    shaper = cur["shaper"]
+                if op == 2 and shaper is not None:
+                    t, i, k = struct.unpack_from("<BII", payload)
+                    shaper.rec(t, i, payload[9:9 + k])
+                else:
+                    c.sendall(raw)
+        except (Cut, OSError):
+            pass
+        drop()
+        u.close()
+        c.close()
+
     def task(self, tid):
         """the box's task tid (its snapshot's line: kind, name, strip)"""
         if tid not in self.tasks:
@@ -1062,134 +1176,104 @@ class Cut(Exception):
     pass
 
 
-def body_of(u, rest, chunked):
-    """an answer's body as it comes (rest: what came with its head),
-    chunked framing undone"""
-    buf = bytearray(rest)
-
-    def more():
-        d = u.recv(65536)
-        if not d:
-            raise EOFError
-        buf.extend(d)
-    try:
-        if not chunked:
-            while True:
-                if buf:
-                    yield bytes(buf)
-                    buf.clear()
-                more()
-        while True:
-            while b"\r\n" not in buf:
-                more()
-            line, _, _ = bytes(buf).partition(b"\r\n")
-            k = int(line.split(b";")[0], 16)
-            del buf[:len(line) + 2]
-            if k == 0:
-                return
-            while len(buf) < k + 2:
-                more()
-            yield bytes(buf[:k])
-            del buf[:k + 2]
-    except EOFError:
-        if buf and not chunked:
-            yield bytes(buf)
+def ws_take(buf):
+    """one whole WebSocket frame off the front of buf (a bytearray):
+    (opcode, payload unmasked, its raw bytes), or None for more"""
+    if len(buf) < 2:
+        return None
+    op, n, at = buf[0] & 0x0F, buf[1] & 0x7F, 2
+    if n == 126:
+        if len(buf) < 4:
+            return None
+        n, at = struct.unpack_from(">H", buf, 2)[0], 4
+    elif n == 127:
+        if len(buf) < 10:
+            return None
+        n, at = struct.unpack_from(">Q", buf, 2)[0], 10
+    key = b""
+    if buf[1] & 0x80:
+        if len(buf) < at + 4:
+            return None
+        key, at = bytes(buf[at:at + 4]), at + 4
+    if len(buf) < at + n:
+        return None
+    payload = bytes(buf[at:at + n])
+    if key:
+        payload = bytes(b ^ key[i % 4] for i, b in enumerate(payload))
+    raw = bytes(buf[:at + n])
+    del buf[:at + n]
+    return op, payload, raw
 
 
-def stream_recs(c, u, r, n):
-    """a task's data (GET /api/tasks/<id>/data: [u8 type][u32 index][u32
-    length][bytes] records) from the upstream u to the page c, record by
-    record: a focus crop's part (its HEADER has crop=k, k > 0) held while
-    r["hold"] exists (at most 25 s) and, with r["amp"], its image lines
-    a crop of amplitude r["amp"][k] (crop_bytes, continued line to line),
-    r["late"][k] s waited first, r["late_end"][k] s before its last line
-    and END (the page holds a crop whole once its lines came; the box,
-    its records in the ring, goes on meanwhile); each crop's k onto
-    r["seen"];
-    r["pace"] s waited a MB; cut after n bytes (None: never)"""
-    head = b""
-    while b"\r\n\r\n" not in head:
-        d = u.recv(65536)
-        if not d:
+def ws_frame(op, payload):
+    """a server's frame: unmasked, FIN set"""
+    n = len(payload)
+    if n < 126:
+        head = struct.pack(">BB", 0x80 | op, n)
+    elif n < 65536:
+        head = struct.pack(">BBH", 0x80 | op, 126, n)
+    else:
+        head = struct.pack(">BBQ", 0x80 | op, 127, n)
+    return head + payload
+
+
+class Shaper:
+    """a task's records on their way to the page, one at a time
+    (rec(type, index, body)): a focus crop's part (its HEADER has
+    crop=k, k > 0) held while r["hold"] exists (at most 25 s) and, with
+    r["amp"], its image lines a crop of amplitude r["amp"][k]
+    (crop_bytes, continued line to line), r["late"][k] s waited first,
+    r["late_end"][k] s before its last line and END (the page holds a
+    crop whole once its lines came; the box, its records in the ring,
+    goes on meanwhile); each crop's k onto r["seen"]; r["pace"] s
+    waited a MB; emit(record bytes) passes one on"""
+
+    def __init__(self, r, emit):
+        self.r, self.emit = r, emit
+        self.amp, self.at, self.sent, self.mb = None, 0, 0, 0
+        # late_end: each image line held until the next record shows
+        # whether it is its crop's last
+        self.held = None
+
+    def out(self, rec):
+        self.emit(rec)
+        self.sent += len(rec)
+        if self.r.get("pace") and self.sent >> 20 > self.mb:
+            self.mb = self.sent >> 20
+            time.sleep(self.r["pace"])
+
+    def rec(self, t, i, body):
+        r = self.r
+        if t == 1:
+            m = re.search(rb"(?m)^crop=(\d+)", body)
+            crop = int(m.group(1)) if m else 0
+            self.amp, self.at = None, 0
+            if crop:
+                if r.get("seen") is not None:
+                    r["seen"].append(crop)
+                time.sleep((r.get("late") or {}).get(crop, 0))
+                t0 = time.time()
+                while r.get("hold") and Path(r["hold"]).exists() \
+                        and time.time() - t0 < 25:
+                    time.sleep(0.05)
+                if r.get("amp"):
+                    self.amp = r["amp"][crop]
+        elif t == 5 and r.get("late_end"):
+            m = re.match(rb"crop=(\d+)", body)
+            time.sleep(r["late_end"].get(int(m.group(1)) if m else 0, 0))
+        elif t == 4 and self.amp is not None:
+            body = crop_bytes(len(body), self.amp, self.at)
+            self.at += len(body) // 2
+        rec = struct.pack("<BII", t, i, len(body)) + body
+        if r.get("late_end") and t == 4:
+            if self.held:
+                self.out(self.held)
+            self.held = rec
             return
-        head += d
-    h, _, rest = head.partition(b"\r\n\r\n")
-    chunked = re.search(rb"(?im)^transfer-encoding:\s*chunked", h) is not None
-    sent, mb = 0, 0
-
-    def emit(b, frame=True):
-        nonlocal sent, mb
-        if chunked and frame:
-            b = b"%x\r\n" % len(b) + b + b"\r\n"
-        if n is not None and sent + len(b) >= n:
-            c.sendall(b[:n - sent])
-            raise Cut
-        c.sendall(b)
-        sent += len(b)
-        if r.get("pace") and sent >> 20 > mb:
-            mb = sent >> 20
-            time.sleep(r["pace"])
-    buf, amp, at = bytearray(), None, 0
-    # late_end: each image line held until the next record shows whether
-    # it is its crop's last
-    held = b""
-    try:
-        emit(h + b"\r\n\r\n", False)
-        if not re.match(rb"HTTP/1\.\d 200", h):
-            for d in body_of(u, rest, chunked):
-                emit(d)
-            return
-        for d in body_of(u, rest, chunked):
-            buf.extend(d)
-            out = bytearray()
-            while len(buf) >= 9:
-                t, i, k = struct.unpack_from("<BII", buf)
-                if len(buf) < 9 + k:
-                    break
-                body = bytes(buf[9:9 + k])
-                del buf[:9 + k]
-                if t == 1:
-                    m = re.search(rb"(?m)^crop=(\d+)", body)
-                    crop = int(m.group(1)) if m else 0
-                    amp, at = None, 0
-                    if crop:
-                        if out:
-                            emit(bytes(out))
-                            out = bytearray()
-                        if r.get("seen") is not None:
-                            r["seen"].append(crop)
-                        time.sleep((r.get("late") or {}).get(crop, 0))
-                        t0 = time.time()
-                        while r.get("hold") and Path(r["hold"]).exists() \
-                                and time.time() - t0 < 25:
-                            time.sleep(0.05)
-                        if r.get("amp"):
-                            amp = r["amp"][crop]
-                elif t == 5 and r.get("late_end"):
-                    m = re.match(rb"crop=(\d+)", body)
-                    late = r["late_end"].get(int(m.group(1)) if m else 0, 0)
-                    if late and out:
-                        emit(bytes(out))
-                        out = bytearray()
-                    time.sleep(late)
-                elif t == 4 and amp is not None:
-                    body = crop_bytes(len(body), amp, at)
-                    at += len(body) // 2
-                rec = struct.pack("<BII", t, i, len(body)) + body
-                if r.get("late_end") and t == 4:
-                    out += held
-                    held = rec
-                    continue
-                out += held + rec
-                held = b""
-            if out:
-                emit(bytes(out))
-        if held:
-            emit(held)
-        if chunked:
-            emit(b"0\r\n\r\n", False)
-    except (Cut, OSError):
-        pass
+        if self.held:
+            self.out(self.held)
+            self.held = None
+        self.out(rec)
 
 
 def recs_of(data):
@@ -1251,9 +1335,10 @@ PACE = 0.3
 # rising to its end, the follow-up (crops 6, 7) peaking at 6 between two
 # equal ones: the parabola's top is crop 6's offset exactly
 AMP = {1: 100, 2: 200, 3: 300, 4: 400, 5: 500, 6: 600, 7: 500, 8: 400}
-# a task's data stream (the page's pull) and its acks
-DATA = re.compile(r"GET /api/tasks/(\d+)/data\?from=(\d+) ")
-ACK = re.compile(r"POST /api/tasks/(\d+)/ack\?record=(\d+) ")
+# a task's data over the data socket: the page's words as the proxy
+# notes them (Proxy.ws_pipe)
+DATA = re.compile(r"WS open (\d+) (\d+)$")
+ACK = re.compile(r"WS ack (\d+) (\d+)$")
 WINNAME = re.compile(r"w[\d.]+_h[0-9a-f]{8}(_g\d+)?$")
 
 
@@ -1499,13 +1584,34 @@ def test_page_reopen_reads_opfs(reopened):
 
 @needs_chrome
 def test_page_acks_sent(reopened):
-    """each record of the preview acked once written (batched: fewer
-    acks than records), the last ack its whole count"""
+    """each record of the preview acked once written (one ack per
+    turn of the page's event loop over the socket), the last ack its
+    whole count"""
     out, _, _ = reopened
     rs = check_stream_once(out, "pvRecs", out["pvId"])
     acks = [h for h in out["heads"] if ACK.match(h) and
             ACK.match(h).group(1) == str(out["pvId"])]
-    assert 1 < len(acks) < len(rs)
+    assert len(acks) > 1
+
+
+def no_pace(px, head):
+    """the preview's data as fast as the page takes it"""
+    return [("recs", {"pace": 0})] if is_preview(px, head) else None
+
+
+@needs_chrome
+def test_page_socket_keeps_the_scanner_going(built, tmp_path):
+    """the preview's records over the data socket, each acked once
+    written: the scanner hardly waits for the page (the stall log: no
+    wait of 250 ms or more; the HTTPS acks gave 132 of 100-400 ms on
+    the box)"""
+    out, box, _ = run_page(built, tmp_path, "reopen", no_pace)
+    check_stream_once(out, "pvRecs", out["pvId"])
+    log = (box / "ftwebd.out").read_text(errors="replace")
+    m = re.search(r"read 4795 x \d+ B\n(?:.*\n)*?data: scanner waited for "
+                  r"the page (\d+)x, (\d+) ms in all, longest (\d+) ms", log)
+    assert m, log[-2000:]
+    assert int(m.group(3)) < 250, m.group(0)
 
 
 @needs_chrome
@@ -1611,12 +1717,13 @@ def test_page_preview_again(built, tmp_path):
 
 
 def not_yet(px, head):
-    """the preview's first data GET answered 503 (the box busy a moment):
-    only "not yet", the page asks again from the same record"""
+    """the preview's first data socket dropped at its open (the box
+    busy a moment): only "not yet", the page asks again from the same
+    record"""
     if not is_preview(px, head):
         return None
     px.n = getattr(px, "n", 0) + 1
-    return [("status", 503)] if px.n == 1 else None
+    return [("cut", 0)] if px.n == 1 else None
 
 
 def slow_not_yet(px, head):
@@ -1630,8 +1737,8 @@ def slow_not_yet(px, head):
 
 @needs_chrome
 def test_page_live_bar(built, tmp_path):
-    """the live bar while the preview scans: its data stream refused a
-    moment (503) is only "not yet": rows still fill in as the records
+    """the live bar while the preview scans: its data socket dropped once
+    at its open is only "not yet": rows still fill in as the records
     come (pulled, stream.js), sized from
     the image's lines (the calibration floods' events left out), the film
     as scanned (a frame's dense half darker than its thin half); Invert
@@ -1639,7 +1746,7 @@ def test_page_live_bar(built, tmp_path):
     (stripPrint, the whole strip's balance), a positive, printed again as
     rows come and at the end; off again: the bar as scanned"""
     out, box, _ = run_page(built, tmp_path, "live", slow_not_yet)
-    # the 503 was served, and the stream asked again from record 0
+    # dropped once, and the stream asked again from record 0
     gets = [h for h in out["heads"] if DATA.match(h) and
             DATA.match(h).group(1) == str(out["pvId"])]
     assert len(gets) >= 2 and DATA.match(gets[1]).group(2) == "0", gets
@@ -1972,6 +2079,13 @@ def check_end_to_end(tmp_path, out, box):
     assert abs(int(m.group(2)) - dof95(w["ppi"] * w["bin"], w["bin"]) / 2) \
         < 2
     assert out["plot"]
+    # each frame's JPEG written while its window scanned (decision 17),
+    # three frames of one window at once
+    assert out["live"]["err"] is False, out["live"]["said"]
+    # (frame 2 under its name, dog)
+    assert out["live"]["files"] == sorted(
+        ("dog" if n == 2 else "%s_frame%02d" % (s, n)) + ".jpg" + x
+        for n in (1, 2, 3, 5, 6) for x in ("", ".txt")), out["live"]
     # a crop on a scanned frame asked; R rescanned it in a window of its
     # own (another name), carrying the saved focus
     assert out["question"] == ("Frame 1 is already scanned. A new crop "
@@ -2172,11 +2286,48 @@ def test_page_check_out_of_spec_scan_anyway(built, tmp_path):
 
 
 @needs_chrome
+def test_page_peek_off_takes_no_crops(built, tmp_path):
+    """decided 2026-11-16: the peek switch off, the holder never
+    measured: frame 1's window scans at the built-in curve (offset 0),
+    no focus crops, no offset stored"""
+    out, box, _ = run_page(built, tmp_path, "peekoff")
+    assert out["body"]["focus"] == {"offset": 0}
+    assert out["crops"] == []
+    assert not re.search(r"(?m)^24x217-a \d+ offset ", out["map"] or "")
+    line = ledger_line(out["ledger"], out["body"]["name"])
+    assert re.search(r" offset=0 .*result=done", line) and "sweep=" not in line
+    assert "\nsource = offset\n" in out["focusFile"]
+
+
+@needs_chrome
+def test_page_check_around_the_nearest_bucket(built, tmp_path):
+    """the peek on, the window's bucket never measured, the bucket 50
+    above it is (offset 0): a 3-crop check around that offset; in spec:
+    its peak stored at the window's own bucket, conf 1"""
+    out, box, _ = run_page(built, tmp_path, "mapnear",
+                           rule=crop_amps({1: 100, 2: 300, 3: 100}))
+    seed, s = out["seed"], out["seed"]["step"]
+    assert out["body"]["focus"]["sweep"] == [-s, 0, s]
+    assert re.search(r"^24x217-a %d offset 0 1 \d{8}$" % seed["bucket"],
+                     out["map"], re.M), out["map"]
+    assert re.search(r"^24x217-a %d offset 0 3 20261101$" %
+                     (seed["bucket"] + 50), out["map"], re.M), out["map"]
+    assert 3 in out["crops"] and 4 not in out["crops"]
+    assert "\nsource = check\n" in out["focusFile"]
+
+
+@needs_chrome
 def test_page_output_rows(built, tmp_path):
     """one row per mode, no default: SCAN follows the shown row, a
     cancel changes nothing, a re-pick wins, a new tab starts empty, a
-    viewer sees the note and Firefox's row is unavailable (spec 9, 10)"""
-    out, _, _ = run_page(built, tmp_path, "outrows")
+    viewer sees the note; a resume=none connection cannot take the live
+    JPEG (SCAN off, said); without the folder API (iOS, Firefox) the row
+    is connections only and there is no share sheet (spec 9, 10, 17)"""
+    dav = Dav("none", auth=("u", "p"))
+    try:
+        out, _, _ = run_page(built, tmp_path, "outrows", dav_url=dav.url)
+    finally:
+        dav.close()
     assert out["rows"]["scan"] is True
     assert out["rows"]["quick"] == "no folder chosen"
     assert out["cancel"] == {"say": "output folder: cancelled", "off": True, "q": None}
@@ -2188,10 +2339,19 @@ def test_page_output_rows(built, tmp_path):
     assert out["back"] == {"say": "folder: out2", "off": False}
     assert out["reset"]["q"] is None and out["reset"]["a"] is None
     assert out["reset"]["off"] is True and out["reset"]["viewer"] is True
-    assert out["sheet"] == {"say": "share sheet: each frame is sent when you tap Share",
-                            "off": False, "btn": True}
-    assert "unavailable in Firefox" in out["firefox"]["say"]
-    assert out["firefox"]["off"] is True and out["firefox"]["btn"] is True
+    # resume=none: tested, chosen, and SCAN still off with the reason
+    assert out["none"]["resume"] == "none"
+    assert out["none"]["off"] is True and out["none"]["ready"] is False
+    assert "this connection can't take partial uploads; choose another" in \
+        out["none"]["say"], out["none"]["say"]
+    # no folder API: connections only, SCAN off until one is chosen; the
+    # share sheet is gone from the page
+    nd = out["noDir"]
+    assert nd["say"].startswith("choose a connection"), nd["say"]
+    assert nd["off"] is True and nd["btn"] is True and nd["q"] == ""
+    assert nd["options"] == ["choose a connection…", "One"]
+    assert not any("share" in o.lower() for o in nd["options"])
+    assert nd["sheet"] == "undefined/undefined"
 
 
 @needs_chrome
@@ -2296,43 +2456,60 @@ def test_page_target_tls_failure_is_said(built, tmp_path):
     assert "--ca-file" in out["said"]
 
 
+def late_window_end(px, head):
+    """a window's last line and END held back: its frames' JPEGs close
+    while its data is still coming"""
+    return [("recs", {"late_end": {0: 8}})] if is_window(px, head) else None
+
+
+def check_live_jpeg(jpg):
+    """a whole baseline JPEG with its EXIF Orientation (decision 17:
+    rows in scan order, the turn in the tag)"""
+    assert jpg[:2] == b"\xff\xd8" and jpg[-2:] == b"\xff\xd9"
+    assert exif_orientation(jpg) in (2, 4, 5, 7)
+    w, h = jpeg_size(jpg)
+    assert w > 100 and h > 100
+
+
 @needs_chrome
 def test_page_folder_writer(built, tmp_path):
-    """share output: the picked folder, or the share sheet when the
-    directory API is missing; Firefox desktop (neither) is the clear error;
-    a collision gets _2; a denial and a write error write nothing. No
-    download anywhere."""
-    out, box, dl = run_page(built, tmp_path, "folder")
+    """share output: the quick scan's JPEG written into the picked folder
+    while the window scans (decision 17: there before the window's data
+    ended, in several writes, a valid JPEG with EXIF Orientation, its
+    .jpg.txt beside it); the review's Write then writes _2 (the full
+    pipeline); no directory API is the clear error (no share sheet); in
+    a fresh folder a collision gets _2, a denial and a write error write
+    nothing. No download anywhere."""
+    out, box, dl = run_page(built, tmp_path, "folder", rule=late_window_end)
     base = out["strip"] + "_frame01"
-    # 1. Firefox desktop: no folder API, no file share -> the error
+    # 0. the live pair
+    lv = out["live"]
+    assert lv["said"] == "wrote %s.jpg to out" % base, lv["said"]
+    assert set(lv["files"]) == {base + ".jpg", base + ".jpg.txt"}
+    assert lv["closed"][base + ".jpg"] is True, lv["closed"]
+    assert lv["calls"][base + ".jpg"] > 2, lv["calls"]
+    assert lv["aborts"] == 0
+    live = base64.b64decode(out["liveJpeg"])
+    check_live_jpeg(live)
+    assert len(live) == lv["files"][base + ".jpg"]["size"]
+    assert "cmyd=" in lv["files"][base + ".jpg.txt"]["text"]
+    # the Write after it: _2, the full pipeline (another JPEG)
+    assert out["after"]["said"] == \
+        "wrote %s_2.jpg and %s_2.jpg.txt to the output folder" % (base, base)
+    assert set(out["after"]["files"]) == set(lv["files"]) | {
+        base + "_2.jpg", base + "_2.jpg.txt"}
+    assert base64.b64decode(out["afterJpeg"]) != live
+    # 1. Firefox / iOS: no folder API -> the error, nothing written, no
+    # share sheet in the page
     assert "cannot write to a folder" in out["noapi"]["said"]
     assert "Firefox" in out["noapi"]["said"]
-    assert out["noapi"]["files"] == {} and out["noapi"]["shared"] == []
-    # 2. iOS-like: first click prints/caches (no share), second shares both
-    assert out["sheet"]["printed"] == "printed: tap again to share"
-    assert out["sheet"]["firstShared"] == []
-    assert out["sheet"]["files"] == {}
-    assert out["sheet"]["canShare"] >= 1
-    assert out["sheet"]["probe"] == ["probe.jpg", "image/jpeg"]
-    assert out["sheet"]["sent"] == "sent to the share sheet"
-    assert len(out["sheet"]["shared"]) == 1
-    assert [f[0] for f in out["sheet"]["shared"][0]["files"]] == \
-        [base + ".jpg", base + ".jpg.txt"]
-    assert [f[1] for f in out["sheet"]["shared"][0]["files"]] == \
-        ["image/jpeg", "text/plain"]
-    assert out["sheet"]["shared"][0]["title"] == base
-    # the cache is gone: a third click prints again, no second share
-    assert out["sheet"]["again"] == "printed: tap again to share"
-    assert len(out["sheet"]["shared"]) == 1
-    # a stale cache (eg bumped) prints again, it is not shared
-    assert out["sheet"]["stale"] == {"said": "printed: tap again to share",
-                                     "shared": 1}
-    # 3. the directory path: the pair in the folder; the sheet stubs unused
+    assert out["noapi"]["writes"] == 0
+    assert out["noapi"]["shared"] == "undefined"
+    # 3. a fresh folder: the pair there
     assert out["folder"]["picked"] == 1
     assert set(out["folder"]["files"]) == {base + ".jpg", base + ".jpg.txt"}
     assert out["folder"]["files"][base + ".jpg"]["size"] > 1000
     assert "cmyd=" in out["folder"]["files"][base + ".jpg.txt"]["text"]
-    assert out["folder"]["shared"] == []
     # 4. a second write: the remembered folder (no picker); its "prompt"
     # asks requestPermission again; _2 for both, the first pair kept
     assert out["second"]["picked"] == 1
@@ -2346,7 +2523,6 @@ def test_page_folder_writer(built, tmp_path):
     # 5/6. neither error writes or shares
     assert out["denied"]["said"] == "output folder: permission denied"
     assert out["denied"]["files"] == out["second"]["files"]
-    assert out["denied"]["shared"] == []
     # the denial was the stored handle's: no picker, one more ask
     assert out["denied"]["picked"] == 1
     assert out["denied"]["requested"] == out["second"]["requested"] + 1
@@ -2354,7 +2530,6 @@ def test_page_folder_writer(built, tmp_path):
     assert out["writebad"]["said"].startswith("output folder: ")
     assert "disk full" in out["writebad"]["said"]
     assert out["writebad"]["files"] == out["second"]["files"]
-    assert out["writebad"]["shared"] == []
     assert out["writebad"]["aborts"] >= 1
     # 7. the .txt failed after the .jpg landed: the pair goes as a unit
     assert "txt refused" in out["txtbad"]["said"]
@@ -2370,31 +2545,48 @@ def test_page_folder_writer(built, tmp_path):
 
 @needs_chrome
 def test_page_quick_to_connection(built, tmp_path):
-    """quick scan to a connection (decision 16): the .jpg then its
-    .jpg.txt relayed through POST /api/connections/{id}/upload in
-    segments to webdav_fake.py, byte for byte; a 502 retried on the same
-    offset; a second write gets _2 for both; a retry's Cancel ends it
-    with nothing more written."""
+    """quick scan to a connection (decisions 16, 17): frame 1's JPEG
+    relayed through POST /api/connections/{id}/upload to webdav_fake.py
+    while its window scans (segments during the scan, size= on the last
+    only), a valid JPEG with EXIF Orientation and its .jpg.txt; the
+    review's Write then writes _2 in segments, byte for byte, a 502
+    retried on the same offset; a second write gets _3; a retry's Cancel
+    ends it with nothing more written."""
     dav = Dav("content-range", auth=("u", "p"))
     try:
-        out, _, dl = run_page(built, tmp_path, "quickconn", dav_url=dav.url)
+        out, _, dl = run_page(built, tmp_path, "quickconn",
+                              rule=late_window_end, dav_url=dav.url)
         files = {k: bytes(v) for k, v in dav.files.items()}
     finally:
         dav.close()
     base = out["strip"] + "_frame01"
     assert out["say"].startswith("connection: Home · "), out["say"]
+    # the live JPEG: its segments sent while the window's data came
+    assert out["live"]["said"] == "wrote %s.jpg to Home" % base
+    up = [u for u in out["live"]["up"] if "name=%s.jpg&" % base in u[0]
+          or "name=%s.jpg&" % base.replace(" ", "%20") in u[0]]
+    assert len(up) > 2, out["live"]["up"][:4]
+    assert sum(1 for u in up if u[1]) > 1, up
+    assert all("size=" not in u[0] for u in up[:-1]), up
+    assert "size=" in up[-1][0] and "offset=0" in up[0][0]
+    live = files["/dav/%s.jpg" % base]
+    check_live_jpeg(live)
+    assert b"cmyd=" in files["/dav/%s.jpg.txt" % base]
+    # the Write after it
     assert out["first"]["said"] == \
-        "wrote %s.jpg and %s.jpg.txt to Home" % (base, base)
-    assert out["second"]["said"] == \
         "wrote %s_2.jpg and %s_2.jpg.txt to Home" % (base, base)
+    assert out["second"]["said"] == \
+        "wrote %s_3.jpg and %s_3.jpg.txt to Home" % (base, base)
     want = {"/dav/%s%s" % (base, x)
-            for x in (".jpg", ".jpg.txt", "_2.jpg", "_2.jpg.txt")}
+            for x in (".jpg", ".jpg.txt", "_2.jpg", "_2.jpg.txt", "_3.jpg",
+                      "_3.jpg.txt")}
     assert set(f for f in files if not f.endswith(".sancho-probe")) == want
-    jpg = files["/dav/%s.jpg" % base]
+    jpg = files["/dav/%s_2.jpg" % base]
     assert jpg[:2] == b"\xff\xd8" and jpg[-2:] == b"\xff\xd9"
     assert len(jpg) > 1024        # more than one segment
-    assert files["/dav/%s_2.jpg" % base] == jpg
-    assert b"cmyd=" in files["/dav/%s.jpg.txt" % base]
+    assert files["/dav/%s_3.jpg" % base] == jpg
+    assert jpg != live
+    assert b"cmyd=" in files["/dav/%s_2.jpg.txt" % base]
     # the second request (502 once) sent again at the same offset
     up = out["first"]["up"]
     assert up[1] == up[2] and "offset=1024" in up[1], up[:3]
@@ -2402,6 +2594,105 @@ def test_page_quick_to_connection(built, tmp_path):
     assert "retry 1/1" in out["retry"], out["retry"]
     assert "upload cancelled" in out["cancel"]["said"]
     assert out["cancel"]["hidden"] is True and out["cancel"]["dl"] is False
+    assert list(dl.iterdir()) == []
+
+
+@needs_chrome
+def test_page_quick_to_tus(built, tmp_path):
+    """quick scan to a resume=tus connection (decision 18, as OpenCloud):
+    the Test finds tus; frame 1's JPEG lands during the scan, created
+    with its size (POST to the collection, the upload URL under /data/,
+    outside the WebDAV path), PATCHed in segments that carry the upload
+    URL, then its .jpg.txt"""
+    dav = Dav("tus", auth=("u", "p"))
+    try:
+        out, _, _ = run_page(built, tmp_path, "quicktus",
+                             rule=late_window_end, dav_url=dav.url)
+        files = {k: bytes(v) for k, v in dav.files.items()}
+        reqs = list(dav.requests)
+        ups = dict(dav.uploads)
+    finally:
+        dav.close()
+    base = out["strip"] + "_frame01"
+    assert out["test"] == {"ok": True, "resume": "tus"}, out["test"]
+    assert "· tus" in out["say"], out["say"]
+    assert out["live"]["said"] == "wrote %s.jpg to Cloud" % base
+    up = [u for u in out["live"]["up"] if "name=%s.jpg&" % base in u[0]]
+    # several segments, all while the window's data still came; size= on
+    # every one, the upload URL on all but the first
+    assert len(up) > 2, out["live"]["up"][:4]
+    assert all(u[1] for u in up), up
+    assert all("size=" in u[0] for u in up), up
+    assert "upload=" not in up[0][0]
+    assert all("upload=http%3A%2F%2F127.0.0.1%3A" in u[0] and
+               "%2Fdata%2F" in u[0] for u in up[1:]), up
+    live = files["/dav/%s.jpg" % base]
+    check_live_jpeg(live)
+    assert b"cmyd=" in files["/dav/%s.jpg.txt" % base]
+    assert [m for m, p in reqs if m == "POST"] == ["POST", "POST"]
+    assert any(m == "PATCH" and p.startswith("/data/") for m, p in reqs)
+    assert not any(m == "PUT" and "frame01" in p for m, p in reqs)
+    assert sorted(u[0] for u in ups.values()) == \
+        ["/dav/%s.jpg" % base, "/dav/%s.jpg.txt" % base]
+
+
+def paced_window(px, head):
+    """a window's data slow (the box's Wi-Fi): Stop lands mid-frame"""
+    return [("recs", {"pace": 1.5})] if is_window(px, head) else None
+
+
+@needs_chrome
+def test_page_live_stop_leaves_no_file(built, tmp_path):
+    """Stop while the quick scan's JPEG is being written into the folder
+    (decision 17): the writable aborted, the entry removed, said"""
+    out, _, dl = run_page(built, tmp_path, "livestop", rule=paced_window)
+    base = out["stopped"]["base"]
+    assert base + ".jpg" in out["mid"]["files"], out["mid"]
+    assert "writing %s.jpg" % base in out["mid"]["said"]
+    st = out["stopped"]
+    assert "%s.jpg not kept" % base in st["said"], st["said"]
+    assert st["files"] == {}, st["files"]
+    assert st["aborts"] >= 1
+    assert all(t[1] != "done" for t in st["tasks"]), st["tasks"]
+    assert list(dl.iterdir()) == []
+
+
+@needs_chrome
+def test_page_quick_stall_bounded(built, tmp_path):
+    """a connection's segment in its retry waits (decision 17): the
+    window's lines coming meanwhile wait in its part, not as copies on
+    the write chain (one drain, the lines behind it counted); the file
+    completes after the stall, whole"""
+    dav = Dav("content-range", auth=("u", "p"))
+    try:
+        out, _, dl = run_page(built, tmp_path, "qsstall",
+                              rule=paced_window, dav_url=dav.url)
+        files = {k: bytes(v) for k, v in dav.files.items()}
+    finally:
+        dav.close()
+    base = out["strip"] + "_frame01"
+    sm = out["samples"]
+    assert sm, out
+    assert max(x["jobs"] for x in sm) <= 2, sm
+    # lines came during the stall while the feed waited
+    assert sm[-1]["got"] > sm[0]["got"], (sm[0], sm[-1])
+    assert max(x["got"] - x["fed"] for x in sm) > 0, sm
+    assert out["said"] == "wrote %s.jpg to Home" % base, out["said"]
+    check_live_jpeg(files["/dav/%s.jpg" % base])
+    assert b"cmyd=" in files["/dav/%s.jpg.txt" % base]
+    assert list(dl.iterdir()) == []
+
+
+@needs_chrome
+def test_page_live_switch_while_opening(built, tmp_path):
+    """another strip opened while frame 1's live JPEG opens (its
+    jpegBegin under way): no file left in the folder, and the engine's
+    frame 1 opens again later (the handle let go)"""
+    out, _, dl = run_page(built, tmp_path, "qsswitch", rule=paced_window)
+    jpgs = [n for n in out["away"]["files"] if n.endswith(".jpg")]
+    assert jpgs == [], out["away"]
+    assert [n for n in out["files"] if n.endswith(".jpg")] == [], out["files"]
+    assert out["probe"] == "ok", out["probe"]
     assert list(dl.iterdir()) == []
 
 
@@ -2642,6 +2933,29 @@ def test_page_archive_cancel_posts_nothing(built, tmp_path):
     finally:
         dav.close()
     assert out["tasks"] == 0 and "nothing posted" in out["status"]
+
+
+@needs_chrome
+def test_page_archive_scan_posts_archive_not_share(built, tmp_path):
+    """2026-11-17_d: SCAN in archive mode posts archive tasks only, also
+    when the frames are confirmed in the review (the quick countdown run
+    out); each carries the archive row's connection. Quick scan: share"""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "q").mkdir()
+    dav = Dav("content-range")
+    try:
+        out, _, _ = run_page(built, tmp_path / "a", "arcconfirm",
+                             args=("--archive", "arc"), dav_url=dav.url)
+    finally:
+        dav.close()
+    assert out["confirmed"] >= 1
+    assert "share" not in out["kindsBefore"], out["kindsBefore"]
+    assert "share" not in out["kinds"], out["kinds"]
+    assert out["kinds"].count("archive") >= 1
+    assert set(out["bodies"]) == {"home"}
+    q, _, _ = run_page(built, tmp_path / "q", "quickkind")
+    assert "share" in q["kinds"] and "archive" not in q["kinds"]
+    assert q["body"]["kind"] == "share" and "conn" not in q["body"]
 
 
 @needs_chrome

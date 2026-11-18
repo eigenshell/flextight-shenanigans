@@ -12,10 +12,16 @@
  *   - Huffman: frequencies from a first pass, code lengths by T.81 K.2
  *     (ties go to the higher symbol, a reserved all-ones code), lengths
  *     over 16 folded as in K.3;
- *   - markers: SOI, JFIF APP0, ICC APP2s, COM, DQT 0, DQT 1, SOF0,
- *     DHT DC0 AC0 DC1 AC1, SOS, data, EOI.
+ *   - markers: SOI, JFIF APP0, EXIF APP1 (Orientation alone), ICC
+ *     APP2s, COM, DQT 0, DQT 1, SOF0, DHT DC0 AC0 DC1 AC1, SOS, data,
+ *     EOI.
  * The DCT is redone in the second pass instead of keeping the
- * coefficients: memory stays one block row. */
+ * coefficients: memory stays one block row.
+ *
+ * The standard tables (T.81 Annex K.3, libjpeg's without optimize_coding)
+ * need no first pass: the stream (ft_begin_jpeg_stream) writes the
+ * headers first and then each block row as its 8 rows arrive, the same
+ * bytes as the whole image with those tables. */
 #include "ft_jpeg.h"
 
 #include <stdbool.h>
@@ -28,14 +34,21 @@
 /* the most profile bytes one APP2 marker carries, and the most markers */
 #define ICC_CHUNK_BYTES 65519
 #define ICC_MAX_CHUNKS 255
-/* the output buffer starts this big and doubles when full */
+/* the output buffer starts this big and doubles when full; a stream's
+ * stays this big and goes to the sink each time it fills */
 #define FIRST_CAPACITY_BYTES 4096
+/* the APP1 segment: "Exif\0\0", the TIFF header, one IFD with one entry */
+#define EXIF_BYTES 32
+/* EXIF (TIFF) Orientation: the tag and the values allowed */
+#define EXIF_TAG_ORIENTATION 0x0112
+#define ORIENTATION_MAX 8
 
 /* the JPEG markers we write */
 enum {
   MARKER_SOI = 0xD8,
   MARKER_EOI = 0xD9,
   MARKER_APP0 = 0xE0,
+  MARKER_APP1 = 0xE1,
   MARKER_APP2 = 0xE2,
   MARKER_COM = 0xFE,
   MARKER_DQT = 0xDB,
@@ -71,12 +84,52 @@ static const uint8_t BASE_QUANTISATION[2][64] = {
    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}};
 
-/* The JPEG being written, and its bit writer. */
+/* T.81 Annex K.3 Huffman tables (libjpeg's std_huff_tables): the code
+ * counts per length 1..16, then the symbols. [DC or AC][table] */
+static const uint8_t STANDARD_COUNTS[2][2][16] = {
+  {{0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0},
+   {0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0}},
+  {{0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d},
+   {0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77}}};
+static const uint8_t STANDARD_DC_VALUES[12] = {0, 1, 2, 3, 4,  5,
+                                               6, 7, 8, 9, 10, 11};
+static const uint8_t STANDARD_AC_VALUES[2][162] = {
+  {0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13,
+   0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42,
+   0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+   0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35,
+   0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a,
+   0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67,
+   0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84,
+   0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98,
+   0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3,
+   0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+   0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1,
+   0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4,
+   0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa},
+  {0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51,
+   0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1,
+   0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24,
+   0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27, 0x28, 0x29, 0x2a,
+   0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+   0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66,
+   0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82,
+   0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96,
+   0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa,
+   0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5,
+   0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9,
+   0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4,
+   0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa}};
+
+/* The JPEG being written, and its bit writer. With a sink (a stream) the
+ * buffer is fixed: each time it fills, its bytes go to the sink. */
 typedef struct output_buffer {
   uint8_t* bytes;
   size_t length;
   size_t capacity;
-  /* a realloc failed: everything after is dropped */
+  ft_jpeg_sink sink;
+  void* context;
+  /* a realloc or the sink failed: everything after is dropped */
   bool is_out_of_memory;
   /* bits not yet written out: the low pending_bit_count bits */
   uint32_t pending_bits;
@@ -105,8 +158,28 @@ typedef struct encoder {
   huffman_table tables[2][2];
 } encoder;
 
+/* the buffered bytes to the sink */
+static void flush_output(output_buffer* out) {
+  if(out->is_out_of_memory || out->length == 0) return;
+  if(out->sink(out->context, out->bytes, out->length) != 0) {
+    out->is_out_of_memory = true;
+  }
+  out->length = 0;
+}
+
 static void append_bytes(output_buffer* out, const void* bytes, size_t length) {
   if(out->is_out_of_memory) return;
+  if(out->sink != NULL && out->length + length > out->capacity) {
+    flush_output(out);
+    if(length > out->capacity) {
+      /* too big for the buffer (an ICC chunk): straight through */
+      if(out->is_out_of_memory == false &&
+         out->sink(out->context, bytes, length) != 0) {
+        out->is_out_of_memory = true;
+      }
+      return;
+    }
+  }
   if(out->length + length > out->capacity) {
     size_t capacity = out->capacity > 0 ? out->capacity : FIRST_CAPACITY_BYTES;
     while(capacity < out->length + length) capacity *= 2;
@@ -370,6 +443,8 @@ static void code_block(encoder* state, output_buffer* out,
   }
 }
 
+static void assign_codes(huffman_table* table);
+
 /* Build an optimal Huffman table from symbol frequencies: T.81 K.2 code
  * lengths, K.3 limit to 16 bits, then the canonical codes (C.2). */
 static void build_huffman_table(const int64_t* symbol_frequencies,
@@ -461,10 +536,15 @@ static void build_huffman_table(const int64_t* symbol_frequencies,
       }
     }
   }
-  /* canonical codes in the order of values[]: count up, and shift left
-   * when the length grows */
+  assign_codes(table);
+}
+
+/* The canonical codes (T.81 C.2) of a table whose counts and values are
+ * filled, in the order of values[]: count up, and shift left when the
+ * length grows. */
+static void assign_codes(huffman_table* table) {
   uint32_t code = 0;
-  position = 0;
+  uint32_t position = 0;
   for(uint32_t bits = 1; bits <= 16; bits++) {
     for(uint32_t index = 0; index < table->counts[bits]; index++) {
       uint8_t symbol = table->values[position];
@@ -530,15 +610,57 @@ static void append_icc_profile(output_buffer* out, const uint8_t* profile,
   }
 }
 
+/* The T.81 Annex K.3 tables (no first pass) */
+static void build_standard_tables(encoder* state) {
+  for(uint32_t kind = 0; kind < 2; kind++) {
+    for(uint32_t table = 0; table < 2; table++) {
+      huffman_table* huffman = &state->tables[kind][table];
+      uint32_t value_count = 0;
+      memset(huffman, 0, sizeof *huffman);
+      for(uint32_t bits = 1; bits <= 16; bits++) {
+        huffman->counts[bits] = STANDARD_COUNTS[kind][table][bits - 1];
+        value_count += huffman->counts[bits];
+      }
+      const uint8_t* values =
+        kind == TABLE_DC ? STANDARD_DC_VALUES : STANDARD_AC_VALUES[table];
+      memcpy(huffman->values, values, value_count);
+      assign_codes(huffman);
+    }
+  }
+}
+
+/* An EXIF APP1 holding only IFD0's Orientation (TIFF big endian) */
+static void append_exif(output_buffer* out, uint32_t orientation) {
+  static const uint8_t HEADER[16] = {
+    /* "Exif" and two zeros, then the TIFF header: MM, 42, IFD0 at 8 */
+    'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8,
+    /* one entry */
+    0, 1};
+  append_marker(out, MARKER_APP1, EXIF_BYTES + 2);
+  append_bytes(out, HEADER, sizeof HEADER);
+  append_word(out, EXIF_TAG_ORIENTATION);
+  /* type 3 = SHORT, count 1, the value left-justified in the 4 bytes */
+  append_word(out, 3);
+  append_word(out, 0);
+  append_word(out, 1);
+  append_word(out, orientation);
+  append_word(out, 0);
+  /* no next IFD */
+  append_word(out, 0);
+  append_word(out, 0);
+}
+
 static void append_headers(const encoder* state, output_buffer* out,
-                           uint32_t width, uint32_t height, double ppi,
-                           const uint8_t* icc_profile,
-                           size_t icc_profile_length, const char* comment) {
+                           uint32_t width, uint32_t height,
+                           const ft_jpeg_settings* settings) {
+  const char* comment = settings->comment;
   append_byte(out, 0xFF);
   append_byte(out, MARKER_SOI);
-  append_jfif(out, ppi);
-  if(icc_profile != NULL && icc_profile_length > 0) {
-    append_icc_profile(out, icc_profile, icc_profile_length);
+  append_jfif(out, settings->ppi);
+  if(settings->orientation > 0) append_exif(out, settings->orientation);
+  if(settings->icc_profile != NULL && settings->icc_profile_length > 0) {
+    append_icc_profile(out, settings->icc_profile,
+                       settings->icc_profile_length);
   }
   if(comment != NULL && comment[0] != '\0') {
     size_t length = strlen(comment);
@@ -593,15 +715,28 @@ static void append_headers(const encoder* state, output_buffer* out,
   append_byte(out, 0);
 }
 
-/* Every MCU (Y, Cb, Cr blocks) in raster order: count (out NULL) or
- * write. */
+/* One block row's MCUs (Y, Cb, Cr blocks), left to right: count (out
+ * NULL) or write. previous_dc: each component's last DC, updated. */
+static void encode_block_row(encoder* state, output_buffer* out,
+                             const uint8_t* const rows[8], uint32_t width,
+                             int32_t previous_dc[3]) {
+  uint32_t blocks_across = (width + 7) / 8;
+  int32_t coefficients[64];
+  for(uint32_t block_x = 0; block_x < blocks_across; block_x++) {
+    for(uint32_t component = 0; component < 3; component++) {
+      encode_block(state, rows, width, block_x, component, coefficients);
+      uint32_t table = component == COMPONENT_Y ? 0 : 1;
+      code_block(state, out, coefficients, table, &previous_dc[component]);
+    }
+  }
+}
+
+/* Every MCU in raster order: count (out NULL) or write. */
 static void encode_scan(encoder* state, output_buffer* out,
                         const uint8_t* pixels, uint32_t width,
                         uint32_t height) {
-  uint32_t blocks_across = (width + 7) / 8;
   uint32_t blocks_down = (height + 7) / 8;
   int32_t previous_dc[3] = {0, 0, 0};
-  int32_t coefficients[64];
   const uint8_t* rows[8];
   for(uint32_t block_y = 0; block_y < blocks_down; block_y++) {
     /* the 8 rows of this block row; past the bottom, repeat the last */
@@ -610,65 +745,95 @@ static void encode_scan(encoder* state, output_buffer* out,
       if(row >= height) row = height - 1;
       rows[y] = pixels + (size_t)row * width * 3;
     }
-    for(uint32_t block_x = 0; block_x < blocks_across; block_x++) {
-      for(uint32_t component = 0; component < 3; component++) {
-        encode_block(state, rows, width, block_x, component, coefficients);
-        uint32_t table = component == COMPONENT_Y ? 0 : 1;
-        code_block(state, out, coefficients, table, &previous_dc[component]);
-      }
-    }
+    encode_block_row(state, out, rows, width, previous_dc);
   }
+}
+
+/* the end of the data: pad the last byte with ones, then EOI */
+static void append_end(output_buffer* out) {
+  if(out->pending_bit_count > 0) {
+    append_bits(out, 0x7F, 8 - out->pending_bit_count);
+  }
+  append_byte(out, 0xFF);
+  append_byte(out, MARKER_EOI);
+}
+
+/* the checks both encoders make; 0, or -1 with error filled */
+static int32_t check_settings(uint32_t width, uint32_t height,
+                              const ft_jpeg_settings* settings, ft_err* error) {
+  if(width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE) {
+    return ft_fail(error, "jpeg: bad size %ux%u", (unsigned)width,
+                   (unsigned)height);
+  }
+  if(settings->quality < 1 || settings->quality > 100) {
+    return ft_fail(error, "jpeg: quality %d (1..100)", (int)settings->quality);
+  }
+  if(settings->icc_profile != NULL &&
+     settings->icc_profile_length > (size_t)ICC_CHUNK_BYTES * ICC_MAX_CHUNKS) {
+    return ft_fail(error, "jpeg: ICC profile too large");
+  }
+  if(settings->comment != NULL &&
+     strlen(settings->comment) > FT_JPEG_COMMENT_MAX_BYTES) {
+    return ft_fail(error, "jpeg: comment too long");
+  }
+  if(settings->orientation > ORIENTATION_MAX) {
+    return ft_fail(error, "jpeg: orientation %u (0, 1..8)",
+                   (unsigned)settings->orientation);
+  }
+  return 0;
+}
+
+void ft_init_jpeg_settings(ft_jpeg_settings* settings) {
+  memset(settings, 0, sizeof *settings);
+  settings->quality = FT_JPEG_QUALITY;
 }
 
 int32_t ft_encode_jpeg(const uint8_t* pixels, uint32_t width, uint32_t height,
                        int32_t quality, double ppi, const uint8_t* icc_profile,
                        size_t icc_profile_length, const char* comment,
                        uint8_t** jpeg, size_t* jpeg_length, ft_err* error) {
+  ft_jpeg_settings settings;
+  ft_init_jpeg_settings(&settings);
+  settings.quality = quality;
+  settings.ppi = ppi;
+  settings.icc_profile = icc_profile;
+  settings.icc_profile_length = icc_profile_length;
+  settings.comment = comment;
+  return ft_encode_jpeg_with(pixels, width, height, &settings, jpeg,
+                             jpeg_length, error);
+}
+
+int32_t ft_encode_jpeg_with(const uint8_t* pixels, uint32_t width,
+                            uint32_t height, const ft_jpeg_settings* settings,
+                            uint8_t** jpeg, size_t* jpeg_length,
+                            ft_err* error) {
   *jpeg = NULL;
   *jpeg_length = 0;
-  if(pixels == NULL ||
-     width < 1 ||
-     height < 1 ||
-     width > MAX_SIDE ||
-     height > MAX_SIDE) {
-    return ft_fail(error, "jpeg: bad size %ux%u", (unsigned)width,
-                   (unsigned)height);
-  }
-  if(quality < 1 || quality > 100) {
-    return ft_fail(error, "jpeg: quality %d (1..100)", (int)quality);
-  }
-  if(icc_profile != NULL &&
-     icc_profile_length > (size_t)ICC_CHUNK_BYTES * ICC_MAX_CHUNKS) {
-    return ft_fail(error, "jpeg: ICC profile too large");
-  }
-  if(comment != NULL && strlen(comment) > FT_JPEG_COMMENT_MAX_BYTES) {
-    return ft_fail(error, "jpeg: comment too long");
-  }
+  if(pixels == NULL) return ft_fail(error, "jpeg: no pixels");
+  if(check_settings(width, height, settings, error) != 0) return -1;
   encoder* state = calloc(1, sizeof *state);
   if(state == NULL) return ft_fail(error, "jpeg: out of memory");
 
-  build_quantisation_tables(state, quality);
-  /* first pass: count the symbols, to build optimal tables */
-  encode_scan(state, NULL, pixels, width, height);
-  for(uint32_t kind = 0; kind < 2; kind++) {
-    for(uint32_t table = 0; table < 2; table++) {
-      build_huffman_table(state->frequencies[kind][table],
-                          &state->tables[kind][table]);
+  build_quantisation_tables(state, settings->quality);
+  if(settings->is_standard_huffman) {
+    build_standard_tables(state);
+  } else {
+    /* first pass: count the symbols, to build optimal tables */
+    encode_scan(state, NULL, pixels, width, height);
+    for(uint32_t kind = 0; kind < 2; kind++) {
+      for(uint32_t table = 0; table < 2; table++) {
+        build_huffman_table(state->frequencies[kind][table],
+                            &state->tables[kind][table]);
+      }
     }
   }
   /* second pass: write; the DCT is redone instead of keeping the
    * coefficients, so memory stays one block row */
   output_buffer out;
   memset(&out, 0, sizeof out);
-  append_headers(state, &out, width, height, ppi, icc_profile,
-                 icc_profile_length, comment);
+  append_headers(state, &out, width, height, settings);
   encode_scan(state, &out, pixels, width, height);
-  /* pad the last byte with ones */
-  if(out.pending_bit_count > 0) {
-    append_bits(&out, 0x7F, 8 - out.pending_bit_count);
-  }
-  append_byte(&out, 0xFF);
-  append_byte(&out, MARKER_EOI);
+  append_end(&out);
   free(state);
   if(out.is_out_of_memory) {
     free(out.bytes);
@@ -676,5 +841,122 @@ int32_t ft_encode_jpeg(const uint8_t* pixels, uint32_t width, uint32_t height,
   }
   *jpeg = out.bytes;
   *jpeg_length = out.length;
+  return 0;
+}
+
+/* ------------------------------------------------------------ stream */
+
+struct ft_jpeg_stream {
+  encoder state;
+  output_buffer out;
+  uint32_t width;
+  uint32_t height;
+  /* the rows pushed so far, and those of them in band */
+  uint32_t row_count;
+  uint32_t band_rows;
+  /* one block row: 8 rows of width pixels, 3 bytes each */
+  uint8_t* band;
+  int32_t previous_dc[3];
+  /* the sink failed or end ran: nothing more is taken */
+  bool is_failed;
+  bool is_ended;
+};
+
+void ft_free_jpeg_stream(ft_jpeg_stream* stream) {
+  if(stream == NULL) return;
+  free(stream->band);
+  free(stream->out.bytes);
+  free(stream);
+}
+
+int32_t ft_begin_jpeg_stream(uint32_t width, uint32_t height,
+                             const ft_jpeg_settings* settings,
+                             ft_jpeg_sink sink, void* context,
+                             ft_jpeg_stream** stream, ft_err* error) {
+  *stream = NULL;
+  if(check_settings(width, height, settings, error) != 0) return -1;
+  if(settings->is_standard_huffman == false) {
+    return ft_fail(error, "jpeg: a stream needs the standard Huffman tables");
+  }
+  if(sink == NULL) return ft_fail(error, "jpeg: a stream needs a sink");
+  ft_jpeg_stream* made = calloc(1, sizeof *made);
+  if(made == NULL) return ft_fail(error, "jpeg: out of memory");
+  made->band = malloc((size_t)width * 8 * 3);
+  made->out.bytes = malloc(FIRST_CAPACITY_BYTES);
+  if(made->band == NULL || made->out.bytes == NULL) {
+    ft_free_jpeg_stream(made);
+    return ft_fail(error, "jpeg: out of memory");
+  }
+  made->out.capacity = FIRST_CAPACITY_BYTES;
+  made->out.sink = sink;
+  made->out.context = context;
+  made->width = width;
+  made->height = height;
+  build_quantisation_tables(&made->state, settings->quality);
+  build_standard_tables(&made->state);
+  append_headers(&made->state, &made->out, width, height, settings);
+  flush_output(&made->out);
+  if(made->out.is_out_of_memory) {
+    ft_free_jpeg_stream(made);
+    return ft_fail(error, "jpeg: the sink failed");
+  }
+  *stream = made;
+  return 0;
+}
+
+/* the band's block row, its missing rows repeating its last */
+static void encode_band(ft_jpeg_stream* stream) {
+  const uint8_t* rows[8];
+  for(uint32_t y = 0; y < 8; y++) {
+    uint32_t row = y < stream->band_rows ? y : stream->band_rows - 1;
+    rows[y] = stream->band + (size_t)row * stream->width * 3;
+  }
+  encode_block_row(&stream->state, &stream->out, rows, stream->width,
+                   stream->previous_dc);
+  stream->band_rows = 0;
+}
+
+int32_t ft_push_jpeg_rows(ft_jpeg_stream* stream, const uint8_t* rows,
+                          uint32_t row_count, ft_err* error) {
+  size_t row_bytes = (size_t)stream->width * 3;
+  if(stream->is_failed || stream->is_ended) {
+    return ft_fail(error, "jpeg: the stream is over");
+  }
+  if(row_count > stream->height - stream->row_count) {
+    return ft_fail(error, "jpeg: %u rows past the image's %u",
+                   (unsigned)(stream->row_count + row_count),
+                   (unsigned)stream->height);
+  }
+  for(uint32_t index = 0; index < row_count; index++) {
+    memcpy(stream->band + stream->band_rows * row_bytes,
+           rows + index * row_bytes, row_bytes);
+    stream->band_rows++;
+    stream->row_count++;
+    if(stream->band_rows == 8) encode_band(stream);
+  }
+  flush_output(&stream->out);
+  if(stream->out.is_out_of_memory) {
+    stream->is_failed = true;
+    return ft_fail(error, "jpeg: the sink failed");
+  }
+  return 0;
+}
+
+int32_t ft_end_jpeg_stream(ft_jpeg_stream* stream, ft_err* error) {
+  if(stream->is_failed || stream->is_ended) {
+    return ft_fail(error, "jpeg: the stream is over");
+  }
+  if(stream->row_count != stream->height) {
+    return ft_fail(error, "jpeg: %u of %u rows", (unsigned)stream->row_count,
+                   (unsigned)stream->height);
+  }
+  stream->is_ended = true;
+  if(stream->band_rows > 0) encode_band(stream);
+  append_end(&stream->out);
+  flush_output(&stream->out);
+  if(stream->out.is_out_of_memory) {
+    stream->is_failed = true;
+    return ft_fail(error, "jpeg: the sink failed");
+  }
   return 0;
 }

@@ -45,6 +45,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_print_clicks ftw_print_rotate ftw_print_rotation ftw_print_name \
 	ftw_print_set_name ftw_print_text ftw_print_state ftw_cut \
 	ftw_frames ftw_measure ftw_jpeg ftw_display ftw_zip ftw_alloc \
+	ftw_jpeg_begin ftw_jpeg_lines ftw_jpeg_end ftw_jpeg_abort \
 	ftw_preview_load ftw_preview_display ftw_preview_print \
 	ftw_preview_px ftw_live_begin ftw_live_rows ftw_strip_print \
 	ftw_stream_begin ftw_stream_feed \

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 from test_ftdev import read_dng  # noqa: E402
 from test_ftwebd import (WINDOW, Server, archive,  # noqa: E402,F401
-                         binary, fake, read_all, scan_files, scans, share,
+                         binary, fake, scan_files, scans, share, sock_all,
                          strip)
 sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 from webdav_fake import Dav  # noqa: E402
@@ -64,7 +64,7 @@ def test_local_archive_dng_equals_ftdev(binary, ftdev, tmp_path):
         # the same window twice: as a share (its data stream, saved as
         # ft's files) and as an archive
         ref = s.add(share(name="ref", then="wait"))
-        files = scan_files(scans(read_all(s, ref))[0])
+        files = scan_files(scans(sock_all(s, ref))[0])
         assert s.wait(ref)["state"] == "done"
         t = s.wait(s.add(archive(note="frame=1 tilt=0.140")))
         assert t["state"] == "done", (t, s.output())

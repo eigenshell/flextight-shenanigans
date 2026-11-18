@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_geom.h"
 #include "ft_share_cut.h"
 #include "ft_share_cut_io.h"
 #include "test/ftest.h"
@@ -204,7 +205,8 @@ int main(void) {
     CHECK(m.ppi == 1500 &&
           m.pixel_count == 1890 &&
           m.first_pixel == 12 &&
-          m.first_line == 5787);
+          m.first_line == 5787 &&
+          m.lines == 2400);
     CHECK(m.bin == 1 && m.film == FT_FILM_SLIDE && m.share_pixels == 2000);
     CHECK(m.half_frames_at_full_frame_ppi == 1 &&
           m.has_film_base &&
@@ -430,5 +432,25 @@ int main(void) {
   }
   ft_free_share_cut(&r);
   synth_window_free(&s);
+
+  /* locate: a frame running past the window's lines ends at its last
+   * aligned line (lines= less twice the row spacing), as the cut clamps
+   * it; without lines= it is not clamped along */
+  {
+    static const char txt[] =
+      "ppi=1000\npx=1000\nx=1400\ny=394\nlines=500\nbin=2\nshare=2000\n"
+      "share_frame=7 half 10.000 20.000 4.100 20.000\n";
+    int64_t ro = FT_CCD_ROW_SPACING_LINES / 2, box[4];
+    CHECK(ft_parse_share_metadata(txt, sizeof txt - 1, &m, &e) == 0);
+    CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
+    CHECK(box[0] == 0 && box[0] + box[2] == 500 - 2 * ro);
+    m.lines = 0;
+    CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
+    CHECK(box[0] + box[2] == 1181 - 394 - ro);
+    /* lines past the frame: its own end */
+    m.lines = 2000;
+    CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
+    CHECK(box[0] + box[2] == 1181 - 394 - ro);
+  }
   return TEST_DONE();
 }

@@ -19,14 +19,22 @@
  *   POST /api/connections/{id}/test    the probe: 200 {"ok",
  *                                      "resume"|"error"}, 404, 409 busy
  *   DELETE /api/connections/{id}       200 {"ok":true}, 404, 409 busy
- *   POST /api/connections/{id}/upload?name=<file>&size=<total>
- *        &offset=<n>[&exact=1]       one segment of a quick-scan file
- *        [&again=1]                  (again: a retry after a lost answer)
+ *   POST /api/connections/{id}/upload?name=<file>&offset=<n>
+ *        [&size=<total>][&exact=1]   one segment of a quick-scan file
+ *        [&again=1][&upload=<url>]   (size= on the last segment only:
+ *                                    the file's end; again: a retry
+ *                                    after a lost answer; resume=tus:
+ *                                    size= on the first, upload= the
+ *                                    URL its answer gave on the later
+ *                                    ones, the connection's scheme,
+ *                                    host and port only, else 422)
  *                                      (decision 16), at most
  *                                      HTTP_BODY_MAX, streamed into
  *                                      sc_webdav and not kept: 200
- *                                      {"name","offset"} (the final
- *                                      name, the bytes there now), 404,
+ *                                      {"name","offset"[,"upload"]}
+ *                                      (the final name, the bytes there
+ *                                      now; tus: the upload URL, also
+ *                                      on a 502 once it is known), 404,
  *                                      409 exact name taken, a later
  *                                      offset's file missing or of
  *                                      another size, or {"error":"busy"}
@@ -57,6 +65,7 @@
 #include "http.h"
 #include "sc_net.h"
 #include "sc_target.h"
+#include "sc_webdav.h"
 
 /* Loads connections.txt (missing: read legacy_path once and store it;
  * both missing: nothing saved, no file written). is_busy: a job is in
@@ -84,7 +93,11 @@ int32_t target_set_resume(const char* id, const sc_target* probed,
  * below the connection's url ([^/], not starting with '.'); offset 0
  * picks the free name (_2, ...; exact: that name or 409) and its PUT
  * carries If-None-Match: *; a later offset names the file the first
- * request answered. resume=none: one request is the whole file. */
+ * request answered. size 0: the total not known yet (a JPEG encoded
+ * while the scan runs, decision 17), so not the last segment; the last
+ * one carries the size. resume=none: one request is the whole file,
+ * with its size. resume=tus: the size on the first (the creation's
+ * Upload-Length), the upload URL on the later ones. */
 typedef struct target_segment {
   const char* id;
   const char* name;
@@ -95,6 +108,9 @@ typedef struct target_segment {
   /* again=1: a retry after the page lost this request's answer (a file
    * already holding exactly these bytes there is taken as written) */
   bool is_again;
+  /* resume=tus: the upload URL of a later segment (NULL or "": the
+   * first) */
+  const char* upload;
 } target_segment;
 
 /* name, with its _n when it got one */
@@ -111,6 +127,8 @@ typedef struct target_upload_answer {
   char name[TARGET_NAME_MAX];
   /* not 200: why (never a credential) */
   char reason[SC_REASON_MAX];
+  /* resume=tus: the upload URL ("" none) */
+  char upload[SC_UPLOAD_URL_MAX];
 } target_upload_answer;
 
 /* the upload route's work over net (the route: net_posix_ops; tests: a

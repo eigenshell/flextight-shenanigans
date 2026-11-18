@@ -79,6 +79,8 @@ typedef struct scan_stream {
   bool has_faulty;
   /* a push failed (aborted, or the ring dropped): the scan stops */
   bool is_broken;
+  /* the first IMAGE record's index (the HEADER's image_base) */
+  int64_t image_base;
 } scan_stream;
 
 static scan_stream g_stream;
@@ -283,6 +285,7 @@ static int32_t begin_scan(void* context, const uint8_t* descriptor,
            ft_read_big_endian32(descriptor, FT_DESCRIPTOR_CCD_OFFSET),
            ft_read_big_endian32(descriptor, FT_DESCRIPTOR_LENS_OFFSET),
            descriptor[DESCRIPTOR_LAMP], at + RECORDS_BEFORE_IMAGE);
+  stream->image_base = at + RECORDS_BEFORE_IMAGE;
   return push_text(stream, SC_DATA_HEADER, text);
 }
 
@@ -334,13 +337,37 @@ static int32_t take_image_line(void* context, const uint8_t* line,
   return push(context, SC_DATA_IMAGE, line, length) != 0 ? 1 : 0;
 }
 
+/* The scan's waits on a full ring (the page read too slowly), for
+ * troubleshooting: the count and time, then the long ones by image
+ * line ("cal" while calibrating). */
+static void say_stalls(const scan_stream* stream) {
+  sc_data_stalls st = sc_data_get_stalls(&g_data);
+  char text[160];
+  snprintf(text, sizeof text,
+           "data: scanner waited for the page %" PRIu32 "x, %" PRIu32
+           " ms in all, longest %" PRIu32 " ms\n",
+           st.count, st.total_ms, st.longest_ms);
+  outputs_message(SC_MESSAGE_OUT, text);
+  for(uint32_t i = 0; i < st.kept_count; i++) {
+    int64_t line = (int64_t)st.kept[i].record - stream->image_base;
+    if(line < 0) {
+      snprintf(text, sizeof text, "  wait %" PRIu32 " ms at cal\n",
+               st.kept[i].ms);
+    } else {
+      snprintf(text, sizeof text, "  wait %" PRIu32 " ms at line %" PRId64
+               "\n", st.kept[i].ms, line);
+    }
+    outputs_message(SC_MESSAGE_OUT, text);
+  }
+}
+
 static void end_image(void* context, int64_t kept, int64_t wanted,
                       uint16_t block_length) {
-  (void)context;
   char text[128];
   snprintf(text, sizeof text, "read %" PRId64 " x %u B%s\n", kept, block_length,
            kept == wanted ? "" : " (INCOMPLETE)");
   outputs_message(SC_MESSAGE_OUT, text);
+  say_stalls(context);
 }
 
 /* path created for writing, never over an existing file (O_EXCL);

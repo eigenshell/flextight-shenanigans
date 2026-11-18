@@ -81,6 +81,7 @@ sancho/server/test/test_task
 sancho/server/test/test_net
 sancho/server/test/test_target
 sancho/server/test/test_tls
+sancho/server/test/test_upload
 sancho/server/ftwebd.exe
 # ftwebd's network target: credentials, never committed
 target.txt
@@ -109,3 +110,6 @@ ftio/test/test_sgio
 # ftwebd strips dir and stray logs at the repo root
 /strips/
 /*.log
+sancho/server/test/test_caps
+sancho/server/test/test_http
+sancho/server/test/test_ws

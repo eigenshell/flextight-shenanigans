@@ -142,6 +142,7 @@ const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" heigh
 <div class="prog"><div id="pb"></div></div>
 <div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="inv" aria-pressed="false" disabled title="the whole strip printed (its own balance, over what has come so far)">Invert</button><button id="clr" hidden>Clear queue</button><button id="rsm" hidden>Restart from failed</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
 <div class="note"><span id="fet"></span> <span id="fbad"></span> <span id="gridn"></span></div>
+<div class="note" id="qsw" role="status" aria-live="polite"></div>
 <canvas id="fz" hidden></canvas>
 <div class="view"><div id="bw"><canvas id="big" width="0" height="0"></canvas></div>
 <aside><h2><em id="ftab">—</em>Frame</h2><div class="n"><b id="fno">—</b><span id="fst" class="tag"></span></div>
@@ -289,6 +290,9 @@ async function review(s) {
   invReset();
   unfetched.clear();
   fe = {};
+  for (const q of qsOn.values()) qsFail(q, "another strip opened");
+  qsSaid.clear();
+  if ($("qsw")) $("qsw").textContent = "";
   fetchBad();
   fetching("");
   sv = { begun: 0, pend: [], at: 0, grid: 0, dead: 0 };
@@ -310,7 +314,7 @@ async function review(s) {
   $("rsm").hidden = true;
   drawBig();
   const snap = await api("/api/tasks").catch(() => ({ tasks: [] }));
-  lastQ = snap;
+  if (!staleQ(snap)) lastQ = snap;
   if (!ctl()) return viewer(snap);
   info = parseKV((await get(S("strip.scan"))) || "");
   if (typeof arcEnter === "function") arcEnter(s, info);
@@ -560,10 +564,6 @@ async function streamStart() {
   gridNote();
   drawBig();
 }
-// raw lines (whole) to the stream: begun at the first (the part's
-// calibration and faulty pixels came before its image)
-async function streamGrow(p, b) {
-  if (sv.dead) return;
 // Dmax from a fresh scan's calibration lines (ftw_dmax_measure), kept on
 // the box (dmax.txt) for the landing page. Never from a replayed scan: an
 // old lamp would be dated today. Why a burst could not be measured goes
@@ -580,16 +580,20 @@ async function dmaxFrom(cal, head) {
     console.warn("Dmax not measured: " + e.message);
   }
 }
+// raw lines (whole) to the stream: begun at the first (the part's
+// calibration and faulty pixels came before its image)
+async function streamGrow(p, b) {
+  if (sv.dead) return;
   if (b && b.length) sv.pend.push(b);
   try {
     if (!sv.begun) {
       const cal = p.cal();
       if (!cal) throw new Error("no calibration before the image");
+      dmaxFrom(cal, p.head);
       await ft("streamBegin", cal, metaOf(p.head), p.faul, slideOf());
       sv.begun = 1;
       pvOk = 1;
     }
-      dmaxFrom(cal, p.head);
     while (sv.pend.length) {
       const b = sv.pend.shift();
       // its last use: moved to the worker (detached here), not copied
@@ -757,6 +761,8 @@ async function cut(name, quiet) {
   try {
     fr = framesOf(name);
     fetching(name + ": reading …");
+    // a reload at the window's end: its frames not yet written live
+    if (Object.keys(qsGet(s, name)).length) qsFollow(s, name, fr, SD.open(sdOpen(s, name)));
     w = await SD.whole(sdOpen(s, name));
     if (s !== cur) return;
     const p = w.p,
@@ -1872,7 +1878,6 @@ function stateCtrls(n) {
 }
 // one frame selected: its controls from the page's maps, then its print
 async function pick(n) {
-  sheetCache = null;
   preDrop();
   const f = frame(n);
   if (!f) return;
@@ -2463,11 +2468,14 @@ const todoFrames = () =>
         ((!landed.includes(f.n) && !unfetched.has(f.n)) || rescan.has(f.n)),
     )
     .map((f) => f.n);
+// an archive strip's tasks are archive.js's (arcRun): no share window
+// from it (archive spec 5), whatever its frames' decisions
+const archived = () => info.type === "archive";
 // each decision starts the countdown again; at its end the confirmed
 // frames not in a task go to the queue. Not while this strip's preview is
 // open (its frames still coming): its end starts the countdown
 function maybeStart() {
-  if (!frames.length || !ctl()) return;
+  if (!frames.length || !ctl() || archived()) return;
   if (pvOpen()) return;
   const todo = todoFrames();
   if (!todo.length) return;
@@ -2498,10 +2506,11 @@ function cancelStart() {
 // frames -> the queue: one task per window of their plan not yet queued
 // or landed (by name); a rescan is planned apart (its own window). Each
 // window's focus from strip.focus (ft("tasks"), ft scan --job's rule):
-// while a window sweeps (nothing saved, or a check at a higher scale),
-// the windows after it wait for its answer (ft measured one window and
-// carried the rest). One change to the queue at a time (bq); a frame no
-// longer confirmed when its turn comes stays out
+// while a window's crops are out (the peek switch on: a check, or the
+// sweep of a holder never measured), the windows after it wait for its
+// answer (ft measured one window and carried the rest). One change to
+// the queue at a time (bq); a frame no longer confirmed when its turn
+// comes stays out
 const enqueue = (todo) =>
   (bq = bq
     .then(async () => {
@@ -2532,6 +2541,7 @@ async function planFor(ns) {
 // the windows of frames ns as tasks at the queue's tail; a full queue
 // (507) keeps the frames back until a task ends
 async function postPlan(ns, re) {
+  if (archived()) return;
   if (!fmHolder)
     return st(
       "no holder id for this strip: pick it on the landing page (cannot plan)",
@@ -2543,11 +2553,6 @@ async function postPlan(ns, re) {
   for (const t of ts) {
     if (sweeping()) return;
     const fr = framesOf(t.name);
-    if (t.none) {
-      for (const n of fr) failed.add(n);
-      st("frames " + fr.join(", ") + ": " + t.none + ": not scanned", 1);
-      continue;
-    }
     if ([...tk.values()].some((j) => !j.closed && j.name === t.name)) continue;
     let name = t.name;
     if (wins.has(name)) {
@@ -2697,6 +2702,7 @@ function pull(j) {
   else if (WIN.test(j.name)) {
     const td = j.td;
     edgeFollow(j, td);
+    if (j.kind === "share") qsFollow(s, j.name, j.frames, td);
     td.done.then((ok) => {
       if (s !== cur) return;
       if (ok) return land(j.name);
@@ -2718,13 +2724,20 @@ function pull(j) {
 // or dropped: a slot free), not for any snapshot
 function watchQ() {
   if (es) es.close();
-  es = new EventSource("/api/tasks/events" + (tok ? "?token=" + tok : ""));
-  es.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)));
-  es.addEventListener("session", (e) => onSession(JSON.parse(e.data)));
-  es.addEventListener("line", (e) => {
+  const me = (es = new EventSource("/api/tasks/events" + (tok ? "?token=" + tok : "")));
+  me.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)));
+  me.addEventListener("session", (e) => onSession(JSON.parse(e.data)));
+  me.addEventListener("line", (e) => {
     const d = JSON.parse(e.data);
     onLine(d.text, d.id);
   });
+  // refused (Sancho holds one controller stream and two viewers': 503)
+  // or failed for good: a closed EventSource does not try again by
+  // itself, so this does, while it is still the page's
+  me.onerror = () => {
+    if (me.readyState === EventSource.CLOSED)
+      setTimeout(() => es === me && watchQ(), 2e3);
+  };
 }
 // the box's own troubles, on every screen
 const warn = (q) =>
@@ -2736,9 +2749,16 @@ const warn = (q) =>
   ]
     .filter((x) => x)
     .join(" · "));
+// a snapshot older than the one handled (review()'s, fetched before the
+// stream's newer one came): stale, its states gone by. Another run's
+// (Sancho started again: rev from 0, a new boot id) is never stale
+function staleQ(q) {
+  return q.boot === lastQ.boot && q.rev < lastQ.rev;
+}
 const onQueue = (q) =>
   (bq = bq
     .then(async () => {
+      if (staleQ(q)) return;
       const s = cur,
         top = Math.max(0, ...q.tasks.map((x) => x.id)),
         now = new Set(q.tasks.filter((x) => !ended(x.state)).map((x) => x.id)),
@@ -2777,6 +2797,8 @@ const onQueue = (q) =>
               for (const n of x.frames)
                 if (!landed.includes(n) && dec[n] === "confirmed")
                   failed.add(n);
+            // the job ended (another device took over first): offered
+            if (x.reason === "job ended") resumeOffer();
             continue;
           }
         }
@@ -3379,7 +3401,7 @@ function folderPut(h) {
   }));
 }
 const BROWSER_FOLDER =
-  "this browser cannot write to a folder: Firefox has no folder write API — use Chrome, Edge, or Chrome on Android";
+  "this browser cannot write to a folder: Firefox and iOS have no folder write API — use a connection, or Chrome, Edge, or Chrome on Android";
 async function outputFolder() {
   if (typeof showDirectoryPicker !== "function") throw new Error(BROWSER_FOLDER);
   let dir = null;
@@ -3461,8 +3483,8 @@ async function writeFrame(dir, base, r) {
 function dlWhere() {
   const c = quickConnId() ? quickConn() : null;
   return "write the frame's .jpg and .jpg.txt to " +
-    (c ? c.name : ss("oq") === "sheet" ? "the share sheet"
-      : ss("oq") === "folder" ? "the output folder" : "the destination chosen in Output");
+    (c ? c.name : ss("oq") === "folder" ? "the output folder"
+      : "the destination chosen in Output");
 }
 // a connection (decision 16): each file relayed through Sancho in
 // segments of at most HTTP_BODY_MAX, the first picking the free name
@@ -3474,7 +3496,9 @@ function dlWhere() {
 // final. Once an answer is lost (no reply) the retries carry again=1:
 // Sancho keeps no state, so it takes a file already holding exactly
 // that segment as the lost write (no _2 orphan, no 409 over the
-// .jpg.txt itself). UP_SEG: the tests' smaller segments too.
+// .jpg.txt itself). UP_SEG: the tests' smaller segments too. resume=tus
+// (decision 18): the first answer (a 502 too, once made) gives the
+// upload URL (up.url), which the later requests and the retries carry.
 const NO_PARTIAL = "file too large for this connection: it lacks partial PUT";
 let UP_SEG = 256 * 1024,
   UP_RETRY = null;
@@ -3501,17 +3525,19 @@ function upWait(ms, said) {
     tick();
   });
 }
-async function upSegment(c, q, body, name) {
+async function upSegment(c, q, body, name, up) {
   const waits = UP_RETRY || SD_RETRY_MS;
   let again = "";
   for (let n = 0; ; n++) {
     let r = null,
       j = {};
+    const u = up && up.url ? "&upload=" + encodeURIComponent(up.url) : "";
     try {
       r = await fetch("/api/connections/" + encodeURIComponent(c.id) +
-        "/upload" + q + again, { method: "POST", headers: H(), body });
+        "/upload" + q + u + again, { method: "POST", headers: H(), body });
       j = await r.json().catch(() => ({}));
     } catch (e) {}
+    if (up && j.upload) up.url = j.upload;
     if (r && r.ok) return j;
     if (!r) again = "&again=1";
     const busy = r && r.status === 409 && j.error === "busy";
@@ -3531,12 +3557,13 @@ async function upSegment(c, q, body, name) {
 // one file; its final name
 async function connPut(c, name, bytes, exact) {
   let at = 0;
+  const up = { url: "" };
   do {
     const q = "?name=" + encodeURIComponent(name) + "&size=" + bytes.length +
       "&offset=" + at + (exact ? "&exact=1" : "");
     st("writing " + name + " to " + c.name + " (" +
       Math.round(100 * at / bytes.length) + " %) …");
-    const j = await upSegment(c, q, bytes.subarray(at, at + UP_SEG), name);
+    const j = await upSegment(c, q, bytes.subarray(at, at + UP_SEG), name, up);
     name = j.name;
     at = j.offset;
   } while (at < bytes.length);
@@ -3561,21 +3588,379 @@ async function connWrite(c, base, r) {
   }
   return stem;
 }
-function canShareFiles() {
+// ------------------------------------------- the quick scan's live JPEGs
+// Decision 17 (output spec 2026-11-14): a quick-scan window's frames are
+// written at the session's destination while the window scans; no Write
+// press. At the window's first image lines each frame not yet written
+// gets its free name and its file opened (a folder: createWritable,
+// Chrome stages the bytes beside the file and renames on close; a
+// connection: the upload route, the header first, then segments of
+// UP_SEG with size= on the last; resume=tus: the bytes kept and sent at
+// the frame's last row) and an engine handle on the strip lane
+// (WS: it holds the streamed preview, the strip's balance). Every window
+// line then goes to every open handle, their bytes out in order. A
+// frame's last row: its end bytes, the file closed, its .jpg.txt beside
+// it. Stop or a failure: a folder's file aborted and removed; a
+// connection's partial file stays (Sancho cannot delete there), said by
+// name. Per tab (qs:<strip>:<window>) each frame's name and whether it
+// is done: a reload skips the frames written and starts the rest again
+// from the window's first line (the records replayed from OPFS) under a
+// new free name. The review's Write stays the full pipeline (_2).
+const qsKey = (s, name) => "qs:" + s + ":" + name;
+function qsGet(s, name) {
   try {
-    return typeof navigator.share === "function" && !!(navigator.canShare &&
-      navigator.canShare({ files: [new File([""], "probe.jpg",
-                                          { type: "image/jpeg" })] }));
+    return JSON.parse(ss(qsKey(s, name)) || "{}") || {};
   } catch (e) {
-    return false;
+    return {};
   }
 }
-// the one-entry share cache: the sheet needs a fresh click, the print can
-// outlast it, so the first click prints, the second shares. Keyed like
-// bcKey (and the name): a change to what the print reads prints again.
-let sheetCache = null;
-const sheetKey = (n, file) =>
-  [n, kOf(n).join(" "), turnOf(n), emOf(), eg, file].join("|");
+function qsPut(q) {
+  const o = qsGet(q.s, q.name);
+  for (const f of q.fs)
+    o[f.n] = { name: f.sink ? f.sink.name : "", done: f.done, dead: f.dead ? 1 : 0 };
+  ss(qsKey(q.s, q.name), JSON.stringify(o));
+}
+// the windows being written, by name; each frame's last word (#qsw)
+const qsOn = new Map(),
+  qsSaid = new Map();
+function qsSay(f, m, bad) {
+  qsSaid.set(f.n, [m, bad]);
+  const el = $("qsw");
+  if (!el) return;
+  const all = [...qsSaid.values()];
+  el.textContent = all.map((x) => x[0]).join(" · ");
+  el.classList.toggle("err", all.some((x) => x[1]));
+}
+// the quick scan's destination this session: {dir} or {c}
+async function qsDest() {
+  if (quickConnId()) {
+    if (!quickConn() && typeof outRefresh === "function") await outRefresh();
+    const c = quickConn();
+    if (!connOk(c)) throw new Error("connection: choose a tested one in Output");
+    if (c.resume === "none") throw new Error(c.name + ": " + QS_NO_PARTIAL);
+    return { c };
+  }
+  if (typeof showDirectoryPicker !== "function") throw new Error(BROWSER_FOLDER);
+  if (ss("oq") !== "folder") throw new Error("no quick-scan output chosen in Output");
+  return { dir: await outputFolder() };
+}
+const QS_NO_PARTIAL = "this connection can't take partial uploads; choose another";
+// a frame's .jpg in the folder: {name, where, put, close, abort}
+async function folderSink(dir, base) {
+  const name = await folderName(dir, base),
+    file = name + ".jpg",
+    said = (e) => new Error("output folder: " + file + ": " + (e.message || e.name));
+  let w = null;
+  try {
+    const fh = await dir.getFileHandle(file, { create: true });
+    w = await fh.createWritable();
+  } catch (e) {
+    await dir.removeEntry(file).catch(() => {});
+    throw said(e);
+  }
+  return {
+    name,
+    where: dir.name,
+    async put(b) {
+      try {
+        await w.write(b);
+      } catch (e) {
+        throw said(e);
+      }
+    },
+    async close(text) {
+      try {
+        await w.close();
+      } catch (e) {
+        throw said(e);
+      }
+      w = null;
+      const made = [];
+      try {
+        await folderWrite(dir, name + ".jpg.txt", new Blob([text], { type: "text/plain" }), made);
+      } catch (e) {
+        for (const f of made) await dir.removeEntry(f).catch(() => {});
+        throw new Error(e.message + " — " + file + " is written without it");
+      }
+    },
+    // no file left: the staged bytes dropped, the entry removed
+    async abort() {
+      if (w) await w.abort().catch(() => {});
+      w = null;
+      await dir.removeEntry(file).catch(() => {});
+    },
+  };
+}
+// a frame's .jpg on a connection, its header sent at once (the free name
+// comes back with it); later bytes held to UP_SEG, the last segment with
+// size=. The route cannot delete: an aborted file stays
+async function connSink(c, base, head) {
+  let file = base + ".jpg",
+    at = 0,
+    held = new Uint8Array(0);
+  const send = async (body, last) => {
+    const q = "?name=" + encodeURIComponent(file) + "&offset=" + at +
+      (last ? "&size=" + (at + body.length) : "");
+    const j = await upSegment(c, q, body, file);
+    file = j.name;
+    at = j.offset;
+  };
+  await send(head, 0);
+  return {
+    get name() {
+      return file.replace(/\.jpg$/, "");
+    },
+    where: c.name,
+    partial: 1,
+    async put(b) {
+      const g = new Uint8Array(held.length + b.length);
+      g.set(held);
+      g.set(b, held.length);
+      held = g;
+      // at least a byte kept back: the last segment carries the size
+      while (held.length > UP_SEG) {
+        await send(held.subarray(0, UP_SEG), 0);
+        held = held.slice(UP_SEG);
+      }
+    },
+    async close(text) {
+      await send(held, 1);
+      held = new Uint8Array(0);
+      const stem = file.replace(/\.jpg$/, "");
+      try {
+        await connPut(c, stem + ".jpg.txt", new TextEncoder().encode(text), true);
+      } catch (e) {
+        throw new Error(e.message + " — " + file + " is written without it");
+      }
+    },
+    async abort() {},
+  };
+}
+// resume=tus (decision 18): the upload is created with its size, so the
+// frame's compressed bytes are kept as encoded (a few MB, never the raw
+// lines) and sent at its last row, during the scan; then its .jpg.txt.
+// Nothing is there before: an abort leaves no file
+function tusSink(c, base) {
+  let file = base + ".jpg",
+    sent = 0;
+  const held = [];
+  return {
+    get name() {
+      return file.replace(/\.jpg$/, "");
+    },
+    where: c.name,
+    get partial() {
+      return sent;
+    },
+    async put(b) {
+      held.push(b.slice());
+    },
+    async close(text) {
+      const n = held.reduce((k, b) => k + b.length, 0),
+        jpg = new Uint8Array(n);
+      let at = 0;
+      for (const b of held.splice(0)) {
+        jpg.set(b, at);
+        at += b.length;
+      }
+      sent = 1;
+      file = await connPut(c, file, jpg, false);
+      const stem = file.replace(/\.jpg$/, "");
+      try {
+        await connPut(c, stem + ".jpg.txt", new TextEncoder().encode(text), true);
+      } catch (e) {
+        throw new Error(e.message + " — " + file + " is written without it");
+      }
+    },
+    async abort() {
+      held.length = 0;
+    },
+  };
+}
+// the strip lane holds the streamed preview (live, or replayed by load);
+// a preview this browser does not hold never comes
+async function pvReady(s) {
+  for (let i = 0; s === cur && !(pvOk && !sv.live); i++) {
+    if (i > 1200) throw new Error("the strip's preview is not in this browser");
+    await new Promise((y) => setTimeout(y, 100));
+  }
+  if (s !== cur) throw new Error("another strip opened");
+}
+// a window's data followed into its frames' files (frs: its frames).
+// The window's lines are kept whole in its part (p.raw, keep: true), so
+// a write behind them (a connection's segment in its retry waits, a slow
+// disk) holds no copies: the stream's lines only move q.got; one drain
+// on the chain feeds what came, QS_FEED bytes at a time, one frame's
+// MCU row band in the engine and the segment not yet answered on the
+// way out. The data stream is not paused by it: the worker writes and
+// acks each record to OPFS on its own, so Sancho's ring and its
+// no-reader timeout never wait on a write here
+const QS_FEED = 1 << 20;
+function qsFollow(s, name, frs, td) {
+  if (qsOn.has(name) || !ctl()) return;
+  const was = qsGet(s, name),
+    // written, or given up (said): not again; one begun: from its start
+    todo = frs.filter((n) => !(was[n] && (was[n].done || was[n].dead)));
+  if (!todo.length) return;
+  const q = { s, name, fs: [], dead: 0, begun: 0, chain: Promise.resolve(),
+              p: null, got: 0, fed: 0, draining: 0, halt: 0, jobs: 0 };
+  qsOn.set(name, q);
+  const run = (f) => {
+    q.jobs++;
+    q.chain = q.chain
+      .then(() => (q.dead ? null : f()))
+      .catch((e) => qsFail(q, e.message || String(e)))
+      .finally(() => q.jobs--);
+  };
+  const drain = async () => {
+    try {
+      if (!q.begun) await qsBegin(q, q.p, todo, was);
+      while (!q.dead && !q.halt && q.fed < q.got) {
+        const p = q.p,
+          n = Math.min(q.got - q.fed, Math.max(1, Math.floor(QS_FEED / p.len)));
+        // a copy: the whole raw would go with a view
+        const b = p.raw.slice(q.fed * p.len, (q.fed + n) * p.len);
+        q.fed += n;
+        await qsFeed(q, b);
+      }
+    } finally {
+      q.draining = 0;
+    }
+  };
+  td.on((e) => {
+    if (e.p && e.p.crop) return;
+    if (e.ev === "lines") {
+      q.p = e.p;
+      q.got += e.n;
+      if (q.draining) return;
+      q.draining = 1;
+      run(drain);
+    } else if (e.ev === "end") run(() => qsEnd(q));
+    else if (e.ev === "fail") {
+      const m = e.m;
+      // the lines behind not fed: the frames go at once
+      q.halt = 1;
+      q.chain = q.chain.then(() => qsFail(q, m === "closed" ? "stopped" : m));
+    }
+  });
+}
+// a strip switch (qsFail) while a frame opens: its handle and file let
+// go here, the frame said dropped there
+async function qsGone(q, f) {
+  if (!q.dead) return 0;
+  if (f.h) await wpost(WS, "jpegAbort", [], [f.h]).catch(() => {});
+  f.h = 0;
+  if (f.sink) await f.sink.abort();
+  return 1;
+}
+async function qsBegin(q, p, todo, was) {
+  q.begun = 1;
+  const cal = p.cal();
+  if (!cal) throw new Error("no calibration before the image");
+  dmaxFrom(cal, p.head);
+  const fr = framesOf(q.name),
+    ks = keysOf(q.name) || (await ft("shareKeys", fr, scanPx)),
+    mt = metaOf(p.head) + ks,
+    dest = await qsDest();
+  await pvReady(q.s);
+  for (const n of todo) {
+    if (q.dead) return;
+    const f = { n, h: 0, sink: null, of: 0, done: 0 };
+    q.fs.push(f);
+    const r = await wpost(WS, "jpegBegin", [], [n, cal, mt, p.faul, null]),
+      head = new Uint8Array(r.jpg);
+    f.h = r.handle;
+    if (await qsGone(q, f)) return;
+    const base = nm[n] || autoName(n);
+    if (dest.dir) {
+      f.sink = await folderSink(dest.dir, base);
+      if (await qsGone(q, f)) return;
+      await f.sink.put(head);
+      if (await qsGone(q, f)) return;
+      // a reload's leftover: the old page's empty entry
+      const old = was[n] && was[n].name;
+      if (old && old !== f.sink.name)
+        try {
+          const g = await (await dest.dir.getFileHandle(old + ".jpg")).getFile();
+          if (!g.size) await dest.dir.removeEntry(old + ".jpg");
+        } catch (e) {}
+    } else if (dest.c.resume === "tus") {
+      f.sink = tusSink(dest.c, base);
+      await f.sink.put(head);
+    } else {
+      f.sink = await connSink(dest.c, base, head);
+      if (await qsGone(q, f)) return;
+    }
+    qsPut(q);
+    qsSay(f, "writing " + f.sink.name + ".jpg 0 %");
+  }
+}
+async function qsFeed(q, b) {
+  const open = q.fs.filter((f) => f.h);
+  if (!open.length) return;
+  const r = await wpost(WS, "jpegFeed", [], [open.map((f) => f.h), b]);
+  for (const [i, f] of open.entries()) {
+    const o = r.out[i];
+    // dropped meanwhile (a strip switch, or a write before it)
+    if (f.dead) continue;
+    try {
+      if (o.err) throw new Error(o.err);
+      // the rows still to come before the frame's first: its height
+      f.of = Math.max(f.of, o.left);
+      if (o.jpg.length) await f.sink.put(o.jpg);
+      if (!o.left) await qsClose(q, f);
+      else
+        qsSay(f, "writing " + f.sink.name + ".jpg " +
+          Math.floor((100 * (f.of - o.left)) / f.of) + " %");
+    } catch (e) {
+      await qsDrop(q, f, e.message || String(e));
+    }
+  }
+}
+async function qsClose(q, f) {
+  const h = f.h;
+  f.h = 0;
+  const r = await wpost(WS, "jpegEnd", [], [h]);
+  await f.sink.put(new Uint8Array(r.jpg));
+  await f.sink.close(r.text);
+  f.done = 1;
+  qsPut(q);
+  qsSay(f, "wrote " + f.sink.name + ".jpg to " + f.sink.where);
+}
+// one frame let go: its handle, its file (a folder's removed; a
+// connection's partial one stays), said
+async function qsDrop(q, f, why) {
+  if (f.done || f.dead) return;
+  f.dead = 1;
+  if (f.h) await wpost(WS, "jpegAbort", [], [f.h]).catch(() => {});
+  f.h = 0;
+  qsPut(q);
+  if (!f.sink) return qsSay(f, "frame " + f.n + ": " + why, 1);
+  await f.sink.abort();
+  qsSay(f, "frame " + f.n + ": " + why + (f.sink.partial
+    ? " — the partial " + f.sink.name + ".jpg stays on " + f.sink.where
+    : ": " + f.sink.name + ".jpg not kept"), 1);
+}
+// the window's data ended: a frame still open did not get its last row
+async function qsEnd(q) {
+  for (const f of q.fs)
+    if (f.h) await qsDrop(q, f, "the window ended before its last row");
+  qsOn.delete(q.name);
+}
+async function qsFail(q, why) {
+  if (q.dead) return;
+  q.dead = 1;
+  qsOn.delete(q.name);
+  if (!q.fs.length) {
+    const el = $("qsw");
+    if (el && why !== "stopped") {
+      el.textContent = framesOf(q.name).join(", ") + ": not written live: " + why;
+      el.classList.add("err");
+    }
+    return;
+  }
+  for (const f of q.fs) await qsDrop(q, f, why);
+}
 // one write at a time: a second tap while one runs would pick the same
 // free name and overwrite the first copy
 let writing = false;
@@ -3617,31 +4002,9 @@ async function writeOnce(n) {
       st("wrote " + wrote + ".jpg and " + wrote + ".jpg.txt to the output folder");
       return;
     }
-    if (ss("oq") !== "sheet" || !canShareFiles())
-      throw new Error(BROWSER_FOLDER);
-    // no directory API: share from the cache on this click, so the
-    // activation is fresh; the first click below prints and caches
-    // the key as the print is asked: an edit during it makes it stale
-    const key = sheetKey(n, file);
-    if (sheetCache && sheetCache.key === key) {
-      const pair = sheetCache;
-      sheetCache = null;
-      await navigator.share({ files: [pair.jpg, pair.txt], title: pair.file });
-      st("sent to the share sheet");
-      return;
-    }
-    st("printing frame " + n + " …");
-    const r = await ft("jpeg", n);
-    sheetCache = {
-      key,
-      file,
-      jpg: new File([r.jpg], file + ".jpg", { type: "image/jpeg" }),
-      txt: new File([r.text], file + ".jpg.txt", { type: "text/plain" }),
-    };
-    st("printed: tap again to share");
+    throw new Error(BROWSER_FOLDER);
   } catch (e) {
-    sheetCache = null;
-    st(e.name === "AbortError" ? "share sheet: cancelled" : e.message, 1);
+    st(e.message, 1);
   }
 }
 

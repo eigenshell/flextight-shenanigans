@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A task's scan data, pulled from Sancho and kept in this browser: the box
-// keeps none. GET /api/tasks/<id>/data?from=<n> streams records
+// keeps none. The data socket (wss://<box>/api/data, Sancho's
+// data_socket.h) carries a task's records, one binary message each:
 // [u8 type][u32 index][u32 length][bytes] (little-endian; index one count
-// over the whole task, from the first >= n, open while records come);
-// each is appended to its task's OPFS file (strips/<strip>/<name>@<id>.rec)
-// and, once flushed, acked (POST /api/tasks/<id>/ack?record=<n>: those
-// below n are safe here). A reload replays the file (a torn tail cut
-// off) and goes on from its count: no record lost, none twice.
+// over the whole task), from the first >= n once the page says "hello
+// <token>" and "open <id> <n>"; each is appended to its task's OPFS file
+// (strips/<strip>/<name>@<id>.rec) and, once flushed, acked ("ack <id>
+// <n>": those below n are safe here). A reload replays the file (a torn
+// tail cut off) and goes on from its count: no record lost, none twice.
 // index.html loads it deferred; as a worker (new Worker("stream.js")) it
-// is the file side: fetch, parse, OPFS, acks. The page side (SD) hands
+// is the file side: socket, parse, OPFS, acks. The page side (SD) hands
 // each task's records to the review: per part (a HEADER starts one: crop=k
 // a focus crop, else the window or preview) its .txt, .cal, .faul and
 // image lines as they come.
@@ -17,9 +18,9 @@ const REC = { HEAD: 1, CAL: 2, FAUL: 3, IMAGE: 4, END: 5, ERROR: 6 },
   // the page's word for a strip whose data another browser holds
   SD_MISSING = "scan data is on another browser: rescan",
   SD_TORN = "scan data incomplete in this browser: rescan",
-  // a broken or empty data stream tried again after these waits (about 9
-  // min, under Sancho's SC_DATA_READER_TIMEOUT_MS of 11); records coming
-  // start them over. 409 (archive) and 410 (gone) are final
+  // a broken data socket tried again after these waits (about 9 min,
+  // under Sancho's SC_DATA_READER_TIMEOUT_MS of 11); records coming start
+  // them over. Closed 4409 (archive) or 4410 (gone): final
   SD_RETRY_MS = [1e3, 2e3, 5e3, 1e4, 2e4, 3e4, 6e4, 6e4, 12e4, 24e4];
 
 // records out of bytes as they come (any chunking): on(type, index, body,
@@ -94,6 +95,19 @@ function sdWorker() {
     locks = new Map(),
     sleep = (ms) => new Promise((y) => setTimeout(y, ms)),
     nm = (s) => encodeURIComponent(s);
+  // the data socket: one at a time in this tab (Sancho holds one per
+  // controller, its ring one task's records): a pull waits its turn,
+  // free() hands it on
+  let turn = Promise.resolve();
+  const takeTurn = () => {
+      let free;
+      const mine = new Promise((y) => (free = y)),
+        before = turn;
+      turn = before.then(() => mine);
+      return before.then(() => free);
+    },
+    sockUrl = () =>
+      (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/data";
   self.onmessage = (e) => {
     const m = e.data;
     if (m.op === "open") {
@@ -113,8 +127,7 @@ function sdWorker() {
   async function run(m) {
     if (dead.delete(m.k)) return;
     const o = { stop: 0, ab: null, wake: null },
-      k = m.k,
-      H = m.tok ? { "X-Sancho-Token": m.tok } : {};
+      k = m.k;
     runs.set(k, o);
     let h = null,
       ended = 0;
@@ -200,122 +213,114 @@ function sdWorker() {
       if (o.stop) return say("close", { ended });
       if (good < size) h.truncate(good);
       h.flush();
-      // the rest from the box: written, flushed, then acked (a batch at
-      // a time: every 32 records, 32 KB or 250 ms; Sancho's ring holds
-      // 256 KB, as few as 5 wide lines). A batch held back is acked by a
-      // timer: nothing more comes while the ring is full
-      let acked = -1,
-        ackGood = 0,
-        ackAt = 0,
-        ackT = 0;
-      const ack = (force) => {
-        if (next === acked) return;
-        const wait = 250 - (Date.now() - ackAt);
-        if (!force && next - acked < 32 && good - ackGood < 32768 && wait > 0) {
-          if (!ackT)
-            ackT = setTimeout(() => {
-              ackT = 0;
-              if (h && runs.get(k) === o) ack(1);
-            }, wait);
-          return;
-        }
-        clearTimeout(ackT);
-        ackT = 0;
-        h.flush();
-        acked = next;
-        ackGood = good;
-        ackAt = Date.now();
-        fetch("/api/tasks/" + m.id + "/ack?record=" + next, {
-          method: "POST",
-          headers: H,
-        }).catch(() => {});
-      };
-      const hdr = new Uint8Array(9),
-        hv = new DataView(hdr.buffer);
+      // the rest from the box over the data socket (one at a time in
+      // this tab: takeTurn): hello, open from next, each record written
+      // as it comes; once the messages in hand are written (one turn of
+      // the event loop) flushed and acked ("ack <id> <n>"). Sancho's
+      // ring holds 256 KB unacked, as few as 5 wide lines
       let gap = 0;
-      if (!ended && m.live && m.id) {
-        ack(1);
-        const waits = m.retry || SD_RETRY_MS;
-        for (let tries = 0, why = ""; !o.stop && !ended; ) {
-          let got = 0;
-          try {
-            o.ab = new AbortController();
-            const r = await fetch(
-              "/api/tasks/" + m.id + "/data?from=" + next,
-              { headers: H, signal: o.ab.signal },
-            );
-            // refused for good (its records gone, no stream for its
-            // kind): said; any other refusal is tried again
-            if (r.status === 409 || r.status === 410) {
-              say("gone", { status: r.status });
-              break;
+      // one socket's life; resolves {code, why, got} once it closed
+      const pull = () =>
+        new Promise((done) => {
+          const s = new WebSocket(sockUrl());
+          let got = 0,
+            turnT = 0;
+          s.binaryType = "arraybuffer";
+          const settle = () => {
+            turnT = 0;
+            h.flush();
+            if (s.readyState === WebSocket.OPEN) {
+              s.send("ack " + m.id + " " + next);
+              // the task's last record written and acked, or a gap:
+              // this socket is done
+              if (ended || gap) s.close(1000);
             }
-            if (!r.ok) throw new Error(r.status + " " + r.statusText);
-            // a record torn by a broken connection is dropped: the next
-            // GET starts at it again
-            const P2 = recParser((t, i, d) => {
-              if (i < next || gap) return;
-              // records the box no longer holds (acked by another page):
-              // this copy cannot be whole
-              if (i > next) {
-                gap = 1;
-                return;
-              }
-              hv.setUint8(0, t);
-              hv.setUint32(1, i, true);
-              hv.setUint32(5, d.length, true);
-              h.write(hdr, { at: good });
-              h.write(d, { at: good + 9 });
-              good += 9 + d.length;
+            send();
+          };
+          s.onopen = () => {
+            s.send("hello " + m.tok);
+            s.send("open " + m.id + " " + next);
+          };
+          s.onmessage = (e) => {
+            if (typeof e.data === "string" || ended || gap) return;
+            const v = new Uint8Array(e.data);
+            if (v.length < 9) return;
+            const dv = new DataView(e.data),
+              t = dv.getUint8(0),
+              i = dv.getUint32(1, true),
+              n = dv.getUint32(5, true);
+            if (i < next || v.length !== 9 + n) return;
+            // records the box no longer holds (acked by another page):
+            // this copy cannot be whole
+            if (i > next) gap = 1;
+            else {
+              h.write(v, { at: good });
+              good += v.length;
               next = i + 1;
               got++;
-              give(t, i, d);
-            });
-            const rd = r.body.getReader();
-            while (!ended && !gap) {
-              const { done, value } = await rd.read();
-              if (done) break;
-              P2(value);
-              send();
-              ack(ended);
+              give(t, i, v.subarray(9));
             }
-            if (ended || gap) rd.cancel().catch(() => {});
+            if (!turnT) turnT = setTimeout(settle, 0);
+          };
+          // its end, once: closed, or let go (the close handshake not
+          // waited for: the file's handle is free at once, for the page
+          // that took over)
+          const end = (code, why) => {
+            if (turnT) {
+              clearTimeout(turnT);
+              settle();
+            }
+            s.onmessage = s.onclose = null;
+            o.ab = null;
+            done({ code, why, got });
+          };
+          o.ab = { abort: () => (s.close(1000), end(1000, "closed")) };
+          s.onclose = (e) => end(e.code, e.reason || "closed (" + e.code + ")");
+        });
+      if (!ended && m.live && m.id) {
+        const waits = m.retry || SD_RETRY_MS,
+          free = await takeTurn();
+        try {
+          for (let tries = 0; !o.stop && !ended; ) {
+            const r = await pull();
+            if (o.stop || ended) break;
             if (gap) {
               say("gone", { gap: next });
               break;
             }
-          } catch (e) {
-            if (o.stop) break;
-            why = (e && e.message) || String(e);
-          }
-          ack(1);
-          if (ended || o.stop) break;
-          // records came: the waits start over
-          if (got) {
-            if (tries) say("resumed");
-            tries = 0;
-          }
-          // every wait gone through: given up (said; the page stops the
-          // task)
-          if (tries >= waits.length) {
-            say("lost", {
-              out: 1,
-              m: "data stream lost at " + (good / 1048576).toFixed(0) + " MB after " +
-                tries + " retries: " + (why || "no data"),
+            // refused for good (its records gone: 4410; no stream for
+            // its kind: 4409); any other close is tried again
+            if (r.code === 4409 || r.code === 4410) {
+              say("gone", { status: r.code - 4000 });
+              break;
+            }
+            // records came: the waits start over
+            if (r.got) {
+              if (tries) say("resumed");
+              tries = 0;
+            }
+            // every wait gone through: given up (said; the page stops
+            // the task)
+            if (tries >= waits.length) {
+              say("lost", {
+                out: 1,
+                m: "data stream lost at " + (good / 1048576).toFixed(0) + " MB after " +
+                  tries + " retries: " + r.why,
+              });
+              break;
+            }
+            const ms = waits[tries++];
+            say("retry", { n: tries, of: waits.length, ms, why: r.why });
+            await new Promise((y) => {
+              o.wake = y;
+              setTimeout(y, ms);
             });
-            break;
+            o.wake = null;
           }
-          const ms = waits[tries++];
-          say("retry", { n: tries, of: waits.length, ms, why: why || "no data" });
-          why = "";
-          await new Promise((y) => {
-            o.wake = y;
-            setTimeout(y, ms);
-          });
-          o.wake = null;
+        } finally {
+          free();
         }
       }
-      clearTimeout(ackT);
       if (!o.stop) say("close", { ended });
       // nothing came: no file left (a later open says it is missing)
       if (!good) {

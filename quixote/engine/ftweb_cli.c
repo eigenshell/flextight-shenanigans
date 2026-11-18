@@ -22,6 +22,16 @@
  * then <base>.raw fed N lines a call (0: 1..400 lines, from a fixed
  * seed), as the live bar reads it; one line per call that sealed frames
  * ("feed <lines in>: <json>"), "end: <json>", then the base job's text.
+ *   ftweb_cli --quick <base> --print strip.print [--chunk N] -o outdir
+ *             window.raw...
+ *
+ * The quick scan's JPEGs written while the windows scan: the preview
+ * <base> streamed whole (as --stream), then for each window every
+ * share_frame of its .txt begun (ftw_jpeg_begin) and its lines fed N a
+ * call (0: 1..400, from a fixed seed) to every open frame, each ended
+ * when it has its rows: outdir/quick_frameNN.jpg and .jpg.txt; one line
+ * per frame, "quick NN: <pieces> <bytes>".
+ *
  *   ftweb_cli --resolutions [--lens focus.txt] [--dmax dmax.txt] ppi...
  *
  * ftw_resolutions' JSON for those ppi, on that lens and those
@@ -194,6 +204,160 @@ out:
 static int said(ftw* w) {
   fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
   return 1;
+}
+
+/* a quick JPEG being written: its file and how many pieces came */
+typedef struct {
+  int frame, handle, left;
+  FILE* file;
+  long pieces, bytes;
+} quick_frame;
+
+/* the engine's out onto the frame's file; 1 when it cannot be written */
+static int quick_take(ftw* w, quick_frame* q) {
+  size_t n = ftw_out_len(w);
+  if(n && fwrite(ftw_out(w), 1, n, q->file) != n) return 1;
+  q->pieces += n > 0;
+  q->bytes += (long)n;
+  return 0;
+}
+
+/* the frame's last bytes and its .txt; the file closed */
+static int quick_end(ftw* w, quick_frame* q, const char* outdir) {
+  char path[1024];
+  int bad = ftw_jpeg_end(w, q->handle) < 0;
+  if(bad) fprintf(stderr, "ftweb_cli: frame %d: %s\n", q->frame, ftw_error(w));
+  bad = bad || quick_take(w, q);
+  if(fclose(q->file)) bad = 1;
+  q->file = NULL;
+  if(bad) return 1;
+  snprintf(path, sizeof path, "%s/quick_frame%02d.jpg.txt", outdir, q->frame);
+  if(save(path, ftw_text(w), strlen(ftw_text(w)))) return 1;
+  printf("quick %02d: %ld %ld\n", q->frame, q->pieces, q->bytes);
+  return 0;
+}
+
+/* one window's frames, its lines fed chunk at a time */
+static int quick_window(ftw* w, const char* win, int chunk,
+                        const char* outdir) {
+  char path[1024];
+  quick_frame q[64];
+  size_t nr, nc, nm, nfa = 0, at = 0, row;
+  unsigned char* raw = load(win, &nr);
+  void *cal, *meta, *faul;
+  char* text = NULL;
+  const char* t;
+  unsigned seed = 1;
+  int n = 0, i, rc = 1, px;
+  snprintf(path, sizeof path, "%s.cal", win);
+  cal = load(path, &nc);
+  snprintf(path, sizeof path, "%s.txt", win);
+  meta = load(path, &nm);
+  snprintf(path, sizeof path, "%s.faul", win);
+  faul = load(path, &nfa);
+  if(!raw || !cal || !meta) {
+    fprintf(stderr, "ftweb_cli: %s: cannot read\n", win);
+    goto out;
+  }
+  /* the .txt's px= and share_frame= lines, read from a copy with a
+   * newline before and a NUL after */
+  text = malloc(nm + 2);
+  if(!text) goto out;
+  text[0] = '\n';
+  memcpy(text + 1, meta, nm);
+  text[nm + 1] = 0;
+  t = strstr(text, "\npx=");
+  px = t ? atoi(t + 4) : 0;
+  row = (size_t)px * 6;
+  for(t = text; (t = strstr(t, "\nshare_frame=")) != NULL && n < 64; t++) {
+    q[n].frame = atoi(t + 13);
+    q[n].pieces = q[n].bytes = 0;
+    q[n].handle =
+      ftw_jpeg_begin(w, q[n].frame, cal, nc, faul, nfa, meta, nm, NULL, 0);
+    if(q[n].handle < 0) {
+      said(w);
+      goto out;
+    }
+    snprintf(path, sizeof path, "%s/quick_frame%02d.jpg", outdir, q[n].frame);
+    q[n].file = fopen(path, "wb");
+    q[n].left = 1;
+    n++;
+    if(!q[n - 1].file || quick_take(w, &q[n - 1])) {
+      fprintf(stderr, "ftweb_cli: cannot write %s\n", path);
+      goto out;
+    }
+  }
+  while(row && at + row <= nr) {
+    size_t k = (size_t)chunk;
+    if(!k) {
+      seed = seed * 1103515245u + 12345u;
+      k = 1 + (seed >> 16) % 400;
+    }
+    k *= row;
+    if(at + k > nr) k = (nr - at) / row * row;
+    for(i = 0; i < n; i++) {
+      if(!q[i].file) continue;
+      q[i].left =
+        ftw_jpeg_lines(w, q[i].handle, (const unsigned short*)(raw + at), k);
+      if(q[i].left < 0) {
+        said(w);
+        goto out;
+      }
+      if(quick_take(w, &q[i])) goto out;
+      if(q[i].left == 0 && quick_end(w, &q[i], outdir)) goto out;
+    }
+    at += k;
+  }
+  /* the scan ended: a frame still short fails its end */
+  for(i = 0; i < n; i++) {
+    if(q[i].file && quick_end(w, &q[i], outdir)) goto out;
+  }
+  rc = 0;
+out:
+  for(i = 0; i < n; i++) {
+    if(q[i].file) fclose(q[i].file);
+  }
+  free(text);
+  free(raw);
+  free(cal);
+  free(meta);
+  free(faul);
+  return rc;
+}
+
+/* --quick: the preview streamed (silently), then each window */
+static int quick_scan(ftw* w, const char* base, int chunk, const char* outdir,
+                      int nw, const char** wins) {
+  char path[1024];
+  size_t nr, nc, nm, nf = 0, row = (size_t)ftw_preview_px() * 6;
+  unsigned char* raw;
+  void *cal, *meta, *faul;
+  int i, rc = 1;
+  snprintf(path, sizeof path, "%s.raw", base);
+  raw = load(path, &nr);
+  snprintf(path, sizeof path, "%s.raw.cal", base);
+  cal = load(path, &nc);
+  snprintf(path, sizeof path, "%s.raw.txt", base);
+  meta = load(path, &nm);
+  snprintf(path, sizeof path, "%s.raw.faul", base);
+  faul = load(path, &nf);
+  if(!raw || !cal || !meta) {
+    fprintf(stderr, "ftweb_cli: %s: files missing\n", base);
+  } else if(ftw_stream_begin(w, cal, nc, faul, nf, meta, nm, 0) ||
+            ftw_stream_feed(w, (const unsigned short*)raw, nr / row * row) <
+              0 ||
+            ftw_stream_end(w) < 0) {
+    said(w);
+  } else {
+    rc = 0;
+  }
+  for(i = 0; rc == 0 && i < nw; i++)
+    rc = quick_window(w, wins[i], chunk, outdir);
+  free(raw);
+  free(cal);
+  free(meta);
+  free(faul);
+  return rc;
 }
 
 /* a file's text into an engine call; 1 when it cannot be read */
@@ -419,6 +583,8 @@ static void usage(void) {
           " bin\n"
           "       ftweb_cli --stream <base> [--chunk N] [--slide]"
           "\n"
+          "       ftweb_cli --quick <base> --print strip.print [--chunk N]"
+          " -o outdir window.raw...\n"
           "       ftweb_cli --resolutions [--lens focus.txt]"
           " [--dmax dmax.txt] ppi...\n"
           "       ftweb_cli --dmax dmax.txt ppi\n"
@@ -542,7 +708,7 @@ static int edit(ftw* w, int argc, char** argv) {
 
 int main(int argc, char** argv) {
   const char *print = NULL, *job = NULL, *outdir = NULL, *lens = NULL;
-  const char* strm = NULL;
+  const char *strm = NULL, *quick = NULL;
   int chunk = 0, slide = 0;
   double dof_scale = 0;
   int dof_bin = 0, dof = 0;
@@ -667,6 +833,8 @@ int main(int argc, char** argv) {
       dof_bin = atoi(argv[++i]);
     } else if(strcmp(argv[i], "--stream") == 0 && i + 1 < argc)
       strm = argv[++i];
+    else if(strcmp(argv[i], "--quick") == 0 && i + 1 < argc)
+      quick = argv[++i];
     else if(strcmp(argv[i], "--chunk") == 0 && i + 1 < argc)
       chunk = atoi(argv[++i]);
     else if(strcmp(argv[i], "--slide") == 0)
@@ -727,6 +895,10 @@ int main(int argc, char** argv) {
       }
       free(t);
     }
+  }
+  if(quick) {
+    rc = quick_scan(w, quick, chunk < 0 ? 0 : chunk, outdir, nw, wins);
+    goto out;
   }
   for(i = 0; i < nw; i++) {
     size_t nr, nc, nm, nfa = 0;

@@ -306,6 +306,40 @@ const ops = {
        JSON.parse(text())));
   },
   jpeg: f =>(ok(X.ftw_jpeg(w, f)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
+  // the quick scan's JPEG while its window scans (decision 17), one
+  // handle per frame, several open at once. begin: frame, the window's
+  // .cal (bytes), .txt, .faul and defects (or null) -> {handle, jpg: its
+  // first bytes}. lines: whole raw lines (bytes), every line from the
+  // window's first, the same to every open handle -> {left: the frame's
+  // rows still to come (0: end it), jpg: the bytes they made}. end ->
+  // {jpg: the last bytes, text: the .jpg.txt}; abort lets a handle go.
+  jpegBegin(frame, cal, meta, faul, defects) {
+    return withPut([cal, meta, faul || null, defects || null], (pc, pm, pf, pd) => {
+      const handle = ok(X.ftw_jpeg_begin(w, frame, pc, cal.length, pf, faul ? faul.length : 0,
+                                         pm, enc.encode(meta).length, pd,
+                                         defects ? enc.encode(defects).length : 0));
+      return { handle, jpg: out() };
+    });
+  },
+  jpegLines: (handle, raw) => withPut([raw], p => {
+    const left = ok(X.ftw_jpeg_lines(w, handle, p, raw.length));
+    return { left, jpg: out() };
+  }),
+  // the same raw lines to several handles, put in the heap once ->
+  // {out: [{left, jpg} | {err}]} in handles' order (one handle's refusal
+  // is its own)
+  jpegFeed: (handles, raw) => withPut([raw], p => ({
+    out: handles.map(h => {
+      try {
+        const left = ok(X.ftw_jpeg_lines(w, h, p, raw.length));
+        return { left, jpg: out() };
+      } catch (e) {
+        return { err: String(e && e.message || e) };
+      }
+    }),
+  })),
+  jpegEnd: handle => (ok(X.ftw_jpeg_end(w, handle)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
+  jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
   zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
   // archive mode: the missing 6300 blocks' sweeps and the estimate; then
   // one task per frame (film bw|colour, conn: the saved connection id,
@@ -325,7 +359,7 @@ const ops = {
 // the worker yields (a message to itself), so calls posted meanwhile are
 // queued, and sorted, before the next one starts
 const HEAVY = new Set(["cut", "measure", "bandRatio", "regionSharp", "stripPrint",
-                       "streamFeed"]);
+                       "streamFeed", "jpegLines", "jpegFeed"]);
 const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation", "name",
                       "printText", "printState", "display", "previewPrint",
                       "previewDisplay", "previewPx"]);

@@ -51,8 +51,14 @@ int task_append_file(const char* path, const char* b, size_t n);
  * localtime_r). 0, or -1 (out zeroed). */
 int task_local_time(time_t when, struct tm* out);
 
-/* Makes the event lock ready (before any thread uses the events). */
-void task_init(void);
+/* Makes the event lock ready (before any thread uses the events).
+ * boot: this run's id, sent next to rev in the queue and session
+ * events (rev starts again at 0 when ftwebd starts again: a page tells
+ * a new run's events from stale ones by it). */
+void task_init(uint32_t boot);
+
+/* This run's id (task_init). */
+uint32_t task_boot(void);
 
 /* A line of task id (0: none, ftwebd's own) as an event "line":
  * {"id":N,"text":"..."}. Returns its number. */

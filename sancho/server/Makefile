@@ -11,7 +11,7 @@ include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
 SRC = ftwebd.c http.c task.c body.c outputs.c scanner.c control.c focusmap.c \
-	target.c net.c tls.c
+	target.c net.c tls.c ws.c caps.c data_socket.c
 # TLS for https targets (output spec 4) and ftwebd's own https (tls.c):
 # mbedTLS 3.6 (Debian trixie, the pico-sdk) or 4.x (net.c and tls.c
 # guard the RNG). Another install:
@@ -49,6 +49,11 @@ test/test_tls: test/test_tls.c tls.c tls.h http.c http.h
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_tls.c \
 		tls.c http.c $(TLS_LIBS) -pthread
 
+# the WebSocket codec (ws.c) on its own: RFC 6455's vectors, refusals
+test/test_ws: test/test_ws.c ws.c ws.h
+	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_ws.c \
+		ws.c $(TLS_LIBS)
+
 # the whole-file writes (task.c) on their own
 test/test_task: test/test_task.c task.c task.h body.c http.c $(LIBSANCHO) \
 		$(LIBFT)/libft.a
@@ -74,14 +79,26 @@ test/test_upload: test/test_upload.c target.c target.h task.c body.c http.c \
 		-o $@ test/test_upload.c target.c task.c body.c http.c net.c tls.c \
 		$(LIBS)
 
+# the pool of long-lived connections (caps.c) on its own
+test/test_caps: test/test_caps.c caps.c caps.h $(LIBSANCHO)
+	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_caps.c caps.c \
+		$(LIBSANCHO) -pthread
+
+# the request head and the plain receive that does not wait (http.c)
+test/test_http: test/test_http.c http.c http.h
+	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c
+
 test: test/test_body test/test_task test/test_net test/test_target \
-		test/test_tls test/test_upload
+		test/test_tls test/test_ws test/test_upload test/test_caps test/test_http
 	./test/test_body
 	./test/test_task
 	./test/test_net
 	./test/test_target
 	./test/test_tls
+	./test/test_ws
 	./test/test_upload
+	./test/test_caps
+	./test/test_http
 
 $(LIBSANCHO): FORCE
 	$(MAKE) -C $(SANCHO) libsancho.a
@@ -91,7 +108,8 @@ $(LIBFT)/libft.a: FORCE
 
 clean:
 	rm -f ftwebd ftwebd_fake test/test_body test/test_task test/test_net \
-		test/test_target test/test_tls test/test_upload
+		test/test_target test/test_tls test/test_ws test/test_upload \
+		test/test_caps test/test_http
 
 FORCE:
 .PHONY: all test clean FORCE

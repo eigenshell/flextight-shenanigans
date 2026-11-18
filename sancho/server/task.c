@@ -56,6 +56,8 @@ static struct {
   sc_lock lock;
   /* the newest event's number */
   uint64_t top;
+  /* this run's id (task_init) */
+  uint32_t boot;
   /* the lines, oldest at first; count of them */
   line_event lines[TASK_RING];
   uint32_t first, count;
@@ -207,11 +209,14 @@ int task_local_time(time_t when, struct tm* out) {
   return 0;
 }
 
-void task_init(void) {
+void task_init(uint32_t boot) {
   sc_lock_init(&T.lock);
+  T.boot = boot;
   T.queue.data = g_queue_data;
   T.session.data = g_session_data;
 }
+
+uint32_t task_boot(void) { return T.boot; }
 
 uint64_t task_event_line(uint32_t id, const char* text) {
   char cut[TASK_LINE_MAX];
@@ -243,10 +248,11 @@ uint64_t task_event_queue(const sc_task_status* tasks, uint32_t count,
                           const sc_queue_status* status) {
   sc_lock_take(&T.lock);
   T.top++;
-  if(body_write_snapshot(T.top, tasks, count, status, T.queue.data,
+  if(body_write_snapshot(T.top, T.boot, tasks, count, status, T.queue.data,
                          BODY_SNAPSHOT_MAX) < 0) {
     /* cannot happen: BODY_SNAPSHOT_MAX holds every slot at its longest */
-    snprintf(T.queue.data, BODY_SNAPSHOT_MAX, "{\"rev\":%" PRIu64 "}", T.top);
+    snprintf(T.queue.data, BODY_SNAPSHOT_MAX,
+             "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32 "}", T.top, T.boot);
   }
   T.queue.number = T.top;
   uint64_t number = T.top;
@@ -258,7 +264,7 @@ uint64_t task_event_queue(const sc_task_status* tasks, uint32_t count,
 uint64_t task_event_session(bool has_controller, uint32_t epoch) {
   sc_lock_take(&T.lock);
   T.top++;
-  body_write_session(T.top, has_controller, epoch, T.session.data,
+  body_write_session(T.top, T.boot, has_controller, epoch, T.session.data,
                      SESSION_DATA_MAX);
   T.session.number = T.top;
   uint64_t number = T.top;
@@ -338,6 +344,9 @@ long task_events_read(uint64_t* since, char* out, size_t capacity,
     return -1;
   }
   size_t length = 0;
+  /* since past the newest: a number of an earlier run (ftwebd started
+   * again, rev from 0): the stream starts fresh */
+  if(*since > T.top) *since = TASK_EVENTS_FRESH;
   if(*since == TASK_EVENTS_FRESH) {
     /* the latest queue and session events, in their order; the lines
      * before now are not sent */

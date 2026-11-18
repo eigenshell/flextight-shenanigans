@@ -68,8 +68,8 @@ int main(void) {
   CHECK(sc_target_merge(&t, longer, strlen(longer), &m, r) == -1);
   CHECK(strcmp(r, "user: too long") == 0);
   /* the file: resume words, unknown words refused */
-  const char* words[] = {"untested", "none", "content-range"};
-  for(int i = 0; i < 3; i++) {
+  const char* words[] = {"untested", "none", "content-range", "tus"};
+  for(int i = 0; i < 4; i++) {
     CHECK(strcmp(sc_target_resume_word((sc_resume_dialect)i), words[i]) == 0);
     snprintf(text, sizeof text, "url=\nuser=\npassword=\nresume=%s\n",
              words[i]);

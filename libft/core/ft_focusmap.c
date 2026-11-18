@@ -984,11 +984,32 @@ const ft_focusmap_trust* ft_find_focusmap_trust(const ft_focusmap* map,
   return is_found ? &map->trusts[at] : NULL;
 }
 
+/* holder's measured bucket nearest bucket (|scale difference|; a tie:
+ * the lower, the first met in key order); NULL: holder never measured */
+static const ft_focusmap_trust* find_nearest(const ft_focusmap* map,
+                                             const char* holder,
+                                             int32_t bucket) {
+  const ft_focusmap_trust* nearest = NULL;
+  int64_t best = 0;
+  if(holder == NULL) return NULL;
+  for(uint32_t at = 0; at < map->trust_count; at++) {
+    const ft_focusmap_trust* t = &map->trusts[at];
+    if(!t->has_offset || strcmp(t->holder, holder) != 0) continue;
+    int64_t distance = (int64_t)t->bucket - bucket;
+    if(distance < 0) distance = -distance;
+    if(nearest == NULL || distance < best) {
+      nearest = t;
+      best = distance;
+    }
+  }
+  return nearest;
+}
+
 uint32_t ft_plan_focusmap(const ft_focusmap* map, const char* holder,
                           int32_t bucket, bool is_peek, int64_t* centre) {
-  const ft_focusmap_trust* trust = ft_find_focusmap_trust(map, holder, bucket);
+  const ft_focusmap_trust* trust = find_nearest(map, holder, bucket);
   *centre = 0;
-  if(trust == NULL || !trust->has_offset) return FT_FOCUSMAP_SWEEP_CROPS;
+  if(trust == NULL) return is_peek ? FT_FOCUSMAP_SWEEP_CROPS : 0;
   *centre = trust->offset;
   return is_peek ? FT_FOCUSMAP_CHECK_CROPS : 0;
 }
