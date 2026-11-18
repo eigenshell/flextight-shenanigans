@@ -13,7 +13,14 @@
 #define HEADER_BYTES 8
 #define ENTRY_BYTES 12
 /* field types */
-enum { BYTE = 1, ASCII = 2, SHORT = 3, LONG = 4, RATIONAL = 5, SRATIONAL = 10 };
+enum {
+  TIFF_BYTE = 1,
+  TIFF_ASCII = 2,
+  TIFF_SHORT = 3,
+  TIFF_LONG = 4,
+  TIFF_RATIONAL = 5,
+  TIFF_SRATIONAL = 10
+};
 /* ft_image's SRGB_FROM_XYZ x 10^7 (ft_tiff_ifd's ColorMatrix1 denominator) */
 static const int32_t COLOR_MATRIX[9] = {32404542, -15371385, -4985314,
                                         -9692660, 18760108,  415560,
@@ -56,18 +63,18 @@ static void add(builder* b, uint16_t tag, uint16_t type, uint32_t count,
 static void add_short(builder* b, uint16_t tag, uint16_t value) {
   uint8_t bytes[2];
   ft_write_little_endian16(bytes, value);
-  add(b, tag, SHORT, 1, bytes, 2);
+  add(b, tag, TIFF_SHORT, 1, bytes, 2);
 }
 
 static void add_long(builder* b, uint16_t tag, uint32_t value) {
   uint8_t bytes[4];
   ft_write_little_endian32(bytes, value);
-  add(b, tag, LONG, 1, bytes, 4);
+  add(b, tag, TIFF_LONG, 1, bytes, 4);
 }
 
 static void add_text(builder* b, uint16_t tag, const char* text) {
   uint32_t length = (uint32_t)strlen(text) + 1;
-  add(b, tag, ASCII, length, (const uint8_t*)text, length);
+  add(b, tag, TIFF_ASCII, length, (const uint8_t*)text, length);
 }
 
 static void add_rational(builder* b, uint16_t tag, uint32_t numerator,
@@ -75,7 +82,7 @@ static void add_rational(builder* b, uint16_t tag, uint32_t numerator,
   uint8_t bytes[8];
   ft_write_little_endian32(bytes, numerator);
   ft_write_little_endian32(bytes + 4, denominator);
-  add(b, tag, RATIONAL, 1, bytes, 8);
+  add(b, tag, TIFF_RATIONAL, 1, bytes, 8);
 }
 
 int32_t sc_dng_init(sc_dng* dng, const sc_dng_info* info,
@@ -120,7 +127,7 @@ int32_t sc_dng_init(sc_dng* dng, const sc_dng_info* info,
   add_long(&b, 257, info->height);
   uint8_t bits[6];
   for(uint32_t i = 0; i < 3; i++) ft_write_little_endian16(bits + 2 * i, 16);
-  add(&b, 258, SHORT, 3, bits, 6);
+  add(&b, 258, TIFF_SHORT, 3, bits, 6);
   add_short(&b, 259, 1);
   add_short(&b, 262, 34892);
   if(has_description) add_text(&b, 270, info->description);
@@ -143,25 +150,25 @@ int32_t sc_dng_init(sc_dng* dng, const sc_dng_info* info,
   if(has_date) add_text(&b, 306, info->date_time);
   static const uint8_t VERSION[4] = {1, 4, 0, 0};
   static const uint8_t BACKWARD[4] = {1, 1, 0, 0};
-  add(&b, 50706, BYTE, 4, VERSION, 4);
-  add(&b, 50707, BYTE, 4, BACKWARD, 4);
+  add(&b, 50706, TIFF_BYTE, 4, VERSION, 4);
+  add(&b, 50707, TIFF_BYTE, 4, BACKWARD, 4);
   add_text(&b, 50708, "Imacon Flextight Precision II");
   uint8_t white[12];
   for(uint32_t i = 0; i < 3; i++)
     ft_write_little_endian32(white + 4 * i, 65535);
-  add(&b, 50717, LONG, 3, white, 12);
+  add(&b, 50717, TIFF_LONG, 3, white, 12);
   uint8_t matrix[72];
   for(uint32_t i = 0; i < 9; i++) {
     ft_write_little_endian32(matrix + 8 * i, (uint32_t)COLOR_MATRIX[i]);
     ft_write_little_endian32(matrix + 8 * i + 4, COLOR_DENOMINATOR);
   }
-  add(&b, 50721, SRATIONAL, 9, matrix, 72);
+  add(&b, 50721, TIFF_SRATIONAL, 9, matrix, 72);
   uint8_t neutral[24];
   for(uint32_t i = 0; i < 3; i++) {
     ft_write_little_endian32(neutral + 8 * i, 1);
     ft_write_little_endian32(neutral + 8 * i + 4, 1);
   }
-  add(&b, 50728, RATIONAL, 3, neutral, 24);
+  add(&b, 50728, TIFF_RATIONAL, 3, neutral, 24);
   add_short(&b, 50778, 21);
   if(b.is_full || b.entry != b.entries) {
     snprintf(reason, SC_REASON_MAX, "dng: header does not fit");
