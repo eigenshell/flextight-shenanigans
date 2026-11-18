@@ -740,8 +740,9 @@ int32_t body_write_task(const sc_task* task, char* out, size_t capacity) {
 }
 
 int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
-                            const sc_task_status* tasks, uint32_t count, const sc_queue_status* status,
-                            char* out, size_t capacity) {
+                            const sc_task_status* tasks, uint32_t count,
+                            const sc_queue_status* status, char* out,
+                            size_t capacity) {
   writer w;
   start_writer(&w, out, capacity);
   put(&w,

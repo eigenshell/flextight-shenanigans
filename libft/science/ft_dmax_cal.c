@@ -35,8 +35,8 @@ static double get_line_mean(const uint16_t* calibration, uint32_t line,
  * classifies them (FT_CALIBRATION_BAND), except that a dark line after
  * the first white one is unused: the lamp going out. Counts the lines. */
 static void classify_lines(const uint16_t* calibration, uint32_t lines,
-                           uint32_t pixels, uint8_t* uses,
-                           uint32_t* dark_count, uint32_t* white_count) {
+                           uint32_t pixels, uint8_t* uses, uint32_t* dark_count,
+                           uint32_t* white_count) {
   double darkest = 0;
   double brightest = 0;
   for(uint32_t line = 0; line < lines; line++) {
@@ -175,10 +175,10 @@ int32_t ft_measure_dmax(const uint16_t* calibration, uint32_t lines,
                      (unsigned)channel);
     }
   }
-  double lowest_sigma = fmin(result.sigma[0], fmin(result.sigma[1],
-                                                   result.sigma[2]));
-  double highest_sigma = fmax(result.sigma[0], fmax(result.sigma[1],
-                                                    result.sigma[2]));
+  double lowest_sigma =
+    fmin(result.sigma[0], fmin(result.sigma[1], result.sigma[2]));
+  double highest_sigma =
+    fmax(result.sigma[0], fmax(result.sigma[1], result.sigma[2]));
   if(highest_sigma > FT_DMAX_SIGMA_RATIO_MAX * lowest_sigma) {
     return ft_fail(error,
                    "dmax: dark lines not clean (sigma %.2f / %.2f / %.2f)",

@@ -35,9 +35,7 @@ static const char GUID[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 #define CLOSE_REASON_MAX (CONTROL_PAYLOAD_MAX - 2)
 #define MASK_BYTES 4
 
-int32_t ws_init(void) {
-  return psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
-}
+int32_t ws_init(void) { return psa_crypto_init() == PSA_SUCCESS ? 0 : -1; }
 
 int32_t ws_accept_key(const char* client_key, char accept[WS_ACCEPT_TEXT]) {
   char joined[KEY_TEXT_LENGTH + sizeof GUID];
@@ -48,10 +46,9 @@ int32_t ws_accept_key(const char* client_key, char accept[WS_ACCEPT_TEXT]) {
   memcpy(joined, client_key, KEY_TEXT_LENGTH);
   /* sizeof GUID counts its NUL: joined is a string, hashed without it */
   memcpy(joined + KEY_TEXT_LENGTH, GUID, sizeof GUID);
-  psa_status_t status = psa_hash_compute(
-    PSA_ALG_SHA_1, (const uint8_t*)joined, KEY_TEXT_LENGTH + sizeof GUID - 1,
-    digest, sizeof digest, &digest_length
-  );
+  psa_status_t status = psa_hash_compute(PSA_ALG_SHA_1, (const uint8_t*)joined,
+                                         KEY_TEXT_LENGTH + sizeof GUID - 1,
+                                         digest, sizeof digest, &digest_length);
   if(status != PSA_SUCCESS) return -1;
   /* base64 writes its NUL too: WS_ACCEPT_TEXT is 28 and the NUL */
   if(mbedtls_base64_encode((unsigned char*)accept, WS_ACCEPT_TEXT, &written,
@@ -61,8 +58,7 @@ int32_t ws_accept_key(const char* client_key, char accept[WS_ACCEPT_TEXT]) {
   return 0;
 }
 
-int32_t ws_handshake_reply(const char* client_key, char* out,
-                           size_t capacity) {
+int32_t ws_handshake_reply(const char* client_key, char* out, size_t capacity) {
   char accept[WS_ACCEPT_TEXT];
   if(ws_accept_key(client_key, accept) != 0) return -1;
   int length = snprintf(out, capacity,

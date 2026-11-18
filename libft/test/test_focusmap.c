@@ -143,10 +143,8 @@ static void test_corrupt(void) {
     CHECK(strcmp(error.message, why[index]) == 0);
   }
   /* FT_FOCUSMAP_M2_MAX itself, 18 digits: read */
-  const char* top =
-    "# focusmap 2\n24x217 4000 edge 1 2 3 999999999999999999\n";
-  CHECK(ft_parse_focusmap(&g_map, top, strlen(top), &error) ==
-        FT_FOCUSMAP_OK);
+  const char* top = "# focusmap 2\n24x217 4000 edge 1 2 3 999999999999999999\n";
+  CHECK(ft_parse_focusmap(&g_map, top, strlen(top), &error) == FT_FOCUSMAP_OK);
 }
 
 static ft_focusmap_result merge(const char* text, uint32_t* changed) {

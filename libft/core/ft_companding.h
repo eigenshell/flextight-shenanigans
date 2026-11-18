@@ -73,8 +73,8 @@ void ft_companding_dark_begin(ft_companding_dark* dark);
  * line          sample_count samples, 2 bytes each, little-endian,
  *               R, G, B per pixel
  * sample_count  how many samples */
-void ft_companding_dark_take_line(ft_companding_dark* dark,
-                                  const uint8_t* line, uint32_t sample_count);
+void ft_companding_dark_take_line(ft_companding_dark* dark, const uint8_t* line,
+                                  uint32_t sample_count);
 
 /* The dark offsets of the lines taken: per channel the lowest sample
  * minus FT_COMPANDING_DARK_MARGIN, floored at 0. With no line taken,

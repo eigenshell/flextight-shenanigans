@@ -21,8 +21,8 @@ void ft_companding_dark_begin(ft_companding_dark* dark) {
   dark->line_count = 0;
 }
 
-void ft_companding_dark_take_line(ft_companding_dark* dark,
-                                  const uint8_t* line, uint32_t sample_count) {
+void ft_companding_dark_take_line(ft_companding_dark* dark, const uint8_t* line,
+                                  uint32_t sample_count) {
   if(dark->line_count >= FT_COMPANDING_DARK_LINES) return;
   dark->line_count++;
   for(uint32_t index = 0; index < sample_count; index++) {
@@ -40,10 +40,9 @@ void ft_companding_dark_offsets(const ft_companding_dark* dark,
     uint32_t lowest = dark->lowest[channel];
     /* no line taken (or only empty ones): the plain table */
     if(dark->line_count == 0 || lowest == UINT16_MAX) lowest = 0;
-    offsets[channel] =
-      lowest > FT_COMPANDING_DARK_MARGIN
-        ? (uint16_t)(lowest - FT_COMPANDING_DARK_MARGIN)
-        : 0;
+    offsets[channel] = lowest > FT_COMPANDING_DARK_MARGIN
+                         ? (uint16_t)(lowest - FT_COMPANDING_DARK_MARGIN)
+                         : 0;
   }
 }
 

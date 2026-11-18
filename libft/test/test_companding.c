@@ -96,8 +96,8 @@ int main(void) {
   ft_decode_sqrt1(codes, SAMPLE_COUNT, no_offsets, back);
   for(uint32_t sample = 0; sample < SAMPLE_COUNT; sample++) {
     /* the high byte shifted up 8 bits, OR the low byte */
-    uint32_t value = (uint32_t)back[2 * sample] |
-                     ((uint32_t)back[2 * sample + 1] << 8);
+    uint32_t value =
+      (uint32_t)back[2 * sample] | ((uint32_t)back[2 * sample + 1] << 8);
     uint8_t code = codes[sample];
     uint32_t step = highest[code] - lowest[code] + 1;
     uint32_t error = value > sample ? value - sample : sample - value;
@@ -139,12 +139,11 @@ int main(void) {
   for(uint32_t line_index = 0; line_index < 150; line_index++) {
     /* R from 320 down to 311, G at 300 and once 5, B at 400; after
      * the dark lines everything at 2 (must be ignored) */
-    uint32_t values[6] = {320 - line_index % 10, 300, 400,
-                          321, line_index == 50 ? 5 : 300, 401};
+    uint32_t values[6] = {320 - line_index % 10,      300, 400, 321,
+                          line_index == 50 ? 5 : 300, 401};
     for(uint32_t index = 0; index < 6; index++) {
-      uint32_t value = line_index < FT_COMPANDING_DARK_LINES
-                         ? values[index]
-                         : 2;
+      uint32_t value =
+        line_index < FT_COMPANDING_DARK_LINES ? values[index] : 2;
       line[2 * index] = (uint8_t)(value & 0xff);
       line[2 * index + 1] = (uint8_t)(value >> 8);
     }

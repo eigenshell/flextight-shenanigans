@@ -389,8 +389,8 @@ static int checked(const target_segment* q, const sc_target* target,
   bool is_sized = q->size > 0;
   bool is_range_ok = q->length > 0 &&
                      q->length <= HTTP_BODY_MAX &&
-                     (is_sized == false ||
-                      (q->offset < q->size && q->length <= q->size - q->offset));
+                     (is_sized == false || (q->offset < q->size &&
+                                            q->length <= q->size - q->offset));
   if(is_range_ok == false) {
     refuse(a, 422, "segment: 1..256 KiB within size from offset");
     return 422;
@@ -400,8 +400,7 @@ static int checked(const target_segment* q, const sc_target* target,
     return 422;
   }
   if(target->resume == SC_RESUME_NONE && q->size > HTTP_BODY_MAX) {
-    refuse(a, 413,
-           "file too large for this connection: it lacks partial PUT");
+    refuse(a, 413, "file too large for this connection: it lacks partial PUT");
     return 413;
   }
   if(target->resume == SC_RESUME_NONE && q->length != q->size) {
@@ -431,8 +430,8 @@ static int checked(const target_segment* q, const sc_target* target,
 }
 
 /* a failed step's answer: 409 for an exact name taken, else 502 */
-static void failed(const sc_upload* u, sc_upload_result r,
-                   const char* reason, target_upload_answer* a) {
+static void failed(const sc_upload* u, sc_upload_result r, const char* reason,
+                   target_upload_answer* a) {
   bool is_taken = u->is_conflict || (u->config.is_exact && u->suffix > 1);
   refuse(a, is_taken ? 409 : 502, reason);
   a->is_fatal = r == SC_UPLOAD_FATAL;
@@ -494,8 +493,8 @@ void target_upload(const target_segment* segment, const sc_net_ops* net,
   if(is_tus && is_created == false) {
     r = sc_upload_tus_begin(&u, &config, path, q->size, reason);
   } else if(is_tus) {
-    r = sc_upload_tus_resume(&u, &config, q->upload, q->size, q->offset,
-                             reason);
+    r =
+      sc_upload_tus_resume(&u, &config, q->upload, q->size, q->offset, reason);
   } else if(is_first) {
     r = sc_upload_begin(&u, &config, path, total, reason);
   } else {
@@ -580,12 +579,10 @@ static void upload_route(http_conn* s, const http_req* r, const char* id) {
     http_error(s, 422, "query: name=, offset=[, size=]");
     return;
   }
-  q.is_exact =
-    http_param(r->query, "exact", exact, sizeof exact) == 0 &&
-    strcmp(exact, "1") == 0;
-  q.is_again =
-    http_param(r->query, "again", again, sizeof again) == 0 &&
-    strcmp(again, "1") == 0;
+  q.is_exact = http_param(r->query, "exact", exact, sizeof exact) == 0 &&
+               strcmp(exact, "1") == 0;
+  q.is_again = http_param(r->query, "again", again, sizeof again) == 0 &&
+               strcmp(again, "1") == 0;
   q.bytes = r->body != NULL ? r->body : "";
   q.length = r->nbody;
   target_upload_answer a;

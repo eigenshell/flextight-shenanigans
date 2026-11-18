@@ -103,8 +103,8 @@ static bool plain_closed(http_conn* c) {
   return recv(c->s, &b, 1, MSG_PEEK) <= 0;
 }
 
-const http_io http_plain_io = {plain_send, plain_receive,
-                               plain_receive_within, plain_closed};
+const http_io http_plain_io = {plain_send, plain_receive, plain_receive_within,
+                               plain_closed};
 
 bool http_peer_closed(http_conn* s) { return s->io->closed(s); }
 

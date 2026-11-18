@@ -226,7 +226,7 @@ int main(void) {
     uint32_t nb = ft_find_bins_for_ppi(c[i].ppi, b);
     int ok = 0;
     while(nb--) ok |= (int32_t)b[nb] == c[i].bin;
-    CHECK(ok);                                   /* a bin ft_plan accepts */
+    CHECK(ok); /* a bin ft_plan accepts */
     CHECK(i == 0 || c[i].relative_light >= c[i - 1].relative_light);
   }
   for(i = 0; i < n; i++) { /* one bracket a strip: later windows carry it */

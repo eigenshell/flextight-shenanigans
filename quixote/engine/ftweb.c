@@ -2792,8 +2792,7 @@ static int task_json(ftw* w, const ft_job* j, const ft_holder* h, int g,
                    (long)to_um(f.crop[0]), (long)to_um(f.crop[1]),
                    (long)to_um(f.crop[2]), (long)to_um(f.crop[3]));
   } else {
-    rc =
-      rc ? rc : outf(w, "\"focus\":{\"offset\":%lld},", (long long)f.offset);
+    rc = rc ? rc : outf(w, "\"focus\":{\"offset\":%lld},", (long long)f.offset);
   }
   rc = rc ? rc : outf(w, "\"frames\":[");
   for(i = 0, n = 0; i < (int)j->frame_count && rc == 0; i++) {
@@ -3205,13 +3204,11 @@ int ftw_focusmap_check(ftw* w, int bucket, double peak, int date) {
    * first offset, conf 1 */
   had = ft_find_focusmap_trust(&w->fm, w->fm_holder, bucket);
   if(had != NULL && had->has_offset) {
-    result = ft_record_focusmap_check(&w->fm, w->fm_holder, bucket,
-                                      round_offset(peak), (uint32_t)date,
-                                      &trust);
+    result = ft_record_focusmap_check(
+      &w->fm, w->fm_holder, bucket, round_offset(peak), (uint32_t)date, &trust);
   } else {
-    result = ft_record_focusmap_offset(&w->fm, w->fm_holder, bucket,
-                                       round_offset(peak), (uint32_t)date,
-                                       &trust);
+    result = ft_record_focusmap_offset(
+      &w->fm, w->fm_holder, bucket, round_offset(peak), (uint32_t)date, &trust);
   }
   switch(result) {
     case FT_FOCUSMAP_OK:

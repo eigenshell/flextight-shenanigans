@@ -25,9 +25,10 @@
  * --socket-ping-ms: how often the data socket pings (dead after twice
  * that without a frame; tests shorten it). Run
  * it from its folder: focus.txt (the lens model, read
- * once at start), dmax.txt (the page's measured Dmax), ledger.txt, focusmap.txt and connections.txt are there
- * (target.txt, the old one-target file, is imported once as "default").
- * https on --port (tls.h: the key and self-signed certificate made in
+ * once at start), dmax.txt (the page's measured Dmax), ledger.txt, focusmap.txt
+ * and connections.txt are there (target.txt, the old one-target file, is
+ * imported once as "default"). https on --port (tls.h: the key and self-signed
+ * certificate made in
  * --tls-dir; plain http there is answered with a 301 to https);
  * --no-tls: plain http only, as before. ftwebd_fake is plain unless
  * given --tls (the tests speak http).
@@ -136,9 +137,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
-#include <time.h>
-
 #include <psa/crypto.h>
+#include <time.h>
 
 #include "body.h"
 #include "caps.h"

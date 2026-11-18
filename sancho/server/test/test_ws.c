@@ -25,8 +25,8 @@ static void feed(ws_reader* reader, const uint8_t* bytes, size_t count) {
 
 /* A client frame: first byte, then payload masked with the RFC's
  * example mask, into out. Returns its bytes. */
-static size_t client_frame(uint8_t first, const uint8_t* payload,
-                           size_t length, uint8_t* out) {
+static size_t client_frame(uint8_t first, const uint8_t* payload, size_t length,
+                           uint8_t* out) {
   static const uint8_t mask[4] = {0x37, 0xfa, 0x21, 0x3d};
   size_t at = 0;
   out[at++] = first;
@@ -44,8 +44,7 @@ static size_t client_frame(uint8_t first, const uint8_t* payload,
 }
 
 /* bytes on a fresh reader parse as result */
-static void expect(const uint8_t* bytes, size_t count,
-                   ws_parse_result result) {
+static void expect(const uint8_t* bytes, size_t count, ws_parse_result result) {
   ws_reader reader;
   ws_frame frame;
   ws_reader_init(&reader);
@@ -63,10 +62,11 @@ static void test_accept_key(void) {
 }
 
 static void test_handshake_reply(void) {
-  static const char want[] = "HTTP/1.1 101 Switching Protocols\r\n"
-                             "Upgrade: websocket\r\n"
-                             "Connection: Upgrade\r\n"
-                             "Sec-WebSocket-Accept: " RFC_ACCEPT "\r\n\r\n";
+  static const char want[] =
+    "HTTP/1.1 101 Switching Protocols\r\n"
+    "Upgrade: websocket\r\n"
+    "Connection: Upgrade\r\n"
+    "Sec-WebSocket-Accept: " RFC_ACCEPT "\r\n\r\n";
   char reply[WS_REPLY_MAX];
   int32_t length = ws_handshake_reply(RFC_KEY, reply, sizeof reply);
   CHECK(length == (int32_t)(sizeof want - 1));

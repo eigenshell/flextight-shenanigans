@@ -174,8 +174,7 @@ int main(void) {
   char many[2048] = "";
   for(uint32_t index = 0; index <= FT_DMAX_TABLE_MAX; index++) {
     char row[128];
-    snprintf(row, sizeof row,
-             "%u 185 53 330 330 330 3000 2000 2000 3 3 3 -\n",
+    snprintf(row, sizeof row, "%u 185 53 330 330 330 3000 2000 2000 3 3 3 -\n",
              (unsigned)(1500 + 100 * index));
     strcat(many, row);
   }

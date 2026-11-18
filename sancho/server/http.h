@@ -55,7 +55,7 @@ extern const http_io http_plain_io;
 typedef struct {
   http_conn* s;
   char method[8];
-  char path[512];  /* decoded, without the query */
+  char path[512];   /* decoded, without the query */
   char query[2048]; /* raw (a TUS upload URL fits: upload=) */
   char last_event_id[24];
   char if_none_match[48];
@@ -69,7 +69,7 @@ typedef struct {
                                  Sec-WebSocket-Version: 13, a key */
   char websocket_key[HTTP_WEBSOCKET_KEY_MAX]; /* its Sec-WebSocket-Key
                                                  ("" = none) */
-  char* body;                 /* NUL-terminated, malloc'd (or NULL) */
+  char* body; /* NUL-terminated, malloc'd (or NULL) */
   size_t nbody;
 } http_req;
 

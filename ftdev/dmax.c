@@ -63,11 +63,11 @@ static int32_t measure_scan(const char* scan, ft_dmax_measure* measure) {
          (unsigned)measure->white_lines, (unsigned)lines);
   static const char CHANNELS[] = "RGB";
   for(uint32_t channel = 0; channel < 3; channel++) {
-    printf("  %c  dark %7.1f  span %8.1f  sigma %5.2f  Dmax %.2f  "
-           "peak %5u\n",
-           CHANNELS[channel], measure->dark[channel], measure->span[channel],
-           measure->sigma[channel], measure->dmax[channel],
-           (unsigned)peak[channel]);
+    printf(
+      "  %c  dark %7.1f  span %8.1f  sigma %5.2f  Dmax %.2f  "
+      "peak %5u\n",
+      CHANNELS[channel], measure->dark[channel], measure->span[channel],
+      measure->sigma[channel], measure->dmax[channel], (unsigned)peak[channel]);
   }
   result = 0;
 

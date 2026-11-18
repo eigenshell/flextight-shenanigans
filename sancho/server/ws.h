@@ -88,8 +88,7 @@ int32_t ws_accept_key(const char* client_key, char accept[WS_ACCEPT_TEXT]);
 
 /* The whole 101 answer for client_key into out (capacity bytes, a NUL
  * after it). Its length, or -1: not a key, or out too small. */
-int32_t ws_handshake_reply(const char* client_key, char* out,
-                           size_t capacity);
+int32_t ws_handshake_reply(const char* client_key, char* out, size_t capacity);
 
 /* A server frame's head (FIN set, unmasked) for a payload of length
  * bytes into head. Returns its bytes: 2, 4 or 10. */

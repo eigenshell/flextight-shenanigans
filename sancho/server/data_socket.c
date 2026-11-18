@@ -123,8 +123,8 @@ static void send_record(session* s, size_t length) {
   size_t head_length = ws_frame_head(WS_BINARY, length, head);
   uint8_t* start = g_frame + WS_HEAD_MAX - head_length;
   memcpy(start, head, head_length);
-  if(http_send_all(s->connection, (const char*)start,
-                   head_length + length) != 0) {
+  if(http_send_all(s->connection, (const char*)start, head_length + length) !=
+     0) {
     s->is_done = true;
   }
 }
@@ -317,8 +317,8 @@ static void handle_frame(session* s) {
 static void receive_frames(session* s, uint32_t wait_ms) {
   size_t room;
   uint8_t* space = ws_reader_space(&s->reader, &room);
-  int got = s->connection->io->receive_within(s->connection, (char*)space,
-                                              room, wait_ms);
+  int got = s->connection->io->receive_within(s->connection, (char*)space, room,
+                                              wait_ms);
   if(got == HTTP_NOTHING_YET) return;
   /* the page closed the connection, or it broke */
   if(got <= 0) {
@@ -363,7 +363,8 @@ static void keep_alive(session* s) {
     send_frame(s, WS_PING, NULL, 0);
     s->pinged_ms = now;
   }
-  if(s->has_hello && s->is_done == false &&
+  if(s->has_hello &&
+     s->is_done == false &&
      caps_is_current(&s->slot) == false) {
     send_close(s, DATA_CLOSE_REPLACED, "a newer data socket took over");
   }

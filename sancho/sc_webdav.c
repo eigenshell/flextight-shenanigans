@@ -536,8 +536,9 @@ static int32_t send_head(sc_upload* u, const char* method, const char* path,
   if(fits && extra != NULL) fits = append(text, capacity, &at, "%s", extra);
   bool is_get = strcmp(method, "GET") == 0;
   if(fits && range_start >= 0 && is_get) {
-    fits = append(text, capacity, &at, "Range: bytes=%" PRId64 "-%" PRIu64
-                  "\r\n", range_start, range_end);
+    fits =
+      append(text, capacity, &at, "Range: bytes=%" PRId64 "-%" PRIu64 "\r\n",
+             range_start, range_end);
   } else if(fits && range_start >= 0) {
     fits = append(text, capacity, &at,
                   "Content-Range: bytes %" PRId64 "-%" PRIu64 "/*\r\n",
@@ -580,19 +581,18 @@ static int32_t read_early_answer(sc_upload* u, sc_http_response* response) {
 }
 
 /* exchange's request with extra header lines (send_head's) */
-static int32_t exchange_with(sc_upload* u, const char* method,
-                             const char* path, const char* extra,
-                             uint64_t length, sc_upload_source* source,
-                             void* context, sc_http_response* response,
+static int32_t exchange_with(sc_upload* u, const char* method, const char* path,
+                             const char* extra, uint64_t length,
+                             sc_upload_source* source, void* context,
+                             sc_http_response* response,
                              char reason[SC_REASON_MAX]);
 
 /* one request (its head; length body bytes from source; is_new as
  * send_head's) and its response into *response (body: as
  * sc_http_read_response keeps it). 0; -1 on an I/O error, the
  * connection closed (reason); -2 a connect refused for good (reason) */
-static int32_t exchange_full(sc_upload* u, const char* method,
-                             const char* path, uint64_t length,
-                             int64_t range_start, bool is_new,
+static int32_t exchange_full(sc_upload* u, const char* method, const char* path,
+                             uint64_t length, int64_t range_start, bool is_new,
                              const char* extra, sc_upload_source* source,
                              void* context, sc_http_response* response,
                              char* body, size_t capacity,
@@ -630,10 +630,10 @@ static int32_t exchange(sc_upload* u, const char* method, const char* path,
                        source, context, response, body, capacity, reason);
 }
 
-static int32_t exchange_with(sc_upload* u, const char* method,
-                             const char* path, const char* extra,
-                             uint64_t length, sc_upload_source* source,
-                             void* context, sc_http_response* response,
+static int32_t exchange_with(sc_upload* u, const char* method, const char* path,
+                             const char* extra, uint64_t length,
+                             sc_upload_source* source, void* context,
+                             sc_http_response* response,
                              char reason[SC_REASON_MAX]) {
   return exchange_full(u, method, path, length, -1, false, extra, source,
                        context, response, NULL, 0, reason);
@@ -1039,7 +1039,7 @@ static begin_step tus_create(sc_upload* u, int32_t* status,
   decode_percent(u->path, name, sizeof name);
   int n = snprintf(extra, sizeof extra,
                    TUS_RESUMABLE "Upload-Length: %" PRIu64
-                   "\r\nUpload-Metadata: filename ",
+                                 "\r\nUpload-Metadata: filename ",
                    u->total);
   size_t at = n < 0 ? sizeof extra : (size_t)n;
   size_t need = (strlen(name) + 2) / 3 * 4 + 3;
@@ -1125,9 +1125,8 @@ sc_upload_result sc_upload_tus_begin(sc_upload* upload,
   sc_upload* u = upload;
   if(tus_start(u, config, total_bytes, reason) != 0) return SC_UPLOAD_FAILED;
   size_t length = strlen(path);
-  bool is_path_ok = length > 0 &&
-                    length < sizeof u->wanted &&
-                    strchr(path, '/') == NULL;
+  bool is_path_ok =
+    length > 0 && length < sizeof u->wanted && strchr(path, '/') == NULL;
   if(is_path_ok == false || total_bytes == 0) {
     snprintf(reason, SC_REASON_MAX,
              is_path_ok ? "target: tus needs the size" : "target: a bad path");
@@ -1255,7 +1254,8 @@ static sc_upload_result tus_segment(sc_upload* u, uint64_t length,
   if(skip == length) return SC_UPLOAD_OK;
   char extra[TUS_EXTRA_MAX];
   snprintf(extra, sizeof extra,
-           TUS_RESUMABLE "Upload-Offset: %" PRIu64
+           TUS_RESUMABLE
+           "Upload-Offset: %" PRIu64
            "\r\nContent-Type: application/offset+octet-stream\r\n",
            u->acknowledged);
   skipped_source from = {source, context, skip};
@@ -1384,8 +1384,8 @@ sc_upload_result sc_upload_end(sc_upload* upload, char reason[SC_REASON_MAX]) {
 static sc_upload_result resumable(sc_upload* u, uint64_t offset,
                                   char reason[SC_REASON_MAX]) {
   sc_http_response h;
-  int32_t rc = exchange(u, "HEAD", u->path, 0, -1, false, NULL, NULL, &h,
-                        NULL, 0, reason);
+  int32_t rc =
+    exchange(u, "HEAD", u->path, 0, -1, false, NULL, NULL, &h, NULL, 0, reason);
   if(rc != 0) return rc == -2 ? SC_UPLOAD_FATAL : SC_UPLOAD_FAILED;
   if(h.status == 404) {
     u->is_conflict = true;
@@ -1420,7 +1420,8 @@ static sc_upload_result resumable(sc_upload* u, uint64_t offset,
   } else {
     snprintf(reason, SC_REASON_MAX,
              "target: %.120s holds %" PRId64 " B, not the %" PRIu64
-             " B sent before: not overwritten", u->path, size, offset);
+             " B sent before: not overwritten",
+             u->path, size, offset);
   }
   return SC_UPLOAD_FAILED;
 }
@@ -1510,8 +1511,8 @@ static int32_t put_text(sc_upload* u, const char* text, int32_t* status,
                         char reason[SC_REASON_MAX]) {
   text_source source = {text};
   sc_http_response h;
-  if(exchange(u, "PUT", PROBE_PATH, strlen(text), -1, true, from_text,
-              &source, &h, NULL, 0, reason) != 0) {
+  if(exchange(u, "PUT", PROBE_PATH, strlen(text), -1, true, from_text, &source,
+              &h, NULL, 0, reason) != 0) {
     return -1;
   }
   *status = h.status;

@@ -299,7 +299,8 @@ static void test_writers(void) {
   int32_t length =
     body_write_snapshot(12, 99, tasks, 2, &status, out, sizeof out);
   const char* want =
-    "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"is_ledger_failed\":false,"
+    "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"is_ledger_failed\":"
+    "false,"
     "\"detached\":true,\"tasks\":[{\"id\":7,\"strip\":\"webtest\",\"kind\":"
     "\"share\","
     "\"name\":\"w03\",\"frames\":[3,4],\"state\":\"waiting\",\"reason\":\"\","
@@ -312,7 +313,9 @@ static void test_writers(void) {
   CHECK(body_write_snapshot(12, 99, tasks, 2, &status, out, 20) == -1);
   CHECK(out[0] == 0);
   CHECK(body_write_session(13, 99, true, 2, out, sizeof out) > 0);
-  CHECK(strcmp(out, "{\"rev\":13,\"boot\":99,\"has_controller\":true,\"epoch\":2}") == 0);
+  CHECK(strcmp(
+          out,
+          "{\"rev\":13,\"boot\":99,\"has_controller\":true,\"epoch\":2}") == 0);
   CHECK(body_write_string("a\"b\\c\n", out, sizeof out) == 15);
   CHECK(strcmp(out, "\"a\\\"b\\\\c\\u000a\"") == 0);
   /* every slot at its longest fits BODY_SNAPSHOT_MAX */

@@ -142,8 +142,7 @@ static void count_stall(sc_data* data, uint32_t record, uint32_t ms) {
   s->count++;
   s->total_ms += ms;
   if(ms > s->longest_ms) s->longest_ms = ms;
-  if(ms < SC_DATA_STALL_KEEP_MS || s->kept_count == SC_DATA_STALLS_KEPT)
-    return;
+  if(ms < SC_DATA_STALL_KEEP_MS || s->kept_count == SC_DATA_STALLS_KEPT) return;
   s->kept[s->kept_count].record = record;
   s->kept[s->kept_count].ms = ms;
   s->kept_count++;

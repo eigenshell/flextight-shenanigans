@@ -50,9 +50,9 @@ static void reset(sc_resume_dialect dialect) {
 static target_upload_answer send_segment(const char* id, const char* name,
                                          bool is_exact, uint64_t size,
                                          uint64_t offset, uint64_t length) {
-  target_segment q = {id,     name,    is_exact,
-                      size,   offset,  g_file + offset,
-                      (size_t)length, false, NULL};
+  target_segment q = {
+    id,    name, is_exact, size, offset, g_file + offset, (size_t)length,
+    false, NULL};
   target_upload_answer a;
   target_upload(&q, &g_ops, &a);
   return a;
@@ -64,8 +64,8 @@ static target_upload_answer send_bytes(const char* name, bool is_exact,
                                        uint64_t size, uint64_t offset,
                                        const char* bytes, uint64_t length,
                                        bool is_again) {
-  target_segment q = {"nas",  name,  is_exact,        size,
-                      offset, bytes, (size_t)length, is_again, NULL};
+  target_segment q = {"nas", name,           is_exact, size, offset,
+                      bytes, (size_t)length, is_again, NULL};
   target_upload_answer a;
   target_upload(&q, &g_ops, &a);
   return a;
@@ -287,8 +287,7 @@ static void test_lost_first_answer(void) {
   reset(SC_RESUME_NONE);
   a = send_segment("one", "s.jpg", false, 5000, 0, 5000);
   CHECK(a.status == 200);
-  target_segment q = {"one",  "s.jpg", false, 5000, 0,
-                      g_file, 5000,    true,  NULL};
+  target_segment q = {"one", "s.jpg", false, 5000, 0, g_file, 5000, true, NULL};
   target_upload(&q, &g_ops, &a);
   CHECK(a.status == 200 && strcmp(a.name, "s.jpg") == 0);
   CHECK(dav_find(&g_dav, "/s_2.jpg") == NULL);
@@ -326,8 +325,8 @@ static void test_size_at_the_end(void) {
 static target_upload_answer send_tus(const char* name, bool is_exact,
                                      uint64_t size, uint64_t offset,
                                      uint64_t length, const char* upload) {
-  target_segment q = {"tus",          name,  is_exact, size,  offset,
-                      g_file + offset, (size_t)length, false, upload};
+  target_segment q = {"tus",           name,           is_exact, size,  offset,
+                      g_file + offset, (size_t)length, false,    upload};
   target_upload_answer a;
   target_upload(&q, &g_ops, &a);
   return a;
@@ -401,18 +400,18 @@ static void test_tus_resume(void) {
   snprintf(upload, sizeof upload, "%s", a.upload);
   /* the second PATCH drops 1000 B in: 502, the upload URL kept */
   g_dav.drop_at = SEGMENT_BYTES + 1000;
-  a = send_tus("d.jpg", false, FILE_BYTES, SEGMENT_BYTES, SEGMENT_BYTES,
-               upload);
+  a =
+    send_tus("d.jpg", false, FILE_BYTES, SEGMENT_BYTES, SEGMENT_BYTES, upload);
   CHECK(a.status == 502 && a.is_fatal == false);
   CHECK(strcmp(a.upload, upload) == 0);
   /* the page's retry: HEAD for Upload-Offset, the rest of the segment */
-  a = send_tus("d.jpg", false, FILE_BYTES, SEGMENT_BYTES, SEGMENT_BYTES,
-               upload);
+  a =
+    send_tus("d.jpg", false, FILE_BYTES, SEGMENT_BYTES, SEGMENT_BYTES, upload);
   CHECK(a.status == 200 && a.offset == 2 * SEGMENT_BYTES);
   /* its answer lost: the retry finds it all there, no PATCH */
   uint32_t requests = g_dav.requests;
-  a = send_tus("d.jpg", false, FILE_BYTES, SEGMENT_BYTES, SEGMENT_BYTES,
-               upload);
+  a =
+    send_tus("d.jpg", false, FILE_BYTES, SEGMENT_BYTES, SEGMENT_BYTES, upload);
   CHECK(a.status == 200 && a.offset == 2 * SEGMENT_BYTES);
   CHECK(g_dav.requests == requests + 1);
   a = send_tus("d.jpg", false, FILE_BYTES, 2 * SEGMENT_BYTES,
@@ -461,8 +460,9 @@ static void test_tus_origin(void) {
   CHECK(a.status == 422 && strstr(a.reason, "size=") != NULL);
   a = send_tus("q.jpg", false, 200, 100, 100, "");
   CHECK(a.status == 422 && strstr(a.reason, "upload=") != NULL);
-  target_segment q = {"nas", "q.jpg", false, 100, 0, g_file, 100, false,
-                      "http://10.0.0.2/data/1"};
+  target_segment q = {"nas", "q.jpg", false,
+                      100,   0,       g_file,
+                      100,   false,   "http://10.0.0.2/data/1"};
   target_upload(&q, &g_ops, &a);
   CHECK(a.status == 422 && strstr(a.reason, "tus") != NULL);
 }

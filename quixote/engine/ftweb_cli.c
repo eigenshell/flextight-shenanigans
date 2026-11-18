@@ -202,8 +202,8 @@ static int round_trip_sqrt1(ftw* w, unsigned char* raw, size_t n,
   ft_encode_sqrt1(raw, (uint32_t)samples, offsets, codes);
   for(i = 0; i < samples; i++) {
     const unsigned char* t = table + 2 * codes[i];
-    unsigned v = (unsigned)(t[0] | t[1] << 8) +
-                 offsets[i % FT_COMPANDING_CHANNELS];
+    unsigned v =
+      (unsigned)(t[0] | t[1] << 8) + offsets[i % FT_COMPANDING_CHANNELS];
     if(v > 65535) v = 65535;
     raw[2 * i] = (unsigned char)(v & 0xff);
     raw[2 * i + 1] = (unsigned char)(v >> 8);
@@ -291,8 +291,7 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
     goto out;
   }
   printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
-  if(o->strip_out && write_strip_print(w, o->strip_px, o->strip_out))
-    goto out;
+  if(o->strip_out && write_strip_print(w, o->strip_px, o->strip_out)) goto out;
   rc = 0;
 out:
   free(raw);
@@ -864,8 +863,9 @@ int main(int argc, char** argv) {
     meta = load(path, &nmeta);
     rc = !cal || !meta ? 1
          : ftw_dmax_measure(w, cal, ncal, meta, nmeta, argv[3],
-                            strlen(argv[3])) < 0 ? said(w)
-                                                 : 0;
+                            strlen(argv[3])) < 0
+           ? said(w)
+           : 0;
     if(!cal || !meta)
       fprintf(stderr, "ftweb_cli: %s: no .cal or .txt\n", argv[2]);
     if(rc == 0) fwrite(ftw_out(w), 1, ftw_out_len(w), stdout);

@@ -195,8 +195,8 @@ static sc_upload_result upload_as(fake_dav* d, sc_resume_dialect dialect,
   t.resume = dialect;
   sc_net_ops net = dav_ops(d);
   volatile int abort_flag = 0;
-  sc_upload_config c = {&t,    &net,  &abort_flag, 60000, 10000, report,
-                        NULL,  false, NULL,        NULL,  0};
+  sc_upload_config c = {&t,   &net,  &abort_flag, 60000, 10000, report,
+                        NULL, false, NULL,        NULL,  0};
   g_reports[0] = 0;
   g_final_path[0] = 0;
   sc_upload_result r = sc_upload_begin(up, &c, "s1/03.dng", total, reason);

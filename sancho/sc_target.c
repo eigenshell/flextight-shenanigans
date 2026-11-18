@@ -125,8 +125,7 @@ static int32_t apply(sc_target* target, const char* key, const char* value,
       target->resume = SC_RESUME_UNTESTED;
       return 0;
     }
-    snprintf(reason, SC_REASON_MAX,
-             "resume: untested|none|content-range|tus");
+    snprintf(reason, SC_REASON_MAX, "resume: untested|none|content-range|tus");
     return -1;
   }
   snprintf(reason, SC_REASON_MAX, "%s: not a target key", key);

@@ -31,9 +31,10 @@ static bool is_row_sane(const ft_dmax_measure* row) {
       row->dark[channel] >= 0 && row->dark[channel] < FT_RAW_MAX;
     bool is_span_sane = row->span[channel] >= 1 &&
                         row->dark[channel] + row->span[channel] <= FT_RAW_MAX;
-    bool is_sigma_sane = row->sigma[channel] > 0 &&
-                         isfinite(row->sigma[channel]);
-    if(is_dark_sane == false || is_span_sane == false ||
+    bool is_sigma_sane =
+      row->sigma[channel] > 0 && isfinite(row->sigma[channel]);
+    if(is_dark_sane == false ||
+       is_span_sane == false ||
        is_sigma_sane == false) {
       return false;
     }
@@ -78,15 +79,16 @@ int32_t ft_parse_dmax_table(ft_dmax_table* table, const char* text,
     /* %n stores how many characters sscanf used, to check nothing
      * follows the row */
     int used = 0;
-    int read = sscanf(cursor,
-                      "%lf %u %u %lf %lf %lf %lf %lf %lf %lf %lf %lf %31s %n",
-                      &row.scale_ppi, &dark_lines, &white_lines, &row.dark[0],
-                      &row.dark[1], &row.dark[2], &row.span[0], &row.span[1],
-                      &row.span[2], &row.sigma[0], &row.sigma[1],
-                      &row.sigma[2], taken, &used);
+    int read = sscanf(
+      cursor, "%lf %u %u %lf %lf %lf %lf %lf %lf %lf %lf %lf %31s %n",
+      &row.scale_ppi, &dark_lines, &white_lines, &row.dark[0], &row.dark[1],
+      &row.dark[2], &row.span[0], &row.span[1], &row.span[2], &row.sigma[0],
+      &row.sigma[1], &row.sigma[2], taken, &used);
     if(read != 13 || cursor[used] != '\0') {
-      return ft_fail(error, "dmax file line %u: expected scale, 2 line "
-                     "counts, 9 numbers and a date", (unsigned)line_number);
+      return ft_fail(error,
+                     "dmax file line %u: expected scale, 2 line "
+                     "counts, 9 numbers and a date",
+                     (unsigned)line_number);
     }
     row.dark_lines = dark_lines;
     row.white_lines = white_lines;
@@ -95,8 +97,7 @@ int32_t ft_parse_dmax_table(ft_dmax_table* table, const char* text,
                      (unsigned)line_number);
     }
     if(row_count == FT_DMAX_TABLE_MAX) {
-      return ft_fail(error, "dmax file: more than %d rows",
-                     FT_DMAX_TABLE_MAX);
+      return ft_fail(error, "dmax file: more than %d rows", FT_DMAX_TABLE_MAX);
     }
     row_count++;
     if(strcmp(taken, "-") != 0) memcpy(row.taken, taken, sizeof row.taken);

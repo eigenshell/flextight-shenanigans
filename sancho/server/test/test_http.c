@@ -53,10 +53,11 @@ static void test_upgrade(void) {
   CHECK(strcmp(r.path, "/api/data") == 0);
   http_free(&r);
   /* Firefox: Connection is a list; any case */
-  CHECK(is_upgrade("GET /api/data HTTP/1.1\r\n"
-                   "upgrade: WebSocket\r\nconnection: keep-alive, Upgrade\r\n"
-                   "sec-websocket-key: " RFC_KEY "\r\n"
-                   "sec-websocket-version: 13\r\n\r\n"));
+  CHECK(
+    is_upgrade("GET /api/data HTTP/1.1\r\n"
+               "upgrade: WebSocket\r\nconnection: keep-alive, Upgrade\r\n"
+               "sec-websocket-key: " RFC_KEY "\r\n"
+               "sec-websocket-version: 13\r\n\r\n"));
 }
 
 static void test_not_an_upgrade(void) {
@@ -86,12 +87,12 @@ static void test_receive_within(void) {
   CHECK(connection.io->receive_within(&connection, bytes, sizeof bytes, 20) ==
         HTTP_NOTHING_YET);
   CHECK(write(pair[1], "ab", 2) == 2);
-  CHECK(connection.io->receive_within(&connection, bytes, sizeof bytes,
-                                      1000) == 2);
+  CHECK(connection.io->receive_within(&connection, bytes, sizeof bytes, 1000) ==
+        2);
   CHECK(memcmp(bytes, "ab", 2) == 0);
   close(pair[1]);
-  CHECK(connection.io->receive_within(&connection, bytes, sizeof bytes,
-                                      1000) == 0);
+  CHECK(connection.io->receive_within(&connection, bytes, sizeof bytes, 1000) ==
+        0);
   close(pair[0]);
 }
 

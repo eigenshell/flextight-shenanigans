@@ -139,8 +139,8 @@ static void dav_answer_with(fake_dav* d, int status, size_t length,
                             const char* extra, const char* body) {
   d->reply_length = (size_t)snprintf(
     d->reply, sizeof d->reply,
-    "HTTP/1.1 %d X\r\nContent-Length: %zu\r\n%s%s\r\n%s", status, length,
-    extra, d->is_close ? "Connection: close\r\n" : "", body);
+    "HTTP/1.1 %d X\r\nContent-Length: %zu\r\n%s%s\r\n%s", status, length, extra,
+    d->is_close ? "Connection: close\r\n" : "", body);
   d->reply_at = 0;
   d->stream = NULL;
   d->stream_length = d->stream_at = 0;
@@ -221,8 +221,8 @@ static void dav_read_head(fake_dav* d) {
   if(strcmp(d->method, "PATCH") == 0) {
     dav_upload* u = dav_upload_at(d, d->path);
     dav_file* f = dav_find(d, d->path);
-    d->is_offset_wrong = u == NULL || f == NULL ||
-                         d->upload_offset != (int64_t)f->length;
+    d->is_offset_wrong =
+      u == NULL || f == NULL || d->upload_offset != (int64_t)f->length;
     d->range_start = d->upload_offset;
   }
   d->has_head = true;
@@ -238,8 +238,10 @@ static void dav_encode(const char* name, char* out, size_t capacity) {
   size_t at = 0;
   for(const unsigned char* c = (const unsigned char*)name;
       *c != 0 && at + 4 < capacity; c++) {
-    bool is_plain = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
-                    (*c >= '0' && *c <= '9') || strchr("-._~", *c) != NULL;
+    bool is_plain = (*c >= 'a' && *c <= 'z') ||
+                    (*c >= 'A' && *c <= 'Z') ||
+                    (*c >= '0' && *c <= '9') ||
+                    strchr("-._~", *c) != NULL;
     if(is_plain) {
       out[at++] = (char)*c;
       continue;
@@ -278,8 +280,11 @@ static bool dav_tus(fake_dav* d) {
   }
   if(strcmp(d->method, "POST") != 0) return false;
   size_t length = strlen(d->path);
-  if(length == 0 || d->path[length - 1] != '/' || d->upload_length < 0 ||
-     d->filename[0] == 0 || d->upload_count == DAV_UPLOADS) {
+  if(length == 0 ||
+     d->path[length - 1] != '/' ||
+     d->upload_length < 0 ||
+     d->filename[0] == 0 ||
+     d->upload_count == DAV_UPLOADS) {
     dav_answer(d, 400, "");
     return true;
   }
@@ -307,8 +312,7 @@ static void dav_patched(fake_dav* d) {
   dav_upload* u = dav_upload_at(d, d->path);
   dav_file* f = dav_find(d, d->path);
   char extra[128];
-  snprintf(extra, sizeof extra, "%sUpload-Offset: %u\r\n", TUS_HEAD,
-           f->length);
+  snprintf(extra, sizeof extra, "%sUpload-Offset: %u\r\n", TUS_HEAD, f->length);
   if(f->length == u->length) {
     dav_file* g = dav_make(d, u->name);
     f = dav_find(d, d->path);
@@ -385,8 +389,8 @@ static void dav_finish(fake_dav* d) {
     bool is_range = d->get_from >= 0 && d->get_from < (int64_t)f->length;
     if(is_range) {
       from = (uint64_t)d->get_from;
-      uint64_t to = d->get_to < (int64_t)f->length ? (uint64_t)d->get_to
-                                                   : f->length - 1u;
+      uint64_t to =
+        d->get_to < (int64_t)f->length ? (uint64_t)d->get_to : f->length - 1u;
       length = to + 1 - from;
     }
     dav_answer_sized(d, is_range ? 206 : 200, (size_t)length, "");
