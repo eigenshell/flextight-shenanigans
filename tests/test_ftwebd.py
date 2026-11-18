@@ -88,7 +88,6 @@ class Server:
         saves at once: fake() below), so a test that reads no stream
         never fills the ring; False (a page that reads the data stream,
         and the data stream's own tests): records wait for their ack"""
-        self.port = free_port()
         self.cwd = Path(cwd)
         self.log = self.cwd / "cdb.log"
         env = dict(os.environ, FTIO_FAKE_DEVS=devs,
@@ -96,25 +95,40 @@ class Server:
         env.setdefault("FTIO_FAKE_IMAGE", "")
         if auto_ack:
             env.setdefault("FTWEBD_FAKE_AUTO_ACK", "1")
-        self.out = open(self.cwd / "ftwebd.out", "wb")
-        self.p = subprocess.Popen(
-            [str(binary), "--port", str(self.port),
-             "--www", str(ROOT / "quixote" / "www"),
-             "--session-alive-ms", str(alive_ms), *map(str, args)],
-            cwd=cwd, env=env, stdout=self.out, stderr=subprocess.STDOUT)
         self.token = ""
         # ftwebd_fake --tls: https on its port (its certificate made in
         # cwd, not checked here)
         self.scheme = "https" if "--tls" in [str(a) for a in args] \
             else "http"
-        for _ in range(200):
-            try:
-                socket.create_connection(("127.0.0.1", self.port), 0.1).close()
+        # a free port, asked of the OS; another test (pytest -n) may take
+        # it before ftwebd binds it: then again on a new one
+        for _ in range(5):
+            if self.start(binary, args, env, alive_ms):
                 return
-            except OSError:
-                if self.p.poll() is not None:
-                    raise RuntimeError("ftwebd exited: " + self.output())
-                time.sleep(0.02)
+        raise RuntimeError("ftwebd found no free port: " + self.output())
+
+    def start(self, binary, args, env, alive_ms):
+        """ftwebd on a free port; False when the port was taken first"""
+        self.port = free_port()
+        self.out = open(self.cwd / "ftwebd.out", "wb")
+        self.p = subprocess.Popen(
+            [str(binary), "--port", str(self.port),
+             "--www", str(ROOT / "quixote" / "www"),
+             "--session-alive-ms", str(alive_ms), *map(str, args)],
+            cwd=self.cwd, env=env, stdout=self.out, stderr=subprocess.STDOUT)
+        # up once it says its URL (printed after listen): a connect alone
+        # could reach another test's ftwebd on a port taken first
+        ready = re.compile(r"^ftwebd: https?://.*:%d/ " % self.port, re.M)
+        t0 = time.time()
+        while time.time() - t0 < 10:
+            if ready.search(self.output()):
+                return True
+            if self.p.poll() is not None:
+                self.out.close()
+                if "cannot listen on port" in self.output():
+                    return False
+                raise RuntimeError("ftwebd exited: " + self.output())
+            time.sleep(0.02)
         raise RuntimeError("ftwebd did not start")
 
     def output(self):

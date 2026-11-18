@@ -15,6 +15,10 @@ from pathlib import Path
 
 import pytest
 
+# a one-off reverse-engineering tool (tools/): deselected by default,
+# run with pytest -m tools
+pytestmark = pytest.mark.tools
+
 ROOT = Path(__file__).parent.parent
 TOOL = ROOT / "tools" / "xc4k_extract.py"
 REAL_3XX = Path(

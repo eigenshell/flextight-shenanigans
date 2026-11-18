@@ -9,7 +9,8 @@ license = "GPL-2.0-or-later"
 license-files = ["LICENSE"]
 
 [project.optional-dependencies]
-test = ["rawpy", "numpy", "opencv-python-headless"]
+# pytest-xdist: pytest -n 4 (or -n auto) runs the suite in parallel
+test = ["rawpy", "numpy", "opencv-python-headless", "pytest-xdist"]
 
 [tool.uv]
 package = false
@@ -17,3 +18,9 @@ package = false
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+# the one-off reverse-engineering tools' tests (tools/) stay out of the
+# default run and CI; pytest -m tools runs them
+addopts = ["-m", "not tools"]
+markers = [
+    "tools: a test of a one-off reverse-engineering script in tools/",
+]

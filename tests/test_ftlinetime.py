@@ -9,6 +9,10 @@ spec = importlib.util.spec_from_file_location(
 ftlinetime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ftlinetime)
 
+# a one-off reverse-engineering tool (tools/): deselected by default,
+# run with pytest -m tools
+pytestmark = pytest.mark.tools
+
 
 def test_parse_flood_line():
     log = "calibration ok\n  [flood: 412 reads in 4120 ms; 300 full, 112 short (0 bytes)]\nexit 0\n"
