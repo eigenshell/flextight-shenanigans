@@ -9,6 +9,7 @@
 
 #include "ft_curve.h"
 #include "ft_render_auto.h"
+#include "ft_text.h"
 
 /* What kind of value a taste key takes. */
 typedef enum key_kind {
@@ -71,48 +72,6 @@ static const char* const STOCK_KEYS[] = {"stock_version", "range_ratio",
 /* the longest line a .look or .edit has */
 #define MAX_LINE_BYTES 512
 
-/* the same white space as isspace in the C locale, without the locale */
-static bool is_space(char character) {
-  return character == ' ' ||
-         character == '\t' ||
-         character == '\r' ||
-         character == '\n' ||
-         character == '\f' ||
-         character == '\v';
-}
-
-/* Cut white space from both ends of text, in place. */
-static char* trim(char* text) {
-  while(is_space(*text)) text++;
-  size_t length = strlen(text);
-  while(length > 0 && is_space(text[length - 1])) {
-    length--;
-    text[length] = '\0';
-  }
-  return text;
-}
-
-/* the first character in text, or NULL (strchr is not on the purity
- * list, libft/test/purity.sh) */
-static char* find_character(char* text, char character) {
-  for(; *text != '\0'; text++) {
-    if(*text == character) return text;
-  }
-  return NULL;
-}
-
-static bool is_rest_blank(const char* text) {
-  while(is_space(*text)) text++;
-  return *text == '\0';
-}
-
-/* one finite number and nothing else */
-static bool parse_number(const char* text, double* value) {
-  char* end;
-  *value = strtod(text, &end);
-  return end != text && is_rest_blank(end) && isfinite(*value);
-}
-
 /* three finite numbers separated by spaces and nothing else */
 static bool parse_triple(const char* text, double values[3]) {
   for(uint32_t index = 0; index < 3; index++) {
@@ -121,14 +80,14 @@ static bool parse_triple(const char* text, double values[3]) {
     if(end == text || isfinite(values[index]) == false) return false;
     text = end;
   }
-  return is_rest_blank(text);
+  return ft_is_blank(text);
 }
 
 /* a whole number in low..high */
 static bool parse_whole(const char* text, double low, double high,
                         int64_t* out) {
   double value;
-  if(parse_number(text, &value) == false) return false;
+  if(ft_parse_number(text, &value) == false) return false;
   if(value != floor(value) || value < low || value > high) return false;
   *out = (int64_t)value;
   return true;
@@ -218,8 +177,8 @@ static int32_t normalise_curve(const char* key, const char* value,
   size_t length = 0;
   const char* cursor = value;
   while(*cursor != '\0') {
-    if(is_space(*cursor)) {
-      while(is_space(*cursor)) cursor++;
+    if(ft_is_space(*cursor)) {
+      while(ft_is_space(*cursor)) cursor++;
       if(*cursor != '\0' && length > 0) {
         if(length + 1 >= FT_LOOK_CURVE_TEXT_BYTES) {
           return ft_fail(error, "%s: too long", key);
@@ -254,7 +213,7 @@ int32_t ft_set_taste_key(ft_taste* taste, const char* key, const char* value,
   double values[3];
   switch(found->kind) {
     case KIND_NUMBER:
-      if(parse_number(value, &values[0]) == false) {
+      if(ft_parse_number(value, &values[0]) == false) {
         return ft_fail(error, "%s: '%.40s' is not a number", found->name,
                        value);
       }
@@ -449,7 +408,7 @@ static int32_t start_section(parser* state, char* name, ft_err* error) {
     return 0;
   }
   bool is_frame =
-    strlen(name) > 5 && memcmp(name, "frame", 5) == 0 && is_space(name[5]);
+    strlen(name) > 5 && memcmp(name, "frame", 5) == 0 && ft_is_space(name[5]);
   if(is_frame == false) {
     return ft_fail(error, "line %u: unknown section [%.40s]", line_number,
                    name);
@@ -546,9 +505,9 @@ int32_t ft_parse_edit(const char* text, size_t text_length, ft_look_kind kind,
     if(position < text_length && text[position] == '\n') position++;
     line[length] = '\0';
     /* '#' always starts a comment */
-    char* hash = find_character(line, '#');
+    char* hash = ft_find_character(line, '#');
     if(hash != NULL) *hash = '\0';
-    char* content = trim(line);
+    char* content = ft_trim(line);
     if(content[0] == '\0') continue;
 
     if(content[0] == '[') {
@@ -563,16 +522,17 @@ int32_t ft_parse_edit(const char* text, size_t text_length, ft_look_kind kind,
                        (unsigned)state.line_number, content);
       }
       content[content_length - 1] = '\0';
-      if(start_section(&state, trim(content + 1), error) != 0) return -1;
+      if(start_section(&state, ft_trim(content + 1), error) != 0) return -1;
       continue;
     }
-    char* equals = find_character(content, '=');
+    char* equals = ft_find_character(content, '=');
     if(equals == NULL) {
       return ft_fail(error, "line %u: expected key = value",
                      (unsigned)state.line_number);
     }
     *equals = '\0';
-    if(read_key_value(&state, trim(content), trim(equals + 1), error) != 0) {
+    if(read_key_value(&state, ft_trim(content), ft_trim(equals + 1), error) !=
+       0) {
       return -1;
     }
   }
@@ -586,31 +546,10 @@ int32_t ft_parse_edit(const char* text, size_t text_length, ft_look_kind kind,
 
 /* --- writing --- */
 
-/* Text going into a caller's buffer: length counts every byte asked
- * for; the buffer keeps what fits and stays NUL-terminated. */
-typedef struct text_buffer {
-  char* text;
-  size_t capacity;
-  size_t length;
-} text_buffer;
-
-static void append(text_buffer* buffer, const char* text) {
-  for(; *text != '\0'; text++, buffer->length++) {
-    if(buffer->length + 1 < buffer->capacity) {
-      buffer->text[buffer->length] = *text;
-    }
-  }
-  if(buffer->capacity > 0) {
-    size_t end =
-      buffer->length < buffer->capacity ? buffer->length : buffer->capacity - 1;
-    buffer->text[end] = '\0';
-  }
-}
-
 /* A number rounded to 6 decimals, trailing zeros dropped: "0.9",
  * "-1.25", "3". Written by hand, not printf, so it is the same in every
  * locale and libc. */
-static void append_number(text_buffer* buffer, double value) {
+static void append_number(ft_text_buffer* buffer, double value) {
   char out[48];
   uint32_t length = 0;
   double millionths = value * 1e6;
@@ -649,23 +588,23 @@ static void append_number(text_buffer* buffer, double value) {
     }
   }
   out[length] = '\0';
-  append(buffer, out);
+  ft_append_text(buffer, out);
 }
 
-static void append_numbers(text_buffer* buffer, const double* values,
+static void append_numbers(ft_text_buffer* buffer, const double* values,
                            uint32_t count) {
   for(uint32_t index = 0; index < count; index++) {
-    if(index > 0) append(buffer, " ");
+    if(index > 0) ft_append_text(buffer, " ");
     append_number(buffer, values[index]);
   }
 }
 
-static void append_taste(text_buffer* buffer, const ft_taste* taste) {
+static void append_taste(ft_text_buffer* buffer, const ft_taste* taste) {
   for(size_t index = 0; index < TASTE_KEY_COUNT; index++) {
     const taste_key* key = &TASTE_KEYS[index];
     if((taste->set_keys & key->bit) == 0) continue;
-    append(buffer, key->name);
-    append(buffer, " = ");
+    ft_append_text(buffer, key->name);
+    ft_append_text(buffer, " = ");
     switch(key->kind) {
       case KIND_NUMBER:
         /* the cast drops const: get_number_field only reads here */
@@ -675,48 +614,48 @@ static void append_taste(text_buffer* buffer, const ft_taste* taste) {
         append_numbers(buffer, taste->tint, 3);
         break;
       case KIND_CURVE:
-        append(buffer, taste->curves[get_curve_slot(key->bit)]);
+        ft_append_text(buffer, taste->curves[get_curve_slot(key->bit)]);
         break;
     }
-    append(buffer, "\n");
+    ft_append_text(buffer, "\n");
   }
 }
 
 /* a section header, with a blank line before it unless it is first */
-static void append_section(text_buffer* buffer, const char* header) {
-  if(buffer->length > 0) append(buffer, "\n");
-  append(buffer, header);
+static void append_section(ft_text_buffer* buffer, const char* header) {
+  if(buffer->length > 0) ft_append_text(buffer, "\n");
+  ft_append_text(buffer, header);
 }
 
-static void append_stock(text_buffer* buffer, const ft_stock* stock) {
+static void append_stock(ft_text_buffer* buffer, const ft_stock* stock) {
   append_section(buffer, "[stock]\nstock_version = ");
   append_number(buffer, stock->version);
-  append(buffer, "\n");
+  ft_append_text(buffer, "\n");
   if(stock->has_ratio) {
-    append(buffer, "range_ratio = ");
+    ft_append_text(buffer, "range_ratio = ");
     append_numbers(buffer, stock->range_ratio, 3);
-    append(buffer, "\n");
+    ft_append_text(buffer, "\n");
   }
   if(stock->has_bw) {
-    append(buffer, "bw_weights = ");
+    ft_append_text(buffer, "bw_weights = ");
     append_numbers(buffer, stock->bw_weights, 3);
-    append(buffer, "\n");
+    ft_append_text(buffer, "\n");
   }
   if(stock->frame_count != 0) {
-    append(buffer, "n_frames = ");
+    ft_append_text(buffer, "n_frames = ");
     append_number(buffer, (double)stock->frame_count);
-    append(buffer, "\n");
+    ft_append_text(buffer, "\n");
   }
 }
 
 size_t ft_format_edit(const ft_edit* edit, ft_look_kind kind, char* text,
                       size_t capacity) {
-  text_buffer buffer = {.text = text, .capacity = capacity, .length = 0};
+  ft_text_buffer buffer = {.text = text, .capacity = capacity, .length = 0};
   if(capacity > 0) text[0] = '\0';
   if(kind == FT_EDIT_FILE && edit->from[0] != '\0') {
-    append(&buffer, "from = ");
-    append(&buffer, edit->from);
-    append(&buffer, "\n");
+    ft_append_text(&buffer, "from = ");
+    ft_append_text(&buffer, edit->from);
+    ft_append_text(&buffer, "\n");
   }
   if(edit->stock.is_present) append_stock(&buffer, &edit->stock);
   append_section(&buffer, "[taste]\n");
@@ -724,11 +663,11 @@ size_t ft_format_edit(const ft_edit* edit, ft_look_kind kind, char* text,
   if(kind == FT_EDIT_FILE) {
     for(uint32_t slot = 0; slot < edit->frame_count; slot++) {
       char header[32];
-      text_buffer header_buffer = {
+      ft_text_buffer header_buffer = {
         .text = header, .capacity = sizeof header, .length = 0};
-      append(&header_buffer, "[frame ");
+      ft_append_text(&header_buffer, "[frame ");
       append_number(&header_buffer, edit->frames[slot].index);
-      append(&header_buffer, "]\n");
+      ft_append_text(&header_buffer, "]\n");
       append_section(&buffer, header);
       append_taste(&buffer, &edit->frames[slot].overrides);
     }

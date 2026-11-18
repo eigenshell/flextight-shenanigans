@@ -13,6 +13,8 @@
 #include "ft_icc.h"
 #include "ft_jpeg.h"
 #include "ft_nr.h"
+#include "ft_pm.h"
+#include "ft_render_auto.h"
 #include "ft_resize.h"
 #include "ft_sharpen.h"
 
@@ -170,6 +172,14 @@ cleanup:
   return result;
 }
 
+int32_t ft_crop_share_frame(const ft_image* image,
+                            const ft_share_sidecar* sidecar, ft_image* cut,
+                            ft_err* error) {
+  int32_t box[4] = {0, 0, (int32_t)image->width, (int32_t)image->height};
+  if(sidecar != NULL) memcpy(box, sidecar->box, sizeof box);
+  return ft_crop_image(image, box, cut, error);
+}
+
 int32_t ft_make_share_proxy(const ft_image* cut, ft_image* proxy,
                             ft_err* error) {
   uint32_t proxy_width;
@@ -306,9 +316,7 @@ int32_t ft_print_share_frame(
   if(ft_compile_print(emulsion, &recipe, render, error) != 0) goto cleanup;
 
   /* the frame box from the sidecar, else the whole image */
-  int32_t box[4] = {0, 0, (int32_t)image->width, (int32_t)image->height};
-  if(sidecar != NULL) memcpy(box, sidecar->box, sizeof box);
-  if(ft_crop_image(image, box, &cut, error) != 0 ||
+  if(ft_crop_share_frame(image, sidecar, &cut, error) != 0 ||
      ft_denoise_share_frame(image, sidecar, &cut, detail, &info->noise_notes,
                             error) != 0) {
     goto cleanup;
@@ -353,4 +361,28 @@ int32_t ft_measure_share_balance(const ft_emulsion* emulsion,
                                  ft_err* error) {
   const ft_image* one[1] = {proxy};
   return ft_measure_print_roll(emulsion, base, one, 1, frame, roll, error);
+}
+
+int32_t ft_choose_share_base(const double* known, uint32_t known_count,
+                             const ft_image* const* proxies,
+                             uint32_t proxy_count, ft_render_mode mode,
+                             float base[3], bool* was_estimated,
+                             ft_err* error) {
+  if(known_count > FT_MAX_FRAMES) {
+    return ft_fail(error, "print: %u film bases (at most %d)",
+                   (unsigned)known_count, FT_MAX_FRAMES);
+  }
+  if(was_estimated != NULL) *was_estimated = known_count == 0;
+  if(known_count == 0) {
+    return ft_estimate_base_from_frames(proxies, proxy_count, mode, base,
+                                        error);
+  }
+  for(uint32_t channel = 0; channel < 3; channel++) {
+    double values[FT_MAX_FRAMES];
+    for(uint32_t index = 0; index < known_count; index++) {
+      values[index] = known[index * 3 + channel];
+    }
+    base[channel] = (float)ft_get_print_median(values, known_count);
+  }
+  return 0;
 }

@@ -27,6 +27,20 @@
 #define FT_CROP_X_MAX_MM 32.0
 #define FT_CROP_Y_MAX_MM 231.0
 
+/* Where the lines and pixels of an image sit on the holder:
+ *   along:  mm = first_line_mm + line * mm_per_line
+ *   across: mm = first_pixel_mm + pixel * mm_per_pixel */
+typedef struct ft_axes {
+  /* holder mm along the strip at the centre of line 0 */
+  double first_line_mm;
+  /* mm along the strip from one line to the next */
+  double mm_per_line;
+  /* holder mm across the strip at the centre of pixel 0 */
+  double first_pixel_mm;
+  /* mm across the strip from one pixel to the next */
+  double mm_per_pixel;
+} ft_axes;
+
 /* Convert a position across the film to a CCD pixel.
  *
  * position_mm  millimetres across the holder

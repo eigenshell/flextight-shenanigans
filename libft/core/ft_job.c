@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ft_job.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
@@ -14,10 +13,11 @@
 
 #include "ft_holder.h"
 #include "ft_plan.h"
+#include "ft_text.h"
 
 /* the words in the file, in the order of their enums */
 static const char* const FRAME_TYPE_WORDS[] = {"full", "half", "panorama",
-                                               "partial"};
+                                               "partial", "user"};
 static const char* const DETAIL_WORDS[] = {"none", "neg", "pos"};
 static const char* const DETAIL_FORMAT_WORDS[] = {"dng", "tiff"};
 static const char* const BW_WORDS[] = {"off", "mono", "rgb"};
@@ -52,12 +52,13 @@ typedef enum strip_key {
   STRIP_KEEP_RAW,
   STRIP_RING_MEGABYTES,
   STRIP_SHARE,
-  STRIP_HALF_FRAMES
+  STRIP_HALF_FRAMES,
+  STRIP_NEXT_FRAME
 } strip_key;
 static const char* const STRIP_KEYS[] = {
-  "holder",    "film",    "focus",      "focus_offset",
-  "film_base", "detail",  "detail_fmt", "detail_bw",
-  "keep_raw",  "ring_mb", "share",      "hf_half_res"};
+  "holder", "film",        "focus",     "focus_offset", "film_base",
+  "detail", "detail_fmt",  "detail_bw", "keep_raw",     "ring_mb",
+  "share",  "hf_half_res", "next_frame"};
 
 /* The keys of a [frame N] section, in the order of FRAME_KEYS. */
 typedef enum frame_key {
@@ -132,20 +133,19 @@ static void append(text_buffer* buffer, const char* format, ...) {
 }
 
 /* A comment listing the frame's bin options:
- * "# bin options at P ppi: b: time, light, Dmax | ..." */
+ * "# bin options at P ppi: b: time, light | ..." */
 static void append_bin_options(text_buffer* out, const ft_job_frame* frame) {
   uint32_t bins[6];
   uint32_t bin_count = ft_find_bins_for_ppi(frame->ppi, bins);
   if(bin_count < 2) return;
-  append(out, "# bin options at %g ppi (time, light, Dmax~):", frame->ppi);
+  append(out, "# bin options at %g ppi (time, light):", frame->ppi);
   for(uint32_t index = 0; index < bin_count; index++) {
     double light =
       ft_estimate_relative_light(&ft_lens_default, frame->ppi * bins[index]);
     double seconds =
       ft_estimate_scan_seconds(frame->ppi, bins[index], frame->length_mm);
-    append(out, "%s %u: %.0f s %.1fx %.2f", index > 0 ? " |" : "",
-           (unsigned)bins[index], seconds, light,
-           ft_estimate_dmax_for_light(light));
+    append(out, "%s %u: %.0f s %.1fx", index > 0 ? " |" : "",
+           (unsigned)bins[index], seconds, light);
   }
   append(out, "\n");
 }
@@ -225,21 +225,23 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity) {
            "side\nhf_half_res = %s\n",
            job->share_pixels, yes_or_no(job->half_frames_at_full_frame_ppi));
   }
+  {
+    /* written only when it says something: a next_frame of highest + 1 is
+     * exactly what a job without the key is read back as, so a first
+     * preview and a plain add stay byte-identical to today's files, while a
+     * retired number (next_frame above highest + 1) is kept */
+    uint32_t highest = 0;
+    for(uint32_t index = 0; index < job->frame_count; index++) {
+      if(job->frames[index].index > highest) highest = job->frames[index].index;
+    }
+    if(job->next_frame > highest + 1) {
+      append(out, "next_frame = %u\n", (unsigned)job->next_frame);
+    }
+  }
   for(uint32_t index = 0; index < job->frame_count; index++) {
     append_frame(out, job, &job->frames[index]);
   }
   return buffer.length;
-}
-
-/* Cut white space from both ends of text, in place. */
-static char* trim(char* text) {
-  while(isspace((unsigned char)*text)) text++;
-  char* end = text + strlen(text);
-  while(end > text && isspace((unsigned char)end[-1])) {
-    end--;
-    *end = '\0';
-  }
-  return text;
 }
 
 /* The parsers below return true when value was well formed and fill
@@ -257,13 +259,6 @@ static bool parse_yes_no(const char* value, bool* out) {
   return false;
 }
 
-/* a finite decimal number, nothing after it but white space */
-static bool parse_number(const char* value, double* out) {
-  char* end;
-  *out = strtod(value, &end);
-  return end != value && *trim(end) == '\0' && isfinite(*out);
-}
-
 /* a whole number, nothing after it but white space */
 static bool parse_integer(const char* value, int64_t* out) {
   char* end;
@@ -271,7 +266,7 @@ static bool parse_integer(const char* value, int64_t* out) {
   /* strtoll: long long is at least 64 bits on every platform */
   long long number = strtoll(value, &end, 10);
   *out = number;
-  return end != value && *trim(end) == '\0' && errno != ERANGE;
+  return end != value && *ft_trim(end) == '\0' && errno != ERANGE;
 }
 
 /* a whole number within minimum..maximum */
@@ -380,10 +375,19 @@ static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
       return parse_integer_in(value, FT_RING_MEGABYTES_MIN,
                               FT_RING_MEGABYTES_MAX, &job->ring_megabytes);
     case STRIP_SHARE:
-      return parse_number(value, &job->share_pixels) &&
+      return ft_parse_number(value, &job->share_pixels) &&
              is_share_in_range(job->share_pixels);
     case STRIP_HALF_FRAMES:
       return parse_yes_no(value, &job->half_frames_at_full_frame_ppi);
+    case STRIP_NEXT_FRAME: {
+      /* 1..MAX_FRAME_NUMBER: a number a [frame N] header can carry */
+      int32_t number;
+      if(parse_integer_in(value, 1, MAX_FRAME_NUMBER, &number) == false) {
+        return false;
+      }
+      job->next_frame = (uint32_t)number;
+      return true;
+    }
   }
   return false;
 }
@@ -403,7 +407,7 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
     case FRAME_INCLUDE:
       return parse_yes_no(value, &frame->is_included);
     case FRAME_PPI:
-      return parse_number(value, &frame->ppi);
+      return ft_parse_number(value, &frame->ppi);
     case FRAME_WINDOW: {
       char extra;
       bool is_valid = sscanf(value, "%lf %lf %lf %lf %c",
@@ -416,7 +420,7 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
              isfinite(frame->width_mm);
     }
     case FRAME_TILT:
-      return parse_number(value, &frame->tilt_degrees);
+      return ft_parse_number(value, &frame->tilt_degrees);
     case FRAME_SPROCKETS:
       return parse_yes_no(value, &frame->has_sprockets);
     case FRAME_STRAIGHTEN:
@@ -442,7 +446,7 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
     case FRAME_GROUP:
       return parse_integer_in(value, 0, FT_MAX_FRAMES, &frame->group);
     case FRAME_SHARE_PIXELS:
-      return parse_number(value, &frame->share_pixels) &&
+      return ft_parse_number(value, &frame->share_pixels) &&
              is_share_in_range(frame->share_pixels);
   }
   return false;
@@ -513,7 +517,7 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
     /* '#' starts a comment anywhere on the line */
     char* hash = strchr(line, '#');
     if(hash != NULL) *hash = '\0';
-    char* content = trim(line);
+    char* content = ft_trim(line);
     if(content[0] == '\0') continue;
 
     if(content[0] == '[') {
@@ -572,8 +576,8 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
     /* split "key = value" at the '=' */
     *value = '\0';
     value++;
-    char* key = trim(content);
-    value = trim(value);
+    char* key = ft_trim(content);
+    value = ft_trim(value);
 
     int32_t key_index;
     if(is_in_strip) {
@@ -607,6 +611,19 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
   }
   if(frame != NULL && finish_frame(frame, seen, error) != 0) return -1;
   if(strip_line == 0) return ft_fail(error, "no [strip] section");
+  {
+    /* old files have no next_frame: the highest number + 1; a file that
+     * names a number in use takes the one past it, so no number is ever
+     * handed out twice */
+    uint32_t highest = 0;
+    for(uint32_t index = 0; index < job->frame_count; index++) {
+      if(job->frames[index].index > highest) highest = job->frames[index].index;
+    }
+    if(job->next_frame <= highest) job->next_frame = highest + 1;
+    /* a [strip] with no frames and no key: 1, never 0 (the next add would
+     * write [frame 0]) */
+    if(job->next_frame < 1) job->next_frame = 1;
+  }
   if(job->holder[0] == '\0') {
     return ft_fail(error, "line %u: [strip] has no holder",
                    (unsigned)strip_line);

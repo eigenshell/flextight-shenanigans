@@ -20,6 +20,7 @@ static void both(const ft_progress* p, const char* want) {
       CHECK(q.kind == p->kind && q.number == p->number && q.label == p->label);
       break;
     case FT_PROGRESS_LINES:
+    case FT_PROGRESS_CALIBRATION:
       CHECK(q.step == p->step && q.total == p->total);
       break;
     case FT_PROGRESS_FILE:
@@ -80,6 +81,12 @@ int main(void) {
   p.step = 812;
   p.total = 1890;
   both(&p, "progress lines 812/1890\n");
+  p.type = FT_PROGRESS_CALIBRATION;
+  p.step = 50;
+  p.total = 200;
+  both(&p, "progress calibration 50/200\n");
+  p.step = 201; /* past the flood */
+  CHECK(ft_format_progress(&p, buf, sizeof buf) == FT_PROGRESS_BAD);
   p.type = FT_PROGRESS_FILE;
   strcpy(p.path, "C:\\scans\\my strip\\strip_win05.raw");
   both(&p, "progress file C:\\scans\\my strip\\strip_win05.raw\n");
@@ -155,6 +162,9 @@ int main(void) {
   CHECK(bad("progress lines 5/\n"));
   CHECK(bad("progress lines 10/9\n"));
   CHECK(bad("progress lines 99999999999999999999/1\n"));
+  CHECK(bad("progress calibration 51/50\n"));
+  CHECK(bad("progress calibration 50\n"));
+  CHECK(bad("progress calib 5/9\n"));
   CHECK(bad("progress file \n"));
   CHECK(bad("progress end maybe\n"));
   CHECK(bad("progress end ok now\n"));

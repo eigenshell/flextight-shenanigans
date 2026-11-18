@@ -1,0 +1,110 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sc_focusmap.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "ft.h"
+#include "ft_focusmap.h"
+#include "sc_thread.h"
+
+/* reason holds an ft_err's whole message (compile-time check) */
+typedef char
+  reason_fits[sizeof(((ft_err*)0)->message) == SC_FOCUSMAP_REASON_MAX ? 1 : -1];
+
+void sc_focusmap_init(sc_focusmap* focusmap, sc_focusmap_store* store,
+                      void* store_context) {
+  ft_clear_focusmap(&focusmap->map);
+  focusmap->origin = SC_FOCUSMAP_MISSING;
+  focusmap->is_dirty = false;
+  focusmap->is_store_failed = false;
+  focusmap->text[0] = 0;
+  focusmap->store = store;
+  focusmap->store_context = store_context;
+  sc_lock_init(&focusmap->lock);
+}
+
+void sc_focusmap_destroy(sc_focusmap* focusmap) {
+  sc_lock_destroy(&focusmap->lock);
+}
+
+sc_focusmap_origin sc_focusmap_load(sc_focusmap* focusmap, const char* text,
+                                    size_t length,
+                                    char reason[SC_FOCUSMAP_REASON_MAX]) {
+  ft_err error;
+  sc_lock_take(&focusmap->lock);
+  focusmap->is_dirty = false;
+  reason[0] = 0;
+  if(text == NULL) {
+    ft_clear_focusmap(&focusmap->map);
+    focusmap->origin = SC_FOCUSMAP_MISSING;
+  } else if(length > FT_FOCUSMAP_TEXT_MAX) {
+    ft_clear_focusmap(&focusmap->map);
+    ft_fail(&error, "focusmap: longer than %d bytes", FT_FOCUSMAP_TEXT_MAX);
+    memcpy(reason, error.message, SC_FOCUSMAP_REASON_MAX);
+    focusmap->origin = SC_FOCUSMAP_CORRUPT;
+  } else if(ft_parse_focusmap(&focusmap->map, text, length, &error) !=
+            FT_FOCUSMAP_OK) {
+    memcpy(reason, error.message, SC_FOCUSMAP_REASON_MAX);
+    focusmap->origin = SC_FOCUSMAP_CORRUPT;
+  } else {
+    focusmap->origin = SC_FOCUSMAP_LOADED;
+    /* a version 1 file migrated: stored again (version 2) at the next
+     * flush */
+    focusmap->is_dirty = focusmap->map.is_migrated;
+  }
+  sc_focusmap_origin origin = focusmap->origin;
+  sc_lock_give(&focusmap->lock);
+  return origin;
+}
+
+ft_focusmap_result sc_focusmap_merge(sc_focusmap* focusmap, const char* text,
+                                     size_t length, uint32_t* changed,
+                                     char reason[SC_FOCUSMAP_REASON_MAX]) {
+  ft_err error;
+  sc_lock_take(&focusmap->lock);
+  ft_focusmap_result result =
+    ft_merge_focusmap(&focusmap->map, text, length, changed, &error);
+  reason[0] = 0;
+  if(result != FT_FOCUSMAP_OK) {
+    memcpy(reason, error.message, SC_FOCUSMAP_REASON_MAX);
+  }
+  if(result == FT_FOCUSMAP_OK && *changed > 0) focusmap->is_dirty = true;
+  sc_lock_give(&focusmap->lock);
+  return result;
+}
+
+int32_t sc_focusmap_flush(sc_focusmap* focusmap) {
+  int32_t result = 0;
+  sc_lock_take(&focusmap->lock);
+  if(focusmap->is_dirty && focusmap->store == NULL) focusmap->is_dirty = false;
+  if(focusmap->is_dirty) {
+    size_t length =
+      ft_format_focusmap(&focusmap->map, focusmap->text, sizeof focusmap->text);
+    result = focusmap->store(focusmap->store_context, focusmap->text, length);
+    focusmap->is_store_failed = result != 0;
+    focusmap->is_dirty = result != 0;
+  }
+  sc_lock_give(&focusmap->lock);
+  return result == 0 ? 0 : -1;
+}
+
+size_t sc_focusmap_text(sc_focusmap* focusmap, char* text, size_t capacity) {
+  sc_lock_take(&focusmap->lock);
+  size_t length = ft_format_focusmap(&focusmap->map, text, capacity);
+  sc_lock_give(&focusmap->lock);
+  return length;
+}
+
+sc_focusmap_status sc_focusmap_get_status(sc_focusmap* focusmap) {
+  sc_focusmap_status status;
+  sc_lock_take(&focusmap->lock);
+  status.origin = focusmap->origin;
+  status.cells = focusmap->map.count + focusmap->map.trust_count;
+  status.is_dirty = focusmap->is_dirty;
+  status.is_store_failed = focusmap->is_store_failed;
+  sc_lock_give(&focusmap->lock);
+  return status;
+}

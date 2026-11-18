@@ -82,6 +82,59 @@ int main(void) {
   CHECK_NEAR(ft_get_share_target_pixels(&fr[0], &o), 2000 * 24 / 36.0, 1e-9);
   o.half_frames_at_full_frame_ppi = 0;
 
+  /* every type at the strip's ppi: the price is the same for all; a
+   * frame's pixels follow its own size */
+  o.half_frames_at_full_frame_ppi = 1;
+  strip(1, FT_FRAME_FULL, 4, 36, 38);
+  CHECK_NEAR(ft_get_share_long_side_mm(&fr[0], 1), 36, 1e-12);
+  CHECK_NEAR(ft_get_share_target_pixels(&fr[0], &o), 2000, 1e-12);
+  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 1412, 1e-9);
+  strip(1, FT_FRAME_PARTIAL, 4, 20, 22); /* a frame cut by the strip's end */
+  CHECK_NEAR(ft_get_share_long_side_mm(&fr[0], 1), 36, 1e-12);
+  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 1412, 1e-9);
+  CHECK_NEAR(ft_get_share_target_pixels(&fr[0], &o), 2000 * 24 / 36.0, 1e-9);
+  strip(1, FT_FRAME_USER, 4, 72, 74); /* a merged frame, longer than 36 */
+  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 1412, 1e-9);
+  CHECK_NEAR(ft_get_share_target_pixels(&fr[0], &o), 2000 * 72 / 36.0, 1e-9);
+  strip(1, FT_FRAME_HALF, 4, 18, 19);
+  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 1412, 1e-9);
+  /* off: today's rule, each frame on its own long side */
+  o.half_frames_at_full_frame_ppi = 0;
+  strip(1, FT_FRAME_USER, 4, 72, 74);
+  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 706, 1e-9); /* 705.6 up */
+  CHECK_NEAR(ft_get_share_target_pixels(&fr[0], &o), 2000, 1e-12);
+  /* has to leave the flag as the rest of this file has it (0) */
+
+  /* one plan, every type at one ppi; each frame's own target */
+  {
+    ft_job j;
+    double px[3] = {2000, 2000, 2000};
+    memset(&j, 0, sizeof j);
+    snprintf(j.holder, sizeof j.holder, "24x217");
+    j.film = FT_FILM_NEGATIVE;
+    j.focus_mode = FT_FOCUS_SHIFTED;
+    j.frame_count = 2;
+    j.frames[0].index = 1;
+    j.frames[0].type = FT_FRAME_FULL;
+    j.frames[0].along_start_mm = 4;
+    j.frames[0].across_start_mm = 4;
+    j.frames[0].length_mm = 36;
+    j.frames[0].width_mm = 24;
+    j.frames[1].index = 2;
+    j.frames[1].type = FT_FRAME_HALF;
+    j.frames[1].along_start_mm = 43;
+    j.frames[1].across_start_mm = 4;
+    j.frames[1].length_mm = 18;
+    j.frames[1].width_mm = 24;
+    CHECK(ft_plan_share_sizes(&j, px, 1, &ft_lens_default, 231.0, &e) >= 1);
+    CHECK(j.half_frames_at_full_frame_ppi == 1);
+    CHECK(j.frames[0].is_included && j.frames[1].is_included);
+    CHECK(j.frames[0].ppi == j.frames[1].ppi);
+    CHECK(j.frames[0].bin == j.frames[1].bin);
+    CHECK(j.frames[1].share_pixels == 0); /* the strip's own target */
+    CHECK(j.share_pixels == 2000);
+  }
+
   /* one FF frame at 1500 bin 1: one window, margins included */
   strip(1, FT_FRAME_FULL, 4, 36, 38);
   CHECK(ft_estimate_share(fr, 1, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
@@ -100,7 +153,6 @@ int main(void) {
   CHECK_NEAR(est.seconds, est.scan_seconds + est.focus_seconds, 1e-12);
   CHECK_NEAR(est.relative_light,
              ft_estimate_relative_light(&ft_lens_default, 1500), 1e-12);
-  CHECK_NEAR(est.dmax, ft_estimate_dmax_for_light(est.relative_light), 1e-12);
   /* window clipped to the holder at the strip start */
   strip(1, FT_FRAME_FULL, 1, 36, 38);
   CHECK(ft_estimate_share(fr, 1, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
@@ -174,8 +226,8 @@ int main(void) {
     uint32_t nb = ft_find_bins_for_ppi(c[i].ppi, b);
     int ok = 0;
     while(nb--) ok |= (int32_t)b[nb] == c[i].bin;
-    CHECK(ok);                                   /* a bin ft_plan accepts */
-    CHECK(i == 0 || c[i].dmax >= c[i - 1].dmax); /* less magnif. */
+    CHECK(ok); /* a bin ft_plan accepts */
+    CHECK(i == 0 || c[i].relative_light >= c[i - 1].relative_light);
   }
   for(i = 0; i < n; i++) { /* one bracket a strip: later windows carry it */
     CHECK_NEAR(c[i].focus_seconds,
@@ -205,9 +257,9 @@ int main(void) {
   o.half_frames_at_full_frame_ppi = 1;
   CHECK_NEAR(ft_get_share_ppi_needed(fr, 3, &o), 1412, 1e-9);
   o.half_frames_at_full_frame_ppi = 0;
-  /* ties in Dmax go to the faster candidate */
+  /* ties in light go to the faster candidate */
   memset(c, 0, 2 * sizeof c[0]);
-  c[0].dmax = c[1].dmax = 3.73;
+  c[0].relative_light = c[1].relative_light = 4.4;
   c[0].seconds = 100;
   c[1].seconds = 90;
   CHECK(ft_pick_most_light(c, 2) == 1);
@@ -387,5 +439,57 @@ int main(void) {
         -1);
   CHECK(strstr(e.message, "outside") != NULL);
   CHECK(ft_find_share_candidates(fr, 0, &o, &ft_lens_default, c, &e) == -1);
+
+  /* a plan of a full, a partial and a user frame (a merge, 72 mm): one
+   * ppi and bin for all, the strip's own target, each its own pixels */
+  {
+    ft_job j;
+    double px[3] = {2000, 2000, 2000};
+    ft_share_frame sf;
+    memset(&j, 0, sizeof j);
+    snprintf(j.holder, sizeof j.holder, "24x217");
+    j.film = FT_FILM_NEGATIVE;
+    j.focus_mode = FT_FOCUS_SHIFTED;
+    j.frame_count = 3;
+    j.frames[0].index = 1;
+    j.frames[0].type = FT_FRAME_FULL;
+    j.frames[0].along_start_mm = 4;
+    j.frames[0].across_start_mm = 4;
+    j.frames[0].length_mm = 36;
+    j.frames[0].width_mm = 24;
+    j.frames[1].index = 2;
+    j.frames[1].type = FT_FRAME_PARTIAL;
+    j.frames[1].along_start_mm = 43;
+    j.frames[1].across_start_mm = 4;
+    j.frames[1].length_mm = 20;
+    j.frames[1].width_mm = 24;
+    j.frames[2].index = 3;
+    j.frames[2].type = FT_FRAME_USER;
+    j.frames[2].along_start_mm = 66;
+    j.frames[2].across_start_mm = 4;
+    j.frames[2].length_mm = 72;
+    j.frames[2].width_mm = 24;
+    CHECK(ft_plan_share_sizes(&j, px, 1, &ft_lens_default, 231.0, &e) >= 1);
+    CHECK(j.half_frames_at_full_frame_ppi == 1);
+    for(i = 0; i < 3; i++) {
+      CHECK(j.frames[i].is_included);
+      CHECK(j.frames[i].ppi == j.frames[0].ppi);
+      CHECK(j.frames[i].bin == j.frames[0].bin);
+      CHECK(ft_get_frame_share_pixels(&j, &j.frames[i]) == 2000);
+    }
+    CHECK(ft_validate_job(&j, &ft_lens_default, &e) == 0);
+    /* the cut's target from each frame's own size, at that one ppi */
+    o.half_frames_at_full_frame_ppi = 1;
+    o.target_pixels = 2000;
+    memset(&sf, 0, sizeof sf);
+    sf.type = FT_FRAME_PARTIAL;
+    sf.length_mm = 20;
+    sf.width_mm = 24;
+    CHECK_NEAR(ft_get_share_target_pixels(&sf, &o), 2000 * 24 / 36.0, 1e-9);
+    sf.type = FT_FRAME_USER;
+    sf.length_mm = 72;
+    CHECK_NEAR(ft_get_share_target_pixels(&sf, &o), 2000 * 72 / 36.0, 1e-9);
+    o.half_frames_at_full_frame_ppi = 0;
+  }
   return TEST_DONE();
 }

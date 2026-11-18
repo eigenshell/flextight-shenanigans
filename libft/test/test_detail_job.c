@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* ft_detail_job: pinned to ft's old detail_window and detail_bytes
- * (values from the pre-split ftpoc code, characterization run,
+ * (values from the pre-split ft code, characterization run,
  * 2026-11-11; the same code and flags, so exact ==). */
 #include <string.h>
 

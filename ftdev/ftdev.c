@@ -16,6 +16,7 @@
  *   ftdev print <frame.dng>... (--emulsion <id> [--cmyd c,m,y,d] |
  *         --roll <roll.print> [--job <file.job>]) [-o out.jpg]
  *   ftdev emulsions
+ *   ftdev dmax <scan.raw>... [-o dmax.txt]          (dmax.c)
  *
  * Reads <scan.raw> with its .cal, .faul and .txt (ft's output), runs
  * the libft pipeline (ft_develop.h) and writes one file per format to
@@ -39,7 +40,7 @@
  * Build: make (Linux/macOS), or with mingw:
  *   gcc -std=c99 -O2 -I..\libft\core -I..\libft\codec -I..\libft\science
  *       -I..\libft\plan -I..\libft\host -I. -o ftdev.exe ftdev.c
- *       detail.c util.c render_flags.c share.c stock.c print.c plan.c
+ *       detail.c util.c render_flags.c share.c stock.c print.c plan.c dmax.c
  *       ..\libft\host\ring.c ..\libft\host\worker.c
  *       ..\libft\codec\ft_jpeg.c <every other libft\<component> .c>
  *       -ljpeg -lm
@@ -62,31 +63,11 @@
 
 int ftdev_detail(int argc, char** argv); /* detail.c */
 int ftdev_bench(int argc, char** argv);
+int ftdev_dmax(int argc, char** argv); /* dmax.c */
 
 #define MAX_FORMATS 8
 
 static ft_render g_render; /* ~380 KB of LUTs: not on the stack */
-
-void* ftdev_load(const char* path, long* size) {
-  FILE* f = fopen(path, "rb");
-  char* buf = NULL;
-  long n;
-  if(!f) return NULL;
-  if(fseek(f, 0, SEEK_END) == 0 &&
-     (n = ftell(f)) >= 0 &&
-     fseek(f, 0, SEEK_SET) == 0 &&
-     (buf = malloc((size_t)n + 1)) != NULL) {
-    if(fread(buf, 1, (size_t)n, f) != (size_t)n) {
-      free(buf);
-      buf = NULL;
-    } else {
-      buf[n] = 0;
-      *size = n;
-    }
-  }
-  fclose(f);
-  return buf;
-}
 
 static void usage(void) {
   const ft_writer* w;
@@ -116,6 +97,8 @@ static void usage(void) {
           "[--cmyd c,m,y,d] | --roll <roll.print>\n"
           "             [--job <file.job>]) [-o out.jpg]\n"
           "       ftdev emulsions\n"
+          "       ftdev dmax <scan.raw>... [-o dmax.txt] (Dmax from the "
+          "calibration lines)\n"
           "       ftdev --version\n"
           "       ftdev plan <strip.job> --size 4mp|6mp|px:frames "
           "... [-o out.job]\n"
@@ -149,6 +132,8 @@ int main(int argc, char** argv) {
   }
   if(argc > 1 && strcmp(argv[1], "detail") == 0)
     return ftdev_detail(argc - 2, argv + 2);
+  if(argc > 1 && strcmp(argv[1], "dmax") == 0)
+    return ftdev_dmax(argc - 2, argv + 2);
   if(argc > 1 && strcmp(argv[1], "bench") == 0)
     return ftdev_bench(argc - 2, argv + 2);
   if(argc > 1 && strcmp(argv[1], "cut") == 0)

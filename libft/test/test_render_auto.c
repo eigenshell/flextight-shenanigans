@@ -374,6 +374,40 @@ int main(void) {
     for(c = 0; c < 3; c++) CHECK_NEAR(d[c], BASE[c], 0.002);
   }
 
+  /* repeatable under noise: holder metal read a few DN above dark (T ~
+   * 0.0018, as on a 525 ppi preview's proxy), its edge ringing from the
+   * resize (-0.004, +0.008, +0.003 in the first three columns), next to
+   * film at 1.0 D over base with a 1.8 D highlight area. The block just
+   * inside the metal reads ~2.4 D: a noisy metal test that lets it
+   * through makes it the highlight. Every noise seed must give the
+   * highlight, within 0.02 D. */
+  {
+    static const float RING[3] = {-0.004f, 0.008f, 0.003f};
+    ft_image nm;
+    const ft_image* np[1];
+    int seed, x, y;
+    ft_init_image(&nm);
+    CHECK(ft_allocate_image(&nm, 160, 120, &e) == 0);
+    np[0] = &nm;
+    for(seed = 0; seed < 8; seed++) {
+      ft_recipe t;
+      rng = 1000u + (uint32_t)seed;
+      for(y = 0; y < 120; y++)
+        for(x = 0; x < 160; x++)
+          for(c = 0; c < 3; c++) {
+            int highlight = x >= 20 && x < 60 && y >= 20 && y < 100;
+            double t0 = pow(10, -(BASE[c] + (highlight ? 1.8 : 1.0)));
+            if(x >= 130) t0 = x < 133 ? RING[x - 130] : 0.0018;
+            nm.pixels[3 * (y * 160 + x) + c] = (float)(t0 + 0.0002 * gauss());
+          }
+      ft_init_recipe(&t, FT_RENDER_NEGATIVE);
+      ft_set_recipe_base(&t, BASE);
+      CHECK(ft_estimate_recipe(np, 1, &t, &e) == 0);
+      for(c = 0; c < 3; c++) CHECK_NEAR(t.range_density[c], 1.8, 0.02);
+    }
+    ft_free_image(&nm);
+  }
+
   /* no pixels: an error, not a crash */
   {
     ft_image empty;

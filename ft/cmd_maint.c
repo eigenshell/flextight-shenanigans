@@ -7,6 +7,7 @@
 
 #include "cli_internal.h"
 #include "ft_maint.h"
+#include "io_scsi.h"
 #include "sc_maint.h"
 
 /* Poll until idle (sc_maint_wait_idle), printing every status; 1 after
@@ -22,7 +23,7 @@ static int maint_wait_idle(void) {
  * pieces; the first is byte for byte FlexColor's "buffer e0/400" read.
  * Reads only; run it twice and compare the files. */
 static int maint_dump_flash(const char* path) {
-  static BYTE img[SC_FLASH_DUMP_BYTES];
+  static uint8_t img[SC_FLASH_DUMP_BYTES];
   unsigned long sum = 0, fnv = 2166136261UL;
   size_t at, i;
   FILE* f;
@@ -67,7 +68,7 @@ static int maint_dump_flash(const char* path) {
 int cli_cmd_maint(int argc, char** argv) {
   /* buf holds a peek reply (<= FT_MAINT_MAX_PEEK_BYTES) or a write packet
    * (FT_MAINT_HEADER_BYTES + FT_MAINT_MAX_DATA_BYTES, smaller) */
-  BYTE cdb[10], buf[FT_MAINT_MAX_PEEK_BYTES], data[FT_MAINT_MAX_DATA_BYTES];
+  uint8_t cdb[10], buf[FT_MAINT_MAX_PEEK_BYTES], data[FT_MAINT_MAX_DATA_BYTES];
   ft_err e;
   int len, i, r, peek = 0;
   unsigned seg = 0, off = 0;
@@ -106,7 +107,7 @@ int cli_cmd_maint(int argc, char** argv) {
     while(h[0] && h[1] && n < sizeof data) {
       unsigned b;
       if(sscanf(h, "%2x", &b) != 1) break;
-      data[n++] = (BYTE)b;
+      data[n++] = (uint8_t)b;
       h += 2;
     }
     if(*h) {
@@ -135,7 +136,7 @@ int cli_cmd_maint(int argc, char** argv) {
   if(peek) {
     r = sc_maint_peek(cdb, buf, (uint32_t)len);
     if(r < 0) {
-      printf("peek: %s\n", scsi_error_text(r));
+      printf("peek: %s\n", io_error_text(r));
       return 1;
     }
     for(i = 0; i < r; i++) {
@@ -150,7 +151,7 @@ int cli_cmd_maint(int argc, char** argv) {
   for(i = 0; i < len; i++) printf(" %02x", buf[i]);
   printf("\n");
   r = sc_maint_send(cdb, buf, (uint32_t)len);
-  printf("send: %s\n", r < 0 ? scsi_error_text(r) : "ok (check with peek)");
+  printf("send: %s\n", r < 0 ? io_error_text(r) : "ok (check with peek)");
   if(r < 0) return 1;
   /* sc_maint_await_write: stay off the bus, then wait for idle */
   if(sc_maint_await_write(cli_print_message)) {

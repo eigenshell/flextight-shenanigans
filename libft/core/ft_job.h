@@ -8,7 +8,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 
 #include "ft.h"
 #include "ft_focus.h"
@@ -118,6 +117,10 @@ typedef struct ft_job {
   double share_pixels;
   /* share: scan half frames at the full frame's ppi */
   bool half_frames_at_full_frame_ppi;
+  /* the next free frame number: one more than the highest ever used, so a
+   * retired number (a merge) never comes back. 0 in memory before the
+   * parse fills it; always >= 1 after ft_parse_job */
+  uint32_t next_frame;
   /* frames in frames[] */
   uint32_t frame_count;
   ft_job_frame frames[FT_MAX_FRAMES];
@@ -140,11 +143,6 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity);
  * unknown key bogus". Returns 0, or -1 with error filled. */
 int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
                      ft_err* error);
-
-/* The same as ft_format_job and ft_parse_job, through a stream
- * (ft_job_io.c; not in the browser build). Return 0, or -1. */
-int32_t ft_write_job(const ft_job* job, FILE* file);
-int32_t ft_read_job(ft_job* job, FILE* file, ft_err* error);
 
 /* Check a job can be scanned: known holder, windows inside it, ppi and
  * bin usable, focus positions safe for lens, the detail and share rules.

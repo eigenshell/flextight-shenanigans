@@ -5,8 +5,8 @@
 #include <stdint.h>
 
 /* The scanner's basic commands, each one CDB to the open scanner
- * (g_scanner, see ftio.h). Every function returns what scsi_send_command
- * returned: the bytes moved, or a negative ftio code (scsi_error_text
+ * (g_io_scanner, see io_scsi.h). Every function returns what io_send_command
+ * returned: the bytes moved, or a negative io_result (io_error_text
  * says what it means). Nothing here prints. */
 
 /* how long one basic command may take */
@@ -21,7 +21,7 @@ int32_t sc_inquiry(uint8_t response[SC_INQUIRY_LENGTH]);
 
 /* One ScannerReady poll: the 16-bit status (big-endian on the wire), or
  * a negative transport code. On POSIX a short reply is
- * SCSI_SHORT_REPLY, never "idle". */
+ * IO_SHORT_REPLY, never "idle". */
 int32_t sc_poll_once(void);
 
 /* The name of a ScannerReady status ("idle", "busy", ...; "?" when
@@ -54,6 +54,22 @@ extern const sc_page sc_standard_pages[SC_STANDARD_PAGE_COUNT];
 
 /* Reads page into buffer (zeroed first; at least page->length bytes). */
 int32_t sc_read_page(const sc_page* page, uint8_t* buffer);
+
+/* bytes in the Faul Pixs table (E000:0400) */
+#define SC_FAULTY_PIXELS_LENGTH 0x13e
+
+/* Reads the Faul Pixs table (the defective CCD pixels, E000:0400; the
+ * "FaulPixs table" page) into buffer (zeroed first). */
+int32_t sc_read_faulty_pixels(uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]);
+
+/* One READ(10) of image data: up to block_length bytes into buffer
+ * (left as it is: only the bytes moved are the scanner's). */
+int32_t sc_read_block(uint8_t* buffer, uint16_t block_length);
+
+/* GET WINDOW (0x25, handler 3000:22ee) into descriptor (zeroed first):
+ * the scanner's window buffer, with the live CCD (8ed8) and lens (8ee0)
+ * positions big-endian at @56 / @60. */
+int32_t sc_get_window(uint8_t descriptor[SC_WINDOW_LENGTH]);
 
 /* 0xdb ScanStop with no data phase (a dummy buffer: scsiscan rejects a
  * NULL carrier). */

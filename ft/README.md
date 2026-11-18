@@ -2,30 +2,29 @@
 
 `ft` is the command-line tool for the Flextight II (Precision II). It is
 a thin CLI over Sancho, the scanner bridge (`sancho/`): Sancho talks to
-the scanner, and `ft` parses arguments, plans scans with libft and writes
-the files. Normally `ftwebd` (`sancho/server/`) drives it: the web server
-runs whitelisted `ft` tasks and streams their progress to the page.
+the scanner, and `ft` parses arguments and writes the files. It is the
+bench tool: identity, motion, single scans and crops, maintenance and the
+microcode upload. Strip scanning (previews, focus, share and archive
+windows) is `ftwebd`'s (`sancho/server/`), which runs Sancho's task queue
+in its own process; `ft` has no job commands.
 
 ## Build
 
-    make             # Linux: ./ft (SG_IO, ftio/ftio_posix.c)
+    make             # Linux: ./ft (SG_IO, ftio/io_scsi_posix.c)
     make test        # hardware-free tests (sg result mapping, ft_fake)
     build.bat        # Windows: ft.exe, 32-bit (cl or i686-w64-mingw32-gcc)
     ./build_mingw.sh # ft.exe from Linux, with build.bat's mingw line
 
 `make` builds libft first. Run `ft` without arguments for the full usage
-text.
+text. The Windows box has no make, so build.bat lists the sources by hand;
+`tests/test_libft.py` fails when its lists drift from the Makefile,
+`sancho/sources.mk` and the libft units ft links.
 
 ## Commands
 
     inquiry  poll  win  getwin  park  goto  move  stop  pages  grab
     scan [preset] [-n lines] [-y line] [-f frame] [-h hold_s] [-o file]
     crop <ppi> <x> <y> <w> <h> [-b bin] [-n lines] [-h s] [-p ccd,lens]
-    frames [--film neg|slide] [--ppi n] [--sprockets yes|no]
-    frames --detail neg|pos --ppi 3150|6300 [--select 1,3-6]
-    frames --share px [--select 1,3-6]
-    scan --job strip.job [-h s]
-    calibrate-focus <x> <y> <w> [-h s]
     maint io | mem | peek | dump-flash
     live poke <hexoff> <hexbytes> [settle_ms]
     upload [file]

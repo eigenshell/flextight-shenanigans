@@ -2,11 +2,11 @@
 /* The job file through a stream: ft_job.c works on buffers (it also runs
  * in the browser); these two read and write files for the command line
  * tools. */
+#include "ft_job_io.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-#include "ft_job.h"
 
 /* the read buffer's first size; it doubles when full */
 #define FIRST_CAPACITY_BYTES 16384

@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "sancho.h"
+#include "sc_commands.h"
 
 /* Carriage moves: the idle descriptor with its resolution field patched
  * (FlexColor's own monitor heartbeat), and park (FlexColor's shutdown
@@ -17,10 +18,9 @@
 /* sc_wait_settled's answer when the scanner never went idle */
 #define SC_NOT_SETTLED (-100)
 
-/* The resolution field of an 84-byte descriptor. */
-int32_t sc_descriptor_position(const uint8_t* descriptor);
-/* Writes position into the resolution field of descriptor. */
-void sc_set_descriptor_position(uint8_t* descriptor, int32_t position);
+/* Copies the idle descriptor (FlexColor's monitor heartbeat, the moves'
+ * template, SC_WINDOW_LENGTH bytes) into descriptor. Sends nothing. */
+void sc_copy_idle_window(uint8_t descriptor[SC_WINDOW_LENGTH]);
 
 /* Waits until the scanner reports idle (poll 0000) after a command that
  * may take a moment to start: a 0000 only counts once something else was

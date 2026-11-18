@@ -14,10 +14,12 @@
 #include "ft_holder.h"
 #include "ft_noise_model.h"
 #include "ft_preview.h"
+#include "ft_stats.h"
 
 #define MM_PER_INCH 25.4
 /* the frame type words, in the order of ft_frame_type */
-static const char* const TYPE_WORDS[] = {"full", "half", "panorama", "partial"};
+static const char* const TYPE_WORDS[] = {"full", "half", "panorama", "partial",
+                                         "user"};
 #define TYPE_COUNT (sizeof TYPE_WORDS / sizeof TYPE_WORDS[0])
 /* the detection grid: about this many ppi */
 #define DETECTION_PPI 500
@@ -206,6 +208,8 @@ int32_t ft_parse_share_metadata(const char* text, size_t text_length,
       is_valid = parse_integer(value, &metadata->first_line) &&
                  metadata->first_line >= 0;
       seen |= SEEN_Y;
+    } else if(strcmp(key, "lines") == 0) {
+      is_valid = parse_integer(value, &metadata->lines) && metadata->lines >= 0;
     } else if(strcmp(key, "bin") == 0) {
       /* the bin must divide 12 */
       is_valid = parse_integer(value, &number) &&
@@ -293,14 +297,6 @@ static int32_t match_frame(const ft_layout* layout,
     best = (int32_t)index;
   }
   return best;
-}
-
-/* qsort's comparison: ascending doubles */
-static int compare_doubles(const void* first, const void* second) {
-  double a = *(const double*)first;
-  double b = *(const double*)second;
-  if(a < b) return -1;
-  return a > b ? 1 : 0;
 }
 
 /* round to the nearest integer, halves up */
@@ -427,7 +423,7 @@ int32_t ft_cut_share_frames(const uint16_t* raw, uint32_t lines,
   }
   double median_shift = 0;
   if(shift_count > 0) {
-    qsort(shifts, shift_count, sizeof shifts[0], compare_doubles);
+    qsort(shifts, shift_count, sizeof shifts[0], ft_compare_doubles);
     if(shift_count % 2 == 1) {
       median_shift = shifts[shift_count / 2];
     } else {
@@ -518,11 +514,10 @@ int32_t ft_cut_share_frames(const uint16_t* raw, uint32_t lines,
     cut->box[1] = (int32_t)(frame_first_column - first_column);
     cut->box[2] = (int32_t)(frame_end_row - frame_first_row);
     cut->box[3] = (int32_t)(frame_end_column - frame_first_column);
-    ft_share_frame found_frame = *preview;
-    found_frame.length_mm = along_end[index] - along_start[index];
-    found_frame.width_mm = across_end[index] - across_start[index];
+    /* the target is the planned frame's (its own long side, as priced):
+     * the window's detection only places the box */
     double long_side = cut->box[2] > cut->box[3] ? cut->box[2] : cut->box[3];
-    double target = ft_get_share_target_pixels(&found_frame, &share_options);
+    double target = ft_get_share_target_pixels(preview, &share_options);
     cut->export_scale = target < long_side ? target / long_side : 1.0;
   }
   status = 0;
@@ -531,6 +526,45 @@ cleanup:
   free(transmittance);
   if(status != 0) ft_free_share_cut(result);
   return status;
+}
+
+int32_t ft_locate_share_frame(const ft_share_metadata* metadata, uint32_t index,
+                              int64_t box[4], ft_err* error) {
+  const ft_share_frame* preview = NULL;
+  for(uint32_t slot = 0; slot < metadata->frame_count; slot++) {
+    if(metadata->frames[slot].index == index) preview = &metadata->frames[slot];
+  }
+  if(preview == NULL) {
+    return ft_fail(error, "share: frame %u is not in the window",
+                   (unsigned)index);
+  }
+  int32_t row_offset = FT_CCD_ROW_SPACING_LINES / metadata->bin;
+  double scale_ppi = metadata->ppi * metadata->bin;
+  int64_t first_row = get_row(metadata, preview->along_start_mm, row_offset);
+  int64_t end_row =
+    get_row(metadata, preview->along_start_mm + preview->length_mm, row_offset);
+  int64_t first_column =
+    get_column(metadata, preview->across_start_mm, scale_ppi);
+  int64_t end_column = get_column(
+    metadata, preview->across_start_mm + preview->width_mm, scale_ppi);
+  /* the box inside the scan's rows and columns, as the cut clamps it:
+   * the aligned lines are lines= less twice the row spacing */
+  int64_t aligned_lines = metadata->lines;
+  if(aligned_lines > 2 * row_offset) aligned_lines -= 2 * row_offset;
+  if(first_row < 0) first_row = 0;
+  if(first_column < 0) first_column = 0;
+  if(aligned_lines > 0 && end_row > aligned_lines) end_row = aligned_lines;
+  if(end_column > metadata->pixel_count) end_column = metadata->pixel_count;
+  if(end_row - first_row < MIN_FRAME_SIDE ||
+     end_column - first_column < MIN_FRAME_SIDE) {
+    return ft_fail(error, "share: frame %u is outside the scanned window",
+                   (unsigned)index);
+  }
+  box[0] = first_row;
+  box[1] = first_column;
+  box[2] = end_row - first_row;
+  box[3] = end_column - first_column;
+  return 0;
 }
 
 void ft_free_share_cut(ft_share_cut_result* result) {

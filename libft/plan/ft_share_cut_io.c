@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The share text formats into streams (Sancho's side: stdio); the formats
  * are ft_share_cut.c's. */
+#include "ft_share_cut_io.h"
+
 #include <stdint.h>
 #include <stdio.h>
-
-#include "ft_share_cut.h"
 
 /* the frame type words, in the order of ft_frame_type */
 static const char* const TYPE_WORDS[] = {"full", "half", "panorama", "partial"};

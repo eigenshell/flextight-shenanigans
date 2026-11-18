@@ -39,17 +39,20 @@ static double get_own_long_side_mm(const ft_share_frame* frame) {
                                             : frame->width_mm;
 }
 
+/* The long side the price is pinned to: 36 mm (the full frame's) for every
+ * frame when every frame scans at the strip's ppi; else the frame's own. */
 double ft_get_share_long_side_mm(const ft_share_frame* frame,
-                                 bool half_frames_at_full_frame_ppi) {
-  if(half_frames_at_full_frame_ppi && frame->type == FT_FRAME_HALF) {
-    return FT_SHARE_FULL_FRAME_LONG_MM;
-  }
+                                 bool every_frame_at_strip_ppi) {
+  if(every_frame_at_strip_ppi) return FT_SHARE_FULL_FRAME_LONG_MM;
   return get_own_long_side_mm(frame);
 }
 
+/* The pixels wanted on the frame's own long side: the target, or
+ * target x own long / 36 mm when every frame scans at the strip's ppi
+ * (a 72 mm frame gets twice the target, at the same ppi). */
 double ft_get_share_target_pixels(const ft_share_frame* frame,
                                   const ft_share_options* options) {
-  if(options->half_frames_at_full_frame_ppi && frame->type == FT_FRAME_HALF) {
+  if(options->half_frames_at_full_frame_ppi) {
     return options->target_pixels *
            get_own_long_side_mm(frame) /
            FT_SHARE_FULL_FRAME_LONG_MM;
@@ -147,7 +150,6 @@ int32_t ft_estimate_share(const ft_share_frame* frames, uint32_t frame_count,
   estimate->bin = bin;
   estimate->scale_ppi = scale_ppi;
   estimate->relative_light = ft_estimate_relative_light(lens, scale_ppi);
-  estimate->dmax = ft_estimate_dmax_for_light(estimate->relative_light);
 
   /* The dynamic program. best_seconds[end]: the cheapest scan of frames
    * 0..end-1; last_window_first[end]: its last window's first frame. */
@@ -226,9 +228,10 @@ uint32_t ft_pick_most_light(const ft_share_estimate* candidates,
   uint32_t best = 0;
   for(uint32_t index = 1; index < candidate_count; index++) {
     const ft_share_estimate* candidate = &candidates[index];
-    bool has_more_light = candidate->dmax > candidates[best].dmax + TOLERANCE;
+    double best_light = candidates[best].relative_light;
+    bool has_more_light = candidate->relative_light > best_light + TOLERANCE;
     bool is_tie_but_faster =
-      fabs(candidate->dmax - candidates[best].dmax) <= TOLERANCE &&
+      fabs(candidate->relative_light - best_light) <= TOLERANCE &&
       candidate->seconds < candidates[best].seconds;
     if(has_more_light || is_tie_but_faster) best = index;
   }

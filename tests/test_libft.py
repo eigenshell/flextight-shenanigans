@@ -79,38 +79,88 @@ def test_zip_opens_with_zipfile(tmp_path):
 
 
 import re
+import shlex
 
-BUILD_BAT = LIBFT.parent / "ft" / "build.bat"
+# The Windows box has no make: ft/build.bat and sancho/server/build.bat
+# list their sources by hand. These checks keep them equal to the
+# Makefiles (ft/Makefile, sancho/sources.mk, libft/sources.mk) and make
+# sure what they list links.
+ROOT = LIBFT.parent
+FT_DIR = ROOT / "ft"
+FTIO = ROOT / "ftio"
+SERVER = ROOT / "sancho" / "server"
+BUILD_BAT = FT_DIR / "build.bat"
+SERVER_BAT = SERVER / "build.bat"
 PROJECT_SYM = re.compile(r"(?:ft|ring|worker|sc)_\w+")
 needs_nm = pytest.mark.skipif(
-    shutil.which("cc") is None or shutil.which("nm") is None,
-    reason="needs a C compiler and nm")
+    shutil.which("make") is None or shutil.which("cc") is None or
+    shutil.which("nm") is None,
+    reason="needs make, a C compiler and nm")
 
 
-def _bat_sources(line):
-    root = {"LIBFT": LIBFT, "DETAIL": LIBFT / "host",
-            "SANCHO": LIBFT.parent / "sancho"}
-    return sorted({root[d] / f.replace("\\", "/") for d, f in
-                   re.findall(r"%(LIBFT|DETAIL|SANCHO)%\\((?:\w+\\)?\w+\.c)",
-                              line)})
+def _bat_lines(bat, marker):
+    """a build.bat's compile lines: those naming marker (not the REMs)"""
+    return [l for l in bat.read_text().splitlines()
+            if marker in l and not l.lstrip().upper().startswith("REM")]
 
 
-@needs_nm
-def test_build_bat_links(tmp_path):
-    """build.bat lists ft's sources by hand and only the box builds it,
-    so compile its list here and require every project symbol to resolve."""
-    lines = [l for l in BUILD_BAT.read_text().splitlines()
-             if " main.c " in l and not l.lstrip().upper().startswith("REM")]
-    assert len(lines) == 2   # cl and mingw
-    # the Windows transport (ftio.h); ftio_posix.c is the Makefile's
-    assert all(" %FTIO%\\ftio_win.c " in l for l in lines)
-    srcs = _bat_sources(lines[0])
-    assert srcs == _bat_sources(lines[1])
+def _bat_files(bat, line):
+    """every .c the line names, as an absolute path; %LIBFT% and the like
+    take the defaults the .bat sets ("if not defined X set X=...")"""
+    dirs = dict(re.findall(r"^if not defined (\w+) set \1=(\S+)$",
+                           bat.read_text(), re.M))
+    files = set()
+    for word in line.split():
+        if word.endswith(".c"):
+            word = re.sub(r"%(\w+)%", lambda m: dirs[m.group(1)], word)
+            files.add((bat.parent / word.replace("\\", "/")).resolve())
+    return files
+
+
+def _make_list(directory, variable):
+    """a Makefile variable, as make itself expands it, as absolute paths"""
+    r = subprocess.run(["make", "-s", "--no-print-directory",
+                        "-C", str(directory),
+                        "--eval", f"print-list: ; @echo $({variable})",
+                        "print-list"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return {(directory / f).resolve() for f in r.stdout.split()}
+
+
+def _libft_linked(directory, program, tmp_path):
+    """the libft units the Makefile's program takes from libft.a: its own
+    link line (make -n), linked into tmp_path with a map of the archive
+    members it pulled"""
+    r = subprocess.run(["make", "-C", str(LIBFT), "libft.a"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run(["make", "-n", "-B", "--no-print-directory",
+                        "-C", str(directory), program],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    link = [l for l in r.stdout.splitlines() if f" -o {program} " in l]
+    assert len(link) == 1, r.stdout
+    args = shlex.split(link[0])
+    args[args.index("-o") + 1] = str(tmp_path / program)
+    link_map = tmp_path / (program + ".map")
+    r = subprocess.run(args + [f"-Wl,-Map={link_map}"], cwd=directory,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    pulled = set(re.findall(r"libft\.a\((\w+)\.o\)", link_map.read_text()))
+    return {s for s in _make_list(LIBFT, "SRC") if s.stem in pulled}
+
+
+def _check_links(tmp_path, compiled, scanned):
+    """compile the files in compiled; every project symbol they leave
+    undefined, or that a file in scanned calls (in its text: those need
+    <windows.h>, or have Windows-only branches), must be defined by one
+    of the compiled ones"""
     objs = []
-    for s in srcs:
+    for s in sorted(compiled):
         o = tmp_path / (s.stem + ".o")
         r = subprocess.run(["cc", "-std=c99", "-c", *LIBFT_INC,
-                            "-I", str(LIBFT.parent / "ftio"),
+                            "-I", str(FTIO), "-I", str(ROOT / "sancho"),
                             "-o", str(o), str(s)],
                            capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
@@ -122,15 +172,96 @@ def test_build_bat_links(tmp_path):
         return {f.split()[-1] for f in r.stdout.splitlines()
                 if f.strip() and not f.endswith(":")}
 
-    # ft's own files (bare names on the line, in ft/) need <windows.h>:
-    # take their calls from the source text; every ft/*.c must be listed.
-    ft_dir = LIBFT.parent / "ft"
-    ft_srcs = re.findall(r"(?<=\s)(\w+\.c)(?=\s)", lines[0])
-    assert ft_srcs == re.findall(r"(?<=\s)(\w+\.c)(?=\s)", lines[1])
-    assert sorted(ft_srcs) == sorted(p.name for p in ft_dir.glob("*.c"))
-    poc = "".join((ft_dir / f).read_text() for f in ft_srcs)
+    text = "".join(f.read_text() for f in sorted(scanned))
     wanted = syms("-u") | set(re.findall(r"\b(%s)\s*\(" % PROJECT_SYM.pattern,
-                                         poc))
+                                         text))
     missing = {s for s in wanted - syms("--defined-only")
                if PROJECT_SYM.fullmatch(s)}
+    return missing
+
+
+def _assert_same(bat, listed, wanted):
+    assert listed == wanted, (f"{bat} lacks {sorted(map(str, wanted - listed))}"
+                              f"; has extra {sorted(map(str, listed - wanted))}")
+
+
+@needs_nm
+def test_build_bat_links(tmp_path):
+    """ft/build.bat: the cl and the mingw line name the same sources, the
+    Makefile's (ftio's Windows files for its POSIX ones) and the libft units
+    ft links; and that list links"""
+    lines = _bat_lines(BUILD_BAT, " main.c ")
+    assert len(lines) == 2   # cl and mingw
+    cl, mingw = (_bat_files(BUILD_BAT, l) for l in lines)
+    assert cl == mingw, (f"only on the cl line: {sorted(cl - mingw)}; "
+                         f"only on the mingw line: {sorted(mingw - cl)}")
+    # ftio's Windows side (io_scsi.h, io_host.h); the POSIX files and
+    # sgio.c are Linux's
+    posix = {FTIO / "io_scsi_posix.c", FTIO / "io_host_posix.c",
+             FTIO / "sgio.c"}
+    win = {FTIO / "io_scsi_win.c", FTIO / "io_host_win.c"}
+    make_src = _make_list(FT_DIR, "SRC")
+    assert posix <= make_src
+    # first what the Makefile names itself (ft's, Sancho's, libft/host's),
+    # then the units libft.a gives ft
+    libft_src = _make_list(LIBFT, "SRC")
+    _assert_same("build.bat", mingw - libft_src,
+                 (make_src - posix) | win)
+    _assert_same("build.bat", mingw & libft_src,
+                 _libft_linked(FT_DIR, "ft", tmp_path))
+    # every ft/*.c is on the line
+    own = {f for f in mingw if f.parent == FT_DIR}
+    assert own == set(FT_DIR.glob("*.c"))
+    windows = own | win
+    missing = _check_links(tmp_path, mingw - windows, windows)
+    assert not missing, f"build.bat lacks the sources of {sorted(missing)}"
+
+
+def _libft_defining(archive, libft_src):
+    """the libft units that define an ft_ symbol archive leaves undefined"""
+    def nm(*args):
+        r = subprocess.run(["nm", *args], capture_output=True, text=True,
+                           check=True)
+        return r.stdout.splitlines()
+    wanted = {l.split()[-1] for l in nm("-u", str(archive))
+              if l.split() and l.split()[-1].startswith("ft_")}
+    member, stems = None, set()
+    for l in nm("--defined-only", str(LIBFT / "libft.a")):
+        if l.endswith(".o:"):
+            member = l[:-3]
+        elif l.split() and l.split()[-1] in wanted:
+            stems.add(member)
+    return {s for s in libft_src if s.stem in stems}
+
+
+@needs_nm
+def test_server_build_bat_links(tmp_path):
+    """sancho/server/build.bat: the Makefile's files, Sancho's (both lists
+    of sancho/sources.mk: ftwebd links libsancho.a there), ftio's Windows
+    side for the POSIX one, and the libft units ftwebd links; and that
+    list links"""
+    lines = _bat_lines(SERVER_BAT, " ftwebd.c ")
+    assert len(lines) == 1   # mingw only (pthreads, dirent)
+    bat = _bat_files(SERVER_BAT, lines[0])
+    sancho = ROOT / "sancho"
+    r = subprocess.run(["make", "-C", str(sancho), "libsancho.a"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    units = (_make_list(sancho, "SANCHO_UNITS") |
+             _make_list(sancho, "SANCHO_HOST_UNITS"))
+    win = {FTIO / "io_scsi_win.c", FTIO / "io_host_win.c"}
+    libft_src = _make_list(LIBFT, "SRC")
+    # Windows has no network output: net_win.c refuses for net.c
+    server = (_make_list(SERVER, "SRC") - {SERVER / "net.c"}) | \
+        {SERVER / "net_win.c"}
+    _assert_same("sancho/server/build.bat", bat - libft_src,
+                 server | units | win)
+    # the units ftwebd's link pulls, and those every Sancho unit on the
+    # line needs (a .c on the line is linked whole, used or not)
+    _assert_same("sancho/server/build.bat", bat & libft_src,
+                 _libft_linked(SERVER, "ftwebd", tmp_path) |
+                 _libft_defining(sancho / "libsancho.a", libft_src))
+    own = {f for f in bat if f.parent == SERVER}
+    scanned = own | win
+    missing = _check_links(tmp_path, bat - scanned, scanned)
     assert not missing, f"build.bat lacks the sources of {sorted(missing)}"

@@ -7,8 +7,6 @@
 #include "ft_output.h"
 #include "ft_share_cut.h"
 
-/* whole file + a NUL; NULL if unreadable (ftdev.c) */
-void* ftdev_load(const char* path, long* size);
 /* noise reduction on cut (transmittance, before the render) as export
  * does it: sensor NR with the profile of im (the whole frame's DNG), else
  * the sidecar's (sc NULL: none), else estimated; then grain NR. 0 ok, 1

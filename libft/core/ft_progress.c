@@ -8,8 +8,9 @@
 #include <string.h>
 
 /* the words on the line, in the order of their enums */
-static const char* const TYPE_WORDS[] = {"begin", "unit",  "lines", "file",
-                                         "end",   "focus", "sharp", "focused"};
+static const char* const TYPE_WORDS[] = {"begin", "unit",    "lines",
+                                         "file",  "end",     "focus",
+                                         "sharp", "focused", "calibration"};
 static const char* const KIND_WORDS[] = {"preview", "window", "frame", "pass",
                                          "upload"};
 static const char* const STATUS_WORDS[] = {"ok", "stopped", "failed",
@@ -51,10 +52,11 @@ size_t ft_format_progress(const ft_progress* progress, char* line,
       }
       break;
     case FT_PROGRESS_LINES:
+    case FT_PROGRESS_CALIBRATION:
       if(p->step >= 0 && p->step <= p->total) {
-        written = snprintf(line, line_capacity,
-                           "progress lines %" PRId64 "/%" PRId64 "\n", p->step,
-                           p->total);
+        written =
+          snprintf(line, line_capacity, "progress %s %" PRId64 "/%" PRId64 "\n",
+                   TYPE_WORDS[p->type], p->step, p->total);
       }
       break;
     case FT_PROGRESS_FILE: {
@@ -233,7 +235,8 @@ int32_t ft_parse_progress(const char* line, size_t line_length,
       p->label = (int32_t)label;
       return 0;
     }
-    case FT_PROGRESS_LINES: {
+    case FT_PROGRESS_LINES:
+    case FT_PROGRESS_CALIBRATION: {
       int64_t step = read_digits(&cursor, end, '/');
       if(step < 0 || cursor >= end || cursor[-1] != '/') return -1;
       int64_t total = read_digits(&cursor, end, ' ');

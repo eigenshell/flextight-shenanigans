@@ -61,6 +61,18 @@ function withPut(args, f) {
   }
 }
 const load = fn => t => (withPut([t], p => ok(fn(w, p, enc.encode(t).length))), null);
+// f(pointer, count) with list (numbers, or null: 0, 0) as an Int32Array
+// in the heap, released after
+function withInts(list, f) {
+  if (list == null || list.length === 0) return f(0, 0);
+  const p = X.ftw_alloc(list.length * 4);
+  try {
+    new Int32Array(M.buffer, p, list.length).set(list);
+    return f(p, list.length);
+  } finally {
+    X.ftw_release(p);
+  }
+}
 function ints(n, f) {
   const p = X.ftw_alloc(n * 4);
   try {
@@ -98,6 +110,14 @@ const ops = {
   },
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
   lens: t => load(X.ftw_lens)(t),
+  // this scanner's dmax.txt (text): the landing page's Dmax
+  dmaxLoad: t => load(X.ftw_dmax_load)(t),
+  // a fresh scan's .cal (bytes), .txt and today's date -> the new dmax.txt
+  dmaxMeasure(cal, meta, taken) {
+    return withPut([cal, meta, taken], (pc, pm, pt) =>
+      (ok(X.ftw_dmax_measure(w, pc, cal.length, pm, enc.encode(meta).length,
+                             pt, enc.encode(taken).length)), text()));
+  },
   dof95: (scale, bin) => X.ftw_dof95(w, scale, bin),
   job: t => load(X.ftw_job_load)(t),
   planLoad: t => load(X.ftw_plan_load)(t),
@@ -113,6 +133,8 @@ const ops = {
       X.ftw_release(p);
     }
   },
+  // the plan's text, else the base job's (strip.preview.job)
+  jobText: () => (ok(X.ftw_job_text(w)), text()),
   jobJson: t => withPut([t || null], p => (ok(X.ftw_job_json(w, p, t ? enc.encode(t).length : 0)), JSON.parse(text()))),
   // a crop: box [x, y, w, h] in the preview's pixels -> the base job's text
   frameBox(f, box, meta) {
@@ -124,6 +146,31 @@ const ops = {
       X.ftw_release(p);
     }
   },
+  // a drawn frame: box [x, y, w, h] in the preview's pixels (as frameBox)
+  // -> {n, text}
+  frameAdd(box, meta) {
+    const p = X.ftw_alloc(32);
+    try {
+      new Float64Array(M.buffer, p, 4).set(box);
+      return withPut([meta || null], pm => (ok(X.ftw_frame_add(w, p, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
+    } finally {
+      X.ftw_release(p);
+    }
+  },
+  // frame f split at preview px `at` along -> {n: [left, right], text}
+  frameSplit(f, at, meta) {
+    return withPut([meta || null], pm => (ok(X.ftw_frame_split(w, f, at, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
+  },
+  // frame f merged with the next in strip order -> {n: [kept], text}
+  frameMerge(f, meta) {
+    return withPut([meta || null], pm => (ok(X.ftw_frame_merge(w, f, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
+  },
+  // a snapshot's job text -> {n: [changed], text}
+  framesSet: t => withPut([t], p => (ok(X.ftw_frames_set(w, p, enc.encode(t).length)), JSON.parse(text()))),
+  // re-detect: the old job's user frames into the new detection
+  framesRedetect(old, meta) {
+    return withPut([old, meta || null], (po, pm) => (ok(X.ftw_frames_redetect(w, po, enc.encode(old).length, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
+  },
   printLoad: t => load(X.ftw_print_load)(t),
   printNew: id => withPut([id], p => (ok(X.ftw_print_new(w, p)), null)),
   printEmulsion: id => withPut([id], p => ok(X.ftw_print_emulsion(w, p))),
@@ -134,6 +181,8 @@ const ops = {
   name: f => (ok(X.ftw_print_name(w, f)), text()),
   setName: (f, n) => withPut([n], p => (ok(X.ftw_print_set_name(w, f, p)), null)),
   printText: () => (ok(X.ftw_print_text(w)), text()),
+  // every frame of strip.print -> [{n, cmyd, rot, name}]
+  printState: () => (ok(X.ftw_print_state(w)), JSON.parse(text())),
   // one window: its raw, .cal, .txt and .faul (or null) as bytes
   cut(raw, cal, meta, faul) {
     return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) => {
@@ -154,12 +203,27 @@ const ops = {
   previewDisplay: (f, edge) => rgbaOf(X.ftw_preview_display, f, edge),
   previewPrint: (f, edge) => rgbaOf(X.ftw_preview_print, f, edge),
   previewPx: () => X.ftw_preview_px(),
-  // raw preview lines (bytes, whole lines) -> {w, h, rgba} for the live bar
-  liveRows(raw, px, neg, first) {
+  // the live bar: strip.raw.cal (bytes) and px first; then raw preview
+  // lines (bytes, whole lines) -> {w, h, rgba}, the film as scanned
+  liveBegin: (cal, px) => withPut([cal], p => (ok(X.ftw_live_begin(w, p, cal.length, px)), null)),
+  liveRows(raw, px) {
     return withPut([raw], p => {
-      const h = ok(X.ftw_live_rows(w, p, raw.length >> 1, px, neg ? 1 : 0, first ? 1 : 0));
+      const h = ok(X.ftw_live_rows(w, p, raw.length >> 1, px));
       return { w: px, h, rgba: out() };
     });
+  },
+  // the streamed strip printed with the whole strip's balance (every row
+  // in so far), at most edge px along -> {w, h, rows: the stream rows
+  // they stand for, rgba}
+  stripPrint(edge) {
+    const p = X.ftw_alloc(8);
+    try {
+      const rows = ok(X.ftw_strip_print(w, edge, p, p + 4));
+      const d = new Int32Array(M.buffer, p, 2);
+      return { w: d[0], h: d[1], rows, rgba: out() };
+    } finally {
+      X.ftw_release(p);
+    }
   },
   // the streamed preview: strip.raw.cal, .txt, .faul (or null), slide ->
   // an empty base job; then whole raw lines (bytes) as they come and the
@@ -171,19 +235,172 @@ const ops = {
   },
   streamFeed: raw => withPut([raw], p => (ok(X.ftw_stream_feed(w, p, raw.length)), JSON.parse(text()))),
   streamEnd: () => (ok(X.ftw_stream_end(w)), JSON.parse(text())),
+  // a stream encoding's decode table (a HEADER's encoding=, e.g. "sqrt1"):
+  // 256 samples, 2 bytes each little-endian, indexed by code
+  decodeTable: name => withPut([name], p => (ok(X.ftw_decode_table(w, p)), out())),
+  // the CAL lines' dark offsets (bytes, whole lines of perLine 16-bit
+  // samples): 3 samples R, G, B, 2 bytes each little-endian; an 8-bit
+  // sample s of channel c widens to offset[c] + table[s]
+  darkOffsets: (cal, perLine) =>
+    withPut([cal], p => (ok(X.ftw_dark_offsets(w, p, cal.length, perLine)), out())),
   // a job the page wrote (strip.job): its windows onto the stream's frames
   streamWindows: t => withPut([t], p => ok(X.ftw_stream_windows(w, p, enc.encode(t).length))),
+  // the plan's windows as the queue's tasks (kind share|archive; the
+  // focus from the holder + bucket's offset) -> [{task | none, name,
+  // keys, scale, step, n, source, bucket, scan}]
+  tasks: (strip, kind) =>
+    withPut([strip, kind], (ps, pk) => (ok(X.ftw_tasks(w, ps, pk)), JSON.parse(text()))),
+  // a landed window's share keys by its frames (share px)
+  shareKeys(frames, px) {
+    const p = X.ftw_alloc(frames.length * 4);
+    try {
+      new Int32Array(M.buffer, p, frames.length).set(frames);
+      return (ok(X.ftw_share_keys(w, p, frames.length, px)), text());
+    } finally {
+      X.ftw_release(p);
+    }
+  },
+  // a focus sweep: reset, each crop (offset, raw, .cal, .txt, .faul or
+  // null) -> {sharp}, then the decision (the first sweep's n, ppi, bin)
+  // -> {offset} | {sweep} | {none}, with stats and step
+  sweepReset: () => (X.ftw_sweep_reset(w), null),
+  sweepAdd(offset, raw, cal, meta, faul) {
+    return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) =>
+      (ok(X.ftw_sweep_add(w, offset, pr, raw.length, pc, cal.length, pf,
+                          faul ? faul.length : 0, pm, meta.length)), JSON.parse(text())));
+  },
+  sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
+  sweepDecide: (n, ppi, bin) => (ok(X.ftw_sweep_decide(w, n, ppi, bin)), JSON.parse(text())),
+  // the focus map: Sancho's text ("" or null: empty) -> its records; the
+  // holder ids in it; planning's holder, the peek switch (0|1) and
+  // whether the strip was checked (0|1)
+  focusmapLoad: (t) =>
+    withPut([t || null], (p) => ok(X.ftw_focusmap_load(w, p, t ? enc.encode(t).length : 0))),
+  focusmapHolders: () => (ok(X.ftw_focusmap_holders(w)), JSON.parse(text())),
+  focusmapUse: (holder, peek, checked) =>
+    withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p, peek ? 1 : 0, checked ? 1 : 0)), null)),
+  // an archive sweep's peak into the engine's map (its cell) -> the line
+  // to PUT; a share sweep's or a passed check's peak as the holder +
+  // bucket's offset -> its line
+  focusmapSweep: (bucket, block, offset, date) =>
+    (ok(X.ftw_focusmap_sweep(w, bucket, block, offset, date)), text()),
+  focusmapOffset: (bucket, offset, date) => (ok(X.ftw_focusmap_offset(w, bucket, offset, date)), text()),
+  focusmapCheck: (bucket, peak, date) => (ok(X.ftw_focusmap_check(w, bucket, peak, date)), text()),
+  // the live edge check over one window's lines: begin (bucket, .cal,
+  // .txt, its first line along in mm, the preview's .txt or null), raw
+  // lines, end -> {blocks, low, high, strips}; join (new strip 0|1) ->
+  // the edge line to PUT ("" none)
+  edgeBegin(bucket, cal, meta, along, preview) {
+    return withPut([cal, meta, preview || null], (pc, pm, pp) =>
+      (ok(X.ftw_edge_begin(w, bucket, pc, cal.length, pm, enc.encode(meta).length, along, pp,
+                           preview ? enc.encode(preview).length : 0)), null));
+  },
+  edgeLines: (raw) => withPut([raw], (p) => (ok(X.ftw_edge_lines(w, p, raw.length)), JSON.parse(text()))),
+  edgeEnd: () => (ok(X.ftw_edge_end(w)), JSON.parse(text())),
+  edgeJoin: (fresh) => (ok(X.ftw_edge_join(w, fresh ? 1 : 0)), text()),
+  // calibration rule (b) at ppi x bin's bucket -> {bucket, cells, median, dof95, warn}
+  focusCalibration: (ppi, bin) => (ok(X.ftw_focus_calibration(w, ppi, bin)), JSON.parse(text())),
+  // the pre-scan check over the crops scored (sweepPoint/sweepAdd), cell
+  // the map's offset -> {in_spec, peak?, why?, stats}
+  checkDecide: (cell, ppi, bin) => (ok(X.ftw_check_decide(w, cell, ppi, bin)), JSON.parse(text())),
+  // the in-scan watch (advisory): a landed frame's band ratio -> {ratio};
+  // a region of a window scan (raw lines from y0 only: the page slices
+  // them) scored as a crop -> {sharp}
+  bandRatio: (frame) => (ok(X.ftw_band_ratio(w, frame)), JSON.parse(text())),
+  regionSharp(raw, cal, meta, faul, x0, nx, y0, ny) {
+    return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) =>
+      (ok(X.ftw_region_sharpness(w, pr, raw.length, pc, cal.length, pf,
+                                 faul ? faul.length : 0, pm, meta.length, x0, nx, y0, ny)),
+       JSON.parse(text())));
+  },
   jpeg: f =>(ok(X.ftw_jpeg(w, f)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
+  // the quick scan's JPEG while its window scans (decision 17), one
+  // handle per frame, several open at once. begin: frame, the window's
+  // .cal (bytes), .txt, .faul and defects (or null) -> {handle, jpg: its
+  // first bytes}. lines: whole raw lines (bytes), every line from the
+  // window's first, the same to every open handle -> {left: the frame's
+  // rows still to come (0: end it), jpg: the bytes they made}. end ->
+  // {jpg: the last bytes, text: the .jpg.txt}; abort lets a handle go.
+  jpegBegin(frame, cal, meta, faul, defects) {
+    return withPut([cal, meta, faul || null, defects || null], (pc, pm, pf, pd) => {
+      const handle = ok(X.ftw_jpeg_begin(w, frame, pc, cal.length, pf, faul ? faul.length : 0,
+                                         pm, enc.encode(meta).length, pd,
+                                         defects ? enc.encode(defects).length : 0));
+      return { handle, jpg: out() };
+    });
+  },
+  jpegLines: (handle, raw) => withPut([raw], p => {
+    const left = ok(X.ftw_jpeg_lines(w, handle, p, raw.length));
+    return { left, jpg: out() };
+  }),
+  // the same raw lines to several handles, put in the heap once ->
+  // {out: [{left, jpg} | {err}]} in handles' order (one handle's refusal
+  // is its own)
+  jpegFeed: (handles, raw) => withPut([raw], p => ({
+    out: handles.map(h => {
+      try {
+        const left = ok(X.ftw_jpeg_lines(w, h, p, raw.length));
+        return { left, jpg: out() };
+      } catch (e) {
+        return { err: String(e && e.message || e) };
+      }
+    }),
+  })),
+  jpegEnd: handle => (ok(X.ftw_jpeg_end(w, handle)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
+  jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
   zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
+  // archive mode: the missing 6300 blocks' sweeps and the estimate; then
+  // one task per frame (film bw|colour, conn: the saved connection id,
+  // frames: numbers, or null for all)
+  archiveSweeps: (strip, film, frames) => withInts(frames, (pf, nf) =>
+    withPut([strip, film], (ps, pm) =>
+      (ok(X.ftw_archive_sweeps(w, ps, pm, pf, nf)), JSON.parse(text())))),
+  archiveTasks: (strip, film, conn, frames) => withInts(frames, (pf, nf) =>
+    withPut([strip, film, conn], (ps, pm, pc) =>
+      (ok(X.ftw_archive_tasks(w, ps, pm, pc, pf, nf)), JSON.parse(text())))),
 };
 
-// one call at a time, in order
-let queue = ready;
+// one call at a time. A quick call (JUMP) goes ahead of the heavy calls
+// (HEAVY) queued after the last other call; it never passes anything
+// else, so calls that depend on each other keep their order. A heavy
+// call already running is not stopped (wasm cannot be). Between calls
+// the worker yields (a message to itself), so calls posted meanwhile are
+// queued, and sorted, before the next one starts
+const HEAVY = new Set(["cut", "measure", "bandRatio", "regionSharp", "stripPrint",
+                       "streamFeed", "jpegLines", "jpegFeed"]);
+const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation", "name",
+                      "printText", "printState", "display", "previewPrint",
+                      "previewDisplay", "previewPx"]);
+const waiting = [];
+let running = false;
+async function run() {
+  if (running) return;
+  running = true;
+  // the yield's channel, closed when the queue is empty (an open port
+  // would keep node's test driver alive)
+  const ch = new MessageChannel();
+  let wake = null;
+  ch.port1.onmessage = () => wake();
+  const tick = () => new Promise(y => { wake = y; ch.port2.postMessage(0); });
+  while (waiting.length) {
+    const { id, op, a } = waiting.shift();
+    try {
+      await ready;
+      const r = ops[op](...(a || []));
+      const t = r && (r.rgba || r.jpg || (r instanceof Uint8Array ? r : null));
+      self.postMessage({ id, r }, t ? [t.buffer] : []);
+    } catch (err) {
+      self.postMessage({ id, err: String(err && err.message || err) });
+    }
+    await tick();
+  }
+  ch.port1.close();
+  running = false;
+}
 self.onmessage = e => {
-  const { id, op, a } = e.data;
-  queue = queue.then(() => {
-    const r = ops[op](...(a || []));
-    const t = r && (r.rgba || r.jpg || (r instanceof Uint8Array ? r : null));
-    self.postMessage({ id, r }, t ? [t.buffer] : []);
-  }).catch(err => self.postMessage({ id, err: String(err && err.message || err) }));
+  let at = waiting.length;
+  if (JUMP.has(e.data.op))
+    while (at > 0 && HEAVY.has(waiting[at - 1].op)) at--;
+  waiting.splice(at, 0, e.data);
+  run();
 };

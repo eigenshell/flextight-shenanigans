@@ -33,6 +33,10 @@ from tools.despeckle import (
     main,
 )
 
+# a one-off reverse-engineering tool (tools/): deselected by default,
+# run with pytest -m tools
+pytestmark = pytest.mark.tools
+
 # --- Fixture constants (pinned literals) -----------------------------------
 IMG_H = IMG_W = 384
 BASE_LEVEL = 8000

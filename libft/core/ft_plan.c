@@ -48,11 +48,6 @@ double ft_estimate_relative_light(const ft_lens* lens, double scale_ppi) {
   return ratio * ratio;
 }
 
-double ft_estimate_dmax_for_light(double relative_light) {
-  double dmax = FT_DMAX_AT_6300 + log10(relative_light);
-  return dmax < FT_DMAX_CEILING ? dmax : FT_DMAX_CEILING;
-}
-
 double ft_estimate_line_seconds(double line_count, uint32_t bin) {
   /* the firmware sends the full line, whatever the window */
   double pixels_per_line = FT_CCD_PIXEL_COUNT / (double)bin;

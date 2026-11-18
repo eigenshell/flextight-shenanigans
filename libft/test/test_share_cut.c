@@ -4,7 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_geom.h"
 #include "ft_share_cut.h"
+#include "ft_share_cut_io.h"
 #include "test/ftest.h"
 #include "test/synth.h"
 
@@ -203,7 +205,8 @@ int main(void) {
     CHECK(m.ppi == 1500 &&
           m.pixel_count == 1890 &&
           m.first_pixel == 12 &&
-          m.first_line == 5787);
+          m.first_line == 5787 &&
+          m.lines == 2400);
     CHECK(m.bin == 1 && m.film == FT_FILM_SLIDE && m.share_pixels == 2000);
     CHECK(m.half_frames_at_full_frame_ppi == 1 &&
           m.has_film_base &&
@@ -212,6 +215,16 @@ int main(void) {
     CHECK(m.frames[1].index == 4 && m.frames[1].type == FT_FRAME_HALF);
     CHECK_NEAR(m.frames[1].along_start_mm, 60, 1e-9);
     CHECK_NEAR(m.frames[1].width_mm, 24, 1e-9);
+    /* the fifth type word, through a window's share_frame line */
+    {
+      char text[256];
+      ft_share_metadata window;
+      snprintf(text, sizeof text,
+               "ppi=1729\npx=666\nx=2\ny=0\nbin=1\nshare=2000\n"
+               "hf_half_res=1\nshare_frame=7 user 4.000 36.000 1.600 24.400\n");
+      CHECK(ft_parse_share_metadata(text, strlen(text), &window, &e) == 0);
+      CHECK(window.frame_count == 1 && window.frames[0].type == FT_FRAME_USER);
+    }
     /* each required key */
     {
       static const char* req[] = {
@@ -382,6 +395,62 @@ int main(void) {
       CHECK(strlen(b2) == 9 && memcmp(b2, buf, 9) == 0);
       CHECK(ft_format_share_sidecar(NULL, 0, &m, &c) == len);
     }
+  }
+
+  /* every frame at the strip's ppi (hf_half_res): the target is the
+   * planned frame's own long side / 36, not the detected box's. The
+   * window's film is 24 mm across; the plan's half frames are 20 mm
+   * across (a crop): 800 x 20 / 36 px on the box's long side */
+  memset(&w, 0, sizeof w);
+  w.ppi = 1050;
+  w.bin = 2;
+  w.y0_mm = 38;
+  w.len_mm = 41;
+  w.x0_mm = 1.0;
+  w.w_mm = 31;
+  w.nfr = 2;
+  w.fy0[0] = 41.5;
+  w.flen[0] = 18;
+  w.fy0[1] = 60.5;
+  w.flen[1] = 18;
+  synth_window(&w, &s);
+  CHECK(s.raw != NULL);
+  meta_for(&w, &s, 800, &m);
+  m.half_frames_at_full_frame_ppi = 1;
+  add_frame(&m, 4, FT_FRAME_HALF, 40, 18);
+  add_frame(&m, 5, FT_FRAME_HALF, 59, 18);
+  m.frames[0].width_mm = 20;
+  m.frames[1].width_mm = 20;
+  CHECK(ft_cut_share_frames(s.raw, s.lines, s.cal, s.cal_lines, NULL, 0, NULL,
+                            &m, &r, &e) == 0);
+  CHECK(r.frame_count == 2);
+  for(i = 0; i < (int)r.frame_count; i++) {
+    const ft_share_cut_frame* c = &r.frames[i];
+    CHECK(!c->is_estimated);
+    CHECK_NEAR(c->box[3], 24 * w.ppi / 25.4, 0.3 * w.ppi / 25.4);
+    CHECK_NEAR(c->export_scale, 800.0 * 20 / 36 / c->box[3], 1e-9);
+  }
+  ft_free_share_cut(&r);
+  synth_window_free(&s);
+
+  /* locate: a frame running past the window's lines ends at its last
+   * aligned line (lines= less twice the row spacing), as the cut clamps
+   * it; without lines= it is not clamped along */
+  {
+    static const char txt[] =
+      "ppi=1000\npx=1000\nx=1400\ny=394\nlines=500\nbin=2\nshare=2000\n"
+      "share_frame=7 half 10.000 20.000 4.100 20.000\n";
+    int64_t ro = FT_CCD_ROW_SPACING_LINES / 2, box[4];
+    CHECK(ft_parse_share_metadata(txt, sizeof txt - 1, &m, &e) == 0);
+    CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
+    CHECK(box[0] == 0 && box[0] + box[2] == 500 - 2 * ro);
+    m.lines = 0;
+    CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
+    CHECK(box[0] + box[2] == 1181 - 394 - ro);
+    /* lines past the frame: its own end */
+    m.lines = 2000;
+    CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
+    CHECK(box[0] + box[2] == 1181 - 394 - ro);
   }
   return TEST_DONE();
 }

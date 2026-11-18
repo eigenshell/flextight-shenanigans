@@ -1,0 +1,260 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* scanner.h. The microcode's search and read are ft/microcode.c's
+ * (find_microcode, read_microcode, upload_microcode, cli_auto_upload),
+ * their messages through the message function. */
+#include "scanner.h"
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "ft_upload.h"
+#include "io_host.h"
+#include "io_scsi.h"
+#include "sc_firmware.h"
+#include "sc_motion.h"
+#include "sc_window.h"
+
+/* the whole MICROCOD.3XX: 16 chunks of 4096 bytes */
+#define MICROCODE_BYTES (FT_UPLOAD_CHUNK_BYTES * FT_UPLOAD_CHUNK_COUNT)
+/* a message's text at its longest */
+#define MESSAGE_MAX (IO_PATH_MAX + 512)
+
+static scanner_config g_config;
+/* no scanner is open, or the last scan or park failed: open it again
+ * before the next */
+static bool g_is_lost = true;
+/* the microcode was uploaded since the last scan: hold the cold lamp's
+ * time before the next */
+static bool g_is_cold;
+/* scanner_first_hold_ms's answer */
+static uint32_t g_first_hold_ms = SCANNER_FIRST_HOLD_MS;
+
+/* How the last reopen ended. A retry (every scan, every park retry)
+ * that fails the same way again says nothing: only the changes are
+ * said. */
+typedef enum {
+  /* the microcode answered (or no reopen yet) */
+  OPENED,
+  /* no scanner answered */
+  NOT_ANSWERED,
+  /* a loader answered; its microcode upload failed */
+  UPLOAD_FAILED
+} open_state;
+
+static open_state g_last_open = OPENED;
+/* this retry says nothing (it failed the same way before) */
+static bool g_is_quiet;
+
+void scanner_init(const scanner_config* config) { g_config = *config; }
+
+/* What Sancho's calls may say now: nothing while quiet. */
+static sc_message_function* words(void) {
+  return g_is_quiet ? NULL : g_config.message;
+}
+
+static void say(sc_message_stream stream, const char* format, ...) {
+  if(g_config.message == NULL || g_is_quiet) return;
+  char text[MESSAGE_MAX];
+  va_list arguments;
+  va_start(arguments, format);
+  vsnprintf(text, sizeof text, format, arguments);
+  va_end(arguments);
+  g_config.message(stream, text);
+}
+
+/* The MICROCOD.3XX to upload into path: the first candidate that opens
+ * (ft_find_microcode_paths). 0, or -1 with the paths tried said. */
+static int32_t find_microcode(char path[FT_UPLOAD_PATH_BYTES]) {
+  static char candidates[2][FT_UPLOAD_PATH_BYTES];
+  char exe[IO_PATH_MAX + 1];
+  io_own_exe_path(exe);
+  uint32_t count = ft_find_microcode_paths(g_config.microcode, exe, candidates);
+  for(uint32_t index = 0; index < count; index++) {
+    FILE* file = fopen(candidates[index], "rb");
+    if(file == NULL) continue;
+    fclose(file);
+    /* a candidate is NUL-terminated within FT_UPLOAD_PATH_BYTES */
+    memcpy(path, candidates[index], FT_UPLOAD_PATH_BYTES);
+    return 0;
+  }
+  say(SC_MESSAGE_ERROR, "ftwebd: no microcode file. Tried:\n");
+  for(uint32_t index = 0; index < count; index++) {
+    say(SC_MESSAGE_ERROR, "  %s\n", candidates[index]);
+  }
+  say(SC_MESSAGE_ERROR, "Put %s beside ftwebd or give --microcode PATH.\n",
+      FT_MICROCODE_FILE);
+  return -1;
+}
+
+/* The loader gets the microcode. 0, or -1 (said why). */
+static int32_t upload_microcode(void) {
+  static uint8_t image[MICROCODE_BYTES];
+  char path[FT_UPLOAD_PATH_BYTES];
+  say(SC_MESSAGE_ERROR,
+      "ftwebd: the scanner is in its loader (after a power-up): uploading "
+      "its microcode\n");
+  if(find_microcode(path) != 0) return -1;
+  FILE* file = fopen(path, "rb");
+  if(file == NULL) {
+    say(SC_MESSAGE_ERROR, "%s: %s\n", path, strerror(errno));
+    return -1;
+  }
+  size_t length = fread(image, 1, sizeof image, file);
+  /* one byte more than the image: a longer file is not the microcode */
+  int extra = fgetc(file);
+  fclose(file);
+  if(length != MICROCODE_BYTES || extra != EOF) {
+    say(SC_MESSAGE_ERROR, "%s is not %d bytes (MICROCOD.3XX)\n", path,
+        MICROCODE_BYTES);
+    return -1;
+  }
+  say(SC_MESSAGE_ERROR, "ftwebd: microcode %s\n", path);
+  sc_upload_result result = sc_upload_microcode(image, length, words(), NULL);
+  switch(result) {
+    case SC_UPLOAD_DONE:
+      say(SC_MESSAGE_ERROR, "ftwebd: microcode running\n");
+      return 0;
+    case SC_UPLOAD_FAILED:
+    case SC_UPLOAD_BAD_IMAGE:
+      say(SC_MESSAGE_ERROR, "ftwebd: the microcode upload failed\n");
+      return -1;
+    case SC_UPLOAD_NO_ANSWER:
+      say(SC_MESSAGE_ERROR,
+          "ftwebd: the microcode did not answer within 30 s of the upload. "
+          "Power the scanner off (>= 10 s) and on.\n");
+      return -1;
+  }
+  return -1;
+}
+
+/* Closes the open scanner. The transport's handle (g_io_scanner) is the
+ * one open scanner: an upload closes the loader's and may open the
+ * microcode on another device (sc_firmware.c), so no copy of it is kept
+ * here, and it is closed once, as ft's main does. */
+static void close_scanner(void) {
+  if(g_io_scanner != IO_NO_SCANNER) io_close_scanner(g_io_scanner);
+  g_io_scanner = IO_NO_SCANNER;
+}
+
+/* Opens the scanner again (closing the old handle first); a loader
+ * gets its microcode. 0, or -1 (said why). */
+static int32_t reopen(void) {
+  close_scanner();
+  g_is_quiet = g_last_open == NOT_ANSWERED;
+  scanner_info info =
+    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, words());
+  if(info.device_handle == IO_NO_SCANNER) {
+    say(SC_MESSAGE_ERROR, "ftwebd: no scanner answered\n");
+    g_is_quiet = false;
+    g_last_open = NOT_ANSWERED;
+    return -1;
+  }
+  g_is_quiet = false;
+  if(g_last_open == NOT_ANSWERED) {
+    say(SC_MESSAGE_ERROR, "ftwebd: a scanner answers again\n");
+  }
+  uint8_t inquiry[SC_KEPT_INQUIRY_LENGTH];
+  int32_t inquiry_length = sc_get_kept_inquiry(inquiry);
+  /* safe: the kept length is never negative */
+  if(ft_is_loader(inquiry, (size_t)inquiry_length)) {
+    g_is_quiet = g_last_open == UPLOAD_FAILED;
+    int32_t uploaded = upload_microcode();
+    g_is_quiet = false;
+    if(uploaded != 0) {
+      g_last_open = UPLOAD_FAILED;
+      return -1;
+    }
+    g_is_cold = true;
+  }
+  g_last_open = OPENED;
+  g_is_lost = false;
+  return 0;
+}
+
+int32_t scanner_open(void) {
+  int32_t answer = reopen();
+  /* the first scan of the process holds the cold time itself */
+  if(answer == 0 && g_is_cold) g_first_hold_ms = SCANNER_COLD_HOLD_MS;
+  g_is_cold = false;
+  return answer;
+}
+
+uint32_t scanner_first_hold_ms(void) { return g_first_hold_ms; }
+
+/* Before a scan: open again if lost. true when the scanner is there. */
+static bool is_ready(void) {
+  if(g_is_lost && reopen() != 0) return false;
+  return true;
+}
+
+/* The hold of the next scan: the cold lamp's after an upload. */
+static uint32_t next_hold(uint32_t hold_ms) {
+  bool is_cold = g_is_cold;
+  g_is_cold = false;
+  if(is_cold && hold_ms < SCANNER_COLD_HOLD_MS) return SCANNER_COLD_HOLD_MS;
+  return hold_ms;
+}
+
+/* After a scan: one that failed on its own (not aborted) loses the
+ * scanner. */
+static void note_outcome(sc_window_outcome outcome,
+                         const sc_task_context* task) {
+  bool is_aborted = task->abort != NULL && *task->abort != 0;
+  if(outcome == SC_WINDOW_FAILED && is_aborted == false) g_is_lost = true;
+}
+
+static sc_window_outcome scan_window(void* context, const sc_window* window,
+                                     int64_t keep_lines, uint32_t hold_ms,
+                                     const sc_task_context* task,
+                                     sc_scan_result* result) {
+  (void)context;
+  if(is_ready() == false) {
+    memset(result, 0, sizeof *result);
+    return SC_WINDOW_FAILED;
+  }
+  sc_window_outcome outcome =
+    sc_scan_window(window, keep_lines, next_hold(hold_ms), task, result);
+  note_outcome(outcome, task);
+  return outcome;
+}
+
+static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
+                                      uint32_t hold_ms,
+                                      const sc_task_context* task,
+                                      sc_scan_result* result) {
+  (void)context;
+  if(is_ready() == false) {
+    memset(result, 0, sizeof *result);
+    return SC_WINDOW_FAILED;
+  }
+  sc_window_outcome outcome =
+    sc_scan_preview(keep_lines, next_hold(hold_ms), task, result);
+  note_outcome(outcome, task);
+  return outcome;
+}
+
+static int32_t park(void* context, sc_message_function* message) {
+  (void)context;
+  if(is_ready() == false) return -1;
+  int32_t answer = sc_park(message);
+  if(answer != 0) g_is_lost = true;
+  return answer;
+}
+
+sc_queue_scanner scanner_for_queue(void) {
+  sc_queue_scanner scanner;
+  memset(&scanner, 0, sizeof scanner);
+  scanner.scan_window = scan_window;
+  scanner.scan_preview = scan_preview;
+  scanner.park = park;
+  return scanner;
+}
+
+void scanner_close(void) {
+  close_scanner();
+  g_is_lost = true;
+}

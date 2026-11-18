@@ -1,21 +1,31 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* http.h */
 #include <ctype.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #ifndef _WIN32
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 #include "http.h"
+
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h> /* after http.h's winsock2.h */
+#include <ws2tcpip.h>
 #endif
+
+/* a reply up to this size goes out as one write (header and body) */
+#define HTTP_ONE_WRITE_MAX 65536
 
 static const char* reason(int code) {
   switch(code) {
@@ -23,10 +33,16 @@ static const char* reason(int code) {
       return "OK";
     case 202:
       return "Accepted";
+    case 301:
+      return "Moved Permanently";
     case 304:
       return "Not Modified";
     case 400:
       return "Bad Request";
+    case 401:
+      return "Unauthorized";
+    case 403:
+      return "Forbidden";
     case 404:
       return "Not Found";
     case 405:
@@ -39,16 +55,62 @@ static const char* reason(int code) {
       return "Unprocessable Entity";
     case 500:
       return "Internal Server Error";
+    case 502:
+      return "Bad Gateway";
     case 507:
       return "Insufficient Storage";
+    case 503:
+      return "Service Unavailable";
     default:
       return "Error";
   }
 }
 
-int http_send_all(sock_t s, const char* b, size_t n) {
+static int plain_send(http_conn* c, const char* b, size_t n) {
+  int k = send(c->s, b, n > 65536 ? 65536 : (int)n, 0);
+  return k <= 0 ? -1 : k;
+}
+
+static int plain_receive(http_conn* c, char* b, size_t n) {
+  int k = recv(c->s, b, n > 65536 ? 65536 : (int)n, 0);
+  return k < 0 ? -1 : k;
+}
+
+static int plain_receive_within(http_conn* c, char* b, size_t n,
+                                uint32_t wait_ms) {
+  fd_set readable;
+  struct timeval wait;
+  wait.tv_sec = (time_t)(wait_ms / 1000);
+  wait.tv_usec = (suseconds_t)(wait_ms % 1000 * 1000);
+  FD_ZERO(&readable);
+  FD_SET(c->s, &readable);
+  /* safe: the first argument is ignored on Windows */
+  int ready = select((int)c->s + 1, &readable, NULL, NULL, &wait);
+  if(ready == 0) return HTTP_NOTHING_YET;
+  /* a signal broke the wait: nothing yet, the caller looks again */
+  if(ready < 0) return errno == EINTR ? HTTP_NOTHING_YET : -1;
+  return plain_receive(c, b, n);
+}
+
+static bool plain_closed(http_conn* c) {
+  fd_set readable;
+  struct timeval now = {0, 0};
+  char b;
+  FD_ZERO(&readable);
+  FD_SET(c->s, &readable);
+  /* safe: the first argument is ignored on Windows */
+  if(select((int)c->s + 1, &readable, NULL, NULL, &now) <= 0) return false;
+  return recv(c->s, &b, 1, MSG_PEEK) <= 0;
+}
+
+const http_io http_plain_io = {plain_send, plain_receive, plain_receive_within,
+                               plain_closed};
+
+bool http_peer_closed(http_conn* s) { return s->io->closed(s); }
+
+int http_send_all(http_conn* s, const char* b, size_t n) {
   while(n) {
-    int k = send(s, b, n > 65536 ? 65536 : (int)n, 0);
+    int k = s->io->send(s, b, n);
     if(k <= 0) return -1;
     b += k;
     n -= (size_t)k;
@@ -152,8 +214,30 @@ static const char* header(const char* head, const char* name, char* out,
   return NULL;
 }
 
+/* Is name one of list's comma-separated items, ignoring case?
+ * ("keep-alive, Upgrade" holds "upgrade") */
+static bool has_item(const char* list, const char* name) {
+  size_t length = strlen(name);
+  const char* at = list;
+  while(*at != 0) {
+    while(*at == ' ' || *at == '\t' || *at == ',') at++;
+    size_t i = 0;
+    while(i < length &&
+          at[i] != 0 &&
+          tolower((unsigned char)at[i]) == tolower((unsigned char)name[i])) {
+      i++;
+    }
+    char after = at[i];
+    bool is_end = after == 0 || after == ',' || after == ' ' || after == '\t';
+    if(i == length && is_end) return true;
+    /* the rest of this item */
+    while(*at != 0 && *at != ',') at++;
+  }
+  return false;
+}
+
 int http_read(http_req* r) {
-  char head[8192], v[64], target[1024];
+  char head[8192], v[64], target[2560];
   size_t k = 0, have, want = 0;
   char *end = NULL, *q;
   long cl = 0;
@@ -163,16 +247,23 @@ int http_read(http_req* r) {
   r->last_event_id[0] = 0;
   r->if_none_match[0] = 0;
   r->range_from = -1;
+  r->token[0] = 0;
+  r->host[0] = 0;
+  r->target[0] = 0;
+  r->is_websocket = false;
+  r->websocket_key[0] = 0;
   while(!end) {
     int got;
     if(k + 1 >= sizeof head) return 413;
-    got = recv(r->s, head + k, (int)(sizeof head - 1 - k), 0);
+    got = r->s->io->receive(r->s, head + k, sizeof head - 1 - k);
     if(got <= 0) return 400;
     k += (size_t)got;
     head[k] = 0;
     end = strstr(head, "\r\n\r\n");
   }
-  if(sscanf(head, "%7s %1023s", r->method, target) != 2) return 400;
+  if(sscanf(head, "%7s %2559s", r->method, target) != 2) return 400;
+  snprintf(r->target, sizeof r->target, "%s", target);
+  header(head, "Host", r->host, sizeof r->host);
   if(header(head, "Content-Length", v, sizeof v)) {
     char* e;
     cl = strtol(v, &e, 10);
@@ -191,6 +282,23 @@ int http_read(http_req* r) {
     snprintf(r->if_none_match, sizeof r->if_none_match, "%.47s", v);
   q = strchr(target, '?');
   snprintf(r->query, sizeof r->query, "%s", q ? q + 1 : "");
+  if(header(head, "X-Sancho-Token", v, sizeof v))
+    snprintf(r->token, sizeof r->token, "%s", v);
+  else if(http_param(r->query, "token", r->token, sizeof r->token))
+    r->token[0] = 0;
+  char upgrade[64], connection[128], version[8];
+  if(header(head, "Sec-WebSocket-Key", v, sizeof v) &&
+     strlen(v) < sizeof r->websocket_key) {
+    snprintf(r->websocket_key, sizeof r->websocket_key, "%s", v);
+  }
+  r->is_websocket =
+    header(head, "Upgrade", upgrade, sizeof upgrade) != NULL &&
+    has_item(upgrade, "websocket") &&
+    header(head, "Connection", connection, sizeof connection) != NULL &&
+    has_item(connection, "upgrade") &&
+    header(head, "Sec-WebSocket-Version", version, sizeof version) != NULL &&
+    strcmp(version, "13") == 0 &&
+    r->websocket_key[0] != 0;
   if(url_decode(target, q ? (size_t)(q - target) : strlen(target), 0, r->path,
                 sizeof r->path))
     return 400;
@@ -202,7 +310,7 @@ int http_read(http_req* r) {
   if(have > want) have = want;
   memcpy(r->body, end + 4, have);
   while(have < want) {
-    int got = recv(r->s, r->body + have, (int)(want - have), 0);
+    int got = r->s->io->receive(r->s, r->body + have, want - have);
     if(got <= 0) return 400;
     have += (size_t)got;
   }
@@ -216,18 +324,33 @@ void http_free(http_req* r) {
   r->body = NULL;
 }
 
-void http_send(sock_t s, int code, const char* type, const char* body,
+void http_send(http_conn* s, int code, const char* type, const char* body,
                size_t n) {
-  char h[256];
-  int k = snprintf(h, sizeof h,
-                   "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n"
-                   "Content-Length: %lu\r\nCache-Control: no-store\r\n"
-                   "Connection: close\r\n\r\n",
-                   code, reason(code), type, (unsigned long)n);
-  if(http_send_all(s, h, (size_t)k) == 0 && n) http_send_all(s, body, n);
+  char header[256];
+  char* message;
+  int header_length =
+    snprintf(header, sizeof header,
+             "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n"
+             "Content-Length: %lu\r\nCache-Control: no-store\r\n"
+             "Connection: close\r\n\r\n",
+             code, reason(code), type, (unsigned long)n);
+  if(header_length < 0 || (size_t)header_length >= sizeof header) return;
+  /* header and body in one buffer: one segment for a small reply */
+  if(n > 0 && n <= HTTP_ONE_WRITE_MAX) {
+    message = malloc((size_t)header_length + n);
+    if(message != NULL) {
+      memcpy(message, header, (size_t)header_length);
+      memcpy(message + header_length, body, n);
+      http_send_all(s, message, (size_t)header_length + n);
+      free(message);
+      return;
+    }
+  }
+  if(http_send_all(s, header, (size_t)header_length) == 0 && n)
+    http_send_all(s, body, n);
 }
 
-void http_json(sock_t s, int code, const char* fmt, ...) {
+void http_json(http_conn* s, int code, const char* fmt, ...) {
   static const size_t cap = 256 * 1024;
   char* b = malloc(cap);
   va_list ap;
@@ -243,7 +366,7 @@ void http_json(sock_t s, int code, const char* fmt, ...) {
   free(b);
 }
 
-void http_error(sock_t s, int code, const char* msg) {
+void http_error(http_conn* s, int code, const char* msg) {
   char m[600];
   json_esc(m, sizeof m, msg);
   http_json(s, code, "{\"error\":%s}", m);
@@ -294,7 +417,7 @@ FILE* http_fopen_read(const char* path) {
 
 /* path with cache headers ("Cache-Control: ...\r\n" + more); from >= 0:
  * a range from there (http_file_from) */
-static void send_file(sock_t s, const char* path, const char* cache,
+static void send_file(http_conn* s, const char* path, const char* cache,
                       long from) {
   char h[500], buf[65536], rng[100] = "";
   FILE* f = http_fopen_read(path);
@@ -332,7 +455,14 @@ static void send_file(sock_t s, const char* path, const char* cache,
                "Content-Length: %ld\r\n%s%sConnection: close\r\n\r\n",
                from >= 0 ? "206 Partial Content" : "200 OK", mime(path), len,
                rng, cache);
-  if(http_send_all(s, h, (size_t)k) == 0)
+  /* the header and the file's first bytes in one write */
+  memcpy(buf, h, (size_t)k);
+  got = fread(
+    buf + k, 1,
+    len < (long)(sizeof buf - (size_t)k) ? (size_t)len : sizeof buf - (size_t)k,
+    f);
+  len -= (long)got;
+  if(http_send_all(s, buf, (size_t)k + got) == 0)
     while(len > 0 &&
           (got = fread(buf, 1,
                        len < (long)sizeof buf ? (size_t)len : sizeof buf, f)) >
@@ -343,15 +473,15 @@ static void send_file(sock_t s, const char* path, const char* cache,
   fclose(f);
 }
 
-void http_file(sock_t s, const char* path) {
+void http_file(http_conn* s, const char* path) {
   send_file(s, path, "Cache-Control: no-store\r\n", -1);
 }
 
-void http_file_from(sock_t s, const char* path, long from) {
+void http_file_from(http_conn* s, const char* path, long from) {
   send_file(s, path, "Cache-Control: no-store\r\n", from);
 }
 
-void http_static(sock_t s, const char* path, const char* inm) {
+void http_static(http_conn* s, const char* path, const char* inm) {
   char tag[48], cache[120];
   struct stat st;
   if(stat(path, &st) || !S_ISREG(st.st_mode)) {
@@ -373,11 +503,47 @@ void http_static(sock_t s, const char* path, const char* inm) {
   send_file(s, path, cache, -1);
 }
 
-int http_sse_head(sock_t s) {
+void http_redirect(http_conn* s, const char* location) {
+  char h[3072];
+  int k = snprintf(h, sizeof h,
+                   "HTTP/1.1 301 %s\r\nLocation: %s\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                   reason(301), location);
+  if(k < 0 || (size_t)k >= sizeof h) return;
+  http_send_all(s, h, (size_t)k);
+}
+
+int http_sse_head(http_conn* s) {
   static const char h[] =
     "HTTP/1.1 200 OK\r\n"
     "Content-Type: text/event-stream\r\n"
     "Cache-Control: no-store\r\n"
     "Connection: close\r\n\r\n";
   return http_send_all(s, h, sizeof h - 1);
+}
+
+void http_sse_limits(http_conn* s, unsigned long limit_ms) {
+#ifdef _WIN32
+  DWORD ms = (DWORD)limit_ms;
+  setsockopt(s->s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&ms, sizeof ms);
+#ifdef TCP_MAXRT
+  {
+    /* seconds, at least 1 */
+    DWORD seconds = (DWORD)(limit_ms / 1000 > 0 ? limit_ms / 1000 : 1);
+    setsockopt(s->s, IPPROTO_TCP, TCP_MAXRT, (const char*)&seconds,
+               sizeof seconds);
+  }
+#endif
+#else
+  struct timeval tv;
+  tv.tv_sec = (time_t)(limit_ms / 1000);
+  tv.tv_usec = (suseconds_t)(limit_ms % 1000 * 1000);
+  setsockopt(s->s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#ifdef TCP_USER_TIMEOUT
+  {
+    unsigned int ms = (unsigned int)limit_ms;
+    setsockopt(s->s, IPPROTO_TCP, TCP_USER_TIMEOUT, &ms, sizeof ms);
+  }
+#endif
+#endif
 }

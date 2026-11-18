@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-void* load_file(const char* path, long* size) {
+void* ftdev_load(const char* path, long* size) {
   FILE* f = fopen(path, "rb");
   char* buf = NULL;
   long n;

@@ -58,7 +58,8 @@ int32_t sc_crop_bin(const sc_crop_window* window);
 
 /* Every check a crop makes before it sends anything (NaN fails each):
  * ppi 525..6300, inside the holder's crop area, a usable bin, one line
- * fits one ReadExt, focus known for the optical scale (lens: the focus
+ * fits one ReadExt, w and h at least one pixel and line once rounded as
+ * ft crop rounds them, focus known for the optical scale (lens: the focus
  * curve), a safe CCD/lens pair, and the window on the CCD. 0 with the
  * pair it would use in *ccd / *lens, or -1 (said why). */
 int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,

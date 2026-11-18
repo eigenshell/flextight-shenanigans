@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The scanner's single commands (inquiry, poll, win, stop, goto, move,
- * pages, live, grab, getwin, upload), each a thin wrapper around Sancho,
- * and the automatic microcode upload after a power-up. */
+ * pages, live, grab, getwin), each a thin wrapper around Sancho. The
+ * microcode upload lives in microcode.c. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,18 +10,18 @@
 #include "cli_internal.h"
 #include "ft_endian.h"
 #include "ft_upload.h"
+#include "io_scsi.h"
 #include "sc_commands.h"
-#include "sc_firmware.h"
-#include "sc_internal.h"
 #include "sc_live.h"
 #include "sc_motion.h"
+#include "sc_run.h"
 
 int cli_cmd_inquiry(void) {
-  BYTE buf[SC_INQUIRY_LENGTH];
+  uint8_t buf[SC_INQUIRY_LENGTH];
   int r, i;
   r = sc_inquiry(buf);
   if(r < 0) {
-    printf("INQUIRY: %s\n", scsi_error_text(r));
+    printf("INQUIRY: %s\n", io_error_text(r));
     return 1;
   }
   printf("INQUIRY: %d bytes\n", r);
@@ -51,7 +51,7 @@ int cli_cmd_poll(int n, int quiet) {
   for(i = 0; i < n; i++) {
     int v = sc_poll_once();
     if(v < 0) {
-      printf("poll %d: %s\n", i, scsi_error_text(v));
+      printf("poll %d: %s\n", i, io_error_text(v));
       return 1;
     }
     if(!quiet)
@@ -65,8 +65,8 @@ int cli_cmd_poll(int n, int quiet) {
 /* One SetWindow exchange: send descriptor, device overlays status into the
  * same buffer. Returns transport code (>=0 = bytes) and prints both sides
  * when trace is set. */
-static int win_exchange(BYTE desc[84], int trace) {
-  BYTE send[84];
+static int win_exchange(uint8_t desc[84], int trace) {
+  uint8_t send[84];
   int r, i;
   memcpy(send, desc, 84);
   r = sc_window_exchange(desc);
@@ -81,19 +81,19 @@ static int win_exchange(BYTE desc[84], int trace) {
 }
 
 /* Send one template verbatim (copied: the device overlays status). */
-int cli_send_win(const BYTE* tmpl, const char* label) {
+int cli_send_win(const uint8_t* tmpl, const char* label) {
   int r = sc_send_window(tmpl);
-  if(r < 0) printf("SetWindow (%s): %s\n", label, scsi_error_text(r));
+  if(r < 0) printf("SetWindow (%s): %s\n", label, io_error_text(r));
   return r < 0 ? 1 : 0;
 }
 
 int cli_cmd_win(void) {
-  BYTE desc[84];
+  uint8_t desc[84];
   int r;
-  memcpy(desc, IDLE_WIN, 84);
+  sc_copy_idle_window(desc);
   r = win_exchange(desc, 1);
   if(r < 0) {
-    printf("SetWindow: %s\n", scsi_error_text(r));
+    printf("SetWindow: %s\n", io_error_text(r));
     return 1;
   }
   printf(
@@ -107,8 +107,10 @@ int cli_cmd_win(void) {
  * ReadExt of a full preview and when the user stops a preview halfway
  * (session 5, pid 412 seq 64719 / 80710). FlexColor does not park after. */
 int cli_cmd_stop(void) {
+  uint8_t scan_unused[84], end[84];
+  sc_copy_scan_template(SC_TEMPLATE_PREVIEW, scan_unused, end);
   printf("end of scan (END_WIN x2)\n");
-  return cli_send_win(END_WIN, "end") || cli_send_win(END_WIN, "end");
+  return cli_send_win(end, "end") || cli_send_win(end, "end");
 }
 
 /* 0xdb ScanStop: in FlexColor's opcode table (kHwiScanStop) but never seen
@@ -117,10 +119,10 @@ int cli_cmd_scanstop(void) {
   /* scsiscan rejects a NULL carrier (GLE 87): try no-data flags with a
    * dummy buffer first, then a 2-byte data-in. */
   int r = sc_scan_stop_no_data();
-  printf("ScanStop (no data): %s\n", r >= 0 ? "ok" : scsi_error_text(r));
+  printf("ScanStop (no data): %s\n", r >= 0 ? "ok" : io_error_text(r));
   if(r < 0) {
     r = sc_scan_stop_data_in();
-    printf("ScanStop (2-byte in): %s\n", r >= 0 ? "ok" : scsi_error_text(r));
+    printf("ScanStop (2-byte in): %s\n", r >= 0 ? "ok" : io_error_text(r));
   }
   return r < 0;
 }
@@ -139,11 +141,11 @@ int cli_read_pages(int verbose) {
   size_t i;
   for(i = 0; i < SC_STANDARD_PAGE_COUNT; i++) {
     const sc_page* page = &sc_standard_pages[i];
-    BYTE buf[1024];
+    uint8_t buf[1024];
     int r, j;
     r = sc_read_page(page, buf);
     if(r < 0) {
-      printf("%s: %s\n", page->name, scsi_error_text(r));
+      printf("%s: %s\n", page->name, io_error_text(r));
       continue;
     }
     if(!verbose) continue;
@@ -235,10 +237,10 @@ int cli_cmd_live(int argc, char** argv) {
       exit_code = 2;
       break;
     case SC_LIVE_SEND_FAILED:
-      printf("write: %s\n", scsi_error_text(scsi_code));
+      printf("write: %s\n", io_error_text(scsi_code));
       break;
     case SC_LIVE_PEEK_FAILED:
-      printf("read back: %s\n", scsi_error_text(scsi_code));
+      printf("read back: %s\n", io_error_text(scsi_code));
       break;
     case SC_LIVE_MISMATCH:
       printf("read back:");
@@ -251,9 +253,8 @@ int cli_cmd_live(int argc, char** argv) {
   return exit_code;
 }
 
-int cli_cmd_grab(long blocks, WORD blklen, const char* out) {
-  BYTE cdb[10];
-  BYTE* buf;
+int cli_cmd_grab(long blocks, uint16_t blklen, const char* out) {
+  uint8_t* buf;
   FILE* f;
   long b;
   int bad = 0;
@@ -265,9 +266,6 @@ int cli_cmd_grab(long blocks, WORD blklen, const char* out) {
   }
   buf = malloc(blklen);
   if(!buf) return 1;
-  memcpy(cdb, CDB_GRAB, 10);
-  cdb[7] = (BYTE)(blklen >> 8);
-  cdb[8] = (BYTE)(blklen & 0xff);
 
   f = fopen(out, "wb");
   if(!f) {
@@ -277,10 +275,9 @@ int cli_cmd_grab(long blocks, WORD blklen, const char* out) {
   }
 
   for(b = 0; b < blocks; b++) {
-    int r =
-      scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buf, blklen, TIMEOUT_MS);
+    int r = sc_read_block(buf, blklen);
     if(r < 0) {
-      printf("grab %ld: %s, stopping\n", b, scsi_error_text(r));
+      printf("grab %ld: %s, stopping\n", b, io_error_text(r));
       bad = 1;
       break;
     }
@@ -302,13 +299,11 @@ int cli_cmd_grab(long blocks, WORD blklen, const char* out) {
  * (8ed8) and lens (8ee0) positions big-endian at @56/@60 of its window
  * buffer and returns it. Length in CDB bytes 6-7, as SET WINDOW. */
 int cli_cmd_getwin(void) {
-  static const BYTE cdb[10] = {0x25, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
-  BYTE buf[0x100];
+  uint8_t buf[SC_WINDOW_LENGTH];
   int r, i;
-  memset(buf, 0, sizeof buf);
-  r = scsi_send_command(cdb, 10, SCSI_FROM_DEVICE, buf, 0x54, TIMEOUT_MS);
+  r = sc_get_window(buf);
   if(r < 0) {
-    printf("getwin: %s\n", scsi_error_text(r));
+    printf("getwin: %s\n", io_error_text(r));
     return 1;
   }
   printf("getwin: %d bytes", r);
@@ -316,50 +311,5 @@ int cli_cmd_getwin(void) {
     printf("%s %02x", i % 16 == 0 ? "\n  " : "", buf[i]);
   printf("\n  @56 ccd %" PRIu32 " @60 lens %" PRIu32 "\n",
          ft_read_big_endian32(buf, F_CCD), ft_read_big_endian32(buf, F_OPTIC));
-  return 0;
-}
-
-/* MICROCOD.3XX upload (sc_upload_microcode): 1 when it failed */
-static int upload_microcode(const char* file) {
-  return sc_upload_microcode(file, cli_print_message,
-                             cli_print_inquiry_answer) != 0;
-}
-
-/* The MICROCOD.3XX to upload into path (sc_find_microcode); 0, or 1
- * with the paths tried on stderr. Nothing else is ever tried. */
-static int find_microcode(char* path, size_t cap) {
-  return sc_find_microcode(path, cap, cli_print_message) != 0;
-}
-
-int cli_cmd_upload(const char* file) {
-  char path[FT_UPLOAD_PATH_BYTES];
-  if(!file) {
-    if(find_microcode(path, sizeof path)) return 1;
-    file = path;
-  }
-  return upload_microcode(file);
-}
-
-/* main, before every command but upload and inquiry: the scanner answers
- * as its loader after a power-up; upload the microcode (as FlexColor
- * does at its start) and carry on on the microcode's handle. */
-int cli_auto_upload(void) {
-  char path[FT_UPLOAD_PATH_BYTES];
-  fflush(stdout); /* the probe's lines first in a pipe */
-  fprintf(stderr,
-          "ft: the scanner is in its loader (\"%.16s\", "
-          "after a power-up): uploading its microcode first\n",
-          g_inq + 16);
-  if(find_microcode(path, sizeof path)) return 1;
-  fprintf(stderr, "ft: microcode %s\n", path);
-  cli_pg_begin(FT_PROGRESS_UPLOAD, 1);
-  if(upload_microcode(path)) {
-    fprintf(stderr,
-            "ft: the microcode upload failed (above); the "
-            "command did not run\n");
-    return 1;
-  }
-  fprintf(stderr, "ft: microcode running; carrying on\n");
-  g_first_hold = FIRST_HOLD_COLD; /* after a power-up: lamp cold */
   return 0;
 }

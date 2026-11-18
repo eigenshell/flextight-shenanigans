@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../ftio/ftio.h"
+#include "../ftio/io_scsi.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
 
@@ -54,6 +54,14 @@ int32_t sc_parse_probes(const char* text) {
   return 0;
 }
 
+/* ftio's words about a failing flood read (they start with a newline,
+ * as the flood's own): ordinary output, as ft always printed them.
+ * context is the sc_message_function* to tell. */
+static void say_queue_failure(void* context, const char* text) {
+  sc_message_function* message = *(sc_message_function**)context;
+  sc_say(message, SC_MESSAGE_OUT, "%s", text);
+}
+
 void sc_set_stall(int64_t line, uint32_t milliseconds) {
   stall_line = line;
   stall_ms = milliseconds;
@@ -65,18 +73,19 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
   int64_t issued = 0, done = 0, kept = 0, shorts = 0, short_bytes = 0;
   bool failed = false, hook_due = false, stalled = false;
   bool probed[SC_MAX_PROBES] = {false};
-  uint32_t start_ms = now_ms();
+  uint32_t start_ms = io_now_ms();
 
   uint8_t cdb[10];
   memcpy(cdb, CDB_GRAB, sizeof cdb);
   /* the 16-bit block length, high byte first */
   cdb[7] = (uint8_t)(block_length >> 8);
   cdb[8] = (uint8_t)(block_length & 0xff);
-  read_queue* queue =
-    read_queue_open(SC_FLOOD_DEPTH, cdb, block_length, SC_COMMAND_TIMEOUT_MS);
+  io_read_queue* queue =
+    io_read_queue_open(SC_FLOOD_DEPTH, cdb, block_length, SC_COMMAND_TIMEOUT_MS,
+                       say_queue_failure, &message);
   if(queue == NULL) return 0;
 
-  uint32_t last_full_ms = now_ms();
+  uint32_t last_full_ms = io_now_ms();
   while(kept < total) {
     if(*flood->abort && failed == false) {
       sc_say(message, SC_MESSAGE_OUT, "\ninterrupted\n");
@@ -96,7 +105,7 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
         if(probed[i] == false && kept >= probes[i].line) {
           probed[i] = true;
           if(flood->probe != NULL) {
-            flood->probe(kept, probes[i].kinds, now_ms() - start_ms);
+            flood->probe(kept, probes[i].kinds, io_now_ms() - start_ms);
           }
         }
       }
@@ -105,18 +114,18 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
         sc_say(message, SC_MESSAGE_OUT,
                "\nstall at line %" PRId64 ": no reads for %lu ms\n", kept,
                (unsigned long)stall_ms);
-        sleep_ms(stall_ms);
+        io_sleep_ms(stall_ms);
       }
       hook_due = false;
-      last_full_ms = now_ms();
+      last_full_ms = io_now_ms();
     }
     while(failed == false &&
           hook_due == false &&
           kept + (issued - done) < total &&
           issued - done < SC_FLOOD_DEPTH) {
       /* safe: the sequence numbers stay far below 2^31 */
-      if(read_queue_issue(queue, (int)(issued % SC_FLOOD_DEPTH),
-                          (long)issued)) {
+      if(io_read_queue_issue(queue, (int)(issued % SC_FLOOD_DEPTH),
+                             (long)issued)) {
         failed = true;
         break;
       }
@@ -126,7 +135,7 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
       if(hook_due) continue;
       break;
     }
-    if(now_ms() - last_full_ms > NO_LINE_TIMEOUT_MS) {
+    if(io_now_ms() - last_full_ms > NO_LINE_TIMEOUT_MS) {
       sc_say(message, SC_MESSAGE_OUT,
              "\nno full block for 5 s; scan data ended?\n");
       failed = true;
@@ -134,17 +143,17 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
 
     /* reap the oldest */
     int slot = (int)(done % SC_FLOOD_DEPTH);
-    uint8_t* line = read_queue_buffer(queue, slot);
-    DWORD got = 0;
+    uint8_t* line = io_read_queue_buffer(queue, slot);
+    uint32_t got = 0;
     int read_result =
-      read_queue_wait(queue, slot, (long)done, SC_COMMAND_TIMEOUT_MS, &got);
-    if(read_result == READ_TIMEOUT) {
+      io_read_queue_wait(queue, slot, (long)done, SC_COMMAND_TIMEOUT_MS, &got);
+    if(read_result == IO_READ_TIMEOUT) {
       sc_say(message, SC_MESSAGE_OUT, "\nflood read %" PRId64 ": timed out\n",
              done);
       failed = true;
       break;
     }
-    if(read_result == READ_SHORT) {
+    if(read_result == IO_READ_SHORT) {
       /* a short transfer, the host is ahead of the CCD: no line. Its
        * bytes are never kept: on Windows there are none, on Linux every
        * empty read brings 10 (ff ff ff ff ff ff 00 00 00 00), and any
@@ -152,8 +161,8 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
        * summary only (one line per read would bury ftwebd's log). */
       shorts++;
       short_bytes += got;
-    } else if(read_result != READ_FULL) {
-      /* read_queue_wait said why */
+    } else if(read_result != IO_READ_FULL) {
+      /* io_read_queue_wait told message why */
       failed = true;
     } else if(failed == false) {
       if(flood->sink(flood->sink_context, line, (uint32_t)got) != 0) {
@@ -161,15 +170,16 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
       } else {
         kept++;
       }
-      last_full_ms = now_ms();
+      last_full_ms = io_now_ms();
     }
     done++;
     if(flood->report != NULL) {
-      flood->report(kept, total, failed, got == block_length);
+      flood->report(flood->report_context, kept, total, failed,
+                    got == block_length);
     }
   }
-  read_queue_close(queue, failed);
-  uint32_t elapsed_ms = now_ms() - start_ms;
+  io_read_queue_close(queue, failed);
+  uint32_t elapsed_ms = io_now_ms() - start_ms;
   sc_say(message, SC_MESSAGE_OUT,
          "  [flood: %" PRId64 " reads in %lu ms; %" PRId64 " full, %" PRId64
          " short (%" PRId64 " bytes)]\n",

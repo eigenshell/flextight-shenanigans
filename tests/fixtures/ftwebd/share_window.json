@@ -1,0 +1,28 @@
+{
+ "what": "ft's outputs for one share window through the fake scanner, captured before Phase B deleted anything (ft/ft_fake, FTIO_FAKE_DEVS=micro-scan, FTIO_FAKE_IMAGE = the image below)",
+ "ft": "crop 1000 5 5 2 1 -h 3 -l 255 -o w01.raw",
+ "image": "bytes((i * 7 + 3) & 0xff for i in range(4093))",
+ "window": {
+  "x": 5000,
+  "y": 5000,
+  "w": 2000,
+  "h": 1000,
+  "ppi": 1000,
+  "bin": 0
+ },
+ "files": {
+  "w01.raw": {
+   "size": 18486,
+   "sha1": "9ea04fd4f07ce859be1271a95dd3572e40986fef"
+  },
+  "w01.raw.cal": {
+   "size": 118500,
+   "sha1": "9c6088ecd7c722920c62375a6f596a191cff6742"
+  },
+  "w01.raw.faul": {
+   "size": 318,
+   "sha1": "8e62281add5a87ba1b6df012b5fa25c7ec697265"
+  }
+ },
+ "txt": "preset=crop\nppi=1000\npx=79\nx=197\nlines=39\ny=197\nbin=6\nblklen=474\nkept=39\ncal_lines=250\nccd=285187\noptic=998540\nlamp=255\n"
+}

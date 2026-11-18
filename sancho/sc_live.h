@@ -10,7 +10,7 @@
  * (notes/handoff-live-mode-focus-test.md). For now only the first step,
  * test H10: write a few bytes and read them back.
  *
- * Every function talks to the open scanner (g_scanner, see ftio.h). */
+ * Every function talks to the open scanner (g_io_scanner, see io_scsi.h). */
 
 /* How long to stay off the bus after a write, in milliseconds. The
  * scanner runs a write (0x3b) later, in its main loop. If another command
@@ -53,7 +53,7 @@ int32_t sc_live_read_scan_state(void);
  * length      how many bytes (1..4)
  * read_back   receives the bytes read back (length bytes); filled on
  *             SC_LIVE_OK and SC_LIVE_MISMATCH
- * scsi_code   receives the failing ftio code (scsi_error_text) on
+ * scsi_code   receives the failing io_result (io_error_text) on
  *             SC_LIVE_SEND_FAILED / SC_LIVE_PEEK_FAILED, else 0
  * error       receives the reason on SC_LIVE_REFUSED
  * settle_ms   bus silence between write and read back; callers normally
