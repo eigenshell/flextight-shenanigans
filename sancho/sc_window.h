@@ -171,6 +171,12 @@ sc_window_outcome sc_scan_window(const sc_window* window, int64_t keep_lines,
 /* The whole-holder strip preview: FlexColor's captured 525 ppi
  * descriptor with only its CCD/lens moved to the focus curve at the 6300
  * optics (ft_build_standard_preview_descriptor), as ft frames scans it.
+ * It starts FT_HOLDER_CODE_LEAD_LINES early, on the holder's barcode
+ * (ft_extend_preview_for_holder_code): those lines are read for the code
+ * (result->holder_code_outcome, result->holder_code) and kept from the
+ * sinks, which see the stock preview line for line; result's geometry
+ * is the stock preview's too. The progress counts the lead's lines (they
+ * take the time). Not reentrant (one preview at a time).
  * Returns SC_WINDOW_REFUSED (no focus at 6300, or an unsafe pair;
  * nothing sent), SC_WINDOW_FAILED or SC_WINDOW_SCANNED. */
 sc_window_outcome sc_scan_preview(int64_t keep_lines, uint32_t hold_ms,

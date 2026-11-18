@@ -19,6 +19,8 @@ static const ft_holder HOLDERS[] = {
     .grid_frame_count = 6,
     .label = "Filmchrome 24x36x6 (25.2 x 226.8 mm), "
              "6 frames 35 mm with borders",
+    /* read off the holder, 2026-11-18 (FlexColor's "24x36x6") */
+    .code = 0x770C,
     .band_start_mm = 5.5,
     .band_end_mm = 25.5,
     .image_start_mm = 1.5,
@@ -33,6 +35,15 @@ static const ft_holder HOLDERS[] = {
 const ft_holder* ft_get_holder_at(uint32_t index) {
   if(index >= HOLDER_COUNT) return NULL;
   return &HOLDERS[index];
+}
+
+const ft_holder* ft_find_holder_by_code(uint16_t code) {
+  /* 0 is "no barcode" in the list, never a code */
+  if(code == 0) return NULL;
+  for(uint32_t index = 0; index < HOLDER_COUNT; index++) {
+    if(HOLDERS[index].code == code) return &HOLDERS[index];
+  }
+  return NULL;
 }
 
 const ft_holder* ft_find_holder(const char* name) {

@@ -92,7 +92,7 @@ const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");if(!ctl())ret
 async function landing(){
  try{await boot();res=await ft("resolutions",PPI);const hs=await ft("holders");
   $("em").innerHTML="";for(const e of ems)$("em").append(new Option(e.name,e.id));
-  $("holder").innerHTML="";for(const h of hs)$("holder").append(new Option(h.label,h.name));
+  $("holder").innerHTML="";$("holder").append(new Option("Autodetect (the holder's barcode)","auto"));for(const h of hs)$("holder").append(new Option(h.label,h.name));
   $("res").innerHTML="";for(const r of res){const b=document.createElement("button");b.className="res";b.dataset.ppi=r.ppi;
    b.innerHTML="<b>"+r.ppi+"</b><small>ppi · "+r.mp.toFixed(1)+" MP</small><small>Dmax"+(r.dmax==null?": #N/A":" "+r.dmax.toFixed(1))+"</small>";
    b.title=r.dmax!=null?"Dmax measured "+r.dmax_taken+" at "+r.dmax_scale+" optics":"Dmax: none measured"+(typeof dmaxWhy=="string"&&dmaxWhy?" ("+dmaxWhy+")":" yet (a preview measures it)");

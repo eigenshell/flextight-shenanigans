@@ -34,6 +34,7 @@
 #include "net.h"
 #include "sc_archive.h"
 #include "sc_window.h"
+#include "strip_holder.h"
 #include "target.h"
 #include "task.h"
 
@@ -831,6 +832,17 @@ static void close_output(void* context, uint32_t id, const sc_task* task,
                          uint32_t crop, const sc_scan_result* result,
                          bool keep) {
   (void)context;
+  /* the holder's barcode into strip.scan before the END goes out: the
+   * page reads strip.scan when the preview ends */
+  if(task->kind == SC_TASK_PREVIEW && keep) {
+    char path[OUTPUTS_PATH_MAX];
+    snprintf(path, sizeof path, "%s/%s/strip.scan", g_config.strips,
+             task->strip);
+    if(strip_holder_record(path, result) != 0 &&
+       result->holder_code_outcome != FT_HOLDER_CODE_NOT_READ) {
+      fprintf(stderr, "outputs: %s: the holder's barcode not recorded\n", path);
+    }
+  }
   if(task->kind != SC_TASK_ARCHIVE) {
     close_stream(id, crop, result, keep);
     return;
