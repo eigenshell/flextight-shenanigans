@@ -5,9 +5,9 @@
 #include <string.h>
 
 /* the first failure kept, with its result */
-static int32_t fail(sc_archive* archive, sc_upload_result result,
+static int32_t fail(sc_archive* archive, sc_write_result result,
                     const char* reason) {
-  if(archive->result == SC_UPLOAD_OK) {
+  if(archive->result == SC_WRITE_OK) {
     archive->result = result;
     snprintf(archive->reason, SC_REASON_MAX, "%s", reason);
   }
@@ -35,12 +35,12 @@ int32_t sc_archive_init(sc_archive* archive, void* core, size_t core_bytes,
     snprintf(reason, sizeof reason,
              "flatfield: no memory for the bin %u ring (%zu B)", (unsigned)bin,
              ring_bytes);
-    return fail(archive, SC_UPLOAD_FAILED, reason);
+    return fail(archive, SC_WRITE_FAILED, reason);
   }
   if(sc_flatfield_init(&archive->flatfield, core, core_bytes, archive->ring,
                        ring_bytes, pixels, bin, first_pixel, reason) != 0) {
     sc_archive_release(archive);
-    return fail(archive, SC_UPLOAD_FAILED, reason);
+    return fail(archive, SC_WRITE_FAILED, reason);
   }
   return 0;
 }
@@ -68,7 +68,7 @@ static int32_t take_calibration_line(void* context, const uint8_t* line,
   char reason[SC_REASON_MAX];
   if(sc_flatfield_calibration_line(&archive->flatfield, line, length, reason) !=
      0) {
-    return fail(archive, SC_UPLOAD_FAILED, reason);
+    return fail(archive, SC_WRITE_FAILED, reason);
   }
   return 0;
 }
@@ -79,7 +79,7 @@ static int32_t finish_calibration(void* context) {
   sc_archive* archive = context;
   char reason[SC_REASON_MAX];
   if(sc_flatfield_calibration_done(&archive->flatfield, reason) != 0) {
-    return fail(archive, SC_UPLOAD_FAILED, reason);
+    return fail(archive, SC_WRITE_FAILED, reason);
   }
   return 0;
 }
@@ -106,21 +106,21 @@ static int32_t begin_image(void* context, int64_t lines,
              "archive: %lld lines of %u B, not more than %lld of %u B",
              (long long)lines, (unsigned)block_length, (long long)withheld,
              (unsigned)(archive->flatfield.values * 2));
-    return fail(archive, SC_UPLOAD_FAILED, reason);
+    return fail(archive, SC_WRITE_FAILED, reason);
   }
   sc_dng_info info = {archive->flatfield.pixels, (uint32_t)(lines - withheld),
                       archive->ppi, archive->description, archive->date_time};
   if(sc_dng_init(&archive->dng, &info, reason) != 0) {
-    return fail(archive, SC_UPLOAD_FAILED, reason);
+    return fail(archive, SC_WRITE_FAILED, reason);
   }
-  sc_upload_result result = archive->writer.begin(
+  sc_write_result result = archive->writer.begin(
     archive->writer.context, sc_dng_total_length(&archive->dng), reason);
-  if(result != SC_UPLOAD_OK) return fail(archive, result, reason);
+  if(result != SC_WRITE_OK) return fail(archive, result, reason);
   archive->is_begun = true;
   result = archive->writer.segment(archive->writer.context,
                                    sc_dng_header_length(&archive->dng),
                                    header_source, archive, reason);
-  if(result != SC_UPLOAD_OK) return fail(archive, result, reason);
+  if(result != SC_WRITE_OK) return fail(archive, result, reason);
   return 0;
 }
 
@@ -130,12 +130,12 @@ static int32_t take_image_line(void* context, const uint8_t* line,
   char reason[SC_REASON_MAX];
   int32_t ready =
     sc_flatfield_image_line(&archive->flatfield, line, length, reason);
-  if(ready < 0) return fail(archive, SC_UPLOAD_FAILED, reason);
+  if(ready < 0) return fail(archive, SC_WRITE_FAILED, reason);
   if(ready == 0) return 0;
-  sc_upload_result result =
+  sc_write_result result =
     archive->writer.segment(archive->writer.context, archive->dng.row_bytes,
                             row_source, archive, reason);
-  if(result != SC_UPLOAD_OK) return fail(archive, result, reason);
+  if(result != SC_WRITE_OK) return fail(archive, result, reason);
   archive->rows_written++;
   return 0;
 }
@@ -146,12 +146,11 @@ static void end_image(void* context, int64_t kept, int64_t wanted,
   (void)block_length;
   char reason[SC_REASON_MAX];
   if(kept != wanted || archive->rows_written != archive->dng.height) {
-    fail(archive, SC_UPLOAD_FAILED, SC_ARCHIVE_STOPPED);
+    fail(archive, SC_WRITE_FAILED, SC_ARCHIVE_STOPPED);
     return;
   }
-  sc_upload_result result =
-    archive->writer.end(archive->writer.context, reason);
-  if(result != SC_UPLOAD_OK) {
+  sc_write_result result = archive->writer.end(archive->writer.context, reason);
+  if(result != SC_WRITE_OK) {
     fail(archive, result, reason);
     return;
   }
@@ -170,18 +169,18 @@ void sc_archive_sinks(sc_archive* archive, sc_scan_sinks* sinks) {
   sinks->image_end = end_image;
 }
 
-sc_upload_result sc_archive_result(const sc_archive* archive,
-                                   char reason[SC_REASON_MAX]) {
-  if(archive->result != SC_UPLOAD_OK) {
+sc_write_result sc_archive_result(const sc_archive* archive,
+                                  char reason[SC_REASON_MAX]) {
+  if(archive->result != SC_WRITE_OK) {
     snprintf(reason, SC_REASON_MAX, "%s", archive->reason);
     return archive->result;
   }
   if(archive->is_ended == false) {
     snprintf(reason, SC_REASON_MAX, "%s", SC_ARCHIVE_STOPPED);
-    return SC_UPLOAD_FAILED;
+    return SC_WRITE_FAILED;
   }
   reason[0] = 0;
-  return SC_UPLOAD_OK;
+  return SC_WRITE_OK;
 }
 
 void sc_archive_abandon(sc_archive* archive) {

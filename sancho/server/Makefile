@@ -11,10 +11,9 @@ include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
 SRC = ftwebd.c http.c task.c body.c outputs.c scanner.c control.c focusmap.c \
-	target.c net.c tls.c ws.c caps.c data_socket.c strip_holder.c
-# TLS for https targets (output spec 4) and ftwebd's own https (tls.c):
-# mbedTLS 3.6 (Debian trixie, the pico-sdk) or 4.x (net.c and tls.c
-# guard the RNG). Another install:
+	tls.c ws.c caps.c data_socket.c strip_holder.c
+# TLS for ftwebd's own https (tls.c): mbedTLS 3.6 (Debian trixie, the
+# pico-sdk) or 4.x (tls.c guards the RNG). Another install:
 # PKG_CONFIG_PATH=/usr/lib/mbedtls3/pkgconfig make ...
 TLS_PKG = mbedtls mbedx509 mbedcrypto
 TLS_CFLAGS = -DFTWEBD_TLS $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
@@ -60,25 +59,6 @@ test/test_task: test/test_task.c task.c task.h body.c http.c $(LIBSANCHO) \
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_task.c task.c \
 		body.c http.c $(LIBS)
 
-# the transport (net.c) on its own: LAN addresses, a loopback connection
-test/test_net: test/test_net.c net.c net.h tls.c tls.h http.c $(SANCHO)/sc_net.h
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_net.c \
-		net.c tls.c http.c $(TLS_LIBS) -pthread
-
-# the target's store (target.c) on its own: the probe's finding only
-# onto the target probed
-test/test_target: test/test_target.c target.c target.h task.c body.c http.c \
-		net.c tls.c $(LIBSANCHO) $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ \
-		test/test_target.c target.c task.c body.c http.c net.c tls.c $(LIBS)
-
-# the quick-scan relay (target.c's upload) over the fake WebDAV server
-test/test_upload: test/test_upload.c target.c target.h task.c body.c http.c \
-		net.c tls.c $(SANCHO)/test/fake_dav.h $(LIBSANCHO) $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -I$(SANCHO)/test \
-		-o $@ test/test_upload.c target.c task.c body.c http.c net.c tls.c \
-		$(LIBS)
-
 # the pool of long-lived connections (caps.c) on its own
 test/test_caps: test/test_caps.c caps.c caps.h $(LIBSANCHO)
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_caps.c caps.c \
@@ -94,16 +74,12 @@ test/test_strip_holder: test/test_strip_holder.c strip_holder.c \
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_strip_holder.c \
 		strip_holder.c task.c body.c http.c $(LIBS)
 
-test: test/test_body test/test_task test/test_net test/test_target \
-		test/test_tls test/test_ws test/test_upload test/test_caps test/test_http \
-		test/test_strip_holder
+test: test/test_body test/test_task test/test_tls test/test_ws test/test_caps \
+		test/test_http test/test_strip_holder
 	./test/test_body
 	./test/test_task
-	./test/test_net
-	./test/test_target
 	./test/test_tls
 	./test/test_ws
-	./test/test_upload
 	./test/test_caps
 	./test/test_http
 	./test/test_strip_holder
@@ -115,9 +91,8 @@ $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
 
 clean:
-	rm -f ftwebd ftwebd_fake test/test_body test/test_task test/test_net \
-		test/test_target test/test_tls test/test_ws test/test_upload \
-		test/test_caps test/test_http test/test_strip_holder
+	rm -f ftwebd ftwebd_fake test/test_body test/test_task test/test_tls \
+		test/test_ws test/test_caps test/test_http test/test_strip_holder
 
 FORCE:
 .PHONY: all test clean FORCE

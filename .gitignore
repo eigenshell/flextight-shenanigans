@@ -79,17 +79,14 @@ sancho/server/ftwebd
 sancho/server/ftwebd_fake
 sancho/server/test/test_body
 sancho/server/test/test_task
-sancho/server/test/test_net
-sancho/server/test/test_target
 sancho/server/test/test_tls
-sancho/server/test/test_upload
 sancho/server/ftwebd.exe
-# ftwebd's network target: credentials, never committed
+# the old network target files (connections are gone): credentials,
+# never committed
 target.txt
 # ftwebd's https key and self-signed certificate (tls.c), never committed
 sancho.key
 sancho.crt
-# ftwebd's saved WebDAV connections: credentials, never committed
 connections.txt
 quixote/engine/ftweb_cli
 quixote/engine/*.o
@@ -114,3 +111,4 @@ ftio/test/test_sgio
 sancho/server/test/test_caps
 sancho/server/test/test_http
 sancho/server/test/test_ws
+sancho/server/test/test_strip_holder

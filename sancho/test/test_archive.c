@@ -39,40 +39,40 @@ typedef struct memory_writer {
   uint32_t segments;
   /* fail the segment with this number (0: never), with result */
   uint32_t fail_segment;
-  sc_upload_result fail_result;
+  sc_write_result fail_result;
   bool is_cancelled, is_ended;
 } memory_writer;
 
-static sc_upload_result mw_begin(void* c, uint64_t total,
-                                 char r[SC_REASON_MAX]) {
+static sc_write_result mw_begin(void* c, uint64_t total,
+                                char r[SC_REASON_MAX]) {
   memory_writer* w = c;
   (void)r;
   w->bytes = malloc(total);
   w->total = total;
-  return SC_UPLOAD_OK;
+  return SC_WRITE_OK;
 }
 
-static sc_upload_result mw_segment(void* c, uint64_t length,
-                                   sc_upload_source* source, void* sc,
-                                   char r[SC_REASON_MAX]) {
+static sc_write_result mw_segment(void* c, uint64_t length,
+                                  sc_write_source* source, void* sc,
+                                  char r[SC_REASON_MAX]) {
   memory_writer* w = c;
   w->segments++;
   if(w->segments == w->fail_segment) {
-    strcpy(r, "target: 507 insufficient storage");
+    strcpy(r, "local: a.dng: No space left on device");
     return w->fail_result;
   }
   CHECK(w->at + length <= w->total);
   source(sc, 0, w->bytes + w->at, (size_t)length);
   w->at += length;
-  return SC_UPLOAD_OK;
+  return SC_WRITE_OK;
 }
 
-static sc_upload_result mw_end(void* c, char r[SC_REASON_MAX]) {
+static sc_write_result mw_end(void* c, char r[SC_REASON_MAX]) {
   memory_writer* w = c;
   (void)r;
   CHECK(w->at == w->total);
   w->is_ended = true;
-  return SC_UPLOAD_OK;
+  return SC_WRITE_OK;
 }
 
 static void mw_cancel(void* c) { ((memory_writer*)c)->is_cancelled = true; }
@@ -131,7 +131,7 @@ int main(void) {
   memset(&w, 0, sizeof w);
   CHECK(run(&a, &w, pixels, bin, lines, cal, raw) == 0);
   char reason[SC_REASON_MAX];
-  CHECK(sc_archive_result(&a, reason) == SC_UPLOAD_OK);
+  CHECK(sc_archive_result(&a, reason) == SC_WRITE_OK);
   CHECK(w.is_ended && w.is_cancelled == false);
   /* the header and one segment per row (lines - 2k rows, k = 6) */
   CHECK(w.segments == 1 + (lines - 12));
@@ -161,13 +161,13 @@ int main(void) {
   free(w.bytes);
   sc_archive_release(&a);
 
-  /* a fatal segment: the scan stops, the reason and FATAL come back */
+  /* a failed segment: the scan stops, the reason and FAILED come back */
   memset(&w, 0, sizeof w);
   w.fail_segment = 5;
-  w.fail_result = SC_UPLOAD_FATAL;
+  w.fail_result = SC_WRITE_FAILED;
   CHECK(run(&a, &w, pixels, bin, lines, cal, raw) != 0);
-  CHECK(sc_archive_result(&a, reason) == SC_UPLOAD_FATAL);
-  CHECK(strcmp(reason, "target: 507 insufficient storage") == 0);
+  CHECK(sc_archive_result(&a, reason) == SC_WRITE_FAILED);
+  CHECK(strcmp(reason, "local: a.dng: No space left on device") == 0);
   sc_archive_abandon(&a);
   sc_archive_release(&a);
   CHECK(w.is_cancelled);

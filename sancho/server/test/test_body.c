@@ -100,35 +100,24 @@ static void test_sweep_preview_archive(void) {
   CHECK(strncmp(task.body, "{\"strip\":\"s\\\"q\",", 16) == 0);
 }
 
-/* the archive keys conn and note: read, then written right after focus;
- * out is local only and explicit, and exactly one of the two */
-static void test_archive_conn_and_note(void) {
+/* the archive keys out and note: read, then written right after focus;
+ * out is local only and explicit (no default) */
+static void test_archive_out_and_note(void) {
   static const char* const LINE =
     "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\",\"dir\":\"a\","
     "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,\"ppi\":1000,"
-    "\"bin\":0},\"focus\":{\"offset\":0},\"conn\":\"home\","
+    "\"bin\":0},\"focus\":{\"offset\":0},\"out\":\"local\","
     "\"note\":\"frame=1 tilt=0.140\",\"frames\":[1],\"then\":\"home\"}";
   sc_task task;
   CHECK(parse(LINE, &task) == 0);
-  CHECK(task.output == SC_OUTPUT_CONNECTION &&
-        strcmp(task.connection, "home") == 0);
+  CHECK(task.output == SC_OUTPUT_LOCAL);
   CHECK(strcmp(task.note, "frame=1 tilt=0.140") == 0);
   CHECK(strcmp(task.body, LINE) == 0);
   sc_task again;
   CHECK(parse(task.body, &again) == 0);
   CHECK(memcmp(&again, &task, sizeof task) == 0);
-  /* out local is written explicitly (the server/CLI's) */
-  CHECK(parse("{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
-              "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
-              "\"bin\":2},\"focus\":{\"offset\":0},\"out\":\"local\","
-              "\"then\":\"home\"}",
-              &task) == 0);
-  CHECK(task.output == SC_OUTPUT_LOCAL && task.note[0] == 0);
-  CHECK(task.connection[0] == 0);
-  CHECK(strstr(task.body, "\"out\":\"local\"") != NULL);
-  expect_refused("{\"out\":\"cloud\"}",
-                 "out: local (a target task names conn)");
-  expect_refused("{\"conn\":\"Home\"}", "conn: [a-z0-9-], 1..31");
+  expect_refused("{\"out\":\"cloud\"}", "out: local only");
+  expect_refused("{\"conn\":\"home\"}", "unknown key \"conn\"");
   expect_refused("{\"note\":\"a\\\"b\"}",
                  "note: 1..127 of A-Z a-z 0-9 space . , = _ + -");
   expect_refused("{\"note\":\"\"}",
@@ -141,25 +130,13 @@ static void test_archive_conn_and_note(void) {
   expect_refused(
     "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\",\"then\":\"home\","
     "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
-    "\"focus\":{\"offset\":0},\"conn\":\"home\"}",
-    "conn: archive tasks only");
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\",\"then\":\"home\","
-    "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
     "\"focus\":{\"offset\":0},\"note\":\"frame=1\"}",
     "note: archive tasks only");
-  /* an archive task has exactly one: conn or out=local (no default) */
   expect_refused(
     "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
     "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
     "\"bin\":2},\"focus\":{\"offset\":0},\"then\":\"home\"}",
-    "conn: one of out=local or conn");
-  expect_refused(
-    "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
-    "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
-    "\"bin\":2},\"focus\":{\"offset\":0},\"out\":\"local\","
-    "\"conn\":\"home\",\"then\":\"home\"}",
-    "conn: not with out=local");
+    "out: archive tasks need out=local");
 }
 
 static void test_refusals(void) {
@@ -353,7 +330,7 @@ static void test_focus_kind(void) {
 int main(void) {
   test_share();
   test_sweep_preview_archive();
-  test_archive_conn_and_note();
+  test_archive_out_and_note();
   test_refusals();
   test_focus_and_stats();
   test_writers();

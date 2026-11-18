@@ -43,8 +43,8 @@ function arcPick(f) {
   for (const r of arcPanel().querySelectorAll("input")) r.checked = r.value === f;
   arcGate();
 }
-// SCAN waits for the toggle in archive mode and the destination row: the
-// gate is target.js's one writer of #scan.disabled (plan Decision 12)
+// SCAN waits for the toggle in archive mode: the gate is output.js's one
+// writer of #scan.disabled (plan Decision 12)
 function arcGate() {
   outGate();
 }
@@ -208,11 +208,9 @@ async function arcSweep1(s, b, P, bucket, o, td) {
 async function arcRun(s, info, only) {
   const film = info.film,
     P = ARC[film],
-    conn = ss("oa"),
     gone = () => arcSt("archive of " + s + " abandoned (the review left it): nothing posted", 1);
   arcHeld = "";
   if (!P) return arcSay("archive: strip.scan has no film", 1);
-  if (!conn) return arcSay("archive: choose an archive connection in Output", 1);
   try {
     const job = await ft("jobText");
     await ft.on(W, "planLoad", job);
@@ -227,7 +225,7 @@ async function arcRun(s, info, only) {
     }
     if (s !== cur) return gone();
     await ft.on(W, "planLoad", job);
-    const r = await ft("archiveTasks", s, film, conn, only || null);
+    const r = await ft("archiveTasks", s, film, only || null);
     for (const n of r.none) fmSay("frame " + n.frame + ": " + n.why + ": not archived");
     for (const t of r.tasks)
       if (t.curl)

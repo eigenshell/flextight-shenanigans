@@ -8,9 +8,8 @@
  * frees them on the page's acks), and a scan that fails or a task that
  * is stopped leaves no data (an ERROR record). An archive task writes
  * one calibrated DNG (sc_archive), <archive>/<dir>/<name>.dng and
- * nothing beside it (archive spec decision 8, plan spec gap 10), or with
- * out "target" an upload to the WebDAV target's <dir>/<name>.dng
- * (sc_upload); an existing one refuses the task. Also strip.resume, the
+ * nothing beside it (archive spec decision 8, plan spec gap 10); a
+ * taken name gets _2, _3, ... Also strip.resume, the
  * ledger's file (ledger.txt), the progress and the scanner's messages as
  * line events. The scan callbacks run on the executor only (one scan at
  * a time); discard, write_resume and the ledger's store run with the
@@ -38,12 +37,8 @@ typedef struct outputs_config {
   const char* ledger;
   /* the focus curve: an archive window's fields (sc_plan_window) */
   const ft_lens* lens;
-  /* the upload's TLS roots (--ca-file) */
-  const char* ca_file;
-  /* the upload's budget for a failing segment (--target-give-up-ms) */
-  uint32_t give_up_ms;
-  /* the running scan's abort flag (sc_queue's): an upload gives up at
-   * once when it is set */
+  /* the running scan's abort flag (sc_queue's): a push into the data
+   * ring gives up at once when it is set */
   volatile int* abort;
 } outputs_config;
 

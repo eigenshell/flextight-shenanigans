@@ -52,8 +52,6 @@
 #define SC_TASK_DIR_MAX 128
 /* the archive note (ImageDescription's tail), NUL included */
 #define SC_TASK_NOTE_MAX 128
-/* a connection id, NUL included: [a-z0-9-], 1..31, not starting '-' */
-#define SC_CONNECTION_ID_MAX 32
 /* the task as posted (one line of JSON), NUL included */
 #define SC_TASK_BODY_MAX 2048
 /* a failed or stopped task's reason, NUL included */
@@ -78,10 +76,8 @@ typedef enum {
 typedef enum {
   /* absent: no destination (refused); zero, so "unset" is no default */
   SC_OUTPUT_UNSET,
-  /* the --archive folder: server and CLI only, never the page */
-  SC_OUTPUT_LOCAL,
-  /* the saved WebDAV connection named by connection */
-  SC_OUTPUT_CONNECTION
+  /* the --archive folder (out=local) */
+  SC_OUTPUT_LOCAL
 } sc_task_output;
 
 /* Where a task is. */
@@ -153,8 +149,6 @@ typedef struct sc_task {
   /* archive: opaque text for the DNG's ImageDescription ("frame=3
    * tilt=0.140"); [A-Za-z0-9 .,=_+-] only; "" for none */
   char note[SC_TASK_NOTE_MAX];
-  /* archive: the saved connection the DNG goes to ("" for out=local) */
-  char connection[SC_CONNECTION_ID_MAX];
   /* after the task */
   sc_task_then then;
   /* the request as posted, one line (printable ASCII), for strip.resume */
@@ -168,8 +162,6 @@ typedef struct sc_task_status {
   /* as posted */
   char strip[SC_TASK_NAME_MAX];
   char name[SC_TASK_NAME_MAX];
-  /* archive: the saved connection its DNG goes to; "" for out=local */
-  char connection[SC_CONNECTION_ID_MAX];
   char frames[SC_TASK_FRAMES_MAX];
   sc_task_kind kind;
   /* where it is */
@@ -325,15 +317,12 @@ typedef enum {
   SC_VERDICT_NONE,
   /* the task fails, reason is its own (a scan that finished too: its
    * writer failed at the end) */
-  SC_VERDICT_TASK,
-  /* reason is this task's, and every queued archive task to the target
-   * stops with it too (a 401, 403 or 507: archive spec, Errors) */
-  SC_VERDICT_JOB
+  SC_VERDICT_TASK
 } sc_verdict;
 /* After a window scan (or its open) of task id ended, not interrupted,
  * and after a focus crop's that failed: on the executor, no lock held,
- * after close. reason (SC_REASON_MAX, "" on entry) is filled for TASK
- * and JOB; with NONE after a done window scan it may hold a note that
+ * after close. reason (SC_REASON_MAX, "" on entry) is filled for
+ * TASK; with NONE after a done window scan it may hold a note that
  * becomes the done task's reason (an archive DNG saved under another
  * name: "saved as <dir>/03_2.dng"). */
 typedef sc_verdict sc_output_verdict(void* context, uint32_t id,

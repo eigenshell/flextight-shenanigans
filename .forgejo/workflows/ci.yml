@@ -127,8 +127,8 @@ jobs:
       - name: Compile Sancho's queue for Windows
         run: |
           set -o pipefail
-          for f in sc_thread sc_queue sc_ledger sc_session sc_webdav \
-                   sc_target sc_flatfield sc_dng sc_archive; do
+          for f in sc_thread sc_queue sc_ledger sc_session sc_flatfield \
+                   sc_dng sc_archive; do
             i686-w64-mingw32-gcc -std=c99 -O2 -Wall -Wextra -Wpedantic \
               -Iftio -Ilibft/core -Isancho -c sancho/$f.c -o /tmp/$f.o
           done 2>&1 | tee mingw.log

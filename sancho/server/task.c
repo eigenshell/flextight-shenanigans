@@ -23,8 +23,6 @@
 #include <windows.h> /* after http.h's winsock2.h */
 #endif
 #ifndef _WIN32
-#include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -109,34 +107,15 @@ static int sync_file(FILE* f) {
 #endif
 }
 
-/* path.tmp opened for writing: with mode from the start when mode >= 0
- * (a stale path.tmp included, whatever the umask; ignored on Windows),
- * else as fopen makes it. NULL on an error */
-static FILE* open_tmp(const char* tmp, int mode) {
-#ifndef _WIN32
-  if(mode >= 0) {
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);
-    if(fd < 0) return NULL;
-    FILE* f = fchmod(fd, (mode_t)mode) == 0 ? fdopen(fd, "wb") : NULL;
-    if(f == NULL) close(fd);
-    return f;
-  }
-#else
-  (void)mode;
-#endif
-  return fopen(tmp, "wb");
-}
-
-/* path.tmp written (synced when is_synced; mode as open_tmp), renamed
- * over path */
-static int write_whole(const char* path, const char* b, size_t n, int is_synced,
-                       int mode) {
+/* path.tmp written (synced when is_synced), renamed over path */
+static int write_whole(const char* path, const char* b, size_t n,
+                       int is_synced) {
   char tmp[420];
   FILE* f;
   int rc;
   if((size_t)snprintf(tmp, sizeof tmp, "%s.tmp", path) >= sizeof tmp) return -1;
   pthread_mutex_lock(&file_mu);
-  f = open_tmp(tmp, mode);
+  f = fopen(tmp, "wb");
   if(!f) {
     pthread_mutex_unlock(&file_mu);
     return -1;
@@ -150,16 +129,11 @@ static int write_whole(const char* path, const char* b, size_t n, int is_synced,
 }
 
 int task_write_file(const char* path, const char* b, size_t n) {
-  return write_whole(path, b, n, 0, -1);
+  return write_whole(path, b, n, 0);
 }
 
 int task_sync_file(const char* path, const char* b, size_t n) {
-  return write_whole(path, b, n, 1, -1);
-}
-
-int task_sync_file_mode(const char* path, const char* b, size_t n,
-                        unsigned mode) {
-  return write_whole(path, b, n, 1, (int)(mode & 07777));
+  return write_whole(path, b, n, 1);
 }
 
 int task_append_file(const char* path, const char* b, size_t n) {

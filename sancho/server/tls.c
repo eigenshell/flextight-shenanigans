@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* tls.h. mbedTLS 3.6 (Debian trixie) and 4.x (the dev box) differ in
- * the RNG only, as in net.c: 3.x takes one where 4.x takes its
+ * the RNG only: 3.x takes one where 4.x takes its
  * randomness from PSA (RNG below hands 3.x PSA's). */
 #define _DEFAULT_SOURCE /* getifaddrs, gethostname, MSG_DONTWAIT */
 #include "tls.h"

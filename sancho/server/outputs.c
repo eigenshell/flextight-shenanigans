@@ -31,11 +31,9 @@
 #include "ft_preview.h"
 #include "ft_progress.h"
 #include "http.h"
-#include "net.h"
 #include "sc_archive.h"
 #include "sc_window.h"
 #include "strip_holder.h"
-#include "target.h"
 #include "task.h"
 
 /* the descriptor's fields the HEADER shows (ft/run_scan.c F_X ..
@@ -48,8 +46,8 @@
 #define SUFFIX_DNG ".dng"
 /* a message's line at its longest (longer: cut) */
 #define MESSAGE_LINE_MAX TASK_LINE_MAX
-/* an upload's stall that counts as a failure (sc_upload_config) */
-#define UPLOAD_IO_TIMEOUT_MS 10000
+/* the highest number a taken name gets (03_2.dng .. 03_99.dng) */
+#define SUFFIX_MAX 99
 /* a segment's bytes, generated then written (the local writer) */
 #define CHUNK_BYTES 65536
 /* DateTime's text, "YYYY:MM:DD HH:MM:SS", NUL included */
@@ -105,7 +103,7 @@ static scan_stream g_stream;
 /* the preview line being sent, encoded (the executor's alone) */
 static uint8_t g_companded_line[COMPANDED_LINE_MAX];
 
-/* An archive task's file line: the target's path, or the local DNG */
+/* An archive task's file line: the local DNG */
 static char g_file[OUTPUTS_PATH_MAX];
 /* the archive scan's writer created its file */
 static bool g_wrote_dng;
@@ -150,16 +148,6 @@ typedef struct local_writer {
 
 static local_writer g_local;
 
-/* The upload writer: sc_upload to the target, <dir or strip>/<name>.dng
- * below its url. The target is copied at the open (a PUT of the
- * settings is refused during a job). */
-static sc_upload g_upload;
-static sc_target g_target_copy;
-static sc_net_ops g_net_ops;
-static sc_upload_config g_upload_config;
-static char g_upload_path[OUTPUTS_PATH_MAX];
-/* the archive task's writer is g_upload's */
-static bool g_is_upload;
 /* the archive's done note: "saved as <dir>/<name>_2.dng" when its name
  * was taken, else "" (give_verdict's) */
 static char g_note[SC_REASON_MAX];
@@ -443,32 +431,50 @@ static FILE* create_new(const char* path) {
   return file;
 }
 
+/* path with number n (output spec: _2, _3, ...): 1 path as it is; else
+ * _n before the last component's extension ("s1/03.dng" with 2:
+ * "s1/03_2.dng"), or at its end when it has none. Into out; 0, or -1
+ * when it does not fit. */
+static int32_t suffixed_name(const char* path, uint32_t n, char* out,
+                             size_t capacity) {
+  const char* slash = strrchr(path, '/');
+  const char* name = slash != NULL ? slash + 1 : path;
+  const char* dot = strrchr(name, '.');
+  /* ".hidden" has no extension */
+  if(dot == name) dot = NULL;
+  size_t stem = dot != NULL ? (size_t)(dot - path) : strlen(path);
+  int written = n <= 1 ? snprintf(out, capacity, "%s", path)
+                       : snprintf(out, capacity, "%.*s_%u%s", (int)stem, path,
+                                  (unsigned)n, dot != NULL ? dot : "");
+  return written < 0 || (size_t)written >= capacity ? -1 : 0;
+}
+
 /* the local writer's begin: the first free name of wanted, _2, _3, ...
- * (sc_suffixed_name), created atomically; never overwrites */
-static sc_upload_result local_begin(void* context, uint64_t total,
-                                    char reason[SC_REASON_MAX]) {
+ * (suffixed_name), created atomically; never overwrites */
+static sc_write_result local_begin(void* context, uint64_t total,
+                                   char reason[SC_REASON_MAX]) {
   local_writer* writer = context;
   (void)total;
-  for(uint32_t n = 1; n <= SC_UPLOAD_SUFFIX_MAX; n++) {
-    if(sc_suffixed_name(writer->wanted, n, writer->path, sizeof writer->path) !=
+  for(uint32_t n = 1; n <= SUFFIX_MAX; n++) {
+    if(suffixed_name(writer->wanted, n, writer->path, sizeof writer->path) !=
        0) {
       snprintf(reason, SC_REASON_MAX, "local: %.200s: too long",
                writer->wanted);
-      return SC_UPLOAD_FAILED;
+      return SC_WRITE_FAILED;
     }
     writer->file = create_new(writer->path);
     if(writer->file == NULL && errno == EEXIST) continue;
     if(writer->file == NULL) {
       snprintf(reason, SC_REASON_MAX, "local: %.200s: %s", writer->path,
                strerror(errno));
-      return SC_UPLOAD_FAILED;
+      return SC_WRITE_FAILED;
     }
     g_wrote_dng = true;
-    return SC_UPLOAD_OK;
+    return SC_WRITE_OK;
   }
   snprintf(reason, SC_REASON_MAX, "local: %.200s: _2 to _%d taken too",
-           writer->wanted, SC_UPLOAD_SUFFIX_MAX);
-  return SC_UPLOAD_FAILED;
+           writer->wanted, SUFFIX_MAX);
+  return SC_WRITE_FAILED;
 }
 
 #ifdef FTWEBD_FAKE
@@ -486,10 +492,10 @@ static void fake_row_delay(uint64_t length) {
 static void fake_row_delay(uint64_t length) { (void)length; }
 #endif
 
-static sc_upload_result local_segment(void* context, uint64_t length,
-                                      sc_upload_source* source,
-                                      void* source_context,
-                                      char reason[SC_REASON_MAX]) {
+static sc_write_result local_segment(void* context, uint64_t length,
+                                     sc_write_source* source,
+                                     void* source_context,
+                                     char reason[SC_REASON_MAX]) {
   local_writer* writer = context;
   fake_row_delay(length);
   for(uint64_t at = 0; at < length; at += CHUNK_BYTES) {
@@ -499,22 +505,22 @@ static sc_upload_result local_segment(void* context, uint64_t length,
     if(fwrite(g_chunk, 1, count, writer->file) != count) {
       snprintf(reason, SC_REASON_MAX, "local: %.200s: %s", writer->path,
                strerror(errno));
-      return SC_UPLOAD_FAILED;
+      return SC_WRITE_FAILED;
     }
   }
-  return SC_UPLOAD_OK;
+  return SC_WRITE_OK;
 }
 
-static sc_upload_result local_end(void* context, char reason[SC_REASON_MAX]) {
+static sc_write_result local_end(void* context, char reason[SC_REASON_MAX]) {
   local_writer* writer = context;
   int closed = fclose(writer->file);
   writer->file = NULL;
   if(closed != 0) {
     snprintf(reason, SC_REASON_MAX, "local: %.200s: %s", writer->path,
              strerror(errno));
-    return SC_UPLOAD_FAILED;
+    return SC_WRITE_FAILED;
   }
-  return SC_UPLOAD_OK;
+  return SC_WRITE_OK;
 }
 
 /* after a failure or an abort: the partial file removed */
@@ -523,70 +529,6 @@ static void local_cancel(void* context) {
   if(writer->file != NULL) fclose(writer->file);
   writer->file = NULL;
   remove(writer->path);
-}
-
-/* the upload's lines ("reconnecting to target (2s)") as line events of
- * the task scanning */
-static void upload_report(void* context, const char* line) {
-  (void)context;
-  task_event_line(g_current_id, line);
-}
-
-static sc_upload_result upload_begin(void* context, uint64_t total,
-                                     char reason[SC_REASON_MAX]) {
-  (void)context;
-  return sc_upload_begin(&g_upload, &g_upload_config, g_upload_path, total,
-                         reason);
-}
-
-static sc_upload_result upload_segment(void* context, uint64_t length,
-                                       sc_upload_source* source,
-                                       void* source_context,
-                                       char reason[SC_REASON_MAX]) {
-  (void)context;
-  fake_row_delay(length);
-  return sc_upload_segment(&g_upload, length, source, source_context, reason);
-}
-
-static sc_upload_result upload_end(void* context, char reason[SC_REASON_MAX]) {
-  (void)context;
-  return sc_upload_end(&g_upload, reason);
-}
-
-static void upload_cancel(void* context) {
-  (void)context;
-  sc_upload_cancel(&g_upload);
-}
-
-/* after each upload: the credentials do not stay in the statics */
-static void forget_upload(void) {
-  volatile uint8_t* upload = (volatile uint8_t*)&g_upload;
-  for(size_t i = 0; i < sizeof g_upload; i++) upload[i] = 0;
-  volatile uint8_t* target = (volatile uint8_t*)&g_target_copy;
-  for(size_t i = 0; i < sizeof g_target_copy; i++) target[i] = 0;
-}
-
-/* The upload writer set up for task: the connection's target as it is
- * now, the path <dir or strip>/<name>.dng. 0, or -1 (no such connection,
- * or the path too long). */
-static int32_t open_upload(const sc_task* task) {
-  if(target_connection_get(task->connection, &g_target_copy) != 0) {
-    return -1;
-  }
-  g_net_ops = net_posix_ops(g_config.ca_file);
-  memset(&g_upload_config, 0, sizeof g_upload_config);
-  g_upload_config.target = &g_target_copy;
-  g_upload_config.net = &g_net_ops;
-  g_upload_config.abort = g_config.abort;
-  g_upload_config.give_up_ms = g_config.give_up_ms;
-  g_upload_config.io_timeout_ms = UPLOAD_IO_TIMEOUT_MS;
-  g_upload_config.report = upload_report;
-  const char* below = task->dir[0] != 0 ? task->dir : task->strip;
-  int written = snprintf(g_upload_path, sizeof g_upload_path, "%s/%s%s", below,
-                         task->name, SUFFIX_DNG);
-  /* safe: written is not negative (checked first) */
-  if(written < 0 || (size_t)written >= sizeof g_upload_path) return -1;
-  return 0;
 }
 
 /* key's value in strip's strip.scan ("key = value" lines) into value;
@@ -703,7 +645,6 @@ static int32_t open_output(void* context, uint32_t id, const sc_task* task,
   g_file[0] = 0;
   g_wrote_dng = false;
   g_note[0] = 0;
-  g_is_upload = false;
   /* a new task: what the last one wrote is no longer discardable */
   if(g_task_files.id != id) {
     memset(&g_task_files, 0, sizeof g_task_files);
@@ -715,22 +656,6 @@ static int32_t open_output(void* context, uint32_t id, const sc_task* task,
   if(task->output == SC_OUTPUT_UNSET) {
     fprintf(stderr, "ftwebd: task %" PRIu32 ": no destination\n", id);
     return -1;
-  }
-  if(task->output == SC_OUTPUT_CONNECTION) {
-    if(crop != 0 || open_upload(task) != 0) {
-      forget_upload();
-      fprintf(stderr, "ftwebd: task %" PRIu32 ": no path for its DNG\n", id);
-      return -1;
-    }
-    /* the file line names the target's path (the final one at close) */
-    snprintf(g_file, sizeof g_file, "%s", g_upload_path);
-    g_current_id = id;
-    g_is_upload = true;
-    sc_archive_writer writer = {NULL, upload_begin, upload_segment, upload_end,
-                                upload_cancel};
-    int32_t opened = open_archive(id, task, &writer, sinks);
-    if(opened != 0) forget_upload();
-    return opened;
   }
   if(crop != 0 || dng_path(task, true, g_local.wanted) != 0) {
     fprintf(stderr, "ftwebd: task %" PRIu32 ": no file for its DNG\n", id);
@@ -779,10 +704,10 @@ static void note_final_name(const char* planned, const char* final) {
  * at the end: then it goes too, said on stderr, and give_verdict fails
  * the task); else the writer is cancelled. The ring is given back. A
  * DNG saved under a free name (_2, ...): the file line and the note
- * name it. The upload's credentials are wiped. */
+ * name it. */
 static void close_archive(uint32_t id, bool keep) {
   char reason[SC_REASON_MAX];
-  bool is_whole = sc_archive_result(&g_archive, reason) == SC_UPLOAD_OK;
+  bool is_whole = sc_archive_result(&g_archive, reason) == SC_WRITE_OK;
   if(keep && is_whole == false) {
     fprintf(stderr, "ftwebd: task %" PRIu32 ": %s\n", id, reason);
   }
@@ -791,21 +716,14 @@ static void close_archive(uint32_t id, bool keep) {
     g_wrote_dng = false;
   }
   sc_archive_release(&g_archive);
-  if(keep && is_whole && g_is_upload) {
-    snprintf(g_file, sizeof g_file, "%s", g_upload.path);
-    note_final_name(g_upload.wanted, g_upload.path);
-  } else if(keep && is_whole) {
+  if(keep && is_whole) {
     memcpy(g_file, g_local.path, sizeof g_file);
     note_final_name(g_local.wanted, g_local.path);
-  }
-  if(keep && is_whole) {
-    if(g_is_upload == false && g_wrote_dng) {
+    if(g_wrote_dng) {
       memcpy(g_task_files.dng, g_local.path, sizeof g_task_files.dng);
     }
     say_file(id);
   }
-  if(g_is_upload) forget_upload();
-  g_is_upload = false;
   g_archive_id = 0;
   g_current_id = 0;
 }
@@ -889,29 +807,22 @@ static void report_progress(void* context, uint32_t id,
 }
 
 /* The queue's verdict on task id's scan: its archive's own failure
- * (the writer's: a refused, failed or fatal upload or local file);
- * none for other tasks, an open that failed before its archive was set
- * up, or a scan that merely stopped (the queue's reason stands). */
+ * (the writer's: a local file that failed); none for other tasks, an open that
+ * failed before its archive was set up, or a scan that merely stopped (the
+ * queue's reason stands). */
 static sc_verdict give_verdict(void* context, uint32_t id, const sc_task* task,
                                char reason[SC_REASON_MAX]) {
   (void)context;
   (void)task;
   if(g_last_archive_id != id) return SC_VERDICT_NONE;
-  sc_upload_result result = sc_archive_result(&g_archive, reason);
+  sc_write_result result = sc_archive_result(&g_archive, reason);
   if(strcmp(reason, SC_ARCHIVE_STOPPED) == 0) {
     reason[0] = 0;
     return SC_VERDICT_NONE;
   }
-  switch(result) {
-    case SC_UPLOAD_OK:
-      /* the done task's note: its DNG's final name, when not planned */
-      snprintf(reason, SC_REASON_MAX, "%s", g_note);
-      return SC_VERDICT_NONE;
-    case SC_UPLOAD_FAILED:
-      return SC_VERDICT_TASK;
-    case SC_UPLOAD_FATAL:
-      return SC_VERDICT_JOB;
-  }
+  if(result == SC_WRITE_FAILED) return SC_VERDICT_TASK;
+  /* the done task's note: its DNG's final name, when not planned */
+  snprintf(reason, SC_REASON_MAX, "%s", g_note);
   return SC_VERDICT_NONE;
 }
 

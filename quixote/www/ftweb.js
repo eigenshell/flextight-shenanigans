@@ -350,14 +350,14 @@ const ops = {
   jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
   zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
   // archive mode: the missing 6300 blocks' sweeps and the estimate; then
-  // one task per frame (film bw|colour, conn: the saved connection id,
-  // frames: numbers, or null for all)
+  // one task per frame (film bw|colour, frames: numbers, or null for
+  // all; each to Sancho's --archive folder)
   archiveSweeps: (strip, film, frames) => withInts(frames, (pf, nf) =>
     withPut([strip, film], (ps, pm) =>
       (ok(X.ftw_archive_sweeps(w, ps, pm, pf, nf)), JSON.parse(text())))),
-  archiveTasks: (strip, film, conn, frames) => withInts(frames, (pf, nf) =>
-    withPut([strip, film, conn], (ps, pm, pc) =>
-      (ok(X.ftw_archive_tasks(w, ps, pm, pc, pf, nf)), JSON.parse(text())))),
+  archiveTasks: (strip, film, frames) => withInts(frames, (pf, nf) =>
+    withPut([strip, film], (ps, pm) =>
+      (ok(X.ftw_archive_tasks(w, ps, pm, pf, nf)), JSON.parse(text())))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

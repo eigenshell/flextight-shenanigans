@@ -152,7 +152,7 @@ const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" heigh
 <div class="row acts"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
 <div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button></div>
 <div class="row acts"><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>
-<div class="row"><button id="dl">Write</button><button id="dlc" hidden>Cancel</button></div>
+<div class="row"><button id="dl">Write</button></div>
 <p class="note"><a href="#" id="kh">keys (?)</a></p></aside></div>
 <section><h2><em>J</em>Jobs</h2><table id="jobs"></table></section><div id="notes" class="note"></div><div id="fmw" class="note err" style="white-space:pre-line"></div><div id="fadv" class="note"></div>
 <details><summary>Log</summary><pre id="log"></pre></details>
@@ -3417,7 +3417,7 @@ function folderPut(h) {
   }));
 }
 const BROWSER_FOLDER =
-  "this browser cannot write to a folder: Firefox and iOS have no folder write API — use a connection, or Chrome, Edge, or Chrome on Android";
+  "this browser cannot write to a folder: Firefox and iOS have no folder write API — use Chrome, Edge, or Chrome on Android";
 async function outputFolder() {
   if (typeof showDirectoryPicker !== "function") throw new Error(BROWSER_FOLDER);
   let dir = null;
@@ -3497,128 +3497,20 @@ async function writeFrame(dir, base, r) {
 }
 // the Write button's destination (Output's quick choice), for its title
 function dlWhere() {
-  const c = quickConnId() ? quickConn() : null;
   return "write the frame's .jpg and .jpg.txt to " +
-    (c ? c.name : ss("oq") === "folder" ? "the output folder"
-      : "the destination chosen in Output");
-}
-// a connection (decision 16): each file relayed through Sancho in
-// segments of at most HTTP_BODY_MAX, the first picking the free name
-// (_2, ...) the later ones reuse; a failed segment retried after each
-// wait (stream.js's SD_RETRY_MS; UP_RETRY: the tests' shorter ones)
-// with Cancel. The route answers 502 for the target's failure (fatal:
-// 401, 403, 507, no retry) and 409 "busy" while the archive's upload
-// holds the connection (retried the same way); any other refusal is
-// final. Once an answer is lost (no reply) the retries carry again=1:
-// Sancho keeps no state, so it takes a file already holding exactly
-// that segment as the lost write (no _2 orphan, no 409 over the
-// .jpg.txt itself). UP_SEG: the tests' smaller segments too. resume=tus
-// (decision 18): the first answer (a 502 too, once made) gives the
-// upload URL (up.url), which the later requests and the retries carry.
-const NO_PARTIAL = "file too large for this connection: it lacks partial PUT";
-let UP_SEG = 256 * 1024,
-  UP_RETRY = null;
-// the wait before a retry, said with a countdown; false on Cancel
-function upWait(ms, said) {
-  return new Promise((y) => {
-    const b = $("dlc"),
-      t0 = Date.now();
-    const tick = () => {
-      const left = Math.max(0, Math.ceil((t0 + ms - Date.now()) / 1000));
-      st(said + (left ? " in " + left + " s" : " now"), 1);
-    };
-    const done = (ok) => {
-      clearInterval(iv);
-      clearTimeout(to);
-      b.hidden = true;
-      b.onclick = null;
-      y(ok);
-    };
-    const iv = setInterval(tick, 1000),
-      to = setTimeout(() => done(true), ms);
-    b.hidden = false;
-    b.onclick = () => done(false);
-    tick();
-  });
-}
-async function upSegment(c, q, body, name, up) {
-  const waits = UP_RETRY || SD_RETRY_MS;
-  let again = "";
-  for (let n = 0; ; n++) {
-    let r = null,
-      j = {};
-    const u = up && up.url ? "&upload=" + encodeURIComponent(up.url) : "";
-    try {
-      r = await fetch("/api/connections/" + encodeURIComponent(c.id) +
-        "/upload" + q + u + again, { method: "POST", headers: H(), body });
-      j = await r.json().catch(() => ({}));
-    } catch (e) {}
-    if (up && j.upload) up.url = j.upload;
-    if (r && r.ok) return j;
-    if (!r) again = "&again=1";
-    const busy = r && r.status === 409 && j.error === "busy";
-    const why = !r ? "the scanner did not answer"
-      : busy ? "waiting for the archive upload"
-      : j.error || r.status + " " + r.statusText;
-    if (r && !busy && (r.status !== 502 || j.fatal))
-      throw new Error(c.name + ": " + why);
-    if (n >= waits.length)
-      throw new Error(c.name + ": " + name + ": " + why + ": every retry failed");
-    const said = c.name + ": " + name + ": " + why + ": retry " + (n + 1) +
-      "/" + waits.length;
-    if (!(await upWait(waits[n], said)))
-      throw new Error(c.name + ": " + name + ": upload cancelled");
-  }
-}
-// one file; its final name
-async function connPut(c, name, bytes, exact) {
-  let at = 0;
-  const up = { url: "" };
-  do {
-    const q = "?name=" + encodeURIComponent(name) + "&size=" + bytes.length +
-      "&offset=" + at + (exact ? "&exact=1" : "");
-    st("writing " + name + " to " + c.name + " (" +
-      Math.round(100 * at / bytes.length) + " %) …");
-    const j = await upSegment(c, q, bytes.subarray(at, at + UP_SEG), name, up);
-    name = j.name;
-    at = j.offset;
-  } while (at < bytes.length);
-  return name;
-}
-// the .jpg, then its .jpg.txt under the .jpg's final name exactly. The
-// route cannot delete, so a .txt failing after its .jpg landed is said
-// with the .jpg left there, never as nothing written
-async function connWrite(c, base, r) {
-  const jpg = new Uint8Array(r.jpg),
-    txt = new TextEncoder().encode(r.text);
-  if (c.resume === "none" && Math.max(jpg.length, txt.length) > UP_SEG)
-    throw new Error(c.name + ": " + NO_PARTIAL);
-  const name = await connPut(c, base + ".jpg", jpg, false),
-    stem = name.replace(/\.jpg$/, "");
-  try {
-    await connPut(c, stem + ".jpg.txt", txt, true);
-  } catch (e) {
-    throw new Error(e.message + " — " + name + " was written without its " +
-      ".jpg.txt and stays on " + c.name + " (the scanner cannot delete " +
-      "there): remove it by hand or write again");
-  }
-  return stem;
+    (ss("oq") === "folder" ? "the output folder" : "the folder chosen in Output");
 }
 // ------------------------------------------- the quick scan's live JPEGs
 // Decision 17 (output spec 2026-11-14): a quick-scan window's frames are
 // written at the session's destination while the window scans; no Write
 // press. At the window's first image lines each frame not yet written
 // gets its free name and its file opened (a folder: createWritable,
-// Chrome stages the bytes beside the file and renames on close; a
-// connection: the upload route, the header first, then segments of
-// UP_SEG with size= on the last; resume=tus: the bytes kept and sent at
-// the frame's last row) and an engine handle on the strip lane
+// Chrome stages the bytes beside the file and renames on close) and an
+// engine handle on the strip lane
 // (WS: it holds the streamed preview, the strip's balance). Every window
 // line then goes to every open handle, their bytes out in order. A
 // frame's last row: its end bytes, the file closed, its .jpg.txt beside
-// it. Stop or a failure: a folder's file aborted and removed; a
-// connection's partial file stays (Sancho cannot delete there), said by
-// name. Per tab (qs:<strip>:<window>) each frame's name and whether it
+// it. Stop or a failure: the file aborted and removed. Per tab (qs:<strip>:<window>) each frame's name and whether it
 // is done: a reload skips the frames written and starts the rest again
 // from the window's first line (the records replayed from OPFS) under a
 // new free name. The review's Write stays the full pipeline (_2).
@@ -3647,20 +3539,12 @@ function qsSay(f, m, bad) {
   el.textContent = all.map((x) => x[0]).join(" · ");
   el.classList.toggle("err", all.some((x) => x[1]));
 }
-// the quick scan's destination this session: {dir} or {c}
+// the quick scan's folder this session
 async function qsDest() {
-  if (quickConnId()) {
-    if (!quickConn() && typeof outRefresh === "function") await outRefresh();
-    const c = quickConn();
-    if (!connOk(c)) throw new Error("connection: choose a tested one in Output");
-    if (c.resume === "none") throw new Error(c.name + ": " + QS_NO_PARTIAL);
-    return { c };
-  }
   if (typeof showDirectoryPicker !== "function") throw new Error(BROWSER_FOLDER);
   if (ss("oq") !== "folder") throw new Error("no quick-scan output chosen in Output");
   return { dir: await outputFolder() };
 }
-const QS_NO_PARTIAL = "this connection can't take partial uploads; choose another";
 // a frame's .jpg in the folder: {name, where, put, close, abort}
 async function folderSink(dir, base) {
   const name = await folderName(dir, base),
@@ -3707,92 +3591,6 @@ async function folderSink(dir, base) {
     },
   };
 }
-// a frame's .jpg on a connection, its header sent at once (the free name
-// comes back with it); later bytes held to UP_SEG, the last segment with
-// size=. The route cannot delete: an aborted file stays
-async function connSink(c, base, head) {
-  let file = base + ".jpg",
-    at = 0,
-    held = new Uint8Array(0);
-  const send = async (body, last) => {
-    const q = "?name=" + encodeURIComponent(file) + "&offset=" + at +
-      (last ? "&size=" + (at + body.length) : "");
-    const j = await upSegment(c, q, body, file);
-    file = j.name;
-    at = j.offset;
-  };
-  await send(head, 0);
-  return {
-    get name() {
-      return file.replace(/\.jpg$/, "");
-    },
-    where: c.name,
-    partial: 1,
-    async put(b) {
-      const g = new Uint8Array(held.length + b.length);
-      g.set(held);
-      g.set(b, held.length);
-      held = g;
-      // at least a byte kept back: the last segment carries the size
-      while (held.length > UP_SEG) {
-        await send(held.subarray(0, UP_SEG), 0);
-        held = held.slice(UP_SEG);
-      }
-    },
-    async close(text) {
-      await send(held, 1);
-      held = new Uint8Array(0);
-      const stem = file.replace(/\.jpg$/, "");
-      try {
-        await connPut(c, stem + ".jpg.txt", new TextEncoder().encode(text), true);
-      } catch (e) {
-        throw new Error(e.message + " — " + file + " is written without it");
-      }
-    },
-    async abort() {},
-  };
-}
-// resume=tus (decision 18): the upload is created with its size, so the
-// frame's compressed bytes are kept as encoded (a few MB, never the raw
-// lines) and sent at its last row, during the scan; then its .jpg.txt.
-// Nothing is there before: an abort leaves no file
-function tusSink(c, base) {
-  let file = base + ".jpg",
-    sent = 0;
-  const held = [];
-  return {
-    get name() {
-      return file.replace(/\.jpg$/, "");
-    },
-    where: c.name,
-    get partial() {
-      return sent;
-    },
-    async put(b) {
-      held.push(b.slice());
-    },
-    async close(text) {
-      const n = held.reduce((k, b) => k + b.length, 0),
-        jpg = new Uint8Array(n);
-      let at = 0;
-      for (const b of held.splice(0)) {
-        jpg.set(b, at);
-        at += b.length;
-      }
-      sent = 1;
-      file = await connPut(c, file, jpg, false);
-      const stem = file.replace(/\.jpg$/, "");
-      try {
-        await connPut(c, stem + ".jpg.txt", new TextEncoder().encode(text), true);
-      } catch (e) {
-        throw new Error(e.message + " — " + file + " is written without it");
-      }
-    },
-    async abort() {
-      held.length = 0;
-    },
-  };
-}
 // the strip lane holds the streamed preview (live, or replayed by load);
 // a preview this browser does not hold never comes
 async function pvReady(s) {
@@ -3804,8 +3602,7 @@ async function pvReady(s) {
 }
 // a window's data followed into its frames' files (frs: its frames).
 // The window's lines are kept whole in its part (p.raw, keep: true), so
-// a write behind them (a connection's segment in its retry waits, a slow
-// disk) holds no copies: the stream's lines only move q.got; one drain
+// a write behind them (a slow disk) holds no copies: the stream's lines only move q.got; one drain
 // on the chain feeds what came, QS_FEED bytes at a time, one frame's
 // MCU row band in the engine and the segment not yet answered on the
 // way out. The data stream is not paused by it: the worker writes and
@@ -3888,25 +3685,17 @@ async function qsBegin(q, p, todo, was) {
     f.h = r.handle;
     if (await qsGone(q, f)) return;
     const base = nm[n] || autoName(n);
-    if (dest.dir) {
-      f.sink = await folderSink(dest.dir, base);
-      if (await qsGone(q, f)) return;
-      await f.sink.put(head);
-      if (await qsGone(q, f)) return;
-      // a reload's leftover: the old page's empty entry
-      const old = was[n] && was[n].name;
-      if (old && old !== f.sink.name)
-        try {
-          const g = await (await dest.dir.getFileHandle(old + ".jpg")).getFile();
-          if (!g.size) await dest.dir.removeEntry(old + ".jpg");
-        } catch (e) {}
-    } else if (dest.c.resume === "tus") {
-      f.sink = tusSink(dest.c, base);
-      await f.sink.put(head);
-    } else {
-      f.sink = await connSink(dest.c, base, head);
-      if (await qsGone(q, f)) return;
-    }
+    f.sink = await folderSink(dest.dir, base);
+    if (await qsGone(q, f)) return;
+    await f.sink.put(head);
+    if (await qsGone(q, f)) return;
+    // a reload's leftover: the old page's empty entry
+    const old = was[n] && was[n].name;
+    if (old && old !== f.sink.name)
+      try {
+        const g = await (await dest.dir.getFileHandle(old + ".jpg")).getFile();
+        if (!g.size) await dest.dir.removeEntry(old + ".jpg");
+      } catch (e) {}
     qsPut(q);
     qsSay(f, "writing " + f.sink.name + ".jpg 0 %");
   }
@@ -3943,8 +3732,7 @@ async function qsClose(q, f) {
   qsPut(q);
   qsSay(f, "wrote " + f.sink.name + ".jpg to " + f.sink.where);
 }
-// one frame let go: its handle, its file (a folder's removed; a
-// connection's partial one stays), said
+// one frame let go: its handle, its file removed, said
 async function qsDrop(q, f, why) {
   if (f.done || f.dead) return;
   f.dead = 1;
@@ -3953,9 +3741,7 @@ async function qsDrop(q, f, why) {
   qsPut(q);
   if (!f.sink) return qsSay(f, "frame " + f.n + ": " + why, 1);
   await f.sink.abort();
-  qsSay(f, "frame " + f.n + ": " + why + (f.sink.partial
-    ? " — the partial " + f.sink.name + ".jpg stays on " + f.sink.where
-    : ": " + f.sink.name + ".jpg not kept"), 1);
+  qsSay(f, "frame " + f.n + ": " + why + ": " + f.sink.name + ".jpg not kept", 1);
 }
 // the window's data ended: a frame still open did not get its last row
 async function qsEnd(q) {
@@ -3995,17 +3781,6 @@ async function writeToFolder() {
 async function writeOnce(n) {
   try {
     const file = nm[n] || autoName(n);
-    // a connection chosen in Output: Sancho relays the pair
-    if (quickConnId()) {
-      const c = quickConn();
-      if (!connOk(c))
-        throw new Error("connection: choose a tested one in Output");
-      st("printing frame " + n + " …");
-      const r = await ft("jpeg", n);
-      const wrote = await connWrite(c, file, r);
-      st("wrote " + wrote + ".jpg and " + wrote + ".jpg.txt to " + c.name);
-      return;
-    }
     // the picker lives in Output; a write only uses the session's choice
     if (typeof showDirectoryPicker === "function") {
       if (ss("oq") !== "folder")

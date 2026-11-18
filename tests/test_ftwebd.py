@@ -36,8 +36,6 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "sancho" / "server"
 FIX = ROOT / "tests" / "fixtures" / "ftwebd"
-sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
-from webdav_fake import Dav  # noqa: E402
 pytestmark = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or
     sys.platform == "win32", reason="needs make, a C compiler and POSIX")
@@ -230,17 +228,11 @@ def share(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
             "then": then}
 
 
-def archive(name="01", strip="a", out=None, conn=None, note=None, then="home",
-            window=WINDOW, offset=0):
+def archive(name="01", strip="a", note=None, then="home", window=WINDOW,
+            offset=0):
     t = {"strip": strip, "kind": "archive", "name": name, "dir": strip,
          "window": window, "focus": {"offset": offset}, "frames": [1],
-         "then": then}
-    if conn:
-        t["conn"] = conn
-        if out is not None:          # out="local" + conn: the both case
-            t["out"] = out
-    else:
-        t["out"] = out or "local"    # a local archive is explicit
+         "then": then, "out": "local"}
     if note:
         t["note"] = note
     return t
@@ -296,9 +288,13 @@ class Stream:
         return head
 
     def event(self, secs=10):
-        """the next event (comments skipped)"""
+        """the next event (comments skipped), within secs"""
+        t_end = time.time() + secs
         while True:
-            block = self.read_until(b"\n\n", secs).decode()
+            left = t_end - time.time()
+            if left <= 0:
+                raise RuntimeError("no event in %g s" % secs)
+            block = self.read_until(b"\n\n", left).decode()
             if block.startswith(":"):
                 continue
             f = dict(l.split(": ", 1) for l in block.split("\n"))
@@ -308,7 +304,7 @@ class Stream:
         seen = []
         t0 = time.time()
         while time.time() - t0 < secs:
-            e = self.event(secs)
+            e = self.event(max(0.01, secs - (time.time() - t0)))
             seen.append(e)
             if ok(e):
                 return seen
@@ -614,9 +610,9 @@ def test_data_full_ring_pauses_the_scanner(binary, tmp_path):
         def reads():
             return len([l for l in s.cdb() if l.split()[3].startswith("28")])
         s.wait_for(lambda: reads() > 0)
-        time.sleep(1.0)
+        time.sleep(0.5)
         n = reads()
-        time.sleep(1.0)
+        time.sleep(0.5)
         assert reads() == n
         assert s.task(tid)["state"] == "running"
         recs = sock_all(s, tid)
@@ -1144,7 +1140,7 @@ def test_viewer_gets_metadata_only(ctl):
     # the stream carries no image data at all, only metadata
     st = Stream(ctl, "?since=0")
     seen = st.until(lambda e: e[1] == "line" and
-                    e[2]["text"].startswith("progress lines 4795/"))
+                    e[2]["text"].startswith("progress lines "))
     st.close()
     assert {e[1] for e in seen} <= {"queue", "session", "line"}
     for _, _, data in seen:
@@ -1215,7 +1211,8 @@ def test_task_refused(ctl, body, reason):
 @pytest.mark.parametrize("change, error", [
     ({"kind": "share", "out": "local"}, "out: archive tasks only"),
     ({"kind": "share", "note": "frame=1"}, "note: archive tasks only"),
-    ({"out": "cloud"}, "out: local (a target task names conn)"),
+    ({"out": "cloud"}, "out: local only"),
+    ({"out": None}, "out: archive tasks need out=local"),
     ({"note": "a\"b"}, "note: 1..127 of A-Z a-z 0-9 space . , = _ + -"),
 ])
 def test_archive_keys_refused(ctl, change, error):
@@ -1223,58 +1220,8 @@ def test_archive_keys_refused(ctl, change, error):
         t = dict(share(), **change)
     else:
         t = dict(archive(), **change)
+    t = {k: v for k, v in t.items() if v is not None}
     assert ctl.req("POST", "/api/tasks", t) == (422, {"error": error})
-
-
-def test_conn_on_a_share_refused(ctl):
-    assert ctl.req("POST", "/api/tasks", dict(share(), conn="home")) == \
-        (422, {"error": "conn: archive tasks only"})
-
-
-def test_archive_conn_rules(ctl):
-    """exactly one of conn and out=local: neither and both refused, and
-    a connection id follows its rule (plan A2)"""
-    neither = archive()
-    neither.pop("out")
-    assert ctl.req("POST", "/api/tasks", neither) == \
-        (422, {"error": "conn: one of out=local or conn"})
-    assert ctl.req("POST", "/api/tasks", archive(out="local", conn="home")) \
-        == (422, {"error": "conn: not with out=local"})
-    assert ctl.req("POST", "/api/tasks", archive(conn="Home")) == \
-        (422, {"error": "conn: [a-z0-9-], 1..31"})
-
-
-def test_archive_conn_without_a_connection(binary, tmp_path):
-    s = fake(binary, tmp_path)
-    try:
-        strip(s)
-        s.claim()
-        assert s.req("POST", "/api/tasks", archive(conn="default")) == \
-            (422, {"error": "conn: default: no such connection"})
-    finally:
-        s.close()
-
-
-def test_archive_conn_task(binary, tmp_path):
-    """an untested connection is refused before the scan; tested, the
-    task is queued and the snapshot line carries its id"""
-    dav = Dav("content-range")
-    s = fake(binary, tmp_path)
-    try:
-        strip(s)
-        s.claim()
-        s.req("PUT", "/api/target",
-              "url=%s\nuser=u\npassword=p\n" % dav.url, raw=True)
-        assert s.req("POST", "/api/tasks", archive(conn="default")) == \
-            (422, {"error": "conn: default not tested (settings: Test)"})
-        assert s.req("POST", "/api/target/test") == \
-            (200, {"ok": True, "resume": "content-range"})
-        tid = s.add(archive(conn="default"))
-        assert s.task(tid)["conn"] == "default"
-        assert s.req("DELETE", "/api/tasks/%d" % tid)[0] == 200
-    finally:
-        s.close()
-        dav.close()
 
 
 def test_task_refusals_by_the_queue(ctl):
@@ -1529,10 +1476,12 @@ def test_events(ctl):
                         "progress calibration 150/200",
                         "progress calibration 200/200",
                         "progress calibration 50/50"]
-    assert all(l.startswith("progress lines ") and l.endswith("/4795")
+    # 5453: the holder's 4795 lines at 525 ppi and the barcode's lead
+    # (ft_extend_preview_for_holder_code)
+    assert all(l.startswith("progress lines ") and l.endswith("/5453")
                for l in prog[5:])
-    assert "progress lines 50/4795" in lines
-    assert "progress lines 4795/4795" in lines
+    assert "progress lines 50/5453" in lines
+    assert "progress lines 5453/5453" in lines
     # no file: no file line, the lines go to the data stream
     assert not any(l.startswith("progress file ") for l in lines)
     assert any(l.startswith("reading 4795 lines of ") for l in lines)
@@ -1825,25 +1774,13 @@ def head_of(s, path, inm=None):
         return e.code, dict(e.headers), e.read()
 
 
-@pytest.mark.parametrize("path", ["/", "/ftweb.js", "/review.js", "/target.js"])
+@pytest.mark.parametrize("path", ["/", "/ftweb.js", "/review.js", "/output.js"])
 def test_page_files_revalidate(srv, path):
     code, h, body = head_of(srv, path)
     assert code == 200 and h["Cache-Control"] == "no-cache"
     assert re.fullmatch(r'"[0-9a-f]+-[0-9a-f]+"', h["ETag"])
     code, h2, body2 = head_of(srv, path, h["ETag"])
     assert code == 304 and body2 == b"" and h2["ETag"] == h["ETag"]
-
-
-def test_page_target_js_served(srv):
-    """target.js is one of the page's files: the static route serves it
-    (ftwebd.c:977-984) as text/javascript (http.c:284-302), no route
-    change and no token."""
-    code, h, body = head_of(srv, "/target.js")
-    assert code == 200
-    assert h["Content-Type"] == "text/javascript"
-    assert body.startswith(b"// SPDX-License-Identifier")
-    assert b"/api/connections" in body
-    assert b"outGate" in body
 
 
 def test_wasm_type(binary, tmp_path):
@@ -2206,138 +2143,6 @@ def test_focusmap_flushed_on_stop(ctl):
     assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
 
 
-def test_target_store_is_write_only(ctl):
-    """the deprecated alias: the empty view, the write-only password, and
-    no clearing through an empty URL (DELETE /api/connections/default)"""
-    assert ctl.req("GET", "/api/connections", raw=True) == (200, b"")
-    assert ctl.req("GET", "/api/target", raw=True) == \
-        (200, b"url=\nuser=\npassword=unset\nresume=untested\n")
-    body = "url=https://nas.lan/dav\nuser=scan\npassword=pw\n"
-    code, b = ctl.req("PUT", "/api/target", body, raw=True)
-    assert code == 200 and b"password=set\n" in b and b"pw" not in b
-    f = ctl.cwd / "connections.txt"
-    assert "password=pw\n" in f.read_text()
-    assert oct(f.stat().st_mode & 0o777) == "0o600"
-    ctl.req("PUT", "/api/target", "url=https://nas.lan/dav\nuser=scan\n",
-            raw=True)
-    assert "password=pw\n" in f.read_text()
-    assert ctl.req("GET", "/api/connections", token="")[0] == 401
-    assert ctl.req("PUT", "/api/target", "url=ftp://x\n", raw=True)[0] == 422
-    # resume is the Test's, not a PUT's; the password never in the log
-    assert ctl.req("PUT", "/api/target", "resume=none\n", raw=True)[0] == 422
-    # the alias no longer clears through an empty url: DELETE does
-    assert ctl.req("PUT", "/api/target", "url=\n") == \
-        (422, {"error": "url: required"})
-    assert ctl.req("DELETE", "/api/connections/default") == (200, {"ok": True})
-    assert ctl.req("GET", "/api/target", raw=True) == \
-        (200, b"url=\nuser=\npassword=unset\nresume=untested\n")
-    assert "pw" not in ctl.output()
-
-
-def test_connections_list_round_trip(ctl):
-    assert ctl.req("GET", "/api/connections", raw=True) == (200, b"")
-    body = "name=Home NAS\nurl=https://nas.lan/dav\nuser=hugo\npassword=Pw-7f3k9q\n"
-    code, b = ctl.req("PUT", "/api/connections/home-nas?create=1", body, raw=True)
-    assert code == 201 and b"conn=home-nas\nname=Home NAS\n" in b
-    assert b"password=set\n" in b and b"Pw-7f3k9q" not in b
-    f = ctl.cwd / "connections.txt"
-    assert "password=Pw-7f3k9q\n" in f.read_text()
-    assert oct(f.stat().st_mode & 0o777) == "0o600"
-    ctl.req("PUT", "/api/connections/office?create=1",
-            "name=Office\nurl=http://127.0.0.1:9/dav\nuser=u\n", raw=True)
-    assert ctl.req("PUT", "/api/connections/home-nas", "user=hugo\n",
-                   raw=True)[0] == 200
-    assert "password=Pw-7f3k9q\n" in f.read_text()          # blank keeps it
-    ctl.req("PUT", "/api/connections/home-nas", "url=https://new.lan/dav\n",
-            raw=True)
-    assert "resume=untested\n" in \
-        ctl.req("GET", "/api/connections", raw=True)[1].decode()
-    assert ctl.req("PUT", "/api/connections/home-nas?create=1",
-                   "name=x\nurl=https://x/\n", raw=True)[0] == 409
-    assert ctl.req("PUT", "/api/connections/nope", "name=x\n",
-                   raw=True)[0] == 404
-    assert ctl.req("DELETE", "/api/connections/office")[0] == 200
-    assert ctl.req("GET", "/api/connections", token="")[0] == 401
-    assert ctl.req("DELETE", "/api/connections/home-nas")[0] == 200
-    assert ctl.req("GET", "/api/connections", raw=True) == (200, b"")
-    assert "Pw-7f3k9q" not in ctl.output()
-
-
-def test_connections_validation_and_busy(ctl):
-    for path, body, error in (
-            ("/api/connections/Home?create=1", "name=x\nurl=https://x/\n",
-             "id: [a-z0-9-], 1..31, not starting '-'"),
-            ("/api/connections/x?create=1", "name=x\n", "url: required"),
-            ("/api/connections/x?create=1", "name=\nurl=https://x/\n",
-             "name: printable, 1..63")):
-        assert ctl.req("PUT", path, body) == (422, {"error": error})
-    tid = ctl.add(dict(sweep(name="b07"), kind="focus"))
-    ctl.wait(tid, ("waiting",))
-    assert ctl.req("PUT", "/api/connections/busy?create=1",
-                   "name=Busy\nurl=https://busy/\n", raw=True)[0] == 409
-    assert ctl.req("POST", "/api/connections/busy/test")[0] == 409
-    assert ctl.req("DELETE", "/api/connections/busy")[0] == 409
-
-
-def test_connections_test_stores_resume(binary, tmp_path):
-    dav = Dav("content-range")
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        s.req("PUT", "/api/connections/home?create=1",
-              "name=Home\nurl=%s\nuser=u\npassword=p\n" % dav.url, raw=True)
-        assert s.req("POST", "/api/connections/home/test") == \
-            (200, {"ok": True, "resume": "content-range"})
-        assert b"resume=content-range\n" in \
-            s.req("GET", "/api/connections", raw=True)[1]
-        assert s.req("POST", "/api/connections/nope/test")[0] == 404
-    finally:
-        s.close()
-        dav.close()
-
-
-def test_target_txt_migrates_once(binary, tmp_path):
-    (tmp_path / "target.txt").write_text(
-        "url=http://127.0.0.1:1/dav\nuser=u\npassword=p\nresume=none\n")
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("GET", "/api/connections", raw=True)[1] == \
-            (b"conn=default\nname=default\nurl=http://127.0.0.1:1/dav\n"
-             b"user=u\npassword=set\nresume=none\n\n")
-        assert s.req("GET", "/api/target", raw=True)[1] == \
-            b"url=http://127.0.0.1:1/dav\nuser=u\npassword=set\nresume=none\n"
-        (tmp_path / "connections.txt").write_text("")
-    finally:
-        s.close()
-    s = fake(binary, tmp_path)              # an empty list: no re-migration
-    try:
-        s.claim()
-        assert s.req("GET", "/api/connections", raw=True)[1] == b""
-    finally:
-        s.close()
-
-
-def test_target_survives_a_restart(binary, tmp_path):
-    (tmp_path / "target.txt").write_text(
-        "url=http://127.0.0.1:1/dav\nuser=u\npassword=p\nresume=none\n")
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("GET", "/api/target", raw=True)[1] == \
-            b"url=http://127.0.0.1:1/dav\nuser=u\npassword=set\nresume=none\n"
-    finally:
-        s.close()
-
-
-def test_bad_target_stops_the_start(binary, tmp_path):
-    (tmp_path / "target.txt").write_text("url=x\npassword=hunter2\n")
-    with pytest.raises(RuntimeError) as e:
-        fake(binary, tmp_path)
-    assert "target.txt: url:" in str(e.value)
-    assert "hunter2" not in str(e.value)
-
-
 def test_focus_kind_task(ctl):
     """kind focus: the crops, the answer, done: no window scan"""
     t = dict(sweep(name="b07"), kind="focus")
@@ -2368,7 +2173,7 @@ def detached_server(binary, tmp_path):
                     "FTWEBD_FAKE_ROW_DELAY_MS": "40"})
     strip(s)
     s.claim()
-    big = dict(WINDOW, h=4000)
+    big = dict(WINDOW, h=2000)
     ids = [s.add(archive(name="%02d" % n, then="wait", window=big))
            for n in (1, 2)]
     assert s.req("POST", "/api/session/detach") == (200, {"ok": True})

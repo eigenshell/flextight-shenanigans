@@ -326,13 +326,12 @@ typedef enum {
   TASK_FRAMES,
   TASK_THEN,
   TASK_OUT,
-  TASK_NOTE,
-  TASK_CONN
+  TASK_NOTE
 } task_key;
 static const char* const TASK_KEYS[] = {"strip",  "kind",  "name",   "dir",
                                         "window", "focus", "frames", "then",
-                                        "out",    "note",  "conn"};
-#define TASK_KEY_COUNT 11
+                                        "out",    "note"};
+#define TASK_KEY_COUNT 10
 
 /* the word of each kind, and of each then */
 static const char* kind_word(sc_task_kind kind) {
@@ -408,21 +407,6 @@ static bool is_note_text(const char* note) {
   return true;
 }
 
-/* the connection id: [a-z0-9-], 1..31, not starting '-' (sc_target's
- * rule; the body's reason is shorter) */
-static bool is_connection_id(const char* id) {
-  size_t length = strlen(id);
-  if(length < 1 || length >= SC_CONNECTION_ID_MAX) return false;
-  for(size_t index = 0; index < length; index++) {
-    char character = id[index];
-    bool is_ok = (character >= 'a' && character <= 'z') ||
-                 (character >= '0' && character <= '9') ||
-                 (index > 0 && character == '-');
-    if(is_ok == false) return false;
-  }
-  return true;
-}
-
 /* A task's fields after its keys were read: the combinations. 0, or
  * -1. */
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
@@ -452,17 +436,11 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
   if(seen[TASK_OUT] && task->kind != SC_TASK_ARCHIVE) {
     return refuse(r, "out: archive tasks only");
   }
-  if(seen[TASK_CONN] && task->kind != SC_TASK_ARCHIVE) {
-    return refuse(r, "conn: archive tasks only");
-  }
   if(seen[TASK_NOTE] && task->kind != SC_TASK_ARCHIVE) {
     return refuse(r, "note: archive tasks only");
   }
-  if(task->kind == SC_TASK_ARCHIVE && seen[TASK_OUT] && seen[TASK_CONN]) {
-    return refuse(r, "conn: not with out=local");
-  }
-  if(task->kind == SC_TASK_ARCHIVE && !seen[TASK_OUT] && !seen[TASK_CONN]) {
-    return refuse(r, "conn: one of out=local or conn");
+  if(task->kind == SC_TASK_ARCHIVE && !seen[TASK_OUT]) {
+    return refuse(r, "out: archive tasks need out=local");
   }
   if(is_crop_name(task->name)) {
     return refuse(r, "name: not <name>_f<number> (a focus crop's)");
@@ -546,7 +524,7 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
         if(strcmp(word, "local") == 0) {
           task->output = SC_OUTPUT_LOCAL;
         } else {
-          answer = refuse(&r, "out: local (a target task names conn)");
+          answer = refuse(&r, "out: local only");
         }
         break;
       case TASK_NOTE:
@@ -554,14 +532,6 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
         if(answer == 0 && is_note_text(task->note) == false) {
           answer = refuse(&r, "note: 1..127 of A-Z a-z 0-9 space . , = _ + -");
         }
-        break;
-      case TASK_CONN:
-        answer =
-          read_string(&r, task->connection, sizeof task->connection, "conn");
-        if(answer == 0 && is_connection_id(task->connection) == false) {
-          answer = refuse(&r, "conn: [a-z0-9-], 1..31");
-        }
-        if(answer == 0) task->output = SC_OUTPUT_CONNECTION;
         break;
     }
     if(answer != 0) return -1;
@@ -725,10 +695,6 @@ int32_t body_write_task(const sc_task* task, char* out, size_t capacity) {
   if(task->kind == SC_TASK_ARCHIVE && task->output == SC_OUTPUT_LOCAL) {
     put(&w, ",\"out\":\"local\"");
   }
-  if(task->connection[0] != 0) {
-    put(&w, ",\"conn\":");
-    put_string(&w, task->connection);
-  }
   if(task->note[0] != 0) {
     put(&w, ",\"note\":");
     put_string(&w, task->note);
@@ -759,10 +725,6 @@ int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
     put_string(&w, task->strip);
     put(&w, ",\"kind\":\"%s\",\"name\":", kind_word(task->kind));
     put_string(&w, task->name);
-    if(task->connection[0] != 0) {
-      put(&w, ",\"conn\":");
-      put_string(&w, task->connection);
-    }
     put(&w, ",\"frames\":");
     put_frames(&w, task->frames);
     put(&w, ",\"state\":\"%s\",\"reason\":", state_word(task->state));

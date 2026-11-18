@@ -7,29 +7,39 @@
  * and opens the writer with the file's total; the header goes as one
  * segment, then each realigned row as one segment (so a writer that
  * retries re-reads only that row: spec gap 9). The writer is the
- * caller's: a local file (ftwebd --archive) or a WebDAV upload. */
+ * caller's: a local file (ftwebd --archive). */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "sc_dng.h"
 #include "sc_flatfield.h"
 #include "sc_queue.h"
 #include "sc_run.h"
-#include "sc_webdav.h"
 
 /* the reason of a scan that stopped early with no failure of the
  * archive's own (its lines short of the window) */
 #define SC_ARCHIVE_STOPPED "scan stopped"
 
+typedef enum {
+  SC_WRITE_OK = 0,
+  /* this file failed; reason says why */
+  SC_WRITE_FAILED = -1
+} sc_write_result;
+
+/* fills buffer with bytes [offset, offset + length) of the segment */
+typedef void sc_write_source(void* context, uint64_t offset, uint8_t* buffer,
+                             size_t length);
+
 typedef struct sc_archive_writer {
   void* context;
-  sc_upload_result (*begin)(void* context, uint64_t total,
-                            char reason[SC_REASON_MAX]);
-  sc_upload_result (*segment)(void* context, uint64_t length,
-                              sc_upload_source* source, void* source_context,
-                              char reason[SC_REASON_MAX]);
-  sc_upload_result (*end)(void* context, char reason[SC_REASON_MAX]);
+  sc_write_result (*begin)(void* context, uint64_t total,
+                           char reason[SC_REASON_MAX]);
+  sc_write_result (*segment)(void* context, uint64_t length,
+                             sc_write_source* source, void* source_context,
+                             char reason[SC_REASON_MAX]);
+  sc_write_result (*end)(void* context, char reason[SC_REASON_MAX]);
   /* after a failure or an abort: drop what was written (best effort) */
   void (*cancel)(void* context);
 } sc_archive_writer;
@@ -62,7 +72,7 @@ typedef struct sc_archive {
   bool is_begun, is_ended;
   uint32_t rows_written;
   /* the first failure: its result and reason */
-  sc_upload_result result;
+  sc_write_result result;
   char reason[SC_REASON_MAX];
 } sc_archive;
 
@@ -82,11 +92,11 @@ void sc_archive_release(sc_archive* archive);
 /* The sinks for sc_run_scan (context = archive). */
 void sc_archive_sinks(sc_archive* archive, sc_scan_sinks* sinks);
 
-/* After the scan: SC_UPLOAD_OK when every row went and the writer
+/* After the scan: SC_WRITE_OK when every row went and the writer
  * ended, else the first failure (reason copied). A scan that stopped
  * early with no failure of its own: FAILED "scan stopped". */
-sc_upload_result sc_archive_result(const sc_archive* archive,
-                                   char reason[SC_REASON_MAX]);
+sc_write_result sc_archive_result(const sc_archive* archive,
+                                  char reason[SC_REASON_MAX]);
 
 /* The scan did not finish (close with keep false): cancel the writer if
  * it began and has not ended. */

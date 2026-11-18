@@ -62,7 +62,7 @@ TEST_LIBS = libsancho.a $(SCANNER_A) $(REF_LIBS) -lm -pthread
 FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
 WINDOW_LOG = test/window.log
 TESTS = test/test_window test/test_ledger test/test_session test/test_queue \
-	test/test_focusmap test/test_webdav test/test_target test/test_flatfield test/test_dng \
+	test/test_focusmap test/test_flatfield test/test_dng \
 	test/test_archive test/test_data
 REF_TESTS = test/test_flatfield test/test_dng test/test_archive
 $(REF_TESTS): REF_LIBS = $(LIBFT)/libft.a
@@ -81,8 +81,6 @@ test: $(TESTS)
 	./test/test_session
 	./test/test_queue
 	./test/test_focusmap
-	./test/test_webdav
-	./test/test_target
 	@ls ../notes/hw/*.cal ../notes/data/stream/*/*.cal 2>/dev/null \
 	    > $(CAL_LIST) || true
 	./test/test_flatfield $(CAL_LIST)
