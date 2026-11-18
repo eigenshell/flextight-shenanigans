@@ -32,6 +32,8 @@ typedef struct ft_holder {
 
   /* the description the page shows */
   const char* label;
+  /* the barcode on the holder (ft_holder_code.h); 0: none */
+  uint16_t code;
 
   /* The band_* and image_* fields are across, for the streaming detector
    * (ft_stream_detect.h). The film's place across changes from load to
@@ -53,6 +55,10 @@ typedef struct ft_holder {
 /* Find a holder by its name, e.g. "24x217".
  * Returns NULL when name is NULL or no holder has that name. */
 const ft_holder* ft_find_holder(const char* name);
+
+/* Find a holder by the barcode on it (ft_holder_code.h).
+ * Returns NULL when no holder we know carries code. */
+const ft_holder* ft_find_holder_by_code(uint16_t code);
 
 /* The holder at position index in the list, counting from 0.
  * Returns NULL past the last holder, so a caller can list them all by

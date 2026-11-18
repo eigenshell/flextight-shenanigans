@@ -530,10 +530,12 @@ static void test_preview(void) {
   g_event_count = 0;
   context.progress = keep_progress;
   CHECK(sc_scan_preview(0, 0, &context, &result) == SC_WINDOW_SCANNED);
+  /* the result is the stock preview's; the progress counts the
+   * barcode's lead too (it takes the time): 50, .., 5450, then 5453 */
   CHECK(result.kept_lines == 4795);
-  /* image: 50, 100, .., 4750, then 4795 */
-  CHECK(g_event_count == CALIBRATION_EVENT_COUNT + 4795 / 50 + 1);
-  check_progress(CALIBRATION_EVENTS, CALIBRATION_EVENT_COUNT, 4795);
+  CHECK(result.window_lines == 4795);
+  CHECK(g_event_count == CALIBRATION_EVENT_COUNT + 5453 / 50 + 1);
+  check_progress(CALIBRATION_EVENTS, CALIBRATION_EVENT_COUNT, 5453);
 }
 
 /* ft crop 1000 5 5 5 5 -n 3 -h 0 (lamp kept, hold 0,

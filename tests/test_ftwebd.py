@@ -1910,6 +1910,62 @@ def test_strip_with_choices(ctl):
                         r"created = \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\n", t)
     code, e = ctl.req("POST", "/api/strips", dict(body, name="c", ppi="500"))
     assert (code, e["error"]) == (422, "ppi: 500 is out of the optics' range")
+    # "auto": the preview reads the holder off its barcode
+    assert ctl.req("POST", "/api/strips", dict(body, name="d",
+                                               holder="auto")) == \
+        (200, {"name": "d"})
+    t = (ctl.cwd / "strips" / "d" / "strip.scan").read_text()
+    assert "\nholder = auto\n" in t
+    code, e = ctl.req("POST", "/api/strips", dict(body, name="e",
+                                                  holder="60x120"))
+    assert (code, e["error"]) == (422, "holder: no holder '60x120'")
+
+
+@pytest.mark.parametrize("code, holder, note", [
+    (None, "24x217", None),
+    ("none", "auto", "no barcode read off the holder"),
+    ("7709", "auto", "the barcode reads 7709 (FlexColor's 60x120): not a "
+                     "holder Sancho knows"),
+])
+def test_preview_reads_the_holder_code(binary, tmp_path, code, holder, note):
+    """a strip made with holder=auto: its preview starts on the holder's
+    barcode (drum position 24500 - 12000, 4795 + 658 lines) and reads the
+    fake holder's code (ftio_fake: the lead before FlexColor's line 0)
+    into strip.scan; the page still gets the stock preview's 4795 lines"""
+    image = tmp_path / "image.bin"
+    image.write_bytes(struct.pack("<H", 2000) * (666 * 3 * 5))
+    env = {"FTIO_FAKE_IMAGE": str(image)}
+    if code:
+        env["FTIO_FAKE_HOLDER_CODE"] = code
+    s = data_server(binary, tmp_path, env=env)
+    try:
+        body = {"name": "h", "type": "quick", "ppi": "1730",
+                "holder": "auto", "emulsion": "generic-neg"}
+        assert s.req("POST", "/api/strips", body) == (200, {"name": "h"})
+        pv = s.add(preview(strip="h", then="wait"))
+        sc = scans(sock_all(s, pv))[0]
+        assert s.wait(pv)["state"] == "done"
+        assert sc["header"]["lines"] == "4795"
+        assert len(sc["image"]) == 4795
+        # every line the file's: no lead line (holder or barcode) passed
+        assert len(set(sc["image"])) == 1
+        text = (tmp_path / "strips" / "h" / "strip.scan").read_text()
+        kv = dict(l.split(" = ", 1) for l in text.splitlines())
+        assert kv["holder"] == holder
+        assert kv["holder_choice"] == "auto"
+        assert kv["holder_code"] == (code or "770C")
+        if note is None:
+            assert "holder_note" not in kv
+        else:
+            assert kv["holder_note"].startswith(note)
+        # the preview's SetWindow: drum 12500 (0x30d4) at @64, 5453
+        # (0x154d) lines at @26
+        windows = [l.split()[-1] for l in s.log.read_text().splitlines()
+                   if l.split()[3].startswith("24")]
+        assert any(w[26 * 2:30 * 2] == "0000154d" and
+                   w[64 * 2:68 * 2] == "000030d4" for w in windows), windows
+    finally:
+        s.close()
 
 
 def test_strip_archive_choices(ctl):

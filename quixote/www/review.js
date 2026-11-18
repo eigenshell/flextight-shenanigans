@@ -317,6 +317,7 @@ async function review(s) {
   if (!staleQ(snap)) lastQ = snap;
   if (!ctl()) return viewer(snap);
   info = parseKV((await get(S("strip.scan"))) || "");
+  holderSay();
   if (typeof arcEnter === "function") arcEnter(s, info);
   scanPx = 0;
   if (info.ppi)
@@ -620,6 +621,20 @@ async function sealed(r) {
     await pick(p.n);
   }
 }
+// what the preview read off the holder's barcode: Sancho puts it in
+// strip.scan before the preview's END (holder: the pick, or for "auto"
+// the holder it named; holder_code; holder_note when there is something
+// to say: the barcode disagrees with the pick, or "auto" found none)
+function holderSay() {
+  if (info.holder_note) st("holder: " + info.holder_note, 1);
+}
+async function holderCheck() {
+  const s = cur,
+    t = await get(S("strip.scan"));
+  if (s !== cur || !t) return;
+  info = parseKV(t);
+  holderSay();
+}
 // the preview ended (ok) or stopped: the rest of its lines, the open run
 // sealed (ok) or dropped (stopped); strip.preview.job (the frames the
 // stream found, ok only) and strip.job if a frame was sealed
@@ -642,6 +657,7 @@ async function previewDone(ok, j) {
         (e) => (st("preview: " + e.message, 1), null),
       ),
     );
+  if (ok) await holderCheck();
   if (ok && redetect) await redetectNow();
   if (sv.p) meta = metaOf(sv.p.head);
   if (ok && frames.length)

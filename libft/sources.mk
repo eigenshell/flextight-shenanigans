@@ -9,7 +9,8 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_focus.c core/ft_focus_text.c core/ft_focus_io.c core/ft_plan.c \
   core/ft_preview.c core/ft_maint.c core/ft_upload.c core/ft_progress.c \
   core/ft_image.c core/ft_job.c core/ft_job_io.c core/ft_text.c core/ft_stats.c \
-  core/ft_focusmap.c core/ft_edgeband.c core/ft_companding.c
+  core/ft_focusmap.c core/ft_edgeband.c core/ft_companding.c \
+  core/ft_holder_code.c
 CODEC = codec/ft_zip.c codec/ft_png.c codec/ft_tiff_ifd.c codec/ft_tiff.c codec/ft_dng.c \
   codec/ft_dng_io.c codec/ft_jpeg.c codec/ft_jpeg_io.c codec/ft_icc.c codec/ft_output.c codec/ft_out.c
 SCIENCE = science/ft_calib.c science/ft_detect.c science/ft_stream.c \
@@ -44,7 +45,7 @@ PURE = science/ft_curve.o science/ft_render.o science/ft_render_auto.o \
 # (but ft.o's vsnprintf), clock or exit.
 SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
           core/ft_maint.o core/ft_plan.o core/ft_preview.o core/ft_upload.o \
-          core/ft_focusmap.o core/ft_companding.o
+          core/ft_focusmap.o core/ft_companding.o core/ft_holder_code.o
 
 # the browser tier (WASM with a libc): heap and formatting into buffers
 # are fine; file and stream I/O, threads and processes are not

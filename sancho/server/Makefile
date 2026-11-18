@@ -11,7 +11,7 @@ include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
 SRC = ftwebd.c http.c task.c body.c outputs.c scanner.c control.c focusmap.c \
-	target.c net.c tls.c ws.c caps.c data_socket.c
+	target.c net.c tls.c ws.c caps.c data_socket.c strip_holder.c
 # TLS for https targets (output spec 4) and ftwebd's own https (tls.c):
 # mbedTLS 3.6 (Debian trixie, the pico-sdk) or 4.x (net.c and tls.c
 # guard the RNG). Another install:
@@ -88,8 +88,15 @@ test/test_caps: test/test_caps.c caps.c caps.h $(LIBSANCHO)
 test/test_http: test/test_http.c http.c http.h
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c
 
+# strip.scan after a preview (strip_holder.c) on its own
+test/test_strip_holder: test/test_strip_holder.c strip_holder.c \
+		strip_holder.h task.c body.c http.c $(LIBSANCHO) $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_strip_holder.c \
+		strip_holder.c task.c body.c http.c $(LIBS)
+
 test: test/test_body test/test_task test/test_net test/test_target \
-		test/test_tls test/test_ws test/test_upload test/test_caps test/test_http
+		test/test_tls test/test_ws test/test_upload test/test_caps test/test_http \
+		test/test_strip_holder
 	./test/test_body
 	./test/test_task
 	./test/test_net
@@ -99,6 +106,7 @@ test: test/test_body test/test_task test/test_net test/test_target \
 	./test/test_upload
 	./test/test_caps
 	./test/test_http
+	./test/test_strip_holder
 
 $(LIBSANCHO): FORCE
 	$(MAKE) -C $(SANCHO) libsancho.a
@@ -109,7 +117,7 @@ $(LIBFT)/libft.a: FORCE
 clean:
 	rm -f ftwebd ftwebd_fake test/test_body test/test_task test/test_net \
 		test/test_target test/test_tls test/test_ws test/test_upload \
-		test/test_caps test/test_http
+		test/test_caps test/test_http test/test_strip_holder
 
 FORCE:
 .PHONY: all test clean FORCE

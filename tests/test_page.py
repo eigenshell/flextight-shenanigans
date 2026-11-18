@@ -2020,7 +2020,7 @@ def check_end_to_end(tmp_path, out, box):
     # the fake scanner's dark lines have no noise: nothing measured, so
     # nothing kept (a real burst is test_ftweb's)
     assert not (box / "dmax.txt").exists()
-    assert out["holder"].startswith("Filmchrome 24x36x6")
+    assert out["holder"].startswith("Autodetect")
     assert out["recent"] == "coming soon"
     assert re.fullmatch(r"[0-9a-f]{32}", out["token"])
     assert re.match(r"type = quick\nppi = 1220\nholder = 24x217\n"

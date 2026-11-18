@@ -13,6 +13,7 @@
 #include "ft_plan.h"
 #include "ft_preview.h"
 #include "sc_commands.h"
+#include "sc_holder_code.h"
 #include "sc_internal.h"
 #include "sc_motion.h"
 #include "sc_run.h"
@@ -525,6 +526,28 @@ sc_window_outcome sc_scan_window(const sc_window* window, int64_t keep_lines,
   return SC_WINDOW_SCANNED;
 }
 
+/* What the preview read off the holder, in its messages. */
+static void say_holder_code(const sc_scan_result* result,
+                            sc_message_function* message) {
+  switch(result->holder_code_outcome) {
+    case FT_HOLDER_CODE_NOT_READ:
+      break;
+    case FT_HOLDER_CODE_FOUND: {
+      const char* name = ft_find_flexcolor_holder_name(result->holder_code);
+      sc_say(message, SC_MESSAGE_OUT, "holder code: %04X (%s)\n",
+             result->holder_code, name != NULL ? name : "not FlexColor's");
+      break;
+    }
+    case FT_HOLDER_CODE_NO_CODE:
+      sc_say(message, SC_MESSAGE_OUT, "holder code: none read\n");
+      break;
+    case FT_HOLDER_CODE_CONFLICT:
+      sc_say(message, SC_MESSAGE_OUT,
+             "holder code: lines disagree, none taken\n");
+      break;
+  }
+}
+
 sc_window_outcome sc_scan_preview(int64_t keep_lines, uint32_t hold_ms,
                                   const sc_task_context* context,
                                   sc_scan_result* result) {
@@ -546,6 +569,22 @@ sc_window_outcome sc_scan_preview(int64_t keep_lines, uint32_t hold_ms,
   if(sc_are_positions_ok(ccd, lens_position, context->message) == false) {
     return SC_WINDOW_REFUSED;
   }
+  /* start on the holder's barcode: the scan and its end descriptor both
+   * (the captured template's drum position is 24500, so this cannot
+   * fail) */
+  if(ft_extend_preview_for_holder_code(descriptor, end) != 0) {
+    sc_say(context->message, SC_MESSAGE_ERROR,
+           "preview standard: drum position below the barcode's lead\n");
+    return SC_WINDOW_REFUSED;
+  }
+  /* the filter reads the code from the lead lines and hands the sinks
+   * the stock preview; it is large, so static (one scan at a time) */
+  static sc_holder_code_filter filter;
+  double ppi = ft_read_big_endian32(descriptor, SC_POSITION_OFFSET) /
+               (double)RESOLUTION_PER_PPI;
+  sc_start_holder_code_filter(&filter, context->sinks, ppi);
+  sc_task_context filtered = *context;
+  filtered.sinks = &filter.sinks;
   sc_scan_request request;
   memset(&request, 0, sizeof request);
   request.name = "preview";
@@ -555,10 +594,12 @@ sc_window_outcome sc_scan_preview(int64_t keep_lines, uint32_t hold_ms,
   request.ccd = ccd;
   request.lens = lens_position;
   request.start_line = -1;
-  request.wanted_lines = keep_lines;
+  request.wanted_lines =
+    keep_lines > 0 ? keep_lines + FT_HOLDER_CODE_LEAD_LINES : keep_lines;
   request.hold_ms = hold_ms;
-  if(sc_scan_descriptor(&request, context, result) != 0) {
-    return SC_WINDOW_FAILED;
-  }
+  int32_t scanned = sc_scan_descriptor(&request, &filtered, result);
+  sc_finish_holder_code_filter(&filter, result);
+  say_holder_code(result, context->message);
+  if(scanned != 0) return SC_WINDOW_FAILED;
   return SC_WINDOW_SCANNED;
 }

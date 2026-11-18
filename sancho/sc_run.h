@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ft_holder_code.h"
 #include "sancho.h"
 #include "sc_commands.h"
 #include "sc_stream.h"
@@ -157,6 +158,11 @@ typedef struct sc_scan_result {
   int64_t wanted_lines, kept_lines;
   /* true once the image flood ran (its end descriptor went out after it) */
   bool image_read;
+  /* the holder's barcode, read by the standard preview
+   * (sc_scan_preview; FT_HOLDER_CODE_NOT_READ for every other scan),
+   * and the code when FT_HOLDER_CODE_FOUND (else 0) */
+  ft_holder_code_outcome holder_code_outcome;
+  uint16_t holder_code;
 } sc_scan_result;
 
 /* Runs one scan (see the top of this file) on the open scanner. Checks

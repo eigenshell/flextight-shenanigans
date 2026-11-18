@@ -66,6 +66,12 @@ void ft_get_preview_axes(const ft_preview* preview, int64_t first_pixel,
 #define FT_DESCRIPTOR_BYTES 84
 #define FT_DESCRIPTOR_CCD_OFFSET 56
 #define FT_DESCRIPTOR_LENS_OFFSET 60
+/* the window's lines along (big-endian 32-bit) */
+#define FT_DESCRIPTOR_LINES_OFFSET 26
+/* the drum position the window starts from, in drum steps (big-endian
+ * 32-bit; FlexColor always sends 24500): lower starts earlier on the
+ * holder, ~0.055 lines at 525 ppi per step */
+#define FT_DESCRIPTOR_DRUM_OFFSET 64
 
 /* Build the standard preview's SET WINDOW descriptor.
  *

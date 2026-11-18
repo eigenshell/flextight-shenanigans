@@ -164,6 +164,7 @@
 #include "sc_ledger.h"
 #include "sc_queue.h"
 #include "scanner.h"
+#include "strip_holder.h"
 #include "target.h"
 #include "task.h"
 #include "tls.h"
@@ -362,7 +363,8 @@ static int scan_choices(const char* body, char* text, size_t cap, char* msg,
   v = strtod(ppi, &end);
   if(end == ppi || *end || !ft_find_bins_for_ppi(v, bins))
     return snprintf(msg, mcap, "ppi: %s is out of the optics' range", ppi), -1;
-  if(!ft_find_holder(holder))
+  /* "auto": the preview reads it off the holder's barcode */
+  if(strcmp(holder, STRIP_HOLDER_AUTO) != 0 && !ft_find_holder(holder))
     return snprintf(msg, mcap, "holder: no holder '%s'", holder), -1;
   if(!ft_find_emulsion(em))
     return snprintf(msg, mcap, "emulsion: no emulsion '%s'", em), -1;
