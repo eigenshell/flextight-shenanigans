@@ -151,12 +151,12 @@ jobs:
       - uses: https://github.com/astral-sh/setup-uv@v10.3.3
       # pytest runs the C tests too: tests/test_libft.py runs
       # "make -C libft test", tests/test_ft_posix.py "make -C ft test"
-      # -n 4 (pytest-xdist), not -n auto: an earlier run was SIGKILLed
-      # (exit 137, memory) on the runner; each worker may run a headless
-      # Chromium and an ftwebd_fake. The tools/ tests (test_despeckle's
-      # ~870 MB among them) are out by pyproject's -m "not tools".
+      # serial on purpose: the runner shares the Forgejo container, and
+      # -n 4 (each worker a Chromium, an ftwebd_fake, C builds) starved
+      # it (2026-11-18). The tools/ tests are out by pyproject's
+      # -m "not tools" (test_despeckle's ~870 MB OOM-killed the runner).
       - name: Python tests, with the C tests
-        run: uv run --extra test --with pytest pytest -v --durations=20 -n 4
+        run: uv run --extra test --with pytest pytest -v --durations=20
 
   # the C suites again under AddressSanitizer and UndefinedBehaviorSanitizer;
   # libft's check skips purity, which would see the sanitizer runtime;
