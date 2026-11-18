@@ -16,12 +16,20 @@
  *
  * ftw_dof95 on that lens (default: libft's), printed as %.6f.
  *
- *   ftweb_cli --stream <base> [--chunk N] [--slide]
+ *   ftweb_cli --stream <base> [--chunk N] [--slide] [--sqrt1]
+ *             [--print strip.print --strip-print N out.rgba]
  *
  * The streamed preview: <base>.raw.cal, .raw.txt (.raw.faul if there),
  * then <base>.raw fed N lines a call (0: 1..400 lines, from a fixed
  * seed), as the live bar reads it; one line per call that sealed frames
  * ("feed <lines in>: <json>"), "end: <json>", then the base job's text.
+ * --sqrt1: the raw first sent as the preview travels (each sample to its
+ * sqrt1 code above its channel's dark offset from the .cal,
+ * ft_encode_sqrt1, as Sancho sends it; back through ftw_decode_table +
+ * the offset, as the page widens it); says "dark <R> <G> <B>".
+ * --strip-print: at the end,
+ * the whole strip printed with strip.print (ftw_strip_print, the page's
+ * Invert) at most N px along -> out.rgba; "strip <w> <h>".
  *   ftweb_cli --quick <base> --print strip.print [--chunk N] -o outdir
  *             window.raw...
  *
@@ -94,11 +102,13 @@
  * The frame ops: one JSON line per op, the op's out, and a refusal ends it
  * with exit 1.
  */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "ft.h"
+#include "ft_companding.h"
 #include "ft_dmax.h"
 #include "ft_dmax_text.h"
 #include "ft_version.h"
@@ -139,7 +149,95 @@ static int save(const char* path, const void* b, size_t n) {
   return bad;
 }
 
-static int stream(ftw* w, const char* base, int chunk, int slide) {
+/* what --stream does besides feeding the preview */
+typedef struct {
+  /* lines a call (0: 1..400 from a fixed seed) */
+  int chunk;
+  /* the film is slide (else negative) */
+  int slide;
+  /* the raw round-tripped through sqrt1 first (round_trip_sqrt1) */
+  int is_sqrt1;
+  /* strip.print to load first; NULL: none */
+  const char* print;
+  /* --strip-print: px along, and the RGBA file; NULL: none */
+  int strip_px;
+  const char* strip_out;
+} stream_options;
+
+/* raw as it reaches the engine on the page: the dark offsets from the
+ * CAL lines (ftw_dark_offsets, the page's; Sancho's ft_companding_dark
+ * gives the same), each sample to its sqrt1 code above its channel's
+ * offset (ft_encode_sqrt1, Sancho's), then back through the engine's
+ * decode table plus the offset (ftw_decode_table, the page's widening).
+ * 0, or 1 (said). */
+static int round_trip_sqrt1(ftw* w, unsigned char* raw, size_t n,
+                            const unsigned char* cal, size_t nc) {
+  size_t samples = n / 2, i;
+  unsigned char table[FT_COMPANDING_CODES * 2];
+  const unsigned char* o;
+  uint16_t offsets[FT_COMPANDING_CHANNELS];
+  int c;
+  unsigned char* codes = malloc(samples ? samples : 1);
+  if(!codes) {
+    fprintf(stderr, "ftweb_cli: out of memory\n");
+    return 1;
+  }
+  if(ftw_decode_table(w, FT_COMPANDING_SQRT1) ||
+     ftw_out_len(w) != sizeof table) {
+    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    free(codes);
+    return 1;
+  }
+  memcpy(table, ftw_out(w), sizeof table);
+  if(ftw_dark_offsets(w, cal, nc, ftw_preview_px() * 3) ||
+     ftw_out_len(w) != FT_COMPANDING_CHANNELS * 2) {
+    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    free(codes);
+    return 1;
+  }
+  o = ftw_out(w);
+  for(c = 0; c < FT_COMPANDING_CHANNELS; c++)
+    offsets[c] = (uint16_t)(o[2 * c] | o[2 * c + 1] << 8);
+  printf("dark %u %u %u\n", offsets[0], offsets[1], offsets[2]);
+  ft_encode_sqrt1(raw, (uint32_t)samples, offsets, codes);
+  for(i = 0; i < samples; i++) {
+    const unsigned char* t = table + 2 * codes[i];
+    unsigned v = (unsigned)(t[0] | t[1] << 8) +
+                 offsets[i % FT_COMPANDING_CHANNELS];
+    if(v > 65535) v = 65535;
+    raw[2 * i] = (unsigned char)(v & 0xff);
+    raw[2 * i + 1] = (unsigned char)(v >> 8);
+  }
+  free(codes);
+  return 0;
+}
+
+/* strip.print into the engine. 0, or 1 (said). */
+static int load_print(ftw* w, const char* print) {
+  size_t n;
+  char* t = load(print, &n);
+  int bad = !t || ftw_print_load(w, t, n);
+  if(bad)
+    fprintf(stderr, "ftweb_cli: %s: %s\n", print,
+            t ? ftw_error(w) : "cannot read");
+  free(t);
+  return bad;
+}
+
+/* the whole strip printed (ftw_strip_print) -> path, RGBA rows; says
+ * "strip <w> <h>". 0, or 1 (said). */
+static int write_strip_print(ftw* w, int px, const char* path) {
+  int pw = 0, ph = 0;
+  if(ftw_strip_print(w, px, &pw, &ph) < 0) {
+    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    return 1;
+  }
+  if(save(path, ftw_out(w), ftw_out_len(w))) return 1;
+  printf("strip %d %d\n", pw, ph);
+  return 0;
+}
+
+static int stream(ftw* w, const char* base, const stream_options* o) {
   char path[1024];
   size_t nr, nc, nm, nf = 0, at = 0, row;
   unsigned char* raw;
@@ -158,13 +256,15 @@ static int stream(ftw* w, const char* base, int chunk, int slide) {
     fprintf(stderr, "ftweb_cli: %s: files missing\n", base);
     goto out;
   }
-  if(ftw_stream_begin(w, cal, nc, faul, nf, meta, nm, slide)) {
+  if(o->print && load_print(w, o->print)) goto out;
+  if(o->is_sqrt1 && round_trip_sqrt1(w, raw, nr, cal, nc)) goto out;
+  if(ftw_stream_begin(w, cal, nc, faul, nf, meta, nm, o->slide)) {
     fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
     goto out;
   }
   row = (size_t)ftw_preview_px() * 6;
   while(at + row <= nr) {
-    size_t n = (size_t)chunk;
+    size_t n = (size_t)o->chunk;
     if(!n) {
       seed = seed * 1103515245u + 12345u;
       n = 1 + (seed >> 16) % 400;
@@ -191,6 +291,8 @@ static int stream(ftw* w, const char* base, int chunk, int slide) {
     goto out;
   }
   printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
+  if(o->strip_out && write_strip_print(w, o->strip_px, o->strip_out))
+    goto out;
   rc = 0;
 out:
   free(raw);
@@ -581,8 +683,8 @@ static void usage(void) {
           " -o outdir [--display N px] window.raw...\n"
           "       ftweb_cli [--lens focus.txt] --dof95 scale"
           " bin\n"
-          "       ftweb_cli --stream <base> [--chunk N] [--slide]"
-          "\n"
+          "       ftweb_cli --stream <base> [--chunk N] [--slide] [--sqrt1]"
+          " [--print strip.print --strip-print N out.rgba]\n"
           "       ftweb_cli --quick <base> --print strip.print [--chunk N]"
           " -o outdir window.raw...\n"
           "       ftweb_cli --resolutions [--lens focus.txt]"
@@ -709,7 +811,9 @@ static int edit(ftw* w, int argc, char** argv) {
 int main(int argc, char** argv) {
   const char *print = NULL, *job = NULL, *outdir = NULL, *lens = NULL;
   const char *strm = NULL, *quick = NULL;
+  const char* strip_out = NULL;
   int chunk = 0, slide = 0;
+  int is_sqrt1 = 0, strip_px = 0;
   double dof_scale = 0;
   int dof_bin = 0, dof = 0;
   const char* wins[64];
@@ -844,6 +948,11 @@ int main(int argc, char** argv) {
     else if(strcmp(argv[i], "--display") == 0 && i + 2 < argc) {
       disp = atoi(argv[++i]);
       disp_px = atoi(argv[++i]);
+    } else if(strcmp(argv[i], "--strip-print") == 0 && i + 2 < argc) {
+      strip_px = atoi(argv[++i]);
+      strip_out = argv[++i];
+    } else if(strcmp(argv[i], "--sqrt1") == 0) {
+      is_sqrt1 = 1;
     } else if(argv[i][0] != '-' && nw < 64)
       wins[nw++] = argv[i];
     else {
@@ -863,7 +972,14 @@ int main(int argc, char** argv) {
     free(t);
   }
   if(strm) {
-    rc = stream(w, strm, chunk < 0 ? 0 : chunk, slide);
+    stream_options o;
+    o.chunk = chunk < 0 ? 0 : chunk;
+    o.slide = slide;
+    o.is_sqrt1 = is_sqrt1;
+    o.print = print;
+    o.strip_px = strip_px;
+    o.strip_out = strip_out;
+    rc = stream(w, strm, &o);
     goto out;
   }
   if(dof) {

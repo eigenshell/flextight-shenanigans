@@ -310,6 +310,101 @@ def test_engine_stream_is_develop_then_detect(tools, tmp_path):
         assert abs(g[1] + g[3] - w[3]) < 0.0015
 
 
+def strip_print(cli, base, d, *extra):
+    """ftweb_cli --stream <base> (all at once) --strip-print 1200: the
+    whole strip printed with generic-neg, as the page's Invert shows it
+    -> (h, w, 4) uint8 RGBA; extra: e.g. --sqrt1"""
+    np = pytest.importorskip("numpy")
+    pr = d / "strip.print"
+    pr.write_text("emulsion = generic-neg\n")
+    out = d / ("strip%s.rgba" % "".join(extra))
+    r = subprocess.run([str(cli), "--stream", str(base), "--chunk", "99999",
+                        "--print", str(pr), "--strip-print", "1200",
+                        str(out), *extra], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    w, h = map(int, re.search(r"^strip (\d+) (\d+)$", r.stdout,
+                              re.M).groups())
+    return np.frombuffer(out.read_bytes(), np.uint8).reshape(h, w, 4)
+
+
+def print_difference(want, got):
+    """|want - got| over RGB, in 8-bit levels: (mean, 99th percentile)"""
+    np = pytest.importorskip("numpy")
+    d = np.abs(want[..., :3].astype(int) - got[..., :3].astype(int))
+    return float(d.mean()), float(np.percentile(d, 99))
+
+
+# the sqrt1 preview's print against the 16-bit one (plan
+# 2026-11-17-preview-8bit, decision 7: a numpy model of the real preview
+# gave mean 0.59, p99 3.8 on a 4 x 4 downscaled positive)
+SQRT1_MEAN_MAX = 1.0
+SQRT1_P99_MAX = 6.0
+# a recorded real 525 ppi preview (notes/ is not in the repo)
+REAL_PREVIEW = ROOT / "notes" / "hw" / "neg"
+
+
+def check_sqrt1_print(cli, base, d):
+    want = strip_print(cli, base, d)
+    got = strip_print(cli, base, d, "--sqrt1")
+    assert got.shape == want.shape
+    # the round trip really happened: some pixel moved
+    assert (got != want).any()
+    mean, p99 = print_difference(want, got)
+    assert mean <= SQRT1_MEAN_MAX and p99 <= SQRT1_P99_MAX, (mean, p99)
+    return mean, p99
+
+
+@needs_cc
+def test_engine_sqrt1_preview_prints_as_16bit(tools, tmp_path):
+    """the synthetic preview sent as sqrt1 (Sancho's encoder, the
+    engine's decode table: ftweb_cli --sqrt1) prints as the 16-bit one,
+    within a level on average"""
+    base = preview_raw(tmp_path / "pv")
+    check_sqrt1_print(tools[1], base, tmp_path)
+
+
+@needs_cc
+@pytest.mark.skipif(not REAL_PREVIEW.with_suffix(".raw").exists(),
+                    reason="needs the recorded preview notes/hw/neg.raw")
+def test_engine_sqrt1_real_preview_prints_as_16bit(tools, tmp_path):
+    """the same on a recorded real preview (dark ~311, white R ~3165: the
+    dense half of the negative low on the CCD)"""
+    print(check_sqrt1_print(tools[1], REAL_PREVIEW, tmp_path))
+
+
+@needs_cc
+@pytest.mark.skipif(not REAL_PREVIEW.with_suffix(".raw").exists(),
+                    reason="needs the recorded preview notes/hw/neg.raw")
+def test_engine_real_preview_balance_repeats_under_noise(tools, tmp_path):
+    """two scans of a strip differ by the CCD's noise (sigma^2 = 9 +
+    0.0355 (s - dark) DN^2): the whole-strip print's balance must not
+    move with it. Holder metal reads a few DN above dark; a metal test
+    inside the noise moved the highlight, the print 18-30 levels per
+    channel. Left: the pixels' own noise, ~0 on average."""
+    np = pytest.importorskip("numpy")
+    raw = np.fromfile(REAL_PREVIEW.with_suffix(".raw"), "<u2")
+    raw = raw.reshape(-1, 3).astype(np.float64)
+    cal = np.fromfile(str(REAL_PREVIEW) + ".raw.cal", "<u2")
+    meta = Path(str(REAL_PREVIEW) + ".raw.txt").read_text()
+    px = int(re.search(r"^px=(\d+)$", meta, re.M).group(1))
+    # the dark lines: the .cal's first 100 (of 250)
+    dark = cal.reshape(-1, px, 3)[:100].mean(axis=(0, 1))
+    sigma = np.sqrt(9 + 0.0355 * np.clip(raw - dark, 0, None))
+    want = strip_print(tools[1], REAL_PREVIEW, tmp_path)
+    for seed in (1, 2):
+        d = tmp_path / ("noise%d" % seed)
+        d.mkdir()
+        for ext in (".raw.cal", ".raw.faul", ".raw.txt", ".job"):
+            shutil.copy(str(REAL_PREVIEW) + ext, d / ("neg" + ext))
+        noise = np.random.default_rng(seed).normal(size=raw.shape)
+        noisy = raw + noise * sigma
+        np.clip(np.round(noisy), 0, 65535).astype("<u2").tofile(d / "neg.raw")
+        got = strip_print(tools[1], d / "neg", d)
+        shift = (got[..., :3].astype(int) - want[..., :3]).reshape(-1, 3)
+        shift = shift.mean(axis=0)
+        assert (abs(shift) <= 1.0).all(), (seed, shift)
+
+
 def quick_run(cli, pv, d, wins, chunk):
     """ftweb_cli --quick: the preview streamed, then the windows' frames
     written while their lines are fed chunk at a time -> (out dir,
@@ -629,7 +724,7 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_frame_add", "ftw_frame_split", "ftw_frame_merge",
                  "ftw_frames_set", "ftw_frames_redetect", "ftw_jpeg_begin",
                  "ftw_jpeg_lines", "ftw_jpeg_end", "ftw_jpeg_abort",
-                 "memory"):
+                 "ftw_decode_table", "ftw_dark_offsets", "memory"):
         assert name in exports
     assert wasm[0].stat().st_size < 400_000       # light: ~200 KB
 

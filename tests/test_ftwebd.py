@@ -13,6 +13,7 @@ the page's files and the strip files' checks, as before."""
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -630,6 +631,70 @@ def test_data_no_scan_files_after_preview_and_share(binary, tmp_path):
         no_scan_files(s)
         assert sorted(p.name for p in (s.cwd / "strips" / "a").iterdir()) \
             == []
+    finally:
+        s.close()
+
+
+def sqrt1(sample, offset=0):
+    """the spec's sqrt1 code of one sample above its channel's dark
+    offset (notes/specs/2026-11-17-preview-8bit-design.md), computed
+    here: not libft's table"""
+    above = min(max(sample - offset, 0), 16383)
+    return min(255, math.floor(255 * math.sqrt(above / 16383) + 0.5))
+
+
+def dark_offsets(cal):
+    """the dark offsets (R, G, B) from a scan's CAL lines, computed here:
+    per channel the lowest sample of the first 100 lines minus 8, floored
+    at 0; no lines: 0"""
+    lowest = [None] * 3
+    for line in cal[:100]:
+        v = struct.unpack("<%dH" % (len(line) // 2), line)
+        for c in range(3):
+            m = min(v[c::3])
+            lowest[c] = m if lowest[c] is None else min(lowest[c], m)
+    return [max(m - 8, 0) if m is not None else 0 for m in lowest]
+
+
+def test_preview_image_lines_are_sqrt1(binary, tmp_path):
+    """the preview task's IMAGE lines go out one byte a sample (666 px x 3
+    = 1998 B), each sample's sqrt1 code above its channel's dark offset
+    (from the CAL lines that came before), samples above 14 bits as the
+    top code; its HEADER says bits=8, encoding=sqrt1; CAL and FAUL stay
+    16-bit; a share window's lines stay 16-bit (bits=16, linear)"""
+    per_line = 666 * 3
+    # five lines over the whole 14-bit range, two samples far above it
+    # (above 16383 + the dark offset: the top code)
+    samples = [(i * 37) % 16384 for i in range(5 * per_line)]
+    samples[3], samples[4] = 40000, 65535
+    image = tmp_path / "image.bin"
+    image.write_bytes(struct.pack("<%dH" % len(samples), *samples))
+    s = data_server(binary, tmp_path, env={"FTIO_FAKE_IMAGE": str(image)})
+    try:
+        pv = s.add(preview(then="wait"))
+        sc = scans(sock_all(s, pv))[0]
+        assert s.wait(pv)["state"] == "done"
+        h = sc["header"]
+        assert (h["preset"], h["px"], h["blklen"], h["bits"],
+                h["encoding"]) == ("preview", "666", "3996", "8", "sqrt1")
+        assert len(sc["image"]) == 4795
+        assert all(len(l) == 1998 for l in sc["image"])
+        offsets = dark_offsets(sc["cal"])
+        # the fake's dark lines are not 0: the offsets do something
+        assert any(offsets), offsets
+        want = [bytes(sqrt1(v, offsets[i % 3]) for i, v in
+                      enumerate(samples[k * per_line:(k + 1) * per_line]))
+                for k in range(5)]
+        # each line one of the file's five, encoded; all five come round
+        assert all(l in want for l in sc["image"])
+        assert {want.index(l) for l in sc["image"]} == set(range(5))
+        assert want[0][3:5] == b"\xff\xff"
+        assert all(len(l) == 3996 for l in sc["cal"])
+        assert len(sc["cal"]) == 250 and len(sc["faul"]) == 318
+        sh = s.add(share())
+        hs = scans(sock_all(s, sh))[0]["header"]
+        assert s.wait(sh)["state"] == "done"
+        assert (hs["bits"], hs["encoding"]) == ("16", "linear")
     finally:
         s.close()
 

@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "ft_calib.h"
+#include "ft_companding.h"
 #include "ft_develop.h"
 #include "ft_dmax.h"
 #include "ft_dmax_cal.h"
@@ -3767,4 +3768,43 @@ int ftw_archive_tasks(ftw* w, const char* strip, const char* film,
     none++;
   }
   return rc ? rc : outf(w, "]}");
+}
+
+int ftw_decode_table(ftw* w, const char* encoding) {
+  const uint16_t* table = ft_find_decode_table(encoding);
+  int code;
+  if(!table) return fail(w, "decode table: unknown encoding");
+  out_reset(w);
+  if(out_room(w, FT_COMPANDING_CODES * 2)) return fail(w, "out of memory");
+  for(code = 0; code < FT_COMPANDING_CODES; code++) {
+    /* little-endian: the low 8 bits first, then the high 8 */
+    w->out[2 * code] = (unsigned char)(table[code] & 0xff);
+    w->out[2 * code + 1] = (unsigned char)(table[code] >> 8);
+  }
+  w->nout = FT_COMPANDING_CODES * 2;
+  return 0;
+}
+
+int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
+                     int samples_per_line) {
+  ft_companding_dark dark;
+  uint16_t offsets[FT_COMPANDING_CHANNELS];
+  size_t line, at;
+  int c;
+  if(samples_per_line <= 0 || samples_per_line % FT_COMPANDING_CHANNELS)
+    return fail(w, "dark offsets: bad samples per line");
+  line = (size_t)samples_per_line * 2;
+  ft_companding_dark_begin(&dark);
+  for(at = 0; cal && at + line <= n; at += line)
+    ft_companding_dark_take_line(&dark, cal + at, (uint32_t)samples_per_line);
+  ft_companding_dark_offsets(&dark, offsets);
+  out_reset(w);
+  if(out_room(w, FT_COMPANDING_CHANNELS * 2)) return fail(w, "out of memory");
+  for(c = 0; c < FT_COMPANDING_CHANNELS; c++) {
+    /* little-endian: the low 8 bits first, then the high 8 */
+    w->out[2 * c] = (unsigned char)(offsets[c] & 0xff);
+    w->out[2 * c + 1] = (unsigned char)(offsets[c] >> 8);
+  }
+  w->nout = FT_COMPANDING_CHANNELS * 2;
+  return 0;
 }

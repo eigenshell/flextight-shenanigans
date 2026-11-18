@@ -397,4 +397,19 @@ int ftw_archive_sweeps(ftw* w, const char* strip, const char* film,
 int ftw_archive_tasks(ftw* w, const char* strip, const char* film,
                       const char* connection, const int* frames, int n);
 
+/* the stream encodings (a HEADER's encoding=, libft's ft_companding.h).
+ * ftw_decode_table: the encoding's decode table -> out: 256 samples, 2
+ * bytes each little-endian, indexed by code (the page widens an 8-bit
+ * preview line with it). 0, or -1: an encoding libft does not know.
+ * ftw_dark_offsets: the scan's CAL lines (n bytes, whole lines of
+ * samples_per_line 16-bit samples, in order; partial last line ignored)
+ * -> out: the dark offsets (R, G, B), 3 x 2 bytes little-endian, as
+ * Sancho encodes with them (ft_companding_dark_*: the first 100 lines'
+ * lowest sample per channel minus 8; none: 0). Widen an 8-bit sample s
+ * of channel c as offset[c] + table[s]. 0, or -1: samples_per_line not
+ * a positive multiple of 3. */
+int ftw_decode_table(ftw* w, const char* encoding);
+int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
+                     int samples_per_line);
+
 #endif

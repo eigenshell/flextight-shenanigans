@@ -235,6 +235,14 @@ const ops = {
   },
   streamFeed: raw => withPut([raw], p => (ok(X.ftw_stream_feed(w, p, raw.length)), JSON.parse(text()))),
   streamEnd: () => (ok(X.ftw_stream_end(w)), JSON.parse(text())),
+  // a stream encoding's decode table (a HEADER's encoding=, e.g. "sqrt1"):
+  // 256 samples, 2 bytes each little-endian, indexed by code
+  decodeTable: name => withPut([name], p => (ok(X.ftw_decode_table(w, p)), out())),
+  // the CAL lines' dark offsets (bytes, whole lines of perLine 16-bit
+  // samples): 3 samples R, G, B, 2 bytes each little-endian; an 8-bit
+  // sample s of channel c widens to offset[c] + table[s]
+  darkOffsets: (cal, perLine) =>
+    withPut([cal], p => (ok(X.ftw_dark_offsets(w, p, cal.length, perLine)), out())),
   // a job the page wrote (strip.job): its windows onto the stream's frames
   streamWindows: t => withPut([t], p => ok(X.ftw_stream_windows(w, p, enc.encode(t).length))),
   // the plan's windows as the queue's tasks (kind share|archive; the

@@ -35,15 +35,20 @@
  * floor (4.4 D and beyond in all channels) are metal. */
 #define OPAQUE_TRANSMITTANCE 1e-4
 #define SLIDE_OPAQUE_TRANSMITTANCE 3.98107e-5
-/* Holder metal reads T ~ 0.001 +- 0.0005 per pixel, far above the block-
- * mean limit. A metal block (or a block with a metal column at an edge)
- * almost always has >= 4 of its 16 pixels at T <= 0.002 in all three
- * channels; film up to ~2.6 D almost never does (noise would have to dip
- * 2 sigma in three channels at once, four times). Beyond ~2.8 D film and
- * metal look the same to the scanner: no estimate can tell them apart. */
-#define METAL_TRANSMITTANCE 0.002
-#define METAL_MIN_PIXELS 4
-/* the pixel metal test switched off */
+/* Holder metal reads T ~ 0.0012-0.002 as a 4x4 block mean, a little
+ * more by the frame's edge (flare), and more with noise: the flat-field
+ * clips T at 0, which lifts a mean a few DN above dark. A block (mean) at
+ * or below this in all three channels is metal, and so is every block
+ * next to one (its 8 neighbours, one block away): a block on a metal edge
+ * is a mix, and the edge's ringing from the resize makes it read 2.3-2.6
+ * D, denser than film. The test is on block means (the noise / 4), not
+ * pixels: a pixel test near the metal's level flips with the noise and
+ * moves the highlight (measured on a 525 ppi preview: whole-strip prints
+ * 17-20 8-bit levels apart with the CCD's own noise added). Film up to
+ * 2.6 D stays film (away from metal); beyond ~2.8 D film and metal look
+ * the same to the scanner: no estimate can tell them apart. */
+#define METAL_TRANSMITTANCE 0.0025
+/* the metal test switched off */
 #define NO_METAL_TEST (-1.0)
 #define CLEAR_TRANSMITTANCE 0.9
 /* the clear test switched off */
@@ -57,8 +62,8 @@
 typedef struct not_film_limits {
   /* a block mean this dense in every channel is not film */
   double opaque_transmittance;
-  /* pixels at or below this in every channel count as metal; negative:
-   * no test */
+  /* a block mean at or below this in every channel is metal, and so are
+   * its neighbours; negative: no test */
   double metal_transmittance;
   /* a pixel above this in every channel is open beam */
   double clear_transmittance;
@@ -67,15 +72,12 @@ typedef struct not_film_limits {
 /* The block means of transmittance for the BLOCK x BLOCK block at x, y:
  * dense highlights are a few DN above dark and one pixel's density is
  * mostly noise there. Floored (also NaN) so logs are finite.
- * Returns true when the block is not film: it has a non-finite value,
- * >= METAL_MIN_PIXELS pixels at T <= metal in all three channels (holder
- * metal, also the edge of one), or any pixel above clear in all three (a
- * hole, the open beam): a block that straddles such an edge is a mix,
- * not the highlight or the base. */
+ * Returns true when the block is not film: it has a non-finite value or
+ * any pixel above clear in all three (a hole, the open beam): a block
+ * that straddles such an edge is a mix, not the highlight or the base. */
 static bool measure_block(const ft_image* image, uint32_t x, uint32_t y,
                           const not_film_limits* limits, double means[3]) {
   bool is_bad = false;
-  uint32_t dark_count = 0;
   means[0] = 0;
   means[1] = 0;
   means[2] = 0;
@@ -87,15 +89,11 @@ static bool measure_block(const ft_image* image, uint32_t x, uint32_t y,
         means[channel] += pixel[channel];
       }
       double clear = limits->clear_transmittance;
-      double metal = limits->metal_transmittance;
       if(isfinite(pixel[0]) == false ||
          isfinite(pixel[1]) == false ||
          isfinite(pixel[2]) == false ||
          (pixel[0] > clear && pixel[1] > clear && pixel[2] > clear)) {
         is_bad = true;
-      }
-      if(pixel[0] <= metal && pixel[1] <= metal && pixel[2] <= metal) {
-        dark_count++;
       }
     }
   }
@@ -105,7 +103,44 @@ static bool measure_block(const ft_image* image, uint32_t x, uint32_t y,
       means[channel] = FT_TRANSMITTANCE_FLOOR;
     }
   }
-  return is_bad || dark_count >= METAL_MIN_PIXELS;
+  return is_bad;
+}
+
+/* Is the block at x, y metal or next to metal: its own mean or one of its
+ * 8 neighbours' (BLOCK away, moved inside the image at its edges) at or
+ * below metal in all three channels? A non-finite mean is not metal
+ * (measure_block rejects the block itself). */
+static bool is_near_metal(const ft_image* image, uint32_t x, uint32_t y,
+                          double metal) {
+  if(metal < 0) return false;
+  for(int32_t step_y = -1; step_y <= 1; step_y++) {
+    for(int32_t step_x = -1; step_x <= 1; step_x++) {
+      int64_t left = (int64_t)x + step_x * BLOCK;
+      int64_t top = (int64_t)y + step_y * BLOCK;
+      int64_t last_left = (int64_t)image->width - BLOCK;
+      int64_t last_top = (int64_t)image->height - BLOCK;
+      if(left < 0) left = 0;
+      if(left > last_left) left = last_left;
+      if(top < 0) top = 0;
+      if(top > last_top) top = last_top;
+      double sums[3] = {0, 0, 0};
+      for(uint32_t row = 0; row < BLOCK; row++) {
+        const float* pixel =
+          image->pixels +
+          3 * ((size_t)(top + row) * image->width + (size_t)left);
+        for(uint32_t column = 0; column < BLOCK; column++) {
+          sums[0] += pixel[3 * column];
+          sums[1] += pixel[3 * column + 1];
+          sums[2] += pixel[3 * column + 2];
+        }
+      }
+      double limit = metal * BLOCK * BLOCK;
+      if(sums[0] <= limit && sums[1] <= limit && sums[2] <= limit) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /* is the block's mean not film either (the same test on the means)? */
@@ -151,7 +186,8 @@ typedef struct histogram_request {
 
 /* The histogram of block densities over every frame, 2 % in from each
  * edge, strided so that at most MAX_SAMPLES pixels are read in all.
- * Blocks that are not film are left out. With a selection: only where
+ * Blocks that are not film are left out, metal and its neighbours last
+ * (the costliest test). With a selection: only where
  * the block's density of the selection channel is >= minimum, measuring
  * the block 2 x BLOCK to its right: the same scene (highlights are
  * areas), but independent noise and grain (dye clouds of 10-30 um span a
@@ -171,6 +207,7 @@ static uint64_t count_histogram(const ft_image* const* images,
   if(step < BLOCK) step = BLOCK;
   memset(histogram, 0, HISTOGRAM_BINS * sizeof *histogram);
   bool is_selecting = request->selection != NO_SELECTION;
+  double metal = request->limits.metal_transmittance;
   /* a selected block reads its neighbour two blocks to the right too */
   uint32_t blocks_wide = is_selecting ? 3 : 1;
   uint64_t total = 0;
@@ -191,7 +228,8 @@ static uint64_t count_histogram(const ft_image* const* images,
         if(is_selecting) {
           uint32_t selection = (uint32_t)request->selection;
           if(get_density(means, selection, request->weights) <
-             request->minimum) {
+               request->minimum ||
+             is_near_metal(image, x, y, metal)) {
             continue;
           }
           /* a neighbour in other scene content: skip it. The margin is
@@ -199,9 +237,12 @@ static uint64_t count_histogram(const ft_image* const* images,
           if(measure_block(image, x + 2 * BLOCK, y, &request->limits, means) ||
              is_mean_not_film(means, &request->limits) ||
              get_density(means, selection, request->weights) <
-               request->minimum - SAME_AREA_DENSITY) {
+               request->minimum - SAME_AREA_DENSITY ||
+             is_near_metal(image, x + 2 * BLOCK, y, metal)) {
             continue;
           }
+        } else if(is_near_metal(image, x, y, metal)) {
+          continue;
         }
         double bin = (get_density(means, request->channel, request->weights) -
                       HISTOGRAM_FIRST_DENSITY) /

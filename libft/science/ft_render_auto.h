@@ -4,12 +4,13 @@
  * overridden. Statistics come from the developed frame(s), 2 % in from
  * each edge, as histograms of 4x4 block densities (0.001 D bins), reading
  * at most ~4 M sampled pixels, so no allocation. Blocks that are not film
- * are skipped: holder metal (a block mean at 4 D, or >= 4 of its 16 pixels
- * at T <= 0.002 in every channel, which also catches a block on a metal
- * edge; the slide base only skips the T floor), blocks with a non-finite
- * value and, for the film base, any clear pixel (open beam, T > 0.9 in
- * every channel). Limit: film denser than ~2.8 D looks like metal to the
- * scanner and cannot be told apart.
+ * are skipped: holder metal (a block mean at 4 D, or at T <= 0.0025 in
+ * every channel, and the 8 blocks around such a block, which catches a
+ * block on a metal edge; the slide base only skips the T floor), blocks
+ * with a non-finite value and, for the film base, any clear pixel (open
+ * beam, T > 0.9 in every channel). Limit: film denser than ~2.6 D (and
+ * film next to it) is taken for metal; beyond ~2.8 D the scanner cannot
+ * tell them apart.
  * Several frames pool their statistics (one setting for a roll). The film
  * base normally comes from the preview (ft_layout's base_transmittance,
  * job key film_base); ft_estimate_base_from_frames is the fallback when a scan

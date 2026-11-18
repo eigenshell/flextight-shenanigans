@@ -26,6 +26,7 @@
 #include <unistd.h>
 #endif
 
+#include "ft_companding.h"
 #include "ft_endian.h"
 #include "ft_preview.h"
 #include "ft_progress.h"
@@ -56,6 +57,11 @@
 #define RECORD_TEXT_MAX 512
 /* the records before a scan's first IMAGE: HEADER, FAUL, the CAL lines */
 #define RECORDS_BEFORE_IMAGE (2 + SC_RUN_CALIBRATION_LINES)
+/* a preview IMAGE line as it goes out at its longest: one byte a sample
+ * (sqrt1), the standard preview's px x RGB */
+#define COMPANDED_LINE_MAX (FT_PREVIEW_PIXEL_COUNT * 3)
+/* the HEADER's encoding= of 16-bit lines, sent as the scanner gave them */
+#define ENCODING_LINEAR "linear"
 
 static outputs_config g_config;
 
@@ -81,9 +87,22 @@ typedef struct scan_stream {
   bool is_broken;
   /* the first IMAGE record's index (the HEADER's image_base) */
   int64_t image_base;
+  /* its IMAGE lines go out as sqrt1 codes, one byte a sample (the
+   * preview task's: notes/specs/2026-11-17-preview-8bit-design.md) */
+  bool is_companded;
+  /* the companded scan's dark offsets being found from its CAL lines
+   * (ft_companding.h): both ends derive them from the same lines */
+  ft_companding_dark dark;
+  /* the dark offsets the IMAGE lines are encoded with (R, G, B), set at
+   * the first IMAGE line */
+  uint16_t dark_offsets[FT_COMPANDING_CHANNELS];
+  /* dark_offsets are set (the first IMAGE line came) */
+  bool has_offsets;
 } scan_stream;
 
 static scan_stream g_stream;
+/* the preview line being sent, encoded (the executor's alone) */
+static uint8_t g_companded_line[COMPANDED_LINE_MAX];
 
 /* An archive task's file line: the target's path, or the local DNG */
 static char g_file[OUTPUTS_PATH_MAX];
@@ -260,8 +279,8 @@ static int32_t push_text(scan_stream* stream, sc_data_type type,
 }
 
 /* the HEADER: the scan's geometry from the descriptor as it goes out
- * (ft's .raw.txt keys; lines: the image lines expected) and the index
- * of its first IMAGE */
+ * (ft's .raw.txt keys; lines: the image lines expected), how its IMAGE
+ * lines are encoded (bits, encoding) and the index of its first IMAGE */
 static int32_t begin_scan(void* context, const uint8_t* descriptor,
                           const sc_scan_result* r) {
   scan_stream* stream = context;
@@ -271,12 +290,16 @@ static int32_t begin_scan(void* context, const uint8_t* descriptor,
     stream->is_broken = true;
     return -1;
   }
+  uint32_t bits = stream->is_companded ? 8 : 16;
+  const char* encoding =
+    stream->is_companded ? FT_COMPANDING_SQRT1 : ENCODING_LINEAR;
   char text[RECORD_TEXT_MAX];
   snprintf(text, sizeof text,
            "crop=%" PRIu32 "\npreset=%s\nppi=%" PRIu32 "\npx=%" PRIu32
            "\nx=%" PRIu32 "\nlines=%" PRId64 "\ny=%" PRIu32
            "\nbin=%u\nblklen=%u\ncal_lines=%d\nccd=%" PRIu32 "\noptic=%" PRIu32
-           "\nlamp=%u\nimage_base=%" PRId64 "\n",
+           "\nlamp=%u\nbits=%" PRIu32 "\nencoding=%s"
+           "\nimage_base=%" PRId64 "\n",
            stream->crop, stream->preset, r->resolution / 10000, r->pixels,
            ft_read_big_endian32(descriptor, DESCRIPTOR_X), r->wanted_lines,
            ft_read_big_endian32(descriptor, DESCRIPTOR_Y),
@@ -284,7 +307,8 @@ static int32_t begin_scan(void* context, const uint8_t* descriptor,
            SC_RUN_CALIBRATION_LINES,
            ft_read_big_endian32(descriptor, FT_DESCRIPTOR_CCD_OFFSET),
            ft_read_big_endian32(descriptor, FT_DESCRIPTOR_LENS_OFFSET),
-           descriptor[DESCRIPTOR_LAMP], at + RECORDS_BEFORE_IMAGE);
+           descriptor[DESCRIPTOR_LAMP], bits, encoding,
+           at + RECORDS_BEFORE_IMAGE);
   stream->image_base = at + RECORDS_BEFORE_IMAGE;
   return push_text(stream, SC_DATA_HEADER, text);
 }
@@ -308,9 +332,15 @@ static int32_t begin_calibration(void* context) {
   return stream->is_broken ? -1 : 0;
 }
 
+/* a CAL line into the ring; a companded scan's also feeds its dark
+ * offsets */
 static int32_t take_calibration_line(void* context, const uint8_t* line,
                                      uint32_t length) {
-  return push(context, SC_DATA_CAL, line, length) != 0 ? 1 : 0;
+  scan_stream* stream = context;
+  if(stream->is_companded) {
+    ft_companding_dark_take_line(&stream->dark, line, length / 2);
+  }
+  return push(stream, SC_DATA_CAL, line, length) != 0 ? 1 : 0;
 }
 
 /* the calibration's end and ft's start_detail without a detailed pass:
@@ -332,9 +362,33 @@ static int32_t begin_image(void* context, int64_t lines,
   return stream->is_broken ? -1 : 0;
 }
 
+/* An image line into the ring: as the scanner gave it, or (the preview)
+ * each 2-byte sample as its 1-byte sqrt1 code above its channel's dark
+ * offset */
 static int32_t take_image_line(void* context, const uint8_t* line,
                                uint32_t length) {
-  return push(context, SC_DATA_IMAGE, line, length) != 0 ? 1 : 0;
+  scan_stream* stream = context;
+  if(stream->is_companded == false) {
+    return push(stream, SC_DATA_IMAGE, line, length) != 0 ? 1 : 0;
+  }
+  uint32_t sample_count = length / 2;
+  if(length % 2 != 0 || sample_count > sizeof g_companded_line) {
+    fprintf(stderr,
+            "ftwebd: task %" PRIu32 ": a %" PRIu32
+            " B preview line does not fit the encoder\n",
+            stream->id, length);
+    stream->is_broken = true;
+    return 1;
+  }
+  /* the CAL lines all came before: the offsets are final */
+  if(stream->has_offsets == false) {
+    ft_companding_dark_offsets(&stream->dark, stream->dark_offsets);
+    stream->has_offsets = true;
+  }
+  ft_encode_sqrt1(line, sample_count, stream->dark_offsets, g_companded_line);
+  return push(stream, SC_DATA_IMAGE, g_companded_line, sample_count) != 0
+           ? 1
+           : 0;
 }
 
 /* The scan's waits on a full ring (the page read too slowly), for
@@ -621,6 +675,9 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
   g_stream.id = id;
   g_stream.crop = crop;
   g_stream.preset = preset_name(task);
+  /* only the preview task's lines go out 8-bit (spec rule 1) */
+  g_stream.is_companded = task->kind == SC_TASK_PREVIEW;
+  ft_companding_dark_begin(&g_stream.dark);
   g_current_id = id;
   if(sc_data_begin(&g_data, id, g_config.abort) != 0) {
     g_current_id = 0;

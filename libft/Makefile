@@ -13,7 +13,7 @@ SRC = $(CORE) $(CODEC) $(SCIENCE) $(PLAN)
 OBJ = $(SRC:.c=.o)
 ARCHIVES = libft.a libft_core.a libft_codec.a libft_science.a libft_plan.a \
   libft_scanner.a
-TESTS = test/test_ft test/test_geom test/test_focus test/test_calib test/test_job test/test_png test/test_detect test/test_preview test/test_plan test/test_dmax test/test_dmax_cal test/test_maint test/test_upload test/test_develop test/test_curve test/test_render test/test_render_auto test/test_tiff test/test_density test/test_stream test/test_dplan test/test_detail test/test_share test/test_share_cut test/test_dng test/test_output test/test_icc test/test_resize test/test_jpeg test/test_jpeg_stream test/test_icc_linear test/test_atrous test/test_noise_model test/test_nr test/test_sharpen test/test_look test/test_print test/test_frontier test/test_lut3d test/test_emulsion test/test_print_file test/test_progress test/test_jpeg_ref test/test_zip test/test_share_print test/test_stream_detect test/test_ring test/test_job_window test/test_detail_job test/test_share_job test/test_sharpness test/test_version test/test_text test/test_stats test/test_focusmap test/test_focus_check test/test_edgeband
+TESTS = test/test_ft test/test_geom test/test_focus test/test_calib test/test_job test/test_png test/test_detect test/test_preview test/test_plan test/test_dmax test/test_dmax_cal test/test_maint test/test_upload test/test_develop test/test_curve test/test_render test/test_render_auto test/test_tiff test/test_density test/test_stream test/test_dplan test/test_detail test/test_share test/test_share_cut test/test_dng test/test_output test/test_icc test/test_resize test/test_jpeg test/test_jpeg_stream test/test_icc_linear test/test_atrous test/test_noise_model test/test_nr test/test_sharpen test/test_look test/test_print test/test_frontier test/test_lut3d test/test_emulsion test/test_print_file test/test_progress test/test_jpeg_ref test/test_zip test/test_share_print test/test_stream_detect test/test_ring test/test_job_window test/test_detail_job test/test_share_job test/test_sharpness test/test_version test/test_text test/test_stats test/test_focusmap test/test_focus_check test/test_edgeband test/test_companding
 # lcms2 is a test oracle only: libft itself never links it
 LCMS_LIBS ?= $(shell pkg-config --libs lcms2 2>/dev/null || echo -llcms2)
 # libjpeg-turbo is a test oracle only (test_jpeg, test_jpeg_ref): libft's
@@ -110,13 +110,23 @@ layering:
 test: check purity purity-web purity-scanner layering
 
 clean:
-	rm -f $(OBJ) $(OBJ:.o=.d) $(ARCHIVES) $(TESTS) test/png_dump test/window_dump test/strip_raw test/stream_dump test/web/*.o \
+	rm -f $(OBJ) $(OBJ:.o=.d) $(ARCHIVES) $(TESTS) test/png_dump test/window_dump test/strip_raw test/stream_dump test/companding_gen test/web/*.o \
 	    test/scanner/*.o
 
 # the emulsions' 3D tables (libft/emulsions/README.md): needs Python 3;
 # the generated header is committed
 luts:
 	python3 ../tools/cube2c.py emulsions science/ft_emulsion_luts.h
+
+# the sqrt1 tables (core/ft_companding_table.h, ft_companding.h): made
+# by test/companding_gen; the generated header is committed. Run after
+# changing the generator.
+companding: test/companding_gen
+	./test/companding_gen > core/ft_companding_table.h.new
+	mv core/ft_companding_table.h.new core/ft_companding_table.h
+
+test/companding_gen: test/companding_gen.c core/ft_companding.h
+	$(CC) $(CFLAGS) -o $@ test/companding_gen.c -lm
 
 test/web/%.o: test/web/%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -148,7 +158,7 @@ purity-scanner: $(SCANNER) test/scanner/scanner_bad.o
 	    { echo "purity-scanner: the check did not reject $$symbol"; exit 1; }; \
 	done
 
-.PHONY: all tests check test layering clean purity purity-web purity-scanner luts
+.PHONY: all tests check test layering clean purity purity-web purity-scanner luts companding
 
 # the header dependencies -MMD wrote (none yet on a first build: then
 # every object is missing and gets built anyway)

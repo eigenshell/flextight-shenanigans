@@ -345,16 +345,38 @@ function sdWorker() {
 // p, b, n} (n lines in b: the page's to move), {ev: "end"} or {ev: "fail",
 // m}; td.part(k) the part (k 0 the window) once whole, else null;
 // td.done true once END came. A part: {crop, head (its .txt), kv, lines,
-// cal(), faul, raw, n, len}
+// cal(), faul, raw, n, len, table, offs}
+// (table: an 8-bit part's decode table, else null; offs: its dark
+// offsets R, G, B from its CAL lines, set at its first IMAGE; raw is
+// always 16-bit)
 function sdPage() {
   const IO = new Worker("stream.js"),
     byName = new Map(),
     byK = new Map(),
     dec = new TextDecoder();
   let kn = 0;
-  IO.onmessage = (e) => {
-    const td = byK.get(e.data.k);
-    if (td) td.msg(e.data);
+  // the stream encodings' decode tables (a HEADER's encoding=), from the
+  // engine: libft's ft_companding, the table Sancho encodes with. Every
+  // message waits for them; then's on one promise run in the order they
+  // were added, so the records keep their order
+  const tables = {},
+    tablesReady = ft("decodeTable", "sqrt1")
+      .then((b) => (tables.sqrt1 = new Uint16Array(b.buffer, b.byteOffset, 256)))
+      .catch((e) => console.error("decode table sqrt1: " + e.message));
+  IO.onmessage = (e) =>
+    tablesReady.then(() => {
+      const td = byK.get(e.data.k);
+      if (td) td.msg(e.data);
+    });
+  // an 8-bit image chunk (HEADER bits=8) back to 16-bit samples, as the
+  // scanner sent them (a Uint16Array is little-endian in every browser):
+  // its channel's dark offset + the table's sample. A record holds whole
+  // lines of px x R, G, B, so sample i is channel i % 3
+  const widen = (b, table, offs) => {
+    const o = new Uint16Array(b.length);
+    for (let i = 0, c = 0; i < b.length; i++, c = c === 2 ? 0 : c + 1)
+      o[i] = Math.min(65535, offs[c] + table[b[i]]);
+    return new Uint8Array(o.buffer);
   };
   const kvOf = (t) => {
     const o = {};
@@ -395,6 +417,9 @@ function sdPage() {
       this.out = 0;
       this.cancelled = 0;
       this.done = new Promise((y) => (this.y = y));
+      // messages held while a part's dark offsets come from the engine
+      // (replayed in order after), else null
+      this.hold = null;
     }
     emit(ev) {
       for (const f of this.ls) this.q = this.q.then(() => f(ev)).catch((e) =>
@@ -431,8 +456,21 @@ function sdPage() {
     }
     msg(d) {
       if (this.state === "done") return;
-      if (d.recs) for (const r of d.recs) this.rec(r);
-      else if (d.ev === "missing") this.fin(0, SD_MISSING);
+      if (this.hold) return void this.hold.push(d);
+      if (d.recs) {
+        for (let i = 0; i < d.recs.length; i++) {
+          // a record that waits on the engine: it and all after held
+          const wait = this.rec(d.recs[i]);
+          if (!wait) continue;
+          this.hold = [{ recs: d.recs.slice(i) }];
+          wait.then(() => {
+            const h = this.hold;
+            this.hold = null;
+            for (const x of h) this.msg(x);
+          });
+          return;
+        }
+      } else if (d.ev === "missing") this.fin(0, SD_MISSING);
       else if (d.ev === "gone")
         this.fin(0, Object.keys(this.parts).length ? SD_TORN : SD_MISSING);
       else if (d.ev === "err") this.fin(0, "scan data: " + d.m);
@@ -470,7 +508,17 @@ function sdPage() {
             n: 0,
             len: 0,
             whole: 0,
+            table: null,
+            offs: null,
           };
+        // an 8-bit part (bits=8: the preview) needs its decode table; no
+        // bits= (a file from before) or bits=16 is as it came
+        if (kv.bits === "8") {
+          p.table = tables[kv.encoding] || null;
+          if (!p.table)
+            return this.fin(0, "scan data: no decoder for encoding=" + kv.encoding);
+        } else if (kv.bits && kv.bits !== "16")
+          return this.fin(0, "scan data: bits=" + kv.bits);
         if (this.p) this.seal(this.p);
         this.parts[p.crop] = p;
         this.p = p;
@@ -494,7 +542,12 @@ function sdPage() {
         p.calc = null;
       } else if (r.t === REC.FAUL) p.faul = b;
       else if (r.t === REC.IMAGE) {
-        const len = b.length / r.n,
+        // an 8-bit part's first IMAGE: its CAL lines (all came before)
+        // give the dark offsets first; this record waits for them
+        if (p.table && !p.offs) return this.offsetsOf(p);
+        // 8-bit lines widened first: from here on every line is 16-bit
+        const img = p.table ? widen(b, p.table, p.offs) : b,
+          len = img.length / r.n,
           need = (p.n + r.n) * len;
         p.len = len;
         // a window nobody here reads (keep false): counted, not kept
@@ -509,11 +562,20 @@ function sdPage() {
           if (p.raw) g.set(p.raw.subarray(0, p.n * len));
           p.raw = g;
         }
-        p.raw.set(b, p.n * len);
+        p.raw.set(img, p.n * len);
         p.n += r.n;
-        this.emit({ ev: "lines", p, b, n: r.n });
+        this.emit({ ev: "lines", p, b: img, n: r.n });
         if (p.lines && p.n >= p.lines) this.seal(p);
       }
+    }
+    // an 8-bit part's dark offsets from its CAL lines (the engine's,
+    // libft's ft_companding_dark, as Sancho encodes with them) -> a
+    // promise, settled once p.offs is set or the data failed
+    offsetsOf(p) {
+      const cal = p.cal() || new Uint8Array(0);
+      return ft("darkOffsets", cal, +(p.kv.px || 0) * 3)
+        .then((b) => (p.offs = new Uint16Array(b.buffer, b.byteOffset, 3)))
+        .catch((e) => this.fin(0, "scan data: dark offsets: " + e.message));
     }
     fin(ok, why) {
       if (this.state === "done") return;

@@ -58,6 +58,7 @@ libft/test/png_dump
 libft/test/window_dump
 libft/test/strip_raw
 libft/test/stream_dump
+libft/test/companding_gen
 libft/test/web/*.o
 libft/test/scanner/*.o
 

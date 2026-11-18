@@ -1544,6 +1544,13 @@ def test_page_stream_replays(built, tmp_path):
     # the reload went on from the records it held (OPFS), none twice
     rs = check_stream_once(out, "pvRecs", out["pvId"])
     assert out["linesEnd"] == 4795 == sum(1 for t, _, _ in rs if t == 4)
+    # the preview came 8-bit (sqrt1) and was widened here: its HEADER
+    # says so, its IMAGE records are 666 px x 3 x 1 B; the CAL lines stay
+    # 16-bit; the six frames below were found through the widening
+    head = next(b for t, _, b in rs if t == 1).decode()
+    assert "\nbits=8\n" in head and "\nencoding=sqrt1\n" in head, head
+    assert {len(b) for t, _, b in rs if t == 4} == {1998}
+    assert {len(b) for t, _, b in rs if t == 2} == {3996}
     # pulled on from the reload's count, not from the start again
     gets = [int(m.group(2)) for m in map(DATA.match, out["heads"])
             if m and m.group(1) == str(out["pvId"])]
