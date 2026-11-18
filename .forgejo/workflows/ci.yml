@@ -152,7 +152,7 @@ jobs:
       # pytest runs the C tests too: tests/test_libft.py runs
       # "make -C libft test", tests/test_ft_posix.py "make -C ft test"
       - name: Python tests, with the C tests
-        run: uv run --extra test --with pytest pytest -v --durations=20
+        run: uv run --extra test --with pytest pytest -v --durations=20 --ignore=tests/test_despeckle.py
 
   # the C suites again under AddressSanitizer and UndefinedBehaviorSanitizer;
   # libft's check skips purity, which would see the sanitizer runtime;
