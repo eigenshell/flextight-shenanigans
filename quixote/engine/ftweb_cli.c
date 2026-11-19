@@ -40,6 +40,17 @@
  * when it has its rows: outdir/quick_frameNN.jpg and .jpg.txt; one line
  * per frame, "quick NN: <pieces> <bytes>".
  *
+ *   ftweb_cli --dng [--chunk N] [--frame N] [--print strip.print]
+ *             -o outdir window.raw...
+ *
+ * The frames' DNGs written while the windows scan (ftw_dng_*): for each
+ * window its .cal, .txt, .faul (if there) and .desc (if there: the
+ * ImageDescription, then the DateTime, a line each) begun for every
+ * share_frame of its .txt, or only frame N (0: the whole window), its
+ * lines fed N a call (0: 1..400 from a fixed seed): outdir/dng_frameNN.dng;
+ * one line per frame, "dng NN: <pieces> <bytes> box=<r0> <c0> <rows>
+ * <cols>". --print: the turns (the Orientation).
+ *
  *   ftweb_cli --resolutions [--lens focus.txt] [--dmax dmax.txt] ppi...
  *
  * ftw_resolutions' JSON for those ppi, on that lens and those
@@ -56,12 +67,12 @@
  * ftw_dmax_measure on the scan's .cal and .txt (dmax.txt loaded first
  * when given): the new dmax.txt on stdout.
  *
- *   ftweb_cli --tasks job strip kind lens|- map|- holder peek checked
- *             px...
+ *   ftweb_cli --tasks job strip lens|- map|- holder px[:1]|@bucket...
  *
- * The job (strip.job) planned with one px per frame (ftw_plan), then
- * ftw_tasks' JSON (lens: a focus.txt; map: a focusmap.txt; holder, peek,
- * checked: ftw_focusmap_use).
+ * The job (strip.job) planned with one px per frame, ":1" after it when
+ * the frame peeks (ftw_plan), then ftw_tasks' JSON (lens: a focus.txt;
+ * map: a focusmap.txt; holder: ftw_focusmap_use; @bucket: a bucket
+ * checked this session).
  *
  *   ftweb_cli --keys job px frame...
  *
@@ -461,6 +472,148 @@ static int quick_scan(ftw* w, const char* base, int chunk, const char* outdir,
   return rc;
 }
 
+/* a frame DNG being written: its file and how many pieces came */
+typedef struct {
+  int frame, handle, left;
+  FILE* file;
+  long pieces, bytes;
+  char box[64];
+} dng_frame;
+
+/* the engine's out onto the frame's file; 1 when it cannot be written */
+static int dng_take(ftw* w, dng_frame* q) {
+  size_t n = ftw_out_len(w);
+  if(n && fwrite(ftw_out(w), 1, n, q->file) != n) return 1;
+  q->pieces += n > 0;
+  q->bytes += (long)n;
+  return 0;
+}
+
+/* the frame's end checked, its file closed */
+static int dng_end(ftw* w, dng_frame* q) {
+  int bad = ftw_dng_end(w, q->handle) < 0;
+  if(bad) fprintf(stderr, "ftweb_cli: frame %d: %s\n", q->frame, ftw_error(w));
+  if(fclose(q->file)) bad = 1;
+  q->file = NULL;
+  if(bad) return 1;
+  printf("dng %02d: %ld %ld %s\n", q->frame, q->pieces, q->bytes, q->box);
+  return 0;
+}
+
+/* one window's frames (or only frame `only`, >= 0), its lines fed chunk
+ * at a time */
+static int dng_window(ftw* w, const char* win, int chunk, int only,
+                      const char* outdir) {
+  char path[1024], *desc = NULL, *date = "";
+  dng_frame q[64];
+  size_t nr, nc, nm, nfa = 0, nd = 0, at = 0, row;
+  unsigned char* raw = load(win, &nr);
+  void *cal, *meta, *faul;
+  char* text = NULL;
+  const char* t;
+  unsigned seed = 1;
+  int n = 0, i, rc = 1, px, frames[64], nf = 0;
+  snprintf(path, sizeof path, "%s.cal", win);
+  cal = load(path, &nc);
+  snprintf(path, sizeof path, "%s.txt", win);
+  meta = load(path, &nm);
+  snprintf(path, sizeof path, "%s.faul", win);
+  faul = load(path, &nfa);
+  snprintf(path, sizeof path, "%s.desc", win);
+  desc = load(path, &nd);
+  if(!raw || !cal || !meta) {
+    fprintf(stderr, "ftweb_cli: %s: cannot read\n", win);
+    goto out;
+  }
+  /* .desc: the description line, then the date line (NUL-terminated
+   * here: load's buffer is not) */
+  if(desc) {
+    char* nl;
+    char* grown = realloc(desc, nd + 1);
+    if(!grown) goto out;
+    desc = grown;
+    desc[nd] = 0;
+    nl = memchr(desc, '\n', nd);
+    if(nl) {
+      *nl = 0;
+      date = nl + 1;
+      date[strcspn(date, "\n")] = 0;
+    }
+  }
+  text = malloc(nm + 2);
+  if(!text) goto out;
+  text[0] = '\n';
+  memcpy(text + 1, meta, nm);
+  text[nm + 1] = 0;
+  t = strstr(text, "\npx=");
+  px = t ? atoi(t + 4) : 0;
+  row = (size_t)px * 6;
+  if(only >= 0) {
+    frames[nf++] = only;
+  } else {
+    for(t = text; (t = strstr(t, "\nshare_frame=")) != NULL && nf < 64; t++)
+      frames[nf++] = atoi(t + 13);
+  }
+  for(i = 0; i < nf; i++) {
+    const char* d = desc ? desc : "";
+    q[n].frame = frames[i];
+    q[n].pieces = q[n].bytes = 0;
+    q[n].handle = ftw_dng_begin(w, frames[i], cal, nc, faul, nfa, meta, nm, d,
+                                strlen(d), date, strlen(date));
+    if(q[n].handle < 0) {
+      said(w);
+      goto out;
+    }
+    snprintf(q[n].box, sizeof q[n].box, "%.*s", (int)strcspn(ftw_text(w), "\n"),
+             ftw_text(w));
+    snprintf(path, sizeof path, "%s/dng_frame%02d.dng", outdir, frames[i]);
+    q[n].file = fopen(path, "wb");
+    q[n].left = 1;
+    n++;
+    if(!q[n - 1].file || dng_take(w, &q[n - 1])) {
+      fprintf(stderr, "ftweb_cli: cannot write %s\n", path);
+      goto out;
+    }
+  }
+  while(row && at + row <= nr) {
+    size_t k = (size_t)chunk;
+    if(!k) {
+      seed = seed * 1103515245u + 12345u;
+      k = 1 + (seed >> 16) % 400;
+    }
+    k *= row;
+    if(at + k > nr) k = (nr - at) / row * row;
+    for(i = 0; i < n; i++) {
+      if(!q[i].file) continue;
+      q[i].left =
+        ftw_dng_lines(w, q[i].handle, (const unsigned short*)(raw + at), k);
+      if(q[i].left < 0) {
+        said(w);
+        goto out;
+      }
+      if(dng_take(w, &q[i])) goto out;
+      if(q[i].left == 0 && dng_end(w, &q[i])) goto out;
+    }
+    at += k;
+  }
+  /* the scan ended: a frame still short fails its end */
+  for(i = 0; i < n; i++) {
+    if(q[i].file && dng_end(w, &q[i])) goto out;
+  }
+  rc = 0;
+out:
+  for(i = 0; i < n; i++) {
+    if(q[i].file) fclose(q[i].file);
+  }
+  free(text);
+  free(raw);
+  free(cal);
+  free(meta);
+  free(faul);
+  free(desc);
+  return rc;
+}
+
 /* a file's text into an engine call; 1 when it cannot be read */
 static int load_into(ftw* w, const char* path,
                      int (*call)(ftw*, const char*, size_t)) {
@@ -476,22 +629,28 @@ static int load_into(ftw* w, const char* path,
   return rc < 0 ? said(w) : 0;
 }
 
-/* --tasks job strip kind lens map holder peek checked px... */
+/* --tasks job strip lens map holder px[:1]|@bucket... */
 static int tasks(ftw* w, int argc, char** argv) {
   double px[64];
-  int n = 0, i;
-  if(argc < 9) return 2;
-  if(strcmp(argv[3], "-") != 0 && load_into(w, argv[3], ftw_lens)) return 1;
-  if(strcmp(argv[4], "-") != 0 && load_into(w, argv[4], ftw_focusmap_load)) {
+  int peek[64], checked[64], n = 0, n_checked = 0, i;
+  if(argc < 6) return 2;
+  if(strcmp(argv[2], "-") != 0 && load_into(w, argv[2], ftw_lens)) return 1;
+  if(strcmp(argv[3], "-") != 0 && load_into(w, argv[3], ftw_focusmap_load)) {
     return 1;
   }
-  if(ftw_focusmap_use(w, argv[5], atoi(argv[6]), atoi(argv[7])) < 0) {
-    return said(w);
-  }
+  if(ftw_focusmap_use(w, argv[4]) < 0) return said(w);
   if(load_into(w, argv[0], ftw_job_load)) return 1;
-  for(i = 8; i < argc && n < 64; i++) px[n++] = atof(argv[i]);
-  if(ftw_plan(w, px, n) < 0) return said(w);
-  if(ftw_tasks(w, argv[1], argv[2]) < 0) return said(w);
+  for(i = 5; i < argc && n < 64; i++) {
+    const char* colon = strchr(argv[i], ':');
+    if(argv[i][0] == '@') {
+      if(n_checked < 64) checked[n_checked++] = atoi(argv[i] + 1);
+      continue;
+    }
+    px[n] = atof(argv[i]);
+    peek[n++] = colon != NULL && atoi(colon + 1) != 0;
+  }
+  if(ftw_plan(w, px, peek, n) < 0) return said(w);
+  if(ftw_tasks(w, argv[1], checked, n_checked) < 0) return said(w);
   printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
   return 0;
 }
@@ -565,7 +724,7 @@ static int focusmap(ftw* w, int argc, char** argv) {
   if(strcmp(argv[0], "-") != 0 && load_into(w, argv[0], ftw_focusmap_load)) {
     return 1;
   }
-  if(ftw_focusmap_use(w, argv[1], 0, 0) < 0) return said(w);
+  if(ftw_focusmap_use(w, argv[1]) < 0) return said(w);
   if(strcmp(argv[2], "holders") == 0 && argc == 3) {
     rc = ftw_focusmap_holders(w);
   } else if(strcmp(argv[2], "sweep") == 0 && argc == 7) {
@@ -598,7 +757,7 @@ static int edge(ftw* w, int argc, char** argv) {
   if(strcmp(argv[0], "-") != 0 && load_into(w, argv[0], ftw_focusmap_load)) {
     return 1;
   }
-  if(ftw_focusmap_use(w, argv[1], 0, 0) < 0) return said(w);
+  if(ftw_focusmap_use(w, argv[1]) < 0) return said(w);
   raw = load(argv[5], &nr);
   snprintf(path, sizeof path, "%s.cal", argv[5]);
   cal = load(path, &nc);
@@ -686,12 +845,14 @@ static void usage(void) {
           " [--print strip.print --strip-print N out.rgba]\n"
           "       ftweb_cli --quick <base> --print strip.print [--chunk N]"
           " -o outdir window.raw...\n"
+          "       ftweb_cli --dng [--chunk N] [--frame N] [--print strip.print]"
+          " -o outdir window.raw...\n"
           "       ftweb_cli --resolutions [--lens focus.txt]"
           " [--dmax dmax.txt] ppi...\n"
           "       ftweb_cli --dmax dmax.txt ppi\n"
           "       ftweb_cli --dmax-measure scan.raw taken [dmax.txt]\n"
-          "       ftweb_cli --tasks job strip kind lens|- map|- holder"
-          " peek checked px...\n"
+          "       ftweb_cli --tasks job strip lens|- map|- holder"
+          " px[:1]...\n"
           "       ftweb_cli --keys job px frame...\n"
           "       ftweb_cli --sweep n ppi bin offset=score|offset@crop.raw"
           "...\n"
@@ -812,6 +973,7 @@ int main(int argc, char** argv) {
   const char *strm = NULL, *quick = NULL;
   const char* strip_out = NULL;
   int chunk = 0, slide = 0;
+  int dng = 0, dng_frame_only = -1;
   int is_sqrt1 = 0, strip_px = 0;
   double dof_scale = 0;
   int dof_bin = 0, dof = 0;
@@ -953,7 +1115,11 @@ int main(int argc, char** argv) {
       strip_out = argv[++i];
     } else if(strcmp(argv[i], "--sqrt1") == 0) {
       is_sqrt1 = 1;
-    } else if(argv[i][0] != '-' && nw < 64)
+    } else if(strcmp(argv[i], "--dng") == 0)
+      dng = 1;
+    else if(strcmp(argv[i], "--frame") == 0 && i + 1 < argc)
+      dng_frame_only = atoi(argv[++i]);
+    else if(argv[i][0] != '-' && nw < 64)
       wins[nw++] = argv[i];
     else {
       usage();
@@ -985,6 +1151,18 @@ int main(int argc, char** argv) {
   if(dof) {
     printf("%.6f\n", ftw_dof95(w, dof_scale, dof_bin));
     rc = 0;
+    goto out;
+  }
+  if(dng) {
+    if(!outdir || nw == 0) {
+      usage();
+      return 2;
+    }
+    if(print && load_into(w, print, ftw_print_load)) goto out;
+    rc = 0;
+    for(i = 0; rc == 0 && i < nw; i++)
+      rc =
+        dng_window(w, wins[i], chunk < 0 ? 0 : chunk, dng_frame_only, outdir);
     goto out;
   }
   if(!print || !outdir || nw == 0) {

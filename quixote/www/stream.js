@@ -25,7 +25,7 @@ const REC = { HEAD: 1, CAL: 2, FAUL: 3, IMAGE: 4, END: 5, ERROR: 6 },
   SD_TORN = "scan data incomplete in this browser: rescan",
   // a broken data socket tried again after these waits (about 9 min,
   // under Sancho's SC_DATA_READER_TIMEOUT_MS of 11); records coming start
-  // them over. Closed 4409 (archive) or 4410 (gone): final
+  // them over. Closed 4410 (gone): final
   SD_RETRY_MS = [1e3, 2e3, 5e3, 1e4, 2e4, 3e4, 6e4, 6e4, 12e4, 24e4],
   // the backlog's cap on disk: this, or half the free quota if less
   // (navigator.storage.estimate(), read at each task's start). At the
@@ -444,9 +444,9 @@ function sdWorker() {
               say("gone", { gap: next });
               break;
             }
-            // refused for good (its records gone: 4410; no stream for
-            // its kind: 4409); any other close is tried again
-            if (r.code === 4409 || r.code === 4410) {
+            // refused for good (its records gone: 4410); any other
+            // close is tried again
+            if (r.code === 4410) {
               say("gone", { status: r.code - 4000 });
               break;
             }
@@ -455,8 +455,8 @@ function sdWorker() {
               if (tries) say("resumed");
               tries = 0;
             }
-            // every wait gone through: given up (said; the page stops
-            // the task)
+            // every wait gone through: given up (said; the box keeps
+            // the task, a reload goes on)
             if (tries >= waits.length) {
               say("lost", {
                 out: 1,
@@ -657,8 +657,8 @@ function sdPage() {
         this.retry = null;
         if (SD.onretry) SD.onretry(this);
       } else if (d.ev === "lost") {
-        this.lost = 1;
-        // every retry gone through: the task is the page's to stop
+        // every retry gone through: said; the box keeps the task (a
+        // reload goes on from the spool)
         if (d.out) this.out = 1;
         this.retry = null;
         this.fin(0, d.m);
@@ -811,11 +811,10 @@ function sdPage() {
       IO.postMessage({ op: "close", k: td.k });
       if (was && SD.onretry) SD.onretry(td);
     },
-    // a retrying pull given up (the page's Cancel): stopped, said lost
+    // a retrying pull given up (the page's Cancel): stopped, said
     cancel(td) {
       if (td.state === "done") return;
       td.cancelled = 1;
-      td.lost = 1;
       td.retry = null;
       IO.postMessage({ op: "close", k: td.k });
       td.fin(0, "data stream cancelled");

@@ -4,7 +4,7 @@
 // ftwebd on its fake scanner (ftwebd_fake), through tests/test_page.py's
 // proxy (the tasks' data streams passed record by record: paced where a
 // test needs a slow stream, focus crops given a known peak, holds and
-// cuts), the prints written to the picked folder. tests/test_page.py
+// cuts), each frame's files written to the picked folder. tests/test_page.py
 // checks them.
 //
 //   node page_e2e.mjs <chromium>
@@ -21,7 +21,7 @@
 // Prints one JSON line. Modes:
 // full: landing, SCAN, the review while the preview streams, a crop,
 //   the windows posted per window (the first sweeps, the page answers it,
-//   the rest carry its offset), the folder write, a rescan.
+//   the rest carry its offset), each frame's files, a rescan.
 // replay: frame 1 judged while the preview streams, the page reloaded
 //   (its records replayed from OPFS, the rest pulled from their count),
 //   the preview's end, its OPFS file saved; then (out.again) Preview
@@ -34,7 +34,7 @@
 //   another strip's waiting task; unconfirm (DELETE + re-post); a
 //   reload; Clear; the rest landing.
 // fail: the window does not come (the proxy drops it): every retry gone,
-//   the page stops its task.
+//   said; the box keeps the task (no DELETE: a reload goes on).
 // viewer: a second tab (another device) watches, takes over (the first
 //   tab's job ends), restarts from failed.
 // live: the live bar's rows while the preview scans, Invert on and off
@@ -58,8 +58,8 @@
 // edge: nothing in the map, frame 1 alone: its sweep rises to the end
 //   of the reach: "focus calibration required", not scanned.
 // speed: frames 1 and 2 in one window, the rest skipped; worker calls
-//   counted by op while it lands and while the page is used (clicks,
-//   turn, picks, the strip bar, the lanes).
+//   counted by op while it is written and while the page is used
+//   (clicks, turn, picks, the strip bar, the lanes).
 // edits: the free-form edits end to end (tests/test_page.py
 //   test_page_frames): a drawn frame, split and merge with both presets
 //   and the buttons, undo and redo before anything is scanned, the cap,
@@ -70,9 +70,9 @@
 //   look), and its measures (side scroll, the rail, tap targets, the
 //   beds, the state tag, reduced motion).
 // livestop: frame 1's window held a quarter in (the gate); Stop while
-//   its live JPEG is being written: the folder's file aborted, none left.
-// qsswitch: another strip opened while frame 1's live JPEG opens (its
-//   jpegBegin held): no file left, the engine's frame 1 free again.
+//   its files are being written: the folder's files aborted, none left.
+// qsswitch: another strip opened while frame 1's files open (its
+//   dngBegin held): no file left, the engine's frame 1 free again.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -160,16 +160,26 @@ async function until(expr, what, ms = 60000, s = R().sid) {
   }
   const st = await ev('(document.getElementById("rst")||document.getElementById("st")).textContent', s);
   const log = await ev('(document.getElementById("log")||{}).textContent', s);
-  const dbg = await ev('(async()=>JSON.stringify({tk:[...tk.values()].map(j=>({id:j.id,kind:j.kind,name:j.name,state:j.state,closed:j.closed,srv:j.srv,td:j.td?{st:j.td.state,why:j.td.why,retry:j.td.retry,parts:Object.keys(j.td.parts).map(k=>[k,j.td.parts[k].n,j.td.parts[k].lines,j.td.parts[k].whole])}:null})),landed,dec,q:await api("/api/tasks").catch(e=>String(e)),fz:typeof fzAt!=="undefined"?fzAt:null,sd:typeof SD!=="undefined"?"":""}))()', s).catch(e=>String(e));
+  const dbg = await ev('(async()=>JSON.stringify({tk:[...tk.values()].map(j=>({id:j.id,kind:j.kind,name:j.name,state:j.state,closed:j.closed,srv:j.srv,td:j.td?{st:j.td.state,why:j.td.why,retry:j.td.retry,parts:Object.keys(j.td.parts).map(k=>[k,j.td.parts[k].n,j.td.parts[k].lines,j.td.parts[k].whole])}:null})),landed,dec,q:await api("/api/tasks").catch(e=>String(e)),fz:typeof fzAt!=="undefined"?fzAt:null,qsw:(document.getElementById("qsw")||{}).textContent,failed:typeof failed==="object"?[...failed]:null,wr:typeof wrOn==="object"?[...wrOn.keys()]:null}))()', s).catch(e=>String(e));
   throw new Error("timed out: " + what + " (status: " + st + ")\n" + thrown.slice(0, 400) + "\nDBG " + dbg + "\n" + String(log).slice(-800));
 }
 // a reload: on once the new document runs (the old one's globals gone;
-// evaluations fail while it navigates)
-async function reload(s = R().sid) {
+// evaluations fail while it navigates). The fake folder, if the old
+// document had one, given to the new one as soon as review.js ran (a
+// reloaded strip's windows write their frames there; its files so far
+// are not carried over); query: its permission until asked (U21:
+// "prompt", as Chrome after a reload)
+async function reload(s = R().sid, query = "granted") {
+  const had = await ev("!!window.__dir", s);
   await ev("window.__stale=1", s);
   await cdp("Page.reload", {}, s);
   for (let t = 0; t < 30000; t += 50) {
-    if (await ev('!window.__stale && document.readyState !== "loading"', s).catch(() => false)) return;
+    if (await ev('!window.__stale && document.readyState !== "loading"', s).catch(() => false)) {
+      if (!had) return;
+      await until('typeof wrFollow === "function" && typeof folderGet === "function"', "review.js", 30000, s);
+      await ev(FSA(query, "granted") + ";window.__stored=window.__dir", s);
+      return;
+    }
     await sleep(50);
   }
   throw new Error("timed out: reload");
@@ -229,7 +239,8 @@ async function bare() {
 // and removeEntry drops the entry. __calls counts each file's write
 // calls; __closed[n] says, at its close, whether a quick-scan window's
 // data was still coming (its task's data not ended). query/request set the words the
-// handle answers (__queried/__requested count the asks), fail is a
+// handle answers (__queried/__requested count the asks; a granted request
+// turns query to "granted"), fail is a
 // statement run inside write (n is the file name; __writes counts the
 // writes that got through), reset starts a new folder and forgets the
 // remembered handle. IndexedDB cannot clone this handle, so folderGet/
@@ -245,7 +256,12 @@ const FSA = (query = "granted", request = "granted", fail = "", reset = true) =>
     window.__dir = {
       name: "out",
       async queryPermission() { window.__queried++; return window.__perm[0]; },
-      async requestPermission() { window.__requested++; return window.__perm[1]; },
+      // granted once asked: query says so from then on (as Chrome does)
+      async requestPermission() {
+        window.__requested++;
+        if (window.__perm[1] === "granted") window.__perm[0] = "granted";
+        return window.__perm[1];
+      },
       async getFileHandle(n, o) {
         if (!(n in window.__files)) {
           if (!(o && o.create)) throw nf(n);
@@ -278,6 +294,15 @@ const FSA = (query = "granted", request = "granted", fail = "", reset = true) =>
         delete window.__files[n];
         delete window.__blobs[n];
       },
+      // a sub-folder: its files kept in the same maps as "<dir>/<name>"
+      async getDirectoryHandle(d) {
+        const top = window.__dir;
+        return {
+          name: d,
+          getFileHandle: (n, o) => top.getFileHandle(d + "/" + n, o),
+          removeEntry: (n) => top.removeEntry(d + "/" + n),
+        };
+      },
     };
   }
   Object.defineProperty(window, "showDirectoryPicker", {
@@ -287,6 +312,8 @@ const FSA = (query = "granted", request = "granted", fail = "", reset = true) =>
   folderGet = async () => window.__stored;
   folderPut = async (h) => (window.__stored = h);
 })()`;
+// every window's writer through its frames (review.js wrFin)
+const WR_IDLE = "Promise.all([...wrFin.values()])";
 const fileB64 = (n) => ev('(async()=>{const b=window.__blobs[' + JSON.stringify(n) + '];if(!b)return null;const u=new Uint8Array(await b.arrayBuffer());let s="";for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)})()');
 // worker calls by op (and op:frame), sends and replies in order, and
 // streamFeed buffers moved by a transfer: counted in the page (each
@@ -296,7 +323,7 @@ for(const w of [W,typeof WS==="object"?WS:null].filter(Boolean)){
 const p=w.postMessage.bind(w),o=w.onmessage;
 w.postMessage=(m,t)=>{op[m.id]=m.op;const c=k=>__ops[k]=(__ops[k]||0)+1;c(m.op);
 if(m.a&&typeof m.a[0]==="number")c(m.op+":"+m.a[0]);__seq.push(">"+m.op);p(m,t||[]);
-if(m.op==="streamFeed"){c("feeds");if(m.a[0].byteLength===0)c("detached")}};
+if(m.op==="streamFeed"){c("feeds");if(m.a[0].byteLength===0)c("moved")}};
 w.onmessage=e=>{__seq.push("<"+op[e.data.id]);o(e)}}})()`;
 const OPS0 = '(Object.keys(__ops).forEach(k=>delete __ops[k]),__seq.length=0)';
 const OPS = '({...__ops})';
@@ -315,6 +342,11 @@ async function quiet(ms = 700, max = 60000) {
   await until(IDLE + "&&__in===0&&Date.now()-Math.max(__last," + t0 + ")>=" + ms, "quiet", max);
 }
 
+// a Screen Wake Lock in the page: __wake counts its asks (req), its
+// releases (rel) and whether one is held
+const WAKE = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
+// the modes without a peek (no focus crops: each window one scan)
+const NOPEEK = ["peekoff", "slowfolder", "short", "recover"];
 // the landing page, SCAN, the review: the live bar and frame 1 while the
 // preview streams (the proxy paces its raw)
 async function scan(out) {
@@ -323,6 +355,8 @@ async function scan(out) {
   // headless Chromium exposes showDirectoryPicker but no picker: every
   // share write goes to the fake folder; tests/test_page.py reads it
   await ev(FSA("granted", "granted"));
+  // Screen Wake Lock stubbed: its asks and releases counted (__wake)
+  await ev(WAKE);
   // no default output: the quick row's folder is chosen before SCAN
   await until('!!document.getElementById("oq-choose")', "output rows");
   await ev('document.getElementById("oq-choose").click()');
@@ -342,8 +376,11 @@ async function scan(out) {
   // the holder loaded (the focus map's key), remembered per browser
   await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
   // the peek switch on (the modes that sweep a holder never measured);
-  // peekoff leaves it off (the default)
-  if (R().mode !== "peekoff") await ev('ls("peek","1");document.getElementById("peek").checked=true');
+  // the NOPEEK modes leave it off (the default)
+  if (!NOPEEK.includes(R().mode)) await ev('ls("peek","1");document.getElementById("peek").checked=true');
+  // the JPEG box on: the modes that check JPEGs keep them; slowfolder
+  // writes the DNG alone
+  await ev('(()=>{const j=document.getElementById("oq-jpeg");j.checked=' + (R().mode !== "slowfolder") + ';j.dispatchEvent(new Event("change"))})()');
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
@@ -366,7 +403,7 @@ async function full(out) {
   await key("g");
   await until(fileHas("strip.print", '/\\[frame 1\\]\\ncmyd = 2 -1 0 0\\nrotate = 90\\n/'), "frame 1 saved");
   await key("Enter");
-  await until(fileHas("strip.review", '/^1 confirmed$/m'), "frame 1 confirmed");
+  await until(fileHas("strip.review", '/^1 confirmed( |$)/m'), "frame 1 confirmed");
   out.confirmedMid = await ev("!!pvOpen()");
   release();
   await until("sel === 2", "next frame");
@@ -396,12 +433,20 @@ async function full(out) {
   out.after = await ev(fileText("strip.job"));
   await key("Enter");
   await until("sel === 4", "frame 4");
+  // frames 5 and 6 without a peek (their own switch: m, both presets):
+  // window {5, 6} carries window {1, 2, 3}'s offset
+  await pick(5);
+  await key("m");
+  await until(fileHas("strip.review", '/^5 pending ppi=525 peek=0$/m'), "5 no peek");
+  out.panel5 = await ev('({ppi: document.getElementById("fppi").value, peek: document.getElementById("fpk").checked, off: document.getElementById("fppi").disabled})');
+  await pick(6);
+  await key("m");
+  await until(fileHas("strip.review", '/^6 pending ppi=525 peek=0$/m'), "6 no peek");
   // frame 6 (half) is an ordinary frame: confirmed, queued after 5 at the
   // strip's ppi, its JPEG px x own/36 on its long side
-  await pick(6);
   out.halfBefore = (await badges([6]))[0];
   await key("Enter");
-  await until(fileHas("strip.review", '/^6 confirmed$/m'), "6 confirmed");
+  await until(fileHas("strip.review", '/^6 confirmed( |$)/m'), "6 confirmed");
   out.halfState = (await badges([6]))[0];
   // 4 skipped (x), 5 confirmed: none pending, the scan starts
   await pick(4);
@@ -412,16 +457,18 @@ async function full(out) {
   await ev("startMs=300");
   await key("Enter");
   await until('!document.getElementById("toast").hidden || [...tk.values()].some(j=>j.kind==="share")', "starting toast");
+  // the screen held while a window scans
+  await until('[...tk.values()].some(j=>j.kind==="share"&&j.srv==="running")', "a window running", 60000);
+  out.wakeScan = await ev("({...__wake})");
   // window {1, 2} sweeps (nothing saved): the page answers it; window
   // {3} waits for that answer, then carries its offset
   await until('[...tk.values()].filter(j=>j.kind==="share").length === 2 && landed.includes(1) && landed.includes(5) && [...tk.values()].every(j=>j.closed)', "windows landed", 120000);
-  await ev("landQ");
+  await ev(WR_IDLE);
   out.tasks = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>a.id-b.id).map(j=>({id:j.id,name:j.name,body:j.body,keys:j.keys,state:j.state}))');
   out.review = await ev(fileText("strip.review"));
   out.job = await ev(fileText("strip.job"));
   out.focusFile = await ev(fileText("strip.focus"));
   out.map = await ev('get("/api/focusmap")');
-  out.fadv = await ev('document.getElementById("fadv").textContent');
   out.ledger = await ev('get("/api/ledger")');
   out.landed1 = await ev("landed.slice()");
   out.states = await ev('frames.map(f=>stateOf(f))');
@@ -432,33 +479,37 @@ async function full(out) {
   out.live = { said: await ev('document.getElementById("qsw").textContent'),
                err: await ev('document.getElementById("qsw").classList.contains("err")'),
                files: await ev("Object.keys(window.__files).sort()") };
-  // the write: frame 1 into the fake output folder (tests/test_page.py
-  // reads the pair); there is no zip. The live JPEG took the name while
-  // the window scanned (decision 17): the Write's full pipeline is _2
-  await pick(1);
-  await until('!document.getElementById("dl").disabled', "write ready");
-  await ev('document.getElementById("dl").click()');
-  const f1 = out.strip + "_frame01_2";
-  await until('!!window.__blobs[' + JSON.stringify(f1 + ".jpg") + '] && !!window.__blobs[' + JSON.stringify(f1 + ".jpg.txt") + ']', "written", 30000);
-  out.jpeg1 = await fileB64(f1 + ".jpg");
-  out.txt1 = await ev('window.__files[' + JSON.stringify(f1 + ".jpg.txt") + '].text');
+  out.dng1 = await fileB64(out.strip + "/01.dng");
+  out.jpg1 = await fileB64(out.strip + "/01.jpg");
+  out.ledgerFiles = await ev('get("/api/ledger").then(t=>t.split("\\n").filter(l=>l.startsWith("file ")))');
   // a crop on a scanned frame asks; R: a rescan of that frame alone, its
   // own window (another name)
+  await pick(1);
   await dragRight(20);
   await until('document.getElementById("dlg").open', "rescan dialog");
   out.question = await ev('document.getElementById("dq").textContent');
   await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "r", text: "r" }, R().sid);
   await until('[...tk.values()].filter(j=>j.kind==="share").length === 3', "rescan posted", 30000);
-  await until('[...tk.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
-  await ev("landQ");
+  await until('document.getElementById("fmd").open || [...tk.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
+  // frame 1 peeks (its own setting), its bucket measured this session:
+  // no crops (a check out of spec here would ask: scanned anyway)
+  out.rescanAsked = await ev('document.getElementById("fmd").open && document.getElementById("fmq").textContent');
+  if (out.rescanAsked) {
+    await ev('document.getElementById("fma").click()');
+    await until('[...tk.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
+  }
+  await ev(WR_IDLE);
   out.keymapText = await ev('(()=>{keymap();const t=document.getElementById("km").textContent;keymap();return t})()');
-  out.rescanTask = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>b.id-a.id).map(j=>({name:j.name,frames:j.frames,focus:j.body.focus}))[0]');
+  out.rescanTask = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>b.id-a.id).map(j=>({name:j.name,frames:j.frames,focus:j.body.focus,window:j.body.window}))[0]');
   out.landed = await ev("landed.slice()");
   out.seen = await ev("stSeen");
   out.print = await ev(fileText("strip.print"));
   // the scan data as this browser keeps it (the box keeps none)
   out.opfs = (await ev(opfsLs(out.strip))).map(f => f.name);
   out.win1 = await opfsSave(out.strip, out.tasks[0].name, "win1");
+  // nothing left to scan: the screen let go
+  await until("!__wake.held", "wake lock released", 10000).catch(() => {});
+  out.wakeEnd = await ev("({...__wake})");
 }
 
 async function replay(out) {
@@ -466,7 +517,7 @@ async function replay(out) {
   await key("w");
   await until(fileHas("strip.print", '/\\[frame 1\\]\\ncmyd = 1 0 0 0\\n/'), "frame 1 clicked");
   await key("Enter");
-  await until(fileHas("strip.review", '/^1 confirmed$/m'), "frame 1 confirmed");
+  await until(fileHas("strip.review", '/^1 confirmed( |$)/m'), "frame 1 confirmed");
   out.confirmedMid = await ev("!!pvOpen()");
   out.pvJobMid = await ev(fileText("strip.preview.job"));
   // a reload while the preview still comes: its records so far replayed
@@ -542,8 +593,8 @@ const BLOCK = '(async()=>{await api("/api/strips",form({name:"zz-block"}));retur
 // at, alone or all together (the focus map, spec 2026-11-16): their
 // windows carry it, no crops
 const seedOffset = (o) => ev('(async()=>{const bs=new Set(),ns=frames.map(f=>f.n);' +
-  'for(const g of [ns,...ns.map(n=>[n])]){await planFor(g);await ft("focusmapUse",fmHolder,0,0);' +
-  'for(const t of await ft("tasks",cur,"share"))if(t.bucket)bs.add(t.bucket)}' +
+  'for(const g of [ns,...ns.map(n=>[n])]){await planFor(g);await ft("focusmapUse",fmHolder);' +
+  'for(const t of await ft("tasks",cur))if(t.bucket)bs.add(t.bucket)}' +
   'await api("/api/focusmap",{method:"PUT",body:[...bs].map(b=>fmHolder+" "+b+" offset ' + o + ' 1 20261101\\n").join("")});' +
   'fm.ok=0;await mapBoot()})()');
 async function batch(out) {
@@ -567,7 +618,13 @@ async function batch(out) {
   // (no crops; with the peek on, the first would check it and hold the
   // windows after it behind its answer)
   await seedOffset(-300);
-  await ev('ls("peek","0")');
+  // each frame's own peek off (m, rule 4: the landing's switch is only
+  // the default of a frame not yet saved)
+  for (const n of [1, 2, 4, 5]) {
+    await pick(n);
+    await key("m");
+    await until(fileHas("strip.review", '/^' + n + ' \\w+ ppi=\\d+ peek=0$/m'), n + " no peek");
+  }
   // the queue's head held by another strip's waiting sweep
   out.blocker = await ev(BLOCK);
   await until('[...live].includes(' + out.blocker + ')', "blocker in", 20000);
@@ -598,7 +655,7 @@ async function batch(out) {
   out.badge5 = (await badges([5]))[0];
   // a frame of a running task: refused (Skip disabled, Stop offered)
   // is covered by the stop above; a reload: the queue rebuilt from the box
-  await until(fileHas("strip.review", '/^5 pending$/m'), "review kept");
+  await until(fileHas("strip.review", '/^5 pending( |$)/m'), "review kept");
   out.before = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
   await reload();
   await until('typeof tk === "object" && marks.length === 6 && [...tk.values()].filter(j=>j.kind==="share"&&!j.closed).length === 3', "rebuilt", 30000);
@@ -621,7 +678,7 @@ async function batch(out) {
   await until('jobOf(2) && jobOf(2).state === "queued"', "2 again", 20000);
   await ev('api("/api/tasks/' + out.blocker + '",{method:"DELETE"})');
   await until('landed.includes(2) && !jobOf(2)', "2 landed", 60000);
-  await ev("landQ");
+  await ev(WR_IDLE);
   out.landed = await ev("landed.slice()");
   const ls = await ev(opfsLs(out.strip));
   out.opfs = ls.map(f => f.name);
@@ -645,16 +702,17 @@ async function fail(out) {
   await key("Enter");
   // the window's data lost (the stream given up): said, nothing wedged,
   // no rescan for it
-  await until('document.getElementById("fbad").textContent', "the lost window said", 90000);
-  await ev("landQ");
+  await until('/not written: /.test(document.getElementById("qsw").textContent)', "the lost window said", 90000);
+  await ev(WR_IDLE);
   await sleep(500);
-  out.bad = await ev('document.getElementById("fbad").textContent');
+  out.bad = await ev('document.getElementById("qsw").textContent');
   out.landedFail = await ev("landed.slice()");
   out.restarted = await ev('!document.getElementById("toast").hidden || !!startT || [...tk.values()].filter(j=>j.kind==="share").length > 1');
   out.name = await ev('[...tk.values()].find(j=>j.kind==="share").name');
-  // every retry gone: the page stopped the task (the box drops its
-  // records), said in the status row
-  await until('[...tk.values()].some(j=>j.kind==="share"&&j.srv==="stopped")', "the task stopped", 30000);
+  out.tid = await ev('[...tk.values()].find(j=>j.kind==="share").id');
+  // every retry gone: said in the status row; the task left on the box
+  await until('/reload to go on/.test(document.getElementById("rst").textContent)', "the loss said", 30000);
+  await sleep(500);
   out.said = await ev('document.getElementById("rst").textContent');
   out.state = await ev('(async()=>(await api("/api/tasks")).tasks.filter(t=>t.kind==="share").map(t=>[t.state,t.reason]))()');
   out.landed = await ev("landed.slice()");
@@ -700,29 +758,30 @@ async function viewer(out) {
   await sleep(1500);
   out.viewerUrls = events.filter(e => e.sessionId === b && e.method === "Network.requestWillBeSent")
     .map(e => e.params.request.method + " " + new URL(e.params.request.url).pathname);
-  // B takes over (confirmed): A's job ends, A watches
+  // B takes over (confirmed): A's job ends, A watches; B writes into the
+  // same folder (its own tab: the folder chosen there)
+  await ev(FSA("granted", "granted") + ';window.__stored=window.__dir;sessionStorage.setItem("oq","folder")', b);
   await ev("window.confirm=()=>true", b);
   await ev('document.getElementById("tko").click()', b);
-  await until('ctl() && !document.getElementById("rsm").hidden', "B controls, resume offered", 30000, b);
+  await until('ctl() && typeof cur === "string" && cur === ' + JSON.stringify(out.strip), "B controls", 30000, b);
   await until("!ctl()", "A watches", 20000);
   out.aSt = await ev('document.getElementById("rst").textContent');
   out.aTko = await ev('!document.getElementById("vw").hidden');
-  out.resumeText = await ev('document.getElementById("rsm").textContent', b);
-  out.resume = await ev(fileText("strip.resume"), b);
   out.aTasks = await ev('get("/api/tasks").then(t=>JSON.parse(t).tasks.map(x=>[x.name,x.state,x.reason]))', b);
-  // B restarts from failed: the task sent again, strip.resume deleted;
-  // the crops come (the hold gone): B answers the sweep, the window lands
-  await ev('document.getElementById("rsm").click()', b);
-  await until('[...tk.values()].some(j=>j.kind==="share"&&!j.closed)', "restarted", 20000, b);
-  out.resumeAfter = await ev(fileText("strip.resume"), b);
+  // B queues frame 1 again (confirmed, no DNG written: the ledger); the
+  // crops come (the hold gone): B answers the sweep, the frame is written
+  await until('[...tk.values()].some(j=>j.kind==="share"&&!j.closed&&j.frames.includes(1))', "queued again", 60000, b);
+  out.requeued = await ev(tasksNow, b);
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent)).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})', b);
   rmSync(R().hold);
   try {
-    await until('landed.includes(1)', "B's window landed", 90000, b);
+    await until('landed.includes(1)', "B's frame written", 90000, b);
   } catch (e) {
     throw new Error(e.message + "\nB: " + (await ev('JSON.stringify([stSeen,[...tk.values()].map(j=>[j.id,j.name,j.srv,j.crops,j.sharp,!!j.body])])', b)));
   }
+  await ev(WR_IDLE, b);
   out.bTasks = await ev(tasksNow, b);
+  out.bFiles = await ev("Object.keys(window.__files).sort()", b);
   out.ledger = await ev('get("/api/ledger")', b);
 }
 
@@ -757,7 +816,7 @@ async function live(out) {
   await ev('document.getElementById("inv").click()');
   release();
   await previewEnd();
-  out.feeds = await ev("[__ops.feeds||0,__ops.detached||0]");
+  out.feeds = await ev("[__ops.feeds||0,__ops.moved||0]");
   out.pvId = await ev('[...tk.values()].find(j=>j.kind==="preview").id');
   // the image's lines, its header's (the preview's data, stream.js)
   out.lines = await ev("sv.p ? +sv.p.kv.lines : 0");
@@ -786,7 +845,7 @@ async function live(out) {
 async function onlyFrame1() {
   await pick(1);
   await key("Enter");
-  await until(fileHas("strip.review", '/^1 confirmed$/m'), "frame 1 confirmed");
+  await until(fileHas("strip.review", '/^1 confirmed( |$)/m'), "frame 1 confirmed");
   for (const n of [2, 3, 4, 5]) {
     await pick(n);
     await key("x");
@@ -807,7 +866,7 @@ async function speed(out) {
     await pick(n);
     await key("Enter");
   }
-  await until(fileHas("strip.review", '/^2 confirmed$/m'), "1 and 2 confirmed");
+  await until(fileHas("strip.review", '/^2 confirmed( |$)/m'), "1 and 2 confirmed");
   for (const n of [3, 4, 5]) {
     await pick(n);
     await key("x");
@@ -815,9 +874,7 @@ async function speed(out) {
   await pick(2);
   await pick(1);
   await until(IDLE, "idle");
-  // B1: frame 2's display key before the landing (eg moves with it)
-  await ev('window.__k2=bcKey(2,edgeOf(frame(2)),"display")');
-  // B6: a name being typed survives the landing (no re-pick)
+  // B6: a name being typed survives the frames' writes (no re-pick)
   await ev('document.getElementById("name").value="typing"');
   await ev(OPS0);
   await ev("startMs=300");
@@ -825,11 +882,10 @@ async function speed(out) {
   await until('landed.includes(1) && landed.includes(2) && ' +
               '[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
               "window landed", 180000);
-  await ev("landQ");
+  await ev(WR_IDLE);
   await until(IDLE, "idle after landing");
   out.land = await ev(OPS);
   out.nameKept = await ev('document.getElementById("name").value');
-  out.landMovedKey = await ev('bcKey(2,edgeOf(frame(2)),"display")!==__k2');
   await ev('document.getElementById("name").value=""');
   // A2: five quick C+ on landed frame 1, in one go: #keys at once
   await until(IDLE, "idle");
@@ -947,29 +1003,6 @@ async function speed(out) {
   await ev(OPS0);
   await ev('Promise.all([ft("stripPrint",800),ft("stripPrint",800),ft("previewPrint",3,200)])');
   out.jump = await ev("__seq.filter(x=>x[0]==='<')");
-  // A1: a click on landed frame 1 while stripPrint runs on the strip
-  // lane: #keys at once, its display answer before stripPrint's (D+1:
-  // a print not in the cache)
-  await pick(1);
-  await until(IDLE, "1");
-  await ev(OPS0);
-  out.laneKeys = await ev('(()=>{inv.key="";inv.on=1;invRender();click(3,1);return ' + keysNow + '})()');
-  await until(IDLE + "&&!inv.busy", "both answered", 30000);
-  out.laneSeq = await ev("__seq.slice()");
-  await ev("click(3,-1)");
-  await ev("invToggle()");
-  await until(IDLE + "&&!inv.busy", "idle");
-  // a late print never draws over a newer one: frame 1 picked while not
-  // landed (previewPrint, on the strip lane behind stripPrint), then
-  // landed and redrawn (display, on the frames lane, answers first): the
-  // display stays on screen
-  await ev(`(async()=>{bcClear();landed.splice(landed.indexOf(1),1);
-    ft("stripPrint",1600);const p=pick(1);landed.push(1);landed.sort((a,b)=>a-b);
-    stateCtrls(1);redraw();await p})()`);
-  await until(IDLE, "late print answered", 30000);
-  out.lateBig = await ev(bigSum);
-  await ev("(async()=>{bigPrint=null;await drawBig()})()");
-  out.lateFresh = await ev(bigSum);
   // a call to both lanes answers with the frames lane's (W): not held
   // by a stripPrint running on the strip lane
   await until(IDLE, "idle");
@@ -1009,7 +1042,7 @@ const editSettled = () => until("jobPut", "edit settled");
 async function framesMode(out) {
   await previewEnd();
   await ev("startMs=1e9"); // no countdown while the frames are edited
-  out.scanPx = await ev("scanPx");
+  out.scanPx = await ev("pxOf(1)");
   const f1 = await ev("frame(1)");
   const f6 = await ev("frame(6)");
   // the empty across margin below the film: the frames stop at 26 mm, the
@@ -1076,16 +1109,27 @@ async function framesMode(out) {
   out.buttons = await ev("frames.map(f=>f.n)");
   // undo and redo, before anything is scanned: a landed frame refuses (T20)
   await ev('window.undo0=frames.map(f=>[f.n,f.type,f.x]).join("|")');
+  // frame 7's peek flipped after the entry undone was taken: the undo
+  // keeps strip.review's peek (the entry's peek keys re-derived); back
+  // after the redo
+  await ev('window.pk7=(t)=>(t.split("[frame 7]")[1]||"").split("[frame ")[0].includes("peek = yes")');
+  await ev("window.e0=undo.up[undo.up.length-1].text");
+  await ev("frameSet(7, ppiOf(7), pk7(e0) ? 0 : 1)");
+  await sleep(400);
   await editStart();
   await ev('document.getElementById("un").click()');
   await until('frames.map(f=>[f.n,f.type,f.x]).join("|") !== undo0', "undone");
   await editSettled();
   out.undone = await ev("frames.map(f=>f.n)");
+  out.undoPeek = await ev('(async()=>{const b=pk7;' +
+    'return [b(e0),b(peeksNow(e0)),b(await get(S("strip.job"))),b(await ft("jobText")),' +
+    '(await get(S("strip.review"))).split("\\n").find(l=>l.startsWith("7 "))]})()');
   await editStart();
   await ev('document.getElementById("rd").click()');
   await until('frames.map(f=>[f.n,f.type,f.x]).join("|") === undo0', "redone");
   await editSettled();
   out.redone = await ev("frames.map(f=>f.n)");
+  await ev("frameSet(7, ppiOf(7), pk7(e0) ? 1 : 0)");
   // 51 edits: at most 50 stay (the byte cap may cut it further)
   await ev('window.n51=undo.up.length+undo.re.length');
   await ev("window.u0=undo.up[0]");
@@ -1111,7 +1155,10 @@ async function framesMode(out) {
   await dragLive(f1.x + 300, y0, f1.x + 460, y1);
   await until("frames.length === " + (nBefore + 1), "own frame drawn");
   const nn = await ev('frames.map(f=>f.n).find(n=>!ns0.split(",").map(Number).includes(n))');
+  // its own peek off (m): it carries frame 1's measured focus
   await pick(nn);
+  await key("m");
+  await until("fpeek[" + nn + "] === 0", "own frame no peek");
   await key("Enter");
   await until("dec[" + nn + "] === \"confirmed\"", "own frame confirmed");
   // the blocker goes: frame 1's window runs. Without a map it sweeps, and
@@ -1127,36 +1174,36 @@ async function framesMode(out) {
     name2: await ev("jobOf(" + nn + ").name"),
   };
   await until('[...tk.values()].every(j=>j.closed)', "own task landed", 120000);
-  await ev("landQ");
+  await ev(WR_IDLE);
   // the half frame (6) scans at the strip's ppi; its JPEG is the share
   // px x its own long side (the planned box's, 24 mm) / 36; 7 stays pending
   await ev("startMs=300");
   await pick(6);
   out.halfBefore = (await badges([6]))[0];
+  // no peek (m): it carries frame 1's measured focus
+  await key("m");
+  await until("fpeek[6] === 0", "6 no peek");
   await key("Enter");
-  await until(fileHas("strip.review", '/^6 confirmed$/m'), "6 confirmed");
+  await until(fileHas("strip.review", '/^6 confirmed( |$)/m'), "6 confirmed");
   out.halfState = (await badges([6]))[0];
   // only 6 is scanned here: 7 (a band below the film) would put one window
   // over half the strip, and its own JPEG is not the point
   await until("landed.includes(6) && [...tk.values()].every(j=>j.closed)", "landed", 120000);
   out.halfTask = await ev('(()=>{const j=[...tk.values()].find(j=>j.kind==="share"&&j.frames.includes(6));return j&&{frames:j.frames,body:j.body,state:j.state}})()');
   out.halfJob = await ev('get(S("strip.job"))');
-  await ev("landQ");
-  await pick(6);
-  await until('!document.getElementById("dl").disabled', "6 write ready");
-  await ev('document.getElementById("dl").click()');
-  // the live JPEG has the plain name (decision 17): the Write's is _2
-  const write6 = out.strip + "_frame06_2.jpg";
-  await until('!!window.__blobs[' + JSON.stringify(write6) + ']', "6 written", 30000);
-  out.halfJpeg = await fileB64(write6);
+  await ev(WR_IDLE);
+  // the JPEG written while its window scanned (the same box as its DNG)
+  out.halfJpeg = await fileB64(out.strip + "/06.jpg");
   // the reload keeps the frames and the stack
   await ev("startMs=1e9");
   await until('document.getElementById("un").disabled === false', "undo live");
   await reload();
   await until('frames.length && !pvOpen() && jobPut && undo.up.length', "reloaded", 90000);
   out.reload = { frames: await ev("frames.map(f=>f.n)"), undo: await ev("undo.up.length") };
-  // a strip.job changed behind the page's back drops the stack
-  await ev('(async()=>{const t=await get(S("strip.job"));await api(S("strip.job"),{method:"PUT",body:t.replace("next_frame = ","next_frame = 1")})})()');
+  // a strip.job changed behind the page's back drops the stack (a frame's
+  // box moved: the page's own strip.job rewrite, which renumbers
+  // next_frame, keeps it)
+  await ev('(async()=>{const t=await get(S("strip.job"));await api(S("strip.job"),{method:"PUT",body:t.replace(/^window = (\\S+)/m,(m,a)=>"window = "+(+a+0.5).toFixed(3))})})()');
   await reload();
   await until('frames.length && !pvOpen() && /undo history dropped/.test(document.getElementById("rst").textContent)', "reloaded 2", 90000);
   out.dropped = await ev('document.getElementById("rst").textContent');
@@ -1329,7 +1376,7 @@ async function frames2Mode(out) {
   out.queuedSplit = [await rst(), await ev("frames.length")];
   await ev('api("/api/tasks/"+' + out.blocker + ',{method:"DELETE"})');
   await until("landed.includes(1) && [...tk.values()].every(j=>j.closed)", "1 landed", 120000);
-  await ev("landQ");
+  await ev(WR_IDLE);
   await ev("startMs=1e9");
   // an entry over frame 1 from before it landed (its started set empty):
   // the undo is refused
@@ -1353,8 +1400,8 @@ async function mapCheck(out, button, cell = "0", ends = 0, near = 0) {
   await previewEnd();
   // the seed: frame 1's window as the page plans it, its holder +
   // bucket's offset; the peek switch on
-  out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",fmHolder,0,0);' +
-    'const t=(await ft("tasks",cur,"share"))[0];' +
+  out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",fmHolder);' +
+    'const t=(await ft("tasks",cur))[0];' +
     'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+(t.bucket+' + near + ')+" offset "+(' + cell + ')+" 3 20261101\\n"});' +
     'ls("peek","1");document.getElementById("peek").checked=true;' +
     'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step,cell:(' + cell + ')}})()');
@@ -1372,12 +1419,29 @@ async function mapCheck(out, button, cell = "0", ends = 0, near = 0) {
               "window ended", 120000);
   out.more = await ev(share1 + ".more");
   out.checked = await ev("fmChecked");
+  out.done = await ev("fmBuckets()");
   out.ledger = await ev('get("/api/ledger")');
   out.map = await ev('get("/api/focusmap")');
   out.focusFile = await ev(fileText("strip.focus"));
   out.fmw = await ev('document.getElementById("fmw").textContent');
 }
-const mapok = (out) => mapCheck(out, null);
+// mapok, then the session (2026-11-19): frame 1 rescanned, its bucket
+// checked this session: no crops (out.session.rescan); a reload starts a
+// new session: frame 1 planned again checks (out.session.reload)
+async function mapok(out) {
+  await mapCheck(out, null);
+  const o = (out.session = {});
+  o.done = await ev("fmBuckets()");
+  await ev('rescan.add(1);dec[1]="confirmed";enqueue([1])');
+  await until('[...tk.values()].filter(j=>j.kind==="share").length === 2', "rescan posted", 30000);
+  await until('[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed) && !rescan.size', "rescan landed", 120000);
+  o.rescan = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>b.id-a.id).map(j=>({focus:j.body.focus,src:j.src,crops:j.crops||0,bucket:j.bucket}))[0]');
+  await reload();
+  await until('typeof frames === "object" && frames.length >= 1 && !pvOpen() && fm.ok', "reloaded", 60000);
+  o.doneAfter = await ev("fmBuckets()");
+  o.reload = await ev('(async()=>{await ft("focusmapUse",fmHolder);await planFor([1]);' +
+    'return (await ft("tasks",cur,fmBuckets())).map(t=>[t.source,t.n])})()');
+}
 const mapsweep = (out) => mapCheck(out, "fms");
 const mapanyway = (out) => mapCheck(out, "fma");
 const mapsweep2 = (out) => mapCheck(out, "fms", "2*t.step");
@@ -1463,29 +1527,30 @@ async function noholder(out) {
   out.hash = await ev("location.hash");
 }
 
-// share output: the quick scan's live JPEG in the picked folder while
-// the window scans (decision 17); the review's Write after it (_2, the
-// full pipeline); no directory API -> the clear error (no share sheet);
-// then the Write's own cases in a fresh folder. No downloads anywhere.
+// card C's folder: frame 1's files (<strip>/01.dng, 01.jpg, 01.jpg.txt)
+// written while its window scans (there before its data ended, in
+// several writes), through a small spool; then no folder API: SCAN off,
+// said. No downloads anywhere.
 const QSW = 'document.getElementById("qsw").textContent';
 async function folder(out) {
   await previewEnd();
   // the spool's cap small (stream.js: its acks held at it until the
   // writer drains); each backlog the worker said, and #qsw's words
-  await ev('SD.spoolCap=64<<10;window.__spool=[];window.__qsw=[];SD.onspool=td=>{__spool.push([td.spool.b,td.spool.full]);qsShow()};' +
+  await ev('SD.spoolCap=64<<10;window.__spool=[];window.__qsw=[];SD.onspool=td=>{__spool.push([td.spool.b,td.spool.full]);wrShow()};' +
     'new MutationObserver(()=>__qsw.push(document.getElementById("qsw").textContent)).observe(document.getElementById("qsw"),{childList:true,characterData:true,subtree:true})');
   await onlyFrame1();
-  const base = out.strip + "_frame01";
-  // 0. the live pair: there before the window's data ended (its last
-  // line and END held by the gate), the .jpg in more than one write
+  // the frame's files: there before the window's data ended (its last
+  // line and END held by the gate), each in more than one write
   await until('/^wrote /.test(' + QSW + ')', "live written", 60000);
   release();
   await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
-  await ev("landQ");
+  await ev(WR_IDLE);
   out.live = { said: await ev(QSW), files: await ev("window.__files"),
                calls: await ev("window.__calls"), closed: await ev("window.__closed"),
                aborts: await ev("window.__aborts") };
-  out.liveJpeg = await fileB64(base + ".jpg");
+  out.liveJpeg = await fileB64(out.strip + "/01.jpg");
+  out.liveDng = await fileB64(out.strip + "/01.dng");
+  out.ledgerFiles = await ev('get("/api/ledger").then(t=>t.split("\\n").filter(l=>l.startsWith("file ")))');
   // the window's lines never kept here; its spool gone once its frame
   // closed (the preview's stays)
   const win = await ev('[...tk.values()].find(j=>j.kind==="share").name');
@@ -1493,67 +1558,14 @@ async function folder(out) {
   out.spool = { keep: await ev('[...tk.values()].filter(j=>j.kind==="share").map(j=>j.td && j.td.o.keep)'),
                 said: await ev("__spool"), qsw: await ev("__qsw"), win,
                 opfs: (await ev(opfsLs(out.strip))).map(f => f.name) };
-  await pick(1);
-  await until('!document.getElementById("dl").disabled', "write ready");
-  await ev('document.getElementById("dl").click()');
-  await until('/^wrote /.test(document.getElementById("rst").textContent)', "write after live", 30000);
-  out.after = { said: await ev('document.getElementById("rst").textContent'),
-                files: await ev("window.__files") };
-  out.afterJpeg = await fileB64(base + "_2.jpg");
-  // 1. Firefox / iOS: no folder API -> the error, nothing written
-  const was = await ev("window.__writes");
+  // Firefox / iOS: no folder API -> SCAN off, said in card C
+  await ev('location.hash=""');
+  await until('!document.getElementById("landing").hidden', "landing", 30000);
   await ev('(()=>{Object.defineProperty(window,"showDirectoryPicker",{value:undefined,writable:true,configurable:true})})()');
-  await ev('sessionStorage.setItem("oq","")');     // no folder: the session says so
-  await ev('document.getElementById("dl").click()');
-  await until('/cannot write to a folder/.test(document.getElementById("rst").textContent)', "no path said", 30000);
-  out.noapi = { said: await ev('document.getElementById("rst").textContent'),
-                writes: (await ev("window.__writes")) - was,
-                shared: await ev("typeof sheetCache") };
-  // 3. a fresh folder picked: the pair there
-  await ev('sessionStorage.setItem("oq","folder")');
-  await ev(FSA("prompt", "granted"));
-  await ev('document.getElementById("oq-choose").click()');
-  await until('window.__picked === 1', "folder picked", 10000);
-  await ev('document.getElementById("dl").click()');
-  await until('Object.keys(window.__blobs).length === 2 && /^wrote /.test(document.getElementById("rst").textContent)', "folder write", 30000);
-  out.folder = { picked: await ev("window.__picked"), files: await ev("window.__files"),
-                 requested: await ev("window.__requested") };
-  // 4. again: the remembered handle (no picker), permission asked again on
-  // its "prompt"; the base names are taken, so _2 for both
-  await ev('document.getElementById("dl").click()');
-  await until('Object.keys(window.__blobs).length === 4 && /_2\\.jpg/.test(document.getElementById("rst").textContent)', "suffix write", 30000);
-  out.second = { picked: await ev("window.__picked"), files: await ev("window.__files"),
-                 queried: await ev("window.__queried"), requested: await ev("window.__requested") };
-  // 5. the stored handle's permission denied: said, nothing written, no
-  // picker, no share
-  await ev(FSA("prompt", "denied", "", false));
-  await ev('document.getElementById("dl").click()');
-  await until('/output folder: permission denied/.test(document.getElementById("rst").textContent)', "denied", 30000);
-  out.denied = { said: await ev('document.getElementById("rst").textContent'),
-                 files: await ev("window.__files"),
-                 picked: await ev("window.__picked"), requested: await ev("window.__requested") };
-  // 6. a write error: said; the created entry removed, no share
-  await ev(FSA("granted", "granted", 'throw new Error("disk full");', false));
-  await ev('document.getElementById("dl").click()');
-  await until('/output folder: .*disk full/.test(document.getElementById("rst").textContent)', "write error", 30000);
-  out.writebad = { said: await ev('document.getElementById("rst").textContent'),
-                   files: await ev("window.__files"),
-                   aborts: await ev("window.__aborts") };
-  // 7. the .txt fails after the .jpg landed: the pair is one unit, the
-  // .jpg goes too
-  await ev(FSA("granted", "granted", 'if (/\\.txt$/.test(n)) throw new Error("txt refused");', false));
-  await ev('document.getElementById("dl").click()');
-  await until('/output folder: .*txt refused/.test(document.getElementById("rst").textContent)', "txt error", 30000);
-  out.txtbad = { said: await ev('document.getElementById("rst").textContent'),
-                 files: await ev("window.__files"), writes: await ev("window.__writes") };
-  // 8. two quick taps: one write runs, the second tap does not race it
-  await ev(FSA("granted", "granted", "", false));
-  const w0 = await ev("window.__writes");
-  await ev('document.getElementById("rst").textContent="";document.getElementById("dl").click();document.getElementById("dl").click()');
-  await until('/^wrote /.test(document.getElementById("rst").textContent)', "double tap", 30000);
-  await sleep(1500);
-  out.double = { writes: (await ev("window.__writes")) - w0, files: await ev("window.__files"),
-                 dl: await ev('document.getElementById("dl").disabled') };
+  await ev("outSession()");
+  await until('document.getElementById("scan").disabled && /no folder write API/.test(document.getElementById("oq-say").textContent)', "no api said", 10000);
+  out.noapi = { said: await ev('document.getElementById("oq-say").textContent'),
+                disabled: await ev('document.getElementById("scan").disabled') };
 }
 
 // the Output rows: one per mode, no default; the gate, the session, a
@@ -1604,19 +1616,19 @@ async function outrows(out) {
                 sheet: await ev('typeof canShareFiles + "/" + typeof sheetCache') };
 }
 
-// qsswitch: frame 1's jpegBegin held on WS; another strip opened while
+// qsswitch: frame 1's dngBegin held on WS; another strip opened while
 // it waits; then released: nothing left in the folder; back on the
 // strip, frame 1 opens on the engine again (its slot was let go)
 async function qsswitch(out) {
   await previewEnd();
   await ev(`(()=>{const pm=WS.postMessage.bind(WS);window.__jb=null;window.__held=0;
-    WS.postMessage=(m,t)=>{if(m&&m.op==="jpegBegin"&&!window.__jb){window.__jb=m.a;window.__held=1;
+    WS.postMessage=(m,t)=>{if(m&&m.op==="dngBegin"&&!window.__jb){window.__jb=m.a;window.__held=1;
     window.__go=()=>pm(m,t);return}return pm(m,t)}})()`);
   await onlyFrame1();
-  await until("window.__held", "jpegBegin held", 120000);
+  await until("window.__held", "dngBegin held", 120000);
   const s = out.strip;
   await ev('location.hash="#s=zz_other"');
-  await until('cur === "zz_other" && qsOn.size === 0', "other strip", 30000);
+  await until('cur === "zz_other" && wrOn.size === 0', "other strip", 30000);
   release();
   await ev("window.__go()");
   await sleep(1500);
@@ -1624,27 +1636,132 @@ async function qsswitch(out) {
                said: await ev('(document.getElementById("qsw")||{}).textContent||""') };
   await ev('location.hash="#s=' + s + '"');
   await until('cur === ' + JSON.stringify(s) + ' && pvOk && !sv.live', "back", 90000);
-  out.probe = await ev(`(async()=>{try{const r=await wpost(WS,"jpegBegin",[],window.__jb);
-    await wpost(WS,"jpegAbort",[],[r.handle]);return "ok"}catch(e){return String(e.message||e)}})()`);
+  out.probe = await ev(`(async()=>{try{const r=await wpost(WS,"dngBegin",[],window.__jb);
+    await wpost(WS,"dngAbort",[],[r.handle]);return "ok"}catch(e){return String(e.message||e)}})()`);
   out.files = await ev("window.__files");
 }
 
 // livestop: frame 1's window held a quarter in (the gate), Stop while its
-// live JPEG is being written: the folder's writable aborted, no file left
+// files are being written: the folder's writables aborted, no file left
 async function livestop(out) {
   await previewEnd();
   await onlyFrame1();
-  const base = out.strip + "_frame01";
+  const base = out.strip + "/01";
   await until('/writing \\S+ [1-9]\\d* %/.test(document.getElementById("qsw").textContent)', "live writing", 120000);
   out.mid = { said: await ev('document.getElementById("qsw").textContent'),
               files: await ev("window.__files"), calls: await ev("window.__calls") };
   await ev('document.getElementById("stop").click()');
   release();
-  await until('/not kept/.test(document.getElementById("qsw").textContent)', "live aborted", 60000);
+  await until('/nothing kept/.test(document.getElementById("qsw").textContent)', "live aborted", 60000);
   await until('[...tk.values()].every(j=>j.closed)', "stopped", 60000);
   out.stopped = { said: await ev('document.getElementById("qsw").textContent'),
                   files: await ev("window.__files"), aborts: await ev("window.__aborts"),
                   tasks: await ev(tasksNow), base };
+}
+
+// the spool (spec S2, rule 8): every write into the folder takes 300 ms
+// (a slow NAS mount). Window {1} under the spool's cap: the backlog
+// grows, the acks go on, the scanner never waits on the folder; window
+// {6} with the cap small (64 KB): the acks held at it, the scanner waits
+// as the writer drains (S6: said). The JPEG box off: the DNGs alone
+const SPOOLS = 'window.__spool=[];SD.onspool=td=>{__spool.push([td.spool.b,td.spool.full]);wrShow()}';
+async function slowfolder(out) {
+  await ev(FSA("granted", "granted", "await new Promise(y=>setTimeout(y,300))", false));
+  await ev(SPOOLS);
+  await previewEnd();
+  await onlyFrame1();
+  await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "frame 1 written", 240000);
+  await ev(WR_IDLE);
+  out.spool1 = await ev("__spool.splice(0)");
+  await ev("SD.spoolCap=64<<10");
+  await pick(6);
+  await key("Enter");
+  await until('landed.includes(6) && [...tk.values()].filter(j=>j.kind==="share").length === 2 && [...tk.values()].every(j=>j.closed)', "frame 6 written", 240000);
+  await ev(WR_IDLE);
+  out.spool6 = await ev("__spool.splice(0)");
+  out.files = await ev("Object.keys(window.__files).sort()");
+  out.sizes = await ev("Object.fromEntries(Object.entries(window.__files).map(([n,f])=>[n,f.size]))");
+}
+// rule 9: frame 1's window cut short by the box (ftwebd_fake's
+// FTWEBD_FAKE_SHORT_SCAN): its files aborted (none left), failed in the
+// ledger, not written; its spool removed (S4)
+async function short(out) {
+  await previewEnd();
+  await onlyFrame1();
+  const shares = '[...tk.values()].filter(j=>j.kind==="share")';
+  await until(shares + '.length && ' + shares + '.every(j=>j.closed)', "window ended", 180000);
+  await ev(WR_IDLE);
+  out.win = await ev(shares + '[0].name');
+  out.state = await ev(shares + '[0].srv');
+  await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith(' + JSON.stringify(out.win + "@") + ')))', "spool removed", 10000).catch(() => {});
+  out.opfs = (await ev(opfsLs(out.strip))).map(f => f.name);
+  out.files = await ev("window.__files");
+  out.said = await ev(QSW);
+  out.ledger = await ev('get("/api/ledger")');
+  out.landed = await ev("landed.slice()");
+}
+// recovery (rule 6): frame 1 written; the page reloaded while window
+// {6} scans (the gate holds it a quarter in): it goes on from the
+// window's spool (the same task, pulled on from its count; no stop, no
+// rescan), frame 1 not written again (U12); nothing written until the
+// folder's permission, forgotten by the reload, is allowed (U21, #alw).
+// Then the preview's spool
+// gone and frame 3 confirmed, not yet queued: a reload scans the preview
+// again for the screen (the frames as they were) and queues frame 3
+// alone (U11, U13). Frame 4 confirmed, its DNG failed last in the
+// ledger: on retry, not queued; frame 5 failed then written: done
+const writing = (n) => '/writing \\S+\\/' + String(n).padStart(2, "0") + '\\.dng [1-9]\\d* %/.test(' + QSW + ')';
+async function recover(out) {
+  await previewEnd();
+  await onlyFrame1();
+  await until(writing(1), "frame 1 writing", 120000);
+  release();
+  await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "frame 1 written", 120000);
+  arm();
+  await pick(6);
+  await key("Enter");
+  await until(writing(6), "frame 6 writing", 120000);
+  out.before = { tasks: await ev(tasksNow), job: await ev(fileText("strip.job")) };
+  // U21: the folder's permission forgotten by the reload: nothing written
+  // until "Allow the folder and go on" is clicked, then the writes go on
+  await reload(R().sid, "prompt");
+  release();
+  await until('!document.getElementById("alw").hidden', "the folder asked", 30000);
+  await sleep(1500);
+  out.asked = await ev("[window.__writes, Object.keys(window.__files).length, window.__requested]");
+  await ev('document.getElementById("alw").click()');
+  await until('typeof landed === "object" && landed.includes(6) && [...tk.values()].some(j=>j.kind==="share") && [...tk.values()].every(j=>j.closed)', "frame 6 written after the reload", 120000);
+  await ev(WR_IDLE);
+  out.after = { tasks: await ev(tasksNow), files: await ev("Object.keys(window.__files).sort()"),
+                landed: await ev("landed.slice()"), requested: await ev("window.__requested"),
+                alw: await ev('document.getElementById("alw").hidden') };
+  // the preview's spool gone (as on another browser); frame 3 confirmed,
+  // its countdown held
+  await ev("startMs=1e9");
+  await pick(3);
+  await key("Enter");
+  await until(fileHas("strip.review", '/^3 confirmed( |$)/m'), "frame 3 confirmed");
+  for (const n of [4, 5]) {
+    await pick(n);
+    await key("Enter");
+    await until(fileHas("strip.review", '/^' + n + ' confirmed( |$)/m'), "frame " + n + " confirmed");
+  }
+  const led = (n, r) => 'post("/api/ledger/files",{task:999,strip:cur,frame:' + n +
+    ',file:cur+"/0' + n + '.dng",result:"' + r + '",bytes:0,reason:"test"})';
+  await ev(led(4, "written") + '.then(()=>' + led(4, "failed") + ')');
+  await ev(led(5, "failed") + '.then(()=>' + led(5, "written") + ')');
+  await ev('SD.remove(cur,"strip")');
+  await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith("strip@")))', "preview spool removed", 10000);
+  await reload();
+  await until('typeof sv === "object" && !!sv.keep', "preview for the screen", 30000);
+  await until('landed.includes(3) && [...tk.values()].some(j=>j.kind==="share") && [...tk.values()].every(j=>j.closed)', "frame 3 written", 180000);
+  await ev(WR_IDLE);
+  out.again = { files: await ev("Object.keys(window.__files).sort()"), landed: await ev("landed.slice()"),
+                job: await ev(fileText("strip.job")), tasks: await ev(tasksNow),
+                previews: await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind==="preview").map(x=>[x.id,x.state]))'),
+                nf: await ev("frames.length"),
+                st45: await ev("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))"),
+                q45: await ev("[4,5].map(n=>!!jobOf(n))") };
 }
 
 // landing: the output rows, the landing without a holder id, then the
@@ -1655,7 +1772,7 @@ async function landing(out) {
   await look(out.look = {});
 }
 
-const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch };
+const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
 async function run(out) {
   if (R().mode !== "landing")
     await scan(out);
