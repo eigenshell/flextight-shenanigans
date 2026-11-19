@@ -139,8 +139,8 @@ static void check_set(uint32_t bin, uint32_t lines, uint64_t want_length,
     for(uint32_t i = 0; i < LINE_VALUES; i++) {
       put_value(line_bytes + SAMPLE_BYTES * i, image_value(l, i, bin));
     }
-    int32_t ready = ft_flatfield_image_line(&flatfield, line_bytes,
-                                            LINE_BYTES, &error);
+    int32_t ready =
+      ft_flatfield_image_line(&flatfield, line_bytes, LINE_BYTES, &error);
     CHECK(ready >= 0);
     if(ready == 0) continue;
     ft_dng_stream_read_row(flatfield.line, 0, got + at, dng.row_bytes);

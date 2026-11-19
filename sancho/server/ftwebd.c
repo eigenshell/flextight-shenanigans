@@ -390,7 +390,9 @@ static int review_ok(const char* b, size_t n, char* msg, size_t cap) {
       good = 0;
     /* the optional words: " ppi=<digits>", " peek=0|1" */
     for(rest = good ? line + k : ""; good && *rest;) {
-      if(strncmp(rest, " ppi=", 5) == 0 && !has_ppi && rest[5] >= '0' &&
+      if(strncmp(rest, " ppi=", 5) == 0 &&
+         !has_ppi &&
+         rest[5] >= '0' &&
          rest[5] <= '9') {
         char* end;
         long v = strtol(rest + 5, &end, 10);
@@ -398,7 +400,8 @@ static int review_ok(const char* b, size_t n, char* msg, size_t cap) {
           good = 0;
         has_ppi = 1;
         rest = end;
-      } else if(strncmp(rest, " peek=", 6) == 0 && !has_peek &&
+      } else if(strncmp(rest, " peek=", 6) == 0 &&
+                !has_peek &&
                 (rest[6] == '0' || rest[6] == '1') &&
                 (rest[7] == 0 || rest[7] == ' ')) {
         has_peek = 1;
@@ -882,8 +885,9 @@ static void api_ledger_file(http_conn* s, const http_req* r) {
     http_error(s, 404, "no such strip");
     return;
   }
-  sc_ledger_file line = {f.task, (int64_t)time(NULL), f.strip, f.frame,
-                         f.file, f.result,            f.bytes, f.reason};
+  sc_ledger_file line = {
+    f.task,  (int64_t)time(NULL), f.strip, f.frame, f.file, f.result, f.bytes,
+    f.reason};
   if(sc_ledger_add_file(&g_ledger, &line) != 0) {
     if(sc_ledger_is_store_failed(&g_ledger))
       http_error(s, 500, "cannot write the ledger");

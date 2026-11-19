@@ -2988,8 +2988,7 @@ static int task_json(ftw* w, const ft_job* j, const ft_holder* h, int g,
   step = ft_get_share_focus_step(&w->lens, scale, q.bin);
   bucket = ft_get_focusmap_bucket((double)ppi, q.bin);
   plan_focus(w, j, g, &q, step, bucket,
-             group_peeks(j, g) && !is_checked(bucket, checked, n_checked),
-             &f);
+             group_peeks(j, g) && !is_checked(bucket, checked, n_checked), &f);
   is_sweep = f.source != SOURCE_OFFSET;
 
   rc = outf(w, "%s{", first ? "" : ",");
