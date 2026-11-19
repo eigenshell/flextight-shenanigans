@@ -52,6 +52,9 @@ typedef struct ft_job_frame {
   /* share job: this frame's target, pixels on its long side; 0 = the
    * strip's share. One target per group. */
   double share_pixels;
+  /* share job: a focus peek before this frame's window (one-scan-path
+   * spec rule 4); frames with another peek never share a window */
+  bool is_peek;
 } ft_job_frame;
 
 /* Detailed scans (sub-project 2b): what the passes write. */

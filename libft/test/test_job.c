@@ -365,6 +365,10 @@ int main(void) {
     CHECK(strstr(e.message, "differ") != NULL);
     b.frames[2].bin = 1;
     CHECK(ft_validate_job(&b, &ft_lens_default, &e) == 0);
+    b.frames[2].is_peek = true; /* same group, other peek */
+    CHECK(ft_validate_job(&b, &ft_lens_default, &e) == -1);
+    CHECK(strstr(e.message, "differ in peek") != NULL);
+    b.frames[2].is_peek = false;
     b.frames[1].is_included = 1; /* 1, 2, 1: split */
     b.frames[1].group = 2;
     CHECK(ft_validate_job(&b, &ft_lens_default, &e) == -1);
@@ -732,6 +736,43 @@ int main(void) {
       CHECK(ft_parse_job(&b, t, sizeof t - 1, &e) == -1 &&
             strcmp(e.message, "line 2: NUL byte") == 0);
     }
+  }
+  /* peek = yes: written only when set, read back (one-scan-path rule 4) */
+  {
+    static ft_job peek_job, back;
+    static char peek_text[8192];
+    memset(&peek_job, 0, sizeof peek_job);
+    snprintf(peek_job.holder, sizeof peek_job.holder, "24x217");
+    peek_job.film = FT_FILM_NEGATIVE;
+    peek_job.next_frame = 3;
+    peek_job.frame_count = 2;
+    for(uint32_t i = 0; i < 2; i++) {
+      ft_job_frame* f = &peek_job.frames[i];
+      f->index = i + 1;
+      f->type = FT_FRAME_FULL;
+      f->is_included = true;
+      f->ppi = 2000;
+      f->along_start_mm = 4 + 38.0 * i;
+      f->across_start_mm = 4;
+      f->length_mm = 36;
+      f->width_mm = 24;
+    }
+    peek_job.frames[1].is_peek = true;
+    size_t length = ft_format_job(&peek_job, peek_text, sizeof peek_text);
+    CHECK(length < sizeof peek_text);
+    /* frame 2 only */
+    const char* second = strstr(peek_text, "[frame 2]");
+    CHECK(second != NULL);
+    const char* peek_yes = strstr(peek_text, "\npeek = yes");
+    CHECK(peek_yes > second);
+    CHECK(strstr(peek_text, "\npeek = ") == peek_yes);
+    ft_err e;
+    CHECK(ft_parse_job(&back, peek_text, length, &e) == 0);
+    CHECK(back.frames[0].is_peek == false && back.frames[1].is_peek == true);
+    /* yes or no only */
+    char* bad = strstr(peek_text, "peek = yes");
+    memcpy(bad, "peek = ys ", 10);
+    CHECK(ft_parse_job(&back, peek_text, length, &e) == -1);
   }
   return TEST_DONE();
 }

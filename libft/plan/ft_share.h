@@ -169,9 +169,10 @@ void ft_apply_share_plan(ft_job* job, const ft_share_frame* selected,
  * target_pixels  per job frame (target_pixels[i] for job->frames[i]);
  *                0 = not shared
  *
- * The chosen frames, in strip order, split into runs of one size; each
- * run is priced (ft_find_share_candidates) and keeps the most light
- * (ft_pick_most_light); runs never share a window. Writes the plan into
+ * The chosen frames, in strip order, split into runs of one size and one
+ * peek (ft_job_frame.is_peek); each run is priced
+ * (ft_find_share_candidates) and keeps the most light (ft_pick_most_light);
+ * runs never share a window. Writes the plan into
  * job: share = the smallest size, share_pixels on frames of another
  * size, groups numbered along the strip, every other frame excluded,
  * focus measured on the first window (per-frame, offset 0: the first
