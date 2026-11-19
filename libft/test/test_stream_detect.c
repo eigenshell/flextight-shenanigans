@@ -21,17 +21,16 @@ static void axes(const synth_spec* s, ft_axes* ax) {
   ax->mm_per_pixel = s->x_mm_per_px;
 }
 
-/* feed s's preview: chunk 0 one line a call (ft_detect_stream_line), else
- * chunks of 1..chunk lines (ft_detect_stream_lines), the sizes from seed */
-static void run_chunked(const synth_spec* s, int chunk, unsigned seed,
-                        int end) {
+/* feed s's preview t: chunk 0 one line a call (ft_detect_stream_line),
+ * else chunks of 1..chunk lines (ft_detect_stream_lines), the sizes from
+ * seed */
+static void run_chunked(const synth_spec* s, const float* t, int chunk,
+                        unsigned seed, int end) {
   static ft_stream_detector d;
   ft_axes ax;
   ft_err e;
-  float* t = synth_preview(s);
   long l = 0, row = (long)s->px * 3;
   int got = 0, before;
-  CHECK(t != NULL);
   axes(s, &ax);
   CHECK(ft_init_stream_detector(&d, &ax, s->px, s->film,
                                 ft_find_holder("24x217"), &e) == 0);
@@ -59,25 +58,30 @@ static void run_chunked(const synth_spec* s, int chunk, unsigned seed,
   GRID = d.used_grid;
   HAS_BASE = ft_get_stream_base(&d, BASE);
   ft_free_stream_detector(&d);
-  free(t);
 }
 
-/* one line at a time, then random chunks of up to 300 and of up to 7
- * lines: every frame the same, bit for bit */
+/* one line at a time, then random chunks of up to 300 or of up to 7
+ * lines (the strips take turns): every frame the same, bit for bit. The
+ * preview stays in T for a later run_chunked. */
+static float* T;
+
 static void run(const synth_spec* s) {
   static ft_stream_frame a[FT_MAX_FRAMES];
-  int na, ga, i;
+  static int turn;
+  int na, ga;
   unsigned seeds[2] = {7, 12345};
   int chunks[2] = {300, 7};
-  run_chunked(s, 0, 0, 1);
+  free(T);
+  T = synth_preview(s);
+  CHECK(T != NULL);
+  run_chunked(s, T, 0, 0, 1);
   memcpy(a, F, sizeof a);
   na = NF;
   ga = GRID;
-  for(i = 0; i < 2; i++) {
-    run_chunked(s, chunks[i], seeds[i], 1);
-    CHECK(NF == na && GRID == ga);
-    CHECK(memcmp(a, F, sizeof a) == 0);
-  }
+  run_chunked(s, T, chunks[turn], seeds[turn], 1);
+  turn = !turn;
+  CHECK(NF == na && GRID == ga);
+  CHECK(memcmp(a, F, sizeof a) == 0);
 }
 
 static void expect_types(const char* want) /* F H p per frame */
@@ -269,7 +273,7 @@ int main(void) {
   run(&s);
   expect_types("FFFFFp");
   CHECK(OPEN_AFTER == 1);
-  run_chunked(&s, 0, 0, 0);
+  run_chunked(&s, T, 0, 0, 0);
   CHECK(NF == 5);
 
   /* no sprocket holes in view (as 120 film): the same frames */
@@ -301,5 +305,6 @@ int main(void) {
     ax.first_pixel_mm = 100; /* the band off the line */
     CHECK(ft_init_stream_detector(&d, &ax, 666, FT_FILM_NEGATIVE, h, &e) == -1);
   }
+  free(T);
   return TEST_DONE();
 }

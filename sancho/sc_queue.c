@@ -72,22 +72,6 @@ static bool is_name_ok(const char name[SC_TASK_NAME_MAX]) {
   return true;
 }
 
-/* 1..SC_CONNECTION_ID_MAX - 1 of [a-z0-9-], not starting with '-'
- * (sc_target's rule, copied: the queue includes core headers only) */
-static bool is_connection_ok(const char id[SC_CONNECTION_ID_MAX]) {
-  if(memchr(id, 0, SC_CONNECTION_ID_MAX) == NULL) return false;
-  size_t length = strlen(id);
-  if(length == 0) return false;
-  for(size_t index = 0; index < length; index++) {
-    char character = id[index];
-    bool is_ok = (character >= 'a' && character <= 'z') ||
-                 (character >= '0' && character <= '9') ||
-                 (index > 0 && character == '-');
-    if(is_ok == false) return false;
-  }
-  return true;
-}
-
 /* NUL-terminated within capacity, printable ASCII only */
 static bool is_printable(const char* text, size_t capacity) {
   if(memchr(text, 0, capacity) == NULL) return false;
@@ -196,11 +180,6 @@ static sc_add_result check_fields(const sc_task* task,
   if(bad == NULL && is_note_ok(task->note) == false) {
     bad = "note: bad characters";
   }
-  if(bad == NULL &&
-     task->connection[0] != 0 &&
-     is_connection_ok(task->connection) == false) {
-    bad = "bad conn";
-  }
   if(bad == NULL && (is_printable(task->body, SC_TASK_BODY_MAX) == false ||
                      task->body[0] == 0)) {
     bad = "bad body";
@@ -238,11 +217,6 @@ static sc_add_result check_fields(const sc_task* task,
         }
         break;
     }
-  }
-  if(bad == NULL &&
-     task->kind == SC_TASK_ARCHIVE &&
-     task->output == SC_OUTPUT_UNSET) {
-    bad = "out: a connection or out=local";
   }
   if(bad == NULL) return SC_ADD_QUEUED;
   say_reason(reason, bad);
@@ -702,8 +676,6 @@ uint32_t sc_queue_snapshot(sc_queue* queue,
     status->id = next->id;
     memcpy(status->strip, next->task.strip, sizeof status->strip);
     memcpy(status->name, next->task.name, sizeof status->name);
-    memcpy(status->connection, next->task.connection,
-           sizeof status->connection);
     memcpy(status->frames, next->task.frames, sizeof status->frames);
     status->kind = next->task.kind;
     status->state = next->state;
@@ -837,23 +809,8 @@ static const char* failure_reason(scan_outcome outcome) {
   return REASON_SCAN_FAILED;
 }
 
-/* Every queued archive task to a connection stops with reason (lock
- * held). They never ran: no ledger line, and they stay counted in their
- * strip (stopped, not dropped). */
-static void stop_target_tasks(sc_queue* queue, const char* reason) {
-  for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
-    sc_queue_slot* slot = &queue->slots[index];
-    if(slot->is_used == false || slot->state != SC_TASK_QUEUED) continue;
-    if(slot->task.kind != SC_TASK_ARCHIVE ||
-       slot->task.output != SC_OUTPUT_CONNECTION) {
-      continue;
-    }
-    end_slot(queue, slot, SC_TASK_STOPPED, reason);
-  }
-}
-
 /* The outputs' word on a scan (no lock held): the verdict, reason
- * filled for TASK and JOB. */
+ * filled for TASK. */
 static sc_verdict ask_verdict(sc_queue* queue, uint32_t id, const sc_task* task,
                               char reason[SC_REASON_MAX]) {
   const sc_queue_outputs* outputs = &queue->config.outputs;
@@ -863,7 +820,7 @@ static sc_verdict ask_verdict(sc_queue* queue, uint32_t id, const sc_task* task,
 }
 
 /* A failed task's end with its verdict (lock held): the outputs' reason,
- * else the queue's; JOB stops the target tasks too. */
+ * else the queue's. */
 static void fail_slot(sc_queue* queue, sc_queue_slot* slot,
                       scan_outcome outcome, sc_verdict verdict,
                       const char* said) {
@@ -872,7 +829,6 @@ static void fail_slot(sc_queue* queue, sc_queue_slot* slot,
     return;
   }
   end_slot(queue, slot, SC_TASK_FAILED, said);
-  if(verdict == SC_VERDICT_JOB) stop_target_tasks(queue, said);
 }
 
 /* After a task ended on its own (lock held on entry, given back here):

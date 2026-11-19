@@ -19,6 +19,10 @@
 
 /* a refusal's text, NUL included */
 #define BODY_REASON_MAX 160
+/* an archive task's refusal: Sancho writes no scan file, the page's DNG
+ * writer is not built yet (one-scan-path spec) */
+#define BODY_NO_ARCHIVE \
+  "archive scans need the page's DNG writer (one-scan-path); not yet"
 /* a frame number's largest value (strip.review's 9999) */
 #define BODY_FRAME_MAX 9999
 /* the snapshot's text at its longest: per task its fields escaped (six

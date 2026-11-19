@@ -2,11 +2,21 @@
 // The page end to end in a headless Chromium (DevTools protocol over
 // node's WebSocket; node >= 22): a user's choices, keys and drags against
 // ftwebd on its fake scanner (ftwebd_fake), through tests/test_page.py's
-// proxy (the tasks' data streams passed record by record: the preview
-// paced, focus crops given a known peak, holds and cuts), the prints written to the picked folder. tests/test_page.py
+// proxy (the tasks' data streams passed record by record: paced where a
+// test needs a slow stream, focus crops given a known peak, holds and
+// cuts), the prints written to the picked folder. tests/test_page.py
 // checks them.
 //
-//   node page_e2e.mjs <chromium> <http://127.0.0.1:port/> <screenshot dir> <mode> [hold file] [dav url]
+//   node page_e2e.mjs <chromium>
+//
+// One Chromium for the whole run: each line on stdin is a run, a JSON
+// object {id, url, dl, mode, hold, gate} (url: http://127.0.0.1:port/,
+// dl: the screenshot dir, hold: the hold file, gate: the gate file),
+// done in a fresh browser context (its own storage and OPFS, as a fresh
+// profile) disposed after. Runs go on at once (tests/test_page.py says
+// how many), each its own state (an AsyncLocalStorage store); each
+// answers one JSON line on stdout as it ends, {"id", "out": ...} or
+// {"id", "err": the stack}.
 //
 // Prints one JSON line. Modes:
 // full: landing, SCAN, the review while the preview streams, a crop,
@@ -14,11 +24,12 @@
 //   the rest carry its offset), the folder write, a rescan.
 // replay: frame 1 judged while the preview streams, the page reloaded
 //   (its records replayed from OPFS, the rest pulled from their count),
-//   the preview's end, its OPFS file saved.
+//   the preview's end, its OPFS file saved; then (out.again) Preview
+//   again: the ended preview dropped, a second one streamed.
 // reopen: the preview's end, the strip opened again from the landing
-//   and by a reload: read from OPFS, nothing pulled again.
-// missing: the preview's end, OPFS cleared, a reload: "scan data is on
-//   another browser: rescan".
+//   and by a reload: read from OPFS, nothing pulled again; then
+//   (out.missing) OPFS cleared, a reload: "scan data is on another
+//   browser: rescan".
 // batch: the queue: a sweep held and stopped; windows queued behind
 //   another strip's waiting task; unconfirm (DELETE + re-post); a
 //   reload; Clear; the rest landing.
@@ -29,8 +40,9 @@
 // live: the live bar's rows while the preview scans, Invert on and off
 //   while it streams (the strip in so far), left on to its end, then off
 //   and on again.
-// noholder: the landing without a holder id: SCAN refused (planning is
-//   blocked), no strip made.
+// landing: out.outrows: the Output rows (no scan); out.noholder: the
+//   landing without a holder id: SCAN refused (planning is blocked), no
+//   strip made; out.look: see look below.
 // mapok / mapsweep / mapanyway: the map seeded for frame 1's window
 //   (its holder + bucket's offset at 0, conf 3), the peek switch on,
 //   frame 1 alone confirmed: the peek (3 crops around 0); in spec
@@ -53,51 +65,53 @@
 //   and the buttons, undo and redo before anything is scanned, the cap,
 //   a frame drawn inside a queued window's own task, the half frame's
 //   JPEG, the reload and the dropped stack.
-// look: the landing and the review after the preview's end at 1280 x 800
+// look (in landing): the landing and the review after the preview's end at 1280 x 800
 //   and 390 x 844, each screenshot into the screenshot dir (for a human
 //   look), and its measures (side scroll, the rail, tap targets, the
 //   beds, the state tag, reduced motion).
-// arcland: the archive card: SCAN disabled until a film is set, an
-//   emulsion presets it, a hand pick sticks until the next emulsion
-//   change, #res hidden; SCAN makes an archive strip (strip.scan: type,
-//   ppi, film, holder_id).
-// archive: an archive strip end to end: the estimate with Go, one sweep
-//   per missing block (focus tasks, the map PUT), one archive task per
-//   frame, the detach; then the job's end and the map.
-// arccancel: the estimate's Cancel posts nothing.
-// quickconn: quick scan to a connection (decision 16): frame 1's pair
-// relayed through Sancho in small segments to the fake DAV, a 502
-// retried, a second write's _2, a retry cancelled.
-// livestop: frame 1's window paced; Stop while its live JPEG is being
-//   written: the folder's file aborted, none left.
-// qsstall: quick scan to a connection whose segment after the header
-//   fails for a while (the retry waits): the lines coming meanwhile are
-//   not held for the write (the chain stays one drain), the file
-//   completes after it.
+// livestop: frame 1's window held a quarter in (the gate); Stop while
+//   its live JPEG is being written: the folder's file aborted, none left.
 // qsswitch: another strip opened while frame 1's live JPEG opens (its
 //   jpegBegin held): no file left, the engine's frame 1 free again.
-// arcview: archive's detach, then a second tab: the progress line, Take
-//   over asks first, Stop archive, the failed frames offered again.
-// arcconfirm: an archive strip whose frames are confirmed as in a quick
-//   review (the countdown run out) before Go: archive tasks only, no
-//   share window.
-// quickkind: quick scan, frame 1 confirmed: its window is a share task.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { AsyncLocalStorage } from "node:async_hooks";
 
-const [chrome, url, dl, mode, hold, dav] = process.argv.slice(2);
+const [chrome] = process.argv.slice(2);
+// the run's own (each stdin line one, several at once): {url, dl, mode,
+// hold, gate} as given, ctx its browser context, sid its first tab
+const run0 = new AsyncLocalStorage();
+const R = () => run0.getStore();
+// the gate (tests/test_page.py run_page gate=): a stream held by the
+// proxy while the file exists; released once what is watched mid-stream
+// was seen, armed again for the next stream
+const release = () => rmSync(R().gate, { force: true });
+const arm = () => writeFileSync(R().gate, "");
 const prof = mkdtempSync(join(tmpdir(), "ftweb-e2e-"));
 const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0",
   "--user-data-dir=" + prof, "--no-first-run", "--no-default-browser-check",
   "--disable-gpu", "--window-size=1100,900",
+  // runs at once, each its own window: none throttled as hidden or
+  // in the background (timers, rendering)
+  "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+  "--disable-backgrounding-occluded-windows",
   // Chrome will not sandbox itself as root (CI containers run as root)
   ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "about:blank"],
   // stderr through: the test shows it when Chrome never comes up
   { stdio: ["ignore", "ignore", "inherit"] });
+// stopped (a hung run): Chrome goes too
+process.on("SIGTERM", () => {
+  proc.kill();
+  rmSync(prof, { recursive: true, force: true });
+  process.exit(1);
+});
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let ws, seq = 0;
+// events: the network requests of the tabs that enable Network (by
+// sessionId), the only events read
 const pending = new Map(), events = [];
 
 async function connect() {
@@ -112,7 +126,7 @@ async function connect() {
       const [y, n] = pending.get(d.id);
       pending.delete(d.id);
       d.error ? n(new Error(JSON.stringify(d.error))) : y(d.result);
-    } else events.push(d);
+    } else if (d.method === "Network.requestWillBeSent") events.push(d);
   };
 }
 const cdp = (method, params = {}, sessionId) => new Promise((y, n) => {
@@ -123,33 +137,46 @@ const cdp = (method, params = {}, sessionId) => new Promise((y, n) => {
 // a tab: its own session (sessionStorage: its own token, as another
 // device would have)
 async function tab() {
-  const { targetId } = await cdp("Target.createTarget", { url: "about:blank" });
+  const { targetId } = await cdp("Target.createTarget", { url: "about:blank",
+    browserContextId: R().ctx, newWindow: true, width: 1100, height: 900 });
   const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   await cdp("Runtime.enable", {}, sessionId);
   await cdp("Page.enable", {}, sessionId);
   return sessionId;
 }
-let sid;
-async function ev(expr, s = sid) {
+async function ev(expr, s = R().sid) {
   const r = await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true,
                                             returnByValue: true }, s);
   if (r.exceptionDetails) throw new Error(expr + ": " + JSON.stringify(r.exceptionDetails));
   return r.result.value;
 }
-async function until(expr, what, ms = 60000, s = sid) {
+async function until(expr, what, ms = 60000, s = R().sid) {
+  // an expression that throws (the page still coming up) is not yet
+  let thrown = "";
   for (let t = 0; t < ms; t += 100) {
-    const v = await ev(expr, s);
+    const v = await ev(expr, s).catch(e => { thrown = e.message; return false; });
     if (v) return v;
     await sleep(100);
   }
   const st = await ev('(document.getElementById("rst")||document.getElementById("st")).textContent', s);
   const log = await ev('(document.getElementById("log")||{}).textContent', s);
   const dbg = await ev('(async()=>JSON.stringify({tk:[...tk.values()].map(j=>({id:j.id,kind:j.kind,name:j.name,state:j.state,closed:j.closed,srv:j.srv,td:j.td?{st:j.td.state,why:j.td.why,retry:j.td.retry,parts:Object.keys(j.td.parts).map(k=>[k,j.td.parts[k].n,j.td.parts[k].lines,j.td.parts[k].whole])}:null})),landed,dec,q:await api("/api/tasks").catch(e=>String(e)),fz:typeof fzAt!=="undefined"?fzAt:null,sd:typeof SD!=="undefined"?"":""}))()', s).catch(e=>String(e));
-  throw new Error("timed out: " + what + " (status: " + st + ")\nDBG " + dbg + "\n" + String(log).slice(-800));
+  throw new Error("timed out: " + what + " (status: " + st + ")\n" + thrown.slice(0, 400) + "\nDBG " + dbg + "\n" + String(log).slice(-800));
 }
-const key = (k, s = sid) => ev('dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(k) + '}))', s);
+// a reload: on once the new document runs (the old one's globals gone;
+// evaluations fail while it navigates)
+async function reload(s = R().sid) {
+  await ev("window.__stale=1", s);
+  await cdp("Page.reload", {}, s);
+  for (let t = 0; t < 30000; t += 50) {
+    if (await ev('!window.__stale && document.readyState !== "loading"', s).catch(() => false)) return;
+    await sleep(50);
+  }
+  throw new Error("timed out: reload");
+}
+const key = (k, s = R().sid) => ev('dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(k) + '}))', s);
 const mouse = (type, x, y) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left",
-  buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 }, sid);
+  buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 }, R().sid);
 // drag the selected frame's right edge left by dx css px in the large view
 async function dragRight(dx) {
   const [x, y] = await ev('(()=>{const S=toScreen(frame(sel)),c=document.getElementById("big"),' +
@@ -175,7 +202,7 @@ async function opfsSave(s, name, key) {
     for await(const [k,h] of d.entries())if(k.startsWith(encodeURIComponent(${JSON.stringify(name)})+"@")){window.__of=new Uint8Array(await (await h.getFile()).arrayBuffer());return __of.length}
     return -1})()`);
   if (n < 0) return null;
-  const f = join(dl, "opfs-" + key + ".rec");
+  const f = join(R().dl, "opfs-" + key + ".rec");
   writeFileSync(f, "");
   for (let at = 0; at < n; at += 3 << 20)
     appendFileSync(f, Buffer.from(await ev(`(()=>{const b=__of.subarray(${at},${at + (3 << 20)});let t="";for(let i=0;i<b.length;i+=32768)t+=String.fromCharCode.apply(null,b.subarray(i,i+32768));return btoa(t)})()`), "base64"));
@@ -190,29 +217,11 @@ const badges = ns => ev("[" + ns + '].map(n=>marks.find(m=>m.n===n).state)');
 const labels = () => ev("marks.map(m=>m.text)");
 const markIs = (n, s) => 'marks.some(m=>m.n===' + n + '&&m.state===' + JSON.stringify(s) + ')';
 const pick = async n => { await ev("pick(" + n + ")"); await until("sel === " + n, "frame " + n); };
-// a page that has no connections yet: the landing and the panel's first read
+// the landing, its output rows read
 async function bare() {
-  await cdp("Page.navigate", { url }, sid);
-  await until('document.getElementById("tg-list")', "landing and panel");
-  await until('document.getElementById("tg-say").textContent', "connections read");
+  await cdp("Page.navigate", { url: R().url }, R().sid);
+  await until('document.getElementById("oq-say") && document.getElementById("oq-say").textContent', "landing and output rows");
 }
-async function settings() {
-  await ev('location.hash="settings"');
-  await until('!document.getElementById("settings").hidden', "settings");
-}
-// the password: distinctive, so a leak into the page is findable
-// (tests/test_page.py gives webdav_fake the same)
-const PASS = "Pw-7f3k9q";
-const fillTarget = (u) => ev('(()=>{document.getElementById("tg-url").value=' +
-  JSON.stringify(u) + ';document.getElementById("tg-user").value="u";' +
-  'document.getElementById("tg-pass").value=' + JSON.stringify(PASS) + '})()');
-// where the password must never be: localStorage, the DOM (text and
-// markup) and the status lines
-const leaks = () => ev('(()=>{const p=' + JSON.stringify(PASS) + ',ls=[];' +
-  'try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);ls.push(k,localStorage.getItem(k))}}catch(e){}' +
-  'const say=["tg-say","st","rst"].map(i=>(document.getElementById(i)||{}).textContent||"").join("\\n");' +
-  'return {pass:document.getElementById("tg-pass").value,ls:ls.join("\\n").includes(p),' +
-  'dom:document.documentElement.outerHTML.includes(p)||document.body.innerText.includes(p),say:say.includes(p)}})()');
 // a fake File System Access folder: records each file in __files
 // ({size, text}) and __blobs (the Blob, for the byte compares). Like the
 // real API, getFileHandle create:true makes the entry (0 bytes) before
@@ -294,11 +303,22 @@ const OPS = '({...__ops})';
 // nothing in flight: no worker call, no render, no prefetch
 const IDLE = 'calls.size===0&&!(typeof render==="object"&&render.busy)' +
   '&&!(typeof pre==="object"&&(preBusy||pre.length))';
+// the page's api calls counted: __in in flight, __last the latest start
+// or end (wrapped again over a test's own api swap)
+const APIN = 'api.__n||(()=>{const a=api;window.__in=window.__in||0;window.__last=Date.now();' +
+  'api=(...x)=>{__in++;__last=Date.now();return a(...x).finally(()=>{__in--;__last=Date.now()})};api.__n=1})()';
+// quiet: IDLE, no api call in flight, none started or ended for ms (the
+// page's debounced saves, 200-300 ms, have gone out and come back)
+async function quiet(ms = 700, max = 60000) {
+  await ev(APIN);
+  const t0 = await ev("Date.now()");
+  await until(IDLE + "&&__in===0&&Date.now()-Math.max(__last," + t0 + ")>=" + ms, "quiet", max);
+}
 
 // the landing page, SCAN, the review: the live bar and frame 1 while the
 // preview streams (the proxy paces its raw)
 async function scan(out) {
-  await cdp("Page.navigate", { url }, sid);
+  await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.querySelectorAll("#res .res").length === 6 && document.getElementById("em").options.length > 0', "landing");
   // headless Chromium exposes showDirectoryPicker but no picker: every
   // share write goes to the fake folder; tests/test_page.py reads it
@@ -309,14 +329,21 @@ async function scan(out) {
   await until('sessionStorage.getItem("oq")==="folder" && !document.getElementById("scan").disabled', "quick output chosen");
   out.res = await ev('[...document.querySelectorAll("#res .res")].map(b=>b.textContent)');
   out.holder = await ev('document.getElementById("holder").selectedOptions[0].textContent');
+  // the recent scans' table fills once its own GET answers (later than
+  // the rest under load)
+  await until('document.getElementById("recent").textContent', "recent scans", 30000);
   out.recent = await ev('document.getElementById("recent").textContent');
   out.token = await ev("tok");
   await ev('document.querySelector("#res .res[data-ppi=\\"1220\\"]").click()');
+  out.picked = await ev('[choice.ppi, document.querySelector("#res [aria-pressed=true]").dataset.ppi]');
+  // the windows scan at 525 ppi (the preview's, the optics' lowest; no
+  // button offers it): the page's pipeline on a fifth of 1220's pixels
+  await ev("pickRes(525)");
   // the holder loaded (the focus map's key), remembered per browser
   await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
   // the peek switch on (the modes that sweep a holder never measured);
   // peekoff leaves it off (the default)
-  if (mode !== "peekoff") await ev('ls("peek","1");document.getElementById("peek").checked=true');
+  if (R().mode !== "peekoff") await ev('ls("peek","1");document.getElementById("peek").checked=true');
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
@@ -339,6 +366,7 @@ async function full(out) {
   await key("Enter");
   await until(fileHas("strip.review", '/^1 confirmed$/m'), "frame 1 confirmed");
   out.confirmedMid = await ev("!!pvOpen()");
+  release();
   await until("sel === 2", "next frame");
   // frame 2 (dvorak): turn right (i), D + (') and a name, confirm
   await ev('localStorage.setItem("keys","dvorak")');
@@ -379,7 +407,7 @@ async function full(out) {
   await until("sel === 5", "frame 5");
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent+" |band "+(fzAt&&fzAt[2]))).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})');
   await ev("window.plotted=0;{const p0=plot;plot=()=>{plotted=!document.getElementById(\"fz\").hidden||1;p0()}}");
-  await ev("startMs=3000");
+  await ev("startMs=300");
   await key("Enter");
   await until('!document.getElementById("toast").hidden || [...tk.values()].some(j=>j.kind==="share")', "starting toast");
   // window {1, 2} sweeps (nothing saved): the page answers it; window
@@ -417,12 +445,11 @@ async function full(out) {
   await dragRight(20);
   await until('document.getElementById("dlg").open', "rescan dialog");
   out.question = await ev('document.getElementById("dq").textContent');
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "r", text: "r" }, sid);
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "r", text: "r" }, R().sid);
   await until('[...tk.values()].filter(j=>j.kind==="share").length === 3', "rescan posted", 30000);
   await until('[...tk.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
   await ev("landQ");
   out.keymapText = await ev('(()=>{keymap();const t=document.getElementById("km").textContent;keymap();return t})()');
-  await sleep(300);
   out.rescanTask = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>b.id-a.id).map(j=>({name:j.name,frames:j.frames,focus:j.body.focus}))[0]');
   out.landed = await ev("landed.slice()");
   out.seen = await ev("stSeen");
@@ -444,9 +471,9 @@ async function replay(out) {
   // from this browser's file (OPFS), the rest pulled from their count
   out.pvId = await ev('pvOpen().id');
   out.linesMid = await ev("lv.line");
-  await cdp("Page.reload", {}, sid);
-  await sleep(300);
+  await reload();
   await until('typeof frames === "object" && frames.length >= 1 && frame(1) && !!pvOpen()', "replayed", 30000);
+  release();
   await ev("startMs=1e9");
   out.f1After = await ev("JSON.stringify(frame(1))");
   out.state1 = await ev("stateOf(frame(1))");
@@ -460,6 +487,8 @@ async function replay(out) {
   // every line drawn once (none lost, none twice); the file whole
   out.linesEnd = await ev("lv.line");
   out.pvRecs = await opfsSave(out.strip, "strip", "pv");
+  // then Preview again on this strip (out.again)
+  await again(out.again = {});
 }
 
 // the strip opened again (the landing, then its review): its preview
@@ -477,28 +506,29 @@ async function reopen(out) {
   await until('frames.length === 6 && pvImg && marks.length === 6', "reopened", 30000);
   out.nf = await ev("frames.length");
   // a reload too: the same, from the file
-  await cdp("Page.reload", {}, sid);
-  await sleep(300);
+  await reload();
   await until('typeof frames === "object" && frames.length === 6 && pvImg && marks.length === 6', "reloaded", 30000);
   out.nfReload = await ev("frames.length");
   out.said = await ev('document.getElementById("rst").textContent');
   out.pvRecs = await opfsSave(out.strip, "strip", "pv");
+  // then its data cleared from this browser (out.missing)
+  await missing(out.missing = {}, out.strip);
 }
 
 // the strip's scan data gone from this browser (OPFS cleared, as on
 // another browser): the reload says so, nothing read from the box
-async function missing(out) {
+async function missing(out, strip) {
   await previewEnd();
-  await sleep(500);
+  // the preview's file whole in OPFS (its END written) before it goes
+  await until(opfsLs(strip) + ".then(r=>r.some(f=>f.end))", "preview kept");
   out.cleared = await ev('(async()=>{const r=await navigator.storage.getDirectory();await r.removeEntry("strips",{recursive:true});return true})()');
   await ev('fetch("/_proxy/mark")');
-  await cdp("Page.reload", {}, sid);
-  await sleep(300);
+  await reload();
   await until('typeof frames === "object" && /another browser/.test(document.getElementById("rst").textContent)', "missing said", 30000);
   out.said = await ev('document.getElementById("rst").textContent');
   out.err = await ev('document.getElementById("rst").classList.contains("err")');
   out.nf = await ev("frames.length");
-  out.opfs = await ev(opfsLs(out.strip));
+  out.opfs = await ev(opfsLs(strip));
 }
 
 // another strip's sweep, posted with this page's token: it waits for an
@@ -520,7 +550,7 @@ async function batch(out) {
   // a sweep held (its crops do not come: the hold file), then Stop: its
   // frame to retry. Unread, its crops fill Sancho's ring: it stays
   // running (focusing), it never gets to wait for the answer
-  writeFileSync(hold, "");
+  writeFileSync(R().hold, "");
   await pick(1);
   await key("Enter");
   await until('task && task.state === "running" && task.kind === "share" && !document.getElementById("stop").disabled', "sweep running", 30000);
@@ -528,7 +558,7 @@ async function batch(out) {
   await ev('document.getElementById("stop").click()');
   await until(markIs(1, "retry"), "frame 1 to retry", 30000);
   out.stopped = await ev('[...tk.values()].filter(j=>j.kind==="share").map(j=>[j.state,j.reason])');
-  rmSync(hold);
+  rmSync(R().hold);
   // a stored offset from here on, the peek switch off: windows carry it
   // (no crops; with the peek on, the first would check it and hold the
   // windows after it behind its answer)
@@ -566,7 +596,7 @@ async function batch(out) {
   // is covered by the stop above; a reload: the queue rebuilt from the box
   await until(fileHas("strip.review", '/^5 pending$/m'), "review kept");
   out.before = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
-  await cdp("Page.reload", {}, sid);
+  await reload();
   await until('typeof tk === "object" && marks.length === 6 && [...tk.values()].filter(j=>j.kind==="share"&&!j.closed).length === 3', "rebuilt", 30000);
   await ev(COUNT);
   out.after = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
@@ -630,11 +660,14 @@ async function fail(out) {
 async function again(out) {
   await previewEnd();
   out.first = await ev('[...tk.values()].filter(j=>j.kind==="preview").map(j=>j.id)');
+  // the second preview held mid-stream too
+  arm();
   await ev('document.getElementById("again").click()');
   await until('[...tk.values()].some(j=>j.kind==="preview"&&!j.closed&&j.id!==' + out.first[0] + ') || /error|exists/i.test(document.getElementById("rst").textContent)', "second preview", 30000);
   out.said = await ev('document.getElementById("rst").textContent');
   await until('lv.line > 0 && frames.length >= 1', "second stream", 30000);
   out.midOpen = await ev("!!pvOpen()");
+  release();
   await previewEnd();
   out.previews = await ev('get("/api/tasks").then(t=>JSON.parse(t).tasks.filter(x=>x.kind==="preview").map(x=>[x.id,x.name,x.state]))');
   out.nf = await ev("frames.length");
@@ -644,7 +677,7 @@ async function viewer(out) {
   await previewEnd();
   // tab A sends frame 1: its sweep held running (the crops held: unread,
   // they fill Sancho's ring)
-  writeFileSync(hold, "");
+  writeFileSync(R().hold, "");
   await ev("startMs=200");
   await pick(1);
   await key("Enter");
@@ -652,7 +685,7 @@ async function viewer(out) {
   // tab B (another device): a viewer; every request it makes recorded
   const b = await tab();
   await cdp("Network.enable", {}, b);
-  await cdp("Page.navigate", { url: url + "#s=" + out.strip }, b);
+  await cdp("Page.navigate", { url: R().url + "#s=" + out.strip }, b);
   await until('typeof tk === "object" && !ctl() && document.querySelectorAll("#jobs tr").length > 1', "viewer", 30000, b);
   await until('/running/.test(document.getElementById("jobs").textContent)', "viewer's queue", 20000, b);
   out.viewerJobs = await ev('[...document.querySelectorAll("#jobs tr")].map(r=>[...r.cells].map(c=>c.textContent))', b);
@@ -678,7 +711,7 @@ async function viewer(out) {
   await until('[...tk.values()].some(j=>j.kind==="share"&&!j.closed)', "restarted", 20000, b);
   out.resumeAfter = await ev(fileText("strip.resume"), b);
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent)).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})', b);
-  rmSync(hold);
+  rmSync(R().hold);
   try {
     await until('landed.includes(1)', "B's window landed", 90000, b);
   } catch (e) {
@@ -717,6 +750,7 @@ async function live(out) {
   await until(invOff, "plain while streaming");
   out.plainLive = await ev(barNow);
   await ev('document.getElementById("inv").click()');
+  release();
   await previewEnd();
   out.feeds = await ev("[__ops.feeds||0,__ops.detached||0]");
   out.pvId = await ev('[...tk.values()].find(j=>j.kind==="preview").id');
@@ -858,11 +892,7 @@ async function speed(out) {
   // frame 2 as the page holds it, and the saved print after the save
   // timer (300 ms)
   const f2Now = 'kOf(2).join()+"/"+turnOf(2)';
-  const settle = async () => {
-    await until(IDLE, "idle");
-    await sleep(800);
-    await until(IDLE, "idle");
-  };
+  const settle = () => quiet(500);
   // a click and a turn while strip.print is read (printSync in flight,
   // as after a load): dropped, the saved ones kept
   await settle();
@@ -910,7 +940,7 @@ async function speed(out) {
   // A1: in a lane, a quick call goes ahead of a queued heavy one
   await until(IDLE, "idle");
   await ev(OPS0);
-  await ev('Promise.all([ft("stripPrint",1600),ft("stripPrint",1600),ft("previewPrint",3,200)])');
+  await ev('Promise.all([ft("stripPrint",800),ft("stripPrint",800),ft("previewPrint",3,200)])');
   out.jump = await ev("__seq.filter(x=>x[0]==='<')");
   // A1: a click on landed frame 1 while stripPrint runs on the strip
   // lane: #keys at once, its display answer before stripPrint's (D+1:
@@ -1117,14 +1147,12 @@ async function framesMode(out) {
   // the reload keeps the frames and the stack
   await ev("startMs=1e9");
   await until('document.getElementById("un").disabled === false', "undo live");
-  await cdp("Page.reload", {}, sid);
-  await sleep(300);
+  await reload();
   await until('frames.length && !pvOpen() && jobPut && undo.up.length', "reloaded", 90000);
   out.reload = { frames: await ev("frames.map(f=>f.n)"), undo: await ev("undo.up.length") };
   // a strip.job changed behind the page's back drops the stack
   await ev('(async()=>{const t=await get(S("strip.job"));await api(S("strip.job"),{method:"PUT",body:t.replace("next_frame = ","next_frame = 1")})})()');
-  await cdp("Page.reload", {}, sid);
-  await sleep(300);
+  await reload();
   await until('frames.length && !pvOpen() && /undo history dropped/.test(document.getElementById("rst").textContent)', "reloaded 2", 90000);
   out.dropped = await ev('document.getElementById("rst").textContent');
 }
@@ -1132,15 +1160,14 @@ async function framesMode(out) {
 // to settle (that wait hid these), strip.job's PUT held 600 ms; the probes
 // look only once everything is quiet
 const SLOW = 'window.__api0||(window.__api0=api,api=(p,o)=>o&&o.method==="PUT"&&/strip\\.job$/.test(p)?new Promise(r=>setTimeout(r,600)).then(()=>__api0(p,o)):__api0(p,o))';
-// strip.undo's PUT held 10 s: a save that is not flushed lands after
+// strip.undo's PUT held 3 s: a save that is not flushed lands after
 // review() has read the stack back
-const SLOWU = 'window.__api0||(window.__api0=api,api=(p,o)=>o&&o.method==="PUT"&&/strip\\.undo$/.test(p)?new Promise(r=>setTimeout(r,10000)).then(()=>__api0(p,o)):__api0(p,o))';
+const SLOWU = 'window.__api0||(window.__api0=api,api=(p,o)=>o&&o.method==="PUT"&&/strip\\.undo$/.test(p)?new Promise(r=>setTimeout(r,3000)).then(()=>__api0(p,o)):__api0(p,o))';
 const FAST = 'window.__api0&&(api=__api0,delete window.__api0)';
 const framesNow = 'frames.map(f=>[f.n,f.type,f.x]).join("|")';
 const stacks = 'undo.up.length+"/"+undo.re.length';
 // strip.undo on Sancho: [its @state is strip.job, its entries]
 const STATE = '(async()=>{const u=await get(S("strip.undo"))||"",j=await get(S("strip.job"))||"",m=u.split(/^@state \\S+$/m);return [m.length===2&&norm(m[1].replace(/^\\n/,""))===norm(j),u.split("\\n").filter(l=>/^@(undo|redo) /.test(l)).length]})()';
-const quiet = () => sleep(3000);
 async function races(out) {
   await previewEnd();
   await ev("startMs=1e9");
@@ -1150,6 +1177,7 @@ async function races(out) {
   out.s0 = await ev(framesNow);
   out.up0 = await ev("undo.up.length");
   await ev(SLOW);
+  await ev(APIN);
   // two frames drawn back to back: one snapshot each, and the saved
   // @state is the strip.job the second add PUT
   await dragLive(x0, y0, x0 + 70, y1);
@@ -1168,6 +1196,7 @@ async function races(out) {
   out.redo2 = [await ev(framesNow), await ev(stacks)];
   out.redoState = await ev(STATE);
   await ev(FAST);
+  await ev(APIN);
   // an undo whose save is pending when the strip changes: the save goes to
   // the strip it was for (review() resets cur's stacks; set here by hand)
   await ev('api("/api/strips",form({name:"zz-undo"}))');
@@ -1181,11 +1210,13 @@ async function races(out) {
   // an undo, then review() of the strip at once (onSession does that): the
   // pending save is flushed before the stack is read back
   await ev(SLOWU);
+  await ev(APIN);
   await ev('undoEdit(-1).then(()=>review(cur))');
-  await sleep(500);
+  // the held save landed (in flight until then), review() done
+  await quiet(700, 30000);
   await until("frames.length && !pvOpen() && jobPut", "reviewed", 90000);
-  await sleep(11000);
   await ev(FAST);
+  await ev(APIN);
   out.flush = [await ev(stacks), await ev('document.getElementById("rst").textContent')];
 }
 // edits2: what the edits mode leaves out (tests/test_page.py
@@ -1207,6 +1238,7 @@ async function frames2Mode(out) {
     set: await errOf('ft("framesSet","[strip]\\nholder = 24x217\\n")'),
     still: await ev("!!pvOpen()"),
   };
+  release();
   await previewEnd();
   await ev("startMs=1e9");
   // the keys: Ctrl-Z and Ctrl-Shift-Z in both presets
@@ -1256,8 +1288,7 @@ async function frames2Mode(out) {
   // the reload (once strip.undo's debounced save has the strip.job); Ctrl-Z
   // then undoes the merge: the part and its clicks back
   await until(STATE + ".then(a=>a[0])", "strip.undo saved", 10000);
-  await cdp("Page.reload", {}, sid);
-  await sleep(300);
+  await reload();
   await until('frames.length && !pvOpen() && jobPut && undo.up.length', "reloaded", 90000);
   await ev("startMs=1e9");
   await editStart();
@@ -1387,30 +1418,30 @@ const LOOK = `(()=>{const q=s=>document.querySelector(s),bg=e=>e&&getComputedSty
   pb:q("#pb")&&getComputedStyle(q("#pb")).animationName,
   kbd:[...document.querySelectorAll("#keys kbd,.acts kbd")].map(k=>k.textContent).join()}})()`;
 async function look1(name, width, height) {
-  await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }, sid);
-  await sleep(300);
-  const { data } = await cdp("Page.captureScreenshot", { format: "png" }, sid);
-  writeFileSync(join(dl, name + ".png"), Buffer.from(data, "base64"));
+  await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }, R().sid);
+  await ev("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))");
+  const { data } = await cdp("Page.captureScreenshot", { format: "png" }, R().sid);
+  writeFileSync(join(R().dl, name + ".png"), Buffer.from(data, "base64"));
   return ev(LOOK);
 }
 async function lookAt(out, name) {
   out[name] = { wide: await look1(name + "-1280", 1280, 800),
                 phone: await look1(name + "-390", 390, 844) };
-  await cdp("Emulation.clearDeviceMetricsOverride", {}, sid);
+  await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
 }
 async function look(out) {
-  await cdp("Page.navigate", { url }, sid);
+  await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.querySelectorAll("#res .res").length === 6', "landing");
   await lookAt(out, "landing");
   await scan(out);
   await previewEnd();
   await lookAt(out, "review");
-  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }, sid);
+  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }, R().sid);
   out.reduced = await ev('getComputedStyle(document.getElementById("pb")).animationName');
 }
 
 async function noholder(out) {
-  await cdp("Page.navigate", { url }, sid);
+  await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.querySelectorAll("#res .res").length === 6', "landing");
   // no default output (SCAN disabled until one is chosen): the quick
   // row's folder first, so the refusal is the holder id's
@@ -1427,103 +1458,6 @@ async function noholder(out) {
   out.hash = await ev("location.hash");
 }
 
-// the archive radios and the target panel against webdav_fake (A1): no
-// target, a saved-but-untested http target, the 422 and 409 reasons, the
-// blank-password rule, Clear, Test (which saves first) and the final
-// clearing back to Local (not named `out`: main()'s result object is `out`)
-async function connectionsPanel(out) {
-  await bare();
-  await settings();
-  // no connections: the empty note, a usable form, v4 inputs
-  out.empty = await ev('document.getElementById("tg-empty").hidden');
-  out.emptyText = await ev('document.getElementById("tg-empty").textContent');
-  out.inputs = await ev('["tg-name","tg-url","tg-user","tg-pass"].map(i=>{const e=document.getElementById(i);return [getComputedStyle(e).borderTopWidth,e.hasAttribute("style")]})');
-  // 422: a bad URL is the server's reason, verbatim
-  await ev('document.getElementById("tg-name").value="Bad";document.getElementById("tg-url").value="ftp://nas/x";document.getElementById("tg-user").value="u"');
-  await ev('document.getElementById("tg-save").click()');
-  await until('/^url: /.test(document.getElementById("tg-say").textContent)', "422 said", 30000);
-  out.bad = await ev('document.getElementById("tg-say").textContent');
-  // create Home NAS: the id from the name, the password write-only
-  await ev('(()=>{document.getElementById("tg-name").value="Home NAS";' +
-    'document.getElementById("tg-url").value=' + JSON.stringify(dav) + ';' +
-    'document.getElementById("tg-user").value="u";' +
-    'document.getElementById("tg-pass").value=' + JSON.stringify(PASS) + '})()');
-  await ev('document.getElementById("tg-save").click()');
-  await until('get("/api/connections").then(t=>/conn=home-nas\\n/.test(t)&&/password=set\\n/.test(t)&&/resume=untested\\n/.test(t))', "created", 30000);
-  await until('!!document.querySelector(\'#tg-list button[data-act="test"]\')', "row buttons");
-  out.saved = { say: await ev('document.getElementById("tg-say").textContent'),
-                get: await ev('get("/api/connections")') };
-  out.leakSave = await leaks();
-  // the row's Test: the probe's dialect is stored
-  await ev('document.querySelector(\'#tg-list button[data-act="test"]\').click()');
-  await until('get("/api/connections").then(t=>/resume=content-range\\n/.test(t))', "tested", 30000);
-  out.tested = await ev('document.getElementById("tg-say").textContent');
-  out.testedGet = await ev('get("/api/connections")');
-  out.leakTest = await leaks();
-  // Edit the name: the id and the password stay
-  await ev('document.querySelector(\'#tg-list button[data-act="edit"]\').click()');
-  await ev('document.getElementById("tg-name").value="Home NAS 2";document.getElementById("tg-pass").value=""');
-  await ev('document.getElementById("tg-save").click()');
-  await until('get("/api/connections").then(t=>/name=Home NAS 2\\n/.test(t)&&/conn=home-nas\\n/.test(t)&&/password=set\\n/.test(t))', "edited", 30000);
-  out.edited = await ev('get("/api/connections")');
-  // Clear: only the password line, sent empty
-  await ev('document.getElementById("tg-clear").click()');
-  await until('get("/api/connections").then(t=>/password=unset\\n/.test(t))', "cleared", 30000);
-  out.cleared = await ev('get("/api/connections")');
-  // the Output select shows it; choosing sets the session's archive choice
-  await ev('location.hash=""');
-  await until('!document.getElementById("landing").hidden', "landing");
-  await ev('document.querySelectorAll("#landing .card")[1].click()');
-  await until('[...document.querySelectorAll("#oa-conn option")].some(o=>o.value==="home-nas")', "select listed");
-  out.select = await ev('[...document.querySelectorAll("#oa-conn option")].map(o=>[o.value,o.textContent])');
-  await ev('document.getElementById("oa-conn").value="home-nas";document.getElementById("oa-conn").dispatchEvent(new Event("change"))');
-  out.oa = await ev('sessionStorage.getItem("oa")');
-  // 409: Save, Test and Delete refuse while the queue has a job
-  out.blocker = await ev(BLOCK);
-  await settings();
-  await until('!document.getElementById("settings").hidden', "settings again");
-  await ev('document.getElementById("tg-pass").value=' + JSON.stringify(PASS));
-  await ev('document.getElementById("tg-save").click()');
-  await until('/busy: a job is in progress/.test(document.getElementById("tg-say").textContent)', "409 save", 30000);
-  out.busySave = await ev('document.getElementById("tg-say").textContent');
-  await ev('document.querySelector(\'#tg-list button[data-act="test"]\').click()');
-  await until('/busy: a job is in progress/.test(document.getElementById("tg-say").textContent)', "409 test", 30000);
-  out.busyTest = await ev('document.getElementById("tg-say").textContent');
-  await ev('window.confirm=()=>true;document.querySelector(\'#tg-list button[data-act="delete"]\').click()');
-  await until('/busy: a job is in progress/.test(document.getElementById("tg-say").textContent)', "409 delete", 30000);
-  out.busyDelete = await ev('document.getElementById("tg-say").textContent');
-  await ev('api("/api/tasks/"+' + out.blocker + ',{method:"DELETE"})');
-  // a reload keeps the saved connection visible (the 2026-11-15 bug)
-  await cdp("Page.reload", {}, sid);
-  await until('!!document.getElementById("tg-list")', "reload panel", 30000);
-  await until('document.getElementById("tg-list").textContent.includes("Home NAS 2")', "reload list", 30000);
-  out.reload = { name: await ev('document.getElementById("tg-list").querySelector("b").textContent'),
-                 row: await ev('document.getElementById("tg-list").textContent'),
-                 emptyHidden: await ev('document.getElementById("tg-empty").hidden'),
-                 stateHidden: await ev('document.getElementById("tg-state").hidden'),
-                 say: await ev('document.getElementById("tg-say").textContent') };
-  // a second tab is a viewer: the note, no list, no empty form
-  const t2 = await tab();
-  await cdp("Page.navigate", { url: url + "#settings" }, t2);
-  await until('/Not the controller/.test((document.getElementById("tg-state")||{}).textContent||"")', "viewer note", 30000, t2);
-  out.viewer = { note: await ev('document.getElementById("tg-state").textContent', t2),
-                 listHidden: await ev('document.getElementById("tg-list").hidden', t2),
-                 formHidden: await ev('document.getElementById("tg-form").hidden', t2),
-                 emptyHidden: await ev('document.getElementById("tg-empty").hidden', t2) };
-  // the controller deletes it: list and select empty, the choice cleared
-  await settings();
-  await ev('window.confirm=()=>true');
-  await ev('document.querySelector(\'#tg-list button[data-act="delete"]\').click()');
-  await until('get("/api/connections").then(t=>t==="")', "deleted", 30000);
-  await ev('location.hash=""');
-  await until('!document.getElementById("landing").hidden', "landing after delete");
-  await ev('document.querySelectorAll("#landing .card")[1].click()');
-  await until('!document.getElementById("oa-row").hidden', "archive row");
-  out.deleted = await ev('get("/api/connections").then(t=>t==="")');
-  out.oaCleared = await ev('!sessionStorage.getItem("oa")');
-  out.archScanOff = await ev('document.getElementById("scan").disabled');
-}
-
 // share output: the quick scan's live JPEG in the picked folder while
 // the window scans (decision 17); the review's Write after it (_2, the
 // full pipeline); no directory API -> the clear error (no share sheet);
@@ -1532,12 +1466,13 @@ const QSW = 'document.getElementById("qsw").textContent';
 async function folder(out) {
   await previewEnd();
   await onlyFrame1();
+  const base = out.strip + "_frame01";
+  // 0. the live pair: there before the window's data ended (its last
+  // line and END held by the gate), the .jpg in more than one write
+  await until('/^wrote /.test(' + QSW + ')', "live written", 60000);
+  release();
   await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
   await ev("landQ");
-  const base = out.strip + "_frame01";
-  // 0. the live pair: there before the window's data ended, the .jpg in
-  // more than one write
-  await until('/^wrote /.test(' + QSW + ')', "live written", 60000);
   out.live = { said: await ev(QSW), files: await ev("window.__files"),
                calls: await ev("window.__calls"), closed: await ev("window.__closed"),
                aborts: await ev("window.__aborts") };
@@ -1629,190 +1564,28 @@ async function outrows(out) {
   await until('document.getElementById("oq-say").textContent === "folder: out2"', "repick", 10000);
   out.repick = { say: await ev('document.getElementById("oq-say").textContent'),
                  picked: await ev("window.__picked") };
-  // Scan to archive: the quick row hides, the archive row shows, no conn
-  await ev('document.querySelectorAll("#landing .card")[1].click()');
-  await until('!document.getElementById("oa-row").hidden && document.getElementById("oq-row").hidden', "rows switch");
-  out.archive = { quickHidden: await ev('document.getElementById("oq-row").hidden'),
-                  archHidden: await ev('document.getElementById("oa-row").hidden'),
-                  off: await ev('document.getElementById("scan").disabled'),
-                  q: await ev('sessionStorage.getItem("oq")'),
-                  say: await ev('document.getElementById("oa-say").textContent') };
-  // back to quick: its previous choice comes back and SCAN follows it
-  await ev('document.querySelectorAll("#landing .card")[0].click()');
-  await until('!document.getElementById("oq-row").hidden && document.getElementById("oa-row").hidden && !document.getElementById("scan").disabled', "rows back");
+  // SCAN follows the quick row's choice
+  await until('!document.getElementById("scan").disabled', "SCAN on");
   out.back = { say: await ev('document.getElementById("oq-say").textContent'),
                off: await ev('document.getElementById("scan").disabled') };
   // a new tab starts with neither (its own session) and is a viewer
   const t2 = await tab();
-  await cdp("Page.navigate", { url }, t2);
+  await cdp("Page.navigate", { url: R().url }, t2);
   await until('document.getElementById("oq-row")', "new tab", 30000, t2);
   out.reset = { q: await ev('sessionStorage.getItem("oq")', t2),
-                a: await ev('sessionStorage.getItem("oa")', t2),
                 off: await ev('document.getElementById("scan").disabled', t2) };
-  await ev('document.querySelectorAll("#landing .card")[1].click()', t2);
-  await until('/viewer/.test((document.getElementById("oa-say")||{}).textContent||"")', "new tab viewer", 10000, t2);
+  await until("typeof ctl === \"function\" && !ctl()", "new tab viewer", 10000, t2);
   out.reset.viewer = true;
-  // a connection without partial PUT (dav: resume=none) cannot take the
-  // live JPEG: SCAN stays off, the row says so (decision 17)
-  const body = "name=One\nurl=" + dav + "\nuser=u\npassword=p\n";
-  await ev('api("/api/connections/one?create=1",{method:"PUT",body:' + JSON.stringify(body) + '})');
-  await ev('api("/api/connections/one/test",{method:"POST"})');
-  await ev("outRefresh()");
-  await until('[...document.querySelectorAll("#oq-conn option")].some(o=>o.value==="one")', "quick select listed");
-  await ev('document.getElementById("oq-conn").value="one";' +
-           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
-  await until('sessionStorage.getItem("oq")==="c:one"', "connection picked");
-  out.none = { say: await ev('document.getElementById("oq-say").textContent'),
-               off: await ev('document.getElementById("scan").disabled'),
-               ready: await ev("outReady()"),
-               resume: await ev('conns.find(c=>c.id==="one").resume') };
-  // iOS / Firefox: no folder API, no share sheet: a connection only,
-  // SCAN off until one is chosen
-  await ev('document.getElementById("oq-conn").value="";' +
-           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
+  // iOS / Firefox: no folder API, no share sheet: no output, said; SCAN
+  // off
   await ev('(()=>{Object.defineProperty(window,"showDirectoryPicker",{value:undefined,writable:true,configurable:true})})()');
   await ev("outSession()");
-  await until('/^choose a connection/.test(document.getElementById("oq-say").textContent)', "connection-only row", 10000);
+  await until('/no folder write API/.test(document.getElementById("oq-say").textContent)', "no folder API said", 10000);
   out.noDir = { say: await ev('document.getElementById("oq-say").textContent'),
                 off: await ev('document.getElementById("scan").disabled'),
                 btn: await ev('document.getElementById("oq-choose").hidden'),
                 q: await ev('sessionStorage.getItem("oq")'),
-                options: await ev('[...document.querySelectorAll("#oq-conn option")].map(o=>o.textContent)'),
                 sheet: await ev('typeof canShareFiles + "/" + typeof sheetCache') };
-}
-
-// the target panel over https: the fake DAV's self-signed cert, the result and the CA hint
-async function outtls(out) {
-  await bare();
-  await settings();
-  await ev('document.getElementById("tg-name").value="Home"');
-  await fillTarget(dav);
-  await ev('document.getElementById("tg-save").click()');
-  await until('get("/api/connections").then(t=>/conn=home\\n/.test(t))', "saved", 30000);
-  await until('!!document.querySelector(\'#tg-list button[data-act="test"]\')', "connection row");
-  await ev('document.querySelector(\'#tg-list button[data-act="test"]\').click()');
-  await until('/^(tested: |target: TLS: )/.test(document.getElementById("tg-say").textContent)', "probe answered", 60000);
-  out.said = await ev('document.getElementById("tg-say").textContent');
-  out.note = await ev('document.getElementById("tg-note").textContent');
-}
-
-// the upload route's requests counted; fail(k): the k-th from now (or
-// every one, k < 0) answered 502 by the page itself
-const UPHOOK = `(()=>{if(!window.__f0)window.__f0=window.fetch;window.__up=[];window.__k=0;
-  window.__fail=-2;window.fetch=(u,o)=>{if(/\\/upload\\?/.test(u)){window.__up.push(String(u));
-  if(window.__fail===-1||window.__k++===window.__fail)return Promise.resolve(new Response(
-  '{"error":"target: 503 on PUT","fatal":false}',{status:502}))}return window.__f0(u,o)}})()`;
-// each upload request with whether a quick-scan window's data was still
-// coming then (the live JPEG's segments during the scan)
-const LIVEUP = `(()=>{window.__live=[];const f=window.fetch;window.fetch=(u,o)=>{
-  if(/\\/upload\\?/.test(u))window.__live.push([String(u),[...tk.values()].some(j=>
-  j.kind==="share"&&j.td&&j.td.state==="open"),o&&o.body?o.body.byteLength:0]);return f(u,o)}})()`;
-async function quickconn(out) {
-  await previewEnd();
-  // the connection chosen before the window scans: its JPEG goes there
-  // as it is encoded, in small segments (decision 17)
-  const body = "name=Home\nurl=" + dav + "\nuser=u\npassword=p\n";
-  await ev('api("/api/connections/home?create=1",{method:"PUT",body:' +
-           JSON.stringify(body) + '})');
-  await ev('api("/api/connections/home/test",{method:"POST"})');
-  await ev("outRefresh()");
-  await until('[...document.querySelectorAll("#oq-conn option")].some(o=>o.value==="home")', "quick select listed");
-  await ev('document.getElementById("oq-conn").value="home";' +
-           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
-  await until('sessionStorage.getItem("oq")==="c:home" && outReady()', "quick connection");
-  out.say = await ev('document.getElementById("oq-say").textContent');
-  await ev("UP_SEG=16384");
-  await ev(LIVEUP);
-  await onlyFrame1();
-  await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
-  await ev("landQ");
-  await until('/^wrote /.test(document.getElementById("qsw").textContent)', "live relayed", 60000);
-  out.live = { said: await ev('document.getElementById("qsw").textContent'), up: await ev("window.__live") };
-  await pick(1);
-  await until('!document.getElementById("dl").disabled', "write ready");
-  await ev("UP_SEG=1024;UP_RETRY=[300,300]");
-  // the second request answered 502 once: the same segment again
-  await ev(UPHOOK);
-  await ev("window.__fail=1");
-  await ev('document.getElementById("dl").click()');
-  await until('/^wrote /.test(document.getElementById("rst").textContent)', "relayed", 60000);
-  out.first = { said: await ev('document.getElementById("rst").textContent'),
-                up: await ev("window.__up") };
-  // again: the free names
-  await ev(UPHOOK);
-  await ev('document.getElementById("dl").click()');
-  await until('/^wrote .*_3\\.jpg/.test(document.getElementById("rst").textContent)', "relayed _3", 60000);
-  out.second = { said: await ev('document.getElementById("rst").textContent') };
-  // every request refused: the retry's Cancel ends it
-  await ev(UPHOOK);
-  await ev("UP_RETRY=[60000];window.__fail=-1");
-  await ev('document.getElementById("dl").click()');
-  await until('!document.getElementById("dlc").hidden', "retry with Cancel", 30000);
-  out.retry = await ev('document.getElementById("rst").textContent');
-  await ev('document.getElementById("dlc").click()');
-  await until('/upload cancelled/.test(document.getElementById("rst").textContent)', "cancelled", 10000);
-  out.cancel = { said: await ev('document.getElementById("rst").textContent'),
-                 hidden: await ev('document.getElementById("dlc").hidden'),
-                 dl: await ev('document.getElementById("dl").disabled') };
-}
-
-// quicktus: a resume=tus connection (decision 18): frame 1's JPEG kept
-// as encoded and uploaded (creation, PATCH) at its last row, while the
-// window's data still comes; then its .jpg.txt
-async function quicktus(out) {
-  await previewEnd();
-  const body = "name=Cloud\nurl=" + dav + "\nuser=u\npassword=p\n";
-  await ev('api("/api/connections/cloud?create=1",{method:"PUT",body:' +
-           JSON.stringify(body) + '})');
-  out.test = await ev('api("/api/connections/cloud/test",{method:"POST"})');
-  await ev("outRefresh()");
-  await until('[...document.querySelectorAll("#oq-conn option")].some(o=>o.value==="cloud")', "quick select listed");
-  await ev('document.getElementById("oq-conn").value="cloud";' +
-           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
-  await until('sessionStorage.getItem("oq")==="c:cloud" && outReady()', "quick connection");
-  out.say = await ev('document.getElementById("oq-say").textContent');
-  await ev("UP_SEG=16384");
-  await ev(LIVEUP);
-  await onlyFrame1();
-  await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
-  await ev("landQ");
-  await until('/^wrote /.test(document.getElementById("qsw").textContent)', "live relayed", 60000);
-  out.live = { said: await ev('document.getElementById("qsw").textContent'), up: await ev("window.__live") };
-}
-
-// qsstall: the connection's second request on (the first segment after
-// the header) refused 502 four times, retried after 2.5 s each: the
-// window's lines keep coming meanwhile; sampled, the live write's queue
-async function qsstall(out) {
-  await previewEnd();
-  const body = "name=Home\nurl=" + dav + "\nuser=u\npassword=p\n";
-  await ev('api("/api/connections/home?create=1",{method:"PUT",body:' +
-           JSON.stringify(body) + '})');
-  await ev('api("/api/connections/home/test",{method:"POST"})');
-  await ev("outRefresh()");
-  await until('[...document.querySelectorAll("#oq-conn option")].some(o=>o.value==="home")', "quick select listed");
-  await ev('document.getElementById("oq-conn").value="home";' +
-           'document.getElementById("oq-conn").dispatchEvent(new Event("change"))');
-  await until('sessionStorage.getItem("oq")==="c:home" && outReady()', "quick connection");
-  await ev("UP_SEG=16384;UP_RETRY=[2500,2500,2500,2500]");
-  await ev(`(()=>{const f=window.fetch;window.__k=0;window.__stall=[];window.fetch=(u,o)=>{
-    if(/\\/upload\\?/.test(u)){const k=window.__k++;window.__stall.push(String(u));
-    if(k>=1&&k<=4)return Promise.resolve(new Response('{"error":"target: 503 on PUT","fatal":false}',{status:502}))}
-    return f(u,o)}})()`);
-  await onlyFrame1();
-  await until("window.__k >= 2", "stalled", 120000);
-  // the queue while the segment waits
-  const S = '(()=>{const q=[...qsOn.values()][0];return q?{jobs:q.jobs,got:q.got,fed:q.fed}:null})()';
-  const samples = [];
-  while ((await ev("window.__k")) < 6 && samples.length < 300) {
-    const v = await ev(S);
-    if (v) samples.push(v);
-    await sleep(100);
-  }
-  out.samples = samples;
-  await until('/^wrote /.test(document.getElementById("qsw").textContent)', "live relayed", 120000);
-  out.said = await ev('document.getElementById("qsw").textContent');
-  out.up = await ev("window.__stall");
 }
 
 // qsswitch: frame 1's jpegBegin held on WS; another strip opened while
@@ -1828,6 +1601,7 @@ async function qsswitch(out) {
   const s = out.strip;
   await ev('location.hash="#s=zz_other"');
   await until('cur === "zz_other" && qsOn.size === 0', "other strip", 30000);
+  release();
   await ev("window.__go()");
   await sleep(1500);
   out.away = { files: await ev("window.__files"), aborts: await ev("window.__aborts"),
@@ -1839,7 +1613,7 @@ async function qsswitch(out) {
   out.files = await ev("window.__files");
 }
 
-// livestop: frame 1's window paced (tests/test_page.py), Stop while its
+// livestop: frame 1's window held a quarter in (the gate), Stop while its
 // live JPEG is being written: the folder's writable aborted, no file left
 async function livestop(out) {
   await previewEnd();
@@ -1849,6 +1623,7 @@ async function livestop(out) {
   out.mid = { said: await ev('document.getElementById("qsw").textContent'),
               files: await ev("window.__files"), calls: await ev("window.__calls") };
   await ev('document.getElementById("stop").click()');
+  release();
   await until('/not kept/.test(document.getElementById("qsw").textContent)', "live aborted", 60000);
   await until('[...tk.values()].every(j=>j.closed)', "stopped", 60000);
   out.stopped = { said: await ev('document.getElementById("qsw").textContent'),
@@ -1856,160 +1631,50 @@ async function livestop(out) {
                   tasks: await ev(tasksNow), base };
 }
 
-// a tested connection on the fake DAV: the archive row's choice, this session
-async function arcTarget() {
-  const body = "name=Home\nurl=" + dav + "\nuser=u\npassword=p\n";
-  await ev('api("/api/connections/home?create=1",{method:"PUT",body:' +
-           JSON.stringify(body) + '})');
-  await ev('api("/api/connections/home/test",{method:"POST"})');
-  await ev("outRefresh()");
-  await until('[...document.querySelectorAll("#oa-conn option")].some(o=>o.value==="home")', "connection listed");
-  await ev('document.getElementById("oa-conn").value="home";' +
-           'document.getElementById("oa-conn").dispatchEvent(new Event("change"))');
-  await until('sessionStorage.getItem("oa")==="home" && !document.getElementById("scan").disabled', "archive connection");
-}
-// archive mode: the landing up to the review of an archive strip (film
-// bw | colour picked by hand)
-async function arcScanStart(out, film) {
-  await cdp("Page.navigate", { url }, sid);
-  await until('document.querySelectorAll("#res .res").length === 6 && document.getElementById("em").options.length > 0', "landing");
-  await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
-  // the map seeded at 6300 but for area 2 (cells 4, 5: frame 1's band):
-  // one block to sweep (each sweep is 5-7 fake crops), every frame a cell
-  await ev('(async()=>{let t="";for(let b=0;b<44;b++)if(b!==4&&b!==5)t+="24x217-a 6300 "+b+" 0 3 20261101\\n";' +
-    'await api("/api/focusmap",{method:"PUT",body:t});await ft("focusmapLoad",await get("/api/focusmap"))})()');
-  await ev('document.querySelectorAll("#landing .card")[1].click()');
-  await arcTarget();
-  await ev('document.querySelector(\'#arcf input[value="' + film + '"]\').click()');
-  await ev('document.getElementById("scan").click()');
-  await until('location.hash.startsWith("#s=")', "review");
-  out.strip = await ev("cur");
-}
-async function arcland(out) {
-  await cdp("Page.navigate", { url }, sid);
-  await until('document.querySelectorAll("#res .res").length === 6 && document.getElementById("em").options.length > 0', "landing");
-  await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
-  await ev('document.querySelectorAll("#landing .card")[1].click()');
-  // no connection this session: the archive row's say and SCAN off
-  await until('!document.getElementById("oa-row").hidden', "archive row");
-  out.noConn = await ev('document.getElementById("scan").disabled');
-  out.resHidden = await ev('document.getElementById("res").closest("section").hidden');
-  out.film = await ev('!document.getElementById("arcf").hidden');
-  // an emulsion pick presets the toggle (decision 9)
-  out.presets = await ev(`(()=>{const em=document.getElementById("em"),r={};
-    for(const e of ems){em.value=e.id;em.dispatchEvent(new Event("change"));
-      r[e.mode]=document.querySelector('#arcf input:checked').value}return r})()`);
-  // a hand pick sticks (until the emulsion changes again)
-  await ev('document.querySelector(\'#arcf input[value="colour"]\').click()');
-  out.picked = await ev('document.querySelector("#arcf input:checked").value');
-  await arcTarget();
-  out.scanOk = await ev('!document.getElementById("scan").disabled');
-  await ev('document.getElementById("scan").click()');
-  await until('location.hash.startsWith("#s=")', "review");
-  out.scan = await ev('fetch(S("strip.scan"),{headers:H()}).then(r=>r.text())');
-  // back to quick: #res again, once the preview ended (a page loaded while
-  // a task runs opens that task's strip, not the landing)
-  await until('api("/api/tasks").then(q=>!q.tasks.some(x=>/running|waiting/.test(x.state)))', "preview ended", 60000);
-  await cdp("Page.navigate", { url }, sid);
-  await until('document.querySelectorAll("#res .res").length === 6', "landing again");
-  await ev('document.querySelectorAll("#landing .card")[0].click()');
-  out.resBack = await ev('!document.getElementById("res").closest("section").hidden');
-}
-// archive: an archive strip end to end against the fake: the estimate
-// with Go, one fake sweep per missing block (focus tasks, the map PUT),
-// one archive task per frame, the detach, "you can close this page"
-async function archive(out) {
-  await until('/blocks to measure/.test((document.getElementById("arcq")||{}).textContent||"")', "estimate", 120000);
-  out.estimate = await ev('document.getElementById("arcq").textContent');
-  await ev('document.getElementById("arcgo").click()');
-  await until('/you can close this page/.test(document.getElementById("rst").textContent)', "posted", 240000);
-  out.status = await ev('document.getElementById("rst").textContent');
-  out.tasks = await ev('api("/api/tasks").then(q=>q.tasks.map(t=>[t.kind,t.name,t.state]))');
-  out.conns = await ev('api("/api/tasks").then(q=>q.tasks.filter(t=>t.kind==="archive").map(t=>t.conn))');
-  out.detached = await ev('api("/api/tasks").then(q=>q.detached)');
-  out.ctlAfter = await ev("ctl()");
-}
-// the detached job runs to its end; the page claims the session again
-// (no job holds it) and reads the map the sweeps wrote
-async function archiveEnd(out) {
-  await archive(out);
-  await until('api("/api/tasks").then(q=>!q.detached&&!q.tasks.some(t=>/queued|running|waiting/.test(t.state)))', "job end", 300000);
-  out.end = await ev('api("/api/tasks").then(q=>q.tasks.filter(t=>t.kind==="archive").map(t=>[t.name,t.state,t.reason]))');
-  await ev("claim(0)");
-  out.map = await ev('fetch("/api/focusmap",{headers:H()}).then(r=>r.text())');
-}
-// arccancel: the estimate's Cancel posts nothing
-async function arccancel(out) {
-  await until('document.getElementById("arcq")', "estimate", 120000);
-  await ev('document.getElementById("arcno").click()');
-  out.status = await ev('document.getElementById("rst").textContent');
-  out.tasks = await ev('api("/api/tasks").then(q=>q.tasks.filter(t=>t.kind!=="preview").length)');
-}
-// arcconfirm: every frame confirmed (Enter) while the estimate waits and
-// the countdown run out: nothing posted; then Go: the archive's tasks
-const kindsNow = 'api("/api/tasks").then(q=>q.tasks.map(t=>t.kind))';
-async function arcconfirm(out) {
-  await until('document.getElementById("arcq")', "estimate", 120000);
-  await ev("startMs=300");
-  for (const f of await ev("frames.map(f=>f.n)")) {
-    await pick(f);
-    await key("Enter");
-  }
-  await until(fileHas("strip.review", '/^1 confirmed$/m'), "frame 1 confirmed");
-  await ev("maybeStart()");
-  await sleep(3000);
-  out.confirmed = await ev('Object.values(dec).filter(d=>d==="confirmed").length');
-  out.kindsBefore = await ev(kindsNow);
-  if (out.kindsBefore.includes("share")) return;
-  await archive(out);
-  out.kinds = await ev(kindsNow);
-  out.bodies = await ev('api("/api/tasks").then(q=>q.tasks.filter(t=>t.kind==="archive").map(t=>t.conn))');
-}
-// quickkind: quick scan, frame 1 confirmed, the rest skipped: a share task
-async function quickkind(out) {
-  await ev("startMs=1e9");
-  await previewEnd();
-  await onlyFrame1();
-  await until("!!" + share1, "window posted", 30000);
-  out.kinds = await ev(kindsNow);
-  out.body = await ev(share1 + ".body");
-}
-// arcview: after archive's detach, a second tab (a viewer: the job is
-// detached) shows the progress line; Take over asks first (dismissed:
-// nothing ends); Stop archive attaches and stops the queued and running
-// tasks; the failed frames are then offered again
-async function arcview(out) {
-  await archive(out);
-  const t2 = await tab();
-  await cdp("Page.navigate", { url }, t2);
-  await until('/^Archive /.test((document.getElementById("arcv")||{}).textContent||"")', "progress", 60000, t2);
-  out.line = await ev('document.getElementById("arcv").textContent', t2);
-  out.viewer = await ev('!ctl()', t2);
-  await ev('window.confirm=()=>{window.__asked=1;return false}', t2);
-  await ev('document.getElementById("tko").click()', t2);
-  await until('window.__asked===1', "asked", 10000, t2);
-  out.asked = true;
-  out.stillDetached = await ev('api("/api/tasks").then(q=>q.detached)', t2);
-  await ev('window.confirm=()=>true', t2);
-  await until('!!document.getElementById("arcstop")', "stop offered", 20000, t2);
-  await ev('document.getElementById("arcstop").click()', t2);
-  await until('api("/api/tasks").then(q=>!q.tasks.some(t=>t.kind==="archive"&&/queued|running/.test(t.state)))', "stopped", 60000, t2);
-  out.after = await ev('api("/api/tasks").then(q=>q.tasks.filter(t=>t.kind==="archive").map(t=>t.state))', t2);
-  out.again = await until('!!document.getElementById("arcre")', "rescan offered", 20000, t2).catch(() => false);
+// landing: the output rows, the landing without a holder id, then the
+// look (each its own navigation; out.outrows, out.noholder, out.look)
+async function landing(out) {
+  await outrows(out.outrows = {});
+  await noholder(out.noholder = {});
+  await look(out.look = {});
 }
 
-try { main: {
-  await connect();
-  sid = await tab();
-  const out = {};
-  const arc = { archive: archiveEnd, arccancel, arcview, arcconfirm };
-  if (arc[mode]) await arcScanStart(out, "colour");
-  else if (mode !== "noholder" && mode !== "look" && mode !== "arcland" &&
-           mode !== "outrows" && mode !== "conns" && mode !== "outtls")
+const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch };
+async function run(out) {
+  if (R().mode !== "landing")
     await scan(out);
-  await ({ full, replay, reopen, missing, batch, fail, viewer, again, live, noholder, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, look, arcland, outrows, conns: connectionsPanel, folder, outtls, quickconn, livestop, qsstall, qsswitch, quicktus, quickkind, ...arc })[mode](out);
-  console.log(JSON.stringify(out));
-} } catch (e) {
+  await MODES[R().mode](out);
+}
+
+// one run in its own store, its answer a line once it ends
+async function one(cmd) {
+  const out = {};
+  let err = null;
+  try {
+    ({ browserContextId: R().ctx } = await cdp("Target.createBrowserContext"));
+    R().sid = await tab();
+    await run(out);
+  } catch (e) {
+    err = String(e && e.stack || e);
+  }
+  if (R().ctx)
+    await cdp("Target.disposeBrowserContext", { browserContextId: R().ctx }).catch(() => {});
+  process.stdout.write(JSON.stringify(err ? { id: cmd.id, err } : { id: cmd.id, out }) + "\n");
+}
+
+try {
+  await connect();
+  // the runs under way: stdin's end waits for them
+  const going = new Set();
+  for await (const line of createInterface({ input: process.stdin })) {
+    if (!line.trim()) continue;
+    const cmd = JSON.parse(line);
+    const p = run0.run({ ...cmd }, () => one(cmd));
+    going.add(p);
+    p.finally(() => going.delete(p));
+  }
+  await Promise.all(going);
+} catch (e) {
   console.error(String(e && e.stack || e));
   process.exitCode = 1;
 } finally {

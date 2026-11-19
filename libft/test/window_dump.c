@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Writes a synthetic share window scan for tests/test_ftdev.py:
  * <base>.raw, .raw.cal and .raw.txt, as ft scan --job does for a share
- * job. One full frame, 1500 ppi bin 1, at holder 100..136 mm; the preview
- * put it at 101 (it crept 1 mm); window 99..139 mm; a patch of bare film
- * base inside the frame (renders as a neutral dark grey). */
+ * job. One full frame, 1500 ppi bin 1 (or the ppi given: a lighter
+ * window for the tests that need no full size; the share size scales
+ * with it, so the share is still a downscale), at holder 100..136 mm;
+ * the preview put it at 101 (it crept 1 mm); window 99..139 mm; a patch
+ * of bare film base inside the frame (renders as a neutral dark grey). */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "test/synth.h"
@@ -24,12 +27,16 @@ int main(int argc, char** argv) {
   FILE* f;
   int rc = 0;
 
-  if(argc < 2) {
-    fprintf(stderr, "usage: window_dump <base>\n");
+  if(argc < 2 || argc > 3) {
+    fprintf(stderr, "usage: window_dump <base> [ppi]\n");
     return 2;
   }
   memset(&w, 0, sizeof w);
-  w.ppi = 1500;
+  w.ppi = argc == 3 ? atoi(argv[2]) : 1500;
+  if(w.ppi < 100 || w.ppi > 6300) {
+    fprintf(stderr, "window_dump: ppi %s: not 100..6300\n", argv[2]);
+    return 2;
+  }
   w.bin = 1;
   w.y0_mm = 99;
   w.len_mm = 40;
@@ -56,12 +63,13 @@ int main(int argc, char** argv) {
   f = fopen(path, "w");
   if(f) {
     fprintf(f,
-            "preset=crop\nppi=1500\npx=%d\nx=%ld\nlines=%d\ny=%ld\n"
+            "preset=crop\nppi=%d\npx=%d\nx=%ld\nlines=%d\ny=%ld\n"
             "bin=1\nkept=%d\nfilm=negative\nholder=24x217\n"
-            "share=2000\nhf_half_res=0\n"
+            "share=%d\nhf_half_res=0\n"
             "film_base=%.4f %.4f %.4f\n"
             "share_frame=1 full 101.000 36.000 4.100 24.000\n",
-            s.px, s.x, s.lines, s.y, s.lines, -log10(s.base[0]),
+            (int)w.ppi, s.px, s.x, s.lines, s.y, s.lines,
+            (int)floor(2000 * w.ppi / 1500 + 0.5), -log10(s.base[0]),
             -log10(s.base[1]), -log10(s.base[2]));
     rc |= fclose(f) ? -1 : 0;
   } else {

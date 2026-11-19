@@ -36,12 +36,6 @@ int task_write_file(const char* path, const char* b, size_t n);
  * new one. 0 or -1 */
 int task_sync_file(const char* path, const char* b, size_t n);
 
-/* task_sync_file with path.tmp made with mode (0600: a secret) before
- * its first byte, so path never has a wider one, whatever the umask.
- * Windows: the mode is ignored. 0 or -1 */
-int task_sync_file_mode(const char* path, const char* b, size_t n,
-                        unsigned mode);
-
 /* path's old text (none: empty) with b[0..n) after it, written as
  * task_write_file does. 0 or -1 */
 int task_append_file(const char* path, const char* b, size_t n);

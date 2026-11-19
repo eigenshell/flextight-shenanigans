@@ -8,29 +8,21 @@
  * planning work: the page does (ftweb.wasm); here files are only checked before
  * they are kept.
  *
- *   ftwebd [--port 8080] [--strips strips] [--www www] [--archive dir]
+ *   ftwebd [--port 8080] [--strips strips] [--www www]
  *          [--microcode file] [--session-alive-ms 30000]
- *          [--ca-file /etc/ssl/certs/ca-certificates.crt]
- *          [--target-give-up-ms 60000] [--tls-dir .] [--no-tls]
- *          [--socket-ping-ms 15000]
+ *          [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]
  *
  * --microcode: the MICROCOD.3XX uploaded when the scanner answers as its
  * loader (after a power-up); without it ftwebd looks beside itself,
  * then in the current directory. --session-alive-ms: how long a
  * controller with no event stream and no request stays alive (tests
- * shorten it). --ca-file: the PEM roots an https target's certificate
- * must chain to (its name is checked too; nothing goes unverified).
- * --target-give-up-ms: how long an upload segment keeps retrying a
- * target before the file fails (output spec 6; tests shorten it).
- * --socket-ping-ms: how often the data socket pings (dead after twice
- * that without a frame; tests shorten it). Run
- * it from its folder: focus.txt (the lens model, read
- * once at start), dmax.txt (the page's measured Dmax), ledger.txt, focusmap.txt
- * and connections.txt are there (target.txt, the old one-target file, is
- * imported once as "default"). https on --port (tls.h: the key and self-signed
- * certificate made in
- * --tls-dir; plain http there is answered with a 301 to https);
- * --no-tls: plain http only, as before. ftwebd_fake is plain unless
+ * shorten it). --socket-ping-ms: how often the data socket pings (dead
+ * after twice that without a frame; tests shorten it). Run it from its
+ * folder: focus.txt (the lens model, read once at start), dmax.txt (the
+ * page's measured Dmax), ledger.txt and focusmap.txt are there. https on
+ * --port (tls.h: the key and self-signed certificate made in --tls-dir;
+ * plain http there is answered with a 301 to https); --no-tls: plain
+ * http only, as before. ftwebd_fake is plain unless
  * given --tls (the tests speak http).
  *
  * A request carries the controller's token as the header X-Sancho-Token
@@ -97,18 +89,6 @@
  *   GET  /api/strips/{s}/strip.scan     the landing page's choices
  *   GET|DELETE /api/strips/{s}/strip.resume   an ended job's unfinished
  *                                       tasks, one per line
- *   GET  /api/connections               the WebDAV connections
- *                                       (target.h): conn=<id>, name,
- *                                       url, user, password=set|unset,
- *                                       resume (never the password)
- *   PUT  /api/connections/{id}          name=, url=, user=[, password=];
- *                                       ?create=1 creates (409 exists),
- *                                       no flag edits (404 absent)
- *   POST /api/connections/{id}/test     the probe: {"ok", resume|error}
- *   DELETE /api/connections/{id}        {"ok":true}
- *   GET|PUT /api/target                 deprecated alias for id
- *                                       "default"; POST /api/target/test
- *                                       its probe (target.h)
  *
  * Every file written goes to <file>.tmp and is renamed over it: a GET
  * racing a write gets the old file or the new one. */
@@ -165,7 +145,6 @@
 #include "sc_queue.h"
 #include "scanner.h"
 #include "strip_holder.h"
-#include "target.h"
 #include "task.h"
 #include "tls.h"
 #include "ws.h"
@@ -183,18 +162,12 @@
 #define PUMP_WAIT_MS 1000
 
 static const char *g_strips = "strips", *g_www = "www";
-static const char* g_archive;
 static ft_lens g_lens;
 static pthread_mutex_t g_put_mu = PTHREAD_MUTEX_INITIALIZER;
 static sc_ledger g_ledger;
 static sc_focusmap g_focusmap;
 static sc_queue g_queue;
 static sc_thread g_pump;
-/* the TLS roots of an https target (--ca-file) */
-static const char* g_ca_file = "/etc/ssl/certs/ca-certificates.crt";
-/* an upload segment's retry budget (--target-give-up-ms; the archive
- * outputs take it) */
-static uint32_t g_target_give_up_ms = 60000;
 /* https on the port (--no-tls: plain). The fake is plain unless --tls;
  * built without TLS (Windows), always plain. */
 #if defined(FTWEBD_TLS) && !defined(FTWEBD_FAKE)
@@ -202,9 +175,6 @@ static bool g_is_tls = true;
 #else
 static bool g_is_tls = false;
 #endif
-
-/* a job in progress: the connections' writes and test refuse */
-static bool job_busy(void) { return sc_queue_has_job(&g_queue); }
 
 static void sock_close(sock_t s) {
 #ifdef _WIN32
@@ -697,38 +667,6 @@ static void api_task_add(http_conn* s, const http_req* r) {
     http_error(s, 404, "no such strip");
     return;
   }
-  if(task.kind == SC_TASK_ARCHIVE &&
-     task.output == SC_OUTPUT_LOCAL &&
-     g_archive == NULL) {
-    pthread_mutex_unlock(&mu);
-    http_error(s, 422, "no archive folder (ftwebd --archive)");
-    return;
-  }
-  /* a connection task needs a saved, tested connection (plan A2). The
-   * page checks the row first; here is what the job cannot know. */
-  if(task.kind == SC_TASK_ARCHIVE && task.output == SC_OUTPUT_CONNECTION) {
-    sc_target copy;
-    char why[SC_REASON_MAX];
-    const char* said = NULL;
-    if(target_connection_get(task.connection, &copy) != 0) {
-      snprintf(why, sizeof why, "conn: %s: no such connection",
-               task.connection);
-      said = why;
-    } else if(copy.url[0] == 0) {
-      snprintf(why, sizeof why, "conn: %s has no url (settings)",
-               task.connection);
-      said = why;
-    } else if(copy.resume == SC_RESUME_UNTESTED) {
-      snprintf(why, sizeof why, "conn: %s not tested (settings: Test)",
-               task.connection);
-      said = why;
-    }
-    if(said != NULL) {
-      pthread_mutex_unlock(&mu);
-      http_error(s, 422, said);
-      return;
-    }
-  }
   sc_add_result result = sc_queue_add(&g_queue, &task, &id, reason);
   pthread_mutex_unlock(&mu);
   switch(result) {
@@ -1153,10 +1091,6 @@ static void route(http_req* r) {
     route_strips(s, r, n, seg, get, post, put, del);
     return;
   }
-  if(strcmp(seg[1], "target") == 0 || strcmp(seg[1], "connections") == 0) {
-    target_route(s, r, n, seg, get, put, post, del);
-    return;
-  }
   if(strcmp(seg[1], "tasks") == 0) {
     route_tasks(s, r, n, seg, get, post, put, del);
     return;
@@ -1211,9 +1145,8 @@ static void* serve(void* arg) {
 static void usage(void) {
   fprintf(stderr,
           "usage: ftwebd [--port 8080] [--strips strips] [--www www]\n"
-          "              [--archive dir] [--microcode file]"
+          "              [--microcode file]"
           " [--session-alive-ms 30000]\n"
-          "              [--ca-file pem] [--target-give-up-ms 60000]\n"
           "              [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]\n"
           "       ftwebd --version\n");
 }
@@ -1345,7 +1278,7 @@ int main(int argc, char** argv) {
   struct sockaddr_in a;
   sock_t ls;
   int i, port = 8080, one = 1;
-  long alive_ms = SC_SESSION_ALIVE_MS, give_up_ms = 60000;
+  long alive_ms = SC_SESSION_ALIVE_MS;
   long ping_ms = DATA_SOCKET_PING_MS;
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
@@ -1374,16 +1307,10 @@ int main(int argc, char** argv) {
       g_strips = argv[++i];
     else if(strcmp(argv[i], "--www") == 0)
       g_www = argv[++i];
-    else if(strcmp(argv[i], "--archive") == 0)
-      g_archive = argv[++i];
     else if(strcmp(argv[i], "--microcode") == 0)
       microcode = argv[++i];
     else if(strcmp(argv[i], "--session-alive-ms") == 0)
       alive_ms = atol(argv[++i]);
-    else if(strcmp(argv[i], "--ca-file") == 0)
-      g_ca_file = argv[++i];
-    else if(strcmp(argv[i], "--target-give-up-ms") == 0)
-      give_up_ms = atol(argv[++i]);
     else if(strcmp(argv[i], "--tls-dir") == 0)
       tls_dir = argv[++i];
     else if(strcmp(argv[i], "--socket-ping-ms") == 0)
@@ -1397,14 +1324,11 @@ int main(int argc, char** argv) {
      port > 65535 ||
      alive_ms < 100 ||
      alive_ms > SC_SESSION_ALIVE_MS ||
-     give_up_ms < 100 ||
-     give_up_ms > 3600000 ||
      ping_ms < 100 ||
      ping_ms > 60000) {
     usage();
     return 2;
   }
-  g_target_give_up_ms = (uint32_t)give_up_ms;
   if(microcode) {
     FILE* f = fopen(microcode, "rb");
     if(!f) {
@@ -1449,11 +1373,7 @@ int main(int argc, char** argv) {
 
   outputs_config outputs;
   outputs.strips = g_strips;
-  outputs.archive = g_archive;
   outputs.ledger = "ledger.txt";
-  outputs.lens = &g_lens;
-  outputs.ca_file = g_ca_file;
-  outputs.give_up_ms = g_target_give_up_ms;
   outputs.abort = &g_queue.abort;
   outputs_init(&outputs);
   sc_ledger_init(&g_ledger, outputs_store_ledger, NULL);
@@ -1461,9 +1381,6 @@ int main(int argc, char** argv) {
   if(outputs_load_ledger(&g_ledger, &ledger_lines) != 0) return 1;
   printf("ledger.txt: %" PRIu32 " lines\n", ledger_lines);
   if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return 1;
-  if(target_init("connections.txt", "target.txt", job_busy, g_ca_file) != 0) {
-    return 1;
-  }
 
   scanner_config scanner;
   scanner.microcode = microcode;
@@ -1483,11 +1400,6 @@ int main(int argc, char** argv) {
   config.now_ms = control_clock;
   config.wall_seconds = control_wall_clock;
   config.message = outputs_message;
-#ifdef FTWEBD_FAKE
-  /* tests only (never in ftwebd): short archive scans */
-  const char* keep = getenv("FTWEBD_FAKE_KEEP_LINES");
-  if(keep != NULL) config.keep_lines_max = strtoll(keep, NULL, 10);
-#endif
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
   /* safe: alive_ms was checked to be 100..SC_SESSION_ALIVE_MS */

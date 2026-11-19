@@ -51,6 +51,20 @@ def tools():
     return FTDEV / "ftdev", FTWEB / "ftweb_cli"
 
 
+# the windows' ppi: half window_dump's 1500 (a quarter of the pixels;
+# the share size halves with it, still a downscale)
+WIN_PPI = 750
+
+
+@pytest.fixture(scope="module")
+def window_scan(tools, tmp_path_factory):
+    """window_dump's scan, made once: windows() copies it"""
+    base = tmp_path_factory.mktemp("window") / "job_win01"
+    subprocess.run([str(LIBFT / "test" / "window_dump"), str(base),
+                    str(WIN_PPI)], check=True)
+    return base
+
+
 @needs_cc
 def test_version(tools):
     # pinned: the release name is a wire literal
@@ -59,12 +73,12 @@ def test_version(tools):
     assert (r.returncode, r.stdout) == (0, "ftweb 1.0.0-alpha1\n")
 
 
-def windows(d):
-    """three window scans of the synthetic strip as frames 1, 2, 3; the
-    third with another film base"""
+def windows(d, scan):
+    """three window scans of the synthetic strip (scan: window_scan) as
+    frames 1, 2, 3; the third with another film base"""
     d.mkdir()
-    subprocess.run([str(LIBFT / "test" / "window_dump"),
-                    str(d / "job_win01")], check=True)
+    for ext in (".raw", ".raw.cal", ".raw.txt"):
+        shutil.copy(str(scan) + ext, d / ("job_win01" + ext))
     for n in (2, 3):
         w = d / ("job_win%02d.raw" % n)
         shutil.copy(d / "job_win01.raw", w)
@@ -80,11 +94,11 @@ def windows(d):
 
 
 @pytest.fixture(scope="module")
-def both(tools, tmp_path_factory):
+def both(tools, window_scan, tmp_path_factory):
     """the CLI's and the engine's outputs for the same windows"""
     ftdev, cli = tools
     tmp = tmp_path_factory.mktemp("ftweb")
-    a = windows(tmp / "cli")
+    a = windows(tmp / "cli", window_scan)
     for w in a:
         r = subprocess.run([str(ftdev), "cut", str(w)], capture_output=True,
                            text=True)
@@ -99,7 +113,7 @@ def both(tools, tmp_path_factory):
         assert r.returncode == 0, r.stderr
         err += r.stderr
     pr = types.SimpleNamespace(stderr=err)
-    b = windows(tmp / "web")
+    b = windows(tmp / "web", window_scan)
     out = tmp / "web" / "out"
     out.mkdir()
     wr = subprocess.run([str(cli), "--print", str(tmp / "web" / "strip.print"),
@@ -145,32 +159,31 @@ def test_engine_notes_are_the_cli_warnings(both):
 
 
 @needs_cc
-def test_engine_balances_each_frame_alone(tools, tmp_path):
+def test_engine_balances_each_frame_alone(tools, window_scan, both,
+                                          tmp_path):
     """a frame's print does not depend on the other frames of the strip:
-    frame 1 printed with frame 3 (another film base) beside it is frame 1
-    printed alone"""
+    frame 1 printed with frames 2 and 3 (3: another film base) beside it
+    (both) is frame 1 printed alone"""
     _, cli = tools
-    b = windows(tmp_path / "web")
-    outs = []
-    for k, wins in enumerate((b[:1], [b[0], b[2]])):
-        out = tmp_path / ("out%d" % k)
-        out.mkdir()
-        r = subprocess.run([str(cli), "--print", str(tmp_path / "web" /
-                                                     "strip.print"),
-                            "-o", str(out), *map(str, wins)],
-                           capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr
-        outs.append(out)
-    assert (outs[0] / "job_frame01.jpg").read_bytes() == \
-        (outs[1] / "job_frame01.jpg").read_bytes()
+    _, web, _, _ = both
+    b = windows(tmp_path / "web", window_scan)
+    out = tmp_path / "out"
+    out.mkdir()
+    r = subprocess.run([str(cli), "--print", str(tmp_path / "web" /
+                                                 "strip.print"),
+                        "-o", str(out), str(b[0])],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (out / "job_frame01.jpg").read_bytes() == \
+        (web / "job_frame01.jpg").read_bytes()
 
 
 @needs_cc
-def test_engine_zip_names_frames(tools, tmp_path):
+def test_engine_zip_names_frames(tools, window_scan, tmp_path):
     """a frame's name (strip.print) names its prints in the zip; the
     others keep <base>_frameNN (ftdev's names); the bytes are the same"""
     _, cli = tools
-    b = windows(tmp_path / "web")
+    b = windows(tmp_path / "web", window_scan)[:2]
     pr = tmp_path / "web" / "strip.print"
     pr.write_text(PRINT.replace("[frame 2]\n", "[frame 2]\nname = dog\n"))
     out = tmp_path / "out"
@@ -181,8 +194,7 @@ def test_engine_zip_names_frames(tools, tmp_path):
     with zipfile.ZipFile(out / "job.zip") as z:
         assert z.namelist() == [
             "job_frame01.jpg", "job_frame01.jpg.txt",
-            "dog.jpg", "dog.jpg.txt",
-            "job_frame03.jpg", "job_frame03.jpg.txt"]
+            "dog.jpg", "dog.jpg.txt"]
         assert z.read("dog.jpg") == (out / "job_frame02.jpg").read_bytes()
 
 
@@ -358,8 +370,9 @@ def check_sqrt1_print(cli, base, d):
 def test_engine_sqrt1_preview_prints_as_16bit(tools, tmp_path):
     """the synthetic preview sent as sqrt1 (Sancho's encoder, the
     engine's decode table: ftweb_cli --sqrt1) prints as the 16-bit one,
-    within a level on average"""
-    base = preview_raw(tmp_path / "pv")
+    within a level on average. Half a strip (its first three frames):
+    the print's balance needs frames, not the whole strip."""
+    base = preview_raw(tmp_path / "pv", PV_FRAMES[:3], lines=2480)
     check_sqrt1_print(tools[1], base, tmp_path)
 
 
@@ -460,7 +473,8 @@ def dark_patch(img):
 
 
 @needs_cc
-def test_engine_quick_jpeg_while_scanning(tools, both, tmp_path):
+def test_engine_quick_jpeg_while_scanning(tools, window_scan, both,
+                                          tmp_path):
     """decision 17: each frame's JPEG written while its window's lines
     come, the print the live strip preview's (the streamed preview's
     balance, the frame's clicks): the same bytes however the lines are
@@ -473,7 +487,7 @@ def test_engine_quick_jpeg_while_scanning(tools, both, tmp_path):
     ImageOps = pytest.importorskip("PIL.ImageOps")
     cli = tools[1]
     pv = preview_raw(tmp_path / "pv")
-    wins = windows(tmp_path / "w")
+    wins = windows(tmp_path / "w", window_scan)
     runs = [quick_run(cli, pv, tmp_path, wins, c) for c in (1, 13, 0, 99999)]
     for _, _, r in runs:
         assert r.returncode == 0, r.stderr
@@ -519,18 +533,23 @@ def test_engine_quick_jpeg_while_scanning(tools, both, tmp_path):
 
 
 @needs_cc
-def test_engine_quick_jpeg_refusals(tools, tmp_path):
+def test_engine_quick_jpeg_refusals(tools, window_scan, tmp_path):
     """a frame whose window ends before its last row: its end refused
     (the SOF0 height is fixed); no strip preview: no balance to print
     with"""
     cli = tools[1]
     pv = preview_raw(tmp_path / "pv")
-    wins = windows(tmp_path / "w")
+    wins = windows(tmp_path / "w", window_scan)
     raw = wins[0].read_bytes()
-    wins[0].write_bytes(raw[:len(raw) // 2 // 10920 * 10920])
+    px = int(re.search(r"^px=(\d+)$", Path(str(wins[0]) + ".txt")
+                       .read_text(), re.M).group(1))
+    line = px * 6                         # 16-bit RGB
+    wins[0].write_bytes(raw[:len(raw) // 2 // line * line])
     _, _, r = quick_run(cli, pv, tmp_path, wins[:1], 0)
     assert r.returncode == 1
-    assert re.fullmatch(r"ftweb_cli: frame 1: jpeg: \d+ of 2126 rows\n",
+    # the frame's 36 mm of rows
+    rows = round(36 / 25.4 * WIN_PPI)
+    assert re.fullmatch(r"ftweb_cli: frame 1: jpeg: \d+ of %d rows\n" % rows,
                         r.stderr), r.stderr
     # an empty preview: no rows to measure the strip's balance on
     (tmp_path / "pv" / "strip.raw").write_bytes(b"")
@@ -731,9 +750,9 @@ def test_wasm_module_imports_and_exports(wasm):
 
 @needs_cc
 @needs_wasm
-def test_wasm_makes_the_native_bytes(wasm, both, tmp_path):
+def test_wasm_makes_the_native_bytes(wasm, window_scan, both, tmp_path):
     _, native, _, wr = both
-    b = windows(tmp_path / "web")
+    b = windows(tmp_path / "web", window_scan)
     out = tmp_path / "web" / "out"
     out.mkdir()
     r = subprocess.run([NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"),

@@ -3657,9 +3657,8 @@ int ftw_archive_sweeps(ftw* w, const char* strip, const char* film,
 /* one task entry of ftw_archive_tasks: frame f's archive task, its
  * window f + the margin (clamped to the holder) */
 static int archive_task(ftw* w, const char* strip, const ft_job_frame* f,
-                        const ft_holder* h, long ppi, int bin,
-                        const char* connection, int is_last, int is_first,
-                        double dof) {
+                        const ft_holder* h, long ppi, int bin, int is_last,
+                        int is_first, double dof) {
   int64_t median = 0;
   uint32_t cells = frame_median(w, f, &median);
   int32_t first = ft_get_focusmap_block(f->along_start_mm);
@@ -3696,32 +3695,17 @@ static int archive_task(ftw* w, const char* strip, const ft_job_frame* f,
           : outf(w,
                  ",\"window\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,\"h\":%ld,"
                  "\"ppi\":%ld,\"bin\":%d},\"focus\":{\"offset\":%lld},"
-                 "\"conn\":\"%s\",\"note\":\"frame=%u tilt=%.3f\","
+                 "\"note\":\"frame=%u tilt=%.3f\","
                  "\"frames\":[%u],\"then\":\"%s\"}}",
                  (long)to_um(x0), (long)to_um(y0), (long)to_um(x1 - x0),
-                 (long)to_um(y1 - y0), ppi, bin, (long long)median, connection,
+                 (long)to_um(y1 - y0), ppi, bin, (long long)median,
                  (unsigned)f->index, f->tilt_degrees, (unsigned)f->index,
                  is_last ? "home" : "wait");
   return rc;
 }
 
-/* the connection id: [a-z0-9-], 1..31, not starting '-' (the server's
- * sc_connection_id_ok: the page sends one, the task names it) */
-static bool archive_connection_ok(const char* id) {
-  size_t length = strlen(id);
-  if(length < 1 || length > 31 || id[0] == '-') return false;
-  for(size_t index = 0; index < length; index++) {
-    char c = id[index];
-    bool is_ok = (c >= 'a' && c <= 'z') ||
-                 (c >= '0' && c <= '9') ||
-                 (index > 0 && c == '-');
-    if(is_ok == false) return false;
-  }
-  return true;
-}
-
 int ftw_archive_tasks(ftw* w, const char* strip, const char* film,
-                      const char* connection, const int* frames, int n) {
+                      const int* frames, int n) {
   const ft_job* j = w->has_plan ? &w->plan : NULL;
   const ft_holder* h;
   long ppi;
@@ -3729,9 +3713,6 @@ int ftw_archive_tasks(ftw* w, const char* strip, const char* film,
   if(j == NULL) return fail(w, "archive: no plan");
   if(archive_scale(film, &ppi, &bin) != 0) {
     return fail(w, "archive: film is bw or colour");
-  }
-  if(archive_connection_ok(connection) == false) {
-    return fail(w, "archive: connection id");
   }
   if(w->fm_holder[0] == 0) return fail(w, "archive: no holder picked");
   h = ft_find_holder(j->holder);
@@ -3751,8 +3732,7 @@ int ftw_archive_tasks(ftw* w, const char* strip, const char* film,
     const ft_job_frame* f = &j->frames[i];
     int64_t m;
     if(!is_listed(f, frames, n) || frame_median(w, f, &m) == 0) continue;
-    rc = archive_task(w, strip, f, h, ppi, bin, connection, i == last,
-                      posted == 0, dof);
+    rc = archive_task(w, strip, f, h, ppi, bin, i == last, posted == 0, dof);
     posted++;
   }
   rc = rc ? rc : outf(w, "],\"none\":[");

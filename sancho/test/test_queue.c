@@ -532,18 +532,11 @@ static void test_dir_and_frames(void) {
   snprintf(task.dir, sizeof task.dir, "arc/roll-12");
   snprintf(task.frames, sizeof task.frames, "3, 4");
   snprintf(task.note, sizeof task.note, "frame=3 tilt=-0.140, a+b_c");
-  task.output = SC_OUTPUT_CONNECTION;
-  snprintf(task.connection, sizeof task.connection, "default");
   uint32_t id = add(&task);
   CHECK(id == 1);
   static sc_task_status tasks[SC_QUEUE_SLOTS];
   CHECK(sc_queue_snapshot(&g_queue, tasks, NULL) == 1);
   CHECK(strcmp(tasks[0].frames, "3, 4") == 0);
-  CHECK(strcmp(tasks[0].connection, "default") == 0);
-  /* an archive task with no destination: no default */
-  task = make_offset_task("s1", "a02", SC_THEN_WAIT);
-  task.kind = SC_TASK_ARCHIVE;
-  expect_refusal(&task, "out: a connection or out=local");
   expect_trace("");
   finish_queue();
 }
@@ -1327,8 +1320,8 @@ static void test_focus_kind(void) {
   finish_queue();
 }
 
-/* the outputs' verdict: TASK replaces the reason; JOB also stops the
- * queued archive tasks to the target (not local ones, not shares) */
+/* the outputs' verdict: TASK replaces the reason, NONE keeps the
+ * queue's */
 static sc_verdict g_verdict = SC_VERDICT_NONE;
 static sc_verdict give_verdict(void* context, uint32_t id, const sc_task* task,
                                char reason[SC_REASON_MAX]) {
@@ -1336,7 +1329,7 @@ static sc_verdict give_verdict(void* context, uint32_t id, const sc_task* task,
   (void)id;
   (void)task;
   if(g_verdict != SC_VERDICT_NONE) {
-    snprintf(reason, SC_REASON_MAX, "target: 507 insufficient storage");
+    snprintf(reason, SC_REASON_MAX, "local: a.dng: No space left on device");
   }
   return g_verdict;
 }
@@ -1346,36 +1339,24 @@ static void test_verdict(void) {
   g_queue.config.outputs.verdict = give_verdict;
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_CONNECTION;
-  snprintf(a.connection, sizeof a.connection, "home");
   uint32_t first = add(&a);
   snprintf(a.name, sizeof a.name, "02");
   uint32_t second = add(&a);
-  sc_task local = a;
-  local.output = SC_OUTPUT_LOCAL;
-  local.connection[0] = 0;
-  snprintf(local.name, sizeof local.name, "03");
-  uint32_t third = add(&local);
-  sc_task shared = make_offset_task("s1", "04", SC_THEN_WAIT);
-  uint32_t fourth = add(&shared);
-  g_verdict = SC_VERDICT_JOB;
+  sc_task shared = make_offset_task("s1", "03", SC_THEN_WAIT);
+  uint32_t third = add(&shared);
+  /* a failed scan: the outputs' reason; the others stay queued */
+  g_verdict = SC_VERDICT_TASK;
   g_next_outcome = SC_WINDOW_FAILED;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(first, SC_TASK_FAILED, "target: 507 insufficient storage");
-  expect_state(second, SC_TASK_STOPPED, "target: 507 insufficient storage");
-  expect_state(third, SC_TASK_QUEUED, "");
-  expect_state(fourth, SC_TASK_QUEUED, "");
-  /* only the task that ran has a ledger line */
-  CHECK(strstr(g_ledger_text, "name=01") != NULL);
-  CHECK(strstr(g_ledger_text, "name=02") == NULL);
+  expect_state(first, SC_TASK_FAILED, "local: a.dng: No space left on device");
+  expect_state(second, SC_TASK_QUEUED, "");
   /* a scan that finished but whose writer failed at the end: TASK */
-  g_verdict = SC_VERDICT_TASK;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(third, SC_TASK_FAILED, "target: 507 insufficient storage");
+  expect_state(second, SC_TASK_FAILED, "local: a.dng: No space left on device");
   /* NONE: the queue's own outcome */
   g_verdict = SC_VERDICT_NONE;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(fourth, SC_TASK_DONE, "");
+  expect_state(third, SC_TASK_DONE, "");
   finish_queue();
 }
 
@@ -1386,7 +1367,6 @@ static void test_keep_lines_max(void) {
   g_queue.config.keep_lines_max = 30;
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   uint32_t first = add(&a);
   sc_task b = make_offset_task("s1", "02", SC_THEN_WAIT);
   uint32_t second = add(&b);
@@ -1408,7 +1388,6 @@ static void test_detach(void) {
   CHECK(strcmp(reason, "no job") == 0);
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   add(&a);
   static const int64_t OFFSETS[] = {-500, 0, 500};
   sc_task f = make_sweep_task("b01", OFFSETS, 3);
@@ -1453,7 +1432,6 @@ static void test_detached_refuses(void) {
   char reason[SC_REASON_MAX];
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   add(&a);
   CHECK(sc_queue_detach(&g_queue, reason) == 0);
   uint32_t id = SC_NO_TASK;
@@ -1467,7 +1445,6 @@ static void test_detached_refuses(void) {
   CHECK(sc_queue_add(&g_queue, &f, &id, reason) == SC_ADD_DETACHED);
   sc_task swept = make_sweep_task("03", OFFSETS, 3);
   swept.kind = SC_TASK_ARCHIVE;
-  swept.output = SC_OUTPUT_LOCAL;
   CHECK(sc_queue_add(&g_queue, &swept, &id, reason) == SC_ADD_DETACHED);
   snprintf(a.name, sizeof a.name, "04");
   CHECK(sc_queue_add(&g_queue, &a, &id, reason) == SC_ADD_QUEUED);
@@ -1491,7 +1468,6 @@ static void test_done_note(void) {
   g_queue.config.outputs.verdict = give_note;
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   uint32_t id = add(&a);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_state(id, SC_TASK_DONE, "saved as s1/01_2.dng");

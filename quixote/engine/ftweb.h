@@ -390,12 +390,12 @@ int ftw_archive_sweeps(ftw* w, const char* strip, const char* film,
                        const int* frames, int n);
 /* One archive task per frame with a measured 5 mm cell under it: the
  * frame + 1 mm a side (clamped to the holder), the median of its cells
- * (1-4 usually), names %02u, the last "home", conn "<id>" (the saved
- * connection the task names; [a-z0-9-], 1..31), note "frame=N tilt=T".
+ * (1-4 usually), names %02u, the last "home", note "frame=N tilt=T"
+ * (Sancho refuses archive tasks until the page writes the DNG).
  * -> out: {"tasks":[{"frame","cells","curl","task"}],"none":[{"frame",
  * "why"}]} */
 int ftw_archive_tasks(ftw* w, const char* strip, const char* film,
-                      const char* connection, const int* frames, int n);
+                      const int* frames, int n);
 
 /* the stream encodings (a HEADER's encoding=, libft's ft_companding.h).
  * ftw_decode_table: the encoding's decode table -> out: 256 samples, 2

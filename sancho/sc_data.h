@@ -9,8 +9,7 @@
  * pauses. The page reads the records (sc_data_read) and acks them
  * (sc_data_ack), which frees them. Records not acked stay, so a page
  * that reconnects asks again from where it got to. One task owns the
- * ring at a time; an archive task never uses it (sc_archive writes its
- * DNG). No heap: the caller holds the struct (static storage).
+ * ring at a time. No heap: the caller holds the struct (static storage).
  *
  * The wire, one record, little-endian, as stored here and as sent:
  *

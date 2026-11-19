@@ -2,7 +2,7 @@
 #ifndef FTWEBD_TLS_H
 #define FTWEBD_TLS_H
 
-/* ftwebd's https (mbedTLS 3.6 or 4.x, as net.c): a self-signed
+/* ftwebd's https (mbedTLS 3.6 or 4.x): a self-signed
  * certificate made on this machine, the page's one-time browser warning
  * per device, and plain http on the same port answered with a 301 to
  * https. The page needs a secure context (OPFS, the File System Access
@@ -50,10 +50,10 @@ tls_open_result tls_open(http_conn* c);
  * socket is the caller's */
 void tls_close(http_conn* c);
 
-/* mbedTLS one call at a time, ftwebd's https and net.c's client alike
- * (PSA is global; the dev box's 4.x has no MBEDTLS_THREADING_C). Held
- * around each mbedTLS call only: the bios let go while they wait on
- * their socket, so a long upload never holds the page's connections. */
+/* mbedTLS one call at a time (PSA is global; the dev box's 4.x has no
+ * MBEDTLS_THREADING_C). Held around each mbedTLS call only: the bios
+ * let go while they wait on their socket, so a slow page never holds
+ * the others' connections. */
 void tls_lock(void);
 void tls_unlock(void);
 
