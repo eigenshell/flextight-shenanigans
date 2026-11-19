@@ -9,6 +9,10 @@
 // st, ems, ctl, redo, today, tok, cur, info, frames, F, get, mapPut,
 // fmSay, ymd, fmHolder, W).
 const ARC = { bw: { ppi: 6300, bin: 1 }, colour: { ppi: 3150, bin: 2 } };
+// Sancho writes no scan file: archive waits for the page's DNG writer
+// (notes/specs/2026-11-17-one-scan-path-design.md); the card is off and
+// an archive strip's review posts nothing
+const ARC_OFF = "archive needs the page's DNG writer — coming with one-scan-path";
 let arcOn = false,
   arcFilm = "",
   // the strip whose review line says the job is posted (kept over the
@@ -99,7 +103,8 @@ async function arcScan() {
   $("scan").onclick = (e) => (arcOn ? arcScan() : quick(e));
   const [q, a] = arcCards();
   q.onclick = () => arcMode(false);
-  a.onclick = () => arcMode(true);
+  a.disabled = true;
+  a.querySelector("small").textContent = ARC_OFF;
   $("em").addEventListener("change", () => arcOn && arcPreset());
   // the landing's crumb (route() writes "quick scan" after a hash change)
   addEventListener("hashchange", () =>
@@ -210,6 +215,7 @@ async function arcRun(s, info, only) {
     P = ARC[film],
     gone = () => arcSt("archive of " + s + " abandoned (the review left it): nothing posted", 1);
   arcHeld = "";
+  if (ARC_OFF) return arcSay(ARC_OFF, 1);
   if (!P) return arcSay("archive: strip.scan has no film", 1);
   try {
     const job = await ft("jobText");

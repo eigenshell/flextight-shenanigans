@@ -532,16 +532,11 @@ static void test_dir_and_frames(void) {
   snprintf(task.dir, sizeof task.dir, "arc/roll-12");
   snprintf(task.frames, sizeof task.frames, "3, 4");
   snprintf(task.note, sizeof task.note, "frame=3 tilt=-0.140, a+b_c");
-  task.output = SC_OUTPUT_LOCAL;
   uint32_t id = add(&task);
   CHECK(id == 1);
   static sc_task_status tasks[SC_QUEUE_SLOTS];
   CHECK(sc_queue_snapshot(&g_queue, tasks, NULL) == 1);
   CHECK(strcmp(tasks[0].frames, "3, 4") == 0);
-  /* an archive task with no destination: no default */
-  task = make_offset_task("s1", "a02", SC_THEN_WAIT);
-  task.kind = SC_TASK_ARCHIVE;
-  expect_refusal(&task, "out: out=local");
   expect_trace("");
   finish_queue();
 }
@@ -1344,7 +1339,6 @@ static void test_verdict(void) {
   g_queue.config.outputs.verdict = give_verdict;
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   uint32_t first = add(&a);
   snprintf(a.name, sizeof a.name, "02");
   uint32_t second = add(&a);
@@ -1373,7 +1367,6 @@ static void test_keep_lines_max(void) {
   g_queue.config.keep_lines_max = 30;
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   uint32_t first = add(&a);
   sc_task b = make_offset_task("s1", "02", SC_THEN_WAIT);
   uint32_t second = add(&b);
@@ -1395,7 +1388,6 @@ static void test_detach(void) {
   CHECK(strcmp(reason, "no job") == 0);
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   add(&a);
   static const int64_t OFFSETS[] = {-500, 0, 500};
   sc_task f = make_sweep_task("b01", OFFSETS, 3);
@@ -1440,7 +1432,6 @@ static void test_detached_refuses(void) {
   char reason[SC_REASON_MAX];
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   add(&a);
   CHECK(sc_queue_detach(&g_queue, reason) == 0);
   uint32_t id = SC_NO_TASK;
@@ -1454,7 +1445,6 @@ static void test_detached_refuses(void) {
   CHECK(sc_queue_add(&g_queue, &f, &id, reason) == SC_ADD_DETACHED);
   sc_task swept = make_sweep_task("03", OFFSETS, 3);
   swept.kind = SC_TASK_ARCHIVE;
-  swept.output = SC_OUTPUT_LOCAL;
   CHECK(sc_queue_add(&g_queue, &swept, &id, reason) == SC_ADD_DETACHED);
   snprintf(a.name, sizeof a.name, "04");
   CHECK(sc_queue_add(&g_queue, &a, &id, reason) == SC_ADD_QUEUED);
@@ -1478,7 +1468,6 @@ static void test_done_note(void) {
   g_queue.config.outputs.verdict = give_note;
   sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
   a.kind = SC_TASK_ARCHIVE;
-  a.output = SC_OUTPUT_LOCAL;
   uint32_t id = add(&a);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_state(id, SC_TASK_DONE, "saved as s1/01_2.dng");

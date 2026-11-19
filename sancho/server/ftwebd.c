@@ -8,7 +8,7 @@
  * planning work: the page does (ftweb.wasm); here files are only checked before
  * they are kept.
  *
- *   ftwebd [--port 8080] [--strips strips] [--www www] [--archive dir]
+ *   ftwebd [--port 8080] [--strips strips] [--www www]
  *          [--microcode file] [--session-alive-ms 30000]
  *          [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]
  *
@@ -162,7 +162,6 @@
 #define PUMP_WAIT_MS 1000
 
 static const char *g_strips = "strips", *g_www = "www";
-static const char* g_archive;
 static ft_lens g_lens;
 static pthread_mutex_t g_put_mu = PTHREAD_MUTEX_INITIALIZER;
 static sc_ledger g_ledger;
@@ -668,13 +667,6 @@ static void api_task_add(http_conn* s, const http_req* r) {
     http_error(s, 404, "no such strip");
     return;
   }
-  if(task.kind == SC_TASK_ARCHIVE &&
-     task.output == SC_OUTPUT_LOCAL &&
-     g_archive == NULL) {
-    pthread_mutex_unlock(&mu);
-    http_error(s, 422, "no archive folder (ftwebd --archive)");
-    return;
-  }
   sc_add_result result = sc_queue_add(&g_queue, &task, &id, reason);
   pthread_mutex_unlock(&mu);
   switch(result) {
@@ -1153,7 +1145,7 @@ static void* serve(void* arg) {
 static void usage(void) {
   fprintf(stderr,
           "usage: ftwebd [--port 8080] [--strips strips] [--www www]\n"
-          "              [--archive dir] [--microcode file]"
+          "              [--microcode file]"
           " [--session-alive-ms 30000]\n"
           "              [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]\n"
           "       ftwebd --version\n");
@@ -1315,8 +1307,6 @@ int main(int argc, char** argv) {
       g_strips = argv[++i];
     else if(strcmp(argv[i], "--www") == 0)
       g_www = argv[++i];
-    else if(strcmp(argv[i], "--archive") == 0)
-      g_archive = argv[++i];
     else if(strcmp(argv[i], "--microcode") == 0)
       microcode = argv[++i];
     else if(strcmp(argv[i], "--session-alive-ms") == 0)
@@ -1383,9 +1373,7 @@ int main(int argc, char** argv) {
 
   outputs_config outputs;
   outputs.strips = g_strips;
-  outputs.archive = g_archive;
   outputs.ledger = "ledger.txt";
-  outputs.lens = &g_lens;
   outputs.abort = &g_queue.abort;
   outputs_init(&outputs);
   sc_ledger_init(&g_ledger, outputs_store_ledger, NULL);
@@ -1412,11 +1400,6 @@ int main(int argc, char** argv) {
   config.now_ms = control_clock;
   config.wall_seconds = control_wall_clock;
   config.message = outputs_message;
-#ifdef FTWEBD_FAKE
-  /* tests only (never in ftwebd): short archive scans */
-  const char* keep = getenv("FTWEBD_FAKE_KEEP_LINES");
-  if(keep != NULL) config.keep_lines_max = strtoll(keep, NULL, 10);
-#endif
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
   /* safe: alive_ms was checked to be 100..SC_SESSION_ALIVE_MS */

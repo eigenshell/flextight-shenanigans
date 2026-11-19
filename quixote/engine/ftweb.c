@@ -3695,7 +3695,7 @@ static int archive_task(ftw* w, const char* strip, const ft_job_frame* f,
           : outf(w,
                  ",\"window\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,\"h\":%ld,"
                  "\"ppi\":%ld,\"bin\":%d},\"focus\":{\"offset\":%lld},"
-                 "\"out\":\"local\",\"note\":\"frame=%u tilt=%.3f\","
+                 "\"note\":\"frame=%u tilt=%.3f\","
                  "\"frames\":[%u],\"then\":\"%s\"}}",
                  (long)to_um(x0), (long)to_um(y0), (long)to_um(x1 - x0),
                  (long)to_um(y1 - y0), ppi, bin, (long long)median,

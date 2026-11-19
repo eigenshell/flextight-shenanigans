@@ -40,9 +40,7 @@ queue's head until answered, timed out or deleted. Beside it:
 ends the job) and `sc_thread.h` (threads on POSIX and Win32). These
 units are in `libsancho.a` only (`SANCHO_HOST_UNITS` in `sources.mk`):
 `ft` links no threads.
-An archive task streams to one DNG per frame (`sc_flatfield`, `sc_dng`,
-`sc_archive`) in ftwebd's `--archive` folder.
-Every other task keeps no file: its lines go to the page through
+Sancho keeps no scan file: a task's lines go to the page through
 `sc_data.h`, a fixed 256 KiB ring of records (the wire is at its top)
 that the page acks; a full ring holds the scan, so the scanner pauses.
 

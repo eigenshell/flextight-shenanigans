@@ -36,10 +36,6 @@ check-core: libsancho.a $(SCANNER_A)
 $(LIBFT)/libft_scanner.a: FORCE
 	$(MAKE) -C $(LIBFT) libft_scanner.a
 
-# the reference tests' libft (test-only)
-$(LIBFT)/libft.a: FORCE
-	$(MAKE) -C $(LIBFT) libft.a
-
 # -MMD writes sc_x.d beside sc_x.o: the headers sc_x.c included (its
 # own, ftio's, libft's), as make rules read back at the end of this
 # file. -MP adds an empty rule per header, so deleting one is no error.
@@ -56,20 +52,11 @@ DEPFLAGS = -MMD -MP
 SC_FIXTURES ?= ../notes/fixtures/sancho
 TEST_INC = $(INC) -I. -I$(LIBFT)
 FAKE = $(FTIO)/test/ftio_fake.c
-# REF_LIBS: libft.a for the tests that compare with libft's science and
-# codec units (the reference; Sancho itself never links them: check-core)
-TEST_LIBS = libsancho.a $(SCANNER_A) $(REF_LIBS) -lm -pthread
+TEST_LIBS = libsancho.a $(SCANNER_A) -lm -pthread
 FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
 WINDOW_LOG = test/window.log
 TESTS = test/test_window test/test_ledger test/test_session test/test_queue \
-	test/test_focusmap test/test_flatfield test/test_dng \
-	test/test_archive test/test_data
-REF_TESTS = test/test_flatfield test/test_dng test/test_archive
-$(REF_TESTS): REF_LIBS = $(LIBFT)/libft.a
-$(REF_TESTS): TEST_INC += -I$(LIBFT)/science -I$(LIBFT)/codec
-$(REF_TESTS): $(LIBFT)/libft.a
-# the real .cal files, when present (notes/ is not in the repository)
-CAL_LIST = test/cal.list
+	test/test_focusmap test/test_data
 WINDOW_CASES = share detail preview crop
 
 $(TESTS): test/%: test/%.c $(FAKE) libsancho.a $(SCANNER_A) \
@@ -81,12 +68,6 @@ test: $(TESTS)
 	./test/test_session
 	./test/test_queue
 	./test/test_focusmap
-	@ls ../notes/hw/*.cal ../notes/data/stream/*/*.cal 2>/dev/null \
-	    > $(CAL_LIST) || true
-	./test/test_flatfield $(CAL_LIST)
-	rm -f $(CAL_LIST)
-	./test/test_dng
-	./test/test_archive
 	./test/test_data
 	./test/test_window pins
 	rm -f $(WINDOW_LOG)
@@ -99,8 +80,7 @@ test: $(TESTS)
 	rm -f $(WINDOW_LOG)
 
 clean:
-	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
-	    $(CAL_LIST)
+	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG)
 
 FORCE:
 .PHONY: all check-core test clean FORCE

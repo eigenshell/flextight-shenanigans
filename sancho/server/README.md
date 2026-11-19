@@ -82,7 +82,7 @@ copy ftwebd.exe and www\ (index.html, review.js, ftweb.js, ftweb.wasm)
 into one folder, with MICROCOD.3XX beside ftwebd.exe:
   web\ftwebd.exe  web\MICROCOD.3XX  web\www\...
 cd web
-ftwebd --archive D:\scans       REM --port 8080 --strips strips --www www
+ftwebd                          REM --port 8080 --strips strips --www www
                                 REM --microcode MICROCOD.3XX
 ```
 
@@ -157,7 +157,7 @@ first: both want port 8080).
 Strips live in `strips\<name>\`. Sancho keeps no scan data there (and
 no image in memory past the page's ack): a preview, share or focus
 task's lines go to the page through its data stream (below), and the
-page saves them; an archive task's DNG goes under `--archive`. The strip folder holds only small state files:
+page saves them. The strip folder holds only small state files:
 `strip.preview.job`, `strip.job`, `strip.scan`
 (the landing page's choices), `strip.review` (each frame's decision),
 `strip.print` (emulsion, names, clicks and turns), `strip.focus` (the
@@ -213,7 +213,7 @@ a reconnect at `from=N` loses nothing and repeats nothing. Each scan:
 
 A focus sweep's crops come one scan after the other; a waiting task's
 stream stays open until its answer's scans come. No `progress file`
-line is sent for these tasks any more (an archive task still has one).
+line is sent for these tasks.
 
 ## Preview
 
@@ -275,7 +275,7 @@ token). `POST /api/strips` takes a form body
 | `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
 | `DELETE /api/session` | release; 409 `busy` during a job |
 | `GET /api/tasks` | *viewer*; `{rev, is_park_failed, is_ledger_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
-| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"share","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; an archive task: `"out":"local"` (needs `--archive`), plus `"dir"`): 202 `{id}`; 422 a bad body, an unsafe window or offset, or no `--archive`; 404 no such strip; 409 the name exists, or the job is detached and this is not an archive task with an offset; 507 the queue is full. An archive DNG never overwrites a file: a taken name gets `_2`, `_3`, ... and the done task's reason says "saved as `<dir>/03_2.dng`" |
+| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"share","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus): 202 `{id}`; 422 a bad body, an unsafe window or offset, or an archive task ("archive scans need the page's DNG writer (one-scan-path); not yet": Sancho writes no scan file); 404 no such strip; 409 the name exists; 507 the queue is full |
 | `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
 | `GET /api/data` | *viewer* at the HTTP level (its `hello` carries the token); the data socket, a WebSocket (Data stream, above); 400 without `Upgrade` |
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |

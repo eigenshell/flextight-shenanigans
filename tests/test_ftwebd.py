@@ -228,14 +228,10 @@ def share(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
             "then": then}
 
 
-def archive(name="01", strip="a", note=None, then="home", window=WINDOW,
-            offset=0):
-    t = {"strip": strip, "kind": "archive", "name": name, "dir": strip,
-         "window": window, "focus": {"offset": offset}, "frames": [1],
-         "then": then, "out": "local"}
-    if note:
-        t["note"] = note
-    return t
+def archive(name="01", strip="a", then="home", window=WINDOW, offset=0):
+    return {"strip": strip, "kind": "archive", "name": name, "dir": strip,
+            "window": window, "focus": {"offset": offset}, "frames": [1],
+            "then": then}
 
 
 def sweep(name="w01", strip="a", offsets=(-500, 0, 500), then="home"):
@@ -1208,20 +1204,19 @@ def test_task_refused(ctl, body, reason):
     assert ctl.cdb()[1:] == []
 
 
-@pytest.mark.parametrize("change, error", [
-    ({"kind": "share", "out": "local"}, "out: archive tasks only"),
-    ({"kind": "share", "note": "frame=1"}, "note: archive tasks only"),
-    ({"out": "cloud"}, "out: local only"),
-    ({"out": None}, "out: archive tasks need out=local"),
-    ({"note": "a\"b"}, "note: 1..127 of A-Z a-z 0-9 space . , = _ + -"),
-])
-def test_archive_keys_refused(ctl, change, error):
-    if change.get("kind") == "share":
-        t = dict(share(), **change)
-    else:
-        t = dict(archive(), **change)
-    t = {k: v for k, v in t.items() if v is not None}
-    assert ctl.req("POST", "/api/tasks", t) == (422, {"error": error})
+# pinned: body.h's BODY_NO_ARCHIVE (Sancho writes no scan file)
+NO_ARCHIVE = ("archive scans need the page's DNG writer (one-scan-path); "
+              "not yet")
+
+
+def test_archive_task_refused(ctl):
+    """an archive task is refused before it is queued: Sancho writes no
+    scan file, the page's DNG writer is not built yet"""
+    assert ctl.req("POST", "/api/tasks", archive()) == \
+        (422, {"error": NO_ARCHIVE})
+    assert ctl.tasks()["tasks"] == []
+    assert ctl.req("POST", "/api/tasks", dict(share(), note="frame=1")) == \
+        (422, {"error": "note: archive tasks only"})
 
 
 def test_task_refusals_by_the_queue(ctl):
@@ -1236,10 +1231,6 @@ def test_task_refusals_by_the_queue(ctl):
     # no such strip
     assert ctl.req("POST", "/api/tasks", preview(strip="nope")) == \
         (404, {"error": "no such strip"})
-    # no archive folder
-    arc = dict(share(), kind="archive", out="local")
-    assert ctl.req("POST", "/api/tasks", arc) == \
-        (422, {"error": "no archive folder (ftwebd --archive)"})
     # a name taken
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
@@ -2161,61 +2152,7 @@ def test_focus_kind_needs_a_sweep(ctl):
         (422, {"error": "focus: a sweep only"})
 
 
-# --- detach and attach (archive spec: a job that outlives the page) ---
-
-def detached_server(binary, tmp_path):
-    """ftwebd_fake whose archive rows sleep 40 ms: a job of two archive
-    tasks lasts well past ALIVE_MS; the session claimed, the job detached"""
-    img = tmp_path / "img"
-    img.write_bytes(bytes(range(256)) * 400)
-    s = fake(binary, tmp_path, args=("--archive", tmp_path / "arc"),
-               env={"FTIO_FAKE_IMAGE": str(img),
-                    "FTWEBD_FAKE_ROW_DELAY_MS": "40"})
-    strip(s)
-    s.claim()
-    big = dict(WINDOW, h=2000)
-    ids = [s.add(archive(name="%02d" % n, then="wait", window=big))
-           for n in (1, 2)]
-    assert s.req("POST", "/api/session/detach") == (200, {"ok": True})
-    assert s.tasks()["detached"] is True
-    s.token = ""
-    return s, ids
-
-
-def test_detach_outlives_the_page(binary, tmp_path):
-    s, ids = detached_server(binary, tmp_path)
-    try:
-        time.sleep(ALIVE_MS * 3 / 1000)
-        assert s.task(ids[1])["state"] in ("queued", "running")
-        # a plain claim: busy; attach: granted, the job runs on
-        assert s.req("POST", "/api/session", token="") == \
-            (409, {"error": "busy"})
-        code, b = s.req("POST", "/api/session?attach=1", token="")
-        assert code == 200
-        s.token = b["token"]
-        assert s.tasks()["detached"] is True
-        assert s.wait(ids[1], secs=120)["state"] == "done"
-        assert s.task(ids[0])["state"] == "done"
-        assert s.tasks()["detached"] is False
-        assert (tmp_path / "arc" / "a" / "02.dng").exists()
-    finally:
-        s.close()
-
-
-def test_force_ends_a_detached_job(binary, tmp_path):
-    s, ids = detached_server(binary, tmp_path)
-    try:
-        s.wait(ids[0], ("running",))
-        code, b = s.req("POST", "/api/session?force=1", token="")
-        assert code == 200
-        assert s.wait(ids[0])["state"] == "stopped"
-        assert s.task(ids[1])["state"] == "stopped"
-        assert s.task(ids[1])["reason"] == "job ended"
-        assert not (tmp_path / "arc" / "a" / "01.dng").exists()
-        assert s.tasks()["detached"] is False
-    finally:
-        s.close()
-
+# --- detach (archive spec; no archive task can be posted now) ---
 
 def test_detach_refused_with_a_sweep(ctl):
     ctl.add(sweep())

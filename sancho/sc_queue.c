@@ -218,11 +218,6 @@ static sc_add_result check_fields(const sc_task* task,
         break;
     }
   }
-  if(bad == NULL &&
-     task->kind == SC_TASK_ARCHIVE &&
-     task->output == SC_OUTPUT_UNSET) {
-    bad = "out: out=local";
-  }
   if(bad == NULL) return SC_ADD_QUEUED;
   say_reason(reason, bad);
   return SC_ADD_BAD;

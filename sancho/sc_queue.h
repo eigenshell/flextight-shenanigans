@@ -72,14 +72,6 @@ typedef enum {
   SC_TASK_FOCUS
 } sc_task_kind;
 
-/* Where an archive task's DNG goes. */
-typedef enum {
-  /* absent: no destination (refused); zero, so "unset" is no default */
-  SC_OUTPUT_UNSET,
-  /* the --archive folder (out=local) */
-  SC_OUTPUT_LOCAL
-} sc_task_output;
-
 /* Where a task is. */
 typedef enum {
   SC_TASK_QUEUED,
@@ -144,8 +136,6 @@ typedef struct sc_task {
    * joined by '/': no leading or trailing '/', no empty segment, none
    * starting with '.' ("arc/roll-12") */
   char dir[SC_TASK_DIR_MAX];
-  /* archive: where the DNG goes */
-  sc_task_output output;
   /* archive: opaque text for the DNG's ImageDescription ("frame=3
    * tilt=0.140"); [A-Za-z0-9 .,=_+-] only; "" for none */
   char note[SC_TASK_NOTE_MAX];

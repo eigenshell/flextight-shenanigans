@@ -351,7 +351,7 @@ const ops = {
   zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
   // archive mode: the missing 6300 blocks' sweeps and the estimate; then
   // one task per frame (film bw|colour, frames: numbers, or null for
-  // all; each to Sancho's --archive folder)
+  // all)
   archiveSweeps: (strip, film, frames) => withInts(frames, (pf, nf) =>
     withPut([strip, film], (ps, pm) =>
       (ok(X.ftw_archive_sweeps(w, ps, pm, pf, nf)), JSON.parse(text())))),

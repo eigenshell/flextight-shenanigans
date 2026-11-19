@@ -31,9 +31,8 @@ all: ftwebd
 ftwebd: $(DEPS) $(FTIO_POSIX)
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ $(SRC) $(FTIO_POSIX) $(LIBS)
 
-# -DFTWEBD_FAKE: the tests' hooks (FTWEBD_FAKE_KEEP_LINES,
-# FTWEBD_FAKE_ROW_DELAY_MS, FTWEBD_FAKE_AUTO_ACK=1: each data record
-# freed as it is pushed), never in ftwebd
+# -DFTWEBD_FAKE: the tests' hook (FTWEBD_FAKE_AUTO_ACK=1: each data
+# record freed as it is pushed), never in ftwebd
 ftwebd_fake: $(DEPS) $(FTIO_FAKE)
 	$(CC) $(CFLAGS) -DFTWEBD_FAKE $(TLS_CFLAGS) $(INC) -o $@ $(SRC) \
 		$(FTIO_FAKE) $(LIBS)

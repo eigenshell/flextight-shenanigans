@@ -325,13 +325,11 @@ typedef enum {
   TASK_FOCUS,
   TASK_FRAMES,
   TASK_THEN,
-  TASK_OUT,
   TASK_NOTE
 } task_key;
-static const char* const TASK_KEYS[] = {"strip",  "kind",  "name",   "dir",
-                                        "window", "focus", "frames", "then",
-                                        "out",    "note"};
-#define TASK_KEY_COUNT 10
+static const char* const TASK_KEYS[] = {
+  "strip", "kind", "name", "dir", "window", "focus", "frames", "then", "note"};
+#define TASK_KEY_COUNT 9
 
 /* the word of each kind, and of each then */
 static const char* kind_word(sc_task_kind kind) {
@@ -433,15 +431,12 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
   if(seen[TASK_DIR] && task->kind != SC_TASK_ARCHIVE) {
     return refuse(r, "dir: archive tasks only");
   }
-  if(seen[TASK_OUT] && task->kind != SC_TASK_ARCHIVE) {
-    return refuse(r, "out: archive tasks only");
-  }
   if(seen[TASK_NOTE] && task->kind != SC_TASK_ARCHIVE) {
     return refuse(r, "note: archive tasks only");
   }
-  if(task->kind == SC_TASK_ARCHIVE && !seen[TASK_OUT]) {
-    return refuse(r, "out: archive tasks need out=local");
-  }
+  /* Sancho writes no scan file (one-scan-path spec): an archive scan
+   * waits for the page's DNG writer */
+  if(task->kind == SC_TASK_ARCHIVE) return refuse(r, "%s", BODY_NO_ARCHIVE);
   if(is_crop_name(task->name)) {
     return refuse(r, "name: not <name>_f<number> (a focus crop's)");
   }
@@ -517,15 +512,6 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
         break;
       case TASK_FRAMES:
         answer = read_frames(&r, task->frames);
-        break;
-      case TASK_OUT:
-        answer = read_string(&r, word, sizeof word, "out");
-        if(answer != 0) break;
-        if(strcmp(word, "local") == 0) {
-          task->output = SC_OUTPUT_LOCAL;
-        } else {
-          answer = refuse(&r, "out: local only");
-        }
         break;
       case TASK_NOTE:
         answer = read_string(&r, task->note, sizeof task->note, "note");
@@ -691,9 +677,6 @@ int32_t body_write_task(const sc_task* task, char* out, size_t capacity) {
     } else {
       put(&w, ",\"focus\":{\"offset\":%" PRId64 "}", focus->offset);
     }
-  }
-  if(task->kind == SC_TASK_ARCHIVE && task->output == SC_OUTPUT_LOCAL) {
-    put(&w, ",\"out\":\"local\"");
   }
   if(task->note[0] != 0) {
     put(&w, ",\"note\":");
