@@ -121,15 +121,13 @@ static void run_during_scan(void) {
   if(hook != NULL) hook();
 }
 
-/* the keep_lines the next window scans must be given (start_queue: 0) */
-static int64_t g_want_keep_lines;
-
 static sc_window_outcome scan_window(void* context, const sc_window* window,
                                      int64_t keep_lines, uint32_t hold_ms,
                                      const sc_task_context* task,
                                      sc_scan_result* result) {
   (void)context;
-  CHECK_CALLBACK(keep_lines == g_want_keep_lines);
+  /* the queue never caps a window: the whole window */
+  CHECK_CALLBACK(keep_lines == 0);
   CHECK_CALLBACK(hold_ms == SC_QUEUE_SCAN_HOLD_MS);
   CHECK_CALLBACK(task->lamp == 255);
   trace("scan x=%" PRId32 " y=%" PRId32 " w=%" PRId32 " h=%" PRId32
@@ -283,7 +281,6 @@ static void start_queue(void) {
   g_during_close = NULL;
   g_is_store_failing = false;
   g_failed_stores = 0;
-  g_want_keep_lines = 0;
 }
 
 static void finish_queue(void) {
@@ -504,34 +501,16 @@ static void expect_refusal(const sc_task* task, const char* want) {
   CHECK(strcmp(reason, want) == 0);
 }
 
-static void test_dir_and_frames(void) {
+static void test_frames(void) {
   start_queue();
-  static const char* const BAD_DIRS[] = {"../x", "/abs", "a//b", "a/.b", "a/"};
-  for(uint32_t index = 0; index < sizeof BAD_DIRS / sizeof BAD_DIRS[0];
-      index++) {
-    sc_task task = make_offset_task("s1", "a01", SC_THEN_WAIT);
-    task.kind = SC_TASK_ARCHIVE;
-    snprintf(task.dir, sizeof task.dir, "%s", BAD_DIRS[index]);
-    expect_refusal(&task, "bad dir");
-  }
   sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
   snprintf(task.frames, sizeof task.frames, "1,\"2");
   expect_refusal(&task, "bad frames");
   snprintf(task.frames, sizeof task.frames, "3\\4");
   expect_refusal(&task, "bad frames");
-  /* the archive note: [A-Za-z0-9 .,=_+-], NUL within the field */
-  task = make_offset_task("s1", "a01", SC_THEN_WAIT);
-  task.kind = SC_TASK_ARCHIVE;
-  snprintf(task.note, sizeof task.note, "frame=1 \"x\"");
-  expect_refusal(&task, "note: bad characters");
-  memset(task.note, 'a', sizeof task.note);
-  expect_refusal(&task, "note: bad characters");
-  /* accepted: a nested folder, frames with a space */
-  task = make_offset_task("s1", "a01", SC_THEN_WAIT);
-  task.kind = SC_TASK_ARCHIVE;
-  snprintf(task.dir, sizeof task.dir, "arc/roll-12");
+  /* accepted: frames with a space */
+  task = make_offset_task("s1", "w01", SC_THEN_WAIT);
   snprintf(task.frames, sizeof task.frames, "3, 4");
-  snprintf(task.note, sizeof task.note, "frame=3 tilt=-0.140, a+b_c");
   uint32_t id = add(&task);
   CHECK(id == 1);
   static sc_task_status tasks[SC_QUEUE_SLOTS];
@@ -1288,7 +1267,7 @@ static void test_thread(void) {
 }
 
 /* kind focus: the crops, the wait, an offset answer ends it done with no
- * window scan (archive spec decision 7, spec gap 6) */
+ * window scan (block sweeps) */
 static void test_focus_kind(void) {
   start_queue();
   static const int64_t OFFSETS[] = {-500, 0, 500};
@@ -1320,168 +1299,12 @@ static void test_focus_kind(void) {
   finish_queue();
 }
 
-/* the outputs' verdict: TASK replaces the reason, NONE keeps the
- * queue's */
-static sc_verdict g_verdict = SC_VERDICT_NONE;
-static sc_verdict give_verdict(void* context, uint32_t id, const sc_task* task,
-                               char reason[SC_REASON_MAX]) {
-  (void)context;
-  (void)id;
-  (void)task;
-  if(g_verdict != SC_VERDICT_NONE) {
-    snprintf(reason, SC_REASON_MAX, "local: a.dng: No space left on device");
-  }
-  return g_verdict;
-}
-
-static void test_verdict(void) {
-  start_queue();
-  g_queue.config.outputs.verdict = give_verdict;
-  sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
-  a.kind = SC_TASK_ARCHIVE;
-  uint32_t first = add(&a);
-  snprintf(a.name, sizeof a.name, "02");
-  uint32_t second = add(&a);
-  sc_task shared = make_offset_task("s1", "03", SC_THEN_WAIT);
-  uint32_t third = add(&shared);
-  /* a failed scan: the outputs' reason; the others stay queued */
-  g_verdict = SC_VERDICT_TASK;
-  g_next_outcome = SC_WINDOW_FAILED;
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(first, SC_TASK_FAILED, "local: a.dng: No space left on device");
-  expect_state(second, SC_TASK_QUEUED, "");
-  /* a scan that finished but whose writer failed at the end: TASK */
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(second, SC_TASK_FAILED, "local: a.dng: No space left on device");
-  /* NONE: the queue's own outcome */
-  g_verdict = SC_VERDICT_NONE;
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(third, SC_TASK_DONE, "");
-  finish_queue();
-}
-
-/* keep_lines_max: an archive task's window scan is capped (the fake's
- * tests); a share's is not */
-static void test_keep_lines_max(void) {
-  start_queue();
-  g_queue.config.keep_lines_max = 30;
-  sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
-  a.kind = SC_TASK_ARCHIVE;
-  uint32_t first = add(&a);
-  sc_task b = make_offset_task("s1", "02", SC_THEN_WAIT);
-  uint32_t second = add(&b);
-  g_want_keep_lines = 30;
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(first, SC_TASK_DONE, "");
-  g_want_keep_lines = 0;
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(second, SC_TASK_DONE, "");
-  finish_queue();
-}
-
-/* detach: a job of archive tasks with offsets only; cleared when the
- * job empties, or ends */
-static void test_detach(void) {
-  start_queue();
-  char reason[SC_REASON_MAX];
-  CHECK(sc_queue_detach(&g_queue, reason) == -1);
-  CHECK(strcmp(reason, "no job") == 0);
-  sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
-  a.kind = SC_TASK_ARCHIVE;
-  add(&a);
-  static const int64_t OFFSETS[] = {-500, 0, 500};
-  sc_task f = make_sweep_task("b01", OFFSETS, 3);
-  f.kind = SC_TASK_FOCUS;
-  add(&f);
-  CHECK(sc_queue_detach(&g_queue, reason) == -1);
-  CHECK(strcmp(reason, "task b01 is focus: it needs the page") == 0);
-  CHECK(sc_queue_is_detached(&g_queue) == false);
-  sc_queue_clear_queued(&g_queue);
-  add(&a);
-  uint64_t before = read_status_revision();
-  CHECK(sc_queue_detach(&g_queue, reason) == 0);
-  CHECK(read_status_revision() > before);
-  sc_queue_status status;
-  static sc_task_status tasks[SC_QUEUE_SLOTS];
-  sc_queue_snapshot(&g_queue, tasks, &status);
-  CHECK(status.is_detached);
-  CHECK(sc_queue_is_detached(&g_queue));
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  sc_queue_snapshot(&g_queue, tasks, &status);
-  /* the job emptied: no longer detached */
-  CHECK(status.is_detached == false);
-  /* a share with an offset needs the page too */
-  sc_task share = make_offset_task("s1", "02", SC_THEN_WAIT);
-  add(&share);
-  CHECK(sc_queue_detach(&g_queue, reason) == -1);
-  CHECK(strcmp(reason, "task 02 is share: it needs the page") == 0);
-  sc_queue_clear_queued(&g_queue);
-  /* the job's end clears it */
-  snprintf(a.name, sizeof a.name, "03");
-  add(&a);
-  CHECK(sc_queue_detach(&g_queue, reason) == 0);
-  sc_queue_end_job(&g_queue);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  CHECK(sc_queue_is_detached(&g_queue) == false);
-  finish_queue();
-}
-
-/* while detached: only archive tasks with an offset are queued */
-static void test_detached_refuses(void) {
-  start_queue();
-  char reason[SC_REASON_MAX];
-  sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
-  a.kind = SC_TASK_ARCHIVE;
-  add(&a);
-  CHECK(sc_queue_detach(&g_queue, reason) == 0);
-  uint32_t id = SC_NO_TASK;
-  sc_task share = make_offset_task("s1", "02", SC_THEN_WAIT);
-  CHECK(sc_queue_add(&g_queue, &share, &id, reason) == SC_ADD_DETACHED);
-  CHECK(strcmp(reason, "detached: archive tasks with an offset only") == 0);
-  CHECK(id == SC_NO_TASK);
-  static const int64_t OFFSETS[] = {-500, 0, 500};
-  sc_task f = make_sweep_task("b01", OFFSETS, 3);
-  f.kind = SC_TASK_FOCUS;
-  CHECK(sc_queue_add(&g_queue, &f, &id, reason) == SC_ADD_DETACHED);
-  sc_task swept = make_sweep_task("03", OFFSETS, 3);
-  swept.kind = SC_TASK_ARCHIVE;
-  CHECK(sc_queue_add(&g_queue, &swept, &id, reason) == SC_ADD_DETACHED);
-  snprintf(a.name, sizeof a.name, "04");
-  CHECK(sc_queue_add(&g_queue, &a, &id, reason) == SC_ADD_QUEUED);
-  sc_queue_clear_queued(&g_queue);
-  finish_queue();
-}
-
-/* a done scan's note from the outputs (NONE with a reason: the DNG's
- * final name) is its reason, in the snapshot and the ledger */
-static sc_verdict give_note(void* context, uint32_t id, const sc_task* task,
-                            char reason[SC_REASON_MAX]) {
-  (void)context;
-  (void)id;
-  (void)task;
-  snprintf(reason, SC_REASON_MAX, "saved as s1/01_2.dng");
-  return SC_VERDICT_NONE;
-}
-
-static void test_done_note(void) {
-  start_queue();
-  g_queue.config.outputs.verdict = give_note;
-  sc_task a = make_offset_task("s1", "01", SC_THEN_WAIT);
-  a.kind = SC_TASK_ARCHIVE;
-  uint32_t id = add(&a);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(id, SC_TASK_DONE, "saved as s1/01_2.dng");
-  CHECK(strstr(g_ledger_text, "result=done reason=\"saved as s1/01_2.dng\"") !=
-        NULL);
-  finish_queue();
-}
-
 int main(void) {
   test_order();
   test_delete_queued();
   test_abort_running();
   test_refused_before_motion();
-  test_dir_and_frames();
+  test_frames();
   test_failed_skipped();
   test_full();
   test_then();
@@ -1507,10 +1330,5 @@ int main(void) {
   test_stop_scanning();
   test_thread();
   test_focus_kind();
-  test_verdict();
-  test_keep_lines_max();
-  test_detach();
-  test_detached_refuses();
-  test_done_note();
   return TEST_DONE();
 }

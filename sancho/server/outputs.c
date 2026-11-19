@@ -97,8 +97,33 @@ static void fake_auto_ack(uint32_t id) {
     sc_data_ack(&g_data, id, UINT32_MAX);
   }
 }
+
+/* tests only (never in ftwebd): FTWEBD_FAKE_SHORT_SCAN=K:N ends the
+ * K-th scan streamed since the start (1 the first, whatever its task's
+ * kind or its crop) after N image lines: the scan fails short, as one
+ * the scanner stopped early (one-scan-path rule 9) */
+static uint32_t g_fake_scan_count;
+static uint64_t g_fake_image_lines;
+
+static void fake_count_scan(void) {
+  g_fake_scan_count++;
+  g_fake_image_lines = 0;
+}
+
+static bool fake_is_cut_short(void) {
+  const char* text = getenv("FTWEBD_FAKE_SHORT_SCAN");
+  unsigned long scan = 0;
+  unsigned long long lines = 0;
+  if(text == NULL || sscanf(text, "%lu:%llu", &scan, &lines) != 2) {
+    return false;
+  }
+  g_fake_image_lines++;
+  return scan == g_fake_scan_count && g_fake_image_lines > lines;
+}
 #else
 static void fake_auto_ack(uint32_t id) { (void)id; }
+static void fake_count_scan(void) {}
+static bool fake_is_cut_short(void) { return false; }
 #endif
 
 /* One record of the scan into the ring (waits while it is full). 0, or
@@ -211,6 +236,7 @@ static int32_t begin_image(void* context, int64_t lines,
 static int32_t take_image_line(void* context, const uint8_t* line,
                                uint32_t length) {
   scan_stream* stream = context;
+  if(fake_is_cut_short()) return 1;
   if(stream->is_companded == false) {
     return push(stream, SC_DATA_IMAGE, line, length) != 0 ? 1 : 0;
   }
@@ -278,6 +304,7 @@ static const char* preset_name(const sc_task* task) {
 static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
                            sc_scan_sinks* sinks) {
   memset(&g_stream, 0, sizeof g_stream);
+  fake_count_scan();
   g_stream.id = id;
   g_stream.crop = crop;
   g_stream.preset = preset_name(task);
@@ -306,11 +333,7 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
 static int32_t open_output(void* context, uint32_t id, const sc_task* task,
                            uint32_t crop, sc_scan_sinks* sinks) {
   (void)context;
-  if(task->kind != SC_TASK_ARCHIVE) return open_stream(id, task, crop, sinks);
-  /* Sancho writes no file: an archive scan needs the page's DNG writer
-   * (one-scan-path spec); ftwebd refuses the task before it is queued */
-  fprintf(stderr, "ftwebd: task %" PRIu32 ": no archive writer\n", id);
-  return -1;
+  return open_stream(id, task, crop, sinks);
 }
 
 /* A streamed scan's end: whole, its END record; else the task leaves no
@@ -346,7 +369,7 @@ static void close_output(void* context, uint32_t id, const sc_task* task,
       fprintf(stderr, "outputs: %s: the holder's barcode not recorded\n", path);
     }
   }
-  if(task->kind != SC_TASK_ARCHIVE) close_stream(id, crop, result, keep);
+  close_stream(id, crop, result, keep);
   g_current_id = 0;
 }
 
@@ -354,7 +377,8 @@ static void close_output(void* context, uint32_t id, const sc_task* task,
  * ERROR). Never waits (the queue's lock is held). */
 static void discard_output(void* context, uint32_t id, const sc_task* task) {
   (void)context;
-  if(task->kind != SC_TASK_ARCHIVE) sc_data_fail(&g_data, id, "stopped");
+  (void)task;
+  sc_data_fail(&g_data, id, "stopped");
 }
 
 static void write_resume(void* context, const char* strip, const char* text,

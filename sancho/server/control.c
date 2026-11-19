@@ -119,8 +119,7 @@ static int32_t read_random(uint8_t bytes[SC_TOKEN_BYTES]) {
 #endif
 }
 
-int32_t control_claim(const char* presented, bool force, bool attach,
-                      control_grant* grant) {
+int32_t control_claim(const char* presented, bool force, control_grant* grant) {
   uint8_t bytes[SC_TOKEN_BYTES];
   memset(grant, 0, sizeof *grant);
   if(read_random(bytes) != 0) return -1;
@@ -129,21 +128,6 @@ int32_t control_claim(const char* presented, bool force, bool attach,
   memcpy(before, C.session.token, sizeof before);
   bool had_controller = C.session.has_controller;
   bool has_job = sc_queue_has_job(C.queue);
-  bool is_detached = has_job && sc_queue_is_detached(C.queue);
-  bool is_own = presented[0] != 0 &&
-                sc_session_touch(&C.session, presented, control_now_ms());
-  if(is_detached && is_own == false && force == false && attach == false) {
-    /* a detached job: watch it (409 busy), attach, or force */
-    grant->result = SC_CLAIM_BUSY;
-    sc_lock_give(&C.lock);
-    return 0;
-  }
-  if(is_detached && force) {
-    sc_queue_end_job(C.queue);
-    say("ftwebd: control taken over: the detached job ends");
-  }
-  /* a detached job is no one's to end: the session sees none */
-  if(is_detached) has_job = false;
   grant->result =
     sc_session_claim(&C.session, control_now_ms(), has_job, force,
                      presented[0] != 0 ? presented : NULL, bytes, grant->token);
@@ -164,32 +148,9 @@ int32_t control_claim(const char* presented, bool force, bool attach,
   return 0;
 }
 
-control_detach_result control_detach(const char* token,
-                                     char reason[SC_REASON_MAX]) {
-  reason[0] = 0;
-  sc_lock_take(&C.lock);
-  control_detach_result answer = CONTROL_DETACHED;
-  if(token[0] == 0 ||
-     sc_session_touch(&C.session, token, control_now_ms()) == false) {
-    answer = CONTROL_DETACH_NOT_CONTROLLER;
-  } else if(sc_queue_detach(C.queue, reason) != 0) {
-    answer = CONTROL_DETACH_REFUSED;
-  } else {
-    /* the page lets go; the job runs on with no controller */
-    sc_session_release(&C.session, token, false);
-    publish_session();
-    say("ftwebd: the job is detached: it runs without the page");
-  }
-  sc_lock_give(&C.lock);
-  return answer;
-}
-
 sc_release_result control_release(const char* token) {
   sc_lock_take(&C.lock);
-  /* a detached job does not hold the session: an attached page may let
-   * go again */
-  bool has_job =
-    sc_queue_has_job(C.queue) && sc_queue_is_detached(C.queue) == false;
+  bool has_job = sc_queue_has_job(C.queue);
   sc_release_result result = sc_session_release(&C.session, token, has_job);
   if(result == SC_RELEASE_DONE) publish_session();
   sc_lock_give(&C.lock);
@@ -222,9 +183,7 @@ static void watch(void* argument) {
   if(period_ms == 0) period_ms = 1;
   sc_lock_take(&C.lock);
   while(C.is_stop_asked == false) {
-    /* a detached job runs on without a controller */
-    bool has_job =
-      sc_queue_has_job(C.queue) && sc_queue_is_detached(C.queue) == false;
+    bool has_job = sc_queue_has_job(C.queue);
     if(sc_session_check_gone(&C.session, control_now_ms(), has_job)) {
       sc_queue_end_job(C.queue);
       say("ftwebd: the controller is gone: the job ends");

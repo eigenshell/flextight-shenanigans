@@ -56,7 +56,7 @@ typedef struct {
   http_conn* s;
   char method[8];
   char path[512];   /* decoded, without the query */
-  char query[2048]; /* raw (a TUS upload URL fits: upload=) */
+  char query[2048]; /* raw */
   char last_event_id[24];
   char if_none_match[48];
   char host[256];             /* the Host header ("" = none) */

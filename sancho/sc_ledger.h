@@ -12,9 +12,14 @@
  *     sweep=-500,0,500 lines=4661 ms=812345 result=done
  *     [reason="..."] [stats="..."]          (all on one line)
  *   job strip=webtest done=2 of=6 result=interrupted
+ *   file task=7 time=1763380800 strip=webtest frame=3
+ *     file=webtest/03.dng result=written bytes=4194304
+ *     [reason="..."]                        (all on one line)
  *
  * A preview has no window keys; offset only when the window was
- * scanned; sweep only when focus crops were. */
+ * scanned; sweep only when focus crops were. A file line is the page's
+ * report of one file it wrote, or failed to write, for a frame
+ * (one-scan-path spec: the ledger). */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -52,7 +57,7 @@ typedef struct sc_ledger_task {
   /* the strip and the task's name (no spaces) */
   const char* strip;
   const char* name;
-  /* "preview", "share" or "archive" */
+  /* "preview", "share" or "focus" */
   const char* kind;
   /* true: x, y, w, h, ppi and bin are written */
   bool has_window;
@@ -72,10 +77,29 @@ typedef struct sc_ledger_task {
   uint32_t duration_ms;
   /* "done", "failed" or "stopped" */
   const char* result;
-  /* why, for failed and stopped; a note for done (an archive DNG's
-   * final name: "saved as <dir>/03_2.dng"); NULL or "": none */
+  /* why, for failed and stopped; NULL or "": none */
   const char* reason;
 } sc_ledger_task;
+
+/* One file the page wrote, or failed to write, for a frame. */
+typedef struct sc_ledger_file {
+  /* the window task the frame was scanned in; 0: not known */
+  uint32_t task_id;
+  /* when the page reported it: seconds since 1970 (the caller's clock) */
+  int64_t time_seconds;
+  /* the strip (no spaces) */
+  const char* strip;
+  /* the frame's number */
+  uint32_t frame;
+  /* the file below the output folder ("webtest/03.dng"; no spaces) */
+  const char* file;
+  /* "written" or "failed" */
+  const char* result;
+  /* the file's bytes (0 when it failed) */
+  uint64_t bytes;
+  /* why it failed; NULL or "": none */
+  const char* reason;
+} sc_ledger_file;
 
 /* Stats that came before their task's line. */
 typedef struct sc_ledger_pending {
@@ -160,6 +184,13 @@ int32_t sc_ledger_add_task(sc_ledger* ledger, const sc_ledger_task* task);
  * failed (the line is kept in memory). */
 int32_t sc_ledger_add_job(sc_ledger* ledger, const char* strip, uint32_t done,
                           uint32_t of, const char* result);
+
+/* Adds "file task=<id> time=<t> strip=<s> frame=<n> file=<f>
+ * result=<r> bytes=<b> [reason="..."]" and stores. 0, or -1 when a
+ * value is empty or holds a space, '"' or control character, the line
+ * would not fit (nothing changed), or the store failed (the line is kept
+ * in memory). A file line moves no task id. */
+int32_t sc_ledger_add_file(sc_ledger* ledger, const sc_ledger_file* file);
 
 /* Appends stats="<stats>" to task id's line, once, and stores; holds
  * them (SC_STATS_PENDING, nothing stored) when the line is not written

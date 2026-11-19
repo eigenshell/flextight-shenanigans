@@ -249,6 +249,45 @@ int32_t sc_ledger_add_job(sc_ledger* ledger, const char* strip, uint32_t done,
   return stored;
 }
 
+/* a word on a line: 1.. printable characters, no space, no '"' */
+static bool is_word_ok(const char* word) {
+  if(word == NULL || word[0] == 0) return false;
+  for(const char* at = word; *at != 0; at++) {
+    /* safe: unsigned char holds every char value; the high bytes land
+     * above '~' and are refused */
+    unsigned char character = (unsigned char)*at;
+    if(character <= ' ' || character > '~' || character == '"') return false;
+  }
+  return true;
+}
+
+int32_t sc_ledger_add_file(sc_ledger* ledger, const sc_ledger_file* file) {
+  if(is_word_ok(file->strip) == false ||
+     is_word_ok(file->file) == false ||
+     is_word_ok(file->result) == false) {
+    return -1;
+  }
+  line_builder line;
+  line.length = 0;
+  line.is_full = false;
+  append(&line,
+         "file task=%" PRIu32 " time=%" PRId64 " strip=%s frame=%" PRIu32
+         " file=%s result=%s bytes=%" PRIu64,
+         file->task_id, file->time_seconds, file->strip, file->frame,
+         file->file, file->result, file->bytes);
+  if(file->reason != NULL && file->reason[0] != 0) {
+    append(&line, " reason=");
+    append_quoted(&line, file->reason);
+  }
+  if(line.is_full) return -1;
+  sc_lock_take(&ledger->lock);
+  /* no note_task_id: only "task id=" lines carry task ids */
+  push_line(ledger, line.text);
+  int32_t stored = store(ledger);
+  sc_lock_give(&ledger->lock);
+  return stored;
+}
+
 /* stats: 1..SC_LEDGER_STATS_MAX - 1 printable characters, no '"' */
 static bool is_stats_text_ok(const char* stats) {
   size_t length = strlen(stats);

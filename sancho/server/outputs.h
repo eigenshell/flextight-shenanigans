@@ -7,7 +7,7 @@
  * (sc_data.h: the wire; the data socket, data_socket.h, sends them and
  * frees them on the page's acks), and a scan that fails or a task that
  * is stopped leaves no data (an ERROR record). Sancho writes no scan
- * file: an archive task has no output here (ftwebd refuses it). Also
+ * file: the page writes each frame's files (one-scan-path spec). Also
  * strip.resume, the ledger's file (ledger.txt), the progress and the
  * scanner's messages as line events. The scan callbacks run on the
  * executor only (one scan at a time); discard, write_resume and the

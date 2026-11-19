@@ -228,12 +228,6 @@ def share(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
             "then": then}
 
 
-def archive(name="01", strip="a", then="home", window=WINDOW, offset=0):
-    return {"strip": strip, "kind": "archive", "name": name, "dir": strip,
-            "window": window, "focus": {"offset": offset}, "frames": [1],
-            "then": then}
-
-
 def sweep(name="w01", strip="a", offsets=(-500, 0, 500), then="home"):
     return {"strip": strip, "kind": "share", "name": name, "window": WINDOW,
             "focus": {"sweep": list(offsets), "crop": CROP},
@@ -320,13 +314,13 @@ HEADER, CAL, FAUL, IMAGE, END, ERROR = 1, 2, 3, 4, 5, 6
 
 # RFC 6455 section 1.3
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-# the close codes, pinned (ws.h, data_socket.h; stream.js reads 4409
-# and 4410 as final)
+# the close codes, pinned (ws.h, data_socket.h; stream.js reads 4410
+# as final)
 CLOSE_NORMAL, CLOSE_PROTOCOL, CLOSE_UNSUPPORTED, CLOSE_TOO_BIG = \
     1000, 1002, 1003, 1009
 CLOSE_REPLACED, CLOSE_BAD, CLOSE_NO_TOKEN, CLOSE_NOT_CONTROLLER = \
     4000, 4400, 4401, 4403
-CLOSE_NO_TASK, CLOSE_ARCHIVE, CLOSE_GONE, CLOSE_BUSY = 4404, 4409, 4410, 4503
+CLOSE_NO_TASK, CLOSE_GONE, CLOSE_BUSY = 4404, 4410, 4503
 
 
 class Sock:
@@ -1121,6 +1115,31 @@ def test_token_in_the_query(ctl):
                    token="")[0] == 403
 
 
+@pytest.mark.parametrize("body,code", [
+    ("1 confirmed ppi=3000 peek=1\n2 skipped ppi=1220 peek=0\n", 200),
+    ("1 pending\n2 confirmed peek=1\n3 confirmed ppi=2450\n", 200),
+    ("1 confirmed peek=1 ppi=3000\n", 200),    # any order
+    ("1 confirmed ppi=99999\n", 422),          # out of the optics' range
+    ("1 confirmed ppi=\n", 422),
+    ("1 confirmed ppi=+3000\n", 422),
+    ("1 confirmed ppi=3000x\n", 422),
+    ("1 confirmed peek=2\n", 422),
+    ("1 confirmed peek=11\n", 422),
+    ("1 confirmed ppi=3000 ppi=3000\n", 422),  # once each
+    ("1 confirmed peek=1 peek=1\n", 422),
+    ("1 confirmed peek=1 ppi=3000 x=1\n", 422),
+    ("1 confirmed  ppi=3000\n", 422),          # one space between words
+    ("1 confirmed ppi=3000 \n", 422),          # nothing after the last
+])
+def test_strip_review_frame_settings(ctl, body, code):
+    """strip.review: "<frame> <decision>[ ppi=<n>][ peek=0|1]" (the
+    frame's own resolution and focus peek, one-scan-path rule 4)"""
+    p = "/api/strips/a/strip.review"
+    assert ctl.req("PUT", p, body, raw=True)[0] == code
+    if code == 200:
+        assert ctl.req("GET", p, raw=True) == (200, body.encode())
+
+
 def test_viewer_gets_metadata_only(ctl):
     tid = ctl.add(preview())
     ctl.wait(tid)
@@ -1143,7 +1162,7 @@ def test_viewer_gets_metadata_only(ctl):
         assert set(data) in ({"id", "text"},
                              {"rev", "boot", "has_controller", "epoch"},
                              {"rev", "boot", "is_park_failed", "is_ledger_failed",
-                              "detached", "tasks"})
+                              "tasks"})
 
 
 # --- tasks ---
@@ -1189,7 +1208,7 @@ def test_share_window_files_equal_ft(binary, tmp_path):
 @pytest.mark.parametrize("body, reason", [
     ("{", "bad JSON at byte 1"),
     ('{"strip":"a","kind":"scan","name":"x","then":"home"}',
-     "kind: preview, share, archive or focus"),
+     "kind: preview, share or focus"),
     ('{"strip":"a","kind":"preview","name":"x"}', "needs then"),
     ('{"strip":"a","kind":"preview","name":"x","then":"home","rm":1}',
      'unknown key "rm"'),
@@ -1204,19 +1223,16 @@ def test_task_refused(ctl, body, reason):
     assert ctl.cdb()[1:] == []
 
 
-# pinned: body.h's BODY_NO_ARCHIVE (Sancho writes no scan file)
-NO_ARCHIVE = ("archive scans need the page's DNG writer (one-scan-path); "
-              "not yet")
-
-
-def test_archive_task_refused(ctl):
-    """an archive task is refused before it is queued: Sancho writes no
-    scan file, the page's DNG writer is not built yet"""
-    assert ctl.req("POST", "/api/tasks", archive()) == \
-        (422, {"error": NO_ARCHIVE})
-    assert ctl.tasks()["tasks"] == []
+def test_one_window_kind(ctl):
+    """one scan path: "archive" is no kind, dir and note are no keys
+    (Sancho writes no scan file; the page writes each frame's files)"""
+    assert ctl.req("POST", "/api/tasks", dict(share(), kind="archive")) == \
+        (422, {"error": "kind: preview, share or focus"})
     assert ctl.req("POST", "/api/tasks", dict(share(), note="frame=1")) == \
-        (422, {"error": "note: archive tasks only"})
+        (422, {"error": 'unknown key "note"'})
+    assert ctl.req("POST", "/api/tasks", dict(share(), dir="a")) == \
+        (422, {"error": 'unknown key "dir"'})
+    assert ctl.tasks()["tasks"] == []
 
 
 def test_task_refusals_by_the_queue(ctl):
@@ -1339,6 +1355,26 @@ def test_failed_scan_sends_error(binary, tmp_path):
         assert (r is not None and r[0] == ERROR) or \
             d.closed[0] == CLOSE_GONE, (r, d.closed)
         d.close()
+    finally:
+        s.close()
+
+
+def test_fake_short_scan(binary, tmp_path):
+    """the fake's FTWEBD_FAKE_SHORT_SCAN=K:N (the page's short-scan
+    tests): the K-th scan, of any kind, ends after N image lines; its
+    task fails, its stream ends in ERROR after those lines"""
+    s = data_server(binary, tmp_path,
+                    env={"FTWEBD_FAKE_SHORT_SCAN": "2:10"})
+    try:
+        pv = s.add(preview(then="wait"))
+        sock_all(s, pv)
+        assert s.wait(pv)["state"] == "done"
+        sh = s.add(share())
+        recs = sock_all(s, sh)
+        assert s.wait(sh)["state"] == "failed"
+        assert recs[-1][0] == ERROR
+        assert re.search(r"^read 10 x \d+ B \(INCOMPLETE\)$", s.output(),
+                         re.M), s.output()[-2000:]
     finally:
         s.close()
 
@@ -1625,6 +1661,35 @@ def test_ledger_stats(ctl):
     assert led.endswith(' result=done stats="sharp=0.0412"\n')
 
 
+def test_ledger_files(ctl):
+    """the page's report of each file (one-scan-path ledger): a line per
+    file, Sancho's time on it; a bad body or strip refused; viewers
+    cannot post"""
+    p = "/api/ledger/files"
+    body = {"task": 7, "strip": "a", "frame": 3, "file": "a/03.dng",
+            "result": "written", "bytes": 4194304}
+    assert ctl.req("POST", p, body) == (200, {"ok": True})
+    bad = dict(body, result="failed", reason='disk "full"', file="a/04.dng",
+               frame=4, bytes=0)
+    assert ctl.req("POST", p, bad) == (200, {"ok": True})
+    led = ctl.req("GET", "/api/ledger", raw=True, token="")[1].decode()
+    assert re.search(r"^file task=7 time=\d+ strip=a frame=3 file=a/03\.dng "
+                     r"result=written bytes=4194304$", led, re.M), led
+    assert re.search(r"^file task=7 time=\d+ strip=a frame=4 file=a/04\.dng "
+                     r"result=failed bytes=0 reason=\"disk 'full'\"$", led,
+                     re.M), led
+    assert ctl.req("POST", p, dict(body, strip="nope")) == \
+        (404, {"error": "no such strip"})
+    assert ctl.req("POST", p, dict(body, result="done")) == \
+        (422, {"error": "result: written or failed"})
+    assert ctl.req("POST", p, dict(body, file="a b"))[0] == 422
+    assert ctl.req("POST", p, {"task": 7}) == \
+        (422, {"error": "needs strip"})
+    assert ctl.req("POST", p, body, token="")[0] == 401
+    # stored as served: ledger.txt holds the two lines
+    assert (ctl.cwd / "ledger.txt").read_text() == led
+
+
 def test_ledger_store_failure_is_visible(ctl):
     """ledger.txt cannot be written (a folder in its way): the snapshot
     says so, the task still ends"""
@@ -1721,7 +1786,8 @@ def test_review_and_focus_put_validated(ctl):
     assert ctl.req("PUT", p, good) == (200, {"ok": True})
     assert ctl.req("GET", p, raw=True) == (200, good.encode())
     assert ctl.req("PUT", p, "1 maybe\n") == (422, {
-        "error": "line 1: '1 maybe' is not <frame> pending|confirmed|skipped"})
+        "error": "line 1: '1 maybe' is not <frame> pending|confirmed|skipped"
+                 "[ ppi=N][ peek=0|1]"})
     p = "/api/strips/a/strip.focus"
     good = "offset = -620\nscale = 6000\nwhen = 2026-11-13T10:00:00\n"
     assert ctl.req("PUT", p, good) == (200, {"ok": True})
@@ -1829,13 +1895,22 @@ def test_recent_scans_placeholder(srv):
 
 
 def test_strip_with_choices(ctl):
-    body = {"name": "b", "type": "quick", "ppi": "1730", "holder": "24x217",
+    body = {"name": "b", "ppi": "1730", "holder": "24x217",
             "emulsion": "generic-neg"}
     assert ctl.req("POST", "/api/strips", body) == (200, {"name": "b"})
     t = (ctl.cwd / "strips" / "b" / "strip.scan").read_text()
-    assert re.fullmatch(r"type = quick\nppi = 1730\nholder = 24x217\n"
+    assert re.fullmatch(r"ppi = 1730\nholder = 24x217\n"
                         r"emulsion = generic-neg\n"
                         r"created = \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\n", t)
+    code, e = ctl.req("POST", "/api/strips", {"name": "c", "ppi": "1730"})
+    assert (code, e["error"]) == (422, "ppi, holder and emulsion go together")
+    # one scan path (plan U6): type, film and hid are no choices now
+    for gone in ({"type": "archive"}, {"film": "bw"}, {"hid": "h-1"}):
+        name = "g" + list(gone)[0]
+        assert ctl.req("POST", "/api/strips", dict(body, name=name, **gone)) \
+            == (200, {"name": name})
+        t = (ctl.cwd / "strips" / name / "strip.scan").read_text()
+        assert t.startswith("ppi = 1730\n") and list(gone)[0] not in t
     code, e = ctl.req("POST", "/api/strips", dict(body, name="c", ppi="500"))
     assert (code, e["error"]) == (422, "ppi: 500 is out of the optics' range")
     # "auto": the preview reads the holder off its barcode
@@ -1867,7 +1942,7 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code, holder, note):
         env["FTIO_FAKE_HOLDER_CODE"] = code
     s = data_server(binary, tmp_path, env=env)
     try:
-        body = {"name": "h", "type": "quick", "ppi": "1730",
+        body = {"name": "h", "ppi": "1730",
                 "holder": "auto", "emulsion": "generic-neg"}
         assert s.req("POST", "/api/strips", body) == (200, {"name": "h"})
         pv = s.add(preview(strip="h", then="wait"))
@@ -1896,31 +1971,26 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code, holder, note):
         s.close()
 
 
-def test_strip_archive_choices(ctl):
-    """type=archive: film and the holder id go to strip.scan; ppi follows
-    the film (archive spec decision 3); quick refuses them"""
-    base = {"name": "arc1", "type": "archive", "ppi": "6300",
-            "holder": "24x217", "emulsion": "generic-bw", "film": "bw",
-            "hid": "h-1"}
-    code, b = ctl.req("POST", "/api/strips", base)
-    assert code == 200, b
-    scan = (ctl.cwd / "strips" / "arc1" / "strip.scan").read_text()
-    assert scan.startswith("type = archive\nppi = 6300\n")
-    assert scan.endswith("film = bw\nholder_id = h-1\n")
-    for change, error in [
-            ({"film": "colour"}, "ppi: 6300 is not colour's 3150"),
-            ({"film": "sepia"}, "film: bw or colour"),
-            ({"hid": "a b"}, "hid: 1..31 of A-Z a-z 0-9 . _ -"),
-            ({"hid": None}, "archive: film and hid go with it"),
-            ({"type": "slow"}, "type: quick or archive")]:
-        body = dict(base, name="arc2", **change)
-        body = {k: v for k, v in body.items() if v is not None}
-        assert ctl.req("POST", "/api/strips", body) == (422, {"error": error})
-    colour = dict(base, name="arc3", film="colour", ppi="3150")
-    assert ctl.req("POST", "/api/strips", colour) == (200, {"name": "arc3"})
-    quick = dict(base, name="q1", type="quick", ppi="2450")
-    assert ctl.req("POST", "/api/strips", quick) == \
-        (422, {"error": "quick: no film or hid"})
+def test_strip_jpeg_choice(ctl):
+    """POST /api/strips jpeg=1|0: strip.scan's "jpeg = yes|no" (the
+    strip's JPEG box); absent: no line; anything else refused"""
+    base = {"ppi": "1220", "holder": "24x217", "emulsion": "generic-neg"}
+    for name, v, want in (("j1", "1", "jpeg = yes\n"),
+                          ("j0", "0", "jpeg = no\n")):
+        assert ctl.req("POST", "/api/strips", dict(base, name=name, jpeg=v)) \
+            == (200, {"name": name})
+        code, scan = ctl.req("GET", "/api/strips/%s/strip.scan" % name,
+                             raw=True)
+        assert code == 200
+        assert re.fullmatch(r"ppi = 1220\nholder = 24x217\n"
+                            r"emulsion = generic-neg\ncreated = \S+\n"
+                            + want, scan.decode()), scan
+    assert ctl.req("POST", "/api/strips", dict(base, name="j2", jpeg="yes")) \
+        == (422, {"error": "jpeg: 1 or 0"})
+    assert not (ctl.cwd / "strips" / "j2").exists()
+    assert ctl.req("POST", "/api/strips", dict(base, name="j3")) == \
+        (200, {"name": "j3"})
+    assert "jpeg" not in (ctl.cwd / "strips" / "j3" / "strip.scan").read_text()
 
 
 def test_routes_under_concurrent_requests(ctl):
@@ -2152,20 +2222,10 @@ def test_focus_kind_needs_a_sweep(ctl):
         (422, {"error": "focus: a sweep only"})
 
 
-# --- detach (archive spec; no archive task can be posted now) ---
-
-def test_detach_refused_with_a_sweep(ctl):
-    ctl.add(sweep())
-    code, b = ctl.req("POST", "/api/session/detach")
-    assert code == 409 and "needs the page" in b["error"]
-
-
-def test_detach_refused_without_a_job(ctl):
-    assert ctl.req("POST", "/api/session/detach") == \
-        (409, {"error": "no job"})
-
-
-def test_detach_needs_the_controller(ctl):
+def test_detach_route_is_gone(ctl):
+    """one scan path: the page stays open while scanning; no detach, no
+    attach (a claim's attach=1 is not a word Sancho reads)"""
     ctl.add(preview())
-    assert ctl.req("POST", "/api/session/detach", token="")[0] == 401
-    assert ctl.req("POST", "/api/session/detach", token="0" * 32)[0] == 403
+    assert ctl.req("POST", "/api/session/detach")[0] == 404
+    code, b = ctl.req("POST", "/api/session?attach=1", token="")
+    assert (code, b) == (409, {"error": "busy"})
