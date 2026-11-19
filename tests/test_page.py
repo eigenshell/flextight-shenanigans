@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The web page (quixote/www): its worker (ftweb.js, the engine's
-wasm behind messages) under node, and the whole page end to end in a
-headless Chromium against ftwebd on its fake scanner (ftwebd_fake): the
-session, one task per window, the focus sweeps the page answers, the
-viewer, take over and restart from failed; the JPEGs it writes to the
-picked folder are ftdev cut + ftdev print --roll's, byte for byte.
-Skipped without the wasi-sdk, node >= 22 (and Chromium for the
-end-to-end)."""
+"""The web page (quixote/www) end to end in a headless Chromium against
+ftwebd on its fake scanner (ftwebd_fake): the session, one task per
+window, the focus sweeps the page answers, the viewer, take over and
+restart from failed; the JPEGs it writes to the picked folder are ftdev
+cut + ftdev print --roll's, byte for byte. One Chromium for the module
+(page_e2e.mjs as a driver), each run in a fresh browser context. The
+engine itself (and its wasm, byte for byte) is tests/test_ftweb.py's.
+Skipped without the wasi-sdk, node >= 22 (and Chromium)."""
 import base64
 import json
+import queue
 import re
 import shutil
 import socket
 import struct
 import subprocess
-import sys
 import threading
 import time
 import urllib.request
@@ -22,14 +22,11 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_ftweb import (DMAX_TXT, FTWEB, LENS_2P, LENS_P, MAP_A, NODE,
-                               PPIS, SIZES, WASI_SDK, dof95, exif_orientation,
-                               jpeg_size, make)
+from tests.test_ftweb import (FTWEB, NODE, PPIS, WASI_SDK, dof95,
+                               exif_orientation, jpeg_size, make)
 from tests.test_ftwebd import Server
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
-from webdav_fake import Dav  # noqa: E402
 WWW = ROOT / "quixote" / "www"
 FIX = ROOT / "tests" / "fixtures" / "ftwebd"
 FTDEV = ROOT / "ftdev" / "ftdev"
@@ -72,583 +69,6 @@ def worker(tmp, calls):
     return json.loads(r.stdout)
 
 
-def test_worker_plans_as_ftdev(built, tmp_path):
-    """the page's planner (ftw_plan through the worker) writes ftdev
-    plan's job; every plan starts again from the preview's job"""
-    pv = (FIX / "preview.job").read_text()
-    sizes = [2450, 2450, 3000, 0, 2450, 0]
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "plan", "a": [sizes]},
-        {"op": "plan", "a": [[0, 0, 0, 3000, 0, 0]]},
-        {"op": "plan", "a": [sizes]},
-        {"op": "jobJson", "a": ["px=666\nx=2\nbin=12\n"]},
-    ])
-    assert all("r" in x for x in rep), rep
-    first, again = rep[1]["r"], rep[3]["r"]
-    assert first == again                     # from the base, not the plan
-    assert rep[2]["r"]["windows"] == 1
-    shutil.copy(FIX / "preview.job", tmp_path / "strip.job")
-    r = subprocess.run([str(FTDEV), "plan", str(tmp_path / "strip.job"),
-                        "--size", "4mp:1-2,5", "--size", "6mp:3"],
-                       capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    assert first["text"] == (tmp_path / "strip.job").read_text()
-    assert first["windows"] == int(r.stdout.split("\n")[-2].split()[0])
-    j = rep[4]["r"]
-    assert j["film"] == "neg" and j["holder"] == "24x217"
-    fr = j["frames"]
-    assert [f["n"] for f in fr] == [1, 2, 3, 4, 5, 6]
-    assert [f["px"] for f in fr] == [2450, 2450, 3000, 0, 2450, 0]
-    # each frame's planned ppi (the review says when a frame raises it)
-    assert [f["ppi"] for f in fr] == [1729, 1729, 2117, 0, 1729, 0]
-    assert fr[0]["group"] == fr[1]["group"] != fr[2]["group"]
-    assert fr[5]["type"] == "partial" and not any(f["done"] for f in fr)
-    # boxes in strip.png pixels (525 ppi), along the strip in order
-    assert all(a["x"] < b["x"] for a, b in zip(fr, fr[1:]))
-    assert fr[0]["w"] == pytest.approx(36 / 25.4 * 525, rel=0.02)
-
-
-def test_worker_job_from_the_box(built, tmp_path):
-    """strip.job as the box keeps it (planLoad): its sizes and done
-    frames show; without one, no sizes"""
-    pv = (FIX / "preview.job").read_text()
-    done = pv.replace("done = no", "done = yes", 1)
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "jobJson", "a": [None]},
-        {"op": "planLoad", "a": [done]},
-        {"op": "jobJson", "a": [None]},
-        {"op": "planLoad", "a": ["[strip]\nbogus = 1\n"]},
-    ])
-    assert [f["px"] for f in rep[1]["r"]["frames"]] == [0] * 6
-    fr = rep[3]["r"]["frames"]
-    assert fr[0]["done"] and not fr[1]["done"]
-    assert fr[0]["px"] == 2450
-    assert "bogus" in rep[4]["err"]
-
-
-def test_worker_frame_box(built, tmp_path):
-    """a crop: the frame's box in the preview's pixels (as jobJson gives
-    it) moves the base job's window; the base job's text comes back for
-    strip.preview.job; plans start from the new box; a box outside the
-    holder and an unknown frame are refused"""
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "jobJson", "a": [meta]},
-    ])
-    f1 = rep[1]["r"]["frames"][0]
-    box = [f1["x"] + 10, f1["y"] + 5, f1["w"] - 20, f1["h"] - 10]
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "frameBox", "a": [1, box, meta]},
-        {"op": "jobJson", "a": [meta]},
-        {"op": "plan", "a": [[2452, 0, 0, 0, 0, 0]]},
-        {"op": "frameBox", "a": [1, [box[0], -500, box[2], box[3]], meta]},
-        {"op": "frameBox", "a": [42, box, meta]},
-    ])
-    assert "[frame 1]" in rep[1]["r"] and "window = " in rep[1]["r"]
-    assert "window = 4.000 1.600" not in rep[1]["r"]
-    g = rep[2]["r"]["frames"][0]
-    assert [round(g[k], 1) for k in "xywh"] == [round(v, 1) for v in box]
-    assert rep[3]["r"]["windows"] == 1
-    assert "window outside the holder" in rep[4]["err"]
-    assert rep[5] == {"err": "frame 42 is not in the job"}
-
-
-def test_worker_frame_add(built, tmp_path):
-    """a drawn frame: number 7, in strip order, 1..6 untouched; a box under
-    3 mm and one over frame 1 refused"""
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "jobJson", "a": [meta]},
-    ])
-    f1 = rep[1]["r"]["frames"][0]
-    band = [f1["x"] + 5, f1["y"] + f1["h"] + 6, 400, 70]
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "frameAdd", "a": [band, meta]},
-        {"op": "frameAdd", "a": [[band[0], band[1], 8, 8], meta]},
-        {"op": "frameAdd", "a": [[f1["x"] + 20, f1["y"] + 20, 400, 300], meta]},
-        {"op": "jobJson", "a": [meta]},
-    ])
-    assert rep[1]["r"]["n"] == [7]
-    assert "under the minimum" in rep[2]["err"]
-    assert "overlaps frame 1" in rep[3]["err"]
-    # 7 is drawn under frame 1 but starts a little further along: strip order
-    # is by along_start_mm, so it comes second, not last
-    assert [f["n"] for f in rep[4]["r"]["frames"]] == [1, 7, 2, 3, 4, 5, 6]
-
-
-def test_worker_frame_split(built, tmp_path):
-    """frame 3 split at its middle: 3 keeps the number, 7 takes next_frame,
-    the two touch and keep the across extent; a part under 3 mm refused"""
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "jobJson", "a": [meta]},
-    ])
-    f3 = rep[1]["r"]["frames"][2]
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "frameSplit", "a": [3, f3["x"] + f3["w"] / 2, meta]},
-        {"op": "jobJson", "a": [meta]},
-        {"op": "frameSplit", "a": [3, f3["x"] + 1, meta]},
-    ])
-    assert rep[1]["r"]["n"] == [3, 7]
-    frames = rep[2]["r"]["frames"]
-    assert [f["n"] for f in frames] == [1, 2, 3, 7, 4, 5, 6]
-    left, right = frames[2], frames[3]
-    assert left["type"] == right["type"] == "user"
-    assert left["x"] + left["w"] == pytest.approx(right["x"], abs=0.2)
-    assert left["w"] + right["w"] == pytest.approx(f3["w"], abs=0.2)
-    assert left["y"] == pytest.approx(f3["y"], abs=0.2)
-    assert left["h"] == pytest.approx(f3["h"], abs=0.2)
-    assert "part under 3 mm along" in rep[3]["err"]
-
-
-def test_worker_frame_merge(built, tmp_path):
-    """frame 5 merged with the next in strip order: one USER frame, their
-    union with the gap included, the lower number kept; the last frame
-    refused"""
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "jobJson", "a": [meta]},
-    ])
-    f5, f6 = rep[1]["r"]["frames"][4:6]
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "frameMerge", "a": [5, meta]},
-        {"op": "jobJson", "a": [meta]},
-        {"op": "frameMerge", "a": [5, meta]},
-    ])
-    assert rep[1]["r"]["n"] == [5]
-    frames = rep[2]["r"]["frames"]
-    assert [f["n"] for f in frames] == [1, 2, 3, 4, 5]
-    merged = frames[4]
-    assert merged["type"] == "user"
-    assert merged["x"] == pytest.approx(f5["x"], abs=0.2)
-    assert merged["x"] + merged["w"] == \
-        pytest.approx(f6["x"] + f6["w"], abs=0.2)
-    assert merged["y"] == pytest.approx(f5["y"], abs=0.2)
-    assert merged["h"] == pytest.approx(f5["h"], abs=0.2)
-    assert "last frame in strip order" in rep[3]["err"]
-
-
-def job_with(pv, strip_extra="", drop=(), append=""):
-    """the fixture job with a line added to [strip], the last frames dropped
-    and sections appended: a [strip] key must never land inside a frame (the
-    parser reads it as a frame key and refuses it)"""
-    head, rest = pv.split("\n\n[frame 1]", 1)
-    job = head + strip_extra + "\n\n[frame 1]" + rest
-    for n in drop:
-        job = job.split("\n\n[frame %d]" % n)[0]
-    return job + append
-
-
-def test_worker_frames_set(built, tmp_path):
-    """a snapshot's frames and next_frame go in, the strip section stays, a
-    removed number keeps its strip.print entry (an undo or redo brings it
-    back, its clicks with it), the changed frames are the ones the op
-    reports"""
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    # the snapshot: frames 1..5 only (6 retired), next_frame 9. The key goes
-    # into [strip]: appending it after a frame section makes it a frame key
-    snap = job_with(pv, "\nnext_frame = 9", drop=(6,))
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "printLoad", "a": ["emulsion = generic-neg\n\n[frame 6]\ncmyd = 1 0 0 0\n"]},
-        {"op": "framesSet", "a": [snap]},
-        {"op": "jobJson", "a": [meta]},
-        {"op": "printText"},
-    ])
-    r = rep[2]["r"]
-    assert [f["n"] for f in rep[3]["r"]["frames"]] == [1, 2, 3, 4, 5]
-    # 6 is gone from the job, not from strip.print: a redo brings it back
-    assert "[frame 6]\ncmyd = 1 0 0 0" in rep[4]["r"]
-    # the snapshot's own boxes are the base job's already: nothing changed,
-    # so the op reports no number
-    assert r["n"] == []
-    # an older snapshot (the same job before the edit) changes them back
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "printLoad", "a": ["emulsion = generic-neg\n\n[frame 6]\ncmyd = 1 0 0 0\n"]},
-        {"op": "framesSet", "a": [snap]},
-        {"op": "framesSet", "a": [pv]},
-        {"op": "printGet", "a": [6]},
-    ])
-    assert rep[3]["r"]["n"] == [6]
-    assert list(rep[4]["r"].values() if isinstance(rep[4]["r"], dict)
-                else rep[4]["r"]) == [1, 0, 0, 0], rep[4]
-
-
-def test_worker_plan_order(built, tmp_path):
-    """the sizes go by position: after a merge the page's order (from
-    jobJson) is the engine's, and ftw_plan takes one size per frame"""
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "frameMerge", "a": [5, meta]},
-        {"op": "jobJson", "a": [meta]},
-        {"op": "plan", "a": [[2450, 2450, 2450, 2450, 2450]]},
-    ])
-    assert [f["n"] for f in rep[2]["r"]["frames"]] == [1, 2, 3, 4, 5]
-    assert rep[3]["r"]["windows"] >= 1
-    assert "one size per frame" not in rep[3].get("err", "")
-
-
-def test_worker_frames_redetect(built, tmp_path):
-    """re-detect: the detector's numbers kept by overlap, a user frame kept
-    with its number and moved by the median shift, a fresh frame numbered
-    from next_frame; a detected frame under a user frame is dropped"""
-
-    def old_with_user(window):
-        """the fixture job plus a user frame 9 and next_frame = 10"""
-        head, rest = pv.split("\n[frame 1]", 1)
-        return (head + "\nnext_frame = 10\n[frame 1]" + rest +
-                "\n\n[frame 9]\ntype = user\ninclude = yes\n"
-                "ppi = 1729\nwindow = " + window + "\n")
-
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    # the user frame sits below the film (27..30 mm across) and after the
-    # last frame along: no detected frame matches or drops it
-    old = old_with_user("210.000 27.000 3.000 3.000")
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "framesRedetect", "a": [old, meta]},
-        {"op": "jobJson", "a": [meta]},
-    ])
-    r = rep[1]["r"]
-    assert r["n"] == [9] and r["shift"] is not None
-    assert [f["n"] for f in rep[2]["r"]["frames"]] == [1, 2, 3, 4, 5, 6, 9]
-    # a user frame over frame 1: the detected frame is dropped, the user's
-    # number stays (the job is still valid without frame 1)
-    over = old_with_user("4.000 1.600 36.000 24.400")
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "framesRedetect", "a": [over, meta]},
-        {"op": "jobJson", "a": [meta]},
-    ])
-    assert rep[1]["r"]["n"] == [9]
-    assert [f["n"] for f in rep[2]["r"]["frames"]] == [9, 2, 3, 4, 5, 6]
-
-
-def test_worker_live_rows(built, tmp_path):
-    """the live bar: strip.raw.cal first (its dark and white lines told
-    apart by level, wherever they sit), then raw preview lines as they
-    arrive -> RGBA rows: the film as scanned (never inverted), per column
-    (raw - dark) / (white - dark), clamped, gamma 1/2.2; the same whatever
-    the chunking; whole lines of the calibration's px only"""
-    import numpy as np
-    px = 2
-    dark = np.array([[100, 200, 300], [50, 50, 50]])
-    white = np.array([[1100, 2200, 3300], [450, 850, 1250]])
-    # white lines first, one half-lit (the lamp's turn: neither), dark
-    # after: classified by level, not by position
-    cal = np.concatenate([np.repeat(white[None], 12, 0),
-                          ((dark + white) // 2)[None],
-                          np.repeat(dark[None], 15, 0)]).astype("<u2")
-    raw = np.array([[[350, 700, 1050], [50, 2000, 0]],      # 1/4; 0, >1, <0
-                    [[1100, 2200, 3300], [250, 450, 650]]],  # 1; 1/2
-                   "<u2")
-    (tmp_path / "cal").write_bytes(cal.tobytes())
-    (tmp_path / "raw").write_bytes(raw.tobytes())
-    (tmp_path / "r0").write_bytes(raw[:1].tobytes())
-    (tmp_path / "r1").write_bytes(raw[1:].tobytes())
-    (tmp_path / "few").write_bytes(np.concatenate(
-        [np.repeat(white[None], 9, 0),
-         np.repeat(dark[None], 9, 0)]).astype("<u2").tobytes())
-    f = lambda n: {"file": str(tmp_path / n)}
-    rep = worker(tmp_path, [
-        {"op": "liveRows", "a": [f("raw"), px]},
-        {"op": "liveBegin", "a": [f("cal"), px]},
-        {"op": "liveRows", "a": [f("raw"), px], "out": str(tmp_path / "a")},
-        {"op": "liveRows", "a": [f("r0"), px], "out": str(tmp_path / "b0")},
-        {"op": "liveRows", "a": [f("r1"), px], "out": str(tmp_path / "b1")},
-        {"op": "liveRows", "a": [f("raw"), 4]},
-        {"op": "liveRows", "a": [f("raw"), 5]},
-        {"op": "liveBegin", "a": [f("few"), px]},
-        {"op": "liveRows", "a": [f("raw"), px]},
-    ])
-    assert rep[0] == {"err": "live: no calibration for these lines"}
-    assert rep[1] == {"r": None}
-    assert rep[2]["r"]["h"] == 2 and rep[2]["r"]["w"] == px
-    a = np.frombuffer((tmp_path / "a").read_bytes(), "u1").reshape(2, px, 4)
-    # by hand: 0.25 ** (1 / 2.2) = 0.5325 -> 136; 0.5 -> 0.7297 -> 186
-    assert a[0].tolist() == [[136, 136, 136, 255], [0, 255, 0, 255]]
-    assert a[1].tolist() == [[255, 255, 255, 255], [186, 186, 186, 255]]
-    b = (tmp_path / "b0").read_bytes() + (tmp_path / "b1").read_bytes()
-    assert b == (tmp_path / "a").read_bytes()
-    assert rep[5] == {"err": "live: no calibration for these lines"}
-    assert rep[6] == {"err": "live: not whole lines of 5 px"}
-    # too few reference lines: refused, and the old calibration dropped
-    assert rep[7] == {"err": "calibration: 9 dark / 9 white lines"}
-    assert rep[8] == {"err": "live: no calibration for these lines"}
-
-
-def test_worker_strip_print(built, tmp_path):
-    """Invert: the streamed strip printed whole through the preview's
-    science (strip.print's emulsion, the whole strip's own balance): a
-    positive (a frame's dense half prints lighter than its thin half),
-    where the live bar shows the negative (the dense half darker); none
-    before the stream has rows or below 16 px"""
-    pytest.importorskip("numpy")
-    import numpy as np
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    boxes = worker(tmp_path, [{"op": "job", "a": [pv]},
-                              {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
-    raw, cal, txt = preview_files(tmp_path, boxes)
-    f = lambda p: {"file": str(p)}
-    rep = worker(tmp_path, [
-        {"op": "printNew", "a": ["generic-neg"]},
-        {"op": "stripPrint", "a": [4795]},
-        {"op": "streamBegin", "a": [f(cal), meta, None, False]},
-        {"op": "streamFeed", "a": [f(raw)]},
-        {"op": "streamEnd"},
-        {"op": "stripPrint", "a": [8000], "out": str(tmp_path / "inv")},
-        {"op": "stripPrint", "a": [8]},
-        {"op": "liveBegin", "a": [f(cal), 666]},
-        {"op": "liveRows", "a": [f(raw), 666], "out": str(tmp_path / "live")},
-        {"op": "stripPrint", "a": [1600]},
-    ])
-    assert rep[1] == {"err": "strip: no preview rows"}
-    d = rep[5]["r"]
-    # never up: every stream row (2 fewer than the raw's: the RGB lines
-    # realigned), px wide
-    assert (d["w"], d["h"], d["rows"]) == (666, 4795, 4795)
-    assert rep[6] == {"err": "display: too small"}
-    s = rep[9]["r"]                            # the screen's: at most 1600
-    assert s["h"] == 1600 and s["rows"] == 4795 and abs(s["w"] - 222) <= 1
-    inv = np.frombuffer((tmp_path / "inv").read_bytes(), "u1") \
-        .reshape(d["h"], d["w"], 4)[..., :3].astype(float).sum(2)
-    live = np.frombuffer((tmp_path / "live").read_bytes(), "u1") \
-        .reshape(4797, 666, 4)[..., :3].astype(float).sum(2)
-    b = boxes[0]                              # x along (rows), y across
-    l0, l1 = int(b["x"]), int(b["x"] + b["w"])
-    c0, c1 = int(b["y"]) + 10, int(b["y"] + b["h"]) - 10
-    q = (l1 - l0) // 4
-    dense = slice(l0 + q // 2, l0 + q)
-    thin = slice(l1 - q, l1 - q // 2)
-    assert inv[dense, c0:c1].mean() > 1.5 * inv[thin, c0:c1].mean()
-    assert live[dense, c0:c1].mean() < live[thin, c0:c1].mean()
-
-
-def test_worker_strip_print_whole_strip(built, tmp_path):
-    """Invert's balance is the whole strip's, not one frame's: a later
-    frame (6) made denser changes how frame 1 prints (with frame 1's own
-    balance it would not); while the stream is half in, the rows so far
-    alone (frame 1 prints as on a strip without the dense frame 6), and
-    measured again as the rest comes"""
-    pytest.importorskip("numpy")
-    import numpy as np
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    boxes = worker(tmp_path, [{"op": "job", "a": [pv]},
-                              {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
-    b1 = next(b for b in boxes if b["n"] == 1)
-    b6 = next(b for b in boxes if b["n"] == 6)
-    row = 666 * 6
-    # the half: past frame 1, before frame 6
-    half = (int(b1["x"] + b1["w"]) + int(b6["x"])) // 2 * row
-    f = lambda p: {"file": str(p)}
-    prints = {}
-    for name, more in (("a", None), ("b", {6: 0.8})):
-        d = tmp_path / name
-        d.mkdir()
-        raw, cal, _ = preview_files(d, boxes, more=more)
-        r = raw.read_bytes()
-        (d / "r0").write_bytes(r[:half])
-        (d / "r1").write_bytes(r[half:])
-        rep = worker(d, [
-            {"op": "printNew", "a": ["generic-neg"]},
-            {"op": "streamBegin", "a": [f(cal), meta, None, False]},
-            {"op": "streamFeed", "a": [f(d / "r0")]},
-            {"op": "stripPrint", "a": [8000], "out": str(d / "half")},
-            {"op": "streamFeed", "a": [f(d / "r1")]},
-            {"op": "streamEnd"},
-            {"op": "stripPrint", "a": [8000], "out": str(d / "full")},
-        ])
-        for k, i in (("half", 3), ("full", 6)):
-            s = rep[i]["r"]
-            im = np.frombuffer((d / k).read_bytes(), "u1") \
-                .reshape(s["h"], s["w"], 4)[..., :3].astype(float)
-            l0, l1 = int(b1["x"]) + 10, int(b1["x"] + b1["w"]) - 10
-            c0, c1 = int(b1["y"]) + 10, int(b1["y"] + b1["h"]) - 10
-            prints[name, k] = im[l0:l1, c0:c1]
-    # the rows so far: frame 6 not in yet, frame 1 the same either way
-    assert np.array_equal(prints["a", "half"], prints["b", "half"])
-    # the whole strip: frame 6's density moves frame 1's print
-    diff = np.abs(prints["a", "full"] - prints["b", "full"]).mean()
-    assert diff > 3, diff
-    # measured again once the rest came: the half's balance not kept
-    moved = max(np.abs(prints[n, "full"] - prints[n, "half"]).mean()
-                for n in "ab")
-    assert moved > 2, moved
-
-
-def test_worker_lens(built, tmp_path):
-    """the box's focus.txt reaches the planner, checked by C"""
-    rep = worker(tmp_path, [
-        {"op": "lens", "a": ["film = 1\nw = 2\n"]},
-        {"op": "lens", "a": ["# fit\nfilm = 1468601.0\nw = 268105.0\n"
-                             "fl = 317836.0\np = 3.4799e-04\n"]},
-    ])
-    assert rep[0] == {"err": "focus file: needs film, w, fl and p"}
-    assert rep[1] == {"r": None}
-
-
-def test_worker_dof95(built, tmp_path):
-    """the depth of field the page shows: ftw_dof95 (libft's law) on the
-    box's lens; jobJson's dof per planned frame at its ppi and bin"""
-    pv = (FIX / "preview.job").read_text()
-    rep = worker(tmp_path, [
-        {"op": "dof95", "a": [6300, 1]},
-        {"op": "dof95", "a": [3150, 2]},
-        {"op": "job", "a": [pv]},
-        {"op": "plan", "a": [[2450, 2450, 3000, 0, 0, 0]]},
-        {"op": "jobJson", "a": [None]},
-        {"op": "lens", "a": [LENS_2P]},
-        {"op": "dof95", "a": [3000, 1]},
-    ])
-    assert rep[0]["r"] == pytest.approx(dof95(6300, 1), abs=1e-9)
-    assert rep[1]["r"] == pytest.approx(dof95(3150, 2), abs=1e-9)
-    assert rep[6]["r"] == pytest.approx(dof95(3000, 1, 2 * LENS_P),
-                                        abs=1e-9)
-    text = rep[3]["r"]["text"]
-    secs = text.split("\n[frame ")[1:]
-    fr = rep[4]["r"]["frames"]
-    for f, s in zip(fr, secs):
-        ppi = float(s.split("\nppi = ")[1].split()[0])
-        b = int(s.split("\nbin = ")[1].split()[0])
-        want = round(dof95(ppi * b, b)) if f["px"] else 0
-        assert f["dof"] == want, (f, ppi, b)
-    assert [f["dof"] > 0 for f in fr] == [True] * 3 + [False] * 3
-
-
-def test_worker_print_file(built, tmp_path):
-    """strip.print through the worker: clicks read and set, the emulsion
-    changed (clicks that fit stay), the file text"""
-    rep = worker(tmp_path, [
-        {"op": "emulsions"},
-        {"op": "printLoad", "a": ["emulsion = generic-neg\n\n[frame 2]\n"
-                                  "cmyd = 3 -2 0 1\n"]},
-        {"op": "printGet", "a": [2]},
-        {"op": "printGet", "a": [5]},
-        {"op": "clicks", "a": [5, [0, 1, 0, -1]]},
-        {"op": "printText"},
-        {"op": "printEmulsion", "a": ["generic-neg"]},
-        {"op": "printEmulsion", "a": ["nope"]},
-        {"op": "clicks", "a": [5, [100, 0, 0, 0]]},
-        {"op": "rotate", "a": [2, 270]},
-        {"op": "rotation", "a": [2]},
-        {"op": "rotation", "a": [7]},
-        {"op": "rotate", "a": [7, 45]},
-        {"op": "printEmulsion", "a": ["generic-bw"]},
-        {"op": "printText"},
-    ])
-    ems = rep[0]["r"]
-    assert {"id", "name", "mode"} <= set(ems[0])
-    assert any(e["id"] == "generic-neg" for e in ems)
-    assert rep[2]["r"] == [3, -2, 0, 1]
-    assert rep[3]["r"] == [0, 0, 0, 0]
-    assert rep[5]["r"] == ("emulsion = generic-neg\n\n[frame 2]\n"
-                           "cmyd = 3 -2 0 1\n\n[frame 5]\ncmyd = 0 1 0 -1\n")
-    assert rep[6]["r"] == 0                   # nothing dropped
-    assert rep[7] == {"err": "not an emulsion"}
-    assert rep[8] == {"err": "cmyd: C 100 is out of range (-99..99)"}
-    # the turn: read and set; it stays when the emulsion drops the clicks
-    assert rep[10]["r"] == 270 and rep[11]["r"] == 0
-    assert rep[12] == {"err": "rotate: 45 is not 0, 90, 180 or 270"}
-    assert rep[13]["r"] == 2                  # both frames' clicks dropped
-    assert rep[14]["r"] == ("emulsion = generic-bw\n\n[frame 2]\n"
-                            "rotate = 270\n")
-
-
-def test_worker_frame_names(built, tmp_path):
-    """a frame's name through the worker: set, read, cleared, refused"""
-    rep = worker(tmp_path, [
-        {"op": "printNew", "a": ["generic-neg"]},
-        {"op": "name", "a": [3]},
-        {"op": "setName", "a": [3, "2026-10-18_a_03"]},
-        {"op": "name", "a": [3]},
-        {"op": "printText"},
-        {"op": "setName", "a": [3, "no way"]},
-        {"op": "setName", "a": [3, ""]},
-        {"op": "printText"},
-    ])
-    assert rep[1]["r"] == ""
-    assert rep[3]["r"] == "2026-10-18_a_03"
-    assert rep[4]["r"] == ("emulsion = generic-neg\n\n[frame 3]\n"
-                           "name = 2026-10-18_a_03\n")
-    assert rep[5] == {"err": "name: 'no way' is not 1..64 of A-Z a-z 0-9 "
-                             ". _ - (not starting with .)"}
-    assert rep[7]["r"] == "emulsion = generic-neg\n"
-
-
-def test_worker_print_state(built, tmp_path):
-    """every frame of strip.print in one call: its number, clicks, turn
-    and name (the page's maps; no per-frame reads)"""
-    rep = worker(tmp_path, [
-        {"op": "printNew", "a": ["generic-neg"]},
-        {"op": "printState"},
-        {"op": "clicks", "a": [3, [2, -1, 0, 4]]},
-        {"op": "rotate", "a": [3, 90]},
-        {"op": "setName", "a": [5, "dog"]},
-        {"op": "printState"},
-    ])
-    assert rep[1]["r"] == []
-    assert rep[5]["r"] == [
-        {"n": 3, "cmyd": [2, -1, 0, 4], "rot": 90, "name": ""},
-        {"n": 5, "cmyd": [0, 0, 0, 0], "rot": 0, "name": "dog"}]
-
-
-def test_worker_resolutions_and_holders(built, tmp_path):
-    """the landing page's choices come from C: MP and the planner's px per
-    ppi (36x24 geometry), Dmax the native engine's from the scanner's
-    dmax.txt (none before it: null), a ppi no bin reaches refused; the
-    holders with their labels"""
-    rep = worker(tmp_path, [
-        {"op": "resolutions", "a": [list(PPIS)]},
-        {"op": "resolutions", "a": [[500]]},
-        {"op": "holders"},
-        {"op": "dmaxLoad", "a": [DMAX_TXT]},
-        {"op": "resolutions", "a": [list(PPIS)]},
-        {"op": "dmaxLoad", "a": ["junk\n"]},
-    ])
-    assert [{k: v for k, v in r.items() if k != "dmax"}
-            for r in rep[0]["r"]] == [
-        {"ppi": 1220, "mp": 2.0, "px": 1729},
-        {"ppi": 1730, "mp": 4.0, "px": 2452},
-        {"ppi": 2450, "mp": 8.0, "px": 3472},
-        {"ppi": 3000, "mp": 12.1, "px": 4252},
-        {"ppi": 3460, "mp": 16.0, "px": 4904},
-        {"ppi": 4000, "mp": 21.4, "px": 5669}]
-    assert rep[0]["r"] == native_resolutions()
-    assert all(r["dmax"] is None for r in rep[0]["r"])
-    table = tmp_path / "dmax.txt"
-    table.write_text(DMAX_TXT)
-    assert rep[4]["r"] == native_resolutions(table)
-    assert all(r["dmax"] is not None for r in rep[4]["r"])
-    assert rep[5] == {"err": "dmax file line 1: expected scale, 2 line "
-                             "counts, 9 numbers and a date"}
-    assert rep[1] == {"err": "500 ppi: out of the optics' range"}
-    assert rep[2]["r"] == [{
-        "name": "24x217", "frames": 6,
-        "label": "Filmchrome 24x36x6 (25.2 x 226.8 mm), 6 frames 35 mm "
-                 "with borders"}]
-
-
 BASE_D = (0.21, 0.40, 0.60)          # an orange mask: D r g b
 
 
@@ -676,262 +96,6 @@ def preview_files(d, boxes, px=666, lines=4797, dark=400.0, white=14000.0,
     (d / "strip.raw.cal").write_bytes(cal.astype("<u2").tobytes())
     (d / "strip.raw.txt").write_text("px=%d\nx=2\nbin=12\n" % px)
     return d / "strip.raw", d / "strip.raw.cal", d / "strip.raw.txt"
-
-
-def test_worker_positive_preview(built, tmp_path):
-    """the preview's own raw printed (no clicks): every frame of the
-    preview's job, its box's size, a positive (the dense half of the
-    negative prints light); the film base from the job or estimated;
-    an emulsion of the other film refused"""
-    pytest.importorskip("numpy")
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    boxes = worker(tmp_path, [{"op": "job", "a": [pv]},
-                              {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
-    raw, cal, txt = preview_files(tmp_path, boxes)
-    based = pv.replace("hf_half_res = no\n", "hf_half_res = no\nfilm_base = "
-                       "%.4f %.4f %.4f\n" % BASE_D)
-    files = [{"file": str(raw)}, {"file": str(cal)}, meta, None]
-    rep = worker(tmp_path, [
-        {"op": "printNew", "a": ["generic-neg"]},
-        {"op": "job", "a": [pv]},
-        {"op": "previewLoad", "a": files},
-        {"op": "previewDisplay", "a": [1, 2000],
-         "out": str(tmp_path / "f1.rgba")},
-        {"op": "previewDisplay", "a": [3, 120]},
-        {"op": "previewDisplay", "a": [9, 120]},
-        {"op": "job", "a": [based]},
-        {"op": "previewLoad", "a": files},
-        {"op": "previewDisplay", "a": [1, 2000],
-         "out": str(tmp_path / "b1.rgba")},
-        {"op": "printNew", "a": ["generic-slide"]},
-        {"op": "previewDisplay", "a": [1, 120]},
-        {"op": "previewLoad", "a": [files[0], files[1], "px=666\nx=2\nbin=6\n",
-                                    None]},
-    ])
-    assert rep[2]["r"] == 6
-    d = rep[3]["r"]
-    b = boxes[0]
-    assert abs(d["w"] - b["w"]) <= 2 and abs(d["h"] - b["h"]) <= 2
-    assert d["w"] > d["h"]                    # along the strip, as shown
-    assert max(rep[4]["r"]["w"], rep[4]["r"]["h"]) == 120
-    assert rep[5] == {"err": "no such frame in the preview"}
-    for name in ("f1.rgba", "b1.rgba"):
-        px = (tmp_path / name).read_bytes()
-        assert len(px) == d["w"] * d["h"] * 4
-        row = d["w"] * 4
-        y = d["h"] // 2
-        line = px[y * row:(y + 1) * row]
-        lum = [sum(line[i:i + 3]) for i in range(0, row, 4)]
-        q = d["w"] // 4
-        dense, thin = sum(lum[q // 2:q]), sum(lum[3 * q:3 * q + q // 2])
-        assert dense > thin * 1.5, name      # a positive: dense prints light
-    assert rep[7]["r"] == 6
-    assert "slide" in rep[10]["err"]
-    assert "standard preview" in rep[11]["err"]
-
-
-def test_worker_preview_print(built, tmp_path):
-    """the review shows a frame as it will print before it is scanned:
-    the preview frame with strip.print's clicks and turn (previewDisplay
-    stays without them); the standard preview's px for the live bar"""
-    pytest.importorskip("numpy")
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    boxes = worker(tmp_path, [{"op": "job", "a": [pv]},
-                              {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
-    raw, cal, txt = preview_files(tmp_path, boxes)
-    files = [{"file": str(raw)}, {"file": str(cal)}, meta, None]
-    rep = worker(tmp_path, [
-        {"op": "printNew", "a": ["generic-neg"]},
-        {"op": "job", "a": [pv]},
-        {"op": "previewLoad", "a": files},
-        {"op": "previewPrint", "a": [1, 300], "out": str(tmp_path / "a")},
-        {"op": "clicks", "a": [1, [0, 0, 0, 6]]},
-        {"op": "previewPrint", "a": [1, 300], "out": str(tmp_path / "b")},
-        {"op": "previewDisplay", "a": [1, 300], "out": str(tmp_path / "c")},
-        {"op": "rotate", "a": [1, 90]},
-        {"op": "previewPrint", "a": [1, 300]},
-        {"op": "previewPx"},
-    ])
-    a, b, c = ((tmp_path / n).read_bytes() for n in "abc")
-    assert a == c                             # no clicks yet: the same
-    assert b != a and sum(b) < sum(a)         # D + 6: a darker print
-    w, h = rep[3]["r"]["w"], rep[3]["r"]["h"]
-    assert (rep[8]["r"]["w"], rep[8]["r"]["h"]) == (h, w)
-    assert rep[9]["r"] == 666
-
-
-def test_worker_stream(built, tmp_path):
-    """the streamed preview through the worker: strip.raw.cal first, then
-    the raw in whole-line chunks as the live bar reads them: each frame as
-    its gap shows (the base job grows, its preview prints), the strip's
-    end; a crop cuts the frame again; the page's job puts its windows
-    back; plans start from the stream's frames"""
-    pytest.importorskip("numpy")
-    pv = (FIX / "preview.job").read_text()
-    meta = "px=666\nx=2\nbin=12\n"
-    boxes = worker(tmp_path, [{"op": "job", "a": [pv]},
-                              {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
-    raw, cal, txt = preview_files(tmp_path, boxes)
-    data, row = raw.read_bytes(), 666 * 6
-    cuts = [0, 1000 * row, 2500 * row, len(data)]
-    for i in range(3):
-        (tmp_path / ("c%d" % i)).write_bytes(data[cuts[i]:cuts[i + 1]])
-    (tmp_path / "odd").write_bytes(data[:row + 3])
-    f = lambda n: {"file": str(tmp_path / n)}
-    moved = pv.replace("window = 80.000 1.600 36.000 24.400",
-                       "window = 81.000 2.000 34.000 23.000")
-    rep = worker(tmp_path, [
-        {"op": "printNew", "a": ["generic-neg"]},
-        {"op": "streamFeed", "a": [f("c0")]},
-        {"op": "streamBegin", "a": [None, meta, None, False]},
-        {"op": "streamBegin", "a": [{"file": str(cal)}, meta, None, False]},
-        {"op": "streamFeed", "a": [f("c0")]},                       # 4
-        {"op": "jobJson", "a": [meta]},
-        {"op": "previewPrint", "a": [1, 200]},
-        {"op": "streamFeed", "a": [f("odd")]},
-        {"op": "streamFeed", "a": [f("c1")]},                       # 8
-        {"op": "streamFeed", "a": [f("c2")]},
-        {"op": "streamEnd"},
-        {"op": "jobJson", "a": [meta]},                             # 11
-        {"op": "previewPrint", "a": [2, 2000]},
-        {"op": "frameBox", "a": [2, [boxes[1]["x"] + 40, boxes[1]["y"] + 10,
-                                     boxes[1]["w"] - 80, boxes[1]["h"] - 20],
-                                 meta]},
-        {"op": "previewPrint", "a": [2, 2000]},                     # 14
-        {"op": "streamWindows", "a": [moved]},
-        {"op": "jobJson", "a": [meta]},
-        {"op": "plan", "a": [[2452, 2452, 2452, 0, 0, 0]]},         # 17
-    ])
-    assert rep[1] == {"err": "stream: not begun"}
-    assert rep[2] == {"err": "stream: no calibration yet"}
-    one = rep[4]["r"]
-    assert [x["n"] for x in one["frames"]] == [1] and not one["grid"]
-    assert [x["n"] for x in rep[5]["r"]["frames"]] == [1]
-    assert rep[6]["r"]["w"] == 200 and rep[6]["r"]["h"] < 200
-    assert rep[7] == {"err": "stream: not whole lines"}
-    got = one["frames"] + rep[8]["r"]["frames"] + rep[9]["r"]["frames"] + \
-        rep[10]["r"]["frames"]
-    fr = rep[11]["r"]["frames"]
-    assert got == fr
-    assert [x["type"] for x in fr] == ["full"] * 5 + ["half"]
-    assert rep[10]["r"]["frames"] == [] and rep[10]["r"]["lines"] == 4795
-    for g, b in zip(fr, boxes):               # the box: padded 0.3 mm
-        assert abs(g["x"] - (b["x"] - 6.2)) < 4 and abs(g["y"] - b["y"]) < 8
-    a, b = rep[12]["r"], rep[14]["r"]
-    assert b["w"] < a["w"] - 70 and b["h"] < a["h"] - 15   # cut again
-    assert rep[15]["r"] == 6                  # every frame's window moved
-    f3 = rep[16]["r"]["frames"][2]
-    assert abs(f3["w"] - 34 / (25.4 / 525)) < 0.2
-    assert rep[17]["r"]["windows"] >= 1
-
-
-def test_worker_stream_grid(built, tmp_path):
-    """frames touching (no gap on the strip): the holder grid cuts them
-    every 36 mm, said ("grid") so the page can tell; flagged low"""
-    pytest.importorskip("numpy")
-    pv = (FIX / "preview.job").read_text()
-    for a, b in (("42.000", "40.000"), ("80.000", "76.000"),
-                 ("118.000", "112.000"), ("156.000", "148.000"),
-                 ("194.000 1.600 20.000", "184.000 1.600 36.000")):
-        pv = pv.replace("window = " + a, "window = " + b)
-    meta = "px=666\nx=2\nbin=12\n"
-    boxes = worker(tmp_path, [{"op": "job", "a": [pv]},
-                              {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
-    raw, cal, txt = preview_files(tmp_path, boxes)
-    rep = worker(tmp_path, [
-        {"op": "streamBegin", "a": [{"file": str(cal)}, meta, None, False]},
-        {"op": "streamFeed", "a": [{"file": str(raw)}]},
-        {"op": "streamEnd"},
-    ])
-    r = rep[1]["r"]
-    assert r["grid"] and rep[2]["r"]["grid"]
-    fr = r["frames"] + rep[2]["r"]["frames"]
-    assert [f["type"] for f in fr] == ["full"] * 6
-    assert [f["low"] for f in fr] == [True] * 5 + [False]
-    for f, b in zip(fr, boxes):
-        assert abs(f["x"] - (b["x"] - 6.2)) < 4
-
-
-def test_worker_tasks_and_sweep(built, tmp_path):
-    """the queue's tasks, a landed window's keys and a sweep's answer
-    through the page's worker (the wasm) are the native engine's
-    (tests/test_ftweb.py pins those)"""
-    pv = (FIX / "preview.job").read_text()
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "plan", "a": [list(SIZES)]},
-        {"op": "focusmapUse", "a": ["24x217-a", 0, 0]},
-        {"op": "tasks", "a": ["webtest", "share"]},
-        {"op": "tasks", "a": ["webtest", "archive"]},
-        {"op": "tasks", "a": ["webtest", "scan"]},
-        {"op": "shareKeys", "a": [[1, 2], 2450]},
-        {"op": "sweepReset"},
-        {"op": "sweepPoint", "a": [-4300, 0.10]},
-        {"op": "sweepPoint", "a": [-2150, 0.20]},
-        {"op": "sweepPoint", "a": [0, 0.30]},
-        {"op": "sweepPoint", "a": [2150, 0.25]},
-        {"op": "sweepPoint", "a": [4300, 0.15]},
-        {"op": "sweepDecide", "a": [5, 1729, 1]},
-    ])
-    run = lambda *a: subprocess.run([str(FTWEB / "ftweb_cli"), *map(str, a)],
-                                    capture_output=True, text=True).stdout
-    job = FIX / "preview.job"
-    assert rep[3]["r"] == json.loads(run("--tasks", job, "webtest", "share",
-                                         "-", "-", "24x217-a", 0, 0,
-                                         *SIZES))
-    assert rep[4]["r"] == json.loads(run("--tasks", job, "webtest",
-                                         "archive", "-", "-", "24x217-a", 0,
-                                         0, *SIZES))
-    assert rep[5] == {"err": "tasks: kind is share or archive"}
-    assert rep[6]["r"] == run("--keys", job, 2450, 1, 2)
-    assert rep[13]["r"] == {"offset": 358, "peak": 358.333, "step": 2150,
-                            "stats": "sharp=-4300:0.1000,-2150:0.2000,"
-                                     "0:0.3000,2150:0.2500,4300:0.1500"}
-
-
-def test_worker_focusmap(built, tmp_path):
-    """the focus map's calls through the page's worker (the wasm) are the
-    native engine's (tests/test_ftweb.py pins those); no holder: no plan"""
-    pv = (FIX / "preview.job").read_text()
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "plan", "a": [list(SIZES)]},
-        {"op": "focusmapLoad", "a": [MAP_A]},                        # 2
-        {"op": "tasks", "a": ["webtest", "share"]},                 # 3
-        {"op": "focusmapUse", "a": ["24x217-a", 1, 0]},
-        {"op": "tasks", "a": ["webtest", "share"]},                 # 5
-        {"op": "focusmapHolders"},                                   # 6
-        {"op": "focusmapSweep", "a": [1750, 34, -410, 20261114]},    # 7
-        {"op": "focusmapCheck", "a": [1750, -261.5, 20261116]},     # 8
-        {"op": "focusCalibration", "a": [1729, 1]},                  # 9
-        {"op": "sweepReset"},
-        {"op": "sweepPoint", "a": [-2770, 0.2]},
-        {"op": "sweepPoint", "a": [-620, 0.3]},
-        {"op": "sweepPoint", "a": [1530, 0.25]},
-        {"op": "checkDecide", "a": [-620, 1729, 1]},                 # 14
-        {"op": "focusmapLoad", "a": ["garbage"]},                    # 15
-    ])
-    m = tmp_path / "focusmap.txt"
-    m.write_text(MAP_A)
-    run = lambda *a: subprocess.run([str(FTWEB / "ftweb_cli"), *map(str, a)],
-                                    capture_output=True, text=True).stdout
-    assert rep[2]["r"] == 2
-    assert rep[3] == {"err": "tasks: no holder picked (the focus map needs "
-                             "it)"}
-    assert rep[5]["r"] == json.loads(run("--tasks", FIX / "preview.job",
-                                         "webtest", "share", "-", m,
-                                         "24x217-a", 1, 0, *SIZES))
-    assert rep[6]["r"] == ["24x217-a"]
-    assert rep[7]["r"] == "24x217-a 1750 34 -410 1 20261114\n"
-    assert rep[8]["r"] == "24x217-a 1750 offset -262 4 20261116\n"
-    # the calibration median counts cells: the sweep's one
-    assert (rep[9]["r"]["bucket"], rep[9]["r"]["cells"]) == (1750, 1)
-    assert rep[14]["r"] == json.loads(run("--check", -620, 1729, 1,
-                                          "-2770=0.2", "-620=0.3",
-                                          "1530=0.25"))
-    assert rep[15] == {"err": "focusmap: the first line is not # focusmap 2"}
 
 
 class Proxy:
@@ -1297,8 +461,8 @@ def parts_of(data):
         if t == 1:
             m = re.search(rb"(?m)^crop=(\d+)", b)
             p = ps[int(m.group(1)) if m else 0] = {
-                "head": b.decode(), "cal": b"", "faul": None, "raw": b"",
-                "lines": 0}
+                "head": b.decode(), "cal": bytearray(), "faul": None,
+                "raw": bytearray(), "lines": 0}
         elif t == 2:
             p["cal"] += b
         elif t == 3:
@@ -1308,6 +472,8 @@ def parts_of(data):
             p["lines"] += 1
         elif t == 5:
             end = True
+    for p in ps.values():
+        p["cal"], p["raw"] = bytes(p["cal"]), bytes(p["raw"])
     return ps, end
 
 
@@ -1327,9 +493,9 @@ def crop_bytes(n, amp, at=0):
     return v.astype("<u2").tobytes()
 
 
-# the preview's data paced: each MB of its stream waits this long (the
-# fake scanner scans it in a moment; the page pulls it as the box's Wi-Fi
-# would)
+# the preview's data paced, for the tests that act while it streams:
+# each MB of its stream waits this long (the fake scanner scans it in a
+# moment; the page pulls it as the box's Wi-Fi would). Else unpaced
 PACE = 0.3
 # a focus crop's amplitude by its number: the first sweep (5 crops)
 # rising to its end, the follow-up (crops 6, 7) peaking at 6 between two
@@ -1359,17 +525,17 @@ def is_window(px, head):
         bool(WINNAME.match(t["name"]))
 
 
-def page_rule(rule, hold, crops):
-    """a test's own rule, then a data stream's records: the preview
-    paced, a focus crop held while the hold file exists and (crops) given
-    its known peak"""
+def page_rule(rule, hold, crops, pace):
+    """a test's own rule, then a data stream's records: the preview paced
+    (pace s a MB; 0: as fast as the page takes it), a focus crop held
+    while the hold file exists and (crops) given its known peak"""
     def r(px, head):
         a = rule(px, head) if rule else None
         if a is not None and any(w == "status" for w, _ in a):
             return a
         if DATA.match(head):
             t = data_of(px, head) or {}
-            r0 = {"pace": PACE if t.get("kind") == "preview" else 0,
+            r0 = {"pace": pace if t.get("kind") == "preview" else 0,
                   "hold": hold, "amp": AMP if crops else None,
                   "seen": px.crops}
             own = [v for w, v in a or [] if w == "recs"]
@@ -1379,20 +545,92 @@ def page_rule(rule, hold, crops):
     return r
 
 
+class Driver:
+    """page_e2e.mjs as a driver: one Chromium for the module, a run per
+    JSON line (each in a fresh browser context), its answer a line"""
+
+    def __init__(self, tmp):
+        self.err = open(tmp / "driver.err", "w+")
+        self.p = subprocess.Popen(
+            [NODE, "--no-warnings", str(FIX / "page_e2e.mjs"), CHROME],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err,
+            text=True)
+        self.lines = queue.Queue()
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.p.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def run(self, cmd, timeout=600):
+        """one run's answer: {"out": ...} or {"err": ...}; None when the
+        driver died or hung (then it is gone: the next run starts one)"""
+        self.p.stdin.write(json.dumps(cmd) + "\n")
+        self.p.stdin.flush()
+        try:
+            line = self.lines.get(timeout=timeout)
+        except queue.Empty:
+            line = None
+        return json.loads(line) if line else None
+
+    def stderr(self):
+        self.err.seek(0)
+        return self.err.read()
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        for stop in (lambda: None, self.p.terminate, self.p.kill):
+            stop()
+            try:
+                self.p.wait(10)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+        self.err.close()
+
+
+# the module's: the driver (started at the first run) and the synthetic
+# preview's raw (made once)
+SESSION = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def page_session(tmp_path_factory):
+    SESSION["tmp"] = tmp_path_factory.mktemp("page")
+    yield
+    if SESSION.get("driver"):
+        SESSION.pop("driver").close()
+    SESSION.clear()
+
+
+def preview_raw():
+    """the synthetic preview of the preview job's frames (the fake
+    scanner's dark 300 and white 5000), made once"""
+    if "raw" not in SESSION:
+        pytest.importorskip("numpy")
+        tmp = SESSION["tmp"]
+        meta = "px=666\nx=2\nbin=12\n"
+        boxes = worker(tmp, [
+            {"op": "job", "a": [(FIX / "preview.job").read_text()]},
+            {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
+        (tmp / "pv").mkdir()
+        SESSION["raw"] = preview_files(tmp / "pv", boxes, dark=300.0,
+                                       white=5000.0)[0]
+    return SESSION["raw"]
+
+
 def run_page(built, tmp_path, mode, rule=None, crops=True, env=None,
-             args=(), dav_url=""):
+             args=(), pace=0):
     """the page in Chromium (page_e2e.mjs, mode) against ftwebd_fake,
     whose scans read the synthetic preview's raw (FTIO_FAKE_IMAGE), through
-    the proxy: rule first, then the pacing and (crops) the focus crops'
-    peak; dav_url goes to the mode as the fake DAV's URL"""
-    pytest.importorskip("numpy")
-    meta = "px=666\nx=2\nbin=12\n"
-    boxes = worker(tmp_path, [
-        {"op": "job", "a": [(FIX / "preview.job").read_text()]},
-        {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
-    (tmp_path / "pv").mkdir()
-    raw, _, _ = preview_files(tmp_path / "pv", boxes, dark=300.0,
-                              white=5000.0)
+    the proxy: rule first, then the pacing (pace s a MB of the preview:
+    only where a test needs it still streaming) and (crops) the focus
+    crops' peak"""
+    raw = preview_raw()
     box = tmp_path / "box"
     box.mkdir()
     dl = tmp_path / "dl"
@@ -1401,19 +639,24 @@ def run_page(built, tmp_path, mode, rule=None, crops=True, env=None,
     srv = Server(ROOT / "sancho" / "server" / "ftwebd_fake", box,
                  env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw)),
                  alive_ms=30000, args=args)
-    px = Proxy(srv.port, page_rule(rule, hold, crops))
+    px = Proxy(srv.port, page_rule(rule, hold, crops, pace))
+    if "driver" not in SESSION:
+        SESSION["driver"] = Driver(SESSION["tmp"])
+    drv = SESSION["driver"]
     try:
-        r = subprocess.run([NODE, "--no-warnings", str(FIX / "page_e2e.mjs"),
-                            CHROME, "http://127.0.0.1:%d/" % px.port,
-                            str(dl), mode, str(hold), dav_url],
-                           capture_output=True, text=True, timeout=600)
+        r = drv.run({"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
+                     "mode": mode, "hold": str(hold)})
     finally:
         px.close()
         hold.unlink(missing_ok=True)
         srv.close()
-    assert r.returncode == 0, "HEADS " + "\n".join(h for h in px.heads if "ack" not in h)[-3000:] + r.stderr[-3000:] + "\n---\n" + \
-        srv.output()[-1500:]
-    out = json.loads(r.stdout)
+    if r is None:
+        SESSION.pop("driver").close()
+    assert r and "out" in r, "HEADS " + "\n".join(
+        h for h in px.heads if "ack" not in h)[-3000:] + "\n" + \
+        (r["err"] if r else "driver gone: " + drv.stderr()[-3000:]) + \
+        "\n---\n" + srv.output()[-1500:]
+    out = r["out"]
     out["cut"] = px.cut
     out["heads"] = px.heads
     out["crops"] = px.crops
@@ -1440,10 +683,20 @@ def ledger_line(ledger, name):
 needs_chrome = pytest.mark.skipif(CHROME is None, reason="needs Chromium")
 
 
+def broken(px, head):
+    """the first window's first data GET (its stream from 0) cut after
+    3 MB, the next (the resume) dropped unanswered; the rest through"""
+    if not is_window(px, head):
+        return None
+    px.n = getattr(px, "n", 0) + 1
+    n = {1: 3 << 20, 2: 0}.get(px.n)
+    return None if n is None else [("cut", n)]
+
+
 @pytest.fixture(scope="module")
 def full(built, tmp_path_factory):
     tmp = tmp_path_factory.mktemp("full")
-    return (tmp,) + run_page(built, tmp, "full")
+    return (tmp,) + run_page(built, tmp, "full", pace=PACE)
 
 
 @needs_chrome
@@ -1506,23 +759,13 @@ def test_page_answers_a_sweep(full):
     assert 7 in ps and 8 not in ps
 
 
-def broken(px, head):
-    """the first window's first data GET (its stream from 0) cut after
-    3 MB, the next (the resume) dropped unanswered; the rest through"""
-    if not is_window(px, head):
-        return None
-    px.n = getattr(px, "n", 0) + 1
-    n = {1: 3 << 20, 2: 0}.get(px.n)
-    return None if n is None else [("cut", n)]
-
-
 @needs_chrome
 def test_page_resumes_a_broken_transfer(built, tmp_path):
     """the box's Wi-Fi breaks while the page pulls a window (hundreds
     of MB at ~100 KB/s on the box): the page goes on from the records it
     has (GET from its count, none twice), and its prints are the CLI's as
     before"""
-    out, box, _ = run_page(built, tmp_path, "full", broken)
+    out, box, _ = run_page(built, tmp_path, "full", broken, pace=PACE)
     assert [n for _, n in out["cut"]] == [3 << 20, 0]
     wid = str(sorted(t["id"] for t in out["tasks"])[0])
     gets = [h for h in out["heads"] if DATA.match(h) and
@@ -1539,7 +782,7 @@ def test_page_stream_replays(built, tmp_path):
     its decision and click re-attached by number; the preview's end: six
     frames, strip.job the page's, strip.preview.job the stream's (none
     before the end)"""
-    out, box, _ = run_page(built, tmp_path, "replay")
+    out, box, _ = run_page(built, tmp_path, "replay", pace=PACE)
     assert out["mid"]["open"] and out["mid"]["frames"] < 6
     # the reload went on from the records it held (OPFS), none twice
     rs = check_stream_once(out, "pvRecs", out["pvId"])
@@ -1601,18 +844,13 @@ def test_page_acks_sent(reopened):
     assert len(acks) > 1
 
 
-def no_pace(px, head):
-    """the preview's data as fast as the page takes it"""
-    return [("recs", {"pace": 0})] if is_preview(px, head) else None
-
-
 @needs_chrome
-def test_page_socket_keeps_the_scanner_going(built, tmp_path):
-    """the preview's records over the data socket, each acked once
-    written: the scanner hardly waits for the page (the stall log: no
-    wait of 250 ms or more; the HTTPS acks gave 132 of 100-400 ms on
-    the box)"""
-    out, box, _ = run_page(built, tmp_path, "reopen", no_pace)
+def test_page_socket_keeps_the_scanner_going(reopened):
+    """the preview's records over the data socket (unpaced: as fast as
+    the page takes them), each acked once written: the scanner hardly
+    waits for the page (the stall log: no wait of 250 ms or more; the
+    HTTPS acks gave 132 of 100-400 ms on the box)"""
+    out, box, _ = reopened
     check_stream_once(out, "pvRecs", out["pvId"])
     log = (box / "ftwebd.out").read_text(errors="replace")
     m = re.search(r"read 4795 x \d+ B\n(?:.*\n)*?data: scanner waited for "
@@ -1714,7 +952,7 @@ def test_page_preview_again(built, tmp_path):
     """Preview again after a preview that ended: the ended task, which
     still holds the name, is dropped first (DELETE frees it), then a
     second preview runs and the page streams it"""
-    out, box, _ = run_page(built, tmp_path, "again")
+    out, box, _ = run_page(built, tmp_path, "again", pace=PACE)
     assert len(out["first"]) == 1
     assert "exists" not in out["said"], out["said"]
     assert out["midOpen"]
@@ -1760,7 +998,9 @@ def test_page_live_bar(built, tmp_path):
     d = out["during"]
     assert d["open"] and d["n"] > 0, d
     assert d["lit"] > 0.9 * d["px"], d        # drawn, not black
-    assert d["w"] == out["lines"] == 4795 and d["h"] == 666, d
+    # the header's lines: 4795, or 5453 with the holder barcode's lead
+    # (the 4795 kept are test_page_stream_replays')
+    assert d["w"] == out["lines"] in (4795, 5453) and d["h"] == 666, d
     assert out["invDuring"] is False          # while it streams
     v = out["invLive"]
     assert v["open"] and v["pressed"] == "true", v
@@ -2023,7 +1263,9 @@ def check_end_to_end(tmp_path, out, box):
     assert out["holder"].startswith("Autodetect")
     assert out["recent"] == "coming soon"
     assert re.fullmatch(r"[0-9a-f]{32}", out["token"])
-    assert re.match(r"type = quick\nppi = 1220\nholder = 24x217\n"
+    # read while the preview streams: the holder still auto (strip.scan
+    # gets the one the barcode names after the kept preview)
+    assert re.match(r"type = quick\nppi = 1220\nholder = (auto|24x217)\n"
                     r"emulsion = generic-neg\ncreated = ", out["scanFile"])
     # the streamed preview: frame 1 shown and confirmed while it came, the
     # same frame (locked) at its end; strip.preview.job the page's PUT of
@@ -2325,142 +1567,25 @@ def test_page_check_around_the_nearest_bucket(built, tmp_path):
 
 @needs_chrome
 def test_page_output_rows(built, tmp_path):
-    """one row per mode, no default: SCAN follows the shown row, a
-    cancel changes nothing, a re-pick wins, a new tab starts empty, a
-    viewer sees the note; a resume=none connection cannot take the live
-    JPEG (SCAN off, said); without the folder API (iOS, Firefox) the row
-    is connections only and there is no share sheet (spec 9, 10, 17)"""
-    dav = Dav("none", auth=("u", "p"))
-    try:
-        out, _, _ = run_page(built, tmp_path, "outrows", dav_url=dav.url)
-    finally:
-        dav.close()
+    """the quick row, no default: SCAN follows its choice, a
+    cancel changes nothing, a re-pick wins, a new tab starts empty (a
+    viewer); without the folder API (iOS, Firefox) there is no output,
+    said, and no share sheet (spec 9, 10)"""
+    out, _, _ = run_page(built, tmp_path, "outrows")
     assert out["rows"]["scan"] is True
     assert out["rows"]["quick"] == "no folder chosen"
     assert out["cancel"] == {"say": "output folder: cancelled", "off": True, "q": None}
     assert out["chosen"] == {"say": "folder: out", "picked": 1}
     assert out["repick"] == {"say": "folder: out2", "picked": 2}
-    assert out["archive"]["quickHidden"] is True and out["archive"]["archHidden"] is False
-    assert out["archive"]["off"] is True and out["archive"]["q"] == "folder"
-    assert "no connections" in out["archive"]["say"]
     assert out["back"] == {"say": "folder: out2", "off": False}
-    assert out["reset"]["q"] is None and out["reset"]["a"] is None
+    assert out["reset"]["q"] is None
     assert out["reset"]["off"] is True and out["reset"]["viewer"] is True
-    # resume=none: tested, chosen, and SCAN still off with the reason
-    assert out["none"]["resume"] == "none"
-    assert out["none"]["off"] is True and out["none"]["ready"] is False
-    assert "this connection can't take partial uploads; choose another" in \
-        out["none"]["say"], out["none"]["say"]
-    # no folder API: connections only, SCAN off until one is chosen; the
-    # share sheet is gone from the page
+    # no folder API (iOS, Firefox): said, SCAN off, no picker, no share
+    # sheet
     nd = out["noDir"]
-    assert nd["say"].startswith("choose a connection"), nd["say"]
+    assert "no folder write API" in nd["say"], nd["say"]
     assert nd["off"] is True and nd["btn"] is True and nd["q"] == ""
-    assert nd["options"] == ["choose a connection…", "One"]
-    assert not any("share" in o.lower() for o in nd["options"])
     assert nd["sheet"] == "undefined/undefined"
-
-
-@needs_chrome
-def test_page_connections_panel(built, tmp_path):
-    """Setup's connection list against webdav_fake.py via /api/connections:
-    create (id from the name, write-only password), Test, edit keeps the
-    id, Clear, the Output select, 409s, a reload keeps the list visible
-    (the 2026-11-15 bug), a viewer sees the note, delete empties it."""
-    dav = Dav("content-range", auth=("u", "Pw-7f3k9q"))
-    try:
-        out, box, _ = run_page(built, tmp_path, "conns", dav_url=dav.url)
-    finally:
-        dav.close()
-    # no connections: the empty note is shown and the form is usable
-    assert out["empty"] is False and "No connections" in out["emptyText"]
-    # v4 inputs: 4px borders from the stylesheet, no inline style=
-    assert out["inputs"] == [["4px", False]] * 4, out["inputs"]
-    assert out["bad"] == \
-        "url: http(s)://host[:port]/path, printable, no spaces"
-    assert "conn=home-nas\n" in out["saved"]["get"]
-    assert "password=set\n" in out["saved"]["get"]
-    assert "resume=untested\n" in out["saved"]["get"]
-    assert out["tested"].startswith("tested: content-range"), out["tested"]
-    assert "resume=content-range\n" in out["testedGet"]
-    assert "password=set\n" in out["testedGet"]
-    # the password field is blank after Save and Test; the password is in
-    # no localStorage value, DOM text or markup, or status line
-    for leak in (out["leakSave"], out["leakTest"]):
-        assert leak == {"pass": "", "ls": False, "dom": False,
-                        "say": False}, leak
-    assert "conn=home-nas\n" in out["edited"]
-    assert "name=Home NAS 2\n" in out["edited"]
-    assert "password=set\n" in out["edited"]
-    assert "password=unset\n" in out["cleared"]
-    assert ["home-nas", "Home NAS 2"] in out["select"]
-    assert out["oa"] == "home-nas"
-    assert out["busySave"] == "busy: a job is in progress"
-    assert out["busyTest"] == "busy: a job is in progress"
-    assert out["busyDelete"] == "busy: a job is in progress"
-    # the regression: after a reload the list still shows the connection
-    assert out["reload"]["name"] == "Home NAS 2"
-    assert out["reload"]["emptyHidden"] is True
-    assert out["reload"]["stateHidden"] is True
-    # a second tab (a viewer) is the note, not an empty form
-    assert out["viewer"]["note"].startswith("Not the controller")
-    assert out["viewer"]["listHidden"] is True
-    assert out["viewer"]["formHidden"] is True
-    assert out["deleted"] is True
-    assert out["oaCleared"] is True
-    assert out["archScanOff"] is True
-    # the store on Sancho: 0600, and the password is not in the file
-    store = box / "connections.txt"
-    if store.exists():
-        assert store.stat().st_mode & 0o777 == 0o600
-        assert "Pw-7f3k9q" not in store.read_text()
-
-
-def make_cert(tmp_path, san, name="cert"):
-    """a self-signed cert/key pair for san ("IP:127.0.0.1", ...); the same
-    helper as tests/test_archive.py:169-179"""
-    if shutil.which("openssl") is None:
-        pytest.skip("no openssl to make a certificate")
-    cert, key = tmp_path / (name + ".pem"), tmp_path / (name + ".key")
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
-                    "-nodes", "-days", "1", "-subj", "/CN=sancho-test",
-                    "-addext", "subjectAltName=" + san,
-                    "-keyout", str(key), "-out", str(cert)],
-                   check=True, capture_output=True)
-    return cert, key
-
-
-@needs_chrome
-def test_page_output_cloud_over_https(built, tmp_path):
-    """https with the cert in --ca-file: the probe's dialect is stored and
-    the panel notes the pinned CA (output spec 4)."""
-    cert, key = make_cert(tmp_path, "IP:127.0.0.1")
-    dav = Dav("content-range", cert=(str(cert), str(key)))
-    d = tmp_path / "ok"
-    d.mkdir()
-    try:
-        out, _, _ = run_page(built, d, "outtls",
-                             args=("--ca-file", cert), dav_url=dav.url)
-    finally:
-        dav.close()
-    assert out["said"].startswith("tested: content-range"), out["said"]
-    assert "pinned CA" in out["note"], out["note"]
-
-
-@needs_chrome
-def test_page_target_tls_failure_is_said(built, tmp_path):
-    """a self-signed cert that --ca-file does not hold: the panel says the
-    probe's TLS reason and names the pinned CA."""
-    cert, key = make_cert(tmp_path, "IP:127.0.0.1")
-    dav = Dav("content-range", cert=(str(cert), str(key)))
-    d = tmp_path / "bad"
-    d.mkdir()
-    try:
-        out, _, _ = run_page(built, d, "outtls", dav_url=dav.url)
-    finally:
-        dav.close()
-    assert out["said"].startswith("target: TLS: "), out["said"]
-    assert "--ca-file" in out["said"]
 
 
 def late_window_end(px, head):
@@ -2550,102 +1675,9 @@ def test_page_folder_writer(built, tmp_path):
     assert list(dl.iterdir()) == []
 
 
-@needs_chrome
-def test_page_quick_to_connection(built, tmp_path):
-    """quick scan to a connection (decisions 16, 17): frame 1's JPEG
-    relayed through POST /api/connections/{id}/upload to webdav_fake.py
-    while its window scans (segments during the scan, size= on the last
-    only), a valid JPEG with EXIF Orientation and its .jpg.txt; the
-    review's Write then writes _2 in segments, byte for byte, a 502
-    retried on the same offset; a second write gets _3; a retry's Cancel
-    ends it with nothing more written."""
-    dav = Dav("content-range", auth=("u", "p"))
-    try:
-        out, _, dl = run_page(built, tmp_path, "quickconn",
-                              rule=late_window_end, dav_url=dav.url)
-        files = {k: bytes(v) for k, v in dav.files.items()}
-    finally:
-        dav.close()
-    base = out["strip"] + "_frame01"
-    assert out["say"].startswith("connection: Home · "), out["say"]
-    # the live JPEG: its segments sent while the window's data came
-    assert out["live"]["said"] == "wrote %s.jpg to Home" % base
-    up = [u for u in out["live"]["up"] if "name=%s.jpg&" % base in u[0]
-          or "name=%s.jpg&" % base.replace(" ", "%20") in u[0]]
-    assert len(up) > 2, out["live"]["up"][:4]
-    assert sum(1 for u in up if u[1]) > 1, up
-    assert all("size=" not in u[0] for u in up[:-1]), up
-    assert "size=" in up[-1][0] and "offset=0" in up[0][0]
-    live = files["/dav/%s.jpg" % base]
-    check_live_jpeg(live)
-    assert b"cmyd=" in files["/dav/%s.jpg.txt" % base]
-    # the Write after it
-    assert out["first"]["said"] == \
-        "wrote %s_2.jpg and %s_2.jpg.txt to Home" % (base, base)
-    assert out["second"]["said"] == \
-        "wrote %s_3.jpg and %s_3.jpg.txt to Home" % (base, base)
-    want = {"/dav/%s%s" % (base, x)
-            for x in (".jpg", ".jpg.txt", "_2.jpg", "_2.jpg.txt", "_3.jpg",
-                      "_3.jpg.txt")}
-    assert set(f for f in files if not f.endswith(".sancho-probe")) == want
-    jpg = files["/dav/%s_2.jpg" % base]
-    assert jpg[:2] == b"\xff\xd8" and jpg[-2:] == b"\xff\xd9"
-    assert len(jpg) > 1024        # more than one segment
-    assert files["/dav/%s_3.jpg" % base] == jpg
-    assert jpg != live
-    assert b"cmyd=" in files["/dav/%s_2.jpg.txt" % base]
-    # the second request (502 once) sent again at the same offset
-    up = out["first"]["up"]
-    assert up[1] == up[2] and "offset=1024" in up[1], up[:3]
-    assert "exact=1" in up[-1] and ".jpg.txt" in up[-1]
-    assert "retry 1/1" in out["retry"], out["retry"]
-    assert "upload cancelled" in out["cancel"]["said"]
-    assert out["cancel"]["hidden"] is True and out["cancel"]["dl"] is False
-    assert list(dl.iterdir()) == []
-
-
-@needs_chrome
-def test_page_quick_to_tus(built, tmp_path):
-    """quick scan to a resume=tus connection (decision 18, as OpenCloud):
-    the Test finds tus; frame 1's JPEG lands during the scan, created
-    with its size (POST to the collection, the upload URL under /data/,
-    outside the WebDAV path), PATCHed in segments that carry the upload
-    URL, then its .jpg.txt"""
-    dav = Dav("tus", auth=("u", "p"))
-    try:
-        out, _, _ = run_page(built, tmp_path, "quicktus",
-                             rule=late_window_end, dav_url=dav.url)
-        files = {k: bytes(v) for k, v in dav.files.items()}
-        reqs = list(dav.requests)
-        ups = dict(dav.uploads)
-    finally:
-        dav.close()
-    base = out["strip"] + "_frame01"
-    assert out["test"] == {"ok": True, "resume": "tus"}, out["test"]
-    assert "· tus" in out["say"], out["say"]
-    assert out["live"]["said"] == "wrote %s.jpg to Cloud" % base
-    up = [u for u in out["live"]["up"] if "name=%s.jpg&" % base in u[0]]
-    # several segments, all while the window's data still came; size= on
-    # every one, the upload URL on all but the first
-    assert len(up) > 2, out["live"]["up"][:4]
-    assert all(u[1] for u in up), up
-    assert all("size=" in u[0] for u in up), up
-    assert "upload=" not in up[0][0]
-    assert all("upload=http%3A%2F%2F127.0.0.1%3A" in u[0] and
-               "%2Fdata%2F" in u[0] for u in up[1:]), up
-    live = files["/dav/%s.jpg" % base]
-    check_live_jpeg(live)
-    assert b"cmyd=" in files["/dav/%s.jpg.txt" % base]
-    assert [m for m, p in reqs if m == "POST"] == ["POST", "POST"]
-    assert any(m == "PATCH" and p.startswith("/data/") for m, p in reqs)
-    assert not any(m == "PUT" and "frame01" in p for m, p in reqs)
-    assert sorted(u[0] for u in ups.values()) == \
-        ["/dav/%s.jpg" % base, "/dav/%s.jpg.txt" % base]
-
-
 def paced_window(px, head):
     """a window's data slow (the box's Wi-Fi): Stop lands mid-frame"""
-    return [("recs", {"pace": 1.5})] if is_window(px, head) else None
+    return [("recs", {"pace": 0.5})] if is_window(px, head) else None
 
 
 @needs_chrome
@@ -2661,32 +1693,6 @@ def test_page_live_stop_leaves_no_file(built, tmp_path):
     assert st["files"] == {}, st["files"]
     assert st["aborts"] >= 1
     assert all(t[1] != "done" for t in st["tasks"]), st["tasks"]
-    assert list(dl.iterdir()) == []
-
-
-@needs_chrome
-def test_page_quick_stall_bounded(built, tmp_path):
-    """a connection's segment in its retry waits (decision 17): the
-    window's lines coming meanwhile wait in its part, not as copies on
-    the write chain (one drain, the lines behind it counted); the file
-    completes after the stall, whole"""
-    dav = Dav("content-range", auth=("u", "p"))
-    try:
-        out, _, dl = run_page(built, tmp_path, "qsstall",
-                              rule=paced_window, dav_url=dav.url)
-        files = {k: bytes(v) for k, v in dav.files.items()}
-    finally:
-        dav.close()
-    base = out["strip"] + "_frame01"
-    sm = out["samples"]
-    assert sm, out
-    assert max(x["jobs"] for x in sm) <= 2, sm
-    # lines came during the stall while the feed waited
-    assert sm[-1]["got"] > sm[0]["got"], (sm[0], sm[-1])
-    assert max(x["got"] - x["fed"] for x in sm) > 0, sm
-    assert out["said"] == "wrote %s.jpg to Home" % base, out["said"]
-    check_live_jpeg(files["/dav/%s.jpg" % base])
-    assert b"cmyd=" in files["/dav/%s.jpg.txt" % base]
     assert list(dl.iterdir()) == []
 
 
@@ -2769,221 +1775,6 @@ def test_page_in_scan_watch(full):
     assert re.fullmatch(r"focus watch \(advisory, untuned\): 2 windows "
                         r"watched, (none soft|soft: .+)", out["fadv"]), \
         out["fadv"]
-
-
-MAP_ARC = ("# focusmap 1\n"
-           "24x217-a 6300 1 -300 1 20261114\n"
-           "24x217-a 6300 2 -320 1 20261114\n")
-
-
-def test_worker_archive_builder(built, tmp_path):
-    """the archive builder (archive spec decisions 2, 3, 7; What the page
-    posts): the missing 6300 blocks under the frames with their sweeps and
-    the estimate; then one task per frame at the film's ppi/bin, its
-    window the frame + 1 mm (clamped), the median offset of its blocks,
-    names 01.., the last one home, a frame with no cell left out"""
-    pv = (FIX / "preview.job").read_text()
-    rep = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "planLoad", "a": [pv]},                               # 1
-        {"op": "focusmapLoad", "a": [MAP_ARC]},                      # 2
-        {"op": "focusmapUse", "a": ["24x217-a", 0, 1]},              # 3
-        {"op": "archiveSweeps", "a": ["webtest", "bw", None]},       # 4
-        {"op": "archiveSweeps", "a": ["webtest", "colour", None]},   # 5
-        {"op": "archiveTasks", "a": ["webtest", "bw", "home", None]},  # 6
-        {"op": "archiveTasks", "a": ["webtest", "colour", "home",
-                                     [1]]},                          # 7
-        {"op": "archiveSweeps", "a": ["webtest", "sepia", None]},    # 8
-        {"op": "archiveTasks", "a": ["webtest", "bw", "Home", None]},  # 9
-        # (an invalid id: "cloud" is a legal id, so it would post)
-    ])
-    assert all("r" in x for x in rep[:8]), rep
-    bw, colour = rep[4]["r"], rep[5]["r"]
-    assert (bw["ppi"], bw["bin"], bw["bucket"]) == (6300, 1, 6300)
-    assert (colour["ppi"], colour["bin"], colour["bucket"]) == (3150, 2, 6300)
-    # 10 mm blocks (gap 7): area a covers map cells 2a, 2a + 1; areas 0
-    # (cell 1) and 1 (cell 2) are measured, so not swept
-    areas = [s["area"] for s in bw["sweeps"]]
-    assert 0 not in areas and 1 not in areas
-    assert areas == sorted(set(areas))                  # once each
-    assert all(s["block"] // 2 == s["area"] for s in bw["sweeps"])
-    # at most one sweep per 10 mm of the 217 mm holder (5 mm: 44)
-    assert 0 < len(areas) <= 22
-    # frame 1 (along 4..40, across 1.6 + 24.4): area 2's band is the
-    # middle of 20..30 (y 24.5), its cell block 5
-    first = bw["sweeps"][0]
-    assert (first["area"], first["block"], first["frame"]) == (2, 5, 1)
-    s0 = first["task"]
-    assert s0["kind"] == "focus" and s0["then"] == "wait"
-    assert s0["name"] == "b005" and s0["frames"] == [1]
-    assert s0["window"] == {"x": 1600, "y": 24500, "w": 24400, "h": 1000,
-                            "ppi": 6300, "bin": 1}
-    assert s0["focus"]["crop"] == {"x": 1600, "y": 24500, "w": 24400,
-                                   "h": 1000}
-    assert len(s0["focus"]["sweep"]) == 5
-    assert first["step"] > 0
-    assert s0["focus"]["sweep"] == [k * first["step"] for k in
-                                    (-2, -1, 0, 1, 2)]
-    # the estimate: ft_estimate_scan_seconds x 5 crops per sweep
-    assert bw["sweep_s"] > len(areas) * 5 * 50
-    assert colour["sweep_s"] < bw["sweep_s"]
-    assert colour["scan_s"] < bw["scan_s"]
-    tasks = rep[6]["r"]["tasks"]
-    names = [t["task"]["name"] for t in tasks]
-    assert names == sorted(names) and names[0] == "01"
-    assert all(t["task"]["then"] == "wait" for t in tasks[:-1])
-    assert tasks[-1]["task"]["then"] == "home"
-    t1 = tasks[0]["task"]
-    assert t1["kind"] == "archive" and t1["dir"] == "webtest"
-    assert t1["strip"] == "webtest" and t1["frames"] == [1]
-    assert t1["focus"] == {"offset": -310}              # 2 cells: their mean
-    assert tasks[0]["cells"] == 2
-    # frame 1 + 1 mm a side: y 3, 38 mm; across clamped to what the CCD
-    # reaches at 6300 (0.801 mm on, 1 um inside): x 0.803, to 27 mm
-    assert t1["window"] == {"x": 803, "y": 3000, "w": 26197, "h": 38000,
-                            "ppi": 6300, "bin": 1}
-    assert t1["note"] == "frame=1 tilt=0.000"
-    assert t1["conn"] == "home" and "out" not in t1
-    # frames without a measured block: not posted, said
-    nones = rep[6]["r"]["none"]
-    assert nones and {n["why"] for n in nones} == {"no focus cell under it"}
-    assert 1 not in [n["frame"] for n in nones]
-    t7 = rep[7]["r"]["tasks"]
-    assert [t["task"]["name"] for t in t7] == ["01"]
-    assert t7[0]["task"]["conn"] == "home" and "out" not in t7[0]["task"]
-    assert t7[0]["task"]["then"] == "home"
-    assert t7[0]["task"]["window"]["bin"] == 2
-    assert t7[0]["task"]["window"]["ppi"] == 3150
-    assert rep[7]["r"]["none"] == []
-    assert rep[8] == {"err": "archive: film is bw or colour"}
-    assert rep[9] == {"err": "archive: connection id"}
-    # one measured cell under frame 1: its offset is that cell
-    one = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "planLoad", "a": [pv]},
-        {"op": "focusmapLoad", "a": [MAP_ARC.splitlines()[0] + "\n" +
-                                     MAP_ARC.splitlines()[1] + "\n"]},
-        {"op": "focusmapUse", "a": ["24x217-a", 0, 1]},
-        {"op": "archiveTasks", "a": ["webtest", "bw", "home", [1]]},
-        {"op": "archiveSweeps", "a": ["webtest", "bw", [1]]}])
-    assert one[4]["r"]["tasks"][0]["task"]["focus"] == {"offset": -300}
-    assert one[4]["r"]["tasks"][0]["cells"] == 1
-    # area 0 measured by cell 1 alone: frame 1 sweeps areas 1..3
-    assert [s["area"] for s in one[5]["r"]["sweeps"]] == [1, 2, 3]
-    # no holder picked: refused
-    none = worker(tmp_path, [
-        {"op": "job", "a": [pv]},
-        {"op": "planLoad", "a": [pv]},
-        {"op": "archiveTasks", "a": ["webtest", "bw", "home", None]}])
-    assert none[2] == {"err": "archive: no holder picked"}
-
-
-def test_page_archive_landing(built, tmp_path):
-    """the archive card: the film toggle instead of #res, preset by the
-    emulsion, a hand pick sticks; no connection means SCAN is off, and a
-    tested one turns it on; SCAN makes an archive strip"""
-    dav = Dav("content-range")
-    try:
-        out, box, _ = run_page(built, tmp_path, "arcland", dav_url=dav.url)
-    finally:
-        dav.close()
-    assert out["noConn"] is True
-    assert out["resHidden"] is True and out["film"] is True
-    assert set(out["presets"].values()) <= {"bw", "colour"}
-    assert out["presets"].get("bw") == "bw"
-    assert out["presets"].get("negative") == "colour"
-    assert out["picked"] == "colour" and out["scanOk"] is True
-    assert "type = archive\nppi = 3150\n" in out["scan"]
-    assert "film = colour\nholder_id = 24x217-a\n" in out["scan"]
-    assert out["resBack"] is True
-
-
-@needs_chrome
-def test_page_archive_end_to_end(built, tmp_path):
-    """the estimate, one focus task per missing block, one archive task
-    per frame (01, 02, ...) on the tested connection, the detach; the job
-    runs on and ends, the map has the 6300 cells, the DNGs are on the DAV
-    and none in --archive's local dir"""
-    dav = Dav("content-range")
-    try:
-        out, box, _ = run_page(built, tmp_path, "archive",
-                               env={"FTWEBD_FAKE_KEEP_LINES": "40"},
-                               args=("--archive", "arc"), dav_url=dav.url)
-    finally:
-        dav.close()
-    assert re.match(r"\d+ blocks to measure, ~\d+ min; scan ~\d+ min",
-                    out["estimate"])
-    kinds = [k for k, _, _ in out["tasks"]]
-    assert kinds.count("focus") >= 1
-    names = [n for k, n, _ in out["tasks"] if k == "archive"]
-    assert names == ["%02d" % n for n in range(1, len(names) + 1)]
-    assert all(s == "done" for k, _, s in out["tasks"] if k == "focus")
-    assert "you can close this page" in out["status"]
-    # detached (the job may be over by the time the page looks again)
-    assert any(h.startswith("POST /api/session/detach ") for h in out["heads"])
-    assert "the job is detached" in (box / "ftwebd.out").read_text()
-    assert out["ctlAfter"] is False
-    assert all(s == "done" for _, s, _ in out["end"]), out["end"]
-    assert " 6300 " in out["map"]
-    # the tasks carry the connection; the DNGs are the fake DAV's, not local
-    assert set(out["conns"]) == {"home"}
-    assert not (box / "arc").exists() or not list((box / "arc").rglob("*.dng"))
-    for n in names:
-        assert "/dav/%s/%s.dng" % (out["strip"], n) in dav.files, dav.files
-
-
-@needs_chrome
-def test_page_archive_cancel_posts_nothing(built, tmp_path):
-    dav = Dav("content-range")
-    try:
-        out, _, _ = run_page(built, tmp_path, "arccancel", dav_url=dav.url)
-    finally:
-        dav.close()
-    assert out["tasks"] == 0 and "nothing posted" in out["status"]
-
-
-@needs_chrome
-def test_page_archive_scan_posts_archive_not_share(built, tmp_path):
-    """2026-11-17_d: SCAN in archive mode posts archive tasks only, also
-    when the frames are confirmed in the review (the quick countdown run
-    out); each carries the archive row's connection. Quick scan: share"""
-    (tmp_path / "a").mkdir()
-    (tmp_path / "q").mkdir()
-    dav = Dav("content-range")
-    try:
-        out, _, _ = run_page(built, tmp_path / "a", "arcconfirm",
-                             args=("--archive", "arc"), dav_url=dav.url)
-    finally:
-        dav.close()
-    assert out["confirmed"] >= 1
-    assert "share" not in out["kindsBefore"], out["kindsBefore"]
-    assert "share" not in out["kinds"], out["kinds"]
-    assert out["kinds"].count("archive") >= 1
-    assert set(out["bodies"]) == {"home"}
-    q, _, _ = run_page(built, tmp_path / "q", "quickkind")
-    assert "share" in q["kinds"] and "archive" not in q["kinds"]
-    assert q["body"]["kind"] == "share" and "conn" not in q["body"]
-
-
-@needs_chrome
-def test_page_archive_viewer_and_stop(built, tmp_path):
-    """a second device during the detached job: the progress line, Take
-    over asks first, Stop archive attaches and stops; the failed frames
-    offered again"""
-    dav = Dav("content-range")
-    try:
-        out, _, _ = run_page(built, tmp_path, "arcview",
-                             env={"FTWEBD_FAKE_KEEP_LINES": "40",
-                                  "FTWEBD_FAKE_ROW_DELAY_MS": "50"},
-                             args=("--archive", "arc"), dav_url=dav.url)
-    finally:
-        dav.close()
-    assert re.match(r"Archive \S+: frame \d+ of \d+ (scanning|queued)",
-                    out["line"])
-    assert out["viewer"] is True
-    assert out["asked"] is True and out["stillDetached"] is True
-    assert "stopped" in out["after"]
-    assert out["again"] is True
 
 
 @pytest.fixture(scope="module")
