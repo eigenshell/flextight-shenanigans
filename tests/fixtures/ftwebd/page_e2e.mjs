@@ -10,11 +10,13 @@
 //   node page_e2e.mjs <chromium>
 //
 // One Chromium for the whole run: each line on stdin is a run, a JSON
-// object {url, dl, mode, hold, gate} (url: http://127.0.0.1:port/, dl:
-// the screenshot dir, hold: the hold file, gate: the gate file), done
-// in a fresh browser context (its own storage and OPFS, as a fresh
-// profile) disposed after; each answers one JSON line on stdout,
-// {"out": ...} or {"err": the stack}.
+// object {id, url, dl, mode, hold, gate} (url: http://127.0.0.1:port/,
+// dl: the screenshot dir, hold: the hold file, gate: the gate file),
+// done in a fresh browser context (its own storage and OPFS, as a fresh
+// profile) disposed after. Runs go on at once (tests/test_page.py says
+// how many), each its own state (an AsyncLocalStorage store); each
+// answers one JSON line on stdout as it ends, {"id", "out": ...} or
+// {"id", "err": the stack}.
 //
 // Prints one JSON line. Modes:
 // full: landing, SCAN, the review while the preview streams, a crop,
@@ -76,25 +78,30 @@ import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, appendFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 const [chrome] = process.argv.slice(2);
-// the run's (each stdin line sets them)
-let url, dl, mode, hold, gate;
+// the run's own (each stdin line one, several at once): {url, dl, mode,
+// hold, gate} as given, ctx its browser context, sid its first tab
+const run0 = new AsyncLocalStorage();
+const R = () => run0.getStore();
 // the gate (tests/test_page.py run_page gate=): a stream held by the
 // proxy while the file exists; released once what is watched mid-stream
 // was seen, armed again for the next stream
-const release = () => rmSync(gate, { force: true });
-const arm = () => writeFileSync(gate, "");
+const release = () => rmSync(R().gate, { force: true });
+const arm = () => writeFileSync(R().gate, "");
 const prof = mkdtempSync(join(tmpdir(), "ftweb-e2e-"));
 const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0",
   "--user-data-dir=" + prof, "--no-first-run", "--no-default-browser-check",
   "--disable-gpu", "--window-size=1100,900",
+  // runs at once, each its own window: none throttled as hidden or
+  // in the background (timers, rendering)
+  "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+  "--disable-backgrounding-occluded-windows",
   // Chrome will not sandbox itself as root (CI containers run as root)
   ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "about:blank"],
   // stderr through: the test shows it when Chrome never comes up
   { stdio: ["ignore", "ignore", "inherit"] });
-// the run's browser context: every tab of a run in it
-let ctx;
 // stopped (a hung run): Chrome goes too
 process.on("SIGTERM", () => {
   proc.kill();
@@ -103,6 +110,8 @@ process.on("SIGTERM", () => {
 });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let ws, seq = 0;
+// events: the network requests of the tabs that enable Network (by
+// sessionId), the only events read
 const pending = new Map(), events = [];
 
 async function connect() {
@@ -117,7 +126,7 @@ async function connect() {
       const [y, n] = pending.get(d.id);
       pending.delete(d.id);
       d.error ? n(new Error(JSON.stringify(d.error))) : y(d.result);
-    } else events.push(d);
+    } else if (d.method === "Network.requestWillBeSent") events.push(d);
   };
 }
 const cdp = (method, params = {}, sessionId) => new Promise((y, n) => {
@@ -129,20 +138,19 @@ const cdp = (method, params = {}, sessionId) => new Promise((y, n) => {
 // device would have)
 async function tab() {
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank",
-    browserContextId: ctx, newWindow: true, width: 1100, height: 900 });
+    browserContextId: R().ctx, newWindow: true, width: 1100, height: 900 });
   const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   await cdp("Runtime.enable", {}, sessionId);
   await cdp("Page.enable", {}, sessionId);
   return sessionId;
 }
-let sid;
-async function ev(expr, s = sid) {
+async function ev(expr, s = R().sid) {
   const r = await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true,
                                             returnByValue: true }, s);
   if (r.exceptionDetails) throw new Error(expr + ": " + JSON.stringify(r.exceptionDetails));
   return r.result.value;
 }
-async function until(expr, what, ms = 60000, s = sid) {
+async function until(expr, what, ms = 60000, s = R().sid) {
   // an expression that throws (the page still coming up) is not yet
   let thrown = "";
   for (let t = 0; t < ms; t += 100) {
@@ -157,7 +165,7 @@ async function until(expr, what, ms = 60000, s = sid) {
 }
 // a reload: on once the new document runs (the old one's globals gone;
 // evaluations fail while it navigates)
-async function reload(s = sid) {
+async function reload(s = R().sid) {
   await ev("window.__stale=1", s);
   await cdp("Page.reload", {}, s);
   for (let t = 0; t < 30000; t += 50) {
@@ -166,9 +174,9 @@ async function reload(s = sid) {
   }
   throw new Error("timed out: reload");
 }
-const key = (k, s = sid) => ev('dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(k) + '}))', s);
+const key = (k, s = R().sid) => ev('dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(k) + '}))', s);
 const mouse = (type, x, y) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left",
-  buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 }, sid);
+  buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 }, R().sid);
 // drag the selected frame's right edge left by dx css px in the large view
 async function dragRight(dx) {
   const [x, y] = await ev('(()=>{const S=toScreen(frame(sel)),c=document.getElementById("big"),' +
@@ -194,7 +202,7 @@ async function opfsSave(s, name, key) {
     for await(const [k,h] of d.entries())if(k.startsWith(encodeURIComponent(${JSON.stringify(name)})+"@")){window.__of=new Uint8Array(await (await h.getFile()).arrayBuffer());return __of.length}
     return -1})()`);
   if (n < 0) return null;
-  const f = join(dl, "opfs-" + key + ".rec");
+  const f = join(R().dl, "opfs-" + key + ".rec");
   writeFileSync(f, "");
   for (let at = 0; at < n; at += 3 << 20)
     appendFileSync(f, Buffer.from(await ev(`(()=>{const b=__of.subarray(${at},${at + (3 << 20)});let t="";for(let i=0;i<b.length;i+=32768)t+=String.fromCharCode.apply(null,b.subarray(i,i+32768));return btoa(t)})()`), "base64"));
@@ -211,7 +219,7 @@ const markIs = (n, s) => 'marks.some(m=>m.n===' + n + '&&m.state===' + JSON.stri
 const pick = async n => { await ev("pick(" + n + ")"); await until("sel === " + n, "frame " + n); };
 // the landing, its output rows read
 async function bare() {
-  await cdp("Page.navigate", { url }, sid);
+  await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.getElementById("oq-say") && document.getElementById("oq-say").textContent', "landing and output rows");
 }
 // a fake File System Access folder: records each file in __files
@@ -310,7 +318,7 @@ async function quiet(ms = 700, max = 60000) {
 // the landing page, SCAN, the review: the live bar and frame 1 while the
 // preview streams (the proxy paces its raw)
 async function scan(out) {
-  await cdp("Page.navigate", { url }, sid);
+  await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.querySelectorAll("#res .res").length === 6 && document.getElementById("em").options.length > 0', "landing");
   // headless Chromium exposes showDirectoryPicker but no picker: every
   // share write goes to the fake folder; tests/test_page.py reads it
@@ -321,6 +329,9 @@ async function scan(out) {
   await until('sessionStorage.getItem("oq")==="folder" && !document.getElementById("scan").disabled', "quick output chosen");
   out.res = await ev('[...document.querySelectorAll("#res .res")].map(b=>b.textContent)');
   out.holder = await ev('document.getElementById("holder").selectedOptions[0].textContent');
+  // the recent scans' table fills once its own GET answers (later than
+  // the rest under load)
+  await until('document.getElementById("recent").textContent', "recent scans", 30000);
   out.recent = await ev('document.getElementById("recent").textContent');
   out.token = await ev("tok");
   await ev('document.querySelector("#res .res[data-ppi=\\"1220\\"]").click()');
@@ -332,7 +343,7 @@ async function scan(out) {
   await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
   // the peek switch on (the modes that sweep a holder never measured);
   // peekoff leaves it off (the default)
-  if (mode !== "peekoff") await ev('ls("peek","1");document.getElementById("peek").checked=true');
+  if (R().mode !== "peekoff") await ev('ls("peek","1");document.getElementById("peek").checked=true');
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
@@ -434,7 +445,7 @@ async function full(out) {
   await dragRight(20);
   await until('document.getElementById("dlg").open', "rescan dialog");
   out.question = await ev('document.getElementById("dq").textContent');
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "r", text: "r" }, sid);
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "r", text: "r" }, R().sid);
   await until('[...tk.values()].filter(j=>j.kind==="share").length === 3', "rescan posted", 30000);
   await until('[...tk.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
   await ev("landQ");
@@ -539,7 +550,7 @@ async function batch(out) {
   // a sweep held (its crops do not come: the hold file), then Stop: its
   // frame to retry. Unread, its crops fill Sancho's ring: it stays
   // running (focusing), it never gets to wait for the answer
-  writeFileSync(hold, "");
+  writeFileSync(R().hold, "");
   await pick(1);
   await key("Enter");
   await until('task && task.state === "running" && task.kind === "share" && !document.getElementById("stop").disabled', "sweep running", 30000);
@@ -547,7 +558,7 @@ async function batch(out) {
   await ev('document.getElementById("stop").click()');
   await until(markIs(1, "retry"), "frame 1 to retry", 30000);
   out.stopped = await ev('[...tk.values()].filter(j=>j.kind==="share").map(j=>[j.state,j.reason])');
-  rmSync(hold);
+  rmSync(R().hold);
   // a stored offset from here on, the peek switch off: windows carry it
   // (no crops; with the peek on, the first would check it and hold the
   // windows after it behind its answer)
@@ -666,7 +677,7 @@ async function viewer(out) {
   await previewEnd();
   // tab A sends frame 1: its sweep held running (the crops held: unread,
   // they fill Sancho's ring)
-  writeFileSync(hold, "");
+  writeFileSync(R().hold, "");
   await ev("startMs=200");
   await pick(1);
   await key("Enter");
@@ -674,7 +685,7 @@ async function viewer(out) {
   // tab B (another device): a viewer; every request it makes recorded
   const b = await tab();
   await cdp("Network.enable", {}, b);
-  await cdp("Page.navigate", { url: url + "#s=" + out.strip }, b);
+  await cdp("Page.navigate", { url: R().url + "#s=" + out.strip }, b);
   await until('typeof tk === "object" && !ctl() && document.querySelectorAll("#jobs tr").length > 1', "viewer", 30000, b);
   await until('/running/.test(document.getElementById("jobs").textContent)', "viewer's queue", 20000, b);
   out.viewerJobs = await ev('[...document.querySelectorAll("#jobs tr")].map(r=>[...r.cells].map(c=>c.textContent))', b);
@@ -700,7 +711,7 @@ async function viewer(out) {
   await until('[...tk.values()].some(j=>j.kind==="share"&&!j.closed)', "restarted", 20000, b);
   out.resumeAfter = await ev(fileText("strip.resume"), b);
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent)).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})', b);
-  rmSync(hold);
+  rmSync(R().hold);
   try {
     await until('landed.includes(1)', "B's window landed", 90000, b);
   } catch (e) {
@@ -1407,30 +1418,30 @@ const LOOK = `(()=>{const q=s=>document.querySelector(s),bg=e=>e&&getComputedSty
   pb:q("#pb")&&getComputedStyle(q("#pb")).animationName,
   kbd:[...document.querySelectorAll("#keys kbd,.acts kbd")].map(k=>k.textContent).join()}})()`;
 async function look1(name, width, height) {
-  await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }, sid);
+  await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }, R().sid);
   await ev("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))");
-  const { data } = await cdp("Page.captureScreenshot", { format: "png" }, sid);
-  writeFileSync(join(dl, name + ".png"), Buffer.from(data, "base64"));
+  const { data } = await cdp("Page.captureScreenshot", { format: "png" }, R().sid);
+  writeFileSync(join(R().dl, name + ".png"), Buffer.from(data, "base64"));
   return ev(LOOK);
 }
 async function lookAt(out, name) {
   out[name] = { wide: await look1(name + "-1280", 1280, 800),
                 phone: await look1(name + "-390", 390, 844) };
-  await cdp("Emulation.clearDeviceMetricsOverride", {}, sid);
+  await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
 }
 async function look(out) {
-  await cdp("Page.navigate", { url }, sid);
+  await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.querySelectorAll("#res .res").length === 6', "landing");
   await lookAt(out, "landing");
   await scan(out);
   await previewEnd();
   await lookAt(out, "review");
-  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }, sid);
+  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }, R().sid);
   out.reduced = await ev('getComputedStyle(document.getElementById("pb")).animationName');
 }
 
 async function noholder(out) {
-  await cdp("Page.navigate", { url }, sid);
+  await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.querySelectorAll("#res .res").length === 6', "landing");
   // no default output (SCAN disabled until one is chosen): the quick
   // row's folder first, so the refusal is the holder id's
@@ -1559,7 +1570,7 @@ async function outrows(out) {
                off: await ev('document.getElementById("scan").disabled') };
   // a new tab starts with neither (its own session) and is a viewer
   const t2 = await tab();
-  await cdp("Page.navigate", { url }, t2);
+  await cdp("Page.navigate", { url: R().url }, t2);
   await until('document.getElementById("oq-row")', "new tab", 30000, t2);
   out.reset = { q: await ev('sessionStorage.getItem("oq")', t2),
                 off: await ev('document.getElementById("scan").disabled', t2) };
@@ -1630,29 +1641,39 @@ async function landing(out) {
 
 const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch };
 async function run(out) {
-  if (mode !== "landing")
+  if (R().mode !== "landing")
     await scan(out);
-  await MODES[mode](out);
+  await MODES[R().mode](out);
+}
+
+// one run in its own store, its answer a line once it ends
+async function one(cmd) {
+  const out = {};
+  let err = null;
+  try {
+    ({ browserContextId: R().ctx } = await cdp("Target.createBrowserContext"));
+    R().sid = await tab();
+    await run(out);
+  } catch (e) {
+    err = String(e && e.stack || e);
+  }
+  if (R().ctx)
+    await cdp("Target.disposeBrowserContext", { browserContextId: R().ctx }).catch(() => {});
+  process.stdout.write(JSON.stringify(err ? { id: cmd.id, err } : { id: cmd.id, out }) + "\n");
 }
 
 try {
   await connect();
+  // the runs under way: stdin's end waits for them
+  const going = new Set();
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line.trim()) continue;
-    ({ url, dl, mode, hold, gate } = JSON.parse(line));
-    events.length = 0;
-    const out = {};
-    let err = null;
-    try {
-      ({ browserContextId: ctx } = await cdp("Target.createBrowserContext"));
-      sid = await tab();
-      await run(out);
-    } catch (e) {
-      err = String(e && e.stack || e);
-    }
-    await cdp("Target.disposeBrowserContext", { browserContextId: ctx }).catch(() => {});
-    process.stdout.write(JSON.stringify(err ? { err } : { out }) + "\n");
+    const cmd = JSON.parse(line);
+    const p = run0.run({ ...cmd }, () => one(cmd));
+    going.add(p);
+    p.finally(() => going.delete(p));
   }
+  await Promise.all(going);
 } catch (e) {
   console.error(String(e && e.stack || e));
   process.exitCode = 1;

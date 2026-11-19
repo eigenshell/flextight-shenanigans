@@ -5,12 +5,17 @@ window, the focus sweeps the page answers, the viewer, take over and
 restart from failed; the JPEGs it writes to the picked folder are ftdev
 cut + ftdev print --roll's, byte for byte. One Chromium for the module
 (page_e2e.mjs as a driver), each run in a fresh browser context; a
-run serves every test whose steps fit one strip (a module fixture). The
+run serves every test whose steps fit one strip (a module fixture).
+The runs the selected tests need all start with the module, JOBS at
+once in the one Chromium (each its own ftwebd_fake, proxy and files);
+each test waits for its run only. The
 engine itself (and its wasm, byte for byte) is tests/test_ftweb.py's.
 Skipped without the wasi-sdk, node >= 22 (and Chromium)."""
 import base64
 import json
+import os
 import queue
+import sys
 import re
 import shutil
 import socket
@@ -569,32 +574,51 @@ def page_rule(rule, hold, crops, gate):
 
 class Driver:
     """page_e2e.mjs as a driver: one Chromium for the module, a run per
-    JSON line (each in a fresh browser context), its answer a line"""
+    JSON line (each in a fresh browser context, several at once), its
+    answer a line with the run's id"""
 
     def __init__(self, tmp):
-        self.err = open(tmp / "driver.err", "w+")
+        self.err = open(tmp / ("driver%d.err" % time.monotonic_ns()), "w+")
         self.p = subprocess.Popen(
             [NODE, "--no-warnings", str(FIX / "page_e2e.mjs"), CHROME],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err,
             text=True)
-        self.lines = queue.Queue()
+        self.lock = threading.Lock()
+        self.waits, self.n, self.dead = {}, 0, False
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
         for line in self.p.stdout:
-            self.lines.put(line)
-        self.lines.put(None)
+            d = json.loads(line)
+            with self.lock:
+                q = self.waits.pop(d["id"], None)
+            if q:
+                q.put(d)
+        with self.lock:
+            self.dead = True
+            for q in self.waits.values():
+                q.put(None)
+            self.waits.clear()
 
     def run(self, cmd, timeout=600):
         """one run's answer: {"out": ...} or {"err": ...}; None when the
-        driver died or hung (then it is gone: the next run starts one)"""
-        self.p.stdin.write(json.dumps(cmd) + "\n")
-        self.p.stdin.flush()
+        driver died (then the next run starts another) or the run hung"""
+        q = queue.Queue()
+        with self.lock:
+            if self.dead:
+                return None
+            self.n += 1
+            self.waits[self.n] = q
+            try:
+                self.p.stdin.write(json.dumps(dict(cmd, id=self.n)) + "\n")
+                self.p.stdin.flush()
+            except OSError:
+                self.dead = True
+                return None
         try:
-            line = self.lines.get(timeout=timeout)
+            return q.get(timeout=timeout)
         except queue.Empty:
-            line = None
-        return json.loads(line) if line else None
+            return None
 
     def stderr(self):
         self.err.seek(0)
@@ -615,37 +639,102 @@ class Driver:
         self.err.close()
 
 
-# the module's: the driver (started at the first run) and the synthetic
-# preview's raw (made once)
-SESSION = {}
+# the runs at once in the one Chromium (each a browser context, its
+# ftwebd_fake and proxy): 4 fits the 4 GB the suite is given
+JOBS = int(os.environ.get("FT_PAGE_JOBS", "4"))
+# a run by its fixture's name: run_page's mode and keywords
+RUNS = {}
 
 
-@pytest.fixture(scope="module", autouse=True)
-def page_session(tmp_path_factory):
-    SESSION["tmp"] = tmp_path_factory.mktemp("page")
-    yield
-    if SESSION.get("driver"):
-        SESSION.pop("driver").close()
-    SESSION.clear()
+class Pages:
+    """the module's runs: those the selected tests need, started at once
+    in RUNS' order, JOBS at a time; get(name) waits for one"""
+
+    def __init__(self, tmp_path_factory, names):
+        self.tmp = tmp_path_factory.mktemp("page")
+        self.raw = preview_raw(self.tmp)
+        self.lock = threading.Lock()
+        self.drivers = []
+        self.tmps = {n: tmp_path_factory.mktemp(n) for n in RUNS
+                     if n in names}
+        self.done = {n: threading.Event() for n in self.tmps}
+        self.res = {}
+        self.todo = queue.Queue()
+        for n in self.tmps:
+            self.todo.put(n)
+        self.threads = [threading.Thread(target=self.work, daemon=True)
+                        for _ in range(min(JOBS, len(self.tmps)))]
+        for t in self.threads:
+            t.start()
+
+    def driver(self):
+        """the driver, another when the last one died"""
+        with self.lock:
+            if not self.drivers or self.drivers[-1].dead:
+                self.drivers.append(Driver(self.tmp))
+            return self.drivers[-1]
+
+    def work(self):
+        while True:
+            try:
+                n = self.todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self.res[n] = (True, run_page(self, self.tmps[n],
+                                              **RUNS[n]))
+            except BaseException as e:
+                self.res[n] = (False, e)
+            self.done[n].set()
+
+    def get(self, name):
+        self.done[name].wait()
+        ok, r = self.res[name]
+        if not ok:
+            raise r
+        return r
+
+    def close(self):
+        for t in self.threads:
+            t.join()
+        for d in self.drivers:
+            d.close()
 
 
-def preview_raw():
+@pytest.fixture(scope="module")
+def pages(built, tmp_path_factory, request):
+    mod = sys.modules[__name__]
+    names = {n for i in request.session.items
+             if getattr(i, "module", None) is mod for n in i.fixturenames}
+    ps = Pages(tmp_path_factory, names)
+    yield ps
+    ps.close()
+
+
+def run_fixture(name, mode, **kw):
+    """a run (RUNS) and its module fixture: (out, the box's root, the
+    screenshot dir)"""
+    RUNS[name] = dict(kw, mode=mode)
+
+    @pytest.fixture(scope="module", name=name)
+    def f(pages):
+        return pages.get(name)
+    return f
+
+
+def preview_raw(tmp):
     """the synthetic preview of the preview job's frames (the fake
-    scanner's dark 300 and white 5000), made once"""
-    if "raw" not in SESSION:
-        pytest.importorskip("numpy")
-        tmp = SESSION["tmp"]
-        meta = "px=666\nx=2\nbin=12\n"
-        boxes = worker(tmp, [
-            {"op": "job", "a": [(FIX / "preview.job").read_text()]},
-            {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
-        (tmp / "pv").mkdir()
-        SESSION["raw"] = preview_files(tmp / "pv", boxes, dark=300.0,
-                                       white=5000.0)[0]
-    return SESSION["raw"]
+    scanner's dark 300 and white 5000)"""
+    pytest.importorskip("numpy")
+    meta = "px=666\nx=2\nbin=12\n"
+    boxes = worker(tmp, [
+        {"op": "job", "a": [(FIX / "preview.job").read_text()]},
+        {"op": "jobJson", "a": [meta]}])[1]["r"]["frames"]
+    (tmp / "pv").mkdir()
+    return preview_files(tmp / "pv", boxes, dark=300.0, white=5000.0)[0]
 
 
-def run_page(built, tmp_path, mode, rule=None, crops=True, env=None,
+def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False):
     """the page in Chromium (page_e2e.mjs, mode) against ftwebd_fake,
     whose scans read the synthetic preview's raw (FTIO_FAKE_IMAGE), through
@@ -653,7 +742,6 @@ def run_page(built, tmp_path, mode, rule=None, crops=True, env=None,
     its lines, or with end_gate before its last line, until the driver
     removes the gate file: only where a test acts while it still
     streams) and (crops) the focus crops' peak"""
-    raw = preview_raw()
     box = tmp_path / "box"
     box.mkdir()
     dl = tmp_path / "dl"
@@ -663,13 +751,11 @@ def run_page(built, tmp_path, mode, rule=None, crops=True, env=None,
     if gate:
         gf.write_text("")
     srv = Server(ROOT / "sancho" / "server" / "ftwebd_fake", box,
-                 env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw)),
+                 env=dict(env or {}, FTIO_FAKE_IMAGE=str(pages.raw)),
                  alive_ms=30000, args=args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
                                    gate and (gf, gate, gate_at, end_gate)))
-    if "driver" not in SESSION:
-        SESSION["driver"] = Driver(SESSION["tmp"])
-    drv = SESSION["driver"]
+    drv = pages.driver()
     try:
         r = drv.run({"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
                      "mode": mode, "hold": str(hold), "gate": str(gf)})
@@ -678,12 +764,10 @@ def run_page(built, tmp_path, mode, rule=None, crops=True, env=None,
         hold.unlink(missing_ok=True)
         gf.unlink(missing_ok=True)
         srv.close()
-    if r is None:
-        SESSION.pop("driver").close()
     assert r and "out" in r, "HEADS " + "\n".join(
         h for h in px.heads if "ack" not in h)[-3000:] + "\n" + \
-        (r["err"] if r else "driver gone: " + drv.stderr()[-3000:]) + \
-        "\n---\n" + srv.output()[-1500:]
+        (r["err"] if r else "driver gone or hung: " +
+         drv.stderr()[-3000:]) + "\n---\n" + srv.output()[-1500:]
     out = r["out"]
     out["cut"] = px.cut
     out["heads"] = px.heads
@@ -721,13 +805,15 @@ def broken(px, head):
     return None if n is None else [("cut", n)]
 
 
+# the preview held mid-stream (the review while it comes); the first
+# window's transfer broken and resumed (test_page_resumes_a_broken_
+# transfer): the rest of the run is the same as unbroken
+RUNS["full"] = dict(mode="full", rule=broken, gate="preview")
+
+
 @pytest.fixture(scope="module")
-def full(built, tmp_path_factory):
-    # the preview held mid-stream (the review while it comes); the first
-    # window's transfer broken and resumed (test_page_resumes_a_broken_
-    # transfer): the rest of the run is the same as unbroken
-    tmp = tmp_path_factory.mktemp("full")
-    return (tmp,) + run_page(built, tmp, "full", broken, gate="preview")
+def full(pages):
+    return (pages.tmps["full"],) + pages.get("full")
 
 
 @needs_chrome
@@ -805,12 +891,9 @@ def test_page_resumes_a_broken_transfer(full):
     assert int(DATA.match(gets[-1]).group(2)) > 0
 
 
-@pytest.fixture(scope="module")
-def replayed(built, tmp_path_factory):
-    # the preview held mid-stream (the reload while it comes); then
-    # Preview again on the same strip (out["again"]), held mid-stream too
-    return run_page(built, tmp_path_factory.mktemp("replay"), "replay",
-                    gate="preview")
+# the preview held mid-stream (the reload while it comes); then Preview
+# again on the same strip (out["again"]), held mid-stream too
+replayed = run_fixture("replayed", "replay", gate="preview")
 
 
 @needs_chrome
@@ -851,11 +934,9 @@ def test_page_stream_replays(replayed):
     assert not list((box / "strips" / out["strip"]).glob("*.raw*"))
 
 
-@pytest.fixture(scope="module")
-def reopened(built, tmp_path_factory):
-    # unpaced (the stall log); then the strip's data cleared from this
-    # browser (out["missing"])
-    return run_page(built, tmp_path_factory.mktemp("reopen"), "reopen")
+# unpaced (the stall log); then the strip's data cleared from this
+# browser (out["missing"])
+reopened = run_fixture("reopened", "reopen")
 
 
 @needs_chrome
@@ -917,15 +998,18 @@ def test_page_missing_opfs_said(reopened):
     assert not list((box / "strips" / out["strip"]).glob("*.raw*"))
 
 
+batchq = run_fixture("batchq", "batch")
+
+
 @needs_chrome
-def test_page_batch_queue(built, tmp_path):
+def test_page_batch_queue(batchq):
     """one task per window: a sweep held waiting and stopped (its frame
     to retry); with a saved focus, windows carry it; frames confirmed
     while another task holds the queue's head queue up, each its own
     window; unconfirm drops a queued window and sends its other frames
     again (re-planned, another name); a reload rebuilds the queue from
     the box; Clear drops the queued ones (to retry); the rest lands"""
-    out, box, dl = run_page(built, tmp_path, "batch")
+    out, box, dl = batchq
     s = out["strip"]
     # Stop on the waiting sweep: stopped, frame 1 to retry
     assert out["stopOn"] == [False, "scanning"]
@@ -976,12 +1060,15 @@ def lost(px, head):
     return [("cut", 0)] if is_window(px, head) and not px.open else None
 
 
+lostwin = run_fixture("lostwin", "fail", rule=lost)
+
+
 @needs_chrome
-def test_page_lost_window_does_not_wedge(built, tmp_path):
+def test_page_lost_window_does_not_wedge(lostwin):
     """a window whose data cannot be pulled: said, by name and how far
     it got; no rescan started for it; every retry gone, the page stops
     its task (the box keeps no data for it to land later)"""
-    out, box, dl = run_page(built, tmp_path, "fail", lost)
+    out, box, dl = lostwin
     assert out["cut"] and all(n == 0 for _, n in out["cut"])
     assert re.match(r"w01_h[0-9a-f]{8}: data stream lost at 0 MB after 10 retries: ", out["bad"]), \
         out["bad"]
@@ -1015,8 +1102,12 @@ def not_yet(px, head):
     return [("cut", 0)] if px.n == 1 else None
 
 
+# the preview held mid-stream: Invert switched while it streams
+livebar = run_fixture("livebar", "live", rule=not_yet, gate="preview")
+
+
 @needs_chrome
-def test_page_live_bar(built, tmp_path):
+def test_page_live_bar(livebar):
     """the live bar while the preview scans: its data socket dropped once
     at its open is only "not yet": rows still fill in as the records
     come (pulled, stream.js), sized from
@@ -1025,8 +1116,7 @@ def test_page_live_bar(built, tmp_path):
     while it streams too: the strip in so far printed through the engine
     (stripPrint, the whole strip's balance), a positive, printed again as
     rows come and at the end; off again: the bar as scanned"""
-    # the preview held mid-stream: Invert switched while it streams
-    out, box, _ = run_page(built, tmp_path, "live", not_yet, gate="preview")
+    out, box, _ = livebar
     # dropped once, and the stream asked again from record 0
     gets = [h for h in out["heads"] if DATA.match(h) and
             DATA.match(h).group(1) == str(out["pvId"])]
@@ -1060,10 +1150,8 @@ def test_page_live_bar(built, tmp_path):
     assert feeds >= 1 and detached == feeds, out["feeds"]
 
 
-@pytest.fixture(scope="module")
-def edits(built, tmp_path_factory):
-    # (out, the box's root, the screenshot dir): the half JPEG is out["halfJpeg"]
-    return run_page(built, tmp_path_factory.mktemp("edits"), "edits")
+# the half JPEG is out["halfJpeg"]
+edits = run_fixture("edits", "edits")
 
 
 @needs_chrome
@@ -1110,10 +1198,12 @@ def test_page_frames(built, edits):
     assert out["dropped"] == "undo history dropped: strip.job changed"
 
 
+RUNS["speed"] = dict(mode="speed")
+
+
 @pytest.fixture(scope="module")
-def speed(built, tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("speed")
-    return run_page(built, tmp, "speed")[0]
+def speed(pages):
+    return pages.get("speed")[0]
 
 
 @needs_chrome
@@ -1226,10 +1316,7 @@ def test_page_speed_both_lanes(speed):
     assert speed["bothRefused"] == "ok", speed["bothRefused"]
     assert speed["bothSame"] is True
 
-@pytest.fixture(scope="module")
-def two(built, tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("viewer")
-    return run_page(built, tmp, "viewer")
+two = run_fixture("two", "viewer")
 
 
 @needs_chrome
@@ -1420,11 +1507,9 @@ def check_end_to_end(tmp_path, out, box):
     assert "\nrotate=90\n" in out["txt1"]
 
 
-@pytest.fixture(scope="module")
-def landing(built, tmp_path_factory):
-    # the output rows, the landing without a holder, then the look: one
-    # page, each its own navigation
-    return run_page(built, tmp_path_factory.mktemp("landing"), "landing")
+# the output rows, the landing without a holder, then the look: one
+# page, each its own navigation
+landing = run_fixture("landing", "landing")
 
 
 @needs_chrome
@@ -1445,14 +1530,17 @@ def crop_amps(table):
     return rule
 
 
+mapok = run_fixture("mapok", "mapok",
+                    rule=crop_amps({1: 100, 2: 300, 3: 100}))
+
+
 @needs_chrome
-def test_page_check_in_spec(built, tmp_path):
+def test_page_check_in_spec(mapok):
     """spec 2026-11-16 rule 2: the peek switch on, the strip's first
     window's holder + bucket has an offset (0): a 3-crop check around it;
     the peak in the middle: in spec: its peak the offset, conf + 1 (3 ->
     4), the window scanned there, no further crops"""
-    out, box, _ = run_page(built, tmp_path, "mapok",
-                           rule=crop_amps({1: 100, 2: 300, 3: 100}))
+    out, box, _ = mapok
     seed, s = out["seed"], out["seed"]["step"]
     assert out["body"]["focus"]["sweep"] == [-s, 0, s]
     assert re.search(r"^24x217-a %d offset 0 4 \d{8}$" % seed["bucket"],
@@ -1464,14 +1552,17 @@ def test_page_check_in_spec(built, tmp_path):
     assert "\nsource = check\n" in out["focusFile"]
 
 
+mapsweep = run_fixture("mapsweep", "mapsweep")
+
+
 @needs_chrome
-def test_page_check_out_of_spec_sweeps(built, tmp_path):
+def test_page_check_out_of_spec_sweeps(mapsweep):
     """the check's crops rise to its end: out of spec, the page asks;
     "Sweep and update": the 5-crop sweep's offsets not yet scanned (-2
     and +2 steps), then one follow-up past the end (+3, +4 steps: 7
     crops, 8 at most); the peak (crop 6, +3 steps) overwrites the offset
     with conf 1 and the window scans there"""
-    out, box, _ = run_page(built, tmp_path, "mapsweep")
+    out, box, _ = mapsweep
     seed, s = out["seed"], out["seed"]["step"]
     assert out["asked"].startswith(
         "frame 1: the focus check is out of spec (peak at an end crop "
@@ -1495,12 +1586,9 @@ def late_check_end(px, head):
     return [("recs", {"late_end": {3: 8}})] if DATA.match(head) else None
 
 
-@pytest.fixture(scope="module")
-def sweepn(built, tmp_path_factory):
-    # "Sweep and update" with the offset off the zero grid, the check's
-    # last crop late (test_page_check_countdown_counts_from_the_wait)
-    return run_page(built, tmp_path_factory.mktemp("sweepn"), "mapsweepn",
-                    rule=late_check_end)
+# "Sweep and update" with the offset off the zero grid, the check's last
+# crop late (test_page_check_countdown_counts_from_the_wait)
+sweepn = run_fixture("sweepn", "mapsweepn", rule=late_check_end)
 
 
 @needs_chrome
@@ -1515,16 +1603,19 @@ def test_page_check_countdown_counts_from_the_wait(sweepn):
     assert out["checked"] == 1
 
 
+mapsweep2 = run_fixture("mapsweep2", "mapsweep2",
+                        rule=crop_amps({1: 300, 2: 200, 3: 100,
+                                        4: 250, 5: 50}))
+
+
 @needs_chrome
-def test_page_check_sweep_off_grid_cell(built, tmp_path):
+def test_page_check_sweep_off_grid_cell(mapsweep2):
     """the offset at 2 steps (the check's crops clamped into the reach,
     or not): "Sweep and update" adds one step past each end of the
     check's crops, 5 crops on one grid; their peak inside: the offset
     overwritten (conf 1), the window scanned there, no calibration
     warning"""
-    out, box, _ = run_page(built, tmp_path, "mapsweep2",
-                           rule=crop_amps({1: 300, 2: 200, 3: 100, 4: 250,
-                                           5: 50}))
+    out, box, _ = mapsweep2
     seed, s = out["seed"], out["seed"]["step"]
     sw = out["body"]["focus"]["sweep"]
     assert seed["cell"] == 2 * s and seed["cell"] in sw
@@ -1557,14 +1648,17 @@ def test_page_check_sweep_cell_off_the_zero_grid(sweepn):
     assert "calibration" not in out["fmw"]
 
 
+mapedge = run_fixture("mapedge", "mapedge",
+                      rule=crop_amps({1: 100, 2: 200, 3: 300, 4: 50,
+                                      5: 400, 6: 500, 7: 600}))
+
+
 @needs_chrome
-def test_page_check_failed_sweep_leaves_strip_unchecked(built, tmp_path):
+def test_page_check_failed_sweep_leaves_strip_unchecked(mapedge):
     """"Sweep and update" whose sweep and follow-up keep rising: no peak,
     not scanned; the strip stays unchecked (its next plan checks again),
     the offset untouched"""
-    out, box, _ = run_page(built, tmp_path, "mapedge",
-                           rule=crop_amps({1: 100, 2: 200, 3: 300, 4: 50,
-                                           5: 400, 6: 500, 7: 600}))
+    out, box, _ = mapedge
     seed = out["seed"]
     assert out["checked"] == 0
     assert "checked = 1" not in str(out["focusFile"])
@@ -1572,12 +1666,15 @@ def test_page_check_failed_sweep_leaves_strip_unchecked(built, tmp_path):
                      out["map"], re.M)
 
 
+mapanyway = run_fixture("mapanyway", "mapanyway")
+
+
 @needs_chrome
-def test_page_check_out_of_spec_scan_anyway(built, tmp_path):
+def test_page_check_out_of_spec_scan_anyway(mapanyway):
     """"Scan anyway": the window scans at the stored offset; the offset
     is as it was (no offset PUT but the seed: at most the live edge
     check's history line besides); no more crops"""
-    out, box, _ = run_page(built, tmp_path, "mapanyway")
+    out, box, _ = mapanyway
     seed = out["seed"]
     assert re.search(r"^24x217-a %d offset 0 3 20261101$" % seed["bucket"],
                      out["map"], re.M)
@@ -1590,12 +1687,15 @@ def test_page_check_out_of_spec_scan_anyway(built, tmp_path):
                      ledger_line(out["ledger"], out["body"]["name"]))
 
 
+peekoff = run_fixture("peekoff", "peekoff")
+
+
 @needs_chrome
-def test_page_peek_off_takes_no_crops(built, tmp_path):
+def test_page_peek_off_takes_no_crops(peekoff):
     """decided 2026-11-16: the peek switch off, the holder never
     measured: frame 1's window scans at the built-in curve (offset 0),
     no focus crops, no offset stored"""
-    out, box, _ = run_page(built, tmp_path, "peekoff")
+    out, box, _ = peekoff
     assert out["body"]["focus"] == {"offset": 0}
     assert out["crops"] == []
     assert not re.search(r"(?m)^24x217-a \d+ offset ", out["map"] or "")
@@ -1604,13 +1704,16 @@ def test_page_peek_off_takes_no_crops(built, tmp_path):
     assert "\nsource = offset\n" in out["focusFile"]
 
 
+mapnear = run_fixture("mapnear", "mapnear",
+                      rule=crop_amps({1: 100, 2: 300, 3: 100}))
+
+
 @needs_chrome
-def test_page_check_around_the_nearest_bucket(built, tmp_path):
+def test_page_check_around_the_nearest_bucket(mapnear):
     """the peek on, the window's bucket never measured, the bucket 50
     above it is (offset 0): a 3-crop check around that offset; in spec:
     its peak stored at the window's own bucket, conf 1"""
-    out, box, _ = run_page(built, tmp_path, "mapnear",
-                           rule=crop_amps({1: 100, 2: 300, 3: 100}))
+    out, box, _ = mapnear
     seed, s = out["seed"], out["seed"]["step"]
     assert out["body"]["focus"]["sweep"] == [-s, 0, s]
     assert re.search(r"^24x217-a %d offset 0 1 \d{8}$" % seed["bucket"],
@@ -1653,8 +1756,13 @@ def check_live_jpeg(jpg):
     assert w > 100 and h > 100
 
 
+# the window's last line and END held back (the gate) until the live
+# JPEG is written: its frames' JPEGs close while its data still comes
+folder = run_fixture("folder", "folder", gate="window", end_gate=True)
+
+
 @needs_chrome
-def test_page_folder_writer(built, tmp_path):
+def test_page_folder_writer(folder):
     """share output: the quick scan's JPEG written into the picked folder
     while the window scans (decision 17: there before the window's data
     ended, in several writes, a valid JPEG with EXIF Orientation, its
@@ -1662,10 +1770,7 @@ def test_page_folder_writer(built, tmp_path):
     pipeline); no directory API is the clear error (no share sheet); in
     a fresh folder a collision gets _2, a denial and a write error write
     nothing. No download anywhere."""
-    # the window's last line and END held back (the gate) until the live
-    # JPEG is written: its frames' JPEGs close while its data still comes
-    out, box, dl = run_page(built, tmp_path, "folder", gate="window",
-                            end_gate=True)
+    out, box, dl = folder
     base = out["strip"] + "_frame01"
     # 0. the live pair
     lv = out["live"]
@@ -1728,14 +1833,16 @@ def test_page_folder_writer(built, tmp_path):
     assert list(dl.iterdir()) == []
 
 
+# the window held a quarter in (the box's slow Wi-Fi): Stop lands
+# mid-frame
+livestop = run_fixture("livestop", "livestop", gate="window", gate_at=0.25)
+
+
 @needs_chrome
-def test_page_live_stop_leaves_no_file(built, tmp_path):
+def test_page_live_stop_leaves_no_file(livestop):
     """Stop while the quick scan's JPEG is being written into the folder
     (decision 17): the writable aborted, the entry removed, said"""
-    # the window held a quarter in (the box's slow Wi-Fi): Stop lands
-    # mid-frame
-    out, _, dl = run_page(built, tmp_path, "livestop", gate="window",
-                          gate_at=0.25)
+    out, _, dl = livestop
     base = out["stopped"]["base"]
     assert base + ".jpg" in out["mid"]["files"], out["mid"]
     assert "writing %s.jpg" % base in out["mid"]["said"]
@@ -1747,13 +1854,16 @@ def test_page_live_stop_leaves_no_file(built, tmp_path):
     assert list(dl.iterdir()) == []
 
 
+qsswitch = run_fixture("qsswitch", "qsswitch", gate="window",
+                      gate_at=0.25)
+
+
 @needs_chrome
-def test_page_live_switch_while_opening(built, tmp_path):
+def test_page_live_switch_while_opening(qsswitch):
     """another strip opened while frame 1's live JPEG opens (its
     jpegBegin under way): no file left in the folder, and the engine's
     frame 1 opens again later (the handle let go)"""
-    out, _, dl = run_page(built, tmp_path, "qsswitch", gate="window",
-                          gate_at=0.25)
+    out, _, dl = qsswitch
     jpgs = [n for n in out["away"]["files"] if n.endswith(".jpg")]
     assert jpgs == [], out["away"]
     assert [n for n in out["files"] if n.endswith(".jpg")] == [], out["files"]
@@ -1799,14 +1909,17 @@ def test_page_look(landing):
     assert out["reduced"] == "none"
 
 
+caledge = run_fixture("caledge", "edge",
+                      rule=crop_amps({k: 100 * k for k in range(1, 9)}))
+
+
 @needs_chrome
-def test_page_calibration_edge(built, tmp_path):
+def test_page_calibration_edge(caledge):
     """rule (a), spec 10: a sweep's peak still at the end of its reach
     after the follow-up: "focus calibration required at <scale>" (never
     blocking: the window is not scanned, frame 1 is to retry); nothing
     stored"""
-    out, box, _ = run_page(built, tmp_path, "edge",
-                           rule=crop_amps({k: 100 * k for k in range(1, 9)}))
+    out, box, _ = caledge
     b = bucket(out["body"]["window"])
     assert ("focus calibration required at %d: no peak inside the sweep's "
             "reach" % b) in out["fmw"]
@@ -1825,9 +1938,12 @@ def test_page_in_scan_watch(full):
         out["fadv"]
 
 
+RUNS["races"] = dict(mode="races")
+
+
 @pytest.fixture(scope="module")
-def races(built, tmp_path_factory):
-    return run_page(built, tmp_path_factory.mktemp("races"), "races")[0]
+def races(pages):
+    return pages.get("races")[0]
 
 
 @needs_chrome
@@ -1855,12 +1971,14 @@ def test_page_frames_undo_races(races):
     assert "dropped" not in out["flush"][1], out
 
 
+# the preview held mid-stream (and its first open dropped, not_yet): it
+# is still open when the mode starts
+RUNS["edits2"] = dict(mode="edits2", rule=not_yet, gate="preview")
+
+
 @pytest.fixture(scope="module")
-def edits2(built, tmp_path_factory):
-    # the preview held mid-stream (and its first open dropped, not_yet):
-    # it is still open when the mode starts
-    return run_page(built, tmp_path_factory.mktemp("edits2"), "edits2",
-                    not_yet, gate="preview")[0]
+def edits2(pages):
+    return pages.get("edits2")[0]
 
 
 @needs_chrome
