@@ -100,8 +100,11 @@ purity: $(PURE) core/ft_image.o
 # every suite built, none run (CI's warnings-checked build)
 tests: $(TESTS)
 
-check: $(TESTS)
-	@for t in $(TESTS); do ./$$t || exit 1; done
+# one run target per suite: make -j runs them side by side
+check: $(TESTS:%=run-%)
+
+$(TESTS:%=run-%): run-%: %
+	@./$<
 
 # a file includes only its own component or a lower one (test/layering.sh)
 layering:
@@ -158,7 +161,7 @@ purity-scanner: $(SCANNER) test/scanner/scanner_bad.o
 	    { echo "purity-scanner: the check did not reject $$symbol"; exit 1; }; \
 	done
 
-.PHONY: all tests check test layering clean purity purity-web purity-scanner luts companding
+.PHONY: all tests check $(TESTS:%=run-%) test layering clean purity purity-web purity-scanner luts companding
 
 # the header dependencies -MMD wrote (none yet on a first build: then
 # every object is missing and gets built anyway)

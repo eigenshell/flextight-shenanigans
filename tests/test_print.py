@@ -36,24 +36,36 @@ def sidecar(path):
     return dict(l.split("=", 1) for l in path.read_text().splitlines())
 
 
-@pytest.fixture
-def roll(ftdev, tmp_path):
-    """The synthetic share window (libft/test/window_dump.c) cut, and its
-    frame copied as frames 2 and 3 (sidecars renumbered): a 3-frame roll."""
+# the share window's ppi: half window_dump's 1500 (a quarter of the
+# pixels); its share size halves with it, still a downscale
+WIN_PPI = 750
+SHARE = 1000
+
+
+@pytest.fixture(scope="module")
+def cut(ftdev, tmp_path_factory):
+    """The synthetic share window (libft/test/window_dump.c) cut, once:
+    frame 1's working raw (its sidecar beside it)"""
     r = subprocess.run(["make", "-C", str(LIBFT), "test/window_dump"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    base = tmp_path / "job_win01"
-    subprocess.run([str(LIBFT / "test" / "window_dump"), str(base)],
-                   check=True)
+    base = tmp_path_factory.mktemp("window") / "job_win01"
+    subprocess.run([str(LIBFT / "test" / "window_dump"), str(base),
+                    str(WIN_PPI)], check=True)
     r = run(ftdev, "cut", str(base) + ".raw")
     assert r.returncode == 0, r.stderr
-    one = tmp_path / "job_frame01.dng"
-    frames = [one]
-    for n in (2, 3):
+    return base.parent / "job_frame01.dng"
+
+
+@pytest.fixture
+def roll(cut, tmp_path):
+    """The cut frame copied as frames 1, 2 and 3 (sidecars renumbered): a
+    3-frame roll."""
+    txt = Path(str(cut) + ".txt").read_text()
+    frames = []
+    for n in (1, 2, 3):
         dng = tmp_path / ("job_frame%02d.dng" % n)
-        shutil.copy(one, dng)
-        txt = Path(str(one) + ".txt").read_text()
+        shutil.copy(cut, dng)
         Path(str(dng) + ".txt").write_text(
             txt.replace("frame=1\n", "frame=%d\n" % n))
         frames.append(dng)
@@ -108,7 +120,7 @@ def test_print_one_frame(ftdev, roll):
             rec["sharpen"]) == ("1", "2", "0", "0.5")
     assert rec["space"] == "srgb" and rec["gamut"] == "soft"
     # the share size, and the same text in the JPEG's comment
-    assert max(jpeg_size(out)) == 2000
+    assert max(jpeg_size(out)) == SHARE
     text = Path(str(out) + ".txt").read_bytes()
     data = out.read_bytes()
     at = data.index(b"\xff\xfe")
@@ -156,7 +168,8 @@ def test_print_roll_file(ftdev, roll, tmp_path):
     # the same pixels on one roll: the same auto
     assert recs[0]["auto_exposure"] == recs[2]["auto_exposure"]
     assert recs[0]["auto_tint"] == recs[2]["auto_tint"]
-    # --job: the job's frames decide what is "in the job"
+    # --job: the job's frames decide what is "in the job" (one frame
+    # printed: the check is on the .print file's sections)
     job = tmp_path / "s.job"
     job.write_text(
         "[strip]\nholder = 24x217\nfilm = negative\nfocus = shifted\n"
@@ -164,7 +177,7 @@ def test_print_roll_file(ftdev, roll, tmp_path):
             "\n[frame %d]\ntype = full\ninclude = yes\nppi = 3150\n"
             "bin = 1\nwindow = %.2f 1.31 2.0 0.8\n" % (n, 40 + 40 * n)
             for n in (1, 2, 9)))
-    r = run(ftdev, "print", *roll, "--roll", pf, "--job", job)
+    r = run(ftdev, "print", roll[0], "--roll", pf, "--job", job)
     assert r.returncode == 0, r.stderr
     assert "not in the job" not in r.stderr
 

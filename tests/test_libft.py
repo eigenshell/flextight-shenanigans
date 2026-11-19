@@ -17,7 +17,8 @@ needs_cc = pytest.mark.skipif(
 
 @needs_cc
 def test_libft_unit_tests():
-    r = subprocess.run(["make", "-C", str(LIBFT), "test"],
+    # the suites side by side (four at a time: light on memory)
+    r = subprocess.run(["make", "-j4", "-C", str(LIBFT), "test"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
 

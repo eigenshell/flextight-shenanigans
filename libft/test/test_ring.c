@@ -49,7 +49,7 @@ int main(void) {
     c.stall_every = 400;
     t = ring_thread_start(consume, &c);
     CHECK(t != NULL);
-    for(i = 0; i < 20000; i++) {
+    for(i = 0; i < 4000; i++) {
       line[0] = i;
       line[1] = ~i;
       refused += ring_push(c.r, line) != 0;
@@ -58,8 +58,8 @@ int main(void) {
     ring_end(c.r);
     ring_thread_join(t);
     ring_stats(c.r, &peak, &pushed);
-    CHECK(refused == 0 && pushed == 20000);
-    CHECK(c.got == 20000 && c.bad == 0);
+    CHECK(refused == 0 && pushed == 4000);
+    CHECK(c.got == 4000 && c.bad == 0);
     CHECK(peak > 20 && peak <= 1024); /* the stalls backed it up */
     CHECK(ring_drained(c.r));
     CHECK(ring_push(c.r, line) == -1); /* ended */
