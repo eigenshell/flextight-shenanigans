@@ -12,7 +12,7 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_focusmap.c core/ft_edgeband.c core/ft_companding.c \
   core/ft_holder_code.c
 CODEC = codec/ft_zip.c codec/ft_png.c codec/ft_tiff_ifd.c codec/ft_tiff.c codec/ft_dng.c \
-  codec/ft_dng_io.c codec/ft_jpeg.c codec/ft_jpeg_io.c codec/ft_icc.c codec/ft_output.c codec/ft_out.c
+  codec/ft_dng_io.c codec/ft_dng_stream.c codec/ft_jpeg.c codec/ft_jpeg_io.c codec/ft_icc.c codec/ft_output.c codec/ft_out.c
 SCIENCE = science/ft_calib.c science/ft_detect.c science/ft_stream.c \
   science/ft_stream_detect.c science/ft_develop.c science/ft_curve.c \
   science/ft_density.c science/ft_render.c science/ft_render_auto.c \
@@ -20,7 +20,7 @@ SCIENCE = science/ft_calib.c science/ft_detect.c science/ft_stream.c \
   science/ft_sharpen.c science/ft_look.c science/ft_print.c science/ft_pm_classic.c \
   science/ft_pm_stock.c science/ft_pm_frontier.c science/ft_pm_lut3d.c science/ft_emulsion.c \
   science/ft_print_file.c science/ft_sharpness.c science/ft_focus_check.c \
-  science/ft_dmax_cal.c science/ft_dmax_text.c
+  science/ft_dmax_cal.c science/ft_dmax_text.c science/ft_flatfield.c
 PLAN = plan/ft_dplan.c plan/ft_dmax.c plan/ft_share.c plan/ft_share_cut.c \
   plan/ft_share_cut_io.c plan/ft_share_print.c plan/ft_detail.c plan/ft_job_window.c \
   plan/ft_detail_job.c plan/ft_share_job.c
@@ -60,4 +60,5 @@ WEB = core/ft.o $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \
       core/ft_preview.o plan/ft_share_print.o science/ft_stream_detect.o \
       plan/ft_job_window.o plan/ft_detail_job.o plan/ft_share_job.o \
       science/ft_sharpness.o core/ft_focusmap.o science/ft_focus_check.o \
-      core/ft_edgeband.o science/ft_dmax_text.o
+      core/ft_edgeband.o science/ft_dmax_text.o science/ft_flatfield.o \
+      codec/ft_dng_stream.o
