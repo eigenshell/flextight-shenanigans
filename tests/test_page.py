@@ -1783,6 +1783,18 @@ def test_page_folder_writer(folder):
     check_live_jpeg(live)
     assert len(live) == lv["files"][base + ".jpg"]["size"]
     assert "cmyd=" in lv["files"][base + ".jpg.txt"]["text"]
+    # the spool (stream.js, cap 64 KB here): the window's lines never
+    # kept on the page; its acks held at the cap and the scan went on as
+    # the writer drained (said in #qsw); its file gone once the frame
+    # closed, the preview's kept
+    sp = out["spool"]
+    assert sp["keep"] == [False], sp["keep"]
+    assert any(full for _, full in sp["said"]), sp["said"]
+    assert any(b < 64 << 10 for b, _ in sp["said"]), sp["said"]
+    assert any("spool full, the scanner waits on the folder" in t
+               for t in sp["qsw"]), sp["qsw"]
+    assert not any(f.startswith(sp["win"] + "@") for f in sp["opfs"]), sp
+    assert any(f.startswith("strip@") for f in sp["opfs"]), sp["opfs"]
     # the Write after it: _2, the full pipeline (another JPEG)
     assert out["after"]["said"] == \
         "wrote %s_2.jpg and %s_2.jpg.txt to the output folder" % (base, base)

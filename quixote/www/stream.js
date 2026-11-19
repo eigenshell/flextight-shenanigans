@@ -13,6 +13,11 @@
 // each task's records to the review: per part (a HEADER starts one: crop=k
 // a focus crop, else the window or preview) its .txt, .cal, .faul and
 // image lines as they come.
+// The file is the spool (one-scan-path spec, "The spool"): a writer on
+// the page (SD.feed) takes the window's image bytes in blocks of tab
+// memory, filled straight from the socket while it keeps up, else read
+// back from the file; its backlog (bytes spooled, not yet in the
+// folder's writables) is bounded on disk, its acks held at the cap.
 "use strict";
 const REC = { HEAD: 1, CAL: 2, FAUL: 3, IMAGE: 4, END: 5, ERROR: 6 },
   // the page's word for a strip whose data another browser holds
@@ -21,7 +26,16 @@ const REC = { HEAD: 1, CAL: 2, FAUL: 3, IMAGE: 4, END: 5, ERROR: 6 },
   // a broken data socket tried again after these waits (about 9 min,
   // under Sancho's SC_DATA_READER_TIMEOUT_MS of 11); records coming start
   // them over. Closed 4409 (archive) or 4410 (gone): final
-  SD_RETRY_MS = [1e3, 2e3, 5e3, 1e4, 2e4, 3e4, 6e4, 6e4, 12e4, 24e4];
+  SD_RETRY_MS = [1e3, 2e3, 5e3, 1e4, 2e4, 3e4, 6e4, 6e4, 12e4, 24e4],
+  // the backlog's cap on disk: this, or half the free quota if less
+  // (navigator.storage.estimate(), read at each task's start). At the
+  // cap the acks wait: Sancho's ring fills, the scanner pauses
+  SPOOL_MAX_BYTES = 2 * 1024 * 1024 * 1024,
+  // the read-ahead in tab memory: SPOOL_BLOCKS blocks of an equal share
+  // (half on a phone of 4 GB or less); with all of them on the page the
+  // rest stays on disk
+  SPOOL_RAM_BYTES = 256 * 1024 * 1024,
+  SPOOL_BLOCKS = 4;
 
 // records out of bytes as they come (any chunking): on(type, index, body,
 // end) per whole record, body a view (into the chunk, or its own buffer
@@ -93,6 +107,8 @@ function sdWorker() {
     // closed before their run began (queued behind the file's last run)
     dead = new Set(),
     locks = new Map(),
+    // the tasks a writer on the page takes blocks of (SD.feed)
+    feeds = new Set(),
     sleep = (ms) => new Promise((y) => setTimeout(y, ms)),
     nm = (s) => encodeURIComponent(s);
   // the data socket: one at a time in this tab (Sancho holds one per
@@ -121,12 +137,35 @@ function sdWorker() {
         o.stop = 1;
         if (o.ab) o.ab.abort();
         if (o.wake) o.wake();
+        if (o.drained) o.drained();
       } else dead.add(m.k);
+    } else if (m.op === "feed") {
+      const o = runs.get(m.k);
+      if (m.on) feeds.add(m.k);
+      else feeds.delete(m.k);
+      if (o) o.feed();
+    } else if (m.op === "ret") {
+      const o = runs.get(m.k);
+      if (o) o.ret(m.n);
+    } else if (m.op === "rm") {
+      // a task's spool gone, once no run holds it
+      const f = m.strip + "/" + m.name,
+        p = (locks.get(f) || Promise.resolve()).then(() => rm(m)).catch(() => {});
+      locks.set(f, p);
     }
   };
+  async function rm(m) {
+    const root = await navigator.storage.getDirectory(),
+      dir = await (await root.getDirectoryHandle("strips")).getDirectoryHandle(nm(m.strip)),
+      pre = nm(m.name) + "@",
+      gone = [];
+    for await (const n of dir.keys())
+      if (n.startsWith(pre) && n.endsWith(".rec")) gone.push(n);
+    for (const n of gone) await dir.removeEntry(n).catch(() => {});
+  }
   async function run(m) {
     if (dead.delete(m.k)) return;
-    const o = { stop: 0, ab: null, wake: null },
+    const o = { stop: 0, ab: null, wake: null, feed: null, ret: null, ack: null, drained: null },
       k = m.k;
     runs.set(k, o);
     let h = null,
@@ -146,7 +185,8 @@ function sdWorker() {
         out.push({ t: acc.t, i: acc.i, n: acc.ps.length, b: b.buffer });
         acc = null;
       },
-      give = (t, i, d) => {
+      give = (t, i, d, at, sock) => {
+        if (t === REC.IMAGE && win) img(at, d, sock);
         if (t === REC.CAL || t === REC.IMAGE) {
           if (acc && acc.t !== t) accEnd();
           if (!acc) acc = { t, i, ps: [], len: 0 };
@@ -157,6 +197,7 @@ function sdWorker() {
         }
         accEnd();
         out.push({ t, i, n: 1, b: d.slice().buffer });
+        if (t === REC.HEAD) win = !+(END_DEC.decode(d).match(/^\s*crop\s*=\s*(\d+)/m) || [0, 0])[1];
         if ((t === REC.END && lastEnd(d)) || t === REC.ERROR) ended = 1;
       },
       send = () => {
@@ -166,6 +207,104 @@ function sdWorker() {
         out = [];
       },
       say = (ev, x) => (send(), self.postMessage(Object.assign({ k, ev }, x)));
+    // the spool's side: win, in the window's part (crop 0); spooled, its
+    // image bytes in the file; handed, those back from the page (in the
+    // folder's writables); out, blocks on the page; segs, [at, length]s
+    // in the file not yet in a block; live, the socket's bytes for the
+    // next block (while nothing waits on disk); held: the acks wait
+    let win = 0,
+      spooled = 0,
+      handed = 0,
+      out2 = 0,
+      segs = [],
+      live = null,
+      last = 0,
+      held = 0,
+      cap = SPOOL_MAX_BYTES,
+      said = 0;
+    const blk =
+        (SPOOL_RAM_BYTES / SPOOL_BLOCKS) >> (navigator.deviceMemory && navigator.deviceMemory <= 4 ? 1 : 0),
+      fed = () => feeds.has(k),
+      backlog = () => (fed() ? spooled - handed : 0),
+      // a block to the page (moved, not copied)
+      post = (b) => {
+        out2++;
+        self.postMessage({ k, blk: b.buffer }, [b.buffer]);
+      },
+      flushLive = () => {
+        if (!live) return;
+        const b = new Uint8Array(live.len);
+        let at = 0;
+        for (const p of live.ps) {
+          b.set(p, at);
+          at += p.length;
+        }
+        live = null;
+        post(b);
+      },
+      img = (at, d, sock) => {
+        spooled += d.length;
+        if (sock && fed() && !segs.length) {
+          if (live && live.len + d.length > blk) flushLive();
+          if (live || out2 < SPOOL_BLOCKS) {
+            if (!live) live = { ps: [], len: 0 };
+            live.ps.push(d);
+            live.len += d.length;
+            return;
+          }
+        }
+        flushLive();
+        segs.push([at, d.length]);
+      },
+      // the backlog to the page: every 200 ms at most, and when full
+      // turns
+      status = (now) => {
+        if (!fed() || (!now && Date.now() - said < 200)) return;
+        said = Date.now();
+        self.postMessage({ k, ev: "spool", b: backlog(), cap, full: held });
+      },
+      // the window's last bytes in a block: said once
+      lastWord = () => {
+        if (!ended || last || !fed() || segs.length || live) return;
+        last = 1;
+        self.postMessage({ k, last: 1 });
+      },
+      // blocks read back from the file while a slot is free
+      pump = () => {
+        if (!fed() || !h) return;
+        flushLive();
+        while (segs.length && out2 < SPOOL_BLOCKS) {
+          let n = 0,
+            j = 0;
+          while (j < segs.length && (!j || n + segs[j][1] <= blk)) n += segs[j++][1];
+          const b = new Uint8Array(n);
+          let at = 0;
+          for (const [from, len] of segs.splice(0, j)) {
+            h.read(b.subarray(at, at + len), { at: from });
+            at += len;
+          }
+          post(b);
+        }
+        lastWord();
+        if (o.drained && !segs.length) o.drained();
+      };
+    o.feed = () => {
+      if (fed()) pump();
+      else {
+        // the writer gone: nothing held for it
+        segs = [];
+        live = null;
+        if (o.drained) o.drained();
+        if (held && o.ack) o.ack();
+      }
+    };
+    o.ret = (n) => {
+      out2--;
+      handed += n;
+      pump();
+      status(0);
+      if (held && backlog() < cap && o.ack) o.ack();
+    };
     try {
       const root = await navigator.storage.getDirectory(),
         dir = await (
@@ -198,7 +337,7 @@ function sdWorker() {
       let good = 0,
         next = 0;
       const P = recParser((t, i, d, end) => {
-        give(t, i, d);
+        give(t, i, d, end - d.length, 0);
         good = end;
         next = i + 1;
       });
@@ -213,6 +352,11 @@ function sdWorker() {
       if (o.stop) return say("close", { ended });
       if (good < size) h.truncate(good);
       h.flush();
+      // the cap, from the free quota now (m.cap: the tests')
+      const est = await navigator.storage.estimate().catch(() => null);
+      if (est && est.quota) cap = Math.min(cap, (est.quota - (est.usage || 0)) / 2);
+      if (m.cap) cap = m.cap;
+      pump();
       // the rest from the box over the data socket (one at a time in
       // this tab: takeTurn): hello, open from next, each record written
       // as it comes; once the messages in hand are written (one turn of
@@ -226,16 +370,27 @@ function sdWorker() {
           let got = 0,
             turnT = 0;
           s.binaryType = "arraybuffer";
+          // the turn's records flushed, then acked; not while the backlog
+          // is at its cap (held: the writer's return acks them)
           const settle = () => {
             turnT = 0;
             h.flush();
+            const full = backlog() >= cap;
             if (s.readyState === WebSocket.OPEN) {
-              s.send("ack " + m.id + " " + next);
+              if (!full) s.send("ack " + m.id + " " + next);
               // the task's last record written and acked, or a gap:
               // this socket is done
-              if (ended || gap) s.close(1000);
+              if (gap || (ended && !full)) s.close(1000);
             }
             send();
+            pump();
+            if (full !== !!held) {
+              held = full ? 1 : 0;
+              status(1);
+            } else status(0);
+          };
+          o.ack = () => {
+            if (!turnT) settle();
           };
           s.onopen = () => {
             s.send("hello " + m.tok);
@@ -258,7 +413,7 @@ function sdWorker() {
               good += v.length;
               next = i + 1;
               got++;
-              give(t, i, v.subarray(9));
+              give(t, i, v.subarray(9), good - n, 1);
             }
             if (!turnT) turnT = setTimeout(settle, 0);
           };
@@ -272,6 +427,7 @@ function sdWorker() {
             }
             s.onmessage = s.onclose = null;
             o.ab = null;
+            o.ack = null;
             done({ code, why, got });
           };
           o.ab = { abort: () => (s.close(1000), end(1000, "closed")) };
@@ -322,6 +478,15 @@ function sdWorker() {
         }
       }
       if (!o.stop) say("close", { ended });
+      // a writer still taking blocks: the file held until every byte
+      // is in one (or the writer gone)
+      if (fed() && !o.stop && h) {
+        await new Promise((y) => {
+          o.drained = y;
+          pump();
+        });
+        o.drained = null;
+      }
       // nothing came: no file left (a later open says it is missing)
       if (!good) {
         h.close();
@@ -340,10 +505,14 @@ function sdWorker() {
 // --------------------------------------------------------------- the page
 // SD.open({strip, name, id, live, keep}) -> the task's data (one per strip
 // and name: opened again, the same; id 0: the file only; keep false: the
-// window's lines not held here, crops always); td.on(f) gets its
+// window's lines not held here, crops always; opened again with keep
+// once done: read anew); td.on(f) gets its
 // events in order (those before replayed): {ev: "head", p}, {ev: "lines",
 // p, b, n} (n lines in b: the page's to move), {ev: "end"} or {ev: "fail",
-// m}; td.part(k) the part (k 0 the window) once whole, else null;
+// m}; with SD.feed on, also {ev: "blk", b} (the window's image bytes,
+// whole lines, oldest first: SD.ret(td, b.length) once they are in the
+// folder) and {ev: "blkEnd"} after the last (these go on past "end");
+// td.spool {b, cap, full} the backlog; td.part(k) the part (k 0 the window) once whole, else null;
 // td.done true once END came. A part: {crop, head (its .txt), kv, lines,
 // cal(), faul, raw, n, len, table, offs}
 // (table: an 8-bit part's decode table, else null; offs: its dark
@@ -455,9 +624,16 @@ function sdPage() {
       this.waits = this.waits.filter(([k, y]) => (k === p.crop ? (y(p), 0) : 1));
     }
     msg(d) {
-      if (this.state === "done") return;
+      // the writer's blocks and backlog go on past the data's end
+      const feed = d.blk || d.last || d.ev === "spool";
+      if (this.state === "done" && !feed) return;
       if (this.hold) return void this.hold.push(d);
-      if (d.recs) {
+      if (d.blk) this.emit({ ev: "blk", b: new Uint8Array(d.blk) });
+      else if (d.last) this.emit({ ev: "blkEnd" });
+      else if (d.ev === "spool") {
+        this.spool = { b: d.b, cap: d.cap, full: d.full };
+        if (SD.onspool) SD.onspool(this);
+      } else if (d.recs) {
         for (let i = 0; i < d.recs.length; i++) {
           // a record that waits on the engine: it and all after held
           const wait = this.rec(d.recs[i]);
@@ -550,9 +726,10 @@ function sdPage() {
           len = img.length / r.n,
           need = (p.n + r.n) * len;
         p.len = len;
-        // a window nobody here reads (keep false): counted, not kept
+        // a window not kept here (keep false): counted and passed on
         if (!this.o.keep && !p.crop) {
           p.n += r.n;
+          this.emit({ ev: "lines", p, b: img, n: r.n });
           if (p.lines && p.n >= p.lines) this.seal(p);
           return;
         }
@@ -596,16 +773,21 @@ function sdPage() {
       const ex = byName.get(key);
       // the same task's data again (a replay ended whole serves any id);
       // a failed one, or another task under the name (a redo), anew
+      const keep = o.keep !== false;
       if (ex) {
-        const fail = ex.state === "done" && !ex.ok;
-        if (!fail && (!id || ex.o.id === id || (ex.ok && !ex.o.id))) return ex;
-        SD.drop(ex);
+        const fail = ex.state === "done" && !ex.ok,
+          // a window's data not kept, wanted whole: read anew from the
+          // file (behind the writer still on it)
+          anew = keep && !ex.o.keep && ex.state === "done";
+        if (!fail && !anew && (!id || ex.o.id === id || (ex.ok && !ex.o.id))) return ex;
+        if (anew) byName.delete(key);
+        else SD.drop(ex);
       }
-      const td = new TD({ strip: o.strip, name: o.name, id, live, keep: o.keep !== false });
+      const td = new TD({ strip: o.strip, name: o.name, id, live, keep });
       byName.set(key, td);
       byK.set(td.k, td);
       IO.postMessage({ op: "open", k: td.k, strip: o.strip, name: o.name, id, live, tok,
-        retry: SD.retryMs });
+        retry: SD.retryMs, cap: SD.spoolCap });
       return td;
     },
     // the part k of a task's data, whole (its file; with id the box's rest
@@ -645,6 +827,17 @@ function sdPage() {
     // the retry waits (ms) for pulls opened from now on; null:
     // SD_RETRY_MS (the tests shorten them)
     retryMs: null,
+    // a writer takes the window's bytes in blocks (on), or no more
+    feed: (td, on) => IO.postMessage({ op: "feed", k: td.k, on: on ? 1 : 0 }),
+    // a block's n bytes in the folder's writables: its slot free
+    ret: (td, n) => IO.postMessage({ op: "ret", k: td.k, n }),
+    // a task's spool (its file here) removed, once no run holds it
+    remove: (strip, name) => IO.postMessage({ op: "rm", strip, name }),
+    // onspool(td): td.spool changed; the page's to set
+    onspool: null,
+    // the backlog's cap in bytes for pulls opened from now on; null:
+    // the worker's (the tests make it small)
+    spoolCap: null,
     get: (strip, name) => byName.get(strip + "/" + name) || null,
   };
   return SD;

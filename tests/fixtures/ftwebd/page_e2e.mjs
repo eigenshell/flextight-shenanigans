@@ -355,6 +355,8 @@ async function scan(out) {
 const previewEnd = () => until('!pvOpen() && jobPut && frames.length === 6 && marks.length === 6', "preview end", 90000);
 
 async function full(out) {
+  // the windows' spools kept past their frames (the record checks read them)
+  await ev("spoolKeep=1");
   // the scan waits for the last decision (the countdown restarts on each)
   await ev("startMs=1e9");
   out.scanFile = await ev(fileText("strip.scan"));
@@ -546,6 +548,8 @@ const seedOffset = (o) => ev('(async()=>{const bs=new Set(),ns=frames.map(f=>f.n
   'fm.ok=0;await mapBoot()})()');
 async function batch(out) {
   await previewEnd();
+  // the windows' spools kept (the landed one's file is checked)
+  await ev("spoolKeep=1");
   await ev("startMs=200");
   // a sweep held (its crops do not come: the hold file), then Stop: its
   // frame to retry. Unread, its crops fill Sancho's ring: it stays
@@ -598,6 +602,7 @@ async function batch(out) {
   out.before = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
   await reload();
   await until('typeof tk === "object" && marks.length === 6 && [...tk.values()].filter(j=>j.kind==="share"&&!j.closed).length === 3', "rebuilt", 30000);
+  await ev("spoolKeep=1");
   await ev(COUNT);
   out.after = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
   out.badgesAfter = await badges([1, 2, 4, 5]);
@@ -1465,6 +1470,10 @@ async function noholder(out) {
 const QSW = 'document.getElementById("qsw").textContent';
 async function folder(out) {
   await previewEnd();
+  // the spool's cap small (stream.js: its acks held at it until the
+  // writer drains); each backlog the worker said, and #qsw's words
+  await ev('SD.spoolCap=64<<10;window.__spool=[];window.__qsw=[];SD.onspool=td=>{__spool.push([td.spool.b,td.spool.full]);qsShow()};' +
+    'new MutationObserver(()=>__qsw.push(document.getElementById("qsw").textContent)).observe(document.getElementById("qsw"),{childList:true,characterData:true,subtree:true})');
   await onlyFrame1();
   const base = out.strip + "_frame01";
   // 0. the live pair: there before the window's data ended (its last
@@ -1477,6 +1486,13 @@ async function folder(out) {
                calls: await ev("window.__calls"), closed: await ev("window.__closed"),
                aborts: await ev("window.__aborts") };
   out.liveJpeg = await fileB64(base + ".jpg");
+  // the window's lines never kept here; its spool gone once its frame
+  // closed (the preview's stays)
+  const win = await ev('[...tk.values()].find(j=>j.kind==="share").name');
+  await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith(' + JSON.stringify(win + "@") + ')))', "spool removed", 30000).catch(() => {});
+  out.spool = { keep: await ev('[...tk.values()].filter(j=>j.kind==="share").map(j=>j.td && j.td.o.keep)'),
+                said: await ev("__spool"), qsw: await ev("__qsw"), win,
+                opfs: (await ev(opfsLs(out.strip))).map(f => f.name) };
   await pick(1);
   await until('!document.getElementById("dl").disabled', "write ready");
   await ev('document.getElementById("dl").click()');

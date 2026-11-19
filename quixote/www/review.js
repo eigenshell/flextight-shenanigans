@@ -198,6 +198,9 @@ let tk = new Map(),
   es = null;
 // windows cut here (a replayed job announces them again)
 const cutDone = new Set();
+// frames written into the folder while their window scanned, whose
+// spool is gone (S4): done, though not landed here
+const wrote = new Set();
 // frames of a window scanned but not fetched (no rescan for them; a
 // reload fetches again), and why, per window
 let unfetched = new Set(),
@@ -245,7 +248,7 @@ const autoName = (n) => cur + "_frame" + NN(n);
 function stateOf(f) {
   return scanning.has(f.n)
     ? "scanning"
-    : landed.includes(f.n) && !rescan.has(f.n)
+    : (landed.includes(f.n) || wrote.has(f.n)) && !rescan.has(f.n)
       ? "done"
       : jobOf(f.n)
         ? "queued"
@@ -279,6 +282,7 @@ async function review(s) {
   tk.clear();
   failed.clear();
   cutDone.clear();
+  wrote.clear();
   task = null;
   rescan.clear();
   wins.clear();
@@ -450,6 +454,7 @@ async function load() {
   st("");
   const ws = await winFiles();
   for (const n of ws) wins.add(n);
+  await spoolSweep(s, ws).catch(() => {});
   for (const [i, n] of ws.entries())
     landQ = landQ
       .then(async () => {
@@ -751,6 +756,25 @@ function copyBar() {
 // _g<k>: a rescan of the same window
 const WIN = /^w(\d\d(?:\.\d\d)*)_h[0-9a-f]{8}(?:_g\d+)?$/,
   framesOf = (n) => n.match(WIN)[1].split(".").map(Number);
+// S5: this strip's spools (stream.js) of tasks the box no longer has
+// removed, but a scanned window's (ws: it lands from its file) whose
+// frames were not written live here; the preview's stays. Best effort
+async function spoolSweep(s, ws) {
+  if (spoolKeep) return;
+  const dir = await (
+      await (await navigator.storage.getDirectory()).getDirectoryHandle("strips")
+    ).getDirectoryHandle(encodeURIComponent(s)),
+    ids = new Set(lastQ.tasks.map((x) => x.id)),
+    gone = new Set();
+  for await (const f of dir.keys()) {
+    const m = decodeURIComponent(f).match(/^(.*)@(\d+)\.rec$/);
+    if (!m || m[1] === "strip" || ids.has(+m[2])) continue;
+    const fs = Object.values(qsGet(s, m[1])),
+      written = fs.length && fs.every((x) => x.done || x.dead);
+    if (!ws.includes(m[1]) || written) gone.add(m[1]);
+  }
+  for (const n of gone) SD.remove(s, n);
+}
 // this strip's window scans, in the order they were scanned (the
 // ledger's done window tasks: their data is in this browser, stream.js)
 async function winFiles() {
@@ -778,11 +802,20 @@ async function cut(name, quiet) {
     fr = framesOf(name);
     fetching(name + ": reading …");
     // a reload at the window's end: its frames not yet written live
-    if (Object.keys(qsGet(s, name)).length) qsFollow(s, name, fr, SD.open(sdOpen(s, name)));
+    const qs = qsGet(s, name);
+    if (Object.keys(qs).length)
+      qsFollow(s, name, fr, SD.open(Object.assign(sdOpen(s, name), { keep: false })));
+    // its writer first: the file is one run's at a time
+    if (qsFin.has(name)) await qsFin.get(name);
     w = await SD.whole(sdOpen(s, name));
     if (s !== cur) return;
     const p = w.p,
       cal = p && p.cal();
+    // its spool gone once its frames were written (S4): done, not here
+    if (!p && !w.td.lost && fr.length && fr.every((x) => qs[x] && (qs[x].done || qs[x].dead))) {
+      for (const x of fr) (qs[x].done ? wrote : failed).add(x);
+      return;
+    }
     if (!p || !cal) {
       if (!w.td.lost) for (const x of fr) failed.add(x);
       throw new Error(w.m);
@@ -2481,7 +2514,7 @@ const todoFrames = () =>
         dec[f.n] === "confirmed" &&
         !jobOf(f.n) &&
         !failed.has(f.n) &&
-        ((!landed.includes(f.n) && !unfetched.has(f.n)) || rescan.has(f.n)),
+        ((!landed.includes(f.n) && !wrote.has(f.n) && !unfetched.has(f.n)) || rescan.has(f.n)),
     )
     .map((f) => f.n);
 // an archive strip's tasks are archive.js's (arcRun): no share window
@@ -2712,7 +2745,8 @@ function pull(j) {
   // records into the stream: its frames detected twice)
   if (j.td || j.closed || !ctl() || j.kind === "archive") return j.td;
   const s = cur,
-    keep = j.kind === "preview" || j.kind === "share";
+    // a window's lines go to the writer from the spool, not kept (rule 6)
+    keep = j.kind === "preview";
   j.td = SD.open({ strip: s, name: j.name, id: j.id, live: 1, keep });
   if (j.kind === "preview") pvFollow(j.td);
   else if (WIN.test(j.name)) {
@@ -2978,8 +3012,13 @@ const land = (n) =>
     .then(async () => {
       wins.add(n);
       const before = landed.slice(),
-        was = new Set(rescan);
+        was = new Set(rescan),
+        s = cur;
       await cut(n);
+      // its frames closed by the writer: its spool goes (S4)
+      const fin = qsFin.get(n);
+      qsFin.delete(n);
+      if (fin && (await fin) && !spoolKeep) SD.remove(s, n);
       const nw = landed.filter(
         (x) => !before.includes(x) || (was.has(x) && !rescan.has(x)),
       );
@@ -3014,6 +3053,8 @@ async function done(j) {
     if (j.srv === "done") await j.td.done;
     else if (j.td.state !== "done") SD.drop(j.td);
   }
+  // a short scan: its frames aborted (qsFail), its spool gone (S4)
+  if (j.td && j.kind !== "preview" && j.srv !== "done" && !spoolKeep) SD.remove(s, j.name);
   await landQ;
   if (s !== cur) return;
   if (j.kind === "preview") {
@@ -3535,12 +3576,29 @@ const qsOn = new Map(),
   qsSaid = new Map();
 function qsSay(f, m, bad) {
   qsSaid.set(f.n, [m, bad]);
+  qsShow();
+}
+// the frames' words, then each writing window's spool backlog (MB, and
+// seconds at the folder's rate so far); a full spool: the scanner waits
+function qsShow() {
   const el = $("qsw");
   if (!el) return;
   const all = [...qsSaid.values()];
+  for (const q of qsOn.values()) {
+    const sp = q.td.spool;
+    if (!sp || (!sp.b && !sp.full)) continue;
+    const secs = q.t0 && q.wb ? sp.b / (q.wb / Math.max(1, Date.now() - q.t0)) / 1000 : 0;
+    all.push([
+      q.name + ": spool " + Math.round(sp.b / 1048576) + " MB" +
+        (secs ? ", " + Math.ceil(secs) + " s to the folder" : "") +
+        (sp.full ? ": spool full, the scanner waits on the folder" : ""),
+      0,
+    ]);
+  }
   el.textContent = all.map((x) => x[0]).join(" · ");
   el.classList.toggle("err", all.some((x) => x[1]));
 }
+SD.onspool = qsShow;
 // the quick scan's folder this session
 async function qsDest() {
   if (typeof showDirectoryPicker !== "function") throw new Error(BROWSER_FOLDER);
@@ -3603,22 +3661,30 @@ async function pvReady(s) {
   if (s !== cur) throw new Error("another strip opened");
 }
 // a window's data followed into its frames' files (frs: its frames).
-// The window's lines are kept whole in its part (p.raw, keep: true), so
-// a write behind them (a slow disk) holds no copies: the stream's lines only move q.got; one drain
-// on the chain feeds what came, QS_FEED bytes at a time, one frame's
-// MCU row band in the engine and the segment not yet answered on the
-// way out. The data stream is not paused by it: the worker writes and
-// acks each record to OPFS on its own, so Sancho's ring and its
-// no-reader timeout never wait on a write here
+// The window's lines are not kept here (rule 6): the worker's spool
+// (stream.js) hands them over in blocks of tab memory (SD.feed), oldest
+// first; one drain on the chain feeds them, QS_FEED bytes at a time, one
+// frame's MCU row band in the engine and the segment not yet answered on
+// the way out, and returns each block once its bytes are in the
+// folder's writables. The worker acks each record once in its file; a
+// folder slower than the stream only grows the spool's backlog, and
+// only a backlog at its cap holds the acks (the scanner waits, said)
 const QS_FEED = 1 << 20;
+// a window's writer done with its frames: name -> a promise of 1 once
+// each frame it opened is closed (written or failed); its spool goes
+// after the window landed (S4). spoolKeep: the tests' (record checks)
+const qsFin = new Map();
+let spoolKeep = 0;
 function qsFollow(s, name, frs, td) {
   if (qsOn.has(name) || !ctl()) return;
   const was = qsGet(s, name),
     // written, or given up (said): not again; one begun: from its start
     todo = frs.filter((n) => !(was[n] && (was[n].done || was[n].dead)));
   if (!todo.length) return;
-  const q = { s, name, fs: [], dead: 0, begun: 0, chain: Promise.resolve(),
-              p: null, got: 0, fed: 0, draining: 0, halt: 0, jobs: 0 };
+  const q = { s, name, td, fs: [], dead: 0, begun: 0, chain: Promise.resolve(),
+              blks: [], at: 0, last: 0, ended: 0, draining: 0, halt: 0, jobs: 0,
+              wb: 0, t0: 0, fin: null };
+  qsFin.set(name, new Promise((y) => (q.fin = y)));
   qsOn.set(name, q);
   const run = (f) => {
     q.jobs++;
@@ -3629,35 +3695,52 @@ function qsFollow(s, name, frs, td) {
   };
   const drain = async () => {
     try {
-      if (!q.begun) await qsBegin(q, q.p, todo, was);
-      while (!q.dead && !q.halt && q.fed < q.got) {
-        const p = q.p,
-          n = Math.min(q.got - q.fed, Math.max(1, Math.floor(QS_FEED / p.len)));
-        // a copy: the whole raw would go with a view
-        const b = p.raw.slice(q.fed * p.len, (q.fed + n) * p.len);
-        q.fed += n;
-        await qsFeed(q, b);
+      if (q.blks.length && !q.begun) await qsBegin(q, td.parts[0], todo, was);
+      if (!q.t0) q.t0 = Date.now();
+      while (!q.dead && !q.halt && q.blks.length) {
+        const p = td.parts[0],
+          b = q.blks[0],
+          // a copy: the whole block would go with a view
+          c = b.slice(q.at, q.at + Math.max(1, Math.floor(QS_FEED / p.len)) * p.len);
+        q.at += c.length;
+        await qsFeed(q, c);
+        q.wb += c.length;
+        if (q.at < b.length) continue;
+        q.blks.shift();
+        q.at = 0;
+        SD.ret(td, b.length);
       }
+      // the data's end and its last block fed: the frames close
+      if (q.ended && q.last && !q.blks.length && !q.dead && !q.halt) await qsEnd(q);
     } finally {
       q.draining = 0;
     }
   };
+  const kick = () => {
+    if (q.draining) return;
+    q.draining = 1;
+    run(drain);
+  };
   td.on((e) => {
     if (e.p && e.p.crop) return;
-    if (e.ev === "lines") {
-      q.p = e.p;
-      q.got += e.n;
-      if (q.draining) return;
-      q.draining = 1;
-      run(drain);
-    } else if (e.ev === "end") run(() => qsEnd(q));
-    else if (e.ev === "fail") {
+    if (e.ev === "blk") {
+      q.blks.push(e.b);
+      kick();
+    } else if (e.ev === "blkEnd") {
+      q.last = 1;
+      kick();
+    } else if (e.ev === "end") {
+      q.ended = 1;
+      kick();
+    } else if (e.ev === "fail") {
       const m = e.m;
       // the lines behind not fed: the frames go at once
       q.halt = 1;
+      q.blks = [];
       q.chain = q.chain.then(() => qsFail(q, m === "closed" ? "stopped" : m));
     }
   });
+  SD.feed(td, 1);
 }
 // a strip switch (qsFail) while a frame opens: its handle and file let
 // go here, the frame said dropped there
@@ -3747,14 +3830,22 @@ async function qsDrop(q, f, why) {
 }
 // the window's data ended: a frame still open did not get its last row
 async function qsEnd(q) {
+  if (q.dead) return;
+  q.dead = 1;
   for (const f of q.fs)
     if (f.h) await qsDrop(q, f, "the window ended before its last row");
   qsOn.delete(q.name);
+  SD.feed(q.td, 0);
+  q.fin(q.fs.length ? 1 : 0);
+  qsShow();
 }
 async function qsFail(q, why) {
   if (q.dead) return;
   q.dead = 1;
   qsOn.delete(q.name);
+  SD.feed(q.td, 0);
+  q.fin(0);
+  qsShow();
   if (!q.fs.length) {
     const el = $("qsw");
     if (el && why !== "stopped") {
