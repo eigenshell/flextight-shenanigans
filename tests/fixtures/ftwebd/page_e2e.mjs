@@ -317,6 +317,10 @@ async function scan(out) {
   out.recent = await ev('document.getElementById("recent").textContent');
   out.token = await ev("tok");
   await ev('document.querySelector("#res .res[data-ppi=\\"1220\\"]").click()');
+  out.picked = await ev('[choice.ppi, document.querySelector("#res [aria-pressed=true]").dataset.ppi]');
+  // the windows scan at 525 ppi (the preview's, the optics' lowest; no
+  // button offers it): the page's pipeline on a fifth of 1220's pixels
+  await ev("pickRes(525)");
   // the holder loaded (the focus map's key), remembered per browser
   await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
   // the peek switch on (the modes that sweep a holder never measured);

@@ -2959,7 +2959,9 @@ function onLine(t, id) {
     const [k, n] = w[2].split("/").map(Number);
     $("pb").style.width = ((k / n) * 100).toFixed(1) + "%";
     st(what(j) + " · line " + k + "/" + n);
-    if (j.kind === "preview" && ctl()) liveSize(n);
+    // the box's n counts the holder barcode's lead: only until the
+    // header's lines (the image's) came
+    if (j.kind === "preview" && ctl() && !(sv.p && sv.p.lines)) liveSize(n);
   } else if (w[1] === "focus") {
     const o = offsetsOf(j)[+w[2] - 1];
     st(

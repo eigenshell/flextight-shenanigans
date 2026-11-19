@@ -998,9 +998,9 @@ def test_page_live_bar(built, tmp_path):
     d = out["during"]
     assert d["open"] and d["n"] > 0, d
     assert d["lit"] > 0.9 * d["px"], d        # drawn, not black
-    # the header's lines: 4795, or 5453 with the holder barcode's lead
-    # (the 4795 kept are test_page_stream_replays')
-    assert d["w"] == out["lines"] in (4795, 5453) and d["h"] == 666, d
+    # the header's lines: the 4795 kept (the box's progress counts the
+    # holder barcode's 658 lead lines too; the bar is the image's)
+    assert d["w"] == out["lines"] == 4795 and d["h"] == 666, d
     assert out["invDuring"] is False          # while it streams
     v = out["invLive"]
     assert v["open"] and v["pressed"] == "true", v
@@ -1265,7 +1265,10 @@ def check_end_to_end(tmp_path, out, box):
     assert re.fullmatch(r"[0-9a-f]{32}", out["token"])
     # read while the preview streams: the holder still auto (strip.scan
     # gets the one the barcode names after the kept preview)
-    assert re.match(r"type = quick\nppi = 1220\nholder = (auto|24x217)\n"
+    # the 1220 button picks 1220; the test then picks 525 (pickRes, the
+    # optics' lowest, no button) so its windows scan fast
+    assert out["picked"] == [1220, "1220"]
+    assert re.match(r"type = quick\nppi = 525\nholder = (auto|24x217)\n"
                     r"emulsion = generic-neg\ncreated = ", out["scanFile"])
     # the streamed preview: frame 1 shown and confirmed while it came, the
     # same frame (locked) at its end; strip.preview.job the page's PUT of
@@ -1310,7 +1313,7 @@ def check_end_to_end(tmp_path, out, box):
         assert all(isinstance(v, int) for v in b["window"].values())
         assert re.fullmatch(r"w\d\d(\.\d\d)*_h[0-9a-f]{8}", t["name"])
     # every frame is priced at the strip's ppi: both windows share it
-    assert t1["body"]["window"]["ppi"] == t2["body"]["window"]["ppi"] > 1220
+    assert t1["body"]["window"]["ppi"] == t2["body"]["window"]["ppi"] > 525
     # both windows landed: every confirmed frame done (the half frame too)
     assert sorted(out["landed1"]) == [1, 2, 3, 5, 6]
     assert out["states"] == ["done", "done", "done", "skipped", "done",
