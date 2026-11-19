@@ -4,7 +4,8 @@ ftwebd on its fake scanner (ftwebd_fake): the session, one task per
 window, the focus sweeps the page answers, the viewer, take over and
 restart from failed; the JPEGs it writes to the picked folder are ftdev
 cut + ftdev print --roll's, byte for byte. One Chromium for the module
-(page_e2e.mjs as a driver), each run in a fresh browser context. The
+(page_e2e.mjs as a driver), each run in a fresh browser context; a
+run serves every test whose steps fit one strip (a module fixture). The
 engine itself (and its wasm, byte for byte) is tests/test_ftweb.py's.
 Skipped without the wasi-sdk, node >= 22 (and Chromium)."""
 import base64
@@ -390,14 +391,20 @@ class Shaper:
     r["late_end"][k] s before its last line and END (the page holds a
     crop whole once its lines came; the box, its records in the ring,
     goes on meanwhile); each crop's k onto r["seen"]; r["pace"] s
-    waited a MB; emit(record bytes) passes one on"""
+    waited a MB; emit(record bytes) passes one on. The gates (a file the
+    driver removes once it has seen what it waits for; at most 60 s):
+    r["gate"] holds the stream (crop 0, the preview or the window) once
+    r["gate_at"] of its HEADER's lines came, r["end_gate"] its last
+    line and END"""
 
     def __init__(self, r, emit):
         self.r, self.emit = r, emit
         self.amp, self.at, self.sent, self.mb = None, 0, 0, 0
-        # late_end: each image line held until the next record shows
-        # whether it is its crop's last
+        # late_end / end_gate: each image line held until the next record
+        # shows whether it is its crop's last
         self.held = None
+        # the gate: crop 0's image lines so far, and where it holds
+        self.crop, self.lines, self.gate_line = 0, 0, None
 
     def out(self, rec):
         self.emit(rec)
@@ -406,12 +413,20 @@ class Shaper:
             self.mb = self.sent >> 20
             time.sleep(self.r["pace"])
 
+    def wait(self, f):
+        t0 = time.time()
+        while f and Path(f).exists() and time.time() - t0 < 60:
+            time.sleep(0.02)
+
     def rec(self, t, i, body):
         r = self.r
         if t == 1:
             m = re.search(rb"(?m)^crop=(\d+)", body)
             crop = int(m.group(1)) if m else 0
-            self.amp, self.at = None, 0
+            self.amp, self.at, self.crop = None, 0, crop
+            n = re.search(rb"(?m)^lines=(\d+)", body)
+            if crop == 0 and r.get("gate") and n:
+                self.gate_line = int(int(n.group(1)) * r.get("gate_at", 0.5))
             if crop:
                 if r.get("seen") is not None:
                     r["seen"].append(crop)
@@ -422,14 +437,21 @@ class Shaper:
                     time.sleep(0.05)
                 if r.get("amp"):
                     self.amp = r["amp"][crop]
-        elif t == 5 and r.get("late_end"):
+        elif t == 5 and (r.get("late_end") or r.get("end_gate")):
             m = re.match(rb"crop=(\d+)", body)
-            time.sleep(r["late_end"].get(int(m.group(1)) if m else 0, 0))
+            k = int(m.group(1)) if m else 0
+            time.sleep((r.get("late_end") or {}).get(k, 0))
+            if k == 0:
+                self.wait(r.get("end_gate"))
+        elif t == 4 and self.crop == 0 and self.gate_line is not None:
+            self.lines += 1
+            if self.lines == self.gate_line:
+                self.wait(r["gate"])
         elif t == 4 and self.amp is not None:
             body = crop_bytes(len(body), self.amp, self.at)
             self.at += len(body) // 2
         rec = struct.pack("<BII", t, i, len(body)) + body
-        if r.get("late_end") and t == 4:
+        if (r.get("late_end") or r.get("end_gate")) and t == 4:
             if self.held:
                 self.out(self.held)
             self.held = rec
@@ -493,10 +515,6 @@ def crop_bytes(n, amp, at=0):
     return v.astype("<u2").tobytes()
 
 
-# the preview's data paced, for the tests that act while it streams:
-# each MB of its stream waits this long (the fake scanner scans it in a
-# moment; the page pulls it as the box's Wi-Fi would). Else unpaced
-PACE = 0.3
 # a focus crop's amplitude by its number: the first sweep (5 crops)
 # rising to its end, the follow-up (crops 6, 7) peaking at 6 between two
 # equal ones: the parabola's top is crop 6's offset exactly
@@ -525,19 +543,23 @@ def is_window(px, head):
         bool(WINNAME.match(t["name"]))
 
 
-def page_rule(rule, hold, crops, pace):
-    """a test's own rule, then a data stream's records: the preview paced
-    (pace s a MB; 0: as fast as the page takes it), a focus crop held
-    while the hold file exists and (crops) given its known peak"""
+def page_rule(rule, hold, crops, gate):
+    """a test's own rule, then a data stream's records: a focus crop held
+    while the hold file exists and (crops) given its known peak; gate
+    (path, "preview" or "window", where, at the end): that stream held
+    while the gate file exists (Shaper), at its lines' fraction where,
+    or (at the end) before its last line"""
     def r(px, head):
         a = rule(px, head) if rule else None
         if a is not None and any(w == "status" for w, _ in a):
             return a
         if DATA.match(head):
-            t = data_of(px, head) or {}
-            r0 = {"pace": pace if t.get("kind") == "preview" else 0,
-                  "hold": hold, "amp": AMP if crops else None,
+            r0 = {"hold": hold, "amp": AMP if crops else None,
                   "seen": px.crops}
+            if gate and (is_preview if gate[1] == "preview"
+                         else is_window)(px, head):
+                r0.update({"end_gate": gate[0]} if gate[3] else
+                          {"gate": gate[0], "gate_at": gate[2]})
             own = [v for w, v in a or [] if w == "recs"]
             return [x for x in a or [] if x[0] != "recs"] + \
                 [("recs", dict(r0, **own[0]) if own else r0)]
@@ -624,31 +646,37 @@ def preview_raw():
 
 
 def run_page(built, tmp_path, mode, rule=None, crops=True, env=None,
-             args=(), pace=0):
+             args=(), gate=None, gate_at=0.5, end_gate=False):
     """the page in Chromium (page_e2e.mjs, mode) against ftwebd_fake,
     whose scans read the synthetic preview's raw (FTIO_FAKE_IMAGE), through
-    the proxy: rule first, then the pacing (pace s a MB of the preview:
-    only where a test needs it still streaming) and (crops) the focus
-    crops' peak"""
+    the proxy: rule first, then the gate (gate: "preview" or "window": that stream held at gate_at of
+    its lines, or with end_gate before its last line, until the driver
+    removes the gate file: only where a test acts while it still
+    streams) and (crops) the focus crops' peak"""
     raw = preview_raw()
     box = tmp_path / "box"
     box.mkdir()
     dl = tmp_path / "dl"
     dl.mkdir()
     hold = tmp_path / "hold"
+    gf = tmp_path / "gate"
+    if gate:
+        gf.write_text("")
     srv = Server(ROOT / "sancho" / "server" / "ftwebd_fake", box,
                  env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw)),
                  alive_ms=30000, args=args)
-    px = Proxy(srv.port, page_rule(rule, hold, crops, pace))
+    px = Proxy(srv.port, page_rule(rule, hold, crops,
+                                   gate and (gf, gate, gate_at, end_gate)))
     if "driver" not in SESSION:
         SESSION["driver"] = Driver(SESSION["tmp"])
     drv = SESSION["driver"]
     try:
         r = drv.run({"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
-                     "mode": mode, "hold": str(hold)})
+                     "mode": mode, "hold": str(hold), "gate": str(gf)})
     finally:
         px.close()
         hold.unlink(missing_ok=True)
+        gf.unlink(missing_ok=True)
         srv.close()
     if r is None:
         SESSION.pop("driver").close()
@@ -695,8 +723,11 @@ def broken(px, head):
 
 @pytest.fixture(scope="module")
 def full(built, tmp_path_factory):
+    # the preview held mid-stream (the review while it comes); the first
+    # window's transfer broken and resumed (test_page_resumes_a_broken_
+    # transfer): the rest of the run is the same as unbroken
     tmp = tmp_path_factory.mktemp("full")
-    return (tmp,) + run_page(built, tmp, "full", pace=PACE)
+    return (tmp,) + run_page(built, tmp, "full", broken, gate="preview")
 
 
 @needs_chrome
@@ -760,29 +791,36 @@ def test_page_answers_a_sweep(full):
 
 
 @needs_chrome
-def test_page_resumes_a_broken_transfer(built, tmp_path):
+def test_page_resumes_a_broken_transfer(full):
     """the box's Wi-Fi breaks while the page pulls a window (hundreds
     of MB at ~100 KB/s on the box): the page goes on from the records it
     has (GET from its count, none twice), and its prints are the CLI's as
-    before"""
-    out, box, _ = run_page(built, tmp_path, "full", broken, pace=PACE)
+    before (the full run's: check_end_to_end in test_page_end_to_end)"""
+    _, out, _, _ = full
     assert [n for _, n in out["cut"]] == [3 << 20, 0]
     wid = str(sorted(t["id"] for t in out["tasks"])[0])
     gets = [h for h in out["heads"] if DATA.match(h) and
             DATA.match(h).group(1) == wid]
     assert len(gets) >= 3 and DATA.match(gets[0]).group(2) == "0"
     assert int(DATA.match(gets[-1]).group(2)) > 0
-    check_end_to_end(tmp_path, out, box)
+
+
+@pytest.fixture(scope="module")
+def replayed(built, tmp_path_factory):
+    # the preview held mid-stream (the reload while it comes); then
+    # Preview again on the same strip (out["again"]), held mid-stream too
+    return run_page(built, tmp_path_factory.mktemp("replay"), "replay",
+                    gate="preview")
 
 
 @needs_chrome
-def test_page_stream_replays(built, tmp_path):
+def test_page_stream_replays(replayed):
     """frame 1 clicked and confirmed while the preview streams; the page
     reloaded meanwhile replays the raw from its start: the same frame 1,
     its decision and click re-attached by number; the preview's end: six
     frames, strip.job the page's, strip.preview.job the stream's (none
     before the end)"""
-    out, box, _ = run_page(built, tmp_path, "replay", pace=PACE)
+    out, box, _ = replayed
     assert out["mid"]["open"] and out["mid"]["frames"] < 6
     # the reload went on from the records it held (OPFS), none twice
     rs = check_stream_once(out, "pvRecs", out["pvId"])
@@ -815,6 +853,8 @@ def test_page_stream_replays(built, tmp_path):
 
 @pytest.fixture(scope="module")
 def reopened(built, tmp_path_factory):
+    # unpaced (the stall log); then the strip's data cleared from this
+    # browser (out["missing"])
     return run_page(built, tmp_path_factory.mktemp("reopen"), "reopen")
 
 
@@ -827,7 +867,10 @@ def test_page_reopen_reads_opfs(reopened):
     assert out["nfBefore"] == out["nf"] == out["nfReload"] == 6
     assert "another browser" not in out["said"]
     heads = out["heads"]
-    after = heads[heads.index("GET /_proxy/mark HTTP/1.1"):]
+    # from the mark to the missing run's mark (its own reload after)
+    marks = [i for i, h in enumerate(heads)
+             if h == "GET /_proxy/mark HTTP/1.1"]
+    after = heads[marks[0]:marks[1]]
     assert not [h for h in after if DATA.match(h)], after
     assert not list((box / "strips" / out["strip"]).glob("*.raw*"))
 
@@ -860,11 +903,12 @@ def test_page_socket_keeps_the_scanner_going(reopened):
 
 
 @needs_chrome
-def test_page_missing_opfs_said(built, tmp_path):
+def test_page_missing_opfs_said(reopened):
     """the strip's data gone from this browser (another browser scanned
     it, or storage cleared): said, nothing read back from the box (it
     keeps none), no file left behind"""
-    out, box, _ = run_page(built, tmp_path, "missing")
+    o, box, _ = reopened
+    out = dict(o["missing"], strip=o["strip"])
     assert out["cleared"]
     assert out["said"] == "preview: scan data is on another browser: " \
         "rescan", out["said"]
@@ -948,11 +992,11 @@ def test_page_lost_window_does_not_wedge(built, tmp_path):
 
 
 @needs_chrome
-def test_page_preview_again(built, tmp_path):
+def test_page_preview_again(replayed):
     """Preview again after a preview that ended: the ended task, which
     still holds the name, is dropped first (DELETE frees it), then a
     second preview runs and the page streams it"""
-    out, box, _ = run_page(built, tmp_path, "again", pace=PACE)
+    out = replayed[0]["again"]
     assert len(out["first"]) == 1
     assert "exists" not in out["said"], out["said"]
     assert out["midOpen"]
@@ -971,15 +1015,6 @@ def not_yet(px, head):
     return [("cut", 0)] if px.n == 1 else None
 
 
-def slow_not_yet(px, head):
-    """not_yet, and the preview's stream paced slower: time to switch
-    Invert on and off while the preview streams"""
-    r = not_yet(px, head)
-    if r is None and is_preview(px, head):
-        return [("delay", 1.0), ("recs", {"pace": 1.0})]
-    return r
-
-
 @needs_chrome
 def test_page_live_bar(built, tmp_path):
     """the live bar while the preview scans: its data socket dropped once
@@ -990,7 +1025,8 @@ def test_page_live_bar(built, tmp_path):
     while it streams too: the strip in so far printed through the engine
     (stripPrint, the whole strip's balance), a positive, printed again as
     rows come and at the end; off again: the bar as scanned"""
-    out, box, _ = run_page(built, tmp_path, "live", slow_not_yet)
+    # the preview held mid-stream: Invert switched while it streams
+    out, box, _ = run_page(built, tmp_path, "live", not_yet, gate="preview")
     # dropped once, and the stream asked again from record 0
     gets = [h for h in out["heads"] if DATA.match(h) and
             DATA.match(h).group(1) == str(out["pvId"])]
@@ -1384,11 +1420,18 @@ def check_end_to_end(tmp_path, out, box):
     assert "\nrotate=90\n" in out["txt1"]
 
 
+@pytest.fixture(scope="module")
+def landing(built, tmp_path_factory):
+    # the output rows, the landing without a holder, then the look: one
+    # page, each its own navigation
+    return run_page(built, tmp_path_factory.mktemp("landing"), "landing")
+
+
 @needs_chrome
-def test_page_no_holder_blocks_planning(built, tmp_path):
+def test_page_no_holder_blocks_planning(landing):
     """no holder id picked: SCAN refused, no strip made (spec: planning
     is blocked)"""
-    out, box, _ = run_page(built, tmp_path, "noholder")
+    out = landing[0]["noholder"]
     assert out["said"] == ("pick the holder id (the focus map needs it: "
                            "planning is blocked)")
     assert out["before"] == out["after"] == 0
@@ -1447,17 +1490,27 @@ def countdown(out):
     return int(re.search(r" Choose within (\d+) s\.$", out["asked"]).group(1))
 
 
+def late_check_end(px, head):
+    """the check's last crop's (3) END 8 s late"""
+    return [("recs", {"late_end": {3: 8}})] if DATA.match(head) else None
+
+
+@pytest.fixture(scope="module")
+def sweepn(built, tmp_path_factory):
+    # "Sweep and update" with the offset off the zero grid, the check's
+    # last crop late (test_page_check_countdown_counts_from_the_wait)
+    return run_page(built, tmp_path_factory.mktemp("sweepn"), "mapsweepn",
+                    rule=late_check_end)
+
+
 @needs_chrome
-def test_page_check_countdown_counts_from_the_wait(built, tmp_path):
+def test_page_check_countdown_counts_from_the_wait(sweepn):
     """Sancho's 30 s answer timer runs from when the task began to wait,
     before the page fetched and scored its crops: the last crop's (3)
     END 8 s late (its records already in Sancho's ring, the task waits;
     an earlier crop late would hold the box too) leaves the dialog at
     most 30 - 8 - 3 = 19 s"""
-    def rule(px, head):
-        return [("recs", {"late_end": {3: 8}})] if DATA.match(head) \
-            else None
-    out, box, _ = run_page(built, tmp_path, "mapsweep", rule=rule)
+    out = sweepn[0]
     assert 10 <= countdown(out) <= 19
     assert out["checked"] == 1
 
@@ -1486,12 +1539,12 @@ def test_page_check_sweep_off_grid_cell(built, tmp_path):
 
 
 @needs_chrome
-def test_page_check_sweep_cell_off_the_zero_grid(built, tmp_path):
+def test_page_check_sweep_cell_off_the_zero_grid(sweepn):
     """the offset at -350, off any 0-centred grid: the check's crops
     -350 +- s, the sweep's -350 +- 2s, then one follow-up past the end
     (-350 + 3s, + 4s: 7 crops); the peak (-350 + 3s) is the offset, conf
     1"""
-    out, box, _ = run_page(built, tmp_path, "mapsweepn")
+    out = sweepn[0]
     seed, s = out["seed"], out["seed"]["step"]
     assert out["body"]["focus"]["sweep"] == [-350 - s, -350, -350 + s]
     assert out["more"] == [-350 - 2 * s, -350 + 2 * s, -350 + 3 * s,
@@ -1569,12 +1622,12 @@ def test_page_check_around_the_nearest_bucket(built, tmp_path):
 
 
 @needs_chrome
-def test_page_output_rows(built, tmp_path):
+def test_page_output_rows(landing):
     """the quick row, no default: SCAN follows its choice, a
     cancel changes nothing, a re-pick wins, a new tab starts empty (a
     viewer); without the folder API (iOS, Firefox) there is no output,
     said, and no share sheet (spec 9, 10)"""
-    out, _, _ = run_page(built, tmp_path, "outrows")
+    out = landing[0]["outrows"]
     assert out["rows"]["scan"] is True
     assert out["rows"]["quick"] == "no folder chosen"
     assert out["cancel"] == {"say": "output folder: cancelled", "off": True, "q": None}
@@ -1589,12 +1642,6 @@ def test_page_output_rows(built, tmp_path):
     assert "no folder write API" in nd["say"], nd["say"]
     assert nd["off"] is True and nd["btn"] is True and nd["q"] == ""
     assert nd["sheet"] == "undefined/undefined"
-
-
-def late_window_end(px, head):
-    """a window's last line and END held back: its frames' JPEGs close
-    while its data is still coming"""
-    return [("recs", {"late_end": {0: 8}})] if is_window(px, head) else None
 
 
 def check_live_jpeg(jpg):
@@ -1615,7 +1662,10 @@ def test_page_folder_writer(built, tmp_path):
     pipeline); no directory API is the clear error (no share sheet); in
     a fresh folder a collision gets _2, a denial and a write error write
     nothing. No download anywhere."""
-    out, box, dl = run_page(built, tmp_path, "folder", rule=late_window_end)
+    # the window's last line and END held back (the gate) until the live
+    # JPEG is written: its frames' JPEGs close while its data still comes
+    out, box, dl = run_page(built, tmp_path, "folder", gate="window",
+                            end_gate=True)
     base = out["strip"] + "_frame01"
     # 0. the live pair
     lv = out["live"]
@@ -1678,16 +1728,14 @@ def test_page_folder_writer(built, tmp_path):
     assert list(dl.iterdir()) == []
 
 
-def paced_window(px, head):
-    """a window's data slow (the box's Wi-Fi): Stop lands mid-frame"""
-    return [("recs", {"pace": 0.5})] if is_window(px, head) else None
-
-
 @needs_chrome
 def test_page_live_stop_leaves_no_file(built, tmp_path):
     """Stop while the quick scan's JPEG is being written into the folder
     (decision 17): the writable aborted, the entry removed, said"""
-    out, _, dl = run_page(built, tmp_path, "livestop", rule=paced_window)
+    # the window held a quarter in (the box's slow Wi-Fi): Stop lands
+    # mid-frame
+    out, _, dl = run_page(built, tmp_path, "livestop", gate="window",
+                          gate_at=0.25)
     base = out["stopped"]["base"]
     assert base + ".jpg" in out["mid"]["files"], out["mid"]
     assert "writing %s.jpg" % base in out["mid"]["said"]
@@ -1704,7 +1752,8 @@ def test_page_live_switch_while_opening(built, tmp_path):
     """another strip opened while frame 1's live JPEG opens (its
     jpegBegin under way): no file left in the folder, and the engine's
     frame 1 opens again later (the handle let go)"""
-    out, _, dl = run_page(built, tmp_path, "qsswitch", rule=paced_window)
+    out, _, dl = run_page(built, tmp_path, "qsswitch", gate="window",
+                          gate_at=0.25)
     jpgs = [n for n in out["away"]["files"] if n.endswith(".jpg")]
     assert jpgs == [], out["away"]
     assert [n for n in out["files"] if n.endswith(".jpg")] == [], out["files"]
@@ -1721,22 +1770,18 @@ def test_page_fits_the_first_packet():
     assert len(css) <= 4300, len(css)
 
 
-@pytest.fixture(scope="module")
-def look(built, tmp_path_factory):
-    return run_page(built, tmp_path_factory.mktemp("look"), "look")
-
-
 def rgb(h):
     return "rgb(%d, %d, %d)" % tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
 
 
 @needs_chrome
-def test_page_look(look):
+def test_page_look(landing):
     """the visual design at 1280 and 390 wide: no side scroll, paper
     shell, the rail a row on a phone, tap targets >= 44 px, the large
     view on the bed, the state tag in its state's colour, the stripes
     still under reduced motion; screenshots in the download dir"""
-    out, _, dl = look
+    o, _, dl = landing
+    out = o["look"]
     for scr in ("landing", "review"):
         for w, px in (("wide", 1280), ("phone", 390)):
             m = out[scr][w]
@@ -1812,10 +1857,10 @@ def test_page_frames_undo_races(races):
 
 @pytest.fixture(scope="module")
 def edits2(built, tmp_path_factory):
-    # the raw's reads paced (slow_not_yet): the preview is still open when
-    # the mode starts
+    # the preview held mid-stream (and its first open dropped, not_yet):
+    # it is still open when the mode starts
     return run_page(built, tmp_path_factory.mktemp("edits2"), "edits2",
-                    slow_not_yet)[0]
+                    not_yet, gate="preview")[0]
 
 
 @needs_chrome

@@ -10,8 +10,8 @@
 //   node page_e2e.mjs <chromium>
 //
 // One Chromium for the whole run: each line on stdin is a run, a JSON
-// object {url, dl, mode, hold} (url: http://127.0.0.1:port/, dl: the
-// screenshot dir, hold: the hold file), done
+// object {url, dl, mode, hold, gate} (url: http://127.0.0.1:port/, dl:
+// the screenshot dir, hold: the hold file, gate: the gate file), done
 // in a fresh browser context (its own storage and OPFS, as a fresh
 // profile) disposed after; each answers one JSON line on stdout,
 // {"out": ...} or {"err": the stack}.
@@ -22,11 +22,12 @@
 //   the rest carry its offset), the folder write, a rescan.
 // replay: frame 1 judged while the preview streams, the page reloaded
 //   (its records replayed from OPFS, the rest pulled from their count),
-//   the preview's end, its OPFS file saved.
+//   the preview's end, its OPFS file saved; then (out.again) Preview
+//   again: the ended preview dropped, a second one streamed.
 // reopen: the preview's end, the strip opened again from the landing
-//   and by a reload: read from OPFS, nothing pulled again.
-// missing: the preview's end, OPFS cleared, a reload: "scan data is on
-//   another browser: rescan".
+//   and by a reload: read from OPFS, nothing pulled again; then
+//   (out.missing) OPFS cleared, a reload: "scan data is on another
+//   browser: rescan".
 // batch: the queue: a sweep held and stopped; windows queued behind
 //   another strip's waiting task; unconfirm (DELETE + re-post); a
 //   reload; Clear; the rest landing.
@@ -37,8 +38,9 @@
 // live: the live bar's rows while the preview scans, Invert on and off
 //   while it streams (the strip in so far), left on to its end, then off
 //   and on again.
-// noholder: the landing without a holder id: SCAN refused (planning is
-//   blocked), no strip made.
+// landing: out.outrows: the Output rows (no scan); out.noholder: the
+//   landing without a holder id: SCAN refused (planning is blocked), no
+//   strip made; out.look: see look below.
 // mapok / mapsweep / mapanyway: the map seeded for frame 1's window
 //   (its holder + bucket's offset at 0, conf 3), the peek switch on,
 //   frame 1 alone confirmed: the peek (3 crops around 0); in spec
@@ -61,12 +63,12 @@
 //   and the buttons, undo and redo before anything is scanned, the cap,
 //   a frame drawn inside a queued window's own task, the half frame's
 //   JPEG, the reload and the dropped stack.
-// look: the landing and the review after the preview's end at 1280 x 800
+// look (in landing): the landing and the review after the preview's end at 1280 x 800
 //   and 390 x 844, each screenshot into the screenshot dir (for a human
 //   look), and its measures (side scroll, the rail, tap targets, the
 //   beds, the state tag, reduced motion).
-// livestop: frame 1's window paced; Stop while its live JPEG is being
-//   written: the folder's file aborted, none left.
+// livestop: frame 1's window held a quarter in (the gate); Stop while
+//   its live JPEG is being written: the folder's file aborted, none left.
 // qsswitch: another strip opened while frame 1's live JPEG opens (its
 //   jpegBegin held): no file left, the engine's frame 1 free again.
 import { spawn } from "node:child_process";
@@ -77,7 +79,12 @@ import { createInterface } from "node:readline";
 
 const [chrome] = process.argv.slice(2);
 // the run's (each stdin line sets them)
-let url, dl, mode, hold;
+let url, dl, mode, hold, gate;
+// the gate (tests/test_page.py run_page gate=): a stream held by the
+// proxy while the file exists; released once what is watched mid-stream
+// was seen, armed again for the next stream
+const release = () => rmSync(gate, { force: true });
+const arm = () => writeFileSync(gate, "");
 const prof = mkdtempSync(join(tmpdir(), "ftweb-e2e-"));
 const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0",
   "--user-data-dir=" + prof, "--no-first-run", "--no-default-browser-check",
@@ -348,6 +355,7 @@ async function full(out) {
   await key("Enter");
   await until(fileHas("strip.review", '/^1 confirmed$/m'), "frame 1 confirmed");
   out.confirmedMid = await ev("!!pvOpen()");
+  release();
   await until("sel === 2", "next frame");
   // frame 2 (dvorak): turn right (i), D + (') and a name, confirm
   await ev('localStorage.setItem("keys","dvorak")');
@@ -388,7 +396,7 @@ async function full(out) {
   await until("sel === 5", "frame 5");
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent+" |band "+(fzAt&&fzAt[2]))).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})');
   await ev("window.plotted=0;{const p0=plot;plot=()=>{plotted=!document.getElementById(\"fz\").hidden||1;p0()}}");
-  await ev("startMs=3000");
+  await ev("startMs=300");
   await key("Enter");
   await until('!document.getElementById("toast").hidden || [...tk.values()].some(j=>j.kind==="share")', "starting toast");
   // window {1, 2} sweeps (nothing saved): the page answers it; window
@@ -454,6 +462,7 @@ async function replay(out) {
   out.linesMid = await ev("lv.line");
   await reload();
   await until('typeof frames === "object" && frames.length >= 1 && frame(1) && !!pvOpen()', "replayed", 30000);
+  release();
   await ev("startMs=1e9");
   out.f1After = await ev("JSON.stringify(frame(1))");
   out.state1 = await ev("stateOf(frame(1))");
@@ -467,6 +476,8 @@ async function replay(out) {
   // every line drawn once (none lost, none twice); the file whole
   out.linesEnd = await ev("lv.line");
   out.pvRecs = await opfsSave(out.strip, "strip", "pv");
+  // then Preview again on this strip (out.again)
+  await again(out.again = {});
 }
 
 // the strip opened again (the landing, then its review): its preview
@@ -489,14 +500,16 @@ async function reopen(out) {
   out.nfReload = await ev("frames.length");
   out.said = await ev('document.getElementById("rst").textContent');
   out.pvRecs = await opfsSave(out.strip, "strip", "pv");
+  // then its data cleared from this browser (out.missing)
+  await missing(out.missing = {}, out.strip);
 }
 
 // the strip's scan data gone from this browser (OPFS cleared, as on
 // another browser): the reload says so, nothing read from the box
-async function missing(out) {
+async function missing(out, strip) {
   await previewEnd();
   // the preview's file whole in OPFS (its END written) before it goes
-  await until(opfsLs(out.strip) + ".then(r=>r.some(f=>f.end))", "preview kept");
+  await until(opfsLs(strip) + ".then(r=>r.some(f=>f.end))", "preview kept");
   out.cleared = await ev('(async()=>{const r=await navigator.storage.getDirectory();await r.removeEntry("strips",{recursive:true});return true})()');
   await ev('fetch("/_proxy/mark")');
   await reload();
@@ -504,7 +517,7 @@ async function missing(out) {
   out.said = await ev('document.getElementById("rst").textContent');
   out.err = await ev('document.getElementById("rst").classList.contains("err")');
   out.nf = await ev("frames.length");
-  out.opfs = await ev(opfsLs(out.strip));
+  out.opfs = await ev(opfsLs(strip));
 }
 
 // another strip's sweep, posted with this page's token: it waits for an
@@ -636,11 +649,14 @@ async function fail(out) {
 async function again(out) {
   await previewEnd();
   out.first = await ev('[...tk.values()].filter(j=>j.kind==="preview").map(j=>j.id)');
+  // the second preview held mid-stream too
+  arm();
   await ev('document.getElementById("again").click()');
   await until('[...tk.values()].some(j=>j.kind==="preview"&&!j.closed&&j.id!==' + out.first[0] + ') || /error|exists/i.test(document.getElementById("rst").textContent)', "second preview", 30000);
   out.said = await ev('document.getElementById("rst").textContent');
   await until('lv.line > 0 && frames.length >= 1', "second stream", 30000);
   out.midOpen = await ev("!!pvOpen()");
+  release();
   await previewEnd();
   out.previews = await ev('get("/api/tasks").then(t=>JSON.parse(t).tasks.filter(x=>x.kind==="preview").map(x=>[x.id,x.name,x.state]))');
   out.nf = await ev("frames.length");
@@ -723,6 +739,7 @@ async function live(out) {
   await until(invOff, "plain while streaming");
   out.plainLive = await ev(barNow);
   await ev('document.getElementById("inv").click()');
+  release();
   await previewEnd();
   out.feeds = await ev("[__ops.feeds||0,__ops.detached||0]");
   out.pvId = await ev('[...tk.values()].find(j=>j.kind==="preview").id');
@@ -912,7 +929,7 @@ async function speed(out) {
   // A1: in a lane, a quick call goes ahead of a queued heavy one
   await until(IDLE, "idle");
   await ev(OPS0);
-  await ev('Promise.all([ft("stripPrint",1600),ft("stripPrint",1600),ft("previewPrint",3,200)])');
+  await ev('Promise.all([ft("stripPrint",800),ft("stripPrint",800),ft("previewPrint",3,200)])');
   out.jump = await ev("__seq.filter(x=>x[0]==='<')");
   // A1: a click on landed frame 1 while stripPrint runs on the strip
   // lane: #keys at once, its display answer before stripPrint's (D+1:
@@ -1132,9 +1149,9 @@ async function framesMode(out) {
 // to settle (that wait hid these), strip.job's PUT held 600 ms; the probes
 // look only once everything is quiet
 const SLOW = 'window.__api0||(window.__api0=api,api=(p,o)=>o&&o.method==="PUT"&&/strip\\.job$/.test(p)?new Promise(r=>setTimeout(r,600)).then(()=>__api0(p,o)):__api0(p,o))';
-// strip.undo's PUT held 10 s: a save that is not flushed lands after
+// strip.undo's PUT held 3 s: a save that is not flushed lands after
 // review() has read the stack back
-const SLOWU = 'window.__api0||(window.__api0=api,api=(p,o)=>o&&o.method==="PUT"&&/strip\\.undo$/.test(p)?new Promise(r=>setTimeout(r,10000)).then(()=>__api0(p,o)):__api0(p,o))';
+const SLOWU = 'window.__api0||(window.__api0=api,api=(p,o)=>o&&o.method==="PUT"&&/strip\\.undo$/.test(p)?new Promise(r=>setTimeout(r,3000)).then(()=>__api0(p,o)):__api0(p,o))';
 const FAST = 'window.__api0&&(api=__api0,delete window.__api0)';
 const framesNow = 'frames.map(f=>[f.n,f.type,f.x]).join("|")';
 const stacks = 'undo.up.length+"/"+undo.re.length';
@@ -1210,6 +1227,7 @@ async function frames2Mode(out) {
     set: await errOf('ft("framesSet","[strip]\\nholder = 24x217\\n")'),
     still: await ev("!!pvOpen()"),
   };
+  release();
   await previewEnd();
   await ev("startMs=1e9");
   // the keys: Ctrl-Z and Ctrl-Shift-Z in both presets
@@ -1437,12 +1455,13 @@ const QSW = 'document.getElementById("qsw").textContent';
 async function folder(out) {
   await previewEnd();
   await onlyFrame1();
+  const base = out.strip + "_frame01";
+  // 0. the live pair: there before the window's data ended (its last
+  // line and END held by the gate), the .jpg in more than one write
+  await until('/^wrote /.test(' + QSW + ')', "live written", 60000);
+  release();
   await until('landed.includes(1) && [...tk.values()].every(j=>j.closed)', "landed", 120000);
   await ev("landQ");
-  const base = out.strip + "_frame01";
-  // 0. the live pair: there before the window's data ended, the .jpg in
-  // more than one write
-  await until('/^wrote /.test(' + QSW + ')', "live written", 60000);
   out.live = { said: await ev(QSW), files: await ev("window.__files"),
                calls: await ev("window.__calls"), closed: await ev("window.__closed"),
                aborts: await ev("window.__aborts") };
@@ -1571,6 +1590,7 @@ async function qsswitch(out) {
   const s = out.strip;
   await ev('location.hash="#s=zz_other"');
   await until('cur === "zz_other" && qsOn.size === 0', "other strip", 30000);
+  release();
   await ev("window.__go()");
   await sleep(1500);
   out.away = { files: await ev("window.__files"), aborts: await ev("window.__aborts"),
@@ -1582,7 +1602,7 @@ async function qsswitch(out) {
   out.files = await ev("window.__files");
 }
 
-// livestop: frame 1's window paced (tests/test_page.py), Stop while its
+// livestop: frame 1's window held a quarter in (the gate), Stop while its
 // live JPEG is being written: the folder's writable aborted, no file left
 async function livestop(out) {
   await previewEnd();
@@ -1592,6 +1612,7 @@ async function livestop(out) {
   out.mid = { said: await ev('document.getElementById("qsw").textContent'),
               files: await ev("window.__files"), calls: await ev("window.__calls") };
   await ev('document.getElementById("stop").click()');
+  release();
   await until('/not kept/.test(document.getElementById("qsw").textContent)', "live aborted", 60000);
   await until('[...tk.values()].every(j=>j.closed)', "stopped", 60000);
   out.stopped = { said: await ev('document.getElementById("qsw").textContent'),
@@ -1599,9 +1620,17 @@ async function livestop(out) {
                   tasks: await ev(tasksNow), base };
 }
 
-const MODES = { full, replay, reopen, missing, batch, fail, viewer, again, live, noholder, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, look, outrows, folder, livestop, qsswitch };
+// landing: the output rows, the landing without a holder id, then the
+// look (each its own navigation; out.outrows, out.noholder, out.look)
+async function landing(out) {
+  await outrows(out.outrows = {});
+  await noholder(out.noholder = {});
+  await look(out.look = {});
+}
+
+const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch };
 async function run(out) {
-  if (mode !== "noholder" && mode !== "look" && mode !== "outrows")
+  if (mode !== "landing")
     await scan(out);
   await MODES[mode](out);
 }
@@ -1610,7 +1639,7 @@ try {
   await connect();
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line.trim()) continue;
-    ({ url, dl, mode, hold } = JSON.parse(line));
+    ({ url, dl, mode, hold, gate } = JSON.parse(line));
     events.length = 0;
     const out = {};
     let err = null;
