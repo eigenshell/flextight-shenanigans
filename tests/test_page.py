@@ -28,8 +28,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_ftweb import (FTWEB, NODE, PPIS, WASI_SDK, dof95,
-                               exif_orientation, jpeg_size, make)
+from tests.test_ftweb import (FTWEB, NODE, PPIS, WASI_SDK, dng_pixels,
+                               dng_tags, dof95, exif_orientation, jpeg_size,
+                               make)
 from tests.test_ftwebd import Server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -900,7 +901,7 @@ replayed = run_fixture("replayed", "replay", gate="preview")
 def test_page_stream_replays(replayed):
     """frame 1 clicked and confirmed while the preview streams; the page
     reloaded meanwhile replays the raw from its start: the same frame 1,
-    its decision and click re-attached by number; the preview's end: six
+    its decision and click matched again by number; the preview's end: six
     frames, strip.job the page's, strip.preview.job the stream's (none
     before the end)"""
     out, box, _ = replayed
@@ -1065,17 +1066,20 @@ lostwin = run_fixture("lostwin", "fail", rule=lost)
 
 @needs_chrome
 def test_page_lost_window_does_not_wedge(lostwin):
-    """a window whose data cannot be pulled: said, by name and how far
-    it got; no rescan started for it; every retry gone, the page stops
-    its task (the box keeps no data for it to land later)"""
+    """a window whose data cannot be pulled: its frames said not
+    written, and how far it got; no rescan started for it; every retry
+    gone, the task is left on the box (no DELETE: a reload goes on per
+    record; the box fails it alone after SC_DATA_READER_TIMEOUT_MS)"""
     out, box, dl = lostwin
     assert out["cut"] and all(n == 0 for _, n in out["cut"])
-    assert re.match(r"w01_h[0-9a-f]{8}: data stream lost at 0 MB after 10 retries: ", out["bad"]), \
-        out["bad"]
+    assert re.match(r"frame 1: not written: data stream lost at 0 MB after 10 "
+                    r"retries: ", out["bad"]), out["bad"]
     assert out["landedFail"] == [] and out["landed"] == []
     assert not out["restarted"]
-    assert out["said"].endswith(": the task is stopped"), out["said"]
-    assert out["state"] == [["stopped", "deleted"]]
+    assert out["said"].endswith(": reload to go on"), out["said"]
+    assert [st for st, _ in out["state"]] in (["running"], ["waiting"])
+    assert not any(h.startswith("DELETE /api/tasks/%d " % out["tid"])
+                   for h in out["heads"])
 
 
 @needs_chrome
@@ -1145,9 +1149,9 @@ def test_page_live_bar(livebar):
     # prints once
     assert out["togglePrints"] == 0, out
     assert out["emulsionPrints"] == 1, out
-    # B4: every live chunk moved to the worker (detached), not copied
-    feeds, detached = out["feeds"]
-    assert feeds >= 1 and detached == feeds, out["feeds"]
+    # B4: every live chunk moved to the worker (transferred), not copied
+    feeds, moved = out["feeds"]
+    assert feeds >= 1 and moved == feeds, out["feeds"]
 
 
 # the half JPEG is out["halfJpeg"]
@@ -1171,6 +1175,11 @@ def test_page_frames(built, edits):
     # the merged 7
     assert len(out["undone"]) == 8 and len(out["redone"]) == 7, out
     assert 10 in out["undone"] and 10 not in out["redone"], out
+    # the undo over a later peek change: strip.job and the engine keep
+    # strip.review's peek, not the entry's
+    entry, rederived, job, engine, review = out["undoPeek"]
+    assert [rederived, job, engine] == [not entry] * 3, out["undoPeek"]
+    assert review.endswith(" peek=%d" % (not entry)), review
     # 51 pushes, 50 at most (the 192 KiB cap may trim further)
     assert 0 < out["cap"] <= 50, out
     assert out["capOldGone"] is True, out
@@ -1178,10 +1187,10 @@ def test_page_frames(built, edits):
     assert out["own"]["one"] == [1], out["own"]
     assert out["own"]["frames"] == [out["own"]["num"]], out["own"]
     assert out["own"]["name2"] != out["own"]["name1"]
-    # the half frame: ordinary, then its own size at the strip's ppi. The
-    # JPEG's long side is the share px x the frame's own long side / 36:
-    # a half frame is 24 x 18 mm, so px x 24/36 (the planned box's, not
-    # the window's 32 mm across where the fake scan's detection lands)
+    # the half frame: ordinary, then its own size. Its JPEG, written while
+    # its window scanned, is its DNG's pixel size (one-scan-path rule 3):
+    # the frame's own long side (the planned box's, not the window's 32 mm
+    # across where the fake scan's detection lands) at the window's ppi
     assert out["halfBefore"] == "pending" and out["halfState"] == "confirmed"
     w, h = jpeg_size(base64.b64decode(out["halfJpeg"]))
     block = out["halfJob"].split("[frame 6]", 1)[1].split("[frame ", 1)[0]
@@ -1189,8 +1198,9 @@ def test_page_frames(built, edits):
         r"^window = [\d.]+ [\d.]+ ([\d.]+) ([\d.]+)", block, re.M).groups())
     own = max(along, across)
     assert 23.5 <= own <= 25, (along, across)
-    expected = round(out["scanPx"] * own / 36)
-    # the cut's pixel grid moves it by under a percent
+    ppi = out["halfTask"]["body"]["window"]["ppi"]
+    expected = round(own * ppi / 25.4)
+    # the scan's pixel grid moves it by under a percent
     assert abs(max(w, h) - expected) <= max(2, round(expected / 100)), \
         (w, h, expected, along, across)
     # the reload keeps the frames and the stack; a changed strip.job drops it
@@ -1208,15 +1218,16 @@ def speed(pages):
 
 @needs_chrome
 def test_page_speed_clicks(speed):
-    """A2: clicks show at once (before any display answer); the renders
+    """A2: clicks show at once (before any print answer); the renders
     coalesce (the one in flight and the latest); the last one is a
     single +5 render; a turn is one rotate (to each engine), no
-    rotation read"""
+    rotation read. A frame prints from the preview (no window is kept
+    in the page: one-scan-path rule 10)"""
     out = speed
     assert out["clickKeys"] == "+5,0,0,0", out["clickKeys"]
     # each click to both engines (each lane holds strip.print)
     assert out["clickOps"]["clicks"] == 10, out["clickOps"]
-    assert 1 <= out["clickOps"].get("display", 0) <= 2, out["clickOps"]
+    assert 1 <= out["clickOps"].get("previewPrint", 0) <= 2, out["clickOps"]
     assert out["clickBig"] == out["singleBig"]
     assert out["turnOps"].get("rotate") == 2, out["turnOps"]
     assert "rotation" not in out["turnOps"], out["turnOps"]
@@ -1246,7 +1257,7 @@ def test_page_speed_pick(speed):
     ops = speed["pickOps"]
     assert not {"name", "printGet", "rotation"} & set(ops), ops
     # frame 2's own print only (Task 9's prefetch adds neighbours' calls)
-    assert ops.get("display:2", 0) + ops.get("previewPrint:2", 0) <= 1, ops
+    assert ops.get("previewPrint:2", 0) <= 1, ops
 
 
 @needs_chrome
@@ -1264,25 +1275,23 @@ def test_page_speed_strip(speed):
 
 @needs_chrome
 def test_page_speed_land(speed):
-    """B6: the selected frame's window lands: its print redrawn once
-    (display), no name/printGet/rotation reads, the controls left alone
-    (a name being typed survives)"""
+    """B6: the selected frame's window written: no name/printGet/rotation
+    reads, the controls left alone (a name being typed survives)"""
     ops = speed["land"]
     assert not {"name", "printGet", "rotation"} & set(ops), ops
-    assert ops.get("display:1") == 1, ops
     assert speed["nameKept"] == "typing"
 
 
 @needs_chrome
 def test_page_speed_cache(speed):
     """B1: a frame seen again comes from the cache; a click prints anew
-    (one display call, no neighbour prefetch), undoing it is cached (no
-    display call); a landing moves the keys (eg)"""
-    assert "display:2" not in speed["cacheBack"], speed["cacheBack"]
-    assert speed["cacheClick"].get("display") == 1, speed["cacheClick"]
-    assert speed["cacheClick"].get("display:2") == 1, speed["cacheClick"]
-    assert "display" not in speed["cacheUnclick"], speed["cacheUnclick"]
-    assert speed["landMovedKey"] is True
+    (one print call, no neighbour prefetch), undoing it is cached (no
+    print call)"""
+    assert "previewPrint:2" not in speed["cacheBack"], speed["cacheBack"]
+    assert speed["cacheClick"].get("previewPrint") == 1, speed["cacheClick"]
+    assert speed["cacheClick"].get("previewPrint:2") == 1, \
+        speed["cacheClick"]
+    assert "previewPrint" not in speed["cacheUnclick"], speed["cacheUnclick"]
 
 
 @needs_chrome
@@ -1290,21 +1299,6 @@ def test_page_speed_jump(speed):
     """A1: a quick call passes a queued heavy one (never the one running)"""
     assert speed["jump"] == ["<stripPrint", "<previewPrint",
                              "<stripPrint"], speed["jump"]
-
-
-@needs_chrome
-def test_page_speed_lanes(speed):
-    """A1: the strip lane's print does not hold a click's render"""
-    assert speed["laneKeys"] == "0,0,0,+1"
-    seq = speed["laneSeq"]
-    assert seq.index("<display") < seq.index("<stripPrint"), seq
-
-
-@needs_chrome
-def test_page_speed_late_print(speed):
-    """A1: a print asked before the frame landed (the strip lane's, late)
-    never draws over the landing's display (the frames lane's)"""
-    assert speed["lateBig"] == speed["lateFresh"]
 
 
 @needs_chrome
@@ -1353,20 +1347,20 @@ def test_page_take_over(two):
 
 
 @needs_chrome
-def test_page_restart_from_failed(two):
-    """the ended job's task (strip.resume) offered on the new controller;
-    Restart sends it again as it was, deletes the file; its sweep is
-    answered there and the window lands"""
+def test_page_take_over_queues_the_rest(two):
+    """the ended job's frame (no DNG written: the ledger) queued again
+    by the new controller (plan decision U13, no Restart button); its
+    sweep answered there, its DNG written into that tab's folder"""
     out, box, _ = two
-    assert out["resumeText"] == "Restart from failed (1)"
-    body = json.loads(out["resume"])
-    assert body["kind"] == "share" and body["focus"]["sweep"]
-    assert out["resumeAfter"] == 404
-    t = [x for x in out["bTasks"] if x[3] == body["name"]]
-    assert t and t[-1][1] == "done"
-    assert not (box / "strips" / out["strip"] / "strip.resume").exists()
-    assert re.search(r"name=%s .* result=done" % re.escape(body["name"]),
+    s = out["strip"]
+    again = [t for t in out["requeued"]
+             if t[1] in ("queued", "running", "waiting")]
+    assert again and again[-1][2] == [1], out["requeued"]
+    last = out["bTasks"][-1]
+    assert last[1] == "done" and last[2] == [1], out["bTasks"]
+    assert re.search(r"name=%s .* result=done" % re.escape(last[3]),
                      out["ledger"])
+    assert s + "/01.dng" in out["bFiles"], out["bFiles"]
 
 
 def check_end_to_end(tmp_path, out, box):
@@ -1391,8 +1385,10 @@ def check_end_to_end(tmp_path, out, box):
     # the 1220 button picks 1220; the test then picks 525 (pickRes, the
     # optics' lowest, no button) so its windows scan fast
     assert out["picked"] == [1220, "1220"]
-    assert re.match(r"type = quick\nppi = 525\nholder = (auto|24x217)\n"
-                    r"emulsion = generic-neg\ncreated = ", out["scanFile"])
+    assert re.fullmatch(r"ppi = 525\nholder = (auto|24x217)\n"
+                        r"emulsion = generic-neg\ncreated = .*\n"
+                        r"jpeg = (yes|no)\n", out["scanFile"]), \
+        out["scanFile"]
     # the streamed preview: frame 1 shown and confirmed while it came, the
     # same frame (locked) at its end; strip.preview.job the page's PUT of
     # the stream's frames
@@ -1413,8 +1409,16 @@ def check_end_to_end(tmp_path, out, box):
     assert out["print"] == ("emulsion = generic-neg\n\n[frame 1]\n"
                             "cmyd = 2 -1 0 0\nrotate = 90\n\n[frame 2]\n"
                             "name = dog\ncmyd = 0 0 0 1\nrotate = 90\n")
-    assert out["review"] == ("1 confirmed\n2 confirmed\n3 confirmed\n"
-                             "4 skipped\n5 confirmed\n6 confirmed\n")
+    # each frame's own resolution and peek (rule 4): 5 and 6 without one
+    assert out["review"] == (
+        "1 confirmed ppi=525 peek=1\n2 confirmed ppi=525 peek=1\n"
+        "3 confirmed ppi=525 peek=1\n4 skipped ppi=525 peek=1\n"
+        "5 confirmed ppi=525 peek=0\n6 confirmed ppi=525 peek=0\n")
+    # frame 5's panel before it was confirmed: its own, still open
+    assert out["panel5"] == {"ppi": "525", "peek": False, "off": False}
+    # the screen held while scanning, let go once nothing was left
+    assert out["wakeScan"]["req"] >= 1 and out["wakeScan"]["held"] == 1
+    assert out["wakeEnd"]["held"] == 0 and out["wakeEnd"]["rel"] >= 1
     # the half frame is an ordinary frame: pending, then confirmed
     assert out["halfBefore"] == "pending"
     assert out["halfState"] == "confirmed"
@@ -1454,57 +1458,54 @@ def check_end_to_end(tmp_path, out, box):
     assert abs(int(m.group(2)) - dof95(w["ppi"] * w["bin"], w["bin"]) / 2) \
         < 2
     assert out["plot"]
-    # each frame's JPEG written while its window scanned (decision 17),
-    # three frames of one window at once
+    # each confirmed frame's files written while its window scanned (three
+    # frames of one window at once), in the strip's folder, named by
+    # number (frame 2's name, dog, is the print's, not the file's: plan
+    # decision U3)
     assert out["live"]["err"] is False, out["live"]["said"]
-    # (frame 2 under its name, dog)
     assert out["live"]["files"] == sorted(
-        ("dog" if n == 2 else "%s_frame%02d" % (s, n)) + ".jpg" + x
-        for n in (1, 2, 3, 5, 6) for x in ("", ".txt")), out["live"]
+        "%s/%02d%s" % (s, n, x) for n in (1, 2, 3, 5, 6)
+        for x in (".dng", ".jpg", ".jpg.txt")), out["live"]
+    dng = base64.b64decode(out["dng1"])
+    w, h, _ = dng_pixels(dng)
+    assert (w, h) == jpeg_size(base64.b64decode(out["jpg1"]))
+    # frame 1 turned right: 90 (the JPEG's Orientation)
+    assert dng_tags(dng)[274][2] == 2
+    # the ledger: a written line per file, the window's task id on it
+    for n in (1, 2, 3, 5, 6):
+        for x in ("dng", "jpg"):
+            assert any(re.search(r"strip=%s frame=%d file=%s/%02d\.%s "
+                                 r"result=written bytes=[1-9]" %
+                                 (s, n, s, n, x), l)
+                       for l in out["ledgerFiles"]), out["ledgerFiles"]
     # a crop on a scanned frame asked; R rescanned it in a window of its
     # own (another name), carrying the saved focus
     assert out["question"] == ("Frame 1 is already scanned. A new crop "
                                "needs a rescan.")
     r = out["rescanTask"]
     assert r["frames"] == [1] and r["name"] not in (t1["name"], t2["name"])
-    assert "offset" in r["focus"]
+    # frame 1 peeks (its own setting), but its bucket was measured this
+    # session (window {1, 2, 3}'s sweep, decided 2026-11-19): the rescan
+    # scans at the stored offset, no crops, nothing asked
+    assert bucket(r["window"]) == bucket(t1["body"]["window"])
+    six = int(re.search(r" offset=(-?\d+) ",
+                        ledger_line(out["ledger"], t1["name"])).group(1))
+    assert r["focus"] == {"offset": six}
+    assert not out["rescanAsked"]
     assert 1 in out["landed"]
     # the rescan's data in this browser (OPFS), the box keeps none
     assert any(f.startswith(r["name"] + "@") for f in out["opfs"])
     assert not list(strip.glob("*.raw*"))
     # the keymap overlay lists the dvorak keys
     assert "'" in out["keymapText"] and "turn right" in out["keymapText"]
-    # the write (after the first run) is the CLI's print of it:
-    # ftdev cut on the window with the share keys the page appended (the
-    # box writes the scan's own keys only)
-    # (the window's data as the page kept it: its OPFS file, every record
-    # once, acked; its window part as the old files)
+    # the window's data as the page kept it: its spool (OPFS), every
+    # record once, acked; its window part whole
     check_stream_once(out, "win1", t1["id"])
     ps, end = parts_of(opfs_bytes(out, "win1"))
     assert end and 0 in ps
     w0 = ps[0]
     assert w0["lines"] == int(re.search(r"(?m)^lines=(\d+)", w0["head"])
                               .group(1))
-    cli = tmp_path / "cli"
-    cli.mkdir()
-    (cli / "strip_win01.raw").write_bytes(w0["raw"])
-    (cli / "strip_win01.raw.cal").write_bytes(w0["cal"])
-    if w0["faul"] is not None:
-        (cli / "strip_win01.raw.faul").write_bytes(w0["faul"])
-    (cli / "strip_win01.raw.txt").write_text(w0["head"] + t1["keys"])
-    subprocess.run([str(FTDEV), "cut", str(cli / "strip_win01.raw")],
-                   check=True, capture_output=True)
-    shutil.copy(strip / "strip.job", cli / "strip.job")
-    r = subprocess.run([str(FTDEV), "print", str(cli / "strip_frame01.dng"),
-                        "--roll", str(strip / "strip.print"), "--job",
-                        str(cli / "strip.job")], capture_output=True,
-                       text=True)
-    assert r.returncode == 0, r.stderr
-    assert base64.b64decode(out["jpeg1"]) == \
-        (cli / "strip_frame01.jpg").read_bytes()
-    assert out["txt1"] == (cli / "strip_frame01.jpg.txt").read_text()
-    assert "\ncmyd=2 -1 0 0\n" in out["txt1"]
-    assert "\nrotate=90\n" in out["txt1"]
 
 
 # the output rows, the landing without a holder, then the look: one
@@ -1550,6 +1551,15 @@ def test_page_check_in_spec(mapok):
                      ledger_line(out["ledger"], out["body"]["name"]))
     assert "checked = 1\n" in out["focusFile"]
     assert "\nsource = check\n" in out["focusFile"]
+    # the session (decided 2026-11-19): the passed check marks its bucket;
+    # frame 1 rescanned (peek on) in it: the stored offset, no crops
+    se = out["session"]
+    assert se["done"] == [seed["bucket"]]
+    assert se["rescan"] == {"focus": {"offset": 0}, "src": "offset",
+                            "crops": 0, "bucket": seed["bucket"]}
+    # a reload starts a new session: frame 1 planned again checks
+    assert se["doneAfter"] == []
+    assert se["reload"] == [["check", 3]]
 
 
 mapsweep = run_fixture("mapsweep", "mapsweep")
@@ -1574,6 +1584,8 @@ def test_page_check_out_of_spec_sweeps(mapsweep):
                      (seed["bucket"], 3 * s), out["map"], re.M), out["map"]
     assert re.search(r" offset=%d .*result=done" % (3 * s),
                      ledger_line(out["ledger"], out["body"]["name"]))
+    # measured: the bucket checked this session
+    assert out["done"] == [seed["bucket"]]
 
 
 def countdown(out):
@@ -1661,6 +1673,8 @@ def test_page_check_failed_sweep_leaves_strip_unchecked(mapedge):
     out, box, _ = mapedge
     seed = out["seed"]
     assert out["checked"] == 0
+    # no bucket checked this session: the next peek window checks again
+    assert out["done"] == []
     assert "checked = 1" not in str(out["focusFile"])
     assert re.search(r"^24x217-a %d offset 0 3 20261101$" % seed["bucket"],
                      out["map"], re.M)
@@ -1683,6 +1697,8 @@ def test_page_check_out_of_spec_scan_anyway(mapanyway):
     assert 3 in out["crops"] and 4 not in out["crops"]
     assert out["more"] == []
     assert out["checked"] == 1
+    # skipped, not passed: the bucket not checked this session
+    assert out["done"] == []
     assert re.search(r" offset=0 .*result=done",
                      ledger_line(out["ledger"], out["body"]["name"]))
 
@@ -1763,72 +1779,59 @@ folder = run_fixture("folder", "folder", gate="window", end_gate=True)
 
 @needs_chrome
 def test_page_folder_writer(folder):
-    """share output: the quick scan's JPEG written into the picked folder
-    while the window scans (decision 17: there before the window's data
-    ended, in several writes, a valid JPEG with EXIF Orientation, its
-    .jpg.txt beside it); the review's Write then writes _2 (the full
-    pipeline); no directory API is the clear error (no share sheet); in
-    a fresh folder a collision gets _2, a denial and a write error write
-    nothing. No download anywhere."""
+    """card C's folder (one scan path): frame 1's <strip>/01.dng, 01.jpg
+    and 01.jpg.txt written while its window scanned (there before its
+    data ended, each in several writes), the DNG the JPEG's size and
+    Orientation, linear 16-bit, its description; each file written in
+    the ledger; the window's lines through a small spool; without the
+    folder API SCAN is off and said. No download anywhere."""
     out, box, dl = folder
-    base = out["strip"] + "_frame01"
-    # 0. the live pair
+    s = out["strip"]
     lv = out["live"]
-    assert lv["said"] == "wrote %s.jpg to out" % base, lv["said"]
-    assert set(lv["files"]) == {base + ".jpg", base + ".jpg.txt"}
-    assert lv["closed"][base + ".jpg"] is True, lv["closed"]
-    assert lv["calls"][base + ".jpg"] > 2, lv["calls"]
+    assert lv["said"] == "wrote %s/01.dng, .jpg and .jpg.txt" % s, lv["said"]
+    assert set(lv["files"]) == {s + "/01.dng", s + "/01.jpg",
+                                s + "/01.jpg.txt"}
+    assert lv["closed"][s + "/01.dng"] is True, lv["closed"]
+    assert lv["closed"][s + "/01.jpg"] is True, lv["closed"]
+    assert lv["calls"][s + "/01.dng"] > 2, lv["calls"]
+    assert lv["calls"][s + "/01.jpg"] > 2, lv["calls"]
     assert lv["aborts"] == 0
     live = base64.b64decode(out["liveJpeg"])
     check_live_jpeg(live)
-    assert len(live) == lv["files"][base + ".jpg"]["size"]
-    assert "cmyd=" in lv["files"][base + ".jpg.txt"]["text"]
-    # the Write after it: _2, the full pipeline (another JPEG)
-    assert out["after"]["said"] == \
-        "wrote %s_2.jpg and %s_2.jpg.txt to the output folder" % (base, base)
-    assert set(out["after"]["files"]) == set(lv["files"]) | {
-        base + "_2.jpg", base + "_2.jpg.txt"}
-    assert base64.b64decode(out["afterJpeg"]) != live
-    # 1. Firefox / iOS: no folder API -> the error, nothing written, no
-    # share sheet in the page
-    assert "cannot write to a folder" in out["noapi"]["said"]
-    assert "Firefox" in out["noapi"]["said"]
-    assert out["noapi"]["writes"] == 0
-    assert out["noapi"]["shared"] == "undefined"
-    # 3. a fresh folder: the pair there
-    assert out["folder"]["picked"] == 1
-    assert set(out["folder"]["files"]) == {base + ".jpg", base + ".jpg.txt"}
-    assert out["folder"]["files"][base + ".jpg"]["size"] > 1000
-    assert "cmyd=" in out["folder"]["files"][base + ".jpg.txt"]["text"]
-    # 4. a second write: the remembered folder (no picker); its "prompt"
-    # asks requestPermission again; _2 for both, the first pair kept
-    assert out["second"]["picked"] == 1
-    assert out["second"]["queried"] >= 2
-    assert out["second"]["requested"] == out["folder"]["requested"] + 1
-    assert set(out["second"]["files"]) == {base + ".jpg", base + ".jpg.txt",
-                                           base + "_2.jpg",
-                                           base + "_2.jpg.txt"}
-    assert out["second"]["files"][base + ".jpg"] == \
-        out["folder"]["files"][base + ".jpg"]
-    # 5/6. neither error writes or shares
-    assert out["denied"]["said"] == "output folder: permission denied"
-    assert out["denied"]["files"] == out["second"]["files"]
-    # the denial was the stored handle's: no picker, one more ask
-    assert out["denied"]["picked"] == 1
-    assert out["denied"]["requested"] == out["second"]["requested"] + 1
-    # 6. a failed write: aborted, and the 0-byte entry it created removed
-    assert out["writebad"]["said"].startswith("output folder: ")
-    assert "disk full" in out["writebad"]["said"]
-    assert out["writebad"]["files"] == out["second"]["files"]
-    assert out["writebad"]["aborts"] >= 1
-    # 7. the .txt failed after the .jpg landed: the pair goes as a unit
-    assert "txt refused" in out["txtbad"]["said"]
-    assert out["txtbad"]["files"] == out["second"]["files"]
-    # 8. two quick taps: one pair written (two writes), nothing raced
-    assert out["double"]["writes"] == 2, out["double"]
-    assert set(out["double"]["files"]) == set(out["second"]["files"]) | {
-        base + "_3.jpg", base + "_3.jpg.txt"}
-    assert out["double"]["dl"] is False
+    assert len(live) == lv["files"][s + "/01.jpg"]["size"]
+    assert "cmyd=" in lv["files"][s + "/01.jpg.txt"]["text"]
+    # the DNG: the JPEG's pixel size and Orientation, linear 16-bit, the
+    # description's frame (plan decisions U2, U4)
+    dng = base64.b64decode(out["liveDng"])
+    assert len(dng) == lv["files"][s + "/01.dng"]["size"]
+    w, h, _ = dng_pixels(dng)
+    assert (w, h) == jpeg_size(live)
+    t = dng_tags(dng)
+    assert t[274][2] == exif_orientation(live)
+    assert t[262][2] == 34892 and t[258][1] == 3
+    desc = dng[t[270][2]:t[270][2] + t[270][1] - 1].decode()
+    assert desc.startswith("holder=24x217-a holder_type="), desc
+    assert (" strip=%s " % s) in desc and desc.endswith(" frame=1"), desc
+    # the ledger: a written line per file, the window's task on it
+    for x in ("dng", "jpg"):
+        assert any(re.search(r"strip=%s frame=1 file=%s/01\.%s "
+                             r"result=written bytes=[1-9]" % (s, s, x), l)
+                   for l in out["ledgerFiles"]), out["ledgerFiles"]
+    # the spool (stream.js, cap 64 KB here): the window's lines never
+    # kept on the page; its acks held at the cap and the scan went on as
+    # the writer drained (said in #qsw); its file gone once the frame
+    # closed, the preview's kept
+    sp = out["spool"]
+    assert sp["keep"] == [False], sp["keep"]
+    assert any(full for _, full in sp["said"]), sp["said"]
+    assert any(b < 64 << 10 for b, _ in sp["said"]), sp["said"]
+    assert any("spool full, the scanner waits on the folder" in t
+               for t in sp["qsw"]), sp["qsw"]
+    assert not any(f.startswith(sp["win"] + "@") for f in sp["opfs"]), sp
+    assert any(f.startswith("strip@") for f in sp["opfs"]), sp["opfs"]
+    # Firefox / iOS: no folder API -> SCAN off, said in card C
+    assert "no folder write API" in out["noapi"]["said"], out["noapi"]
+    assert out["noapi"]["disabled"] is True
     # no `<a download>` anywhere: the download directory stays empty
     assert list(dl.iterdir()) == []
 
@@ -1840,14 +1843,15 @@ livestop = run_fixture("livestop", "livestop", gate="window", gate_at=0.25)
 
 @needs_chrome
 def test_page_live_stop_leaves_no_file(livestop):
-    """Stop while the quick scan's JPEG is being written into the folder
-    (decision 17): the writable aborted, the entry removed, said"""
+    """Stop while frame 1's files are being written into the folder: the
+    writables aborted, the entries removed, said (rule 9)"""
     out, _, dl = livestop
     base = out["stopped"]["base"]
+    assert base + ".dng" in out["mid"]["files"], out["mid"]
     assert base + ".jpg" in out["mid"]["files"], out["mid"]
-    assert "writing %s.jpg" % base in out["mid"]["said"]
+    assert "writing %s.dng" % base in out["mid"]["said"]
     st = out["stopped"]
-    assert "%s.jpg not kept" % base in st["said"], st["said"]
+    assert "frame 1: stopped: nothing kept" in st["said"], st["said"]
     assert st["files"] == {}, st["files"]
     assert st["aborts"] >= 1
     assert all(t[1] != "done" for t in st["tasks"]), st["tasks"]
@@ -1860,13 +1864,14 @@ qsswitch = run_fixture("qsswitch", "qsswitch", gate="window",
 
 @needs_chrome
 def test_page_live_switch_while_opening(qsswitch):
-    """another strip opened while frame 1's live JPEG opens (its
-    jpegBegin under way): no file left in the folder, and the engine's
-    frame 1 opens again later (the handle let go)"""
+    """another strip opened while frame 1's files open (its dngBegin
+    under way): no file left in the folder, and the engine's frame 1
+    opens again later (the handle let go)"""
     out, _, dl = qsswitch
-    jpgs = [n for n in out["away"]["files"] if n.endswith(".jpg")]
-    assert jpgs == [], out["away"]
-    assert [n for n in out["files"] if n.endswith(".jpg")] == [], out["files"]
+    left = [n for n in out["away"]["files"] if n.endswith((".jpg", ".dng"))]
+    assert left == [], out["away"]
+    assert [n for n in out["files"] if n.endswith((".jpg", ".dng"))] == [], \
+        out["files"]
     assert out["probe"] == "ok", out["probe"]
     assert list(dl.iterdir()) == []
 
@@ -1876,6 +1881,8 @@ def test_page_fits_the_first_packet():
     initial window; its <style> within the visual design's budget"""
     page = (ROOT / "quixote" / "www" / "index.html").read_bytes()
     assert len(page) <= 13941, len(page)
+    # strips have no type: the recent scans table has no Type column
+    assert b"<th>Type</th>" not in page
     css = page[page.index(b"<style>"):page.index(b"</style>") + 8]
     assert len(css) <= 4300, len(css)
 
@@ -1925,17 +1932,6 @@ def test_page_calibration_edge(caledge):
             "reach" % b) in out["fmw"]
     assert out["map"].count("\n") == 4
     assert out["state1"] == "retry"
-
-
-@needs_chrome
-def test_page_in_scan_watch(full):
-    """spec 7: every landed window watched by its band ratio against the
-    strip's median, no extra moves; advisory and untuned: said, nothing
-    done"""
-    _, out, _, _ = full
-    assert re.fullmatch(r"focus watch \(advisory, untuned\): 2 windows "
-                        r"watched, (none soft|soft: .+)", out["fadv"]), \
-        out["fadv"]
 
 
 RUNS["races"] = dict(mode="races")
@@ -2019,3 +2015,107 @@ def test_page_frames_more(edits2):
         "frame 1 is done since: undo would change it", out
     assert out["doneAllowed"][1] is True, out["doneAllowed"]
     assert "since" not in out["doneAllowed"][0], out["doneAllowed"]
+
+
+def stall_lines(box):
+    """each scan's waits on the page (ftwebd's stall log), in order:
+    [(count, total ms, longest ms)]"""
+    log = (box / "ftwebd.out").read_text(errors="replace")
+    return [tuple(map(int, m)) for m in re.findall(
+        r"data: scanner waited for the page (\d+)x, (\d+) ms in all, "
+        r"longest (\d+) ms", log)]
+
+
+slowfolder = run_fixture("slowfolder", "slowfolder")
+
+
+@needs_chrome
+def test_page_spool_absorbs_a_slow_folder(slowfolder):
+    """the spool (spec S2, rule 8): a folder taking 300 ms a write.
+    Window {1} under the spool's cap: the scanner does not wait on the
+    folder (the backlog grows, never full); window {6} with the cap at
+    64 KB: the acks held at it, the scanner waits as the writer drains,
+    said full. The JPEG box off: the DNGs alone (rule 3), whole"""
+    out, box, _ = slowfolder
+    s = out["strip"]
+    assert out["files"] == [s + "/01.dng", s + "/06.dng"], out["files"]
+    assert all(out["sizes"][f] > 0 for f in out["files"])
+    waits = stall_lines(box)
+    # the preview, window {1}, window {6}
+    assert len(waits) == 3, waits
+    # (count, total ms, longest ms): window {1} only the page's usual
+    # short waits (no ack held); window {6} held seconds on the folder
+    assert waits[1][2] < 500, waits
+    assert waits[2][2] >= 500 and waits[2][1] > 5 * waits[1][1], waits
+    assert not any(full for _, full in out["spool1"]), out["spool1"]
+    assert any(full for _, full in out["spool6"]), out["spool6"]
+
+
+short = run_fixture("short", "short",
+                    env={"FTWEBD_FAKE_SHORT_SCAN": "2:300"})
+
+
+@needs_chrome
+def test_page_short_scan_leaves_nothing(short):
+    """rule 9: frame 1's window ends short (the scanner stopped after
+    300 lines): its files aborted, none left in the folder, failed in
+    the ledger, the frame not written; its spool removed (S4)"""
+    out, box, _ = short
+    s = out["strip"]
+    assert out["state"] == "failed", out["state"]
+    assert not [n for n in out["files"] if n.startswith(s + "/")], \
+        out["files"]
+    assert 1 not in out["landed"]
+    assert re.search(r"^file task=\d+ time=\d+ strip=%s frame=1 file=%s/"
+                     r"01\.dng result=failed bytes=0 reason=" % (s, s),
+                     out["ledger"], re.M), out["ledger"]
+    assert not re.search(r"result=written", out["ledger"])
+    assert not [f for f in out["opfs"] if f.startswith(out["win"] + "@")]
+
+
+# window {6} held a quarter in: the reload lands while it scans
+recover = run_fixture("recover", "recover", gate="window", gate_at=0.25)
+
+
+@needs_chrome
+def test_page_recovers_per_record_then_per_frame(recover):
+    """rule 6: the page reloaded while window {6} scans goes on from
+    that window's spool: the same task, pulled on from its count (no
+    stop, no rescan), frame 6 written, frame 1 not written again (U12),
+    only once the folder's permission is allowed again (U21).
+    Then with the preview's spool gone and frame 3 confirmed but not
+    queued, a reload scans the preview again for the screen, keeps the
+    frames, and queues frame 3 alone (U11, U13). Frame 4, its DNG
+    failed last in the ledger, stays on retry, not queued; frame 5,
+    failed then written, is done"""
+    out, box, _ = recover
+    s = out["strip"]
+    w6 = [t for t in out["before"]["tasks"] if t[2] == [6]]
+    assert len(w6) == 1 and w6[0][1] == "running", out["before"]
+    after = [t for t in out["after"]["tasks"] if t[2] == [6]]
+    assert after == [[w6[0][0], "done", [6], w6[0][3]]], out["after"]
+    # pulled on from the spool's count after the reload
+    opens = [int(m.group(2)) for m in map(DATA.match, out["heads"])
+             if m and m.group(1) == str(w6[0][0])]
+    assert len(opens) >= 2 and opens[0] == 0 and opens[-1] > 0, opens
+    # U21: nothing written before the folder's click, then all of it
+    assert out["asked"] == [0, 0, 0], out["asked"]
+    assert out["after"]["requested"] == 1 and out["after"]["alw"] is True
+    assert out["after"]["files"] == [s + "/06.dng", s + "/06.jpg",
+                                     s + "/06.jpg.txt"], out["after"]
+    assert sorted(out["after"]["landed"]) == [1, 6]
+    # per frame: a second preview, the frames kept, frame 3 alone
+    a = out["again"]
+    assert len(a["previews"]) == 1 and a["previews"][0][1] == "done"
+    assert a["nf"] == 6
+    assert re.findall(r"window = .*", a["job"]) == \
+        re.findall(r"window = .*", out["before"]["job"])
+    assert a["files"] == [s + "/03.dng", s + "/03.jpg",
+                          s + "/03.jpg.txt"], a["files"]
+    assert sorted(a["landed"]) == [1, 3, 5, 6]
+    shares = [t[2] for t in a["tasks"]]
+    assert shares.count([1]) == 1 and shares.count([6]) == 1 and \
+        shares.count([3]) == 1, a["tasks"]
+    assert a["st45"] == ["retry", "done"], a
+    assert a["q45"] == [False, False], a
+    assert not [t for t in shares if 4 in t or 5 in t], a["tasks"]

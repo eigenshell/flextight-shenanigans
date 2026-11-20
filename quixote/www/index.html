@@ -15,13 +15,11 @@ section,aside{position:relative;background:var(--plate);border:var(--b);box-shad
 h2{position:absolute;top:-4px;left:-4px;margin:0;background:var(--ink);color:var(--paper);font:900 17px var(--d);letter-spacing:.06em;padding:3px 12px}h2 em{font-style:normal;color:var(--yel);margin-right:8px}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 26px}
 button,select{font:700 13px var(--m);color:var(--ink);background:var(--plate);border:var(--b);min-height:44px;padding:6px 12px}select{flex:1;min-width:0}
-button{box-shadow:4px 4px 0 var(--ink);cursor:pointer;transition:translate .05s}nav,h2,header,button,th{text-transform:uppercase}.res,.card,th{text-align:left}
+button{box-shadow:4px 4px 0 var(--ink);cursor:pointer;transition:translate .05s}nav,h2,header,button,th{text-transform:uppercase}.res,th{text-align:left}
 .go{width:100%;min-height:110px;background:var(--red);color:#fff;font:900 72px var(--d);letter-spacing:.1em;box-shadow:10px 10px 0 var(--ink);margin-bottom:20px}
-.card{flex:1 1 200px;padding:14px;font:900 28px/1 var(--d);box-shadow:var(--s)}
 button:active,[aria-pressed=true]{translate:4px 4px;box-shadow:none}[aria-pressed=true]{background:var(--blue);color:#fff}
 :disabled{color:var(--dim);background:repeating-linear-gradient(-45deg,#e2dac6 0 8px,var(--paper) 8px 16px);box-shadow:none;cursor:not-allowed}
 :focus-visible{outline:4px solid var(--blue);outline-offset:2px}.row,label{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
-.card[aria-pressed=true]{background:var(--red);translate:8px 8px}.card small{display:block;font:700 11px var(--m);margin-top:8px}
 #res{display:grid;grid-template-columns:repeat(6,1fr);border:var(--b);box-shadow:var(--s)}
 .res{border:0;border-right:3px dashed var(--ink);box-shadow:none;padding:8px;translate:0!important;text-transform:none}.res:last-child{border:0}
 .res *{display:block}.res b{font:900 32px/1 var(--d)}.res small{font-size:10px}
@@ -35,19 +33,18 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 <nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#settings"><i>03</i>Setup</a></nav><div>
-<header><b>Flextight</b><span id="crumb">quick scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
+<header><b>Flextight</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
 <main id="landing">
-<section><h2><em>A</em>Scan type</h2><div class="row"><button class="card" aria-pressed="true">Quick scan<small>share-ready prints</small></button><button class="card">Scan to archive<small>raw DNG per frame</small></button></div></section>
 <div class="grid"><section><h2><em>B</em>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><input id="hid" list="hids" aria-label="Holder id" placeholder="holder id (focus map)" maxlength="31"><datalist id="hids"></datalist><select id="em" aria-label="Emulsion"></select></div></section>
 <section id="output"><h2><em>C</em>Output</h2></section></div>
 <section><h2><em>D</em>Resolution</h2><div id="res"></div></section>
 <button id="scan" class="go" disabled>SCAN</button>
 <div id="st"></div><div id="cont" class="note"></div>
-<section><h2><em>E</em>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Type</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table></section>
+<section><h2><em>E</em>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table></section>
 </main>
 <main id="settings" hidden><section><h2><em>S</em>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section></main>
 <main id="rv"></main></div>
-<script src="stream.js" defer></script><script src="review.js" defer></script><script src="archive.js" defer></script>
+<script src="stream.js" defer></script><script src="review.js" defer></script>
 <script src="output.js" defer></script>
 <script>
 "use strict";
@@ -100,7 +97,7 @@ async function landing(){
   pickRes(+ls("ppi")||1730);if(ls("em"))$("em").value=ls("em");if(ls("holder"))$("holder").value=ls("holder");$("hid").value=ls("hid")||""}catch(e){st("engine: "+e.message,1)}
  try{await mapBoot();$("hids").innerHTML="";for(const h of fm.holders)$("hids").append(new Option(h));if(fm.warn)st(fm.warn,1)}catch(e){st("focus map: "+e.message,1)}
  try{const sc=await api("/api/scans"),tb=$("recent");tb.innerHTML="";
-  if(!sc.length)tb.innerHTML='<tr><td colspan="4" class="note">coming soon</td></tr>'}catch(e){}
+  if(!sc.length)tb.innerHTML='<tr><td colspan="3" class="note">coming soon</td></tr>'}catch(e){}
  // the strip scanning now, else this browser's last
  let r="";try{r=((await api("/api/tasks")).tasks.find(x=>x.state==="running")||{}).strip}catch(e){}
  const last=r||ls("last");$("cont").innerHTML=last?(r?"scanning":"continue")+' <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
@@ -111,13 +108,13 @@ $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Erro
  const hid=$("hid").value.trim();if(!/^[A-Za-z0-9._-]{1,31}$/.test(hid))throw new Error("pick the holder id (the focus map needs it: planning is blocked)");ls("hid",hid);
  const l=await api("/api/strips");let c=0;while(l.some(x=>x.name===today()+"_"+String.fromCharCode(97+c)))c++;
  const name=today()+"_"+String.fromCharCode(97+c%26);
- await api("/api/strips",form({name,type:"quick",ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value}));
+ await api("/api/strips",form({name,ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value,jpeg:$("oq-jpeg").checked?1:0}));
  await api("/api/strips/"+name+"/strip.focus",{method:"PUT",body:"holder = "+hid+"\n"});
  cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
  catch(e){st(e.message,1)}finally{outGate()}};
 // screens by the hash: "" landing, #settings, #s=<strip> its review
 async function route(){await PR;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
- $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||"quick scan";
+ $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||"scan";
  // the rail (Review: the last strip)
  const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h?2:0)&&"page"));
  if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(!h){cur="";await landing()}}

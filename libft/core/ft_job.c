@@ -75,12 +75,13 @@ typedef enum frame_key {
   FRAME_BIN,
   FRAME_PASS,
   FRAME_GROUP,
-  FRAME_SHARE_PIXELS
+  FRAME_SHARE_PIXELS,
+  FRAME_PEEK
 } frame_key;
 static const char* const FRAME_KEYS[] = {
   "type",      "include",    "ppi",        "window",       "tilt",
   "sprockets", "straighten", "confidence", "focus_offset", "done",
-  "bin",       "pass",       "group",      "share_px"};
+  "bin",       "pass",       "group",      "share_px",     "peek"};
 
 static const char* yes_or_no(bool value) { return value ? "yes" : "no"; }
 
@@ -190,6 +191,9 @@ static void append_frame(text_buffer* out, const ft_job* job,
   if(frame->share_pixels > 0) {
     append(out, "share_px = %g   # this frame's target, px on its long side\n",
            frame->share_pixels);
+  }
+  if(frame->is_peek) {
+    append(out, "peek = yes   # a focus peek before its window\n");
   }
 }
 
@@ -448,6 +452,8 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
     case FRAME_SHARE_PIXELS:
       return ft_parse_number(value, &frame->share_pixels) &&
              is_share_in_range(frame->share_pixels);
+    case FRAME_PEEK:
+      return parse_yes_no(value, &frame->is_peek);
   }
   return false;
 }
@@ -662,7 +668,7 @@ static int32_t check_no_share(const ft_job* job, ft_err* error) {
 
 /* A share job scans each group of frames as one window: every included
  * frame is in a group, included frames follow the strip, a group's frames
- * share ppi, bin and target, and are not split by another group's. */
+ * share ppi, bin, target and peek, and are not split by another group's. */
 static int32_t check_share_groups(const ft_job* job, ft_err* error) {
   if(!(job->share_pixels > 0)) return check_no_share(job, error);
 
@@ -703,6 +709,10 @@ static int32_t check_share_groups(const ft_job* job, ft_err* error) {
     if(ft_get_frame_share_pixels(job, frame) !=
        ft_get_frame_share_pixels(job, previous)) {
       return ft_fail(error, "%s: frames of group %d differ in share_px", where,
+                     (int)frame->group);
+    }
+    if(frame->is_peek != previous->is_peek) {
+      return ft_fail(error, "%s: frames of group %d differ in peek", where,
                      (int)frame->group);
     }
     previous = frame;

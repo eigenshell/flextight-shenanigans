@@ -81,46 +81,12 @@ static bool is_printable(const char* text, size_t capacity) {
   return true;
 }
 
-/* "" (no folder), or segments joined by '/', each a name (is_name_ok):
- * no leading or trailing '/', no empty segment, none starting with '.' */
-static bool is_dir_ok(const char dir[SC_TASK_DIR_MAX]) {
-  if(memchr(dir, 0, SC_TASK_DIR_MAX) == NULL) return false;
-  if(dir[0] == 0) return true;
-  const char* segment = dir;
-  for(;;) {
-    const char* slash = strchr(segment, '/');
-    /* safe: slash is at or after segment, so the difference is >= 0 */
-    size_t length = slash != NULL ? (size_t)(slash - segment) : strlen(segment);
-    if(length == 0 || length >= SC_TASK_NAME_MAX) return false;
-    char name[SC_TASK_NAME_MAX];
-    memcpy(name, segment, length);
-    name[length] = 0;
-    if(is_name_ok(name) == false) return false;
-    if(slash == NULL) return true;
-    segment = slash + 1;
-  }
-}
-
 /* NUL-terminated within SC_TASK_FRAMES_MAX: digits, ',' and ' ' only */
 static bool is_frames_ok(const char frames[SC_TASK_FRAMES_MAX]) {
   if(memchr(frames, 0, SC_TASK_FRAMES_MAX) == NULL) return false;
   for(const char* at = frames; *at != 0; at++) {
     bool is_digit = *at >= '0' && *at <= '9';
     if(is_digit == false && *at != ',' && *at != ' ') return false;
-  }
-  return true;
-}
-
-/* NUL-terminated within SC_TASK_NOTE_MAX: [A-Za-z0-9 .,=_+-] only */
-static bool is_note_ok(const char note[SC_TASK_NOTE_MAX]) {
-  if(memchr(note, 0, SC_TASK_NOTE_MAX) == NULL) return false;
-  for(const char* at = note; *at != 0; at++) {
-    char c = *at;
-    bool is_ok = (c >= 'A' && c <= 'Z') ||
-                 (c >= 'a' && c <= 'z') ||
-                 (c >= '0' && c <= '9') ||
-                 strchr(" .,=_+-", c) != NULL;
-    if(is_ok == false) return false;
   }
   return true;
 }
@@ -176,10 +142,6 @@ static sc_add_result check_fields(const sc_task* task,
   if(is_name_ok(task->strip) == false) bad = "bad strip";
   if(bad == NULL && is_name_ok(task->name) == false) bad = "bad name";
   if(bad == NULL && is_frames_ok(task->frames) == false) bad = "bad frames";
-  if(bad == NULL && is_dir_ok(task->dir) == false) bad = "bad dir";
-  if(bad == NULL && is_note_ok(task->note) == false) {
-    bad = "note: bad characters";
-  }
   if(bad == NULL && (is_printable(task->body, SC_TASK_BODY_MAX) == false ||
                      task->body[0] == 0)) {
     bad = "bad body";
@@ -190,7 +152,6 @@ static sc_add_result check_fields(const sc_task* task,
   if(bad == NULL &&
      task->kind != SC_TASK_PREVIEW &&
      task->kind != SC_TASK_SHARE &&
-     task->kind != SC_TASK_ARCHIVE &&
      task->kind != SC_TASK_FOCUS) {
     bad = "bad kind";
   }
@@ -204,7 +165,6 @@ static sc_add_result check_fields(const sc_task* task,
         if(focus->form != SC_FOCUS_NONE) bad = "bad focus";
         break;
       case SC_TASK_SHARE:
-      case SC_TASK_ARCHIVE:
         if(focus->form != SC_FOCUS_OFFSET && is_sweep_ok == false) {
           bad = "bad focus";
         }
@@ -293,10 +253,6 @@ static bool has_job_locked(const sc_queue* queue) {
 static void forget_job_if_empty(sc_queue* queue) {
   if(has_job_locked(queue)) return;
   memset(queue->strips, 0, sizeof queue->strips);
-  if(queue->is_detached) {
-    queue->is_detached = false;
-    note_change(queue);
-  }
 }
 
 /* the job's entry of strip (lock held); NULL: none */
@@ -354,8 +310,6 @@ static const char* kind_text(sc_task_kind kind) {
       return "preview";
     case SC_TASK_SHARE:
       return "share";
-    case SC_TASK_ARCHIVE:
-      return "archive";
     case SC_TASK_FOCUS:
       return "focus";
   }
@@ -470,13 +424,6 @@ sc_add_result sc_queue_add(sc_queue* queue, const sc_task* task, uint32_t* id,
   sc_add_result answer = check_fields(task, reason);
   if(answer != SC_ADD_QUEUED) return answer;
   sc_lock_take(&queue->lock);
-  bool is_detached_kind =
-    task->kind == SC_TASK_ARCHIVE && task->focus.form == SC_FOCUS_OFFSET;
-  if(queue->is_detached && is_detached_kind == false) {
-    say_reason(reason, "detached: archive tasks with an offset only");
-    sc_lock_give(&queue->lock);
-    return SC_ADD_DETACHED;
-  }
   if(is_task_safe(queue, task, reason) == false) {
     sc_lock_give(&queue->lock);
     return SC_ADD_UNSAFE;
@@ -623,39 +570,6 @@ bool sc_queue_has_job(sc_queue* queue) {
   return has_job;
 }
 
-int32_t sc_queue_detach(sc_queue* queue, char reason[SC_REASON_MAX]) {
-  reason[0] = 0;
-  sc_lock_take(&queue->lock);
-  int32_t answer = 0;
-  if(has_job_locked(queue) == false) {
-    say_reason(reason, "no job");
-    answer = -1;
-  }
-  for(uint32_t index = 0; answer == 0 && index < SC_QUEUE_SLOTS; index++) {
-    const sc_queue_slot* slot = &queue->slots[index];
-    if(slot->is_used == false || is_ended(slot->state)) continue;
-    bool is_archive = slot->task.kind == SC_TASK_ARCHIVE &&
-                      slot->task.focus.form == SC_FOCUS_OFFSET;
-    if(is_archive) continue;
-    snprintf(reason, SC_REASON_MAX, "task %s is %s: it needs the page",
-             slot->task.name, kind_text(slot->task.kind));
-    answer = -1;
-  }
-  if(answer == 0 && queue->is_detached == false) {
-    queue->is_detached = true;
-    note_change(queue);
-  }
-  sc_lock_give(&queue->lock);
-  return answer;
-}
-
-bool sc_queue_is_detached(sc_queue* queue) {
-  sc_lock_take(&queue->lock);
-  bool is_detached = queue->is_detached;
-  sc_lock_give(&queue->lock);
-  return is_detached;
-}
-
 uint32_t sc_queue_snapshot(sc_queue* queue,
                            sc_task_status tasks[SC_QUEUE_SLOTS],
                            sc_queue_status* status) {
@@ -687,7 +601,6 @@ uint32_t sc_queue_snapshot(sc_queue* queue,
   if(status != NULL) {
     status->revision = queue->revision;
     status->is_park_failed = queue->is_park_failed;
-    status->is_detached = queue->is_detached;
     /* lock order: the queue's, then the ledger's (as write_ledger_line) */
     status->is_ledger_failed = queue->config.ledger != NULL &&
                                sc_ledger_is_store_failed(queue->config.ledger);
@@ -773,15 +686,12 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
                                         SC_QUEUE_SCAN_HOLD_MS, &context, result)
                 : sc_scan_preview(0, SC_QUEUE_SCAN_HOLD_MS, &context, result);
   } else {
-    /* an archive window only: its crops (crop > 0) are refused anyway */
-    int64_t keep_lines = task->kind == SC_TASK_ARCHIVE && crop == CROP_WINDOW
-                           ? queue->config.keep_lines_max
-                           : 0;
-    outcome = scanner->scan_window != NULL
-                ? scanner->scan_window(scanner->context, window, keep_lines,
-                                       SC_QUEUE_SCAN_HOLD_MS, &context, result)
-                : sc_scan_window(window, keep_lines, SC_QUEUE_SCAN_HOLD_MS,
-                                 &context, result);
+    /* 0: the whole window */
+    outcome =
+      scanner->scan_window != NULL
+        ? scanner->scan_window(scanner->context, window, 0,
+                               SC_QUEUE_SCAN_HOLD_MS, &context, result)
+        : sc_scan_window(window, 0, SC_QUEUE_SCAN_HOLD_MS, &context, result);
   }
   outputs->close(outputs->context, id, task, crop, result,
                  outcome == SC_WINDOW_SCANNED);
@@ -809,26 +719,10 @@ static const char* failure_reason(scan_outcome outcome) {
   return REASON_SCAN_FAILED;
 }
 
-/* The outputs' word on a scan (no lock held): the verdict, reason
- * filled for TASK. */
-static sc_verdict ask_verdict(sc_queue* queue, uint32_t id, const sc_task* task,
-                              char reason[SC_REASON_MAX]) {
-  const sc_queue_outputs* outputs = &queue->config.outputs;
-  reason[0] = 0;
-  if(outputs->verdict == NULL) return SC_VERDICT_NONE;
-  return outputs->verdict(outputs->context, id, task, reason);
-}
-
-/* A failed task's end with its verdict (lock held): the outputs' reason,
- * else the queue's. */
+/* A failed task's end (lock held): the outcome's reason. */
 static void fail_slot(sc_queue* queue, sc_queue_slot* slot,
-                      scan_outcome outcome, sc_verdict verdict,
-                      const char* said) {
-  if(verdict == SC_VERDICT_NONE) {
-    end_slot(queue, slot, SC_TASK_FAILED, failure_reason(outcome));
-    return;
-  }
-  end_slot(queue, slot, SC_TASK_FAILED, said);
+                      scan_outcome outcome) {
+  end_slot(queue, slot, SC_TASK_FAILED, failure_reason(outcome));
 }
 
 /* After a task ended on its own (lock held on entry, given back here):
@@ -893,11 +787,6 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
     sc_scan_result result;
     scan_outcome outcome = scan_once(queue, id, &task, crop, &window, &result);
 
-    char said[SC_REASON_MAX];
-    sc_verdict verdict = outcome == SCAN_DONE
-                           ? SC_VERDICT_NONE
-                           : ask_verdict(queue, id, &task, said);
-
     sc_lock_take(&queue->lock);
     slot->crop_offsets[slot->crops_done] = offset;
     slot->crops_done++;
@@ -907,7 +796,7 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
         sc_lock_give(&queue->lock);
         return SC_STEP_RAN;
       }
-      fail_slot(queue, slot, outcome, verdict, said);
+      fail_slot(queue, slot, outcome);
       return finish_task(queue, slot);
     }
     sc_lock_give(&queue->lock);
@@ -935,22 +824,18 @@ static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
   sc_scan_result result;
   scan_outcome outcome =
     scan_once(queue, id, &task, CROP_WINDOW, &window, &result);
-  /* a finished scan too: its writer may have failed at the end */
-  char said[SC_REASON_MAX];
-  sc_verdict verdict = ask_verdict(queue, id, &task, said);
 
   sc_lock_take(&queue->lock);
   slot->kept_lines = result.kept_lines;
-  /* done: the outputs' note, if any, is its reason (the DNG's name) */
-  if(outcome == SCAN_DONE && verdict == SC_VERDICT_NONE) {
-    end_slot(queue, slot, SC_TASK_DONE, said);
+  if(outcome == SCAN_DONE) {
+    end_slot(queue, slot, SC_TASK_DONE, "");
     return finish_task(queue, slot);
   }
   if(is_interrupted(queue, slot)) {
     sc_lock_give(&queue->lock);
     return SC_STEP_RAN;
   }
-  fail_slot(queue, slot, outcome, verdict, said);
+  fail_slot(queue, slot, outcome);
   return finish_task(queue, slot);
 }
 
@@ -1060,8 +945,6 @@ static sc_step_result end_job(sc_queue* queue) {
     entry->is_used = later[index] > 0;
   }
   forget_job_if_empty(queue);
-  /* the job that was detached is over (the next job's tasks are not) */
-  queue->is_detached = false;
   queue->is_holding = false;
   note_change(queue);
   sc_lock_give(&queue->lock);

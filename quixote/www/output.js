@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The page's output (notes/specs/2026-11-17-one-scan-path-design.md,
-// rule 7): the output row and the one writer of #scan.disabled. A quick
-// scan writes to a folder this browser picked (File System Access;
-// review.js keeps the writer). Archive is off until the page's DNG
-// writer exists (archive.js). index.html loads this deferred.
+// rules 3 and 7): card C, the output folder and the JPEG box, and the
+// one writer of #scan.disabled. Every scan writes each frame's DNG into
+// a folder this browser picked (File System Access; review.js keeps the
+// writer); the JPEG box adds a JPEG of the same size. The box is
+// remembered per viewer for new strips (ls "jpeg", off at first); a
+// strip keeps its own (strip.scan jpeg = yes|no, POSTed by index.html's
+// SCAN). index.html loads this deferred.
 "use strict";
 
 // the last pick's failure (a cancel), kept over a re-render until a choice
@@ -44,7 +47,7 @@ async function outRefresh() {
   await outQuickShow();
   outGate();
 }
-// a session change (claim, takeover, detach/attach): re-gate
+// a session change (claim, takeover): re-gate
 function outSession() {
   outRefresh();
 }
@@ -71,11 +74,16 @@ function outPanel() {
   const s = document.createElement("div");
   s.id = "outrows";
   s.innerHTML =
-    '<div class="row" id="oq-row"><b>Quick scan output</b>' +
+    '<div class="row" id="oq-row"><b>Output folder</b>' +
     '<span class="note" id="oq-say"></span>' +
-    '<button id="oq-choose">Choose…</button></div>';
+    '<button id="oq-choose">Choose…</button></div>' +
+    '<label class="note"><input type="checkbox" id="oq-jpeg"> Also write a JPEG' +
+    ' <small>same size as the DNG</small></label>';
   host.append(s);
   document.getElementById("oq-choose").onclick = outQuickPick;
+  const j = document.getElementById("oq-jpeg");
+  j.checked = ls("jpeg") === "1";
+  j.onchange = () => ls("jpeg", j.checked ? "1" : "0");
 }
 
 outPanel();

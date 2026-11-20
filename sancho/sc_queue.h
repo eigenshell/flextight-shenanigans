@@ -48,10 +48,6 @@
 #define SC_TASK_NAME_MAX 64
 /* the opaque frames text, NUL included */
 #define SC_TASK_FRAMES_MAX 64
-/* the opaque archive folder name, NUL included */
-#define SC_TASK_DIR_MAX 128
-/* the archive note (ImageDescription's tail), NUL included */
-#define SC_TASK_NOTE_MAX 128
 /* the task as posted (one line of JSON), NUL included */
 #define SC_TASK_BODY_MAX 2048
 /* a failed or stopped task's reason, NUL included */
@@ -63,12 +59,10 @@
 typedef enum {
   /* the whole holder, the standard preview; no window, no focus */
   SC_TASK_PREVIEW,
-  /* a window to share */
+  /* a window: its frames' files are the page's (one-scan-path spec) */
   SC_TASK_SHARE,
-  /* a window for the archive (output under its dir) */
-  SC_TASK_ARCHIVE,
-  /* a focus sweep on its crop, nothing else (the archive's block
-   * sweeps): the page's offset answer ends it done, no window scan */
+  /* a focus sweep on its crop, nothing else (block sweeps): the page's
+   * offset answer ends it done, no window scan */
   SC_TASK_FOCUS
 } sc_task_kind;
 
@@ -119,26 +113,18 @@ typedef struct sc_focus {
 typedef struct sc_task {
   /* the strip it belongs to */
   char strip[SC_TASK_NAME_MAX];
-  /* preview, share, archive or focus */
+  /* preview, share or focus */
   sc_task_kind kind;
   /* unique per strip; outputs are named after it */
   char name[SC_TASK_NAME_MAX];
-  /* share and archive: the window (its focus_offset is not used: the
+  /* share and focus: the window (its focus_offset is not used: the
    * offset comes from focus) */
   sc_window window;
-  /* share and archive: offset or sweep; preview: none */
+  /* share and focus: offset or sweep; preview: none */
   sc_focus focus;
   /* opaque to Sancho, echoed in the snapshot: digits, ',' and ' ' only
    * ("3, 4"; the page's [3,4] without its brackets); "" for none */
   char frames[SC_TASK_FRAMES_MAX];
-  /* archive: folder for the output functions, under the archive folder;
-   * Sancho never opens it. "" for none, else names (as strip and name)
-   * joined by '/': no leading or trailing '/', no empty segment, none
-   * starting with '.' ("arc/roll-12") */
-  char dir[SC_TASK_DIR_MAX];
-  /* archive: opaque text for the DNG's ImageDescription ("frame=3
-   * tilt=0.140"); [A-Za-z0-9 .,=_+-] only; "" for none */
-  char note[SC_TASK_NOTE_MAX];
   /* after the task */
   sc_task_then then;
   /* the request as posted, one line (printable ASCII), for strip.resume */
@@ -174,9 +160,6 @@ typedef struct sc_queue_status {
   /* the ledger's last store failed (sc_ledger_is_store_failed): its file
    * lacks the newest lines; false without a ledger */
   bool is_ledger_failed;
-  /* the job runs without the page (sc_queue_detach); cleared when the
-   * job empties or ends. Every change of it moves the revision */
-  bool is_detached;
 } sc_queue_status;
 
 /* What sc_queue_add did. */
@@ -194,10 +177,7 @@ typedef enum {
   /* every slot holds a task that has not ended, or the job has
    * SC_QUEUE_STRIPS strips and this is another one (507; reason says
    * which: "queue full" or "too many strips") */
-  SC_ADD_FULL,
-  /* the job is detached (no page to answer): only an archive task with
-   * an offset is taken (409) */
-  SC_ADD_DETACHED
+  SC_ADD_FULL
 } sc_add_result;
 
 /* What sc_queue_answer_focus did. */
@@ -301,23 +281,6 @@ typedef void sc_resume_write(void* context, const char* strip, const char* text,
  * before each focus crop). */
 typedef void sc_task_progress(void* context, uint32_t id,
                               const ft_progress* event);
-/* What a window scan's outputs say about it. */
-typedef enum {
-  /* nothing to add: the queue's own outcome and reason */
-  SC_VERDICT_NONE,
-  /* the task fails, reason is its own (a scan that finished too: its
-   * writer failed at the end) */
-  SC_VERDICT_TASK
-} sc_verdict;
-/* After a window scan (or its open) of task id ended, not interrupted,
- * and after a focus crop's that failed: on the executor, no lock held,
- * after close. reason (SC_REASON_MAX, "" on entry) is filled for
- * TASK; with NONE after a done window scan it may hold a note that
- * becomes the done task's reason (an archive DNG saved under another
- * name: "saved as <dir>/03_2.dng"). */
-typedef sc_verdict sc_output_verdict(void* context, uint32_t id,
-                                     const sc_task* task,
-                                     char reason[SC_REASON_MAX]);
 typedef struct sc_queue_outputs {
   /* handed to each function */
   void* context;
@@ -328,8 +291,6 @@ typedef struct sc_queue_outputs {
   sc_resume_write* write_resume;
   /* NULL: no progress */
   sc_task_progress* progress;
-  /* NULL: never a verdict (SC_VERDICT_NONE) */
-  sc_output_verdict* verdict;
 } sc_queue_outputs;
 
 /* What the queue is given once. */
@@ -357,10 +318,6 @@ typedef struct sc_queue_config {
   void* clock_context;
   /* what the scans say; NULL: silent */
   sc_message_function* message;
-  /* > 0: an archive task's window scan reads at most this many image
-   * lines (ftwebd_fake's tests); 0: the whole window. Previews, shares
-   * and focus crops are never capped */
-  int64_t keep_lines_max;
 } sc_queue_config;
 
 /* What the executor still has to do for a task. */
@@ -459,8 +416,6 @@ typedef struct sc_queue {
   bool needs_park;
   /* the last park failed (sc_queue_status.is_park_failed) */
   bool is_park_failed;
-  /* the job is detached (sc_queue_status.is_detached) */
-  bool is_detached;
   /* when the last park was tried (the retry's clock) */
   uint32_t park_tried_ms;
   /* the executor thread: running, asked to stop */
@@ -521,16 +476,6 @@ void sc_queue_end_job(sc_queue* queue);
 
 /* true while any task is queued, running or waiting. */
 bool sc_queue_has_job(sc_queue* queue);
-
-/* Marks the job detached (archive spec: a job that outlives the page):
- * it must have tasks, and every task not ended must be an archive task
- * with an offset (nothing waits for the page). It stays detached until
- * the job empties or ends. 0, or -1 with reason ("no job", "task <name>
- * is <kind>: it needs the page"). */
-int32_t sc_queue_detach(sc_queue* queue, char reason[SC_REASON_MAX]);
-
-/* true while the job is detached. */
-bool sc_queue_is_detached(sc_queue* queue);
 
 /* Copies every task the queue holds, in id order, into tasks
  * (SC_QUEUE_SLOTS). status (NULL: not wanted) receives the queue's own

@@ -33,21 +33,14 @@
  *   GET  /, /index.html, /<file>        viewer; the page's files (ETag)
  *   GET  /api/status                    viewer; {"version"}
  *   GET  /api/scans                     viewer; recent scans: [] (to come)
- *   POST /api/session[?force=1|?attach=1]  viewer; claim: 200 {token,
+ *   POST /api/session[?force=1]         viewer; claim: 200 {token,
  *                                       epoch}, 409 held | busy (force:
- *                                       the job ends, then granted;
- *                                       attach: control of a detached
- *                                       job, which runs on detached)
- *   POST /api/session/detach            the job runs on without the page
- *                                       (409: no job, a task needs the
- *                                       page)
- *   DELETE /api/session                 release (409 busy during a job
- *                                       that is not detached)
+ *                                       the job ends, then granted)
+ *   DELETE /api/session                 release (409 busy during a job)
  *   GET  /api/tasks                     viewer; the snapshot {rev, boot
  *                                       (this run's id: rev starts at 0
  *                                       each run), is_park_failed,
  *                                       is_ledger_failed,
- *                                       detached,
  *                                       tasks:[{id, strip, kind, name,
  *                                       frames, state, reason, crops}]}
  *   POST /api/tasks                     a task (JSON): 202 {id}; 422 bad
@@ -75,13 +68,15 @@
  *                                       (ft_dmax_text.h; PUT: checked)
  *   GET  /api/ledger                    viewer; ledger.txt
  *   PUT  /api/ledger/{id}               {"stats":"..."} on task id's line
+ *   POST /api/ledger/files              a file the page wrote or failed
+ *                                       to write (body.h body_file):
+ *                                       200, 404 no such strip, 422 bad
  *   GET|PUT /api/focusmap               the focus map (focusmap.h): text;
  *                                       PUT merges lines (400 bad, 507 full)
  *   POST /api/focusmap/save             to flash now (also at a job's end)
  *   GET  /api/focusmap/status           {state, cells, dirty, store_failed}
  *   GET  /api/strips                    viewer; [{name, job, png, print}]
- *   POST /api/strips  name=[&type=quick|archive&ppi=&holder=&emulsion=
- *                     [&film=&hid=]]
+ *   POST /api/strips  name=[&ppi=&holder=&emulsion=[&jpeg=1|0]]
  *   GET|PUT /api/strips/{s}/strip.job, strip.print, strip.preview.job,
  *           strip.review, strip.focus, strip.undo   whole file (PUT:
  *                                       checked; strip.undo: its job texts
@@ -130,7 +125,6 @@
 #include "ft_focus.h"
 #include "ft_focus_io.h"
 #include "ft_focus_text.h"
-#include "ft_focusmap.h"
 #include "ft_holder.h"
 #include "ft_job.h"
 #include "ft_plan.h"
@@ -291,13 +285,13 @@ static void api_strips_list(http_conn* s) {
   free(b);
 }
 
-/* the landing page's choices (all four, or none: -> 0 with *text "")
- * as strip.scan's text; -1 with msg on a bad one */
+/* the landing page's choices (ppi, holder and emulsion, or none: -> 0
+ * with *text "") as strip.scan's text; -1 with msg on a bad one. One
+ * scan path (one-scan-path plan U6): no type, film or holder id */
 static int scan_choices(const char* body, char* text, size_t cap, char* msg,
                         size_t mcap) {
-  char type[16], ppi[16], holder[32], em[40], when[32], *end;
-  int have = !http_param(body, "type", type, sizeof type) +
-             !http_param(body, "ppi", ppi, sizeof ppi) +
+  char ppi[16], holder[32], em[40], when[32], *end;
+  int have = !http_param(body, "ppi", ppi, sizeof ppi) +
              !http_param(body, "holder", holder, sizeof holder) +
              !http_param(body, "emulsion", em, sizeof em);
   uint32_t bins[6];
@@ -305,31 +299,14 @@ static int scan_choices(const char* body, char* text, size_t cap, char* msg,
   time_t now = time(NULL);
   text[0] = 0;
   if(have == 0) return 0;
-  if(have != 4)
-    return snprintf(msg, mcap,
-                    "type, ppi, holder and emulsion go "
-                    "together"),
-           -1;
-  char film[16], hid[40];
-  bool has_film = !http_param(body, "film", film, sizeof film);
-  bool has_hid = !http_param(body, "hid", hid, sizeof hid);
-  bool is_archive = strcmp(type, "archive") == 0;
-  if(!is_archive && strcmp(type, "quick") != 0)
-    return snprintf(msg, mcap, "type: quick or archive"), -1;
-  if(!is_archive && (has_film || has_hid))
-    return snprintf(msg, mcap, "quick: no film or hid"), -1;
-  if(is_archive && !(has_film && has_hid))
-    return snprintf(msg, mcap, "archive: film and hid go with it"), -1;
-  if(is_archive && strcmp(film, "bw") != 0 && strcmp(film, "colour") != 0)
-    return snprintf(msg, mcap, "film: bw or colour"), -1;
-  if(is_archive && !ft_is_focusmap_holder(hid))
-    return snprintf(msg, mcap, "hid: 1..31 of A-Z a-z 0-9 . _ -"), -1;
-  /* archive decision 3: the film fixes the ppi */
-  const char* film_ppi =
-    is_archive && strcmp(film, "bw") == 0 ? "6300" : "3150";
-  if(is_archive && strcmp(ppi, film_ppi) != 0)
-    return snprintf(msg, mcap, "ppi: %s is not %s's %s", ppi, film, film_ppi),
-           -1;
+  if(have != 3)
+    return snprintf(msg, mcap, "ppi, holder and emulsion go together"), -1;
+  /* the strip's JPEG box (one-scan-path rule 3; plan decision U5):
+   * jpeg=1|0, written as "jpeg = yes|no"; absent: no line */
+  char jpeg[8];
+  bool has_jpeg = !http_param(body, "jpeg", jpeg, sizeof jpeg);
+  if(has_jpeg && strcmp(jpeg, "1") != 0 && strcmp(jpeg, "0") != 0)
+    return snprintf(msg, mcap, "jpeg: 1 or 0"), -1;
   v = strtod(ppi, &end);
   if(end == ppi || *end || !ft_find_bins_for_ppi(v, bins))
     return snprintf(msg, mcap, "ppi: %s is out of the optics' range", ppi), -1;
@@ -342,12 +319,12 @@ static int scan_choices(const char* body, char* text, size_t cap, char* msg,
   task_local_time(now, &local);
   strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%S", &local);
   size_t used = (size_t)snprintf(text, cap,
-                                 "type = %s\nppi = %s\nholder = %s\n"
-                                 "emulsion = %s\ncreated = %s\n",
-                                 type, ppi, holder, em, when);
-  /* spec gap 5: the holder id (the focus map's) and the film */
-  if(is_archive && used < cap)
-    snprintf(text + used, cap - used, "film = %s\nholder_id = %s\n", film, hid);
+                                 "ppi = %s\nholder = %s\nemulsion = %s\n"
+                                 "created = %s\n",
+                                 ppi, holder, em, when);
+  if(has_jpeg && used < cap)
+    snprintf(text + used, cap - used, "jpeg = %s\n",
+             strcmp(jpeg, "1") == 0 ? "yes" : "no");
   return 0;
 }
 
@@ -382,15 +359,20 @@ static void api_strips_create(http_conn* s, const http_req* r) {
   http_json(s, 200, "{\"name\":%s}", nm);
 }
 
-/* strip.review: "<frame> pending|confirmed|skipped" lines; 0 or -1 with
- * msg naming the line */
+/* strip.review: "<frame> pending|confirmed|skipped[ ppi=<n>][ peek=0|1]"
+ * lines (the frame's own resolution and focus peek, one-scan-path spec
+ * rule 4: each at most once, in any order, one space before each; ppi
+ * one the optics can scan, ft_find_bins_for_ppi); 0 or -1 with msg
+ * naming the line */
 static int review_ok(const char* b, size_t n, char* msg, size_t cap) {
   size_t at = 0;
   int ln = 0;
   while(at < n) {
     char line[64], word[16];
     size_t len = 0;
-    int frame, k = -1;
+    int frame, k = -1, has_ppi = 0, has_peek = 0, good = 1;
+    const char* rest;
+    uint32_t bins[6];
     ln++;
     while(at < n && b[at] != '\n' && len + 1 < sizeof line)
       line[len++] = b[at++];
@@ -400,15 +382,38 @@ static int review_ok(const char* b, size_t n, char* msg, size_t cap) {
     at++;
     if(!len) continue;
     if(sscanf(line, "%d %15s%n", &frame, word, &k) != 2 ||
-       (size_t)k != len ||
        frame < 0 ||
        frame > 9999 ||
        (strcmp(word, "pending") &&
         strcmp(word, "confirmed") &&
         strcmp(word, "skipped")))
+      good = 0;
+    /* the optional words: " ppi=<digits>", " peek=0|1" */
+    for(rest = good ? line + k : ""; good && *rest;) {
+      if(strncmp(rest, " ppi=", 5) == 0 &&
+         !has_ppi &&
+         rest[5] >= '0' &&
+         rest[5] <= '9') {
+        char* end;
+        long v = strtol(rest + 5, &end, 10);
+        if((*end && *end != ' ') || !ft_find_bins_for_ppi((double)v, bins))
+          good = 0;
+        has_ppi = 1;
+        rest = end;
+      } else if(strncmp(rest, " peek=", 6) == 0 &&
+                !has_peek &&
+                (rest[6] == '0' || rest[6] == '1') &&
+                (rest[7] == 0 || rest[7] == ' ')) {
+        has_peek = 1;
+        rest += 7;
+      } else {
+        good = 0;
+      }
+    }
+    if(!good)
       return snprintf(msg, cap,
                       "line %d: '%.40s' is not <frame> "
-                      "pending|confirmed|skipped",
+                      "pending|confirmed|skipped[ ppi=N][ peek=0|1]",
                       ln, line),
              -1;
   }
@@ -580,13 +585,11 @@ static uint32_t task_id(const char* text) {
 }
 
 static void api_session_claim(http_conn* s, const http_req* r) {
-  char force[8], attach[8];
+  char force[8];
   control_grant grant;
   bool is_force = http_param(r->query, "force", force, sizeof force) == 0 &&
                   strcmp(force, "1") == 0;
-  bool is_attach = http_param(r->query, "attach", attach, sizeof attach) == 0 &&
-                   strcmp(attach, "1") == 0;
-  if(control_claim(r->token, is_force, is_attach, &grant) != 0) {
+  if(control_claim(r->token, is_force, &grant) != 0) {
     http_error(s, 500, "no random bytes for a token");
     return;
   }
@@ -615,21 +618,6 @@ static void api_session_release(http_conn* s, const http_req* r) {
       break;
     case SC_RELEASE_NOT_CONTROLLER:
       http_error(s, 403, "not the controller");
-      break;
-  }
-}
-
-static void api_session_detach(http_conn* s, const http_req* r) {
-  char reason[SC_REASON_MAX];
-  switch(control_detach(r->token, reason)) {
-    case CONTROL_DETACHED:
-      http_json(s, 200, "{\"ok\":true}");
-      break;
-    case CONTROL_DETACH_NOT_CONTROLLER:
-      http_error(s, 403, "not the controller");
-      break;
-    case CONTROL_DETACH_REFUSED:
-      http_error(s, 409, reason);
       break;
   }
 }
@@ -678,7 +666,6 @@ static void api_task_add(http_conn* s, const http_req* r) {
       http_error(s, 422, reason);
       break;
     case SC_ADD_NAME_EXISTS:
-    case SC_ADD_DETACHED:
       http_error(s, 409, reason);
       break;
     case SC_ADD_FULL:
@@ -786,8 +773,8 @@ static void api_events(http_conn* s, const http_req* r) {
   free(buf);
 }
 
-/* task id's kind and state from the snapshot; false: no such task */
-static bool find_task(uint32_t id, sc_task_kind* kind, sc_task_state* state) {
+/* task id's state from the snapshot; false: no such task */
+static bool find_task(uint32_t id, sc_task_state* state) {
   static sc_task_status tasks[SC_QUEUE_SLOTS];
   static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
   bool is_found = false;
@@ -795,7 +782,6 @@ static bool find_task(uint32_t id, sc_task_kind* kind, sc_task_state* state) {
   uint32_t count = sc_queue_snapshot(&g_queue, tasks, NULL);
   for(uint32_t i = 0; i < count; i++) {
     if(tasks[i].id != id) continue;
-    *kind = tasks[i].kind;
     *state = tasks[i].state;
     is_found = true;
   }
@@ -883,6 +869,33 @@ static void api_ledger_put(http_conn* s, uint32_t id, const http_req* r) {
       http_error(s, 500, "cannot write the ledger");
       break;
   }
+}
+
+/* POST /api/ledger/files: one file's outcome as the page saw it (the
+ * one-scan-path spec's ledger); Sancho's clock stamps it */
+static void api_ledger_file(http_conn* s, const http_req* r) {
+  body_file f;
+  char reason[BODY_REASON_MAX], dir[512];
+  if(body_parse_file(r->body ? r->body : "", r->nbody, &f, reason) != 0) {
+    http_error(s, 422, reason);
+    return;
+  }
+  snprintf(dir, sizeof dir, "%s/%s", g_strips, f.strip);
+  if(!name_ok(f.strip) || !is_dir(dir)) {
+    http_error(s, 404, "no such strip");
+    return;
+  }
+  sc_ledger_file line = {
+    f.task,  (int64_t)time(NULL), f.strip, f.frame, f.file, f.result, f.bytes,
+    f.reason};
+  if(sc_ledger_add_file(&g_ledger, &line) != 0) {
+    if(sc_ledger_is_store_failed(&g_ledger))
+      http_error(s, 500, "cannot write the ledger");
+    else
+      http_error(s, 422, "file: one word, no spaces; or the line is too long");
+    return;
+  }
+  http_json(s, 200, "{\"ok\":true}");
 }
 
 /* The routes a viewer (no token) may use. */
@@ -1044,13 +1057,6 @@ static void route(http_req* r) {
       api_session_release(s, r);
     return;
   }
-  if(n == 3 &&
-     strcmp(seg[1], "session") == 0 &&
-     strcmp(seg[2], "detach") == 0 &&
-     post) {
-    api_session_detach(s, r);
-    return;
-  }
   if(n == 2 && strcmp(seg[1], "focus.txt") == 0 && (get || put)) {
     if(get)
       http_file(s, "focus.txt");
@@ -1081,6 +1087,8 @@ static void route(http_req* r) {
     uint32_t id = n == 3 ? task_id(seg[2]) : 0;
     if(n == 2 && get)
       api_ledger_get(s);
+    else if(n == 3 && post && strcmp(seg[2], "files") == 0)
+      api_ledger_file(s, r);
     else if(n == 3 && put && id != 0)
       api_ledger_put(s, id, r);
     else

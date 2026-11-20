@@ -371,9 +371,10 @@ int32_t ft_plan_share_sizes(ft_job* job, const double* target_pixels,
                             bool half_frames_at_full_frame_ppi,
                             const ft_lens* lens, double scan_length_mm,
                             ft_err* error) {
-  /* the chosen frames in strip order, and their targets */
+  /* the chosen frames in strip order, their targets and their peeks */
   ft_share_frame selected[FT_MAX_FRAMES];
   double targets[FT_MAX_FRAMES];
+  bool peeks[FT_MAX_FRAMES];
   double smallest_target = 0;
   uint32_t selected_count = 0;
   for(uint32_t index = 0; index < job->frame_count; index++) {
@@ -391,10 +392,12 @@ int32_t ft_plan_share_sizes(ft_job* job, const double* target_pixels,
           selected[position - 1].along_start_mm > share.along_start_mm) {
       selected[position] = selected[position - 1];
       targets[position] = targets[position - 1];
+      peeks[position] = peeks[position - 1];
       position--;
     }
     selected[position] = share;
     targets[position] = target;
+    peeks[position] = frame->is_peek;
     selected_count++;
     if(smallest_target == 0 || target < smallest_target) {
       smallest_target = target;
@@ -407,15 +410,18 @@ int32_t ft_plan_share_sizes(ft_job* job, const double* target_pixels,
     job->frames[index].share_pixels = 0;
   }
 
-  /* each run of one size, priced on its own */
+  /* each run of one size and one peek, priced on its own */
   int32_t group_count = 0;
   ft_share_estimate candidates[6];
   uint32_t run_end;
   for(uint32_t run_start = 0; run_start < selected_count;
       run_start = run_end + 1) {
     run_end = run_start;
+    /* a run: one size and one peek (frames with another peek never
+     * share a window: one-scan-path spec rule 4) */
     while(run_end + 1 < selected_count &&
-          targets[run_end + 1] == targets[run_start]) {
+          targets[run_end + 1] == targets[run_start] &&
+          peeks[run_end + 1] == peeks[run_start]) {
       run_end++;
     }
     ft_share_options options;

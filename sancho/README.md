@@ -31,7 +31,7 @@ descriptor fields with integer arithmetic only, then scanned as a crop.
 ## Tasks: the queue (sc_queue.h)
 
 `ftwebd` runs every scan as a task of Sancho's queue, on one executor
-thread: a preview, or a share or archive window at a focus offset or
+thread: a preview, or a share window at a focus offset or
 after a focus sweep the caller scores and answers. A task is checked
 when it is added, before anything moves; a `waiting` task holds the
 queue's head until answered, timed out or deleted. Beside it:
