@@ -35,7 +35,7 @@ static int32_t compile_lut(const void* parameters, const ft_recipe* recipe,
     return ft_fail(error, "lut3d: bad table");
   }
   int32_t size = lut3d->cube->size;
-  render->is_lut = true;
+  render->kind = FT_PRINT_KIND_LUT;
   lut->cube = lut3d->cube;
   memcpy(lut->matrix, recipe->matrix, sizeof lut->matrix);
   for(uint32_t channel = 0; channel < 3; channel++) {
@@ -77,8 +77,8 @@ const ft_print_module ft_print_module_lut3d = {
  * cell is split into six tetrahedra by the order of the fractions, and
  * the value is a weighted sum along the edges of the one that holds the
  * point. */
-static void interpolate_tetrahedral(const ft_cube* cube,
-                                    const float position[3], float out[3]) {
+void ft_interpolate_cube(const ft_cube* cube, const float position[3],
+                         float out[3]) {
   int32_t size = cube->size;
   int32_t corner[3];
   float fraction[3];
@@ -168,7 +168,7 @@ void ft_apply_lut3d(const ft_print_lut* lut, const float* input, float* output,
       position[channel] =
         ft_look_up_render_input(lut->input[channel], source[channel]);
     }
-    interpolate_tetrahedral(lut->cube, position, encoded);
+    ft_interpolate_cube(lut->cube, position, encoded);
     for(uint32_t channel = 0; channel < 3; channel++) {
       linear[channel] = decode_value(lut->decode, encoded[channel]);
     }
