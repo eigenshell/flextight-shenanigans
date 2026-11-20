@@ -49,11 +49,23 @@ static int in_hole(const synth_spec* s, double x, double yf) {
   return ph < 1.98;
 }
 
-static double content(double x, double y, int ch, unsigned seed) {
-  double ph = seed * 0.37 + ch * 1.1;
+static double phase(int ch, unsigned seed) { return seed * 0.37 + ch * 1.1; }
+
+/* the scene's two separable terms, cached per column and per line by
+ * synth_preview (the same doubles as computed in place) */
+static double across_term(double x, int ch, unsigned seed) {
+  return sin(x * 1.3 + phase(ch, seed));
+}
+
+static double along_term(double y, int ch, unsigned seed) {
+  return cos(y * 0.7 + 2 * phase(ch, seed));
+}
+
+static double content(double across, double along, double x, double y, int ch,
+                      unsigned seed) {
   double v = 0.5 +
-             0.25 * sin(x * 1.3 + ph) * cos(y * 0.7 + 2 * ph) +
-             0.25 * sin((x + y) * 2.1 + 3 * ph);
+             0.25 * across * along +
+             0.25 * sin((x + y) * 2.1 + 3 * phase(ch, seed));
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
@@ -79,6 +91,60 @@ static int leak_area(const synth_spec* s, double x, double yf) {
        x < s->leak[i].x1)
       return 1;
   return 0;
+}
+
+/* The scene's film value of each pixel and channel (the negative's
+ * density term, the slide's transmittance) depends on the grid, the
+ * tilt and the seed only, not on the frames: the tests draw many strips
+ * on one grid, so from a grid's second strip on its values stay here
+ * (the last grid per film), filled as first needed (NAN: not yet). A
+ * one-off strip (window_dump, strip_raw) keeps no copy. */
+typedef struct {
+  int px, lines;
+  double y_mm_per_line, x_mm_per_px, x_mm0, tilt_deg, img_x0, img_x1;
+  unsigned seed;
+  double* value;
+} scene_cache;
+
+static scene_cache CACHE[2]; /* slides, negatives */
+
+static int is_same_grid(const scene_cache* c, const synth_spec* s) {
+  return c->px == s->px &&
+         c->lines == s->lines &&
+         c->y_mm_per_line == s->y_mm_per_line &&
+         c->x_mm_per_px == s->x_mm_per_px &&
+         c->x_mm0 == s->x_mm0 &&
+         c->tilt_deg == s->tilt_deg &&
+         c->seed == s->seed &&
+         /* the tilt turns about the image's middle */
+         (s->tilt_deg == 0 ||
+          (c->img_x0 == s->img_x0 && c->img_x1 == s->img_x1));
+}
+
+/* s's scene values, NULL on a grid's first strip or out of memory
+ * (then computed in place) */
+static double* get_scene(const synth_spec* s) {
+  scene_cache* c = &CACHE[s->film == FT_FILM_NEGATIVE];
+  size_t n = (size_t)s->lines * s->px * 3, i;
+  if(is_same_grid(c, s)) {
+    if(c->value) return c->value;
+    c->value = malloc(n * sizeof *c->value);
+    if(c->value)
+      for(i = 0; i < n; i++) c->value[i] = NAN;
+    return c->value;
+  }
+  free(c->value);
+  c->value = NULL;
+  c->px = s->px;
+  c->lines = s->lines;
+  c->y_mm_per_line = s->y_mm_per_line;
+  c->x_mm_per_px = s->x_mm_per_px;
+  c->x_mm0 = s->x_mm0;
+  c->tilt_deg = s->tilt_deg;
+  c->img_x0 = s->img_x0;
+  c->img_x1 = s->img_x1;
+  c->seed = s->seed;
+  return NULL;
 }
 
 /* Gaussian deviate from its own LCG (keeps the default noise sequence). */
@@ -129,8 +195,19 @@ float* synth_preview(const synth_spec* s) {
   double period = s->lines * s->y_mm_per_line;
   unsigned rng = s->seed * 2654435761u + 1, g = s->seed * 40503u + 7;
   int l, c, k, i, nsp = s->nspeck < 64 ? s->nspeck : 64;
+  double* across = malloc((size_t)s->px * 3 * sizeof *across);
+  double along[3];
+  double* scene = get_scene(s);
 
-  if(!t) return NULL;
+  if(!t || !across) {
+    free(t);
+    free(across);
+    return NULL;
+  }
+  for(c = 0; c < s->px; c++)
+    for(k = 0; k < 3; k++)
+      across[c * 3 + k] =
+        across_term(s->x_mm0 + c * s->x_mm_per_px, k, s->seed);
   for(i = 0; i < nsp; i++) { /* speck positions */
     double x0 = s->film_x0 > s->x_mm0 ? s->film_x0 : s->x_mm0;
     double x1 = s->film_x1 < xmax ? s->film_x1 : xmax;
@@ -140,11 +217,14 @@ float* synth_preview(const synth_spec* s) {
     g = g * 1103515245u + 12345u;
     sx[i] = x0 + (x1 - x0) * ((g >> 8) & 0xffff) / 65536.0;
   }
-  for(l = 0; l < s->lines; l++)
+  for(l = 0; l < s->lines; l++) {
+    double y = l * s->y_mm_per_line;
+    double gain = 1 + s->drift * sin(2 * PI * y / period);
+    /* untilted, yf is y: the along term is the line's */
+    for(k = 0; k < 3; k++) along[k] = along_term(y, k, s->seed);
     for(c = 0; c < s->px; c++) {
-      double y = l * s->y_mm_per_line, x = s->x_mm0 + c * s->x_mm_per_px;
+      double x = s->x_mm0 + c * s->x_mm_per_px;
       double yf = y - (x - xc) * tn; /* tilted strip */
-      double gain = 1 + s->drift * sin(2 * PI * y / period);
       float* p = t + ((size_t)l * s->px + c) * 3;
       int fr = -1, speck = 0;
       if(y < s->film_y0 ||
@@ -192,10 +272,21 @@ float* synth_preview(const synth_spec* s) {
                 x >= s->img_x0 &&
                 x < s->img_x1 &&
                 !base_like_area(s, x, yf)) {
-          double n = content(x, yf, k, s->seed);
-          v = s->film == FT_FILM_NEGATIVE
-                ? base[k] * pow(10, -(0.3 + 0.9 * n) * (1 - 0.1 * k))
-                : 0.03 + 0.6 * n;
+          double* known =
+            scene ? scene + ((size_t)l * s->px + c) * 3 + k : NULL;
+          double f;
+          if(known && !isnan(*known)) {
+            f = *known;
+          } else {
+            double n = content(across[c * 3 + k],
+                               tn == 0 ? along[k] : along_term(yf, k, s->seed),
+                               x, yf, k, s->seed);
+            f = s->film == FT_FILM_NEGATIVE
+                  ? pow(10, -(0.3 + 0.9 * n) * (1 - 0.1 * k))
+                  : 0.03 + 0.6 * n;
+            if(known) *known = f;
+          }
+          v = s->film == FT_FILM_NEGATIVE ? base[k] * f : f;
         }
         rng = rng * 1103515245u + 12345u; /* +-0.4 % noise */
         v *= 1 + 0.004 * (((rng >> 16) & 1023) / 511.5 - 1);
@@ -204,6 +295,8 @@ float* synth_preview(const synth_spec* s) {
         p[k] = (float)(v < 0 ? 0 : v > 1 ? 1 : v);
       }
     }
+  }
+  free(across);
   if(s->blur_mm > 0) blur(s, t);
   if(s->noise > 0)
     for(i = 0; i < 3; i++)

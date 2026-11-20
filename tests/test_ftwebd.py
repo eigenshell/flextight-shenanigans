@@ -36,8 +36,6 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "sancho" / "server"
 FIX = ROOT / "tests" / "fixtures" / "ftwebd"
-sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
-from webdav_fake import Dav  # noqa: E402
 pytestmark = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or
     sys.platform == "win32", reason="needs make, a C compiler and POSIX")
@@ -230,22 +228,6 @@ def share(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
             "then": then}
 
 
-def archive(name="01", strip="a", out=None, conn=None, note=None, then="home",
-            window=WINDOW, offset=0):
-    t = {"strip": strip, "kind": "archive", "name": name, "dir": strip,
-         "window": window, "focus": {"offset": offset}, "frames": [1],
-         "then": then}
-    if conn:
-        t["conn"] = conn
-        if out is not None:          # out="local" + conn: the both case
-            t["out"] = out
-    else:
-        t["out"] = out or "local"    # a local archive is explicit
-    if note:
-        t["note"] = note
-    return t
-
-
 def sweep(name="w01", strip="a", offsets=(-500, 0, 500), then="home"):
     return {"strip": strip, "kind": "share", "name": name, "window": WINDOW,
             "focus": {"sweep": list(offsets), "crop": CROP},
@@ -296,9 +278,13 @@ class Stream:
         return head
 
     def event(self, secs=10):
-        """the next event (comments skipped)"""
+        """the next event (comments skipped), within secs"""
+        t_end = time.time() + secs
         while True:
-            block = self.read_until(b"\n\n", secs).decode()
+            left = t_end - time.time()
+            if left <= 0:
+                raise RuntimeError("no event in %g s" % secs)
+            block = self.read_until(b"\n\n", left).decode()
             if block.startswith(":"):
                 continue
             f = dict(l.split(": ", 1) for l in block.split("\n"))
@@ -308,7 +294,7 @@ class Stream:
         seen = []
         t0 = time.time()
         while time.time() - t0 < secs:
-            e = self.event(secs)
+            e = self.event(max(0.01, secs - (time.time() - t0)))
             seen.append(e)
             if ok(e):
                 return seen
@@ -328,13 +314,13 @@ HEADER, CAL, FAUL, IMAGE, END, ERROR = 1, 2, 3, 4, 5, 6
 
 # RFC 6455 section 1.3
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-# the close codes, pinned (ws.h, data_socket.h; stream.js reads 4409
-# and 4410 as final)
+# the close codes, pinned (ws.h, data_socket.h; stream.js reads 4410
+# as final)
 CLOSE_NORMAL, CLOSE_PROTOCOL, CLOSE_UNSUPPORTED, CLOSE_TOO_BIG = \
     1000, 1002, 1003, 1009
 CLOSE_REPLACED, CLOSE_BAD, CLOSE_NO_TOKEN, CLOSE_NOT_CONTROLLER = \
     4000, 4400, 4401, 4403
-CLOSE_NO_TASK, CLOSE_ARCHIVE, CLOSE_GONE, CLOSE_BUSY = 4404, 4409, 4410, 4503
+CLOSE_NO_TASK, CLOSE_GONE, CLOSE_BUSY = 4404, 4410, 4503
 
 
 class Sock:
@@ -614,9 +600,9 @@ def test_data_full_ring_pauses_the_scanner(binary, tmp_path):
         def reads():
             return len([l for l in s.cdb() if l.split()[3].startswith("28")])
         s.wait_for(lambda: reads() > 0)
-        time.sleep(1.0)
+        time.sleep(0.5)
         n = reads()
-        time.sleep(1.0)
+        time.sleep(0.5)
         assert reads() == n
         assert s.task(tid)["state"] == "running"
         recs = sock_all(s, tid)
@@ -1129,6 +1115,31 @@ def test_token_in_the_query(ctl):
                    token="")[0] == 403
 
 
+@pytest.mark.parametrize("body,code", [
+    ("1 confirmed ppi=3000 peek=1\n2 skipped ppi=1220 peek=0\n", 200),
+    ("1 pending\n2 confirmed peek=1\n3 confirmed ppi=2450\n", 200),
+    ("1 confirmed peek=1 ppi=3000\n", 200),    # any order
+    ("1 confirmed ppi=99999\n", 422),          # out of the optics' range
+    ("1 confirmed ppi=\n", 422),
+    ("1 confirmed ppi=+3000\n", 422),
+    ("1 confirmed ppi=3000x\n", 422),
+    ("1 confirmed peek=2\n", 422),
+    ("1 confirmed peek=11\n", 422),
+    ("1 confirmed ppi=3000 ppi=3000\n", 422),  # once each
+    ("1 confirmed peek=1 peek=1\n", 422),
+    ("1 confirmed peek=1 ppi=3000 x=1\n", 422),
+    ("1 confirmed  ppi=3000\n", 422),          # one space between words
+    ("1 confirmed ppi=3000 \n", 422),          # nothing after the last
+])
+def test_strip_review_frame_settings(ctl, body, code):
+    """strip.review: "<frame> <decision>[ ppi=<n>][ peek=0|1]" (the
+    frame's own resolution and focus peek, one-scan-path rule 4)"""
+    p = "/api/strips/a/strip.review"
+    assert ctl.req("PUT", p, body, raw=True)[0] == code
+    if code == 200:
+        assert ctl.req("GET", p, raw=True) == (200, body.encode())
+
+
 def test_viewer_gets_metadata_only(ctl):
     tid = ctl.add(preview())
     ctl.wait(tid)
@@ -1144,14 +1155,14 @@ def test_viewer_gets_metadata_only(ctl):
     # the stream carries no image data at all, only metadata
     st = Stream(ctl, "?since=0")
     seen = st.until(lambda e: e[1] == "line" and
-                    e[2]["text"].startswith("progress lines 4795/"))
+                    e[2]["text"].startswith("progress lines "))
     st.close()
     assert {e[1] for e in seen} <= {"queue", "session", "line"}
     for _, _, data in seen:
         assert set(data) in ({"id", "text"},
                              {"rev", "boot", "has_controller", "epoch"},
                              {"rev", "boot", "is_park_failed", "is_ledger_failed",
-                              "detached", "tasks"})
+                              "tasks"})
 
 
 # --- tasks ---
@@ -1197,7 +1208,7 @@ def test_share_window_files_equal_ft(binary, tmp_path):
 @pytest.mark.parametrize("body, reason", [
     ("{", "bad JSON at byte 1"),
     ('{"strip":"a","kind":"scan","name":"x","then":"home"}',
-     "kind: preview, share, archive or focus"),
+     "kind: preview, share or focus"),
     ('{"strip":"a","kind":"preview","name":"x"}', "needs then"),
     ('{"strip":"a","kind":"preview","name":"x","then":"home","rm":1}',
      'unknown key "rm"'),
@@ -1212,69 +1223,16 @@ def test_task_refused(ctl, body, reason):
     assert ctl.cdb()[1:] == []
 
 
-@pytest.mark.parametrize("change, error", [
-    ({"kind": "share", "out": "local"}, "out: archive tasks only"),
-    ({"kind": "share", "note": "frame=1"}, "note: archive tasks only"),
-    ({"out": "cloud"}, "out: local (a target task names conn)"),
-    ({"note": "a\"b"}, "note: 1..127 of A-Z a-z 0-9 space . , = _ + -"),
-])
-def test_archive_keys_refused(ctl, change, error):
-    if change.get("kind") == "share":
-        t = dict(share(), **change)
-    else:
-        t = dict(archive(), **change)
-    assert ctl.req("POST", "/api/tasks", t) == (422, {"error": error})
-
-
-def test_conn_on_a_share_refused(ctl):
-    assert ctl.req("POST", "/api/tasks", dict(share(), conn="home")) == \
-        (422, {"error": "conn: archive tasks only"})
-
-
-def test_archive_conn_rules(ctl):
-    """exactly one of conn and out=local: neither and both refused, and
-    a connection id follows its rule (plan A2)"""
-    neither = archive()
-    neither.pop("out")
-    assert ctl.req("POST", "/api/tasks", neither) == \
-        (422, {"error": "conn: one of out=local or conn"})
-    assert ctl.req("POST", "/api/tasks", archive(out="local", conn="home")) \
-        == (422, {"error": "conn: not with out=local"})
-    assert ctl.req("POST", "/api/tasks", archive(conn="Home")) == \
-        (422, {"error": "conn: [a-z0-9-], 1..31"})
-
-
-def test_archive_conn_without_a_connection(binary, tmp_path):
-    s = fake(binary, tmp_path)
-    try:
-        strip(s)
-        s.claim()
-        assert s.req("POST", "/api/tasks", archive(conn="default")) == \
-            (422, {"error": "conn: default: no such connection"})
-    finally:
-        s.close()
-
-
-def test_archive_conn_task(binary, tmp_path):
-    """an untested connection is refused before the scan; tested, the
-    task is queued and the snapshot line carries its id"""
-    dav = Dav("content-range")
-    s = fake(binary, tmp_path)
-    try:
-        strip(s)
-        s.claim()
-        s.req("PUT", "/api/target",
-              "url=%s\nuser=u\npassword=p\n" % dav.url, raw=True)
-        assert s.req("POST", "/api/tasks", archive(conn="default")) == \
-            (422, {"error": "conn: default not tested (settings: Test)"})
-        assert s.req("POST", "/api/target/test") == \
-            (200, {"ok": True, "resume": "content-range"})
-        tid = s.add(archive(conn="default"))
-        assert s.task(tid)["conn"] == "default"
-        assert s.req("DELETE", "/api/tasks/%d" % tid)[0] == 200
-    finally:
-        s.close()
-        dav.close()
+def test_one_window_kind(ctl):
+    """one scan path: "archive" is no kind, dir and note are no keys
+    (Sancho writes no scan file; the page writes each frame's files)"""
+    assert ctl.req("POST", "/api/tasks", dict(share(), kind="archive")) == \
+        (422, {"error": "kind: preview, share or focus"})
+    assert ctl.req("POST", "/api/tasks", dict(share(), note="frame=1")) == \
+        (422, {"error": 'unknown key "note"'})
+    assert ctl.req("POST", "/api/tasks", dict(share(), dir="a")) == \
+        (422, {"error": 'unknown key "dir"'})
+    assert ctl.tasks()["tasks"] == []
 
 
 def test_task_refusals_by_the_queue(ctl):
@@ -1289,10 +1247,6 @@ def test_task_refusals_by_the_queue(ctl):
     # no such strip
     assert ctl.req("POST", "/api/tasks", preview(strip="nope")) == \
         (404, {"error": "no such strip"})
-    # no archive folder
-    arc = dict(share(), kind="archive", out="local")
-    assert ctl.req("POST", "/api/tasks", arc) == \
-        (422, {"error": "no archive folder (ftwebd --archive)"})
     # a name taken
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
@@ -1401,6 +1355,26 @@ def test_failed_scan_sends_error(binary, tmp_path):
         assert (r is not None and r[0] == ERROR) or \
             d.closed[0] == CLOSE_GONE, (r, d.closed)
         d.close()
+    finally:
+        s.close()
+
+
+def test_fake_short_scan(binary, tmp_path):
+    """the fake's FTWEBD_FAKE_SHORT_SCAN=K:N (the page's short-scan
+    tests): the K-th scan, of any kind, ends after N image lines; its
+    task fails, its stream ends in ERROR after those lines"""
+    s = data_server(binary, tmp_path,
+                    env={"FTWEBD_FAKE_SHORT_SCAN": "2:10"})
+    try:
+        pv = s.add(preview(then="wait"))
+        sock_all(s, pv)
+        assert s.wait(pv)["state"] == "done"
+        sh = s.add(share())
+        recs = sock_all(s, sh)
+        assert s.wait(sh)["state"] == "failed"
+        assert recs[-1][0] == ERROR
+        assert re.search(r"^read 10 x \d+ B \(INCOMPLETE\)$", s.output(),
+                         re.M), s.output()[-2000:]
     finally:
         s.close()
 
@@ -1529,10 +1503,12 @@ def test_events(ctl):
                         "progress calibration 150/200",
                         "progress calibration 200/200",
                         "progress calibration 50/50"]
-    assert all(l.startswith("progress lines ") and l.endswith("/4795")
+    # 5453: the holder's 4795 lines at 525 ppi and the barcode's lead
+    # (ft_extend_preview_for_holder_code)
+    assert all(l.startswith("progress lines ") and l.endswith("/5453")
                for l in prog[5:])
-    assert "progress lines 50/4795" in lines
-    assert "progress lines 4795/4795" in lines
+    assert "progress lines 50/5453" in lines
+    assert "progress lines 5453/5453" in lines
     # no file: no file line, the lines go to the data stream
     assert not any(l.startswith("progress file ") for l in lines)
     assert any(l.startswith("reading 4795 lines of ") for l in lines)
@@ -1685,6 +1661,35 @@ def test_ledger_stats(ctl):
     assert led.endswith(' result=done stats="sharp=0.0412"\n')
 
 
+def test_ledger_files(ctl):
+    """the page's report of each file (one-scan-path ledger): a line per
+    file, Sancho's time on it; a bad body or strip refused; viewers
+    cannot post"""
+    p = "/api/ledger/files"
+    body = {"task": 7, "strip": "a", "frame": 3, "file": "a/03.dng",
+            "result": "written", "bytes": 4194304}
+    assert ctl.req("POST", p, body) == (200, {"ok": True})
+    bad = dict(body, result="failed", reason='disk "full"', file="a/04.dng",
+               frame=4, bytes=0)
+    assert ctl.req("POST", p, bad) == (200, {"ok": True})
+    led = ctl.req("GET", "/api/ledger", raw=True, token="")[1].decode()
+    assert re.search(r"^file task=7 time=\d+ strip=a frame=3 file=a/03\.dng "
+                     r"result=written bytes=4194304$", led, re.M), led
+    assert re.search(r"^file task=7 time=\d+ strip=a frame=4 file=a/04\.dng "
+                     r"result=failed bytes=0 reason=\"disk 'full'\"$", led,
+                     re.M), led
+    assert ctl.req("POST", p, dict(body, strip="nope")) == \
+        (404, {"error": "no such strip"})
+    assert ctl.req("POST", p, dict(body, result="done")) == \
+        (422, {"error": "result: written or failed"})
+    assert ctl.req("POST", p, dict(body, file="a b"))[0] == 422
+    assert ctl.req("POST", p, {"task": 7}) == \
+        (422, {"error": "needs strip"})
+    assert ctl.req("POST", p, body, token="")[0] == 401
+    # stored as served: ledger.txt holds the two lines
+    assert (ctl.cwd / "ledger.txt").read_text() == led
+
+
 def test_ledger_store_failure_is_visible(ctl):
     """ledger.txt cannot be written (a folder in its way): the snapshot
     says so, the task still ends"""
@@ -1781,7 +1786,8 @@ def test_review_and_focus_put_validated(ctl):
     assert ctl.req("PUT", p, good) == (200, {"ok": True})
     assert ctl.req("GET", p, raw=True) == (200, good.encode())
     assert ctl.req("PUT", p, "1 maybe\n") == (422, {
-        "error": "line 1: '1 maybe' is not <frame> pending|confirmed|skipped"})
+        "error": "line 1: '1 maybe' is not <frame> pending|confirmed|skipped"
+                 "[ ppi=N][ peek=0|1]"})
     p = "/api/strips/a/strip.focus"
     good = "offset = -620\nscale = 6000\nwhen = 2026-11-13T10:00:00\n"
     assert ctl.req("PUT", p, good) == (200, {"ok": True})
@@ -1825,25 +1831,13 @@ def head_of(s, path, inm=None):
         return e.code, dict(e.headers), e.read()
 
 
-@pytest.mark.parametrize("path", ["/", "/ftweb.js", "/review.js", "/target.js"])
+@pytest.mark.parametrize("path", ["/", "/ftweb.js", "/review.js", "/output.js"])
 def test_page_files_revalidate(srv, path):
     code, h, body = head_of(srv, path)
     assert code == 200 and h["Cache-Control"] == "no-cache"
     assert re.fullmatch(r'"[0-9a-f]+-[0-9a-f]+"', h["ETag"])
     code, h2, body2 = head_of(srv, path, h["ETag"])
     assert code == 304 and body2 == b"" and h2["ETag"] == h["ETag"]
-
-
-def test_page_target_js_served(srv):
-    """target.js is one of the page's files: the static route serves it
-    (ftwebd.c:977-984) as text/javascript (http.c:284-302), no route
-    change and no token."""
-    code, h, body = head_of(srv, "/target.js")
-    assert code == 200
-    assert h["Content-Type"] == "text/javascript"
-    assert body.startswith(b"// SPDX-License-Identifier")
-    assert b"/api/connections" in body
-    assert b"outGate" in body
 
 
 def test_wasm_type(binary, tmp_path):
@@ -1901,42 +1895,101 @@ def test_recent_scans_placeholder(srv):
 
 
 def test_strip_with_choices(ctl):
-    body = {"name": "b", "type": "quick", "ppi": "1730", "holder": "24x217",
+    body = {"name": "b", "ppi": "1730", "holder": "24x217",
             "emulsion": "generic-neg"}
     assert ctl.req("POST", "/api/strips", body) == (200, {"name": "b"})
     t = (ctl.cwd / "strips" / "b" / "strip.scan").read_text()
-    assert re.fullmatch(r"type = quick\nppi = 1730\nholder = 24x217\n"
+    assert re.fullmatch(r"ppi = 1730\nholder = 24x217\n"
                         r"emulsion = generic-neg\n"
                         r"created = \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\n", t)
+    code, e = ctl.req("POST", "/api/strips", {"name": "c", "ppi": "1730"})
+    assert (code, e["error"]) == (422, "ppi, holder and emulsion go together")
+    # one scan path (plan U6): type, film and hid are no choices now
+    for gone in ({"type": "archive"}, {"film": "bw"}, {"hid": "h-1"}):
+        name = "g" + list(gone)[0]
+        assert ctl.req("POST", "/api/strips", dict(body, name=name, **gone)) \
+            == (200, {"name": name})
+        t = (ctl.cwd / "strips" / name / "strip.scan").read_text()
+        assert t.startswith("ppi = 1730\n") and list(gone)[0] not in t
     code, e = ctl.req("POST", "/api/strips", dict(body, name="c", ppi="500"))
     assert (code, e["error"]) == (422, "ppi: 500 is out of the optics' range")
+    # "auto": the preview reads the holder off its barcode
+    assert ctl.req("POST", "/api/strips", dict(body, name="d",
+                                               holder="auto")) == \
+        (200, {"name": "d"})
+    t = (ctl.cwd / "strips" / "d" / "strip.scan").read_text()
+    assert "\nholder = auto\n" in t
+    code, e = ctl.req("POST", "/api/strips", dict(body, name="e",
+                                                  holder="60x120"))
+    assert (code, e["error"]) == (422, "holder: no holder '60x120'")
 
 
-def test_strip_archive_choices(ctl):
-    """type=archive: film and the holder id go to strip.scan; ppi follows
-    the film (archive spec decision 3); quick refuses them"""
-    base = {"name": "arc1", "type": "archive", "ppi": "6300",
-            "holder": "24x217", "emulsion": "generic-bw", "film": "bw",
-            "hid": "h-1"}
-    code, b = ctl.req("POST", "/api/strips", base)
-    assert code == 200, b
-    scan = (ctl.cwd / "strips" / "arc1" / "strip.scan").read_text()
-    assert scan.startswith("type = archive\nppi = 6300\n")
-    assert scan.endswith("film = bw\nholder_id = h-1\n")
-    for change, error in [
-            ({"film": "colour"}, "ppi: 6300 is not colour's 3150"),
-            ({"film": "sepia"}, "film: bw or colour"),
-            ({"hid": "a b"}, "hid: 1..31 of A-Z a-z 0-9 . _ -"),
-            ({"hid": None}, "archive: film and hid go with it"),
-            ({"type": "slow"}, "type: quick or archive")]:
-        body = dict(base, name="arc2", **change)
-        body = {k: v for k, v in body.items() if v is not None}
-        assert ctl.req("POST", "/api/strips", body) == (422, {"error": error})
-    colour = dict(base, name="arc3", film="colour", ppi="3150")
-    assert ctl.req("POST", "/api/strips", colour) == (200, {"name": "arc3"})
-    quick = dict(base, name="q1", type="quick", ppi="2450")
-    assert ctl.req("POST", "/api/strips", quick) == \
-        (422, {"error": "quick: no film or hid"})
+@pytest.mark.parametrize("code, holder, note", [
+    (None, "24x217", None),
+    ("none", "auto", "no barcode read off the holder"),
+    ("7706", "auto", "barcode 7706: FlexColor 36x24x5, not supported yet"),
+])
+def test_preview_reads_the_holder_code(binary, tmp_path, code, holder, note):
+    """a strip made with holder=auto: its preview starts on the holder's
+    barcode (drum position 24500 - 12000, 4795 + 658 lines) and reads the
+    fake holder's code (ftio_fake: the lead before FlexColor's line 0)
+    into strip.scan; the page still gets the stock preview's 4795 lines"""
+    image = tmp_path / "image.bin"
+    image.write_bytes(struct.pack("<H", 2000) * (666 * 3 * 5))
+    env = {"FTIO_FAKE_IMAGE": str(image)}
+    if code:
+        env["FTIO_FAKE_HOLDER_CODE"] = code
+    s = data_server(binary, tmp_path, env=env)
+    try:
+        body = {"name": "h", "ppi": "1730",
+                "holder": "auto", "emulsion": "generic-neg"}
+        assert s.req("POST", "/api/strips", body) == (200, {"name": "h"})
+        pv = s.add(preview(strip="h", then="wait"))
+        sc = scans(sock_all(s, pv))[0]
+        assert s.wait(pv)["state"] == "done"
+        assert sc["header"]["lines"] == "4795"
+        assert len(sc["image"]) == 4795
+        # every line the file's: no lead line (holder or barcode) passed
+        assert len(set(sc["image"])) == 1
+        text = (tmp_path / "strips" / "h" / "strip.scan").read_text()
+        kv = dict(l.split(" = ", 1) for l in text.splitlines())
+        assert kv["holder"] == holder
+        assert kv["holder_choice"] == "auto"
+        assert kv["holder_code"] == (code or "770C")
+        if note is None:
+            assert "holder_note" not in kv
+        else:
+            assert kv["holder_note"].startswith(note)
+        # the preview's SetWindow: drum 12500 (0x30d4) at @64, 5453
+        # (0x154d) lines at @26
+        windows = [l.split()[-1] for l in s.log.read_text().splitlines()
+                   if l.split()[3].startswith("24")]
+        assert any(w[26 * 2:30 * 2] == "0000154d" and
+                   w[64 * 2:68 * 2] == "000030d4" for w in windows), windows
+    finally:
+        s.close()
+
+
+def test_strip_jpeg_choice(ctl):
+    """POST /api/strips jpeg=1|0: strip.scan's "jpeg = yes|no" (the
+    strip's JPEG box); absent: no line; anything else refused"""
+    base = {"ppi": "1220", "holder": "24x217", "emulsion": "generic-neg"}
+    for name, v, want in (("j1", "1", "jpeg = yes\n"),
+                          ("j0", "0", "jpeg = no\n")):
+        assert ctl.req("POST", "/api/strips", dict(base, name=name, jpeg=v)) \
+            == (200, {"name": name})
+        code, scan = ctl.req("GET", "/api/strips/%s/strip.scan" % name,
+                             raw=True)
+        assert code == 200
+        assert re.fullmatch(r"ppi = 1220\nholder = 24x217\n"
+                            r"emulsion = generic-neg\ncreated = \S+\n"
+                            + want, scan.decode()), scan
+    assert ctl.req("POST", "/api/strips", dict(base, name="j2", jpeg="yes")) \
+        == (422, {"error": "jpeg: 1 or 0"})
+    assert not (ctl.cwd / "strips" / "j2").exists()
+    assert ctl.req("POST", "/api/strips", dict(base, name="j3")) == \
+        (200, {"name": "j3"})
+    assert "jpeg" not in (ctl.cwd / "strips" / "j3" / "strip.scan").read_text()
 
 
 def test_routes_under_concurrent_requests(ctl):
@@ -2150,138 +2203,6 @@ def test_focusmap_flushed_on_stop(ctl):
     assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
 
 
-def test_target_store_is_write_only(ctl):
-    """the deprecated alias: the empty view, the write-only password, and
-    no clearing through an empty URL (DELETE /api/connections/default)"""
-    assert ctl.req("GET", "/api/connections", raw=True) == (200, b"")
-    assert ctl.req("GET", "/api/target", raw=True) == \
-        (200, b"url=\nuser=\npassword=unset\nresume=untested\n")
-    body = "url=https://nas.lan/dav\nuser=scan\npassword=pw\n"
-    code, b = ctl.req("PUT", "/api/target", body, raw=True)
-    assert code == 200 and b"password=set\n" in b and b"pw" not in b
-    f = ctl.cwd / "connections.txt"
-    assert "password=pw\n" in f.read_text()
-    assert oct(f.stat().st_mode & 0o777) == "0o600"
-    ctl.req("PUT", "/api/target", "url=https://nas.lan/dav\nuser=scan\n",
-            raw=True)
-    assert "password=pw\n" in f.read_text()
-    assert ctl.req("GET", "/api/connections", token="")[0] == 401
-    assert ctl.req("PUT", "/api/target", "url=ftp://x\n", raw=True)[0] == 422
-    # resume is the Test's, not a PUT's; the password never in the log
-    assert ctl.req("PUT", "/api/target", "resume=none\n", raw=True)[0] == 422
-    # the alias no longer clears through an empty url: DELETE does
-    assert ctl.req("PUT", "/api/target", "url=\n") == \
-        (422, {"error": "url: required"})
-    assert ctl.req("DELETE", "/api/connections/default") == (200, {"ok": True})
-    assert ctl.req("GET", "/api/target", raw=True) == \
-        (200, b"url=\nuser=\npassword=unset\nresume=untested\n")
-    assert "pw" not in ctl.output()
-
-
-def test_connections_list_round_trip(ctl):
-    assert ctl.req("GET", "/api/connections", raw=True) == (200, b"")
-    body = "name=Home NAS\nurl=https://nas.lan/dav\nuser=hugo\npassword=Pw-7f3k9q\n"
-    code, b = ctl.req("PUT", "/api/connections/home-nas?create=1", body, raw=True)
-    assert code == 201 and b"conn=home-nas\nname=Home NAS\n" in b
-    assert b"password=set\n" in b and b"Pw-7f3k9q" not in b
-    f = ctl.cwd / "connections.txt"
-    assert "password=Pw-7f3k9q\n" in f.read_text()
-    assert oct(f.stat().st_mode & 0o777) == "0o600"
-    ctl.req("PUT", "/api/connections/office?create=1",
-            "name=Office\nurl=http://127.0.0.1:9/dav\nuser=u\n", raw=True)
-    assert ctl.req("PUT", "/api/connections/home-nas", "user=hugo\n",
-                   raw=True)[0] == 200
-    assert "password=Pw-7f3k9q\n" in f.read_text()          # blank keeps it
-    ctl.req("PUT", "/api/connections/home-nas", "url=https://new.lan/dav\n",
-            raw=True)
-    assert "resume=untested\n" in \
-        ctl.req("GET", "/api/connections", raw=True)[1].decode()
-    assert ctl.req("PUT", "/api/connections/home-nas?create=1",
-                   "name=x\nurl=https://x/\n", raw=True)[0] == 409
-    assert ctl.req("PUT", "/api/connections/nope", "name=x\n",
-                   raw=True)[0] == 404
-    assert ctl.req("DELETE", "/api/connections/office")[0] == 200
-    assert ctl.req("GET", "/api/connections", token="")[0] == 401
-    assert ctl.req("DELETE", "/api/connections/home-nas")[0] == 200
-    assert ctl.req("GET", "/api/connections", raw=True) == (200, b"")
-    assert "Pw-7f3k9q" not in ctl.output()
-
-
-def test_connections_validation_and_busy(ctl):
-    for path, body, error in (
-            ("/api/connections/Home?create=1", "name=x\nurl=https://x/\n",
-             "id: [a-z0-9-], 1..31, not starting '-'"),
-            ("/api/connections/x?create=1", "name=x\n", "url: required"),
-            ("/api/connections/x?create=1", "name=\nurl=https://x/\n",
-             "name: printable, 1..63")):
-        assert ctl.req("PUT", path, body) == (422, {"error": error})
-    tid = ctl.add(dict(sweep(name="b07"), kind="focus"))
-    ctl.wait(tid, ("waiting",))
-    assert ctl.req("PUT", "/api/connections/busy?create=1",
-                   "name=Busy\nurl=https://busy/\n", raw=True)[0] == 409
-    assert ctl.req("POST", "/api/connections/busy/test")[0] == 409
-    assert ctl.req("DELETE", "/api/connections/busy")[0] == 409
-
-
-def test_connections_test_stores_resume(binary, tmp_path):
-    dav = Dav("content-range")
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        s.req("PUT", "/api/connections/home?create=1",
-              "name=Home\nurl=%s\nuser=u\npassword=p\n" % dav.url, raw=True)
-        assert s.req("POST", "/api/connections/home/test") == \
-            (200, {"ok": True, "resume": "content-range"})
-        assert b"resume=content-range\n" in \
-            s.req("GET", "/api/connections", raw=True)[1]
-        assert s.req("POST", "/api/connections/nope/test")[0] == 404
-    finally:
-        s.close()
-        dav.close()
-
-
-def test_target_txt_migrates_once(binary, tmp_path):
-    (tmp_path / "target.txt").write_text(
-        "url=http://127.0.0.1:1/dav\nuser=u\npassword=p\nresume=none\n")
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("GET", "/api/connections", raw=True)[1] == \
-            (b"conn=default\nname=default\nurl=http://127.0.0.1:1/dav\n"
-             b"user=u\npassword=set\nresume=none\n\n")
-        assert s.req("GET", "/api/target", raw=True)[1] == \
-            b"url=http://127.0.0.1:1/dav\nuser=u\npassword=set\nresume=none\n"
-        (tmp_path / "connections.txt").write_text("")
-    finally:
-        s.close()
-    s = fake(binary, tmp_path)              # an empty list: no re-migration
-    try:
-        s.claim()
-        assert s.req("GET", "/api/connections", raw=True)[1] == b""
-    finally:
-        s.close()
-
-
-def test_target_survives_a_restart(binary, tmp_path):
-    (tmp_path / "target.txt").write_text(
-        "url=http://127.0.0.1:1/dav\nuser=u\npassword=p\nresume=none\n")
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("GET", "/api/target", raw=True)[1] == \
-            b"url=http://127.0.0.1:1/dav\nuser=u\npassword=set\nresume=none\n"
-    finally:
-        s.close()
-
-
-def test_bad_target_stops_the_start(binary, tmp_path):
-    (tmp_path / "target.txt").write_text("url=x\npassword=hunter2\n")
-    with pytest.raises(RuntimeError) as e:
-        fake(binary, tmp_path)
-    assert "target.txt: url:" in str(e.value)
-    assert "hunter2" not in str(e.value)
-
-
 def test_focus_kind_task(ctl):
     """kind focus: the crops, the answer, done: no window scan"""
     t = dict(sweep(name="b07"), kind="focus")
@@ -2300,74 +2221,10 @@ def test_focus_kind_needs_a_sweep(ctl):
         (422, {"error": "focus: a sweep only"})
 
 
-# --- detach and attach (archive spec: a job that outlives the page) ---
-
-def detached_server(binary, tmp_path):
-    """ftwebd_fake whose archive rows sleep 40 ms: a job of two archive
-    tasks lasts well past ALIVE_MS; the session claimed, the job detached"""
-    img = tmp_path / "img"
-    img.write_bytes(bytes(range(256)) * 400)
-    s = fake(binary, tmp_path, args=("--archive", tmp_path / "arc"),
-               env={"FTIO_FAKE_IMAGE": str(img),
-                    "FTWEBD_FAKE_ROW_DELAY_MS": "40"})
-    strip(s)
-    s.claim()
-    big = dict(WINDOW, h=4000)
-    ids = [s.add(archive(name="%02d" % n, then="wait", window=big))
-           for n in (1, 2)]
-    assert s.req("POST", "/api/session/detach") == (200, {"ok": True})
-    assert s.tasks()["detached"] is True
-    s.token = ""
-    return s, ids
-
-
-def test_detach_outlives_the_page(binary, tmp_path):
-    s, ids = detached_server(binary, tmp_path)
-    try:
-        time.sleep(ALIVE_MS * 3 / 1000)
-        assert s.task(ids[1])["state"] in ("queued", "running")
-        # a plain claim: busy; attach: granted, the job runs on
-        assert s.req("POST", "/api/session", token="") == \
-            (409, {"error": "busy"})
-        code, b = s.req("POST", "/api/session?attach=1", token="")
-        assert code == 200
-        s.token = b["token"]
-        assert s.tasks()["detached"] is True
-        assert s.wait(ids[1], secs=120)["state"] == "done"
-        assert s.task(ids[0])["state"] == "done"
-        assert s.tasks()["detached"] is False
-        assert (tmp_path / "arc" / "a" / "02.dng").exists()
-    finally:
-        s.close()
-
-
-def test_force_ends_a_detached_job(binary, tmp_path):
-    s, ids = detached_server(binary, tmp_path)
-    try:
-        s.wait(ids[0], ("running",))
-        code, b = s.req("POST", "/api/session?force=1", token="")
-        assert code == 200
-        assert s.wait(ids[0])["state"] == "stopped"
-        assert s.task(ids[1])["state"] == "stopped"
-        assert s.task(ids[1])["reason"] == "job ended"
-        assert not (tmp_path / "arc" / "a" / "01.dng").exists()
-        assert s.tasks()["detached"] is False
-    finally:
-        s.close()
-
-
-def test_detach_refused_with_a_sweep(ctl):
-    ctl.add(sweep())
-    code, b = ctl.req("POST", "/api/session/detach")
-    assert code == 409 and "needs the page" in b["error"]
-
-
-def test_detach_refused_without_a_job(ctl):
-    assert ctl.req("POST", "/api/session/detach") == \
-        (409, {"error": "no job"})
-
-
-def test_detach_needs_the_controller(ctl):
+def test_detach_route_is_gone(ctl):
+    """one scan path: the page stays open while scanning; no detach, no
+    attach (a claim's attach=1 is not a word Sancho reads)"""
     ctl.add(preview())
-    assert ctl.req("POST", "/api/session/detach", token="")[0] == 401
-    assert ctl.req("POST", "/api/session/detach", token="0" * 32)[0] == 403
+    assert ctl.req("POST", "/api/session/detach")[0] == 404
+    code, b = ctl.req("POST", "/api/session?attach=1", token="")
+    assert (code, b) == (409, {"error": "busy"})

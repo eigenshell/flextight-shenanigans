@@ -135,6 +135,34 @@ int main(void) {
     CHECK(j.share_pixels == 2000);
   }
 
+  /* two frames of one size next to each other share a window; with
+   * another peek on one of them they never do (one-scan-path rule 4) */
+  {
+    ft_job j;
+    double px[2] = {2000, 2000};
+    memset(&j, 0, sizeof j);
+    snprintf(j.holder, sizeof j.holder, "24x217");
+    j.film = FT_FILM_NEGATIVE;
+    j.focus_mode = FT_FOCUS_SHIFTED;
+    j.frame_count = 2;
+    for(int i = 0; i < 2; i++) {
+      j.frames[i].index = (uint32_t)i + 1;
+      j.frames[i].type = FT_FRAME_FULL;
+      j.frames[i].along_start_mm = 4 + 38.0 * i;
+      j.frames[i].across_start_mm = 4;
+      j.frames[i].length_mm = 36;
+      j.frames[i].width_mm = 24;
+    }
+    CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 1);
+    CHECK(j.frames[0].group == j.frames[1].group);
+    for(int i = 0; i < 2; i++) j.frames[i].group = 0;
+    j.frames[1].is_peek = true;
+    CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
+    CHECK(j.frames[0].group != j.frames[1].group);
+    /* the plan keeps each frame's peek */
+    CHECK(j.frames[0].is_peek == false && j.frames[1].is_peek == true);
+  }
+
   /* one FF frame at 1500 bin 1: one window, margins included */
   strip(1, FT_FRAME_FULL, 4, 36, 38);
   CHECK(ft_estimate_share(fr, 1, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);

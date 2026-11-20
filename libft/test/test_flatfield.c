@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_flatfield against libft's ft_split_calibration and ft_stream (the
- * reference, a test-only link): synthetic .cal sets with half-lit
+/* ft_flatfield against ft_split_calibration and ft_stream (moved from
+ * sancho/test/test_flatfield.c): synthetic .cal sets with half-lit
  * transition lines, raw lines line for line against ft_stream, then
  * every real .cal under notes/hw and notes/data/stream (skipped, said,
  * when absent: vendor data stays out of the repository). */
@@ -12,12 +12,12 @@
 #include "ft_calib.h"
 #include "ft_develop.h"
 #include "ft_dng.h"
+#include "ft_flatfield.h"
 #include "ft_stream.h"
-#include "sc_flatfield.h"
 #include "test/ftest.h"
 
-static uint8_t g_core[SC_FLATFIELD_CORE_BYTES_MAX] __attribute__((aligned(4)));
-static uint8_t g_ring[SC_FLATFIELD_RING_BYTES_MAX] __attribute__((aligned(4)));
+static uint8_t g_core[FT_FLATFIELD_CORE_BYTES_MAX] __attribute__((aligned(4)));
+static uint8_t g_ring[FT_FLATFIELD_RING_BYTES_MAX] __attribute__((aligned(4)));
 #define MEMORY g_core, sizeof g_core, g_ring, sizeof g_ring
 
 /* ft's classify_lines rule, copied (doubles, the global range) */
@@ -34,21 +34,21 @@ static void reference_classes(const uint16_t* cal, uint32_t lines,
   }
   double band = FT_CALIBRATION_BAND * (hi - lo);
   for(uint32_t l = 0; l < lines; l++) {
-    classes[l] = SC_LINE_NEITHER;
-    if(means[l] > hi - band) classes[l] = SC_LINE_WHITE;
-    if(means[l] < lo + band) classes[l] = SC_LINE_DARK;
+    classes[l] = FT_FLATFIELD_LINE_NEITHER;
+    if(means[l] > hi - band) classes[l] = FT_FLATFIELD_LINE_WHITE;
+    if(means[l] < lo + band) classes[l] = FT_FLATFIELD_LINE_DARK;
   }
   free(means);
 }
 
-/* runs cal (lines x pixels x 3, host u16) through sc_flatfield and
+/* runs cal (lines x pixels x 3, host u16) through ft_flatfield and
  * compares classes, dark and gain with ft_split_calibration */
 static void check_set(const uint16_t* cal, uint32_t lines, uint32_t pixels,
                       uint32_t bin) {
-  sc_flatfield f;
-  char reason[SC_REASON_MAX];
+  ft_flatfield f;
+  ft_err reason;
   uint32_t values = pixels * 3;
-  CHECK(sc_flatfield_init(&f, MEMORY, pixels, bin, 0, reason) == 0);
+  CHECK(ft_flatfield_init(&f, MEMORY, pixels, bin, 0, &reason) == 0);
   uint8_t* bytes = malloc((size_t)values * 2);
   for(uint32_t l = 0; l < lines; l++) {
     for(uint32_t i = 0; i < values; i++) {
@@ -56,10 +56,10 @@ static void check_set(const uint16_t* cal, uint32_t lines, uint32_t pixels,
       bytes[2 * i] = (uint8_t)(v & 0xff);
       bytes[2 * i + 1] = (uint8_t)(v >> 8);
     }
-    CHECK(sc_flatfield_calibration_line(&f, bytes, values * 2, reason) == 0);
+    CHECK(ft_flatfield_calibration_line(&f, bytes, values * 2, &reason) == 0);
   }
   free(bytes);
-  CHECK(sc_flatfield_calibration_done(&f, reason) == 0);
+  CHECK(ft_flatfield_calibration_done(&f, &reason) == 0);
   uint8_t* want = malloc(lines);
   reference_classes(cal, lines, values, want);
   CHECK(memcmp(f.classes, want, lines) == 0);
@@ -98,7 +98,7 @@ static uint16_t* synth_cal(uint32_t pixels, uint32_t rise, uint32_t fall) {
   return cal;
 }
 
-/* raw lines through sc_flatfield and through ft_stream + quantise: every
+/* raw lines through ft_flatfield and through ft_stream + quantise: every
  * value within 1 DN, the same rows, and the same 2k lines withheld */
 static void check_stream(uint32_t bin) {
   const uint32_t pixels = 37, lines = 80, values = pixels * 3;
@@ -120,10 +120,10 @@ static void check_stream(uint32_t bin) {
   ft_stream* reference =
     ft_open_stream(pixels, cal, 250, faul, (size_t)length, &options, &e);
   CHECK(reference != NULL);
-  sc_flatfield f;
-  char reason[SC_REASON_MAX];
-  CHECK(sc_flatfield_init(&f, MEMORY, pixels, bin, first_pixel, reason) == 0);
-  CHECK(sc_flatfield_faulty_pixels(&f, (const uint8_t*)faul,
+  ft_flatfield f;
+  ft_err reason;
+  CHECK(ft_flatfield_init(&f, MEMORY, pixels, bin, first_pixel, &reason) == 0);
+  CHECK(ft_flatfield_faulty_pixels(&f, (const uint8_t*)faul,
                                    (uint32_t)length) == 3);
   CHECK(f.repair_count[0] == 1 && f.repairs[0][0].pixel == 4);
   CHECK(f.repair_count[1] == 0 && f.repair_count[2] == 2);
@@ -131,15 +131,15 @@ static void check_stream(uint32_t bin) {
   uint8_t bytes[37 * 6];
   memset(bytes, 0, sizeof bytes);
   /* an image line before the calibration is refused */
-  CHECK(sc_flatfield_image_line(&f, bytes, values * 2, reason) == -1);
+  CHECK(ft_flatfield_image_line(&f, bytes, values * 2, &reason) == -1);
   for(uint32_t l = 0; l < 250; l++) {
     for(uint32_t i = 0; i < values; i++) {
       bytes[2 * i] = (uint8_t)(cal[l * values + i] & 0xff);
       bytes[2 * i + 1] = (uint8_t)(cal[l * values + i] >> 8);
     }
-    CHECK(sc_flatfield_calibration_line(&f, bytes, values * 2, reason) == 0);
+    CHECK(ft_flatfield_calibration_line(&f, bytes, values * 2, &reason) == 0);
   }
-  CHECK(sc_flatfield_calibration_done(&f, reason) == 0);
+  CHECK(ft_flatfield_calibration_done(&f, &reason) == 0);
   float out[37 * 3];
   uint16_t raw[37 * 3];
   uint32_t rows = 0;
@@ -150,7 +150,7 @@ static void check_stream(uint32_t bin) {
       bytes[2 * i + 1] = (uint8_t)(raw[i] >> 8);
     }
     int32_t want = ft_push_stream_line(reference, raw, out, &e);
-    int32_t got = sc_flatfield_image_line(&f, bytes, values * 2, reason);
+    int32_t got = ft_flatfield_image_line(&f, bytes, values * 2, &reason);
     CHECK(got == want);
     if(got == 1) rows++;
     for(uint32_t i = 0; got == 1 && i < values; i++) {
@@ -160,7 +160,7 @@ static void check_stream(uint32_t bin) {
     }
   }
   CHECK(rows == lines - 2 * (12 / bin));
-  CHECK(sc_flatfield_image_line(&f, bytes, values * 2 - 2, reason) == -1);
+  CHECK(ft_flatfield_image_line(&f, bytes, values * 2 - 2, &reason) == -1);
   ft_close_stream(reference);
   free(cal);
 }
@@ -185,7 +185,7 @@ static void check_real(const char* list) {
     CHECK(fread(cal, 1, (size_t)size, file) == (size_t)size);
     fclose(file);
     uint32_t pixels = (uint32_t)(size / 250 / 6);
-    if(pixels > 0 && pixels <= SC_FLATFIELD_PIXELS_MAX) {
+    if(pixels > 0 && pixels <= FT_FLATFIELD_PIXELS_MAX) {
       check_set(cal, 250, pixels, 1);
       checked++;
     }
@@ -204,21 +204,22 @@ static void check_real(const char* list) {
 static void check_dark_not_white(void) {
   const uint32_t pixels = 40, values = pixels * 3;
   uint8_t line[240];
-  sc_flatfield f;
-  char reason[SC_REASON_MAX];
-  CHECK(sc_flatfield_init(&f, MEMORY, pixels, 1, 0, reason) == 0);
+  ft_flatfield f;
+  ft_err reason;
+  CHECK(ft_flatfield_init(&f, MEMORY, pixels, 1, 0, &reason) == 0);
   for(uint32_t l = 0; l < 3; l++) {
     uint16_t v = (uint16_t)(l == 0 ? 300 : 320);
     for(uint32_t i = 0; i < values; i++) {
       line[2 * i] = (uint8_t)(v & 0xff);
       line[2 * i + 1] = (uint8_t)(v >> 8);
     }
-    CHECK(sc_flatfield_calibration_line(&f, line, values * 2, reason) == 0);
+    CHECK(ft_flatfield_calibration_line(&f, line, values * 2, &reason) == 0);
   }
-  (void)sc_flatfield_calibration_done(&f, reason);
+  (void)ft_flatfield_calibration_done(&f, &reason);
   CHECK(f.white_count == 0);
-  for(uint32_t l = 0; l < 3; l++) CHECK(f.classes[l] != SC_LINE_WHITE);
-  CHECK(f.classes[0] == SC_LINE_DARK);
+  for(uint32_t l = 0; l < 3; l++)
+    CHECK(f.classes[l] != FT_FLATFIELD_LINE_WHITE);
+  CHECK(f.classes[0] == FT_FLATFIELD_LINE_DARK);
 }
 
 int main(int argc, char** argv) {
@@ -230,39 +231,39 @@ int main(int argc, char** argv) {
   free(cal);
   /* too few white lines: refused with the counts */
   cal = synth_cal(40, 245, 0);
-  sc_flatfield f;
-  char reason[SC_REASON_MAX];
+  ft_flatfield f;
+  ft_err reason;
   uint8_t line[240];
-  CHECK(sc_flatfield_init(&f, MEMORY, 40, 1, 0, reason) == 0);
+  CHECK(ft_flatfield_init(&f, MEMORY, 40, 1, 0, &reason) == 0);
   for(uint32_t l = 0; l < 250; l++) {
     for(uint32_t i = 0; i < 120; i++) {
       line[2 * i] = (uint8_t)(cal[l * 120 + i] & 0xff);
       line[2 * i + 1] = (uint8_t)(cal[l * 120 + i] >> 8);
     }
-    CHECK(sc_flatfield_calibration_line(&f, line, 240, reason) == 0);
+    CHECK(ft_flatfield_calibration_line(&f, line, 240, &reason) == 0);
   }
-  CHECK(sc_flatfield_calibration_done(&f, reason) == -1);
-  CHECK(strcmp(reason, "calibration: 245 dark / 4 white lines") == 0);
+  CHECK(ft_flatfield_calibration_done(&f, &reason) == -1);
+  CHECK(strcmp(reason.message, "calibration: 245 dark / 4 white lines") == 0);
   free(cal);
   /* a wrong length is refused */
-  CHECK(sc_flatfield_init(&f, MEMORY, 40, 1, 0, reason) == 0);
-  CHECK(sc_flatfield_calibration_line(&f, line, 238, reason) == -1);
+  CHECK(ft_flatfield_init(&f, MEMORY, 40, 1, 0, &reason) == 0);
+  CHECK(ft_flatfield_calibration_line(&f, line, 238, &reason) == -1);
   /* memory too small, bad bin */
-  CHECK(sc_flatfield_init(&f, g_core, 100, g_ring, sizeof g_ring, 40, 1, 0,
-                          reason) == -1);
-  CHECK(sc_flatfield_init(&f, MEMORY, 40, 5, 0, reason) == -1);
+  CHECK(ft_flatfield_init(&f, g_core, 100, g_ring, sizeof g_ring, 40, 1, 0,
+                          &reason) == -1);
+  CHECK(ft_flatfield_init(&f, MEMORY, 40, 5, 0, &reason) == -1);
   /* the ring is its own region: too small or missing is refused */
-  CHECK(sc_flatfield_init(&f, g_core, sizeof g_core, g_ring, 100, 40, 1, 0,
-                          reason) == -1);
-  CHECK(sc_flatfield_init(&f, g_core, sizeof g_core, NULL, 0, 40, 1, 0,
-                          reason) == -1);
-  CHECK(sc_flatfield_core_bytes(40, 5) == 0);
-  CHECK(sc_flatfield_ring_bytes(40, 5) == 0);
-  CHECK(sc_flatfield_core_bytes(10000, 1) <= SC_FLATFIELD_CORE_BYTES_MAX);
-  CHECK(sc_flatfield_ring_bytes(10000, 1) == SC_FLATFIELD_RING_BYTES_MAX);
-  CHECK(sc_flatfield_ring_bytes(10001, 1) == 0);
+  CHECK(ft_flatfield_init(&f, g_core, sizeof g_core, g_ring, 100, 40, 1, 0,
+                          &reason) == -1);
+  CHECK(ft_flatfield_init(&f, g_core, sizeof g_core, NULL, 0, 40, 1, 0,
+                          &reason) == -1);
+  CHECK(ft_flatfield_core_bytes(40, 5) == 0);
+  CHECK(ft_flatfield_ring_bytes(40, 5) == 0);
+  CHECK(ft_flatfield_core_bytes(10000, 1) <= FT_FLATFIELD_CORE_BYTES_MAX);
+  CHECK(ft_flatfield_ring_bytes(10000, 1) == FT_FLATFIELD_RING_BYTES_MAX);
+  CHECK(ft_flatfield_ring_bytes(10001, 1) == 0);
   /* bin 2 needs half bin 1's ring (gap 2: SRAM at bin 2 on the RP2350) */
-  CHECK(sc_flatfield_ring_bytes(3225, 2) == (size_t)3 * 6 * 3225 * 2);
+  CHECK(ft_flatfield_ring_bytes(3225, 2) == (size_t)3 * 6 * 3225 * 2);
   check_stream(1);
   check_stream(2);
   check_stream(3);
@@ -271,9 +272,9 @@ int main(int argc, char** argv) {
   printf(
     "test_flatfield: state %zu B; 6449 px bin 1: core %zu + ring %zu B;"
     " 3225 px bin 2: core %zu + ring %zu B\n",
-    sizeof(sc_flatfield), sc_flatfield_core_bytes(6449, 1),
-    sc_flatfield_ring_bytes(6449, 1), sc_flatfield_core_bytes(3225, 2),
-    sc_flatfield_ring_bytes(3225, 2));
+    sizeof(ft_flatfield), ft_flatfield_core_bytes(6449, 1),
+    ft_flatfield_ring_bytes(6449, 1), ft_flatfield_core_bytes(3225, 2),
+    ft_flatfield_ring_bytes(3225, 2));
   check_dark_not_white();
   if(argc > 1) check_real(argv[1]);
   return TEST_DONE();

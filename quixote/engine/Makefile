@@ -46,18 +46,18 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_print_set_name ftw_print_text ftw_print_state ftw_cut \
 	ftw_frames ftw_measure ftw_jpeg ftw_display ftw_zip ftw_alloc \
 	ftw_jpeg_begin ftw_jpeg_lines ftw_jpeg_end ftw_jpeg_abort \
+	ftw_dng_begin ftw_dng_lines ftw_dng_end ftw_dng_abort \
 	ftw_preview_load ftw_preview_display ftw_preview_print \
 	ftw_preview_px ftw_live_begin ftw_live_rows ftw_strip_print \
 	ftw_stream_begin ftw_stream_feed \
 	ftw_stream_end ftw_stream_windows ftw_decode_table ftw_dark_offsets \
 	ftw_tasks ftw_share_keys ftw_sweep_reset ftw_sweep_add ftw_sweep_point \
 	ftw_sweep_decide ftw_release \
-	ftw_focusmap_load ftw_focusmap_holders ftw_focusmap_use \
-	ftw_focusmap_sweep ftw_focusmap_offset ftw_focusmap_check \
+	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
+	ftw_focusmap_offset ftw_focusmap_check \
 	ftw_focus_calibration ftw_check_decide \
 	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
-	ftw_band_ratio ftw_region_sharpness \
-	ftw_archive_sweeps ftw_archive_tasks
+	ftw_band_ratio ftw_region_sharpness
 
 wasm: ftweb.wasm ftweb_cli.wasm
 

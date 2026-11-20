@@ -10,9 +10,9 @@
 
 /* a key's text at its longest, NUL included */
 #define KEY_MAX 16
-/* a string field's text at its longest, NUL included (dir is the
- * longest field) */
-#define TEXT_MAX SC_TASK_DIR_MAX
+/* a kind or then word at its longest, NUL included (as a name: a
+ * longer word is refused as "too long") */
+#define WORD_MAX SC_TASK_NAME_MAX
 /* printable ASCII, the only characters a string may hold */
 #define FIRST_PRINTABLE ' '
 #define LAST_PRINTABLE '~'
@@ -320,19 +320,14 @@ typedef enum {
   TASK_STRIP,
   TASK_KIND,
   TASK_NAME,
-  TASK_DIR,
   TASK_WINDOW,
   TASK_FOCUS,
   TASK_FRAMES,
-  TASK_THEN,
-  TASK_OUT,
-  TASK_NOTE,
-  TASK_CONN
+  TASK_THEN
 } task_key;
-static const char* const TASK_KEYS[] = {"strip",  "kind",  "name",   "dir",
-                                        "window", "focus", "frames", "then",
-                                        "out",    "note",  "conn"};
-#define TASK_KEY_COUNT 11
+static const char* const TASK_KEYS[] = {"strip", "kind",   "name", "window",
+                                        "focus", "frames", "then"};
+#define TASK_KEY_COUNT 7
 
 /* the word of each kind, and of each then */
 static const char* kind_word(sc_task_kind kind) {
@@ -341,8 +336,6 @@ static const char* kind_word(sc_task_kind kind) {
       return "preview";
     case SC_TASK_SHARE:
       return "share";
-    case SC_TASK_ARCHIVE:
-      return "archive";
     case SC_TASK_FOCUS:
       return "focus";
   }
@@ -393,36 +386,6 @@ static bool is_crop_name(const char* name) {
          name[length - digits - 1] == 'f';
 }
 
-/* the archive note: 1..127 of [A-Za-z0-9 .,=_+-] (sc_queue's rule,
- * which also takes "") */
-static bool is_note_text(const char* note) {
-  if(note[0] == 0) return false;
-  for(const char* at = note; *at != 0; at++) {
-    char c = *at;
-    bool is_ok = (c >= 'A' && c <= 'Z') ||
-                 (c >= 'a' && c <= 'z') ||
-                 (c >= '0' && c <= '9') ||
-                 strchr(" .,=_+-", c) != NULL;
-    if(is_ok == false) return false;
-  }
-  return true;
-}
-
-/* the connection id: [a-z0-9-], 1..31, not starting '-' (sc_target's
- * rule; the body's reason is shorter) */
-static bool is_connection_id(const char* id) {
-  size_t length = strlen(id);
-  if(length < 1 || length >= SC_CONNECTION_ID_MAX) return false;
-  for(size_t index = 0; index < length; index++) {
-    char character = id[index];
-    bool is_ok = (character >= 'a' && character <= 'z') ||
-                 (character >= '0' && character <= '9') ||
-                 (index > 0 && character == '-');
-    if(is_ok == false) return false;
-  }
-  return true;
-}
-
 /* A task's fields after its keys were read: the combinations. 0, or
  * -1. */
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
@@ -440,29 +403,10 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
       }
       break;
     case SC_TASK_SHARE:
-    case SC_TASK_ARCHIVE:
     case SC_TASK_FOCUS:
       if(seen[TASK_WINDOW] == false) return refuse(r, "needs window");
       if(seen[TASK_FOCUS] == false) return refuse(r, "needs focus");
       break;
-  }
-  if(seen[TASK_DIR] && task->kind != SC_TASK_ARCHIVE) {
-    return refuse(r, "dir: archive tasks only");
-  }
-  if(seen[TASK_OUT] && task->kind != SC_TASK_ARCHIVE) {
-    return refuse(r, "out: archive tasks only");
-  }
-  if(seen[TASK_CONN] && task->kind != SC_TASK_ARCHIVE) {
-    return refuse(r, "conn: archive tasks only");
-  }
-  if(seen[TASK_NOTE] && task->kind != SC_TASK_ARCHIVE) {
-    return refuse(r, "note: archive tasks only");
-  }
-  if(task->kind == SC_TASK_ARCHIVE && seen[TASK_OUT] && seen[TASK_CONN]) {
-    return refuse(r, "conn: not with out=local");
-  }
-  if(task->kind == SC_TASK_ARCHIVE && !seen[TASK_OUT] && !seen[TASK_CONN]) {
-    return refuse(r, "conn: one of out=local or conn");
   }
   if(is_crop_name(task->name)) {
     return refuse(r, "name: not <name>_f<number> (a focus crop's)");
@@ -484,7 +428,7 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
   while((got = next_key(&r, &is_first, key)) == 1) {
     int32_t index = find_key(&r, key, TASK_KEYS, TASK_KEY_COUNT, seen);
     if(index < 0) return -1;
-    char word[TEXT_MAX];
+    char word[WORD_MAX];
     int32_t window[RECT_KEYS_WINDOW];
     int32_t answer = 0;
     /* safe: find_key returned one of TASK_KEYS' indices */
@@ -495,9 +439,6 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
       case TASK_NAME:
         answer = read_string(&r, task->name, sizeof task->name, "name");
         break;
-      case TASK_DIR:
-        answer = read_string(&r, task->dir, sizeof task->dir, "dir");
-        break;
       case TASK_KIND:
         answer = read_string(&r, word, sizeof word, "kind");
         if(answer != 0) break;
@@ -505,12 +446,10 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
           task->kind = SC_TASK_PREVIEW;
         } else if(strcmp(word, "share") == 0) {
           task->kind = SC_TASK_SHARE;
-        } else if(strcmp(word, "archive") == 0) {
-          task->kind = SC_TASK_ARCHIVE;
         } else if(strcmp(word, "focus") == 0) {
           task->kind = SC_TASK_FOCUS;
         } else {
-          answer = refuse(&r, "kind: preview, share, archive or focus");
+          answer = refuse(&r, "kind: preview, share or focus");
         }
         break;
       case TASK_THEN:
@@ -539,29 +478,6 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
         break;
       case TASK_FRAMES:
         answer = read_frames(&r, task->frames);
-        break;
-      case TASK_OUT:
-        answer = read_string(&r, word, sizeof word, "out");
-        if(answer != 0) break;
-        if(strcmp(word, "local") == 0) {
-          task->output = SC_OUTPUT_LOCAL;
-        } else {
-          answer = refuse(&r, "out: local (a target task names conn)");
-        }
-        break;
-      case TASK_NOTE:
-        answer = read_string(&r, task->note, sizeof task->note, "note");
-        if(answer == 0 && is_note_text(task->note) == false) {
-          answer = refuse(&r, "note: 1..127 of A-Z a-z 0-9 space . , = _ + -");
-        }
-        break;
-      case TASK_CONN:
-        answer =
-          read_string(&r, task->connection, sizeof task->connection, "conn");
-        if(answer == 0 && is_connection_id(task->connection) == false) {
-          answer = refuse(&r, "conn: [a-z0-9-], 1..31");
-        }
-        if(answer == 0) task->output = SC_OUTPUT_CONNECTION;
         break;
     }
     if(answer != 0) return -1;
@@ -600,6 +516,79 @@ int32_t body_parse_stats(const char* text, size_t length,
   }
   if(got < 0 || expect_end(&r) != 0) return -1;
   if(seen[0] == false) return refuse(&r, "needs stats");
+  return 0;
+}
+
+/* A file outcome's keys. */
+typedef enum {
+  FILE_TASK,
+  FILE_STRIP,
+  FILE_FRAME,
+  FILE_NAME,
+  FILE_RESULT,
+  FILE_BYTES,
+  FILE_REASON
+} file_key;
+static const char* const FILE_KEYS[] = {"task",   "strip", "frame", "file",
+                                        "result", "bytes", "reason"};
+#define FILE_KEY_COUNT 7
+
+int32_t body_parse_file(const char* text, size_t length, body_file* file,
+                        char reason[BODY_REASON_MAX]) {
+  reader r;
+  start_reader(&r, text, length, reason);
+  memset(file, 0, sizeof *file);
+  bool seen[FILE_KEY_COUNT] = {false};
+  if(take(&r, '{') == false) return refuse_syntax(&r);
+  bool is_first = true;
+  char key[KEY_MAX];
+  int32_t got;
+  while((got = next_key(&r, &is_first, key)) == 1) {
+    int32_t index = find_key(&r, key, FILE_KEYS, FILE_KEY_COUNT, seen);
+    if(index < 0) return -1;
+    int64_t number = 0;
+    int32_t answer = 0;
+    /* safe: find_key returned one of FILE_KEYS' indices */
+    switch((file_key)index) {
+      case FILE_TASK:
+        answer = read_integer(&r, 0, UINT32_MAX, &number, "task");
+        /* safe: read_integer kept it within 0..UINT32_MAX */
+        file->task = (uint32_t)number;
+        break;
+      case FILE_STRIP:
+        answer = read_string(&r, file->strip, sizeof file->strip, "strip");
+        break;
+      case FILE_FRAME:
+        answer = read_integer(&r, 0, BODY_FRAME_MAX, &number, "frame");
+        /* safe: read_integer kept it within 0..BODY_FRAME_MAX */
+        file->frame = (uint32_t)number;
+        break;
+      case FILE_NAME:
+        answer = read_string(&r, file->file, sizeof file->file, "file");
+        break;
+      case FILE_RESULT:
+        answer = read_string(&r, file->result, sizeof file->result, "result");
+        break;
+      case FILE_BYTES:
+        answer = read_integer(&r, 0, INT64_MAX, &number, "bytes");
+        /* safe: read_integer kept it at 0 or above */
+        file->bytes = (uint64_t)number;
+        break;
+      case FILE_REASON:
+        answer = read_string(&r, file->reason, sizeof file->reason, "reason");
+        break;
+    }
+    if(answer != 0) return -1;
+  }
+  if(got < 0 || expect_end(&r) != 0) return -1;
+  /* every key before reason is needed */
+  for(uint32_t index = 0; index < FILE_REASON; index++) {
+    if(seen[index] == false) return refuse(&r, "needs %s", FILE_KEYS[index]);
+  }
+  if(strcmp(file->result, "written") != 0 &&
+     strcmp(file->result, "failed") != 0) {
+    return refuse(&r, "result: written or failed");
+  }
   return 0;
 }
 
@@ -696,10 +685,6 @@ int32_t body_write_task(const sc_task* task, char* out, size_t capacity) {
   put_string(&w, task->strip);
   put(&w, ",\"kind\":\"%s\",\"name\":", kind_word(task->kind));
   put_string(&w, task->name);
-  if(task->dir[0] != 0) {
-    put(&w, ",\"dir\":");
-    put_string(&w, task->dir);
-  }
   if(task->kind != SC_TASK_PREVIEW) {
     const sc_window* window = &task->window;
     put(&w,
@@ -722,17 +707,6 @@ int32_t body_write_task(const sc_task* task, char* out, size_t capacity) {
       put(&w, ",\"focus\":{\"offset\":%" PRId64 "}", focus->offset);
     }
   }
-  if(task->kind == SC_TASK_ARCHIVE && task->output == SC_OUTPUT_LOCAL) {
-    put(&w, ",\"out\":\"local\"");
-  }
-  if(task->connection[0] != 0) {
-    put(&w, ",\"conn\":");
-    put_string(&w, task->connection);
-  }
-  if(task->note[0] != 0) {
-    put(&w, ",\"note\":");
-    put_string(&w, task->note);
-  }
   put(&w, ",\"frames\":");
   put_frames(&w, task->frames);
   put(&w, ",\"then\":\"%s\"}", then_word(task->then));
@@ -747,11 +721,9 @@ int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
   start_writer(&w, out, capacity);
   put(&w,
       "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
-      ",\"is_park_failed\":%s,\"is_ledger_failed\":%s,"
-      "\"detached\":%s,\"tasks\":[",
+      ",\"is_park_failed\":%s,\"is_ledger_failed\":%s,\"tasks\":[",
       revision, boot, status->is_park_failed ? "true" : "false",
-      status->is_ledger_failed ? "true" : "false",
-      status->is_detached ? "true" : "false");
+      status->is_ledger_failed ? "true" : "false");
   for(uint32_t index = 0; index < count; index++) {
     const sc_task_status* task = &tasks[index];
     put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", index == 0 ? "" : ",",
@@ -759,10 +731,6 @@ int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
     put_string(&w, task->strip);
     put(&w, ",\"kind\":\"%s\",\"name\":", kind_word(task->kind));
     put_string(&w, task->name);
-    if(task->connection[0] != 0) {
-      put(&w, ",\"conn\":");
-      put_string(&w, task->connection);
-    }
     put(&w, ",\"frames\":");
     put_frames(&w, task->frames);
     put(&w, ",\"state\":\"%s\",\"reason\":", state_word(task->state));

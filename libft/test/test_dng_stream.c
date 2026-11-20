@@ -1,40 +1,44 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_dng: a file built from its header generator and rows parses with
- * libft's ft_parse_dng (the reference reader), pixels and tags equal;
- * the tag set is ft_write_dng's (ftdev's DNG, the brick test's) but
- * Orientation 5 and Software; multi-strip arrays right; over 4 GB
- * refused. */
+/* ft_dng_stream (moved from sancho/test/test_dng.c): a file built from
+ * its header generator and rows parses with libft's ft_parse_dng (the reference
+ * reader), pixels and tags equal; the tag set is ft_write_dng's (ftdev's DNG,
+ * the brick test's) but Orientation 5 and Software; multi-strip arrays right;
+ * over 4 GB refused. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "ft_dng.h"
+#include "ft_dng_stream.h"
 #include "ft_endian.h"
 #include "ft_image.h"
-#include "sc_dng.h"
 #include "test/ftest.h"
 
-static uint8_t* build(uint32_t width, uint32_t height, sc_dng* dng,
+static uint8_t* build(uint32_t width, uint32_t height, ft_dng_stream* dng,
                       uint64_t* total) {
-  sc_dng_info info = {width, height, 6300,
-                      "holder=h1 film=bw ppi=6300 bin=1 frame=3",
-                      "2026:11:15 10:00:00"};
-  char reason[SC_REASON_MAX];
-  CHECK(sc_dng_init(dng, &info, reason) == 0);
-  *total = sc_dng_total_length(dng);
+  ft_dng_stream_info info = {width,
+                             height,
+                             6300,
+                             "holder=h1 film=bw ppi=6300 bin=1 frame=3",
+                             "2026:11:15 10:00:00",
+                             FT_DNG_STREAM_SCAN_ORIENTATION};
+  ft_err reason;
+  CHECK(ft_dng_stream_init(dng, &info, &reason) == 0);
+  *total = ft_dng_stream_total_length(dng);
   uint8_t* file = malloc(*total);
-  uint32_t header = sc_dng_header_length(dng);
+  uint32_t header = ft_dng_stream_header_length(dng);
   /* in odd chunks, as a sender reads it */
   for(uint32_t at = 0; at < header; at += 97) {
     uint32_t n = header - at < 97 ? header - at : 97;
-    sc_dng_read_header(dng, at, file + at, n);
+    ft_dng_stream_read_header(dng, at, file + at, n);
   }
   uint16_t* row = malloc((size_t)width * 3 * 2);
   for(uint32_t y = 0; y < height; y++) {
     for(uint32_t i = 0; i < width * 3; i++) {
       row[i] = (uint16_t)(y * 1000 + i);
     }
-    sc_dng_read_row(row, 0, file + header + (uint64_t)y * width * 6, width * 6);
+    ft_dng_stream_read_row(row, 0, file + header + (uint64_t)y * width * 6,
+                           width * 6);
   }
   free(row);
   return file;
@@ -53,7 +57,7 @@ static uint32_t tag_value(const uint8_t* file, uint32_t tag) {
 }
 
 static void check(uint32_t width, uint32_t height) {
-  sc_dng dng;
+  ft_dng_stream dng;
   uint64_t total;
   uint8_t* file = build(width, height, &dng, &total);
   ft_image image;
@@ -109,7 +113,7 @@ static uint32_t type_bytes(uint32_t type) {
  * they must differ: StripOffsets (another layout), Orientation (5, gap
  * 12), Software (the writer's name), DateTime (now) */
 static void check_tags_against_libft(uint32_t width, uint32_t height) {
-  sc_dng dng;
+  ft_dng_stream dng;
   uint64_t total;
   uint8_t* file = build(width, height, &dng, &total);
   ft_image image;
@@ -161,12 +165,30 @@ int main(void) {
   check(7, 5);
   /* rows of 120000 B: 2 per strip, 4 strips (arrays outside the IFD) */
   check(20000, 7);
-  sc_dng dng;
-  char reason[SC_REASON_MAX];
-  sc_dng_info huge = {10000, 80000, 6300, "", ""};
-  CHECK(sc_dng_init(&dng, &huge, reason) == -1);
-  CHECK(strcmp(reason, "dng: 10000 x 80000 is over 4 GB") == 0);
-  sc_dng_info empty = {0, 5, 6300, "", ""};
-  CHECK(sc_dng_init(&dng, &empty, reason) == -1);
+  ft_dng_stream dng;
+  ft_err reason;
+  ft_dng_stream_info huge = {10000, 80000, 6300,
+                             "",    "",    FT_DNG_STREAM_SCAN_ORIENTATION};
+  CHECK(ft_dng_stream_init(&dng, &huge, &reason) == -1);
+  CHECK(strcmp(reason.message, "dng: 10000 x 80000 is over 4 GB") == 0);
+  ft_dng_stream_info empty = {0,  5,  6300,
+                              "", "", FT_DNG_STREAM_SCAN_ORIENTATION};
+  CHECK(ft_dng_stream_init(&dng, &empty, &reason) == -1);
+  /* the Orientation is the caller's: 7 lands in tag 274; 0 and 9 are
+   * refused */
+  {
+    ft_dng_stream turned;
+    ft_dng_stream_info info = {4, 3, 6300, "", "", 7};
+    CHECK(ft_dng_stream_init(&turned, &info, &reason) == 0);
+    uint8_t* file = malloc(ft_dng_stream_header_length(&turned));
+    ft_dng_stream_read_header(&turned, 0, file,
+                              ft_dng_stream_header_length(&turned));
+    CHECK(tag_value(file, 274) == 7);
+    free(file);
+    info.orientation = 0;
+    CHECK(ft_dng_stream_init(&turned, &info, &reason) == -1);
+    info.orientation = 9;
+    CHECK(ft_dng_stream_init(&turned, &info, &reason) == -1);
+  }
   return TEST_DONE();
 }

@@ -46,7 +46,6 @@ static void test_share(void) {
   CHECK(task.focus.form == SC_FOCUS_OFFSET && task.focus.offset == -1180);
   CHECK(strcmp(task.frames, "3,4") == 0);
   CHECK(task.then == SC_THEN_WAIT);
-  CHECK(task.dir[0] == 0);
   /* the canonical line: one line, keys in order */
   CHECK(strcmp(task.body,
                "{\"strip\":\"webtest\",\"kind\":\"share\",\"name\":\"w03\","
@@ -59,7 +58,7 @@ static void test_share(void) {
   CHECK(memcmp(&again, &task, sizeof task) == 0);
 }
 
-static void test_sweep_preview_archive(void) {
+static void test_sweep_preview(void) {
   sc_task task;
   CHECK(parse("{\"then\":\"home\",\"focus\":{\"crop\":{\"h\":1000,\"w\":2000,"
               "\"y\":5000,\"x\":5000},\"sweep\":[-500,0,500]},\"name\":\"a\","
@@ -85,13 +84,6 @@ static void test_sweep_preview_archive(void) {
                "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":"
                "\"strip\",\"frames\":[],\"then\":\"home\"}") == 0);
 
-  CHECK(parse("{\"strip\":\"s\",\"kind\":\"archive\",\"name\":\"f3\","
-              "\"dir\":\"arc/roll-12\",\"window\":{\"x\":0,\"y\":0,\"w\":1,"
-              "\"h\":1,\"ppi\":3150,\"bin\":2},\"focus\":{\"offset\":0},"
-              "\"out\":\"local\",\"frames\":[3],\"then\":\"home\"}",
-              &task) == 0);
-  CHECK(task.kind == SC_TASK_ARCHIVE && strcmp(task.dir, "arc/roll-12") == 0);
-  CHECK(strstr(task.body, "\"name\":\"f3\",\"dir\":\"arc/roll-12\",") != NULL);
   /* escapes in, escaped out (sc_queue_add refuses the name later) */
   CHECK(parse("{\"strip\":\"s\\\"q\",\"kind\":\"preview\",\"name\":\"a\\\\b\","
               "\"then\":\"home\"}",
@@ -100,66 +92,17 @@ static void test_sweep_preview_archive(void) {
   CHECK(strncmp(task.body, "{\"strip\":\"s\\\"q\",", 16) == 0);
 }
 
-/* the archive keys conn and note: read, then written right after focus;
- * out is local only and explicit, and exactly one of the two */
-static void test_archive_conn_and_note(void) {
-  static const char* const LINE =
-    "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\",\"dir\":\"a\","
-    "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,\"ppi\":1000,"
-    "\"bin\":0},\"focus\":{\"offset\":0},\"conn\":\"home\","
-    "\"note\":\"frame=1 tilt=0.140\",\"frames\":[1],\"then\":\"home\"}";
-  sc_task task;
-  CHECK(parse(LINE, &task) == 0);
-  CHECK(task.output == SC_OUTPUT_CONNECTION &&
-        strcmp(task.connection, "home") == 0);
-  CHECK(strcmp(task.note, "frame=1 tilt=0.140") == 0);
-  CHECK(strcmp(task.body, LINE) == 0);
-  sc_task again;
-  CHECK(parse(task.body, &again) == 0);
-  CHECK(memcmp(&again, &task, sizeof task) == 0);
-  /* out local is written explicitly (the server/CLI's) */
-  CHECK(parse("{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
-              "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
-              "\"bin\":2},\"focus\":{\"offset\":0},\"out\":\"local\","
-              "\"then\":\"home\"}",
-              &task) == 0);
-  CHECK(task.output == SC_OUTPUT_LOCAL && task.note[0] == 0);
-  CHECK(task.connection[0] == 0);
-  CHECK(strstr(task.body, "\"out\":\"local\"") != NULL);
-  expect_refused("{\"out\":\"cloud\"}",
-                 "out: local (a target task names conn)");
-  expect_refused("{\"conn\":\"Home\"}", "conn: [a-z0-9-], 1..31");
-  expect_refused("{\"note\":\"a\\\"b\"}",
-                 "note: 1..127 of A-Z a-z 0-9 space . , = _ + -");
-  expect_refused("{\"note\":\"\"}",
-                 "note: 1..127 of A-Z a-z 0-9 space . , = _ + -");
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\",\"then\":\"home\","
-    "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
-    "\"focus\":{\"offset\":0},\"out\":\"local\"}",
-    "out: archive tasks only");
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\",\"then\":\"home\","
-    "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
-    "\"focus\":{\"offset\":0},\"conn\":\"home\"}",
-    "conn: archive tasks only");
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\",\"then\":\"home\","
-    "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
-    "\"focus\":{\"offset\":0},\"note\":\"frame=1\"}",
-    "note: archive tasks only");
-  /* an archive task has exactly one: conn or out=local (no default) */
+/* one window kind (one-scan-path): "archive" is no kind; dir, note and
+ * out are no keys */
+static void test_one_window_kind(void) {
   expect_refused(
     "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
     "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
     "\"bin\":2},\"focus\":{\"offset\":0},\"then\":\"home\"}",
-    "conn: one of out=local or conn");
-  expect_refused(
-    "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
-    "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
-    "\"bin\":2},\"focus\":{\"offset\":0},\"out\":\"local\","
-    "\"conn\":\"home\",\"then\":\"home\"}",
-    "conn: not with out=local");
+    "kind: preview, share or focus");
+  expect_refused("{\"out\":\"local\"}", "unknown key \"out\"");
+  expect_refused("{\"note\":\"frame=1\"}", "unknown key \"note\"");
+  expect_refused("{\"dir\":\"x\"}", "unknown key \"dir\"");
 }
 
 static void test_refusals(void) {
@@ -178,8 +121,7 @@ static void test_refusals(void) {
     "{\"strip\":\"0123456789012345678901234567890123456789012345678"
     "9012345678901234\"}",
     "strip: too long");
-  expect_refused("{\"kind\":\"scan\"}",
-                 "kind: preview, share, archive or focus");
+  expect_refused("{\"kind\":\"scan\"}", "kind: preview, share or focus");
   expect_refused("{\"then\":\"later\"}", "then: wait or home");
   expect_refused("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\"}",
                  "needs then");
@@ -198,10 +140,6 @@ static void test_refusals(void) {
     "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
     "\"then\":\"home\",\"focus\":{\"offset\":0}}",
     "preview: no window and no focus");
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
-    "\"then\":\"home\",\"dir\":\"x\"}",
-    "dir: archive tasks only");
   /* a focus crop's file name (<name>_f<k>) is no task's name: its files
    * would be another task's crops */
   expect_refused(
@@ -294,14 +232,13 @@ static void test_writers(void) {
   tasks[1].kind = SC_TASK_PREVIEW;
   tasks[1].state = SC_TASK_FAILED;
   snprintf(tasks[1].reason, sizeof tasks[1].reason, "say \"why\"");
-  sc_queue_status status = {41, true, false, true};
+  sc_queue_status status = {41, true, false};
   static char out[BODY_SNAPSHOT_MAX];
   int32_t length =
     body_write_snapshot(12, 99, tasks, 2, &status, out, sizeof out);
   const char* want =
     "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"is_ledger_failed\":"
-    "false,"
-    "\"detached\":true,\"tasks\":[{\"id\":7,\"strip\":\"webtest\",\"kind\":"
+    "false,\"tasks\":[{\"id\":7,\"strip\":\"webtest\",\"kind\":"
     "\"share\","
     "\"name\":\"w03\",\"frames\":[3,4],\"state\":\"waiting\",\"reason\":\"\","
     "\"crops\":5},{\"id\":8,\"strip\":\"webtest\",\"kind\":\"preview\","
@@ -350,13 +287,45 @@ static void test_focus_kind(void) {
     "needs window");
 }
 
+/* a file's outcome: every key read, reason optional and unescaped; a
+ * result that is neither word, or a missing key, refused with its text */
+static void test_file(void) {
+  body_file file;
+  const char* written =
+    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":\"s/03.dng\","
+    "\"result\":\"written\",\"bytes\":4194304}";
+  CHECK(body_parse_file(written, strlen(written), &file, g_reason) == 0);
+  CHECK(file.task == 7 && file.frame == 3 && file.bytes == 4194304);
+  CHECK(strcmp(file.strip, "s") == 0 && strcmp(file.file, "s/03.dng") == 0);
+  CHECK(strcmp(file.result, "written") == 0 && file.reason[0] == 0);
+  const char* failed =
+    "{\"task\":0,\"strip\":\"s\",\"frame\":4,\"file\":\"s/04.dng\","
+    "\"result\":\"failed\",\"bytes\":0,\"reason\":\"disk \\\"full\\\"\"}";
+  CHECK(body_parse_file(failed, strlen(failed), &file, g_reason) == 0);
+  CHECK(strcmp(file.reason, "disk \"full\"") == 0);
+  const char* done =
+    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":"
+    "\"x\",\"result\":\"done\",\"bytes\":1}";
+  CHECK(body_parse_file(done, strlen(done), &file, g_reason) == -1);
+  CHECK(strcmp(g_reason, "result: written or failed") == 0);
+  const char* missing = "{\"task\":7,\"strip\":\"s\"}";
+  CHECK(body_parse_file(missing, strlen(missing), &file, g_reason) == -1);
+  CHECK(strcmp(g_reason, "needs frame") == 0);
+  const char* negative =
+    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":"
+    "\"x\",\"result\":\"failed\",\"bytes\":-1}";
+  CHECK(body_parse_file(negative, strlen(negative), &file, g_reason) == -1);
+  CHECK(strcmp(g_reason, "bytes: out of range") == 0);
+}
+
 int main(void) {
   test_share();
-  test_sweep_preview_archive();
-  test_archive_conn_and_note();
+  test_sweep_preview();
+  test_one_window_kind();
   test_refusals();
   test_focus_and_stats();
   test_writers();
   test_focus_kind();
+  test_file();
   return TEST_DONE();
 }

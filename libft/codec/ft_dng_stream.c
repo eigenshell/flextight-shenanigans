@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "sc_dng.h"
+#include "ft_dng_stream.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #include "ft_endian.h"
@@ -29,7 +28,7 @@ static const int32_t COLOR_MATRIX[9] = {32404542, -15371385, -4985314,
 #define RESOLUTION_DENOMINATOR 1000
 
 typedef struct builder {
-  sc_dng* dng;
+  ft_dng_stream* dng;
   uint32_t entry, entries, value_at;
   bool is_full;
   /* the strip entries, patched once the arrays have a place */
@@ -49,7 +48,7 @@ static void add(builder* b, uint16_t tag, uint16_t type, uint32_t count,
   memset(e + 8, 0, 4);
   if(length <= 4) {
     memcpy(e + 8, bytes, length);
-  } else if(b->value_at + length + 1 > SC_DNG_FIXED_MAX) {
+  } else if(b->value_at + length + 1 > FT_DNG_STREAM_FIXED_MAX) {
     b->is_full = true;
   } else {
     ft_write_little_endian32(e + 8, b->value_at);
@@ -85,22 +84,26 @@ static void add_rational(builder* b, uint16_t tag, uint32_t numerator,
   add(b, tag, TIFF_RATIONAL, 1, bytes, 8);
 }
 
-int32_t sc_dng_init(sc_dng* dng, const sc_dng_info* info,
-                    char reason[SC_REASON_MAX]) {
+int32_t ft_dng_stream_init(ft_dng_stream* dng, const ft_dng_stream_info* info,
+                           ft_err* error) {
   memset(dng, 0, sizeof *dng);
   if(info->width == 0 || info->height == 0) {
-    snprintf(reason, SC_REASON_MAX, "dng: empty image");
+    ft_fail(error, "dng: empty image");
     return -1;
   }
-  uint64_t row_bytes = (uint64_t)info->width * SC_DNG_PIXEL_BYTES;
+  uint64_t row_bytes = (uint64_t)info->width * FT_DNG_STREAM_PIXEL_BYTES;
   if(row_bytes * info->height + 65536 > MAX_FILE_BYTES) {
-    snprintf(reason, SC_REASON_MAX, "dng: %u x %u is over 4 GB",
-             (unsigned)info->width, (unsigned)info->height);
+    ft_fail(error, "dng: %u x %u is over 4 GB", (unsigned)info->width,
+            (unsigned)info->height);
     return -1;
   }
-  if(strlen(info->description) >= SC_DNG_DESCRIPTION_MAX) {
-    snprintf(reason, SC_REASON_MAX, "dng: description too long");
+  if(strlen(info->description) >= FT_DNG_STREAM_DESCRIPTION_MAX) {
+    ft_fail(error, "dng: description too long");
     return -1;
+  }
+  /* TIFF 6.0: Orientation is 1..8 */
+  if(info->orientation < 1 || info->orientation > 8) {
+    return ft_fail(error, "dng: orientation %u", (unsigned)info->orientation);
   }
   dng->row_bytes = (uint32_t)row_bytes;
   dng->height = info->height;
@@ -135,7 +138,7 @@ int32_t sc_dng_init(sc_dng* dng, const sc_dng_info* info,
   add_text(&b, 272, "Flextight Precision II");
   b.offsets_entry = b.entry;
   add_long(&b, 273, 0);
-  add_short(&b, 274, 5);
+  add_short(&b, 274, info->orientation);
   add_short(&b, 277, 3);
   add_long(&b, 278, dng->rows_per_strip);
   b.counts_entry = b.entry;
@@ -146,7 +149,7 @@ int32_t sc_dng_init(sc_dng* dng, const sc_dng_info* info,
                RESOLUTION_DENOMINATOR);
   add_short(&b, 284, 1);
   add_short(&b, 296, 2);
-  add_text(&b, 305, "flextight-shenanigans sancho");
+  add_text(&b, 305, FT_DNG_STREAM_SOFTWARE);
   if(has_date) add_text(&b, 306, info->date_time);
   static const uint8_t VERSION[4] = {1, 4, 0, 0};
   static const uint8_t BACKWARD[4] = {1, 1, 0, 0};
@@ -171,7 +174,7 @@ int32_t sc_dng_init(sc_dng* dng, const sc_dng_info* info,
   add(&b, 50728, TIFF_RATIONAL, 3, neutral, 24);
   add_short(&b, 50778, 21);
   if(b.is_full || b.entry != b.entries) {
-    snprintf(reason, SC_REASON_MAX, "dng: header does not fit");
+    ft_fail(error, "dng: header does not fit");
     return -1;
   }
   /* no next IFD */
@@ -196,15 +199,18 @@ int32_t sc_dng_init(sc_dng* dng, const sc_dng_info* info,
   return 0;
 }
 
-uint32_t sc_dng_header_length(const sc_dng* dng) { return dng->data_at; }
+uint32_t ft_dng_stream_header_length(const ft_dng_stream* dng) {
+  return dng->data_at;
+}
 
-uint64_t sc_dng_total_length(const sc_dng* dng) {
+uint64_t ft_dng_stream_total_length(const ft_dng_stream* dng) {
   return (uint64_t)dng->data_at + (uint64_t)dng->row_bytes * dng->height;
 }
 
 /* the 4-byte value at array index of the offsets (is_count false) or
  * the counts */
-static uint32_t array_value(const sc_dng* dng, uint32_t index, bool is_count) {
+static uint32_t array_value(const ft_dng_stream* dng, uint32_t index,
+                            bool is_count) {
   if(is_count == false) {
     return dng->data_at + index * dng->rows_per_strip * dng->row_bytes;
   }
@@ -215,8 +221,8 @@ static uint32_t array_value(const sc_dng* dng, uint32_t index, bool is_count) {
   return rows * dng->row_bytes;
 }
 
-void sc_dng_read_header(const sc_dng* dng, uint64_t offset, uint8_t* out,
-                        uint32_t length) {
+void ft_dng_stream_read_header(const ft_dng_stream* dng, uint64_t offset,
+                               uint8_t* out, uint32_t length) {
   for(uint32_t i = 0; i < length; i++) {
     uint32_t at = (uint32_t)(offset + i);
     if(at < dng->fixed_length) {
@@ -231,8 +237,8 @@ void sc_dng_read_header(const sc_dng* dng, uint64_t offset, uint8_t* out,
   }
 }
 
-void sc_dng_read_row(const uint16_t* row, uint64_t offset, uint8_t* out,
-                     uint32_t length) {
+void ft_dng_stream_read_row(const uint16_t* row, uint64_t offset, uint8_t* out,
+                            uint32_t length) {
   for(uint32_t i = 0; i < length; i++) {
     uint64_t at = offset + i;
     uint16_t value = row[at / 2];

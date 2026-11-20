@@ -48,13 +48,43 @@ int32_t body_parse_stats(const char* text, size_t length,
                          char stats[SC_LEDGER_STATS_MAX],
                          char reason[BODY_REASON_MAX]);
 
+/* the longest file name the page reports, NUL included */
+#define BODY_FILE_MAX 160
+/* the longest result word ("written", "failed"), NUL included */
+#define BODY_RESULT_MAX 16
+
+/* A file's outcome as the page posts it (POST /api/ledger/files). */
+typedef struct body_file {
+  /* the window task the frame was scanned in; 0: not known */
+  uint32_t task;
+  /* the strip */
+  char strip[SC_TASK_NAME_MAX];
+  /* the frame's number */
+  uint32_t frame;
+  /* the file below the output folder */
+  char file[BODY_FILE_MAX];
+  /* "written" or "failed" */
+  char result[BODY_RESULT_MAX];
+  /* the file's bytes */
+  uint64_t bytes;
+  /* why it failed ("" for none) */
+  char reason[SC_REASON_MAX];
+} body_file;
+
+/* A file's outcome (POST /api/ledger/files): {"task":7,"strip":"...",
+ * "frame":3,"file":"...","result":"written"|"failed","bytes":N,
+ * "reason":"..."}, every key but reason needed. Whether the words hold
+ * spaces is sc_ledger_add_file's to check. 0, or -1 (reason says why). */
+int32_t body_parse_file(const char* text, size_t length, body_file* file,
+                        char reason[BODY_REASON_MAX]);
+
 /* task as one line of JSON, keys in a fixed order (what strip.resume
  * keeps). Returns the length, or -1 when it does not fit capacity. */
 int32_t body_write_task(const sc_task* task, char* out, size_t capacity);
 
 /* The queue's snapshot:
  * {"rev":R,"boot":B,"is_park_failed":b,"is_ledger_failed":
- * b,"detached":b,"tasks":[{"id","strip","kind","name","frames":[..],
+ * b,"tasks":[{"id","strip","kind","name","frames":[..],
  * "state","reason","crops"}]} with frames as the page sent them (an
  * array).
  * Returns the length, or -1 when it does not fit capacity. */

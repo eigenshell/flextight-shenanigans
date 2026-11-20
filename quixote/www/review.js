@@ -5,8 +5,8 @@
 // at once and is locked from then on), one at a time (a positive of each, its name,
 // crop, turn and C/M/Y/D, confirm or skip), the job list (confirmed frames
 // go to the box's batch a moment after the last decision; a crop on a
-// frame already scanned asks for a rescan), the prints as frames land,
-// the folder writes and the keymaps (qwerty, dvorak). Shares index.html's globals ($, ft, api, get, cur,
+// frame already scanned asks for a rescan), each frame's files written
+// into the folder while its window scans, and the keymaps (qwerty, dvorak). Shares index.html's globals ($, ft, api, get, cur,
 // ...). Numbers and pixels come from the engine (ftweb.js); this is glue.
 "use strict";
 
@@ -113,7 +113,7 @@ const CSS = `#rv .bar{background:var(--bed);border:var(--b);border-block:12px so
 .prog{margin:18px 0 14px;height:26px;border:var(--b);background:var(--plate);overflow:hidden}
 .prog div{height:100%;width:0;border-right:var(--b);background:repeating-linear-gradient(-45deg,${SC.scanning} 0 10px,var(--yel) 10px 20px) 0 0/28px 28px;transition:width .3s}
 #rv:has(#stop:enabled) #pb{animation:p 1s linear infinite}@keyframes p{to{background-position:28px 0}}
-#rv .st{flex:1;min-height:1.4em}#fbad:not(:empty){font-weight:700;border-left:4px solid var(--red);padding-left:8px}
+#rv .st{flex:1;min-height:1.4em}
 .stop:enabled{background:var(--red);color:#fff}.ok{background:${SC.done}}
 #fz{display:block;width:240px;height:64px;border:var(--b)}
 ${Object.entries(SC)
@@ -140,8 +140,8 @@ dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 
 @media (max-width:700px){.view{grid-template-columns:1fr}#toast{left:16px}}`;
 const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
 <div class="prog"><div id="pb"></div></div>
-<div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="inv" aria-pressed="false" disabled title="the whole strip printed (its own balance, over what has come so far)">Invert</button><button id="clr" hidden>Clear queue</button><button id="rsm" hidden>Restart from failed</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
-<div class="note"><span id="fet"></span> <span id="fbad"></span> <span id="gridn"></span></div>
+<div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="inv" aria-pressed="false" disabled title="the whole strip printed (its own balance, over what has come so far)">Invert</button><button id="clr" hidden>Clear queue</button><button id="alw" hidden>Allow the folder and go on</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
+<div class="note"><span id="gridn"></span></div>
 <div class="note" id="qsw" role="status" aria-live="polite"></div>
 <canvas id="fz" hidden></canvas>
 <div class="view"><div id="bw"><canvas id="big" width="0" height="0"></canvas></div>
@@ -149,12 +149,12 @@ const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" heigh
 <div class="row"><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
 <div id="keys"></div>
 <div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button></div>
+<div class="row"><select id="fppi" aria-label="Frame resolution"></select><label class="note"><input type="checkbox" id="fpk"> Focus peek</label></div>
 <div class="row acts"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
 <div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button></div>
 <div class="row acts"><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>
-<div class="row"><button id="dl">Write</button><button id="dlc" hidden>Cancel</button></div>
 <p class="note"><a href="#" id="kh">keys (?)</a></p></aside></div>
-<section><h2><em>J</em>Jobs</h2><table id="jobs"></table></section><div id="notes" class="note"></div><div id="fmw" class="note err" style="white-space:pre-line"></div><div id="fadv" class="note"></div>
+<section><h2><em>J</em>Jobs</h2><table id="jobs"></table></section><div id="fmw" class="note err" style="white-space:pre-line"></div>
 <details><summary>Log</summary><pre id="log"></pre></details>
 <div id="toast" hidden><span id="tt"></span><button id="tc">Cancel</button></div>
 <dialog id="dlg"><p id="dq"></p><div class="row"><button id="dr">Rescan (R)</button><button id="dk">Keep old crop (K)</button><button id="dx">Cancel (Esc)</button></div></dialog>
@@ -164,12 +164,23 @@ const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" heigh
 // ---------------------------------------------------------------- state
 let frames = [],
   dec = {},
+  // the frames whose DNG is in the folder (this page's writer, or the
+  // ledger's file lines: ledgerRead)
   landed = [],
   sel = 0,
   task = null,
-  scanPx = 0,
   info = {},
   meta = "";
+// each frame's own resolution (ppi) and focus peek (0/1), from
+// strip.review (one-scan-path rule 4); a frame without them takes the
+// strip's ppi and the landing's peek switch. resPx: ppi -> px on a
+// frame's long side (the engine's resolutions), the plan's sizes
+let fppi = {},
+  fpeek = {},
+  resPx = new Map();
+const ppiOf = (n) => fppi[n] || +info.ppi || 0,
+  peekOf = (n) => (fpeek[n] != null ? fpeek[n] : peekOn() ? 1 : 0),
+  pxOf = (n) => resPx.get(ppiOf(n)) || 0;
 let pvOk = 0,
   pvImg = null,
   kk = {},
@@ -196,12 +207,6 @@ let redetect = "";
 let tk = new Map(),
   failed = new Set(),
   es = null;
-// windows cut here (a replayed job announces them again)
-const cutDone = new Set();
-// frames of a window scanned but not fetched (no rescan for them; a
-// reload fetches again), and why, per window
-let unfetched = new Set(),
-  fe = {};
 // the streamed preview: raw lines not yet fed, begun, the holder grid
 // used, its data (td, stream.js) and part (p); waiting: every frame decided, the
 // next sealed frame is picked; jobPut: strip.job is the page's
@@ -249,7 +254,7 @@ function stateOf(f) {
       ? "done"
       : jobOf(f.n)
         ? "queued"
-        : failed.has(f.n)
+        : failed.has(f.n) && dec[f.n] === "confirmed"
           ? "retry"
           : dec[f.n] || "pending";
 }
@@ -269,6 +274,8 @@ async function review(s) {
   frames = [];
   undo = { up: [], re: [] };
   dec = {};
+  fppi = {};
+  fpeek = {};
   landed = [];
   sel = 0;
   kk = {};
@@ -278,23 +285,20 @@ async function review(s) {
   scanning.clear();
   tk.clear();
   failed.clear();
-  cutDone.clear();
   task = null;
   rescan.clear();
   wins.clear();
+  fmDone.clear();
   pvOk = 0;
   pvImg = null;
   bigPrint = null;
   bcClear();
   preDrop();
   invReset();
-  unfetched.clear();
-  fe = {};
-  for (const q of qsOn.values()) qsFail(q, "another strip opened");
-  qsSaid.clear();
+  for (const q of wrOn.values()) wrFail(q, "another strip opened");
+  wrSaid.clear();
+  wrFin.clear();
   if ($("qsw")) $("qsw").textContent = "";
-  fetchBad();
-  fetching("");
   sv = { begun: 0, pend: [], at: 0, grid: 0, dead: 0 };
   waiting = 0;
   jobPut = 0;
@@ -302,33 +306,27 @@ async function review(s) {
   gridNote();
   drawMarks();
   $("jobs").innerHTML = "";
-  $("notes").textContent = "";
   $("fmw").textContent = "";
-  $("fadv").textContent = "";
   edgeMarks.length = 0;
-  for (const k of Object.keys(bandOf)) delete bandOf[k];
-  for (const k of Object.keys(refOf)) delete refOf[k];
   $("log").textContent = "";
   $("pb").style.width = "0";
   $("again").hidden = true;
-  $("rsm").hidden = true;
   drawBig();
-  const snap = await api("/api/tasks").catch(() => ({ tasks: [] }));
+  const touched = qTouch,
+    snap = await api("/api/tasks").catch(() => ({ tasks: [] }));
   if (!staleQ(snap)) lastQ = snap;
   if (!ctl()) return viewer(snap);
   info = parseKV((await get(S("strip.scan"))) || "");
-  if (typeof arcEnter === "function") arcEnter(s, info);
-  scanPx = 0;
-  if (info.ppi)
-    try {
-      scanPx = (await ft("resolutions", [+info.ppi]))[0].px;
-    } catch (e) {
-      st(e.message, 1);
-    }
-  resumeOffer();
+  holderSay();
+  resPx = new Map();
+  try {
+    const ps = [...new Set([...PPI, +info.ppi].filter((x) => x > 0))];
+    for (const r of await ft("resolutions", ps)) resPx.set(r.ppi, r.px);
+  } catch (e) {
+    st(e.message, 1);
+  }
   await mapBoot().catch((e) => fmSay("focus map: " + e.message));
   const fk = parseKV((await get(S("strip.focus"))) || "");
-  fmHolder = fk.holder || ls("hid") || "";
   fmChecked = fk.checked === "1" ? 1 : 0;
   if (fm.warn) fmSay(fm.warn);
   // this strip's preview in the queue and not yet taken in by a page (no
@@ -341,6 +339,81 @@ async function review(s) {
     await streamStart();
   } else await load();
   if (s === cur) await onQueue(snap);
+  // not awaited: it may wait for the folder's permission (a click)
+  if (s === cur) recoverQueue(s, touched);
+}
+// the ledger's word on what is left (plan decision U13): confirmed
+// frames without a written DNG, in no task here, not being written
+// from a spool and not failed last in the ledger (those wait on retry),
+// queued again (the countdown) once the folder may be
+// written (U21). t: qTouch when the page came back: the user's own
+// queue actions since (Clear, a decision, Stop) win
+let qTouch = 0;
+async function recoverQueue(s, t = qTouch) {
+  if (!ctl() || pvOpen() || t !== qTouch) return;
+  // the box asked afresh: the snapshot review() handled may be older
+  // than one already in (its tasks not followed here yet)
+  const q = await api("/api/tasks").catch(() => null),
+    busy_ = new Set();
+  if (!q || s !== cur || t !== qTouch) return;
+  for (const x of q.tasks)
+    if (x.strip === s && !ended(x.state)) for (const n of x.frames) busy_.add(n);
+  for (const w of wrOn.values()) for (const n of w.todo) busy_.add(n);
+  const left = frames
+    .filter((f) => dec[f.n] === "confirmed" && !landed.includes(f.n) && !jobOf(f.n) && !busy_.has(f.n))
+    .filter((f) => !ledFailed.has(f.n))
+    .map((f) => f.n);
+  if (!left.length) return;
+  await folderReady();
+  if (s !== cur || t !== qTouch) return;
+  for (const n of left) if (!jobOf(n)) failed.delete(n);
+  jobs();
+  drawMarks();
+  maybeStart();
+}
+// work left (confirmed frames without a written DNG) on a strip whose
+// preview spool is gone (another browser, storage cleared; plan decision
+// U11): its frames from strip.job as the user left them, the box's tasks
+// for it stopped (their spools went too: no per-record resume), then the
+// preview scanned again for the screen and the JPEGs' balance only
+// (sv.keep); its end queues the frames not written (recoverQueue).
+// -> false: no work left (the caller offers Preview again)
+async function recover(s, job) {
+  meta = PVM();
+  await edits();
+  try {
+    await ft("job", job);
+    await ft("planLoad", job);
+  } catch (e) {
+    st("strip.job: " + e.message, 1);
+    return false;
+  }
+  if (s !== cur) return true;
+  const fs = (await ft("jobJson", meta)).frames;
+  if (!fs.some((f) => dec[f.n] === "confirmed" && !landed.includes(f.n))) return false;
+  frames = fs;
+  sortFrames();
+  jobPut = 1;
+  drawStrip();
+  jobs();
+  await undoLoad(job);
+  const q = await api("/api/tasks").catch(() => ({ tasks: [] }));
+  for (const x of q.tasks)
+    if (x.strip === s && !ended(x.state)) {
+      // held closed here: the queue's snapshots do not follow it
+      tk.set(x.id, { id: x.id, kind: x.kind, op: x.kind, name: x.name, frames: x.frames,
+                     state: x.state, srv: x.state, closed: 1 });
+      await api("/api/tasks/" + x.id, { method: "DELETE" }).catch((e) =>
+        st("stop " + x.name + ": " + e.message, 1));
+    }
+  await folderReady();
+  if (s !== cur) return true;
+  await redo(cur, "strip");
+  await post("/api/tasks", { strip: cur, kind: "preview", name: "strip", then: "wait" });
+  liveReset();
+  await streamStart(job);
+  st("going on from the frames not written: the preview first");
+  return true;
 }
 function parseKV(t) {
   const o = {};
@@ -362,7 +435,7 @@ const PVM = () => "px=" + (lv.px || 666) + "\nx=2\nbin=12\n",
     t && /^px=/m.test(t) && /^x=/m.test(t) && /^bin=/m.test(t)
       ? t
       : PVM() + (t || "");
-// strip.print and strip.review: the edits re-attach to frames by number
+// strip.print and strip.review: the edits find their frames again by number
 async function edits() {
   const s = cur;
   const [p, r] = await Promise.all([
@@ -371,9 +444,16 @@ async function edits() {
   ]);
   if (s !== cur) return;
   dec = {};
+  fppi = {};
+  fpeek = {};
   for (const l of (await (r || "")).split("\n")) {
-    const m = l.match(/^(\d+) (\w+)$/);
-    if (m) dec[+m[1]] = m[2];
+    const m = l.match(/^(\d+) (\w+)((?: (?:ppi|peek)=\d+)*)$/);
+    if (!m) continue;
+    dec[+m[1]] = m[2];
+    const p = m[3].match(/ ppi=(\d+)/),
+      k = m[3].match(/ peek=([01])/);
+    if (p) fppi[+m[1]] = +p[1];
+    if (k) fpeek[+m[1]] = +k[1];
   }
   try {
     if (p) await ft("printLoad", p);
@@ -396,21 +476,27 @@ const sdOpen = (s, name) => {
 };
 // the strip's preview from this browser's copy (stream.js) -> frames (the
 // preview replayed through the streaming detector: the same frames it
-// showed), decisions, prints. None here but the box ended one
-// (strip.preview.job): another browser holds it
+// showed), decisions, prints; the frames written from the ledger. None
+// here but the box ended one (strip.preview.job): another browser holds
+// it, or storage was cleared; with work left it is scanned again
+// (recover), else said
 async function load() {
   const s = cur;
-  const [w, pj] = await Promise.all([
+  const [w, pj, job, led] = await Promise.all([
     SD.whole(sdOpen(s, "strip")),
     get(S("strip.preview.job")),
+    get(S("strip.job")),
+    get("/api/ledger"),
   ]);
   if (s !== cur) return;
+  landed = await ledgerRead(s, led);
   const p = w.p,
     raw = p && p.raw,
     cal = p && p.cal(),
     faul = p && p.faul,
     mt = p && p.head;
   if (!raw || !cal) {
+    if (pj && job && (await recover(s, job))) return;
     $("again").hidden = !!pvOpen();
     if (pj) st("preview: " + w.m, 1);
     else if (!$("rst").classList.contains("err")) st("no preview yet");
@@ -440,40 +526,20 @@ async function load() {
   pvImg = await bar(raw, cal);
   // its raw moved to the worker (bar): the copy here let go
   SD.drop(w.td);
-  // the frames from the preview at once; scanned windows (tens of MB each)
-  // are cut after, each frame redrawn as its print lands
+  // the scanned windows: their frames not written (the ledger) written
+  // from the window's spool while it is here (rule 6: per record)
+  const ws = winFiles(led);
+  for (const [n] of ws) wins.add(n);
+  const have = await spoolSweep(s, ws).catch(() => new Set());
+  if (s !== cur) return;
+  for (const [n, id] of ws) if (have.has(n)) spoolWrite(s, n, id);
+  // the frames from the preview
   drawStrip();
   jobs();
   const first = frames.find((f) => stateOf(f) === "pending") || frames[0];
   if (first) await pick(first.n);
   st("");
-  const ws = await winFiles();
-  for (const n of ws) wins.add(n);
-  for (const [i, n] of ws.entries())
-    landQ = landQ
-      .then(async () => {
-        if (s !== cur) return;
-        st("loading scanned window " + (i + 1) + "/" + ws.length + " …");
-        const got = await cut(n, 1);
-        if (s !== cur) return;
-        await reprint();
-        jobs();
-        drawStrip();
-        // a frame cut again by a later window is redrawn as well
-        if (Array.isArray(got) && got.includes(sel)) {
-          stateCtrls(sel);
-          await redraw();
-        }
-        if (i === ws.length - 1) st("");
-      })
-      .catch((e) => st(e.message, 1));
-  // last: after the landing chain, so its status lines do not wipe the
-  // "undo history dropped" message
-  const undoLast = async () => {
-    if (s === cur) await undoLoad((await get(S("strip.job"))) || "");
-  };
-  if (ws.length) landQ = landQ.then(undoLast);
-  else await undoLast();
+  if (s === cur) await undoLoad((await get(S("strip.job"))) || "");
 }
 // a strip.job the user's edits built: a user frame, or a number retired
 // (next_frame is above every number the frames use)
@@ -529,10 +595,11 @@ async function putJob() {
     jobDirty = 1;
     return;
   }
-  const sz = frames.map((f) => (dec[f.n] === "skipped" ? 0 : scanPx));
+  const sz = frames.map((f) => (dec[f.n] === "skipped" ? 0 : pxOf(f.n))),
+    pk = frames.map((f) => peekOf(f.n));
   if (!sz.some((x) => x > 0)) return;
   try {
-    const r = await ft("plan", sz);
+    const r = await ft("plan", sz, pk);
     // the frames' engine plans the queue's tasks from it
     await ft.on(W, "planLoad", r.text);
     await api(S("strip.job"), { method: "PUT", body: r.text });
@@ -546,11 +613,14 @@ const gridNote = () =>
   ($("gridn").textContent = sv.grid
     ? "frames from the holder grid (no gap seen between some frames): check their boxes"
     : "");
-// the streamed preview: a new strip's frames from nothing
-async function streamStart() {
-  sv = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1 };
-  frames = [];
-  sel = 0;
+// the streamed preview: a new strip's frames from nothing; keep (a
+// strip.job): for the screen only, the frames stay (recover)
+async function streamStart(keep) {
+  sv = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: keep || "" };
+  if (!keep) {
+    frames = [];
+    sel = 0;
+  }
   waiting = 0;
   pvOk = 0;
   drawMarks();
@@ -596,7 +666,7 @@ async function streamGrow(p, b) {
     }
     while (sv.pend.length) {
       const b = sv.pend.shift();
-      // its last use: moved to the worker (detached here), not copied
+      // its last use: moved to the worker (transferred), not copied
       await sealed(await ft.t("streamFeed", [b.buffer], b));
     }
   } catch (e) {
@@ -606,7 +676,9 @@ async function streamGrow(p, b) {
 }
 // frames the detector sealed: to the list, judged at once, locked
 async function sealed(r) {
-  if (!r) return;
+  // a preview for the screen only (recover): the detector's frames are
+  // not this strip's (the user's stay)
+  if (!r || sv.keep) return;
   if (r.grid && !sv.grid) {
     sv.grid = 1;
     gridNote();
@@ -619,6 +691,23 @@ async function sealed(r) {
     const p = r.frames.find((f) => stateOf(f) === "pending") || r.frames[0];
     await pick(p.n);
   }
+}
+// what the preview read off the holder's barcode: Sancho puts it in
+// strip.scan before the preview's END (holder: the pick, or for "auto"
+// the holder it named; holder_code; holder_note when there is something
+// to say: the barcode disagrees with the pick, "auto" found none, or
+// named a holder not supported yet). The holder type is the focus map's
+// key; "auto" (none named): no key, planning blocked
+function holderSay() {
+  fmHolder = info.holder && info.holder !== "auto" ? info.holder : "";
+  if (info.holder_note) st("holder: " + info.holder_note, 1);
+}
+async function holderCheck() {
+  const s = cur,
+    t = await get(S("strip.scan"));
+  if (s !== cur || !t) return;
+  info = parseKV(t);
+  holderSay();
 }
 // the preview ended (ok) or stopped: the rest of its lines, the open run
 // sealed (ok) or dropped (stopped); strip.preview.job (the frames the
@@ -634,7 +723,12 @@ async function previewDone(ok, j) {
   // (stream.js: its records fed here first)
   if (sv.td) await sv.td.done;
   if (s !== cur) return;
-  if (!sv.begun || lv.bad || sv.dead) return end(), load();
+  if (!sv.begun || lv.bad || sv.dead) {
+    end();
+    // a screen-only preview that failed: not again by itself
+    if (sv.keep) return ($("again").hidden = false), st("preview: not scanned again", 1);
+    return load();
+  }
   end();
   if (ok)
     await sealed(
@@ -642,6 +736,28 @@ async function previewDone(ok, j) {
         (e) => (st("preview: " + e.message, 1), null),
       ),
     );
+  if (ok) await holderCheck();
+  if (sv.keep) {
+    // the strip's own frames again, cut from the new rows
+    if (sv.p) meta = metaOf(sv.p.head);
+    try {
+      await ft("framesSet", sv.keep);
+      frames = (await ft("jobJson", meta)).frames;
+      sortFrames();
+    } catch (e) {
+      st("strip.job: " + e.message, 1);
+    }
+    pvImg = copyBar();
+    if (sv.td) SD.drop(sv.td);
+    if (jobDirty) await putJob();
+    drawStrip();
+    jobs();
+    const first = frames.find((f) => stateOf(f) === "pending") || frames[0];
+    if (sel) await redraw();
+    else if (first) await pick(first.n);
+    await recoverQueue(s);
+    return;
+  }
   if (ok && redetect) await redetectNow();
   if (sv.p) meta = metaOf(sv.p.head);
   if (ok && frames.length)
@@ -649,7 +765,6 @@ async function previewDone(ok, j) {
       method: "PUT",
       body: await ft("jobText"),
     }).catch((e) => st("strip.preview.job: " + e.message, 1));
-  if (ok && frames.length && info.type === "archive") arcRun(cur, info);
   await putJob();
   pvImg = copyBar();
   // the preview's copy here let go (its file stays: a reload reads it)
@@ -735,90 +850,56 @@ function copyBar() {
 // _g<k>: a rescan of the same window
 const WIN = /^w(\d\d(?:\.\d\d)*)_h[0-9a-f]{8}(?:_g\d+)?$/,
   framesOf = (n) => n.match(WIN)[1].split(".").map(Number);
+// S5: this strip's spools (stream.js) -> the names still here. Removed:
+// those of ended tasks that are not a scanned window (ws) with a frame
+// not written (the ledger: landed); a task the box still works on keeps
+// its own (followed from it); the preview's stays. Best effort
+async function spoolSweep(s, ws) {
+  const dir = await (
+      await (await navigator.storage.getDirectory()).getDirectoryHandle("strips")
+    ).getDirectoryHandle(encodeURIComponent(s)),
+    have = new Set(),
+    gone = new Set();
+  for await (const f of dir.keys()) {
+    const m = decodeURIComponent(f).match(/^(.*)@(\d+)\.rec$/);
+    if (!m || m[1] === "strip") continue;
+    const t = lastQ.tasks.find((x) => x.id === +m[2]),
+      w = ws.find(([n, id]) => n === m[1] && id === +m[2]);
+    if ((t && !ended(t.state)) || (w && framesOf(m[1]).some((n) => !landed.includes(n))))
+      have.add(m[1]);
+    else gone.add(m[1]);
+  }
+  if (!spoolKeep) for (const n of gone) SD.remove(s, n);
+  return have;
+}
+// a scanned window's frames not written yet, written from its spool here
+// (rule 6: recovery per record); those it cannot write stay to retry
+function spoolWrite(s, name, id) {
+  const fr = framesOf(name).filter((n) => !landed.includes(n));
+  if (!fr.length) return;
+  wrFollow(s, name, id, fr, SD.open(Object.assign(sdOpen(s, name), { keep: false })));
+  const fin = wrFin.get(name + "@" + id);
+  if (fin)
+    fin.then(() => {
+      if (s !== cur) return;
+      for (const n of fr) if (!landed.includes(n) && dec[n] === "confirmed") failed.add(n);
+      drawMarks();
+      jobs();
+    });
+}
 // this strip's window scans, in the order they were scanned (the
-// ledger's done window tasks: their data is in this browser, stream.js)
-async function winFiles() {
-  const led = (await get("/api/ledger")) || "",
-    id = {};
-  for (const m of led.matchAll(
+// ledger's done window tasks, led its text) -> [[name, task id]], a
+// name's last task
+function winFiles(led) {
+  const id = {};
+  for (const m of (led || "").matchAll(
     /^task id=(\d+) .*?strip=(\S+) kind=\w+ name=(\S+) .*result=done/gm,
   ))
     if (m[2] === cur && WIN.test(m[3])) id[m[3]] = +m[1];
-  return Object.keys(id).sort((a, b) => id[a] - id[b]);
+  return Object.keys(id)
+    .sort((a, b) => id[a] - id[b])
+    .map((n) => [n, id[n]]);
 }
-// a scanned window: its data from this browser's copy (stream.js: the
-// box's rest pulled first while it holds the task), then cut -> the
-// frames it landed (else nothing). Never throws: a window not whole here
-// is said (#fbad): the box's stream broke (lost: its frames wait, a
-// reload goes on from what came), else its frames to retry (a rescan)
-const fetching = (m) => ($("fet").textContent = m),
-  fetchBad = () => ($("fbad").textContent = Object.values(fe).join(" · "));
-async function cut(name, quiet) {
-  const s = cur;
-  let fr = [],
-    w = null;
-  if (cutDone.has(name)) return;
-  try {
-    fr = framesOf(name);
-    fetching(name + ": reading …");
-    // a reload at the window's end: its frames not yet written live
-    if (Object.keys(qsGet(s, name)).length) qsFollow(s, name, fr, SD.open(sdOpen(s, name)));
-    w = await SD.whole(sdOpen(s, name));
-    if (s !== cur) return;
-    const p = w.p,
-      cal = p && p.cal();
-    if (!p || !cal) {
-      if (!w.td.lost) for (const x of fr) failed.add(x);
-      throw new Error(w.m);
-    }
-    const raw = p.raw,
-      faul = p.faul,
-      txt = metaOf(p.head);
-    // the share keys ft scan --job appended to the .txt: the page's now
-    const ks = keysOf(name) || (await ft("shareKeys", fr, scanPx)),
-      mt = new TextEncoder().encode(txt + ks);
-    if (s !== cur) return;
-    for (const x of fr) unfetched.delete(x);
-    delete fe[name];
-    fetchBad();
-    try {
-      const r = await ft("cut", raw, cal, mt, faul);
-      // the watch before the frames count as landed (advisory: its
-      // trouble is said, never in the way)
-      await watch(name, r.frames.map((f) => f.frame), raw, cal, mt, txt, faul).catch((e) =>
-        fmSay("focus watch: " + e.message),
-      );
-      for (const f of r.frames) {
-        if (!landed.includes(f.frame)) landed.push(f.frame);
-        rescan.delete(f.frame);
-        failed.delete(f.frame);
-      }
-      landed.sort((a, b) => a - b);
-      cutDone.add(name);
-      return r.frames.map((f) => f.frame);
-    } catch (e) {
-      if (!quiet) st(name + ": " + e.message, 1);
-    }
-  } catch (e) {
-    if (s !== cur) return;
-    if (w && w.td.lost) for (const x of fr) unfetched.add(x);
-    fe[name] = name + ": " + e.message;
-    fetchBad();
-  } finally {
-    // its copy here let go (the file stays)
-    if (w) SD.drop(w.td);
-    if (s === cur) fetching("");
-  }
-}
-async function reprint() {
-  if (!landed.length) return;
-  try {
-    $("notes").textContent = await ft("measure");
-  } catch (e) {
-    st(e.message, 1);
-  }
-}
-
 // the strip bar: the preview as it comes in, then strip.png with the boxes
 // cal: the engine has the preview's calibration (liveBegin); bad: the
 // engine refused; bar: the rows as scanned (#live shows the print over
@@ -1267,7 +1348,7 @@ async function undoStep(dir) {
     was = frame(sel);
   let r;
   try {
-    r = await ft("framesSet", e.text);
+    r = await ft("framesSet", peeksNow(e.text));
   } catch (err) {
     return st(err.message, 1);
   }
@@ -1292,6 +1373,18 @@ async function undoStep(dir) {
   if (frame(sel)) pick(sel);
   return r;
 }
+// a strip.job text with each frame's peek as strip.review has it (the
+// page's peekOf): an undo entry keeps the peek keys of its time, the
+// per-frame settings are strip.review's and no undo step changes them
+const peeksNow = (t) =>
+  t
+    .split("\n")
+    .filter((l) => !/^peek = /.test(l))
+    .map((l) => {
+      const h = l.match(/^\[frame (\d+)\]$/);
+      return h && peekOf(+h[1]) ? l + "\npeek = yes" : l;
+    })
+    .join("\n");
 // the frame whose middle along is nearest f's
 const nearest = (f) =>
   frames.reduce((b, o) =>
@@ -1500,11 +1593,11 @@ function bcClear() {
   for (const e of BC.values()) if (e.bm !== bigPrint) e.bm.close();
   BC.clear();
 }
-// frame n's print at edge px along: cached, else printed (display once
-// landed, else the preview's); null without either. keep 0: not cached
+// frame n's print at edge px along: cached, else printed from the
+// preview (no window is kept here); null without it. keep 0: not cached
 // (1:1 zoom). The key is taken before the call: the state it was asked for
 async function printFor(n, edge, keep = 1) {
-  const src = landed.includes(n) ? "display" : pvOk ? "previewPrint" : "";
+  const src = pvOk ? "previewPrint" : "";
   if (!src) return null;
   const key = bcKey(n, edge, src),
     hit = keep && bcGet(key);
@@ -1868,14 +1961,46 @@ const ask = (q) =>
     };
   });
 
-// the selected frame's state and write button (a landing changes them)
+// the selected frame's state (a frame written changes it)
 function stateCtrls(n) {
   const f = frame(n);
   $("fst").className = "tag " + stateOf(f);
   $("fst").textContent = stateOf(f);
-  $("dl").disabled = !landed.includes(n);
-  $("dl").title = dlWhere();
+  frameCtrls(n);
 }
+// the frame's resolution and peek (one-scan-path rule 4): set while
+// composing; fixed once the frame is queued, scanning or done
+function frameCtrls(n) {
+  const f = frame(n),
+    s = $("fppi"),
+    ps = [...resPx.keys()].sort((a, b) => a - b),
+    locked = !f || started(f);
+  s.innerHTML = "";
+  for (const p of ps) s.append(new Option(p + " ppi", p));
+  s.value = String(ppiOf(n));
+  s.disabled = locked;
+  s.title = "resolution of this frame (" + keyFor("res-") + " / " + keyFor("res+") + ")";
+  $("fpk").checked = !!peekOf(n);
+  $("fpk").disabled = locked;
+  $("fpk").title = "a focus peek before its window (" + keyFor("peek") + ")";
+}
+// a frame's settings changed: kept (strip.review), the plan again (its
+// strip.job; strip.undo's @state follows it, as after an edit)
+async function frameSet(n, ppi, peek) {
+  const f = frame(n);
+  if (!f || started(f)) return;
+  fppi[n] = ppi;
+  fpeek[n] = peek ? 1 : 0;
+  saveReview();
+  frameCtrls(n);
+  await putJob();
+  saveUndo();
+}
+const resStep = (d) => {
+  const ps = [...resPx.keys()].sort((a, b) => a - b),
+    i = ps.indexOf(ppiOf(sel)) + d;
+  if (sel && i >= 0 && i < ps.length) frameSet(sel, ps[i], peekOf(sel));
+};
 // one frame selected: its controls from the page's maps, then its print
 async function pick(n) {
   preDrop();
@@ -2060,7 +2185,9 @@ function saveReview() {
           frames
             .map(
               (f) =>
-                f.n + " " + (dec[f.n] || "pending"),
+                f.n + " " + (dec[f.n] || "pending") +
+                (ppiOf(f.n) ? " ppi=" + ppiOf(f.n) : "") +
+                " peek=" + peekOf(f.n),
             )
             .join("\n") + "\n",
       });
@@ -2085,6 +2212,7 @@ async function setName() {
 function decide(d) {
   const f = frame(sel);
   if (!f) return;
+  qTouch++;
   const j = jobOf(f.n);
   want[f.n] = d;
   if (j && d !== "confirmed" && stateOf(f) !== "done") {
@@ -2093,7 +2221,11 @@ function decide(d) {
   }
   if (started(f) && d === "pending")
     return st("frame " + f.n + " is " + stateOf(f) + ": its decision stays", 1);
-  if (d === "confirmed") failed.delete(f.n); // a retry: sent again
+  // a retry: sent again
+  if (d === "confirmed") {
+    failed.delete(f.n);
+    ledFailed.delete(f.n);
+  }
   dec[f.n] = d;
   saveReview();
   jobs();
@@ -2196,6 +2328,7 @@ function jobs() {
     if (r.cells[2].textContent !== s) r.cells[2].innerHTML = tag(s, s);
   }
   batInd();
+  wakeHold();
 }
 // the queue, said: this strip's frames still to come; Clear (shown with
 // a queued task) drops the queued tasks, box-wide, their frames to retry
@@ -2222,6 +2355,7 @@ function batInd() {
 const clearQ = () =>
   (bq = bq
     .then(async () => {
+      qTouch++;
       await api("/api/tasks?state=queued", { method: "DELETE" });
       for (const [id, j] of tk)
         if (j.state === "queued" && j.kind !== "preview") {
@@ -2235,7 +2369,7 @@ const clearQ = () =>
     .catch((e) => st(e.message, 1)));
 const ended = (s) => /^(done|failed|stopped)$/.test(s);
 // the open window task a frame is in: queued, running, waiting, or ended
-// with its end not handled here yet (its window landing)
+// with its end not handled here yet (its window's files being written)
 const jobOf = (n) =>
   [...tk.values()].find(
     (j) => !j.closed && j.kind !== "preview" && j.frames.includes(n),
@@ -2261,11 +2395,22 @@ let startT = 0,
 const wins = new Set();
 // the focus map (Sancho's focusmap.txt, specs 2026-11-14 and 2026-11-16):
 // read once per page; the engine's copy is kept in step with every line
-// this page PUTs. fmHolder: this strip's holder id (strip.focus, else the
-// browser's last pick); fmChecked: its peek is done
-const fm = { ok: 0, holders: [], warn: "" };
+// this page PUTs. fmHolder: this strip's holder type (strip.scan's
+// holder, "" while "auto"; holderSay); fmChecked: its peek is done
+// (strip.focus's record). fmDone: "holder bucket" checked this session (the strip open in
+// this page; a reload or another strip starts a new one): a peek window
+// in one of them scans at the stored offset, no crops; a check that fails
+// or is skipped marks none
+const fm = { ok: 0, warn: "" };
 let fmHolder = "",
   fmChecked = 0;
+const fmDone = new Set();
+const fmMark = (j) => j.bucket && fmDone.add(fmHolder + " " + j.bucket);
+const fmBuckets = () =>
+  [...fmDone]
+    .map((k) => k.split(" "))
+    .filter((k) => k[0] === fmHolder)
+    .map((k) => +k[1]);
 const ymd = () => {
   const d = new Date();
   return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
@@ -2283,7 +2428,10 @@ async function mapBoot() {
     await ft("focusmapLoad", "");
     fm.warn = "focus map unreadable (" + e.message + "): treated as empty";
   }
-  fm.holders = await ft("focusmapHolders");
+  // keys that are no holder type (an old holder id): kept, never used
+  const old = await ft("focusmapUnknown");
+  if (old.length)
+    fm.warn = "focus map: rows of " + old.join(", ") + " (not a holder type): kept, unused";
   fm.ok = 1;
   if (s && s.state === "missing" && !s.cells)
     fm.warn = "no focus map: first strips will sweep";
@@ -2303,76 +2451,6 @@ function fmSay(m) {
   const el = $("fmw"),
     old = el.textContent ? el.textContent.split("\n") : [];
   if (!old.includes(m)) el.textContent = old.concat(m).join("\n");
-}
-// the passive in-scan watch (spec 7): no extra moves; advisory, the
-// thresholds untuned (libft's FT_FOCUS_CHECK_T_REF / _T_NR). Each
-// landed window: its frames' band ratio (their median) against the
-// landed windows' median; the checked window also against its own
-// check crop at the same offset
-const T_REF = 0.8,
-  T_NR = 0.7,
-  bandOf = {},
-  refOf = {};
-const med = (a) => {
-  const s = a.slice().sort((x, y) => x - y),
-    h = s.length >> 1;
-  return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2;
-};
-async function watch(name, fs, raw, cal, mt, txt, faul) {
-  const rs = [];
-  for (const n of fs) {
-    const r = await ft("bandRatio", n);
-    if (r.ratio != null) rs.push(r.ratio);
-  }
-  if (rs.length) bandOf[name] = med(rs);
-  const j = [...tk.values()].find((x) => x.name === name),
-    px = +((/(^|\n)px=(\d+)/.exec(txt) || [])[2] || 0);
-  if (j && j.src === "check" && j.body && j.body.focus.crop && px) {
-    const c = j.body.focus.crop,
-      win = j.body.window,
-      k = 25400 / win.ppi,
-      y0 = Math.round((c.y - win.y) / k),
-      ny = Math.round(c.h / k),
-      at = j.sharp.find(([o]) => o === j.scan);
-    if (at && at[1] > 0) {
-      // only the region's lines go to the engine: a slice of its own,
-      // moved (a subarray would clone the whole window)
-      const region = raw.slice(y0 * px * 6, (y0 + ny) * px * 6),
-        r = await ft.t(
-          "regionSharp",
-          [region.buffer],
-          region,
-          cal,
-          mt,
-          faul,
-          Math.round((c.x - win.x) / k),
-          Math.round(c.w / k),
-          0,
-          ny,
-        );
-      if (r.sharp != null) refOf[name] = r.sharp / at[1];
-    }
-  }
-  watchSay();
-}
-function watchSay() {
-  const names = Object.keys(bandOf),
-    m = names.length >= 2 ? med(names.map((n) => bandOf[n])) : 0,
-    soft = names
-      .filter((n) => m > 0 && bandOf[n] < T_NR * m)
-      .map((n) => n + " (band ratio " + (bandOf[n] / m).toFixed(2) + " of the strip's median)")
-      .concat(
-        Object.keys(refOf)
-          .filter((n) => refOf[n] < T_REF)
-          .map((n) => n + " (" + refOf[n].toFixed(2) + " of its check crop)"),
-      );
-  $("fadv").textContent =
-    "focus watch (advisory, untuned): " +
-    names.length +
-    " window" +
-    (names.length === 1 ? "" : "s") +
-    " watched, " +
-    (soft.length ? "soft: " + soft.join("; ") : "none soft");
 }
 // the live edge check (spec 2026-11-16, rule 3): a share window's own
 // lines (its part 0, as they come) measured by the engine per 5 mm block
@@ -2395,7 +2473,7 @@ function edgeFollow(j, td) {
         if (!on) {
           const cal = e.p.cal();
           if (!cal) throw new Error("no calibration before the image");
-          if (fmHolder) await ft("focusmapUse", fmHolder, peekOn() ? 1 : 0, fmChecked);
+          if (fmHolder) await ft("focusmapUse", fmHolder);
           await ft("edgeBegin", j.bucket, cal, e.p.head, j.body.window.y / 1000, meta || null);
           on = 1;
         }
@@ -2436,15 +2514,12 @@ function edgeSay(j, r) {
   }
   if (r.blocks.some((b) => b.verdict === "out")) drawMarks();
 }
-// strip.focus: the holder, whether checked, and what the strip used
-// last (spec 9: offset, scale, source, when)
+// strip.focus: whether checked, and what the strip used last (spec 9:
+// offset, scale, source, when); the holder is strip.scan's
 const focusPut = (o) =>
   api(S("strip.focus"), {
     method: "PUT",
     body:
-      "holder = " +
-      fmHolder +
-      "\n" +
       (fmChecked ? "checked = 1\n" : "") +
       (o
         ? "offset = " +
@@ -2465,21 +2540,19 @@ const todoFrames = () =>
         dec[f.n] === "confirmed" &&
         !jobOf(f.n) &&
         !failed.has(f.n) &&
-        ((!landed.includes(f.n) && !unfetched.has(f.n)) || rescan.has(f.n)),
+        (!landed.includes(f.n) || rescan.has(f.n)),
     )
     .map((f) => f.n);
-// an archive strip's tasks are archive.js's (arcRun): no share window
-// from it (archive spec 5), whatever its frames' decisions
-const archived = () => info.type === "archive";
 // each decision starts the countdown again; at its end the confirmed
 // frames not in a task go to the queue. Not while this strip's preview is
 // open (its frames still coming): its end starts the countdown
 function maybeStart() {
-  if (!frames.length || !ctl() || archived()) return;
+  if (!frames.length || !ctl()) return;
   if (pvOpen()) return;
   const todo = todoFrames();
   if (!todo.length) return;
-  if (!scanPx) return st("no resolution for this strip (strip.scan)", 1);
+  const nopx = todo.find((n) => !pxOf(n));
+  if (nopx) return st("no resolution for frame " + nopx, 1);
   clearTimeout(startT);
   $("tt").textContent =
     ([...tk.values()].some((j) => !j.closed && j.kind !== "preview")
@@ -2506,11 +2579,11 @@ function cancelStart() {
 // frames -> the queue: one task per window of their plan not yet queued
 // or landed (by name); a rescan is planned apart (its own window). Each
 // window's focus from strip.focus (ft("tasks"), ft scan --job's rule):
-// while a window's crops are out (the peek switch on: a check, or the
+// while a window's crops are out (its frames peek: a check, or the
 // sweep of a holder never measured), the windows after it wait for its
-// answer (ft measured one window and carried the rest). One change to
-// the queue at a time (bq); a frame no longer confirmed when its turn
-// comes stays out
+// answer; once it passed, the rest of its holder + bucket take no crops
+// this session (fmDone). One change to the queue at a time (bq); a frame
+// no longer confirmed when its turn comes stays out
 const enqueue = (todo) =>
   (bq = bq
     .then(async () => {
@@ -2529,7 +2602,8 @@ async function planFor(ns) {
   sortFrames(); // as putJob: one size per frame, by position
   const r = await ft(
     "plan",
-    frames.map((f) => (ns.includes(f.n) ? scanPx : 0)),
+    frames.map((f) => (ns.includes(f.n) ? pxOf(f.n) : 0)),
+    frames.map((f) => peekOf(f.n)),
   );
   // the frames' engine plans the queue's tasks from it
   await ft.on(W, "planLoad", r.text);
@@ -2541,15 +2615,16 @@ async function planFor(ns) {
 // the windows of frames ns as tasks at the queue's tail; a full queue
 // (507) keeps the frames back until a task ends
 async function postPlan(ns, re) {
-  if (archived()) return;
   if (!fmHolder)
     return st(
-      "no holder id for this strip: pick it on the landing page (cannot plan)",
+      "pick the holder: " +
+        (info.holder_note || "the barcode named none") +
+        " (cannot plan)",
       1,
     );
-  await ft("focusmapUse", fmHolder, peekOn() ? 1 : 0, fmChecked);
+  await ft("focusmapUse", fmHolder);
   const ds = await planFor(ns),
-    ts = await ft("tasks", cur, "share");
+    ts = await ft("tasks", cur, fmBuckets());
   for (const t of ts) {
     if (sweeping()) return;
     const fr = framesOf(t.name);
@@ -2648,9 +2723,12 @@ const keysOf = (name) => {
   return (j && j.keys) || (kept(name) || {}).keys || null;
 };
 
-// a task's data stream retrying (stream.js): said with a Cancel. Cancel,
-// or every retry failing, stops the task as Stop does while the box
-// still has it queued, running or waiting, and says so
+// a task's data stream retrying (stream.js): said with a Cancel. Cancel
+// stops the task as Stop does while the box still has it queued, running
+// or waiting, and says so. Every retry failing stops nothing: the box
+// keeps the task and this browser its spool, so a reload goes on per
+// record (spec rule 6, S1); with no reader for 11 min the box fails the
+// task itself (SC_DATA_READER_TIMEOUT_MS) and done() takes it from there
 let dsTick = 0;
 const dsTask = (td) => [...tk.values()].find((j) => j.td === td) || null;
 function dsShow() {
@@ -2679,6 +2757,8 @@ SD.onretry = async (td) => {
   if (!j) return;
   const why = td.cancelled ? "data stream cancelled" : td.why;
   if (!/^(queued|running|waiting)$/.test(j.srv)) return st(what(j) + ": " + why, 1);
+  if (!td.cancelled)
+    return st(what(j) + ": " + why + ": the box keeps the task: reload to go on", 1);
   try {
     await api("/api/tasks/" + j.id, { method: "DELETE" });
     st(what(j) + ": " + why + ": the task is stopped", 1);
@@ -2689,30 +2769,22 @@ SD.onretry = async (td) => {
 // a task of this strip the box works on (or ended, still holding it):
 // its data pulled into this browser (stream.js), acked there; the box
 // keeps none. The preview feeds the live bar and the stream; a window
-// lands once its data came whole, or is said when its stream broke
+// feeds its frames' files (wrFollow)
 function pull(j) {
-  // an archive task has no data stream (Sancho writes its DNG); a task
-  // closed here is handled (a preview pulled again would replay its
-  // records into the stream: its frames detected twice)
-  if (j.td || j.closed || !ctl() || j.kind === "archive") return j.td;
+  // a task closed here is handled (a preview pulled again would replay
+  // its records into the stream: its frames detected twice)
+  if (j.td || j.closed || !ctl()) return j.td;
   const s = cur,
-    keep = j.kind === "preview" || j.kind === "share";
+    // a window's lines go to the writer from the spool, not kept (rule 6)
+    keep = j.kind === "preview";
   j.td = SD.open({ strip: s, name: j.name, id: j.id, live: 1, keep });
   if (j.kind === "preview") pvFollow(j.td);
   else if (WIN.test(j.name)) {
     const td = j.td;
     edgeFollow(j, td);
-    if (j.kind === "share") qsFollow(s, j.name, j.frames, td);
-    td.done.then((ok) => {
-      if (s !== cur) return;
-      if (ok) return land(j.name);
-      if (!td.lost) return;
-      // the box's stream broke: said, its frames wait (no rescan); a
-      // reload, or land, goes on from what came
-      for (const x of framesOf(j.name)) unfetched.add(x);
-      fe[j.name] = j.name + ": " + td.why;
-      fetchBad();
-    });
+    // its frames' files, written as the lines come (a stream lost:
+    // they fail, said there)
+    if (j.kind === "share") wrFollow(s, j.name, j.id, j.frames, td);
   }
   else if (!keep) j.td.done.then(() => SD.drop(j.td));
   return j.td;
@@ -2797,8 +2869,6 @@ const onQueue = (q) =>
               for (const n of x.frames)
                 if (!landed.includes(n) && dec[n] === "confirmed")
                   failed.add(n);
-            // the job ended (another device took over first): offered
-            if (x.reason === "job ended") resumeOffer();
             continue;
           }
         }
@@ -2814,16 +2884,10 @@ const onQueue = (q) =>
         // the preview stays running here until its last line is fed
         if (j.kind !== "preview" || !ended(x.state)) j.state = x.state;
         // its data into this browser while the box holds it (before its
-        // end is handled: a window lands once its data came)
+        // end is handled: its frames' files written as it comes)
         if (x.state !== "queued") pull(j);
-        if (/running|waiting/.test(x.state)) follow(j);
+        if (/running|waiting/.test(x.state) && !j.closed) follow(j);
         if (x.state === "waiting") answer(j);
-        // the job ended (another device took over first): its unfinished
-        // tasks, written once the scan in flight stopped, offered
-        if (x.reason === "job ended" && !j.resumeSeen) {
-          j.resumeSeen = 1;
-          resumeOffer();
-        }
         if (ended(x.state) && !j.closed && !j.ending) {
           j.ending = 1;
           done(j);
@@ -2914,6 +2978,39 @@ function busy(b) {
   $("stop").disabled = !b;
   $("again").hidden = true;
 }
+// Screen Wake Lock (one-scan-path rule 5): held while this strip has a
+// task queued, running or waiting here, as a video site holds it; a
+// sleeping device stops the scan. Lost when the tab hides: asked again
+// when it shows. No API or refused: said once, the scan goes on (plan
+// decisions 14, U18)
+let wakeLock = null,
+  wakeSaid = 0;
+async function wakeHold() {
+  const want =
+    ctl() &&
+    [...tk.values()].some((j) => !j.closed && /queued|running|waiting/.test(j.srv));
+  if (!want) {
+    if (wakeLock) wakeLock.release().catch(() => {});
+    wakeLock = null;
+    return;
+  }
+  if (wakeLock || document.visibilityState !== "visible") return;
+  // a placeholder while asked: one request at a time
+  wakeLock = { release: async () => {} };
+  try {
+    if (!("wakeLock" in navigator)) throw new Error("no Screen Wake Lock in this browser");
+    const l = await navigator.wakeLock.request("screen");
+    l.addEventListener("release", () => wakeLock === l && (wakeLock = null));
+    wakeLock = l;
+    // the scan ended while it was asked
+    wakeHold();
+  } catch (e) {
+    wakeLock = null;
+    if (!wakeSaid) fmSay("keep this device awake: a sleeping device stops the scan (" + (e.message || e) + ")");
+    wakeSaid = 1;
+  }
+}
+document.addEventListener("visibilitychange", wakeHold);
 const what = (j) =>
   j.kind === "preview"
     ? "preview"
@@ -2931,7 +3028,7 @@ function onLine(t, id) {
   }
   const w = t.split(" ");
   if (w[0] !== "progress") return;
-  // a window lands once its data came (pull)
+  // a window's files are the page's (pull)
   if (w[1] === "file") return;
   if (!j || cur !== j.strip && j.strip !== undefined) return;
   if (w[1] === "calibration") {
@@ -2943,7 +3040,9 @@ function onLine(t, id) {
     const [k, n] = w[2].split("/").map(Number);
     $("pb").style.width = ((k / n) * 100).toFixed(1) + "%";
     st(what(j) + " · line " + k + "/" + n);
-    if (j.kind === "preview" && ctl()) liveSize(n);
+    // the box's n counts the holder barcode's lead: only until the
+    // header's lines (the image's) came
+    if (j.kind === "preview" && ctl() && !(sv.p && sv.p.lines)) liveSize(n);
   } else if (w[1] === "focus") {
     const o = offsetsOf(j)[+w[2] - 1];
     st(
@@ -2954,33 +3053,10 @@ function onLine(t, id) {
     );
   }
 }
-let landQ = Promise.resolve();
-const land = (n) =>
-  (landQ = landQ
-    .then(async () => {
-      wins.add(n);
-      const before = landed.slice(),
-        was = new Set(rescan);
-      await cut(n);
-      const nw = landed.filter(
-        (x) => !before.includes(x) || (was.has(x) && !rescan.has(x)),
-      );
-      for (const x of nw) scanning.delete(x);
-      await reprint();
-      drawMarks();
-      jobs();
-      // the selected frame has its window now: display replaces the
-      // preview's print; its controls stay, its state and write button move
-      if (nw.includes(sel)) {
-        stateCtrls(sel);
-        redraw();
-      }
-    })
-    .catch((e) => st(e.message, 1)));
-// a task's end, once its window landed: its frames that did not land
-// (and were not only left unfetched) are to retry. A preview: its
-// streamed frames sealed (else the strip from its files); strip.job, if
-// held back while the preview ran, written now
+// a task's end, once its window's writer is through: its frames not
+// written are to retry. A preview: its streamed frames sealed (else the
+// strip from its files); strip.job, if held back while the preview ran,
+// written now
 async function done(j) {
   const s = cur,
     mine = task === j;
@@ -2990,14 +3066,20 @@ async function done(j) {
     st(what(j) + ": " + (j.reason || "failed") + "; see the log", 1);
   else if (mine && j.srv === "done" && j.kind !== "preview")
     st(what(j) + ": scanned");
-  // its data to its end first (a window lands then: pull); a task that
-  // did not end done: its pull let go (its file stays)
+  // its data to its end first; a task that did not end done: its pull
+  // let go (its file stays)
   if (j.td && j.kind !== "preview") {
     if (j.srv === "done") await j.td.done;
     else if (j.td.state !== "done") SD.drop(j.td);
   }
-  await landQ;
+  // its writer through its frames (the folder may lag the scan: the
+  // spool's backlog)
+  if (wrFin.has(j.name + "@" + j.id)) await wrFin.get(j.name + "@" + j.id);
+  // a short scan: its frames aborted (wrFail), its spool gone (S4)
+  if (j.td && j.kind !== "preview" && j.srv !== "done" && !spoolKeep)
+    SD.remove(s, j.name);
   if (s !== cur) return;
+  if (j.srv === "done" && WIN.test(j.name)) wins.add(j.name);
   if (j.kind === "preview") {
     await previewDone(j.srv === "done", j);
     maybeStart();
@@ -3007,17 +3089,16 @@ async function done(j) {
   j.state = j.srv;
   for (const n of j.frames) {
     scanning.delete(n);
-    if (
-      (!landed.includes(n) || rescan.has(n)) &&
-      !unfetched.has(n) &&
-      dec[n] === "confirmed"
-    )
+    if ((!landed.includes(n) || rescan.has(n)) && dec[n] === "confirmed")
       failed.add(n);
   }
   if (jobDirty) await putJob();
   drawMarks();
   jobs();
-  maybeStart();
+  // the job ended by a take-over (this page's): its frames not written
+  // go on from here (the ledger, plan decision U13)
+  if (j.reason === "job ended") await recoverQueue(s);
+  else maybeStart();
 }
 
 // a sweep task waiting (spec: the page answers it): its new crops
@@ -3075,9 +3156,11 @@ async function answer(j) {
         // Sancho holds the line before the window can end the job
         // (decision 14) (a map that refuses it still lets the window
         // scan at its peak)
+        let stored = 0;
         if (j.bucket)
           try {
             await mapPut(await ft("focusmapOffset", j.bucket, d.offset, ymd()));
+            stored = 1;
           } catch (e) {
             fmSay(
               what(j) + ": focus map: " + e.message + ": the offset not updated",
@@ -3086,6 +3169,7 @@ async function answer(j) {
         await api(P, { method: "PUT", body: JSON.stringify({ offset: d.offset }) });
         j.answered = 1;
         fmChecked = 1;
+        if (stored) fmMark(j);
         const h = j.dof ? Math.round(j.dof / 2) : 0;
         fzAt = [d.offset, "", h];
         plot();
@@ -3216,6 +3300,7 @@ async function checkAnswer(j, P, win) {
     await api(P, { method: "PUT", body: JSON.stringify({ offset: j.scan }) });
     j.answered = 1;
     fmChecked = 1;
+    fmMark(j);
     keep(j);
     st(what(j) + " · focus " + (j.scan > 0 ? "+" : "") + j.scan + " (peek, checked)");
     await focusPut({ offset: j.scan, scale: win.ppi * win.bin, source: "check" });
@@ -3266,49 +3351,6 @@ const stats = (j, t) =>
     method: "PUT",
     body: JSON.stringify({ stats: t }),
   }).catch((e) => st("ledger: " + e.message, 1));
-
-// an ended job's tasks (strip.resume, the box's): offered while the
-// strip is open; Restart sends them again as they were, then deletes the
-// file (the page's to delete)
-async function resumeOffer() {
-  const t = (await get(S("strip.resume"))) || "",
-    ls_ = t.split("\n").filter((l) => l);
-  $("rsm").hidden = !ls_.length;
-  $("rsm").textContent = "Restart from failed (" + ls_.length + ")";
-  $("rsm").onclick = () =>
-    (bq = bq
-      .then(async () => {
-        $("rsm").hidden = true;
-        for (const l of ls_) {
-          const b = JSON.parse(l),
-            o = await redo(cur, b.name).then(() => post("/api/tasks", b)),
-            j = {
-              id: o.id,
-              kind: b.kind,
-              op: b.kind === "preview" ? "preview" : "scan",
-              name: b.name,
-              state: "queued",
-              srv: "queued",
-              frames: b.frames || [],
-              body: b,
-              keys: null,
-              sharp: [],
-              more: [],
-            };
-          own(j);
-          for (const n of j.frames) failed.delete(n);
-          if (b.kind === "preview") {
-            liveReset();
-            await streamStart();
-          }
-        }
-        await api(S("strip.resume"), { method: "DELETE" });
-        st("restarted " + ls_.length + " task" + (ls_.length > 1 ? "s" : ""));
-        jobs();
-        drawMarks();
-      })
-      .catch((e) => st("restart: " + e.message, 1)));
-}
 
 // focus: the crops' sharpness against their offsets and the offset
 // taken; a window's peak shaded +-DOF95/2 (its frames' dof, ftw_dof95):
@@ -3370,9 +3412,9 @@ function plot() {
   }
 }
 
-// the share output folder (File System Access; output spec 2 as changed
-// 2026-11-15): the JPEG and its .jpg.txt go into a folder the user picks
-// once, remembered in IndexedDB, permission asked again per session.
+// the output folder (File System Access; one-scan-path rule 7): each
+// frame's files go into a folder the user picks once (card C), remembered
+// in IndexedDB, permission asked again per session.
 // There is no download and no fallback: a missing API, a refusal or a
 // write error is said and returns.
 const FOLDER_DB = "scans", FOLDER_STORE = "folders", FOLDER_KEY = "share";
@@ -3401,16 +3443,15 @@ function folderPut(h) {
   }));
 }
 const BROWSER_FOLDER =
-  "this browser cannot write to a folder: Firefox and iOS have no folder write API — use a connection, or Chrome, Edge, or Chrome on Android";
+  "this browser cannot write to a folder: Firefox and iOS have no folder write API — use Chrome, Edge, or Chrome on Android";
 async function outputFolder() {
   if (typeof showDirectoryPicker !== "function") throw new Error(BROWSER_FOLDER);
   let dir = null;
   try { dir = await folderGet(); } catch (e) {}
   // the picker lives in Output (outQuickPick); a write never opens one
   if (!dir) throw new Error("output folder: choose it again in Output");
-  let p = await dir.queryPermission({ mode: "readwrite" });
-  if (p !== "granted") p = await dir.requestPermission({ mode: "readwrite" });
-  if (p !== "granted") throw new Error("output folder: permission denied");
+  // asked again with a click (folderReady)
+  await folderReady();
   return dir;
 }
 async function outputFolderName() {
@@ -3438,14 +3479,6 @@ async function folderHas(dir, name) {
     throw e;
   }
 }
-async function folderName(dir, base) {
-  for (let i = 1; i <= 999; i++) {
-    const name = i === 1 ? base : base + "_" + i;
-    if (!(await folderHas(dir, name + ".jpg")) &&
-        !(await folderHas(dir, name + ".jpg.txt"))) return name;
-  }
-  throw new Error("output folder: too many " + base + " files");
-}
 // create:true makes the (empty) file before any byte is written: a
 // failed or revoked write aborts and its caller removes what it made
 async function folderWrite(dir, name, blob, made) {
@@ -3463,227 +3496,126 @@ async function folderWrite(dir, name, blob, made) {
     throw new Error("output folder: " + name + ": " + (e.message || e.name));
   }
 }
-// the .jpg and its .jpg.txt are one unit: either both stay or neither
-async function writeFrame(dir, base, r) {
-  const name = await folderName(dir, base), made = [];
-  try {
-    await folderWrite(dir, name + ".jpg",
-      new Blob([r.jpg], { type: "image/jpeg" }), made);
-    await folderWrite(dir, name + ".jpg.txt",
-      new Blob([r.text], { type: "text/plain" }), made);
-  } catch (e) {
-    for (const f of made) {
-      try { await dir.removeEntry(f); } catch (e2) {}
-    }
-    throw e;
-  }
-  return name;
+// ------------------------------------------- each frame's files, live
+// One scan path (spec 2026-11-17): a window's frames are written into
+// the output folder while it scans: <strip>/NN.dng always (the raw
+// negative), NN.jpg and NN.jpg.txt when the strip's JPEG box is on
+// (strip.scan jpeg = yes; the same box, so the same pixel size). At the
+// window's first image lines each frame not yet written gets its free
+// name (NN, else NN_2 ...: all its files one name) and its files opened
+// (createWritable: Chrome stages the bytes and renames on close), with
+// an engine handle per file on the strip lane (WS: the JPEG needs the
+// streamed preview's balance). The window's lines are not kept here
+// (rule 6): the worker's spool (stream.js) hands them over in blocks of
+// tab memory (SD.feed), oldest first; one drain on the chain feeds them,
+// QS_FEED bytes at a time, to every open handle at once (feed), the
+// bytes out in order, and returns each block once its bytes are in the
+// writables (SD.ret). The worker acks each record once in its spool: a
+// folder slower than the stream only grows the backlog, and only a
+// backlog at its cap holds the acks (the scanner waits, said). A file's
+// last row: it is closed and its outcome goes to the ledger. A scan that
+// ends short, a Stop, a failure: the frame's open files aborted and
+// removed, nothing left (rule 9), failed in the ledger. The ledger's
+// file lines say which frames a task wrote (ledDone): a reload skips
+// those and starts the rest again from the window's first line (the
+// records replayed from the spool). A task's own: a later task of the
+// same frames (a rescan) writes anew.
+// the windows being written, by name@task; each frame's last word (#qsw)
+const wrOn = new Map(),
+  wrSaid = new Map();
+function wrSay(n, m, bad) {
+  wrSaid.set(n, [m, bad]);
+  wrShow();
 }
-// the Write button's destination (Output's quick choice), for its title
-function dlWhere() {
-  const c = quickConnId() ? quickConn() : null;
-  return "write the frame's .jpg and .jpg.txt to " +
-    (c ? c.name : ss("oq") === "folder" ? "the output folder"
-      : "the destination chosen in Output");
-}
-// a connection (decision 16): each file relayed through Sancho in
-// segments of at most HTTP_BODY_MAX, the first picking the free name
-// (_2, ...) the later ones reuse; a failed segment retried after each
-// wait (stream.js's SD_RETRY_MS; UP_RETRY: the tests' shorter ones)
-// with Cancel. The route answers 502 for the target's failure (fatal:
-// 401, 403, 507, no retry) and 409 "busy" while the archive's upload
-// holds the connection (retried the same way); any other refusal is
-// final. Once an answer is lost (no reply) the retries carry again=1:
-// Sancho keeps no state, so it takes a file already holding exactly
-// that segment as the lost write (no _2 orphan, no 409 over the
-// .jpg.txt itself). UP_SEG: the tests' smaller segments too. resume=tus
-// (decision 18): the first answer (a 502 too, once made) gives the
-// upload URL (up.url), which the later requests and the retries carry.
-const NO_PARTIAL = "file too large for this connection: it lacks partial PUT";
-let UP_SEG = 256 * 1024,
-  UP_RETRY = null;
-// the wait before a retry, said with a countdown; false on Cancel
-function upWait(ms, said) {
-  return new Promise((y) => {
-    const b = $("dlc"),
-      t0 = Date.now();
-    const tick = () => {
-      const left = Math.max(0, Math.ceil((t0 + ms - Date.now()) / 1000));
-      st(said + (left ? " in " + left + " s" : " now"), 1);
-    };
-    const done = (ok) => {
-      clearInterval(iv);
-      clearTimeout(to);
-      b.hidden = true;
-      b.onclick = null;
-      y(ok);
-    };
-    const iv = setInterval(tick, 1000),
-      to = setTimeout(() => done(true), ms);
-    b.hidden = false;
-    b.onclick = () => done(false);
-    tick();
-  });
-}
-async function upSegment(c, q, body, name, up) {
-  const waits = UP_RETRY || SD_RETRY_MS;
-  let again = "";
-  for (let n = 0; ; n++) {
-    let r = null,
-      j = {};
-    const u = up && up.url ? "&upload=" + encodeURIComponent(up.url) : "";
-    try {
-      r = await fetch("/api/connections/" + encodeURIComponent(c.id) +
-        "/upload" + q + u + again, { method: "POST", headers: H(), body });
-      j = await r.json().catch(() => ({}));
-    } catch (e) {}
-    if (up && j.upload) up.url = j.upload;
-    if (r && r.ok) return j;
-    if (!r) again = "&again=1";
-    const busy = r && r.status === 409 && j.error === "busy";
-    const why = !r ? "the scanner did not answer"
-      : busy ? "waiting for the archive upload"
-      : j.error || r.status + " " + r.statusText;
-    if (r && !busy && (r.status !== 502 || j.fatal))
-      throw new Error(c.name + ": " + why);
-    if (n >= waits.length)
-      throw new Error(c.name + ": " + name + ": " + why + ": every retry failed");
-    const said = c.name + ": " + name + ": " + why + ": retry " + (n + 1) +
-      "/" + waits.length;
-    if (!(await upWait(waits[n], said)))
-      throw new Error(c.name + ": " + name + ": upload cancelled");
-  }
-}
-// one file; its final name
-async function connPut(c, name, bytes, exact) {
-  let at = 0;
-  const up = { url: "" };
-  do {
-    const q = "?name=" + encodeURIComponent(name) + "&size=" + bytes.length +
-      "&offset=" + at + (exact ? "&exact=1" : "");
-    st("writing " + name + " to " + c.name + " (" +
-      Math.round(100 * at / bytes.length) + " %) …");
-    const j = await upSegment(c, q, bytes.subarray(at, at + UP_SEG), name, up);
-    name = j.name;
-    at = j.offset;
-  } while (at < bytes.length);
-  return name;
-}
-// the .jpg, then its .jpg.txt under the .jpg's final name exactly. The
-// route cannot delete, so a .txt failing after its .jpg landed is said
-// with the .jpg left there, never as nothing written
-async function connWrite(c, base, r) {
-  const jpg = new Uint8Array(r.jpg),
-    txt = new TextEncoder().encode(r.text);
-  if (c.resume === "none" && Math.max(jpg.length, txt.length) > UP_SEG)
-    throw new Error(c.name + ": " + NO_PARTIAL);
-  const name = await connPut(c, base + ".jpg", jpg, false),
-    stem = name.replace(/\.jpg$/, "");
-  try {
-    await connPut(c, stem + ".jpg.txt", txt, true);
-  } catch (e) {
-    throw new Error(e.message + " — " + name + " was written without its " +
-      ".jpg.txt and stays on " + c.name + " (the scanner cannot delete " +
-      "there): remove it by hand or write again");
-  }
-  return stem;
-}
-// ------------------------------------------- the quick scan's live JPEGs
-// Decision 17 (output spec 2026-11-14): a quick-scan window's frames are
-// written at the session's destination while the window scans; no Write
-// press. At the window's first image lines each frame not yet written
-// gets its free name and its file opened (a folder: createWritable,
-// Chrome stages the bytes beside the file and renames on close; a
-// connection: the upload route, the header first, then segments of
-// UP_SEG with size= on the last; resume=tus: the bytes kept and sent at
-// the frame's last row) and an engine handle on the strip lane
-// (WS: it holds the streamed preview, the strip's balance). Every window
-// line then goes to every open handle, their bytes out in order. A
-// frame's last row: its end bytes, the file closed, its .jpg.txt beside
-// it. Stop or a failure: a folder's file aborted and removed; a
-// connection's partial file stays (Sancho cannot delete there), said by
-// name. Per tab (qs:<strip>:<window>) each frame's name and whether it
-// is done: a reload skips the frames written and starts the rest again
-// from the window's first line (the records replayed from OPFS) under a
-// new free name. The review's Write stays the full pipeline (_2).
-const qsKey = (s, name) => "qs:" + s + ":" + name;
-function qsGet(s, name) {
-  try {
-    return JSON.parse(ss(qsKey(s, name)) || "{}") || {};
-  } catch (e) {
-    return {};
-  }
-}
-function qsPut(q) {
-  const o = qsGet(q.s, q.name);
-  for (const f of q.fs)
-    o[f.n] = { name: f.sink ? f.sink.name : "", done: f.done, dead: f.dead ? 1 : 0 };
-  ss(qsKey(q.s, q.name), JSON.stringify(o));
-}
-// the windows being written, by name; each frame's last word (#qsw)
-const qsOn = new Map(),
-  qsSaid = new Map();
-function qsSay(f, m, bad) {
-  qsSaid.set(f.n, [m, bad]);
+// the frames' words, then each writing window's spool backlog (MB, and
+// seconds at the folder's rate so far); a full spool: the scanner waits
+function wrShow() {
   const el = $("qsw");
   if (!el) return;
-  const all = [...qsSaid.values()];
+  const all = [...wrSaid.values()];
+  for (const q of wrOn.values()) {
+    const sp = q.td.spool;
+    if (!sp || (!sp.b && !sp.full)) continue;
+    const secs = q.t0 && q.wb ? sp.b / (q.wb / Math.max(1, Date.now() - q.t0)) / 1000 : 0;
+    all.push([
+      q.name + ": spool " + Math.round(sp.b / 1048576) + " MB" +
+        (secs ? ", " + Math.ceil(secs) + " s to the folder" : "") +
+        (sp.full ? ": spool full, the scanner waits on the folder" : ""),
+      0,
+    ]);
+  }
   el.textContent = all.map((x) => x[0]).join(" · ");
   el.classList.toggle("err", all.some((x) => x[1]));
 }
-// the quick scan's destination this session: {dir} or {c}
-async function qsDest() {
-  if (quickConnId()) {
-    if (!quickConn() && typeof outRefresh === "function") await outRefresh();
-    const c = quickConn();
-    if (!connOk(c)) throw new Error("connection: choose a tested one in Output");
-    if (c.resume === "none") throw new Error(c.name + ": " + QS_NO_PARTIAL);
-    return { c };
-  }
+SD.onspool = wrShow;
+// the strip's own folder in the output folder (<strip>/NN.dng), made
+// when missing; the folder is card C's, this session's
+async function stripDir(s) {
   if (typeof showDirectoryPicker !== "function") throw new Error(BROWSER_FOLDER);
-  if (ss("oq") !== "folder") throw new Error("no quick-scan output chosen in Output");
-  return { dir: await outputFolder() };
+  if (ss("oq") !== "folder") throw new Error("no output folder chosen (card C)");
+  const dir = await outputFolder();
+  try {
+    return await dir.getDirectoryHandle(s, { create: true });
+  } catch (e) {
+    throw new Error("output folder: " + s + ": " + (e.message || e.name));
+  }
 }
-const QS_NO_PARTIAL = "this connection can't take partial uploads; choose another";
-// a frame's .jpg in the folder: {name, where, put, close, abort}
-async function folderSink(dir, base) {
-  const name = await folderName(dir, base),
-    file = name + ".jpg",
-    said = (e) => new Error("output folder: " + file + ": " + (e.message || e.name));
-  let w = null;
+// a frame's free base name in dir: NN, else NN_2, NN_3 ... free for
+// every extension the frame writes (its files keep one name)
+async function frameBase(dir, n, exts) {
+  for (let i = 1; i <= 999; i++) {
+    const b = NN(n) + (i === 1 ? "" : "_" + i);
+    await emptyGone(dir, b, exts);
+    let taken = false;
+    for (const x of exts) if (await folderHas(dir, b + x)) taken = true;
+    if (!taken) return b;
+  }
+  throw new Error("output folder: too many " + NN(n) + " files");
+}
+// a reload's leftovers: the old page's empty entries of base (a file
+// written is never empty)
+async function emptyGone(dir, base, exts) {
+  for (const x of exts)
+    try {
+      const g = await (await dir.getFileHandle(base + x)).getFile();
+      if (!g.size) await dir.removeEntry(base + x);
+    } catch (e) {}
+}
+// one file in dir being written: {file, bytes, put, close, abort}; its
+// entry made at once (create), its bytes staged until close; abort
+// drops them and removes the entry: nothing left
+async function fileSink(dir, file) {
+  const refused = (e) => new Error("output folder: " + file + ": " + (e.message || e.name));
+  let w = null,
+    bytes = 0;
   try {
     const fh = await dir.getFileHandle(file, { create: true });
     w = await fh.createWritable();
   } catch (e) {
     await dir.removeEntry(file).catch(() => {});
-    throw said(e);
+    throw refused(e);
   }
   return {
-    name,
-    where: dir.name,
+    file,
+    get bytes() {
+      return bytes;
+    },
     async put(b) {
       try {
         await w.write(b);
+        bytes += b.length;
       } catch (e) {
-        throw said(e);
+        throw refused(e);
       }
     },
-    async close(text) {
+    async close() {
       try {
         await w.close();
       } catch (e) {
-        throw said(e);
+        throw refused(e);
       }
       w = null;
-      const made = [];
-      try {
-        await folderWrite(dir, name + ".jpg.txt", new Blob([text], { type: "text/plain" }), made);
-      } catch (e) {
-        for (const f of made) await dir.removeEntry(f).catch(() => {});
-        throw new Error(e.message + " — " + file + " is written without it");
-      }
     },
-    // no file left: the staged bytes dropped, the entry removed
     async abort() {
       if (w) await w.abort().catch(() => {});
       w = null;
@@ -3691,91 +3623,97 @@ async function folderSink(dir, base) {
     },
   };
 }
-// a frame's .jpg on a connection, its header sent at once (the free name
-// comes back with it); later bytes held to UP_SEG, the last segment with
-// size=. The route cannot delete: an aborted file stays
-async function connSink(c, base, head) {
-  let file = base + ".jpg",
-    at = 0,
-    held = new Uint8Array(0);
-  const send = async (body, last) => {
-    const q = "?name=" + encodeURIComponent(file) + "&offset=" + at +
-      (last ? "&size=" + (at + body.length) : "");
-    const j = await upSegment(c, q, body, file);
-    file = j.name;
-    at = j.offset;
-  };
-  await send(head, 0);
+// the DNG's ImageDescription (plan decision U4) and DateTime (local)
+function dngText(s, n, kv) {
+  const d = new Date(),
+    p = (x) => String(x).padStart(2, "0");
   return {
-    get name() {
-      return file.replace(/\.jpg$/, "");
-    },
-    where: c.name,
-    partial: 1,
-    async put(b) {
-      const g = new Uint8Array(held.length + b.length);
-      g.set(held);
-      g.set(b, held.length);
-      held = g;
-      // at least a byte kept back: the last segment carries the size
-      while (held.length > UP_SEG) {
-        await send(held.subarray(0, UP_SEG), 0);
-        held = held.slice(UP_SEG);
-      }
-    },
-    async close(text) {
-      await send(held, 1);
-      held = new Uint8Array(0);
-      const stem = file.replace(/\.jpg$/, "");
-      try {
-        await connPut(c, stem + ".jpg.txt", new TextEncoder().encode(text), true);
-      } catch (e) {
-        throw new Error(e.message + " — " + file + " is written without it");
-      }
-    },
-    async abort() {},
+    description:
+      "holder=" + (info.holder || "") +
+      " ppi=" + (kv.ppi || "") + " bin=" + (kv.bin || "") + " strip=" + s +
+      " emulsion=" + (info.emulsion || "") + " frame=" + n,
+    date:
+      d.getFullYear() + ":" + p(d.getMonth() + 1) + ":" + p(d.getDate()) + " " +
+      p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()),
   };
 }
-// resume=tus (decision 18): the upload is created with its size, so the
-// frame's compressed bytes are kept as encoded (a few MB, never the raw
-// lines) and sent at its last row, during the scan; then its .jpg.txt.
-// Nothing is there before: an abort leaves no file
-function tusSink(c, base) {
-  let file = base + ".jpg",
-    sent = 0;
-  const held = [];
-  return {
-    get name() {
-      return file.replace(/\.jpg$/, "");
-    },
-    where: c.name,
-    get partial() {
-      return sent;
-    },
-    async put(b) {
-      held.push(b.slice());
-    },
-    async close(text) {
-      const n = held.reduce((k, b) => k + b.length, 0),
-        jpg = new Uint8Array(n);
-      let at = 0;
-      for (const b of held.splice(0)) {
-        jpg.set(b, at);
-        at += b.length;
-      }
-      sent = 1;
-      file = await connPut(c, file, jpg, false);
-      const stem = file.replace(/\.jpg$/, "");
-      try {
-        await connPut(c, stem + ".jpg.txt", new TextEncoder().encode(text), true);
-      } catch (e) {
-        throw new Error(e.message + " — " + file + " is written without it");
-      }
-    },
-    async abort() {
-      held.length = 0;
-    },
-  };
+// the strip's JPEG box (strip.scan, as created; plan decision U5)
+const jpegOn = () => info.jpeg === "yes";
+const errText = (e) => (e && e.message) || String(e);
+// a file's outcome to the ledger (Sancho keeps the line; the reason in
+// printable ASCII): said when the report fails, never in the scan's way
+function wrReport(q, f, file, result, bytes, why) {
+  post("/api/ledger/files", {
+    task: q.id,
+    strip: q.s,
+    frame: f.n,
+    file: q.s + "/" + file,
+    result,
+    bytes,
+    reason: String(why || "").replace(/[^\x20-\x7e]/g, "?").slice(0, 200),
+  }).catch((e) => fmSay("ledger: " + file + ": " + e.message));
+}
+// the ledger's file lines (Sancho's ledger.txt; one-scan-path plan
+// decision 12): per task, the frames whose DNG it wrote (ledDone); the
+// strip's written frames, the latest DNG line of a frame winning. A
+// frame whose latest DNG line is failed waits on retry while still
+// confirmed (failed,
+// ledFailed: recoverQueue does not queue it); one with no line (a scan
+// cut off) is queued again
+const ledDone = new Map(),
+  ledFailed = new Set();
+const LED_FILE =
+  /^file task=(\d+) time=\d+ strip=(\S+) frame=(\d+) file=\S+\.dng result=(\w+)/gm;
+function ledgerDone(id, n) {
+  if (!ledDone.has(id)) ledDone.set(id, new Set());
+  ledDone.get(id).add(n);
+}
+async function ledgerRead(s, t) {
+  const last = {};
+  ledDone.clear();
+  ledFailed.clear();
+  for (const m of (t || "").matchAll(LED_FILE)) {
+    if (m[2] !== s) continue;
+    last[+m[3]] = m[4];
+    if (m[4] === "written") ledgerDone(+m[1], +m[3]);
+  }
+  for (const n in last)
+    if (last[n] === "failed") {
+      ledFailed.add(+n);
+      failed.add(+n);
+    }
+  return Object.keys(last)
+    .filter((n) => last[n] === "written")
+    .map(Number)
+    .sort((a, b) => a - b);
+}
+// the folder's write permission is per session (plan decision U21):
+// after a reload nothing is written, queued or scanned for a strip's
+// work left until the user's click on "Allow the folder and go on" (the
+// spool holds a running window meanwhile). No folder or no API: the
+// writer says so itself
+let folderAsk = null;
+async function folderReady() {
+  let dir = null;
+  try {
+    dir = await folderGet();
+  } catch (e) {}
+  if (!dir || (await dir.queryPermission({ mode: "readwrite" })) === "granted") return;
+  if (!folderAsk)
+    folderAsk = new Promise((y) => {
+      const b = $("alw");
+      b.hidden = false;
+      st("the output folder needs your permission again before the scan goes on", 1);
+      b.onclick = async () => {
+        const p = await dir.requestPermission({ mode: "readwrite" }).catch(() => "denied");
+        if (p !== "granted") return st("output folder: permission denied", 1);
+        b.hidden = true;
+        folderAsk = null;
+        st("");
+        y();
+      };
+    });
+  return folderAsk;
 }
 // the strip lane holds the streamed preview (live, or replayed by load);
 // a preview this browser does not hold never comes
@@ -3786,228 +3724,287 @@ async function pvReady(s) {
   }
   if (s !== cur) throw new Error("another strip opened");
 }
-// a window's data followed into its frames' files (frs: its frames).
-// The window's lines are kept whole in its part (p.raw, keep: true), so
-// a write behind them (a connection's segment in its retry waits, a slow
-// disk) holds no copies: the stream's lines only move q.got; one drain
-// on the chain feeds what came, QS_FEED bytes at a time, one frame's
-// MCU row band in the engine and the segment not yet answered on the
-// way out. The data stream is not paused by it: the worker writes and
-// acks each record to OPFS on its own, so Sancho's ring and its
-// no-reader timeout never wait on a write here
+// a window's data followed into its frames' files (frs: its frames), fed
+// from the spool's blocks (see above)
 const QS_FEED = 1 << 20;
-function qsFollow(s, name, frs, td) {
-  if (qsOn.has(name) || !ctl()) return;
-  const was = qsGet(s, name),
-    // written, or given up (said): not again; one begun: from its start
-    todo = frs.filter((n) => !(was[n] && (was[n].done || was[n].dead)));
+// a window's writer done with its frames: name@task -> a promise of 1 once
+// each frame it opened is closed (written or failed). spoolKeep: the
+// tests' (record checks): no spool removed
+const wrFin = new Map();
+let spoolKeep = 0;
+function wrFollow(s, name, id, frs, td) {
+  const k = name + "@" + id;
+  if (wrOn.has(k) || !ctl()) return;
+  // written by this task (the ledger): not again; one begun: from its start
+  const was = ledDone.get(id) || new Set(),
+    todo = frs.filter((n) => !was.has(n));
   if (!todo.length) return;
-  const q = { s, name, fs: [], dead: 0, begun: 0, chain: Promise.resolve(),
-              p: null, got: 0, fed: 0, draining: 0, halt: 0, jobs: 0 };
-  qsOn.set(name, q);
+  const q = { s, name, id, k, td, p: null, dir: null, fs: [], dead: 0, begun: 0, chain: Promise.resolve(),
+              blks: [], at: 0, last: 0, ended: 0, draining: 0, halt: 0,
+              wb: 0, t0: 0, fin: null, n: todo.length, todo, short: 0 };
+  wrFin.set(k, new Promise((y) => (q.fin = y)));
+  wrOn.set(k, q);
   const run = (f) => {
-    q.jobs++;
     q.chain = q.chain
       .then(() => (q.dead ? null : f()))
-      .catch((e) => qsFail(q, e.message || String(e)))
-      .finally(() => q.jobs--);
+      .catch((e) => wrFail(q, errText(e)));
   };
   const drain = async () => {
     try {
-      if (!q.begun) await qsBegin(q, q.p, todo, was);
-      while (!q.dead && !q.halt && q.fed < q.got) {
+      // the window's part, held here: a drop (SD.drop) empties td.parts
+      // before its failure reaches this writer
+      if (!q.p) q.p = td.parts[0];
+      if (q.blks.length && !q.begun) await wrBegin(q, q.p, todo);
+      if (!q.t0) q.t0 = Date.now();
+      while (!q.dead && !q.halt && q.blks.length) {
         const p = q.p,
-          n = Math.min(q.got - q.fed, Math.max(1, Math.floor(QS_FEED / p.len)));
-        // a copy: the whole raw would go with a view
-        const b = p.raw.slice(q.fed * p.len, (q.fed + n) * p.len);
-        q.fed += n;
-        await qsFeed(q, b);
+          b = q.blks[0],
+          // a copy: the whole block would go with a view
+          c = b.slice(q.at, q.at + Math.max(1, Math.floor(QS_FEED / p.len)) * p.len);
+        q.at += c.length;
+        await wrFeed(q, c);
+        q.wb += c.length;
+        if (q.at < b.length) continue;
+        q.blks.shift();
+        q.at = 0;
+        SD.ret(td, b.length);
       }
+      // the data's end and its last block fed: the frames close
+      if (q.ended && q.last && !q.blks.length && !q.dead && !q.halt) await wrEnd(q);
     } finally {
       q.draining = 0;
     }
   };
+  const kick = () => {
+    if (q.draining) return;
+    q.draining = 1;
+    run(drain);
+  };
   td.on((e) => {
     if (e.p && e.p.crop) return;
-    if (e.ev === "lines") {
-      q.p = e.p;
-      q.got += e.n;
-      if (q.draining) return;
-      q.draining = 1;
-      run(drain);
-    } else if (e.ev === "end") run(() => qsEnd(q));
-    else if (e.ev === "fail") {
+    if (e.ev === "blk") {
+      q.blks.push(e.b);
+      kick();
+    } else if (e.ev === "blkEnd") {
+      q.last = 1;
+      kick();
+    } else if (e.ev === "end") {
+      q.ended = 1;
+      kick();
+    } else if (e.ev === "fail") {
       const m = e.m;
+      q.short = m !== "closed";
       // the lines behind not fed: the frames go at once
       q.halt = 1;
-      q.chain = q.chain.then(() => qsFail(q, m === "closed" ? "stopped" : m));
+      q.blks = [];
+      q.chain = q.chain.then(() => wrFail(q, m === "closed" ? "stopped" : m));
     }
   });
+  SD.feed(td, 1);
 }
-// a strip switch (qsFail) while a frame opens: its handle and file let
-// go here, the frame said dropped there
-async function qsGone(q, f) {
+// a strip switch (wrFail) while a frame opens: its handles and files
+// let go here, the frame said dropped there
+async function wrGone(q, f) {
   if (!q.dead) return 0;
-  if (f.h) await wpost(WS, "jpegAbort", [], [f.h]).catch(() => {});
-  f.h = 0;
-  if (f.sink) await f.sink.abort();
+  await wrLetGo(f);
   return 1;
 }
-async function qsBegin(q, p, todo, was) {
+// a frame's handles aborted and its files removed (nothing left)
+async function wrLetGo(f) {
+  for (const [x, op] of [[f.dng, "dngAbort"], [f.jpg, "jpegAbort"]]) {
+    if (!x) continue;
+    if (x.h) await wpost(WS, op, [], [x.h]).catch(() => {});
+    x.h = 0;
+    if (x.sink) await x.sink.abort();
+  }
+}
+async function wrBegin(q, p, todo) {
   q.begun = 1;
   const cal = p.cal();
   if (!cal) throw new Error("no calibration before the image");
   dmaxFrom(cal, p.head);
   const fr = framesOf(q.name),
-    ks = keysOf(q.name) || (await ft("shareKeys", fr, scanPx)),
+    ks = keysOf(q.name) || (await ft("shareKeys", fr, pxOf(fr[0]))),
     mt = metaOf(p.head) + ks,
-    dest = await qsDest();
-  await pvReady(q.s);
+    jpg = jpegOn(),
+    exts = jpg ? [".dng", ".jpg", ".jpg.txt"] : [".dng"];
+  q.dir = await stripDir(q.s);
+  if (jpg) await pvReady(q.s);
   for (const n of todo) {
     if (q.dead) return;
-    const f = { n, h: 0, sink: null, of: 0, done: 0 };
+    const f = { n, base: "", dng: null, jpg: null, of: 0, done: 0, dead: 0, why: "" };
     q.fs.push(f);
-    const r = await wpost(WS, "jpegBegin", [], [n, cal, mt, p.faul, null]),
-      head = new Uint8Array(r.jpg);
-    f.h = r.handle;
-    if (await qsGone(q, f)) return;
-    const base = nm[n] || autoName(n);
-    if (dest.dir) {
-      f.sink = await folderSink(dest.dir, base);
-      if (await qsGone(q, f)) return;
-      await f.sink.put(head);
-      if (await qsGone(q, f)) return;
-      // a reload's leftover: the old page's empty entry
-      const old = was[n] && was[n].name;
-      if (old && old !== f.sink.name)
-        try {
-          const g = await (await dest.dir.getFileHandle(old + ".jpg")).getFile();
-          if (!g.size) await dest.dir.removeEntry(old + ".jpg");
-        } catch (e) {}
-    } else if (dest.c.resume === "tus") {
-      f.sink = tusSink(dest.c, base);
-      await f.sink.put(head);
-    } else {
-      f.sink = await connSink(dest.c, base, head);
-      if (await qsGone(q, f)) return;
+    f.base = await frameBase(q.dir, n, exts);
+    const t = dngText(q.s, n, p.kv),
+      d = await wpost(WS, "dngBegin", [], [n, cal, mt, p.faul, t.description, t.date]);
+    f.dng = { h: d.handle, sink: null, done: 0 };
+    if (await wrGone(q, f)) return;
+    f.dng.sink = await fileSink(q.dir, f.base + ".dng");
+    if (await wrGone(q, f)) return;
+    await f.dng.sink.put(new Uint8Array(d.head));
+    if (jpg) {
+      const r = await wpost(WS, "jpegBegin", [], [n, cal, mt, p.faul, null]);
+      f.jpg = { h: r.handle, sink: null, done: 0, txt: 0 };
+      if (await wrGone(q, f)) return;
+      f.jpg.sink = await fileSink(q.dir, f.base + ".jpg");
+      if (await wrGone(q, f)) return;
+      await f.jpg.sink.put(new Uint8Array(r.jpg));
     }
-    qsPut(q);
-    qsSay(f, "writing " + f.sink.name + ".jpg 0 %");
+    wrSay(n, "writing " + q.s + "/" + f.base + ".dng 0 %");
   }
 }
-async function qsFeed(q, b) {
-  const open = q.fs.filter((f) => f.h);
+// one chunk of window lines to every open handle; each file's bytes out
+async function wrFeed(q, b) {
+  const open = q.fs.filter((f) => !f.dead && f.dng && (f.dng.h || (f.jpg && f.jpg.h)));
   if (!open.length) return;
-  const r = await wpost(WS, "jpegFeed", [], [open.map((f) => f.h), b]);
-  for (const [i, f] of open.entries()) {
-    const o = r.out[i];
-    // dropped meanwhile (a strip switch, or a write before it)
+  const ds = open.filter((f) => f.dng.h),
+    js = open.filter((f) => f.jpg && f.jpg.h),
+    r = await wpost(WS, "feed", [], [ds.map((f) => f.dng.h), js.map((f) => f.jpg.h), b]);
+  for (const f of open) {
+    // dropped meanwhile (a strip switch)
     if (f.dead) continue;
-    try {
-      if (o.err) throw new Error(o.err);
-      // the rows still to come before the frame's first: its height
-      f.of = Math.max(f.of, o.left);
-      if (o.jpg.length) await f.sink.put(o.jpg);
-      if (!o.left) await qsClose(q, f);
-      else
-        qsSay(f, "writing " + f.sink.name + ".jpg " +
-          Math.floor((100 * (f.of - o.left)) / f.of) + " %");
-    } catch (e) {
-      await qsDrop(q, f, e.message || String(e));
-    }
+    const di = ds.indexOf(f),
+      ji = js.indexOf(f);
+    if (di >= 0)
+      try {
+        const d = r.dng[di];
+        if (d.err) throw new Error(d.err);
+        // the rows still to come before the frame's first: its height
+        f.of = Math.max(f.of, d.left);
+        if (d.bytes.length) await f.dng.sink.put(d.bytes);
+        if (!d.left) await wrDngClose(q, f);
+      } catch (e) {
+        await wrDrop(q, f, errText(e));
+        continue;
+      }
+    if (ji >= 0 && f.jpg.h)
+      try {
+        const o = r.jpeg[ji];
+        if (o.err) throw new Error(o.err);
+        if (o.jpg.length) await f.jpg.sink.put(o.jpg);
+        if (!o.left) await wrJpegClose(q, f);
+      } catch (e) {
+        await wrJpegDrop(q, f, errText(e));
+      }
+    if (f.dng.done && !(f.jpg && f.jpg.h)) wrDone(q, f);
+    else if (!f.dng.done)
+      wrSay(f.n, "writing " + q.s + "/" + f.base + ".dng " +
+        Math.floor((100 * (f.of - r.dng[di].left)) / f.of) + " %");
   }
 }
-async function qsClose(q, f) {
-  const h = f.h;
-  f.h = 0;
-  const r = await wpost(WS, "jpegEnd", [], [h]);
-  await f.sink.put(new Uint8Array(r.jpg));
-  await f.sink.close(r.text);
-  f.done = 1;
-  qsPut(q);
-  qsSay(f, "wrote " + f.sink.name + ".jpg to " + f.sink.where);
+// a frame's DNG at its last row: closed (the frame is written)
+async function wrDngClose(q, f) {
+  const h = f.dng.h;
+  f.dng.h = 0;
+  await wpost(WS, "dngEnd", [], [h]);
+  await f.dng.sink.close();
+  f.dng.done = 1;
+  wrReport(q, f, f.base + ".dng", "written", f.dng.sink.bytes, "");
 }
-// one frame let go: its handle, its file (a folder's removed; a
-// connection's partial one stays), said
-async function qsDrop(q, f, why) {
+// a frame's JPEG at its last row: closed, its .jpg.txt beside it (a
+// .txt that fails leaves the JPEG, said)
+async function wrJpegClose(q, f) {
+  const x = f.jpg,
+    h = x.h;
+  x.h = 0;
+  const r = await wpost(WS, "jpegEnd", [], [h]);
+  await x.sink.put(new Uint8Array(r.jpg));
+  await x.sink.close();
+  x.done = 1;
+  wrReport(q, f, f.base + ".jpg", "written", x.sink.bytes, "");
+  const made = [];
+  try {
+    await folderWrite(q.dir, f.base + ".jpg.txt", new Blob([r.text], { type: "text/plain" }), made);
+    x.txt = 1;
+  } catch (e) {
+    for (const m of made) await q.dir.removeEntry(m).catch(() => {});
+    f.why = e.message + ": " + f.base + ".jpg is written without it";
+  }
+}
+// a frame's JPEG failed on its own: its file removed, failed in the
+// ledger; the DNG goes on (plan decision U15)
+async function wrJpegDrop(q, f, why) {
+  const x = f.jpg;
+  if (!x || x.done || x.dead) return;
+  x.dead = 1;
+  if (x.h) await wpost(WS, "jpegAbort", [], [x.h]).catch(() => {});
+  x.h = 0;
+  if (!x.sink) return;
+  await x.sink.abort();
+  wrReport(q, f, f.base + ".jpg", "failed", 0, why);
+  f.why = "JPEG: " + why + ": " + f.base + ".jpg not kept";
+}
+// a frame whose files are all closed (the DNG written): done, said
+function wrDone(q, f) {
+  if (f.done) return;
+  f.done = 1;
+  ledgerDone(q.id, f.n);
+  if (!landed.includes(f.n)) landed.push(f.n);
+  landed.sort((a, b) => a - b);
+  rescan.delete(f.n);
+  failed.delete(f.n);
+  scanning.delete(f.n);
+  const j = f.jpg && f.jpg.done ? (f.jpg.txt ? ", .jpg and .jpg.txt" : " and .jpg") : "";
+  wrSay(f.n, "wrote " + q.s + "/" + f.base + ".dng" + j + (f.why ? "; " + f.why : ""), !!f.why);
+  if (f.n === sel) stateCtrls(sel);
+  drawMarks();
+  jobs();
+}
+// one frame let go: its handles, its files removed (nothing left), each
+// failed in the ledger, said. Every frame of the window gone while it
+// still scans: its task stopped, the scanner has nowhere to put it
+// (plan decision U14)
+async function wrDrop(q, f, why) {
   if (f.done || f.dead) return;
   f.dead = 1;
-  if (f.h) await wpost(WS, "jpegAbort", [], [f.h]).catch(() => {});
-  f.h = 0;
-  qsPut(q);
-  if (!f.sink) return qsSay(f, "frame " + f.n + ": " + why, 1);
-  await f.sink.abort();
-  qsSay(f, "frame " + f.n + ": " + why + (f.sink.partial
-    ? " — the partial " + f.sink.name + ".jpg stays on " + f.sink.where
-    : ": " + f.sink.name + ".jpg not kept"), 1);
+  const files = [f.dng, f.jpg].filter((x) => x && x.sink).map((x) => x.sink.file);
+  await wrLetGo(f);
+  for (const file of files) wrReport(q, f, file, "failed", 0, why);
+  failed.add(f.n);
+  wrSay(f.n, "frame " + f.n + ": " + why + (files.length ? ": nothing kept" : ""), 1);
+  if (!q.halt && q.fs.length === q.n && q.fs.every((x) => x.dead) && q.td.state === "open")
+    api("/api/tasks/" + q.id, { method: "DELETE" }).catch(() => {});
 }
-// the window's data ended: a frame still open did not get its last row
-async function qsEnd(q) {
-  for (const f of q.fs)
-    if (f.h) await qsDrop(q, f, "the window ended before its last row");
-  qsOn.delete(q.name);
-}
-async function qsFail(q, why) {
+// the window's data ended whole: a frame still open did not get its last
+// row (rule 9); every frame closed, the window's spool goes (S4)
+async function wrEnd(q) {
   if (q.dead) return;
   q.dead = 1;
-  qsOn.delete(q.name);
-  if (!q.fs.length) {
-    const el = $("qsw");
-    if (el && why !== "stopped") {
-      el.textContent = framesOf(q.name).join(", ") + ": not written live: " + why;
-      el.classList.add("err");
+  for (const f of q.fs) {
+    if (f.done || f.dead) continue;
+    if (!f.dng.done) {
+      await wrDrop(q, f, "the window ended before its last row");
+      continue;
     }
-    return;
+    await wrJpegDrop(q, f, "the window ended before its last row");
+    wrDone(q, f);
   }
-  for (const f of q.fs) await qsDrop(q, f, why);
+  wrOn.delete(q.k);
+  SD.feed(q.td, 0);
+  if (!spoolKeep) SD.remove(q.s, q.name);
+  q.fin(q.fs.length ? 1 : 0);
+  wrShow();
 }
-// one write at a time: a second tap while one runs would pick the same
-// free name and overwrite the first copy
-let writing = false;
-async function writeToFolder() {
-  const n = sel;
-  if (writing || !landed.includes(n)) return;
-  writing = true;
-  $("dl").disabled = true;
-  try {
-    await writeOnce(n);
-  } finally {
-    writing = false;
-    $("dl").disabled = !landed.includes(sel);
-  }
+// the window's data failed or stopped: every frame open let go (its
+// spool stays for a reload; a task that ended short removes it: done)
+async function wrFail(q, why) {
+  if (q.dead) return;
+  q.dead = 1;
+  wrOn.delete(q.k);
+  SD.feed(q.td, 0);
+  for (const f of q.fs) await wrDrop(q, f, why);
+  const fr = framesOf(q.name);
+  // the data failed before a frame opened: its DNG failed too (plan
+  // decision 13); a page let go (a strip switch, a reload) is no outcome
+  if (q.short)
+    for (const n of q.todo)
+      if (!q.fs.some((f) => f.n === n))
+        wrReport(q, { n }, NN(n) + ".dng", "failed", 0, why);
+  if (!q.fs.length && why !== "stopped")
+    wrSay(0, "frame" + (fr.length > 1 ? "s " : " ") + fr.join(", ") + ": not written: " + why, 1);
+  q.fin(0);
+  wrShow();
 }
-async function writeOnce(n) {
-  try {
-    const file = nm[n] || autoName(n);
-    // a connection chosen in Output: Sancho relays the pair
-    if (quickConnId()) {
-      const c = quickConn();
-      if (!connOk(c))
-        throw new Error("connection: choose a tested one in Output");
-      st("printing frame " + n + " …");
-      const r = await ft("jpeg", n);
-      const wrote = await connWrite(c, file, r);
-      st("wrote " + wrote + ".jpg and " + wrote + ".jpg.txt to " + c.name);
-      return;
-    }
-    // the picker lives in Output; a write only uses the session's choice
-    if (typeof showDirectoryPicker === "function") {
-      if (ss("oq") !== "folder")
-        throw new Error("choose the quick-scan output folder in Output first");
-      const dir = await outputFolder();
-      st("printing frame " + n + " …");
-      const r = await ft("jpeg", n);
-      st("writing " + file + " to the output folder …");
-      const wrote = await writeFrame(dir, file, r);
-      st("wrote " + wrote + ".jpg and " + wrote + ".jpg.txt to the output folder");
-      return;
-    }
-    throw new Error(BROWSER_FOLDER);
-  } catch (e) {
-    st(e.message, 1);
-  }
-}
-
 // keymaps: presets matched on the typed character (a key's shifted
 // symbol beside it); the same physical block in every preset
 const COMMON = {
@@ -4039,6 +4036,9 @@ const KEYMAPS = {
     z: "zoom",
     c: "split-here",
     v: "merge-next",
+    u: "res+",
+    j: "res-",
+    m: "peek",
     ctrl: { z: "undo-edit", Z: "redo-edit" },
   },
   dvorak: {
@@ -4059,6 +4059,9 @@ const KEYMAPS = {
     f: "zoom",
     j: "split-here",
     k: "merge-next",
+    g: "res+",
+    h: "res-",
+    m: "peek",
     ctrl: { z: "undo-edit", Z: "redo-edit" },
   },
 };
@@ -4089,6 +4092,9 @@ const ACT = {
   "merge-next": "merge with next",
   "undo-edit": "undo last edit",
   "redo-edit": "redo",
+  "res+": "resolution up",
+  "res-": "resolution down",
+  peek: "focus peek on / off",
 };
 const preset = () => (KEYMAPS[ls("keys")] ? ls("keys") : "qwerty");
 // an action's first key in the active preset (its hint beside the control)
@@ -4122,6 +4128,9 @@ function act(a) {
     zoom: toggleZoom,
     "split-here": splitFrame,
     "merge-next": mergeNext,
+    "res+": () => resStep(1),
+    "res-": () => resStep(-1),
+    peek: () => sel && frameSet(sel, ppiOf(sel), peekOf(sel) ? 0 : 1),
     "undo-edit": () => undoEdit(-1),
     "redo-edit": () => undoEdit(1),
     keys: keymap,
@@ -4313,6 +4322,8 @@ function wire() {
     drawBig();
   };
   $("name").onchange = setName;
+  $("fppi").onchange = () => frameSet(sel, +$("fppi").value, peekOf(sel));
+  $("fpk").onchange = () => frameSet(sel, ppiOf(sel), $("fpk").checked ? 1 : 0);
   $("tl").onclick = () => turn(-90);
   $("tr").onclick = () => turn(90);
   $("zm").onclick = toggleZoom;
@@ -4324,7 +4335,6 @@ function wire() {
   $("mg").onclick = mergeNext;
   $("un").onclick = () => undoEdit(-1);
   $("rd").onclick = () => undoEdit(1);
-  $("dl").onclick = writeToFolder;
   $("tc").onclick = cancelStart;
   $("clr").onclick = clearQ;
   $("inv").onclick = invToggle;
@@ -4333,6 +4343,7 @@ function wire() {
     keymap();
   };
   $("stop").onclick = async () => {
+    qTouch++;
     try {
       await api("/api/tasks/" + task.id, { method: "DELETE" });
       cancelStart();

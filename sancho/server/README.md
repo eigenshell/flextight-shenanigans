@@ -7,8 +7,9 @@
 > it is moved to the new ones.
 
 A landing page and a review screen (spec: the 2026-10-18 landing /
-review design). The landing page: quick scan (scan to archive: not yet),
-a resolution per strip in ppi with the 36x24 frame's MP (Dmax: #N/A, no
+review design). One scan path (2026-11-17 one-scan-path spec): Sancho
+drives the scanner and streams records; the page writes every file. The
+landing page: a resolution per strip in ppi with the 36x24 frame's MP (Dmax: #N/A, no
 estimator yet), the holder, the emulsion, the output (local storage;
 network and cloud not yet), recent scans (not yet) and SCAN: a new strip
 (`YYYY-MM-DD_a`, the choices kept as `strip.scan`) and its preview.
@@ -82,7 +83,7 @@ copy ftwebd.exe and www\ (index.html, review.js, ftweb.js, ftweb.wasm)
 into one folder, with MICROCOD.3XX beside ftwebd.exe:
   web\ftwebd.exe  web\MICROCOD.3XX  web\www\...
 cd web
-ftwebd --archive D:\scans       REM --port 8080 --strips strips --www www
+ftwebd                          REM --port 8080 --strips strips --www www
                                 REM --microcode MICROCOD.3XX
 ```
 
@@ -123,31 +124,8 @@ Run as root: the scanner's sg node is root-only (`/dev/sg1` root:root
 0600). Strips go to `/root/run/strips/`; `focus.txt` is optional
 (without it the built-in curve, and `/api/focus.txt` answers 404).
 Stop: `pkill -x ftwebd` (SIGTERM: the running scan is aborted, the
-scanner parked), then the `setsid` line again. The network targets
-(WebDAV) are kept in `connections.txt` in the run folder (0600: one
-`conn=<id>` record per connection with name, url, user, write-only
-password and resume; 8 at most), set from the page's Setup
-(`/api/connections`, Test first). A one-time migration reads the old
-`target.txt` as the connection id `default`; an empty `connections.txt`
-stops a re-import, and the old file is kept, never deleted. `/api/target`
-still answers as a deprecated alias for `default`. An https target's
-certificate must chain to `--ca-file`
-(default `/etc/ssl/certs/ca-certificates.crt`). Plain http goes only
-to a LAN address: loopback, 10/8, 172.16/12, 192.168/16, 169.254/16,
-Tailscale's 100.64/10, fc00::/7 (Tailscale's fd7a:115c:a1e0::/48 in
-it) and fe80::/10. Don't rebuild during a
+scanner parked), then the `setsid` line again. Don't rebuild during a
 scan: the link means the next start runs the new binary.
-
-Google Drive and Proton Drive are reached through an external WebDAV
-bridge the user runs, not through Sancho (no provider SDK or OAuth
-here): `rclone serve webdav gdrive:scans --addr :8080 --user scanner
---pass <secret>` on an always-on box in the scanner's LAN, one
-connection per bridge port. LAN `http://` is allowed; exposing the
-bridge beyond the LAN needs `https` with a certificate `--ca-file`
-trusts. The bridge's OAuth token and the connection's WebDAV password
-are two separate credentials; a bridge without partial PUT reports
-`resume=none`, so a dropped upload fails the task at once, and the
-bridge may buffer a whole frame in its VFS cache (a raw is ~300 MB).
 
 ### HTTPS
 
@@ -180,8 +158,7 @@ first: both want port 8080).
 Strips live in `strips\<name>\`. Sancho keeps no scan data there (and
 no image in memory past the page's ack): a preview, share or focus
 task's lines go to the page through its data stream (below), and the
-page saves them; an archive task's DNG goes under `--archive` or to a
-saved WebDAV connection. The strip folder holds only small state files:
+page saves them. The strip folder holds only small state files:
 `strip.preview.job`, `strip.job`, `strip.scan`
 (the landing page's choices), `strip.review` (each frame's decision),
 `strip.print` (emulsion, names, clicks and turns), `strip.focus` (the
@@ -209,7 +186,7 @@ token 4401, another's 4403), then `open <task> <from>` (the records
 from index `from` on; those below are freed: the page has them) and
 `ack <task> <n>` once the records below `n` are written (`4294967295`:
 all). One data socket at a time: a newer one's hello takes over (4000
-to the older). 4404 no such task, 4409 an archive task, 4410 the task
+to the older). 4404 no such task, 4410 the task
 ended and the ring holds none of its records from `from` on. After the
 task's last record the socket stays open; the page closes it. Sancho
 pings every 15 s; nothing heard for 30 s, the socket ends. Received
@@ -237,7 +214,7 @@ a reconnect at `from=N` loses nothing and repeats nothing. Each scan:
 
 A focus sweep's crops come one scan after the other; a waiting task's
 stream stays open until its answer's scans come. No `progress file`
-line is sent for these tasks any more (an archive task still has one).
+line is sent for these tasks.
 
 ## Preview
 
@@ -252,7 +229,7 @@ confirmed while the preview runs go to the batch once it has ended.
 ## Tasks
 
 A task is one scan window: `preview` (the whole holder, the standard
-525 ppi preview), `share` or `archive` (a window in micrometres at a ppi
+525 ppi preview), `share` (a window in micrometres at a ppi
 and bin, at a focus offset, or after a focus sweep the page scores and
 answers). The queue holds 32; they run one after the other on one
 executor thread; a failed task is marked so and the next runs; a task
@@ -279,7 +256,7 @@ happens first.
 ## Not yet
 
 Per-frame resolution; contrast, sharpening and NR per frame; recent scans; a vim
-keymap; scan to archive; pushing JPEGs to the phone (Web Share) or a
+keymap; pushing JPEGs to the phone (Web Share) or a
 NAS.
 
 ## API
@@ -298,25 +275,21 @@ token). `POST /api/strips` takes a form body
 | `GET /api/scans` | *viewer*; recent scans: `[]` (to come) |
 | `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
 | `DELETE /api/session` | release; 409 `busy` during a job |
-| `GET /api/tasks` | *viewer*; `{rev, is_park_failed, is_ledger_failed, tasks: [{id, strip, kind, name, conn (archive to a connection), frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
-| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"share","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; an archive task: exactly one of `"conn":"<id>"` (a saved, tested connection) or `"out":"local"` (server/CLI only, needs `--archive`), plus `"dir"`): 202 `{id}`; 422 a bad body, an unsafe window or offset, or a connection with no url or no Test; 404 no such strip; 409 the name exists, or the job is detached and this is not an archive task with an offset; 507 the queue is full. An archive DNG never overwrites a file: a taken name gets `_2`, `_3`, ... and the done task's reason says "saved as `<dir>/03_2.dng`" |
+| `GET /api/tasks` | *viewer*; `{rev, is_park_failed, is_ledger_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
+| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"share","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus): 202 `{id}`; 422 a bad body or an unsafe window or offset; 404 no such strip; 409 the name exists; 507 the queue is full |
 | `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
 | `GET /api/data` | *viewer* at the HTTP level (its `hello` carries the token); the data socket, a WebSocket (Data stream, above); 400 without `Upgrade` |
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
 | `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}` |
 | `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens; one controller stream (a newer one takes over, the older ends) and two viewers' (a third: 503) at a time |
-| `GET /api/connections` | *controller only*; the saved WebDAV connections, text: `conn=<id>`, name, url, user, `password=set\|unset`, resume, a blank line after each record (empty: none) |
-| `PUT /api/connections/{id}` | `name=`, `url=`, `user=[, password=]`; `?create=1` creates (409 `id: exists`), no flag edits an existing one (404): 201 created / 200 edited with the list; 422 a bad field or the ninth connection; 409 during a job; 500 not stored |
-| `POST /api/connections/{id}/test` | the WebDAV probe: 200 `{ok, resume\|error}`, stored on that connection; 404; 409 during a job |
-| `DELETE /api/connections/{id}` | 200 `{"ok":true}`; 404; 409 during a job; 500 |
-| `GET\|PUT /api/target`, `POST /api/target/test` | *deprecated* alias for the connection id `default`: the four `key=value` lines (`password=set\|unset`), PUT merged (422 a bad field or no url), the probe as above. Windows (build.bat) builds no network output: every target connect is refused |
 | `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next start; GET 404: none (the built-in curve) |
 | `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
-| `GET /api/ledger` | *viewer*; the ledger, text: one `task id=..` line per ended task, one `job strip=..` line per ended job (the last 256) |
+| `GET /api/ledger` | *viewer*; the ledger, text: one `task id=..` line per ended task, one `job strip=..` line per ended job, one `file task=.. strip=.. frame=.. file=.. result=written\|failed bytes=.. [reason=".."]` line per file the page reported (the last 256) |
 | `PUT /api/ledger/{id}` | `{"stats":"..."}` on task id's line, once: 200; 202 held until the task's line is written; 404; 409 already; 422 |
+| `POST /api/ledger/files` | a file the page wrote or failed to write: `{"task":7,"strip":"a","frame":3,"file":"a/03.dng","result":"written"\|"failed","bytes":N[,"reason":".."]}`, a `file` line with Sancho's time: 200; 404 no such strip; 422 a bad body, or a value with a space |
 | `GET /api/strips` | *viewer*; `[{name, job, png, print}]` |
-| `POST /api/strips` `name=[&type=quick&ppi=&holder=&emulsion=]` | the folder created; with the landing page's choices, kept as `strip.scan` (+ `created =`); 422 on a bad name or choice |
-| `GET\|PUT /api/strips/{s}/strip.job`, `strip.print`, `strip.preview.job`, `strip.review`, `strip.focus` | the whole file; PUT checked (422) |
+| `POST /api/strips` `name=[&ppi=&holder=&emulsion=[&jpeg=1\|0]]` | the folder created; with the landing page's choices, kept as `strip.scan` (+ `created =`, and `jpeg = yes\|no` when given: the strip's JPEG box); 422 on a bad name or choice |
+| `GET\|PUT /api/strips/{s}/strip.job`, `strip.print`, `strip.preview.job`, `strip.review`, `strip.focus` | the whole file; PUT checked (422); `strip.review` lines are `<frame> pending\|confirmed\|skipped[ ppi=N][ peek=0\|1]` (a frame's own resolution and focus peek) |
 | `GET /api/strips/{s}/strip.scan` | the landing page's choices (read only) |
 | `GET\|DELETE /api/strips/{s}/strip.resume` | an ended job's unfinished tasks, one JSON task per line |
 

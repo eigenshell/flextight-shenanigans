@@ -6,21 +6,17 @@
  * focus scan writes no file: its records go into the data ring
  * (sc_data.h: the wire; the data socket, data_socket.h, sends them and
  * frees them on the page's acks), and a scan that fails or a task that
- * is stopped leaves no data (an ERROR record). An archive task writes
- * one calibrated DNG (sc_archive), <archive>/<dir>/<name>.dng and
- * nothing beside it (archive spec decision 8, plan spec gap 10), or with
- * out "target" an upload to the WebDAV target's <dir>/<name>.dng
- * (sc_upload); an existing one refuses the task. Also strip.resume, the
- * ledger's file (ledger.txt), the progress and the scanner's messages as
- * line events. The scan callbacks run on the executor only (one scan at
- * a time); discard, write_resume and the ledger's store run with the
- * queue's lock held and take only the ring's lock, the file lock and the
- * events' lock. */
+ * is stopped leaves no data (an ERROR record). Sancho writes no scan
+ * file: the page writes each frame's files (one-scan-path spec). Also
+ * strip.resume, the ledger's file (ledger.txt), the progress and the
+ * scanner's messages as line events. The scan callbacks run on the
+ * executor only (one scan at a time); discard, write_resume and the
+ * ledger's store run with the queue's lock held and take only the
+ * ring's lock, the file lock and the events' lock. */
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "ft_focus.h"
 #include "sancho.h"
 #include "sc_data.h"
 #include "sc_ledger.h"
@@ -32,18 +28,10 @@
 typedef struct outputs_config {
   /* the strip folders (--strips) */
   const char* strips;
-  /* the archive folder (--archive); NULL: none */
-  const char* archive;
   /* the ledger's file */
   const char* ledger;
-  /* the focus curve: an archive window's fields (sc_plan_window) */
-  const ft_lens* lens;
-  /* the upload's TLS roots (--ca-file) */
-  const char* ca_file;
-  /* the upload's budget for a failing segment (--target-give-up-ms) */
-  uint32_t give_up_ms;
-  /* the running scan's abort flag (sc_queue's): an upload gives up at
-   * once when it is set */
+  /* the running scan's abort flag (sc_queue's): a push into the data
+   * ring gives up at once when it is set */
   volatile int* abort;
 } outputs_config;
 
@@ -56,12 +44,6 @@ sc_data* outputs_data(void);
 
 /* The functions sc_queue_config.outputs takes. */
 sc_queue_outputs outputs_for_queue(void);
-
-/* The folder of task's files (made, with its parents under the archive
- * folder, for an archive task) into path. Only a scan's open makes it
- * (never a discard). 0, or -1 (too long, or no
- * archive folder). */
-int32_t outputs_task_folder(const sc_task* task, char path[OUTPUTS_PATH_MAX]);
 
 /* sc_ledger_store: the whole text as the ledger's file (written whole,
  * task_write_file). 0, or -1 (said on stderr). */

@@ -364,18 +364,33 @@ def test_render_flags_ignored_without_positive(ftdev, tmp_path):
     assert "render flags ignored without -f positive" in r.stderr
 
 
-def share_window(tmp_path):
+# the share window's ppi: half window_dump's 1500 (a quarter of the
+# pixels); its share size halves with it, still a downscale
+WIN_PPI = 750
+SHARE = 1000
+
+
+@pytest.fixture(scope="module")
+def window_scan(tmp_path_factory):
     """A synthetic share window scan (libft/test/window_dump.c): one full
-    frame at holder 100..136 mm, scanned 1500 ppi bin 1 over 99..139 mm,
+    frame at holder 100..136 mm, scanned WIN_PPI bin 1 over 99..139 mm,
     the preview box 1 mm off; a bare film-base patch at 105..110 mm along,
-    10..14 mm across."""
+    10..14 mm across. Made once: share_window copies it."""
     lib = ROOT / "libft"
     r = subprocess.run(["make", "-C", str(lib), "test/window_dump"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    base = tmp_path / "job_win01"
-    subprocess.run([str(lib / "test" / "window_dump"), str(base)], check=True)
-    return Path(str(base) + ".raw")
+    base = tmp_path_factory.mktemp("window") / "job_win01"
+    subprocess.run([str(lib / "test" / "window_dump"), str(base),
+                    str(WIN_PPI)], check=True)
+    return base
+
+
+def share_window(tmp_path, scan):
+    """window_scan's files in tmp_path -> its .raw"""
+    for ext in (".raw", ".raw.cal", ".raw.txt"):
+        shutil.copy(str(scan) + ext, tmp_path / ("job_win01" + ext))
+    return tmp_path / "job_win01.raw"
 
 
 def sidecar(path):
@@ -383,39 +398,40 @@ def sidecar(path):
 
 
 @needs_cc
-def test_share_cut_and_export(ftdev, tmp_path):
+def test_share_cut_and_export(ftdev, tmp_path, window_scan):
     cv2 = pytest.importorskip("cv2")
-    win = share_window(tmp_path)
+    win = share_window(tmp_path, window_scan)
     r = subprocess.run([str(ftdev), "cut", str(win)], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stderr
     dng = tmp_path / "job_frame01.dng"        # "_win01" dropped from the base
     sc = sidecar(Path(str(dng) + ".txt"))
     bx, by, bw, bh = map(int, sc["box"].split())
-    px_mm = 1500 / 25.4
+    px_mm = WIN_PPI / 25.4
     assert abs(bw - 36 * px_mm) < 0.2 * px_mm      # along: the full frame
     assert abs(bh - 24 * px_mm) < 0.4 * px_mm      # across: the image area
     assert abs(float(sc["shift_mm"]) + 1.0) < 0.1  # found where it crept
     assert sc["estimated"] == "0" and sc["film"] == "negative"
-    assert abs(float(sc["export_scale"]) - 2000 / bw) < 1e-5
+    assert abs(float(sc["export_scale"]) - SHARE / bw) < 1e-5
     assert len(sc["film_base"].split()) == 3
     _, pix = read_dng(dng)
     assert abs(bx - 0.5 * px_mm) < 2 and abs(by - 0.5 * px_mm) < 3   # bleed
     assert abs(pix.shape[1] - bw - px_mm) < 3 and abs(pix.shape[0] - bh - px_mm) < 5
 
-    # export: 2000 px on the frame's long side, sRGB with its profile
+    # export: the share size on the frame's long side, sRGB with its
+    # profile
     r = subprocess.run([str(ftdev), "export", str(dng)], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stderr
     assert "recipe: --film neg" in r.stdout
     jpg = tmp_path / "job_frame01.jpg"
     img = cv2.imread(str(jpg), cv2.IMREAD_COLOR)
-    assert img.shape[1] == 2000
-    assert img.shape[0] == round(bh * 2000 / bw)
+    assert img.shape[1] == SHARE
+    assert img.shape[0] == round(bh * SHARE / bw)
     data = jpg.read_bytes()
     assert b"ICC_PROFILE\x00" in data and b"sRGB (flextight)" in data
     # the bare-base patch is neutral (and dark: base = the scene's black)
-    s = 2000 / bw
+    s = SHARE / bw
     cx = round(((107.5 - 100) * px_mm) * s)
     cy = round(((12 - 4.1) * px_mm) * s)
     b, g, rr = img[cy - 3:cy + 4, cx - 3:cx + 4].reshape(-1, 3).mean(0)
@@ -425,18 +441,18 @@ def test_share_cut_and_export(ftdev, tmp_path):
     # Display P3, another size, a crop (the same scale: fewer px)
     out = tmp_path / "p3.jpg"
     r = subprocess.run([str(ftdev), "export", str(dng), "--space", "p3",
-                        "--long-edge", "1080", "-o", str(out)],
+                        "--long-edge", "540", "-o", str(out)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert b"Display P3 (flextight)" in out.read_bytes()
-    assert cv2.imread(str(out)).shape[1] == 1080
+    assert cv2.imread(str(out)).shape[1] == 540
     out = tmp_path / "crop.jpg"
     crop = f"{bx},{by},{bw // 2},{bh // 2}"
     r = subprocess.run([str(ftdev), "export", str(dng), "--crop", crop,
                         "--gamut", "clip", "-o", str(out)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    assert cv2.imread(str(out)).shape[1] == round(bw // 2 * 2000 / bw)
+    assert cv2.imread(str(out)).shape[1] == round(bw // 2 * SHARE / bw)
 
     # raw + JPEG: the working raw and its sidecar next to the JPEG
     (tmp_path / "out").mkdir()
@@ -449,8 +465,8 @@ def test_share_cut_and_export(ftdev, tmp_path):
 
 
 @needs_cc
-def test_share_export_refusals(ftdev, tmp_path):
-    win = share_window(tmp_path)
+def test_share_export_refusals(ftdev, tmp_path, window_scan):
+    win = share_window(tmp_path, window_scan)
     subprocess.run([str(ftdev), "cut", str(win)], check=True,
                    capture_output=True)
     dng = tmp_path / "job_frame01.dng"
@@ -477,9 +493,9 @@ def test_share_export_refusals(ftdev, tmp_path):
 
 
 @needs_cc
-def test_share_export_limits(ftdev, tmp_path):
+def test_share_export_limits(ftdev, tmp_path, window_scan):
     cv2 = pytest.importorskip("cv2")
-    win = share_window(tmp_path)
+    win = share_window(tmp_path, window_scan)
     subprocess.run([str(ftdev), "cut", str(win)], check=True,
                    capture_output=True)
     dng = tmp_path / "job_frame01.dng"
@@ -541,8 +557,8 @@ def test_share_export_limits(ftdev, tmp_path):
 
 
 @needs_cc
-def test_export_nr_flags_refused(ftdev, tmp_path):
-    win = share_window(tmp_path)
+def test_export_nr_flags_refused(ftdev, tmp_path, window_scan):
+    win = share_window(tmp_path, window_scan)
     subprocess.run([str(ftdev), "cut", str(win)], check=True,
                    capture_output=True)
     dng = tmp_path / "job_frame01.dng"
@@ -637,9 +653,9 @@ def test_export_no_profile_warns_and_estimates(ftdev, tmp_path):
     assert "no noise profile" not in err
 
 
-def cut_frame(ftdev, tmp_path):
+def cut_frame(ftdev, tmp_path, scan):
     """The synthetic share window cut: frame 1's working raw + sidecar."""
-    win = share_window(tmp_path)
+    win = share_window(tmp_path, scan)
     subprocess.run([str(ftdev), "cut", str(win)], check=True,
                    capture_output=True)
     return tmp_path / "job_frame01.dng"
@@ -653,8 +669,8 @@ def export(ftdev, dng, out, *args):
 
 
 @needs_cc
-def test_export_records_its_recipe(ftdev, tmp_path):
-    dng = cut_frame(ftdev, tmp_path)
+def test_export_records_its_recipe(ftdev, tmp_path, window_scan):
+    dng = cut_frame(ftdev, tmp_path, window_scan)
     out = tmp_path / "a.jpg"
     r, rec = export(ftdev, dng, out, "--grade", "2", "--curve", "soft",
                     "--sharpen", "0.8", "--space", "p3")
@@ -678,8 +694,8 @@ def test_export_records_its_recipe(ftdev, tmp_path):
 
 
 @needs_cc
-def test_export_with_edit(ftdev, tmp_path):
-    dng = cut_frame(ftdev, tmp_path)
+def test_export_with_edit(ftdev, tmp_path, window_scan):
+    dng = cut_frame(ftdev, tmp_path, window_scan)
     roll = tmp_path / "roll.edit"
     roll.write_text("from = portra400\n"
                     "[taste]\nexposure = 0.5\ngrade = 2\nsharpen = 0\n"
@@ -687,8 +703,10 @@ def test_export_with_edit(ftdev, tmp_path):
                     "[frame 1]\ngrade = 1.2\ncurve = strong\n"
                     "curve_b = 0,0 0.5,0.45 1,1\n"
                     "[frame 2]\nexposure = -1\n")
-    # the auto exposure at each grade, from plain exports
-    _, g12 = export(ftdev, dng, tmp_path / "g12.jpg", "--grade", "1.2")
+    # the auto exposure at each grade, from plain exports; g12 with the
+    # roll's detail (the grain NR moves the measured range a little)
+    _, g12 = export(ftdev, dng, tmp_path / "g12.jpg", "--grade", "1.2",
+                    "--nr-grain", "1", "--sharpen", "0")
     _, g2 = export(ftdev, dng, tmp_path / "g2.jpg", "--grade", "2")
 
     # frame 1 (from the sidecar): the frame's grade and curves replace the
@@ -729,8 +747,8 @@ def test_export_with_edit(ftdev, tmp_path):
 
 
 @needs_cc
-def test_export_edit_refusals(ftdev, tmp_path):
-    dng = cut_frame(ftdev, tmp_path)
+def test_export_edit_refusals(ftdev, tmp_path, window_scan):
+    dng = cut_frame(ftdev, tmp_path, window_scan)
     roll = tmp_path / "roll.edit"
     roll.write_text("[taste]\ngrade = 2\n")
     out = tmp_path / "x.jpg"
@@ -767,10 +785,10 @@ def test_export_edit_refusals(ftdev, tmp_path):
 
 
 @needs_cc
-def test_export_edit_bw_ignores_colour(ftdev, tmp_path):
+def test_export_edit_bw_ignores_colour(ftdev, tmp_path, window_scan):
     # a colour look on a b&w render: the stock ratio is ignored with a
     # warning, the taste's tint without one (b&w has no tint)
-    dng = cut_frame(ftdev, tmp_path)
+    dng = cut_frame(ftdev, tmp_path, window_scan)
     roll = tmp_path / "roll.edit"
     roll.write_text("[stock]\nstock_version = 1\nrange_ratio = 1.1 1 0.9\n"
                     "[taste]\ntint = 3 0 -2\ngrade = 2\n")
@@ -792,8 +810,8 @@ def look_keys(path):
 
 
 @needs_cc
-def test_stock_learn(ftdev, tmp_path):
-    dng = cut_frame(ftdev, tmp_path)
+def test_stock_learn(ftdev, tmp_path, window_scan):
+    dng = cut_frame(ftdev, tmp_path, window_scan)
     _, plain = export(ftdev, dng, tmp_path / "p.jpg")
     rr, rg, rb = map(float, plain["range"].split())
     roll = tmp_path / "roll.edit"
@@ -837,8 +855,8 @@ def test_stock_learn(ftdev, tmp_path):
 
 
 @needs_cc
-def test_stock_learn_refusals(ftdev, tmp_path):
-    dng = cut_frame(ftdev, tmp_path)
+def test_stock_learn_refusals(ftdev, tmp_path, window_scan):
+    dng = cut_frame(ftdev, tmp_path, window_scan)
     roll = tmp_path / "roll.edit"
     roll.write_text("[taste]\n")
     look = tmp_path / "a.look"

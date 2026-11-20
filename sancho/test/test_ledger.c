@@ -312,6 +312,50 @@ static void test_store_failing(void) {
   sc_ledger_destroy(&g_ledger);
 }
 
+/* a file the page wrote: one line, its reason quoted when it failed;
+ * a file line moves no task id; a bad word is refused, nothing stored */
+static void test_file(void) {
+  sc_ledger_init(&g_ledger, keep_store, NULL);
+  g_stores = 0;
+  sc_ledger_file written;
+  memset(&written, 0, sizeof written);
+  written.task_id = 7;
+  written.time_seconds = SOME_TIME;
+  written.strip = "20261117_a";
+  written.frame = 3;
+  written.file = "20261117_a/03.dng";
+  written.result = "written";
+  written.bytes = 4194304;
+  CHECK(sc_ledger_add_file(&g_ledger, &written) == 0);
+  sc_ledger_file failed = written;
+  failed.time_seconds = SOME_TIME + 1;
+  failed.frame = 4;
+  failed.file = "20261117_a/04.dng";
+  failed.result = "failed";
+  failed.bytes = 0;
+  failed.reason = "output folder: 04.dng: disk \"full\"";
+  CHECK(sc_ledger_add_file(&g_ledger, &failed) == 0);
+  CHECK(g_stores == 2);
+  CHECK(strcmp(g_stored,
+               "file task=7 time=1793491200 strip=20261117_a frame=3 "
+               "file=20261117_a/03.dng result=written bytes=4194304\n"
+               "file task=7 time=1793491201 strip=20261117_a frame=4 "
+               "file=20261117_a/04.dng result=failed bytes=0 "
+               "reason=\"output folder: 04.dng: disk 'full'\"\n") == 0);
+  CHECK(sc_ledger_last_task_id(&g_ledger) == 0);
+  sc_ledger_file spaced = written;
+  spaced.file = "a b.dng";
+  CHECK(sc_ledger_add_file(&g_ledger, &spaced) == -1);
+  spaced = written;
+  spaced.result = "";
+  CHECK(sc_ledger_add_file(&g_ledger, &spaced) == -1);
+  spaced = written;
+  spaced.strip = NULL;
+  CHECK(sc_ledger_add_file(&g_ledger, &spaced) == -1);
+  CHECK(g_stores == 2);
+  sc_ledger_destroy(&g_ledger);
+}
+
 int main(void) {
   test_format();
   test_store_failing();
@@ -320,5 +364,6 @@ int main(void) {
   test_full_text();
   test_last_task_id();
   test_pending_stats();
+  test_file();
   return TEST_DONE();
 }

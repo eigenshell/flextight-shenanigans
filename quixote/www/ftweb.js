@@ -121,12 +121,13 @@ const ops = {
   dof95: (scale, bin) => X.ftw_dof95(w, scale, bin),
   job: t => load(X.ftw_job_load)(t),
   planLoad: t => load(X.ftw_plan_load)(t),
-  // sizes: one px per frame of the preview's job (0: skip)
-  plan(sizes) {
+  // sizes: one px per frame of the preview's job (0: skip); peeks: one
+  // 0/1 per frame (a focus peek before its window)
+  plan(sizes, peeks) {
     const p = X.ftw_alloc(sizes.length * 8);
     try {
       new Float64Array(M.buffer, p, sizes.length).set(sizes);
-      const n = ok(X.ftw_plan(w, p, sizes.length));
+      const n = withInts(peeks, (pk) => ok(X.ftw_plan(w, p, pk, sizes.length)));
       ok(X.ftw_job_text(w));
       return { windows: n, text: text() };
     } finally {
@@ -245,11 +246,15 @@ const ops = {
     withPut([cal], p => (ok(X.ftw_dark_offsets(w, p, cal.length, perLine)), out())),
   // a job the page wrote (strip.job): its windows onto the stream's frames
   streamWindows: t => withPut([t], p => ok(X.ftw_stream_windows(w, p, enc.encode(t).length))),
-  // the plan's windows as the queue's tasks (kind share|archive; the
-  // focus from the holder + bucket's offset) -> [{task | none, name,
-  // keys, scale, step, n, source, bucket, scan}]
-  tasks: (strip, kind) =>
-    withPut([strip, kind], (ps, pk) => (ok(X.ftw_tasks(w, ps, pk)), JSON.parse(text()))),
+  // the plan's windows as the queue's tasks (kind share; the focus from
+  // the holder + bucket's offset, a peek where the window's frames peek
+  // and its bucket is not among checked: the holder's buckets checked
+  // this session) -> [{task | none, name, keys, scale, step, n, source,
+  // bucket, scan}]
+  tasks: (strip, checked) =>
+    withPut([strip], (ps) =>
+      withInts(checked, (c, n) => (ok(X.ftw_tasks(w, ps, c, n)), JSON.parse(text()))),
+    ),
   // a landed window's share keys by its frames (share px)
   shareKeys(frames, px) {
     const p = X.ftw_alloc(frames.length * 4);
@@ -271,19 +276,15 @@ const ops = {
   },
   sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
   sweepDecide: (n, ppi, bin) => (ok(X.ftw_sweep_decide(w, n, ppi, bin)), JSON.parse(text())),
-  // the focus map: Sancho's text ("" or null: empty) -> its records; the
-  // holder ids in it; planning's holder, the peek switch (0|1) and
-  // whether the strip was checked (0|1)
+  // the focus map: Sancho's text ("" or null: empty) -> its records; its
+  // keys that are no holder type (old ids, unused); planning's holder type
   focusmapLoad: (t) =>
     withPut([t || null], (p) => ok(X.ftw_focusmap_load(w, p, t ? enc.encode(t).length : 0))),
-  focusmapHolders: () => (ok(X.ftw_focusmap_holders(w)), JSON.parse(text())),
-  focusmapUse: (holder, peek, checked) =>
-    withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p, peek ? 1 : 0, checked ? 1 : 0)), null)),
-  // an archive sweep's peak into the engine's map (its cell) -> the line
-  // to PUT; a share sweep's or a passed check's peak as the holder +
-  // bucket's offset -> its line
-  focusmapSweep: (bucket, block, offset, date) =>
-    (ok(X.ftw_focusmap_sweep(w, bucket, block, offset, date)), text()),
+  focusmapUnknown: () => (ok(X.ftw_focusmap_unknown(w)), JSON.parse(text())),
+  focusmapUse: (holder) =>
+    withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
+  // a share sweep's or a passed check's peak as the holder + bucket's
+  // offset -> its line to PUT
   focusmapOffset: (bucket, offset, date) => (ok(X.ftw_focusmap_offset(w, bucket, offset, date)), text()),
   focusmapCheck: (bucket, peak, date) => (ok(X.ftw_focusmap_check(w, bucket, peak, date)), text()),
   // the live edge check over one window's lines: begin (bucket, .cal,
@@ -333,31 +334,42 @@ const ops = {
     const left = ok(X.ftw_jpeg_lines(w, handle, p, raw.length));
     return { left, jpg: out() };
   }),
-  // the same raw lines to several handles, put in the heap once ->
-  // {out: [{left, jpg} | {err}]} in handles' order (one handle's refusal
-  // is its own)
-  jpegFeed: (handles, raw) => withPut([raw], p => ({
-    out: handles.map(h => {
+  // the window's raw lines to the open DNG handles (dh) and JPEG
+  // handles (jh), put in the heap once -> {dng: [{left, bytes} | {err}],
+  // jpeg: [{left, jpg} | {err}]} in their orders (one handle's refusal
+  // is its own): the page's writer, one chunk at a time
+  feed: (dh, jh, raw) => withPut([raw], p => {
+    const each = (hs, f, key) => hs.map(h => {
       try {
-        const left = ok(X.ftw_jpeg_lines(w, h, p, raw.length));
-        return { left, jpg: out() };
+        const left = ok(f(w, h, p, raw.length));
+        return { left, [key]: out() };
       } catch (e) {
         return { err: String(e && e.message || e) };
       }
-    }),
-  })),
+    });
+    return { dng: each(dh, X.ftw_dng_lines, "bytes"), jpeg: each(jh, X.ftw_jpeg_lines, "jpg") };
+  }),
+  // a frame's DNG while its window scans (one-scan-path spec rule 2):
+  // frame, the window's .cal (bytes), .txt, .faul (or null), the
+  // ImageDescription and DateTime -> {handle, head: the header's bytes,
+  // box: [first row, first column, rows, columns]}; dngEnd checks the
+  // last row came; dngAbort lets a handle go
+  dngBegin(frame, cal, meta, faul, description, date) {
+    return withPut([cal, meta, faul || null, description, date], (pc, pm, pf, pd, pt) => {
+      const handle = ok(X.ftw_dng_begin(w, frame, pc, cal.length, pf, faul ? faul.length : 0,
+                                        pm, enc.encode(meta).length, pd,
+                                        enc.encode(description).length, pt,
+                                        enc.encode(date).length));
+      const head = out(),
+        box = cstr(X.ftw_text(w)).match(/^box=(\d+) (\d+) (\d+) (\d+)/).slice(1).map(Number);
+      return { handle, head, box };
+    });
+  },
+  dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), null),
+  dngAbort: handle => (ok(X.ftw_dng_abort(w, handle)), null),
   jpegEnd: handle => (ok(X.ftw_jpeg_end(w, handle)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
   jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
   zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
-  // archive mode: the missing 6300 blocks' sweeps and the estimate; then
-  // one task per frame (film bw|colour, conn: the saved connection id,
-  // frames: numbers, or null for all)
-  archiveSweeps: (strip, film, frames) => withInts(frames, (pf, nf) =>
-    withPut([strip, film], (ps, pm) =>
-      (ok(X.ftw_archive_sweeps(w, ps, pm, pf, nf)), JSON.parse(text())))),
-  archiveTasks: (strip, film, conn, frames) => withInts(frames, (pf, nf) =>
-    withPut([strip, film, conn], (ps, pm, pc) =>
-      (ok(X.ftw_archive_tasks(w, ps, pm, pc, pf, nf)), JSON.parse(text())))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls
@@ -367,7 +379,7 @@ const ops = {
 // the worker yields (a message to itself), so calls posted meanwhile are
 // queued, and sorted, before the next one starts
 const HEAVY = new Set(["cut", "measure", "bandRatio", "regionSharp", "stripPrint",
-                       "streamFeed", "jpegLines", "jpegFeed"]);
+                       "streamFeed", "jpegLines", "feed"]);
 const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation", "name",
                       "printText", "printState", "display", "previewPrint",
                       "previewDisplay", "previewPx"]);
@@ -387,7 +399,7 @@ async function run() {
     try {
       await ready;
       const r = ops[op](...(a || []));
-      const t = r && (r.rgba || r.jpg || (r instanceof Uint8Array ? r : null));
+      const t = r && (r.rgba || r.jpg || r.head || (r instanceof Uint8Array ? r : null));
       self.postMessage({ id, r }, t ? [t.buffer] : []);
     } catch (err) {
       self.postMessage({ id, err: String(err && err.message || err) });

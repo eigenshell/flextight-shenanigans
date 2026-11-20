@@ -8,29 +8,21 @@
  * planning work: the page does (ftweb.wasm); here files are only checked before
  * they are kept.
  *
- *   ftwebd [--port 8080] [--strips strips] [--www www] [--archive dir]
+ *   ftwebd [--port 8080] [--strips strips] [--www www]
  *          [--microcode file] [--session-alive-ms 30000]
- *          [--ca-file /etc/ssl/certs/ca-certificates.crt]
- *          [--target-give-up-ms 60000] [--tls-dir .] [--no-tls]
- *          [--socket-ping-ms 15000]
+ *          [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]
  *
  * --microcode: the MICROCOD.3XX uploaded when the scanner answers as its
  * loader (after a power-up); without it ftwebd looks beside itself,
  * then in the current directory. --session-alive-ms: how long a
  * controller with no event stream and no request stays alive (tests
- * shorten it). --ca-file: the PEM roots an https target's certificate
- * must chain to (its name is checked too; nothing goes unverified).
- * --target-give-up-ms: how long an upload segment keeps retrying a
- * target before the file fails (output spec 6; tests shorten it).
- * --socket-ping-ms: how often the data socket pings (dead after twice
- * that without a frame; tests shorten it). Run
- * it from its folder: focus.txt (the lens model, read
- * once at start), dmax.txt (the page's measured Dmax), ledger.txt, focusmap.txt
- * and connections.txt are there (target.txt, the old one-target file, is
- * imported once as "default"). https on --port (tls.h: the key and self-signed
- * certificate made in
- * --tls-dir; plain http there is answered with a 301 to https);
- * --no-tls: plain http only, as before. ftwebd_fake is plain unless
+ * shorten it). --socket-ping-ms: how often the data socket pings (dead
+ * after twice that without a frame; tests shorten it). Run it from its
+ * folder: focus.txt (the lens model, read once at start), dmax.txt (the
+ * page's measured Dmax), ledger.txt and focusmap.txt are there. https on
+ * --port (tls.h: the key and self-signed certificate made in --tls-dir;
+ * plain http there is answered with a 301 to https); --no-tls: plain
+ * http only, as before. ftwebd_fake is plain unless
  * given --tls (the tests speak http).
  *
  * A request carries the controller's token as the header X-Sancho-Token
@@ -41,21 +33,14 @@
  *   GET  /, /index.html, /<file>        viewer; the page's files (ETag)
  *   GET  /api/status                    viewer; {"version"}
  *   GET  /api/scans                     viewer; recent scans: [] (to come)
- *   POST /api/session[?force=1|?attach=1]  viewer; claim: 200 {token,
+ *   POST /api/session[?force=1]         viewer; claim: 200 {token,
  *                                       epoch}, 409 held | busy (force:
- *                                       the job ends, then granted;
- *                                       attach: control of a detached
- *                                       job, which runs on detached)
- *   POST /api/session/detach            the job runs on without the page
- *                                       (409: no job, a task needs the
- *                                       page)
- *   DELETE /api/session                 release (409 busy during a job
- *                                       that is not detached)
+ *                                       the job ends, then granted)
+ *   DELETE /api/session                 release (409 busy during a job)
  *   GET  /api/tasks                     viewer; the snapshot {rev, boot
  *                                       (this run's id: rev starts at 0
  *                                       each run), is_park_failed,
  *                                       is_ledger_failed,
- *                                       detached,
  *                                       tasks:[{id, strip, kind, name,
  *                                       frames, state, reason, crops}]}
  *   POST /api/tasks                     a task (JSON): 202 {id}; 422 bad
@@ -83,13 +68,15 @@
  *                                       (ft_dmax_text.h; PUT: checked)
  *   GET  /api/ledger                    viewer; ledger.txt
  *   PUT  /api/ledger/{id}               {"stats":"..."} on task id's line
+ *   POST /api/ledger/files              a file the page wrote or failed
+ *                                       to write (body.h body_file):
+ *                                       200, 404 no such strip, 422 bad
  *   GET|PUT /api/focusmap               the focus map (focusmap.h): text;
  *                                       PUT merges lines (400 bad, 507 full)
  *   POST /api/focusmap/save             to flash now (also at a job's end)
  *   GET  /api/focusmap/status           {state, cells, dirty, store_failed}
  *   GET  /api/strips                    viewer; [{name, job, png, print}]
- *   POST /api/strips  name=[&type=quick|archive&ppi=&holder=&emulsion=
- *                     [&film=&hid=]]
+ *   POST /api/strips  name=[&ppi=&holder=&emulsion=[&jpeg=1|0]]
  *   GET|PUT /api/strips/{s}/strip.job, strip.print, strip.preview.job,
  *           strip.review, strip.focus, strip.undo   whole file (PUT:
  *                                       checked; strip.undo: its job texts
@@ -97,18 +84,6 @@
  *   GET  /api/strips/{s}/strip.scan     the landing page's choices
  *   GET|DELETE /api/strips/{s}/strip.resume   an ended job's unfinished
  *                                       tasks, one per line
- *   GET  /api/connections               the WebDAV connections
- *                                       (target.h): conn=<id>, name,
- *                                       url, user, password=set|unset,
- *                                       resume (never the password)
- *   PUT  /api/connections/{id}          name=, url=, user=[, password=];
- *                                       ?create=1 creates (409 exists),
- *                                       no flag edits (404 absent)
- *   POST /api/connections/{id}/test     the probe: {"ok", resume|error}
- *   DELETE /api/connections/{id}        {"ok":true}
- *   GET|PUT /api/target                 deprecated alias for id
- *                                       "default"; POST /api/target/test
- *                                       its probe (target.h)
  *
  * Every file written goes to <file>.tmp and is renamed over it: a GET
  * racing a write gets the old file or the new one. */
@@ -150,7 +125,6 @@
 #include "ft_focus.h"
 #include "ft_focus_io.h"
 #include "ft_focus_text.h"
-#include "ft_focusmap.h"
 #include "ft_holder.h"
 #include "ft_job.h"
 #include "ft_plan.h"
@@ -164,7 +138,7 @@
 #include "sc_ledger.h"
 #include "sc_queue.h"
 #include "scanner.h"
-#include "target.h"
+#include "strip_holder.h"
 #include "task.h"
 #include "tls.h"
 #include "ws.h"
@@ -182,18 +156,12 @@
 #define PUMP_WAIT_MS 1000
 
 static const char *g_strips = "strips", *g_www = "www";
-static const char* g_archive;
 static ft_lens g_lens;
 static pthread_mutex_t g_put_mu = PTHREAD_MUTEX_INITIALIZER;
 static sc_ledger g_ledger;
 static sc_focusmap g_focusmap;
 static sc_queue g_queue;
 static sc_thread g_pump;
-/* the TLS roots of an https target (--ca-file) */
-static const char* g_ca_file = "/etc/ssl/certs/ca-certificates.crt";
-/* an upload segment's retry budget (--target-give-up-ms; the archive
- * outputs take it) */
-static uint32_t g_target_give_up_ms = 60000;
 /* https on the port (--no-tls: plain). The fake is plain unless --tls;
  * built without TLS (Windows), always plain. */
 #if defined(FTWEBD_TLS) && !defined(FTWEBD_FAKE)
@@ -201,9 +169,6 @@ static bool g_is_tls = true;
 #else
 static bool g_is_tls = false;
 #endif
-
-/* a job in progress: the connections' writes and test refuse */
-static bool job_busy(void) { return sc_queue_has_job(&g_queue); }
 
 static void sock_close(sock_t s) {
 #ifdef _WIN32
@@ -320,13 +285,13 @@ static void api_strips_list(http_conn* s) {
   free(b);
 }
 
-/* the landing page's choices (all four, or none: -> 0 with *text "")
- * as strip.scan's text; -1 with msg on a bad one */
+/* the landing page's choices (ppi, holder and emulsion, or none: -> 0
+ * with *text "") as strip.scan's text; -1 with msg on a bad one. One
+ * scan path (one-scan-path plan U6): no type, film or holder id */
 static int scan_choices(const char* body, char* text, size_t cap, char* msg,
                         size_t mcap) {
-  char type[16], ppi[16], holder[32], em[40], when[32], *end;
-  int have = !http_param(body, "type", type, sizeof type) +
-             !http_param(body, "ppi", ppi, sizeof ppi) +
+  char ppi[16], holder[32], em[40], when[32], *end;
+  int have = !http_param(body, "ppi", ppi, sizeof ppi) +
              !http_param(body, "holder", holder, sizeof holder) +
              !http_param(body, "emulsion", em, sizeof em);
   uint32_t bins[6];
@@ -334,35 +299,19 @@ static int scan_choices(const char* body, char* text, size_t cap, char* msg,
   time_t now = time(NULL);
   text[0] = 0;
   if(have == 0) return 0;
-  if(have != 4)
-    return snprintf(msg, mcap,
-                    "type, ppi, holder and emulsion go "
-                    "together"),
-           -1;
-  char film[16], hid[40];
-  bool has_film = !http_param(body, "film", film, sizeof film);
-  bool has_hid = !http_param(body, "hid", hid, sizeof hid);
-  bool is_archive = strcmp(type, "archive") == 0;
-  if(!is_archive && strcmp(type, "quick") != 0)
-    return snprintf(msg, mcap, "type: quick or archive"), -1;
-  if(!is_archive && (has_film || has_hid))
-    return snprintf(msg, mcap, "quick: no film or hid"), -1;
-  if(is_archive && !(has_film && has_hid))
-    return snprintf(msg, mcap, "archive: film and hid go with it"), -1;
-  if(is_archive && strcmp(film, "bw") != 0 && strcmp(film, "colour") != 0)
-    return snprintf(msg, mcap, "film: bw or colour"), -1;
-  if(is_archive && !ft_is_focusmap_holder(hid))
-    return snprintf(msg, mcap, "hid: 1..31 of A-Z a-z 0-9 . _ -"), -1;
-  /* archive decision 3: the film fixes the ppi */
-  const char* film_ppi =
-    is_archive && strcmp(film, "bw") == 0 ? "6300" : "3150";
-  if(is_archive && strcmp(ppi, film_ppi) != 0)
-    return snprintf(msg, mcap, "ppi: %s is not %s's %s", ppi, film, film_ppi),
-           -1;
+  if(have != 3)
+    return snprintf(msg, mcap, "ppi, holder and emulsion go together"), -1;
+  /* the strip's JPEG box (one-scan-path rule 3; plan decision U5):
+   * jpeg=1|0, written as "jpeg = yes|no"; absent: no line */
+  char jpeg[8];
+  bool has_jpeg = !http_param(body, "jpeg", jpeg, sizeof jpeg);
+  if(has_jpeg && strcmp(jpeg, "1") != 0 && strcmp(jpeg, "0") != 0)
+    return snprintf(msg, mcap, "jpeg: 1 or 0"), -1;
   v = strtod(ppi, &end);
   if(end == ppi || *end || !ft_find_bins_for_ppi(v, bins))
     return snprintf(msg, mcap, "ppi: %s is out of the optics' range", ppi), -1;
-  if(!ft_find_holder(holder))
+  /* "auto": the preview reads it off the holder's barcode */
+  if(strcmp(holder, STRIP_HOLDER_AUTO) != 0 && !ft_find_holder(holder))
     return snprintf(msg, mcap, "holder: no holder '%s'", holder), -1;
   if(!ft_find_emulsion(em))
     return snprintf(msg, mcap, "emulsion: no emulsion '%s'", em), -1;
@@ -370,12 +319,12 @@ static int scan_choices(const char* body, char* text, size_t cap, char* msg,
   task_local_time(now, &local);
   strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%S", &local);
   size_t used = (size_t)snprintf(text, cap,
-                                 "type = %s\nppi = %s\nholder = %s\n"
-                                 "emulsion = %s\ncreated = %s\n",
-                                 type, ppi, holder, em, when);
-  /* spec gap 5: the holder id (the focus map's) and the film */
-  if(is_archive && used < cap)
-    snprintf(text + used, cap - used, "film = %s\nholder_id = %s\n", film, hid);
+                                 "ppi = %s\nholder = %s\nemulsion = %s\n"
+                                 "created = %s\n",
+                                 ppi, holder, em, when);
+  if(has_jpeg && used < cap)
+    snprintf(text + used, cap - used, "jpeg = %s\n",
+             strcmp(jpeg, "1") == 0 ? "yes" : "no");
   return 0;
 }
 
@@ -410,15 +359,20 @@ static void api_strips_create(http_conn* s, const http_req* r) {
   http_json(s, 200, "{\"name\":%s}", nm);
 }
 
-/* strip.review: "<frame> pending|confirmed|skipped" lines; 0 or -1 with
- * msg naming the line */
+/* strip.review: "<frame> pending|confirmed|skipped[ ppi=<n>][ peek=0|1]"
+ * lines (the frame's own resolution and focus peek, one-scan-path spec
+ * rule 4: each at most once, in any order, one space before each; ppi
+ * one the optics can scan, ft_find_bins_for_ppi); 0 or -1 with msg
+ * naming the line */
 static int review_ok(const char* b, size_t n, char* msg, size_t cap) {
   size_t at = 0;
   int ln = 0;
   while(at < n) {
     char line[64], word[16];
     size_t len = 0;
-    int frame, k = -1;
+    int frame, k = -1, has_ppi = 0, has_peek = 0, good = 1;
+    const char* rest;
+    uint32_t bins[6];
     ln++;
     while(at < n && b[at] != '\n' && len + 1 < sizeof line)
       line[len++] = b[at++];
@@ -428,15 +382,38 @@ static int review_ok(const char* b, size_t n, char* msg, size_t cap) {
     at++;
     if(!len) continue;
     if(sscanf(line, "%d %15s%n", &frame, word, &k) != 2 ||
-       (size_t)k != len ||
        frame < 0 ||
        frame > 9999 ||
        (strcmp(word, "pending") &&
         strcmp(word, "confirmed") &&
         strcmp(word, "skipped")))
+      good = 0;
+    /* the optional words: " ppi=<digits>", " peek=0|1" */
+    for(rest = good ? line + k : ""; good && *rest;) {
+      if(strncmp(rest, " ppi=", 5) == 0 &&
+         !has_ppi &&
+         rest[5] >= '0' &&
+         rest[5] <= '9') {
+        char* end;
+        long v = strtol(rest + 5, &end, 10);
+        if((*end && *end != ' ') || !ft_find_bins_for_ppi((double)v, bins))
+          good = 0;
+        has_ppi = 1;
+        rest = end;
+      } else if(strncmp(rest, " peek=", 6) == 0 &&
+                !has_peek &&
+                (rest[6] == '0' || rest[6] == '1') &&
+                (rest[7] == 0 || rest[7] == ' ')) {
+        has_peek = 1;
+        rest += 7;
+      } else {
+        good = 0;
+      }
+    }
+    if(!good)
       return snprintf(msg, cap,
                       "line %d: '%.40s' is not <frame> "
-                      "pending|confirmed|skipped",
+                      "pending|confirmed|skipped[ ppi=N][ peek=0|1]",
                       ln, line),
              -1;
   }
@@ -608,13 +585,11 @@ static uint32_t task_id(const char* text) {
 }
 
 static void api_session_claim(http_conn* s, const http_req* r) {
-  char force[8], attach[8];
+  char force[8];
   control_grant grant;
   bool is_force = http_param(r->query, "force", force, sizeof force) == 0 &&
                   strcmp(force, "1") == 0;
-  bool is_attach = http_param(r->query, "attach", attach, sizeof attach) == 0 &&
-                   strcmp(attach, "1") == 0;
-  if(control_claim(r->token, is_force, is_attach, &grant) != 0) {
+  if(control_claim(r->token, is_force, &grant) != 0) {
     http_error(s, 500, "no random bytes for a token");
     return;
   }
@@ -643,21 +618,6 @@ static void api_session_release(http_conn* s, const http_req* r) {
       break;
     case SC_RELEASE_NOT_CONTROLLER:
       http_error(s, 403, "not the controller");
-      break;
-  }
-}
-
-static void api_session_detach(http_conn* s, const http_req* r) {
-  char reason[SC_REASON_MAX];
-  switch(control_detach(r->token, reason)) {
-    case CONTROL_DETACHED:
-      http_json(s, 200, "{\"ok\":true}");
-      break;
-    case CONTROL_DETACH_NOT_CONTROLLER:
-      http_error(s, 403, "not the controller");
-      break;
-    case CONTROL_DETACH_REFUSED:
-      http_error(s, 409, reason);
       break;
   }
 }
@@ -695,38 +655,6 @@ static void api_task_add(http_conn* s, const http_req* r) {
     http_error(s, 404, "no such strip");
     return;
   }
-  if(task.kind == SC_TASK_ARCHIVE &&
-     task.output == SC_OUTPUT_LOCAL &&
-     g_archive == NULL) {
-    pthread_mutex_unlock(&mu);
-    http_error(s, 422, "no archive folder (ftwebd --archive)");
-    return;
-  }
-  /* a connection task needs a saved, tested connection (plan A2). The
-   * page checks the row first; here is what the job cannot know. */
-  if(task.kind == SC_TASK_ARCHIVE && task.output == SC_OUTPUT_CONNECTION) {
-    sc_target copy;
-    char why[SC_REASON_MAX];
-    const char* said = NULL;
-    if(target_connection_get(task.connection, &copy) != 0) {
-      snprintf(why, sizeof why, "conn: %s: no such connection",
-               task.connection);
-      said = why;
-    } else if(copy.url[0] == 0) {
-      snprintf(why, sizeof why, "conn: %s has no url (settings)",
-               task.connection);
-      said = why;
-    } else if(copy.resume == SC_RESUME_UNTESTED) {
-      snprintf(why, sizeof why, "conn: %s not tested (settings: Test)",
-               task.connection);
-      said = why;
-    }
-    if(said != NULL) {
-      pthread_mutex_unlock(&mu);
-      http_error(s, 422, said);
-      return;
-    }
-  }
   sc_add_result result = sc_queue_add(&g_queue, &task, &id, reason);
   pthread_mutex_unlock(&mu);
   switch(result) {
@@ -738,7 +666,6 @@ static void api_task_add(http_conn* s, const http_req* r) {
       http_error(s, 422, reason);
       break;
     case SC_ADD_NAME_EXISTS:
-    case SC_ADD_DETACHED:
       http_error(s, 409, reason);
       break;
     case SC_ADD_FULL:
@@ -846,8 +773,8 @@ static void api_events(http_conn* s, const http_req* r) {
   free(buf);
 }
 
-/* task id's kind and state from the snapshot; false: no such task */
-static bool find_task(uint32_t id, sc_task_kind* kind, sc_task_state* state) {
+/* task id's state from the snapshot; false: no such task */
+static bool find_task(uint32_t id, sc_task_state* state) {
   static sc_task_status tasks[SC_QUEUE_SLOTS];
   static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
   bool is_found = false;
@@ -855,7 +782,6 @@ static bool find_task(uint32_t id, sc_task_kind* kind, sc_task_state* state) {
   uint32_t count = sc_queue_snapshot(&g_queue, tasks, NULL);
   for(uint32_t i = 0; i < count; i++) {
     if(tasks[i].id != id) continue;
-    *kind = tasks[i].kind;
     *state = tasks[i].state;
     is_found = true;
   }
@@ -943,6 +869,33 @@ static void api_ledger_put(http_conn* s, uint32_t id, const http_req* r) {
       http_error(s, 500, "cannot write the ledger");
       break;
   }
+}
+
+/* POST /api/ledger/files: one file's outcome as the page saw it (the
+ * one-scan-path spec's ledger); Sancho's clock stamps it */
+static void api_ledger_file(http_conn* s, const http_req* r) {
+  body_file f;
+  char reason[BODY_REASON_MAX], dir[512];
+  if(body_parse_file(r->body ? r->body : "", r->nbody, &f, reason) != 0) {
+    http_error(s, 422, reason);
+    return;
+  }
+  snprintf(dir, sizeof dir, "%s/%s", g_strips, f.strip);
+  if(!name_ok(f.strip) || !is_dir(dir)) {
+    http_error(s, 404, "no such strip");
+    return;
+  }
+  sc_ledger_file line = {
+    f.task,  (int64_t)time(NULL), f.strip, f.frame, f.file, f.result, f.bytes,
+    f.reason};
+  if(sc_ledger_add_file(&g_ledger, &line) != 0) {
+    if(sc_ledger_is_store_failed(&g_ledger))
+      http_error(s, 500, "cannot write the ledger");
+    else
+      http_error(s, 422, "file: one word, no spaces; or the line is too long");
+    return;
+  }
+  http_json(s, 200, "{\"ok\":true}");
 }
 
 /* The routes a viewer (no token) may use. */
@@ -1104,13 +1057,6 @@ static void route(http_req* r) {
       api_session_release(s, r);
     return;
   }
-  if(n == 3 &&
-     strcmp(seg[1], "session") == 0 &&
-     strcmp(seg[2], "detach") == 0 &&
-     post) {
-    api_session_detach(s, r);
-    return;
-  }
   if(n == 2 && strcmp(seg[1], "focus.txt") == 0 && (get || put)) {
     if(get)
       http_file(s, "focus.txt");
@@ -1141,6 +1087,8 @@ static void route(http_req* r) {
     uint32_t id = n == 3 ? task_id(seg[2]) : 0;
     if(n == 2 && get)
       api_ledger_get(s);
+    else if(n == 3 && post && strcmp(seg[2], "files") == 0)
+      api_ledger_file(s, r);
     else if(n == 3 && put && id != 0)
       api_ledger_put(s, id, r);
     else
@@ -1149,10 +1097,6 @@ static void route(http_req* r) {
   }
   if(strcmp(seg[1], "strips") == 0) {
     route_strips(s, r, n, seg, get, post, put, del);
-    return;
-  }
-  if(strcmp(seg[1], "target") == 0 || strcmp(seg[1], "connections") == 0) {
-    target_route(s, r, n, seg, get, put, post, del);
     return;
   }
   if(strcmp(seg[1], "tasks") == 0) {
@@ -1209,9 +1153,8 @@ static void* serve(void* arg) {
 static void usage(void) {
   fprintf(stderr,
           "usage: ftwebd [--port 8080] [--strips strips] [--www www]\n"
-          "              [--archive dir] [--microcode file]"
+          "              [--microcode file]"
           " [--session-alive-ms 30000]\n"
-          "              [--ca-file pem] [--target-give-up-ms 60000]\n"
           "              [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]\n"
           "       ftwebd --version\n");
 }
@@ -1343,7 +1286,7 @@ int main(int argc, char** argv) {
   struct sockaddr_in a;
   sock_t ls;
   int i, port = 8080, one = 1;
-  long alive_ms = SC_SESSION_ALIVE_MS, give_up_ms = 60000;
+  long alive_ms = SC_SESSION_ALIVE_MS;
   long ping_ms = DATA_SOCKET_PING_MS;
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
@@ -1372,16 +1315,10 @@ int main(int argc, char** argv) {
       g_strips = argv[++i];
     else if(strcmp(argv[i], "--www") == 0)
       g_www = argv[++i];
-    else if(strcmp(argv[i], "--archive") == 0)
-      g_archive = argv[++i];
     else if(strcmp(argv[i], "--microcode") == 0)
       microcode = argv[++i];
     else if(strcmp(argv[i], "--session-alive-ms") == 0)
       alive_ms = atol(argv[++i]);
-    else if(strcmp(argv[i], "--ca-file") == 0)
-      g_ca_file = argv[++i];
-    else if(strcmp(argv[i], "--target-give-up-ms") == 0)
-      give_up_ms = atol(argv[++i]);
     else if(strcmp(argv[i], "--tls-dir") == 0)
       tls_dir = argv[++i];
     else if(strcmp(argv[i], "--socket-ping-ms") == 0)
@@ -1395,14 +1332,11 @@ int main(int argc, char** argv) {
      port > 65535 ||
      alive_ms < 100 ||
      alive_ms > SC_SESSION_ALIVE_MS ||
-     give_up_ms < 100 ||
-     give_up_ms > 3600000 ||
      ping_ms < 100 ||
      ping_ms > 60000) {
     usage();
     return 2;
   }
-  g_target_give_up_ms = (uint32_t)give_up_ms;
   if(microcode) {
     FILE* f = fopen(microcode, "rb");
     if(!f) {
@@ -1447,11 +1381,7 @@ int main(int argc, char** argv) {
 
   outputs_config outputs;
   outputs.strips = g_strips;
-  outputs.archive = g_archive;
   outputs.ledger = "ledger.txt";
-  outputs.lens = &g_lens;
-  outputs.ca_file = g_ca_file;
-  outputs.give_up_ms = g_target_give_up_ms;
   outputs.abort = &g_queue.abort;
   outputs_init(&outputs);
   sc_ledger_init(&g_ledger, outputs_store_ledger, NULL);
@@ -1459,9 +1389,6 @@ int main(int argc, char** argv) {
   if(outputs_load_ledger(&g_ledger, &ledger_lines) != 0) return 1;
   printf("ledger.txt: %" PRIu32 " lines\n", ledger_lines);
   if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return 1;
-  if(target_init("connections.txt", "target.txt", job_busy, g_ca_file) != 0) {
-    return 1;
-  }
 
   scanner_config scanner;
   scanner.microcode = microcode;
@@ -1481,11 +1408,6 @@ int main(int argc, char** argv) {
   config.now_ms = control_clock;
   config.wall_seconds = control_wall_clock;
   config.message = outputs_message;
-#ifdef FTWEBD_FAKE
-  /* tests only (never in ftwebd): short archive scans */
-  const char* keep = getenv("FTWEBD_FAKE_KEEP_LINES");
-  if(keep != NULL) config.keep_lines_max = strtoll(keep, NULL, 10);
-#endif
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
   /* safe: alive_ms was checked to be 100..SC_SESSION_ALIVE_MS */

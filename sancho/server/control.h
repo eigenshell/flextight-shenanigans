@@ -69,29 +69,11 @@ uint32_t control_alive_ms(void);
 control_check control_touch(const char* token);
 
 /* POST /api/session: presented ("": none) may be the controller's own,
- * granted again. Ends the job first when the claim says so. A detached
- * job (sc_queue_detach): a plain claim is busy; attach grants control
- * and the job runs on, still detached; force ends it, then grants. 0
+ * granted again. Ends the job first when the claim says so (force). 0
  * with grant filled, or -1 when no random bytes could be had. */
-int32_t control_claim(const char* presented, bool force, bool attach,
-                      control_grant* grant);
+int32_t control_claim(const char* presented, bool force, control_grant* grant);
 
-/* POST /api/session/detach's answers. */
-typedef enum {
-  /* the job runs on without the page; there is no controller now */
-  CONTROL_DETACHED,
-  /* the token is not the controller's (403) */
-  CONTROL_DETACH_NOT_CONTROLLER,
-  /* sc_queue_detach refused (409; reason says why) */
-  CONTROL_DETACH_REFUSED
-} control_detach_result;
-
-/* POST /api/session/detach: the controller (token) lets go of its job,
- * which runs on (reason: SC_REASON_MAX). */
-control_detach_result control_detach(const char* token,
-                                     char reason[SC_REASON_MAX]);
-
-/* DELETE /api/session (a detached job does not hold it). */
+/* DELETE /api/session (409 busy during a job). */
 sc_release_result control_release(const char* token);
 
 /* An event stream opened with token ("": none). true when it is the

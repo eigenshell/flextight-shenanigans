@@ -67,7 +67,9 @@ double ftw_dof95(const ftw* w, double scale, int bin);
  * excludes frames). ftw_plan_load: the job as planned on the box
  * (strip.job: sizes, windows, done). ftw_plan: re-plan the base with a
  * size per frame (px[i] for its i-th frame: 0 skip, FT_SHARE_4MP_PIXELS,
- * FT_SHARE_6MP_PIXELS, ...); the number of windows. ftw_job_text: the planned
+ * FT_SHARE_6MP_PIXELS, ...) and a peek per frame (peek[i] 0/1: a focus
+ * peek before its window; NULL: none; frames with another px or peek
+ * never share a window); the number of windows. ftw_job_text: the planned
  * job's text (else the base's) -> out. ftw_job_json -> out: {"film":
  * "neg|slide","holder","windows","frames":[{"n","type","low","x","y",
  * "w","h","px","ppi","group","done","dof"}]}: the base's frames, their
@@ -77,7 +79,7 @@ double ftw_dof95(const ftw* w, double scale, int bin);
  * ftw_dof95 at the planned frame's ppi and bin (0 unplanned). */
 int ftw_job_load(ftw* w, const char* text, size_t n);
 int ftw_plan_load(ftw* w, const char* text, size_t n);
-int ftw_plan(ftw* w, const double* px, int n);
+int ftw_plan(ftw* w, const double* px, const int* peek, int n);
 int ftw_job_text(ftw* w);
 int ftw_job_json(ftw* w, const char* preview_txt, size_t n);
 /* a crop: frame's box in the preview image's pixels (as ftw_job_json
@@ -249,6 +251,37 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
 int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n);
 int ftw_jpeg_end(ftw* w, int handle);
 int ftw_jpeg_abort(ftw* w, int handle);
+/* A frame's DNG, written while its window scans (one-scan-path spec rule
+ * 2): the raw negative, linear 16-bit RGB, flat-fielded with the
+ * window's own calibration lines, the Faul Pixs pixels repaired, the
+ * CCD's colour rows realigned, no inversion (libft's ft_flatfield and
+ * ft_dng_stream: byte for byte Sancho's archive DNG), one handle per
+ * frame, several open at once, beside the JPEG handles.
+ * ftw_dng_begin: the window's .cal (bytes), .faul (NULL/0: none) and
+ * .txt, frame one of its share_frames (its box mapped as the live JPEG
+ * maps it, ft_locate_share_frame), or 0 for the whole window (px, x,
+ * bin, ppi, lines from the .txt; every realigned row, every pixel: the
+ * archive DNG), the ImageDescription (at most 511 bytes) and DateTime
+ * ("YYYY:MM:DD HH:MM:SS", or 0 bytes for none). The Orientation shows
+ * the frame as its print turns it (5 unturned; frame 0 always 5). Returns
+ * the handle (1..), out: the file's first bytes (the header), ftw_text:
+ * "box=<first row> <first column> <rows> <columns>\nppi=<ppi>\n".
+ * ftw_dng_lines: the window's next raw lines (px x 3 samples of 2, n
+ * bytes), every line from the window's first; out: the rows they
+ * completed (the file's next bytes); returns the frame's rows still to
+ * come (0: call ftw_dng_end; lines after it are ignored).
+ * ftw_dng_end: refused (-1, "dng: R of N rows") before the last row;
+ * nothing to add (the file is whole once its last row is out).
+ * ftw_dng_abort: the handle let go. Both end the handle either way.
+ * Memory per handle: the window's flat-field core (px x 30 bytes) and
+ * ring (px x 18 x 12 / bin x 2 bytes, 720 KB at 10000 px, bin 1). */
+int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
+                  const char* faul, size_t faul_n, const char* meta,
+                  size_t meta_n, const char* description, size_t description_n,
+                  const char* date_time, size_t date_time_n);
+int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n);
+int ftw_dng_end(ftw* w, int handle);
+int ftw_dng_abort(ftw* w, int handle);
 /* every landed frame's JPEG and text, <base>_frameNN.jpg(.txt), in a
  * store-only zip -> out */
 int ftw_zip(ftw* w, const char* base);
@@ -260,13 +293,15 @@ int ftw_zip(ftw* w, const char* base);
  * ftwebd's POST /api/tasks takes: window in integer micrometres (the mm
  * rounded here, once), ppi an integer, the group's bin, its frames, a
  * name stable for the same window ("w<frames>_h<hash>": the frames, then
- * FNV-1a 32 of the window's numbers), then "wait". kind: "share" or
- * "archive". The focus (spec 2026-11-16, ft_plan_focusmap): the holder
+ * FNV-1a 32 of the window's numbers), then "wait"; kind "share". The
+ * focus (spec 2026-11-16, ft_plan_focusmap): the holder
  * (ftw_focusmap_use, required) + the window's bucket's stored offset,
  * else the holder's nearest measured bucket's, else 0 (the built-in
- * curve), no crops; with the peek switch on, the strip's first window
- * not yet checked (with room for a crop) a 3-crop check around it, or a
- * 5-crop sweep from 0 when the holder was never measured
+ * curve), no crops; a window whose frames peek (ftw_plan; one-scan-path
+ * decision U9) in a bucket not among the n_checked checked ones (the
+ * page's buckets of this holder checked this session), with room for a
+ * crop: a 3-crop check around it, or a 5-crop sweep from 0 when the holder
+ * was never measured
  * (ft_get_share_focus_step apart, inside +-FT_BRACKET_MAX_STEPS or the
  * sweep's own span), on a 1 mm band at the group's first frame that
  * leaves FT_FOCUS_W_MIN_MM across.
@@ -275,7 +310,7 @@ int ftw_zip(ftw* w, const char* base);
  * sweep)}]; the window count. keys: what ft scan --job
  * appended to a window's .txt (ft_write_share_metadata): ftw_cut needs
  * them. */
-int ftw_tasks(ftw* w, const char* strip, const char* kind);
+int ftw_tasks(ftw* w, const char* strip, const int* checked, int n_checked);
 /* The share keys for a landed window by its frames (the base job's
  * boxes; share = px): ftw_tasks' keys for a window the plan no longer
  * holds. -> out: the text. */
@@ -318,14 +353,15 @@ int ftw_check_decide(ftw* w, double cell, double ppi, int bin);
  * line it PUTs comes from ftw_focusmap_sweep, ftw_focusmap_offset,
  * ftw_focusmap_check or ftw_edge_join, which change it here first. */
 int ftw_focusmap_load(ftw* w, const char* text, size_t n);
-/* the holder ids in the map, in order -> out: ["id",...]; their count */
-int ftw_focusmap_holders(ftw* w);
-/* What planning uses: the holder loaded (ft_is_focusmap_holder), the
- * peek switch (0/1, off by default) and whether this strip's peek was
- * done (0/1). ftw_tasks refuses until this is set. */
-int ftw_focusmap_use(ftw* w, const char* holder, int peek, int checked);
-/* An archive sweep's peak at (the holder, bucket, block): the cell's
- * offset, conf 1, date (YYYYMMDD) -> out: the cell's line, to PUT. */
+/* the map's keys that are no holder type (old holder ids: read, kept,
+ * never planned from or written), in order -> out: ["id",...]; their
+ * count */
+int ftw_focusmap_unknown(ftw* w);
+/* What planning uses: the strip's holder type (ft_find_holder).
+ * ftw_tasks refuses until this is set. */
+int ftw_focusmap_use(ftw* w, const char* holder);
+/* A sweep's peak at (the holder, bucket, block): the map's version-1
+ * cell's offset, conf 1, date (YYYYMMDD) -> out: the cell's line. */
 int ftw_focusmap_sweep(ftw* w, int bucket, int block, double offset, int date);
 /* A share sweep's peak as the holder + bucket's offset: conf 1, date
  * -> out: its offset line, to PUT. */
@@ -377,25 +413,6 @@ int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
 /* the page's heap */
 void* ftw_alloc(size_t n);
 void ftw_release(void* p);
-
-/* Archive mode (archive spec, decisions 3 and 7; plan gap 7): the
- * plan's frames (frames: their numbers; NULL or n 0: all) at the film's
- * ppi/bin ("bw" 6300/1, "colour" 3150/2), the 10 mm blocks under them
- * ("area" a: map cells 2a and 2a + 1) with neither cell measured at
- * 6300, each as a focus task (5 crops on a 1 mm band of a frame, near
- * the block's middle), "block" the 5 mm map block its answer is written
- * at, and the estimate (s). -> out: {"ppi","bin","bucket","sweeps":
- * [{"area","block","frame","task","step"}],"sweep_s","scan_s"} */
-int ftw_archive_sweeps(ftw* w, const char* strip, const char* film,
-                       const int* frames, int n);
-/* One archive task per frame with a measured 5 mm cell under it: the
- * frame + 1 mm a side (clamped to the holder), the median of its cells
- * (1-4 usually), names %02u, the last "home", conn "<id>" (the saved
- * connection the task names; [a-z0-9-], 1..31), note "frame=N tilt=T".
- * -> out: {"tasks":[{"frame","cells","curl","task"}],"none":[{"frame",
- * "why"}]} */
-int ftw_archive_tasks(ftw* w, const char* strip, const char* film,
-                      const char* connection, const int* frames, int n);
 
 /* the stream encodings (a HEADER's encoding=, libft's ft_companding.h).
  * ftw_decode_table: the encoding's decode table -> out: 256 samples, 2

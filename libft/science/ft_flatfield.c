@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "sc_flatfield.h"
+#include "ft_flatfield.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #include "ft_endian.h"
@@ -19,42 +18,41 @@ static bool is_bin_ok(uint32_t bin) {
 }
 
 static bool is_geometry_ok(uint32_t pixels, uint32_t bin) {
-  return pixels > 0 && pixels <= SC_FLATFIELD_PIXELS_MAX && is_bin_ok(bin);
+  return pixels > 0 && pixels <= FT_FLATFIELD_PIXELS_MAX && is_bin_ok(bin);
 }
 
-size_t sc_flatfield_core_bytes(uint32_t pixels, uint32_t bin) {
+size_t ft_flatfield_core_bytes(uint32_t pixels, uint32_t bin) {
   if(is_geometry_ok(pixels, bin) == false) return 0;
   size_t values = (size_t)pixels * 3;
   /* dark, gain (float), the work line (u16) */
   return values * 4 * 2 + values * 2;
 }
 
-size_t sc_flatfield_ring_bytes(uint32_t pixels, uint32_t bin) {
+size_t ft_flatfield_ring_bytes(uint32_t pixels, uint32_t bin) {
   if(is_geometry_ok(pixels, bin) == false) return 0;
   size_t row_offset = FT_CCD_ROW_SPACING_LINES / bin;
   /* 2k blue + k green rows (u16) */
   return 3 * row_offset * pixels * 2;
 }
 
-int32_t sc_flatfield_init(sc_flatfield* flatfield, void* core,
+int32_t ft_flatfield_init(ft_flatfield* flatfield, void* core,
                           size_t core_bytes, void* ring, size_t ring_bytes,
                           uint32_t pixels, uint32_t bin, int32_t first_pixel,
-                          char reason[SC_REASON_MAX]) {
+                          ft_err* error) {
   if(is_geometry_ok(pixels, bin) == false) {
-    snprintf(reason, SC_REASON_MAX, "flatfield: bad geometry (%u px, bin %u)",
-             (unsigned)pixels, (unsigned)bin);
+    ft_fail(error, "flatfield: bad geometry (%u px, bin %u)", (unsigned)pixels,
+            (unsigned)bin);
     return -1;
   }
-  size_t core_needed = sc_flatfield_core_bytes(pixels, bin);
-  size_t ring_needed = sc_flatfield_ring_bytes(pixels, bin);
+  size_t core_needed = ft_flatfield_core_bytes(pixels, bin);
+  size_t ring_needed = ft_flatfield_ring_bytes(pixels, bin);
   if(core == NULL ||
      ring == NULL ||
      core_bytes < core_needed ||
      ring_bytes < ring_needed) {
-    snprintf(reason, SC_REASON_MAX,
-             "flatfield: %zu + %zu B needed, %zu + %zu given", core_needed,
-             ring_needed, core == NULL ? 0 : core_bytes,
-             ring == NULL ? 0 : ring_bytes);
+    ft_fail(error, "flatfield: %zu + %zu B needed, %zu + %zu given",
+            core_needed, ring_needed, core == NULL ? 0 : core_bytes,
+            ring == NULL ? 0 : ring_bytes);
     return -1;
   }
   memset(flatfield, 0, sizeof *flatfield);
@@ -80,31 +78,31 @@ int32_t sc_flatfield_init(sc_flatfield* flatfield, void* core,
 
 /* The held line (in flatfield->line, sum sums[index]) classified against
  * lowest..highest, and added to its sums. */
-static void decide(sc_flatfield* flatfield, uint32_t index) {
+static void decide(ft_flatfield* flatfield, uint32_t index) {
   uint64_t sum = flatfield->sums[index];
   uint64_t range = flatfield->highest - flatfield->lowest;
-  uint64_t floor = 50ull * SC_DARK_FLOOR_DN * flatfield->values;
+  uint64_t floor = 50ull * FT_FLATFIELD_DARK_FLOOR_DN * flatfield->values;
   uint64_t dark_band = range > floor ? range : floor;
-  sc_line_class class = SC_LINE_NEITHER;
+  ft_flatfield_line_class class = FT_FLATFIELD_LINE_NEITHER;
   /* white only once the lines span more than the dark floor: until a
    * lit line is seen, a dark line a few DN up is not white */
   if(range > floor && 50 * (flatfield->highest - sum) < range) {
-    class = SC_LINE_WHITE;
+    class = FT_FLATFIELD_LINE_WHITE;
   }
   /* last: dark wins over white, as ft's */
-  if(50 * (sum - flatfield->lowest) < dark_band) class = SC_LINE_DARK;
+  if(50 * (sum - flatfield->lowest) < dark_band) class = FT_FLATFIELD_LINE_DARK;
   flatfield->classes[index] = (uint8_t)class;
   float* sums = NULL;
   switch(class) {
-    case SC_LINE_DARK:
+    case FT_FLATFIELD_LINE_DARK:
       sums = flatfield->dark;
       flatfield->dark_count++;
       break;
-    case SC_LINE_WHITE:
+    case FT_FLATFIELD_LINE_WHITE:
       sums = flatfield->gain;
       flatfield->white_count++;
       break;
-    case SC_LINE_NEITHER:
+    case FT_FLATFIELD_LINE_NEITHER:
       break;
   }
   if(sums == NULL) return;
@@ -113,18 +111,18 @@ static void decide(sc_flatfield* flatfield, uint32_t index) {
   }
 }
 
-int32_t sc_flatfield_calibration_line(sc_flatfield* flatfield,
+int32_t ft_flatfield_calibration_line(ft_flatfield* flatfield,
                                       const uint8_t* line, uint32_t length,
-                                      char reason[SC_REASON_MAX]) {
+                                      ft_err* error) {
   if(length != flatfield->values * 2) {
-    snprintf(reason, SC_REASON_MAX, "calibration: a %u B line, not %u",
-             (unsigned)length, (unsigned)(flatfield->values * 2));
+    ft_fail(error, "calibration: a %u B line, not %u", (unsigned)length,
+            (unsigned)(flatfield->values * 2));
     return -1;
   }
   uint32_t index = flatfield->calibration_count;
-  if(index == SC_CALIBRATION_LINES_MAX) {
-    snprintf(reason, SC_REASON_MAX, "calibration: over %d lines",
-             SC_CALIBRATION_LINES_MAX);
+  if(index == FT_FLATFIELD_CALIBRATION_LINES_MAX) {
+    ft_fail(error, "calibration: over %d lines",
+            FT_FLATFIELD_CALIBRATION_LINES_MAX);
     return -1;
   }
   uint64_t sum = 0;
@@ -143,15 +141,14 @@ int32_t sc_flatfield_calibration_line(sc_flatfield* flatfield,
   return 0;
 }
 
-int32_t sc_flatfield_calibration_done(sc_flatfield* flatfield,
-                                      char reason[SC_REASON_MAX]) {
+int32_t ft_flatfield_calibration_done(ft_flatfield* flatfield, ft_err* error) {
   if(flatfield->calibration_count > 0) {
     decide(flatfield, flatfield->calibration_count - 1);
   }
-  if(flatfield->dark_count < SC_CALIBRATION_MIN_LINES ||
-     flatfield->white_count < SC_CALIBRATION_MIN_LINES) {
-    snprintf(reason, SC_REASON_MAX, "calibration: %u dark / %u white lines",
-             (unsigned)flatfield->dark_count, (unsigned)flatfield->white_count);
+  if(flatfield->dark_count < FT_FLATFIELD_MIN_LINES ||
+     flatfield->white_count < FT_FLATFIELD_MIN_LINES) {
+    ft_fail(error, "calibration: %u dark / %u white lines",
+            (unsigned)flatfield->dark_count, (unsigned)flatfield->white_count);
     return -1;
   }
   for(uint32_t i = 0; i < flatfield->values; i++) {
@@ -179,8 +176,8 @@ static bool is_bit(const uint8_t* bits, int32_t index) {
  * this window, with its nearest good neighbours (ft_repair_faulty_pixels'
  * rule). The bad pixels are a bitmap: 1.25 KB of stack at the widest
  * line. */
-static void plan_repairs(sc_flatfield* flatfield, uint32_t channel) {
-  uint8_t is_bad[(SC_FLATFIELD_PIXELS_MAX + 7) / 8];
+static void plan_repairs(ft_flatfield* flatfield, uint32_t channel) {
+  uint8_t is_bad[(FT_FLATFIELD_PIXELS_MAX + 7) / 8];
   int32_t pixels = (int32_t)flatfield->pixels;
   memset(is_bad, 0, sizeof is_bad);
   for(uint32_t i = 0; i < flatfield->faulty_count[channel]; i++) {
@@ -201,8 +198,8 @@ static void plan_repairs(sc_flatfield* flatfield, uint32_t channel) {
     while(right < pixels && is_bit(is_bad, right)) right++;
     if(right >= pixels) right = -1;
     if(left < 0 && right < 0) continue;
-    /* safe: at most SC_FAULTY_MAX bad pixels per channel */
-    sc_repair* repair =
+    /* safe: at most FT_FLATFIELD_FAULTY_MAX bad pixels per channel */
+    ft_flatfield_repair* repair =
       &flatfield->repairs[channel][flatfield->repair_count[channel]];
     repair->pixel = pixel;
     repair->left = left;
@@ -237,7 +234,7 @@ static bool read_entry(const char* line, long* number, char word[16]) {
   return length > 0;
 }
 
-uint32_t sc_flatfield_faulty_pixels(sc_flatfield* flatfield,
+uint32_t ft_flatfield_faulty_pixels(ft_flatfield* flatfield,
                                     const uint8_t* table, uint32_t length) {
   /* the channel the entries belong to; -1 before the first marker */
   int32_t channel = -1;
@@ -271,7 +268,8 @@ uint32_t sc_flatfield_faulty_pixels(sc_flatfield* flatfield,
       continue;
     }
     bool is_faulty = channel >= 0 && channel < 3 && strcmp(word, "+999") == 0;
-    if(is_faulty && flatfield->faulty_count[channel] < SC_FAULTY_MAX) {
+    if(is_faulty &&
+       flatfield->faulty_count[channel] < FT_FLATFIELD_FAULTY_MAX) {
       flatfield->faulty[channel][flatfield->faulty_count[channel]++] =
         (int32_t)pixel;
     }
@@ -292,10 +290,10 @@ static uint16_t to_sample(float value) {
 /* The repairs of every channel, on the corrected line. They interpolate
  * the u16 values; ft interpolates the transmittance before quantising:
  * at most 1 DN apart. */
-static void repair_line(sc_flatfield* flatfield, uint16_t* out) {
+static void repair_line(ft_flatfield* flatfield, uint16_t* out) {
   for(uint32_t c = 0; c < 3; c++) {
     for(uint32_t r = 0; r < flatfield->repair_count[c]; r++) {
-      const sc_repair* repair = &flatfield->repairs[c][r];
+      const ft_flatfield_repair* repair = &flatfield->repairs[c][r];
       float value;
       if(repair->left < 0) {
         value = out[repair->right * 3 + c];
@@ -312,15 +310,15 @@ static void repair_line(sc_flatfield* flatfield, uint16_t* out) {
   }
 }
 
-int32_t sc_flatfield_image_line(sc_flatfield* flatfield, const uint8_t* line,
-                                uint32_t length, char reason[SC_REASON_MAX]) {
+int32_t ft_flatfield_image_line(ft_flatfield* flatfield, const uint8_t* line,
+                                uint32_t length, ft_err* error) {
   if(flatfield->is_ready == false) {
-    snprintf(reason, SC_REASON_MAX, "image: no calibration");
+    ft_fail(error, "image: no calibration");
     return -1;
   }
   if(length != flatfield->values * 2) {
-    snprintf(reason, SC_REASON_MAX, "image: a %u B line, not %u",
-             (unsigned)length, (unsigned)(flatfield->values * 2));
+    ft_fail(error, "image: a %u B line, not %u", (unsigned)length,
+            (unsigned)(flatfield->values * 2));
     return -1;
   }
   uint16_t* out = flatfield->line;

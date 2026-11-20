@@ -17,7 +17,8 @@ needs_cc = pytest.mark.skipif(
 
 @needs_cc
 def test_libft_unit_tests():
-    r = subprocess.run(["make", "-C", str(LIBFT), "test"],
+    # the suites side by side (four at a time: light on memory)
+    r = subprocess.run(["make", "-j4", "-C", str(LIBFT), "test"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -251,9 +252,7 @@ def test_server_build_bat_links(tmp_path):
              _make_list(sancho, "SANCHO_HOST_UNITS"))
     win = {FTIO / "io_scsi_win.c", FTIO / "io_host_win.c"}
     libft_src = _make_list(LIBFT, "SRC")
-    # Windows has no network output: net_win.c refuses for net.c
-    server = (_make_list(SERVER, "SRC") - {SERVER / "net.c"}) | \
-        {SERVER / "net_win.c"}
+    server = _make_list(SERVER, "SRC")
     _assert_same("sancho/server/build.bat", bat - libft_src,
                  server | units | win)
     # the units ftwebd's link pulls, and those every Sancho unit on the

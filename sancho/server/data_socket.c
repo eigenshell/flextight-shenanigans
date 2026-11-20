@@ -226,14 +226,9 @@ static void handle_open(session* s, const char* rest) {
     send_close(s, DATA_CLOSE_BAD, "open <task> <from>");
     return;
   }
-  sc_task_kind kind;
   sc_task_state state;
-  if(g_find_task(task, &kind, &state) == false) {
+  if(g_find_task(task, &state) == false) {
     send_close(s, DATA_CLOSE_NO_TASK, "no such task");
-    return;
-  }
-  if(kind == SC_TASK_ARCHIVE) {
-    send_close(s, DATA_CLOSE_ARCHIVE, "an archive task has no data stream");
     return;
   }
   sc_data* data = outputs_data();
@@ -376,10 +371,8 @@ static bool send_next_record(session* s) {
   if(s->task == 0 || s->is_done) return false;
   uint32_t now = control_now_ms();
   if(now - s->task_looked_ms >= TASK_LOOK_MS) {
-    sc_task_kind kind;
     sc_task_state state;
-    s->is_task_ended =
-      g_find_task(s->task, &kind, &state) == false || is_ended(state);
+    s->is_task_ended = g_find_task(s->task, &state) == false || is_ended(state);
     s->task_looked_ms = now;
   }
   size_t length;

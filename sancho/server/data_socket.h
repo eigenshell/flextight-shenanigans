@@ -49,7 +49,7 @@
 #define DATA_SOCKET_LINGER_MS 1000
 
 /* the close codes (4000-4999: this application's; the page's stream.js
- * takes 4409 and 4410 as final, every other close as a break) */
+ * takes 4410 as final, every other close as a break) */
 /* a newer data socket took over */
 #define DATA_CLOSE_REPLACED 4000
 /* not hello, open or ack, a malformed one, or hello twice */
@@ -61,16 +61,13 @@
 #define DATA_CLOSE_NOT_CONTROLLER 4403
 /* no such task */
 #define DATA_CLOSE_NO_TASK 4404
-/* an archive task: it has no records (Sancho writes its DNG) */
-#define DATA_CLOSE_ARCHIVE 4409
 /* the task ended and the ring holds none of its records from there */
 #define DATA_CLOSE_GONE 4410
 /* the older data socket did not let go in time */
 #define DATA_CLOSE_BUSY 4503
 
-/* task's kind and state; false: no such task */
-typedef bool data_socket_find_function(uint32_t task, sc_task_kind* kind,
-                                       sc_task_state* state);
+/* task's state; false: no such task */
+typedef bool data_socket_find_function(uint32_t task, sc_task_state* state);
 
 /* The ping interval (DATA_SOCKET_PING_MS; tests shorten it) and how a
  * task is found. Once at start. */
