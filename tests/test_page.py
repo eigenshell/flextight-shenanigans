@@ -851,7 +851,7 @@ def test_page_answers_a_sweep(full):
     w = t1["body"]["window"]
     # the sweep's peak is the holder + bucket's offset (rule 1): bucket
     # 50 x round(ppi x bin / 50)
-    assert re.search(r"^24x217-a %d offset %d 1 \d{8}$" %
+    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
                      (bucket(w), six), out["map"], re.M), out["map"]
     w2 = t2["body"]["window"]
     assert t2["body"]["frames"] == [5, 6]
@@ -865,8 +865,9 @@ def test_page_answers_a_sweep(full):
         s2 = t2["body"]["focus"]["sweep"]
         assert len(s2) == 5
         last, lw, src = s2[4] + (s2[1] - s2[0]), w2, "sweep"
-    # strip.focus: the holder, checked, what the last window used
-    assert re.fullmatch(r"holder = 24x217-a\nchecked = 1\noffset = -?\d+\n"
+    # strip.focus: checked, what the last window used (the holder is
+    # strip.scan's)
+    assert re.fullmatch(r"checked = 1\noffset = -?\d+\n"
                         r"scale = \d+\nsource = %s\nwhen = "
                         r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n" % src,
                         out["focusFile"])
@@ -1508,20 +1509,28 @@ def check_end_to_end(tmp_path, out, box):
                               .group(1))
 
 
-# the output rows, the landing without a holder, then the look: one
-# page, each its own navigation
+# the output rows, then the look: one page, each its own navigation
 landing = run_fixture("landing", "landing")
+
+# Holder "auto", the fake holder's barcode a FlexColor holder we do not
+# carry
+holderunknown = run_fixture("holderunknown", "holderunknown",
+                            env={"FTIO_FAKE_HOLDER_CODE": "7706"})
 
 
 @needs_chrome
-def test_page_no_holder_blocks_planning(landing):
-    """no holder id picked: SCAN refused, no strip made (spec: planning
-    is blocked)"""
-    out = landing[0]["noholder"]
-    assert out["said"] == ("pick the holder id (the focus map needs it: "
-                           "planning is blocked)")
-    assert out["before"] == out["after"] == 0
-    assert out["hash"] == ""
+def test_page_unknown_holder_blocks_planning(holderunknown):
+    """the holder id is the holder type (plan 2026-11-20): "auto" whose
+    barcode names a holder not supported yet leaves no focus map key, so
+    planning is blocked with the note, and nothing posted"""
+    out = holderunknown[0]
+    kv = dict(l.split(" = ", 1) for l in out["scanFile"].splitlines())
+    assert (kv["holder"], kv["holder_code"]) == ("auto", "7706")
+    note = "barcode 7706: FlexColor 36x24x5, not supported yet"
+    assert kv["holder_note"] == note
+    assert out["fmHolder"] == ""
+    assert out["said"] == "pick the holder: %s (cannot plan)" % note
+    assert out["shares"] == out["tasks"] == 0
 
 
 def crop_amps(table):
@@ -1544,7 +1553,7 @@ def test_page_check_in_spec(mapok):
     out, box, _ = mapok
     seed, s = out["seed"], out["seed"]["step"]
     assert out["body"]["focus"]["sweep"] == [-s, 0, s]
-    assert re.search(r"^24x217-a %d offset 0 4 \d{8}$" % seed["bucket"],
+    assert re.search(r"^24x217 %d offset 0 4 \d{8}$" % seed["bucket"],
                      out["map"], re.M), out["map"]
     assert 3 in out["crops"] and 4 not in out["crops"]
     assert re.search(r" offset=0 .*result=done",
@@ -1580,7 +1589,7 @@ def test_page_check_out_of_spec_sweeps(mapsweep):
     # 30 s from the wait, 3 s kept for the answer's way back
     assert 20 <= countdown(out) <= 27
     assert out["more"] == [-2 * s, 2 * s, 3 * s, 4 * s]
-    assert re.search(r"^24x217-a %d offset %d 1 \d{8}$" %
+    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
                      (seed["bucket"], 3 * s), out["map"], re.M), out["map"]
     assert re.search(r" offset=%d .*result=done" % (3 * s),
                      ledger_line(out["ledger"], out["body"]["name"]))
@@ -1632,7 +1641,7 @@ def test_page_check_sweep_off_grid_cell(mapsweep2):
     sw = out["body"]["focus"]["sweep"]
     assert seed["cell"] == 2 * s and seed["cell"] in sw
     assert out["more"] == [sw[0] - s, sw[-1] + s]
-    m = re.search(r"^24x217-a %d offset (-?\d+) 1 \d{8}$" % seed["bucket"],
+    m = re.search(r"^24x217 %d offset (-?\d+) 1 \d{8}$" % seed["bucket"],
                   out["map"], re.M)
     assert m, out["map"]
     assert re.search(r" offset=%s .*result=done" % m.group(1),
@@ -1652,7 +1661,7 @@ def test_page_check_sweep_cell_off_the_zero_grid(sweepn):
     assert out["body"]["focus"]["sweep"] == [-350 - s, -350, -350 + s]
     assert out["more"] == [-350 - 2 * s, -350 + 2 * s, -350 + 3 * s,
                            -350 + 4 * s]
-    assert re.search(r"^24x217-a %d offset %d 1 \d{8}$" %
+    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
                      (seed["bucket"], -350 + 3 * s), out["map"], re.M), \
         out["map"]
     assert re.search(r" offset=%d .*result=done" % (-350 + 3 * s),
@@ -1676,7 +1685,7 @@ def test_page_check_failed_sweep_leaves_strip_unchecked(mapedge):
     # no bucket checked this session: the next peek window checks again
     assert out["done"] == []
     assert "checked = 1" not in str(out["focusFile"])
-    assert re.search(r"^24x217-a %d offset 0 3 20261101$" % seed["bucket"],
+    assert re.search(r"^24x217 %d offset 0 3 20261101$" % seed["bucket"],
                      out["map"], re.M)
 
 
@@ -1690,7 +1699,7 @@ def test_page_check_out_of_spec_scan_anyway(mapanyway):
     check's history line besides); no more crops"""
     out, box, _ = mapanyway
     seed = out["seed"]
-    assert re.search(r"^24x217-a %d offset 0 3 20261101$" % seed["bucket"],
+    assert re.search(r"^24x217 %d offset 0 3 20261101$" % seed["bucket"],
                      out["map"], re.M)
     assert len([h for h in out["heads"]
                 if h.startswith("PUT /api/focusmap ")]) <= 2
@@ -1714,7 +1723,7 @@ def test_page_peek_off_takes_no_crops(peekoff):
     out, box, _ = peekoff
     assert out["body"]["focus"] == {"offset": 0}
     assert out["crops"] == []
-    assert not re.search(r"(?m)^24x217-a \d+ offset ", out["map"] or "")
+    assert not re.search(r"(?m)^24x217 \d+ offset ", out["map"] or "")
     line = ledger_line(out["ledger"], out["body"]["name"])
     assert re.search(r" offset=0 .*result=done", line) and "sweep=" not in line
     assert "\nsource = offset\n" in out["focusFile"]
@@ -1732,9 +1741,9 @@ def test_page_check_around_the_nearest_bucket(mapnear):
     out, box, _ = mapnear
     seed, s = out["seed"], out["seed"]["step"]
     assert out["body"]["focus"]["sweep"] == [-s, 0, s]
-    assert re.search(r"^24x217-a %d offset 0 1 \d{8}$" % seed["bucket"],
+    assert re.search(r"^24x217 %d offset 0 1 \d{8}$" % seed["bucket"],
                      out["map"], re.M), out["map"]
-    assert re.search(r"^24x217-a %d offset 0 3 20261101$" %
+    assert re.search(r"^24x217 %d offset 0 3 20261101$" %
                      (seed["bucket"] + 50), out["map"], re.M), out["map"]
     assert 3 in out["crops"] and 4 not in out["crops"]
     assert "\nsource = check\n" in out["focusFile"]
@@ -1810,7 +1819,7 @@ def test_page_folder_writer(folder):
     assert t[274][2] == exif_orientation(live)
     assert t[262][2] == 34892 and t[258][1] == 3
     desc = dng[t[270][2]:t[270][2] + t[270][1] - 1].decode()
-    assert desc.startswith("holder=24x217-a holder_type="), desc
+    assert desc.startswith("holder=24x217 ppi="), desc
     assert (" strip=%s " % s) in desc and desc.endswith(" frame=1"), desc
     # the ledger: a written line per file, the window's task on it
     for x in ("dng", "jpg"):
@@ -1883,6 +1892,8 @@ def test_page_fits_the_first_packet():
     assert len(page) <= 13941, len(page)
     # strips have no type: the recent scans table has no Type column
     assert b"<th>Type</th>" not in page
+    # the holder type is the focus map's key: no holder id field
+    assert b'id="hid"' not in page and b"hids" not in page
     css = page[page.index(b"<style>"):page.index(b"</style>") + 8]
     assert len(css) <= 4300, len(css)
 

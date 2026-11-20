@@ -37,7 +37,8 @@
 #define FT_FOCUSMAP_CELLS_MAX 1024
 /* holder + bucket records (offset, edge history) a map holds */
 #define FT_FOCUSMAP_TRUSTS_MAX 64
-/* a holder id, NUL included: [A-Za-z0-9._-], 1..31 */
+/* a holder key, NUL included: [A-Za-z0-9._-], 1..31 (the holder type,
+ * ft_holder's name; a map read may hold older ids too) */
 #define FT_FOCUSMAP_HOLDER_MAX 32
 /* one formatted cell line, '\n' and NUL included */
 #define FT_FOCUSMAP_LINE_MAX 96
@@ -69,7 +70,7 @@
 
 /* One measured cell. */
 typedef struct ft_focusmap_cell {
-  /* the holder's id */
+  /* the holder type (ft_holder's name) */
   char holder[FT_FOCUSMAP_HOLDER_MAX];
   /* 50 x round(ppi x bin / 50) */
   int32_t bucket;
@@ -131,7 +132,9 @@ int32_t ft_get_focusmap_bucket(double ppi, int32_t bin);
  * number, or past FT_FOCUSMAP_BLOCK_MAX. */
 int32_t ft_get_focusmap_block(double y_mm);
 
-/* Whether id is a holder id: 1..31 of [A-Za-z0-9._-]. NULL: no. */
+/* Whether id may be a map key: 1..31 of [A-Za-z0-9._-]. NULL: no. The
+ * reader keeps any such key; the ft_record_* and ft_mark_* functions
+ * write only a holder type ft_find_holder knows. */
 bool ft_is_focusmap_holder(const char* id);
 
 /* Read a map's text: the first line "# focusmap 2" (or 1), then record
@@ -180,8 +183,8 @@ const ft_focusmap_cell* ft_find_focusmap_cell(const ft_focusmap* map,
                                               int32_t bucket, int32_t block);
 
 /* A sweep's peak: offset, conf 1, date (YYYYMMDD), not suspect; the
- * cell as written into *written. FT_FOCUSMAP_BAD: a bad holder, bucket,
- * block, offset or date. */
+ * cell as written into *written. FT_FOCUSMAP_BAD: a bad holder (not a
+ * holder type ft_find_holder knows), bucket, block, offset or date. */
 ft_focusmap_result ft_record_focusmap_sweep(ft_focusmap* map,
                                             const char* holder, int32_t bucket,
                                             int32_t block, int64_t offset,
@@ -254,7 +257,8 @@ uint32_t ft_plan_focusmap(const ft_focusmap* map, const char* holder,
 
 /* A sweep's peak as the holder + bucket's offset: conf 1, date; its
  * edge history kept. *written: the record. FT_FOCUSMAP_BAD: a bad
- * holder, bucket, offset or date; FT_FOCUSMAP_FULL: no room. */
+ * holder (not a holder type ft_find_holder knows), bucket, offset or
+ * date; FT_FOCUSMAP_FULL: no room. */
 ft_focusmap_result ft_record_focusmap_offset(ft_focusmap* map,
                                              const char* holder, int32_t bucket,
                                              int64_t offset, uint32_t date,

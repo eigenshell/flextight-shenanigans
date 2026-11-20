@@ -353,9 +353,11 @@ int ftw_check_decide(ftw* w, double cell, double ppi, int bin);
  * line it PUTs comes from ftw_focusmap_sweep, ftw_focusmap_offset,
  * ftw_focusmap_check or ftw_edge_join, which change it here first. */
 int ftw_focusmap_load(ftw* w, const char* text, size_t n);
-/* the holder ids in the map, in order -> out: ["id",...]; their count */
-int ftw_focusmap_holders(ftw* w);
-/* What planning uses: the holder loaded (ft_is_focusmap_holder).
+/* the map's keys that are no holder type (old holder ids: read, kept,
+ * never planned from or written), in order -> out: ["id",...]; their
+ * count */
+int ftw_focusmap_unknown(ftw* w);
+/* What planning uses: the strip's holder type (ft_find_holder).
  * ftw_tasks refuses until this is set. */
 int ftw_focusmap_use(ftw* w, const char* holder);
 /* A sweep's peak at (the holder, bucket, block): the map's version-1

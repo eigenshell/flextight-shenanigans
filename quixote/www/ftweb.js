@@ -276,11 +276,11 @@ const ops = {
   },
   sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
   sweepDecide: (n, ppi, bin) => (ok(X.ftw_sweep_decide(w, n, ppi, bin)), JSON.parse(text())),
-  // the focus map: Sancho's text ("" or null: empty) -> its records; the
-  // holder ids in it; planning's holder
+  // the focus map: Sancho's text ("" or null: empty) -> its records; its
+  // keys that are no holder type (old ids, unused); planning's holder type
   focusmapLoad: (t) =>
     withPut([t || null], (p) => ok(X.ftw_focusmap_load(w, p, t ? enc.encode(t).length : 0))),
-  focusmapHolders: () => (ok(X.ftw_focusmap_holders(w)), JSON.parse(text())),
+  focusmapUnknown: () => (ok(X.ftw_focusmap_unknown(w)), JSON.parse(text())),
   focusmapUse: (holder) =>
     withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
   // a share sweep's or a passed check's peak as the holder + bucket's

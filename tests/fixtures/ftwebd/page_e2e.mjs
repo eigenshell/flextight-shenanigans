@@ -40,9 +40,11 @@
 // live: the live bar's rows while the preview scans, Invert on and off
 //   while it streams (the strip in so far), left on to its end, then off
 //   and on again.
-// landing: out.outrows: the Output rows (no scan); out.noholder: the
-//   landing without a holder id: SCAN refused (planning is blocked), no
-//   strip made; out.look: see look below.
+// landing: out.outrows: the Output rows (no scan); out.look: see look
+//   below.
+// holderunknown: Holder "auto", the fake holder's barcode 7706 (FlexColor
+//   36x24x5, not one of ours): strip.scan stays "auto", frame 1
+//   confirmed: planning blocked, the note said, no window posted.
 // mapok / mapsweep / mapanyway: the map seeded for frame 1's window
 //   (its holder + bucket's offset at 0, conf 3), the peek switch on,
 //   frame 1 alone confirmed: the peek (3 crops around 0); in spec
@@ -373,8 +375,10 @@ async function scan(out) {
   // the windows scan at 525 ppi (the preview's, the optics' lowest; no
   // button offers it): the page's pipeline on a fifth of 1220's pixels
   await ev("pickRes(525)");
-  // the holder loaded (the focus map's key), remembered per browser
-  await ev('(()=>{const h=document.getElementById("hid");h.value="24x217-a";h.dispatchEvent(new Event("change"))})()');
+  // the holder type (the focus map's key), remembered per browser;
+  // holderunknown lets the barcode say
+  const hv = R().mode === "holderunknown" ? "auto" : "24x217";
+  await ev('(()=>{const h=document.getElementById("holder");h.value="' + hv + '";h.dispatchEvent(new Event("change"))})()');
   // the peek switch on (the modes that sweep a holder never measured);
   // the NOPEEK modes leave it off (the default)
   if (!NOPEEK.includes(R().mode)) await ev('ls("peek","1");document.getElementById("peek").checked=true');
@@ -1509,22 +1513,15 @@ async function look(out) {
   out.reduced = await ev('getComputedStyle(document.getElementById("pb")).animationName');
 }
 
-async function noholder(out) {
-  await cdp("Page.navigate", { url: R().url }, R().sid);
-  await until('document.querySelectorAll("#res .res").length === 6', "landing");
-  // no default output (SCAN disabled until one is chosen): the quick
-  // row's folder first, so the refusal is the holder id's
-  await ev(FSA("granted", "granted"));
-  await until('!!document.getElementById("oq-choose")', "output rows");
-  await ev('document.getElementById("oq-choose").click()');
-  await until('sessionStorage.getItem("oq")==="folder" && !document.getElementById("scan").disabled', "quick output chosen");
-  await ev('(()=>{const h=document.getElementById("hid");h.value="";h.dispatchEvent(new Event("change"))})()');
-  out.before = await ev('api("/api/strips").then(l=>l.length)');
-  await ev('document.getElementById("scan").click()');
-  await until('/holder id/.test(document.getElementById("st").textContent)', "refused");
-  out.said = await ev('document.getElementById("st").textContent');
-  out.after = await ev('api("/api/strips").then(l=>l.length)');
-  out.hash = await ev("location.hash");
+async function holderunknown(out) {
+  await previewEnd();
+  out.scanFile = await ev(fileText("strip.scan"));
+  out.fmHolder = await ev("fmHolder");
+  await onlyFrame1();
+  await until('/pick the holder/.test(document.getElementById("rst").textContent)', "planning blocked", 30000);
+  out.said = await ev('document.getElementById("rst").textContent');
+  out.shares = await ev('[...tk.values()].filter(j=>j.kind==="share").length');
+  out.tasks = await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind!=="preview").length)');
 }
 
 // card C's folder: frame 1's files (<strip>/01.dng, 01.jpg, 01.jpg.txt)
@@ -1764,15 +1761,14 @@ async function recover(out) {
                 q45: await ev("[4,5].map(n=>!!jobOf(n))") };
 }
 
-// landing: the output rows, the landing without a holder id, then the
-// look (each its own navigation; out.outrows, out.noholder, out.look)
+// landing: the output rows, then the look (each its own navigation;
+// out.outrows, out.look)
 async function landing(out) {
   await outrows(out.outrows = {});
-  await noholder(out.noholder = {});
   await look(out.look = {});
 }
 
-const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
+const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, holderunknown, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
 async function run(out) {
   if (R().mode !== "landing")
     await scan(out);

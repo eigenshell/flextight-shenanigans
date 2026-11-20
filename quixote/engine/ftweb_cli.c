@@ -84,7 +84,7 @@
  * offset@crop.raw (ftw_sweep_add with crop.raw, .cal, .faul, .txt), then
  * ftw_sweep_decide's JSON.
  *
- *   ftweb_cli --focusmap map|- holder holders|sweep bucket block offset
+ *   ftweb_cli --focusmap map|- holder unknown|sweep bucket block offset
  *             date|offset bucket offset date|check bucket peak date|calib
  *             ppi bin
  *
@@ -725,8 +725,8 @@ static int focusmap(ftw* w, int argc, char** argv) {
     return 1;
   }
   if(ftw_focusmap_use(w, argv[1]) < 0) return said(w);
-  if(strcmp(argv[2], "holders") == 0 && argc == 3) {
-    rc = ftw_focusmap_holders(w);
+  if(strcmp(argv[2], "unknown") == 0 && argc == 3) {
+    rc = ftw_focusmap_unknown(w);
   } else if(strcmp(argv[2], "sweep") == 0 && argc == 7) {
     rc = ftw_focusmap_sweep(w, atoi(argv[3]), atoi(argv[4]), atof(argv[5]),
                             atoi(argv[6]));
@@ -856,7 +856,7 @@ static void usage(void) {
           "       ftweb_cli --keys job px frame...\n"
           "       ftweb_cli --sweep n ppi bin offset=score|offset@crop.raw"
           "...\n"
-          "       ftweb_cli --focusmap map|- holder holders|sweep b k o d"
+          "       ftweb_cli --focusmap map|- holder unknown|sweep b k o d"
           "|offset b o d|check b p d|calib ppi bin\n"
           "       ftweb_cli --edge map|- holder bucket along new window.raw\n"
           "       ftweb_cli --check cell ppi bin offset=score...\n"
