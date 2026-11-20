@@ -1927,8 +1927,7 @@ def test_strip_with_choices(ctl):
 @pytest.mark.parametrize("code, holder, note", [
     (None, "24x217", None),
     ("none", "auto", "no barcode read off the holder"),
-    ("7709", "auto", "the barcode reads 7709 (FlexColor's 60x120): not a "
-                     "holder Sancho knows"),
+    ("7706", "auto", "barcode 7706: FlexColor 36x24x5, not supported yet"),
 ])
 def test_preview_reads_the_holder_code(binary, tmp_path, code, holder, note):
     """a strip made with holder=auto: its preview starts on the holder's

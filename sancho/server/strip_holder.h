@@ -10,7 +10,9 @@
  *   holder_code = 770C    the code read (hex), "none" or "unclear"
  *   holder_note = ...     only when the page should say something: the
  *                         barcode disagrees with the pick, or "auto"
- *                         found no holder */
+ *                         found no holder ("barcode 7706: FlexColor
+ *                         36x24x5, not supported yet", "barcode 1234
+ *                         unknown") */
 #ifndef STRIP_HOLDER_H
 #define STRIP_HOLDER_H
 

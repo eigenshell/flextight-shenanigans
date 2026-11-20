@@ -327,7 +327,6 @@ async function review(s) {
   }
   await mapBoot().catch((e) => fmSay("focus map: " + e.message));
   const fk = parseKV((await get(S("strip.focus"))) || "");
-  fmHolder = fk.holder || ls("hid") || "";
   fmChecked = fk.checked === "1" ? 1 : 0;
   if (fm.warn) fmSay(fm.warn);
   // this strip's preview in the queue and not yet taken in by a page (no
@@ -696,8 +695,11 @@ async function sealed(r) {
 // what the preview read off the holder's barcode: Sancho puts it in
 // strip.scan before the preview's END (holder: the pick, or for "auto"
 // the holder it named; holder_code; holder_note when there is something
-// to say: the barcode disagrees with the pick, or "auto" found none)
+// to say: the barcode disagrees with the pick, "auto" found none, or
+// named a holder not supported yet). The holder type is the focus map's
+// key; "auto" (none named): no key, planning blocked
 function holderSay() {
+  fmHolder = info.holder && info.holder !== "auto" ? info.holder : "";
   if (info.holder_note) st("holder: " + info.holder_note, 1);
 }
 async function holderCheck() {
@@ -2393,13 +2395,13 @@ let startT = 0,
 const wins = new Set();
 // the focus map (Sancho's focusmap.txt, specs 2026-11-14 and 2026-11-16):
 // read once per page; the engine's copy is kept in step with every line
-// this page PUTs. fmHolder: this strip's holder id (strip.focus, else the
-// browser's last pick); fmChecked: its peek is done (strip.focus's
-// record). fmDone: "holder bucket" checked this session (the strip open in
+// this page PUTs. fmHolder: this strip's holder type (strip.scan's
+// holder, "" while "auto"; holderSay); fmChecked: its peek is done
+// (strip.focus's record). fmDone: "holder bucket" checked this session (the strip open in
 // this page; a reload or another strip starts a new one): a peek window
 // in one of them scans at the stored offset, no crops; a check that fails
 // or is skipped marks none
-const fm = { ok: 0, holders: [], warn: "" };
+const fm = { ok: 0, warn: "" };
 let fmHolder = "",
   fmChecked = 0;
 const fmDone = new Set();
@@ -2426,7 +2428,10 @@ async function mapBoot() {
     await ft("focusmapLoad", "");
     fm.warn = "focus map unreadable (" + e.message + "): treated as empty";
   }
-  fm.holders = await ft("focusmapHolders");
+  // keys that are no holder type (an old holder id): kept, never used
+  const old = await ft("focusmapUnknown");
+  if (old.length)
+    fm.warn = "focus map: rows of " + old.join(", ") + " (not a holder type): kept, unused";
   fm.ok = 1;
   if (s && s.state === "missing" && !s.cells)
     fm.warn = "no focus map: first strips will sweep";
@@ -2509,15 +2514,12 @@ function edgeSay(j, r) {
   }
   if (r.blocks.some((b) => b.verdict === "out")) drawMarks();
 }
-// strip.focus: the holder, whether checked, and what the strip used
-// last (spec 9: offset, scale, source, when)
+// strip.focus: whether checked, and what the strip used last (spec 9:
+// offset, scale, source, when); the holder is strip.scan's
 const focusPut = (o) =>
   api(S("strip.focus"), {
     method: "PUT",
     body:
-      "holder = " +
-      fmHolder +
-      "\n" +
       (fmChecked ? "checked = 1\n" : "") +
       (o
         ? "offset = " +
@@ -2615,7 +2617,9 @@ async function planFor(ns) {
 async function postPlan(ns, re) {
   if (!fmHolder)
     return st(
-      "no holder id for this strip: pick it on the landing page (cannot plan)",
+      "pick the holder: " +
+        (info.holder_note || "the barcode named none") +
+        " (cannot plan)",
       1,
     );
   await ft("focusmapUse", fmHolder);
@@ -3625,7 +3629,7 @@ function dngText(s, n, kv) {
     p = (x) => String(x).padStart(2, "0");
   return {
     description:
-      "holder=" + (fmHolder || "") + " holder_type=" + (info.holder || "") +
+      "holder=" + (info.holder || "") +
       " ppi=" + (kv.ppi || "") + " bin=" + (kv.bin || "") + " strip=" + s +
       " emulsion=" + (info.emulsion || "") + " frame=" + n,
     date:

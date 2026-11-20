@@ -1002,7 +1002,7 @@ def cli_out(tools, *args):
 
 
 def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
-              holder="24x217-a", peek=(), checked=()):
+              holder="24x217", peek=(), checked=()):
     """peek: the frame numbers (1-based, the preview job's order) whose
     peek is on; checked: the buckets checked this session"""
     m = "-"
@@ -1159,11 +1159,11 @@ def test_engine_sweep_scores_the_crops(tools, tmp_path):
 
 
 # --- the focus map (specs 2026-11-14, 2026-11-16): ftw_focusmap_*, through
-# ftweb_cli. Offsets: holder 24x217-a at bucket 1750 (1729 ppi: windows 1
+# ftweb_cli. Offsets: holder 24x217 at bucket 1750 (1729 ppi: windows 1
 # and 3 of preview.job) and 2100 (2117 ppi: window 2).
 MAP_A = ("# focusmap 2\n"
-         "24x217-a 1750 offset -620 3 20261101\n"
-         "24x217-a 2100 offset 450 1 20261101\n")
+         "24x217 1750 offset -620 3 20261101\n"
+         "24x217 2100 offset 450 1 20261101\n")
 
 
 def map_file(tmp_path, text, name="focusmap.txt"):
@@ -1174,39 +1174,41 @@ def map_file(tmp_path, text, name="focusmap.txt"):
 
 @needs_cc
 def test_engine_focusmap_records(tools, tmp_path):
-    """the holders in the map; a sweep's peak as its version-1 cell (conf
+    """the map's keys that are no holder type; a sweep's peak as its version-1 cell (conf
     1, today); a share sweep's peak as the holder + bucket's offset (conf
     1) and a passed peek's (its peak rounded, conf + 1; none stored at
     that bucket: conf 1) as the line the page PUTs; refusals"""
-    m = map_file(tmp_path, MAP_A + "24x217-b 4000 3 10 1 20261101\n")
-    assert json.loads(cli_out(tools, "--focusmap", m, "x", "holders")) == \
-        ["24x217-a", "24x217-b"]
-    assert cli_out(tools, "--focusmap", m, "24x217-a", "sweep", 6300, 34,
-                   -410, 20261114) == "24x217-a 6300 34 -410 1 20261114\n"
-    assert cli_out(tools, "--focusmap", m, "24x217-a", "offset", 1750,
+    m = map_file(tmp_path, MAP_A + "1 4000 3 10 1 20261101\n")
+    # an old holder id (no holder type): kept, reported
+    assert json.loads(cli_out(tools, "--focusmap", m, "24x217", "unknown")) \
+        == ["1"]
+    assert cli_out(tools, "--focusmap", m, "24x217", "sweep", 6300, 34,
+                   -410, 20261114) == "24x217 6300 34 -410 1 20261114\n"
+    assert cli_out(tools, "--focusmap", m, "24x217", "offset", 1750,
                    -410, 20261116) == \
-        "24x217-a 1750 offset -410 1 20261116\n"
+        "24x217 1750 offset -410 1 20261116\n"
     # MAP_A's 1750 offset (conf 3): the peak -261.5 rounds away from zero
-    assert cli_out(tools, "--focusmap", m, "24x217-a", "check", 1750,
+    assert cli_out(tools, "--focusmap", m, "24x217", "check", 1750,
                    -261.5, 20261116) == \
-        "24x217-a 1750 offset -262 4 20261116\n"
+        "24x217 1750 offset -262 4 20261116\n"
     # a check around the nearest bucket's offset (none at 3000): 3000's
     # first offset, conf 1
-    assert cli_out(tools, "--focusmap", m, "24x217-a", "check", 3000,
+    assert cli_out(tools, "--focusmap", m, "24x217", "check", 3000,
                    -261.5, 20261116) == \
-        "24x217-a 3000 offset -262 1 20261116\n"
-    r = subprocess.run([str(tools[1]), "--focusmap", str(m), "24x217-a",
+        "24x217 3000 offset -262 1 20261116\n"
+    r = subprocess.run([str(tools[1]), "--focusmap", str(m), "24x217",
                         "check", "3025", "-261.5", "20261116"],
                        capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
         (1, "ftweb_cli: focus map: a bad check (scale, offset or date)\n")
-    r = subprocess.run([str(tools[1]), "--focusmap", "-", "a b", "holders"],
-                       capture_output=True, text=True)
-    assert r.stderr == ("ftweb_cli: focus map: a holder id is 1..31 of "
-                        "A-Z a-z 0-9 . _ -\n")
+    # not a holder type: refused (an old id too)
+    for bad in ("a b", "1"):
+        r = subprocess.run([str(tools[1]), "--focusmap", "-", bad,
+                            "unknown"], capture_output=True, text=True)
+        assert r.stderr == "ftweb_cli: focus map: not a holder type\n"
     bad = map_file(tmp_path, "garbage\n", "bad.txt")
-    r = subprocess.run([str(tools[1]), "--focusmap", str(bad), "a",
-                        "holders"], capture_output=True, text=True)
+    r = subprocess.run([str(tools[1]), "--focusmap", str(bad), "24x217",
+                        "unknown"], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
         (1, "ftweb_cli: focusmap: the first line is not # focusmap 2\n")
 
@@ -1222,7 +1224,7 @@ def test_engine_focus_calibration(tools, tmp_path):
             "%s 1750 %d %d 1 20261101\n" % ("ab"[i % 2], i, o)
             for i, o in enumerate(offsets))
         m = map_file(tmp_path, text, "c.txt")
-        return json.loads(cli_out(tools, "--focusmap", m, "a", "calib",
+        return json.loads(cli_out(tools, "--focusmap", m, "24x217", "calib",
                                   1729, 1))
     r = calib([round(d) + 40, round(d) + 50, round(d) + 60])
     assert (r["bucket"], r["cells"], r["median"], r["warn"]) == \
@@ -1274,19 +1276,21 @@ def test_engine_tasks_from_the_focus_map(tools, tmp_path):
     got = cli_tasks(tools, tmp_path, fmap=MAP_A, peek=(1, 2, 3, 5),
                     checked=(1750, 2100))
     assert [t["source"] for t in got] == ["offset"] * 3
-    # another holder, never measured: the built-in curve (0), no crops;
-    # the peek on: the 5-crop sweep on window 1, the rest at 0
-    got = cli_tasks(tools, tmp_path, fmap=MAP_A, holder="24x217-b")
+    # the holder never measured (only an old id's rows, unused): the
+    # built-in curve (0), no crops; the peek on: the 5-crop sweep on
+    # window 1, the rest at 0
+    old = "# focusmap 2\n1 1750 offset -620 3 20261101\n"
+    got = cli_tasks(tools, tmp_path, fmap=old)
     assert [(t["source"], t["n"], t["scan"]) for t in got] == \
         [("offset", 0, 0)] * 3
-    got = cli_tasks(tools, tmp_path, fmap=MAP_A, holder="24x217-b", peek=(1, 2))
+    got = cli_tasks(tools, tmp_path, fmap=old, peek=(1, 2))
     assert [(t["source"], t["n"]) for t in got] == \
         [("sweep", 5), ("offset", 0), ("offset", 0)]
     assert got[0]["task"]["focus"]["sweep"] == [-4300, -2150, 0, 2150, 4300]
     assert "scan" not in got[0]
     # 2100 measured only: windows 1 and 3 (1750) its offset too, the
     # nearest bucket; the peek on: a check around it, not a sweep
-    m2100 = "# focusmap 2\n24x217-a 2100 offset 450 1 20261101\n"
+    m2100 = "# focusmap 2\n24x217 2100 offset 450 1 20261101\n"
     got = cli_tasks(tools, tmp_path, fmap=m2100)
     assert [(t["source"], t["bucket"], t["scan"]) for t in got] == \
         [("offset", 1750, 450), ("offset", 2100, 450),
@@ -1297,35 +1301,34 @@ def test_engine_tasks_from_the_focus_map(tools, tmp_path):
     assert got[0]["task"]["focus"]["sweep"] == [-1700, 450, 2600]
     # the nearest of two (1700 and 1800 both 50 from 1750): the lower
     got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 2\n24x217-a 1700 offset -900 1 "
-                         "20261101\n24x217-a 1800 offset 300 1 20261101\n")
+                    fmap="# focusmap 2\n24x217 1700 offset -900 1 "
+                         "20261101\n24x217 1800 offset 300 1 20261101\n")
     assert [t["scan"] for t in got] == [-900, 300, -900]
     # the peek near the reach: 3 crops around 3500 moved inside +-4300
     got = cli_tasks(tools, tmp_path, peek=(1, 2),
-                    fmap="# focusmap 2\n24x217-a 1750 offset 3500 1 "
+                    fmap="# focusmap 2\n24x217 1750 offset 3500 1 "
                          "20261101\n")
     assert got[0]["task"]["focus"]["sweep"] == [0, 2150, 4300]
     # the map's version-1 cells are no offset: never measured, 0
     got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 2\n24x217-a 1750 8 -620 3 20261101\n")
+                    fmap="# focusmap 2\n24x217 1750 8 -620 3 20261101\n")
     assert [(t["source"], t["scan"]) for t in got] == [("offset", 0)] * 3
     # a version 1 map: each holder + bucket's cells -> their median
     # (-620, -400, 100: -400; the suspect 9000 out)
     got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 1\n24x217-a 1750 8 -620 3 20261101\n"
-                         "24x217-a 1750 20 -400 1 20261101\n"
-                         "24x217-a 1750 30 100 1 20261101\n"
-                         "24x217-a 1750 31 9000 0 20261101\n")
+                    fmap="# focusmap 1\n24x217 1750 8 -620 3 20261101\n"
+                         "24x217 1750 20 -400 1 20261101\n"
+                         "24x217 1750 30 100 1 20261101\n"
+                         "24x217 1750 31 9000 0 20261101\n")
     assert [got[0]["task"]["focus"], got[2]["task"]["focus"]] == \
         [{"offset": -400}, {"offset": -400}]
     assert got[1]["task"]["focus"] == {"offset": -400}
-    # a bad holder id: refused
+    # not a holder type: refused
     r = subprocess.run([str(tools[1]), "--tasks", str(PREVIEW_JOB), "s",
                         "-", "-", "a b", *map(str, SIZES)],
                        capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
-        (1, "ftweb_cli: focus map: a holder id is 1..31 of A-Z a-z 0-9 . _ "
-            "-\n")
+        (1, "ftweb_cli: focus map: not a holder type\n")
 
 
 @needs_cc
@@ -1347,7 +1350,7 @@ def test_engine_peek_skips_a_window_without_room(tools, tmp_path):
         sizes = ["%g%s" % (px, ":1" if i + 1 in peek else "")
                  for i, px in enumerate(SIZES)]
         return json.loads(cli_out(tools, "--tasks", job, "webtest", "-", m,
-                                  "24x217-a", *sizes))
+                                  "24x217", *sizes))
     got = tasks(MAP_A, (1, 2, 3))
     assert [(t["source"], t["n"]) for t in got] == \
         [("offset", 0), ("check", 3), ("offset", 0)]
@@ -1358,7 +1361,7 @@ def test_engine_peek_skips_a_window_without_room(tools, tmp_path):
     assert got[0]["task"]["focus"] == {"offset": -620}
     # 1750 never measured, 2100 is: window 1 at 2100's offset, the
     # check on window 2, window 3 at the offset
-    got = tasks("# focusmap 2\n24x217-a 2100 offset 450 1 20261101\n",
+    got = tasks("# focusmap 2\n24x217 2100 offset 450 1 20261101\n",
                 (1, 2, 3))
     assert [(t["source"], t["scan"]) for t in got] == \
         [("offset", 450), ("check", 450), ("offset", 450)]
@@ -1404,8 +1407,9 @@ def test_engine_edge_check(tools, tmp_path):
     history; the in-band ones joined, as the edge line to PUT"""
     w = edge_window(tmp_path, [10, 15], [300, 600])
     # history: 5 strips, 10 blocks, mean 80 um, sd 2 (m2 = 9 x 4 um^2)
-    m = map_file(tmp_path, "# focusmap 2\nh 2550 edge 5 10 80000 36000000\n")
-    out = cli_out(tools, "--edge", m, "h", 2550, 2.0, 1, w).splitlines()
+    m = map_file(tmp_path,
+                 "# focusmap 2\n24x217 2550 edge 5 10 80000 36000000\n")
+    out = cli_out(tools, "--edge", m, "24x217", 2550, 2.0, 1, w).splitlines()
     first, last = json.loads(out[0]), json.loads(out[1])
     # 8 px = 80 um: in (80 +- 1.96 x 2); 12 px = 120 um: out; block 2
     # (1 mm of lines): not measured
@@ -1417,13 +1421,14 @@ def test_engine_edge_check(tools, tmp_path):
     assert [(b["block"], b["spread"], b["verdict"])
             for b in last["blocks"]] == [(2, None, "none")]
     # block 0 alone joins; the strip counted
-    assert out[2] == "h 2550 edge 6 11 80000 36000000"
+    assert out[2] == "24x217 2550 edge 6 11 80000 36000000"
     # no history: every measured block learns and joins (no band yet)
-    out = cli_out(tools, "--edge", "-", "h", 2550, 2.0, 0, w).splitlines()
+    out = cli_out(tools, "--edge", "-", "24x217", 2550, 2.0, 0,
+                  w).splitlines()
     assert json.loads(out[0])["low"] is None
     assert [b["verdict"] for b in json.loads(out[0])["blocks"]] == \
         ["learning", "learning"]
-    assert out[2].startswith("h 2550 edge 0 2 100000 ")
+    assert out[2].startswith("24x217 2550 edge 0 2 100000 ")
 
 
 def check(tools, cell, ppi, b, points):

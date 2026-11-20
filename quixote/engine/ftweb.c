@@ -3323,7 +3323,7 @@ int ftw_focusmap_load(ftw* w, const char* text, size_t n) {
   return (int)(w->fm.count + w->fm.trust_count);
 }
 
-int ftw_focusmap_holders(ftw* w) {
+int ftw_focusmap_unknown(ftw* w) {
   const ft_focusmap* m = &w->fm;
   const char* last = NULL;
   int rc, count = 0;
@@ -3342,6 +3342,8 @@ int ftw_focusmap_holders(ftw* w) {
     }
     if(last != NULL && strcmp(last, id) == 0) continue;
     last = id;
+    /* a holder type: in use, not reported */
+    if(ft_find_holder(id) != NULL) continue;
     rc = outf(w, "%s", count ? "," : "");
     rc = rc ? rc : out_str(w, id);
     count++;
@@ -3351,8 +3353,8 @@ int ftw_focusmap_holders(ftw* w) {
 }
 
 int ftw_focusmap_use(ftw* w, const char* holder) {
-  if(!ft_is_focusmap_holder(holder)) {
-    return fail(w, "focus map: a holder id is 1..31 of A-Z a-z 0-9 . _ -");
+  if(!ft_is_focusmap_holder(holder) || ft_find_holder(holder) == NULL) {
+    return fail(w, "focus map: not a holder type");
   }
   memcpy(w->fm_holder, holder, strlen(holder) + 1);
   return 0;

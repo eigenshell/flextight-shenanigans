@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "ft.h"
+#include "ft_holder.h"
 
 /* a line's words at most: a cell's seven, and one more to see too many */
 #define WORDS_MAX 8
@@ -814,8 +815,11 @@ const ft_focusmap_cell* ft_find_focusmap_cell(const ft_focusmap* map,
   return is_found ? &map->cells[at] : NULL;
 }
 
+/* a key a record may be written under: a holder type ft_holder knows (a
+ * map read may hold others: an old holder id, kept and never written) */
 static bool is_key(const char* holder, int32_t bucket, int32_t block) {
   return ft_is_focusmap_holder(holder) &&
+         ft_find_holder(holder) != NULL &&
          bucket > 0 &&
          bucket <= FT_FOCUSMAP_BUCKET_MAX &&
          bucket % 50 == 0 &&

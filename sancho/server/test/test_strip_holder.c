@@ -39,8 +39,12 @@ static void test_auto(void) {
   CHECK(strstr(g_text, "holder = auto\n") != NULL);
   CHECK(strstr(g_text, "holder_code = 7709\n") != NULL);
   CHECK(strstr(g_text,
-               "holder_note = the barcode reads 7709 (FlexColor's "
-               "60x120): not a holder Sancho knows\n") != NULL);
+               "holder_note = barcode 7709: FlexColor 60x120, not "
+               "supported yet\n") != NULL);
+  /* a code FlexColor does not know either */
+  CHECK(update(SCAN("auto"), FT_HOLDER_CODE_FOUND, 0x1234) == 0);
+  CHECK(strstr(g_text, "holder = auto\n") != NULL);
+  CHECK(strstr(g_text, "holder_note = barcode 1234 unknown\n") != NULL);
   /* none read, or the lines disagreeing */
   CHECK(update(SCAN("auto"), FT_HOLDER_CODE_NO_CODE, 0) == 0);
   CHECK(strstr(g_text, "holder = auto\n") != NULL);
@@ -61,8 +65,12 @@ static void test_picked(void) {
   CHECK(update(SCAN("24x217"), FT_HOLDER_CODE_FOUND, 0x7709) == 0);
   CHECK(strstr(g_text, "holder = 24x217\n") != NULL);
   CHECK(strstr(g_text,
-               "holder_note = the barcode reads 7709 (FlexColor's "
-               "60x120), not the 24x217 picked\n") != NULL);
+               "holder_note = barcode 7709: FlexColor 60x120, not the "
+               "24x217 picked\n") != NULL);
+  CHECK(update(SCAN("24x217"), FT_HOLDER_CODE_FOUND, 0x1234) == 0);
+  CHECK(strstr(g_text,
+               "holder_note = barcode 1234 unknown, not the 24x217 "
+               "picked\n") != NULL);
   /* nothing read off a picked holder: nothing to say */
   CHECK(update(SCAN("24x217"), FT_HOLDER_CODE_NO_CODE, 0) == 0);
   CHECK(strstr(g_text, "holder_code = none\n") != NULL);

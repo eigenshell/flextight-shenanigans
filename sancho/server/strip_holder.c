@@ -71,21 +71,25 @@ static void decide(const char* choice, const sc_scan_result* result,
       snprintf(code_text, VALUE_MAX, "%04X", code);
       const ft_holder* ours = ft_find_holder_by_code(code);
       const char* flexcolor_name = ft_find_flexcolor_holder_name(code);
-      if(flexcolor_name == NULL) flexcolor_name = "unknown";
       if(ours != NULL && is_auto) {
         snprintf(holder, VALUE_MAX, "%s", ours->name);
       } else if(ours != NULL && strcmp(ours->name, choice) != 0) {
         snprintf(note, NOTE_MAX, "the barcode reads %s, not the %s picked",
                  ours->name, choice);
+      } else if(ours == NULL && flexcolor_name != NULL && is_auto) {
+        /* a holder type FlexColor knows: no geometry here yet */
+        snprintf(note, NOTE_MAX,
+                 "barcode %04X: FlexColor %s, not supported yet", code,
+                 flexcolor_name);
       } else if(ours == NULL && is_auto) {
+        snprintf(note, NOTE_MAX, "barcode %04X unknown", code);
+      } else if(ours == NULL && flexcolor_name != NULL) {
         snprintf(note, NOTE_MAX,
-                 "the barcode reads %04X (FlexColor's %s): not a holder "
-                 "Sancho knows",
-                 code, flexcolor_name);
+                 "barcode %04X: FlexColor %s, not the %s picked", code,
+                 flexcolor_name, choice);
       } else if(ours == NULL) {
-        snprintf(note, NOTE_MAX,
-                 "the barcode reads %04X (FlexColor's %s), not the %s picked",
-                 code, flexcolor_name, choice);
+        snprintf(note, NOTE_MAX, "barcode %04X unknown, not the %s picked",
+                 code, choice);
       }
       break;
     }
