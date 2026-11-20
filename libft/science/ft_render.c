@@ -170,6 +170,16 @@ void ft_set_recipe_base(ft_recipe* recipe, const float density[3]) {
   }
 }
 
+double ft_get_print_position(const ft_recipe* recipe, uint32_t channel,
+                             double transmittance) {
+  /* 0 = the film base, 1 = the brightest highlight */
+  double normalised = (-log10(transmittance) - recipe->base_density[channel]) /
+                      recipe->range_density[channel];
+  /* print exposure: + exposure or + tint = less light on the paper */
+  double lift = recipe->exposure * log10(2) + recipe->tint[channel] / 100.0;
+  return 0.5 - normalised - lift / recipe->range_density[GREEN];
+}
+
 /* Film to linear for a channel (b&w: luminance, the green slots): the
  * negative's print model, or the slide's black point and gains. */
 static double render_film(const ft_recipe* recipe, uint32_t channel,
@@ -187,12 +197,7 @@ static double render_film(const ft_recipe* recipe, uint32_t channel,
            pow(2, recipe->exposure) *
            pow(10, recipe->tint[channel] / 100.0);
   }
-  /* 0 = the film base, 1 = the brightest highlight */
-  double normalised = (-log10(transmittance) - recipe->base_density[channel]) /
-                      recipe->range_density[channel];
-  /* print exposure: + exposure or + tint = less light on the paper */
-  double lift = recipe->exposure * log10(2) + recipe->tint[channel] / 100.0;
-  double position = 0.5 - normalised - lift / recipe->range_density[GREEN];
+  double position = ft_get_print_position(recipe, channel, transmittance);
   /* the paper's sigmoid: 0 = white, 1 = black */
   double sigmoid = 1 / (1 + exp(-4 * recipe->grade * position));
   double paper_density =

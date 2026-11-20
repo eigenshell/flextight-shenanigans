@@ -171,14 +171,39 @@ typedef struct ft_print_lut {
   float matrix[9];
 } ft_print_lut;
 
-/* A compiled print: the render core's, or lut3d's. ~380 KB: keep it
- * static or on the heap. */
+/* the colour cube's nodes per axis (finish): built when a print compiles,
+ * never stored */
+#define FT_FINISH_CUBE_SIZE 25
+
+/* finish's compiled form: the paper in the render's input tables, then
+ * the colour stage as a cube on the render's linear Rec.2020 output,
+ * indexed by sqrt(value). */
+typedef struct ft_print_finish {
+  ft_render render;
+  /* false: the colour stage does nothing and is skipped */
+  bool has_colour;
+  ft_cube cube;
+  float
+    nodes[FT_FINISH_CUBE_SIZE * FT_FINISH_CUBE_SIZE * FT_FINISH_CUBE_SIZE * 3];
+} ft_print_finish;
+
+/* Which compiled form a print holds. */
+typedef enum ft_print_kind {
+  /* the render core's (classic paper) */
+  FT_PRINT_KIND_RENDER,
+  /* lut3d's 3D table */
+  FT_PRINT_KIND_LUT,
+  /* finish's paper and colour cube */
+  FT_PRINT_KIND_FINISH
+} ft_print_kind;
+
+/* A compiled print. ~570 KB: keep it static or on the heap. */
 struct ft_print_render {
-  /* compiled.lut is used, else compiled.render */
-  bool is_lut;
+  ft_print_kind kind;
   union {
     ft_render render;
     ft_print_lut lut;
+    ft_print_finish finish;
   } compiled;
 };
 

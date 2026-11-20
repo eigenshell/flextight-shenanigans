@@ -76,6 +76,76 @@ typedef struct ft_lut3d_parameters {
   float high_density;
 } ft_lut3d_parameters;
 
+/* Print: finish = a paper of its own (per-channel contrast, shadow and
+ * highlight hardness, Dmax, base white) and a colour stage (chroma and
+ * hue per hue band, shadow and highlight tints, a b&w paper tone) in
+ * OKLab, baked into a cube when the print compiles (ft_pm_finish.c). */
+extern const ft_print_module ft_print_module_finish;
+
+/* the hue bands a finish works on, at these OKLab hue angles (degrees):
+ * red 25, skin 55, yellow 100, green 140, cyan 200, sky 240, blue 265,
+ * purple 320 */
+#define FT_FINISH_BANDS 8
+
+/* One hue band's change. */
+typedef struct ft_finish_band {
+  /* chroma multiplier, 1 = unchanged */
+  float chroma;
+  /* hue shift, degrees; + = counter-clockwise (red -> yellow -> green) */
+  float hue_degrees;
+} ft_finish_band;
+
+/* A tint pushed into the shadows or the highlights. */
+typedef struct ft_finish_tint {
+  /* the OKLab hue it pushes towards, degrees */
+  float hue_degrees;
+  /* how far, OKLab chroma units at full weight; 0 = none */
+  float amount;
+} ft_finish_tint;
+
+/* The finish print's parameters. */
+typedef struct ft_finish_parameters {
+  /* paper contrast: x the recipe's grade, 1 = the classic paper */
+  float contrast;
+  /* per-channel contrast (crossover): x contrast, 1 1 1 = none */
+  float channel_contrast[3];
+  /* how hard the paper runs into its black (shadows) and its white
+   * (highlights): 1 = the classic symmetric sigmoid */
+  float shadow_hardness;
+  float highlight_hardness;
+  /* the paper's black and base white, D (the recipe's paper_black and
+   * paper_white) */
+  float paper_black;
+  float paper_white;
+  /* colour: chroma x for every hue, then per band */
+  float saturation;
+  ft_finish_band bands[FT_FINISH_BANDS];
+  /* split tints, applied before the bands */
+  ft_finish_tint shadow_tint;
+  ft_finish_tint highlight_tint;
+  /* b&w: the paper's tone (warm, cold, selenium), strongest in the
+   * shadows */
+  ft_finish_tint paper_tone;
+} ft_finish_parameters;
+
+/* A finish that changes nothing: the classic paper, no colour stage. */
+extern const ft_finish_parameters ft_finish_neutral;
+
+/* Apply finish's compiled form (ft_apply_print). */
+void ft_apply_finish(const ft_print_finish* finish, const float* input,
+                     float* output, size_t pixel_count);
+
+/* The colour stage on one linear Rec.2020 colour, in double: what the
+ * cube's nodes hold (tests hold the cube to it). */
+void ft_apply_finish_colour(const ft_finish_parameters* finish,
+                            ft_render_mode mode, const double input[3],
+                            double output[3]);
+
+/* Tetrahedral interpolation in cube at position (0..size-1 per axis,
+ * red, green, blue), shared by lut3d and finish. */
+void ft_interpolate_cube(const ft_cube* cube, const float position[3],
+                         float out[3]);
+
 /* Output: classic = the recipe's matrix (parameters: 9 floats, NULL =
  * the default sRGB primaries -> Rec.2020). */
 extern const ft_output_module ft_output_module_classic;

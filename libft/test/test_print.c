@@ -135,7 +135,7 @@ int main(void) {
   CHECK(memcmp(&r, &a, sizeof r) == 0);
   CHECK(ft_compile_render(&a, &ref, &e) == 0);
   CHECK(ft_compile_print(&CLASSIC, &r, &pr, &e) == 0);
-  CHECK(pr.is_lut == 0);
+  CHECK(pr.kind == FT_PRINT_KIND_RENDER);
   ft_apply_render(&ref, im.pixels, out1.pixels, (size_t)W * H);
   ft_apply_print(&pr, im.pixels, out2.pixels, (size_t)W * H);
   CHECK(memcmp(out1.pixels, out2.pixels, sizeof(float) * 3 * W * H) == 0);

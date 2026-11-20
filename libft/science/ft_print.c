@@ -181,15 +181,21 @@ int32_t ft_compile_print(const ft_emulsion* emulsion, const ft_recipe* recipe,
     return emulsion->print->compile(emulsion->print_parameters, recipe, render,
                                     error);
   }
-  render->is_lut = false;
+  render->kind = FT_PRINT_KIND_RENDER;
   return ft_compile_render(recipe, &render->compiled.render, error);
 }
 
 void ft_apply_print(const ft_print_render* render, const float* input,
                     float* output, size_t pixel_count) {
-  if(render->is_lut) {
-    ft_apply_lut3d(&render->compiled.lut, input, output, pixel_count);
-  } else {
-    ft_apply_render(&render->compiled.render, input, output, pixel_count);
+  switch(render->kind) {
+    case FT_PRINT_KIND_RENDER:
+      ft_apply_render(&render->compiled.render, input, output, pixel_count);
+      break;
+    case FT_PRINT_KIND_LUT:
+      ft_apply_lut3d(&render->compiled.lut, input, output, pixel_count);
+      break;
+    case FT_PRINT_KIND_FINISH:
+      ft_apply_finish(&render->compiled.finish, input, output, pixel_count);
+      break;
   }
 }

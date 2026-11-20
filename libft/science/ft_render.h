@@ -128,6 +128,14 @@ void ft_apply_render(const ft_render* render, const float* input, float* output,
 void ft_render_pixel_directly(const ft_recipe* recipe, const float input[3],
                               float output[3]);
 
+/* A negative's (or b&w's) position on the paper for one channel: the
+ * density above the base over the range, the print exposure and tint
+ * applied; 0 = mid grey, + = towards the paper's black. The transmittance
+ * must already be clamped to the input range. For print modules that
+ * bring their own paper (ft_pm_finish.c). */
+double ft_get_print_position(const ft_recipe* recipe, uint32_t channel,
+                             double transmittance);
+
 /* Render every pixel of image in place; image becomes linear Rec.2020
  * (xyz_to_rgb set to match). */
 void ft_render_image(const ft_render* render, ft_image* image);

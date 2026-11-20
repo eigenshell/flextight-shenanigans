@@ -93,7 +93,7 @@ int main(void) {
   CHECK(ft_make_print_recipe(&LUT, &roll, &fr, (ft_cmyd){0, 0, 0, 0}, &r, NULL,
                              NULL, &e) == 0);
   CHECK(ft_compile_print(&LUT, &r, &pr, &e) == 0);
-  CHECK(pr.is_lut == 1);
+  CHECK(pr.kind == FT_PRINT_KIND_LUT);
 
   /* any transmittance: the compiled path matches the chain by hand */
   {
