@@ -149,6 +149,9 @@ typedef struct ft_emulsion {
   const void* print_parameters;
   const ft_output_module* output;
   const void* output_parameters;
+  /* the paper it prints on (ft_paper.h, set by ft_get_paper_emulsion);
+   * NULL = its own print */
+  const char* paper;
 } ft_emulsion;
 
 /* A 3D table: size^3 RGB nodes, red index fastest (the .cube order),

@@ -207,16 +207,18 @@ static double print_on_paper(const ft_recipe* recipe,
   double contrast = finish->contrast * finish->channel_contrast[channel];
   if(recipe->mode == FT_RENDER_SLIDE) {
     double black = pow(10, -recipe->base_density[channel]);
-    double value = (transmittance - black) /
-                   (1 - black) *
-                   pow(2, recipe->exposure) *
-                   pow(10, recipe->tint[channel] / 100.0);
+    double value =
+      (transmittance - black) /
+      (1 - black) *
+      pow(2, recipe->exposure) *
+      pow(10, recipe->tint[channel] / 100.0 + finish->cast[channel]);
     if(!(value > 0)) return 0;
     double deepest = pow(10, -(recipe->paper_black - recipe->paper_white));
     double shaped = SLIDE_MID_GREY * pow(value / SLIDE_MID_GREY, contrast);
     return clamp(shaped, deepest, 1);
   }
-  double position = ft_get_print_position(recipe, channel, transmittance);
+  double position = ft_get_print_position(recipe, channel, transmittance) -
+                    finish->cast[channel];
   /* + = towards the paper's black (shadows), - = its white */
   double hardness =
     position > 0 ? finish->shadow_hardness : finish->highlight_hardness;
@@ -227,6 +229,98 @@ static double print_on_paper(const ft_recipe* recipe,
   return pow(10, -(paper_density - recipe->paper_white));
 }
 
+/* the guard's test colours: a ring of OKLab hues at this chroma, at
+ * these lightnesses (shadow, mid, light) */
+#define GUARD_CHROMA 0.09
+#define GUARD_HUE_STEP_DEGREES 5
+static const double GUARD_LIGHTNESS[3] = {0.4, 0.6, 0.8};
+/* skin: these OKLab hues */
+#define SKIN_LOW_DEGREES 40
+#define SKIN_HIGH_DEGREES 70
+/* the guard's search: halvings of the scale */
+#define GUARD_STEPS 12
+
+/* the change at strength k (0 = none, 1 = all): chroma k in log terms,
+ * or hue turns and tints k */
+static void scale_finish(const ft_finish_parameters* in, double chroma_k,
+                         double turn_k, ft_finish_parameters* out) {
+  *out = *in;
+  out->saturation = (float)pow(in->saturation, chroma_k);
+  for(uint32_t band = 0; band < FT_FINISH_BANDS; band++) {
+    out->bands[band].chroma = (float)pow(in->bands[band].chroma, chroma_k);
+    out->bands[band].hue_degrees =
+      (float)(in->bands[band].hue_degrees * turn_k);
+  }
+  out->shadow_tint.amount = (float)(in->shadow_tint.amount * turn_k);
+  out->highlight_tint.amount = (float)(in->highlight_tint.amount * turn_k);
+}
+
+/* Does the colour stage keep to the limits on the ring? chroma: the
+ * chroma limits, else the hue limits */
+static bool keeps_limits(const ft_finish_parameters* finish, bool chroma) {
+  for(uint32_t level = 0; level < 3; level++) {
+    for(int32_t hue = 0; hue < 360; hue += GUARD_HUE_STEP_DEGREES) {
+      double radians = hue * PI / 180;
+      double lab[3] = {GUARD_LIGHTNESS[level], GUARD_CHROMA * cos(radians),
+                       GUARD_CHROMA * sin(radians)};
+      double rgb[3];
+      double out[3];
+      double lms[3];
+      lab_to_rec2020(lab, rgb);
+      ft_apply_finish_colour(finish, FT_RENDER_NEGATIVE, rgb, out);
+      multiply(REC2020_TO_LMS, out, lms);
+      for(uint32_t k = 0; k < 3; k++) lms[k] = cbrt(lms[k]);
+      multiply(LMS_TO_LAB, lms, lab);
+      if(chroma) {
+        double ratio = sqrt(lab[1] * lab[1] + lab[2] * lab[2]) / GUARD_CHROMA;
+        if(ratio < FT_FINISH_MIN_CHROMA || ratio > FT_FINISH_MAX_CHROMA) {
+          return false;
+        }
+        continue;
+      }
+      double turn =
+        fabs(get_hue_difference(hue, atan2(lab[2], lab[1]) * 180 / PI));
+      bool is_skin = hue >= SKIN_LOW_DEGREES && hue <= SKIN_HIGH_DEGREES;
+      if(turn > (is_skin ? FT_FINISH_MAX_SKIN_TURN : FT_FINISH_MAX_TURN)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/* the largest strength in 0..1 that keeps the limits (0 always does) */
+static double find_strength(const ft_finish_parameters* finish, bool chroma,
+                            double turn_k) {
+  ft_finish_parameters scaled;
+  scale_finish(finish, chroma ? 1 : 0, chroma ? turn_k : 1, &scaled);
+  if(keeps_limits(&scaled, chroma)) return 1;
+  double low = 0;
+  double high = 1;
+  for(uint32_t step = 0; step < GUARD_STEPS; step++) {
+    double middle = (low + high) / 2;
+    scale_finish(finish, chroma ? middle : 0, chroma ? turn_k : middle,
+                 &scaled);
+    if(keeps_limits(&scaled, chroma)) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+void ft_guard_finish(const ft_finish_parameters* finish, ft_render_mode mode,
+                     ft_finish_parameters* out) {
+  *out = *finish;
+  /* b&w has no colour but the paper's tone */
+  if(mode == FT_RENDER_BW || has_colour_stage(finish, mode) == false) return;
+  /* the hue first (turns and tints), then the chroma with that hue */
+  double turn_k = find_strength(finish, false, 1);
+  double chroma_k = find_strength(finish, true, turn_k);
+  scale_finish(finish, chroma_k, turn_k, out);
+}
+
 static void set_finish_recipe(const void* parameters, ft_recipe* recipe) {
   const ft_finish_parameters* finish = get_finish(parameters);
   recipe->paper_black = finish->paper_black;
@@ -235,7 +329,9 @@ static void set_finish_recipe(const void* parameters, ft_recipe* recipe) {
 
 static int32_t compile_finish(const void* parameters, const ft_recipe* recipe,
                               ft_print_render* render, ft_err* error) {
-  const ft_finish_parameters* finish = get_finish(parameters);
+  ft_finish_parameters guarded;
+  ft_guard_finish(get_finish(parameters), recipe->mode, &guarded);
+  const ft_finish_parameters* finish = &guarded;
   ft_print_finish* compiled = &render->compiled.finish;
   /* the matrix, the curves and validation come from the render core;
    * the input tables are then rebuilt with this finish's paper */

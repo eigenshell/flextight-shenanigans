@@ -32,6 +32,7 @@
 #include "ft_job.h"
 #include "ft_jpeg.h"
 #include "ft_output.h"
+#include "ft_paper.h"
 #include "ft_plan.h"
 #include "ft_pm.h"
 #include "ft_preview.h"
@@ -86,6 +87,10 @@ typedef struct {
   unsigned char* bytes;
   int32_t faul[3][FT_FAULTY_PIXEL_MAX];
   uint32_t fcount[3];
+  /* the emulsion as strip.print printed it when the frame began (a
+   * paper changed meanwhile reaches the next frame) */
+  ft_emulsion em_copy;
+  ft_finish_parameters finish_copy;
   const ft_emulsion* em;
   ft_recipe recipe;
   /* compiled at the frame's first row, freed after its last */
@@ -133,6 +138,10 @@ struct ftw {
   int has_plan;
   ft_print_file pf;
   int has_print;
+  /* strip.print's emulsion on its paper (emulsion()): what every print
+   * is made with */
+  ft_emulsion print_em;
+  ft_finish_parameters print_finish;
   int n;
   wframe f[FT_MAX_FRAMES]; /* by frame number */
   int measured;            /* per-frame balance: each its own */
@@ -350,7 +359,31 @@ int ftw_emulsions(ftw* w) {
     rc = rc ? rc : out_str(w, em->id);
     rc = rc ? rc : outf(w, ",\"name\":");
     rc = rc ? rc : out_str(w, em->name);
-    rc = rc ? rc : outf(w, ",\"mode\":\"%s\"}", MODE[em->mode]);
+    rc = rc ? rc
+            : outf(w, ",\"mode\":\"%s\",\"papers\":%s}", MODE[em->mode],
+                   em->print == &ft_print_module_finish ? "true" : "false");
+  }
+  return rc ? rc : outf(w, "]");
+}
+
+int ftw_papers(ftw* w) {
+  static const char* MODE[3] = {"negative", "slide", "bw"};
+  const ft_paper* paper;
+  int i, mode, rc, first;
+  out_reset(w);
+  rc = outf(w, "[");
+  for(i = 0; !rc && (paper = ft_get_paper_at(i)) != NULL; i++) {
+    rc = outf(w, "%s{\"id\":", i ? "," : "");
+    rc = rc ? rc : out_str(w, paper->id);
+    rc = rc ? rc : outf(w, ",\"name\":");
+    rc = rc ? rc : out_str(w, paper->name);
+    rc = rc ? rc : outf(w, ",\"modes\":[");
+    for(mode = 0, first = 1; !rc && mode < 3; mode++) {
+      if(!(paper->films & FT_PAPER_PRINTS(mode))) continue;
+      rc = outf(w, "%s\"%s\"", first ? "" : ",", MODE[mode]);
+      first = 0;
+    }
+    rc = rc ? rc : outf(w, "]}");
   }
   return rc ? rc : outf(w, "]");
 }
@@ -1292,6 +1325,7 @@ int ftw_print_load(ftw* w, const char* text, size_t n) {
   w->pf = pf;
   w->has_print = 1;
   w->measured = 0;
+  w->st_bal_em = NULL;
   pv_unmeasure(w);
   w->disp_frame = 0;
   return 0;
@@ -1302,6 +1336,7 @@ int ftw_print_new(ftw* w, const char* emulsion) {
   ft_init_print_file(&w->pf, emulsion);
   w->has_print = 1;
   w->measured = 0;
+  w->st_bal_em = NULL;
   pv_unmeasure(w);
   w->disp_frame = 0;
   return 0;
@@ -1320,15 +1355,41 @@ int ftw_print_emulsion(ftw* w, const char* emulsion) {
        ft_set_print_clicks(&pf, w->pf.frames[i].index, w->pf.frames[i].clicks,
                            &e))
       dropped++;
-    /* the turn stays whatever the clicks do */
+    /* the turn and the name stay whatever the clicks do */
     ft_set_print_rotation(&pf, w->pf.frames[i].index,
                           w->pf.frames[i].rotation_degrees, &e);
+    ft_set_print_name(&pf, w->pf.frames[i].index, w->pf.frames[i].name, &e);
   }
+  /* the paper stays when it prints the new emulsion too */
+  if(w->pf.paper[0]) ft_set_print_paper(&pf, w->pf.paper, &e);
   w->pf = pf;
   w->measured = 0;
+  w->st_bal_em = NULL;
   pv_unmeasure(w);
   out_reset(w);
   return outf(w, "%s", em->id) ? -1 : dropped;
+}
+
+int ftw_print_paper(ftw* w, const char* paper) {
+  ft_err e;
+  if(!w->has_print) return fail(w, "no strip.print");
+  if(ft_set_print_paper(&w->pf, paper, &e)) return fail_e(w, &e);
+  /* the balance does not depend on the paper; the prints do */
+  w->measured = 0;
+  pv_unmeasure(w);
+  out_reset(w);
+  return outf(w, "%s", w->pf.paper) ? -1 : 0;
+}
+
+int ftw_print_film(ftw* w) {
+  int rc;
+  if(!w->has_print) return fail(w, "no strip.print");
+  out_reset(w);
+  rc = outf(w, "{\"emulsion\":");
+  rc = rc ? rc : out_str(w, w->pf.emulsion);
+  rc = rc ? rc : outf(w, ",\"paper\":");
+  rc = rc ? rc : out_str(w, w->pf.paper);
+  return rc ? rc : outf(w, "}");
 }
 
 int ftw_print_get(ftw* w, int frame, int* cmyd) {
@@ -1541,15 +1602,30 @@ int ftw_frames(const ftw* w, int* frames, int cap) {
 
 /* ------------------------------------------------------------ prints */
 
+/* strip.print's emulsion on its paper: the one place a print's science
+ * is chosen */
 static const ft_emulsion* emulsion(ftw* w) {
   const ft_emulsion* em;
+  const ft_paper* paper = NULL;
+  ft_err e;
   if(!w->has_print) {
     fail(w, "no strip.print");
     return NULL;
   }
   em = ft_find_emulsion(w->pf.emulsion);
-  if(!em) fail(w, "not an emulsion");
-  return em;
+  if(!em) {
+    fail(w, "not an emulsion");
+    return NULL;
+  }
+  if(w->pf.paper[0] && !(paper = ft_find_paper(w->pf.paper))) {
+    fail(w, "not a paper");
+    return NULL;
+  }
+  if(ft_get_paper_emulsion(em, paper, &w->print_em, &w->print_finish, &e)) {
+    fail_e(w, &e);
+    return NULL;
+  }
+  return &w->print_em;
 }
 
 /* per-frame balance: each frame is its own region, measured alone
@@ -2124,7 +2200,12 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   j->nr = (long)box[2];
   j->c0 = (int)box[1];
   j->nc = (int)box[3];
-  j->em = em;
+  j->em_copy = *em;
+  if(em->print_parameters == &w->print_finish) {
+    j->finish_copy = w->print_finish;
+    j->em_copy.print_parameters = &j->finish_copy;
+  }
+  j->em = &j->em_copy;
   j->dark = malloc((size_t)j->px * 3 * sizeof *j->dark);
   j->white = malloc((size_t)j->px * 3 * sizeof *j->white);
   j->line = malloc((size_t)j->px * 3 * sizeof *j->line);

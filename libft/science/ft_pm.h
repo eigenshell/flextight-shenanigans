@@ -117,6 +117,10 @@ typedef struct ft_finish_parameters {
    * paper_white) */
   float paper_black;
   float paper_white;
+  /* a cast: per channel, a shift of the print position in fractions of
+   * the roll's range (slides: D); + = that channel prints lighter, so
+   * 0.02 0 -0.02 is warm; 0 0 0 = none */
+  float cast[3];
   /* colour: chroma x for every hue, then per band */
   float saturation;
   ft_finish_band bands[FT_FINISH_BANDS];
@@ -127,6 +131,23 @@ typedef struct ft_finish_parameters {
    * shadows */
   ft_finish_tint paper_tone;
 } ft_finish_parameters;
+
+/* The guard: a print keeps every colour at x 0.55 .. 1.55 the chroma
+ * it had and turns its hue no more than 12 degrees (skin, OKLab hue 40
+ * .. 70: 7), measured on a ring of hues (OKLab chroma 0.09, lightness
+ * 0.4 0.6 0.8). The limits the looks were measured against: no finish
+ * blows a colour out. */
+#define FT_FINISH_MIN_CHROMA 0.55
+#define FT_FINISH_MAX_CHROMA 1.55
+#define FT_FINISH_MAX_TURN 12.0
+#define FT_FINISH_MAX_SKIN_TURN 7.0
+
+/* The finish kept to the guard: the hue turns and the tints scaled back
+ * as far as needed, then the chroma changes (in log terms); a finish
+ * inside the limits comes out as it went in. finish compiles every print
+ * through it. */
+void ft_guard_finish(const ft_finish_parameters* finish, ft_render_mode mode,
+                     ft_finish_parameters* out);
 
 /* A finish that changes nothing: the classic paper, no colour stage. */
 extern const ft_finish_parameters ft_finish_neutral;

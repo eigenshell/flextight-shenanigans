@@ -258,6 +258,7 @@ int32_t ft_format_share_print_text(char* text, size_t capacity,
                                    const ft_look_detail* detail) {
   text_buffer buffer = {.text = text, .capacity = capacity, .length = 0};
   append(&buffer, "emulsion=%s\n", emulsion->id);
+  if(emulsion->paper != NULL) append(&buffer, "paper=%s\n", emulsion->paper);
   append(&buffer, "science=%d\n", FT_EMULSION_REV);
   append(&buffer, "chain=%s %s %s %s\n", emulsion->film->name,
          emulsion->balance->name, emulsion->print->name,

@@ -169,8 +169,8 @@ int main(void) {
         "line 4: rotate: set twice");
   fails("[frame 1]\ncmyd = 0 0 0 1\n", "emulsion: missing (emulsion = <id>)");
   fails("emulsion = portra400\n",
-        "line 1: emulsion: 'portra400' is not an emulsion (generic-neg "
-        "generic-slide generic-bw)");
+        "line 1: emulsion: 'portra400' is not an emulsion (ftdev emulsions "
+        "lists them)");
   fails("emulsion = generic-neg\nemulsion = generic-neg\n",
         "line 2: emulsion: set twice");
   fails("emulsion = generic-neg\nexposure = 1\n",
@@ -251,5 +251,37 @@ int main(void) {
         "starting with .)");
   fails("emulsion = generic-neg\n[frame 2]\nname = a\nname = b\n",
         "line 4: name: set twice");
+  /* paper: after the emulsion, one that suits it, written after it */
+  CHECK(parse("emulsion = kodak-gold-200\npaper = kodak-endura\n[frame 1]\n"
+              "cmyd = 1 0 0 0\n",
+              &e) == 0);
+  CHECK(strcmp(pf.paper, "kodak-endura") == 0);
+  ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(strcmp(buf,
+               "emulsion = kodak-gold-200\npaper = kodak-endura\n\n"
+               "[frame 1]\ncmyd = 1 0 0 0\n") == 0);
+  CHECK(parse("emulsion = kodak-gold-200\n", &e) == 0 && pf.paper[0] == 0);
+  fails("paper = kodak-endura\nemulsion = kodak-gold-200\n",
+        "line 1: paper: before emulsion");
+  fails(
+    "emulsion = kodak-gold-200\npaper = kodak-endura\n"
+    "paper = kodak-royal\n",
+    "line 3: paper: set twice");
+  fails("emulsion = kodak-gold-200\npaper = matte\n",
+        "line 2: paper: 'matte' is not a paper (ftdev emulsions lists them)");
+  fails("emulsion = kodak-gold-200\npaper = ilfochrome\n",
+        "line 2: paper: Ilfochrome Classic prints slides; kodak-gold-200 is "
+        "colour negative");
+  fails("emulsion = generic-neg\npaper = kodak-endura\n",
+        "line 2: paper: generic-neg prints on its own only (no papers)");
+  fails("emulsion = kodak-gold-200\n[frame 1]\npaper = kodak-endura\n",
+        "line 3: unknown key 'paper' in [frame 1]");
+  ft_init_print_file(&pf, "kodak-gold-200");
+  CHECK(ft_set_print_paper(&pf, "kodak-royal", &e) == 0);
+  CHECK(strcmp(pf.paper, "kodak-royal") == 0);
+  CHECK(ft_set_print_paper(&pf, "fuji-type-r", &e) == -1);
+  CHECK(strcmp(pf.paper, "kodak-royal") == 0);
+  CHECK(ft_set_print_paper(&pf, "nope", &e) == -1);
+  CHECK(ft_set_print_paper(&pf, "", &e) == 0 && pf.paper[0] == 0);
   return TEST_DONE();
 }

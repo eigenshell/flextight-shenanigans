@@ -323,14 +323,14 @@ def test_engine_stream_is_develop_then_detect(tools, tmp_path):
         assert abs(g[1] + g[3] - w[3]) < 0.0015
 
 
-def strip_print(cli, base, d, *extra):
+def strip_print(cli, base, d, *extra, text="emulsion = generic-neg\n"):
     """ftweb_cli --stream <base> (all at once) --strip-print 1200: the
-    whole strip printed with generic-neg, as the page's Invert shows it
-    -> (h, w, 4) uint8 RGBA; extra: e.g. --sqrt1"""
+    whole strip printed with strip.print text (generic-neg), as the
+    page's Invert shows it -> (h, w, 4) uint8 RGBA; extra: e.g. --sqrt1"""
     np = pytest.importorskip("numpy")
     pr = d / "strip.print"
-    pr.write_text("emulsion = generic-neg\n")
-    out = d / ("strip%s.rgba" % "".join(extra))
+    pr.write_text(text)
+    out = d / ("strip%s%d.rgba" % ("".join(extra), len(text)))
     r = subprocess.run([str(cli), "--stream", str(base), "--chunk", "99999",
                         "--print", str(pr), "--strip-print", "1200",
                         str(out), *extra], capture_output=True, text=True)
@@ -365,6 +365,23 @@ def check_sqrt1_print(cli, base, d):
     mean, p99 = print_difference(want, got)
     assert mean <= SQRT1_MEAN_MAX and p99 <= SQRT1_P99_MAX, (mean, p99)
     return mean, p99
+
+
+@needs_cc
+def test_engine_prints_the_film_and_its_paper(tools, tmp_path):
+    """strip.print's emulsion and paper reach the print: a tested stock
+    prints otherwise than the generic one, and a paper otherwise again"""
+    np = pytest.importorskip("numpy")
+    base = preview_raw(tmp_path / "pv", PV_FRAMES[:3], lines=2480)
+    generic = strip_print(tools[1], base, tmp_path)
+    gold = strip_print(tools[1], base, tmp_path,
+                       text="emulsion = kodak-gold-200\n")
+    paper = strip_print(tools[1], base, tmp_path,
+                        text="emulsion = kodak-gold-200\n"
+                             "paper = kodak-ektacolor\n")
+    assert generic.shape == gold.shape == paper.shape
+    for a, b in ((generic, gold), (gold, paper)):
+        assert print_difference(a, b)[0] > 1
 
 
 @needs_cc

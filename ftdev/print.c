@@ -2,14 +2,16 @@
 /*
  * Scan to share as a print (libft/science/ft_print.h):
  *
- *   ftdev print <frame.dng>... --emulsion <id> [--cmyd c,m,y,d] [-o out.jpg]
+ *   ftdev print <frame.dng>... --emulsion <id> [--paper <id>]
+ *               [--cmyd c,m,y,d] [-o out.jpg]
  *   ftdev print <frame.dng>... --roll <roll.print> [--job <file.job>]
  *   ftdev emulsions
  *
  * The frames given are the roll: the auto balance compares them (on stats
  * proxies, FT_PRINT_STATS_EDGE_PIXELS px), so print a roll's frames together.
  * Each frame (ftdev cut's <base>_frameNN.dng and its sidecar) is cropped
- * to its box, noise-reduced, printed through the emulsion with its clicks
+ * to its box, noise-reduced, printed through the emulsion (on its paper:
+ * --paper, or the .print file's) with its clicks
  * (--cmyd for every frame, or the .print file's per frame), resized to the
  * share size and written as <frame>.jpg (sRGB) with how it was made in
  * <frame>.jpg.txt and the JPEG comment. -o: one frame only.
@@ -25,6 +27,7 @@
 #include "ft_job.h"
 #include "ft_job_io.h"
 #include "ft_jpeg.h"
+#include "ft_paper.h"
 #include "ft_pm.h"
 #include "ft_print.h"
 #include "ft_print_file.h"
@@ -48,7 +51,7 @@ typedef struct {
 static void print_usage(void) {
   fprintf(stderr,
           "usage: ftdev print <frame.dng>... --emulsion <id> "
-          "[--cmyd c,m,y,d] [-o out.jpg]\n"
+          "[--paper <id>] [--cmyd c,m,y,d] [-o out.jpg]\n"
           "       ftdev print <frame.dng>... --roll <roll.print> "
           "[--job <file.job>]\n"
           "       ftdev emulsions\n");
@@ -63,9 +66,22 @@ int ftdev_emulsions(int argc, char** argv) {
     print_usage();
     return 2;
   }
+  const ft_paper* paper;
   printf("emulsions (science revision %d):\n", FT_EMULSION_REV);
   for(i = 0; (em = ft_get_emulsion_at(i)) != NULL; i++)
-    printf("  %-16s %-9s %s\n", em->id, MODE[em->mode], em->name);
+    printf("  %-22s %-9s %s%s\n", em->id, MODE[em->mode], em->name,
+           em->print == &ft_print_module_finish ? "" : " (no papers)");
+  printf("papers:\n");
+  for(i = 0; (paper = ft_get_paper_at(i)) != NULL; i++) {
+    char films[32] = "";
+    int mode;
+    for(mode = 0; mode < 3; mode++) {
+      if(!(paper->films & FT_PAPER_PRINTS(mode))) continue;
+      if(films[0]) strcat(films, ",");
+      strcat(films, MODE[mode]);
+    }
+    printf("  %-28s %-9s %s\n", paper->id, films, paper->name);
+  }
   return 0;
 }
 
@@ -112,8 +128,11 @@ int ftdev_print(int argc, char** argv) {
   static pframe fs[FT_MAX_FRAMES];
   static ft_print_frame pfr[FT_MAX_FRAMES];
   const char *emulsion = NULL, *cmyd = NULL, *roll_path = NULL;
-  const char *job_path = NULL, *outp = NULL;
+  const char *job_path = NULL, *outp = NULL, *paper_id = NULL;
   const ft_emulsion* em;
+  const ft_paper* paper = NULL;
+  static ft_emulsion printed;
+  static ft_finish_parameters finish;
   const ft_image* proxies[FT_MAX_FRAMES];
   ft_cmyd k1 = {0, 0, 0, 0};
   ft_print_roll roll;
@@ -127,6 +146,8 @@ int ftdev_print(int argc, char** argv) {
     const char* a = argv[i];
     if(strcmp(a, "--emulsion") == 0 && i + 1 < argc)
       emulsion = argv[++i];
+    else if(strcmp(a, "--paper") == 0 && i + 1 < argc)
+      paper_id = argv[++i];
     else if(strcmp(a, "--cmyd") == 0 && i + 1 < argc)
       cmyd = argv[++i];
     else if(strcmp(a, "--roll") == 0 && i + 1 < argc)
@@ -153,10 +174,10 @@ int ftdev_print(int argc, char** argv) {
     print_usage();
     return 2;
   }
-  if(roll_path && (emulsion || cmyd)) {
+  if(roll_path && (emulsion || cmyd || paper_id)) {
     fprintf(stderr,
-            "ftdev: with --roll the emulsion and the clicks come "
-            "from the .print file\n");
+            "ftdev: with --roll the emulsion, the paper and the clicks "
+            "come from the .print file\n");
     return 2;
   }
   if(!roll_path && !emulsion) {
@@ -187,6 +208,7 @@ int ftdev_print(int argc, char** argv) {
     }
     free(txt);
     emulsion = g_pf.emulsion;
+    if(g_pf.paper[0]) paper_id = g_pf.paper;
   }
   em = ft_find_emulsion(emulsion);
   if(!em) {
@@ -195,6 +217,19 @@ int ftdev_print(int argc, char** argv) {
     fprintf(stderr, ")\n");
     return 2;
   }
+  if(paper_id && !(paper = ft_find_paper(paper_id))) {
+    fprintf(stderr,
+            "ftdev: --paper: '%s' is not a paper (ftdev emulsions lists "
+            "them)\n",
+            paper_id);
+    return 2;
+  }
+  /* from here on: the emulsion as it prints on its paper */
+  if(ft_get_paper_emulsion(em, paper, &printed, &finish, &e)) {
+    fprintf(stderr, "ftdev: --paper: %s\n", e.message);
+    return 2;
+  }
+  em = &printed;
   if(cmyd) {
     char extra;
     if(sscanf(cmyd, "%d,%d,%d,%d%c", &k1.cyan, &k1.magenta, &k1.yellow,

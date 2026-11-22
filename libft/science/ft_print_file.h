@@ -3,14 +3,17 @@
  * frame's C/M/Y/D clicks (ft_print.h) and turn. What Quixote and
  * ftdev print read and write; nothing else about a print is stored.
  *
- *   emulsion = generic-neg
+ *   emulsion = kodak-portra-160
+ *   paper = kodak-endura
  *   [frame 3]
  *   name = beach_03
  *   cmyd = 0 2 0 -1
  *   rotate = 90
  *
- * emulsion comes first, before any [frame N]. A frame without a section
- * prints at auto (0 0 0 0), as scanned; rotate (degrees clockwise: 90,
+ * emulsion comes first, before any [frame N]. paper (optional, after
+ * emulsion: ft_paper.h, one that suits the emulsion) prints the roll on
+ * that paper; without it the emulsion prints on its own. A frame without a
+ * section prints at auto (0 0 0 0), as scanned; rotate (degrees clockwise: 90,
  * 180, 270; 0 = as scanned) turns the print. The writer leaves out
  * cmyd = 0 0 0 0 beside a rotate or a name, and rotate = 0 always. name
  * (optional, the frame's file name without extension: 1..64 of A-Z a-z
@@ -28,7 +31,7 @@
 #include "ft.h"
 #include "ft_print.h"
 
-/* an emulsion id, with its NUL */
+/* an emulsion or a paper id, with its NUL */
 #define FT_PRINT_ID_BYTES 32
 /* a frame name, with its NUL */
 #define FT_PRINT_NAME_BYTES 65
@@ -49,6 +52,8 @@ typedef struct ft_print_file_frame {
 /* A <roll>.print. */
 typedef struct ft_print_file {
   char emulsion[FT_PRINT_ID_BYTES];
+  /* "" = none: the emulsion's own print */
+  char paper[FT_PRINT_ID_BYTES];
   uint32_t frame_count;
   /* sorted by index */
   ft_print_file_frame frames[FT_MAX_FRAMES];
@@ -68,6 +73,12 @@ int32_t ft_parse_print_file(const char* text, size_t text_length,
  * means it was cut short. */
 size_t ft_format_print_file(const ft_print_file* print_file, char* text,
                             size_t capacity);
+
+/* Print the roll on a paper ("" = none, the emulsion's own print).
+ * Returns 0, or -1 with error filled on an unknown paper or one that
+ * does not suit the emulsion. */
+int32_t ft_set_print_paper(ft_print_file* print_file, const char* paper_id,
+                           ft_err* error);
 
 /* The frame's clicks (0 0 0 0 without a section). */
 ft_cmyd ft_get_print_clicks(const ft_print_file* print_file, int32_t frame);

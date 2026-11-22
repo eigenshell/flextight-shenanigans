@@ -1150,6 +1150,15 @@ def test_page_live_bar(livebar):
     # prints once
     assert out["togglePrints"] == 0, out
     assert out["emulsionPrints"] == 1, out
+    # the Print box: a b&w strip offers the b&w films; the generic one
+    # has no papers, T-Max the b&w papers; both reach strip.print and the
+    # print (the waits in the fixture)
+    assert out["films"] == ["generic-bw", "kodak-t-max-100"], out["films"]
+    assert out["paperOff"] is True
+    assert out["papers"] == ["", "ilford-fb-grade-2", "ilford-fb-grade-3",
+                             "ilford-fb-grade-4", "ilford-fb-warmtone",
+                             "ilford-fb-selenium", "adox-mcc-110"], out
+    assert out["paperPrints"] >= 1, out
     # B4: every live chunk moved to the worker (transferred), not copied
     feeds, moved = out["feeds"]
     assert feeds >= 1 and moved == feeds, out["feeds"]
