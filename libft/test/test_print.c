@@ -49,7 +49,8 @@ static const ft_emulsion CLASSIC = {"test-classic",
                                     &ft_print_module_classic,
                                     NULL,
                                     &ft_output_module_classic,
-                                    NULL, NULL};
+                                    NULL,
+                                    NULL};
 static const ft_emulsion CLASSIC_SLIDE = {"test-slide",
                                           "Test slide",
                                           FT_RENDER_SLIDE,
@@ -60,7 +61,8 @@ static const ft_emulsion CLASSIC_SLIDE = {"test-slide",
                                           &ft_print_module_classic,
                                           NULL,
                                           &ft_output_module_classic,
-                                          NULL, NULL};
+                                          NULL,
+                                          NULL};
 static const ft_stock_film_parameters STOCK_ROLL = {1.2f, 0, {1, 1, 1}};
 static const ft_stock_film_parameters STOCK_FIXED = {1.2f, 1, {1.1f, 1, 0.9f}};
 static const ft_emulsion STOCK = {"test-stock",
@@ -73,7 +75,8 @@ static const ft_emulsion STOCK = {"test-stock",
                                   &ft_print_module_classic,
                                   NULL,
                                   &ft_output_module_classic,
-                                  NULL, NULL};
+                                  NULL,
+                                  NULL};
 static const ft_emulsion STOCK_FIX = {"test-fixed",
                                       "Test fixed",
                                       FT_RENDER_NEGATIVE,
@@ -84,13 +87,14 @@ static const ft_emulsion STOCK_FIX = {"test-fixed",
                                       &ft_print_module_classic,
                                       NULL,
                                       &ft_output_module_classic,
-                                      NULL, NULL};
+                                      NULL,
+                                      NULL};
 static const ft_emulsion BW = {"test-bw",    "Test b&w",
                                FT_RENDER_BW, &ft_film_module_stock,
                                &STOCK_ROLL,  &ft_balance_module_classic,
                                NULL,         &ft_print_module_classic,
                                NULL,         &ft_output_module_classic,
-                               NULL, NULL};
+                               NULL,         NULL};
 
 static double lift(const ft_recipe* r, int c) {
   return r->exposure * log10(2) + r->tint[c] / 100.0;

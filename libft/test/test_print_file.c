@@ -253,17 +253,20 @@ int main(void) {
         "line 4: name: set twice");
   /* paper: after the emulsion, one that suits it, written after it */
   CHECK(parse("emulsion = kodak-gold-200\npaper = kodak-endura\n[frame 1]\n"
-              "cmyd = 1 0 0 0\n", &e) == 0);
+              "cmyd = 1 0 0 0\n",
+              &e) == 0);
   CHECK(strcmp(pf.paper, "kodak-endura") == 0);
   ft_format_print_file(&pf, buf, sizeof buf);
-  CHECK(strcmp(buf, "emulsion = kodak-gold-200\npaper = kodak-endura\n\n"
-                    "[frame 1]\ncmyd = 1 0 0 0\n") == 0);
+  CHECK(strcmp(buf,
+               "emulsion = kodak-gold-200\npaper = kodak-endura\n\n"
+               "[frame 1]\ncmyd = 1 0 0 0\n") == 0);
   CHECK(parse("emulsion = kodak-gold-200\n", &e) == 0 && pf.paper[0] == 0);
   fails("paper = kodak-endura\nemulsion = kodak-gold-200\n",
         "line 1: paper: before emulsion");
-  fails("emulsion = kodak-gold-200\npaper = kodak-endura\n"
-        "paper = kodak-royal\n",
-        "line 3: paper: set twice");
+  fails(
+    "emulsion = kodak-gold-200\npaper = kodak-endura\n"
+    "paper = kodak-royal\n",
+    "line 3: paper: set twice");
   fails("emulsion = kodak-gold-200\npaper = matte\n",
         "line 2: paper: 'matte' is not a paper (ftdev emulsions lists them)");
   fails("emulsion = kodak-gold-200\npaper = ilfochrome\n",

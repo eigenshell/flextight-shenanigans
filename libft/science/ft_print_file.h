@@ -12,8 +12,8 @@
  *
  * emulsion comes first, before any [frame N]. paper (optional, after
  * emulsion: ft_paper.h, one that suits the emulsion) prints the roll on
- * that paper; without it the emulsion prints on its own. A frame without a section
- * prints at auto (0 0 0 0), as scanned; rotate (degrees clockwise: 90,
+ * that paper; without it the emulsion prints on its own. A frame without a
+ * section prints at auto (0 0 0 0), as scanned; rotate (degrees clockwise: 90,
  * 180, 270; 0 = as scanned) turns the print. The writer leaves out
  * cmyd = 0 0 0 0 beside a rotate or a name, and rotate = 0 always. name
  * (optional, the frame's file name without extension: 1..64 of A-Z a-z

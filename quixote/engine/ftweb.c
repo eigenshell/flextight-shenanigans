@@ -359,9 +359,9 @@ int ftw_emulsions(ftw* w) {
     rc = rc ? rc : out_str(w, em->id);
     rc = rc ? rc : outf(w, ",\"name\":");
     rc = rc ? rc : out_str(w, em->name);
-    rc = rc ? rc : outf(w, ",\"mode\":\"%s\",\"papers\":%s}", MODE[em->mode],
-                        em->print == &ft_print_module_finish ? "true"
-                                                             : "false");
+    rc = rc ? rc
+            : outf(w, ",\"mode\":\"%s\",\"papers\":%s}", MODE[em->mode],
+                   em->print == &ft_print_module_finish ? "true" : "false");
   }
   return rc ? rc : outf(w, "]");
 }

@@ -28,18 +28,14 @@ static const ft_emulsion LUT = {"test-lut",
                                 &ft_print_module_lut3d,
                                 &LP,
                                 &ft_output_module_classic,
-                                IDM, NULL};
-static const ft_emulsion LUT_BW = {"test-lut-bw",
-                                   "Test",
-                                   FT_RENDER_BW,
-                                   &ft_film_module_stock,
-                                   &FLAT,
-                                   &ft_balance_module_classic,
-                                   NULL,
-                                   &ft_print_module_lut3d,
-                                   &LP,
-                                   &ft_output_module_classic,
-                                   IDM, NULL};
+                                IDM,
+                                NULL};
+static const ft_emulsion LUT_BW = {"test-lut-bw", "Test",
+                                   FT_RENDER_BW,  &ft_film_module_stock,
+                                   &FLAT,         &ft_balance_module_classic,
+                                   NULL,          &ft_print_module_lut3d,
+                                   &LP,           &ft_output_module_classic,
+                                   IDM,           NULL};
 
 /* the chain by hand: e = d + lift, x = (e - lo) / (hi - lo), the affine
  * table, sRGB decode */
