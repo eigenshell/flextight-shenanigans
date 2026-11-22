@@ -145,7 +145,8 @@ const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" heigh
 <div class="note" id="qsw" role="status" aria-live="polite"></div>
 <canvas id="fz" hidden></canvas>
 <div class="view"><div id="bw"><canvas id="big" width="0" height="0"></canvas></div>
-<aside><h2><em id="ftab">—</em>Frame</h2><div class="n"><b id="fno">—</b><span id="fst" class="tag"></span></div>
+<aside><h2><em>P</em>Print</h2><div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper the strip prints on"></select></div>
+<h2><em id="ftab">—</em>Frame</h2><div class="n"><b id="fno">—</b><span id="fst" class="tag"></span></div>
 <div class="row"><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
 <div id="keys"></div>
 <div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button></div>
@@ -464,6 +465,62 @@ async function edits() {
   }
   if (s !== cur) return;
   await printSync();
+  await filmCtrls();
+}
+// strip.print's film and paper: the film among the emulsions of the
+// strip's own film type (a negative strip never prints as a slide), the
+// paper among those that print it ("" = the stock's own print)
+let papers = null,
+  // strip.print's film and paper as last read: part of the Invert
+  // print's key (a new paper prints the strip again)
+  filmKey = "";
+async function filmCtrls() {
+  let f;
+  try {
+    papers = papers || (await ft("papers"));
+    f = await ft("printFilm");
+  } catch (e) {
+    st(e.message, 1);
+    return;
+  }
+  filmKey = f.emulsion + "+" + f.paper;
+  const em = ems.find((e) => e.id === f.emulsion) || {},
+    opt = (v, t, on) => {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = t;
+      o.selected = on;
+      return o;
+    };
+  $("pfilm").replaceChildren(
+    ...ems
+      .filter((e) => e.mode === em.mode)
+      .map((e) => opt(e.id, e.name, e.id === f.emulsion)),
+  );
+  const fit = em.papers ? papers.filter((p) => p.modes.includes(em.mode)) : [];
+  $("ppaper").replaceChildren(
+    opt("", em.papers ? "The stock's own print" : "No papers for this film", !f.paper),
+    ...fit.map((p) => opt(p.id, p.name, p.id === f.paper)),
+  );
+  $("ppaper").disabled = !fit.length;
+}
+// a new film or paper: both engines told, the clicks read back (a film
+// drops clicks it cannot take), strip.print saved, the prints redrawn
+async function setFilm(op, id) {
+  preDrop();
+  try {
+    const dropped = await ft(op, id);
+    if (op === "printEmulsion" && dropped > 0)
+      st(dropped + " frame(s) lost clicks this film cannot take", 1);
+  } catch (e) {
+    st(e.message, 1);
+  }
+  await printSync();
+  await filmCtrls();
+  if (frame(sel)) keys(kOf(sel));
+  savePrint();
+  drawStrip();
+  redraw();
 }
 // the box's last snapshot: a task still there by name goes on from the
 // records this browser holds (stream.js)
@@ -1011,7 +1068,7 @@ async function invRender() {
   const s = cur,
     open = !!pvOpen(),
     b = pvImg || lv.bar,
-    k = [s, emOf(), open ? lv.line : "end"].join("|");
+    k = [s, emOf(), filmKey, open ? lv.line : "end"].join("|");
   if (!b || inv.busy || k === inv.key) return;
   if (open && inv.img && Date.now() - inv.at < INV_EVERY) return;
   inv.busy = 1;
@@ -4324,6 +4381,8 @@ function wire() {
   $("name").onchange = setName;
   $("fppi").onchange = () => frameSet(sel, +$("fppi").value, peekOf(sel));
   $("fpk").onchange = () => frameSet(sel, ppiOf(sel), $("fpk").checked ? 1 : 0);
+  $("pfilm").onchange = () => setFilm("printEmulsion", $("pfilm").value);
+  $("ppaper").onchange = () => setFilm("printPaper", $("ppaper").value);
   $("tl").onclick = () => turn(-90);
   $("tr").onclick = () => turn(90);
   $("zm").onclick = toggleZoom;

@@ -28,7 +28,7 @@ static const ft_emulsion LUT = {"test-lut",
                                 &ft_print_module_lut3d,
                                 &LP,
                                 &ft_output_module_classic,
-                                IDM};
+                                IDM, NULL};
 static const ft_emulsion LUT_BW = {"test-lut-bw",
                                    "Test",
                                    FT_RENDER_BW,
@@ -39,7 +39,7 @@ static const ft_emulsion LUT_BW = {"test-lut-bw",
                                    &ft_print_module_lut3d,
                                    &LP,
                                    &ft_output_module_classic,
-                                   IDM};
+                                   IDM, NULL};
 
 /* the chain by hand: e = d + lift, x = (e - lo) / (hi - lo), the affine
  * table, sRGB decode */

@@ -30,6 +30,9 @@ const char* ftw_text(const ftw* w);
 
 /* the compiled-in emulsions -> out: [{"id","name","mode"}...] */
 int ftw_emulsions(ftw* w);
+/* the papers -> out: [{"id","name","modes":["negative"|"slide"|"bw"...]}]
+ * (an emulsion with "papers":true prints on those of its mode) */
+int ftw_papers(ftw* w);
 
 /* the landing page's resolutions, one per ppi[i] -> out: [{"ppi","mp",
  * "px","dmax"[,"dmax_scale","dmax_taken"]}]: mp = a 36x24 frame's
@@ -128,6 +131,11 @@ int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
 int ftw_print_load(ftw* w, const char* text, size_t n);
 int ftw_print_new(ftw* w, const char* emulsion);
 int ftw_print_emulsion(ftw* w, const char* emulsion);
+/* strip.print's paper ("" = the emulsion's own print) -> out: its id;
+ * one that does not print the emulsion is refused */
+int ftw_print_paper(ftw* w, const char* paper);
+/* -> out: {"emulsion","paper"} ("" = none) */
+int ftw_print_film(ftw* w);
 int ftw_print_get(ftw* w, int frame, int* cmyd);
 int ftw_print_clicks(ftw* w, int frame, int c, int m, int y, int d);
 int ftw_print_rotate(ftw* w, int frame, int deg);

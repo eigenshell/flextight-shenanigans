@@ -93,12 +93,51 @@ def mean_rgb(path):
 def test_emulsions_lists_the_table(ftdev):
     r = run(ftdev, "emulsions")
     assert r.returncode == 0, r.stderr
-    assert r.stdout.splitlines() == [
-        "emulsions (science revision 1):",
-        "  generic-neg      negative  Generic colour negative",
-        "  generic-slide    slide     Generic slide",
-        "  generic-bw       b&w       Generic black and white",
+    lines = r.stdout.splitlines()
+    assert lines[:5] == [
+        "emulsions (science revision 2):",
+        "  generic-neg            negative  Generic colour negative (no papers)",
+        "  generic-slide          slide     Generic slide (no papers)",
+        "  generic-bw             b&w       Generic black and white (no papers)",
+        "  kodak-portra-160       negative  Kodak Portra 160",
     ]
+    assert "  kodak-t-max-100        b&w       Kodak T-Max 100" in lines
+    assert "papers:" in lines
+    assert ("  kodak-endura                 negative  Kodak Endura Premier"
+            in lines)
+    assert ("  ilfochrome                   slide     Ilfochrome Classic"
+            in lines)
+
+
+@needs_cc
+def test_print_on_a_paper(ftdev, roll, tmp_path):
+    """a tested stock prints through finish; a paper changes that print
+    and is recorded; a paper that does not suit is refused"""
+    import numpy as np
+    from PIL import Image
+    dng = roll[0]
+    outs = {}
+    for paper in (None, "kodak-ektacolor"):
+        o = tmp_path / ("%s.jpg" % (paper or "own"))
+        args = ["--paper", paper] if paper else []
+        r = run(ftdev, "print", dng, "--emulsion", "kodak-gold-200", *args,
+                "-o", o)
+        assert r.returncode == 0, r.stderr
+        rec = sidecar(Path(str(o) + ".txt"))
+        assert rec["emulsion"] == "kodak-gold-200"
+        assert rec["chain"] == "stock frontier finish classic"
+        assert rec.get("paper") == paper
+        outs[paper] = np.asarray(Image.open(o), dtype=float)
+    assert np.abs(outs[None] - outs["kodak-ektacolor"]).mean() > 1
+    r = run(ftdev, "print", dng, "--emulsion", "kodak-gold-200", "--paper",
+            "ilfochrome")
+    assert r.returncode == 2
+    assert ("Ilfochrome Classic prints slides; kodak-gold-200 is colour "
+            "negative") in r.stderr
+    r = run(ftdev, "print", dng, "--emulsion", "generic-neg", "--paper",
+            "kodak-endura")
+    assert r.returncode == 2
+    assert "generic-neg prints on its own only (no papers)" in r.stderr
 
 
 @needs_cc
@@ -109,7 +148,8 @@ def test_print_one_frame(ftdev, roll):
     assert "1 frame: print a roll's frames together" in r.stderr
     out = dng.with_suffix(".jpg")
     rec = sidecar(Path(str(out) + ".txt"))
-    assert rec["emulsion"] == "generic-neg" and rec["science"] == "1"
+    assert rec["emulsion"] == "generic-neg" and rec["science"] == "2"
+    assert "paper" not in rec
     assert rec["chain"] == "stock frontier classic classic"
     assert rec["frame"] == "1" and rec["cmyd"] == "0 0 0 0"
     assert rec["film"] == "neg" and rec["base"] == "0.2076 0.3979 0.6021"
@@ -206,12 +246,12 @@ def test_print_refusals(ftdev, roll, tmp_path):
     refused(dng, msg="print needs --emulsion <id> or --roll <roll.print>")
     refused(dng, "--emulsion", "portra400",
             msg="--emulsion: 'portra400' is not an emulsion (generic-neg "
-                "generic-slide generic-bw)")
+                "generic-slide generic-bw kodak-portra-160 ")
     pf = tmp_path / "r.print"
     pf.write_text("emulsion = generic-neg\n")
     refused(dng, "--roll", pf, "--emulsion", "generic-neg",
-            msg="with --roll the emulsion and the clicks come from the "
-                ".print file")
+            msg="with --roll the emulsion, the paper and the clicks come "
+                "from the .print file")
     refused(dng, "--emulsion", "generic-neg", "--job", "x.job",
             msg="--job needs --roll")
     refused(*roll[:2], "--emulsion", "generic-neg", "-o", tmp_path / "x.jpg",

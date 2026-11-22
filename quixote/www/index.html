@@ -56,7 +56,7 @@ W.onmessage=WS.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id
 // job), W the frames' (windows, prints, queue planning); print state and
 // the lens to both. eg: bumped when a call that changes what a print
 // reads is sent and when it ends (review.js's print cache)
-const FO=/^(frame(Add|Split|Merge)|frames(Set|Redetect))$/,SL=/^(live|stream|strip|preview|job|plan$|frameBox|shareKeys)/,BL=/^(lens|planLoad|print(Load|New|Emulsion)|clicks|rotate|setName)$/,EG=/^(cut|measure|print(Load|New|Emulsion)|previewLoad|streamBegin|streamWindows|frameBox)$/;
+const FO=/^(frame(Add|Split|Merge)|frames(Set|Redetect))$/,SL=/^(live|stream|strip|preview|job|plan$|frameBox|shareKeys)/,BL=/^(lens|planLoad|print(Load|New|Emulsion|Paper)|clicks|rotate|setName)$/,EG=/^(cut|measure|print(Load|New|Emulsion|Paper)|previewLoad|streamBegin|streamWindows|frameBox)$/;
 const wpost=(w,op,t,a)=>new Promise((y,n)=>{calls.set(++cid,[y,n]);w.postMessage({id:cid,op,a},t)});
 const ft=(op,...a)=>ft.t(op,[],...a);ft.on=(w,op,...a)=>wpost(w,op,[],a);
 ft.t=(op,t,...a)=>{const b=EG.test(op)||FO.test(op);if(b)eg++;const p=BL.test(op)?both(op,a):wpost(SL.test(op)||FO.test(op)?WS:W,op,t,a);return b?p.finally(()=>eg++):p};

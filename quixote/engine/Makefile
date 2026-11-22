@@ -41,7 +41,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_plan ftw_job_text ftw_frame_box \
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \
 	ftw_frames_redetect \
-	ftw_print_load ftw_print_new ftw_print_emulsion ftw_print_get \
+	ftw_print_load ftw_print_new ftw_print_emulsion ftw_print_paper ftw_print_film ftw_papers ftw_print_get \
 	ftw_print_clicks ftw_print_rotate ftw_print_rotation ftw_print_name \
 	ftw_print_set_name ftw_print_text ftw_print_state ftw_cut \
 	ftw_frames ftw_measure ftw_jpeg ftw_display ftw_zip ftw_alloc \

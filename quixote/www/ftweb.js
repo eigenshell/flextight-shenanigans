@@ -97,6 +97,7 @@ function rgbaOf(fn, f, edge) {
 
 const ops = {
   emulsions: () => (ok(X.ftw_emulsions(w)), JSON.parse(text())),
+  papers: () => (ok(X.ftw_papers(w)), JSON.parse(text())),
   // ppis -> [{ppi, mp, px, dmax}]
   resolutions(ppis) {
     const p = X.ftw_alloc(ppis.length * 8);
@@ -175,6 +176,10 @@ const ops = {
   printLoad: t => load(X.ftw_print_load)(t),
   printNew: id => withPut([id], p => (ok(X.ftw_print_new(w, p)), null)),
   printEmulsion: id => withPut([id], p => ok(X.ftw_print_emulsion(w, p))),
+  // "" = the emulsion's own print -> the paper's id
+  printPaper: id => withPut([id], p => (ok(X.ftw_print_paper(w, p)), text())),
+  // -> {emulsion, paper}
+  printFilm: () => (ok(X.ftw_print_film(w)), JSON.parse(text())),
   printGet: f => ints(4, p => (ok(X.ftw_print_get(w, f, p)), 4)),
   clicks: (f, k) => (ok(X.ftw_print_clicks(w, f, k[0], k[1], k[2], k[3])), null),
   rotate: (f, deg) => (ok(X.ftw_print_rotate(w, f, deg)), null),

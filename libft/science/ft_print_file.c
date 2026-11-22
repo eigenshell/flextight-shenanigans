@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "ft_emulsion.h"
+#include "ft_paper.h"
 #include "ft_text.h"
 
 /* frame numbers run 0..MAX_INDEX */
@@ -119,32 +120,11 @@ static void drop_if_empty(ft_print_file* print_file, int32_t slot) {
   print_file->frame_count--;
 }
 
-/* An unknown emulsion: the error lists the known ids. */
-static int32_t fail_unknown_emulsion(ft_err* error, uint32_t line_number,
-                                     const char* value) {
-  char ids[160];
-  size_t length = 0;
-  ids[0] = '\0';
-  const ft_emulsion* emulsion;
-  for(uint32_t index = 0; (emulsion = ft_get_emulsion_at(index)) != NULL;
-      index++) {
-    size_t id_length = strlen(emulsion->id);
-    if(length + id_length + 2 >= sizeof ids) break;
-    if(length > 0) {
-      ids[length] = ' ';
-      length++;
-    }
-    memcpy(ids + length, emulsion->id, id_length + 1);
-    length += id_length;
-  }
-  return ft_fail(error, "line %u: emulsion: '%.40s' is not an emulsion (%s)",
-                 (unsigned)line_number, value, ids);
-}
-
 /* The parser's state across lines. */
 typedef struct parser {
   ft_print_file* print_file;
   const ft_emulsion* emulsion;
+  bool has_paper;
   /* the frame section being read; -1 = before any */
   int32_t slot;
   uint32_t line_number;
@@ -187,6 +167,29 @@ static int32_t start_frame(parser* state, char* name, ft_err* error) {
 static int32_t read_key_value(parser* state, const char* key, const char* value,
                               ft_err* error) {
   unsigned line_number = state->line_number;
+  if(state->slot < 0 && strcmp(key, "paper") == 0) {
+    if(state->emulsion == NULL) {
+      return ft_fail(error, "line %u: paper: before emulsion", line_number);
+    }
+    if(state->has_paper) {
+      return ft_fail(error, "line %u: paper: set twice", line_number);
+    }
+    const ft_paper* paper = ft_find_paper(value);
+    if(paper == NULL) {
+      return ft_fail(error,
+                     "line %u: paper: '%.40s' is not a paper "
+                     "(ftdev emulsions lists them)",
+                     line_number, value);
+    }
+    ft_err inner_error;
+    if(ft_check_paper(paper, state->emulsion, &inner_error) != 0) {
+      return ft_fail(error, "line %u: paper: %.180s", line_number,
+                     inner_error.message);
+    }
+    memcpy(state->print_file->paper, paper->id, strlen(paper->id) + 1);
+    state->has_paper = true;
+    return 0;
+  }
   if(state->slot < 0) {
     if(strcmp(key, "emulsion") != 0) {
       return ft_fail(error, "line %u: unknown key '%.40s'", line_number, key);
@@ -196,7 +199,10 @@ static int32_t read_key_value(parser* state, const char* key, const char* value,
     }
     state->emulsion = ft_find_emulsion(value);
     if(state->emulsion == NULL) {
-      return fail_unknown_emulsion(error, state->line_number, value);
+      return ft_fail(error,
+                     "line %u: emulsion: '%.40s' is not an emulsion "
+                     "(ftdev emulsions lists them)",
+                     line_number, value);
     }
     memcpy(state->print_file->emulsion, state->emulsion->id,
            strlen(state->emulsion->id) + 1);
@@ -351,6 +357,11 @@ size_t ft_format_print_file(const ft_print_file* print_file, char* text,
   ft_append_text(&buffer, "emulsion = ");
   ft_append_text(&buffer, print_file->emulsion);
   ft_append_text(&buffer, "\n");
+  if(print_file->paper[0] != '\0') {
+    ft_append_text(&buffer, "paper = ");
+    ft_append_text(&buffer, print_file->paper);
+    ft_append_text(&buffer, "\n");
+  }
   for(uint32_t slot = 0; slot < print_file->frame_count; slot++) {
     const ft_print_file_frame* frame = &print_file->frames[slot];
     const ft_cmyd* clicks = &frame->clicks;
@@ -382,6 +393,24 @@ size_t ft_format_print_file(const ft_print_file* print_file, char* text,
     }
   }
   return buffer.length;
+}
+
+int32_t ft_set_print_paper(ft_print_file* print_file, const char* paper_id,
+                           ft_err* error) {
+  if(paper_id[0] == '\0') {
+    print_file->paper[0] = '\0';
+    return 0;
+  }
+  const ft_paper* paper = ft_find_paper(paper_id);
+  if(paper == NULL) {
+    return ft_fail(error, "paper: '%.40s' is not a paper", paper_id);
+  }
+  if(ft_check_paper(paper, ft_find_emulsion(print_file->emulsion), error) !=
+     0) {
+    return -1;
+  }
+  memcpy(print_file->paper, paper->id, strlen(paper->id) + 1);
+  return 0;
 }
 
 ft_cmyd ft_get_print_clicks(const ft_print_file* print_file, int32_t frame) {

@@ -21,13 +21,13 @@ static const ft_emulsion NEG = {"test-neg",
                                 &ft_print_module_classic,
                                 NULL,
                                 &ft_output_module_classic,
-                                NULL};
+                                NULL, NULL};
 static const ft_emulsion BW = {"test-bw",    "Test b&w",
                                FT_RENDER_BW, &ft_film_module_stock,
                                &FLAT,        &ft_balance_module_frontier,
                                &FP,          &ft_print_module_classic,
                                NULL,         &ft_output_module_classic,
-                               NULL};
+                               NULL, NULL};
 static const ft_emulsion SLIDE = {"test-slide",
                                   "Test slide",
                                   FT_RENDER_SLIDE,
@@ -38,7 +38,7 @@ static const ft_emulsion SLIDE = {"test-slide",
                                   &ft_print_module_classic,
                                   NULL,
                                   &ft_output_module_classic,
-                                  NULL};
+                                  NULL, NULL};
 
 /* A frame straight in film density (base 0, range 1: d = D): columns 8 px
  * wide alternating mean -+ 0.2 (exact means over the measured blocks),

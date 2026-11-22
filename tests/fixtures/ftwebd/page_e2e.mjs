@@ -843,6 +843,24 @@ async function live(out) {
   await ev('document.getElementById("inv").click()');
   await until(invOn + ' && inv.key.includes("|generic-bw|")', "inverted, generic-bw", 30000);
   out.emulsionPrints = (await ev("__ops.stripPrint||0")) - out.stripPrints;
+  // the Print box: the films of the strip's own type, the papers of the
+  // stock; each change saved in strip.print and printed again (Invert on)
+  await ev("filmCtrls()");
+  const opts = (id) => '[...document.getElementById("' + id + '").options].map(o=>o.value)',
+    pickOpt = (id, v) => '(()=>{const s=document.getElementById("' + id + '");s.value="' + v +
+      '";s.dispatchEvent(new Event("change"))})()';
+  out.films = await ev(opts("pfilm"));
+  out.paperOff = await ev('document.getElementById("ppaper").disabled');
+  const n0 = await ev("__ops.stripPrint||0");
+  await ev(pickOpt("pfilm", "kodak-t-max-100"));
+  await until(fileHas("strip.print", '/^emulsion = kodak-t-max-100\\n/'), "film saved");
+  out.papers = await ev(opts("ppaper"));
+  await ev(pickOpt("ppaper", "ilford-fb-grade-4"));
+  await until(fileHas("strip.print", '/^emulsion = kodak-t-max-100\\npaper = ilford-fb-grade-4\\n/'),
+              "paper saved");
+  await until(invOn + ' && inv.key.includes("|kodak-t-max-100+ilford-fb-grade-4|")',
+              "inverted on the paper", 30000);
+  out.paperPrints = (await ev("__ops.stripPrint||0")) - n0;
 }
 
 // frame 1 confirmed, 2..5 skipped, the scan started
