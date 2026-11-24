@@ -353,7 +353,7 @@ const NOPEEK = ["peekoff", "slowfolder", "short", "recover"];
 // preview streams (the proxy paces its raw)
 async function scan(out) {
   await cdp("Page.navigate", { url: R().url }, R().sid);
-  await until('document.querySelectorAll("#res .res").length === 6 && document.getElementById("em").options.length > 0', "landing");
+  await until('document.querySelectorAll("#res .res").length === 8 && document.getElementById("em").options.length > 0', "landing");
   // headless Chromium exposes showDirectoryPicker but no picker: every
   // share write goes to the fake folder; tests/test_page.py reads it
   await ev(FSA("granted", "granted"));
@@ -1522,7 +1522,7 @@ async function lookAt(out, name) {
 }
 async function look(out) {
   await cdp("Page.navigate", { url: R().url }, R().sid);
-  await until('document.querySelectorAll("#res .res").length === 6', "landing");
+  await until('document.querySelectorAll("#res .res").length === 8', "landing");
   await lookAt(out, "landing");
   await scan(out);
   await previewEnd();

@@ -20,8 +20,8 @@ button{box-shadow:4px 4px 0 var(--ink);cursor:pointer;transition:translate .05s}
 button:active,[aria-pressed=true]{translate:4px 4px;box-shadow:none}[aria-pressed=true]{background:var(--blue);color:#fff}
 :disabled{color:var(--dim);background:repeating-linear-gradient(-45deg,#e2dac6 0 8px,var(--paper) 8px 16px);box-shadow:none;cursor:not-allowed}
 :focus-visible{outline:4px solid var(--blue);outline-offset:2px}.row,label{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
-#res{display:grid;grid-template-columns:repeat(6,1fr);border:var(--b);box-shadow:var(--s)}
-.res{border:0;border-right:3px dashed var(--ink);box-shadow:none;padding:8px;translate:0!important;text-transform:none}.res:last-child{border:0}
+#res{display:grid;grid-template-columns:repeat(4,1fr);border:var(--b);box-shadow:var(--s)}
+.res{border:0;border-right:3px dashed var(--ink);box-shadow:none;padding:8px;translate:0!important;text-transform:none}.res:last-child{border:0}.res:nth-child(4n){border-right:0}.res:nth-child(-n+4){border-bottom:3px dashed var(--ink)}
 .res *{display:block}.res b{font:900 32px/1 var(--d)}.res small{font-size:10px}
 #name,#tgt input{font:700 22px var(--m);letter-spacing:.12em;border:var(--b);background:var(--ink);color:var(--yel);padding:8px;min-height:48px;width:100%}
 label{border-bottom:3px dashed #0003;min-height:44px;font-weight:700}
@@ -29,7 +29,7 @@ label small{margin-left:auto;font-size:10px;background:var(--ink);color:var(--pa
 table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3px dashed #0003}th{font-size:10px;border-bottom:var(--b)}
 .note,.off{color:var(--dim)}.note{font-size:12px}#st,.err{min-height:1.4em;font-weight:700}.err:not(:empty){border-left:4px solid var(--red);padding-left:8px}
 @media(max-width:700px){body,.grid{grid-template-columns:minmax(0,1fr)}nav{position:static;height:auto;flex-direction:row}nav b{writing-mode:initial;rotate:none;margin:auto 4px}nav a{flex:1;min-height:52px}nav i{font-size:18px}
-#res{grid-template-columns:1fr 1fr 1fr}.res:nth-child(3){border-right:0}.res:nth-child(-n+3){border-bottom:3px dashed var(--ink)}.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
+#res{grid-template-columns:1fr 1fr}.res:nth-child(odd){border-right:3px dashed var(--ink)}.res:nth-child(even){border-right:0}.res:nth-child(-n+6){border-bottom:3px dashed var(--ink)}.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 <nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#settings"><i>03</i>Setup</a></nav><div>
@@ -48,7 +48,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <script src="output.js" defer></script>
 <script>
 "use strict";
-const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000];
+const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
 const W=new Worker("ftweb.js"),WS=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
 W.onmessage=WS.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
