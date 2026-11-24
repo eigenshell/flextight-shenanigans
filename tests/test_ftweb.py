@@ -788,7 +788,7 @@ def test_engine_dof95_is_libft(tools, tmp_path):
         pytest.approx(dof95(3000, 1, 2 * LENS_P), abs=1e-5)
 
 
-PPIS = (1220, 1730, 2450, 3000, 3460, 4000)     # the landing page's
+PPIS = (1220, 1730, 2450, 3000, 3460, 4000, 4800, 6300)  # the landing page's
 
 # a measured Dmax table (dmax.txt, ft_dmax_text.h): the preview's 6300 and
 # a 2000 window, numbers of the kind the scanner measures
