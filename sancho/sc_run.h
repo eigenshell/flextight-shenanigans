@@ -69,6 +69,17 @@ typedef struct sc_scan_request {
   uint32_t first_hold_ms;
   /* the --probe / --stall hooks (sc_stream.h) apply to the image flood */
   bool image_hooks_on;
+  /* the calibration lines of an earlier scan of the same window serve
+   * this one (a focus search's crops after its first: spec 2026-11-25
+   * Part B). The descriptor's calibration total (@52) goes out as
+   * SC_RUN_NO_CALIBRATION_MOVING: no calibration lines, the drum moves
+   * and scans, and the scan ends only on the end descriptor (firmware
+   * walkthrough 2026-10-19, section 3). The scanner then reports busy
+   * the whole scan, so there is no settle, hold or start line to wait
+   * for: the image flood starts at once and waits up to
+   * SC_RUN_SEEK_TIMEOUT_MS for its first line (the carriage's seek). The
+   * end descriptor goes out as captured. */
+  bool is_calibration_reused;
   /* set (Ctrl+C): the flood stops reading and the scan fails */
   volatile int* abort;
 } sc_scan_request;
@@ -98,6 +109,15 @@ typedef void sc_image_end(void* context, int64_t kept, int64_t wanted,
 
 /* the calibration lines every scan sends: 200 dark, then 50 white */
 #define SC_RUN_CALIBRATION_LINES 250
+/* the descriptor's calibration total, a big-endian u16 (FlexColor: 230,
+ * of which @82 are dark lines); and the value for a scan with none whose
+ * drum moves (firmware walkthrough 2026-10-19: <= 9 holds the drum, 10
+ * scans with no calibration and no line limit, > 10 calibrates) */
+#define SC_RUN_CALIBRATION_TOTAL_OFFSET 52
+#define SC_RUN_NO_CALIBRATION_MOVING 10
+/* a scan with no calibration: the longest wait for its first line, the
+ * carriage's seek from home (~10 s at 6300 seen) with margin */
+#define SC_RUN_SEEK_TIMEOUT_MS 60000
 
 struct sc_scan_result;
 

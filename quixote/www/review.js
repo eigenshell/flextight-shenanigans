@@ -3276,8 +3276,11 @@ async function answer(j) {
     // lines came
     const td = pull(j);
     for (let k = j.sharp.length + 1; k <= j.crops; k++) {
+      // a crop after the first carries no calibration (cal_from=1: the
+      // search calibrates once, spec 2026-11-25 Part B): the first's
       const p = td && (await td.part(k)),
-        cal = p && p.cal();
+        from = p && +(p.kv.cal_from || 0),
+        cal = p && (from ? (await td.part(from))?.cal() : p.cal());
       if (s !== cur) return;
       if (!cal)
         throw new Error(j.name + " crop " + k + ": " + ((td && td.why) || "no data"));

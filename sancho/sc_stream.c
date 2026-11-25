@@ -135,7 +135,10 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
       if(hook_due) continue;
       break;
     }
-    if(io_now_ms() - last_full_ms > NO_LINE_TIMEOUT_MS) {
+    uint32_t timeout_ms = kept == 0 && flood->first_line_timeout_ms > 0
+                            ? flood->first_line_timeout_ms
+                            : NO_LINE_TIMEOUT_MS;
+    if(io_now_ms() - last_full_ms > timeout_ms) {
       sc_say(message, SC_MESSAGE_OUT,
              "\nno full block for 5 s; scan data ended?\n");
       failed = true;

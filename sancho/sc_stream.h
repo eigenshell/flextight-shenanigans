@@ -53,6 +53,10 @@ typedef struct sc_flood {
   volatile int* abort;
   /* what the flood says (interrupts, stalls, its summary); NULL: silent */
   sc_message_function* message;
+  /* the longest wait for the first full line (ms); 0: as for every
+   * other (a scan with no calibration streams from the moment its
+   * descriptor went: its first line comes after the carriage's seek) */
+  uint32_t first_line_timeout_ms;
 } sc_flood;
 
 /* Floods ReadExt of block_length-byte lines until total full lines went

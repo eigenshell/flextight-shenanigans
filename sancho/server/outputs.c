@@ -32,8 +32,11 @@
 #define MESSAGE_LINE_MAX TASK_LINE_MAX
 /* a HEADER's or END's text at its longest, NUL included */
 #define RECORD_TEXT_MAX 512
-/* the records before a scan's first IMAGE: HEADER, FAUL, the CAL lines */
-#define RECORDS_BEFORE_IMAGE (2 + SC_RUN_CALIBRATION_LINES)
+/* the records before a scan's first IMAGE: HEADER, FAUL, the CAL lines
+ * (none when the scan reuses an earlier one's calibration) */
+#define RECORDS_BEFORE_CALIBRATION 2
+#define RECORDS_BEFORE_IMAGE \
+  (RECORDS_BEFORE_CALIBRATION + SC_RUN_CALIBRATION_LINES)
 /* a preview IMAGE line as it goes out at its longest: one byte a sample
  * (sqrt1), the standard preview's px x RGB */
 #define COMPANDED_LINE_MAX (FT_PREVIEW_PIXEL_COUNT * 3)
@@ -161,23 +164,32 @@ static int32_t begin_scan(void* context, const uint8_t* descriptor,
   uint32_t bits = stream->is_companded ? 8 : 16;
   const char* encoding =
     stream->is_companded ? FT_COMPANDING_SQRT1 : ENCODING_LINEAR;
+  /* a descriptor with no calibration (sc_run.h): no CAL lines, the
+   * focus search's first crop's serve (cal_from=1) */
+  uint32_t calibration_total =
+    ((uint32_t)descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET] << 8) |
+    descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET + 1];
+  bool is_reused = calibration_total <= SC_RUN_NO_CALIBRATION_MOVING;
+  int64_t before_image =
+    is_reused ? RECORDS_BEFORE_CALIBRATION : RECORDS_BEFORE_IMAGE;
   char text[RECORD_TEXT_MAX];
-  snprintf(
-    text, sizeof text,
-    "crop=%" PRIu32 "\npreset=%s\nppi=%" PRIu32 "\npx=%" PRIu32 "\nx=%" PRIu32
-    "\nlines=%" PRId64 "\ny=%" PRIu32
-    "\nbin=%u\nblklen=%u\ncal_lines=%d\nccd=%" PRIu32 "\noptic=%" PRIu32
-    "\nlamp=%u\nbits=%" PRIu32
-    "\nencoding=%s"
-    "\nimage_base=%" PRId64 "\n",
-    stream->crop, stream->preset, r->resolution / 10000, r->pixels,
-    ft_read_big_endian32(descriptor, DESCRIPTOR_X), r->wanted_lines,
-    ft_read_big_endian32(descriptor, DESCRIPTOR_Y), descriptor[DESCRIPTOR_BIN],
-    r->block_length, SC_RUN_CALIBRATION_LINES,
-    ft_read_big_endian32(descriptor, FT_DESCRIPTOR_CCD_OFFSET),
-    ft_read_big_endian32(descriptor, FT_DESCRIPTOR_LENS_OFFSET),
-    descriptor[DESCRIPTOR_LAMP], bits, encoding, at + RECORDS_BEFORE_IMAGE);
-  stream->image_base = at + RECORDS_BEFORE_IMAGE;
+  snprintf(text, sizeof text,
+           "crop=%" PRIu32 "\npreset=%s\nppi=%" PRIu32 "\npx=%" PRIu32
+           "\nx=%" PRIu32 "\nlines=%" PRId64 "\ny=%" PRIu32
+           "\nbin=%u\nblklen=%u\ncal_lines=%d%s\nccd=%" PRIu32
+           "\noptic=%" PRIu32 "\nlamp=%u\nbits=%" PRIu32
+           "\nencoding=%s"
+           "\nimage_base=%" PRId64 "\n",
+           stream->crop, stream->preset, r->resolution / 10000, r->pixels,
+           ft_read_big_endian32(descriptor, DESCRIPTOR_X), r->wanted_lines,
+           ft_read_big_endian32(descriptor, DESCRIPTOR_Y),
+           descriptor[DESCRIPTOR_BIN], r->block_length,
+           is_reused ? 0 : SC_RUN_CALIBRATION_LINES,
+           is_reused ? "\ncal_from=1" : "",
+           ft_read_big_endian32(descriptor, FT_DESCRIPTOR_CCD_OFFSET),
+           ft_read_big_endian32(descriptor, FT_DESCRIPTOR_LENS_OFFSET),
+           descriptor[DESCRIPTOR_LAMP], bits, encoding, at + before_image);
+  stream->image_base = at + before_image;
   return push_text(stream, SC_DATA_HEADER, text);
 }
 
@@ -224,6 +236,13 @@ static int32_t begin_image(void* context, int64_t lines,
                            uint16_t block_length) {
   scan_stream* stream = context;
   char text[128];
+  /* a scan with no calibration (begin_calibration never ran): its FAUL
+   * record still comes before the first IMAGE, empty when the table's
+   * read failed */
+  if(stream->has_faulty == false) {
+    stream->has_faulty = true;
+    if(push(stream, SC_DATA_FAUL, NULL, 0) != 0) return -1;
+  }
   snprintf(text, sizeof text, "reading %" PRId64 " lines of %u B\n", lines,
            block_length);
   outputs_message(SC_MESSAGE_OUT, text);

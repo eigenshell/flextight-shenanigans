@@ -55,6 +55,9 @@ typedef struct sc_task_context {
   uint32_t first_hold_ms;
   /* the --probe / --stall hooks apply to the image flood */
   bool image_hooks_on;
+  /* the scan reuses an earlier scan's calibration (sc_scan_request's
+   * is_calibration_reused: a focus search's crops after its first) */
+  bool is_calibration_reused;
   /* the focus curve: a window's CCD/lens pair at ppi x bin, and the
    * standard preview's (the caller reads focus.txt; Sancho only
    * evaluates it) */

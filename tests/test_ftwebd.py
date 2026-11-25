@@ -699,6 +699,50 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
         s.close()
 
 
+def test_data_search_calibrates_once(binary, tmp_path):
+    """a focus search calibrates once (spec 2026-11-25 Part B): crop 1's
+    scan carries the 250 CAL lines; crops 2 and 3 go out with the
+    descriptor's calibration total (@52) at 10 (no calibration, the drum
+    moves: firmware walkthrough section 3), carry none (cal_lines=0,
+    cal_from=1, their first IMAGE right after the FAUL) and their image
+    from the first flood; every end descriptor as captured (@52 230)"""
+    s = data_server(binary, tmp_path)
+    try:
+        tid = s.add(sweep())
+        d = Sock(s)
+        d.open(tid)
+        got = []
+        while not got or got[-1][0] != END or \
+                not got[-1][2].startswith(b"crop=3 "):
+            got.append(d.record())
+            if len(got) % 16 == 0:
+                d.ack(tid, got[-1][1] + 1)
+        d.ack(tid, got[-1][1] + 1)
+        s.wait(tid, ("waiting",))
+        sc = scans(got)
+        assert sorted(sc) == [1, 2, 3]
+        assert len(sc[1]["cal"]) == 250
+        assert sc[1]["header"]["cal_lines"] == "250"
+        assert "cal_from" not in sc[1]["header"]
+        for k in (2, 3):
+            h = sc[k]["header"]
+            assert sc[k]["cal"] == [] and h["cal_lines"] == "0"
+            assert h["cal_from"] == "1"
+            assert int(h["image_base"]) == sc[k]["first"] + 2
+            assert len(sc[k]["image"]) > 0
+        d.bye()
+        # the SetWindows: three scans, each followed by its end x2
+        windows = [l.split()[-1] for l in s.log.read_text().splitlines()
+                   if l.split()[3].startswith("24")]
+        scans_out = [w for w in windows if w[22 * 2:26 * 2] != "00000000"]
+        ends = [w for w in windows if w[22 * 2:26 * 2] == "00000000"]
+        assert [w[52 * 2:54 * 2] for w in scans_out[-3:]] == \
+            ["00e6", "000a", "000a"]
+        assert {w[52 * 2:54 * 2] for w in ends} == {"00e6"}
+    finally:
+        s.close()
+
+
 def test_data_stopped_task_sends_error(binary, tmp_path):
     """a deleted waiting sweep: its crops' records dropped, one ERROR,
     then nothing (the socket stays, idle)"""

@@ -301,6 +301,13 @@ def run(box, task, out, decide=None):
                 e = keys(p)
                 files["raw"].close()
                 files["cal"].close()
+                # a crop with no calibration of its own (cal_from=n: the
+                # search calibrates once): crop n's, so ft's files hold
+                if files["cals"] == 0 and cur.get("cal_from"):
+                    src = out / ("%s_f%s.raw.cal" % (task["name"],
+                                                     cur["cal_from"]))
+                    Path(str(files["path"]) + ".cal").write_bytes(
+                        src.read_bytes())
                 cur["kept"] = e.get("kept", cur.get("lines", ""))
                 Path(str(files["path"]) + ".txt").write_text(
                     "".join("%s=%s\n" % (k, cur.get(k, "")) for k in TXT_KEYS))

@@ -402,6 +402,7 @@ int32_t sc_scan_descriptor(const sc_scan_request* request,
   run.lamp = context->lamp;
   run.first_hold_ms = context->first_hold_ms;
   run.image_hooks_on = context->image_hooks_on;
+  run.is_calibration_reused = context->is_calibration_reused;
   run.abort = context->abort;
 
   progress_report wrapper;

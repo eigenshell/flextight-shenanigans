@@ -215,10 +215,16 @@ int32_t io_send_command_to(io_scanner_handle device, const uint8_t* cdb,
   }
   if(cdb[0] == 0x24 && strcmp(p, "micro-scan") == 0) {
     g_busy = 1;
-    /* a new scan: calibration floods first, the image from line 0 */
+    /* a new scan: calibration floods first, the image from line 0; a
+     * calibration total (@52, big-endian) of 10 or less: none, the
+     * first flood is the image (the firmware's, notes/firmware/
+     * 2026-10-19-firmware-walkthrough.md section 3) */
     g_floods = 0;
     g_image_lines = 0;
     g_lead_lines = 0;
+    if(data_len >= 54 && (((unsigned)data[52] << 8) | data[53]) <= 10) {
+      g_floods = 2;
+    }
     if(data_len >= 68) {
       /* the drum position, big-endian at @64 */
       long drum = ((long)data[64] << 24) |

@@ -222,10 +222,12 @@ static void send_end(const char* name, const uint8_t* end,
 }
 
 /* One flood (sc_read_flood) of total lines into sink, told to report
- * (NULL: none). Returns the clean in-order prefix it kept. */
+ * (NULL: none); first_line_timeout_ms as sc_flood's. Returns the clean
+ * in-order prefix it kept. */
 static int64_t read_lines(int64_t total, uint16_t block_length,
                           sc_line_sink* sink, sc_flood_report* report,
-                          bool hooks_on, const sc_scan_request* request,
+                          bool hooks_on, uint32_t first_line_timeout_ms,
+                          const sc_scan_request* request,
                           const sc_scan_sinks* sinks,
                           sc_message_function* message) {
   sc_flood flood;
@@ -238,6 +240,7 @@ static int64_t read_lines(int64_t total, uint16_t block_length,
   flood.hooks_on = hooks_on;
   flood.abort = request->abort;
   flood.message = message;
+  flood.first_line_timeout_ms = first_line_timeout_ms;
   return sc_read_flood(total, block_length, &flood);
 }
 
@@ -254,7 +257,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 200 lines\n");
   int64_t got =
     read_lines(FIRST_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               sinks->calibration_report, false, request, sinks, message);
+               sinks->calibration_report, false, 0, request, sinks, message);
   if(got < FIRST_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
            "calibration got %" PRId64 "/200 lines; stopping\n", got);
@@ -271,7 +274,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 50 lines\n");
   got =
     read_lines(SECOND_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               sinks->calibration_report, false, request, sinks, message);
+               sinks->calibration_report, false, 0, request, sinks, message);
   sinks->calibration_end(sinks->context);
   if(got < SECOND_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
@@ -291,6 +294,23 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
                                     sc_scan_result* result,
                                     sc_message_function* message) {
   uint16_t block_length = result->block_length;
+  if(request->is_calibration_reused) {
+    /* no calibration: the scanner is busy the whole scan, so no settle
+     * or start line shows; the flood waits out the seek itself */
+    sc_say(message, SC_MESSAGE_OUT,
+           "calibration reused: no hold, no calibration lines\n");
+    if(sinks->calibration_done(sinks->context) != 0) return -1;
+    int64_t wanted = result->wanted_lines;
+    if(sinks->image_begin(sinks->context, wanted, block_length) != 0) {
+      return -1;
+    }
+    result->kept_lines = read_lines(
+      wanted, block_length, sinks->image_line, sinks->report,
+      request->image_hooks_on, SC_RUN_SEEK_TIMEOUT_MS, request, sinks, message);
+    result->image_read = true;
+    sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
+    return 0;
+  }
   if(sc_wait_settled(SETTLE_TIMEOUT_MS, message) != 0) {
     sc_say(message, SC_MESSAGE_OUT, "device never settled; stopping\n");
     return -1;
@@ -318,7 +338,7 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
   if(sinks->image_begin(sinks->context, wanted, block_length) != 0) return -1;
   result->kept_lines =
     read_lines(wanted, block_length, sinks->image_line, sinks->report,
-               request->image_hooks_on, request, sinks, message);
+               request->image_hooks_on, 0, request, sinks, message);
   result->image_read = true;
   sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
   return 0;
@@ -352,6 +372,12 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
     /* safe: sc_check_holder_end kept it inside the holder */
     ft_write_big_endian32(descriptor, FIRST_LINE_OFFSET,
                           (uint32_t)request->start_line);
+  }
+  if(request->is_calibration_reused) {
+    /* the scan descriptor only: the end descriptor goes out as captured */
+    descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET] = 0;
+    descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET + 1] =
+      SC_RUN_NO_CALIBRATION_MOVING;
   }
   int64_t wanted = sc_cap_lines(request->wanted_lines, lines);
   uint32_t hold_ms = request->hold_ms;
