@@ -4,6 +4,7 @@
  * 2026-11-11; the same code and flags, so exact ==). The strip is
  * strip_raw's synth recipe: 5 full frames at 4 + 38 k mm, 36 mm long, on
  * the standard preview's axes, frames from ft_detect_frames. */
+#include <math.h>
 #include <stdlib.h>
 
 #include "ft_detect.h"
@@ -83,6 +84,33 @@ int main(void) {
     /* too small a strip: no band fits, the frame's middle, score 0 */
     double score = -1;
     CHECK(ft_measure_band_texture(flat, 64, 64, &ax, &sj.frames[0], &score) ==
+          22.061714285714285);
+    CHECK(score == 0);
+  }
+
+  /* ft_find_focus_band (spec 2026-11-25 rule 5): frame 1's candidates
+   * all textured alike (the synth strip's frame as it is, each line's
+   * green times 0.1 except candidate 3's band, times 1): the bright one,
+   * not the most textured; the strip as it is: the same as the most
+   * textured when that is the brightest */
+  {
+    const ft_job_frame* f = &sj.frames[0];
+    double score = -1,
+           bright_y = f->along_start_mm + 2 + (f->length_mm - 4) * 3 / 10.0;
+    float* dim = malloc((size_t)lines * px * 3 * sizeof *dim);
+    CHECK(dim != NULL);
+    for(int l = 0; l < lines; l++) {
+      double mm = ax.first_line_mm + l * ax.mm_per_line;
+      double gain = fabs(mm - bright_y) <= 0.6 ? 1.0 : 0.1;
+      for(int c = 0; c < px * 3; c++) {
+        dim[(size_t)l * px * 3 + c] = (float)(t[(size_t)l * px * 3 + c] * gain);
+      }
+    }
+    CHECK(ft_find_focus_band(dim, lines, px, &ax, f, &score) == bright_y);
+    CHECK(score > 0);
+    free(dim);
+    /* too small a strip: the frame's middle, score 0 */
+    CHECK(ft_find_focus_band(flat, 64, 64, &ax, f, &score) ==
           22.061714285714285);
     CHECK(score == 0);
   }

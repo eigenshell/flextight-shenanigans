@@ -20,8 +20,9 @@
 //
 // Prints one JSON line. Modes:
 // full: landing, SCAN, the review while the preview streams, a crop,
-//   the windows posted per window (the first sweeps, the page answers it,
-//   the rest carry its offset), each frame's files, a rescan.
+//   the windows posted per window (frames 1, 2, 3 peek: each its own
+//   window and focus search, the page answers them; {5, 6} at the
+//   prior), each frame's files, a rescan.
 // replay: frame 1 judged while the preview streams, the page reloaded
 //   (its records replayed from OPFS, the rest pulled from their count),
 //   the preview's end, its OPFS file saved; then (out.again) Preview
@@ -45,16 +46,14 @@
 // holderunknown: Holder "auto", the fake holder's barcode 7706 (FlexColor
 //   36x24x5, not one of ours): strip.scan stays "auto", frame 1
 //   confirmed: planning blocked, the note said, no window posted.
-// mapok / mapsweep / mapanyway: the map seeded for frame 1's window
-//   (its holder + bucket's offset at 0, conf 3), the peek switch on,
-//   frame 1 alone confirmed: the peek (3 crops around 0); in spec
-//   (mapok), out of spec then "Sweep and update" (mapsweep) or "Scan
-//   anyway" (mapanyway).
-// mapsweep2 / mapsweepn: mapsweep with the offset at 2 steps / at -350
-//   (off the sweep's 0-centred grid).
-// mapedge: mapsweep whose sweep finds no peak: the window ends unscanned.
+// mapok / mapsearch: the map seeded for frame 1's window (its holder +
+//   bucket's offset at 0, conf 3), the peek switch on, frame 1 alone
+//   confirmed: its focus search from 0 (spec 2026-11-25): two crops
+//   that agree (mapok: in focus there), or a third past the higher one
+//   and the bracketed peak (mapsearch). mapok then reloads: frame 1
+//   planned again has its own band's reference (one crop).
 // mapnear: mapok with the offset stored at the bucket 50 above only (the
-//   nearest): the check around it, its peak stored at the window's own.
+//   nearest): the search from it, its result stored at the window's own.
 // peekoff: nothing in the map, the peek switch off (every other mode
 //   turns it on in scan()): frame 1's window at 0, no crops.
 // edge: nothing in the map, frame 1 alone: its sweep rises to the end
@@ -464,11 +463,12 @@ async function full(out) {
   // the screen held while a window scans
   await until('[...tk.values()].some(j=>j.kind==="share"&&j.srv==="running")', "a window running", 60000);
   out.wakeScan = await ev("({...__wake})");
-  // window {1, 2} sweeps (nothing saved): the page answers it; window
-  // {3} waits for that answer, then carries its offset
-  await until('[...tk.values()].filter(j=>j.kind==="share").length === 2 && landed.includes(1) && landed.includes(5) && [...tk.values()].every(j=>j.closed)', "windows landed", 120000);
+  // frames 1, 2 and 3 peek: each its own window and search (nothing
+  // saved: from the curve), the next planned from the last's result;
+  // window {5, 6} at the prior
+  await until('[...tk.values()].filter(j=>j.kind==="share").length === 4 && [1, 2, 3, 5].every(n=>landed.includes(n)) && [...tk.values()].every(j=>j.closed)', "windows landed", 180000);
   await ev(WR_IDLE);
-  out.tasks = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>a.id-b.id).map(j=>({id:j.id,name:j.name,body:j.body,keys:j.keys,state:j.state}))');
+  out.tasks = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>a.id-b.id).map(j=>({id:j.id,name:j.name,body:j.body,keys:j.keys,state:j.state,src:j.src,scan:j.scan,step:j.step,more:j.more,found:j.found||null}))');
   out.review = await ev(fileText("strip.review"));
   out.job = await ev(fileText("strip.job"));
   out.focusFile = await ev(fileText("strip.focus"));
@@ -486,6 +486,10 @@ async function full(out) {
   out.dng1 = await fileB64(out.strip + "/01.dng");
   out.jpg1 = await fileB64(out.strip + "/01.jpg");
   out.ledgerFiles = await ev('get("/api/ledger").then(t=>t.split("\\n").filter(l=>l.startsWith("file ")))');
+  // frame 1's peek off for its rescan (its own setting can no longer
+  // change once scanned): it scans at its prior, the map's base plus the
+  // strip's deviation (its own search's result), no crops
+  await ev("fpeek[1]=0");
   // a crop on a scanned frame asks; R: a rescan of that frame alone, its
   // own window (another name)
   await pick(1);
@@ -493,15 +497,9 @@ async function full(out) {
   await until('document.getElementById("dlg").open', "rescan dialog");
   out.question = await ev('document.getElementById("dq").textContent');
   await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "r", text: "r" }, R().sid);
-  await until('[...tk.values()].filter(j=>j.kind==="share").length === 3', "rescan posted", 30000);
-  await until('document.getElementById("fmd").open || [...tk.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
-  // frame 1 peeks (its own setting), its bucket measured this session:
-  // no crops (a check out of spec here would ask: scanned anyway)
-  out.rescanAsked = await ev('document.getElementById("fmd").open && document.getElementById("fmq").textContent');
-  if (out.rescanAsked) {
-    await ev('document.getElementById("fma").click()');
-    await until('[...tk.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
-  }
+  await until('[...tk.values()].filter(j=>j.kind==="share").length === 5', "rescan posted", 30000);
+  await until('[...tk.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
+  out.focusFileEnd = await ev(fileText("strip.focus"));
   await ev(WR_IDLE);
   out.keymapText = await ev('(()=>{keymap();const t=document.getElementById("km").textContent;keymap();return t})()');
   out.rescanTask = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>b.id-a.id).map(j=>({name:j.name,frames:j.frames,focus:j.body.focus,window:j.body.window}))[0]');
@@ -769,6 +767,9 @@ async function viewer(out) {
   await ev('document.getElementById("tko").click()', b);
   await until('ctl() && typeof cur === "string" && cur === ' + JSON.stringify(out.strip), "B controls", 30000, b);
   await until("!ctl()", "A watches", 20000);
+  // Sancho ends A's job on its executor's next step (a paused scan
+  // aborts first): wait for it, not for the first snapshot after
+  await until('get("/api/tasks").then(t=>JSON.parse(t).tasks.some(x=>x.reason==="job ended"))', "A's job ended", 20000, b);
   out.aSt = await ev('document.getElementById("rst").textContent');
   out.aTko = await ev('!document.getElementById("vw").hidden');
   out.aTasks = await ev('get("/api/tasks").then(t=>JSON.parse(t).tasks.map(x=>[x.name,x.state,x.reason]))', b);
@@ -1417,61 +1418,51 @@ async function frames2Mode(out) {
   out.doneAllowed = [await rst(), await ev("rescan.has(1)")];
 }
 const share1 = '[...tk.values()].find(j=>j.kind==="share")';
-async function mapCheck(out, button, cell = "0", ends = 0, near = 0) {
+async function mapCheck(out, cell = "0", near = 0) {
   await ev("startMs=1e9");
   await previewEnd();
   // the seed: frame 1's window as the page plans it, its holder +
-  // bucket's offset; the peek switch on
+  // bucket's history: one search at cell, its in-focus score 0.17 (the
+  // proxy's stripes of amplitude 400: 2 x 400 / 4700); the peek switch on
   out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",fmHolder);' +
     'const t=(await ft("tasks",cur))[0];' +
-    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+(t.bucket+' + near + ')+" offset "+(' + cell + ')+" 3 20261101\\n"});' +
+    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+(t.bucket+' + near + ')+" peaks "+(' + cell + ')+"/20261101/3/0/0/170000\\n"});' +
     'ls("peek","1");document.getElementById("peek").checked=true;' +
     'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step,cell:(' + cell + ')}})()');
+  await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent+" |band "+(fzAt&&fzAt[2]))).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})');
+  await ev("window.plotted=0;{const p0=plot;plot=()=>{plotted=!document.getElementById(\"fz\").hidden||1;p0()}}");
   await onlyFrame1();
   // a boolean: the task by value would carry its data (j.td's crops)
-  await until("!!" + share1, "check posted", 30000);
+  await until("!!" + share1, "search posted", 30000);
   out.body = await ev(share1 + ".body");
-  if (button) {
-    await until('document.getElementById("fmd").open', "out-of-spec dialog", 60000);
-    out.asked = await ev('document.getElementById("fmq").textContent');
-    await ev('document.getElementById("' + button + '").click()');
-  }
-  await until((ends ? "" : "landed.includes(1) && ") +
-              '[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
+  await until('landed.includes(1) && [...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
               "window ended", 120000);
+  await ev(WR_IDLE);
   out.more = await ev(share1 + ".more");
-  out.checked = await ev("fmChecked");
-  out.done = await ev("fmBuckets()");
+  out.found = await ev(share1 + ".found");
+  out.scan = await ev(share1 + ".scan");
   out.ledger = await ev('get("/api/ledger")');
+  // the map's line comes after the window (rule 7's check first)
+  await until('get("/api/focusmap").then(t=>/ peaks /.test(t))', "peaks stored", 30000).catch(() => {});
   out.map = await ev('get("/api/focusmap")');
   out.focusFile = await ev(fileText("strip.focus"));
   out.fmw = await ev('document.getElementById("fmw").textContent');
+  out.seen = await ev("stSeen");
+  out.plot = await ev("!!plotted");
 }
-// mapok, then the session (2026-11-19): frame 1 rescanned, its bucket
-// checked this session: no crops (out.session.rescan); a reload starts a
-// new session: frame 1 planned again checks (out.session.reload)
+// mapok, then a reload: frame 1 planned again (its peek on) searches
+// with its own band's reference, one crop (out.again)
 async function mapok(out) {
-  await mapCheck(out, null);
-  const o = (out.session = {});
-  o.done = await ev("fmBuckets()");
-  await ev('rescan.add(1);dec[1]="confirmed";enqueue([1])');
-  await until('[...tk.values()].filter(j=>j.kind==="share").length === 2', "rescan posted", 30000);
-  await until('[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed) && !rescan.size', "rescan landed", 120000);
-  o.rescan = await ev('[...tk.values()].filter(j=>j.kind==="share").sort((a,b)=>b.id-a.id).map(j=>({focus:j.body.focus,src:j.src,crops:j.crops||0,bucket:j.bucket}))[0]');
+  await mapCheck(out);
   await reload();
   await until('typeof frames === "object" && frames.length >= 1 && !pvOpen() && fm.ok', "reloaded", 60000);
-  o.doneAfter = await ev("fmBuckets()");
-  o.reload = await ev('(async()=>{await ft("focusmapUse",fmHolder);await planFor([1]);' +
-    'return (await ft("tasks",cur,fmBuckets())).map(t=>[t.source,t.n])})()');
+  out.again = await ev('(async()=>{await ft("focusmapUse",fmHolder);await planFor([1]);' +
+    'return (await ft("tasks",cur)).map(t=>[t.source,t.n,t.reference>0,t.frame])})()');
 }
-const mapsweep = (out) => mapCheck(out, "fms");
-const mapanyway = (out) => mapCheck(out, "fma");
-const mapsweep2 = (out) => mapCheck(out, "fms", "2*t.step");
-const mapsweepn = (out) => mapCheck(out, "fms", "-350");
-const mapedge = (out) => mapCheck(out, "fms", "0", 1);
+const mapsearch = (out) => mapCheck(out);
 // the offset stored 50 above the window's bucket only (its nearest): the
-// check around it
-const mapnear = (out) => mapCheck(out, null, "0", 0, 50);
+// search from it
+const mapnear = (out) => mapCheck(out, "0", 50);
 // nothing in the map, the peek switch off: frame 1's window at the
 // built-in curve (0), no crops
 async function peekoff(out) {
@@ -1786,7 +1777,7 @@ async function landing(out) {
   await look(out.look = {});
 }
 
-const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, holderunknown, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
+const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsearch, mapnear, peekoff, edge, speed, holderunknown, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
 async function run(out) {
   if (R().mode !== "landing")
     await scan(out);

@@ -23,7 +23,7 @@ SCIENCE = science/ft_calib.c science/ft_detect.c science/ft_stream.c \
   science/ft_dmax_cal.c science/ft_dmax_text.c science/ft_flatfield.c
 PLAN = plan/ft_dplan.c plan/ft_dmax.c plan/ft_share.c plan/ft_share_cut.c \
   plan/ft_share_cut_io.c plan/ft_share_print.c plan/ft_detail.c plan/ft_job_window.c \
-  plan/ft_detail_job.c plan/ft_share_job.c
+  plan/ft_detail_job.c plan/ft_share_job.c plan/ft_focus_search.c
 
 # the render core, the 2b encoders, the share planner, the output colour
 # units, the NR / sharpen units, looks and the print chain also build for
@@ -36,7 +36,7 @@ PURE = science/ft_curve.o science/ft_render.o science/ft_render_auto.o \
        science/ft_print.o science/ft_pm_classic.o science/ft_pm_stock.o \
        science/ft_pm_frontier.o science/ft_pm_lut3d.o science/ft_pm_finish.o science/ft_paper.o science/ft_emulsion.o \
        science/ft_print_file.o core/ft_endian.o core/ft_text.o core/ft_stats.o \
-       science/ft_dmax_cal.o core/ft_companding.o
+       science/ft_dmax_cal.o core/ft_companding.o plan/ft_focus_search.o
 
 # the scanner tier: the core units Sancho links, which will run on the
 # scanner's RP2350 (no heap to speak of, no file system). Derived from a

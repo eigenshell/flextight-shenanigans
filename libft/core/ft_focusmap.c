@@ -10,15 +10,19 @@
 #include "ft.h"
 #include "ft_holder.h"
 
-/* a line's words at most: a cell's seven, and one more to see too many */
-#define WORDS_MAX 8
+/* a line's words at most: a peaks line's three and its eight entries,
+ * and one more to see too many */
+#define WORDS_MAX (3 + FT_FOCUSMAP_PEAKS_MAX + 1)
+/* a cell's words at most */
+#define CELL_WORDS_MAX 7
 /* a date's bounds, YYYYMMDD */
 #define DATE_MIN 20000101
 #define DATE_MAX 99991231
 
 /* the header the formatter writes */
 static const char HEADER[] =
-  "# focusmap 2\n"
+  "# focusmap 3\n"
+  "# holder scale peaks offset/date/crops/miss/width/top ...\n"
   "# holder scale offset offset conf date\n"
   "# holder scale edge strips blocks mean_nm m2_nm2\n"
   "# holder scale block offset conf date [suspect]\n";
@@ -43,10 +47,13 @@ typedef enum line_kind {
   LINE_OFFSET,
   /* a holder + bucket's edge history */
   LINE_EDGES,
-  /* "<holder> <scale> offset -" or "... edge -": that part deleted (a
-   * PUT only) */
+  /* a holder + bucket's focus search results */
+  LINE_PEAKS,
+  /* "<holder> <scale> offset -", "... edge -" or "... peaks -": that part
+   * deleted (a PUT only) */
   LINE_DELETE_OFFSET,
   LINE_DELETE_EDGES,
+  LINE_DELETE_PEAKS,
   /* none of these */
   LINE_BAD
 } line_kind;
@@ -143,17 +150,68 @@ static uint32_t split_words(const char* line, size_t length,
   return count;
 }
 
-/* The holder + bucket line's rest (words[2] is "offset" or "edge") into
- * *trust; *why for a bad one. */
+/* One peaks entry, "offset/date/crops/miss/width/top" (top may be left
+ * out: 0), into *peak; false when it is not one. */
+static bool parse_peak(const word* entry, ft_focusmap_peak* peak) {
+  static const int64_t maxima[6] = {
+    FT_FOCUSMAP_OFFSET_MAX, DATE_MAX,
+    FT_FOCUSMAP_CROPS_MAX,  FT_FOCUSMAP_MISS_MAX,
+    FT_FOCUSMAP_WIDTH_MAX,  FT_FOCUSMAP_TOP_MAX};
+  int64_t values[6] = {0, 0, 0, 0, 0, 0};
+  size_t start = 0;
+  int parts = 0;
+  for(;;) {
+    /* a seventh part: not an entry */
+    if(parts == 6) return false;
+    size_t end = start;
+    while(end < entry->length && entry->at[end] != '/') end++;
+    word piece = {entry->at + start, end - start};
+    if(!read_integer(&piece, parts == 0, maxima[parts], &values[parts])) {
+      return false;
+    }
+    parts++;
+    if(end == entry->length) break;
+    start = end + 1;
+  }
+  /* five parts (an entry from before the top) or six */
+  if(parts < 5 || !is_date(values[1])) return false;
+  peak->offset = values[0];
+  peak->date = (uint32_t)values[1];
+  peak->crops = (uint32_t)values[2];
+  peak->miss = (uint32_t)values[3];
+  peak->width_milli = (uint32_t)values[4];
+  peak->top_millionths = (uint32_t)values[5];
+  return true;
+}
+
+/* The holder + bucket line's rest (words[2] is "offset", "edge" or
+ * "peaks") into *trust; *why for a bad one. */
 static line_kind parse_trust(const word* words, uint32_t count,
                              ft_focusmap_trust* trust, const char** why) {
   int64_t values[4];
   bool is_offset = is_word(&words[2], "offset");
-  if(count == 4) {
-    if(is_word(&words[3], "-")) {
-      return is_offset ? LINE_DELETE_OFFSET : LINE_DELETE_EDGES;
+  bool is_peaks = is_word(&words[2], "peaks");
+  if(count == 4 && is_word(&words[3], "-")) {
+    return is_offset  ? LINE_DELETE_OFFSET
+           : is_peaks ? LINE_DELETE_PEAKS
+                      : LINE_DELETE_EDGES;
+  }
+  if(is_peaks) {
+    if(count > 3 + FT_FOCUSMAP_PEAKS_MAX) {
+      *why = "peaks: at most 8 entries";
+      return LINE_BAD;
     }
-    *why = "a delete is: holder scale offset|edge -";
+    for(uint32_t index = 3; index < count; index++) {
+      if(!parse_peak(&words[index], &trust->peaks[index - 3])) {
+        *why = "a peaks entry is offset/date/crops/miss/width/top";
+        return LINE_BAD;
+      }
+    }
+    trust->peak_count = count - 3;
+    return LINE_PEAKS;
+  }
+  if(count == 4) {
+    *why = "a delete is: holder scale offset|edge|peaks -";
     return LINE_BAD;
   }
   if(is_offset) {
@@ -209,7 +267,7 @@ static line_kind parse_line(const char* line, size_t length,
   if(count == 0 || words[0].at[0] == '#') return LINE_BLANK;
   memset(cell, 0, sizeof *cell);
   memset(trust, 0, sizeof *trust);
-  if(count < 4 || count > 7) {
+  if(count < 4 || count > WORDS_MAX) {
     *why = "a cell is: holder scale block offset conf date [suspect]";
     return LINE_BAD;
   }
@@ -227,10 +285,12 @@ static line_kind parse_line(const char* line, size_t length,
   }
   cell->bucket = (int32_t)bucket;
   trust->bucket = (int32_t)bucket;
-  if(is_word(&words[2], "offset") || is_word(&words[2], "edge")) {
+  if(is_word(&words[2], "offset") ||
+     is_word(&words[2], "edge") ||
+     is_word(&words[2], "peaks")) {
     return parse_trust(words, count, trust, why);
   }
-  if(count == 5) {
+  if(count == 5 || count > CELL_WORDS_MAX) {
     *why = "a cell is: holder scale block offset conf date [suspect]";
     return LINE_BAD;
   }
@@ -377,20 +437,69 @@ static bool has_edges(const ft_focusmap_trust* trust) {
   return trust->edges.strips > 0 || trust->edges.count > 0;
 }
 
-/* a parsed offset or edge line into the map (the other part kept);
- * FT_FOCUSMAP_FULL: no room */
+/* the k-th smallest of values (from 0; k below count) */
+static int64_t kth_smallest(const int64_t* values, uint32_t count, uint32_t k) {
+  for(uint32_t i = 0; i < count; i++) {
+    uint32_t less = 0, equal = 0;
+    for(uint32_t j = 0; j < count; j++) {
+      if(values[j] < values[i]) less++;
+      if(values[j] == values[i]) equal++;
+    }
+    if(less <= k && k < less + equal) return values[i];
+  }
+  return 0;
+}
+
+/* the median of count values (an even count: the mean of the middle
+ * two, toward zero) */
+static int64_t median_of(const int64_t* values, uint32_t count) {
+  int64_t lower = kth_smallest(values, count, (count - 1) / 2);
+  int64_t upper = kth_smallest(values, count, count / 2);
+  /* C's division truncates toward zero */
+  return (lower + upper) / 2;
+}
+
+/* the offset, conf and date from the peaks (rule 6: their median, their
+ * count, the newest date) */
+static void settle_offset(ft_focusmap_trust* trust) {
+  int64_t offsets[FT_FOCUSMAP_PEAKS_MAX];
+  uint32_t newest = 0;
+  for(uint32_t index = 0; index < trust->peak_count; index++) {
+    offsets[index] = trust->peaks[index].offset;
+    if(trust->peaks[index].date > newest) newest = trust->peaks[index].date;
+  }
+  trust->has_offset = trust->peak_count > 0;
+  trust->offset =
+    trust->peak_count > 0 ? median_of(offsets, trust->peak_count) : 0;
+  trust->conf = trust->peak_count;
+  trust->date = newest;
+}
+
+/* a parsed offset, edge or peaks line into the map (the other parts
+ * kept); FT_FOCUSMAP_FULL: no room */
 static ft_focusmap_result put_trust(ft_focusmap* map,
                                     const ft_focusmap_trust* parsed,
                                     line_kind kind) {
   ft_focusmap_trust* trust = own_trust(map, parsed->holder, parsed->bucket);
   if(trust == NULL) return FT_FOCUSMAP_FULL;
-  if(kind == LINE_OFFSET) {
-    trust->has_offset = true;
-    trust->offset = parsed->offset;
-    trust->conf = parsed->conf;
-    trust->date = parsed->date;
-  } else {
-    trust->edges = parsed->edges;
+  switch(kind) {
+    case LINE_OFFSET:
+      /* an old offset line: kept as it is until a peak comes */
+      trust->peak_count = 0;
+      trust->has_offset = true;
+      trust->offset = parsed->offset;
+      trust->conf = parsed->conf;
+      trust->date = parsed->date;
+      break;
+    case LINE_PEAKS:
+      trust->peak_count = parsed->peak_count;
+      memcpy(trust->peaks, parsed->peaks,
+             parsed->peak_count * sizeof parsed->peaks[0]);
+      settle_offset(trust);
+      break;
+    default:
+      trust->edges = parsed->edges;
+      break;
   }
   return FT_FOCUSMAP_OK;
 }
@@ -404,12 +513,14 @@ static bool remove_trust_part(ft_focusmap* map, const ft_focusmap_trust* key,
   if(!is_found) return false;
   ft_focusmap_trust* trust = &map->trusts[at];
   bool is_changed;
-  if(kind == LINE_DELETE_OFFSET) {
-    is_changed = trust->has_offset;
+  if(kind == LINE_DELETE_OFFSET || kind == LINE_DELETE_PEAKS) {
+    /* the offset is the peaks' median: one goes with the other */
+    is_changed = trust->has_offset || trust->peak_count > 0;
     trust->has_offset = false;
     trust->offset = 0;
     trust->conf = 0;
     trust->date = 0;
+    trust->peak_count = 0;
   } else {
     is_changed = has_edges(trust);
     memset(&trust->edges, 0, sizeof trust->edges);
@@ -504,11 +615,11 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
     number++;
     if(number == 1) {
       if(!read_header(line, line_length, &version)) {
-        ft_fail(error, "focusmap: the first line is not # focusmap 2");
+        ft_fail(error, "focusmap: the first line is not # focusmap 3");
         return FT_FOCUSMAP_BAD;
       }
-      if(version != 1 && version != FT_FOCUSMAP_VERSION) {
-        ft_fail(error, "focusmap: version %lld, this reads 1 and 2",
+      if(version < 1 || version > FT_FOCUSMAP_VERSION) {
+        ft_fail(error, "focusmap: version %lld, this reads 1 to 3",
                 (long long)version);
         return FT_FOCUSMAP_BAD;
       }
@@ -537,6 +648,7 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
         break;
       case LINE_OFFSET:
       case LINE_EDGES:
+      case LINE_PEAKS:
         if(put_trust(map, &trust, kind) != FT_FOCUSMAP_OK) {
           ft_clear_focusmap(map);
           ft_fail(error, "focusmap line %u: more than %d holder + scale lines",
@@ -547,6 +659,7 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
       case LINE_DELETE:
       case LINE_DELETE_OFFSET:
       case LINE_DELETE_EDGES:
+      case LINE_DELETE_PEAKS:
         ft_clear_focusmap(map);
         ft_fail(error, "focusmap line %u: a delete line in the file",
                 (unsigned)number);
@@ -642,8 +755,36 @@ size_t ft_format_focusmap_offset(const ft_focusmap_trust* trust,
                                  char line[FT_FOCUSMAP_LINE_MAX]) {
   const int64_t numbers[3] = {trust->offset, trust->conf, trust->date};
   line[0] = 0;
-  if(!trust->has_offset) return 0;
+  /* with peaks the offset is theirs: the peaks line says it */
+  if(!trust->has_offset || trust->peak_count > 0) return 0;
   return format_trust_line(trust, "offset", numbers, 3, line);
+}
+
+size_t ft_format_focusmap_peaks(const ft_focusmap_trust* trust,
+                                char line[FT_FOCUSMAP_PEAKS_LINE_MAX]) {
+  char digits[24];
+  size_t length = 0, k;
+  line[0] = 0;
+  if(trust->peak_count == 0) return 0;
+  append(line, FT_FOCUSMAP_PEAKS_LINE_MAX, &length, trust->holder,
+         strlen(trust->holder));
+  append(line, FT_FOCUSMAP_PEAKS_LINE_MAX, &length, " ", 1);
+  k = write_integer(trust->bucket, digits);
+  append(line, FT_FOCUSMAP_PEAKS_LINE_MAX, &length, digits, k);
+  append(line, FT_FOCUSMAP_PEAKS_LINE_MAX, &length, " peaks", 6);
+  for(uint32_t index = 0; index < trust->peak_count; index++) {
+    const ft_focusmap_peak* peak = &trust->peaks[index];
+    const int64_t numbers[6] = {peak->offset,      peak->date,
+                                peak->crops,       peak->miss,
+                                peak->width_milli, peak->top_millionths};
+    for(int part = 0; part < 6; part++) {
+      append(line, FT_FOCUSMAP_PEAKS_LINE_MAX, &length, part ? "/" : " ", 1);
+      k = write_integer(numbers[part], digits);
+      append(line, FT_FOCUSMAP_PEAKS_LINE_MAX, &length, digits, k);
+    }
+  }
+  append(line, FT_FOCUSMAP_PEAKS_LINE_MAX, &length, "\n", 1);
+  return length;
 }
 
 /* x rounded to a whole number in 0..max */
@@ -665,11 +806,13 @@ size_t ft_format_focusmap_edges(const ft_focusmap_trust* trust,
 }
 
 size_t ft_format_focusmap(const ft_focusmap* map, char* text, size_t capacity) {
-  char line[FT_FOCUSMAP_LINE_MAX];
+  char line[FT_FOCUSMAP_PEAKS_LINE_MAX];
   size_t length = 0, n;
   if(capacity > 0) text[0] = 0;
   append(text, capacity, &length, HEADER, sizeof HEADER - 1);
   for(uint32_t index = 0; index < map->trust_count; index++) {
+    n = ft_format_focusmap_peaks(&map->trusts[index], line);
+    append(text, capacity, &length, line, n);
     n = ft_format_focusmap_offset(&map->trusts[index], line);
     append(text, capacity, &length, line, n);
     n = ft_format_focusmap_edges(&map->trusts[index], line);
@@ -689,7 +832,7 @@ void ft_clear_focusmap(ft_focusmap* map) {
 }
 
 static bool is_trust_kind(line_kind kind) {
-  return kind == LINE_OFFSET || kind == LINE_EDGES;
+  return kind == LINE_OFFSET || kind == LINE_EDGES || kind == LINE_PEAKS;
 }
 
 /* the line is a record whose key is new: not in the map */
@@ -792,11 +935,13 @@ ft_focusmap_result ft_merge_focusmap(ft_focusmap* map, const char* text,
         break;
       case LINE_OFFSET:
       case LINE_EDGES:
+      case LINE_PEAKS:
         put_trust(map, &trust, kind);
         (*changed)++;
         break;
       case LINE_DELETE_OFFSET:
       case LINE_DELETE_EDGES:
+      case LINE_DELETE_PEAKS:
         if(remove_trust_part(map, &trust, kind)) (*changed)++;
         break;
       case LINE_BLANK:
@@ -1080,4 +1225,147 @@ int32_t ft_identify_holder(const ft_image* preview,
   (void)preview;
   id[0] = 0;
   return -1;
+}
+
+ft_focusmap_result ft_record_focusmap_peak(ft_focusmap* map, const char* holder,
+                                           int32_t bucket,
+                                           const ft_focusmap_peak* peak,
+                                           ft_focusmap_trust* written) {
+  if(!is_key(holder, bucket, 0) ||
+     !is_date(peak->date) ||
+     !is_offset(peak->offset) ||
+     peak->crops > FT_FOCUSMAP_CROPS_MAX ||
+     peak->miss > FT_FOCUSMAP_MISS_MAX ||
+     peak->width_milli > FT_FOCUSMAP_WIDTH_MAX ||
+     peak->top_millionths > FT_FOCUSMAP_TOP_MAX) {
+    return FT_FOCUSMAP_BAD;
+  }
+  ft_focusmap_trust* trust = own_trust(map, holder, bucket);
+  if(trust == NULL) return FT_FOCUSMAP_FULL;
+  if(trust->peak_count == 0 && trust->has_offset) {
+    /* an old offset line's offset: the oldest peak, no crops */
+    ft_focusmap_peak old = {trust->offset, trust->date, 0, 0, 0, 0};
+    trust->peaks[0] = old;
+    trust->peak_count = 1;
+  }
+  if(trust->peak_count == FT_FOCUSMAP_PEAKS_MAX) {
+    /* full: the oldest goes */
+    memmove(&trust->peaks[0], &trust->peaks[1],
+            (FT_FOCUSMAP_PEAKS_MAX - 1) * sizeof trust->peaks[0]);
+    trust->peak_count--;
+  }
+  trust->peaks[trust->peak_count++] = *peak;
+  settle_offset(trust);
+  *written = *trust;
+  return FT_FOCUSMAP_OK;
+}
+
+ft_focusmap_base_source ft_get_focusmap_base(const ft_focusmap* map,
+                                             const char* holder, int32_t bucket,
+                                             int64_t* base) {
+  const ft_focusmap_trust *below = NULL, *above = NULL;
+  *base = 0;
+  for(uint32_t at = 0; at < map->trust_count; at++) {
+    const ft_focusmap_trust* t = &map->trusts[at];
+    if(!t->has_offset || strcmp(t->holder, holder) != 0) continue;
+    if(t->bucket == bucket) {
+      *base = t->offset;
+      return FT_FOCUSMAP_BASE_OWN;
+    }
+    /* the trusts are in key order: by bucket within a holder */
+    if(t->bucket < bucket) below = t;
+    if(t->bucket > bucket && above == NULL) above = t;
+  }
+  if(below != NULL && above != NULL) {
+    double share = (double)(bucket - below->bucket) /
+                   (double)(above->bucket - below->bucket);
+    double value =
+      (double)below->offset + share * (double)(above->offset - below->offset);
+    *base = (int64_t)(value < 0 ? value - 0.5 : value + 0.5);
+    return FT_FOCUSMAP_BASE_BETWEEN;
+  }
+  if(below != NULL || above != NULL) {
+    *base = below != NULL ? below->offset : above->offset;
+    return FT_FOCUSMAP_BASE_NEAREST;
+  }
+  return FT_FOCUSMAP_BASE_CURVE;
+}
+
+double ft_get_focusmap_width(const ft_focusmap* map, const char* holder,
+                             int32_t bucket) {
+  const ft_focusmap_trust* trust = ft_find_focusmap_trust(map, holder, bucket);
+  int64_t widths[FT_FOCUSMAP_PEAKS_MAX];
+  uint32_t count = 0;
+  if(trust == NULL) return 0;
+  for(uint32_t index = 0; index < trust->peak_count; index++) {
+    if(trust->peaks[index].width_milli > 0) {
+      widths[count++] = trust->peaks[index].width_milli;
+    }
+  }
+  return count > 0 ? (double)median_of(widths, count) / 1000 : 0;
+}
+
+/* the median of a record's peaks' scores (millionths); 0 when none has
+ * one */
+static int64_t median_top(const ft_focusmap_trust* trust) {
+  int64_t tops[FT_FOCUSMAP_PEAKS_MAX];
+  uint32_t count = 0;
+  for(uint32_t index = 0; index < trust->peak_count; index++) {
+    if(trust->peaks[index].top_millionths > 0) {
+      tops[count++] = trust->peaks[index].top_millionths;
+    }
+  }
+  return count > 0 ? median_of(tops, count) : 0;
+}
+
+double ft_get_focusmap_typical(const ft_focusmap* map, const char* holder,
+                               int32_t bucket) {
+  /* its own bucket's, else the holder's nearest bucket with scores */
+  int64_t best = 0, best_distance = 0;
+  for(uint32_t at = 0; at < map->trust_count; at++) {
+    const ft_focusmap_trust* t = &map->trusts[at];
+    if(strcmp(t->holder, holder) != 0) continue;
+    int64_t top = median_top(t);
+    if(top == 0) continue;
+    int64_t distance = (int64_t)t->bucket - bucket;
+    if(distance < 0) distance = -distance;
+    if(best == 0 || distance < best_distance) {
+      best = top;
+      best_distance = distance;
+    }
+  }
+  return (double)best / 1e6;
+}
+
+bool ft_can_skip_focus_crops(const ft_focusmap* map, const char* holder,
+                             double dof95_steps) {
+  /* the holder's searched results (crops > 0): their dates and misses */
+  uint32_t dates[FT_FOCUSMAP_TRUSTS_MAX * FT_FOCUSMAP_PEAKS_MAX];
+  int64_t misses[FT_FOCUSMAP_TRUSTS_MAX * FT_FOCUSMAP_PEAKS_MAX];
+  uint32_t count = 0;
+  for(uint32_t at = 0; at < map->trust_count; at++) {
+    const ft_focusmap_trust* t = &map->trusts[at];
+    if(strcmp(t->holder, holder) != 0) continue;
+    for(uint32_t index = 0; index < t->peak_count; index++) {
+      if(t->peaks[index].crops == 0) continue;
+      dates[count] = t->peaks[index].date;
+      misses[count] = t->peaks[index].miss;
+      count++;
+    }
+  }
+  /* the newest FT_FOCUSMAP_SKIP_RECENT: drop the oldest until that many
+   * are left */
+  while(count > FT_FOCUSMAP_SKIP_RECENT) {
+    uint32_t oldest = 0;
+    for(uint32_t index = 1; index < count; index++) {
+      if(dates[index] < dates[oldest]) oldest = index;
+    }
+    dates[oldest] = dates[count - 1];
+    misses[oldest] = misses[count - 1];
+    count--;
+  }
+  if(count < FT_FOCUSMAP_SKIP_MIN) return false;
+  /* the 90th percentile: the smallest miss with >= 90 % at or under it */
+  uint32_t k = (count * 9 + 9) / 10 - 1;
+  return (double)kth_smallest(misses, count, k) <= dof95_steps / 4;
 }

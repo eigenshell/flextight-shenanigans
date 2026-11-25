@@ -13,6 +13,7 @@ engine itself (and its wasm, byte for byte) is tests/test_ftweb.py's.
 Skipped without the wasi-sdk, node >= 22 (and Chromium)."""
 import base64
 import json
+import math
 import os
 import queue
 import sys
@@ -521,10 +522,23 @@ def crop_bytes(n, amp, at=0):
     return v.astype("<u2").tobytes()
 
 
-# a focus crop's amplitude by its number: the first sweep (5 crops)
-# rising to its end, the follow-up (crops 6, 7) peaking at 6 between two
-# equal ones: the parabola's top is crop 6's offset exactly
-AMP = {1: 100, 2: 200, 3: 300, 4: 400, 5: 500, 6: 600, 7: 500, 8: 400}
+# a focus crop's amplitude by its number (spec 2026-11-25): crops 1 and
+# 2 a step either side of the prior, 2 the sharper and far from agreeing,
+# so crop 3 one step past it; 3 lower: the peak bracketed, the log-
+# parabola through them at prior + PEAK_STEPS x step (SEARCH_PEAK)
+AMP = {1: 300, 2: 400, 3: 350, 4: 300, 5: 300, 6: 300, 7: 300, 8: 300}
+
+
+def search_peak(step):
+    """the log-parabola's top (ft_focus_search) through crops 1, 2, 3 of
+    AMP at -step, +step, +2 step (their scores in proportion to AMP: the
+    crop's stripes), relative to the prior"""
+    (x0, a), (x1, b), (x2, c) = [(-step, AMP[1]), (step, AMP[2]),
+                                 (2 * step, AMP[3])]
+    l0, l1, l2 = math.log(a), math.log(b), math.log(c)
+    d1, d2 = (l1 - l0) / (x1 - x0), (l2 - l1) / (x2 - x1)
+    q = (d2 - d1) / (x2 - x0)
+    return (x0 + x1) / 2 - d1 / (2 * q)
 # a task's data over the data socket: the page's words as the proxy
 # notes them (Proxy.ws_pipe)
 DATA = re.compile(r"WS open (\d+) (\d+)$")
@@ -798,11 +812,12 @@ needs_chrome = pytest.mark.skipif(CHROME is None, reason="needs Chromium")
 
 def broken(px, head):
     """the first window's first data GET (its stream from 0) cut after
-    3 MB, the next (the resume) dropped unanswered; the rest through"""
+    8 MB (past its focus crops, in the window's own lines), the next (the
+    resume) dropped unanswered; the rest through"""
     if not is_window(px, head):
         return None
     px.n = getattr(px, "n", 0) + 1
-    n = {1: 3 << 20, 2: 0}.get(px.n)
+    n = {1: 8 << 20, 2: 0}.get(px.n)
     return None if n is None else [("cut", n)]
 
 
@@ -828,54 +843,45 @@ def bucket(window):
 
 
 @needs_chrome
-def test_page_answers_a_sweep(full):
-    """window {1, 2, 3} with nothing saved: a 5-crop sweep; the crops rise
-    to its end, so the page asks one more sweep beyond it (crops 6 and
-    7), whose top (crop 6, between two equal ones) is the offset it
-    answers; then strip.focus and the scores on the task's ledger line;
-    the peak is the holder + bucket's offset in the map (spec 2026-11-16);
-    window {5} waited for that answer: it carries the offset at the same
-    bucket, else sweeps its own (never measured)"""
+def test_page_answers_a_search(full):
+    """frames 1, 2 and 3 peek (nothing saved): each its own window and
+    focus search (spec 2026-11-25): two crops a step either side of the
+    prior, the third a step past the sharper, the peak bracketed; the
+    window scans there. Each next window's prior is the last's result
+    (the strip's deviation), so the three walk by the same amount;
+    window {5, 6} (no peek) scans at its nearest measured frame's. The
+    results go to strip.focus (per frame) and the map's history"""
     _, out, box, _ = full
-    t1, t2 = out["tasks"][:2]
-    sweep = t1["body"]["focus"]["sweep"]
-    assert len(sweep) == 5 and t1["body"]["frames"] == [1, 2, 3]
-    step = sweep[1] - sweep[0]
-    six = sweep[4] + step
-    line = ledger_line(out["ledger"], t1["name"])
-    assert " offset=%d " % six in line
-    assert " sweep=%s,%d,%d " % (",".join(map(str, sweep)), six,
-                                 six + step) in line
-    st = re.search(r' stats="sharp=([^"]+)"', line).group(1).split(",")
-    assert [int(x.split(":")[0]) for x in st] == sweep + [six, six + step]
-    w = t1["body"]["window"]
-    # the sweep's peak is the holder + bucket's offset (rule 1): bucket
-    # 50 x round(ppi x bin / 50)
-    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
-                     (bucket(w), six), out["map"], re.M), out["map"]
-    w2 = t2["body"]["window"]
-    assert t2["body"]["frames"] == [5, 6]
-    if bucket(w2) == bucket(w):
-        # the same bucket, measured now: window {5, 6} carries the offset
-        assert t2["body"]["focus"] == {"offset": six}
-        last, lw, src = six, w2, "offset"
-    else:
-        # another bucket, never measured: its own sweep, the same rise to
-        # its follow-up
-        s2 = t2["body"]["focus"]["sweep"]
-        assert len(s2) == 5
-        last, lw, src = s2[4] + (s2[1] - s2[0]), w2, "sweep"
-    # strip.focus: checked, what the last window used (the holder is
-    # strip.scan's)
-    assert re.fullmatch(r"checked = 1\noffset = -?\d+\n"
-                        r"scale = \d+\nsource = %s\nwhen = "
-                        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n" % src,
-                        out["focusFile"])
-    assert "\noffset = %d\nscale = %d\n" % (last, lw["ppi"] * lw["bin"]) in \
-        out["focusFile"]
-    # crop 8 never came (at most 8 a task; 7 here)
-    ps, _ = parts_of(opfs_bytes(out, "win1"))
-    assert 7 in ps and 8 not in ps
+    searched = [t for t in out["tasks"] if t["src"] == "search"]
+    assert [t["body"]["frames"] for t in searched] == [[1], [2], [3]]
+    found = []
+    for t in searched:
+        c, s = t["scan"], t["step"]
+        assert t["body"]["focus"]["sweep"] == [c - s, c + s]
+        assert t["more"] == [c + 2 * s]
+        line = ledger_line(out["ledger"], t["name"])
+        offset = int(re.search(r" offset=(-?\d+) ", line).group(1))
+        assert abs(offset - (c + search_peak(s))) <= 1, (offset, c, s)
+        assert " sweep=%d,%d,%d " % (c - s, c + s, c + 2 * s) in line
+        found.append(offset)
+    # the next prior is the last result (as strip.focus had it when the
+    # next was planned: rule 7 may refine it once its window ended, so
+    # within the crops' reach of it)
+    assert searched[0]["scan"] == 0
+    for t, f in zip(searched[1:], found):
+        assert abs(t["scan"] - f) <= t["step"], (t["scan"], f)
+    # {5, 6} at its nearest measured frame's (3's) focus
+    w56 = [t for t in out["tasks"] if t["body"]["frames"] == [5, 6]][0]
+    assert abs(w56["body"]["focus"]["offset"] - found[2]) <= \
+        searched[2]["step"]
+    # strip.focus: a line per searched frame
+    for n in (1, 2, 3):
+        assert re.search(r"(?m)^frame %d = " % n, out["focusFile"]), \
+            out["focusFile"]
+    # the map: the holder + bucket's history (entries with 3 crops)
+    w = searched[0]["body"]["window"]
+    m = re.search(r"(?m)^24x217 %d peaks (.*)$" % bucket(w), out["map"])
+    assert m and m.group(1).count("/3/") >= 1, out["map"]
 
 
 @needs_chrome
@@ -885,7 +891,7 @@ def test_page_resumes_a_broken_transfer(full):
     has (GET from its count, none twice), and its prints are the CLI's as
     before (the full run's: check_end_to_end in test_page_end_to_end)"""
     _, out, _, _ = full
-    assert [n for _, n in out["cut"]] == [3 << 20, 0]
+    assert [n for _, n in out["cut"]] == [8 << 20, 0]
     wid = str(sorted(t["id"] for t in out["tasks"])[0])
     gets = [h for h in out["heads"] if DATA.match(h) and
             DATA.match(h).group(1) == wid]
@@ -1437,11 +1443,13 @@ def check_end_to_end(tmp_path, out, box):
     w1 = re.findall(r"window = (\S+) (\S+) (\S+)", out["after"])
     assert w1[:2] == w0[:2] and w1[3:] == w0[3:]
     assert float(w1[2][2]) < float(w0[2][2]) - 1
-    # the scan started by itself, one task per window: {1, 2, 3} and {5, 6}
+    # the scan started by itself, one task per window: 1, 2 and 3 each
+    # their own (they peek: spec 2026-11-25 rule 8), {5, 6} together
     # (skipped out; the half frame is in), each as ftwebd takes it
-    t1, t2 = out["tasks"][:2]
-    assert [t1["body"]["frames"], t2["body"]["frames"]] == [[1, 2, 3], [5, 6]]
-    for t in (t1, t2):
+    t1, t2 = out["tasks"][0], out["tasks"][3]
+    assert [t["body"]["frames"] for t in out["tasks"][:4]] == \
+        [[1], [2], [3], [5, 6]]
+    for t in out["tasks"][:4]:
         b = t["body"]
         assert list(b) == ["strip", "kind", "name", "window", "focus",
                            "frames", "then"]
@@ -1458,11 +1466,11 @@ def check_end_to_end(tmp_path, out, box):
     assert out["labelsLanded"] == ["1 done", "2 done", "3 done",
                                    "4 skipped", "5 done", "6 done"]
     seen = "\n".join(out["seen"])
-    assert re.search(r"frames 1, 2, 3 · focusing · crop 2 at -\d+", seen), seen
+    assert re.search(r"frame 1 · focusing · crop 2 at \+?-?\d+", seen), seen
     # the depth of field: the window's peak shaded +-DOF95/2 (the frame's
     # dof at its planned ppi and bin) and said
     w = t1["body"]["window"]
-    m = re.search(r"frames 1, 2, 3 · focus \+?(-?\d+) \(measured\) · DOF ±(\d+)"
+    m = re.search(r"frame 1 · focus \+?(-?\d+) \(3 crops\) · DOF ±(\d+)"
                   r" steps \|band (\d+)", seen)
     assert m and m.group(2) == m.group(3)
     assert abs(int(m.group(2)) - dof95(w["ppi"] * w["bin"], w["bin"]) / 2) \
@@ -1494,14 +1502,13 @@ def check_end_to_end(tmp_path, out, box):
                                "needs a rescan.")
     r = out["rescanTask"]
     assert r["frames"] == [1] and r["name"] not in (t1["name"], t2["name"])
-    # frame 1 peeks (its own setting), but its bucket was measured this
-    # session (window {1, 2, 3}'s sweep, decided 2026-11-19): the rescan
-    # scans at the stored offset, no crops, nothing asked
+    # its peek off for the rescan: it scans at its prior, the map's base
+    # plus the strip's deviation: its own search's result as strip.focus
+    # has it (rule 7's check after its window may have refined it)
     assert bucket(r["window"]) == bucket(t1["body"]["window"])
-    six = int(re.search(r" offset=(-?\d+) ",
-                        ledger_line(out["ledger"], t1["name"])).group(1))
-    assert r["focus"] == {"offset": six}
-    assert not out["rescanAsked"]
+    one = int(re.search(r"(?m)^frame 1 = [\d.]+ \d+ (-?\d+) ",
+                        out["focusFileEnd"]).group(1))
+    assert r["focus"] == {"offset": one}
     assert 1 in out["landed"]
     # the rescan's data in this browser (OPFS), the box keeps none
     assert any(f.startswith(r["name"] + "@") for f in out["opfs"])
@@ -1549,176 +1556,53 @@ def crop_amps(table):
     return rule
 
 
-mapok = run_fixture("mapok", "mapok",
-                    rule=crop_amps({1: 100, 2: 300, 3: 100}))
+mapok = run_fixture("mapok", "mapok", rule=crop_amps({1: 400, 2: 400}))
 
 
 @needs_chrome
-def test_page_check_in_spec(mapok):
-    """spec 2026-11-16 rule 2: the peek switch on, the strip's first
-    window's holder + bucket has an offset (0): a 3-crop check around it;
-    the peak in the middle: in spec: its peak the offset, conf + 1 (3 ->
-    4), the window scanned there, no further crops"""
+def test_page_search_in_focus(mapok):
+    """spec 2026-11-25: the peek switch on, the holder + bucket's history
+    one search at 0 (in-focus score 0.17): a search from 0, two crops a
+    step either side that agree and near that score: in focus at 0, two
+    crops, the window scanned there; its result into the map's history
+    and strip.focus; a reload plans frame 1 again with its own band's
+    reference: one crop"""
     out, box, _ = mapok
     seed, s = out["seed"], out["seed"]["step"]
-    assert out["body"]["focus"]["sweep"] == [-s, 0, s]
-    assert re.search(r"^24x217 %d offset 0 4 \d{8}$" % seed["bucket"],
-                     out["map"], re.M), out["map"]
-    assert 3 in out["crops"] and 4 not in out["crops"]
-    assert re.search(r" offset=0 .*result=done",
-                     ledger_line(out["ledger"], out["body"]["name"]))
-    assert "checked = 1\n" in out["focusFile"]
-    assert "\nsource = check\n" in out["focusFile"]
-    # the session (decided 2026-11-19): the passed check marks its bucket;
-    # frame 1 rescanned (peek on) in it: the stored offset, no crops
-    se = out["session"]
-    assert se["done"] == [seed["bucket"]]
-    assert se["rescan"] == {"focus": {"offset": 0}, "src": "offset",
-                            "crops": 0, "bucket": seed["bucket"]}
-    # a reload starts a new session: frame 1 planned again checks
-    assert se["doneAfter"] == []
-    assert se["reload"] == [["check", 3]]
-
-
-mapsweep = run_fixture("mapsweep", "mapsweep")
-
-
-@needs_chrome
-def test_page_check_out_of_spec_sweeps(mapsweep):
-    """the check's crops rise to its end: out of spec, the page asks;
-    "Sweep and update": the 5-crop sweep's offsets not yet scanned (-2
-    and +2 steps), then one follow-up past the end (+3, +4 steps: 7
-    crops, 8 at most); the peak (crop 6, +3 steps) overwrites the offset
-    with conf 1 and the window scans there"""
-    out, box, _ = mapsweep
-    seed, s = out["seed"], out["seed"]["step"]
-    assert out["asked"].startswith(
-        "frame 1: the focus check is out of spec (peak at an end crop "
-        "(+%d))." % s)
-    # 30 s from the wait, 3 s kept for the answer's way back
-    assert 20 <= countdown(out) <= 27
-    assert out["more"] == [-2 * s, 2 * s, 3 * s, 4 * s]
-    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
-                     (seed["bucket"], 3 * s), out["map"], re.M), out["map"]
-    assert re.search(r" offset=%d .*result=done" % (3 * s),
-                     ledger_line(out["ledger"], out["body"]["name"]))
-    # measured: the bucket checked this session
-    assert out["done"] == [seed["bucket"]]
-
-
-def countdown(out):
-    """the out-of-spec dialog's seconds left when it opened"""
-    return int(re.search(r" Choose within (\d+) s\.$", out["asked"]).group(1))
-
-
-def late_check_end(px, head):
-    """the check's last crop's (3) END 8 s late"""
-    return [("recs", {"late_end": {3: 8}})] if DATA.match(head) else None
-
-
-# "Sweep and update" with the offset off the zero grid, the check's last
-# crop late (test_page_check_countdown_counts_from_the_wait)
-sweepn = run_fixture("sweepn", "mapsweepn", rule=late_check_end)
-
-
-@needs_chrome
-def test_page_check_countdown_counts_from_the_wait(sweepn):
-    """Sancho's 30 s answer timer runs from when the task began to wait,
-    before the page fetched and scored its crops: the last crop's (3)
-    END 8 s late (its records already in Sancho's ring, the task waits;
-    an earlier crop late would hold the box too) leaves the dialog at
-    most 30 - 8 - 3 = 19 s"""
-    out = sweepn[0]
-    assert 10 <= countdown(out) <= 19
-    assert out["checked"] == 1
-
-
-mapsweep2 = run_fixture("mapsweep2", "mapsweep2",
-                        rule=crop_amps({1: 300, 2: 200, 3: 100,
-                                        4: 250, 5: 50}))
-
-
-@needs_chrome
-def test_page_check_sweep_off_grid_cell(mapsweep2):
-    """the offset at 2 steps (the check's crops clamped into the reach,
-    or not): "Sweep and update" adds one step past each end of the
-    check's crops, 5 crops on one grid; their peak inside: the offset
-    overwritten (conf 1), the window scanned there, no calibration
-    warning"""
-    out, box, _ = mapsweep2
-    seed, s = out["seed"], out["seed"]["step"]
-    sw = out["body"]["focus"]["sweep"]
-    assert seed["cell"] == 2 * s and seed["cell"] in sw
-    assert out["more"] == [sw[0] - s, sw[-1] + s]
-    m = re.search(r"^24x217 %d offset (-?\d+) 1 \d{8}$" % seed["bucket"],
-                  out["map"], re.M)
-    assert m, out["map"]
-    assert re.search(r" offset=%s .*result=done" % m.group(1),
-                     ledger_line(out["ledger"], out["body"]["name"]))
-    assert "calibration" not in out["fmw"]
-    assert out["checked"] == 1
-
-
-@needs_chrome
-def test_page_check_sweep_cell_off_the_zero_grid(sweepn):
-    """the offset at -350, off any 0-centred grid: the check's crops
-    -350 +- s, the sweep's -350 +- 2s, then one follow-up past the end
-    (-350 + 3s, + 4s: 7 crops); the peak (-350 + 3s) is the offset, conf
-    1"""
-    out = sweepn[0]
-    seed, s = out["seed"], out["seed"]["step"]
-    assert out["body"]["focus"]["sweep"] == [-350 - s, -350, -350 + s]
-    assert out["more"] == [-350 - 2 * s, -350 + 2 * s, -350 + 3 * s,
-                           -350 + 4 * s]
-    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
-                     (seed["bucket"], -350 + 3 * s), out["map"], re.M), \
-        out["map"]
-    assert re.search(r" offset=%d .*result=done" % (-350 + 3 * s),
-                     ledger_line(out["ledger"], out["body"]["name"]))
-    assert "calibration" not in out["fmw"]
-
-
-mapedge = run_fixture("mapedge", "mapedge",
-                      rule=crop_amps({1: 100, 2: 200, 3: 300, 4: 50,
-                                      5: 400, 6: 500, 7: 600}))
-
-
-@needs_chrome
-def test_page_check_failed_sweep_leaves_strip_unchecked(mapedge):
-    """"Sweep and update" whose sweep and follow-up keep rising: no peak,
-    not scanned; the strip stays unchecked (its next plan checks again),
-    the offset untouched"""
-    out, box, _ = mapedge
-    seed = out["seed"]
-    assert out["checked"] == 0
-    # no bucket checked this session: the next peek window checks again
-    assert out["done"] == []
-    assert "checked = 1" not in str(out["focusFile"])
-    assert re.search(r"^24x217 %d offset 0 3 20261101$" % seed["bucket"],
-                     out["map"], re.M)
-
-
-mapanyway = run_fixture("mapanyway", "mapanyway")
-
-
-@needs_chrome
-def test_page_check_out_of_spec_scan_anyway(mapanyway):
-    """"Scan anyway": the window scans at the stored offset; the offset
-    is as it was (no offset PUT but the seed: at most the live edge
-    check's history line besides); no more crops"""
-    out, box, _ = mapanyway
-    seed = out["seed"]
-    assert re.search(r"^24x217 %d offset 0 3 20261101$" % seed["bucket"],
-                     out["map"], re.M)
-    assert len([h for h in out["heads"]
-                if h.startswith("PUT /api/focusmap ")]) <= 2
-    assert 3 in out["crops"] and 4 not in out["crops"]
+    assert out["body"]["focus"]["sweep"] == [-s, s]
     assert out["more"] == []
-    assert out["checked"] == 1
-    # skipped, not passed: the bucket not checked this session
-    assert out["done"] == []
+    assert 2 in out["crops"] and 3 not in out["crops"]
+    assert (out["found"]["peak"], out["found"]["crops"]) == (0, 2)
     assert re.search(r" offset=0 .*result=done",
                      ledger_line(out["ledger"], out["body"]["name"]))
+    assert re.search(r"(?m)^24x217 %d peaks 0/20261101/3/0/0/170000 "
+                     r"0/\d{8}/2/0/" % seed["bucket"], out["map"]), out["map"]
+    assert re.search(r"(?m)^frame 1 = [\d.]+ %d 0 0 " % seed["bucket"],
+                     out["focusFile"]), out["focusFile"]
+    assert out["again"] == [["search", 1, True, 1]]
+
+
+mapsearch = run_fixture("mapsearch", "mapsearch")
+
+
+@needs_chrome
+def test_page_search_brackets_the_peak(mapsearch):
+    """the crops disagree: a third a step past the sharper (one crop at a
+    time, never a question), the peak bracketed: the window scans at it;
+    said and plotted with its +-DOF95/2"""
+    out, box, _ = mapsearch
+    seed, s = out["seed"], out["seed"]["step"]
+    assert out["body"]["focus"]["sweep"] == [-s, s]
+    assert out["more"] == [2 * s]
+    peak = round(search_peak(s))
+    assert abs(out["found"]["peak"] - search_peak(s)) < 1
+    assert re.search(r" offset=%d .*result=done" % peak,
+                     ledger_line(out["ledger"], out["body"]["name"]))
+    seen = "\n".join(out["seen"])
+    assert re.search(r"frame 1 · focus \+%d \(3 crops\) · DOF ±\d+ steps" %
+                     peak, seen), seen
+    assert out["plot"]
+    assert "calibration" not in out["fmw"]
 
 
 peekoff = run_fixture("peekoff", "peekoff")
@@ -1726,36 +1610,36 @@ peekoff = run_fixture("peekoff", "peekoff")
 
 @needs_chrome
 def test_page_peek_off_takes_no_crops(peekoff):
-    """decided 2026-11-16: the peek switch off, the holder never
-    measured: frame 1's window scans at the built-in curve (offset 0),
-    no focus crops, no offset stored"""
+    """the peek switch off, the holder never measured: frame 1's window
+    scans at the built-in curve (offset 0), no focus crops, nothing
+    stored"""
     out, box, _ = peekoff
     assert out["body"]["focus"] == {"offset": 0}
     assert out["crops"] == []
-    assert not re.search(r"(?m)^24x217 \d+ offset ", out["map"] or "")
+    assert not re.search(r"(?m)^24x217 \d+ (offset|peaks) ", out["map"] or "")
     line = ledger_line(out["ledger"], out["body"]["name"])
     assert re.search(r" offset=0 .*result=done", line) and "sweep=" not in line
-    assert "\nsource = offset\n" in out["focusFile"]
+    assert not isinstance(out["focusFile"], str) or \
+        "frame " not in out["focusFile"]
 
 
 mapnear = run_fixture("mapnear", "mapnear",
-                      rule=crop_amps({1: 100, 2: 300, 3: 100}))
+                      rule=crop_amps({1: 400, 2: 400}))
 
 
 @needs_chrome
-def test_page_check_around_the_nearest_bucket(mapnear):
-    """the peek on, the window's bucket never measured, the bucket 50
-    above it is (offset 0): a 3-crop check around that offset; in spec:
-    its peak stored at the window's own bucket, conf 1"""
+def test_page_search_from_the_nearest_bucket(mapnear):
+    """the window's bucket never measured, the bucket 50 above it is
+    (offset 0, in-focus score 0.17): the search starts from that offset,
+    its typical score the nearest's; its result stored at the window's
+    own bucket, the other untouched"""
     out, box, _ = mapnear
     seed, s = out["seed"], out["seed"]["step"]
-    assert out["body"]["focus"]["sweep"] == [-s, 0, s]
-    assert re.search(r"^24x217 %d offset 0 1 \d{8}$" % seed["bucket"],
-                     out["map"], re.M), out["map"]
-    assert re.search(r"^24x217 %d offset 0 3 20261101$" %
-                     (seed["bucket"] + 50), out["map"], re.M), out["map"]
-    assert 3 in out["crops"] and 4 not in out["crops"]
-    assert "\nsource = check\n" in out["focusFile"]
+    assert out["body"]["focus"]["sweep"] == [-s, s]
+    assert re.search(r"(?m)^24x217 %d peaks 0/\d{8}/2/0/" % seed["bucket"],
+                     out["map"]), out["map"]
+    assert re.search(r"(?m)^24x217 %d peaks 0/20261101/3/0/0/170000$" %
+                     (seed["bucket"] + 50), out["map"]), out["map"]
 
 
 @needs_chrome
@@ -1942,15 +1826,15 @@ caledge = run_fixture("caledge", "edge",
 
 @needs_chrome
 def test_page_calibration_edge(caledge):
-    """rule (a), spec 10: a sweep's peak still at the end of its reach
-    after the follow-up: "focus calibration required at <scale>" (never
-    blocking: the window is not scanned, frame 1 is to retry); nothing
-    stored"""
+    """rule (a), spec 10: a search still rising at the end of its reach:
+    "focus calibration required at <scale>" (never blocking: the window
+    is not scanned, frame 1 is to retry); nothing stored (the map's
+    header alone: its five lines)"""
     out, box, _ = caledge
     b = bucket(out["body"]["window"])
     assert ("focus calibration required at %d: no peak inside the sweep's "
             "reach" % b) in out["fmw"]
-    assert out["map"].count("\n") == 4
+    assert out["map"].count("\n") == 5
     assert out["state1"] == "retry"
 
 

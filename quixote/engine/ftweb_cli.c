@@ -67,26 +67,34 @@
  * ftw_dmax_measure on the scan's .cal and .txt (dmax.txt loaded first
  * when given): the new dmax.txt on stdout.
  *
- *   ftweb_cli --tasks job strip lens|- map|- holder px[:1]|@bucket...
+ *   ftweb_cli --tasks job strip lens|- map|- holder strip.focus|- px[:1]...
  *
  * The job (strip.job) planned with one px per frame, ":1" after it when
  * the frame peeks (ftw_plan), then ftw_tasks' JSON (lens: a focus.txt;
- * map: a focusmap.txt; holder: ftw_focusmap_use; @bucket: a bucket
- * checked this session).
+ * map: a focusmap.txt; holder: ftw_focusmap_use; strip.focus: the
+ * strip's measured frames, ftw_focus_strip_load).
  *
  *   ftweb_cli --keys job px frame...
  *
  * ftw_share_keys' text for those frames of the job.
  *
- *   ftweb_cli --sweep n ppi bin item...
+ *   ftweb_cli --search ppi bin centre width reference typical lean item...
+ *   ftweb_cli --after ppi bin window_offset window_score item...
  *
- * A sweep scored: each item offset=score (ftw_sweep_point) or
- * offset@crop.raw (ftw_sweep_add with crop.raw, .cal, .faul, .txt), then
- * ftw_sweep_decide's JSON.
+ * The focus search (spec 2026-11-25) over the crops: each item
+ * offset=score (ftw_sweep_point) or offset@crop.raw (ftw_sweep_add with
+ * crop.raw, .cal, .faul, .txt: its {"sharp"} printed), then
+ * ftw_search_decide's JSON (the next crop, the peak or none), or rule
+ * 7's free check after the window (ftw_search_after).
+ *
+ *   ftweb_cli --strip-focus strip.focus|- frame band bucket offset base top
+ *
+ * The strip's measured frames loaded, one frame's result put
+ * (ftw_focus_strip_put): the whole strip.focus text printed.
  *
  *   ftweb_cli --focusmap map|- holder unknown|sweep bucket block offset
- *             date|offset bucket offset date|check bucket peak date|calib
- *             ppi bin
+ *             date|offset bucket offset date|calib
+ *             ppi bin|peak bucket offset crops miss width top date
  *
  * The focus map calls: the map's file loaded (-: empty), the holder
  * set (ftw_focusmap_use), then one call; its out printed.
@@ -97,10 +105,6 @@
  * ftw_edge_begin (along: its first line, mm), the lines fed whole,
  * ftw_edge_end, then ftw_edge_join (new: 0/1); both outs printed, one a
  * line.
- *
- *   ftweb_cli --check cell ppi bin offset=score...
- *
- * The pre-scan check judged (ftw_check_decide) over those scores.
  *
  *   ftweb_cli --region x0 nx y0 ny window.raw
  *
@@ -629,28 +633,27 @@ static int load_into(ftw* w, const char* path,
   return rc < 0 ? said(w) : 0;
 }
 
-/* --tasks job strip lens map holder px[:1]|@bucket... */
+/* --tasks job strip lens map holder strip.focus px[:1]... */
 static int tasks(ftw* w, int argc, char** argv) {
   double px[64];
-  int peek[64], checked[64], n = 0, n_checked = 0, i;
-  if(argc < 6) return 2;
+  int peek[64], n = 0, i;
+  if(argc < 7) return 2;
   if(strcmp(argv[2], "-") != 0 && load_into(w, argv[2], ftw_lens)) return 1;
   if(strcmp(argv[3], "-") != 0 && load_into(w, argv[3], ftw_focusmap_load)) {
     return 1;
   }
   if(ftw_focusmap_use(w, argv[4]) < 0) return said(w);
+  if(strcmp(argv[5], "-") != 0 && load_into(w, argv[5], ftw_focus_strip_load)) {
+    return 1;
+  }
   if(load_into(w, argv[0], ftw_job_load)) return 1;
-  for(i = 5; i < argc && n < 64; i++) {
+  for(i = 6; i < argc && n < 64; i++) {
     const char* colon = strchr(argv[i], ':');
-    if(argv[i][0] == '@') {
-      if(n_checked < 64) checked[n_checked++] = atoi(argv[i] + 1);
-      continue;
-    }
     px[n] = atof(argv[i]);
     peek[n++] = colon != NULL && atoi(colon + 1) != 0;
   }
   if(ftw_plan(w, px, peek, n) < 0) return said(w);
-  if(ftw_tasks(w, argv[1], checked, n_checked) < 0) return said(w);
+  if(ftw_tasks(w, argv[1]) < 0) return said(w);
   printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
   return 0;
 }
@@ -666,16 +669,18 @@ static int keys(ftw* w, int argc, char** argv) {
   return 0;
 }
 
-/* --sweep n ppi bin item... */
-static int sweep(ftw* w, int argc, char** argv) {
+/* the crops items name scored into the engine (ftw_sweep_reset, then
+ * each offset=score with ftw_sweep_point or offset@crop.raw with
+ * ftw_sweep_add, whose {"sharp"} is printed); 0, 1 (unreadable), 2
+ * (bad item) or the engine's error */
+static int replay_crops(ftw* w, int count, char** items) {
   char path[1024];
   int i;
-  if(argc < 3) return 2;
   ftw_sweep_reset(w);
-  for(i = 3; i < argc; i++) {
-    char* at = strchr(argv[i], '@');
-    char* eq = strchr(argv[i], '=');
-    double offset = atof(argv[i]);
+  for(i = 0; i < count; i++) {
+    char* at = strchr(items[i], '@');
+    char* eq = strchr(items[i], '=');
+    double offset = atof(items[i]);
     if(eq) {
       if(ftw_sweep_point(w, offset, atof(eq + 1)) < 0) return said(w);
     } else if(at) {
@@ -708,7 +713,44 @@ static int sweep(ftw* w, int argc, char** argv) {
       return 2;
     }
   }
-  if(ftw_sweep_decide(w, atoi(argv[0]), atof(argv[1]), atoi(argv[2])) < 0) {
+  return 0;
+}
+
+/* --strip-focus strip.focus|- frame band bucket offset base top */
+static int strip_focus(ftw* w, int argc, char** argv) {
+  if(argc != 7) return 2;
+  if(strcmp(argv[0], "-") != 0 && load_into(w, argv[0], ftw_focus_strip_load)) {
+    return 1;
+  }
+  if(ftw_focus_strip_put(w, atoi(argv[1]), atof(argv[2]), atoi(argv[3]),
+                         atof(argv[4]), atof(argv[5]), atof(argv[6])) < 0) {
+    return said(w);
+  }
+  printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
+  return 0;
+}
+
+/* --search ppi bin centre width reference typical lean item... */
+static int search(ftw* w, int argc, char** argv) {
+  int rc;
+  if(argc < 7) return 2;
+  if((rc = replay_crops(w, argc - 7, argv + 7)) != 0) return rc;
+  if(ftw_search_decide(w, atof(argv[0]), atoi(argv[1]), atof(argv[2]),
+                       atof(argv[3]), atof(argv[4]), atof(argv[5]),
+                       atoi(argv[6])) < 0) {
+    return said(w);
+  }
+  printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
+  return 0;
+}
+
+/* --after ppi bin window_offset window_score item... */
+static int after(ftw* w, int argc, char** argv) {
+  int rc;
+  if(argc < 4) return 2;
+  if((rc = replay_crops(w, argc - 4, argv + 4)) != 0) return rc;
+  if(ftw_search_after(w, atof(argv[0]), atoi(argv[1]), atof(argv[2]),
+                      atof(argv[3])) < 0) {
     return said(w);
   }
   printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
@@ -727,13 +769,15 @@ static int focusmap(ftw* w, int argc, char** argv) {
   if(ftw_focusmap_use(w, argv[1]) < 0) return said(w);
   if(strcmp(argv[2], "unknown") == 0 && argc == 3) {
     rc = ftw_focusmap_unknown(w);
+  } else if(strcmp(argv[2], "peak") == 0 && argc == 10) {
+    rc = ftw_focusmap_peak(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]),
+                           atof(argv[6]), atof(argv[7]), atof(argv[8]),
+                           atoi(argv[9]));
   } else if(strcmp(argv[2], "sweep") == 0 && argc == 7) {
     rc = ftw_focusmap_sweep(w, atoi(argv[3]), atoi(argv[4]), atof(argv[5]),
                             atoi(argv[6]));
   } else if(strcmp(argv[2], "offset") == 0 && argc == 6) {
     rc = ftw_focusmap_offset(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]));
-  } else if(strcmp(argv[2], "check") == 0 && argc == 6) {
-    rc = ftw_focusmap_check(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]));
   } else if(strcmp(argv[2], "calib") == 0 && argc == 5) {
     rc = ftw_focus_calibration(w, atof(argv[3]), atoi(argv[4]));
   } else {
@@ -787,23 +831,6 @@ static int edge(ftw* w, int argc, char** argv) {
   return rc < 0 ? said(w) : 0;
 }
 
-/* --check cell ppi bin offset=score... */
-static int check(ftw* w, int argc, char** argv) {
-  int i;
-  if(argc < 4) return 2;
-  ftw_sweep_reset(w);
-  for(i = 3; i < argc; i++) {
-    char* eq = strchr(argv[i], '=');
-    if(eq == NULL) return 2;
-    if(ftw_sweep_point(w, atof(argv[i]), atof(eq + 1)) < 0) return said(w);
-  }
-  if(ftw_check_decide(w, atof(argv[0]), atof(argv[1]), atoi(argv[2])) < 0) {
-    return said(w);
-  }
-  printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
-  return 0;
-}
-
 /* --region x0 nx y0 ny window.raw (its .cal, .txt, .faul beside it) */
 static int region(ftw* w, int argc, char** argv) {
   char path[1024];
@@ -852,14 +879,17 @@ static void usage(void) {
           "       ftweb_cli --dmax dmax.txt ppi\n"
           "       ftweb_cli --dmax-measure scan.raw taken [dmax.txt]\n"
           "       ftweb_cli --tasks job strip lens|- map|- holder"
-          " px[:1]...\n"
+          " strip.focus|- px[:1]...\n"
           "       ftweb_cli --keys job px frame...\n"
-          "       ftweb_cli --sweep n ppi bin offset=score|offset@crop.raw"
-          "...\n"
+          "       ftweb_cli --search ppi bin centre width reference typical"
+          " lean item...\n"
+          "       ftweb_cli --after ppi bin window_offset window_score"
+          " item...\n"
+          "       ftweb_cli --strip-focus strip.focus|- frame band bucket"
+          " offset base top\n"
           "       ftweb_cli --focusmap map|- holder unknown|sweep b k o d"
-          "|offset b o d|check b p d|calib ppi bin\n"
+          "|offset b o d|calib ppi bin|peak b o c m w t d\n"
           "       ftweb_cli --edge map|- holder bucket along new window.raw\n"
-          "       ftweb_cli --check cell ppi bin offset=score...\n"
           "       ftweb_cli --region x0 nx y0 ny window.raw\n"
           "       ftweb_cli --edit job meta add x y w h|split f at|"
           "merge f|set snapshot|box f x y w h|redetect old\n"
@@ -1038,18 +1068,20 @@ int main(int argc, char** argv) {
   }
   if(argc > 1 && (strcmp(argv[1], "--tasks") == 0 ||
                   strcmp(argv[1], "--keys") == 0 ||
-                  strcmp(argv[1], "--sweep") == 0 ||
+                  strcmp(argv[1], "--strip-focus") == 0 ||
+                  strcmp(argv[1], "--search") == 0 ||
+                  strcmp(argv[1], "--after") == 0 ||
                   strcmp(argv[1], "--focusmap") == 0 ||
-                  strcmp(argv[1], "--check") == 0 ||
                   strcmp(argv[1], "--edge") == 0 ||
                   strcmp(argv[1], "--region") == 0)) {
     rc = strcmp(argv[1], "--tasks") == 0      ? tasks(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--keys") == 0     ? keys(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--focusmap") == 0 ? focusmap(w, argc - 2, argv + 2)
-         : strcmp(argv[1], "--check") == 0    ? check(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--edge") == 0     ? edge(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--region") == 0   ? region(w, argc - 2, argv + 2)
-                                              : sweep(w, argc - 2, argv + 2);
+         : strcmp(argv[1], "--search") == 0   ? search(w, argc - 2, argv + 2)
+         : strcmp(argv[1], "--after") == 0 ? after(w, argc - 2, argv + 2)
+                                           : strip_focus(w, argc - 2, argv + 2);
     if(rc == 2) usage();
     ftw_free(w);
     return rc;

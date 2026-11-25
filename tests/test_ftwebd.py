@@ -2060,9 +2060,11 @@ def test_get_during_put_is_whole(ctl):
 
 
 # --- the focus map (focusmap.txt, spec 2026-11-14 sections 1, 8; version
-# 2: spec 2026-11-16) ---
+# 2: spec 2026-11-16; version 3, the peaks: spec 2026-11-25) ---
 
-MAP_HEAD = ("# focusmap 2\n# holder scale offset offset conf date\n"
+MAP_HEAD = ("# focusmap 3\n"
+            "# holder scale peaks offset/date/crops/miss/width/top ...\n"
+            "# holder scale offset offset conf date\n"
             "# holder scale edge strips blocks mean_nm m2_nm2\n"
             "# holder scale block offset conf date [suspect]\n")
 MAP_ONE = MAP_HEAD + "24x217 4000 12 -350 3 20261114\n"
@@ -2150,7 +2152,7 @@ def test_focusmap_corrupt_is_kept_aside(binary, tmp_path):
             "store_failed": False}
         assert (tmp_path / "focusmap.txt.bad").read_text() == "garbage\n"
         assert not (tmp_path / "focusmap.txt").exists()
-        assert ("focusmap.txt: focusmap: the first line is not # focusmap 2;"
+        assert ("focusmap.txt: focusmap: the first line is not # focusmap 3;"
                 " kept as focusmap.txt.bad, an empty focus map") in s.output()
     finally:
         s.close()
