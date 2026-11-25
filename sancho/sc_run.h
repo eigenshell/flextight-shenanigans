@@ -75,10 +75,12 @@ typedef struct sc_scan_request {
    * SC_RUN_NO_CALIBRATION_MOVING: no calibration lines, the drum moves
    * and scans, and the scan ends only on the end descriptor (firmware
    * walkthrough 2026-10-19, section 3). The scanner then reports busy
-   * the whole scan, so there is no settle, hold or start line to wait
-   * for: the image flood starts at once and waits up to
-   * SC_RUN_SEEK_TIMEOUT_MS for its first line (the carriage's seek). The
-   * end descriptor goes out as captured. */
+   * the whole scan, and its line ring serves the lines of the drum's
+   * home and seek until it starts scanning (S36: S32 resets the ring), so
+   * the run polls its state (INQUIRY byte 0x35) for up to
+   * SC_RUN_SEEK_TIMEOUT_MS first, then drops the lead lines the firmware
+   * keeps without a calibration (sc_run_lead_lines). The end descriptor
+   * goes out as captured. */
   bool is_calibration_reused;
   /* set (Ctrl+C): the flood stops reading and the scan fails */
   volatile int* abort;
@@ -115,9 +117,15 @@ typedef void sc_image_end(void* context, int64_t kept, int64_t wanted,
  * scans with no calibration and no line limit, > 10 calibrates) */
 #define SC_RUN_CALIBRATION_TOTAL_OFFSET 52
 #define SC_RUN_NO_CALIBRATION_MOVING 10
-/* a scan with no calibration: the longest wait for its first line, the
- * carriage's seek from home (~10 s at 6300 seen) with margin */
+/* a scan with no calibration: the longest wait for it to scan, the
+ * drum's home and seek (~10 s at 6300 seen) with margin */
 #define SC_RUN_SEEK_TIMEOUT_MS 60000
+
+/* The lines before the window's first one that a scan with a calibration
+ * total of 20 or less keeps: the firmware seeks to its lead, 2 x 12 / bin
+ * lines before the window, and drops them only after a calibration
+ * (walkthrough S10 75b6, S36 @574e). 0 for bin 0. */
+int64_t sc_run_lead_lines(uint8_t bin);
 
 struct sc_scan_result;
 

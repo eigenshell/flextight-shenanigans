@@ -705,7 +705,9 @@ def test_data_search_calibrates_once(binary, tmp_path):
     descriptor's calibration total (@52) at 10 (no calibration, the drum
     moves: firmware walkthrough section 3), carry none (cal_lines=0,
     cal_from=1, their first IMAGE right after the FAUL) and their image
-    from the first flood; every end descriptor as captured (@52 230)"""
+    from the first flood once the scanner scans (no stale ring lines),
+    the firmware's kept lead lines dropped: their lines are crop 1's; every
+    end descriptor as captured (@52 230)"""
     s = data_server(binary, tmp_path)
     try:
         tid = s.add(sweep())
@@ -729,7 +731,10 @@ def test_data_search_calibrates_once(binary, tmp_path):
             assert sc[k]["cal"] == [] and h["cal_lines"] == "0"
             assert h["cal_from"] == "1"
             assert int(h["image_base"]) == sc[k]["first"] + 2
-            assert len(sc[k]["image"]) > 0
+            assert len(sc[k]["image"]) == len(sc[1]["image"]) > 0
+            # the fake's lines: 0x01 from byte 1 (stale 0xee, lead 0xdd)
+            assert [l[1:] for l in sc[k]["image"]] == \
+                [l[1:] for l in sc[1]["image"]]
         d.bye()
         # the SetWindows: three scans, each followed by its end x2
         windows = [l.split()[-1] for l in s.log.read_text().splitlines()

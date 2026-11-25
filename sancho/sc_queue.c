@@ -670,9 +670,8 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   context.first_hold_ms = queue->config.first_hold_ms;
   context.image_hooks_on = false;
   /* a focus search calibrates once: its first crop's calibration lines
-   * serve the rest (the same band, ppi and bin; tandem moves keep the
-   * gap: the white level moves ~0.6 % per 2000 steps, which the grain
-   * score's mean cancels; spec 2026-11-25 Part B) */
+   * serve the rest (the same band, ppi and bin; spec 2026-11-25 Part B;
+   * sc_run.h is_calibration_reused) */
   context.is_calibration_reused = crop > 1;
   context.lens = queue->config.lens;
   context.sinks = &sinks;

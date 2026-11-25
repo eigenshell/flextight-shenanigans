@@ -10,6 +10,7 @@
 #include "ft_endian.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
+#include "sc_live.h"
 #include "sc_motion.h"
 #include "sc_safety.h"
 #include "sc_scan.h"
@@ -126,6 +127,12 @@ typedef char END_3F_is_84[sizeof END_3F == 84 ? 1 : -1];
 #define LINES_OFFSET 26
 #define CCD_OFFSET 56
 #define LENS_OFFSET 60
+/* the binning byte */
+#define BIN_OFFSET 51
+/* the firmware's lead, 2 x this / bin lines (walkthrough S10: 42f9()) */
+#define LEAD_LINES_UNBINNED 12
+/* how often a scan with no calibration asks whether it scans yet */
+#define SEEK_POLL_MS 100
 /* 6 bytes per pixel: 16-bit R, G, B */
 #define BYTES_PER_PIXEL 6
 
@@ -222,12 +229,10 @@ static void send_end(const char* name, const uint8_t* end,
 }
 
 /* One flood (sc_read_flood) of total lines into sink, told to report
- * (NULL: none); first_line_timeout_ms as sc_flood's. Returns the clean
- * in-order prefix it kept. */
+ * (NULL: none). Returns the clean in-order prefix it kept. */
 static int64_t read_lines(int64_t total, uint16_t block_length,
                           sc_line_sink* sink, sc_flood_report* report,
-                          bool hooks_on, uint32_t first_line_timeout_ms,
-                          const sc_scan_request* request,
+                          bool hooks_on, const sc_scan_request* request,
                           const sc_scan_sinks* sinks,
                           sc_message_function* message) {
   sc_flood flood;
@@ -240,8 +245,80 @@ static int64_t read_lines(int64_t total, uint16_t block_length,
   flood.hooks_on = hooks_on;
   flood.abort = request->abort;
   flood.message = message;
-  flood.first_line_timeout_ms = first_line_timeout_ms;
   return sc_read_flood(total, block_length, &flood);
+}
+
+/* sc_line_sink for the lead lines: dropped */
+static int32_t drop_line(void* context, const uint8_t* line, uint32_t length) {
+  (void)context;
+  (void)line;
+  (void)length;
+  return 0;
+}
+
+int64_t sc_run_lead_lines(uint8_t bin) {
+  if(bin == 0) return 0;
+  return 2 * (LEAD_LINES_UNBINNED / bin);
+}
+
+/* Polls the scanner's state until it scans (S36), for up to
+ * SC_RUN_SEEK_TIMEOUT_MS. 0, or -1 (timed out, interrupted). */
+static int32_t wait_scanning(const sc_scan_request* request,
+                             sc_message_function* message) {
+  uint32_t start_ms = io_now_ms();
+  int32_t last = SC_LIVE_STATE_UNKNOWN - 1;
+  for(;;) {
+    if(*request->abort) {
+      sc_say(message, SC_MESSAGE_OUT, "\ninterrupted\n");
+      return -1;
+    }
+    int32_t state = sc_live_read_scan_state();
+    if(state != last) {
+      sc_say(message, SC_MESSAGE_OUT, "  ... state %" PRId32 " (%lu ms)\n",
+             state, (unsigned long)(io_now_ms() - start_ms));
+    }
+    last = state;
+    if(state == SC_LIVE_STATE_SCANNING) return 0;
+    if(io_now_ms() - start_ms > SC_RUN_SEEK_TIMEOUT_MS) {
+      sc_say(message, SC_MESSAGE_OUT,
+             "the scanner did not start scanning in %u ms (state %" PRId32
+             ")\n",
+             (unsigned)SC_RUN_SEEK_TIMEOUT_MS, state);
+      return -1;
+    }
+    io_sleep_ms(SEEK_POLL_MS);
+  }
+}
+
+/* The rest of a scan that reuses an earlier one's calibration (sc_run.h,
+ * is_calibration_reused): no hold or calibration lines; once it scans,
+ * lead lead lines dropped, then the image. 0, or -1 (the caller sends
+ * the end descriptor). */
+static int32_t run_reusing_calibration(int64_t lead,
+                                       const sc_scan_request* request,
+                                       const sc_scan_sinks* sinks,
+                                       sc_scan_result* result,
+                                       sc_message_function* message) {
+  uint16_t block_length = result->block_length;
+  sc_say(message, SC_MESSAGE_OUT,
+         "calibration reused: no hold, no calibration lines\n");
+  if(sinks->calibration_done(sinks->context) != 0) return -1;
+  if(wait_scanning(request, message) != 0) return -1;
+  int64_t wanted = result->wanted_lines;
+  if(sinks->image_begin(sinks->context, wanted, block_length) != 0) {
+    return -1;
+  }
+  sc_say(message, SC_MESSAGE_OUT, "dropping %" PRId64 " lead lines\n", lead);
+  result->kept_lines = 0;
+  if(read_lines(lead, block_length, drop_line, NULL, false, request, sinks,
+                message) == lead) {
+    result->kept_lines =
+      read_lines(wanted, block_length, sinks->image_line, sinks->report,
+                 request->image_hooks_on, request, sinks, message);
+  }
+  result->image_read = true;
+  sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
+  return 0;
 }
 
 /* The 250 calibration lines: 200, the carriage move, 50. Calls
@@ -257,7 +334,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 200 lines\n");
   int64_t got =
     read_lines(FIRST_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               sinks->calibration_report, false, 0, request, sinks, message);
+               sinks->calibration_report, false, request, sinks, message);
   if(got < FIRST_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
            "calibration got %" PRId64 "/200 lines; stopping\n", got);
@@ -274,7 +351,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 50 lines\n");
   got =
     read_lines(SECOND_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               sinks->calibration_report, false, 0, request, sinks, message);
+               sinks->calibration_report, false, request, sinks, message);
   sinks->calibration_end(sinks->context);
   if(got < SECOND_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
@@ -294,23 +371,6 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
                                     sc_scan_result* result,
                                     sc_message_function* message) {
   uint16_t block_length = result->block_length;
-  if(request->is_calibration_reused) {
-    /* no calibration: the scanner is busy the whole scan, so no settle
-     * or start line shows; the flood waits out the seek itself */
-    sc_say(message, SC_MESSAGE_OUT,
-           "calibration reused: no hold, no calibration lines\n");
-    if(sinks->calibration_done(sinks->context) != 0) return -1;
-    int64_t wanted = result->wanted_lines;
-    if(sinks->image_begin(sinks->context, wanted, block_length) != 0) {
-      return -1;
-    }
-    result->kept_lines = read_lines(
-      wanted, block_length, sinks->image_line, sinks->report,
-      request->image_hooks_on, SC_RUN_SEEK_TIMEOUT_MS, request, sinks, message);
-    result->image_read = true;
-    sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
-    return 0;
-  }
   if(sc_wait_settled(SETTLE_TIMEOUT_MS, message) != 0) {
     sc_say(message, SC_MESSAGE_OUT, "device never settled; stopping\n");
     return -1;
@@ -338,7 +398,7 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
   if(sinks->image_begin(sinks->context, wanted, block_length) != 0) return -1;
   result->kept_lines =
     read_lines(wanted, block_length, sinks->image_line, sinks->report,
-               request->image_hooks_on, 0, request, sinks, message);
+               request->image_hooks_on, request, sinks, message);
   result->image_read = true;
   sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
   return 0;
@@ -422,7 +482,11 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
 
   uint32_t start_ms = io_now_ms();
   int32_t ran =
-    run_after_descriptor(start_ms, hold_ms, request, sinks, result, message);
+    request->is_calibration_reused
+      ? run_reusing_calibration(sc_run_lead_lines(descriptor[BIN_OFFSET]),
+                                request, sinks, result, message)
+      : run_after_descriptor(start_ms, hold_ms, request, sinks, result,
+                             message);
   send_end(request->name, end, message);
   if(ran != 0) return -1;
   if(result->kept_lines != wanted) return -1;

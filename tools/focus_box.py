@@ -631,6 +631,76 @@ def cmd_repeat(box, a, out):
                  else "none: %s" % rec["none"], rec["crops"], rec["secs"]))
 
 
+def register(ref, img):
+    """(lines, pixels, z): img[y, x] == ref[y + lines, x + pixels], by
+    phase correlation (fm_driver's); z the peak in standard deviations"""
+    np = focus_score.np
+    h, w = min(ref.shape[0], img.shape[0]), min(ref.shape[1], img.shape[1])
+    a, b = ref[:h, :w] - ref[:h, :w].mean(), img[:h, :w] - img[:h, :w].mean()
+    win = np.outer(np.hanning(h), np.hanning(w))
+    f = np.fft.fft2(a * win) * np.conj(np.fft.fft2(b * win))
+    f /= np.abs(f) + 1e-12
+    c = np.fft.ifft2(f).real
+    i, j = np.unravel_index(c.argmax(), c.shape)
+    i = i - h if i > h // 2 else i
+    j = j - w if j > w // 2 else j
+    return int(i), int(j), float((c.max() - c.mean()) / (c.std() + 1e-12))
+
+
+def cmd_caltest(box, a, out):
+    """calibration reuse on the scanner (spec 2026-11-25 Part B): one
+    focus task, crop 1 calibrated at c, then reused crops at c, c + step
+    and c again: each crop's time, score (crop 1's calibration) and its
+    registration against crop 1"""
+    job = (out / "strip.job").read_text()
+    f = {fr[0]: fr for fr in frames_of(job)}[a.frame]
+    b = a.bin
+    dof = dof95(a.ppi, b)
+    step = max(500, round(dof / 2 / 50) * 50)
+    y = textured_band(out, f)
+    h = (64 + 12 // b + 2) * 25.4 / a.ppi
+    x0 = max(0.811, f[3] + 0.5)
+    x1 = min(31.99, f[3] + f[5] - 0.5)
+    band = {"x": round(x0 * 1000), "y": round((y - h / 2) * 1000),
+            "w": round((x1 - x0) * 1000), "h": round(h * 1000)}
+    c = a.centre if a.centre is not None else 0
+    plan = [c, c, c + step, c]
+    times = []
+    name = "cal%d_f%02d_%s" % (a.ppi, a.frame, STAMP)
+
+    def decide(crops):
+        times.append(time.time())
+        if len(crops) < len(plan):
+            return {"sweep": [plan[len(crops)]]}
+        return {"offset": c}
+    task = {"strip": a.strip, "kind": "focus", "name": name,
+            "window": dict(band, ppi=a.ppi, bin=b),
+            "focus": {"sweep": [plan[0]], "crop": band}, "then": "home"}
+    say("frame %d band %.2f h %.2f mm; crops at %s" % (a.frame, y, h, plan))
+    t0 = time.time()
+    t, crops = run(box, task, out, decide)
+    say("state %s" % t["state"])
+    ends = [t0] + times
+    np = focus_score.np
+    first, _, _ = focus_score.load(crops[0][1])
+    rows = []
+    for k, (o, p) in enumerate(crops):
+        meta = focus_score.read_meta(p)
+        scores, _ = engine_search(a.ppi, b, c, 0, 0, [(o, p)])
+        g, _, _ = focus_score.load(p)
+        dy, dx, z = register(first, g)
+        rows.append({"crop": k + 1, "offset": o, "secs": round(ends[k + 1] - ends[k], 1),
+                     "cal_bytes": Path(str(p) + ".cal").stat().st_size,
+                     "lines": int(meta.get("kept") or 0), "score": scores[0],
+                     "shift": [dy, dx], "z": round(z, 1),
+                     "mean_t": round(float(g.mean()), 4)})
+        say("crop %d at %+d: %.1f s, score %.4f, shift %s (z %.1f), mean T %.4f" %
+            (k + 1, o, rows[-1]["secs"], scores[0], [dy, dx], z, g.mean()))
+    with open(out / ("caltest-%d.jsonl" % a.ppi), "a") as fh:
+        fh.write(json.dumps({"frame": a.frame, "band": band, "plan": plan,
+                             "rows": rows, "time": time.time()}) + "\n")
+
+
 def cmd_repeat_report(a, out):
     for log in sorted(out.glob("repeat-*.jsonl")):
         recs = [json.loads(l) for l in open(log)]
@@ -706,6 +776,12 @@ def main(argv):
                     help="steps added to the prior on odd rounds")
     rr = sub.add_parser("repeat-report")
     rr.add_argument("strip")
+    ct = sub.add_parser("caltest")
+    ct.add_argument("strip")
+    ct.add_argument("--ppi", type=int, required=True)
+    ct.add_argument("--bin", type=int, default=1)
+    ct.add_argument("--frame", type=int, required=True)
+    ct.add_argument("--centre", type=int)
     a = ap.parse_args(argv)
     out = Path(a.out) / a.strip
     out.mkdir(parents=True, exist_ok=True)
@@ -719,6 +795,8 @@ def main(argv):
         cmd_preview(box, a, out)
     elif a.cmd == "repeat":
         cmd_repeat(box, a, out)
+    elif a.cmd == "caltest":
+        cmd_caltest(box, a, out)
     else:
         cmd_gate1(box, a, out)
 
