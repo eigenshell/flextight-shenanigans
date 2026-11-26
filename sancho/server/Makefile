@@ -11,7 +11,7 @@ include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
 SRC = ftwebd.c http.c task.c body.c outputs.c scanner.c control.c focusmap.c \
-	tls.c ws.c caps.c data_socket.c strip_holder.c
+	tls.c ws.c caps.c data_socket.c strip_holder.c microcode.c
 # TLS for ftwebd's own https (tls.c): mbedTLS 3.6 (Debian trixie, the
 # pico-sdk) or 4.x (tls.c guards the RNG). Another install:
 # PKG_CONFIG_PATH=/usr/lib/mbedtls3/pkgconfig make ...
@@ -31,11 +31,22 @@ all: ftwebd
 ftwebd: $(DEPS) $(FTIO_POSIX)
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ $(SRC) $(FTIO_POSIX) $(LIBS)
 
+# the Wi-Fi setup portal (Part A, the Pico's): in ftwebd_fake only, on
+# a scripted radio and a flash file; the setup core is portable C from
+# sancho/ (SANCHO_SETUP_UNITS), its page made there (sc_portal.h)
+include $(SANCHO)/sources.mk
+PORTAL_PAGE = $(SANCHO)/portal/sc_portal_page.c
+SETUP_FAKE = setup_fake.c flash_file.c \
+	$(addprefix $(SANCHO)/,$(SANCHO_SETUP_UNITS)) $(PORTAL_PAGE)
+
 # -DFTWEBD_FAKE: the tests' hook (FTWEBD_FAKE_AUTO_ACK=1: each data
 # record freed as it is pushed), never in ftwebd
-ftwebd_fake: $(DEPS) $(FTIO_FAKE)
+ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE)
 	$(CC) $(CFLAGS) -DFTWEBD_FAKE $(TLS_CFLAGS) $(INC) -o $@ $(SRC) \
-		$(FTIO_FAKE) $(LIBS)
+		$(SETUP_FAKE) $(FTIO_FAKE) $(LIBS)
+
+$(PORTAL_PAGE): FORCE
+	$(MAKE) -C $(SANCHO) portal/sc_portal_page.c
 
 # the JSON reader and writer (body.c) on their own
 test/test_body: test/test_body.c body.c body.h $(LIBSANCHO) $(LIBFT)/libft.a

@@ -102,8 +102,10 @@ Run as root: the scanner's sg node is root-only (`/dev/sg1` root:root
 read once at start) is optional (without it the built-in curve, and
 `/api/focus.txt` answers 404). After a power-up ftwebd uploads the
 scanner's microcode by itself (at start, or before the next scan when
-the scanner comes back later): `MICROCOD.3XX` from `--microcode`, else
-beside ftwebd, else the current directory.
+the scanner comes back later): the image the page handed over (stored
+in `--state-dir`, default `/var/lib/ftwebd`, as `MICROCOD.3XX`), else
+`MICROCOD.3XX` from `--microcode`, else beside ftwebd, else the current
+directory.
 Stop: `pkill -x ftwebd` (SIGTERM: the running scan is aborted, the
 scanner parked), then the `setsid` line again. Don't rebuild during a
 scan: the link means the next start runs the new binary.
@@ -249,6 +251,8 @@ token). `POST /api/strips` takes a form body
 | | |
 |---|---|
 | `GET /`, `/index.html`, `/<file>` | *viewer*; the page's files (from `--www`; ETag, 304 while unchanged) |
+| `GET /setup/microcode` | *viewer*; `{"scanner":"loader\|microcode\|none","stored":null\|{"sha256","version","models"},"state":"idle\|uploading\|failed","error":null\|".."}` (scanner: what answered at the last open; state: the last upload of an image) |
+| `POST /setup/microcode` | the MICROCOD.3XX's bytes (`application/octet-stream`): 400 `{"error":"size","size":N}` unless 65536 bytes; 422 `{"error":"unknown","sha256":".."}` unless on libft's known list (`libft/core/ft_microcode.c`); 409 during a job or an upload; else stored in `--state-dir` (tmp, fsync, rename) and 202 `{"stored":{..},"uploading":bool}`: a scanner not running its microcode gets it on a thread of its own (poll `GET` until `scanner` is `microcode`); a running one is sent nothing |
 | `GET /api/status` | *viewer*; `{"version"}` |
 | `GET /api/scans` | *viewer*; recent scans: `[]` (to come) |
 | `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |

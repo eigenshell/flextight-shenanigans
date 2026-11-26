@@ -292,6 +292,11 @@ const ops = {
   dngAbort: handle => (ok(X.ftw_dng_abort(w, handle)), null),
   jpegEnd: handle => (ok(X.ftw_jpeg_end(w, handle)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
   jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
+  // the picked MICROCOD.3XX (bytes) checked as Sancho checks it ->
+  // {result: ok|size|unknown, size, sha256, entry: {sha256, version,
+  // models} | null}
+  microcodeCheck: image =>
+    withPut([image], p => (ok(X.ftw_microcode_check(w, p, image.length)), JSON.parse(text()))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

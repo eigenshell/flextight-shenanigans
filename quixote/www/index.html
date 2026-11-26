@@ -45,7 +45,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <main id="settings" hidden><section><h2><em>S</em>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section></main>
 <main id="rv"></main></div>
 <script src="stream.js" defer></script><script src="review.js" defer></script>
-<script src="output.js" defer></script>
+<script src="output.js" defer></script><script src="microcode.js" defer></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
@@ -109,11 +109,12 @@ $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Erro
  cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
  catch(e){st(e.message,1)}finally{outGate()}};
 // screens by the hash: "" landing, #settings, #s=<strip> its review
-async function route(){await PR;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
+// (microcode.js: its step, while up, is the only screen)
+async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||"scan";
  // the rail (Review: the last strip)
  const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h?2:0)&&"page"));
  if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
-(async()=>{await PR;await claim(0);watchQ();route()})();
+(async()=>{await PR;await claim(0);watchQ();await mcGate();route()})();
 </script></body></html>
