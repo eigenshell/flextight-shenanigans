@@ -68,7 +68,51 @@ $(TESTS): test/%: test/%.c $(FAKE) libsancho.a $(SCANNER_A) \
 		$(LIBFT)/test/ftest.h
 	$(CC) $(CFLAGS) $(TEST_INC) -o $@ $< $(FAKE) $(TEST_LIBS)
 
-test: $(TESTS)
+include sources.mk
+
+# the Wi-Fi setup core (SANCHO_SETUP_UNITS, setup spec Part A), on its
+# own: no libsancho, no ftio; a RAM flash (test/flash_ram.h) and a
+# scripted radio. Its page, portal/setup.html, as C bytes (sc_portal.h;
+# the Pico's CMake runs the same command), never kept in git.
+PORTAL_PAGE = portal/sc_portal_page.c
+SETUP_TESTS = test/test_record test/test_config test/test_setup
+SETUP_HEADERS = sc_flash.h sc_record.h sc_config.h sc_setup.h sc_portal.h \
+	test/flash_ram.h $(LIBFT)/test/ftest.h
+
+$(PORTAL_PAGE): portal/setup.html portal/embed.py
+	python3 portal/embed.py portal/setup.html $@
+
+$(SETUP_TESTS): test/%: test/%.c $(SANCHO_SETUP_UNITS) $(SETUP_HEADERS) \
+		$(PORTAL_PAGE)
+	$(CC) $(CFLAGS) -I. -I$(LIBFT) -o $@ $< $(SANCHO_SETUP_UNITS) $(PORTAL_PAGE)
+
+# the microcode step (SANCHO_MICROCODE_UNITS, setup spec Part C) on the
+# same RAM flash, with libft's check; its page, portal/microcode.html, as
+# C bytes (sc_microcode_page.h) by the same script
+MICROCODE_PAGE = portal/sc_microcode_page.c
+MICROCODE_LIBFT = $(LIBFT)/core/ft_sha256.c $(LIBFT)/core/ft_microcode.c
+MICROCODE_HEADERS = sc_flash.h sc_record.h sc_setup.h sc_microcode.h \
+	sc_microcode_store.h sc_microcode_page.h test/flash_ram.h \
+	$(LIBFT)/core/ft_microcode.h $(LIBFT)/core/ft_sha256.h \
+	$(LIBFT)/test/ftest.h
+
+$(MICROCODE_PAGE): portal/microcode.html portal/embed.py
+	python3 portal/embed.py portal/microcode.html $@ sc_microcode_page \
+		sc_microcode_page.h
+
+test/test_microcode: test/test_microcode.c $(SANCHO_MICROCODE_UNITS) \
+		sc_record.c $(MICROCODE_LIBFT) $(MICROCODE_HEADERS) $(MICROCODE_PAGE)
+	$(CC) $(CFLAGS) -I. -I$(LIBFT) -I$(LIBFT)/core -o $@ $< \
+		$(SANCHO_MICROCODE_UNITS) sc_record.c $(MICROCODE_LIBFT) \
+		$(MICROCODE_PAGE)
+
+test-setup: $(SETUP_TESTS) test/test_microcode
+	./test/test_record
+	./test/test_config
+	./test/test_setup
+	./test/test_microcode
+
+test: $(TESTS) test-setup
 	./test/test_ledger
 	./test/test_session
 	./test/test_queue
@@ -85,10 +129,11 @@ test: $(TESTS)
 	rm -f $(WINDOW_LOG)
 
 clean:
-	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG)
+	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
+		$(SETUP_TESTS) $(PORTAL_PAGE) test/test_microcode $(MICROCODE_PAGE)
 
 FORCE:
-.PHONY: all check-core test clean FORCE
+.PHONY: all check-core test test-setup clean FORCE
 
 # the header dependencies -MMD wrote (none before the first build)
 -include $(OBJ:.o=.d)

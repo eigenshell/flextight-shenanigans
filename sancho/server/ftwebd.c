@@ -11,10 +11,14 @@
  *   ftwebd [--port 8080] [--strips strips] [--www www]
  *          [--microcode file] [--session-alive-ms 30000]
  *          [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]
+ *          [--state-dir /var/lib/ftwebd]
  *
- * --microcode: the MICROCOD.3XX uploaded when the scanner answers as its
- * loader (after a power-up); without it ftwebd looks beside itself,
- * then in the current directory. --session-alive-ms: how long a
+ * --state-dir: Sancho's device state, made when missing: the microcode
+ * image a page handed over (microcode.h; ftwebd_fake's default: state in
+ * the current directory). When the scanner answers as its loader (after
+ * a power-up) that image is uploaded; without one, --microcode's
+ * MICROCOD.3XX, else one beside ftwebd, then in the current
+ * directory. --session-alive-ms: how long a
  * controller with no event stream and no request stays alive (tests
  * shorten it). --socket-ping-ms: how often the data socket pings (dead
  * after twice that without a frame; tests shorten it). Run it from its
@@ -23,7 +27,11 @@
  * --port (tls.h: the key and self-signed certificate made in --tls-dir;
  * plain http there is answered with a 301 to https); --no-tls: plain
  * http only, as before. ftwebd_fake is plain unless
- * given --tls (the tests speak http).
+ * given --tls (the tests speak http). ftwebd_fake also serves the
+ * Wi-Fi setup portal (setup_fake.h: /setup, /setup/scan, /setup/join,
+ * /setup/status, /setup/done) on a scripted radio, its data partition
+ * in --setup-flash FILE (default: a temporary file); ftwebd never does
+ * (the portal is the Pico's).
  *
  * The routes: sancho/server/README.md (API).
  *
@@ -69,6 +77,7 @@
 #include "http.h"
 #include "io_host.h"
 #include "io_scsi.h"
+#include "microcode.h"
 #include "outputs.h"
 #include "sc_focusmap.h"
 #include "sc_ledger.h"
@@ -78,6 +87,9 @@
 #include "task.h"
 #include "tls.h"
 #include "ws.h"
+#ifdef FTWEBD_FAKE
+#include "setup_fake.h"
+#endif
 
 /* the lamp every queue scan uses (ft's jobs) */
 #define QUEUE_LAMP 255
@@ -92,6 +104,13 @@
 #define PUMP_WAIT_MS 1000
 
 static const char *g_strips = "strips", *g_www = "www";
+/* --state-dir: the device state (the stored microcode). The fake keeps
+ * it in its run folder: the tests run it in a fresh one each. */
+#ifdef FTWEBD_FAKE
+static const char* g_state_dir = "state";
+#else
+static const char* g_state_dir = "/var/lib/ftwebd";
+#endif
 static ft_lens g_lens;
 static pthread_mutex_t g_put_mu = PTHREAD_MUTEX_INITIALIZER;
 static sc_ledger g_ledger;
@@ -891,6 +910,32 @@ static void route_tasks(http_conn* s, http_req* r, int n, char** seg, int get,
     http_error(s, 404, "not found");
 }
 
+/* /setup/microcode: GET a viewer's, POST the controller's, refused
+ * during a job (microcode.h) */
+static void route_microcode(http_req* r, int get, int post) {
+  http_conn* s = r->s;
+  control_check check = control_touch(r->token);
+  if(get) {
+    microcode_get(s);
+    return;
+  }
+  if(post == false) {
+    http_error(s, 405, "GET or POST only");
+    return;
+  }
+  switch(check) {
+    case CONTROL_OK:
+      break;
+    case CONTROL_NO_TOKEN:
+      http_error(s, 401, "no token: claim the session first");
+      return;
+    case CONTROL_WRONG_TOKEN:
+      http_error(s, 403, "not the controller");
+      return;
+  }
+  microcode_post(s, r->body, r->nbody, sc_queue_has_job(&g_queue));
+}
+
 static void route(http_req* r) {
   http_conn* s = r->s;
   char copy[512], *seg[8], p[600];
@@ -900,6 +945,10 @@ static void route(http_req* r) {
   int put = strcmp(r->method, "PUT") == 0;
   int del = strcmp(r->method, "DELETE") == 0;
 
+#ifdef FTWEBD_FAKE
+  /* the Wi-Fi setup portal: the fake's only (setup_fake.h) */
+  if(setup_fake_route(r)) return;
+#endif
   if(n < 0) {
     http_error(s, 404, "not found");
     return;
@@ -910,6 +959,12 @@ static void route(http_req* r) {
       http_static(s, p, r->if_none_match);
     else
       http_error(s, 405, "GET only");
+    return;
+  }
+  if(n == 2 &&
+     strcmp(seg[0], "setup") == 0 &&
+     strcmp(seg[1], "microcode") == 0) {
+    route_microcode(r, get, post);
     return;
   }
   if(n < 2 || strcmp(seg[0], "api") != 0) {
@@ -1045,6 +1100,7 @@ static void usage(void) {
           "              [--microcode file]"
           " [--session-alive-ms 30000]\n"
           "              [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]\n"
+          "              [--state-dir /var/lib/ftwebd]\n"
           "       ftwebd --version\n");
 }
 
@@ -1157,6 +1213,9 @@ int main(int argc, char** argv) {
   int i, port = 8080, one = 1;
   long alive_ms = SC_SESSION_ALIVE_MS;
   long ping_ms = DATA_SOCKET_PING_MS;
+#ifdef FTWEBD_FAKE
+  const char* setup_flash = NULL;
+#endif
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
     printf("ftwebd %s\n", FT_VERSION);
@@ -1192,6 +1251,12 @@ int main(int argc, char** argv) {
       tls_dir = argv[++i];
     else if(strcmp(argv[i], "--socket-ping-ms") == 0)
       ping_ms = atol(argv[++i]);
+    else if(strcmp(argv[i], "--state-dir") == 0)
+      g_state_dir = argv[++i];
+#ifdef FTWEBD_FAKE
+    else if(strcmp(argv[i], "--setup-flash") == 0)
+      setup_flash = argv[++i];
+#endif
     else {
       usage();
       return 2;
@@ -1218,6 +1283,12 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot create %s\n", g_strips);
     return 1;
   }
+#ifdef FTWEBD_FAKE
+  if(setup_fake_init(setup_flash) != 0) {
+    fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
+    return 1;
+  }
+#endif
   if(g_is_tls && (make_dir(tls_dir) != 0 || tls_init(tls_dir) != 0)) {
     fprintf(stderr, "ftwebd: no https (--no-tls for plain http)\n");
     return 1;
@@ -1256,6 +1327,12 @@ int main(int argc, char** argv) {
   if(outputs_load_ledger(&g_ledger, &ledger_lines) != 0) return 1;
   printf("ledger.txt: %" PRIu32 " lines\n", ledger_lines);
   if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return 1;
+  /* before the scanner opens: a loader gets the stored image */
+  if(make_dir(g_state_dir) != 0) {
+    fprintf(stderr, "ftwebd: cannot create %s (--state-dir)\n", g_state_dir);
+    return 1;
+  }
+  if(microcode_init(g_state_dir, scanner_bring_up) != 0) return 1;
 
   scanner_config scanner;
   scanner.microcode = microcode;

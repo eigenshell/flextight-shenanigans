@@ -26,6 +26,7 @@
 #include "ft_icc.h"
 #include "ft_job.h"
 #include "ft_jpeg.h"
+#include "ft_microcode.h"
 #include "ft_output.h"
 #include "ft_paper.h"
 #include "ft_plan.h"
@@ -3289,4 +3290,26 @@ int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
   }
   w->nout = FT_COMPANDING_CHANNELS * 2;
   return 0;
+}
+
+/* ------------------------------------------------------------ microcode */
+
+int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n) {
+  static const char* RESULTS[] = {"ok", "size", "unknown"};
+  ft_microcode_match match =
+    ft_check_microcode(image, n, ft_microcode_known, ft_microcode_known_count);
+  out_reset(w);
+  int rc = outf(w,
+                "{\"result\":\"%s\",\"size\":%lu,\"sha256\":\"%s\","
+                "\"entry\":",
+                RESULTS[match.result], (unsigned long)n, match.sha256);
+  if(rc == 0 && match.entry == NULL) rc = outf(w, "null");
+  if(rc == 0 && match.entry != NULL) {
+    rc = outf(w, "{\"sha256\":\"%s\",\"version\":", match.entry->sha256);
+    rc = rc ? rc : out_str(w, match.entry->version);
+    rc = rc ? rc : outf(w, ",\"models\":");
+    rc = rc ? rc : out_str(w, match.entry->models);
+    rc = rc ? rc : outf(w, "}");
+  }
+  return rc ? rc : outf(w, "}");
 }

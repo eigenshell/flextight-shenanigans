@@ -101,7 +101,13 @@ sancho/libsancho.a
 sancho/core.syms
 sancho/test/test_*
 !sancho/test/test_*.c
+sancho/pico/test/test_*
+!sancho/pico/test/test_*.c
 sancho/test/window.log
+# the setup portal's page as C bytes (sancho/portal/embed.py)
+sancho/portal/sc_portal_page.c
+# the station's microcode page as C bytes (the same script)
+sancho/portal/sc_microcode_page.c
 ftio/test/test_sgio
 
 # ftwebd strips dir and stray logs at the repo root

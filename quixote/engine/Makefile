@@ -54,7 +54,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
 	ftw_focusmap_offset ftw_focusmap_check \
 	ftw_focus_calibration ftw_check_decide \
-	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join
+	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
+	ftw_microcode_check
 
 wasm: ftweb.wasm ftdev.wasm
 

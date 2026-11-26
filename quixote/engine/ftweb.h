@@ -379,4 +379,12 @@ int ftw_decode_table(ftw* w, const char* encoding);
 int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
                      int samples_per_line);
 
+/* The microcode step (setup spec Part C): the MICROCOD.3XX the user
+ * picked (image, n bytes) checked as Sancho checks it (ft_check_microcode
+ * on libft's known list) -> out: {"result":"ok"|"size"|"unknown",
+ * "size":n,"sha256":"<hex>","entry":null|{"sha256","version","models"}}
+ * (entry: the known file it is, for "ok" only). 0; the page refuses a
+ * file that is not "ok" and never sends it. */
+int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n);
+
 #endif
