@@ -588,8 +588,11 @@ def cmd_repeat(box, a, out):
             y = bands[n]
             x0 = max(0.811, f[3] + 0.5)
             x1 = min(31.99, f[3] + f[5] - 0.5)
-            band = {"x": round(x0 * 1000), "y": round((y - 0.5) * 1000),
-                    "w": round((x1 - x0) * 1000), "h": 1000}
+            # the engine's band (focus_band_mm): as many lines as the
+            # score needs, at most 1 mm
+            h = min(1.0, (64 + 12 // b + 2) * 25.4 / a.ppi)
+            band = {"x": round(x0 * 1000), "y": round((y - h / 2) * 1000),
+                    "w": round((x1 - x0) * 1000), "h": round(h * 1000)}
             prior = base + (a.jitter if rnd % 2 else 0)
             width = sorted(widths)[len(widths) // 2] if widths else 0
             typical = sorted(tops)[len(tops) // 2] if tops else 0
