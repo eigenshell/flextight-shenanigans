@@ -76,11 +76,6 @@ so Sancho itself only handles numbers and bytes.
 type name". `float` (32-bit) and `double` (64-bit) are the same size on
 every platform we target. On the RP2350, `float` is the fast one.
 
-### Operating-system types stay in ftio
-`BYTE`, `WORD`, `DWORD`, `HANDLE` come from Windows. Only ftio's Windows
-files (`ftio/io_*_win.c`) use them; everything above, ftio's headers too,
-uses the `uintN_t` types.
-
 
 ## 3. Layout
 

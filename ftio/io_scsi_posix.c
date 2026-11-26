@@ -30,8 +30,7 @@
  * command; with SA_RESTART the ioctl then runs again (the CDB goes out a
  * second time), without it the result is lost. So the commands that
  * catch Ctrl+C block SIGINT and SIGTERM in every thread and one thread
- * takes them with sigwait() (io_catch_ctrl_c, io_host_posix.c), as the
- * console handler runs on a thread of its own on Windows.
+ * takes them with sigwait() (io_catch_ctrl_c, io_host_posix.c).
  */
 #define _POSIX_C_SOURCE 200809L
 #include <dirent.h>

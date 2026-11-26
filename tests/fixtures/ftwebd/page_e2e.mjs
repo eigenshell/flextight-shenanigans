@@ -42,26 +42,18 @@
 //   and on again.
 // landing: out.outrows: the Output rows (no scan); out.look: see look
 //   below.
-// holderunknown: Holder "auto", the fake holder's barcode 7706 (FlexColor
-//   36x24x5, not one of ours): strip.scan stays "auto", frame 1
-//   confirmed: planning blocked, the note said, no window posted.
 // mapok / mapsweep / mapanyway: the map seeded for frame 1's window
 //   (its holder + bucket's offset at 0, conf 3), the peek switch on,
 //   frame 1 alone confirmed: the peek (3 crops around 0); in spec
 //   (mapok), out of spec then "Sweep and update" (mapsweep) or "Scan
 //   anyway" (mapanyway).
-// mapsweep2 / mapsweepn: mapsweep with the offset at 2 steps / at -350
-//   (off the sweep's 0-centred grid).
-// mapedge: mapsweep whose sweep finds no peak: the window ends unscanned.
-// mapnear: mapok with the offset stored at the bucket 50 above only (the
-//   nearest): the check around it, its peak stored at the window's own.
 // peekoff: nothing in the map, the peek switch off (every other mode
 //   turns it on in scan()): frame 1's window at 0, no crops.
 // edge: nothing in the map, frame 1 alone: its sweep rises to the end
 //   of the reach: "focus calibration required", not scanned.
 // speed: frames 1 and 2 in one window, the rest skipped; worker calls
 //   counted by op while it is written and while the page is used
-//   (clicks, turn, picks, the strip bar, the lanes).
+//   (clicks, turn, picks, the strip bar).
 // edits: the free-form edits end to end (tests/test_page.py
 //   test_page_frames): a drawn frame, split and merge with both presets
 //   and the buttons, undo and redo before anything is scanned, the cap,
@@ -318,15 +310,14 @@ const FSA = (query = "granted", request = "granted", fail = "", reset = true) =>
 const WR_IDLE = "Promise.all([...wrFin.values()])";
 const fileB64 = (n) => ev('(async()=>{const b=window.__blobs[' + JSON.stringify(n) + '];if(!b)return null;const u=new Uint8Array(await b.arrayBuffer());let s="";for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)})()');
 // worker calls by op (and op:frame), sends and replies in order, and
-// streamFeed buffers moved by a transfer: counted in the page (each
+// streamFeed buffers moved by a transfer: counted in the page (the
 // worker's postMessage wrapped, its transfer list passed on)
 const COUNT = `window.__ops||(()=>{window.__ops={};window.__seq=[];const op={};
-for(const w of [W,typeof WS==="object"?WS:null].filter(Boolean)){
-const p=w.postMessage.bind(w),o=w.onmessage;
-w.postMessage=(m,t)=>{op[m.id]=m.op;const c=k=>__ops[k]=(__ops[k]||0)+1;c(m.op);
+const p=W.postMessage.bind(W),o=W.onmessage;
+W.postMessage=(m,t)=>{op[m.id]=m.op;const c=k=>__ops[k]=(__ops[k]||0)+1;c(m.op);
 if(m.a&&typeof m.a[0]==="number")c(m.op+":"+m.a[0]);__seq.push(">"+m.op);p(m,t||[]);
 if(m.op==="streamFeed"){c("feeds");if(m.a[0].byteLength===0)c("moved")}};
-w.onmessage=e=>{__seq.push("<"+op[e.data.id]);o(e)}}})()`;
+W.onmessage=e=>{__seq.push("<"+op[e.data.id]);o(e)}})()`;
 const OPS0 = '(Object.keys(__ops).forEach(k=>delete __ops[k]),__seq.length=0)';
 const OPS = '({...__ops})';
 // nothing in flight: no worker call, no render, no prefetch
@@ -375,10 +366,8 @@ async function scan(out) {
   // the windows scan at 525 ppi (the preview's, the optics' lowest; no
   // button offers it): the page's pipeline on a fifth of 1220's pixels
   await ev("pickRes(525)");
-  // the holder type (the focus map's key), remembered per browser;
-  // holderunknown lets the barcode say
-  const hv = R().mode === "holderunknown" ? "auto" : "24x217";
-  await ev('(()=>{const h=document.getElementById("holder");h.value="' + hv + '";h.dispatchEvent(new Event("change"))})()');
+  // the holder type (the focus map's key), remembered per browser
+  await ev('(()=>{const h=document.getElementById("holder");h.value="24x217";h.dispatchEvent(new Event("change"))})()');
   // the peek switch on (the modes that sweep a holder never measured);
   // the NOPEEK modes leave it off (the default)
   if (!NOPEEK.includes(R().mode)) await ev('ls("peek","1");document.getElementById("peek").checked=true');
@@ -998,13 +987,13 @@ async function speed(out) {
   await pick(1);
   // a click once pick has sent printGet for a frame the page holds: the
   // click wins over the read
-  await ev('pick(2);ft("name",2).then(()=>click(0,1))');
+  await ev('pick(2);ft("printText").then(()=>click(0,1))');
   await settle();
   out.pickHeld = await ev(f2Now);
   // resync: a click while printGet is in flight, a turn while rotation
   // is: both win over its answers
   await ev(OPS0);
-  await ev('resync(2,new Error("probe"));click(0,1);ft("name",2).then(()=>turn(90))');
+  await ev('resync(2,new Error("probe"));click(0,1);ft("printText").then(()=>turn(90))');
   await settle();
   out.resync = [await ev(f2Now), await ev(f2("2 2 0 0", 180))];
   out.resyncSeq = await ev('__seq.filter(s=>/^[<>](printGet|rotation|clicks|rotate)$/.test(s))');
@@ -1020,28 +1009,11 @@ async function speed(out) {
   await ev("reset();turn(90)");
   await settle();
   await pick(1);
-  // A1: in a lane, a quick call goes ahead of a queued heavy one
+  // A1: a quick call goes ahead of a queued heavy one
   await until(IDLE, "idle");
   await ev(OPS0);
   await ev('Promise.all([ft("stripPrint",800),ft("stripPrint",800),ft("previewPrint",3,200)])');
   out.jump = await ev("__seq.filter(x=>x[0]==='<')");
-  // a call to both lanes answers with the frames lane's (W): not held
-  // by a stripPrint running on the strip lane
-  await until(IDLE, "idle");
-  out.bothFast = await ev('(async()=>{let d=0;ft("stripPrint",1600).then(()=>d=1);' +
-    'await ft("clicks",1,kOf(1));return d})()');
-  await until(IDLE, "idle");
-  // the strip lane refuses a call the frames lane takes: the caller has
-  // W's answer, and W's strip.print is pushed to WS again
-  await ev('window.__wm=WS.postMessage;window.__wo=1;WS.postMessage=(m,t)=>' +
-    '__wm(__wo&&m.op==="clicks"?(__wo=0,{...m,op:"refused"}):m,t)');
-  out.bothRefused = await ev('ft("clicks",1,[1,0,0,0]).then(()=>"ok",e=>e.message)');
-  await until(IDLE, "lanes resynced", 30000);
-  out.bothSame = await ev('(async()=>{const a=await ft.on(W,"printText"),' +
-    'b=await ft.on(WS,"printText");return a===b})()');
-  await ev("WS.postMessage=__wm");
-  await ev('ft("clicks",1,kOf(1))');
-  await until(IDLE, "idle");
 }
 // edits: the free-form edits end to end (tests/test_page.py test_page_frames):
 // a drawn frame, split and merge with both presets and the buttons, undo and
@@ -1346,7 +1318,6 @@ async function frames2Mode(out) {
   out.redo = {
     k: await ev("kOf(" + made + ")"),
     w: await ev('ft("printGet",' + made + ').then(a=>Array.from(a))'),
-    ws: await ev('ft.on(WS,"printGet",' + made + ').then(a=>Array.from(a))'),
     shown: await ev(keysNow),
     file: await ev(fileText("strip.print")),
   };
@@ -1417,16 +1388,16 @@ async function frames2Mode(out) {
   out.doneAllowed = [await rst(), await ev("rescan.has(1)")];
 }
 const share1 = '[...tk.values()].find(j=>j.kind==="share")';
-async function mapCheck(out, button, cell = "0", ends = 0, near = 0) {
+async function mapCheck(out, button) {
   await ev("startMs=1e9");
   await previewEnd();
   // the seed: frame 1's window as the page plans it, its holder +
   // bucket's offset; the peek switch on
   out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",fmHolder);' +
     'const t=(await ft("tasks",cur))[0];' +
-    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+(t.bucket+' + near + ')+" offset "+(' + cell + ')+" 3 20261101\\n"});' +
+    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+t.bucket+" offset 0 3 20261101\\n"});' +
     'ls("peek","1");document.getElementById("peek").checked=true;' +
-    'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step,cell:(' + cell + ')}})()');
+    'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step}})()');
   await onlyFrame1();
   // a boolean: the task by value would carry its data (j.td's crops)
   await until("!!" + share1, "check posted", 30000);
@@ -1436,8 +1407,7 @@ async function mapCheck(out, button, cell = "0", ends = 0, near = 0) {
     out.asked = await ev('document.getElementById("fmq").textContent');
     await ev('document.getElementById("' + button + '").click()');
   }
-  await until((ends ? "" : "landed.includes(1) && ") +
-              '[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
+  await until('landed.includes(1) && [...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
               "window ended", 120000);
   out.more = await ev(share1 + ".more");
   out.checked = await ev("fmChecked");
@@ -1466,12 +1436,6 @@ async function mapok(out) {
 }
 const mapsweep = (out) => mapCheck(out, "fms");
 const mapanyway = (out) => mapCheck(out, "fma");
-const mapsweep2 = (out) => mapCheck(out, "fms", "2*t.step");
-const mapsweepn = (out) => mapCheck(out, "fms", "-350");
-const mapedge = (out) => mapCheck(out, "fms", "0", 1);
-// the offset stored 50 above the window's bucket only (its nearest): the
-// check around it
-const mapnear = (out) => mapCheck(out, null, "0", 0, 50);
 // nothing in the map, the peek switch off: frame 1's window at the
 // built-in curve (0), no crops
 async function peekoff(out) {
@@ -1529,17 +1493,6 @@ async function look(out) {
   await lookAt(out, "review");
   await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }, R().sid);
   out.reduced = await ev('getComputedStyle(document.getElementById("pb")).animationName');
-}
-
-async function holderunknown(out) {
-  await previewEnd();
-  out.scanFile = await ev(fileText("strip.scan"));
-  out.fmHolder = await ev("fmHolder");
-  await onlyFrame1();
-  await until('/pick the holder/.test(document.getElementById("rst").textContent)', "planning blocked", 30000);
-  out.said = await ev('document.getElementById("rst").textContent');
-  out.shares = await ev('[...tk.values()].filter(j=>j.kind==="share").length');
-  out.tasks = await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind!=="preview").length)');
 }
 
 // card C's folder: frame 1's files (<strip>/01.dng, 01.jpg, 01.jpg.txt)
@@ -1631,13 +1584,13 @@ async function outrows(out) {
                 sheet: await ev('typeof canShareFiles + "/" + typeof sheetCache') };
 }
 
-// qsswitch: frame 1's dngBegin held on WS; another strip opened while
+// qsswitch: frame 1's dngBegin held; another strip opened while
 // it waits; then released: nothing left in the folder; back on the
 // strip, frame 1 opens on the engine again (its slot was let go)
 async function qsswitch(out) {
   await previewEnd();
-  await ev(`(()=>{const pm=WS.postMessage.bind(WS);window.__jb=null;window.__held=0;
-    WS.postMessage=(m,t)=>{if(m&&m.op==="dngBegin"&&!window.__jb){window.__jb=m.a;window.__held=1;
+  await ev(`(()=>{const pm=W.postMessage.bind(W);window.__jb=null;window.__held=0;
+    W.postMessage=(m,t)=>{if(m&&m.op==="dngBegin"&&!window.__jb){window.__jb=m.a;window.__held=1;
     window.__go=()=>pm(m,t);return}return pm(m,t)}})()`);
   await onlyFrame1();
   await until("window.__held", "dngBegin held", 120000);
@@ -1651,8 +1604,8 @@ async function qsswitch(out) {
                said: await ev('(document.getElementById("qsw")||{}).textContent||""') };
   await ev('location.hash="#s=' + s + '"');
   await until('cur === ' + JSON.stringify(s) + ' && pvOk && !sv.live', "back", 90000);
-  out.probe = await ev(`(async()=>{try{const r=await wpost(WS,"dngBegin",[],window.__jb);
-    await wpost(WS,"dngAbort",[],[r.handle]);return "ok"}catch(e){return String(e.message||e)}})()`);
+  out.probe = await ev(`(async()=>{try{const r=await ft("dngBegin",...window.__jb);
+    await ft("dngAbort",r.handle);return "ok"}catch(e){return String(e.message||e)}})()`);
   out.files = await ev("window.__files");
 }
 
@@ -1786,7 +1739,7 @@ async function landing(out) {
   await look(out.look = {});
 }
 
-const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, mapsweep2, mapsweepn, mapedge, mapnear, peekoff, edge, speed, holderunknown, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
+const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, mapok, mapsweep, mapanyway, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
 async function run(out) {
   if (R().mode !== "landing")
     await scan(out);

@@ -7,58 +7,39 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ft_calib.h"
 #include "ft_noise_model.h"
 
 /* scales closer than this are the same scale */
 #define SCALE_TOLERANCE 1e-6
 
-/* What a calibration line is used as. */
-typedef enum line_use { LINE_UNUSED, LINE_DARK, LINE_WHITE } line_use;
-
-/* The mean of one line's values: every channel (channel_count 3, first
- * 0) or one channel (channel_count 1, first the channel). */
-static double get_line_mean(const uint16_t* calibration, uint32_t line,
-                            uint32_t pixels, uint32_t first,
-                            uint32_t channel_count) {
+/* The mean of one channel's values on one line. */
+static double get_channel_mean(const uint16_t* calibration, uint32_t line,
+                               uint32_t pixels, uint32_t channel) {
   size_t values_per_line = (size_t)pixels * 3;
   const uint16_t* values = calibration + line * values_per_line;
   double sum = 0;
-  for(size_t index = first; index < values_per_line;
-      index += 3 / channel_count) {
+  for(size_t index = channel; index < values_per_line; index += 3) {
     sum += values[index];
   }
-  return sum / ((double)pixels * channel_count);
+  return sum / pixels;
 }
 
-/* Mark each line dark, white or unused, as ft_split_calibration
- * classifies them (FT_CALIBRATION_BAND), except that a dark line after
- * the first white one is unused: the lamp going out. Counts the lines. */
+/* Classify each line (ft_classify_calibration_lines), except that a dark
+ * line after the first white one is neither: the lamp going out. Counts
+ * the dark and white lines. */
 static void classify_lines(const uint16_t* calibration, uint32_t lines,
                            uint32_t pixels, uint8_t* uses, uint32_t* dark_count,
                            uint32_t* white_count) {
-  double darkest = 0;
-  double brightest = 0;
-  for(uint32_t line = 0; line < lines; line++) {
-    double mean = get_line_mean(calibration, line, pixels, 0, 3);
-    if(line == 0 || mean < darkest) darkest = mean;
-    if(line == 0 || mean > brightest) brightest = mean;
-  }
-  double band = FT_CALIBRATION_BAND * (brightest - darkest);
+  ft_classify_calibration_lines(calibration, lines, pixels, uses);
   bool seen_white = false;
   *dark_count = 0;
   *white_count = 0;
   for(uint32_t line = 0; line < lines; line++) {
-    double mean = get_line_mean(calibration, line, pixels, 0, 3);
-    uses[line] = LINE_UNUSED;
-    /* no range at all: nothing is white */
-    if(mean < darkest + band) {
-      if(seen_white == false) {
-        uses[line] = LINE_DARK;
-        (*dark_count)++;
-      }
-    } else if(mean > brightest - band) {
-      uses[line] = LINE_WHITE;
+    if(uses[line] == FT_CALIBRATION_DARK && seen_white) {
+      uses[line] = FT_CALIBRATION_NEITHER;
+    }
+    if(uses[line] == FT_CALIBRATION_DARK) (*dark_count)++;
+    if(uses[line] == FT_CALIBRATION_WHITE) {
       (*white_count)++;
       seen_white = true;
     }
@@ -71,7 +52,7 @@ static uint32_t count_clipped(const uint16_t* calibration, uint32_t lines,
   size_t values_per_line = (size_t)pixels * 3;
   uint32_t clipped = 0;
   for(uint32_t line = 0; line < lines; line++) {
-    if(uses[line] != LINE_WHITE) continue;
+    if(uses[line] != FT_CALIBRATION_WHITE) continue;
     for(size_t index = 0; index < values_per_line; index++) {
       if(calibration[line * values_per_line + index] >= FT_RAW_MAX) clipped++;
     }
@@ -91,13 +72,13 @@ static bool measure_channel(const uint16_t* calibration, uint32_t lines,
   double dark_lines_mean = 0;
   for(uint32_t line = 0; line < lines; line++) {
     offsets[line] = 0;
-    if(uses[line] != LINE_DARK) continue;
-    offsets[line] = get_line_mean(calibration, line, pixels, channel, 1);
+    if(uses[line] != FT_CALIBRATION_DARK) continue;
+    offsets[line] = get_channel_mean(calibration, line, pixels, channel);
     dark_lines_mean += offsets[line];
   }
   dark_lines_mean /= dark_count;
   for(uint32_t line = 0; line < lines; line++) {
-    if(uses[line] == LINE_DARK) offsets[line] -= dark_lines_mean;
+    if(uses[line] == FT_CALIBRATION_DARK) offsets[line] -= dark_lines_mean;
   }
 
   double dark_sum = 0;
@@ -109,15 +90,15 @@ static bool measure_channel(const uint16_t* calibration, uint32_t lines,
     double white = 0;
     for(uint32_t line = 0; line < lines; line++) {
       double value = calibration[line * values_per_line + at];
-      if(uses[line] == LINE_DARK) dark += value;
-      if(uses[line] == LINE_WHITE) white += value;
+      if(uses[line] == FT_CALIBRATION_DARK) dark += value;
+      if(uses[line] == FT_CALIBRATION_WHITE) white += value;
     }
     dark /= dark_count;
     white /= white_count;
     /* about the pixel's own mean and the line's own offset */
     double variance = 0;
     for(uint32_t line = 0; line < lines; line++) {
-      if(uses[line] != LINE_DARK) continue;
+      if(uses[line] != FT_CALIBRATION_DARK) continue;
       double deviation =
         calibration[line * values_per_line + at] - dark - offsets[line];
       variance += deviation * deviation;

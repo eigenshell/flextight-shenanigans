@@ -18,18 +18,18 @@
  * (microcode), 4000 (data), C000:0000..7FFF (loader ROM, chip select 3:
  * the reset stub ends in a jump to C000:3CDF), E000 and F000 (upper chip
  * select, enabled by the handler first: parameter flash with Faul Pixs at
- * E000:0400, reset stub at F000:C000), 1..FT_MAINT_MAX_PEEK_BYTES bytes, no
+ * E000:0400, reset stub at F000:C000), 1..MAINT_MAX_PEEK_BYTES bytes, no
  * wrap. C800..D7FF (chip selects 0 and 1, unidentified devices) stays
  * refused.
  *
- * Live writes (ft_build_live_write) are a second, separate whitelist for
+ * Live writes (cli_build_live_write) are a second, separate whitelist for
  * "live mode" (notes/handoff-live-mode-focus-test.md): a few exact
  * addresses in segment 4000 that the microcode reads while it scans.
  * They do not widen the timing-table range above.
  *
  * See ft/README.md, "Maintenance writes". */
-#ifndef FT_MAINT_H
-#define FT_MAINT_H
+#ifndef MAINT_H
+#define MAINT_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -37,48 +37,48 @@
 #include "ft.h"
 
 /* the packet header at the start of every WRITE BUFFER's data */
-#define FT_MAINT_HEADER_BYTES 10
+#define MAINT_HEADER_BYTES 10
 /* the most payload bytes one memory write carries */
-#define FT_MAINT_MAX_DATA_BYTES 0x7c
+#define MAINT_MAX_DATA_BYTES 0x7c
 /* the most bytes one memory read returns */
-#define FT_MAINT_MAX_PEEK_BYTES 0x400
+#define MAINT_MAX_PEEK_BYTES 0x400
 /* the loader ROM's size, from C000:0000 */
-#define FT_MAINT_LOADER_BYTES 0x8000u
+#define MAINT_LOADER_BYTES 0x8000u
 /* the timing table: segment 4000, offsets 7640 up to (not including) 76bc */
-#define FT_MAINT_TABLE_SEGMENT 0x4000u
-#define FT_MAINT_TABLE_START 0x7640u
-#define FT_MAINT_TABLE_END 0x76bcu
+#define MAINT_TABLE_SEGMENT 0x4000u
+#define MAINT_TABLE_START 0x7640u
+#define MAINT_TABLE_END 0x76bcu
 
 /* Build a one-byte write to an I/O port: 0x342 or 0x344 only.
  *
  * command   receives the 10-byte SCSI command (CDB)
  * packet    receives the header and the byte; capacity is its size
  *
- * Returns the packet length (FT_MAINT_HEADER_BYTES + 1), or -1 with error
+ * Returns the packet length (MAINT_HEADER_BYTES + 1), or -1 with error
  * filled when the port is not allowed or packet is too small. */
-int32_t ft_build_port_write(uint32_t port, uint8_t value, uint8_t command[10],
-                            uint8_t* packet, size_t capacity, ft_err* error);
+int32_t cli_build_port_write(uint32_t port, uint8_t value, uint8_t command[10],
+                             uint8_t* packet, size_t capacity, ft_err* error);
 
 /* Build a memory write inside the timing table (segment 4000,
- * FT_MAINT_TABLE_START..FT_MAINT_TABLE_END).
+ * MAINT_TABLE_START..MAINT_TABLE_END).
  *
- * data, length  the bytes to write, 1..FT_MAINT_MAX_DATA_BYTES
+ * data, length  the bytes to write, 1..MAINT_MAX_DATA_BYTES
  *
- * Returns the packet length (FT_MAINT_HEADER_BYTES + length), or -1 with
+ * Returns the packet length (MAINT_HEADER_BYTES + length), or -1 with
  * error filled when the write is outside the table or packet is too
  * small. */
-int32_t ft_build_memory_write(uint32_t segment, uint32_t offset,
-                              const uint8_t* data, size_t length,
-                              uint8_t command[10], uint8_t* packet,
-                              size_t capacity, ft_err* error);
+int32_t cli_build_memory_write(uint32_t segment, uint32_t offset,
+                               const uint8_t* data, size_t length,
+                               uint8_t command[10], uint8_t* packet,
+                               size_t capacity, ft_err* error);
 
 /* Build a READ BUFFER that reads length bytes at segment:offset.
  * Returns 0, or -1 with error filled when the read is not allowed. */
-int32_t ft_build_memory_read(uint32_t segment, uint32_t offset, size_t length,
-                             uint8_t command[10], ft_err* error);
+int32_t cli_build_memory_read(uint32_t segment, uint32_t offset, size_t length,
+                              uint8_t command[10], ft_err* error);
 
 /* Build one live-mode memory write: the same WRITE BUFFER (0x3b) packet
- * as ft_build_memory_write, always to segment 4000. Only these exact
+ * as cli_build_memory_write, always to segment 4000. Only these exact
  * writes are allowed (offset in segment 4000, length in bytes):
  *
  *   7557  1 or 2   drum seek mode (7557), drum enabled (7558)
@@ -94,11 +94,11 @@ int32_t ft_build_memory_read(uint32_t segment, uint32_t offset, size_t length,
  * command         receives the 10-byte command
  * packet          receives the header + data; capacity is its size
  *
- * Returns the packet length (FT_MAINT_HEADER_BYTES + length), or -1 with
+ * Returns the packet length (MAINT_HEADER_BYTES + length), or -1 with
  * error filled when the write is not on the list or packet is too
  * small. */
-int32_t ft_build_live_write(uint32_t offset, const uint8_t* data, size_t length,
-                            uint8_t command[10], uint8_t* packet,
-                            size_t capacity, ft_err* error);
+int32_t cli_build_live_write(uint32_t offset, const uint8_t* data,
+                             size_t length, uint8_t command[10],
+                             uint8_t* packet, size_t capacity, ft_err* error);
 
 #endif

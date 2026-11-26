@@ -5,7 +5,6 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ft_emulsion_luts.h"
 #include "ft_pm.h"
 
 /* A generic C-41 roll: one contrast for the roll (a green range of 1.2 D,

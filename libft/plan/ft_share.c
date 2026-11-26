@@ -20,8 +20,6 @@
 /* the lowest ppi a scan can have, and the largest bin */
 #define MIN_PPI 525
 #define MAX_BIN 12
-/* the highest frame number a list may name */
-#define MAX_LIST_NUMBER 1000000
 
 /* The bins the scanner reads with, largest first. */
 static const int32_t BINS_LARGEST_FIRST[] = {12, 6, 4, 3, 2, 1};
@@ -45,19 +43,6 @@ double ft_get_share_long_side_mm(const ft_share_frame* frame,
                                  bool every_frame_at_strip_ppi) {
   if(every_frame_at_strip_ppi) return FT_SHARE_FULL_FRAME_LONG_MM;
   return get_own_long_side_mm(frame);
-}
-
-/* The pixels wanted on the frame's own long side: the target, or
- * target x own long / 36 mm when every frame scans at the strip's ppi
- * (a 72 mm frame gets twice the target, at the same ppi). */
-double ft_get_share_target_pixels(const ft_share_frame* frame,
-                                  const ft_share_options* options) {
-  if(options->half_frames_at_full_frame_ppi) {
-    return options->target_pixels *
-           get_own_long_side_mm(frame) /
-           FT_SHARE_FULL_FRAME_LONG_MM;
-  }
-  return options->target_pixels;
 }
 
 double ft_get_share_ppi_needed(const ft_share_frame* frames,
@@ -238,58 +223,6 @@ uint32_t ft_pick_most_light(const ft_share_estimate* candidates,
   return best;
 }
 
-/* Read a number at *cursor (digits only). Returns it, or -1 when there
- * is none or it is too big. */
-static int64_t read_number(const char** cursor) {
-  if(**cursor < '0' || **cursor > '9') return -1;
-  int64_t value = 0;
-  while(**cursor >= '0' && **cursor <= '9') {
-    value = value * 10 + (**cursor - '0');
-    if(value > MAX_LIST_NUMBER) return -1;
-    (*cursor)++;
-  }
-  return value;
-}
-
-static bool does_job_have(const ft_job* job, int64_t frame_number) {
-  for(uint32_t index = 0; index < job->frame_count; index++) {
-    if(job->frames[index].index == frame_number) return true;
-  }
-  return false;
-}
-
-/* Mark the job frames the list names. Returns 0, or -1 with error
- * filled. */
-static int32_t mark_listed_frames(const ft_job* job, const char* list,
-                                  bool* is_wanted, ft_err* error) {
-  const char* cursor = list;
-  while(true) {
-    int64_t first = read_number(&cursor);
-    if(first < 0) return ft_fail(error, "share: bad frame list '%s'", list);
-    int64_t last = first;
-    if(*cursor == '-') {
-      cursor++;
-      last = read_number(&cursor);
-      if(last < first) {
-        return ft_fail(error, "share: bad frame list '%s'", list);
-      }
-    }
-    for(int64_t number = first; number <= last; number++) {
-      if(does_job_have(job, number) == false) {
-        return ft_fail(error, "share: the job has no frame %d", (int)number);
-      }
-      for(uint32_t index = 0; index < job->frame_count; index++) {
-        if(job->frames[index].index == number) is_wanted[index] = true;
-      }
-    }
-    if(*cursor == '\0') return 0;
-    if(*cursor != ',') {
-      return ft_fail(error, "share: bad frame list '%s'", list);
-    }
-    cursor++;
-  }
-}
-
 /* the planner's view of a job frame */
 static ft_share_frame make_share_frame(const ft_job_frame* frame) {
   ft_share_frame share = {.index = frame->index,
@@ -301,38 +234,6 @@ static ft_share_frame make_share_frame(const ft_job_frame* frame) {
   return share;
 }
 
-int32_t ft_select_share_frames(const ft_job* job, const char* list,
-                               ft_share_frame* frames, uint32_t* frame_count,
-                               ft_err* error) {
-  bool is_wanted[FT_MAX_FRAMES];
-  memset(is_wanted, 0, sizeof is_wanted);
-  if(list == NULL || list[0] == '\0') {
-    for(uint32_t index = 0; index < job->frame_count; index++) {
-      is_wanted[index] = job->frames[index].type != FT_FRAME_PARTIAL;
-    }
-  } else if(mark_listed_frames(job, list, is_wanted, error) != 0) {
-    return -1;
-  }
-  uint32_t count = 0;
-  for(uint32_t index = 0; index < job->frame_count; index++) {
-    if(is_wanted[index] == false) continue;
-    ft_share_frame share = make_share_frame(&job->frames[index]);
-    /* insertion sort by along_start_mm: detection writes strip order
-     * already */
-    uint32_t position = count;
-    while(position > 0 &&
-          frames[position - 1].along_start_mm > share.along_start_mm) {
-      frames[position] = frames[position - 1];
-      position--;
-    }
-    frames[position] = share;
-    count++;
-  }
-  if(count == 0) return ft_fail(error, "share: no frames selected");
-  *frame_count = count;
-  return 0;
-}
-
 /* the window (from 0) that holds selected frame number selected_index */
 static uint32_t find_window(const ft_share_estimate* estimate,
                             uint32_t selected_index) {
@@ -342,29 +243,6 @@ static uint32_t find_window(const ft_share_estimate* estimate,
     window++;
   }
   return window;
-}
-
-void ft_apply_share_plan(ft_job* job, const ft_share_frame* selected,
-                         uint32_t selected_count,
-                         const ft_share_options* options,
-                         const ft_share_estimate* estimate) {
-  job->share_pixels = options->target_pixels;
-  job->half_frames_at_full_frame_ppi = options->half_frames_at_full_frame_ppi;
-  for(uint32_t index = 0; index < job->frame_count; index++) {
-    ft_job_frame* frame = &job->frames[index];
-    frame->is_included = false;
-    frame->group = 0;
-    uint32_t selected_index = 0;
-    while(selected_index < selected_count &&
-          selected[selected_index].index != frame->index) {
-      selected_index++;
-    }
-    if(selected_index == selected_count) continue;
-    frame->is_included = true;
-    frame->ppi = estimate->ppi;
-    frame->bin = estimate->bin;
-    frame->group = (int32_t)find_window(estimate, selected_index) + 1;
-  }
 }
 
 int32_t ft_plan_share_sizes(ft_job* job, const double* target_pixels,

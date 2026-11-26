@@ -202,25 +202,6 @@ static void discard_output(void* context, uint32_t id, const sc_task* task) {
   trace("discard %" PRIu32 "\n", id);
 }
 
-/* the last strip.resume text (a long one goes here, not in the trace) */
-static char g_resume[SC_QUEUE_SLOTS * SC_TASK_BODY_MAX + 1];
-/* a resume text this long or longer is traced by its length only */
-#define RESUME_TRACE_MAX 1024
-
-static void write_resume(void* context, const char* strip, const char* text,
-                         size_t length) {
-  (void)context;
-  CHECK_CALLBACK(strlen(text) == length);
-  CHECK_CALLBACK(length < sizeof g_resume);
-  if(length < sizeof g_resume) memcpy(g_resume, text, length + 1);
-  if(length < RESUME_TRACE_MAX) {
-    trace("resume %s:\n%s", strip, text);
-  } else {
-    /* safe: length is below sizeof g_resume here */
-    trace("resume %s: %" PRIu32 " bytes\n", strip, (uint32_t)length);
-  }
-}
-
 static void report_progress(void* context, uint32_t id,
                             const ft_progress* event) {
   (void)context;
@@ -259,7 +240,6 @@ static void start_queue(void) {
   config.outputs.open = open_output;
   config.outputs.close = close_output;
   config.outputs.discard = discard_output;
-  config.outputs.write_resume = write_resume;
   config.outputs.progress = report_progress;
   config.scanner.scan_window = scan_window;
   config.scanner.scan_preview = scan_preview;
@@ -306,7 +286,6 @@ static sc_task make_offset_task(const char* strip, const char* name,
   task.focus.offset = -1180;
   snprintf(task.frames, sizeof task.frames, "3,4");
   task.then = then;
-  snprintf(task.body, sizeof task.body, "{\"name\":\"%s\"}", name);
   return task;
 }
 
@@ -478,10 +457,6 @@ static void test_refused_before_motion(void) {
   task = make_sweep_task("w03", SWEEP, 3);
   task.focus.sweep_count = SC_FOCUS_CROPS_MAX + 1;
   CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_BAD);
-  task = make_offset_task("s1", "w04", SC_THEN_WAIT);
-  task.body[0] = 0;
-  CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_BAD);
-  CHECK(strcmp(reason, "bad body") == 0);
   /* nothing reached the scanner, nothing is queued */
   CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
   expect_trace("");
@@ -787,8 +762,6 @@ static void test_end_job(void) {
                "open 2 crop 0\n" OFFSET_SCAN
                "close 2 crop 0 drop\n"
                "discard 2\n"
-               "resume s1:\n{\"name\":\"w02\"}\n{\"name\":\"w03\"}\n"
-               "resume s2:\n{\"name\":\"w01\"}\n"
                "park\n");
   expect_state(done, SC_TASK_DONE, "");
   expect_state(running, SC_TASK_STOPPED, "job ended");
@@ -812,7 +785,7 @@ static void test_end_job(void) {
 }
 
 /* a task added after end-job was asked belongs to the next job: it is
- * not stopped, not in strip.resume, not in the job line, and runs */
+ * not stopped, not in the job line, and runs */
 static void test_add_after_end_job(void) {
   start_queue();
   sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
@@ -825,9 +798,7 @@ static void test_add_after_end_job(void) {
   task = make_offset_task("s3", "w01", SC_THEN_HOME);
   uint32_t other = add(&task);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  expect_trace(
-    "resume s1:\n{\"name\":\"w01\"}\n{\"name\":\"w02\"}\n"
-    "park\n");
+  expect_trace("park\n");
   expect_state(old, SC_TASK_STOPPED, "job ended");
   expect_state(later, SC_TASK_QUEUED, "");
   expect_state(other, SC_TASK_QUEUED, "");
@@ -839,7 +810,7 @@ static void test_add_after_end_job(void) {
   /* the next job counts only the tasks added after the request */
   sc_queue_end_job(&g_queue);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  expect_trace("resume s3:\n{\"name\":\"w01\"}\npark\n");
+  expect_trace("park\n");
   CHECK(strstr(g_ledger_text,
                "result=done\n"
                "job strip=s1 done=1 of=1 result=interrupted\n"
@@ -923,31 +894,6 @@ static void test_too_many_strips(void) {
   CHECK(sc_queue_clear_queued(&g_queue) == SC_QUEUE_STRIPS + 1);
   task = make_offset_task("s8", "w01", SC_THEN_WAIT);
   add(&task);
-  finish_queue();
-}
-
-/* SC_QUEUE_SLOTS bodies of the longest length fill strip.resume
- * exactly: every one is written */
-static void test_resume_full(void) {
-  start_queue();
-  char name[SC_TASK_NAME_MAX];
-  for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
-    snprintf(name, sizeof name, "t%02" PRIu32, index);
-    sc_task task = make_offset_task("s1", name, SC_THEN_WAIT);
-    memset(task.body, 'a' + (char)(index % 26), SC_TASK_BODY_MAX - 1);
-    task.body[SC_TASK_BODY_MAX - 1] = 0;
-    add(&task);
-  }
-  sc_queue_end_job(&g_queue);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  expect_trace("resume s1: 65536 bytes\npark\n");
-  CHECK(strlen(g_resume) == SC_QUEUE_SLOTS * SC_TASK_BODY_MAX);
-  for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
-    const char* body = g_resume + index * SC_TASK_BODY_MAX;
-    CHECK(body[0] == 'a' + (char)(index % 26));
-    CHECK(body[SC_TASK_BODY_MAX - 2] == body[0]);
-    CHECK(body[SC_TASK_BODY_MAX - 1] == '\n');
-  }
   finish_queue();
 }
 
@@ -1163,7 +1109,7 @@ static void test_end_job_waiting(void) {
   g_now_ms += 1000;
   sc_queue_end_job(&g_queue);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  expect_trace("discard 1\nresume s1:\n{\"name\":\"w01\"}\npark\n");
+  expect_trace("discard 1\npark\n");
   expect_state(id, SC_TASK_STOPPED, "job ended");
   CHECK(strcmp(g_ledger_text,
                "task id=1 time=1793491200 strip=s1 kind=share name=w01 "
@@ -1266,39 +1212,6 @@ static void test_thread(void) {
   finish_queue();
 }
 
-/* kind focus: the crops, the wait, an offset answer ends it done with no
- * window scan (block sweeps) */
-static void test_focus_kind(void) {
-  start_queue();
-  static const int64_t OFFSETS[] = {-500, 0, 500};
-  sc_task task = make_sweep_task("b07", OFFSETS, 3);
-  task.kind = SC_TASK_FOCUS;
-  uint32_t id = add(&task);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(id, SC_TASK_WAITING, "");
-  sc_focus answer;
-  memset(&answer, 0, sizeof answer);
-  answer.form = SC_FOCUS_OFFSET;
-  answer.offset = 120;
-  char reason[SC_REASON_MAX];
-  CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
-        SC_ANSWER_ACCEPTED);
-  g_trace[0] = 0;
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  /* no "open N crop 0": the window is never scanned */
-  CHECK(strstr(g_trace, "crop 0") == NULL);
-  expect_state(id, SC_TASK_DONE, "");
-  CHECK(strstr(g_ledger_text, "kind=focus") != NULL);
-  CHECK(strstr(g_ledger_text, "offset=120") != NULL);
-  /* an offset-only focus task is refused */
-  task = make_offset_task("s1", "b08", SC_THEN_WAIT);
-  task.kind = SC_TASK_FOCUS;
-  uint32_t other = SC_NO_TASK;
-  CHECK(sc_queue_add(&g_queue, &task, &other, reason) == SC_ADD_BAD);
-  CHECK(strcmp(reason, "focus: a sweep only") == 0);
-  finish_queue();
-}
-
 int main(void) {
   test_order();
   test_delete_queued();
@@ -1314,7 +1227,6 @@ int main(void) {
   test_no_answer();
   test_unsafe_answer();
   test_end_job();
-  test_resume_full();
   test_add_after_end_job();
   test_job_counts();
   test_job_counts_past_slots();
@@ -1329,6 +1241,5 @@ int main(void) {
   test_stop_waiting();
   test_stop_scanning();
   test_thread();
-  test_focus_kind();
   return TEST_DONE();
 }

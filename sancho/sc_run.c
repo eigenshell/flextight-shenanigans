@@ -221,21 +221,49 @@ static void send_end(const char* name, const uint8_t* end,
   send_end_once(end, message);
 }
 
-/* One flood (sc_read_flood) of total lines into sink, told to report
- * (NULL: none). Returns the clean in-order prefix it kept. */
+/* One flood's progress: the request's function, told as type. */
+typedef struct flood_progress {
+  const sc_scan_request* request;
+  ft_progress_type type;
+} flood_progress;
+
+/* The flood's reads as the request's progress: every
+ * SC_RUN_PROGRESS_LINES kept lines and at the flood's last. */
+static void report_progress(void* context, int64_t kept, int64_t total,
+                            bool failed, bool is_full_line) {
+  const flood_progress* progress = context;
+  const sc_scan_request* request = progress->request;
+  if(failed ||
+     is_full_line == false ||
+     (kept % SC_RUN_PROGRESS_LINES != 0 && kept != total)) {
+    return;
+  }
+  ft_progress event;
+  memset(&event, 0, sizeof event);
+  event.type = progress->type;
+  event.step = kept;
+  event.total = total;
+  request->progress(request->progress_context, &event);
+}
+
+/* One flood (sc_read_flood) of total lines into sink, its progress told
+ * as type, hook inside it (NULL: none). Returns the clean in-order prefix
+ * it kept. */
 static int64_t read_lines(int64_t total, uint16_t block_length,
-                          sc_line_sink* sink, sc_flood_report* report,
-                          bool hooks_on, const sc_scan_request* request,
+                          sc_line_sink* sink, ft_progress_type type,
+                          sc_flood_hook* hook, const sc_scan_request* request,
                           const sc_scan_sinks* sinks,
                           sc_message_function* message) {
+  flood_progress progress;
+  progress.request = request;
+  progress.type = type;
   sc_flood flood;
   memset(&flood, 0, sizeof flood);
   flood.sink = sink;
   flood.sink_context = sinks->context;
-  flood.report = report;
-  flood.report_context = sinks->report_context;
-  flood.probe = sinks->probe;
-  flood.hooks_on = hooks_on;
+  flood.report = request->progress != NULL ? report_progress : NULL;
+  flood.report_context = &progress;
+  flood.hook = hook;
   flood.abort = request->abort;
   flood.message = message;
   return sc_read_flood(total, block_length, &flood);
@@ -254,7 +282,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 200 lines\n");
   int64_t got =
     read_lines(FIRST_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               sinks->calibration_report, false, request, sinks, message);
+               FT_PROGRESS_CALIBRATION, NULL, request, sinks, message);
   if(got < FIRST_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
            "calibration got %" PRId64 "/200 lines; stopping\n", got);
@@ -271,7 +299,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 50 lines\n");
   got =
     read_lines(SECOND_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               sinks->calibration_report, false, request, sinks, message);
+               FT_PROGRESS_CALIBRATION, NULL, request, sinks, message);
   sinks->calibration_end(sinks->context);
   if(got < SECOND_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
@@ -299,8 +327,6 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
          (unsigned long)hold_ms);
   if(sc_hold(start_ms, hold_ms, message) != 0) return -1;
   if(read_calibration(block_length, request, sinks, message) != 0) return -1;
-  /* e.g. a detailed pass: its worker starts while the carriage moves */
-  if(sinks->calibration_done(sinks->context) != 0) return -1;
 
   /* move to the start line (2.5 s preview, ~7.5 s for a crop deep in
    * the holder); the flood starts on busy -> idle */
@@ -317,8 +343,8 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
   int64_t wanted = result->wanted_lines;
   if(sinks->image_begin(sinks->context, wanted, block_length) != 0) return -1;
   result->kept_lines =
-    read_lines(wanted, block_length, sinks->image_line, sinks->report,
-               request->image_hooks_on, request, sinks, message);
+    read_lines(wanted, block_length, sinks->image_line, FT_PROGRESS_LINES,
+               sinks->hook, request, sinks, message);
   result->image_read = true;
   sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
   return 0;

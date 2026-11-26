@@ -55,13 +55,6 @@ int32_t ft_get_focusmap_bucket(double ppi, int32_t bin) {
   return (int32_t)(ppi * bin / 50 + 0.5) * 50;
 }
 
-int32_t ft_get_focusmap_block(double y_mm) {
-  if(!(y_mm >= 0) || !isfinite(y_mm)) return -1;
-  double block = floor(y_mm / FT_FOCUSMAP_BLOCK_MM);
-  if(block > FT_FOCUSMAP_BLOCK_MAX) return -1;
-  return (int32_t)block;
-}
-
 static bool is_id_character(char c) {
   return (c >= 'A' && c <= 'Z') ||
          (c >= 'a' && c <= 'z') ||
@@ -594,8 +587,9 @@ static size_t write_integer(int64_t value, char digits[24]) {
   return length;
 }
 
-size_t ft_format_focusmap_cell(const ft_focusmap_cell* cell,
-                               char line[FT_FOCUSMAP_LINE_MAX]) {
+/* one cell's line ('\n' ended, NUL-terminated); its length */
+static size_t format_cell(const ft_focusmap_cell* cell,
+                          char line[FT_FOCUSMAP_LINE_MAX]) {
   const int64_t numbers[5] = {cell->bucket, cell->block, cell->offset,
                               cell->conf, cell->date};
   char digits[24];
@@ -676,7 +670,7 @@ size_t ft_format_focusmap(const ft_focusmap* map, char* text, size_t capacity) {
     append(text, capacity, &length, line, n);
   }
   for(uint32_t index = 0; index < map->count; index++) {
-    n = ft_format_focusmap_cell(&map->cells[index], line);
+    n = format_cell(&map->cells[index], line);
     append(text, capacity, &length, line, n);
   }
   return length;
@@ -807,109 +801,14 @@ ft_focusmap_result ft_merge_focusmap(ft_focusmap* map, const char* text,
   return FT_FOCUSMAP_OK;
 }
 
-const ft_focusmap_cell* ft_find_focusmap_cell(const ft_focusmap* map,
-                                              const char* holder,
-                                              int32_t bucket, int32_t block) {
-  bool is_found;
-  uint32_t at = locate(map, holder, bucket, block, &is_found);
-  return is_found ? &map->cells[at] : NULL;
-}
-
 /* a key a record may be written under: a holder type ft_holder knows (a
  * map read may hold others: an old holder id, kept and never written) */
-static bool is_key(const char* holder, int32_t bucket, int32_t block) {
+static bool is_key(const char* holder, int32_t bucket) {
   return ft_is_focusmap_holder(holder) &&
          ft_find_holder(holder) != NULL &&
          bucket > 0 &&
          bucket <= FT_FOCUSMAP_BUCKET_MAX &&
-         bucket % 50 == 0 &&
-         block >= 0 &&
-         block <= FT_FOCUSMAP_BLOCK_MAX;
-}
-
-ft_focusmap_result ft_record_focusmap_sweep(ft_focusmap* map,
-                                            const char* holder, int32_t bucket,
-                                            int32_t block, int64_t offset,
-                                            uint32_t date,
-                                            ft_focusmap_cell* written) {
-  ft_focusmap_cell cell;
-  if(!is_key(holder, bucket, block) ||
-     !is_date(date) ||
-     offset < -FT_FOCUSMAP_OFFSET_MAX ||
-     offset > FT_FOCUSMAP_OFFSET_MAX) {
-    return FT_FOCUSMAP_BAD;
-  }
-  memset(&cell, 0, sizeof cell);
-  memcpy(cell.holder, holder, strlen(holder));
-  cell.bucket = bucket;
-  cell.block = block;
-  cell.offset = offset;
-  cell.conf = 1;
-  cell.date = date;
-  ft_focusmap_result result = put_cell(map, &cell);
-  if(result == FT_FOCUSMAP_OK) *written = cell;
-  return result;
-}
-
-/* the cell with that key, to change; NULL: none (or a bad key) */
-static ft_focusmap_cell* find_own(ft_focusmap* map, const char* holder,
-                                  int32_t bucket, int32_t block) {
-  bool is_found;
-  if(!is_key(holder, bucket, block)) return NULL;
-  uint32_t at = locate(map, holder, bucket, block, &is_found);
-  return is_found ? &map->cells[at] : NULL;
-}
-
-ft_focusmap_result ft_record_focusmap_pass(ft_focusmap* map, const char* holder,
-                                           int32_t bucket, int32_t block,
-                                           uint32_t date,
-                                           ft_focusmap_cell* written) {
-  ft_focusmap_cell* cell = find_own(map, holder, bucket, block);
-  if(cell == NULL || cell->is_suspect || !is_date(date)) return FT_FOCUSMAP_BAD;
-  if(cell->conf < FT_FOCUSMAP_CONF_MAX) cell->conf++;
-  cell->date = date;
-  *written = *cell;
-  return FT_FOCUSMAP_OK;
-}
-
-ft_focusmap_result ft_mark_focusmap_suspect(ft_focusmap* map,
-                                            const char* holder, int32_t bucket,
-                                            int32_t block, uint32_t date,
-                                            ft_focusmap_cell* written) {
-  ft_focusmap_cell* cell = find_own(map, holder, bucket, block);
-  if(cell == NULL || !is_date(date)) return FT_FOCUSMAP_BAD;
-  cell->conf = 0;
-  cell->is_suspect = true;
-  cell->date = date;
-  *written = *cell;
-  return FT_FOCUSMAP_OK;
-}
-
-/* a measured cell of holder at bucket */
-static bool is_measured_of(const ft_focusmap_cell* cell, const char* holder,
-                           int32_t bucket) {
-  return !cell->is_suspect &&
-         cell->bucket == bucket &&
-         strcmp(cell->holder, holder) == 0;
-}
-
-int64_t ft_get_focusmap_spread(const ft_focusmap* map, const char* holder,
-                               int32_t bucket, int32_t first_block,
-                               int32_t last_block) {
-  int64_t low = 0, high = 0;
-  bool has_any = false;
-  for(uint32_t index = 0; index < map->count; index++) {
-    const ft_focusmap_cell* cell = &map->cells[index];
-    if(!is_measured_of(cell, holder, bucket) ||
-       cell->block < first_block ||
-       cell->block > last_block) {
-      continue;
-    }
-    if(!has_any || cell->offset < low) low = cell->offset;
-    if(!has_any || cell->offset > high) high = cell->offset;
-    has_any = true;
-  }
-  return high - low;
+         bucket % 50 == 0;
 }
 
 static bool is_counted(const ft_focusmap_cell* cell, int32_t bucket) {
@@ -942,32 +841,6 @@ uint32_t ft_get_focusmap_median(const ft_focusmap* map, int32_t bucket,
   int64_t lower = kth_offset(map, bucket, (count - 1) / 2);
   int64_t upper = kth_offset(map, bucket, count / 2);
   *median = (lower + upper) / 2;
-  return count;
-}
-
-uint32_t ft_get_focusmap_block_median(const ft_focusmap* map,
-                                      const char* holder, int32_t bucket,
-                                      int32_t first_block, int32_t last_block,
-                                      int64_t* median) {
-  int64_t offsets[FT_FOCUSMAP_MEDIAN_BLOCKS_MAX];
-  uint32_t count = 0;
-  for(int32_t block = first_block;
-      block <= last_block && count < FT_FOCUSMAP_MEDIAN_BLOCKS_MAX; block++) {
-    const ft_focusmap_cell* cell =
-      ft_find_focusmap_cell(map, holder, bucket, block);
-    if(cell == NULL || cell->is_suspect) continue;
-    /* insertion: offsets stay sorted */
-    uint32_t at = count;
-    while(at > 0 && offsets[at - 1] > cell->offset) {
-      offsets[at] = offsets[at - 1];
-      at--;
-    }
-    offsets[at] = cell->offset;
-    count++;
-  }
-  if(count == 0) return 0;
-  /* C's division truncates toward zero, as ft_get_focusmap_median's */
-  *median = (offsets[(count - 1) / 2] + offsets[count / 2]) / 2;
   return count;
 }
 
@@ -1026,7 +899,7 @@ ft_focusmap_result ft_record_focusmap_offset(ft_focusmap* map,
                                              const char* holder, int32_t bucket,
                                              int64_t offset, uint32_t date,
                                              ft_focusmap_trust* written) {
-  if(!is_key(holder, bucket, 0) || !is_date(date) || !is_offset(offset)) {
+  if(!is_key(holder, bucket) || !is_date(date) || !is_offset(offset)) {
     return FT_FOCUSMAP_BAD;
   }
   ft_focusmap_trust* trust = own_trust(map, holder, bucket);
@@ -1044,7 +917,7 @@ ft_focusmap_result ft_record_focusmap_check(ft_focusmap* map,
                                             int64_t offset, uint32_t date,
                                             ft_focusmap_trust* written) {
   bool is_found;
-  if(!is_key(holder, bucket, 0) || !is_date(date) || !is_offset(offset)) {
+  if(!is_key(holder, bucket) || !is_date(date) || !is_offset(offset)) {
     return FT_FOCUSMAP_BAD;
   }
   uint32_t at = locate_trust(map, holder, bucket, &is_found);
@@ -1061,7 +934,7 @@ ft_focusmap_result ft_record_focusmap_edges(ft_focusmap* map,
                                             const char* holder, int32_t bucket,
                                             const ft_edgeband* edges,
                                             ft_focusmap_trust* written) {
-  if(!is_key(holder, bucket, 0) ||
+  if(!is_key(holder, bucket) ||
      !isfinite(edges->mean_um) ||
      !isfinite(edges->m2) ||
      edges->strips > FT_FOCUSMAP_STRIPS_MAX ||
@@ -1073,11 +946,4 @@ ft_focusmap_result ft_record_focusmap_edges(ft_focusmap* map,
   trust->edges = *edges;
   *written = *trust;
   return FT_FOCUSMAP_OK;
-}
-
-int32_t ft_identify_holder(const ft_image* preview,
-                           char id[FT_FOCUSMAP_HOLDER_MAX]) {
-  (void)preview;
-  id[0] = 0;
-  return -1;
 }

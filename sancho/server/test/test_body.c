@@ -46,16 +46,6 @@ static void test_share(void) {
   CHECK(task.focus.form == SC_FOCUS_OFFSET && task.focus.offset == -1180);
   CHECK(strcmp(task.frames, "3,4") == 0);
   CHECK(task.then == SC_THEN_WAIT);
-  /* the canonical line: one line, keys in order */
-  CHECK(strcmp(task.body,
-               "{\"strip\":\"webtest\",\"kind\":\"share\",\"name\":\"w03\","
-               "\"window\":{\"x\":1200,\"y\":38500,\"w\":24600,\"h\":37000,"
-               "\"ppi\":3200,\"bin\":1},\"focus\":{\"offset\":-1180},"
-               "\"frames\":[3,4],\"then\":\"wait\"}") == 0);
-  /* the line reads back as the same task */
-  sc_task again;
-  CHECK(parse(task.body, &again) == 0);
-  CHECK(memcmp(&again, &task, sizeof task) == 0);
 }
 
 static void test_sweep_preview(void) {
@@ -69,27 +59,17 @@ static void test_sweep_preview(void) {
   CHECK(task.focus.sweep[0] == -500 && task.focus.sweep[2] == 500);
   CHECK(task.focus.crop_x_um == 5000 && task.focus.crop_h_um == 1000);
   CHECK(task.frames[0] == 0);
-  CHECK(strcmp(task.body,
-               "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\","
-               "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,"
-               "\"ppi\":1000,\"bin\":0},\"focus\":{\"sweep\":[-500,0,500],"
-               "\"crop\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000}},"
-               "\"frames\":[],\"then\":\"home\"}") == 0);
 
   CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"strip\","
               "\"then\":\"home\"}",
               &task) == 0);
   CHECK(task.kind == SC_TASK_PREVIEW && task.focus.form == SC_FOCUS_NONE);
-  CHECK(strcmp(task.body,
-               "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":"
-               "\"strip\",\"frames\":[],\"then\":\"home\"}") == 0);
 
-  /* escapes in, escaped out (sc_queue_add refuses the name later) */
+  /* escapes in (sc_queue_add refuses the name later) */
   CHECK(parse("{\"strip\":\"s\\\"q\",\"kind\":\"preview\",\"name\":\"a\\\\b\","
               "\"then\":\"home\"}",
               &task) == 0);
   CHECK(strcmp(task.strip, "s\"q") == 0 && strcmp(task.name, "a\\b") == 0);
-  CHECK(strncmp(task.body, "{\"strip\":\"s\\\"q\",", 16) == 0);
 }
 
 /* one window kind (one-scan-path): "archive" is no kind; dir, note and
@@ -99,7 +79,7 @@ static void test_one_window_kind(void) {
     "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
     "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
     "\"bin\":2},\"focus\":{\"offset\":0},\"then\":\"home\"}",
-    "kind: preview, share or focus");
+    "kind: preview or share");
   expect_refused("{\"out\":\"local\"}", "unknown key \"out\"");
   expect_refused("{\"note\":\"frame=1\"}", "unknown key \"note\"");
   expect_refused("{\"dir\":\"x\"}", "unknown key \"dir\"");
@@ -121,7 +101,8 @@ static void test_refusals(void) {
     "{\"strip\":\"0123456789012345678901234567890123456789012345678"
     "9012345678901234\"}",
     "strip: too long");
-  expect_refused("{\"kind\":\"scan\"}", "kind: preview, share or focus");
+  expect_refused("{\"kind\":\"scan\"}", "kind: preview or share");
+  expect_refused("{\"kind\":\"focus\"}", "kind: preview or share");
   expect_refused("{\"then\":\"later\"}", "then: wait or home");
   expect_refused("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\"}",
                  "needs then");
@@ -140,26 +121,6 @@ static void test_refusals(void) {
     "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
     "\"then\":\"home\",\"focus\":{\"offset\":0}}",
     "preview: no window and no focus");
-  /* a focus crop's file name (<name>_f<k>) is no task's name: its files
-   * would be another task's crops */
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"w01_f1\","
-    "\"then\":\"home\"}",
-    "name: not <name>_f<number> (a focus crop's)");
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a_f12\","
-    "\"then\":\"home\"}",
-    "name: not <name>_f<number> (a focus crop's)");
-  sc_task task;
-  CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a_f\","
-              "\"then\":\"home\"}",
-              &task) == 0);
-  CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a_f1b\","
-              "\"then\":\"home\"}",
-              &task) == 0);
-  CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"f1\","
-              "\"then\":\"home\"}",
-              &task) == 0);
   expect_refused("{\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1}}",
                  "window: needs bin");
   expect_refused("{\"window\":{\"x\":1.5}}", "x: a whole number");
@@ -269,24 +230,6 @@ static void test_writers(void) {
                             &status, out, sizeof out) > 0);
 }
 
-/* kind focus: a sweep's keys, read and written back */
-static void test_focus_kind(void) {
-  sc_task task;
-  const char* text =
-    "{\"strip\":\"a\",\"kind\":\"focus\",\"name\":\"b07\","
-    "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,"
-    "\"ppi\":1000,\"bin\":0},\"focus\":{\"sweep\":[-500,0,500],"
-    "\"crop\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":500}},"
-    "\"frames\":[],\"then\":\"wait\"}";
-  CHECK(parse(text, &task) == 0);
-  CHECK(task.kind == SC_TASK_FOCUS && task.focus.form == SC_FOCUS_SWEEP);
-  CHECK(strcmp(task.body, text) == 0);
-  expect_refused(
-    "{\"strip\":\"a\",\"kind\":\"focus\",\"name\":\"b\","
-    "\"then\":\"home\"}",
-    "needs window");
-}
-
 /* a file's outcome: every key read, reason optional and unescaped; a
  * result that is neither word, or a missing key, refused with its text */
 static void test_file(void) {
@@ -325,7 +268,6 @@ int main(void) {
   test_refusals();
   test_focus_and_stats();
   test_writers();
-  test_focus_kind();
   test_file();
   return TEST_DONE();
 }

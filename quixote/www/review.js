@@ -13,40 +13,6 @@
 // ------------------------------------------- index.html's, not first paint
 // (index.html is the first packet: what only the review and later actions
 // use lives here; this file runs before DOMContentLoaded, so before route)
-// a call to both: W's answer; WS's on the side (a stripPrint may hold it).
-// A lane that fails or answers otherwise is given W's again: strip.print
-// (repeated while calls to both go out meanwhile), else the call itself
-let bn = 0;
-const same = (x, y) =>
-  x.status === y.status &&
-  JSON.stringify(x.value ?? String(x.reason)) ===
-    JSON.stringify(y.value ?? String(y.reason));
-async function relane(op, a, x) {
-  try {
-    if (!/^(lens|planLoad)$/.test(op)) {
-      eg++;
-      for (let n = -1; n !== bn; ) {
-        n = bn;
-        const t = await wpost(W, "printText", [], []).catch(() => null);
-        if (t == null) return;
-        await wpost(WS, "printLoad", [], [t]);
-      }
-    } else if (x.status === "fulfilled") await wpost(WS, op, [], a);
-    else st(op + ": the strip lane took it, the frames lane did not", 1);
-  } catch (e) {
-    st(op + ": " + e.message, 1);
-  } finally {
-    eg++;
-  }
-}
-const both = (op, a) => {
-  bn++;
-  const p = wpost(W, op, [], a);
-  Promise.allSettled([p, wpost(WS, op, [], a)]).then(
-    ([x, y]) => same(x, y) || relane(op, a, x),
-  );
-  return p;
-};
 async function get(p, bin) {
   const r = await fetch(p, { headers: H() });
   if (!r.ok) return null;
@@ -504,7 +470,7 @@ async function filmCtrls() {
   );
   $("ppaper").disabled = !fit.length;
 }
-// a new film or paper: both engines told, the clicks read back (a film
+// a new film or paper: the engine told, the clicks read back (a film
 // drops clicks it cannot take), strip.print saved, the prints redrawn
 async function setFilm(op, id) {
   preDrop();
@@ -630,7 +596,7 @@ async function ownJob() {
         frames = (await ft("jobJson", meta)).frames;
         sortFrames();
         await putJob();
-        await printFollow();
+        await printSync();
         jobPut = 1;
         return;
       }
@@ -657,8 +623,9 @@ async function putJob() {
   if (!sz.some((x) => x > 0)) return;
   try {
     const r = await ft("plan", sz, pk);
-    // the frames' engine plans the queue's tasks from it
-    await ft.on(W, "planLoad", r.text);
+    // read back from its text (0.001 mm, as strip.job keeps it): the
+    // queue's tasks as a reload would plan them
+    await ft("planLoad", r.text);
     await api(S("strip.job"), { method: "PUT", body: r.text });
     jobPut = 1;
     jobDirty = 0;
@@ -1426,7 +1393,7 @@ async function undoStep(dir) {
   maybeStart();
   saveUndo();
   editButtons();
-  await printFollow();
+  await printSync();
   if (frame(sel)) pick(sel);
   return r;
 }
@@ -1450,31 +1417,6 @@ const nearest = (f) =>
       ? o
       : b,
   );
-// strip.print after a frame op: the ops run on WS, the prints on W, so W
-// takes WS's strip.print when the two differ (then the file too); then the
-// page's maps (a new gen)
-async function printFollow() {
-  let a, b;
-  try {
-    [a, b] = await Promise.all([
-      wpost(WS, "printText", [], []),
-      wpost(W, "printText", [], []),
-    ]);
-  } catch (e) {
-    // no strip.print yet: nothing to follow
-    return;
-  }
-  if (a !== b) {
-    eg++;
-    try {
-      await wpost(W, "printLoad", [], [a]);
-    } finally {
-      eg++;
-    }
-    savePrint();
-  }
-  await printSync();
-}
 // after an edit: the page's frames from the engine's job (its strip order),
 // the plan and the screen — the crop's path, for every op
 async function afterEdit(r) {
@@ -1489,7 +1431,7 @@ async function afterEdit(r) {
   drawStrip();
   jobs();
   maybeStart();
-  await printFollow();
+  await printSync();
   if (moved) pick(sel);
   return r;
 }
@@ -2662,8 +2604,9 @@ async function planFor(ns) {
     frames.map((f) => (ns.includes(f.n) ? pxOf(f.n) : 0)),
     frames.map((f) => peekOf(f.n)),
   );
-  // the frames' engine plans the queue's tasks from it
-  await ft.on(W, "planLoad", r.text);
+  // read back from its text (0.001 mm, as strip.job keeps it): the
+  // queue's tasks as a reload would plan them
+  await ft("planLoad", r.text);
   const j = await ft("jobJson", meta),
     ds = {};
   for (const f of j.frames) if (f.group) ds[f.n] = f.dof;
@@ -3410,7 +3353,7 @@ const stats = (j, t) =>
   }).catch((e) => st("ledger: " + e.message, 1));
 
 // focus: the crops' sharpness against their offsets and the offset
-// taken; a window's peak shaded +-DOF95/2 (its frames' dof, ftw_dof95):
+// taken; a window's peak shaded +-DOF95/2 (its frames' dof, ftw_job_json):
 // how far it may drift and stay at >= 95 % sharpness
 let fz = [],
   fzAt = null;
@@ -3561,8 +3504,8 @@ async function folderWrite(dir, name, blob, made) {
 // window's first image lines each frame not yet written gets its free
 // name (NN, else NN_2 ...: all its files one name) and its files opened
 // (createWritable: Chrome stages the bytes and renames on close), with
-// an engine handle per file on the strip lane (WS: the JPEG needs the
-// streamed preview's balance). The window's lines are not kept here
+// an engine handle per file (the JPEG needs the streamed preview's
+// balance: the engine holds it). The window's lines are not kept here
 // (rule 6): the worker's spool (stream.js) hands them over in blocks of
 // tab memory (SD.feed), oldest first; one drain on the chain feeds them,
 // QS_FEED bytes at a time, to every open handle at once (feed), the
@@ -3772,7 +3715,7 @@ async function folderReady() {
     });
   return folderAsk;
 }
-// the strip lane holds the streamed preview (live, or replayed by load);
+// the engine holds the streamed preview (live, or replayed by load);
 // a preview this browser does not hold never comes
 async function pvReady(s) {
   for (let i = 0; s === cur && !(pvOk && !sv.live); i++) {
@@ -3870,7 +3813,7 @@ async function wrGone(q, f) {
 async function wrLetGo(f) {
   for (const [x, op] of [[f.dng, "dngAbort"], [f.jpg, "jpegAbort"]]) {
     if (!x) continue;
-    if (x.h) await wpost(WS, op, [], [x.h]).catch(() => {});
+    if (x.h) await ft(op, x.h).catch(() => {});
     x.h = 0;
     if (x.sink) await x.sink.abort();
   }
@@ -3893,14 +3836,14 @@ async function wrBegin(q, p, todo) {
     q.fs.push(f);
     f.base = await frameBase(q.dir, n, exts);
     const t = dngText(q.s, n, p.kv),
-      d = await wpost(WS, "dngBegin", [], [n, cal, mt, p.faul, t.description, t.date]);
+      d = await ft("dngBegin", n, cal, mt, p.faul, t.description, t.date);
     f.dng = { h: d.handle, sink: null, done: 0 };
     if (await wrGone(q, f)) return;
     f.dng.sink = await fileSink(q.dir, f.base + ".dng");
     if (await wrGone(q, f)) return;
     await f.dng.sink.put(new Uint8Array(d.head));
     if (jpg) {
-      const r = await wpost(WS, "jpegBegin", [], [n, cal, mt, p.faul, null]);
+      const r = await ft("jpegBegin", n, cal, mt, p.faul, null);
       f.jpg = { h: r.handle, sink: null, done: 0, txt: 0 };
       if (await wrGone(q, f)) return;
       f.jpg.sink = await fileSink(q.dir, f.base + ".jpg");
@@ -3916,7 +3859,7 @@ async function wrFeed(q, b) {
   if (!open.length) return;
   const ds = open.filter((f) => f.dng.h),
     js = open.filter((f) => f.jpg && f.jpg.h),
-    r = await wpost(WS, "feed", [], [ds.map((f) => f.dng.h), js.map((f) => f.jpg.h), b]);
+    r = await ft("feed", ds.map((f) => f.dng.h), js.map((f) => f.jpg.h), b);
   for (const f of open) {
     // dropped meanwhile (a strip switch)
     if (f.dead) continue;
@@ -3953,7 +3896,7 @@ async function wrFeed(q, b) {
 async function wrDngClose(q, f) {
   const h = f.dng.h;
   f.dng.h = 0;
-  await wpost(WS, "dngEnd", [], [h]);
+  await ft("dngEnd", h);
   await f.dng.sink.close();
   f.dng.done = 1;
   wrReport(q, f, f.base + ".dng", "written", f.dng.sink.bytes, "");
@@ -3964,7 +3907,7 @@ async function wrJpegClose(q, f) {
   const x = f.jpg,
     h = x.h;
   x.h = 0;
-  const r = await wpost(WS, "jpegEnd", [], [h]);
+  const r = await ft("jpegEnd", h);
   await x.sink.put(new Uint8Array(r.jpg));
   await x.sink.close();
   x.done = 1;
@@ -3984,7 +3927,7 @@ async function wrJpegDrop(q, f, why) {
   const x = f.jpg;
   if (!x || x.done || x.dead) return;
   x.dead = 1;
-  if (x.h) await wpost(WS, "jpegAbort", [], [x.h]).catch(() => {});
+  if (x.h) await ft("jpegAbort", x.h).catch(() => {});
   x.h = 0;
   if (!x.sink) return;
   await x.sink.abort();

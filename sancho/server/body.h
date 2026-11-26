@@ -27,9 +27,8 @@
   (6 * (2 * SC_TASK_NAME_MAX + SC_TASK_FRAMES_MAX + SC_REASON_MAX) + 256)
 #define BODY_SNAPSHOT_MAX (SC_QUEUE_SLOTS * BODY_TASK_JSON_MAX + 256)
 
-/* A posted task (POST /api/tasks) into task: every field, and task->body
- * the task written again canonically (body_write_task), one line. The
- * names, the window's safety and the rest are sc_queue_add's.
+/* A posted task (POST /api/tasks) into task: every field. The names,
+ * the window's safety and the rest are sc_queue_add's.
  * text, length  the request body
  * task          receives the task (zeroed first)
  * reason        why it was refused
@@ -77,10 +76,6 @@ typedef struct body_file {
  * spaces is sc_ledger_add_file's to check. 0, or -1 (reason says why). */
 int32_t body_parse_file(const char* text, size_t length, body_file* file,
                         char reason[BODY_REASON_MAX]);
-
-/* task as one line of JSON, keys in a fixed order (what strip.resume
- * keeps). Returns the length, or -1 when it does not fit capacity. */
-int32_t body_write_task(const sc_task* task, char* out, size_t capacity);
 
 /* The queue's snapshot:
  * {"rev":R,"boot":B,"is_park_failed":b,"is_ledger_failed":

@@ -16,10 +16,6 @@
 extern uint8_t g_inq[SC_KEPT_INQUIRY_LENGTH];
 extern int32_t g_inq_n;
 
-/* sc_commands.c: READ(10) of image data (sc_stream.c patches in the
- * block length) */
-extern const uint8_t CDB_GRAB[10];
-
 /* the longest message sc_say passes on (with its NUL): room for a whole
  * host path (4096 bytes on Linux; ftio names one when a candidate does
  * not open) and the words around it */

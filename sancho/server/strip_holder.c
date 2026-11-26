@@ -9,7 +9,6 @@
 
 #include "ft_holder.h"
 #include "ft_holder_code.h"
-#include "http.h"
 #include "sc_run.h"
 #include "task.h"
 
@@ -191,7 +190,7 @@ int32_t strip_holder_record(const char* scan_path,
                             const sc_scan_result* result) {
   if(result->holder_code_outcome == FT_HOLDER_CODE_NOT_READ) return -1;
   char scan_text[STRIP_HOLDER_TEXT_MAX];
-  FILE* file = http_fopen_read(scan_path);
+  FILE* file = fopen(scan_path, "rb");
   if(file == NULL) return -1;
   size_t length = fread(scan_text, 1, sizeof scan_text - 1, file);
   fclose(file);

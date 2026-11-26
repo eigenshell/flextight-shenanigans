@@ -2,7 +2,7 @@
 /* MICROCOD.3XX upload to the scanner's resident loader, byte for byte as
  * FlexColor sends it (session 2/3 traces).
  *
- * The packet format is the same as ft_maint.h: each WRITE BUFFER carries
+ * The packet format is the same as ft/maint.h: each WRITE BUFFER carries
  * a 10-byte header in its data. Chunk i (0..15) is command 0x01, a memory
  * write to 0x3i00:0000 (the 64 KiB at linear 0x30000): header + 4096 code
  * bytes. The trailer is command 0x00, run from 3001:000E, header only.

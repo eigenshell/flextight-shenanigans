@@ -113,14 +113,8 @@ static int32_t take_calibration_line(void* context, const uint8_t* line,
                                               length);
 }
 
+/* The calibration's means, then the caller's close. */
 static void end_calibration(void* context) {
-  sc_holder_code_filter* filter = context;
-  if(filter->downstream->calibration_end == NULL) return;
-  filter->downstream->calibration_end(filter->downstream->context);
-}
-
-/* The calibration's means, then the caller's step. */
-static int32_t finish_calibration(void* context) {
   sc_holder_code_filter* filter = context;
   uint32_t white_lines = filter->calibration_lines > DARK_LINES
                            ? filter->calibration_lines - DARK_LINES
@@ -131,8 +125,8 @@ static int32_t finish_calibration(void* context) {
     filter->dark[pixel] = (uint16_t)(filter->dark_sums[pixel] / DARK_LINES);
     filter->white[pixel] = (uint16_t)(filter->white_sums[pixel] / white_lines);
   }
-  if(filter->downstream->calibration_done == NULL) return 0;
-  return filter->downstream->calibration_done(filter->downstream->context);
+  if(filter->downstream->calibration_end == NULL) return;
+  filter->downstream->calibration_end(filter->downstream->context);
 }
 
 static int32_t begin_image(void* context, int64_t lines,
@@ -175,20 +169,6 @@ static void end_image(void* context, int64_t kept, int64_t wanted,
                                 remove_lead(wanted), block_length);
 }
 
-static void report_image(void* context, int64_t kept, int64_t total,
-                         bool failed, bool is_full_line) {
-  sc_holder_code_filter* filter = context;
-  filter->downstream->report(filter->downstream->report_context, kept, total,
-                             failed, is_full_line);
-}
-
-static void report_calibration(void* context, int64_t kept, int64_t total,
-                               bool failed, bool is_full_line) {
-  sc_holder_code_filter* filter = context;
-  filter->downstream->calibration_report(filter->downstream->report_context,
-                                         kept, total, failed, is_full_line);
-}
-
 void sc_start_holder_code_filter(sc_holder_code_filter* filter,
                                  const sc_scan_sinks* downstream, double ppi) {
   memset(filter, 0, sizeof *filter);
@@ -196,22 +176,15 @@ void sc_start_holder_code_filter(sc_holder_code_filter* filter,
   filter->ppi = ppi;
   sc_scan_sinks* sinks = &filter->sinks;
   sinks->context = filter;
-  sinks->report_context = filter;
   sinks->scan_begin = begin_scan;
   sinks->faulty_pixels = take_faulty_pixels;
   sinks->calibration_begin = begin_calibration;
   sinks->calibration_line = take_calibration_line;
   sinks->calibration_end = end_calibration;
-  sinks->calibration_done = finish_calibration;
   sinks->image_begin = begin_image;
   sinks->image_line = take_image_line;
   sinks->image_end = end_image;
-  /* the reports are optional: NULL stays NULL */
-  if(downstream->report != NULL) sinks->report = report_image;
-  if(downstream->calibration_report != NULL) {
-    sinks->calibration_report = report_calibration;
-  }
-  sinks->probe = downstream->probe;
+  sinks->hook = downstream->hook;
 }
 
 void sc_finish_holder_code_filter(const sc_holder_code_filter* filter,

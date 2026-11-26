@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The web page's engine (quixote/engine) makes the CLI's JPEGs: ftweb_cli
-(the engine driven from files) against ftdev cut + ftdev print --roll on
-synthetic window scans, one frame a call (the engine balances each frame
-on its own: per-frame balance); and the engine compiled to wasm32 makes
+"""The web page's engine (quixote/engine) through ftdev (the engine
+driven from files): the streamed preview, the quick JPEGs and DNGs
+written while the windows scan, the queue's tasks, the focus map and the
+frame edits on synthetic scans; and the engine compiled to wasm32 makes
 the same bytes as native (skipped without the wasi-sdk or node)."""
-import types
 import hashlib
 import json
 import math
@@ -13,18 +12,14 @@ import re
 import shutil
 import struct
 import subprocess
-import zipfile
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+from tests.conftest import ROOT, WASI_SDK, WIN_PPI, jpeg_size, needs_cc
+
 LIBFT = ROOT / "libft"
-FTDEV = ROOT / "ftdev"
 FTWEB = ROOT / "quixote" / "engine"
-needs_cc = pytest.mark.skipif(
-    shutil.which("make") is None or shutil.which("cc") is None,
-    reason="needs make and a C compiler")
 
 # frame 2 is turned: every byte check below covers the turn
 PRINT = "emulsion = generic-neg\n\n[frame 2]\ncmyd = 3 -2 0 1\n" \
@@ -37,41 +32,19 @@ def make(*args):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def jpeg_size(b):
-    """(w, h) from the SOF0 marker"""
-    i = b.index(b"\xff\xc0")
-    return int.from_bytes(b[i + 7:i + 9], "big"), \
-        int.from_bytes(b[i + 5:i + 7], "big")
-
-
 @pytest.fixture(scope="module")
 def tools():
-    make("-C", FTDEV)
+    """ftdev, built"""
     make("-C", FTWEB)
-    make("-C", LIBFT, "test/window_dump")
-    return FTDEV / "ftdev", FTWEB / "ftweb_cli"
-
-
-# the windows' ppi: half window_dump's 1500 (a quarter of the pixels;
-# the share size halves with it, still a downscale)
-WIN_PPI = 750
-
-
-@pytest.fixture(scope="module")
-def window_scan(tools, tmp_path_factory):
-    """window_dump's scan, made once: windows() copies it"""
-    base = tmp_path_factory.mktemp("window") / "job_win01"
-    subprocess.run([str(LIBFT / "test" / "window_dump"), str(base),
-                    str(WIN_PPI)], check=True)
-    return base
+    return FTWEB / "ftdev"
 
 
 @needs_cc
 def test_version(tools):
     # pinned: the release name is a wire literal
-    r = subprocess.run([str(tools[1]), "--version"], capture_output=True,
+    r = subprocess.run([str(tools), "--version"], capture_output=True,
                        text=True)
-    assert (r.returncode, r.stdout) == (0, "ftweb 1.0.0-alpha1\n")
+    assert (r.returncode, r.stdout) == (0, "ftdev 1.0.0-alpha1\n")
 
 
 def windows(d, scan):
@@ -92,136 +65,6 @@ def windows(d, scan):
         Path(str(w) + ".txt").write_text(txt)
     (d / "strip.print").write_text(PRINT)
     return [d / ("job_win%02d.raw" % n) for n in (1, 2, 3)]
-
-
-@pytest.fixture(scope="module")
-def both(tools, window_scan, tmp_path_factory):
-    """the CLI's and the engine's outputs for the same windows"""
-    ftdev, cli = tools
-    tmp = tmp_path_factory.mktemp("ftweb")
-    a = windows(tmp / "cli", window_scan)
-    for w in a:
-        r = subprocess.run([str(ftdev), "cut", str(w)], capture_output=True,
-                           text=True)
-        assert r.returncode == 0, r.stderr
-    # per-frame balance: the CLI's reference prints each frame alone
-    err = ""
-    for n in (1, 2, 3):
-        dng = str(tmp / "cli" / ("job_frame%02d.dng" % n))
-        r = subprocess.run([str(ftdev), "print", dng, "--roll",
-                            str(tmp / "cli" / "strip.print")],
-                           capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr
-        err += r.stderr
-    pr = types.SimpleNamespace(stderr=err)
-    b = windows(tmp / "web", window_scan)
-    out = tmp / "web" / "out"
-    out.mkdir()
-    wr = subprocess.run([str(cli), "--print", str(tmp / "web" / "strip.print"),
-                         "-o", str(out), "--display", "2", "400",
-                         *map(str, b)], capture_output=True, text=True)
-    assert wr.returncode == 0, wr.stderr
-    return tmp / "cli", out, pr, wr
-
-
-@needs_cc
-def test_engine_makes_the_cli_jpegs(both):
-    cli, web, _, _ = both
-    for n in (1, 2, 3):
-        name = "job_frame%02d.jpg" % n
-        a, b = (cli / name).read_bytes(), (web / name).read_bytes()
-        assert a[:2] == b"\xff\xd8" and len(a) > 10000
-        assert a == b, name
-        assert (cli / (name + ".txt")).read_bytes() == \
-            (web / (name + ".txt")).read_bytes()
-    # the clicks reached the prints
-    t2 = (web / "job_frame02.jpg.txt").read_text()
-    assert "\ncmyd=3 -2 0 1\n" in t2
-    # the turn: frame 2 portrait, the others as scanned
-    assert t2.endswith("\nrotate=90\n")
-    assert "rotate=" not in (web / "job_frame01.jpg.txt").read_text()
-    w1, h1 = jpeg_size((web / "job_frame01.jpg").read_bytes())
-    w2, h2 = jpeg_size((web / "job_frame02.jpg").read_bytes())
-    assert w1 > h1 and (w2, h2) == (h1, w1)
-    assert (web / "job_frame01.jpg").read_bytes() != \
-        (web / "job_frame02.jpg").read_bytes()
-
-
-@needs_cc
-def test_engine_notes_are_the_cli_warnings(both):
-    _, _, pr, wr = both
-    assert "[frame 9] is not in the job: ignored" in pr.stderr
-    assert "warning: strip.print: [frame 9] is not in the job: ignored" \
-        in wr.stderr
-    # per-frame balance: one frame is the whole "roll", said by the CLI;
-    # the engine balances every frame alone by design and says nothing
-    assert "note: 1 frame: print a roll's frames together" in pr.stderr
-    assert "print a roll's frames together" not in wr.stderr
-
-
-@needs_cc
-def test_engine_balances_each_frame_alone(tools, window_scan, both,
-                                          tmp_path):
-    """a frame's print does not depend on the other frames of the strip:
-    frame 1 printed with frames 2 and 3 (3: another film base) beside it
-    (both) is frame 1 printed alone"""
-    _, cli = tools
-    _, web, _, _ = both
-    b = windows(tmp_path / "web", window_scan)
-    out = tmp_path / "out"
-    out.mkdir()
-    r = subprocess.run([str(cli), "--print", str(tmp_path / "web" /
-                                                 "strip.print"),
-                        "-o", str(out), str(b[0])],
-                       capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    assert (out / "job_frame01.jpg").read_bytes() == \
-        (web / "job_frame01.jpg").read_bytes()
-
-
-@needs_cc
-def test_engine_zip_names_frames(tools, window_scan, tmp_path):
-    """a frame's name (strip.print) names its prints in the zip; the
-    others keep <base>_frameNN (ftdev's names); the bytes are the same"""
-    _, cli = tools
-    b = windows(tmp_path / "web", window_scan)[:2]
-    pr = tmp_path / "web" / "strip.print"
-    pr.write_text(PRINT.replace("[frame 2]\n", "[frame 2]\nname = dog\n"))
-    out = tmp_path / "out"
-    out.mkdir()
-    r = subprocess.run([str(cli), "--print", str(pr), "-o", str(out),
-                        *map(str, b)], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    with zipfile.ZipFile(out / "job.zip") as z:
-        assert z.namelist() == [
-            "job_frame01.jpg", "job_frame01.jpg.txt",
-            "dog.jpg", "dog.jpg.txt"]
-        assert z.read("dog.jpg") == (out / "job_frame02.jpg").read_bytes()
-
-
-@needs_cc
-def test_engine_zip_holds_every_print(both):
-    cli, web, _, _ = both
-    with zipfile.ZipFile(web / "job.zip") as z:
-        assert z.testzip() is None
-        assert z.namelist() == [
-            "job_frame01.jpg", "job_frame01.jpg.txt",
-            "job_frame02.jpg", "job_frame02.jpg.txt",
-            "job_frame03.jpg", "job_frame03.jpg.txt"]
-        for name in z.namelist():
-            assert z.read(name) == (cli / name).read_bytes(), name
-
-
-@needs_cc
-def test_engine_display_copy(both):
-    _, web, _, wr = both
-    line = [l for l in wr.stdout.splitlines() if l.startswith("display ")]
-    w, h = map(int, line[0].split()[1].split("x"))
-    assert max(w, h) == 400 and h > w             # frame 2 is turned
-    data = (web / "display.rgba").read_bytes()
-    assert len(data) == w * h * 4
-    assert set(data[3::4]) == {255}               # opaque
-    assert len(set(data[0::4])) > 20              # an image, not flat
 
 
 # the streamed preview: a synthetic standard preview (dark 400, white
@@ -254,7 +97,7 @@ def preview_raw(d, frames=PV_FRAMES, px=666, lines=4797):
 
 
 def stream_run(cli, base, *args):
-    """ftweb_cli --stream: [(lines in, json)] per sealing call, the end's
+    """ftdev --stream: [(lines in, json)] per sealing call, the end's
     json, the base job's text"""
     r = subprocess.run([str(cli), "--stream", str(base), *map(str, args)],
                        capture_output=True, text=True)
@@ -276,7 +119,7 @@ def test_engine_stream_whatever_the_chunking(tools, tmp_path):
     """the preview fed one line a call, 13, 1..400 at random or all at
     once: the same frames, the same base job; each frame sealed while the
     preview is still coming, right after its gap"""
-    cli = tools[1]
+    cli = tools
     base = preview_raw(tmp_path / "pv")
     runs = [stream_run(cli, base, "--chunk", n) for n in (1, 13, 0, 99999)]
     frames = [[f for _, j in fe for f in j["frames"]] + e["frames"]
@@ -305,7 +148,7 @@ def test_engine_stream_is_develop_then_detect(tools, tmp_path):
     """the engine's line-by-line calibration is develop's (flat-field,
     RGB alignment) to the bit: its frames are the detector's on the whole
     developed preview (libft/test/stream_dump), to the 0.001 mm printed"""
-    cli = tools[1]
+    cli = tools
     base = preview_raw(tmp_path / "pv")
     make("-C", LIBFT, "test/stream_dump")
     r = subprocess.run([str(LIBFT / "test" / "stream_dump"), str(base)],
@@ -324,7 +167,7 @@ def test_engine_stream_is_develop_then_detect(tools, tmp_path):
 
 
 def strip_print(cli, base, d, *extra, text="emulsion = generic-neg\n"):
-    """ftweb_cli --stream <base> (all at once) --strip-print 1200: the
+    """ftdev --stream <base> (all at once) --strip-print 1200: the
     whole strip printed with strip.print text (generic-neg), as the
     page's Invert shows it -> (h, w, 4) uint8 RGBA; extra: e.g. --sqrt1"""
     np = pytest.importorskip("numpy")
@@ -373,10 +216,10 @@ def test_engine_prints_the_film_and_its_paper(tools, tmp_path):
     prints otherwise than the generic one, and a paper otherwise again"""
     np = pytest.importorskip("numpy")
     base = preview_raw(tmp_path / "pv", PV_FRAMES[:3], lines=2480)
-    generic = strip_print(tools[1], base, tmp_path)
-    gold = strip_print(tools[1], base, tmp_path,
+    generic = strip_print(tools, base, tmp_path)
+    gold = strip_print(tools, base, tmp_path,
                        text="emulsion = kodak-gold-200\n")
-    paper = strip_print(tools[1], base, tmp_path,
+    paper = strip_print(tools, base, tmp_path,
                         text="emulsion = kodak-gold-200\n"
                              "paper = kodak-ektacolor\n")
     assert generic.shape == gold.shape == paper.shape
@@ -387,11 +230,11 @@ def test_engine_prints_the_film_and_its_paper(tools, tmp_path):
 @needs_cc
 def test_engine_sqrt1_preview_prints_as_16bit(tools, tmp_path):
     """the synthetic preview sent as sqrt1 (Sancho's encoder, the
-    engine's decode table: ftweb_cli --sqrt1) prints as the 16-bit one,
+    engine's decode table: ftdev --sqrt1) prints as the 16-bit one,
     within a level on average. Half a strip (its first three frames):
     the print's balance needs frames, not the whole strip."""
     base = preview_raw(tmp_path / "pv", PV_FRAMES[:3], lines=2480)
-    check_sqrt1_print(tools[1], base, tmp_path)
+    check_sqrt1_print(tools, base, tmp_path)
 
 
 @needs_cc
@@ -400,7 +243,7 @@ def test_engine_sqrt1_preview_prints_as_16bit(tools, tmp_path):
 def test_engine_sqrt1_real_preview_prints_as_16bit(tools, tmp_path):
     """the same on a recorded real preview (dark ~311, white R ~3165: the
     dense half of the negative low on the CCD)"""
-    print(check_sqrt1_print(tools[1], REAL_PREVIEW, tmp_path))
+    print(check_sqrt1_print(tools, REAL_PREVIEW, tmp_path))
 
 
 @needs_cc
@@ -421,7 +264,7 @@ def test_engine_real_preview_balance_repeats_under_noise(tools, tmp_path):
     # the dark lines: the .cal's first 100 (of 250)
     dark = cal.reshape(-1, px, 3)[:100].mean(axis=(0, 1))
     sigma = np.sqrt(9 + 0.0355 * np.clip(raw - dark, 0, None))
-    want = strip_print(tools[1], REAL_PREVIEW, tmp_path)
+    want = strip_print(tools, REAL_PREVIEW, tmp_path)
     for seed in (1, 2):
         d = tmp_path / ("noise%d" % seed)
         d.mkdir()
@@ -430,14 +273,14 @@ def test_engine_real_preview_balance_repeats_under_noise(tools, tmp_path):
         noise = np.random.default_rng(seed).normal(size=raw.shape)
         noisy = raw + noise * sigma
         np.clip(np.round(noisy), 0, 65535).astype("<u2").tofile(d / "neg.raw")
-        got = strip_print(tools[1], d / "neg", d)
+        got = strip_print(tools, d / "neg", d)
         shift = (got[..., :3].astype(int) - want[..., :3]).reshape(-1, 3)
         shift = shift.mean(axis=0)
         assert (abs(shift) <= 1.0).all(), (seed, shift)
 
 
 def quick_run(cli, pv, d, wins, chunk):
-    """ftweb_cli --quick: the preview streamed, then the windows' frames
+    """ftdev --quick: the preview streamed, then the windows' frames
     written while their lines are fed chunk at a time -> (out dir,
     {frame: pieces}, the run)"""
     out = d / ("quick%d" % chunk)
@@ -472,38 +315,15 @@ def exif_orientation(b):
     return None
 
 
-def dark_patch(img):
-    """the black patch's box in an upright frame, as fractions of it"""
-    np = pytest.importorskip("numpy")
-    Image = pytest.importorskip("PIL.Image")
-    # averaged over 8 x 8 px: the stripes' dark bits fade, the patch stays
-    # black; the outer 10 % left out (the quick box is the preview's, not
-    # the detected one: it may hold a sliver of the gap, black on a print)
-    small = img.convert("L").resize((img.size[0] // 8, img.size[1] // 8),
-                                    Image.BOX)
-    a = np.asarray(small, float)
-    h, w = a.shape
-    inner = np.zeros(a.shape, bool)
-    inner[h // 10:h - h // 10, w // 10:w - w // 10] = True
-    ys, xs = np.nonzero((a < 50) & inner)
-    h, w = a.shape
-    return (xs.min() / w, ys.min() / h, xs.max() / w, ys.max() / h)
-
-
 @needs_cc
-def test_engine_quick_jpeg_while_scanning(tools, window_scan, both,
-                                          tmp_path):
+def test_engine_quick_jpeg_while_scanning(tools, window_scan, tmp_path):
     """decision 17: each frame's JPEG written while its window's lines
     come, the print the live strip preview's (the streamed preview's
     balance, the frame's clicks): the same bytes however the lines are
     chunked; the bytes out while the lines come; rows in scan order with
     the EXIF Orientation that shows the review's frame (5; 2 for frame 2,
-    turned 90); the .jpg.txt says no NR or sharpening. Not ft("jpeg")'s
-    bytes: that one is balanced per frame, denoised, sharpened, resized,
-    and encoded with optimal tables; the same picture, upright"""
-    Image = pytest.importorskip("PIL.Image")
-    ImageOps = pytest.importorskip("PIL.ImageOps")
-    cli = tools[1]
+    turned 90); the .jpg.txt says no NR or sharpening"""
+    cli = tools
     pv = preview_raw(tmp_path / "pv")
     wins = windows(tmp_path / "w", window_scan)
     runs = [quick_run(cli, pv, tmp_path, wins, c) for c in (1, 13, 0, 99999)]
@@ -532,22 +352,6 @@ def test_engine_quick_jpeg_while_scanning(tools, window_scan, both,
     assert "\nframe=2\ncmyd=3 -2 0 1\n" in t2 and t2.endswith("rotate=90\n")
     assert "\nnr_sensor=0\nnr_chroma=0\nnr_grain=0\nsharpen=0\n" in t2
     assert "rotate=" not in (out / "quick_frame01.jpg.txt").read_text()
-    # upright, the review JPEG's picture: the dark patch where it is
-    # there, across; along, moved by the cut's shift (the quick box is the
-    # preview's 36 mm, the review's the detected one)
-    _, web, _, wr = both
-    shift = {f["frame"]: f["shift_mm"]
-             for line in wr.stdout.splitlines() if ".raw: {" in line
-             for f in json.loads(line.split(": ", 1)[1])["frames"]}
-    for n, along in ((1, (0, 2)), (2, (1, 3))):
-        rev = Image.open(web / ("job_frame%02d.jpg" % n))
-        up = ImageOps.exif_transpose(Image.open(out / ("quick_frame%02d.jpg"
-                                                       % n)))
-        assert (up.size[0] > up.size[1]) == (rev.size[0] > rev.size[1])
-        a, b = dark_patch(up), dark_patch(rev)
-        for k in range(4):
-            moved = shift[n] / 36 if k in along else 0
-            assert abs(a[k] - b[k] - moved) < 0.01, (n, k, a, b, shift)
 
 
 @needs_cc
@@ -555,7 +359,7 @@ def test_engine_quick_jpeg_refusals(tools, window_scan, tmp_path):
     """a frame whose window ends before its last row: its end refused
     (the SOF0 height is fixed); no strip preview: no balance to print
     with"""
-    cli = tools[1]
+    cli = tools
     pv = preview_raw(tmp_path / "pv")
     wins = windows(tmp_path / "w", window_scan)
     raw = wins[0].read_bytes()
@@ -567,13 +371,13 @@ def test_engine_quick_jpeg_refusals(tools, window_scan, tmp_path):
     assert r.returncode == 1
     # the frame's 36 mm of rows
     rows = round(36 / 25.4 * WIN_PPI)
-    assert re.fullmatch(r"ftweb_cli: frame 1: jpeg: \d+ of %d rows\n" % rows,
+    assert re.fullmatch(r"ftdev: frame 1: jpeg: \d+ of %d rows\n" % rows,
                         r.stderr), r.stderr
     # an empty preview: no rows to measure the strip's balance on
     (tmp_path / "pv" / "strip.raw").write_bytes(b"")
     _, _, r = quick_run(cli, pv, tmp_path / "pv", wins[1:2], 0)
     assert (r.returncode, r.stderr) == \
-        (1, "ftweb_cli: jpeg: no strip preview rows (the strip's balance)\n")
+        (1, "ftdev: jpeg: no strip preview rows (the strip's balance)\n")
 
 
 # the reference DNGs' synthetic inputs: the formulas of the generator
@@ -661,7 +465,7 @@ def dng_pixels(b):
 
 
 def dng_run(cli, d, wins, *args):
-    """ftweb_cli --dng into d/dng -> (out dir, {frame: (r0, c0, rows,
+    """ftdev --dng into d/dng -> (out dir, {frame: (r0, c0, rows,
     cols)}, the run)"""
     out = d / "dng"
     out.mkdir(parents=True, exist_ok=True)
@@ -680,7 +484,7 @@ def test_engine_dng_window_is_the_archive_dng(tools, tmp_path, b, chunk):
     archive wrote for the same synthetic lines (its sha256 pinned;
     one-scan-path plan A1), however the lines are chunked"""
     write_ref_window(tmp_path / "win.raw", b)
-    out, boxes, r = dng_run(tools[1], tmp_path, [tmp_path / "win.raw"],
+    out, boxes, r = dng_run(tools, tmp_path, [tmp_path / "win.raw"],
                             "--frame", 0, "--chunk", chunk)
     assert r.returncode == 0, r.stderr
     got = (out / "dng_frame00.dng").read_bytes()
@@ -695,14 +499,14 @@ def test_engine_dng_frames_are_window_crops(tools, window_scan, tmp_path):
     Orientation the print's turn (5; 2 for frame 2, turned 90), as the
     live JPEG's"""
     wins = windows(tmp_path / "w", window_scan)
-    out0, _, r = dng_run(tools[1], tmp_path / "a", wins[:2], "--frame", 0)
+    out0, _, r = dng_run(tools, tmp_path / "a", wins[:2], "--frame", 0)
     assert r.returncode == 0, r.stderr
     # --frame 0 over two windows: the second overwrites the first's file;
     # window 1's whole DNG is the one wanted, so run it alone
-    out0, _, r = dng_run(tools[1], tmp_path / "a1", wins[:1], "--frame", 0)
+    out0, _, r = dng_run(tools, tmp_path / "a1", wins[:1], "--frame", 0)
     assert r.returncode == 0, r.stderr
     W, H, whole = dng_pixels((out0 / "dng_frame00.dng").read_bytes())
-    out1, boxes, r = dng_run(tools[1], tmp_path / "b", wins[:2], "--print",
+    out1, boxes, r = dng_run(tools, tmp_path / "b", wins[:2], "--print",
                              wins[0].parent / "strip.print")
     assert r.returncode == 0, r.stderr
     r0, c0, nr, nc = boxes[1]
@@ -719,7 +523,7 @@ def test_engine_dng_frames_are_window_crops(tools, window_scan, tmp_path):
 @needs_cc
 def test_engine_dng_is_the_jpeg_size(tools, window_scan, tmp_path):
     """spec rule 3: the JPEG has the DNG's pixel size (one box)"""
-    cli = tools[1]
+    cli = tools
     pv = preview_raw(tmp_path / "pv")
     wins = windows(tmp_path / "w", window_scan)
     q, _, r = quick_run(cli, pv, tmp_path, wins, 0)
@@ -742,10 +546,10 @@ def test_engine_dng_refusals(tools, window_scan, tmp_path):
                        .read_text(), re.M).group(1))
     line = px * 6                         # 16-bit RGB
     wins[0].write_bytes(raw[:len(raw) // 2 // line * line])
-    _, _, r = dng_run(tools[1], tmp_path / "s", wins[:1])
+    _, _, r = dng_run(tools, tmp_path / "s", wins[:1])
     assert r.returncode == 1 and "dng: " in r.stderr and " rows" in r.stderr
-    _, _, r = dng_run(tools[1], tmp_path / "f", wins[1:2], "--frame", 9)
-    assert r.returncode == 1 and r.stderr.startswith("ftweb_cli: ")
+    _, _, r = dng_run(tools, tmp_path / "f", wins[1:2], "--frame", 9)
+    assert r.returncode == 1 and r.stderr.startswith("ftdev: ")
 
 
 # libft's ft_estimate_depth_of_field95 (ft_focus.c, the focus survey 2026-10-15/16's
@@ -758,34 +562,6 @@ LENS_2P = ("film = 1468601.0\nw = 268105.0\nfl = 317836.0\n"
 def dof95(scale, b, p=LENS_P):
     m = p * scale
     return DOF95_K * (1 + m) / (m * m) * max(b, 1)
-
-
-def cli_dof(run, *args):
-    a = list(map(str, args))
-    r = run(a[:-2] + ["--dof95"] + a[-2:])
-    assert r.returncode == 0, r.stdout + r.stderr
-    return float(r.stdout)
-
-
-@needs_cc
-def test_engine_dof95_is_libft(tools, tmp_path):
-    """ftw_dof95 is libft's law on the page's lens (default: libft's),
-    the survey's widths within 10 % at bin 1, bin 2 twice bin 1"""
-    cli = tools[1]
-    run = lambda a: subprocess.run([str(cli), *a], capture_output=True,
-                                   text=True)
-    for scale, b in ((6300, 1), (2000, 1), (1500, 1), (1729, 1), (3150, 2),
-                     (3150, 0)):
-        assert cli_dof(run, scale, b) == pytest.approx(dof95(scale, b),
-                                                       abs=1e-5)
-    for scale, measured in ((6300, 636), (2000, 3651), (1500, 5653)):
-        assert cli_dof(run, scale, 1) == pytest.approx(measured, rel=0.10)
-    assert cli_dof(run, 3150, 2) == pytest.approx(2 * cli_dof(run, 3150, 1),
-                                                  abs=1e-5)
-    lens = tmp_path / "focus.txt"
-    lens.write_text(LENS_2P)
-    assert cli_dof(run, "--lens", str(lens), 3000, 1) == \
-        pytest.approx(dof95(3000, 1, 2 * LENS_P), abs=1e-5)
 
 
 PPIS = (1220, 1730, 2450, 3000, 3460, 4000, 4800, 6300)  # the landing page's
@@ -831,7 +607,7 @@ def test_engine_dmax_is_measured(tools, tmp_path):
     without a measurement; a burst's span over its read noise
     (ftw_dmax_measure), carried to each ppi by libft (ft_estimate_dmax),
     to one decimal, with where and when it was measured"""
-    run = lambda a: subprocess.run([str(tools[1]), *map(str, a)],
+    run = lambda a: subprocess.run([str(tools), *map(str, a)],
                                    capture_output=True, text=True)
     res = cli_json(run, "--resolutions", *PPIS)
     assert [r["ppi"] for r in res] == list(PPIS)
@@ -883,9 +659,6 @@ def test_engine_dmax_is_measured(tools, tmp_path):
     assert r.returncode == 1 and "dark" in r.stderr
 
 
-WASI_SDK = Path(os.environ.get(
-    "WASI_SDK", Path.home() / ".local/opt/wasi-sdk-34.0-x86_64-linux"))
-
 
 def node_bin():
     """a node of 22 or later: NODE, the PATH's, /usr/bin/node. Node 20's
@@ -913,7 +686,7 @@ WASM_IMPORTS = {"clock_time_get", "fd_close", "fd_seek", "fd_write"}
 @pytest.fixture(scope="module")
 def wasm(tools):
     make("-C", FTWEB, "wasm", "WASI_SDK=%s" % WASI_SDK)
-    return FTWEB / "ftweb.wasm", FTWEB / "ftweb_cli.wasm"
+    return FTWEB / "ftweb.wasm", FTWEB / "ftdev.wasm"
 
 
 @needs_cc
@@ -928,60 +701,56 @@ def test_wasm_module_imports_and_exports(wasm):
     imports, exports = json.loads(r.stdout)
     assert {i["module"] for i in imports} == {"wasi_snapshot_preview1"}
     assert {i["name"] for i in imports} == WASM_IMPORTS
-    for name in ("ftw_new", "ftw_cut", "ftw_measure", "ftw_jpeg",
-                 "ftw_display", "ftw_zip", "ftw_alloc", "ftw_dof95",
-                 "ftw_frame_add", "ftw_frame_split", "ftw_frame_merge",
-                 "ftw_frames_set", "ftw_frames_redetect", "ftw_jpeg_begin",
-                 "ftw_jpeg_lines", "ftw_jpeg_end", "ftw_jpeg_abort",
-                 "ftw_dng_begin", "ftw_dng_lines", "ftw_dng_end",
-                 "ftw_dng_abort",
-                 "ftw_decode_table", "ftw_dark_offsets", "memory"):
+    for name in ("ftw_new", "ftw_alloc", "ftw_frame_add", "ftw_frame_split",
+                 "ftw_frame_merge", "ftw_frames_set", "ftw_frames_redetect",
+                 "ftw_jpeg_begin", "ftw_jpeg_lines", "ftw_jpeg_end",
+                 "ftw_jpeg_abort", "ftw_dng_begin", "ftw_dng_lines",
+                 "ftw_dng_end", "ftw_dng_abort", "ftw_decode_table",
+                 "ftw_dark_offsets", "memory"):
         assert name in exports
-    # one scan path: the archive mode's planner and its cell writer gone
-    for name in ("ftw_archive_sweeps", "ftw_archive_tasks",
-                 "ftw_focusmap_sweep"):
-        assert name not in exports
     assert wasm[0].stat().st_size < 400_000       # light: ~200 KB
 
 
 @needs_cc
 @needs_wasm
-def test_wasm_makes_the_native_bytes(wasm, window_scan, both, tmp_path):
-    _, native, _, wr = both
-    b = windows(tmp_path / "web", window_scan)
-    out = tmp_path / "web" / "out"
-    out.mkdir()
-    r = subprocess.run([NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"),
-                        str(wasm[1]), str(tmp_path), "--print",
-                        str(tmp_path / "web" / "strip.print"), "-o", str(out),
-                        "--display", "2", "400", *map(str, b)],
-                       capture_output=True, text=True)
-    assert r.returncode == 0, r.stdout + r.stderr
-    names = sorted(p.name for p in native.iterdir())
-    assert names == sorted(p.name for p in out.iterdir())
-    for name in names:
-        assert (out / name).read_bytes() == (native / name).read_bytes(), \
-            name
-    assert r.stderr == wr.stderr
+def test_wasm_makes_the_native_bytes(wasm, tools, window_scan, tmp_path):
+    """the page's two outputs, the quick JPEGs and the DNGs, written by
+    the wasm build are the native build's, byte for byte"""
+    pv = preview_raw(tmp_path / "pv")
+    wins = windows(tmp_path / "w", window_scan)
+    pr = str(wins[0].parent / "strip.print")
+    wasi = [NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"), str(wasm[1]),
+            str(tmp_path)]
+    for k, args in enumerate((["--quick", str(pv), "--print", pr],
+                              ["--dng", "--print", pr])):
+        got = []
+        for name, cmd in (("native", [str(tools)]), ("wasm", wasi)):
+            out = tmp_path / ("%s%d" % (name, k))
+            out.mkdir()
+            r = subprocess.run([*cmd, *args, "-o", str(out),
+                                *map(str, wins)], capture_output=True,
+                               text=True)
+            assert r.returncode == 0, r.stdout + r.stderr
+            got.append((r.stdout, r.stderr,
+                        {p.name: p.read_bytes() for p in out.iterdir()}))
+        assert got[0][2] and got[0] == got[1], args[0]
 
 
 @needs_cc
 @needs_wasm
-def test_wasm_dof95_is_native(wasm, tools, tmp_path):
+def test_wasm_dmax_is_native(wasm, tools, tmp_path):
     lens = tmp_path / "focus.txt"
     lens.write_text(LENS_2P)
     dmax = tmp_path / "dmax.txt"
     dmax.write_text(DMAX_TXT)
     write_burst(tmp_path / "pv")
-    for args in (["--dof95", "1729", "1"], ["--dof95", "3150", "2"],
-                 ["--lens", str(lens), "--dof95", "3000", "1"],
-                 ["--resolutions", *map(str, PPIS)],
+    for args in (["--resolutions", *map(str, PPIS)],
                  ["--resolutions", "--lens", str(lens), "--dmax", str(dmax),
                   *map(str, PPIS)],
                  ["--dmax", str(dmax), "1220"],
                  ["--dmax-measure", str(tmp_path / "pv"), "2026-11-17",
                   str(dmax)]):
-        n = subprocess.run([str(tools[1]), *args], capture_output=True,
+        n = subprocess.run([str(tools), *args], capture_output=True,
                            text=True)
         w = subprocess.run([NODE, "--no-warnings",
                             str(FTWEB / "wasi_run.mjs"), str(wasm[1]),
@@ -993,7 +762,7 @@ def test_wasm_dof95_is_native(wasm, tools, tmp_path):
 
 # --- the scanner queue's tasks and the page's focus sweep (sc_queue,
 # spec section 10): ftw_tasks, ftw_share_keys, ftw_sweep_* through
-# ftweb_cli. Every expected number below is derived by hand in the
+# ftdev. Every expected number below is derived by hand in the
 # comment beside it, from the old CLI's rule (ft scan --job's
 # cli_scan_share and cli_focus_bracket) and libft's formulas.
 
@@ -1001,8 +770,8 @@ PREVIEW_JOB = ROOT / "tests" / "fixtures" / "ftwebd" / "preview.job"
 # the review's sizes: frames 1, 2 and 5 at 4 MP (2450 px), 3 at 6 MP
 # (3000 px), 4 skipped, 6 (partial) out: windows {1, 2}, {3}, {5}
 SIZES = (2450, 2450, 3000, 0, 2450, 0)
-# frames 1 and 2's keys, as ft scan --job appended them to the window's
-# .txt (ft_write_share_metadata: the job's film and holder, the group's
+# frames 1 and 2's keys, as the window's .txt carries them
+# (ft_format_share_metadata: the job's film and holder, the group's
 # target px, hf_half_res, then each frame's preview box in holder mm:
 # along start, length, across start, width; preview.job: frame 1 at
 # 4.000 + 36.000 along, 1.600 + 24.400 across, frame 2 at 42.000)
@@ -1012,7 +781,7 @@ KEYS_12 = ("film=negative\nholder=24x217\nshare=2450\nhf_half_res=0\n"
 
 
 def cli_out(tools, *args):
-    r = subprocess.run([str(tools[1]), *map(str, args)], capture_output=True,
+    r = subprocess.run([str(tools), *map(str, args)], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     return r.stdout
@@ -1034,7 +803,7 @@ def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
 @needs_cc
 def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
     """the plan's windows as ftwebd's task bodies (body.c's keys, in
-    body_write_task's order), integer um, window 1's frames peeking
+    TASK_KEYS' order), integer um, window 1's frames peeking
     with nothing measured: a 5-crop sweep on window 1; names stable for the
     same window; the share keys for the cut"""
     got = cli_tasks(tools, tmp_path, peek=(1, 2))
@@ -1080,7 +849,7 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
 @needs_cc
 def test_engine_share_keys_by_frames(tools):
     """a landed window's keys from its frames (a reload): the text
-    ft_write_share_metadata wrote for the same frames"""
+    ft_format_share_metadata writes for the same frames"""
     assert cli_out(tools, "--keys", PREVIEW_JOB, 2450, 1, 2) == KEYS_12
 
 
@@ -1176,7 +945,7 @@ def test_engine_sweep_scores_the_crops(tools, tmp_path):
 
 
 # --- the focus map (specs 2026-11-14, 2026-11-16): ftw_focusmap_*, through
-# ftweb_cli. Offsets: holder 24x217 at bucket 1750 (1729 ppi: windows 1
+# ftdev. Offsets: holder 24x217 at bucket 1750 (1729 ppi: windows 1
 # and 3 of preview.job) and 2100 (2117 ppi: window 2).
 MAP_A = ("# focusmap 2\n"
          "24x217 1750 offset -620 3 20261101\n"
@@ -1191,16 +960,13 @@ def map_file(tmp_path, text, name="focusmap.txt"):
 
 @needs_cc
 def test_engine_focusmap_records(tools, tmp_path):
-    """the map's keys that are no holder type; a sweep's peak as its version-1 cell (conf
-    1, today); a share sweep's peak as the holder + bucket's offset (conf
-    1) and a passed peek's (its peak rounded, conf + 1; none stored at
+    """the map's keys that are no holder type; a share sweep's peak as the
+    holder + bucket's offset (conf 1) and a passed peek's (its peak rounded, conf + 1; none stored at
     that bucket: conf 1) as the line the page PUTs; refusals"""
     m = map_file(tmp_path, MAP_A + "1 4000 3 10 1 20261101\n")
     # an old holder id (no holder type): kept, reported
     assert json.loads(cli_out(tools, "--focusmap", m, "24x217", "unknown")) \
         == ["1"]
-    assert cli_out(tools, "--focusmap", m, "24x217", "sweep", 6300, 34,
-                   -410, 20261114) == "24x217 6300 34 -410 1 20261114\n"
     assert cli_out(tools, "--focusmap", m, "24x217", "offset", 1750,
                    -410, 20261116) == \
         "24x217 1750 offset -410 1 20261116\n"
@@ -1213,21 +979,21 @@ def test_engine_focusmap_records(tools, tmp_path):
     assert cli_out(tools, "--focusmap", m, "24x217", "check", 3000,
                    -261.5, 20261116) == \
         "24x217 3000 offset -262 1 20261116\n"
-    r = subprocess.run([str(tools[1]), "--focusmap", str(m), "24x217",
+    r = subprocess.run([str(tools), "--focusmap", str(m), "24x217",
                         "check", "3025", "-261.5", "20261116"],
                        capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
-        (1, "ftweb_cli: focus map: a bad check (scale, offset or date)\n")
+        (1, "ftdev: focus map: a bad check (scale, offset or date)\n")
     # not a holder type: refused (an old id too)
     for bad in ("a b", "1"):
-        r = subprocess.run([str(tools[1]), "--focusmap", "-", bad,
+        r = subprocess.run([str(tools), "--focusmap", "-", bad,
                             "unknown"], capture_output=True, text=True)
-        assert r.stderr == "ftweb_cli: focus map: not a holder type\n"
+        assert r.stderr == "ftdev: focus map: not a holder type\n"
     bad = map_file(tmp_path, "garbage\n", "bad.txt")
-    r = subprocess.run([str(tools[1]), "--focusmap", str(bad), "24x217",
+    r = subprocess.run([str(tools), "--focusmap", str(bad), "24x217",
                         "unknown"], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
-        (1, "ftweb_cli: focusmap: the first line is not # focusmap 2\n")
+        (1, "ftdev: focusmap: the first line is not # focusmap 2\n")
 
 
 @needs_cc
@@ -1326,6 +1092,12 @@ def test_engine_tasks_from_the_focus_map(tools, tmp_path):
                     fmap="# focusmap 2\n24x217 1750 offset 3500 1 "
                          "20261101\n")
     assert got[0]["task"]["focus"]["sweep"] == [0, 2150, 4300]
+    # at 2 steps (4300) too: the same crops, the offset among them
+    got = cli_tasks(tools, tmp_path, peek=(1, 2),
+                    fmap="# focusmap 2\n24x217 1750 offset 4300 1 "
+                         "20261101\n")
+    assert got[0]["task"]["focus"]["sweep"] == [0, 2150, 4300]
+    assert (got[0]["source"], got[0]["scan"]) == ("check", 4300)
     # the map's version-1 cells are no offset: never measured, 0
     got = cli_tasks(tools, tmp_path,
                     fmap="# focusmap 2\n24x217 1750 8 -620 3 20261101\n")
@@ -1340,12 +1112,14 @@ def test_engine_tasks_from_the_focus_map(tools, tmp_path):
     assert [got[0]["task"]["focus"], got[2]["task"]["focus"]] == \
         [{"offset": -400}, {"offset": -400}]
     assert got[1]["task"]["focus"] == {"offset": -400}
-    # not a holder type: refused
-    r = subprocess.run([str(tools[1]), "--tasks", str(PREVIEW_JOB), "s",
-                        "-", "-", "a b", *map(str, SIZES)],
-                       capture_output=True, text=True)
-    assert (r.returncode, r.stderr) == \
-        (1, "ftweb_cli: focus map: not a holder type\n")
+    # not a holder type: refused ("auto" whose barcode named none of
+    # ours, a FlexColor holder not supported yet: nothing planned)
+    for bad in ("a b", "auto", "36x24x5"):
+        r = subprocess.run([str(tools), "--tasks", str(PREVIEW_JOB), "s",
+                            "-", "-", bad, *map(str, SIZES)],
+                           capture_output=True, text=True)
+        assert (r.returncode, r.stderr) == \
+            (1, "ftdev: focus map: not a holder type\n"), bad
 
 
 @needs_cc
@@ -1501,23 +1275,26 @@ def test_engine_sweep_edge(tools):
 
 
 @needs_cc
-def test_engine_region_sharpness(tools, tmp_path):
-    """the in-scan reference (spec 7): a region of a window's raw scored
-    as a crop is: the whole crop scores what ftw_sweep_add gives it; its
-    even half scores 0"""
-    pytest.importorskip("numpy")
-    edge = [[1000] * 8 + [4000] * 8] * 40
-    p = crop_files(tmp_path, "s.raw", edge)
-    whole = json.loads(cli_out(tools, "--region", 0, 16, 0, 40, p))
-    swept = json.loads(cli_out(tools, "--sweep", 3, 1729, 1, "0@%s" % p,
-                               "1=0.1", "2=0.2").splitlines()[0])
-    assert whole == swept and whole["sharp"] > 0
-    assert json.loads(cli_out(tools, "--region", 8, 8, 0, 40, p)) == \
-        {"sharp": 0.0}
-    r = subprocess.run([str(tools[1]), "--region", "10", "8", "0", "40",
-                        str(p)], capture_output=True, text=True)
-    assert (r.returncode, r.stderr) == \
-        (1, "ftweb_cli: region: outside the scan\n")
+def test_engine_sweep_off_the_zero_grid(tools):
+    """"Sweep and update" on a check off the 0-centred grid (the page's
+    5 crops: the check's 3 and one step past each end): the peak inside
+    -> the offset; rising to the end -> the follow-up on the crops' own
+    grid, its peak the offset. 1729 ppi bin 1: step 2150"""
+    # the check clamped at the reach (offset 4300: 0, 2150, 4300), one
+    # step past each end; the top through (-2150, .25) (0, .30) (2150,
+    # .20): 0 - 2150 x -.05 / (2 x -.15) = -358.33
+    r = sweep(tools, 5, 1729, 1, [(-2150, "0.25"), (0, "0.30"),
+                                  (2150, "0.20"), (4300, "0.10"),
+                                  (6450, "0.05")])
+    assert (r["offset"], r["peak"]) == (-358, -358.333)
+    # the check around -350, one step past each end, rising to -350 +
+    # 2s: the follow-up's new crops -350 + 3s and + 4s
+    rise = [(-4650, "0.10"), (-2500, "0.20"), (-350, "0.30"),
+            (1800, "0.40"), (3950, "0.50")]
+    r = sweep(tools, 5, 1729, 1, rise)
+    assert r["sweep"] == [6100, 8250] and "offset" not in r
+    r = sweep(tools, 5, 1729, 1, rise + [(6100, "0.60"), (8250, "0.50")])
+    assert r["offset"] == 6100
 
 
 # --- the frame edits (spec: partial, half and free-form frames): the
@@ -1525,11 +1302,11 @@ def test_engine_region_sharpness(tools, tmp_path):
 # a file (the CLI loads it), one JSON line per op.
 
 def edit_run(tmp, *args):
-    """ftweb_cli --edit on the fixture job: the metadata is a file (the CLI
+    """ftdev --edit on the fixture job: the metadata is a file (the CLI
     loads it), one JSON line per op"""
     meta = tmp / "preview.txt"
     meta.write_text("px=666\nx=2\nbin=12\n")
-    return subprocess.run([str(FTWEB / "ftweb_cli"), "--edit",
+    return subprocess.run([str(FTWEB / "ftdev"), "--edit",
                            str(PREVIEW_JOB), str(meta),
                            *map(str, args)], capture_output=True, text=True)
 
@@ -1729,12 +1506,12 @@ def test_engine_split_round_trip(tools, tmp_path):
 
 
 def edit_job(tmp, job_text, *args):
-    """ftweb_cli --edit on a job of the test's own (as edit_run)"""
+    """ftdev --edit on a job of the test's own (as edit_run)"""
     job = tmp / "own.job"
     job.write_text(job_text)
     meta = tmp / "preview.txt"
     meta.write_text("px=666\nx=2\nbin=12\n")
-    return subprocess.run([str(FTWEB / "ftweb_cli"), "--edit", str(job),
+    return subprocess.run([str(FTWEB / "ftdev"), "--edit", str(job),
                            str(meta), *map(str, args)],
                           capture_output=True, text=True)
 

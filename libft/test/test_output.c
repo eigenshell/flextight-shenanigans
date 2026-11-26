@@ -86,22 +86,11 @@ static double hue_diff(double a, double b) {
 
 int main(void) {
   double xy[8], m[9], inv[9];
-  ft_space s;
-  ft_gamut g;
   ft_err e;
   int i, k;
 
   /* names */
-  CHECK(ft_find_space("srgb", &s) == 0 && s == FT_SPACE_SRGB);
-  CHECK(ft_find_space("p3", &s) == 0 && s == FT_SPACE_DISPLAY_P3);
-  CHECK(ft_find_space("adobe", &s) == 0 && s == FT_SPACE_ADOBE_RGB);
-  CHECK(ft_find_space("rec2020", &s) == 0 && s == FT_SPACE_REC2020);
-  CHECK(ft_find_space("dci", &s) == -1 && ft_find_space(NULL, &s) == -1);
-  CHECK(strcmp(ft_get_space_name(FT_SPACE_DISPLAY_P3), "p3") == 0);
   CHECK(strcmp(ft_describe_space(FT_SPACE_ADOBE_RGB), "Adobe RGB (1998)") == 0);
-  CHECK(ft_find_gamut("soft", &g) == 0 && g == FT_GAMUT_SOFT);
-  CHECK(ft_find_gamut("clip", &g) == 0 && g == FT_GAMUT_CLIP);
-  CHECK(ft_find_gamut("perceptual", &g) == -1);
 
   /* matrices from the primaries vs published values (those use slightly
    * different white XYZ, Z up to 2.3e-4 apart, hence 5e-4) */
@@ -350,13 +339,6 @@ int main(void) {
     flat[3] = NAN;
     ft_quantise_output8(flat, q, 2, 77);
     CHECK(q[0] == 0 && q[1] == 255 && q[2] == 0 && q[3] == 0);
-  }
-  /* 16-bit: rounded */
-  {
-    float v[3] = {0.5f, 1.0f / 65535 * 0.49f, 1.2f};
-    unsigned short q[3];
-    ft_quantise_output16(v, q, 1);
-    CHECK(q[0] == 32768 && q[1] == 0 && q[2] == 65535);
   }
   return TEST_DONE();
 }

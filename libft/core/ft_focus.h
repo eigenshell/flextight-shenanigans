@@ -70,8 +70,6 @@ double ft_get_lens_correction(const ft_lens* lens, double scale_ppi);
  * for -9000 steps at 6300) and is ~m^2 (~5x) less sensitive. Hardware
  * 2026-10-12, 6300 ppi: the tandem curve is 4-5x narrower than CCD-only. */
 
-/* tandem steps that cost ~5 % sharpness */
-#define FT_FOCUS_MARGIN_STEPS 300L
 /* a tandem bracket never goes further from the curve */
 #define FT_BRACKET_MAX_STEPS 4000L
 /* calibrate-focus brackets the CCD alone (lens on the curve): CCD steps
@@ -138,9 +136,6 @@ int32_t ft_find_focused_optics_positions(const ft_lens* lens, double scale_ppi,
  * limits and the minimum gap)? */
 bool ft_are_positions_safe(int64_t ccd_steps, int64_t lens_steps);
 
-/* in-focus CCD/lens at magnification M on curve l (ft_focus.h model) */
-void ft_get_lens_at(const ft_lens* l, double M, double* c, double* o);
-
 /* What ft_find_peak found. The values match its old int results. */
 typedef enum ft_peak_result {
   /* the maximum is at an end: *peak is that x */
@@ -158,31 +153,5 @@ typedef enum ft_peak_result {
  * count  points in x and y */
 ft_peak_result ft_find_peak(const int64_t* x, const double* y, uint32_t count,
                             double* peak);
-
-/* Decide between one shifted focus and focus per frame from three
- * measured offsets.
- *
- * offsets  the focus offsets of three frames, tandem steps
- * shift    receives their mean, rounded
- *
- * Returns FT_FOCUS_PER_FRAME when any offset is more than
- * FT_FOCUS_MARGIN_STEPS from the mean, else FT_FOCUS_SHIFTED. */
-ft_focus_mode ft_decide_focus_mode(const int64_t offsets[3], int64_t* shift);
-
-/* Least-squares fit of a lens to in-focus points. The fit has no
- * correction table: it is fitted to the points as they are.
- *
- * scale_ppi      the scale of each point
- * ccd_steps      the CCD position of each point
- * lens_steps     the lens position of each point
- * count          points, at least 4
- * lens           the start value in, the fitted curve out
- * rms_ccd_steps  receives the rms CCD residual
- * rms_lens_steps receives the rms lens residual
- *
- * Returns 0, or -1 (all outputs untouched) when the fit fails. */
-int32_t ft_fit_lens(const double* scale_ppi, const int64_t* ccd_steps,
-                    const int64_t* lens_steps, uint32_t count, ft_lens* lens,
-                    double* rms_ccd_steps, double* rms_lens_steps);
 
 #endif

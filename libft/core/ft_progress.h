@@ -25,7 +25,7 @@
  *   progress file C:\scans\a.raw   a finished file (the rest of the line)
  *   progress end ok                ok, stopped, failed or refused
  *
- * Formatting and parsing into buffers only, so it runs in the browser. */
+ * Formatting into buffers only, so it runs in the browser. */
 #ifndef FT_PROGRESS_H
 #define FT_PROGRESS_H
 
@@ -110,16 +110,5 @@ typedef struct ft_progress {
  * short), or FT_PROGRESS_BAD (line empty) when a field is out of range. */
 size_t ft_format_progress(const ft_progress* progress, char* line,
                           size_t line_capacity);
-
-/* Parse one line of output.
- *
- * line         the line; a '\n' or "\r\n" at the end is fine
- * line_length  its length in bytes
- * progress     receives the event
- *
- * Returns 0, or -1 when the line is not a well-formed progress line
- * (other output). */
-int32_t ft_parse_progress(const char* line, size_t line_length,
-                          ft_progress* progress);
 
 #endif

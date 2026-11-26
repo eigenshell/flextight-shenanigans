@@ -84,6 +84,13 @@ int main(void) {
   CHECK(ft_get_index_from_mm(NAN, 0.0, 0.1, 400) == -1);
   CHECK(ft_get_index_from_mm(40.0, 0.0, 0.1, 400) == 400);
   CHECK(ft_get_index_from_mm(0.05, 0.0, 0.1, 400) == 1);
+  /* the CCD's reach across at 3150, bin 1 */
+  {
+    double lo, hi;
+    ft_get_ccd_reach_mm(3150, 1, &lo, &hi);
+    CHECK_NEAR(lo, -15.22105, 1e-4);
+    CHECK_NEAR(hi, 49.22238, 1e-4);
+  }
   /* the crop window's limits (Sancho's SC_CROP_X/Y_MAX_MM alias them) */
   CHECK(FT_CROP_X_MAX_MM == 32.0 && FT_CROP_Y_MAX_MM == 231.0);
   return TEST_DONE();

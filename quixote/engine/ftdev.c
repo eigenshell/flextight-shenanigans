@@ -1,23 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * ftweb_cli: the page's engine (ftweb.h) driven from files, as the page
- * drives it from the box's bytes. The test harness for "the page makes
- * the CLI's JPEGs" (tests/test_ftweb.py), native and as a WASI program.
+ * ftdev: the page's engine (ftweb.h) driven from files, as the page
+ * drives it from the box's bytes: the same develop, JPEG and DNG the
+ * page makes, on a PC. Also the engine's test harness
+ * (tests/test_ftweb.py), native and as a WASI program.
  *
- *   ftweb_cli --print strip.print [--job strip.job] -o outdir
- *             [--display N px] window.raw...
- *
- * Each window: <w>.raw, <w>.raw.cal, <w>.raw.txt and <w>.raw.faul if
- * there. Then every frame: <base>_frameNN.jpg and .jpg.txt (base: the
- * first window's name without .raw and _winNN, as ftdev cut), and
- * <base>.zip; --display: the screen copy of frame N as display.rgba.
- *
- *   ftweb_cli [--lens focus.txt] --dof95 scale bin
- *
- * ftw_dof95 on that lens (default: libft's), printed as %.6f.
- *
- *   ftweb_cli --stream <base> [--chunk N] [--slide] [--sqrt1]
- *             [--print strip.print --strip-print N out.rgba]
+ *   ftdev --stream <base> [--chunk N] [--slide] [--sqrt1]
+ *         [--print strip.print --strip-print N out.rgba]
  *
  * The streamed preview: <base>.raw.cal, .raw.txt (.raw.faul if there),
  * then <base>.raw fed N lines a call (0: 1..400 lines, from a fixed
@@ -30,8 +19,8 @@
  * --strip-print: at the end,
  * the whole strip printed with strip.print (ftw_strip_print, the page's
  * Invert) at most N px along -> out.rgba; "strip <w> <h>".
- *   ftweb_cli --quick <base> --print strip.print [--chunk N] -o outdir
- *             window.raw...
+ *   ftdev --quick <base> --print strip.print [--chunk N] -o outdir
+ *         window.raw...
  *
  * The quick scan's JPEGs written while the windows scan: the preview
  * <base> streamed whole (as --stream), then for each window every
@@ -40,8 +29,8 @@
  * when it has its rows: outdir/quick_frameNN.jpg and .jpg.txt; one line
  * per frame, "quick NN: <pieces> <bytes>".
  *
- *   ftweb_cli --dng [--chunk N] [--frame N] [--print strip.print]
- *             -o outdir window.raw...
+ *   ftdev --dng [--chunk N] [--frame N] [--print strip.print]
+ *         -o outdir window.raw...
  *
  * The frames' DNGs written while the windows scan (ftw_dng_*): for each
  * window its .cal, .txt, .faul (if there) and .desc (if there: the
@@ -51,64 +40,65 @@
  * one line per frame, "dng NN: <pieces> <bytes> box=<r0> <c0> <rows>
  * <cols>". --print: the turns (the Orientation).
  *
- *   ftweb_cli --resolutions [--lens focus.txt] [--dmax dmax.txt] ppi...
+ *   ftdev --resolutions [--lens focus.txt] [--dmax dmax.txt] ppi...
  *
  * ftw_resolutions' JSON for those ppi, on that lens and those
  * measurements (ftw_lens, ftw_dmax_load; without: none, so every dmax
  * is null).
  *
- *   ftweb_cli --dmax dmax.txt ppi
+ *   ftdev --dmax dmax.txt ppi
  *
  * libft's Dmax estimate (ft_estimate_dmax on today's optics limits, the
  * built-in lens and that table) as %.6f, or null without one.
  *
- *   ftweb_cli --dmax-measure scan.raw taken [dmax.txt]
+ *   ftdev --dmax-measure scan.raw taken [dmax.txt]
  *
  * ftw_dmax_measure on the scan's .cal and .txt (dmax.txt loaded first
- * when given): the new dmax.txt on stdout.
+ * when given): the new dmax.txt on stdout. taken is one word ("-":
+ * none). A scanner's dmax.txt seeded from archived scans, one call each:
  *
- *   ftweb_cli --tasks job strip lens|- map|- holder px[:1]|@bucket...
+ *   touch dmax.txt
+ *   for s in *.raw; do
+ *     ftdev --dmax-measure "$s" - dmax.txt > dmax.new && mv dmax.new dmax.txt
+ *   done
+ *
+ *   ftdev --tasks job strip lens|- map|- holder px[:1]|@bucket...
  *
  * The job (strip.job) planned with one px per frame, ":1" after it when
  * the frame peeks (ftw_plan), then ftw_tasks' JSON (lens: a focus.txt;
  * map: a focusmap.txt; holder: ftw_focusmap_use; @bucket: a bucket
  * checked this session).
  *
- *   ftweb_cli --keys job px frame...
+ *   ftdev --keys job px frame...
  *
  * ftw_share_keys' text for those frames of the job.
  *
- *   ftweb_cli --sweep n ppi bin item...
+ *   ftdev --sweep n ppi bin item...
  *
  * A sweep scored: each item offset=score (ftw_sweep_point) or
  * offset@crop.raw (ftw_sweep_add with crop.raw, .cal, .faul, .txt), then
  * ftw_sweep_decide's JSON.
  *
- *   ftweb_cli --focusmap map|- holder unknown|sweep bucket block offset
- *             date|offset bucket offset date|check bucket peak date|calib
- *             ppi bin
+ *   ftdev --focusmap map|- holder unknown|offset bucket offset date|
+ *         check bucket peak date|calib ppi bin
  *
  * The focus map calls: the map's file loaded (-: empty), the holder
  * set (ftw_focusmap_use), then one call; its out printed.
  *
- *   ftweb_cli --edge map|- holder bucket along new window.raw
+ *   ftdev --edge map|- holder bucket along new window.raw
  *
  * The live edge check over a window's scan (window.raw, .cal, .txt):
  * ftw_edge_begin (along: its first line, mm), the lines fed whole,
  * ftw_edge_end, then ftw_edge_join (new: 0/1); both outs printed, one a
  * line.
  *
- *   ftweb_cli --check cell ppi bin offset=score...
+ *   ftdev --check cell ppi bin offset=score...
  *
  * The pre-scan check judged (ftw_check_decide) over those scores.
  *
- *   ftweb_cli --region x0 nx y0 ny window.raw
- *
- * ftw_region_sharpness's JSON on that region of the scan.
- *
- *   ftweb_cli --edit job.txt meta.txt add x y w h | split frame at |
- *             merge frame | set snapshot.txt | box frame x y w h |
- *             redetect old.txt
+ *   ftdev --edit job.txt meta.txt add x y w h | split frame at |
+ *         merge frame | set snapshot.txt | box frame x y w h |
+ *         redetect old.txt
  *
  * The frame ops: one JSON line per op, the op's out, and a refusal ends it
  * with exit 1.
@@ -156,7 +146,7 @@ static int save(const char* path, const void* b, size_t n) {
   FILE* f = fopen(path, "wb");
   int bad = !f || fwrite(b, 1, n, f) != n;
   if(f && fclose(f)) bad = 1;
-  if(bad) fprintf(stderr, "ftweb_cli: cannot write %s\n", path);
+  if(bad) fprintf(stderr, "ftdev: cannot write %s\n", path);
   return bad;
 }
 
@@ -190,19 +180,19 @@ static int round_trip_sqrt1(ftw* w, unsigned char* raw, size_t n,
   int c;
   unsigned char* codes = malloc(samples ? samples : 1);
   if(!codes) {
-    fprintf(stderr, "ftweb_cli: out of memory\n");
+    fprintf(stderr, "ftdev: out of memory\n");
     return 1;
   }
   if(ftw_decode_table(w, FT_COMPANDING_SQRT1) ||
      ftw_out_len(w) != sizeof table) {
-    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    fprintf(stderr, "ftdev: %s\n", ftw_error(w));
     free(codes);
     return 1;
   }
   memcpy(table, ftw_out(w), sizeof table);
   if(ftw_dark_offsets(w, cal, nc, ftw_preview_px() * 3) ||
      ftw_out_len(w) != FT_COMPANDING_CHANNELS * 2) {
-    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    fprintf(stderr, "ftdev: %s\n", ftw_error(w));
     free(codes);
     return 1;
   }
@@ -229,8 +219,7 @@ static int load_print(ftw* w, const char* print) {
   char* t = load(print, &n);
   int bad = !t || ftw_print_load(w, t, n);
   if(bad)
-    fprintf(stderr, "ftweb_cli: %s: %s\n", print,
-            t ? ftw_error(w) : "cannot read");
+    fprintf(stderr, "ftdev: %s: %s\n", print, t ? ftw_error(w) : "cannot read");
   free(t);
   return bad;
 }
@@ -240,7 +229,7 @@ static int load_print(ftw* w, const char* print) {
 static int write_strip_print(ftw* w, int px, const char* path) {
   int pw = 0, ph = 0;
   if(ftw_strip_print(w, px, &pw, &ph) < 0) {
-    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    fprintf(stderr, "ftdev: %s\n", ftw_error(w));
     return 1;
   }
   if(save(path, ftw_out(w), ftw_out_len(w))) return 1;
@@ -264,13 +253,13 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
   snprintf(path, sizeof path, "%s.raw.faul", base);
   faul = load(path, &nf);
   if(!raw || !cal || !meta) {
-    fprintf(stderr, "ftweb_cli: %s: files missing\n", base);
+    fprintf(stderr, "ftdev: %s: files missing\n", base);
     goto out;
   }
   if(o->print && load_print(w, o->print)) goto out;
   if(o->is_sqrt1 && round_trip_sqrt1(w, raw, nr, cal, nc)) goto out;
   if(ftw_stream_begin(w, cal, nc, faul, nf, meta, nm, o->slide)) {
-    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    fprintf(stderr, "ftdev: %s\n", ftw_error(w));
     goto out;
   }
   row = (size_t)ftw_preview_px() * 6;
@@ -284,7 +273,7 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
     if(at + n > nr) n = (nr - at) / row * row;
     k = ftw_stream_feed(w, (const unsigned short*)(raw + at), n);
     if(k < 0) {
-      fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+      fprintf(stderr, "ftdev: %s\n", ftw_error(w));
       goto out;
     }
     at += n;
@@ -293,12 +282,12 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
              (const char*)ftw_out(w));
   }
   if(ftw_stream_end(w) < 0) {
-    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    fprintf(stderr, "ftdev: %s\n", ftw_error(w));
     goto out;
   }
   printf("end: %.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
   if(ftw_job_text(w)) {
-    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+    fprintf(stderr, "ftdev: %s\n", ftw_error(w));
     goto out;
   }
   printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
@@ -314,7 +303,7 @@ out:
 
 /* the error said, 1 */
 static int said(ftw* w) {
-  fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+  fprintf(stderr, "ftdev: %s\n", ftw_error(w));
   return 1;
 }
 
@@ -338,7 +327,7 @@ static int quick_take(ftw* w, quick_frame* q) {
 static int quick_end(ftw* w, quick_frame* q, const char* outdir) {
   char path[1024];
   int bad = ftw_jpeg_end(w, q->handle) < 0;
-  if(bad) fprintf(stderr, "ftweb_cli: frame %d: %s\n", q->frame, ftw_error(w));
+  if(bad) fprintf(stderr, "ftdev: frame %d: %s\n", q->frame, ftw_error(w));
   bad = bad || quick_take(w, q);
   if(fclose(q->file)) bad = 1;
   q->file = NULL;
@@ -368,7 +357,7 @@ static int quick_window(ftw* w, const char* win, int chunk,
   snprintf(path, sizeof path, "%s.faul", win);
   faul = load(path, &nfa);
   if(!raw || !cal || !meta) {
-    fprintf(stderr, "ftweb_cli: %s: cannot read\n", win);
+    fprintf(stderr, "ftdev: %s: cannot read\n", win);
     goto out;
   }
   /* the .txt's px= and share_frame= lines, read from a copy with a
@@ -395,7 +384,7 @@ static int quick_window(ftw* w, const char* win, int chunk,
     q[n].left = 1;
     n++;
     if(!q[n - 1].file || quick_take(w, &q[n - 1])) {
-      fprintf(stderr, "ftweb_cli: cannot write %s\n", path);
+      fprintf(stderr, "ftdev: cannot write %s\n", path);
       goto out;
     }
   }
@@ -454,7 +443,7 @@ static int quick_scan(ftw* w, const char* base, int chunk, const char* outdir,
   snprintf(path, sizeof path, "%s.raw.faul", base);
   faul = load(path, &nf);
   if(!raw || !cal || !meta) {
-    fprintf(stderr, "ftweb_cli: %s: files missing\n", base);
+    fprintf(stderr, "ftdev: %s: files missing\n", base);
   } else if(ftw_stream_begin(w, cal, nc, faul, nf, meta, nm, 0) ||
             ftw_stream_feed(w, (const unsigned short*)raw, nr / row * row) <
               0 ||
@@ -492,7 +481,7 @@ static int dng_take(ftw* w, dng_frame* q) {
 /* the frame's end checked, its file closed */
 static int dng_end(ftw* w, dng_frame* q) {
   int bad = ftw_dng_end(w, q->handle) < 0;
-  if(bad) fprintf(stderr, "ftweb_cli: frame %d: %s\n", q->frame, ftw_error(w));
+  if(bad) fprintf(stderr, "ftdev: frame %d: %s\n", q->frame, ftw_error(w));
   if(fclose(q->file)) bad = 1;
   q->file = NULL;
   if(bad) return 1;
@@ -522,7 +511,7 @@ static int dng_window(ftw* w, const char* win, int chunk, int only,
   snprintf(path, sizeof path, "%s.desc", win);
   desc = load(path, &nd);
   if(!raw || !cal || !meta) {
-    fprintf(stderr, "ftweb_cli: %s: cannot read\n", win);
+    fprintf(stderr, "ftdev: %s: cannot read\n", win);
     goto out;
   }
   /* .desc: the description line, then the date line (NUL-terminated
@@ -571,7 +560,7 @@ static int dng_window(ftw* w, const char* win, int chunk, int only,
     q[n].left = 1;
     n++;
     if(!q[n - 1].file || dng_take(w, &q[n - 1])) {
-      fprintf(stderr, "ftweb_cli: cannot write %s\n", path);
+      fprintf(stderr, "ftdev: cannot write %s\n", path);
       goto out;
     }
   }
@@ -621,7 +610,7 @@ static int load_into(ftw* w, const char* path,
   char* t = load(path, &n);
   int rc;
   if(!t) {
-    fprintf(stderr, "ftweb_cli: %s: cannot read\n", path);
+    fprintf(stderr, "ftdev: %s: cannot read\n", path);
     return 1;
   }
   rc = call(w, t, n);
@@ -699,7 +688,7 @@ static int sweep(ftw* w, int argc, char** argv) {
       free(faul);
       if(rc < 0) {
         if(!raw || !cal || !meta) {
-          fprintf(stderr, "ftweb_cli: %s: cannot read\n", at + 1);
+          fprintf(stderr, "ftdev: %s: cannot read\n", at + 1);
           return 1;
         }
         return said(w);
@@ -727,9 +716,6 @@ static int focusmap(ftw* w, int argc, char** argv) {
   if(ftw_focusmap_use(w, argv[1]) < 0) return said(w);
   if(strcmp(argv[2], "unknown") == 0 && argc == 3) {
     rc = ftw_focusmap_unknown(w);
-  } else if(strcmp(argv[2], "sweep") == 0 && argc == 7) {
-    rc = ftw_focusmap_sweep(w, atoi(argv[3]), atoi(argv[4]), atof(argv[5]),
-                            atoi(argv[6]));
   } else if(strcmp(argv[2], "offset") == 0 && argc == 6) {
     rc = ftw_focusmap_offset(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]));
   } else if(strcmp(argv[2], "check") == 0 && argc == 6) {
@@ -742,7 +728,7 @@ static int focusmap(ftw* w, int argc, char** argv) {
   if(rc < 0) return said(w);
   n = ftw_out_len(w);
   out = (const char*)ftw_out(w);
-  /* a cell's line ends in its own '\n' */
+  /* an offset line ends in its own '\n' */
   printf("%.*s%s", (int)n, out, n > 0 && out[n - 1] == '\n' ? "" : "\n");
   return 0;
 }
@@ -781,7 +767,7 @@ static int edge(ftw* w, int argc, char** argv) {
   free(cal);
   free(meta);
   if(!raw || !cal || !meta) {
-    fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[5]);
+    fprintf(stderr, "ftdev: %s: cannot read\n", argv[5]);
     return 1;
   }
   return rc < 0 ? said(w) : 0;
@@ -804,66 +790,32 @@ static int check(ftw* w, int argc, char** argv) {
   return 0;
 }
 
-/* --region x0 nx y0 ny window.raw (its .cal, .txt, .faul beside it) */
-static int region(ftw* w, int argc, char** argv) {
-  char path[1024];
-  size_t nr, nc, nm, nfa = 0;
-  void *raw, *cal, *meta, *faul;
-  int rc;
-  if(argc != 5) return 2;
-  raw = load(argv[4], &nr);
-  snprintf(path, sizeof path, "%s.cal", argv[4]);
-  cal = load(path, &nc);
-  snprintf(path, sizeof path, "%s.txt", argv[4]);
-  meta = load(path, &nm);
-  snprintf(path, sizeof path, "%s.faul", argv[4]);
-  faul = load(path, &nfa);
-  rc = raw && cal && meta
-         ? ftw_region_sharpness(w, raw, nr, cal, nc, faul, nfa, meta, nm,
-                                atoi(argv[0]), atoi(argv[1]), atoi(argv[2]),
-                                atoi(argv[3]))
-         : -2;
-  if(rc >= 0) printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
-  free(raw);
-  free(cal);
-  free(meta);
-  free(faul);
-  if(rc == -2) {
-    fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[4]);
-    return 1;
-  }
-  return rc < 0 ? said(w) : 0;
-}
-
 static void usage(void) {
   fprintf(stderr,
-          "usage: ftweb_cli --print strip.print [--job strip.job]"
-          " -o outdir [--display N px] window.raw...\n"
-          "       ftweb_cli [--lens focus.txt] --dof95 scale"
-          " bin\n"
-          "       ftweb_cli --stream <base> [--chunk N] [--slide] [--sqrt1]"
+          "usage: ftdev --stream <base> [--chunk N] [--slide] [--sqrt1]"
           " [--print strip.print --strip-print N out.rgba]\n"
-          "       ftweb_cli --quick <base> --print strip.print [--chunk N]"
+          "       ftdev --quick <base> --print strip.print [--chunk N]"
           " -o outdir window.raw...\n"
-          "       ftweb_cli --dng [--chunk N] [--frame N] [--print strip.print]"
+          "       ftdev --dng [--chunk N] [--frame N] [--print strip.print]"
           " -o outdir window.raw...\n"
-          "       ftweb_cli --resolutions [--lens focus.txt]"
+          "       ftdev --resolutions [--lens focus.txt]"
           " [--dmax dmax.txt] ppi...\n"
-          "       ftweb_cli --dmax dmax.txt ppi\n"
-          "       ftweb_cli --dmax-measure scan.raw taken [dmax.txt]\n"
-          "       ftweb_cli --tasks job strip lens|- map|- holder"
+          "       ftdev --dmax dmax.txt ppi\n"
+          "       ftdev --dmax-measure scan.raw taken|- [dmax.txt]"
+          "\n             (more scans: a call each, its stdout the next"
+          " one's dmax.txt)\n"
+          "       ftdev --tasks job strip lens|- map|- holder"
           " px[:1]...\n"
-          "       ftweb_cli --keys job px frame...\n"
-          "       ftweb_cli --sweep n ppi bin offset=score|offset@crop.raw"
+          "       ftdev --keys job px frame...\n"
+          "       ftdev --sweep n ppi bin offset=score|offset@crop.raw"
           "...\n"
-          "       ftweb_cli --focusmap map|- holder unknown|sweep b k o d"
+          "       ftdev --focusmap map|- holder unknown"
           "|offset b o d|check b p d|calib ppi bin\n"
-          "       ftweb_cli --edge map|- holder bucket along new window.raw\n"
-          "       ftweb_cli --check cell ppi bin offset=score...\n"
-          "       ftweb_cli --region x0 nx y0 ny window.raw\n"
-          "       ftweb_cli --edit job meta add x y w h|split f at|"
+          "       ftdev --edge map|- holder bucket along new window.raw\n"
+          "       ftdev --check cell ppi bin offset=score...\n"
+          "       ftdev --edit job meta add x y w h|split f at|"
           "merge f|set snapshot|box f x y w h|redetect old\n"
-          "       ftweb_cli --version\n");
+          "       ftdev --version\n");
 }
 
 /* the crop's out is the job text: one JSON line {"text":...} of it */
@@ -887,7 +839,7 @@ static void print_text_json(const char* text, size_t n) {
   printf("\"}\n");
 }
 
-/* the frame ops: ftweb_cli --edit job.txt meta.txt add x y w h |
+/* the frame ops: ftdev --edit job.txt meta.txt add x y w h |
  * split frame at | merge frame | set snapshot.txt | box frame x y w h |
  * redetect old.txt (the loaded job is the fresh detection); one JSON line
  * per op, the op's out, and a refusal ends it with exit 1 */
@@ -897,7 +849,7 @@ static int edit(ftw* w, int argc, char** argv) {
   char* meta = load(argv[1], &nm);
   int i, rc = 0;
   if(!job || !meta || ftw_job_load(w, job, nj)) {
-    fprintf(stderr, "ftweb_cli: %s: %s\n", job ? argv[1] : argv[0],
+    fprintf(stderr, "ftdev: %s: %s\n", job ? argv[1] : argv[0],
             job && meta ? ftw_error(w) : "cannot read");
     free(job);
     free(meta);
@@ -925,7 +877,7 @@ static int edit(ftw* w, int argc, char** argv) {
       if(snapshot) {
         rc = ftw_frames_set(w, snapshot, ns);
       } else {
-        fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[i]);
+        fprintf(stderr, "ftdev: %s: cannot read\n", argv[i]);
         rc = 2;
       }
       free(snapshot);
@@ -943,19 +895,19 @@ static int edit(ftw* w, int argc, char** argv) {
       if(old) {
         rc = ftw_frames_redetect(w, old, ns, meta, nm);
       } else {
-        fprintf(stderr, "ftweb_cli: %s: cannot read\n", argv[i]);
+        fprintf(stderr, "ftdev: %s: cannot read\n", argv[i]);
         rc = 2;
       }
       free(old);
     } else {
       /* 2: the command line is wrong (an error already said) */
-      fprintf(stderr, "ftweb_cli: --edit: bad op %s\n", op);
+      fprintf(stderr, "ftdev: --edit: bad op %s\n", op);
       rc = 2;
     }
     if(rc < 0) {
       /* an op's refusal is -1: the message, and the exit code the tests
        * read (0 or 1) */
-      fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+      fprintf(stderr, "ftdev: %s\n", ftw_error(w));
       rc = 1;
     }
     if(rc == 0 && is_text) {
@@ -969,21 +921,18 @@ static int edit(ftw* w, int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
-  const char *print = NULL, *job = NULL, *outdir = NULL, *lens = NULL;
+  const char *print = NULL, *outdir = NULL;
   const char *strm = NULL, *quick = NULL;
   const char* strip_out = NULL;
   int chunk = 0, slide = 0;
   int dng = 0, dng_frame_only = -1;
   int is_sqrt1 = 0, strip_px = 0;
-  double dof_scale = 0;
-  int dof_bin = 0, dof = 0;
   const char* wins[64];
-  char base[512], path[1024];
-  int nw = 0, i, disp = 0, disp_px = 0, frames[64], nf, rc = 1;
+  int nw = 0, i, rc = 1;
   ftw* w;
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
-    printf("ftweb %s\n", FT_VERSION);
+    printf("ftdev %s\n", FT_VERSION);
     return 0;
   }
   w = ftw_new();
@@ -998,7 +947,7 @@ int main(int argc, char** argv) {
     ft_err e;
     ftw_free(w);
     if(!t || ft_parse_dmax_table(&table, t, n, &e)) {
-      fprintf(stderr, "ftweb_cli: %s: %s\n", argv[2],
+      fprintf(stderr, "ftdev: %s: %s\n", argv[2],
               t ? e.message : "cannot read");
       free(t);
       return 1;
@@ -1028,8 +977,7 @@ int main(int argc, char** argv) {
                             strlen(argv[3])) < 0
            ? said(w)
            : 0;
-    if(!cal || !meta)
-      fprintf(stderr, "ftweb_cli: %s: no .cal or .txt\n", argv[2]);
+    if(!cal || !meta) fprintf(stderr, "ftdev: %s: no .cal or .txt\n", argv[2]);
     if(rc == 0) fwrite(ftw_out(w), 1, ftw_out_len(w), stdout);
     free(cal);
     free(meta);
@@ -1041,14 +989,12 @@ int main(int argc, char** argv) {
                   strcmp(argv[1], "--sweep") == 0 ||
                   strcmp(argv[1], "--focusmap") == 0 ||
                   strcmp(argv[1], "--check") == 0 ||
-                  strcmp(argv[1], "--edge") == 0 ||
-                  strcmp(argv[1], "--region") == 0)) {
+                  strcmp(argv[1], "--edge") == 0)) {
     rc = strcmp(argv[1], "--tasks") == 0      ? tasks(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--keys") == 0     ? keys(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--focusmap") == 0 ? focusmap(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--check") == 0    ? check(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--edge") == 0     ? edge(w, argc - 2, argv + 2)
-         : strcmp(argv[1], "--region") == 0   ? region(w, argc - 2, argv + 2)
                                               : sweep(w, argc - 2, argv + 2);
     if(rc == 2) usage();
     ftw_free(w);
@@ -1072,7 +1018,7 @@ int main(int argc, char** argv) {
       ppi[n++] = atof(argv[i]);
     }
     if(ftw_resolutions(w, ppi, n) < 0) {
-      fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
+      fprintf(stderr, "ftdev: %s\n", ftw_error(w));
       ftw_free(w);
       return 1;
     }
@@ -1089,15 +1035,7 @@ int main(int argc, char** argv) {
   for(i = 1; i < argc; i++) {
     if(strcmp(argv[i], "--print") == 0 && i + 1 < argc)
       print = argv[++i];
-    else if(strcmp(argv[i], "--job") == 0 && i + 1 < argc)
-      job = argv[++i];
-    else if(strcmp(argv[i], "--lens") == 0 && i + 1 < argc)
-      lens = argv[++i];
-    else if(strcmp(argv[i], "--dof95") == 0 && i + 2 < argc) {
-      dof = 1;
-      dof_scale = atof(argv[++i]);
-      dof_bin = atoi(argv[++i]);
-    } else if(strcmp(argv[i], "--stream") == 0 && i + 1 < argc)
+    else if(strcmp(argv[i], "--stream") == 0 && i + 1 < argc)
       strm = argv[++i];
     else if(strcmp(argv[i], "--quick") == 0 && i + 1 < argc)
       quick = argv[++i];
@@ -1107,10 +1045,7 @@ int main(int argc, char** argv) {
       slide = 1;
     else if(strcmp(argv[i], "-o") == 0 && i + 1 < argc)
       outdir = argv[++i];
-    else if(strcmp(argv[i], "--display") == 0 && i + 2 < argc) {
-      disp = atoi(argv[++i]);
-      disp_px = atoi(argv[++i]);
-    } else if(strcmp(argv[i], "--strip-print") == 0 && i + 2 < argc) {
+    else if(strcmp(argv[i], "--strip-print") == 0 && i + 2 < argc) {
       strip_px = atoi(argv[++i]);
       strip_out = argv[++i];
     } else if(strcmp(argv[i], "--sqrt1") == 0) {
@@ -1126,17 +1061,6 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  if(lens) {
-    size_t n;
-    char* t = load(lens, &n);
-    if(!t || ftw_lens(w, t, n)) {
-      fprintf(stderr, "ftweb_cli: %s: %s\n", lens,
-              t ? ftw_error(w) : "cannot read");
-      free(t);
-      goto out;
-    }
-    free(t);
-  }
   if(strm) {
     stream_options o;
     o.chunk = chunk < 0 ? 0 : chunk;
@@ -1146,11 +1070,6 @@ int main(int argc, char** argv) {
     o.strip_px = strip_px;
     o.strip_out = strip_out;
     rc = stream(w, strm, &o);
-    goto out;
-  }
-  if(dof) {
-    printf("%.6f\n", ftw_dof95(w, dof_scale, dof_bin));
-    rc = 0;
     goto out;
   }
   if(dng) {
@@ -1165,111 +1084,12 @@ int main(int argc, char** argv) {
         dng_window(w, wins[i], chunk < 0 ? 0 : chunk, dng_frame_only, outdir);
     goto out;
   }
-  if(!print || !outdir || nw == 0) {
+  if(!quick || !print || !outdir || nw == 0) {
     usage();
     return 2;
   }
-  {
-    size_t n;
-    char* t = load(print, &n);
-    if(!t || ftw_print_load(w, t, n)) {
-      fprintf(stderr, "ftweb_cli: %s: %s\n", print,
-              t ? ftw_error(w) : "cannot read");
-      free(t);
-      goto out;
-    }
-    free(t);
-    if(job) {
-      t = load(job, &n);
-      if(!t || ftw_job_load(w, t, n)) {
-        fprintf(stderr, "ftweb_cli: %s: %s\n", job,
-                t ? ftw_error(w) : "cannot read");
-        free(t);
-        goto out;
-      }
-      free(t);
-    }
-  }
-  if(quick) {
-    rc = quick_scan(w, quick, chunk < 0 ? 0 : chunk, outdir, nw, wins);
-    goto out;
-  }
-  for(i = 0; i < nw; i++) {
-    size_t nr, nc, nm, nfa = 0;
-    void *raw = load(wins[i], &nr), *cal, *meta, *faul;
-    snprintf(path, sizeof path, "%s.cal", wins[i]);
-    cal = load(path, &nc);
-    snprintf(path, sizeof path, "%s.txt", wins[i]);
-    meta = load(path, &nm);
-    snprintf(path, sizeof path, "%s.faul", wins[i]);
-    faul = load(path, &nfa);
-    if(!raw ||
-       !cal ||
-       !meta ||
-       ftw_cut(w, raw, nr, cal, nc, faul, nfa, meta, nm, NULL, 0) < 0) {
-      fprintf(stderr, "ftweb_cli: %s: %s\n", wins[i],
-              raw && cal && meta ? ftw_error(w) : "cannot read");
-      free(raw);
-      free(cal);
-      free(meta);
-      free(faul);
-      goto out;
-    }
-    printf("%s: %.*s\n", wins[i], (int)ftw_out_len(w), (const char*)ftw_out(w));
-    free(raw);
-    free(cal);
-    free(meta);
-    free(faul);
-  }
-  /* the base name: ftdev cut's */
-  {
-    const char* s = strrchr(wins[0], '/');
-    size_t l;
-    snprintf(base, sizeof base, "%s", s ? s + 1 : wins[0]);
-    l = strlen(base);
-    if(l > 4 && strcmp(base + l - 4, ".raw") == 0) base[l -= 4] = 0;
-    if(l > 6 &&
-       strncmp(base + l - 6, "_win", 4) == 0 &&
-       base[l - 2] >= '0' &&
-       base[l - 2] <= '9' &&
-       base[l - 1] >= '0' &&
-       base[l - 1] <= '9')
-      base[l - 6] = 0;
-  }
-  if(ftw_measure(w)) {
-    fprintf(stderr, "ftweb_cli: %s\n", ftw_error(w));
-    goto out;
-  }
-  fprintf(stderr, "%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
-  nf = ftw_frames(w, frames, 64);
-  for(i = 0; i < nf; i++) {
-    if(ftw_jpeg(w, frames[i])) {
-      fprintf(stderr, "ftweb_cli: frame %d: %s\n", frames[i], ftw_error(w));
-      goto out;
-    }
-    snprintf(path, sizeof path, "%s/%s_frame%02d.jpg", outdir, base, frames[i]);
-    if(save(path, ftw_out(w), ftw_out_len(w))) goto out;
-    strcat(path, ".txt");
-    if(save(path, ftw_text(w), strlen(ftw_text(w)))) goto out;
-    printf("%s\n", path);
-  }
-  if(ftw_zip(w, base)) {
-    fprintf(stderr, "ftweb_cli: zip: %s\n", ftw_error(w));
-    goto out;
-  }
-  snprintf(path, sizeof path, "%s/%s.zip", outdir, base);
-  if(save(path, ftw_out(w), ftw_out_len(w))) goto out;
-  if(disp) {
-    int pw, ph;
-    if(ftw_display(w, disp, disp_px, &pw, &ph)) {
-      fprintf(stderr, "ftweb_cli: display: %s\n", ftw_error(w));
-      goto out;
-    }
-    snprintf(path, sizeof path, "%s/display.rgba", outdir);
-    if(save(path, ftw_out(w), ftw_out_len(w))) goto out;
-    printf("display %dx%d\n", pw, ph);
-  }
-  rc = 0;
+  if(load_into(w, print, ftw_print_load)) goto out;
+  rc = quick_scan(w, quick, chunk < 0 ? 0 : chunk, outdir, nw, wins);
 out:
   ftw_free(w);
   return rc;

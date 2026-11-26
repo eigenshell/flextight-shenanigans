@@ -98,18 +98,6 @@ void ft_encode_sqrt1(const uint8_t* samples, uint32_t sample_count,
                      const uint16_t offsets[FT_COMPANDING_CHANNELS],
                      uint8_t* codes);
 
-/* Decode sqrt1 codes back to samples, each the centre of its code's
- * range plus its channel's dark offset (at most 65535), 2 bytes each,
- * little-endian.
- *
- * codes       code_count bytes, R, G, B per pixel, codes[0] a pixel's R
- * code_count  how many codes
- * offsets     the dark offsets the encoder used (R, G, B)
- * samples     receives 2 x code_count bytes; must not overlap codes */
-void ft_decode_sqrt1(const uint8_t* codes, uint32_t code_count,
-                     const uint16_t offsets[FT_COMPANDING_CHANNELS],
-                     uint8_t* samples);
-
 /* The decode table of an encoding, by its HEADER name (encoding=):
  * FT_COMPANDING_CODES samples, indexed by code.
  *

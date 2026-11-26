@@ -91,12 +91,4 @@ int32_t ft_build_standard_preview_descriptor(const uint8_t* template,
                                              int64_t* ccd_steps,
                                              int64_t* lens_steps);
 
-/* Box-average an RGB image factor x factor.
- *
- * image    lines x pixels x 3 values
- * average  receives (lines / factor) x (pixels / factor) x 3 values;
- *          leftover lines and pixels are dropped */
-void ft_box_average(const float* image, uint32_t lines, uint32_t pixels,
-                    uint32_t factor, float* average);
-
 #endif

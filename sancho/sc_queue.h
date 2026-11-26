@@ -4,9 +4,9 @@
 
 /* The task queue: Sancho owns the scanner and runs the tasks the page
  * posts, one window each, in order, on one executor thread. A static
- * FIFO of SC_QUEUE_SLOTS; no HTTP and no file paths in here: outputs,
- * the strip.resume text and the ledger's storage go through the
- * caller's functions, the clocks are injected, and the scanner itself
+ * FIFO of SC_QUEUE_SLOTS; no HTTP and no file paths in here: outputs
+ * and the ledger's storage go through the caller's functions, the
+ * clocks are injected, and the scanner itself
  * sits behind sc_queue_scanner (sc_window and sc_park by default) so the
  * tests can run without one.
  *
@@ -25,6 +25,7 @@
 #include "sancho.h"
 #include "sc_ledger.h"
 #include "sc_run.h"
+#include "sc_task.h"
 #include "sc_thread.h"
 #include "sc_window.h"
 
@@ -44,37 +45,12 @@
 #define SC_QUEUE_PARK_RETRY_MS 5000
 /* the executor thread looks again at least this often */
 #define SC_QUEUE_TICK_MS 250
-/* a strip or task name, NUL included: [A-Za-z0-9._-], not starting '.' */
-#define SC_TASK_NAME_MAX 64
 /* the opaque frames text, NUL included */
 #define SC_TASK_FRAMES_MAX 64
-/* the task as posted (one line of JSON), NUL included */
-#define SC_TASK_BODY_MAX 2048
 /* a failed or stopped task's reason, NUL included */
 #define SC_REASON_MAX 256
 /* "no task" (ids start at 1) */
 #define SC_NO_TASK 0
-
-/* What a task scans. */
-typedef enum {
-  /* the whole holder, the standard preview; no window, no focus */
-  SC_TASK_PREVIEW,
-  /* a window: its frames' files are the page's (one-scan-path spec) */
-  SC_TASK_SHARE,
-  /* a focus sweep on its crop, nothing else (block sweeps): the page's
-   * offset answer ends it done, no window scan */
-  SC_TASK_FOCUS
-} sc_task_kind;
-
-/* Where a task is. */
-typedef enum {
-  SC_TASK_QUEUED,
-  SC_TASK_RUNNING,
-  SC_TASK_WAITING,
-  SC_TASK_DONE,
-  SC_TASK_FAILED,
-  SC_TASK_STOPPED
-} sc_task_state;
 
 /* After the task. */
 typedef enum {
@@ -113,22 +89,20 @@ typedef struct sc_focus {
 typedef struct sc_task {
   /* the strip it belongs to */
   char strip[SC_TASK_NAME_MAX];
-  /* preview, share or focus */
+  /* preview or share */
   sc_task_kind kind;
   /* unique per strip; outputs are named after it */
   char name[SC_TASK_NAME_MAX];
-  /* share and focus: the window (its focus_offset is not used: the
-   * offset comes from focus) */
+  /* share: the window (its focus_offset is not used: the offset comes
+   * from focus) */
   sc_window window;
-  /* share and focus: offset or sweep; preview: none */
+  /* share: offset or sweep; preview: none */
   sc_focus focus;
   /* opaque to Sancho, echoed in the snapshot: digits, ',' and ' ' only
    * ("3, 4"; the page's [3,4] without its brackets); "" for none */
   char frames[SC_TASK_FRAMES_MAX];
   /* after the task */
   sc_task_then then;
-  /* the request as posted, one line (printable ASCII), for strip.resume */
-  char body[SC_TASK_BODY_MAX];
 } sc_task;
 
 /* One line of the snapshot. */
@@ -255,8 +229,8 @@ typedef struct sc_queue_scanner {
 /* The caller's outputs. crop 0 is the task's window (or preview); crop
  * k = 1..SC_FOCUS_CROPS_MAX is its k-th focus crop (<name>_f<k>). open,
  * close and progress run on the executor without the queue's lock.
- * open: fills sinks for that scan (report, report_context and probe may
- * stay empty); 0, or -1: the task fails ("output: cannot open").
+ * open: fills sinks for that scan (scan_begin and hook may stay
+ * empty); 0, or -1: the task fails ("output: cannot open").
  * close: after the scan; keep false: the scan did not finish, delete
  * what it wrote. */
 typedef int32_t sc_output_open(void* context, uint32_t id, const sc_task* task,
@@ -270,12 +244,6 @@ typedef void sc_output_close(void* context, uint32_t id, const sc_task* task,
  * does not nest: that deadlocks), and must not block for long (every
  * HTTP request waits for the lock meanwhile). */
 typedef void sc_output_discard(void* context, uint32_t id, const sc_task* task);
-/* A job ended: strip's unfinished task bodies, one per line, for
- * strips/<strip>/strip.resume. Called with the queue's lock held: it
- * must not call any sc_queue_* function (that deadlocks), and must not
- * block for long. */
-typedef void sc_resume_write(void* context, const char* strip, const char* text,
-                             size_t length);
 /* A running task's progress: FT_PROGRESS_CALIBRATION and
  * FT_PROGRESS_LINES (sc_window) and FT_PROGRESS_FOCUS (crop k = step,
  * before each focus crop). */
@@ -287,8 +255,6 @@ typedef struct sc_queue_outputs {
   sc_output_open* open;
   sc_output_close* close;
   sc_output_discard* discard;
-  /* NULL: no resume text */
-  sc_resume_write* write_resume;
   /* NULL: no progress */
   sc_task_progress* progress;
 } sc_queue_outputs;
@@ -308,7 +274,7 @@ typedef struct sc_queue_config {
   /* where ended tasks and jobs are written; NULL: no ledger. Load it
    * (sc_ledger_load) before sc_queue_init: task ids start above its
    * newest. Its store function (sc_ledger_store) is called with the
-   * queue's lock held, as discard and write_resume are */
+   * queue's lock held, as discard is */
   sc_ledger* ledger;
   /* the monotonic clock; NULL: io_now_ms */
   sc_clock_function* now_ms;
@@ -422,9 +388,6 @@ typedef struct sc_queue {
   bool is_thread_running, is_stop_asked;
   /* the executor thread */
   sc_thread thread;
-  /* the strip.resume text being built: every slot's body at its
-   * longest with its '\n', and the NUL */
-  char resume_text[SC_QUEUE_SLOTS * SC_TASK_BODY_MAX + 1];
   /* guards everything above */
   sc_lock lock;
 } sc_queue;
@@ -465,12 +428,11 @@ uint32_t sc_queue_clear_queued(sc_queue* queue);
 
 /* Ends the job (the controller gone, or a forced claim): the executor
  * aborts the running or waiting task and discards its outputs, stops
- * every queued one, writes per strip the unfinished bodies
- * (write_resume) and the ledger's job line (done= and of= count the
- * strip's tasks since the queue was last empty), then parks. Finished
- * outputs stay. The job is the tasks added before this call: one added
- * after it, before the executor got to it, starts the next job and
- * stays queued. discard, write_resume and the ledger run with the
+ * every queued one, writes per strip the ledger's job line (done= and
+ * of= count the strip's tasks since the queue was last empty), then
+ * parks. Finished outputs stay. The job is the tasks added before this
+ * call: one added after it, before the executor got to it, starts the
+ * next job and stays queued. discard and the ledger run with the
  * queue's lock held: they must not call sc_queue_* themselves. */
 void sc_queue_end_job(sc_queue* queue);
 

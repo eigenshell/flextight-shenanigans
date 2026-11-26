@@ -22,10 +22,7 @@
  * machine, 127.0.0.1, localhost, the host name and <host>.local) are
  * made at start when missing, unreadable, not a pair, or when one of
  * the machine's addresses is not in the certificate (a new DHCP lease:
- * the next start makes a new one, and each device warns once more).
- *
- * Built without FTWEBD_TLS (Windows: build.bat) only the pure check
- * below is real: tls_init fails and ftwebd serves plain http. */
+ * the next start makes a new one, and each device warns once more). */
 
 #include <stdbool.h>
 #include <stddef.h>

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* <roll>.print, next to the job file: the roll's emulsion and each
- * frame's C/M/Y/D clicks (ft_print.h) and turn. What Quixote and
- * ftdev print read and write; nothing else about a print is stored.
+ * frame's C/M/Y/D clicks (ft_print.h) and turn. What Quixote reads and
+ * writes; nothing else about a print is stored.
  *
  *   emulsion = kodak-portra-160
  *   paper = kodak-endura
@@ -98,20 +98,10 @@ int32_t ft_get_print_rotation(const ft_print_file* print_file, int32_t frame);
 int32_t ft_set_print_rotation(ft_print_file* print_file, int32_t frame,
                               int32_t degrees, ft_err* error);
 
-/* The frame's name ("" without one). */
-const char* ft_get_print_name(const ft_print_file* print_file, int32_t frame);
-
 /* Set a frame's name ("" clears it; a frame with nothing else loses its
  * section). Returns 0, or -1 with error filled on a name that is not
  * file-safe, a bad frame number or too many frames. */
 int32_t ft_set_print_name(ft_print_file* print_file, int32_t frame,
                           const char* name, ft_err* error);
-
-/* Count the [frame N] sections whose N is not in job_frames[0..count);
- * with any, warning receives "[frame 7] is not in the job: ignored"
- * ("[frame 7] and 2 more are ..."). */
-uint32_t ft_count_unknown_print_frames(const ft_print_file* print_file,
-                                       const int32_t* job_frames,
-                                       uint32_t count, ft_err* warning);
 
 #endif

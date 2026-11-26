@@ -92,13 +92,11 @@ int main(void) {
 
   /* a roll with one cast: removed in full; density by k_d */
   CHECK(ft_measure_print_roll(&NEG, ZERO, ptr, N, fr, &roll, &e) == 0);
-  CHECK(roll.has_reference);
   CHECK_NEAR(roll.reference_density, (0.8 + 0.9) / 2 + 0.04, 1e-4);
   CHECK_NEAR(roll.reference_colour[0], 0.08, 1e-4);
   CHECK_NEAR(roll.reference_colour[1], -0.04, 1e-4);
   for(i = 0; i < N; i++) {
     double ev[3];
-    CHECK(fr[i].has_mean);
     CHECK_NEAR(fr[i].mean_density[0], MEANS[i] + 0.12, 1e-4);
     CHECK_NEAR(fr[i].mean_density[1], MEANS[i], 1e-4);
     CHECK(ft_make_print_recipe(&NEG, &roll, &fr[i], NONE, &r, NULL, NULL, &e) ==

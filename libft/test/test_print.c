@@ -131,7 +131,7 @@ int main(void) {
   negative(&under, 0.1); /* 3.3 stops under: thin highlights */
   one[0] = &im;
 
-  /* the classic chain is ftdev export's recipe, bit for bit */
+  /* the classic chain is ft_estimate_recipe's recipe, bit for bit */
   ft_init_recipe(&a, FT_RENDER_NEGATIVE);
   ft_set_recipe_base(&a, BASE);
   CHECK(ft_estimate_recipe(one, 1, &a, &e) == 0);

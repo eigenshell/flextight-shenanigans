@@ -3,7 +3,7 @@
  * gets the next number under the events' lock; a line is kept in the
  * ring with it, a queue or session event replaces the one before. A
  * reader merges them by number. */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#ifndef _POSIX_C_SOURCE
 /* fileno, fsync */
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -12,19 +12,11 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "body.h"
-#include "http.h"
 #include "sc_thread.h"
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h> /* after http.h's winsock2.h */
-#endif
-#ifndef _WIN32
-#include <unistd.h>
-#endif
 
 /* a line's text escaped at its longest (six bytes a character) */
 #define LINE_ESCAPED_MAX (6 * TASK_LINE_MAX)
@@ -33,12 +25,14 @@
 /* a session event's data */
 #define SESSION_DATA_MAX 96
 
-/* One line event. */
+/* One line event, kept as it came: escaped only when sent. */
 typedef struct line_event {
   /* its number */
   uint64_t number;
-  /* {"id":N,"text":"..."} */
-  char data[LINE_DATA_MAX];
+  /* the task's id (0: ftwebd's own) */
+  uint32_t id;
+  /* the text, cut to TASK_LINE_MAX */
+  char text[TASK_LINE_MAX];
 } line_event;
 
 /* A queue or session event: the latest only. */
@@ -78,21 +72,7 @@ static pthread_mutex_t file_mu = PTHREAD_MUTEX_INITIALIZER;
 /* under file_mu: tmp (closed; rc its write's result) renamed over path,
  * or removed; 0 or -1 */
 static int replace(const char* tmp, const char* path, int rc) {
-#ifdef _WIN32
-  /* rename() does not replace an existing file there. Readers share
-   * delete (http_fopen_read); anything else holding path briefly (a
-   * virus scanner, an indexer): a few tries */
-  int i;
-  for(i = 0; !rc && !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING); i++) {
-    DWORD e = GetLastError();
-    if(i == 9 || (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED))
-      rc = 1;
-    else
-      Sleep(20);
-  }
-#else
   rc = rc || rename(tmp, path) != 0;
-#endif
   if(rc) remove(tmp);
   return rc ? -1 : 0;
 }
@@ -100,11 +80,7 @@ static int replace(const char* tmp, const char* path, int rc) {
 /* f's bytes on the disk, not only in the system's cache: 0 or -1 */
 static int sync_file(FILE* f) {
   if(fflush(f) != 0) return -1;
-#ifdef _WIN32
-  return _commit(_fileno(f)) == 0 ? 0 : -1;
-#else
   return fsync(fileno(f)) == 0 ? 0 : -1;
-#endif
 }
 
 /* path.tmp written (synced when is_synced), renamed over path */
@@ -136,39 +112,6 @@ int task_sync_file(const char* path, const char* b, size_t n) {
   return write_whole(path, b, n, 1);
 }
 
-int task_append_file(const char* path, const char* b, size_t n) {
-  FILE* old = http_fopen_read(path);
-  long old_length = 0;
-  if(old != NULL) {
-    if(fseek(old, 0, SEEK_END) != 0 ||
-       (old_length = ftell(old)) < 0 ||
-       fseek(old, 0, SEEK_SET) != 0) {
-      fclose(old);
-      return -1;
-    }
-  }
-  /* safe: old_length is not negative (checked above) */
-  size_t total = (size_t)old_length + n;
-  char* text = malloc(total + 1);
-  if(text == NULL) {
-    if(old != NULL) fclose(old);
-    return -1;
-  }
-  /* safe: as above */
-  if(old != NULL &&
-     fread(text, 1, (size_t)old_length, old) != (size_t)old_length) {
-    fclose(old);
-    free(text);
-    return -1;
-  }
-  if(old != NULL) fclose(old);
-  /* safe: as above */
-  memcpy(text + (size_t)old_length, b, n);
-  int answer = task_write_file(path, text, total);
-  free(text);
-  return answer;
-}
-
 static pthread_mutex_t time_mu = PTHREAD_MUTEX_INITIALIZER;
 
 int task_local_time(time_t when, struct tm* out) {
@@ -193,10 +136,6 @@ void task_init(uint32_t boot) {
 uint32_t task_boot(void) { return T.boot; }
 
 uint64_t task_event_line(uint32_t id, const char* text) {
-  char cut[TASK_LINE_MAX];
-  snprintf(cut, sizeof cut, "%s", text);
-  char escaped[LINE_ESCAPED_MAX];
-  body_write_string(cut, escaped, sizeof escaped);
   sc_lock_take(&T.lock);
   T.top++;
   uint32_t index;
@@ -210,8 +149,8 @@ uint64_t task_event_line(uint32_t id, const char* text) {
   }
   line_event* line = &T.lines[index];
   line->number = T.top;
-  snprintf(line->data, sizeof line->data, "{\"id\":%" PRIu32 ",\"text\":%s}",
-           id, escaped);
+  line->id = id;
+  snprintf(line->text, sizeof line->text, "%s", text);
   uint64_t number = T.top;
   sc_lock_wake(&T.lock);
   sc_lock_give(&T.lock);
@@ -285,11 +224,17 @@ static size_t write_events(uint64_t* since, char* out, size_t capacity) {
     uint64_t best = UINT64_MAX;
     const char* name = NULL;
     const char* data = NULL;
+    /* the next line's {"id":N,"text":"..."} */
+    char line_data[LINE_DATA_MAX];
     if(line < T.count) {
       const line_event* next = &T.lines[(T.first + line) % TASK_RING];
+      char escaped[LINE_ESCAPED_MAX];
+      body_write_string(next->text, escaped, sizeof escaped);
+      snprintf(line_data, sizeof line_data, "{\"id\":%" PRIu32 ",\"text\":%s}",
+               next->id, escaped);
       best = next->number;
       name = "line";
-      data = next->data;
+      data = line_data;
     }
     if(T.queue.number > *since && T.queue.number < best) {
       best = T.queue.number;

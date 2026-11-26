@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Host-side CCD correction, ported from tools/ftraw.py.
+/* Host-side CCD correction: dark/white flat field, Faul Pixs, the colour
+ * rows realigned.
  *
  * Images are lines x pixels x 3: RGB interleaved, one line after the
  * other. */
@@ -31,17 +32,6 @@
 int32_t ft_split_calibration(const uint16_t* calibration, uint32_t lines,
                              uint32_t pixels, float* dark, float* white,
                              ft_err* error);
-
-/* The noise of the white reference per channel, in transmittance units:
- * each pixel's variance over the white lines / (white - dark)^2,
- * averaged over the line (the weights of a mono b/w file, ft_density.h).
- *
- * variance  receives the red, green and blue noise
- *
- * Returns 0, or -1 as ft_split_calibration. */
-int32_t ft_measure_white_variance(const uint16_t* calibration, uint32_t lines,
-                                  uint32_t pixels, double variance[3],
-                                  ft_err* error);
 
 /* Turn raw values into transmittance 0..1 with the dark and white
  * reference.

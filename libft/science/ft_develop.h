@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Develop: a scan as the scanner sent it (<file>, .cal, .faul, .txt) ->
- * an ft_image ready for any writer (ft_out.h). The stages, in order:
+ * transmittance, the whole scan at once. The stages, in order:
  *
  *   ft_split_calibration + ft_apply_flat_field   dark/white correction
  *                                                (ft_calib.h)
@@ -8,9 +8,9 @@
  *   ft_align_rgb_rows    realign the CCD's three colour rows
  *   ft_crop_and_orient   crop, lines along x (as FlexColor saves)
  *
- * ft_develop runs them all; each can be called on its own, so a new stage
- * (dust, film base, multi-pass averaging) slots in between without
- * touching the writers. */
+ * ft_develop_transmittance runs the first three; each can be called on
+ * its own. The page develops line by line instead (quixote/engine); its
+ * tests hold it to this (libft/test/stream_dump). */
 #ifndef FT_DEVELOP_H
 #define FT_DEVELOP_H
 
@@ -99,14 +99,5 @@ float* ft_develop_transmittance(const uint16_t* raw, uint32_t lines,
                                 size_t faulty_dump_length,
                                 const ft_develop_options* options,
                                 uint32_t* aligned_lines, ft_err* error);
-
-/* All stages. image: ft_init_image'd by the caller (its metadata is
- * kept); its pixels are allocated here. Returns 0, or -1 with error
- * filled. */
-int32_t ft_develop(const uint16_t* raw, uint32_t lines, uint32_t pixels,
-                   const uint16_t* calibration, uint32_t calibration_lines,
-                   const char* faulty_dump, size_t faulty_dump_length,
-                   const ft_develop_options* options, ft_image* image,
-                   ft_err* error);
 
 #endif

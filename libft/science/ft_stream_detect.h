@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Streaming frame detection: a flat-fielded preview fed line by line (as
  * it arrives from the scanner), each frame sealed as soon as the gap
- * after it shows. A cheap per-line state machine, separate from
- * ft_detect_frames (the whole-strip pass Sancho runs): no look back, a small
+ * after it shows. A cheap per-line state machine: no look back, a small
  * fixed state, the same frames whatever the chunking.
  *
  *   lines    classified on the holder's image band (ft_holder band_*_mm):
@@ -34,8 +33,17 @@
 #include <stdint.h>
 
 #include "ft.h"
-#include "ft_detect.h"
+#include "ft_geom.h"
 #include "ft_holder.h"
+#include "ft_job.h"
+
+/* All channels above: open beam. */
+#define FT_OPEN_TRANSMITTANCE 0.85f
+/* All channels below: holder metal (or Dmax). Metal reads ~0.0006-0.0014
+ * per channel with noise on the hardware (2026-10-12); at 0.005, 95 % of
+ * its pixels count, against at most 14 % on any colour-negative film line.
+ * Slide Dmax lines can be as dark: hole-row light keeps them film. */
+#define FT_METAL_TRANSMITTANCE 0.005f
 
 /* the box around a run, each side */
 #define FT_STREAM_DETECT_PAD_MM 0.3
@@ -152,15 +160,41 @@ void ft_free_stream_detector(ft_stream_detector* detector);
  * Returns how many frames it sealed (appended to frames[]). */
 uint32_t ft_detect_stream_line(ft_stream_detector* detector, const float* line);
 
-/* Feed line_count lines in a row. Returns how many frames they sealed. */
-uint32_t ft_detect_stream_lines(ft_stream_detector* detector,
-                                const float* lines, uint32_t line_count);
-
 /* The strip ended: seal the open run. Returns 0 or 1. */
 uint32_t ft_end_stream_detection(ft_stream_detector* detector);
 
 /* The film base (negative) or black (slide) as transmittance.
  * Returns false (base untouched) when none was seen yet. */
 bool ft_get_stream_base(const ft_stream_detector* detector, float base[3]);
+
+/* One frame found, for a job (ft_convert_layout_to_job). */
+typedef struct ft_detected_frame {
+  /* its number along the strip, from 1 */
+  uint32_t index;
+  /* whole, half, panorama or partial */
+  ft_frame_type type;
+  /* along the strip, holder mm */
+  double start_mm;
+  double end_mm;
+  /* across the strip, holder mm: the image's extent */
+  double across_start_mm;
+  double across_end_mm;
+  /* the detection is unsure about this frame */
+  bool is_confidence_low;
+} ft_detected_frame;
+
+/* The frames found on a strip and its film base. */
+typedef struct ft_layout {
+  /* the film base's transmittance per channel (ft_get_stream_base) */
+  float base_transmittance[3];
+  /* frames in frames[] */
+  uint32_t frame_count;
+  ft_detected_frame frames[FT_MAX_FRAMES];
+} ft_layout;
+
+/* Turn a layout into a job: one frame per detected frame at ppi, the
+ * windows clamped into the holder, the base as density. */
+void ft_convert_layout_to_job(const ft_layout* layout, const ft_holder* holder,
+                              ft_film film, double ppi, ft_job* job);
 
 #endif

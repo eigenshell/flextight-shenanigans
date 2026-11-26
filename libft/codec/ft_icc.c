@@ -18,8 +18,6 @@
 #define TAG_COUNT 9
 /* bytes per tag table entry: signature, offset, size */
 #define TAG_ENTRY_BYTES 12
-/* the curve argument of build_profile for "linear" */
-#define LINEAR_CURVE (-1)
 /* the longest description the profiles carry, without the NUL */
 #define MAX_DESCRIPTION 63
 /* the room for the space's name in a description */
@@ -123,15 +121,10 @@ static size_t write_xyz(uint8_t* out, const double xyz[3]) {
   return 20;
 }
 
-/* curve: an ft_space, or LINEAR_CURVE (no entries: the identity) */
-static size_t write_curve(uint8_t* out, int32_t curve) {
+static size_t write_curve(uint8_t* out, ft_space space) {
   memcpy(out, "curv", 4);
   memset(out + 4, 0, 4);
-  if(curve == LINEAR_CURVE) {
-    ft_write_big_endian32(out, 8, 0);
-    return 12;
-  }
-  if(curve == FT_SPACE_ADOBE_RGB) {
+  if(space == FT_SPACE_ADOBE_RGB) {
     /* one entry: a gamma as u8Fixed8, 2.19921875 = 563/256 */
     ft_write_big_endian32(out, 8, 1);
     ft_write_big_endian16(out, 12, 0x0233);
@@ -139,18 +132,17 @@ static size_t write_curve(uint8_t* out, int32_t curve) {
   }
   ft_write_big_endian32(out, 8, CURVE_ENTRIES);
   for(uint32_t index = 0; index < CURVE_ENTRIES; index++) {
-    double value =
-      ft_decode_space((ft_space)curve, (double)index / (CURVE_ENTRIES - 1));
+    double value = ft_decode_space(space, (double)index / (CURVE_ENTRIES - 1));
     ft_write_big_endian16(out, 12 + 2 * index,
                           (uint32_t)floor(value * 65535 + 0.5));
   }
   return 12 + 2 * CURVE_ENTRIES;
 }
 
-/* Build the profile for an RGB -> XYZ D65 matrix with a transfer curve
- * (an ft_space, or LINEAR_CURVE), described as description. Returns its
- * size, or 0 when it does not fit capacity. */
-static size_t build_profile(const double rgb_to_xyz[9], int32_t curve,
+/* Build the profile for an RGB -> XYZ D65 matrix with space's transfer
+ * curve, described as description. Returns its size, or 0 when it does
+ * not fit capacity. */
+static size_t build_profile(const double rgb_to_xyz[9], ft_space space,
                             const char* description, uint8_t* buffer,
                             size_t capacity) {
   uint8_t profile[FT_ICC_MAX_BYTES];
@@ -195,7 +187,7 @@ static size_t build_profile(const double rgb_to_xyz[9], int32_t curve,
         sizes[tag] = write_xyz(out, colorants[tag - TAG_RED_COLORANT]);
         break;
       case TAG_RED_CURVE:
-        sizes[tag] = write_curve(out, curve);
+        sizes[tag] = write_curve(out, space);
         break;
       default:
         /* green and blue share red's curve: same offset, no new data */
@@ -258,21 +250,5 @@ size_t ft_build_icc_profile(ft_space space, uint8_t* buffer, size_t capacity) {
     length++;
   }
   description[length] = '\0';
-  return build_profile(rgb_to_xyz, (int32_t)space, description, buffer,
-                       capacity);
-}
-
-size_t ft_build_linear_icc_profile(const double xyz_to_rgb[9],
-                                   const char* description, uint8_t* buffer,
-                                   size_t capacity) {
-  double rgb_to_xyz[9];
-  if(ft_invert_matrix3(xyz_to_rgb, rgb_to_xyz) != 0) return 0;
-  char cut[MAX_DESCRIPTION + 1];
-  size_t length = 0;
-  while(description[length] != '\0' && length < MAX_DESCRIPTION) {
-    cut[length] = description[length];
-    length++;
-  }
-  cut[length] = '\0';
-  return build_profile(rgb_to_xyz, LINEAR_CURVE, cut, buffer, capacity);
+  return build_profile(rgb_to_xyz, space, description, buffer, capacity);
 }

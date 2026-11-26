@@ -1,23 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Tag set and layout per the DNG 1.4 specification (Adobe, 2012) and
- * TIFF 6.0 (ft_tiff_ifd.h): little-endian, one IFD, tags ascending,
- * values over 4 bytes after the IFD (word-aligned), then the strips. */
+/* Tags per the DNG 1.4 specification (Adobe, 2012) and TIFF 6.0. */
 #include "ft_dng.h"
 
-#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "ft_endian.h"
-#include "ft_tiff_ifd.h"
 
 /* the largest 16-bit sample */
 #define SAMPLE_MAX 65535
-/* XResolution is written as a rational over this */
-#define RESOLUTION_DENOMINATOR 1000
 /* the reader refuses more tags than this, or images wider or taller */
 #define MAX_TAG_COUNT 200
 #define MAX_IMAGE_SIDE 100000
@@ -27,6 +20,16 @@
 #define PIXEL_BYTES 6
 /* PhotometricInterpretation LinearRaw */
 #define PHOTOMETRIC_LINEAR_RAW 34892
+
+/* the TIFF field types the reader looks at */
+enum {
+  TIFF_ASCII = 2,
+  TIFF_SHORT = 3,
+  TIFF_LONG = 4,
+  TIFF_RATIONAL = 5,
+  TIFF_SRATIONAL = 10,
+  TIFF_DOUBLE = 12
+};
 
 /* the tags the reader looks at */
 enum {
@@ -45,8 +48,7 @@ enum {
   TAG_X_RESOLUTION = 282,
   TAG_PLANAR_CONFIGURATION = 284,
   TAG_DNG_VERSION = 50706,
-  TAG_COLOR_MATRIX1 = 50721,
-  TAG_NOISE_PROFILE = 51041
+  TAG_COLOR_MATRIX1 = 50721
 };
 static const uint32_t WANTED_TAGS[] = {TAG_IMAGE_WIDTH,
                                        TAG_IMAGE_LENGTH,
@@ -63,20 +65,8 @@ static const uint32_t WANTED_TAGS[] = {TAG_IMAGE_WIDTH,
                                        TAG_X_RESOLUTION,
                                        TAG_PLANAR_CONFIGURATION,
                                        TAG_DNG_VERSION,
-                                       TAG_COLOR_MATRIX1,
-                                       TAG_NOISE_PROFILE};
+                                       TAG_COLOR_MATRIX1};
 #define WANTED_TAG_COUNT (sizeof WANTED_TAGS / sizeof WANTED_TAGS[0])
-
-bool ft_is_noise_profile_usable(const double* noise_profile) {
-  /* pairs of S (slope, even index) and O (offset, odd index) */
-  for(uint32_t index = 0; index < 6; index++) {
-    double value = noise_profile[index];
-    bool is_offset = index % 2 == 1;
-    if(isfinite(value) == false || value < 0) return false;
-    if(is_offset && value == 0) return false;
-  }
-  return true;
-}
 
 uint16_t ft_quantise_dng_sample(float value) {
   if(value <= 0) return 0;
@@ -85,43 +75,18 @@ uint16_t ft_quantise_dng_sample(float value) {
   return (uint16_t)(value * 65535.0f + 0.5f);
 }
 
-void ft_simulate_dng_storage(ft_image* image) {
-  size_t value_count = 0;
-  if(image->pixels != NULL) {
-    value_count = (size_t)image->width * image->height * 3;
-  }
-  for(size_t index = 0; index < value_count; index++) {
-    image->pixels[index] =
-      (float)ft_quantise_dng_sample(image->pixels[index]) / 65535.0f;
-  }
-  /* XResolution: a rational over 1000 (ft_add_ifd_common_tags), left out
-   * when ppi is 0. The numerator is stored in 32 bits, so keep only
-   * those. */
-  if(image->ppi > 0) {
-    int64_t numerator =
-      (int64_t)floor(image->ppi * RESOLUTION_DENOMINATOR + 0.5);
-    image->ppi = (double)(uint32_t)numerator / RESOLUTION_DENOMINATOR;
-  } else {
-    image->ppi = 0;
-  }
-  if(image->has_noise_profile &&
-     ft_is_noise_profile_usable(image->noise_profile) == false) {
-    image->has_noise_profile = false;
-  }
-}
-
 /* ------------------------------------------------------------- reader */
 
 /* bytes per value of a field type */
 static size_t get_type_size(uint32_t type) {
   switch(type) {
-    case FT_TIFF_SHORT:
+    case TIFF_SHORT:
       return 2;
-    case FT_TIFF_LONG:
+    case TIFF_LONG:
       return 4;
-    case FT_TIFF_RATIONAL:
-    case FT_TIFF_SRATIONAL:
-    case FT_TIFF_DOUBLE:
+    case TIFF_RATIONAL:
+    case TIFF_SRATIONAL:
+    case TIFF_DOUBLE:
       return 8;
     default:
       return 1;
@@ -130,7 +95,7 @@ static size_t get_type_size(uint32_t type) {
 
 /* Where a tag's values are in the file. */
 typedef struct tag_reference {
-  /* the field type, FT_TIFF_* */
+  /* the field type, TIFF_* */
   uint32_t type;
   /* values; 0 = the file has no such tag */
   uint32_t count;
@@ -158,11 +123,11 @@ static const tag_reference* find_tag(const tag_reference* tags, uint32_t tag) {
 static bool read_tag_value(const uint8_t* bytes, const tag_reference* tag,
                            uint32_t index, uint32_t* value) {
   if(tag == NULL || index >= tag->count) return false;
-  if(tag->type == FT_TIFF_SHORT) {
+  if(tag->type == TIFF_SHORT) {
     *value = ft_read_little_endian16(bytes + tag->offset + 2 * index);
     return true;
   }
-  if(tag->type == FT_TIFF_LONG) {
+  if(tag->type == TIFF_LONG) {
     *value = ft_read_little_endian32(bytes + tag->offset + 4 * index);
     return true;
   }
@@ -253,37 +218,11 @@ static int32_t check_format(const uint8_t* bytes, const tag_reference* tags,
   return 0;
 }
 
-/* Read the NoiseProfile: 6 little-endian doubles. A bad one reads as
- * none (export then estimates). */
-static void read_noise_profile(const uint8_t* bytes, const tag_reference* tags,
-                               ft_image* image) {
-  const tag_reference* noise = find_tag(tags, TAG_NOISE_PROFILE);
-  if(noise == NULL || noise->type != FT_TIFF_DOUBLE || noise->count != 6) {
-    return;
-  }
-  double values[6];
-  for(uint32_t index = 0; index < 6; index++) {
-    /* gather the 8 bytes, highest first, into an integer, then copy its
-     * bits into the double */
-    uint64_t bits = 0;
-    for(int32_t byte = 7; byte >= 0; byte--) {
-      bits = bits << 8 | bytes[noise->offset + 8 * index + (uint32_t)byte];
-    }
-    memcpy(&values[index], &bits, 8);
-  }
-  if(ft_is_noise_profile_usable(values)) {
-    memcpy(image->noise_profile, values, sizeof values);
-    image->has_noise_profile = true;
-  }
-}
-
 /* Read ColorMatrix1: 9 signed rationals. */
 static void read_colour_matrix(const uint8_t* bytes, const tag_reference* tags,
                                ft_image* image) {
   const tag_reference* matrix = find_tag(tags, TAG_COLOR_MATRIX1);
-  if(matrix == NULL ||
-     matrix->type != FT_TIFF_SRATIONAL ||
-     matrix->count != 9) {
+  if(matrix == NULL || matrix->type != TIFF_SRATIONAL || matrix->count != 9) {
     return;
   }
   for(uint32_t index = 0; index < 9; index++) {
@@ -301,7 +240,7 @@ static void read_colour_matrix(const uint8_t* bytes, const tag_reference* tags,
 static void read_text_tag(const uint8_t* bytes, const tag_reference* tags,
                           uint32_t tag, char* text, size_t capacity) {
   const tag_reference* reference = find_tag(tags, tag);
-  if(reference == NULL || reference->type != FT_TIFF_ASCII) return;
+  if(reference == NULL || reference->type != TIFF_ASCII) return;
   size_t length = reference->count < capacity ? reference->count : capacity - 1;
   memcpy(text, bytes + reference->offset, length);
   text[length] = '\0';
@@ -384,13 +323,12 @@ int32_t ft_parse_dng(const uint8_t* bytes, size_t length, ft_image* image,
   }
 
   const tag_reference* resolution = find_tag(tags, TAG_X_RESOLUTION);
-  if(resolution != NULL && resolution->type == FT_TIFF_RATIONAL) {
+  if(resolution != NULL && resolution->type == TIFF_RATIONAL) {
     uint32_t numerator = ft_read_little_endian32(bytes + resolution->offset);
     uint32_t denominator =
       ft_read_little_endian32(bytes + resolution->offset + 4);
     if(denominator != 0) image->ppi = (double)numerator / denominator;
   }
-  read_noise_profile(bytes, tags, image);
   read_colour_matrix(bytes, tags, image);
   read_text_tag(bytes, tags, TAG_IMAGE_DESCRIPTION, image->description,
                 sizeof image->description);

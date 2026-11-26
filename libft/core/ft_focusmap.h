@@ -28,7 +28,6 @@
 
 #include "ft.h"
 #include "ft_edgeband.h"
-#include "ft_image.h"
 
 /* the format's version (its first line: "# focusmap 2"); version 1 (cells
  * only) is read too */
@@ -47,8 +46,6 @@
   (FT_FOCUSMAP_CELLS_MAX * FT_FOCUSMAP_LINE_MAX +      \
    FT_FOCUSMAP_TRUSTS_MAX * 2 * FT_FOCUSMAP_LINE_MAX + \
    256)
-/* a block's length along the strip */
-#define FT_FOCUSMAP_BLOCK_MM 5.0
 /* the largest block and bucket a line may name */
 #define FT_FOCUSMAP_BLOCK_MAX 999
 #define FT_FOCUSMAP_BUCKET_MAX 99950
@@ -128,13 +125,9 @@ typedef enum ft_focusmap_result {
  * calibration; there is no interpolation across buckets. */
 int32_t ft_get_focusmap_bucket(double ppi, int32_t bin);
 
-/* The block of y_mm: floor(y_mm / 5); -1 when y_mm is negative, not a
- * number, or past FT_FOCUSMAP_BLOCK_MAX. */
-int32_t ft_get_focusmap_block(double y_mm);
-
 /* Whether id may be a map key: 1..31 of [A-Za-z0-9._-]. NULL: no. The
- * reader keeps any such key; the ft_record_* and ft_mark_* functions
- * write only a holder type ft_find_holder knows. */
+ * reader keeps any such key; the ft_record_* functions write only a
+ * holder type ft_find_holder knows. */
 bool ft_is_focusmap_holder(const char* id);
 
 /* Read a map's text: the first line "# focusmap 2" (or 1), then record
@@ -153,10 +146,6 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
  * line per cell) into text, NUL-terminated when capacity > 0. Returns the
  * length it needs (>= capacity: cut short). */
 size_t ft_format_focusmap(const ft_focusmap* map, char* text, size_t capacity);
-
-/* One cell's line ('\n' ended, NUL-terminated); its length. */
-size_t ft_format_focusmap_cell(const ft_focusmap_cell* cell,
-                               char line[FT_FOCUSMAP_LINE_MAX]);
 
 /* An empty map. */
 void ft_clear_focusmap(ft_focusmap* map);
@@ -177,59 +166,11 @@ ft_focusmap_result ft_merge_focusmap(ft_focusmap* map, const char* text,
                                      size_t length, uint32_t* changed,
                                      ft_err* error);
 
-/* The cell with that key, suspect or not; NULL: none. */
-const ft_focusmap_cell* ft_find_focusmap_cell(const ft_focusmap* map,
-                                              const char* holder,
-                                              int32_t bucket, int32_t block);
-
-/* A sweep's peak: offset, conf 1, date (YYYYMMDD), not suspect; the
- * cell as written into *written. FT_FOCUSMAP_BAD: a bad holder (not a
- * holder type ft_find_holder knows), bucket, block, offset or date. */
-ft_focusmap_result ft_record_focusmap_sweep(ft_focusmap* map,
-                                            const char* holder, int32_t bucket,
-                                            int32_t block, int64_t offset,
-                                            uint32_t date,
-                                            ft_focusmap_cell* written);
-
-/* A passed check: conf + 1 (at most FT_FOCUSMAP_CONF_MAX), date.
- * FT_FOCUSMAP_BAD: no such cell, a suspect one, or a bad date. */
-ft_focusmap_result ft_record_focusmap_pass(ft_focusmap* map, const char* holder,
-                                           int32_t bucket, int32_t block,
-                                           uint32_t date,
-                                           ft_focusmap_cell* written);
-
-/* A cell made suspect: conf 0, the word, date; its offset kept (only a
- * new sweep rewrites it). FT_FOCUSMAP_BAD: no such cell or a bad date. */
-ft_focusmap_result ft_mark_focusmap_suspect(ft_focusmap* map,
-                                            const char* holder, int32_t bucket,
-                                            int32_t block, uint32_t date,
-                                            ft_focusmap_cell* written);
-
-/* The largest minus the smallest measured offset of holder at bucket in
- * blocks first_block..last_block; 0 with fewer than two. The page warns
- * that the film is curled within the frame when it is over DOF95 / 2. */
-int64_t ft_get_focusmap_spread(const ft_focusmap* map, const char* holder,
-                               int32_t bucket, int32_t first_block,
-                               int32_t last_block);
-
 /* The median offset of every measured cell at bucket (all holders and
  * blocks; an even count: the mean of the middle two, toward zero).
  * Returns the cells counted; *median untouched when 0. */
 uint32_t ft_get_focusmap_median(const ft_focusmap* map, int32_t bucket,
                                 int64_t* median);
-
-/* the most blocks ft_get_focusmap_block_median looks at */
-#define FT_FOCUSMAP_MEDIAN_BLOCKS_MAX 64
-
-/* The median offset of holder's measured (not suspect) cells at bucket
- * in blocks first_block..last_block (the archive spec's per-frame rule,
- * decision 7; with 10 mm sweep blocks often 1-4 cells); an even count:
- * the mean of the middle two, toward zero. Returns the cells counted
- * (at most FT_FOCUSMAP_MEDIAN_BLOCKS_MAX); *median untouched when 0. */
-uint32_t ft_get_focusmap_block_median(const ft_focusmap* map,
-                                      const char* holder, int32_t bucket,
-                                      int32_t first_block, int32_t last_block,
-                                      int64_t* median);
 
 /* The calibration rule (b): at least FT_FOCUSMAP_MEDIAN_CELLS_MIN
  * measured cells at bucket and |median| > dof95 (the 95 % depth of
@@ -285,11 +226,5 @@ size_t ft_format_focusmap_offset(const ft_focusmap_trust* trust,
                                  char line[FT_FOCUSMAP_LINE_MAX]);
 size_t ft_format_focusmap_edges(const ft_focusmap_trust* trust,
                                 char line[FT_FOCUSMAP_LINE_MAX]);
-
-/* The holder decoder's hook (a later module reads the developed preview).
- * Returns 0 with id, or -1 "unknown" (id ""): the page's dropdown is
- * used. No decoder yet: always -1. */
-int32_t ft_identify_holder(const ft_image* preview,
-                           char id[FT_FOCUSMAP_HOLDER_MAX]);
 
 #endif

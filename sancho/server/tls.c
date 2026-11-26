@@ -5,36 +5,6 @@
 #define _DEFAULT_SOURCE /* getifaddrs, gethostname, MSG_DONTWAIT */
 #include "tls.h"
 
-#include <stdio.h>
-#include <string.h>
-
-bool tls_san_covers(const char* const* san, size_t san_count,
-                    const char* const* ips, size_t ip_count) {
-  if(san_count == 0) return false;
-  for(size_t i = 0; i < ip_count; i++) {
-    bool is_named = false;
-    for(size_t k = 0; k < san_count && is_named == false; k++) {
-      is_named = strcmp(san[k], ips[i]) == 0;
-    }
-    if(is_named == false) return false;
-  }
-  return true;
-}
-
-#ifndef FTWEBD_TLS
-int tls_init(const char* dir) {
-  (void)dir;
-  fprintf(stderr, "ftwebd: TLS not built in\n");
-  return -1;
-}
-
-tls_open_result tls_open(http_conn* c) {
-  (void)c;
-  return TLS_PLAIN;
-}
-
-void tls_close(http_conn* c) { (void)c; }
-#else
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -50,7 +20,9 @@ void tls_close(http_conn* c) { (void)c; }
 #include <poll.h>
 #include <psa/crypto.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -68,6 +40,19 @@ void tls_close(http_conn* c) { (void)c; }
 #else
 #define SEND_FLAGS 0
 #endif
+
+bool tls_san_covers(const char* const* san, size_t san_count,
+                    const char* const* ips, size_t ip_count) {
+  if(san_count == 0) return false;
+  for(size_t i = 0; i < ip_count; i++) {
+    bool is_named = false;
+    for(size_t k = 0; k < san_count && is_named == false; k++) {
+      is_named = strcmp(san[k], ips[i]) == 0;
+    }
+    if(is_named == false) return false;
+  }
+  return true;
+}
 
 #define KEY_FILE "sancho.key"
 #define CERT_FILE "sancho.crt"
@@ -548,4 +533,3 @@ void tls_close(http_conn* c) {
   c->tls = NULL;
   c->io = &http_plain_io;
 }
-#endif

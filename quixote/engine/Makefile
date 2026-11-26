@@ -4,11 +4,11 @@ CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 
-all: ftweb_cli purity-web
+all: ftdev purity-web
 
 # the engine natively, driven from files (tests/test_ftweb.py)
-ftweb_cli: ftweb_cli.c ftweb.c ftweb.h $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(LIBFT_INC) -o $@ ftweb_cli.c ftweb.c $(LIBFT)/libft.a -lm
+ftdev: ftdev.c ftweb.c ftweb.h $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(LIBFT_INC) -o $@ ftdev.c ftweb.c $(LIBFT)/libft.a -lm
 
 # -MMD -MP: the compiler writes ftweb.d, the headers ftweb.c included
 # (libft's too), read back at the end of this file
@@ -25,7 +25,7 @@ $(LIBFT)/libft.a: FORCE
 
 # ---- wasm32 (wasi-sdk: https://github.com/WebAssembly/wasi-sdk, 34) ----
 # ftweb.wasm: the page's engine, a reactor exporting the ftw_* calls.
-# ftweb_cli.wasm: ftweb_cli as a WASI program (tests: wasm == native).
+# ftdev.wasm: ftdev as a WASI program (tests: wasm == native).
 # Only libft's browser tier links: another unit fails the link.
 WASI_SDK ?= $(HOME)/.local/opt/wasi-sdk-34.0-x86_64-linux
 WCC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1
@@ -37,18 +37,16 @@ include $(LIBFT)/sources.mk
 WEB_UNITS = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNITS)))
 EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
-	ftw_emulsions ftw_resolutions ftw_holders ftw_lens ftw_dmax_load ftw_dmax_measure ftw_dof95 ftw_job_load ftw_plan_load ftw_job_json \
+	ftw_emulsions ftw_resolutions ftw_holders ftw_lens ftw_dmax_load ftw_dmax_measure ftw_job_load ftw_plan_load ftw_job_json \
 	ftw_plan ftw_job_text ftw_frame_box \
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \
 	ftw_frames_redetect \
 	ftw_print_load ftw_print_new ftw_print_emulsion ftw_print_paper ftw_print_film ftw_papers ftw_print_get \
-	ftw_print_clicks ftw_print_rotate ftw_print_rotation ftw_print_name \
-	ftw_print_set_name ftw_print_text ftw_print_state ftw_cut \
-	ftw_frames ftw_measure ftw_jpeg ftw_display ftw_zip ftw_alloc \
+	ftw_print_clicks ftw_print_rotate ftw_print_rotation \
+	ftw_print_set_name ftw_print_text ftw_print_state ftw_alloc \
 	ftw_jpeg_begin ftw_jpeg_lines ftw_jpeg_end ftw_jpeg_abort \
 	ftw_dng_begin ftw_dng_lines ftw_dng_end ftw_dng_abort \
-	ftw_preview_load ftw_preview_display ftw_preview_print \
-	ftw_preview_px ftw_live_begin ftw_live_rows ftw_strip_print \
+	ftw_preview_print ftw_preview_px ftw_live_begin ftw_live_rows ftw_strip_print \
 	ftw_stream_begin ftw_stream_feed \
 	ftw_stream_end ftw_stream_windows ftw_decode_table ftw_dark_offsets \
 	ftw_tasks ftw_share_keys ftw_sweep_reset ftw_sweep_add ftw_sweep_point \
@@ -56,10 +54,9 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
 	ftw_focusmap_offset ftw_focusmap_check \
 	ftw_focus_calibration ftw_check_decide \
-	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
-	ftw_band_ratio ftw_region_sharpness
+	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join
 
-wasm: ftweb.wasm ftweb_cli.wasm
+wasm: ftweb.wasm ftdev.wasm
 
 # the page's copy: ftwebd serves it from quixote/www (not in git)
 www: ../www/ftweb.wasm
@@ -81,13 +78,13 @@ ftweb.wasm: wasm/ftweb.o $(WEB_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
 	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
 
-ftweb_cli.wasm: ftweb_cli.c wasm/ftweb.o $(WEB_OBJ)
+ftdev.wasm: ftdev.c wasm/ftweb.o $(WEB_OBJ)
 	$(WCC) $(WCFLAGS) $(WLDFLAGS) -o $@ $^ -lm
 
 comma = ,
 
 clean:
-	rm -rf ftweb_cli ftweb.o ftweb.d wasm ftweb.wasm ftweb_cli.wasm \
+	rm -rf ftdev ftweb.o ftweb.d wasm ftweb.wasm ftdev.wasm \
 	    ../www/ftweb.wasm
 
 FORCE:

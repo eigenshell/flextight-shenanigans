@@ -3,14 +3,14 @@
 [project]
 name = "ft"
 version = "0.1.0"
-description = "Test environment for ft, ftdev, libft, sancho and quixote"
+description = "Test environment for ft, libft, sancho and quixote"
 requires-python = ">=3.10"
 license = "GPL-2.0-or-later"
 license-files = ["LICENSE"]
 
 [project.optional-dependencies]
 # pytest-xdist: pytest -n 4 (or -n auto) runs the suite in parallel
-test = ["rawpy", "numpy", "opencv-python-headless", "pytest-xdist"]
+test = ["rawpy", "numpy", "pillow", "pytest-xdist"]
 
 [tool.uv]
 package = false

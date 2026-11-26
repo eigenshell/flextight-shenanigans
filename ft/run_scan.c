@@ -10,16 +10,13 @@
 
 #include "cli_internal.h"
 #include "ft_endian.h"
-#include "ft_job_window.h"
-#include "ft_maint.h"
+#include "ft_share_job.h"
 #include "io_scsi.h"
 #include "sc_commands.h"
-#include "sc_maint.h"
 #include "sc_motion.h"
 #include "sc_run.h"
 #include "sc_safety.h"
 #include "sc_scan.h"
-#include "sc_stream.h"
 #include "sc_window.h"
 
 /* FlexColor's captured SetWindow templates (scan and end descriptors)
@@ -95,52 +92,17 @@ int cli_pos_ok(long a, long b) {
 #define F_LAMP 76
 int g_lamp = -1; /* -1: keep the template's */
 
-/* --probe L[:kinds][,L...] and --stall L:ms (scan, crop): verification
- * hooks in the image flood only (not calibration). At kept line L the read
- * queue is drained, then: i = INQUIRY (live ring indices, state), g = GET
- * WINDOW, p = peek 4000:8ed0 (drum pos + target). Default kinds "i".
- * A stall stops reading for ms at line L (host-stall test). */
-/* --probe at image line line (sc_stream.h sc_probe_function): i =
- * INQUIRY (live ring indices, state), g = GET WINDOW, p = peek 4000:8ed0
- * (drum pos + target). */
-static void run_probe(int64_t line, const char* kinds, uint32_t t) {
-  uint8_t cdb[10], buf[96];
-  ft_err e;
-  int r, i;
-  printf("\nprobe line %ld (+%lu ms):\n", (long)line, (unsigned long)t);
-  for(; *kinds; kinds++) {
-    if(*kinds == 'i') {
-      cli_cmd_inquiry();
-    } else if(*kinds == 'g') {
-      cli_cmd_getwin();
-    } else if(*kinds == 'p' &&
-              ft_build_memory_read(0x4000, 0x8ed0, 8, cdb, &e) >= 0) {
-      memset(buf, 0, sizeof buf);
-      r = sc_maint_peek(cdb, buf, 8);
-      if(r < 0) {
-        printf("peek 8ed0: %s\n", io_error_text(r));
-        continue;
-      }
-      printf("peek 4000:8ed0:");
-      for(i = 0; i < r; i++) printf(" %02x", buf[i]);
-      printf("  drum pos %" PRIu32 " tgt %" PRIu32 "\n",
-             ft_read_little_endian32(buf), ft_read_little_endian32(buf + 4));
-    }
-  }
-  fflush(stdout);
-}
-
 /* A flood's full lines go to its file. */
 static int32_t keep_line(FILE* f, const uint8_t* line, uint32_t length) {
   return fwrite(line, 1, length, f) != length;
 }
 
-/* without --progress: the \r line counter */
-static void report_flood_read(void* context, int64_t kept, int64_t total,
-                              bool failed, bool is_full_line) {
+/* the image flood's \r line counter, every 500 lines */
+static void print_line_count(void* context, const ft_progress* event) {
   (void)context;
-  if(!g_progress && !failed && kept && kept % 500 == 0 && is_full_line)
-    printf("  %ld/%ld\r", (long)kept, (long)total), fflush(stdout);
+  if(event->type == FT_PROGRESS_LINES && event->step % 500 == 0)
+    printf("  %ld/%ld\r", (long)event->step, (long)event->total),
+      fflush(stdout);
 }
 
 /* One scan's files (cmd_scan's sinks for sc_run_scan): <out>.faul,
@@ -182,12 +144,6 @@ static void close_calibration(void* context) {
   scan_files* files = context;
   if(files->cal) fclose(files->cal);
   files->cal = NULL;
-}
-
-/* nothing to start once the calibration is kept */
-static int32_t go_on(void* context) {
-  (void)context;
-  return 0;
 }
 
 static int32_t open_image(void* context, int64_t lines, uint16_t block_length) {
@@ -278,18 +234,16 @@ static int prepare_scan(scan_run* run, const char* out) {
   run->sinks.calibration_begin = open_calibration;
   run->sinks.calibration_line = keep_calibration_line;
   run->sinks.calibration_end = close_calibration;
-  run->sinks.calibration_done = go_on;
   run->sinks.image_begin = open_image;
   run->sinks.image_line = keep_image_line;
   run->sinks.image_end = close_image;
-  run->sinks.report = report_flood_read;
-  run->sinks.probe = run_probe;
+  run->sinks.hook = cli_run_hooks;
   run->context.abort = &g_abort;
   run->context.lamp = g_lamp;
   run->context.first_hold_ms = g_first_hold;
-  run->context.image_hooks_on = true;
   run->context.lens = &g_lens;
   run->context.sinks = &run->sinks;
+  run->context.progress = print_line_count;
   run->context.message = cli_print_message;
   return 0;
 }

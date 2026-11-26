@@ -5,10 +5,10 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "ft_detect.h"
 #include "ft_stats.h"
 
 /* the band this much open: no film on the line */
@@ -47,6 +47,8 @@
 #define MIN_RING 8
 /* the densest a pixel reads: transmittance 1e-4 */
 #define MIN_TRANSMITTANCE 1e-4
+/* the job reader's largest film base density */
+#define MAX_FILM_BASE_DENSITY 4.5
 
 /* What a line shows. */
 typedef enum line_kind { LINE_NO_FILM, LINE_GAP, LINE_FRAME } line_kind;
@@ -490,16 +492,6 @@ uint32_t ft_detect_stream_line(ft_stream_detector* detector,
   return sealed;
 }
 
-uint32_t ft_detect_stream_lines(ft_stream_detector* detector,
-                                const float* lines, uint32_t line_count) {
-  uint32_t sealed = 0;
-  for(uint32_t index = 0; index < line_count; index++) {
-    sealed += ft_detect_stream_line(
-      detector, lines + (size_t)index * detector->pixels * 3);
-  }
-  return sealed;
-}
-
 uint32_t ft_end_stream_detection(ft_stream_detector* detector) {
   ft_stream_detector* d = detector;
   uint32_t sealed = 0;
@@ -510,4 +502,49 @@ uint32_t ft_end_stream_detection(ft_stream_detector* detector) {
   d->run_start = -1;
   d->gap_length = 0;
   return sealed;
+}
+
+/* Windows are clamped to the holder's crop limits: the preview reaches
+ * past them (across 0.92..33.14 mm, along ~232 mm), so frames cut by the
+ * strip end would otherwise fail ft_validate_job. */
+void ft_convert_layout_to_job(const ft_layout* layout, const ft_holder* holder,
+                              ft_film film, double ppi, ft_job* job) {
+  memset(job, 0, sizeof *job);
+  snprintf(job->holder, sizeof job->holder, "%s", holder->name);
+  job->film = film;
+  job->focus_mode = FT_FOCUS_SHIFTED;
+  /* the render's film base (negative) or black (slide), as density */
+  for(uint32_t channel = 0; channel < 3; channel++) {
+    double transmittance = layout->base_transmittance[channel];
+    if(!(transmittance > FT_TRANSMITTANCE_FLOOR)) {
+      transmittance = FT_TRANSMITTANCE_FLOOR;
+    }
+    /* A channel may exceed T = 1, and -log10(FT_TRANSMITTANCE_FLOOR) is a
+     * hair above 4.5; the job reader accepts [0, 4.5] only. */
+    job->film_base_density[channel] =
+      ft_clamp(-log10(transmittance), 0, MAX_FILM_BASE_DENSITY);
+  }
+  job->has_film_base = true;
+  for(uint32_t index = 0; index < layout->frame_count && index < FT_MAX_FRAMES;
+      index++) {
+    const ft_detected_frame* detected = &layout->frames[index];
+    ft_job_frame* frame = &job->frames[job->frame_count];
+    job->frame_count++;
+    double along_start =
+      ft_clamp(detected->start_mm, 0, holder->scan_length_mm);
+    double along_end = ft_clamp(detected->end_mm, 0, holder->scan_length_mm);
+    double across_start =
+      ft_clamp(detected->across_start_mm, 0, holder->scan_width_mm);
+    double across_end =
+      ft_clamp(detected->across_end_mm, 0, holder->scan_width_mm);
+    frame->index = detected->index;
+    frame->type = detected->type;
+    frame->is_included = true;
+    frame->ppi = ppi;
+    frame->along_start_mm = along_start;
+    frame->length_mm = along_end - along_start;
+    frame->across_start_mm = across_start;
+    frame->width_mm = across_end - across_start;
+    frame->is_confidence_low = detected->is_confidence_low;
+  }
 }

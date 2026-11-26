@@ -22,13 +22,11 @@ COMPS = [
  ("S3",   "sancho",  "Web server (ftwebd)",["sancho/server"],   "one server file: an endpoint, an event, a TLS setting"),
  ("S2",   "sancho",  "libsancho",          ["sancho"],          "one sc_*.c: queue rule, motion limit, WebDAV retry"),
  ("S1",   "sancho",  "SCSI I/O (ftio)",    ["ftio"],            "io_scsi_posix.c: timeouts, sense handling"),
- ("Lplan","libft",   "Planning",           ["libft/plan"],      "one planner: share cut rule, detail window"),
- ("Lsci", "libft",   "Image science",      ["libft/science"],   "one algorithm: detection, NR, look, print module"),
+ ("Lplan","libft",   "Planning",           ["libft/plan"],      "one planner: share cut rule, Dmax"),
+ ("Lsci", "libft",   "Image science",      ["libft/science"],   "one algorithm: detection, NR, print module"),
  ("Lcodec","libft",  "Codecs",             ["libft/codec"],     "one encoder: JPEG option, TIFF tag"),
  ("Lcore","libft",   "Core types & formats",["libft/core"],     "one ft_*.c: job key, focus text field"),
- ("Lhost","libft",   "Host threads",       ["libft/host"],      "ring buffer / worker"),
  ("ft",   "cli",     "ft (scanner console)",["ft"],             "one cmd file: a new flag"),
- ("ftdev","cli",     "ftdev (offline develop)",["ftdev"],       "one subcommand file"),
 ]
 LAYERS = {
  "browser": "Quixote · browser page",

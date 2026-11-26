@@ -3,8 +3,7 @@
 (ftwebd_fake, as ft_fake): the session lock and its token checks, the
 viewer's metadata-only routes, the task queue's JSON routes and every
 refusal, a focus sweep answered over HTTP, the end of a job (controller
-gone, take-over), the event stream, the ledger, strip.resume, a failed
-park, the microcode at start, a clean stop, and one share window's data
+gone, take-over), the event stream, the ledger, a failed park, the microcode at start, a clean stop, and one share window's data
 stream byte for byte as ft wrote its files
 (tests/fixtures/ftwebd/share_window.json); the data socket itself (every
 record from 0, a newer socket that resumes without loss or duplicate, a
@@ -730,12 +729,6 @@ def test_data_stopped_task_sends_error(binary, tmp_path):
         s.close()
 
 
-def test_http_data_routes_are_gone(ctl):
-    """records and acks go over the data socket only"""
-    assert ctl.req("GET", "/api/tasks/1/data?from=0", raw=True)[0] == 404
-    assert ctl.req("POST", "/api/tasks/1/ack?record=0", raw=True)[0] == 404
-
-
 def test_socket_handshake(ctl):
     """GET /api/data upgrades (Sec-WebSocket-Accept is base64(SHA-1(key
     + GUID)), checked by Sock); a GET of it without Upgrade is 400"""
@@ -1062,13 +1055,7 @@ def test_force_takes_over_and_ends_the_job(ctl):
     assert ctl.req("POST", "/api/tasks", preview(), token=a)[0] == 403
     d = ctl.cwd / "strips" / "a"
     # its crops went (an aborted task leaves nothing)
-    assert not list(d.glob("w01_f*"))
-    # the body as ftwebd writes it again: one line, keys in order
-    assert (d / "strip.resume").read_text() == (
-        '{"strip":"a","kind":"share","name":"w01","window":{"x":5000,'
-        '"y":5000,"w":2000,"h":1000,"ppi":1000,"bin":0},"focus":{"sweep":'
-        '[-500,0,500],"crop":{"x":5000,"y":5000,"w":2000,"h":500}},'
-        '"frames":[2],"then":"home"}\n')
+    assert list(d.iterdir()) == []
 
 
 @pytest.mark.parametrize("method, path, body", [
@@ -1088,21 +1075,12 @@ def test_force_takes_over_and_ends_the_job(ctl):
     ("PUT", "/api/strips/a/strip.focus", "offset = 0\n"),
     ("PUT", "/api/strips/a/strip.undo", "@state 2026-11-14T15:04:02Z\n"
                                         + (FIX / "preview.job").read_text()),
-    ("GET", "/api/strips/a/strip.resume", None),
-    ("DELETE", "/api/strips/a/strip.resume", None),
 ])
 def test_token_checks(ctl, method, path, body):
     """no token 401, another token 403; the controller's goes through"""
     assert ctl.req(method, path, body, raw=True, token="")[0] == 401
     assert ctl.req(method, path, body, raw=True, token="0" * 32)[0] == 403
     assert ctl.req(method, path, body, raw=True)[0] not in (401, 403)
-
-
-def test_scan_file_routes_are_gone(ctl):
-    """no scan file is kept, none is served (the data stream instead)"""
-    (ctl.cwd / "strips" / "a" / "w.raw").write_bytes(b"\x01" * 12)
-    for p in ("/api/strips/a/files", "/api/strips/a/files/w.raw"):
-        assert ctl.req("GET", p, raw=True)[0] == 404
 
 
 def test_token_in_the_query(ctl):
@@ -1208,14 +1186,14 @@ def test_share_window_files_equal_ft(binary, tmp_path):
 @pytest.mark.parametrize("body, reason", [
     ("{", "bad JSON at byte 1"),
     ('{"strip":"a","kind":"scan","name":"x","then":"home"}',
-     "kind: preview, share or focus"),
+     "kind: preview or share"),
+    ('{"strip":"a","kind":"focus","name":"x","then":"home"}',
+     "kind: preview or share"),
     ('{"strip":"a","kind":"preview","name":"x"}', "needs then"),
     ('{"strip":"a","kind":"preview","name":"x","then":"home","rm":1}',
      'unknown key "rm"'),
     ('{"strip":"a","kind":"preview","name":".x","then":"home"}', "bad name"),
     ('{"strip":"a","kind":"preview","name":"x y","then":"home"}', "bad name"),
-    ('{"strip":"a","kind":"preview","name":"w01_f1","then":"home"}',
-     "name: not <name>_f<number> (a focus crop's)"),
 ])
 def test_task_refused(ctl, body, reason):
     assert ctl.req("POST", "/api/tasks", body) == (422, {"error": reason})
@@ -1227,7 +1205,7 @@ def test_one_window_kind(ctl):
     """one scan path: "archive" is no kind, dir and note are no keys
     (Sancho writes no scan file; the page writes each frame's files)"""
     assert ctl.req("POST", "/api/tasks", dict(share(), kind="archive")) == \
-        (422, {"error": "kind: preview, share or focus"})
+        (422, {"error": "kind: preview or share"})
     assert ctl.req("POST", "/api/tasks", dict(share(), note="frame=1")) == \
         (422, {"error": 'unknown key "note"'})
     assert ctl.req("POST", "/api/tasks", dict(share(), dir="a")) == \
@@ -1316,8 +1294,6 @@ def test_delete_queued_and_waiting(ctl):
     assert ctl.req("DELETE", "/api/tasks/%d" % first)[1]["was"] == "stopping"
     assert ctl.wait(first)["state"] == "stopped"
     assert list((ctl.cwd / "strips" / "a").iterdir()) == []
-    # deleted by the controller: no job ended, no strip.resume
-    assert not (ctl.cwd / "strips" / "a" / "strip.resume").exists()
 
 
 def test_discard_leaves_other_files(ctl):
@@ -1391,15 +1367,8 @@ def test_controller_gone_ends_the_job(ctl):
     t = ctl.wait(waiting, ("stopped",), secs=5)
     assert t["reason"] == "job ended"
     assert ctl.task(queued)["state"] == "stopped"
-    d = ctl.cwd / "strips" / "a"
-    # no scan file, finished or not: only strip.resume
-    assert sorted(p.name for p in d.iterdir()) == ["strip.resume"]
-    lines = (d / "strip.resume").read_text().splitlines()
-    assert [json.loads(l)["name"] for l in lines] == ["w01", "w02"]
-    assert lines[1] == ('{"strip":"a","kind":"share","name":"w02",'
-                        '"window":{"x":5000,"y":5000,"w":2000,"h":1000,'
-                        '"ppi":1000,"bin":0},"focus":{"offset":0},'
-                        '"frames":[3,4],"then":"home"}')
+    # no scan file, finished or not
+    assert list((ctl.cwd / "strips" / "a").iterdir()) == []
     ctl.wait_for(lambda: ctl.cdb()[-3:] == [PARK, POLL, POLL])
     led = ctl.req("GET", "/api/ledger", raw=True, token="")[1].decode()
     # the preview ended before the others came (the queue went empty):
@@ -1407,25 +1376,6 @@ def test_controller_gone_ends_the_job(ctl):
     assert led.splitlines()[-1] == "job strip=a done=0 of=2 result=interrupted"
     assert re.search(r"\ntask id=2 .* result=stopped reason=\"job ended\"\n",
                      led)
-    # the page reads it, then deletes it (token: claim again)
-    ctl.claim()
-    code, b = ctl.req("GET", "/api/strips/a/strip.resume", raw=True)
-    assert code == 200 and b.decode().splitlines() == lines
-    assert ctl.req("DELETE", "/api/strips/a/strip.resume") == \
-        (200, {"ok": True})
-    assert ctl.req("DELETE", "/api/strips/a/strip.resume")[0] == 404
-
-
-def test_resume_appends(ctl):
-    """a second ended job adds to strip.resume (the page deletes it)"""
-    for name in ("w01", "w02"):
-        tid = ctl.add(sweep(name=name))
-        ctl.wait(tid, ("waiting",))
-        ctl.claim(force=True)
-        ctl.wait(tid, ("stopped",))
-    lines = (ctl.cwd / "strips" / "a" / "strip.resume").read_text()
-    assert [json.loads(l)["name"] for l in lines.splitlines()] == \
-        ["w01", "w02"]
 
 
 def test_open_stream_keeps_the_controller(ctl):
@@ -2099,28 +2049,21 @@ def test_focusmap_bad_line_merges_nothing(ctl):
     assert ctl.req("GET", "/api/focusmap", raw=True)[1] == MAP_HEAD.encode()
 
 
-def test_focusmap_save_is_whole(ctl):
-    ctl.req("PUT", "/api/focusmap", CELL)
-    assert ctl.req("POST", "/api/focusmap/save") == (200, {"ok": True})
-    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
-    assert not (ctl.cwd / "focusmap.txt.tmp").exists()
-    assert ctl.req("GET", "/api/focusmap/status")[1] == {
-        "state": "missing", "cells": 1, "dirty": False,
-        "store_failed": False}
-
-
-def test_focusmap_save_failure_is_visible(ctl):
-    """focusmap.txt cannot be written (a folder in its way): 500, the
-    map stays dirty, the old file intact; the next save works"""
+def test_focusmap_store_failure_is_visible(ctl):
+    """focusmap.txt cannot be written at a job's end (a folder in its
+    way): the map stays dirty and says so; the next job's end stores
+    it"""
     ctl.req("PUT", "/api/focusmap", CELL)
     (ctl.cwd / "focusmap.txt.tmp").mkdir()
-    assert ctl.req("POST", "/api/focusmap/save") == \
-        (500, {"error": "cannot write focusmap.txt"})
-    st = ctl.req("GET", "/api/focusmap/status")[1]
-    assert st["dirty"] is True and st["store_failed"] is True
+    ctl.wait(ctl.add(preview()))
+    ctl.wait_for(lambda: ctl.req("GET", "/api/focusmap/status")[1]
+                 ["store_failed"])
+    assert ctl.req("GET", "/api/focusmap/status")[1]["dirty"] is True
     assert "ftwebd: cannot write focusmap.txt" in ctl.output()
     (ctl.cwd / "focusmap.txt.tmp").rmdir()
-    assert ctl.req("POST", "/api/focusmap/save") == (200, {"ok": True})
+    ctl.wait(ctl.add(preview(name="pv2")))
+    ctl.wait_for(lambda: (ctl.cwd / "focusmap.txt").exists())
+    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
     assert ctl.req("GET", "/api/focusmap/status")[1]["store_failed"] is False
 
 
@@ -2170,9 +2113,10 @@ def test_focusmap_corrupt_unmoved_is_never_overwritten(binary, tmp_path):
                 "and restart") in s.output()
         assert "kept as focusmap.txt.bad" not in s.output()
         s.req("PUT", "/api/focusmap", CELL)
-        assert s.req("POST", "/api/focusmap/save") == \
-            (500, {"error": "cannot write focusmap.txt"})
-        assert s.req("GET", "/api/focusmap/status")[1]["store_failed"] is True
+        strip(s)
+        s.wait(s.add(preview()))
+        s.wait_for(lambda: s.req("GET", "/api/focusmap/status")[1]
+                   ["store_failed"])
         assert (tmp_path / "focusmap.txt").read_text() == "garbage\n"
     finally:
         s.close()
@@ -2201,30 +2145,3 @@ def test_focusmap_flushed_on_stop(ctl):
     ctl.p.send_signal(signal.SIGTERM)
     assert ctl.p.wait(timeout=20) == 0
     assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
-
-
-def test_focus_kind_task(ctl):
-    """kind focus: the crops, the answer, done: no window scan"""
-    t = dict(sweep(name="b07"), kind="focus")
-    tid = ctl.add(t)
-    ctl.wait(tid, ("waiting",))
-    assert ctl.req("PUT", "/api/tasks/%d/focus" % tid, {"offset": 0})[0] == 200
-    assert ctl.wait(tid)["state"] == "done"
-    assert list((ctl.cwd / "strips" / "a").iterdir()) == []
-    line = ctl.req("GET", "/api/ledger", raw=True, token="")[1].decode()
-    assert "kind=focus name=b07" in line and "offset=0 " in line
-
-
-def test_focus_kind_needs_a_sweep(ctl):
-    t = dict(share(name="b08"), kind="focus")
-    assert ctl.req("POST", "/api/tasks", t) == \
-        (422, {"error": "focus: a sweep only"})
-
-
-def test_detach_route_is_gone(ctl):
-    """one scan path: the page stays open while scanning; no detach, no
-    attach (a claim's attach=1 is not a word Sancho reads)"""
-    ctl.add(preview())
-    assert ctl.req("POST", "/api/session/detach")[0] == 404
-    code, b = ctl.req("POST", "/api/session?attach=1", token="")
-    assert (code, b) == (409, {"error": "busy"})
