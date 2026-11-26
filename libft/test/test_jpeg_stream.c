@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft_jpeg's stream: the same bytes as the whole-image encoder with the
- * same settings (standard tables), whatever the sizes (not multiples of
- * 8) and however the rows are pushed; the EXIF Orientation read back. */
+/* ft_jpeg's stream: the same bytes however the rows are pushed, whatever
+ * the sizes (not multiples of 8); the EXIF Orientation read back; the
+ * pieces, the refusals and a failing sink. (The bytes themselves:
+ * test_jpeg_ref.) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,26 +126,25 @@ int main(void) {
       for(q = 0; q < sizeof Q / sizeof Q[0]; q++)
         for(pushes = 0; pushes < 3; pushes++) {
           int w = SZ[s][0], h = SZ[s][1];
-          unsigned char* whole;
-          size_t wn;
+          sink_buf whole;
           fill(rgb, w, h, kind);
           ft_init_jpeg_settings(&set);
           set.quality = Q[q];
-          set.is_standard_huffman = true;
           set.orientation = (uint32_t)(1 + (s + q) % 8);
           set.ppi = 1411.2;
           set.icc_profile = icc;
           set.icc_profile_length = icc_n;
           set.comment = "emulsion=portra400\n";
-          CHECK(ft_encode_jpeg_with(rgb, w, h, &set, &whole, &wn, &e) == 0);
+          /* all rows at once against this push pattern */
+          stream(rgb, w, h, &set, 0, &whole);
           stream(rgb, w, h, &set, pushes, &out);
-          if(out.n != wn || memcmp(out.bytes, whole, wn) != 0) {
+          if(out.n != whole.n || memcmp(out.bytes, whole.bytes, whole.n) != 0) {
             fprintf(stderr, "%dx%d q%d kind %d pushes %d: differ\n", w, h, Q[q],
                     kind, pushes);
             CHECK(0);
           }
           CHECK(read_orientation(out.bytes, out.n) == set.orientation);
-          free(whole);
+          free(whole.bytes);
           free(out.bytes);
         }
 
@@ -152,43 +152,30 @@ int main(void) {
   fill(rgb, 40, 24, 0);
   for(o = 0; o <= 8; o++) {
     ft_init_jpeg_settings(&set);
-    set.is_standard_huffman = true;
     set.orientation = o;
     stream(rgb, 40, 24, &set, 2, &out);
     CHECK(read_orientation(out.bytes, out.n) == o);
     free(out.bytes);
   }
-  /* the optimal tables and EXIF too (the whole-image encoder only) */
-  {
-    unsigned char* whole;
-    size_t wn;
-    ft_init_jpeg_settings(&set);
-    set.orientation = 5;
-    CHECK(ft_encode_jpeg_with(rgb, 40, 24, &set, &whole, &wn, &e) == 0);
-    CHECK(read_orientation(whole, wn) == 5);
-    free(whole);
-  }
   /* a big image: the sink gets it in pieces of at most the 4 KiB buffer */
   fill(rgb, 257, 131, 1);
   ft_init_jpeg_settings(&set);
-  set.is_standard_huffman = true;
   stream(rgb, 257, 131, &set, 1, &out);
   CHECK(out.n > 16 * 4096 && out.pieces >= out.n / 4096 && out.largest <= 4096);
   free(out.bytes);
 
   /* refusals */
   ft_init_jpeg_settings(&set);
-  CHECK(ft_begin_jpeg_stream(8, 8, &set, collect, &out, &js, &e) == -1);
-  CHECK(strcmp(e.message,
-               "jpeg: a stream needs the standard Huffman "
-               "tables") == 0 &&
-        js == NULL);
-  set.is_standard_huffman = true;
   set.orientation = 9;
   CHECK(ft_begin_jpeg_stream(8, 8, &set, collect, &out, &js, &e) == -1);
-  CHECK(strcmp(e.message, "jpeg: orientation 9 (0, 1..8)") == 0);
+  CHECK(strcmp(e.message, "jpeg: orientation 9 (0, 1..8)") == 0 && js == NULL);
   set.orientation = 1;
-  CHECK(ft_begin_jpeg_stream(0, 8, &set, collect, &out, &js, &e) == -1);
+  CHECK(ft_begin_jpeg_stream(0, 5, &set, collect, &out, &js, &e) == -1);
+  CHECK(strcmp(e.message, "jpeg: bad size 0x5") == 0);
+  set.quality = 101;
+  CHECK(ft_begin_jpeg_stream(5, 5, &set, collect, &out, &js, &e) == -1);
+  CHECK(strcmp(e.message, "jpeg: quality 101 (1..100)") == 0);
+  set.quality = FT_JPEG_QUALITY;
   memset(&out, 0, sizeof out);
   CHECK(ft_begin_jpeg_stream(8, 10, &set, collect, &out, &js, &e) == 0);
   CHECK(ft_push_jpeg_rows(js, rgb, 9, &e) == 0);

@@ -25,95 +25,31 @@
  * http only, as before. ftwebd_fake is plain unless
  * given --tls (the tests speak http).
  *
- * A request carries the controller's token as the header X-Sancho-Token
- * or the query's token= (an EventSource cannot send headers). Without
- * one (a viewer) only the routes marked "viewer" answer: no token 401,
- * another token 403.
- *
- *   GET  /, /index.html, /<file>        viewer; the page's files (ETag)
- *   GET  /api/status                    viewer; {"version"}
- *   GET  /api/scans                     viewer; recent scans: [] (to come)
- *   POST /api/session[?force=1]         viewer; claim: 200 {token,
- *                                       epoch}, 409 held | busy (force:
- *                                       the job ends, then granted)
- *   DELETE /api/session                 release (409 busy during a job)
- *   GET  /api/tasks                     viewer; the snapshot {rev, boot
- *                                       (this run's id: rev starts at 0
- *                                       each run), is_park_failed,
- *                                       is_ledger_failed,
- *                                       tasks:[{id, strip, kind, name,
- *                                       frames, state, reason, crops}]}
- *   POST /api/tasks                     a task (JSON): 202 {id}; 422 bad
- *                                       or unsafe, 404 no such strip,
- *                                       409 name exists, 507 full
- *   PUT  /api/tasks/{id}/focus          a waiting task's answer:
- *                                       {"offset":N} | {"sweep":[..]}
- *   DELETE /api/tasks/{id}              drop a queued task; stop a running
- *                                       or waiting one
- *   GET  /api/data                      the data socket, a WebSocket
- *                                       (data_socket.h): viewer at the
- *                                       HTTP level, its hello carries the
- *                                       token; 400 without Upgrade, 503
- *                                       two not yet greeted
- *   DELETE /api/tasks?state=queued      {"dropped":n}
- *   GET  /api/tasks/events?since=rev    viewer; SSE: events queue, session
- *                                       and line, id = rev (since= or
- *                                       Last-Event-ID; none, or past the
- *                                       newest (an earlier run's): the
- *                                       latest queue and session first)
- *   GET|PUT /api/focus.txt              the lens model (PUT: checked,
- *                                       used from the next start)
- *   GET|PUT /api/dmax.txt               the Dmax the page measured from
- *                                       the calibration lines
- *                                       (ft_dmax_text.h; PUT: checked)
- *   GET  /api/ledger                    viewer; ledger.txt
- *   PUT  /api/ledger/{id}               {"stats":"..."} on task id's line
- *   POST /api/ledger/files              a file the page wrote or failed
- *                                       to write (body.h body_file):
- *                                       200, 404 no such strip, 422 bad
- *   GET|PUT /api/focusmap               the focus map (focusmap.h): text;
- *                                       PUT merges lines (400 bad, 507 full)
- *   POST /api/focusmap/save             to flash now (also at a job's end)
- *   GET  /api/focusmap/status           {state, cells, dirty, store_failed}
- *   GET  /api/strips                    viewer; [{name, job, png, print}]
- *   POST /api/strips  name=[&ppi=&holder=&emulsion=[&jpeg=1|0]]
- *   GET|PUT /api/strips/{s}/strip.job, strip.print, strip.preview.job,
- *           strip.review, strip.focus, strip.undo   whole file (PUT:
- *                                       checked; strip.undo: its job texts
- *                                       must parse)
- *   GET  /api/strips/{s}/strip.scan     the landing page's choices
- *   GET|DELETE /api/strips/{s}/strip.resume   an ended job's unfinished
- *                                       tasks, one per line
+ * The routes: sancho/server/README.md (API).
  *
  * Every file written goes to <file>.tmp and is renamed over it: a GET
  * racing a write gets the old file or the new one. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE /* accept4 */
 #endif
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <psa/crypto.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#ifdef _WIN32
-#include <direct.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <signal.h>
 #include <sys/socket.h>
-#include <unistd.h>
-#endif
-#include <psa/crypto.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "body.h"
 #include "caps.h"
@@ -162,30 +98,18 @@ static sc_ledger g_ledger;
 static sc_focusmap g_focusmap;
 static sc_queue g_queue;
 static sc_thread g_pump;
-/* https on the port (--no-tls: plain). The fake is plain unless --tls;
- * built without TLS (Windows), always plain. */
-#if defined(FTWEBD_TLS) && !defined(FTWEBD_FAKE)
+/* https on the port (--no-tls: plain). The fake is plain unless
+ * --tls. */
+#ifndef FTWEBD_FAKE
 static bool g_is_tls = true;
 #else
 static bool g_is_tls = false;
 #endif
 
-static void sock_close(sock_t s) {
-#ifdef _WIN32
-  closesocket(s);
-#else
-  close(s);
-#endif
-}
-
 /* s kept from any child process the platform might start */
 static void sock_private(sock_t s) {
-#ifdef _WIN32
-  SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
-#else
   int fl = fcntl(s, F_GETFD);
   if(fl >= 0) fcntl(s, F_SETFD, fl | FD_CLOEXEC);
-#endif
 }
 
 /* a reply goes out at once: no Nagle wait for the client's delayed ACK */
@@ -205,33 +129,11 @@ static sock_t accept_private(sock_t ls) {
   if(errno != ENOSYS) return c;
 #endif
   c = accept(ls, NULL, NULL);
-#ifdef _WIN32
-  if(c != INVALID_SOCKET) {
-#else
   if(c >= 0) {
-#endif
     sock_private(c);
     sock_no_delay(c);
   }
   return c;
-}
-
-/* strip and file names: [A-Za-z0-9._-], 1..63 (Sancho's names), no
- * leading '.' */
-static int name_ok(const char* s) {
-  size_t i, n = strlen(s);
-  if(n < 1 || n >= SC_TASK_NAME_MAX || s[0] == '.') return 0;
-  for(i = 0; i < n; i++) {
-    char c = s[i];
-    if(!((c >= 'a' && c <= 'z') ||
-         (c >= 'A' && c <= 'Z') ||
-         (c >= '0' && c <= '9') ||
-         c == '.' ||
-         c == '_' ||
-         c == '-'))
-      return 0;
-  }
-  return 1;
 }
 
 static int is_dir(const char* p) {
@@ -245,11 +147,7 @@ static long file_size(const char* p) {
 }
 
 static int make_dir(const char* p) {
-#ifdef _WIN32
-  return _mkdir(p) && errno != EEXIST ? -1 : 0;
-#else
   return mkdir(p, 0777) && errno != EEXIST ? -1 : 0;
-#endif
 }
 
 static void api_strips_list(http_conn* s) {
@@ -264,10 +162,10 @@ static void api_strips_list(http_conn* s) {
   }
   b[k++] = '[';
   while(d && (de = readdir(d)) != NULL) {
-    if(!name_ok(de->d_name)) continue;
+    if(!sc_is_name_ok(de->d_name)) continue;
     snprintf(p, sizeof p, "%s/%s", g_strips, de->d_name);
     if(!is_dir(p) || k + 400 > HTTP_BODY_MAX) continue;
-    json_esc(nm, sizeof nm, de->d_name);
+    body_write_string(de->d_name, nm, sizeof nm);
     snprintf(p, sizeof p, "%s/%s/strip.job", g_strips, de->d_name);
     k += (size_t)snprintf(b + k, HTTP_BODY_MAX - k, "%s{\"name\":%s,\"job\":%s",
                           k > 1 ? "," : "", nm,
@@ -332,7 +230,7 @@ static void api_strips_create(http_conn* s, const http_req* r) {
   char name[80], p[400], nm[160], scan[400], msg[120];
   const char* body = r->body ? r->body : "";
   FILE* f;
-  if(http_param(body, "name", name, sizeof name) || !name_ok(name)) {
+  if(http_param(body, "name", name, sizeof name) || !sc_is_name_ok(name)) {
     http_error(s, 422,
                "a strip name is 1..63 of A-Z a-z 0-9 . _ - "
                "(not starting with .)");
@@ -355,7 +253,7 @@ static void api_strips_create(http_conn* s, const http_req* r) {
       return;
     }
   }
-  json_esc(nm, sizeof nm, name);
+  body_write_string(name, nm, sizeof nm);
   http_json(s, 200, "{\"name\":%s}", nm);
 }
 
@@ -650,7 +548,7 @@ static void api_task_add(http_conn* s, const http_req* r) {
     return;
   }
   snprintf(dir, sizeof dir, "%s/%s", g_strips, task.strip);
-  if(!name_ok(task.strip) || !is_dir(dir)) {
+  if(!sc_is_name_ok(task.strip) || !is_dir(dir)) {
     pthread_mutex_unlock(&mu);
     http_error(s, 404, "no such strip");
     return;
@@ -881,7 +779,7 @@ static void api_ledger_file(http_conn* s, const http_req* r) {
     return;
   }
   snprintf(dir, sizeof dir, "%s/%s", g_strips, f.strip);
-  if(!name_ok(f.strip) || !is_dir(dir)) {
+  if(!sc_is_name_ok(f.strip) || !is_dir(dir)) {
     http_error(s, 404, "no such strip");
     return;
   }
@@ -922,7 +820,7 @@ static bool is_viewer_route(int n, char** seg, const char* method) {
 }
 
 static void route_strips(http_conn* s, http_req* r, int n, char** seg, int get,
-                         int post, int put, int del) {
+                         int post, int put) {
   char dir[300], p[600];
   if(n == 2 && get) {
     api_strips_list(s);
@@ -932,7 +830,7 @@ static void route_strips(http_conn* s, http_req* r, int n, char** seg, int get,
     api_strips_create(s, r);
     return;
   }
-  if(n < 4 || !name_ok(seg[2])) {
+  if(n < 4 || !sc_is_name_ok(seg[2])) {
     http_error(s, 404, "not found");
     return;
   }
@@ -951,15 +849,6 @@ static void route_strips(http_conn* s, http_req* r, int n, char** seg, int get,
   else if(n == 4 && strcmp(seg[3], "strip.scan") == 0 && get) {
     snprintf(p, sizeof p, "%s/strip.scan", dir);
     http_file(s, p);
-  } else if(n == 4 && strcmp(seg[3], "strip.resume") == 0 && get) {
-    snprintf(p, sizeof p, "%s/strip.resume", dir);
-    http_file(s, p);
-  } else if(n == 4 && strcmp(seg[3], "strip.resume") == 0 && del) {
-    snprintf(p, sizeof p, "%s/strip.resume", dir);
-    if(remove(p) != 0)
-      http_error(s, 404, "no such file");
-    else
-      http_json(s, 200, "{\"ok\":true}");
   } else
     http_error(s, 404, "not found");
 }
@@ -1015,7 +904,7 @@ static void route(http_req* r) {
     http_error(s, 404, "not found");
     return;
   }
-  if(n <= 1 && (n == 0 || name_ok(seg[0]))) { /* the page's files */
+  if(n <= 1 && (n == 0 || sc_is_name_ok(seg[0]))) { /* the page's files */
     snprintf(p, sizeof p, "%s/%s", g_www, n ? seg[0] : "index.html");
     if(get)
       http_static(s, p, r->if_none_match);
@@ -1080,7 +969,7 @@ static void route(http_req* r) {
     return;
   }
   if(strcmp(seg[1], "focusmap") == 0) {
-    focusmap_route(&g_focusmap, s, r, n, seg, get, put, post);
+    focusmap_route(&g_focusmap, s, r, n, seg, get, put);
     return;
   }
   if(strcmp(seg[1], "ledger") == 0) {
@@ -1096,7 +985,7 @@ static void route(http_req* r) {
     return;
   }
   if(strcmp(seg[1], "strips") == 0) {
-    route_strips(s, r, n, seg, get, post, put, del);
+    route_strips(s, r, n, seg, get, post, put);
     return;
   }
   if(strcmp(seg[1], "tasks") == 0) {
@@ -1131,7 +1020,7 @@ static void* serve(void* arg) {
         is_plain_on_tls = true;
         break;
       case TLS_FAILED:
-        sock_close(c.s);
+        close(c.s);
         return NULL;
     }
   }
@@ -1146,7 +1035,7 @@ static void* serve(void* arg) {
     route(&r);
   http_free(&r);
   tls_close(&c);
-  sock_close(c.s);
+  close(c.s);
   return NULL;
 }
 
@@ -1230,22 +1119,6 @@ static void stop_and_exit(void) {
   exit(parked == 0 ? 0 : 1);
 }
 
-#ifdef _WIN32
-static BOOL WINAPI on_console_event(DWORD event) {
-  (void)event;
-  stop_and_exit();
-  return TRUE;
-}
-
-/* nothing to block on Windows: the handler comes with catch_stop */
-static int block_stop(void) { return 0; }
-
-/* Ctrl+C, Ctrl+Break, closing the console: stop_and_exit (once
- * everything it stops is running). 0 or -1 */
-static int catch_stop(void) {
-  return SetConsoleCtrlHandler(on_console_event, TRUE) ? 0 : -1;
-}
-#else
 static sigset_t g_stop_signals;
 
 static void* wait_for_stop(void* argument) {
@@ -1275,12 +1148,8 @@ static int catch_stop(void) {
   pthread_detach(thread);
   return 0;
 }
-#endif
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-  WSADATA wsa;
-#endif
   const char* microcode = NULL;
   const char* tls_dir = ".";
   struct sockaddr_in a;
@@ -1299,7 +1168,7 @@ int main(int argc, char** argv) {
       g_is_tls = false;
       continue;
     }
-#if defined(FTWEBD_TLS) && defined(FTWEBD_FAKE)
+#ifdef FTWEBD_FAKE
     if(strcmp(argv[i], "--tls") == 0) {
       g_is_tls = true;
       continue;
@@ -1363,11 +1232,9 @@ int main(int argc, char** argv) {
   }
   caps_init();
   load_lens();
-#ifndef _WIN32
   /* a client gone mid-answer: send fails instead of killing ftwebd
    * (io_host_init does it too; the fake's does not) */
   signal(SIGPIPE, SIG_IGN);
-#endif
   io_host_init();
   if(io_scsi_init(say_start, NULL) != 0) return 1;
   /* this run's id, random (PSA, ready since ws_init): the page tells a
@@ -1422,12 +1289,6 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-#ifdef _WIN32
-  if(WSAStartup(MAKEWORD(2, 2), &wsa)) {
-    fprintf(stderr, "ftwebd: WSAStartup failed\n");
-    return 1;
-  }
-#endif
   ls = socket(AF_INET, SOCK_STREAM, 0);
   sock_private(ls);
   setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
@@ -1447,16 +1308,12 @@ int main(int argc, char** argv) {
     sock_t* c = malloc(sizeof *c);
     if(!c) continue;
     *c = accept_private(ls);
-#ifdef _WIN32
-    if(*c == INVALID_SOCKET) {
-#else
     if(*c < 0) {
-#endif
       free(c);
       continue;
     }
     if(pthread_create(&th, NULL, serve, c)) {
-      sock_close(*c);
+      close(*c);
       free(c);
       continue;
     }

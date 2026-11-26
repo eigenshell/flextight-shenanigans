@@ -1,9 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L /* clock_gettime */
-#endif
-#ifdef _WIN32
-#define _CRT_RAND_S /* rand_s */
 #endif
 #include "control.h"
 
@@ -13,9 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #include "sc_thread.h"
 #include "task.h"
@@ -45,15 +39,11 @@ static struct {
 } C;
 
 uint32_t control_now_ms(void) {
-#ifdef _WIN32
-  return GetTickCount();
-#else
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   /* safe: the ms wrap at 2^32 by design (differences stay right) */
   return (uint32_t)((uint64_t)now.tv_sec * MS_PER_SECOND +
                     (uint64_t)now.tv_nsec / NS_PER_MS);
-#endif
 }
 
 uint32_t control_clock(void* context) {
@@ -102,21 +92,11 @@ control_check control_touch(const char* token) {
 
 /* SC_TOKEN_BYTES unpredictable bytes. 0, or -1. */
 static int32_t read_random(uint8_t bytes[SC_TOKEN_BYTES]) {
-#ifdef _WIN32
-  for(uint32_t index = 0; index < SC_TOKEN_BYTES; index++) {
-    unsigned int value;
-    if(rand_s(&value) != 0) return -1;
-    /* safe: one byte of it */
-    bytes[index] = (uint8_t)(value & 0xff);
-  }
-  return 0;
-#else
   FILE* file = fopen("/dev/urandom", "rb");
   if(file == NULL) return -1;
   size_t got = fread(bytes, 1, SC_TOKEN_BYTES, file);
   fclose(file);
   return got == SC_TOKEN_BYTES ? 0 : -1;
-#endif
 }
 
 int32_t control_claim(const char* presented, bool force, control_grant* grant) {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft_jpeg: write, then decode with libjpeg. */
+/* ft_jpeg: a stream encoded, then decoded with libjpeg. */
 #include <setjmp.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,11 +18,57 @@
 
 enum { W = 320, H = 200 };
 
+/* the JPEG's pieces, end to end */
+typedef struct {
+  uint8_t* bytes;
+  size_t length;
+} collected;
+
+static int32_t collect(void* context, const uint8_t* bytes, size_t length) {
+  collected* c = context;
+  c->bytes = realloc(c->bytes, c->length + length);
+  CHECK(c->bytes != NULL);
+  memcpy(c->bytes + c->length, bytes, length);
+  c->length += length;
+  return 0;
+}
+
+/* rgb (w x h) as a JPEG with these settings, all rows in one push;
+ * 0, or -1 (*jpeg NULL) */
+static int32_t encode(const uint8_t* rgb, uint32_t w, uint32_t h,
+                      int32_t quality, double ppi, const uint8_t* icc,
+                      size_t icc_length, const char* comment, uint8_t** jpeg,
+                      size_t* jpeg_length, ft_err* e) {
+  ft_jpeg_settings set;
+  ft_jpeg_stream* js;
+  collected c = {NULL, 0};
+  ft_init_jpeg_settings(&set);
+  set.quality = quality;
+  set.ppi = ppi;
+  set.icc_profile = icc;
+  set.icc_profile_length = icc_length;
+  set.comment = comment;
+  *jpeg = NULL;
+  *jpeg_length = 0;
+  if(ft_begin_jpeg_stream(w, h, &set, collect, &c, &js, e) != 0) return -1;
+  int32_t rc =
+    ft_push_jpeg_rows(js, rgb, h, e) != 0 || ft_end_jpeg_stream(js, e) != 0 ? -1
+                                                                            : 0;
+  ft_free_jpeg_stream(js);
+  if(rc != 0) {
+    free(c.bytes);
+    return -1;
+  }
+  *jpeg = c.bytes;
+  *jpeg_length = c.length;
+  return 0;
+}
+
 int main(void) {
   static unsigned char rgb[W * H * 3], back[W * H * 3];
   unsigned char icc[FT_ICC_MAX_BYTES];
-  const char* path = "test/jpeg_test_out.jpg";
-  size_t n;
+  uint8_t* jpeg;
+  size_t n, jpeg_length;
   ft_err e;
   int x, y;
 
@@ -43,19 +90,17 @@ int main(void) {
     }
   n = ft_build_icc_profile(FT_SPACE_DISPLAY_P3, icc, sizeof icc);
   CHECK(n > 0);
-  CHECK(ft_write_jpeg(path, rgb, W, H, FT_JPEG_QUALITY, 1411.2, icc, n,
-                      "look=hp5\ngrade=2\n", &e) == 0);
+  CHECK(encode(rgb, W, H, FT_JPEG_QUALITY, 1411.2, icc, n,
+               "look=hp5\ngrade=2\n", &jpeg, &jpeg_length, &e) == 0);
 
   {
     struct jpeg_decompress_struct d;
     struct jpeg_error_mgr em;
     unsigned char* prof = NULL;
     unsigned int plen = 0;
-    FILE* f = fopen(path, "rb");
-    CHECK(f != NULL);
     d.err = jpeg_std_error(&em);
     jpeg_create_decompress(&d);
-    jpeg_stdio_src(&d, f);
+    jpeg_mem_src(&d, jpeg, (unsigned long)jpeg_length);
     jpeg_save_markers(&d, JPEG_APP0 + 2, 0xFFFF);
     jpeg_save_markers(&d, JPEG_COM, 0xFFFF);
     jpeg_read_header(&d, TRUE);
@@ -91,7 +136,7 @@ int main(void) {
     }
     jpeg_finish_decompress(&d);
     jpeg_destroy_decompress(&d);
-    fclose(f);
+    free(jpeg);
   }
   /* flat patches survive within 1 (inside, away from edges) */
   for(y = 10; y < H / 2 - 10; y++)
@@ -107,28 +152,15 @@ int main(void) {
     }
 
   /* no profile, no density */
-  CHECK(ft_write_jpeg(path, rgb, W, H, 75, 0, NULL, 0, NULL, &e) == 0);
-  {
-    /* no comment: no COM marker */
-    long fn = 0;
-    unsigned char* all;
-    FILE* f = fopen(path, "rb");
-    CHECK(f != NULL);
-    fseek(f, 0, SEEK_END);
-    fn = ftell(f);
-    rewind(f);
-    all = malloc((size_t)fn);
-    CHECK(all && fread(all, 1, (size_t)fn, f) == (size_t)fn);
-    fclose(f);
-    for(x = 0; x + 1 < fn; x++) CHECK(!(all[x] == 0xFF && all[x + 1] == 0xFE));
-    free(all);
+  CHECK(encode(rgb, W, H, 75, 0, NULL, 0, NULL, &jpeg, &jpeg_length, &e) == 0);
+  /* no comment: no COM marker */
+  for(n = 0; n + 1 < jpeg_length; n++) {
+    CHECK(!(jpeg[n] == 0xFF && jpeg[n + 1] == 0xFE));
   }
+  free(jpeg);
   /* refusals */
-  CHECK(ft_write_jpeg(path, rgb, W, H, 0, 0, NULL, 0, NULL, &e) == -1);
-  CHECK(ft_write_jpeg(path, rgb, 0, H, 90, 0, NULL, 0, NULL, &e) == -1);
-  CHECK(ft_write_jpeg("test/no_such_dir/x.jpg", rgb, W, H, 90, 0, NULL, 0, NULL,
-                      &e) == -1);
-  CHECK(strstr(e.message, "no_such_dir") != NULL);
-  remove(path);
+  CHECK(encode(rgb, W, H, 0, 0, NULL, 0, NULL, &jpeg, &jpeg_length, &e) == -1);
+  CHECK(jpeg == NULL && jpeg_length == 0);
+  CHECK(encode(rgb, 0, H, 90, 0, NULL, 0, NULL, &jpeg, &jpeg_length, &e) == -1);
   return TEST_DONE();
 }

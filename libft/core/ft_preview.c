@@ -98,25 +98,3 @@ int32_t ft_build_standard_preview_descriptor(const uint8_t* template,
   *lens_steps = lens_position;
   return 0;
 }
-
-void ft_box_average(const float* image, uint32_t lines, uint32_t pixels,
-                    uint32_t factor, float* average) {
-  size_t average_lines = lines / factor;
-  size_t average_pixels = pixels / factor;
-  float scale = 1.0f / (factor * factor);
-  for(size_t line = 0; line < average_lines; line++) {
-    for(size_t pixel = 0; pixel < average_pixels; pixel++) {
-      for(size_t channel = 0; channel < 3; channel++) {
-        float sum = 0;
-        for(size_t row = 0; row < factor; row++) {
-          for(size_t column = 0; column < factor; column++) {
-            size_t source_line = line * factor + row;
-            size_t source_pixel = pixel * factor + column;
-            sum += image[(source_line * pixels + source_pixel) * 3 + channel];
-          }
-        }
-        average[(line * average_pixels + pixel) * 3 + channel] = sum * scale;
-      }
-    }
-  }
-}

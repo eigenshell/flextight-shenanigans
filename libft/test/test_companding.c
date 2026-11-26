@@ -91,17 +91,13 @@ int main(void) {
   CHECK(lowest[255] == 16319 && highest[255] == 16383);
   CHECK(decode[255] == 16351);
 
-  /* 4. the round trip (ft_decode_sqrt1): within half the code's step */
-  static uint8_t back[2 * SAMPLE_COUNT];
-  ft_decode_sqrt1(codes, SAMPLE_COUNT, no_offsets, back);
+  /* 4. the round trip through the decode table: within half the code's
+   * step */
   for(uint32_t sample = 0; sample < SAMPLE_COUNT; sample++) {
-    /* the high byte shifted up 8 bits, OR the low byte */
-    uint32_t value =
-      (uint32_t)back[2 * sample] | ((uint32_t)back[2 * sample + 1] << 8);
     uint8_t code = codes[sample];
+    uint32_t value = decode[code];
     uint32_t step = highest[code] - lowest[code] + 1;
     uint32_t error = value > sample ? value - sample : sample - value;
-    CHECK(value == decode[code]);
     CHECK(2 * error <= step);
   }
 
@@ -171,28 +167,17 @@ int main(void) {
    * shift; below a channel's offset, code 0 (decodes to the offset) */
   const uint16_t dark_offsets[FT_COMPANDING_CHANNELS] = {300, 310, 0};
   static uint8_t shifted_codes[SAMPLE_COUNT];
-  static uint8_t shifted_back[2 * SAMPLE_COUNT];
   ft_encode_sqrt1(samples, SAMPLE_COUNT, dark_offsets, shifted_codes);
-  ft_decode_sqrt1(shifted_codes, SAMPLE_COUNT, dark_offsets, shifted_back);
   for(uint32_t sample = 0; sample < SAMPLE_COUNT; sample++) {
     uint32_t offset = dark_offsets[sample % FT_COMPANDING_CHANNELS];
-    uint32_t value = (uint32_t)shifted_back[2 * sample] |
-                     ((uint32_t)shifted_back[2 * sample + 1] << 8);
     uint32_t above = sample > offset ? sample - offset : 0;
     uint8_t code = shifted_codes[sample];
+    uint32_t value = decode[code] + offset;
     CHECK(code == spec_code(above));
-    CHECK(value == decode[code] + offset);
     if(sample < offset) continue;
     uint32_t step = highest[code] - lowest[code] + 1;
     uint32_t error = value > sample ? value - sample : sample - value;
     CHECK(2 * error <= step);
   }
-  /* the top: 16383 above the offset clamps to the top code; the decode
-   * stays within 16 bits */
-  const uint16_t high_offsets[FT_COMPANDING_CHANNELS] = {65000, 0, 0};
-  const uint8_t top_code[1] = {255};
-  uint8_t top_back[2];
-  ft_decode_sqrt1(top_code, 1, high_offsets, top_back);
-  CHECK(top_back[0] == 0xff && top_back[1] == 0xff);
   return TEST_DONE();
 }

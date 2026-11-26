@@ -43,8 +43,7 @@ typedef struct sc_holder_code_filter {
 } sc_holder_code_filter;
 
 /* Sets filter up in front of downstream (kept, not copied: it must
- * outlive the scan). Every sink downstream has is passed on; its report
- * and calibration_report get downstream's report_context. */
+ * outlive the scan). Every sink downstream has is passed on. */
 void sc_start_holder_code_filter(sc_holder_code_filter* filter,
                                  const sc_scan_sinks* downstream, double ppi);
 

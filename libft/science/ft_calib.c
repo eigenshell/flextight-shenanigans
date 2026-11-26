@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "ft_geom.h"
+#include "ft_noise_model.h"
 
 /* each kind of calibration needs at least this many lines */
 #define MIN_REFERENCE_LINES 10
@@ -16,41 +17,6 @@
 /* the Faul Pixs dump: CCD pixel 100 with value 0 starts a channel,
  * value +999 marks a faulty pixel */
 #define CHANNEL_MARKER_PIXEL 100
-
-/* What a calibration line shows, by its mean level. */
-typedef enum line_level { LINE_DARK, LINE_WHITE, LINE_NEITHER } line_level;
-
-/* Classify every line as dark, white or neither: within
- * FT_CALIBRATION_BAND of the range from the darkest or brightest line
- * mean. Returns false when memory runs out. */
-static bool classify_lines(const uint16_t* calibration, uint32_t lines,
-                           size_t values_per_line, uint8_t* levels) {
-  double* line_means = malloc(lines * sizeof *line_means);
-  if(line_means == NULL) return false;
-  for(size_t line = 0; line < lines; line++) {
-    double sum = 0;
-    for(size_t index = 0; index < values_per_line; index++) {
-      sum += calibration[line * values_per_line + index];
-    }
-    line_means[line] = sum / values_per_line;
-  }
-
-  double darkest = line_means[0];
-  double brightest = line_means[0];
-  for(size_t line = 1; line < lines; line++) {
-    if(line_means[line] < darkest) darkest = line_means[line];
-    if(line_means[line] > brightest) brightest = line_means[line];
-  }
-  double band = FT_CALIBRATION_BAND * (brightest - darkest);
-  for(size_t line = 0; line < lines; line++) {
-    levels[line] = LINE_NEITHER;
-    if(line_means[line] > brightest - band) levels[line] = LINE_WHITE;
-    /* checked last: a line that is both (no range at all) counts dark */
-    if(line_means[line] < darkest + band) levels[line] = LINE_DARK;
-  }
-  free(line_means);
-  return true;
-}
 
 int32_t ft_split_calibration(const uint16_t* calibration, uint32_t lines,
                              uint32_t pixels, float* dark, float* white,
@@ -64,28 +30,26 @@ int32_t ft_split_calibration(const uint16_t* calibration, uint32_t lines,
   double* white_sums = calloc(values_per_line, sizeof *white_sums);
   int32_t result = 0;
 
-  if(levels == NULL ||
-     dark_sums == NULL ||
-     white_sums == NULL ||
-     classify_lines(calibration, lines, values_per_line, levels) == false) {
+  if(levels == NULL || dark_sums == NULL || white_sums == NULL) {
     result = ft_fail(error, "calibration: out of memory");
     goto cleanup;
   }
+  ft_classify_calibration_lines(calibration, lines, pixels, levels);
 
   uint32_t dark_count = 0;
   uint32_t white_count = 0;
   for(size_t line = 0; line < lines; line++) {
     double* sums = NULL;
-    switch((line_level)levels[line]) {
-      case LINE_DARK:
+    switch((ft_calibration_line)levels[line]) {
+      case FT_CALIBRATION_DARK:
         sums = dark_sums;
         dark_count++;
         break;
-      case LINE_WHITE:
+      case FT_CALIBRATION_WHITE:
         sums = white_sums;
         white_count++;
         break;
-      case LINE_NEITHER:
+      case FT_CALIBRATION_NEITHER:
         break;
     }
     if(sums == NULL) continue;
@@ -108,60 +72,6 @@ cleanup:
   free(levels);
   free(dark_sums);
   free(white_sums);
-  return result;
-}
-
-int32_t ft_measure_white_variance(const uint16_t* calibration, uint32_t lines,
-                                  uint32_t pixels, double variance[3],
-                                  ft_err* error) {
-  size_t values_per_line = (size_t)pixels * 3;
-  float* dark = malloc(values_per_line * sizeof *dark);
-  float* white = malloc(values_per_line * sizeof *white);
-  double* square_sums = calloc(values_per_line, sizeof *square_sums);
-  /* malloc(0) may return NULL, so ask for at least 1 byte */
-  uint8_t* levels = malloc(lines > 0 ? lines : 1);
-  double channel_sums[3] = {0, 0, 0};
-  int32_t result = -1;
-
-  if(dark == NULL || white == NULL || square_sums == NULL || levels == NULL) {
-    ft_fail(error, "calibration: out of memory");
-    goto cleanup;
-  }
-  if(ft_split_calibration(calibration, lines, pixels, dark, white, error) !=
-     0) {
-    goto cleanup;
-  }
-  if(classify_lines(calibration, lines, values_per_line, levels) == false) {
-    ft_fail(error, "calibration: out of memory");
-    goto cleanup;
-  }
-
-  uint32_t white_count = 0;
-  for(size_t line = 0; line < lines; line++) {
-    if(levels[line] != LINE_WHITE) continue;
-    white_count++;
-    for(size_t index = 0; index < values_per_line; index++) {
-      double difference =
-        calibration[line * values_per_line + index] - white[index];
-      square_sums[index] += difference * difference;
-    }
-  }
-  for(size_t index = 0; index < values_per_line; index++) {
-    double span = white[index] - dark[index];
-    if(span < MIN_SPAN) span = MIN_SPAN;
-    /* index % 3 is the channel: values go red, green, blue */
-    channel_sums[index % 3] += square_sums[index] / white_count / (span * span);
-  }
-  for(uint32_t channel = 0; channel < 3; channel++) {
-    variance[channel] = channel_sums[channel] / pixels;
-  }
-  result = 0;
-
-cleanup:
-  free(dark);
-  free(white);
-  free(square_sums);
-  free(levels);
   return result;
 }
 

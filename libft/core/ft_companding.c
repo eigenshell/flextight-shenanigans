@@ -60,20 +60,6 @@ void ft_encode_sqrt1(const uint8_t* samples, uint32_t sample_count,
   }
 }
 
-void ft_decode_sqrt1(const uint8_t* codes, uint32_t code_count,
-                     const uint16_t offsets[FT_COMPANDING_CHANNELS],
-                     uint8_t* samples) {
-  for(uint32_t index = 0; index < code_count; index++) {
-    uint32_t offset = offsets[index % FT_COMPANDING_CHANNELS];
-    uint32_t value = sqrt1_decode[codes[index]] + offset;
-    /* a 16-bit container: never past its top */
-    uint16_t sample = value > UINT16_MAX ? UINT16_MAX : (uint16_t)value;
-    /* little-endian: the low 8 bits first, then the high 8 */
-    samples[2 * index] = (uint8_t)(sample & 0xff);
-    samples[2 * index + 1] = (uint8_t)(sample >> 8);
-  }
-}
-
 const uint16_t* ft_find_decode_table(const char* encoding) {
   if(encoding == NULL) return NULL;
   if(strcmp(encoding, FT_COMPANDING_SQRT1) == 0) return sqrt1_decode;

@@ -133,7 +133,6 @@ static int32_t measure_frontier(const void* parameters, const ft_recipe* recipe,
       frame->mean_density[channel] = all_sums[channel] / all_count;
     }
   }
-  frame->has_mean = true;
   return 0;
 }
 
@@ -165,7 +164,6 @@ static int32_t measure_frontier_roll(const void* parameters,
     }
     roll->reference_colour[channel] = ft_get_print_median(values, frame_count);
   }
-  roll->has_reference = true;
   return 0;
 }
 

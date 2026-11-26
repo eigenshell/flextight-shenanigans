@@ -48,43 +48,6 @@ void ft_free_image(ft_image* image) {
   image->height = 0;
 }
 
-int32_t ft_crop_image(const ft_image* image, const int32_t box[4],
-                      ft_image* cut, ft_err* error) {
-  int32_t box_x = box[0];
-  int32_t box_y = box[1];
-  int32_t box_width = box[2];
-  int32_t box_height = box[3];
-  /* written so that nothing can overflow: compare against the image's
-   * size minus the box's, never add */
-  int64_t image_width = image->width;
-  int64_t image_height = image->height;
-  bool fits = box_x >= 0 &&
-              box_y >= 0 &&
-              box_width >= 1 &&
-              box_height >= 1 &&
-              box_width <= image_width &&
-              box_height <= image_height &&
-              box_x <= image_width - box_width &&
-              box_y <= image_height - box_height;
-  if(fits == false) {
-    return ft_fail(error, "box %d,%d %dx%d outside the %ux%u image", (int)box_x,
-                   (int)box_y, (int)box_width, (int)box_height,
-                   (unsigned)image->width, (unsigned)image->height);
-  }
-  if(ft_allocate_image(cut, (uint32_t)box_width, (uint32_t)box_height, error) !=
-     0) {
-    return -1;
-  }
-  size_t row_bytes = (size_t)box_width * 3 * sizeof *cut->pixels;
-  for(size_t row = 0; row < (size_t)box_height; row++) {
-    const float* source =
-      image->pixels + (((size_t)box_y + row) * image->width + box_x) * 3;
-    memcpy(cut->pixels + row * box_width * 3, source, row_bytes);
-  }
-  cut->ppi = image->ppi;
-  return 0;
-}
-
 int32_t ft_rotate_image(const ft_image* image, int32_t degrees,
                         ft_image* rotated, ft_err* error) {
   if(degrees != 0 && degrees != 90 && degrees != 180 && degrees != 270) {

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The scanner's single commands (inquiry, poll, win, stop, goto, move,
- * pages, live, grab, getwin), each a thin wrapper around Sancho. The
- * microcode upload lives in microcode.c. */
+/* The scanner's single commands (inquiry, poll, win, stop, scanstop,
+ * goto, move, pages, grab, getwin): most a thin wrapper around Sancho;
+ * scanstop, grab and getwin, which only ft sends, carry their own CDBs.
+ * The microcode upload lives in microcode.c, live poke in live.c. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,9 +13,16 @@
 #include "ft_upload.h"
 #include "io_scsi.h"
 #include "sc_commands.h"
-#include "sc_live.h"
 #include "sc_motion.h"
 #include "sc_run.h"
+
+/* READ(10) of image data; the block length goes in bytes 7-8 */
+static const uint8_t CDB_GRAB[10] = {0x28, 0, 0, 0, 0x28, 0, 0, 0, 0, 0};
+/* GET WINDOW, the length (0x54 = SC_WINDOW_LENGTH) in bytes 6-7 as SET
+ * WINDOW */
+static const uint8_t CDB_GET_WINDOW[10] = {0x25, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
+/* kHwiScanStop */
+static const uint8_t CDB_SCANSTOP[6] = {0xdb, 0, 0, 0, 0, 0};
 
 int cli_cmd_inquiry(void) {
   uint8_t buf[SC_INQUIRY_LENGTH];
@@ -118,10 +126,13 @@ int cli_cmd_stop(void) {
 int cli_cmd_scanstop(void) {
   /* scsiscan rejects a NULL carrier (GLE 87): try no-data flags with a
    * dummy buffer first, then a 2-byte data-in. */
-  int r = sc_scan_stop_no_data();
+  uint8_t dummy[2] = {0, 0};
+  int r =
+    io_send_command(CDB_SCANSTOP, 6, 0x00, dummy, 0, SC_COMMAND_TIMEOUT_MS);
   printf("ScanStop (no data): %s\n", r >= 0 ? "ok" : io_error_text(r));
   if(r < 0) {
-    r = sc_scan_stop_data_in();
+    r = io_send_command(CDB_SCANSTOP, 6, IO_FROM_DEVICE, dummy, 2,
+                        SC_COMMAND_TIMEOUT_MS);
     printf("ScanStop (2-byte in): %s\n", r >= 0 ? "ok" : io_error_text(r));
   }
   return r < 0;
@@ -157,102 +168,6 @@ int cli_read_pages(int verbose) {
   return 0;
 }
 
-/* live poke <hexoff> <hexbytes> [settle_ms]
- * Test H10 (notes/handoff-live-mode-focus-test.md): write a few bytes to
- * scanner memory 4000:<hexoff> while a scan runs, then read them back.
- * Only the live whitelist is allowed (libft ft_build_live_write). Unlike
- * maint, this does not need an idle scanner, but it refuses unless the
- * scan state (INQUIRY byte 0x35) is 36 (scanning) or 8 (idle). The bytes
- * are given in memory order: "11223344" writes 11 at <hexoff>. */
-int cli_cmd_live(int argc, char** argv) {
-  if(argc < 3 || argc > 4 || strcmp(argv[0], "poke") != 0) {
-    fprintf(stderr, "live poke <hexoff> <hexbytes> [settle_ms]\n");
-    return 2;
-  }
-
-  /* the address: hex, inside segment 4000 */
-  char* end_of_number;
-  unsigned long offset = strtoul(argv[1], &end_of_number, 16);
-  if(argv[1][0] == '\0' || *end_of_number != '\0') {
-    fprintf(stderr, "live: offset must be hex, e.g. 8eee\n");
-    return 2;
-  }
-
-  /* the bytes: two hex digits each, at most 4 */
-  uint8_t data[4];
-  uint32_t length = 0;
-  const char* hex_digits = argv[2];
-  while(
-    hex_digits[0] != '\0' && hex_digits[1] != '\0' && length < sizeof data) {
-    unsigned value;
-    if(sscanf(hex_digits, "%2x", &value) != 1) {
-      break;
-    }
-    data[length] = (uint8_t)value;
-    length++;
-    hex_digits += 2;
-  }
-  if(*hex_digits != '\0' || length == 0) {
-    fprintf(stderr, "live: bad hex bytes (1..4 bytes, e.g. 11223344)\n");
-    return 2;
-  }
-
-  /* optional: how long to stay off the bus after the write */
-  uint32_t settle_ms = SC_LIVE_DEFAULT_SETTLE_MS;
-  if(argc == 4) {
-    settle_ms = (uint32_t)strtoul(argv[3], NULL, 10);
-  }
-
-  /* Ask for the scan state now (the INQUIRY from opening is stale). */
-  int32_t scan_state = sc_live_read_scan_state();
-  if(scan_state != SC_LIVE_STATE_SCANNING && scan_state != SC_LIVE_STATE_IDLE) {
-    fprintf(stderr,
-            "live: scan state %d, not 36 (scanning) or 8 (idle); "
-            "refusing\n",
-            (int)scan_state);
-    return 1;
-  }
-  printf("scan state %d\n", (int)scan_state);
-
-  uint8_t read_back[4];
-  int32_t scsi_code = 0;
-  ft_err error;
-  sc_live_result result = sc_live_poke_and_verify(
-    (uint32_t)offset, data, length, read_back, &scsi_code, &error, settle_ms);
-
-  printf("wrote 4000:%04lx:", offset);
-  for(uint32_t i = 0; i < length; i++) {
-    printf(" %02x", data[i]);
-  }
-  printf("  (settle %u ms)\n", (unsigned)settle_ms);
-
-  int exit_code = 1;
-  switch(result) {
-    case SC_LIVE_OK:
-      printf("read back: same bytes: PASS\n");
-      exit_code = 0;
-      break;
-    case SC_LIVE_REFUSED:
-      fprintf(stderr, "%s\n", error.message);
-      exit_code = 2;
-      break;
-    case SC_LIVE_SEND_FAILED:
-      printf("write: %s\n", io_error_text(scsi_code));
-      break;
-    case SC_LIVE_PEEK_FAILED:
-      printf("read back: %s\n", io_error_text(scsi_code));
-      break;
-    case SC_LIVE_MISMATCH:
-      printf("read back:");
-      for(uint32_t i = 0; i < length; i++) {
-        printf(" %02x", read_back[i]);
-      }
-      printf("  MISMATCH: write lost or not run yet\n");
-      break;
-  }
-  return exit_code;
-}
-
 int cli_cmd_grab(long blocks, uint16_t blklen, const char* out) {
   uint8_t* buf;
   FILE* f;
@@ -274,8 +189,14 @@ int cli_cmd_grab(long blocks, uint16_t blklen, const char* out) {
     return 1;
   }
 
+  uint8_t cdb[10];
+  memcpy(cdb, CDB_GRAB, sizeof cdb);
+  /* the 16-bit block length, high byte first */
+  cdb[7] = (uint8_t)(blklen >> 8);
+  cdb[8] = (uint8_t)(blklen & 0xff);
   for(b = 0; b < blocks; b++) {
-    int r = sc_read_block(buf, blklen);
+    int r = io_send_command(cdb, 10, IO_FROM_DEVICE, buf, blklen,
+                            SC_COMMAND_TIMEOUT_MS);
     if(r < 0) {
       printf("grab %ld: %s, stopping\n", b, io_error_text(r));
       bad = 1;
@@ -301,7 +222,9 @@ int cli_cmd_grab(long blocks, uint16_t blklen, const char* out) {
 int cli_cmd_getwin(void) {
   uint8_t buf[SC_WINDOW_LENGTH];
   int r, i;
-  r = sc_get_window(buf);
+  memset(buf, 0, SC_WINDOW_LENGTH);
+  r = io_send_command(CDB_GET_WINDOW, 10, IO_FROM_DEVICE, buf, SC_WINDOW_LENGTH,
+                      SC_COMMAND_TIMEOUT_MS);
   if(r < 0) {
     printf("getwin: %s\n", io_error_text(r));
     return 1;

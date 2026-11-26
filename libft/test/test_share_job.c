@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* ft_share_job: pinned to ft's old share_request, group_todo,
- * focus_dof95 and share_focus_step (values from the pre-split ft
- * code, characterization run, 2026-11-11; the same code and flags, so
- * exact ==). */
+ * focus_dof95 (ft_estimate_depth_of_field95) and share_focus_step (values from
+ * the pre-split ft code, characterization run, 2026-11-11; the same code and
+ * flags, so exact ==). */
 #include <string.h>
 
 #include "ft_focus.h"
@@ -125,13 +125,13 @@ int main(void) {
   const ft_holder* h = ft_find_holder("24x217");
   int i;
 
-  /* ft_get_focus_dof95, ft_get_share_focus_step on the default lens */
-  CHECK(ft_get_focus_dof95(l, 0.5, 1) == 32376365740.75108);
-  CHECK(ft_get_focus_dof95(l, 0.5, 3) == 97129097222.253235);
+  /* the depth of field, ft_get_share_focus_step on the default lens */
+  CHECK(ft_estimate_depth_of_field95(l, 0.5, 1) == 32376365740.75108);
+  CHECK(ft_estimate_depth_of_field95(l, 0.5, 3) == 97129097222.253235);
   CHECK(ft_get_share_focus_step(l, 0.5, 3) == 48564548600);
   CHECK(ft_get_share_focus_step(l, 0.5, 1) == 16188182850);
-  CHECK(ft_get_focus_dof95(l, 1729, 1) == 4335.8762577112539);
-  CHECK(ft_get_focus_dof95(l, 1729 * 3, 3) == 2531.1501458732873);
+  CHECK(ft_estimate_depth_of_field95(l, 1729, 1) == 4335.8762577112539);
+  CHECK(ft_estimate_depth_of_field95(l, 1729 * 3, 3) == 2531.1501458732873);
   CHECK(ft_get_share_focus_step(l, 1729, 1) == 2150);
   CHECK(ft_get_share_focus_step(l, 1729 * 3, 3) == 1250);
 

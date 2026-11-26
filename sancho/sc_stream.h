@@ -16,8 +16,6 @@
  * loop. Reads continue until the wanted number of full lines is kept. */
 
 #define SC_FLOOD_DEPTH 8
-/* --probe: at most this many probe lines */
-#define SC_MAX_PROBES 16
 
 /* Takes one full line (length bytes): 0 kept, anything else an error that
  * ends the flood. */
@@ -30,11 +28,11 @@ typedef int32_t sc_line_sink(void* context, const uint8_t* line,
 typedef void sc_flood_report(void* context, int64_t kept, int64_t total,
                              bool failed, bool is_full_line);
 
-/* Runs one --probe at kept line line, elapsed_ms into the flood; kinds is
- * a string of i (INQUIRY), g (GET WINDOW), p (peek). The read queue is
- * empty while it runs. */
-typedef void sc_probe_function(int64_t line, const char* kinds,
-                               uint32_t elapsed_ms);
+/* The caller's hook in a flood (ft's --probe and --stall): runs at kept
+ * line line on an empty read queue, elapsed_ms into the flood, and
+ * returns the next kept line it wants to run at (after line), or -1 for
+ * none. The flood calls it first at line 0, before its first read. */
+typedef int64_t sc_flood_hook(int64_t line, uint32_t elapsed_ms);
 
 /* How one flood runs. */
 typedef struct sc_flood {
@@ -45,13 +43,12 @@ typedef struct sc_flood {
   sc_flood_report* report;
   /* handed to report */
   void* report_context;
-  /* runs the --probe hooks; NULL: none */
-  sc_probe_function* probe;
-  /* the --probe / --stall hooks apply (the image flood only) */
-  bool hooks_on;
+  /* NULL: none */
+  sc_flood_hook* hook;
   /* set (Ctrl+C): stop reading, the flood fails */
   volatile int* abort;
-  /* what the flood says (interrupts, stalls, its summary); NULL: silent */
+  /* what the flood says (interrupts, failed reads, its summary); NULL:
+   * silent */
   sc_message_function* message;
 } sc_flood;
 
@@ -60,12 +57,5 @@ typedef struct sc_flood {
  * it failed); 0 when the read queue did not open. */
 int64_t sc_read_flood(int64_t total, uint16_t block_length,
                       const sc_flood* flood);
-
-/* --probe L[:igp][,L...]: adds the probe lines (kinds default "i").
- * 0, or -1 on bad text or more than SC_MAX_PROBES. */
-int32_t sc_parse_probes(const char* text);
-
-/* --stall L:ms: stop reading for stall_ms at image line line (-1: none). */
-void sc_set_stall(int64_t line, uint32_t stall_ms);
 
 #endif

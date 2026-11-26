@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* outputs.h. A preview, share or focus scan writes no file: its records
- * go into the data ring (sc_data.h, the wire), one scan at a time, so
- * the state is static and the executor's alone. */
+/* outputs.h. A preview or share scan writes no file: its records go
+ * into the data ring (sc_data.h, the wire), one scan at a time, so the
+ * state is static and the executor's alone. */
 #include "outputs.h"
 
 #include <errno.h>
@@ -17,7 +17,6 @@
 #include "ft_endian.h"
 #include "ft_preview.h"
 #include "ft_progress.h"
-#include "http.h"
 #include "sc_window.h"
 #include "strip_holder.h"
 #include "task.h"
@@ -211,14 +210,8 @@ static int32_t take_calibration_line(void* context, const uint8_t* line,
   return push(stream, SC_DATA_CAL, line, length) != 0 ? 1 : 0;
 }
 
-/* the calibration's end and ft's start_detail without a detailed pass:
- * nothing to do */
+/* the calibration's end: nothing to do */
 static void end_nothing(void* context) { (void)context; }
-
-static int32_t start_nothing(void* context) {
-  (void)context;
-  return 0;
-}
 
 static int32_t begin_image(void* context, int64_t lines,
                            uint16_t block_length) {
@@ -298,7 +291,7 @@ static const char* preset_name(const sc_task* task) {
   return task->kind == SC_TASK_PREVIEW ? "preview" : "crop";
 }
 
-/* A preview, share or focus scan: its records into the ring, which
+/* A preview or share scan: its records into the ring, which
  * becomes task id's (waiting for the page to take an earlier task's
  * records). 0, or -1 (aborted meanwhile). */
 static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
@@ -323,7 +316,6 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
   sinks->calibration_begin = begin_calibration;
   sinks->calibration_line = take_calibration_line;
   sinks->calibration_end = end_nothing;
-  sinks->calibration_done = start_nothing;
   sinks->image_begin = begin_image;
   sinks->image_line = take_image_line;
   sinks->image_end = end_image;
@@ -381,20 +373,6 @@ static void discard_output(void* context, uint32_t id, const sc_task* task) {
   sc_data_fail(&g_data, id, "stopped");
 }
 
-static void write_resume(void* context, const char* strip, const char* text,
-                         size_t length) {
-  (void)context;
-  char path[OUTPUTS_PATH_MAX];
-  int written =
-    snprintf(path, sizeof path, "%s/%s/strip.resume", g_config.strips, strip);
-  /* safe: written is not negative (checked first) */
-  if(written < 0 ||
-     (size_t)written >= sizeof path ||
-     task_append_file(path, text, length) != 0) {
-    fprintf(stderr, "ftwebd: cannot write %s\n", path);
-  }
-}
-
 static void report_progress(void* context, uint32_t id,
                             const ft_progress* event) {
   (void)context;
@@ -410,7 +388,6 @@ sc_queue_outputs outputs_for_queue(void) {
   outputs.open = open_output;
   outputs.close = close_output;
   outputs.discard = discard_output;
-  outputs.write_resume = write_resume;
   outputs.progress = report_progress;
   return outputs;
 }
@@ -438,7 +415,7 @@ int32_t outputs_load_ledger(sc_ledger* ledger, uint32_t* kept) {
   struct stat status;
   /* none yet: an empty ledger; anything else must be read */
   if(stat(g_config.ledger, &status) != 0 && errno == ENOENT) return 0;
-  FILE* file = http_fopen_read(g_config.ledger);
+  FILE* file = fopen(g_config.ledger, "rb");
   if(file == NULL) return refuse_ledger(strerror(errno));
   /* the ledger at its longest, and one byte to see a longer file */
   size_t capacity = SC_LEDGER_LINES * SC_LEDGER_LINE_MAX + 1;

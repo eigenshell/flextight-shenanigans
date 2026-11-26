@@ -19,7 +19,6 @@
 #include "ft_dng_stream.h"
 #include "ft_flatfield.h"
 #include "ft_geom.h"
-#include "ft_zip.h"
 #include "test/ftest.h"
 
 /* a header chunk that does not divide anything evenly */
@@ -47,6 +46,8 @@
 /* FNV-1a 64's offset basis and prime */
 #define FNV1A64_OFFSET 0xcbf29ce484222325ull
 #define FNV1A64_PRIME 0x100000001b3ull
+/* the polynomial of CRC-32 (as zlib's), bit-reversed */
+#define CRC32_POLYNOMIAL 0xEDB88320u
 
 static uint8_t g_core[FT_FLATFIELD_CORE_BYTES_MAX] __attribute__((aligned(4)));
 static uint8_t g_ring[FT_FLATFIELD_RING_BYTES_MAX] __attribute__((aligned(4)));
@@ -73,6 +74,19 @@ static uint16_t image_value(uint32_t line, uint32_t index, uint32_t bin) {
 static void put_value(uint8_t* bytes, uint16_t value) {
   bytes[0] = (uint8_t)(value & 0xff);
   bytes[1] = (uint8_t)(value >> 8);
+}
+
+/* CRC-32 over length bytes, kept inverted while it runs; one step per
+ * bit: shift right, XOR the polynomial in when the bit out was 1 */
+static uint32_t compute_crc32(const uint8_t* bytes, size_t length) {
+  uint32_t value = 0xFFFFFFFFu;
+  for(size_t i = 0; i < length; i++) {
+    value ^= bytes[i];
+    for(uint32_t bit = 0; bit < 8; bit++) {
+      value = (value & 1) == 1 ? CRC32_POLYNOMIAL ^ (value >> 1) : value >> 1;
+    }
+  }
+  return value ^ 0xFFFFFFFFu;
 }
 
 /* FNV-1a 64 over length bytes */
@@ -125,11 +139,11 @@ static void check_set(uint32_t bin, uint32_t lines, uint64_t want_length,
                              DATE_TIME, FT_DNG_STREAM_SCAN_ORIENTATION};
   ft_dng_stream dng;
   CHECK(ft_dng_stream_init(&dng, &info, &error) == 0);
-  uint64_t total = ft_dng_stream_total_length(&dng);
+  uint32_t header = ft_dng_stream_header_length(&dng);
+  uint64_t total = header + (uint64_t)dng.row_bytes * dng.height;
   CHECK(total == want_length);
   uint8_t* got = malloc(total);
   CHECK(got != NULL);
-  uint32_t header = ft_dng_stream_header_length(&dng);
   for(uint32_t at = 0; at < header; at += HEADER_CHUNK) {
     uint32_t n = header - at < HEADER_CHUNK ? header - at : HEADER_CHUNK;
     ft_dng_stream_read_header(&dng, at, got + at, n);
@@ -148,7 +162,7 @@ static void check_set(uint32_t bin, uint32_t lines, uint64_t want_length,
   }
   CHECK(at == total);
   /* safe: the file is a few KB */
-  uint32_t crc32 = ft_compute_crc32(0, got, (size_t)total);
+  uint32_t crc32 = compute_crc32(got, (size_t)total);
   uint64_t fnv1a64 = compute_fnv1a64(got, (size_t)total);
   CHECK(crc32 == want_crc32);
   CHECK(fnv1a64 == want_fnv1a64);

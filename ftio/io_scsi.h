@@ -5,8 +5,6 @@
  * and open the scanner, send one command, the flood's read queue, the
  * bus reset, and the clock that Sancho's waits and timeouts run on.
  *
- *   io_scsi_win.c    Windows: the scsiscan.sys 44-byte SRB + ioctl
- *                    0x190012 that FlexColor uses, overlapped (build.bat)
  *   io_scsi_posix.c  Linux: SG_IO on /dev/sgN (Makefile)
  *   test/ftio_fake.c a scripted scanner for the tests (ft_fake)
  *
@@ -23,15 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-typedef HANDLE io_scanner_handle;
-#define IO_NO_SCANNER INVALID_HANDLE_VALUE
-#else
 typedef int io_scanner_handle;
 #define IO_NO_SCANNER (-1)
-#endif
 
 /* host -> device */
 #define IO_TO_DEVICE 0x80
@@ -40,14 +31,14 @@ typedef int io_scanner_handle;
 
 /* How a command failed (io_send_command); io_error_text says more. */
 typedef enum io_result {
-  /* the OS refused it (Linux: SG_IO, Windows: DeviceIoControl) */
+  /* the OS refused it (SG_IO) */
   IO_REJECTED = -1,
   /* no answer in time */
   IO_TIMED_OUT = -2,
   /* it completed with an error (CHECK CONDITION, a host or driver
    * failure) */
   IO_COMPLETED_WITH_ERROR = -3,
-  /* the callers' own: a reply shorter than it must be (POSIX only) */
+  /* the callers' own: a reply shorter than it must be */
   IO_SHORT_REPLY = -4
 } io_result;
 
@@ -68,8 +59,8 @@ uint32_t io_candidate_count(void);
 
 /* Opens candidate number index for the commands below. IO_NO_SCANNER
  * when it is absent, not the scanner's kind, or busy; a busy or
- * forbidden one, or one that is not what it should be, is told to say
- * (POSIX). */
+ * forbidden one, or one that is not what it should be, is told to
+ * say. */
 io_scanner_handle io_open_candidate(uint32_t index, io_text_function* say,
                                     void* context);
 void io_close_scanner(io_scanner_handle device);

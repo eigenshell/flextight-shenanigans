@@ -108,7 +108,11 @@ int main(void) {
                           inv[3 * k + 2] * t[2]);
       }
       ft_apply_output(&o, in, enc, 1);
-      ft_quantise_output16(enc, px, 1);
+      /* to 16 bits, rounded, for lcms */
+      for(k = 0; k < 3; k++)
+        px[k] = (unsigned short)(enc[k] <= 0   ? 0
+                                 : enc[k] >= 1 ? 65535
+                                               : enc[k] * 65535.0f + 0.5f);
       cmsDoTransform(tr, px, &got, 1);
       for(k = 0; k < 3; k++)
         xyz[k] = o.to_xyz[3 * k] * t[0] +

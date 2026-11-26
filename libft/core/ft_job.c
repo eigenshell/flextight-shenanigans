@@ -4,7 +4,6 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
-#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,12 +14,6 @@
 #include "ft_plan.h"
 #include "ft_text.h"
 
-/* the words in the file, in the order of their enums */
-static const char* const FRAME_TYPE_WORDS[] = {"full", "half", "panorama",
-                                               "partial", "user"};
-static const char* const DETAIL_WORDS[] = {"none", "neg", "pos"};
-static const char* const DETAIL_FORMAT_WORDS[] = {"dng", "tiff"};
-static const char* const BW_WORDS[] = {"off", "mono", "rgb"};
 #define WORD_COUNT(words) (sizeof words / sizeof words[0])
 
 /* the longest line the parser reads */
@@ -46,19 +39,13 @@ typedef enum strip_key {
   STRIP_FOCUS,
   STRIP_FOCUS_OFFSET,
   STRIP_FILM_BASE,
-  STRIP_DETAIL,
-  STRIP_DETAIL_FORMAT,
-  STRIP_DETAIL_BW,
-  STRIP_KEEP_RAW,
-  STRIP_RING_MEGABYTES,
   STRIP_SHARE,
   STRIP_HALF_FRAMES,
   STRIP_NEXT_FRAME
 } strip_key;
-static const char* const STRIP_KEYS[] = {
-  "holder", "film",        "focus",     "focus_offset", "film_base",
-  "detail", "detail_fmt",  "detail_bw", "keep_raw",     "ring_mb",
-  "share",  "hf_half_res", "next_frame"};
+static const char* const STRIP_KEYS[] = {"holder",       "film",      "focus",
+                                         "focus_offset", "film_base", "share",
+                                         "hf_half_res",  "next_frame"};
 
 /* The keys of a [frame N] section, in the order of FRAME_KEYS. */
 typedef enum frame_key {
@@ -73,7 +60,6 @@ typedef enum frame_key {
   FRAME_FOCUS_OFFSET,
   FRAME_DONE,
   FRAME_BIN,
-  FRAME_PASS,
   FRAME_GROUP,
   FRAME_SHARE_PIXELS,
   FRAME_PEEK
@@ -81,7 +67,7 @@ typedef enum frame_key {
 static const char* const FRAME_KEYS[] = {
   "type",      "include",    "ppi",        "window",       "tilt",
   "sprockets", "straighten", "confidence", "focus_offset", "done",
-  "bin",       "pass",       "group",      "share_px",     "peek"};
+  "bin",       "group",      "share_px",   "peek"};
 
 static const char* yes_or_no(bool value) { return value ? "yes" : "no"; }
 
@@ -95,139 +81,94 @@ double ft_get_frame_share_pixels(const ft_job* job, const ft_job_frame* frame) {
   return job->share_pixels;
 }
 
-uint32_t ft_count_pass_frames_to_do(const ft_job* job, int32_t pass) {
-  uint32_t count = 0;
-  for(uint32_t index = 0; index < job->frame_count; index++) {
-    const ft_job_frame* frame = &job->frames[index];
-    if(frame->is_included && frame->is_done == false && frame->pass == pass) {
-      count++;
-    }
-  }
-  return count;
-}
-
-/* Text going into a caller's buffer. length counts every byte asked
- * for; the buffer keeps what fits and stays NUL-terminated. */
-typedef struct text_buffer {
-  /* the caller's buffer; may be NULL when capacity is 0 */
-  char* text;
-  /* bytes available in text */
-  size_t capacity;
-  /* bytes the whole text needs so far */
-  size_t length;
-} text_buffer;
-
-/* printf onto the end of the buffer */
-#ifdef __GNUC__
-__attribute__((format(printf, 2, 3)))
-#endif
-static void append(text_buffer* buffer, const char* format, ...) {
-  bool has_room = buffer->length < buffer->capacity;
-  char* end = has_room ? buffer->text + buffer->length : NULL;
-  size_t room = has_room ? buffer->capacity - buffer->length : 0;
-  va_list values;
-  va_start(values, format);
-  int written = vsnprintf(end, room, format, values);
-  va_end(values);
-  /* safe: only added when not negative */
-  if(written > 0) buffer->length += (size_t)written;
-}
-
 /* A comment listing the frame's bin options:
  * "# bin options at P ppi: b: time, light | ..." */
-static void append_bin_options(text_buffer* out, const ft_job_frame* frame) {
+static void append_bin_options(ft_text_buffer* out, const ft_job_frame* frame) {
   uint32_t bins[6];
   uint32_t bin_count = ft_find_bins_for_ppi(frame->ppi, bins);
   if(bin_count < 2) return;
-  append(out, "# bin options at %g ppi (time, light):", frame->ppi);
+  ft_append_format(out, "# bin options at %g ppi (time, light):", frame->ppi);
   for(uint32_t index = 0; index < bin_count; index++) {
     double light =
       ft_estimate_relative_light(&ft_lens_default, frame->ppi * bins[index]);
     double seconds =
       ft_estimate_scan_seconds(frame->ppi, bins[index], frame->length_mm);
-    append(out, "%s %u: %.0f s %.1fx", index > 0 ? " |" : "",
-           (unsigned)bins[index], seconds, light);
+    ft_append_format(out, "%s %u: %.0f s %.1fx", index > 0 ? " |" : "",
+                     (unsigned)bins[index], seconds, light);
   }
-  append(out, "\n");
+  ft_append_format(out, "\n");
 }
 
-/* every enum inside its word list; the casts to unsigned also catch
- * values below 0 */
+/* every frame type inside its word list; the cast to unsigned also
+ * catches values below 0 */
 static bool is_job_in_range(const ft_job* job) {
   for(uint32_t index = 0; index < job->frame_count; index++) {
-    if((unsigned)job->frames[index].type >= WORD_COUNT(FRAME_TYPE_WORDS)) {
+    if((unsigned)job->frames[index].type >= FT_FRAME_TYPE_COUNT) {
       return false;
     }
   }
-  return (unsigned)job->detail < WORD_COUNT(DETAIL_WORDS) &&
-         (unsigned)job->detail_format < WORD_COUNT(DETAIL_FORMAT_WORDS) &&
-         (unsigned)job->detail_bw < WORD_COUNT(BW_WORDS);
+  return true;
 }
 
-static void append_frame(text_buffer* out, const ft_job* job,
+static void append_frame(ft_text_buffer* out, const ft_job* job,
                          const ft_job_frame* frame) {
-  append(out,
-         "\n[frame %u]\ntype = %s\ninclude = %s\nppi = %g\n"
-         "bin = %d   # 0 = fastest; smaller = more light, slower\n",
-         (unsigned)frame->index, FRAME_TYPE_WORDS[frame->type],
-         yes_or_no(frame->is_included), frame->ppi, (int)frame->bin);
+  ft_append_format(out,
+                   "\n[frame %u]\ntype = %s\ninclude = %s\nppi = %g\n"
+                   "bin = %d   # 0 = fastest; smaller = more light, slower\n",
+                   (unsigned)frame->index, ft_frame_type_words[frame->type],
+                   yes_or_no(frame->is_included), frame->ppi, (int)frame->bin);
   append_bin_options(out, frame);
-  append(out,
-         "window = %.3f %.3f %.3f %.3f   # y0 x0 length width, mm\n"
-         "tilt = %.2f\nsprockets = %s\nstraighten = %s\n"
-         "confidence = %s\nfocus_offset = %" PRId64 "\ndone = %s\n",
-         frame->along_start_mm, frame->across_start_mm, frame->length_mm,
-         frame->width_mm, frame->tilt_degrees, yes_or_no(frame->has_sprockets),
-         yes_or_no(frame->should_straighten),
-         frame->is_confidence_low ? "low" : "high", frame->focus_offset_steps,
-         yes_or_no(frame->is_done));
-  if(job->detail != FT_DETAIL_NONE) {
-    append(out, "pass = %d\n", (int)frame->pass);
-  }
+  ft_append_format(out,
+                   "window = %.3f %.3f %.3f %.3f   # y0 x0 length width, mm\n"
+                   "tilt = %.2f\nsprockets = %s\nstraighten = %s\n"
+                   "confidence = %s\nfocus_offset = %" PRId64 "\ndone = %s\n",
+                   frame->along_start_mm, frame->across_start_mm,
+                   frame->length_mm, frame->width_mm, frame->tilt_degrees,
+                   yes_or_no(frame->has_sprockets),
+                   yes_or_no(frame->should_straighten),
+                   frame->is_confidence_low ? "low" : "high",
+                   frame->focus_offset_steps, yes_or_no(frame->is_done));
   if(job->share_pixels > 0) {
-    append(out, "group = %d   # window: frames of one group scan together\n",
-           (int)frame->group);
+    ft_append_format(
+      out, "group = %d   # window: frames of one group scan together\n",
+      (int)frame->group);
   }
   if(frame->share_pixels > 0) {
-    append(out, "share_px = %g   # this frame's target, px on its long side\n",
-           frame->share_pixels);
+    ft_append_format(
+      out, "share_px = %g   # this frame's target, px on its long side\n",
+      frame->share_pixels);
   }
   if(frame->is_peek) {
-    append(out, "peek = yes   # a focus peek before its window\n");
+    ft_append_format(out, "peek = yes   # a focus peek before its window\n");
   }
 }
 
 size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity) {
-  text_buffer buffer = {.text = text, .capacity = text_capacity, .length = 0};
-  text_buffer* out = &buffer;
+  ft_text_buffer buffer = {
+    .text = text, .capacity = text_capacity, .length = 0};
+  ft_text_buffer* out = &buffer;
   if(text_capacity > 0) text[0] = '\0';
   if(is_job_in_range(job) == false) return FT_JOB_BAD;
 
-  append(out,
-         "[strip]\nholder = %s\nfilm = %s\nfocus = %s\n"
-         "focus_offset = %" PRId64 "\n",
-         job->holder, job->film == FT_FILM_SLIDE ? "slide" : "negative",
-         job->focus_mode == FT_FOCUS_PER_FRAME ? "per-frame" : "shifted",
-         job->focus_offset_steps);
+  ft_append_format(
+    out,
+    "[strip]\nholder = %s\nfilm = %s\nfocus = %s\n"
+    "focus_offset = %" PRId64 "\n",
+    job->holder, job->film == FT_FILM_SLIDE ? "slide" : "negative",
+    job->focus_mode == FT_FOCUS_PER_FRAME ? "per-frame" : "shifted",
+    job->focus_offset_steps);
   if(job->has_film_base) {
-    append(out, "film_base = %.4f %.4f %.4f   # D r g b: unexposed film\n",
-           job->film_base_density[0], job->film_base_density[1],
-           job->film_base_density[2]);
-  }
-  if(job->detail != FT_DETAIL_NONE) {
-    append(out,
-           "detail = %s   # neg: digital negative, pos: archive "
-           "positive\ndetail_fmt = %s\ndetail_bw = %s\n"
-           "keep_raw = %s\nring_mb = %d\n",
-           DETAIL_WORDS[job->detail], DETAIL_FORMAT_WORDS[job->detail_format],
-           BW_WORDS[job->detail_bw], yes_or_no(job->keep_raw),
-           (int)job->ring_megabytes);
+    ft_append_format(out,
+                     "film_base = %.4f %.4f %.4f   # D r g b: unexposed film\n",
+                     job->film_base_density[0], job->film_base_density[1],
+                     job->film_base_density[2]);
   }
   if(job->share_pixels > 0) {
-    append(out,
-           "share = %g   # scan to share: px on each frame's long "
-           "side\nhf_half_res = %s\n",
-           job->share_pixels, yes_or_no(job->half_frames_at_full_frame_ppi));
+    ft_append_format(out,
+                     "share = %g   # scan to share: px on each frame's long "
+                     "side\nhf_half_res = %s\n",
+                     job->share_pixels,
+                     yes_or_no(job->half_frames_at_full_frame_ppi));
   }
   {
     /* written only when it says something: a next_frame of highest + 1 is
@@ -239,7 +180,7 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity) {
       if(job->frames[index].index > highest) highest = job->frames[index].index;
     }
     if(job->next_frame > highest + 1) {
-      append(out, "next_frame = %u\n", (unsigned)job->next_frame);
+      ft_append_format(out, "next_frame = %u\n", (unsigned)job->next_frame);
     }
   }
   for(uint32_t index = 0; index < job->frame_count; index++) {
@@ -311,22 +252,13 @@ static bool is_share_in_range(double share_pixels) {
 
 /* Read one [strip] value. Returns true when it was well formed. */
 static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
-  uint32_t word;
   switch(key) {
     case STRIP_HOLDER:
       if(value[0] == '\0' || strlen(value) >= sizeof job->holder) return false;
       strcpy(job->holder, value);
       return true;
     case STRIP_FILM:
-      if(strcmp(value, "negative") == 0) {
-        job->film = FT_FILM_NEGATIVE;
-        return true;
-      }
-      if(strcmp(value, "slide") == 0) {
-        job->film = FT_FILM_SLIDE;
-        return true;
-      }
-      return false;
+      return ft_parse_film(value, &job->film);
     case STRIP_FOCUS:
       if(strcmp(value, "shifted") == 0) {
         job->focus_mode = FT_FOCUS_SHIFTED;
@@ -352,32 +284,6 @@ static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
       job->has_film_base = is_valid;
       return is_valid;
     }
-    case STRIP_DETAIL:
-      /* "none" is not written in a file: detail starts at "neg" */
-      if(parse_word(DETAIL_WORDS + 1, WORD_COUNT(DETAIL_WORDS) - 1, value,
-                    &word) == false) {
-        return false;
-      }
-      job->detail = (ft_detail_output)(word + 1);
-      return true;
-    case STRIP_DETAIL_FORMAT:
-      if(parse_word(DETAIL_FORMAT_WORDS, WORD_COUNT(DETAIL_FORMAT_WORDS), value,
-                    &word) == false) {
-        return false;
-      }
-      job->detail_format = (ft_detail_format)word;
-      return true;
-    case STRIP_DETAIL_BW:
-      if(parse_word(BW_WORDS, WORD_COUNT(BW_WORDS), value, &word) == false) {
-        return false;
-      }
-      job->detail_bw = (ft_detail_bw)word;
-      return true;
-    case STRIP_KEEP_RAW:
-      return parse_yes_no(value, &job->keep_raw);
-    case STRIP_RING_MEGABYTES:
-      return parse_integer_in(value, FT_RING_MEGABYTES_MIN,
-                              FT_RING_MEGABYTES_MAX, &job->ring_megabytes);
     case STRIP_SHARE:
       return ft_parse_number(value, &job->share_pixels) &&
              is_share_in_range(job->share_pixels);
@@ -402,8 +308,8 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
   uint32_t word;
   switch(key) {
     case FRAME_TYPE:
-      if(parse_word(FRAME_TYPE_WORDS, WORD_COUNT(FRAME_TYPE_WORDS), value,
-                    &word) == false) {
+      if(parse_word(ft_frame_type_words, FT_FRAME_TYPE_COUNT, value, &word) ==
+         false) {
         return false;
       }
       frame->type = (ft_frame_type)word;
@@ -445,8 +351,6 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
       return parse_yes_no(value, &frame->is_done);
     case FRAME_BIN:
       return parse_integer_in(value, 0, MAX_BIN, &frame->bin);
-    case FRAME_PASS:
-      return parse_integer_in(value, 0, FT_MAX_FRAMES, &frame->pass);
     case FRAME_GROUP:
       return parse_integer_in(value, 0, FT_MAX_FRAMES, &frame->group);
     case FRAME_SHARE_PIXELS:
@@ -503,7 +407,6 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
   ft_job_frame* frame = NULL;
 
   memset(job, 0, sizeof *job);
-  job->ring_megabytes = FT_RING_MEGABYTES_DEFAULT;
   while(cursor < text_end) {
     const char* newline = memchr(cursor, '\n', (size_t)(text_end - cursor));
     const char* line_end = newline != NULL ? newline : text_end;
@@ -720,26 +623,6 @@ static int32_t check_share_groups(const ft_job* job, ft_err* error) {
   return 0;
 }
 
-/* The detail settings that go together. */
-static int32_t check_detail(const ft_job* job, ft_err* error) {
-  if(job->detail == FT_DETAIL_POSITIVE && job->film != FT_FILM_NEGATIVE) {
-    return ft_fail(error,
-                   "detail = pos (archive positive) is for negative "
-                   "film; slides: detail = neg");
-  }
-  if(job->detail == FT_DETAIL_POSITIVE &&
-     job->detail_format != FT_DETAIL_FORMAT_TIFF) {
-    return ft_fail(error, "detail = pos is always TIFF (detail_fmt = tiff)");
-  }
-  if(job->detail == FT_DETAIL_NEGATIVE && job->detail_bw != FT_BW_OFF) {
-    return ft_fail(error, "detail_bw is for detail = pos only");
-  }
-  if(job->detail == FT_DETAIL_POSITIVE && job->has_film_base == false) {
-    return ft_fail(error, "detail = pos needs film_base (from the preview)");
-  }
-  return 0;
-}
-
 static bool is_window_inside(const ft_job_frame* frame,
                              const ft_holder* holder) {
   return frame->length_mm > 0 &&
@@ -778,24 +661,6 @@ static int32_t check_frame(const ft_job* job, uint32_t frame_index,
     return ft_fail(error, "%s: tilt %g out of range (+-45 degrees)", where,
                    frame->tilt_degrees);
   }
-  if(job->detail != FT_DETAIL_NONE) {
-    if(frame->pass < 1) {
-      return ft_fail(error, "%s: detailed scan without a pass", where);
-    }
-    if(ft_get_frame_bin(frame) != 1) {
-      return ft_fail(error, "%s: detailed scans are bin 1", where);
-    }
-    for(uint32_t index = 0; index < frame_index; index++) {
-      const ft_job_frame* earlier = &job->frames[index];
-      if(earlier->is_included &&
-         earlier->pass == frame->pass &&
-         earlier->ppi != frame->ppi) {
-        return ft_fail(error, "%s: pass %d mixes %g and %g ppi", where,
-                       (int)frame->pass, earlier->ppi, frame->ppi);
-      }
-    }
-  }
-
   int64_t offset_steps = job->focus_mode == FT_FOCUS_PER_FRAME
                            ? frame->focus_offset_steps
                            : job->focus_offset_steps;
@@ -821,7 +686,6 @@ int32_t ft_validate_job(const ft_job* job, const ft_lens* lens, ft_err* error) {
   const ft_holder* holder = ft_find_holder(job->holder);
   if(holder == NULL) return ft_fail(error, "unknown holder '%s'", job->holder);
   if(job->frame_count == 0) return ft_fail(error, "no frames");
-  if(check_detail(job, error) != 0) return -1;
   if(check_share_groups(job, error) != 0) return -1;
   for(uint32_t index = 0; index < job->frame_count; index++) {
     if(job->frames[index].is_included == false) continue;

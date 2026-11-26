@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Smaller codebase (94k -> 71k lines)
+
+- No Windows build any more: ftio's Windows SCSI/host files, the
+  build.bat/mingw scripts, every `_WIN32` branch and CI's windows job.
+- The detailed (multi-pass) scan pipeline is gone: nothing has made its
+  `_passNN.raw` input since ft's job commands went. With it the detail
+  planner, the tiled TIFF writer, libft/host (ring, worker), and the job
+  keys `detail`, `detail_fmt`, `detail_bw`, `keep_raw`, `ring_mb`, `pass`.
+- The lut3d print module, `tools/cube2c.py`, `tools/despeckle.py`
+  (despeckle lives in libft now) and the ZIP writer are gone.
+- ftwebd: strip.resume, the `focus` task kind, POST /api/focusmap/save and
+  HTTP Range requests are gone; the event ring keeps raw text (~1.4 MB
+  instead of ~8 MB). ft's lab commands (maint, live poke, probes, grab,
+  scanstop) live in ft/ now, not in libsancho or libft.
+- The page runs one engine worker instead of two kept in step; the
+  engine lost its unused per-window path (cut, measure, jpeg, display,
+  zip), the in-scan band watch and the `name` call.
+- Tests: Python test helpers in one conftest; Pillow instead of OpenCV.
+
+### ftdev is the engine on files
+
+- `ftdev` is now the page's engine on files (`quixote/engine/ftdev.c`,
+  was `ftweb_cli`; `ftdev.wasm` under WASI): the streamed preview, the
+  share JPEGs and archive DNGs the page makes, the Dmax measurement and
+  the planner's calls. The old develop CLI (`ftdev/`: develop, `cut`,
+  `export`, `stock learn`, `print`, `emulsions`, `plan`, `dmax`) is gone.
+- Gone from libft with it: looks and edits, curve presets, the whole-strip
+  frame detector (the streaming one stays), the file writers (PNG, the
+  writer table, the whole-image DNG and its TIFF IFD, the job file through
+  a stream), the whole-image and optimised-Huffman JPEG encoder (the
+  stream with the standard tables stays), and the share cut and print
+  steps only ftdev ran.
+- The share JPEG no longer rounds its samples to 16 bits first (they
+  matched ftdev's DNG): its pixels may differ by a step here and there.
+- `tools/ftraw.py` and the Python tests of the old CLI are gone.
+
 ### Measured Dmax
 
 - Dmax is measured from the calibration lines every scan reads first:
@@ -16,8 +52,9 @@
   lens's light ratio, capped at the ADC's top) with when and where it
   was measured. It now also uses the scanner's own lens (focus.txt),
   not the built-in curve.
-- `ftdev dmax <scan.raw>... [-o dmax.txt]` measures archived scans and
-  can seed a scanner's dmax.txt.
+- `ftdev --dmax-measure <scan.raw> <taken> [dmax.txt]` measures an
+  archived scan and can seed a scanner's dmax.txt (one scan a call, each
+  call's output the next one's dmax.txt).
 - The share planner ranks bins by relative light (the same order); the
   job's bin-options comment no longer prints a modelled Dmax.
 

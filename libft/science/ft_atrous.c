@@ -27,10 +27,9 @@ static uint32_t reflect(int64_t index, uint32_t count) {
 /* NaN and inf count as 0 */
 static float clean(float value) { return isfinite(value) ? value : 0.f; }
 
-size_t ft_get_atrous_scratch_bytes(uint32_t width, uint32_t band_height) {
-  /* two planes of the band and its halos, and one row */
-  size_t rows = (size_t)band_height + 2 * FT_ATROUS_HALO_ROWS;
-  return ((size_t)2 * rows * width + width) * sizeof(float);
+size_t ft_get_atrous_scratch_bytes(uint32_t width, uint32_t height) {
+  /* two planes and one row */
+  return ((size_t)2 * height * width + width) * sizeof(float);
 }
 
 void ft_smooth_atrous(const float* input, uint32_t width, uint32_t height,
@@ -73,72 +72,40 @@ static float shrink(float detail, float threshold) {
   return 0.f;
 }
 
-void ft_shrink_atrous_band(const float* input, uint32_t width, uint32_t height,
-                           int32_t first_row, int32_t end_row, float* output,
-                           double k, double sigma, const double* weights,
-                           void* scratch) {
-  if(first_row < 0) first_row = 0;
-  if(end_row > (int64_t)height) end_row = (int32_t)height;
-  if(first_row >= end_row) return;
+void ft_shrink_atrous(const float* input, uint32_t width, uint32_t height,
+                      float* output, double k, double sigma, void* scratch) {
+  size_t pixel_count = (size_t)width * height;
   if(width < FT_ATROUS_MIN_SIDE || height < FT_ATROUS_MIN_SIDE) {
-    for(int32_t y = first_row; y < end_row; y++) {
-      for(uint32_t x = 0; x < width; x++) {
-        output[(size_t)y * width + x] = clean(input[(size_t)y * width + x]);
-      }
+    for(size_t index = 0; index < pixel_count; index++) {
+      output[index] = clean(input[index]);
     }
     return;
   }
-  if(weights == NULL) weights = FT_ATROUS_DEFAULT_WEIGHTS;
-  /* the rows the band depends on; mirrored at their ends, which only
-   * matters (and is exact) where they are the image's edges */
-  int32_t region_start =
-    first_row - FT_ATROUS_HALO_ROWS < 0 ? 0 : first_row - FT_ATROUS_HALO_ROWS;
-  int32_t region_end = end_row + FT_ATROUS_HALO_ROWS > (int64_t)height
-                         ? (int32_t)height
-                         : end_row + FT_ATROUS_HALO_ROWS;
-  uint32_t region_rows = (uint32_t)(region_end - region_start);
   /* current is c_j, smoothed receives c_{j+1}; they swap each scale */
   float* current = scratch;
-  float* smoothed = current + (size_t)region_rows * width;
-  float* row = smoothed + (size_t)region_rows * width;
-  for(uint32_t y = 0; y < region_rows; y++) {
-    for(uint32_t x = 0; x < width; x++) {
-      current[(size_t)y * width + x] =
-        clean(input[((size_t)region_start + y) * width + x]);
-    }
+  float* smoothed = current + pixel_count;
+  float* row = smoothed + pixel_count;
+  /* the input is copied first, so output may equal input */
+  for(size_t index = 0; index < pixel_count; index++) {
+    current[index] = clean(input[index]);
   }
-  for(int32_t y = first_row; y < end_row; y++) {
-    memset(output + (size_t)y * width, 0, (size_t)width * sizeof *output);
-  }
+  memset(output, 0, pixel_count * sizeof *output);
   for(uint32_t scale = 0; scale < FT_ATROUS_SCALES; scale++) {
-    float threshold =
-      (float)(k * sigma * FT_ATROUS_NOISE_STD[scale] * weights[scale]);
-    ft_smooth_atrous(current, width, region_rows, scale, smoothed, row);
+    float threshold = (float)(k *
+                              sigma *
+                              FT_ATROUS_NOISE_STD[scale] *
+                              FT_ATROUS_DEFAULT_WEIGHTS[scale]);
+    ft_smooth_atrous(current, width, height, scale, smoothed, row);
     /* the detail w_j = c_j - c_{j+1}, shrunk, added up */
-    for(int32_t y = first_row; y < end_row; y++) {
-      const float* coarse = current + (size_t)(y - region_start) * width;
-      const float* smooth = smoothed + (size_t)(y - region_start) * width;
-      float* target = output + (size_t)y * width;
-      for(uint32_t x = 0; x < width; x++) {
-        target[x] += shrink(coarse[x] - smooth[x], threshold);
-      }
+    for(size_t index = 0; index < pixel_count; index++) {
+      output[index] += shrink(current[index] - smoothed[index], threshold);
     }
     float* swap = current;
     current = smoothed;
     smoothed = swap;
   }
   /* plus the last smooth plane, c_5 */
-  for(int32_t y = first_row; y < end_row; y++) {
-    const float* coarse = current + (size_t)(y - region_start) * width;
-    float* target = output + (size_t)y * width;
-    for(uint32_t x = 0; x < width; x++) target[x] += coarse[x];
+  for(size_t index = 0; index < pixel_count; index++) {
+    output[index] += current[index];
   }
-}
-
-void ft_shrink_atrous(const float* input, uint32_t width, uint32_t height,
-                      float* output, double k, double sigma,
-                      const double* weights, void* scratch) {
-  /* the band copies the whole input first, so output may equal input */
-  ft_shrink_atrous_band(input, width, height, 0, (int32_t)height, output, k,
-                        sigma, weights, scratch);
 }

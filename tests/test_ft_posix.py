@@ -7,15 +7,12 @@ literals (they are FlexColor's, from the traces), not read from ft/main.c."""
 import os
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+from tests.conftest import ROOT, needs_cc
+
 POC = ROOT / "ft"
-needs_cc = pytest.mark.skipif(
-    shutil.which("make") is None or shutil.which("cc") is None,
-    reason="needs make and a C compiler")
 
 INQUIRY = "120000006000"
 POLL = "df0000000200"

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft_encode_jpeg against libjpeg-turbo: with ftdev's settings (defaults,
- * jpeg_set_quality(q, TRUE), optimised Huffman tables, 4:4:4, the
- * integer DCT) both write the same bytes. libjpeg is the oracle here
- * only; libft never links it. */
+/* ft_jpeg's stream against libjpeg-turbo: with the same settings
+ * (defaults, jpeg_set_quality(q, TRUE), the standard Huffman tables, 4:4:4,
+ * the integer DCT) both write the same bytes, with and without EXIF.
+ * libjpeg is the oracle here only; libft never links it. */
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,11 +18,10 @@
 #include "ft_jpeg.h"
 #include "test/ftest.h"
 
-/* the standard tables (optimize_coding off) and an EXIF Orientation
- * (0: none) for the next comparisons: the stream's settings */
-static int ref_standard, ref_orientation;
+/* the EXIF Orientation (0: none) for the next comparisons */
+static int ref_orientation;
 
-/* libjpeg-turbo with the settings the old ft_write_jpeg used */
+/* libjpeg-turbo with the stream's settings */
 static unsigned char* ref_encode(const unsigned char* rgb, int w, int h,
                                  int quality, double ppi,
                                  const unsigned char* icc, size_t icc_n,
@@ -40,7 +39,7 @@ static unsigned char* ref_encode(const unsigned char* rgb, int w, int h,
   c.in_color_space = JCS_RGB;
   jpeg_set_defaults(&c);
   jpeg_set_quality(&c, quality, TRUE);
-  c.optimize_coding = ref_standard ? FALSE : TRUE;
+  c.optimize_coding = FALSE;
   c.comp_info[0].h_samp_factor = c.comp_info[0].v_samp_factor = 1;
   c.comp_info[1].h_samp_factor = c.comp_info[1].v_samp_factor = 1;
   c.comp_info[2].h_samp_factor = c.comp_info[2].v_samp_factor = 1;
@@ -95,14 +94,29 @@ static void fill(unsigned char* rgb, int w, int h, int kind) {
       }
 }
 
+/* the stream's pieces, end to end */
+typedef struct {
+  unsigned char* bytes;
+  size_t n;
+} collected;
+
+static int32_t collect(void* context, const uint8_t* bytes, size_t length) {
+  collected* c = context;
+  c->bytes = realloc(c->bytes, c->n + length);
+  CHECK(c->bytes != NULL);
+  memcpy(c->bytes + c->n, bytes, length);
+  c->n += length;
+  return 0;
+}
+
 static int same(const unsigned char* rgb, int w, int h, int q, double ppi,
                 const unsigned char* icc, size_t icc_n, const char* com) {
   unsigned long rn;
   unsigned char* ref = ref_encode(rgb, w, h, q, ppi, icc, icc_n, com, &rn);
-  unsigned char* mine = NULL;
-  size_t mn = 0;
+  collected mine = {NULL, 0};
+  ft_jpeg_stream* js;
   ft_err e;
-  int ok;
+  int ok, y = 0;
   ft_jpeg_settings set;
   ft_init_jpeg_settings(&set);
   set.quality = q;
@@ -111,28 +125,29 @@ static int same(const unsigned char* rgb, int w, int h, int q, double ppi,
   set.icc_profile_length = icc_n;
   set.comment = com;
   set.orientation = (uint32_t)ref_orientation;
-  set.is_standard_huffman = ref_standard != 0;
-  if(ref_standard == 0 && ref_orientation == 0) {
-    /* the old entry point: the same as the settings' defaults */
-    if(ft_encode_jpeg(rgb, w, h, q, ppi, icc, icc_n, com, &mine, &mn, &e)) {
-      fprintf(stderr, "ft_encode_jpeg: %s\n", e.message);
-      free(ref);
-      return 0;
-    }
-  } else if(ft_encode_jpeg_with(rgb, w, h, &set, &mine, &mn, &e)) {
-    fprintf(stderr, "ft_encode_jpeg: %s\n", e.message);
+  if(ft_begin_jpeg_stream(w, h, &set, collect, &mine, &js, &e)) {
+    fprintf(stderr, "ft_begin_jpeg_stream: %s\n", e.message);
     free(ref);
     return 0;
   }
-  ok = mn == rn && memcmp(mine, ref, rn) == 0;
+  /* rows in chunks of 1..20 */
+  while(y < h) {
+    int k = 1 + rnd(20);
+    if(k > h - y) k = h - y;
+    CHECK(ft_push_jpeg_rows(js, rgb + (size_t)y * w * 3, k, &e) == 0);
+    y += k;
+  }
+  CHECK(ft_end_jpeg_stream(js, &e) == 0);
+  ft_free_jpeg_stream(js);
+  ok = mine.n == rn && memcmp(mine.bytes, ref, rn) == 0;
   if(!ok) {
     size_t i = 0;
-    while(i < mn && i < rn && mine[i] == ref[i]) i++;
+    while(i < mine.n && i < rn && mine.bytes[i] == ref[i]) i++;
     fprintf(stderr, "%dx%d q%d: %zu vs %lu bytes, first diff at %zu\n", w, h, q,
-            mn, rn, i);
+            mine.n, rn, i);
   }
   free(ref);
-  free(mine);
+  free(mine.bytes);
   return ok;
 }
 
@@ -144,33 +159,11 @@ int main(void) {
   size_t icc_n = ft_build_icc_profile(FT_SPACE_SRGB, icc, sizeof icc);
   size_t s, q;
   int kind;
-  ft_err e;
-  unsigned char* out = NULL;
-  size_t on = 0;
 
   CHECK(icc_n > 0);
   rgb = malloc(320 * 200 * 3);
   CHECK(rgb != NULL);
-  for(s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
-    for(kind = 0; kind < 4; kind++) {
-      fill(rgb, SZ[s][0], SZ[s][1], kind);
-      for(q = 0; q < sizeof Q / sizeof Q[0]; q++)
-        CHECK(same(rgb, SZ[s][0], SZ[s][1], Q[q], 0, NULL, 0, NULL));
-    }
-  /* the share's settings: q90, density, ICC, comment */
-  fill(rgb, 320, 200, 0);
-  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 1411.2, icc, icc_n,
-             "emulsion=portra400\ncmyd=0 2 0 -1\n"));
-  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 70000, icc, icc_n, ""));
-  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 0.3, NULL, 0, "x"));
-  /* an ICC profile over one APP2 marker: chunked as libjpeg does */
-  big = malloc(150000);
-  CHECK(big != NULL);
-  for(s = 0; s < 150000; s++) big[s] = (unsigned char)rnd(256);
-  CHECK(same(rgb, 64, 48, 80, 300, big, 150000, NULL));
-
-  /* the stream's settings: standard tables, with and without EXIF */
-  ref_standard = 1;
+  /* every size, kind and quality, with and without EXIF */
   for(s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
     for(kind = 0; kind < 4; kind++) {
       fill(rgb, SZ[s][0], SZ[s][1], kind);
@@ -179,23 +172,23 @@ int main(void) {
         CHECK(same(rgb, SZ[s][0], SZ[s][1], Q[q], 0, NULL, 0, NULL));
       }
     }
+  /* the share's settings: q90, density, ICC, comment, the turn */
   ref_orientation = 5;
   fill(rgb, 320, 200, 0);
   CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 1411.2, icc, icc_n,
-             "emulsion=portra400\n"));
+             "emulsion=portra400\ncmyd=0 2 0 -1\n"));
+  ref_orientation = 0;
+  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 70000, icc, icc_n, ""));
+  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 0.3, NULL, 0, "x"));
+  /* an ICC profile over one APP2 marker: chunked as libjpeg does */
+  big = malloc(150000);
+  CHECK(big != NULL);
+  for(s = 0; s < 150000; s++) big[s] = (unsigned char)rnd(256);
+  CHECK(same(rgb, 64, 48, 80, 300, big, 150000, NULL));
+  ref_orientation = 5;
   CHECK(same(rgb, 64, 48, 80, 300, big, 150000, "x"));
-  /* the optimal tables with EXIF */
-  ref_standard = 0;
-  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 1411.2, icc, icc_n, "y"));
   ref_orientation = 0;
   free(big);
-
-  /* refusals */
-  CHECK(ft_encode_jpeg(rgb, 0, 5, 90, 0, NULL, 0, NULL, &out, &on, &e) == -1);
-  CHECK(strcmp(e.message, "jpeg: bad size 0x5") == 0);
-  CHECK(ft_encode_jpeg(rgb, 5, 5, 101, 0, NULL, 0, NULL, &out, &on, &e) == -1);
-  CHECK(strcmp(e.message, "jpeg: quality 101 (1..100)") == 0);
-  CHECK(out == NULL && on == 0);
   free(rgb);
   return TEST_DONE();
 }

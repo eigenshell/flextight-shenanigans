@@ -5,14 +5,13 @@
 /* A DNG written as its rows come (one-scan-path spec rule 2; moved from
  * Sancho's sc_dng unchanged but for names, the failure type and the
  * Orientation): uncompressed little-endian LinearRaw RGB 16-bit, DNG
- * 1.4, ft_tiff_ifd.c's tag set with Orientation from the caller (5:
- * stored rows are scan lines, shown turned as ftdev's), strips of about
- * 256 KB. Every size is known before the first row, so the header is
- * written first and the rows follow, never patched. The header is a
- * generator: a fixed part of at most FT_DNG_STREAM_FIXED_MAX bytes held
- * here, the StripOffsets and StripByteCounts arrays computed on read (no
- * heap, no buffer of their size). Not ft_dng.c: that one writes and
- * reads a whole image. */
+ * 1.4, with Orientation from the caller (5: stored rows are scan lines,
+ * shown turned), strips of about 256 KB. Every size is known before the
+ * first row, so the header is written first and the rows follow, never
+ * patched. The header is a generator: a fixed part of at most
+ * FT_DNG_STREAM_FIXED_MAX bytes held here, the StripOffsets and
+ * StripByteCounts arrays computed on read (no heap, no buffer of their
+ * size). The samples: ft_dng.h. */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -61,9 +60,6 @@ int32_t ft_dng_stream_init(ft_dng_stream* dng, const ft_dng_stream_info* info,
 
 /* The header's bytes (the first row starts there). */
 uint32_t ft_dng_stream_header_length(const ft_dng_stream* dng);
-
-/* The whole file's bytes. */
-uint64_t ft_dng_stream_total_length(const ft_dng_stream* dng);
 
 /* Header bytes [offset, offset + length) into out (within the header). */
 void ft_dng_stream_read_header(const ft_dng_stream* dng, uint64_t offset,

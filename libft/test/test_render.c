@@ -2,8 +2,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ft_out.h"
 #include "ft_render.h"
+#include "ft_stats.h"
 #include "test/ftest.h"
 
 static ft_render cr; /* ~380 KB: static, not on the stack */
@@ -110,9 +110,6 @@ int main(void) {
   q.exposure = (float)NAN;
   CHECK(ft_validate_recipe(&q, &e) == -1);
   q = r;
-  q.channels[1].point_count = 1;
-  CHECK(ft_validate_recipe(&q, &e) == -1 && strstr(e.message, "green curve"));
-  q = r;
   q.mode = (ft_render_mode)7;
   CHECK(ft_validate_recipe(&q, &e) == -1);
   CHECK(ft_compile_render(&q, &cr, &e) == -1); /* compile validates */
@@ -138,14 +135,11 @@ int main(void) {
     s[1].tint[0] = 50;
     s[1].tint[1] = -50;
     s[1].tint[2] = 30;
-    CHECK(ft_find_curve_preset("strong", &s[1].master) == 0);
-    CHECK(ft_parse_curve("0,0 0.5,0.4 1,1", &s[1].channels[2], &e) == 0);
     s[2] = s[0];
     s[2].range_density[0] = s[2].range_density[1] = s[2].range_density[2] =
-      0.3f;
+      0.35f;
     s[2].grade = 5;
     s[2].paper_black = 4;
-    CHECK(ft_find_curve_preset("fade", &s[2].master) == 0);
     ft_init_recipe(&s[3], FT_RENDER_SLIDE);
     s[3].base_density[0] = 3.2f;
     s[3].base_density[1] = 3.0f;
@@ -153,12 +147,11 @@ int main(void) {
     s[3].exposure = 1;
     s[3].tint[2] = -20;
     s[4] = s[3];
-    CHECK(ft_find_curve_preset("soft", &s[4].master) == 0);
+    s[4].tint[0] = 25;
     ft_init_recipe(&s[5], FT_RENDER_BW);
     s[5].base_density[0] = s[5].base_density[1] = s[5].base_density[2] = 0.2f;
     s[5].range_density[1] = 1.2f;
     s[5].grade = 2.5f;
-    CHECK(ft_find_curve_preset("medium", &s[5].master) == 0);
     for(i = 0; i < 6; i++) CHECK_NEAR(lut_error(&s[i], 100000), 0, 2.0 / 65535);
   }
 
@@ -271,34 +264,5 @@ int main(void) {
     for(i = 0; i < 9; i++) CHECK(bad[i] == o[i]);
   }
 
-  /* whole image: in place, now linear Rec.2020 */
-  {
-    ft_image im;
-    ft_init_image(&im);
-    CHECK(ft_allocate_image(&im, 4, 2, &e) == 0);
-    for(i = 0; i < 24; i++) im.pixels[i] = 0.1f;
-    ft_render_image(&cr, &im);
-    CHECK_NEAR(im.xyz_to_rgb[0], 1.7166511880, 1e-9);
-    CHECK(im.pixels[0] > 0 && im.pixels[0] < 1);
-
-    /* the positive writer: grey 0.18 (Rec.2020) -> sRGB 0.4614 */
-    {
-      const ft_writer* w = ft_find_writer("positive");
-      unsigned char b[64];
-      const char* path = "test/positive_out.png";
-      FILE* f;
-      CHECK(w != NULL && strcmp(w->extension, "_positive.png") == 0);
-      for(i = 0; i < 24; i++) im.pixels[i] = 0.18f;
-      CHECK(w->write(path, &im, &e) == 0);
-      f = fopen(path, "rb");
-      CHECK(f != NULL && fread(b, 1, sizeof b, f) == sizeof b);
-      fclose(f);
-      remove(path);
-      CHECK(b[24] == 16); /* 16-bit */
-      CHECK_NEAR(b[49] << 8 | b[50], ft_encode_srgb(0.18) * 65535, 1.5);
-      CHECK((b[49] << 8 | b[50]) == (b[51] << 8 | b[52])); /* grey */
-    }
-    ft_free_image(&im);
-  }
   return TEST_DONE();
 }

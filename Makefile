@@ -17,7 +17,6 @@ all:
 	$(MAKE) -C libft
 	$(MAKE) -C sancho
 	$(MAKE) -C ft
-	$(MAKE) -C ftdev
 	$(MAKE) -C sancho/server
 	$(MAKE) -C quixote/engine
 
@@ -25,7 +24,8 @@ all:
 # sancho check-core: Sancho calls only libft's scanner tier;
 # sancho test: the window, queue, ledger and session tests;
 # sancho/server test: ftwebd's JSON reader and writer;
-# ft test: the sg result mapping and the fake scanner build
+# ft test: the sg result mapping, the maintenance packets and the fake
+# scanner build
 test:
 	$(MAKE) -C libft test
 	$(MAKE) -C sancho check-core
@@ -37,7 +37,6 @@ clean:
 	$(MAKE) -C libft clean
 	$(MAKE) -C sancho clean
 	$(MAKE) -C ft clean
-	$(MAKE) -C ftdev clean
 	$(MAKE) -C sancho/server clean
 	$(MAKE) -C quixote/engine clean
 

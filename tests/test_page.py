@@ -2,8 +2,8 @@
 """The web page (quixote/www) end to end in a headless Chromium against
 ftwebd on its fake scanner (ftwebd_fake): the session, one task per
 window, the focus sweeps the page answers, the viewer, take over and
-restart from failed; the JPEGs it writes to the picked folder are ftdev
-cut + ftdev print --roll's, byte for byte. One Chromium for the module
+restart from failed; each frame's DNG and JPEG written to the picked
+folder while its window scans. One Chromium for the module
 (page_e2e.mjs as a driver), each run in a fresh browser context; a
 run serves every test whose steps fit one strip (a module fixture).
 The runs the selected tests need all start with the module, JOBS at
@@ -28,15 +28,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_ftweb import (FTWEB, NODE, PPIS, WASI_SDK, dng_pixels,
-                               dng_tags, dof95, exif_orientation, jpeg_size,
-                               make)
+from tests.conftest import ROOT, WASI_SDK, jpeg_size
+from tests.test_ftweb import (FTWEB, NODE, PPIS, dng_pixels, dng_tags, dof95,
+                               exif_orientation, make)
 from tests.test_ftwebd import Server
 
-ROOT = Path(__file__).resolve().parent.parent
 WWW = ROOT / "quixote" / "www"
 FIX = ROOT / "tests" / "fixtures" / "ftwebd"
-FTDEV = ROOT / "ftdev" / "ftdev"
 CHROME = next((c for c in (shutil.which(n) for n in (
     "chromium", "chromium-browser", "google-chrome", "google-chrome-stable"))
     if c), None)
@@ -50,17 +48,15 @@ pytestmark = pytest.mark.skipif(
 def built():
     make("-C", ROOT / "quixote" / "engine", "www", "WASI_SDK=%s" % WASI_SDK)
     make("-C", ROOT / "sancho" / "server", "ftwebd_fake")
-    make("-C", ROOT / "ftdev")
-    make("-C", ROOT / "libft", "test/window_dump")
     return WWW / "ftweb.wasm"
 
 
 def native_resolutions(dmax=None):
-    """the native engine's landing-page resolutions (ftweb_cli), on a
+    """the native engine's landing-page resolutions (ftdev), on a
     measured Dmax table (a dmax.txt) when given"""
     make("-C", FTWEB)
     table = ["--dmax", str(dmax)] if dmax else []
-    r = subprocess.run([str(FTWEB / "ftweb_cli"), "--resolutions", *table,
+    r = subprocess.run([str(FTWEB / "ftdev"), "--resolutions", *table,
                         *map(str, PPIS)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     return json.loads(r.stdout)
@@ -393,10 +389,8 @@ class Shaper:
     (rec(type, index, body)): a focus crop's part (its HEADER has
     crop=k, k > 0) held while r["hold"] exists (at most 25 s) and, with
     r["amp"], its image lines a crop of amplitude r["amp"][k]
-    (crop_bytes, continued line to line), r["late"][k] s waited first,
-    r["late_end"][k] s before its last line and END (the page holds a
-    crop whole once its lines came; the box, its records in the ring,
-    goes on meanwhile); each crop's k onto r["seen"]; r["pace"] s
+    (crop_bytes, continued line to line), r["late"][k] s waited first;
+    each crop's k onto r["seen"]; r["pace"] s
     waited a MB; emit(record bytes) passes one on. The gates (a file the
     driver removes once it has seen what it waits for; at most 60 s):
     r["gate"] holds the stream (crop 0, the preview or the window) once
@@ -406,7 +400,7 @@ class Shaper:
     def __init__(self, r, emit):
         self.r, self.emit = r, emit
         self.amp, self.at, self.sent, self.mb = None, 0, 0, 0
-        # late_end / end_gate: each image line held until the next record
+        # end_gate: each image line held until the next record
         # shows whether it is its crop's last
         self.held = None
         # the gate: crop 0's image lines so far, and where it holds
@@ -443,12 +437,11 @@ class Shaper:
                     time.sleep(0.05)
                 if r.get("amp"):
                     self.amp = r["amp"][crop]
-        elif t == 5 and (r.get("late_end") or r.get("end_gate")):
+        elif t == 5 and r.get("end_gate"):
             m = re.match(rb"crop=(\d+)", body)
             k = int(m.group(1)) if m else 0
-            time.sleep((r.get("late_end") or {}).get(k, 0))
             if k == 0:
-                self.wait(r.get("end_gate"))
+                self.wait(r["end_gate"])
         elif t == 4 and self.crop == 0 and self.gate_line is not None:
             self.lines += 1
             if self.lines == self.gate_line:
@@ -457,7 +450,7 @@ class Shaper:
             body = crop_bytes(len(body), self.amp, self.at)
             self.at += len(body) // 2
         rec = struct.pack("<BII", t, i, len(body)) + body
-        if (r.get("late_end") or r.get("end_gate")) and t == 4:
+        if r.get("end_gate") and t == 4:
             if self.held:
                 self.out(self.held)
             self.held = rec
@@ -1230,16 +1223,16 @@ def speed(pages):
 def test_page_speed_clicks(speed):
     """A2: clicks show at once (before any print answer); the renders
     coalesce (the one in flight and the latest); the last one is a
-    single +5 render; a turn is one rotate (to each engine), no
-    rotation read. A frame prints from the preview (no window is kept
-    in the page: one-scan-path rule 10)"""
+    single +5 render; a turn is one rotate, no rotation read. A frame
+    prints from the preview (no window is kept in the page: one-scan-path
+    rule 10)"""
     out = speed
     assert out["clickKeys"] == "+5,0,0,0", out["clickKeys"]
-    # each click to both engines (each lane holds strip.print)
-    assert out["clickOps"]["clicks"] == 10, out["clickOps"]
+    # each click to the engine
+    assert out["clickOps"]["clicks"] == 5, out["clickOps"]
     assert 1 <= out["clickOps"].get("previewPrint", 0) <= 2, out["clickOps"]
     assert out["clickBig"] == out["singleBig"]
-    assert out["turnOps"].get("rotate") == 2, out["turnOps"]
+    assert out["turnOps"].get("rotate") == 1, out["turnOps"]
     assert "rotation" not in out["turnOps"], out["turnOps"]
     # a click and a turn while strip.print is read: dropped, the saved
     # clicks and turn kept (on screen and in strip.print)
@@ -1263,9 +1256,9 @@ def test_page_speed_clicks(speed):
 @needs_chrome
 def test_page_speed_pick(speed):
     """A3: a pick reads the page's maps: one worker call at most (the
-    print; none once it is cached), no name/printGet/rotation"""
+    print; none once it is cached), no printGet/rotation"""
     ops = speed["pickOps"]
-    assert not {"name", "printGet", "rotation"} & set(ops), ops
+    assert not {"printGet", "rotation"} & set(ops), ops
     # frame 2's own print only (Task 9's prefetch adds neighbours' calls)
     assert ops.get("previewPrint:2", 0) <= 1, ops
 
@@ -1285,10 +1278,10 @@ def test_page_speed_strip(speed):
 
 @needs_chrome
 def test_page_speed_land(speed):
-    """B6: the selected frame's window written: no name/printGet/rotation
+    """B6: the selected frame's window written: no printGet/rotation
     reads, the controls left alone (a name being typed survives)"""
     ops = speed["land"]
-    assert not {"name", "printGet", "rotation"} & set(ops), ops
+    assert not {"printGet", "rotation"} & set(ops), ops
     assert speed["nameKept"] == "typing"
 
 
@@ -1310,15 +1303,6 @@ def test_page_speed_jump(speed):
     assert speed["jump"] == ["<stripPrint", "<previewPrint",
                              "<stripPrint"], speed["jump"]
 
-
-@needs_chrome
-def test_page_speed_both_lanes(speed):
-    """A1: a call to both lanes answers with the frames lane's (not held
-    by the strip lane's stripPrint); a lane that refuses it is given the
-    frames lane's strip.print again"""
-    assert speed["bothFast"] == 0
-    assert speed["bothRefused"] == "ok", speed["bothRefused"]
-    assert speed["bothSame"] is True
 
 two = run_fixture("two", "viewer")
 
@@ -1521,26 +1505,6 @@ def check_end_to_end(tmp_path, out, box):
 # the output rows, then the look: one page, each its own navigation
 landing = run_fixture("landing", "landing")
 
-# Holder "auto", the fake holder's barcode a FlexColor holder we do not
-# carry
-holderunknown = run_fixture("holderunknown", "holderunknown",
-                            env={"FTIO_FAKE_HOLDER_CODE": "7706"})
-
-
-@needs_chrome
-def test_page_unknown_holder_blocks_planning(holderunknown):
-    """the holder id is the holder type (plan 2026-11-20): "auto" whose
-    barcode names a holder not supported yet leaves no focus map key, so
-    planning is blocked with the note, and nothing posted"""
-    out = holderunknown[0]
-    kv = dict(l.split(" = ", 1) for l in out["scanFile"].splitlines())
-    assert (kv["holder"], kv["holder_code"]) == ("auto", "7706")
-    note = "barcode 7706: FlexColor 36x24x5, not supported yet"
-    assert kv["holder_note"] == note
-    assert out["fmHolder"] == ""
-    assert out["said"] == "pick the holder: %s (cannot plan)" % note
-    assert out["shares"] == out["tasks"] == 0
-
 
 def crop_amps(table):
     """the proxy passes focus crop k with amplitude table[k]"""
@@ -1611,93 +1575,6 @@ def countdown(out):
     return int(re.search(r" Choose within (\d+) s\.$", out["asked"]).group(1))
 
 
-def late_check_end(px, head):
-    """the check's last crop's (3) END 8 s late"""
-    return [("recs", {"late_end": {3: 8}})] if DATA.match(head) else None
-
-
-# "Sweep and update" with the offset off the zero grid, the check's last
-# crop late (test_page_check_countdown_counts_from_the_wait)
-sweepn = run_fixture("sweepn", "mapsweepn", rule=late_check_end)
-
-
-@needs_chrome
-def test_page_check_countdown_counts_from_the_wait(sweepn):
-    """Sancho's 30 s answer timer runs from when the task began to wait,
-    before the page fetched and scored its crops: the last crop's (3)
-    END 8 s late (its records already in Sancho's ring, the task waits;
-    an earlier crop late would hold the box too) leaves the dialog at
-    most 30 - 8 - 3 = 19 s"""
-    out = sweepn[0]
-    assert 10 <= countdown(out) <= 19
-    assert out["checked"] == 1
-
-
-mapsweep2 = run_fixture("mapsweep2", "mapsweep2",
-                        rule=crop_amps({1: 300, 2: 200, 3: 100,
-                                        4: 250, 5: 50}))
-
-
-@needs_chrome
-def test_page_check_sweep_off_grid_cell(mapsweep2):
-    """the offset at 2 steps (the check's crops clamped into the reach,
-    or not): "Sweep and update" adds one step past each end of the
-    check's crops, 5 crops on one grid; their peak inside: the offset
-    overwritten (conf 1), the window scanned there, no calibration
-    warning"""
-    out, box, _ = mapsweep2
-    seed, s = out["seed"], out["seed"]["step"]
-    sw = out["body"]["focus"]["sweep"]
-    assert seed["cell"] == 2 * s and seed["cell"] in sw
-    assert out["more"] == [sw[0] - s, sw[-1] + s]
-    m = re.search(r"^24x217 %d offset (-?\d+) 1 \d{8}$" % seed["bucket"],
-                  out["map"], re.M)
-    assert m, out["map"]
-    assert re.search(r" offset=%s .*result=done" % m.group(1),
-                     ledger_line(out["ledger"], out["body"]["name"]))
-    assert "calibration" not in out["fmw"]
-    assert out["checked"] == 1
-
-
-@needs_chrome
-def test_page_check_sweep_cell_off_the_zero_grid(sweepn):
-    """the offset at -350, off any 0-centred grid: the check's crops
-    -350 +- s, the sweep's -350 +- 2s, then one follow-up past the end
-    (-350 + 3s, + 4s: 7 crops); the peak (-350 + 3s) is the offset, conf
-    1"""
-    out = sweepn[0]
-    seed, s = out["seed"], out["seed"]["step"]
-    assert out["body"]["focus"]["sweep"] == [-350 - s, -350, -350 + s]
-    assert out["more"] == [-350 - 2 * s, -350 + 2 * s, -350 + 3 * s,
-                           -350 + 4 * s]
-    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
-                     (seed["bucket"], -350 + 3 * s), out["map"], re.M), \
-        out["map"]
-    assert re.search(r" offset=%d .*result=done" % (-350 + 3 * s),
-                     ledger_line(out["ledger"], out["body"]["name"]))
-    assert "calibration" not in out["fmw"]
-
-
-mapedge = run_fixture("mapedge", "mapedge",
-                      rule=crop_amps({1: 100, 2: 200, 3: 300, 4: 50,
-                                      5: 400, 6: 500, 7: 600}))
-
-
-@needs_chrome
-def test_page_check_failed_sweep_leaves_strip_unchecked(mapedge):
-    """"Sweep and update" whose sweep and follow-up keep rising: no peak,
-    not scanned; the strip stays unchecked (its next plan checks again),
-    the offset untouched"""
-    out, box, _ = mapedge
-    seed = out["seed"]
-    assert out["checked"] == 0
-    # no bucket checked this session: the next peek window checks again
-    assert out["done"] == []
-    assert "checked = 1" not in str(out["focusFile"])
-    assert re.search(r"^24x217 %d offset 0 3 20261101$" % seed["bucket"],
-                     out["map"], re.M)
-
-
 mapanyway = run_fixture("mapanyway", "mapanyway")
 
 
@@ -1736,26 +1613,6 @@ def test_page_peek_off_takes_no_crops(peekoff):
     line = ledger_line(out["ledger"], out["body"]["name"])
     assert re.search(r" offset=0 .*result=done", line) and "sweep=" not in line
     assert "\nsource = offset\n" in out["focusFile"]
-
-
-mapnear = run_fixture("mapnear", "mapnear",
-                      rule=crop_amps({1: 100, 2: 300, 3: 100}))
-
-
-@needs_chrome
-def test_page_check_around_the_nearest_bucket(mapnear):
-    """the peek on, the window's bucket never measured, the bucket 50
-    above it is (offset 0): a 3-crop check around that offset; in spec:
-    its peak stored at the window's own bucket, conf 1"""
-    out, box, _ = mapnear
-    seed, s = out["seed"], out["seed"]["step"]
-    assert out["body"]["focus"]["sweep"] == [-s, 0, s]
-    assert re.search(r"^24x217 %d offset 0 1 \d{8}$" % seed["bucket"],
-                     out["map"], re.M), out["map"]
-    assert re.search(r"^24x217 %d offset 0 3 20261101$" %
-                     (seed["bucket"] + 50), out["map"], re.M), out["map"]
-    assert 3 in out["crops"] and 4 not in out["crops"]
-    assert "\nsource = check\n" in out["focusFile"]
 
 
 @needs_chrome
@@ -1894,15 +1751,10 @@ def test_page_live_switch_while_opening(qsswitch):
     assert list(dl.iterdir()) == []
 
 
-def test_page_fits_the_first_packet():
-    """index.html (the landing and its CSS, loaded first) in one TCP
-    initial window; its <style> within the visual design's budget"""
-    page = (ROOT / "quixote" / "www" / "index.html").read_bytes()
-    assert len(page) <= 13941, len(page)
-    # strips have no type: the recent scans table has no Type column
-    assert b"<th>Type</th>" not in page
-    # the holder type is the focus map's key: no holder id field
-    assert b'id="hid"' not in page and b"hids" not in page
+def test_page_style_budget():
+    """index.html's <style> within the visual design's budget (the page
+    in the first packet: tests/test_ftwebd.py)"""
+    page = (WWW / "index.html").read_bytes()
     css = page[page.index(b"<style>"):page.index(b"</style>") + 8]
     assert len(css) <= 4300, len(css)
 
@@ -2001,7 +1853,7 @@ def edits2(pages):
 def test_page_frames_more(edits2):
     """the edits mode's gaps: every op refused while the preview streams;
     Ctrl-Z and Ctrl-Shift-Z in both presets; a split's new frame keeps its
-    C+2 through undo and redo (page, both engines, strip.print, #keys);
+    C+2 through undo and redo (page, engine, strip.print, #keys);
     the selection after an undo and a merge; Ctrl-Z, split and merge after
     a reload; a queued frame's split refused; an undo over a frame done
     since the entry refused, one over a frame done before it allowed"""
@@ -2017,7 +1869,7 @@ def test_page_frames_more(edits2):
     assert out["undoSel"][1] is True, out["undoSel"]
     r = out["redo"]
     assert r["k"] == [2, 0, 0, 0] and r["w"] == [2, 0, 0, 0], r
-    assert r["ws"] == [2, 0, 0, 0] and r["shown"] == "+2,0,0,0", r
+    assert r["shown"] == "+2,0,0,0", r
     block = r["file"].split("[frame %d]" % made, 1)[1].split("[frame ", 1)[0]
     assert "cmyd = 2 0 0 0" in block, r["file"]
     # 7 merged into 4 (the lower number): the selection follows to 4

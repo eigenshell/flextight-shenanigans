@@ -8,7 +8,6 @@
 
 #include "ft_focus.h"
 #include "ft_preview.h"
-#include "ft_progress.h"
 #include "sancho.h"
 
 /* Lens and CCD positions (BE u32, motor steps; 2026-10-12 sweep): moving
@@ -47,16 +46,29 @@ void cli_save_faul(const char* path, const uint8_t* table, uint32_t length);
 void cli_load_lens(void);
 
 /* report.c */
-extern int g_progress;
 void cli_print_inquiry_answer(uint32_t candidate_index,
                               const uint8_t* inquiry_response,
                               int32_t inquiry_length);
 void cli_print_message(sc_message_stream stream, const char* text);
-void cli_pg_begin(ft_progress_kind kind, int n);
-void cli_pg_end(ft_progress_status s);
 
 /* cmd_maint.c */
 int cli_cmd_maint(int argc, char** argv);
+/* A memory read (peek) with a cli_build_memory_read command (maint.h)
+ * into buffer (zeroed first): the bytes read, or a negative transport
+ * code. */
+int32_t cli_maint_peek(const uint8_t command[10], uint8_t* buffer,
+                       uint32_t length);
+
+/* live.c */
+int cli_cmd_live(int argc, char** argv);
+
+/* hooks.c: --probe L[:igp][,L...] adds the probe lines (kinds default
+ * "i"): 0, or -1 on bad text or more than 16. --stall L:ms stops reading
+ * for milliseconds at image line line (< 0: none). cli_run_hooks is the
+ * scans' flood hook (sc_stream.h sc_flood_hook). */
+int cli_parse_probes(const char* text);
+void cli_set_stall(int64_t line, uint32_t milliseconds);
+int64_t cli_run_hooks(int64_t line, uint32_t elapsed_ms);
 
 /* cmd_scanner.c */
 int cli_cmd_inquiry(void);
@@ -68,7 +80,6 @@ int cli_cmd_scanstop(void);
 int cli_cmd_goto(long pos);
 int cli_cmd_move(long delta, int steps);
 int cli_read_pages(int verbose);
-int cli_cmd_live(int argc, char** argv);
 int cli_cmd_grab(long blocks, uint16_t blklen, const char* out);
 int cli_cmd_getwin(void);
 

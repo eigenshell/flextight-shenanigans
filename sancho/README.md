@@ -37,9 +37,8 @@ when it is added, before anything moves; a `waiting` task holds the
 queue's head until answered, timed out or deleted. Beside it:
 `sc_ledger.h` (one line per ended task and job, stats added later),
 `sc_session.h` (one controller at a time; a controller gone during a job
-ends the job) and `sc_thread.h` (threads on POSIX and Win32). These
-units are in `libsancho.a` only (`SANCHO_HOST_UNITS` in `sources.mk`):
-`ft` links no threads.
+ends the job) and `sc_thread.h` (the lock and thread seam, pthreads
+here).
 Sancho keeps no scan file: a task's lines go to the page through
 `sc_data.h`, a fixed 256 KiB ring of records (the wire is at its top)
 that the page acks; a full ring holds the scan, so the scanner pauses.

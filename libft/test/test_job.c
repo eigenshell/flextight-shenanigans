@@ -1,12 +1,35 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ft_focus.h"
+#include "ft_focus_io.h"
 #include "ft_job.h"
-#include "ft_job_io.h"
 #include "test/ftest.h"
+
+/* ft_format_job into a stream; 0, or -1 */
+static int32_t write_job(const ft_job* job, FILE* f) {
+  size_t length = ft_format_job(job, NULL, 0);
+  if(length == FT_JOB_BAD) return -1;
+  char* t = malloc(length + 1);
+  CHECK(t != NULL);
+  ft_format_job(job, t, length + 1);
+  int32_t rc = fwrite(t, 1, length, f) == length ? 0 : -1;
+  free(t);
+  return rc;
+}
+
+/* ft_parse_job on the rest of a stream */
+static int32_t read_job(ft_job* job, FILE* f, ft_err* e) {
+  size_t length;
+  char* t = ft_read_whole_stream(f, &length);
+  CHECK(t != NULL);
+  int32_t rc = ft_parse_job(job, t, length, e);
+  free(t);
+  return rc;
+}
 
 static FILE* text(const char* s) {
   FILE* f = tmpfile();
@@ -51,9 +74,9 @@ int main(void) {
 
   /* round trip */
   f = tmpfile();
-  CHECK(ft_write_job(&a, f) == 0);
+  CHECK(write_job(&a, f) == 0);
   rewind(f);
-  CHECK(ft_read_job(&b, f, &e) == 0);
+  CHECK(read_job(&b, f, &e) == 0);
   fclose(f);
   CHECK(strcmp(b.holder, "24x217") == 0);
   CHECK(b.film == FT_FILM_SLIDE && b.focus_mode == FT_FOCUS_PER_FRAME);
@@ -77,9 +100,9 @@ int main(void) {
   /* the fifth type: written and read back as "user" */
   a.frames[0].type = FT_FRAME_USER;
   f = tmpfile();
-  CHECK(ft_write_job(&a, f) == 0);
+  CHECK(write_job(&a, f) == 0);
   rewind(f);
-  CHECK(ft_read_job(&b, f, &e) == 0);
+  CHECK(read_job(&b, f, &e) == 0);
   fclose(f);
   CHECK(b.frames[0].type == FT_FRAME_USER);
   {
@@ -126,7 +149,7 @@ int main(void) {
     ft_job c = a;
     c.frames[1].bin = 1;
     f = tmpfile();
-    CHECK(ft_write_job(&c, f) == 0);
+    CHECK(write_job(&c, f) == 0);
     rewind(f);
     n = fread(buf, 1, sizeof buf - 1, f);
     buf[n] = 0;
@@ -137,139 +160,12 @@ int main(void) {
                  "# bin options at 2000 ppi (time, light): "
                  "3: ") != NULL);
     rewind(f);
-    CHECK(ft_read_job(&b, f, &e) == 0);
+    CHECK(read_job(&b, f, &e) == 0);
     fclose(f);
     CHECK(b.frames[0].bin == 0 &&
           b.frames[1].bin == 1 &&
           ft_get_frame_bin(&b.frames[1]) == 1);
   }
-  /* detailed scans: strip keys and the frame's pass, written only for a
-   * detail job (older jobs read and write as before) */
-  {
-    ft_job c = a, d2;
-    int k;
-    f = tmpfile();
-    CHECK(ft_write_job(&c, f) == 0);
-    rewind(f);
-    {
-      char buf[4096];
-      size_t n = fread(buf, 1, sizeof buf - 1, f);
-      buf[n] = 0;
-      CHECK(strstr(buf, "detail") == NULL && strstr(buf, "pass") == NULL);
-    }
-    fclose(f);
-    c.film = FT_FILM_NEGATIVE;
-    c.detail = FT_DETAIL_POSITIVE;
-    c.detail_format = FT_DETAIL_FORMAT_TIFF;
-    c.detail_bw = FT_BW_MONO;
-    c.keep_raw = 1;
-    c.ring_megabytes = 256;
-    c.frames[0].pass = 1;
-    c.frames[1].pass = 2;
-    f = tmpfile();
-    CHECK(ft_write_job(&c, f) == 0);
-    rewind(f);
-    CHECK(ft_read_job(&d2, f, &e) == 0);
-    fclose(f);
-    CHECK(d2.detail == FT_DETAIL_POSITIVE &&
-          d2.detail_format == FT_DETAIL_FORMAT_TIFF);
-    CHECK(
-      d2.detail_bw == FT_BW_MONO && d2.keep_raw && d2.ring_megabytes == 256);
-    CHECK(d2.frames[0].pass == 1 && d2.frames[1].pass == 2);
-
-    f = text("[strip]\nholder = 24x217\n");
-    CHECK(ft_read_job(&d2, f, &e) == 0);
-    fclose(f);
-    CHECK(d2.detail == FT_DETAIL_NONE &&
-          d2.ring_megabytes == FT_RING_MEGABYTES_DEFAULT);
-    {
-      static const char* bad[] = {
-        "detail = both\n",    "detail = none\n",  "detail_fmt = jpg\n",
-        "detail_bw = grey\n", "keep_raw = 1\n",   "ring_mb = 4\n",
-        "ring_mb = 1025\n",   "ring_mb = 4096\n", NULL};
-      for(k = 0; bad[k]; k++) {
-        char t2[128];
-        snprintf(t2, sizeof t2, "[strip]\nholder = 24x217\n%s", bad[k]);
-        f = text(t2);
-        CHECK(ft_read_job(&d2, f, &e) == -1);
-        fclose(f);
-      }
-    }
-    /* the largest ring a 32-bit process can still allocate */
-    f = text("[strip]\nholder = 24x217\nring_mb = 1024\n");
-    CHECK(ft_read_job(&d2, f, &e) == 0 && d2.ring_megabytes == 1024);
-    fclose(f);
-    CHECK((double)FT_RING_MEGABYTES_MAX * 1048576 < 2147483648.0);
-
-    /* frames still to scan in a pass: a resumed job skips the passes
-     * it finished (done) and those without an included frame */
-    d2 = c;
-    d2.frames[1].is_included = 1;
-    d2.frames[1].is_done = 0;
-    CHECK(ft_count_pass_frames_to_do(&d2, 1) == 1 &&
-          ft_count_pass_frames_to_do(&d2, 2) == 1);
-    d2.frames[0].is_done = 1;
-    CHECK(ft_count_pass_frames_to_do(&d2, 1) == 0 &&
-          ft_count_pass_frames_to_do(&d2, 2) == 1);
-    d2.frames[1].is_included = 0;
-    CHECK(ft_count_pass_frames_to_do(&d2, 2) == 0 &&
-          ft_count_pass_frames_to_do(&d2, 3) == 0);
-    d2.frames[0].is_done = 0;
-    d2.frames[1].is_included = 1;
-    d2.frames[1].pass = 1;
-    CHECK(ft_count_pass_frames_to_do(&d2, 1) == 2);
-    d2.frames[1].is_done = 1;
-    CHECK(ft_count_pass_frames_to_do(&d2, 1) == 1); /* one of two left */
-
-    f = text(
-      "[strip]\nholder = 24x217\n[frame 1]\nppi = 3150\n"
-      "window = 4 4 36 24\npass = -1\n");
-    CHECK(ft_read_job(&d2, f, &e) == -1);
-    fclose(f);
-
-    /* validation */
-    c.has_film_base = 1;
-    c.film_base_density[0] = 0.3;
-    c.film_base_density[1] = 0.6;
-    c.film_base_density[2] = 0.9;
-    c.frames[0].bin = 1;
-    c.frames[1].is_included = 0;
-    c.focus_mode = FT_FOCUS_SHIFTED;
-    c.focus_offset_steps = 0;
-    CHECK(ft_validate_job(&c, &ft_lens_default, &e) == 0);
-    d2 = c;
-    d2.film = FT_FILM_SLIDE;
-    CHECK(ft_validate_job(&d2, &ft_lens_default, &e) == -1);
-    CHECK(strstr(e.message, "negative") != NULL);
-    d2 = c;
-    d2.detail_format = FT_DETAIL_FORMAT_DNG;
-    CHECK(ft_validate_job(&d2, &ft_lens_default, &e) == -1);
-    d2 = c;
-    d2.detail = FT_DETAIL_NEGATIVE;
-    CHECK(ft_validate_job(&d2, &ft_lens_default, &e) == -1); /* bw */
-    d2.detail_bw = FT_BW_OFF;
-    d2.film = FT_FILM_SLIDE;
-    CHECK(ft_validate_job(&d2, &ft_lens_default, &e) == 0);
-    d2 = c;
-    d2.has_film_base = 0;
-    CHECK(ft_validate_job(&d2, &ft_lens_default, &e) == -1);
-    d2 = c;
-    d2.frames[0].pass = 0;
-    CHECK(ft_validate_job(&d2, &ft_lens_default, &e) == -1);
-    d2 = c;
-    d2.frames[0].bin = 2; /* 3150 x 2 = 6300 optics */
-    CHECK(ft_validate_job(&d2, &ft_lens_default, &e) == -1);
-    CHECK(strstr(e.message, "bin 1") != NULL);
-    d2 = c;
-    d2.frames[1].is_included = 1;
-    d2.frames[1].pass = 1;
-    d2.frames[1].ppi = 6300;
-    d2.frames[1].bin = 1;
-    d2.frames[1].type = FT_FRAME_FULL;
-    CHECK(ft_validate_job(&d2, &ft_lens_default, &e) == -1);
-    CHECK(strstr(e.message, "mixes") != NULL);
-  }
-
   /* film_base: written with the strip, read back; absent = not set */
   {
     ft_job c = a;
@@ -278,33 +174,33 @@ int main(void) {
     c.film_base_density[1] = 0.6;
     c.film_base_density[2] = 0.9177;
     f = tmpfile();
-    CHECK(ft_write_job(&c, f) == 0);
+    CHECK(write_job(&c, f) == 0);
     rewind(f);
-    CHECK(ft_read_job(&b, f, &e) == 0);
+    CHECK(read_job(&b, f, &e) == 0);
     fclose(f);
     CHECK(b.has_film_base);
     CHECK_NEAR(b.film_base_density[0], 0.2512, 1e-9);
     CHECK_NEAR(b.film_base_density[2], 0.9177, 1e-9);
     f = tmpfile();
-    CHECK(ft_write_job(&a, f) == 0); /* a has none */
+    CHECK(write_job(&a, f) == 0); /* a has none */
     rewind(f);
-    CHECK(ft_read_job(&b, f, &e) == 0);
+    CHECK(read_job(&b, f, &e) == 0);
     fclose(f);
     CHECK(!b.has_film_base);
     f = text("[strip]\nholder = 24x217\nfilm_base = 0.2 0.5\n");
-    CHECK(ft_read_job(&b, f, &e) == -1); /* two values */
+    CHECK(read_job(&b, f, &e) == -1); /* two values */
     fclose(f);
     f = text("[strip]\nholder = 24x217\nfilm_base = 0.2 0.5 5\n");
-    CHECK(ft_read_job(&b, f, &e) == -1); /* above 4.5 D */
+    CHECK(read_job(&b, f, &e) == -1); /* above 4.5 D */
     fclose(f);
     f = text("[strip]\nholder = 24x217\nfilm_base = 0.2 0.5 0.9 1\n");
-    CHECK(ft_read_job(&b, f, &e) == -1); /* four values */
+    CHECK(read_job(&b, f, &e) == -1); /* four values */
     fclose(f);
     f = text("[strip]\nholder = 24x217\nfilm_base = 0.2 0.5 0.9   # comment\n");
-    CHECK(ft_read_job(&b, f, &e) == 0 && b.has_film_base);
+    CHECK(read_job(&b, f, &e) == 0 && b.has_film_base);
     fclose(f);
     f = text("[strip]\nholder = 24x217\nfilm_base = -0.1 0.5 0.9\n");
-    CHECK(ft_read_job(&b, f, &e) == -1); /* negative D */
+    CHECK(read_job(&b, f, &e) == -1); /* negative D */
     fclose(f);
   }
   /* share: strip keys and per-frame groups round trip; groups are
@@ -331,14 +227,14 @@ int main(void) {
       c.frames[n].group = n == 0 ? 1 : n == 2 ? 2 : 0;
     }
     f = tmpfile();
-    CHECK(ft_write_job(&c, f) == 0);
+    CHECK(write_job(&c, f) == 0);
     rewind(f);
     n = fread(buf, 1, sizeof buf - 1, f);
     buf[n] = 0;
     CHECK(strstr(buf, "share = 2000") && strstr(buf, "hf_half_res = yes"));
     CHECK(strstr(buf, "group = 2") != NULL);
     rewind(f);
-    CHECK(ft_read_job(&b, f, &e) == 0);
+    CHECK(read_job(&b, f, &e) == 0);
     fclose(f);
     CHECK(b.share_pixels == 2000 && b.half_frames_at_full_frame_ppi == 1);
     CHECK(b.frames[0].group == 1 &&
@@ -347,7 +243,7 @@ int main(void) {
     CHECK(ft_validate_job(&b, &ft_lens_default, &e) == 0);
     /* an ordinary job writes no share keys and no groups */
     f = tmpfile();
-    CHECK(ft_write_job(&a, f) == 0);
+    CHECK(write_job(&a, f) == 0);
     rewind(f);
     n = fread(buf, 1, sizeof buf - 1, f);
     buf[n] = 0;
@@ -383,15 +279,15 @@ int main(void) {
     CHECK(strstr(e.message, "group without share") != NULL);
     /* reader limits */
     f = text("[strip]\nholder = 24x217\nshare = 50\n");
-    CHECK(ft_read_job(&b, f, &e) == -1);
+    CHECK(read_job(&b, f, &e) == -1);
     fclose(f);
     f = text("[strip]\nholder = 24x217\nhf_half_res = maybe\n");
-    CHECK(ft_read_job(&b, f, &e) == -1);
+    CHECK(read_job(&b, f, &e) == -1);
     fclose(f);
     f = text(
       "[strip]\nholder = 24x217\n[frame 1]\nppi = 1500\n"
       "window = 50 4 36 24\ngroup = -1\n");
-    CHECK(ft_read_job(&b, f, &e) == -1);
+    CHECK(read_job(&b, f, &e) == -1);
     fclose(f);
 
     /* share_px: a frame's own target (the web page's 4MP / 6MP);
@@ -429,7 +325,7 @@ int main(void) {
     f = text(
       "[strip]\nholder = 24x217\nshare = 2000\n[frame 1]\n"
       "ppi = 1500\nwindow = 50 4 36 24\nshare_px = 50\n");
-    CHECK(ft_read_job(&b, f, &e) == -1 &&
+    CHECK(read_job(&b, f, &e) == -1 &&
           strcmp(e.message, "line 7: bad value for share_px: 50") == 0);
     fclose(f);
   }
@@ -437,7 +333,7 @@ int main(void) {
   f = text(
     "[strip]\nholder = 24x217\n[frame 1]\nppi = 2000\n"
     "window = 50 4 36 24\n");
-  CHECK(ft_read_job(&b, f, &e) == 0);
+  CHECK(read_job(&b, f, &e) == 0);
   fclose(f);
   CHECK(b.frames[0].bin == 0 && ft_get_frame_bin(&b.frames[0]) == 3);
   CHECK(ft_validate_job(&b, &ft_lens_default, &e) == 0);
@@ -449,20 +345,20 @@ int main(void) {
   f = text(
     "[strip]\nholder = 24x217\n[frame 1]\nppi = 2000\nbin = 13\n"
     "window = 50 4 36 24\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   fclose(f);
 
   /* parse errors carry the line number */
   f = text("[strip]\nholder = 24x217\nbogus = 1\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   CHECK(strstr(e.message, "line 3") != NULL);
   fclose(f);
   f = text("[strip]\n[frame 1]\nppi = fast\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   CHECK(strstr(e.message, "line 3") != NULL);
   fclose(f);
   f = text("ppi = 2000\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   fclose(f);
 
   /* validation: holder, ppi, window, optics */
@@ -488,63 +384,63 @@ int main(void) {
   f = text(
     "[strip]\r\nholder = 24x217\r\n[frame 1]\r\nppi = 2000\r\n"
     "window = 1 2 3 4\r\n");
-  CHECK(ft_read_job(&b, f, &e) == 0 && b.frame_count == 1);
+  CHECK(read_job(&b, f, &e) == 0 && b.frame_count == 1);
   fclose(f);
   {
     char big[400] = "[strip]\nholder = 24x217\n# ";
     memset(big + 26, 'x', 300);
     strcpy(big + 326, "\n");
     f = text(big);
-    CHECK(ft_read_job(&b, f, &e) == -1);
+    CHECK(read_job(&b, f, &e) == -1);
     CHECK(strstr(e.message, "line 3") && strstr(e.message, "too long"));
     fclose(f);
   }
 #define GOOD "[strip]\nholder = 24x217\n"
 #define FR "[frame 1]\nppi = 2000\nwindow = 1 2 3 4\n"
   f = text(GOOD FR "[frame 1]\nppi = 2000\nwindow = 1 2 3 4\n");
-  CHECK(ft_read_job(&b, f, &e) == -1 && strstr(e.message, "repeated"));
+  CHECK(read_job(&b, f, &e) == -1 && strstr(e.message, "repeated"));
   fclose(f);
   f = text(GOOD "[frame 1 junk]\nppi = 2000\nwindow = 1 2 3 4\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   fclose(f);
   f = text(GOOD "[frame 0]\nppi = 2000\nwindow = 1 2 3 4\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   fclose(f);
   f = text(GOOD "[frame 1]\nppi = 2000\nwindow = nan 2 3 4\n");
-  CHECK(ft_read_job(&b, f, &e) == -1 && strstr(e.message, "line 5"));
+  CHECK(read_job(&b, f, &e) == -1 && strstr(e.message, "line 5"));
   fclose(f);
   f = text(GOOD "[frame 1]\nppi = inf\nwindow = 1 2 3 4\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   fclose(f);
   f = text(GOOD "[frame 1]\nppi = 2000\nwindow = 1 2 3 4 5\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   fclose(f);
   f = text(GOOD "[frame 1]\nppi = 2000\n");
-  CHECK(ft_read_job(&b, f, &e) == -1 && strstr(e.message, "no window"));
+  CHECK(read_job(&b, f, &e) == -1 && strstr(e.message, "no window"));
   fclose(f);
   f = text(GOOD "[frame 1]\nwindow = 1 2 3 4\n");
-  CHECK(ft_read_job(&b, f, &e) == -1 && strstr(e.message, "no ppi"));
+  CHECK(read_job(&b, f, &e) == -1 && strstr(e.message, "no ppi"));
   fclose(f);
   f = text("[strip]\n" FR);
-  CHECK(ft_read_job(&b, f, &e) == -1 && strstr(e.message, "no holder"));
+  CHECK(read_job(&b, f, &e) == -1 && strstr(e.message, "no holder"));
   fclose(f);
   f = text(FR);
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   fclose(f);
   f = text("");
-  CHECK(ft_read_job(&b, f, &e) == -1 && strstr(e.message, "[strip]"));
+  CHECK(read_job(&b, f, &e) == -1 && strstr(e.message, "[strip]"));
   fclose(f);
   f = text(GOOD "[strip]\n");
-  CHECK(ft_read_job(&b, f, &e) == -1 && strstr(e.message, "line 3"));
+  CHECK(read_job(&b, f, &e) == -1 && strstr(e.message, "line 3"));
   fclose(f);
   f = text(GOOD "film = slide\nfilm = slide\n");
-  CHECK(ft_read_job(&b, f, &e) == -1 && strstr(e.message, "duplicate key"));
+  CHECK(read_job(&b, f, &e) == -1 && strstr(e.message, "duplicate key"));
   fclose(f);
   f = text(GOOD "focus_offset = 99999999999999999999\n");
-  CHECK(ft_read_job(&b, f, &e) == -1);
+  CHECK(read_job(&b, f, &e) == -1);
   fclose(f);
   f = text(GOOD "film = slide  # comment\n" FR);
-  CHECK(ft_read_job(&b, f, &e) == 0 && b.film == FT_FILM_SLIDE);
+  CHECK(read_job(&b, f, &e) == 0 && b.film == FT_FILM_SLIDE);
   fclose(f);
 
   /* validation hardening */
@@ -575,11 +471,6 @@ int main(void) {
       "focus = shifted\n"
       "focus_offset = -1200\n"
       "film_base = 0.2512 0.6000 0.9123   # D r g b: unexposed film\n"
-      "detail = neg   # neg: digital negative, pos: archive positive\n"
-      "detail_fmt = tiff\n"
-      "detail_bw = off\n"
-      "keep_raw = yes\n"
-      "ring_mb = 64\n"
       "share = 2450   # scan to share: px on each frame's long side\n"
       "hf_half_res = yes\n"
       "\n"
@@ -598,7 +489,6 @@ int main(void) {
       "confidence = high\n"
       "focus_offset = 0\n"
       "done = no\n"
-      "pass = 1\n"
       "group = 1   # window: frames of one group scan together\n"
       "\n"
       "[frame 7]\n"
@@ -613,7 +503,6 @@ int main(void) {
       "confidence = low\n"
       "focus_offset = -800\n"
       "done = yes\n"
-      "pass = 0\n"
       "group = 2   # window: frames of one group scan together\n";
     static char buf[8192], buf2[8192], small[16];
     ft_job g;
@@ -628,10 +517,6 @@ int main(void) {
     g.film_base_density[0] = 0.2512;
     g.film_base_density[1] = 0.6;
     g.film_base_density[2] = 0.91234;
-    g.detail = FT_DETAIL_NEGATIVE;
-    g.detail_format = FT_DETAIL_FORMAT_TIFF;
-    g.ring_megabytes = 64;
-    g.keep_raw = 1;
     g.share_pixels = 2450;
     g.half_frames_at_full_frame_ppi = 1;
     g.frame_count = 2;
@@ -645,7 +530,6 @@ int main(void) {
     g.frames[0].length_mm = 36.2;
     g.frames[0].width_mm = 24.4;
     g.frames[0].tilt_degrees = 0.12;
-    g.frames[0].pass = 1;
     g.frames[0].group = 1;
     g.frames[1].index = 7;
     g.frames[1].type = FT_FRAME_HALF;
@@ -666,7 +550,7 @@ int main(void) {
     CHECK(n == sizeof golden - 1 && strcmp(buf, golden) == 0);
     /* the FILE writer is the same text */
     f = tmpfile();
-    CHECK(ft_write_job(&g, f) == 0);
+    CHECK(write_job(&g, f) == 0);
     rewind(f);
     n2 = fread(buf2, 1, sizeof buf2 - 1, f);
     buf2[n2] = 0;
@@ -684,7 +568,7 @@ int main(void) {
     b.frames[1].type = (ft_frame_type)9;
     CHECK(ft_format_job(&b, buf2, sizeof buf2) == FT_JOB_BAD);
     f = tmpfile();
-    CHECK(ft_write_job(&b, f) == -1);
+    CHECK(write_job(&b, f) == -1);
     fclose(f);
 
     /* parse: exactly n bytes, no NUL needed; byte-stable round trip */
@@ -694,14 +578,13 @@ int main(void) {
     CHECK(b.frame_count == 2 &&
           b.frames[1].index == 7 &&
           b.frames[1].group == 2 &&
-          b.frames[0].pass == 1 &&
           b.share_pixels == 2450 &&
           b.half_frames_at_full_frame_ppi);
     CHECK(ft_format_job(&b, buf2, sizeof buf2) == n &&
           strcmp(buf2, golden) == 0);
     /* the FILE reader parses the same way */
     f = text(golden);
-    CHECK(ft_read_job(&b, f, &e) == 0 && b.frames[1].is_done);
+    CHECK(read_job(&b, f, &e) == 0 && b.frames[1].is_done);
     fclose(f);
 
     /* parse errors name the line, as the FILE reader did */

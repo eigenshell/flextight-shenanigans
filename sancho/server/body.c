@@ -329,63 +329,6 @@ static const char* const TASK_KEYS[] = {"strip", "kind",   "name", "window",
                                         "focus", "frames", "then"};
 #define TASK_KEY_COUNT 7
 
-/* the word of each kind, and of each then */
-static const char* kind_word(sc_task_kind kind) {
-  switch(kind) {
-    case SC_TASK_PREVIEW:
-      return "preview";
-    case SC_TASK_SHARE:
-      return "share";
-    case SC_TASK_FOCUS:
-      return "focus";
-  }
-  return "?";
-}
-
-static const char* then_word(sc_task_then then) {
-  switch(then) {
-    case SC_THEN_WAIT:
-      return "wait";
-    case SC_THEN_HOME:
-      return "home";
-  }
-  return "?";
-}
-
-static const char* state_word(sc_task_state state) {
-  switch(state) {
-    case SC_TASK_QUEUED:
-      return "queued";
-    case SC_TASK_RUNNING:
-      return "running";
-    case SC_TASK_WAITING:
-      return "waiting";
-    case SC_TASK_DONE:
-      return "done";
-    case SC_TASK_FAILED:
-      return "failed";
-    case SC_TASK_STOPPED:
-      return "stopped";
-  }
-  return "?";
-}
-
-/* name ends in _f<digits>: a focus crop's file name (<name>_f<k>.raw),
- * which would be another task's crop */
-static bool is_crop_name(const char* name) {
-  size_t length = strlen(name);
-  size_t digits = 0;
-  while(digits < length &&
-        name[length - 1 - digits] >= '0' &&
-        name[length - 1 - digits] <= '9') {
-    digits++;
-  }
-  return digits > 0 &&
-         length - digits >= 2 &&
-         name[length - digits - 2] == '_' &&
-         name[length - digits - 1] == 'f';
-}
-
 /* A task's fields after its keys were read: the combinations. 0, or
  * -1. */
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
@@ -403,13 +346,9 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
       }
       break;
     case SC_TASK_SHARE:
-    case SC_TASK_FOCUS:
       if(seen[TASK_WINDOW] == false) return refuse(r, "needs window");
       if(seen[TASK_FOCUS] == false) return refuse(r, "needs focus");
       break;
-  }
-  if(is_crop_name(task->name)) {
-    return refuse(r, "name: not <name>_f<number> (a focus crop's)");
   }
   return 0;
 }
@@ -446,10 +385,8 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
           task->kind = SC_TASK_PREVIEW;
         } else if(strcmp(word, "share") == 0) {
           task->kind = SC_TASK_SHARE;
-        } else if(strcmp(word, "focus") == 0) {
-          task->kind = SC_TASK_FOCUS;
         } else {
-          answer = refuse(&r, "kind: preview, share or focus");
+          answer = refuse(&r, "kind: preview or share");
         }
         break;
       case TASK_THEN:
@@ -483,11 +420,7 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
     if(answer != 0) return -1;
   }
   if(got < 0 || expect_end(&r) != 0) return -1;
-  if(check_task(&r, task, seen) != 0) return -1;
-  if(body_write_task(task, task->body, sizeof task->body) < 0) {
-    return refuse(&r, "task: too long");
-  }
-  return 0;
+  return check_task(&r, task, seen);
 }
 
 int32_t body_parse_focus(const char* text, size_t length, sc_focus* answer,
@@ -678,41 +611,6 @@ int32_t body_write_string(const char* text, char* out, size_t capacity) {
   return finish(&w);
 }
 
-int32_t body_write_task(const sc_task* task, char* out, size_t capacity) {
-  writer w;
-  start_writer(&w, out, capacity);
-  put(&w, "{\"strip\":");
-  put_string(&w, task->strip);
-  put(&w, ",\"kind\":\"%s\",\"name\":", kind_word(task->kind));
-  put_string(&w, task->name);
-  if(task->kind != SC_TASK_PREVIEW) {
-    const sc_window* window = &task->window;
-    put(&w,
-        ",\"window\":{\"x\":%" PRId32 ",\"y\":%" PRId32 ",\"w\":%" PRId32
-        ",\"h\":%" PRId32 ",\"ppi\":%" PRId32 ",\"bin\":%" PRId32 "}",
-        window->x_um, window->y_um, window->w_um, window->h_um, window->ppi,
-        window->bin);
-    const sc_focus* focus = &task->focus;
-    if(focus->form == SC_FOCUS_SWEEP) {
-      put(&w, ",\"focus\":{\"sweep\":[");
-      for(uint32_t index = 0; index < focus->sweep_count; index++) {
-        put(&w, index == 0 ? "%" PRId64 : ",%" PRId64, focus->sweep[index]);
-      }
-      put(&w,
-          "],\"crop\":{\"x\":%" PRId32 ",\"y\":%" PRId32 ",\"w\":%" PRId32
-          ",\"h\":%" PRId32 "}}",
-          focus->crop_x_um, focus->crop_y_um, focus->crop_w_um,
-          focus->crop_h_um);
-    } else {
-      put(&w, ",\"focus\":{\"offset\":%" PRId64 "}", focus->offset);
-    }
-  }
-  put(&w, ",\"frames\":");
-  put_frames(&w, task->frames);
-  put(&w, ",\"then\":\"%s\"}", then_word(task->then));
-  return finish(&w);
-}
-
 int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
                             const sc_task_status* tasks, uint32_t count,
                             const sc_queue_status* status, char* out,
@@ -729,11 +627,11 @@ int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
     put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", index == 0 ? "" : ",",
         task->id);
     put_string(&w, task->strip);
-    put(&w, ",\"kind\":\"%s\",\"name\":", kind_word(task->kind));
+    put(&w, ",\"kind\":\"%s\",\"name\":", sc_task_kind_word(task->kind));
     put_string(&w, task->name);
     put(&w, ",\"frames\":");
     put_frames(&w, task->frames);
-    put(&w, ",\"state\":\"%s\",\"reason\":", state_word(task->state));
+    put(&w, ",\"state\":\"%s\",\"reason\":", sc_task_state_word(task->state));
     put_string(&w, task->reason);
     put(&w, ",\"crops\":%" PRIu32 "}", task->crops_done);
   }

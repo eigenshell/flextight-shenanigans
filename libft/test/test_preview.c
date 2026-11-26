@@ -98,21 +98,6 @@ int main(void) {
   CHECK_NEAR(ft_estimate_line_seconds(ft_get_preview_line_count(n), n->bin),
              326, 2);
 
-  /* box average: 4 x 5 -> 2 x 2, last line and column dropped */
-  {
-    float in[4 * 5 * 3], out[2 * 2 * 3];
-    int l, p, k;
-    for(l = 0; l < 4; l++)
-      for(p = 0; p < 5; p++)
-        for(k = 0; k < 3; k++)
-          in[(l * 5 + p) * 3 + k] = (float)(l * 10 + p + k * 100);
-    ft_box_average(in, 4, 5, 2, out);
-    CHECK_NEAR(out[0], 5.5, 1e-6); /* (0,1,10,11) */
-    CHECK_NEAR(out[1], 105.5, 1e-6);
-    CHECK_NEAR(out[(0 * 2 + 1) * 3], 7.5, 1e-6); /* (2,3,12,13) */
-    CHECK_NEAR(out[(1 * 2 + 1) * 3 + 2], 227.5, 1e-6);
-  }
-
   /* the standard preview's descriptor: ft's SCAN_WIN (session 5 seq
    * 73, FlexColor's CCD/lens 254935 / 1004246 @56/@60) with only the
    * focus pair moved to the built-in curve at 6300: 259254 / 1005789 */

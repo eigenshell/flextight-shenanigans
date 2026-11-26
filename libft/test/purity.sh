@@ -1,9 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The render core and the 2b encoders also run in the browser (WASM), so
-# their objects may import only:
+# The render core and the units beside it (sources.mk PURE) also run in
+# the browser (WASM), so their objects may import only:
 #   - libm (clang lowers exp/pow to exp2 and the like, so the list is wide)
-#   - mem*, strcmp/strtod (ft_curve's parser) and strlen (ft_icc); WASM
+#   - mem*, strcmp/strtod (the text parsers) and strlen (ft_icc); WASM
 #     libcs provide them
 #   - each other: any symbol one of the checked objects defines, and
 #     ft_fail

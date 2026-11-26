@@ -106,6 +106,14 @@ double ft_get_ccd_pixel_from_output(double line_start_pixel,
   return (line_start_pixel + output_pixel) * bin + FT_CCD_FIRST_PIXEL;
 }
 
+void ft_get_ccd_reach_mm(double ppi, int32_t bin, double* first_mm,
+                         double* last_mm) {
+  double scale_ppi = ppi * bin;
+  *first_mm = ft_get_mm_from_ccd_pixel(FT_CCD_FIRST_PIXEL, scale_ppi);
+  *last_mm = ft_get_mm_from_ccd_pixel(FT_CCD_FIRST_PIXEL + FT_CCD_PIXEL_COUNT,
+                                      scale_ppi);
+}
+
 long ft_get_index_from_mm(double mm, double mm0, double per, int n) {
   double v = floor((mm - mm0) / per + 0.5);
   if(!(v >= 0)) return -1;

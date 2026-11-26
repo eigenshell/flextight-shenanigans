@@ -225,9 +225,9 @@ void ft_reduce_sensor_noise(float* pixels, uint32_t width, uint32_t height,
                    pixels[3 * index + 2], luminance, chroma1, chroma2, index);
   }
   /* sigma 1: the transform made the noise unit */
-  ft_shrink_atrous(luminance, width, height, luminance, k, 1, NULL, work);
-  ft_shrink_atrous(chroma1, width, height, chroma1, k_chroma, 1, NULL, work);
-  ft_shrink_atrous(chroma2, width, height, chroma2, k_chroma, 1, NULL, work);
+  ft_shrink_atrous(luminance, width, height, luminance, k, 1, work);
+  ft_shrink_atrous(chroma1, width, height, chroma1, k_chroma, 1, work);
+  ft_shrink_atrous(chroma2, width, height, chroma2, k_chroma, 1, work);
   for(size_t index = 0; index < pixel_count; index++) {
     double values[3];
     join_opponent(luminance, chroma1, chroma2, index, values);
@@ -264,9 +264,9 @@ void ft_reduce_grain(float* pixels, uint32_t width, uint32_t height, double k,
       get_density(pixels[3 * index]), get_density(pixels[3 * index + 1]),
       get_density(pixels[3 * index + 2]), luminance, chroma1, chroma2, index);
   }
-  ft_shrink_atrous(luminance, width, height, luminance, k, sigma, NULL, work);
-  ft_shrink_atrous(chroma1, width, height, chroma1, 0.5 * k, sigma, NULL, work);
-  ft_shrink_atrous(chroma2, width, height, chroma2, 0.5 * k, sigma, NULL, work);
+  ft_shrink_atrous(luminance, width, height, luminance, k, sigma, work);
+  ft_shrink_atrous(chroma1, width, height, chroma1, 0.5 * k, sigma, work);
+  ft_shrink_atrous(chroma2, width, height, chroma2, 0.5 * k, sigma, work);
   for(size_t index = 0; index < pixel_count; index++) {
     double values[3];
     join_opponent(luminance, chroma1, chroma2, index, values);

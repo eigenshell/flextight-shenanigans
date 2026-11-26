@@ -12,6 +12,6 @@ runs:
         sudo=; [ "$(id -u)" = 0 ] || sudo=sudo
         $sudo apt-get update -q
         $sudo apt-get install -yq --no-install-recommends \
-          build-essential pkg-config libtiff-dev liblcms2-dev libjpeg-dev \
+          build-essential pkg-config liblcms2-dev libjpeg-dev \
           libmbedtls-dev openssl \
           ${{ inputs.extra }}

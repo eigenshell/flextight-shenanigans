@@ -2,17 +2,17 @@
 #ifndef FTWEBD_OUTPUTS_H
 #define FTWEBD_OUTPUTS_H
 
-/* Where the queue's tasks land (sc_queue_outputs). A preview, share or
- * focus scan writes no file: its records go into the data ring
- * (sc_data.h: the wire; the data socket, data_socket.h, sends them and
- * frees them on the page's acks), and a scan that fails or a task that
- * is stopped leaves no data (an ERROR record). Sancho writes no scan
- * file: the page writes each frame's files (one-scan-path spec). Also
- * strip.resume, the ledger's file (ledger.txt), the progress and the
- * scanner's messages as line events. The scan callbacks run on the
- * executor only (one scan at a time); discard, write_resume and the
- * ledger's store run with the queue's lock held and take only the
- * ring's lock, the file lock and the events' lock. */
+/* Where the queue's tasks land (sc_queue_outputs). A preview or share
+ * scan writes no file: its records go into the data ring (sc_data.h:
+ * the wire; the data socket, data_socket.h, sends them and frees them
+ * on the page's acks), and a scan that fails or a task that is stopped
+ * leaves no data (an ERROR record). Sancho writes no scan file: the
+ * page writes each frame's files (one-scan-path spec). Also the
+ * ledger's file (ledger.txt), the progress and the scanner's messages
+ * as line events. The scan callbacks run on the executor only (one
+ * scan at a time); discard and the ledger's store run with the queue's
+ * lock held and take only the ring's lock, the file lock and the
+ * events' lock. */
 
 #include <stddef.h>
 #include <stdint.h>

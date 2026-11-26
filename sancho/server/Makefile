@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# ftwebd on Linux (the Debian scanner box, tests). Windows: build.bat.
+# ftwebd on Linux (the Debian scanner box, tests).
 # ftwebd links libsancho.a (the queue, ledger and session run in
 # ftwebd's own process) and ftio's SG_IO side; ftwebd_fake the same with
 # ftio's scripted fake scanner instead (tests/test_ftwebd.py), as ft and
@@ -16,7 +16,7 @@ SRC = ftwebd.c http.c task.c body.c outputs.c scanner.c control.c focusmap.c \
 # pico-sdk) or 4.x (tls.c guards the RNG). Another install:
 # PKG_CONFIG_PATH=/usr/lib/mbedtls3/pkgconfig make ...
 TLS_PKG = mbedtls mbedx509 mbedcrypto
-TLS_CFLAGS = -DFTWEBD_TLS $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
+TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
 TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
 	echo -lmbedtls -lmbedx509 -lmbedcrypto)
 FTIO_POSIX = $(FTIO)/io_scsi_posix.c $(FTIO)/io_host_posix.c $(FTIO)/sgio.c
@@ -43,9 +43,9 @@ test/test_body: test/test_body.c body.c body.h $(LIBSANCHO) $(LIBFT)/libft.a
 
 # the SAN check (tls.c) on its own: a certificate remade when an
 # address is not in it
-test/test_tls: test/test_tls.c tls.c tls.h http.c http.h
+test/test_tls: test/test_tls.c tls.c tls.h http.c http.h body.c $(LIBSANCHO)
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_tls.c \
-		tls.c http.c $(TLS_LIBS) -pthread
+		tls.c http.c body.c $(LIBSANCHO) $(TLS_LIBS) -pthread
 
 # the WebSocket codec (ws.c) on its own: RFC 6455's vectors, refusals
 test/test_ws: test/test_ws.c ws.c ws.h
@@ -53,10 +53,10 @@ test/test_ws: test/test_ws.c ws.c ws.h
 		ws.c $(TLS_LIBS)
 
 # the whole-file writes (task.c) on their own
-test/test_task: test/test_task.c task.c task.h body.c http.c $(LIBSANCHO) \
+test/test_task: test/test_task.c task.c task.h body.c $(LIBSANCHO) \
 		$(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_task.c task.c \
-		body.c http.c $(LIBS)
+		body.c $(LIBS)
 
 # the pool of long-lived connections (caps.c) on its own
 test/test_caps: test/test_caps.c caps.c caps.h $(LIBSANCHO)
@@ -64,14 +64,15 @@ test/test_caps: test/test_caps.c caps.c caps.h $(LIBSANCHO)
 		$(LIBSANCHO) -pthread
 
 # the request head and the plain receive that does not wait (http.c)
-test/test_http: test/test_http.c http.c http.h
-	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c
+test/test_http: test/test_http.c http.c http.h body.c $(LIBSANCHO)
+	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c \
+		body.c $(LIBSANCHO)
 
 # strip.scan after a preview (strip_holder.c) on its own
 test/test_strip_holder: test/test_strip_holder.c strip_holder.c \
-		strip_holder.h task.c body.c http.c $(LIBSANCHO) $(LIBFT)/libft.a
+		strip_holder.h task.c body.c $(LIBSANCHO) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_strip_holder.c \
-		strip_holder.c task.c body.c http.c $(LIBS)
+		strip_holder.c task.c body.c $(LIBS)
 
 test: test/test_body test/test_task test/test_tls test/test_ws test/test_caps \
 		test/test_http test/test_strip_holder

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The streaming frame detector (ft_stream_detect.h) on synthetic strips:
- * rows fed one at a time and in random chunks give the same frames. */
+/* The streaming frame detector (ft_stream_detect.h) on synthetic strips,
+ * fed one row at a time. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,33 +21,19 @@ static void axes(const synth_spec* s, ft_axes* ax) {
   ax->mm_per_pixel = s->x_mm_per_px;
 }
 
-/* feed s's preview t: chunk 0 one line a call (ft_detect_stream_line),
- * else chunks of 1..chunk lines (ft_detect_stream_lines), the sizes from
- * seed */
-static void run_chunked(const synth_spec* s, const float* t, int chunk,
-                        unsigned seed, int end) {
+/* feed s's preview t one line a call; end: then end the strip */
+static void feed(const synth_spec* s, const float* t, int end) {
   static ft_stream_detector d;
   ft_axes ax;
   ft_err e;
-  long l = 0, row = (long)s->px * 3;
+  long l, row = (long)s->px * 3;
   int got = 0, before;
   axes(s, &ax);
   CHECK(ft_init_stream_detector(&d, &ax, s->px, s->film,
                                 ft_find_holder("24x217"), &e) == 0);
-  while(l < s->lines) {
-    int n = 1, k;
-    if(chunk) {
-      seed = seed * 1103515245u + 12345u;
-      n = 1 + (int)((seed >> 16) % (unsigned)chunk);
-      if(l + n > s->lines) n = (int)(s->lines - l);
-      k = ft_detect_stream_lines(&d, t + l * row, n);
-    } else {
-      k = ft_detect_stream_line(&d, t + l * row);
-    }
-    CHECK(k >= 0);
-    got += k;
+  for(l = 0; l < s->lines; l++) {
+    got += ft_detect_stream_line(&d, t + l * row);
     CHECK(got == (int)d.frame_count); /* the count is what was sealed */
-    l += n;
   }
   before = d.frame_count;
   if(end) got += ft_end_stream_detection(&d);
@@ -60,28 +46,14 @@ static void run_chunked(const synth_spec* s, const float* t, int chunk,
   ft_free_stream_detector(&d);
 }
 
-/* one line at a time, then random chunks of up to 300 or of up to 7
- * lines (the strips take turns): every frame the same, bit for bit. The
- * preview stays in T for a later run_chunked. */
+/* the whole strip, ended. The preview stays in T for a later feed. */
 static float* T;
 
 static void run(const synth_spec* s) {
-  static ft_stream_frame a[FT_MAX_FRAMES];
-  static int turn;
-  int na, ga;
-  unsigned seeds[2] = {7, 12345};
-  int chunks[2] = {300, 7};
   free(T);
   T = synth_preview(s);
   CHECK(T != NULL);
-  run_chunked(s, T, 0, 0, 1);
-  memcpy(a, F, sizeof a);
-  na = NF;
-  ga = GRID;
-  run_chunked(s, T, chunks[turn], seeds[turn], 1);
-  turn = !turn;
-  CHECK(NF == na && GRID == ga);
-  CHECK(memcmp(a, F, sizeof a) == 0);
+  feed(s, T, 1);
 }
 
 static void expect_types(const char* want) /* F H p per frame */
@@ -273,7 +245,7 @@ int main(void) {
   run(&s);
   expect_types("FFFFFp");
   CHECK(OPEN_AFTER == 1);
-  run_chunked(&s, T, 0, 0, 0);
+  feed(&s, T, 0);
   CHECK(NF == 5);
 
   /* no sprocket holes in view (as 120 film): the same frames */

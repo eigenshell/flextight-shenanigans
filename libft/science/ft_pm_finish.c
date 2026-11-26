@@ -18,7 +18,6 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
 
 #include "ft_pm.h"
 
@@ -333,23 +332,18 @@ static int32_t compile_finish(const void* parameters, const ft_recipe* recipe,
   ft_guard_finish(get_finish(parameters), recipe->mode, &guarded);
   const ft_finish_parameters* finish = &guarded;
   ft_print_finish* compiled = &render->compiled.finish;
-  /* the matrix, the curves and validation come from the render core;
-   * the input tables are then rebuilt with this finish's paper */
-  if(ft_compile_render(recipe, &compiled->render, error) != 0) return -1;
+  /* validation, the matrix and the curves come from the render core;
+   * the input tables from this finish's paper */
+  if(ft_validate_recipe(recipe, error) != 0) return -1;
+  ft_compile_render_output(recipe, &compiled->render);
   render->kind = FT_PRINT_KIND_FINISH;
   bool is_bw = recipe->mode == FT_RENDER_BW;
   for(uint32_t channel = 0; channel < 3; channel++) {
     /* b&w: apply reads only the green table */
     if(is_bw && channel != GREEN) continue;
     for(uint32_t index = 0; index < FT_RENDER_INPUT_SIZE; index++) {
-      /* the node's transmittance: the float with these bits (as
-       * ft_compile_render) */
-      uint32_t bits = (FT_RENDER_INPUT_FIRST_KEY + index)
-                      << FT_RENDER_INPUT_SHIFT;
-      float transmittance;
-      memcpy(&transmittance, &bits, sizeof transmittance);
-      compiled->render.input[channel][index] =
-        (float)print_on_paper(recipe, finish, channel, transmittance);
+      compiled->render.input[channel][index] = (float)print_on_paper(
+        recipe, finish, channel, ft_get_render_input_node(index));
     }
   }
 
@@ -380,6 +374,78 @@ static int32_t compile_finish(const void* parameters, const ft_recipe* recipe,
     }
   }
   return 0;
+}
+
+/* Tetrahedral interpolation at position (0..size-1 per axis): the cube
+ * cell is split into six tetrahedra by the order of the fractions, and
+ * the value is a weighted sum along the edges of the one that holds the
+ * point. */
+void ft_interpolate_cube(const ft_cube* cube, const float position[3],
+                         float out[3]) {
+  int32_t size = cube->size;
+  int32_t corner[3];
+  float fraction[3];
+  for(uint32_t axis = 0; axis < 3; axis++) {
+    corner[axis] = (int32_t)position[axis];
+    if(corner[axis] > size - 2) corner[axis] = size - 2;
+    fraction[axis] = position[axis] - (float)corner[axis];
+  }
+  /* the node at corner + (red, green, blue), red index fastest */
+#define NODE(red, green, blue)                                               \
+  (cube->nodes +                                                             \
+   3 * (((size_t)(corner[2] + (blue)) * size + corner[1] + (green)) * size + \
+        corner[0] +                                                          \
+        (red)))
+  const float* c000 = NODE(0, 0, 0);
+  const float* c100 = NODE(1, 0, 0);
+  const float* c010 = NODE(0, 1, 0);
+  const float* c001 = NODE(0, 0, 1);
+  const float* c110 = NODE(1, 1, 0);
+  const float* c101 = NODE(1, 0, 1);
+  const float* c011 = NODE(0, 1, 1);
+  const float* c111 = NODE(1, 1, 1);
+#undef NODE
+  float r = fraction[0];
+  float g = fraction[1];
+  float b = fraction[2];
+  for(uint32_t channel = 0; channel < 3; channel++) {
+    uint32_t k = channel;
+    if(r >= g) {
+      if(g >= b) {
+        out[k] = c000[k] +
+                 r * (c100[k] - c000[k]) +
+                 g * (c110[k] - c100[k]) +
+                 b * (c111[k] - c110[k]);
+      } else if(r >= b) {
+        out[k] = c000[k] +
+                 r * (c100[k] - c000[k]) +
+                 b * (c101[k] - c100[k]) +
+                 g * (c111[k] - c101[k]);
+      } else {
+        out[k] = c000[k] +
+                 b * (c001[k] - c000[k]) +
+                 r * (c101[k] - c001[k]) +
+                 g * (c111[k] - c101[k]);
+      }
+    } else {
+      if(b > g) {
+        out[k] = c000[k] +
+                 b * (c001[k] - c000[k]) +
+                 g * (c011[k] - c001[k]) +
+                 r * (c111[k] - c011[k]);
+      } else if(b > r) {
+        out[k] = c000[k] +
+                 g * (c010[k] - c000[k]) +
+                 b * (c011[k] - c010[k]) +
+                 r * (c111[k] - c011[k]);
+      } else {
+        out[k] = c000[k] +
+                 g * (c010[k] - c000[k]) +
+                 r * (c110[k] - c010[k]) +
+                 b * (c111[k] - c110[k]);
+      }
+    }
+  }
 }
 
 void ft_apply_finish(const ft_print_finish* finish, const float* input,

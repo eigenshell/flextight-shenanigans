@@ -10,15 +10,20 @@ FTIO = ../ftio
 # libft's core only: the layering promise (libft/test/layering.sh)
 INC = -I$(FTIO) -I$(LIBFT)/core
 
-# SANCHO_UNITS: the sources (sources.mk, shared with ft/Makefile)
-include sources.mk
-OBJ = $(SANCHO_UNITS:.c=.o) $(SANCHO_HOST_UNITS:.c=.o)
+SRC = sc_connect.c sc_commands.c sc_firmware.c sc_message.c sc_motion.c \
+	sc_stream.c sc_scan.c sc_run.c sc_safety.c \
+	sc_window.c sc_holder_code.c sc_thread.c sc_task.c sc_queue.c \
+	sc_ledger.c sc_session.c sc_focusmap.c sc_data.c
+OBJ = $(SRC:.c=.o)
 # libft's scanner tier (SCANNER in libft/sources.mk)
 SCANNER_A = $(LIBFT)/libft_scanner.a
 
 all: libsancho.a check-core
 
+# removed first: ar would keep a member that has left SRC, and
+# check-core would still see its calls
 libsancho.a: $(OBJ)
+	rm -f $@
 	$(AR) rcs $@ $(OBJ)
 
 # Sancho links only libft's scanner tier, the core units libft's

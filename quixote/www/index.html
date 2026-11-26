@@ -50,16 +50,14 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
-const W=new Worker("ftweb.js"),WS=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
-W.onmessage=WS.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
-// two engines, each its own heap: WS the strip's (preview, stream and its
-// job), W the frames' (windows, prints, queue planning); print state and
-// the lens to both. eg: bumped when a call that changes what a print
+const W=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
+W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
+// the engine, one worker (ftweb.js: calls in order, a quick one ahead of
+// queued heavy ones). eg: bumped when a call that changes what a print
 // reads is sent and when it ends (review.js's print cache)
-const FO=/^(frame(Add|Split|Merge)|frames(Set|Redetect))$/,SL=/^(live|stream|strip|preview|job|plan$|frameBox|shareKeys)/,BL=/^(lens|planLoad|print(Load|New|Emulsion|Paper)|clicks|rotate|setName)$/,EG=/^(cut|measure|print(Load|New|Emulsion|Paper)|previewLoad|streamBegin|streamWindows|frameBox)$/;
-const wpost=(w,op,t,a)=>new Promise((y,n)=>{calls.set(++cid,[y,n]);w.postMessage({id:cid,op,a},t)});
-const ft=(op,...a)=>ft.t(op,[],...a);ft.on=(w,op,...a)=>wpost(w,op,[],a);
-ft.t=(op,t,...a)=>{const b=EG.test(op)||FO.test(op);if(b)eg++;const p=BL.test(op)?both(op,a):wpost(SL.test(op)||FO.test(op)?WS:W,op,t,a);return b?p.finally(()=>eg++):p};
+const EG=/^(print(Load|New|Emulsion|Paper)|streamBegin|streamWindows|frame(Box|Add|Split|Merge)|frames(Set|Redetect))$/;
+const ft=(op,...a)=>ft.t(op,[],...a);
+ft.t=(op,t,...a)=>{const b=EG.test(op);if(b)eg++;const p=new Promise((y,n)=>{calls.set(++cid,[y,n]);W.postMessage({id:cid,op,a},t)});return b?p.finally(()=>eg++):p};
 function st(m,err){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err)}
 // the session (spec: one controlling page): its token on every request
 // (kept per tab: a reload claims it again); held or busy: a viewer

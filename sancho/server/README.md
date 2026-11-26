@@ -67,35 +67,12 @@ refused) until per-frame resolution.
 The box does no image or planning work. The page does, in C compiled to
 wasm (`quixote/engine`, `ftweb.wasm` in a worker): it plans the share
 windows, cuts each window scan as it lands, measures each frame's colour
-balance and prints, with the same bytes as `ftdev cut` + `ftdev print
---roll` (one frame a call). ftwebd owns the scanner: it runs the page's
+balance and prints (one frame a call; `ftdev` runs the same engine on
+files). ftwebd owns the scanner: it runs the page's
 tasks (one scan window each) through Sancho's queue in its own process,
 streams what happens, keeps the strip's files (checking `strip.job` and
 `strip.print` with libft before it writes them) and the ledger of past
 scans (`ledger.txt`).
-
-## Run it (Windows scanner box)
-
-```
-build.bat                      REM winlibs mingw (posix threads) on PATH
-REM on a PC with the wasi-sdk: make -C quixote/engine www  -> www\ftweb.wasm
-copy ftwebd.exe and www\ (index.html, review.js, ftweb.js, ftweb.wasm)
-into one folder, with MICROCOD.3XX beside ftwebd.exe:
-  web\ftwebd.exe  web\MICROCOD.3XX  web\www\...
-cd web
-ftwebd                          REM --port 8080 --strips strips --www www
-                                REM --microcode MICROCOD.3XX
-```
-
-Then open `http://<box>:8080/` from a phone or PC on the LAN (Windows
-Firewall: allow TCP 8080 from the local subnet). FlexColor must be
-closed: ftwebd holds the scanner while it runs. Start it from its
-folder: `focus.txt` (the lens model, read once at start) and
-`ledger.txt` are there. After a power-up ftwebd uploads the scanner's
-microcode by itself (at start, or before the next scan when the scanner
-comes back later): `MICROCOD.3XX` from `--microcode`, else beside
-ftwebd, else the current directory. Ctrl+C stops it cleanly: a running
-scan is aborted and the scanner parked.
 
 ## Debian
 
@@ -103,7 +80,7 @@ The Linux scanner box (Debian 13, Adaptec 2940AU; the scanner is
 `/dev/sg1`). ft talks SG_IO there (`ft/README.md`: Linux).
 
 ```
-apt install build-essential pkg-config git libjpeg-dev liblcms2-dev libtiff-dev \
+apt install build-essential pkg-config git libjpeg-dev liblcms2-dev \
     libmbedtls-dev                 # TLS for https targets (trixie: 3.6)
 git clone <this repo> /root/flexcolor && cd /root/flexcolor
 make -C sancho/server            # ./ftwebd (SG_IO)
@@ -121,8 +98,12 @@ setsid nohup ./ftwebd --microcode /root/run/MICROCOD.3XX \
 Then open `https://<box>:8080/` (ftwebd listens on every interface;
 HTTPS below).
 Run as root: the scanner's sg node is root-only (`/dev/sg1` root:root
-0600). Strips go to `/root/run/strips/`; `focus.txt` is optional
-(without it the built-in curve, and `/api/focus.txt` answers 404).
+0600). Strips go to `/root/run/strips/`; `focus.txt` (the lens model,
+read once at start) is optional (without it the built-in curve, and
+`/api/focus.txt` answers 404). After a power-up ftwebd uploads the
+scanner's microcode by itself (at start, or before the next scan when
+the scanner comes back later): `MICROCOD.3XX` from `--microcode`, else
+beside ftwebd, else the current directory.
 Stop: `pkill -x ftwebd` (SIGTERM: the running scan is aborted, the
 scanner parked), then the `setsid` line again. Don't rebuild during a
 scan: the link means the next start runs the new binary.
@@ -146,8 +127,7 @@ IPv4 address of the machine, 127.0.0.1, localhost, the host name and
 one of the machine's current addresses is not in the certificate (a new
 DHCP lease: restart ftwebd). `--no-tls` serves plain http as before
 (and needs no key). `ftwebd_fake` is plain unless given `--tls` (the
-tests speak `http://127.0.0.1`); Windows (`build.bat`, no mbedTLS) is
-always plain.
+tests speak `http://127.0.0.1`).
 
 `ftwebd.service` runs the same from systemd (`systemd-analyze verify`
 accepts it; not yet enabled on the box):
@@ -155,21 +135,20 @@ accepts it; not yet enabled on the box):
 daemon-reload && systemctl enable --now ftwebd` (stop the `setsid` one
 first: both want port 8080).
 
-Strips live in `strips\<name>\`. Sancho keeps no scan data there (and
-no image in memory past the page's ack): a preview, share or focus
+Strips live in `strips/<name>/`. Sancho keeps no scan data there (and
+no image in memory past the page's ack): a preview or share
 task's lines go to the page through its data stream (below), and the
 page saves them. The strip folder holds only small state files:
 `strip.preview.job`, `strip.job`, `strip.scan`
 (the landing page's choices), `strip.review` (each frame's decision),
-`strip.print` (emulsion, names, clicks and turns), `strip.focus` (the
-page's measured focus for the strip) and `strip.resume` (the unfinished
-tasks of a job that was ended, one per line; the page deletes it).
+`strip.print` (emulsion, names, clicks and turns) and `strip.focus` (the
+page's measured focus for the strip).
 Every file ftwebd writes goes to `<file>.tmp` and is renamed over it: a
 GET racing a write gets the old file or the new one, whole.
 
 ## Data stream
 
-Each preview, share and focus task streams its scan data to the page
+Each preview and share task streams its scan data to the page
 from a fixed ring in RAM (`sancho/sc_data.h`, `SC_DATA_RING_BYTES` =
 256 KiB, no heap: 5 of the widest bin-1 lines, 32 mm at 6300 ppi =
 47622 B, or 11 of the widest bin-2 lines, 23814 B). When the ring is
@@ -242,8 +221,7 @@ token); other devices are viewers: the queue, the progress lines and the
 ledger, no image data. A controller with no open event stream and no
 request for 30 s is gone; during a job that ends the job: the running
 task is aborted (its data dropped: an ERROR record), the queue cleared, the scanner
-parked, the unfinished tasks written to `strip.resume` and a `job` line
-to the ledger. Another device may take over (`?force=1`): the same
+parked and a `job` line written to the ledger. Another device may take over (`?force=1`): the same
 happens first.
 
 ## The page's files
@@ -278,7 +256,7 @@ token). `POST /api/strips` takes a form body
 | `GET /api/tasks` | *viewer*; `{rev, is_park_failed, is_ledger_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
 | `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"share","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus): 202 `{id}`; 422 a bad body or an unsafe window or offset; 404 no such strip; 409 the name exists; 507 the queue is full |
 | `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
-| `GET /api/data` | *viewer* at the HTTP level (its `hello` carries the token); the data socket, a WebSocket (Data stream, above); 400 without `Upgrade` |
+| `GET /api/data` | *viewer* at the HTTP level (its `hello` carries the token); the data socket, a WebSocket (Data stream, above); 400 without `Upgrade`; 503 while two are not yet greeted |
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
 | `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}` |
 | `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens; one controller stream (a newer one takes over, the older ends) and two viewers' (a third: 503) at a time |
@@ -286,12 +264,13 @@ token). `POST /api/strips` takes a form body
 | `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
 | `GET /api/ledger` | *viewer*; the ledger, text: one `task id=..` line per ended task, one `job strip=..` line per ended job, one `file task=.. strip=.. frame=.. file=.. result=written\|failed bytes=.. [reason=".."]` line per file the page reported (the last 256) |
 | `PUT /api/ledger/{id}` | `{"stats":"..."}` on task id's line, once: 200; 202 held until the task's line is written; 404; 409 already; 422 |
+| `GET\|PUT /api/focusmap` | the focus map, text (`focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop |
+| `GET /api/focusmap/status` | `{"state":"missing\|loaded\|corrupt","cells","dirty","store_failed"}` (state: how the map started) |
 | `POST /api/ledger/files` | a file the page wrote or failed to write: `{"task":7,"strip":"a","frame":3,"file":"a/03.dng","result":"written"\|"failed","bytes":N[,"reason":".."]}`, a `file` line with Sancho's time: 200; 404 no such strip; 422 a bad body, or a value with a space |
 | `GET /api/strips` | *viewer*; `[{name, job, png, print}]` |
 | `POST /api/strips` `name=[&ppi=&holder=&emulsion=[&jpeg=1\|0]]` | the folder created; with the landing page's choices, kept as `strip.scan` (+ `created =`, and `jpeg = yes\|no` when given: the strip's JPEG box); 422 on a bad name or choice |
-| `GET\|PUT /api/strips/{s}/strip.job`, `strip.print`, `strip.preview.job`, `strip.review`, `strip.focus` | the whole file; PUT checked (422); `strip.review` lines are `<frame> pending\|confirmed\|skipped[ ppi=N][ peek=0\|1]` (a frame's own resolution and focus peek) |
+| `GET\|PUT /api/strips/{s}/strip.job`, `strip.print`, `strip.preview.job`, `strip.review`, `strip.focus`, `strip.undo` | the whole file; PUT checked (422); `strip.review` lines are `<frame> pending\|confirmed\|skipped[ ppi=N][ peek=0\|1]` (a frame's own resolution and focus peek); `strip.undo`'s job texts must parse |
 | `GET /api/strips/{s}/strip.scan` | the landing page's choices (read only) |
-| `GET\|DELETE /api/strips/{s}/strip.resume` | an ended job's unfinished tasks, one JSON task per line |
 
 ## Linux
 

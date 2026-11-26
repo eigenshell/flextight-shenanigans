@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Streaming develop against the whole-image ft_develop (the oracle):
+/* Streaming develop against the whole-image develop (the oracle):
  * bit-identical transmittance at every bin, with Faul Pixs and user
  * defects, on noisy synthetic scans. */
 #include <stdlib.h>
@@ -15,6 +15,19 @@ static unsigned rng = 12345;
 static unsigned rnd(void) {
   rng = rng * 1103515245u + 12345u;
   return rng >> 8;
+}
+
+/* the whole-image develop, cropped and turned (row = px, column = line) */
+static int32_t develop(const unsigned short* raw, const unsigned short* cal,
+                       const char* faul, const ft_develop_options* o,
+                       ft_image* im, ft_err* e) {
+  uint32_t aligned;
+  float* t = ft_develop_transmittance(raw, L, P, cal, CL, faul, strlen(faul), o,
+                                      &aligned, e);
+  if(t == NULL) return -1;
+  int32_t rc = ft_crop_and_orient(t, aligned, P, o, im, e);
+  free(t);
+  return rc;
 }
 
 int main(void) {
@@ -58,7 +71,7 @@ int main(void) {
     o.defects = &d;
 
     ft_init_image(&im);
-    CHECK(ft_develop(raw, L, P, cal, CL, faul, strlen(faul), &o, &im, &e) == 0);
+    CHECK(develop(raw, cal, faul, &o, &im, &e) == 0);
     CHECK((int)im.width == L - 2 * k && (int)im.height == P);
 
     s = ft_open_stream(P, cal, CL, faul, strlen(faul), &o, &e);
@@ -68,7 +81,7 @@ int main(void) {
       int rc = ft_push_stream_line(s, raw + (size_t)l * P * 3, out, &e);
       CHECK(rc == (l >= 2 * k));
       if(rc != 1) continue;
-      /* ft_develop's image is transposed: row = px, column = line */
+      /* develop's image is transposed: row = px, column = line */
       for(c = 0; c < P; c++)
         for(i = 0; i < 3; i++)
           mismatch +=
