@@ -28,7 +28,7 @@ function localTime(d) {
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" +
     p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }
-// SCAN's new scan: its scan.json (v1, library.js scanCheck) from the
+// SCAN's new scan: its scan.json (v2, library.js scanCheck) from the
 // landing's choices (ppi, the holder picked, the film, the JPEG box) and
 // the engine's and Sancho's versions; the rest is filled as it goes
 async function scanNew(ppi, holder, stock, jpeg) {
@@ -184,7 +184,7 @@ const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" heigh
 <div class="row"><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
 <div id="keys"></div>
 <div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button></div>
-<div class="row"><select id="fppi" aria-label="Frame resolution"></select><label class="note"><input type="checkbox" id="fpk"> Focus peek</label></div>
+<div class="row"><select id="fppi" aria-label="Frame resolution"></select><label class="note"><input type="checkbox" id="fpk"> Focus peek</label><label class="note"><input type="checkbox" id="fdust"> Dust removal</label></div>
 <div class="row acts"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
 <div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button></div>
 <div class="row acts"><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>
@@ -215,6 +215,10 @@ let fppi = {},
 const ppiOf = (n) => fppi[n] || (scan ? scan.ppi : 0),
   peekOf = (n) => (fpeek[n] != null ? fpeek[n] : peekOn() ? 1 : 0),
   pxOf = (n) => resPx.get(ppiOf(n)) || 0;
+// each frame's dust removal (dust.js), the scan's frames[].dust: off
+// unless set; any time, before or after the frame is written
+let dusts = {};
+const dustOf = (n) => !!dusts[n];
 let pvOk = 0,
   pvImg = null,
   kk = {},
@@ -252,7 +256,7 @@ const NN = (n) => String(n).padStart(2, "0"),
   frame = (n) => frames.find((f) => f.n === n);
 
 // ---------------------------------------------------------------- the scan
-// The open scan (scans/<id>/scan.json, v1: library.js) as this page holds
+// The open scan (scans/<id>/scan.json, v2: library.js) as this page holds
 // it: read once as its review opens (scanOpen), every change made here
 // (scanSync takes the page's maps over), written whole by scanSave; every
 // read comes from it. null: none open (no library, the scan not in it,
@@ -281,6 +285,7 @@ function scanFrame(n) {
       emulsion: null,
       cmyd: [0, 0, 0, 0],
       rotate: 0,
+      dust: false,
       detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 },
       focus: null,
       raw: null,
@@ -292,15 +297,17 @@ function scanFrame(n) {
   }
   return e;
 }
-// the page's maps into the scan: each frame's decision, resolution and
-// peek; its name, clicks and turn once the print is read here (gen.ok:
-// before, the scan's own stay); the film and paper; the peek's check
+// the page's maps into the scan: each frame's decision, resolution,
+// peek and dust removal; its name, clicks and turn once the print is read
+// here (gen.ok: before, the scan's own stay); the film and paper; the
+// peek's check
 function scanSync() {
   for (const f of frames) {
     const e = scanFrame(f.n);
     e.decision = dec[f.n] || "pending";
     e.ppi = ppiOf(f.n) || null;
     e.peek = peekOf(f.n);
+    e.dust = dustOf(f.n);
     if (gen.ok) {
       e.name = nm[f.n] || "";
       e.cmyd = kOf(f.n).slice();
@@ -455,6 +462,7 @@ async function review(s) {
   dec = {};
   fppi = {};
   fpeek = {};
+  dusts = {};
   landed = [];
   sel = 0;
   kk = {};
@@ -660,10 +668,12 @@ async function edits() {
   dec = {};
   fppi = {};
   fpeek = {};
+  dusts = {};
   for (const f of scan.frames) {
     dec[f.n] = f.decision;
     if (f.ppi !== null) fppi[f.n] = f.ppi;
     if (f.peek !== null) fpeek[f.n] = f.peek;
+    if (f.dust) dusts[f.n] = true;
   }
   try {
     await printFrom(scan);
@@ -2161,6 +2171,35 @@ function frameCtrls(n) {
   $("fpk").checked = !!peekOf(n);
   $("fpk").disabled = locked;
   $("fpk").title = "a focus peek before its window (" + keyFor("peek") + ")";
+  // dust removal: never locked (a frame written gets its JPEG again)
+  $("fdust").checked = dustOf(n);
+  $("fdust").disabled = !f;
+  $("fdust").title = "the dust taken off this frame's JPEG, on the GPU, from its DNG once written " +
+    "(the DNG stays as scanned)";
+}
+// a frame's dust removal turned on or off: kept (the scan's
+// frames[].dust); a frame already written whose JPEG was made the other
+// way gets it again (dustRender)
+function dustSet(n, on) {
+  const e = scan && scan.frames.find((x) => x.n === n);
+  if (!frame(n) || !scan || !ctl()) {
+    frameCtrls(n);
+    return;
+  }
+  if (on) dusts[n] = true;
+  else delete dusts[n];
+  scanSave();
+  frameCtrls(n);
+  if (e && e.raw && e.out && e.out.dust !== on) dustRender(scanAt, n);
+}
+// frame n's JPEG made again from its DNG with the scan's recipe and its
+// dust removal (viewer.js vwRender: one render at a time; dust.js on the
+// GPU), once scan.json holds every change made before; each step said
+// under the frames (#qsw)
+function dustRender(id, n) {
+  const say = (m, bad) => wrSay(n, "frame " + n + ": " + m, bad);
+  say("its JPEG made again " + (dustOf(n) ? "with" : "without") + " dust removal: queued");
+  scanSave().then(() => vwRender(id, n, say));
 }
 // a frame's settings changed: kept (the scan's frames[].ppi and .peek),
 // the plan again (the scan's job)
@@ -3916,9 +3955,11 @@ async function wrBegin(q, p) {
     if (await wrGone(q, f)) return;
     await f.dng.sink.put(new Uint8Array(d.head));
     if (jpg) {
-      // the recipe it prints with (frames[].out), as the handle takes it
+      // the recipe it prints with (frames[].out), as the handle takes it:
+      // never dust removal (it needs the whole DNG: dustRender, once done)
       f.recipe = { libft: ftVersion, stock: film ? film.emulsion : scan.stock,
-                   look: film ? film.paper : scan.look, cmyd: kOf(n).slice(), rotate: turnOf(n) };
+                   look: film ? film.paper : scan.look, cmyd: kOf(n).slice(), rotate: turnOf(n),
+                   dust: false };
       const r = await ft("jpegBegin", n, cal, mt, p.faul, null, THUMB_EDGE);
       f.jpg = { h: r.handle, sink: null, done: 0, out: null };
       if (await wrGone(q, f)) return;
@@ -4052,6 +4093,8 @@ function wrDone(q, f) {
       scanGone(dir, old.file);
       scanGone(dir, old.thumb);
     });
+    // with dust removal: its JPEG again, from the DNG now whole
+    if (dustOf(f.n)) dustRender(q.s, f.n);
   }
   const j = out ? ", out/" + f.base + ".jpg and its thumb" : "";
   wrSay(f.n, "wrote " + q.s + "/raw/" + f.base + ".dng" + j + (f.why ? "; " + f.why : ""), !!f.why);
@@ -4432,6 +4475,7 @@ function wire() {
   $("name").onchange = setName;
   $("fppi").onchange = () => frameSet(sel, +$("fppi").value, peekOf(sel));
   $("fpk").onchange = () => frameSet(sel, ppiOf(sel), $("fpk").checked ? 1 : 0);
+  $("fdust").onchange = () => dustSet(sel, $("fdust").checked);
   $("pfilm").onchange = () => setFilm("printEmulsion", $("pfilm").value);
   $("ppaper").onchange = () => setFilm("printPaper", $("ppaper").value);
   $("tl").onclick = () => turn(-90);

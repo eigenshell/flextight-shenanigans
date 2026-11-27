@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Dust removal per frame
+
+- Review: a frame's "Dust removal" box (beside Focus peek, any time,
+  before or after the frame is written). A frame with it gets its JPEG
+  made again from its DNG once the DNG is whole, the dust taken off on
+  the way; the DNG stays as scanned. Turned on or off on a written frame:
+  its JPEG again. Renders go one at a time (the viewer's Render too).
+- `quixote/www/dust.js`: a U-Net trained on dusty and hand-cleaned scans
+  (6300 ppi colour negative) predicts the density dust adds per pixel and
+  colour; where it predicts 0.03 D or more (spots of 6 px and up) that
+  density comes off, with a soft edge and the colour inside smoothed.
+  Runs on WebGPU (own WGSL, tiles of 512 px + 48 px context, the repair
+  in 128-row bands), about 6 s for a 56 MP frame on a laptop GPU; the
+  same pixels as the PyTorch model to 5/65535. On frames the network
+  never saw: 82-85 % of the dust removed (NegPy's automatic mode: 19-28 %).
+  No WebGPU (or no HTTPS): the frame's JPEG stays as scanned and says why.
+- The weights (`quixote/www/dust.bin`, 3.9 MB float16, BatchNorm folded)
+  are not in git (hygiene: no binaries over 512 KB); deployed beside the
+  page, pinned in `dust.js` by SHA-256 (another file is refused).
+- `scan.json` schema 2: `frames[].dust` and `frames[].out.dust`; a v1
+  scan is read as v2 (no dust removal anywhere) and written back as v2.
+  The viewer says "out of date" when a JPEG's dust removal is not the
+  frame's.
+
 ### The page keeps a library folder
 
 - Card C is now "Library": the page writes into one folder it remembers

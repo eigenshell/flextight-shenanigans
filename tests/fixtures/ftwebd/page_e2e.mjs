@@ -1822,20 +1822,20 @@ async function recover(out) {
 // a function run in the page (its source sent, so page globals inside),
 // its arguments as JSON
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
-// scan.json v1 as the plan's table has it (plan 2026-11-26 section 2):
-// a frame, its raw and out records, a scan
+// scan.json v2 as the plan's table has it (plan 2026-11-26 section 2,
+// + dust removal): a frame, its raw and out records, a scan
 const NN2 = (n) => String(n).padStart(2, "0");
-const V1_FRAME = (n, o = {}) => Object.assign({
+const V2_FRAME = (n, o = {}) => Object.assign({
   n, decision: "confirmed", ppi: null, peek: null, name: "", emulsion: null, cmyd: [0, 0, 0, 0],
-  rotate: 0, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
+  rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
   raw: null, failed: null, out: null }, o);
-const V1_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+const V2_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
                                 task: 7, boot: 1 });
-const V1_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+const V2_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
                          libft: "1.0.0-alpha1", stock: "portra400", look: "", cmyd: [0, 0, 0, 0],
-                         rotate: 0 });
-const V1_SCAN = (frames, o = {}) => Object.assign({
-  schema: 1, created: "2026-11-26T10:00:00",
+                         rotate: 0, dust: false });
+const V2_SCAN = (frames, o = {}) => Object.assign({
+  schema: 2, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   stock: "portra400", look: "", proxy: null, detected: null, job: null, focus_checked: false,
@@ -1864,16 +1864,16 @@ async function library(out) {
   await fsa("granted", "granted", "", R().sid, false);
   await bare();
   await ev(KIT);
-  const s1 = V1_SCAN([
-    V1_FRAME(1, { raw: V1_RAW(1, 10), out: V1_OUT(1) }),
-    V1_FRAME(2, { raw: V1_RAW(2, 10) }),
-    V1_FRAME(3, { raw: V1_RAW(3, 10) }),
-    V1_FRAME(4, { raw: V1_RAW(4, 10), out: V1_OUT(4) }),
-    V1_FRAME(5, { raw: V1_RAW(5, 10), out: V1_OUT(5) }),
-    V1_FRAME(6, { raw: V1_RAW(6, 10), out: V1_OUT(6) }),
-    V1_FRAME(7, { decision: "pending" }),
+  const s1 = V2_SCAN([
+    V2_FRAME(1, { raw: V2_RAW(1, 10), out: V2_OUT(1) }),
+    V2_FRAME(2, { raw: V2_RAW(2, 10) }),
+    V2_FRAME(3, { raw: V2_RAW(3, 10) }),
+    V2_FRAME(4, { raw: V2_RAW(4, 10), out: V2_OUT(4) }),
+    V2_FRAME(5, { raw: V2_RAW(5, 10), out: V2_OUT(5) }),
+    V2_FRAME(6, { raw: V2_RAW(6, 10), out: V2_OUT(6) }),
+    V2_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V1_SCAN([V1_FRAME(1, { raw: V1_RAW(1, 4) })]);
+  const one = V2_SCAN([V2_FRAME(1, { raw: V2_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   // the table's library, t/
   await inPage(async (s1, one, lib1) => {
@@ -1916,7 +1916,7 @@ async function library(out) {
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 2, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 3, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);

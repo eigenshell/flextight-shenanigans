@@ -1837,8 +1837,8 @@ def test_page_library_table(library):
     r = by["renamed by hand"]
     assert (r["state"], r["proxy"], r["frames"], r["unknown"]) == \
         ("ok", "none", [{"n": 1, "raw": "ok", "out": "not rendered"}], [])
-    # scan.json missing or unparseable (or not v1): broken; newer: read
-    # only; older than v1: no such schema (nothing to migrate from yet)
+    # scan.json missing or unparseable (or not v2): broken; newer: read
+    # only; below v1: no such schema (v1 is read as v2)
     assert by["2026-11-25_010"]["why"] == "no scan.json"
     assert by["2026-11-26_002"]["why"].startswith("scan.json is not JSON (")
     assert by["2026-11-26_003"]["why"] == "scan.json rating is an unknown key"
@@ -1850,8 +1850,8 @@ def test_page_library_table(library):
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 2, this page "
-        "knows 1)")
+        "made by a newer version of this page (scan schema 3, this page "
+        "knows 2)")
     # nothing written, nothing changed by the open and the listing
     assert out["calls"] == {}
     assert out["after"] == out["before"]
@@ -1891,7 +1891,7 @@ def test_page_library_table(library):
     assert cr["newer"] == cr["again"]
     assert cr["newerText"] == '{"format": "flextight-library", "schema": 2, ' \
                               '"more": 1}'
-    # scan.json v1, strict: every key, none unknown, each of its type
+    # scan.json v2, strict: every key, none unknown, each of its type
     ck = out["check"]
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
     for k, v in {
@@ -1922,8 +1922,8 @@ def test_page_library_table(library):
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 2, "
-                          "this page knows 1)")
+                          "by a newer version of this page (scan schema 3, "
+                          "this page knows 2)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -1946,27 +1946,39 @@ def test_page_library_table(library):
 
 
 # the library's viewer (#lib, viewer.js) on a library made of ftdev's
-# files: scan.json v1 as section 2 of the plan has it
-def v1_frame(n, **kw):
+# files: scan.json v2 as section 2 of the plan has it (+ dust removal)
+def v2_frame(n, **kw):
     f = {"n": n, "decision": "confirmed", "ppi": None, "peek": None,
          "name": "", "emulsion": None, "cmyd": [0, 0, 0, 0], "rotate": 0,
-         "detail": {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0,
+         "dust": False, "detail": {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0,
                     "sharpen": 0},
          "focus": None, "raw": None, "failed": None, "out": None}
     f.update(kw)
     return f
 
 
-def v1_raw(n, b, sha=None):
+def v2_raw(n, b, sha=None):
     return {"file": "raw/%02d.dng" % n, "bytes": len(b),
             "sha256": sha or hashlib.sha256(b).hexdigest(), "task": n,
             "boot": 1}
 
 
-def v1_out(n, libft, cmyd=(0, 0, 0, 0), rotate=0):
+def v2_out(n, libft, cmyd=(0, 0, 0, 0), rotate=0):
     return {"file": "out/%02d.jpg" % n, "thumb": "out/thumbs/%02d.jpg" % n,
             "libft": libft, "stock": "generic-neg", "look": "",
-            "cmyd": list(cmyd), "rotate": rotate}
+            "cmyd": list(cmyd), "rotate": rotate, "dust": False}
+
+
+def as_v1(scan):
+    """a v2 scan as v1 wrote it (no dust removal anywhere): the page
+    reads it as v2 (library.js scanFromV1)"""
+    s = json.loads(json.dumps(scan))
+    s["schema"] = 1
+    for f in s["frames"]:
+        del f["dust"]
+        if f["out"]:
+            del f["out"]["dust"]
+    return s
 
 
 # libft's version today (pinned: a wire literal, scan.json's)
@@ -1985,8 +1997,8 @@ def viewer_library(tmp):
                       raw changed (its size), 7 not scanned; a file it
                       does not name
       2026-11-26_002  frame 1 rendered, its raw one byte changed at the
-                      same size
-      2026-11-26_003  a scan.json of schema 2 (newer)"""
+                      same size; its scan.json v1 (read as v2)
+      2026-11-26_003  a scan.json of schema 3 (newer)"""
     make("-C", FTWEB)
     make("-C", ROOT / "libft", "test/window_dump")
     made = tmp / "made"
@@ -2004,7 +2016,7 @@ def viewer_library(tmp):
     text = job.read_text()
 
     def scan(frames):
-        return {"schema": 1, "created": "2026-11-26T10:00:00",
+        return {"schema": 2, "created": "2026-11-26T10:00:00",
                 "versions": {"libft": "0.9.0", "sancho": "0.9.0"},
                 "holder": {"choice": "auto", "type": "24x217",
                            "code": "770C", "note": ""},
@@ -2013,13 +2025,13 @@ def viewer_library(tmp):
                 "focus_checked": False, "frames": frames}
     a = "scans/2026-11-26_001/"
     put[a + "scan.json"] = json.dumps(scan([
-        v1_frame(1, raw=v1_raw(1, d1), out=v1_out(1, "0.9.0")),
-        v1_frame(2, cmyd=[3, -2, 0, 1], rotate=90, raw=v1_raw(2, d2)),
-        v1_frame(4, raw=v1_raw(4, b"x" * 10),
-                 out=v1_out(4, LIBFT, cmyd=(1, 0, 0, 0))),
-        v1_frame(5, raw=v1_raw(5, b"x" * 10)),
-        v1_frame(6, raw=v1_raw(6, b"x" * 10)),
-        v1_frame(7, decision="pending")]), indent=2) + "\n"
+        v2_frame(1, raw=v2_raw(1, d1), out=v2_out(1, "0.9.0")),
+        v2_frame(2, cmyd=[3, -2, 0, 1], rotate=90, raw=v2_raw(2, d2)),
+        v2_frame(4, raw=v2_raw(4, b"x" * 10),
+                 out=v2_out(4, LIBFT, cmyd=(1, 0, 0, 0))),
+        v2_frame(5, raw=v2_raw(5, b"x" * 10)),
+        v2_frame(6, raw=v2_raw(6, b"x" * 10)),
+        v2_frame(7, decision="pending")]), indent=2) + "\n"
     put.update({a + "raw/strip.dng": proxy.read_bytes(), a + "raw/01.dng": d1,
                 a + "raw/02.dng": d2, a + "out/01.jpg": q1,
                 a + "out/thumbs/01.jpg": t1, a + "raw/04.dng": b"x" * 10,
@@ -2028,13 +2040,13 @@ def viewer_library(tmp):
     b = "scans/2026-11-26_002/"
     changed = bytearray(d1)
     changed[len(d1) // 2] ^= 0x01
-    put[b + "scan.json"] = json.dumps(scan([
-        v1_frame(1, raw=v1_raw(1, d1), out=v1_out(1, LIBFT))]), indent=2)
+    put[b + "scan.json"] = json.dumps(as_v1(scan([
+        v2_frame(1, raw=v2_raw(1, d1), out=v2_out(1, LIBFT))])), indent=2)
     put.update({b + "raw/strip.dng": proxy.read_bytes(),
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 2, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 3, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -2091,7 +2103,7 @@ def test_page_library_viewer(libviewer):
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 2, this page knows 1): "
+                             "page (scan schema 3, this page knows 2): "
                              "nothing is rendered or written here")
     # browsing reads library.json, the scan.json files and the thumbs
     # (shown), never a raw or a JPEG
@@ -2123,7 +2135,7 @@ def test_page_library_viewer(libviewer):
                                 "thumb": "out/thumbs/02.jpg",
                                 "libft": LIBFT, "stock": "generic-neg",
                                 "look": "", "cmyd": [3, -2, 0, 1],
-                                "rotate": 90}
+                                "rotate": 90, "dust": False}
     assert json.loads(r2["scan"]) == want
     # the picture ftdev --render makes of the same files and recipe
     pr = made / "viewer.print"
@@ -2181,7 +2193,7 @@ def test_page_library_viewer(libviewer):
     assert by_frame(json.loads(bk["scan"]))[1]["out"] == {
         "file": "out/01.jpg", "thumb": "out/thumbs/01.jpg", "libft": LIBFT,
         "stock": "generic-neg", "look": "", "cmyd": [0, 0, 0, 0],
-        "rotate": 0}
+        "rotate": 0, "dust": False}
     same_picture(base64.b64decode(bk["jpg"]),
                  (made / "quick0" / "quick_frame01.jpg").read_bytes())
 
@@ -2267,7 +2279,7 @@ def test_page_folder_writer(folder):
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "stock", "look", "proxy", "detected", "job",
                         "focus_checked", "frames"], list(sc)
-    assert sc["schema"] == 1
+    assert sc["schema"] == 2
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]
@@ -2286,8 +2298,9 @@ def test_page_folder_writer(folder):
     win = out["task"]
     for n, f in fr.items():
         assert list(f) == ["n", "decision", "ppi", "peek", "name",
-                           "emulsion", "cmyd", "rotate", "detail", "focus",
-                           "raw", "failed", "out"], list(f)
+                           "emulsion", "cmyd", "rotate", "dust", "detail",
+                           "focus", "raw", "failed", "out"], list(f)
+        assert f["dust"] is False, f
         assert (f["decision"], f["ppi"], f["peek"], f["name"],
                 f["emulsion"], f["cmyd"], f["rotate"], f["failed"]) == \
             ({1: "confirmed", 6: "pending"}.get(n, "skipped"), 525, 1, "",
@@ -2308,7 +2321,8 @@ def test_page_folder_writer(folder):
     assert f1["out"] == {"file": "out/01.jpg", "thumb": "out/thumbs/01.jpg",
                          "libft": sc["versions"]["libft"],
                          "stock": "generic-neg", "look": "",
-                         "cmyd": [0, 0, 0, 0], "rotate": 0}, f1["out"]
+                         "cmyd": [0, 0, 0, 0], "rotate": 0,
+                         "dust": False}, f1["out"]
     # the spool (stream.js, cap 64 KB here): the window's lines never
     # kept on the page; its acks held at the cap and the scan went on as
     # the writer drained (said in #qsw); its file gone once the frame
