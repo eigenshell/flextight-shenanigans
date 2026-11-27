@@ -112,7 +112,26 @@ test-setup: $(SETUP_TESTS) test/test_microcode
 	./test/test_setup
 	./test/test_microcode
 
-test: $(TESTS) test-setup
+# Sancho's own update (SANCHO_UPDATE_UNITS, update spec) on its own: a
+# RAM flash of its own and the idle gate scripted; SHA-256 and the
+# signature on mbedTLS's PSA (SANCHO_UPDATE_PSA_UNITS), 3.6 or 4.x as
+# ftwebd's TLS (another install: PKG_CONFIG_PATH=...)
+PSA_CFLAGS = $(shell pkg-config --cflags mbedcrypto 2>/dev/null)
+PSA_LIBS = $(shell pkg-config --libs mbedcrypto 2>/dev/null || \
+	echo -lmbedcrypto)
+UPDATE_HEADERS = sc_flash.h sc_slot.h sc_update.h sc_update_psa.h \
+	$(LIBFT)/core/ft.h $(LIBFT)/test/ftest.h
+
+test/test_update: test/test_update.c $(SANCHO_UPDATE_UNITS) \
+		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c $(UPDATE_HEADERS)
+	$(CC) $(CFLAGS) $(PSA_CFLAGS) -I. -I$(LIBFT) -I$(LIBFT)/core -o $@ $< \
+		$(SANCHO_UPDATE_UNITS) $(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c \
+		$(PSA_LIBS)
+
+test-update: test/test_update
+	./test/test_update
+
+test: $(TESTS) test-setup test-update
 	./test/test_ledger
 	./test/test_session
 	./test/test_queue
@@ -130,10 +149,11 @@ test: $(TESTS) test-setup
 
 clean:
 	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
-		$(SETUP_TESTS) $(PORTAL_PAGE) test/test_microcode $(MICROCODE_PAGE)
+		$(SETUP_TESTS) $(PORTAL_PAGE) test/test_microcode $(MICROCODE_PAGE) \
+		test/test_update
 
 FORCE:
-.PHONY: all check-core test test-setup clean FORCE
+.PHONY: all check-core test test-setup test-update clean FORCE
 
 # the header dependencies -MMD wrote (none before the first build)
 -include $(OBJ:.o=.d)

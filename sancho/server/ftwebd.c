@@ -32,7 +32,9 @@
  * Wi-Fi setup portal (setup_fake.h: /setup, /setup/scan, /setup/join,
  * /setup/status, /setup/done) on a scripted radio, its data partition
  * in --setup-flash FILE (default: a temporary file); ftwebd never does
- * (the portal is the Pico's).
+ * (the portal is the Pico's). ftwebd_fake --update-dir DIR also serves
+ * Sancho's own update from DIR (update.h: GET /api/update, POST
+ * /api/update/install and /api/update/channel); ftwebd has none.
  *
  * The routes: sancho/server/README.md (API).
  *
@@ -82,6 +84,7 @@
 #include "ws.h"
 #ifdef FTWEBD_FAKE
 #include "setup_fake.h"
+#include "update.h"
 #endif
 
 /* the lamp every queue scan uses (ft's jobs) */
@@ -451,6 +454,10 @@ static bool is_viewer_route(int n, char** seg, const char* method) {
      strcmp(seg[1], "tasks") == 0 &&
      strcmp(seg[2], "events") == 0)
     return true;
+#ifdef FTWEBD_FAKE
+  /* the update's status (update.h) */
+  if(n == 2 && is_get && strcmp(seg[1], "update") == 0) return true;
+#endif
   return n == 2 && is_post && strcmp(seg[1], "session") == 0;
 }
 
@@ -598,6 +605,15 @@ static void route(http_req* r) {
     return;
   }
   if(n == 2 && strcmp(seg[1], "status") == 0 && get) {
+#ifdef FTWEBD_FAKE
+    /* an installed update's version once its restart came (update.h) */
+    if(update_is_on()) {
+      char version[SC_UPDATE_VERSION_MAX];
+      update_current_version(version, sizeof version);
+      http_json(s, 200, "{\"version\":\"%s\"}", version);
+      return;
+    }
+#endif
     http_json(s, 200, "{\"version\":\"%s\"}", FT_VERSION);
     return;
   }
@@ -613,6 +629,12 @@ static void route(http_req* r) {
     route_tasks(s, r, n, seg, get, post, put, del);
     return;
   }
+#ifdef FTWEBD_FAKE
+  if(strcmp(seg[1], "update") == 0 && update_is_on()) {
+    update_route(s, r, n, seg, get, post);
+    return;
+  }
+#endif
   http_error(s, 404, "not found");
 }
 
@@ -781,6 +803,8 @@ int main(int argc, char** argv) {
   long ping_ms = DATA_SOCKET_PING_MS;
 #ifdef FTWEBD_FAKE
   const char* setup_flash = NULL;
+  /* --update-dir: the update's folder (update.h); none: no update */
+  const char* update_dir = NULL;
 #endif
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
@@ -820,6 +844,8 @@ int main(int argc, char** argv) {
 #ifdef FTWEBD_FAKE
     else if(strcmp(argv[i], "--setup-flash") == 0)
       setup_flash = argv[++i];
+    else if(strcmp(argv[i], "--update-dir") == 0)
+      update_dir = argv[++i];
 #endif
     else {
       usage();
@@ -908,6 +934,9 @@ int main(int argc, char** argv) {
   config.message = outputs_message;
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
+#ifdef FTWEBD_FAKE
+  if(update_dir != NULL && update_init(update_dir, &g_queue) != 0) return 1;
+#endif
   /* safe: alive_ms was checked to be 100..SC_SESSION_ALIVE_MS */
   control_init(&g_queue, (uint32_t)alive_ms, drop_data);
   /* safe: ping_ms was checked to be 100..60000 */

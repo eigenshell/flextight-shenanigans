@@ -24,7 +24,10 @@ FTIO_FAKE = $(FTIO)/test/ftio_fake.c
 LIBSANCHO = $(SANCHO)/libsancho.a
 INC = $(LIBFT_INC) -I$(FTIO) -I$(SANCHO)
 LIBS = $(LIBSANCHO) $(LIBFT)/libft.a $(TLS_LIBS) -lm -pthread
-DEPS = $(SRC) *.h $(FTIO)/*.h $(SANCHO)/*.h $(LIBSANCHO) $(LIBFT)/libft.a
+# the stamp (sc_version.h, below) is ftwebd_fake's alone: ftwebd neither
+# includes it nor runs release.py for it
+DEPS = $(SRC) $(filter-out sc_version.h,$(wildcard *.h)) $(FTIO)/*.h \
+	$(SANCHO)/*.h $(LIBSANCHO) $(LIBFT)/libft.a
 
 all: ftwebd
 
@@ -40,13 +43,26 @@ SETUP_FAKE = setup_fake.c flash_file.c \
 	$(addprefix $(SANCHO)/,$(SANCHO_SETUP_UNITS)) $(PORTAL_PAGE)
 
 # -DFTWEBD_FAKE: the tests' hook (FTWEBD_FAKE_AUTO_ACK=1: each data
-# record freed as it is pushed), never in ftwebd
-ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE)
+# record freed as it is pushed), never in ftwebd. The fake alone also
+# rehearses Sancho's own update (update.c, --update-dir): sancho/'s
+# update units on mbedTLS's PSA, and the running version and build
+# stamped from git (sc_version.h)
+UPDATE_FAKE = update.c $(addprefix $(SANCHO)/,$(SANCHO_UPDATE_UNITS) \
+	$(SANCHO_UPDATE_PSA_UNITS))
+ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE) $(UPDATE_FAKE) sc_version.h
 	$(CC) $(CFLAGS) -DFTWEBD_FAKE $(TLS_CFLAGS) $(INC) -o $@ $(SRC) \
-		$(SETUP_FAKE) $(FTIO_FAKE) $(LIBS)
+		$(SETUP_FAKE) $(UPDATE_FAKE) $(FTIO_FAKE) $(LIBS)
 
 $(PORTAL_PAGE): FORCE
 	$(MAKE) -C $(SANCHO) portal/sc_portal_page.c
+
+# The version and build a manifest's are compared with (update.c):
+# tools/release/release.py stamp, the same git describe and commit count
+# release.py signs into the manifest. Run by every make, the file
+# rewritten only when they changed (then ftwebd_fake is relinked); never
+# kept in git.
+sc_version.h: FORCE
+	python3 ../../tools/release/release.py stamp $@
 
 # the JSON reader and writer (body.c) on their own
 test/test_body: test/test_body.c body.c body.h $(LIBSANCHO) $(LIBFT)/libft.a
@@ -95,8 +111,8 @@ $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
 
 clean:
-	rm -f ftwebd ftwebd_fake test/test_body test/test_task test/test_tls \
-		test/test_ws test/test_caps test/test_http
+	rm -f ftwebd ftwebd_fake sc_version.h test/test_body test/test_task \
+		test/test_tls test/test_ws test/test_caps test/test_http
 
 FORCE:
 .PHONY: all test clean FORCE

@@ -15,6 +15,7 @@
 #include "sc_pico_log.h"
 #include "sc_pico_microcode.h"
 #include "sc_pico_wifi.h"
+#include "sc_version.h"
 #include "tusb.h"
 
 /* A main loop stuck this long reboots the board, so a wedged bus or
@@ -26,6 +27,9 @@
 
 int main(void) {
   sc_pico_log_init();
+  /* the version and build the update compares with a manifest's; the
+   * text is also what tools/release/release.py looks for in the image */
+  sc_pico_log("boot: %s", SC_STAMP);
   if(watchdog_enable_caused_reboot())
     sc_pico_log("boot: the watchdog rebooted the board (a stuck loop)");
   watchdog_enable(WATCHDOG_MS, true);

@@ -275,6 +275,36 @@ token). Bodies are JSON or text, at most 16 KiB (413), the microcode's
 | `GET\|PUT /api/focusmap` | the focus map, text (`focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop |
 | `GET /api/focusmap/status` | `{"state":"missing\|loaded\|corrupt","cells","dirty","store_failed"}` (state: how the map started) |
 
+### Sancho's own update (`ftwebd_fake --update-dir` only)
+
+The Pico's update (`sancho/sc_update.h`; manifest format and signed
+bytes there), rehearsed for the page. `ftwebd` has none of these routes
+(404; the Debian box updates with `ft-update`), nor does `ftwebd_fake`
+without `--update-dir`. The folder stands in for the update domain:
+`update.pub`, `release.manifest`, `main.manifest` and the images they
+name, as `tools/release/release.py` writes them. The running version
+and build are the ones `make` stamped from git (`sc_version.h`, the
+same `release.py` signs into a manifest). The slot is RAM; an image's
+"restart" (once ready and no task is queued, running or waiting, after
+2 s) only swaps the version and build: `GET /api/status` reports the
+version.
+
+| | |
+|---|---|
+| `GET /api/update` | *viewer*; `{current, current_build, channel: "release"\|"main", available: {version, build, size, changelog} \| null, state: "idle"\|"checking"\|"downloading"\|"verifying"\|"ready"\|"failed", progress (bytes), error: ".." \| null}`; `available`: on the channel Sancho started on, a higher build than `current_build`; after a switch to the other channel, any version other than `current` (an older build too: the only downgrade); the channel is checked again once its last check is 10 s old (the Pico: every 6 h) |
+| `POST /api/update/install` | 202 the status (`downloading`); 409 a task queued, running or waiting, nothing available, or not idle; 500 the slot refused |
+| `POST /api/update/channel` | `{"channel":"release"\|"main"}`: 200 the status after that channel's check (the target version before any install; the same channel again: a new check); 409 while checking, downloading, verifying or ready; 422 a bad body or channel |
+
+```
+openssl ecparam -name secp256k1 -genkey -noout -out /tmp/test-update.pem
+head -c 300000 /dev/urandom > /tmp/sancho.bin
+SANCHO_UPDATE_KEY=/tmp/test-update.pem tools/release/release.py \
+    --image /tmp/sancho.bin --version 1.0.0-alpha2 --build 99999 \
+    --channel release --url-base https://update.example/sancho/release \
+    --out /tmp/update
+sancho/server/ftwebd_fake --www quixote/www --update-dir /tmp/update
+```
+
 ## Linux
 
 `make` builds `ftwebd` (SG_IO); `make ftwebd_fake` the same on ftio's

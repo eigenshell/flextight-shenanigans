@@ -12,6 +12,7 @@
 #include "sc_pico_log.h"
 #include "sc_pico_scsi.h"
 #include "sc_pico_wifi.h"
+#include "sc_version.h"
 #include "tusb.h"
 
 /* the board's own ID on the bus */
@@ -26,10 +27,9 @@
 /* a request at its longest: EXEC's fixed part and a full data phase */
 #define REQUEST_MAX (SB_EXEC_REQUEST + SB_MAX_DATA)
 
-/* "sancho-pico <git describe>", from CMake */
-#ifndef SANCHO_PICO_NAME
-#define SANCHO_PICO_NAME "sancho-pico"
-#endif
+/* HELLO's name: "sancho-pico <version>", the version stamped from git
+ * at build time (sc_version.h, the update manifest's) */
+#define SANCHO_PICO_NAME "sancho-pico " SC_VERSION
 
 /* The request being gathered. Its first SB_EXEC_REQUEST payload bytes
  * (EXEC's fixed part) go to head, the rest (data-out) to data. */

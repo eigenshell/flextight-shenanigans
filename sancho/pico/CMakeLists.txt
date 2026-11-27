@@ -66,17 +66,18 @@ add_custom_command(
   COMMENT "Gzipping the microcode page"
 )
 
-# HELLO's firmware name: "sancho-pico <git describe>" (at configure time)
-execute_process(
-  COMMAND git describe --always --dirty
-  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-  OUTPUT_VARIABLE SANCHO_DESCRIBE
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  ERROR_QUIET
+# Sancho's version and build (SC_VERSION, SC_BUILD, SC_STAMP), stamped
+# from git at every build by tools/release/release.py stamp: the same
+# release.py signs into the update manifest, and HELLO's name. The file
+# is rewritten only when they changed (a byproduct: ninja then rebuilds
+# only when it did).
+set(SC_VERSION_H "${CMAKE_CURRENT_BINARY_DIR}/sc_version.h")
+add_custom_target(sancho_version
+  COMMAND ${Python3_EXECUTABLE} ${SANCHO_DIR}/../tools/release/release.py
+          stamp ${SC_VERSION_H}
+  BYPRODUCTS ${SC_VERSION_H}
+  COMMENT "Stamping Sancho's version from git"
 )
-if(NOT SANCHO_DESCRIBE)
-  set(SANCHO_DESCRIBE "unknown")
-endif()
 
 # Our sources; the SCSI initiator is sc_pico_scsi.c (protocol) and
 # sc_pico_scsi_bus.c (the board's pins)
@@ -124,6 +125,7 @@ add_executable(sancho_pico
   ${PORTAL_PAGE_C}
   ${MICROCODE_PAGE_C}
 )
+add_dependencies(sancho_pico sancho_version)
 # warnings for our files only (the SDK's and lwIP's build into the same
 # target)
 set_source_files_properties(${SANCHO_PICO_SOURCES} ${SANCHO_CORE_SOURCES}
@@ -131,14 +133,15 @@ set_source_files_properties(${SANCHO_PICO_SOURCES} ${SANCHO_CORE_SOURCES}
   PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 # this directory holds lwipopts.h and tusb_config.h, which the SDK's
-# lwIP and TinyUSB look for on the include path
+# lwIP and TinyUSB look for on the include path; the build's holds
+# sc_version.h
 target_include_directories(sancho_pico PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_BINARY_DIR}
   ${SANCHO_DIR}
   ${LIBFT_CORE_DIR}
 )
 target_compile_definitions(sancho_pico PRIVATE
-  SANCHO_PICO_NAME="sancho-pico ${SANCHO_DESCRIBE}"
   # core 1 never runs: flash_safe_execute only stops core 0's interrupts
   PICO_FLASH_ASSUME_CORE1_SAFE=1
   # core 0's stack takes all of SCRATCH_Y (core 1 never runs)

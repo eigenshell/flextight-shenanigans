@@ -431,6 +431,27 @@ int32_t body_parse_focus(const char* text, size_t length, sc_focus* answer,
   return expect_end(&r);
 }
 
+int32_t body_parse_channel(const char* text, size_t length,
+                           char channel[BODY_CHANNEL_MAX],
+                           char reason[BODY_REASON_MAX]) {
+  reader r;
+  start_reader(&r, text, length, reason);
+  channel[0] = 0;
+  if(take(&r, '{') == false) return refuse_syntax(&r);
+  bool is_first = true;
+  bool seen[1] = {false};
+  const char* const keys[] = {"channel"};
+  char key[KEY_MAX];
+  int32_t got;
+  while((got = next_key(&r, &is_first, key)) == 1) {
+    if(find_key(&r, key, keys, 1, seen) < 0) return -1;
+    if(read_string(&r, channel, BODY_CHANNEL_MAX, "channel") != 0) return -1;
+  }
+  if(got < 0 || expect_end(&r) != 0) return -1;
+  if(seen[0] == false) return refuse(&r, "needs channel");
+  return 0;
+}
+
 /* Where JSON is written. */
 typedef struct writer {
   /* the buffer and its size */
