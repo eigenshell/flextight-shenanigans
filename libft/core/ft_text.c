@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,6 +19,26 @@ void ft_append_text(ft_text_buffer* buffer, const char* text) {
       buffer->length < buffer->capacity ? buffer->length : buffer->capacity - 1;
     buffer->text[end] = '\0';
   }
+}
+
+void ft_append_integer(ft_text_buffer* buffer, int64_t value) {
+  /* room for 19 digits, the sign and the NUL; filled from the end */
+  char out[24];
+  size_t start = sizeof out - 1;
+  out[start] = '\0';
+  /* the magnitude as unsigned: safe even for the most negative value */
+  uint64_t magnitude = value < 0 ? 0u - (uint64_t)value : (uint64_t)value;
+  /* the digits come out last first */
+  do {
+    start--;
+    out[start] = (char)('0' + magnitude % 10);
+    magnitude /= 10;
+  } while(magnitude != 0);
+  if(value < 0) {
+    start--;
+    out[start] = '-';
+  }
+  ft_append_text(buffer, out + start);
 }
 
 bool ft_is_space(char character) {
@@ -55,4 +76,16 @@ bool ft_parse_number(const char* text, double* value) {
   char* end;
   *value = strtod(text, &end);
   return end != text && ft_is_blank(end) && isfinite(*value);
+}
+
+bool ft_parse_film(const char* text, ft_film* film) {
+  if(strcmp(text, "negative") == 0) {
+    *film = FT_FILM_NEGATIVE;
+    return true;
+  }
+  if(strcmp(text, "slide") == 0) {
+    *film = FT_FILM_SLIDE;
+    return true;
+  }
+  return false;
 }

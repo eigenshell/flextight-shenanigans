@@ -11,31 +11,12 @@ static const float SRGB_TO_2020[9] = {
   0.6274038959f, 0.3292830384f, 0.0433130657f, 0.0690972894f, 0.9195403951f,
   0.0113623156f, 0.0163914389f, 0.0880133079f, 0.8955952532f,
 };
-/* XYZ (D65) -> linear Rec.2020 */
-static const double XYZ_TO_2020[9] = {
-  1.7166511880, -0.3556707838, -0.2533662814, -0.6666843518, 1.6164812366,
-  0.0157685458, 0.0176398574,  -0.0427706133, 0.9421031212,
-};
 /* the channel letters, for messages */
 static const char CHANNEL_LETTERS[] = "rgb";
 /* the green channel: b&w keeps its values there */
 #define GREEN 1
 /* the neutral recipe's slide black */
 #define DEFAULT_SLIDE_BASE 3.0f
-
-double ft_encode_srgb(double value) {
-  if(!(value > 0)) return 0;
-  if(value >= 1) return 1;
-  if(value <= 0.0031308) return 12.92 * value;
-  return 1.055 * pow(value, 1 / 2.4) - 0.055;
-}
-
-double ft_decode_srgb(double value) {
-  if(!(value > 0)) return 0;
-  if(value >= 1) return 1;
-  if(value <= 0.04045) return value / 12.92;
-  return pow((value + 0.055) / 1.055, 2.4);
-}
 
 void ft_init_recipe(ft_recipe* recipe, ft_render_mode mode) {
   memset(recipe, 0, sizeof *recipe);
@@ -44,7 +25,6 @@ void ft_init_recipe(ft_recipe* recipe, ft_render_mode mode) {
     recipe->base_density[channel] =
       mode == FT_RENDER_SLIDE ? DEFAULT_SLIDE_BASE : 0;
     recipe->range_density[channel] = 1;
-    ft_init_identity_curve(&recipe->channels[channel]);
   }
   recipe->grade = 1.5f;
   recipe->paper_black = 2.0f;
@@ -54,20 +34,11 @@ void ft_init_recipe(ft_recipe* recipe, ft_render_mode mode) {
   recipe->bw_weights[1] = 0.7152f;
   recipe->bw_weights[2] = 0.0722f;
   memcpy(recipe->matrix, SRGB_TO_2020, sizeof recipe->matrix);
-  ft_init_identity_curve(&recipe->master);
 }
 
 /* low <= value <= high; false for NaN */
 static bool is_within(double value, double low, double high) {
   return value >= low && value <= high;
-}
-
-/* Returns 0, or -1 with error naming the curve. */
-static int32_t check_curve(const ft_curve* curve, const char* name,
-                           ft_err* error) {
-  ft_err inner_error;
-  if(ft_validate_curve(curve, &inner_error) == 0) return 0;
-  return ft_fail(error, "recipe: %s %s", name, inner_error.message);
 }
 
 /* The per-channel values. Returns 0, or -1 with error filled. */
@@ -108,8 +79,6 @@ static int32_t check_channels(const ft_recipe* recipe, ft_err* error) {
 }
 
 int32_t ft_validate_recipe(const ft_recipe* recipe, ft_err* error) {
-  static const char* const CURVE_NAMES[3] = {"red curve", "green curve",
-                                             "blue curve"};
   if((int)recipe->mode < FT_RENDER_NEGATIVE ||
      (int)recipe->mode > FT_RENDER_BW) {
     return ft_fail(error, "recipe: unknown mode %d", (int)recipe->mode);
@@ -134,13 +103,6 @@ int32_t ft_validate_recipe(const ft_recipe* recipe, ft_err* error) {
     if(isfinite(recipe->matrix[index]) == false) {
       return ft_fail(error, "recipe: matrix entry %u is not finite",
                      (unsigned)index);
-    }
-  }
-  if(check_curve(&recipe->master, "master curve", error) != 0) return -1;
-  for(uint32_t channel = 0; channel < 3; channel++) {
-    if(check_curve(&recipe->channels[channel], CURVE_NAMES[channel], error) !=
-       0) {
-      return -1;
     }
   }
   return 0;
@@ -205,15 +167,11 @@ static double render_film(const ft_recipe* recipe, uint32_t channel,
   return pow(10, -(paper_density - recipe->paper_white));
 }
 
-/* the curves, on the sRGB-encoded value; linear in, linear out */
-static double apply_curves(const ft_recipe* recipe, uint32_t channel,
-                           double value) {
-  double encoded = ft_encode_srgb(value);
-  encoded = ft_evaluate_curve(&recipe->master, encoded);
-  if(recipe->mode != FT_RENDER_BW) {
-    encoded = ft_evaluate_curve(&recipe->channels[channel], encoded);
-  }
-  return ft_decode_srgb(encoded);
+/* the output range: 0..1, NaN to 0 */
+static double clip_output(double value) {
+  if(!(value > 0)) return 0;
+  if(value >= 1) return 1;
+  return value;
 }
 
 void ft_render_pixel_directly(const ft_recipe* recipe, const float input[3],
@@ -223,8 +181,7 @@ void ft_render_pixel_directly(const ft_recipe* recipe, const float input[3],
                        recipe->bw_weights[1] * (double)input[1] +
                        recipe->bw_weights[2] * (double)input[2];
     /* grey: the matrix cannot change it, so skip it (exactly grey) */
-    float value =
-      (float)apply_curves(recipe, GREEN, render_film(recipe, GREEN, luminance));
+    float value = (float)clip_output(render_film(recipe, GREEN, luminance));
     output[0] = value;
     output[1] = value;
     output[2] = value;
@@ -239,50 +196,60 @@ void ft_render_pixel_directly(const ft_recipe* recipe, const float input[3],
     double mixed = m[3 * channel] * linear[0] +
                    m[3 * channel + 1] * linear[1] +
                    m[3 * channel + 2] * linear[2];
-    output[channel] = (float)apply_curves(recipe, channel, mixed);
+    output[channel] = (float)clip_output(mixed);
+  }
+}
+
+float ft_get_render_input_node(uint32_t index) {
+  /* node index is the float whose bits are (first key + index) shifted
+   * up: memcpy reads those bits as a float */
+  uint32_t bits = (FT_RENDER_INPUT_FIRST_KEY + index) << FT_RENDER_INPUT_SHIFT;
+  float transmittance;
+  memcpy(&transmittance, &bits, sizeof transmittance);
+  return transmittance;
+}
+
+void ft_compile_render_output(const ft_recipe* recipe, ft_render* render) {
+  render->mode = recipe->mode;
+  memcpy(render->bw_weights, recipe->bw_weights, sizeof render->bw_weights);
+  memcpy(render->matrix, recipe->matrix, sizeof render->matrix);
+  for(uint32_t channel = 0; channel < 3; channel++) {
+    /* b&w: apply reads only the green tables; zero the rest so the
+     * struct contents stay deterministic */
+    if(recipe->mode == FT_RENDER_BW && channel != GREEN) {
+      memset(render->input[channel], 0, sizeof render->input[channel]);
+      memset(render->output[channel], 0, sizeof render->output[channel]);
+      continue;
+    }
+    for(uint32_t index = 0; index < FT_RENDER_CURVE_SIZE; index++) {
+      /* entry index holds value x^2: the table is indexed by sqrt */
+      double x = (double)index / (FT_RENDER_CURVE_SIZE - 1);
+      render->output[channel][index] = (float)clip_output(x * x);
+    }
   }
 }
 
 int32_t ft_compile_render(const ft_recipe* recipe, ft_render* render,
                           ft_err* error) {
   if(ft_validate_recipe(recipe, error) != 0) return -1;
-  render->mode = recipe->mode;
-  memcpy(render->bw_weights, recipe->bw_weights, sizeof render->bw_weights);
-  memcpy(render->matrix, recipe->matrix, sizeof render->matrix);
+  ft_compile_render_output(recipe, render);
   for(uint32_t channel = 0; channel < 3; channel++) {
-    bool is_bw = recipe->mode == FT_RENDER_BW;
-    /* b&w: apply reads only the green tables; zero the rest so the
-     * struct contents stay deterministic */
-    if(is_bw && channel != GREEN) {
-      memset(render->input[channel], 0, sizeof render->input[channel]);
-      memset(render->output[channel], 0, sizeof render->output[channel]);
-      continue;
-    }
-    uint32_t source = is_bw ? GREEN : channel;
+    /* b&w: only the green table (the output stage zeroed the rest) */
+    if(recipe->mode == FT_RENDER_BW && channel != GREEN) continue;
     for(uint32_t index = 0; index < FT_RENDER_INPUT_SIZE; index++) {
-      /* node index is the float whose bits are (first key + index)
-       * shifted up: memcpy reads those bits as a float */
-      uint32_t bits = (FT_RENDER_INPUT_FIRST_KEY + index)
-                      << FT_RENDER_INPUT_SHIFT;
-      float transmittance;
-      memcpy(&transmittance, &bits, sizeof transmittance);
       render->input[channel][index] =
-        (float)render_film(recipe, source, transmittance);
-    }
-    for(uint32_t index = 0; index < FT_RENDER_CURVE_SIZE; index++) {
-      /* entry index holds value x^2: the table is indexed by sqrt */
-      double x = (double)index / (FT_RENDER_CURVE_SIZE - 1);
-      render->output[channel][index] =
-        (float)apply_curves(recipe, channel, x * x);
+        (float)render_film(recipe, channel, ft_get_render_input_node(index));
     }
   }
   return 0;
 }
 
-/* The input table: node k is the float with bits (first key + k) <<
- * SHIFT, so a float's bits >> SHIFT give its node, and its low SHIFT
- * mantissa bits are the exact linear position between two nodes. */
-float ft_look_up_render_input(const float* table, float transmittance) {
+/* Look up an input table at transmittance: linear between the two nodes
+ * around it, clamped to the table's range (NaN and -inf: the floor).
+ * Node k is the float with bits (first key + k) << SHIFT, so a float's
+ * bits >> SHIFT give its node, and its low SHIFT mantissa bits are the
+ * exact linear position between two nodes. */
+static float look_up_input(const float* table, float transmittance) {
   /* written as "not >=" so NaN and -inf go to the floor too */
   if(!(transmittance >= (float)FT_TRANSMITTANCE_FLOOR)) {
     transmittance = (float)FT_TRANSMITTANCE_FLOOR;
@@ -319,8 +286,7 @@ void ft_apply_render(const ft_render* render, const float* input, float* output,
       const float* w = render->bw_weights;
       float luminance = w[0] * source[0] + w[1] * source[1] + w[2] * source[2];
       float value = look_up_output(
-        render->output[GREEN],
-        ft_look_up_render_input(render->input[GREEN], luminance));
+        render->output[GREEN], look_up_input(render->input[GREEN], luminance));
       target[0] = value;
       target[1] = value;
       target[2] = value;
@@ -331,7 +297,7 @@ void ft_apply_render(const ft_render* render, const float* input, float* output,
     float linear[3];
     for(uint32_t channel = 0; channel < 3; channel++) {
       linear[channel] =
-        ft_look_up_render_input(render->input[channel], transmittance[channel]);
+        look_up_input(render->input[channel], transmittance[channel]);
     }
     const float* m = render->matrix;
     for(uint32_t channel = 0; channel < 3; channel++) {
@@ -340,13 +306,5 @@ void ft_apply_render(const ft_render* render, const float* input, float* output,
                                          m[3 * channel + 1] * linear[1] +
                                          m[3 * channel + 2] * linear[2]);
     }
-  }
-}
-
-void ft_render_image(const ft_render* render, ft_image* image) {
-  ft_apply_render(render, image->pixels, image->pixels,
-                  (size_t)image->width * image->height);
-  for(uint32_t index = 0; index < 9; index++) {
-    image->xyz_to_rgb[index] = XYZ_TO_2020[index];
   }
 }

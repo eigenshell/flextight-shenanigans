@@ -178,7 +178,6 @@ int cli_auto_upload(void) {
           inquiry_response + 16);
   if(find_microcode(path, sizeof path)) return 1;
   fprintf(stderr, "ft: microcode %s\n", path);
-  cli_pg_begin(FT_PROGRESS_UPLOAD, 1);
   if(upload_microcode(path)) {
     fprintf(stderr,
             "ft: the microcode upload failed (above); the "

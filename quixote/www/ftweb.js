@@ -31,9 +31,9 @@ const ready = (async () => {
   w = X.ftw_new();
 })();
 
-// bytes (or a string) into the engine's heap; free with X.ftw_release
+// bytes into the engine's heap (z: NUL after them); free with
+// X.ftw_release
 function put(b, z) {
-  if (typeof b === "string") b = enc.encode(b);
   const p = X.ftw_alloc(b.length + (z ? 1 : 0));
   u8().set(b, p);
   if (z) u8()[p + b.length] = 0;
@@ -51,16 +51,19 @@ function ok(rc) {
 }
 const out = () => u8().slice(X.ftw_out(w), X.ftw_out(w) + X.ftw_out_len(w));
 const text = () => dec.decode(out());
-// f(ptrs...) with each argument put in the heap, released after
+// f(pointer, length, ...): each argument (bytes, a string: UTF-8 with a
+// NUL after it, not counted, or null: 0, 0) put in the heap, released
+// after
 function withPut(args, f) {
-  const ps = args.map(a => (a == null ? 0 : put(a, typeof a === "string")));
+  const bs = args.map(a => (typeof a === "string" ? enc.encode(a) : a));
+  const ps = bs.map((b, i) => (b == null ? 0 : put(b, typeof args[i] === "string")));
   try {
-    return f(...ps);
+    return f(...ps.flatMap((p, i) => [p, bs[i] == null ? 0 : bs[i].length]));
   } finally {
     ps.forEach(p => p && X.ftw_release(p));
   }
 }
-const load = fn => t => (withPut([t], p => ok(fn(w, p, enc.encode(t).length))), null);
+const load = fn => t => (withPut([t], (...a) => ok(fn(w, ...a))), null);
 // f(pointer, count) with list (numbers, or null: 0, 0) as an Int32Array
 // in the heap, released after
 function withInts(list, f) {
@@ -68,6 +71,17 @@ function withInts(list, f) {
   const p = X.ftw_alloc(list.length * 4);
   try {
     new Int32Array(M.buffer, p, list.length).set(list);
+    return f(p, list.length);
+  } finally {
+    X.ftw_release(p);
+  }
+}
+// f(pointer, count) with list (numbers) as a Float64Array in the heap,
+// released after
+function withF64(list, f) {
+  const p = X.ftw_alloc(list.length * 8);
+  try {
+    new Float64Array(M.buffer, p, list.length).set(list);
     return f(p, list.length);
   } finally {
     X.ftw_release(p);
@@ -83,6 +97,23 @@ function ints(n, f) {
   }
 }
 
+// re-apply's own engine (the viewer's Render: renderBegin to renderEnd
+// or renderAbort), so a scan open in the review keeps its print, job and
+// proxy on w; 0: none
+let rw = 0;
+function rwFree() {
+  if (rw) X.ftw_free(rw);
+  rw = 0;
+}
+function rok(rc) {
+  if (rc < 0) throw new Error(cstr(X.ftw_error(rw)));
+  return rc;
+}
+const rout = () => u8().slice(X.ftw_out(rw), X.ftw_out(rw) + X.ftw_out_len(rw));
+function rwNeed() {
+  if (!rw) throw new Error("render: none begun");
+}
+
 // fn(w, frame, edge, &w, &h) -> {w, h, rgba}
 function rgbaOf(fn, f, edge) {
   const p = X.ftw_alloc(8);
@@ -96,83 +127,53 @@ function rgbaOf(fn, f, edge) {
 }
 
 const ops = {
+  // libft's version (scan.json's versions.libft)
+  version: () => (ok(X.ftw_version(w)), text()),
   emulsions: () => (ok(X.ftw_emulsions(w)), JSON.parse(text())),
   papers: () => (ok(X.ftw_papers(w)), JSON.parse(text())),
   // ppis -> [{ppi, mp, px, dmax}]
-  resolutions(ppis) {
-    const p = X.ftw_alloc(ppis.length * 8);
-    try {
-      new Float64Array(M.buffer, p, ppis.length).set(ppis);
-      ok(X.ftw_resolutions(w, p, ppis.length));
-      return JSON.parse(text());
-    } finally {
-      X.ftw_release(p);
-    }
-  },
+  resolutions: ppis => withF64(ppis, (p, n) => (ok(X.ftw_resolutions(w, p, n)), JSON.parse(text()))),
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
+  // the holder after a preview: the pick ("auto" or a type) and the
+  // END record's holder_code ("" or null: not read) -> {type, code, note}
+  holderDecide: (choice, code) =>
+    withPut([choice, code || ""], (c, cn, k) => (ok(X.ftw_holder_decide(w, c, k)), JSON.parse(text()))),
   lens: t => load(X.ftw_lens)(t),
   // this scanner's dmax.txt (text): the landing page's Dmax
   dmaxLoad: t => load(X.ftw_dmax_load)(t),
   // a fresh scan's .cal (bytes), .txt and today's date -> the new dmax.txt
-  dmaxMeasure(cal, meta, taken) {
-    return withPut([cal, meta, taken], (pc, pm, pt) =>
-      (ok(X.ftw_dmax_measure(w, pc, cal.length, pm, enc.encode(meta).length,
-                             pt, enc.encode(taken).length)), text()));
-  },
-  dof95: (scale, bin) => X.ftw_dof95(w, scale, bin),
+  dmaxMeasure: (cal, meta, taken) =>
+    withPut([cal, meta, taken], (...a) => (ok(X.ftw_dmax_measure(w, ...a)), text())),
   job: t => load(X.ftw_job_load)(t),
   planLoad: t => load(X.ftw_plan_load)(t),
   // sizes: one px per frame of the preview's job (0: skip); peeks: one
   // 0/1 per frame (a focus peek before its window)
-  plan(sizes, peeks) {
-    const p = X.ftw_alloc(sizes.length * 8);
-    try {
-      new Float64Array(M.buffer, p, sizes.length).set(sizes);
-      const n = withInts(peeks, (pk) => ok(X.ftw_plan(w, p, pk, sizes.length)));
-      ok(X.ftw_job_text(w));
-      return { windows: n, text: text() };
-    } finally {
-      X.ftw_release(p);
-    }
-  },
+  plan: (sizes, peeks) => withF64(sizes, (p, n) => {
+    const windows = withInts(peeks, (pk) => ok(X.ftw_plan(w, p, pk, n)));
+    ok(X.ftw_job_text(w));
+    return { windows, text: text() };
+  }),
   // the plan's text, else the base job's (strip.preview.job)
   jobText: () => (ok(X.ftw_job_text(w)), text()),
-  jobJson: t => withPut([t || null], p => (ok(X.ftw_job_json(w, p, t ? enc.encode(t).length : 0)), JSON.parse(text()))),
+  jobJson: t => withPut([t || null], (...a) => (ok(X.ftw_job_json(w, ...a)), JSON.parse(text()))),
   // a crop: box [x, y, w, h] in the preview's pixels -> the base job's text
-  frameBox(f, box, meta) {
-    const p = X.ftw_alloc(32);
-    try {
-      new Float64Array(M.buffer, p, 4).set(box);
-      return withPut([meta || null], pm => (ok(X.ftw_frame_box(w, f, p, pm, meta ? enc.encode(meta).length : 0)), text()));
-    } finally {
-      X.ftw_release(p);
-    }
-  },
+  frameBox: (f, box, meta) => withF64(box, p =>
+    withPut([meta || null], (...m) => (ok(X.ftw_frame_box(w, f, p, ...m)), text()))),
   // a drawn frame: box [x, y, w, h] in the preview's pixels (as frameBox)
   // -> {n, text}
-  frameAdd(box, meta) {
-    const p = X.ftw_alloc(32);
-    try {
-      new Float64Array(M.buffer, p, 4).set(box);
-      return withPut([meta || null], pm => (ok(X.ftw_frame_add(w, p, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
-    } finally {
-      X.ftw_release(p);
-    }
-  },
+  frameAdd: (box, meta) => withF64(box, p =>
+    withPut([meta || null], (...m) => (ok(X.ftw_frame_add(w, p, ...m)), JSON.parse(text())))),
   // frame f split at preview px `at` along -> {n: [left, right], text}
-  frameSplit(f, at, meta) {
-    return withPut([meta || null], pm => (ok(X.ftw_frame_split(w, f, at, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
-  },
+  frameSplit: (f, at, meta) =>
+    withPut([meta || null], (...m) => (ok(X.ftw_frame_split(w, f, at, ...m)), JSON.parse(text()))),
   // frame f merged with the next in strip order -> {n: [kept], text}
-  frameMerge(f, meta) {
-    return withPut([meta || null], pm => (ok(X.ftw_frame_merge(w, f, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
-  },
+  frameMerge: (f, meta) =>
+    withPut([meta || null], (...m) => (ok(X.ftw_frame_merge(w, f, ...m)), JSON.parse(text()))),
   // a snapshot's job text -> {n: [changed], text}
-  framesSet: t => withPut([t], p => (ok(X.ftw_frames_set(w, p, enc.encode(t).length)), JSON.parse(text()))),
+  framesSet: t => withPut([t], (...a) => (ok(X.ftw_frames_set(w, ...a)), JSON.parse(text()))),
   // re-detect: the old job's user frames into the new detection
-  framesRedetect(old, meta) {
-    return withPut([old, meta || null], (po, pm) => (ok(X.ftw_frames_redetect(w, po, enc.encode(old).length, pm, meta ? enc.encode(meta).length : 0)), JSON.parse(text())));
-  },
+  framesRedetect: (old, meta) =>
+    withPut([old, meta || null], (...a) => (ok(X.ftw_frames_redetect(w, ...a)), JSON.parse(text()))),
   printLoad: t => load(X.ftw_print_load)(t),
   printNew: id => withPut([id], p => (ok(X.ftw_print_new(w, p)), null)),
   printEmulsion: id => withPut([id], p => ok(X.ftw_print_emulsion(w, p))),
@@ -184,40 +185,19 @@ const ops = {
   clicks: (f, k) => (ok(X.ftw_print_clicks(w, f, k[0], k[1], k[2], k[3])), null),
   rotate: (f, deg) => (ok(X.ftw_print_rotate(w, f, deg)), null),
   rotation: f => ok(X.ftw_print_rotation(w, f)),
-  name: f => (ok(X.ftw_print_name(w, f)), text()),
   setName: (f, n) => withPut([n], p => (ok(X.ftw_print_set_name(w, f, p)), null)),
   printText: () => (ok(X.ftw_print_text(w)), text()),
   // every frame of strip.print -> [{n, cmyd, rot, name}]
   printState: () => (ok(X.ftw_print_state(w)), JSON.parse(text())),
-  // one window: its raw, .cal, .txt and .faul (or null) as bytes
-  cut(raw, cal, meta, faul) {
-    return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) => {
-      ok(X.ftw_cut(w, pr, raw.length, pc, cal.length, pf, faul ? faul.length : 0,
-                   pm, meta.length, 0, 0));
-      return JSON.parse(text());
-    });
-  },
-  frames: () => ints(256, p => X.ftw_frames(w, p, 256)),
-  // the preview's strip.raw, .cal, .txt and .faul (or null): its frames
-  previewLoad(raw, cal, meta, faul) {
-    return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) =>
-      ok(X.ftw_preview_load(w, pr, raw.length, pc, cal.length, pf,
-                            faul ? faul.length : 0, pm, meta.length)));
-  },
-  measure: () => (ok(X.ftw_measure(w)), text()),
-  display: (f, edge) => rgbaOf(X.ftw_display, f, edge),
-  previewDisplay: (f, edge) => rgbaOf(X.ftw_preview_display, f, edge),
   previewPrint: (f, edge) => rgbaOf(X.ftw_preview_print, f, edge),
   previewPx: () => X.ftw_preview_px(),
   // the live bar: strip.raw.cal (bytes) and px first; then raw preview
   // lines (bytes, whole lines) -> {w, h, rgba}, the film as scanned
-  liveBegin: (cal, px) => withPut([cal], p => (ok(X.ftw_live_begin(w, p, cal.length, px)), null)),
-  liveRows(raw, px) {
-    return withPut([raw], p => {
-      const h = ok(X.ftw_live_rows(w, p, raw.length >> 1, px));
-      return { w: px, h, rgba: out() };
-    });
-  },
+  liveBegin: (cal, px) => withPut([cal], (p, n) => (ok(X.ftw_live_begin(w, p, n, px)), null)),
+  liveRows: (raw, px) => withPut([raw], (p, n) => {
+    const h = ok(X.ftw_live_rows(w, p, n >> 1, px));
+    return { w: px, h, rgba: out() };
+  }),
   // the streamed strip printed with the whole strip's balance (every row
   // in so far), at most edge px along -> {w, h, rows: the stream rows
   // they stand for, rgba}
@@ -234,12 +214,9 @@ const ops = {
   // the streamed preview: strip.raw.cal, .txt, .faul (or null), slide ->
   // an empty base job; then whole raw lines (bytes) as they come and the
   // strip's end -> {lines, grid, frames: the frames newly sealed}
-  streamBegin(cal, meta, faul, slide) {
-    return withPut([cal, faul, meta], (pc, pf, pm) =>
-      (ok(X.ftw_stream_begin(w, pc, cal ? cal.length : 0, pf, faul ? faul.length : 0, pm,
-                             enc.encode(meta).length, slide ? 1 : 0)), null));
-  },
-  streamFeed: raw => withPut([raw], p => (ok(X.ftw_stream_feed(w, p, raw.length)), JSON.parse(text()))),
+  streamBegin: (cal, meta, faul, slide) =>
+    withPut([cal, faul, meta], (...a) => (ok(X.ftw_stream_begin(w, ...a, slide ? 1 : 0)), null)),
+  streamFeed: raw => withPut([raw], (...a) => (ok(X.ftw_stream_feed(w, ...a)), JSON.parse(text()))),
   streamEnd: () => (ok(X.ftw_stream_end(w)), JSON.parse(text())),
   // a stream encoding's decode table (a HEADER's encoding=, e.g. "sqrt1"):
   // 256 samples, 2 bytes each little-endian, indexed by code
@@ -248,34 +225,31 @@ const ops = {
   // samples): 3 samples R, G, B, 2 bytes each little-endian; an 8-bit
   // sample s of channel c widens to offset[c] + table[s]
   darkOffsets: (cal, perLine) =>
-    withPut([cal], p => (ok(X.ftw_dark_offsets(w, p, cal.length, perLine)), out())),
+    withPut([cal], (...a) => (ok(X.ftw_dark_offsets(w, ...a, perLine)), out())),
   // a job the page wrote (strip.job): its windows onto the stream's frames
-  streamWindows: t => withPut([t], p => ok(X.ftw_stream_windows(w, p, enc.encode(t).length))),
+  streamWindows: t => withPut([t], (...a) => ok(X.ftw_stream_windows(w, ...a))),
+  // the strip's proxy (the balance's one source: made at streamEnd, or
+  // now from a stopped preview's rows) as its DNG, with the
+  // ImageDescription and DateTime ("" none) -> the file's bytes
+  // (raw/strip.dng); proxyLoad: those bytes back as the strip's proxy
+  // (recover, re-apply)
+  stripProxy: (description, date) =>
+    withPut([description, date], (...a) => (ok(X.ftw_strip_proxy(w, ...a)), out())),
+  proxyLoad: dng => withPut([dng], (...a) => (ok(X.ftw_proxy_load(w, ...a)), null)),
   // the plan's windows as the queue's tasks (kind share; the focus
   // planned, spec 2026-11-25: the prior, a search where the frames peek)
   // -> [{task, name, keys, scale, step, n, source (offset|search),
   // bucket, scan, base, base_source, deviation, skipped, dof, frame?,
-  // band?, width?, reference?, lean?}]
+  // band?, width?, reference?, typical?, lean?}]
   tasks: (strip) =>
     withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text()))),
   // a landed window's share keys by its frames (share px)
-  shareKeys(frames, px) {
-    const p = X.ftw_alloc(frames.length * 4);
-    try {
-      new Int32Array(M.buffer, p, frames.length).set(frames);
-      return (ok(X.ftw_share_keys(w, p, frames.length, px)), text());
-    } finally {
-      X.ftw_release(p);
-    }
-  },
+  shareKeys: (frames, px) => withInts(frames, (p, n) => (ok(X.ftw_share_keys(w, p, n, px)), text())),
   // a focus search's crops: reset, then each crop (offset, raw, .cal,
   // .txt, .faul or null) scored by its grain -> {sharp}, or a score
   sweepReset: () => (X.ftw_sweep_reset(w), null),
-  sweepAdd(offset, raw, cal, meta, faul) {
-    return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) =>
-      (ok(X.ftw_sweep_add(w, offset, pr, raw.length, pc, cal.length, pf,
-                          faul ? faul.length : 0, pm, meta.length)), JSON.parse(text())));
-  },
+  sweepAdd: (offset, raw, cal, meta, faul) =>
+    withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_sweep_add(w, offset, ...a)), JSON.parse(text()))),
   sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
   // the focus search over the crops scored so far (ppi, bin, the prior,
   // the bucket's width, the band's reference, its typical in-focus
@@ -290,8 +264,7 @@ const ops = {
     (ok(X.ftw_search_after(w, ppi, bin, offset, score)), JSON.parse(text())),
   // the focus map: Sancho's text ("" or null: empty) -> its records; its
   // keys that are no holder type (old ids, unused); planning's holder type
-  focusmapLoad: (t) =>
-    withPut([t || null], (p) => ok(X.ftw_focusmap_load(w, p, t ? enc.encode(t).length : 0))),
+  focusmapLoad: (t) => withPut([t || null], (...a) => ok(X.ftw_focusmap_load(w, ...a))),
   focusmapUnknown: () => (ok(X.ftw_focusmap_unknown(w)), JSON.parse(text())),
   focusmapUse: (holder) =>
     withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
@@ -302,8 +275,8 @@ const ops = {
   // line to PUT
   focusmapPeak: (bucket, offset, crops, miss, width, top, date) =>
     (ok(X.ftw_focusmap_peak(w, bucket, offset, crops, miss, width, top, date)), text()),
-  // the strip's measured frames: load strip.focus's text; put a frame's
-  // result -> the whole text to PUT
+  // the strip's measured frames: load the scan's focus text; put a frame's
+  // result -> the whole text (scan.json's focus)
   focusStripLoad: (t) =>
     withPut([t || null], (p) => ok(X.ftw_focus_strip_load(w, p, t ? enc.encode(t).length : 0))),
   focusStripPut: (frame, band, bucket, offset, base, top) =>
@@ -312,54 +285,42 @@ const ops = {
   // .txt, its first line along in mm, the preview's .txt or null), raw
   // lines, end -> {blocks, low, high, strips}; join (new strip 0|1) ->
   // the edge line to PUT ("" none)
-  edgeBegin(bucket, cal, meta, along, preview) {
-    return withPut([cal, meta, preview || null], (pc, pm, pp) =>
-      (ok(X.ftw_edge_begin(w, bucket, pc, cal.length, pm, enc.encode(meta).length, along, pp,
-                           preview ? enc.encode(preview).length : 0)), null));
-  },
-  edgeLines: (raw) => withPut([raw], (p) => (ok(X.ftw_edge_lines(w, p, raw.length)), JSON.parse(text()))),
+  edgeBegin: (bucket, cal, meta, along, preview) =>
+    withPut([cal, meta, preview || null], (pc, nc, pm, nm, ...pp) =>
+      (ok(X.ftw_edge_begin(w, bucket, pc, nc, pm, nm, along, ...pp)), null)),
+  edgeLines: (raw) => withPut([raw], (...a) => (ok(X.ftw_edge_lines(w, ...a)), JSON.parse(text()))),
   edgeEnd: () => (ok(X.ftw_edge_end(w)), JSON.parse(text())),
   edgeJoin: (fresh) => (ok(X.ftw_edge_join(w, fresh ? 1 : 0)), text()),
   // calibration rule (b) at ppi x bin's bucket -> {bucket, cells, median, dof95, warn}
   focusCalibration: (ppi, bin) => (ok(X.ftw_focus_calibration(w, ppi, bin)), JSON.parse(text())),
-  // the in-scan watch (advisory): a landed frame's band ratio -> {ratio};
-  // a region of a window scan (raw lines from y0 only: the page slices
-  // them) scored as a crop -> {sharp}
-  bandRatio: (frame) => (ok(X.ftw_band_ratio(w, frame)), JSON.parse(text())),
-  regionSharp(raw, cal, meta, faul, x0, nx, y0, ny) {
-    return withPut([raw, cal, faul, meta], (pr, pc, pf, pm) =>
-      (ok(X.ftw_region_sharpness(w, pr, raw.length, pc, cal.length, pf,
-                                 faul ? faul.length : 0, pm, meta.length, x0, nx, y0, ny)),
-       JSON.parse(text())));
-  },
-  jpeg: f =>(ok(X.ftw_jpeg(w, f)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
+  // rule 7: a region of a window scan (raw lines from y0 only: the page
+  // slices them) scored as a crop -> {sharp}
+  regionSharp: (raw, cal, meta, faul, x0, nx, y0, ny) =>
+    withPut([raw, cal, faul, meta], (pr, nr, pc, nc, pf, nf, pm, nm) =>
+      (ok(X.ftw_region_sharpness(w, pr, nr, pc, nc, pf, nf, pm, nm, x0, nx, y0, ny)),
+       JSON.parse(text()))),
   // the quick scan's JPEG while its window scans (decision 17), one
   // handle per frame, several open at once. begin: frame, the window's
-  // .cal (bytes), .txt, .faul and defects (or null) -> {handle, jpg: its
-  // first bytes}. lines: whole raw lines (bytes), every line from the
-  // window's first, the same to every open handle -> {left: the frame's
-  // rows still to come (0: end it), jpg: the bytes they made}. end ->
-  // {jpg: the last bytes, text: the .jpg.txt}; abort lets a handle go.
-  jpegBegin(frame, cal, meta, faul, defects) {
-    return withPut([cal, meta, faul || null, defects || null], (pc, pm, pf, pd) => {
-      const handle = ok(X.ftw_jpeg_begin(w, frame, pc, cal.length, pf, faul ? faul.length : 0,
-                                         pm, enc.encode(meta).length, pd,
-                                         defects ? enc.encode(defects).length : 0));
-      return { handle, jpg: out() };
-    });
-  },
-  jpegLines: (handle, raw) => withPut([raw], p => {
-    const left = ok(X.ftw_jpeg_lines(w, handle, p, raw.length));
-    return { left, jpg: out() };
-  }),
+  // .cal (bytes), .txt, .faul and defects (or null), the thumb's long
+  // edge in px (0 or absent: no thumb) -> {handle, jpg: its first
+  // bytes}. lines: whole raw lines (bytes), every line from the window's
+  // first, the same to every open handle -> {left: the frame's rows
+  // still to come (0: end it), jpg: the bytes they made}. end -> {jpg:
+  // the last bytes, thumb: the thumb's whole file (null: none), text:
+  // the .jpg.txt}; abort lets a handle go.
+  jpegBegin: (frame, cal, meta, faul, defects, thumb) =>
+    withPut([cal, faul || null, meta, defects || null], (...a) =>
+      ({ handle: ok(X.ftw_jpeg_begin(w, frame, ...a, thumb || 0)), jpg: out() })),
+  jpegLines: (handle, raw) => withPut([raw], (...a) =>
+    ({ left: ok(X.ftw_jpeg_lines(w, handle, ...a)), jpg: out() })),
   // the window's raw lines to the open DNG handles (dh) and JPEG
   // handles (jh), put in the heap once -> {dng: [{left, bytes} | {err}],
   // jpeg: [{left, jpg} | {err}]} in their orders (one handle's refusal
   // is its own): the page's writer, one chunk at a time
-  feed: (dh, jh, raw) => withPut([raw], p => {
+  feed: (dh, jh, raw) => withPut([raw], (p, n) => {
     const each = (hs, f, key) => hs.map(h => {
       try {
-        const left = ok(f(w, h, p, raw.length));
+        const left = ok(f(w, h, p, n));
         return { left, [key]: out() };
       } catch (e) {
         return { err: String(e && e.message || e) };
@@ -371,23 +332,75 @@ const ops = {
   // frame, the window's .cal (bytes), .txt, .faul (or null), the
   // ImageDescription and DateTime -> {handle, head: the header's bytes,
   // box: [first row, first column, rows, columns]}; dngEnd checks the
-  // last row came; dngAbort lets a handle go
-  dngBegin(frame, cal, meta, faul, description, date) {
-    return withPut([cal, meta, faul || null, description, date], (pc, pm, pf, pd, pt) => {
-      const handle = ok(X.ftw_dng_begin(w, frame, pc, cal.length, pf, faul ? faul.length : 0,
-                                        pm, enc.encode(meta).length, pd,
-                                        enc.encode(description).length, pt,
-                                        enc.encode(date).length));
+  // last row came -> {sha256, bytes}: the whole file's digest and size
+  // (every byte the handle gave); dngAbort lets a handle go
+  dngBegin: (frame, cal, meta, faul, description, date) =>
+    withPut([cal, faul || null, meta, description, date], (...a) => {
+      const handle = ok(X.ftw_dng_begin(w, frame, ...a));
       const head = out(),
         box = cstr(X.ftw_text(w)).match(/^box=(\d+) (\d+) (\d+) (\d+)/).slice(1).map(Number);
       return { handle, head, box };
-    });
-  },
-  dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), null),
+    }),
+  dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), JSON.parse(text())),
   dngAbort: handle => (ok(X.ftw_dng_abort(w, handle)), null),
-  jpegEnd: handle => (ok(X.ftw_jpeg_end(w, handle)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
+  jpegEnd: handle => {
+    const k = ok(X.ftw_jpeg_end(w, handle)), o = out();
+    return { jpg: o.slice(0, k), thumb: o.length > k ? o.slice(k) : null, text: cstr(X.ftw_text(w)) };
+  },
   jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
-  zip: base => withPut([base], p => (ok(X.ftw_zip(w, p)), out())),
+  // a file's SHA-256 a piece at a time (the viewer's check of a raw
+  // before a render): begin, each piece (bytes), end -> {sha256, bytes}
+  sha256Begin: () => (ok(X.ftw_sha256_begin(w)), null),
+  sha256Update: b => withPut([b], (...a) => (ok(X.ftw_sha256_update(w, ...a)), null)),
+  sha256End: () => (ok(X.ftw_sha256_end(w)), JSON.parse(text())),
+  // re-apply (the viewer's Render, ftw_render_*): one frame's JPEG and
+  // thumb made again from its DNG on an engine of its own, one at a time.
+  // begin: the recipe {frame, stock, look ("" the stock's own print),
+  // cmyd, rotate, job (the scan's job text, or null), thumb (the thumb's
+  // long edge)}, the strip's proxy (raw/strip.dng's bytes), the DNG's
+  // first bytes (its header: the first 256 KiB) and its size -> {jpg: the
+  // JPEG's first bytes, rows, columns, data: the first row's offset in
+  // the file, rowBytes}; rows: the DNG's next whole rows (bytes, from
+  // data on, a band at a time) -> {left: the rows still to come, jpg};
+  // end -> {jpg: the last bytes, thumb, text}; abort lets it go
+  renderBegin: (r, proxy, head, size) => {
+    rwFree();
+    rw = X.ftw_new();
+    try {
+      withPut([r.stock], p => rok(X.ftw_print_new(rw, p)));
+      withPut([r.look], p => rok(X.ftw_print_paper(rw, p)));
+      rok(X.ftw_print_clicks(rw, r.frame, r.cmyd[0], r.cmyd[1], r.cmyd[2], r.cmyd[3]));
+      rok(X.ftw_print_rotate(rw, r.frame, r.rotate));
+      if (r.job) withPut([r.job], (p, n) => rok(X.ftw_job_load(rw, p, n)));
+      withPut([proxy], (p, n) => rok(X.ftw_proxy_load(rw, p, n)));
+      withPut([head], (p, n) => rok(X.ftw_render_begin(rw, r.frame, p, n, size, r.thumb || 0)));
+      const k = {};
+      for (const m of cstr(X.ftw_text(rw)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
+      return { jpg: rout(), rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
+    } catch (e) {
+      rwFree();
+      throw e;
+    }
+  },
+  renderRows: rows => {
+    rwNeed();
+    return withPut([rows], (p, n) => ({ left: rok(X.ftw_render_rows(rw, p, n)), jpg: rout() }));
+  },
+  renderEnd: () => {
+    rwNeed();
+    try {
+      const k = rok(X.ftw_render_end(rw)), o = rout();
+      return { jpg: o.slice(0, k), thumb: o.length > k ? o.slice(k) : null, text: cstr(X.ftw_text(rw)) };
+    } finally {
+      rwFree();
+    }
+  },
+  renderAbort: () => (rwFree(), null),
+  // the picked MICROCOD.3XX (bytes) checked as Sancho checks it ->
+  // {result: ok|size|unknown, size, sha256, entry: {sha256, version,
+  // models} | null}
+  microcodeCheck: image =>
+    withPut([image], p => (ok(X.ftw_microcode_check(w, p, image.length)), JSON.parse(text()))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls
@@ -396,11 +409,10 @@ const ops = {
 // call already running is not stopped (wasm cannot be). Between calls
 // the worker yields (a message to itself), so calls posted meanwhile are
 // queued, and sorted, before the next one starts
-const HEAVY = new Set(["cut", "measure", "bandRatio", "regionSharp", "stripPrint",
-                       "streamFeed", "jpegLines", "feed"]);
-const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation", "name",
-                      "printText", "printState", "display", "previewPrint",
-                      "previewDisplay", "previewPx"]);
+const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderRows",
+                       "sha256Update"]);
+const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
+                      "printText", "printState", "previewPrint", "previewPx"]);
 const waiting = [];
 let running = false;
 async function run() {

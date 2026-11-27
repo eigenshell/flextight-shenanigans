@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Sancho's library sources, the one list. Names are relative to sancho/;
-# ft/Makefile adds the ../sancho/ prefix. Only variables here, no rules:
-# an including Makefile keeps its own default target.
-SANCHO_UNITS = sc_connect.c sc_commands.c sc_firmware.c sc_message.c \
-	sc_motion.c sc_stream.c sc_scan.c sc_run.c sc_safety.c sc_maint.c \
-	sc_live.c sc_window.c sc_holder_code.c
-# the queue, its ledger and the session lock, with their threads, and
-# the data ring: in libsancho.a only (ftwebd links them; ft does not, so
-# ft/build.bat stays without threads)
-SANCHO_HOST_UNITS = sc_thread.c sc_queue.c sc_ledger.c sc_session.c \
-	sc_focusmap.c sc_data.c
+# Sancho's portable units outside libsancho.a, the one list for
+# sancho/Makefile (their tests) and server/Makefile (ftwebd_fake); the Pico
+# firmware (pico/CMakeLists.txt) names its own. Only variables here, no
+# rules: an including Makefile keeps its own default target.
+# the Wi-Fi setup core (setup spec Part A)
+SANCHO_SETUP_UNITS = sc_record.c sc_config.c sc_setup.c
+# the microcode step (setup spec Part C): the scanner section and the
+# step's API without HTTP; with SANCHO_SETUP_UNITS' sc_record.c and
+# libft's ft_sha256 + ft_microcode
+SANCHO_MICROCODE_UNITS = sc_microcode_store.c sc_microcode.c
+# Sancho's own update (update spec): the manifest, the slot writer and
+# the states, no crypto of its own. Its SHA-256 and signature check on
+# mbedTLS, sc_update_psa.c, are listed apart: whoever links mbedTLS
+# compiles them (test/test_update, ftwebd_fake; the Pico later)
+SANCHO_UPDATE_UNITS = sc_update.c sc_slot.c
+SANCHO_UPDATE_PSA_UNITS = sc_update_psa.c

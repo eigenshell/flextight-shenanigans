@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* http.c on a socket pair: a WebSocket upgrade read from its headers
  * (any case; Connection a list, as Firefox sends it), requests that are
- * not one, and receive_within: nothing yet, bytes, the peer's close. */
+ * not one, the body's limits (HTTP_BODY_MAX, the microcode's route
+ * HTTP_UPLOAD_BODY_MAX), and receive_within: nothing yet, bytes, the
+ * peer's close. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -79,6 +83,37 @@ static void test_not_an_upgrade(void) {
   CHECK(is_upgrade("GET /api/status HTTP/1.1\r\n\r\n") == false);
 }
 
+/* a POST to path with a body of length bytes ('x'), read: its code */
+static int post_body(const char* path, size_t length) {
+  char head[160];
+  int head_length = snprintf(head, sizeof head,
+                             "POST %s HTTP/1.1\r\nContent-Length: %lu\r\n\r\n",
+                             path, (unsigned long)length);
+  CHECK(head_length > 0 && (size_t)head_length < sizeof head);
+  /* safe: checked positive above */
+  char* request = malloc((size_t)head_length + length + 1);
+  CHECK(request != NULL);
+  memcpy(request, head, (size_t)head_length);
+  memset(request + head_length, 'x', length);
+  request[head_length + length] = 0;
+  http_req r;
+  int code = read_request(request, &r);
+  if(code == 0) CHECK(r.nbody == length);
+  http_free(&r);
+  free(request);
+  return code;
+}
+
+static void test_body_limits(void) {
+  CHECK(HTTP_BODY_MAX == 16 * 1024);
+  CHECK(post_body("/api/focusmap", HTTP_BODY_MAX) == 0);
+  CHECK(post_body("/api/focusmap", HTTP_BODY_MAX + 1) == 413);
+  /* the microcode image: its route alone takes more */
+  CHECK(post_body(HTTP_UPLOAD_PATH, HTTP_BODY_MAX + 1) == 0);
+  CHECK(post_body(HTTP_UPLOAD_PATH, HTTP_UPLOAD_BODY_MAX + 1) == 413);
+  CHECK(post_body("/setup/microcode/x", HTTP_BODY_MAX + 1) == 413);
+}
+
 static void test_receive_within(void) {
   int pair[2];
   char bytes[16];
@@ -99,6 +134,7 @@ static void test_receive_within(void) {
 int main(void) {
   test_upgrade();
   test_not_an_upgrade();
+  test_body_limits();
   test_receive_within();
   return TEST_DONE();
 }

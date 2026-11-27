@@ -3,22 +3,11 @@
  * main.c — ft, the FlexTight II (Precision II) proof-of-concept console
  * tool.
  *
- * Talks to the scanner directly (io_scsi.h): on Windows through the
- * Microsoft scsiscan.sys driver, replicating the exact 44-byte SRB + ioctl
- * 0x190012 transport that FlexColor.exe uses (validated against 67k+ hooked
- * DeviceIoControl calls, sessions 2-6; io_scsi_win.c), on Linux through
- * SG_IO on the scanner's /dev/sgN (io_scsi_posix.c).
+ * Talks to the scanner directly (io_scsi.h): SG_IO on the scanner's
+ * /dev/sgN (io_scsi_posix.c), opened exclusively. Build: make (Makefile).
  *
- * Standalone process: FlexColor must be CLOSED (the driver opens exclusively;
- * CreateFile fails with ERROR_ACCESS_DENIED otherwise — that's the check).
- *
- * Build: Windows 32-bit (i686-w64-mingw32-gcc or cl), see build.bat;
- * Linux: make (Makefile).
- *
- * Device: the scanner answers on all 8 LUNs of its target, so Windows makes
- * several \\.\ScannerN; only one is live (session-4 box: Scanner4). The
- * others fail every command with UNEXPECTED_BUS_FREE.
- * sc_find_and_open_scanner() picks the one whose INQUIRY says Imacon.
+ * Device: sc_find_and_open_scanner() picks the node whose INQUIRY says
+ * Imacon.
  *
  * SAFETY: every descriptor sent is one FlexColor sent, byte for byte. The
  * only fields ever patched are the resolution (BE u32 @10, goto/move on the
@@ -40,7 +29,6 @@
 #include "io_host.h"
 #include "io_scsi.h"
 #include "sc_motion.h"
-#include "sc_stream.h"
 
 int cli_parse_pos(const char* v) {
   long a, b;
@@ -120,13 +108,11 @@ int main(int argc, char** argv) {
     printf("ft %s\n", FT_VERSION);
     return 0;
   }
-  /* --progress, --microcode PATH and --device PATH anywhere: taken out
-   * before the commands parse argv */
+  /* --probe, --stall, --microcode PATH and --device PATH anywhere:
+   * taken out before the commands parse argv */
   for(i = k = 1; i < argc; i++)
-    if(strcmp(argv[i], "--progress") == 0)
-      g_progress = 1;
-    else if(strcmp(argv[i], "--probe") == 0 && i + 1 < argc) {
-      if(sc_parse_probes(argv[++i])) {
+    if(strcmp(argv[i], "--probe") == 0 && i + 1 < argc) {
+      if(cli_parse_probes(argv[++i])) {
         fprintf(stderr, "ft: --probe L[:igp][,L...]\n");
         return 2;
       }
@@ -137,7 +123,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "ft: --stall L:ms\n");
         return 2;
       }
-      sc_set_stall(stall_line, (uint32_t)ms);
+      cli_set_stall(stall_line, (uint32_t)ms);
     } else if(strcmp(argv[i], "--microcode") == 0) {
       if(i + 1 >= argc) {
         fprintf(stderr, "ft: --microcode needs a path\n");
@@ -212,16 +198,12 @@ int main(int argc, char** argv) {
       "  upload [file]      MICROCOD.3XX upload (loader mode only!); file:\n"
       "                     as --microcode\n"
       "  --version          ft's release (no device needed)\n"
-      "  --progress         (scan, crop) no line counter; machine-readable\n"
-      "                     progress lines instead "
-      "(libft/core/ft_progress.h):\n"
-      "                     begin (an automatic upload), end (scan)\n"
       "  --probe L[:igp],.. (scan, crop) at image line L: INQUIRY (i), GET\n"
       "                     WINDOW (g), peek drum 4000:8ed0 (p); default i\n"
       "  --stall L:ms       (scan, crop) stop reading for ms at image line "
       "L\n"
       "  --microcode PATH   the MICROCOD.3XX to upload (default: beside\n"
-      "                     ft.exe, then the current directory)\n"
+      "                     ft, then the current directory)\n"
       "  --device PATH      probe only this device (Linux: e.g. /dev/sg1;\n"
       "                     default: every " IO_SCANNER_DEVICE_NAME
       " whose vendor is\n"
@@ -230,7 +212,7 @@ int main(int argc, char** argv) {
       "After a power-up the scanner answers as its loader (\"SCSI "
       "Loader\"):\n"
       "every command but inquiry and upload then uploads the microcode\n"
-      "first, finds it again (it can move to another \\\\.\\ScannerN) and\n"
+      "first, finds it again (it can move to another /dev/sgN) and\n"
       "carries on.\n"
       "CLOSE FlexColor first. Motion is slow and clamped. The first scan of "
       "a\n"
@@ -322,10 +304,6 @@ int main(int argc, char** argv) {
     }
   }
 
-  if(strcmp(cmd, "scan") == 0)
-    cli_pg_end(rc == 0   ? FT_PROGRESS_OK
-               : g_abort ? FT_PROGRESS_STOPPED
-                         : FT_PROGRESS_FAILED);
   if(g_io_scanner != IO_NO_SCANNER) io_close_scanner(g_io_scanner);
   return rc;
 }

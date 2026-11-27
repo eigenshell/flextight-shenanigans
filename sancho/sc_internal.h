@@ -16,14 +16,14 @@
 extern uint8_t g_inq[SC_KEPT_INQUIRY_LENGTH];
 extern int32_t g_inq_n;
 
-/* sc_commands.c: READ(10) of image data (sc_stream.c patches in the
- * block length) */
-extern const uint8_t CDB_GRAB[10];
-
 /* the longest message sc_say passes on (with its NUL): room for a whole
  * host path (4096 bytes on Linux; ftio names one when a candidate does
- * not open) and the words around it */
+ * not open) and the words around it. sc_say keeps it on the stack: a
+ * build with a small stack (the Pico's) sets its own, longer text is
+ * cut. */
+#ifndef SC_MESSAGE_MAX
 #define SC_MESSAGE_MAX (4096 + 512)
+#endif
 
 /* sc_message.c: formats a message (printf style) and hands it to message;
  * nothing when message is NULL */

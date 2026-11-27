@@ -13,33 +13,13 @@
 #include "ft_develop.h"
 #include "ft_dng.h"
 #include "ft_flatfield.h"
+#include "ft_noise_model.h"
 #include "ft_stream.h"
 #include "test/ftest.h"
 
 static uint8_t g_core[FT_FLATFIELD_CORE_BYTES_MAX] __attribute__((aligned(4)));
 static uint8_t g_ring[FT_FLATFIELD_RING_BYTES_MAX] __attribute__((aligned(4)));
 #define MEMORY g_core, sizeof g_core, g_ring, sizeof g_ring
-
-/* ft's classify_lines rule, copied (doubles, the global range) */
-static void reference_classes(const uint16_t* cal, uint32_t lines,
-                              uint32_t values, uint8_t* classes) {
-  double* means = malloc(lines * sizeof *means);
-  double lo = 1e30, hi = -1e30;
-  for(uint32_t l = 0; l < lines; l++) {
-    double sum = 0;
-    for(uint32_t i = 0; i < values; i++) sum += cal[(size_t)l * values + i];
-    means[l] = sum / values;
-    if(means[l] < lo) lo = means[l];
-    if(means[l] > hi) hi = means[l];
-  }
-  double band = FT_CALIBRATION_BAND * (hi - lo);
-  for(uint32_t l = 0; l < lines; l++) {
-    classes[l] = FT_FLATFIELD_LINE_NEITHER;
-    if(means[l] > hi - band) classes[l] = FT_FLATFIELD_LINE_WHITE;
-    if(means[l] < lo + band) classes[l] = FT_FLATFIELD_LINE_DARK;
-  }
-  free(means);
-}
 
 /* runs cal (lines x pixels x 3, host u16) through ft_flatfield and
  * compares classes, dark and gain with ft_split_calibration */
@@ -60,8 +40,9 @@ static void check_set(const uint16_t* cal, uint32_t lines, uint32_t pixels,
   }
   free(bytes);
   CHECK(ft_flatfield_calibration_done(&f, &reason) == 0);
+  /* ft_calibration_line and ft_flatfield_line_class share their values */
   uint8_t* want = malloc(lines);
-  reference_classes(cal, lines, values, want);
+  ft_classify_calibration_lines(cal, lines, pixels, want);
   CHECK(memcmp(f.classes, want, lines) == 0);
   free(want);
   float* dark = malloc(values * sizeof *dark);

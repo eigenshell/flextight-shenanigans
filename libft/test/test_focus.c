@@ -11,7 +11,7 @@
 #include "test/ftest.h"
 
 int main(void) {
-  int64_t c, o, shift;
+  int64_t c, o;
   double pk;
 
   /* bin: largest divisor of 12 with ppi x bin <= 6300 */
@@ -105,22 +105,6 @@ int main(void) {
     CHECK(ft_find_peak(x, y, 2, &pk) == -1);
   }
 
-  /* 3-point decision (tandem offsets): all within the margin of their
-   * mean -> shift */
-  {
-    int64_t off[3] = {400, 500, 620};
-    CHECK(ft_decide_focus_mode(off, &shift) == FT_FOCUS_SHIFTED);
-    CHECK(shift == 507);
-  }
-  {
-    int64_t off[3] = {0, 100, 900}; /* bowed strip */
-    CHECK(ft_decide_focus_mode(off, &shift) == FT_FOCUS_PER_FRAME);
-  }
-  {
-    int64_t off[3] = {-600, -640, -580};
-    CHECK(ft_decide_focus_mode(off, &shift) == FT_FOCUS_SHIFTED);
-    CHECK(shift == -607);
-  }
   /* tandem focus: CCD and lens move together, the gap stays */
   {
     int64_t c0, o0, c1, o1;
@@ -130,7 +114,7 @@ int main(void) {
     CHECK(c1 == c0 - 2068 && o1 == o0 - 2068);
     CHECK(ft_find_focused_optics_positions(&ft_lens_default, 100, 0, &c1,
                                            &o1) == -1);
-    CHECK(FT_FOCUS_MARGIN_STEPS == 300 && FT_BRACKET_MAX_STEPS == 4000);
+    CHECK(FT_BRACKET_MAX_STEPS == 4000);
     CHECK(FT_CALIBRATION_MARGIN_STEPS == 1200 &&
           FT_CALIBRATION_BRACKET_MAX_STEPS == 12000);
   }
@@ -183,13 +167,19 @@ int main(void) {
           1.3 * ft_measure_sharpness(soft, W, H));
   }
 
-  /* focus file round trip */
+  /* a focus file (the default curve as focus.txt holds it) through a
+   * stream */
   {
     ft_lens a = ft_lens_default, b;
     ft_err e;
     FILE* f = tmpfile();
     CHECK(f != NULL);
-    CHECK(ft_write_lens(&a, f) == 0);
+    fputs(
+      "# ft focus curve (thin lens, motor steps)\n"
+      "film = 1468601.0\nw = 268105.0\nfl = 317836.0\np = 3.479900e-04\n"
+      "correct = 1200 -11278\ncorrect = 1500 -4778\n"
+      "correct = 2000 -1358\ncorrect = 3000 0\ncorrect = 6300 0\n",
+      f);
     rewind(f);
     CHECK(ft_read_lens(&b, f, &e) == 0);
     CHECK_NEAR(b.film_steps, a.film_steps, 0.05);
@@ -205,29 +195,6 @@ int main(void) {
     fclose(f);
   }
 
-  /* lens fit recovers the curve from the eight measured focus peaks */
-  {
-    double M[8] = {3807, 4000, 4309, 4787, 5384, 5678, 5947, 6230};
-    int64_t C[8] = {440254, 429917, 412759, 380637,
-                    335765, 312131, 289987, 265226};
-    int64_t L[8] = {911050, 922360, 938639, 959966,
-                    981011, 989872, 997296, 1004246};
-    ft_lens l = {1460000.0, 270000.0, 320000.0, 3.5e-4, 0, {0}, {0}};
-    double rc, rl;
-    CHECK(ft_fit_lens(M, C, L, 8, &l, &rc, &rl) == 0);
-    CHECK(rc < 240 && rl < 130);
-    CHECK(l.correction_count == 0); /* a fit stands alone */
-    { /* from the default (with its table): the fit drops it */
-      ft_lens d = ft_lens_default;
-      d.correction_count = 0x5a5a; /* what garbage would look like */
-      d = ft_lens_default;
-      CHECK(ft_fit_lens(M, C, L, 8, &d, &rc, &rl) == 0);
-      CHECK(d.correction_count == 0 && ft_get_lens_correction(&d, 1500) == 0);
-    }
-    CHECK_NEAR(l.film_steps, ft_lens_default.film_steps, 3000);
-    CHECK_NEAR(l.pixel_pitch_inches, ft_lens_default.pixel_pitch_inches, 2e-6);
-    CHECK(ft_fit_lens(M, C, L, 3, &l, &rc, &rl) == -1);
-  }
   /* hardening: optics rejects NaN scale and implausible lenses */
   {
     ft_lens bad = ft_lens_default;
@@ -250,13 +217,6 @@ int main(void) {
       CHECK(ft_find_optics_positions(&ft_lens_default, M[i], &c, &o) == 0);
       CHECK(llabs(c - C[i]) < 700 && llabs(o - L[i]) < 350);
     }
-  }
-
-  /* decision exactly at the margin */
-  {
-    int64_t a[3] = {0, 0, 900}, b[3] = {0, 300, 600};
-    CHECK(ft_decide_focus_mode(a, &shift) == FT_FOCUS_PER_FRAME);
-    CHECK(ft_decide_focus_mode(b, &shift) == FT_FOCUS_SHIFTED);
   }
 
   /* focus file parsing is strict and leaves *l alone on failure */
@@ -394,38 +354,5 @@ int main(void) {
                980 * (1 + m) / (m * m), 1e-9);
   }
 
-  /* fit converges from a start 20 % off, and keeps *l on failure */
-  {
-    double M[8] = {3807, 4000, 4309, 4787, 5384, 5678, 5947, 6230};
-    int64_t C[8] = {440254, 429917, 412759, 380637,
-                    335765, 312131, 289987, 265226};
-    int64_t L[8] = {911050, 922360, 938639, 959966,
-                    981011, 989872, 997296, 1004246};
-    ft_lens l = {1.2e6, 3.2e5, 3.8e5, 4.2e-4, 0, {0}, {0}};
-    ft_lens z = {1.0e6, 3.0e5, 0, 4.0e-4, 0, {0}, {0}};
-    double rc, rl, Mbad[8];
-    memcpy(Mbad, M, sizeof M);
-    CHECK(ft_fit_lens(M, C, L, 8, &l, &rc, &rl) == 0);
-    CHECK(rc < 240 && rl < 130);
-    CHECK_NEAR(l.film_steps, ft_lens_default.film_steps, 3000);
-    CHECK(ft_fit_lens(M, C, L, 8, &z, &rc, &rl) == -1);
-    CHECK(z.focal_length_steps == 0 && z.film_steps == 1.0e6);
-    Mbad[3] = NAN;
-    l = ft_lens_default;
-    CHECK(ft_fit_lens(Mbad, C, L, 8, &l, &rc, &rl) == -1);
-    CHECK(l.film_steps == ft_lens_default.film_steps);
-  }
-  /* ft_get_lens_at: pinned to ft's old lens_at (charz.txt), the same
-   * code and flags, so exact */
-  {
-    ft_lens l = ft_lens_default;
-    double c = 0, o = 0;
-    ft_get_lens_at(&l, 0.5, &c, &o);
-    CHECK(c == -1825595190.7320309);
-    CHECK(o == -1825545404.430156);
-    ft_get_lens_at(&l, 3150.0, &c, &o);
-    CHECK(c == 462680.41570857842);
-    CHECK(o == 860813.2270745784);
-  }
   return TEST_DONE();
 }

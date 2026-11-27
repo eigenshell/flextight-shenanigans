@@ -126,7 +126,7 @@ int main(void) {
     CHECK(ft_estimate_auto_exposure(&g) == 0);
   }
   CHECK(ft_compile_render(&r, &cr, &e) == 0);
-  ft_render_image(&cr, &im);
+  ft_apply_render(&cr, im.pixels, im.pixels, (size_t)im.width * im.height);
   {
     double prev = -1;
     for(s = 0; s < STEPS; s++) {

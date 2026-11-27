@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ftweb.h. Browser tier: heap and snprintf, no files. The steps follow
- * ftdev/ (cut: share.c ftdev_cut; print: print.c ftdev_print) call
- * for call, with the files replaced by what they would hold. */
+/* ftweb.h. Browser tier: heap and snprintf, no files. */
 #include "ftweb.h"
 
 #include <math.h>
@@ -18,20 +16,21 @@
 #include "ft_dmax_text.h"
 #include "ft_dng.h"
 #include "ft_dng_stream.h"
-#include "ft_dplan.h"
 #include "ft_edgeband.h"
 #include "ft_emulsion.h"
+#include "ft_endian.h"
 #include "ft_flatfield.h"
 #include "ft_focus.h"
-#include "ft_focus_check.h"
 #include "ft_focus_search.h"
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
 #include "ft_geom.h"
 #include "ft_holder.h"
+#include "ft_holder_code.h"
 #include "ft_icc.h"
 #include "ft_job.h"
 #include "ft_jpeg.h"
+#include "ft_microcode.h"
 #include "ft_output.h"
 #include "ft_paper.h"
 #include "ft_plan.h"
@@ -40,13 +39,14 @@
 #include "ft_print.h"
 #include "ft_print_file.h"
 #include "ft_resize.h"
+#include "ft_sha256.h"
 #include "ft_share.h"
 #include "ft_share_cut.h"
 #include "ft_share_job.h"
 #include "ft_share_print.h"
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
-#include "ft_zip.h"
+#include "ft_version.h"
 
 /* the crops one sweep task may score (ftwebd allows 8) */
 #define SWEEP_MAX 16
@@ -59,17 +59,22 @@
 /* closer than this, two frames touch rather than overlap */
 #define TOUCH_MM 1e-6
 
-/* a landed frame, as ftdev cut leaves it on disk: the DNG's samples,
- * ppi and noise profile, and the sidecar as read back */
+#define MM_PER_INCH 25.4
+/* a 16-bit DNG sample's full scale: sample / this is the transmittance
+ * (ft_dng.h) */
+#define DNG_SAMPLE_SCALE 65535.0f
+/* a DNG's DateTime, "YYYY:MM:DD HH:MM:SS", and its NUL */
+#define DNG_DATE_BYTES 20
+
+/* a scan's flat field, as develop does it (flat_*): its px per line,
+ * the dark and white lines of its .cal (px x 3 each, NULL: none), then
+ * its Faul Pixs repaired at its first pixel x and bin */
 typedef struct {
-  int frame, w, h;
-  unsigned short* q;
-  double ppi;
-  int has_noise;
-  double noise[6];
-  ft_share_sidecar sc;
-  ft_image proxy; /* the stats proxy (ftdev print's) */
-} wframe;
+  long px, x, bin;
+  float *dark, *white;
+  int32_t faul[3][FT_FAULTY_PIXEL_MAX];
+  uint32_t fcount[3];
+} wflat;
 
 /* a frame's JPEG written while its window scans (ftw_jpeg_begin): the
  * window's flat field and Faul Pixs, the frame's box in its aligned rows
@@ -77,17 +82,15 @@ typedef struct {
  * one row in the making and the JPEG stream */
 typedef struct {
   int frame;
-  int px, k, bin;
-  long x;
+  int k;
+  wflat flat;
   /* the box: aligned rows r0..r0 + nr, columns c0..c0 + nc */
   long r0, nr;
   int c0, nc;
   long raw_in; /* raw lines seen */
   long rows;   /* rows into the JPEG */
-  float *dark, *white, *line, *ring, *row;
+  float *line, *ring, *row;
   unsigned char* bytes;
-  int32_t faul[3][FT_FAULTY_PIXEL_MAX];
-  uint32_t fcount[3];
   /* the emulsion as strip.print printed it when the frame began (a
    * paper changed meanwhile reaches the next frame) */
   ft_emulsion em_copy;
@@ -98,6 +101,23 @@ typedef struct {
   ft_print_render* pr;
   ft_jpeg_stream* js;
   char text[FT_SHARE_TEXT_BYTES];
+  /* the thumb's size, px across (columns) and along (rows); 0: none */
+  int thumb_width, thumb_height;
+  /* the printed linear pixels summed into the thumb row being filled,
+   * thumb_width x 3 */
+  double* thumb_sums;
+  /* the frame's rows summed into it so far */
+  long thumb_summed;
+  /* per thumb column: how many of the frame's columns it averages */
+  int* thumb_columns;
+  /* one thumb row averaged (thumb_width x 3), then its 8-bit bytes */
+  float* thumb_row;
+  unsigned char* thumb_bytes;
+  /* the thumb's JPEG, its rows pushed as they fill; NULL: no thumb */
+  ft_jpeg_stream* thumb_js;
+  /* the thumb's file so far: thumb_length of thumb_capacity bytes */
+  unsigned char* thumb_file;
+  size_t thumb_length, thumb_capacity;
 } wjpeg;
 
 /* a frame's DNG being written (ftw_dng_begin): the window's flat field
@@ -114,6 +134,10 @@ typedef struct {
   long r0, c0, nr, nc;
   /* aligned rows out of the flat field so far; the frame's rows out */
   long aligned, rows;
+  /* the SHA-256 of every byte handed out so far (the header, then the
+   * rows), worked out as they go out, and their count: ftw_dng_end's */
+  ft_sha256_state digest;
+  uint64_t bytes_out;
 } wdng;
 
 static void dng_free(wdng* d);
@@ -146,6 +170,18 @@ typedef struct strip_focus {
   /* the band's in-focus score (rule 3's reference); 0: none */
   double top;
 } strip_focus;
+/* the strip's proxy (ftw_strip_proxy, plan Q5): the stats proxy of the
+ * preview's rows, its samples as a 16-bit DNG stores them */
+typedef struct {
+  /* the pixels the strip's balance is measured over: the samples /
+   * DNG_SAMPLE_SCALE, as ft_parse_dng reads them back (NULL pixels: no
+   * proxy) */
+  ft_image image;
+  /* the same pixels as the DNG's samples: width x height x 3 */
+  uint16_t* samples;
+  /* the DNG's XResolution */
+  uint32_t ppi;
+} wproxy;
 
 struct ftw {
   ft_lens lens;
@@ -161,17 +197,11 @@ struct ftw {
    * is made with */
   ft_emulsion print_em;
   ft_finish_parameters print_finish;
-  int n;
-  wframe f[FT_MAX_FRAMES]; /* by frame number */
-  int measured;            /* per-frame balance: each its own */
-  ft_print_roll rolls[FT_MAX_FRAMES];
-  ft_print_frame pfr[FT_MAX_FRAMES];
-  int npv; /* the preview's frames (ftw_preview_load) */
+  int npv; /* the preview's frames (ftw_stream_*) */
   pframe pv[FT_MAX_FRAMES];
-  /* the live bar (ftw_live_begin): the preview's dark and white from its
-   * .cal, px x 3 each; live_px 0: not begun */
-  float *live_dark, *live_white;
-  int live_px;
+  /* the live bar (ftw_live_begin): the preview's flat field from its
+   * .cal (dark NULL: not begun) */
+  wflat live;
   /* the streamed preview (ftw_stream_*): rows calibrated as they come,
    * kept (frames are cut from them), fed to the streaming detector */
   int st_on, st_px;
@@ -180,27 +210,25 @@ struct ftw {
   /* detector frames taken into the job so far: the job's count moves with
    * edits, the detector's does not */
   int st_sealed;
-  long st_x;
   ft_axes st_ax;
-  float *st_dark, *st_white; /* px x 3 each */
-  float* st_prev;            /* the last two flat-fielded raw lines */
-  long st_raw;               /* raw lines in */
-  float* st_t;               /* RGB-aligned lines: st_n of st_cap */
+  wflat st_flat;
+  float* st_prev; /* the last two flat-fielded raw lines */
+  long st_raw;    /* raw lines in */
+  float* st_t;    /* RGB-aligned lines: st_n of st_cap */
   long st_n, st_cap;
-  int32_t st_faul[3][FT_FAULTY_PIXEL_MAX];
-  uint32_t st_fcount[3];
   ft_stream_detector st_det;
   int st_grid;
   /* the whole strip's balance (ftw_strip_print): measured over the rows
    * in hand, again once more have come, the emulsion or the base changed */
-  long st_bal_n; /* the rows it was measured over, 0 none */
+  long st_bal_n; /* the rows it was measured over, PROXY_KEPT: the proxy */
   const ft_emulsion* st_bal_em;
   int st_bal_base; /* job.has_film_base then */
   ft_print_roll st_roll;
   ft_print_frame st_pf;
-  int disp_frame; /* the cached screen copy's frame, 0 none */
-  int disp_edge;  /* and the long edge it was asked at */
-  ft_image disp;
+  /* the strip's proxy, the balance's one source once there is one: made
+   * at the preview's end, or at a stopped preview's first use, or loaded
+   * (ftw_proxy_load); dropped by ftw_stream_begin */
+  wproxy proxy;
   /* the focus sweep being scored (ftw_sweep_*): offsets ascending */
   int64_t sw_off[SWEEP_MAX];
   double sw_sharp[SWEEP_MAX];
@@ -221,7 +249,7 @@ struct ftw {
   int eg_on;
   char eg_holder[FT_FOCUSMAP_HOLDER_MAX];
   int32_t eg_bucket;
-  float *eg_dark, *eg_white;
+  wflat eg_flat;
   uint32_t eg_told;
   ft_axes eg_ax;
   int eg_has_ax;
@@ -231,15 +259,25 @@ struct ftw {
   ft_output* jp_output;
   /* the frames' DNGs being written (ftw_dng_begin): handle i + 1 */
   wdng* dn[FT_MAX_FRAMES];
+  /* the frame being rendered again from its DNG (ftw_render_*): its
+   * print and JPEG as a quick JPEG's, no flat field; NULL: none */
+  wjpeg* render;
+  /* a file's SHA-256 being worked out (ftw_sha256_*): the digest, the
+   * bytes in so far; is_digesting 0: none begun */
+  ft_sha256_state digest;
+  uint64_t digest_bytes;
+  int is_digesting;
   unsigned char* out;
   size_t nout, cap;
   char text[FT_SHARE_TEXT_BYTES];
   char err[sizeof(((ft_err*)0)->message)];
 };
 
-static const char* TYPES[] = {"full", "half", "panorama", "partial", "user"};
+static const char* const* const TYPES = ft_frame_type_words;
 
+static void flat_free(wflat* f);
 static void stream_free(ftw* w);
+static void proxy_free(wproxy* p);
 static void jpeg_free(wjpeg* j);
 static int stream_recut(ftw* w, int frame, ft_err* e);
 static int recut_edited(ftw* w, int frame, ft_err* e);
@@ -258,14 +296,6 @@ static int fail_e(ftw* w, const ft_err* e) { return fail(w, e->message); }
 static void out_reset(ftw* w) {
   w->nout = 0;
   if(w->out) w->out[0] = 0;
-}
-
-/* take ownership of b as the out buffer */
-static void out_take(ftw* w, unsigned char* b, size_t n) {
-  free(w->out);
-  w->out = b;
-  w->nout = n;
-  w->cap = n;
 }
 
 static int out_room(ftw* w, size_t more) {
@@ -312,17 +342,8 @@ static int out_str(ftw* w, const char* s) {
 
 ftw* ftw_new(void) {
   ftw* w = calloc(1, sizeof *w);
-  if(w) {
-    w->lens = ft_lens_default;
-    ft_init_image(&w->disp);
-  }
+  if(w) w->lens = ft_lens_default;
   return w;
-}
-
-static void frame_free(wframe* f) {
-  free(f->q);
-  ft_free_image(&f->proxy);
-  memset(f, 0, sizeof *f);
 }
 
 static void preview_free(ftw* w) {
@@ -343,17 +364,15 @@ static void pv_unmeasure(ftw* w) {
 void ftw_free(ftw* w) {
   int i;
   if(!w) return;
-  for(i = 0; i < w->n; i++) frame_free(&w->f[i]);
   preview_free(w);
   stream_free(w);
   ft_free_edge_scan(&w->eg);
-  free(w->eg_dark);
-  free(w->eg_white);
-  free(w->live_dark);
-  free(w->live_white);
-  ft_free_image(&w->disp);
+  flat_free(&w->eg_flat);
+  flat_free(&w->live);
   for(i = 0; i < FT_MAX_FRAMES; i++) jpeg_free(w->jp[i]);
   for(i = 0; i < FT_MAX_FRAMES; i++) dng_free(w->dn[i]);
+  jpeg_free(w->render);
+  proxy_free(&w->proxy);
   free(w->jp_output);
   free(w->out);
   free(w);
@@ -370,6 +389,11 @@ const char* ftw_text(const ftw* w) { return w->text; }
 void* ftw_alloc(size_t n) { return malloc(n ? n : 1); }
 
 void ftw_release(void* p) { free(p); }
+
+int ftw_version(ftw* w) {
+  out_reset(w);
+  return outf(w, "%s", FT_VERSION);
+}
 
 int ftw_emulsions(ftw* w) {
   static const char* MODE[3] = {"negative", "slide", "bw"};
@@ -469,6 +493,24 @@ int ftw_holders(ftw* w) {
   return rc ? rc : outf(w, "]");
 }
 
+int ftw_holder_decide(ftw* w, const char* choice, const char* code) {
+  ft_holder_code_outcome outcome = FT_HOLDER_CODE_NOT_READ;
+  uint16_t value = 0;
+  ft_holder_decision d;
+  int rc;
+  if(code[0] && !ft_parse_holder_code(code, &outcome, &value))
+    return fail(w, "holder_code: 4 hex digits, none or unclear");
+  ft_decide_holder(choice, outcome, value, &d);
+  out_reset(w);
+  rc = outf(w, "{\"type\":");
+  rc = rc ? rc : d.type[0] ? out_str(w, d.type) : outf(w, "null");
+  rc = rc ? rc : outf(w, ",\"code\":");
+  rc = rc ? rc : d.code[0] ? out_str(w, d.code) : outf(w, "null");
+  rc = rc ? rc : outf(w, ",\"note\":");
+  rc = rc ? rc : out_str(w, d.note);
+  return rc ? rc : outf(w, "}");
+}
+
 /* ------------------------------------------------------------ job */
 
 int ftw_lens(ftw* w, const char* text, size_t n) {
@@ -514,10 +556,6 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   if(len >= sizeof text) return fail(w, "dmax: the table does not fit");
   out_reset(w);
   return outf(w, "%s", text);
-}
-
-double ftw_dof95(const ftw* w, double scale, int bin) {
-  return ft_estimate_depth_of_field95(&w->lens, scale, bin);
 }
 
 static int job_parse(ftw* w, const char* text, size_t n, ft_job* to) {
@@ -836,7 +874,8 @@ static int frame_json(ftw* w, const ft_job_frame* f, const ft_job* p,
   if(c && c->is_included && p->share_pixels > 0)
     px = ft_get_frame_share_pixels(p, c);
   if(px > 0)
-    dof = ftw_dof95(w, c->ppi * ft_get_frame_bin(c), ft_get_frame_bin(c));
+    dof = ft_estimate_depth_of_field95(&w->lens, c->ppi * ft_get_frame_bin(c),
+                                       ft_get_frame_bin(c));
   return outf(w,
               "%s{\"n\":%d,\"type\":\"%s\",\"low\":%s,"
               "\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,"
@@ -1347,10 +1386,8 @@ int ftw_print_load(ftw* w, const char* text, size_t n) {
   if(ft_parse_print_file(text, n, &pf, &e)) return fail_e(w, &e);
   w->pf = pf;
   w->has_print = 1;
-  w->measured = 0;
   w->st_bal_em = NULL;
   pv_unmeasure(w);
-  w->disp_frame = 0;
   return 0;
 }
 
@@ -1358,10 +1395,8 @@ int ftw_print_new(ftw* w, const char* emulsion) {
   if(!ft_find_emulsion(emulsion)) return fail(w, "not an emulsion");
   ft_init_print_file(&w->pf, emulsion);
   w->has_print = 1;
-  w->measured = 0;
   w->st_bal_em = NULL;
   pv_unmeasure(w);
-  w->disp_frame = 0;
   return 0;
 }
 
@@ -1386,7 +1421,6 @@ int ftw_print_emulsion(ftw* w, const char* emulsion) {
   /* the paper stays when it prints the new emulsion too */
   if(w->pf.paper[0]) ft_set_print_paper(&pf, w->pf.paper, &e);
   w->pf = pf;
-  w->measured = 0;
   w->st_bal_em = NULL;
   pv_unmeasure(w);
   out_reset(w);
@@ -1398,7 +1432,6 @@ int ftw_print_paper(ftw* w, const char* paper) {
   if(!w->has_print) return fail(w, "no strip.print");
   if(ft_set_print_paper(&w->pf, paper, &e)) return fail_e(w, &e);
   /* the balance does not depend on the paper; the prints do */
-  w->measured = 0;
   pv_unmeasure(w);
   out_reset(w);
   return outf(w, "%s", w->pf.paper) ? -1 : 0;
@@ -1447,12 +1480,6 @@ int ftw_print_rotate(ftw* w, int frame, int deg) {
   return 0;
 }
 
-int ftw_print_name(ftw* w, int frame) {
-  if(!w->has_print) return fail(w, "no strip.print");
-  out_reset(w);
-  return outf(w, "%s", ft_get_print_name(&w->pf, frame));
-}
-
 int ftw_print_set_name(ftw* w, int frame, const char* name) {
   ft_err e;
   if(!w->has_print) return fail(w, "no strip.print");
@@ -1494,135 +1521,6 @@ int ftw_print_state(ftw* w) {
   return rc ? -1 : (int)w->pf.frame_count;
 }
 
-/* ------------------------------------------------------------ frames */
-
-/* the frame's image as ft_read_dng gives the DNG back */
-static int frame_image(const wframe* f, ft_image* im, ft_err* e) {
-  size_t k, n = (size_t)f->w * f->h * 3;
-  ft_init_image(im);
-  if(ft_allocate_image(im, f->w, f->h, e)) return -1;
-  for(k = 0; k < n; k++) im->pixels[k] = (float)f->q[k] / 65535.0f;
-  im->ppi = f->ppi;
-  im->has_noise_profile = f->has_noise;
-  memcpy(im->noise_profile, f->noise, sizeof im->noise_profile);
-  return 0;
-}
-
-static int frame_at(const ftw* w, int frame) {
-  int i;
-  for(i = 0; i < w->n; i++)
-    if(w->f[i].frame == frame) return i;
-  return -1;
-}
-
-/* a cut frame -> wf, as ftdev cut writes it and ftdev print reads it */
-static int land(const ft_share_metadata* m, const ft_share_cut_frame* c,
-                wframe* wf, ft_err* e) {
-  char side[1024];
-  ft_image hdr, im, cut;
-  size_t k, n = (size_t)c->image.width * c->image.height * 3;
-  int len;
-
-  memset(wf, 0, sizeof *wf);
-  ft_init_image(&wf->proxy);
-  len = ft_format_share_sidecar(side, sizeof side, m, c);
-  if(len < 0 || len >= (int)sizeof side) return ft_fail(e, "sidecar too long");
-  if(ft_parse_share_sidecar(side, (size_t)len, &wf->sc, e)) return -1;
-  wf->frame = wf->sc.frame > 0 ? wf->sc.frame : c->index;
-  wf->w = c->image.width;
-  wf->h = c->image.height;
-  wf->q = malloc(n * sizeof *wf->q);
-  if(!wf->q) return ft_fail(e, "out of memory");
-  for(k = 0; k < n; k++)
-    wf->q[k] = (unsigned short)ft_quantise_dng_sample(c->image.pixels[k]);
-  hdr = c->image; /* ppi and noise as stored */
-  hdr.pixels = NULL;
-  ft_simulate_dng_storage(&hdr);
-  wf->ppi = hdr.ppi;
-  wf->has_noise = hdr.has_noise_profile;
-  memcpy(wf->noise, hdr.noise_profile, sizeof wf->noise);
-  /* the stats proxy: ftdev print's load_cut + ft_make_share_proxy */
-  if(frame_image(wf, &im, e)) goto bad;
-  ft_init_image(&cut);
-  if(ft_crop_share_frame(&im, &wf->sc, &cut, e)) {
-    ft_free_image(&im);
-    goto bad;
-  }
-  ft_free_image(&im);
-  if(ft_make_share_proxy(&cut, &wf->proxy, e)) {
-    ft_free_image(&cut);
-    goto bad;
-  }
-  ft_free_image(&cut);
-  return 0;
-bad:
-  frame_free(wf);
-  return -1;
-}
-
-int ftw_cut(ftw* w, const unsigned short* raw, size_t raw_n,
-            const unsigned short* cal, size_t cal_n, const char* faul,
-            size_t faul_n, const char* meta, size_t meta_n, const char* defects,
-            size_t defects_n) {
-  static ft_share_cut_result r;
-  static ft_share_metadata m;
-  static ft_defects dfx;
-  static wframe nf;
-  ft_err e;
-  int i, j, rc;
-
-  if(ft_parse_share_metadata(meta, meta_n, &m, &e)) return fail_e(w, &e);
-  if(defects && ft_parse_defects(defects, defects_n, &dfx, &e))
-    return fail_e(w, &e);
-  if(!raw || !cal) return fail(w, "no scan or no calibration");
-  if(ft_cut_share_frames(raw, (int)(raw_n / ((size_t)m.pixel_count * 6)), cal,
-                         (int)(cal_n / ((size_t)m.pixel_count * 6)), faul,
-                         faul ? faul_n : 0, defects ? &dfx : NULL, &m, &r, &e))
-    return fail_e(w, &e);
-  out_reset(w);
-  rc = outf(w, "{\"detect_ok\":%d,\"noise_note\":", r.was_detected);
-  rc = rc ? rc : out_str(w, r.noise_result ? r.noise_error.message : "");
-  rc = rc ? rc : outf(w, ",\"frames\":[");
-  for(i = 0; !rc && i < (int)r.frame_count; i++) {
-    const ft_share_cut_frame* c = &r.frames[i];
-    if(land(&m, c, &nf, &e)) {
-      rc = fail_e(w, &e);
-      break;
-    }
-    j = frame_at(w, nf.frame);
-    if(j >= 0) {
-      frame_free(&w->f[j]);
-    } else {
-      if(w->n == FT_MAX_FRAMES) {
-        frame_free(&nf);
-        rc = fail(w, "too many frames");
-        break;
-      }
-      for(j = w->n; j > 0 && w->f[j - 1].frame > nf.frame; j--)
-        w->f[j] = w->f[j - 1];
-      w->n++;
-    }
-    w->f[j] = nf;
-    if(w->disp_frame == nf.frame) w->disp_frame = 0;
-    rc = outf(w,
-              "%s{\"frame\":%d,\"estimated\":%d,\"shift_mm\":%.3f,"
-              "\"w\":%d,\"h\":%d}",
-              i ? "," : "", nf.frame, c->is_estimated, c->shift_mm, c->box[2],
-              c->box[3]);
-  }
-  w->measured = 0;
-  i = r.frame_count;
-  ft_free_share_cut(&r);
-  if(rc) return -1;
-  return outf(w, "]}") ? -1 : i;
-}
-
-int ftw_frames(const ftw* w, int* frames, int cap) {
-  int i;
-  for(i = 0; i < w->n && i < cap; i++) frames[i] = w->f[i].frame;
-  return w->n;
-}
-
 /* ------------------------------------------------------------ prints */
 
 /* strip.print's emulsion on its paper: the one place a print's science
@@ -1649,91 +1547,6 @@ static const ft_emulsion* emulsion(ftw* w) {
     return NULL;
   }
   return &w->print_em;
-}
-
-/* per-frame balance: each frame is its own region, measured alone
- * (ft_measure_share_balance) with its own film base (its sidecar's, else
- * estimated from it), as ftdev print does one frame a call */
-int ftw_measure(ftw* w) {
-  const ft_emulsion* em = emulsion(w);
-  float base[3];
-  int i, idx[FT_MAX_FRAMES], ni = 0, estimated = 0;
-  ft_err e;
-
-  if(!em) return -1;
-  if(w->n == 0) return fail(w, "no frames");
-  out_reset(w);
-  for(i = 0; i < w->n; i++) {
-    const wframe* f = &w->f[i];
-    if((f->sc.film == FT_FILM_SLIDE) != (em->mode == FT_RENDER_SLIDE)) {
-      char m[160];
-      snprintf(m, sizeof m, "frame %d is a %s; %s prints %s", f->frame,
-               f->sc.film == FT_FILM_SLIDE ? "slide" : "negative", em->id,
-               em->mode == FT_RENDER_SLIDE ? "slides" : "negatives");
-      return fail(w, m);
-    }
-  }
-  if(job_now(w)) {
-    const ft_job* j = job_now(w);
-    for(i = 0; i < (int)j->frame_count; i++)
-      idx[ni++] = (int)j->frames[i].index;
-  } else {
-    for(i = 0; i < w->n; i++) idx[ni++] = w->f[i].frame;
-  }
-  if(ft_count_unknown_print_frames(&w->pf, idx, ni, &e))
-    outf(w, "warning: strip.print: %s\n", e.message);
-  for(i = 0; i < w->n; i++) {
-    const wframe* f = &w->f[i];
-    const ft_image* one[1];
-    bool was_estimated;
-    one[0] = &f->proxy;
-    if(ft_choose_share_base(f->sc.film_base_density, f->sc.has_film_base, one,
-                            1, em->mode, base, &was_estimated, &e))
-      return fail_e(w, &e);
-    if(was_estimated) estimated = 1;
-    if(ft_measure_share_balance(em, base, &f->proxy, &w->rolls[i], &w->pfr[i],
-                                &e))
-      return fail_e(w, &e);
-  }
-  if(estimated)
-    outf(w,
-         "note: no film_base in the sidecars; estimated from the "
-         "frames\n");
-  w->measured = 1;
-  return 0;
-}
-
-/* frame i's JPEG into *jpg, its text into w->text */
-static int print_one(ftw* w, int i, unsigned char** jpg, size_t* n) {
-  const ft_emulsion* em = emulsion(w);
-  const wframe* f = &w->f[i];
-  ft_share_print_info info;
-  ft_image im;
-  ft_err e;
-  int rc;
-  if(!em) return -1;
-  if(frame_image(f, &im, &e)) return fail_e(w, &e);
-  rc = ft_print_share_frame(em, &w->rolls[i], &w->pfr[i],
-                            ft_get_print_clicks(&w->pf, f->frame),
-                            ft_get_print_rotation(&w->pf, f->frame), &im,
-                            &f->sc, f->frame, jpg, n, w->text, &info, &e);
-  ft_free_image(&im);
-  return rc ? fail_e(w, &e) : 0;
-}
-
-static int ensure_measured(ftw* w) {
-  if(w->measured) return 0;
-  return ftw_measure(w);
-}
-
-int ftw_jpeg(ftw* w, int frame) {
-  unsigned char* jpg;
-  size_t n;
-  int i = frame_at(w, frame);
-  if(i < 0) return fail(w, "no such frame");
-  if(ensure_measured(w) || print_one(w, i, &jpg, &n)) return -1;
-  out_take(w, jpg, n);
-  return 0;
 }
 
 /* src (transmittance) printed with em's recipe for roll/fr and clicks k,
@@ -1824,38 +1637,6 @@ static int fit(ftw* w, const ft_image* src, int long_edge, ft_image* dst) {
   return 0;
 }
 
-int ftw_display(ftw* w, int frame, int long_edge, int* pw, int* ph) {
-  const ft_emulsion* em;
-  ft_err e;
-  int i = frame_at(w, frame);
-  if(i < 0) return fail(w, "no such frame");
-  if(long_edge < 16) return fail(w, "display: too small");
-  if(ensure_measured(w) || !(em = emulsion(w))) return -1;
-  if(w->disp_frame != frame || w->disp_edge != long_edge) {
-    const wframe* f = &w->f[i];
-    ft_image im, cut;
-    ft_free_image(&w->disp);
-    w->disp_frame = 0;
-    if(frame_image(f, &im, &e)) return fail_e(w, &e);
-    ft_init_image(&cut);
-    if(ft_crop_share_frame(&im, &f->sc, &cut, &e)) {
-      ft_free_image(&im);
-      return fail_e(w, &e);
-    }
-    ft_free_image(&im);
-    if(fit(w, &cut, long_edge, &w->disp)) {
-      ft_free_image(&cut);
-      return -1;
-    }
-    ft_free_image(&cut);
-    w->disp_frame = frame;
-    w->disp_edge = long_edge;
-  }
-  return rgba_out(w, em, &w->rolls[i], &w->pfr[i],
-                  ft_get_print_clicks(&w->pf, frame), &w->disp,
-                  ft_get_print_rotation(&w->pf, frame), pw, ph);
-}
-
 /* ------------------------------------------------------------ preview */
 
 /* job frame f's box cut from the preview t (nl lines x px, RGB-aligned;
@@ -1898,48 +1679,6 @@ static int cut_pframe(const float* t, int nl, int px, const ft_axes* ax,
   return 1;
 }
 
-int ftw_preview_load(ftw* w, const unsigned short* raw, size_t raw_n,
-                     const unsigned short* cal, size_t cal_n, const char* faul,
-                     size_t faul_n, const char* meta, size_t meta_n) {
-  const ft_preview* pm = ft_find_preview("standard");
-  const ft_job* j = &w->job;
-  long px = meta_key(meta, meta_n, "px"), x = meta_key(meta, meta_n, "x"),
-       bin = meta_key(meta, meta_n, "bin");
-  ft_develop_options o;
-  ft_axes ax;
-  ft_err e;
-  float* t;
-  int i, lines, cl;
-  uint32_t nl = 0;
-
-  preview_free(w);
-  stream_free(w);
-  if(!w->has_job) return fail(w, "no strip.job");
-  if(px < 1 || px > 20000 || x < 0 || bin != pm->bin)
-    return fail(w, "preview: not a standard preview (px, x, bin=12)");
-  if(!raw || !cal) return fail(w, "no scan or no calibration");
-  lines = (int)(raw_n / ((size_t)px * 6));
-  cl = (int)(cal_n / ((size_t)px * 6));
-  memset(&o, 0, sizeof o);
-  o.first_pixel = (int)x;
-  o.bin = (int)bin;
-  t = ft_develop_transmittance(raw, lines, (int)px, cal, cl, faul,
-                               faul ? faul_n : 0, &o, &nl, &e);
-  if(!t) return fail_e(w, &e);
-  ft_get_preview_axes(pm, x, &ax);
-  for(i = 0; i < (int)j->frame_count; i++) {
-    int rc = cut_pframe(t, nl, (int)px, &ax, &j->frames[i], &w->pv[w->npv], &e);
-    if(rc < 0) {
-      free(t);
-      preview_free(w);
-      return fail_e(w, &e);
-    }
-    w->npv += rc;
-  }
-  free(t);
-  return w->npv;
-}
-
 /* preview frame i's own balance (per-frame: measured from the frame
  * alone, locked until its box or the emulsion changes) */
 static int preview_measure(ftw* w, const ft_emulsion* em, int i) {
@@ -1966,10 +1705,8 @@ static int preview_measure(ftw* w, const ft_emulsion* em, int i) {
   return 0;
 }
 
-/* a preview frame printed; with_print: strip.print's clicks and turn */
-static int preview_rgba(ftw* w, int frame, int long_edge, int with_print,
-                        int* pw, int* ph) {
-  static const ft_cmyd none;
+/* a preview frame printed with strip.print's clicks and turn */
+int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
   const ft_emulsion* em;
   ft_image d;
   int i, rc;
@@ -1981,51 +1718,75 @@ static int preview_rgba(ftw* w, int frame, int long_edge, int with_print,
      fit(w, &w->pv[i].im, long_edge, &d))
     return -1;
   rc = rgba_out(w, em, &w->pv[i].roll, &w->pv[i].pf,
-                with_print ? ft_get_print_clicks(&w->pf, frame) : none, &d,
-                with_print ? ft_get_print_rotation(&w->pf, frame) : 0, pw, ph);
+                ft_get_print_clicks(&w->pf, frame), &d,
+                ft_get_print_rotation(&w->pf, frame), pw, ph);
   ft_free_image(&d);
   return rc;
 }
 
-int ftw_preview_display(ftw* w, int frame, int long_edge, int* pw, int* ph) {
-  return preview_rgba(w, frame, long_edge, 0, pw, ph);
-}
-
-int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
-  return preview_rgba(w, frame, long_edge, 1, pw, ph);
-}
-
 int ftw_preview_px(void) { return FT_PREVIEW_PIXEL_COUNT; }
 
-/* a frame's JPEG in the zip: its name, else <base>_frameNN */
-static void zip_name(const ftw* w, const char* base, int frame, char* name,
-                     size_t cap) {
-  const char* nm = w->has_print ? ft_get_print_name(&w->pf, frame) : "";
-  if(nm[0])
-    snprintf(name, cap, "%s.jpg", nm);
-  else
-    snprintf(name, cap, "%.120s_frame%02d.jpg", base, frame);
+/* ------------------------------------------------------------ flat field */
+
+/* px, x and bin from a scan's .txt ("key=" lines; -1 where none) */
+static void flat_meta(wflat* f, const char* meta, size_t meta_n) {
+  f->px = meta_key(meta, meta_n, "px");
+  f->x = meta_key(meta, meta_n, "x");
+  f->bin = meta_key(meta, meta_n, "bin");
 }
+
+static void flat_free(wflat* f) {
+  free(f->dark);
+  free(f->white);
+  f->dark = f->white = NULL;
+}
+
+/* f (px, x and bin set) from the .cal's lines: the dark and white lines
+ * by their level, and the Faul Pixs of faul (NULL: none; none either
+ * without a first pixel, x < 0). 0, or -1 said (f freed) */
+static int flat_begin(ftw* w, wflat* f, const unsigned short* cal, size_t lines,
+                      const char* faul, size_t faul_n) {
+  ft_err e;
+  f->fcount[0] = f->fcount[1] = f->fcount[2] = 0;
+  f->dark = malloc((size_t)f->px * 3 * sizeof *f->dark);
+  f->white = malloc((size_t)f->px * 3 * sizeof *f->white);
+  if(!f->dark || !f->white) {
+    flat_free(f);
+    return fail(w, "out of memory");
+  }
+  if(ft_split_calibration(cal, (uint32_t)lines, (uint32_t)f->px, f->dark,
+                          f->white, &e)) {
+    flat_free(f);
+    return fail_e(w, &e);
+  }
+  if(faul && f->x >= 0)
+    ft_parse_faulty_pixels(faul, faul_n, f->faul, f->fcount);
+  return 0;
+}
+
+/* raw lines (px x 3 samples each) -> t: (raw - dark) / (white - dark),
+ * clamped, then the Faul Pixs repaired. 0, or -1: out of memory */
+static int flat_lines(wflat* f, const unsigned short* raw, size_t lines,
+                      float* t) {
+  ft_apply_flat_field(raw, (uint32_t)lines, (uint32_t)f->px, f->dark, f->white,
+                      t);
+  if(!lines || !(f->fcount[0] + f->fcount[1] + f->fcount[2])) return 0;
+  return ft_repair_faulty_pixels(t, (uint32_t)lines, (uint32_t)f->px, f->faul,
+                                 f->fcount, (int32_t)f->x, (uint32_t)f->bin)
+           ? -1
+           : 0;
+}
+
+/* ------------------------------------------------------------ live bar */
 
 int ftw_live_begin(ftw* w, const unsigned short* cal, size_t cal_n, int px) {
   /* a line's bytes: px x 3 samples of 2 */
   size_t row = px > 0 ? (size_t)px * 6 : 0;
-  ft_err e;
-  free(w->live_dark);
-  free(w->live_white);
-  w->live_dark = w->live_white = NULL;
-  w->live_px = 0;
+  flat_free(&w->live);
   if(!cal || !row || cal_n % row || !(cal_n / row))
     return fail(w, "live: no calibration of whole lines");
-  w->live_dark = malloc((size_t)px * 3 * sizeof *w->live_dark);
-  w->live_white = malloc((size_t)px * 3 * sizeof *w->live_white);
-  if(!w->live_dark || !w->live_white) return fail(w, "out of memory");
-  /* the dark and white lines by their level, as develop does */
-  if(ft_split_calibration(cal, (uint32_t)(cal_n / row), (uint32_t)px,
-                          w->live_dark, w->live_white, &e))
-    return fail_e(w, &e);
-  w->live_px = px;
-  return 0;
+  w->live.px = px;
+  return flat_begin(w, &w->live, cal, cal_n / row, NULL, 0);
 }
 
 int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px) {
@@ -2036,16 +1797,16 @@ int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px) {
     snprintf(w->err, sizeof w->err, "live: not whole lines of %d px", px);
     return -1;
   }
-  if(w->live_px != px) return fail(w, "live: no calibration for these lines");
+  if(!w->live.dark || w->live.px != px)
+    return fail(w, "live: no calibration for these lines");
   t = malloc(n * sizeof *t);
   out_reset(w);
   if(!t || out_room(w, lines * (size_t)px * 4)) {
     free(t);
     return fail(w, "out of memory");
   }
-  /* (raw - dark) / (white - dark), clamped: the film as scanned */
-  ft_apply_flat_field(raw, (uint32_t)lines, (uint32_t)px, w->live_dark,
-                      w->live_white, t);
+  /* the film as scanned */
+  flat_lines(&w->live, raw, lines, t);
   o = w->out;
   for(i = 0; i < n; i++) {
     *o++ = (unsigned char)(pow(t[i], 1 / 2.2) * 255 + 0.5);
@@ -2056,17 +1817,86 @@ int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px) {
   return (int)lines;
 }
 
-/* the whole strip's own balance: the region is every row the stream has
- * (all its frames and what lies between, not one frame's crop); the base
- * the job's (the stream's first frame's), else estimated from the strip */
+/* ------------------------------------------------------------ strip proxy */
+
+/* st_bal_n when the balance was measured over the strip's proxy */
+#define PROXY_KEPT (-1L)
+
+static void proxy_free(wproxy* p) {
+  ft_free_image(&p->image);
+  free(p->samples);
+  p->samples = NULL;
+  p->ppi = 0;
+}
+
+/* p: the stats proxy of every row the stream has (st_n >= 1), each
+ * sample quantised as the DNG stores it and read back as ft_parse_dng
+ * reads it. 0, or -1 said (p freed) */
+static int proxy_make(ftw* w, wproxy* p) {
+  ft_image strip;
+  ft_err e;
+  size_t count, i;
+  double ppi;
+  ft_init_image(&strip);
+  strip.width = (uint32_t)w->st_px;
+  strip.height = (uint32_t)w->st_n;
+  strip.pixels = w->st_t;
+  memset(p, 0, sizeof *p);
+  ft_init_image(&p->image);
+  if(ft_make_share_proxy(&strip, &p->image, &e)) return fail_e(w, &e);
+  count = (size_t)p->image.width * p->image.height * 3;
+  p->samples = malloc(count * sizeof *p->samples);
+  if(!p->samples) {
+    proxy_free(p);
+    return fail(w, "out of memory");
+  }
+  for(i = 0; i < count; i++) {
+    p->samples[i] = ft_quantise_dng_sample(p->image.pixels[i]);
+    p->image.pixels[i] = (float)p->samples[i] / DNG_SAMPLE_SCALE;
+  }
+  /* the preview's lines per inch (525), scaled as the proxy's rows were */
+  ppi = MM_PER_INCH / w->st_ax.mm_per_line * p->image.height / (double)w->st_n;
+  p->ppi = ppi < 1 ? 1 : (uint32_t)lround(ppi);
+  p->image.ppi = p->ppi;
+  return 0;
+}
+
+/* the strip's proxy made from every row the stream has and kept, in
+ * place of any before. 0, or -1 said (the one before kept) */
+static int proxy_keep(ftw* w) {
+  wproxy made;
+  if(proxy_make(w, &made)) return -1;
+  proxy_free(&w->proxy);
+  w->proxy = made;
+  /* the balance to be measured again, over this one */
+  w->st_bal_em = NULL;
+  return 0;
+}
+
+/* the strip's proxy there for a use: kept already, or made now from the
+ * rows of a preview that stopped before its end; else -1 with why */
+static int proxy_need(ftw* w, const char* why) {
+  if(w->proxy.image.pixels) return 0;
+  if(w->st_on && w->st_n >= 1) return proxy_keep(w);
+  return fail(w, why);
+}
+
+/* the whole strip's own balance: the region is every row of the
+ * preview (all its frames and what lies between, not one frame's crop),
+ * as the strip's proxy holds it; while the preview still comes and there
+ * is no proxy, a proxy of the rows in hand, made the same way and not
+ * kept. The base the job's (the stream's first frame's), else estimated
+ * from the proxy */
 static int strip_measure(ftw* w, const ft_emulsion* em) {
   const ft_job* j = &w->job;
   const ft_image* one[1];
-  ft_image strip, proxy;
+  wproxy rows;
+  const wproxy* source = &w->proxy;
+  long over = w->proxy.image.pixels ? PROXY_KEPT : w->st_n;
   float base[3];
   ft_err e;
   int rc;
-  if(w->st_bal_n == w->st_n &&
+  if(w->st_bal_n == over &&
      w->st_bal_em == em &&
      w->st_bal_base == j->has_film_base)
     return 0;
@@ -2076,19 +1906,18 @@ static int strip_measure(ftw* w, const ft_emulsion* em) {
                        "negatives"
                      : "the strip is negative film; the emulsion prints "
                        "slides");
-  ft_init_image(&strip);
-  strip.width = (uint32_t)w->st_px;
-  strip.height = (uint32_t)w->st_n;
-  strip.pixels = w->st_t;
-  ft_init_image(&proxy);
-  if(ft_make_share_proxy(&strip, &proxy, &e)) return fail_e(w, &e);
-  one[0] = &proxy;
+  if(over != PROXY_KEPT) {
+    if(proxy_make(w, &rows)) return -1;
+    source = &rows;
+  }
+  one[0] = &source->image;
   rc = ft_choose_share_base(j->film_base_density, j->has_film_base, one, 1,
                             em->mode, base, NULL, &e) ||
-       ft_measure_share_balance(em, base, &proxy, &w->st_roll, &w->st_pf, &e);
-  ft_free_image(&proxy);
+       ft_measure_share_balance(em, base, &source->image, &w->st_roll,
+                                &w->st_pf, &e);
+  if(source == &rows) proxy_free(&rows);
   if(rc) return fail_e(w, &e);
-  w->st_bal_n = w->st_n;
+  w->st_bal_n = over;
   w->st_bal_em = em;
   w->st_bal_base = j->has_film_base;
   return 0;
@@ -2117,14 +1946,19 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
 
 static void jpeg_free(wjpeg* j) {
   if(!j) return;
-  free(j->dark);
-  free(j->white);
+  flat_free(&j->flat);
   free(j->line);
   free(j->ring);
   free(j->row);
   free(j->bytes);
   free(j->pr);
   ft_free_jpeg_stream(j->js);
+  free(j->thumb_sums);
+  free(j->thumb_columns);
+  free(j->thumb_row);
+  free(j->thumb_bytes);
+  ft_free_jpeg_stream(j->thumb_js);
+  free(j->thumb_file);
   free(j);
 }
 
@@ -2134,6 +1968,85 @@ static int32_t jpeg_sink(void* context, const uint8_t* bytes, size_t length) {
   if(out_room(w, length)) return -1;
   memcpy(w->out + w->nout, bytes, length);
   w->nout += length;
+  return 0;
+}
+
+/* the thumb stream's pieces onto its handle's file so far */
+static int32_t thumb_sink(void* context, const uint8_t* bytes, size_t length) {
+  wjpeg* j = context;
+  if(j->thumb_length + length > j->thumb_capacity) {
+    size_t capacity = j->thumb_capacity ? j->thumb_capacity : 16384;
+    unsigned char* grown;
+    while(capacity < j->thumb_length + length) capacity *= 2;
+    grown = realloc(j->thumb_file, capacity);
+    if(!grown) return -1;
+    j->thumb_file = grown;
+    j->thumb_capacity = capacity;
+  }
+  memcpy(j->thumb_file + j->thumb_length, bytes, length);
+  j->thumb_length += length;
+  return 0;
+}
+
+/* the thumb of a frame nc x nr px at most long_edge px on its long side
+ * (the frame's own size when it is smaller: never up), its buffers and
+ * its JPEG begun (settings as the frame's; no comment). 0, or -1 said */
+static int thumb_begin(ftw* w, wjpeg* j, int long_edge,
+                       const ft_jpeg_settings* frame_settings) {
+  ft_jpeg_settings set = *frame_settings;
+  uint32_t width = (uint32_t)j->nc, height = (uint32_t)j->nr;
+  long long_side = j->nc > j->nr ? (long)j->nc : j->nr;
+  ft_err e;
+  int c;
+  if(long_edge < long_side)
+    ft_get_resized_size((uint32_t)j->nc, (uint32_t)j->nr,
+                        (double)long_edge / long_side, &width, &height);
+  j->thumb_width = (int)width;
+  j->thumb_height = (int)height;
+  j->thumb_sums = calloc((size_t)width * 3, sizeof *j->thumb_sums);
+  j->thumb_columns = calloc(width, sizeof *j->thumb_columns);
+  j->thumb_row = malloc((size_t)width * 3 * sizeof *j->thumb_row);
+  j->thumb_bytes = malloc((size_t)width * 3);
+  if(!j->thumb_sums || !j->thumb_columns || !j->thumb_row || !j->thumb_bytes)
+    return fail(w, "out of memory");
+  /* the frame's columns each thumb column averages (the same mapping
+   * as thumb_add's) */
+  for(c = 0; c < j->nc; c++)
+    j->thumb_columns[(int64_t)c * j->thumb_width / j->nc]++;
+  set.comment = NULL;
+  set.ppi = frame_settings->ppi * j->thumb_width / j->nc;
+  if(ft_begin_jpeg_stream(width, height, &set, thumb_sink, j, &j->thumb_js, &e))
+    return fail_e(w, &e);
+  return 0;
+}
+
+/* frame row a, printed and still linear (j->row), into the thumb: summed
+ * into its thumb row (a x th / nr), which is averaged, encoded as the
+ * frame's rows are and pushed once its last row is in. 0, or -1 said */
+static int thumb_add(ftw* w, wjpeg* j, long a) {
+  long at = (long)((int64_t)a * j->thumb_height / j->nr);
+  long next = (long)((int64_t)(a + 1) * j->thumb_height / j->nr);
+  size_t n = (size_t)j->thumb_width * 3, c, k;
+  ft_err e;
+  for(c = 0; c < (size_t)j->nc; c++) {
+    size_t column = (size_t)((int64_t)c * j->thumb_width / j->nc);
+    for(k = 0; k < 3; k++) j->thumb_sums[column * 3 + k] += j->row[c * 3 + k];
+  }
+  j->thumb_summed++;
+  /* more frame rows to come into this thumb row */
+  if(a + 1 < j->nr && next == at) return 0;
+  for(c = 0; c < n; c++) {
+    double count = (double)j->thumb_summed * j->thumb_columns[c / 3];
+    j->thumb_row[c] = (float)(j->thumb_sums[c] / count);
+    j->thumb_sums[c] = 0;
+  }
+  j->thumb_summed = 0;
+  ft_apply_output(w->jp_output, j->thumb_row, j->thumb_row,
+                  (size_t)j->thumb_width);
+  ft_quantise_output8(j->thumb_row, j->thumb_bytes, (size_t)j->thumb_width,
+                      (size_t)at * (size_t)j->thumb_width);
+  if(ft_push_jpeg_rows(j->thumb_js, j->thumb_bytes, 1, &e))
+    return fail_e(w, &e);
   return 0;
 }
 
@@ -2153,43 +2066,116 @@ static uint32_t turn_orientation(int degrees) {
   }
 }
 
-/* the Faul Pixs dump and the user's defects, per channel, as
- * ft_repair_defects merges them */
-static int jpeg_faulty(wjpeg* j, const char* faul, size_t faul_n,
-                       const ft_defects* d) {
+/* the user's defects added to the Faul Pixs, per channel, as
+ * ft_repair_defects merges them; -1: a channel full */
+static int flat_defects(wflat* f, const ft_defects* d) {
   uint32_t i, c;
-  if(faul) ft_parse_faulty_pixels(faul, faul_n, j->faul, j->fcount);
   for(i = 0; d && i < d->count; i++) {
     for(c = 0; c < 3; c++) {
       if(!(d->channels[i] & (1u << c))) continue;
-      if(j->fcount[c] == FT_FAULTY_PIXEL_MAX) return -1;
-      j->faul[c][j->fcount[c]++] = d->ccd_pixel[i];
+      if(f->fcount[c] == FT_FAULTY_PIXEL_MAX) return -1;
+      f->faul[c][f->fcount[c]++] = d->ccd_pixel[i];
     }
   }
   return 0;
 }
 
-int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
-                   const char* faul, size_t faul_n, const char* meta,
-                   size_t meta_n, const char* defects, size_t defects_n) {
-  static ft_share_metadata m;
-  static ft_defects dfx;
+/* the output colour every JPEG and thumb share (sRGB soft), compiled
+ * once. 0, or -1 said */
+static int output_need(ftw* w) {
+  ft_err e;
+  if(w->jp_output) return 0;
+  w->jp_output = malloc(sizeof *w->jp_output);
+  if(!w->jp_output) return fail(w, "out of memory");
+  if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, w->jp_output, &e)) {
+    free(w->jp_output);
+    w->jp_output = NULL;
+    return fail_e(w, &e);
+  }
+  return 0;
+}
+
+/* j's print and JPEG begun, for a frame of nc x nr px (j->frame, nc and
+ * nr set): em (strip.print's emulsion on its paper) copied as it is now,
+ * the recipe from the strip's balance and the frame's clicks, the share's
+ * text (no NR, no sharpening; rotate= when turned), the JPEG's settings
+ * (ppi, the sRGB ICC profile, the text as its comment, the frame's turn as
+ * its EXIF Orientation), its stream begun onto out and the thumb (0:
+ * none). What a quick JPEG and a render share. 0, or -1 said */
+static int jpeg_open(ftw* w, wjpeg* j, const ft_emulsion* em, double ppi,
+                     int thumb_long_edge) {
   static const ft_look_detail none;
   ft_jpeg_settings set;
   ft_print_auto automatic;
   ft_cmyd clicks;
-  const ft_emulsion* em;
   unsigned char* icc;
+  ft_err e;
+  int rot, len, rc = 0;
+  j->em_copy = *em;
+  if(em->print_parameters == &w->print_finish) {
+    j->finish_copy = w->print_finish;
+    j->em_copy.print_parameters = &j->finish_copy;
+  }
+  j->em = &j->em_copy;
+  j->row = malloc((size_t)j->nc * 3 * sizeof *j->row);
+  j->bytes = malloc((size_t)j->nc * 3);
+  icc = malloc(FT_ICC_MAX_BYTES);
+  if(!j->row || !j->bytes || !icc) {
+    free(icc);
+    return fail(w, "out of memory");
+  }
+  /* the print: the strip's balance, the frame's clicks and turn */
+  clicks = ft_get_print_clicks(&w->pf, j->frame);
+  rot = ft_get_print_rotation(&w->pf, j->frame);
+  if(ft_make_print_recipe(em, &w->st_roll, &w->st_pf, clicks, &j->recipe,
+                          &automatic, NULL, &e))
+    rc = fail_e(w, &e);
+  if(!rc) {
+    /* the share's text, with what this JPEG did: no NR, no sharpening */
+    len = ft_format_share_print_text(j->text, sizeof j->text, em, j->frame,
+                                     clicks, &automatic, &j->recipe, &none);
+    if(rot && len >= 0 && len < (int)sizeof j->text)
+      len += snprintf(j->text + len, sizeof j->text - (size_t)len,
+                      "rotate=%d\n", rot);
+    if(len < 0 || len >= (int)sizeof j->text)
+      rc = fail(w, "print text too long");
+  }
+  if(!rc) {
+    ft_init_jpeg_settings(&set);
+    set.ppi = ppi;
+    set.icc_profile = icc;
+    set.icc_profile_length =
+      ft_build_icc_profile(FT_SPACE_SRGB, icc, FT_ICC_MAX_BYTES);
+    set.comment = j->text;
+    set.orientation = turn_orientation(rot);
+    out_reset(w);
+    if(ft_begin_jpeg_stream((uint32_t)j->nc, (uint32_t)j->nr, &set, jpeg_sink,
+                            w, &j->js, &e))
+      rc = fail_e(w, &e);
+  }
+  if(!rc && thumb_long_edge > 0) rc = thumb_begin(w, j, thumb_long_edge, &set);
+  free(icc);
+  return rc;
+}
+
+int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
+                   const char* faul, size_t faul_n, const char* meta,
+                   size_t meta_n, const char* defects, size_t defects_n,
+                   int thumb_long_edge) {
+  static ft_share_metadata m;
+  static ft_defects dfx;
+  const ft_emulsion* em;
   int64_t box[4];
   wjpeg* j;
   ft_err e;
-  int slot, rot, len, rc;
+  int slot, rc;
   size_t row;
 
   if(!(em = emulsion(w))) return -1;
-  if(!w->st_on || w->st_n < 1)
-    return fail(w, "jpeg: no strip preview rows (the strip's balance)");
-  if(strip_measure(w, em)) return -1;
+  if(thumb_long_edge < 0) return fail(w, "jpeg: a thumb's long edge is >= 0");
+  if(proxy_need(w, "jpeg: no strip proxy (the strip's balance)") ||
+     strip_measure(w, em))
+    return -1;
   if(ft_parse_share_metadata(meta, meta_n, &m, &e)) return fail_e(w, &e);
   if(defects && ft_parse_defects(defects, defects_n, &dfx, &e))
     return fail_e(w, &e);
@@ -2203,87 +2189,28 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   }
   for(slot = 0; slot < FT_MAX_FRAMES && w->jp[slot]; slot++);
   if(slot == FT_MAX_FRAMES) return fail(w, "jpeg: too many frames open");
-  if(!w->jp_output) {
-    w->jp_output = malloc(sizeof *w->jp_output);
-    if(!w->jp_output) return fail(w, "out of memory");
-    if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, w->jp_output, &e)) {
-      free(w->jp_output);
-      w->jp_output = NULL;
-      return fail_e(w, &e);
-    }
-  }
+  if(output_need(w)) return -1;
   j = calloc(1, sizeof *j);
   if(!j) return fail(w, "out of memory");
   j->frame = frame;
-  j->px = m.pixel_count;
-  j->bin = m.bin;
+  j->flat.px = m.pixel_count;
+  j->flat.x = (long)m.first_pixel;
+  j->flat.bin = m.bin;
   j->k = FT_CCD_ROW_SPACING_LINES / m.bin;
-  j->x = (long)m.first_pixel;
   j->r0 = (long)box[0];
   j->nr = (long)box[2];
   j->c0 = (int)box[1];
   j->nc = (int)box[3];
-  j->em_copy = *em;
-  if(em->print_parameters == &w->print_finish) {
-    j->finish_copy = w->print_finish;
-    j->em_copy.print_parameters = &j->finish_copy;
-  }
-  j->em = &j->em_copy;
-  j->dark = malloc((size_t)j->px * 3 * sizeof *j->dark);
-  j->white = malloc((size_t)j->px * 3 * sizeof *j->white);
-  j->line = malloc((size_t)j->px * 3 * sizeof *j->line);
+  j->line = malloc((size_t)j->flat.px * 3 * sizeof *j->line);
   j->ring = malloc((size_t)(2 * j->k + 1) * j->nc * 3 * sizeof *j->ring);
-  j->row = malloc((size_t)j->nc * 3 * sizeof *j->row);
-  j->bytes = malloc((size_t)j->nc * 3);
-  icc = malloc(FT_ICC_MAX_BYTES);
-  if(!j->dark ||
-     !j->white ||
-     !j->line ||
-     !j->ring ||
-     !j->row ||
-     !j->bytes ||
-     !icc) {
-    free(icc);
+  if(!j->line || !j->ring) {
     jpeg_free(j);
     return fail(w, "out of memory");
   }
-  rc = ft_split_calibration(cal, (uint32_t)(cal_n / row), (uint32_t)j->px,
-                            j->dark, j->white, &e)
-         ? fail_e(w, &e)
-         : 0;
-  if(!rc && jpeg_faulty(j, faul, faul ? faul_n : 0, defects ? &dfx : NULL))
+  rc = flat_begin(w, &j->flat, cal, cal_n / row, faul, faul ? faul_n : 0);
+  if(!rc && flat_defects(&j->flat, defects ? &dfx : NULL))
     rc = fail(w, "jpeg: too many faulty pixels in a channel");
-  /* the print: the strip's balance, the frame's clicks and turn */
-  clicks = ft_get_print_clicks(&w->pf, frame);
-  rot = ft_get_print_rotation(&w->pf, frame);
-  if(!rc && ft_make_print_recipe(em, &w->st_roll, &w->st_pf, clicks, &j->recipe,
-                                 &automatic, NULL, &e))
-    rc = fail_e(w, &e);
-  if(!rc) {
-    /* the share's text, with what this JPEG did: no NR, no sharpening */
-    len = ft_format_share_print_text(j->text, sizeof j->text, em, frame, clicks,
-                                     &automatic, &j->recipe, &none);
-    if(rot && len >= 0 && len < (int)sizeof j->text)
-      len += snprintf(j->text + len, sizeof j->text - (size_t)len,
-                      "rotate=%d\n", rot);
-    if(len < 0 || len >= (int)sizeof j->text)
-      rc = fail(w, "print text too long");
-  }
-  if(!rc) {
-    ft_init_jpeg_settings(&set);
-    set.ppi = m.ppi;
-    set.icc_profile = icc;
-    set.icc_profile_length =
-      ft_build_icc_profile(FT_SPACE_SRGB, icc, FT_ICC_MAX_BYTES);
-    set.comment = j->text;
-    set.orientation = turn_orientation(rot);
-    set.is_standard_huffman = true;
-    out_reset(w);
-    if(ft_begin_jpeg_stream((uint32_t)j->nc, (uint32_t)j->nr, &set, jpeg_sink,
-                            w, &j->js, &e))
-      rc = fail_e(w, &e);
-  }
-  free(icc);
+  if(!rc) rc = jpeg_open(w, j, em, m.ppi, thumb_long_edge);
   if(rc) {
     jpeg_free(j);
     return -1;
@@ -2300,25 +2227,19 @@ static wjpeg* jpeg_at(ftw* w, int handle) {
   return w->jp[handle - 1];
 }
 
-/* aligned row a (its last raw line just in) printed into the JPEG */
-static int jpeg_row(ftw* w, wjpeg* j, long a) {
-  size_t s = (size_t)(2 * j->k + 1), n = (size_t)j->nc * 3, c;
-  const float* red = j->ring + (size_t)((a + 2 * j->k) % (long)s) * n;
-  const float* green = j->ring + (size_t)((a + j->k) % (long)s) * n;
-  const float* blue = j->ring + (size_t)(a % (long)s) * n;
+/* the frame's next row, in j->row (transmittance, nc x 3), printed into
+ * the JPEG: the print (compiled at the frame's first row, freed after
+ * its last), the thumb, the output colour, 8 bits dithered, pushed. The
+ * row print a quick JPEG and a render share. 0, or -1 said */
+static int print_row(ftw* w, wjpeg* j) {
   ft_err e;
   if(!j->pr) {
     j->pr = malloc(sizeof *j->pr);
     if(!j->pr) return fail(w, "out of memory");
     if(ft_compile_print(j->em, &j->recipe, j->pr, &e)) return fail_e(w, &e);
   }
-  /* develop's alignment, then the samples as the frame's DNG keeps them */
-  for(c = 0; c < n; c += 3) {
-    j->row[c] = (float)ft_quantise_dng_sample(red[c]) / 65535.0f;
-    j->row[c + 1] = (float)ft_quantise_dng_sample(green[c + 1]) / 65535.0f;
-    j->row[c + 2] = (float)ft_quantise_dng_sample(blue[c + 2]) / 65535.0f;
-  }
   ft_apply_print(j->pr, j->row, j->row, (size_t)j->nc);
+  if(j->thumb_js && thumb_add(w, j, j->rows)) return -1;
   ft_apply_output(w->jp_output, j->row, j->row, (size_t)j->nc);
   ft_quantise_output8(j->row, j->bytes, (size_t)j->nc,
                       (size_t)j->rows * (size_t)j->nc);
@@ -2331,11 +2252,26 @@ static int jpeg_row(ftw* w, wjpeg* j, long a) {
   return 0;
 }
 
+/* aligned row a (its last raw line just in) printed into the JPEG */
+static int jpeg_row(ftw* w, wjpeg* j, long a) {
+  size_t s = (size_t)(2 * j->k + 1), n = (size_t)j->nc * 3, c;
+  const float* red = j->ring + (size_t)((a + 2 * j->k) % (long)s) * n;
+  const float* green = j->ring + (size_t)((a + j->k) % (long)s) * n;
+  const float* blue = j->ring + (size_t)(a % (long)s) * n;
+  /* develop's alignment: red, green and blue from their CCD rows */
+  for(c = 0; c < n; c += 3) {
+    j->row[c] = red[c];
+    j->row[c + 1] = green[c + 1];
+    j->row[c + 2] = blue[c + 2];
+  }
+  return print_row(w, j);
+}
+
 int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
   wjpeg* j = jpeg_at(w, handle);
   size_t row, lines, i;
   if(!j) return -1;
-  row = (size_t)j->px * 3;
+  row = (size_t)j->flat.px * 3;
   if(n % (row * 2)) return fail(w, "jpeg: not whole lines");
   lines = n / (row * 2);
   out_reset(w);
@@ -2343,10 +2279,7 @@ int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
     long l = j->raw_in++, a = l - 2 * j->k;
     /* the frame's rows need raw lines r0 (blue) .. r0 + nr - 1 + 2k (red) */
     if(l < j->r0) continue;
-    ft_apply_flat_field(raw + i * row, 1, (uint32_t)j->px, j->dark, j->white,
-                        j->line);
-    if(ft_repair_faulty_pixels(j->line, 1, (uint32_t)j->px, j->faul, j->fcount,
-                               (int32_t)j->x, (uint32_t)j->bin))
+    if(flat_lines(&j->flat, raw + i * row, 1, j->line))
       return fail(w, "out of memory");
     memcpy(j->ring + (size_t)(l % (2 * j->k + 1)) * j->nc * 3,
            j->line + (size_t)j->c0 * 3, (size_t)j->nc * 3 * sizeof *j->line);
@@ -2355,17 +2288,37 @@ int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
   return (int)(j->nr - j->rows);
 }
 
-int ftw_jpeg_end(ftw* w, int handle) {
-  wjpeg* j = jpeg_at(w, handle);
+/* j's JPEG ended -> out: its last bytes (to EOI), then the thumb's whole
+ * file; ftw_text: its text. The count of the JPEG's bytes, or -1 said (a
+ * row short). j stays: the caller frees it */
+static int jpeg_finish(ftw* w, wjpeg* j) {
   ft_err e;
+  size_t jpeg_bytes = 0;
   int rc = 0;
-  if(!j) return -1;
   out_reset(w);
   if(ft_end_jpeg_stream(j->js, &e)) {
     rc = fail_e(w, &e);
+  } else if(j->thumb_js && ft_end_jpeg_stream(j->thumb_js, &e)) {
+    rc = fail_e(w, &e);
   } else {
+    /* the JPEG's last bytes, then the thumb's file after them */
+    jpeg_bytes = w->nout;
+    if(j->thumb_length && out_room(w, j->thumb_length)) {
+      rc = fail(w, "out of memory");
+    } else if(j->thumb_length) {
+      memcpy(w->out + w->nout, j->thumb_file, j->thumb_length);
+      w->nout += j->thumb_length;
+    }
     snprintf(w->text, sizeof w->text, "%s", j->text);
   }
+  return rc ? rc : (int)jpeg_bytes;
+}
+
+int ftw_jpeg_end(ftw* w, int handle) {
+  wjpeg* j = jpeg_at(w, handle);
+  int rc;
+  if(!j) return -1;
+  rc = jpeg_finish(w, j);
   jpeg_free(j);
   w->jp[handle - 1] = NULL;
   return rc;
@@ -2388,6 +2341,23 @@ static void dng_free(wdng* d) {
   free(d);
 }
 
+/* a DNG's ImageDescription and DateTime as the page gave them (bytes,
+ * no NUL) into text and stamp, NUL-terminated. 0, or -1 said */
+static int dng_words(ftw* w, const char* description, size_t description_n,
+                     const char* date_time, size_t date_time_n,
+                     char text[FT_DNG_STREAM_DESCRIPTION_MAX],
+                     char stamp[DNG_DATE_BYTES]) {
+  if(description_n >= FT_DNG_STREAM_DESCRIPTION_MAX)
+    return fail(w, "dng: description too long");
+  if(date_time_n != 0 && date_time_n != DNG_DATE_BYTES - 1)
+    return fail(w, "dng: the date is YYYY:MM:DD HH:MM:SS");
+  if(description_n) memcpy(text, description, description_n);
+  text[description_n] = 0;
+  if(date_time_n) memcpy(stamp, date_time, date_time_n);
+  stamp[date_time_n] = 0;
+  return 0;
+}
+
 /* the Orientation that shows a frame's DNG as its print shows it: the
  * live JPEG's (5 unturned); the whole window is never turned */
 static uint16_t dng_orientation(ftw* w, int frame) {
@@ -2400,7 +2370,7 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                   size_t meta_n, const char* description, size_t description_n,
                   const char* date_time, size_t date_time_n) {
   static ft_share_metadata m;
-  char text[FT_DNG_STREAM_DESCRIPTION_MAX], stamp[20];
+  char text[FT_DNG_STREAM_DESCRIPTION_MAX], stamp[DNG_DATE_BYTES];
   const unsigned char* cb = (const unsigned char*)(const void*)cal;
   ft_dng_stream_info info;
   int64_t box[4];
@@ -2410,13 +2380,9 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   ft_err e;
   int slot, rc = 0;
 
-  if(description_n >= sizeof text) return fail(w, "dng: description too long");
-  if(date_time_n != 0 && date_time_n != sizeof stamp - 1)
-    return fail(w, "dng: the date is YYYY:MM:DD HH:MM:SS");
-  memcpy(text, description, description_n);
-  text[description_n] = 0;
-  memcpy(stamp, date_time, date_time_n);
-  stamp[date_time_n] = 0;
+  if(dng_words(w, description, description_n, date_time, date_time_n, text,
+               stamp))
+    return -1;
   if(frame == 0) {
     /* the whole window, as Sancho's archive wrote it */
     px = meta_key(meta, meta_n, "px");
@@ -2489,6 +2455,10 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
     } else {
       ft_dng_stream_read_header(&d->dng, 0, w->out, (uint32_t)hl);
       w->nout = hl;
+      /* the file's digest starts with its header */
+      ft_sha256_begin(&d->digest);
+      ft_sha256_add(&d->digest, w->out, hl);
+      d->bytes_out = hl;
     }
   }
   if(rc) {
@@ -2533,6 +2503,8 @@ int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
     /* the frame's columns of the realigned row, as the file stores them */
     ft_dng_stream_read_row(d->ff.line + (size_t)d->c0 * 3, 0, w->out + w->nout,
                            (uint32_t)bytes);
+    ft_sha256_add(&d->digest, w->out + w->nout, bytes);
+    d->bytes_out += bytes;
     w->nout += bytes;
     d->rows++;
   }
@@ -2541,12 +2513,19 @@ int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
 
 int ftw_dng_end(ftw* w, int handle) {
   wdng* d = dng_at(w, handle);
+  uint8_t digest[FT_SHA256_BYTES];
+  char hex[FT_SHA256_HEX_BYTES];
   int rc = 0;
   if(!d) return -1;
   out_reset(w);
   if(d->rows < d->nr) {
     snprintf(w->err, sizeof w->err, "dng: %ld of %ld rows", d->rows, d->nr);
     rc = -1;
+  } else {
+    ft_sha256_end(&d->digest, digest);
+    ft_sha256_hex(digest, hex);
+    rc = outf(w, "{\"sha256\":\"%s\",\"bytes\":%llu}", hex,
+              (unsigned long long)d->bytes_out);
   }
   dng_free(d);
   w->dn[handle - 1] = NULL;
@@ -2561,15 +2540,185 @@ int ftw_dng_abort(ftw* w, int handle) {
   return 0;
 }
 
+/* ------------------------------------------------------------ re-apply */
+
+int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
+                     size_t head_n, size_t file_n, int thumb_long_edge) {
+  const ft_emulsion* em;
+  ft_dng_header h;
+  wjpeg* j;
+  ft_err e;
+  ftw_render_abort(w);
+  if(!(em = emulsion(w))) return -1;
+  if(thumb_long_edge < 0) return fail(w, "render: a thumb's long edge is >= 0");
+  if(!w->proxy.image.pixels)
+    return fail(w, "render: no strip proxy (the strip's balance)");
+  if(strip_measure(w, em)) return -1;
+  if(!head) return fail(w, "render: no DNG header");
+  if(ft_parse_dng_header(head, head_n, file_n, &h, &e)) return fail_e(w, &e);
+  if(output_need(w)) return -1;
+  j = calloc(1, sizeof *j);
+  if(!j) return fail(w, "out of memory");
+  j->frame = frame;
+  j->nr = (long)h.rows;
+  j->nc = (int)h.columns;
+  if(jpeg_open(w, j, em, h.ppi, thumb_long_edge)) {
+    jpeg_free(j);
+    return -1;
+  }
+  w->render = j;
+  snprintf(w->text, sizeof w->text,
+           "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u\n", (unsigned)h.rows,
+           (unsigned)h.columns, (unsigned long long)h.data_offset,
+           (unsigned)h.row_bytes);
+  return 0;
+}
+
+int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n) {
+  wjpeg* j = w->render;
+  size_t row_bytes, count, i, c;
+  if(!j) return fail(w, "render: none begun");
+  row_bytes = (size_t)j->nc * FT_DNG_STREAM_PIXEL_BYTES;
+  if(n % row_bytes || (n && !rows)) return fail(w, "render: not whole rows");
+  count = n / row_bytes;
+  out_reset(w);
+  for(i = 0; i < count && j->rows < j->nr; i++) {
+    const unsigned char* row = rows + i * row_bytes;
+    /* the samples as the file stores them (16-bit little-endian), read
+     * as ft_parse_dng reads them: the transmittance */
+    for(c = 0; c < (size_t)j->nc * 3; c++)
+      j->row[c] =
+        (float)ft_read_little_endian16(row + 2 * c) / DNG_SAMPLE_SCALE;
+    if(print_row(w, j)) return -1;
+  }
+  return (int)(j->nr - j->rows);
+}
+
+int ftw_render_end(ftw* w) {
+  wjpeg* j = w->render;
+  int rc;
+  if(!j) return fail(w, "render: none begun");
+  rc = jpeg_finish(w, j);
+  jpeg_free(j);
+  w->render = NULL;
+  return rc;
+}
+
+int ftw_render_abort(ftw* w) {
+  jpeg_free(w->render);
+  w->render = NULL;
+  return 0;
+}
+
+int ftw_sha256_begin(ftw* w) {
+  ft_sha256_begin(&w->digest);
+  w->digest_bytes = 0;
+  w->is_digesting = 1;
+  return 0;
+}
+
+int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n) {
+  if(!w->is_digesting) return fail(w, "sha256: none begun");
+  if(n && !bytes) return fail(w, "sha256: no bytes");
+  ft_sha256_add(&w->digest, bytes, n);
+  w->digest_bytes += n;
+  return 0;
+}
+
+int ftw_sha256_end(ftw* w) {
+  uint8_t digest[FT_SHA256_BYTES];
+  char hex[FT_SHA256_HEX_BYTES];
+  if(!w->is_digesting) return fail(w, "sha256: none begun");
+  w->is_digesting = 0;
+  ft_sha256_end(&w->digest, digest);
+  ft_sha256_hex(digest, hex);
+  out_reset(w);
+  return outf(w, "{\"sha256\":\"%s\",\"bytes\":%llu}", hex,
+              (unsigned long long)w->digest_bytes);
+}
+
+/* ------------------------------------------------------------ proxy DNG */
+
+int ftw_strip_proxy(ftw* w, const char* description, size_t description_n,
+                    const char* date_time, size_t date_time_n) {
+  char text[FT_DNG_STREAM_DESCRIPTION_MAX], stamp[DNG_DATE_BYTES];
+  ft_dng_stream dng;
+  ft_dng_stream_info info;
+  const wproxy* p = &w->proxy;
+  size_t header, row, total;
+  uint32_t y;
+  ft_err e;
+  if(dng_words(w, description, description_n, date_time, date_time_n, text,
+               stamp) ||
+     proxy_need(w, "proxy: no strip preview rows"))
+    return -1;
+  info.width = p->image.width;
+  info.height = p->image.height;
+  info.ppi = p->ppi;
+  info.description = text;
+  info.date_time = stamp;
+  info.orientation = FT_DNG_STREAM_SCAN_ORIENTATION;
+  if(ft_dng_stream_init(&dng, &info, &e)) return fail_e(w, &e);
+  header = ft_dng_stream_header_length(&dng);
+  row = (size_t)p->image.width * FT_DNG_STREAM_PIXEL_BYTES;
+  total = header + row * p->image.height;
+  out_reset(w);
+  if(out_room(w, total)) return fail(w, "out of memory");
+  ft_dng_stream_read_header(&dng, 0, w->out, (uint32_t)header);
+  for(y = 0; y < p->image.height; y++)
+    ft_dng_stream_read_row(p->samples + (size_t)y * p->image.width * 3, 0,
+                           w->out + header + (size_t)y * row, (uint32_t)row);
+  w->nout = total;
+  snprintf(w->text, sizeof w->text, "proxy=%u %u\nppi=%u\n",
+           (unsigned)p->image.width, (unsigned)p->image.height,
+           (unsigned)p->ppi);
+  return 0;
+}
+
+int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t n) {
+  wproxy loaded;
+  ft_err e;
+  size_t count, i;
+  memset(&loaded, 0, sizeof loaded);
+  ft_init_image(&loaded.image);
+  if(!dng) return fail(w, "proxy: no file");
+  if(ft_parse_dng(dng, n, &loaded.image, &e)) return fail_e(w, &e);
+  /* a proxy's long side is at most the stats edge (ft_make_share_proxy):
+   * a frame's DNG is no proxy */
+  if(loaded.image.width > FT_PRINT_STATS_EDGE_PIXELS ||
+     loaded.image.height > FT_PRINT_STATS_EDGE_PIXELS) {
+    snprintf(w->err, sizeof w->err,
+             "proxy: not a strip proxy (%ux%u px: over %d on a side)",
+             (unsigned)loaded.image.width, (unsigned)loaded.image.height,
+             FT_PRINT_STATS_EDGE_PIXELS);
+    ft_free_image(&loaded.image);
+    return -1;
+  }
+  count = (size_t)loaded.image.width * loaded.image.height * 3;
+  loaded.samples = malloc(count * sizeof *loaded.samples);
+  if(!loaded.samples) {
+    proxy_free(&loaded);
+    return fail(w, "out of memory");
+  }
+  /* the pixels are samples / 65535 (ft_parse_dng): back to the samples,
+   * exactly */
+  for(i = 0; i < count; i++)
+    loaded.samples[i] = ft_quantise_dng_sample(loaded.image.pixels[i]);
+  loaded.ppi = loaded.image.ppi < 1 ? 1 : (uint32_t)lround(loaded.image.ppi);
+  proxy_free(&w->proxy);
+  w->proxy = loaded;
+  w->st_bal_em = NULL;
+  return 0;
+}
+
 /* ------------------------------------------------------------ stream */
 
 static void stream_free(ftw* w) {
-  free(w->st_dark);
-  free(w->st_white);
+  flat_free(&w->st_flat);
   free(w->st_prev);
   free(w->st_t);
   ft_free_stream_detector(&w->st_det);
-  w->st_dark = w->st_white = w->st_prev = w->st_t = NULL;
+  w->st_prev = w->st_t = NULL;
   w->st_on = 0;
   w->st_ended = 0;
   w->st_sealed = 0;
@@ -2581,38 +2730,36 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
                      size_t meta_n, int slide) {
   const ft_preview* pm = ft_find_preview("standard");
   const ft_holder* h = ft_find_holder("24x217");
-  long px = meta_key(meta, meta_n, "px"), x = meta_key(meta, meta_n, "x"),
-       bin = meta_key(meta, meta_n, "bin");
+  wflat* f = &w->st_flat;
   ft_film film = slide ? FT_FILM_SLIDE : FT_FILM_NEGATIVE;
   ft_err e;
-  int i;
+  long px;
 
   stream_free(w);
   preview_free(w);
-  if(px < 1 || px > 20000 || x < 0 || bin != pm->bin)
+  /* the strip's proxy was the earlier preview's */
+  proxy_free(&w->proxy);
+  w->st_bal_em = NULL;
+  flat_meta(f, meta, meta_n);
+  px = f->px;
+  if(px < 1 || px > 20000 || f->x < 0 || f->bin != pm->bin)
     return fail(w, "stream: not a standard preview (px, x, bin=12)");
   if(!cal) return fail(w, "stream: no calibration yet");
-  w->st_dark = malloc((size_t)px * 3 * sizeof *w->st_dark);
-  w->st_white = malloc((size_t)px * 3 * sizeof *w->st_white);
   w->st_prev = malloc((size_t)px * 6 * sizeof *w->st_prev);
-  if(!w->st_dark || !w->st_white || !w->st_prev) {
+  if(!w->st_prev) {
     stream_free(w);
     return fail(w, "out of memory");
   }
-  if(ft_split_calibration(cal, (int)(cal_n / ((size_t)px * 6)), (int)px,
-                          w->st_dark, w->st_white, &e)) {
+  if(flat_begin(w, f, cal, cal_n / ((size_t)px * 6), faul, faul_n)) {
     stream_free(w);
-    return fail_e(w, &e);
+    return -1;
   }
-  for(i = 0; i < 3; i++) w->st_fcount[i] = 0;
-  if(faul) ft_parse_faulty_pixels(faul, faul_n, w->st_faul, w->st_fcount);
-  ft_get_preview_axes(pm, x, &w->st_ax);
+  ft_get_preview_axes(pm, f->x, &w->st_ax);
   if(ft_init_stream_detector(&w->st_det, &w->st_ax, (int)px, film, h, &e)) {
     stream_free(w);
     return fail_e(w, &e);
   }
   w->st_px = (int)px;
-  w->st_x = x;
   w->st_on = 1;
   w->st_grid = 0;
   w->st_ended = 0;
@@ -2631,8 +2778,8 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
   return 0;
 }
 
-/* detector frame f into the base job (as ft_detect's go:
- * ft_convert_layout_to_job) and cut from the rows in hand */
+/* detector frame f into the base job (ft_convert_layout_to_job) and cut
+ * from the rows in hand */
 static int stream_seal(ftw* w, const ft_stream_frame* f, ft_err* e) {
   static ft_layout L;
   static ft_job j;
@@ -2648,7 +2795,7 @@ static int stream_seal(ftw* w, const ft_stream_frame* f, ft_err* e) {
   L.frames[0].across_start_mm = f->across_start_mm;
   L.frames[0].across_end_mm = f->across_end_mm;
   L.frames[0].is_confidence_low = f->is_from_grid;
-  ft_convert_layout_to_job(&L, h, w->job.film, 2000, 0, &j);
+  ft_convert_layout_to_job(&L, h, w->job.film, 2000, &j);
   if(w->job.frame_count == FT_MAX_FRAMES || w->npv == FT_MAX_FRAMES)
     return ft_fail(e, "stream: too many frames");
   /* a re-detect over a job with frames numbers from next_frame: the
@@ -2707,9 +2854,7 @@ int ftw_stream_feed(ftw* w, const unsigned short* raw, size_t n) {
   if(!ff) return fail(w, "out of memory");
   /* develop's stages, line by line: flat-field, Faul Pixs, then the
    * tri-linear realignment (R two lines on, G one: ft_align_rgb_rows, k 1) */
-  ft_apply_flat_field(raw, (int)lines, w->st_px, w->st_dark, w->st_white, ff);
-  if(lines && ft_repair_faulty_pixels(ff, (int)lines, w->st_px, w->st_faul,
-                                      w->st_fcount, (int)w->st_x, 12)) {
+  if(flat_lines(&w->st_flat, raw, lines, ff)) {
     free(ff);
     return fail(w, "out of memory");
   }
@@ -2756,6 +2901,8 @@ int ftw_stream_end(ftw* w) {
     w->st_sealed++;
   }
   w->st_ended = 1;
+  /* the strip's proxy: every row of the preview */
+  if(w->st_n >= 1 && proxy_keep(w)) return -1;
   return stream_out(w, from);
 }
 
@@ -2786,7 +2933,6 @@ static int stream_recut(ftw* w, int frame, ft_err* e) {
     for(; k + 1 < w->npv; k++) w->pv[k] = w->pv[k + 1];
     w->npv--;
   }
-  w->disp_frame = 0;
   return 0;
 }
 
@@ -2806,7 +2952,6 @@ static void pv_drop(ftw* w, int frame) {
   ft_free_image(&w->pv[k].proxy);
   for(; k + 1 < w->npv; k++) w->pv[k] = w->pv[k + 1];
   w->npv--;
-  w->disp_frame = 0;
 }
 
 /* the ops are refused while the preview is open: the rows are still
@@ -2906,45 +3051,14 @@ static int64_t search_reach(long step) {
   return four > FT_BRACKET_MAX_STEPS ? four : FT_BRACKET_MAX_STEPS;
 }
 
-/* ft_write_share_metadata's text (ft_share_cut_io.c, stdio, not the
- * browser tier) for the frames of j: group g's included ones (g > 0),
- * else those listed in frames. share: the target px. Its length, or -1
- * when it does not fit capacity. */
+/* ft_format_share_metadata's text for the frames of j: group g's
+ * included ones (g > 0), else those listed in frames. share: the target
+ * px. Its length, or -1 when it does not fit capacity. */
 static int share_keys_text(const ft_job* j, int g, const int* frames, int n,
                            double share, char* text, size_t capacity) {
-  size_t length = 0;
-  int i, k, written;
-  written =
-    snprintf(text, capacity, "film=%s\nholder=%s\nshare=%g\nhf_half_res=%d\n",
-             j->film == FT_FILM_SLIDE ? "slide" : "negative", j->holder, share,
-             j->half_frames_at_full_frame_ppi ? 1 : 0);
-  if(written < 0 || (size_t)written >= capacity) return -1;
-  length = (size_t)written;
-  if(j->has_film_base) {
-    written = snprintf(text + length, capacity - length,
-                       "film_base=%.4f %.4f %.4f\n", j->film_base_density[0],
-                       j->film_base_density[1], j->film_base_density[2]);
-    if(written < 0 || (size_t)written >= capacity - length) return -1;
-    length += (size_t)written;
-  }
-  for(i = 0; i < (int)j->frame_count; i++) {
-    const ft_job_frame* f = &j->frames[i];
-    int is_picked = 0;
-    if(g > 0) {
-      is_picked = f->is_included && f->group == g;
-    } else {
-      for(k = 0; k < n; k++) is_picked |= frames[k] == (int)f->index;
-    }
-    /* the cast to unsigned also catches values below 0 */
-    if(is_picked == 0 || (unsigned)f->type >= FT_FRAME_TYPE_COUNT) continue;
-    written = snprintf(text + length, capacity - length,
-                       "share_frame=%u %s %.3f %.3f %.3f %.3f\n",
-                       (unsigned)f->index, TYPES[f->type], f->along_start_mm,
-                       f->length_mm, f->across_start_mm, f->width_mm);
-    if(written < 0 || (size_t)written >= capacity - length) return -1;
-    length += (size_t)written;
-  }
-  return (int)length;
+  int32_t length =
+    ft_format_share_metadata(text, capacity, j, g, frames, n, share);
+  return (size_t)length < capacity ? (int)length : -1;
 }
 
 /* The focus crop of group g's window q (spec 2026-11-25 rule 5): a 1 mm
@@ -3329,52 +3443,38 @@ int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
                   size_t raw_n, const unsigned short* cal, size_t cal_n,
                   const char* faul, size_t faul_n, const char* meta,
                   size_t meta_n) {
-  long px = meta_key(meta, meta_n, "px"), x = meta_key(meta, meta_n, "x"),
-       bin = meta_key(meta, meta_n, "bin");
+  wflat f = {0};
   size_t lines, cal_lines;
-  float *dark = NULL, *white = NULL, *t = NULL;
+  float* t = NULL;
   double sharpness;
-  ft_err e;
   int rc = -1;
-  if(px < 1 || px > CROP_PX_MAX || bin < 1 || bin > CROP_BIN_MAX) {
+  flat_meta(&f, meta, meta_n);
+  if(f.px < 1 || f.px > CROP_PX_MAX || f.bin < 1 || f.bin > CROP_BIN_MAX) {
     return fail(w, "sweep: the crop's .txt has no px or bin");
   }
   if(raw == NULL || cal == NULL) return fail(w, "no scan or no calibration");
-  lines = raw_n / ((size_t)px * 6);
-  cal_lines = cal_n / ((size_t)px * 6);
+  lines = raw_n / ((size_t)f.px * 6);
+  cal_lines = cal_n / ((size_t)f.px * 6);
   if(lines < 1 || cal_lines < 1) return fail(w, "sweep: an empty crop");
-  dark = malloc((size_t)px * 3 * sizeof *dark);
-  white = malloc((size_t)px * 3 * sizeof *white);
-  t = malloc(lines * (size_t)px * 3 * sizeof *t);
-  if(dark == NULL || white == NULL || t == NULL) {
+  t = malloc(lines * (size_t)f.px * 3 * sizeof *t);
+  if(t == NULL) {
     fail(w, "out of memory");
     goto out;
   }
-  if(ft_split_calibration(cal, (uint32_t)cal_lines, (uint32_t)px, dark, white,
-                          &e) != 0) {
-    fail_e(w, &e);
+  if(flat_begin(w, &f, cal, cal_lines, faul, faul_n)) goto out;
+  if(flat_lines(&f, raw, lines, t)) {
+    fail(w, "out of memory");
     goto out;
   }
-  ft_apply_flat_field(raw, (uint32_t)lines, (uint32_t)px, dark, white, t);
-  if(faul != NULL && x >= 0) {
-    int32_t faulty[3][FT_FAULTY_PIXEL_MAX];
-    uint32_t count[3];
-    ft_parse_faulty_pixels(faul, faul_n, faulty, count);
-    if(ft_repair_faulty_pixels(t, (uint32_t)lines, (uint32_t)px, faulty, count,
-                               (int32_t)x, (uint32_t)bin) != 0) {
-      fail(w, "out of memory");
-      goto out;
-    }
-  }
-  lines = ft_align_rgb_rows(t, (uint32_t)lines, (uint32_t)px,
-                            (uint32_t)(ALIGN_ROWS_AT_BIN1 / bin));
-  if(crop_grain(w, t, lines, px, 0, px, cal, cal_lines, &sharpness) != 0) {
+  lines = ft_align_rgb_rows(t, (uint32_t)lines, (uint32_t)f.px,
+                            (uint32_t)(ALIGN_ROWS_AT_BIN1 / f.bin));
+  /* the grain, the crop's own calibration noise taken out */
+  if(crop_grain(w, t, lines, f.px, 0, f.px, cal, cal_lines, &sharpness) != 0) {
     goto out;
   }
   rc = ftw_sweep_point(w, offset, sharpness);
 out:
-  free(dark);
-  free(white);
+  flat_free(&f);
   free(t);
   return rc;
 }
@@ -3614,14 +3714,6 @@ static int out_offset(ftw* w, const ft_focusmap_trust* trust) {
   return outf(w, "%s", line);
 }
 
-/* a changed cell as its line -> out */
-static int out_cell(ftw* w, const ft_focusmap_cell* cell) {
-  char line[FT_FOCUSMAP_LINE_MAX];
-  ft_format_focusmap_cell(cell, line);
-  out_reset(w);
-  return outf(w, "%s", line);
-}
-
 int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
                       double width, double top, int date) {
   ft_focusmap_trust trust;
@@ -3650,24 +3742,6 @@ int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
       return fail(w, "focus map: full");
     case FT_FOCUSMAP_BAD:
       return fail(w, "focus map: a bad result (scale, offset, date, bounds)");
-  }
-  return -1;
-}
-
-int ftw_focusmap_sweep(ftw* w, int bucket, int block, double offset, int date) {
-  ft_focusmap_cell cell;
-  if(w->fm_holder[0] == 0) return fail(w, "focus map: no holder picked");
-  if(!isfinite(offset) || offset != floor(offset)) {
-    return fail(w, "focus map: an offset is a whole number");
-  }
-  switch(ft_record_focusmap_sweep(&w->fm, w->fm_holder, bucket, block,
-                                  (int64_t)offset, (uint32_t)date, &cell)) {
-    case FT_FOCUSMAP_OK:
-      return out_cell(w, &cell);
-    case FT_FOCUSMAP_FULL:
-      return fail(w, "focus map: full (1024 cells)");
-    case FT_FOCUSMAP_BAD:
-      return fail(w, "focus map: a bad cell (scale, block or date)");
   }
   return -1;
 }
@@ -3715,9 +3789,7 @@ static const char* VERDICTS[] = {"none", "learning", "in", "out"};
 
 static void edge_stop(ftw* w) {
   ft_free_edge_scan(&w->eg);
-  free(w->eg_dark);
-  free(w->eg_white);
-  w->eg_dark = w->eg_white = NULL;
+  flat_free(&w->eg_flat);
   w->eg_on = 0;
 }
 
@@ -3736,16 +3808,10 @@ int ftw_edge_begin(ftw* w, int bucket, const unsigned short* cal, size_t cal_n,
   if(cal == NULL) return fail(w, "edge check: no calibration");
   cal_lines = cal_n / ((size_t)px * 6);
   if(cal_lines < 1) return fail(w, "edge check: no calibration lines");
-  w->eg_dark = malloc((size_t)px * 3 * sizeof *w->eg_dark);
-  w->eg_white = malloc((size_t)px * 3 * sizeof *w->eg_white);
-  if(w->eg_dark == NULL || w->eg_white == NULL) {
+  w->eg_flat.px = px;
+  if(flat_begin(w, &w->eg_flat, cal, cal_lines, NULL, 0)) {
     edge_stop(w);
-    return fail(w, "out of memory");
-  }
-  if(ft_split_calibration(cal, (uint32_t)cal_lines, (uint32_t)px, w->eg_dark,
-                          w->eg_white, &e) != 0) {
-    edge_stop(w);
-    return fail_e(w, &e);
+    return -1;
   }
   trust = ft_find_focusmap_trust(&w->fm, w->fm_holder, bucket);
   if(ft_begin_edge_scan(&w->eg, (uint32_t)px, (double)ppi, along_mm,
@@ -3810,8 +3876,7 @@ int ftw_edge_lines(ftw* w, const unsigned short* raw, size_t n) {
   if(lines > 0) {
     t = malloc(lines * (size_t)w->eg.px * 3 * sizeof *t);
     if(t == NULL) return fail(w, "out of memory");
-    ft_apply_flat_field(raw, (uint32_t)lines, w->eg.px, w->eg_dark, w->eg_white,
-                        t);
+    flat_lines(&w->eg_flat, raw, lines, t);
     ft_add_edge_lines(&w->eg, t, (uint32_t)lines);
     free(t);
   }
@@ -3852,26 +3917,7 @@ int ftw_edge_join(ftw* w, int is_new_strip) {
   return (int)joined;
 }
 
-/* ------------------------------------------------------------ in-scan watch */
-
-int ftw_band_ratio(ftw* w, int frame) {
-  int i = frame_at(w, frame);
-  float* plane;
-  size_t k, n;
-  double ratio;
-  if(i < 0) return fail(w, "band ratio: no such frame");
-  n = (size_t)w->f[i].w * w->f[i].h;
-  plane = malloc(n * sizeof *plane);
-  if(plane == NULL) return fail(w, "out of memory");
-  /* green: the DNG's samples are RGB per pixel */
-  for(k = 0; k < n; k++) plane[k] = (float)w->f[i].q[3 * k + 1] / 65535.0f;
-  ratio =
-    ft_measure_band_ratio(plane, (uint32_t)w->f[i].w, (uint32_t)w->f[i].h);
-  free(plane);
-  out_reset(w);
-  return isfinite(ratio) ? outf(w, "{\"ratio\":%.4f}", ratio)
-                         : outf(w, "{\"ratio\":null}");
-}
+/* ------------------------------------------------------------ rule 7 */
 
 int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
                          const unsigned short* cal, size_t cal_n,
@@ -3944,39 +3990,6 @@ out:
   return rc;
 }
 
-int ftw_zip(ftw* w, const char* base) {
-  ft_zip z;
-  ft_err e;
-  unsigned char *jpg, *zb;
-  size_t n, nz;
-  char name[160];
-  int i;
-  if(w->n == 0) return fail(w, "no frames");
-  if(ensure_measured(w)) return -1;
-  ft_init_zip(&z);
-  for(i = 0; i < w->n; i++) {
-    if(print_one(w, i, &jpg, &n)) {
-      ft_free_zip(&z);
-      return -1;
-    }
-    zip_name(w, base, w->f[i].frame, name, sizeof name);
-    if(ft_add_to_zip(&z, name, jpg, n, &e)) {
-      free(jpg);
-      ft_free_zip(&z);
-      return fail_e(w, &e);
-    }
-    free(jpg);
-    snprintf(name + strlen(name), sizeof name - strlen(name), ".txt");
-    if(ft_add_to_zip(&z, name, w->text, strlen(w->text), &e)) {
-      ft_free_zip(&z);
-      return fail_e(w, &e);
-    }
-  }
-  if(ft_finish_zip(&z, &zb, &nz, &e)) return fail_e(w, &e);
-  out_take(w, zb, nz);
-  return 0;
-}
-
 int ftw_decode_table(ftw* w, const char* encoding) {
   const uint16_t* table = ft_find_decode_table(encoding);
   int code;
@@ -4014,4 +4027,26 @@ int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
   }
   w->nout = FT_COMPANDING_CHANNELS * 2;
   return 0;
+}
+
+/* ------------------------------------------------------------ microcode */
+
+int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n) {
+  static const char* RESULTS[] = {"ok", "size", "unknown"};
+  ft_microcode_match match =
+    ft_check_microcode(image, n, ft_microcode_known, ft_microcode_known_count);
+  out_reset(w);
+  int rc = outf(w,
+                "{\"result\":\"%s\",\"size\":%lu,\"sha256\":\"%s\","
+                "\"entry\":",
+                RESULTS[match.result], (unsigned long)n, match.sha256);
+  if(rc == 0 && match.entry == NULL) rc = outf(w, "null");
+  if(rc == 0 && match.entry != NULL) {
+    rc = outf(w, "{\"sha256\":\"%s\",\"version\":", match.entry->sha256);
+    rc = rc ? rc : out_str(w, match.entry->version);
+    rc = rc ? rc : outf(w, ",\"models\":");
+    rc = rc ? rc : out_str(w, match.entry->models);
+    rc = rc ? rc : outf(w, "}");
+  }
+  return rc ? rc : outf(w, "}");
 }

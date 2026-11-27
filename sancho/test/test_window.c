@@ -94,7 +94,6 @@ static sc_task_context make_context(int32_t lamp, uint32_t first_hold_ms) {
   g_sinks.calibration_begin = go_on;
   g_sinks.calibration_line = ignore_line;
   g_sinks.calibration_end = ignore_close;
-  g_sinks.calibration_done = go_on;
   g_sinks.image_begin = ignore_image_begin;
   g_sinks.image_line = ignore_line;
   g_sinks.image_end = ignore_image_end;
@@ -102,7 +101,6 @@ static sc_task_context make_context(int32_t lamp, uint32_t first_hold_ms) {
   context.abort = &g_abort;
   context.lamp = lamp;
   context.first_hold_ms = first_hold_ms;
-  context.image_hooks_on = true;
   context.lens = &ft_lens_default;
   context.sinks = &g_sinks;
   context.message = keep_message;

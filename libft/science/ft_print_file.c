@@ -176,9 +176,7 @@ static int32_t read_key_value(parser* state, const char* key, const char* value,
     }
     const ft_paper* paper = ft_find_paper(value);
     if(paper == NULL) {
-      return ft_fail(error,
-                     "line %u: paper: '%.40s' is not a paper "
-                     "(ftdev emulsions lists them)",
+      return ft_fail(error, "line %u: paper: '%.40s' is not a paper",
                      line_number, value);
     }
     ft_err inner_error;
@@ -199,9 +197,7 @@ static int32_t read_key_value(parser* state, const char* key, const char* value,
     }
     state->emulsion = ft_find_emulsion(value);
     if(state->emulsion == NULL) {
-      return ft_fail(error,
-                     "line %u: emulsion: '%.40s' is not an emulsion "
-                     "(ftdev emulsions lists them)",
+      return ft_fail(error, "line %u: emulsion: '%.40s' is not an emulsion",
                      line_number, value);
     }
     memcpy(state->print_file->emulsion, state->emulsion->id,
@@ -323,33 +319,6 @@ int32_t ft_parse_print_file(const char* text, size_t text_length,
   return 0;
 }
 
-/* a whole number, written by hand (no snprintf in pure code) */
-static void append_integer(ft_text_buffer* buffer, int32_t value) {
-  char digits[16];
-  char out[16];
-  uint32_t digit_count = 0;
-  uint32_t length = 0;
-  /* the magnitude as unsigned: safe even for the most negative value */
-  uint32_t magnitude = value < 0 ? 0u - (uint32_t)value : (uint32_t)value;
-  if(value < 0) {
-    out[length] = '-';
-    length++;
-  }
-  /* the digits come out last first: reverse them */
-  do {
-    digits[digit_count] = (char)('0' + magnitude % 10);
-    digit_count++;
-    magnitude /= 10;
-  } while(magnitude != 0);
-  while(digit_count > 0) {
-    digit_count--;
-    out[length] = digits[digit_count];
-    length++;
-  }
-  out[length] = '\0';
-  ft_append_text(buffer, out);
-}
-
 size_t ft_format_print_file(const ft_print_file* print_file, char* text,
                             size_t capacity) {
   ft_text_buffer buffer = {.text = text, .capacity = capacity, .length = 0};
@@ -366,7 +335,7 @@ size_t ft_format_print_file(const ft_print_file* print_file, char* text,
     const ft_print_file_frame* frame = &print_file->frames[slot];
     const ft_cmyd* clicks = &frame->clicks;
     ft_append_text(&buffer, "\n[frame ");
-    append_integer(&buffer, frame->index);
+    ft_append_integer(&buffer, frame->index);
     ft_append_text(&buffer, "]\n");
     if(frame->name[0] != '\0') {
       ft_append_text(&buffer, "name = ");
@@ -377,18 +346,18 @@ size_t ft_format_print_file(const ft_print_file* print_file, char* text,
     bool is_alone = frame->rotation_degrees == 0 && frame->name[0] == '\0';
     if(are_clicks_auto(*clicks) == false || is_alone) {
       ft_append_text(&buffer, "cmyd = ");
-      append_integer(&buffer, clicks->cyan);
+      ft_append_integer(&buffer, clicks->cyan);
       ft_append_text(&buffer, " ");
-      append_integer(&buffer, clicks->magenta);
+      ft_append_integer(&buffer, clicks->magenta);
       ft_append_text(&buffer, " ");
-      append_integer(&buffer, clicks->yellow);
+      ft_append_integer(&buffer, clicks->yellow);
       ft_append_text(&buffer, " ");
-      append_integer(&buffer, clicks->density);
+      ft_append_integer(&buffer, clicks->density);
       ft_append_text(&buffer, "\n");
     }
     if(frame->rotation_degrees != 0) {
       ft_append_text(&buffer, "rotate = ");
-      append_integer(&buffer, frame->rotation_degrees);
+      ft_append_integer(&buffer, frame->rotation_degrees);
       ft_append_text(&buffer, "\n");
     }
   }
@@ -475,11 +444,6 @@ int32_t ft_set_print_rotation(ft_print_file* print_file, int32_t frame,
   return 0;
 }
 
-const char* ft_get_print_name(const ft_print_file* print_file, int32_t frame) {
-  int32_t slot = find_frame(print_file, frame);
-  return slot < 0 ? "" : print_file->frames[slot].name;
-}
-
 int32_t ft_set_print_name(ft_print_file* print_file, int32_t frame,
                           const char* name, ft_err* error) {
   if(is_frame_number(frame) == false) {
@@ -496,28 +460,4 @@ int32_t ft_set_print_name(ft_print_file* print_file, int32_t frame,
   memcpy(print_file->frames[slot].name, name, strlen(name) + 1);
   drop_if_empty(print_file, slot);
   return 0;
-}
-
-uint32_t ft_count_unknown_print_frames(const ft_print_file* print_file,
-                                       const int32_t* job_frames,
-                                       uint32_t count, ft_err* warning) {
-  uint32_t unknown_count = 0;
-  int32_t first = -1;
-  for(uint32_t slot = 0; slot < print_file->frame_count; slot++) {
-    int32_t index = print_file->frames[slot].index;
-    bool is_in_job = false;
-    for(uint32_t job_index = 0; job_index < count; job_index++) {
-      if(job_frames[job_index] == index) is_in_job = true;
-    }
-    if(is_in_job) continue;
-    if(first < 0) first = index;
-    unknown_count++;
-  }
-  if(unknown_count == 1) {
-    ft_fail(warning, "[frame %d] is not in the job: ignored", (int)first);
-  } else if(unknown_count > 1) {
-    ft_fail(warning, "[frame %d] and %u more are not in the job: ignored",
-            (int)first, (unsigned)unknown_count - 1);
-  }
-  return unknown_count;
 }

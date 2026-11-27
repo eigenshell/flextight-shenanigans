@@ -9,12 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#ifdef _WIN32
-#include <winsock2.h>
-typedef SOCKET sock_t;
-#else
 typedef int sock_t;
-#endif
 
 /* A connection: its socket and how its bytes go, plain or TLS (tls.h).
  * Every route reads and writes through it, never the socket, so none
@@ -45,7 +40,13 @@ struct http_conn {
 /* send and recv on the socket itself */
 extern const http_io http_plain_io;
 
-#define HTTP_BODY_MAX (256 * 1024) /* job and .print files are a few KB */
+/* a request body at its longest: the page's focus map lines, focus.txt
+ * and dmax.txt are a few KB (Sancho keeps no strip files) */
+#define HTTP_BODY_MAX (16 * 1024)
+/* the one route with a larger body: the microcode image (64 KiB,
+ * FT_MICROCODE_BYTES; microcode.h), up to this */
+#define HTTP_UPLOAD_PATH "/setup/microcode"
+#define HTTP_UPLOAD_BODY_MAX (64 * 1024)
 /* a session token at its longest, NUL included (Sancho's are 32 hex) */
 #define HTTP_TOKEN_MAX 72
 /* a Sec-WebSocket-Key at its longest, NUL included (a valid one is 24
@@ -61,7 +62,6 @@ typedef struct {
   char if_none_match[48];
   char host[256];             /* the Host header ("" = none) */
   char target[2560];          /* raw, with the query */
-  long range_from;            /* Range: bytes=N- ; -1 = none */
   char token[HTTP_TOKEN_MAX]; /* X-Sancho-Token, else the query's
                                  token= (EventSource); "" = none */
   bool is_websocket;          /* an Upgrade to a WebSocket: Upgrade:
@@ -73,7 +73,9 @@ typedef struct {
   size_t nbody;
 } http_req;
 
-/* reads the request head and body; 0, or an HTTP status to answer with */
+/* reads the request head and body (HTTP_BODY_MAX, HTTP_UPLOAD_BODY_MAX
+ * on HTTP_UPLOAD_PATH; longer: 413); 0, or an HTTP status to answer
+ * with */
 int http_read(http_req* r);
 void http_free(http_req* r);
 
@@ -82,19 +84,12 @@ void http_send(http_conn* s, int code, const char* type, const char* body,
                size_t n);
 /* body = printf(fmt, ...) as application/json */
 void http_json(http_conn* s, int code, const char* fmt, ...);
+/* an error's text at its longest, NUL included (longer: cut) */
+#define HTTP_ERROR_MAX 256
 /* {"error": msg} */
 void http_error(http_conn* s, int code, const char* msg);
-/* a whole file, its type from the extension; 404 if missing. from >= 0
- * (a Range: bytes=from- request): 206 with the bytes there now from
- * there, at most HTTP_RANGE_MAX, or 416 when the file ends before it
- * (a file still being written: nothing new yet) */
-#define HTTP_RANGE_MAX (1L << 20)
-/* path opened "rb"; on Windows sharing read, write and delete, so a
- * writer can rename a new file over path while this reads the old one
- * (task_write_file). NULL if it cannot be opened */
-FILE* http_fopen_read(const char* path);
+/* a whole file, its type from the extension; 404 if missing */
 void http_file(http_conn* s, const char* path);
-void http_file_from(http_conn* s, const char* path, long from);
 /* the page's own files (www): revalidated by ETag (size and mtime),
  * 304 when inm (the request's If-None-Match) still matches, so the
  * browser keeps ftweb.wasm and asks only whether it changed */
@@ -107,13 +102,11 @@ bool http_peer_closed(http_conn* s);
 int http_sse_head(http_conn* s);
 /* an event stream's socket gives up on a peer that stopped answering:
  * a send blocked limit_ms fails, and data unacknowledged for limit_ms
- * breaks the connection (Linux TCP_USER_TIMEOUT, Windows TCP_MAXRT),
+ * breaks the connection (TCP_USER_TIMEOUT),
  * so a dead Wi-Fi client's stream ends within about two keep-alives */
 void http_sse_limits(http_conn* s, unsigned long limit_ms);
 
 /* key's value from a=1&b=2 (query or form body), URL-decoded; 0 or -1 */
 int http_param(const char* qs, const char* key, char* out, size_t n);
-/* s as a JSON string literal with its quotes (truncated to fit) */
-size_t json_esc(char* out, size_t n, const char* s);
 
 #endif

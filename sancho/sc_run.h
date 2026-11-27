@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "ft_holder_code.h"
+#include "ft_progress.h"
 #include "sancho.h"
 #include "sc_commands.h"
 #include "sc_stream.h"
@@ -41,6 +42,11 @@ void sc_copy_scan_template(sc_scan_template which,
                            uint8_t scan[SC_WINDOW_LENGTH],
                            uint8_t end[SC_WINDOW_LENGTH]);
 
+/* Told about a scan's progress (FT_PROGRESS_CALIBRATION and
+ * FT_PROGRESS_LINES only, here); the caller formats it
+ * (ft_format_progress) if it wants a line. */
+typedef void sc_progress_function(void* context, const ft_progress* event);
+
 /* What to scan. */
 typedef struct sc_scan_request {
   /* names the scan in the messages ("preview", "crop", ...) */
@@ -67,8 +73,6 @@ typedef struct sc_scan_request {
   uint32_t hold_ms;
   /* the least hold of this process's first scan (a cold lamp) */
   uint32_t first_hold_ms;
-  /* the --probe / --stall hooks (sc_stream.h) apply to the image flood */
-  bool image_hooks_on;
   /* the calibration lines of an earlier scan of the same window serve
    * this one (a focus search's crops after its first: spec 2026-11-25
    * Part B). The descriptor's calibration total (@52) goes out as
@@ -84,6 +88,12 @@ typedef struct sc_scan_request {
   bool is_calibration_reused;
   /* set (Ctrl+C): the flood stops reading and the scan fails */
   volatile int* abort;
+  /* told every SC_RUN_PROGRESS_LINES kept lines and at each flood's
+   * last: FT_PROGRESS_CALIBRATION in the calibration floods (200, then
+   * 50 lines), FT_PROGRESS_LINES in the image flood; NULL: none */
+  sc_progress_function* progress;
+  /* handed to progress */
+  void* progress_context;
 } sc_scan_request;
 
 /* Takes the Faul Pixs table (the defective CCD pixels, length bytes)
@@ -111,6 +121,8 @@ typedef void sc_image_end(void* context, int64_t kept, int64_t wanted,
 
 /* the calibration lines every scan sends: 200 dark, then 50 white */
 #define SC_RUN_CALIBRATION_LINES 250
+/* a flood's progress comes every this many kept lines */
+#define SC_RUN_PROGRESS_LINES 50
 /* the descriptor's calibration total, a big-endian u16 (FlexColor: 230,
  * of which @82 are dark lines); and the value for a scan with none whose
  * drum moves (firmware walkthrough 2026-10-19: <= 9 holds the drum, 10
@@ -145,12 +157,10 @@ typedef int32_t sc_scan_begin(void* context, const uint8_t* descriptor,
  *   calibration_line   each of the 250 calibration lines (200, then 50)
  *   calibration_end    once calibration_begin went through, when the
  *                      calibration lines are over or failed
- *   calibration_done   after all 250 calibration lines; failing stops
  *   image_begin        at the start line; failing stops the scan
  *   image_line         each image line
  *   image_end          after the image flood, before its end descriptor
- * report runs inside the image flood, calibration_report inside each
- * calibration flood, probe inside every flood (sc_flood); NULL: none. */
+ * hook runs inside the image flood (sc_flood_hook); NULL: none. */
 typedef struct sc_scan_sinks {
   /* handed to every function below */
   void* context;
@@ -158,16 +168,10 @@ typedef struct sc_scan_sinks {
   sc_scan_step* calibration_begin;
   sc_line_sink* calibration_line;
   sc_scan_close* calibration_end;
-  sc_scan_step* calibration_done;
   sc_image_begin* image_begin;
   sc_line_sink* image_line;
   sc_image_end* image_end;
-  sc_flood_report* report;
-  sc_flood_report* calibration_report;
-  /* handed to report and calibration_report (not context: a wrapper may
-   * sit in between) */
-  void* report_context;
-  sc_probe_function* probe;
+  sc_flood_hook* hook;
   /* NULL: none */
   sc_scan_begin* scan_begin;
 } sc_scan_sinks;
@@ -199,7 +203,8 @@ typedef struct sc_scan_result {
  * has (sc_cap_lines). Every failure after the scan descriptor went out
  * sends the end descriptor x2, except a failed scan descriptor itself.
  * request  what to scan
- * sinks    where the data goes (all functions but report/probe needed)
+ * sinks    where the data goes (all functions but scan_begin and hook
+ *          needed)
  * result   filled in as the scan goes (zeroed first)
  * message  what the scan says (progress, problems); NULL: silent
  * Returns 0 when all wanted image lines arrived, -1 otherwise. */

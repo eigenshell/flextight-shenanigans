@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Writes a synthetic share window scan for tests/test_ftdev.py:
- * <base>.raw, .raw.cal and .raw.txt, as ft scan --job does for a share
- * job. One full frame, 1500 ppi bin 1 (or the ppi given: a lighter
- * window for the tests that need no full size; the share size scales
- * with it, so the share is still a downscale), at holder 100..136 mm;
- * the preview put it at 101 (it crept 1 mm); window 99..139 mm; a patch
- * of bare film base inside the frame (renders as a neutral dark grey). */
+/* Writes a synthetic share window scan for tests/test_ftweb.py:
+ * <base>.raw, .raw.cal and .raw.txt, as a share job's window scan. One
+ * full frame, 1500 ppi bin 1 (or the ppi given: a lighter window for the
+ * tests that need no full size; the share size scales with it, so the
+ * share is still a downscale), at holder 100..136 mm; the preview put it
+ * at 101 (it crept 1 mm); window 99..139 mm; a patch of bare film base
+ * inside the frame (renders as a neutral dark grey). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

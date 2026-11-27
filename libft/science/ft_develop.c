@@ -195,19 +195,3 @@ cleanup:
   }
   return transmittance;
 }
-
-int32_t ft_develop(const uint16_t* raw, uint32_t lines, uint32_t pixels,
-                   const uint16_t* calibration, uint32_t calibration_lines,
-                   const char* faulty_dump, size_t faulty_dump_length,
-                   const ft_develop_options* options, ft_image* image,
-                   ft_err* error) {
-  uint32_t aligned_lines;
-  float* transmittance = ft_develop_transmittance(
-    raw, lines, pixels, calibration, calibration_lines, faulty_dump,
-    faulty_dump_length, options, &aligned_lines, error);
-  if(transmittance == NULL) return -1;
-  int32_t result = ft_crop_and_orient(transmittance, aligned_lines, pixels,
-                                      options, image, error);
-  free(transmittance);
-  return result;
-}

@@ -516,15 +516,3 @@ uint32_t io_now_ms(void) { return g_now; }
 void io_sleep_ms(uint32_t ms) { g_now += ms; }
 
 void io_own_exe_path(char exe[IO_PATH_MAX + 1]) { exe[0] = 0; }
-
-int32_t io_replace_file(const char* tmp, const char* path) {
-  return rename(tmp, path) ? -1 : 0;
-}
-
-int32_t io_disk_free_bytes(const char* dir, double* bytes) {
-  (void)dir;
-  *bytes = 1e12;
-  return 0;
-}
-
-const char* io_os_error_text(void) { return "fake"; }

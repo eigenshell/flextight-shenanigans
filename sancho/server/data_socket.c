@@ -79,20 +79,6 @@ void data_socket_init(uint32_t ping_ms, data_socket_find_function* find_task) {
   g_find_task = find_task;
 }
 
-static bool is_ended(sc_task_state state) {
-  switch(state) {
-    case SC_TASK_QUEUED:
-    case SC_TASK_RUNNING:
-    case SC_TASK_WAITING:
-      return false;
-    case SC_TASK_DONE:
-    case SC_TASK_FAILED:
-    case SC_TASK_STOPPED:
-      return true;
-  }
-  return true;
-}
-
 /* a close frame with code and reason, and the end of the socket */
 static void send_close(session* s, uint16_t code, const char* reason) {
   uint8_t frame[WS_CLOSE_FRAME_MAX];
@@ -235,7 +221,7 @@ static void handle_open(session* s, const char* rest) {
   s->task = task;
   s->reader_number = sc_data_attach(data, task, from);
   s->cursor = from;
-  s->is_task_ended = is_ended(state);
+  s->is_task_ended = sc_task_is_ended(state);
   s->task_looked_ms = control_now_ms();
   /* An ended task whose records are not in the ring, or not from
    * `from` on (acked by an earlier reader: the read moved past them):
@@ -372,7 +358,8 @@ static bool send_next_record(session* s) {
   uint32_t now = control_now_ms();
   if(now - s->task_looked_ms >= TASK_LOOK_MS) {
     sc_task_state state;
-    s->is_task_ended = g_find_task(s->task, &state) == false || is_ended(state);
+    s->is_task_ended =
+      g_find_task(s->task, &state) == false || sc_task_is_ended(state);
     s->task_looked_ms = now;
   }
   size_t length;

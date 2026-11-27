@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ft_stats.h"
+
 #define PI 3.14159265358979323846
 /* the bisection steps when searching a gamut boundary */
 #define BOUNDARY_STEPS 40
@@ -16,8 +18,6 @@
 
 /* A colour space's names and primaries. */
 typedef struct space_info {
-  /* the short name a user picks */
-  const char* name;
   /* the full name */
   const char* description;
   /* CIE xy of red, green, blue and white */
@@ -25,17 +25,13 @@ typedef struct space_info {
 } space_info;
 
 static const space_info SPACES[] = {
-  {.name = "srgb",
-   .description = "sRGB",
+  {.description = "sRGB",
    .xy = {0.640, 0.330, 0.300, 0.600, 0.150, 0.060, 0.3127, 0.3290}},
-  {.name = "p3",
-   .description = "Display P3",
+  {.description = "Display P3",
    .xy = {0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.3127, 0.3290}},
-  {.name = "adobe",
-   .description = "Adobe RGB (1998)",
+  {.description = "Adobe RGB (1998)",
    .xy = {0.640, 0.330, 0.210, 0.710, 0.150, 0.060, 0.3127, 0.3290}},
-  {.name = "rec2020",
-   .description = "Rec. ITU-R BT.2020",
+  {.description = "Rec. ITU-R BT.2020",
    .xy = {0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290}},
 };
 #define SPACE_COUNT (sizeof SPACES / sizeof SPACES[0])
@@ -43,35 +39,8 @@ static const space_info SPACES[] = {
 /* x - x is 0 for every finite x, and NaN for NaN and infinity */
 static bool is_finite_float(float value) { return value - value == 0; }
 
-int32_t ft_find_space(const char* name, ft_space* space) {
-  for(size_t index = 0; name != NULL && index < SPACE_COUNT; index++) {
-    if(strcmp(name, SPACES[index].name) == 0) {
-      *space = (ft_space)index;
-      return 0;
-    }
-  }
-  return -1;
-}
-
-const char* ft_get_space_name(ft_space space) {
-  /* the cast to unsigned also catches values below 0 */
-  return (unsigned)space < SPACE_COUNT ? SPACES[space].name : "?";
-}
-
 const char* ft_describe_space(ft_space space) {
   return (unsigned)space < SPACE_COUNT ? SPACES[space].description : "?";
-}
-
-int32_t ft_find_gamut(const char* name, ft_gamut* gamut) {
-  if(name != NULL && strcmp(name, "soft") == 0) {
-    *gamut = FT_GAMUT_SOFT;
-    return 0;
-  }
-  if(name != NULL && strcmp(name, "clip") == 0) {
-    *gamut = FT_GAMUT_CLIP;
-    return 0;
-  }
-  return -1;
 }
 
 void ft_get_space_primaries(ft_space space, double xy[8]) {
@@ -155,8 +124,7 @@ double ft_encode_space(ft_space space, double value) {
     return 1.09929682680944 * pow(value, 0.45) - 0.09929682680944;
   }
   /* the sRGB curve, also Display P3's */
-  if(value <= 0.0031308) return 12.92 * value;
-  return 1.055 * pow(value, 1 / 2.4) - 0.055;
+  return ft_encode_srgb(value);
 }
 
 double ft_decode_space(ft_space space, double value) {
@@ -167,8 +135,7 @@ double ft_decode_space(ft_space space, double value) {
     if(value < 0.081242858298635) return value / 4.5;
     return pow((value + 0.09929682680944) / 1.09929682680944, 1 / 0.45);
   }
-  if(value <= 0.04045) return value / 12.92;
-  return pow((value + 0.055) / 1.055, 2.4);
+  return ft_decode_srgb(value);
 }
 
 /* Ottosson's M1 (XYZ D65 -> LMS) with each row scaled (by 1.0001,
@@ -481,20 +448,5 @@ void ft_quantise_output8(const float* encoded, uint8_t* bytes,
     if(quantised < 0) quantised = 0;
     if(quantised > 255) quantised = 255;
     bytes[index] = (uint8_t)quantised;
-  }
-}
-
-void ft_quantise_output16(const float* encoded, uint16_t* values,
-                          size_t pixel_count) {
-  for(size_t index = 0; index < pixel_count * 3; index++) {
-    float value = encoded[index];
-    if(!(value > 0)) {
-      values[index] = 0;
-    } else if(value >= 1) {
-      values[index] = 65535;
-    } else {
-      /* + 0.5 rounds to the nearest */
-      values[index] = (uint16_t)(value * 65535.0f + 0.5f);
-    }
   }
 }

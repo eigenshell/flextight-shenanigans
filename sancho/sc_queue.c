@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "sc_queue.h"
 
-#include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,21 +10,8 @@
 #include "sc_internal.h"
 #include "sc_motion.h"
 
-/* the reasons a task ends with (the snapshot and the ledger) */
-#define REASON_DELETED "deleted"
-#define REASON_JOB_ENDED "job ended"
-#define REASON_QUEUE_STOPPED "queue stopped"
-#define REASON_NO_ANSWER "no focus answer"
-#define REASON_SCAN_FAILED "scan failed"
-#define REASON_REFUSED "refused"
-#define REASON_OUTPUT "output: cannot open"
-/* the ledger's job line for an ended job */
-#define RESULT_INTERRUPTED "interrupted"
 /* the outputs' crop number of the window (or preview) scan */
 #define CROP_WINDOW 0
-/* printable ASCII, the opaque texts' characters */
-#define FIRST_PRINTABLE ' '
-#define LAST_PRINTABLE '~'
 
 /* sc_plan_window's refusal, kept by keep_refusal. Written only by
  * sc_queue_add and sc_queue_answer_focus with the queue's lock held
@@ -45,40 +31,8 @@ static uint32_t read_clock(const sc_queue* queue) {
   return queue->config.now_ms(queue->config.clock_context);
 }
 
-static int64_t read_wall_clock(const sc_queue* queue) {
-  if(queue->config.wall_seconds == NULL) return 0;
-  return queue->config.wall_seconds(queue->config.clock_context);
-}
-
 static void say_reason(char reason[SC_REASON_MAX], const char* text) {
   snprintf(reason, SC_REASON_MAX, "%s", text);
-}
-
-/* 1..SC_TASK_NAME_MAX - 1 of [A-Za-z0-9._-], not starting with '.' */
-static bool is_name_ok(const char name[SC_TASK_NAME_MAX]) {
-  if(memchr(name, 0, SC_TASK_NAME_MAX) == NULL) return false;
-  size_t length = strlen(name);
-  if(length == 0 || name[0] == '.') return false;
-  for(size_t index = 0; index < length; index++) {
-    char character = name[index];
-    bool is_letter = (character >= 'a' && character <= 'z') ||
-                     (character >= 'A' && character <= 'Z');
-    bool is_digit = character >= '0' && character <= '9';
-    bool is_mark = character == '.' || character == '_' || character == '-';
-    if(is_letter == false && is_digit == false && is_mark == false) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/* NUL-terminated within capacity, printable ASCII only */
-static bool is_printable(const char* text, size_t capacity) {
-  if(memchr(text, 0, capacity) == NULL) return false;
-  for(const char* at = text; *at != 0; at++) {
-    if(*at < FIRST_PRINTABLE || *at > LAST_PRINTABLE) return false;
-  }
-  return true;
 }
 
 /* NUL-terminated within SC_TASK_FRAMES_MAX: digits, ',' and ' ' only */
@@ -87,20 +41,6 @@ static bool is_frames_ok(const char frames[SC_TASK_FRAMES_MAX]) {
   for(const char* at = frames; *at != 0; at++) {
     bool is_digit = *at >= '0' && *at <= '9';
     if(is_digit == false && *at != ',' && *at != ' ') return false;
-  }
-  return true;
-}
-
-static bool is_ended(sc_task_state state) {
-  switch(state) {
-    case SC_TASK_QUEUED:
-    case SC_TASK_RUNNING:
-    case SC_TASK_WAITING:
-      return false;
-    case SC_TASK_DONE:
-    case SC_TASK_FAILED:
-    case SC_TASK_STOPPED:
-      return true;
   }
   return true;
 }
@@ -139,20 +79,15 @@ static bool is_safe(const sc_queue* queue, const sc_window* window,
 static sc_add_result check_fields(const sc_task* task,
                                   char reason[SC_REASON_MAX]) {
   const char* bad = NULL;
-  if(is_name_ok(task->strip) == false) bad = "bad strip";
-  if(bad == NULL && is_name_ok(task->name) == false) bad = "bad name";
+  if(sc_is_name_ok(task->strip) == false) bad = "bad strip";
+  if(bad == NULL && sc_is_name_ok(task->name) == false) bad = "bad name";
   if(bad == NULL && is_frames_ok(task->frames) == false) bad = "bad frames";
-  if(bad == NULL && (is_printable(task->body, SC_TASK_BODY_MAX) == false ||
-                     task->body[0] == 0)) {
-    bad = "bad body";
-  }
   if(bad == NULL && task->then != SC_THEN_WAIT && task->then != SC_THEN_HOME) {
     bad = "bad then";
   }
   if(bad == NULL &&
      task->kind != SC_TASK_PREVIEW &&
-     task->kind != SC_TASK_SHARE &&
-     task->kind != SC_TASK_FOCUS) {
+     task->kind != SC_TASK_SHARE) {
     bad = "bad kind";
   }
   if(bad == NULL) {
@@ -166,13 +101,6 @@ static sc_add_result check_fields(const sc_task* task,
         break;
       case SC_TASK_SHARE:
         if(focus->form != SC_FOCUS_OFFSET && is_sweep_ok == false) {
-          bad = "bad focus";
-        }
-        break;
-      case SC_TASK_FOCUS:
-        if(focus->form != SC_FOCUS_SWEEP) {
-          bad = "focus: a sweep only";
-        } else if(is_sweep_ok == false) {
           bad = "bad focus";
         }
         break;
@@ -215,7 +143,7 @@ static sc_queue_slot* find_head(sc_queue* queue) {
   sc_queue_slot* head = NULL;
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
     sc_queue_slot* slot = &queue->slots[index];
-    if(slot->is_used == false || is_ended(slot->state)) continue;
+    if(slot->is_used == false || sc_task_is_ended(slot->state)) continue;
     if(head == NULL || slot->id < head->id) head = slot;
   }
   return head;
@@ -227,7 +155,7 @@ static sc_queue_slot* find_free_slot(sc_queue* queue) {
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
     sc_queue_slot* slot = &queue->slots[index];
     if(slot->is_used == false) return slot;
-    if(is_ended(slot->state) &&
+    if(sc_task_is_ended(slot->state) &&
        (oldest == NULL || slot->ended_order < oldest->ended_order)) {
       oldest = slot;
     }
@@ -244,7 +172,7 @@ static void note_change(sc_queue* queue) {
 static bool has_job_locked(const sc_queue* queue) {
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
     const sc_queue_slot* slot = &queue->slots[index];
-    if(slot->is_used && is_ended(slot->state) == false) return true;
+    if(slot->is_used && sc_task_is_ended(slot->state) == false) return true;
   }
   return false;
 }
@@ -290,13 +218,9 @@ static void drop_from_strip(sc_queue* queue, const sc_queue_slot* slot) {
 
 /* Ends a task (lock held). */
 static void end_slot(sc_queue* queue, sc_queue_slot* slot, sc_task_state state,
-                     const char* reason) {
-  if(state == SC_TASK_DONE) {
-    sc_queue_strip* entry = find_strip(queue, slot->task.strip);
-    if(entry != NULL) entry->done++;
-  }
+                     sc_end_reason reason) {
   slot->state = state;
-  say_reason(slot->reason, reason);
+  slot->reason = reason;
   slot->phase = SC_PHASE_NONE;
   slot->pending_count = 0;
   queue->ended_count++;
@@ -304,64 +228,36 @@ static void end_slot(sc_queue* queue, sc_queue_slot* slot, sc_task_state state,
   note_change(queue);
 }
 
-static const char* kind_text(sc_task_kind kind) {
-  switch(kind) {
-    case SC_TASK_PREVIEW:
-      return "preview";
-    case SC_TASK_SHARE:
-      return "share";
-    case SC_TASK_FOCUS:
-      return "focus";
+/* The first frame number in a task's frames text ("3, 4" -> 3); 0 when
+ * it holds none (a preview), or past 65535 (the record's 16 bits). */
+static uint16_t first_frame(const char frames[SC_TASK_FRAMES_MAX]) {
+  const char* at = frames;
+  while(*at == ' ' || *at == ',') at++;
+  uint32_t frame = 0;
+  for(; *at >= '0' && *at <= '9'; at++) {
+    /* safe: *at is '0'..'9' here */
+    frame = frame * 10 + (uint32_t)(*at - '0');
+    if(frame > UINT16_MAX) return 0;
   }
-  return "?";
+  /* safe: at most UINT16_MAX (checked above) */
+  return (uint16_t)frame;
 }
 
-static const char* result_text(sc_task_state state) {
-  switch(state) {
-    case SC_TASK_DONE:
-      return "done";
-    case SC_TASK_FAILED:
-      return "failed";
-    case SC_TASK_STOPPED:
-      return "stopped";
-    case SC_TASK_QUEUED:
-    case SC_TASK_RUNNING:
-    case SC_TASK_WAITING:
-      return "?";
-  }
-  return "?";
-}
-
-/* An ended task that ran gets its ledger line (lock held). */
-static void write_ledger_line(sc_queue* queue, const sc_queue_slot* slot) {
+/* An ended task that ran gets its ledger record (lock held). */
+static void add_ledger_record(sc_queue* queue, const sc_queue_slot* slot) {
   if(queue->config.ledger == NULL || slot->has_run == false) return;
-  sc_ledger_task line;
-  memset(&line, 0, sizeof line);
-  line.id = slot->id;
-  line.time_seconds = read_wall_clock(queue);
-  line.strip = slot->task.strip;
-  line.name = slot->task.name;
-  line.kind = kind_text(slot->task.kind);
-  line.has_window = slot->task.kind != SC_TASK_PREVIEW;
-  line.x_um = slot->task.window.x_um;
-  line.y_um = slot->task.window.y_um;
-  line.w_um = slot->task.window.w_um;
-  line.h_um = slot->task.window.h_um;
-  line.ppi = slot->task.window.ppi;
-  line.bin = slot->task.window.bin;
-  line.has_offset =
-    slot->is_window_started && slot->task.kind != SC_TASK_PREVIEW;
-  line.offset = slot->window_offset;
-  line.sweep_count = slot->crops_done;
-  memcpy(line.sweep, slot->crop_offsets, sizeof line.sweep);
-  line.lines = slot->kept_lines;
-  line.duration_ms = read_clock(queue) - slot->started_ms;
-  line.result = result_text(slot->state);
-  line.reason = slot->reason;
-  if(sc_ledger_add_task(queue->config.ledger, &line) != 0) {
-    sc_say(queue->config.message, SC_MESSAGE_ERROR,
-           "ledger: task %" PRIu32 "'s line not stored\n", slot->id);
-  }
+  sc_ledger_record record;
+  memset(&record, 0, sizeof record);
+  record.scan_hash = sc_ledger_hash_label(slot->task.strip);
+  /* the low 16 bits: the record's id (sc_ledger.h) */
+  record.id = (uint16_t)(slot->id & UINT16_MAX);
+  record.frame = first_frame(slot->task.frames);
+  /* safe: the enums' values are below 256 */
+  record.kind = (uint8_t)slot->task.kind;
+  record.result = (uint8_t)slot->state;
+  record.reason = (uint8_t)slot->reason;
+  record.flags = slot->is_window_whole ? SC_LEDGER_WHOLE : 0;
+  sc_ledger_add(queue->config.ledger, &record);
 }
 
 /* After a failed park, true once SC_QUEUE_PARK_RETRY_MS went by since
@@ -405,13 +301,8 @@ static sc_step_result park_step(sc_queue* queue) {
 void sc_queue_init(sc_queue* queue, const sc_queue_config* config) {
   memset(queue, 0, sizeof *queue);
   queue->config = *config;
-  /* ids go on above the ledger's newest task: a restart never reuses
-   * one (stats would land on an old line) */
+  /* every run from 1: the page tells runs apart by the boot id */
   queue->next_id = 1;
-  if(config->ledger != NULL) {
-    uint32_t last_id = sc_ledger_last_task_id(config->ledger);
-    if(last_id < UINT32_MAX) queue->next_id = last_id + 1;
-  }
   sc_lock_init(&queue->lock);
 }
 
@@ -593,7 +484,8 @@ uint32_t sc_queue_snapshot(sc_queue* queue,
     memcpy(status->frames, next->task.frames, sizeof status->frames);
     status->kind = next->task.kind;
     status->state = next->state;
-    memcpy(status->reason, next->reason, sizeof status->reason);
+    snprintf(status->reason, sizeof status->reason, "%s",
+             sc_end_reason_word(next->reason));
     status->crops_done = next->crops_done;
     count++;
     after_id = next->id;
@@ -601,9 +493,6 @@ uint32_t sc_queue_snapshot(sc_queue* queue,
   if(status != NULL) {
     status->revision = queue->revision;
     status->is_park_failed = queue->is_park_failed;
-    /* lock order: the queue's, then the ledger's (as write_ledger_line) */
-    status->is_ledger_failed = queue->config.ledger != NULL &&
-                               sc_ledger_is_store_failed(queue->config.ledger);
   }
   sc_lock_give(&queue->lock);
   return count;
@@ -668,7 +557,6 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   context.abort = &queue->abort;
   context.lamp = queue->config.lamp;
   context.first_hold_ms = queue->config.first_hold_ms;
-  context.image_hooks_on = false;
   /* a focus search calibrates once: its first crop's calibration lines
    * serve the rest (the same band, ppi and bin; spec 2026-11-25 Part B;
    * sc_run.h is_calibration_reused) */
@@ -710,17 +598,17 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   return SCAN_FAILED;
 }
 
-static const char* failure_reason(scan_outcome outcome) {
+static sc_end_reason failure_reason(scan_outcome outcome) {
   switch(outcome) {
     case SCAN_DONE:
     case SCAN_FAILED:
-      return REASON_SCAN_FAILED;
+      return SC_END_SCAN_FAILED;
     case SCAN_REFUSED:
-      return REASON_REFUSED;
+      return SC_END_REFUSED;
     case SCAN_NO_OUTPUT:
-      return REASON_OUTPUT;
+      return SC_END_OUTPUT;
   }
-  return REASON_SCAN_FAILED;
+  return SC_END_SCAN_FAILED;
 }
 
 /* A failed task's end (lock held): the outcome's reason. */
@@ -730,9 +618,9 @@ static void fail_slot(sc_queue* queue, sc_queue_slot* slot,
 }
 
 /* After a task ended on its own (lock held on entry, given back here):
- * its ledger line, then its then. */
+ * its ledger record, then its then. */
 static sc_step_result finish_task(sc_queue* queue, sc_queue_slot* slot) {
-  write_ledger_line(queue, slot);
+  add_ledger_record(queue, slot);
   bool is_home = slot->task.then == SC_THEN_HOME;
   forget_job_if_empty(queue);
   if(is_home == false) {
@@ -792,7 +680,6 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
     scan_outcome outcome = scan_once(queue, id, &task, crop, &window, &result);
 
     sc_lock_take(&queue->lock);
-    slot->crop_offsets[slot->crops_done] = offset;
     slot->crops_done++;
     note_change(queue);
     if(outcome != SCAN_DONE) {
@@ -814,12 +701,6 @@ static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
     sc_lock_give(&queue->lock);
     return SC_STEP_RAN;
   }
-  slot->is_window_started = true;
-  if(slot->task.kind == SC_TASK_FOCUS) {
-    /* the answer is the measurement: nothing to scan */
-    end_slot(queue, slot, SC_TASK_DONE, "");
-    return finish_task(queue, slot);
-  }
   sc_task task = slot->task;
   uint32_t id = slot->id;
   sc_window window = window_at(&task, slot->window_offset);
@@ -830,9 +711,9 @@ static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
     scan_once(queue, id, &task, CROP_WINDOW, &window, &result);
 
   sc_lock_take(&queue->lock);
-  slot->kept_lines = result.kept_lines;
   if(outcome == SCAN_DONE) {
-    end_slot(queue, slot, SC_TASK_DONE, "");
+    slot->is_window_whole = true;
+    end_slot(queue, slot, SC_TASK_DONE, SC_END_NONE);
     return finish_task(queue, slot);
   }
   if(is_interrupted(queue, slot)) {
@@ -845,51 +726,15 @@ static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
 
 /* A deleted running or waiting task (lock held on entry, given back). */
 static sc_step_result stop_task(sc_queue* queue, sc_queue_slot* slot) {
-  end_slot(queue, slot, SC_TASK_STOPPED, REASON_DELETED);
+  end_slot(queue, slot, SC_TASK_STOPPED, SC_END_DELETED);
   const sc_queue_outputs* outputs = &queue->config.outputs;
   if(outputs->discard != NULL) {
     outputs->discard(outputs->context, slot->id, &slot->task);
   }
-  write_ledger_line(queue, slot);
+  add_ledger_record(queue, slot);
   forget_job_if_empty(queue);
   sc_lock_give(&queue->lock);
   return park_step(queue);
-}
-
-/* strip's stopped task bodies, in id order, one per line, into
- * resume_text (lock held). Returns the length. */
-static size_t build_resume(sc_queue* queue, const char* strip,
-                           const bool was_stopped[SC_QUEUE_SLOTS]) {
-  size_t length = 0;
-  uint32_t after_id = 0;
-  for(;;) {
-    const sc_queue_slot* next = NULL;
-    for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
-      const sc_queue_slot* slot = &queue->slots[index];
-      if(was_stopped[index] == false ||
-         slot->id <= after_id ||
-         strcmp(slot->task.strip, strip) != 0) {
-        continue;
-      }
-      if(next == NULL || slot->id < next->id) next = slot;
-    }
-    if(next == NULL) break;
-    after_id = next->id;
-    size_t body_length = strlen(next->task.body);
-    if(length + body_length + 1 < sizeof queue->resume_text) {
-      memcpy(queue->resume_text + length, next->task.body, body_length);
-      queue->resume_text[length + body_length] = '\n';
-      length += body_length + 1;
-    } else {
-      /* cannot happen (resume_text holds every slot's longest body):
-       * said, never dropped in silence */
-      sc_say(queue->config.message, SC_MESSAGE_ERROR,
-             "strip.resume of %s: no room for task %" PRIu32 "\n", strip,
-             next->id);
-    }
-  }
-  queue->resume_text[length] = 0;
-  return length;
 }
 
 /* The job's end, section 7 of the spec (lock held on entry, given back).
@@ -897,7 +742,6 @@ static size_t build_resume(sc_queue* queue, const char* strip,
  * sc_queue_end_job are the next job's and stay queued. */
 static sc_step_result end_job(sc_queue* queue) {
   const sc_queue_outputs* outputs = &queue->config.outputs;
-  bool was_stopped[SC_QUEUE_SLOTS];
   /* per strip entry: its tasks of the next job (not counted here) */
   uint32_t later[SC_QUEUE_STRIPS];
   memset(later, 0, sizeof later);
@@ -908,43 +752,24 @@ static sc_step_result end_job(sc_queue* queue) {
    * ones are cleared */
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
     sc_queue_slot* slot = &queue->slots[index];
-    bool is_open = slot->is_used && is_ended(slot->state) == false;
-    was_stopped[index] = is_open && slot->id < end_before_id;
+    bool is_open = slot->is_used && sc_task_is_ended(slot->state) == false;
+    bool is_stopped = is_open && slot->id < end_before_id;
     if(is_open && slot->id >= end_before_id) {
       sc_queue_strip* entry = find_strip(queue, slot->task.strip);
       /* safe: entry points into strips: 0..SC_QUEUE_STRIPS - 1 */
       if(entry != NULL) later[(size_t)(entry - queue->strips)]++;
     }
-    if(was_stopped[index] == false) continue;
+    if(is_stopped == false) continue;
     bool was_started = slot->state != SC_TASK_QUEUED;
-    end_slot(queue, slot, SC_TASK_STOPPED, REASON_JOB_ENDED);
+    end_slot(queue, slot, SC_TASK_STOPPED, SC_END_JOB_ENDED);
     if(was_started && outputs->discard != NULL) {
       outputs->discard(outputs->context, slot->id, &slot->task);
     }
-    write_ledger_line(queue, slot);
+    add_ledger_record(queue, slot);
   }
-  /* 4: per strip of the job, in the order they came, its unfinished
-   * bodies and its job line (a strip with only next-job tasks has none) */
-  for(uint32_t index = 0; index < SC_QUEUE_STRIPS; index++) {
-    const sc_queue_strip* entry = &queue->strips[index];
-    if(entry->is_used == false || entry->total <= later[index]) continue;
-    size_t length = build_resume(queue, entry->name, was_stopped);
-    if(length > 0 && outputs->write_resume != NULL) {
-      outputs->write_resume(outputs->context, entry->name, queue->resume_text,
-                            length);
-    }
-    if(queue->config.ledger != NULL &&
-       sc_ledger_add_job(queue->config.ledger, entry->name, entry->done,
-                         entry->total - later[index],
-                         RESULT_INTERRUPTED) != 0) {
-      sc_say(queue->config.message, SC_MESSAGE_ERROR,
-             "ledger: the job line of %s not stored\n", entry->name);
-    }
-  }
-  /* the next job: the tasks added after the request, nothing done yet */
+  /* the next job: the tasks added after the request */
   for(uint32_t index = 0; index < SC_QUEUE_STRIPS; index++) {
     sc_queue_strip* entry = &queue->strips[index];
-    entry->done = 0;
     entry->total = later[index];
     entry->is_used = later[index] > 0;
   }
@@ -965,7 +790,7 @@ sc_step_result sc_queue_step(sc_queue* queue) {
   uint32_t now_ms = read_clock(queue);
   if(head != NULL && head->state == SC_TASK_WAITING) {
     if(now_ms - head->waiting_since_ms >= SC_FOCUS_ANSWER_MS) {
-      end_slot(queue, head, SC_TASK_FAILED, REASON_NO_ANSWER);
+      end_slot(queue, head, SC_TASK_FAILED, SC_END_NO_ANSWER);
       return finish_task(queue, head);
     }
     sc_lock_give(&queue->lock);
@@ -984,7 +809,6 @@ sc_step_result sc_queue_step(sc_queue* queue) {
     }
     if(head->state == SC_TASK_QUEUED) {
       head->state = SC_TASK_RUNNING;
-      head->started_ms = now_ms;
       head->has_run = true;
       if(head->task.kind == SC_TASK_PREVIEW ||
          head->task.focus.form == SC_FOCUS_OFFSET) {
@@ -1078,11 +902,11 @@ int32_t sc_queue_stop(sc_queue* queue) {
       slot->state == SC_TASK_RUNNING || slot->state == SC_TASK_WAITING;
     if(slot->is_used == false || is_started == false) continue;
     end_slot(queue, slot, SC_TASK_STOPPED,
-             slot->is_delete_asked ? REASON_DELETED : REASON_QUEUE_STOPPED);
+             slot->is_delete_asked ? SC_END_DELETED : SC_END_QUEUE_STOPPED);
     if(outputs->discard != NULL) {
       outputs->discard(outputs->context, slot->id, &slot->task);
     }
-    write_ledger_line(queue, slot);
+    add_ledger_record(queue, slot);
   }
   forget_job_if_empty(queue);
   bool needs_park = queue->needs_park;

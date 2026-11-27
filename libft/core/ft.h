@@ -52,6 +52,10 @@ typedef enum ft_frame_type {
   FT_FRAME_TYPE_COUNT
 } ft_frame_type;
 
+/* the frame types' words (job files, share texts), in the order of
+ * ft_frame_type */
+extern const char* const ft_frame_type_words[FT_FRAME_TYPE_COUNT];
+
 /* How the focus is set for a strip. */
 typedef enum ft_focus_mode {
   /* one focus for the strip, shifted from the measured one */

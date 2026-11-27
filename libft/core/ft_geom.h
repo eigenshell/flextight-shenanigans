@@ -71,6 +71,11 @@ double ft_get_mm_from_ccd_pixel(double ccd_pixel, double scale_ppi);
 double ft_get_ccd_pixel_from_output(double line_start_pixel,
                                     double output_pixel, uint32_t bin);
 
+/* The part of the holder across the strip, in mm, that the CCD covers at
+ * the optics ppi x bin. */
+void ft_get_ccd_reach_mm(double ppi, int32_t bin, double* first_mm,
+                         double* last_mm);
+
 /* mm -> pixel index, clamped to -1..n+1 (NaN -> -1) so a bad window
  * cannot run away; callers treat <0 and >n as outside */
 long ft_get_index_from_mm(double mm, double mm0, double per, int n);

@@ -18,8 +18,8 @@
 #include "sc_queue.h"
 #include "test/ftest.h"
 
-/* the 1st of November 2026, 00:00 UTC */
-#define SOME_TIME 1793491200
+/* the run's boot id the ledger gets */
+#define SOME_BOOT 0x5eed
 /* the image lines the fake scanner reports for a window, a preview */
 #define FAKE_WINDOW_LINES 100
 #define FAKE_PREVIEW_LINES 4795
@@ -35,7 +35,8 @@ static sc_window_outcome g_next_outcome = SC_WINDOW_SCANNED;
 static void (*g_during_scan)(void);
 static sc_queue g_queue;
 static sc_ledger g_ledger;
-static char g_ledger_text[SC_LEDGER_LINES * SC_LEDGER_LINE_MAX];
+/* the ledger as ledger_text writes it */
+static char g_ledger_text[SC_LEDGER_TASKS * 96];
 /* the task test_abort_running and test_end_job act on */
 static uint32_t g_target_id;
 static bool g_use_real_clock;
@@ -89,11 +90,6 @@ static uint32_t read_test_clock(void* context) {
   (void)context;
   if(g_use_real_clock) return real_now_ms();
   return g_now_ms;
-}
-
-static int64_t read_test_wall_clock(void* context) {
-  (void)context;
-  return SOME_TIME;
 }
 
 /* test_stop_scanning: the scan tells main it has begun (g_scan_begun,
@@ -210,25 +206,6 @@ static void discard_output(void* context, uint32_t id, const sc_task* task) {
   trace("discard %" PRIu32 "\n", id);
 }
 
-/* the last strip.resume text (a long one goes here, not in the trace) */
-static char g_resume[SC_QUEUE_SLOTS * SC_TASK_BODY_MAX + 1];
-/* a resume text this long or longer is traced by its length only */
-#define RESUME_TRACE_MAX 1024
-
-static void write_resume(void* context, const char* strip, const char* text,
-                         size_t length) {
-  (void)context;
-  CHECK_CALLBACK(strlen(text) == length);
-  CHECK_CALLBACK(length < sizeof g_resume);
-  if(length < sizeof g_resume) memcpy(g_resume, text, length + 1);
-  if(length < RESUME_TRACE_MAX) {
-    trace("resume %s:\n%s", strip, text);
-  } else {
-    /* safe: length is below sizeof g_resume here */
-    trace("resume %s: %" PRIu32 " bytes\n", strip, (uint32_t)length);
-  }
-}
-
 static void report_progress(void* context, uint32_t id,
                             const ft_progress* event) {
   (void)context;
@@ -238,27 +215,41 @@ static void report_progress(void* context, uint32_t id,
   }
 }
 
-/* the store fails (the disk is full): nothing is kept, the calls are
- * counted */
-static bool g_is_store_failing;
-static uint32_t g_failed_stores;
-
-static int32_t store_ledger(void* context, const char* text, size_t length) {
-  (void)context;
-  if(g_is_store_failing) {
-    g_failed_stores++;
-    return -1;
+/* The scan label behind a record's hash: s0..s9, else "?". */
+static const char* label_of(uint32_t hash) {
+  static const char* const LABELS[] = {"s0", "s1", "s2", "s3", "s4",
+                                       "s5", "s6", "s7", "s8", "s9"};
+  for(uint32_t index = 0; index < sizeof LABELS / sizeof LABELS[0]; index++) {
+    if(sc_ledger_hash_label(LABELS[index]) == hash) return LABELS[index];
   }
-  CHECK_CALLBACK(length < sizeof g_ledger_text);
-  if(length < sizeof g_ledger_text) memcpy(g_ledger_text, text, length + 1);
-  return 0;
+  return "?";
 }
 
-/* start_queue loads this into the ledger first (NULL: none) */
-static const char* g_ledger_seed;
+/* The ledger's records, oldest first, one line each: "<id> <scan>
+ * <kind> frame=<n> <result> [<reason>] [whole]", every record of run
+ * SOME_BOOT. */
+static const char* ledger_text(void) {
+  sc_ledger_record records[SC_LEDGER_TASKS];
+  uint32_t count = sc_ledger_read(&g_ledger, records);
+  g_ledger_text[0] = 0;
+  for(uint32_t index = 0; index < count; index++) {
+    const sc_ledger_record* record = &records[index];
+    size_t length = strlen(g_ledger_text);
+    CHECK(record->boot == SOME_BOOT);
+    snprintf(g_ledger_text + length, sizeof g_ledger_text - length,
+             "%u %s %s frame=%u %s%s%s%s\n", (unsigned)record->id,
+             label_of(record->scan_hash),
+             sc_task_kind_word((sc_task_kind)record->kind),
+             (unsigned)record->frame,
+             sc_task_state_word((sc_task_state)record->result),
+             record->reason != SC_END_NONE ? " " : "",
+             sc_end_reason_word((sc_end_reason)record->reason),
+             (record->flags & SC_LEDGER_WHOLE) != 0 ? " whole" : "");
+  }
+  return g_ledger_text;
+}
 
-/* a fresh queue on the scripted scanner, its ledger empty (or
- * g_ledger_seed) */
+/* a fresh queue on the scripted scanner, its ledger empty */
 static void start_queue(void) {
   sc_queue_config config;
   memset(&config, 0, sizeof config);
@@ -267,19 +258,13 @@ static void start_queue(void) {
   config.outputs.open = open_output;
   config.outputs.close = close_output;
   config.outputs.discard = discard_output;
-  config.outputs.write_resume = write_resume;
   config.outputs.progress = report_progress;
   config.scanner.scan_window = scan_window;
   config.scanner.scan_preview = scan_preview;
   config.scanner.park = park;
   config.ledger = &g_ledger;
   config.now_ms = read_test_clock;
-  config.wall_seconds = read_test_wall_clock;
-  sc_ledger_init(&g_ledger, store_ledger, NULL);
-  g_ledger_text[0] = 0;
-  if(g_ledger_seed != NULL) {
-    sc_ledger_load(&g_ledger, g_ledger_seed, strlen(g_ledger_seed));
-  }
+  sc_ledger_init(&g_ledger, SOME_BOOT);
   sc_queue_init(&g_queue, &config);
   g_trace[0] = 0;
   g_now_ms = 1000;
@@ -287,8 +272,6 @@ static void start_queue(void) {
   g_during_scan = NULL;
   g_park_failures = 0;
   g_during_close = NULL;
-  g_is_store_failing = false;
-  g_failed_stores = 0;
 }
 
 static void finish_queue(void) {
@@ -314,7 +297,6 @@ static sc_task make_offset_task(const char* strip, const char* name,
   task.focus.offset = -1180;
   snprintf(task.frames, sizeof task.frames, "3,4");
   task.then = then;
-  snprintf(task.body, sizeof task.body, "{\"name\":\"%s\"}", name);
   return task;
 }
 
@@ -443,11 +425,9 @@ static void test_abort_running(void) {
                "park\n"
                "open 2 crop 0\n" OFFSET_SCAN "close 2 crop 0 keep\n");
   expect_state(2, SC_TASK_DONE, "");
-  CHECK(strstr(g_ledger_text,
-               "task id=1 time=1793491200 strip=s1 kind=share name=w01 "
-               "x=1200 y=38500 w=24600 h=37000 ppi=3200 bin=1 "
-               "offset=-1180 lines=0 ms=0 result=stopped "
-               "reason=\"deleted\"\n") != NULL);
+  CHECK(strcmp(ledger_text(),
+               "1 s1 share frame=3 stopped deleted\n"
+               "2 s1 share frame=3 done whole\n") == 0);
   finish_queue();
 }
 
@@ -486,10 +466,6 @@ static void test_refused_before_motion(void) {
   task = make_sweep_task("w03", SWEEP, 3);
   task.focus.sweep_count = SC_FOCUS_CROPS_MAX + 1;
   CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_BAD);
-  task = make_offset_task("s1", "w04", SC_THEN_WAIT);
-  task.body[0] = 0;
-  CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_BAD);
-  CHECK(strcmp(reason, "bad body") == 0);
   /* nothing reached the scanner, nothing is queued */
   CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
   expect_trace("");
@@ -611,9 +587,17 @@ static void test_then(void) {
   task = make_offset_task("s1", "preview", SC_THEN_HOME);
   task.kind = SC_TASK_PREVIEW;
   task.focus.form = SC_FOCUS_NONE;
+  task.frames[0] = 0;
   add(&task);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_trace("open 5 crop 0\nscan preview\nclose 5 crop 0 keep\npark\n");
+  /* the last 4 tasks that ended: the preview's frame 0 (its frames
+   * text empty), task 1 pushed out */
+  CHECK(strcmp(ledger_text(),
+               "2 s1 share frame=3 done whole\n"
+               "3 s1 share frame=3 done whole\n"
+               "4 s1 share frame=3 done whole\n"
+               "5 s1 preview frame=0 done whole\n") == 0);
   finish_queue();
 }
 
@@ -655,10 +639,7 @@ static void test_sweep_then_offset(void) {
   /* the window calibrates for itself */
   CHECK(g_reused_count == 4 && g_reused[3] == false);
   expect_state(id, SC_TASK_DONE, "");
-  CHECK(strcmp(g_ledger_text,
-               "task id=1 time=1793491200 strip=s1 kind=share name=w01 "
-               "x=10 y=2000 w=31980 h=192000 ppi=1729 bin=1 offset=0 "
-               "sweep=-500,0,500 lines=100 ms=5000 result=done\n") == 0);
+  CHECK(strcmp(ledger_text(), "1 s1 share frame=3 done whole\n") == 0);
   finish_queue();
 }
 
@@ -781,10 +762,6 @@ static void test_unsafe_answer(void) {
 
 static void end_job_now(void) { sc_queue_end_job(&g_queue); }
 
-static void add_stats_now(void) {
-  CHECK(sc_ledger_add_stats(&g_ledger, 42, "sharp=0.04") == SC_STATS_PENDING);
-}
-
 static void test_end_job(void) {
   start_queue();
   sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
@@ -804,24 +781,16 @@ static void test_end_job(void) {
                "open 2 crop 0\n" OFFSET_SCAN
                "close 2 crop 0 drop\n"
                "discard 2\n"
-               "resume s1:\n{\"name\":\"w02\"}\n{\"name\":\"w03\"}\n"
-               "resume s2:\n{\"name\":\"w01\"}\n"
                "park\n");
   expect_state(done, SC_TASK_DONE, "");
   expect_state(running, SC_TASK_STOPPED, "job ended");
   expect_state(queued, SC_TASK_STOPPED, "job ended");
   expect_state(other, SC_TASK_STOPPED, "job ended");
   CHECK(sc_queue_has_job(&g_queue) == false);
-  CHECK(strcmp(g_ledger_text,
-               "task id=1 time=1793491200 strip=s1 kind=share name=w01 "
-               "x=1200 y=38500 w=24600 h=37000 ppi=3200 bin=1 "
-               "offset=-1180 lines=100 ms=0 result=done\n"
-               "task id=2 time=1793491200 strip=s1 kind=share name=w02 "
-               "x=1200 y=38500 w=24600 h=37000 ppi=3200 bin=1 "
-               "offset=-1180 lines=0 ms=0 result=stopped "
-               "reason=\"job ended\"\n"
-               "job strip=s1 done=1 of=3 result=interrupted\n"
-               "job strip=s2 done=0 of=1 result=interrupted\n") == 0);
+  /* the queued ones never ran: no record of their own */
+  CHECK(strcmp(ledger_text(),
+               "1 s1 share frame=3 done whole\n"
+               "2 s1 share frame=3 stopped job ended\n") == 0);
   /* the strip's names are free again (stopped tasks hold none) */
   task = make_offset_task("s1", "w02", SC_THEN_WAIT);
   add(&task);
@@ -829,7 +798,7 @@ static void test_end_job(void) {
 }
 
 /* a task added after end-job was asked belongs to the next job: it is
- * not stopped, not in strip.resume, not in the job line, and runs */
+ * not stopped, and runs */
 static void test_add_after_end_job(void) {
   start_queue();
   sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
@@ -842,31 +811,26 @@ static void test_add_after_end_job(void) {
   task = make_offset_task("s3", "w01", SC_THEN_HOME);
   uint32_t other = add(&task);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  expect_trace(
-    "resume s1:\n{\"name\":\"w01\"}\n{\"name\":\"w02\"}\n"
-    "park\n");
+  expect_trace("park\n");
   expect_state(old, SC_TASK_STOPPED, "job ended");
   expect_state(later, SC_TASK_QUEUED, "");
   expect_state(other, SC_TASK_QUEUED, "");
-  CHECK(strcmp(g_ledger_text,
-               "job strip=s1 done=0 of=2 result=interrupted\n") == 0);
+  CHECK(strcmp(ledger_text(), "") == 0);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_trace("open 3 crop 0\n" OFFSET_SCAN "close 3 crop 0 keep\npark\n");
   expect_state(later, SC_TASK_DONE, "");
-  /* the next job counts only the tasks added after the request */
+  /* the next job: only the tasks added after the request */
   sc_queue_end_job(&g_queue);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  expect_trace("resume s3:\n{\"name\":\"w01\"}\npark\n");
-  CHECK(strstr(g_ledger_text,
-               "result=done\n"
-               "job strip=s1 done=1 of=1 result=interrupted\n"
-               "job strip=s3 done=0 of=1 result=interrupted\n") != NULL);
+  expect_trace("park\n");
+  expect_state(other, SC_TASK_STOPPED, "job ended");
+  CHECK(strcmp(ledger_text(), "3 s1 share frame=3 done whole\n") == 0);
   finish_queue();
 }
 
-/* the job line counts every task since the queue was last empty: an
- * ended task deleted still counts, a queued one dropped does not */
-static void test_job_counts(void) {
+/* only tasks that ran get a record: an ended task deleted keeps its
+ * record, a queued one dropped or stopped by the job's end has none */
+static void test_ledger_tasks_that_ran(void) {
   start_queue();
   char name[SC_TASK_NAME_MAX];
   uint32_t ids[6];
@@ -883,38 +847,9 @@ static void test_job_counts(void) {
   CHECK(sc_queue_delete(&g_queue, dropped) == SC_DELETE_DROPPED);
   sc_queue_end_job(&g_queue);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  /* queued tasks never ran: no task line of their own */
-  CHECK(strcmp(g_ledger_text,
-               "task id=1 time=1793491200 strip=s1 kind=share name=w00 "
-               "x=1200 y=38500 w=24600 h=37000 ppi=3200 bin=1 "
-               "offset=-1180 lines=100 ms=0 result=done\n"
-               "task id=2 time=1793491200 strip=s1 kind=share name=w01 "
-               "x=1200 y=38500 w=24600 h=37000 ppi=3200 bin=1 "
-               "offset=-1180 lines=100 ms=0 result=done\n"
-               "job strip=s1 done=2 of=6 result=interrupted\n") == 0);
-  finish_queue();
-}
-
-/* more tasks in one job than slots: the count keeps them all */
-static void test_job_counts_past_slots(void) {
-  start_queue();
-  char name[SC_TASK_NAME_MAX];
-  for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
-    snprintf(name, sizeof name, "t%02" PRIu32, index);
-    sc_task task = make_offset_task("s1", name, SC_THEN_WAIT);
-    add(&task);
-  }
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  /* two more, in the slots of the two that ended */
-  sc_task task = make_offset_task("s1", "t32", SC_THEN_WAIT);
-  add(&task);
-  task = make_offset_task("s1", "t33", SC_THEN_WAIT);
-  add(&task);
-  sc_queue_end_job(&g_queue);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  CHECK(strstr(g_ledger_text,
-               "job strip=s1 done=2 of=34 result=interrupted\n") != NULL);
+  CHECK(strcmp(ledger_text(),
+               "1 s1 share frame=3 done whole\n"
+               "2 s1 share frame=3 done whole\n") == 0);
   finish_queue();
 }
 
@@ -940,31 +875,6 @@ static void test_too_many_strips(void) {
   CHECK(sc_queue_clear_queued(&g_queue) == SC_QUEUE_STRIPS + 1);
   task = make_offset_task("s8", "w01", SC_THEN_WAIT);
   add(&task);
-  finish_queue();
-}
-
-/* SC_QUEUE_SLOTS bodies of the longest length fill strip.resume
- * exactly: every one is written */
-static void test_resume_full(void) {
-  start_queue();
-  char name[SC_TASK_NAME_MAX];
-  for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
-    snprintf(name, sizeof name, "t%02" PRIu32, index);
-    sc_task task = make_offset_task("s1", name, SC_THEN_WAIT);
-    memset(task.body, 'a' + (char)(index % 26), SC_TASK_BODY_MAX - 1);
-    task.body[SC_TASK_BODY_MAX - 1] = 0;
-    add(&task);
-  }
-  sc_queue_end_job(&g_queue);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  expect_trace("resume s1: 65536 bytes\npark\n");
-  CHECK(strlen(g_resume) == SC_QUEUE_SLOTS * SC_TASK_BODY_MAX);
-  for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
-    const char* body = g_resume + index * SC_TASK_BODY_MAX;
-    CHECK(body[0] == 'a' + (char)(index % 26));
-    CHECK(body[SC_TASK_BODY_MAX - 2] == body[0]);
-    CHECK(body[SC_TASK_BODY_MAX - 1] == '\n');
-  }
   finish_queue();
 }
 
@@ -1082,9 +992,8 @@ static void test_stop_waiting(void) {
     "-500") "close 1 crop 1 keep\n"
             "discard 1\npark\n");
   expect_state(id, SC_TASK_STOPPED, "queue stopped");
-  CHECK(strstr(g_ledger_text, "sweep=-500 lines=0 ms=") != NULL);
-  CHECK(strstr(g_ledger_text, "result=stopped reason=\"queue stopped\"\n") !=
-        NULL);
+  CHECK(strcmp(ledger_text(), "1 s1 share frame=3 stopped queue stopped\n") ==
+        0);
   /* a stopped queue starts again */
   CHECK(sc_queue_start(&g_queue) == 0);
   CHECK(sc_queue_stop(&g_queue) == 0);
@@ -1138,7 +1047,7 @@ static void test_delete_after_scan(void) {
   CHECK(sc_queue_step(&g_queue) == SC_STEP_HOLDING);
   expect_trace("open 1 crop 0\n" OFFSET_SCAN "close 1 crop 0 keep\n");
   expect_state(g_target_id, SC_TASK_DONE, "");
-  CHECK(strstr(g_ledger_text, "result=done\n") != NULL);
+  CHECK(strcmp(ledger_text(), "1 s1 share frame=3 done whole\n") == 0);
   /* the next task scans unaborted */
   task = make_offset_task("s1", "w02", SC_THEN_WAIT);
   add(&task);
@@ -1161,10 +1070,7 @@ static void test_delete_during_sweep(void) {
     "-500") "close 1 crop 1 drop\n"
             "discard 1\npark\n");
   expect_state(g_target_id, SC_TASK_STOPPED, "deleted");
-  CHECK(strcmp(g_ledger_text,
-               "task id=1 time=1793491200 strip=s1 kind=share name=w01 "
-               "x=10 y=2000 w=31980 h=192000 ppi=1729 bin=1 sweep=-500 "
-               "lines=0 ms=0 result=stopped reason=\"deleted\"\n") == 0);
+  CHECK(strcmp(ledger_text(), "1 s1 share frame=3 stopped deleted\n") == 0);
   finish_queue();
 }
 
@@ -1180,75 +1086,29 @@ static void test_end_job_waiting(void) {
   g_now_ms += 1000;
   sc_queue_end_job(&g_queue);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
-  expect_trace("discard 1\nresume s1:\n{\"name\":\"w01\"}\npark\n");
+  expect_trace("discard 1\npark\n");
   expect_state(id, SC_TASK_STOPPED, "job ended");
-  CHECK(strcmp(g_ledger_text,
-               "task id=1 time=1793491200 strip=s1 kind=share name=w01 "
-               "x=10 y=2000 w=31980 h=192000 ppi=1729 bin=1 sweep=-500 "
-               "lines=0 ms=1000 result=stopped reason=\"job ended\"\n"
-               "job strip=s1 done=0 of=1 result=interrupted\n") == 0);
+  CHECK(strcmp(ledger_text(), "1 s1 share frame=3 stopped job ended\n") == 0);
   CHECK(sc_queue_has_job(&g_queue) == false);
   finish_queue();
 }
 
-/* a store that fails: the tasks still end, the queue goes on, and the
- * snapshot says the ledger failed until a store works again */
-static void test_store_failing(void) {
+/* every run's ids start at 1: a queue made again (Sancho restarted)
+ * gives 1 again; its ledger's records name the new run */
+static void test_ids_per_run(void) {
   start_queue();
-  g_is_store_failing = true;
   sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
-  uint32_t first = add(&task);
-  task = make_offset_task("s1", "w02", SC_THEN_HOME);
-  uint32_t second = add(&task);
+  CHECK(add(&task) == 1);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_trace("open 1 crop 0\n" OFFSET_SCAN
-               "close 1 crop 0 keep\n"
-               "open 2 crop 0\n" OFFSET_SCAN
-               "close 2 crop 0 keep\n"
-               "park\n");
-  expect_state(first, SC_TASK_DONE, "");
-  expect_state(second, SC_TASK_DONE, "");
-  CHECK(g_failed_stores == 2);
-  CHECK(g_ledger_text[0] == 0);
-  /* the ledger itself still holds both lines */
-  static char text[SC_LEDGER_LINES * SC_LEDGER_LINE_MAX + 1];
-  sc_ledger_text(&g_ledger, text, sizeof text);
-  CHECK(strncmp(text, "task id=1 ", strlen("task id=1 ")) == 0);
-  CHECK(strstr(text, "\ntask id=2 ") != NULL);
-  static sc_task_status tasks[SC_QUEUE_SLOTS];
-  sc_queue_status status;
-  sc_queue_snapshot(&g_queue, tasks, &status);
-  CHECK(status.is_ledger_failed);
-  g_is_store_failing = false;
-  task = make_offset_task("s1", "w03", SC_THEN_HOME);
-  add(&task);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  sc_queue_snapshot(&g_queue, tasks, &status);
-  CHECK(status.is_ledger_failed == false);
-  CHECK(strstr(g_ledger_text, "\ntask id=3 ") != NULL);
   finish_queue();
-}
-
-/* after a restart the ids go on above the ledger's newest task */
-static void test_ids_after_ledger(void) {
-  g_ledger_seed =
-    "task id=41 time=1793491200 strip=s1 kind=preview name=preview "
-    "lines=4795 ms=95000 result=done\n";
   start_queue();
-  g_ledger_seed = NULL;
-  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
-  CHECK(add(&task) == 42);
-  /* the page's stats for the running task: held until its line */
-  g_during_scan = add_stats_now;
+  CHECK(strcmp(ledger_text(), "") == 0);
+  task = make_offset_task("s2", "w01", SC_THEN_WAIT);
+  snprintf(task.frames, sizeof task.frames, " 12, 13");
+  CHECK(add(&task) == 1);
+  g_next_outcome = SC_WINDOW_FAILED;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  CHECK(strcmp(g_ledger_text,
-               "task id=41 time=1793491200 strip=s1 kind=preview "
-               "name=preview lines=4795 ms=95000 result=done\n"
-               "task id=42 time=1793491200 strip=s1 kind=share name=w01 "
-               "x=1200 y=38500 w=24600 h=37000 ppi=3200 bin=1 "
-               "offset=-1180 lines=100 ms=0 result=done "
-               "stats=\"sharp=0.04\"\n") == 0);
+  CHECK(strcmp(ledger_text(), "1 s2 share frame=12 failed scan failed\n") == 0);
   finish_queue();
 }
 
@@ -1271,48 +1131,15 @@ static void test_thread(void) {
   }
   sc_queue_stop(&g_queue);
   /* the executor's checks, now that it has been joined: scan_window's
-   * three and store_ledger's one ran */
+   * three ran */
   if(g_thread_failure != NULL) {
     fprintf(stderr, "executor thread: FAIL: %s\n", g_thread_failure);
   }
   CHECK(g_thread_failure == NULL);
-  CHECK(g_thread_checks >= 4);
+  CHECK(g_thread_checks >= 3);
   CHECK(is_done);
   expect_trace("open 1 crop 0\n" OFFSET_SCAN "close 1 crop 0 keep\npark\n");
   g_use_real_clock = false;
-  finish_queue();
-}
-
-/* kind focus: the crops, the wait, an offset answer ends it done with no
- * window scan (block sweeps) */
-static void test_focus_kind(void) {
-  start_queue();
-  static const int64_t OFFSETS[] = {-500, 0, 500};
-  sc_task task = make_sweep_task("b07", OFFSETS, 3);
-  task.kind = SC_TASK_FOCUS;
-  uint32_t id = add(&task);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(id, SC_TASK_WAITING, "");
-  sc_focus answer;
-  memset(&answer, 0, sizeof answer);
-  answer.form = SC_FOCUS_OFFSET;
-  answer.offset = 120;
-  char reason[SC_REASON_MAX];
-  CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
-        SC_ANSWER_ACCEPTED);
-  g_trace[0] = 0;
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  /* no "open N crop 0": the window is never scanned */
-  CHECK(strstr(g_trace, "crop 0") == NULL);
-  expect_state(id, SC_TASK_DONE, "");
-  CHECK(strstr(g_ledger_text, "kind=focus") != NULL);
-  CHECK(strstr(g_ledger_text, "offset=120") != NULL);
-  /* an offset-only focus task is refused */
-  task = make_offset_task("s1", "b08", SC_THEN_WAIT);
-  task.kind = SC_TASK_FOCUS;
-  uint32_t other = SC_NO_TASK;
-  CHECK(sc_queue_add(&g_queue, &task, &other, reason) == SC_ADD_BAD);
-  CHECK(strcmp(reason, "focus: a sweep only") == 0);
   finish_queue();
 }
 
@@ -1331,21 +1158,17 @@ int main(void) {
   test_no_answer();
   test_unsafe_answer();
   test_end_job();
-  test_resume_full();
   test_add_after_end_job();
-  test_job_counts();
-  test_job_counts_past_slots();
+  test_ledger_tasks_that_ran();
   test_too_many_strips();
-  test_ids_after_ledger();
+  test_ids_per_run();
   test_park_fails_once();
   test_park_keeps_failing();
   test_delete_after_scan();
   test_delete_during_sweep();
   test_end_job_waiting();
-  test_store_failing();
   test_stop_waiting();
   test_stop_scanning();
   test_thread();
-  test_focus_kind();
   return TEST_DONE();
 }

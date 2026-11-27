@@ -8,17 +8,20 @@ microcode upload. Strip scanning (previews, focus, share and archive
 windows) is `ftwebd`'s (`sancho/server/`), which runs Sancho's task queue
 in its own process; `ft` has no job commands.
 
+The bench-only commands send their own commands and keep them out of
+Sancho, which carries only what a scan needs: `maint` (`cmd_maint.c`,
+whitelisted packets in `maint.c`), `live poke` (`live.c`), `grab`,
+`getwin` and `scanstop` (`cmd_scanner.c`), and `--probe` / `--stall`
+(`hooks.c`, run as Sancho's flood hook).
+
 ## Build
 
-    make             # Linux: ./ft (SG_IO, ftio/io_scsi_posix.c)
-    make test        # hardware-free tests (sg result mapping, ft_fake)
-    build.bat        # Windows: ft.exe, 32-bit (cl or i686-w64-mingw32-gcc)
-    ./build_mingw.sh # ft.exe from Linux, with build.bat's mingw line
+    make             # ./ft (SG_IO, ftio/io_scsi_posix.c)
+    make test        # hardware-free tests (sg result mapping, maintenance
+                     # packets, ft_fake)
 
-`make` builds libft first. Run `ft` without arguments for the full usage
-text. The Windows box has no make, so build.bat lists the sources by hand;
-`tests/test_libft.py` fails when its lists drift from the Makefile,
-`sancho/sources.mk` and the libft units ft links.
+`make` builds libft and libsancho first. Run `ft` without arguments for
+the full usage text.
 
 ## Commands
 
@@ -29,8 +32,8 @@ text. The Windows box has no make, so build.bat lists the sources by hand;
     live poke <hexoff> <hexbytes> [settle_ms]
     upload [file]
 
-Global options: `--progress`, `--probe`, `--stall`, `--microcode PATH`,
-`--device PATH` (the usage text says which commands use them).
+Global options: `--probe`, `--stall`, `--microcode PATH`, `--device
+PATH` (the usage text says which commands use them).
 `ft --version` prints the release and needs no scanner.
 
 Close FlexColor first: the scanner opens exclusively. After a power-up

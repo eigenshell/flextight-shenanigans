@@ -23,18 +23,6 @@
  * unknown. */
 size_t ft_build_icc_profile(ft_space space, uint8_t* buffer, size_t capacity);
 
-/* Build a linear (gamma 1) display profile for a scanner's own RGB
- * (sub-project 2b): colorants from xyz_to_rgb (XYZ D65 -> RGB, as ft_image
- * carries it; inverted, Bradford-adapted to D50), one identity TRC (curv
- * with no entries). The 16-bit linear negative TIFFs carry it, so viewers
- * do not take their linear values for sRGB. description is cut to 63
- * characters.
- * Returns the size, or 0 when capacity is too small or the matrix is
- * singular. */
-size_t ft_build_linear_icc_profile(const double xyz_to_rgb[9],
-                                   const char* description, uint8_t* buffer,
-                                   size_t capacity);
-
 /* The Bradford adaptation D65 (from its xy) -> ICC D50, 3x3 row-major. */
 void ft_get_bradford_matrix(double matrix[9]);
 

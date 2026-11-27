@@ -32,34 +32,35 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 #res{grid-template-columns:1fr 1fr}.res:nth-child(odd){border-right:3px dashed var(--ink)}.res:nth-child(even){border-right:0}.res:nth-child(-n+6){border-bottom:3px dashed var(--ink)}.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
-<nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#settings"><i>03</i>Setup</a></nav><div>
-<header><b>Flextight</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
+<nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib"><i>03</i>Library</a><a href="#settings"><i>04</i>Setup</a></nav><div>
+<header><b>Flextight</b><span id="crumb">scan</span><b id="wn" class="err"></b><a id="upn" href="#settings" hidden></a><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
 <main id="landing">
 <div class="grid"><section><h2><em>B</em>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
-<section id="output"><h2><em>C</em>Output</h2></section></div>
+<section id="output"><h2><em>C</em>Library</h2></section></div>
 <section><h2><em>D</em>Resolution</h2><div id="res"></div></section>
 <button id="scan" class="go" disabled>SCAN</button>
 <div id="st"></div><div id="cont" class="note"></div>
-<section><h2><em>E</em>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table></section>
+<section><h2><em>E</em>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table><p class="note"><a href="#lib">Every scan in the library</a></p></section>
 </main>
-<main id="settings" hidden><section><h2><em>S</em>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section></main>
+<main id="settings" hidden><section><h2><em>S</em>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section>
+<section id="upd" hidden></section></main>
+<main id="lib" hidden></main>
 <main id="rv"></main></div>
 <script src="stream.js" defer></script><script src="review.js" defer></script>
-<script src="output.js" defer></script>
+<script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script><script src="viewer.js" defer></script>
+<script src="update.js" defer></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
-const W=new Worker("ftweb.js"),WS=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
-W.onmessage=WS.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
-// two engines, each its own heap: WS the strip's (preview, stream and its
-// job), W the frames' (windows, prints, queue planning); print state and
-// the lens to both. eg: bumped when a call that changes what a print
+const W=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
+W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
+// the engine, one worker (ftweb.js: calls in order, a quick one ahead of
+// queued heavy ones). eg: bumped when a call that changes what a print
 // reads is sent and when it ends (review.js's print cache)
-const FO=/^(frame(Add|Split|Merge)|frames(Set|Redetect))$/,SL=/^(live|stream|strip|preview|job|plan$|frameBox|shareKeys)/,BL=/^(lens|planLoad|print(Load|New|Emulsion|Paper)|clicks|rotate|setName)$/,EG=/^(cut|measure|print(Load|New|Emulsion|Paper)|previewLoad|streamBegin|streamWindows|frameBox)$/;
-const wpost=(w,op,t,a)=>new Promise((y,n)=>{calls.set(++cid,[y,n]);w.postMessage({id:cid,op,a},t)});
-const ft=(op,...a)=>ft.t(op,[],...a);ft.on=(w,op,...a)=>wpost(w,op,[],a);
-ft.t=(op,t,...a)=>{const b=EG.test(op)||FO.test(op);if(b)eg++;const p=BL.test(op)?both(op,a):wpost(SL.test(op)||FO.test(op)?WS:W,op,t,a);return b?p.finally(()=>eg++):p};
+const EG=/^(print(Load|New|Emulsion|Paper)|streamBegin|streamWindows|frame(Box|Add|Split|Merge)|frames(Set|Redetect))$/;
+const ft=(op,...a)=>ft.t(op,[],...a);
+ft.t=(op,t,...a)=>{const b=EG.test(op);if(b)eg++;const p=new Promise((y,n)=>{calls.set(++cid,[y,n]);W.postMessage({id:cid,op,a},t)});return b?p.finally(()=>eg++):p};
 function st(m,err){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err)}
 // the session (spec: one controlling page): its token on every request
 // (kept per tab: a reload claims it again); held or busy: a viewer
@@ -73,7 +74,6 @@ const post=(p,o)=>api(p,{method:"POST",headers:{"Content-Type":"application/json
 async function redo(s,n){for(const x of(await api("/api/tasks")).tasks)if(x.strip===s&&x.name===n&&/^(done|failed|stopped)$/.test(x.state))await api("/api/tasks/"+x.id,{method:"DELETE"})}
 async function claim(force){const r=await fetch("/api/session"+(force?"?force=1":""),{method:"POST",headers:H()}),j=await r.json().catch(()=>({}));
  if(r.ok){tok=j.token;epoch=j.epoch}else tok="";ss("tok",tok);if(typeof outSession==="function")outSession();$("vw").hidden=ctl();return r.ok||j.error}
-const form=o=>({method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(o)});
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
 let cur="",ems=[],res=[],choice={};
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
@@ -96,26 +96,28 @@ async function landing(){
    b.onclick=()=>pickRes(r.ppi);$("res").append(b)}
   pickRes(+ls("ppi")||1730);if(ls("em"))$("em").value=ls("em");if(ls("holder"))$("holder").value=ls("holder")}catch(e){st("engine: "+e.message,1)}
  try{await mapBoot();if(fm.warn)st(fm.warn,1)}catch(e){st("focus map: "+e.message,1)}
- try{const sc=await api("/api/scans"),tb=$("recent");tb.innerHTML="";
-  if(!sc.length)tb.innerHTML='<tr><td colspan="3" class="note">coming soon</td></tr>'}catch(e){}
- // the strip scanning now, else this browser's last
+ // the library's scans (review.js); the scan scanning now, else this
+ // browser's last if the library has it, else its newest
+ let ids=[];try{ids=await recentShow()}catch(e){st("library: "+e.message,1)}
  let r="";try{r=((await api("/api/tasks")).tasks.find(x=>x.state==="running")||{}).strip}catch(e){}
- const last=r||ls("last");$("cont").innerHTML=last?(r?"scanning":"continue")+' <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
+ const last=r||(ids.includes(ls("last"))?ls("last"):ids[0]);$("cont").innerHTML=last?(r?"scanning":"continue")+' <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
 $("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);
-// SCAN: a new strip with the choices, its preview, the review screen
+// SCAN: a new scan in the library (scans/<id>/ and its scan.json, the
+// choices), its preview, the review screen. Sancho gets the id as its
+// tasks' strip, a label: it stores nothing
 $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Error("another device controls the scanner (Take over)");
  const t=(await api("/api/tasks")).tasks.find(x=>/running|waiting/.test(x.state));if(t)throw new Error("the scanner is busy: "+t.kind+" "+t.strip);
- const l=await api("/api/strips");let c=0;while(l.some(x=>x.name===today()+"_"+String.fromCharCode(97+c)))c++;
- const name=today()+"_"+String.fromCharCode(97+c%26);
- await api("/api/strips",form({name,ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value,jpeg:$("oq-jpeg").checked?1:0}));
+ const name=await scanName(today()),j=$("oq-jpeg").checked;
+ await scanWrite(name,await scanNew(choice.ppi,$("holder").value,$("em").value,j),true);
  cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
  catch(e){st(e.message,1)}finally{outGate()}};
-// screens by the hash: "" landing, #settings, #s=<strip> its review
-async function route(){await PR;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
- $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||"scan";
+// screens by the hash: "" landing, #settings, #lib the library (viewer.js), #s=<scan> its review
+// (microcode.js: its step, while up, is the only screen)
+async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
+ $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
  // the rail (Review: the last strip)
- const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h?2:0)&&"page"));
- if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(!h){cur="";await landing()}}
+ const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
+ if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(h==="lib"){try{await boot()}catch(e){st("engine: "+e.message,1)}await libView()}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
-(async()=>{await PR;await claim(0);watchQ();route()})();
+(async()=>{await PR;await claim(0);watchQ();await mcGate();route()})();
 </script></body></html>

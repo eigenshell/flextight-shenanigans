@@ -1,16 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run Sancho's C tests (sancho/test: the window on the fake scanner,
 the queue, the ledger, the session) from pytest."""
-import shutil
 import subprocess
-from pathlib import Path
 
-import pytest
+from tests.conftest import ROOT, needs_cc
 
-SANCHO = Path(__file__).resolve().parent.parent / "sancho"
-needs_cc = pytest.mark.skipif(
-    shutil.which("make") is None or shutil.which("cc") is None,
-    reason="needs make and a C compiler")
+SANCHO = ROOT / "sancho"
 
 
 @needs_cc

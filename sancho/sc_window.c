@@ -53,8 +53,6 @@
 #define DUMP_TEXT_MAX 512
 /* the standard preview's optical scale (525 ppi x bin 12) */
 #define PREVIEW_SCALE_PPI 6300
-/* lines between two progress reports (ft's --progress cadence) */
-#define PROGRESS_EVERY_LINES 50
 /* the lamp byte's top level; 0 there means "keep the level", so a
  * larger value must never be cut to a byte */
 #define LAMP_MAX 255
@@ -327,57 +325,6 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   return 0;
 }
 
-/* sc_scan_descriptor's report wrappers: the caller's own report, plus
- * the context's progress every PROGRESS_EVERY_LINES kept lines, tagged
- * by flood (FT_PROGRESS_CALIBRATION or FT_PROGRESS_LINES). */
-typedef struct progress_report {
-  /* the task's context (progress, progress_context) */
-  const sc_task_context* context;
-  /* the caller's reports, called after; NULL: none */
-  sc_flood_report* report;
-  sc_flood_report* calibration_report;
-  /* handed to both */
-  void* report_context;
-} progress_report;
-
-static void tell_progress(const progress_report* wrapper, ft_progress_type type,
-                          int64_t kept, int64_t total, bool failed,
-                          bool is_full_line) {
-  const sc_task_context* task = wrapper->context;
-  if(task->progress != NULL &&
-     failed == false &&
-     is_full_line &&
-     (kept % PROGRESS_EVERY_LINES == 0 || kept == total)) {
-    ft_progress event;
-    memset(&event, 0, sizeof event);
-    event.type = type;
-    event.step = kept;
-    event.total = total;
-    task->progress(task->progress_context, &event);
-  }
-}
-
-static void report_progress(void* context, int64_t kept, int64_t total,
-                            bool failed, bool is_full_line) {
-  const progress_report* wrapper = context;
-  tell_progress(wrapper, FT_PROGRESS_LINES, kept, total, failed, is_full_line);
-  if(wrapper->report != NULL) {
-    wrapper->report(wrapper->report_context, kept, total, failed, is_full_line);
-  }
-}
-
-static void report_calibration_progress(void* context, int64_t kept,
-                                        int64_t total, bool failed,
-                                        bool is_full_line) {
-  const progress_report* wrapper = context;
-  tell_progress(wrapper, FT_PROGRESS_CALIBRATION, kept, total, failed,
-                is_full_line);
-  if(wrapper->calibration_report != NULL) {
-    wrapper->calibration_report(wrapper->report_context, kept, total, failed,
-                                is_full_line);
-  }
-}
-
 /* The context's lamp fits the lamp byte (< 0: keep the descriptor's);
  * otherwise says why. */
 static bool is_lamp_ok(const sc_task_context* context) {
@@ -401,20 +348,11 @@ int32_t sc_scan_descriptor(const sc_scan_request* request,
   sc_scan_request run = *request;
   run.lamp = context->lamp;
   run.first_hold_ms = context->first_hold_ms;
-  run.image_hooks_on = context->image_hooks_on;
   run.is_calibration_reused = context->is_calibration_reused;
   run.abort = context->abort;
-
-  progress_report wrapper;
-  wrapper.context = context;
-  wrapper.report = context->sinks->report;
-  wrapper.calibration_report = context->sinks->calibration_report;
-  wrapper.report_context = context->sinks->report_context;
-  sc_scan_sinks sinks = *context->sinks;
-  sinks.report = report_progress;
-  sinks.calibration_report = report_calibration_progress;
-  sinks.report_context = &wrapper;
-  return sc_run_scan(&run, &sinks, result, context->message);
+  run.progress = context->progress;
+  run.progress_context = context->progress_context;
+  return sc_run_scan(&run, context->sinks, result, context->message);
 }
 
 /* "<name> descriptor:" and the bytes, 28 per row, as ft printed it. */

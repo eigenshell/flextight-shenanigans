@@ -1,27 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "ft_develop.h"
-#include "ft_dng.h"
 #include "ft_geom.h"
-#include "ft_out.h"
 #include "test/ftest.h"
-
-static unsigned rd16(const unsigned char* p) { return p[0] | p[1] << 8; }
-static unsigned long rd32(const unsigned char* p) {
-  return rd16(p) | (unsigned long)rd16(p + 2) << 16;
-}
-
-/* the IFD entry for tag, or NULL */
-static const unsigned char* find_tag(const unsigned char* f, unsigned tag) {
-  const unsigned char* ifd = f + rd32(f + 4);
-  unsigned n = rd16(ifd), i;
-  for(i = 0; i < n; i++)
-    if(rd16(ifd + 2 + 12 * i) == tag) return ifd + 2 + 12 * i;
-  return NULL;
-}
 
 int main(void) {
   ft_err e;
@@ -80,6 +63,8 @@ int main(void) {
     ft_develop_options o;
     ft_defects d;
     ft_image im;
+    uint32_t aligned;
+    float* t;
     int l, i, c;
     for(l = 0; l < CL; l++)
       for(i = 0; i < P * 3; i++)
@@ -96,53 +81,14 @@ int main(void) {
     d.ccd_pixel[0] = 224;
     d.channels[0] = 7;
     o.defects = &d;
+    t = ft_develop_transmittance(raw, L, P, cal, CL, NULL, 0, &o, &aligned, &e);
+    CHECK(t != NULL && aligned == L - 2 * K);
     ft_init_image(&im);
-    CHECK(ft_develop(raw, L, P, cal, CL, NULL, 0, &o, &im, &e) == 0);
+    CHECK(ft_crop_and_orient(t, aligned, P, &o, &im, &e) == 0);
+    free(t);
     CHECK(im.width == L - 2 * K && im.height == P);
     CHECK_NEAR(im.pixels[(3 * im.width + 5) * 3 + 1], 0.25, 1e-6);
     CHECK_NEAR(im.pixels[(0 * im.width + 0) * 3 + 2], 0.25, 1e-6);
-
-    /* PNG and DNG through the writer table */
-    CHECK(ft_find_writer("dng") != NULL);
-    CHECK(ft_find_writer("png") != NULL);
-    CHECK(ft_find_writer("tiff") == NULL);
-    CHECK(ft_find_writer("png")->write("test_develop.png", &im, &e) == 0);
-    im.ppi = 2000;
-    CHECK(ft_find_writer("dng")->write("test_develop.dng", &im, &e) == 0);
-    {
-      FILE* f = fopen("test_develop.dng", "rb");
-      unsigned char* b = malloc(1 << 16);
-      const unsigned char* t;
-      size_t n;
-      unsigned prev = 0, k, ntags;
-      CHECK(f && b);
-      n = fread(b, 1, 1 << 16, f);
-      fclose(f);
-      CHECK(n > 8 && memcmp(b, "II*\0", 4) == 0);
-      ntags = rd16(b + rd32(b + 4));
-      for(k = 0; k < ntags; k++) { /* ascending tags */
-        unsigned tag = rd16(b + rd32(b + 4) + 2 + 12 * k);
-        CHECK(tag > prev);
-        prev = tag;
-      }
-      CHECK((t = find_tag(b, 262)) && rd16(t + 8) == 34892);
-      CHECK((t = find_tag(b, 256)) && rd32(t + 8) == (unsigned long)im.width);
-      CHECK((t = find_tag(b, 257)) && rd32(t + 8) == (unsigned long)im.height);
-      CHECK((t = find_tag(b, 50706)) && t[8] == 1 && t[9] == 4);
-      CHECK((t = find_tag(b, 50721)) && rd32(t + 4) == 9);
-      /* ColorMatrix1[1] = -1.5371385, signed */
-      CHECK((long)(int)rd32(b + rd32(t + 8) + 8) == -15371385L);
-      CHECK((t = find_tag(b, 282)) && rd32(b + rd32(t + 8)) == 2000000UL);
-      CHECK((t = find_tag(b, 273)) != NULL);
-      {
-        const unsigned char* px = b + rd32(t + 8); /* one strip */
-        CHECK(rd16(px) == 16384);                  /* 0.25 * 65535 + 0.5 */
-        CHECK(rd16(px + 6 * (3 * im.width + 5) + 2) == 16384);
-      }
-      free(b);
-    }
-    remove("test_develop.png");
-    remove("test_develop.dng");
     ft_free_image(&im);
   }
   return TEST_DONE();

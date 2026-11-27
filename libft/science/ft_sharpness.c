@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Moved here unchanged from ft/main.c (green_sharpness, textured_band),
- * apart from the names; ft_measure_sharpness unchanged from
- * core/ft_focus.c. */
+/* Moved here unchanged from ft/main.c (green_sharpness), apart from the
+ * name; ft_measure_sharpness unchanged from core/ft_focus.c. */
 #include "ft_sharpness.h"
 
 #include <math.h>
@@ -9,8 +8,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-
-#include "ft_geom.h"
 
 /* sharpness of the green channel of a lines x px RGB image; NaN when out
  * of memory (ft_find_peak refuses non-finite values) */

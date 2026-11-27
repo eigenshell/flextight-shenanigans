@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The classic modules: today's render core (ft_render, ft_render_auto) as
- * print modules. An all-classic chain gives exactly ftdev export's recipe
- * without overrides. */
+/* The classic modules: the render core (ft_render, ft_render_auto) as
+ * print modules. An all-classic chain gives exactly ft_estimate_recipe's
+ * recipe. */
 #include <stddef.h>
 #include <string.h>
 

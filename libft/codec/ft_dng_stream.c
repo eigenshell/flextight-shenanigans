@@ -5,7 +5,7 @@
 
 #include "ft_endian.h"
 
-/* aim for strips of about this many bytes (ft_dng_io's STRIP_BYTES) */
+/* aim for strips of about this many bytes */
 #define STRIP_BYTES 262144
 /* classic TIFF offsets are 32 bits: stay under 4 GB */
 #define MAX_FILE_BYTES 4000000000ull
@@ -20,7 +20,7 @@ enum {
   TIFF_RATIONAL = 5,
   TIFF_SRATIONAL = 10
 };
-/* ft_image's SRGB_FROM_XYZ x 10^7 (ft_tiff_ifd's ColorMatrix1 denominator) */
+/* ColorMatrix1: ft_image's SRGB_FROM_XYZ x 10^7 */
 static const int32_t COLOR_MATRIX[9] = {32404542, -15371385, -4985314,
                                         -9692660, 18760108,  415560,
                                         556434,   -2040259,  10572252};
@@ -201,10 +201,6 @@ int32_t ft_dng_stream_init(ft_dng_stream* dng, const ft_dng_stream_info* info,
 
 uint32_t ft_dng_stream_header_length(const ft_dng_stream* dng) {
   return dng->data_at;
-}
-
-uint64_t ft_dng_stream_total_length(const ft_dng_stream* dng) {
-  return (uint64_t)dng->data_at + (uint64_t)dng->row_bytes * dng->height;
 }
 
 /* the 4-byte value at array index of the offsets (is_count false) or

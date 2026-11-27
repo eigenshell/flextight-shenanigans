@@ -2,6 +2,91 @@
 
 ## Unreleased
 
+### The page keeps a library folder
+
+- Card C is now "Library": the page writes into one folder it remembers
+  (Chromium's File System Access), made a library by an explicit "Create
+  library here" (`library.json` + `scans/`). A newer or broken
+  `library.json` is said and left as it is; SCAN waits for an open
+  library the page may write. The old output folder is picked anew.
+- `quixote/www/library.js` reads scans as found (`scans/<id>/scan.json`
+  v1, raw/out files, unknown files listed), names new scans
+  `YYYY-MM-DD_NNN` and writes `scan.json` whole, never over a broken or
+  newer one.
+- Scans write into the library: SCAN makes `scans/<id>/` and its
+  `scan.json`; the review holds the scan in memory and writes it whole
+  after each change (decisions, settings, clicks, turns, names, the job,
+  the detected frames, focus, holder) instead of Sancho's strip files.
+  Each frame lands as `raw/NN.dng` (its size and SHA-256 in `scan.json`)
+  and, with the JPEG box, `out/NN.jpg` plus a 512 px thumb in
+  `out/thumbs/`, no `.jpg.txt` (the print's text is the JPEG's comment).
+  The preview's end writes the strip's proxy `raw/strip.dng`, the one
+  source of its balance; a recovered scan keeps it. A rescan writes
+  `NN_2.*` and removes the older files once `scan.json` names the new
+  ones. Undo lives in the tab only. Recent scans come from the library.
+  Sancho still gets the scan's id as its strip (tasks, the barcode's
+  `strip.scan`) until it stores nothing.
+- The library's viewer (`#lib`, `quixote/www/viewer.js`, the rail's
+  "Library"): every scan newest first, each frame's thumb and state
+  (rendered, not rendered, out of date, raw missing, raw changed, not
+  scanned), unknown files listed, a newer `scan.json` read only. It reads
+  `scan.json` and the thumbs only, never a raw, to browse. Render (one
+  frame at a time, a click) checks the raw's SHA-256 against `scan.json`
+  first (another one: refused, `out/` untouched), then renders the raw in
+  bands of 64 rows into `out/NN.jpg` and its thumb and records the recipe
+  in `scan.json`; "Update look" renders a frame made by an older libft
+  with today's.
+- Engine: `ftw_render_begin/_rows/_end/_abort` (a frame's JPEG and thumb
+  again from its DNG, the quick JPEG's row print, on the recipe set with
+  the print setters, `ftw_job_load` and `ftw_proxy_load`),
+  `ftw_sha256_begin/_update/_end`; libft's `ft_parse_dng_header` (a DNG's
+  layout without its pixels); ftdev `--render` and `--sha256`.
+- Sancho stores no user data: the strip store (`--strips`,
+  `/api/strips`, `strip.*`, `/api/scans`) and `ledger.txt` are gone; a
+  task's strip is the page's scan id, a label. The ledger is the last 4
+  ended tasks, 16 bytes each in RAM (`GET /api/ledger` as JSON); task
+  ids start at 1 each run, so the page keys spools and written frames by
+  (boot, id). A preview's END record carries the holder's barcode
+  (`holder_code=`); the page decides the holder (libft
+  `ft_decide_holder`). Request bodies are capped at 16 KiB (the
+  microcode's 64 KiB). Sancho's static RAM drops by ~290 KB.
+
+### Smaller codebase (94k -> 71k lines)
+
+- No Windows build any more: ftio's Windows SCSI/host files, the
+  build.bat/mingw scripts, every `_WIN32` branch and CI's windows job.
+- The detailed (multi-pass) scan pipeline is gone: nothing has made its
+  `_passNN.raw` input since ft's job commands went. With it the detail
+  planner, the tiled TIFF writer, libft/host (ring, worker), and the job
+  keys `detail`, `detail_fmt`, `detail_bw`, `keep_raw`, `ring_mb`, `pass`.
+- The lut3d print module, `tools/cube2c.py`, `tools/despeckle.py`
+  (despeckle lives in libft now) and the ZIP writer are gone.
+- ftwebd: strip.resume, the `focus` task kind, POST /api/focusmap/save and
+  HTTP Range requests are gone; the event ring keeps raw text (~1.4 MB
+  instead of ~8 MB). ft's lab commands (maint, live poke, probes, grab,
+  scanstop) live in ft/ now, not in libsancho or libft.
+- The page runs one engine worker instead of two kept in step; the
+  engine lost its unused per-window path (cut, measure, jpeg, display,
+  zip), the in-scan band watch and the `name` call.
+- Tests: Python test helpers in one conftest; Pillow instead of OpenCV.
+
+### ftdev is the engine on files
+
+- `ftdev` is now the page's engine on files (`quixote/engine/ftdev.c`,
+  was `ftweb_cli`; `ftdev.wasm` under WASI): the streamed preview, the
+  share JPEGs and archive DNGs the page makes, the Dmax measurement and
+  the planner's calls. The old develop CLI (`ftdev/`: develop, `cut`,
+  `export`, `stock learn`, `print`, `emulsions`, `plan`, `dmax`) is gone.
+- Gone from libft with it: looks and edits, curve presets, the whole-strip
+  frame detector (the streaming one stays), the file writers (PNG, the
+  writer table, the whole-image DNG and its TIFF IFD, the job file through
+  a stream), the whole-image and optimised-Huffman JPEG encoder (the
+  stream with the standard tables stays), and the share cut and print
+  steps only ftdev ran.
+- The share JPEG no longer rounds its samples to 16 bits first (they
+  matched ftdev's DNG): its pixels may differ by a step here and there.
+- `tools/ftraw.py` and the Python tests of the old CLI are gone.
+
 ### Measured Dmax
 
 - Dmax is measured from the calibration lines every scan reads first:
@@ -16,8 +101,9 @@
   lens's light ratio, capped at the ADC's top) with when and where it
   was measured. It now also uses the scanner's own lens (focus.txt),
   not the built-in curve.
-- `ftdev dmax <scan.raw>... [-o dmax.txt]` measures archived scans and
-  can seed a scanner's dmax.txt.
+- `ftdev --dmax-measure <scan.raw> <taken> [dmax.txt]` measures an
+  archived scan and can seed a scanner's dmax.txt (one scan a call, each
+  call's output the next one's dmax.txt).
 - The share planner ranks bins by relative light (the same order); the
   job's bin-options comment no longer prints a modelled Dmax.
 

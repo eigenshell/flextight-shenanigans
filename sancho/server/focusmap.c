@@ -51,7 +51,7 @@ int32_t focusmap_init(sc_focusmap* focusmap, const char* path) {
     printf("%s: none; an empty focus map\n", path);
     return 0;
   }
-  FILE* file = http_fopen_read(path);
+  FILE* file = fopen(path, "rb");
   if(file == NULL) return refuse(strerror(errno));
   /* one byte past the largest map: a longer file is seen */
   char* text = malloc(FT_FOCUSMAP_TEXT_MAX + 1);
@@ -130,21 +130,13 @@ static void send_status(sc_focusmap* focusmap, http_conn* s) {
 }
 
 void focusmap_route(sc_focusmap* focusmap, http_conn* s, const http_req* r,
-                    int n, char** seg, int get, int put, int post) {
+                    int n, char** seg, int get, int put) {
   if(n == 2 && get) {
     send_text(focusmap, s);
     return;
   }
   if(n == 2 && put) {
     merge(focusmap, s, r);
-    return;
-  }
-  if(n == 3 && strcmp(seg[2], "save") == 0 && post) {
-    if(sc_focusmap_flush(focusmap) != 0) {
-      http_error(s, 500, "cannot write focusmap.txt");
-      return;
-    }
-    http_json(s, 200, "{\"ok\":true}");
     return;
   }
   if(n == 3 && strcmp(seg[2], "status") == 0 && get) {

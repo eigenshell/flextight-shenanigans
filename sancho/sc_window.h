@@ -2,7 +2,6 @@
 #ifndef SC_WINDOW_H
 #define SC_WINDOW_H
 
-#include <stdbool.h>
 #include <stdint.h>
 
 #include "ft_focus.h"
@@ -37,13 +36,8 @@ typedef enum {
   SC_WINDOW_REFUSED = 2
 } sc_window_outcome;
 
-/* Told about a scan's progress (FT_PROGRESS_CALIBRATION and
- * FT_PROGRESS_LINES only, here); the caller formats it
- * (ft_format_progress) if it wants a line. */
-typedef void sc_progress_function(void* context, const ft_progress* event);
-
 /* What every scan of one task shares: what ft kept in globals before
- * (g_abort, g_lamp, g_first_hold, g_lens, the sinks, cli_pg_lines). */
+ * (g_abort, g_lamp, g_first_hold, g_lens, the sinks). */
 typedef struct sc_task_context {
   /* set (another thread, or ft's Ctrl+C): a running scan stops reading
    * and fails, and no new scan starts; NULL: never */
@@ -53,8 +47,6 @@ typedef struct sc_task_context {
   int32_t lamp;
   /* the least hold of this process's first scan (a cold lamp) */
   uint32_t first_hold_ms;
-  /* the --probe / --stall hooks apply to the image flood */
-  bool image_hooks_on;
   /* the scan reuses an earlier scan's calibration (sc_scan_request's
    * is_calibration_reused: a focus search's crops after its first) */
   bool is_calibration_reused;
@@ -62,12 +54,10 @@ typedef struct sc_task_context {
    * standard preview's (the caller reads focus.txt; Sancho only
    * evaluates it) */
   const ft_lens* lens;
-  /* where the data goes (sc_run.h); report, report_context and probe
-   * may be empty */
+  /* where the data goes (sc_run.h); scan_begin and hook may be
+   * empty */
   const sc_scan_sinks* sinks;
-  /* told every 50 kept lines and at each flood's last:
-   * FT_PROGRESS_CALIBRATION in the calibration floods (200, then 50
-   * lines), FT_PROGRESS_LINES in the image flood; NULL: none */
+  /* the scans' progress (sc_scan_request.progress); NULL: none */
   sc_progress_function* progress;
   /* handed to progress */
   void* progress_context;

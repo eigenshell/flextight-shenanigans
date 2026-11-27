@@ -87,30 +87,12 @@ int main(void) {
   CHECK(ft_set_print_clicks(&pf, 1, (ft_cmyd){0, 0, 0, 1}, &e) == -1);
   CHECK(strcmp(e.message, "emulsion: 'nope' is not an emulsion") == 0);
 
-  /* [frame N] not in the job: a warning, never an error */
-  {
-    static const int JOB[3] = {1, 2, 3};
-    CHECK(parse("emulsion = generic-neg\n[frame 3]\ncmyd = 1 0 0 0\n"
-                "[frame 7]\ncmyd = 0 0 0 1\n[frame 9]\ncmyd = 0 0 0 1\n",
-                &e) == 0);
-    CHECK(ft_count_unknown_print_frames(&pf, JOB, 3, &e) == 2);
-    CHECK(strcmp(e.message,
-                 "[frame 7] and 1 more are not in the job: "
-                 "ignored") == 0);
-    CHECK(ft_set_print_clicks(&pf, 9, (ft_cmyd){0, 0, 0, 0}, &e) == 0);
-    CHECK(ft_count_unknown_print_frames(&pf, JOB, 3, &e) == 1);
-    CHECK(strcmp(e.message, "[frame 7] is not in the job: ignored") == 0);
-    CHECK(ft_count_unknown_print_frames(&pf, JOB, 2, &e) == 2);
-    /* the section survives a round trip */
-    n = ft_format_print_file(&pf, buf, sizeof buf);
-    CHECK(strstr(buf, "[frame 7]\ncmyd = 0 0 0 1\n") != NULL);
-    strcpy(e.message, "untouched");
-    CHECK(ft_count_unknown_print_frames(&pf, JOB, 0, &e) == 2);
-    CHECK(parse("emulsion = generic-neg\n", &e) == 0);
-    strcpy(e.message, "untouched");
-    CHECK(ft_count_unknown_print_frames(&pf, JOB, 3, &e) == 0);
-    CHECK(strcmp(e.message, "untouched") == 0);
-  }
+  /* any [frame N] is kept and written back */
+  CHECK(parse("emulsion = generic-neg\n[frame 3]\ncmyd = 1 0 0 0\n"
+              "[frame 7]\ncmyd = 0 0 0 1\n",
+              &e) == 0);
+  n = ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(n < sizeof buf && strstr(buf, "[frame 7]\ncmyd = 0 0 0 1\n") != NULL);
 
   /* rotate: its own line, no cmyd = 0 0 0 0 beside it; a section
    * stays while it says anything */
@@ -169,8 +151,7 @@ int main(void) {
         "line 4: rotate: set twice");
   fails("[frame 1]\ncmyd = 0 0 0 1\n", "emulsion: missing (emulsion = <id>)");
   fails("emulsion = portra400\n",
-        "line 1: emulsion: 'portra400' is not an emulsion (ftdev emulsions "
-        "lists them)");
+        "line 1: emulsion: 'portra400' is not an emulsion");
   fails("emulsion = generic-neg\nemulsion = generic-neg\n",
         "line 2: emulsion: set twice");
   fails("emulsion = generic-neg\nexposure = 1\n",
@@ -228,8 +209,6 @@ int main(void) {
       "\n[frame 4]\nname = dog\ncmyd = 1 0 0 0\nrotate = 90\n";
     ft_err e;
     CHECK(parse(NAMED, &e) == 0);
-    CHECK(strcmp(ft_get_print_name(&pf, 2), "beach_01") == 0);
-    CHECK(strcmp(ft_get_print_name(&pf, 3), "") == 0);
     CHECK(ft_format_print_file(&pf, buf, sizeof buf) == strlen(NAMED));
     CHECK(strcmp(buf, NAMED) == 0);
     CHECK(ft_set_print_name(&pf, 2, "", &e) == 0);
@@ -268,7 +247,7 @@ int main(void) {
     "paper = kodak-royal\n",
     "line 3: paper: set twice");
   fails("emulsion = kodak-gold-200\npaper = matte\n",
-        "line 2: paper: 'matte' is not a paper (ftdev emulsions lists them)");
+        "line 2: paper: 'matte' is not a paper");
   fails("emulsion = kodak-gold-200\npaper = ilfochrome\n",
         "line 2: paper: Ilfochrome Classic prints slides; kodak-gold-200 is "
         "colour negative");

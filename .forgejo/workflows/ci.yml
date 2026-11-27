@@ -1,7 +1,7 @@
 # Forgejo Actions. Every push: format (fixed and committed back on branches
-# other than main), build, the Windows build and the hygiene guard. Every
-# pull request: format, hygiene, the full test suite and the sanitizers.
-# Branch protection on main makes "format", "hygiene", "test" and
+# other than main), build and the hygiene guard. Every pull request:
+# format, hygiene and the C suites under the sanitizers (no pytest job,
+# see below). Branch protection on main makes "format", "hygiene" and
 # "sanitize" required to merge.
 #
 # Runs on a runner labelled "docker" (.forgejo/runner); every job in a
@@ -95,7 +95,7 @@ jobs:
           # the root Makefile: each directory's default target, in order
           make 2>&1 | tee -a build.log
           make -C quixote/engine wasm WASI_SDK="$WASI_SDK" 2>&1 | tee -a build.log
-          # every libft suite built (not run: that is the test job), and
+          # every libft suite built (not run: that is the sanitize job), and
           # the layering check (sancho's check-core runs in its make above)
           make -C libft tests layering 2>&1 | tee -a build.log
           if grep -n "warning:" build.log; then
@@ -103,44 +103,11 @@ jobs:
             exit 1
           fi
 
-  # ft.exe as the scanner PC builds it: build.bat's own mingw line,
-  # 32-bit, cross-compiled (no Windows runner)
-  windows:
-    if: github.event_name != 'pull_request'
-    runs-on: docker
-    container:
-      image: node:26-trixie
-    steps:
-      - uses: https://github.com/actions/checkout@v7
-      - uses: ./.forgejo/actions/c-deps
-        with:
-          extra: gcc-mingw-w64-i686
-      - name: Build ft.exe
-        run: |
-          set -o pipefail
-          ft/build_mingw.sh 2>&1 | tee build.log
-          test -f ft/ft.exe
-          if grep -n "warning:" build.log; then
-            echo "::error::the Windows build printed warnings"
-            exit 1
-          fi
-      - name: Compile Sancho's queue for Windows
-        run: |
-          set -o pipefail
-          for f in sc_thread sc_queue sc_ledger sc_session; do
-            i686-w64-mingw32-gcc -std=c99 -O2 -Wall -Wextra -Wpedantic \
-              -Iftio -Ilibft/core -Isancho -c sancho/$f.c -o /tmp/$f.o
-          done 2>&1 | tee mingw.log
-          if grep -n "warning:" mingw.log; then
-            echo "::error::Sancho's Windows compile printed warnings"
-            exit 1
-          fi
-
   # No pytest job: the full suite (Chromium page tests, a fake scanner)
   # starved the Forgejo container the runner shares. Run it locally:
   # uv run --extra test --with pytest pytest -n 4
 
-  # the C suites again under AddressSanitizer and UndefinedBehaviorSanitizer;
+  # the C suites under AddressSanitizer and UndefinedBehaviorSanitizer;
   # libft's check skips purity, which would see the sanitizer runtime;
   # fortify is Debian's default too, spelled out so a local run catches it
   sanitize:

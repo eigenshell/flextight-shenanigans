@@ -10,7 +10,6 @@
 #include "ft_endian.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
-#include "sc_live.h"
 #include "sc_motion.h"
 #include "sc_safety.h"
 #include "sc_scan.h"
@@ -133,6 +132,10 @@ typedef char END_3F_is_84[sizeof END_3F == 84 ? 1 : -1];
 #define LEAD_LINES_UNBINNED 12
 /* how often a scan with no calibration asks whether it scans yet */
 #define SEEK_POLL_MS 100
+/* INQUIRY byte 0x35 is the microcode's scan state (hardware test H1,
+ * 2026-10-27); 36 scans (walkthrough S36) */
+#define INQUIRY_SCAN_STATE_OFFSET 0x35
+#define SCAN_STATE_SCANNING 36
 /* 6 bytes per pixel: 16-bit R, G, B */
 #define BYTES_PER_PIXEL 6
 
@@ -228,21 +231,49 @@ static void send_end(const char* name, const uint8_t* end,
   send_end_once(end, message);
 }
 
-/* One flood (sc_read_flood) of total lines into sink, told to report
- * (NULL: none). Returns the clean in-order prefix it kept. */
+/* One flood's progress: the request's function, told as type. */
+typedef struct flood_progress {
+  const sc_scan_request* request;
+  ft_progress_type type;
+} flood_progress;
+
+/* The flood's reads as the request's progress: every
+ * SC_RUN_PROGRESS_LINES kept lines and at the flood's last. */
+static void report_progress(void* context, int64_t kept, int64_t total,
+                            bool failed, bool is_full_line) {
+  const flood_progress* progress = context;
+  const sc_scan_request* request = progress->request;
+  if(failed ||
+     is_full_line == false ||
+     (kept % SC_RUN_PROGRESS_LINES != 0 && kept != total)) {
+    return;
+  }
+  ft_progress event;
+  memset(&event, 0, sizeof event);
+  event.type = progress->type;
+  event.step = kept;
+  event.total = total;
+  request->progress(request->progress_context, &event);
+}
+
+/* One flood (sc_read_flood) of total lines into sink, its progress told
+ * as type, hook inside it (NULL: none). Returns the clean in-order prefix
+ * it kept. */
 static int64_t read_lines(int64_t total, uint16_t block_length,
-                          sc_line_sink* sink, sc_flood_report* report,
-                          bool hooks_on, const sc_scan_request* request,
+                          sc_line_sink* sink, ft_progress_type type,
+                          sc_flood_hook* hook, const sc_scan_request* request,
                           const sc_scan_sinks* sinks,
                           sc_message_function* message) {
+  flood_progress progress;
+  progress.request = request;
+  progress.type = type;
   sc_flood flood;
   memset(&flood, 0, sizeof flood);
   flood.sink = sink;
   flood.sink_context = sinks->context;
-  flood.report = report;
-  flood.report_context = sinks->report_context;
-  flood.probe = sinks->probe;
-  flood.hooks_on = hooks_on;
+  flood.report = request->progress != NULL ? report_progress : NULL;
+  flood.report_context = &progress;
+  flood.hook = hook;
   flood.abort = request->abort;
   flood.message = message;
   return sc_read_flood(total, block_length, &flood);
@@ -261,24 +292,33 @@ int64_t sc_run_lead_lines(uint8_t bin) {
   return 2 * (LEAD_LINES_UNBINNED / bin);
 }
 
+/* The scanner's scan state (INQUIRY byte 0x35); -1 when INQUIRY failed
+ * or its answer did not reach that byte. */
+static int32_t read_scan_state(void) {
+  uint8_t response[SC_INQUIRY_LENGTH];
+  int32_t length = sc_inquiry(response);
+  if(length <= INQUIRY_SCAN_STATE_OFFSET) return -1;
+  return response[INQUIRY_SCAN_STATE_OFFSET];
+}
+
 /* Polls the scanner's state until it scans (S36), for up to
  * SC_RUN_SEEK_TIMEOUT_MS. 0, or -1 (timed out, interrupted). */
 static int32_t wait_scanning(const sc_scan_request* request,
                              sc_message_function* message) {
   uint32_t start_ms = io_now_ms();
-  int32_t last = SC_LIVE_STATE_UNKNOWN - 1;
+  int32_t last = -2;
   for(;;) {
     if(*request->abort) {
       sc_say(message, SC_MESSAGE_OUT, "\ninterrupted\n");
       return -1;
     }
-    int32_t state = sc_live_read_scan_state();
+    int32_t state = read_scan_state();
     if(state != last) {
       sc_say(message, SC_MESSAGE_OUT, "  ... state %" PRId32 " (%lu ms)\n",
              state, (unsigned long)(io_now_ms() - start_ms));
     }
     last = state;
-    if(state == SC_LIVE_STATE_SCANNING) return 0;
+    if(state == SCAN_STATE_SCANNING) return 0;
     if(io_now_ms() - start_ms > SC_RUN_SEEK_TIMEOUT_MS) {
       sc_say(message, SC_MESSAGE_OUT,
              "the scanner did not start scanning in %u ms (state %" PRId32
@@ -302,7 +342,6 @@ static int32_t run_reusing_calibration(int64_t lead,
   uint16_t block_length = result->block_length;
   sc_say(message, SC_MESSAGE_OUT,
          "calibration reused: no hold, no calibration lines\n");
-  if(sinks->calibration_done(sinks->context) != 0) return -1;
   if(wait_scanning(request, message) != 0) return -1;
   int64_t wanted = result->wanted_lines;
   if(sinks->image_begin(sinks->context, wanted, block_length) != 0) {
@@ -310,11 +349,12 @@ static int32_t run_reusing_calibration(int64_t lead,
   }
   sc_say(message, SC_MESSAGE_OUT, "dropping %" PRId64 " lead lines\n", lead);
   result->kept_lines = 0;
-  if(read_lines(lead, block_length, drop_line, NULL, false, request, sinks,
-                message) == lead) {
+  /* told as calibration: the lines before the image */
+  if(read_lines(lead, block_length, drop_line, FT_PROGRESS_CALIBRATION, NULL,
+                request, sinks, message) == lead) {
     result->kept_lines =
-      read_lines(wanted, block_length, sinks->image_line, sinks->report,
-                 request->image_hooks_on, request, sinks, message);
+      read_lines(wanted, block_length, sinks->image_line, FT_PROGRESS_LINES,
+                 sinks->hook, request, sinks, message);
   }
   result->image_read = true;
   sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
@@ -334,7 +374,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 200 lines\n");
   int64_t got =
     read_lines(FIRST_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               sinks->calibration_report, false, request, sinks, message);
+               FT_PROGRESS_CALIBRATION, NULL, request, sinks, message);
   if(got < FIRST_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
            "calibration got %" PRId64 "/200 lines; stopping\n", got);
@@ -351,7 +391,7 @@ static int32_t read_calibration(uint16_t block_length,
   sc_say(message, SC_MESSAGE_OUT, "calibration: 50 lines\n");
   got =
     read_lines(SECOND_CALIBRATION_LINES, block_length, sinks->calibration_line,
-               sinks->calibration_report, false, request, sinks, message);
+               FT_PROGRESS_CALIBRATION, NULL, request, sinks, message);
   sinks->calibration_end(sinks->context);
   if(got < SECOND_CALIBRATION_LINES) {
     sc_say(message, SC_MESSAGE_OUT,
@@ -379,8 +419,6 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
          (unsigned long)hold_ms);
   if(sc_hold(start_ms, hold_ms, message) != 0) return -1;
   if(read_calibration(block_length, request, sinks, message) != 0) return -1;
-  /* e.g. a detailed pass: its worker starts while the carriage moves */
-  if(sinks->calibration_done(sinks->context) != 0) return -1;
 
   /* move to the start line (2.5 s preview, ~7.5 s for a crop deep in
    * the holder); the flood starts on busy -> idle */
@@ -397,8 +435,8 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
   int64_t wanted = result->wanted_lines;
   if(sinks->image_begin(sinks->context, wanted, block_length) != 0) return -1;
   result->kept_lines =
-    read_lines(wanted, block_length, sinks->image_line, sinks->report,
-               request->image_hooks_on, request, sinks, message);
+    read_lines(wanted, block_length, sinks->image_line, FT_PROGRESS_LINES,
+               sinks->hook, request, sinks, message);
   result->image_read = true;
   sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
   return 0;

@@ -5,9 +5,11 @@
 // [u8 type][u32 index][u32 length][bytes] (little-endian; index one count
 // over the whole task), from the first >= n once the page says "hello
 // <token>" and "open <id> <n>"; each is appended to its task's OPFS file
-// (strips/<strip>/<name>@<id>.rec) and, once flushed, acked ("ack <id>
+// (strips/<strip>/<name>@<boot>.<id>.rec) and, once flushed, acked ("ack <id>
 // <n>": those below n are safe here). A reload replays the file (a torn
 // tail cut off) and goes on from its count: no record lost, none twice.
+// Task ids start at 1 each time Sancho starts: the file names its run
+// too (the snapshot's boot id).
 // index.html loads it deferred; as a worker (new Worker("stream.js")) it
 // is the file side: socket, parse, OPFS, acks. The page side (SD) hands
 // each task's records to the review: per part (a HEADER starts one: crop=k
@@ -91,6 +93,10 @@ function recParser(on) {
     }
   };
 }
+
+// a spool's file name: <name>@<boot>.<task id>.rec (the name
+// URI-encoded) -> [, name, boot, id]
+const SPOOL_NAME = /^(.*)@(\d+)\.(\d+)\.rec$/;
 
 // an END's text ("crop=K kept=N wanted=M") ends the task's data when K
 // is 0: each scan sends its END, the focus crops (K > 0) before the
@@ -311,7 +317,7 @@ function sdWorker() {
           await root.getDirectoryHandle("strips", { create: true })
         ).getDirectoryHandle(nm(m.strip), { create: true }),
         pre = nm(m.name) + "@",
-        want = m.id ? pre + m.id + ".rec" : "",
+        want = m.id ? pre + (m.boot || 0) + "." + m.id + ".rec" : "",
         names = [];
       for await (const n of dir.keys())
         if (n.startsWith(pre) && n.endsWith(".rec")) names.push(n);
@@ -503,17 +509,20 @@ function sdWorker() {
 }
 
 // --------------------------------------------------------------- the page
-// SD.open({strip, name, id, live, keep}) -> the task's data (one per strip
-// and name: opened again, the same; id 0: the file only; keep false: the
-// window's lines not held here, crops always; opened again with keep
-// once done: read anew); td.on(f) gets its
+// SD.open({strip, name, id, boot, live, keep}) -> the task's data (one per
+// strip and name: opened again, the same; id 0: the file only; boot: the
+// run the task id belongs to (the snapshot's); keep false: the window's
+// lines not held here, crops always; opened again with keep once done:
+// read anew); td.on(f) gets its
 // events in order (those before replayed): {ev: "head", p}, {ev: "lines",
 // p, b, n} (n lines in b: the page's to move), {ev: "end"} or {ev: "fail",
 // m}; with SD.feed on, also {ev: "blk", b} (the window's image bytes,
 // whole lines, oldest first: SD.ret(td, b.length) once they are in the
 // folder) and {ev: "blkEnd"} after the last (these go on past "end");
 // td.spool {b, cap, full} the backlog; td.part(k) the part (k 0 the window) once whole, else null;
-// td.done true once END came. A part: {crop, head (its .txt), kv, lines,
+// td.done true once END came; td.end the last END's text ("crop=0 kept=N
+// wanted=M[ holder_code=770C]", the preview's barcode), "" before it. A
+// part: {crop, head (its .txt), kv, lines,
 // cal(), faul, raw, n, len, table, offs}
 // (table: an 8-bit part's decode table, else null; offs: its dark
 // offsets R, G, B from its CAL lines, set at its first IMAGE; raw is
@@ -580,6 +589,8 @@ function sdPage() {
       this.ok = 0;
       this.why = "";
       this.waits = [];
+      // the task's last END record's text (its whole scan's), "" before
+      this.end = "";
       // a retry under way ({n, of, ms, why, at}), else null; out: every
       // retry failed; cancelled: SD.cancel
       this.retry = null;
@@ -702,6 +713,7 @@ function sdPage() {
         return;
       }
       if (r.t === REC.END) {
+        this.end = dec.decode(b);
         // a focus crop's end: its part whole, more scans to come
         if (!lastEnd(b)) {
           if (this.p) this.seal(this.p);
@@ -769,6 +781,7 @@ function sdPage() {
     open(o) {
       const key = o.strip + "/" + o.name,
         id = o.id || 0,
+        boot = o.boot || 0,
         live = !!(o.live && id && tok);
       const ex = byName.get(key);
       // the same task's data again (a replay ended whole serves any id);
@@ -779,14 +792,15 @@ function sdPage() {
           // a window's data not kept, wanted whole: read anew from the
           // file (behind the writer still on it)
           anew = keep && !ex.o.keep && ex.state === "done";
-        if (!fail && !anew && (!id || ex.o.id === id || (ex.ok && !ex.o.id))) return ex;
+        const same = ex.o.id === id && ex.o.boot === boot;
+        if (!fail && !anew && (!id || same || (ex.ok && !ex.o.id))) return ex;
         if (anew) byName.delete(key);
         else SD.drop(ex);
       }
-      const td = new TD({ strip: o.strip, name: o.name, id, live, keep });
+      const td = new TD({ strip: o.strip, name: o.name, id, boot, live, keep });
       byName.set(key, td);
       byK.set(td.k, td);
-      IO.postMessage({ op: "open", k: td.k, strip: o.strip, name: o.name, id, live, tok,
+      IO.postMessage({ op: "open", k: td.k, strip: o.strip, name: o.name, id, boot, live, tok,
         retry: SD.retryMs, cap: SD.spoolCap });
       return td;
     },
@@ -838,7 +852,43 @@ function sdPage() {
     // the worker's (the tests make it small)
     spoolCap: null,
     get: (strip, name) => byName.get(strip + "/" + name) || null,
+    // a strip's spools whose task's data ended whole: their last record
+    // the END of crop 0 (the window, or the preview, scanned to its end:
+    // Sancho sends it for a whole scan only) -> [[name, task id, boot]];
+    // none (no folder): []. A spool the worker holds open is not read (its
+    // task's data still comes)
+    async wholes(strip) {
+      const r = [];
+      let dir;
+      try {
+        dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle("strips"))
+          .getDirectoryHandle(encodeURIComponent(strip));
+      } catch (e) {
+        return r;
+      }
+      for await (const [k, h] of dir.entries()) {
+        const m = decodeURIComponent(k).match(SPOOL_NAME);
+        if (!m || h.kind !== "file") continue;
+        try {
+          if (await endsWhole(await h.getFile())) r.push([m[1], +m[3], +m[2]]);
+        } catch (e) {}
+      }
+      return r;
+    },
   };
   return SD;
+}
+// a spool file whose last record is its task's END of crop 0, read from
+// its tail only: a record is [u8 type][u32 index][u32 length][bytes] and
+// an END is short text ("crop=0 kept=N wanted=M"), so the one that ends
+// the file starts in its last END_TAIL bytes
+const END_TAIL = 128;
+async function endsWhole(f) {
+  const b = new Uint8Array(await f.slice(Math.max(0, f.size - END_TAIL)).arrayBuffer()),
+    v = new DataView(b.buffer);
+  for (let o = 0; o + 9 <= b.length; o++)
+    if (b[o] === REC.END && v.getUint32(o + 5, true) === b.length - o - 9)
+      return /^crop=0\b/.test(END_DEC.decode(b.subarray(o + 9)));
+  return false;
 }
 var SD = typeof document === "undefined" ? (sdWorker(), null) : sdPage();

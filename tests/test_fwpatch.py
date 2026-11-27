@@ -15,11 +15,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import ROOT
+
 # a one-off reverse-engineering tool (tools/): deselected by default,
 # run with pytest -m tools
 pytestmark = pytest.mark.tools
 
-ROOT = Path(__file__).parent.parent
 TOOL = ROOT / "tools" / "fwpatch.py"
 REAL_STOCK = Path(
     "/home/hugo/Projects/flexcolor_decomp/extracted/fc403_data/"

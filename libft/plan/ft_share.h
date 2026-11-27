@@ -103,11 +103,6 @@ void ft_init_share_options(ft_share_options* options, double scan_length_mm);
 double ft_get_share_long_side_mm(const ft_share_frame* frame,
                                  bool every_frame_at_strip_ppi);
 
-/* The pixels wanted on the frame's own long side: the target, or
- * target x own long / 36 mm when every frame scans at the strip's ppi. */
-double ft_get_share_target_pixels(const ft_share_frame* frame,
-                                  const ft_share_options* options);
-
 /* The output ppi the frames need (the largest over them), rounded up. */
 double ft_get_share_ppi_needed(const ft_share_frame* frames,
                                uint32_t frame_count,
@@ -140,25 +135,6 @@ int32_t ft_find_share_candidates(const ft_share_frame* frames,
  * Returns the chosen candidate's index. */
 uint32_t ft_pick_most_light(const ft_share_estimate* candidates,
                             uint32_t candidate_count);
-
-/* The frames of a job to share, as planner input, in strip order.
- *
- * list  "1,3-6,8-12" (job frame numbers); NULL or "" = every frame that
- *       is not partial
- *
- * Returns 0, or -1 with error filled on a malformed list, a number the
- * job lacks, or no frame at all. */
-int32_t ft_select_share_frames(const ft_job* job, const char* list,
-                               ft_share_frame* frames, uint32_t* frame_count,
-                               ft_err* error);
-
-/* Write a plan into the job: share and half frames from the options; the
- * selected frames included with the estimate's ppi and bin, group = their
- * window (1..); every other frame excluded (group 0). */
-void ft_apply_share_plan(ft_job* job, const ft_share_frame* selected,
-                         uint32_t selected_count,
-                         const ft_share_options* options,
-                         const ft_share_estimate* estimate);
 
 /* Quixote's sizes: pixels on the frame's long side (3:2 at ~4 / 6 MP) */
 #define FT_SHARE_4MP_PIXELS 2450.0

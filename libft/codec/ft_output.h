@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Output colour: a rendered image (linear Rec.2020, ft_render.h) -> an
  * encoded output space, ready to quantise and write.
- * Colour science, not a file format: ft_out.h is the writer registry.
  *
  *   spaces   sRGB; Display P3 (P3 primaries, D65, the sRGB curve: what
  *            phones and browsers mean by "P3"); Adobe RGB (1998). All
@@ -20,11 +19,10 @@
  *            clip: per-channel clamp to 0..1 (quick, shifts hues)
  *   encode   the space's transfer curve through a LUT indexed by sqrt(v)
  *   quantise 8-bit with deterministic TPDF dither (+-1 LSB from a hash of
- *            the pixel index: tiles and threads give the same bytes), or
- *            16-bit rounded
+ *            the pixel index: tiles and threads give the same bytes)
  *
  * Pure C99 like the render core (no I/O, no allocation): Quixote's
- * preview runs the same code as the export. */
+ * preview runs the same code as its JPEGs. */
 #ifndef FT_OUTPUT_H
 #define FT_OUTPUT_H
 
@@ -61,21 +59,9 @@ typedef enum ft_gamut {
 /* OkLab chroma at or below this is grey: never compressed */
 #define FT_OUTPUT_GREY_CHROMA 1e-5
 
-/* Find a space by name: "srgb", "p3", "adobe" or "rec2020" (the input
- * space; 16-bit outputs only, 8 bits band in it).
- * Returns 0 and fills *space, or -1 when the name is unknown. */
-int32_t ft_find_space(const char* name, ft_space* space);
-
-/* The space's short name ("srgb"); "?" when unknown. */
-const char* ft_get_space_name(ft_space space);
-
 /* The space's full name, for ICC profiles and descriptions; "?" when
  * unknown. */
 const char* ft_describe_space(ft_space space);
-
-/* Find a gamut mode by name: "soft" or "clip".
- * Returns 0 and fills *gamut, or -1 when the name is unknown. */
-int32_t ft_find_gamut(const char* name, ft_gamut* gamut);
 
 /* The CIE xy of red, green, blue and white (D65): 8 values. */
 void ft_get_space_primaries(ft_space space, double xy[8]);
@@ -125,7 +111,7 @@ void ft_apply_output(const ft_output* output, const float* input,
                      float* encoded, size_t pixel_count);
 
 /* The gamut step alone, on linear target RGB, in place (exposed for
- * tests and for writers that encode themselves). */
+ * the tests). */
 void ft_map_output_gamut(const ft_output* output, float rgb[3]);
 
 /* Encoded 0..1 -> 8 bits, TPDF-dithered. first_pixel is the index of
@@ -133,9 +119,5 @@ void ft_map_output_gamut(const ft_output* output, float rgb[3]);
  * exact. */
 void ft_quantise_output8(const float* encoded, uint8_t* bytes,
                          size_t pixel_count, size_t first_pixel);
-
-/* Encoded 0..1 -> 16 bits, rounded. */
-void ft_quantise_output16(const float* encoded, uint16_t* values,
-                          size_t pixel_count);
 
 #endif

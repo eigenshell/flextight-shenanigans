@@ -10,12 +10,14 @@ focus_score. Scan data goes under notes/ (never the repo).
                    [--n N] [--spots K] [--repeat]
   focus_box.py ... report STRIP
 
-preview: a new strip on Sancho (POST /api/strips), its preview scanned
-and saved (OUT/STRIP/strip.raw...), the frames found by the engine
-(ftweb_cli --stream) -> OUT/STRIP/strip.job.
+preview: the strip's preview scanned (STRIP is only a label: Sancho
+keeps no strips) and saved (OUT/STRIP/strip.raw...), the frames found by
+the engine (ftdev --stream) -> OUT/STRIP/strip.job.
 gate1: spots along the strip (frame middles and gaps between frames), a
-crops-only focus task each (kind focus: N offsets STEP apart around the
-expected peak, 2 more past an end when a region peaks there), each crop
+focus task each (a share task over the band whose window is never
+scanned: once the crops decided, the driver stops it; N offsets STEP
+apart around the expected peak, 2 more past an end when a region peaks
+there), each crop
 scored by region (picture, rebate, all) -> OUT/STRIP/gate1-<ppi>.jsonl.
 The next spot starts at this one's peak. --repeat: the first spot once
 more at the end (drift and repeatability).
@@ -320,8 +322,15 @@ def run(box, task, out, decide=None):
                 say("crop %d at %+d" % (k, asked[k - 1]))
                 if len(crops) == len(asked) and decide is not None:
                     a = decide(crops)
-                    if "sweep" in a:
-                        asked += a["sweep"]
+                    if "sweep" not in a:
+                        # the focus found: the share task's window is
+                        # not wanted, the task stopped
+                        c, bb = box.req("DELETE", "/api/tasks/%d" % tid)
+                        if c not in (200, 202):
+                            raise RuntimeError("stop: %d %s" % (c, bb))
+                        say("answered", a, "(stopped, no window)")
+                        continue
+                    asked += a["sweep"]
                     c, bb = box.req("PUT", "/api/tasks/%d/focus" % tid, a)
                     if c != 200:
                         raise RuntimeError("answer: %d %s" % (c, bb))
@@ -359,14 +368,11 @@ def frames_of(job_text):
 
 
 def cmd_preview(box, a, out):
-    code, b = box.req("POST", "/api/strips", {"name": a.strip}, form=True)
-    if code not in (200, 201, 409):
-        sys.exit("strip: %d %s" % (code, b))
     t, _ = run(box, {"strip": a.strip, "kind": "preview", "name": "strip",
                      "then": "home"}, out)
     if t["state"] != "done":
         sys.exit("preview: %s" % t)
-    cli = ROOT / "quixote" / "engine" / "ftweb_cli"
+    cli = ROOT / "quixote" / "engine" / "ftdev"
     r = subprocess.run([str(cli), "--stream", str(out / "strip")],
                        capture_output=True, text=True)
     if r.returncode != 0 or "[strip]" not in r.stdout:
@@ -491,7 +497,7 @@ def cmd_gate1(box, a, out):
         say("spot %d/%d %s y %.2f h %.2f x %.2f..%.2f, offsets %s" %
             (si + 1, len(plan), label, y, h, x0, x1, offs))
         t0 = time.time()
-        task = {"strip": a.strip, "kind": "focus", "name": name,
+        task = {"strip": a.strip, "kind": "share", "name": name,
                 "window": dict(band, ppi=a.ppi, bin=b),
                 "focus": {"sweep": offs, "crop": band}, "then": "home"}
         t, crops = run(box, task, out, decide)
@@ -550,9 +556,9 @@ def textured_band(out, frame):
 
 
 def engine_search(ppi, b, centre, width, reference, crops, typical=0):
-    """ftweb_cli --search over the crops [(offset, path)]: the crops'
+    """ftdev --search over the crops [(offset, path)]: the crops'
     grain scores and the decision (the page's engine, exactly)"""
-    cli = ROOT / "quixote" / "engine" / "ftweb_cli"
+    cli = ROOT / "quixote" / "engine" / "ftdev"
     r = subprocess.run([str(cli), "--search", str(ppi), str(b), str(centre),
                         str(width), str(reference), str(typical), "1",
                         *("%d@%s" % (o, p) for o, p in crops)],
@@ -610,7 +616,7 @@ def cmd_repeat(box, a, out):
                 return {"offset": prior}
             t0 = time.time()
             name = "r%d_f%02d_%d_%s" % (a.ppi, n, rnd, STAMP)
-            task = {"strip": a.strip, "kind": "focus", "name": name,
+            task = {"strip": a.strip, "kind": "share", "name": name,
                     "window": dict(band, ppi=a.ppi, bin=b),
                     "focus": {"sweep": first, "crop": band}, "then": "home"}
             say("round %d frame %d band %.2f prior %+d" % (rnd, n, y, prior))
@@ -676,7 +682,7 @@ def cmd_caltest(box, a, out):
         if len(crops) < len(plan):
             return {"sweep": [plan[len(crops)]]}
         return {"offset": c}
-    task = {"strip": a.strip, "kind": "focus", "name": name,
+    task = {"strip": a.strip, "kind": "share", "name": name,
             "window": dict(band, ppi=a.ppi, bin=b),
             "focus": {"sweep": [plan[0]], "crop": band}, "then": "home"}
     say("frame %d band %.2f h %.2f mm; crops at %s" % (a.frame, y, h, plan))

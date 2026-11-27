@@ -54,7 +54,6 @@ libft/*/*.d
 libft/*.a
 libft/test/test_*
 !libft/test/test_*.c
-libft/test/png_dump
 libft/test/window_dump
 libft/test/strip_raw
 libft/test/stream_dump
@@ -71,10 +70,10 @@ CLAUDE.md
 # ft (Linux) build output
 ft/ft
 ft/ft_fake
+ft/test/test_maint
 ft/ft.exe
 
-# ftdev build output
-ftdev/ftdev
+# ftwebd build output
 sancho/server/ftwebd
 sancho/server/ftwebd_fake
 sancho/server/test/test_body
@@ -88,7 +87,7 @@ target.txt
 sancho.key
 sancho.crt
 connections.txt
-quixote/engine/ftweb_cli
+quixote/engine/ftdev
 quixote/engine/*.o
 quixote/engine/*.d
 quixote/engine/*.wasm
@@ -102,7 +101,15 @@ sancho/libsancho.a
 sancho/core.syms
 sancho/test/test_*
 !sancho/test/test_*.c
+sancho/pico/test/test_*
+!sancho/pico/test/test_*.c
 sancho/test/window.log
+# the setup portal's page as C bytes (sancho/portal/embed.py)
+sancho/portal/sc_portal_page.c
+# the station's microcode page as C bytes (the same script)
+sancho/portal/sc_microcode_page.c
+# Sancho's version and build from git (tools/release/release.py stamp)
+sancho/server/sc_version.h
 ftio/test/test_sgio
 
 # ftwebd strips dir and stray logs at the repo root

@@ -1,25 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* outputs.h. A preview, share or focus scan writes no file: its records
- * go into the data ring (sc_data.h, the wire), one scan at a time, so
- * the state is static and the executor's alone. */
+/* outputs.h. A preview or share scan writes no file: its records go
+ * into the data ring (sc_data.h, the wire), one scan at a time, so the
+ * state is static and the executor's alone. */
 #include "outputs.h"
 
-#include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #include "ft_companding.h"
 #include "ft_endian.h"
+#include "ft_holder_code.h"
 #include "ft_preview.h"
 #include "ft_progress.h"
-#include "http.h"
 #include "sc_window.h"
-#include "strip_holder.h"
 #include "task.h"
 
 /* the descriptor's fields the HEADER shows (ft/run_scan.c F_X ..
@@ -223,14 +220,8 @@ static int32_t take_calibration_line(void* context, const uint8_t* line,
   return push(stream, SC_DATA_CAL, line, length) != 0 ? 1 : 0;
 }
 
-/* the calibration's end and ft's start_detail without a detailed pass:
- * nothing to do */
+/* the calibration's end: nothing to do */
 static void end_nothing(void* context) { (void)context; }
-
-static int32_t start_nothing(void* context) {
-  (void)context;
-  return 0;
-}
 
 static int32_t begin_image(void* context, int64_t lines,
                            uint16_t block_length) {
@@ -317,7 +308,7 @@ static const char* preset_name(const sc_task* task) {
   return task->kind == SC_TASK_PREVIEW ? "preview" : "crop";
 }
 
-/* A preview, share or focus scan: its records into the ring, which
+/* A preview or share scan: its records into the ring, which
  * becomes task id's (waiting for the page to take an earlier task's
  * records). 0, or -1 (aborted meanwhile). */
 static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
@@ -342,7 +333,6 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
   sinks->calibration_begin = begin_calibration;
   sinks->calibration_line = take_calibration_line;
   sinks->calibration_end = end_nothing;
-  sinks->calibration_done = start_nothing;
   sinks->image_begin = begin_image;
   sinks->image_line = take_image_line;
   sinks->image_end = end_image;
@@ -355,15 +345,21 @@ static int32_t open_output(void* context, uint32_t id, const sc_task* task,
   return open_stream(id, task, crop, sinks);
 }
 
-/* A streamed scan's end: whole, its END record; else the task leaves no
- * data (ERROR). */
+/* A streamed scan's end: whole, its END record ("crop=K kept=N
+ * wanted=M", and for a preview that read the holder's barcode
+ * " holder_code=770C|none|unclear", ft_format_holder_code); else the
+ * task leaves no data (ERROR). */
 static void close_stream(uint32_t id, uint32_t crop,
                          const sc_scan_result* result, bool keep) {
   char text[RECORD_TEXT_MAX];
   if(keep && g_stream.is_broken == false) {
+    char code[FT_HOLDER_CODE_TEXT_MAX];
+    ft_format_holder_code(result->holder_code_outcome, result->holder_code,
+                          code);
     snprintf(text, sizeof text,
-             "crop=%" PRIu32 " kept=%" PRId64 " wanted=%" PRId64, crop,
-             result->kept_lines, result->wanted_lines);
+             "crop=%" PRIu32 " kept=%" PRId64 " wanted=%" PRId64 "%s%s", crop,
+             result->kept_lines, result->wanted_lines,
+             code[0] != 0 ? " holder_code=" : "", code);
     push_text(&g_stream, SC_DATA_END, text);
   } else {
     snprintf(text, sizeof text, "crop %" PRIu32 ": the scan failed", crop);
@@ -377,17 +373,7 @@ static void close_output(void* context, uint32_t id, const sc_task* task,
                          uint32_t crop, const sc_scan_result* result,
                          bool keep) {
   (void)context;
-  /* the holder's barcode into strip.scan before the END goes out: the
-   * page reads strip.scan when the preview ends */
-  if(task->kind == SC_TASK_PREVIEW && keep) {
-    char path[OUTPUTS_PATH_MAX];
-    snprintf(path, sizeof path, "%s/%s/strip.scan", g_config.strips,
-             task->strip);
-    if(strip_holder_record(path, result) != 0 &&
-       result->holder_code_outcome != FT_HOLDER_CODE_NOT_READ) {
-      fprintf(stderr, "outputs: %s: the holder's barcode not recorded\n", path);
-    }
-  }
+  (void)task;
   close_stream(id, crop, result, keep);
   g_current_id = 0;
 }
@@ -398,20 +384,6 @@ static void discard_output(void* context, uint32_t id, const sc_task* task) {
   (void)context;
   (void)task;
   sc_data_fail(&g_data, id, "stopped");
-}
-
-static void write_resume(void* context, const char* strip, const char* text,
-                         size_t length) {
-  (void)context;
-  char path[OUTPUTS_PATH_MAX];
-  int written =
-    snprintf(path, sizeof path, "%s/%s/strip.resume", g_config.strips, strip);
-  /* safe: written is not negative (checked first) */
-  if(written < 0 ||
-     (size_t)written >= sizeof path ||
-     task_append_file(path, text, length) != 0) {
-    fprintf(stderr, "ftwebd: cannot write %s\n", path);
-  }
 }
 
 static void report_progress(void* context, uint32_t id,
@@ -429,70 +401,8 @@ sc_queue_outputs outputs_for_queue(void) {
   outputs.open = open_output;
   outputs.close = close_output;
   outputs.discard = discard_output;
-  outputs.write_resume = write_resume;
   outputs.progress = report_progress;
   return outputs;
-}
-
-int32_t outputs_store_ledger(void* context, const char* text, size_t length) {
-  (void)context;
-  if(task_write_file(g_config.ledger, text, length) != 0) {
-    fprintf(stderr, "ftwebd: cannot write %s\n", g_config.ledger);
-    return -1;
-  }
-  return 0;
-}
-
-/* The ledger's file could not be read: said; -1. */
-static int32_t refuse_ledger(const char* why) {
-  fprintf(stderr,
-          "ftwebd: cannot read %s (%s); not started: a store would lose its "
-          "history\n",
-          g_config.ledger, why);
-  return -1;
-}
-
-int32_t outputs_load_ledger(sc_ledger* ledger, uint32_t* kept) {
-  *kept = 0;
-  struct stat status;
-  /* none yet: an empty ledger; anything else must be read */
-  if(stat(g_config.ledger, &status) != 0 && errno == ENOENT) return 0;
-  FILE* file = http_fopen_read(g_config.ledger);
-  if(file == NULL) return refuse_ledger(strerror(errno));
-  /* the ledger at its longest, and one byte to see a longer file */
-  size_t capacity = SC_LEDGER_LINES * SC_LEDGER_LINE_MAX + 1;
-  char* text = malloc(capacity);
-  if(text == NULL) {
-    fclose(file);
-    return refuse_ledger("out of memory");
-  }
-  size_t length = fread(text, 1, capacity, file);
-  bool is_failed = ferror(file) != 0;
-  /* a longer file: its last lines are the ones kept */
-  if(is_failed == false && length == capacity) {
-    /* safe: capacity is a few hundred kB */
-    is_failed = fseek(file, -(long)(capacity - 1), SEEK_END) != 0;
-    if(is_failed == false) {
-      length = fread(text, 1, capacity - 1, file);
-      is_failed = ferror(file) != 0;
-    }
-    if(is_failed == false) {
-      /* the first line may be cut: from after its '\n' on */
-      char* after = memchr(text, '\n', length);
-      size_t skipped = after == NULL ? length : (size_t)(after + 1 - text);
-      memmove(text, text + skipped, length - skipped);
-      length -= skipped;
-    }
-  }
-  int saved_errno = errno;
-  fclose(file);
-  if(is_failed) {
-    free(text);
-    return refuse_ledger(strerror(saved_errno));
-  }
-  *kept = sc_ledger_load(ledger, text, length);
-  free(text);
-  return 0;
 }
 
 void outputs_message(sc_message_stream stream, const char* text) {

@@ -1,28 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* http.h */
+#include "http.h"
+
 #include <ctype.h>
 #include <errno.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#ifndef _WIN32
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
-#endif
-#include "http.h"
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h> /* after http.h's winsock2.h */
-#include <ws2tcpip.h>
-#endif
+#include "body.h"
 
 /* a reply up to this size goes out as one write (header and body) */
 #define HTTP_ONE_WRITE_MAX 65536
@@ -162,29 +156,6 @@ int http_param(const char* qs, const char* key, char* out, size_t n) {
   return -1;
 }
 
-size_t json_esc(char* out, size_t n, const char* s) {
-  size_t k = 0;
-  if(n < 3) {
-    if(n) out[0] = 0;
-    return 0;
-  }
-  out[k++] = '"';
-  for(; *s && k + 8 < n; s++) {
-    unsigned char c = (unsigned char)*s;
-    if(c == '"' || c == '\\') {
-      out[k++] = '\\';
-      out[k++] = (char)c;
-    } else if(c < 0x20) {
-      k += (size_t)snprintf(out + k, n - k, "\\u%04x", c);
-    } else {
-      out[k++] = (char)c;
-    }
-  }
-  out[k++] = '"';
-  out[k] = 0;
-  return k;
-}
-
 /* the header's value (case-insensitive name) in head, or NULL */
 static const char* header(const char* head, const char* name, char* out,
                           size_t n) {
@@ -246,7 +217,6 @@ int http_read(http_req* r) {
   r->nbody = 0;
   r->last_event_id[0] = 0;
   r->if_none_match[0] = 0;
-  r->range_from = -1;
   r->token[0] = 0;
   r->host[0] = 0;
   r->target[0] = 0;
@@ -268,16 +238,10 @@ int http_read(http_req* r) {
     char* e;
     cl = strtol(v, &e, 10);
     if(*e || cl < 0) return 400;
-    if(cl > HTTP_BODY_MAX) return 413;
+    if(cl > HTTP_UPLOAD_BODY_MAX) return 413;
   }
   if(header(head, "Last-Event-ID", v, sizeof v))
     snprintf(r->last_event_id, sizeof r->last_event_id, "%.23s", v);
-  if(header(head, "Range", v, sizeof v) && strncmp(v, "bytes=", 6) == 0) {
-    char* end;
-    long from = strtol(v + 6, &end, 10);
-    if(end != v + 6 && *end == '-' && !end[1] && from >= 0)
-      r->range_from = from;
-  }
   if(header(head, "If-None-Match", v, sizeof v))
     snprintf(r->if_none_match, sizeof r->if_none_match, "%.47s", v);
   q = strchr(target, '?');
@@ -302,6 +266,8 @@ int http_read(http_req* r) {
   if(url_decode(target, q ? (size_t)(q - target) : strlen(target), 0, r->path,
                 sizeof r->path))
     return 400;
+  /* only the microcode's route takes more than HTTP_BODY_MAX */
+  if(cl > HTTP_BODY_MAX && strcmp(r->path, HTTP_UPLOAD_PATH) != 0) return 413;
 
   want = (size_t)cl;
   r->body = malloc(want + 1);
@@ -367,8 +333,11 @@ void http_json(http_conn* s, int code, const char* fmt, ...) {
 }
 
 void http_error(http_conn* s, int code, const char* msg) {
-  char m[600];
-  json_esc(m, sizeof m, msg);
+  /* the text cut to fit, then escaped at its longest (six bytes a
+   * character, the quotes) */
+  char cut[HTTP_ERROR_MAX], m[6 * HTTP_ERROR_MAX];
+  snprintf(cut, sizeof cut, "%s", msg);
+  body_write_string(cut, m, sizeof m);
   http_json(s, code, "{\"error\":%s}", m);
 }
 
@@ -392,69 +361,25 @@ static const char* mime(const char* path) {
   return "application/octet-stream";
 }
 
-FILE* http_fopen_read(const char* path) {
-#ifdef _WIN32
-  /* fopen does not share delete: a reader would make the writer's
-   * MoveFileEx over path fail (sharing violation) */
-  HANDLE h = CreateFileA(path, GENERIC_READ,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-  int fd;
-  FILE* f;
-  if(h == INVALID_HANDLE_VALUE) return NULL;
-  fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
-  if(fd < 0) {
-    CloseHandle(h);
-    return NULL;
-  }
-  f = _fdopen(fd, "rb");
-  if(!f) _close(fd); /* closes h too */
-  return f;
-#else
-  return fopen(path, "rb");
-#endif
-}
-
-/* path with cache headers ("Cache-Control: ...\r\n" + more); from >= 0:
- * a range from there (http_file_from) */
-static void send_file(http_conn* s, const char* path, const char* cache,
-                      long from) {
-  char h[500], buf[65536], rng[100] = "";
-  FILE* f = http_fopen_read(path);
-  long n, len;
+/* path with cache headers ("Cache-Control: ...\r\n" + more) */
+static void send_file(http_conn* s, const char* path, const char* cache) {
+  char h[500], buf[65536];
+  FILE* f = fopen(path, "rb");
+  long len;
   size_t got;
   int k;
-  if(!f || fseek(f, 0, SEEK_END) || (n = ftell(f)) < 0) {
+  if(!f ||
+     fseek(f, 0, SEEK_END) ||
+     (len = ftell(f)) < 0 ||
+     fseek(f, 0, SEEK_SET)) {
     if(f) fclose(f);
     http_error(s, 404, "no such file");
     return;
   }
-  len = n;
-  if(from >= 0) {
-    if(from >= n) {
-      fclose(f);
-      k = snprintf(h, sizeof h,
-                   "HTTP/1.1 416 Range Not Satisfiable"
-                   "\r\nContent-Range: bytes */%ld\r\n"
-                   "Content-Length: 0\r\n%sConnection: close\r\n\r\n",
-                   n, cache);
-      http_send_all(s, h, (size_t)k);
-      return;
-    }
-    len = n - from < HTTP_RANGE_MAX ? n - from : HTTP_RANGE_MAX;
-    snprintf(rng, sizeof rng, "Content-Range: bytes %ld-%ld/%ld\r\n", from,
-             from + len - 1, n);
-  }
-  if(fseek(f, from >= 0 ? from : 0, SEEK_SET)) {
-    fclose(f);
-    http_error(s, 404, "no such file");
-    return;
-  }
   k = snprintf(h, sizeof h,
-               "HTTP/1.1 %s\r\nContent-Type: %s\r\n"
-               "Content-Length: %ld\r\n%s%sConnection: close\r\n\r\n",
-               from >= 0 ? "206 Partial Content" : "200 OK", mime(path), len,
-               rng, cache);
+               "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
+               "Content-Length: %ld\r\n%sConnection: close\r\n\r\n",
+               mime(path), len, cache);
   /* the header and the file's first bytes in one write */
   memcpy(buf, h, (size_t)k);
   got = fread(
@@ -474,11 +399,7 @@ static void send_file(http_conn* s, const char* path, const char* cache,
 }
 
 void http_file(http_conn* s, const char* path) {
-  send_file(s, path, "Cache-Control: no-store\r\n", -1);
-}
-
-void http_file_from(http_conn* s, const char* path, long from) {
-  send_file(s, path, "Cache-Control: no-store\r\n", from);
+  send_file(s, path, "Cache-Control: no-store\r\n");
 }
 
 void http_static(http_conn* s, const char* path, const char* inm) {
@@ -500,7 +421,7 @@ void http_static(http_conn* s, const char* path, const char* inm) {
     http_send_all(s, h, (size_t)k);
     return;
   }
-  send_file(s, path, cache, -1);
+  send_file(s, path, cache);
 }
 
 void http_redirect(http_conn* s, const char* location) {
@@ -523,18 +444,6 @@ int http_sse_head(http_conn* s) {
 }
 
 void http_sse_limits(http_conn* s, unsigned long limit_ms) {
-#ifdef _WIN32
-  DWORD ms = (DWORD)limit_ms;
-  setsockopt(s->s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&ms, sizeof ms);
-#ifdef TCP_MAXRT
-  {
-    /* seconds, at least 1 */
-    DWORD seconds = (DWORD)(limit_ms / 1000 > 0 ? limit_ms / 1000 : 1);
-    setsockopt(s->s, IPPROTO_TCP, TCP_MAXRT, (const char*)&seconds,
-               sizeof seconds);
-  }
-#endif
-#else
   struct timeval tv;
   tv.tv_sec = (time_t)(limit_ms / 1000);
   tv.tv_usec = (suseconds_t)(limit_ms % 1000 * 1000);
@@ -544,6 +453,5 @@ void http_sse_limits(http_conn* s, unsigned long limit_ms) {
     unsigned int ms = (unsigned int)limit_ms;
     setsockopt(s->s, IPPROTO_TCP, TCP_USER_TIMEOUT, &ms, sizeof ms);
   }
-#endif
 #endif
 }

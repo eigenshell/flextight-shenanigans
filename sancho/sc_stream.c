@@ -4,7 +4,6 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "../ftio/io_scsi.h"
@@ -14,45 +13,8 @@
 /* no full line for this long: the scan data ended */
 #define NO_LINE_TIMEOUT_MS 5000
 
-/* --probe and --stall (scan, crop): verification hooks in the image flood
- * only (not calibration). At kept line L the read queue is drained, then
- * the probe runs (sc_probe_function). A stall stops reading for ms at
- * line L (host-stall test). */
-static struct {
-  int64_t line;
-  /* up to 3 kinds and the NUL */
-  char kinds[4];
-} probes[SC_MAX_PROBES];
-static int32_t probe_count;
-static int64_t stall_line = -1;
-static uint32_t stall_ms;
-
-int32_t sc_parse_probes(const char* text) {
-  const char* s = text;
-  while(*s) {
-    char* e;
-    long l = strtol(s, &e, 10);
-    size_t k = 0;
-    if(e == s || l < 0 || probe_count == SC_MAX_PROBES) return -1;
-    probes[probe_count].line = l;
-    if(*e == ':') {
-      for(e++; *e && *e != ',' && k < 3; e++) {
-        if(strchr("igp", *e) == NULL) return -1;
-        probes[probe_count].kinds[k++] = *e;
-      }
-    }
-    if(k == 0) probes[probe_count].kinds[k++] = 'i';
-    probes[probe_count].kinds[k] = 0;
-    probe_count++;
-    if(*e == ',') {
-      e++;
-    } else if(*e) {
-      return -1;
-    }
-    s = e;
-  }
-  return 0;
-}
+/* READ(10) of image data; the block length goes in bytes 7-8 */
+static const uint8_t CDB_GRAB[10] = {0x28, 0, 0, 0, 0x28, 0, 0, 0, 0, 0};
 
 /* ftio's words about a failing flood read (they start with a newline,
  * as the flood's own): ordinary output, as ft always printed them.
@@ -62,17 +24,13 @@ static void say_queue_failure(void* context, const char* text) {
   sc_say(message, SC_MESSAGE_OUT, "%s", text);
 }
 
-void sc_set_stall(int64_t line, uint32_t milliseconds) {
-  stall_line = line;
-  stall_ms = milliseconds;
-}
-
 int64_t sc_read_flood(int64_t total, uint16_t block_length,
                       const sc_flood* flood) {
   sc_message_function* message = flood->message;
   int64_t issued = 0, done = 0, kept = 0, shorts = 0, short_bytes = 0;
-  bool failed = false, hook_due = false, stalled = false;
-  bool probed[SC_MAX_PROBES] = {false};
+  bool failed = false, hook_due = false;
+  /* the next kept line the hook wants to run at (-1: none) */
+  int64_t hook_line = flood->hook != NULL ? 0 : -1;
   uint32_t start_ms = io_now_ms();
 
   uint8_t cdb[10];
@@ -93,29 +51,12 @@ int64_t sc_read_flood(int64_t total, uint16_t block_length,
     }
     /* top up the queue: empty reads are normal, so the number of reads
      * is open-ended; stop issuing once the queue could fill total */
-    if(flood->hooks_on && failed == false) {
-      hook_due = stalled == false && stall_line >= 0 && kept >= stall_line;
-      for(int32_t i = 0; i < probe_count; i++) {
-        if(probed[i] == false && kept >= probes[i].line) hook_due = true;
-      }
+    if(failed == false) {
+      hook_due = hook_line >= 0 && kept >= hook_line;
     }
-    /* a hook runs on an empty queue: stop issuing until it has */
+    /* the hook runs on an empty queue: stop issuing until it has */
     if(hook_due && done == issued) {
-      for(int32_t i = 0; i < probe_count; i++) {
-        if(probed[i] == false && kept >= probes[i].line) {
-          probed[i] = true;
-          if(flood->probe != NULL) {
-            flood->probe(kept, probes[i].kinds, io_now_ms() - start_ms);
-          }
-        }
-      }
-      if(stalled == false && stall_line >= 0 && kept >= stall_line) {
-        stalled = true;
-        sc_say(message, SC_MESSAGE_OUT,
-               "\nstall at line %" PRId64 ": no reads for %lu ms\n", kept,
-               (unsigned long)stall_ms);
-        io_sleep_ms(stall_ms);
-      }
+      hook_line = flood->hook(kept, io_now_ms() - start_ms);
       hook_due = false;
       last_full_ms = io_now_ms();
     }

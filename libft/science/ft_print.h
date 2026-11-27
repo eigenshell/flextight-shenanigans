@@ -10,15 +10,14 @@
  *
  *   film     base and contrast: the recipe's base and range
  *   balance  the per-frame auto filtration: exposure and tint
- *   print    the paper: grade and paper densities (ft_render), or a 3D
- *            table (lut3d)
+ *   print    the paper: grade and paper densities (ft_render)
  *   output   to linear Rec.2020: the recipe's matrix
  *
- * A frame resolves to an ft_recipe (ft_render.h) plus, for a lut3d print,
- * the table. Clicks act at the filtration point, after the auto: one
- * click = 0.025 D of print exposure (a printer point; 12 clicks = 1
- * stop). + C/M/Y = more of that colour in the print, + D = a denser
- * (darker) print; +1 C +1 M +1 Y = +1 D, as on a colour enlarger.
+ * A frame resolves to an ft_recipe (ft_render.h). Clicks act at the
+ * filtration point, after the auto: one click = 0.025 D of print
+ * exposure (a printer point; 12 clicks = 1 stop). + C/M/Y = more of that
+ * colour in the print, + D = a denser (darker) print; +1 C +1 M +1 Y =
+ * +1 D, as on a colour enlarger.
  *
  * Statistics (film ranges, balance means) are measured on a stats proxy:
  * the frame box downscaled to FT_PRINT_STATS_EDGE_PIXELS pixels on its long
@@ -59,7 +58,6 @@ typedef struct ft_print_frame {
   /* balance: the mean film density per channel (green-referenced D
    * above base) */
   double mean_density[3];
-  bool has_mean;
 } ft_print_frame;
 
 /* The roll: measured once over all its frames. */
@@ -71,10 +69,8 @@ typedef struct ft_print_roll {
   bool has_range;
   float range_density[3];
   /* balance: the roll's references */
-  bool has_reference;
   double reference_density;
   double reference_colour[3];
-  uint32_t frame_count;
 } ft_print_roll;
 
 /* The auto filtration, in recipe units. */
@@ -154,25 +150,11 @@ typedef struct ft_emulsion {
   const char* paper;
 } ft_emulsion;
 
-/* A 3D table: size^3 RGB nodes, red index fastest (the .cube order),
- * values sRGB-encoded 0..1. tools/cube2c.py writes these as
- * { size, nodes }: keep the field order. */
+/* A 3D table: size^3 RGB nodes, red index fastest. */
 typedef struct ft_cube {
   int32_t size;
   const float* nodes;
 } ft_cube;
-
-/* the sRGB decode table's entries (lut3d) */
-#define FT_PRINT_DECODE_SIZE 4096
-
-/* lut3d's compiled form. */
-typedef struct ft_print_lut {
-  /* T -> cube coordinate 0..size-1, per channel */
-  float input[3][FT_RENDER_INPUT_SIZE];
-  const ft_cube* cube;
-  float decode[FT_PRINT_DECODE_SIZE + 1];
-  float matrix[9];
-} ft_print_lut;
 
 /* the colour cube's nodes per axis (finish): built when a print compiles,
  * never stored */
@@ -194,8 +176,6 @@ typedef struct ft_print_finish {
 typedef enum ft_print_kind {
   /* the render core's (classic paper) */
   FT_PRINT_KIND_RENDER,
-  /* lut3d's 3D table */
-  FT_PRINT_KIND_LUT,
   /* finish's paper and colour cube */
   FT_PRINT_KIND_FINISH
 } ft_print_kind;
@@ -205,7 +185,6 @@ struct ft_print_render {
   ft_print_kind kind;
   union {
     ft_render render;
-    ft_print_lut lut;
     ft_print_finish finish;
   } compiled;
 };

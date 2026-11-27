@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* body.c: the task, focus and stats bodies read strictly (every shape
- * the page sends, every refusal's text pinned), the canonical task line,
- * the snapshot and session written. */
+/* body.c: the task and focus bodies read strictly (every shape the page
+ * sends, every refusal's text pinned), the canonical task line, the
+ * snapshot, the session and the ledger written. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -46,16 +46,6 @@ static void test_share(void) {
   CHECK(task.focus.form == SC_FOCUS_OFFSET && task.focus.offset == -1180);
   CHECK(strcmp(task.frames, "3,4") == 0);
   CHECK(task.then == SC_THEN_WAIT);
-  /* the canonical line: one line, keys in order */
-  CHECK(strcmp(task.body,
-               "{\"strip\":\"webtest\",\"kind\":\"share\",\"name\":\"w03\","
-               "\"window\":{\"x\":1200,\"y\":38500,\"w\":24600,\"h\":37000,"
-               "\"ppi\":3200,\"bin\":1},\"focus\":{\"offset\":-1180},"
-               "\"frames\":[3,4],\"then\":\"wait\"}") == 0);
-  /* the line reads back as the same task */
-  sc_task again;
-  CHECK(parse(task.body, &again) == 0);
-  CHECK(memcmp(&again, &task, sizeof task) == 0);
 }
 
 static void test_sweep_preview(void) {
@@ -69,27 +59,17 @@ static void test_sweep_preview(void) {
   CHECK(task.focus.sweep[0] == -500 && task.focus.sweep[2] == 500);
   CHECK(task.focus.crop_x_um == 5000 && task.focus.crop_h_um == 1000);
   CHECK(task.frames[0] == 0);
-  CHECK(strcmp(task.body,
-               "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\","
-               "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,"
-               "\"ppi\":1000,\"bin\":0},\"focus\":{\"sweep\":[-500,0,500],"
-               "\"crop\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000}},"
-               "\"frames\":[],\"then\":\"home\"}") == 0);
 
   CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"strip\","
               "\"then\":\"home\"}",
               &task) == 0);
   CHECK(task.kind == SC_TASK_PREVIEW && task.focus.form == SC_FOCUS_NONE);
-  CHECK(strcmp(task.body,
-               "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":"
-               "\"strip\",\"frames\":[],\"then\":\"home\"}") == 0);
 
-  /* escapes in, escaped out (sc_queue_add refuses the name later) */
+  /* escapes in (sc_queue_add refuses the name later) */
   CHECK(parse("{\"strip\":\"s\\\"q\",\"kind\":\"preview\",\"name\":\"a\\\\b\","
               "\"then\":\"home\"}",
               &task) == 0);
   CHECK(strcmp(task.strip, "s\"q") == 0 && strcmp(task.name, "a\\b") == 0);
-  CHECK(strncmp(task.body, "{\"strip\":\"s\\\"q\",", 16) == 0);
 }
 
 /* one window kind (one-scan-path): "archive" is no kind; dir, note and
@@ -99,7 +79,7 @@ static void test_one_window_kind(void) {
     "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
     "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
     "\"bin\":2},\"focus\":{\"offset\":0},\"then\":\"home\"}",
-    "kind: preview, share or focus");
+    "kind: preview or share");
   expect_refused("{\"out\":\"local\"}", "unknown key \"out\"");
   expect_refused("{\"note\":\"frame=1\"}", "unknown key \"note\"");
   expect_refused("{\"dir\":\"x\"}", "unknown key \"dir\"");
@@ -121,7 +101,8 @@ static void test_refusals(void) {
     "{\"strip\":\"0123456789012345678901234567890123456789012345678"
     "9012345678901234\"}",
     "strip: too long");
-  expect_refused("{\"kind\":\"scan\"}", "kind: preview, share or focus");
+  expect_refused("{\"kind\":\"scan\"}", "kind: preview or share");
+  expect_refused("{\"kind\":\"focus\"}", "kind: preview or share");
   expect_refused("{\"then\":\"later\"}", "then: wait or home");
   expect_refused("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\"}",
                  "needs then");
@@ -140,26 +121,6 @@ static void test_refusals(void) {
     "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
     "\"then\":\"home\",\"focus\":{\"offset\":0}}",
     "preview: no window and no focus");
-  /* a focus crop's file name (<name>_f<k>) is no task's name: its files
-   * would be another task's crops */
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"w01_f1\","
-    "\"then\":\"home\"}",
-    "name: not <name>_f<number> (a focus crop's)");
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a_f12\","
-    "\"then\":\"home\"}",
-    "name: not <name>_f<number> (a focus crop's)");
-  sc_task task;
-  CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a_f\","
-              "\"then\":\"home\"}",
-              &task) == 0);
-  CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a_f1b\","
-              "\"then\":\"home\"}",
-              &task) == 0);
-  CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"f1\","
-              "\"then\":\"home\"}",
-              &task) == 0);
   expect_refused("{\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1}}",
                  "window: needs bin");
   expect_refused("{\"window\":{\"x\":1.5}}", "x: a whole number");
@@ -191,7 +152,7 @@ static void test_refusals(void) {
     "frames: too many");
 }
 
-static void test_focus_and_stats(void) {
+static void test_focus(void) {
   sc_focus answer;
   CHECK(body_parse_focus("{\"offset\":-620}", 15, &answer, g_reason) == 0);
   CHECK(answer.form == SC_FOCUS_OFFSET && answer.offset == -620);
@@ -205,15 +166,24 @@ static void test_focus_and_stats(void) {
         -1);
   CHECK(strcmp(g_reason, "focus: {\"offset\":N} or {\"sweep\":[..]}") == 0);
   CHECK(body_parse_focus("{}", 2, &answer, g_reason) == -1);
+}
 
-  char stats[SC_LEDGER_STATS_MAX];
-  const char* text = "{\"stats\":\"sharp=0.0412 peak=-620\"}";
-  CHECK(body_parse_stats(text, strlen(text), stats, g_reason) == 0);
-  CHECK(strcmp(stats, "sharp=0.0412 peak=-620") == 0);
-  CHECK(body_parse_stats("{}", 2, stats, g_reason) == -1);
-  CHECK(strcmp(g_reason, "needs stats") == 0);
-  CHECK(body_parse_stats("{\"x\":\"1\"}", 9, stats, g_reason) == -1);
+/* POST /api/update/channel's body: the name only (update.c checks it
+ * is one) */
+static void test_channel(void) {
+  char channel[BODY_CHANNEL_MAX];
+  const char* text = " { \"channel\" : \"main\" } ";
+  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == 0);
+  CHECK(strcmp(channel, "main") == 0);
+  CHECK(body_parse_channel("{}", 2, channel, g_reason) == -1);
+  CHECK(strcmp(g_reason, "needs channel") == 0);
+  text = "{\"channel\":\"main\",\"x\":\"1\"}";
+  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == -1);
   CHECK(strcmp(g_reason, "unknown key \"x\"") == 0);
+  text = "{\"channel\":\"0123456789abcdef\"}";
+  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == -1);
+  CHECK(strcmp(g_reason, "channel: too long") == 0);
+  CHECK(body_parse_channel("{\"channel\":1}", 13, channel, g_reason) == -1);
 }
 
 static void test_writers(void) {
@@ -232,14 +202,13 @@ static void test_writers(void) {
   tasks[1].kind = SC_TASK_PREVIEW;
   tasks[1].state = SC_TASK_FAILED;
   snprintf(tasks[1].reason, sizeof tasks[1].reason, "say \"why\"");
-  sc_queue_status status = {41, true, false};
+  sc_queue_status status = {41, true};
   static char out[BODY_SNAPSHOT_MAX];
   int32_t length =
     body_write_snapshot(12, 99, tasks, 2, &status, out, sizeof out);
   const char* want =
-    "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"is_ledger_failed\":"
-    "false,\"tasks\":[{\"id\":7,\"strip\":\"webtest\",\"kind\":"
-    "\"share\","
+    "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"tasks\":[{"
+    "\"id\":7,\"strip\":\"webtest\",\"kind\":\"share\","
     "\"name\":\"w03\",\"frames\":[3,4],\"state\":\"waiting\",\"reason\":\"\","
     "\"crops\":5},{\"id\":8,\"strip\":\"webtest\",\"kind\":\"preview\","
     "\"name\":\"strip\",\"frames\":[],\"state\":\"failed\","
@@ -269,53 +238,49 @@ static void test_writers(void) {
                             &status, out, sizeof out) > 0);
 }
 
-/* kind focus: a sweep's keys, read and written back */
-static void test_focus_kind(void) {
-  sc_task task;
-  const char* text =
-    "{\"strip\":\"a\",\"kind\":\"focus\",\"name\":\"b07\","
-    "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,"
-    "\"ppi\":1000,\"bin\":0},\"focus\":{\"sweep\":[-500,0,500],"
-    "\"crop\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":500}},"
-    "\"frames\":[],\"then\":\"wait\"}";
-  CHECK(parse(text, &task) == 0);
-  CHECK(task.kind == SC_TASK_FOCUS && task.focus.form == SC_FOCUS_SWEEP);
-  CHECK(strcmp(task.body, text) == 0);
-  expect_refused(
-    "{\"strip\":\"a\",\"kind\":\"focus\",\"name\":\"b\","
-    "\"then\":\"home\"}",
-    "needs window");
-}
-
-/* a file's outcome: every key read, reason optional and unescaped; a
- * result that is neither word, or a missing key, refused with its text */
-static void test_file(void) {
-  body_file file;
-  const char* written =
-    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":\"s/03.dng\","
-    "\"result\":\"written\",\"bytes\":4194304}";
-  CHECK(body_parse_file(written, strlen(written), &file, g_reason) == 0);
-  CHECK(file.task == 7 && file.frame == 3 && file.bytes == 4194304);
-  CHECK(strcmp(file.strip, "s") == 0 && strcmp(file.file, "s/03.dng") == 0);
-  CHECK(strcmp(file.result, "written") == 0 && file.reason[0] == 0);
-  const char* failed =
-    "{\"task\":0,\"strip\":\"s\",\"frame\":4,\"file\":\"s/04.dng\","
-    "\"result\":\"failed\",\"bytes\":0,\"reason\":\"disk \\\"full\\\"\"}";
-  CHECK(body_parse_file(failed, strlen(failed), &file, g_reason) == 0);
-  CHECK(strcmp(file.reason, "disk \"full\"") == 0);
-  const char* done =
-    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":"
-    "\"x\",\"result\":\"done\",\"bytes\":1}";
-  CHECK(body_parse_file(done, strlen(done), &file, g_reason) == -1);
-  CHECK(strcmp(g_reason, "result: written or failed") == 0);
-  const char* missing = "{\"task\":7,\"strip\":\"s\"}";
-  CHECK(body_parse_file(missing, strlen(missing), &file, g_reason) == -1);
-  CHECK(strcmp(g_reason, "needs frame") == 0);
-  const char* negative =
-    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":"
-    "\"x\",\"result\":\"failed\",\"bytes\":-1}";
-  CHECK(body_parse_file(negative, strlen(negative), &file, g_reason) == -1);
-  CHECK(strcmp(g_reason, "bytes: out of range") == 0);
+/* the ledger: each record's numbers and words (the snapshot's), oldest
+ * first (pinned); the longest record fits BODY_LEDGER_MAX */
+static void test_ledger(void) {
+  sc_ledger_record records[SC_LEDGER_TASKS];
+  memset(records, 0, sizeof records);
+  records[0].boot = 99;
+  records[0].scan_hash = 0xE40C292Cu;
+  records[0].id = 7;
+  records[0].frame = 3;
+  records[0].kind = SC_TASK_SHARE;
+  records[0].result = SC_TASK_DONE;
+  records[0].reason = SC_END_NONE;
+  records[0].flags = SC_LEDGER_WHOLE;
+  records[1].boot = 99;
+  records[1].scan_hash = 1;
+  records[1].id = 8;
+  records[1].frame = 0;
+  records[1].kind = SC_TASK_PREVIEW;
+  records[1].result = SC_TASK_STOPPED;
+  records[1].reason = SC_END_JOB_ENDED;
+  static char out[BODY_LEDGER_MAX];
+  CHECK(body_write_ledger(records, 0, out, sizeof out) == 2);
+  CHECK(strcmp(out, "[]") == 0);
+  int32_t length = body_write_ledger(records, 2, out, sizeof out);
+  const char* want =
+    "[{\"boot\":99,\"id\":7,\"scan\":3826002220,\"kind\":\"share\","
+    "\"frame\":3,\"result\":\"done\",\"reason\":\"\",\"whole\":true},"
+    "{\"boot\":99,\"id\":8,\"scan\":1,\"kind\":\"preview\",\"frame\":0,"
+    "\"result\":\"stopped\",\"reason\":\"job ended\",\"whole\":false}]";
+  CHECK(strcmp(out, want) == 0);
+  CHECK(length == (int32_t)strlen(want));
+  for(uint32_t index = 0; index < SC_LEDGER_TASKS; index++) {
+    records[index].boot = UINT32_MAX;
+    records[index].scan_hash = UINT32_MAX;
+    records[index].id = UINT16_MAX;
+    records[index].frame = UINT16_MAX;
+    records[index].kind = SC_TASK_PREVIEW;
+    records[index].result = SC_TASK_STOPPED;
+    records[index].reason = SC_END_QUEUE_STOPPED;
+    records[index].flags = 0;
+  }
+  CHECK(body_write_ledger(records, SC_LEDGER_TASKS, out, sizeof out) > 0);
+  CHECK(body_write_ledger(records, SC_LEDGER_TASKS, out, 20) == -1);
 }
 
 int main(void) {
@@ -323,9 +288,9 @@ int main(void) {
   test_sweep_preview();
   test_one_window_kind();
   test_refusals();
-  test_focus_and_stats();
+  test_focus();
+  test_channel();
   test_writers();
-  test_focus_kind();
-  test_file();
+  test_ledger();
   return TEST_DONE();
 }

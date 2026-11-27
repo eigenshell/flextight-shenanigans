@@ -3,8 +3,8 @@
 #define FTWEBD_BODY_H
 
 /* The JSON ftwebd reads and writes (spec section 3 and 8): a task as the
- * page posts it, the page's answer to a waiting task, a ledger line's
- * stats; the queue's snapshot and the session out. Strict and small:
+ * page posts it, the page's answer to a waiting task in; the queue's
+ * snapshot, the session and the ledger out. Strict and small:
  * objects, arrays of integers, strings of printable ASCII (escapes \"
  * and \\ only), integers (no fraction, no exponent); no true, false or
  * null in. Unknown and repeated keys are refused. No heap, no globals:
@@ -19,17 +19,19 @@
 
 /* a refusal's text, NUL included */
 #define BODY_REASON_MAX 160
-/* a frame number's largest value (strip.review's 9999) */
+/* a frame number's largest value (a task's frames) */
 #define BODY_FRAME_MAX 9999
 /* the snapshot's text at its longest: per task its fields escaped (six
  * bytes a character at worst) and its keys, and the head */
 #define BODY_TASK_JSON_MAX \
   (6 * (2 * SC_TASK_NAME_MAX + SC_TASK_FRAMES_MAX + SC_REASON_MAX) + 256)
 #define BODY_SNAPSHOT_MAX (SC_QUEUE_SLOTS * BODY_TASK_JSON_MAX + 256)
+/* the ledger's text at its longest: a record's keys and its largest
+ * numbers and words (about 140 bytes) */
+#define BODY_LEDGER_MAX (SC_LEDGER_TASKS * 192 + 8)
 
-/* A posted task (POST /api/tasks) into task: every field, and task->body
- * the task written again canonically (body_write_task), one line. The
- * names, the window's safety and the rest are sc_queue_add's.
+/* A posted task (POST /api/tasks) into task: every field. The names,
+ * the window's safety and the rest are sc_queue_add's.
  * text, length  the request body
  * task          receives the task (zeroed first)
  * reason        why it was refused
@@ -42,51 +44,20 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
 int32_t body_parse_focus(const char* text, size_t length, sc_focus* answer,
                          char reason[BODY_REASON_MAX]);
 
-/* A ledger line's stats (PUT /api/ledger/{id}): {"stats":"..."}. The
- * text itself is sc_ledger_add_stats's to check. 0, or -1. */
-int32_t body_parse_stats(const char* text, size_t length,
-                         char stats[SC_LEDGER_STATS_MAX],
-                         char reason[BODY_REASON_MAX]);
+/* an update channel's name at its longest, NUL included ("release") */
+#define BODY_CHANNEL_MAX 16
 
-/* the longest file name the page reports, NUL included */
-#define BODY_FILE_MAX 160
-/* the longest result word ("written", "failed"), NUL included */
-#define BODY_RESULT_MAX 16
-
-/* A file's outcome as the page posts it (POST /api/ledger/files). */
-typedef struct body_file {
-  /* the window task the frame was scanned in; 0: not known */
-  uint32_t task;
-  /* the strip */
-  char strip[SC_TASK_NAME_MAX];
-  /* the frame's number */
-  uint32_t frame;
-  /* the file below the output folder */
-  char file[BODY_FILE_MAX];
-  /* "written" or "failed" */
-  char result[BODY_RESULT_MAX];
-  /* the file's bytes */
-  uint64_t bytes;
-  /* why it failed ("" for none) */
-  char reason[SC_REASON_MAX];
-} body_file;
-
-/* A file's outcome (POST /api/ledger/files): {"task":7,"strip":"...",
- * "frame":3,"file":"...","result":"written"|"failed","bytes":N,
- * "reason":"..."}, every key but reason needed. Whether the words hold
- * spaces is sc_ledger_add_file's to check. 0, or -1 (reason says why). */
-int32_t body_parse_file(const char* text, size_t length, body_file* file,
-                        char reason[BODY_REASON_MAX]);
-
-/* task as one line of JSON, keys in a fixed order (what strip.resume
- * keeps). Returns the length, or -1 when it does not fit capacity. */
-int32_t body_write_task(const sc_task* task, char* out, size_t capacity);
+/* The update channel the page picks (POST /api/update/channel):
+ * {"channel":"..."}. Whether the name is one is sc_update's to say.
+ * 0, or -1 (reason says why). */
+int32_t body_parse_channel(const char* text, size_t length,
+                           char channel[BODY_CHANNEL_MAX],
+                           char reason[BODY_REASON_MAX]);
 
 /* The queue's snapshot:
- * {"rev":R,"boot":B,"is_park_failed":b,"is_ledger_failed":
- * b,"tasks":[{"id","strip","kind","name","frames":[..],
- * "state","reason","crops"}]} with frames as the page sent them (an
- * array).
+ * {"rev":R,"boot":B,"is_park_failed":b,"tasks":[{"id","strip","kind",
+ * "name","frames":[..],"state","reason","crops"}]} with frames as the
+ * page sent them (an array).
  * Returns the length, or -1 when it does not fit capacity. */
 int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
                             const sc_task_status* tasks, uint32_t count,
@@ -98,6 +69,14 @@ int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
 int32_t body_write_session(uint64_t revision, uint32_t boot,
                            bool has_controller, uint32_t epoch, char* out,
                            size_t capacity);
+
+/* The ledger (GET /api/ledger), oldest first:
+ * [{"boot":B,"id":N,"scan":H,"kind":"share","frame":F,"result":"done",
+ * "reason":"","whole":true}] (scan the label's FNV-1a hash, a number;
+ * kind, result and reason spelt as the snapshot spells them).
+ * Returns the length, or -1 when it does not fit capacity. */
+int32_t body_write_ledger(const sc_ledger_record* records, uint32_t count,
+                          char* out, size_t capacity);
 
 /* text as a JSON string with its quotes ('"', '\\' and control
  * characters escaped). Returns the length, or -1 when it does not fit

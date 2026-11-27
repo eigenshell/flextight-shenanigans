@@ -3,13 +3,14 @@
 (ftwebd_fake, as ft_fake): the session lock and its token checks, the
 viewer's metadata-only routes, the task queue's JSON routes and every
 refusal, a focus sweep answered over HTTP, the end of a job (controller
-gone, take-over), the event stream, the ledger, strip.resume, a failed
-park, the microcode at start, a clean stop, and one share window's data
-stream byte for byte as ft wrote its files
+gone, take-over), the event stream, the 4-task ledger in RAM (task ids
+per run), a failed park, the microcode at start, a clean stop, and one
+share window's data stream byte for byte as ft wrote its files
 (tests/fixtures/ftwebd/share_window.json); the data socket itself (every
 record from 0, a newer socket that resumes without loss or duplicate, a
-full ring that pauses the scanner, no scan file under strips/); also
-the page's files and the strip files' checks, as before."""
+full ring that pauses the scanner); the preview's END with the holder's
+barcode; Sancho keeps no file of a scan (no strips folder, no ledger
+file); also the page's files."""
 import base64
 import hashlib
 import json
@@ -116,7 +117,7 @@ class Server:
             cwd=self.cwd, env=env, stdout=self.out, stderr=subprocess.STDOUT)
         # up once it says its URL (printed after listen): a connect alone
         # could reach another test's ftwebd on a port taken first
-        ready = re.compile(r"^ftwebd: https?://.*:%d/ " % self.port, re.M)
+        ready = re.compile(r"^ftwebd: https?://.*:%d/$" % self.port, re.M)
         t0 = time.time()
         while time.time() - t0 < 10:
             if ready.search(self.output()):
@@ -136,9 +137,7 @@ class Server:
             headers=None):
         """(code, JSON or bytes); token: None = self.token, "" = none"""
         data = None
-        if isinstance(body, dict) and path.startswith("/api/strips"):
-            data = urllib.parse.urlencode(body).encode()
-        elif isinstance(body, dict):
+        if isinstance(body, dict):
             data = json.dumps(body).encode()
         elif isinstance(body, str):
             data = body.encode()
@@ -213,10 +212,6 @@ def fake(binary, cwd, **kw):
     return Server(binary, cwd, **kw)
 
 
-def strip(s, name="a"):
-    (s.cwd / "strips" / name).mkdir(parents=True, exist_ok=True)
-
-
 def preview(name="pv", strip="a", then="home"):
     return {"strip": strip, "kind": "preview", "name": name, "then": then}
 
@@ -243,8 +238,7 @@ def srv(binary, tmp_path):
 
 @pytest.fixture
 def ctl(srv):
-    """srv with strip a and the session claimed"""
-    strip(srv)
+    """srv with the session claimed"""
     srv.claim()
     return srv
 
@@ -575,17 +569,33 @@ def scan_files(scan):
 
 
 def no_scan_files(s):
-    """nothing but the small state files under strips/"""
-    for p in (s.cwd / "strips").rglob("*"):
-        assert p.is_dir() or p.name.startswith("strip.") and \
-            not p.name.startswith("strip.raw"), p
+    """Sancho keeps no file of a scan: no strips folder, no raw data, no
+    ledger file"""
+    assert not (s.cwd / "strips").exists()
+    assert not (s.cwd / "ledger.txt").exists()
+    assert not list(s.cwd.rglob("*.raw*"))
+
+
+def fnv1a(text):
+    """a scan label's 32-bit FNV-1a hash (the ledger's scan), from the
+    published constants"""
+    h = 0x811C9DC5
+    for byte in text.encode():
+        h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def ledger(s):
+    """GET /api/ledger as a viewer"""
+    code, body = s.req("GET", "/api/ledger", token="")
+    assert code == 200, body
+    return body
 
 
 def data_server(binary, tmp_path, **kw):
     """ftwebd_fake whose data stays until a reader acks it; a controller
     alive long enough for a test that pauses on purpose"""
     s = Server(binary, tmp_path, auto_ack=False, alive_ms=5000, **kw)
-    strip(s)
     s.claim()
     return s
 
@@ -629,8 +639,6 @@ def test_data_no_scan_files_after_preview_and_share(binary, tmp_path):
         sock_all(s, sh)
         assert s.wait(sh)["state"] == "done"
         no_scan_files(s)
-        assert sorted(p.name for p in (s.cwd / "strips" / "a").iterdir()) \
-            == []
     finally:
         s.close()
 
@@ -779,12 +787,6 @@ def test_data_stopped_task_sends_error(binary, tmp_path):
         s.close()
 
 
-def test_http_data_routes_are_gone(ctl):
-    """records and acks go over the data socket only"""
-    assert ctl.req("GET", "/api/tasks/1/data?from=0", raw=True)[0] == 404
-    assert ctl.req("POST", "/api/tasks/1/ack?record=0", raw=True)[0] == 404
-
-
 def test_socket_handshake(ctl):
     """GET /api/data upgrades (Sec-WebSocket-Accept is base64(SHA-1(key
     + GUID)), checked by Sock); a GET of it without Upgrade is 400"""
@@ -930,7 +932,6 @@ def test_socket_over_tls(binary, tmp_path):
     the acks read as they come (TLS receive_within)"""
     s = Server(binary, tmp_path, args=("--tls",), alive_ms=5000)
     try:
-        strip(s)
         s.claim()
         tid = s.add(share())
         recs = sock_all(s, tid, tls=True)
@@ -1017,7 +1018,6 @@ def test_boot_id_across_a_restart(binary, tmp_path):
     newest) starts fresh"""
     s = fake(binary, tmp_path)
     try:
-        strip(s)
         s.claim()
         s.wait(s.add(preview()))
         snap = s.req("GET", "/api/tasks")[1]
@@ -1063,7 +1063,6 @@ def test_body_unit():
 def test_claim_table(binary, tmp_path):
     s = fake(binary, tmp_path)
     try:
-        strip(s)
         first = s.claim()
         assert re.fullmatch(r"[0-9a-f]{32}", first["token"])
         assert first["epoch"] == 1
@@ -1109,15 +1108,8 @@ def test_force_takes_over_and_ends_the_job(ctl):
     assert t["reason"] == "job ended"
     # the old controller is a viewer now
     assert ctl.req("POST", "/api/tasks", preview(), token=a)[0] == 403
-    d = ctl.cwd / "strips" / "a"
     # its crops went (an aborted task leaves nothing)
-    assert not list(d.glob("w01_f*"))
-    # the body as ftwebd writes it again: one line, keys in order
-    assert (d / "strip.resume").read_text() == (
-        '{"strip":"a","kind":"share","name":"w01","window":{"x":5000,'
-        '"y":5000,"w":2000,"h":1000,"ppi":1000,"bin":0},"focus":{"sweep":'
-        '[-500,0,500],"crop":{"x":5000,"y":5000,"w":2000,"h":500}},'
-        '"frames":[2],"then":"home"}\n')
+    no_scan_files(ctl)
 
 
 @pytest.mark.parametrize("method, path, body", [
@@ -1130,15 +1122,7 @@ def test_force_takes_over_and_ends_the_job(ctl):
     ("PUT", "/api/focus.txt", "film = 1\n"),
     ("GET", "/api/dmax.txt", None),
     ("PUT", "/api/dmax.txt", "junk\n"),
-    ("PUT", "/api/ledger/1", {"stats": "x"}),
-    ("POST", "/api/strips", {"name": "b"}),
-    ("GET", "/api/strips/a/strip.review", None),
-    ("PUT", "/api/strips/a/strip.review", "1 pending\n"),
-    ("PUT", "/api/strips/a/strip.focus", "offset = 0\n"),
-    ("PUT", "/api/strips/a/strip.undo", "@state 2026-11-14T15:04:02Z\n"
-                                        + (FIX / "preview.job").read_text()),
-    ("GET", "/api/strips/a/strip.resume", None),
-    ("DELETE", "/api/strips/a/strip.resume", None),
+    ("PUT", "/api/focusmap", "junk\n"),
 ])
 def test_token_checks(ctl, method, path, body):
     """no token 401, another token 403; the controller's goes through"""
@@ -1147,53 +1131,20 @@ def test_token_checks(ctl, method, path, body):
     assert ctl.req(method, path, body, raw=True)[0] not in (401, 403)
 
 
-def test_scan_file_routes_are_gone(ctl):
-    """no scan file is kept, none is served (the data stream instead)"""
-    (ctl.cwd / "strips" / "a" / "w.raw").write_bytes(b"\x01" * 12)
-    for p in ("/api/strips/a/files", "/api/strips/a/files/w.raw"):
-        assert ctl.req("GET", p, raw=True)[0] == 404
-
-
 def test_token_in_the_query(ctl):
     """an EventSource sends no header: token= does as well"""
-    (ctl.cwd / "strips" / "a" / "strip.review").write_bytes(b"1 pending\n")
-    p = "/api/strips/a/strip.review"
+    (ctl.cwd / "dmax.txt").write_bytes(b"# none\n")
+    p = "/api/dmax.txt"
     assert ctl.req("GET", p + "?token=" + ctl.token, raw=True, token="") == \
-        (200, b"1 pending\n")
+        (200, b"# none\n")
     assert ctl.req("GET", p + "?token=" + "f" * 32, raw=True,
                    token="")[0] == 403
-
-
-@pytest.mark.parametrize("body,code", [
-    ("1 confirmed ppi=3000 peek=1\n2 skipped ppi=1220 peek=0\n", 200),
-    ("1 pending\n2 confirmed peek=1\n3 confirmed ppi=2450\n", 200),
-    ("1 confirmed peek=1 ppi=3000\n", 200),    # any order
-    ("1 confirmed ppi=99999\n", 422),          # out of the optics' range
-    ("1 confirmed ppi=\n", 422),
-    ("1 confirmed ppi=+3000\n", 422),
-    ("1 confirmed ppi=3000x\n", 422),
-    ("1 confirmed peek=2\n", 422),
-    ("1 confirmed peek=11\n", 422),
-    ("1 confirmed ppi=3000 ppi=3000\n", 422),  # once each
-    ("1 confirmed peek=1 peek=1\n", 422),
-    ("1 confirmed peek=1 ppi=3000 x=1\n", 422),
-    ("1 confirmed  ppi=3000\n", 422),          # one space between words
-    ("1 confirmed ppi=3000 \n", 422),          # nothing after the last
-])
-def test_strip_review_frame_settings(ctl, body, code):
-    """strip.review: "<frame> <decision>[ ppi=<n>][ peek=0|1]" (the
-    frame's own resolution and focus peek, one-scan-path rule 4)"""
-    p = "/api/strips/a/strip.review"
-    assert ctl.req("PUT", p, body, raw=True)[0] == code
-    if code == 200:
-        assert ctl.req("GET", p, raw=True) == (200, body.encode())
 
 
 def test_viewer_gets_metadata_only(ctl):
     tid = ctl.add(preview())
     ctl.wait(tid)
-    for path in ("/api/status", "/api/tasks", "/api/ledger", "/api/strips",
-                 "/api/scans", "/"):
+    for path in ("/api/status", "/api/tasks", "/api/ledger", "/"):
         assert ctl.req("GET", path, raw=True, token="")[0] == 200, path
     # no image data: the data socket wants the controller's token (its
     # hello "hello " is closed 4401 before any record)
@@ -1210,8 +1161,7 @@ def test_viewer_gets_metadata_only(ctl):
     for _, _, data in seen:
         assert set(data) in ({"id", "text"},
                              {"rev", "boot", "has_controller", "epoch"},
-                             {"rev", "boot", "is_park_failed", "is_ledger_failed",
-                              "tasks"})
+                             {"rev", "boot", "is_park_failed", "tasks"})
 
 
 # --- tasks ---
@@ -1223,11 +1173,11 @@ def test_preview_task(ctl):
     assert t == {"id": 1, "strip": "a", "kind": "preview", "name": "pv",
                  "frames": [], "state": "done", "reason": "", "crops": 0}
     # no scan file: the data went to the (auto-acking) stream
-    assert list((ctl.cwd / "strips" / "a").iterdir()) == []
+    no_scan_files(ctl)
     # then = home: parked at once
     assert ctl.cdb()[-3:] == [PARK, POLL, POLL]
     snap = ctl.tasks()
-    assert snap["is_park_failed"] is False and snap["is_ledger_failed"] is False
+    assert snap["is_park_failed"] is False and "is_ledger_failed" not in snap
 
 
 def test_share_window_files_equal_ft(binary, tmp_path):
@@ -1257,14 +1207,14 @@ def test_share_window_files_equal_ft(binary, tmp_path):
 @pytest.mark.parametrize("body, reason", [
     ("{", "bad JSON at byte 1"),
     ('{"strip":"a","kind":"scan","name":"x","then":"home"}',
-     "kind: preview, share or focus"),
+     "kind: preview or share"),
+    ('{"strip":"a","kind":"focus","name":"x","then":"home"}',
+     "kind: preview or share"),
     ('{"strip":"a","kind":"preview","name":"x"}', "needs then"),
     ('{"strip":"a","kind":"preview","name":"x","then":"home","rm":1}',
      'unknown key "rm"'),
     ('{"strip":"a","kind":"preview","name":".x","then":"home"}', "bad name"),
     ('{"strip":"a","kind":"preview","name":"x y","then":"home"}', "bad name"),
-    ('{"strip":"a","kind":"preview","name":"w01_f1","then":"home"}',
-     "name: not <name>_f<number> (a focus crop's)"),
 ])
 def test_task_refused(ctl, body, reason):
     assert ctl.req("POST", "/api/tasks", body) == (422, {"error": reason})
@@ -1276,7 +1226,7 @@ def test_one_window_kind(ctl):
     """one scan path: "archive" is no kind, dir and note are no keys
     (Sancho writes no scan file; the page writes each frame's files)"""
     assert ctl.req("POST", "/api/tasks", dict(share(), kind="archive")) == \
-        (422, {"error": "kind: preview, share or focus"})
+        (422, {"error": "kind: preview or share"})
     assert ctl.req("POST", "/api/tasks", dict(share(), note="frame=1")) == \
         (422, {"error": 'unknown key "note"'})
     assert ctl.req("POST", "/api/tasks", dict(share(), dir="a")) == \
@@ -1293,9 +1243,9 @@ def test_task_refusals_by_the_queue(ctl):
     code, e = ctl.req("POST", "/api/tasks", share(offset=10 ** 9))
     assert code == 422 and e["error"]
     assert len(ctl.cdb()) == before
-    # no such strip
-    assert ctl.req("POST", "/api/tasks", preview(strip="nope")) == \
-        (404, {"error": "no such strip"})
+    # the strip is a label (Sancho keeps no folder): a name, or refused
+    assert ctl.req("POST", "/api/tasks", preview(strip=".nope")) == \
+        (422, {"error": "bad strip"})
     # a name taken
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
@@ -1303,9 +1253,7 @@ def test_task_refusals_by_the_queue(ctl):
         (409, {"error": "name exists"})
     # 8 strips with tasks; a 9th: full
     for k in range(2, 9):
-        strip(ctl, "s%d" % k)
         ctl.add(preview(strip="s%d" % k))
-    strip(ctl, "s9")
     assert ctl.req("POST", "/api/tasks", preview(strip="s9")) == \
         (507, {"error": "too many strips"})
     # 32 slots: the head waits, the rest queue up behind it
@@ -1334,7 +1282,6 @@ def test_sweep_waiting_answer(ctl):
     tid = ctl.add(sweep(offsets=(-500, 0, 500)))
     t = ctl.wait(tid, ("waiting",))
     assert t["crops"] == 3
-    d = ctl.cwd / "strips" / "a"
     # more crops: the same band
     assert ctl.req("PUT", "/api/tasks/%d/focus" % tid,
                    {"sweep": [-250, 250]}) == (200, {"ok": True})
@@ -1347,12 +1294,11 @@ def test_sweep_waiting_answer(ctl):
     assert ctl.req("PUT", "/api/tasks/%d/focus" % tid, {"offset": -250}) == \
         (200, {"ok": True})
     assert ctl.wait(tid)["state"] == "done"
-    assert list(d.iterdir()) == []
-    line = ctl.req("GET", "/api/ledger", raw=True, token="")[1].decode()
-    assert re.fullmatch(
-        r"task id=1 time=\d+ strip=a kind=share name=w01 x=5000 y=5000 "
-        r"w=2000 h=1000 ppi=1000 bin=0 offset=-250 "
-        r"sweep=-500,0,500,-250,250 lines=39 ms=\d+ result=done\n", line)
+    no_scan_files(ctl)
+    # the ledger's record: frame 2 (the sweep's frames), scanned whole
+    assert ledger(ctl) == [{"boot": ctl.tasks()["boot"], "id": 1,
+                            "scan": fnv1a("a"), "kind": "share", "frame": 2,
+                            "result": "done", "reason": "", "whole": True}]
 
 
 def test_delete_queued_and_waiting(ctl):
@@ -1364,38 +1310,27 @@ def test_delete_queued_and_waiting(ctl):
     assert [t["id"] for t in ctl.tasks()["tasks"]] == [first]
     assert ctl.req("DELETE", "/api/tasks/%d" % first)[1]["was"] == "stopping"
     assert ctl.wait(first)["state"] == "stopped"
-    assert list((ctl.cwd / "strips" / "a").iterdir()) == []
-    # deleted by the controller: no job ended, no strip.resume
-    assert not (ctl.cwd / "strips" / "a" / "strip.resume").exists()
+    no_scan_files(ctl)
 
 
 def test_discard_leaves_other_files(ctl):
-    """a deleted task writes nothing, and removes nothing it did not
-    write (files of the same name stay as they were)"""
-    d = ctl.cwd / "strips" / "a"
-    old = ["w01.raw", "w01.raw.txt"] + ["w01_f%d.raw" % k for k in range(4, 9)]
-    for f in old:
-        (d / f).write_bytes(b"\x03" * 5)
+    """a deleted task writes nothing, and removes nothing of Sancho's own
+    (its focus map stays as it was)"""
+    (ctl.cwd / "focusmap.txt").write_bytes(b"\x03" * 5)
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
     assert ctl.req("DELETE", "/api/tasks/%d" % tid)[1]["was"] == "stopping"
     assert ctl.wait(tid)["state"] == "stopped"
-    assert sorted(p.name for p in d.glob("w01*")) == sorted(old)
-    assert all((d / f).read_bytes() == b"\x03" * 5 for f in old)
+    no_scan_files(ctl)
+    assert (ctl.cwd / "focusmap.txt").read_bytes() == b"\x03" * 5
 
 
 def test_failed_scan_sends_error(binary, tmp_path):
-    """no scanner: the preview fails, its stream says ERROR, and an
-    earlier preview's files stay"""
+    """no scanner: the preview fails and its stream says ERROR"""
     s = data_server(binary, tmp_path, devs="none")
     try:
-        d = s.cwd / "strips" / "a"
-        old = ["pv.raw", "pv.raw.cal", "pv.raw.faul", "pv.raw.txt"]
-        for f in old:
-            (d / f).write_bytes(b"\x04" * 3)
         tid = s.add(preview())
         assert s.wait(tid)["state"] == "failed"
-        assert all((d / f).read_bytes() == b"\x04" * 3 for f in old)
         d = Sock(s)
         d.open(tid)
         r = d.record()
@@ -1440,41 +1375,16 @@ def test_controller_gone_ends_the_job(ctl):
     t = ctl.wait(waiting, ("stopped",), secs=5)
     assert t["reason"] == "job ended"
     assert ctl.task(queued)["state"] == "stopped"
-    d = ctl.cwd / "strips" / "a"
-    # no scan file, finished or not: only strip.resume
-    assert sorted(p.name for p in d.iterdir()) == ["strip.resume"]
-    lines = (d / "strip.resume").read_text().splitlines()
-    assert [json.loads(l)["name"] for l in lines] == ["w01", "w02"]
-    assert lines[1] == ('{"strip":"a","kind":"share","name":"w02",'
-                        '"window":{"x":5000,"y":5000,"w":2000,"h":1000,'
-                        '"ppi":1000,"bin":0},"focus":{"offset":0},'
-                        '"frames":[3,4],"then":"home"}')
+    # no scan file, finished or not
+    no_scan_files(ctl)
     ctl.wait_for(lambda: ctl.cdb()[-3:] == [PARK, POLL, POLL])
-    led = ctl.req("GET", "/api/ledger", raw=True, token="")[1].decode()
-    # the preview ended before the others came (the queue went empty):
-    # the job is the two later tasks
-    assert led.splitlines()[-1] == "job strip=a done=0 of=2 result=interrupted"
-    assert re.search(r"\ntask id=2 .* result=stopped reason=\"job ended\"\n",
-                     led)
-    # the page reads it, then deletes it (token: claim again)
-    ctl.claim()
-    code, b = ctl.req("GET", "/api/strips/a/strip.resume", raw=True)
-    assert code == 200 and b.decode().splitlines() == lines
-    assert ctl.req("DELETE", "/api/strips/a/strip.resume") == \
-        (200, {"ok": True})
-    assert ctl.req("DELETE", "/api/strips/a/strip.resume")[0] == 404
-
-
-def test_resume_appends(ctl):
-    """a second ended job adds to strip.resume (the page deletes it)"""
-    for name in ("w01", "w02"):
-        tid = ctl.add(sweep(name=name))
-        ctl.wait(tid, ("waiting",))
-        ctl.claim(force=True)
-        ctl.wait(tid, ("stopped",))
-    lines = (ctl.cwd / "strips" / "a" / "strip.resume").read_text()
-    assert [json.loads(l)["name"] for l in lines.splitlines()] == \
-        ["w01", "w02"]
+    # the ledger: the preview, then the sweep the job's end stopped; the
+    # queued window never ran (no record)
+    boot = ctl.tasks()["boot"]
+    assert [(r["id"], r["kind"], r["frame"], r["result"], r["reason"],
+             r["whole"], r["boot"]) for r in ledger(ctl)] == [
+        (done, "preview", 0, "done", "", True, boot),
+        (waiting, "share", 2, "stopped", "job ended", False, boot)]
 
 
 def test_open_stream_keeps_the_controller(ctl):
@@ -1605,7 +1515,6 @@ def test_no_scanner_and_park_failed(binary, tmp_path):
     s = fake(binary, tmp_path, devs="none")
     try:
         assert "no scanner yet" in s.output()
-        strip(s)
         s.claim()
         tid = s.add(preview())
         assert s.wait(tid) == dict(s.task(tid), state="failed",
@@ -1631,7 +1540,6 @@ def test_microcode_at_start(binary, tmp_path):
     try:
         assert "uploading its microcode" in s.output()
         assert "microcode running" in s.output()
-        strip(s)
         s.claim()
         s.wait(s.add(preview()))
         assert "holding 35000 ms before calibration" in s.output()
@@ -1657,99 +1565,63 @@ def test_stop_parks(ctl):
     assert ctl.p.wait(10) == 0
     assert ctl.cdb()[-3:] == [PARK, POLL, POLL]
     assert "ftwebd: stopped\n" in ctl.output()
-    led = (ctl.cwd / "ledger.txt").read_text()
-    assert 'result=stopped reason="queue stopped"' in led
+    # the ledger is RAM only: no file left behind
+    no_scan_files(ctl)
 
 
-def test_ledger_survives_a_restart(binary, tmp_path):
+def test_ledger_ring(ctl):
+    """the last 4 tasks that ended (and ran), oldest first, 16 bytes each
+    in RAM: run, id, scan (its label's FNV-1a hash), kind, first frame,
+    result, reason, whole; another scan's tasks in the same ring"""
+    assert ledger(ctl) == []
+    ids = [ctl.wait(ctl.add(preview(name="pv%d" % k, then="wait")))["id"]
+           for k in range(3)]
+    other = ctl.add(share(name="w07", strip="2026-11-27_001", frames=(7, 8)))
+    assert ctl.wait(other)["state"] == "done"
+    boot = ctl.tasks()["boot"]
+    assert [r["id"] for r in ledger(ctl)] == ids + [other]
+    last = ctl.add(share(name="w10", frames=(10, 11)))
+    assert ctl.wait(last)["state"] == "done"
+    led = ledger(ctl)
+    # the oldest of 5 pushed out
+    assert [r["id"] for r in led] == ids[1:] + [other, last]
+    assert led[2] == {"boot": boot, "id": other, "scan":
+                      fnv1a("2026-11-27_001"), "kind": "share", "frame": 7,
+                      "result": "done", "reason": "", "whole": True}
+    assert led[0] == {"boot": boot, "id": ids[1], "scan": fnv1a("a"),
+                      "kind": "preview", "frame": 0, "result": "done",
+                      "reason": "", "whole": True}
+    assert led[3]["frame"] == 10 and led[3]["scan"] == fnv1a("a")
+
+
+def test_ids_per_boot(binary, tmp_path):
+    """task ids start at 1 each run (no ledger to go on from: it is RAM
+    only); a restarted ftwebd's ledger is empty and its boot id another,
+    so (boot, id) names a task across restarts"""
     s = fake(binary, tmp_path)
     try:
-        strip(s)
         s.claim()
-        s.wait(s.add(preview()))
-    finally:
-        s.close()
-    s = fake(binary, tmp_path)
-    try:
-        assert s.req("GET", "/api/ledger", raw=True, token="")[1] == \
-            (tmp_path / "ledger.txt").read_bytes()
-        s.claim()
-        # ids go on above the ledger's newest
+        assert s.add(preview()) == 1
+        s.wait(1)
         assert s.add(preview(name="pv2")) == 2
+        s.wait(2)
+        first = s.tasks()["boot"]
+        assert [(r["boot"], r["id"]) for r in ledger(s)] == \
+            [(first, 1), (first, 2)]
     finally:
         s.close()
-
-
-def test_unreadable_ledger_stops_the_start(binary, tmp_path):
-    """ledger.txt there but not readable: ftwebd does not start (an
-    empty ledger would overwrite its history at the next store)"""
-    (tmp_path / "ledger.txt").mkdir()
-    r = subprocess.run([str(binary), "--port", str(free_port())],
-                       cwd=tmp_path, capture_output=True, text=True,
-                       timeout=10, env=dict(os.environ,
-                                            FTIO_FAKE_DEVS="micro-scan"))
-    assert r.returncode == 1
-    assert re.search(r"^ftwebd: cannot read ledger.txt \(.+\); not "
-                     r"started: a store would lose its history$",
-                     r.stderr, re.M), r.stderr
-
-
-def test_ledger_stats(ctl):
-    tid = ctl.wait(ctl.add(preview()))["id"]
-    p = "/api/ledger/%d" % tid
-    assert ctl.req("PUT", p, {"stats": "sharp=0.0412"}) == (200, {"ok": True})
-    assert ctl.req("PUT", p, {"stats": "again"}) == \
-        (409, {"error": "stats already"})
-    assert ctl.req("PUT", "/api/ledger/77", {"stats": "x"}) == \
-        (202, {"ok": True, "pending": True})
-    assert ctl.req("PUT", "/api/ledger/0", {"stats": "x"})[0] == 404
-    assert ctl.req("PUT", p, {"stats": 'a"b'})[0] == 422
-    assert ctl.req("PUT", p, {"nope": "x"}) == \
-        (422, {"error": 'unknown key "nope"'})
-    led = (ctl.cwd / "ledger.txt").read_text()
-    assert led.endswith(' result=done stats="sharp=0.0412"\n')
-
-
-def test_ledger_files(ctl):
-    """the page's report of each file (one-scan-path ledger): a line per
-    file, Sancho's time on it; a bad body or strip refused; viewers
-    cannot post"""
-    p = "/api/ledger/files"
-    body = {"task": 7, "strip": "a", "frame": 3, "file": "a/03.dng",
-            "result": "written", "bytes": 4194304}
-    assert ctl.req("POST", p, body) == (200, {"ok": True})
-    bad = dict(body, result="failed", reason='disk "full"', file="a/04.dng",
-               frame=4, bytes=0)
-    assert ctl.req("POST", p, bad) == (200, {"ok": True})
-    led = ctl.req("GET", "/api/ledger", raw=True, token="")[1].decode()
-    assert re.search(r"^file task=7 time=\d+ strip=a frame=3 file=a/03\.dng "
-                     r"result=written bytes=4194304$", led, re.M), led
-    assert re.search(r"^file task=7 time=\d+ strip=a frame=4 file=a/04\.dng "
-                     r"result=failed bytes=0 reason=\"disk 'full'\"$", led,
-                     re.M), led
-    assert ctl.req("POST", p, dict(body, strip="nope")) == \
-        (404, {"error": "no such strip"})
-    assert ctl.req("POST", p, dict(body, result="done")) == \
-        (422, {"error": "result: written or failed"})
-    assert ctl.req("POST", p, dict(body, file="a b"))[0] == 422
-    assert ctl.req("POST", p, {"task": 7}) == \
-        (422, {"error": "needs strip"})
-    assert ctl.req("POST", p, body, token="")[0] == 401
-    # stored as served: ledger.txt holds the two lines
-    assert (ctl.cwd / "ledger.txt").read_text() == led
-
-
-def test_ledger_store_failure_is_visible(ctl):
-    """ledger.txt cannot be written (a folder in its way): the snapshot
-    says so, the task still ends"""
-    (ctl.cwd / "ledger.txt.tmp").mkdir()
-    tid = ctl.add(preview())
-    assert ctl.wait(tid)["state"] == "done"
-    assert ctl.tasks()["is_ledger_failed"] is True
-    assert "cannot write ledger.txt" in ctl.output()
-    (ctl.cwd / "ledger.txt.tmp").rmdir()
-    ctl.wait(ctl.add(preview(name="pv2")))
-    assert ctl.tasks()["is_ledger_failed"] is False
+    no_scan_files(s)
+    s = fake(binary, tmp_path)
+    try:
+        s.claim()
+        assert ledger(s) == []
+        assert s.add(preview()) == 1
+        s.wait(1)
+        second = s.tasks()["boot"]
+        assert second != first
+        assert [(r["boot"], r["id"]) for r in ledger(s)] == [(second, 1)]
+    finally:
+        s.close()
 
 
 def test_focus_txt(ctl):
@@ -1782,91 +1654,55 @@ def test_dmax_txt(ctl):
         == (422, {"error": "dmax file line 2: values out of range"})
 
 
-# --- the page's files and the strip files (as before, with a token) ---
+# --- the strip is a label; the strip store's routes are gone ---
 
-@pytest.mark.parametrize("name", ["", ".a", "a/b", "..", "a b", "x" * 64])
-def test_strip_names(ctl, name):
-    assert ctl.req("POST", "/api/strips", {"name": name})[0] == 422
+@pytest.mark.parametrize("name, why", [
+    ("", "bad strip"), (".a", "bad strip"), ("a/b", "bad strip"),
+    ("..", "bad strip"), ("a b", "bad strip"), ("x" * 64, "strip: too long")])
+def test_strip_labels(ctl, name, why):
+    """a task's strip is the page's scan id: a name (no folder behind
+    it), else refused"""
+    assert ctl.req("POST", "/api/tasks", preview(strip=name)) == \
+        (422, {"error": why})
 
 
-def test_strip_name_63(ctl):
-    assert ctl.req("POST", "/api/strips", {"name": "x" * 63}) == \
-        (200, {"name": "x" * 63})
+def test_strip_label_63(ctl):
+    tid = ctl.add(preview(strip="x" * 63))
+    assert ctl.wait(tid)["strip"] == "x" * 63
+    no_scan_files(ctl)
 
 
-@pytest.mark.parametrize("path", [
-    "/api/strips/a/files/..%2fstrip.job",
-    "/api/strips/a/files/.hidden",
-    "/api/strips/../files",
-    "/..%2f..%2fetc%2fpasswd",
+@pytest.mark.parametrize("method, path, body", [
+    ("GET", "/api/strips", None),
+    ("POST", "/api/strips", "name=b"),
+    ("GET", "/api/strips/a/strip.job", None),
+    ("PUT", "/api/strips/a/strip.job", "[strip]\n"),
+    ("GET", "/api/strips/a/strip.scan", None),
+    ("POST", "/api/ledger/files", {"task": 1}),
+    ("PUT", "/api/ledger/1", {"stats": "x"}),
+    ("GET", "/api/scans", None),
+    ("GET", "/..%2f..%2fetc%2fpasswd", None),
 ])
-def test_traversal_refused(ctl, path):
-    assert ctl.req("GET", path, raw=True)[0] == 404
+def test_strip_store_gone(ctl, method, path, body):
+    """Sancho stores no user data: the strip store's and the old ledger's
+    routes answer 404"""
+    assert ctl.req(method, path, body, raw=True)[0] == 404
 
 
-def test_job_put_validated(ctl):
-    d = ctl.cwd / "strips" / "a"
-    job = (FIX / "preview.job").read_text()
-    code, e = ctl.req("PUT", "/api/strips/a/strip.job", "[strip]\nbogus = 1\n")
-    assert code == 422 and "bogus" in e["error"]
-    assert not (d / "strip.job").exists()
-    assert ctl.req("PUT", "/api/strips/a/strip.job", job) == (200, {"ok": True})
-    assert ctl.req("PUT", "/api/strips/a/strip.preview.job", job) == \
-        (200, {"ok": True})
-    assert (d / "strip.preview.job").read_text() == job
-    assert ctl.req("GET", "/api/strips")[1] == \
-        [{"name": "a", "job": True, "png": False, "print": False}]
-
-
-def test_print_put_validated(ctl):
-    d = ctl.cwd / "strips" / "a"
-    code, e = ctl.req("PUT", "/api/strips/a/strip.print",
-                      "emulsion = generic-neg\n[frame 2]\ncmyd = 1 x\n")
-    assert code == 422 and e["error"].startswith("line 3: cmyd:")
-    good = "emulsion = generic-neg\n\n[frame 2]\ncmyd = 1 0 0 -1\n"
-    assert ctl.req("PUT", "/api/strips/a/strip.print", good) == \
-        (200, {"ok": True})
-    assert (d / "strip.print").read_text() == good
-
-
-def test_review_and_focus_put_validated(ctl):
-    p = "/api/strips/a/strip.review"
-    good = "1 confirmed\n2 skipped\n3 pending\n"
-    assert ctl.req("PUT", p, good) == (200, {"ok": True})
-    assert ctl.req("GET", p, raw=True) == (200, good.encode())
-    assert ctl.req("PUT", p, "1 maybe\n") == (422, {
-        "error": "line 1: '1 maybe' is not <frame> pending|confirmed|skipped"
-                 "[ ppi=N][ peek=0|1]"})
-    p = "/api/strips/a/strip.focus"
-    good = "offset = -620\nscale = 6000\nwhen = 2026-11-13T10:00:00\n"
-    assert ctl.req("PUT", p, good) == (200, {"ok": True})
-    assert ctl.req("GET", p, raw=True) == (200, good.encode())
-    assert ctl.req("PUT", p, "a\tb\n") == (422, {
-        "error": "strip.focus: printable ASCII lines only"})
-    assert ctl.req("PUT", p, "x" * 4097)[0] == 422
-
-
-def test_undo_put_validated(ctl):
-    """strip.undo: a valid stack is kept and served back; an entry whose job
-    text does not parse is refused (422, and the old file stays); an empty
-    file clears it; the job fallback must not catch it"""
-    d = ctl.cwd / "strips" / "a"
-    job = (FIX / "preview.job").read_text()
-    p = "/api/strips/a/strip.undo"
-    good = ("@undo 1 2026-11-14T15:02:11Z split 4 9\n" + job +
-            "@state 2026-11-14T15:04:02Z\n" + job)
-    assert ctl.req("PUT", p, good) == (200, {"ok": True})
-    assert (d / "strip.undo").read_text() == good
-    assert ctl.req("GET", p, raw=True) == (200, good.encode())
-    # no [strip] section: the job fallback would say so; the undo checker
-    # names the entry instead
-    code, e = ctl.req("PUT", p, "@undo 1 2026-11-14T15:02:11Z merge 5 6\n"
-                                "[strip]\nbogus = 1\n")
-    assert code == 422 and "bogus" in e["error"], e
-    assert (d / "strip.undo").read_text() == good
-    assert ctl.req("PUT", p, "1 confirmed\n")[0] == 422
-    assert ctl.req("PUT", p, "") == (200, {"ok": True})
-    assert ctl.req("GET", p, raw=True) == (200, b"")
+def test_body_cap(ctl):
+    """bodies are 16 KiB at most (413, said from the head alone: no body
+    sent here): the focus map's lines, focus.txt and dmax.txt are a few
+    KB; the microcode's route alone takes 64 KiB (sancho/server/test's
+    test_http reads the bodies that fit)"""
+    def code_for(path, length):
+        with socket.create_connection(("127.0.0.1", ctl.port), 5) as c:
+            c.sendall(b"PUT %s HTTP/1.1\r\nX-Sancho-Token: %s\r\n"
+                      b"Content-Length: %d\r\n\r\n"
+                      % (path.encode(), ctl.token.encode(), length))
+            return int(c.recv(65536).split()[1])
+    assert code_for("/api/focusmap", 16 * 1024 + 1) == 413
+    assert code_for("/api/dmax.txt", 64 * 1024) == 413
+    assert code_for("/setup/microcode", 64 * 1024 + 1) == 413
 
 
 def head_of(s, path, inm=None):
@@ -1880,7 +1716,8 @@ def head_of(s, path, inm=None):
         return e.code, dict(e.headers), e.read()
 
 
-@pytest.mark.parametrize("path", ["/", "/ftweb.js", "/review.js", "/output.js"])
+@pytest.mark.parametrize("path", ["/", "/ftweb.js", "/review.js", "/output.js",
+                                  "/library.js", "/viewer.js"])
 def test_page_files_revalidate(srv, path):
     code, h, body = head_of(srv, path)
     assert code == 200 and h["Cache-Control"] == "no-cache"
@@ -1939,50 +1776,14 @@ def test_status_version(binary, srv):
     assert (r.returncode, r.stdout) == (0, "ftwebd 1.0.0-alpha1\n")
 
 
-def test_recent_scans_placeholder(srv):
-    assert srv.req("GET", "/api/scans") == (200, [])
-
-
-def test_strip_with_choices(ctl):
-    body = {"name": "b", "ppi": "1730", "holder": "24x217",
-            "emulsion": "generic-neg"}
-    assert ctl.req("POST", "/api/strips", body) == (200, {"name": "b"})
-    t = (ctl.cwd / "strips" / "b" / "strip.scan").read_text()
-    assert re.fullmatch(r"ppi = 1730\nholder = 24x217\n"
-                        r"emulsion = generic-neg\n"
-                        r"created = \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\n", t)
-    code, e = ctl.req("POST", "/api/strips", {"name": "c", "ppi": "1730"})
-    assert (code, e["error"]) == (422, "ppi, holder and emulsion go together")
-    # one scan path (plan U6): type, film and hid are no choices now
-    for gone in ({"type": "archive"}, {"film": "bw"}, {"hid": "h-1"}):
-        name = "g" + list(gone)[0]
-        assert ctl.req("POST", "/api/strips", dict(body, name=name, **gone)) \
-            == (200, {"name": name})
-        t = (ctl.cwd / "strips" / name / "strip.scan").read_text()
-        assert t.startswith("ppi = 1730\n") and list(gone)[0] not in t
-    code, e = ctl.req("POST", "/api/strips", dict(body, name="c", ppi="500"))
-    assert (code, e["error"]) == (422, "ppi: 500 is out of the optics' range")
-    # "auto": the preview reads the holder off its barcode
-    assert ctl.req("POST", "/api/strips", dict(body, name="d",
-                                               holder="auto")) == \
-        (200, {"name": "d"})
-    t = (ctl.cwd / "strips" / "d" / "strip.scan").read_text()
-    assert "\nholder = auto\n" in t
-    code, e = ctl.req("POST", "/api/strips", dict(body, name="e",
-                                                  holder="60x120"))
-    assert (code, e["error"]) == (422, "holder: no holder '60x120'")
-
-
-@pytest.mark.parametrize("code, holder, note", [
-    (None, "24x217", None),
-    ("none", "auto", "no barcode read off the holder"),
-    ("7706", "auto", "barcode 7706: FlexColor 36x24x5, not supported yet"),
-])
-def test_preview_reads_the_holder_code(binary, tmp_path, code, holder, note):
-    """a strip made with holder=auto: its preview starts on the holder's
-    barcode (drum position 24500 - 12000, 4795 + 658 lines) and reads the
-    fake holder's code (ftio_fake: the lead before FlexColor's line 0)
-    into strip.scan; the page still gets the stock preview's 4795 lines"""
+@pytest.mark.parametrize("code", [None, "none", "7706"])
+def test_preview_reads_the_holder_code(binary, tmp_path, code):
+    """a preview starts on the holder's barcode (drum position 24500 -
+    12000, 4795 + 658 lines) and reads the fake holder's code (ftio_fake:
+    the lead before FlexColor's line 0); its END record says it
+    (holder_code=, the page decides the holder: test_ftweb.py's
+    test_wasm_holder_decide); the page still gets the stock preview's
+    4795 lines; a share window's END says none"""
     image = tmp_path / "image.bin"
     image.write_bytes(struct.pack("<H", 2000) * (666 * 3 * 5))
     env = {"FTIO_FAKE_IMAGE": str(image)}
@@ -1990,25 +1791,23 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code, holder, note):
         env["FTIO_FAKE_HOLDER_CODE"] = code
     s = data_server(binary, tmp_path, env=env)
     try:
-        body = {"name": "h", "ppi": "1730",
-                "holder": "auto", "emulsion": "generic-neg"}
-        assert s.req("POST", "/api/strips", body) == (200, {"name": "h"})
         pv = s.add(preview(strip="h", then="wait"))
-        sc = scans(sock_all(s, pv))[0]
+        recs = sock_all(s, pv)
+        sc = scans(recs)[0]
         assert s.wait(pv)["state"] == "done"
         assert sc["header"]["lines"] == "4795"
         assert len(sc["image"]) == 4795
         # every line the file's: no lead line (holder or barcode) passed
         assert len(set(sc["image"])) == 1
-        text = (tmp_path / "strips" / "h" / "strip.scan").read_text()
-        kv = dict(l.split(" = ", 1) for l in text.splitlines())
-        assert kv["holder"] == holder
-        assert kv["holder_choice"] == "auto"
-        assert kv["holder_code"] == (code or "770C")
-        if note is None:
-            assert "holder_note" not in kv
-        else:
-            assert kv["holder_note"].startswith(note)
+        # pinned: the END's text, the seam (stream.js keeps it)
+        assert recs[-1][0] == END
+        assert recs[-1][2] == b"crop=0 kept=4795 wanted=4795 holder_code=" + \
+            (code or "770C").encode()
+        assert sc["end"]["holder_code"] == (code or "770C")
+        sh = s.add(share(strip="h"))
+        assert scans(sock_all(s, sh))[0]["end"].keys() == \
+            {"crop", "kept", "wanted"}
+        no_scan_files(s)
         # the preview's SetWindow: drum 12500 (0x30d4) at @64, 5453
         # (0x154d) lines at @26
         windows = [l.split()[-1] for l in s.log.read_text().splitlines()
@@ -2019,33 +1818,10 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code, holder, note):
         s.close()
 
 
-def test_strip_jpeg_choice(ctl):
-    """POST /api/strips jpeg=1|0: strip.scan's "jpeg = yes|no" (the
-    strip's JPEG box); absent: no line; anything else refused"""
-    base = {"ppi": "1220", "holder": "24x217", "emulsion": "generic-neg"}
-    for name, v, want in (("j1", "1", "jpeg = yes\n"),
-                          ("j0", "0", "jpeg = no\n")):
-        assert ctl.req("POST", "/api/strips", dict(base, name=name, jpeg=v)) \
-            == (200, {"name": name})
-        code, scan = ctl.req("GET", "/api/strips/%s/strip.scan" % name,
-                             raw=True)
-        assert code == 200
-        assert re.fullmatch(r"ppi = 1220\nholder = 24x217\n"
-                            r"emulsion = generic-neg\ncreated = \S+\n"
-                            + want, scan.decode()), scan
-    assert ctl.req("POST", "/api/strips", dict(base, name="j2", jpeg="yes")) \
-        == (422, {"error": "jpeg: 1 or 0"})
-    assert not (ctl.cwd / "strips" / "j2").exists()
-    assert ctl.req("POST", "/api/strips", dict(base, name="j3")) == \
-        (200, {"name": "j3"})
-    assert "jpeg" not in (ctl.cwd / "strips" / "j3" / "strip.scan").read_text()
-
-
 def test_routes_under_concurrent_requests(ctl):
-    (ctl.cwd / "strips" / "a" / "strip.review").write_text("1 pending\n")
-    want = {"/api/strips/a/strip.review": 200,
-            "/api/strips/a/files/strip.review": 404,
-            "/api/tasks": 200, "/api/strips": 200}
+    (ctl.cwd / "dmax.txt").write_text("# none\n")
+    want = {"/api/dmax.txt": 200, "/api/strips/a/strip.review": 404,
+            "/api/tasks": 200, "/api/ledger": 200}
     bad = []
 
     def hammer(path):
@@ -2060,52 +1836,6 @@ def test_routes_under_concurrent_requests(ctl):
     for t in ts:
         t.join()
     assert bad == []
-
-
-def test_get_during_put_is_whole(ctl):
-    p = "/api/strips/a/strip.review"
-    bodies = ["".join("%d pending\n" % i for i in range(1, k)).encode()
-              for k in (200, 400)]
-    stop = threading.Event()
-    tok = ctl.token.encode()
-
-    def putter():
-        k = 0
-        while not stop.is_set():
-            b = bodies[k % 2]
-            k += 1
-            with socket.create_connection(("127.0.0.1", ctl.port)) as c:
-                c.sendall(b"PUT %s HTTP/1.1\r\nX-Sancho-Token: %s\r\n"
-                          b"Content-Length: %d\r\n\r\n"
-                          % (p.encode(), tok, len(b)) + b)
-                while c.recv(65536):
-                    pass
-    ctl.req("PUT", p, bodies[0].decode())
-    th = threading.Thread(target=putter)
-    th.start()
-    seen, bad = 0, []
-    try:
-        t0 = time.time()
-        while time.time() - t0 < 2:
-            with socket.create_connection(("127.0.0.1", ctl.port)) as c:
-                c.sendall(b"GET %s HTTP/1.1\r\nX-Sancho-Token: %s\r\n\r\n"
-                          % (p.encode(), tok))
-                data = b""
-                while True:
-                    d = c.recv(65536)
-                    if not d:
-                        break
-                    data += d
-            head, _, body = data.partition(b"\r\n\r\n")
-            assert head.startswith(b"HTTP/1.1 200 "), head
-            n = int(re.search(rb"Content-Length: (\d+)", head).group(1))
-            seen += 1
-            if (n, body) not in ((len(b), b) for b in bodies):
-                bad.append((n, len(body)))
-    finally:
-        stop.set()
-        th.join()
-    assert seen > 100 and not bad, (seen, len(bad), bad[:5])
 
 
 # --- the focus map (focusmap.txt, spec 2026-11-14 sections 1, 8; version
@@ -2150,28 +1880,21 @@ def test_focusmap_bad_line_merges_nothing(ctl):
     assert ctl.req("GET", "/api/focusmap", raw=True)[1] == MAP_HEAD.encode()
 
 
-def test_focusmap_save_is_whole(ctl):
-    ctl.req("PUT", "/api/focusmap", CELL)
-    assert ctl.req("POST", "/api/focusmap/save") == (200, {"ok": True})
-    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
-    assert not (ctl.cwd / "focusmap.txt.tmp").exists()
-    assert ctl.req("GET", "/api/focusmap/status")[1] == {
-        "state": "missing", "cells": 1, "dirty": False,
-        "store_failed": False}
-
-
-def test_focusmap_save_failure_is_visible(ctl):
-    """focusmap.txt cannot be written (a folder in its way): 500, the
-    map stays dirty, the old file intact; the next save works"""
+def test_focusmap_store_failure_is_visible(ctl):
+    """focusmap.txt cannot be written at a job's end (a folder in its
+    way): the map stays dirty and says so; the next job's end stores
+    it"""
     ctl.req("PUT", "/api/focusmap", CELL)
     (ctl.cwd / "focusmap.txt.tmp").mkdir()
-    assert ctl.req("POST", "/api/focusmap/save") == \
-        (500, {"error": "cannot write focusmap.txt"})
-    st = ctl.req("GET", "/api/focusmap/status")[1]
-    assert st["dirty"] is True and st["store_failed"] is True
+    ctl.wait(ctl.add(preview()))
+    ctl.wait_for(lambda: ctl.req("GET", "/api/focusmap/status")[1]
+                 ["store_failed"])
+    assert ctl.req("GET", "/api/focusmap/status")[1]["dirty"] is True
     assert "ftwebd: cannot write focusmap.txt" in ctl.output()
     (ctl.cwd / "focusmap.txt.tmp").rmdir()
-    assert ctl.req("POST", "/api/focusmap/save") == (200, {"ok": True})
+    ctl.wait(ctl.add(preview(name="pv2")))
+    ctl.wait_for(lambda: (ctl.cwd / "focusmap.txt").exists())
+    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
     assert ctl.req("GET", "/api/focusmap/status")[1]["store_failed"] is False
 
 
@@ -2221,9 +1944,9 @@ def test_focusmap_corrupt_unmoved_is_never_overwritten(binary, tmp_path):
                 "and restart") in s.output()
         assert "kept as focusmap.txt.bad" not in s.output()
         s.req("PUT", "/api/focusmap", CELL)
-        assert s.req("POST", "/api/focusmap/save") == \
-            (500, {"error": "cannot write focusmap.txt"})
-        assert s.req("GET", "/api/focusmap/status")[1]["store_failed"] is True
+        s.wait(s.add(preview()))
+        s.wait_for(lambda: s.req("GET", "/api/focusmap/status")[1]
+                   ["store_failed"])
         assert (tmp_path / "focusmap.txt").read_text() == "garbage\n"
     finally:
         s.close()
@@ -2252,30 +1975,3 @@ def test_focusmap_flushed_on_stop(ctl):
     ctl.p.send_signal(signal.SIGTERM)
     assert ctl.p.wait(timeout=20) == 0
     assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
-
-
-def test_focus_kind_task(ctl):
-    """kind focus: the crops, the answer, done: no window scan"""
-    t = dict(sweep(name="b07"), kind="focus")
-    tid = ctl.add(t)
-    ctl.wait(tid, ("waiting",))
-    assert ctl.req("PUT", "/api/tasks/%d/focus" % tid, {"offset": 0})[0] == 200
-    assert ctl.wait(tid)["state"] == "done"
-    assert list((ctl.cwd / "strips" / "a").iterdir()) == []
-    line = ctl.req("GET", "/api/ledger", raw=True, token="")[1].decode()
-    assert "kind=focus name=b07" in line and "offset=0 " in line
-
-
-def test_focus_kind_needs_a_sweep(ctl):
-    t = dict(share(name="b08"), kind="focus")
-    assert ctl.req("POST", "/api/tasks", t) == \
-        (422, {"error": "focus: a sweep only"})
-
-
-def test_detach_route_is_gone(ctl):
-    """one scan path: the page stays open while scanning; no detach, no
-    attach (a claim's attach=1 is not a word Sancho reads)"""
-    ctl.add(preview())
-    assert ctl.req("POST", "/api/session/detach")[0] == 404
-    code, b = ctl.req("POST", "/api/session?attach=1", token="")
-    assert (code, b) == (409, {"error": "busy"})

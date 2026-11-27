@@ -14,8 +14,8 @@
 #include "ft_print.h"
 
 /* Film: classic = the frame's own auto range (ft_estimate_recipe:
- * contrast stretched per frame, today's ftdev export); stock = one range
- * for the roll, scale x ratio (no per-frame stretch). */
+ * contrast stretched per frame); stock = one range for the roll, scale x
+ * ratio (no per-frame stretch). */
 extern const ft_film_module ft_film_module_classic;
 extern const ft_film_module ft_film_module_stock;
 
@@ -55,10 +55,8 @@ typedef struct ft_frontier_parameters {
   uint32_t min_frames;
 } ft_frontier_parameters;
 
-/* Print: classic = ft_render's sigmoid paper; lut3d = a 3D table on the
- * filtered density e (ft_pm_lut3d.c). */
+/* Print: classic = ft_render's sigmoid paper. */
 extern const ft_print_module ft_print_module_classic;
-extern const ft_print_module ft_print_module_lut3d;
 
 /* The classic paper's parameters: the recipe's grade, paper_black and
  * paper_white. NULL parameters: ft_init_recipe's. */
@@ -67,14 +65,6 @@ typedef struct ft_paper_parameters {
   float black;
   float white;
 } ft_paper_parameters;
-
-/* The lut3d print's parameters. */
-typedef struct ft_lut3d_parameters {
-  const ft_cube* cube;
-  /* the density e at cube coordinate 0 and 1 */
-  float low_density;
-  float high_density;
-} ft_lut3d_parameters;
 
 /* Print: finish = a paper of its own (per-channel contrast, shadow and
  * highlight hardness, Dmax, base white) and a colour stage (chroma and
@@ -163,17 +153,13 @@ void ft_apply_finish_colour(const ft_finish_parameters* finish,
                             double output[3]);
 
 /* Tetrahedral interpolation in cube at position (0..size-1 per axis,
- * red, green, blue), shared by lut3d and finish. */
+ * red, green, blue): how finish applies its cube. */
 void ft_interpolate_cube(const ft_cube* cube, const float position[3],
                          float out[3]);
 
 /* Output: classic = the recipe's matrix (parameters: 9 floats, NULL =
  * the default sRGB primaries -> Rec.2020). */
 extern const ft_output_module ft_output_module_classic;
-
-/* Apply lut3d's compiled form (ft_apply_print). */
-void ft_apply_lut3d(const ft_print_lut* lut, const float* input, float* output,
-                    size_t pixel_count);
 
 /* The median of values[0..count) (count >= 1); sorts values. */
 double ft_get_print_median(double* values, uint32_t count);

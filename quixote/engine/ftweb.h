@@ -3,16 +3,12 @@
  * with pixels and files is here, in C on libft's browser tier; the page's
  * JS only moves bytes between the box (GET/PUT), this engine and the DOM.
  *
- * One strip at a time (one ftw): its strip.job and strip.print, and the
- * share frames cut from its window scans. Cutting and printing go
- * through the same libft calls as ftdev cut + ftdev print --roll
- * (ft_share_cut, ft_print_share_frame), and each frame is kept as the
- * DNG would keep it (16-bit samples, ppi and noise profile as stored,
- * the sidecar through its text), so the JPEG bytes are the CLI's
- * (tests/test_ftweb.py).
+ * One strip at a time (one ftw): its streamed preview, strip.job and
+ * strip.print, and each frame's JPEG and DNG written while its window
+ * scans.
  *
  * Calls return 0 (or a count) or -1 with ftw_error() set. Results that
- * are bytes (JSON, file texts, JPEG, zip) go to the out buffer:
+ * are bytes (JSON, file texts, JPEG, DNG) go to the out buffer:
  * ftw_out() / ftw_out_len(), valid until the next call that fills it. */
 #ifndef FTWEB_H
 #define FTWEB_H
@@ -25,8 +21,13 @@ void ftw_free(ftw* w);
 const char* ftw_error(const ftw* w);
 const unsigned char* ftw_out(const ftw* w);
 size_t ftw_out_len(const ftw* w);
-/* the last print text (ftw_jpeg): the JPEG's .txt and comment */
+/* the last text: ftw_jpeg_end's .jpg.txt, ftw_dng_begin's box,
+ * ftw_strip_proxy's size */
 const char* ftw_text(const ftw* w);
+
+/* libft's version (FT_VERSION, e.g. "1.0.0-alpha1") -> out: the text;
+ * what scan.json's versions.libft records */
+int ftw_version(ftw* w);
 
 /* the compiled-in emulsions -> out: [{"id","name","mode"}...] */
 int ftw_emulsions(ftw* w);
@@ -46,6 +47,14 @@ int ftw_papers(ftw* w);
 int ftw_resolutions(ftw* w, const double* ppi, int n);
 /* the holders -> out: [{"name","label","frames"}] */
 int ftw_holders(ftw* w);
+/* The holder after a preview (ft_decide_holder): choice the landing
+ * page's pick (a holder type or "auto"), code the preview END record's
+ * holder_code ("770C", "none", "unclear"; "": not read) -> out:
+ * {"type","code","note"}: type the holder type (the pick, or the one
+ * the barcode named for "auto"; null: none), code as given (null: not
+ * read), note what the page should say ("" nothing). -1 for a code
+ * that is none of those. */
+int ftw_holder_decide(ftw* w, const char* choice, const char* code);
 
 /* the planner's focus fit: the box's focus.txt (default: libft's
  * built-in curve, ft_lens_default) */
@@ -61,9 +70,6 @@ int ftw_dmax_load(ftw* w, const char* text, size_t n);
 int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
                      const char* meta, size_t meta_n, const char* taken,
                      size_t taken_n);
-/* the 95 % depth of field in tandem focus steps at an optical scale
- * (ppi x bin) and bin, on that lens (ft_estimate_depth_of_field95) */
-double ftw_dof95(const ftw* w, double scale, int bin);
 
 /* strip.job. ftw_job_load: the preview's job (strip.preview.job, every
  * frame as detected), the base every plan starts from (the planner
@@ -78,8 +84,10 @@ double ftw_dof95(const ftw* w, double scale, int bin);
  * "w","h","px","ppi","group","done","dof"}]}: the base's frames, their
  * boxes in the preview image's pixels (strip.png; x = the "x=" line of
  * the preview's strip.raw.txt, NULL/0: the standard preview's),
- * px/ppi/group/done from the plan (0/0/0/false without one), dof:
- * ftw_dof95 at the planned frame's ppi and bin (0 unplanned). */
+ * px/ppi/group/done from the plan (0/0/0/false without one), dof: the
+ * 95 % depth of field in focus steps on the lens of ftw_lens
+ * (ft_estimate_depth_of_field95) at the planned frame's ppi and bin (0
+ * unplanned). */
 int ftw_job_load(ftw* w, const char* text, size_t n);
 int ftw_plan_load(ftw* w, const char* text, size_t n);
 int ftw_plan(ftw* w, const double* px, const int* peek, int n);
@@ -127,7 +135,7 @@ int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
  * read and set one frame's clicks (cmyd[4]) and turn (degrees clockwise:
  * 0 90 180 270; ftw_print_rotation returns it), and write (-> out, the
  * file text). ftw_print_emulsion -> out: the emulsion's id. The turn
- * applies to ftw_display, ftw_jpeg and ftw_zip. */
+ * applies to ftw_preview_print, ftw_jpeg_begin and ftw_dng_begin. */
 int ftw_print_load(ftw* w, const char* text, size_t n);
 int ftw_print_new(ftw* w, const char* emulsion);
 int ftw_print_emulsion(ftw* w, const char* emulsion);
@@ -140,83 +148,78 @@ int ftw_print_get(ftw* w, int frame, int* cmyd);
 int ftw_print_clicks(ftw* w, int frame, int c, int m, int y, int d);
 int ftw_print_rotate(ftw* w, int frame, int deg);
 int ftw_print_rotation(ftw* w, int frame);
-/* a frame's name, its files' name without extension ("" = none: the
- * zip's <base>_frameNN): ftw_print_name -> out; ftw_print_set_name (""
- * clears; file-safe characters only). The zip names frames by it. */
-int ftw_print_name(ftw* w, int frame);
+/* a frame's name, its files' name without extension ("" clears;
+ * file-safe characters only). */
 int ftw_print_set_name(ftw* w, int frame, const char* name);
 int ftw_print_text(ftw* w);
 /* every [frame N] of strip.print -> out: [{"n", "cmyd": [c, m, y, d],
  * "rot", "name"}], by frame number. Returns their count. */
 int ftw_print_state(ftw* w);
 
-/* one window scan (ft scan --job): its raw lines, the .cal, the .faul
- * (NULL/0: none), the .txt and a defects file (NULL/0: none) -> its
- * frames, cut, replacing frames of the same number. Returns the number
- * of frames cut; out: JSON {"detect_ok","noise_note","frames":[{"frame",
- * "estimated","shift_mm","w","h"}]}. */
-int ftw_cut(ftw* w, const unsigned short* raw, size_t raw_n,
-            const unsigned short* cal, size_t cal_n, const char* faul,
-            size_t faul_n, const char* meta, size_t meta_n, const char* defects,
-            size_t defects_n);
-/* the landed frames' numbers, ascending, into frames (cap); the count */
-int ftw_frames(const ftw* w, int* frames, int cap);
-
-/* each landed frame's colour balance, measured from the frame alone
- * (per-frame balance: ftdev print --roll on that one frame, its own
- * film base): rerun as frames land. -> out: notes, one per line (the
- * "[frame N] not in the job" warning, estimated base) */
-int ftw_measure(ftw* w);
-/* one frame's share JPEG (-> out) and its text (ftw_text) with its
- * clicks from strip.print */
-int ftw_jpeg(ftw* w, int frame);
-/* the screen copy: the frame printed at long_edge px (never up), sRGB,
- * no NR or sharpening -> out: RGBA rows; *pw x *ph */
-int ftw_display(ftw* w, int frame, int long_edge, int* pw, int* ph);
-/* the preview (strip.raw, .cal, .faul or NULL/0, strip.raw.txt: a
- * standard 525 ppi preview) with the preview's job (ftw_job_load): each
- * frame's box cut as a share frame is (x along). Returns the number of
- * frames; replaces any earlier preview. ftw_preview_display: one of them
- * printed with strip.print's emulsion, its own balance (per-frame, as
- * the share prints it), the job's film base, no clicks and no turn, at most
- * long_edge px -> out: RGBA rows; *pw x *ph. */
-int ftw_preview_load(ftw* w, const unsigned short* raw, size_t raw_n,
-                     const unsigned short* cal, size_t cal_n, const char* faul,
-                     size_t faul_n, const char* meta, size_t meta_n);
-int ftw_preview_display(ftw* w, int frame, int long_edge, int* pw, int* ph);
-/* the same with strip.print's clicks and turn: the review's view of a
- * frame before it is scanned */
+/* a frame of the streamed preview (ftw_stream_*) printed with
+ * strip.print's emulsion, clicks and turn, its own balance (per-frame,
+ * as the share prints it) and the job's film base, at most long_edge px
+ * -> out: RGBA rows; *pw x *ph. The review's view of a frame before it
+ * is scanned. */
 int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph);
 /* the standard preview's px per line (strip.raw's lines while it scans) */
 int ftw_preview_px(void);
 /* the live bar while the preview scans. ftw_live_begin: strip.raw.cal
- * (written before the raw; bytes as ftw_preview_load's) and the px per
- * line: its dark and white lines, told apart by their level
- * (ft_split_calibration). ftw_live_rows: whole raw lines (px x 3 samples
- * each, as strip.raw holds them) -> out: RGBA rows, one per line; the
- * line count. The film as scanned (a negative stays a negative): per
- * column (raw - dark) / (white - dark), clamped, gamma 1/2.2; the same
- * whatever the chunking. ftw_strip_print: once the stream has its rows
+ * (written before the raw, bytes) and the px per line: its dark and white
+ * lines, told apart by their level (ft_split_calibration). ftw_live_rows: whole
+ * raw lines (px x 3 samples each, as strip.raw holds them) -> out: RGBA rows,
+ * one per line; the line count. The film as scanned (a negative stays a
+ * negative): per column (raw - dark) / (white - dark), clamped, gamma 1/2.2;
+ * the same whatever the chunking. ftw_strip_print: once the stream has its rows
  * (ftw_stream_*), the whole strip printed with strip.print's emulsion and
  * the strip's own balance: measured over every row the stream has so far
  * (the frames and the gaps between, never one frame's crop; measured
  * again as more come), the job's film base else estimated from it, no
  * clicks, no turn; at most long_edge px along -> out: RGBA rows, across
- * the strip (*pw x *ph); returns the stream's rows they stand for. */
+ * the strip (*pw x *ph); returns the stream's rows they stand for. Once
+ * the strip has its proxy (below), the balance is the proxy's. */
 int ftw_live_begin(ftw* w, const unsigned short* cal, size_t cal_n, int px);
 int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px);
 int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph);
+/* The strip's proxy (library spec, plan Q5): the one source of the
+ * strip's balance, at scan time and at every re-apply. Its pixels: the
+ * stats proxy of every row the streamed preview has (ft_make_share_proxy:
+ * the long side, along the strip, FT_PRINT_STATS_EDGE_PIXELS = 512 px,
+ * the other side to scale: about 71 px for a 24 mm strip), each sample
+ * quantised to 16 bits as a DNG stores it (ft_quantise_dng_sample) and
+ * read back as samples / 65535 (as ft_parse_dng reads them): the scan's
+ * balance and a re-apply's from raw/strip.dng are the same numbers.
+ * It is made at ftw_stream_end from all the preview's rows, or, for a
+ * preview stopped before its end, at its first use (ftw_strip_proxy,
+ * ftw_jpeg_begin) from the rows it had; ftw_proxy_load replaces it;
+ * ftw_stream_begin drops it (ftw_job_load keeps it). Until there is one,
+ * ftw_strip_print measures a proxy of the rows in hand, made the same
+ * way and not kept.
+ * ftw_strip_proxy: the proxy as a linear 16-bit DNG (ft_dng_stream, as
+ * a frame's DNG: rows are lines across the film, Orientation 5, XResolution
+ * the preview's 525 ppi scaled as the proxy), with the ImageDescription
+ * (at most 511 bytes) and DateTime ("YYYY:MM:DD HH:MM:SS", or 0 bytes for
+ * none) -> out: the file's bytes, ftw_text: "proxy=<width> <height>\nppi=
+ * <ppi>\n" (width across, height along). -1 without a proxy and without
+ * preview rows to make one.
+ * ftw_proxy_load: a proxy's DNG bytes (raw/strip.dng, as ftw_strip_proxy
+ * wrote it) as the strip's proxy: recover() and re-apply, with the job
+ * (ftw_job_load: the film and its base) and strip.print. Refused: not a
+ * DNG ft_parse_dng reads, or a long side over 512 px (not a proxy). */
+int ftw_strip_proxy(ftw* w, const char* description, size_t description_n,
+                    const char* date_time, size_t date_time_n);
+int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t n);
 /* the streamed preview: frames found as the preview arrives.
  * ftw_stream_begin: strip.raw.cal (written before the raw), .faul
  * (NULL/0: none), strip.raw.txt (a standard preview) and the film (slide
- * 1, else negative), sizes in bytes as ftw_preview_load's; starts an
- * empty base job (the stream's frames,
- * holder 24x217) and drops any earlier preview. ftw_stream_feed: the
- * next whole raw lines (n bytes), as the live bar reads them:
- * calibrated (develop's stages, line by line), kept and fed to the
+ * 1, else negative), sizes in bytes; starts an empty base job (the
+ * stream's frames, holder 24x217) and drops any earlier preview.
+ * ftw_stream_feed: the next whole raw lines (n bytes), as the live bar reads
+ * them: calibrated (develop's stages, line by line), kept and fed to the
  * streaming detector (ft_stream_detect.h); every frame it seals joins
  * the base job and the preview (ftw_preview_print, its own balance).
- * ftw_stream_end: the strip ended: the open run sealed too. Both return
+ * ftw_stream_end: the strip ended: the open run sealed too, the strip's
+ * proxy made from every row (ftw_strip_proxy above). Both return
  * the frames newly sealed, out: {"lines","grid","frames":[...]} with
  * ftw_job_json's frame objects; "grid": some frame came from the holder
  * grid (no gap seen). The same frames whatever the chunking.
@@ -232,11 +235,20 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n);
  * 2026-11-14 decision 17): one handle per frame, several open at once.
  * ftw_jpeg_begin: the window's .cal (bytes), .faul and defects (NULL/0:
  * none) and .txt (ppi, px, x, y, bin, the share_frame boxes), and frame,
- * one of its share_frames. The box is the preview's (holder mm, mapped as
- * ftw_cut maps it; no detection, no bleed). The print is the live strip
- * preview's (ftw_strip_print: strip.print's emulsion, the strip's
- * balance, measured now from the streamed preview's rows; refused
- * without them) with the frame's clicks; no NR, no sharpening, no resize.
+ * one of its share_frames, and thumb_long_edge: the thumb's long side
+ * in px (0: no thumb). The box is the preview's (holder mm,
+ * ft_locate_share_frame; no detection, no bleed). The print is the live
+ * strip preview's (ftw_strip_print: strip.print's emulsion, the strip's
+ * balance measured from the strip's proxy, made now from the preview's
+ * rows if it has none yet; refused without either) with the frame's
+ * clicks; no NR, no sharpening, no resize. The thumb: the JPEG's printed
+ * rows, still linear (before the output encoding), box-averaged as they
+ * come (thumb column = column x tw / width, row = row x th / height,
+ * integer division; tw x th = the frame scaled to thumb_long_edge as
+ * ft_get_resized_size rounds it, never up), then encoded as the JPEG is
+ * (sRGB soft, dithered to 8 bits, quality FT_JPEG_QUALITY, the sRGB ICC
+ * profile, the JPEG's ppi scaled with it, the same EXIF Orientation; no
+ * comment).
  * The rows go in scan order (a row = a line across the film), the turn
  * in the EXIF Orientation (5, or 2 / 7 / 4 for strip.print's 90 / 180 /
  * 270). Returns the handle (1..), out: the JPEG's first bytes (SOI to
@@ -244,18 +256,21 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n);
  * 2, n bytes), every line from the window's first, the same lines to
  * every open handle; out: the bytes they encoded; returns the frame's
  * rows still to come (0: call ftw_jpeg_end; lines after it are ignored).
- * ftw_jpeg_end: out: the JPEG's last bytes (EOI), ftw_text: its .jpg.txt
+ * ftw_jpeg_end: out: the JPEG's last bytes (to EOI), then the thumb's
+ * whole file (nothing without a thumb); returns the count of the JPEG's
+ * bytes (out from there on is the thumb). ftw_text: its .jpg.txt
  * (ft_format_share_print_text with no NR or sharpening, rotate= when
  * turned); refused (-1) before the last row. ftw_jpeg_abort: the handle
- * let go, no bytes. Both end the handle either way. The bytes are
- * ft_encode_jpeg_with's for the same rows (standard Huffman tables:
- * there is no first pass), whatever the chunking. Memory per handle: the
+ * let go, no bytes. Both end the handle either way. The bytes are the
+ * same whatever the chunking (ft_jpeg.h's stream). Memory per handle: the
  * window's flat field (px x 3 floats, twice), 2k + 1 lines of the frame
  * (k = 12 / bin), one JPEG block row and the print tables while its rows
- * come. */
+ * come; with a thumb, one thumb row's sums (tw x 3 doubles), its JPEG
+ * block row and its bytes so far. */
 int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                    const char* faul, size_t faul_n, const char* meta,
-                   size_t meta_n, const char* defects, size_t defects_n);
+                   size_t meta_n, const char* defects, size_t defects_n,
+                   int thumb_long_edge);
 int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n);
 int ftw_jpeg_end(ftw* w, int handle);
 int ftw_jpeg_abort(ftw* w, int handle);
@@ -279,7 +294,10 @@ int ftw_jpeg_abort(ftw* w, int handle);
  * completed (the file's next bytes); returns the frame's rows still to
  * come (0: call ftw_dng_end; lines after it are ignored).
  * ftw_dng_end: refused (-1, "dng: R of N rows") before the last row;
- * nothing to add (the file is whole once its last row is out).
+ * nothing to add (the file is whole once its last row is out) -> out:
+ * {"sha256":"<64 hex>","bytes":N}, the SHA-256 (ft_sha256, worked out as
+ * the bytes went out) and the count of every byte the handle gave: the
+ * header and every row, the whole file (scan.json's frames[].raw).
  * ftw_dng_abort: the handle let go. Both end the handle either way.
  * Memory per handle: the window's flat-field core (px x 30 bytes) and
  * ring (px x 18 x 12 / bin x 2 bytes, 720 KB at 10000 px, bin 1). */
@@ -290,9 +308,51 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
 int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n);
 int ftw_dng_end(ftw* w, int handle);
 int ftw_dng_abort(ftw* w, int handle);
-/* every landed frame's JPEG and text, <base>_frameNN.jpg(.txt), in a
- * store-only zip -> out */
-int ftw_zip(ftw* w, const char* base);
+
+/* Re-apply (library spec "Viewer", plan C1): a frame's JPEG and thumb
+ * made again from its DNG (raw/NN.dng, as ftw_dng_* wrote it) with the
+ * recipe set on this ftw first: the print (ftw_print_new with the scan's
+ * stock, ftw_print_paper its look, ftw_print_clicks and ftw_print_rotate
+ * the frame's clicks and turn), the job (ftw_job_load: the film and its
+ * base) and the strip's proxy (ftw_proxy_load: the strip's balance,
+ * refused without one). The row print is the quick JPEG's (ftw_jpeg_*:
+ * the same recipe, text, settings, thumb and bytes per printed row), the
+ * rows the DNG's 16-bit samples / 65535 in place of the window's
+ * flat-fielded lines: a render of an unchanged recipe is the scan-time
+ * JPEG by pixels (the DNG's 16-bit steps apart). One render at a time on
+ * an ftw; memory: one row (columns x 3 floats), one JPEG block row and
+ * the thumb's (as ftw_jpeg_begin's), never the frame.
+ * ftw_render_begin: frame (its clicks and turn in the print), head the
+ * DNG's first head_n bytes (at least its header: ft_parse_dng_header,
+ * the page reads the first 256 KiB), file_n the file's whole size,
+ * thumb_long_edge as ftw_jpeg_begin's (0: no thumb). The DNG must be a
+ * linear 16-bit RGB DNG whose strips are one run (ft_dng_stream's: the
+ * rows one after the other). An open render is let go first. 0 -> out:
+ * the JPEG's first bytes (SOI to SOS), ftw_text: "rows=<n>\ncolumns=<n>
+ * \ndata=<the first row's file offset>\nrow_bytes=<n>\n" (row r is the
+ * file's bytes data + r x row_bytes, row_bytes = columns x 6). -1 said.
+ * ftw_render_rows: the DNG's next whole rows as the file holds them
+ * (n bytes, from data on; a band at a time); out: the bytes they
+ * encoded; returns the rows still to come (rows after the last are
+ * ignored).
+ * ftw_render_end: as ftw_jpeg_end (out: the JPEG's last bytes, then the
+ * thumb's whole file; returns the count of the JPEG's bytes; ftw_text:
+ * the print's text; -1 before the last row); ftw_render_abort: the
+ * render let go (0, also with none open). Both end the render. */
+int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
+                     size_t head_n, size_t file_n, int thumb_long_edge);
+int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n);
+int ftw_render_end(ftw* w);
+int ftw_render_abort(ftw* w);
+/* A file's SHA-256 a piece at a time (the check before a render: the
+ * raw is the one scan.json names; SubtleCrypto has no incremental
+ * digest): ftw_sha256_begin starts one (one per ftw, an earlier one
+ * dropped), ftw_sha256_update adds the next n bytes, ftw_sha256_end ->
+ * out: {"sha256":"<64 hex>","bytes":N} (ftw_dng_end's form) and ends it.
+ * 0, or -1 (none begun). */
+int ftw_sha256_begin(ftw* w);
+int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n);
+int ftw_sha256_end(ftw* w);
 
 /* ------------------------------------------------------------ queue */
 
@@ -358,10 +418,19 @@ int ftw_search_decide(ftw* w, double ppi, int bin, double centre, double width,
  * more than DOF95/2)} | {"none":1}. Returns 0 or -1. */
 int ftw_search_after(ftw* w, double ppi, int bin, double window_offset,
                      double window_score);
-/* The strip's measured frames (strip.focus): load its text (NULL/0:
- * none; other keys skipped) -> the frames read; put one frame's result
- * (its band's middle along, bucket, the focus, the base it planned from,
- * the band's in-focus score) -> out: the whole strip.focus text to PUT.
+/* Rule 7's window score: lines y0..y0+ny, pixels x0..x0+nx of a window
+ * scan's raw (its .cal, .faul or NULL/0, .txt: px, x, bin), scored as
+ * ftw_sweep_add scores a crop -> out {"sharp"} (null: none). Returns 0
+ * or -1. */
+int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
+                         const unsigned short* cal, size_t cal_n,
+                         const char* faul, size_t faul_n, const char* meta,
+                         size_t meta_n, int x0, int nx, int y0, int ny);
+/* The strip's measured frames (the page keeps their text as scan.json's
+ * focus): load its text (NULL/0: none; other keys skipped) -> the frames
+ * read; put one frame's result (its band's middle along, bucket, the
+ * focus, the base it planned from, the band's in-focus score) -> out:
+ * the whole text, to keep.
  * Returns the count, 0 or -1. */
 int ftw_focus_strip_load(ftw* w, const char* text, size_t n);
 int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
@@ -374,8 +443,8 @@ int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
  * /api/focusmap; NULL/0: empty). Returns its records (cells and holder
  * + bucket records), or -1 (a corrupt text: the map emptied, error
  * said). The page keeps it in step: every
- * line it PUTs comes from ftw_focusmap_sweep, ftw_focusmap_offset,
- * ftw_focusmap_peak or ftw_edge_join, which change it here first. */
+ * line it PUTs comes from ftw_focusmap_offset, ftw_focusmap_peak or
+ * ftw_edge_join, which change it here first. */
 int ftw_focusmap_load(ftw* w, const char* text, size_t n);
 /* the map's keys that are no holder type (old holder ids: read, kept,
  * never planned from or written), in order -> out: ["id",...]; their
@@ -384,9 +453,6 @@ int ftw_focusmap_unknown(ftw* w);
 /* What planning uses: the strip's holder type (ft_find_holder).
  * ftw_tasks refuses until this is set. */
 int ftw_focusmap_use(ftw* w, const char* holder);
-/* A sweep's peak at (the holder, bucket, block): the map's version-1
- * cell's offset, conf 1, date (YYYYMMDD) -> out: the cell's line. */
-int ftw_focusmap_sweep(ftw* w, int bucket, int block, double offset, int date);
 /* A focus search's result into the holder + bucket's history (rule 6,
  * ft_record_focusmap_peak): offset, crops, miss (|offset - the prior|),
  * width (measured k / the model's, 0 none), top (the band's in-focus
@@ -424,17 +490,6 @@ int ftw_edge_join(ftw* w, int is_new_strip);
  * calibration required at <bucket>"; dof95 at the bucket, bin 1). */
 int ftw_focus_calibration(ftw* w, double ppi, int bin);
 
-/* The in-scan watch (spec 7, advisory, untuned). ftw_band_ratio: a
- * landed frame's green band ratio (ft_measure_band_ratio) -> out
- * {"ratio"} (null: none). ftw_region_sharpness: lines y0..y0+ny, pixels
- * x0..x0+nx of a window scan's raw (its .cal, .faul or NULL/0, .txt: px,
- * x, bin), scored as ftw_sweep_add scores a crop -> out {"sharp"}. */
-int ftw_band_ratio(ftw* w, int frame);
-int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
-                         const unsigned short* cal, size_t cal_n,
-                         const char* faul, size_t faul_n, const char* meta,
-                         size_t meta_n, int x0, int nx, int y0, int ny);
-
 /* the page's heap */
 void* ftw_alloc(size_t n);
 void ftw_release(void* p);
@@ -453,5 +508,13 @@ void ftw_release(void* p);
 int ftw_decode_table(ftw* w, const char* encoding);
 int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
                      int samples_per_line);
+
+/* The microcode step (setup spec Part C): the MICROCOD.3XX the user
+ * picked (image, n bytes) checked as Sancho checks it (ft_check_microcode
+ * on libft's known list) -> out: {"result":"ok"|"size"|"unknown",
+ * "size":n,"sha256":"<hex>","entry":null|{"sha256","version","models"}}
+ * (entry: the known file it is, for "ok" only). 0; the page refuses a
+ * file that is not "ok" and never sends it. */
+int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n);
 
 #endif

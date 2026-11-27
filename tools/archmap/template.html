@@ -160,7 +160,7 @@ const KINDS = { call: "Direct call", wasm: "Page → wasm engine", http: "Page �
 const SEAMS = [
   ["A · HTTP API", "Server ⇄ page: ftwebd / control / body / task / outputs ⇄ stream.js, output.js, review.js."],
   ["B · wasm ABI", "quixote/engine/ftweb.h ⇄ quixote/www/ftweb.js (the ops table)."],
-  ["C · File formats", "Job file, focus.txt, focusmap text, share text, target.txt. Read by Sancho, ftdev and the page, so a change ripples everywhere."],
+  ["C · File formats", "Job file, focus.txt, focusmap text, share text, target.txt. Read by Sancho and the page (and ftdev, the engine on files), so a change ripples everywhere."],
   ["D · Scan data records", "sc_data ring / sc_stream ⇄ stream.js ⇄ ft_stream."],
   ["E · SCSI wire", "ftio + sc_window / sc_commands. Captured FlexColor descriptors only."],
 ];

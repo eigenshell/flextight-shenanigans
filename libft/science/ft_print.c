@@ -62,7 +62,6 @@ int32_t ft_measure_print_roll(const ft_emulsion* emulsion, const float base[3],
   }
   memset(roll, 0, sizeof *roll);
   roll->mode = emulsion->mode;
-  roll->frame_count = frame_count;
   ft_recipe skeleton;
   ft_init_recipe(&skeleton, emulsion->mode);
   /* b&w: folded to luminance */
@@ -190,9 +189,6 @@ void ft_apply_print(const ft_print_render* render, const float* input,
   switch(render->kind) {
     case FT_PRINT_KIND_RENDER:
       ft_apply_render(&render->compiled.render, input, output, pixel_count);
-      break;
-    case FT_PRINT_KIND_LUT:
-      ft_apply_lut3d(&render->compiled.lut, input, output, pixel_count);
       break;
     case FT_PRINT_KIND_FINISH:
       ft_apply_finish(&render->compiled.finish, input, output, pixel_count);
