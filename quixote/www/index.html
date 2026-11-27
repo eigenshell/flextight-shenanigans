@@ -36,7 +36,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <header><b>Flextight</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
 <main id="landing">
 <div class="grid"><section><h2><em>B</em>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
-<section id="output"><h2><em>C</em>Output</h2></section></div>
+<section id="output"><h2><em>C</em>Library</h2></section></div>
 <section><h2><em>D</em>Resolution</h2><div id="res"></div></section>
 <button id="scan" class="go" disabled>SCAN</button>
 <div id="st"></div><div id="cont" class="note"></div>
@@ -45,7 +45,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <main id="settings" hidden><section><h2><em>S</em>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section></main>
 <main id="rv"></main></div>
 <script src="stream.js" defer></script><script src="review.js" defer></script>
-<script src="output.js" defer></script><script src="microcode.js" defer></script>
+<script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
@@ -94,21 +94,23 @@ async function landing(){
    b.onclick=()=>pickRes(r.ppi);$("res").append(b)}
   pickRes(+ls("ppi")||1730);if(ls("em"))$("em").value=ls("em");if(ls("holder"))$("holder").value=ls("holder")}catch(e){st("engine: "+e.message,1)}
  try{await mapBoot();if(fm.warn)st(fm.warn,1)}catch(e){st("focus map: "+e.message,1)}
- try{const sc=await api("/api/scans"),tb=$("recent");tb.innerHTML="";
-  if(!sc.length)tb.innerHTML='<tr><td colspan="3" class="note">coming soon</td></tr>'}catch(e){}
- // the strip scanning now, else this browser's last
+ // the library's scans (review.js); the scan scanning now, else this
+ // browser's last if the library has it, else its newest
+ let ids=[];try{ids=await recentShow()}catch(e){st("library: "+e.message,1)}
  let r="";try{r=((await api("/api/tasks")).tasks.find(x=>x.state==="running")||{}).strip}catch(e){}
- const last=r||ls("last");$("cont").innerHTML=last?(r?"scanning":"continue")+' <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
+ const last=r||(ids.includes(ls("last"))?ls("last"):ids[0]);$("cont").innerHTML=last?(r?"scanning":"continue")+' <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
 $("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);
-// SCAN: a new strip with the choices, its preview, the review screen
+// SCAN: a new scan in the library (scans/<id>/ and its scan.json, the
+// choices), its preview, the review screen. Sancho gets the id as its
+// strip (its tasks' folder, strip.scan's barcode) until it stores none
 $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Error("another device controls the scanner (Take over)");
  const t=(await api("/api/tasks")).tasks.find(x=>/running|waiting/.test(x.state));if(t)throw new Error("the scanner is busy: "+t.kind+" "+t.strip);
- const l=await api("/api/strips");let c=0;while(l.some(x=>x.name===today()+"_"+String.fromCharCode(97+c)))c++;
- const name=today()+"_"+String.fromCharCode(97+c%26);
- await api("/api/strips",form({name,ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value,jpeg:$("oq-jpeg").checked?1:0}));
+ const name=await scanName(today()),j=$("oq-jpeg").checked;
+ await scanWrite(name,await scanNew(choice.ppi,$("holder").value,$("em").value,j),true);
+ await api("/api/strips",form({name,ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value,jpeg:j?1:0}));
  cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
  catch(e){st(e.message,1)}finally{outGate()}};
-// screens by the hash: "" landing, #settings, #s=<strip> its review
+// screens by the hash: "" landing, #settings, #s=<scan> its review
 // (microcode.js: its step, while up, is the only screen)
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||"scan";

@@ -838,7 +838,43 @@ function sdPage() {
     // the worker's (the tests make it small)
     spoolCap: null,
     get: (strip, name) => byName.get(strip + "/" + name) || null,
+    // a strip's spools whose task's data ended whole: their last record
+    // the END of crop 0 (the window, or the preview, scanned to its end:
+    // Sancho sends it for a whole scan only) -> [[name, task id]]; none
+    // (no folder): []. A spool the worker holds open is not read (its
+    // task's data still comes)
+    async wholes(strip) {
+      const r = [];
+      let dir;
+      try {
+        dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle("strips"))
+          .getDirectoryHandle(encodeURIComponent(strip));
+      } catch (e) {
+        return r;
+      }
+      for await (const [k, h] of dir.entries()) {
+        const m = decodeURIComponent(k).match(/^(.*)@(\d+)\.rec$/);
+        if (!m || h.kind !== "file") continue;
+        try {
+          if (await endsWhole(await h.getFile())) r.push([m[1], +m[2]]);
+        } catch (e) {}
+      }
+      return r;
+    },
   };
   return SD;
+}
+// a spool file whose last record is its task's END of crop 0, read from
+// its tail only: a record is [u8 type][u32 index][u32 length][bytes] and
+// an END is short text ("crop=0 kept=N wanted=M"), so the one that ends
+// the file starts in its last END_TAIL bytes
+const END_TAIL = 128;
+async function endsWhole(f) {
+  const b = new Uint8Array(await f.slice(Math.max(0, f.size - END_TAIL)).arrayBuffer()),
+    v = new DataView(b.buffer);
+  for (let o = 0; o + 9 <= b.length; o++)
+    if (b[o] === REC.END && v.getUint32(o + 5, true) === b.length - o - 9)
+      return /^crop=0\b/.test(END_DEC.decode(b.subarray(o + 9)));
+  return false;
 }
 var SD = typeof document === "undefined" ? (sdWorker(), null) : sdPage();

@@ -12,6 +12,7 @@ each test waits for its run only. The
 engine itself (and its wasm, byte for byte) is tests/test_ftweb.py's.
 Skipped without the wasi-sdk, node >= 22 (and Chromium)."""
 import base64
+import hashlib
 import json
 import os
 import queue
@@ -782,11 +783,50 @@ def check_stream_once(out, key, tid):
     return rs
 
 
-def ledger_line(ledger, name):
-    return next(l for l in ledger.splitlines() if " name=%s " % name in l)
-
-
 needs_chrome = pytest.mark.skipif(CHROME is None, reason="needs Chromium")
+# the library's own file (scan() creates the library): in every listing
+# of its files beside the scans'
+LIB = "library.json"
+
+
+def scan_files(s, bases, jpeg=True):
+    """the library's files once scan s wrote the frames named bases
+    ("01", "01_2"): library.json, its scan.json and raw/strip.dng (the
+    strip's proxy), each frame's raw/NN.dng and, with the JPEG box,
+    out/NN.jpg and its thumb out/thumbs/NN.jpg"""
+    at = "scans/%s/" % s
+    files = [LIB, at + "scan.json", at + "raw/strip.dng"]
+    for b in bases:
+        files.append(at + "raw/%s.dng" % b)
+        if jpeg:
+            files += [at + "out/%s.jpg" % b, at + "out/thumbs/%s.jpg" % b]
+    return sorted(files)
+
+
+# scan.json's holder after the preview's END: the pick, 24x217, and the
+# fake holder's barcode (ftio_fake: 770C, a 24x217) as strip.scan has it
+HOLDER_AFTER = {"choice": "24x217", "type": "24x217", "code": "770C",
+                "note": ""}
+
+
+def nn(ns):
+    return ["%02d" % n for n in ns]
+
+
+def by_frame(scan):
+    """a scan.json's frames by number"""
+    return {f["n"]: f for f in scan["frames"]}
+
+
+def jpeg_comment(b):
+    """a JPEG's COM segment text (the print's text), "" when none"""
+    i = 2
+    while i + 4 <= len(b) and b[i] == 0xFF and b[i + 1] != 0xDA:
+        n = int.from_bytes(b[i + 2:i + 4], "big")
+        if b[i + 1] == 0xFE:
+            return b[i + 4:i + 2 + n].decode()
+        i += 2 + n
+    return ""
 
 
 def broken(px, head):
@@ -825,8 +865,9 @@ def test_page_answers_a_sweep(full):
     """window {1, 2, 3} with nothing saved: a 5-crop sweep; the crops rise
     to its end, so the page asks one more sweep beyond it (crops 6 and
     7), whose top (crop 6, between two equal ones) is the offset it
-    answers; then strip.focus and the scores on the task's ledger line;
-    the peak is the holder + bucket's offset in the map (spec 2026-11-16);
+    answers; then its frames' focus in scan.json, with the crops' offsets
+    and the scores; the peak is the holder + bucket's offset in the map
+    (spec 2026-11-16);
     window {5} waited for that answer: it carries the offset at the same
     bucket, else sweeps its own (never measured)"""
     _, out, box, _ = full
@@ -835,11 +876,12 @@ def test_page_answers_a_sweep(full):
     assert len(sweep) == 5 and t1["body"]["frames"] == [1, 2, 3]
     step = sweep[1] - sweep[0]
     six = sweep[4] + step
-    line = ledger_line(out["ledger"], t1["name"])
-    assert " offset=%d " % six in line
-    assert " sweep=%s,%d,%d " % (",".join(map(str, sweep)), six,
-                                 six + step) in line
-    st = re.search(r' stats="sharp=([^"]+)"', line).group(1).split(",")
+    fr = by_frame(out["scanLanded"])
+    fo = fr[1]["focus"]
+    assert fr[2]["focus"] == fr[3]["focus"] == fo
+    assert (fo["offset"], fo["source"]) == (six, "sweep")
+    assert fo["sweep"] == sweep + [six, six + step]
+    st = re.match(r"sharp=(.+)", fo["stats"]).group(1).split(",")
     assert [int(x.split(":")[0]) for x in st] == sweep + [six, six + step]
     w = t1["body"]["window"]
     # the sweep's peak is the holder + bucket's offset (rule 1): bucket
@@ -858,14 +900,12 @@ def test_page_answers_a_sweep(full):
         s2 = t2["body"]["focus"]["sweep"]
         assert len(s2) == 5
         last, lw, src = s2[4] + (s2[1] - s2[0]), w2, "sweep"
-    # strip.focus: checked, what the last window used (the holder is
-    # strip.scan's)
-    assert re.fullmatch(r"checked = 1\noffset = -?\d+\n"
-                        r"scale = \d+\nsource = %s\nwhen = "
-                        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n" % src,
-                        out["focusFile"])
-    assert "\noffset = %d\nscale = %d\n" % (last, lw["ppi"] * lw["bin"]) in \
-        out["focusFile"]
+    # the scan: its peek checked, what window {5, 6} used
+    assert out["scanLanded"]["focus_checked"] is True
+    f5 = fr[5]["focus"]
+    assert fr[6]["focus"] == f5
+    assert (f5["offset"], f5["scale"], f5["source"]) == \
+        (last, lw["ppi"] * lw["bin"], src)
     # crop 8 never came (at most 8 a task; 7 here)
     ps, _ = parts_of(opfs_bytes(out, "win1"))
     assert 7 in ps and 8 not in ps
@@ -896,8 +936,8 @@ def test_page_stream_replays(replayed):
     """frame 1 clicked and confirmed while the preview streams; the page
     reloaded meanwhile replays the raw from its start: the same frame 1,
     its decision and click matched again by number; the preview's end: six
-    frames, strip.job the page's, strip.preview.job the stream's (none
-    before the end)"""
+    frames, the scan's job the page's, its detected frames the stream's
+    (none before the end); Sancho keeps neither"""
     out, box, _ = replayed
     assert out["mid"]["open"] and out["mid"]["frames"] < 6
     # the reload went on from the records it held (OPFS), none twice
@@ -915,7 +955,7 @@ def test_page_stream_replays(replayed):
             if m and m.group(1) == str(out["pvId"])]
     assert gets[0] == 0 and max(gets) > 0, gets
     assert 0 < out["linesMid"] < 4795
-    assert out["confirmedMid"] and out["pvJobMid"] == 404
+    assert out["confirmedMid"] and out["pvJobMid"] is None
     assert out["f1After"] == out["f1Mid"] == out["f1End"]
     assert out["state1"] == "confirmed" and out["clicks1"] == [1, 0, 0, 0]
     assert out["nf"] == out["marksN"] == 6
@@ -923,8 +963,7 @@ def test_page_stream_replays(replayed):
         [str(n) for n in range(1, 7)]
     assert re.findall(r"^\[frame (\d+)\]", out["pvJob"], re.M) == \
         [str(n) for n in range(1, 7)]
-    assert (box / "strips" / out["strip"] / "strip.preview.job").read_text() \
-        == out["pvJob"]
+    assert not (box / "strips" / out["strip"] / "strip.preview.job").exists()
     # nothing was scanned: no window task; the box keeps no scan data
     assert not list((box / "strips" / out["strip"]).glob("*.raw*"))
 
@@ -1040,11 +1079,13 @@ def test_page_batch_queue(batchq):
     assert not any(re.fullmatch(r"w01_h[0-9a-f]{8}@\d+\.rec", f) and
                    f in out["opfsWhole"] for f in files)
     assert not list((box / "strips" / s).glob("*.raw*"))
-    # the ledger: the stopped sweep, the cleared ones, the landed window
-    led = out["ledger"]
-    assert re.search(r"name=w01_h\S+ .* result=stopped reason=\"deleted\"",
-                     led)
-    assert re.search(r"name=w02_h\S+ .* offset=-300 .*result=done", led)
+    # the scan: the stopped sweep wrote nothing; the landed window carried
+    # the stored offset (no crops)
+    fr = by_frame(out["scanEnd"])
+    assert fr[1]["raw"] is None
+    assert fr[2]["raw"]["file"] == "raw/02.dng"
+    assert fr[2]["focus"]["offset"] == -300 and \
+        fr[2]["focus"]["source"] == "offset" and fr[2]["focus"]["sweep"] == []
     # A4: the job list reads the page's names: no name call per snapshot
     assert "name" not in out["ops"], out["ops"]
 
@@ -1144,7 +1185,7 @@ def test_page_live_bar(livebar):
     assert out["togglePrints"] == 0, out
     assert out["emulsionPrints"] == 1, out
     # the Print box: a b&w strip offers the b&w films; the generic one
-    # has no papers, T-Max the b&w papers; both reach strip.print and the
+    # has no papers, T-Max the b&w papers; both reach scan.json and the
     # print (the waits in the fixture)
     assert out["films"] == ["generic-bw", "kodak-t-max-100"], out["films"]
     assert out["paperOff"] is True
@@ -1165,7 +1206,7 @@ edits = run_fixture("edits", "edits")
 def test_page_frames(built, edits):
     """the free-form edits end to end: draw, split and merge (both presets
     and the buttons), undo/redo before any scan, the cap, the own window, the
-    half frame's JPEG, the reload and the dropped stack"""
+    half frame's JPEG, the reload (the stack was tab memory: plan Q3)"""
     out, _, _ = edits
     assert out["draw"]["n"] == 7 and out["draw"]["type"] == "user"
     assert "under the minimum" in out["draw"]["small"]
@@ -1178,11 +1219,11 @@ def test_page_frames(built, edits):
     # the merged 7
     assert len(out["undone"]) == 8 and len(out["redone"]) == 7, out
     assert 10 in out["undone"] and 10 not in out["redone"], out
-    # the undo over a later peek change: strip.job and the engine keep
-    # strip.review's peek, not the entry's
-    entry, rederived, job, engine, review = out["undoPeek"]
+    # the undo over a later peek change: the scan's job and the engine
+    # keep the scan's peek, not the entry's
+    entry, rederived, job, engine, peek = out["undoPeek"]
     assert [rederived, job, engine] == [not entry] * 3, out["undoPeek"]
-    assert review.endswith(" peek=%d" % (not entry)), review
+    assert peek == int(not entry), out["undoPeek"]
     # 51 pushes, 50 at most (the 192 KiB cap may trim further)
     assert 0 < out["cap"] <= 50, out
     assert out["capOldGone"] is True, out
@@ -1206,9 +1247,10 @@ def test_page_frames(built, edits):
     # the scan's pixel grid moves it by under a percent
     assert abs(max(w, h) - expected) <= max(2, round(expected / 100)), \
         (w, h, expected, along, across)
-    # the reload keeps the frames and the stack; a changed strip.job drops it
-    assert 7 in out["reload"]["frames"] and out["reload"]["undo"] > 0
-    assert out["dropped"] == "undo history dropped: strip.job changed"
+    # the reload keeps the frames (the scan's job); the stack was this
+    # tab's memory (plan Q3): none, Undo off
+    assert 7 in out["reload"]["frames"]
+    assert out["reload"]["undo"] == "0/0" and out["reload"]["off"] is True
 
 
 RUNS["speed"] = dict(mode="speed")
@@ -1234,10 +1276,10 @@ def test_page_speed_clicks(speed):
     assert out["clickBig"] == out["singleBig"]
     assert out["turnOps"].get("rotate") == 1, out["turnOps"]
     assert "rotation" not in out["turnOps"], out["turnOps"]
-    # a click and a turn while strip.print is read: dropped, the saved
-    # clicks and turn kept (on screen and in strip.print)
+    # a click and a turn while the print is read: dropped, the saved
+    # clicks and turn kept (on screen and in scan.json)
     assert out["pickFresh"] == ["0,2,0,0/90", True], out["pickFresh"]
-    # strip.print's read refused: frames stay closed, nothing from zero
+    # the print's read refused: frames stay closed, nothing from zero
     assert out["readFail"] == [False, True], out["readFail"]
     # a click once pick has sent printGet: not overwritten by the read
     assert out["pickHeld"] == "1,2,0,0/90", out["pickHeld"]
@@ -1342,9 +1384,13 @@ def test_page_take_over(two):
 
 @needs_chrome
 def test_page_take_over_queues_the_rest(two):
-    """the ended job's frame (no DNG written: the ledger) queued again
-    by the new controller (plan decision U13, no Restart button); its
-    sweep answered there, its DNG written into that tab's folder"""
+    """the ended job's frame (no DNG written: the scan.json the first tab
+    left) queued again by the new controller (plan decision U13, no
+    Restart button); its sweep answered there, its DNG written into that
+    tab's library and recorded in its scan.json. Until phase D (Q4: a
+    4-task ledger on Sancho) the new controller goes on from the library
+    alone: both tabs here are one browser, so one library; another
+    device's library has no such scan (said, nothing written)"""
     out, box, _ = two
     s = out["strip"]
     again = [t for t in out["requeued"]
@@ -1352,9 +1398,9 @@ def test_page_take_over_queues_the_rest(two):
     assert again and again[-1][2] == [1], out["requeued"]
     last = out["bTasks"][-1]
     assert last[1] == "done" and last[2] == [1], out["bTasks"]
-    assert re.search(r"name=%s .* result=done" % re.escape(last[3]),
-                     out["ledger"])
-    assert s + "/01.dng" in out["bFiles"], out["bFiles"]
+    raw = by_frame(out["bScan"])[1]["raw"]
+    assert (raw["file"], raw["task"]) == ("raw/01.dng", last[0]), raw
+    assert "scans/%s/raw/01.dng" % s in out["bFiles"], out["bFiles"]
 
 
 def check_end_to_end(tmp_path, out, box):
@@ -1372,20 +1418,28 @@ def check_end_to_end(tmp_path, out, box):
     # nothing kept (a real burst is test_ftweb's)
     assert not (box / "dmax.txt").exists()
     assert out["holder"].startswith("Autodetect")
-    assert out["recent"] == "coming soon"
+    # the library's recent scans (card E): an empty library has none
+    assert out["recent"] == "no scans yet"
     assert re.fullmatch(r"[0-9a-f]{32}", out["token"])
-    # read while the preview streams: the holder still auto (strip.scan
-    # gets the one the barcode names after the kept preview)
     # the 1220 button picks 1220; the test then picks 525 (pickRes, the
     # optics' lowest, no button) so its windows scan fast
     assert out["picked"] == [1220, "1220"]
-    assert re.fullmatch(r"ppi = 525\nholder = (auto|24x217)\n"
-                        r"emulsion = generic-neg\ncreated = .*\n"
-                        r"jpeg = (yes|no)\n", out["scanFile"]), \
-        out["scanFile"]
+    # SCAN made the scan in the library: the day's first, its scan.json
+    # the landing's choices (read while the preview streams: the holder's
+    # type comes with the preview's END)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d_001", s), s
+    sf = out["scanFile"]
+    assert sf["created"].startswith(s[:10] + "T"), sf
+    assert (sf["holder"], sf["ppi"], sf["jpeg"], sf["stock"], sf["look"],
+            sf["detected"], sf["job"]) == (
+        {"choice": "24x217", "type": None, "code": None, "note": ""}, 525,
+        True, "generic-neg", "", None, None), sf
+    # Sancho keeps only its strip.scan (the barcode, until its END says
+    # it): nothing of the review, the plan or the files
+    assert sorted(p.name for p in strip.iterdir()) == ["strip.scan"]
     # the streamed preview: frame 1 shown and confirmed while it came, the
-    # same frame (locked) at its end; strip.preview.job the page's PUT of
-    # the stream's frames
+    # same frame (locked) at its end; the scan's detected frames the
+    # stream's
     assert out["mid"]["open"] and out["mid"]["frames"] < 6
     assert out["confirmedMid"]
     assert out["f1End"] == out["f1Mid"] and out["state1"] == "confirmed"
@@ -1398,16 +1452,22 @@ def check_end_to_end(tmp_path, out, box):
                                 "4 pending", "5 pending", "6 pending"]
     assert re.findall(r"^\[frame (\d+)\]", out["previewJob"], re.M) == \
         [str(n) for n in range(1, 7)]
-    assert (strip / "strip.preview.job").read_text() == out["previewJob"]
     # the review: keys (qwerty, then dvorak), a name, decisions kept
-    assert out["print"] == ("emulsion = generic-neg\n\n[frame 1]\n"
-                            "cmyd = 2 -1 0 0\nrotate = 90\n\n[frame 2]\n"
-                            "name = dog\ncmyd = 0 0 0 1\nrotate = 90\n")
+    last = by_frame(out["scanLast"])
+    assert (out["scanLast"]["stock"], out["scanLast"]["look"]) == \
+        ("generic-neg", "")
+    assert [(n, f["name"], f["cmyd"], f["rotate"]) for n, f in
+            sorted(last.items())] == [
+        (1, "", [2, -1, 0, 0], 90), (2, "dog", [0, 0, 0, 1], 90),
+        (3, "", [0, 0, 0, 0], 0), (4, "", [0, 0, 0, 0], 0),
+        (5, "", [0, 0, 0, 0], 0), (6, "", [0, 0, 0, 0], 0)]
     # each frame's own resolution and peek (rule 4): 5 and 6 without one
-    assert out["review"] == (
-        "1 confirmed ppi=525 peek=1\n2 confirmed ppi=525 peek=1\n"
-        "3 confirmed ppi=525 peek=1\n4 skipped ppi=525 peek=1\n"
-        "5 confirmed ppi=525 peek=0\n6 confirmed ppi=525 peek=0\n")
+    fr = by_frame(out["scanLanded"])
+    assert [(n, f["decision"], f["ppi"], f["peek"]) for n, f in
+            sorted(fr.items())] == [
+        (1, "confirmed", 525, 1), (2, "confirmed", 525, 1),
+        (3, "confirmed", 525, 1), (4, "skipped", 525, 1),
+        (5, "confirmed", 525, 0), (6, "confirmed", 525, 0)]
     # frame 5's panel before it was confirmed: its own, still open
     assert out["panel5"] == {"ppi": "525", "peek": False, "off": False}
     # the screen held while scanning, let go once nothing was left
@@ -1453,25 +1513,38 @@ def check_end_to_end(tmp_path, out, box):
         < 2
     assert out["plot"]
     # each confirmed frame's files written while its window scanned (three
-    # frames of one window at once), in the strip's folder, named by
+    # frames of one window at once), in the scan's folder, named by
     # number (frame 2's name, dog, is the print's, not the file's: plan
-    # decision U3)
+    # decision U3); no file beside an image (the print's text is the
+    # JPEG's comment)
     assert out["live"]["err"] is False, out["live"]["said"]
-    assert out["live"]["files"] == sorted(
-        "%s/%02d%s" % (s, n, x) for n in (1, 2, 3, 5, 6)
-        for x in (".dng", ".jpg", ".jpg.txt")), out["live"]
+    assert out["live"]["files"] == scan_files(s, nn((1, 2, 3, 5, 6))), \
+        out["live"]
     dng = base64.b64decode(out["dng1"])
     w, h, _ = dng_pixels(dng)
-    assert (w, h) == jpeg_size(base64.b64decode(out["jpg1"]))
+    jpg = base64.b64decode(out["jpg1"])
+    assert (w, h) == jpeg_size(jpg)
     # frame 1 turned right: 90 (the JPEG's Orientation)
     assert dng_tags(dng)[274][2] == 2
-    # the ledger: a written line per file, the window's task id on it
+    # scan.json: each written frame's DNG (its size and SHA-256, the
+    # window's task), its JPEG and thumb with the recipe they printed
+    # with; the skipped frame none
     for n in (1, 2, 3, 5, 6):
-        for x in ("dng", "jpg"):
-            assert any(re.search(r"strip=%s frame=%d file=%s/%02d\.%s "
-                                 r"result=written bytes=[1-9]" %
-                                 (s, n, s, n, x), l)
-                       for l in out["ledgerFiles"]), out["ledgerFiles"]
+        raw, o = fr[n]["raw"], fr[n]["out"]
+        assert (raw["file"], raw["task"], fr[n]["failed"]) == \
+            ("raw/%02d.dng" % n, (t1 if n < 4 else t2)["id"], None), fr[n]
+        assert raw["bytes"] > 0 and re.fullmatch(r"[0-9a-f]{64}",
+                                                 raw["sha256"])
+        assert (o["file"], o["thumb"]) == ("out/%02d.jpg" % n,
+                                           "out/thumbs/%02d.jpg" % n)
+        assert (o["stock"], o["look"], o["libft"]) == \
+            ("generic-neg", "", sf["versions"]["libft"])
+    assert (fr[1]["out"]["cmyd"], fr[1]["out"]["rotate"]) == \
+        ([2, -1, 0, 0], 90)
+    assert (fr[4]["raw"], fr[4]["out"]) == (None, None)
+    assert (len(dng), hashlib.sha256(dng).hexdigest()) == \
+        (fr[1]["raw"]["bytes"], fr[1]["raw"]["sha256"])
+    assert "cmyd=2 -1 0 0\n" in jpeg_comment(jpg)
     # a crop on a scanned frame asked; R rescanned it in a window of its
     # own (another name), carrying the saved focus
     assert out["question"] == ("Frame 1 is already scanned. A new crop "
@@ -1482,11 +1555,17 @@ def check_end_to_end(tmp_path, out, box):
     # session (window {1, 2, 3}'s sweep, decided 2026-11-19): the rescan
     # scans at the stored offset, no crops, nothing asked
     assert bucket(r["window"]) == bucket(t1["body"]["window"])
-    six = int(re.search(r" offset=(-?\d+) ",
-                        ledger_line(out["ledger"], t1["name"])).group(1))
+    six = fr[1]["focus"]["offset"]
     assert r["focus"] == {"offset": six}
     assert not out["rescanAsked"]
     assert 1 in out["landed"]
+    # the rescan's files under the next free name, recorded, then the
+    # older ones removed (plan Q6): no orphan raw listed unknown
+    assert (last[1]["raw"]["file"], last[1]["out"]["file"]) == \
+        ("raw/01_2.dng", "out/01_2.jpg"), last[1]
+    assert last[1]["raw"]["task"] not in (t1["id"], t2["id"])
+    assert out["filesLast"] == scan_files(s, ["01_2"] + nn((2, 3, 5, 6))), \
+        out["filesLast"]
     # the rescan's data in this browser (OPFS), the box keeps none
     assert any(f.startswith(r["name"] + "@") for f in out["opfs"])
     assert not list(strip.glob("*.raw*"))
@@ -1529,10 +1608,10 @@ def test_page_check_in_spec(mapok):
     assert re.search(r"^24x217 %d offset 0 4 \d{8}$" % seed["bucket"],
                      out["map"], re.M), out["map"]
     assert 3 in out["crops"] and 4 not in out["crops"]
-    assert re.search(r" offset=0 .*result=done",
-                     ledger_line(out["ledger"], out["body"]["name"]))
-    assert "checked = 1\n" in out["focusFile"]
-    assert "\nsource = check\n" in out["focusFile"]
+    f1 = by_frame(out["scanEnd"])[1]
+    assert out["scanEnd"]["focus_checked"] is True and f1["raw"]
+    assert (f1["focus"]["offset"], f1["focus"]["source"],
+            f1["focus"]["sweep"]) == (0, "check", [-s, 0, s]), f1["focus"]
     # the session (decided 2026-11-19): the passed check marks its bucket;
     # frame 1 rescanned (peek on) in it: the stored offset, no crops
     se = out["session"]
@@ -1564,8 +1643,9 @@ def test_page_check_out_of_spec_sweeps(mapsweep):
     assert out["more"] == [-2 * s, 2 * s, 3 * s, 4 * s]
     assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
                      (seed["bucket"], 3 * s), out["map"], re.M), out["map"]
-    assert re.search(r" offset=%d .*result=done" % (3 * s),
-                     ledger_line(out["ledger"], out["body"]["name"]))
+    f1 = by_frame(out["scanEnd"])[1]
+    assert f1["raw"] and (f1["focus"]["offset"], f1["focus"]["source"]) == \
+        (3 * s, "sweep"), f1["focus"]
     # measured: the bucket checked this session
     assert out["done"] == [seed["bucket"]]
 
@@ -1594,8 +1674,9 @@ def test_page_check_out_of_spec_scan_anyway(mapanyway):
     assert out["checked"] == 1
     # skipped, not passed: the bucket not checked this session
     assert out["done"] == []
-    assert re.search(r" offset=0 .*result=done",
-                     ledger_line(out["ledger"], out["body"]["name"]))
+    f1 = by_frame(out["scanEnd"])[1]
+    assert f1["raw"] and (f1["focus"]["offset"], f1["focus"]["source"]) == \
+        (0, "offset"), f1["focus"]
 
 
 peekoff = run_fixture("peekoff", "peekoff")
@@ -1610,32 +1691,229 @@ def test_page_peek_off_takes_no_crops(peekoff):
     assert out["body"]["focus"] == {"offset": 0}
     assert out["crops"] == []
     assert not re.search(r"(?m)^24x217 \d+ offset ", out["map"] or "")
-    line = ledger_line(out["ledger"], out["body"]["name"])
-    assert re.search(r" offset=0 .*result=done", line) and "sweep=" not in line
-    assert "\nsource = offset\n" in out["focusFile"]
+    f1 = by_frame(out["scanEnd"])[1]
+    assert f1["raw"] and f1["focus"] == {
+        "offset": 0, "scale": out["body"]["window"]["ppi"] *
+        out["body"]["window"]["bin"], "source": "offset", "sweep": [],
+        "stats": ""}, f1["focus"]
 
 
 @needs_chrome
 def test_page_output_rows(landing):
-    """the quick row, no default: SCAN follows its choice, a
-    cancel changes nothing, a re-pick wins, a new tab starts empty (a
-    viewer); without the folder API (iOS, Firefox) there is no output,
-    said, and no share sheet (spec 9, 10)"""
+    """card C, the library: none chosen (SCAN off); a cancel changes
+    nothing; an empty folder is not a library until "Create library
+    here" (library.json and scans/, nothing else); a re-pick wins; a
+    folder gone, a newer and a broken library.json are said, SCAN off,
+    nothing written; IndexedDB keeps the library's handle alone; a new
+    tab finds the remembered library and asks its permission again
+    (refused, then allowed); without the folder API (iOS, Firefox) there
+    is no library, said, and no share sheet"""
     out = landing[0]["outrows"]
-    assert out["rows"]["scan"] is True
-    assert out["rows"]["quick"] == "no folder chosen"
-    assert out["cancel"] == {"say": "output folder: cancelled", "off": True, "q": None}
-    assert out["chosen"] == {"say": "folder: out", "picked": 1}
-    assert out["repick"] == {"say": "folder: out2", "picked": 2}
-    assert out["back"] == {"say": "folder: out2", "off": False}
-    assert out["reset"]["q"] is None
-    assert out["reset"]["off"] is True and out["reset"]["viewer"] is True
+    off = dict(off=True, choose=True, create=False, allow=False)
+    assert out["none"] == dict(off, say="no library chosen: Choose… a "
+                               "folder (an empty one becomes a new library)",
+                               err=False)
+    assert out["cancel"] == dict(off, say=out["none"]["say"] + " · choosing "
+                                 "cancelled: nothing changed", err=False,
+                                 kept=False)
+    assert out["empty"] == dict(off, create=True, err=False, picked=1,
+                                files={}, say="lib is not a library yet (no "
+                                "library.json in this folder): Create library "
+                                "here makes one")
+    made = out["made"]
+    assert made["say"] == "library: lib" and made["off"] is False, made
+    assert not made["err"] and not made["create"] and not made["allow"]
+    marker = '{\n  "format": "flextight-library",\n  "schema": 1\n}\n'
+    assert made["files"] == {"library.json": {"size": len(marker),
+                                              "text": marker}}, made["files"]
+    assert made["calls"] == {"library.json": 1} and made["scans"] is True
+    assert out["repick"]["say"].startswith("lib2 is not a library yet")
+    assert out["repick"]["off"] is True and out["repick"]["picked"] == 2
+    assert out["gone"] == dict(off, err=True, say="lib2: the folder is gone "
+                               "(moved, renamed or deleted outside this "
+                               "page): choose it again")
+    assert out["newer"] == dict(off, err=True, files={"library.json": {
+        "size": len(out["newerText"]), "text": out["newerText"]}},
+        say="lib3: made by a newer version of this page (library schema 2, "
+            "this page knows 1): read only, nothing is written (update this "
+            "page)")
+    br = out["broken"]
+    assert br["say"].startswith("lib4: library.json is not JSON (") and \
+        br["say"].endswith("): nothing is written or repaired"), br["say"]
+    assert br["off"] is True and br["err"] is True and not br["create"]
+    assert br["files"] == {"library.json": {"size": len(out["brokenText"]),
+                                            "text": out["brokenText"]}}
+    assert br["calls"] == {}
+    assert out["back"]["say"] == "library: lib" and not out["back"]["off"]
+    assert out["back"]["db"] == ["library"] and out["back"]["same"] is True
+    # a new tab: its own session (a viewer), the remembered library
+    assert out["tab"] == dict(off, allow=True, err=False, say="lib: the "
+                              "browser asks again in each session: Allow "
+                              "access to read and write it")
+    assert out["refused"] == dict(off, allow=True, err=True, say="lib: the "
+                                  "browser refused access: Allow access, or "
+                                  "Choose… another folder")
+    al = out["allowed"]
+    assert al["say"] == "library: lib" and al["off"] is False, al
+    assert al["requested"] == 2
     # no folder API (iOS, Firefox): said, SCAN off, no picker, no share
     # sheet
     nd = out["noDir"]
     assert "no folder write API" in nd["say"], nd["say"]
-    assert nd["off"] is True and nd["btn"] is True and nd["q"] == ""
+    assert nd["off"] is True and nd["choose"] is False and nd["err"] is True
     assert nd["sheet"] == "undefined/undefined"
+
+
+# library.js on libraries built in OPFS (no scan)
+library = run_fixture("library", "library")
+# the table's library: what is in each scan folder (tests' fixture)
+TABLE_FRAMES = [
+    {"n": 1, "raw": "ok", "out": "rendered"},
+    {"n": 2, "raw": "missing", "out": "not rendered"},
+    {"n": 3, "raw": "size changed", "out": "not rendered"},
+    {"n": 4, "raw": "ok", "out": "not rendered"},
+    {"n": 5, "raw": "ok", "out": "not rendered"},
+    {"n": 6, "raw": "ok", "out": "rendered"},
+    {"n": 7, "raw": "none", "out": "not rendered"}]
+
+
+@needs_chrome
+def test_page_library_table(library):
+    """the spec's altered-folders table (but the SHA-256 before a
+    re-render, phase C) on a library in OPFS, as libOpen and libScans
+    read it: validated on open, reported, nothing repaired or written;
+    then library.json's states, the handle in IndexedDB, Create, the
+    scan.json v1 check, scanName and scanWrite"""
+    out = library[0]
+    assert out["open"] == {"state": "library", "why": "", "schema": 1}
+    sc = out["scans"]
+    by = {x["id"]: x for x in sc["scans"]}
+    # scan folder removed: gone, no index to clean; non-scan entries in
+    # the root ignored; a file in scans/ listed
+    assert list(by) == ["2026-11-25_010", "2026-11-26_001", "2026-11-26_002",
+                        "2026-11-26_003", "2026-11-26_004", "2026-11-26_006",
+                        "2026-11-26_008", "renamed by hand"], list(by)
+    assert sc["unknown"] == ["scans/stray.txt"]
+    a = by["2026-11-26_001"]
+    assert a["state"] == "ok" and a["why"] == "" and a["proxy"] == "ok"
+    # referenced raw missing: flagged (recipe kept: scan.json as it was);
+    # raw replaced: its size; out/ and thumbs/ a cache: either deleted,
+    # not rendered; edited, still rendered (never written over)
+    assert a["frames"] == TABLE_FRAMES, a["frames"]
+    # unknown files in raw/ or out/ (and the scan folder): listed, never
+    # adopted; Chrome's *.crswap ignored
+    assert a["unknown"] == ["notes.txt", "old/x.dng", "out/stray.jpg",
+                            "out/thumbs/stray.jpg", "raw/extra.dng"]
+    # renamed or moved inside scans/: the same scan (paths relative)
+    r = by["renamed by hand"]
+    assert (r["state"], r["proxy"], r["frames"], r["unknown"]) == \
+        ("ok", "none", [{"n": 1, "raw": "ok", "out": "not rendered"}], [])
+    # scan.json missing or unparseable (or not v1): broken; newer: read
+    # only; older than v1: no such schema (nothing to migrate from yet)
+    assert by["2026-11-25_010"]["why"] == "no scan.json"
+    assert by["2026-11-26_002"]["why"].startswith("scan.json is not JSON (")
+    assert by["2026-11-26_003"]["why"] == "scan.json rating is an unknown key"
+    assert by["2026-11-26_004"]["why"] == "scan.json ppi is not a number"
+    assert by["2026-11-26_008"]["why"] == \
+        "scan.json has no schema (a whole number from 1)"
+    for i in ("2026-11-25_010", "2026-11-26_002", "2026-11-26_003",
+              "2026-11-26_004", "2026-11-26_008"):
+        assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
+    assert by["2026-11-26_006"]["state"] == "read-only"
+    assert by["2026-11-26_006"]["why"] == (
+        "made by a newer version of this page (scan schema 2, this page "
+        "knows 1)")
+    # nothing written, nothing changed by the open and the listing
+    assert out["calls"] == {}
+    assert out["after"] == out["before"]
+    assert out["after"]["scans/2026-11-26_001/out/06.jpg"] == "edited by hand"
+    # library.json: none (an empty folder, one of other things), newer,
+    # broken (not JSON, another format, a key unknown, a type wrong, a
+    # folder; scans a file); a folder gone throws
+    st = out["states"]
+    nl = {"state": "not-a-library", "why": "no library.json in this folder",
+          "schema": 0}
+    assert st["e"] == nl and st["j"] == nl
+    assert st["n"]["state"] == "newer" and st["n"]["schema"] == 2
+    assert st["b1"]["state"] == "broken" and \
+        st["b1"]["why"].startswith("library.json is not JSON (")
+    assert st["b2"]["why"] == 'library.json has no "format": "flextight-library"'
+    assert st["b3"]["why"] == 'library.json has an unknown key "x"'
+    assert st["b4"]["why"] == "library.json has no schema (a whole number " \
+                              "from 1)"
+    assert st["b5"]["why"] == "library.json is a folder, not a file"
+    assert st["b6"]["why"] == "scans is a file, not a folder"
+    assert all(st[k]["state"] == "broken" for k in
+               ("b1", "b2", "b3", "b4", "b5", "b6"))
+    assert st["g"]["thrown"] == "NotFoundError" and "gone" in st["g"]["said"]
+    assert st["calls"] == {}
+    # IndexedDB: the library's handle, nothing else (the old "share" gone)
+    assert out["db"] == {"keys": ["library"], "same": True,
+                         "state": "not-a-library"}
+    # Create library here: scans/ and library.json; not twice, not in a
+    # newer library
+    cr = out["create"]
+    assert cr["state"] == "library"
+    assert cr["texts"] == {"library.json": '{\n  "format": '
+                           '"flextight-library",\n  "schema": 1\n}\n'}
+    assert cr["dirs"] == ["scans/"] and cr["calls"] == {"library.json": 1}
+    assert cr["again"] == "this folder has a library.json already: " \
+                          "nothing changed"
+    assert cr["newer"] == cr["again"]
+    assert cr["newerText"] == '{"format": "flextight-library", "schema": 2, ' \
+                              '"more": 1}'
+    # scan.json v1, strict: every key, none unknown, each of its type
+    ck = out["check"]
+    assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
+    for k, v in {
+        "missing": "frames[0].focus is missing",
+        "unknown": "frames[0].raw.extra is an unknown key",
+        "bytes": "frames[0].raw.bytes is not a whole number from 0",
+        "up": "frames[0].raw.file is not a file in raw/",
+        "hidden": "frames[0].raw.file is not a file in raw/",
+        "sha": "frames[0].raw.sha256 is not 64 hex digits",
+        "decision": 'frames[0].decision is not one of "pending", '
+                    '"confirmed", "skipped"',
+        "rotate": "frames[0].rotate is not one of 0, 90, 180, 270",
+        "cmyd": "frames[0].cmyd does not hold 4",
+        "created": "created is not a time YYYY-MM-DDTHH:MM:SS",
+        "code": 'holder.code is not XXXX (hex), "none" or "unclear"',
+        "twice": "frame 1 is there twice",
+        "jpeg": "jpeg is not true or false",
+        "frames": "frames is not a list",
+        "thumb": "frames[0].out.thumb is not a file in out/thumbs/",
+        "source": 'frames[0].focus.source is not one of "offset", '
+                  '"check", "sweep"'}.items():
+        assert ck[k] == v, (k, ck[k])
+    # scanName (Q1): one above the date's highest, any entry counted
+    w = out["write"]
+    assert w["state"] == "library"
+    assert w["names"] == ["2026-11-26_009", "2026-11-25_011", "2026-11-27_001"]
+    # never over a broken or newer scan.json, never an unfit scan
+    assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
+                                  "scan.json is not JSON (")
+    assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
+                          "by a newer version of this page (scan schema 2, "
+                          "this page knows 1)")
+    assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
+                          "scan.json"
+    assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
+                         "number"
+    assert w["untouched"] is True and w["refusedCalls"] == {}
+    # a new scan: its folder with raw/ and out/thumbs/; the name not twice
+    assert w["id"] == "2026-11-26_009" and w["made"] == "written"
+    assert w["dirs"] == ["out/", "out/thumbs/", "raw/"]
+    assert w["read"]["state"] == "ok" and w["read"]["scan"]["frames"][0]["n"] \
+        == 1
+    assert w["taken"] == "scan 2026-11-26_009: not written: the name is taken"
+    # one chain: the five writes one after another, the last one's wins
+    assert w["chain"] == ["written"] * 5 and w["last"] == "e"
+    assert w["calls"] == 6 and w["peak"] == 1
+    assert w["overBroken"].startswith("scan 2026-11-26_009: not written: "
+                                      "broken: scan.json is not JSON (")
+    assert w["brokenText"] == "{oops"
+    assert w["closed"] == ("scan 2026-11-26_001: not written: no library "
+                           "open for writing (card C)")
 
 
 def check_live_jpeg(jpg):
@@ -1654,31 +1932,44 @@ folder = run_fixture("folder", "folder", gate="window", end_gate=True)
 
 @needs_chrome
 def test_page_folder_writer(folder):
-    """card C's folder (one scan path): frame 1's <strip>/01.dng, 01.jpg
-    and 01.jpg.txt written while its window scanned (there before its
-    data ended, each in several writes), the DNG the JPEG's size and
-    Orientation, linear 16-bit, its description; each file written in
-    the ledger; the window's lines through a small spool; without the
-    folder API SCAN is off and said. No download anywhere."""
+    """card C's library (one scan path): frame 1's raw/01.dng, out/01.jpg
+    and its thumb out/thumbs/01.jpg written while its window scanned
+    (there before its data ended, each in several writes), the DNG the
+    JPEG's size and Orientation, linear 16-bit, its description; no file
+    beside an image (the print's text is the JPEG's comment); the scan's
+    scan.json checked against v1 field by field (the DNG's size and
+    SHA-256 the file's), raw/strip.dng the strip's proxy (71 x 512); the
+    window's lines through a small spool; without the folder API SCAN is
+    off and said. No download anywhere."""
     out, box, dl = folder
     s = out["strip"]
+    at = "scans/%s/" % s
     lv = out["live"]
-    assert lv["said"] == "wrote %s/01.dng, .jpg and .jpg.txt" % s, lv["said"]
-    assert set(lv["files"]) == {s + "/01.dng", s + "/01.jpg",
-                                s + "/01.jpg.txt"}
-    assert lv["closed"][s + "/01.dng"] is True, lv["closed"]
-    assert lv["closed"][s + "/01.jpg"] is True, lv["closed"]
-    assert lv["calls"][s + "/01.dng"] > 2, lv["calls"]
-    assert lv["calls"][s + "/01.jpg"] > 2, lv["calls"]
+    assert lv["said"] == "wrote %s/raw/01.dng, out/01.jpg and its thumb" % s, \
+        lv["said"]
+    assert list(lv["files"]) == scan_files(s, ["01"]), list(lv["files"])
+    for f in ("raw/01.dng", "out/01.jpg"):
+        assert lv["closed"][at + f] is True, lv["closed"]
+        assert lv["calls"][at + f] > 2, lv["calls"]
     assert lv["aborts"] == 0
     live = base64.b64decode(out["liveJpeg"])
     check_live_jpeg(live)
-    assert len(live) == lv["files"][s + "/01.jpg"]["size"]
-    assert "cmyd=" in lv["files"][s + "/01.jpg.txt"]["text"]
+    assert len(live) == lv["files"][at + "out/01.jpg"]["size"]
+    assert "cmyd=" in jpeg_comment(live)
+    # the thumb: the JPEG scaled to its long edge (512 px, never up), the
+    # same Orientation, no comment
+    thumb = base64.b64decode(out["liveThumb"])
+    assert thumb[:2] == b"\xff\xd8" and thumb[-2:] == b"\xff\xd9"
+    assert len(thumb) == lv["files"][at + "out/thumbs/01.jpg"]["size"]
+    tw, th = jpeg_size(thumb)
+    jw, jh = jpeg_size(live)
+    assert max(tw, th) == min(512, max(jw, jh)) and (tw > th) == (jw > jh)
+    assert exif_orientation(thumb) == exif_orientation(live)
+    assert jpeg_comment(thumb) == ""
     # the DNG: the JPEG's pixel size and Orientation, linear 16-bit, the
     # description's frame (plan decisions U2, U4)
     dng = base64.b64decode(out["liveDng"])
-    assert len(dng) == lv["files"][s + "/01.dng"]["size"]
+    assert len(dng) == lv["files"][at + "raw/01.dng"]["size"]
     w, h, _ = dng_pixels(dng)
     assert (w, h) == jpeg_size(live)
     t = dng_tags(dng)
@@ -1686,12 +1977,61 @@ def test_page_folder_writer(folder):
     assert t[262][2] == 34892 and t[258][1] == 3
     desc = dng[t[270][2]:t[270][2] + t[270][1] - 1].decode()
     assert desc.startswith("holder=24x217 ppi="), desc
-    assert (" strip=%s " % s) in desc and desc.endswith(" frame=1"), desc
-    # the ledger: a written line per file, the window's task on it
-    for x in ("dng", "jpg"):
-        assert any(re.search(r"strip=%s frame=1 file=%s/01\.%s "
-                             r"result=written bytes=[1-9]" % (s, s, x), l)
-                   for l in out["ledgerFiles"]), out["ledgerFiles"]
+    assert (" scan=%s " % s) in desc and desc.endswith(" frame=1"), desc
+    # the strip's proxy: a linear 16-bit DNG, 512 along by 71 across
+    proxy = base64.b64decode(out["proxy"])
+    assert len(proxy) == lv["files"][at + "raw/strip.dng"]["size"]
+    pt = dng_tags(proxy)
+    assert pt[262][2] == 34892 and pt[258][1] == 3
+    assert sorted(dng_pixels(proxy)[:2]) == [71, 512], dng_pixels(proxy)[:2]
+    # scan.json as the page wrote it (plan section 2, v1), field by field
+    sc = out["scan"]
+    assert json.loads(lv["files"][at + "scan.json"]["text"]) == sc
+    assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
+                        "jpeg", "stock", "look", "proxy", "detected", "job",
+                        "focus_checked", "frames"], list(sc)
+    assert sc["schema"] == 1
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
+    assert sc["created"][:10] == s[:10]
+    assert sc["versions"] == out["versions"]
+    assert sc["holder"] == HOLDER_AFTER, sc["holder"]
+    assert (sc["ppi"], sc["jpeg"], sc["stock"], sc["look"]) == \
+        (525, True, "generic-neg", "")
+    assert sc["proxy"] == "raw/strip.dng"
+    assert re.findall(r"^\[frame (\d+)\]", sc["detected"], re.M) == \
+        [str(n) for n in range(1, 7)]
+    assert re.findall(r"^\[frame (\d+)\]", sc["job"], re.M) == \
+        [str(n) for n in range(1, 7)]
+    # the peek switch on, frame 1's window swept (nothing in the map)
+    assert sc["focus_checked"] is True
+    fr = by_frame(sc)
+    assert sorted(fr) == [1, 2, 3, 4, 5, 6]
+    win = out["task"]
+    for n, f in fr.items():
+        assert list(f) == ["n", "decision", "ppi", "peek", "name",
+                           "emulsion", "cmyd", "rotate", "detail", "focus",
+                           "raw", "failed", "out"], list(f)
+        assert (f["decision"], f["ppi"], f["peek"], f["name"],
+                f["emulsion"], f["cmyd"], f["rotate"], f["failed"]) == \
+            ({1: "confirmed", 6: "pending"}.get(n, "skipped"), 525, 1, "",
+             None, [0, 0, 0, 0], 0, None), f
+        assert f["detail"] == {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0,
+                               "sharpen": 0}
+        if n != 1:
+            assert (f["focus"], f["raw"], f["out"]) == (None, None, None), f
+    f1 = fr[1]
+    fo = f1["focus"]
+    assert (fo["offset"], fo["scale"], fo["source"]) == \
+        (win["offset"], win["ppi"] * win["bin"], "sweep"), fo
+    assert isinstance(fo["offset"], int) and fo["sweep"] == win["sweep"]
+    assert re.match(r"sharp=", fo["stats"]), fo
+    assert f1["raw"] == {"file": "raw/01.dng", "bytes": len(dng),
+                         "sha256": hashlib.sha256(dng).hexdigest(),
+                         "task": win["id"], "boot": win["boot"]}, f1["raw"]
+    assert f1["out"] == {"file": "out/01.jpg", "thumb": "out/thumbs/01.jpg",
+                         "libft": sc["versions"]["libft"],
+                         "stock": "generic-neg", "look": "",
+                         "cmyd": [0, 0, 0, 0], "rotate": 0}, f1["out"]
     # the spool (stream.js, cap 64 KB here): the window's lines never
     # kept on the page; its acks held at the cap and the scan went on as
     # the writer drained (said in #qsw); its file gone once the frame
@@ -1718,16 +2058,20 @@ livestop = run_fixture("livestop", "livestop", gate="window", gate_at=0.25)
 
 @needs_chrome
 def test_page_live_stop_leaves_no_file(livestop):
-    """Stop while frame 1's files are being written into the folder: the
-    writables aborted, the entries removed, said (rule 9)"""
+    """Stop while frame 1's files are being written into the library:
+    the writables aborted, the entries removed, said (rule 9), the frame
+    failed in scan.json; the scan's own files stay"""
     out, _, dl = livestop
-    base = out["stopped"]["base"]
-    assert base + ".dng" in out["mid"]["files"], out["mid"]
-    assert base + ".jpg" in out["mid"]["files"], out["mid"]
-    assert "writing %s.dng" % base in out["mid"]["said"]
+    s = out["strip"]
+    at = out["stopped"]["base"]
+    assert at + "raw/01.dng" in out["mid"]["files"], out["mid"]
+    assert at + "out/01.jpg" in out["mid"]["files"], out["mid"]
+    assert "writing %s/raw/01.dng" % s in out["mid"]["said"]
     st = out["stopped"]
     assert "frame 1: stopped: nothing kept" in st["said"], st["said"]
-    assert st["files"] == {}, st["files"]
+    assert list(st["files"]) == scan_files(s, []), st["files"]
+    f1 = by_frame(out["scan"])[1]
+    assert (f1["raw"], f1["out"], f1["failed"]) == (None, None, "stopped")
     assert st["aborts"] >= 1
     assert all(t[1] != "done" for t in st["tasks"]), st["tasks"]
     assert list(dl.iterdir()) == []
@@ -1743,10 +2087,11 @@ def test_page_live_switch_while_opening(qsswitch):
     under way): no file left in the folder, and the engine's frame 1
     opens again later (the handle let go)"""
     out, _, dl = qsswitch
-    left = [n for n in out["away"]["files"] if n.endswith((".jpg", ".dng"))]
-    assert left == [], out["away"]
-    assert [n for n in out["files"] if n.endswith((".jpg", ".dng"))] == [], \
-        out["files"]
+    # a frame's files: raw/ and out/ but the strip's proxy
+    frame_files = lambda fs: [n for n in fs if re.search(
+        r"/(raw/\d\d(_\d+)?\.dng|out/(thumbs/)?\d\d(_\d+)?\.jpg)$", n)]
+    assert frame_files(out["away"]["files"]) == [], out["away"]
+    assert frame_files(out["files"]) == [], out["files"]
     assert out["probe"] == "ok", out["probe"]
     assert list(dl.iterdir()) == []
 
@@ -1816,27 +2161,28 @@ def races(pages):
 
 @needs_chrome
 def test_page_frames_undo_races(races):
-    """edits, undos and redos fired back to back (strip.job's PUT held
-    600 ms): one snapshot per edit, @state the strip.job the edit PUT, a
-    double Ctrl+Z two steps, a save pending at a strip change kept to its
-    strip and flushed before review() reads the stack back"""
+    """edits, undos and redos fired back to back (each scan.json write
+    held 600 ms): one snapshot per edit, the scan.json written the job
+    the last edit made, a double Ctrl+Z two steps, a save pending at a
+    scan change kept to its scan, and flushed before review() reads the
+    scan back (the stack itself tab memory: plan Q3)"""
     out = races
     up0 = out["up0"]
     # two quick adds: two entries, each its own snapshot
     assert out["adds"] == [up0 + 2, True], out
-    # the save after the PUT: a reload keeps the stack
+    # the save after the edits: scan.json has the second add's job
     assert out["addState"] == [True, up0 + 2], out
     # two undos: back to before both adds, both entries on the redo stack
     assert out["undo2"] == [out["s0"], "%d/2" % up0], out
     assert out["redo2"] == [out["s2"], "%d/0" % (up0 + 2)], out
     assert out["redoState"] == [True, up0 + 2], out
-    # the pending save went to its own strip, not the new one
+    # the pending save went to its own scan, none to the other
     assert out["other"] is None, out
     assert out["own"] == "%d/1" % (up0 + 1), out
-    assert out["ownState"] == [True, up0 + 2], out
-    # review() flushed the save: the stack read back has the last undo
-    assert out["flush"][0] == "%d/2" % up0, out
-    assert "dropped" not in out["flush"][1], out
+    assert out["ownState"] == [True, up0 + 1], out
+    # review() flushed the save first: the scan read back has the last
+    # undo's frames; the stack starts empty
+    assert out["flush"][0] is True and out["flush"][1] == "0/0", out
 
 
 # the preview held mid-stream (and its first open dropped, not_yet): it
@@ -1853,10 +2199,11 @@ def edits2(pages):
 def test_page_frames_more(edits2):
     """the edits mode's gaps: every op refused while the preview streams;
     Ctrl-Z and Ctrl-Shift-Z in both presets; a split's new frame keeps its
-    C+2 through undo and redo (page, engine, strip.print, #keys);
-    the selection after an undo and a merge; Ctrl-Z, split and merge after
-    a reload; a queued frame's split refused; an undo over a frame done
-    since the entry refused, one over a frame done before it allowed"""
+    C+2 through undo and redo (page, engine, scan.json, #keys);
+    the selection after an undo and a merge; after a reload nothing to
+    undo (the stack was tab memory: plan Q3), then split and merge; a
+    queued frame's split refused; an undo over a frame done since the
+    entry refused, one over a frame done before it allowed"""
     out = edits2
     o = out["open"]
     for op in ("split", "merge", "add", "set"):
@@ -1870,19 +2217,21 @@ def test_page_frames_more(edits2):
     r = out["redo"]
     assert r["k"] == [2, 0, 0, 0] and r["w"] == [2, 0, 0, 0], r
     assert r["shown"] == "+2,0,0,0", r
-    block = r["file"].split("[frame %d]" % made, 1)[1].split("[frame ", 1)[0]
-    assert "cmyd = 2 0 0 0" in block, r["file"]
+    assert r["file"]["cmyd"] == [2, 0, 0, 0], r["file"]
     # 7 merged into 4 (the lower number): the selection follows to 4
     assert out["mergeSel"] == 4, out
     # a gone selection: click, reset and turn sent nothing (7's C+2 kept)
     assert out["guard"] == [2, 0, 0, 0], out
-    # after the reload Ctrl-Z undid the merge: 7 and its C+2 are back
-    assert made in out["reloadUndo"]["n"], out["reloadUndo"]
-    assert out["reloadUndo"]["k"] == [2, 0, 0, 0], out["reloadUndo"]
+    # the merged part's entry left the scan with it (no file of its own)
+    assert made not in by_frame(out["merged"]), out["merged"]["frames"]
+    # after the reload nothing to undo: the merge stays
+    u = out["reloadUndo"]
+    assert made not in u["n"] and len(u["n"]) == 6, u
+    assert u["said"] == "nothing to undo" and u["stacks"] == "0/0", u
     e = out["reloadEdits"]
     assert e["made"] == 8 and 8 not in e["n"] and 5 in e["n"], e
     msg, count = out["queuedSplit"]
-    assert "frame 1 is in the job" in msg and count == 7, out["queuedSplit"]
+    assert "frame 1 is in the job" in msg and count == 6, out["queuedSplit"]
     assert out["doneRefused"] == \
         "frame 1 is done since: undo would change it", out
     assert out["doneAllowed"][1] is True, out["doneAllowed"]
@@ -1910,7 +2259,8 @@ def test_page_spool_absorbs_a_slow_folder(slowfolder):
     said full. The JPEG box off: the DNGs alone (rule 3), whole"""
     out, box, _ = slowfolder
     s = out["strip"]
-    assert out["files"] == [s + "/01.dng", s + "/06.dng"], out["files"]
+    assert out["files"] == scan_files(s, ["01", "06"], jpeg=False), \
+        out["files"]
     assert all(out["sizes"][f] > 0 for f in out["files"])
     waits = stall_lines(box)
     # the preview, window {1}, window {6}
@@ -1930,18 +2280,18 @@ short = run_fixture("short", "short",
 @needs_chrome
 def test_page_short_scan_leaves_nothing(short):
     """rule 9: frame 1's window ends short (the scanner stopped after
-    300 lines): its files aborted, none left in the folder, failed in
-    the ledger, the frame not written; its spool removed (S4)"""
+    300 lines): its files aborted, none left in the library (the scan's
+    own stay), failed in scan.json, the frame not written; its spool
+    removed (S4)"""
     out, box, _ = short
     s = out["strip"]
     assert out["state"] == "failed", out["state"]
-    assert not [n for n in out["files"] if n.startswith(s + "/")], \
-        out["files"]
+    assert list(out["files"]) == scan_files(s, []), out["files"]
     assert 1 not in out["landed"]
-    assert re.search(r"^file task=\d+ time=\d+ strip=%s frame=1 file=%s/"
-                     r"01\.dng result=failed bytes=0 reason=" % (s, s),
-                     out["ledger"], re.M), out["ledger"]
-    assert not re.search(r"result=written", out["ledger"])
+    fr = by_frame(out["scan"])
+    assert (fr[1]["raw"], fr[1]["out"]) == (None, None), fr[1]
+    assert fr[1]["failed"], fr[1]
+    assert not [f for f in fr.values() if f["raw"] or f["out"]]
     assert not [f for f in out["opfs"] if f.startswith(out["win"] + "@")]
 
 
@@ -1957,9 +2307,10 @@ def test_page_recovers_per_record_then_per_frame(recover):
     only once the folder's permission is allowed again (U21).
     Then with the preview's spool gone and frame 3 confirmed but not
     queued, a reload scans the preview again for the screen, keeps the
-    frames, and queues frame 3 alone (U11, U13). Frame 4, its DNG
-    failed last in the ledger, stays on retry, not queued; frame 5,
-    failed then written, is done"""
+    frames and the scan's balance (its raw/strip.dng, not rewritten:
+    frame 3's JPEG prints with frame 1's balance), and queues frame 3
+    alone (U11, U13). Frame 4, its DNG failed last in scan.json, stays
+    on retry, not queued; frame 5, written in scan.json, is done"""
     out, box, _ = recover
     s = out["strip"]
     w6 = [t for t in out["before"]["tasks"] if t[2] == [6]]
@@ -1973,8 +2324,14 @@ def test_page_recovers_per_record_then_per_frame(recover):
     # U21: nothing written before the folder's click, then all of it
     assert out["asked"] == [0, 0, 0], out["asked"]
     assert out["after"]["requested"] == 1 and out["after"]["alw"] is True
-    assert out["after"]["files"] == [s + "/06.dng", s + "/06.jpg",
-                                     s + "/06.jpg.txt"], out["after"]
+    # the library's files carried over the reload (frame 1's not written
+    # again: only frame 6's since, and the scan's scan.json)
+    at = "scans/%s/" % s
+    frame = lambda b: [at + "raw/%s.dng" % b, at + "out/%s.jpg" % b,
+                       at + "out/thumbs/%s.jpg" % b]
+    assert out["after"]["files"] == scan_files(s, ["01", "06"]), out["after"]
+    assert out["after"]["calls"] == sorted(frame("06") + [at + "scan.json"]), \
+        out["after"]
     assert sorted(out["after"]["landed"]) == [1, 6]
     # per frame: a second preview, the frames kept, frame 3 alone
     a = out["again"]
@@ -1982,8 +2339,16 @@ def test_page_recovers_per_record_then_per_frame(recover):
     assert a["nf"] == 6
     assert re.findall(r"window = .*", a["job"]) == \
         re.findall(r"window = .*", out["before"]["job"])
-    assert a["files"] == [s + "/03.dng", s + "/03.jpg",
-                          s + "/03.jpg.txt"], a["files"]
+    assert a["files"] == scan_files(s, ["01", "03", "06"]), a["files"]
+    # frame 3's files and scan.json; raw/strip.dng not written again
+    assert a["calls"] == sorted(frame("03") + [at + "scan.json"]), a["calls"]
+    # the scan's balance: the strip's lines in frame 3's JPEG comment are
+    # frame 1's (the same proxy), only the frame's own differ
+    strip_lines = lambda j: [l for l in jpeg_comment(base64.b64decode(j))
+                             .splitlines() if not l.startswith("frame=")]
+    assert strip_lines(a["jpg3"]) == strip_lines(a["jpg1"]), \
+        (jpeg_comment(base64.b64decode(a["jpg1"])),
+         jpeg_comment(base64.b64decode(a["jpg3"])))
     assert sorted(a["landed"]) == [1, 3, 5, 6]
     shares = [t[2] for t in a["tasks"]]
     assert shares.count([1]) == 1 and shares.count([6]) == 1 and \

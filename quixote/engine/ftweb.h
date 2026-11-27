@@ -21,8 +21,13 @@ void ftw_free(ftw* w);
 const char* ftw_error(const ftw* w);
 const unsigned char* ftw_out(const ftw* w);
 size_t ftw_out_len(const ftw* w);
-/* the last text: ftw_jpeg_end's .jpg.txt, ftw_dng_begin's box */
+/* the last text: ftw_jpeg_end's .jpg.txt, ftw_dng_begin's box,
+ * ftw_strip_proxy's size */
 const char* ftw_text(const ftw* w);
+
+/* libft's version (FT_VERSION, e.g. "1.0.0-alpha1") -> out: the text;
+ * what scan.json's versions.libft records */
+int ftw_version(ftw* w);
 
 /* the compiled-in emulsions -> out: [{"id","name","mode"}...] */
 int ftw_emulsions(ftw* w);
@@ -163,10 +168,39 @@ int ftw_preview_px(void);
  * (the frames and the gaps between, never one frame's crop; measured
  * again as more come), the job's film base else estimated from it, no
  * clicks, no turn; at most long_edge px along -> out: RGBA rows, across
- * the strip (*pw x *ph); returns the stream's rows they stand for. */
+ * the strip (*pw x *ph); returns the stream's rows they stand for. Once
+ * the strip has its proxy (below), the balance is the proxy's. */
 int ftw_live_begin(ftw* w, const unsigned short* cal, size_t cal_n, int px);
 int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px);
 int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph);
+/* The strip's proxy (library spec, plan Q5): the one source of the
+ * strip's balance, at scan time and at every re-apply. Its pixels: the
+ * stats proxy of every row the streamed preview has (ft_make_share_proxy:
+ * the long side, along the strip, FT_PRINT_STATS_EDGE_PIXELS = 512 px,
+ * the other side to scale: about 71 px for a 24 mm strip), each sample
+ * quantised to 16 bits as a DNG stores it (ft_quantise_dng_sample) and
+ * read back as samples / 65535 (as ft_parse_dng reads them): the scan's
+ * balance and a re-apply's from raw/strip.dng are the same numbers.
+ * It is made at ftw_stream_end from all the preview's rows, or, for a
+ * preview stopped before its end, at its first use (ftw_strip_proxy,
+ * ftw_jpeg_begin) from the rows it had; ftw_proxy_load replaces it;
+ * ftw_stream_begin drops it (ftw_job_load keeps it). Until there is one,
+ * ftw_strip_print measures a proxy of the rows in hand, made the same
+ * way and not kept.
+ * ftw_strip_proxy: the proxy as a linear 16-bit DNG (ft_dng_stream, as
+ * a frame's DNG: rows are lines across the film, Orientation 5, XResolution
+ * the preview's 525 ppi scaled as the proxy), with the ImageDescription
+ * (at most 511 bytes) and DateTime ("YYYY:MM:DD HH:MM:SS", or 0 bytes for
+ * none) -> out: the file's bytes, ftw_text: "proxy=<width> <height>\nppi=
+ * <ppi>\n" (width across, height along). -1 without a proxy and without
+ * preview rows to make one.
+ * ftw_proxy_load: a proxy's DNG bytes (raw/strip.dng, as ftw_strip_proxy
+ * wrote it) as the strip's proxy: recover() and re-apply, with the job
+ * (ftw_job_load: the film and its base) and strip.print. Refused: not a
+ * DNG ft_parse_dng reads, or a long side over 512 px (not a proxy). */
+int ftw_strip_proxy(ftw* w, const char* description, size_t description_n,
+                    const char* date_time, size_t date_time_n);
+int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t n);
 /* the streamed preview: frames found as the preview arrives.
  * ftw_stream_begin: strip.raw.cal (written before the raw), .faul
  * (NULL/0: none), strip.raw.txt (a standard preview) and the film (slide
@@ -176,7 +210,8 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph);
  * them: calibrated (develop's stages, line by line), kept and fed to the
  * streaming detector (ft_stream_detect.h); every frame it seals joins
  * the base job and the preview (ftw_preview_print, its own balance).
- * ftw_stream_end: the strip ended: the open run sealed too. Both return
+ * ftw_stream_end: the strip ended: the open run sealed too, the strip's
+ * proxy made from every row (ftw_strip_proxy above). Both return
  * the frames newly sealed, out: {"lines","grid","frames":[...]} with
  * ftw_job_json's frame objects; "grid": some frame came from the holder
  * grid (no gap seen). The same frames whatever the chunking.
@@ -192,11 +227,20 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n);
  * 2026-11-14 decision 17): one handle per frame, several open at once.
  * ftw_jpeg_begin: the window's .cal (bytes), .faul and defects (NULL/0:
  * none) and .txt (ppi, px, x, y, bin, the share_frame boxes), and frame,
- * one of its share_frames. The box is the preview's (holder mm,
+ * one of its share_frames, and thumb_long_edge: the thumb's long side
+ * in px (0: no thumb). The box is the preview's (holder mm,
  * ft_locate_share_frame; no detection, no bleed). The print is the live
  * strip preview's (ftw_strip_print: strip.print's emulsion, the strip's
- * balance, measured now from the streamed preview's rows; refused
- * without them) with the frame's clicks; no NR, no sharpening, no resize.
+ * balance measured from the strip's proxy, made now from the preview's
+ * rows if it has none yet; refused without either) with the frame's
+ * clicks; no NR, no sharpening, no resize. The thumb: the JPEG's printed
+ * rows, still linear (before the output encoding), box-averaged as they
+ * come (thumb column = column x tw / width, row = row x th / height,
+ * integer division; tw x th = the frame scaled to thumb_long_edge as
+ * ft_get_resized_size rounds it, never up), then encoded as the JPEG is
+ * (sRGB soft, dithered to 8 bits, quality FT_JPEG_QUALITY, the sRGB ICC
+ * profile, the JPEG's ppi scaled with it, the same EXIF Orientation; no
+ * comment).
  * The rows go in scan order (a row = a line across the film), the turn
  * in the EXIF Orientation (5, or 2 / 7 / 4 for strip.print's 90 / 180 /
  * 270). Returns the handle (1..), out: the JPEG's first bytes (SOI to
@@ -204,17 +248,21 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n);
  * 2, n bytes), every line from the window's first, the same lines to
  * every open handle; out: the bytes they encoded; returns the frame's
  * rows still to come (0: call ftw_jpeg_end; lines after it are ignored).
- * ftw_jpeg_end: out: the JPEG's last bytes (EOI), ftw_text: its .jpg.txt
+ * ftw_jpeg_end: out: the JPEG's last bytes (to EOI), then the thumb's
+ * whole file (nothing without a thumb); returns the count of the JPEG's
+ * bytes (out from there on is the thumb). ftw_text: its .jpg.txt
  * (ft_format_share_print_text with no NR or sharpening, rotate= when
  * turned); refused (-1) before the last row. ftw_jpeg_abort: the handle
  * let go, no bytes. Both end the handle either way. The bytes are the
  * same whatever the chunking (ft_jpeg.h's stream). Memory per handle: the
  * window's flat field (px x 3 floats, twice), 2k + 1 lines of the frame
  * (k = 12 / bin), one JPEG block row and the print tables while its rows
- * come. */
+ * come; with a thumb, one thumb row's sums (tw x 3 doubles), its JPEG
+ * block row and its bytes so far. */
 int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                    const char* faul, size_t faul_n, const char* meta,
-                   size_t meta_n, const char* defects, size_t defects_n);
+                   size_t meta_n, const char* defects, size_t defects_n,
+                   int thumb_long_edge);
 int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n);
 int ftw_jpeg_end(ftw* w, int handle);
 int ftw_jpeg_abort(ftw* w, int handle);
@@ -238,7 +286,10 @@ int ftw_jpeg_abort(ftw* w, int handle);
  * completed (the file's next bytes); returns the frame's rows still to
  * come (0: call ftw_dng_end; lines after it are ignored).
  * ftw_dng_end: refused (-1, "dng: R of N rows") before the last row;
- * nothing to add (the file is whole once its last row is out).
+ * nothing to add (the file is whole once its last row is out) -> out:
+ * {"sha256":"<64 hex>","bytes":N}, the SHA-256 (ft_sha256, worked out as
+ * the bytes went out) and the count of every byte the handle gave: the
+ * header and every row, the whole file (scan.json's frames[].raw).
  * ftw_dng_abort: the handle let go. Both end the handle either way.
  * Memory per handle: the window's flat-field core (px x 30 bytes) and
  * ring (px x 18 x 12 / bin x 2 bytes, 720 KB at 10000 px, bin 1). */
