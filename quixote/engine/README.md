@@ -10,8 +10,10 @@ does no image work.
 preview's job as the base, the box's plan, re-plan a size per frame from
 the base, describe with the frame boxes in `strip.png` pixels, write),
 `strip.print` (load, emulsion, read and set clicks, write), the streamed
-preview (live bar, frames found as it arrives, the strip's print), and
-each frame's JPEG and DNG written while its window scans.
+preview (live bar, frames found as it arrives, the strip's print),
+each frame's JPEG and DNG written while its window scans, and the
+library viewer's re-apply (a frame's JPEG made again from its DNG, a band
+of rows at a time, after its SHA-256 is checked).
 
 The page (`quixote/www`) runs it in a worker: `ftweb.js` turns one
 message into one call, `make www` puts `ftweb.wasm` beside it.

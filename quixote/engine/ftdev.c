@@ -49,6 +49,22 @@
  * <cols> <ftw_dng_end's out: {"sha256","bytes"}>". --print: the turns
  * (the Orientation).
  *
+ *   ftdev --render --proxy strip.dng --print strip.print --frame N
+ *         [--job job.txt] [--thumb N] [--chunk N] -o outdir raw.dng
+ *
+ * A frame's JPEG made again from its DNG (ftw_render_*, the viewer's
+ * Render): the recipe first (strip.print: its emulsion, paper and frame
+ * N's clicks and turn; the job: the film and its base, none: the base
+ * estimated from the proxy; the proxy: the strip's balance), then the
+ * DNG's first 256 KiB as its header and its rows N a call (0: 1..400 from
+ * a fixed seed): outdir/render_frameNN.jpg and .jpg.txt (with --thumb,
+ * .thumb.jpg); "render NN: <pieces> <bytes>" ("thumb NN: <bytes>").
+ *
+ *   ftdev --sha256 [--chunk N] file
+ *
+ * The file's SHA-256 through ftw_sha256_*, N bytes a call (0: 1..65536
+ * from a fixed seed) -> ftw_sha256_end's {"sha256","bytes"}.
+ *
  *   ftdev --resolutions [--lens focus.txt] [--dmax dmax.txt] ppi...
  *
  * ftw_resolutions' JSON for those ppi, on that lens and those
@@ -696,6 +712,154 @@ static int load_into(ftw* w, const char* path,
   return rc < 0 ? said(w) : 0;
 }
 
+/* the DNG bytes the viewer reads first as a render's header
+ * (ftw_render_begin: the page reads as many) */
+#define RENDER_HEAD_BYTES 262144
+
+/* what --render does besides the DNG */
+typedef struct {
+  /* strip.print, the proxy DNG, the job (NULL: none) */
+  const char *print, *proxy, *job;
+  /* the frame; rows a call (0: 1..400 from a fixed seed); the thumb's
+   * long side (0: none) */
+  int frame, chunk, thumb;
+} render_options;
+
+/* a file into an engine call that takes bytes; 1 when it cannot be read
+ * or the engine refuses (said) */
+static int load_bytes(ftw* w, const char* path,
+                      int (*call)(ftw*, const unsigned char*, size_t)) {
+  size_t n;
+  unsigned char* b = load(path, &n);
+  int rc;
+  if(!b) {
+    fprintf(stderr, "ftdev: %s: cannot read\n", path);
+    return 1;
+  }
+  rc = call(w, b, n);
+  free(b);
+  return rc < 0 ? said(w) : 0;
+}
+
+/* --render: the recipe, then raw's rows chunk at a time */
+static int render(ftw* w, const char* raw, const render_options* o,
+                  const char* outdir) {
+  char path[1024];
+  size_t n, head, data, row_bytes, at;
+  unsigned char* b = load(raw, &n);
+  unsigned rows = 0, columns = 0, row_size = 0;
+  unsigned long long data_at = 0;
+  unsigned seed = 1;
+  long pieces = 0, bytes = 0;
+  FILE* f = NULL;
+  int left = 1, jpeg_bytes, rc = 1;
+  if(!b) {
+    fprintf(stderr, "ftdev: %s: cannot read\n", raw);
+    return 1;
+  }
+  if(load_print(w, o->print) ||
+     (o->job && load_into(w, o->job, ftw_job_load)) ||
+     load_bytes(w, o->proxy, ftw_proxy_load))
+    goto out;
+  head = n < RENDER_HEAD_BYTES ? n : RENDER_HEAD_BYTES;
+  if(ftw_render_begin(w, o->frame, b, head, n, o->thumb)) {
+    said(w);
+    goto out;
+  }
+  sscanf(ftw_text(w), "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u", &rows,
+         &columns, &data_at, &row_size);
+  data = (size_t)data_at;
+  row_bytes = row_size;
+  snprintf(path, sizeof path, "%s/render_frame%02d.jpg", outdir, o->frame);
+  f = fopen(path, "wb");
+  if(!f || fwrite(ftw_out(w), 1, ftw_out_len(w), f) != ftw_out_len(w)) {
+    fprintf(stderr, "ftdev: cannot write %s\n", path);
+    goto out;
+  }
+  pieces++;
+  bytes += (long)ftw_out_len(w);
+  for(at = data; left > 0 && row_bytes && at + row_bytes <= n;) {
+    size_t k = (size_t)o->chunk;
+    if(!k) {
+      seed = seed * 1103515245u + 12345u;
+      k = 1 + (seed >> 16) % 400;
+    }
+    k *= row_bytes;
+    if(at + k > n) k = (n - at) / row_bytes * row_bytes;
+    left = ftw_render_rows(w, b + at, k);
+    if(left < 0) {
+      said(w);
+      goto out;
+    }
+    if(ftw_out_len(w) &&
+       fwrite(ftw_out(w), 1, ftw_out_len(w), f) != ftw_out_len(w))
+      goto out;
+    pieces += ftw_out_len(w) > 0;
+    bytes += (long)ftw_out_len(w);
+    at += k;
+  }
+  jpeg_bytes = ftw_render_end(w);
+  if(jpeg_bytes < 0) {
+    fprintf(stderr, "ftdev: frame %d: %s\n", o->frame, ftw_error(w));
+    goto out;
+  }
+  if(jpeg_bytes &&
+     fwrite(ftw_out(w), 1, (size_t)jpeg_bytes, f) != (size_t)jpeg_bytes)
+    goto out;
+  pieces += jpeg_bytes > 0;
+  bytes += jpeg_bytes;
+  if(fclose(f)) {
+    f = NULL;
+    goto out;
+  }
+  f = NULL;
+  snprintf(path, sizeof path, "%s/render_frame%02d.jpg.txt", outdir, o->frame);
+  if(save(path, ftw_text(w), strlen(ftw_text(w)))) goto out;
+  printf("render %02d: %ld %ld\n", o->frame, pieces, bytes);
+  if(ftw_out_len(w) > (size_t)jpeg_bytes) {
+    size_t thumb = ftw_out_len(w) - (size_t)jpeg_bytes;
+    snprintf(path, sizeof path, "%s/render_frame%02d.thumb.jpg", outdir,
+             o->frame);
+    if(save(path, ftw_out(w) + jpeg_bytes, thumb)) goto out;
+    printf("thumb %02d: %lu\n", o->frame, (unsigned long)thumb);
+  }
+  rc = 0;
+out:
+  if(f) fclose(f);
+  ftw_render_abort(w);
+  free(b);
+  return rc;
+}
+
+/* --sha256: the file through ftw_sha256_*, chunk bytes a call */
+static int sha256(ftw* w, const char* path, int chunk) {
+  size_t n, at = 0;
+  unsigned char* b = load(path, &n);
+  unsigned seed = 1;
+  if(!b) {
+    fprintf(stderr, "ftdev: %s: cannot read\n", path);
+    return 1;
+  }
+  ftw_sha256_begin(w);
+  while(at < n) {
+    size_t k = (size_t)chunk;
+    if(!k) {
+      seed = seed * 1103515245u + 12345u;
+      k = 1 + (seed >> 16) % 65536;
+    }
+    if(k > n - at) k = n - at;
+    if(ftw_sha256_update(w, b + at, k)) {
+      free(b);
+      return said(w);
+    }
+    at += k;
+  }
+  free(b);
+  if(ftw_sha256_end(w)) return said(w);
+  printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
+  return 0;
+}
+
 /* --tasks job strip lens map holder px[:1]|@bucket... */
 static int tasks(ftw* w, int argc, char** argv) {
   double px[64];
@@ -877,6 +1041,10 @@ static void usage(void) {
           " [--thumb N] [--proxy strip.dng] -o outdir window.raw...\n"
           "       ftdev --dng [--chunk N] [--frame N] [--print strip.print]"
           " -o outdir window.raw...\n"
+          "       ftdev --render --proxy strip.dng --print strip.print"
+          " --frame N [--job job.txt] [--thumb N] [--chunk N] -o outdir"
+          " raw.dng\n"
+          "       ftdev --sha256 [--chunk N] file\n"
           "       ftdev --resolutions [--lens focus.txt]"
           " [--dmax dmax.txt] ppi...\n"
           "       ftdev --dmax dmax.txt ppi\n"
@@ -1002,9 +1170,9 @@ static int edit(ftw* w, int argc, char** argv) {
 int main(int argc, char** argv) {
   const char *print = NULL, *outdir = NULL;
   const char *strm = NULL, *quick = NULL;
-  const char *strip_out = NULL, *proxy = NULL;
+  const char *strip_out = NULL, *proxy = NULL, *job = NULL;
   int chunk = 0, slide = 0, thumb = 0;
-  int dng = 0, dng_frame_only = -1;
+  int dng = 0, dng_frame_only = -1, is_render = 0, is_sha256 = 0;
   int is_sqrt1 = 0, strip_px = 0;
   const char* wins[64];
   int nw = 0, i, rc = 1;
@@ -1131,6 +1299,12 @@ int main(int argc, char** argv) {
       is_sqrt1 = 1;
     } else if(strcmp(argv[i], "--dng") == 0)
       dng = 1;
+    else if(strcmp(argv[i], "--render") == 0)
+      is_render = 1;
+    else if(strcmp(argv[i], "--sha256") == 0)
+      is_sha256 = 1;
+    else if(strcmp(argv[i], "--job") == 0 && i + 1 < argc)
+      job = argv[++i];
     else if(strcmp(argv[i], "--frame") == 0 && i + 1 < argc)
       dng_frame_only = atoi(argv[++i]);
     else if(strcmp(argv[i], "--proxy") == 0 && i + 1 < argc)
@@ -1154,6 +1328,29 @@ int main(int argc, char** argv) {
     o.strip_out = strip_out;
     o.proxy_out = proxy;
     rc = stream(w, strm, &o);
+    goto out;
+  }
+  if(is_sha256) {
+    if(nw != 1) {
+      usage();
+      return 2;
+    }
+    rc = sha256(w, wins[0], chunk < 0 ? 0 : chunk);
+    goto out;
+  }
+  if(is_render) {
+    render_options o;
+    if(!outdir || nw != 1 || !print || !proxy || dng_frame_only < 1) {
+      usage();
+      return 2;
+    }
+    o.print = print;
+    o.proxy = proxy;
+    o.job = job;
+    o.frame = dng_frame_only;
+    o.chunk = chunk < 0 ? 0 : chunk;
+    o.thumb = thumb;
+    rc = render(w, wins[0], &o, outdir);
     goto out;
   }
   if(dng) {

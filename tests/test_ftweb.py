@@ -776,6 +776,172 @@ def test_engine_dng_refusals(tools, window_scan, tmp_path):
     assert r.returncode == 1 and r.stderr.startswith("ftdev: ")
 
 
+# a re-render against the scan-time JPEG (plan risk: the DNG's 16-bit
+# steps and the job's film base to 0.0001 D), in 8-bit levels: measured
+# mean 0.08, p99 2, worst 8 on the synthetic frames (the JPEG's own
+# blocks spread a step); without the job (the base estimated): mean 0.44
+SAME_MEAN_MAX = 0.25
+SAME_P99_MAX = 2
+SAME_WORST_MAX = 16
+
+
+def same_picture(a, b):
+    """two JPEGs (bytes) show the same picture: the same size and EXIF
+    Orientation, their pixels a few levels apart at most (SAME_*);
+    asserted -> (mean, p99, worst)"""
+    np = pytest.importorskip("numpy")
+    Image = pytest.importorskip("PIL.Image")
+    import io
+    assert jpeg_size(a) == jpeg_size(b)
+    assert exif_orientation(a) == exif_orientation(b)
+    pa = np.asarray(Image.open(io.BytesIO(a)).convert("RGB"), int)
+    pb = np.asarray(Image.open(io.BytesIO(b)).convert("RGB"), int)
+    d = np.abs(pa - pb)
+    got = (d.mean(), np.percentile(d, 99), d.max())
+    assert got[0] <= SAME_MEAN_MAX and got[1] <= SAME_P99_MAX and \
+        got[2] <= SAME_WORST_MAX, got
+    return got
+
+
+def render_run(cli, raw, proxy, print_, frame, out, *args):
+    """ftdev --render (args: --job, --thumb, --chunk) into out -> (the
+    JPEG's bytes or None, the run)"""
+    out.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([str(cli), "--render", "--proxy", str(proxy),
+                        "--print", str(print_), "--frame", str(frame),
+                        *map(str, args), "-o", str(out), str(raw)],
+                       capture_output=True, text=True)
+    jpg = out / ("render_frame%02d.jpg" % frame)
+    return (jpg.read_bytes() if r.returncode == 0 else None), r
+
+
+def made_scan(tools, d, scan):
+    """a scan as the page writes it, made with ftdev: the preview (3
+    frames) streamed, its job text and its proxy (strip.dng); windows 1
+    and 2 (frame 2 turned 90, clicks 3 -2 0 1) as their scan-time JPEGs
+    with thumbs (the balance from the proxy, as the page's) and their
+    DNGs -> (job path, proxy path, quick dir, dng dir, windows)"""
+    pv = preview_raw(d / "pv", PV_FRAMES[:3], lines=2480)
+    wins = windows(d / "w", scan)[:2]
+    _, _, job = stream_run(tools, pv, "--chunk", 99999)
+    (d / "job.txt").write_text(job)
+    stream_proxy(tools, pv, d / "strip.dng")
+    quick, _, q = quick_run(tools, pv, d, wins, 0, "--proxy",
+                            d / "strip.dng", "--thumb", 160)
+    assert q.returncode == 0, q.stderr
+    dngs, _, r = dng_run(tools, d / "d", wins, "--print",
+                         wins[0].parent / "strip.print")
+    assert r.returncode == 0, r.stderr
+    return d / "job.txt", d / "strip.dng", quick, dngs, wins
+
+
+@needs_cc
+def test_engine_render_is_the_scan_jpeg(tools, window_scan, tmp_path):
+    """re-apply (plan C1): a frame's JPEG made again from its DNG with the
+    scan's recipe (strip.print, the job's film base, the strip's proxy)
+    is the scan-time JPEG by pixels (same_picture; frame 2's turn in the
+    Orientation), its text the scan's print but the base's rounding, its
+    thumb the scan's size; the same bytes however the rows come; another
+    recipe moves the pixels"""
+    job, proxy, quick, dngs, wins = made_scan(tools, tmp_path, window_scan)
+    pr = wins[0].parent / "strip.print"
+    for n in (1, 2):
+        raw = dngs / ("dng_frame%02d.dng" % n)
+        runs = [render_run(tools, raw, proxy, pr, n, tmp_path / ("r%d_%d" % (
+            n, chunk)), "--job", job, "--thumb", 160, "--chunk", chunk)
+            for chunk in (1, 64, 0, 99999)]
+        for jpg, r in runs:
+            assert jpg is not None, r.stderr
+            assert jpg == runs[0][0]
+        assert re.search(r"^render %02d: \d+ %d$" % (n, len(runs[0][0])),
+                         runs[1][1].stdout, re.M), runs[1][1].stdout
+        scan_jpg = (quick / ("quick_frame%02d.jpg" % n)).read_bytes()
+        same_picture(runs[0][0], scan_jpg)
+        assert exif_orientation(runs[0][0]) == (5 if n == 1 else 2)
+        out = tmp_path / ("r%d_1" % n)
+        text = (out / ("render_frame%02d.jpg.txt" % n)).read_text()
+        want = (quick / ("quick_frame%02d.jpg.txt" % n)).read_text()
+        keep = re.compile(r"^(emulsion|frame|cmyd|rotate|nr_\w+|sharpen)=.*$",
+                          re.M)
+        assert keep.findall(text) == keep.findall(want)
+        assert "\nbase=0.21 0.4 0.6\n" in text, text
+        thumb = (out / ("render_frame%02d.thumb.jpg" % n)).read_bytes()
+        assert jpeg_size(thumb) == jpeg_size(
+            (quick / ("quick_frame%02d.thumb.jpg" % n)).read_bytes())
+    # other clicks: another picture
+    other = tmp_path / "other.print"
+    other.write_text("emulsion = generic-neg\n\n[frame 1]\ncmyd = 0 0 0 4\n")
+    jpg, r = render_run(tools, dngs / "dng_frame01.dng", proxy, other, 1,
+                        tmp_path / "other", "--job", job)
+    assert jpg is not None, r.stderr
+    with pytest.raises(AssertionError):
+        same_picture(jpg, (quick / "quick_frame01.jpg").read_bytes())
+
+
+@needs_cc
+def test_engine_render_refusals(tools, window_scan, tmp_path):
+    """a render refuses a DNG cut short (its last strip outside the file),
+    one whose strips are no longer one run (rows a band at a time need
+    that), a proxy that is a frame's DNG, and bytes that are no DNG; each
+    with the reason, nothing written"""
+    job, proxy, _, dngs, wins = made_scan(tools, tmp_path, window_scan)
+    pr = wins[0].parent / "strip.print"
+    b = (dngs / "dng_frame01.dng").read_bytes()
+    cut = tmp_path / "cut.dng"
+    cut.write_bytes(b[:-1])
+    jpg, r = render_run(tools, cut, proxy, pr, 1, tmp_path / "c")
+    assert jpg is None and re.fullmatch(
+        r"ftdev: dng: strip \d+ outside the file\n", r.stderr), r.stderr
+    # two strips' offsets swapped: still a DNG ft_parse_dng reads
+    t = dng_tags(b)
+    assert t[273][1] > 2
+    swapped = bytearray(b)
+    at = t[273][2]
+    swapped[at + 4:at + 8], swapped[at + 8:at + 12] = \
+        b[at + 8:at + 12], b[at + 4:at + 8]
+    (tmp_path / "swapped.dng").write_bytes(bytes(swapped))
+    jpg, r = render_run(tools, tmp_path / "swapped.dng", proxy, pr, 1,
+                        tmp_path / "s")
+    assert jpg is None and r.stderr == (
+        "ftdev: dng: strip 1 not after strip 0 (the strips are not in one "
+        "run)\n"), r.stderr
+    jpg, r = render_run(tools, dngs / "dng_frame01.dng",
+                        dngs / "dng_frame02.dng", pr, 1, tmp_path / "p")
+    assert jpg is None and "not a strip proxy" in r.stderr, r.stderr
+    junk = tmp_path / "junk.dng"
+    junk.write_bytes(b"not a dng")
+    jpg, r = render_run(tools, junk, proxy, pr, 1, tmp_path / "j")
+    assert jpg is None and r.stderr == \
+        "ftdev: dng: not a little-endian TIFF\n", r.stderr
+    for d in ("c", "s", "p", "j"):
+        assert not list((tmp_path / d).iterdir())
+
+
+@needs_cc
+@pytest.mark.parametrize("chunk", [1, 7, 0, 65536])
+def test_engine_sha256_in_pieces(tools, window_scan, tmp_path, chunk):
+    """ftw_sha256_* (the viewer's check of a raw before a render): a
+    file's SHA-256 a piece at a time is hashlib's (FIPS 180-4's "" and
+    "abc" among them) and its size, whatever the pieces; a DNG's is
+    ftw_dng_end's"""
+    files = {"empty": b"", "abc": b"abc", "two": b"a" * 64 + b"b" * 65}
+    for name, b in files.items():
+        (tmp_path / name).write_bytes(b)
+    wins = windows(tmp_path / "w", window_scan)[:1]
+    out, _, r = dng_run(tools, tmp_path, wins)
+    assert r.returncode == 0, r.stderr
+    dng = out / "dng_frame01.dng"
+    for path in [tmp_path / n for n in files] + [dng]:
+        got = json.loads(cli_out(tools, "--sha256", "--chunk", chunk, path))
+        b = path.read_bytes()
+        assert got == {"sha256": hashlib.sha256(b).hexdigest(),
+                       "bytes": len(b)}
+    assert json.loads(cli_out(tools, "--sha256", tmp_path / "abc")) == {
+        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61"
+                  "f20015ad", "bytes": 3}
+    assert dng_digests(r)[1] == json.loads(cli_out(tools, "--sha256", dng))
+
+
 # libft's ft_estimate_depth_of_field95 (ft_focus.c, the focus survey 2026-10-15/16's
 # fit): K (1+m)/m^2 x bin, m = p x scale; K and the default p pinned here
 DOF95_K, LENS_P = 980.0, 3.4799e-4
@@ -931,7 +1097,9 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_jpeg_abort", "ftw_dng_begin", "ftw_dng_lines",
                  "ftw_dng_end", "ftw_dng_abort", "ftw_decode_table",
                  "ftw_dark_offsets", "ftw_version", "ftw_strip_proxy",
-                 "ftw_proxy_load", "memory"):
+                 "ftw_proxy_load", "ftw_render_begin", "ftw_render_rows",
+                 "ftw_render_end", "ftw_render_abort", "ftw_sha256_begin",
+                 "ftw_sha256_update", "ftw_sha256_end", "memory"):
         assert name in exports
     assert wasm[0].stat().st_size < 400_000       # light: ~200 KB
 
@@ -1088,6 +1256,128 @@ def test_wasm_worker_ops_are_ftdevs(wasm, tools, window_scan, tmp_path):
     assert b == (dngs / "dng_frame01.dng").read_bytes()
     assert said["digest"] == {"sha256": hashlib.sha256(b).hexdigest(),
                               "bytes": len(b)}
+
+
+# the viewer's ops (quixote/www/ftweb.js) in node: a raw's digest in
+# pieces, then a frame rendered from it in bands of 64 rows, the recipe
+# by the print setters; the review's own engine (w) keeps its print
+RENDER_WORKER_JS = r"""
+(async () => {
+  const fs = require("fs"), vm = require("vm");
+  const [jsPath, wasmPath, raw, proxy, job, dir] = process.argv.slice(1);
+  const bytes = f => new Uint8Array(fs.readFileSync(f));
+  globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
+    { headers: { "content-type": "application/wasm" } });
+  const waits = new Map();
+  let next = 1;
+  globalThis.self = {
+    postMessage(m) {
+      const [ok, no] = waits.get(m.id);
+      waits.delete(m.id);
+      if (m.err) no(new Error(m.err));
+      else ok(m.r);
+    },
+  };
+  vm.runInThisContext(fs.readFileSync(jsPath, "utf8"), { filename: jsPath });
+  const ft = (op, ...a) => new Promise((ok, no) => {
+    const id = next++;
+    waits.set(id, [ok, no]);
+    self.onmessage({ data: { id, op, a } });
+  });
+  const said = p => p.then(() => "ok", e => e.message);
+  // the review's print on the main engine
+  await ft("printNew", "generic-neg");
+  const b = bytes(raw);
+  await ft("sha256Begin");
+  for (let at = 0; at < b.length; at += 1 << 20)
+    await ft("sha256Update", b.subarray(at, at + (1 << 20)));
+  const digest = await ft("sha256End");
+  const noneBegun = await said(ft("sha256Update", b.subarray(0, 4)));
+  const head = b.subarray(0, Math.min(b.length, 262144));
+  const r = await ft("renderBegin", { frame: 2, stock: "generic-neg", look: "",
+    cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
+    thumb: 96 }, bytes(proxy), head, b.length);
+  const parts = [r.jpg];
+  let bands = 0;
+  for (let at = r.data; ; at += 64 * r.rowBytes) {
+    const x = await ft("renderRows", b.subarray(at, at + 64 * r.rowBytes));
+    parts.push(x.jpg);
+    bands++;
+    if (!x.left) break;
+  }
+  const e = await ft("renderEnd");
+  parts.push(e.jpg);
+  fs.writeFileSync(dir + "/frame02.jpg", Buffer.concat(parts));
+  fs.writeFileSync(dir + "/frame02.thumb.jpg", e.thumb);
+  console.log(JSON.stringify({ digest, noneBegun, text: e.text, bands,
+    layout: [r.rows, r.columns, r.data, r.rowBytes],
+    after: await said(ft("renderRows", b.subarray(0, 6))),
+    review: await ft("printGet", 2),
+    bad: await said(ft("renderBegin", { frame: 1, stock: "generic-neg",
+      look: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null, thumb: 0 },
+      new TextEncoder().encode("not a dng"), head, b.length)) }));
+})().catch(e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_render_and_digest_are_native(wasm, tools, window_scan,
+                                           tmp_path):
+    """re-apply on the wasm: ftdev.wasm's --render and --sha256 are the
+    native's, byte for byte; the worker's ops (the viewer's: sha256Begin/
+    Update/End in pieces, renderBegin with the recipe as the print setters
+    take it, renderRows a band of 64 rows at a time, renderEnd) give
+    ftdev's render and hashlib's digest, on an engine of their own (the
+    review's print untouched; rows after the end refused; a proxy that
+    is no DNG refused)"""
+    job, proxy, _, dngs, wins = made_scan(tools, tmp_path, window_scan)
+    pr = wins[0].parent / "strip.print"
+    raw = dngs / "dng_frame02.dng"
+    wasi = [NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"), str(wasm[1]),
+            str(tmp_path)]
+    got = []
+    for name, cmd in (("native", [str(tools)]), ("wasm", wasi)):
+        out = tmp_path / name
+        out.mkdir()
+        r = subprocess.run([*cmd, "--render", "--proxy", str(proxy), "--print",
+                            str(pr), "--frame", "2", "--job", str(job),
+                            "--thumb", "96", "--chunk", "0", "-o", str(out),
+                            str(raw)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        s = subprocess.run([*cmd, "--sha256", str(raw)], capture_output=True,
+                           text=True)
+        assert s.returncode == 0, s.stderr
+        got.append((r.stdout, s.stdout,
+                    {p.name: p.read_bytes() for p in out.iterdir()}))
+    assert len(got[0][2]) == 3 and got[0] == got[1]
+    out = tmp_path / "worker"
+    out.mkdir()
+    r = subprocess.run([NODE, "-e", RENDER_WORKER_JS,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm[0]), str(raw), str(proxy), str(job),
+                        str(out)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    said = json.loads(r.stdout)
+    b = raw.read_bytes()
+    assert said["digest"] == {"sha256": hashlib.sha256(b).hexdigest(),
+                              "bytes": len(b)}
+    assert said["noneBegun"] == "sha256: none begun"
+    w, h, rows = dng_pixels(b)
+    assert said["layout"] == [h, w, len(b) - len(rows), w * 6]
+    assert said["bands"] == (h + 63) // 64
+    native = tmp_path / "native"
+    assert (out / "frame02.jpg").read_bytes() == \
+        (native / "render_frame02.jpg").read_bytes()
+    assert (out / "frame02.thumb.jpg").read_bytes() == \
+        (native / "render_frame02.thumb.jpg").read_bytes()
+    assert said["text"] == (native / "render_frame02.jpg.txt").read_text()
+    assert said["after"] == "render: none begun"
+    assert said["review"] == [0, 0, 0, 0]
+    assert said["bad"] == "dng: not a little-endian TIFF"
 
 
 # --- the scanner queue's tasks and the page's focus sweep (sc_queue,
