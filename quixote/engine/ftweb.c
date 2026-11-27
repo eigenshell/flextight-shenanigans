@@ -147,6 +147,8 @@ static void dng_free(wdng* d);
 typedef struct {
   int frame;
   ft_image im;
+  /* im with the dust taken off (ftw_preview_dust); no pixels: none */
+  ft_image clean;
   ft_image proxy;
   int measured; /* roll and pf: its own balance */
   ft_print_roll roll;
@@ -347,6 +349,7 @@ static void preview_free(ftw* w) {
   int i;
   for(i = 0; i < w->npv; i++) {
     ft_free_image(&w->pv[i].im);
+    ft_free_image(&w->pv[i].clean);
     ft_free_image(&w->pv[i].proxy);
   }
   w->npv = 0;
@@ -1664,6 +1667,7 @@ static int cut_pframe(const float* t, int nl, int px, const ft_axes* ax,
   co.crop_width = (int)(c1 - c0);
   co.crop_height = (int)(l1 - l0);
   ft_init_image(&p->im);
+  ft_init_image(&p->clean);
   ft_init_image(&p->proxy);
   if(ft_crop_and_orient(t, nl, px, &co, &p->im, e) ||
      ft_make_share_proxy(&p->im, &p->proxy, e)) {
@@ -1703,7 +1707,10 @@ static int preview_measure(ftw* w, const ft_emulsion* em, int i) {
 }
 
 /* a preview frame printed with strip.print's clicks and turn */
-int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
+/* a preview frame printed (ftw_preview_print), from its cleaned copy
+ * when it has one and cleaned is set */
+static int preview_print(ftw* w, int frame, int long_edge, int cleaned, int* pw,
+                         int* ph) {
   const ft_emulsion* em;
   ft_image d;
   int i, rc;
@@ -1712,7 +1719,8 @@ int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
   if(long_edge < 16) return fail(w, "display: too small");
   if(!(em = emulsion(w)) ||
      preview_measure(w, em, i) ||
-     fit(w, &w->pv[i].im, long_edge, &d))
+     fit(w, cleaned && w->pv[i].clean.pixels ? &w->pv[i].clean : &w->pv[i].im,
+         long_edge, &d))
     return -1;
   rc = rgba_out(w, em, &w->pv[i].roll, &w->pv[i].pf,
                 ft_get_print_clicks(&w->pf, frame), &d,
@@ -1721,7 +1729,71 @@ int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
   return rc;
 }
 
+int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
+  return preview_print(w, frame, long_edge, 1, pw, ph);
+}
+
+int ftw_preview_print_scanned(ftw* w, int frame, int long_edge, int* pw,
+                              int* ph) {
+  return preview_print(w, frame, long_edge, 0, pw, ph);
+}
+
 int ftw_preview_px(void) { return FT_PREVIEW_PIXEL_COUNT; }
+
+/* preview frame `frame`'s slot, else -1 (said) */
+static int pv_find(ftw* w, int frame) {
+  int i;
+  for(i = 0; i < w->npv && w->pv[i].frame != frame; i++);
+  if(i == w->npv) return fail(w, "no such frame in the preview");
+  return i;
+}
+
+int ftw_preview_frame(ftw* w, int frame) {
+  int i = pv_find(w, frame);
+  const ft_image* im;
+  size_t k, n;
+  if(i < 0) return -1;
+  im = &w->pv[i].im;
+  n = (size_t)im->width * im->height * 3;
+  out_reset(w);
+  if(out_room(w, 2 * n)) return fail(w, "out of memory");
+  for(k = 0; k < n; k++)
+    ft_write_little_endian16(w->out + 2 * k,
+                             ft_quantise_dng_sample(im->pixels[k]));
+  w->nout = 2 * n;
+  snprintf(w->text, sizeof w->text, "columns=%u\nrows=%u\n",
+           (unsigned)im->width, (unsigned)im->height);
+  return 0;
+}
+
+int ftw_preview_dust(ftw* w, int frame, const unsigned char* rows, size_t n) {
+  int i = pv_find(w, frame);
+  pframe* p;
+  size_t k, count;
+  if(i < 0) return -1;
+  p = &w->pv[i];
+  ft_free_image(&p->clean);
+  if(!rows) return 0;
+  count = (size_t)p->im.width * p->im.height * 3;
+  if(n != 2 * count) return fail(w, "dust: not the frame's rows");
+  p->clean = p->im;
+  p->clean.pixels = malloc(count * sizeof *p->clean.pixels);
+  if(!p->clean.pixels) return fail(w, "out of memory");
+  for(k = 0; k < count; k++) {
+    uint16_t v = ft_read_little_endian16(rows + 2 * k);
+    float own = p->im.pixels[k];
+    /* untouched: the frame's own value, not its 16-bit copy */
+    p->clean.pixels[k] =
+      v == ft_quantise_dng_sample(own) ? own : (float)v / DNG_SAMPLE_SCALE;
+  }
+  return 0;
+}
+
+int ftw_preview_dusted(ftw* w, int frame) {
+  int i = pv_find(w, frame);
+  if(i < 0) return -1;
+  return w->pv[i].clean.pixels ? 1 : 0;
+}
 
 /* ------------------------------------------------------------ flat field */
 
@@ -2912,6 +2984,7 @@ static int stream_recut(ftw* w, int frame, ft_err* e) {
   if(!w->st_on || i == (int)w->job.frame_count) return 0;
   if(k < w->npv) {
     ft_free_image(&w->pv[k].im);
+    ft_free_image(&w->pv[k].clean);
     ft_free_image(&w->pv[k].proxy);
   } else if(w->npv < FT_MAX_FRAMES) {
     k = w->npv;
@@ -2946,6 +3019,7 @@ static void pv_drop(ftw* w, int frame) {
   for(k = 0; k < w->npv && w->pv[k].frame != frame; k++);
   if(k == w->npv) return;
   ft_free_image(&w->pv[k].im);
+  ft_free_image(&w->pv[k].clean);
   ft_free_image(&w->pv[k].proxy);
   for(; k + 1 < w->npv; k++) w->pv[k] = w->pv[k + 1];
   w->npv--;

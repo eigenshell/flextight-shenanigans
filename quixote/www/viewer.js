@@ -7,24 +7,28 @@
 //   rendered      its JPEG and thumb are there, made with the scan's recipe
 //   not rendered  no JPEG (the scan's JPEG box was off, or out/ deleted)
 //   out of date   its JPEG was made with another recipe (the stock, the
-//                 look, the clicks or the turn changed since)
+//                 look, the clicks, the turn or its dust removal changed
+//                 since)
 //   raw missing   scan.json names a raw that is not in the folder
 //   raw changed   the raw is not the size scan.json recorded
 //   not scanned   no raw yet (pending, skipped or failed)
-// Render (a click, one frame at a time, never on its own): the raw's
-// SHA-256 (its fingerprint) checked against scan.json first (another
-// one: refused and said, out/ left as it is), then the raw read a band of
-// VW_BAND_ROWS rows at a time (nothing larger than one frame in memory)
-// through the engine (ftweb.js renderBegin/Rows/End: today's libft, the
-// scan's recipe) into out/NN.jpg and out/thumbs/NN.jpg, both staged and
+// Render (a click, one frame at a time, never on its own): the raw read
+// once, a band of VW_BAND_ROWS rows at a time (nothing larger than one
+// frame in memory; its size must be scan.json's, its bytes are not
+// checked: a raw edited since renders as it is now)
+// (through dust.js on the way when the frame has dust removal) through
+// the engine (ftweb.js renderBegin/Rows/End: today's libft, the scan's
+// recipe) into out/NN.jpg and out/thumbs/NN.jpg, both staged and
 // put in place only once both are whole; then scan.json's frames[].out
 // says the recipe they were made with. "Update look" is that Render on a
 // frame made by an older libft. A scan of a newer schema is shown read
 // only (nothing rendered or written); a broken one says why; files a
-// scan does not name are listed, never used. An older scan.json would get
-// an explicit one-time migration here (the spec's table); v1 is the first
-// schema, so there is none yet. index.html loads this deferred, after
-// library.js and review.js.
+// scan does not name are listed, never used. A v1 or v2 scan.json is
+// read as v3 (library.js scanFromV1, scanFromV2: no dust removal
+// anywhere). Renders go one
+// at a time (vwRender): a click here, a frame's dust removal from the
+// review. index.html loads this deferred, after library.js, review.js
+// and dust.js.
 "use strict";
 
 // the raw's rows per band of a render
@@ -32,8 +36,6 @@ const VW_BAND_ROWS = 64;
 // the raw's first bytes, its header (ftw_render_begin reads the layout
 // there: under 256 KiB for every frame the scanner makes)
 const VW_HEAD_BYTES = 262144;
-// a piece of the raw per SHA-256 step
-const VW_HASH_BYTES = 4 << 20;
 // the viewer's state: busy, the frame being rendered ("<id>/<n>", "":
 // none; one at a time); said, each frame's last word by "<id>/<n>"
 // ([text, bad]); urls, the thumbs' object URLs on screen (the browser's
@@ -105,7 +107,8 @@ function vwState(s, f, look) {
   if (look.raw === "size changed") return ["raw changed", ""];
   if (look.out !== "rendered") return ["not rendered", "Render"];
   const o = f.out;
-  if (o.stock !== s.stock || o.look !== s.look || !vwSame(o.cmyd, f.cmyd) || o.rotate !== f.rotate)
+  if (o.stock !== s.stock || o.look !== s.look || !vwSame(o.cmyd, f.cmyd) || o.rotate !== f.rotate ||
+      o.dust !== f.dust)
     return ["out of date", "Render"];
   return ["rendered", o.libft === vw.libft ? "Render again" : "Update look"];
 }
@@ -266,15 +269,32 @@ function vwButtons() {
   for (const b of document.querySelectorAll('#lib [data-act="render"]')) b.disabled = !!vw.busy;
 }
 
-// frame n of scan id rendered again with today's libft (a click). Each
-// step says where it is; a refusal says why and leaves out/ and
-// scan.json as they were
-async function vwRender(id, n) {
-  if (vw.busy) return;
+// frame n of scan id rendered again, after the renders asked before (a
+// click here; the review's dustRender, tell: its words there too) -> a
+// promise, never rejected (each step says where it is)
+let vwChain = Promise.resolve();
+function vwRender(id, n, tell) {
+  // the buttons held at once (one render at a time)
+  if (!vw.busy) {
+    vw.busy = id + "/" + n;
+    vwButtons();
+  }
+  vwChain = vwChain.then(() => vwRenderNow(id, n, tell)).catch(() => {});
+  return vwChain;
+}
+// frame n of scan id rendered again with today's libft, its dust taken
+// off on the way (dust.js) when the frame has dust removal. Each step
+// says where it is; a refusal says why and leaves out/ and scan.json as
+// they were
+async function vwRenderNow(id, n, tell) {
   const key = id + "/" + n,
-    say = (m, bad) => vwSay(key, m, bad),
+    say = (m, bad) => {
+      vwSay(key, m, bad);
+      if (tell) tell(m, bad);
+    },
     open = [];
   let rendering = false,
+    clean = null,
     written = "";
   vw.busy = key;
   vwButtons();
@@ -298,17 +318,6 @@ async function vwRender(id, n) {
     if (raw.size !== f.raw.bytes)
       throw new Error(f.raw.file + " is " + raw.size + " bytes, scan.json recorded " + f.raw.bytes +
                       ": it changed since the scan");
-    // the raw is the one scan.json recorded: its SHA-256 first
-    await ft("sha256Begin");
-    for (let at = 0; at < raw.size; at += VW_HASH_BYTES) {
-      say("checking " + f.raw.file + " " + Math.floor((100 * at) / raw.size) + " %");
-      const b = new Uint8Array(await raw.slice(at, at + VW_HASH_BYTES).arrayBuffer());
-      await ft.t("sha256Update", [b.buffer], b);
-    }
-    const d = await ft("sha256End");
-    if (d.sha256 !== f.raw.sha256 || d.bytes !== f.raw.bytes)
-      throw new Error(f.raw.file + " changed since the scan: its SHA-256 (the file's fingerprint) is not " +
-                      "the one scan.json recorded");
     const proxy = new Uint8Array(await (await file(s.proxy)).arrayBuffer()),
       head = new Uint8Array(await raw.slice(0, VW_HEAD_BYTES).arrayBuffer()),
       recipe = { frame: n, stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
@@ -325,16 +334,31 @@ async function vwRender(id, n) {
       thumbs = await outDir.getDirectoryHandle("thumbs", { create: true });
     open.push(jpg);
     await jpg.put(b.jpg);
-    let left = b.rows;
-    for (let row = 0; left > 0; row += VW_BAND_ROWS) {
-      const at = b.data + row * b.rowBytes,
-        band = new Uint8Array(await raw.slice(at, at + VW_BAND_ROWS * b.rowBytes).arrayBuffer());
-      if (!band.length) throw new Error(f.raw.file + " ended before its last row");
-      const x = await ft.t("renderRows", [band.buffer], band);
-      if (x.jpg.length) await jpg.put(x.jpg);
-      left = x.left;
-      say("rendering " + jpgPath + " " + Math.floor((100 * (b.rows - left)) / b.rows) + " %");
+    // with dust removal: the rows through dust.js (16-bit RGB, as stored),
+    // its cleaned rows to the engine as they come
+    if (f.dust) {
+      if (b.rowBytes !== b.columns * 6)
+        throw new Error(f.raw.file + ": rows of " + b.rowBytes + " bytes; dust removal reads 16-bit RGB");
+      say("dust removal: starting the GPU");
+      clean = await dustCleaner(b.columns, b.rows, f.ppi || s.ppi);
     }
+    let left = b.rows;
+    for (let row = 0; row < b.rows; row += VW_BAND_ROWS) {
+      const at = b.data + row * b.rowBytes,
+        want = Math.min(VW_BAND_ROWS, b.rows - row) * b.rowBytes,
+        band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
+      if (band.length !== want) throw new Error(f.raw.file + " ended before its last row");
+      const rows = clean ? await clean.push(band) : band;
+      if (rows.length) {
+        const x = await ft.t("renderRows", [rows.buffer], rows);
+        if (x.jpg.length) await jpg.put(x.jpg);
+        left = x.left;
+      }
+      say((clean ? "dust removal and rendering " : "rendering ") + jpgPath + " " +
+          Math.floor((100 * (row + want / b.rowBytes)) / b.rows) + " %");
+    }
+    if (clean) clean.end();
+    if (left) throw new Error("the engine still waits for " + left + " rows of " + f.raw.file);
     rendering = false;
     const e = await ft("renderEnd");
     if (!e.thumb) throw new Error("the engine made no thumb");
@@ -348,8 +372,9 @@ async function vwRender(id, n) {
     open.length = 0;
     written = jpgPath + " and its thumb written";
     await vwRecord(id, n, { file: jpgPath, thumb: thumbPath, libft: vw.libft || (await ft("version")),
-                           stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate });
-    say("rendered " + jpgPath + " with libft " + vw.libft);
+                           stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
+                           dust: f.dust });
+    say("rendered " + jpgPath + (f.dust ? " with dust removal" : "") + " with libft " + vw.libft);
   } catch (e) {
     if (rendering) await ft("renderAbort").catch(() => {});
     for (const x of open) await x.abort();
@@ -357,8 +382,10 @@ async function vwRender(id, n) {
     say(written ? written + ", scan.json not updated: " + why
                 : "not rendered: " + why + "; out/ and scan.json left as they were", true);
   } finally {
-    // the screen drawn again (the buttons held off), then the next one
-    await vwShow();
+    if (clean) clean.free();
+    // the screen drawn again when it is built (the buttons held off),
+    // then the next one
+    if ($("vw-say")) await vwShow();
     vw.busy = "";
     vwButtons();
   }

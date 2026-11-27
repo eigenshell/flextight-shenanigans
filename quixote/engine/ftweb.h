@@ -164,6 +164,22 @@ int ftw_print_state(ftw* w);
 int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph);
 /* the standard preview's px per line (strip.raw's lines while it scans) */
 int ftw_preview_px(void);
+/* dust removal on a preview frame (the page's dust.js runs the network).
+ * ftw_preview_frame: frame's pixels as the network reads a DNG's rows:
+ * 16-bit RGB little-endian (ft_quantise_dng_sample), x along as the frame
+ * is cut -> out: the rows; text "columns=C\nrows=R\n". ftw_preview_dust:
+ * the same rows cleaned: the frame prints from them (ftw_preview_print;
+ * its balance stays the frame's own) until it is cut again; a sample the
+ * cleaning left as it was keeps the frame's own value; rows NULL (n 0):
+ * the frame prints as scanned again. ftw_preview_dusted: 1 printing
+ * cleaned, 0 not, -1 no such frame. */
+int ftw_preview_frame(ftw* w, int frame);
+/* ftw_preview_print from the frame as scanned, cleaned copy or not (the
+ * review's before / after pair) */
+int ftw_preview_print_scanned(ftw* w, int frame, int long_edge, int* pw,
+                              int* ph);
+int ftw_preview_dust(ftw* w, int frame, const unsigned char* rows, size_t n);
+int ftw_preview_dusted(ftw* w, int frame);
 /* the live bar while the preview scans. ftw_live_begin: strip.raw.cal
  * (written before the raw, bytes) and the px per line: its dark and white
  * lines, told apart by their level (ft_split_calibration). ftw_live_rows: whole

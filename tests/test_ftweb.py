@@ -1198,6 +1198,22 @@ WORKER_JS = r'''
            null, 0);
   await ft("streamFeed", bytes(pv + ".raw"));
   await ft("streamEnd");
+  // dust on a preview frame (review.js pvDust): its rows back unchanged
+  // print the same; a band of them darkened prints otherwise; null: as
+  // scanned again
+  const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const p0 = (await ft("previewPrint", 1, 200)).rgba;
+  const fr = await ft("previewFrame", 1);
+  await ft("previewDust", 1, fr.rows);
+  const same = (await ft("previewPrint", 1, 200)).rgba, dusted = await ft("previewDusted", 1);
+  const dark = fr.rows.slice();
+  for (let i = 0; i < dark.length; i++) if (Math.floor(i / 6) % fr.columns < 20) dark[i] = 0;
+  await ft("previewDust", 1, dark);
+  const other = (await ft("previewPrint", 1, 200)).rgba;
+  await ft("previewDust", 1, null);
+  const back = (await ft("previewPrint", 1, 200)).rgba, undusted = await ft("previewDusted", 1);
+  const dust = { whole: fr.rows.length === fr.columns * fr.count * 6, dusted, undusted,
+                 same: eq(p0, same), other: !eq(p0, other), back: eq(p0, back) };
   const proxy = await ft("stripProxy", "", "");
   fs.writeFileSync(dir + "/strip.dng", proxy);
   await ft("proxyLoad", proxy);
@@ -1214,7 +1230,7 @@ WORKER_JS = r'''
   fs.writeFileSync(dir + "/frame01.jpg",
                    Buffer.concat([j.jpg, f.jpeg[0].jpg, end.jpg]));
   fs.writeFileSync(dir + "/frame01.thumb.jpg", end.thumb);
-  console.log(JSON.stringify({ version, digest, text: end.text }));
+  console.log(JSON.stringify({ version, digest, text: end.text, dust }));
 })().catch(e => {
   console.error(e.stack || e.message);
   process.exit(1);
@@ -1229,7 +1245,9 @@ def test_wasm_worker_ops_are_ftdevs(wasm, tools, window_scan, tmp_path):
     strip's proxy written (stripProxy) and loaded back (proxyLoad), a
     frame's JPEG with its thumb (jpegBegin's thumb edge; jpegEnd's jpg,
     thumb and text) and its DNG with its digest (dngEnd) are ftdev's
-    files, byte for byte"""
+    files, byte for byte; a preview frame's dust copy (previewFrame,
+    previewDust, previewDusted): its own rows back print the same, others
+    print otherwise, none prints as scanned"""
     pv = preview_raw(tmp_path / "pv", PV_FRAMES[:3], lines=2480)
     wins = windows(tmp_path / "w", window_scan)[:1]
     pr = wins[0].parent / "strip.print"
@@ -1242,6 +1260,8 @@ def test_wasm_worker_ops_are_ftdevs(wasm, tools, window_scan, tmp_path):
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
     assert said["version"] == "1.0.0-alpha1"
+    assert said["dust"] == {"whole": True, "dusted": 1, "undusted": 0,
+                            "same": True, "other": True, "back": True}
     stream_proxy(tools, pv, tmp_path / "strip.dng")
     assert (out / "strip.dng").read_bytes() == \
         (tmp_path / "strip.dng").read_bytes()
