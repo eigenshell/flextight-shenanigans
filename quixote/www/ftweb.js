@@ -97,6 +97,23 @@ function ints(n, f) {
   }
 }
 
+// re-apply's own engine (the viewer's Render: renderBegin to renderEnd
+// or renderAbort), so a scan open in the review keeps its print, job and
+// proxy on w; 0: none
+let rw = 0;
+function rwFree() {
+  if (rw) X.ftw_free(rw);
+  rw = 0;
+}
+function rok(rc) {
+  if (rc < 0) throw new Error(cstr(X.ftw_error(rw)));
+  return rc;
+}
+const rout = () => u8().slice(X.ftw_out(rw), X.ftw_out(rw) + X.ftw_out_len(rw));
+function rwNeed() {
+  if (!rw) throw new Error("render: none begun");
+}
+
 // fn(w, frame, edge, &w, &h) -> {w, h, rgba}
 function rgbaOf(fn, f, edge) {
   const p = X.ftw_alloc(8);
@@ -308,6 +325,54 @@ const ops = {
     return { jpg: o.slice(0, k), thumb: o.length > k ? o.slice(k) : null, text: cstr(X.ftw_text(w)) };
   },
   jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
+  // a file's SHA-256 a piece at a time (the viewer's check of a raw
+  // before a render): begin, each piece (bytes), end -> {sha256, bytes}
+  sha256Begin: () => (ok(X.ftw_sha256_begin(w)), null),
+  sha256Update: b => withPut([b], (...a) => (ok(X.ftw_sha256_update(w, ...a)), null)),
+  sha256End: () => (ok(X.ftw_sha256_end(w)), JSON.parse(text())),
+  // re-apply (the viewer's Render, ftw_render_*): one frame's JPEG and
+  // thumb made again from its DNG on an engine of its own, one at a time.
+  // begin: the recipe {frame, stock, look ("" the stock's own print),
+  // cmyd, rotate, job (the scan's job text, or null), thumb (the thumb's
+  // long edge)}, the strip's proxy (raw/strip.dng's bytes), the DNG's
+  // first bytes (its header: the first 256 KiB) and its size -> {jpg: the
+  // JPEG's first bytes, rows, columns, data: the first row's offset in
+  // the file, rowBytes}; rows: the DNG's next whole rows (bytes, from
+  // data on, a band at a time) -> {left: the rows still to come, jpg};
+  // end -> {jpg: the last bytes, thumb, text}; abort lets it go
+  renderBegin: (r, proxy, head, size) => {
+    rwFree();
+    rw = X.ftw_new();
+    try {
+      withPut([r.stock], p => rok(X.ftw_print_new(rw, p)));
+      withPut([r.look], p => rok(X.ftw_print_paper(rw, p)));
+      rok(X.ftw_print_clicks(rw, r.frame, r.cmyd[0], r.cmyd[1], r.cmyd[2], r.cmyd[3]));
+      rok(X.ftw_print_rotate(rw, r.frame, r.rotate));
+      if (r.job) withPut([r.job], (p, n) => rok(X.ftw_job_load(rw, p, n)));
+      withPut([proxy], (p, n) => rok(X.ftw_proxy_load(rw, p, n)));
+      withPut([head], (p, n) => rok(X.ftw_render_begin(rw, r.frame, p, n, size, r.thumb || 0)));
+      const k = {};
+      for (const m of cstr(X.ftw_text(rw)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
+      return { jpg: rout(), rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
+    } catch (e) {
+      rwFree();
+      throw e;
+    }
+  },
+  renderRows: rows => {
+    rwNeed();
+    return withPut([rows], (p, n) => ({ left: rok(X.ftw_render_rows(rw, p, n)), jpg: rout() }));
+  },
+  renderEnd: () => {
+    rwNeed();
+    try {
+      const k = rok(X.ftw_render_end(rw)), o = rout();
+      return { jpg: o.slice(0, k), thumb: o.length > k ? o.slice(k) : null, text: cstr(X.ftw_text(rw)) };
+    } finally {
+      rwFree();
+    }
+  },
+  renderAbort: () => (rwFree(), null),
   // the picked MICROCOD.3XX (bytes) checked as Sancho checks it ->
   // {result: ok|size|unknown, size, sha256, entry: {sha256, version,
   // models} | null}
@@ -321,7 +386,8 @@ const ops = {
 // call already running is not stopped (wasm cannot be). Between calls
 // the worker yields (a message to itself), so calls posted meanwhile are
 // queued, and sorted, before the next one starts
-const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed"]);
+const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderRows",
+                       "sha256Update"]);
 const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx"]);
 const waiting = [];

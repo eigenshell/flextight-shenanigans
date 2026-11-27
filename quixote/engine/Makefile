@@ -48,6 +48,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_dng_begin ftw_dng_lines ftw_dng_end ftw_dng_abort \
 	ftw_preview_print ftw_preview_px ftw_live_begin ftw_live_rows ftw_strip_print \
 	ftw_strip_proxy ftw_proxy_load \
+	ftw_render_begin ftw_render_rows ftw_render_end ftw_render_abort \
+	ftw_sha256_begin ftw_sha256_update ftw_sha256_end \
 	ftw_stream_begin ftw_stream_feed \
 	ftw_stream_end ftw_stream_windows ftw_decode_table ftw_dark_offsets \
 	ftw_tasks ftw_share_keys ftw_sweep_reset ftw_sweep_add ftw_sweep_point \

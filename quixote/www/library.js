@@ -258,9 +258,10 @@ async function libReady() {
 // the files directly in scans/ (a scan is a folder). Per scan (its folder
 // name is its id: renamed or moved inside scans/, still the same scan;
 // one removed is simply not there, no index to clean):
-//   {id, state, why, frames, proxy, unknown}
+//   {id, state, why, scan, frames, proxy, unknown}
 //   state: "ok" (scan.json v1), "read-only" (a newer schema), "broken"
 //     (scan.json missing, not JSON or not v1: never rewritten)
+//   scan (ok only, else null): scan.json as read (the viewer's recipes)
 //   frames (ok only): [{n, raw, out}]
 //     raw: "ok", "missing", "size changed" (not scan.json's bytes; the
 //     SHA-256 is checked before a render), "none" (not written yet)
@@ -285,12 +286,14 @@ async function libScans(dir = lib.dir) {
 async function scanLook(id, dir) {
   const files = await libTree(dir),
     j = files.get("scan.json"),
-    r = { id, state: "broken", why: "no scan.json", frames: [], proxy: "none", unknown: [] };
+    r = { id, state: "broken", why: "no scan.json", scan: null, frames: [], proxy: "none",
+          unknown: [] };
   if (!j) return r;
   const s = scanState(await libText(j));
   r.state = s.state;
   r.why = s.why;
   if (s.state !== "ok") return r;
+  r.scan = s.scan;
   const known = new Set(["scan.json"]),
     size = async (p) => (await files.get(p).getFile()).size;
   if (s.scan.proxy !== null) {

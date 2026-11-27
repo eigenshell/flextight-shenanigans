@@ -44,6 +44,11 @@
 //   see look below.
 // library (no scan): library.js on libraries built in OPFS, one per row
 //   of the spec's altered-folders table, and its writes (see library).
+// libviewer (no scan): the library's viewer (#lib, viewer.js) on a
+//   library made of ftdev's files (lib: the folder test_page.py made):
+//   browsing (no raw read), Render (SHA-256 first, the raw in bands),
+//   a changed raw refused, a deleted JPEG made again, a newer scan read
+//   only (see libviewer).
 // mapok / mapsweep / mapanyway: the map seeded for frame 1's window
 //   (its holder + bucket's offset at 0, conf 3), the peek switch on,
 //   frame 1 alone confirmed: the peek (3 crops around 0); in spec
@@ -70,7 +75,7 @@
 // qsswitch: another strip opened while frame 1's files open (its
 //   dngBegin held): no file left, the engine's frame 1 free again.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -78,7 +83,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 const [chrome] = process.argv.slice(2);
 // the run's own (each stdin line one, several at once): {url, dl, mode,
-// hold, gate} as given, ctx its browser context, sid its first tab
+// hold, gate, lib} as given, ctx its browser context, sid its first tab
 const run0 = new AsyncLocalStorage();
 const R = () => run0.getStore();
 // the gate (tests/test_page.py run_page gate=): a stream held by the
@@ -2046,6 +2051,114 @@ async function library(out) {
   }, one);
 }
 
+// a folder on disk (dir) into OPFS as name/ (its files, by path), in
+// pieces of LIB_PIECE bytes written at their offsets (__kit's folders)
+const LIB_PIECE = 1 << 20;
+async function libPut(dir, name) {
+  const walk = (d, at = "") => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(join(d, e.name), at + e.name + "/") : [at + e.name]);
+  for (const path of walk(dir)) {
+    const b = readFileSync(join(dir, path));
+    for (let at = 0; at === 0 || at < b.length; at += LIB_PIECE)
+      await ev(`(async()=>{const p=${JSON.stringify(name + "/" + path)},i=p.lastIndexOf("/"),
+        d=await __kit.dirAt(p.slice(0,i)),w=await (await d.getFileHandle(p.slice(i+1),{create:true}))
+        .createWritable({keepExistingData:${at > 0}});await w.seek(${at});
+        const s=atob(${JSON.stringify(b.subarray(at, at + LIB_PIECE).toString("base64"))}),u=new Uint8Array(s.length);
+        for(let k=0;k<s.length;k++)u[k]=s.charCodeAt(k);await w.write(u);await w.close()})()`);
+  }
+}
+// the page's file reads seen: each File a handle gives is tagged with its
+// path (in OPFS); a read of its bytes or a slice's (arrayBuffer, text,
+// stream, bytes) and an object URL made of it (a thumb on screen) go to
+// __reads as [how, path, offset, bytes]
+const READS = `(()=>{if(window.__reads)return;window.__reads=[];
+  const F=FileSystemFileHandle.prototype,gf=F.getFile,B=Blob.prototype,sl=B.slice;
+  F.getFile=async function(){const p=await (await navigator.storage.getDirectory()).resolve(this),
+    f=await gf.call(this);f.__path=p?p.join("/"):"?";f.__at=0;return f};
+  B.slice=function(a,z,t){const b=sl.call(this,a,z,t);if(this.__path){const n=this.size,
+    from=a===undefined?0:a<0?Math.max(n+a,0):Math.min(a,n);b.__path=this.__path;b.__at=this.__at+from}return b};
+  for(const k of ["arrayBuffer","text","stream","bytes"]){const o=B[k];if(!o)continue;
+    B[k]=function(...x){if(this.__path)__reads.push([k,this.__path,this.__at,this.size]);return o.apply(this,x)}}
+  const cu=URL.createObjectURL;URL.createObjectURL=function(b){
+    if(b&&b.__path)__reads.push(["url",b.__path,0,b.size]);return cu.call(URL,b)}})()`;
+// the viewer as drawn: each scan's section (newest first) and its frames'
+// tiles
+const TILES = `[...document.querySelectorAll("#lib .vw-scan")].map(s=>({id:s.dataset.id,state:s.dataset.state,
+  note:s.querySelector("p.note").textContent,unknown:(s.querySelector(".vw-unknown")||{}).textContent||"",
+  frames:[...s.querySelectorAll("figure")].map(f=>{const i=f.querySelector("img"),b=f.querySelector("button");
+    return {n:+f.dataset.n,state:f.dataset.state,img:i?i.naturalWidth+"x"+i.naturalHeight:"",
+      act:b?b.textContent:"",st:f.querySelector(".vw-st").textContent,say:f.querySelector(".vw-say").textContent}})}))`;
+// drawn: every section there and its thumbs loaded
+const VW_DRAWN = (n) => `vw.busy===""&&document.querySelectorAll("#lib .vw-scan").length===${n}` +
+  `&&[...document.querySelectorAll("#lib img")].every(i=>i.complete&&i.naturalWidth>0)`;
+// frame n's button of scan id clicked (-> the buttons disabled at once:
+// one render at a time), then its render through
+async function vwClick(id, n) {
+  const during = await ev(`(()=>{const s=[...document.querySelectorAll("#lib .vw-scan")].find(x=>x.dataset.id===${JSON.stringify(id)});
+    s.querySelector('figure[data-n="${n}"] button').click();
+    return [vw.busy,[...document.querySelectorAll('#lib [data-act="render"]')].every(b=>b.disabled)]})()`);
+  await until('vw.busy===""', "render " + id + "/" + n, 120000);
+  return during;
+}
+const scanText = (id) => `__kit.texts("lib/scans/${id}").then(t=>t["scan.json"])`;
+// libviewer: the library (lib) into OPFS and picked (card C's library),
+// then #lib: what it shows and every file it read (out.browse); frame 2 of
+// 001 rendered (out.r2); frame 1 of 002, its raw one byte changed at the
+// same size, refused (out.refused); 001's out/01.jpg deleted, the folder
+// read again, frame 1 rendered (out.back); 003's scan.json at the end
+// (out.newer); the writes of the whole run (out.calls); its look at 390
+// and 1280 px (out.look)
+async function libviewer(out) {
+  await fsa("granted", "granted", "", R().sid, false);
+  await bare();
+  await ev(KIT);
+  await libPut(R().lib, "lib");
+  out.newerBefore = await ev(scanText("2026-11-26_003"));
+  await ev('window.__pick="lib";libPick().then(()=>lib.state)');
+  await ev(READS);
+  await ev("window.__calls={}");
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(3), "the viewer", 60000);
+  out.browse = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent'),
+                 reads: await ev("__reads"), crumb: await ev('document.getElementById("crumb").textContent'),
+                 nav: await ev('document.querySelector("nav [aria-current=page]").textContent') };
+  out.look = { phone: await look1("library-390", 390, 844), wide: await look1("library-1280", 1280, 800) };
+  await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
+  // frame 2 of 001: not rendered: Render
+  await ev("__reads.length=0");
+  const during = await vwClick("2026-11-26_001", 2);
+  await until(VW_DRAWN(3), "drawn after render", 30000);
+  out.r2 = { during, tiles: await ev(TILES), reads: await ev("__reads"),
+             scan: await ev(scanText("2026-11-26_001")) };
+  out.r2.jpg = await fileB64("scans/2026-11-26_001/out/02.jpg");
+  out.r2.thumb = await fileB64("scans/2026-11-26_001/out/thumbs/02.jpg");
+  // frame 1 of 002: its raw changed at the same size: refused
+  const before = { jpg: await fileB64("scans/2026-11-26_002/out/01.jpg"),
+                   scan: await ev(scanText("2026-11-26_002")) };
+  await ev("__reads.length=0");
+  await vwClick("2026-11-26_002", 1);
+  await until(VW_DRAWN(3), "drawn after the refusal", 30000);
+  out.refused = { tiles: await ev(TILES), calls: await ev("window.__calls"), reads: await ev("__reads"),
+                  jpg: (await fileB64("scans/2026-11-26_002/out/01.jpg")) === before.jpg,
+                  scan: (await ev(scanText("2026-11-26_002"))) === before.scan,
+                  files: await ev(LIB_NAMES) };
+  // 001's out/01.jpg deleted outside the page: not rendered, Render, back
+  await ev('__kit.rm("lib/scans/2026-11-26_001/out/01.jpg")');
+  await ev('document.getElementById("vw-again").click()');
+  await until(VW_DRAWN(3) + '&&document.querySelector(\'#lib .vw-scan[data-id="2026-11-26_001"] figure[data-n="1"]\').dataset.state==="not rendered"',
+              "not rendered", 30000);
+  out.back = { gone: await ev(TILES) };
+  await ev("__reads.length=0");
+  await vwClick("2026-11-26_001", 1);
+  await until(VW_DRAWN(3), "drawn after the render", 30000);
+  out.back.tiles = await ev(TILES);
+  out.back.reads = await ev("__reads");
+  out.back.jpg = await fileB64("scans/2026-11-26_001/out/01.jpg");
+  out.back.scan = await ev(scanText("2026-11-26_001"));
+  out.newer = await ev(scanText("2026-11-26_003"));
+  out.calls = await ev("window.__calls");
+}
+
 // landing: the output rows, then the look (each its own navigation;
 // out.outrows, out.look)
 async function landing(out) {
@@ -2053,9 +2166,9 @@ async function landing(out) {
   await look(out.look = {});
 }
 
-const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, library, mapok, mapsweep, mapanyway, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
+const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, library, libviewer, mapok, mapsweep, mapanyway, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
 async function run(out) {
-  if (R().mode !== "landing" && R().mode !== "library")
+  if (!["landing", "library", "libviewer"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }

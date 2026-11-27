@@ -18,6 +18,7 @@
 #include "ft_dng_stream.h"
 #include "ft_edgeband.h"
 #include "ft_emulsion.h"
+#include "ft_endian.h"
 #include "ft_flatfield.h"
 #include "ft_focus.h"
 #include "ft_focus_text.h"
@@ -235,6 +236,14 @@ struct ftw {
   ft_output* jp_output;
   /* the frames' DNGs being written (ftw_dng_begin): handle i + 1 */
   wdng* dn[FT_MAX_FRAMES];
+  /* the frame being rendered again from its DNG (ftw_render_*): its
+   * print and JPEG as a quick JPEG's, no flat field; NULL: none */
+  wjpeg* render;
+  /* a file's SHA-256 being worked out (ftw_sha256_*): the digest, the
+   * bytes in so far; is_digesting 0: none begun */
+  ft_sha256_state digest;
+  uint64_t digest_bytes;
+  int is_digesting;
   unsigned char* out;
   size_t nout, cap;
   char text[FT_SHARE_TEXT_BYTES];
@@ -339,6 +348,7 @@ void ftw_free(ftw* w) {
   flat_free(&w->live);
   for(i = 0; i < FT_MAX_FRAMES; i++) jpeg_free(w->jp[i]);
   for(i = 0; i < FT_MAX_FRAMES; i++) dng_free(w->dn[i]);
+  jpeg_free(w->render);
   proxy_free(&w->proxy);
   free(w->jp_output);
   free(w->out);
@@ -2029,22 +2039,95 @@ static int flat_defects(wflat* f, const ft_defects* d) {
   return 0;
 }
 
+/* the output colour every JPEG and thumb share (sRGB soft), compiled
+ * once. 0, or -1 said */
+static int output_need(ftw* w) {
+  ft_err e;
+  if(w->jp_output) return 0;
+  w->jp_output = malloc(sizeof *w->jp_output);
+  if(!w->jp_output) return fail(w, "out of memory");
+  if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, w->jp_output, &e)) {
+    free(w->jp_output);
+    w->jp_output = NULL;
+    return fail_e(w, &e);
+  }
+  return 0;
+}
+
+/* j's print and JPEG begun, for a frame of nc x nr px (j->frame, nc and
+ * nr set): em (strip.print's emulsion on its paper) copied as it is now,
+ * the recipe from the strip's balance and the frame's clicks, the share's
+ * text (no NR, no sharpening; rotate= when turned), the JPEG's settings
+ * (ppi, the sRGB ICC profile, the text as its comment, the frame's turn as
+ * its EXIF Orientation), its stream begun onto out and the thumb (0:
+ * none). What a quick JPEG and a render share. 0, or -1 said */
+static int jpeg_open(ftw* w, wjpeg* j, const ft_emulsion* em, double ppi,
+                     int thumb_long_edge) {
+  static const ft_look_detail none;
+  ft_jpeg_settings set;
+  ft_print_auto automatic;
+  ft_cmyd clicks;
+  unsigned char* icc;
+  ft_err e;
+  int rot, len, rc = 0;
+  j->em_copy = *em;
+  if(em->print_parameters == &w->print_finish) {
+    j->finish_copy = w->print_finish;
+    j->em_copy.print_parameters = &j->finish_copy;
+  }
+  j->em = &j->em_copy;
+  j->row = malloc((size_t)j->nc * 3 * sizeof *j->row);
+  j->bytes = malloc((size_t)j->nc * 3);
+  icc = malloc(FT_ICC_MAX_BYTES);
+  if(!j->row || !j->bytes || !icc) {
+    free(icc);
+    return fail(w, "out of memory");
+  }
+  /* the print: the strip's balance, the frame's clicks and turn */
+  clicks = ft_get_print_clicks(&w->pf, j->frame);
+  rot = ft_get_print_rotation(&w->pf, j->frame);
+  if(ft_make_print_recipe(em, &w->st_roll, &w->st_pf, clicks, &j->recipe,
+                          &automatic, NULL, &e))
+    rc = fail_e(w, &e);
+  if(!rc) {
+    /* the share's text, with what this JPEG did: no NR, no sharpening */
+    len = ft_format_share_print_text(j->text, sizeof j->text, em, j->frame,
+                                     clicks, &automatic, &j->recipe, &none);
+    if(rot && len >= 0 && len < (int)sizeof j->text)
+      len += snprintf(j->text + len, sizeof j->text - (size_t)len,
+                      "rotate=%d\n", rot);
+    if(len < 0 || len >= (int)sizeof j->text)
+      rc = fail(w, "print text too long");
+  }
+  if(!rc) {
+    ft_init_jpeg_settings(&set);
+    set.ppi = ppi;
+    set.icc_profile = icc;
+    set.icc_profile_length =
+      ft_build_icc_profile(FT_SPACE_SRGB, icc, FT_ICC_MAX_BYTES);
+    set.comment = j->text;
+    set.orientation = turn_orientation(rot);
+    out_reset(w);
+    if(ft_begin_jpeg_stream((uint32_t)j->nc, (uint32_t)j->nr, &set, jpeg_sink,
+                            w, &j->js, &e))
+      rc = fail_e(w, &e);
+  }
+  if(!rc && thumb_long_edge > 0) rc = thumb_begin(w, j, thumb_long_edge, &set);
+  free(icc);
+  return rc;
+}
+
 int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                    const char* faul, size_t faul_n, const char* meta,
                    size_t meta_n, const char* defects, size_t defects_n,
                    int thumb_long_edge) {
   static ft_share_metadata m;
   static ft_defects dfx;
-  static const ft_look_detail none;
-  ft_jpeg_settings set;
-  ft_print_auto automatic;
-  ft_cmyd clicks;
   const ft_emulsion* em;
-  unsigned char* icc;
   int64_t box[4];
   wjpeg* j;
   ft_err e;
-  int slot, rot, len, rc;
+  int slot, rc;
   size_t row;
 
   if(!(em = emulsion(w))) return -1;
@@ -2065,15 +2148,7 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   }
   for(slot = 0; slot < FT_MAX_FRAMES && w->jp[slot]; slot++);
   if(slot == FT_MAX_FRAMES) return fail(w, "jpeg: too many frames open");
-  if(!w->jp_output) {
-    w->jp_output = malloc(sizeof *w->jp_output);
-    if(!w->jp_output) return fail(w, "out of memory");
-    if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, w->jp_output, &e)) {
-      free(w->jp_output);
-      w->jp_output = NULL;
-      return fail_e(w, &e);
-    }
-  }
+  if(output_need(w)) return -1;
   j = calloc(1, sizeof *j);
   if(!j) return fail(w, "out of memory");
   j->frame = frame;
@@ -2085,56 +2160,16 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   j->nr = (long)box[2];
   j->c0 = (int)box[1];
   j->nc = (int)box[3];
-  j->em_copy = *em;
-  if(em->print_parameters == &w->print_finish) {
-    j->finish_copy = w->print_finish;
-    j->em_copy.print_parameters = &j->finish_copy;
-  }
-  j->em = &j->em_copy;
   j->line = malloc((size_t)j->flat.px * 3 * sizeof *j->line);
   j->ring = malloc((size_t)(2 * j->k + 1) * j->nc * 3 * sizeof *j->ring);
-  j->row = malloc((size_t)j->nc * 3 * sizeof *j->row);
-  j->bytes = malloc((size_t)j->nc * 3);
-  icc = malloc(FT_ICC_MAX_BYTES);
-  if(!j->line || !j->ring || !j->row || !j->bytes || !icc) {
-    free(icc);
+  if(!j->line || !j->ring) {
     jpeg_free(j);
     return fail(w, "out of memory");
   }
   rc = flat_begin(w, &j->flat, cal, cal_n / row, faul, faul ? faul_n : 0);
   if(!rc && flat_defects(&j->flat, defects ? &dfx : NULL))
     rc = fail(w, "jpeg: too many faulty pixels in a channel");
-  /* the print: the strip's balance, the frame's clicks and turn */
-  clicks = ft_get_print_clicks(&w->pf, frame);
-  rot = ft_get_print_rotation(&w->pf, frame);
-  if(!rc && ft_make_print_recipe(em, &w->st_roll, &w->st_pf, clicks, &j->recipe,
-                                 &automatic, NULL, &e))
-    rc = fail_e(w, &e);
-  if(!rc) {
-    /* the share's text, with what this JPEG did: no NR, no sharpening */
-    len = ft_format_share_print_text(j->text, sizeof j->text, em, frame, clicks,
-                                     &automatic, &j->recipe, &none);
-    if(rot && len >= 0 && len < (int)sizeof j->text)
-      len += snprintf(j->text + len, sizeof j->text - (size_t)len,
-                      "rotate=%d\n", rot);
-    if(len < 0 || len >= (int)sizeof j->text)
-      rc = fail(w, "print text too long");
-  }
-  if(!rc) {
-    ft_init_jpeg_settings(&set);
-    set.ppi = m.ppi;
-    set.icc_profile = icc;
-    set.icc_profile_length =
-      ft_build_icc_profile(FT_SPACE_SRGB, icc, FT_ICC_MAX_BYTES);
-    set.comment = j->text;
-    set.orientation = turn_orientation(rot);
-    out_reset(w);
-    if(ft_begin_jpeg_stream((uint32_t)j->nc, (uint32_t)j->nr, &set, jpeg_sink,
-                            w, &j->js, &e))
-      rc = fail_e(w, &e);
-  }
-  if(!rc && thumb_long_edge > 0) rc = thumb_begin(w, j, thumb_long_edge, &set);
-  free(icc);
+  if(!rc) rc = jpeg_open(w, j, em, m.ppi, thumb_long_edge);
   if(rc) {
     jpeg_free(j);
     return -1;
@@ -2151,23 +2186,16 @@ static wjpeg* jpeg_at(ftw* w, int handle) {
   return w->jp[handle - 1];
 }
 
-/* aligned row a (its last raw line just in) printed into the JPEG */
-static int jpeg_row(ftw* w, wjpeg* j, long a) {
-  size_t s = (size_t)(2 * j->k + 1), n = (size_t)j->nc * 3, c;
-  const float* red = j->ring + (size_t)((a + 2 * j->k) % (long)s) * n;
-  const float* green = j->ring + (size_t)((a + j->k) % (long)s) * n;
-  const float* blue = j->ring + (size_t)(a % (long)s) * n;
+/* the frame's next row, in j->row (transmittance, nc x 3), printed into
+ * the JPEG: the print (compiled at the frame's first row, freed after
+ * its last), the thumb, the output colour, 8 bits dithered, pushed. The
+ * row print a quick JPEG and a render share. 0, or -1 said */
+static int print_row(ftw* w, wjpeg* j) {
   ft_err e;
   if(!j->pr) {
     j->pr = malloc(sizeof *j->pr);
     if(!j->pr) return fail(w, "out of memory");
     if(ft_compile_print(j->em, &j->recipe, j->pr, &e)) return fail_e(w, &e);
-  }
-  /* develop's alignment: red, green and blue from their CCD rows */
-  for(c = 0; c < n; c += 3) {
-    j->row[c] = red[c];
-    j->row[c + 1] = green[c + 1];
-    j->row[c + 2] = blue[c + 2];
   }
   ft_apply_print(j->pr, j->row, j->row, (size_t)j->nc);
   if(j->thumb_js && thumb_add(w, j, j->rows)) return -1;
@@ -2181,6 +2209,21 @@ static int jpeg_row(ftw* w, wjpeg* j, long a) {
     j->pr = NULL;
   }
   return 0;
+}
+
+/* aligned row a (its last raw line just in) printed into the JPEG */
+static int jpeg_row(ftw* w, wjpeg* j, long a) {
+  size_t s = (size_t)(2 * j->k + 1), n = (size_t)j->nc * 3, c;
+  const float* red = j->ring + (size_t)((a + 2 * j->k) % (long)s) * n;
+  const float* green = j->ring + (size_t)((a + j->k) % (long)s) * n;
+  const float* blue = j->ring + (size_t)(a % (long)s) * n;
+  /* develop's alignment: red, green and blue from their CCD rows */
+  for(c = 0; c < n; c += 3) {
+    j->row[c] = red[c];
+    j->row[c + 1] = green[c + 1];
+    j->row[c + 2] = blue[c + 2];
+  }
+  return print_row(w, j);
 }
 
 int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
@@ -2204,12 +2247,13 @@ int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
   return (int)(j->nr - j->rows);
 }
 
-int ftw_jpeg_end(ftw* w, int handle) {
-  wjpeg* j = jpeg_at(w, handle);
+/* j's JPEG ended -> out: its last bytes (to EOI), then the thumb's whole
+ * file; ftw_text: its text. The count of the JPEG's bytes, or -1 said (a
+ * row short). j stays: the caller frees it */
+static int jpeg_finish(ftw* w, wjpeg* j) {
   ft_err e;
   size_t jpeg_bytes = 0;
   int rc = 0;
-  if(!j) return -1;
   out_reset(w);
   if(ft_end_jpeg_stream(j->js, &e)) {
     rc = fail_e(w, &e);
@@ -2226,9 +2270,17 @@ int ftw_jpeg_end(ftw* w, int handle) {
     }
     snprintf(w->text, sizeof w->text, "%s", j->text);
   }
+  return rc ? rc : (int)jpeg_bytes;
+}
+
+int ftw_jpeg_end(ftw* w, int handle) {
+  wjpeg* j = jpeg_at(w, handle);
+  int rc;
+  if(!j) return -1;
+  rc = jpeg_finish(w, j);
   jpeg_free(j);
   w->jp[handle - 1] = NULL;
-  return rc ? rc : (int)jpeg_bytes;
+  return rc;
 }
 
 int ftw_jpeg_abort(ftw* w, int handle) {
@@ -2445,6 +2497,103 @@ int ftw_dng_abort(ftw* w, int handle) {
   dng_free(d);
   w->dn[handle - 1] = NULL;
   return 0;
+}
+
+/* ------------------------------------------------------------ re-apply */
+
+int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
+                     size_t head_n, size_t file_n, int thumb_long_edge) {
+  const ft_emulsion* em;
+  ft_dng_header h;
+  wjpeg* j;
+  ft_err e;
+  ftw_render_abort(w);
+  if(!(em = emulsion(w))) return -1;
+  if(thumb_long_edge < 0) return fail(w, "render: a thumb's long edge is >= 0");
+  if(!w->proxy.image.pixels)
+    return fail(w, "render: no strip proxy (the strip's balance)");
+  if(strip_measure(w, em)) return -1;
+  if(!head) return fail(w, "render: no DNG header");
+  if(ft_parse_dng_header(head, head_n, file_n, &h, &e)) return fail_e(w, &e);
+  if(output_need(w)) return -1;
+  j = calloc(1, sizeof *j);
+  if(!j) return fail(w, "out of memory");
+  j->frame = frame;
+  j->nr = (long)h.rows;
+  j->nc = (int)h.columns;
+  if(jpeg_open(w, j, em, h.ppi, thumb_long_edge)) {
+    jpeg_free(j);
+    return -1;
+  }
+  w->render = j;
+  snprintf(w->text, sizeof w->text,
+           "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u\n", (unsigned)h.rows,
+           (unsigned)h.columns, (unsigned long long)h.data_offset,
+           (unsigned)h.row_bytes);
+  return 0;
+}
+
+int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n) {
+  wjpeg* j = w->render;
+  size_t row_bytes, count, i, c;
+  if(!j) return fail(w, "render: none begun");
+  row_bytes = (size_t)j->nc * FT_DNG_STREAM_PIXEL_BYTES;
+  if(n % row_bytes || (n && !rows)) return fail(w, "render: not whole rows");
+  count = n / row_bytes;
+  out_reset(w);
+  for(i = 0; i < count && j->rows < j->nr; i++) {
+    const unsigned char* row = rows + i * row_bytes;
+    /* the samples as the file stores them (16-bit little-endian), read
+     * as ft_parse_dng reads them: the transmittance */
+    for(c = 0; c < (size_t)j->nc * 3; c++)
+      j->row[c] =
+        (float)ft_read_little_endian16(row + 2 * c) / DNG_SAMPLE_SCALE;
+    if(print_row(w, j)) return -1;
+  }
+  return (int)(j->nr - j->rows);
+}
+
+int ftw_render_end(ftw* w) {
+  wjpeg* j = w->render;
+  int rc;
+  if(!j) return fail(w, "render: none begun");
+  rc = jpeg_finish(w, j);
+  jpeg_free(j);
+  w->render = NULL;
+  return rc;
+}
+
+int ftw_render_abort(ftw* w) {
+  jpeg_free(w->render);
+  w->render = NULL;
+  return 0;
+}
+
+int ftw_sha256_begin(ftw* w) {
+  ft_sha256_begin(&w->digest);
+  w->digest_bytes = 0;
+  w->is_digesting = 1;
+  return 0;
+}
+
+int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n) {
+  if(!w->is_digesting) return fail(w, "sha256: none begun");
+  if(n && !bytes) return fail(w, "sha256: no bytes");
+  ft_sha256_add(&w->digest, bytes, n);
+  w->digest_bytes += n;
+  return 0;
+}
+
+int ftw_sha256_end(ftw* w) {
+  uint8_t digest[FT_SHA256_BYTES];
+  char hex[FT_SHA256_HEX_BYTES];
+  if(!w->is_digesting) return fail(w, "sha256: none begun");
+  w->is_digesting = 0;
+  ft_sha256_end(&w->digest, digest);
+  ft_sha256_hex(digest, hex);
+  out_reset(w);
+  return outf(w, "{\"sha256\":\"%s\",\"bytes\":%llu}", hex,
+              (unsigned long long)w->digest_bytes);
 }
 
 /* ------------------------------------------------------------ proxy DNG */

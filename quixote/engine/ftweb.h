@@ -301,6 +301,51 @@ int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n);
 int ftw_dng_end(ftw* w, int handle);
 int ftw_dng_abort(ftw* w, int handle);
 
+/* Re-apply (library spec "Viewer", plan C1): a frame's JPEG and thumb
+ * made again from its DNG (raw/NN.dng, as ftw_dng_* wrote it) with the
+ * recipe set on this ftw first: the print (ftw_print_new with the scan's
+ * stock, ftw_print_paper its look, ftw_print_clicks and ftw_print_rotate
+ * the frame's clicks and turn), the job (ftw_job_load: the film and its
+ * base) and the strip's proxy (ftw_proxy_load: the strip's balance,
+ * refused without one). The row print is the quick JPEG's (ftw_jpeg_*:
+ * the same recipe, text, settings, thumb and bytes per printed row), the
+ * rows the DNG's 16-bit samples / 65535 in place of the window's
+ * flat-fielded lines: a render of an unchanged recipe is the scan-time
+ * JPEG by pixels (the DNG's 16-bit steps apart). One render at a time on
+ * an ftw; memory: one row (columns x 3 floats), one JPEG block row and
+ * the thumb's (as ftw_jpeg_begin's), never the frame.
+ * ftw_render_begin: frame (its clicks and turn in the print), head the
+ * DNG's first head_n bytes (at least its header: ft_parse_dng_header,
+ * the page reads the first 256 KiB), file_n the file's whole size,
+ * thumb_long_edge as ftw_jpeg_begin's (0: no thumb). The DNG must be a
+ * linear 16-bit RGB DNG whose strips are one run (ft_dng_stream's: the
+ * rows one after the other). An open render is let go first. 0 -> out:
+ * the JPEG's first bytes (SOI to SOS), ftw_text: "rows=<n>\ncolumns=<n>
+ * \ndata=<the first row's file offset>\nrow_bytes=<n>\n" (row r is the
+ * file's bytes data + r x row_bytes, row_bytes = columns x 6). -1 said.
+ * ftw_render_rows: the DNG's next whole rows as the file holds them
+ * (n bytes, from data on; a band at a time); out: the bytes they
+ * encoded; returns the rows still to come (rows after the last are
+ * ignored).
+ * ftw_render_end: as ftw_jpeg_end (out: the JPEG's last bytes, then the
+ * thumb's whole file; returns the count of the JPEG's bytes; ftw_text:
+ * the print's text; -1 before the last row); ftw_render_abort: the
+ * render let go (0, also with none open). Both end the render. */
+int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
+                     size_t head_n, size_t file_n, int thumb_long_edge);
+int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n);
+int ftw_render_end(ftw* w);
+int ftw_render_abort(ftw* w);
+/* A file's SHA-256 a piece at a time (the check before a render: the
+ * raw is the one scan.json names; SubtleCrypto has no incremental
+ * digest): ftw_sha256_begin starts one (one per ftw, an earlier one
+ * dropped), ftw_sha256_update adds the next n bytes, ftw_sha256_end ->
+ * out: {"sha256":"<64 hex>","bytes":N} (ftw_dng_end's form) and ends it.
+ * 0, or -1 (none begun). */
+int ftw_sha256_begin(ftw* w);
+int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n);
+int ftw_sha256_end(ftw* w);
+
 /* ------------------------------------------------------------ queue */
 
 /* The plan's windows (ftw_plan or ftw_plan_load: every group with an

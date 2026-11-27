@@ -3,7 +3,9 @@
  * its header generator and rows parses with libft's ft_parse_dng (the
  * reference reader), pixels and tags equal; multi-strip arrays right;
  * over 4 GB refused. The reader refuses what is not such a file, with the
- * reason, never a crash. (The bytes themselves: test_dng_reference.) */
+ * reason, never a crash. The header alone (ft_parse_dng_header, the
+ * viewer's re-render) gives the same layout from the header's bytes
+ * only. (The bytes themselves: test_dng_reference.) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -208,6 +210,84 @@ static void check_refusals(void) {
   free(file);
 }
 
+/* the header alone (ft_parse_dng_header): from the header's bytes only,
+ * the size, the rows one run from data_offset (each row's samples where
+ * ft_parse_dng reads them), the resolution, Orientation and description;
+ * a header cut short, a file cut short and strips out of order refused,
+ * with the reason */
+static void check_header(uint32_t width, uint32_t height) {
+  ft_dng_stream dng;
+  uint64_t total;
+  uint8_t* file = build(width, height, &dng, &total);
+  uint32_t head = ft_dng_stream_header_length(&dng);
+  ft_dng_header header;
+  ft_err e;
+  CHECK(ft_parse_dng_header(file, head, total, &header, &e) == 0);
+  CHECK(header.columns == width && header.rows == height);
+  CHECK(header.row_bytes == width * 6);
+  CHECK(header.data_offset == head);
+  CHECK_NEAR(header.ppi, 6300, 1e-6);
+  CHECK(header.orientation == FT_DNG_STREAM_SCAN_ORIENTATION);
+  CHECK(strcmp(header.description,
+               "holder=h1 film=bw ppi=6300 bin=1 frame=3") == 0);
+  for(uint32_t y = 0; y < height; y++) {
+    const uint8_t* row = file + header.data_offset + (size_t)y * width * 6;
+    for(uint32_t i = 0; i < width * 3; i++) {
+      CHECK(ft_read_little_endian16(row + 2 * i) == (uint16_t)(y * 1000 + i));
+    }
+  }
+  /* the whole file given as the head: the same */
+  ft_dng_header whole;
+  CHECK(ft_parse_dng_header(file, total, total, &whole, &e) == 0);
+  CHECK(memcmp(&whole, &header, sizeof header) == 0);
+  /* the IFD past the bytes given: the header reaches further */
+  CHECK(ft_parse_dng_header(file, 100, total, &header, &e) == -1);
+  CHECK(strcmp(e.message, "dng: the header reaches past the first 100 bytes") ==
+        0);
+  /* the file cut short: its last strip outside */
+  char want[48];
+  CHECK(ft_parse_dng_header(file, head, total - 1, &header, &e) == -1);
+  snprintf(want, sizeof want, "dng: strip %u outside the file",
+           (unsigned)(dng.strip_count - 1));
+  CHECK(strcmp(e.message, want) == 0);
+  free(file);
+}
+
+/* a multi-strip file: its strip arrays past the IFD (a header one byte
+ * short misses them), and two strips swapped (ft_parse_dng reads such a
+ * file; the rows are no longer one run) */
+static void check_header_strips(void) {
+  ft_dng_stream dng;
+  uint64_t total;
+  /* rows of 120000 B: 2 per strip, 4 strips */
+  uint8_t* file = build(20000, 7, &dng, &total);
+  uint32_t head = ft_dng_stream_header_length(&dng);
+  ft_dng_header header;
+  ft_err e;
+  char want[80];
+  CHECK(ft_parse_dng_header(file, head - 1, total, &header, &e) == -1);
+  snprintf(want, sizeof want, "dng: the header reaches past the first %u bytes",
+           (unsigned)(head - 1));
+  CHECK(strcmp(e.message, want) == 0);
+  size_t at = entry_of(file, 273);
+  CHECK(at != 0 && ft_read_little_endian32(file + at + 4) == 4);
+  uint8_t* offsets = file + ft_read_little_endian32(file + at + 8);
+  uint32_t second = ft_read_little_endian32(offsets + 4);
+  ft_write_little_endian32(offsets + 4, ft_read_little_endian32(offsets + 8));
+  ft_write_little_endian32(offsets + 8, second);
+  ft_image image;
+  ft_init_image(&image);
+  CHECK(ft_parse_dng(file, (size_t)total, &image, &e) == 0);
+  ft_free_image(&image);
+  CHECK(ft_parse_dng_header(file, head, total, &header, &e) == -1);
+  CHECK(strcmp(e.message,
+               "dng: strip 1 not after strip 0 (the strips are "
+               "not in one run)") == 0);
+  /* more header than file */
+  CHECK(ft_parse_dng_header(file, head, head - 1, &header, &e) == -1);
+  free(file);
+}
+
 int main(void) {
   check(7, 5);
   /* rows of 120000 B: 2 per strip, 4 strips (arrays outside the IFD) */
@@ -238,5 +318,9 @@ int main(void) {
     CHECK(ft_dng_stream_init(&turned, &info, &reason) == -1);
   }
   check_refusals();
+  check_header(7, 5);
+  /* multi-strip: arrays outside the IFD */
+  check_header(20000, 7);
+  check_header_strips();
   return TEST_DONE();
 }

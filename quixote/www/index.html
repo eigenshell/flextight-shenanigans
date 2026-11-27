@@ -32,7 +32,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 #res{grid-template-columns:1fr 1fr}.res:nth-child(odd){border-right:3px dashed var(--ink)}.res:nth-child(even){border-right:0}.res:nth-child(-n+6){border-bottom:3px dashed var(--ink)}.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
-<nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#settings"><i>03</i>Setup</a></nav><div>
+<nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib"><i>03</i>Library</a><a href="#settings"><i>04</i>Setup</a></nav><div>
 <header><b>Flextight</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
 <main id="landing">
 <div class="grid"><section><h2><em>B</em>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
@@ -40,12 +40,13 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <section><h2><em>D</em>Resolution</h2><div id="res"></div></section>
 <button id="scan" class="go" disabled>SCAN</button>
 <div id="st"></div><div id="cont" class="note"></div>
-<section><h2><em>E</em>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table></section>
+<section><h2><em>E</em>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table><p class="note"><a href="#lib">Every scan in the library</a></p></section>
 </main>
 <main id="settings" hidden><section><h2><em>S</em>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section></main>
+<main id="lib" hidden></main>
 <main id="rv"></main></div>
 <script src="stream.js" defer></script><script src="review.js" defer></script>
-<script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script>
+<script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script><script src="viewer.js" defer></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
@@ -110,13 +111,13 @@ $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Erro
  await api("/api/strips",form({name,ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value,jpeg:j?1:0}));
  cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
  catch(e){st(e.message,1)}finally{outGate()}};
-// screens by the hash: "" landing, #settings, #s=<scan> its review
+// screens by the hash: "" landing, #settings, #lib the library (viewer.js), #s=<scan> its review
 // (microcode.js: its step, while up, is the only screen)
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
- $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||"scan";
+ $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
  // the rail (Review: the last strip)
- const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h?2:0)&&"page"));
- if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(!h){cur="";await landing()}}
+ const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
+ if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(h==="lib"){try{await boot()}catch(e){st("engine: "+e.message,1)}await libView()}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
 (async()=>{await PR;await claim(0);watchQ();await mcGate();route()})();
 </script></body></html>

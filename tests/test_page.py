@@ -30,8 +30,9 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import ROOT, WASI_SDK, jpeg_size
-from tests.test_ftweb import (FTWEB, NODE, PPIS, dng_pixels, dng_tags, dof95,
-                               exif_orientation, make)
+from tests.test_ftweb import (FTWEB, NODE, PPIS, WIN_PPI, dng_pixels,
+                               dng_tags, dof95, exif_orientation, made_scan,
+                               make, render_run, same_picture)
 from tests.test_ftwebd import Server
 
 WWW = ROOT / "quixote" / "www"
@@ -730,13 +731,14 @@ def preview_raw(tmp):
 
 
 def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
-             args=(), gate=None, gate_at=0.5, end_gate=False):
+             args=(), gate=None, gate_at=0.5, end_gate=False, lib=None):
     """the page in Chromium (page_e2e.mjs, mode) against ftwebd_fake,
     whose scans read the synthetic preview's raw (FTIO_FAKE_IMAGE), through
     the proxy: rule first, then the gate (gate: "preview" or "window": that stream held at gate_at of
     its lines, or with end_gate before its last line, until the driver
     removes the gate file: only where a test acts while it still
-    streams) and (crops) the focus crops' peak"""
+    streams) and (crops) the focus crops' peak; lib(tmp_path): a folder
+    the mode puts in the page's OPFS as its library (libviewer)"""
     box = tmp_path / "box"
     box.mkdir()
     dl = tmp_path / "dl"
@@ -750,10 +752,13 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
                  alive_ms=30000, args=args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
                                    gate and (gf, gate, gate_at, end_gate)))
+    cmd = {"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
+           "mode": mode, "hold": str(hold), "gate": str(gf)}
     drv = pages.driver()
     try:
-        r = drv.run({"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
-                     "mode": mode, "hold": str(hold), "gate": str(gf)})
+        if lib:
+            cmd["lib"] = str(lib(tmp_path))
+        r = drv.run(cmd)
     finally:
         px.close()
         hold.unlink(missing_ok=True)
@@ -1914,6 +1919,254 @@ def test_page_library_table(library):
     assert w["brokenText"] == "{oops"
     assert w["closed"] == ("scan 2026-11-26_001: not written: no library "
                            "open for writing (card C)")
+
+
+# the library's viewer (#lib, viewer.js) on a library made of ftdev's
+# files: scan.json v1 as section 2 of the plan has it
+def v1_frame(n, **kw):
+    f = {"n": n, "decision": "confirmed", "ppi": None, "peek": None,
+         "name": "", "emulsion": None, "cmyd": [0, 0, 0, 0], "rotate": 0,
+         "detail": {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0,
+                    "sharpen": 0},
+         "focus": None, "raw": None, "failed": None, "out": None}
+    f.update(kw)
+    return f
+
+
+def v1_raw(n, b, sha=None):
+    return {"file": "raw/%02d.dng" % n, "bytes": len(b),
+            "sha256": sha or hashlib.sha256(b).hexdigest(), "task": n,
+            "boot": 1}
+
+
+def v1_out(n, libft, cmyd=(0, 0, 0, 0), rotate=0):
+    return {"file": "out/%02d.jpg" % n, "thumb": "out/thumbs/%02d.jpg" % n,
+            "libft": libft, "stock": "generic-neg", "look": "",
+            "cmyd": list(cmyd), "rotate": rotate}
+
+
+# libft's version today (pinned: a wire literal, scan.json's)
+LIBFT = "1.0.0-alpha1"
+# the viewer's scans, newest first
+VW_SCANS = ["2026-11-26_003", "2026-11-26_002", "2026-11-26_001"]
+
+
+def viewer_library(tmp):
+    """the libviewer run's library, made of ftdev's files (test_ftweb's
+    made_scan in tmp/made: the preview's job and proxy, frames 1 and 2's
+    DNGs and scan-time JPEGs; frame 2 clicked 3 -2 0 1 and turned 90)
+    -> its folder:
+      2026-11-26_001  frame 1 rendered by an older libft, 2 not rendered,
+                      4 out of date (its JPEG's clicks), 5 raw missing, 6
+                      raw changed (its size), 7 not scanned; a file it
+                      does not name
+      2026-11-26_002  frame 1 rendered, its raw one byte changed at the
+                      same size
+      2026-11-26_003  a scan.json of schema 2 (newer)"""
+    make("-C", FTWEB)
+    make("-C", ROOT / "libft", "test/window_dump")
+    made = tmp / "made"
+    made.mkdir()
+    base = made / "win" / "job_win01"
+    base.parent.mkdir()
+    subprocess.run([str(ROOT / "libft" / "test" / "window_dump"), str(base),
+                    str(WIN_PPI)], check=True)
+    job, proxy, quick, dngs, _ = made_scan(FTWEB / "ftdev", made, base)
+    lib = tmp / "lib"
+    put = {"library.json": b'{"format": "flextight-library", "schema": 1}\n'}
+    d1, d2 = ((dngs / ("dng_frame%02d.dng" % n)).read_bytes() for n in (1, 2))
+    q1 = (quick / "quick_frame01.jpg").read_bytes()
+    t1 = (quick / "quick_frame01.thumb.jpg").read_bytes()
+    text = job.read_text()
+
+    def scan(frames):
+        return {"schema": 1, "created": "2026-11-26T10:00:00",
+                "versions": {"libft": "0.9.0", "sancho": "0.9.0"},
+                "holder": {"choice": "auto", "type": "24x217",
+                           "code": "770C", "note": ""},
+                "ppi": 750, "jpeg": True, "stock": "generic-neg", "look": "",
+                "proxy": "raw/strip.dng", "detected": text, "job": text,
+                "focus_checked": False, "frames": frames}
+    a = "scans/2026-11-26_001/"
+    put[a + "scan.json"] = json.dumps(scan([
+        v1_frame(1, raw=v1_raw(1, d1), out=v1_out(1, "0.9.0")),
+        v1_frame(2, cmyd=[3, -2, 0, 1], rotate=90, raw=v1_raw(2, d2)),
+        v1_frame(4, raw=v1_raw(4, b"x" * 10),
+                 out=v1_out(4, LIBFT, cmyd=(1, 0, 0, 0))),
+        v1_frame(5, raw=v1_raw(5, b"x" * 10)),
+        v1_frame(6, raw=v1_raw(6, b"x" * 10)),
+        v1_frame(7, decision="pending")]), indent=2) + "\n"
+    put.update({a + "raw/strip.dng": proxy.read_bytes(), a + "raw/01.dng": d1,
+                a + "raw/02.dng": d2, a + "out/01.jpg": q1,
+                a + "out/thumbs/01.jpg": t1, a + "raw/04.dng": b"x" * 10,
+                a + "out/04.jpg": q1, a + "out/thumbs/04.jpg": t1,
+                a + "raw/06.dng": b"x" * 12, a + "notes.txt": b"mine\n"})
+    b = "scans/2026-11-26_002/"
+    changed = bytearray(d1)
+    changed[len(d1) // 2] ^= 0x01
+    put[b + "scan.json"] = json.dumps(scan([
+        v1_frame(1, raw=v1_raw(1, d1), out=v1_out(1, LIBFT))]), indent=2)
+    put.update({b + "raw/strip.dng": proxy.read_bytes(),
+                b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
+                b + "out/thumbs/01.jpg": t1})
+    c = "scans/2026-11-26_003/"
+    put[c + "scan.json"] = json.dumps({"schema": 2, "anything": [1]})
+    put[c + "out/thumbs/01.jpg"] = t1
+    for path, data in put.items():
+        f = lib / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data.encode() if isinstance(data, str) else data)
+    return lib
+
+
+libviewer = run_fixture("libviewer", "libviewer", lib=viewer_library)
+
+
+def frames_of(tiles, scan_id):
+    """a viewer scan section's tiles by frame number"""
+    return {f["n"]: f for f in next(t for t in tiles
+                                    if t["id"] == scan_id)["frames"]}
+
+
+def raw_reads(reads, path):
+    """the reads of one library file (its path from the library) as
+    (offset, bytes)"""
+    return [(r[2], r[3]) for r in reads if r[1] == "lib/" + path]
+
+
+@needs_chrome
+def test_page_library_viewer(libviewer):
+    """the library's viewer (#lib; plan C2): scans newest first, each
+    frame's state from its files and recipe (rendered, not rendered, out
+    of date, raw missing, raw changed, not scanned), thumbs only, no raw
+    read to browse; Render: the raw's SHA-256 first, then the raw in bands
+    of 64 rows into out/ and scan.json (one render at a time): the
+    picture ftdev --render makes; a raw changed at its size refused, out/
+    and scan.json untouched; a deleted JPEG not rendered, rendered again:
+    the scan-time JPEG by pixels; a newer scan.json read only, unchanged;
+    a phone's width"""
+    out, _, dl = libviewer
+    made = dl.parent / "made"
+    bw = out["browse"]
+    assert bw["crumb"] == "library" and bw["nav"] == "03Library"
+    assert [t["id"] for t in bw["tiles"]] == VW_SCANS
+    f1 = frames_of(bw["tiles"], "2026-11-26_001")
+    assert {n: (f["state"], f["act"], bool(f["img"]))
+            for n, f in f1.items()} == {
+        1: ("rendered", "Update look", True),
+        2: ("not rendered", "Render", False),
+        4: ("out of date", "Render", True),
+        5: ("raw missing", "", False),
+        6: ("raw changed", "", False),
+        7: ("not scanned", "", False)}
+    assert f1[1]["st"] == "rendered with libft 0.9.0 (today %s)" % LIBFT
+    one = next(t for t in bw["tiles"] if t["id"] == "2026-11-26_001")
+    assert "notes.txt" in one["unknown"]
+    f2 = frames_of(bw["tiles"], "2026-11-26_002")
+    assert (f2[1]["state"], f2[1]["act"]) == ("rendered", "Render again")
+    newer = bw["tiles"][0]
+    assert (newer["state"], newer["frames"]) == ("read-only", [])
+    assert newer["note"] == ("read only: made by a newer version of this "
+                             "page (scan schema 2, this page knows 1): "
+                             "nothing is rendered or written here")
+    # browsing reads library.json, the scan.json files and the thumbs
+    # (shown), never a raw or a JPEG
+    for how, path, _, _ in bw["reads"]:
+        assert path.endswith(("/library.json", "/scan.json")) or \
+            (how == "url" and "/out/thumbs/" in path), (how, path)
+    assert sorted(r[1] for r in bw["reads"] if r[0] == "url") == [
+        "lib/scans/2026-11-26_001/out/thumbs/01.jpg",
+        "lib/scans/2026-11-26_001/out/thumbs/04.jpg",
+        "lib/scans/2026-11-26_002/out/thumbs/01.jpg"]
+    # a phone and a desk: no side scroll, tap targets
+    for w in ("phone", "wide"):
+        m = out["look"][w]
+        assert m["sw"] <= m["iw"] and m["btn"] >= 44, (w, m)
+    assert (dl / "library-390.png").stat().st_size > 0
+
+    # Render frame 2: the buttons held while it runs (one at a time)
+    r2 = out["r2"]
+    assert r2["during"] == ["2026-11-26_001/2", True]
+    t2 = frames_of(r2["tiles"], "2026-11-26_001")[2]
+    assert (t2["state"], t2["act"]) == ("rendered", "Render again")
+    assert t2["say"] == "rendered out/02.jpg with libft " + LIBFT
+    jpg = base64.b64decode(r2["jpg"])
+    thumb = base64.b64decode(r2["thumb"])
+    assert t2["img"] == "%dx%d" % jpeg_size(thumb)
+    want = json.loads((dl.parent / "lib" / "scans" / "2026-11-26_001" /
+                       "scan.json").read_text())
+    by_frame(want)[2]["out"] = {"file": "out/02.jpg",
+                                "thumb": "out/thumbs/02.jpg",
+                                "libft": LIBFT, "stock": "generic-neg",
+                                "look": "", "cmyd": [3, -2, 0, 1],
+                                "rotate": 90}
+    assert json.loads(r2["scan"]) == want
+    # the picture ftdev --render makes of the same files and recipe
+    pr = made / "viewer.print"
+    pr.write_text("emulsion = generic-neg\n\n[frame 2]\ncmyd = 3 -2 0 1\n"
+                  "rotate = 90\n")
+    dng2 = made / "d" / "dng" / "dng_frame02.dng"
+    ref, r = render_run(FTWEB / "ftdev", dng2, made / "strip.dng", pr, 2,
+                        made / "ref", "--job", made / "job.txt", "--thumb",
+                        512)
+    assert ref is not None, r.stderr
+    same_picture(jpg, ref)
+    same_picture(thumb, (made / "ref" / "render_frame02.thumb.jpg")
+                 .read_bytes())
+    same_picture(jpg, (made / "quick0" / "quick_frame02.jpg").read_bytes())
+    # what it read: the raw's SHA-256 in pieces over the whole file, its
+    # header, then its rows in bands of 64 from the first; the proxy
+    b = dng2.read_bytes()
+    w, h, rows = dng_pixels(b)
+    data, rb = len(b) - len(rows), w * 6
+    reads = raw_reads(r2["reads"], "scans/2026-11-26_001/raw/02.dng")
+    piece = 4 << 20
+    hashed = [(k, min(piece, len(b) - k)) for k in range(0, len(b), piece)]
+    bands = [(data + k, min(64 * rb, len(b) - data - k))
+             for k in range(0, h * rb, 64 * rb)]
+    assert reads == hashed + [(0, 262144)] + bands
+    assert raw_reads(r2["reads"], "scans/2026-11-26_001/raw/strip.dng") == \
+        [(0, (made / "strip.dng").stat().st_size)]
+    assert {r[1] for r in r2["reads"] if "/raw/" in r[1]} == {
+        "lib/scans/2026-11-26_001/raw/02.dng",
+        "lib/scans/2026-11-26_001/raw/strip.dng"}
+
+    # a raw changed at its size: its SHA-256 refuses it, nothing written
+    rf = out["refused"]
+    t = frames_of(rf["tiles"], "2026-11-26_002")[1]
+    assert t["state"] == "rendered", t
+    assert t["say"] == (
+        "not rendered: raw/01.dng changed since the scan: its SHA-256 (the "
+        "file's fingerprint) is not the one scan.json recorded; out/ and "
+        "scan.json left as they were"), t["say"]
+    assert rf["jpg"] is True and rf["scan"] is True
+    assert not [k for k in rf["calls"] if "2026-11-26_002" in k]
+    assert sorted(p for p in rf["files"] if "2026-11-26_002" in p) == [
+        "scans/2026-11-26_002/" + p for p in (
+            "out/01.jpg", "out/thumbs/01.jpg", "raw/01.dng", "raw/strip.dng",
+            "scan.json")]
+    assert raw_reads(rf["reads"], "scans/2026-11-26_002/raw/01.dng") == \
+        hashed
+
+    # out/01.jpg deleted: not rendered; Render: back, the scan-time JPEG
+    bk = out["back"]
+    g = frames_of(bk["gone"], "2026-11-26_001")[1]
+    assert (g["state"], g["act"], g["img"]) == ("not rendered", "Render", "")
+    t = frames_of(bk["tiles"], "2026-11-26_001")[1]
+    assert (t["state"], t["act"]) == ("rendered", "Render again") and t["img"]
+    assert by_frame(json.loads(bk["scan"]))[1]["out"] == {
+        "file": "out/01.jpg", "thumb": "out/thumbs/01.jpg", "libft": LIBFT,
+        "stock": "generic-neg", "look": "", "cmyd": [0, 0, 0, 0],
+        "rotate": 0}
+    same_picture(base64.b64decode(bk["jpg"]),
+                 (made / "quick0" / "quick_frame01.jpg").read_bytes())
+
+    # the newer scan: unchanged; the run wrote frame 1 and 2's files and
+    # 001's scan.json, nothing else
+    assert out["newer"] == out["newerBefore"]
+    assert sorted(out["calls"]) == ["scans/2026-11-26_001/" + p for p in (
+        "out/01.jpg", "out/02.jpg", "out/thumbs/01.jpg", "out/thumbs/02.jpg",
+        "scan.json")]
 
 
 def check_live_jpeg(jpg):

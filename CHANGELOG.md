@@ -26,6 +26,21 @@
   ones. Undo lives in the tab only. Recent scans come from the library.
   Sancho still gets the scan's id as its strip (tasks, the barcode's
   `strip.scan`) until it stores nothing.
+- The library's viewer (`#lib`, `quixote/www/viewer.js`, the rail's
+  "Library"): every scan newest first, each frame's thumb and state
+  (rendered, not rendered, out of date, raw missing, raw changed, not
+  scanned), unknown files listed, a newer `scan.json` read only. It reads
+  `scan.json` and the thumbs only, never a raw, to browse. Render (one
+  frame at a time, a click) checks the raw's SHA-256 against `scan.json`
+  first (another one: refused, `out/` untouched), then renders the raw in
+  bands of 64 rows into `out/NN.jpg` and its thumb and records the recipe
+  in `scan.json`; "Update look" renders a frame made by an older libft
+  with today's.
+- Engine: `ftw_render_begin/_rows/_end/_abort` (a frame's JPEG and thumb
+  again from its DNG, the quick JPEG's row print, on the recipe set with
+  the print setters, `ftw_job_load` and `ftw_proxy_load`),
+  `ftw_sha256_begin/_update/_end`; libft's `ft_parse_dng_header` (a DNG's
+  layout without its pixels); ftdev `--render` and `--sha256`.
 
 ### Smaller codebase (94k -> 71k lines)
 
