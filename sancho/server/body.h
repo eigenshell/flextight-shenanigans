@@ -44,6 +44,16 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
 int32_t body_parse_focus(const char* text, size_t length, sc_focus* answer,
                          char reason[BODY_REASON_MAX]);
 
+/* an update channel's name at its longest, NUL included ("release") */
+#define BODY_CHANNEL_MAX 16
+
+/* The update channel the page picks (POST /api/update/channel):
+ * {"channel":"..."}. Whether the name is one is sc_update's to say.
+ * 0, or -1 (reason says why). */
+int32_t body_parse_channel(const char* text, size_t length,
+                           char channel[BODY_CHANNEL_MAX],
+                           char reason[BODY_REASON_MAX]);
+
 /* The queue's snapshot:
  * {"rev":R,"boot":B,"is_park_failed":b,"tasks":[{"id","strip","kind",
  * "name","frames":[..],"state","reason","crops"}]} with frames as the

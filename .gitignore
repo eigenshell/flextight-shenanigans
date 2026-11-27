@@ -108,6 +108,8 @@ sancho/test/window.log
 sancho/portal/sc_portal_page.c
 # the station's microcode page as C bytes (the same script)
 sancho/portal/sc_microcode_page.c
+# Sancho's version and build from git (tools/release/release.py stamp)
+sancho/server/sc_version.h
 ftio/test/test_sgio
 
 # ftwebd strips dir and stray logs at the repo root

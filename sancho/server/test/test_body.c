@@ -168,6 +168,24 @@ static void test_focus(void) {
   CHECK(body_parse_focus("{}", 2, &answer, g_reason) == -1);
 }
 
+/* POST /api/update/channel's body: the name only (update.c checks it
+ * is one) */
+static void test_channel(void) {
+  char channel[BODY_CHANNEL_MAX];
+  const char* text = " { \"channel\" : \"main\" } ";
+  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == 0);
+  CHECK(strcmp(channel, "main") == 0);
+  CHECK(body_parse_channel("{}", 2, channel, g_reason) == -1);
+  CHECK(strcmp(g_reason, "needs channel") == 0);
+  text = "{\"channel\":\"main\",\"x\":\"1\"}";
+  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == -1);
+  CHECK(strcmp(g_reason, "unknown key \"x\"") == 0);
+  text = "{\"channel\":\"0123456789abcdef\"}";
+  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == -1);
+  CHECK(strcmp(g_reason, "channel: too long") == 0);
+  CHECK(body_parse_channel("{\"channel\":1}", 13, channel, g_reason) == -1);
+}
+
 static void test_writers(void) {
   static sc_task_status tasks[2];
   memset(tasks, 0, sizeof tasks);
@@ -271,6 +289,7 @@ int main(void) {
   test_one_window_kind();
   test_refusals();
   test_focus();
+  test_channel();
   test_writers();
   test_ledger();
   return TEST_DONE();
