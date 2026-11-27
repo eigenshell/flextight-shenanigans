@@ -110,6 +110,8 @@ function rgbaOf(fn, f, edge) {
 }
 
 const ops = {
+  // libft's version (scan.json's versions.libft)
+  version: () => (ok(X.ftw_version(w)), text()),
   emulsions: () => (ok(X.ftw_emulsions(w)), JSON.parse(text())),
   papers: () => (ok(X.ftw_papers(w)), JSON.parse(text())),
   // ppis -> [{ppi, mp, px, dmax}]
@@ -205,6 +207,14 @@ const ops = {
     withPut([cal], (...a) => (ok(X.ftw_dark_offsets(w, ...a, perLine)), out())),
   // a job the page wrote (strip.job): its windows onto the stream's frames
   streamWindows: t => withPut([t], (...a) => ok(X.ftw_stream_windows(w, ...a))),
+  // the strip's proxy (the balance's one source: made at streamEnd, or
+  // now from a stopped preview's rows) as its DNG, with the
+  // ImageDescription and DateTime ("" none) -> the file's bytes
+  // (raw/strip.dng); proxyLoad: those bytes back as the strip's proxy
+  // (recover, re-apply)
+  stripProxy: (description, date) =>
+    withPut([description, date], (...a) => (ok(X.ftw_strip_proxy(w, ...a)), out())),
+  proxyLoad: dng => withPut([dng], (...a) => (ok(X.ftw_proxy_load(w, ...a)), null)),
   // the plan's windows as the queue's tasks (kind share; the focus from
   // the holder + bucket's offset, a peek where the window's frames peek
   // and its bucket is not among checked: the holder's buckets checked
@@ -251,14 +261,16 @@ const ops = {
   checkDecide: (cell, ppi, bin) => (ok(X.ftw_check_decide(w, cell, ppi, bin)), JSON.parse(text())),
   // the quick scan's JPEG while its window scans (decision 17), one
   // handle per frame, several open at once. begin: frame, the window's
-  // .cal (bytes), .txt, .faul and defects (or null) -> {handle, jpg: its
-  // first bytes}. lines: whole raw lines (bytes), every line from the
-  // window's first, the same to every open handle -> {left: the frame's
-  // rows still to come (0: end it), jpg: the bytes they made}. end ->
-  // {jpg: the last bytes, text: the .jpg.txt}; abort lets a handle go.
-  jpegBegin: (frame, cal, meta, faul, defects) =>
+  // .cal (bytes), .txt, .faul and defects (or null), the thumb's long
+  // edge in px (0 or absent: no thumb) -> {handle, jpg: its first
+  // bytes}. lines: whole raw lines (bytes), every line from the window's
+  // first, the same to every open handle -> {left: the frame's rows
+  // still to come (0: end it), jpg: the bytes they made}. end -> {jpg:
+  // the last bytes, thumb: the thumb's whole file (null: none), text:
+  // the .jpg.txt}; abort lets a handle go.
+  jpegBegin: (frame, cal, meta, faul, defects, thumb) =>
     withPut([cal, faul || null, meta, defects || null], (...a) =>
-      ({ handle: ok(X.ftw_jpeg_begin(w, frame, ...a)), jpg: out() })),
+      ({ handle: ok(X.ftw_jpeg_begin(w, frame, ...a, thumb || 0)), jpg: out() })),
   jpegLines: (handle, raw) => withPut([raw], (...a) =>
     ({ left: ok(X.ftw_jpeg_lines(w, handle, ...a)), jpg: out() })),
   // the window's raw lines to the open DNG handles (dh) and JPEG
@@ -280,7 +292,8 @@ const ops = {
   // frame, the window's .cal (bytes), .txt, .faul (or null), the
   // ImageDescription and DateTime -> {handle, head: the header's bytes,
   // box: [first row, first column, rows, columns]}; dngEnd checks the
-  // last row came; dngAbort lets a handle go
+  // last row came -> {sha256, bytes}: the whole file's digest and size
+  // (every byte the handle gave); dngAbort lets a handle go
   dngBegin: (frame, cal, meta, faul, description, date) =>
     withPut([cal, faul || null, meta, description, date], (...a) => {
       const handle = ok(X.ftw_dng_begin(w, frame, ...a));
@@ -288,9 +301,12 @@ const ops = {
         box = cstr(X.ftw_text(w)).match(/^box=(\d+) (\d+) (\d+) (\d+)/).slice(1).map(Number);
       return { handle, head, box };
     }),
-  dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), null),
+  dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), JSON.parse(text())),
   dngAbort: handle => (ok(X.ftw_dng_abort(w, handle)), null),
-  jpegEnd: handle => (ok(X.ftw_jpeg_end(w, handle)), { jpg: out(), text: cstr(X.ftw_text(w)) }),
+  jpegEnd: handle => {
+    const k = ok(X.ftw_jpeg_end(w, handle)), o = out();
+    return { jpg: o.slice(0, k), thumb: o.length > k ? o.slice(k) : null, text: cstr(X.ftw_text(w)) };
+  },
   jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
   // the picked MICROCOD.3XX (bytes) checked as Sancho checks it ->
   // {result: ok|size|unknown, size, sha256, entry: {sha256, version,

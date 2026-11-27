@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### The page keeps a library folder
+
+- Card C is now "Library": the page writes into one folder it remembers
+  (Chromium's File System Access), made a library by an explicit "Create
+  library here" (`library.json` + `scans/`). A newer or broken
+  `library.json` is said and left as it is; SCAN waits for an open
+  library the page may write. The old output folder is picked anew.
+- `quixote/www/library.js` reads scans as found (`scans/<id>/scan.json`
+  v1, raw/out files, unknown files listed), names new scans
+  `YYYY-MM-DD_NNN` and writes `scan.json` whole, never over a broken or
+  newer one.
+- Scans write into the library: SCAN makes `scans/<id>/` and its
+  `scan.json`; the review holds the scan in memory and writes it whole
+  after each change (decisions, settings, clicks, turns, names, the job,
+  the detected frames, focus, holder) instead of Sancho's strip files.
+  Each frame lands as `raw/NN.dng` (its size and SHA-256 in `scan.json`)
+  and, with the JPEG box, `out/NN.jpg` plus a 512 px thumb in
+  `out/thumbs/`, no `.jpg.txt` (the print's text is the JPEG's comment).
+  The preview's end writes the strip's proxy `raw/strip.dng`, the one
+  source of its balance; a recovered scan keeps it. A rescan writes
+  `NN_2.*` and removes the older files once `scan.json` names the new
+  ones. Undo lives in the tab only. Recent scans come from the library.
+  Sancho still gets the scan's id as its strip (tasks, the barcode's
+  `strip.scan`) until it stores nothing.
+
 ### Smaller codebase (94k -> 71k lines)
 
 - No Windows build any more: ftio's Windows SCSI/host files, the

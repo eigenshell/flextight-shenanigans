@@ -37,7 +37,7 @@ include $(LIBFT)/sources.mk
 WEB_UNITS = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNITS)))
 EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
-	ftw_emulsions ftw_resolutions ftw_holders ftw_lens ftw_dmax_load ftw_dmax_measure ftw_job_load ftw_plan_load ftw_job_json \
+	ftw_version ftw_emulsions ftw_resolutions ftw_holders ftw_lens ftw_dmax_load ftw_dmax_measure ftw_job_load ftw_plan_load ftw_job_json \
 	ftw_plan ftw_job_text ftw_frame_box \
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \
 	ftw_frames_redetect \
@@ -47,6 +47,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_jpeg_begin ftw_jpeg_lines ftw_jpeg_end ftw_jpeg_abort \
 	ftw_dng_begin ftw_dng_lines ftw_dng_end ftw_dng_abort \
 	ftw_preview_print ftw_preview_px ftw_live_begin ftw_live_rows ftw_strip_print \
+	ftw_strip_proxy ftw_proxy_load \
 	ftw_stream_begin ftw_stream_feed \
 	ftw_stream_end ftw_stream_windows ftw_decode_table ftw_dark_offsets \
 	ftw_tasks ftw_share_keys ftw_sweep_reset ftw_sweep_add ftw_sweep_point \

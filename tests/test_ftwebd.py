@@ -1781,7 +1781,8 @@ def head_of(s, path, inm=None):
         return e.code, dict(e.headers), e.read()
 
 
-@pytest.mark.parametrize("path", ["/", "/ftweb.js", "/review.js", "/output.js"])
+@pytest.mark.parametrize("path", ["/", "/ftweb.js", "/review.js", "/output.js",
+                                  "/library.js"])
 def test_page_files_revalidate(srv, path):
     code, h, body = head_of(srv, path)
     assert code == 200 and h["Cache-Control"] == "no-cache"

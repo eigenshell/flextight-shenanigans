@@ -6,7 +6,7 @@
  * (tests/test_ftweb.py), native and as a WASI program.
  *
  *   ftdev --stream <base> [--chunk N] [--slide] [--sqrt1]
- *         [--print strip.print --strip-print N out.rgba]
+ *         [--print strip.print --strip-print N out.rgba] [--proxy out.dng]
  *
  * The streamed preview: <base>.raw.cal, .raw.txt (.raw.faul if there),
  * then <base>.raw fed N lines a call (0: 1..400 lines, from a fixed
@@ -19,15 +19,23 @@
  * --strip-print: at the end,
  * the whole strip printed with strip.print (ftw_strip_print, the page's
  * Invert) at most N px along -> out.rgba; "strip <w> <h>".
- *   ftdev --quick <base> --print strip.print [--chunk N] -o outdir
- *         window.raw...
+ * --proxy: at the end, the strip's proxy as its DNG (ftw_strip_proxy;
+ * <base>.raw.desc if there: the ImageDescription, then the DateTime, a
+ * line each) -> out.dng; "proxy <width> <height> <ppi> <bytes>".
+ *
+ *   ftdev --quick <base> --print strip.print [--chunk N] [--thumb N]
+ *         [--proxy strip.dng] -o outdir window.raw...
  *
  * The quick scan's JPEGs written while the windows scan: the preview
  * <base> streamed whole (as --stream), then for each window every
  * share_frame of its .txt begun (ftw_jpeg_begin) and its lines fed N a
  * call (0: 1..400, from a fixed seed) to every open frame, each ended
  * when it has its rows: outdir/quick_frameNN.jpg and .jpg.txt; one line
- * per frame, "quick NN: <pieces> <bytes>".
+ * per frame, "quick NN: <pieces> <bytes>". --thumb: each frame's thumb
+ * too, at most N px on its long side (ftw_jpeg_begin's
+ * thumb_long_edge), outdir/quick_frameNN.thumb.jpg; "thumb NN: <bytes>".
+ * --proxy: the strip's balance from that proxy DNG (ftw_proxy_load,
+ * after the preview: in place of the one its end made).
  *
  *   ftdev --dng [--chunk N] [--frame N] [--print strip.print]
  *         -o outdir window.raw...
@@ -38,7 +46,8 @@
  * share_frame of its .txt, or only frame N (0: the whole window), its
  * lines fed N a call (0: 1..400 from a fixed seed): outdir/dng_frameNN.dng;
  * one line per frame, "dng NN: <pieces> <bytes> box=<r0> <c0> <rows>
- * <cols>". --print: the turns (the Orientation).
+ * <cols> <ftw_dng_end's out: {"sha256","bytes"}>". --print: the turns
+ * (the Orientation).
  *
  *   ftdev --resolutions [--lens focus.txt] [--dmax dmax.txt] ppi...
  *
@@ -163,6 +172,8 @@ typedef struct {
   /* --strip-print: px along, and the RGBA file; NULL: none */
   int strip_px;
   const char* strip_out;
+  /* --proxy: the strip's proxy DNG to write; NULL: none */
+  const char* proxy_out;
 } stream_options;
 
 /* raw as it reaches the engine on the page: the dark offsets from the
@@ -210,6 +221,57 @@ static int round_trip_sqrt1(ftw* w, unsigned char* raw, size_t n,
     raw[2 * i + 1] = (unsigned char)(v >> 8);
   }
   free(codes);
+  return 0;
+}
+
+/* a .desc file (the ImageDescription line, then the DateTime line) ->
+ * the description, NUL-terminated (free it), and *date into it ("" when
+ * there is no second line); NULL without the file (*date ""), or out of
+ * memory */
+static char* load_desc(const char* path, const char** date) {
+  size_t n = 0;
+  char* desc = load(path, &n);
+  char *grown, *nl;
+  *date = "";
+  if(!desc) return NULL;
+  /* load's buffer has no NUL */
+  grown = realloc(desc, n + 1);
+  if(!grown) {
+    free(desc);
+    return NULL;
+  }
+  desc = grown;
+  desc[n] = 0;
+  nl = memchr(desc, '\n', n);
+  if(nl) {
+    *nl = 0;
+    *date = nl + 1;
+    nl[1 + strcspn(nl + 1, "\n")] = 0;
+  }
+  return desc;
+}
+
+/* the strip's proxy (ftw_strip_proxy) -> path, its DNG; says "proxy
+ * <width> <height> <ppi> <bytes>". 0, or 1 (said). */
+static int write_proxy(ftw* w, const char* base, const char* path) {
+  char desc_path[1024];
+  const char* date;
+  char* desc;
+  unsigned width = 0, height = 0, ppi = 0;
+  int rc;
+  snprintf(desc_path, sizeof desc_path, "%s.raw.desc", base);
+  desc = load_desc(desc_path, &date);
+  rc = ftw_strip_proxy(w, desc ? desc : "", desc ? strlen(desc) : 0, date,
+                       strlen(date));
+  free(desc);
+  if(rc) {
+    fprintf(stderr, "ftdev: %s\n", ftw_error(w));
+    return 1;
+  }
+  if(save(path, ftw_out(w), ftw_out_len(w))) return 1;
+  sscanf(ftw_text(w), "proxy=%u %u\nppi=%u", &width, &height, &ppi);
+  printf("proxy %u %u %u %lu\n", width, height, ppi,
+         (unsigned long)ftw_out_len(w));
   return 0;
 }
 
@@ -292,6 +354,7 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
   }
   printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
   if(o->strip_out && write_strip_print(w, o->strip_px, o->strip_out)) goto out;
+  if(o->proxy_out && write_proxy(w, base, o->proxy_out)) goto out;
   rc = 0;
 out:
   free(raw);
@@ -323,23 +386,35 @@ static int quick_take(ftw* w, quick_frame* q) {
   return 0;
 }
 
-/* the frame's last bytes and its .txt; the file closed */
+/* the frame's last bytes, its .txt and its thumb (when out has one
+ * after the JPEG's bytes); the file closed */
 static int quick_end(ftw* w, quick_frame* q, const char* outdir) {
   char path[1024];
-  int bad = ftw_jpeg_end(w, q->handle) < 0;
+  int jpeg_bytes = ftw_jpeg_end(w, q->handle);
+  size_t n = jpeg_bytes < 0 ? 0 : (size_t)jpeg_bytes;
+  int bad = jpeg_bytes < 0;
   if(bad) fprintf(stderr, "ftdev: frame %d: %s\n", q->frame, ftw_error(w));
-  bad = bad || quick_take(w, q);
+  if(!bad && n && fwrite(ftw_out(w), 1, n, q->file) != n) bad = 1;
+  q->pieces += n > 0;
+  q->bytes += (long)n;
   if(fclose(q->file)) bad = 1;
   q->file = NULL;
   if(bad) return 1;
   snprintf(path, sizeof path, "%s/quick_frame%02d.jpg.txt", outdir, q->frame);
   if(save(path, ftw_text(w), strlen(ftw_text(w)))) return 1;
   printf("quick %02d: %ld %ld\n", q->frame, q->pieces, q->bytes);
+  if(ftw_out_len(w) > n) {
+    snprintf(path, sizeof path, "%s/quick_frame%02d.thumb.jpg", outdir,
+             q->frame);
+    if(save(path, ftw_out(w) + n, ftw_out_len(w) - n)) return 1;
+    printf("thumb %02d: %lu\n", q->frame, (unsigned long)(ftw_out_len(w) - n));
+  }
   return 0;
 }
 
-/* one window's frames, its lines fed chunk at a time */
-static int quick_window(ftw* w, const char* win, int chunk,
+/* one window's frames (thumbs at most thumb px long, 0: none), its
+ * lines fed chunk at a time */
+static int quick_window(ftw* w, const char* win, int chunk, int thumb,
                         const char* outdir) {
   char path[1024];
   quick_frame q[64];
@@ -373,8 +448,8 @@ static int quick_window(ftw* w, const char* win, int chunk,
   for(t = text; (t = strstr(t, "\nshare_frame=")) != NULL && n < 64; t++) {
     q[n].frame = atoi(t + 13);
     q[n].pieces = q[n].bytes = 0;
-    q[n].handle =
-      ftw_jpeg_begin(w, q[n].frame, cal, nc, faul, nfa, meta, nm, NULL, 0);
+    q[n].handle = ftw_jpeg_begin(w, q[n].frame, cal, nc, faul, nfa, meta, nm,
+                                 NULL, 0, thumb);
     if(q[n].handle < 0) {
       said(w);
       goto out;
@@ -426,12 +501,23 @@ out:
   return rc;
 }
 
-/* --quick: the preview streamed (silently), then each window */
-static int quick_scan(ftw* w, const char* base, int chunk, const char* outdir,
-                      int nw, const char** wins) {
+/* what --quick does besides the preview and the windows */
+typedef struct {
+  /* lines a call (0: 1..400 from a fixed seed) */
+  int chunk;
+  /* the thumbs' long side, px; 0: no thumbs */
+  int thumb;
+  /* the strip's proxy DNG to load after the preview; NULL: none */
+  const char* proxy;
+} quick_options;
+
+/* --quick: the preview streamed (silently), the proxy loaded (if
+ * given), then each window */
+static int quick_scan(ftw* w, const char* base, const quick_options* o,
+                      const char* outdir, int nw, const char** wins) {
   char path[1024];
-  size_t nr, nc, nm, nf = 0, row = (size_t)ftw_preview_px() * 6;
-  unsigned char* raw;
+  size_t nr, nc, nm, nf = 0, np = 0, row = (size_t)ftw_preview_px() * 6;
+  unsigned char *raw, *proxy = NULL;
   void *cal, *meta, *faul;
   int i, rc = 1;
   snprintf(path, sizeof path, "%s.raw", base);
@@ -449,11 +535,16 @@ static int quick_scan(ftw* w, const char* base, int chunk, const char* outdir,
               0 ||
             ftw_stream_end(w) < 0) {
     said(w);
+  } else if(o->proxy && !(proxy = load(o->proxy, &np))) {
+    fprintf(stderr, "ftdev: %s: cannot read\n", o->proxy);
+  } else if(proxy && ftw_proxy_load(w, proxy, np)) {
+    said(w);
   } else {
     rc = 0;
   }
   for(i = 0; rc == 0 && i < nw; i++)
-    rc = quick_window(w, wins[i], chunk, outdir);
+    rc = quick_window(w, wins[i], o->chunk, o->thumb, outdir);
+  free(proxy);
   free(raw);
   free(cal);
   free(meta);
@@ -478,14 +569,15 @@ static int dng_take(ftw* w, dng_frame* q) {
   return 0;
 }
 
-/* the frame's end checked, its file closed */
+/* the frame's end checked, its file closed; its digest said */
 static int dng_end(ftw* w, dng_frame* q) {
   int bad = ftw_dng_end(w, q->handle) < 0;
   if(bad) fprintf(stderr, "ftdev: frame %d: %s\n", q->frame, ftw_error(w));
   if(fclose(q->file)) bad = 1;
   q->file = NULL;
   if(bad) return 1;
-  printf("dng %02d: %ld %ld %s\n", q->frame, q->pieces, q->bytes, q->box);
+  printf("dng %02d: %ld %ld %s %.*s\n", q->frame, q->pieces, q->bytes, q->box,
+         (int)ftw_out_len(w), (const char*)ftw_out(w));
   return 0;
 }
 
@@ -493,9 +585,10 @@ static int dng_end(ftw* w, dng_frame* q) {
  * at a time */
 static int dng_window(ftw* w, const char* win, int chunk, int only,
                       const char* outdir) {
-  char path[1024], *desc = NULL, *date = "";
+  char path[1024], *desc = NULL;
+  const char* date = "";
   dng_frame q[64];
-  size_t nr, nc, nm, nfa = 0, nd = 0, at = 0, row;
+  size_t nr, nc, nm, nfa = 0, at = 0, row;
   unsigned char* raw = load(win, &nr);
   void *cal, *meta, *faul;
   char* text = NULL;
@@ -509,25 +602,10 @@ static int dng_window(ftw* w, const char* win, int chunk, int only,
   snprintf(path, sizeof path, "%s.faul", win);
   faul = load(path, &nfa);
   snprintf(path, sizeof path, "%s.desc", win);
-  desc = load(path, &nd);
+  desc = load_desc(path, &date);
   if(!raw || !cal || !meta) {
     fprintf(stderr, "ftdev: %s: cannot read\n", win);
     goto out;
-  }
-  /* .desc: the description line, then the date line (NUL-terminated
-   * here: load's buffer is not) */
-  if(desc) {
-    char* nl;
-    char* grown = realloc(desc, nd + 1);
-    if(!grown) goto out;
-    desc = grown;
-    desc[nd] = 0;
-    nl = memchr(desc, '\n', nd);
-    if(nl) {
-      *nl = 0;
-      date = nl + 1;
-      date[strcspn(date, "\n")] = 0;
-    }
   }
   text = malloc(nm + 2);
   if(!text) goto out;
@@ -793,9 +871,10 @@ static int check(ftw* w, int argc, char** argv) {
 static void usage(void) {
   fprintf(stderr,
           "usage: ftdev --stream <base> [--chunk N] [--slide] [--sqrt1]"
-          " [--print strip.print --strip-print N out.rgba]\n"
+          " [--print strip.print --strip-print N out.rgba]"
+          " [--proxy out.dng]\n"
           "       ftdev --quick <base> --print strip.print [--chunk N]"
-          " -o outdir window.raw...\n"
+          " [--thumb N] [--proxy strip.dng] -o outdir window.raw...\n"
           "       ftdev --dng [--chunk N] [--frame N] [--print strip.print]"
           " -o outdir window.raw...\n"
           "       ftdev --resolutions [--lens focus.txt]"
@@ -923,8 +1002,8 @@ static int edit(ftw* w, int argc, char** argv) {
 int main(int argc, char** argv) {
   const char *print = NULL, *outdir = NULL;
   const char *strm = NULL, *quick = NULL;
-  const char* strip_out = NULL;
-  int chunk = 0, slide = 0;
+  const char *strip_out = NULL, *proxy = NULL;
+  int chunk = 0, slide = 0, thumb = 0;
   int dng = 0, dng_frame_only = -1;
   int is_sqrt1 = 0, strip_px = 0;
   const char* wins[64];
@@ -1054,6 +1133,10 @@ int main(int argc, char** argv) {
       dng = 1;
     else if(strcmp(argv[i], "--frame") == 0 && i + 1 < argc)
       dng_frame_only = atoi(argv[++i]);
+    else if(strcmp(argv[i], "--proxy") == 0 && i + 1 < argc)
+      proxy = argv[++i];
+    else if(strcmp(argv[i], "--thumb") == 0 && i + 1 < argc)
+      thumb = atoi(argv[++i]);
     else if(argv[i][0] != '-' && nw < 64)
       wins[nw++] = argv[i];
     else {
@@ -1069,6 +1152,7 @@ int main(int argc, char** argv) {
     o.print = print;
     o.strip_px = strip_px;
     o.strip_out = strip_out;
+    o.proxy_out = proxy;
     rc = stream(w, strm, &o);
     goto out;
   }
@@ -1089,7 +1173,13 @@ int main(int argc, char** argv) {
     return 2;
   }
   if(load_into(w, print, ftw_print_load)) goto out;
-  rc = quick_scan(w, quick, chunk < 0 ? 0 : chunk, outdir, nw, wins);
+  {
+    quick_options o;
+    o.chunk = chunk < 0 ? 0 : chunk;
+    o.thumb = thumb;
+    o.proxy = proxy;
+    rc = quick_scan(w, quick, &o, outdir, nw, wins);
+  }
 out:
   ftw_free(w);
   return rc;
