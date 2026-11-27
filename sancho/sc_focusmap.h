@@ -7,8 +7,8 @@
  * 2026-11-16-focus-trust-design.md). The page PUTs changed lines: they merge
  * here (all lines or none) and mark the map dirty. The caller's store function
  * writes it whole, only when flushed (a job's end, a clean stop), never
- * per sweep. As sc_ledger: no file paths here; where it lives
- * (focusmap.txt) is the caller's. The page does every decision; Sancho
+ * per sweep. No file paths here; where it lives (focusmap.txt) is the
+ * caller's. The page does every decision; Sancho
  * only keeps and serves the map. */
 
 #include <stdbool.h>

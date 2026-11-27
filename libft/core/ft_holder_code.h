@@ -100,4 +100,52 @@ const char* ft_find_flexcolor_holder_name(uint16_t code);
  * FT_HOLDER_CODE_DRUM_STEPS. */
 int32_t ft_extend_preview_for_holder_code(uint8_t* scan, uint8_t* end);
 
+/* the landing page's pick that lets the barcode say which holder it is */
+#define FT_HOLDER_AUTO "auto"
+/* a code as text (ft_format_holder_code), NUL included: "770C", "none",
+ * "unclear" */
+#define FT_HOLDER_CODE_TEXT_MAX 8
+/* a holder type (ft_holder's name) in a decision, NUL included */
+#define FT_HOLDER_TYPE_MAX 32
+/* a decision's note, NUL included */
+#define FT_HOLDER_NOTE_MAX 200
+
+/* The code as the preview's END record (Sancho) and scan.json say it:
+ * four upper-case hex digits for FT_HOLDER_CODE_FOUND ("770C"), "none"
+ * for FT_HOLDER_CODE_NO_CODE, "unclear" for FT_HOLDER_CODE_CONFLICT, ""
+ * for FT_HOLDER_CODE_NOT_READ (then nothing is sent). */
+void ft_format_holder_code(ft_holder_code_outcome outcome, uint16_t code,
+                           char text[FT_HOLDER_CODE_TEXT_MAX]);
+
+/* Reads text as ft_format_holder_code writes it into *outcome and *code
+ * (0 unless found). Returns false, both untouched, for any other text
+ * ("" included: a code not read is never sent). */
+bool ft_parse_holder_code(const char* text, ft_holder_code_outcome* outcome,
+                          uint16_t* code);
+
+/* What the preview's barcode decides (the page's, after the preview's
+ * END; Sancho only reads the code). */
+typedef struct ft_holder_decision {
+  /* the holder type: the pick, or for FT_HOLDER_AUTO the one the
+   * barcode named; "" when the pick was FT_HOLDER_AUTO and the barcode
+   * named no holder we have (planning then waits for a pick) */
+  char type[FT_HOLDER_TYPE_MAX];
+  /* the code as read (ft_format_holder_code); "" when not read */
+  char code[FT_HOLDER_CODE_TEXT_MAX];
+  /* what the page should say: the barcode disagrees with the pick, or
+   * FT_HOLDER_AUTO found no holder ("barcode 7706: FlexColor 36x24x5,
+   * not supported yet", "barcode 1234 unknown"); "" when nothing */
+  char note[FT_HOLDER_NOTE_MAX];
+} ft_holder_decision;
+
+/* Decides the holder from the pick and the preview's reading.
+ * choice    the landing page's pick: a holder type or FT_HOLDER_AUTO
+ *           (cut to FT_HOLDER_TYPE_MAX - 1 characters)
+ * outcome   the reading (FT_HOLDER_CODE_NOT_READ: the pick stands, no
+ *           code, no note)
+ * code      the code read (FT_HOLDER_CODE_FOUND only)
+ * decision  receives the holder type, the code's text and the note. */
+void ft_decide_holder(const char* choice, ft_holder_code_outcome outcome,
+                      uint16_t code, ft_holder_decision* decision);
+
 #endif

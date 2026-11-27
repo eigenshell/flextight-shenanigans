@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* ftwebd: Sancho's web server. Owns the scanner (libsancho in-process:
- * the task queue, its ledger and the session lock), serves the page,
- * the strip folders and their files, takes the page's tasks as JSON and
- * streams what happens (SSE) and each scan's data (the data ring:
- * sc_data.h; Sancho keeps no scan file). LAN only; one controlling page at a
- * time (the session token is a lock, not security). The server does no image or
- * planning work: the page does (ftweb.wasm); here files are only checked before
- * they are kept.
+ * the task queue, its 4-task ledger and the session lock), serves the
+ * page, takes the page's tasks as JSON and streams what happens (SSE)
+ * and each scan's data (the data ring: sc_data.h). Sancho stores no
+ * user data: the page keeps every scan in its library. LAN only; one
+ * controlling page at a time (the session token is a lock, not
+ * security). The server does no image or planning work: the page does
+ * (ftweb.wasm); here the scanner's own files (focus.txt, dmax.txt, the
+ * focus map) are only checked before they are kept.
  *
- *   ftwebd [--port 8080] [--strips strips] [--www www]
+ *   ftwebd [--port 8080] [--www www]
  *          [--microcode file] [--session-alive-ms 30000]
  *          [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]
  *          [--state-dir /var/lib/ftwebd]
@@ -23,7 +24,7 @@
  * shorten it). --socket-ping-ms: how often the data socket pings (dead
  * after twice that without a frame; tests shorten it). Run it from its
  * folder: focus.txt (the lens model, read once at start), dmax.txt (the
- * page's measured Dmax), ledger.txt and focusmap.txt are there. https on
+ * page's measured Dmax) and focusmap.txt are there. https on
  * --port (tls.h: the key and self-signed certificate made in --tls-dir;
  * plain http there is answered with a 301 to https); --no-tls: plain
  * http only, as before. ftwebd_fake is plain unless
@@ -41,7 +42,6 @@
 #define _GNU_SOURCE /* accept4 */
 #endif
 #include <arpa/inet.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -56,7 +56,6 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "body.h"
@@ -65,14 +64,9 @@
 #include "data_socket.h"
 #include "focusmap.h"
 #include "ft_dmax_text.h"
-#include "ft_emulsion.h"
 #include "ft_focus.h"
 #include "ft_focus_io.h"
 #include "ft_focus_text.h"
-#include "ft_holder.h"
-#include "ft_job.h"
-#include "ft_plan.h"
-#include "ft_print_file.h"
 #include "ft_version.h"
 #include "http.h"
 #include "io_host.h"
@@ -83,7 +77,6 @@
 #include "sc_ledger.h"
 #include "sc_queue.h"
 #include "scanner.h"
-#include "strip_holder.h"
 #include "task.h"
 #include "tls.h"
 #include "ws.h"
@@ -93,8 +86,6 @@
 
 /* the lamp every queue scan uses (ft's jobs) */
 #define QUEUE_LAMP 255
-/* a strip.focus at its longest (the page's text; Sancho keeps it) */
-#define STRIP_FOCUS_MAX 4096
 /* the event stream's buffer: one snapshot and many lines */
 #define EVENTS_BUFFER (256 * 1024)
 /* the stream's keep-alive comes this often per alive_ms (a dead peer is
@@ -103,7 +94,7 @@
 /* the queue's event pump looks at least this often */
 #define PUMP_WAIT_MS 1000
 
-static const char *g_strips = "strips", *g_www = "www";
+static const char* g_www = "www";
 /* --state-dir: the device state (the stored microcode). The fake keeps
  * it in its run folder: the tests run it in a fresh one each. */
 #ifdef FTWEBD_FAKE
@@ -112,7 +103,6 @@ static const char* g_state_dir = "state";
 static const char* g_state_dir = "/var/lib/ftwebd";
 #endif
 static ft_lens g_lens;
-static pthread_mutex_t g_put_mu = PTHREAD_MUTEX_INITIALIZER;
 static sc_ledger g_ledger;
 static sc_focusmap g_focusmap;
 static sc_queue g_queue;
@@ -155,320 +145,8 @@ static sock_t accept_private(sock_t ls) {
   return c;
 }
 
-static int is_dir(const char* p) {
-  struct stat st;
-  return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-static long file_size(const char* p) {
-  struct stat st;
-  return stat(p, &st) == 0 && S_ISREG(st.st_mode) ? (long)st.st_size : -1;
-}
-
 static int make_dir(const char* p) {
   return mkdir(p, 0777) && errno != EEXIST ? -1 : 0;
-}
-
-static void api_strips_list(http_conn* s) {
-  char *b = malloc(HTTP_BODY_MAX), p[700], nm[160];
-  size_t k = 0;
-  DIR* d = opendir(g_strips);
-  struct dirent* de;
-  if(!b) {
-    http_error(s, 500, "out of memory");
-    if(d) closedir(d);
-    return;
-  }
-  b[k++] = '[';
-  while(d && (de = readdir(d)) != NULL) {
-    if(!sc_is_name_ok(de->d_name)) continue;
-    snprintf(p, sizeof p, "%s/%s", g_strips, de->d_name);
-    if(!is_dir(p) || k + 400 > HTTP_BODY_MAX) continue;
-    body_write_string(de->d_name, nm, sizeof nm);
-    snprintf(p, sizeof p, "%s/%s/strip.job", g_strips, de->d_name);
-    k += (size_t)snprintf(b + k, HTTP_BODY_MAX - k, "%s{\"name\":%s,\"job\":%s",
-                          k > 1 ? "," : "", nm,
-                          file_size(p) >= 0 ? "true" : "false");
-    snprintf(p, sizeof p, "%s/%s/strip.png", g_strips, de->d_name);
-    k += (size_t)snprintf(b + k, HTTP_BODY_MAX - k, ",\"png\":%s",
-                          file_size(p) >= 0 ? "true" : "false");
-    snprintf(p, sizeof p, "%s/%s/strip.print", g_strips, de->d_name);
-    k += (size_t)snprintf(b + k, HTTP_BODY_MAX - k, ",\"print\":%s}",
-                          file_size(p) >= 0 ? "true" : "false");
-  }
-  if(d) closedir(d);
-  b[k++] = ']';
-  http_send(s, 200, "application/json", b, k);
-  free(b);
-}
-
-/* the landing page's choices (ppi, holder and emulsion, or none: -> 0
- * with *text "") as strip.scan's text; -1 with msg on a bad one. One
- * scan path (one-scan-path plan U6): no type, film or holder id */
-static int scan_choices(const char* body, char* text, size_t cap, char* msg,
-                        size_t mcap) {
-  char ppi[16], holder[32], em[40], when[32], *end;
-  int have = !http_param(body, "ppi", ppi, sizeof ppi) +
-             !http_param(body, "holder", holder, sizeof holder) +
-             !http_param(body, "emulsion", em, sizeof em);
-  uint32_t bins[6];
-  double v;
-  time_t now = time(NULL);
-  text[0] = 0;
-  if(have == 0) return 0;
-  if(have != 3)
-    return snprintf(msg, mcap, "ppi, holder and emulsion go together"), -1;
-  /* the strip's JPEG box (one-scan-path rule 3; plan decision U5):
-   * jpeg=1|0, written as "jpeg = yes|no"; absent: no line */
-  char jpeg[8];
-  bool has_jpeg = !http_param(body, "jpeg", jpeg, sizeof jpeg);
-  if(has_jpeg && strcmp(jpeg, "1") != 0 && strcmp(jpeg, "0") != 0)
-    return snprintf(msg, mcap, "jpeg: 1 or 0"), -1;
-  v = strtod(ppi, &end);
-  if(end == ppi || *end || !ft_find_bins_for_ppi(v, bins))
-    return snprintf(msg, mcap, "ppi: %s is out of the optics' range", ppi), -1;
-  /* "auto": the preview reads it off the holder's barcode */
-  if(strcmp(holder, STRIP_HOLDER_AUTO) != 0 && !ft_find_holder(holder))
-    return snprintf(msg, mcap, "holder: no holder '%s'", holder), -1;
-  if(!ft_find_emulsion(em))
-    return snprintf(msg, mcap, "emulsion: no emulsion '%s'", em), -1;
-  struct tm local;
-  task_local_time(now, &local);
-  strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%S", &local);
-  size_t used = (size_t)snprintf(text, cap,
-                                 "ppi = %s\nholder = %s\nemulsion = %s\n"
-                                 "created = %s\n",
-                                 ppi, holder, em, when);
-  if(has_jpeg && used < cap)
-    snprintf(text + used, cap - used, "jpeg = %s\n",
-             strcmp(jpeg, "1") == 0 ? "yes" : "no");
-  return 0;
-}
-
-static void api_strips_create(http_conn* s, const http_req* r) {
-  char name[80], p[400], nm[160], scan[400], msg[120];
-  const char* body = r->body ? r->body : "";
-  FILE* f;
-  if(http_param(body, "name", name, sizeof name) || !sc_is_name_ok(name)) {
-    http_error(s, 422,
-               "a strip name is 1..63 of A-Z a-z 0-9 . _ - "
-               "(not starting with .)");
-    return;
-  }
-  if(scan_choices(body, scan, sizeof scan, msg, sizeof msg)) {
-    http_error(s, 422, msg);
-    return;
-  }
-  snprintf(p, sizeof p, "%s/%s", g_strips, name);
-  if(make_dir(p)) {
-    http_error(s, 500, "cannot create the folder");
-    return;
-  }
-  if(scan[0]) {
-    snprintf(p, sizeof p, "%s/%s/strip.scan", g_strips, name);
-    f = fopen(p, "wb");
-    if(!f || fputs(scan, f) < 0 || fclose(f)) {
-      http_error(s, 500, "cannot write strip.scan");
-      return;
-    }
-  }
-  body_write_string(name, nm, sizeof nm);
-  http_json(s, 200, "{\"name\":%s}", nm);
-}
-
-/* strip.review: "<frame> pending|confirmed|skipped[ ppi=<n>][ peek=0|1]"
- * lines (the frame's own resolution and focus peek, one-scan-path spec
- * rule 4: each at most once, in any order, one space before each; ppi
- * one the optics can scan, ft_find_bins_for_ppi); 0 or -1 with msg
- * naming the line */
-static int review_ok(const char* b, size_t n, char* msg, size_t cap) {
-  size_t at = 0;
-  int ln = 0;
-  while(at < n) {
-    char line[64], word[16];
-    size_t len = 0;
-    int frame, k = -1, has_ppi = 0, has_peek = 0, good = 1;
-    const char* rest;
-    uint32_t bins[6];
-    ln++;
-    while(at < n && b[at] != '\n' && len + 1 < sizeof line)
-      line[len++] = b[at++];
-    line[len] = 0;
-    if(at < n && b[at] != '\n')
-      return snprintf(msg, cap, "line %d: too long", ln), -1;
-    at++;
-    if(!len) continue;
-    if(sscanf(line, "%d %15s%n", &frame, word, &k) != 2 ||
-       frame < 0 ||
-       frame > 9999 ||
-       (strcmp(word, "pending") &&
-        strcmp(word, "confirmed") &&
-        strcmp(word, "skipped")))
-      good = 0;
-    /* the optional words: " ppi=<digits>", " peek=0|1" */
-    for(rest = good ? line + k : ""; good && *rest;) {
-      if(strncmp(rest, " ppi=", 5) == 0 &&
-         !has_ppi &&
-         rest[5] >= '0' &&
-         rest[5] <= '9') {
-        char* end;
-        long v = strtol(rest + 5, &end, 10);
-        if((*end && *end != ' ') || !ft_find_bins_for_ppi((double)v, bins))
-          good = 0;
-        has_ppi = 1;
-        rest = end;
-      } else if(strncmp(rest, " peek=", 6) == 0 &&
-                !has_peek &&
-                (rest[6] == '0' || rest[6] == '1') &&
-                (rest[7] == 0 || rest[7] == ' ')) {
-        has_peek = 1;
-        rest += 7;
-      } else {
-        good = 0;
-      }
-    }
-    if(!good)
-      return snprintf(msg, cap,
-                      "line %d: '%.40s' is not <frame> "
-                      "pending|confirmed|skipped[ ppi=N][ peek=0|1]",
-                      ln, line),
-             -1;
-  }
-  return 0;
-}
-
-/* strip.focus: the page's text, kept as it is: printable ASCII lines,
- * at most STRIP_FOCUS_MAX bytes; 0 or -1 with msg */
-static int focus_text_ok(const char* b, size_t n, char* msg, size_t cap) {
-  size_t i;
-  if(n > STRIP_FOCUS_MAX)
-    return snprintf(msg, cap, "strip.focus: at most %d bytes", STRIP_FOCUS_MAX),
-           -1;
-  for(i = 0; i < n; i++)
-    if(b[i] != '\n' && (b[i] < ' ' || b[i] > '~'))
-      return snprintf(msg, cap, "strip.focus: printable ASCII lines only"), -1;
-  return 0;
-}
-
-/* the next line starting with '@' at or after at (the start of a section);
- * n when there is none */
-static size_t next_section(const char* b, size_t n, size_t at) {
-  size_t p = at;
-  for(;;) {
-    size_t end = p;
-    while(end < n && b[end] != '\n') end++;
-    if(end > p && b[p] == '@') return p;
-    if(end >= n) return n;
-    p = end + 1;
-  }
-}
-
-/* strip.undo: sections, each a header line ("@undo <pos> <when> <op>
- * <frames>", "@redo ..." or "@state <when>") and then that snapshot's
- * strip.job text, which must parse. Empty is a valid (cleared) stack. */
-static int undo_ok(const char* b, size_t n, char* msg, size_t cap) {
-  static ft_job j;
-  ft_err e;
-  size_t at = 0;
-  int entries = 0;
-  if(n > 0 && b[0] != '@') {
-    return snprintf(msg, cap, "entry 1: no @undo, @redo or @state header"), -1;
-  }
-  while(at < n) {
-    size_t next = next_section(b, n, at + 1), head_end = at, text_at;
-    char head[160], stack[8], when[40], op[16], *rest;
-    int pos = 0, used = 0;
-    while(head_end < n && b[head_end] != '\n') head_end++;
-    if(head_end - at >= sizeof head) {
-      return snprintf(msg, cap, "entry %d: header too long", entries + 1), -1;
-    }
-    memcpy(head, b + at, head_end - at);
-    head[head_end - at] = 0;
-    text_at = head_end < n ? head_end + 1 : n;
-    if(strncmp(head, "@state ", 7) == 0) {
-      if(sscanf(head, "@state %39s %n", when, &used) != 1 ||
-         used != (int)strlen(head)) {
-        return snprintf(msg, cap, "entry %d: bad @state header", entries + 1),
-               -1;
-      }
-    } else if(sscanf(head, "@%7s %d %39s %15s %n", stack, &pos, when, op,
-                     &used) == 4 &&
-              (strcmp(stack, "undo") == 0 || strcmp(stack, "redo") == 0) &&
-              pos >= 1 &&
-              pos <= 50) {
-      /* the header's numbers: digits and spaces, then optionally
-       * " started" and the numbers started since the edit (review.js
-       * undoFile) */
-      rest = head + used;
-      while(*rest == ' ' || (*rest >= '0' && *rest <= '9')) rest++;
-      if(strncmp(rest, "started", 7) == 0 &&
-         (rest == head + used || rest[-1] == ' '))
-        rest += 7;
-      for(; *rest; rest++) {
-        if(*rest != ' ' && (*rest < '0' || *rest > '9')) {
-          return snprintf(msg, cap, "entry %d: bad frame list", entries + 1),
-                 -1;
-        }
-      }
-    } else {
-      return snprintf(msg, cap, "entry %d: bad header %s", entries + 1, head),
-             -1;
-    }
-    if(ft_parse_job(&j, b + text_at, next - text_at, &e)) {
-      /* keep room for "entry <n>: " (at most 19 bytes) in cap */
-      return snprintf(msg, cap, "entry %d: %.*s", entries + 1,
-                      (int)(cap > 20 ? cap - 20 : 0), e.message),
-             -1;
-    }
-    entries++;
-    at = next;
-  }
-  return 0;
-}
-
-/* the body checked by the C that reads the file (the job also against
- * this scanner's optics), then kept as dir/name */
-static void api_put(http_conn* s, const char* dir, const char* name,
-                    const http_req* r) {
-  static ft_job j;
-  static ft_print_file pf;
-  const char* body = r->body ? r->body : "";
-  char p[400], m[120];
-  ft_err e;
-  int rc;
-  pthread_mutex_lock(&g_put_mu);
-  if(strcmp(name, "strip.review") == 0
-       ? review_ok(body, r->nbody, e.message, sizeof e.message)
-     : strcmp(name, "strip.focus") == 0
-       ? focus_text_ok(body, r->nbody, e.message, sizeof e.message)
-     : strcmp(name, "strip.undo") == 0
-       ? undo_ok(body, r->nbody, e.message, sizeof e.message)
-     : strcmp(name, "strip.print") != 0
-       ? ft_parse_job(&j, body, r->nbody, &e) ||
-           ft_validate_job(&j, &g_lens, &e)
-       : ft_parse_print_file(body, r->nbody, &pf, &e)) {
-    pthread_mutex_unlock(&g_put_mu);
-    http_error(s, 422, e.message);
-    return;
-  }
-  snprintf(p, sizeof p, "%s/%s", dir, name);
-  rc = task_write_file(p, body, r->nbody); /* a GET: old or new */
-  pthread_mutex_unlock(&g_put_mu);
-  snprintf(m, sizeof m, "cannot write %s", name);
-  if(rc)
-    http_error(s, 500, m);
-  else
-    http_json(s, 200, "{\"ok\":true}");
-}
-
-/* the files the page writes (PUT, checked) */
-static int kept_file(const char* f) {
-  return strcmp(f, "strip.job") == 0 ||
-         strcmp(f, "strip.print") == 0 ||
-         strcmp(f, "strip.preview.job") == 0 ||
-         strcmp(f, "strip.review") == 0 ||
-         strcmp(f, "strip.focus") == 0 ||
-         strcmp(f, "strip.undo") == 0;
 }
 
 /* path split on '/' (empty segments skipped): seg[0..n) point into a
@@ -558,7 +236,7 @@ static void api_tasks_list(http_conn* s) {
 static void api_task_add(http_conn* s, const http_req* r) {
   static sc_task task;
   static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-  char reason[SC_REASON_MAX], dir[OUTPUTS_PATH_MAX];
+  char reason[SC_REASON_MAX];
   uint32_t id = SC_NO_TASK;
   pthread_mutex_lock(&mu);
   if(body_parse_task(r->body ? r->body : "", r->nbody, &task, reason) != 0) {
@@ -566,12 +244,8 @@ static void api_task_add(http_conn* s, const http_req* r) {
     http_error(s, 422, reason);
     return;
   }
-  snprintf(dir, sizeof dir, "%s/%s", g_strips, task.strip);
-  if(!sc_is_name_ok(task.strip) || !is_dir(dir)) {
-    pthread_mutex_unlock(&mu);
-    http_error(s, 404, "no such strip");
-    return;
-  }
+  /* the strip is the page's scan label only (sc_queue_add checks it is
+   * a name): Sancho keeps no folder for it */
   sc_add_result result = sc_queue_add(&g_queue, &task, &id, reason);
   pthread_mutex_unlock(&mu);
   switch(result) {
@@ -747,72 +421,16 @@ static void api_dmax_put(http_conn* s, const http_req* r) {
   http_json(s, 200, "{\"ok\":true}");
 }
 
+/* GET /api/ledger: the last ended tasks (sc_ledger.h) as JSON */
 static void api_ledger_get(http_conn* s) {
-  size_t capacity = SC_LEDGER_LINES * SC_LEDGER_LINE_MAX + 1;
-  char* text = malloc(capacity);
-  if(text == NULL) {
-    http_error(s, 500, "out of memory");
-    return;
-  }
-  size_t length = sc_ledger_text(&g_ledger, text, capacity);
-  http_send(s, 200, "text/plain; charset=utf-8", text,
-            length < capacity ? length : capacity - 1);
-  free(text);
-}
-
-static void api_ledger_put(http_conn* s, uint32_t id, const http_req* r) {
-  char reason[BODY_REASON_MAX], stats[SC_LEDGER_STATS_MAX];
-  if(body_parse_stats(r->body ? r->body : "", r->nbody, stats, reason) != 0) {
-    http_error(s, 422, reason);
-    return;
-  }
-  switch(sc_ledger_add_stats(&g_ledger, id, stats)) {
-    case SC_STATS_ADDED:
-      http_json(s, 200, "{\"ok\":true}");
-      break;
-    case SC_STATS_PENDING:
-      http_json(s, 202, "{\"ok\":true,\"pending\":true}");
-      break;
-    case SC_STATS_UNKNOWN:
-      http_error(s, 404, "no such task in the ledger");
-      break;
-    case SC_STATS_ALREADY:
-      http_error(s, 409, "stats already");
-      break;
-    case SC_STATS_BAD:
-      http_error(s, 422, "stats: 1..159 printable characters, no '\"'");
-      break;
-    case SC_STATS_NOT_STORED:
-      http_error(s, 500, "cannot write the ledger");
-      break;
-  }
-}
-
-/* POST /api/ledger/files: one file's outcome as the page saw it (the
- * one-scan-path spec's ledger); Sancho's clock stamps it */
-static void api_ledger_file(http_conn* s, const http_req* r) {
-  body_file f;
-  char reason[BODY_REASON_MAX], dir[512];
-  if(body_parse_file(r->body ? r->body : "", r->nbody, &f, reason) != 0) {
-    http_error(s, 422, reason);
-    return;
-  }
-  snprintf(dir, sizeof dir, "%s/%s", g_strips, f.strip);
-  if(!sc_is_name_ok(f.strip) || !is_dir(dir)) {
-    http_error(s, 404, "no such strip");
-    return;
-  }
-  sc_ledger_file line = {
-    f.task,  (int64_t)time(NULL), f.strip, f.frame, f.file, f.result, f.bytes,
-    f.reason};
-  if(sc_ledger_add_file(&g_ledger, &line) != 0) {
-    if(sc_ledger_is_store_failed(&g_ledger))
-      http_error(s, 500, "cannot write the ledger");
-    else
-      http_error(s, 422, "file: one word, no spaces; or the line is too long");
-    return;
-  }
-  http_json(s, 200, "{\"ok\":true}");
+  sc_ledger_record records[SC_LEDGER_TASKS];
+  char text[BODY_LEDGER_MAX];
+  uint32_t count = sc_ledger_read(&g_ledger, records);
+  int32_t length = body_write_ledger(records, count, text, sizeof text);
+  if(length < 0)
+    http_error(s, 500, "ledger too long");
+  else
+    http_send(s, 200, "application/json", text, (size_t)length);
 }
 
 /* The routes a viewer (no token) may use. */
@@ -824,11 +442,9 @@ static bool is_viewer_route(int n, char** seg, const char* method) {
   if(n == 2 &&
      is_get &&
      (strcmp(seg[1], "status") == 0 ||
-      strcmp(seg[1], "scans") == 0 ||
       strcmp(seg[1], "tasks") == 0 ||
       strcmp(seg[1], "ledger") == 0 ||
-      strcmp(seg[1], "data") == 0 ||
-      strcmp(seg[1], "strips") == 0))
+      strcmp(seg[1], "data") == 0))
     return true;
   if(n == 3 &&
      is_get &&
@@ -836,40 +452,6 @@ static bool is_viewer_route(int n, char** seg, const char* method) {
      strcmp(seg[2], "events") == 0)
     return true;
   return n == 2 && is_post && strcmp(seg[1], "session") == 0;
-}
-
-static void route_strips(http_conn* s, http_req* r, int n, char** seg, int get,
-                         int post, int put) {
-  char dir[300], p[600];
-  if(n == 2 && get) {
-    api_strips_list(s);
-    return;
-  }
-  if(n == 2 && post) {
-    api_strips_create(s, r);
-    return;
-  }
-  if(n < 4 || !sc_is_name_ok(seg[2])) {
-    http_error(s, 404, "not found");
-    return;
-  }
-  snprintf(dir, sizeof dir, "%s/%s", g_strips, seg[2]);
-  if(!is_dir(dir)) {
-    http_error(s, 404, "no such strip");
-    return;
-  }
-  if(n == 4 && kept_file(seg[3]) && get) {
-    snprintf(p, sizeof p, "%s/%s", dir, seg[3]);
-    http_file(s, p);
-  } else if(n == 4 && kept_file(seg[3]) && put)
-    api_put(s, dir, seg[3], r);
-  /* strip.scan: the landing page's choices, read only (POST /api/strips
-   * writes it) */
-  else if(n == 4 && strcmp(seg[3], "strip.scan") == 0 && get) {
-    snprintf(p, sizeof p, "%s/strip.scan", dir);
-    http_file(s, p);
-  } else
-    http_error(s, 404, "not found");
 }
 
 static void route_tasks(http_conn* s, http_req* r, int n, char** seg, int get,
@@ -1019,28 +601,12 @@ static void route(http_req* r) {
     http_json(s, 200, "{\"version\":\"%s\"}", FT_VERSION);
     return;
   }
-  if(n == 2 && strcmp(seg[1], "scans") == 0 && get) {
-    http_json(s, 200, "[]");
-    return;
-  }
   if(strcmp(seg[1], "focusmap") == 0) {
     focusmap_route(&g_focusmap, s, r, n, seg, get, put);
     return;
   }
-  if(strcmp(seg[1], "ledger") == 0) {
-    uint32_t id = n == 3 ? task_id(seg[2]) : 0;
-    if(n == 2 && get)
-      api_ledger_get(s);
-    else if(n == 3 && post && strcmp(seg[2], "files") == 0)
-      api_ledger_file(s, r);
-    else if(n == 3 && put && id != 0)
-      api_ledger_put(s, id, r);
-    else
-      http_error(s, 404, "not found");
-    return;
-  }
-  if(strcmp(seg[1], "strips") == 0) {
-    route_strips(s, r, n, seg, get, post, put);
+  if(n == 2 && strcmp(seg[1], "ledger") == 0 && get) {
+    api_ledger_get(s);
     return;
   }
   if(strcmp(seg[1], "tasks") == 0) {
@@ -1096,7 +662,7 @@ static void* serve(void* arg) {
 
 static void usage(void) {
   fprintf(stderr,
-          "usage: ftwebd [--port 8080] [--strips strips] [--www www]\n"
+          "usage: ftwebd [--port 8080] [--www www]\n"
           "              [--microcode file]"
           " [--session-alive-ms 30000]\n"
           "              [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]\n"
@@ -1239,8 +805,6 @@ int main(int argc, char** argv) {
     }
     if(strcmp(argv[i], "--port") == 0)
       port = atoi(argv[++i]);
-    else if(strcmp(argv[i], "--strips") == 0)
-      g_strips = argv[++i];
     else if(strcmp(argv[i], "--www") == 0)
       g_www = argv[++i];
     else if(strcmp(argv[i], "--microcode") == 0)
@@ -1279,10 +843,6 @@ int main(int argc, char** argv) {
     }
     fclose(f);
   }
-  if(make_dir(g_strips)) {
-    fprintf(stderr, "ftwebd: cannot create %s\n", g_strips);
-    return 1;
-  }
 #ifdef FTWEBD_FAKE
   if(setup_fake_init(setup_flash) != 0) {
     fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
@@ -1318,14 +878,9 @@ int main(int argc, char** argv) {
   task_init(boot);
 
   outputs_config outputs;
-  outputs.strips = g_strips;
-  outputs.ledger = "ledger.txt";
   outputs.abort = &g_queue.abort;
   outputs_init(&outputs);
-  sc_ledger_init(&g_ledger, outputs_store_ledger, NULL);
-  uint32_t ledger_lines;
-  if(outputs_load_ledger(&g_ledger, &ledger_lines) != 0) return 1;
-  printf("ledger.txt: %" PRIu32 " lines\n", ledger_lines);
+  sc_ledger_init(&g_ledger, boot);
   if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return 1;
   /* before the scanner opens: a loader gets the stored image */
   if(make_dir(g_state_dir) != 0) {
@@ -1350,7 +905,6 @@ int main(int argc, char** argv) {
   config.scanner = scanner_for_queue();
   config.ledger = &g_ledger;
   config.now_ms = control_clock;
-  config.wall_seconds = control_wall_clock;
   config.message = outputs_message;
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
@@ -1377,8 +931,8 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot listen on port %d\n", port);
     stop_and_exit();
   }
-  printf("ftwebd: %s://<this machine>:%d/  (strips in %s)\n",
-         g_is_tls ? "https" : "http", port, g_strips);
+  printf("ftwebd: %s://<this machine>:%d/\n", g_is_tls ? "https" : "http",
+         port);
   fflush(stdout);
   for(;;) {
     pthread_t th;

@@ -41,6 +41,15 @@
   the print setters, `ftw_job_load` and `ftw_proxy_load`),
   `ftw_sha256_begin/_update/_end`; libft's `ft_parse_dng_header` (a DNG's
   layout without its pixels); ftdev `--render` and `--sha256`.
+- Sancho stores no user data: the strip store (`--strips`,
+  `/api/strips`, `strip.*`, `/api/scans`) and `ledger.txt` are gone; a
+  task's strip is the page's scan id, a label. The ledger is the last 4
+  ended tasks, 16 bytes each in RAM (`GET /api/ledger` as JSON); task
+  ids start at 1 each run, so the page keys spools and written frames by
+  (boot, id). A preview's END record carries the holder's barcode
+  (`holder_code=`); the page decides the holder (libft
+  `ft_decide_holder`). Request bodies are capped at 16 KiB (the
+  microcode's 64 KiB). Sancho's static RAM drops by ~290 KB.
 
 ### Smaller codebase (94k -> 71k lines)
 

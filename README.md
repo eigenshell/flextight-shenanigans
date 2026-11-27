@@ -73,7 +73,8 @@ tests too).
   units, `ftwebd` all of it. `sancho/server/` is `ftwebd`, Sancho's web server (on the
   scanner machine): it runs the page's scan tasks through Sancho's queue
   in its own process, one controlling page at a time, and serves the
-  page and the strip's files.
+  page; it stores no user data (the page writes every scan into its
+  library).
 - `quixote/` — Quixote, the browser side: the web page (`quixote/www/`)
   and its engine (`quixote/engine/`), libft compiled to wasm, which does
   all the image work in the browser. `ftdev` is the same engine on

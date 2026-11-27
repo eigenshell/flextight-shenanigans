@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* body.c: the task, focus and stats bodies read strictly (every shape
- * the page sends, every refusal's text pinned), the canonical task line,
- * the snapshot and session written. */
+/* body.c: the task and focus bodies read strictly (every shape the page
+ * sends, every refusal's text pinned), the canonical task line, the
+ * snapshot, the session and the ledger written. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -152,7 +152,7 @@ static void test_refusals(void) {
     "frames: too many");
 }
 
-static void test_focus_and_stats(void) {
+static void test_focus(void) {
   sc_focus answer;
   CHECK(body_parse_focus("{\"offset\":-620}", 15, &answer, g_reason) == 0);
   CHECK(answer.form == SC_FOCUS_OFFSET && answer.offset == -620);
@@ -166,15 +166,6 @@ static void test_focus_and_stats(void) {
         -1);
   CHECK(strcmp(g_reason, "focus: {\"offset\":N} or {\"sweep\":[..]}") == 0);
   CHECK(body_parse_focus("{}", 2, &answer, g_reason) == -1);
-
-  char stats[SC_LEDGER_STATS_MAX];
-  const char* text = "{\"stats\":\"sharp=0.0412 peak=-620\"}";
-  CHECK(body_parse_stats(text, strlen(text), stats, g_reason) == 0);
-  CHECK(strcmp(stats, "sharp=0.0412 peak=-620") == 0);
-  CHECK(body_parse_stats("{}", 2, stats, g_reason) == -1);
-  CHECK(strcmp(g_reason, "needs stats") == 0);
-  CHECK(body_parse_stats("{\"x\":\"1\"}", 9, stats, g_reason) == -1);
-  CHECK(strcmp(g_reason, "unknown key \"x\"") == 0);
 }
 
 static void test_writers(void) {
@@ -193,14 +184,13 @@ static void test_writers(void) {
   tasks[1].kind = SC_TASK_PREVIEW;
   tasks[1].state = SC_TASK_FAILED;
   snprintf(tasks[1].reason, sizeof tasks[1].reason, "say \"why\"");
-  sc_queue_status status = {41, true, false};
+  sc_queue_status status = {41, true};
   static char out[BODY_SNAPSHOT_MAX];
   int32_t length =
     body_write_snapshot(12, 99, tasks, 2, &status, out, sizeof out);
   const char* want =
-    "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"is_ledger_failed\":"
-    "false,\"tasks\":[{\"id\":7,\"strip\":\"webtest\",\"kind\":"
-    "\"share\","
+    "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"tasks\":[{"
+    "\"id\":7,\"strip\":\"webtest\",\"kind\":\"share\","
     "\"name\":\"w03\",\"frames\":[3,4],\"state\":\"waiting\",\"reason\":\"\","
     "\"crops\":5},{\"id\":8,\"strip\":\"webtest\",\"kind\":\"preview\","
     "\"name\":\"strip\",\"frames\":[],\"state\":\"failed\","
@@ -230,35 +220,49 @@ static void test_writers(void) {
                             &status, out, sizeof out) > 0);
 }
 
-/* a file's outcome: every key read, reason optional and unescaped; a
- * result that is neither word, or a missing key, refused with its text */
-static void test_file(void) {
-  body_file file;
-  const char* written =
-    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":\"s/03.dng\","
-    "\"result\":\"written\",\"bytes\":4194304}";
-  CHECK(body_parse_file(written, strlen(written), &file, g_reason) == 0);
-  CHECK(file.task == 7 && file.frame == 3 && file.bytes == 4194304);
-  CHECK(strcmp(file.strip, "s") == 0 && strcmp(file.file, "s/03.dng") == 0);
-  CHECK(strcmp(file.result, "written") == 0 && file.reason[0] == 0);
-  const char* failed =
-    "{\"task\":0,\"strip\":\"s\",\"frame\":4,\"file\":\"s/04.dng\","
-    "\"result\":\"failed\",\"bytes\":0,\"reason\":\"disk \\\"full\\\"\"}";
-  CHECK(body_parse_file(failed, strlen(failed), &file, g_reason) == 0);
-  CHECK(strcmp(file.reason, "disk \"full\"") == 0);
-  const char* done =
-    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":"
-    "\"x\",\"result\":\"done\",\"bytes\":1}";
-  CHECK(body_parse_file(done, strlen(done), &file, g_reason) == -1);
-  CHECK(strcmp(g_reason, "result: written or failed") == 0);
-  const char* missing = "{\"task\":7,\"strip\":\"s\"}";
-  CHECK(body_parse_file(missing, strlen(missing), &file, g_reason) == -1);
-  CHECK(strcmp(g_reason, "needs frame") == 0);
-  const char* negative =
-    "{\"task\":7,\"strip\":\"s\",\"frame\":3,\"file\":"
-    "\"x\",\"result\":\"failed\",\"bytes\":-1}";
-  CHECK(body_parse_file(negative, strlen(negative), &file, g_reason) == -1);
-  CHECK(strcmp(g_reason, "bytes: out of range") == 0);
+/* the ledger: each record's numbers and words (the snapshot's), oldest
+ * first (pinned); the longest record fits BODY_LEDGER_MAX */
+static void test_ledger(void) {
+  sc_ledger_record records[SC_LEDGER_TASKS];
+  memset(records, 0, sizeof records);
+  records[0].boot = 99;
+  records[0].scan_hash = 0xE40C292Cu;
+  records[0].id = 7;
+  records[0].frame = 3;
+  records[0].kind = SC_TASK_SHARE;
+  records[0].result = SC_TASK_DONE;
+  records[0].reason = SC_END_NONE;
+  records[0].flags = SC_LEDGER_WHOLE;
+  records[1].boot = 99;
+  records[1].scan_hash = 1;
+  records[1].id = 8;
+  records[1].frame = 0;
+  records[1].kind = SC_TASK_PREVIEW;
+  records[1].result = SC_TASK_STOPPED;
+  records[1].reason = SC_END_JOB_ENDED;
+  static char out[BODY_LEDGER_MAX];
+  CHECK(body_write_ledger(records, 0, out, sizeof out) == 2);
+  CHECK(strcmp(out, "[]") == 0);
+  int32_t length = body_write_ledger(records, 2, out, sizeof out);
+  const char* want =
+    "[{\"boot\":99,\"id\":7,\"scan\":3826002220,\"kind\":\"share\","
+    "\"frame\":3,\"result\":\"done\",\"reason\":\"\",\"whole\":true},"
+    "{\"boot\":99,\"id\":8,\"scan\":1,\"kind\":\"preview\",\"frame\":0,"
+    "\"result\":\"stopped\",\"reason\":\"job ended\",\"whole\":false}]";
+  CHECK(strcmp(out, want) == 0);
+  CHECK(length == (int32_t)strlen(want));
+  for(uint32_t index = 0; index < SC_LEDGER_TASKS; index++) {
+    records[index].boot = UINT32_MAX;
+    records[index].scan_hash = UINT32_MAX;
+    records[index].id = UINT16_MAX;
+    records[index].frame = UINT16_MAX;
+    records[index].kind = SC_TASK_PREVIEW;
+    records[index].result = SC_TASK_STOPPED;
+    records[index].reason = SC_END_QUEUE_STOPPED;
+    records[index].flags = 0;
+  }
+  CHECK(body_write_ledger(records, SC_LEDGER_TASKS, out, sizeof out) > 0);
+  CHECK(body_write_ledger(records, SC_LEDGER_TASKS, out, 20) == -1);
 }
 
 int main(void) {
@@ -266,8 +270,8 @@ int main(void) {
   test_sweep_preview();
   test_one_window_kind();
   test_refusals();
-  test_focus_and_stats();
+  test_focus();
   test_writers();
-  test_file();
+  test_ledger();
   return TEST_DONE();
 }

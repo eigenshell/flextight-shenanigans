@@ -431,100 +431,6 @@ int32_t body_parse_focus(const char* text, size_t length, sc_focus* answer,
   return expect_end(&r);
 }
 
-int32_t body_parse_stats(const char* text, size_t length,
-                         char stats[SC_LEDGER_STATS_MAX],
-                         char reason[BODY_REASON_MAX]) {
-  reader r;
-  start_reader(&r, text, length, reason);
-  stats[0] = 0;
-  if(take(&r, '{') == false) return refuse_syntax(&r);
-  bool is_first = true;
-  bool seen[1] = {false};
-  const char* const keys[] = {"stats"};
-  char key[KEY_MAX];
-  int32_t got;
-  while((got = next_key(&r, &is_first, key)) == 1) {
-    if(find_key(&r, key, keys, 1, seen) < 0) return -1;
-    if(read_string(&r, stats, SC_LEDGER_STATS_MAX, "stats") != 0) return -1;
-  }
-  if(got < 0 || expect_end(&r) != 0) return -1;
-  if(seen[0] == false) return refuse(&r, "needs stats");
-  return 0;
-}
-
-/* A file outcome's keys. */
-typedef enum {
-  FILE_TASK,
-  FILE_STRIP,
-  FILE_FRAME,
-  FILE_NAME,
-  FILE_RESULT,
-  FILE_BYTES,
-  FILE_REASON
-} file_key;
-static const char* const FILE_KEYS[] = {"task",   "strip", "frame", "file",
-                                        "result", "bytes", "reason"};
-#define FILE_KEY_COUNT 7
-
-int32_t body_parse_file(const char* text, size_t length, body_file* file,
-                        char reason[BODY_REASON_MAX]) {
-  reader r;
-  start_reader(&r, text, length, reason);
-  memset(file, 0, sizeof *file);
-  bool seen[FILE_KEY_COUNT] = {false};
-  if(take(&r, '{') == false) return refuse_syntax(&r);
-  bool is_first = true;
-  char key[KEY_MAX];
-  int32_t got;
-  while((got = next_key(&r, &is_first, key)) == 1) {
-    int32_t index = find_key(&r, key, FILE_KEYS, FILE_KEY_COUNT, seen);
-    if(index < 0) return -1;
-    int64_t number = 0;
-    int32_t answer = 0;
-    /* safe: find_key returned one of FILE_KEYS' indices */
-    switch((file_key)index) {
-      case FILE_TASK:
-        answer = read_integer(&r, 0, UINT32_MAX, &number, "task");
-        /* safe: read_integer kept it within 0..UINT32_MAX */
-        file->task = (uint32_t)number;
-        break;
-      case FILE_STRIP:
-        answer = read_string(&r, file->strip, sizeof file->strip, "strip");
-        break;
-      case FILE_FRAME:
-        answer = read_integer(&r, 0, BODY_FRAME_MAX, &number, "frame");
-        /* safe: read_integer kept it within 0..BODY_FRAME_MAX */
-        file->frame = (uint32_t)number;
-        break;
-      case FILE_NAME:
-        answer = read_string(&r, file->file, sizeof file->file, "file");
-        break;
-      case FILE_RESULT:
-        answer = read_string(&r, file->result, sizeof file->result, "result");
-        break;
-      case FILE_BYTES:
-        answer = read_integer(&r, 0, INT64_MAX, &number, "bytes");
-        /* safe: read_integer kept it at 0 or above */
-        file->bytes = (uint64_t)number;
-        break;
-      case FILE_REASON:
-        answer = read_string(&r, file->reason, sizeof file->reason, "reason");
-        break;
-    }
-    if(answer != 0) return -1;
-  }
-  if(got < 0 || expect_end(&r) != 0) return -1;
-  /* every key before reason is needed */
-  for(uint32_t index = 0; index < FILE_REASON; index++) {
-    if(seen[index] == false) return refuse(&r, "needs %s", FILE_KEYS[index]);
-  }
-  if(strcmp(file->result, "written") != 0 &&
-     strcmp(file->result, "failed") != 0) {
-    return refuse(&r, "result: written or failed");
-  }
-  return 0;
-}
-
 /* Where JSON is written. */
 typedef struct writer {
   /* the buffer and its size */
@@ -619,9 +525,8 @@ int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
   start_writer(&w, out, capacity);
   put(&w,
       "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
-      ",\"is_park_failed\":%s,\"is_ledger_failed\":%s,\"tasks\":[",
-      revision, boot, status->is_park_failed ? "true" : "false",
-      status->is_ledger_failed ? "true" : "false");
+      ",\"is_park_failed\":%s,\"tasks\":[",
+      revision, boot, status->is_park_failed ? "true" : "false");
   for(uint32_t index = 0; index < count; index++) {
     const sc_task_status* task = &tasks[index];
     put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", index == 0 ? "" : ",",
@@ -648,5 +553,27 @@ int32_t body_write_session(uint64_t revision, uint32_t boot,
       "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
       ",\"has_controller\":%s,\"epoch\":%" PRIu32 "}",
       revision, boot, has_controller ? "true" : "false", epoch);
+  return finish(&w);
+}
+
+int32_t body_write_ledger(const sc_ledger_record* records, uint32_t count,
+                          char* out, size_t capacity) {
+  writer w;
+  start_writer(&w, out, capacity);
+  put(&w, "[");
+  for(uint32_t index = 0; index < count; index++) {
+    const sc_ledger_record* record = &records[index];
+    put(&w,
+        "%s{\"boot\":%" PRIu32 ",\"id\":%u,\"scan\":%" PRIu32
+        ",\"kind\":\"%s\",\"frame\":%u,\"result\":\"%s\",\"reason\":",
+        index == 0 ? "" : ",", record->boot, (unsigned)record->id,
+        record->scan_hash, sc_task_kind_word((sc_task_kind)record->kind),
+        (unsigned)record->frame,
+        sc_task_state_word((sc_task_state)record->result));
+    put_string(&w, sc_end_reason_word((sc_end_reason)record->reason));
+    put(&w, ",\"whole\":%s}",
+        (record->flags & SC_LEDGER_WHOLE) != 0 ? "true" : "false");
+  }
+  put(&w, "]");
   return finish(&w);
 }

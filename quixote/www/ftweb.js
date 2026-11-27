@@ -134,6 +134,10 @@ const ops = {
   // ppis -> [{ppi, mp, px, dmax}]
   resolutions: ppis => withF64(ppis, (p, n) => (ok(X.ftw_resolutions(w, p, n)), JSON.parse(text()))),
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
+  // the holder after a preview: the pick ("auto" or a type) and the
+  // END record's holder_code ("" or null: not read) -> {type, code, note}
+  holderDecide: (choice, code) =>
+    withPut([choice, code || ""], (c, cn, k) => (ok(X.ftw_holder_decide(w, c, k)), JSON.parse(text()))),
   lens: t => load(X.ftw_lens)(t),
   // this scanner's dmax.txt (text): the landing page's Dmax
   dmaxLoad: t => load(X.ftw_dmax_load)(t),

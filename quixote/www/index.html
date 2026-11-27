@@ -72,7 +72,6 @@ const post=(p,o)=>api(p,{method:"POST",headers:{"Content-Type":"application/json
 async function redo(s,n){for(const x of(await api("/api/tasks")).tasks)if(x.strip===s&&x.name===n&&/^(done|failed|stopped)$/.test(x.state))await api("/api/tasks/"+x.id,{method:"DELETE"})}
 async function claim(force){const r=await fetch("/api/session"+(force?"?force=1":""),{method:"POST",headers:H()}),j=await r.json().catch(()=>({}));
  if(r.ok){tok=j.token;epoch=j.epoch}else tok="";ss("tok",tok);if(typeof outSession==="function")outSession();$("vw").hidden=ctl();return r.ok||j.error}
-const form=o=>({method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(o)});
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
 let cur="",ems=[],res=[],choice={};
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
@@ -103,12 +102,11 @@ async function landing(){
 $("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);
 // SCAN: a new scan in the library (scans/<id>/ and its scan.json, the
 // choices), its preview, the review screen. Sancho gets the id as its
-// strip (its tasks' folder, strip.scan's barcode) until it stores none
+// tasks' strip, a label: it stores nothing
 $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Error("another device controls the scanner (Take over)");
  const t=(await api("/api/tasks")).tasks.find(x=>/running|waiting/.test(x.state));if(t)throw new Error("the scanner is busy: "+t.kind+" "+t.strip);
  const name=await scanName(today()),j=$("oq-jpeg").checked;
  await scanWrite(name,await scanNew(choice.ppi,$("holder").value,$("em").value,j),true);
- await api("/api/strips",form({name,ppi:choice.ppi,holder:$("holder").value,emulsion:$("em").value,jpeg:j?1:0}));
  cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
  catch(e){st(e.message,1)}finally{outGate()}};
 // screens by the hash: "" landing, #settings, #lib the library (viewer.js), #s=<scan> its review
