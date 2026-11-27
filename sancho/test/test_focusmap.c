@@ -10,10 +10,11 @@
 #include "sc_focusmap.h"
 #include "test/ftest.h"
 
-#define HEADER_TEXT                                    \
-  "# focusmap 2\n"                                     \
-  "# holder scale offset offset conf date\n"           \
-  "# holder scale edge strips blocks mean_nm m2_nm2\n" \
+#define HEADER_TEXT                                             \
+  "# focusmap 3\n"                                              \
+  "# holder scale peaks offset/date/crops/miss/width/top ...\n" \
+  "# holder scale offset offset conf date\n"                    \
+  "# holder scale edge strips blocks mean_nm m2_nm2\n"          \
   "# holder scale block offset conf date [suspect]\n"
 static const char HEADER[] = HEADER_TEXT;
 static const char ONE[] = HEADER_TEXT "24x217 4000 12 -350 3 20261114\n";
@@ -109,14 +110,14 @@ int main(void) {
   /* a corrupt one: empty, the reason */
   CHECK(sc_focusmap_load(&g_focusmap, "garbage\n", 8, reason) ==
         SC_FOCUSMAP_CORRUPT);
-  CHECK(strcmp(reason, "focusmap: the first line is not # focusmap 2") == 0);
+  CHECK(strcmp(reason, "focusmap: the first line is not # focusmap 3") == 0);
   CHECK(sc_focusmap_get_status(&g_focusmap).cells == 0);
   /* longer than any map: corrupt (the caller read one byte too many) */
   memcpy(g_big, ONE, strlen(ONE));
   memset(g_big + strlen(ONE), '\n', sizeof g_big - strlen(ONE));
   CHECK(sc_focusmap_load(&g_focusmap, g_big, FT_FOCUSMAP_TEXT_MAX + 1,
                          reason) == SC_FOCUSMAP_CORRUPT);
-  CHECK(strcmp(reason, "focusmap: longer than 110848 bytes") == 0);
+  CHECK(strcmp(reason, "focusmap: longer than 135424 bytes") == 0);
 
   /* holder + bucket records: merged, stored, loaded back the same */
   sc_focusmap_load(&g_focusmap, NULL, 0, reason);

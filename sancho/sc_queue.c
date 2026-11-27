@@ -557,6 +557,10 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   context.abort = &queue->abort;
   context.lamp = queue->config.lamp;
   context.first_hold_ms = queue->config.first_hold_ms;
+  /* a focus search calibrates once: its first crop's calibration lines
+   * serve the rest (the same band, ppi and bin; spec 2026-11-25 Part B;
+   * sc_run.h is_calibration_reused) */
+  context.is_calibration_reused = crop > 1;
   context.lens = queue->config.lens;
   context.sinks = &sinks;
   context.progress = report_progress;

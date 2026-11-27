@@ -73,6 +73,19 @@ typedef struct sc_scan_request {
   uint32_t hold_ms;
   /* the least hold of this process's first scan (a cold lamp) */
   uint32_t first_hold_ms;
+  /* the calibration lines of an earlier scan of the same window serve
+   * this one (a focus search's crops after its first: spec 2026-11-25
+   * Part B). The descriptor's calibration total (@52) goes out as
+   * SC_RUN_NO_CALIBRATION_MOVING: no calibration lines, the drum moves
+   * and scans, and the scan ends only on the end descriptor (firmware
+   * walkthrough 2026-10-19, section 3). The scanner then reports busy
+   * the whole scan, and its line ring serves the lines of the drum's
+   * home and seek until it starts scanning (S36: S32 resets the ring), so
+   * the run polls its state (INQUIRY byte 0x35) for up to
+   * SC_RUN_SEEK_TIMEOUT_MS first, then drops the lead lines the firmware
+   * keeps without a calibration (2 x 12 / bin). The end descriptor
+   * goes out as captured. */
+  bool is_calibration_reused;
   /* set (Ctrl+C): the flood stops reading and the scan fails */
   volatile int* abort;
   /* told every SC_RUN_PROGRESS_LINES kept lines and at each flood's
@@ -84,7 +97,8 @@ typedef struct sc_scan_request {
 } sc_scan_request;
 
 /* Takes the Faul Pixs table (the defective CCD pixels, length bytes)
- * read after the page burst. */
+ * read after the page burst; NULL and 0 when its read failed (every scan
+ * tells it once, before its calibration and image). */
 typedef void sc_table_sink(void* context, const uint8_t* table,
                            uint32_t length);
 
@@ -110,6 +124,17 @@ typedef void sc_image_end(void* context, int64_t kept, int64_t wanted,
 #define SC_RUN_CALIBRATION_LINES 250
 /* a flood's progress comes every this many kept lines */
 #define SC_RUN_PROGRESS_LINES 50
+/* the descriptor's calibration total, a big-endian u16 (FlexColor: 230,
+ * of which @82 are dark lines); and the value for a scan with none whose
+ * drum moves (firmware walkthrough 2026-10-19: <= 9 holds the drum, 10
+ * scans with no calibration and no line limit, > 10 calibrates) */
+#define SC_RUN_CALIBRATION_TOTAL_OFFSET 52
+#define SC_RUN_NO_CALIBRATION_MOVING 10
+/* the descriptor's binning byte */
+#define SC_RUN_BIN_OFFSET 51
+/* a scan with no calibration: the longest wait for it to scan, the
+ * drum's home and seek (~10 s at 6300 seen) with margin */
+#define SC_RUN_SEEK_TIMEOUT_MS 60000
 
 struct sc_scan_result;
 
@@ -162,6 +187,9 @@ typedef struct sc_scan_result {
   int64_t wanted_lines, kept_lines;
   /* true once the image flood ran (its end descriptor went out after it) */
   bool image_read;
+  /* the scan reused an earlier calibration (sc_scan_request's): no CAL
+   * lines; set before scan_begin */
+  bool is_calibration_reused;
   /* the holder's barcode, read by the standard preview
    * (sc_scan_preview; FT_HOLDER_CODE_NOT_READ for every other scan),
    * and the code when FT_HOLDER_CODE_FOUND (else 0) */

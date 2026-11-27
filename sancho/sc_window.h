@@ -47,6 +47,9 @@ typedef struct sc_task_context {
   int32_t lamp;
   /* the least hold of this process's first scan (a cold lamp) */
   uint32_t first_hold_ms;
+  /* the scan reuses an earlier scan's calibration (sc_scan_request's
+   * is_calibration_reused: a focus search's crops after its first) */
+  bool is_calibration_reused;
   /* the focus curve: a window's CCD/lens pair at ppi x bin, and the
    * standard preview's (the caller reads focus.txt; Sancho only
    * evaluates it) */

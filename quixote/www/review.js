@@ -44,7 +44,7 @@ async function scanNew(ppi, holder, stock, jpeg) {
     proxy: null,
     detected: null,
     job: null,
-    focus_checked: false,
+    focus: null,
     frames: [],
   };
 }
@@ -193,7 +193,6 @@ const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" heigh
 <details><summary>Log</summary><pre id="log"></pre></details>
 <div id="toast" hidden><span id="tt"></span><button id="tc">Cancel</button></div>
 <dialog id="dlg"><p id="dq"></p><div class="row"><button id="dr">Rescan (R)</button><button id="dk">Keep old crop (K)</button><button id="dx">Cancel (Esc)</button></div></dialog>
-<dialog id="fmd"><p id="fmq"></p><div class="row"><button id="fms">Sweep and update</button><button id="fma">Scan anyway</button></div></dialog>
 <div id="km" hidden></div>`;
 
 // ---------------------------------------------------------------- state
@@ -294,7 +293,7 @@ function scanFrame(n) {
 }
 // the page's maps into the scan: each frame's decision, resolution and
 // peek; its name, clicks and turn once the print is read here (gen.ok:
-// before, the scan's own stay); the film and paper; the peek's check
+// before, the scan's own stay); the film and paper
 function scanSync() {
   for (const f of frames) {
     const e = scanFrame(f.n);
@@ -311,7 +310,6 @@ function scanSync() {
     scan.stock = film.emulsion;
     scan.look = film.paper;
   }
-  scan.focus_checked = !!fmChecked;
 }
 // a new job's frames are the scan's: an entry of a number the job has
 // no more (a merge, a re-detect) goes, unless it holds a file's record
@@ -467,7 +465,6 @@ async function review(s) {
   task = null;
   rescan.clear();
   wins.clear();
-  fmDone.clear();
   pvOk = 0;
   pvImg = null;
   bigPrint = null;
@@ -510,7 +507,9 @@ async function review(s) {
     st(e.message, 1);
   }
   await mapBoot().catch((e) => fmSay("focus map: " + e.message));
-  fmChecked = scan.focus_checked ? 1 : 0;
+  // the strip's measured frames (spec 2026-11-25 rules 2, 3): each
+  // window's prior and reference are planned from them (scan.focus)
+  await ft("focusStripLoad", scan.focus || "");
   if (fm.warn) fmSay(fm.warn);
   // this scan's preview in the queue and not yet taken in by a page (no
   // detected frames in the scan): streamed, the raw read from its start
@@ -2534,24 +2533,12 @@ let startT = 0,
   full = 0,
   live = new Set();
 const wins = new Set();
-// the focus map (Sancho's focusmap.txt, specs 2026-11-14 and 2026-11-16):
-// read once per page; the engine's copy is kept in step with every line
-// this page PUTs. fmHolder: this scan's holder type (holderOf, "" while
-// "auto" names none; holderSay); fmChecked: its peek is done (the scan's
-// focus_checked). fmDone: "holder bucket" checked this session (the strip open in
-// this page; a reload or another strip starts a new one): a peek window
-// in one of them scans at the stored offset, no crops; a check that fails
-// or is skipped marks none
+// the focus map (Sancho's focusmap.txt, specs 2026-11-14, 2026-11-16
+// and 2026-11-25): read once per page; the engine's copy is kept in step
+// with every line this page PUTs. fmHolder: this scan's holder type
+// (holderOf, "" while "auto" names none; holderSay)
 const fm = { ok: 0, warn: "" };
-let fmHolder = "",
-  fmChecked = 0;
-const fmDone = new Set();
-const fmMark = (j) => j.bucket && fmDone.add(fmHolder + " " + j.bucket);
-const fmBuckets = () =>
-  [...fmDone]
-    .map((k) => k.split(" "))
-    .filter((k) => k[0] === fmHolder)
-    .map((k) => +k[1]);
+let fmHolder = "";
 const ymd = () => {
   const d = new Date();
   return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
@@ -2633,6 +2620,113 @@ function edgeFollow(j, td) {
     }
   });
 }
+// rule 7 (spec 2026-11-25): a searched window's own lines over its crop
+// band are one more point at the focus it scanned at, at no extra pass:
+// with the crops they give the peak, the curve's width and the band's
+// in-focus score. Then the holder + bucket's history takes the result
+// (PUT), the strip's record its refined focus, and a window off by more
+// than DOF95/2 is said soft. Only a window followed from its start
+// the crops scored so far into the engine (its search replays them):
+// posted at once, the worker takes them in order
+const replaySharp = (j) =>
+  Promise.all([ft("sweepReset"), ...j.sharp.map(([o, v]) => ft("sweepPoint", o, v == null ? NaN : v))]);
+function afterFollow(j, td) {
+  if (j.kind !== "share" || j.srv === "done" || j.src !== "search") return;
+  if (!j.body || !j.body.focus.crop) return;
+  const s = cur,
+    win = j.body.window,
+    crop = j.body.focus.crop,
+    // um to the scan's lines and pixels (25400 um an inch); the colour
+    // rows' alignment drops 12 / bin lines: a margin each side
+    per = win.ppi / 25400,
+    margin = Math.ceil(12 / win.bin) + 1,
+    y0 = Math.max(0, Math.floor((crop.y - win.y) * per) - margin),
+    ny = Math.ceil(crop.h * per) + 2 * margin,
+    x0 = Math.max(0, Math.floor((crop.x - win.x) * per)),
+    nx = Math.floor(crop.w * per);
+  let seen = 0,
+    bad = 0,
+    part = null,
+    band = null,
+    got = 0;
+  // the check at the window's end (its band's lines: raw), off the
+  // window's listener chain: its file writes go on meanwhile
+  const check = async (raw) => {
+    const px = +(part.kv.px || 0),
+      lines = px ? raw.length / (px * 6) : 0;
+    // the band's lines not all there (it reaches past the window):
+    // no check, the search's result stored as found
+    const r =
+      lines < 16 || x0 >= px
+        ? { sharp: null }
+        : await ft(
+            "regionSharp",
+            raw,
+            part.cal(),
+            metaOf(part.head),
+            part.faul,
+            x0,
+            Math.min(nx, px - x0),
+          );
+    await replaySharp(j);
+    const a =
+      r.sharp == null
+        ? { none: 1 }
+        : await ft("searchAfter", win.ppi, win.bin, Math.round(j.found.peak), r.sharp);
+    // the window's band unlike the crops (its score under half or over
+    // twice their best), or a fit more than 2 DOF95 off the search's
+    // own peak: it does not match them and says nothing: kept as found
+    const best = Math.max(...j.sharp.map(([, v]) => v || 0)),
+      trusted =
+        !a.none &&
+        a.off <= 2 * a.dof &&
+        r.sharp >= best / 2 &&
+        r.sharp <= best * 2;
+    // the band's in-focus score (rule 3's reference next time): the
+    // window's own, measured at the focus, when it was in focus;
+    // soft, the fit's top
+    const f = trusted
+      ? { peak: a.peak, top: a.soft ? a.top : r.sharp, width: a.width || j.found.width, crops: j.found.crops }
+      : j.found;
+    if (trusted && a.soft)
+      fmSay(
+        what(j) +
+          ": its focus was off by " +
+          a.off +
+          " steps (more than DOF95/2 = " +
+          Math.round(a.dof / 2) +
+          "): soft, rescan it",
+      );
+    await mapPut(
+      await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, ymd()),
+    );
+    if (j.frame)
+      stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, f.peak, f.top));
+  };
+  td.on((e) => {
+    if (s !== cur || bad || (e.p && e.p.crop)) return;
+    if (e.ev === "lines") {
+      part = e.p;
+      const len = e.b.length / e.n;
+      // the lines of this batch inside y0 .. y0 + ny, into one buffer
+      const from = Math.max(y0, seen),
+        to = Math.min(y0 + ny, seen + e.n);
+      if (to > from) {
+        if (!band) band = new Uint8Array(ny * len);
+        band.set(e.b.subarray((from - seen) * len, (to - seen) * len), got);
+        got += (to - from) * len;
+      }
+      seen += e.n;
+    } else if (e.ev === "end" && part && j.found) {
+      const raw = band ? band.subarray(0, got) : new Uint8Array(0);
+      band = null;
+      check(raw).catch((err) => {
+        bad = 1;
+        fmSay(what(j) + ": focus check after the scan: " + err.message);
+      });
+    }
+  });
+}
 // the blocks out of band: said and marked (preview lines along: at)
 function edgeSay(j, r) {
   for (const b of r.blocks) {
@@ -2655,10 +2749,17 @@ function edgeSay(j, r) {
   }
   if (r.blocks.some((b) => b.verdict === "out")) drawMarks();
 }
+// the strip's measured frames (spec 2026-11-25 rule 6): the engine's
+// text, kept in the scan (scan.focus, scanSync)
+function stripFocusPut(text) {
+  if (!scan) return;
+  scan.focus = text;
+  scanSave();
+}
 // a window's focus as its frames used it (the scan's frames[].focus,
-// spec 9): the offset, its scale (ppi x bin), where it came from, the
-// crops' offsets asked and the engine's scores (stats, which may come
-// first); the scan's focus_checked with it (scanSync)
+// spec 9): the offset, its scale (ppi x bin), where it came from
+// (offset: the prior; search: the crops), the crops' offsets and the
+// engine's scores (stats, which may come first)
 function focusPut(j, o) {
   if (!scan) return;
   for (const n of j.frames)
@@ -2711,11 +2812,10 @@ function cancelStart() {
 }
 // frames -> the queue: one task per window of their plan not yet queued
 // or landed (by name); a rescan is planned apart (its own window). Each
-// window's focus from the focus map (ft("tasks"), ft scan --job's rule):
-// while a window's crops are out (its frames peek: a check, or the
-// sweep of a holder never measured), the windows after it wait for its
-// answer; once it passed, the rest of its holder + bucket take no crops
-// this session (fmDone). One change to the queue at a time (bq); a frame
+// window's focus planned by the engine (ft("tasks"), spec 2026-11-25):
+// the prior, and a search from it where the frames peek. While a
+// window's search runs, the windows after it wait: their prior takes
+// its result (the strip's deviation). One change to the queue at a time (bq); a frame
 // no longer confirmed when its turn comes stays out
 const enqueue = (todo) =>
   (bq = bq
@@ -2758,7 +2858,7 @@ async function postPlan(ns, re) {
     );
   await ft("focusmapUse", fmHolder);
   const ds = await planFor(ns),
-    ts = await ft("tasks", cur, fmBuckets());
+    ts = await ft("tasks", cur);
   for (const t of ts) {
     if (sweeping()) return;
     const fr = framesOf(t.name);
@@ -2799,12 +2899,27 @@ async function postPlan(ns, re) {
       bucket: t.bucket,
       scan: t.scan,
       step: t.step,
+      width: t.width || 0,
+      reference: t.reference || 0,
+      typical: t.typical || 0,
+      lean: t.lean || 1,
+      frame: t.frame || 0,
+      band: t.band,
       dof: ds[fr[0]] || 0,
       rescan: re,
       sharp: [],
       more: [],
     };
     own(j);
+    // rule 9: this holder's history says its frames need no crops here
+    if (t.skipped)
+      st(
+        what(j) +
+          " · focus " +
+          (t.scan > 0 ? "+" : "") +
+          t.scan +
+          " from history (the peek is not needed at this resolution)",
+      );
     // the scan records what its frames used (spec 9)
     if (t.source === "offset")
       focusPut(j, {
@@ -2829,7 +2944,8 @@ function own(j) {
 }
 // the focus map's facts of a task the page planned (its answer needs
 // them after a reload too)
-const FMK = ["src", "bucket", "scan", "step", "swept"];
+const FMK = ["src", "bucket", "scan", "step", "width", "reference",
+  "typical", "lean", "frame", "band", "found"];
 // what the page sent for a task, kept per tab (a reload answers its
 // sweep and cuts its window with them): body, share keys, scores so far,
 // when it began to wait, the focus map's facts
@@ -2916,6 +3032,7 @@ function pull(j) {
   else if (WIN.test(j.name)) {
     const td = j.td;
     edgeFollow(j, td);
+    afterFollow(j, td);
     // its frames' files, written as the lines come (a stream lost:
     // they fail, said there)
     if (j.kind === "share") wrFollow(s, j.name, j.id, j.frames, td);
@@ -3268,16 +3385,13 @@ async function answer(j) {
     win = b.window,
     n = b.focus.sweep.length;
   try {
-    await ft("sweepReset");
-    fz = [];
-    for (const [o, v] of j.sharp) {
-      await ft("sweepPoint", o, v == null ? NaN : v);
-      fz.push([o, v]);
-    }
+    await replaySharp(j);
+    fz = j.sharp.slice();
     // each crop a part of the task's data (stream.js), whole once its
     // lines came
     const td = pull(j);
     for (let k = j.sharp.length + 1; k <= j.crops; k++) {
+      // (a crop after the first: crop 1's calibration, stream.js)
       const p = td && (await td.part(k)),
         cal = p && p.cal();
       if (s !== cur) return;
@@ -3290,71 +3404,64 @@ async function answer(j) {
     }
     keep(j);
     const P = "/api/tasks/" + j.id + "/focus";
-    // the pre-scan check (spec 5): judged, never followed up (not a
-    // return: the crops that came meanwhile are answered below)
-    if (j.src === "check" && !j.swept) await checkAnswer(j, P, win);
-    else {
-      // "sweep and update" after a check: every crop scored, decided as
-      // the 5-crop sweep it became (decision 9)
-      const d = await ft("sweepDecide", j.swept ? 5 : n, win.ppi, win.bin);
-      if (d.offset != null) {
-        // the peak as the holder + bucket's offset before the answer:
-        // Sancho holds the line before the window can end the job
-        // (decision 14) (a map that refuses it still lets the window
-        // scan at its peak)
-        let stored = 0;
-        if (j.bucket)
-          try {
-            await mapPut(await ft("focusmapOffset", j.bucket, d.offset, ymd()));
-            stored = 1;
-          } catch (e) {
-            fmSay(
-              what(j) + ": focus map: " + e.message + ": the offset not updated",
-            );
-          }
-        await api(P, { method: "PUT", body: JSON.stringify({ offset: d.offset }) });
-        j.answered = 1;
-        fmChecked = 1;
-        if (stored) fmMark(j);
-        const h = j.dof ? Math.round(j.dof / 2) : 0;
-        fzAt = [d.offset, "", h];
-        plot();
-        st(
-          what(j) +
-            " · focus " +
-            (d.offset > 0 ? "+" : "") +
-            d.offset +
-            " (" +
-            (n < 5 ? "checked" : "measured") +
-            ")" +
-            (h ? " · DOF ±" + h + " steps" : ""),
-        );
-        stats(j, d.stats);
-        focusPut(j, {
-          offset: d.offset,
-          scale: win.ppi * win.bin,
-          source: "sweep",
-        });
-        await calibCheck(win, 0);
-        // the windows held behind this sweep: their offsets now
-        enqueue(todoFrames());
-      } else if (d.sweep) {
-        j.more = j.more.concat(d.sweep);
-        keep(j);
-        await api(P, { method: "PUT", body: JSON.stringify({ sweep: d.sweep }) });
-      } else {
-        j.nopeak = 1;
-        stats(j, d.stats);
-        await api("/api/tasks/" + j.id, { method: "DELETE" });
-        st(
-          what(j) +
-            ": no focus peak (" +
-            d.none +
-            "): not scanned; Confirm sends them again",
-          1,
-        );
-        if (d.edge) await calibCheck(win, 1);
-      }
+    // the focus search (spec 2026-11-25): the crops so far decide the
+    // next crop, the focus, or none; never a question
+    const d = await ft(
+      "searchDecide",
+      win.ppi,
+      win.bin,
+      j.scan,
+      j.width,
+      j.reference,
+      j.typical,
+      j.lean,
+    );
+    if (d.next != null) {
+      j.more = j.more.concat([d.next]);
+      keep(j);
+      await api(P, { method: "PUT", body: JSON.stringify({ sweep: [d.next] }) });
+    } else if (d.peak != null) {
+      const offset = Math.round(d.peak);
+      j.found = { peak: d.peak, top: d.top, width: d.width, crops: d.crops };
+      keep(j);
+      await api(P, { method: "PUT", body: JSON.stringify({ offset }) });
+      // this frame's result before the windows after it plan their prior
+      // from it (rule 2); the window's own lines refine it (rule 7)
+      if (j.frame)
+        stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, d.peak, d.top));
+      j.answered = 1;
+      const h = j.dof ? Math.round(j.dof / 2) : 0;
+      fzAt = [offset, "", h];
+      plot();
+      st(
+        what(j) +
+          " · focus " +
+          (offset > 0 ? "+" : "") +
+          offset +
+          " (" +
+          d.crops +
+          " crop" +
+          (d.crops > 1 ? "s" : "") +
+          ")" +
+          (h ? " · DOF ±" + h + " steps" : ""),
+      );
+      stats(j, d.stats);
+      focusPut(j, { offset, scale: win.ppi * win.bin, source: "search" });
+      await calibCheck(win, 0);
+      // the windows held behind this search: their prior now
+      enqueue(todoFrames());
+    } else {
+      j.nopeak = 1;
+      stats(j, d.stats);
+      await api("/api/tasks/" + j.id, { method: "DELETE" });
+      st(
+        what(j) +
+          ": no focus peak (" +
+          d.none +
+          "): not scanned; Confirm sends them again",
+        1,
+      );
+      if (d.edge) await calibCheck(win, 1);
     }
   } catch (e) {
     j.nopeak = 1;
@@ -3388,109 +3495,7 @@ async function calibCheck(win, edge) {
         Math.round(c.dof95),
     );
 }
-// the out-of-spec choice: "sweep" | "anyway" | "timeout". The box fails
-// a waiting task SC_FOCUS_ANSWER_MS (30 s) after it began to wait
-// (decision 10): counted from when the page saw j wait, ANSWER_MARGIN_MS
-// kept for the answer's way back; nothing left: no dialog, a timeout
-const ANSWER_MS = 30000,
-  ANSWER_MARGIN_MS = 3000;
-const outOfSpec = (q, j) =>
-  new Promise((y) => {
-    const d = $("fmd"),
-      since = j.wait ? j.wait[1] : Date.now();
-    let left = Math.floor(
-      (ANSWER_MS - ANSWER_MARGIN_MS - (Date.now() - since)) / 1000,
-    );
-    if (left <= 0) return y("timeout");
-    const say = () =>
-        ($("fmq").textContent = q + " Choose within " + left + " s."),
-      end = (v) => {
-        clearInterval(t);
-        d.close();
-        y(v);
-      },
-      t = setInterval(() => {
-        left--;
-        if (left <= 0) end("timeout");
-        else say();
-      }, 1000);
-    say();
-    $("fms").onclick = () => end("sweep");
-    $("fma").onclick = () => end("anyway");
-    d.oncancel = (e) => e.preventDefault();
-    d.showModal();
-  });
-// "sweep and update"'s 5 crops: the check's 3 and one step past each
-// end, on the check's grid (decided as one 5-crop sweep, its follow-up
-// within Sancho's 8); moved a whole step inward at the sweep's reach
-// (ftweb.c sweep_offsets: +-max(4 steps, FT_BRACKET_MAX_STEPS 4000))
-const sweep5 = (check, step) => {
-  const reach = Math.max(4 * step, 4000);
-  let low = Math.min(...check) - step;
-  while (low < -reach) low += step;
-  while (low + 4 * step > reach) low -= step;
-  return [0, 1, 2, 3, 4].map((k) => low + k * step);
-};
-// the peek answered (spec 2026-11-16, rule 2): in spec, its peak the
-// holder + bucket's new offset (PUT) and the window scans at it; out of
-// spec, the user picks: "sweep and update" (the 5-crop sweep's offsets
-// not yet scanned) or "scan anyway" (the stored offset, unchanged)
-async function checkAnswer(j, P, win) {
-  const c = await ft("checkDecide", j.scan, win.ppi, win.bin);
-  stats(j, c.stats);
-  if (c.in_spec) {
-    // the engine rounds the peak (the line: holder scale offset N ...)
-    const line = await ft("focusmapCheck", j.bucket, c.peak, ymd());
-    await mapPut(line);
-    j.scan = +line.split(" ")[3];
-    await api(P, { method: "PUT", body: JSON.stringify({ offset: j.scan }) });
-    j.answered = 1;
-    fmChecked = 1;
-    fmMark(j);
-    keep(j);
-    st(what(j) + " · focus " + (j.scan > 0 ? "+" : "") + j.scan + " (peek, checked)");
-    focusPut(j, { offset: j.scan, scale: win.ppi * win.bin, source: "check" });
-    await calibCheck(win, 0);
-    enqueue(todoFrames());
-    return;
-  }
-  const pick_ = await outOfSpec(
-    what(j) + ": the focus check is out of spec (" + c.why + ").",
-    j,
-  );
-  if (pick_ === "sweep") {
-    const had = offsetsOf(j),
-      more = sweep5(had, j.step).filter((o) => !had.includes(o));
-    j.swept = 1;
-    j.more = j.more.concat(more);
-    keep(j);
-    await api(P, { method: "PUT", body: JSON.stringify({ sweep: more }) });
-    st(what(j) + ": sweeping to update the map");
-    return;
-  }
-  if (pick_ === "anyway") {
-    await api(P, { method: "PUT", body: JSON.stringify({ offset: j.scan }) });
-    j.answered = 1;
-    fmChecked = 1;
-    st(
-      what(j) +
-        " · focus " +
-        (j.scan > 0 ? "+" : "") +
-        j.scan +
-        " (stored offset; the peek was out of spec)",
-      1,
-    );
-    focusPut(j, { offset: j.scan, scale: win.ppi * win.bin, source: "offset" });
-    enqueue(todoFrames());
-    return;
-  }
-  st(
-    what(j) +
-      ": no answer within 30 s: the box fails the window (as any unanswered sweep); Confirm sends it again",
-    1,
-  );
-}
-// a task's scores (the engine's sweep or check stats): onto its frames'
+// a task's scores (the engine's search stats): onto its frames'
 // focus in the scan once they have one (focusPut takes them then; a
 // window with no peak keeps none)
 function stats(j, t) {
@@ -4304,8 +4309,7 @@ function keymap() {
 function onKey(e) {
   if (
     location.hash.slice(1, 3) !== "s=" ||
-    $("dlg").open ||
-    $("fmd").open
+    $("dlg").open
   )
     return;
   const inField = /INPUT|SELECT|TEXTAREA/.test(e.target.tagName);

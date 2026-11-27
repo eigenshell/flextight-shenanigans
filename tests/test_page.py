@@ -14,6 +14,7 @@ Skipped without the wasi-sdk, node >= 22 (and Chromium)."""
 import base64
 import hashlib
 import json
+import math
 import os
 import queue
 import sys
@@ -516,10 +517,23 @@ def crop_bytes(n, amp, at=0):
     return v.astype("<u2").tobytes()
 
 
-# a focus crop's amplitude by its number: the first sweep (5 crops)
-# rising to its end, the follow-up (crops 6, 7) peaking at 6 between two
-# equal ones: the parabola's top is crop 6's offset exactly
-AMP = {1: 100, 2: 200, 3: 300, 4: 400, 5: 500, 6: 600, 7: 500, 8: 400}
+# a focus crop's amplitude by its number (spec 2026-11-25): crops 1 and
+# 2 a step either side of the prior, 2 the sharper and far from agreeing,
+# so crop 3 one step past it; 3 lower: the peak bracketed, the log-
+# parabola through them at prior + PEAK_STEPS x step (SEARCH_PEAK)
+AMP = {1: 300, 2: 400, 3: 350, 4: 300, 5: 300, 6: 300, 7: 300, 8: 300}
+
+
+def search_peak(step):
+    """the log-parabola's top (ft_focus_search) through crops 1, 2, 3 of
+    AMP at -step, +step, +2 step (their scores in proportion to AMP: the
+    crop's stripes), relative to the prior"""
+    (x0, a), (x1, b), (x2, c) = [(-step, AMP[1]), (step, AMP[2]),
+                                 (2 * step, AMP[3])]
+    l0, l1, l2 = math.log(a), math.log(b), math.log(c)
+    d1, d2 = (l1 - l0) / (x1 - x0), (l2 - l1) / (x2 - x1)
+    q = (d2 - d1) / (x2 - x0)
+    return (x0 + x1) / 2 - d1 / (2 * q)
 # a task's data over the data socket: the page's words as the proxy
 # notes them (Proxy.ws_pipe)
 DATA = re.compile(r"WS open (\d+) (\d+)$")
@@ -837,11 +851,12 @@ def jpeg_comment(b):
 
 def broken(px, head):
     """the first window's first data GET (its stream from 0) cut after
-    3 MB, the next (the resume) dropped unanswered; the rest through"""
+    8 MB (past its focus crops, in the window's own lines), the next (the
+    resume) dropped unanswered; the rest through"""
     if not is_window(px, head):
         return None
     px.n = getattr(px, "n", 0) + 1
-    n = {1: 3 << 20, 2: 0}.get(px.n)
+    n = {1: 8 << 20, 2: 0}.get(px.n)
     return None if n is None else [("cut", n)]
 
 
@@ -867,54 +882,52 @@ def bucket(window):
 
 
 @needs_chrome
-def test_page_answers_a_sweep(full):
-    """window {1, 2, 3} with nothing saved: a 5-crop sweep; the crops rise
-    to its end, so the page asks one more sweep beyond it (crops 6 and
-    7), whose top (crop 6, between two equal ones) is the offset it
-    answers; then its frames' focus in scan.json, with the crops' offsets
-    and the scores; the peak is the holder + bucket's offset in the map
-    (spec 2026-11-16);
-    window {5} waited for that answer: it carries the offset at the same
-    bucket, else sweeps its own (never measured)"""
+def test_page_answers_a_search(full):
+    """frames 1, 2 and 3 peek (nothing saved): each its own window and
+    focus search (spec 2026-11-25): two crops a step either side of the
+    prior, the third a step past the sharper, the peak bracketed; the
+    window scans there. Each next window's prior is the last's result
+    (the strip's deviation), so the three walk by the same amount;
+    window {5, 6} (no peek) scans at its nearest measured frame's. The
+    results go to the scan (each frame's focus; the strip's measured
+    frames as its focus text) and the map's history"""
     _, out, box, _ = full
-    t1, t2 = out["tasks"][:2]
-    sweep = t1["body"]["focus"]["sweep"]
-    assert len(sweep) == 5 and t1["body"]["frames"] == [1, 2, 3]
-    step = sweep[1] - sweep[0]
-    six = sweep[4] + step
+    searched = [t for t in out["tasks"] if t["src"] == "search"]
+    assert [t["body"]["frames"] for t in searched] == [[1], [2], [3]]
     fr = by_frame(out["scanLanded"])
-    fo = fr[1]["focus"]
-    assert fr[2]["focus"] == fr[3]["focus"] == fo
-    assert (fo["offset"], fo["source"]) == (six, "sweep")
-    assert fo["sweep"] == sweep + [six, six + step]
-    st = re.match(r"sharp=(.+)", fo["stats"]).group(1).split(",")
-    assert [int(x.split(":")[0]) for x in st] == sweep + [six, six + step]
-    w = t1["body"]["window"]
-    # the sweep's peak is the holder + bucket's offset (rule 1): bucket
-    # 50 x round(ppi x bin / 50)
-    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
-                     (bucket(w), six), out["map"], re.M), out["map"]
-    w2 = t2["body"]["window"]
-    assert t2["body"]["frames"] == [5, 6]
-    if bucket(w2) == bucket(w):
-        # the same bucket, measured now: window {5, 6} carries the offset
-        assert t2["body"]["focus"] == {"offset": six}
-        last, lw, src = six, w2, "offset"
-    else:
-        # another bucket, never measured: its own sweep, the same rise to
-        # its follow-up
-        s2 = t2["body"]["focus"]["sweep"]
-        assert len(s2) == 5
-        last, lw, src = s2[4] + (s2[1] - s2[0]), w2, "sweep"
-    # the scan: its peek checked, what window {5, 6} used
-    assert out["scanLanded"]["focus_checked"] is True
-    f5 = fr[5]["focus"]
-    assert fr[6]["focus"] == f5
-    assert (f5["offset"], f5["scale"], f5["source"]) == \
-        (last, lw["ppi"] * lw["bin"], src)
-    # crop 8 never came (at most 8 a task; 7 here)
-    ps, _ = parts_of(opfs_bytes(out, "win1"))
-    assert 7 in ps and 8 not in ps
+    found = []
+    for t in searched:
+        c, s = t["scan"], t["step"]
+        assert t["body"]["focus"]["sweep"] == [c - s, c + s]
+        assert t["more"] == [c + 2 * s]
+        fo = fr[t["body"]["frames"][0]]["focus"]
+        assert fo["source"] == "search"
+        w = t["body"]["window"]
+        assert fo["scale"] == w["ppi"] * w["bin"]
+        assert abs(fo["offset"] - (c + search_peak(s))) <= 1, (fo, c, s)
+        assert fo["sweep"] == [c - s, c + s, c + 2 * s]
+        assert fo["stats"].startswith("sharp="), fo
+        found.append(fo["offset"])
+    # the next prior is the last result (as the scan's focus had it when
+    # the next was planned: rule 7 may refine it once its window ended,
+    # so within the crops' reach of it)
+    assert searched[0]["scan"] == 0
+    for t, f in zip(searched[1:], found):
+        assert abs(t["scan"] - f) <= t["step"], (t["scan"], f)
+    # {5, 6} at its nearest measured frame's (3's) focus, the prior
+    w56 = [t for t in out["tasks"] if t["body"]["frames"] == [5, 6]][0]
+    assert abs(w56["body"]["focus"]["offset"] - found[2]) <= \
+        searched[2]["step"]
+    assert fr[5]["focus"]["source"] == "offset" and \
+        fr[5]["focus"] == fr[6]["focus"]
+    # the scan's focus: a line per searched frame
+    sf = out["scanLanded"]["focus"]
+    for n in (1, 2, 3):
+        assert re.search(r"(?m)^frame %d = " % n, sf), sf
+    # the map: the holder + bucket's history (entries with 3 crops)
+    w = searched[0]["body"]["window"]
+    m = re.search(r"(?m)^24x217 %d peaks (.*)$" % bucket(w), out["map"])
+    assert m and m.group(1).count("/3/") >= 1, out["map"]
 
 
 @needs_chrome
@@ -924,7 +937,7 @@ def test_page_resumes_a_broken_transfer(full):
     has (GET from its count, none twice), and its prints are the CLI's as
     before (the full run's: check_end_to_end in test_page_end_to_end)"""
     _, out, _, _ = full
-    assert [n for _, n in out["cut"]] == [3 << 20, 0]
+    assert [n for _, n in out["cut"]] == [8 << 20, 0]
     wid = str(sorted(t["id"] for t in out["tasks"])[0])
     gets = [h for h in out["heads"] if DATA.match(h) and
             DATA.match(h).group(1) == wid]
@@ -1510,11 +1523,13 @@ def check_end_to_end(tmp_path, out, box):
     w1 = re.findall(r"window = (\S+) (\S+) (\S+)", out["after"])
     assert w1[:2] == w0[:2] and w1[3:] == w0[3:]
     assert float(w1[2][2]) < float(w0[2][2]) - 1
-    # the scan started by itself, one task per window: {1, 2, 3} and {5, 6}
+    # the scan started by itself, one task per window: 1, 2 and 3 each
+    # their own (they peek: spec 2026-11-25 rule 8), {5, 6} together
     # (skipped out; the half frame is in), each as ftwebd takes it
-    t1, t2 = out["tasks"][:2]
-    assert [t1["body"]["frames"], t2["body"]["frames"]] == [[1, 2, 3], [5, 6]]
-    for t in (t1, t2):
+    t1, t2 = out["tasks"][0], out["tasks"][3]
+    assert [t["body"]["frames"] for t in out["tasks"][:4]] == \
+        [[1], [2], [3], [5, 6]]
+    for t in out["tasks"][:4]:
         b = t["body"]
         assert list(b) == ["strip", "kind", "name", "window", "focus",
                            "frames", "then"]
@@ -1531,11 +1546,11 @@ def check_end_to_end(tmp_path, out, box):
     assert out["labelsLanded"] == ["1 done", "2 done", "3 done",
                                    "4 skipped", "5 done", "6 done"]
     seen = "\n".join(out["seen"])
-    assert re.search(r"frames 1, 2, 3 · focusing · crop 2 at -\d+", seen), seen
+    assert re.search(r"frame 1 · focusing · crop 2 at \+?-?\d+", seen), seen
     # the depth of field: the window's peak shaded +-DOF95/2 (the frame's
     # dof at its planned ppi and bin) and said
     w = t1["body"]["window"]
-    m = re.search(r"frames 1, 2, 3 · focus \+?(-?\d+) \(measured\) · DOF ±(\d+)"
+    m = re.search(r"frame 1 · focus \+?(-?\d+) \(3 crops\) · DOF ±(\d+)"
                   r" steps \|band (\d+)", seen)
     assert m and m.group(2) == m.group(3)
     assert abs(int(m.group(2)) - dof95(w["ppi"] * w["bin"], w["bin"]) / 2) \
@@ -1558,10 +1573,12 @@ def check_end_to_end(tmp_path, out, box):
     # scan.json: each written frame's DNG (its size and SHA-256, the
     # window's task), its JPEG and thumb with the recipe they printed
     # with; the skipped frame none
+    # (each peeking frame its own window: spec 2026-11-25 rule 8)
+    window_of = {n: t for t in out["tasks"][:4] for n in t["body"]["frames"]}
     for n in (1, 2, 3, 5, 6):
         raw, o = fr[n]["raw"], fr[n]["out"]
         assert (raw["file"], raw["task"], fr[n]["failed"]) == \
-            ("raw/%02d.dng" % n, (t1 if n < 4 else t2)["id"], None), fr[n]
+            ("raw/%02d.dng" % n, window_of[n]["id"], None), fr[n]
         assert raw["bytes"] > 0 and re.fullmatch(r"[0-9a-f]{64}",
                                                  raw["sha256"])
         assert (o["file"], o["thumb"]) == ("out/%02d.jpg" % n,
@@ -1580,13 +1597,13 @@ def check_end_to_end(tmp_path, out, box):
                                "needs a rescan.")
     r = out["rescanTask"]
     assert r["frames"] == [1] and r["name"] not in (t1["name"], t2["name"])
-    # frame 1 peeks (its own setting), but its bucket was measured this
-    # session (window {1, 2, 3}'s sweep, decided 2026-11-19): the rescan
-    # scans at the stored offset, no crops, nothing asked
+    # its peek off for the rescan: it scans at its prior, the map's base
+    # plus the strip's deviation: its own search's result as the scan's
+    # focus has it (rule 7's check after its window may have refined it)
     assert bucket(r["window"]) == bucket(t1["body"]["window"])
-    six = fr[1]["focus"]["offset"]
-    assert r["focus"] == {"offset": six}
-    assert not out["rescanAsked"]
+    one = int(re.search(r"(?m)^frame 1 = [\d.]+ \d+ (-?\d+) ",
+                        out["focusFileEnd"]).group(1))
+    assert r["focus"] == {"offset": one}
     assert 1 in out["landed"]
     # the rescan's files under the next free name, recorded, then the
     # older ones removed (plan Q6): no orphan raw listed unknown
@@ -1621,91 +1638,57 @@ def crop_amps(table):
     return rule
 
 
-mapok = run_fixture("mapok", "mapok",
-                    rule=crop_amps({1: 100, 2: 300, 3: 100}))
+mapok = run_fixture("mapok", "mapok", rule=crop_amps({1: 400, 2: 400}))
 
 
 @needs_chrome
-def test_page_check_in_spec(mapok):
-    """spec 2026-11-16 rule 2: the peek switch on, the strip's first
-    window's holder + bucket has an offset (0): a 3-crop check around it;
-    the peak in the middle: in spec: its peak the offset, conf + 1 (3 ->
-    4), the window scanned there, no further crops"""
+def test_page_search_in_focus(mapok):
+    """spec 2026-11-25: the peek switch on, the holder + bucket's history
+    one search at 0 (in-focus score 0.17): a search from 0, two crops a
+    step either side that agree and near that score: in focus at 0, two
+    crops, the window scanned there; its result into the map's history
+    and the scan's focus; a reload plans frame 1 again with its own band's
+    reference: one crop"""
     out, box, _ = mapok
     seed, s = out["seed"], out["seed"]["step"]
-    assert out["body"]["focus"]["sweep"] == [-s, 0, s]
-    assert re.search(r"^24x217 %d offset 0 4 \d{8}$" % seed["bucket"],
-                     out["map"], re.M), out["map"]
-    assert 3 in out["crops"] and 4 not in out["crops"]
-    f1 = by_frame(out["scanEnd"])[1]
-    assert out["scanEnd"]["focus_checked"] is True and f1["raw"]
-    assert (f1["focus"]["offset"], f1["focus"]["source"],
-            f1["focus"]["sweep"]) == (0, "check", [-s, 0, s]), f1["focus"]
-    # the session (decided 2026-11-19): the passed check marks its bucket;
-    # frame 1 rescanned (peek on) in it: the stored offset, no crops
-    se = out["session"]
-    assert se["done"] == [seed["bucket"]]
-    assert se["rescan"] == {"focus": {"offset": 0}, "src": "offset",
-                            "crops": 0, "bucket": seed["bucket"]}
-    # a reload starts a new session: frame 1 planned again checks
-    assert se["doneAfter"] == []
-    assert se["reload"] == [["check", 3]]
-
-
-mapsweep = run_fixture("mapsweep", "mapsweep")
-
-
-@needs_chrome
-def test_page_check_out_of_spec_sweeps(mapsweep):
-    """the check's crops rise to its end: out of spec, the page asks;
-    "Sweep and update": the 5-crop sweep's offsets not yet scanned (-2
-    and +2 steps), then one follow-up past the end (+3, +4 steps: 7
-    crops, 8 at most); the peak (crop 6, +3 steps) overwrites the offset
-    with conf 1 and the window scans there"""
-    out, box, _ = mapsweep
-    seed, s = out["seed"], out["seed"]["step"]
-    assert out["asked"].startswith(
-        "frame 1: the focus check is out of spec (peak at an end crop "
-        "(+%d))." % s)
-    # 30 s from the wait, 3 s kept for the answer's way back
-    assert 20 <= countdown(out) <= 27
-    assert out["more"] == [-2 * s, 2 * s, 3 * s, 4 * s]
-    assert re.search(r"^24x217 %d offset %d 1 \d{8}$" %
-                     (seed["bucket"], 3 * s), out["map"], re.M), out["map"]
-    f1 = by_frame(out["scanEnd"])[1]
-    assert f1["raw"] and (f1["focus"]["offset"], f1["focus"]["source"]) == \
-        (3 * s, "sweep"), f1["focus"]
-    # measured: the bucket checked this session
-    assert out["done"] == [seed["bucket"]]
-
-
-def countdown(out):
-    """the out-of-spec dialog's seconds left when it opened"""
-    return int(re.search(r" Choose within (\d+) s\.$", out["asked"]).group(1))
-
-
-mapanyway = run_fixture("mapanyway", "mapanyway")
-
-
-@needs_chrome
-def test_page_check_out_of_spec_scan_anyway(mapanyway):
-    """"Scan anyway": the window scans at the stored offset; the offset
-    is as it was (no offset PUT but the seed: at most the live edge
-    check's history line besides); no more crops"""
-    out, box, _ = mapanyway
-    seed = out["seed"]
-    assert re.search(r"^24x217 %d offset 0 3 20261101$" % seed["bucket"],
-                     out["map"], re.M)
-    assert len([h for h in out["heads"]
-                if h.startswith("PUT /api/focusmap ")]) <= 2
-    assert 3 in out["crops"] and 4 not in out["crops"]
+    assert out["body"]["focus"]["sweep"] == [-s, s]
     assert out["more"] == []
-    assert out["checked"] == 1
-    # skipped, not passed: the bucket not checked this session
-    assert out["done"] == []
+    assert 2 in out["crops"] and 3 not in out["crops"]
+    assert (out["found"]["peak"], out["found"]["crops"]) == (0, 2)
     f1 = by_frame(out["scanEnd"])[1]
-    assert f1["raw"] and (f1["focus"]["offset"], f1["focus"]["source"]) == \
-        (0, "offset"), f1["focus"]
+    assert f1["raw"] and (f1["focus"]["offset"], f1["focus"]["source"],
+                          f1["focus"]["sweep"]) == (0, "search", [-s, s]), \
+        f1["focus"]
+    assert re.search(r"(?m)^24x217 %d peaks 0/20261101/3/0/0/170000 "
+                     r"0/\d{8}/2/0/" % seed["bucket"], out["map"]), out["map"]
+    assert re.search(r"(?m)^frame 1 = [\d.]+ %d 0 [\d.]+$" % seed["bucket"],
+                     out["scanEnd"]["focus"]), out["scanEnd"]["focus"]
+    assert out["again"] == [["search", 1, True, 1]]
+
+
+mapsearch = run_fixture("mapsearch", "mapsearch")
+
+
+@needs_chrome
+def test_page_search_brackets_the_peak(mapsearch):
+    """the crops disagree: a third a step past the sharper (one crop at a
+    time, never a question), the peak bracketed: the window scans at it;
+    said and plotted with its +-DOF95/2"""
+    out, box, _ = mapsearch
+    seed, s = out["seed"], out["seed"]["step"]
+    assert out["body"]["focus"]["sweep"] == [-s, s]
+    assert out["more"] == [2 * s]
+    peak = round(search_peak(s))
+    assert abs(out["found"]["peak"] - search_peak(s)) < 1
+    f1 = by_frame(out["scanEnd"])[1]
+    assert f1["raw"] and (f1["focus"]["offset"], f1["focus"]["source"],
+                          f1["focus"]["sweep"]) == \
+        (peak, "search", [-s, s, 2 * s]), f1["focus"]
+    seen = "\n".join(out["seen"])
+    assert re.search(r"frame 1 · focus \+%d \(3 crops\) · DOF ±\d+ steps" %
+                     peak, seen), seen
+    assert out["plot"]
+    assert "calibration" not in out["fmw"]
 
 
 peekoff = run_fixture("peekoff", "peekoff")
@@ -1713,18 +1696,38 @@ peekoff = run_fixture("peekoff", "peekoff")
 
 @needs_chrome
 def test_page_peek_off_takes_no_crops(peekoff):
-    """decided 2026-11-16: the peek switch off, the holder never
-    measured: frame 1's window scans at the built-in curve (offset 0),
-    no focus crops, no offset stored"""
+    """the peek switch off, the holder never measured: frame 1's window
+    scans at the built-in curve (offset 0), no focus crops, nothing
+    stored"""
     out, box, _ = peekoff
     assert out["body"]["focus"] == {"offset": 0}
     assert out["crops"] == []
-    assert not re.search(r"(?m)^24x217 \d+ offset ", out["map"] or "")
+    assert not re.search(r"(?m)^24x217 \d+ (offset|peaks) ", out["map"] or "")
     f1 = by_frame(out["scanEnd"])[1]
     assert f1["raw"] and f1["focus"] == {
         "offset": 0, "scale": out["body"]["window"]["ppi"] *
         out["body"]["window"]["bin"], "source": "offset", "sweep": [],
         "stats": ""}, f1["focus"]
+    assert out["scanEnd"]["focus"] is None
+
+
+mapnear = run_fixture("mapnear", "mapnear",
+                      rule=crop_amps({1: 400, 2: 400}))
+
+
+@needs_chrome
+def test_page_search_from_the_nearest_bucket(mapnear):
+    """the window's bucket never measured, the bucket 50 above it is
+    (offset 0, in-focus score 0.17): the search starts from that offset,
+    its typical score the nearest's; its result stored at the window's
+    own bucket, the other untouched"""
+    out, box, _ = mapnear
+    seed, s = out["seed"], out["seed"]["step"]
+    assert out["body"]["focus"]["sweep"] == [-s, s]
+    assert re.search(r"(?m)^24x217 %d peaks 0/\d{8}/2/0/" % seed["bucket"],
+                     out["map"]), out["map"]
+    assert re.search(r"(?m)^24x217 %d peaks 0/20261101/3/0/0/170000$" %
+                     (seed["bucket"] + 50), out["map"]), out["map"]
 
 
 @needs_chrome
@@ -1812,7 +1815,7 @@ def test_page_library_table(library):
     re-render, phase C) on a library in OPFS, as libOpen and libScans
     read it: validated on open, reported, nothing repaired or written;
     then library.json's states, the handle in IndexedDB, Create, the
-    scan.json v1 check, scanName and scanWrite"""
+    scan.json v2 check, scanName and scanWrite"""
     out = library[0]
     assert out["open"] == {"state": "library", "why": "", "schema": 1}
     sc = out["scans"]
@@ -1837,8 +1840,8 @@ def test_page_library_table(library):
     r = by["renamed by hand"]
     assert (r["state"], r["proxy"], r["frames"], r["unknown"]) == \
         ("ok", "none", [{"n": 1, "raw": "ok", "out": "not rendered"}], [])
-    # scan.json missing or unparseable (or not v1): broken; newer: read
-    # only; older than v1: no such schema (nothing to migrate from yet)
+    # scan.json missing or unparseable (or not v2): broken; newer: read
+    # only; below v1: no such schema (v1 is read as v2)
     assert by["2026-11-25_010"]["why"] == "no scan.json"
     assert by["2026-11-26_002"]["why"].startswith("scan.json is not JSON (")
     assert by["2026-11-26_003"]["why"] == "scan.json rating is an unknown key"
@@ -1850,8 +1853,8 @@ def test_page_library_table(library):
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 2, this page "
-        "knows 1)")
+        "made by a newer version of this page (scan schema 3, this page "
+        "knows 2)")
     # nothing written, nothing changed by the open and the listing
     assert out["calls"] == {}
     assert out["after"] == out["before"]
@@ -1891,7 +1894,7 @@ def test_page_library_table(library):
     assert cr["newer"] == cr["again"]
     assert cr["newerText"] == '{"format": "flextight-library", "schema": 2, ' \
                               '"more": 1}'
-    # scan.json v1, strict: every key, none unknown, each of its type
+    # scan.json v2, strict: every key, none unknown, each of its type
     ck = out["check"]
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
     for k, v in {
@@ -1912,7 +1915,7 @@ def test_page_library_table(library):
         "frames": "frames is not a list",
         "thumb": "frames[0].out.thumb is not a file in out/thumbs/",
         "source": 'frames[0].focus.source is not one of "offset", '
-                  '"check", "sweep"'}.items():
+                  '"check", "sweep", "search"'}.items():
         assert ck[k] == v, (k, ck[k])
     # scanName (Q1): one above the date's highest, any entry counted
     w = out["write"]
@@ -1922,8 +1925,8 @@ def test_page_library_table(library):
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 2, "
-                          "this page knows 1)")
+                          "by a newer version of this page (scan schema 3, "
+                          "this page knows 2)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -1946,8 +1949,17 @@ def test_page_library_table(library):
 
 
 # the library's viewer (#lib, viewer.js) on a library made of ftdev's
-# files: scan.json v1 as section 2 of the plan has it
-def v1_frame(n, **kw):
+# files: scan.json v2 as section 2 of the plan has it (+ the focus
+# search)
+def as_v1(scan):
+    """a v2 scan as v1 wrote it (the peek's focus_checked, no strip focus):
+    the page reads it as v2 (library.js scanFromV1)"""
+    s = dict(scan, schema=1, focus_checked=False)
+    del s["focus"]
+    return s
+
+
+def v2_frame(n, **kw):
     f = {"n": n, "decision": "confirmed", "ppi": None, "peek": None,
          "name": "", "emulsion": None, "cmyd": [0, 0, 0, 0], "rotate": 0,
          "detail": {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0,
@@ -1957,13 +1969,13 @@ def v1_frame(n, **kw):
     return f
 
 
-def v1_raw(n, b, sha=None):
+def v2_raw(n, b, sha=None):
     return {"file": "raw/%02d.dng" % n, "bytes": len(b),
             "sha256": sha or hashlib.sha256(b).hexdigest(), "task": n,
             "boot": 1}
 
 
-def v1_out(n, libft, cmyd=(0, 0, 0, 0), rotate=0):
+def v2_out(n, libft, cmyd=(0, 0, 0, 0), rotate=0):
     return {"file": "out/%02d.jpg" % n, "thumb": "out/thumbs/%02d.jpg" % n,
             "libft": libft, "stock": "generic-neg", "look": "",
             "cmyd": list(cmyd), "rotate": rotate}
@@ -2004,22 +2016,22 @@ def viewer_library(tmp):
     text = job.read_text()
 
     def scan(frames):
-        return {"schema": 1, "created": "2026-11-26T10:00:00",
+        return {"schema": 2, "created": "2026-11-26T10:00:00",
                 "versions": {"libft": "0.9.0", "sancho": "0.9.0"},
                 "holder": {"choice": "auto", "type": "24x217",
                            "code": "770C", "note": ""},
                 "ppi": 750, "jpeg": True, "stock": "generic-neg", "look": "",
                 "proxy": "raw/strip.dng", "detected": text, "job": text,
-                "focus_checked": False, "frames": frames}
+                "focus": None, "frames": frames}
     a = "scans/2026-11-26_001/"
     put[a + "scan.json"] = json.dumps(scan([
-        v1_frame(1, raw=v1_raw(1, d1), out=v1_out(1, "0.9.0")),
-        v1_frame(2, cmyd=[3, -2, 0, 1], rotate=90, raw=v1_raw(2, d2)),
-        v1_frame(4, raw=v1_raw(4, b"x" * 10),
-                 out=v1_out(4, LIBFT, cmyd=(1, 0, 0, 0))),
-        v1_frame(5, raw=v1_raw(5, b"x" * 10)),
-        v1_frame(6, raw=v1_raw(6, b"x" * 10)),
-        v1_frame(7, decision="pending")]), indent=2) + "\n"
+        v2_frame(1, raw=v2_raw(1, d1), out=v2_out(1, "0.9.0")),
+        v2_frame(2, cmyd=[3, -2, 0, 1], rotate=90, raw=v2_raw(2, d2)),
+        v2_frame(4, raw=v2_raw(4, b"x" * 10),
+                 out=v2_out(4, LIBFT, cmyd=(1, 0, 0, 0))),
+        v2_frame(5, raw=v2_raw(5, b"x" * 10)),
+        v2_frame(6, raw=v2_raw(6, b"x" * 10)),
+        v2_frame(7, decision="pending")]), indent=2) + "\n"
     put.update({a + "raw/strip.dng": proxy.read_bytes(), a + "raw/01.dng": d1,
                 a + "raw/02.dng": d2, a + "out/01.jpg": q1,
                 a + "out/thumbs/01.jpg": t1, a + "raw/04.dng": b"x" * 10,
@@ -2028,13 +2040,14 @@ def viewer_library(tmp):
     b = "scans/2026-11-26_002/"
     changed = bytearray(d1)
     changed[len(d1) // 2] ^= 0x01
-    put[b + "scan.json"] = json.dumps(scan([
-        v1_frame(1, raw=v1_raw(1, d1), out=v1_out(1, LIBFT))]), indent=2)
+    # its scan.json as v1 wrote it: read as v2 (library.js scanFromV1)
+    put[b + "scan.json"] = json.dumps(as_v1(scan([
+        v2_frame(1, raw=v2_raw(1, d1), out=v2_out(1, LIBFT))])), indent=2)
     put.update({b + "raw/strip.dng": proxy.read_bytes(),
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 2, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 3, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -2091,7 +2104,7 @@ def test_page_library_viewer(libviewer):
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 2, this page knows 1): "
+                             "page (scan schema 3, this page knows 2): "
                              "nothing is rendered or written here")
     # browsing reads library.json, the scan.json files and the thumbs
     # (shown), never a raw or a JPEG
@@ -2214,7 +2227,7 @@ def test_page_folder_writer(folder):
     (there before its data ended, each in several writes), the DNG the
     JPEG's size and Orientation, linear 16-bit, its description; no file
     beside an image (the print's text is the JPEG's comment); the scan's
-    scan.json checked against v1 field by field (the DNG's size and
+    scan.json checked against v2 field by field (the DNG's size and
     SHA-256 the file's), raw/strip.dng the strip's proxy (71 x 512); the
     window's lines through a small spool; without the folder API SCAN is
     off and said. No download anywhere."""
@@ -2261,13 +2274,13 @@ def test_page_folder_writer(folder):
     pt = dng_tags(proxy)
     assert pt[262][2] == 34892 and pt[258][1] == 3
     assert sorted(dng_pixels(proxy)[:2]) == [71, 512], dng_pixels(proxy)[:2]
-    # scan.json as the page wrote it (plan section 2, v1), field by field
+    # scan.json as the page wrote it (plan section 2, v2), field by field
     sc = out["scan"]
     assert json.loads(lv["files"][at + "scan.json"]["text"]) == sc
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "stock", "look", "proxy", "detected", "job",
-                        "focus_checked", "frames"], list(sc)
-    assert sc["schema"] == 1
+                        "focus", "frames"], list(sc)
+    assert sc["schema"] == 2
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]
@@ -2279,8 +2292,9 @@ def test_page_folder_writer(folder):
         [str(n) for n in range(1, 7)]
     assert re.findall(r"^\[frame (\d+)\]", sc["job"], re.M) == \
         [str(n) for n in range(1, 7)]
-    # the peek switch on, frame 1's window swept (nothing in the map)
-    assert sc["focus_checked"] is True
+    # the peek switch on, frame 1's window searched (nothing in the
+    # map): the strip's measured frames hold it
+    assert re.search(r"(?m)^frame 1 = ", sc["focus"]), sc["focus"]
     fr = by_frame(sc)
     assert sorted(fr) == [1, 2, 3, 4, 5, 6]
     win = out["task"]
@@ -2299,7 +2313,7 @@ def test_page_folder_writer(folder):
     f1 = fr[1]
     fo = f1["focus"]
     assert (fo["offset"], fo["scale"], fo["source"]) == \
-        (win["offset"], win["ppi"] * win["bin"], "sweep"), fo
+        (win["offset"], win["ppi"] * win["bin"], "search"), fo
     assert isinstance(fo["offset"], int) and fo["sweep"] == win["sweep"]
     assert re.match(r"sharp=", fo["stats"]), fo
     assert f1["raw"] == {"file": "raw/01.dng", "bytes": len(dng),
@@ -2416,15 +2430,15 @@ caledge = run_fixture("caledge", "edge",
 
 @needs_chrome
 def test_page_calibration_edge(caledge):
-    """rule (a), spec 10: a sweep's peak still at the end of its reach
-    after the follow-up: "focus calibration required at <scale>" (never
-    blocking: the window is not scanned, frame 1 is to retry); nothing
-    stored"""
+    """rule (a), spec 10: a search still rising at the end of its reach:
+    "focus calibration required at <scale>" (never blocking: the window
+    is not scanned, frame 1 is to retry); nothing stored (the map's
+    header alone: its five lines)"""
     out, box, _ = caledge
     b = bucket(out["body"]["window"])
     assert ("focus calibration required at %d: no peak inside the sweep's "
             "reach" % b) in out["fmw"]
-    assert out["map"].count("\n") == 4
+    assert out["map"].count("\n") == 5
     assert out["state1"] == "retry"
 
 

@@ -236,35 +236,47 @@ const ops = {
   stripProxy: (description, date) =>
     withPut([description, date], (...a) => (ok(X.ftw_strip_proxy(w, ...a)), out())),
   proxyLoad: dng => withPut([dng], (...a) => (ok(X.ftw_proxy_load(w, ...a)), null)),
-  // the plan's windows as the queue's tasks (kind share; the focus from
-  // the holder + bucket's offset, a peek where the window's frames peek
-  // and its bucket is not among checked: the holder's buckets checked
-  // this session) -> [{task | none, name, keys, scale, step, n, source,
-  // bucket, scan}]
-  tasks: (strip, checked) =>
-    withPut([strip], (ps) =>
-      withInts(checked, (c, n) => (ok(X.ftw_tasks(w, ps, c, n)), JSON.parse(text()))),
-    ),
+  // the plan's windows as the queue's tasks (kind share; the focus
+  // planned, spec 2026-11-25: the prior, a search where the frames peek)
+  // -> [{task, name, keys, scale, step, n, source (offset|search),
+  // bucket, scan, base, base_source, skipped, frame?, band?, width?,
+  // reference?, typical?, lean?}]
+  tasks: (strip) =>
+    withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text()))),
   // a landed window's share keys by its frames (share px)
   shareKeys: (frames, px) => withInts(frames, (p, n) => (ok(X.ftw_share_keys(w, p, n, px)), text())),
-  // a focus sweep: reset, each crop (offset, raw, .cal, .txt, .faul or
-  // null) -> {sharp}, then the decision (the first sweep's n, ppi, bin)
-  // -> {offset} | {sweep} | {none}, with stats and step
+  // a focus search's crops: reset, then each crop (offset, raw, .cal,
+  // .txt, .faul or null) scored by its grain -> {sharp}, or a score
   sweepReset: () => (X.ftw_sweep_reset(w), null),
   sweepAdd: (offset, raw, cal, meta, faul) =>
     withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_sweep_add(w, offset, ...a)), JSON.parse(text()))),
   sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
-  sweepDecide: (n, ppi, bin) => (ok(X.ftw_sweep_decide(w, n, ppi, bin)), JSON.parse(text())),
+  // the focus search over the crops scored so far (ppi, bin, the prior,
+  // the bucket's width, the band's reference, its typical in-focus
+  // score, lean) -> {next} | {peak,
+  // top, width, crops} | {none, edge}, with step and stats; rule 7 after
+  // the window (its offset and its band's score) -> {peak, top, width,
+  // off, dof, soft} | {none}
+  searchDecide: (ppi, bin, centre, width, reference, typical, lean) =>
+    (ok(X.ftw_search_decide(w, ppi, bin, centre, width, reference, typical, lean)),
+     JSON.parse(text())),
+  searchAfter: (ppi, bin, offset, score) =>
+    (ok(X.ftw_search_after(w, ppi, bin, offset, score)), JSON.parse(text())),
   // the focus map: Sancho's text ("" or null: empty) -> its records; its
   // keys that are no holder type (old ids, unused); planning's holder type
   focusmapLoad: (t) => withPut([t || null], (...a) => ok(X.ftw_focusmap_load(w, ...a))),
   focusmapUnknown: () => (ok(X.ftw_focusmap_unknown(w)), JSON.parse(text())),
   focusmapUse: (holder) =>
     withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
-  // a share sweep's or a passed check's peak as the holder + bucket's
-  // offset -> its line to PUT
-  focusmapOffset: (bucket, offset, date) => (ok(X.ftw_focusmap_offset(w, bucket, offset, date)), text()),
-  focusmapCheck: (bucket, peak, date) => (ok(X.ftw_focusmap_check(w, bucket, peak, date)), text()),
+  // a search's result into the holder + bucket's history -> the peaks
+  // line to PUT
+  focusmapPeak: (bucket, offset, crops, miss, width, top, date) =>
+    (ok(X.ftw_focusmap_peak(w, bucket, offset, crops, miss, width, top, date)), text()),
+  // the strip's measured frames: load the scan's focus text; put a frame's
+  // result -> the whole text (scan.json's focus)
+  focusStripLoad: (t) => withPut([t || null], (...a) => ok(X.ftw_focus_strip_load(w, ...a))),
+  focusStripPut: (frame, band, bucket, offset, top) =>
+    (ok(X.ftw_focus_strip_put(w, frame, band, bucket, offset, top)), text()),
   // the live edge check over one window's lines: begin (bucket, .cal,
   // .txt, its first line along in mm, the preview's .txt or null), raw
   // lines, end -> {blocks, low, high, strips}; join (new strip 0|1) ->
@@ -277,9 +289,11 @@ const ops = {
   edgeJoin: (fresh) => (ok(X.ftw_edge_join(w, fresh ? 1 : 0)), text()),
   // calibration rule (b) at ppi x bin's bucket -> {bucket, cells, median, dof95, warn}
   focusCalibration: (ppi, bin) => (ok(X.ftw_focus_calibration(w, ppi, bin)), JSON.parse(text())),
-  // the pre-scan check over the crops scored (sweepPoint/sweepAdd), cell
-  // the map's offset -> {in_spec, peak?, why?, stats}
-  checkDecide: (cell, ppi, bin) => (ok(X.ftw_check_decide(w, cell, ppi, bin)), JSON.parse(text())),
+  // rule 7: columns x0..x0+nx of a window scan's band lines (the page
+  // slices them) scored as a crop -> {sharp}
+  regionSharp: (raw, cal, meta, faul, x0, nx) =>
+    withPut([raw, cal, faul, meta], (...a) =>
+      (ok(X.ftw_region_sharpness(w, ...a, x0, nx)), JSON.parse(text()))),
   // the quick scan's JPEG while its window scans (decision 17), one
   // handle per frame, several open at once. begin: frame, the window's
   // .cal (bytes), .txt, .faul and defects (or null), the thumb's long

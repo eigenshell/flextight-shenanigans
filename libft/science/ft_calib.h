@@ -33,6 +33,29 @@ int32_t ft_split_calibration(const uint16_t* calibration, uint32_t lines,
                              uint32_t pixels, float* dark, float* white,
                              ft_err* error);
 
+/* The sensor's noise in the difference of neighbouring pixels (x and
+ * x + 1 on a line), in one channel, in transmittance units squared: the
+ * variance of that difference over the dark lines and over the white
+ * lines (as ft_split_calibration classifies them), each pixel over its
+ * own white - dark. A difference cancels what the line's pixels share
+ * (the lamp's flicker), so this is the noise the grain score
+ * (ft_measure_grain_sharpness) sees, not each pixel's own (which counts
+ * the flicker too: hardware 2026-11-25, a dense band's noise 7 % over
+ * all its measured energy).
+ *
+ * channel                  0 red, 1 green, 2 blue
+ * dark, white              the calibration's references
+ *                          (ft_split_calibration's)
+ * dark_pairs, white_pairs  receive pixels values each (pair x: x and
+ *                          x + 1; the last is 0)
+ *
+ * Returns 0, or -1 as ft_split_calibration (or a channel past 2). */
+int32_t ft_measure_calibration_noise(const uint16_t* calibration,
+                                     uint32_t lines, uint32_t pixels,
+                                     uint32_t channel, const float* dark,
+                                     const float* white, float* dark_pairs,
+                                     float* white_pairs, ft_err* error);
+
 /* Turn raw values into transmittance 0..1 with the dark and white
  * reference.
  *

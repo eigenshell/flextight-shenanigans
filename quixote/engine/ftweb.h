@@ -362,23 +362,23 @@ int ftw_sha256_end(ftw* w);
  * rounded here, once), ppi an integer, the group's bin, its frames, a
  * name stable for the same window ("w<frames>_h<hash>": the frames, then
  * FNV-1a 32 of the window's numbers), then "wait"; kind "share". The
- * focus (spec 2026-11-16, ft_plan_focusmap): the holder
- * (ftw_focusmap_use, required) + the window's bucket's stored offset,
- * else the holder's nearest measured bucket's, else 0 (the built-in
- * curve), no crops; a window whose frames peek (ftw_plan; one-scan-path
- * decision U9) in a bucket not among the n_checked checked ones (the
- * page's buckets of this holder checked this session), with room for a
- * crop: a 3-crop check around it, or a 5-crop sweep from 0 when the holder
- * was never measured
- * (ft_get_share_focus_step apart, inside +-FT_BRACKET_MAX_STEPS or the
- * sweep's own span), on a 1 mm band at the group's first frame that
- * leaves FT_FOCUS_W_MIN_MM across.
+ * focus (spec 2026-11-25): the prior (rule 2) is the holder + bucket's
+ * base (ft_get_focusmap_base: its peaks' median, else between its
+ * nearest measured buckets, else the nearest, else 0) plus this strip's
+ * deviation (ftw_focus_strip_*: its nearest measured frame's, against
+ * its bucket's base now); a window whose frames peek (ftw_plan), with
+ * room for a crop band (1 mm, FT_FOCUS_W_MIN_MM across, ft_find_focus_
+ * band: textured, then the most light), searches from it
+ * (rules 3, 4: its first 1 or 2 crops), unless the holder's history drops
+ * the crops (rule 9, "skipped":1); else it scans at the prior.
  * -> out: [{"task":{...},"keys":"<share keys>","scale","step","n","source"
- * (offset|check|sweep),"bucket","scan" (the planned offset, not for a
- * sweep)}]; the window count. keys: the share keys a window's .txt
- * carries (ft_format_share_metadata): ftw_jpeg_begin and ftw_dng_begin
- * need them. */
-int ftw_tasks(ftw* w, const char* strip, const int* checked, int n_checked);
+ * (offset|search),"bucket","scan" (the prior),"base","base_source"
+ * (ft_focusmap_base_source),"skipped", with a band
+ * "frame","band" (mm along), a search's "width","reference","typical",
+ * "lean"}];
+ * the window count. keys: what ft scan --job appended to a window's .txt
+ * (ft_write_share_metadata): ftw_cut needs them. */
+int ftw_tasks(ftw* w, const char* strip);
 /* The share keys for a landed window by its frames (the base job's
  * boxes; share = px): ftw_tasks' keys for a window the plan no longer
  * holds. -> out: the text. */
@@ -386,30 +386,55 @@ int ftw_share_keys(ftw* w, const int* frames, int n, double px);
 /* A focus sweep scored (the page's half of a sweep task): reset, then
  * each crop: ftw_sweep_add with its files (<name>_f<k>.raw, .cal, .faul
  * or NULL/0, .txt: px, x, bin read there) as ft's focus bracket read
- * them (flat field, faulty pixels at x, the colour rows realigned,
- * ft_measure_green_sharpness), or ftw_sweep_point with a score;
- * out: {"sharp"}. ftw_sweep_decide: the first sweep had n crops, at ppi
- * and bin: cli_focus_bracket's rule with one follow-up: out
- * {"offset":N} (ft_find_peak's top, rounded) | {"sweep":[..]} (the peak
- * at an end of the first sweep: the offsets not yet scanned of a sweep
- * of n centred there) | {"none":"<why>"} (a flat response, under 3 %, no
- * peak, or the peak still at an end after the follow-up; with "edge":1
- * when the peak stayed at an end: calibration rule (a)); each with
- * "stats" (the scores, for the ledger) and "step". Returns 0 or -1. */
+ * them (flat field, faulty pixels at x, the colour rows realigned)
+ * and scored by their grain (ft_measure_grain_sharpness, the sensor
+ * noise of the crop's own calibration taken out), or ftw_sweep_point
+ * with a score; out: {"sharp"}. ftw_search_decide decides. Returns 0 or
+ * -1. */
 int ftw_sweep_reset(ftw* w);
 int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
                   size_t raw_n, const unsigned short* cal, size_t cal_n,
                   const char* faul, size_t faul_n, const char* meta,
                   size_t meta_n);
 int ftw_sweep_point(ftw* w, double offset, double sharpness);
-int ftw_sweep_decide(ftw* w, int n, double ppi, int bin);
-/* The pre-scan check judged (spec 5): the crops scored as for a sweep
- * (ftw_sweep_reset, _add or _point), cell the map's offset they were
- * centred on, at ppi and bin. out: {"in_spec":1,"peak","stats"} or
- * {"in_spec":0,"why","peak" (when there is one),"stats"}: out of spec
- * at an end crop, more than DOF95/2 (at ppi x bin) from cell, a flat
- * response or no peak. Never asks for more crops. Returns 0 or -1. */
-int ftw_check_decide(ftw* w, double cell, double ppi, int bin);
+
+/* The focus search (spec 2026-11-25, libft's ft_focus_search) over the
+ * crops scored so far (ftw_sweep_reset, then _add or _point for each;
+ * a crop scored by its grain, ft_measure_grain_sharpness): at ppi and
+ * bin, from centre (the task's "scan"), the bucket's width ratio (0: not
+ * measured), the band's reference score (0: none), the bucket's typical
+ * in-focus score (the task's "typical"; 0: unknown, no two-crop stop),
+ * lean (+1/-1).
+ * -> out {"next":N} (scan it, decide again) | {"peak","top","width" (the
+ * measured k / the model's, 0 none),"crops"} | {"none":"<why>","edge"
+ * (1: no peak inside the reach, calibration rule a)}; each with "step"
+ * and "stats" (the scores, for the ledger). Returns 0 or -1. */
+int ftw_search_decide(ftw* w, double ppi, int bin, double centre, double width,
+                      double reference, double typical, int lean);
+/* Rule 7, after the window scanned at window_offset: its own lines over
+ * the crop band scored window_score (ftw_region_sharpness), with the
+ * search's crops (replayed as for ftw_search_decide). -> out {"peak",
+ * "top","width","off" (|peak - window_offset|),"dof","soft" (1: off by
+ * more than DOF95/2)} | {"none":1}. Returns 0 or -1. */
+int ftw_search_after(ftw* w, double ppi, int bin, double window_offset,
+                     double window_score);
+/* Rule 7's window score: pixels x0..x0+nx of a window scan's raw lines
+ * (its .cal, .faul or NULL/0, .txt: px, x, bin; the band's lines only:
+ * the page slices them), scored as ftw_sweep_add scores a crop -> out
+ * {"sharp"} (null: none). Returns 0 or -1. */
+int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
+                         const unsigned short* cal, size_t cal_n,
+                         const char* faul, size_t faul_n, const char* meta,
+                         size_t meta_n, int x0, int nx);
+/* The strip's measured frames (the page keeps their text as scan.json's
+ * focus): load its text (NULL/0: none; other keys skipped) -> the frames
+ * read; put one frame's result (its band's middle along, bucket, the
+ * focus, the band's in-focus score) -> out:
+ * the whole text, to keep.
+ * Returns the count, 0 or -1. */
+int ftw_focus_strip_load(ftw* w, const char* text, size_t n);
+int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
+                        double offset, double top);
 
 /* ------------------------------------------------------------ focus map */
 
@@ -418,8 +443,8 @@ int ftw_check_decide(ftw* w, double cell, double ppi, int bin);
  * /api/focusmap; NULL/0: empty). Returns its records (cells and holder
  * + bucket records), or -1 (a corrupt text: the map emptied, error
  * said). The page keeps it in step: every
- * line it PUTs comes from ftw_focusmap_offset, ftw_focusmap_check or
- * ftw_edge_join, which change it here first. */
+ * line it PUTs comes from ftw_focusmap_peak or ftw_edge_join, which
+ * change it here first. */
 int ftw_focusmap_load(ftw* w, const char* text, size_t n);
 /* the map's keys that are no holder type (old holder ids: read, kept,
  * never planned from or written), in order -> out: ["id",...]; their
@@ -428,14 +453,12 @@ int ftw_focusmap_unknown(ftw* w);
 /* What planning uses: the strip's holder type (ft_find_holder).
  * ftw_tasks refuses until this is set. */
 int ftw_focusmap_use(ftw* w, const char* holder);
-/* A share sweep's peak as the holder + bucket's offset: conf 1, date
- * -> out: its offset line, to PUT. */
-int ftw_focusmap_offset(ftw* w, int bucket, double offset, int date);
-/* A passed check (the peek): its peak (rounded half away from zero) the
- * holder + bucket's offset, conf + 1, date (none stored there yet: the
- * check was around the nearest bucket's offset, conf 1) -> out: the
- * offset line. */
-int ftw_focusmap_check(ftw* w, int bucket, double peak, int date);
+/* A focus search's result into the holder + bucket's history (rule 6,
+ * ft_record_focusmap_peak): offset, crops, miss (|offset - the prior|),
+ * width (measured k / the model's, 0 none), top (the band's in-focus
+ * score, 0 none), date -> out: the peaks line, to PUT. */
+int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
+                      double width, double top, int date);
 
 /* The live edge check (spec 2026-11-16 rule 3, libft's ft_edgeband): one
  * window scan's lines as they come. ftw_edge_begin: the holder's

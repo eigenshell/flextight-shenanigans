@@ -1,22 +1,47 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft_sharpness: pinned to ft's old green_sharpness (values from the
- * pre-split ft code, characterization run, 2026-11-11; the same code and
- * flags, so exact ==). The strip is strip_raw's synth recipe: 5 full
- * frames at 4 + 38 k mm, 36 mm long, on the standard preview's axes. */
+/* ft_sharpness: pinned to ft's old green_sharpness
+ * (values from the pre-split ft code, characterization run,
+ * 2026-11-11; the same code and flags, so exact ==). The strip is
+ * strip_raw's synth recipe: 5 full frames at 4 + 38 k mm, 36 mm long, on
+ * the standard preview's axes; the frames are the boxes the run's frame
+ * detection found. */
+#include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
+#include "ft_job.h"
 #include "ft_preview.h"
 #include "ft_sharpness.h"
 #include "test/ftest.h"
 #include "test/synth.h"
 
+/* the run's values per frame: its box, the band's y and score */
+/* the run's per-frame band: frame box, band y, score */
+static const double FRAME[5][4] = {{4.0640000000000001, 35.995428571428569,
+                                    4.1131873015872165, 23.996952380951736},
+                                   {42.091428571428573, 35.995428571428569,
+                                    4.1131873015872165, 23.996952380951736},
+                                   {80.070476190476185, 35.995428571428576,
+                                    4.1131873015872165, 23.996952380951736},
+                                   {118.04952380952381, 36.0438095238095,
+                                    4.1131873015872165, 23.996952380951736},
+                                   {156.07695238095235, 35.99542857142859,
+                                    4.1131873015872165, 23.996952380951736}};
 int main(void) {
   static float flat[64 * 64 * 3];
+  ft_job_frame frames[5];
   ft_axes ax;
   synth_spec s;
   float *t, *ff;
   int lines, px, i, k;
   size_t n;
+  memset(frames, 0, sizeof frames);
+  for(i = 0; i < 5; i++) {
+    frames[i].along_start_mm = FRAME[i][0];
+    frames[i].length_mm = FRAME[i][1];
+    frames[i].across_start_mm = FRAME[i][2];
+    frames[i].width_mm = FRAME[i][3];
+  }
   ft_get_preview_axes(ft_find_preview("standard"), FT_PREVIEW_FIRST_PIXEL, &ax);
   synth_default(&s, FT_FILM_NEGATIVE);
   s.x_mm0 = ax.first_pixel_mm;
@@ -34,12 +59,44 @@ int main(void) {
   for(i = 0; i < 64 * 64 * 3; i++) flat[i] = 0.5f;
   CHECK(ft_measure_green_sharpness(flat, 64, 64) == 0);
 
-  /* a flat strip at full size */
+  /* ft_find_focus_band (spec 2026-11-25 rule 5): frame 1's candidates
+   * all textured alike (the synth strip's frame as it is, each line's
+   * green times 0.1 except candidate 3's band, times 1): the bright one,
+   * not the most textured; the strip as it is: the same as the most
+   * textured when that is the brightest */
+  {
+    const ft_job_frame* f = &frames[0];
+    double score = -1,
+           bright_y = f->along_start_mm + 2 + (f->length_mm - 4) * 3 / 10.0;
+    float* dim = malloc((size_t)lines * px * 3 * sizeof *dim);
+    CHECK(dim != NULL);
+    for(int l = 0; l < lines; l++) {
+      double mm = ax.first_line_mm + l * ax.mm_per_line;
+      double gain = fabs(mm - bright_y) <= 0.6 ? 1.0 : 0.1;
+      for(int c = 0; c < px * 3; c++) {
+        dim[(size_t)l * px * 3 + c] = (float)(t[(size_t)l * px * 3 + c] * gain);
+      }
+    }
+    CHECK(ft_find_focus_band(dim, lines, px, &ax, f, &score) == bright_y);
+    CHECK(score > 0);
+    free(dim);
+    /* too small a strip: the frame's middle, score 0 */
+    CHECK(ft_find_focus_band(flat, 64, 64, &ax, f, &score) ==
+          22.061714285714285);
+    CHECK(score == 0);
+  }
+
+  /* a flat strip at full size: every band fits, none textured */
   n = (size_t)lines * px * 3;
   ff = malloc(n * sizeof *ff);
   CHECK(ff != NULL);
   for(i = 0; i < (int)n; i++) ff[i] = 0.5f;
   CHECK(ft_measure_green_sharpness(ff, lines, px) == 0);
+  for(i = 0; i < 5; i++) {
+    double score = -1;
+    ft_find_focus_band(ff, lines, px, &ax, &frames[i], &score);
+    CHECK(score == 0);
+  }
   free(ff);
   free(t);
   return TEST_DONE();

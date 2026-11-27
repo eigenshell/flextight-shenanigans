@@ -117,11 +117,19 @@ static void run_during_scan(void) {
   if(hook != NULL) hook();
 }
 
+/* each window scan's calibration reuse, in order (g_reused_count of
+ * them): a focus search calibrates once (spec 2026-11-25 Part B) */
+static bool g_reused[16];
+static uint32_t g_reused_count;
+
 static sc_window_outcome scan_window(void* context, const sc_window* window,
                                      int64_t keep_lines, uint32_t hold_ms,
                                      const sc_task_context* task,
                                      sc_scan_result* result) {
   (void)context;
+  if(g_reused_count < sizeof g_reused / sizeof g_reused[0]) {
+    g_reused[g_reused_count++] = task->is_calibration_reused;
+  }
   /* the queue never caps a window: the whole window */
   CHECK_CALLBACK(keep_lines == 0);
   CHECK_CALLBACK(hold_ms == SC_QUEUE_SCAN_HOLD_MS);
@@ -603,7 +611,11 @@ static void test_sweep_then_offset(void) {
   static const int64_t SWEEP[] = {-500, 0, 500};
   sc_task task = make_sweep_task("w01", SWEEP, 3);
   uint32_t id = add(&task);
+  g_reused_count = 0;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  /* crop 1 calibrates, crops 2 and 3 reuse its calibration */
+  CHECK(g_reused_count == 3);
+  CHECK(g_reused[0] == false && g_reused[1] && g_reused[2]);
   expect_trace("focus 1 crop 1 at -500\nopen 1 crop 1\n" CROP_SCAN("-500")
                "close 1 crop 1 keep\n"
                "focus 1 crop 2 at 0\nopen 1 crop 2\n" CROP_SCAN("0")
@@ -624,6 +636,8 @@ static void test_sweep_then_offset(void) {
         SC_ANSWER_NOT_WAITING);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_trace("open 1 crop 0\n" WINDOW_SCAN("0") "close 1 crop 0 keep\n");
+  /* the window calibrates for itself */
+  CHECK(g_reused_count == 4 && g_reused[3] == false);
   expect_state(id, SC_TASK_DONE, "");
   CHECK(strcmp(ledger_text(), "1 s1 share frame=3 done whole\n") == 0);
   finish_queue();
@@ -645,7 +659,10 @@ static void test_sweep_then_more(void) {
   char reason[SC_REASON_MAX];
   CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
         SC_ANSWER_ACCEPTED);
+  g_reused_count = 0;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  /* crops asked after the wait reuse crop 1's calibration too */
+  CHECK(g_reused_count == 2 && g_reused[0] && g_reused[1]);
   expect_trace("focus 1 crop 4 at 1000\nopen 1 crop 4\n" CROP_SCAN(
     "1000") "close 1 crop 4 keep\n"
             "focus 1 crop 5 at 1500\nopen 1 crop 5\n" CROP_SCAN(

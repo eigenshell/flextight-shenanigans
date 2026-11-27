@@ -530,6 +530,12 @@ def keys(payload):
     return dict(l.split("=", 1) for l in text(payload).splitlines())
 
 
+def set_windows(s):
+    """the fake's command log: every SetWindow's (0x24) data, in hex"""
+    return [l.split()[-1] for l in s.log.read_text().splitlines()
+            if l.split()[3].startswith("24")]
+
+
 def scans(records):
     """the records per scan: {crop: {header, faul, cal, image, end}}"""
     out = {}
@@ -703,6 +709,54 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
         hs = scans(sock_all(s, sh))[0]["header"]
         assert s.wait(sh)["state"] == "done"
         assert (hs["bits"], hs["encoding"]) == ("16", "linear")
+    finally:
+        s.close()
+
+
+def test_data_search_calibrates_once(binary, tmp_path):
+    """a focus search calibrates once (spec 2026-11-25 Part B): crop 1's
+    scan carries the 250 CAL lines; crops 2 and 3 go out with the
+    descriptor's calibration total (@52) at 10 (no calibration, the drum
+    moves: firmware walkthrough section 3), carry none (cal_lines=0,
+    cal_from=1, their first IMAGE right after the FAUL) and their image
+    from the first flood once the scanner scans (no stale ring lines),
+    the firmware's kept lead lines dropped: their lines are crop 1's; every
+    end descriptor as captured (@52 230)"""
+    s = data_server(binary, tmp_path)
+    try:
+        tid = s.add(sweep())
+        d = Sock(s)
+        d.open(tid)
+        got = []
+        while not got or got[-1][0] != END or \
+                not got[-1][2].startswith(b"crop=3 "):
+            got.append(d.record())
+            if len(got) % 16 == 0:
+                d.ack(tid, got[-1][1] + 1)
+        d.ack(tid, got[-1][1] + 1)
+        s.wait(tid, ("waiting",))
+        sc = scans(got)
+        assert sorted(sc) == [1, 2, 3]
+        assert len(sc[1]["cal"]) == 250
+        assert sc[1]["header"]["cal_lines"] == "250"
+        assert "cal_from" not in sc[1]["header"]
+        for k in (2, 3):
+            h = sc[k]["header"]
+            assert sc[k]["cal"] == [] and h["cal_lines"] == "0"
+            assert h["cal_from"] == "1"
+            assert int(h["image_base"]) == sc[k]["first"] + 2
+            assert len(sc[k]["image"]) == len(sc[1]["image"]) > 0
+            # the fake's lines: 0x01 from byte 1 (stale 0xee, lead 0xdd)
+            assert [l[1:] for l in sc[k]["image"]] == \
+                [l[1:] for l in sc[1]["image"]]
+        d.bye()
+        # the SetWindows: three scans, each followed by its end x2
+        windows = set_windows(s)
+        scans_out = [w for w in windows if w[22 * 2:26 * 2] != "00000000"]
+        ends = [w for w in windows if w[22 * 2:26 * 2] == "00000000"]
+        assert [w[52 * 2:54 * 2] for w in scans_out[-3:]] == \
+            ["00e6", "000a", "000a"]
+        assert {w[52 * 2:54 * 2] for w in ends} == {"00e6"}
     finally:
         s.close()
 
@@ -1761,8 +1815,7 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code):
         no_scan_files(s)
         # the preview's SetWindow: drum 12500 (0x30d4) at @64, 5453
         # (0x154d) lines at @26
-        windows = [l.split()[-1] for l in s.log.read_text().splitlines()
-                   if l.split()[3].startswith("24")]
+        windows = set_windows(s)
         assert any(w[26 * 2:30 * 2] == "0000154d" and
                    w[64 * 2:68 * 2] == "000030d4" for w in windows), windows
     finally:
@@ -1790,9 +1843,11 @@ def test_routes_under_concurrent_requests(ctl):
 
 
 # --- the focus map (focusmap.txt, spec 2026-11-14 sections 1, 8; version
-# 2: spec 2026-11-16) ---
+# 2: spec 2026-11-16; version 3, the peaks: spec 2026-11-25) ---
 
-MAP_HEAD = ("# focusmap 2\n# holder scale offset offset conf date\n"
+MAP_HEAD = ("# focusmap 3\n"
+            "# holder scale peaks offset/date/crops/miss/width/top ...\n"
+            "# holder scale offset offset conf date\n"
             "# holder scale edge strips blocks mean_nm m2_nm2\n"
             "# holder scale block offset conf date [suspect]\n")
 MAP_ONE = MAP_HEAD + "24x217 4000 12 -350 3 20261114\n"
@@ -1873,7 +1928,7 @@ def test_focusmap_corrupt_is_kept_aside(binary, tmp_path):
             "store_failed": False}
         assert (tmp_path / "focusmap.txt.bad").read_text() == "garbage\n"
         assert not (tmp_path / "focusmap.txt").exists()
-        assert ("focusmap.txt: focusmap: the first line is not # focusmap 2;"
+        assert ("focusmap.txt: focusmap: the first line is not # focusmap 3;"
                 " kept as focusmap.txt.bad, an empty focus map") in s.output()
     finally:
         s.close()

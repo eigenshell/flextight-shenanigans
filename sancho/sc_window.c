@@ -348,6 +348,7 @@ int32_t sc_scan_descriptor(const sc_scan_request* request,
   sc_scan_request run = *request;
   run.lamp = context->lamp;
   run.first_hold_ms = context->first_hold_ms;
+  run.is_calibration_reused = context->is_calibration_reused;
   run.abort = context->abort;
   run.progress = context->progress;
   run.progress_context = context->progress_context;

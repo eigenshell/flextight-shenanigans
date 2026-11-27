@@ -66,6 +66,32 @@ static long g_image_lines; /* image lines since the last SetWindow */
 /* the holder's lines before FlexColor's line 0 the last SetWindow asked
  * for (its drum position below 24500) */
 static long g_lead_lines;
+/* micro-scan's state (INQUIRY byte 0x35): idle (8) until a scan's
+ * descriptor, scanning (36) from it, idle again from its end descriptor.
+ * A scan with no calibration (@52 <= 10) homes and seeks its drum first
+ * (FAKE_SEEK_MS, virtual): until then it reports the seek (32) and its
+ * image floods get the ring's stale lines (STALE_BYTE); then it keeps
+ * the firmware's lead lines (2 x 12 / bin, LEAD_BYTE) before its image
+ * (notes/firmware/2026-10-19-firmware-walkthrough.md S32, S36) */
+#define FAKE_STATE_IDLE 8
+#define FAKE_STATE_SEEK 32
+#define FAKE_STATE_SCANNING 36
+#define FAKE_SEEK_MS 1500
+#define STALE_BYTE 0xee
+#define LEAD_BYTE 0xdd
+static int g_state = FAKE_STATE_IDLE;
+static int g_is_seeking; /* the last scan has no calibration */
+static uint32_t g_window_ms;
+static long g_kept_lead; /* its lead lines still to send */
+
+/* micro-scan's state now */
+static int scan_state(void) {
+  if(g_state == FAKE_STATE_SCANNING &&
+     g_is_seeking &&
+     g_now - g_window_ms < FAKE_SEEK_MS)
+    return FAKE_STATE_SEEK;
+  return g_state;
+}
 
 /* the scanner's holder (2026-11-18): FlexColor's drum position, the
  * lead per drum steps, where the barcode lies in a 658-line lead and
@@ -199,6 +225,11 @@ int32_t io_send_command_to(io_scanner_handle device, const uint8_t* cdb,
     memset(data, 0, data_len);
     memcpy(data, head, 8);
     memcpy(data + 8, id, 28);
+    /* micro-scan answers its state at byte 0x35 (sc_live.h) */
+    if(strcmp(p, "micro-scan") == 0 && data_len > 0x35) {
+      data[0x35] = (uint8_t)scan_state();
+      return data_len < 96 ? (int)data_len : 96;
+    }
     return 36;
   }
   if(dir == IO_FROM_DEVICE) {
@@ -215,10 +246,27 @@ int32_t io_send_command_to(io_scanner_handle device, const uint8_t* cdb,
   }
   if(cdb[0] == 0x24 && strcmp(p, "micro-scan") == 0) {
     g_busy = 1;
-    /* a new scan: calibration floods first, the image from line 0 */
+    /* a new scan: calibration floods first, the image from line 0; a
+     * calibration total (@52, big-endian) of 10 or less: none, the
+     * first flood is the image (the firmware's, notes/firmware/
+     * 2026-10-19-firmware-walkthrough.md section 3) */
     g_floods = 0;
     g_image_lines = 0;
     g_lead_lines = 0;
+    g_is_seeking = 0;
+    g_kept_lead = 0;
+    g_window_ms = g_now;
+    /* an end descriptor: no pixels (@22) */
+    g_state = data_len >= 26 && (data[22] | data[23] | data[24] | data[25]) == 0
+                ? FAKE_STATE_IDLE
+                : FAKE_STATE_SCANNING;
+    if(g_state == FAKE_STATE_SCANNING &&
+       data_len >= 54 &&
+       (((unsigned)data[52] << 8) | data[53]) <= 10) {
+      g_floods = 2;
+      g_is_seeking = 1;
+      g_kept_lead = data[51] == 0 ? 0 : 2 * (12 / data[51]);
+    }
     if(data_len >= 68) {
       /* the drum position, big-endian at @64 */
       long drum = ((long)data[64] << 24) |
@@ -371,6 +419,21 @@ static void image_line(flood_kind kind, uint8_t* buf, uint16_t len) {
   }
 }
 
+/* An image flood's line from the ring before its image (STALE_BYTE,
+ * LEAD_BYTE: micro-scan's state above) into buf; 0 when the image's own
+ * lines come now. */
+static int ring_line(uint8_t* buf, uint16_t len) {
+  if(g_is_seeking == 0) return 0;
+  if(g_now - g_window_ms < FAKE_SEEK_MS) {
+    memset(buf, STALE_BYTE, len);
+    return 1;
+  }
+  if(g_kept_lead == 0) return 0;
+  g_kept_lead--;
+  memset(buf, LEAD_BYTE, len);
+  return 1;
+}
+
 io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
                                   uint16_t blklen, uint32_t timeout_ms,
                                   io_text_function* say, void* context) {
@@ -414,6 +477,10 @@ io_read_result io_read_queue_wait(io_read_queue* q, int32_t slot, long seq,
     memcpy(q->buf, empty, sizeof empty);
     *got = sizeof empty;
     return IO_READ_SHORT;
+  }
+  if(q->kind == FLOOD_IMAGE && ring_line(q->buf, q->blklen)) {
+    *got = q->blklen;
+    return IO_READ_FULL;
   }
   if(load_image_file()) {
     image_line(q->kind, q->buf, q->blklen);

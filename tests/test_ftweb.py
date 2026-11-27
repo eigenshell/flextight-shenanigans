@@ -1482,59 +1482,82 @@ def cli_out(tools, *args):
 
 
 def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
-              holder="24x217", peek=(), checked=()):
+              holder="24x217", peek=(), strip_focus=None):
     """peek: the frame numbers (1-based, the preview job's order) whose
-    peek is on; checked: the buckets checked this session"""
+    peek is on; strip_focus: strip.focus's text (the strip's measured
+    frames)"""
     m = "-"
     if fmap is not None:
         m = map_file(tmp_path, fmap)
+    f = "-"
+    if strip_focus is not None:
+        f = tmp_path / "strip.focus"
+        f.write_text(strip_focus)
     sizes = ["%g%s" % (px, ":1" if i + 1 in peek else "")
              for i, px in enumerate(SIZES)]
     return json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, strip, "-", m,
-                              holder, *sizes, *["@%d" % b for b in checked]))
+                              holder, f, *sizes))
 
 
 @needs_cc
 def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
     """the plan's windows as ftwebd's task bodies (body.c's keys, in
-    TASK_KEYS' order), integer um, window 1's frames peeking
-    with nothing measured: a 5-crop sweep on window 1; names stable for the
-    same window; the share keys for the cut"""
+    body_write_task's order), integer um; frames 1 and 2 peeking: each its
+    own window (spec 2026-11-25 rule 8) and its own focus search, nothing
+    measured: two crops a step either side of the curve; names stable for
+    the same window; the share keys for the cut"""
     got = cli_tasks(tools, tmp_path, peek=(1, 2))
     assert [t["name"] for t in got] == \
-        ["w01.02_h7c3c0632", "w03_hda0e3130", "w05_h42b00719"]
-    # window 1: ft_make_share_request's mm x 1000: along from frame 1's
-    # 4.0 - 2.0 margin to frame 2's 78.0 + 2.0 (2.000 + 78.000 mm), across
-    # the CCD's reach at 1729 ppi clipped to the holder's 0..32 mm less
-    # FT_JOB_EDGE_MM 0.01 each side (0.010 + 31.980 mm). ppi: the
-    # planner's 1729.x rounded (test_page pins 1729). Focus: never
-    # measured -> 5 crops centred on the curve, ft_get_share_focus_step at
-    # scale 1729: DOF95 = 980 (1 + m) / m^2, m = 3.4799e-4 x 1729 =
-    # 0.60167 -> 4336; / 2 = 2168 -> to 50: 2150. The crop: frame 1's
-    # 1 mm band at its centre along (4 + 36 / 2 = 22.0 -> 21.5 + 1.0),
-    # across its own 1.600 + 24.400 (inside 0.31..31.69)
+        ["w01_h7c400a0d", "w02_ha240c957", "w03_hda0e3130", "w05_h42b00719"]
+    # window 1: frame 1 alone, ft_make_share_request's mm x 1000: along
+    # from its 4.0 - 2.0 margin to 40.0 + 2.0, across the CCD's reach at
+    # 1729 ppi clipped to the holder's 0..32 mm less FT_JOB_EDGE_MM 0.01
+    # each side (0.010 + 31.980 mm). ppi: the planner's 1729.x rounded
+    # (test_page pins 1729). Focus: never measured -> the curve (0); the
+    # search's first two crops one step either side, ft_get_share_focus_
+    # step at scale 1729: DOF95 = 980 (1 + m) / m^2, m = 3.4799e-4 x 1729
+    # = 0.60167 -> 4336; / 2 = 2168 -> to 50: 2150. The crop: frame 1's
+    # 1 mm band at its middle along (no preview rows here: 4 + 36 / 2 =
+    # 22.0 -> 21.5 + 1.0), across its own 1.600 + 24.400
     assert got[0]["task"] == {
-        "strip": "webtest", "kind": "share", "name": "w01.02_h7c3c0632",
-        "window": {"x": 10, "y": 2000, "w": 31980, "h": 78000, "ppi": 1729,
+        "strip": "webtest", "kind": "share", "name": "w01_h7c400a0d",
+        "window": {"x": 10, "y": 2000, "w": 31980, "h": 40000, "ppi": 1729,
                    "bin": 1},
-        "focus": {"sweep": [-4300, -2150, 0, 2150, 4300],
+        "focus": {"sweep": [-2150, 2150],
                   "crop": {"x": 1600, "y": 21500, "w": 24400, "h": 1000}},
-        "frames": [1, 2], "then": "wait"}
+        "frames": [1], "then": "wait"}
     assert list(got[0]["task"]) == ["strip", "kind", "name", "window",
                                     "focus", "frames", "then"]
-    assert (got[0]["step"], got[0]["n"], got[0]["keys"]) == \
-        (2150, 5, KEYS_12)
+    assert (got[0]["step"], got[0]["n"], got[0]["source"], got[0]["scan"],
+            got[0]["frame"], got[0]["band"]) == \
+        (2150, 2, "search", 0, 1, 22.0)
+    assert (got[0]["base_source"], got[0]["width"], got[0]["reference"],
+            got[0]["lean"]) == (3, 0.0, 0.0, 1)
+    assert got[0]["keys"] == KEYS_12.split("share_frame=2")[0]
+    assert got[1]["task"]["window"]["y"] == 40000
+    assert got[1]["task"]["frames"] == [2]
     # frame 3 alone at 3000 px: 2117 ppi (test_page pins it); step at
     # 2117: m = 0.73669 -> DOF95 3136; / 2 = 1568 -> 1550; frame 3 not
     # peeking: the built-in curve (0), no crops
-    assert got[1]["task"]["window"]["ppi"] == 2117
-    assert (got[1]["step"], got[1]["n"], got[1]["source"]) == \
+    assert got[2]["task"]["window"]["ppi"] == 2117
+    assert (got[2]["step"], got[2]["n"], got[2]["source"]) == \
         (1550, 0, "offset")
-    assert got[1]["task"]["focus"] == {"offset": 0}
+    assert got[2]["task"]["focus"] == {"offset": 0}
     # the same plan again: the same names and bodies
     assert cli_tasks(tools, tmp_path, peek=(1, 2)) == got
-    # the peek off, nothing measured: never a crop, every window at 0
+    # at high ppi the band is as many lines as the grain score needs (64,
+    # the colour rows' 12 / bin and one each side: 78), not 1 mm: 8900 px
+    # -> 6280 ppi bin 1: 78 x 25.4 / 6280 mm, centred on the same 22.0
+    hi = json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, "webtest", "-",
+                            "-", "24x217", "-", "8900:1", 0, 0, 0, 0, 0))[0]
+    assert hi["task"]["window"]["ppi"] == 6280
+    h = 78 * 25.4 / 6280
+    assert hi["task"]["focus"]["crop"]["h"] == round(h * 1000)
+    assert hi["task"]["focus"]["crop"]["y"] == round((22.0 - h / 2) * 1000)
+    # the peek off, nothing measured: never a crop, every window at 0,
+    # frames 1 and 2 in one window again
     off = cli_tasks(tools, tmp_path)
+    assert [t["name"] for t in off][0] == "w01.02_h7c3c0632"
     assert [(t["source"], t["n"], t["scan"]) for t in off] == \
         [("offset", 0, 0)] * 3
     assert [t["task"]["focus"] for t in off] == [{"offset": 0}] * 3
@@ -1547,57 +1570,80 @@ def test_engine_share_keys_by_frames(tools):
     assert cli_out(tools, "--keys", PREVIEW_JOB, 2450, 1, 2) == KEYS_12
 
 
-def sweep(tools, n, ppi, b, points):
-    return json.loads(cli_out(tools, "--sweep", n, ppi, b,
+def search(tools, ppi, b, centre, width, reference, points, lean=1,
+           typical=0):
+    return json.loads(cli_out(tools, "--search", ppi, b, centre, width,
+                              reference, typical, lean,
                               *("%d=%s" % p for p in points)).splitlines()[-1])
 
 
-STATS5 = "sharp=-4300:0.1000,-2150:0.2000,0:0.3000"
+def log_parabola(points):
+    """the top, its score and k of the log-parabola through three
+    (offset, score) points (ft_focus_search's bracketed fit)"""
+    (x0, y0), (x1, y1), (x2, y2) = [(x, math.log(float(y))) for x, y in points]
+    d1, d2 = (y1 - y0) / (x1 - x0), (y2 - y1) / (x2 - x1)
+    q = (d2 - d1) / (x2 - x0)
+    p = (x0 + x1) / 2 - d1 / (2 * q)
+    return p, math.exp(y0 + d1 * (p - x0) + q * (p - x0) * (p - x1)), -q
 
 
 @needs_cc
-def test_engine_sweep_rule(tools):
-    """the page's answer to a sweep (cli_focus_bracket's rule, one
-    follow-up): the parabola's top through the best crop and its
-    neighbours; the peak at an end -> the sweep moved there (only the
-    offsets not yet scanned); still at an end, or flat -> no peak.
-    1729 ppi bin 1: step 2150 (test above)"""
-    # ft_find_peak through (-2150, .20) (0, .30) (2150, .25): x1 - h (y2 -
-    # y0) / (2 (y0 - 2 y1 + y2)) = 0 - 2150 x .05 / (2 x -.15) = 358.33
-    r = sweep(tools, 5, 1729, 1, [(-4300, "0.10"), (-2150, "0.20"),
-                                  (0, "0.30"), (2150, "0.25"),
-                                  (4300, "0.15")])
-    assert r == {"offset": 358, "peak": 358.333, "step": 2150,
-                 "stats": STATS5 + ",2150:0.2500,4300:0.1500"}
-    # rising to +4300: a sweep of 5 centred there, 0..8600 (inside its
-    # own span 8600 > 4000), the two not scanned
-    rise = [(-4300, "0.10"), (-2150, "0.20"), (0, "0.30"), (2150, "0.40"),
-            (4300, "0.50")]
-    r = sweep(tools, 5, 1729, 1, rise)
-    assert r["sweep"] == [6450, 8600] and "offset" not in r
-    # the follow-up's top at 6450 between .50 and .55: 6450 + 358.33
-    r = sweep(tools, 5, 1729, 1, rise + [(6450, "0.60"), (8600, "0.55")])
-    assert r["offset"] == 6808
-    # still rising after the follow-up: no peak (no fallback)
-    r = sweep(tools, 5, 1729, 1, rise + [(6450, "0.60"), (8600, "0.70")])
-    assert r["none"] == ("peak still at the end of the sweep (+8600): no "
-                         "usable peak")
-    # a 3-crop check at 2117 (step 1550) falling to -2170: centred
-    # there -> -3720, -2170, -620 (inside +-4000): -3720 is new
-    r = sweep(tools, 3, 2117, 1, [(-2170, "0.5"), (-620, "0.4"),
-                                  (930, "0.3")])
-    assert r["sweep"] == [-3720] and r["step"] == 1550
-    # (max - min) / max = .002 / .302 < 3 %: flat
-    r = sweep(tools, 3, 2117, 1, [(-2170, "0.300"), (-620, "0.301"),
-                                  (930, "0.302")])
-    assert r["none"] == "flat response (0.3000..0.3020): no usable peak"
-    # the top at -8600, the reach's end (+-8600 for 5 crops 2150 apart):
-    # nothing new to scan there
-    r = sweep(tools, 5, 1729, 1, [(-8600, "0.5"), (-6450, "0.4"),
-                                  (-4300, "0.3"), (-2150, "0.2"),
-                                  (0, "0.1")])
-    assert r["none"] == ("peak at the end of the reach (-8600): no usable "
-                         "peak")
+def test_engine_search_rule(tools):
+    """the focus search (spec 2026-11-25 rules 3, 4), the page's answer to
+    each crop: two crops give the peak with the curve's width (ln S = ln A
+    - k (x - p)^2, k from DOF95: ln(1/0.95) / (DOF95/2)^2); not close
+    enough: the next crop past the higher end; bracketed: the free
+    log-parabola; the reach, flat, a reference. 1729 ppi bin 1: step 2150
+    (test above)"""
+    k = math.log(1 / 0.95) / (dof95(1729, 1) / 2) ** 2
+
+    def pair_peak(low, high):
+        return math.log(high / low) / (4 * k * 2150)
+    # width measured (ratio 1) and a typical in-focus score the pair
+    # reaches half of: the pair's peak within half a step: done
+    r = search(tools, 1729, 1, 0, 1, 0, [(-2150, "0.25"), (2150, "0.26")],
+               typical=0.3)
+    assert r["peak"] == pytest.approx(pair_peak(0.25, 0.26), abs=0.1)
+    assert (r["crops"], r["width"], r["step"]) == (2, 0, 2150)
+    assert r["stats"] == "sharp=-2150:0.2500,2150:0.2600"
+    # no typical score known, or the pair under half of it (far out on the
+    # curve's flat tail: hardware 2026-11-25): never a two-crop stop
+    for typical in (0, 0.6):
+        r = search(tools, 1729, 1, 0, 1, 0, [(-2150, "0.25"), (2150, "0.26")],
+                   typical=typical)
+        assert "next" in r and "peak" not in r
+    # not measured: two crops only within 0.12 DOF95 (520 here); 0.27
+    # puts it at ~820: one step past the higher crop
+    assert pair_peak(0.25, 0.26) < 0.12 * dof95(1729, 1) < \
+        pair_peak(0.25, 0.27)
+    r = search(tools, 1729, 1, 0, 0, 0, [(-2150, "0.25"), (2150, "0.27")])
+    assert r["next"] == 4300 and "peak" not in r
+    # bracketed: the free log-parabola, its k against the model's
+    pts = [(-2150, "0.20"), (0, "0.30"), (2150, "0.25")]
+    top, score, kk = log_parabola(pts)
+    r = search(tools, 1729, 1, 0, 0, 0, pts)
+    assert r["peak"] == pytest.approx(top, abs=0.1)
+    assert r["top"] == pytest.approx(score, abs=1e-6)
+    assert r["width"] == pytest.approx(kk / k, abs=1e-3)
+    assert r["crops"] == 3
+    # rising toward the reach (+-max(4 steps, 4000) = 8600): the next
+    # crop would pass it -> no peak, edge (calibration rule a)
+    r = search(tools, 1729, 1, 3000, 0, 0, [(850, "0.2"), (5150, "0.4")])
+    assert r == {"none": "no peak inside the reach", "edge": 1,
+                 "step": 2150, "stats": "sharp=850:0.2000,5150:0.4000"}
+    # flat (under 3 %) over >= 2 DOF95: no texture, not the reach
+    r = search(tools, 1729, 1, 0, 0, 0, [(-4400, "0.300"), (0, "0.301"),
+                                         (4400, "0.302")])
+    assert (r["none"], r["edge"]) == \
+        ("flat response: no texture to focus on", 0)
+    # a reference (the band's in-focus score from before): one crop at
+    # the prior at >= 99 % of it is in focus
+    r = search(tools, 1729, 1, -620, 1, 0.30, [(-620, "0.299")])
+    assert (r["peak"], r["crops"]) == (-620, 1)
+    # short of it: the distance from the shortfall, on the lean side
+    r = search(tools, 1729, 1, -620, 1, 0.30, [(-620, "0.27")], lean=-1)
+    d = math.sqrt(math.log(0.30 / 0.27) / k)
+    assert r["next"] == -620 - round(d)
 
 
 def crop_files(d, name, rows):
@@ -1617,10 +1663,12 @@ def crop_files(d, name, rows):
 
 
 @needs_cc
-def test_engine_sweep_scores_the_crops(tools, tmp_path):
-    """a crop scored as ft's focus bracket scored it (flat field, rows
-    realigned, green sharpness): an even crop scores 0 (no gradient), a
-    sharp edge more than the same edge blurred; three even crops: flat"""
+def test_engine_search_scores_the_crops(tools, tmp_path):
+    """a crop scored by its grain (flat field, rows realigned, the
+    neighbour differences with the sensor noise taken out: the fake
+    calibration's lines are noiseless): an even crop scores 0, a sharp
+    edge more than the same edge blurred; three even crops over 2 DOF95:
+    flat"""
     pytest.importorskip("numpy")
     import numpy as np
     even = [[3000] * 16] * 40
@@ -1628,14 +1676,14 @@ def test_engine_sweep_scores_the_crops(tools, tmp_path):
     soft = [list(np.linspace(1000, 4000, 16).round().astype(int))] * 40
     paths = [crop_files(tmp_path, n, r) for n, r in
              (("e.raw", even), ("s.raw", edge), ("b.raw", soft))]
-    out = cli_out(tools, "--sweep", 3, 1729, 1, "-500@%s" % paths[0],
+    out = cli_out(tools, "--search", 1729, 1, 0, 0, 0, 0, 1, "-500@%s" % paths[0],
                   "0@%s" % paths[1], "500@%s" % paths[2]).splitlines()
     scores = [json.loads(l)["sharp"] for l in out[:3]]
     assert scores[0] == 0 and scores[1] > scores[2] > 0
-    out = cli_out(tools, "--sweep", 3, 1729, 1,
-                  *("%d@%s" % (o, paths[0]) for o in (-500, 0, 500)))
+    out = cli_out(tools, "--search", 1729, 1, 0, 0, 0, 0, 1,
+                  *("%d@%s" % (o, paths[0]) for o in (-4400, 0, 4400)))
     assert json.loads(out.splitlines()[-1])["none"] == \
-        "flat response (0.0000..0.0000): no usable peak"
+        "flat response: no texture to focus on"
 
 
 # --- the focus map (specs 2026-11-14, 2026-11-16): ftw_focusmap_*, through
@@ -1654,30 +1702,30 @@ def map_file(tmp_path, text, name="focusmap.txt"):
 
 @needs_cc
 def test_engine_focusmap_records(tools, tmp_path):
-    """the map's keys that are no holder type; a share sweep's peak as the
-    holder + bucket's offset (conf 1) and a passed peek's (its peak rounded, conf + 1; none stored at
-    that bucket: conf 1) as the line the page PUTs; refusals"""
+    """the map's keys that are no holder type; a focus search's result
+    into the history as the peaks line the page PUTs; refusals"""
     m = map_file(tmp_path, MAP_A + "1 4000 3 10 1 20261101\n")
     # an old holder id (no holder type): kept, reported
     assert json.loads(cli_out(tools, "--focusmap", m, "24x217", "unknown")) \
         == ["1"]
-    assert cli_out(tools, "--focusmap", m, "24x217", "offset", 1750,
-                   -410, 20261116) == \
-        "24x217 1750 offset -410 1 20261116\n"
-    # MAP_A's 1750 offset (conf 3): the peak -261.5 rounds away from zero
-    assert cli_out(tools, "--focusmap", m, "24x217", "check", 1750,
-                   -261.5, 20261116) == \
-        "24x217 1750 offset -262 4 20261116\n"
-    # a check around the nearest bucket's offset (none at 3000): 3000's
-    # first offset, conf 1
-    assert cli_out(tools, "--focusmap", m, "24x217", "check", 3000,
-                   -261.5, 20261116) == \
-        "24x217 3000 offset -262 1 20261116\n"
+    # a search's result into the history (spec 2026-11-25 rule 6): MAP_A's
+    # old 1750 offset first becomes the oldest peak (no crops); the peak
+    # -261.5 rounds away from zero, width 0.55 in thousandths
+    assert cli_out(tools, "--focusmap", m, "24x217", "peak", 1750, -261.5,
+                   3, 358.5, 0.55, 0.081, 20261125) == \
+        ("24x217 1750 peaks -620/20261101/0/0/0/0 "
+         "-262/20261125/3/359/550/81000\n")
+    # none at 3000 yet: its first peak
+    assert cli_out(tools, "--focusmap", m, "24x217", "peak", 3000, 100, 2,
+                   40, 0, 0, 20261125) == \
+        "24x217 3000 peaks 100/20261125/2/40/0/0\n"
     r = subprocess.run([str(tools), "--focusmap", str(m), "24x217",
-                        "check", "3025", "-261.5", "20261116"],
+                        "peak", "3025", "100", "2", "40", "0", "0",
+                        "20261125"],
                        capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
-        (1, "ftdev: focus map: a bad check (scale, offset or date)\n")
+        (1, "ftdev: focus map: a bad result (scale, offset, date, "
+            "bounds)\n")
     # not a holder type: refused (an old id too)
     for bad in ("a b", "1"):
         r = subprocess.run([str(tools), "--focusmap", "-", bad,
@@ -1687,7 +1735,7 @@ def test_engine_focusmap_records(tools, tmp_path):
     r = subprocess.run([str(tools), "--focusmap", str(bad), "24x217",
                         "unknown"], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
-        (1, "ftdev: focusmap: the first line is not # focusmap 2\n")
+        (1, "ftdev: focusmap: the first line is not # focusmap 3\n")
 
 
 @needs_cc
@@ -1716,86 +1764,47 @@ def test_engine_focus_calibration(tools, tmp_path):
 
 @needs_cc
 def test_engine_tasks_from_the_focus_map(tools, tmp_path):
-    """spec 2026-11-16, rules 1 and 2 (as decided 2026-11-16): a window
-    scans at its holder + bucket's offset, else the holder's nearest
-    measured bucket's, else 0, no crops; a window whose frames peek: a
-    3-crop check around it, or the
-    5-crop sweep from 0 when the holder was never measured"""
+    """spec 2026-11-25 rule 2: a window's prior is its holder + bucket's
+    base (its own offset, else between its measured neighbours by scale,
+    else the nearest, else 0) plus the strip's deviation (its nearest
+    measured frame's); a peek window searches from it (two crops, one
+    with a reference), unless the holder's history drops the crops (rule
+    9)"""
     got = cli_tasks(tools, tmp_path, fmap=MAP_A)
     # windows 1 and 3: 1729 ppi -> 50 x round(34.58) = 1750; window 2:
     # 2117 -> 2100
     assert [t["task"]["focus"] for t in got] == \
         [{"offset": -620}, {"offset": 450}, {"offset": -620}]
-    assert [(t["source"], t["bucket"], t["n"], t["scan"]) for t in got] == \
-        [("offset", 1750, 0, -620), ("offset", 2100, 0, 450),
-         ("offset", 1750, 0, -620)]
-    # the peek: window 1, 3 crops 2150 apart around -620 (inside +-4300)
-    # on frame 1's centre band (4 + 36 / 2 = 22.0 -> 21.5 + 1.0)
+    assert [(t["source"], t["bucket"], t["n"], t["scan"], t["base_source"])
+            for t in got] == \
+        [("offset", 1750, 0, -620, 0), ("offset", 2100, 0, 450, 0),
+         ("offset", 1750, 0, -620, 0)]
+    # the peek on frames 1 and 2: each its own window, a search from -620
+    # (2150 either side), on its frame's middle band
     got = cli_tasks(tools, tmp_path, fmap=MAP_A, peek=(1, 2))
     assert got[0]["task"]["focus"] == {
-        "sweep": [-2770, -620, 1530],
+        "sweep": [-2770, 1530],
         "crop": {"x": 1600, "y": 21500, "w": 24400, "h": 1000}}
-    assert (got[0]["source"], got[0]["n"], got[0]["scan"]) == \
-        ("check", 3, -620)
-    assert [t["source"] for t in got[1:]] == ["offset", "offset"]
-    # every frame peeking, no bucket checked this session: every window
-    # a check (the page posts the first and waits for its answer)
-    got = cli_tasks(tools, tmp_path, fmap=MAP_A, peek=(1, 2, 3, 5))
-    assert [(t["source"], t["n"]) for t in got] == [("check", 3)] * 3
-    assert [t["scan"] for t in got] == [-620, 450, -620]
-    # 1750 checked this session: its windows (1, 3) at the stored offset,
-    # no crops; 2100 still its own check
-    got = cli_tasks(tools, tmp_path, fmap=MAP_A, peek=(1, 2, 3, 5),
-                    checked=(1750,))
     assert [(t["source"], t["n"], t["scan"]) for t in got] == \
-        [("offset", 0, -620), ("check", 3, 450), ("offset", 0, -620)]
-    assert got[0]["task"]["focus"] == {"offset": -620}
-    got = cli_tasks(tools, tmp_path, fmap=MAP_A, peek=(1, 2, 3, 5),
-                    checked=(1750, 2100))
-    assert [t["source"] for t in got] == ["offset"] * 3
-    # the holder never measured (only an old id's rows, unused): the
-    # built-in curve (0), no crops; the peek on: the 5-crop sweep on
-    # window 1, the rest at 0
-    old = "# focusmap 2\n1 1750 offset -620 3 20261101\n"
-    got = cli_tasks(tools, tmp_path, fmap=old)
-    assert [(t["source"], t["n"], t["scan"]) for t in got] == \
-        [("offset", 0, 0)] * 3
-    got = cli_tasks(tools, tmp_path, fmap=old, peek=(1, 2))
-    assert [(t["source"], t["n"]) for t in got] == \
-        [("sweep", 5), ("offset", 0), ("offset", 0)]
-    assert got[0]["task"]["focus"]["sweep"] == [-4300, -2150, 0, 2150, 4300]
-    assert "scan" not in got[0]
-    # 2100 measured only: windows 1 and 3 (1750) its offset too, the
-    # nearest bucket; the peek on: a check around it, not a sweep
-    m2100 = "# focusmap 2\n24x217 2100 offset 450 1 20261101\n"
-    got = cli_tasks(tools, tmp_path, fmap=m2100)
-    assert [(t["source"], t["bucket"], t["scan"]) for t in got] == \
-        [("offset", 1750, 450), ("offset", 2100, 450),
-         ("offset", 1750, 450)]
-    got = cli_tasks(tools, tmp_path, fmap=m2100, peek=(1, 2))
-    assert [(t["source"], t["n"]) for t in got] == \
-        [("check", 3), ("offset", 0), ("offset", 0)]
-    assert got[0]["task"]["focus"]["sweep"] == [-1700, 450, 2600]
-    # the nearest of two (1700 and 1800 both 50 from 1750): the lower
+        [("search", 2, -620), ("search", 2, -620), ("offset", 0, 450),
+         ("offset", 0, -620)]
+    # 1750 between 1700 (-900) and 1800 (+300): -300 (by scale); 2100
+    # past the top: the nearest, 1800's
     got = cli_tasks(tools, tmp_path,
                     fmap="# focusmap 2\n24x217 1700 offset -900 1 "
                          "20261101\n24x217 1800 offset 300 1 20261101\n")
-    assert [t["scan"] for t in got] == [-900, 300, -900]
-    # the peek near the reach: 3 crops around 3500 moved inside +-4300
-    got = cli_tasks(tools, tmp_path, peek=(1, 2),
-                    fmap="# focusmap 2\n24x217 1750 offset 3500 1 "
-                         "20261101\n")
-    assert got[0]["task"]["focus"]["sweep"] == [0, 2150, 4300]
-    # at 2 steps (4300) too: the same crops, the offset among them
-    got = cli_tasks(tools, tmp_path, peek=(1, 2),
-                    fmap="# focusmap 2\n24x217 1750 offset 4300 1 "
-                         "20261101\n")
-    assert got[0]["task"]["focus"]["sweep"] == [0, 2150, 4300]
-    assert (got[0]["source"], got[0]["scan"]) == ("check", 4300)
-    # the map's version-1 cells are no offset: never measured, 0
+    assert [(t["scan"], t["base_source"]) for t in got] == \
+        [(-300, 1), (300, 2), (-300, 1)]
+    # the holder never measured (only an old id's rows): the curve, 0
     got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 2\n24x217 1750 8 -620 3 20261101\n")
-    assert [(t["source"], t["scan"]) for t in got] == [("offset", 0)] * 3
+                    fmap="# focusmap 2\n1 1750 offset -620 3 20261101\n")
+    assert [(t["scan"], t["base_source"]) for t in got] == [(0, 3)] * 3
+    # a peaks line: its median the base
+    got = cli_tasks(tools, tmp_path,
+                    fmap="# focusmap 3\n24x217 1750 peaks "
+                         "-700/20261120/2/0/0 -600/20261121/3/0/0 "
+                         "-500/20261122/2/0/0\n")
+    assert got[0]["scan"] == -600
     # a version 1 map: each holder + bucket's cells -> their median
     # (-620, -400, 100: -400; the suspect 9000 out)
     got = cli_tasks(tools, tmp_path,
@@ -1803,14 +1812,33 @@ def test_engine_tasks_from_the_focus_map(tools, tmp_path):
                          "24x217 1750 20 -400 1 20261101\n"
                          "24x217 1750 30 100 1 20261101\n"
                          "24x217 1750 31 9000 0 20261101\n")
-    assert [got[0]["task"]["focus"], got[2]["task"]["focus"]] == \
-        [{"offset": -400}, {"offset": -400}]
-    assert got[1]["task"]["focus"] == {"offset": -400}
+    assert [t["task"]["focus"] for t in got] == [{"offset": -400}] * 3
+    # the strip's deviation: frame 1 measured at -420 against its base
+    # -620 (+200): every window's prior moves with it, across buckets
+    # (film height); the peek on frame 1 again: its own band's in-focus
+    # score is the reference, one crop at the prior
+    measured = cli_out(tools, "--strip-focus", "-", 1, 22.0, 1750, -420,
+                       0.08)
+    got = cli_tasks(tools, tmp_path, fmap=MAP_A, strip_focus=measured)
+    assert [(t["scan"], t["scan"] - t["base"]) for t in got] == \
+        [(-420, 200), (650, 200), (-420, 200)]
+    got = cli_tasks(tools, tmp_path, fmap=MAP_A, strip_focus=measured,
+                    peek=(1,))
+    assert got[0]["task"]["focus"]["sweep"] == [-420]
+    assert (got[0]["n"], got[0]["reference"]) == (1, 0.08)
+    # rule 9: eight searched results at 1750, each within 100 steps of
+    # its prior, DOF95/4 = 1084: the peek's crops are dropped
+    quiet = ("# focusmap 3\n24x217 1750 peaks " +
+             " ".join("0/202611%02d/2/100/0" % d for d in range(1, 9)) + "\n")
+    got = cli_tasks(tools, tmp_path, fmap=quiet, peek=(1, 2))
+    assert [(t["source"], t["skipped"]) for t in got][:2] == \
+        [("offset", 1), ("offset", 1)]
+    assert got[0]["task"]["focus"] == {"offset": 0}
     # not a holder type: refused ("auto" whose barcode named none of
     # ours, a FlexColor holder not supported yet: nothing planned)
     for bad in ("a b", "auto", "36x24x5"):
         r = subprocess.run([str(tools), "--tasks", str(PREVIEW_JOB), "s",
-                            "-", "-", bad, *map(str, SIZES)],
+                            "-", "-", bad, "-", *map(str, SIZES)],
                            capture_output=True, text=True)
         assert (r.returncode, r.stderr) == \
             (1, "ftdev: focus map: not a holder type\n"), bad
@@ -1819,10 +1847,8 @@ def test_engine_tasks_from_the_focus_map(tools, tmp_path):
 @needs_cc
 def test_engine_peek_skips_a_window_without_room(tools, tmp_path):
     """a window with no room for a focus crop (frames 1 and 2 cut to
-    1 mm across, under FT_FOCUS_W_MIN_MM 2) scans at its stored offset
-    rather than "none", while window 2, whose frame peeks too, takes its
-    own; the holder never measured: window 1 at 0, the
-    sweep on window 2"""
+    1 mm across, under FT_FOCUS_W_MIN_MM 2) scans at its prior rather
+    than "none", while frame 3, whose peek is on too, searches"""
     job = tmp_path / "narrow.job"
     job.write_text(PREVIEW_JOB.read_text()
                    .replace("window = 4.000 1.600 36.000 24.400",
@@ -1835,27 +1861,15 @@ def test_engine_peek_skips_a_window_without_room(tools, tmp_path):
         sizes = ["%g%s" % (px, ":1" if i + 1 in peek else "")
                  for i, px in enumerate(SIZES)]
         return json.loads(cli_out(tools, "--tasks", job, "webtest", "-", m,
-                                  "24x217", *sizes))
+                                  "24x217", "-", *sizes))
     got = tasks(MAP_A, (1, 2, 3))
-    assert [(t["source"], t["n"]) for t in got] == \
-        [("offset", 0), ("check", 3), ("offset", 0)]
+    assert [(t["source"], t["n"], t["scan"]) for t in got] == \
+        [("offset", 0, -620), ("offset", 0, -620), ("search", 2, 450),
+         ("offset", 0, -620)]
     assert got[0]["task"]["focus"] == {"offset": -620}
-    assert got[0]["scan"] == -620
-    # the peek off: the same window at its offset
-    got = tasks(MAP_A, ())
-    assert got[0]["task"]["focus"] == {"offset": -620}
-    # 1750 never measured, 2100 is: window 1 at 2100's offset, the
-    # check on window 2, window 3 at the offset
-    got = tasks("# focusmap 2\n24x217 2100 offset 450 1 20261101\n",
-                (1, 2, 3))
-    assert [(t["source"], t["scan"]) for t in got] == \
-        [("offset", 450), ("check", 450), ("offset", 450)]
-    # the holder never measured: window 1 at 0 (no room for the sweep),
-    # the sweep on window 2
-    got = tasks("# focusmap 2\n", (1, 2, 3))
-    assert [(t["source"], t["n"]) for t in got] == \
-        [("offset", 0), ("sweep", 5), ("offset", 0)]
-    assert got[0]["task"]["focus"] == {"offset": 0}
+    # the holder never measured: from the curve
+    got = tasks("# focusmap 3\n", (1, 2, 3))
+    assert got[2]["task"]["focus"]["sweep"] == [-1550, 1550]
 
 
 def edge_window(tmp_path, rises, lines, ppi=2540, px=64):
@@ -1916,79 +1930,63 @@ def test_engine_edge_check(tools, tmp_path):
     assert out[2].startswith("24x217 2550 edge 0 2 100000 ")
 
 
-def check(tools, cell, ppi, b, points):
-    return json.loads(cli_out(tools, "--check", cell, ppi, b,
-                              *("%d=%s" % p for p in points)))
-
-
-CHECK3 = [(-2770, "0.20"), (-620, "0.30"), (1530, "0.25")]
+@needs_cc
+def test_engine_search_after(tools):
+    """rule 7: the window's own band score at the focus it scanned at,
+    with the crops, gives the log-parabola's peak; off by more than
+    DOF95/2: soft"""
+    pts = [(-2150, "0.20"), (2150, "0.25")]
+    top, score, kk = log_parabola([(-2150, 0.20), (0, 0.30), (2150, 0.25)])
+    r = json.loads(cli_out(tools, "--after", 1729, 1, 0, 0.30,
+                           *("%d=%s" % p for p in pts)))
+    assert r["peak"] == pytest.approx(top, abs=0.1)
+    assert (r["soft"], r["off"]) == (0, round(abs(top)))
+    # the window scanned far off the crops' peak: soft
+    r = json.loads(cli_out(tools, "--after", 1729, 1, 4300, 0.05,
+                           "0=0.30", "2150=0.20"))
+    assert r["soft"] == 1 and r["off"] > dof95(1729, 1) / 2
+    # too few points: none
+    assert json.loads(cli_out(tools, "--after", 1729, 1, 0, 0.3,
+                              "2150=0.2")) == {"none": 1}
 
 
 @needs_cc
-def test_engine_check_rule(tools):
-    """the pre-scan check (spec 5, decision 8): in spec when the peak is
-    inside the crops and within DOF95/2 of the cell; out of spec at an
-    end crop, far from the cell, flat. 1729 ppi bin 1: DOF95 4336 ->
-    2168"""
-    # the parabola's top: -620 - 2150 x .05 / (2 x -.15) = -261.67
-    r = check(tools, -620, 1729, 1, CHECK3)
-    assert r == {"in_spec": 1, "peak": -261.667,
-                 "stats": "sharp=-2770:0.2000,-620:0.3000,1530:0.2500"}
-    r = check(tools, -620, 1729, 1, [(-2770, "0.30"), (-620, "0.20"),
-                                     (1530, "0.10")])
-    assert (r["in_spec"], r["why"], r["peak"]) == \
-        (0, "peak at an end crop (-2770)", -2770)
-    # the same crops judged against a cell at +2000: 2262 steps away
-    r = check(tools, 2000, 1729, 1, CHECK3)
-    assert r["in_spec"] == 0
-    assert r["why"].startswith("peak -262 is 2262 steps from the map's "
-                               "+2000 (more than DOF95/2 = 21")
-    r = check(tools, -620, 1729, 1, [(-2770, "0.300"), (-620, "0.301"),
-                                     (1530, "0.302")])
-    assert r == {"in_spec": 0,
-                 "why": "flat response (0.3000..0.3020): no usable peak",
-                 "stats": "sharp=-2770:0.3000,-620:0.3010,1530:0.3020"}
+def test_engine_strip_focus(tools, tmp_path):
+    """the strip's measured frames (rule 6, the scan's focus text): one
+    line per measured frame (band, bucket, focus, in-focus score); a frame
+    measured again replaces its line; other lines are skipped"""
+    one = cli_out(tools, "--strip-focus", "-", 3, 98.0, 2100, 650, 0.12)
+    assert one == ("# focus per frame (spec 2026-11-25): band_mm bucket "
+                   "offset top\n"
+                   "frame 3 = 98.000 2100 650 0.120000\n")
+    f = tmp_path / "strip.focus"
+    f.write_text("checked = 1\noffset = -620\n" + one)
+    two = cli_out(tools, "--strip-focus", f, 1, 22.0, 1750, -400, 0.08)
+    assert two.splitlines()[1:] == ["frame 3 = 98.000 2100 650 0.120000",
+                                    "frame 1 = 22.000 1750 -400 0.080000"]
+    f.write_text(two)
+    again = cli_out(tools, "--strip-focus", f, 3, 98.0, 2100, 500, 0.1)
+    assert again.splitlines()[1] == "frame 3 = 98.000 2100 500 0.100000"
 
 
 @needs_cc
-def test_engine_sweep_edge(tools):
-    """rule (a), spec 10: a sweep whose peak stays at the clamp edge says
-    so ("edge"), the page warns that calibration is needed; a flat one
-    does not"""
-    rise = [(-4300, "0.10"), (-2150, "0.20"), (0, "0.30"), (2150, "0.40"),
-            (4300, "0.50")]
-    r = sweep(tools, 5, 1729, 1, rise + [(6450, "0.60"), (8600, "0.70")])
-    assert r["edge"] == 1 and "none" in r
-    r = sweep(tools, 5, 1729, 1, [(-8600, "0.5"), (-6450, "0.4"),
-                                  (-4300, "0.3"), (-2150, "0.2"),
-                                  (0, "0.1")])
-    assert r["edge"] == 1
-    r = sweep(tools, 3, 2117, 1, [(-2170, "0.300"), (-620, "0.301"),
-                                  (930, "0.302")])
-    assert "edge" not in r
-
-
-@needs_cc
-def test_engine_sweep_off_the_zero_grid(tools):
-    """"Sweep and update" on a check off the 0-centred grid (the page's
-    5 crops: the check's 3 and one step past each end): the peak inside
-    -> the offset; rising to the end -> the follow-up on the crops' own
-    grid, its peak the offset. 1729 ppi bin 1: step 2150"""
-    # the check clamped at the reach (offset 4300: 0, 2150, 4300), one
-    # step past each end; the top through (-2150, .25) (0, .30) (2150,
-    # .20): 0 - 2150 x -.05 / (2 x -.15) = -358.33
-    r = sweep(tools, 5, 1729, 1, [(-2150, "0.25"), (0, "0.30"),
-                                  (2150, "0.20"), (4300, "0.10"),
-                                  (6450, "0.05")])
-    assert (r["offset"], r["peak"]) == (-358, -358.333)
-    # the check around -350, one step past each end, rising to -350 +
-    # 2s: the follow-up's new crops -350 + 3s and + 4s
-    rise = [(-4650, "0.10"), (-2500, "0.20"), (-350, "0.30"),
-            (1800, "0.40"), (3950, "0.50")]
-    r = sweep(tools, 5, 1729, 1, rise)
-    assert r["sweep"] == [6100, 8250] and "offset" not in r
-    r = sweep(tools, 5, 1729, 1, rise + [(6100, "0.60"), (8250, "0.50")])
-    assert r["offset"] == 6100
+def test_engine_region_sharpness(tools, tmp_path):
+    """rule 7's window score: a region of a window's raw scored as a crop
+    is: the whole crop scores what ftw_sweep_add gives it; its even half
+    scores 0"""
+    pytest.importorskip("numpy")
+    edge = [[1000] * 8 + [4000] * 8] * 40
+    p = crop_files(tmp_path, "s.raw", edge)
+    whole = json.loads(cli_out(tools, "--region", 0, 16, p))
+    swept = json.loads(cli_out(tools, "--search", 1729, 1, 0, 0, 0, 0, 1,
+                               "0@%s" % p, "1=0.1").splitlines()[0])
+    assert whole == swept and whole["sharp"] > 0
+    assert json.loads(cli_out(tools, "--region", 8, 8, p)) == \
+        {"sharp": 0.0}
+    r = subprocess.run([str(tools), "--region", "10", "8",
+                        str(p)], capture_output=True, text=True)
+    assert (r.returncode, r.stderr) == \
+        (1, "ftdev: columns outside the scan\n")
 
 
 # --- the frame edits (spec: partial, half and free-form frames): the

@@ -296,8 +296,11 @@ int32_t ft_plan_share_sizes(ft_job* job, const double* target_pixels,
       run_start = run_end + 1) {
     run_end = run_start;
     /* a run: one size and one peek (frames with another peek never
-     * share a window: one-scan-path spec rule 4) */
-    while(run_end + 1 < selected_count &&
+     * share a window: one-scan-path spec rule 4); a peek frame is a run
+     * of its own (focus search spec 2026-11-25 rule 8: one window, one
+     * focus, and each peek frame has its own) */
+    while(peeks[run_start] == false &&
+          run_end + 1 < selected_count &&
           targets[run_end + 1] == targets[run_start] &&
           peeks[run_end + 1] == peeks[run_start]) {
       run_end++;

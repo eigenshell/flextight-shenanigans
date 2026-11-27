@@ -75,6 +75,87 @@ cleanup:
   return result;
 }
 
+int32_t ft_measure_calibration_noise(const uint16_t* calibration,
+                                     uint32_t lines, uint32_t pixels,
+                                     uint32_t channel, const float* dark,
+                                     const float* white, float* dark_pairs,
+                                     float* white_pairs, ft_err* error) {
+  if(channel > 2)
+    return ft_fail(error, "calibration: no channel %u", (unsigned)channel);
+  size_t values_per_line = (size_t)pixels * 3;
+  /* per pair: the sum of its difference and of its square, dark and
+   * white lines apart */
+  double* sums = calloc((size_t)pixels * 4, sizeof *sums);
+  /* each pixel's 1 / (white - dark) in the channel, once for all lines */
+  double* gains = malloc((size_t)pixels * sizeof *gains);
+  /* malloc(0) may return NULL, so ask for at least 1 byte */
+  uint8_t* levels = malloc(lines > 0 ? lines : 1);
+  int32_t result = -1;
+
+  if(sums == NULL || gains == NULL || levels == NULL) {
+    ft_fail(error, "calibration: out of memory");
+    goto cleanup;
+  }
+  for(size_t pixel = 0; pixel < pixels; pixel++) {
+    size_t at = pixel * 3 + channel;
+    double span = white[at] - dark[at];
+    gains[pixel] = 1.0 / (span < MIN_SPAN ? MIN_SPAN : span);
+  }
+  ft_classify_calibration_lines(calibration, lines, pixels, levels);
+
+  uint32_t counts[2] = {0, 0};
+  for(size_t line = 0; line < lines; line++) {
+    /* which half of sums: 0 dark, 1 white */
+    size_t half;
+    switch((ft_calibration_line)levels[line]) {
+      case FT_CALIBRATION_DARK:
+        half = 0;
+        break;
+      case FT_CALIBRATION_WHITE:
+        half = 1;
+        break;
+      case FT_CALIBRATION_NEITHER:
+      default:
+        continue;
+    }
+    counts[half]++;
+    const uint16_t* values = calibration + line * values_per_line;
+    for(size_t pixel = 0; pixel + 1 < pixels; pixel++) {
+      /* this channel's value of the pixel and of the next: values go
+       * red, green, blue per pixel */
+      size_t here = pixel * 3 + channel, next = here + 3;
+      double difference =
+        values[next] * gains[pixel + 1] - values[here] * gains[pixel];
+      sums[(half * 2) * pixels + pixel] += difference;
+      sums[(half * 2 + 1) * pixels + pixel] += difference * difference;
+    }
+  }
+  /* dividing by count - 1 is the unbiased variance */
+  if(counts[0] < MIN_REFERENCE_LINES || counts[1] < MIN_REFERENCE_LINES) {
+    ft_fail(error, "calibration: %u dark / %u white lines", (unsigned)counts[0],
+            (unsigned)counts[1]);
+    goto cleanup;
+  }
+  for(size_t pixel = 0; pixel < pixels; pixel++) {
+    float* out[2] = {dark_pairs, white_pairs};
+    for(size_t half = 0; half < 2; half++) {
+      double n = counts[half];
+      double sum = sums[(half * 2) * pixels + pixel];
+      double squares = sums[(half * 2 + 1) * pixels + pixel];
+      double variance = (squares - sum * sum / n) / (n - 1);
+      out[half][pixel] =
+        pixel + 1 < pixels && variance > 0 ? (float)variance : 0.0f;
+    }
+  }
+  result = 0;
+
+cleanup:
+  free(sums);
+  free(gains);
+  free(levels);
+  return result;
+}
+
 void ft_apply_flat_field(const uint16_t* raw, uint32_t lines, uint32_t pixels,
                          const float* dark, const float* white,
                          float* transmittance) {

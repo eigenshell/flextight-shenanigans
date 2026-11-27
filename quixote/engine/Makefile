@@ -53,10 +53,12 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_stream_begin ftw_stream_feed \
 	ftw_stream_end ftw_stream_windows ftw_decode_table ftw_dark_offsets \
 	ftw_tasks ftw_share_keys ftw_sweep_reset ftw_sweep_add ftw_sweep_point \
-	ftw_sweep_decide ftw_release \
+	ftw_release \
 	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
-	ftw_focusmap_offset ftw_focusmap_check \
-	ftw_focus_calibration ftw_check_decide \
+	ftw_focusmap_peak \
+	ftw_search_decide ftw_search_after ftw_region_sharpness \
+	ftw_focus_strip_load ftw_focus_strip_put \
+	ftw_focus_calibration \
 	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
 	ftw_microcode_check
 
