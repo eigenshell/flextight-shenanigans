@@ -10,7 +10,7 @@ import json
 import urllib.error
 import urllib.request
 
-from test_ftwebd import binary, fake, strip, sweep  # noqa: F401 (fixture)
+from test_ftwebd import binary, fake, sweep  # noqa: F401 (fixture)
 
 # byte i = ((i * 7 + 3) XOR (i >> 8)) & 0xff, 64 KiB (libft's
 # test_microcode.c makes the same)
@@ -101,7 +101,6 @@ def test_refused_during_a_job(binary, tmp_path):
         assert "is not on the known list: not used" in s.output()
         assert state(s) == {"scanner": "microcode", "stored": None,
                             "state": "idle", "error": None}
-        strip(s)
         s.claim()
         tid = s.add(sweep())
         s.wait(tid, ("waiting",))

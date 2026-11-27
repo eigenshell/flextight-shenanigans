@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # ftwebd on the Debian scanner box (README.md: Debian). /root/run is the
 # run folder: ftwebd, MICROCOD.3XX, www/, (optional) focus.txt and the
-# ledger.txt ftwebd keeps;
+# dmax.txt and focusmap.txt ftwebd keeps;
 # change the paths below if yours differs. Root: the scanner's /dev/sgN
 # is root-only (seen: /dev/sg1 root:root 0600).
 #   cp ftwebd.service /etc/systemd/system/

@@ -1099,7 +1099,8 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_dark_offsets", "ftw_version", "ftw_strip_proxy",
                  "ftw_proxy_load", "ftw_render_begin", "ftw_render_rows",
                  "ftw_render_end", "ftw_render_abort", "ftw_sha256_begin",
-                 "ftw_sha256_update", "ftw_sha256_end", "memory"):
+                 "ftw_sha256_update", "ftw_sha256_end", "ftw_holder_decide",
+                 "memory"):
         assert name in exports
     assert wasm[0].stat().st_size < 400_000       # light: ~200 KB
 
@@ -1378,6 +1379,79 @@ def test_wasm_render_and_digest_are_native(wasm, tools, window_scan,
     assert said["after"] == "render: none begun"
     assert said["review"] == [0, 0, 0, 0]
     assert said["bad"] == "dng: not a little-endian TIFF"
+
+
+# the worker's holderDecide (ftw_holder_decide over ft_decide_holder),
+# as review.js calls it after the preview's END: each [pick, END code]
+# printed as the worker answers, or its error
+HOLDER_JS = r"""
+(async () => {
+  const fs = require("fs"), vm = require("vm");
+  const [jsPath, wasmPath, cases] = process.argv.slice(1);
+  globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
+    { headers: { "content-type": "application/wasm" } });
+  const waits = new Map();
+  let next = 1;
+  globalThis.self = {
+    postMessage(m) {
+      const [ok, no] = waits.get(m.id);
+      waits.delete(m.id);
+      if (m.err) no(new Error(m.err));
+      else ok(m.r);
+    },
+  };
+  vm.runInThisContext(fs.readFileSync(jsPath, "utf8"), { filename: jsPath });
+  const ft = (op, ...a) => new Promise((ok, no) => {
+    const id = next++;
+    waits.set(id, [ok, no]);
+    self.onmessage({ data: { id, op, a } });
+  });
+  const out = [];
+  for (const [choice, code] of JSON.parse(cases))
+    out.push(await ft("holderDecide", choice, code).catch(e => e.message));
+  console.log(JSON.stringify(out));
+})().catch(e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_holder_decide(wasm):
+    """the holder after a preview (D1: Sancho sends only the END's
+    holder_code, the page decides): the pick or the barcode's holder,
+    the code as sent, the note; a code that is none of 4 hex digits,
+    none, unclear refused"""
+    cases = [["auto", "770C"], ["auto", "7709"], ["auto", "1234"],
+             ["auto", "none"], ["auto", "unclear"], ["auto", ""],
+             ["24x217", "770C"], ["24x217", "7709"], ["24x217", "none"],
+             ["24x217", None], ["auto", "770c"], ["auto", "bogus"]]
+    r = subprocess.run([NODE, "-e", HOLDER_JS,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm[0]), json.dumps(cases)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    bad = "holder_code: 4 hex digits, none or unclear"
+    assert json.loads(r.stdout) == [
+        {"type": "24x217", "code": "770C", "note": ""},
+        {"type": None, "code": "7709",
+         "note": "barcode 7709: FlexColor 60x120, not supported yet"},
+        {"type": None, "code": "1234", "note": "barcode 1234 unknown"},
+        {"type": None, "code": "none",
+         "note": "no barcode read off the holder: pick the holder and scan "
+                 "again"},
+        {"type": None, "code": "unclear",
+         "note": "the barcode read differently on its lines: pick the "
+                 "holder and scan again"},
+        {"type": None, "code": None, "note": ""},
+        {"type": "24x217", "code": "770C", "note": ""},
+        {"type": "24x217", "code": "7709",
+         "note": "barcode 7709: FlexColor 60x120, not the 24x217 picked"},
+        {"type": "24x217", "code": "none", "note": ""},
+        {"type": "24x217", "code": None, "note": ""},
+        bad, bad]
 
 
 # --- the scanner queue's tasks and the page's focus sweep (sc_queue,

@@ -51,11 +51,6 @@ uint32_t control_clock(void* context) {
   return control_now_ms();
 }
 
-int64_t control_wall_clock(void* context) {
-  (void)context;
-  return (int64_t)time(NULL);
-}
-
 /* A line of ftwebd's own: the log (stderr) and a line event of no
  * task. */
 static void say(const char* line) {

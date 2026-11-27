@@ -47,9 +47,6 @@ uint32_t control_now_ms(void);
 /* control_now_ms as sc_queue's clock (context unused). */
 uint32_t control_clock(void* context);
 
-/* Seconds since 1970, sc_queue's wall clock (context unused). */
-int64_t control_wall_clock(void* context);
-
 /* Called by the watchdog at each look while no controller is alive (none,
  * or gone alive_ms), whatever the job: the page's unsaved data is let
  * go (outputs' ring). Runs with control's lock held: it may take only a

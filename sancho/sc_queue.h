@@ -4,11 +4,11 @@
 
 /* The task queue: Sancho owns the scanner and runs the tasks the page
  * posts, one window each, in order, on one executor thread. A static
- * FIFO of SC_QUEUE_SLOTS; no HTTP and no file paths in here: outputs
- * and the ledger's storage go through the caller's functions, the
- * clocks are injected, and the scanner itself
- * sits behind sc_queue_scanner (sc_window and sc_park by default) so the
- * tests can run without one.
+ * FIFO of SC_QUEUE_SLOTS; no HTTP and no file paths in here: outputs go
+ * through the caller's functions, each ended task that ran into the
+ * caller's ledger (sc_ledger.h, RAM only), the clock is injected, and
+ * the scanner itself sits behind sc_queue_scanner (sc_window and
+ * sc_park by default) so the tests can run without one.
  *
  * States: queued -> running -> done | failed | stopped; a focus sweep
  * goes running -> waiting (the page scores the crops) -> running (the
@@ -87,7 +87,8 @@ typedef struct sc_focus {
 
 /* A task as the page posts it (ftwebd parses the JSON into this). */
 typedef struct sc_task {
-  /* the strip it belongs to */
+  /* the scan it belongs to: a label only (the page's scan id; Sancho
+   * keeps no folder for it) */
   char strip[SC_TASK_NAME_MAX];
   /* preview or share */
   sc_task_kind kind;
@@ -131,9 +132,6 @@ typedef struct sc_queue_status {
    * (none fails either) until a park succeeds, which clears it. Every
    * change of it moves the revision */
   bool is_park_failed;
-  /* the ledger's last store failed (sc_ledger_is_store_failed): its file
-   * lacks the newest lines; false without a ledger */
-  bool is_ledger_failed;
 } sc_queue_status;
 
 /* What sc_queue_add did. */
@@ -204,8 +202,6 @@ typedef enum {
 
 /* ms from a monotonic clock (io_now_ms); differences wrap safely */
 typedef uint32_t sc_clock_function(void* context);
-/* seconds since 1970, for the ledger */
-typedef int64_t sc_wall_clock_function(void* context);
 
 /* The scanner behind the queue; NULL members: sc_scan_window,
  * sc_scan_preview and sc_park. Called without the queue's lock (park
@@ -271,16 +267,13 @@ typedef struct sc_queue_config {
   sc_queue_outputs outputs;
   /* the scanner; members NULL: the real one */
   sc_queue_scanner scanner;
-  /* where ended tasks and jobs are written; NULL: no ledger. Load it
-   * (sc_ledger_load) before sc_queue_init: task ids start above its
-   * newest. Its store function (sc_ledger_store) is called with the
-   * queue's lock held, as discard is */
+  /* where each ended task that ran gets its record; NULL: no ledger.
+   * Added to with the queue's lock held (the ledger's own lock after
+   * it) */
   sc_ledger* ledger;
   /* the monotonic clock; NULL: io_now_ms */
   sc_clock_function* now_ms;
-  /* the wall clock; NULL: 0 */
-  sc_wall_clock_function* wall_seconds;
-  /* handed to now_ms and wall_seconds */
+  /* handed to now_ms */
   void* clock_context;
   /* what the scans say; NULL: silent */
   sc_message_function* message;
@@ -307,40 +300,36 @@ typedef struct sc_queue_slot {
   /* where it is */
   sc_task_state state;
   /* failed or stopped: why */
-  char reason[SC_REASON_MAX];
+  sc_end_reason reason;
   /* what the executor does next */
   sc_task_phase phase;
   /* the sweep to scan: offsets and how many */
   int64_t pending[SC_FOCUS_CROPS_MAX];
   uint32_t pending_count;
-  /* the crops scanned, in order (the ledger's sweep) */
-  int64_t crop_offsets[SC_FOCUS_CROPS_MAX];
+  /* the crops scanned so far */
   uint32_t crops_done;
   /* the window's offset (from the task, or the answer) */
   int64_t window_offset;
-  /* the window scan began (the ledger's offset) */
-  bool is_window_started;
-  /* the window's kept lines */
-  int64_t kept_lines;
-  /* when it started running, and when it began to wait */
-  uint32_t started_ms, waiting_since_ms;
+  /* the window (or preview) was scanned to its end (the ledger's
+   * SC_LEDGER_WHOLE) */
+  bool is_window_whole;
+  /* when it began to wait */
+  uint32_t waiting_since_ms;
   /* delete asked while running or waiting */
   bool is_delete_asked;
-  /* it ran at least once (gets a ledger line when it ends) */
+  /* it ran at least once (gets a ledger record when it ends) */
   bool has_run;
   /* order of ending (the oldest ended slot is reused first) */
   uint64_t ended_order;
 } sc_queue_slot;
 
-/* One strip of the job: its tasks since the queue was last empty (the
- * job line's done= and of=). */
+/* One strip of the job: its tasks since the queue was last empty (a
+ * job holds SC_QUEUE_STRIPS strips at most). */
 typedef struct sc_queue_strip {
   /* holds a strip */
   bool is_used;
   /* the strip's name */
   char name[SC_TASK_NAME_MAX];
-  /* its tasks that ended done */
-  uint32_t done;
   /* its tasks added (a queued one dropped is taken off again; an ended
    * one deleted still counts) */
   uint32_t total;
@@ -393,8 +382,7 @@ typedef struct sc_queue {
 } sc_queue;
 
 /* An empty queue with config (copied). Starts no thread. Task ids start
- * above the ledger's newest task id (sc_ledger_last_task_id), 1 without
- * a ledger. */
+ * at 1 (every run: the ledger's records name their run). */
 void sc_queue_init(sc_queue* queue, const sc_queue_config* config);
 
 /* Frees what sc_queue_init took (sc_queue_stop first). */
@@ -427,13 +415,12 @@ sc_delete_result sc_queue_delete(sc_queue* queue, uint32_t id);
 uint32_t sc_queue_clear_queued(sc_queue* queue);
 
 /* Ends the job (the controller gone, or a forced claim): the executor
- * aborts the running or waiting task and discards its outputs, stops
- * every queued one, writes per strip the ledger's job line (done= and
- * of= count the strip's tasks since the queue was last empty), then
- * parks. Finished outputs stay. The job is the tasks added before this
- * call: one added after it, before the executor got to it, starts the
- * next job and stays queued. discard and the ledger run with the
- * queue's lock held: they must not call sc_queue_* themselves. */
+ * aborts the running or waiting task and discards its outputs (its
+ * ledger record added), stops every queued one, then parks. Finished
+ * outputs stay. The job is the tasks added before this call: one added
+ * after it, before the executor got to it, starts the next job and
+ * stays queued. discard and the ledger run with the queue's lock held:
+ * they must not call sc_queue_* themselves. */
 void sc_queue_end_job(sc_queue* queue);
 
 /* true while any task is queued, running or waiting. */
@@ -466,7 +453,7 @@ int32_t sc_queue_start(sc_queue* queue);
 
 /* Stops the executor thread: aborts a running scan, waits for the
  * thread, then ends the running or waiting task as stopped (reason
- * "queue stopped"; its outputs discarded, its ledger line written) and
+ * "queue stopped"; its outputs discarded, its ledger record added) and
  * parks if the scanner moved. Queued tasks stay queued. 0, or -1 when
  * that park failed (sc_queue_status.is_park_failed). 0 at once when no
  * thread runs. */

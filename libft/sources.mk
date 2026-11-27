@@ -62,4 +62,4 @@ WEB = core/ft.o $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \
       plan/ft_share_job.o \
       science/ft_sharpness.o core/ft_focusmap.o \
       core/ft_edgeband.o science/ft_dmax_text.o science/ft_flatfield.o \
-      codec/ft_dng_stream.o
+      codec/ft_dng_stream.o core/ft_holder_code.o

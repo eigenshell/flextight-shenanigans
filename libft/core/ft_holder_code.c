@@ -4,9 +4,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "ft_endian.h"
+#include "ft_holder.h"
 #include "ft_preview.h"
+#include "ft_text.h"
 
 /* mm in an inch: pixels = mm x ppi / MM_PER_INCH */
 #define MM_PER_INCH 25.4
@@ -261,4 +264,136 @@ int32_t ft_extend_preview_for_holder_code(uint8_t* scan, uint8_t* end) {
   ft_write_big_endian32(end, FT_DESCRIPTOR_DRUM_OFFSET,
                         end_drum_steps - FT_HOLDER_CODE_DRUM_STEPS);
   return 0;
+}
+
+/* the code's text words for an outcome other than found */
+#define CODE_WORD_NONE "none"
+#define CODE_WORD_UNCLEAR "unclear"
+/* hex digits in a code's text, and the bits one digit holds */
+#define CODE_HEX_DIGITS 4
+#define HEX_DIGIT_BITS 4
+
+void ft_format_holder_code(ft_holder_code_outcome outcome, uint16_t code,
+                           char text[FT_HOLDER_CODE_TEXT_MAX]) {
+  static const char HEX[] = "0123456789ABCDEF";
+  ft_text_buffer buffer = {
+    .text = text, .capacity = FT_HOLDER_CODE_TEXT_MAX, .length = 0};
+  text[0] = 0;
+  switch(outcome) {
+    case FT_HOLDER_CODE_NOT_READ:
+      break;
+    case FT_HOLDER_CODE_FOUND:
+      /* the highest digit first: shift its 4 bits down to the bottom
+       * and mask the rest off */
+      for(uint32_t digit = CODE_HEX_DIGITS; digit > 0; digit--) {
+        uint32_t shift = (digit - 1) * HEX_DIGIT_BITS;
+        text[CODE_HEX_DIGITS - digit] = HEX[(code >> shift) & 0xF];
+      }
+      text[CODE_HEX_DIGITS] = 0;
+      break;
+    case FT_HOLDER_CODE_NO_CODE:
+      ft_append_format(&buffer, "%s", CODE_WORD_NONE);
+      break;
+    case FT_HOLDER_CODE_CONFLICT:
+      ft_append_format(&buffer, "%s", CODE_WORD_UNCLEAR);
+      break;
+  }
+}
+
+/* A hex digit's value (upper case only, as ft_format_holder_code writes
+ * them); -1 for any other character. */
+static int32_t read_hex_digit(char character) {
+  if(character >= '0' && character <= '9') return character - '0';
+  if(character >= 'A' && character <= 'F') return character - 'A' + 10;
+  return -1;
+}
+
+bool ft_parse_holder_code(const char* text, ft_holder_code_outcome* outcome,
+                          uint16_t* code) {
+  if(strcmp(text, CODE_WORD_NONE) == 0) {
+    *outcome = FT_HOLDER_CODE_NO_CODE;
+    *code = 0;
+    return true;
+  }
+  if(strcmp(text, CODE_WORD_UNCLEAR) == 0) {
+    *outcome = FT_HOLDER_CODE_CONFLICT;
+    *code = 0;
+    return true;
+  }
+  if(strlen(text) != CODE_HEX_DIGITS) return false;
+  uint32_t value = 0;
+  for(uint32_t index = 0; index < CODE_HEX_DIGITS; index++) {
+    int32_t digit = read_hex_digit(text[index]);
+    if(digit < 0) return false;
+    /* make room for the next digit's 4 bits, then put them in */
+    value = (value << HEX_DIGIT_BITS) | (uint32_t)digit;
+  }
+  *outcome = FT_HOLDER_CODE_FOUND;
+  /* safe: four hex digits are 16 bits */
+  *code = (uint16_t)value;
+  return true;
+}
+
+/* text into the fixed buffer target (capacity bytes), cut to fit */
+static void copy_cut(char* target, size_t capacity, const char* text) {
+  ft_text_buffer buffer = {.text = target, .capacity = capacity, .length = 0};
+  target[0] = 0;
+  ft_append_format(&buffer, "%s", text);
+}
+
+/* The note for a code found (FT_HOLDER_CODE_FOUND), and the type when
+ * the pick was auto and the code names one of our holders. */
+static void decide_found(const char* choice, bool is_auto, uint16_t code,
+                         ft_holder_decision* decision) {
+  ft_text_buffer note = {
+    .text = decision->note, .capacity = sizeof decision->note, .length = 0};
+  const ft_holder* ours = ft_find_holder_by_code(code);
+  const char* flexcolor_name = ft_find_flexcolor_holder_name(code);
+  if(ours != NULL && is_auto) {
+    copy_cut(decision->type, sizeof decision->type, ours->name);
+  } else if(ours != NULL && strcmp(ours->name, choice) != 0) {
+    ft_append_format(&note, "the barcode reads %s, not the %s picked",
+                     ours->name, choice);
+  } else if(ours == NULL && flexcolor_name != NULL && is_auto) {
+    /* a holder type FlexColor knows: no geometry here yet */
+    ft_append_format(&note, "barcode %s: FlexColor %s, not supported yet",
+                     decision->code, flexcolor_name);
+  } else if(ours == NULL && is_auto) {
+    ft_append_format(&note, "barcode %s unknown", decision->code);
+  } else if(ours == NULL && flexcolor_name != NULL) {
+    ft_append_format(&note, "barcode %s: FlexColor %s, not the %s picked",
+                     decision->code, flexcolor_name, choice);
+  } else if(ours == NULL) {
+    ft_append_format(&note, "barcode %s unknown, not the %s picked",
+                     decision->code, choice);
+  }
+}
+
+void ft_decide_holder(const char* choice, ft_holder_code_outcome outcome,
+                      uint16_t code, ft_holder_decision* decision) {
+  bool is_auto = strcmp(choice, FT_HOLDER_AUTO) == 0;
+  copy_cut(decision->type, sizeof decision->type, is_auto ? "" : choice);
+  decision->note[0] = 0;
+  ft_format_holder_code(outcome, code, decision->code);
+  switch(outcome) {
+    case FT_HOLDER_CODE_NOT_READ:
+      break;
+    case FT_HOLDER_CODE_FOUND:
+      decide_found(choice, is_auto, code, decision);
+      break;
+    case FT_HOLDER_CODE_NO_CODE:
+      if(is_auto) {
+        copy_cut(decision->note, sizeof decision->note,
+                 "no barcode read off the holder: pick the holder and scan "
+                 "again");
+      }
+      break;
+    case FT_HOLDER_CODE_CONFLICT:
+      if(is_auto) {
+        copy_cut(decision->note, sizeof decision->note,
+                 "the barcode read differently on its lines: pick the "
+                 "holder and scan again");
+      }
+      break;
+  }
 }

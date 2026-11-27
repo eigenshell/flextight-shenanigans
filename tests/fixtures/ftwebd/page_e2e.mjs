@@ -208,7 +208,7 @@ const scanNow = (s = R().sid) => ev(SCAN_NOW, s);
 const decIs = (n, d) => scanHas('F(' + n + ').decision===' + JSON.stringify(d));
 const printIs = (n, cmyd, rotate) => scanHas('F(' + n + ').cmyd.join(" ")===' + JSON.stringify(cmyd) +
   '&&F(' + n + ').rotate===' + rotate);
-// this browser's OPFS (stream.js: strips/<strip>/<name>@<id>.rec): a
+// this browser's OPFS (stream.js: strips/<strip>/<name>@<boot>.<id>.rec): a
 // strip's task files [{name, size, end}] (end: its last whole record is
 // END), and one task's file saved whole into the screenshot dir (its path,
 // null when there is none), read from the page in 3 MB slices
@@ -594,9 +594,10 @@ async function missing(out, strip) {
   out.opfs = await ev(opfsLs(strip));
 }
 
-// another strip's sweep, posted with this page's token: it waits for an
-// answer nobody gives (up to 30 s), holding the queue's head
-const BLOCK = '(async()=>{await api("/api/strips",form({name:"zz-block"}));return (await post("/api/tasks",{strip:"zz-block",kind:"share",name:"blk",' +
+// another strip's sweep (a label: Sancho keeps no folder), posted with
+// this page's token: it waits for an answer nobody gives (up to 30 s),
+// holding the queue's head
+const BLOCK = '(async()=>{return (await post("/api/tasks",{strip:"zz-block",kind:"share",name:"blk",' +
   'window:{x:5000,y:5000,w:2000,h:1000,ppi:1000,bin:0},focus:{sweep:[-500,0,500],crop:{x:5000,y:5000,w:2000,h:500}},frames:[],then:"wait"})).id})()';
 
 // a stored offset (o) for every holder + bucket the strip's frames plan
@@ -801,6 +802,9 @@ async function viewer(out) {
   out.bTasks = await ev(tasksNow, b);
   out.bScan = await scanNow(b);
   out.bFiles = await ev(LIB_NAMES, b);
+  // Sancho's ledger as B reads it (this scan's records), and its run
+  out.bLedger = await ev("ledgerOf(cur)", b);
+  out.bBoot = await ev("lastQ.boot", b);
 }
 
 // the strip bar's pixels: drawn columns, the lit ones; frame 1's dense

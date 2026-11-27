@@ -22,9 +22,6 @@ async function get(p, bin) {
   if (!r.ok) return null;
   return bin ? new Uint8Array(await r.arrayBuffer()) : r.text();
 }
-// Sancho's file of this scan: only strip.scan is read (holderCheck: the
-// holder's barcode, until the preview's END carries it)
-const S = (f) => "/api/strips/" + cur + "/" + f;
 // a time as scan.json keeps it: local, "YYYY-MM-DDTHH:MM:SS"
 function localTime(d) {
   const p = (n) => String(n).padStart(2, "0");
@@ -528,23 +525,46 @@ async function review(s) {
   // not awaited: it may wait for the folder's permission (a click)
   if (s === cur) recoverQueue(s, touched);
 }
+// a scan label's 32-bit FNV-1a hash, as Sancho's ledger keeps it
+// (sc_ledger_hash_label: its UTF-8 bytes)
+function fnv1a(s) {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(s)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return h;
+}
+// Sancho's ledger: its last 4 tasks that ended (RAM only, every scan's)
+// -> this scan's, oldest first: [{boot, id, scan, kind, frame, result,
+// reason, whole}]; none read: []
+async function ledgerOf(s) {
+  const h = fnv1a(s),
+    l = await api("/api/ledger").catch(() => []);
+  return Array.isArray(l) ? l.filter((r) => r.scan === h) : [];
+}
 // the scan's word on what is left (plan decision U13): confirmed
 // frames without a written DNG (frames[].raw), in no task here, not
 // being written from a spool and not failed last (frames[].failed:
 // those wait on retry), queued again (the countdown) once the library
-// may be written (U21). t: qTouch when the page came back: the user's own
-// queue actions since (Clear, a decision, Stop) win
+// may be written (U21). Sancho's ledger says which of this scan's tasks
+// ended while the page was away (a reload, another device's take-over;
+// its last 4: older ones unknown, the frames not written queued all the
+// same): said, and never busy even when a snapshot still lists them.
+// t: qTouch when the page came back: the user's own queue actions since
+// (Clear, a decision, Stop) win
 let qTouch = 0;
 async function recoverQueue(s, t = qTouch) {
   if (!ctl() || pvOpen() || t !== qTouch) return;
   // the box asked afresh: the snapshot review() handled may be older
   // than one already in (its tasks not followed here yet)
   const q = await api("/api/tasks").catch(() => null),
+    ring = await ledgerOf(s),
+    over = new Set(ring.filter((r) => r.boot === (q && q.boot)).map((r) => r.id)),
     busy_ = new Set();
   if (!q || s !== cur || t !== qTouch) return;
   for (const x of q.tasks)
-    if (x.strip === s && !ended(x.state)) for (const n of x.frames) busy_.add(n);
+    if (x.strip === s && !ended(x.state) && !over.has(x.id & 0xffff))
+      for (const n of x.frames) busy_.add(n);
   for (const w of wrOn.values()) for (const n of w.todo) busy_.add(n);
+  awaySay(ring);
   const left = frames
     .filter((f) => dec[f.n] === "confirmed" && !landed.includes(f.n) && !jobOf(f.n) && !busy_.has(f.n))
     .filter((f) => !ledFailed.has(f.n))
@@ -556,6 +576,24 @@ async function recoverQueue(s, t = qTouch) {
   jobs();
   drawMarks();
   maybeStart();
+}
+// what ended while the page was away, said once per task: the ledger's
+// windows whose first frame is not written, of tasks this page did not
+// follow to their end (none in its map, or one already ended when it
+// first saw it)
+const awaySaid = new Set();
+function awaySay(recs) {
+  const said = recs.filter((r) => {
+    const k = taskKey(r.boot, r.id),
+      j = r.boot === lastQ.boot ? [...tk.values()].find((x) => (x.id & 0xffff) === r.id) : null;
+    if (r.kind !== "share" || landed.includes(r.frame)) return false;
+    if (awaySaid.has(k) || (j && !j.seenEnded)) return false;
+    awaySaid.add(k);
+    return true;
+  });
+  if (!said.length) return;
+  st("while away: " + said.map((r) => "frame " + r.frame + " " + r.result +
+    (r.reason ? " (" + r.reason + ")" : "")).join(", "));
 }
 // work left (confirmed frames without a written DNG) on a scan whose
 // preview spool is gone (another browser, storage cleared; plan decision
@@ -712,7 +750,7 @@ const taskOf = (s, name) =>
   lastQ.tasks.find((x) => x.strip === s && x.name === name);
 const sdOpen = (s, name) => {
   const t = taskOf(s, name);
-  return { strip: s, name, id: t ? t.id : 0, live: 1 };
+  return { strip: s, name, id: t ? t.id : 0, boot: t ? lastQ.boot || 0 : 0, live: 1 };
 };
 // the scan's preview from this browser's copy (stream.js) -> frames (the
 // preview replayed through the streaming detector: the same frames it
@@ -770,7 +808,7 @@ async function load() {
   for (const [n] of ws) wins.add(n);
   const have = await spoolSweep(s, ws).catch(() => new Set());
   if (s !== cur) return;
-  for (const [n, id] of ws) if (have.has(n)) spoolWrite(s, n, id);
+  for (const [n, id, b] of ws) if (have.has(n)) spoolWrite(s, n, id, b);
   // the frames from the preview
   drawStrip();
   jobs();
@@ -931,36 +969,36 @@ async function sealed(r) {
     await pick(p.n);
   }
 }
-// what the preview read off the holder's barcode: Sancho puts it in its
-// strip.scan before the preview's END (holder: the pick, or for "auto"
-// the holder it named; holder_code; holder_note when there is something
-// to say: the barcode disagrees with the pick, "auto" found none, or
-// named a holder not supported yet), copied into the scan's holder (type,
-// code, note). The holder type is the focus map's key: the one named,
-// else the pick; "auto" with none named: no key, planning blocked
+// what the preview read off the holder's barcode: its END record's
+// holder_code (Sancho reads it, stream.js keeps the text: "770C", "none"
+// or "unclear"; none sent: not read, the holder stays as it was),
+// decided here from the pick (the engine's ft_decide_holder: for "auto"
+// the holder it named; a note when there is something to say: the
+// barcode disagrees with the pick, "auto" found none, or named a holder
+// not supported yet) into the scan's holder (type, code, note). The
+// holder type is the focus map's key: the one named, else the pick;
+// "auto" with none named: no key, planning blocked
 const holderOf = () =>
   !scan ? "" : scan.holder.type || (scan.holder.choice !== "auto" ? scan.holder.choice : "");
 function holderSay() {
   fmHolder = holderOf();
   if (scan && scan.holder.note) st("holder: " + scan.holder.note, 1);
 }
-function parseKV(t) {
-  const o = {};
-  for (const l of t.split("\n")) {
-    const m = l.match(/^(\w+) = (.*)$/);
-    if (m) o[m[1]] = m[2];
-  }
-  return o;
-}
 async function holderCheck() {
   const s = cur,
-    t = await get(S("strip.scan"));
-  if (s !== cur || !t || !scan) return;
-  const kv = parseKV(t),
-    h = scan.holder;
-  h.type = kv.holder && kv.holder !== "auto" ? kv.holder : null;
-  if (kv.holder_code) h.code = kv.holder_code;
-  h.note = kv.holder_note || "";
+    m = ((sv.td && sv.td.end) || "").match(/\bholder_code=(\S+)/);
+  if (!m || !scan) return;
+  const h = scan.holder;
+  let d;
+  try {
+    d = await ft("holderDecide", h.choice, m[1]);
+  } catch (e) {
+    return st("holder: " + e.message, 1);
+  }
+  if (s !== cur || !scan) return;
+  h.type = d.type;
+  h.code = d.code;
+  h.note = d.note;
   holderSay();
   scanSave();
 }
@@ -1155,10 +1193,10 @@ async function spoolSweep(s, ws) {
     have = new Set(),
     gone = new Set();
   for await (const f of dir.keys()) {
-    const m = decodeURIComponent(f).match(/^(.*)@(\d+)\.rec$/);
+    const m = decodeURIComponent(f).match(SPOOL_NAME);
     if (!m || m[1] === "strip") continue;
-    const t = lastQ.tasks.find((x) => x.id === +m[2]),
-      w = ws.find(([n, id]) => n === m[1] && id === +m[2]);
+    const t = +m[2] === lastQ.boot && lastQ.tasks.find((x) => x.id === +m[3]),
+      w = ws.find(([n, id, b]) => n === m[1] && id === +m[3] && b === +m[2]);
     if ((t && !ended(t.state)) || (w && framesOf(m[1]).some((n) => !landed.includes(n))))
       have.add(m[1]);
     else gone.add(m[1]);
@@ -1167,12 +1205,13 @@ async function spoolSweep(s, ws) {
   return have;
 }
 // a scanned window's frames not written yet, written from its spool here
-// (rule 6: recovery per record); those it cannot write stay to retry
-function spoolWrite(s, name, id) {
+// (rule 6: recovery per record; boot: the run its task id is of); those
+// it cannot write stay to retry
+function spoolWrite(s, name, id, boot) {
   const fr = framesOf(name).filter((n) => !landed.includes(n));
   if (!fr.length) return;
-  wrFollow(s, name, id, fr, SD.open(Object.assign(sdOpen(s, name), { keep: false })));
-  const fin = wrFin.get(name + "@" + id);
+  wrFollow(s, name, id, fr, SD.open(Object.assign(sdOpen(s, name), { keep: false })), boot);
+  const fin = wrFin.get(wrKey(name, boot, id));
   if (fin)
     fin.then(() => {
       if (s !== cur) return;
@@ -1182,15 +1221,17 @@ function spoolWrite(s, name, id) {
     });
 }
 // this scan's windows scanned whole, in the order they were scanned
-// (their spools' own END, stream.js SD.wholes) -> [[name, task id]], a
-// name's last task
+// (their spools' own END, stream.js SD.wholes) -> [[name, task id,
+// boot]], a name's last task (this run's first: task ids start at 1 each
+// time Sancho starts, so only one run's ids compare)
 async function winFiles(s) {
-  const id = {};
-  for (const [n, t] of await SD.wholes(s).catch(() => []))
-    if (WIN.test(n) && !(id[n] > t)) id[n] = t;
-  return Object.keys(id)
-    .sort((a, b) => id[a] - id[b])
-    .map((n) => [n, id[n]]);
+  const at = {},
+    rank = ([t, b]) => (b === lastQ.boot ? 2 ** 32 : 0) + t;
+  for (const [n, t, b] of await SD.wholes(s).catch(() => []))
+    if (WIN.test(n) && !(at[n] && rank(at[n]) > rank([t, b]))) at[n] = [t, b];
+  return Object.keys(at)
+    .sort((a, b) => rank(at[a]) - rank(at[b]))
+    .map((n) => [n, at[n][0], at[n][1]]);
 }
 // the strip bar: the preview as it comes in, then strip.png with the boxes
 // cal: the engine has the preview's calibration (liveBegin); bad: the
@@ -2870,7 +2911,7 @@ function pull(j) {
   const s = cur,
     // a window's lines go to the writer from the spool, not kept (rule 6)
     keep = j.kind === "preview";
-  j.td = SD.open({ strip: s, name: j.name, id: j.id, live: 1, keep });
+  j.td = SD.open({ strip: s, name: j.name, id: j.id, boot: lastQ.boot || 0, live: 1, keep });
   if (j.kind === "preview") pvFollow(j.td);
   else if (WIN.test(j.name)) {
     const td = j.td;
@@ -2910,7 +2951,6 @@ const warn = (q) =>
     q.is_park_failed
       ? "the scanner could not park: no task starts until it does (the box tries again every 5 s)"
       : "",
-    q.is_ledger_failed ? "the box cannot write its ledger (ledger.txt)" : "",
   ]
     .filter((x) => x)
     .join(" · "));
@@ -2924,6 +2964,10 @@ const onQueue = (q) =>
   (bq = bq
     .then(async () => {
       if (staleQ(q)) return;
+      // Sancho started again (another boot id): its task ids start at 1
+      // again, so the old run's tasks leave (their spools stay: their
+      // files name the run)
+      if (lastQ.boot !== undefined && q.boot !== lastQ.boot) newRun();
       const s = cur,
         top = Math.max(0, ...q.tasks.map((x) => x.id)),
         now = new Set(q.tasks.filter((x) => !ended(x.state)).map((x) => x.id)),
@@ -2958,6 +3002,7 @@ const onQueue = (q) =>
           // (a preview this page streams: its end is handled below)
           if (ended(x.state) && !(x.kind === "preview" && sv.live)) {
             j.closed = 1;
+            j.seenEnded = 1;
             if (x.state !== "done")
               for (const n of x.frames)
                 if (!landed.includes(n) && dec[n] === "confirmed")
@@ -3003,6 +3048,13 @@ const onQueue = (q) =>
       }
     })
     .catch((e) => st(e.message, 1)));
+// the page's tasks of an earlier run let go: their pulls stopped (Sancho
+// holds none of their records now)
+function newRun() {
+  for (const j of tk.values()) if (j.td && j.td.state !== "done") SD.drop(j.td);
+  tk.clear();
+  live = new Set();
+}
 // another page took control: this one watches from now on
 function onSession(x) {
   if (!ctl() || x.epoch === epoch) return;
@@ -3167,7 +3219,8 @@ async function done(j) {
   }
   // its writer through its frames (the folder may lag the scan: the
   // spool's backlog)
-  if (wrFin.has(j.name + "@" + j.id)) await wrFin.get(j.name + "@" + j.id);
+  const wk = wrKey(j.name, lastQ.boot, j.id);
+  if (wrFin.has(wk)) await wrFin.get(wk);
   // a short scan: its frames aborted (wrFail), its spool gone (S4)
   if (j.td && j.kind !== "preview" && j.srv !== "done" && !spoolKeep)
     SD.remove(s, j.name);
@@ -3739,20 +3792,24 @@ async function pvReady(s) {
 // a window's data followed into its frames' files (frs: its frames), fed
 // from the spool's blocks (see above)
 const QS_FEED = 1 << 20;
-// a window's writer done with its frames: name@task -> a promise of 1 once
+// a window's writer done with its frames: wrKey -> a promise of 1 once
 // each frame it opened is closed (written or failed). spoolKeep: the
 // tests' (record checks): no spool removed
-const wrFin = new Map();
+const wrFin = new Map(),
+  // a writer's key: its window's name and task (run.id)
+  wrKey = (name, boot, id) => name + "@" + taskKey(boot, id);
 let spoolKeep = 0;
-function wrFollow(s, name, id, frs, td) {
-  const k = name + "@" + id;
+// boot: the run task id is of (a spool from before Sancho started again:
+// its own; else this run's)
+function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
+  const k = wrKey(name, boot, id);
   if (wrOn.has(k) || !ctl()) return;
   // written by this task (the scan's record): not again; one begun: from
   // its start (wrBegin asks again once the scan is read)
-  const was = ledDone.get(taskKey(lastQ.boot, id)) || new Set(),
+  const was = ledDone.get(taskKey(boot, id)) || new Set(),
     todo = frs.filter((n) => !was.has(n));
   if (!todo.length) return;
-  const q = { s, name, id, k, td, p: null, dir: null, fs: [], dead: 0, begun: 0, chain: Promise.resolve(),
+  const q = { s, name, id, boot, k, td, p: null, dir: null, fs: [], dead: 0, begun: 0, chain: Promise.resolve(),
               blks: [], at: 0, last: 0, ended: 0, draining: 0, halt: 0,
               wb: 0, t0: 0, fin: null, n: todo.length, todo, short: 0 };
   wrFin.set(k, new Promise((y) => (q.fin = y)));
@@ -3841,7 +3898,7 @@ async function wrBegin(q, p) {
     mt = metaOf(p.head) + ks;
   q.dir = await scanDirs(q.s);
   // the scan is read by now: its frames this task wrote already left out
-  const was = ledDone.get(taskKey(lastQ.boot, q.id)) || new Set();
+  const was = ledDone.get(taskKey(q.boot, q.id)) || new Set();
   q.todo = q.todo.filter((n) => !was.has(n));
   q.n = q.todo.length;
   const jpg = jpegOn();
@@ -3927,7 +3984,7 @@ async function wrDngClose(q, f) {
   const e = scanFrame(f.n),
     old = e.raw,
     raw = { file: "raw/" + f.base + ".dng", bytes: d.bytes, sha256: d.sha256,
-            task: q.id, boot: lastQ.boot || 0 };
+            task: q.id, boot: q.boot };
   e.raw = raw;
   e.failed = null;
   ledgerDone(taskKey(raw.boot, raw.task), f.n);

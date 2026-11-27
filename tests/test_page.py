@@ -809,7 +809,8 @@ def scan_files(s, bases, jpeg=True):
 
 
 # scan.json's holder after the preview's END: the pick, 24x217, and the
-# fake holder's barcode (ftio_fake: 770C, a 24x217) as strip.scan has it
+# fake holder's barcode (ftio_fake: 770C, a 24x217) as its END record
+# says it, decided by the page (ftw_holder_decide)
 HOLDER_AFTER = {"choice": "24x217", "type": "24x217", "code": "770C",
                 "note": ""}
 
@@ -968,9 +969,9 @@ def test_page_stream_replays(replayed):
         [str(n) for n in range(1, 7)]
     assert re.findall(r"^\[frame (\d+)\]", out["pvJob"], re.M) == \
         [str(n) for n in range(1, 7)]
-    assert not (box / "strips" / out["strip"] / "strip.preview.job").exists()
     # nothing was scanned: no window task; the box keeps no scan data
-    assert not list((box / "strips" / out["strip"]).glob("*.raw*"))
+    # (no strips folder at all)
+    assert not (box / "strips").exists()
 
 
 # unpaced (the stall log); then the strip's data cleared from this
@@ -992,7 +993,7 @@ def test_page_reopen_reads_opfs(reopened):
              if h == "GET /_proxy/mark HTTP/1.1"]
     after = heads[marks[0]:marks[1]]
     assert not [h for h in after if DATA.match(h)], after
-    assert not list((box / "strips" / out["strip"]).glob("*.raw*"))
+    assert not (box / "strips").exists()
 
 
 @needs_chrome
@@ -1034,7 +1035,7 @@ def test_page_missing_opfs_said(reopened):
         "rescan", out["said"]
     assert out["err"] and out["nf"] == 0
     assert out["opfs"] == []
-    assert not list((box / "strips" / out["strip"]).glob("*.raw*"))
+    assert not (box / "strips").exists()
 
 
 batchq = run_fixture("batchq", "batch")
@@ -1077,13 +1078,15 @@ def test_page_batch_queue(batchq):
                                     "6 pending"]
     # 2 confirmed again lands once the head is free
     assert out["landed"] == [2]
-    # the landed window's data in this browser (OPFS), none for the
-    # stopped sweep's window; none on the box
+    # the landed window's data in this browser (OPFS, named by Sancho's
+    # run and the task id), none for the stopped sweep's window; none on
+    # the box
     files = set(out["opfs"])
-    assert any(re.fullmatch(r"w02_h[0-9a-f]{8}@\d+\.rec", f) for f in files)
-    assert not any(re.fullmatch(r"w01_h[0-9a-f]{8}@\d+\.rec", f) and
+    assert any(re.fullmatch(r"w02_h[0-9a-f]{8}@\d+\.\d+\.rec", f)
+               for f in files)
+    assert not any(re.fullmatch(r"w01_h[0-9a-f]{8}@\d+\.\d+\.rec", f) and
                    f in out["opfsWhole"] for f in files)
-    assert not list((box / "strips" / s).glob("*.raw*"))
+    assert not (box / "strips").exists()
     # the scan: the stopped sweep wrote nothing; the landed window carried
     # the stored offset (no crops)
     fr = by_frame(out["scanEnd"])
@@ -1392,10 +1395,11 @@ def test_page_take_over_queues_the_rest(two):
     """the ended job's frame (no DNG written: the scan.json the first tab
     left) queued again by the new controller (plan decision U13, no
     Restart button); its sweep answered there, its DNG written into that
-    tab's library and recorded in its scan.json. Until phase D (Q4: a
-    4-task ledger on Sancho) the new controller goes on from the library
-    alone: both tabs here are one browser, so one library; another
-    device's library has no such scan (said, nothing written)"""
+    tab's library and recorded in its scan.json (both tabs here are one
+    browser, so one library). Sancho's 4-task ledger, as the new
+    controller reads it (its scan id's FNV-1a hash): the first tab's
+    sweep stopped by the job's end, then the second's window done whole,
+    both of this run (frames[].raw keys them by boot and id)"""
     out, box, _ = two
     s = out["strip"]
     again = [t for t in out["requeued"]
@@ -1405,12 +1409,32 @@ def test_page_take_over_queues_the_rest(two):
     assert last[1] == "done" and last[2] == [1], out["bTasks"]
     raw = by_frame(out["bScan"])[1]["raw"]
     assert (raw["file"], raw["task"]) == ("raw/01.dng", last[0]), raw
+    assert raw["boot"] == out["bBoot"], raw
     assert "scans/%s/raw/01.dng" % s in out["bFiles"], out["bFiles"]
+    led = out["bLedger"]
+    assert 2 <= len(led) <= 4, led
+    assert all(r["boot"] == out["bBoot"] and r["scan"] == fnv1a(s)
+               for r in led), led
+    stopped = [r for r in led if r["result"] == "stopped"]
+    assert [(r["kind"], r["frame"], r["reason"], r["whole"])
+            for r in stopped] == [("share", 1, "job ended", False)], led
+    assert led[-1] == {"boot": out["bBoot"], "id": last[0] & 0xffff,
+                       "scan": fnv1a(s), "kind": "share",
+                       "frame": 1, "result": "done", "reason": "",
+                       "whole": True}, led
+
+
+def fnv1a(text):
+    """a scan id's 32-bit FNV-1a hash (Sancho's ledger, sc_ledger.h),
+    from the published constants"""
+    h = 0x811C9DC5
+    for byte in text.encode():
+        h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return h
 
 
 def check_end_to_end(tmp_path, out, box):
     s = out["strip"]
-    strip = box / "strips" / s
     # the landing page: the engine's numbers, Dmax measured (one decimal;
     # #N/A where it has none: this box has no dmax.txt yet)
     want = ["%dppi · %.1f MPDmax%s" % (
@@ -1439,9 +1463,9 @@ def check_end_to_end(tmp_path, out, box):
             sf["detected"], sf["job"]) == (
         {"choice": "24x217", "type": None, "code": None, "note": ""}, 525,
         True, "generic-neg", "", None, None), sf
-    # Sancho keeps only its strip.scan (the barcode, until its END says
-    # it): nothing of the review, the plan or the files
-    assert sorted(p.name for p in strip.iterdir()) == ["strip.scan"]
+    # Sancho keeps nothing of the scan: no strips folder, no ledger file
+    assert not (box / "strips").exists()
+    assert not (box / "ledger.txt").exists()
     # the streamed preview: frame 1 shown and confirmed while it came, the
     # same frame (locked) at its end; the scan's detected frames the
     # stream's
@@ -1573,7 +1597,7 @@ def check_end_to_end(tmp_path, out, box):
         out["filesLast"]
     # the rescan's data in this browser (OPFS), the box keeps none
     assert any(f.startswith(r["name"] + "@") for f in out["opfs"])
-    assert not list(strip.glob("*.raw*"))
+    assert not (box / "strips").exists()
     # the keymap overlay lists the dvorak keys
     assert "'" in out["keymapText"] and "turn right" in out["keymapText"]
     # the window's data as the page kept it: its spool (OPFS), every

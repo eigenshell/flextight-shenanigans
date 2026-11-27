@@ -216,7 +216,120 @@ static void test_descriptor(void) {
   CHECK(ft_read_big_endian32(end, FT_DESCRIPTOR_DRUM_OFFSET) == 11999);
 }
 
+/* the code's text both ways */
+static void test_code_text(void) {
+  char text[FT_HOLDER_CODE_TEXT_MAX];
+  ft_holder_code_outcome outcome = FT_HOLDER_CODE_NOT_READ;
+  uint16_t code = 1;
+  ft_format_holder_code(FT_HOLDER_CODE_FOUND, 0x770C, text);
+  CHECK(strcmp(text, "770C") == 0);
+  CHECK(ft_parse_holder_code(text, &outcome, &code));
+  CHECK(outcome == FT_HOLDER_CODE_FOUND && code == 0x770C);
+  /* leading zeros kept */
+  ft_format_holder_code(FT_HOLDER_CODE_FOUND, 0x001F, text);
+  CHECK(strcmp(text, "001F") == 0);
+  ft_format_holder_code(FT_HOLDER_CODE_NO_CODE, 0, text);
+  CHECK(strcmp(text, "none") == 0);
+  CHECK(ft_parse_holder_code(text, &outcome, &code));
+  CHECK(outcome == FT_HOLDER_CODE_NO_CODE && code == 0);
+  ft_format_holder_code(FT_HOLDER_CODE_CONFLICT, 0, text);
+  CHECK(strcmp(text, "unclear") == 0);
+  CHECK(ft_parse_holder_code(text, &outcome, &code));
+  CHECK(outcome == FT_HOLDER_CODE_CONFLICT);
+  ft_format_holder_code(FT_HOLDER_CODE_NOT_READ, 0x770C, text);
+  CHECK(strcmp(text, "") == 0);
+  /* anything else: refused, untouched */
+  const char* bad[] = {"", "770c", "770", "770C0", "77G0", "None"};
+  for(uint32_t index = 0; index < sizeof bad / sizeof bad[0]; index++) {
+    outcome = FT_HOLDER_CODE_FOUND;
+    code = 7;
+    CHECK(ft_parse_holder_code(bad[index], &outcome, &code) == false);
+    CHECK(outcome == FT_HOLDER_CODE_FOUND && code == 7);
+  }
+}
+
+/* decide(choice, outcome, code) into g_decision */
+static ft_holder_decision g_decision;
+static void decide(const char* choice, ft_holder_code_outcome outcome,
+                   uint16_t code) {
+  memset(&g_decision, 'x', sizeof g_decision);
+  ft_decide_holder(choice, outcome, code, &g_decision);
+}
+
+/* "auto": the holder the barcode names; a note when it names none we
+ * have (moved from Sancho's strip_holder, 2026-11-27) */
+static void test_decide_auto(void) {
+  decide(FT_HOLDER_AUTO, FT_HOLDER_CODE_FOUND, 0x770C);
+  CHECK(strcmp(g_decision.type, "24x217") == 0);
+  CHECK(strcmp(g_decision.code, "770C") == 0);
+  CHECK(strcmp(g_decision.note, "") == 0);
+  /* a holder FlexColor knows and we do not */
+  decide(FT_HOLDER_AUTO, FT_HOLDER_CODE_FOUND, 0x7709);
+  CHECK(strcmp(g_decision.type, "") == 0);
+  CHECK(strcmp(g_decision.code, "7709") == 0);
+  CHECK(strcmp(g_decision.note,
+               "barcode 7709: FlexColor 60x120, not supported yet") == 0);
+  /* a code FlexColor does not know either */
+  decide(FT_HOLDER_AUTO, FT_HOLDER_CODE_FOUND, 0x1234);
+  CHECK(strcmp(g_decision.type, "") == 0);
+  CHECK(strcmp(g_decision.note, "barcode 1234 unknown") == 0);
+  /* none read, or the lines disagreeing */
+  decide(FT_HOLDER_AUTO, FT_HOLDER_CODE_NO_CODE, 0);
+  CHECK(strcmp(g_decision.type, "") == 0);
+  CHECK(strcmp(g_decision.code, "none") == 0);
+  CHECK(strcmp(g_decision.note,
+               "no barcode read off the holder: pick the holder and scan "
+               "again") == 0);
+  decide(FT_HOLDER_AUTO, FT_HOLDER_CODE_CONFLICT, 0);
+  CHECK(strcmp(g_decision.code, "unclear") == 0);
+  CHECK(strcmp(g_decision.note,
+               "the barcode read differently on its lines: pick the holder "
+               "and scan again") == 0);
+  /* not read: no type, no code, nothing to say */
+  decide(FT_HOLDER_AUTO, FT_HOLDER_CODE_NOT_READ, 0x770C);
+  CHECK(strcmp(g_decision.type, "") == 0);
+  CHECK(strcmp(g_decision.code, "") == 0);
+  CHECK(strcmp(g_decision.note, "") == 0);
+}
+
+/* a holder picked: it stands; a note when the barcode disagrees */
+static void test_decide_picked(void) {
+  decide("24x217", FT_HOLDER_CODE_FOUND, 0x770C);
+  CHECK(strcmp(g_decision.type, "24x217") == 0);
+  CHECK(strcmp(g_decision.note, "") == 0);
+  decide("24x217", FT_HOLDER_CODE_FOUND, 0x7709);
+  CHECK(strcmp(g_decision.type, "24x217") == 0);
+  CHECK(strcmp(g_decision.note,
+               "barcode 7709: FlexColor 60x120, not the 24x217 picked") == 0);
+  decide("24x217", FT_HOLDER_CODE_FOUND, 0x1234);
+  CHECK(strcmp(g_decision.note,
+               "barcode 1234 unknown, not the 24x217 picked") == 0);
+  /* one of ours, not the one picked */
+  decide("36x24", FT_HOLDER_CODE_FOUND, 0x770C);
+  CHECK(strcmp(g_decision.type, "36x24") == 0);
+  CHECK(strcmp(g_decision.note,
+               "the barcode reads 24x217, not the 36x24 picked") == 0);
+  /* nothing read off a picked holder: nothing to say */
+  decide("24x217", FT_HOLDER_CODE_NO_CODE, 0);
+  CHECK(strcmp(g_decision.code, "none") == 0);
+  CHECK(strcmp(g_decision.note, "") == 0);
+  decide("24x217", FT_HOLDER_CODE_CONFLICT, 0);
+  CHECK(strcmp(g_decision.note, "") == 0);
+  decide("24x217", FT_HOLDER_CODE_NOT_READ, 0);
+  CHECK(strcmp(g_decision.type, "24x217") == 0);
+  CHECK(strcmp(g_decision.code, "") == 0);
+  /* a pick too long for the type: cut, still NUL-terminated */
+  char longer[FT_HOLDER_TYPE_MAX + 8];
+  memset(longer, 'h', sizeof longer - 1);
+  longer[sizeof longer - 1] = 0;
+  decide(longer, FT_HOLDER_CODE_NOT_READ, 0);
+  CHECK(strlen(g_decision.type) == FT_HOLDER_TYPE_MAX - 1);
+}
+
 int main(void) {
+  test_code_text();
+  test_decide_auto();
+  test_decide_picked();
   test_codes();
   test_scale_place_noise();
   test_not_a_code();

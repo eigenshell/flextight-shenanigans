@@ -25,6 +25,7 @@
 #include "ft_focusmap.h"
 #include "ft_geom.h"
 #include "ft_holder.h"
+#include "ft_holder_code.h"
 #include "ft_icc.h"
 #include "ft_job.h"
 #include "ft_jpeg.h"
@@ -468,6 +469,24 @@ int ftw_holders(ftw* w) {
     rc = rc ? rc : outf(w, ",\"frames\":%u}", h->grid_frame_count);
   }
   return rc ? rc : outf(w, "]");
+}
+
+int ftw_holder_decide(ftw* w, const char* choice, const char* code) {
+  ft_holder_code_outcome outcome = FT_HOLDER_CODE_NOT_READ;
+  uint16_t value = 0;
+  ft_holder_decision d;
+  int rc;
+  if(code[0] && !ft_parse_holder_code(code, &outcome, &value))
+    return fail(w, "holder_code: 4 hex digits, none or unclear");
+  ft_decide_holder(choice, outcome, value, &d);
+  out_reset(w);
+  rc = outf(w, "{\"type\":");
+  rc = rc ? rc : d.type[0] ? out_str(w, d.type) : outf(w, "null");
+  rc = rc ? rc : outf(w, ",\"code\":");
+  rc = rc ? rc : d.code[0] ? out_str(w, d.code) : outf(w, "null");
+  rc = rc ? rc : outf(w, ",\"note\":");
+  rc = rc ? rc : out_str(w, d.note);
+  return rc ? rc : outf(w, "}");
 }
 
 /* ------------------------------------------------------------ job */

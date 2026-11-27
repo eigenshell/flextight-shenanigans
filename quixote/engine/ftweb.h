@@ -47,6 +47,14 @@ int ftw_papers(ftw* w);
 int ftw_resolutions(ftw* w, const double* ppi, int n);
 /* the holders -> out: [{"name","label","frames"}] */
 int ftw_holders(ftw* w);
+/* The holder after a preview (ft_decide_holder): choice the landing
+ * page's pick (a holder type or "auto"), code the preview END record's
+ * holder_code ("770C", "none", "unclear"; "": not read) -> out:
+ * {"type","code","note"}: type the holder type (the pick, or the one
+ * the barcode named for "auto"; null: none), code as given (null: not
+ * read), note what the page should say ("" nothing). -1 for a code
+ * that is none of those. */
+int ftw_holder_decide(ftw* w, const char* choice, const char* code);
 
 /* the planner's focus fit: the box's focus.txt (default: libft's
  * built-in curve, ft_lens_default) */

@@ -63,3 +63,25 @@ const char* sc_task_state_word(sc_task_state state) {
   }
   return "?";
 }
+
+const char* sc_end_reason_word(sc_end_reason reason) {
+  switch(reason) {
+    case SC_END_NONE:
+      return "";
+    case SC_END_DELETED:
+      return "deleted";
+    case SC_END_JOB_ENDED:
+      return "job ended";
+    case SC_END_QUEUE_STOPPED:
+      return "queue stopped";
+    case SC_END_NO_ANSWER:
+      return "no focus answer";
+    case SC_END_SCAN_FAILED:
+      return "scan failed";
+    case SC_END_REFUSED:
+      return "refused";
+    case SC_END_OUTPUT:
+      return "output: cannot open";
+  }
+  return "?";
+}

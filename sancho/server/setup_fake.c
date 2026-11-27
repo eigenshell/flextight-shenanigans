@@ -252,7 +252,7 @@ bool setup_fake_route(http_req* r) {
   /* the fake answers on whatever address it listens on, so it hands
    * sc_setup the AP's own: no request is a captive probe here (the
    * redirect is sancho/test/test_setup's) */
-  /* safe: http_read keeps bodies far below 4 GiB (HTTP_BODY_MAX) */
+  /* safe: http_read keeps bodies far below 4 GiB (HTTP_UPLOAD_BODY_MAX) */
   sc_setup_handle(&g_setup, r->method, SC_SETUP_AP_ADDRESS, r->path, r->body,
                   (uint32_t)r->nbody, &reply);
   /* sent with the lock held: reply's body is sc_setup's buffer */

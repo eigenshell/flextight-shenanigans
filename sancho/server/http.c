@@ -238,7 +238,7 @@ int http_read(http_req* r) {
     char* e;
     cl = strtol(v, &e, 10);
     if(*e || cl < 0) return 400;
-    if(cl > HTTP_BODY_MAX) return 413;
+    if(cl > HTTP_UPLOAD_BODY_MAX) return 413;
   }
   if(header(head, "Last-Event-ID", v, sizeof v))
     snprintf(r->last_event_id, sizeof r->last_event_id, "%.23s", v);
@@ -266,6 +266,8 @@ int http_read(http_req* r) {
   if(url_decode(target, q ? (size_t)(q - target) : strlen(target), 0, r->path,
                 sizeof r->path))
     return 400;
+  /* only the microcode's route takes more than HTTP_BODY_MAX */
+  if(cl > HTTP_BODY_MAX && strcmp(r->path, HTTP_UPLOAD_PATH) != 0) return 413;
 
   want = (size_t)cl;
   r->body = malloc(want + 1);

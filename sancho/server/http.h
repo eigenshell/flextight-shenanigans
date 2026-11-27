@@ -40,7 +40,13 @@ struct http_conn {
 /* send and recv on the socket itself */
 extern const http_io http_plain_io;
 
-#define HTTP_BODY_MAX (256 * 1024) /* job and .print files are a few KB */
+/* a request body at its longest: the page's focus map lines, focus.txt
+ * and dmax.txt are a few KB (Sancho keeps no strip files) */
+#define HTTP_BODY_MAX (16 * 1024)
+/* the one route with a larger body: the microcode image (64 KiB,
+ * FT_MICROCODE_BYTES; microcode.h), up to this */
+#define HTTP_UPLOAD_PATH "/setup/microcode"
+#define HTTP_UPLOAD_BODY_MAX (64 * 1024)
 /* a session token at its longest, NUL included (Sancho's are 32 hex) */
 #define HTTP_TOKEN_MAX 72
 /* a Sec-WebSocket-Key at its longest, NUL included (a valid one is 24
@@ -67,7 +73,9 @@ typedef struct {
   size_t nbody;
 } http_req;
 
-/* reads the request head and body; 0, or an HTTP status to answer with */
+/* reads the request head and body (HTTP_BODY_MAX, HTTP_UPLOAD_BODY_MAX
+ * on HTTP_UPLOAD_PATH; longer: 413); 0, or an HTTP status to answer
+ * with */
 int http_read(http_req* r);
 void http_free(http_req* r);
 
