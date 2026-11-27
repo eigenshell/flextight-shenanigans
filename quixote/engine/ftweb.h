@@ -373,7 +373,7 @@ int ftw_sha256_end(ftw* w);
  * the crops (rule 9, "skipped":1); else it scans at the prior.
  * -> out: [{"task":{...},"keys":"<share keys>","scale","step","n","source"
  * (offset|search),"bucket","scan" (the prior),"base","base_source"
- * (ft_focusmap_base_source),"deviation","skipped","dof", with a band
+ * (ft_focusmap_base_source),"skipped", with a band
  * "frame","band" (mm along), a search's "width","reference","typical",
  * "lean"}];
  * the window count. keys: what ft scan --job appended to a window's .txt
@@ -418,23 +418,23 @@ int ftw_search_decide(ftw* w, double ppi, int bin, double centre, double width,
  * more than DOF95/2)} | {"none":1}. Returns 0 or -1. */
 int ftw_search_after(ftw* w, double ppi, int bin, double window_offset,
                      double window_score);
-/* Rule 7's window score: lines y0..y0+ny, pixels x0..x0+nx of a window
- * scan's raw (its .cal, .faul or NULL/0, .txt: px, x, bin), scored as
- * ftw_sweep_add scores a crop -> out {"sharp"} (null: none). Returns 0
- * or -1. */
+/* Rule 7's window score: pixels x0..x0+nx of a window scan's raw lines
+ * (its .cal, .faul or NULL/0, .txt: px, x, bin; the band's lines only:
+ * the page slices them), scored as ftw_sweep_add scores a crop -> out
+ * {"sharp"} (null: none). Returns 0 or -1. */
 int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
                          const unsigned short* cal, size_t cal_n,
                          const char* faul, size_t faul_n, const char* meta,
-                         size_t meta_n, int x0, int nx, int y0, int ny);
+                         size_t meta_n, int x0, int nx);
 /* The strip's measured frames (the page keeps their text as scan.json's
  * focus): load its text (NULL/0: none; other keys skipped) -> the frames
  * read; put one frame's result (its band's middle along, bucket, the
- * focus, the base it planned from, the band's in-focus score) -> out:
+ * focus, the band's in-focus score) -> out:
  * the whole text, to keep.
  * Returns the count, 0 or -1. */
 int ftw_focus_strip_load(ftw* w, const char* text, size_t n);
 int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
-                        double offset, double base, double top);
+                        double offset, double top);
 
 /* ------------------------------------------------------------ focus map */
 
@@ -443,8 +443,8 @@ int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
  * /api/focusmap; NULL/0: empty). Returns its records (cells and holder
  * + bucket records), or -1 (a corrupt text: the map emptied, error
  * said). The page keeps it in step: every
- * line it PUTs comes from ftw_focusmap_offset, ftw_focusmap_peak or
- * ftw_edge_join, which change it here first. */
+ * line it PUTs comes from ftw_focusmap_peak or ftw_edge_join, which
+ * change it here first. */
 int ftw_focusmap_load(ftw* w, const char* text, size_t n);
 /* the map's keys that are no holder type (old holder ids: read, kept,
  * never planned from or written), in order -> out: ["id",...]; their
@@ -459,9 +459,6 @@ int ftw_focusmap_use(ftw* w, const char* holder);
  * score, 0 none), date -> out: the peaks line, to PUT. */
 int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
                       double width, double top, int date);
-/* A share sweep's peak as the holder + bucket's offset: conf 1, date
- * -> out: its offset line, to PUT. */
-int ftw_focusmap_offset(ftw* w, int bucket, double offset, int date);
 
 /* The live edge check (spec 2026-11-16 rule 3, libft's ft_edgeband): one
  * window scan's lines as they come. ftw_edge_begin: the holder's

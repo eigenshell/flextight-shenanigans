@@ -239,8 +239,8 @@ const ops = {
   // the plan's windows as the queue's tasks (kind share; the focus
   // planned, spec 2026-11-25: the prior, a search where the frames peek)
   // -> [{task, name, keys, scale, step, n, source (offset|search),
-  // bucket, scan, base, base_source, deviation, skipped, dof, frame?,
-  // band?, width?, reference?, typical?, lean?}]
+  // bucket, scan, base, base_source, skipped, frame?, band?, width?,
+  // reference?, typical?, lean?}]
   tasks: (strip) =>
     withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text()))),
   // a landed window's share keys by its frames (share px)
@@ -268,19 +268,15 @@ const ops = {
   focusmapUnknown: () => (ok(X.ftw_focusmap_unknown(w)), JSON.parse(text())),
   focusmapUse: (holder) =>
     withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
-  // a share sweep's or a passed check's peak as the holder + bucket's
-  // offset -> its line to PUT
-  focusmapOffset: (bucket, offset, date) => (ok(X.ftw_focusmap_offset(w, bucket, offset, date)), text()),
   // a search's result into the holder + bucket's history -> the peaks
   // line to PUT
   focusmapPeak: (bucket, offset, crops, miss, width, top, date) =>
     (ok(X.ftw_focusmap_peak(w, bucket, offset, crops, miss, width, top, date)), text()),
   // the strip's measured frames: load the scan's focus text; put a frame's
   // result -> the whole text (scan.json's focus)
-  focusStripLoad: (t) =>
-    withPut([t || null], (p) => ok(X.ftw_focus_strip_load(w, p, t ? enc.encode(t).length : 0))),
-  focusStripPut: (frame, band, bucket, offset, base, top) =>
-    (ok(X.ftw_focus_strip_put(w, frame, band, bucket, offset, base, top)), text()),
+  focusStripLoad: (t) => withPut([t || null], (...a) => ok(X.ftw_focus_strip_load(w, ...a))),
+  focusStripPut: (frame, band, bucket, offset, top) =>
+    (ok(X.ftw_focus_strip_put(w, frame, band, bucket, offset, top)), text()),
   // the live edge check over one window's lines: begin (bucket, .cal,
   // .txt, its first line along in mm, the preview's .txt or null), raw
   // lines, end -> {blocks, low, high, strips}; join (new strip 0|1) ->
@@ -293,12 +289,11 @@ const ops = {
   edgeJoin: (fresh) => (ok(X.ftw_edge_join(w, fresh ? 1 : 0)), text()),
   // calibration rule (b) at ppi x bin's bucket -> {bucket, cells, median, dof95, warn}
   focusCalibration: (ppi, bin) => (ok(X.ftw_focus_calibration(w, ppi, bin)), JSON.parse(text())),
-  // rule 7: a region of a window scan (raw lines from y0 only: the page
+  // rule 7: columns x0..x0+nx of a window scan's band lines (the page
   // slices them) scored as a crop -> {sharp}
-  regionSharp: (raw, cal, meta, faul, x0, nx, y0, ny) =>
-    withPut([raw, cal, faul, meta], (pr, nr, pc, nc, pf, nf, pm, nm) =>
-      (ok(X.ftw_region_sharpness(w, pr, nr, pc, nc, pf, nf, pm, nm, x0, nx, y0, ny)),
-       JSON.parse(text()))),
+  regionSharp: (raw, cal, meta, faul, x0, nx) =>
+    withPut([raw, cal, faul, meta], (...a) =>
+      (ok(X.ftw_region_sharpness(w, ...a, x0, nx)), JSON.parse(text()))),
   // the quick scan's JPEG while its window scans (decision 17), one
   // handle per frame, several open at once. begin: frame, the window's
   // .cal (bytes), .txt, .faul and defects (or null), the thumb's long

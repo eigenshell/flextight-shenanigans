@@ -126,10 +126,11 @@ typedef char END_3F_is_84[sizeof END_3F == 84 ? 1 : -1];
 #define LINES_OFFSET 26
 #define CCD_OFFSET 56
 #define LENS_OFFSET 60
-/* the binning byte */
-#define BIN_OFFSET 51
 /* the firmware's lead, 2 x this / bin lines (walkthrough S10: 42f9()) */
 #define LEAD_LINES_UNBINNED 12
+/* a calibration total of this or less keeps the lead lines (walkthrough
+ * S36 @574e: only 8670 > 20 drops them) */
+#define LEAD_KEPT_TOTAL_MAX 20
 /* how often a scan with no calibration asks whether it scans yet */
 #define SEEK_POLL_MS 100
 /* INQUIRY byte 0x35 is the microcode's scan state (hardware test H1,
@@ -204,6 +205,8 @@ static void read_faulty_pixels(const sc_scan_sinks* sinks,
   int32_t response = sc_read_faulty_pixels(table);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "Faul Pixs: %s\n", io_error_text(response));
+    /* an empty table: the sink always hears of it */
+    sinks->faulty_pixels(sinks->context, NULL, 0);
     return;
   }
   /* safe: response is not negative here */
@@ -287,9 +290,44 @@ static int32_t drop_line(void* context, const uint8_t* line, uint32_t length) {
   return 0;
 }
 
-int64_t sc_run_lead_lines(uint8_t bin) {
-  if(bin == 0) return 0;
+/* The lines before the window's first one that the scan of descriptor
+ * keeps: the firmware seeks to its lead, 2 x 12 / bin lines before the
+ * window, and drops them only after a calibration (walkthrough S10
+ * 75b6, S36 @574e). 0 for bin 0. */
+static int64_t kept_lead_lines(const uint8_t* descriptor) {
+  uint32_t total =
+    ((uint32_t)descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET] << 8) |
+    descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET + 1];
+  uint8_t bin = descriptor[SC_RUN_BIN_OFFSET];
+  if(total > LEAD_KEPT_TOTAL_MAX || bin == 0) return 0;
   return 2 * (LEAD_LINES_UNBINNED / bin);
+}
+
+/* The image, once the scanner scans: lead lines dropped (as
+ * kept_lead_lines), then the wanted lines into image_line; image_end
+ * told. 0, or -1 (image_begin refused; the caller sends the end
+ * descriptor). */
+static int32_t read_image(int64_t lead, const sc_scan_request* request,
+                          const sc_scan_sinks* sinks, sc_scan_result* result,
+                          sc_message_function* message) {
+  uint16_t block_length = result->block_length;
+  int64_t wanted = result->wanted_lines;
+  if(sinks->image_begin(sinks->context, wanted, block_length) != 0) return -1;
+  result->kept_lines = 0;
+  if(lead > 0) {
+    sc_say(message, SC_MESSAGE_OUT, "dropping %" PRId64 " lead lines\n", lead);
+  }
+  /* the lead told as calibration: the lines before the image */
+  if(lead == 0 ||
+     read_lines(lead, block_length, drop_line, FT_PROGRESS_CALIBRATION, NULL,
+                request, sinks, message) == lead) {
+    result->kept_lines =
+      read_lines(wanted, block_length, sinks->image_line, FT_PROGRESS_LINES,
+                 sinks->hook, request, sinks, message);
+  }
+  result->image_read = true;
+  sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
+  return 0;
 }
 
 /* The scanner's scan state (INQUIRY byte 0x35); -1 when INQUIRY failed
@@ -332,33 +370,17 @@ static int32_t wait_scanning(const sc_scan_request* request,
 
 /* The rest of a scan that reuses an earlier one's calibration (sc_run.h,
  * is_calibration_reused): no hold or calibration lines; once it scans,
- * lead lead lines dropped, then the image. 0, or -1 (the caller sends
- * the end descriptor). */
+ * the image (read_image). 0, or -1 (the caller sends the end
+ * descriptor). */
 static int32_t run_reusing_calibration(int64_t lead,
                                        const sc_scan_request* request,
                                        const sc_scan_sinks* sinks,
                                        sc_scan_result* result,
                                        sc_message_function* message) {
-  uint16_t block_length = result->block_length;
   sc_say(message, SC_MESSAGE_OUT,
          "calibration reused: no hold, no calibration lines\n");
   if(wait_scanning(request, message) != 0) return -1;
-  int64_t wanted = result->wanted_lines;
-  if(sinks->image_begin(sinks->context, wanted, block_length) != 0) {
-    return -1;
-  }
-  sc_say(message, SC_MESSAGE_OUT, "dropping %" PRId64 " lead lines\n", lead);
-  result->kept_lines = 0;
-  /* told as calibration: the lines before the image */
-  if(read_lines(lead, block_length, drop_line, FT_PROGRESS_CALIBRATION, NULL,
-                request, sinks, message) == lead) {
-    result->kept_lines =
-      read_lines(wanted, block_length, sinks->image_line, FT_PROGRESS_LINES,
-                 sinks->hook, request, sinks, message);
-  }
-  result->image_read = true;
-  sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
-  return 0;
+  return read_image(lead, request, sinks, result, message);
 }
 
 /* The 250 calibration lines: 200, the carriage move, 50. Calls
@@ -406,6 +428,7 @@ static int32_t read_calibration(uint16_t block_length,
  * result says how far), -1 when the scan stopped before it. The caller
  * sends the end descriptor either way. */
 static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
+                                    int64_t lead,
                                     const sc_scan_request* request,
                                     const sc_scan_sinks* sinks,
                                     sc_scan_result* result,
@@ -431,15 +454,7 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
            status);
     return -1;
   }
-
-  int64_t wanted = result->wanted_lines;
-  if(sinks->image_begin(sinks->context, wanted, block_length) != 0) return -1;
-  result->kept_lines =
-    read_lines(wanted, block_length, sinks->image_line, FT_PROGRESS_LINES,
-               sinks->hook, request, sinks, message);
-  result->image_read = true;
-  sinks->image_end(sinks->context, result->kept_lines, wanted, block_length);
-  return 0;
+  return read_image(lead, request, sinks, result, message);
 }
 
 int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
@@ -473,9 +488,8 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
   }
   if(request->is_calibration_reused) {
     /* the scan descriptor only: the end descriptor goes out as captured */
-    descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET] = 0;
-    descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET + 1] =
-      SC_RUN_NO_CALIBRATION_MOVING;
+    ft_write_big_endian16(descriptor, SC_RUN_CALIBRATION_TOTAL_OFFSET,
+                          SC_RUN_NO_CALIBRATION_MOVING);
   }
   int64_t wanted = sc_cap_lines(request->wanted_lines, lines);
   uint32_t hold_ms = request->hold_ms;
@@ -489,6 +503,8 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
   result->window_lines = lines;
   result->block_length = block_length;
   result->wanted_lines = wanted;
+  result->is_calibration_reused = request->is_calibration_reused;
+  int64_t lead = kept_lead_lines(descriptor);
   sc_say(message, SC_MESSAGE_OUT,
          "%s: %s\n  %" PRIu32 " ppi, %" PRIu32 " px from %" PRIu32 " x %" PRIu32
          " lines from %" PRIu32 ", %u-byte lines; keeping %" PRId64
@@ -521,9 +537,8 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
   uint32_t start_ms = io_now_ms();
   int32_t ran =
     request->is_calibration_reused
-      ? run_reusing_calibration(sc_run_lead_lines(descriptor[BIN_OFFSET]),
-                                request, sinks, result, message)
-      : run_after_descriptor(start_ms, hold_ms, request, sinks, result,
+      ? run_reusing_calibration(lead, request, sinks, result, message)
+      : run_after_descriptor(start_ms, hold_ms, lead, request, sinks, result,
                              message);
   send_end(request->name, end, message);
   if(ran != 0) return -1;

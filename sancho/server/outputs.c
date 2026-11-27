@@ -23,7 +23,6 @@
  * F_LAMP) */
 #define DESCRIPTOR_X 14
 #define DESCRIPTOR_Y 18
-#define DESCRIPTOR_BIN 51
 #define DESCRIPTOR_LAMP 76
 /* a message's line at its longest (longer: cut) */
 #define MESSAGE_LINE_MAX TASK_LINE_MAX
@@ -57,9 +56,6 @@ typedef struct scan_stream {
   uint32_t id, crop;
   /* "preview" or "crop" (ft's preset names) */
   const char* preset;
-  /* its FAUL record went (pushed by the sink, or empty at the
-   * calibration's start when the table's read failed) */
-  bool has_faulty;
   /* a push failed (aborted, or the ring dropped): the scan stops */
   bool is_broken;
   /* the first IMAGE record's index (the HEADER's image_base) */
@@ -161,12 +157,9 @@ static int32_t begin_scan(void* context, const uint8_t* descriptor,
   uint32_t bits = stream->is_companded ? 8 : 16;
   const char* encoding =
     stream->is_companded ? FT_COMPANDING_SQRT1 : ENCODING_LINEAR;
-  /* a descriptor with no calibration (sc_run.h): no CAL lines, the
-   * focus search's first crop's serve (cal_from=1) */
-  uint32_t calibration_total =
-    ((uint32_t)descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET] << 8) |
-    descriptor[SC_RUN_CALIBRATION_TOTAL_OFFSET + 1];
-  bool is_reused = calibration_total <= SC_RUN_NO_CALIBRATION_MOVING;
+  /* a scan that reused an earlier calibration (sc_run.h): no CAL lines,
+   * the focus search's first crop's serve (cal_from=1, sc_queue.c) */
+  bool is_reused = r->is_calibration_reused;
   int64_t before_image =
     is_reused ? RECORDS_BEFORE_CALIBRATION : RECORDS_BEFORE_IMAGE;
   char text[RECORD_TEXT_MAX];
@@ -180,7 +173,7 @@ static int32_t begin_scan(void* context, const uint8_t* descriptor,
            stream->crop, stream->preset, r->resolution / 10000, r->pixels,
            ft_read_big_endian32(descriptor, DESCRIPTOR_X), r->wanted_lines,
            ft_read_big_endian32(descriptor, DESCRIPTOR_Y),
-           descriptor[DESCRIPTOR_BIN], r->block_length,
+           descriptor[SC_RUN_BIN_OFFSET], r->block_length,
            is_reused ? 0 : SC_RUN_CALIBRATION_LINES,
            is_reused ? "\ncal_from=1" : "",
            ft_read_big_endian32(descriptor, FT_DESCRIPTOR_CCD_OFFSET),
@@ -194,18 +187,12 @@ static int32_t begin_scan(void* context, const uint8_t* descriptor,
 static void take_faulty_pixels(void* context, const uint8_t* table,
                                uint32_t length) {
   scan_stream* stream = context;
-  stream->has_faulty = true;
   push(stream, SC_DATA_FAUL, table, length);
 }
 
-/* the FAUL record always comes before the CAL lines: empty when the
- * table's read failed */
+/* the FAUL record came before (empty when the table's read failed) */
 static int32_t begin_calibration(void* context) {
   scan_stream* stream = context;
-  if(stream->has_faulty == false) {
-    stream->has_faulty = true;
-    return push(stream, SC_DATA_FAUL, NULL, 0);
-  }
   return stream->is_broken ? -1 : 0;
 }
 
@@ -227,13 +214,6 @@ static int32_t begin_image(void* context, int64_t lines,
                            uint16_t block_length) {
   scan_stream* stream = context;
   char text[128];
-  /* a scan with no calibration (begin_calibration never ran): its FAUL
-   * record still comes before the first IMAGE, empty when the table's
-   * read failed */
-  if(stream->has_faulty == false) {
-    stream->has_faulty = true;
-    if(push(stream, SC_DATA_FAUL, NULL, 0) != 0) return -1;
-  }
   snprintf(text, sizeof text, "reading %" PRId64 " lines of %u B\n", lines,
            block_length);
   outputs_message(SC_MESSAGE_OUT, text);

@@ -706,6 +706,14 @@ function sdPage() {
             return this.fin(0, "scan data: no decoder for encoding=" + kv.encoding);
         } else if (kv.bits && kv.bits !== "16")
           return this.fin(0, "scan data: bits=" + kv.bits);
+        // a crop with no calibration of its own (cal_from=n: a focus
+        // search calibrates once, spec 2026-11-25 Part B): crop n's, which
+        // came whole before it
+        const from = +(kv.cal_from || 0);
+        if (from) {
+          const parts = this.parts;
+          p.cal = () => (parts[from] ? parts[from].cal() : null);
+        }
         if (this.p) this.seal(this.p);
         this.parts[p.crop] = p;
         this.p = p;

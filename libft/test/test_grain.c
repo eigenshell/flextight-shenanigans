@@ -96,9 +96,12 @@ int main(void) {
    * lines' flicker (shared by the line) left out */
   make_calibration(cal, 6.0, 40.0);
   static float dark_pair_noise[PX], white_pair_noise[PX];
+  static float dark_ref[PX * 3], white_ref[PX * 3];
   ft_err error;
-  CHECK(ft_measure_calibration_noise(cal, 200, PX, 1, dark_pair_noise,
-                                     white_pair_noise, &error) == 0);
+  CHECK(ft_split_calibration(cal, 200, PX, dark_ref, white_ref, &error) == 0);
+  CHECK(ft_measure_calibration_noise(cal, 200, PX, 1, dark_ref, white_ref,
+                                     dark_pair_noise, white_pair_noise,
+                                     &error) == 0);
   double expect = 2 * 6.0 * 6.0 / (4700.0 * 4700.0), dark_sum = 0,
          white_sum = 0;
   for(int x = 0; x + 1 < PX; x++) {
@@ -108,8 +111,9 @@ int main(void) {
   CHECK_NEAR(dark_sum / (PX - 1), expect, 0.1 * expect);
   CHECK_NEAR(white_sum / (PX - 1), expect, 0.1 * expect);
   CHECK(dark_pair_noise[PX - 1] == 0 && white_pair_noise[PX - 1] == 0);
-  CHECK(ft_measure_calibration_noise(cal, 200, PX, 3, dark_pair_noise,
-                                     white_pair_noise, &error) == -1);
+  CHECK(ft_measure_calibration_noise(cal, 200, PX, 3, dark_ref, white_ref,
+                                     dark_pair_noise, white_pair_noise,
+                                     &error) == -1);
 
   /* base 0.2 with a clear hole (0.9, columns 40..59, lines 50..89) and a
    * dark mark (0.05, columns 200..209): only base away from both */

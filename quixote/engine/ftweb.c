@@ -164,9 +164,6 @@ typedef struct strip_focus {
   int32_t bucket;
   /* the focus found, tandem steps */
   int64_t offset;
-  /* the focus - the bucket's base at the time (rule 2: film height,
-   * which carries across buckets) */
-  int64_t deviation;
   /* the band's in-focus score (rule 3's reference); 0: none */
   double top;
 } strip_focus;
@@ -2999,6 +2996,8 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n) {
 /* a crop's .txt: px and bin within these */
 #define CROP_PX_MAX 20000
 #define CROP_BIN_MAX 12
+/* rule 7's region at its smallest, lines and columns */
+#define REGION_MIN 8
 /* FNV-1a 32 (a window's name) */
 #define FNV_OFFSET 2166136261u
 #define FNV_PRIME 16777619u
@@ -3010,39 +3009,8 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n) {
 /* mm as the queue's integer micrometres (half away from zero) */
 static int32_t to_um(double mm) { return (int32_t)lround(mm * UM_PER_MM); }
 
-/* The grain score (ft_measure_grain_sharpness, spec 2026-11-25) of t:
- * lines x count x 3 transmittance (flat-fielded, repaired, aligned), the
- * crop's columns first .. first + count of px, with the sensor noise of
- * a neighbour difference (the crop's own calibration lines) taken out.
- * *score: NaN with too few pixels. Returns 0, or -1 (said). */
-static int crop_grain(ftw* w, const float* t, size_t lines, long px, long first,
-                      long count, const unsigned short* cal, size_t cal_lines,
-                      double* score) {
-  float* dark_pairs = malloc((size_t)px * sizeof *dark_pairs);
-  float* white_pairs = malloc((size_t)px * sizeof *white_pairs);
-  ft_err e;
-  int rc = -1;
-  if(dark_pairs == NULL || white_pairs == NULL) {
-    fail(w, "out of memory");
-  } else if(ft_measure_calibration_noise(cal, (uint32_t)cal_lines, (uint32_t)px,
-                                         1, dark_pairs, white_pairs, &e) != 0) {
-    fail_e(w, &e);
-  } else {
-    /* the calibration's pairs start at the crop's first column */
-    *score =
-      ft_measure_grain_sharpness(t, (uint32_t)lines, (uint32_t)count,
-                                 dark_pairs + first, white_pairs + first, NULL);
-    rc = 0;
-  }
-  free(dark_pairs);
-  free(white_pairs);
-  return rc;
-}
-
 /* an offset rounded half away from zero (cli_focus_bracket's) */
-static int64_t round_offset(double x) {
-  return (int64_t)(x < 0 ? x - 0.5 : x + 0.5);
-}
+static int64_t round_offset(double x) { return (int64_t)round(x); }
 
 /* how far from the curve a focus search may go: +-4 steps, at least
  * FT_BRACKET_MAX_STEPS (the old sweeps' reach) */
@@ -3135,13 +3103,12 @@ typedef struct window_focus {
   int n;
   int64_t offsets[2];
   /* the prior: the window scans at it (offset) or the search starts
-   * there; base + deviation */
+   * there; the base + this strip's deviation from its nearest measured
+   * frame (rule 2) */
   int64_t offset;
-  /* rule 2: the holder + bucket's base, where it came from, and this
-   * strip's deviation from its nearest measured frame */
+  /* rule 2: the holder + bucket's base and where it came from */
   int64_t base;
   ft_focusmap_base_source base_source;
-  int64_t deviation;
   /* the search's inputs: the bucket's width ratio (0: not measured),
    * the band's reference score (0: none), the bucket's typical in-focus
    * score (0: unknown), the side rule 3 tries first */
@@ -3156,8 +3123,6 @@ typedef struct window_focus {
   double crop[4];
   int frame;
   double band_mm;
-  /* the 95 % depth of field at the window's scale and bin */
-  double dof95;
 } window_focus;
 
 /* A measured frame's deviation now: its focus - its bucket's base as the
@@ -3224,13 +3189,12 @@ static void plan_focus(const ftw* w, const ft_job* j, int g,
   memset(f, 0, sizeof *f);
   f->has_band = focus_band(w, j, g, q, f->crop, &f->frame, &f->band_mm) == 0;
   f->base_source = ft_get_focusmap_base(&w->fm, w->fm_holder, bucket, &f->base);
-  f->deviation = f->has_band ? strip_deviation(w, f->band_mm, &f->lean) : 0;
-  if(f->lean == 0) f->lean = 1;
-  f->offset = f->base + f->deviation;
-  f->dof95 = ft_estimate_depth_of_field95(&w->lens, scale, q->bin);
+  f->offset =
+    f->base + (f->has_band ? strip_deviation(w, f->band_mm, &f->lean) : 0);
   f->source = SOURCE_OFFSET;
   if(!is_peek || !f->has_band) return;
-  if(ft_can_skip_focus_crops(&w->fm, w->fm_holder, f->dof95)) {
+  double dof95 = ft_estimate_depth_of_field95(&w->lens, scale, q->bin);
+  if(ft_can_skip_focus_crops(&w->fm, w->fm_holder, dof95)) {
     f->is_skipped = 1;
     return;
   }
@@ -3238,8 +3202,8 @@ static void plan_focus(const ftw* w, const ft_job* j, int g,
   f->typical = ft_get_focusmap_typical(&w->fm, w->fm_holder, bucket);
   f->reference = strip_reference(w, f->frame, bucket, f->band_mm);
   ft_focus_search search;
-  ft_begin_focus_search(&search, f->dof95, step, f->offset, f->width,
-                        f->reference, f->lean, search_reach(step));
+  ft_begin_focus_search(&search, dof95, step, f->offset, f->width, f->reference,
+                        f->lean, search_reach(step));
   f->n = (int)ft_get_first_focus_crops(&search, f->offsets);
   f->source = SOURCE_SEARCH;
 }
@@ -3354,11 +3318,10 @@ static int task_json(ftw* w, const ft_job* j, const ft_holder* h, int g,
           : outf(w,
                  ",\"scale\":%g,\"step\":%ld,\"n\":%d,\"source\":\"%s\","
                  "\"bucket\":%ld,\"scan\":%lld,\"base\":%lld,"
-                 "\"base_source\":%d,\"deviation\":%lld,\"skipped\":%d,"
-                 "\"dof\":%.1f",
+                 "\"base_source\":%d,\"skipped\":%d",
                  scale, step, f.n, SOURCES[f.source], (long)bucket,
                  (long long)f.offset, (long long)f.base, (int)f.base_source,
-                 (long long)f.deviation, f.is_skipped, f.dof95);
+                 f.is_skipped);
   if(f.has_band) {
     rc = rc ? rc : outf(w, ",\"frame\":%d,\"band\":%.3f", f.frame, f.band_mm);
   }
@@ -3439,25 +3402,38 @@ int ftw_sweep_point(ftw* w, double offset, double sharpness) {
                              : outf(w, "{\"sharp\":null}");
 }
 
-int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
-                  size_t raw_n, const unsigned short* cal, size_t cal_n,
-                  const char* faul, size_t faul_n, const char* meta,
-                  size_t meta_n) {
+/* Columns first..first + count of a scan (raw, its .cal, .faul or NULL,
+ * .txt: px, x, bin), all its lines, scored by their grain (spec
+ * 2026-11-25): flat-fielded and repaired as develop does (flat_*), the
+ * colour rows aligned, the sensor noise of its own calibration taken
+ * out (ft_measure_grain_sharpness). At least min_lines lines. 0 with
+ * *score, or -1 (said). */
+static int score_columns(ftw* w, const unsigned short* raw, size_t raw_n,
+                         const unsigned short* cal, size_t cal_n,
+                         const char* faul, size_t faul_n, const char* meta,
+                         size_t meta_n, long first, long count,
+                         size_t min_lines, double* score) {
   wflat f = {0};
-  size_t lines, cal_lines;
-  float* t = NULL;
-  double sharpness;
+  float *t = NULL, *columns = NULL, *dark_pairs = NULL, *white_pairs = NULL;
+  ft_err e;
   int rc = -1;
   flat_meta(&f, meta, meta_n);
   if(f.px < 1 || f.px > CROP_PX_MAX || f.bin < 1 || f.bin > CROP_BIN_MAX) {
-    return fail(w, "sweep: the crop's .txt has no px or bin");
+    return fail(w, "the scan's .txt has no px or bin");
   }
   if(raw == NULL || cal == NULL) return fail(w, "no scan or no calibration");
-  lines = raw_n / ((size_t)f.px * 6);
-  cal_lines = cal_n / ((size_t)f.px * 6);
-  if(lines < 1 || cal_lines < 1) return fail(w, "sweep: an empty crop");
+  size_t lines = raw_n / ((size_t)f.px * 6);
+  size_t cal_lines = cal_n / ((size_t)f.px * 6);
+  if(cal_lines < 1 || lines < min_lines || lines < 1) {
+    return fail(w, "too few lines");
+  }
+  if(first < 0 || count < 1 || first + count > f.px) {
+    return fail(w, "columns outside the scan");
+  }
   t = malloc(lines * (size_t)f.px * 3 * sizeof *t);
-  if(t == NULL) {
+  dark_pairs = malloc((size_t)f.px * sizeof *dark_pairs);
+  white_pairs = malloc((size_t)f.px * sizeof *white_pairs);
+  if(t == NULL || dark_pairs == NULL || white_pairs == NULL) {
     fail(w, "out of memory");
     goto out;
   }
@@ -3466,17 +3442,54 @@ int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
     fail(w, "out of memory");
     goto out;
   }
-  lines = ft_align_rgb_rows(t, (uint32_t)lines, (uint32_t)f.px,
+  /* the columns alone (all of them: the lines as they are) */
+  columns = t;
+  if(first > 0 || count < f.px) {
+    columns = malloc(lines * (size_t)count * 3 * sizeof *columns);
+    if(columns == NULL) {
+      fail(w, "out of memory");
+      goto out;
+    }
+    for(size_t line = 0; line < lines; line++) {
+      memcpy(columns + line * (size_t)count * 3,
+             t + (line * (size_t)f.px + (size_t)first) * 3,
+             (size_t)count * 3 * sizeof *columns);
+    }
+  }
+  lines = ft_align_rgb_rows(columns, (uint32_t)lines, (uint32_t)count,
                             (uint32_t)(ALIGN_ROWS_AT_BIN1 / f.bin));
-  /* the grain, the crop's own calibration noise taken out */
-  if(crop_grain(w, t, lines, f.px, 0, f.px, cal, cal_lines, &sharpness) != 0) {
+  if(ft_measure_calibration_noise(cal, (uint32_t)cal_lines, (uint32_t)f.px, 1,
+                                  f.dark, f.white, dark_pairs, white_pairs,
+                                  &e) != 0) {
+    fail_e(w, &e);
     goto out;
   }
-  rc = ftw_sweep_point(w, offset, sharpness);
+  /* the calibration's pairs start at the columns' first */
+  *score =
+    ft_measure_grain_sharpness(columns, (uint32_t)lines, (uint32_t)count,
+                               dark_pairs + first, white_pairs + first, NULL);
+  rc = 0;
 out:
+  if(columns != t) free(columns);
   flat_free(&f);
   free(t);
+  free(dark_pairs);
+  free(white_pairs);
   return rc;
+}
+
+int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
+                  size_t raw_n, const unsigned short* cal, size_t cal_n,
+                  const char* faul, size_t faul_n, const char* meta,
+                  size_t meta_n) {
+  wflat f = {0};
+  double sharpness;
+  flat_meta(&f, meta, meta_n);
+  if(score_columns(w, raw, raw_n, cal, cal_n, faul, faul_n, meta, meta_n, 0,
+                   f.px, 1, &sharpness) != 0) {
+    return -1;
+  }
+  return ftw_sweep_point(w, offset, sharpness);
 }
 
 /* the scores as the ledger's stats: "sharp=<offset>:<score>,..." (as
@@ -3587,8 +3600,8 @@ int ftw_focus_strip_load(ftw* w, const char* text, size_t n) {
     memcpy(line, text + at, length);
     line[length] = 0;
     at = end + 1;
-    /* "frame <n> = <band_mm> <bucket> <offset> <deviation> <top>"; other
-     * keys (an older strip.focus) are skipped */
+    /* "frame <n> = <band_mm> <bucket> <offset> <top>"; other lines are
+     * skipped */
     if(strncmp(line, "frame ", 6) != 0) continue;
     char* cursor = line + 6;
     char* next;
@@ -3598,35 +3611,33 @@ int ftw_focus_strip_load(ftw* w, const char* text, size_t n) {
     while(*cursor == ' ') cursor++;
     if(*cursor != '=') continue;
     cursor++;
-    double values[5];
+    double values[4];
     int got = 0;
-    for(; got < 5; got++) {
+    for(; got < 4; got++) {
       values[got] = strtod(cursor, &next);
       if(next == cursor) break;
       cursor = next;
     }
-    if(got != 5 || !isfinite(values[0])) continue;
+    if(got != 4 || !isfinite(values[0])) continue;
     strip_focus* r = &w->sf[w->sf_n++];
     r->frame = (int)frame;
     r->band_mm = values[0];
     r->bucket = (int32_t)values[1];
     r->offset = (int64_t)values[2];
-    r->deviation = (int64_t)values[3];
-    r->top = values[4];
+    r->top = values[3];
   }
   return w->sf_n;
 }
 
 int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
-                        double offset, double base, double top) {
+                        double offset, double top) {
   int i, rc;
   if(frame < 1 ||
      !isfinite(band_mm) ||
      bucket < 1 ||
      !isfinite(offset) ||
-     !isfinite(base) ||
      !(top >= 0)) {
-    return fail(w, "strip focus: frame, band, bucket, offset, base, top");
+    return fail(w, "strip focus: frame, band, bucket, offset, top");
   }
   /* one record per frame: a frame measured again replaces its record */
   for(i = 0; i < w->sf_n && w->sf[i].frame != frame; i++) {
@@ -3640,17 +3651,15 @@ int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
   r->band_mm = band_mm;
   r->bucket = bucket;
   r->offset = round_offset(offset);
-  r->deviation = r->offset - round_offset(base);
   r->top = top;
   out_reset(w);
   rc = outf(w,
             "# focus per frame (spec 2026-11-25): band_mm bucket offset "
-            "deviation top\n");
+            "top\n");
   for(i = 0; i < w->sf_n && rc == 0; i++) {
-    rc =
-      outf(w, "frame %d = %.3f %ld %lld %lld %.6f\n", w->sf[i].frame,
-           w->sf[i].band_mm, (long)w->sf[i].bucket, (long long)w->sf[i].offset,
-           (long long)w->sf[i].deviation, w->sf[i].top);
+    rc = outf(w, "frame %d = %.3f %ld %lld %.6f\n", w->sf[i].frame,
+              w->sf[i].band_mm, (long)w->sf[i].bucket,
+              (long long)w->sf[i].offset, w->sf[i].top);
   }
   return rc;
 }
@@ -3706,14 +3715,6 @@ int ftw_focusmap_use(ftw* w, const char* holder) {
   return 0;
 }
 
-/* a holder + bucket's offset line -> out */
-static int out_offset(ftw* w, const ft_focusmap_trust* trust) {
-  char line[FT_FOCUSMAP_LINE_MAX];
-  ft_format_focusmap_offset(trust, line);
-  out_reset(w);
-  return outf(w, "%s", line);
-}
-
 int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
                       double width, double top, int date) {
   ft_focusmap_trust trust;
@@ -3742,24 +3743,6 @@ int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
       return fail(w, "focus map: full");
     case FT_FOCUSMAP_BAD:
       return fail(w, "focus map: a bad result (scale, offset, date, bounds)");
-  }
-  return -1;
-}
-
-int ftw_focusmap_offset(ftw* w, int bucket, double offset, int date) {
-  ft_focusmap_trust trust;
-  if(w->fm_holder[0] == 0) return fail(w, "focus map: no holder picked");
-  if(!isfinite(offset) || offset != floor(offset)) {
-    return fail(w, "focus map: an offset is a whole number");
-  }
-  switch(ft_record_focusmap_offset(&w->fm, w->fm_holder, bucket,
-                                   (int64_t)offset, (uint32_t)date, &trust)) {
-    case FT_FOCUSMAP_OK:
-      return out_offset(w, &trust);
-    case FT_FOCUSMAP_FULL:
-      return fail(w, "focus map: full (64 holder + scales)");
-    case FT_FOCUSMAP_BAD:
-      return fail(w, "focus map: a bad offset (scale, offset or date)");
   }
   return -1;
 }
@@ -3922,72 +3905,16 @@ int ftw_edge_join(ftw* w, int is_new_strip) {
 int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
                          const unsigned short* cal, size_t cal_n,
                          const char* faul, size_t faul_n, const char* meta,
-                         size_t meta_n, int x0, int nx, int y0, int ny) {
-  long px = meta_key(meta, meta_n, "px"), x = meta_key(meta, meta_n, "x"),
-       bin = meta_key(meta, meta_n, "bin");
-  size_t lines, cal_lines;
-  float *dark = NULL, *white = NULL, *t = NULL, *sub = NULL;
+                         size_t meta_n, int x0, int nx) {
   double sharpness;
-  ft_err e;
-  int rc = -1, row;
-  if(px < 1 || bin < 1 || bin > CROP_BIN_MAX) {
-    return fail(w, "region: the .txt has no px or bin");
-  }
-  if(raw == NULL || cal == NULL) return fail(w, "no scan or no calibration");
-  lines = raw_n / ((size_t)px * 6);
-  cal_lines = cal_n / ((size_t)px * 6);
-  if(x0 < 0 ||
-     nx < 8 ||
-     x0 + nx > px ||
-     y0 < 0 ||
-     ny < 8 ||
-     (size_t)y0 + (size_t)ny > lines ||
-     cal_lines < 1) {
-    return fail(w, "region: outside the scan");
-  }
-  dark = malloc((size_t)px * 3 * sizeof *dark);
-  white = malloc((size_t)px * 3 * sizeof *white);
-  t = malloc((size_t)ny * (size_t)px * 3 * sizeof *t);
-  sub = malloc((size_t)ny * (size_t)nx * 3 * sizeof *sub);
-  if(dark == NULL || white == NULL || t == NULL || sub == NULL) {
-    fail(w, "out of memory");
-    goto out;
-  }
-  if(ft_split_calibration(cal, (uint32_t)cal_lines, (uint32_t)px, dark, white,
-                          &e) != 0) {
-    fail_e(w, &e);
-    goto out;
-  }
-  ft_apply_flat_field(raw + (size_t)y0 * (size_t)px * 3, (uint32_t)ny,
-                      (uint32_t)px, dark, white, t);
-  if(faul != NULL && x >= 0) {
-    int32_t faulty[3][FT_FAULTY_PIXEL_MAX];
-    uint32_t count[3];
-    ft_parse_faulty_pixels(faul, faul_n, faulty, count);
-    if(ft_repair_faulty_pixels(t, (uint32_t)ny, (uint32_t)px, faulty, count,
-                               (int32_t)x, (uint32_t)bin) != 0) {
-      fail(w, "out of memory");
-      goto out;
-    }
-  }
-  for(row = 0; row < ny; row++) {
-    memcpy(sub + (size_t)row * nx * 3, t + ((size_t)row * px + x0) * 3,
-           (size_t)nx * 3 * sizeof *sub);
-  }
-  lines = ft_align_rgb_rows(sub, (uint32_t)ny, (uint32_t)nx,
-                            (uint32_t)(ALIGN_ROWS_AT_BIN1 / bin));
-  if(crop_grain(w, sub, lines, px, x0, nx, cal, cal_lines, &sharpness) != 0) {
-    goto out;
+  if(nx < REGION_MIN) return fail(w, "region: outside the scan");
+  if(score_columns(w, raw, raw_n, cal, cal_n, faul, faul_n, meta, meta_n, x0,
+                   nx, REGION_MIN, &sharpness) != 0) {
+    return -1;
   }
   out_reset(w);
-  rc = isfinite(sharpness) ? outf(w, "{\"sharp\":%.6f}", sharpness)
-                           : outf(w, "{\"sharp\":null}");
-out:
-  free(dark);
-  free(white);
-  free(t);
-  free(sub);
-  return rc;
+  return isfinite(sharpness) ? outf(w, "{\"sharp\":%.6f}", sharpness)
+                             : outf(w, "{\"sharp\":null}");
 }
 
 int ftw_decode_table(ftw* w, const char* encoding) {

@@ -1661,7 +1661,7 @@ def test_page_search_in_focus(mapok):
         f1["focus"]
     assert re.search(r"(?m)^24x217 %d peaks 0/20261101/3/0/0/170000 "
                      r"0/\d{8}/2/0/" % seed["bucket"], out["map"]), out["map"]
-    assert re.search(r"(?m)^frame 1 = [\d.]+ %d 0 0 " % seed["bucket"],
+    assert re.search(r"(?m)^frame 1 = [\d.]+ %d 0 [\d.]+$" % seed["bucket"],
                      out["scanEnd"]["focus"]), out["scanEnd"]["focus"]
     assert out["again"] == [["search", 1, True, 1]]
 
@@ -1815,7 +1815,7 @@ def test_page_library_table(library):
     re-render, phase C) on a library in OPFS, as libOpen and libScans
     read it: validated on open, reported, nothing repaired or written;
     then library.json's states, the handle in IndexedDB, Create, the
-    scan.json v1 check, scanName and scanWrite"""
+    scan.json v2 check, scanName and scanWrite"""
     out = library[0]
     assert out["open"] == {"state": "library", "why": "", "schema": 1}
     sc = out["scans"]
@@ -1840,8 +1840,8 @@ def test_page_library_table(library):
     r = by["renamed by hand"]
     assert (r["state"], r["proxy"], r["frames"], r["unknown"]) == \
         ("ok", "none", [{"n": 1, "raw": "ok", "out": "not rendered"}], [])
-    # scan.json missing or unparseable (or not v1): broken; newer: read
-    # only; older than v1: no such schema (nothing to migrate from yet)
+    # scan.json missing or unparseable (or not v2): broken; newer: read
+    # only; below v1: no such schema (v1 is read as v2)
     assert by["2026-11-25_010"]["why"] == "no scan.json"
     assert by["2026-11-26_002"]["why"].startswith("scan.json is not JSON (")
     assert by["2026-11-26_003"]["why"] == "scan.json rating is an unknown key"
@@ -1853,8 +1853,8 @@ def test_page_library_table(library):
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 2, this page "
-        "knows 1)")
+        "made by a newer version of this page (scan schema 3, this page "
+        "knows 2)")
     # nothing written, nothing changed by the open and the listing
     assert out["calls"] == {}
     assert out["after"] == out["before"]
@@ -1894,7 +1894,7 @@ def test_page_library_table(library):
     assert cr["newer"] == cr["again"]
     assert cr["newerText"] == '{"format": "flextight-library", "schema": 2, ' \
                               '"more": 1}'
-    # scan.json v1, strict: every key, none unknown, each of its type
+    # scan.json v2, strict: every key, none unknown, each of its type
     ck = out["check"]
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
     for k, v in {
@@ -1915,7 +1915,7 @@ def test_page_library_table(library):
         "frames": "frames is not a list",
         "thumb": "frames[0].out.thumb is not a file in out/thumbs/",
         "source": 'frames[0].focus.source is not one of "offset", '
-                  '"search"'}.items():
+                  '"check", "sweep", "search"'}.items():
         assert ck[k] == v, (k, ck[k])
     # scanName (Q1): one above the date's highest, any entry counted
     w = out["write"]
@@ -1925,8 +1925,8 @@ def test_page_library_table(library):
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 2, "
-                          "this page knows 1)")
+                          "by a newer version of this page (scan schema 3, "
+                          "this page knows 2)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -1949,8 +1949,17 @@ def test_page_library_table(library):
 
 
 # the library's viewer (#lib, viewer.js) on a library made of ftdev's
-# files: scan.json v1 as section 2 of the plan has it
-def v1_frame(n, **kw):
+# files: scan.json v2 as section 2 of the plan has it (+ the focus
+# search)
+def as_v1(scan):
+    """a v2 scan as v1 wrote it (the peek's focus_checked, no strip focus):
+    the page reads it as v2 (library.js scanFromV1)"""
+    s = dict(scan, schema=1, focus_checked=False)
+    del s["focus"]
+    return s
+
+
+def v2_frame(n, **kw):
     f = {"n": n, "decision": "confirmed", "ppi": None, "peek": None,
          "name": "", "emulsion": None, "cmyd": [0, 0, 0, 0], "rotate": 0,
          "detail": {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0,
@@ -1960,13 +1969,13 @@ def v1_frame(n, **kw):
     return f
 
 
-def v1_raw(n, b, sha=None):
+def v2_raw(n, b, sha=None):
     return {"file": "raw/%02d.dng" % n, "bytes": len(b),
             "sha256": sha or hashlib.sha256(b).hexdigest(), "task": n,
             "boot": 1}
 
 
-def v1_out(n, libft, cmyd=(0, 0, 0, 0), rotate=0):
+def v2_out(n, libft, cmyd=(0, 0, 0, 0), rotate=0):
     return {"file": "out/%02d.jpg" % n, "thumb": "out/thumbs/%02d.jpg" % n,
             "libft": libft, "stock": "generic-neg", "look": "",
             "cmyd": list(cmyd), "rotate": rotate}
@@ -2007,7 +2016,7 @@ def viewer_library(tmp):
     text = job.read_text()
 
     def scan(frames):
-        return {"schema": 1, "created": "2026-11-26T10:00:00",
+        return {"schema": 2, "created": "2026-11-26T10:00:00",
                 "versions": {"libft": "0.9.0", "sancho": "0.9.0"},
                 "holder": {"choice": "auto", "type": "24x217",
                            "code": "770C", "note": ""},
@@ -2016,13 +2025,13 @@ def viewer_library(tmp):
                 "focus": None, "frames": frames}
     a = "scans/2026-11-26_001/"
     put[a + "scan.json"] = json.dumps(scan([
-        v1_frame(1, raw=v1_raw(1, d1), out=v1_out(1, "0.9.0")),
-        v1_frame(2, cmyd=[3, -2, 0, 1], rotate=90, raw=v1_raw(2, d2)),
-        v1_frame(4, raw=v1_raw(4, b"x" * 10),
-                 out=v1_out(4, LIBFT, cmyd=(1, 0, 0, 0))),
-        v1_frame(5, raw=v1_raw(5, b"x" * 10)),
-        v1_frame(6, raw=v1_raw(6, b"x" * 10)),
-        v1_frame(7, decision="pending")]), indent=2) + "\n"
+        v2_frame(1, raw=v2_raw(1, d1), out=v2_out(1, "0.9.0")),
+        v2_frame(2, cmyd=[3, -2, 0, 1], rotate=90, raw=v2_raw(2, d2)),
+        v2_frame(4, raw=v2_raw(4, b"x" * 10),
+                 out=v2_out(4, LIBFT, cmyd=(1, 0, 0, 0))),
+        v2_frame(5, raw=v2_raw(5, b"x" * 10)),
+        v2_frame(6, raw=v2_raw(6, b"x" * 10)),
+        v2_frame(7, decision="pending")]), indent=2) + "\n"
     put.update({a + "raw/strip.dng": proxy.read_bytes(), a + "raw/01.dng": d1,
                 a + "raw/02.dng": d2, a + "out/01.jpg": q1,
                 a + "out/thumbs/01.jpg": t1, a + "raw/04.dng": b"x" * 10,
@@ -2031,13 +2040,14 @@ def viewer_library(tmp):
     b = "scans/2026-11-26_002/"
     changed = bytearray(d1)
     changed[len(d1) // 2] ^= 0x01
-    put[b + "scan.json"] = json.dumps(scan([
-        v1_frame(1, raw=v1_raw(1, d1), out=v1_out(1, LIBFT))]), indent=2)
+    # its scan.json as v1 wrote it: read as v2 (library.js scanFromV1)
+    put[b + "scan.json"] = json.dumps(as_v1(scan([
+        v2_frame(1, raw=v2_raw(1, d1), out=v2_out(1, LIBFT))])), indent=2)
     put.update({b + "raw/strip.dng": proxy.read_bytes(),
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 2, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 3, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -2094,7 +2104,7 @@ def test_page_library_viewer(libviewer):
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 2, this page knows 1): "
+                             "page (scan schema 3, this page knows 2): "
                              "nothing is rendered or written here")
     # browsing reads library.json, the scan.json files and the thumbs
     # (shown), never a raw or a JPEG
@@ -2217,7 +2227,7 @@ def test_page_folder_writer(folder):
     (there before its data ended, each in several writes), the DNG the
     JPEG's size and Orientation, linear 16-bit, its description; no file
     beside an image (the print's text is the JPEG's comment); the scan's
-    scan.json checked against v1 field by field (the DNG's size and
+    scan.json checked against v2 field by field (the DNG's size and
     SHA-256 the file's), raw/strip.dng the strip's proxy (71 x 512); the
     window's lines through a small spool; without the folder API SCAN is
     off and said. No download anywhere."""
@@ -2264,13 +2274,13 @@ def test_page_folder_writer(folder):
     pt = dng_tags(proxy)
     assert pt[262][2] == 34892 and pt[258][1] == 3
     assert sorted(dng_pixels(proxy)[:2]) == [71, 512], dng_pixels(proxy)[:2]
-    # scan.json as the page wrote it (plan section 2, v1), field by field
+    # scan.json as the page wrote it (plan section 2, v2), field by field
     sc = out["scan"]
     assert json.loads(lv["files"][at + "scan.json"]["text"]) == sc
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "stock", "look", "proxy", "detected", "job",
                         "focus", "frames"], list(sc)
-    assert sc["schema"] == 1
+    assert sc["schema"] == 2
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]

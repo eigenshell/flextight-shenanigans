@@ -55,7 +55,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_tasks ftw_share_keys ftw_sweep_reset ftw_sweep_add ftw_sweep_point \
 	ftw_release \
 	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
-	ftw_focusmap_offset ftw_focusmap_peak \
+	ftw_focusmap_peak \
 	ftw_search_decide ftw_search_after ftw_region_sharpness \
 	ftw_focus_strip_load ftw_focus_strip_put \
 	ftw_focus_calibration \

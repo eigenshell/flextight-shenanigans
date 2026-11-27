@@ -44,13 +44,16 @@ int32_t ft_split_calibration(const uint16_t* calibration, uint32_t lines,
  * all its measured energy).
  *
  * channel                  0 red, 1 green, 2 blue
+ * dark, white              the calibration's references
+ *                          (ft_split_calibration's)
  * dark_pairs, white_pairs  receive pixels values each (pair x: x and
  *                          x + 1; the last is 0)
  *
  * Returns 0, or -1 as ft_split_calibration (or a channel past 2). */
 int32_t ft_measure_calibration_noise(const uint16_t* calibration,
                                      uint32_t lines, uint32_t pixels,
-                                     uint32_t channel, float* dark_pairs,
+                                     uint32_t channel, const float* dark,
+                                     const float* white, float* dark_pairs,
                                      float* white_pairs, ft_err* error);
 
 /* Turn raw values into transmittance 0..1 with the dark and white

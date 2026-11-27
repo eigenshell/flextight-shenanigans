@@ -107,13 +107,13 @@
  * ftw_search_decide's JSON (the next crop, the peak or none), or rule
  * 7's free check after the window (ftw_search_after).
  *
- *   ftdev --strip-focus strip.focus|- frame band bucket offset base top
+ *   ftdev --strip-focus strip.focus|- frame band bucket offset top
  *
  * The strip's measured frames loaded, one frame's result put
  * (ftw_focus_strip_put): the whole strip.focus text printed.
  *
- *   ftdev --focusmap map|- holder unknown|offset bucket offset date|
- *         calib ppi bin|peak bucket offset crops miss width top date
+ *   ftdev --focusmap map|- holder unknown|calib ppi bin|
+ *         peak bucket offset crops miss width top date
  *
  * The focus map calls: the map's file loaded (-: empty), the holder
  * set (ftw_focusmap_use), then one call; its out printed.
@@ -125,7 +125,7 @@
  * ftw_edge_end, then ftw_edge_join (new: 0/1); both outs printed, one a
  * line.
  *
- *   ftdev --region x0 nx y0 ny window.raw
+ *   ftdev --region x0 nx window.raw
  *
  * ftw_region_sharpness's JSON on that region of the scan.
  *
@@ -951,14 +951,14 @@ static int replay_crops(ftw* w, int count, char** items) {
   return 0;
 }
 
-/* --strip-focus strip.focus|- frame band bucket offset base top */
+/* --strip-focus strip.focus|- frame band bucket offset top */
 static int strip_focus(ftw* w, int argc, char** argv) {
-  if(argc != 7) return 2;
+  if(argc != 6) return 2;
   if(strcmp(argv[0], "-") != 0 && load_into(w, argv[0], ftw_focus_strip_load)) {
     return 1;
   }
   if(ftw_focus_strip_put(w, atoi(argv[1]), atof(argv[2]), atoi(argv[3]),
-                         atof(argv[4]), atof(argv[5]), atof(argv[6])) < 0) {
+                         atof(argv[4]), atof(argv[5])) < 0) {
     return said(w);
   }
   printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
@@ -1008,8 +1008,6 @@ static int focusmap(ftw* w, int argc, char** argv) {
     rc = ftw_focusmap_peak(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]),
                            atof(argv[6]), atof(argv[7]), atof(argv[8]),
                            atoi(argv[9]));
-  } else if(strcmp(argv[2], "offset") == 0 && argc == 6) {
-    rc = ftw_focusmap_offset(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]));
   } else if(strcmp(argv[2], "calib") == 0 && argc == 5) {
     rc = ftw_focus_calibration(w, atof(argv[3]), atoi(argv[4]));
   } else {
@@ -1063,24 +1061,23 @@ static int edge(ftw* w, int argc, char** argv) {
   return rc < 0 ? said(w) : 0;
 }
 
-/* --region x0 nx y0 ny window.raw (its .cal, .txt, .faul beside it) */
+/* --region x0 nx window.raw (its .cal, .txt, .faul beside it) */
 static int region(ftw* w, int argc, char** argv) {
   char path[1024];
   size_t nr, nc, nm, nfa = 0;
   void *raw, *cal, *meta, *faul;
   int rc;
-  if(argc != 5) return 2;
-  raw = load(argv[4], &nr);
-  snprintf(path, sizeof path, "%s.cal", argv[4]);
+  if(argc != 3) return 2;
+  raw = load(argv[2], &nr);
+  snprintf(path, sizeof path, "%s.cal", argv[2]);
   cal = load(path, &nc);
-  snprintf(path, sizeof path, "%s.txt", argv[4]);
+  snprintf(path, sizeof path, "%s.txt", argv[2]);
   meta = load(path, &nm);
-  snprintf(path, sizeof path, "%s.faul", argv[4]);
+  snprintf(path, sizeof path, "%s.faul", argv[2]);
   faul = load(path, &nfa);
   rc = raw && cal && meta
          ? ftw_region_sharpness(w, raw, nr, cal, nc, faul, nfa, meta, nm,
-                                atoi(argv[0]), atoi(argv[1]), atoi(argv[2]),
-                                atoi(argv[3]))
+                                atoi(argv[0]), atoi(argv[1]))
          : -2;
   if(rc >= 0) printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
   free(raw);
@@ -1088,7 +1085,7 @@ static int region(ftw* w, int argc, char** argv) {
   free(meta);
   free(faul);
   if(rc == -2) {
-    fprintf(stderr, "ftdev: %s: cannot read\n", argv[4]);
+    fprintf(stderr, "ftdev: %s: cannot read\n", argv[2]);
     return 1;
   }
   return rc < 0 ? said(w) : 0;
@@ -1121,11 +1118,11 @@ static void usage(void) {
           "       ftdev --after ppi bin window_offset window_score"
           " item...\n"
           "       ftdev --strip-focus strip.focus|- frame band bucket"
-          " offset base top\n"
+          " offset top\n"
           "       ftdev --focusmap map|- holder unknown"
-          "|offset b o d|calib ppi bin|peak b o c m w t d\n"
+          "|calib ppi bin|peak b o c m w t d\n"
           "       ftdev --edge map|- holder bucket along new window.raw\n"
-          "       ftdev --region x0 nx y0 ny window.raw\n"
+          "       ftdev --region x0 nx window.raw\n"
           "       ftdev --edit job meta add x y w h|split f at|"
           "merge f|set snapshot|box f x y w h|redetect old\n"
           "       ftdev --version\n");

@@ -193,7 +193,6 @@ const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" heigh
 <details><summary>Log</summary><pre id="log"></pre></details>
 <div id="toast" hidden><span id="tt"></span><button id="tc">Cancel</button></div>
 <dialog id="dlg"><p id="dq"></p><div class="row"><button id="dr">Rescan (R)</button><button id="dk">Keep old crop (K)</button><button id="dx">Cancel (Esc)</button></div></dialog>
-
 <div id="km" hidden></div>`;
 
 // ---------------------------------------------------------------- state
@@ -2627,6 +2626,10 @@ function edgeFollow(j, td) {
 // in-focus score. Then the holder + bucket's history takes the result
 // (PUT), the strip's record its refined focus, and a window off by more
 // than DOF95/2 is said soft. Only a window followed from its start
+// the crops scored so far into the engine (its search replays them):
+// posted at once, the worker takes them in order
+const replaySharp = (j) =>
+  Promise.all([ft("sweepReset"), ...j.sharp.map(([o, v]) => ft("sweepPoint", o, v == null ? NaN : v))]);
 function afterFollow(j, td) {
   if (j.kind !== "share" || j.srv === "done" || j.src !== "search") return;
   if (!j.body || !j.body.focus.crop) return;
@@ -2643,85 +2646,84 @@ function afterFollow(j, td) {
     nx = Math.floor(crop.w * per);
   let seen = 0,
     bad = 0,
-    part = null;
-  const kept = [];
-  td.on(async (e) => {
+    part = null,
+    band = null,
+    got = 0;
+  // the check at the window's end (its band's lines: raw), off the
+  // window's listener chain: its file writes go on meanwhile
+  const check = async (raw) => {
+    const px = +(part.kv.px || 0),
+      lines = px ? raw.length / (px * 6) : 0;
+    // the band's lines not all there (it reaches past the window):
+    // no check, the search's result stored as found
+    const r =
+      lines < 16 || x0 >= px
+        ? { sharp: null }
+        : await ft(
+            "regionSharp",
+            raw,
+            part.cal(),
+            metaOf(part.head),
+            part.faul,
+            x0,
+            Math.min(nx, px - x0),
+          );
+    await replaySharp(j);
+    const a =
+      r.sharp == null
+        ? { none: 1 }
+        : await ft("searchAfter", win.ppi, win.bin, Math.round(j.found.peak), r.sharp);
+    // the window's band unlike the crops (its score under half or over
+    // twice their best), or a fit more than 2 DOF95 off the search's
+    // own peak: it does not match them and says nothing: kept as found
+    const best = Math.max(...j.sharp.map(([, v]) => v || 0)),
+      trusted =
+        !a.none &&
+        a.off <= 2 * a.dof &&
+        r.sharp >= best / 2 &&
+        r.sharp <= best * 2;
+    // the band's in-focus score (rule 3's reference next time): the
+    // window's own, measured at the focus, when it was in focus;
+    // soft, the fit's top
+    const f = trusted
+      ? { peak: a.peak, top: a.soft ? a.top : r.sharp, width: a.width || j.found.width, crops: j.found.crops }
+      : j.found;
+    if (trusted && a.soft)
+      fmSay(
+        what(j) +
+          ": its focus was off by " +
+          a.off +
+          " steps (more than DOF95/2 = " +
+          Math.round(a.dof / 2) +
+          "): soft, rescan it",
+      );
+    await mapPut(
+      await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, ymd()),
+    );
+    if (j.frame)
+      stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, f.peak, f.top));
+  };
+  td.on((e) => {
     if (s !== cur || bad || (e.p && e.p.crop)) return;
-    try {
-      if (e.ev === "lines") {
-        part = e.p;
-        const len = e.b.length / e.n;
-        // the lines of this batch inside y0 .. y0 + ny
-        const from = Math.max(y0, seen),
-          to = Math.min(y0 + ny, seen + e.n);
-        if (to > from) kept.push(e.b.slice((from - seen) * len, (to - seen) * len));
-        seen += e.n;
-      } else if (e.ev === "end" && part && j.found) {
-        const px = +(part.kv.px || 0),
-          raw = new Uint8Array(kept.reduce((a, b) => a + b.length, 0));
-        let at = 0;
-        for (const b of kept) {
-          raw.set(b, at);
-          at += b.length;
-        }
-        const lines = px ? raw.length / (px * 6) : 0;
-        // the band's lines not all there (it reaches past the window):
-        // no check, the search's result stored as found
-        const r =
-          lines < 16 || x0 >= px
-            ? { sharp: null }
-            : await ft(
-                "regionSharp",
-                raw,
-                part.cal(),
-                metaOf(part.head),
-                part.faul,
-                x0,
-                Math.min(nx, px - x0),
-                0,
-                lines,
-              );
-        await ft("sweepReset");
-        for (const [o, v] of j.sharp) await ft("sweepPoint", o, v == null ? NaN : v);
-        const a =
-          r.sharp == null
-            ? { none: 1 }
-            : await ft("searchAfter", win.ppi, win.bin, Math.round(j.found.peak), r.sharp);
-        // the window's band unlike the crops (its score under half or over
-        // twice their best), or a fit more than 2 DOF95 off the search's
-        // own peak: it does not match them and says nothing: kept as found
-        const best = Math.max(...j.sharp.map(([, v]) => v || 0)),
-          trusted =
-            !a.none &&
-            a.off <= 2 * a.dof &&
-            r.sharp >= best / 2 &&
-            r.sharp <= best * 2;
-        // the band's in-focus score (rule 3's reference next time): the
-        // window's own, measured at the focus, when it was in focus;
-        // soft, the fit's top
-        const f = trusted
-          ? { peak: a.peak, top: a.soft ? a.top : r.sharp, width: a.width || j.found.width, crops: j.found.crops }
-          : j.found;
-        if (trusted && a.soft)
-          fmSay(
-            what(j) +
-              ": its focus was off by " +
-              a.off +
-              " steps (more than DOF95/2 = " +
-              Math.round(a.dof / 2) +
-              "): soft, rescan it",
-          );
-        await mapPut(
-          await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, ymd()),
-        );
-        if (j.frame)
-          await stripFocusPut(
-            await ft("focusStripPut", j.frame, j.band, j.bucket, f.peak, j.base, f.top),
-          );
+    if (e.ev === "lines") {
+      part = e.p;
+      const len = e.b.length / e.n;
+      // the lines of this batch inside y0 .. y0 + ny, into one buffer
+      const from = Math.max(y0, seen),
+        to = Math.min(y0 + ny, seen + e.n);
+      if (to > from) {
+        if (!band) band = new Uint8Array(ny * len);
+        band.set(e.b.subarray((from - seen) * len, (to - seen) * len), got);
+        got += (to - from) * len;
       }
-    } catch (err) {
-      bad = 1;
-      fmSay(what(j) + ": focus check after the scan: " + err.message);
+      seen += e.n;
+    } else if (e.ev === "end" && part && j.found) {
+      const raw = band ? band.subarray(0, got) : new Uint8Array(0);
+      band = null;
+      check(raw).catch((err) => {
+        bad = 1;
+        fmSay(what(j) + ": focus check after the scan: " + err.message);
+      });
     }
   });
 }
@@ -2901,7 +2903,6 @@ async function postPlan(ns, re) {
       reference: t.reference || 0,
       typical: t.typical || 0,
       lean: t.lean || 1,
-      base: t.base,
       frame: t.frame || 0,
       band: t.band,
       dof: ds[fr[0]] || 0,
@@ -2944,7 +2945,7 @@ function own(j) {
 // the focus map's facts of a task the page planned (its answer needs
 // them after a reload too)
 const FMK = ["src", "bucket", "scan", "step", "width", "reference",
-  "typical", "lean", "base", "frame", "band", "found"];
+  "typical", "lean", "frame", "band", "found"];
 // what the page sent for a task, kept per tab (a reload answers its
 // sweep and cuts its window with them): body, share keys, scores so far,
 // when it began to wait, the focus map's facts
@@ -3384,21 +3385,15 @@ async function answer(j) {
     win = b.window,
     n = b.focus.sweep.length;
   try {
-    await ft("sweepReset");
-    fz = [];
-    for (const [o, v] of j.sharp) {
-      await ft("sweepPoint", o, v == null ? NaN : v);
-      fz.push([o, v]);
-    }
+    await replaySharp(j);
+    fz = j.sharp.slice();
     // each crop a part of the task's data (stream.js), whole once its
     // lines came
     const td = pull(j);
     for (let k = j.sharp.length + 1; k <= j.crops; k++) {
-      // a crop after the first carries no calibration (cal_from=1: the
-      // search calibrates once, spec 2026-11-25 Part B): the first's
+      // (a crop after the first: crop 1's calibration, stream.js)
       const p = td && (await td.part(k)),
-        from = p && +(p.kv.cal_from || 0),
-        cal = p && (from ? (await td.part(from))?.cal() : p.cal());
+        cal = p && p.cal();
       if (s !== cur) return;
       if (!cal)
         throw new Error(j.name + " crop " + k + ": " + ((td && td.why) || "no data"));
@@ -3416,10 +3411,10 @@ async function answer(j) {
       win.ppi,
       win.bin,
       j.scan,
-      j.width || 0,
-      j.reference || 0,
-      j.typical || 0,
-      j.lean || 1,
+      j.width,
+      j.reference,
+      j.typical,
+      j.lean,
     );
     if (d.next != null) {
       j.more = j.more.concat([d.next]);
@@ -3429,13 +3424,11 @@ async function answer(j) {
       const offset = Math.round(d.peak);
       j.found = { peak: d.peak, top: d.top, width: d.width, crops: d.crops };
       keep(j);
-      // this frame's result first: the windows after it plan their prior
+      await api(P, { method: "PUT", body: JSON.stringify({ offset }) });
+      // this frame's result before the windows after it plan their prior
       // from it (rule 2); the window's own lines refine it (rule 7)
       if (j.frame)
-        await stripFocusPut(
-          await ft("focusStripPut", j.frame, j.band, j.bucket, d.peak, j.base, d.top),
-        );
-      await api(P, { method: "PUT", body: JSON.stringify({ offset }) });
+        stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, d.peak, d.top));
       j.answered = 1;
       const h = j.dof ? Math.round(j.dof / 2) : 0;
       fzAt = [offset, "", h];

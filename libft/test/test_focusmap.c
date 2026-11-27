@@ -258,18 +258,13 @@ static void test_full(void) {
 static void test_unknown_holder(void) {
   ft_focusmap_trust t;
   ft_edgeband e = {5, 10, 21.5, 3.25};
-  int64_t centre = 0;
+  ft_focusmap_peak p = {0, 20261120, 2, 0, 0, 0};
   CHECK(parse("# focusmap 2\n"
               "1 1750 offset -620 3 20261116\n"
               "1 1750 8 -620 3 20261116\n") == FT_FOCUSMAP_OK);
   CHECK(g_map.trust_count == 1 && g_map.count == 1);
   CHECK(ft_find_focusmap_trust(&g_map, "1", 1750)->offset == -620);
-  CHECK(ft_plan_focusmap(&g_map, "1", 1750, true, &centre) == 3);
-  CHECK(centre == -620);
-  CHECK(ft_record_focusmap_offset(&g_map, "1", 1750, 0, 20261120, &t) ==
-        FT_FOCUSMAP_BAD);
-  CHECK(ft_record_focusmap_check(&g_map, "1", 1750, 0, 20261120, &t) ==
-        FT_FOCUSMAP_BAD);
+  CHECK(ft_record_focusmap_peak(&g_map, "1", 1750, &p, &t) == FT_FOCUSMAP_BAD);
   CHECK(ft_record_focusmap_edges(&g_map, "1", 1750, &e, &t) == FT_FOCUSMAP_BAD);
   /* refused: nothing changed */
   CHECK(ft_find_focusmap_trust(&g_map, "1", 1750)->conf == 3);
@@ -338,101 +333,43 @@ static void test_trust_format(void) {
   CHECK(strstr(line, " 999999999 999999999999999999\n") != NULL);
 }
 
-static void test_plan(void) {
-  int64_t centre = 99;
-  CHECK(parse("# focusmap 2\na 1750 offset -620 3 20261116\n"
-              "b 1750 edge 6 40 20000 100\n") == FT_FOCUSMAP_OK);
-  /* a known holder + bucket: its offset, no crops */
-  CHECK(ft_plan_focusmap(&g_map, "a", 1750, false, &centre) == 0);
-  CHECK(centre == -620);
-  /* the peek switch on (the strip's first window): a 3-crop check around
-   * it */
-  CHECK(ft_plan_focusmap(&g_map, "a", 1750, true, &centre) == 3);
-  CHECK(centre == -620);
-  /* the bucket never measured, the holder at another: its nearest
-   * bucket's offset, no crops; the peek on: a check around it */
-  centre = 99;
-  CHECK(ft_plan_focusmap(&g_map, "a", 2100, false, &centre) == 0);
-  CHECK(centre == -620);
-  centre = 99;
-  CHECK(ft_plan_focusmap(&g_map, "a", 2100, true, &centre) == 3);
-  CHECK(centre == -620);
-  /* the holder never measured (an edge history alone is no offset): the
-   * built-in curve (0), no crops; the peek on: the 5-crop sweep from 0 */
-  centre = 99;
-  CHECK(ft_plan_focusmap(&g_map, "b", 1750, false, &centre) == 0);
-  CHECK(centre == 0);
-  CHECK(ft_plan_focusmap(&g_map, "b", 1750, true, &centre) == 5);
-  CHECK(centre == 0);
-  CHECK(ft_plan_focusmap(&g_map, "c", 1750, false, &centre) == 0);
-  CHECK(centre == 0);
-  CHECK(ft_plan_focusmap(&g_map, "c", 1750, true, &centre) == 5);
-  /* the nearest by |scale difference|; a tie: the lower scale (Sancho's
-   * map of 2026-11-16: 1731 ppi in 1750, measured at 1500 .. 1700) */
-  CHECK(parse("# focusmap 2\n1 1500 offset -961 1 20261115\n"
-              "1 1650 offset -1200 1 20261115\n"
-              "1 1700 offset -2472 1 20261115\n"
-              "1 1800 offset -3000 1 20261115\n") == FT_FOCUSMAP_OK);
-  CHECK(ft_plan_focusmap(&g_map, "1", 1750, false, &centre) == 0);
-  CHECK(centre == -2472);
-  CHECK(ft_plan_focusmap(&g_map, "1", 1850, false, &centre) == 0);
-  CHECK(centre == -3000);
-  CHECK(ft_plan_focusmap(&g_map, "1", 1600, false, &centre) == 0);
-  CHECK(centre == -1200);
-  CHECK(ft_plan_focusmap(&g_map, "1", 1550, true, &centre) == 3);
-  CHECK(centre == -961);
-  /* cells (archive mode's) are not an offset */
-  CHECK(parse("# focusmap 2\na 1750 8 -620 3 20261116\n") == FT_FOCUSMAP_OK);
-  CHECK(ft_plan_focusmap(&g_map, "a", 1750, false, &centre) == 0);
-  CHECK(centre == 0);
-  CHECK(ft_plan_focusmap(&g_map, "a", 1750, true, &centre) == 5);
-}
-
 static void test_trust_records(void) {
   ft_focusmap_trust t;
   char line[FT_FOCUSMAP_LINE_MAX];
+  ft_focusmap_peak p = {-410, 20261116, 2, 0, 0, 0};
   ft_clear_focusmap(&g_map);
-  /* a check needs an offset stored */
-  CHECK(ft_record_focusmap_check(&g_map, "24x217", 1750, -100, 20261116, &t) ==
-        FT_FOCUSMAP_BAD);
-  /* a sweep: conf 1 */
-  CHECK(ft_record_focusmap_offset(&g_map, "24x217", 1750, -410, 20261116, &t) ==
-        FT_FOCUSMAP_OK);
-  ft_format_focusmap_offset(&t, line);
-  CHECK(strcmp(line, "24x217 1750 offset -410 1 20261116\n") == 0);
-  /* a passed check: its peak the offset, conf + 1 */
-  CHECK(ft_record_focusmap_check(&g_map, "24x217", 1750, -380, 20261117, &t) ==
-        FT_FOCUSMAP_OK);
-  ft_format_focusmap_offset(&t, line);
-  CHECK(strcmp(line, "24x217 1750 offset -380 2 20261117\n") == 0);
-  /* the edge history beside it; a sweep keeps it */
+  /* the edge history beside a search's result; a result keeps it */
   ft_edgeband e = {5, 10, 21.5, 3.25};
   CHECK(ft_record_focusmap_edges(&g_map, "24x217", 1750, &e, &t) ==
         FT_FOCUSMAP_OK);
   ft_format_focusmap_edges(&t, line);
   CHECK(strcmp(line, "24x217 1750 edge 5 10 21500 3250000\n") == 0);
-  CHECK(ft_record_focusmap_offset(&g_map, "24x217", 1750, 50, 20261118, &t) ==
+  CHECK(ft_record_focusmap_peak(&g_map, "24x217", 1750, &p, &t) ==
         FT_FOCUSMAP_OK);
-  CHECK(t.edges.count == 10 && t.conf == 1 && g_map.trust_count == 1);
+  CHECK(t.edges.count == 10 && t.offset == -410 && g_map.trust_count == 1);
   /* bad keys, dates, offsets */
-  CHECK(ft_record_focusmap_offset(&g_map, "a b", 1750, 0, 20261116, &t) ==
+  CHECK(ft_record_focusmap_peak(&g_map, "a b", 1750, &p, &t) ==
         FT_FOCUSMAP_BAD);
-  CHECK(ft_record_focusmap_offset(&g_map, "24x217", 1725, 0, 20261116, &t) ==
+  CHECK(ft_record_focusmap_peak(&g_map, "24x217", 1725, &p, &t) ==
         FT_FOCUSMAP_BAD);
-  CHECK(ft_record_focusmap_offset(&g_map, "24x217", 1750, 0, 20261132, &t) ==
+  p.date = 20261132;
+  CHECK(ft_record_focusmap_peak(&g_map, "24x217", 1750, &p, &t) ==
         FT_FOCUSMAP_BAD);
-  CHECK(ft_record_focusmap_offset(&g_map, "24x217", 1750, 1000000, 20261116,
-                                  &t) == FT_FOCUSMAP_BAD);
+  p.date = 20261116;
+  p.offset = 1000000;
+  CHECK(ft_record_focusmap_peak(&g_map, "24x217", 1750, &p, &t) ==
+        FT_FOCUSMAP_BAD);
   e.mean_um = NAN;
   CHECK(ft_record_focusmap_edges(&g_map, "24x217", 1750, &e, &t) ==
         FT_FOCUSMAP_BAD);
   /* full: no room for another holder + bucket */
   ft_clear_focusmap(&g_map);
   for(int32_t i = 0; i < FT_FOCUSMAP_TRUSTS_MAX; i++) {
-    CHECK(ft_record_focusmap_offset(&g_map, "24x217", 50 * (i + 1), i, 20261116,
-                                    &t) == FT_FOCUSMAP_OK);
+    p.offset = i;
+    CHECK(ft_record_focusmap_peak(&g_map, "24x217", 50 * (i + 1), &p, &t) ==
+          FT_FOCUSMAP_OK);
   }
-  CHECK(ft_record_focusmap_offset(&g_map, "24x217", 50 * 65, 0, 20261116, &t) ==
+  CHECK(ft_record_focusmap_peak(&g_map, "24x217", 50 * 65, &p, &t) ==
         FT_FOCUSMAP_FULL);
   uint32_t changed;
   CHECK(merge("i 50 offset 1 1 20261116\n", &changed) == FT_FOCUSMAP_FULL);
@@ -601,7 +538,6 @@ int main(void) {
   test_full();
   test_unknown_holder();
   test_trust_format();
-  test_plan();
   test_trust_records();
   test_migrate();
   test_median();

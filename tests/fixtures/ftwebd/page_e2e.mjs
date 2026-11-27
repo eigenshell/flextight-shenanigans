@@ -1421,7 +1421,7 @@ async function frames2Mode(out) {
   out.doneAllowed = [await rst(), await ev("rescan.has(1)")];
 }
 const share1 = '[...tk.values()].find(j=>j.kind==="share")';
-async function mapCheck(out, cell = "0", near = 0) {
+async function mapCheck(out, near = 0) {
   await ev("startMs=1e9");
   await previewEnd();
   // the seed: frame 1's window as the page plans it, its holder +
@@ -1429,9 +1429,9 @@ async function mapCheck(out, cell = "0", near = 0) {
   // proxy's stripes of amplitude 400: 2 x 400 / 4700); the peek switch on
   out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",fmHolder);' +
     'const t=(await ft("tasks",cur))[0];' +
-    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+(t.bucket+' + near + ')+" peaks "+(' + cell + ')+"/20261101/3/0/0/170000\\n"});' +
+    'await api("/api/focusmap",{method:"PUT",body:fmHolder+" "+(t.bucket+' + near + ')+" peaks 0/20261101/3/0/0/170000\\n"});' +
     'ls("peek","1");document.getElementById("peek").checked=true;' +
-    'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step,cell:(' + cell + ')}})()');
+    'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step}})()');
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent+" |band "+(fzAt&&fzAt[2]))).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})');
   await ev("window.plotted=0;{const p0=plot;plot=()=>{plotted=!document.getElementById(\"fz\").hidden||1;p0()}}");
   await onlyFrame1();
@@ -1445,7 +1445,9 @@ async function mapCheck(out, cell = "0", near = 0) {
   out.found = await ev(share1 + ".found");
   out.scan = await ev(share1 + ".scan");
   // the map's line comes after the window (rule 7's check first)
-  await until('get("/api/focusmap").then(t=>/ peaks /.test(t))', "peaks stored", 30000).catch(() => {});
+  // the window's own result: a peaks entry not the seed's (dated
+  // 20261101)
+  await until('get("/api/focusmap").then(t=>/ peaks .*\\/(?!20261101)\\d{8}\\//.test(t))', "peaks stored", 30000);
   out.scanEnd = await scanNow();
   out.map = await ev('get("/api/focusmap")');
   out.fmw = await ev('document.getElementById("fmw").textContent');
@@ -1464,7 +1466,7 @@ async function mapok(out) {
 const mapsearch = (out) => mapCheck(out);
 // the offset stored 50 above the window's bucket only (its nearest): the
 // search from it
-const mapnear = (out) => mapCheck(out, "0", 50);
+const mapnear = (out) => mapCheck(out, 50);
 // nothing in the map, the peek switch off: frame 1's window at the
 // built-in curve (0), no crops
 async function peekoff(out) {
@@ -1825,20 +1827,21 @@ async function recover(out) {
 // a function run in the page (its source sent, so page globals inside),
 // its arguments as JSON
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
-// scan.json v1 as the plan's table has it (plan 2026-11-26 section 2):
+// scan.json v2 as the plan's table has it (plan 2026-11-26 section 2,
+// + the focus search):
 // a frame, its raw and out records, a scan
 const NN2 = (n) => String(n).padStart(2, "0");
-const V1_FRAME = (n, o = {}) => Object.assign({
+const V2_FRAME = (n, o = {}) => Object.assign({
   n, decision: "confirmed", ppi: null, peek: null, name: "", emulsion: null, cmyd: [0, 0, 0, 0],
   rotate: 0, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
   raw: null, failed: null, out: null }, o);
-const V1_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+const V2_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
                                 task: 7, boot: 1 });
-const V1_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+const V2_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
                          libft: "1.0.0-alpha1", stock: "portra400", look: "", cmyd: [0, 0, 0, 0],
                          rotate: 0 });
-const V1_SCAN = (frames, o = {}) => Object.assign({
-  schema: 1, created: "2026-11-26T10:00:00",
+const V2_SCAN = (frames, o = {}) => Object.assign({
+  schema: 2, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   stock: "portra400", look: "", proxy: null, detected: null, job: null, focus: null,
@@ -1867,16 +1870,16 @@ async function library(out) {
   await fsa("granted", "granted", "", R().sid, false);
   await bare();
   await ev(KIT);
-  const s1 = V1_SCAN([
-    V1_FRAME(1, { raw: V1_RAW(1, 10), out: V1_OUT(1) }),
-    V1_FRAME(2, { raw: V1_RAW(2, 10) }),
-    V1_FRAME(3, { raw: V1_RAW(3, 10) }),
-    V1_FRAME(4, { raw: V1_RAW(4, 10), out: V1_OUT(4) }),
-    V1_FRAME(5, { raw: V1_RAW(5, 10), out: V1_OUT(5) }),
-    V1_FRAME(6, { raw: V1_RAW(6, 10), out: V1_OUT(6) }),
-    V1_FRAME(7, { decision: "pending" }),
+  const s1 = V2_SCAN([
+    V2_FRAME(1, { raw: V2_RAW(1, 10), out: V2_OUT(1) }),
+    V2_FRAME(2, { raw: V2_RAW(2, 10) }),
+    V2_FRAME(3, { raw: V2_RAW(3, 10) }),
+    V2_FRAME(4, { raw: V2_RAW(4, 10), out: V2_OUT(4) }),
+    V2_FRAME(5, { raw: V2_RAW(5, 10), out: V2_OUT(5) }),
+    V2_FRAME(6, { raw: V2_RAW(6, 10), out: V2_OUT(6) }),
+    V2_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V1_SCAN([V1_FRAME(1, { raw: V1_RAW(1, 4) })]);
+  const one = V2_SCAN([V2_FRAME(1, { raw: V2_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   // the table's library, t/
   await inPage(async (s1, one, lib1) => {
@@ -1913,13 +1916,13 @@ async function library(out) {
     // one removed: gone, nothing to clean
     await P("t/scans/2026-11-26_005/scan.json", J(one));
     await __kit.rm("t/scans/2026-11-26_005");
-    // scan.json missing, unparseable, not v1 (a key unknown, a type
-    // wrong), newer (read only), older than v1 (no such schema)
+    // scan.json missing, unparseable, not v2 (a key unknown, a type
+    // wrong), newer (read only), below v1 (no such schema)
     await P("t/scans/2026-11-25_010/raw/01.dng", 4);
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 2, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 3, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -1987,7 +1990,7 @@ async function library(out) {
     r.newerText = (await __kit.texts("n"))["library.json"];
     return r;
   });
-  // scan.json v1, strict: a valid scan, then one change each
+  // scan.json v2, strict: a valid scan, then one change each
   out.check = await inPage((s1) => {
     const r = { valid: scanCheck(s1) }, c = (f) => {
       const o = JSON.parse(JSON.stringify(s1));

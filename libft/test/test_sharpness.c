@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft_sharpness: pinned to ft's old green_sharpness and textured_band
+/* ft_sharpness: pinned to ft's old green_sharpness
  * (values from the pre-split ft code, characterization run,
  * 2026-11-11; the same code and flags, so exact ==). The strip is
  * strip_raw's synth recipe: 5 full frames at 4 + 38 k mm, 36 mm long, on
@@ -27,17 +27,6 @@ static const double FRAME[5][4] = {{4.0640000000000001, 35.995428571428569,
                                     4.1131873015872165, 23.996952380951736},
                                    {156.07695238095235, 35.99542857142859,
                                     4.1131873015872165, 23.996952380951736}};
-static const double BAND_Y[5] = {31.660342857142854, 63.28868571428572,
-                                 94.868647619047621, 139.2758095238095,
-                                 170.87512380952379};
-static const double BAND_SCORE[5] = {0.053499352057784763, 0.053425432824549132,
-                                     0.053462655799374773, 0.053367704574324618,
-                                     0.053463287083535496};
-/* tbffN.y: the flat full-size strip keeps each frame's middle */
-static const double FLAT_Y[5] = {22.061714285714285, 60.089142857142861,
-                                 98.068190476190466, 136.07142857142856,
-                                 174.07466666666664};
-
 int main(void) {
   static float flat[64 * 64 * 3];
   ft_job_frame frames[5];
@@ -69,22 +58,6 @@ int main(void) {
   CHECK(ft_measure_green_sharpness(t, lines, px) == 0.098807832939984935);
   for(i = 0; i < 64 * 64 * 3; i++) flat[i] = 0.5f;
   CHECK(ft_measure_green_sharpness(flat, 64, 64) == 0);
-
-  /* ft_measure_band_texture on the frames (the boxes frame detection
-   * found in the run) */
-  for(i = 0; i < 5; i++) {
-    const ft_job_frame* f = &frames[i];
-    double score = -1;
-    CHECK(ft_measure_band_texture(t, lines, px, &ax, f, &score) == BAND_Y[i]);
-    CHECK(score == BAND_SCORE[i]);
-  }
-  {
-    /* too small a strip: no band fits, the frame's middle, score 0 */
-    double score = -1;
-    CHECK(ft_measure_band_texture(flat, 64, 64, &ax, &frames[0], &score) ==
-          22.061714285714285);
-    CHECK(score == 0);
-  }
 
   /* ft_find_focus_band (spec 2026-11-25 rule 5): frame 1's candidates
    * all textured alike (the synth strip's frame as it is, each line's
@@ -121,8 +94,7 @@ int main(void) {
   CHECK(ft_measure_green_sharpness(ff, lines, px) == 0);
   for(i = 0; i < 5; i++) {
     double score = -1;
-    CHECK(ft_measure_band_texture(ff, lines, px, &ax, &frames[i], &score) ==
-          FLAT_Y[i]);
+    ft_find_focus_band(ff, lines, px, &ax, &frames[i], &score);
     CHECK(score == 0);
   }
   free(ff);

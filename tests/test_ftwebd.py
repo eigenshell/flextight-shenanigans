@@ -530,6 +530,12 @@ def keys(payload):
     return dict(l.split("=", 1) for l in text(payload).splitlines())
 
 
+def set_windows(s):
+    """the fake's command log: every SetWindow's (0x24) data, in hex"""
+    return [l.split()[-1] for l in s.log.read_text().splitlines()
+            if l.split()[3].startswith("24")]
+
+
 def scans(records):
     """the records per scan: {crop: {header, faul, cal, image, end}}"""
     out = {}
@@ -745,8 +751,7 @@ def test_data_search_calibrates_once(binary, tmp_path):
                 [l[1:] for l in sc[1]["image"]]
         d.bye()
         # the SetWindows: three scans, each followed by its end x2
-        windows = [l.split()[-1] for l in s.log.read_text().splitlines()
-                   if l.split()[3].startswith("24")]
+        windows = set_windows(s)
         scans_out = [w for w in windows if w[22 * 2:26 * 2] != "00000000"]
         ends = [w for w in windows if w[22 * 2:26 * 2] == "00000000"]
         assert [w[52 * 2:54 * 2] for w in scans_out[-3:]] == \
@@ -1810,8 +1815,7 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code):
         no_scan_files(s)
         # the preview's SetWindow: drum 12500 (0x30d4) at @64, 5453
         # (0x154d) lines at @26
-        windows = [l.split()[-1] for l in s.log.read_text().splitlines()
-                   if l.split()[3].startswith("24")]
+        windows = set_windows(s)
         assert any(w[26 * 2:30 * 2] == "0000154d" and
                    w[64 * 2:68 * 2] == "000030d4" for w in windows), windows
     finally:

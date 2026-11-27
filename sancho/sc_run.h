@@ -83,7 +83,7 @@ typedef struct sc_scan_request {
    * home and seek until it starts scanning (S36: S32 resets the ring), so
    * the run polls its state (INQUIRY byte 0x35) for up to
    * SC_RUN_SEEK_TIMEOUT_MS first, then drops the lead lines the firmware
-   * keeps without a calibration (sc_run_lead_lines). The end descriptor
+   * keeps without a calibration (2 x 12 / bin). The end descriptor
    * goes out as captured. */
   bool is_calibration_reused;
   /* set (Ctrl+C): the flood stops reading and the scan fails */
@@ -97,7 +97,8 @@ typedef struct sc_scan_request {
 } sc_scan_request;
 
 /* Takes the Faul Pixs table (the defective CCD pixels, length bytes)
- * read after the page burst. */
+ * read after the page burst; NULL and 0 when its read failed (every scan
+ * tells it once, before its calibration and image). */
 typedef void sc_table_sink(void* context, const uint8_t* table,
                            uint32_t length);
 
@@ -129,15 +130,11 @@ typedef void sc_image_end(void* context, int64_t kept, int64_t wanted,
  * scans with no calibration and no line limit, > 10 calibrates) */
 #define SC_RUN_CALIBRATION_TOTAL_OFFSET 52
 #define SC_RUN_NO_CALIBRATION_MOVING 10
+/* the descriptor's binning byte */
+#define SC_RUN_BIN_OFFSET 51
 /* a scan with no calibration: the longest wait for it to scan, the
  * drum's home and seek (~10 s at 6300 seen) with margin */
 #define SC_RUN_SEEK_TIMEOUT_MS 60000
-
-/* The lines before the window's first one that a scan with a calibration
- * total of 20 or less keeps: the firmware seeks to its lead, 2 x 12 / bin
- * lines before the window, and drops them only after a calibration
- * (walkthrough S10 75b6, S36 @574e). 0 for bin 0. */
-int64_t sc_run_lead_lines(uint8_t bin);
 
 struct sc_scan_result;
 
@@ -190,6 +187,9 @@ typedef struct sc_scan_result {
   int64_t wanted_lines, kept_lines;
   /* true once the image flood ran (its end descriptor went out after it) */
   bool image_read;
+  /* the scan reused an earlier calibration (sc_scan_request's): no CAL
+   * lines; set before scan_begin */
+  bool is_calibration_reused;
   /* the holder's barcode, read by the standard preview
    * (sc_scan_preview; FT_HOLDER_CODE_NOT_READ for every other scan),
    * and the code when FT_HOLDER_CODE_FOUND (else 0) */

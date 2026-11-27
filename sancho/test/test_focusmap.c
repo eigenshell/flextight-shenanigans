@@ -117,7 +117,7 @@ int main(void) {
   memset(g_big + strlen(ONE), '\n', sizeof g_big - strlen(ONE));
   CHECK(sc_focusmap_load(&g_focusmap, g_big, FT_FOCUSMAP_TEXT_MAX + 1,
                          reason) == SC_FOCUSMAP_CORRUPT);
-  CHECK(strcmp(reason, "focusmap: longer than 131328 bytes") == 0);
+  CHECK(strcmp(reason, "focusmap: longer than 135424 bytes") == 0);
 
   /* holder + bucket records: merged, stored, loaded back the same */
   sc_focusmap_load(&g_focusmap, NULL, 0, reason);

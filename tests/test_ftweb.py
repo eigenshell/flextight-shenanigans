@@ -1702,17 +1702,12 @@ def map_file(tmp_path, text, name="focusmap.txt"):
 
 @needs_cc
 def test_engine_focusmap_records(tools, tmp_path):
-    """the map's keys that are no holder type; a sweep's peak as its
-    version-1 cell (conf 1, today); a share sweep's peak as the holder +
-    bucket's offset (conf 1); a focus search's result into the history
-    as the peaks line the page PUTs; refusals"""
+    """the map's keys that are no holder type; a focus search's result
+    into the history as the peaks line the page PUTs; refusals"""
     m = map_file(tmp_path, MAP_A + "1 4000 3 10 1 20261101\n")
     # an old holder id (no holder type): kept, reported
     assert json.loads(cli_out(tools, "--focusmap", m, "24x217", "unknown")) \
         == ["1"]
-    assert cli_out(tools, "--focusmap", m, "24x217", "offset", 1750,
-                   -410, 20261116) == \
-        "24x217 1750 offset -410 1 20261116\n"
     # a search's result into the history (spec 2026-11-25 rule 6): MAP_A's
     # old 1750 offset first becomes the oldest peak (no crops); the peak
     # -261.5 rounds away from zero, width 0.55 in thousandths
@@ -1823,9 +1818,9 @@ def test_engine_tasks_from_the_focus_map(tools, tmp_path):
     # (film height); the peek on frame 1 again: its own band's in-focus
     # score is the reference, one crop at the prior
     measured = cli_out(tools, "--strip-focus", "-", 1, 22.0, 1750, -420,
-                       -620, 0.08)
+                       0.08)
     got = cli_tasks(tools, tmp_path, fmap=MAP_A, strip_focus=measured)
-    assert [(t["scan"], t["deviation"]) for t in got] == \
+    assert [(t["scan"], t["scan"] - t["base"]) for t in got] == \
         [(-420, 200), (650, 200), (-420, 200)]
     got = cli_tasks(tools, tmp_path, fmap=MAP_A, strip_focus=measured,
                     peek=(1,))
@@ -1957,21 +1952,21 @@ def test_engine_search_after(tools):
 
 @needs_cc
 def test_engine_strip_focus(tools, tmp_path):
-    """strip.focus (rule 6): one line per measured frame (band, bucket,
-    focus, deviation from its base, in-focus score); a frame measured
-    again replaces its line; older keys are skipped"""
-    one = cli_out(tools, "--strip-focus", "-", 3, 98.0, 2100, 650, 450, 0.12)
+    """the strip's measured frames (rule 6, the scan's focus text): one
+    line per measured frame (band, bucket, focus, in-focus score); a frame
+    measured again replaces its line; other lines are skipped"""
+    one = cli_out(tools, "--strip-focus", "-", 3, 98.0, 2100, 650, 0.12)
     assert one == ("# focus per frame (spec 2026-11-25): band_mm bucket "
-                   "offset deviation top\n"
-                   "frame 3 = 98.000 2100 650 200 0.120000\n")
+                   "offset top\n"
+                   "frame 3 = 98.000 2100 650 0.120000\n")
     f = tmp_path / "strip.focus"
     f.write_text("checked = 1\noffset = -620\n" + one)
-    two = cli_out(tools, "--strip-focus", f, 1, 22.0, 1750, -400, -620, 0.08)
-    assert two.splitlines()[1:] == ["frame 3 = 98.000 2100 650 200 0.120000",
-                                    "frame 1 = 22.000 1750 -400 220 0.080000"]
+    two = cli_out(tools, "--strip-focus", f, 1, 22.0, 1750, -400, 0.08)
+    assert two.splitlines()[1:] == ["frame 3 = 98.000 2100 650 0.120000",
+                                    "frame 1 = 22.000 1750 -400 0.080000"]
     f.write_text(two)
-    again = cli_out(tools, "--strip-focus", f, 3, 98.0, 2100, 500, 450, 0.1)
-    assert again.splitlines()[1] == "frame 3 = 98.000 2100 500 50 0.100000"
+    again = cli_out(tools, "--strip-focus", f, 3, 98.0, 2100, 500, 0.1)
+    assert again.splitlines()[1] == "frame 3 = 98.000 2100 500 0.100000"
 
 
 @needs_cc
@@ -1982,16 +1977,16 @@ def test_engine_region_sharpness(tools, tmp_path):
     pytest.importorskip("numpy")
     edge = [[1000] * 8 + [4000] * 8] * 40
     p = crop_files(tmp_path, "s.raw", edge)
-    whole = json.loads(cli_out(tools, "--region", 0, 16, 0, 40, p))
+    whole = json.loads(cli_out(tools, "--region", 0, 16, p))
     swept = json.loads(cli_out(tools, "--search", 1729, 1, 0, 0, 0, 0, 1,
                                "0@%s" % p, "1=0.1").splitlines()[0])
     assert whole == swept and whole["sharp"] > 0
-    assert json.loads(cli_out(tools, "--region", 8, 8, 0, 40, p)) == \
+    assert json.loads(cli_out(tools, "--region", 8, 8, p)) == \
         {"sharp": 0.0}
-    r = subprocess.run([str(tools), "--region", "10", "8", "0", "40",
+    r = subprocess.run([str(tools), "--region", "10", "8",
                         str(p)], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
-        (1, "ftdev: region: outside the scan\n")
+        (1, "ftdev: columns outside the scan\n")
 
 
 # --- the frame edits (spec: partial, half and free-form frames): the

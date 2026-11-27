@@ -22,7 +22,7 @@ const LIB_FORMAT = "flextight-library";
 // the newest schema of library.json and of scan.json this page reads and
 // writes; a newer one: read only
 const LIB_SCHEMA = 1,
-  SCAN_SCHEMA = 1;
+  SCAN_SCHEMA = 2;
 const LIB_NO_API =
   "this browser cannot keep a library: it has no folder write API (the browser feature " +
   "that lets a page read and write a folder you pick). Use Chrome, Edge, or Chrome on Android";
@@ -259,8 +259,9 @@ async function libReady() {
 // name is its id: renamed or moved inside scans/, still the same scan;
 // one removed is simply not there, no index to clean):
 //   {id, state, why, scan, frames, proxy, unknown}
-//   state: "ok" (scan.json v1), "read-only" (a newer schema), "broken"
-//     (scan.json missing, not JSON or not v1: never rewritten)
+//   state: "ok" (scan.json v2, or v1 read as v2), "read-only" (a newer
+//     schema), "broken"
+//     (scan.json missing, not JSON or not v2: never rewritten)
 //   scan (ok only, else null): scan.json as read (the viewer's recipes)
 //   frames (ok only): [{n, raw, out}]
 //     raw: "ok", "missing", "size changed" (not scan.json's bytes; the
@@ -328,21 +329,31 @@ function scanState(text) {
     return bad("is not JSON (" + e.message + ")");
   }
   if (!isObject(o)) return bad("is not a JSON object");
-  // v1 is the first schema: an older one (to migrate, explicitly, on
-  // open) cannot exist yet, so below 1 is broken
+  // v1 is the first schema: below 1 is broken
   if (!Number.isInteger(o.schema) || o.schema < 1)
     return bad("has no schema (a whole number from 1)");
   if (o.schema > SCAN_SCHEMA)
     return { state: "read-only", scan: null,
              why: "made by a newer version of this page (scan schema " + o.schema +
                   ", this page knows " + SCAN_SCHEMA + ")" };
+  if (o.schema === 1) scanFromV1(o);
   const why = scanCheck(o);
   return why ? bad(why) : { state: "ok", why: "", scan: o };
 }
-// scan.json v1 (plan 2026-11-26 section 2), strict: every key there,
-// none unknown, each of its type. Each check answers "" or what does not
-// fit, by the key's path ("frames[0].raw.bytes")
-const SCAN_V1 = (() => {
+// a v1 scan.json read as v2, once, in place (written back as v2 by the
+// next save): v2 keeps the strip's measured frames (focus, spec
+// 2026-11-25: none before) where v1 had the peek's focus_checked. Only
+// what is missing is added: anything else unfit stays for the check to
+// say
+function scanFromV1(o) {
+  if ("focus_checked" in o) delete o.focus_checked;
+  if (!("focus" in o)) o.focus = null;
+  o.schema = 2;
+}
+// scan.json v2 (plan 2026-11-26 section 2, + the focus search), strict:
+// every key there, none unknown, each of its type. Each check answers ""
+// or what does not fit, by the key's path ("frames[0].raw.bytes")
+const SCAN_V2 = (() => {
   const is = (fits, what) => (v, at) => (fits(v) ? "" : at + " is not " + what);
   const orNull = (c) => (v, at) => (v === null ? "" : c(v, at));
   const oneOf = (...xs) =>
@@ -389,7 +400,7 @@ const SCAN_V1 = (() => {
     cmyd: CMYD,
     rotate: ROTATE,
     detail: keys({ nr_sensor: NUM, nr_chroma: NUM, nr_grain: NUM, sharpen: NUM }),
-    focus: orNull(keys({ offset: INT, scale: NUM, source: oneOf("offset", "search"),
+    focus: orNull(keys({ offset: INT, scale: NUM, source: oneOf("offset", "check", "sweep", "search"),
                          sweep: listOf(INT), stats: STR })),
     raw: orNull(keys({ file: file("raw"), bytes: COUNT,
                        sha256: text(/^[0-9a-f]{64}$/, "64 hex digits"), task: INT, boot: INT })),
@@ -398,7 +409,7 @@ const SCAN_V1 = (() => {
                        look: STR, cmyd: CMYD, rotate: ROTATE })),
   });
   return keys({
-    schema: oneOf(1),
+    schema: oneOf(2),
     created: text(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/, "a time YYYY-MM-DDTHH:MM:SS"),
     versions: keys({ libft: STR, sancho: STR }),
     // the barcode as read (null: not read yet)
@@ -418,10 +429,10 @@ const SCAN_V1 = (() => {
     frames: listOf(FRAME),
   });
 })();
-// a scan object against v1: "" when it fits, else what does not (also a
+// a scan object against v2: "" when it fits, else what does not (also a
 // frame number twice)
 function scanCheck(scan) {
-  const why = SCAN_V1(scan, "");
+  const why = SCAN_V2(scan, "");
   if (why) return why;
   const seen = new Set();
   for (const f of scan.frames) {
@@ -459,7 +470,7 @@ async function scanRead(id, dir = lib.dir) {
 // one chain per scan id: its writes one after another, in call order
 const scanChains = new Map();
 // a scan's scan.json written whole (libWrite), into this tab's open,
-// writable library only. The object is checked first (v1: an unfit one is
+// writable library only. The object is checked first (v2: an unfit one is
 // never written) and taken as it is at the call. made: a new scan, its
 // folder made with raw/ and out/thumbs/, refused when the name is taken.
 // Else the scan.json there is read first and replaced only when it is ok:

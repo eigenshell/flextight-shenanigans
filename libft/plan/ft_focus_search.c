@@ -150,10 +150,6 @@ static ft_search_decision next_crop(const ft_focus_search* search,
   return decision;
 }
 
-static int64_t round_steps(double steps) {
-  return (int64_t)(steps < 0 ? steps - 0.5 : steps + 0.5);
-}
-
 /* Rule 3, a reference score known: true with *decision set, false when
  * the general search (rule 4) takes over. */
 static bool decide_with_reference(const ft_focus_search* search,
@@ -177,7 +173,7 @@ static bool decide_with_reference(const ft_focus_search* search,
     double most = 2.0 * (double)search->step_steps;
     if(distance > most) distance = most;
     *decision =
-      next_crop(search, offsets[0] + search->lean * round_steps(distance));
+      next_crop(search, offsets[0] + search->lean * (int64_t)round(distance));
     return true;
   }
   if(count == 2) {
@@ -200,7 +196,7 @@ static bool decide_with_reference(const ft_focus_search* search,
         }
       }
     }
-    int64_t next = round_steps(peak);
+    int64_t next = (int64_t)round(peak);
     bool is_near_crop =
       absolute_steps(next - offsets[0]) < search->step_steps / 4 ||
       absolute_steps(next - offsets[1]) < search->step_steps / 4;
@@ -316,7 +312,7 @@ ft_search_decision ft_decide_focus_search(const ft_focus_search* search) {
   double ahead = side * (peak - (double)offsets[top]);
   if(ahead < (double)step) ahead = (double)step;
   if(ahead > 2.0 * (double)step) ahead = 2.0 * (double)step;
-  int64_t next = offsets[top] + side * round_steps(ahead);
+  int64_t next = offsets[top] + side * (int64_t)round(ahead);
   while(is_scanned(offsets, count, next)) next += side * step;
   return next_crop(search, next);
 }

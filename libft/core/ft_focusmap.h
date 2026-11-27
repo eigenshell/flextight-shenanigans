@@ -50,8 +50,10 @@
 /* results a holder + bucket keeps (the focus search's history, spec
  * 2026-11-25 rule 6), the newest last */
 #define FT_FOCUSMAP_PEAKS_MAX 8
-/* one formatted peaks line, '\n' and NUL included */
-#define FT_FOCUSMAP_PEAKS_LINE_MAX 320
+/* one formatted peaks line, '\n' and NUL included: the holder (31),
+ * " 99950 peaks" (12), then FT_FOCUSMAP_PEAKS_MAX entries of 41 at most
+ * (" -999999/YYYYMMDD/99/999999/99999/9999999"), '\n' and NUL: 373 */
+#define FT_FOCUSMAP_PEAKS_LINE_MAX 384
 /* the whole map's text at its longest, NUL included */
 #define FT_FOCUSMAP_TEXT_MAX                             \
   (FT_FOCUSMAP_CELLS_MAX * FT_FOCUSMAP_LINE_MAX +        \
@@ -78,9 +80,6 @@
 #define FT_FOCUSMAP_BLOCKS_MAX 999999999
 #define FT_FOCUSMAP_MEAN_NM_MAX 999999999
 #define FT_FOCUSMAP_M2_MAX 999999999999999999
-/* the crops of a check around the offset and of a sweep from 0 */
-#define FT_FOCUSMAP_CHECK_CROPS 3
-#define FT_FOCUSMAP_SWEEP_CROPS 5
 /* the calibration median needs this many measured cells */
 #define FT_FOCUSMAP_MEDIAN_CELLS_MIN 3
 
@@ -223,35 +222,6 @@ bool ft_needs_focus_calibration(const ft_focusmap* map, int32_t bucket,
 const ft_focusmap_trust* ft_find_focusmap_trust(const ft_focusmap* map,
                                                 const char* holder,
                                                 int32_t bucket);
-
-/* A window's focus (rule 1 and 2): the crops it scans first and
- * *centre, the offset it scans at or checks around: the holder +
- * bucket's stored offset, else the holder's nearest measured bucket's
- * (|scale difference|; a tie: the lower), else 0 (the built-in curve:
- * the holder never measured). No crops (0) unless is_peek:
- * FT_FOCUSMAP_CHECK_CROPS around *centre, or FT_FOCUSMAP_SWEEP_CROPS
- * around 0 when the holder was never measured. is_peek: the peek switch
- * is on and this is the strip's first window not yet checked. Nothing
- * here depends on the resolution but through the bucket. */
-uint32_t ft_plan_focusmap(const ft_focusmap* map, const char* holder,
-                          int32_t bucket, bool is_peek, int64_t* centre);
-
-/* A sweep's peak as the holder + bucket's offset: conf 1, date; its
- * edge history kept. *written: the record. FT_FOCUSMAP_BAD: a bad
- * holder (not a holder type ft_find_holder knows), bucket, offset or
- * date; FT_FOCUSMAP_FULL: no room. */
-ft_focusmap_result ft_record_focusmap_offset(ft_focusmap* map,
-                                             const char* holder, int32_t bucket,
-                                             int64_t offset, uint32_t date,
-                                             ft_focusmap_trust* written);
-
-/* A passed check (rule 2): its peak the new offset, conf + 1 (at most
- * FT_FOCUSMAP_CONF_MAX), date. FT_FOCUSMAP_BAD: no offset stored yet,
- * or a bad offset or date. */
-ft_focusmap_result ft_record_focusmap_check(ft_focusmap* map,
-                                            const char* holder, int32_t bucket,
-                                            int64_t offset, uint32_t date,
-                                            ft_focusmap_trust* written);
 
 /* The holder + bucket's edge history replaced by edges (the counts at
  * most the format's bounds). FT_FOCUSMAP_BAD: a bad key or values. */

@@ -9,6 +9,10 @@ focus_score. Scan data goes under notes/ (never the repo).
   focus_box.py ... gate1 STRIP --ppi P [--bin B] [--centre C] [--step S]
                    [--n N] [--spots K] [--repeat]
   focus_box.py ... report STRIP
+  focus_box.py ... repeat STRIP --ppi P [--bin B] [--frames 2,6] [--rounds R]
+                   [--centre C] [--jitter J]
+  focus_box.py ... repeat-report STRIP
+  focus_box.py ... caltest STRIP --ppi P [--bin B] --frame N [--centre C]
 
 preview: the strip's preview scanned (STRIP is only a label: Sancho
 keeps no strips) and saved (OUT/STRIP/strip.raw...), the frames found by
@@ -28,7 +32,6 @@ the polls. Ctrl-C stops the task (DELETE) before leaving.
 """
 import argparse
 import base64
-import datetime
 import hashlib
 import json
 import math
@@ -63,6 +66,18 @@ STAMP = time.strftime("%H%M%S")
 def dof95(ppi, b):
     m = PITCH * ppi * b
     return DOF_K * (1 + m) / (m * m) * b
+
+
+def search_step(dof):
+    """a search's crop step (ft_get_share_focus_step: DOF95/2 on a 50-step
+    grid, at least 500)"""
+    return max(500, int(dof / 2 / 50 + 0.5) * 50)
+
+
+def band_mm(ppi, b):
+    """the engine's focus band height (focus_band_mm): as many lines as
+    the score needs, at most 1 mm"""
+    return min(1.0, (64 + 12 // b + 2) * 25.4 / ppi)
 
 
 def say(*a):
@@ -579,7 +594,7 @@ def cmd_repeat(box, a, out):
     holder = re.search(r"holder = (\S+)", job).group(1)
     b = a.bin
     dof = dof95(a.ppi, b)
-    step = max(500, round(dof / 2 / 50) * 50)
+    step = search_step(dof)
     base = a.centre if a.centre is not None else \
         bucket_offset(box, holder, a.ppi, b)
     picked = [int(x) for x in a.frames.split(",")]
@@ -594,9 +609,7 @@ def cmd_repeat(box, a, out):
             y = bands[n]
             x0 = max(0.811, f[3] + 0.5)
             x1 = min(31.99, f[3] + f[5] - 0.5)
-            # the engine's band (focus_band_mm): as many lines as the
-            # score needs, at most 1 mm
-            h = min(1.0, (64 + 12 // b + 2) * 25.4 / a.ppi)
+            h = band_mm(a.ppi, b)
             band = {"x": round(x0 * 1000), "y": round((y - h / 2) * 1000),
                     "w": round((x1 - x0) * 1000), "h": round(h * 1000)}
             prior = base + (a.jitter if rnd % 2 else 0)
@@ -665,9 +678,9 @@ def cmd_caltest(box, a, out):
     f = {fr[0]: fr for fr in frames_of(job)}[a.frame]
     b = a.bin
     dof = dof95(a.ppi, b)
-    step = max(500, round(dof / 2 / 50) * 50)
+    step = search_step(dof)
     y = textured_band(out, f)
-    h = (64 + 12 // b + 2) * 25.4 / a.ppi
+    h = band_mm(a.ppi, b)
     x0 = max(0.811, f[3] + 0.5)
     x1 = min(31.99, f[3] + f[5] - 0.5)
     band = {"x": round(x0 * 1000), "y": round((y - h / 2) * 1000),

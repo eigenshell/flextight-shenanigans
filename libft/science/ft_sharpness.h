@@ -12,14 +12,10 @@
 /* sharpness of the green channel of a lines x px RGB image; NaN when out
  * of memory (ft_find_peak refuses non-finite values) */
 double ft_measure_green_sharpness(const float* t, int lines, int px);
-/* most textured 1 mm band of a frame, by preview sharpness: centre (mm
- * along) returned, *score = its sharpness (0 if no band fits) */
-double ft_measure_band_texture(const float* t, int lines, int px,
-                               const ft_axes* ax, const ft_job_frame* f,
-                               double* score);
 
 /* The 1 mm band a focus search crops in frame f (spec 2026-11-25 rule
- * 5): of ft_measure_band_texture's nine candidates, those with at least
+ * 5): of nine 1 mm candidates (evenly from 2 mm inside its ends, each
+ * scored by ft_measure_sharpness on the preview's green), those with at least
  * half the most texture, then the one with the most light (the grain's
  * signal over the sensor's noise: a dense band at 6300 had none,
  * hardware 2026-11-25). Its centre (mm along), *score its texture (0
