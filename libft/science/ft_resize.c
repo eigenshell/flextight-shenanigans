@@ -53,7 +53,8 @@ static size_t round_to_doubles(size_t bytes) {
 static size_t get_filter_bytes(uint32_t input_count, uint32_t output_count) {
   size_t taps = get_most_taps(input_count, output_count);
   return round_to_doubles(output_count * (taps * sizeof(double) +
-                                          sizeof(double) + sizeof(int64_t) +
+                                          sizeof(double) +
+                                          sizeof(int64_t) +
                                           sizeof(uint32_t)));
 }
 
@@ -138,7 +139,8 @@ int32_t ft_resize(const float* input, uint32_t width, uint32_t height,
   }
   float* rows = scratch;
   /* the filters after the rows (ft_get_resize_scratch_bytes' layout) */
-  void* filters = (char*)scratch +
+  void* filters =
+    (char*)scratch +
     round_to_doubles((size_t)height * output_width * 3 * sizeof(float));
   filter across;
   filter down;
