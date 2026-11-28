@@ -174,10 +174,6 @@ int ftw_preview_px(void);
  * the frame prints as scanned again. ftw_preview_dusted: 1 printing
  * cleaned, 0 not, -1 no such frame. */
 int ftw_preview_frame(ftw* w, int frame);
-/* ftw_preview_print from the frame as scanned, cleaned copy or not (the
- * review's before / after pair) */
-int ftw_preview_print_scanned(ftw* w, int frame, int long_edge, int* pw,
-                              int* ph);
 int ftw_preview_dust(ftw* w, int frame, const unsigned char* rows, size_t n);
 int ftw_preview_dusted(ftw* w, int frame);
 /* the live bar while the preview scans. ftw_live_begin: strip.raw.cal
@@ -360,6 +356,40 @@ int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
 int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n);
 int ftw_render_end(ftw* w);
 int ftw_render_abort(ftw* w);
+/* A frame's noise reduction for the JPEGs begun after (ftw_jpeg_begin,
+ * ftw_render_begin; scan.json frames[].detail): nr_sensor times the
+ * noise profile's sigma, nr_chroma times nr_sensor, each 0 to 16;
+ * nr_sensor 0: none. A frame never set takes ft_share_detail (1 and 2).
+ * 0, -1 said. */
+int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma);
+/* A frame's DNG held smaller for the library's editor, printed as a
+ * render prints it (the recipe set on this ftw first, as for
+ * ftw_render_begin: the print, the job, the strip's proxy), without its
+ * noise reduction. The DNG's rows are averaged into boxes of the look's
+ * size; copy 0 as scanned, copy 1 the same rows with the dust off (the
+ * page's dust.js, at the DNG's own resolution). Memory: the look's
+ * pixels per copy, one look row of sums, never the frame. One look per
+ * ftw.
+ * ftw_look_begin: frame, head, head_n and file_n as ftw_render_begin's,
+ * long_edge the look's long side at most (never larger than the DNG).
+ * An open look is let go first. 0 -> ftw_text: "rows=, columns=, data=,
+ * row_bytes=" as ftw_render_begin's, then "width=<n>\nheight=<n>\n" (the
+ * look's size). -1 said.
+ * ftw_look_rows: the DNG's next whole rows (n bytes, from data on) into
+ * copy 0, or cleaned 1 copy 1; returns the rows still to come for it.
+ * No rows (NULL, 0): that copy begun again (all its rows to come).
+ * ftw_look_print: copy 0 or 1 (all its rows in) printed with the print's
+ * emulsion, paper and the frame's clicks, at most long_edge on its long
+ * side -> out: RGBA rows as the DNG stores them (scan order), *pw x *ph;
+ * ftw_text: "orientation=<n>\n", the EXIF orientation of the frame's turn
+ * (its JPEG's and DNG's tag: how to show the rows). The resized copy is
+ * kept for the next print at the same long_edge. ftw_look_end: the look
+ * let go (0, also with none open). */
+int ftw_look_begin(ftw* w, int frame, const unsigned char* head, size_t head_n,
+                   size_t file_n, int long_edge);
+int ftw_look_rows(ftw* w, int cleaned, const unsigned char* rows, size_t n);
+int ftw_look_print(ftw* w, int cleaned, int long_edge, int* pw, int* ph);
+int ftw_look_end(ftw* w);
 /* A file's SHA-256 a piece at a time (the check before a render: the
  * raw is the one scan.json names; SubtleCrypto has no incremental
  * digest): ftw_sha256_begin starts one (one per ftw, an earlier one

@@ -3,7 +3,8 @@
 // library.js reads and writes it): the folder's name and state, Choose…
 // (the browser's folder picker), "Create library here" (a folder that is
 // not a library yet: an explicit click, never on its own), "Allow access"
-// (Chrome asks again in each session), and the JPEG box; and the one
+// (Chrome asks once more after a restart, unless allowed on every
+// visit), and the JPEG box; and the one
 // writer of #scan.disabled: SCAN only with an open library this page may
 // write. Every scan writes each frame's DNG into the library (review.js
 // keeps the writer: scans/<id>/raw/NN.dng); the JPEG box adds a JPEG of
@@ -25,56 +26,66 @@ function outGate() {
   const b = document.getElementById("scan");
   if (b) b.disabled = !outReady();
 }
-// card C's words and buttons for the library as it is now
+// the words for a library that is remembered and needs a click: after
+// a restart Chrome asks once more (its "Allow on every visit" keeps it
+// allowed from then on). viewer.js says the same
+const OUT_ASK = "remembered: the browser asks once more after a restart: Allow access " +
+  "(Chrome: \u201cAllow on every visit\u201d keeps it allowed)";
+// card C's folder, words and buttons for the library as it is now: the
+// folder's name in its own box (the browser tells a page a folder's
+// name, never where it is on the disk), what it is under it
 function outShow() {
   const say = document.getElementById("oq-say");
   if (!say) return;
-  const pick = document.getElementById("oq-choose"),
+  const path = document.getElementById("oq-path"),
+    pick = document.getElementById("oq-choose"),
     make = document.getElementById("oq-create"),
-    allow = document.getElementById("oq-allow"),
-    n = lib.dir ? lib.dir.name : "";
+    allow = document.getElementById("oq-allow");
   let m = "",
     bad = false;
   pick.hidden = false;
+  pick.textContent = lib.dir ? "Choose another\u2026" : "Choose\u2026";
   make.hidden = true;
   allow.hidden = true;
+  path.textContent = lib.dir ? lib.dir.name : "no folder chosen";
+  path.classList.toggle("none", !lib.dir);
   if (typeof showDirectoryPicker !== "function") {
     // iOS and Firefox: no folder picker, no library
     pick.hidden = true;
     m = LIB_NO_API;
     bad = true;
   } else if (!lib.dir) {
-    m = lib.why || "no library chosen: Choose… a folder (an empty one becomes a new library)";
+    m = lib.why || "no library chosen: Choose\u2026 a folder (an empty one becomes a new library)";
     bad = !!lib.why;
   } else if (lib.perm === "prompt") {
     allow.hidden = false;
-    m = n + ": the browser asks again in each session: Allow access to read and write it";
+    m = OUT_ASK;
   } else if (lib.perm === "denied") {
     allow.hidden = false;
-    m = n + ": the browser refused access: Allow access, or Choose… another folder";
+    m = "the browser refused access: Allow access, or Choose another\u2026 folder";
     bad = true;
   } else if (!lib.state) {
-    m = n + ": " + (lib.why || "not opened");
+    m = lib.why || "not opened";
     bad = true;
   } else
     switch (lib.state) {
       case "library":
-        m = "library: " + n;
+        m = "library open: read and write allowed";
         break;
       case "not-a-library":
         make.hidden = false;
-        m = n + " is not a library yet (" + lib.why + "): Create library here makes one";
+        m = "not a library yet (" + lib.why + "): Create library here makes one";
         break;
       case "newer":
-        m = n + ": " + lib.why + ": read only, nothing is written (update this page)";
+        m = lib.why + ": read only, nothing is written (update this page)";
         bad = true;
         break;
       case "broken":
-        m = n + ": " + lib.why + ": nothing is written or repaired";
+        m = lib.why + ": nothing is written or repaired";
         bad = true;
         break;
     }
-  say.textContent = m + (outSaid ? " · " + outSaid : "");
+  say.textContent = m + (outSaid ? " \u00b7 " + outSaid : "");
   say.classList.toggle("err", bad || outBad);
 }
 // the rows as they are now (library.json read again; libRefresh redraws
@@ -109,11 +120,11 @@ function outPanel() {
   const s = document.createElement("div");
   s.id = "outrows";
   s.innerHTML =
-    '<div class="row" id="oq-row"><b>Folder</b>' +
-    '<span class="note" id="oq-say"></span>' +
-    '<button id="oq-choose">Choose…</button>' +
-    '<button id="oq-create" hidden>Create library here</button>' +
-    '<button id="oq-allow" hidden>Allow access</button></div>' +
+    '<div id="oq-path" title="the browser tells a page the folder\'s name only, never where it is"></div>' +
+    '<p class="note" id="oq-say"></p>' +
+    '<div class="row"><button id="oq-allow" hidden>Allow access</button>' +
+    '<button id="oq-choose">Choose\u2026</button>' +
+    '<button id="oq-create" hidden>Create library here</button></div>' +
     '<label class="note"><input type="checkbox" id="oq-jpeg"> Also write a JPEG' +
     ' <small>same size as the DNG</small></label>';
   host.append(s);

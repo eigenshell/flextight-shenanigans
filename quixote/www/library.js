@@ -22,7 +22,7 @@ const LIB_FORMAT = "flextight-library";
 // the newest schema of library.json and of scan.json this page reads and
 // writes; a newer one: read only
 const LIB_SCHEMA = 1,
-  SCAN_SCHEMA = 3;
+  SCAN_SCHEMA = 4;
 const LIB_NO_API =
   "this browser cannot keep a library: it has no folder write API (the browser feature " +
   "that lets a page read and write a folder you pick). Use Chrome, Edge, or Chrome on Android";
@@ -62,7 +62,8 @@ function libPut(h) {
 // ------------------------------------------- the library this tab has open
 // dir: its handle (null: none chosen); perm: the browser's answer for
 // reading and writing it ("granted"; "prompt": to be asked with a click,
-// Chrome asks once per session; "denied"); state: what libOpen found
+// Chrome asks once after a restart unless allowed on every visit;
+// "denied"); state: what libOpen found
 // ("library", "not-a-library", "newer", "broken"; "": not opened); why:
 // the words for a problem (also an open that failed)
 const lib = { dir: null, perm: "", state: "", why: "" };
@@ -199,6 +200,7 @@ async function libPick() {
   } catch (e) {
     throw new Error("the browser could not remember the folder: " + libErr(e));
   }
+  libKeep();
   lib.dir = dir;
   return libRefresh();
 }
@@ -218,15 +220,26 @@ async function libCreate() {
     JSON.stringify({ format: LIB_FORMAT, schema: LIB_SCHEMA }, null, 2) + "\n");
   return libRefresh();
 }
+// this site's storage (IndexedDB: the folder's handle) asked to be kept:
+// a browser short of space clears storage it was not asked to keep, and
+// the library would be forgotten. Its answer is the browser's (Chrome:
+// by how the site is used); nothing waits for it
+function libKeep() {
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
 // the remembered library, opened at load (no prompt: a permission Chrome
-// wants asked again waits for a click)
+// wants asked again waits for a click: after a restart, once, unless it
+// was allowed on every visit)
 const libBooted = (async () => {
   try {
     lib.dir = await libGet();
   } catch (e) {
     lib.why = "the browser could not read the remembered folder: " + libErr(e);
   }
-  if (lib.dir) await libRefresh();
+  if (lib.dir) {
+    libKeep();
+    await libRefresh();
+  }
 })();
 // the review's wait for the library's permission (plan decision U21):
 // after a reload nothing is written, queued or scanned for a strip's work
@@ -259,8 +272,8 @@ async function libReady() {
 // name is its id: renamed or moved inside scans/, still the same scan;
 // one removed is simply not there, no index to clean):
 //   {id, state, why, scan, frames, proxy, unknown}
-//   state: "ok" (scan.json v3, or v1/v2 read as v3), "read-only" (a newer
-//     schema), "broken" (scan.json missing, not JSON or not v3: never
+//   state: "ok" (scan.json v4, or v1 to v3 read as v4), "read-only" (a
+//     newer schema), "broken" (scan.json missing, not JSON or not v4: never
 //     rewritten)
 //   scan (ok only, else null): scan.json as read (the viewer's recipes)
 //   frames (ok only): [{n, raw, out}]
@@ -338,12 +351,13 @@ function scanState(text) {
                   ", this page knows " + SCAN_SCHEMA + ")" };
   if (o.schema === 1) scanFromV1(o);
   if (o.schema === 2) scanFromV2(o);
+  if (o.schema === 3) scanFromV3(o);
   const why = scanCheck(o);
   return why ? bad(why) : { state: "ok", why: "", scan: o };
 }
-// a v1 scan.json read as v2, once, in place (then on as v3, scanFromV2;
-// written back as v3 by the next save): v2 keeps the strip's measured
-// frames (focus, spec 2026-11-25: none before) where v1 had the peek's
+// a v1 scan.json read as v2, once, in place (then on as v3 and v4,
+// scanFromV2, scanFromV3; written back as v4 by the next save): v2 keeps
+// the strip's measured frames (focus, spec 2026-11-25: none before) where v1 had the peek's
 // focus_checked. Only what is missing is added: anything else unfit
 // stays for the check to say
 function scanFromV1(o) {
@@ -351,9 +365,9 @@ function scanFromV1(o) {
   if (!("focus" in o)) o.focus = null;
   o.schema = 2;
 }
-// a v2 scan.json read as v3, once, in place (written back as v3 by the
-// next save): v3 added dust removal per frame (frames[].dust) and in a
-// JPEG's recipe (frames[].out.dust), none before. A dust-model page's
+// a v2 scan.json read as v3, once, in place (then on as v4, scanFromV3;
+// written back as v4 by the next save): v3 added dust removal per frame
+// (frames[].dust) and in a JPEG's recipe (frames[].out.dust), none before. A dust-model page's
 // own v2 (before the focus search's v2) has dust already and the peek's
 // focus_checked where v2 has focus: that is read as v1's is. Only what
 // is missing is added: anything else unfit stays for the check to say
@@ -369,11 +383,23 @@ function scanFromV2(o) {
   }
   o.schema = 3;
 }
-// scan.json v3 (plan 2026-11-26 section 2, + the focus search, + dust
-// removal), strict:
+// a v3 scan.json read as v4, once, in place (written back as v4 by the
+// next save): v4 added the noise reduction to a JPEG's recipe
+// (frames[].out.detail). A v3 JPEG was made with its frame's own
+// (frames[].detail: libft's ft_share_detail since it took one, none
+// before, when the page wrote 0s there). Only what is missing is added:
+// anything else unfit stays for the check to say
+function scanFromV3(o) {
+  for (const f of Array.isArray(o.frames) ? o.frames : [])
+    if (isObject(f) && isObject(f.out) && !("detail" in f.out))
+      f.out.detail = isObject(f.detail) ? Object.assign({}, f.detail) : null;
+  o.schema = 4;
+}
+// scan.json v4 (plan 2026-11-26 section 2, + the focus search, + dust
+// removal, + a JPEG's noise reduction), strict:
 // every key there, none unknown, each of its type. Each check answers ""
 // or what does not fit, by the key's path ("frames[0].raw.bytes")
-const SCAN_V3 = (() => {
+const SCAN_V4 = (() => {
   const is = (fits, what) => (v, at) => (fits(v) ? "" : at + " is not " + what);
   const orNull = (c) => (v, at) => (v === null ? "" : c(v, at));
   const oneOf = (...xs) =>
@@ -409,7 +435,9 @@ const SCAN_V3 = (() => {
     }
     return "";
   };
-  const CMYD = listOf(INT, 4);
+  const CMYD = listOf(INT, 4),
+    // the noise reduction (libft ft_look_detail; nr_sensor 0: none)
+    DETAIL = keys({ nr_sensor: NUM, nr_chroma: NUM, nr_grain: NUM, sharpen: NUM });
   const FRAME = keys({
     n: is((v) => Number.isInteger(v) && v >= 1, "a whole number from 1"),
     decision: oneOf("pending", "confirmed", "skipped"),
@@ -421,17 +449,18 @@ const SCAN_V3 = (() => {
     rotate: ROTATE,
     // the dust taken off its JPEG (dust.js), a frame's own choice
     dust: BOOL,
-    detail: keys({ nr_sensor: NUM, nr_chroma: NUM, nr_grain: NUM, sharpen: NUM }),
+    // the noise reduction its JPEG takes, a frame's own choice
+    detail: DETAIL,
     focus: orNull(keys({ offset: INT, scale: NUM, source: oneOf("offset", "check", "sweep", "search"),
                          sweep: listOf(INT), stats: STR })),
     raw: orNull(keys({ file: file("raw"), bytes: COUNT,
                        sha256: text(/^[0-9a-f]{64}$/, "64 hex digits"), task: INT, boot: INT })),
     failed: orNull(STR),
     out: orNull(keys({ file: file("out"), thumb: file("out/thumbs"), libft: STR, stock: STR,
-                       look: STR, cmyd: CMYD, rotate: ROTATE, dust: BOOL })),
+                       look: STR, cmyd: CMYD, rotate: ROTATE, dust: BOOL, detail: DETAIL })),
   });
   return keys({
-    schema: oneOf(3),
+    schema: oneOf(4),
     created: text(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/, "a time YYYY-MM-DDTHH:MM:SS"),
     versions: keys({ libft: STR, sancho: STR }),
     // the barcode as read (null: not read yet)
@@ -451,10 +480,10 @@ const SCAN_V3 = (() => {
     frames: listOf(FRAME),
   });
 })();
-// a scan object against v3: "" when it fits, else what does not (also a
+// a scan object against v4: "" when it fits, else what does not (also a
 // frame number twice)
 function scanCheck(scan) {
-  const why = SCAN_V3(scan, "");
+  const why = SCAN_V4(scan, "");
   if (why) return why;
   const seen = new Set();
   for (const f of scan.frames) {
@@ -492,7 +521,7 @@ async function scanRead(id, dir = lib.dir) {
 // one chain per scan id: its writes one after another, in call order
 const scanChains = new Map();
 // a scan's scan.json written whole (libWrite), into this tab's open,
-// writable library only. The object is checked first (v3: an unfit one is
+// writable library only. The object is checked first (v4: an unfit one is
 // never written) and taken as it is at the call. made: a new scan, its
 // folder made with raw/ and out/thumbs/, refused when the name is taken.
 // Else the scan.json there is read first and replaced only when it is ok:

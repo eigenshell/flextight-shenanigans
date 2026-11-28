@@ -156,6 +156,30 @@ function rwNeed() {
   if (!rw) throw new Error("render: none begun");
 }
 
+// the library editor's own engine (lookBegin to lookEnd: one frame's DNG
+// held smaller, printed again as its recipe changes), apart from the
+// review's and a render's; 0: none
+let lw = 0;
+function lwFree() {
+  if (lw) X.ftw_free(lw);
+  lw = 0;
+}
+function lok(rc) {
+  if (rc < 0) throw new Error(cstr(X.ftw_error(lw)));
+  return rc;
+}
+function lwNeed() {
+  if (!lw) throw new Error("look: none begun");
+}
+// the recipe {frame, stock, look ("" the stock's own print), cmyd,
+// rotate} on the look's print
+function lookRecipe(r) {
+  withPut([r.stock], p => lok(X.ftw_print_new(lw, p)));
+  withPut([r.look], p => lok(X.ftw_print_paper(lw, p)));
+  lok(X.ftw_print_clicks(lw, r.frame, r.cmyd[0], r.cmyd[1], r.cmyd[2], r.cmyd[3]));
+  lok(X.ftw_print_rotate(lw, r.frame, r.rotate));
+}
+
 // fn(w, frame, edge, &w, &h) -> {w, h, rgba}
 function rgbaOf(fn, f, edge) {
   const p = X.ftw_alloc(8);
@@ -245,8 +269,9 @@ const ops = {
   },
   previewDust: (f, rows) => withPut([rows], (p, n) => (ok(X.ftw_preview_dust(w, f, p, n)), null)),
   previewDusted: f => ok(X.ftw_preview_dusted(w, f)),
-  // as previewPrint, from the frame as scanned (the review's pair)
-  previewPrintScanned: (f, edge) => rgbaOf(X.ftw_preview_print_scanned, f, edge),
+  // frame f's noise reduction for its JPEGs begun after: d {nr_sensor,
+  // nr_chroma} (scan.json frames[].detail; nr_sensor 0: none)
+  detail: (f, d) => (ok(X.ftw_detail(w, f, d.nr_sensor, d.nr_chroma)), null),
   // the live bar: strip.raw.cal (bytes) and px first; then raw preview
   // lines (bytes, whole lines) -> {w, h, rgba}, the film as scanned
   liveBegin: (cal, px) => withPut([cal], (p, n) => (ok(X.ftw_live_begin(w, p, n, px)), null)),
@@ -428,6 +453,7 @@ const ops = {
       withPut([r.look], p => rok(X.ftw_print_paper(rw, p)));
       rok(X.ftw_print_clicks(rw, r.frame, r.cmyd[0], r.cmyd[1], r.cmyd[2], r.cmyd[3]));
       rok(X.ftw_print_rotate(rw, r.frame, r.rotate));
+      if (r.detail) rok(X.ftw_detail(rw, r.frame, r.detail.nr_sensor, r.detail.nr_chroma));
       if (r.job) withPut([r.job], (p, n) => rok(X.ftw_job_load(rw, p, n)));
       withPut([proxy], (p, n) => rok(X.ftw_proxy_load(rw, p, n)));
       withPut([head], (p, n) => rok(X.ftw_render_begin(rw, r.frame, p, n, size, r.thumb || 0)));
@@ -454,6 +480,49 @@ const ops = {
     }
   },
   renderAbort: () => (rwFree(), null),
+  // the library's editor: begin as renderBegin (the recipe {frame, stock,
+  // look, cmyd, rotate, job, edge: the look's long side at most}, the
+  // proxy, the DNG's head and size) -> {rows, columns, data, rowBytes,
+  // width, height: the look's}; rows: the DNG's next whole rows into the
+  // look as scanned (cleaned 0) or with the dust off (1, dust.js's rows)
+  // -> the rows still to come; set: the recipe again (stock, look,
+  // cmyd, rotate); print: a copy at edge px at most -> {w, h, rgba: the
+  // rows as the DNG stores them, orientation: the EXIF orientation that
+  // shows them turned}
+  lookBegin: (r, proxy, head, size) => {
+    lwFree();
+    lw = X.ftw_new();
+    try {
+      lookRecipe(r);
+      if (r.job) withPut([r.job], (p, n) => lok(X.ftw_job_load(lw, p, n)));
+      withPut([proxy], (p, n) => lok(X.ftw_proxy_load(lw, p, n)));
+      withPut([head], (p, n) => lok(X.ftw_look_begin(lw, r.frame, p, n, size, r.edge)));
+      const k = {};
+      for (const m of cstr(X.ftw_text(lw)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
+      return { rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes,
+               width: k.width, height: k.height };
+    } catch (e) {
+      lwFree();
+      throw e;
+    }
+  },
+  lookSet: r => (lwNeed(), lookRecipe(r), null),
+  lookRows: (cleaned, rows) =>
+    (lwNeed(), withPut([rows], (p, n) => lok(X.ftw_look_rows(lw, cleaned ? 1 : 0, p, n)))),
+  lookPrint: (cleaned, edge) => {
+    lwNeed();
+    const p = X.ftw_alloc(8);
+    try {
+      lok(X.ftw_look_print(lw, cleaned ? 1 : 0, edge, p, p + 4));
+      const d = new Int32Array(M.buffer, p, 2),
+        o = cstr(X.ftw_text(lw)).match(/^orientation=(\d)$/m);
+      return { w: d[0], h: d[1], orientation: o ? +o[1] : 1,
+               rgba: u8().slice(X.ftw_out(lw), X.ftw_out(lw) + X.ftw_out_len(lw)) };
+    } finally {
+      X.ftw_release(p);
+    }
+  },
+  lookEnd: () => (lwFree(), null),
   // the picked MICROCOD.3XX (bytes) checked as Sancho checks it ->
   // {result: ok|size|unknown, size, sha256, entry: {sha256, version,
   // models} | null}
@@ -468,10 +537,10 @@ const ops = {
 // the worker yields (a message to itself), so calls posted meanwhile are
 // queued, and sorted, before the next one starts
 const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderRows",
-                       "sha256Update"]);
+                       "sha256Update", "lookRows"]);
 const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
-                      "previewFrame", "previewDust", "previewDusted", "previewPrintScanned"]);
+                      "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint"]);
 const waiting = [];
 let running = false;
 async function run() {

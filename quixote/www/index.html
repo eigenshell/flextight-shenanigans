@@ -23,7 +23,9 @@ button:active,[aria-pressed=true]{translate:4px 4px;box-shadow:none}[aria-presse
 #res{display:grid;grid-template-columns:repeat(4,1fr);border:var(--b);box-shadow:var(--s)}
 .res{border:0;border-right:3px dashed var(--ink);box-shadow:none;padding:8px;translate:0!important;text-transform:none}.res:last-child{border:0}.res:nth-child(4n){border-right:0}.res:nth-child(-n+4){border-bottom:3px dashed var(--ink)}
 .res *{display:block}.res b{font:900 32px/1 var(--d)}.res small{font-size:10px}
-#name,#tgt input{font:700 22px var(--m);letter-spacing:.12em;border:var(--b);background:var(--ink);color:var(--yel);padding:8px;min-height:48px;width:100%}
+#name,#tgt input,#oq-path{font:700 22px var(--m);letter-spacing:.12em;border:var(--b);background:var(--ink);color:var(--yel);padding:8px;min-height:48px;width:100%}
+.rvon>div{max-width:none}.rvon header{margin-bottom:12px}
+#oq-path{overflow-wrap:anywhere;text-transform:none}#oq-path.none{color:var(--paper);font-size:15px;letter-spacing:0}#oq-allow,#vw-allow{background:var(--red);color:#fff}
 label{border-bottom:3px dashed #0003;min-height:44px;font-weight:700}
 label small{margin-left:auto;font-size:10px;background:var(--ink);color:var(--paper);padding:0 5px}[type=radio]{width:20px;height:20px;accent-color:var(--red)}
 table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3px dashed #0003}th{font-size:10px;border-bottom:var(--b)}
@@ -47,7 +49,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <main id="lib" hidden></main>
 <main id="rv"></main></div>
 <script src="stream.js" defer></script><script src="review.js" defer></script>
-<script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script><script src="dust.js" defer></script><script src="viewer.js" defer></script>
+<script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script><script src="dust.js" defer></script><script src="viewer.js" defer></script><script src="editor.js" defer></script>
 <script src="update.js" defer></script>
 <script>
 "use strict";
@@ -114,7 +116,7 @@ $("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Erro
 // screens by the hash: "" landing, #settings, #lib the library (viewer.js), #s=<scan> its review
 // (microcode.js: its step, while up, is the only screen)
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
- $("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
+ if(h!=="lib"&&typeof edClose==="function")edClose();document.body.classList.toggle("rvon",!!s);$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
  // the rail (Review: the last strip)
  const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
  if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(h==="lib"){try{await boot()}catch(e){st("engine: "+e.message,1)}await libView()}else if(!h){cur="";await landing()}}
