@@ -2196,7 +2196,7 @@ async function libviewer(out) {
 // landing: the output rows, then the look (each its own navigation;
 // out.outrows, out.look)
 // dustpv: dust removal on the preview (review.js pvDust; dust.js on
-// SwiftShader's WebGPU with the deployed dust.bin): frame 1's box ticked,
+// SwiftShader's WebGPU with quixote/www/dust.bin): frame 1's box ticked,
 // it prints from the cleaned copy (the engine's previewDusted 1), its
 // before / after pair is drawn and scan.json says so; unticked, as
 // scanned again, no pair

@@ -15,6 +15,17 @@ fail() {
   bad=1
 }
 
+# our own trained models, published on purpose (exact paths): the
+# rules below keep out vendor firmware, profiles, scans and traces, not
+# our own weights. The size limit still holds for them
+OWN_MODELS="quixote/www/dust.bin"
+is_own_model() {
+  case " $OWN_MODELS " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
 # the reason a path may not be public, or nothing
 reason_of() {
   case "$1" in
@@ -41,12 +52,14 @@ paths() {
 
 while IFS= read -r path; do
   [ -n "$path" ] || continue
+  if is_own_model "$path"; then continue; fi
   why=$(reason_of "$path")
   if [ -n "$why" ]; then fail "$path" "$why"; fi
 done < <(paths "$@" | sort -u)
 
 # git sees no text in it: firmware, scans and dumps all look like this
 while IFS=$'\t' read -r eol path; do
+  if is_own_model "$path"; then continue; fi
   case "$eol" in
     i/-text*) fail "$path" "binary file" ;;
   esac
