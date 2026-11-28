@@ -30,6 +30,12 @@
 - The page, after its take-over: the tasks of the job it ended are not
   pulled (a writer for one only failed when it stopped, and held up its
   frames' new task).
+- The page handles its strip's queue only once the scan's review has
+  reset its state (it replays the newest snapshot then): a reload's
+  running window, pulled before that reset, was let go by it and its
+  frames never written, its data whole in the spool before "Allow the
+  folder and go on" (seen once ftwebd answered as fast as the Pico
+  will).
 - A newer data socket's hello closes the older one (4000) at once; a
   record goes out a part at a time straight from the ring (no 8 KiB
   copy of it).
