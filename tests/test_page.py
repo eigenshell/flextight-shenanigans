@@ -2228,18 +2228,12 @@ def check_live_jpeg(jpg):
     assert w > 100 and h > 100
 
 
-# dust removal on the preview (pytest -m dust: minutes on SwiftShader):
-# run only where the dust network is deployed beside the page
-# (quixote/www/dust.bin is not in git)
-DUST_BIN = ROOT / "quixote" / "www" / "dust.bin"
-if DUST_BIN.exists():
-    dustpv = run_fixture("dustpv", "dustpv")
+# dust removal on the preview (pytest -m dust: minutes on SwiftShader)
+dustpv = run_fixture("dustpv", "dustpv")
 
 
 @needs_chrome
 @pytest.mark.dust
-@pytest.mark.skipif(not DUST_BIN.exists(),
-                    reason="needs the dust network (quixote/www/dust.bin)")
 def test_page_dust_preview(dustpv):
     """a frame's Dust removal box on the preview: ticked, the frame
     prints from its cleaned copy (dust.js on WebGPU, the engine's

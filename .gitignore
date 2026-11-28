@@ -93,9 +93,6 @@ quixote/engine/*.d
 quixote/engine/*.wasm
 quixote/engine/wasm/
 quixote/www/ftweb.wasm
-# the dust network's weights (dust.js): 3.9 MB of float16, kept out of
-# git (hygiene: no binaries over 512 KB); deployed beside the page
-quixote/www/dust.bin
 
 # sancho build output
 sancho/*.o

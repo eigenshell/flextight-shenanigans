@@ -32,9 +32,10 @@
   preview's visible fibres gone. A resolution it was not measured at is
   refused.
 - The weights (`quixote/www/dust.bin`, version 2: int8 with a scale per
-  output channel, 0.3 M weights, 306 KB) are not in git (hygiene: no
-  binaries); deployed beside the page, pinned in `dust.js` by SHA-256
-  (another file is refused). No WebGPU (or no HTTPS): the frame prints
+  output channel, 0.3 M weights, 306 KB) are in git and deploy with the
+  page (`.forgejo/hygiene.sh` lets our own models through by path; its
+  rules are for vendor firmware, profiles, scans and traces), pinned in
+  `dust.js` by SHA-256 (another file is refused). No WebGPU (or no HTTPS): the frame prints
   and renders as scanned and says why.
 - A re-render reads the raw once: no SHA-256 pass over the whole file
   first (its size is still checked).

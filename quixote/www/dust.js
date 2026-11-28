@@ -29,9 +29,9 @@
 // other way to take the dust off. index.html loads this deferred, before
 // viewer.js.
 //
-// dust.bin (306 KB) is not in git (the hygiene guard keeps binaries
-// out); it is deployed beside the page. DUST_SHA256 pins the one
-// measured: another file is refused, never run.
+// dust.bin (306 KB) sits beside this file in git (.forgejo/hygiene.sh
+// lets our own models through) and deploys with the page. DUST_SHA256
+// pins the one measured: another file is refused, never run.
 "use strict";
 
 const DUST_MODEL = "dust.bin",
