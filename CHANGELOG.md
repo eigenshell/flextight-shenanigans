@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+### Dust removal per frame, on the preview and at every resolution
+
+- Review: a frame's "Dust removal" box (beside Focus peek, any time,
+  before or after the frame is written). Ticked, the frame's preview is
+  cleaned on the GPU at once and printed from the clean copy (its balance
+  stays its own), with a small "as scanned / dust removed" pair under the
+  box. Once the frame's DNG is whole its JPEG is made again from it, the
+  dust taken off on the way; the DNG stays as scanned. Turned on or off on
+  a written frame: its JPEG again. Renders go one at a time (the
+  viewer's Render too).
+- `quixote/www/dust.js`: a U-Net trained on dusty and hand-cleaned scans
+  (6300 ppi colour negative), and on those pairs sampled as the scanner
+  samples every resolution the page offers and the 525 ppi preview
+  (optics at ppi x bin, one CCD pixel kept per bin across, bin lines
+  averaged along); its input says the resolution. It predicts the
+  density dust adds per pixel and colour; where it predicts 0.03 D or
+  more (spots of 6 px and up) that density comes off, with a soft edge
+  and the colour inside smoothed. Own WGSL on WebGPU (tiles of 512 px +
+  48 px context, the repair in 128-row bands): about 6 s for a 56 MP
+  frame on a laptop GPU, under 0.1 s for a preview frame; the same
+  pixels as the PyTorch reference to 3/65535 on 35 mm, half-frame,
+  XPan-like and short-band shapes.
+- Measured on frames the network never saw (two folds), at every
+  (ppi, bin) the page can scan and the preview: the picture away from
+  dust changes on 0.1-0.3 % of pixels (the 6300-only network changed
+  15 % at the preview and 14 % at 1220 ppi); dust removed 74-80 % at
+  6300, 54-82 % (frame 05) and 44-76 % (frame 02) from 1220 to 4800, the
+  preview's visible fibres gone. A resolution it was not measured at is
+  refused.
+- The weights (`quixote/www/dust.bin`, version 2: int8 with a scale per
+  output channel, 0.3 M weights, 306 KB) are not in git (hygiene: no
+  binaries); deployed beside the page, pinned in `dust.js` by SHA-256
+  (another file is refused). No WebGPU (or no HTTPS): the frame prints
+  and renders as scanned and says why.
+- A re-render reads the raw once: no SHA-256 pass over the whole file
+  first (its size is still checked).
+- `scan.json` schema 3: `frames[].dust` and `frames[].out.dust`; v1 and
+  v2 scans are read as v3 (no dust removal anywhere), as is a v2 the dust
+  page wrote before the focus search's (focus_checked dropped); written
+  back as v3. The viewer says "out of date" when a JPEG's dust removal is
+  not the frame's.
+- `pytest -m dust`: the page test of dust on the preview (SwiftShader's
+  WebGPU, minutes; needs `quixote/www/dust.bin`), out of the default run.
+
 ### The page keeps a library folder
 
 - Card C is now "Library": the page writes into one folder it remembers

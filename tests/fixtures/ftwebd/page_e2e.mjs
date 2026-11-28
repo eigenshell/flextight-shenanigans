@@ -47,9 +47,10 @@
 //   of the spec's altered-folders table, and its writes (see library).
 // libviewer (no scan): the library's viewer (#lib, viewer.js) on a
 //   library made of ftdev's files (lib: the folder test_page.py made):
-//   browsing (no raw read), Render (SHA-256 first, the raw in bands),
-//   a changed raw refused, a deleted JPEG made again, a newer scan read
-//   only (see libviewer).
+//   browsing (no raw read), Render (the raw once, in bands), a raw
+//   edited at its size rendered as it is (a v1 scan.json written back
+//   as v3), a deleted JPEG made again, a newer scan read only (see
+//   libviewer).
 // mapok / mapsearch: the map seeded for frame 1's window (its holder +
 //   bucket's history: one search at 0), the peek switch on, frame 1
 //   alone confirmed: its focus search from 0 (spec 2026-11-25): two
@@ -60,6 +61,7 @@
 // mapnear: mapok with the history stored at the bucket 50 above only
 //   (the nearest): the search from it, its result stored at the
 //   window's own.
+// dustpv: dust removal on the preview (see dustpv).
 // peekoff: nothing in the map, the peek switch off (every other mode
 //   turns it on in scan()): frame 1's window at 0, no crops.
 // edge: nothing in the map, frame 1 alone: its sweep rises to the end
@@ -101,6 +103,8 @@ const prof = mkdtempSync(join(tmpdir(), "ftweb-e2e-"));
 const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0",
   "--user-data-dir=" + prof, "--no-first-run", "--no-default-browser-check",
   "--disable-gpu", "--window-size=1100,900",
+  // WebGPU on SwiftShader (the CPU): dust removal's (dustpv)
+  "--enable-unsafe-webgpu",
   // runs at once, each its own window: none throttled as hidden or
   // in the background (timers, rendering)
   "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
@@ -1827,21 +1831,21 @@ async function recover(out) {
 // a function run in the page (its source sent, so page globals inside),
 // its arguments as JSON
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
-// scan.json v2 as the plan's table has it (plan 2026-11-26 section 2,
-// + the focus search):
-// a frame, its raw and out records, a scan
+// scan.json v3 as the plan's table has it (plan 2026-11-26 section 2,
+// + the focus search, + dust removal): a frame, its raw and out
+// records, a scan
 const NN2 = (n) => String(n).padStart(2, "0");
-const V2_FRAME = (n, o = {}) => Object.assign({
+const V3_FRAME = (n, o = {}) => Object.assign({
   n, decision: "confirmed", ppi: null, peek: null, name: "", emulsion: null, cmyd: [0, 0, 0, 0],
-  rotate: 0, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
+  rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
   raw: null, failed: null, out: null }, o);
-const V2_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+const V3_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
                                 task: 7, boot: 1 });
-const V2_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+const V3_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
                          libft: "1.0.0-alpha1", stock: "portra400", look: "", cmyd: [0, 0, 0, 0],
-                         rotate: 0 });
-const V2_SCAN = (frames, o = {}) => Object.assign({
-  schema: 2, created: "2026-11-26T10:00:00",
+                         rotate: 0, dust: false });
+const V3_SCAN = (frames, o = {}) => Object.assign({
+  schema: 3, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   stock: "portra400", look: "", proxy: null, detected: null, job: null, focus: null,
@@ -1870,16 +1874,16 @@ async function library(out) {
   await fsa("granted", "granted", "", R().sid, false);
   await bare();
   await ev(KIT);
-  const s1 = V2_SCAN([
-    V2_FRAME(1, { raw: V2_RAW(1, 10), out: V2_OUT(1) }),
-    V2_FRAME(2, { raw: V2_RAW(2, 10) }),
-    V2_FRAME(3, { raw: V2_RAW(3, 10) }),
-    V2_FRAME(4, { raw: V2_RAW(4, 10), out: V2_OUT(4) }),
-    V2_FRAME(5, { raw: V2_RAW(5, 10), out: V2_OUT(5) }),
-    V2_FRAME(6, { raw: V2_RAW(6, 10), out: V2_OUT(6) }),
-    V2_FRAME(7, { decision: "pending" }),
+  const s1 = V3_SCAN([
+    V3_FRAME(1, { raw: V3_RAW(1, 10), out: V3_OUT(1) }),
+    V3_FRAME(2, { raw: V3_RAW(2, 10) }),
+    V3_FRAME(3, { raw: V3_RAW(3, 10) }),
+    V3_FRAME(4, { raw: V3_RAW(4, 10), out: V3_OUT(4) }),
+    V3_FRAME(5, { raw: V3_RAW(5, 10), out: V3_OUT(5) }),
+    V3_FRAME(6, { raw: V3_RAW(6, 10), out: V3_OUT(6) }),
+    V3_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V2_SCAN([V2_FRAME(1, { raw: V2_RAW(1, 4) })]);
+  const one = V3_SCAN([V3_FRAME(1, { raw: V3_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   // the table's library, t/
   await inPage(async (s1, one, lib1) => {
@@ -1916,13 +1920,13 @@ async function library(out) {
     // one removed: gone, nothing to clean
     await P("t/scans/2026-11-26_005/scan.json", J(one));
     await __kit.rm("t/scans/2026-11-26_005");
-    // scan.json missing, unparseable, not v2 (a key unknown, a type
+    // scan.json missing, unparseable, not v3 (a key unknown, a type
     // wrong), newer (read only), below v1 (no such schema)
     await P("t/scans/2026-11-25_010/raw/01.dng", 4);
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 3, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 4, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -1990,7 +1994,7 @@ async function library(out) {
     r.newerText = (await __kit.texts("n"))["library.json"];
     return r;
   });
-  // scan.json v2, strict: a valid scan, then one change each
+  // scan.json v3, strict: a valid scan, then one change each
   out.check = await inPage((s1) => {
     const r = { valid: scanCheck(s1) }, c = (f) => {
       const o = JSON.parse(JSON.stringify(s1));
@@ -2017,6 +2021,29 @@ async function library(out) {
                                               sweep: [-20, 0, 20], stats: "" }));
     r.source = c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
                                                sweep: [], stats: "" }));
+    // read as v3 (scanState): main's v2 (no dust anywhere), and a v2 the
+    // dust page wrote before the focus search's (focus_checked, dust kept)
+    const read = (f) => {
+      const o = JSON.parse(JSON.stringify(s1));
+      f(o);
+      const st = scanState(JSON.stringify(o));
+      return st.state !== "ok" ? st.why
+        : JSON.stringify([st.scan.schema, st.scan.focus, "focus_checked" in st.scan,
+                          st.scan.frames.map((x) => [x.dust, x.out && x.out.dust])]);
+    };
+    r.fromV2 = read((o) => {
+      o.schema = 2;
+      for (const x of o.frames) {
+        delete x.dust;
+        if (x.out) delete x.out.dust;
+      }
+    });
+    r.fromDustV2 = read((o) => {
+      o.schema = 2;
+      delete o.focus;
+      o.focus_checked = true;
+      o.frames[0].dust = true;
+    });
     return r;
   }, s1);
   // scanName and scanWrite in the table's library (open, writable)
@@ -2114,7 +2141,7 @@ const scanText = (id) => `__kit.texts("lib/scans/${id}").then(t=>t["scan.json"])
 // libviewer: the library (lib) into OPFS and picked (card C's library),
 // then #lib: what it shows and every file it read (out.browse); frame 2 of
 // 001 rendered (out.r2); frame 1 of 002, its raw one byte changed at the
-// same size, refused (out.refused); 001's out/01.jpg deleted, the folder
+// same size, rendered as it is (out.edited); 001's out/01.jpg deleted, the folder
 // read again, frame 1 rendered (out.back); 003's scan.json at the end
 // (out.newer); the writes of the whole run (out.calls); its look at 390
 // and 1280 px (out.look)
@@ -2142,16 +2169,13 @@ async function libviewer(out) {
              scan: await ev(scanText("2026-11-26_001")) };
   out.r2.jpg = await fileB64("scans/2026-11-26_001/out/02.jpg");
   out.r2.thumb = await fileB64("scans/2026-11-26_001/out/thumbs/02.jpg");
-  // frame 1 of 002: its raw changed at the same size: refused
-  const before = { jpg: await fileB64("scans/2026-11-26_002/out/01.jpg"),
-                   scan: await ev(scanText("2026-11-26_002")) };
+  // frame 1 of 002: its raw changed at the same size (its bytes are not
+  // checked): rendered as it is; its v1 scan.json written back as v3
   await ev("__reads.length=0");
   await vwClick("2026-11-26_002", 1);
-  await until(VW_DRAWN(3), "drawn after the refusal", 30000);
-  out.refused = { tiles: await ev(TILES), calls: await ev("window.__calls"), reads: await ev("__reads"),
-                  jpg: (await fileB64("scans/2026-11-26_002/out/01.jpg")) === before.jpg,
-                  scan: (await ev(scanText("2026-11-26_002"))) === before.scan,
-                  files: await ev(LIB_NAMES) };
+  await until(VW_DRAWN(3), "drawn after the edited raw's render", 30000);
+  out.edited = { tiles: await ev(TILES), calls: await ev("window.__calls"), reads: await ev("__reads"),
+                 scan: await ev(scanText("2026-11-26_002")) };
   // 001's out/01.jpg deleted outside the page: not rendered, Render, back
   await ev('__kit.rm("lib/scans/2026-11-26_001/out/01.jpg")');
   await ev('document.getElementById("vw-again").click()');
@@ -2171,12 +2195,36 @@ async function libviewer(out) {
 
 // landing: the output rows, then the look (each its own navigation;
 // out.outrows, out.look)
+// dustpv: dust removal on the preview (review.js pvDust; dust.js on
+// SwiftShader's WebGPU with the deployed dust.bin): frame 1's box ticked,
+// it prints from the cleaned copy (the engine's previewDusted 1), its
+// before / after pair is drawn and scan.json says so; unticked, as
+// scanned again, no pair
+async function dustpv(out) {
+  await previewEnd();
+  await ev("startMs=1e9");
+  await ev("pick(1)");
+  out.before = await ev("dustOf(1)");
+  out.t0 = await ev("performance.now()");
+  await ev('document.getElementById("fdust").click()');
+  await until('(async()=>dustOf(1)&&!pvDusting.size&&(await ft("previewDusted",1))===1)()', "frame 1 cleaned", 240000)
+    .catch(async (e) => { throw new Error(e.message + " err: " + (await ev('pvDustErr.get(1)||""'))); });
+  await until('!document.getElementById("fdc").hidden&&document.getElementById("fdc").dataset.frame==="1"', "the pair drawn", 60000);
+  out.on = { box: await ev('document.getElementById("fdust").checked'), err: await ev('pvDustErr.get(1)||""'),
+             pair: await ev('["fdb","fda"].map(i=>[document.getElementById(i).width,document.getElementById(i).height])'),
+             ms: await ev("performance.now()") };
+  await until(scanHas("F(1).dust===true"), "dust saved");
+  await ev('document.getElementById("fdust").click()');
+  await until('(async()=>!dustOf(1)&&!pvDusting.size&&(await ft("previewDusted",1))===0)()', "frame 1 as scanned", 60000);
+  await until(scanHas("F(1).dust===false"), "dust off saved");
+  out.off = { box: await ev('document.getElementById("fdust").checked'), pair: await ev('document.getElementById("fdc").hidden') };
+}
 async function landing(out) {
   await outrows(out.outrows = {});
   await look(out.look = {});
 }
 
-const MODES = { full, replay, reopen, batch, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
+const MODES = { dustpv, full, replay, reopen, batch, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover };
 async function run(out) {
   if (!["landing", "library", "libviewer"].includes(R().mode))
     await scan(out);

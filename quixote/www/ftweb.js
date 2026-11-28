@@ -191,6 +191,20 @@ const ops = {
   printState: () => (ok(X.ftw_print_state(w)), JSON.parse(text())),
   previewPrint: (f, edge) => rgbaOf(X.ftw_preview_print, f, edge),
   previewPx: () => X.ftw_preview_px(),
+  // dust removal on a preview frame (dust.js runs on the page): its
+  // pixels as 16-bit RGB rows -> {rows (bytes), columns, count}; the
+  // cleaned rows back (bytes; null: it prints as scanned again); 1 while
+  // it prints cleaned, 0 not (a cut again drops the cleaned copy)
+  previewFrame: f => {
+    ok(X.ftw_preview_frame(w, f));
+    const k = {};
+    for (const m of cstr(X.ftw_text(w)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
+    return { rows: out(), columns: k.columns, count: k.rows };
+  },
+  previewDust: (f, rows) => withPut([rows], (p, n) => (ok(X.ftw_preview_dust(w, f, p, n)), null)),
+  previewDusted: f => ok(X.ftw_preview_dusted(w, f)),
+  // as previewPrint, from the frame as scanned (the review's pair)
+  previewPrintScanned: (f, edge) => rgbaOf(X.ftw_preview_print_scanned, f, edge),
   // the live bar: strip.raw.cal (bytes) and px first; then raw preview
   // lines (bytes, whole lines) -> {w, h, rgba}, the film as scanned
   liveBegin: (cal, px) => withPut([cal], (p, n) => (ok(X.ftw_live_begin(w, p, n, px)), null)),
@@ -407,7 +421,8 @@ const ops = {
 const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderRows",
                        "sha256Update"]);
 const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
-                      "printText", "printState", "previewPrint", "previewPx"]);
+                      "printText", "printState", "previewPrint", "previewPx",
+                      "previewFrame", "previewDust", "previewDusted", "previewPrintScanned"]);
 const waiting = [];
 let running = false;
 async function run() {
