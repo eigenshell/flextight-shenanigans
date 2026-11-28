@@ -85,8 +85,8 @@ int32_t focusmap_init(sc_focusmap* focusmap, const char* path) {
             bad);
     return 0;
   }
-  printf("%s: %u cells\n", path,
-         (unsigned)sc_focusmap_get_status(focusmap).cells);
+  printf("%s: %u records\n", path,
+         (unsigned)sc_focusmap_get_status(focusmap).records);
   return 0;
 }
 
@@ -122,9 +122,9 @@ static void merge(sc_focusmap* focusmap, http_conn* s, const http_req* r) {
 static void send_status(sc_focusmap* focusmap, http_conn* s) {
   sc_focusmap_status status = sc_focusmap_get_status(focusmap);
   http_json(s, 200,
-            "{\"state\":\"%s\",\"cells\":%u,\"dirty\":%s,"
+            "{\"state\":\"%s\",\"records\":%u,\"dirty\":%s,"
             "\"store_failed\":%s}",
-            STATES[status.origin], (unsigned)status.cells,
+            STATES[status.origin], (unsigned)status.records,
             status.is_dirty ? "true" : "false",
             status.is_store_failed ? "true" : "false");
 }

@@ -456,11 +456,10 @@ int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
 
 /* The focus map (specs 2026-11-14 and 2026-11-16, libft's
  * ft_focusmap): Sancho's focusmap.txt as the page read it (GET
- * /api/focusmap; NULL/0: empty). Returns its records (cells and holder
- * + bucket records), or -1 (a corrupt text: the map emptied, error
- * said). The page keeps it in step: every
- * line it PUTs comes from ftw_focusmap_peak or ftw_edge_join, which
- * change it here first. */
+ * /api/focusmap; NULL/0: empty). Returns its holder + bucket records,
+ * or -1 (a corrupt text: the map emptied, error said). The page keeps
+ * it in step: every line it PUTs comes from ftw_focusmap_peak or
+ * ftw_edge_join, which change it here first. */
 int ftw_focusmap_load(ftw* w, const char* text, size_t n);
 /* the map's keys that are no holder type (old holder ids: read, kept,
  * never planned from or written), in order -> out: ["id",...]; their
@@ -498,9 +497,11 @@ int ftw_edge_lines(ftw* w, const unsigned short* raw, size_t n);
 int ftw_edge_end(ftw* w);
 int ftw_edge_join(ftw* w, int is_new_strip);
 
-/* The calibration rule (b) at ppi x bin's bucket: -> out
- * {"bucket","cells","median","dof95","warn"} (warn 1: "focus
- * calibration required at <bucket>"; dof95 at the bucket, bin 1). */
+/* The calibration rule (b) at ppi x bin's bucket
+ * (ft_needs_focus_calibration): -> out
+ * {"bucket","results","median","dof95","warn"} (results: the focus
+ * offsets measured there; warn 1: "focus calibration required at
+ * <bucket>"; dof95 at the bucket, bin 1). */
 int ftw_focus_calibration(ftw* w, double ppi, int bin);
 
 /* the page's heap */

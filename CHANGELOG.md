@@ -95,6 +95,13 @@
   (`holder_code=`); the page decides the holder (libft
   `ft_decide_holder`). Request bodies are capped at 16 KiB (the
   microcode's 64 KiB). Sancho's static RAM drops by ~290 KB.
+- The focus map keeps no cells: an old file's cell lines (left from the
+  version 1 migration) are read and dropped, never written; a PUT with
+  one is refused; version 1 files no longer read. The calibration
+  warning (rule b) takes every focus search result at the scale (an old
+  offset line as one), 3 at least. `/api/focusmap/status` says
+  `records`, `focusCalibration` `results`. Sancho's map: 223 KB -> 59 KB
+  of RAM.
 
 ### Smaller codebase (94k -> 71k lines)
 

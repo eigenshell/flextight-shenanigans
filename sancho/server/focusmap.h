@@ -10,7 +10,7 @@
  *                               {"ok":true,"changed":n}; 400 a bad line;
  *                               507 full
  *   GET  /api/focusmap/status   {"state":"missing|loaded|corrupt",
- *                               "cells","dirty","store_failed"} (state:
+ *                               "records","dirty","store_failed"} (state:
  *                               how the map started)
  *
  * Kept in RAM (sc_focusmap); written whole at a job's end (the queue

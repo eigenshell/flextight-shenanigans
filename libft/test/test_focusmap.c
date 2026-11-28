@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* ft_focusmap: keys (bucket, holder type), the text format (pinned:
- * spec 2026-11-14 focus map, section 1; version 2 with the holder +
- * bucket records, spec 2026-11-16 focus trust), merge (all or none),
- * records, the planner, the version 1 migration and the calibration
- * median. */
+ * version 3 with the peaks lines, spec 2026-11-25 focus search; version
+ * 2 read; old cell lines read and dropped, spec 2026-11-24 library
+ * folder), merge (all or none), records, the planner and the
+ * calibration median. */
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "ft_focusmap.h"
@@ -17,14 +18,13 @@
   "# focusmap 3\n"                                              \
   "# holder scale peaks offset/date/crops/miss/width/top ...\n" \
   "# holder scale offset offset conf date\n"                    \
-  "# holder scale edge strips blocks mean_nm m2_nm2\n"          \
-  "# holder scale block offset conf date [suspect]\n"
+  "# holder scale edge strips blocks mean_nm m2_nm2\n"
 
-/* the spec's example, in key order */
+/* each kind of record, in key order */
 static const char CANONICAL[] = HEADER
-  "24x217 4000 12 -350 3 20261114\n"
-  "24x217 4000 13 -300 1 20261114\n"
-  "24x217 4000 20 -410 1 20261113 suspect\n";
+  "24x217 4000 offset -350 3 20261116\n"
+  "24x217 4000 edge 6 120 23000 1500000000\n"
+  "24x217 6300 peaks -785/20261124/5/370/312/66000\n";
 
 static ft_focusmap g_map;
 static char g_text[FT_FOCUSMAP_TEXT_MAX];
@@ -33,20 +33,6 @@ static ft_focusmap_result parse(const char* text) {
   ft_err error;
   error.message[0] = 0;
   return ft_parse_focusmap(&g_map, text, strlen(text), &error);
-}
-
-/* the cell with that key; NULL: none */
-static const ft_focusmap_cell* find_cell(const char* holder, int32_t bucket,
-                                         int32_t block) {
-  for(uint32_t index = 0; index < g_map.count; index++) {
-    const ft_focusmap_cell* cell = &g_map.cells[index];
-    if(cell->bucket == bucket &&
-       cell->block == block &&
-       strcmp(cell->holder, holder) == 0) {
-      return cell;
-    }
-  }
-  return NULL;
 }
 
 static void test_keys(void) {
@@ -71,29 +57,25 @@ static void test_keys(void) {
 
 static void test_parse_format(void) {
   CHECK(parse(CANONICAL) == FT_FOCUSMAP_OK);
-  CHECK(g_map.count == 3);
-  CHECK(strcmp(g_map.cells[0].holder, "24x217") == 0);
-  CHECK(g_map.cells[0].bucket == 4000 && g_map.cells[0].block == 12);
-  CHECK(g_map.cells[0].offset == -350 && g_map.cells[0].conf == 3);
-  CHECK(g_map.cells[0].date == 20261114 && !g_map.cells[0].is_suspect);
-  CHECK(g_map.cells[2].is_suspect && g_map.cells[2].conf == 1);
+  CHECK(g_map.trust_count == 2);
+  CHECK(strcmp(g_map.trusts[0].holder, "24x217") == 0);
+  CHECK(g_map.trusts[0].bucket == 4000 && g_map.trusts[1].bucket == 6300);
   /* round trip: the canonical text back byte for byte */
   size_t length = ft_format_focusmap(&g_map, g_text, sizeof g_text);
   CHECK(length == strlen(CANONICAL));
   CHECK(strcmp(g_text, CANONICAL) == 0);
-  /* out of order, comments, blank lines and \r: the same map */
-  CHECK(parse("# focusmap 2\r\n\n24x217 4000 20 -410 1 20261113 suspect\n"
-              "# a note\n24x217 4000 13 -300 1 20261114\r\n"
-              "24x217 4000 12 -350 3 20261114") == FT_FOCUSMAP_OK);
+  /* out of order, comments, blank lines, \r and an old cell line
+   * (dropped): the same map */
+  CHECK(parse("# focusmap 3\r\n\n"
+              "24x217 6300 peaks -785/20261124/5/370/312/66000\n"
+              "# a note\n24x217 4000 edge 6 120 23000 1500000000\r\n"
+              "24x217 4000 12 -410 1 20261113 suspect\n"
+              "24x217 4000 offset -350 3 20261116") == FT_FOCUSMAP_OK);
   ft_format_focusmap(&g_map, g_text, sizeof g_text);
   CHECK(strcmp(g_text, CANONICAL) == 0);
-  /* conf 0 is suspect: the word is written */
-  CHECK(parse("# focusmap 2\nh 3000 2 15 0 20261101\n") == FT_FOCUSMAP_OK);
-  ft_format_focusmap(&g_map, g_text, sizeof g_text);
-  CHECK(strstr(g_text, "h 3000 2 15 0 20261101 suspect\n") != NULL);
   /* nothing at all: an empty map */
   CHECK(ft_parse_focusmap(&g_map, "", 0, NULL) == FT_FOCUSMAP_OK);
-  CHECK(g_map.count == 0);
+  CHECK(g_map.trust_count == 0);
   /* cut short: the length it needs, the text NUL-terminated */
   CHECK(parse(CANONICAL) == FT_FOCUSMAP_OK);
   char small[20];
@@ -101,18 +83,43 @@ static void test_parse_format(void) {
   CHECK(strlen(small) == sizeof small - 1);
 }
 
+/* a version 2 file as Sancho kept it (the box's, 2026-11-28): offsets,
+ * edge histories and the cells the version 1 migration left. It reads
+ * whole; the cells go; written back as version 3 without them. */
+static void test_old_cells(void) {
+  CHECK(parse("# focusmap 2\n"
+              "# holder scale offset offset conf date\n"
+              "# holder scale edge strips blocks mean_nm m2_nm2\n"
+              "# holder scale block offset conf date [suspect]\n"
+              "24x217 1500 offset -1716 1 20261115\n"
+              "24x217 1700 offset 97 1 20261114\n"
+              "24x217 1750 offset -2437 1 20261116\n"
+              "24x217 1750 edge 2 9 66410 767292473\n"
+              "24x217 1500 7 -2472 1 20261115\n"
+              "24x217 1700 10 -819 1 20261114\n"
+              "24x217 1700 29 -19 1 20261114 suspect\n") == FT_FOCUSMAP_OK);
+  CHECK(g_map.trust_count == 3);
+  const ft_focusmap_trust* t = ft_find_focusmap_trust(&g_map, "24x217", 1700);
+  CHECK(t != NULL && t->has_offset && t->offset == 97 && t->peak_count == 0);
+  ft_format_focusmap(&g_map, g_text, sizeof g_text);
+  CHECK(strcmp(g_text, HEADER "24x217 1500 offset -1716 1 20261115\n"
+                              "24x217 1700 offset 97 1 20261114\n"
+                              "24x217 1750 offset -2437 1 20261116\n"
+                              "24x217 1750 edge 2 9 66410 767292473\n") == 0);
+}
+
 static void test_corrupt(void) {
   ft_err error;
   const char* bad[] = {
-    "24x217 4000 12 -350 3 20261114\n",
+    "24x217 4000 offset -350 3 20261114\n",
     "# focusmap 4\n",
-    "# focusmap 1\n24x217 4000 x -350 3 20261114\n",
-    "# focusmap 1\n24x217 4025 12 -350 3 20261114\n",
-    "# focusmap 1\n24x217 4000 12 -350 3 20261314\n",
-    "# focusmap 1\n24x217 4000 12 -350 3 20261114 maybe\n",
-    "# focusmap 1\n24x217 4000 12 -\n",
-    "# focusmap 1\n24x217 4000 12\n",
-    "# focusmap 1\n24x217 4000 offset -350 3 20261114\n",
+    /* version 1 (cells only) is no longer read */
+    "# focusmap 1\n24x217 4000 12 -350 3 20261114\n",
+    "# focusmap 2\n24x217 4025 offset -350 3 20261114\n",
+    "# focusmap 2\na/b 4000 offset -350 3 20261114\n",
+    "# focusmap 2\n24x217 4000 x -350 3 20261114\n",
+    "# focusmap 2\n24x217 4000 offset\n",
+    "# focusmap 2\n24x217 4000 offset -350 3 20261314\n",
     "# focusmap 2\n24x217 4000 offset -350 3\n",
     "# focusmap 2\n24x217 4000 edge 1 2 3\n",
     "# focusmap 2\n24x217 4000 offset -\n",
@@ -130,15 +137,13 @@ static void test_corrupt(void) {
   };
   const char* why[] = {
     "focusmap: the first line is not # focusmap 3",
-    "focusmap: version 4, this reads 1 to 3",
-    "focusmap line 2: block: a whole number 0..999",
+    "focusmap: version 4, this reads 2 to 3",
+    "focusmap: version 1, this reads 2 to 3",
     "focusmap line 2: scale: a multiple of 50, 50..99950",
+    "focusmap line 2: holder: 1..31 of A-Z a-z 0-9 . _ -",
+    "focusmap line 2: the third word is peaks, offset or edge",
+    "focusmap line 2: a line is: holder scale peaks|offset|edge ...",
     "focusmap line 2: date: YYYYMMDD",
-    "focusmap line 2: only suspect may follow the date",
-    "focusmap line 2: a delete line in the file",
-    ("focusmap line 2: a cell is: holder scale block offset conf date "
-     "[suspect]"),
-    "focusmap line 2: version 1 has cells only",
     "focusmap line 2: an offset is: holder scale offset offset conf date",
     ("focusmap line 2: an edge history is: holder scale edge strips blocks "
      "mean_nm m2_nm2"),
@@ -153,12 +158,13 @@ static void test_corrupt(void) {
     "focusmap line 2: peaks: at most 8 entries",
     "focusmap line 2: a peaks entry is offset/date/crops/miss/width/top",
   };
+  CHECK(sizeof bad / sizeof bad[0] == sizeof why / sizeof why[0]);
   for(size_t index = 0; index < sizeof bad / sizeof bad[0]; index++) {
     CHECK(parse(CANONICAL) == FT_FOCUSMAP_OK);
     CHECK(ft_parse_focusmap(&g_map, bad[index], strlen(bad[index]), &error) ==
           FT_FOCUSMAP_BAD);
     /* a corrupt file is an empty map, whole */
-    CHECK(g_map.count == 0);
+    CHECK(g_map.trust_count == 0);
     CHECK(strcmp(error.message, why[index]) == 0);
   }
   /* FT_FOCUSMAP_M2_MAX itself, 18 digits: read */
@@ -174,30 +180,10 @@ static ft_focusmap_result merge(const char* text, uint32_t* changed) {
 static void test_merge(void) {
   uint32_t changed = 99;
   ft_err error;
-  CHECK(parse(CANONICAL) == FT_FOCUSMAP_OK);
-  /* replace, insert, delete; '#' lines are comments in a PUT */
-  CHECK(merge("# focusmap 1\n24x217 4000 12 -360 4 20261115\n"
-              "24x217 3000 5 100 1 20261115\n24x217 4000 13 -\n",
-              &changed) == FT_FOCUSMAP_OK);
-  CHECK(changed == 3 && g_map.count == 3);
-  const ft_focusmap_cell* c = find_cell("24x217", 4000, 12);
-  CHECK(c != NULL && c->offset == -360 && c->conf == 4);
-  CHECK(find_cell("24x217", 4000, 13) == NULL);
-  CHECK(find_cell("24x217", 3000, 5) != NULL);
-  /* key order kept: 3000 before 4000 */
-  CHECK(g_map.cells[0].bucket == 3000);
-  /* a bad line: nothing merged, the reason names the line */
-  const char* two = "24x217 4000 12 -1 1 20261115\nbad\n";
-  CHECK(ft_merge_focusmap(&g_map, two, strlen(two), &changed, &error) ==
-        FT_FOCUSMAP_BAD);
-  CHECK(strcmp(error.message,
-               "focusmap line 2: a cell is: holder scale block offset conf "
-               "date [suspect]") == 0);
-  CHECK(find_cell("24x217", 4000, 12)->offset == -360);
-  /* deleting a missing cell: fine, nothing changed */
-  CHECK(merge("x 4000 1 -\n", &changed) == FT_FOCUSMAP_OK && changed == 0);
-  /* holder + bucket lines: set, then each part deleted on its own */
-  CHECK(merge("24x217 4000 offset -340 2 20261116\n"
+  ft_clear_focusmap(&g_map);
+  /* holder + bucket lines: set, then each part deleted on its own; '#'
+   * lines are comments in a PUT */
+  CHECK(merge("# focusmap 3\n24x217 4000 offset -340 2 20261116\n"
               "24x217 4000 edge 5 40 31000 2000000\n",
               &changed) == FT_FOCUSMAP_OK);
   CHECK(changed == 2 && g_map.trust_count == 1);
@@ -206,6 +192,22 @@ static void test_merge(void) {
   CHECK(t->edges.strips == 5 && t->edges.count == 40);
   CHECK_NEAR(t->edges.mean_um, 31.0, 1e-9);
   CHECK_NEAR(t->edges.m2, 2.0, 1e-9);
+  /* a bad line: nothing merged, the reason names the line */
+  const char* two = "24x217 4000 offset -1 1 20261117\nbad\n";
+  CHECK(ft_merge_focusmap(&g_map, two, strlen(two), &changed, &error) ==
+        FT_FOCUSMAP_BAD);
+  CHECK(strcmp(error.message,
+               "focusmap line 2: a line is: holder scale peaks|offset|edge "
+               "...") == 0);
+  CHECK(ft_find_focusmap_trust(&g_map, "24x217", 4000)->offset == -340);
+  /* a cell, or a cell's delete: refused, nothing merged */
+  const char* cell = "24x217 4000 offset -1 1 20261117\n24x217 4000 12 -\n";
+  CHECK(ft_merge_focusmap(&g_map, cell, strlen(cell), &changed, &error) ==
+        FT_FOCUSMAP_BAD);
+  CHECK(strcmp(error.message, "focusmap line 2: the map keeps no cells") == 0);
+  CHECK(ft_find_focusmap_trust(&g_map, "24x217", 4000)->offset == -340);
+  /* deleting what is not there: fine, nothing changed */
+  CHECK(merge("x 4000 offset -\n", &changed) == FT_FOCUSMAP_OK && changed == 0);
   CHECK(merge("24x217 4000 offset -\n", &changed) == FT_FOCUSMAP_OK);
   CHECK(changed == 1 && g_map.trust_count == 1);
   t = ft_find_focusmap_trust(&g_map, "24x217", 4000);
@@ -219,38 +221,35 @@ static void test_merge(void) {
 
 static void test_full(void) {
   uint32_t changed;
-  /* full, in key order: 24x217 at buckets 50.., blocks 0..99 */
+  char line[FT_FOCUSMAP_LINE_MAX];
+  /* full: 24x217 at buckets 50, 100, ..., one offset each */
   ft_clear_focusmap(&g_map);
-  for(int32_t index = 0; index < FT_FOCUSMAP_CELLS_MAX; index++) {
-    ft_focusmap_cell* cell = &g_map.cells[index];
-    memset(cell, 0, sizeof *cell);
-    memcpy(cell->holder, "24x217", 6);
-    cell->bucket = 50 * (1 + index / 100);
-    cell->block = index % 100;
-    cell->offset = -index;
-    cell->conf = 1;
-    cell->date = 20261101;
+  for(int32_t index = 0; index < FT_FOCUSMAP_TRUSTS_MAX; index++) {
+    snprintf(line, sizeof line, "24x217 %d offset %d 1 20261101\n",
+             50 * (index + 1), -index);
+    CHECK(merge(line, &changed) == FT_FOCUSMAP_OK);
   }
-  g_map.count = FT_FOCUSMAP_CELLS_MAX;
-  CHECK(merge("24x217 50 0 7 1 20261102\nnew 50 0 1 1 20261102\n", &changed) ==
-        FT_FOCUSMAP_FULL);
-  /* nothing merged: 24x217 50 0 kept its offset */
-  CHECK(find_cell("24x217", 50, 0)->offset == 0);
-  /* replacing a cell when full: fine */
-  CHECK(merge("24x217 50 0 7 1 20261102\n", &changed) == FT_FOCUSMAP_OK);
-  /* room for one: a new key twice in one body is one cell, not two */
-  CHECK(merge("24x217 50 1 -\n", &changed) == FT_FOCUSMAP_OK);
-  CHECK(g_map.count == FT_FOCUSMAP_CELLS_MAX - 1);
-  CHECK(merge("new 50 0 1 1 20261102\nnew 50 0 2 1 20261102\n", &changed) ==
-        FT_FOCUSMAP_OK);
-  CHECK(g_map.count == FT_FOCUSMAP_CELLS_MAX);
-  CHECK(find_cell("new", 50, 0)->offset == 2);
-  /* two new keys for one place: full, nothing merged */
-  CHECK(merge("24x217 50 2 -\n", &changed) == FT_FOCUSMAP_OK);
-  CHECK(merge("a 50 0 1 1 20261102\nb 50 0 1 1 20261102\n"
-              "a 50 0 3 1 20261102\n",
+  CHECK(g_map.trust_count == FT_FOCUSMAP_TRUSTS_MAX);
+  CHECK(merge("24x217 50 offset 7 1 20261102\nnew 50 offset 1 1 20261102\n",
               &changed) == FT_FOCUSMAP_FULL);
-  CHECK(find_cell("a", 50, 0) == NULL);
+  /* nothing merged: 24x217 50 kept its offset */
+  CHECK(ft_find_focusmap_trust(&g_map, "24x217", 50)->offset == 0);
+  /* replacing a record when full: fine */
+  CHECK(merge("24x217 50 offset 7 1 20261102\n", &changed) == FT_FOCUSMAP_OK);
+  /* room for one: a new key twice in one body is one record, not two */
+  CHECK(merge("24x217 100 offset -\n", &changed) == FT_FOCUSMAP_OK);
+  CHECK(g_map.trust_count == FT_FOCUSMAP_TRUSTS_MAX - 1);
+  CHECK(merge("new 50 offset 1 1 20261102\nnew 50 edge 1 2 3 4\n", &changed) ==
+        FT_FOCUSMAP_OK);
+  CHECK(g_map.trust_count == FT_FOCUSMAP_TRUSTS_MAX);
+  const ft_focusmap_trust* t = ft_find_focusmap_trust(&g_map, "new", 50);
+  CHECK(t != NULL && t->offset == 1 && t->edges.count == 2);
+  /* two new keys for one place: full, nothing merged */
+  CHECK(merge("24x217 150 offset -\n", &changed) == FT_FOCUSMAP_OK);
+  CHECK(merge("a 50 offset 1 1 20261102\nb 50 offset 1 1 20261102\n"
+              "a 50 edge 1 2 3 4\n",
+              &changed) == FT_FOCUSMAP_FULL);
+  CHECK(ft_find_focusmap_trust(&g_map, "a", 50) == NULL);
 }
 
 /* Only a holder type ft_holder knows is written; a map's other keys (an
@@ -262,7 +261,7 @@ static void test_unknown_holder(void) {
   CHECK(parse("# focusmap 2\n"
               "1 1750 offset -620 3 20261116\n"
               "1 1750 8 -620 3 20261116\n") == FT_FOCUSMAP_OK);
-  CHECK(g_map.trust_count == 1 && g_map.count == 1);
+  CHECK(g_map.trust_count == 1);
   CHECK(ft_find_focusmap_trust(&g_map, "1", 1750)->offset == -620);
   CHECK(ft_record_focusmap_peak(&g_map, "1", 1750, &p, &t) == FT_FOCUSMAP_BAD);
   CHECK(ft_record_focusmap_edges(&g_map, "1", 1750, &e, &t) == FT_FOCUSMAP_BAD);
@@ -270,41 +269,47 @@ static void test_unknown_holder(void) {
   CHECK(ft_find_focusmap_trust(&g_map, "1", 1750)->conf == 3);
 }
 
+/* rule (b): every focus measured at the bucket, all holders: each peak,
+ * an offset line without peaks as one; old cells never count */
 static void test_median(void) {
   int64_t median = 0;
-  CHECK(parse("# focusmap 1\na 4000 1 100 1 20261101\n"
-              "a 4000 2 300 1 20261101\nb 4000 7 500 1 20261101\n"
-              "b 4000 8 9000 0 20261101\nb 3000 1 -9000 1 20261101\n") ==
-        FT_FOCUSMAP_OK);
-  /* all holders and blocks at the bucket, suspect ones out */
+  CHECK(parse(HEADER "a 4000 peaks 100/20261101/2/0/0 300/20261102/2/0/0\n"
+                     "b 3000 peaks -9000/20261101/2/0/0\n"
+                     "b 4000 offset 500 4 20261101\n"
+                     "b 4000 7 9000 1 20261101\n") == FT_FOCUSMAP_OK);
+  /* a's two peaks (its offset is theirs: not counted again) and b's
+   * offset line */
   CHECK(ft_get_focusmap_median(&g_map, 4000, &median) == 3);
   CHECK(median == 300);
   CHECK(ft_needs_focus_calibration(&g_map, 4000, 299.0, &median));
   CHECK(!ft_needs_focus_calibration(&g_map, 4000, 300.0, &median));
   /* an even count: the mean of the middle two */
   uint32_t changed;
-  CHECK(merge("a 4000 3 1000 1 20261101\n", &changed) == FT_FOCUSMAP_OK);
+  CHECK(merge("c 4000 peaks 1000/20261101/2/0/0\n", &changed) ==
+        FT_FOCUSMAP_OK);
   CHECK(ft_get_focusmap_median(&g_map, 4000, &median) == 4 && median == 400);
-  /* fewer than 3 cells: no warning, however far */
+  /* fewer than 3: no warning, however far */
   CHECK(!ft_needs_focus_calibration(&g_map, 3000, 1.0, &median));
   CHECK(median == -9000);
+  /* nothing measured: 0, no warning */
+  CHECK(ft_get_focusmap_median(&g_map, 2000, &median) == 0);
+  CHECK(!ft_needs_focus_calibration(&g_map, 2000, 1.0, &median));
+  CHECK(median == 0);
   /* a negative median counts by its size */
-  CHECK(parse("# focusmap 1\na 2000 1 -500 1 20261101\n"
-              "a 2000 2 -600 1 20261101\na 2000 3 -700 1 20261101\n") ==
-        FT_FOCUSMAP_OK);
+  CHECK(parse(HEADER "a 2000 peaks -500/20261101/2/0/0 -600/20261101/2/0/0 "
+                     "-700/20261101/2/0/0\n") == FT_FOCUSMAP_OK);
   CHECK(ft_needs_focus_calibration(&g_map, 2000, 599.0, &median));
   CHECK(median == -600);
 }
 
 static void test_trust_format(void) {
-  /* holder + bucket lines first (offset, then edge), then the cells */
+  /* per holder + bucket: the peaks line, the offset line, the edge line */
   static const char TEXT[] = HEADER
     "24x217 4000 offset -350 3 20261116\n"
     "24x217 4000 edge 6 120 23000 1500000000\n"
-    "24x217-b 1750 edge 1 4 18500 0\n"
-    "24x217 6300 12 -350 3 20261114\n";
+    "24x217-b 1750 edge 1 4 18500 0\n";
   CHECK(parse(TEXT) == FT_FOCUSMAP_OK);
-  CHECK(g_map.count == 1 && g_map.trust_count == 2 && !g_map.is_migrated);
+  CHECK(g_map.trust_count == 2);
   const ft_focusmap_trust* t = ft_find_focusmap_trust(&g_map, "24x217", 4000);
   CHECK(t->has_offset && t->offset == -350 && t->conf == 3);
   CHECK(t->date == 20261116 && t->edges.strips == 6 && t->edges.count == 120);
@@ -375,42 +380,6 @@ static void test_trust_records(void) {
   CHECK(merge("i 50 offset 1 1 20261116\n", &changed) == FT_FOCUSMAP_FULL);
   CHECK(merge("24x217 50 offset 7 1 20261116\n", &changed) == FT_FOCUSMAP_OK);
   CHECK(ft_find_focusmap_trust(&g_map, "24x217", 50)->offset == 7);
-}
-
-static void test_migrate(void) {
-  /* version 1: each holder + bucket's measured cells -> their median,
-   * conf 1, the latest date; suspect cells out; the cells kept */
-  CHECK(parse("# focusmap 1\n"
-              "a 1750 1 -300 2 20261101\n"
-              "a 1750 8 -620 3 20261105\n"
-              "a 1750 15 1600 1 20261103\n"
-              "a 1750 20 9999 0 20261110\n"
-              "a 2100 19 450 1 20261102\n"
-              "a 2100 20 451 1 20261102\n"
-              "b 1750 3 -5 0 20261101\n") == FT_FOCUSMAP_OK);
-  CHECK(g_map.is_migrated && g_map.count == 7 && g_map.trust_count == 2);
-  const ft_focusmap_trust* t = ft_find_focusmap_trust(&g_map, "a", 1750);
-  CHECK(t->has_offset && t->offset == -300 && t->conf == 1);
-  CHECK(t->date == 20261105);
-  /* an even count: the middle two's mean toward zero */
-  t = ft_find_focusmap_trust(&g_map, "a", 2100);
-  CHECK(t->offset == 450 && t->date == 20261102);
-  /* suspect cells only: nothing to migrate */
-  CHECK(ft_find_focusmap_trust(&g_map, "b", 1750) == NULL);
-  /* written back as version 2 */
-  ft_format_focusmap(&g_map, g_text, sizeof g_text);
-  static const char START[] = HEADER
-    "a 1750 offset -300 1 20261105\n"
-    "a 2100 offset 450 1 20261102\n"
-    "a 1750 1 -300 2 20261101\n";
-  CHECK(strncmp(g_text, START, strlen(START)) == 0);
-  /* read again: version 2, nothing migrated, the same map */
-  char again[FT_FOCUSMAP_TEXT_MAX];
-  memcpy(again, g_text, strlen(g_text) + 1);
-  CHECK(parse(again) == FT_FOCUSMAP_OK && !g_map.is_migrated);
-  CHECK(g_map.trust_count == 2 && g_map.count == 7);
-  ft_format_focusmap(&g_map, g_text, sizeof g_text);
-  CHECK(strcmp(g_text, again) == 0);
 }
 
 /* the focus search's history (spec 2026-11-25 rule 6), rule 2's base,
@@ -533,13 +502,13 @@ int main(void) {
   test_peaks();
   test_keys();
   test_parse_format();
+  test_old_cells();
   test_corrupt();
   test_merge();
   test_full();
   test_unknown_holder();
   test_trust_format();
   test_trust_records();
-  test_migrate();
   test_median();
   return TEST_DONE();
 }

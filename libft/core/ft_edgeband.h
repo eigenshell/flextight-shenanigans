@@ -20,7 +20,7 @@
 
 #include "ft.h"
 
-/* a block's length along the strip (a focus map cell's block) */
+/* a block's length along the strip (the edge check's unit) */
 #define FT_EDGE_BLOCK_MM 5.0
 /* the history judges once this many strips joined it */
 #define FT_EDGEBAND_STRIPS_MIN 5

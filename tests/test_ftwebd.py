@@ -1848,19 +1848,18 @@ def test_routes_under_concurrent_requests(ctl):
 MAP_HEAD = ("# focusmap 3\n"
             "# holder scale peaks offset/date/crops/miss/width/top ...\n"
             "# holder scale offset offset conf date\n"
-            "# holder scale edge strips blocks mean_nm m2_nm2\n"
-            "# holder scale block offset conf date [suspect]\n")
-MAP_ONE = MAP_HEAD + "24x217 4000 12 -350 3 20261114\n"
-CELL = "24x217 4000 12 -350 3 20261114\n"
+            "# holder scale edge strips blocks mean_nm m2_nm2\n")
+MAP_ONE = MAP_HEAD + "24x217 4000 offset -350 3 20261114\n"
+LINE = "24x217 4000 offset -350 3 20261114\n"
 
 
 def test_focusmap_starts_empty_and_merges(ctl):
     assert ctl.req("GET", "/api/focusmap/status") == (200, {
-        "state": "missing", "cells": 0, "dirty": False,
+        "state": "missing", "records": 0, "dirty": False,
         "store_failed": False})
     assert ctl.req("GET", "/api/focusmap", raw=True) == \
         (200, MAP_HEAD.encode())
-    assert ctl.req("PUT", "/api/focusmap", CELL) == \
+    assert ctl.req("PUT", "/api/focusmap", LINE) == \
         (200, {"ok": True, "changed": 1})
     assert ctl.req("GET", "/api/focusmap", raw=True) == (200, MAP_ONE.encode())
     # RAM only: nothing on disk until a save or a job's end
@@ -1871,15 +1870,20 @@ def test_focusmap_starts_empty_and_merges(ctl):
 
 
 def test_focusmap_bad_line_merges_nothing(ctl):
-    ctl.req("PUT", "/api/focusmap", CELL)
+    ctl.req("PUT", "/api/focusmap", LINE)
     code, e = ctl.req("PUT", "/api/focusmap",
-                      "24x217 4000 13 -300 1 20261114\n"
+                      "24x217 3000 offset -300 1 20261114\n"
                       "24x217 4000 x -1 1 20261114\n")
     assert code == 400
-    assert e == {"error": "focusmap line 2: block: a whole number 0..999"}
+    assert e == {"error":
+                 "focusmap line 2: the third word is peaks, offset or edge"}
     assert ctl.req("GET", "/api/focusmap", raw=True)[1] == MAP_ONE.encode()
+    # a cell (spec 2026-11-24: the map keeps none)
+    code, e = ctl.req("PUT", "/api/focusmap", "24x217 4000 12 -350 3 20261114\n")
+    assert (code, e) == (400, {"error":
+                               "focusmap line 1: the map keeps no cells"})
     # a delete line
-    assert ctl.req("PUT", "/api/focusmap", "24x217 4000 12 -\n") == \
+    assert ctl.req("PUT", "/api/focusmap", "24x217 4000 offset -\n") == \
         (200, {"ok": True, "changed": 1})
     assert ctl.req("GET", "/api/focusmap", raw=True)[1] == MAP_HEAD.encode()
 
@@ -1888,7 +1892,7 @@ def test_focusmap_store_failure_is_visible(ctl):
     """focusmap.txt cannot be written at a job's end (a folder in its
     way): the map stays dirty and says so; the next job's end stores
     it"""
-    ctl.req("PUT", "/api/focusmap", CELL)
+    ctl.req("PUT", "/api/focusmap", LINE)
     (ctl.cwd / "focusmap.txt.tmp").mkdir()
     ctl.wait(ctl.add(preview()))
     ctl.wait_for(lambda: ctl.req("GET", "/api/focusmap/status")[1]
@@ -1910,7 +1914,7 @@ def test_focusmap_loaded_at_start(binary, tmp_path):
         assert s.req("GET", "/api/focusmap", raw=True) == \
             (200, MAP_ONE.encode())
         assert s.req("GET", "/api/focusmap/status")[1] == {
-            "state": "loaded", "cells": 1, "dirty": False,
+            "state": "loaded", "records": 1, "dirty": False,
             "store_failed": False}
     finally:
         s.close()
@@ -1924,7 +1928,7 @@ def test_focusmap_corrupt_is_kept_aside(binary, tmp_path):
     try:
         s.claim()
         assert s.req("GET", "/api/focusmap/status")[1] == {
-            "state": "corrupt", "cells": 0, "dirty": False,
+            "state": "corrupt", "records": 0, "dirty": False,
             "store_failed": False}
         assert (tmp_path / "focusmap.txt.bad").read_text() == "garbage\n"
         assert not (tmp_path / "focusmap.txt").exists()
@@ -1947,7 +1951,7 @@ def test_focusmap_corrupt_unmoved_is_never_overwritten(binary, tmp_path):
                 "the corrupt map stays, never written over: move it away "
                 "and restart") in s.output()
         assert "kept as focusmap.txt.bad" not in s.output()
-        s.req("PUT", "/api/focusmap", CELL)
+        s.req("PUT", "/api/focusmap", LINE)
         s.wait(s.add(preview()))
         s.wait_for(lambda: s.req("GET", "/api/focusmap/status")[1]
                    ["store_failed"])
@@ -1960,7 +1964,7 @@ def test_focusmap_flushed_at_job_end(ctl):
     """spec 8: PUTs merge in RAM; one store when the job ends (the queue
     empty again), never per PUT; a job that changed nothing stores
     nothing"""
-    ctl.req("PUT", "/api/focusmap", CELL)
+    ctl.req("PUT", "/api/focusmap", LINE)
     assert not (ctl.cwd / "focusmap.txt").exists()
     ctl.wait(ctl.add(preview()))
     ctl.wait_for(lambda: (ctl.cwd / "focusmap.txt").exists())
@@ -1975,7 +1979,7 @@ def test_focusmap_flushed_at_job_end(ctl):
 
 def test_focusmap_flushed_on_stop(ctl):
     """a clean stop stores a dirty map"""
-    ctl.req("PUT", "/api/focusmap", CELL)
+    ctl.req("PUT", "/api/focusmap", LINE)
     ctl.p.send_signal(signal.SIGTERM)
     assert ctl.p.wait(timeout=20) == 0
     assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
