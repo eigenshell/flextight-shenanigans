@@ -39,11 +39,12 @@ static uint32_t g_stores;
 static bool g_is_store_failing;
 static char g_big[FT_FOCUSMAP_TEXT_MAX + 2];
 
-static int32_t keep_store(void* context, const char* text, size_t length) {
+/* the store: the map's text, as a store formats it */
+static int32_t keep_store(void* context, const ft_focusmap* map) {
   (void)context;
   if(g_is_store_failing) return -1;
-  CHECK(length < sizeof g_stored && strlen(text) == length);
-  memcpy(g_stored, text, length + 1);
+  size_t length = ft_format_focusmap(map, g_stored, sizeof g_stored);
+  CHECK(length < sizeof g_stored && strlen(g_stored) == length);
   g_stores++;
   return 0;
 }
@@ -135,6 +136,16 @@ int main(void) {
   CHECK(!sc_focusmap_get_status(&g_focusmap).is_dirty);
   sc_focusmap_text(&g_focusmap, text, sizeof text);
   CHECK(strcmp(text, TRUST) == 0);
+  /* a piece at a time: the same text, then nothing */
+  char piece[SC_FOCUSMAP_PIECE_MAX];
+  uint32_t next = 0;
+  size_t joined = 0, n;
+  while((n = sc_focusmap_text_piece(&g_focusmap, &next, piece)) > 0) {
+    CHECK(memcmp(text + joined, piece, n) == 0);
+    joined += n;
+  }
+  CHECK(joined == strlen(TRUST));
+  CHECK(sc_focusmap_text_piece(&g_focusmap, &next, piece) == 0);
   /* an edge line on its own changes the history, keeps the offset */
   const char* edge = "24x217 4000 edge 7 130 23100 1600000000\n";
   CHECK(sc_focusmap_merge(&g_focusmap, edge, strlen(edge), &changed, reason) ==

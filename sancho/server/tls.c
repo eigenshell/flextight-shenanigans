@@ -61,11 +61,6 @@ bool tls_san_covers(const char* const* san, size_t san_count,
 /* a certificate's names read back, at most, and their longest text */
 #define NAMES_MAX 40
 #define NAME_TEXT_MAX 256
-/* a new connection's first byte and its handshake: a peer silent this
- * long between two reads goes */
-#define HANDSHAKE_MS 10000
-/* close_notify on the way out: best effort, never a long wait */
-#define CLOSE_NOTIFY_MS 1000
 #define VALID_YEARS 10
 /* a TLS record's first byte: handshake (a ClientHello) */
 #define RECORD_HANDSHAKE 0x16
@@ -75,17 +70,14 @@ typedef struct {
   size_t count;
 } names;
 
-typedef struct {
+struct tls_session {
   mbedtls_ssl_context ssl;
   int fd;
-  /* the bio's receive does not wait: a look for the peer's close
-   * (tls_closed) or a read that must not wait (tls_receive_within) */
-  bool is_peek;
-} session;
+};
 
 /* mbedTLS one call at a time (the dev box's 4.x is built without
  * MBEDTLS_THREADING_C, and the config, key and PSA are shared); the bio
- * lets go while it waits on its socket, so a stalled peer holds no one */
+ * never waits on its socket, so a stalled peer holds no one */
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static mbedtls_ssl_config g_conf;
 static mbedtls_x509_crt g_cert;
@@ -354,182 +346,118 @@ int tls_init(const char* dir) {
   return 0;
 }
 
-/* a blocking receive on fd gives up after ms of silence (0: never) */
-static void receive_limit(int fd, unsigned ms) {
-  struct timeval tv;
-  tv.tv_sec = (time_t)(ms / 1000);
-  tv.tv_usec = (suseconds_t)(ms % 1000 * 1000);
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-}
-
-static void send_limit(int fd, unsigned ms) {
-  struct timeval tv;
-  tv.tv_sec = (time_t)(ms / 1000);
-  tv.tv_usec = (suseconds_t)(ms % 1000 * 1000);
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-}
-
-/* the bio, called with g_mu held: the socket under the records, with
- * the socket's own limits (http_sse_limits, receive_limit) */
+/* The bio: the socket under the records, never waiting (the loop polls
+ * it): no room or no bytes yet is mbedTLS's WANT_WRITE or WANT_READ.
+ * Called with g_mu held. */
 static int bio_send(void* context, const unsigned char* b, size_t n) {
-  session* t = context;
+  tls_session* t = context;
   ssize_t sent;
-  pthread_mutex_unlock(&g_mu);
   do {
-    sent = send(t->fd, b, n, SEND_FLAGS);
+    sent = send(t->fd, b, n, SEND_FLAGS | MSG_DONTWAIT);
   } while(sent < 0 && errno == EINTR);
-  pthread_mutex_lock(&g_mu);
-  return sent < 0 ? MBEDTLS_ERR_NET_SEND_FAILED : (int)sent;
+  if(sent >= 0) return (int)sent;
+  if(errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_WRITE;
+  return MBEDTLS_ERR_NET_SEND_FAILED;
 }
 
 static int bio_receive(void* context, unsigned char* b, size_t n) {
-  session* t = context;
+  tls_session* t = context;
   ssize_t got;
-  int flags = t->is_peek ? MSG_DONTWAIT : 0;
-  pthread_mutex_unlock(&g_mu);
   do {
-    got = recv(t->fd, b, n, flags);
+    got = recv(t->fd, b, n, MSG_DONTWAIT);
   } while(got < 0 && errno == EINTR);
-  int error = errno;
-  pthread_mutex_lock(&g_mu);
   if(got >= 0) return (int)got;
-  if(t->is_peek && (error == EAGAIN || error == EWOULDBLOCK)) {
-    return MBEDTLS_ERR_SSL_WANT_READ;
-  }
+  if(errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_READ;
   return MBEDTLS_ERR_NET_RECV_FAILED;
 }
 
-static bool is_again(int code) {
-  return code == MBEDTLS_ERR_SSL_WANT_READ ||
-         code == MBEDTLS_ERR_SSL_WANT_WRITE;
-}
-
-static int tls_send(http_conn* c, const char* b, size_t n) {
-  session* t = c->tls;
-  int sent;
-  pthread_mutex_lock(&g_mu);
-  do {
-    sent = mbedtls_ssl_write(&t->ssl, (const unsigned char*)b, n);
-  } while(is_again(sent));
-  pthread_mutex_unlock(&g_mu);
-  return sent > 0 ? sent : -1;
-}
-
-static int tls_receive(http_conn* c, char* b, size_t n) {
-  session* t = c->tls;
-  int got;
-  pthread_mutex_lock(&g_mu);
-  do {
-    got = mbedtls_ssl_read(&t->ssl, (unsigned char*)b, n);
-  } while(is_again(got));
-  pthread_mutex_unlock(&g_mu);
-  if(got > 0) return got;
+/* an mbedTLS answer as the loop's: TLS_AGAIN (*wants_write: for the
+ * socket's room, else for its bytes), 0 the peer's close, or -1 */
+static int again_or_end(int code, bool* wants_write) {
+  *wants_write = code == MBEDTLS_ERR_SSL_WANT_WRITE;
+  if(code == MBEDTLS_ERR_SSL_WANT_READ || code == MBEDTLS_ERR_SSL_WANT_WRITE) {
+    return TLS_AGAIN;
+  }
   /* the peer's close, with or without close_notify */
-  if(got == 0 ||
-     got == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
-     got == MBEDTLS_ERR_SSL_CONN_EOF) {
+  if(code == 0 ||
+     code == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
+     code == MBEDTLS_ERR_SSL_CONN_EOF) {
     return 0;
   }
   return -1;
 }
 
-/* Only decrypted bytes count as ready: mbedTLS reads a record's exact
- * length from the socket, so a whole record never waits unseen in its
- * buffer, and poll on the socket is the truth otherwise. The read
- * itself does not wait (is_peek: the bio's MSG_DONTWAIT): a record not
- * whole yet is WANT_READ, its part kept by mbedTLS for the next call. */
-static int tls_receive_within(http_conn* c, char* b, size_t n,
-                              uint32_t wait_ms) {
-  session* t = c->tls;
-  pthread_mutex_lock(&g_mu);
-  bool is_ready = mbedtls_ssl_get_bytes_avail(&t->ssl) > 0;
-  pthread_mutex_unlock(&g_mu);
-  if(is_ready == false) {
-    struct pollfd p = {t->fd, POLLIN, 0};
-    /* safe: wait_ms is a short wait (the data socket's 10 ms) */
-    int ready = poll(&p, 1, (int)wait_ms);
-    if(ready == 0) return HTTP_NOTHING_YET;
-    if(ready < 0) return errno == EINTR ? HTTP_NOTHING_YET : -1;
-  }
-  pthread_mutex_lock(&g_mu);
-  t->is_peek = true;
-  int got = mbedtls_ssl_read(&t->ssl, (unsigned char*)b, n);
-  t->is_peek = false;
-  pthread_mutex_unlock(&g_mu);
-  if(got > 0) return got;
-  if(is_again(got)) return HTTP_NOTHING_YET;
-  /* the peer's close, with or without close_notify */
-  if(got == 0 ||
-     got == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
-     got == MBEDTLS_ERR_SSL_CONN_EOF) {
-    return 0;
-  }
-  return -1;
-}
-
-/* readable: a record (its close_notify, a stray byte is dropped) or
- * the socket's end */
-static bool tls_closed(http_conn* c) {
-  session* t = c->tls;
-  struct pollfd p = {t->fd, POLLIN, 0};
-  unsigned char b[256];
-  if(poll(&p, 1, 0) <= 0) return false;
-  pthread_mutex_lock(&g_mu);
-  t->is_peek = true;
-  int got = mbedtls_ssl_read(&t->ssl, b, sizeof b);
-  t->is_peek = false;
-  pthread_mutex_unlock(&g_mu);
-  return got <= 0 && is_again(got) == false;
-}
-
-static const http_io tls_io = {tls_send, tls_receive, tls_receive_within,
-                               tls_closed};
-
-tls_open_result tls_open(http_conn* c) {
+tls_first tls_peek_first(int fd) {
   unsigned char first;
   ssize_t got;
-  receive_limit(c->s, HANDSHAKE_MS);
   do {
-    got = recv(c->s, &first, 1, MSG_PEEK);
+    got = recv(fd, &first, 1, MSG_PEEK | MSG_DONTWAIT);
   } while(got < 0 && errno == EINTR);
-  if(got != 1) return TLS_FAILED;
-  /* plain http keeps the limit: it is only answered with a redirect */
-  if(first != RECORD_HANDSHAKE) return TLS_PLAIN;
-  session* t = malloc(sizeof *t);
-  if(t == NULL) return TLS_FAILED;
-  t->fd = c->s;
-  t->is_peek = false;
+  if(got == 1)
+    return first == RECORD_HANDSHAKE ? TLS_FIRST_TLS : TLS_FIRST_PLAIN;
+  if(got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+    return TLS_FIRST_WAIT;
+  return TLS_FIRST_GONE;
+}
+
+tls_session* tls_start(int fd) {
+  tls_session* t = malloc(sizeof *t);
+  if(t == NULL) return NULL;
+  t->fd = fd;
   pthread_mutex_lock(&g_mu);
   mbedtls_ssl_init(&t->ssl);
   int code = mbedtls_ssl_setup(&t->ssl, &g_conf);
-  if(code == 0) {
-    mbedtls_ssl_set_bio(&t->ssl, t, bio_send, bio_receive, NULL);
-    do {
-      code = mbedtls_ssl_handshake(&t->ssl);
-    } while(is_again(code));
-  }
+  if(code == 0) mbedtls_ssl_set_bio(&t->ssl, t, bio_send, bio_receive, NULL);
   if(code != 0) mbedtls_ssl_free(&t->ssl);
   pthread_mutex_unlock(&g_mu);
   if(code != 0) {
     free(t);
-    return TLS_FAILED;
+    return NULL;
   }
-  /* past the handshake a request waits as long as a plain one */
-  receive_limit(c->s, 0);
-  c->io = &tls_io;
-  c->tls = t;
-  return TLS_OPENED;
+  return t;
 }
 
-void tls_close(http_conn* c) {
-  session* t = c->tls;
-  if(t == NULL) return;
-  send_limit(t->fd, CLOSE_NOTIFY_MS);
+int tls_handshake(tls_session* t, bool* wants_write) {
   pthread_mutex_lock(&g_mu);
+  int code = mbedtls_ssl_handshake(&t->ssl);
+  pthread_mutex_unlock(&g_mu);
+  if(code == 0) return 0;
+  int answer = again_or_end(code, wants_write);
+  return answer == TLS_AGAIN ? TLS_AGAIN : -1;
+}
+
+int tls_read(tls_session* t, char* b, size_t n, bool* wants_write) {
+  pthread_mutex_lock(&g_mu);
+  int got = mbedtls_ssl_read(&t->ssl, (unsigned char*)b, n);
+  pthread_mutex_unlock(&g_mu);
+  *wants_write = false;
+  if(got > 0) return got;
+  return again_or_end(got, wants_write);
+}
+
+int tls_write(tls_session* t, const char* b, size_t n, bool* wants_write) {
+  pthread_mutex_lock(&g_mu);
+  int sent = mbedtls_ssl_write(&t->ssl, (const unsigned char*)b, n);
+  pthread_mutex_unlock(&g_mu);
+  *wants_write = false;
+  if(sent > 0) return sent;
+  int answer = again_or_end(sent, wants_write);
+  return answer == TLS_AGAIN ? TLS_AGAIN : -1;
+}
+
+bool tls_has_pending(tls_session* t) {
+  pthread_mutex_lock(&g_mu);
+  bool is_pending = mbedtls_ssl_get_bytes_avail(&t->ssl) > 0;
+  pthread_mutex_unlock(&g_mu);
+  return is_pending;
+}
+
+void tls_end(tls_session* t) {
+  if(t == NULL) return;
+  pthread_mutex_lock(&g_mu);
+  /* best effort: a full socket drops it, nothing waits */
   (void)mbedtls_ssl_close_notify(&t->ssl);
   mbedtls_ssl_free(&t->ssl);
   pthread_mutex_unlock(&g_mu);
   free(t);
-  c->tls = NULL;
-  c->io = &http_plain_io;
 }

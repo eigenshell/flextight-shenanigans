@@ -1056,11 +1056,18 @@ def test_boot_id_across_a_restart(binary, tmp_path):
         s.close()
 
 def test_body_unit():
-    """the JSON reader and writer's own tests (sancho/server/test)"""
+    """the JSON reader and writer's own tests (libsancho's sc_body:
+    sancho/test/test_body.c), and the server's (sancho/server/test)"""
     r = subprocess.run(["make", "-C", str(SRC), "test"], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "test/test_body.c: " in r.stdout
+    r = subprocess.run(["make", "-C", str(SRC.parent), "test/test_body"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run([str(SRC.parent / "test" / "test_body")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "test/test_body.c: " in r.stdout, \
+        r.stdout + r.stderr
 
 
 # --- the session lock (spec section 6) ---
@@ -1477,15 +1484,25 @@ def test_events(ctl):
     assert not any(l.startswith("progress file ") for l in lines)
     assert any(l.startswith("reading 4795 lines of ") for l in lines)
     st.close()
-    # resume after an id: exactly what came after it (lines and the
-    # latest queue event)
-    k = seen[5][0]
+    # resume after an id within the ring: exactly what came after it
+    # (lines and the latest queue event)
+    k = seen[-30][0]
     again = Stream(ctl, "?since=%d" % k)
     rest = again.until(lambda e: e[0] == seen[-1][0])
     want = [e for e in seen if e[0] > k and
             (e[1] == "line" or e[0] == seen[-1][0])]
     assert [e[:2] for e in rest] == [e[:2] for e in want]
     again.close()
+    # from before the ring: the newest lines it keeps (64, TASK_RING; a
+    # line after the last snapshot takes a place too), then the latest
+    # queue event; the oldest are gone
+    line_ids = [e[0] for e in seen if e[1] == "line"]
+    assert len(line_ids) > 64
+    old = Stream(ctl, "?since=%d" % seen[0][0])
+    rest = old.until(lambda e: e[0] == seen[-1][0])
+    got = [e[0] for e in rest if e[1] == "line"]
+    assert 0 < len(got) <= 64 and got == line_ids[-len(got):], got
+    old.close()
     # Last-Event-ID does the same
     c = socket.create_connection(("127.0.0.1", ctl.port), 5)
     c.sendall(b"GET /api/tasks/events HTTP/1.1\r\nLast-Event-ID: %d\r\n\r\n"
@@ -1752,14 +1769,29 @@ def test_page_fits_the_first_packet(srv):
 
 
 def test_small_reply_in_one_recv(srv):
-    """A5: a small JSON reply's header and body go out in one write: the
-    first recv holds all of it"""
+    """A5: a small reply's head and body go out in one write: the first
+    recv holds all of it (a fixed one by its length; the snapshot,
+    rendered live a task a piece, chunked to its last chunk)"""
     with socket.create_connection(("127.0.0.1", srv.port), 5) as s:
+        s.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n")
+        first = s.recv(65536)
+        head, _, body = first.partition(b"\r\n\r\n")
+        n = int(re.search(rb"Content-Length: (\d+)", head).group(1))
+        assert n > 0 and len(body) == n, first
+        # the same connection, kept: the snapshot
         s.sendall(b"GET /api/tasks HTTP/1.1\r\nHost: x\r\n\r\n")
         first = s.recv(65536)
     head, _, body = first.partition(b"\r\n\r\n")
-    n = int(re.search(rb"Content-Length: (\d+)", head).group(1))
-    assert n > 0 and len(body) == n, first
+    assert b"Transfer-Encoding: chunked\r\n" in head, first
+    assert body.endswith(b"\r\n0\r\n\r\n"), first
+    joined = b""
+    while True:
+        size, _, body = body.partition(b"\r\n")
+        size = int(size, 16)
+        if size == 0:
+            break
+        joined, body = joined + body[:size], body[size + 2:]
+    assert json.loads(joined)["tasks"] == []
 
 
 def test_sequential_gets_do_not_stall(srv):

@@ -159,13 +159,14 @@ record's task excepted). The controller gone (no page for 30 s, the
 watchdog's bound) lets the ring go; a page back within it resumes.
 
 The data socket, `GET /api/data` upgraded to a WebSocket
-(`sancho/server/data_socket.h`), carries the records: one binary
+(`sancho/sc_api.h`, the data socket: libsancho's, the Pico's too),
+carries the records: one binary
 message per record, as below. The page says `hello <token>` first (no
 token 4401, another's 4403), then `open <task> <from>` (the records
 from index `from` on; those below are freed: the page has them) and
 `ack <task> <n>` once the records below `n` are written (`4294967295`:
 all). One data socket at a time: a newer one's hello takes over (4000
-to the older). 4404 no such task, 4410 the task
+to the older, at once). 4404 no such task, 4410 the task
 ended and the ring holds none of its records from `from` on. After the
 task's last record the socket stays open; the page closes it. Sancho
 pings every 15 s; nothing heard for 30 s, the socket ends. Received
@@ -252,13 +253,23 @@ carries the controller's token as the header `X-Sancho-Token` or the
 query's `token=` (an EventSource cannot send headers); routes marked
 *viewer* answer without one, the rest say 401 (no token) or 403 (another
 token). Bodies are JSON or text, at most 16 KiB (413), the microcode's
-64 KiB.
+64 KiB. HTTP/1.1 connections are kept (one TLS handshake for many
+requests) until the peer closes, sends `Connection: close`, or idles 30
+s; the event stream and the data socket keep theirs to themselves. `GET
+/api/tasks` and `GET /api/focusmap` come chunked (rendered a task or a
+record at a time, never copied whole); the rest carry a
+`Content-Length`. The routes are libsancho's (`sancho/sc_api.c`, the
+Pico's too); ftwebd adds the microcode's and, in ftwebd_fake, the
+portal's and the update's. ftwebd serves every connection from one poll
+loop (`loop.c`: nothing waits on one page; TLS stepped without waiting);
+its other threads are the executor's (which also runs the microcode's
+upload after a POST) and the fake's update download.
 
 | | |
 |---|---|
 | `GET /`, `/index.html`, `/<file>` | *viewer*; the page's files (from `--www`; ETag, 304 while unchanged) |
 | `GET /setup/microcode` | *viewer*; `{"scanner":"loader\|microcode\|none","stored":null\|{"sha256","version","models"},"state":"idle\|uploading\|failed","error":null\|".."}` (scanner: what answered at the last open; state: the last upload of an image) |
-| `POST /setup/microcode` | the MICROCOD.3XX's bytes (`application/octet-stream`): 400 `{"error":"size","size":N}` unless 65536 bytes; 422 `{"error":"unknown","sha256":".."}` unless on libft's known list (`libft/core/ft_microcode.c`); 409 during a job or an upload; else stored in `--state-dir` (tmp, fsync, rename) and 202 `{"stored":{..},"uploading":bool}`: a scanner not running its microcode gets it on a thread of its own (poll `GET` until `scanner` is `microcode`); a running one is sent nothing |
+| `POST /setup/microcode` | the MICROCOD.3XX's bytes (`application/octet-stream`): 400 `{"error":"size","size":N}` unless 65536 bytes; 422 `{"error":"unknown","sha256":".."}` unless on libft's known list (`libft/core/ft_microcode.c`); 409 during a job or an upload; else stored in `--state-dir` (tmp, fsync, rename) and 202 `{"stored":{..},"uploading":bool}`: a scanner not running its microcode gets it as the executor's next job (all SCSI is the executor's; poll `GET` until `scanner` is `microcode`); a running one is sent nothing |
 | `GET /api/status` | *viewer*; `{"version"}` |
 | `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
 | `DELETE /api/session` | release; 409 `busy` during a job |
@@ -272,7 +283,7 @@ token). Bodies are JSON or text, at most 16 KiB (413), the microcode's
 | `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next start; GET 404: none (the built-in curve) |
 | `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
 | `GET /api/ledger` | *viewer*; the last 4 tasks that ended (and ran), oldest first: `[{"boot":B,"id":7,"scan":H,"kind":"share","frame":3,"result":"done","reason":"","whole":true}]` (scan: the task's strip label's FNV-1a 32-bit hash; frame: its first frame, 0 for a preview; id: its low 16 bits; whole: its window was scanned to its end). RAM only: empty after a restart |
-| `GET\|PUT /api/focusmap` | the focus map, text (`focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop |
+| `GET\|PUT /api/focusmap` | the focus map, text (chunked: a record a piece; `focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop |
 | `GET /api/focusmap/status` | `{"state":"missing\|loaded\|corrupt","records","dirty","store_failed"}` (state: how the map started) |
 
 ### Sancho's own update (`ftwebd_fake --update-dir` only)

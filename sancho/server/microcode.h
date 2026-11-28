@@ -21,9 +21,10 @@
  *
  * scanner: what answered at the last open (scanner.c's reopen); state:
  * the last upload of an image (any: a POST's, at start, at a reopen).
- * The upload is never the HTTP thread's: a POST hands it to a thread of
- * its own (bring_up, under the scanner's lock) and answers at once; the
- * page polls GET until scanner is "microcode". When the scanner already
+ * The upload is never the loop's: a POST hands it to the executor as its
+ * job (sc_queue_post_job: all SCSI is the executor's; bring_up, under
+ * the scanner's lock) and answers at once; the page polls GET until
+ * scanner is "microcode". When the scanner already
  * runs its microcode a POST only stores the file (uploading false): the
  * loader is never sent anything then.
  *
@@ -37,6 +38,7 @@
 
 #include "ft_microcode.h"
 #include "http.h"
+#include "sc_queue.h"
 
 /* a failed upload's reason at its longest, NUL included */
 #define MICROCODE_ERROR_MAX 200
@@ -68,10 +70,11 @@ typedef int32_t microcode_bring_up_function(char reason[MICROCODE_ERROR_MAX]);
 
 /* Loads <state_dir>/MICROCOD.3XX when it is there (the folder must
  * exist): kept when ft_check_microcode passes, else said on stderr and
- * not used (a POST replaces it). bring_up: what a POST's thread calls.
- * 0, or -1 when the file is there but cannot be read (said). */
+ * not used (a POST replaces it). bring_up: what a POST's job calls on
+ * queue's executor. 0, or -1 when the file is there but cannot be read
+ * (said). */
 int32_t microcode_init(const char* state_dir,
-                       microcode_bring_up_function* bring_up);
+                       microcode_bring_up_function* bring_up, sc_queue* queue);
 
 /* The stored image into image: true, or false when none is stored. */
 bool microcode_copy_stored(uint8_t image[FT_MICROCODE_BYTES]);
@@ -85,11 +88,11 @@ void microcode_note_scanner(microcode_scanner seen);
 void microcode_note_upload(microcode_upload state, const char* error);
 
 /* GET /setup/microcode. */
-void microcode_get(http_conn* s);
+void microcode_get(sc_api_reply* reply);
 
 /* POST /setup/microcode: body (length bytes) is the file; has_job:
  * sc_queue_has_job, read by the caller before the call. */
-void microcode_post(http_conn* s, const char* body, size_t length,
+void microcode_post(sc_api_reply* reply, const char* body, size_t length,
                     bool has_job);
 
 #endif

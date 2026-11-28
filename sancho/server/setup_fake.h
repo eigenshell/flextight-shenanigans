@@ -26,10 +26,10 @@
  * Returns 0, or -1 (the file cannot be opened). */
 int32_t setup_fake_init(const char* flash_path);
 
-/* Answers r when its path is one of the portal's (/setup, /setup/scan,
- * /setup/join, /setup/status, /setup/done). Returns true when it did,
- * false when r is someone else's (it sent nothing). Any thread may
- * call it. */
-bool setup_fake_route(http_req* r);
+/* Answers r into reply when its path is one of the portal's (/setup,
+ * /setup/scan, /setup/join, /setup/status, /setup/done). Returns true
+ * when it did, false when r is someone else's (reply untouched). Any
+ * thread may call it. */
+bool setup_fake_route(http_req* r, sc_api_reply* reply);
 
 #endif

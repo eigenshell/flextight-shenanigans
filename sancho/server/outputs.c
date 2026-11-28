@@ -25,7 +25,7 @@
 #define DESCRIPTOR_Y 18
 #define DESCRIPTOR_LAMP 76
 /* a message's line at its longest (longer: cut) */
-#define MESSAGE_LINE_MAX TASK_LINE_MAX
+#define MESSAGE_LINE_MAX SC_EVENTS_LINE_MAX
 /* a HEADER's or END's text at its longest, NUL included */
 #define RECORD_TEXT_MAX 512
 /* the records before a scan's first IMAGE: HEADER, FAUL, the CAL lines
@@ -369,10 +369,10 @@ static void discard_output(void* context, uint32_t id, const sc_task* task) {
 static void report_progress(void* context, uint32_t id,
                             const ft_progress* event) {
   (void)context;
-  char line[TASK_LINE_MAX];
+  char line[SC_EVENTS_LINE_MAX];
   if(ft_format_progress(event, line, sizeof line) >= sizeof line) return;
   line[strcspn(line, "\n")] = 0;
-  task_event_line(id, line);
+  sc_events_line(g_config.events, id, line);
 }
 
 sc_queue_outputs outputs_for_queue(void) {
@@ -396,7 +396,7 @@ void outputs_message(sc_message_stream stream, const char* text) {
     if(length > 0) {
       char line[MESSAGE_LINE_MAX];
       snprintf(line, sizeof line, "%.*s", (int)length, at);
-      task_event_line(g_current_id, line);
+      sc_events_line(g_config.events, g_current_id, line);
     }
     at += length;
     if(*at == '\n') at++;

@@ -194,6 +194,8 @@ typedef enum {
   SC_STEP_PARKED,
   /* ended the job (sc_queue_end_job): aborted, cleared, parked */
   SC_STEP_ENDED_JOB,
+  /* ran the job posted (sc_queue_post_job) */
+  SC_STEP_JOB,
   /* a park failed (sc_queue_status.is_park_failed), or failed again: no
    * task starts until a park succeeds; the next try comes
    * SC_QUEUE_PARK_RETRY_MS after the last one */
@@ -255,8 +257,16 @@ typedef struct sc_queue_outputs {
   sc_task_progress* progress;
 } sc_queue_outputs;
 
+/* A job for the executor (sc_queue_post_job). */
+typedef void sc_queue_job_function(void* context);
+
 /* What the queue is given once. */
 typedef struct sc_queue_config {
+  /* told of each change (the revision moved), with the queue's lock
+   * held: it may only signal (a byte down a pipe), never call back in;
+   * NULL: no one */
+  void (*changed)(void* context);
+  void* changed_context;
   /* the focus curve (focus.txt, read by the caller) */
   const ft_lens* lens;
   /* lamp level for every scan (ft's jobs: 255) */
@@ -377,6 +387,9 @@ typedef struct sc_queue {
   bool is_thread_running, is_stop_asked;
   /* the executor thread */
   sc_thread thread;
+  /* the job posted, not run yet (NULL: none) */
+  sc_queue_job_function* job;
+  void* job_context;
   /* guards everything above */
   sc_lock lock;
 } sc_queue;
@@ -434,11 +447,27 @@ uint32_t sc_queue_snapshot(sc_queue* queue,
                            sc_task_status tasks[SC_QUEUE_SLOTS],
                            sc_queue_status* status);
 
+/* The task with the smallest id after after_id into task (NULL: not
+ * wanted; false: there is none), and the queue's own state into status
+ * (NULL: not wanted) at the same moment: the queue read a task at a
+ * time, never copied whole (a snapshot rendered live: sc_api; a task by
+ * its id: after_id = id - 1, the id checked). */
+bool sc_queue_status_after(sc_queue* queue, uint32_t after_id,
+                           sc_task_status* task, sc_queue_status* status);
+
 /* Waits until the revision is past since, or timeout_ms (the queue's
  * clock) went by. Returns the revision then. With an injected clock that
  * does not move, pass 0. */
 uint64_t sc_queue_wait_for_change(sc_queue* queue, uint64_t since,
                                   uint32_t timeout_ms);
+
+/* Work for the executor that is no task's (the scanner's SCSI is all
+ * the executor's: on the Pico, core 1's): the microcode's upload after
+ * a POST. function(context) runs on the executor's thread at its next
+ * step with no task under way (before a queued task starts: a scan
+ * needs the scanner up). One at a time: false when one is pending. */
+bool sc_queue_post_job(sc_queue* queue, sc_queue_job_function* function,
+                       void* context);
 
 /* The executor's one step: ends the job when asked; else stops a task
  * whose delete was asked; else times out or waits on a waiting task;

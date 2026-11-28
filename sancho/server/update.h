@@ -52,7 +52,7 @@ bool update_is_on(void);
 void update_current_version(char* out, size_t capacity);
 
 /* The /api/update routes: n path segments in seg, seg[1] "update". */
-void update_route(http_conn* s, const http_req* r, int n, char** seg,
+void update_route(sc_api_reply* reply, const http_req* r, int n, char** seg,
                   bool is_get, bool is_post);
 
 #endif

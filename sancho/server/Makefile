@@ -10,8 +10,8 @@ LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c body.c outputs.c scanner.c control.c focusmap.c \
-	tls.c ws.c caps.c data_socket.c microcode.c
+SRC = ftwebd.c http.c task.c outputs.c scanner.c control.c focusmap.c platform.c loop.c \
+	tls.c microcode.c
 # TLS for ftwebd's own https (tls.c): mbedTLS 3.6 (Debian trixie, the
 # pico-sdk) or 4.x (tls.c guards the RNG). Another install:
 # PKG_CONFIG_PATH=/usr/lib/mbedtls3/pkgconfig make ...
@@ -64,44 +64,35 @@ $(PORTAL_PAGE): FORCE
 sc_version.h: FORCE
 	python3 ../../tools/release/release.py stamp $@
 
-# the JSON reader and writer (body.c) on their own
-test/test_body: test/test_body.c body.c body.h $(LIBSANCHO) $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_body.c body.c $(LIBS)
-
 # the SAN check (tls.c) on its own: a certificate remade when an
 # address is not in it
-test/test_tls: test/test_tls.c tls.c tls.h http.c http.h body.c $(LIBSANCHO)
+test/test_tls: test/test_tls.c tls.c tls.h http.c http.h $(LIBSANCHO)
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_tls.c \
-		tls.c http.c body.c $(LIBSANCHO) $(TLS_LIBS) -pthread
-
-# the WebSocket codec (ws.c) on its own: RFC 6455's vectors, refusals
-test/test_ws: test/test_ws.c ws.c ws.h
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_ws.c \
-		ws.c $(TLS_LIBS)
+		tls.c http.c $(LIBSANCHO) $(TLS_LIBS) -pthread
 
 # the whole-file writes (task.c) on their own
-test/test_task: test/test_task.c task.c task.h body.c $(LIBSANCHO) \
+test/test_task: test/test_task.c task.c task.h $(LIBSANCHO) \
 		$(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_task.c task.c \
-		body.c $(LIBS)
+		$(LIBS)
 
-# the pool of long-lived connections (caps.c) on its own
-test/test_caps: test/test_caps.c caps.c caps.h $(LIBSANCHO)
-	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_caps.c caps.c \
-		$(LIBSANCHO) -pthread
-
-# the request head and the plain receive that does not wait (http.c)
-test/test_http: test/test_http.c http.c http.h body.c $(LIBSANCHO)
+# a parsed head as ftwebd's request, the body's limits, the page's files
+# as replies (http.c)
+test/test_http: test/test_http.c http.c http.h $(LIBSANCHO)
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c \
-		body.c $(LIBSANCHO)
+		$(LIBSANCHO)
 
-test: test/test_body test/test_task test/test_tls test/test_ws test/test_caps \
-		test/test_http
-	./test/test_body
+# the static RAM (.bss + .data) of what the Pico will run, from this
+# host build (tools/ram_budget.py; the Pico port, Part A): each trim
+# lowers it, so a buffer that grows back fails the test
+RAM_BUDGET = 217756
+ram-budget: ftwebd
+	python3 ../../tools/ram_budget.py ftwebd --budget $(RAM_BUDGET)
+
+test: test/test_task test/test_tls \
+		test/test_http ram-budget
 	./test/test_task
 	./test/test_tls
-	./test/test_ws
-	./test/test_caps
 	./test/test_http
 
 $(LIBSANCHO): FORCE
@@ -111,8 +102,8 @@ $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
 
 clean:
-	rm -f ftwebd ftwebd_fake sc_version.h test/test_body test/test_task \
-		test/test_tls test/test_ws test/test_caps test/test_http
+	rm -f ftwebd ftwebd_fake sc_version.h test/test_task \
+		test/test_tls test/test_http
 
 FORCE:
-.PHONY: all test clean FORCE
+.PHONY: all test clean ram-budget FORCE

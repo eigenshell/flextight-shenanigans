@@ -20,7 +20,6 @@ void sc_focusmap_init(sc_focusmap* focusmap, sc_focusmap_store* store,
   focusmap->origin = SC_FOCUSMAP_MISSING;
   focusmap->is_dirty = false;
   focusmap->is_store_failed = false;
-  focusmap->text[0] = 0;
   focusmap->store = store;
   focusmap->store_context = store_context;
   sc_lock_init(&focusmap->lock);
@@ -78,9 +77,7 @@ int32_t sc_focusmap_flush(sc_focusmap* focusmap) {
   sc_lock_take(&focusmap->lock);
   if(focusmap->is_dirty && focusmap->store == NULL) focusmap->is_dirty = false;
   if(focusmap->is_dirty) {
-    size_t length =
-      ft_format_focusmap(&focusmap->map, focusmap->text, sizeof focusmap->text);
-    result = focusmap->store(focusmap->store_context, focusmap->text, length);
+    result = focusmap->store(focusmap->store_context, &focusmap->map);
     focusmap->is_store_failed = result != 0;
     focusmap->is_dirty = result != 0;
   }
@@ -91,6 +88,20 @@ int32_t sc_focusmap_flush(sc_focusmap* focusmap) {
 size_t sc_focusmap_text(sc_focusmap* focusmap, char* text, size_t capacity) {
   sc_lock_take(&focusmap->lock);
   size_t length = ft_format_focusmap(&focusmap->map, text, capacity);
+  sc_lock_give(&focusmap->lock);
+  return length;
+}
+
+size_t sc_focusmap_text_piece(sc_focusmap* focusmap, uint32_t* next,
+                              char out[SC_FOCUSMAP_PIECE_MAX]) {
+  size_t length = 0;
+  out[0] = 0;
+  sc_lock_take(&focusmap->lock);
+  /* a record with no line gives none: the next one */
+  while(length == 0 && *next <= focusmap->map.trust_count) {
+    length = ft_format_focusmap_piece(&focusmap->map, *next, out);
+    (*next)++;
+  }
   sc_lock_give(&focusmap->lock);
   return length;
 }

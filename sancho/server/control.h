@@ -2,21 +2,24 @@
 #ifndef FTWEBD_CONTROL_H
 #define FTWEBD_CONTROL_H
 
-/* Who controls the scanner (spec section 6): sc_session behind one lock,
- * the token checks every request goes through, the controller's event
- * streams, and the watchdog that ends the job (sc_queue_end_job) when a
- * controller has been gone alive_ms during one. Also ftwebd's clocks.
+/* Sancho's API (sc_api.h: the routes, the session lock of spec section
+ * 6) behind one lock (the loop calls in, and so does the fake's update
+ * download): every request routed, every
+ * token check, the controller's event streams, the data socket, and
+ * the watchdog's tick (a controller gone alive_ms during a job ends it).
+ * Also ftwebd's clocks.
  *
  * Locks, always taken in this order, never the other way: control's
  * (here) -> the queue's (sc_queue_has_job, sc_queue_end_job) -> the
- * ledger's -> the events' (task.h) -> the file lock (task_write_file).
- * Nothing that runs under the queue's lock calls in here. */
+ * ledger's -> the focus map's -> the events' (sc_events.h) -> the file
+ * lock (task_write_file). Nothing that runs under the queue's lock calls
+ * in here. */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
-#include "sc_queue.h"
-#include "sc_session.h"
+#include "sc_api.h"
 
 /* the watchdog looks at least this often (and 10 times per alive_ms) */
 #define CONTROL_WATCHDOG_MS 1000
@@ -31,60 +34,44 @@ typedef enum {
   CONTROL_WRONG_TOKEN
 } control_check;
 
-/* A claim's answer. */
-typedef struct control_grant {
-  /* sc_session_claim's row (END_JOB_THEN_GRANTED: the job was ended) */
-  sc_claim_result result;
-  /* granted: the token */
-  char token[SC_TOKEN_TEXT];
-  /* granted: counts the tokens handed out (a new token, a new epoch) */
-  uint32_t epoch;
-} control_grant;
-
 /* ms from a monotonic clock (wraps after 49 days; differences do not). */
 uint32_t control_now_ms(void);
 
 /* control_now_ms as sc_queue's clock (context unused). */
 uint32_t control_clock(void* context);
 
-/* Called by the watchdog at each look while no controller is alive (none,
- * or gone alive_ms), whatever the job: the page's unsaved data is let
- * go (outputs' ring). Runs with control's lock held: it may take only a
- * leaf lock. */
-typedef void control_gone_function(void);
+/* Serves api (sc_api_init'd; it must outlive control). */
+void control_init(sc_api* api);
 
-/* No controller; alive_ms: a controller with no stream and no request
- * this long is gone (SC_SESSION_ALIVE_MS; shorter in the tests); gone:
- * NULL for none. Also publishes the first session event. */
-void control_init(sc_queue* queue, uint32_t alive_ms,
-                  control_gone_function* gone);
-
-/* alive_ms as given. */
+/* the API's alive_ms */
 uint32_t control_alive_ms(void);
+
+/* The request's reply (sc_api_route), under the lock. */
+sc_api_route_result control_route(const sc_api_request* request,
+                                  sc_api_reply* reply);
+
+/* GET /api/tasks/events: sc_api_open_events under the lock. */
+bool control_open_events(const sc_api_request* request, uint32_t waited_ms,
+                         sc_api_reply* reply);
+
+/* A reply whose state is the API's (an event stream) pulled, or ended,
+ * under the lock. */
+int32_t control_pull(sc_api_reply* reply, char* out, size_t capacity);
+void control_end_reply(sc_api_reply* reply);
+
+/* The data socket's calls (sc_api_socket_*) under the lock. */
+sc_api_socket* control_socket_open(void);
+void control_socket_received(sc_api_socket* socket, const uint8_t* bytes,
+                             size_t n);
+int32_t control_socket_pull(sc_api_socket* socket, uint8_t* out,
+                            size_t capacity);
+void control_socket_end(sc_api_socket* socket);
 
 /* A request's token ("": none): CONTROL_OK keeps the controller alive. */
 control_check control_touch(const char* token);
 
-/* POST /api/session: presented ("": none) may be the controller's own,
- * granted again. Ends the job first when the claim says so (force). 0
- * with grant filled, or -1 when no random bytes could be had. */
-int32_t control_claim(const char* presented, bool force, control_grant* grant);
-
-/* DELETE /api/session (409 busy during a job). */
-sc_release_result control_release(const char* token);
-
-/* An event stream opened with token ("": none). true when it is the
- * controller's: it keeps the controller alive until
- * control_stream_closed (call it on every way out). */
-bool control_stream_opened(const char* token);
-
-/* That stream closed. */
-void control_stream_closed(const char* token);
-
-/* Starts the watchdog thread. 0, or -1. */
-int32_t control_start(void);
-
-/* Stops the watchdog thread and waits for it. */
-void control_stop(void);
+/* The watchdog's step, at every turn of the loop: the API's tick at
+ * most every CONTROL_WATCHDOG_MS (and 10 times per alive_ms). */
+void control_tick(void);
 
 #endif

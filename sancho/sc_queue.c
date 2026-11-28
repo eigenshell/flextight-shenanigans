@@ -167,6 +167,9 @@ static sc_queue_slot* find_free_slot(sc_queue* queue) {
 static void note_change(sc_queue* queue) {
   queue->revision++;
   sc_lock_wake(&queue->lock);
+  if(queue->config.changed != NULL) {
+    queue->config.changed(queue->config.changed_context);
+  }
 }
 
 static bool has_job_locked(const sc_queue* queue) {
@@ -461,6 +464,37 @@ bool sc_queue_has_job(sc_queue* queue) {
   return has_job;
 }
 
+/* the used slot with the smallest id after after_id, or NULL (the lock
+ * held) */
+static const sc_queue_slot* slot_after_locked(const sc_queue* queue,
+                                              uint32_t after_id) {
+  const sc_queue_slot* next = NULL;
+  for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
+    const sc_queue_slot* slot = &queue->slots[index];
+    if(slot->is_used == false || slot->id <= after_id) continue;
+    if(next == NULL || slot->id < next->id) next = slot;
+  }
+  return next;
+}
+
+static void copy_status(const sc_queue_slot* slot, sc_task_status* status) {
+  memset(status, 0, sizeof *status);
+  status->id = slot->id;
+  memcpy(status->strip, slot->task.strip, sizeof status->strip);
+  memcpy(status->name, slot->task.name, sizeof status->name);
+  memcpy(status->frames, slot->task.frames, sizeof status->frames);
+  status->kind = slot->task.kind;
+  status->state = slot->state;
+  snprintf(status->reason, sizeof status->reason, "%s",
+           sc_end_reason_word(slot->reason));
+  status->crops_done = slot->crops_done;
+}
+
+static void copy_queue_status(const sc_queue* queue, sc_queue_status* status) {
+  status->revision = queue->revision;
+  status->is_park_failed = queue->is_park_failed;
+}
+
 uint32_t sc_queue_snapshot(sc_queue* queue,
                            sc_task_status tasks[SC_QUEUE_SLOTS],
                            sc_queue_status* status) {
@@ -468,34 +502,25 @@ uint32_t sc_queue_snapshot(sc_queue* queue,
   uint32_t after_id = 0;
   sc_lock_take(&queue->lock);
   /* in id order: each round takes the smallest id after the last one */
-  for(;;) {
-    const sc_queue_slot* next = NULL;
-    for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
-      const sc_queue_slot* slot = &queue->slots[index];
-      if(slot->is_used == false || slot->id <= after_id) continue;
-      if(next == NULL || slot->id < next->id) next = slot;
-    }
-    if(next == NULL) break;
-    sc_task_status* status = &tasks[count];
-    memset(status, 0, sizeof *status);
-    status->id = next->id;
-    memcpy(status->strip, next->task.strip, sizeof status->strip);
-    memcpy(status->name, next->task.name, sizeof status->name);
-    memcpy(status->frames, next->task.frames, sizeof status->frames);
-    status->kind = next->task.kind;
-    status->state = next->state;
-    snprintf(status->reason, sizeof status->reason, "%s",
-             sc_end_reason_word(next->reason));
-    status->crops_done = next->crops_done;
+  const sc_queue_slot* next;
+  while((next = slot_after_locked(queue, after_id)) != NULL) {
+    copy_status(next, &tasks[count]);
     count++;
     after_id = next->id;
   }
-  if(status != NULL) {
-    status->revision = queue->revision;
-    status->is_park_failed = queue->is_park_failed;
-  }
+  if(status != NULL) copy_queue_status(queue, status);
   sc_lock_give(&queue->lock);
   return count;
+}
+
+bool sc_queue_status_after(sc_queue* queue, uint32_t after_id,
+                           sc_task_status* task, sc_queue_status* status) {
+  sc_lock_take(&queue->lock);
+  const sc_queue_slot* next = slot_after_locked(queue, after_id);
+  if(next != NULL && task != NULL) copy_status(next, task);
+  if(status != NULL) copy_queue_status(queue, status);
+  sc_lock_give(&queue->lock);
+  return next != NULL;
 }
 
 uint64_t sc_queue_wait_for_change(sc_queue* queue, uint64_t since,
@@ -782,11 +807,35 @@ static sc_step_result end_job(sc_queue* queue) {
   return SC_STEP_ENDED_JOB;
 }
 
+bool sc_queue_post_job(sc_queue* queue, sc_queue_job_function* function,
+                       void* context) {
+  sc_lock_take(&queue->lock);
+  bool is_free = queue->job == NULL;
+  if(is_free) {
+    queue->job = function;
+    queue->job_context = context;
+    sc_lock_wake(&queue->lock);
+  }
+  sc_lock_give(&queue->lock);
+  return is_free;
+}
+
 sc_step_result sc_queue_step(sc_queue* queue) {
   sc_lock_take(&queue->lock);
   if(queue->is_end_job_asked) return end_job(queue);
   sc_queue_slot* head = find_head(queue);
   if(head != NULL && head->is_delete_asked) return stop_task(queue, head);
+  /* the posted job first, unless a task is under way */
+  if(queue->job != NULL &&
+     queue->is_stop_asked == false &&
+     (head == NULL || head->state == SC_TASK_QUEUED)) {
+    sc_queue_job_function* job = queue->job;
+    void* context = queue->job_context;
+    queue->job = NULL;
+    sc_lock_give(&queue->lock);
+    job(context);
+    return SC_STEP_JOB;
+  }
   uint32_t now_ms = read_clock(queue);
   if(head != NULL && head->state == SC_TASK_WAITING) {
     if(now_ms - head->waiting_since_ms >= SC_FOCUS_ANSWER_MS) {

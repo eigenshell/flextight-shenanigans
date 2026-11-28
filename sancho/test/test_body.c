@@ -6,14 +6,14 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "body.h"
+#include "sc_body.h"
 #include "test/ftest.h"
 
-static char g_reason[BODY_REASON_MAX];
+static char g_reason[SC_BODY_REASON_MAX];
 
 /* text parsed as a task: 0, or -1 with g_reason */
 static int32_t parse(const char* text, sc_task* task) {
-  return body_parse_task(text, strlen(text), task, g_reason);
+  return sc_body_parse_task(text, strlen(text), task, g_reason);
 }
 
 /* text refused as a task, with exactly reason */
@@ -154,36 +154,36 @@ static void test_refusals(void) {
 
 static void test_focus(void) {
   sc_focus answer;
-  CHECK(body_parse_focus("{\"offset\":-620}", 15, &answer, g_reason) == 0);
+  CHECK(sc_body_parse_focus("{\"offset\":-620}", 15, &answer, g_reason) == 0);
   CHECK(answer.form == SC_FOCUS_OFFSET && answer.offset == -620);
   const char* sweep = " { \"sweep\" : [ -250 , 250 ] } ";
-  CHECK(body_parse_focus(sweep, strlen(sweep), &answer, g_reason) == 0);
+  CHECK(sc_body_parse_focus(sweep, strlen(sweep), &answer, g_reason) == 0);
   CHECK(answer.form == SC_FOCUS_SWEEP && answer.sweep_count == 2);
   CHECK(answer.sweep[0] == -250 && answer.sweep[1] == 250);
   const char* with_crop =
     "{\"sweep\":[1],\"crop\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1}}";
-  CHECK(body_parse_focus(with_crop, strlen(with_crop), &answer, g_reason) ==
+  CHECK(sc_body_parse_focus(with_crop, strlen(with_crop), &answer, g_reason) ==
         -1);
   CHECK(strcmp(g_reason, "focus: {\"offset\":N} or {\"sweep\":[..]}") == 0);
-  CHECK(body_parse_focus("{}", 2, &answer, g_reason) == -1);
+  CHECK(sc_body_parse_focus("{}", 2, &answer, g_reason) == -1);
 }
 
 /* POST /api/update/channel's body: the name only (update.c checks it
  * is one) */
 static void test_channel(void) {
-  char channel[BODY_CHANNEL_MAX];
+  char channel[SC_BODY_CHANNEL_MAX];
   const char* text = " { \"channel\" : \"main\" } ";
-  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == 0);
+  CHECK(sc_body_parse_channel(text, strlen(text), channel, g_reason) == 0);
   CHECK(strcmp(channel, "main") == 0);
-  CHECK(body_parse_channel("{}", 2, channel, g_reason) == -1);
+  CHECK(sc_body_parse_channel("{}", 2, channel, g_reason) == -1);
   CHECK(strcmp(g_reason, "needs channel") == 0);
   text = "{\"channel\":\"main\",\"x\":\"1\"}";
-  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == -1);
+  CHECK(sc_body_parse_channel(text, strlen(text), channel, g_reason) == -1);
   CHECK(strcmp(g_reason, "unknown key \"x\"") == 0);
   text = "{\"channel\":\"0123456789abcdef\"}";
-  CHECK(body_parse_channel(text, strlen(text), channel, g_reason) == -1);
+  CHECK(sc_body_parse_channel(text, strlen(text), channel, g_reason) == -1);
   CHECK(strcmp(g_reason, "channel: too long") == 0);
-  CHECK(body_parse_channel("{\"channel\":1}", 13, channel, g_reason) == -1);
+  CHECK(sc_body_parse_channel("{\"channel\":1}", 13, channel, g_reason) == -1);
 }
 
 static void test_writers(void) {
@@ -203,9 +203,23 @@ static void test_writers(void) {
   tasks[1].state = SC_TASK_FAILED;
   snprintf(tasks[1].reason, sizeof tasks[1].reason, "say \"why\"");
   sc_queue_status status = {41, true};
-  static char out[BODY_SNAPSHOT_MAX];
-  int32_t length =
-    body_write_snapshot(12, 99, tasks, 2, &status, out, sizeof out);
+  static char out[4096];
+  char piece[SC_BODY_SNAPSHOT_PIECE_MAX];
+  int32_t n;
+  size_t length = 0;
+  /* the head, each task, the tail: one text */
+  n = sc_body_write_snapshot_head(12, 99, status.is_park_failed, piece);
+  memcpy(out + length, piece, (size_t)n);
+  length += (size_t)n;
+  for(uint32_t index = 0; index < 2; index++) {
+    n = sc_body_write_snapshot_task(&tasks[index], index == 0, piece);
+    memcpy(out + length, piece, (size_t)n);
+    length += (size_t)n;
+  }
+  n = sc_body_write_snapshot_tail(piece);
+  memcpy(out + length, piece, (size_t)n);
+  length += (size_t)n;
+  out[length] = 0;
   const char* want =
     "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"tasks\":[{"
     "\"id\":7,\"strip\":\"webtest\",\"kind\":\"share\","
@@ -214,17 +228,14 @@ static void test_writers(void) {
     "\"name\":\"strip\",\"frames\":[],\"state\":\"failed\","
     "\"reason\":\"say \\\"why\\\"\",\"crops\":0}]}";
   CHECK(strcmp(out, want) == 0);
-  CHECK(length == (int32_t)strlen(want));
-  /* too small: -1, empty */
-  CHECK(body_write_snapshot(12, 99, tasks, 2, &status, out, 20) == -1);
-  CHECK(out[0] == 0);
-  CHECK(body_write_session(13, 99, true, 2, out, sizeof out) > 0);
+  CHECK(sc_body_write_snapshot_tail(piece) == 2 && strcmp(piece, "]}") == 0);
+  CHECK(sc_body_write_session(13, 99, true, 2, out, sizeof out) > 0);
   CHECK(strcmp(
           out,
           "{\"rev\":13,\"boot\":99,\"has_controller\":true,\"epoch\":2}") == 0);
-  CHECK(body_write_string("a\"b\\c\n", out, sizeof out) == 15);
+  CHECK(sc_body_write_string("a\"b\\c\n", out, sizeof out) == 15);
   CHECK(strcmp(out, "\"a\\\"b\\\\c\\u000a\"") == 0);
-  /* every slot at its longest fits BODY_SNAPSHOT_MAX */
+  /* every slot at its longest: each piece fits SC_BODY_SNAPSHOT_PIECE_MAX */
   static sc_task_status full[SC_QUEUE_SLOTS];
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
     full[index].id = UINT32_MAX;
@@ -234,12 +245,17 @@ static void test_writers(void) {
     memset(full[index].reason, '\n', SC_REASON_MAX - 1);
     full[index].crops_done = UINT32_MAX;
   }
-  CHECK(body_write_snapshot(UINT64_MAX, UINT32_MAX, full, SC_QUEUE_SLOTS,
-                            &status, out, sizeof out) > 0);
+  CHECK(sc_body_write_snapshot_head(UINT64_MAX, UINT32_MAX, true, piece) > 0);
+  uint32_t fitted = 0;
+  for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
+    n = sc_body_write_snapshot_task(&full[index], index == 0, piece);
+    fitted += n > 0 && (size_t)n < SC_BODY_SNAPSHOT_PIECE_MAX;
+  }
+  CHECK(fitted == SC_QUEUE_SLOTS);
 }
 
 /* the ledger: each record's numbers and words (the snapshot's), oldest
- * first (pinned); the longest record fits BODY_LEDGER_MAX */
+ * first (pinned); the longest record fits SC_BODY_LEDGER_MAX */
 static void test_ledger(void) {
   sc_ledger_record records[SC_LEDGER_TASKS];
   memset(records, 0, sizeof records);
@@ -258,10 +274,10 @@ static void test_ledger(void) {
   records[1].kind = SC_TASK_PREVIEW;
   records[1].result = SC_TASK_STOPPED;
   records[1].reason = SC_END_JOB_ENDED;
-  static char out[BODY_LEDGER_MAX];
-  CHECK(body_write_ledger(records, 0, out, sizeof out) == 2);
+  static char out[SC_BODY_LEDGER_MAX];
+  CHECK(sc_body_write_ledger(records, 0, out, sizeof out) == 2);
   CHECK(strcmp(out, "[]") == 0);
-  int32_t length = body_write_ledger(records, 2, out, sizeof out);
+  int32_t length = sc_body_write_ledger(records, 2, out, sizeof out);
   const char* want =
     "[{\"boot\":99,\"id\":7,\"scan\":3826002220,\"kind\":\"share\","
     "\"frame\":3,\"result\":\"done\",\"reason\":\"\",\"whole\":true},"
@@ -279,8 +295,8 @@ static void test_ledger(void) {
     records[index].reason = SC_END_QUEUE_STOPPED;
     records[index].flags = 0;
   }
-  CHECK(body_write_ledger(records, SC_LEDGER_TASKS, out, sizeof out) > 0);
-  CHECK(body_write_ledger(records, SC_LEDGER_TASKS, out, 20) == -1);
+  CHECK(sc_body_write_ledger(records, SC_LEDGER_TASKS, out, sizeof out) > 0);
+  CHECK(sc_body_write_ledger(records, SC_LEDGER_TASKS, out, 20) == -1);
 }
 
 int main(void) {

@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Sancho fits a Pico 2 W's RAM; its HTTP is portable
+
+- ftwebd's static RAM (.bss + .data) is 221 KB, from 2.2 MB: the event
+  ring holds 64 lines and streams its snapshot a task at a time, the
+  data ring is 128 KiB and sends records in 8 KiB parts, and no image
+  or text is kept whole (the focus map's file, the microcode).
+  `make -C sancho/server test` fails when it grows (`ram-budget`,
+  `tools/ram_budget.py`).
+- libsancho gains the server's portable parts: `sc_http` (a request's
+  head parsed as its bytes come, a reply's head), `sc_ws` (WebSocket
+  frames), `sc_body` (the JSON), `sc_api_reply` (a reply the transport
+  pulls a buffer at a time: fixed, in pieces, chunked, or a stream),
+  `sc_events` (the event stream's ring), `sc_caps` (the long-lived
+  connections' pool, never waiting) and `sc_api` (every route's handler,
+  the session lock and its watchdog, the event stream and the data
+  socket as state machines the transport feeds and pulls, over what a
+  platform gives it: `sc_platform.h`). The Pico's server will run the same code;
+  ftwebd's own routes are the microcode's and, in ftwebd_fake, the
+  portal's and the update's. Sancho's own log lines say `sancho:`.
+- ftwebd is one poll loop (`sancho/server/loop.c`, the Pico's model): no
+  thread per connection; TLS is stepped without waiting; the executor's
+  events and records, and the queue's changes, wake it through a pipe;
+  the watchdog and the event pump are steps of its tick. All SCSI is
+  the executor's: the microcode's upload after a POST is its next job
+  (`sc_queue_post_job`), no thread of its own.
+- The page, after its take-over: the tasks of the job it ended are not
+  pulled (a writer for one only failed when it stopped, and held up its
+  frames' new task).
+- A newer data socket's hello closes the older one (4000) at once; a
+  record goes out a part at a time straight from the ring (no 8 KiB
+  copy of it).
+- HTTP/1.1 keep-alive: a connection serves request after request (one
+  TLS handshake for many) until the peer closes it or it idles 30 s.
+  `GET /api/tasks` and `GET /api/focusmap` come chunked, read a task or a
+  record at a time; the rest keep their `Content-Length`.
+
 ### The library edits a frame, its dust before and after
 
 - Library: a frame's Edit (its raw there at its size, the strip's

@@ -27,30 +27,56 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "http.h"
-
 /* the server's key and certificate in dir, made or remade as above;
  * 0, or -1 with the reason on stderr */
 int tls_init(const char* dir);
 
-/* What the first bytes of a new connection were. */
-typedef enum {
-  TLS_OPENED, /* a handshake: c reads and writes TLS */
-  TLS_PLAIN,  /* plain http: c stays plain (answer with a redirect) */
-  TLS_FAILED  /* the peer went, stalled or failed the handshake */
-} tls_open_result;
+/* A connection's TLS, stepped by ftwebd's loop (loop.h): its socket is
+ * read and written without waiting, so each call does what it can and
+ * says TLS_AGAIN for the rest. */
+typedef struct tls_session tls_session;
 
-/* c's first byte (a ClientHello starts 0x16) decides; c->io and c->tls
- * set for TLS_OPENED */
-tls_open_result tls_open(http_conn* c);
-/* the TLS session's close_notify and its memory (plain: nothing); the
- * socket is the caller's */
-void tls_close(http_conn* c);
+/* a step's "not now": the socket's bytes (or, *wants_write, its room)
+ * first */
+#define TLS_AGAIN (-2)
+/* a new connection's first byte and its handshake take this long at
+ * most */
+#define TLS_HANDSHAKE_MS 10000
+
+/* What a new connection's first byte (peeked: a ClientHello starts
+ * 0x16) says. */
+typedef enum {
+  TLS_FIRST_WAIT,  /* none yet */
+  TLS_FIRST_TLS,   /* a handshake */
+  TLS_FIRST_PLAIN, /* plain http (answered with a redirect) */
+  TLS_FIRST_GONE   /* the peer went */
+} tls_first;
+tls_first tls_peek_first(int fd);
+
+/* A session on fd (after TLS_FIRST_TLS); NULL: no memory. */
+tls_session* tls_start(int fd);
+
+/* The handshake a step on: 0 done, TLS_AGAIN, or -1 (failed). */
+int tls_handshake(tls_session* t, bool* wants_write);
+
+/* Bytes read (> 0), 0 the peer's close (with or without close_notify),
+ * TLS_AGAIN (no whole record yet: mbedTLS keeps its part), or -1. */
+int tls_read(tls_session* t, char* b, size_t n, bool* wants_write);
+
+/* Bytes written (> 0, maybe fewer than n), TLS_AGAIN (asked again with
+ * the same bytes), or -1. */
+int tls_write(tls_session* t, const char* b, size_t n, bool* wants_write);
+
+/* Decrypted bytes held (poll on the socket does not see them). */
+bool tls_has_pending(tls_session* t);
+
+/* The session's close_notify (best effort: never waits) and its
+ * memory; the socket is the caller's. */
+void tls_end(tls_session* t);
 
 /* mbedTLS one call at a time (PSA is global; the dev box's 4.x has no
- * MBEDTLS_THREADING_C). Held around each mbedTLS call only: the bios
- * let go while they wait on their socket, so a slow page never holds
- * the others' connections. */
+ * MBEDTLS_THREADING_C). Held around each mbedTLS call only (the bios
+ * never wait). */
 void tls_lock(void);
 void tls_unlock(void);
 

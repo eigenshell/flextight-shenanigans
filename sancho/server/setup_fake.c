@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
 
@@ -180,83 +181,42 @@ static bool is_portal_path(const char* path) {
   return false;
 }
 
-static const char* get_reason_phrase(uint16_t status) {
-  switch(status) {
-    case 200:
-      return "OK";
-    case 202:
-      return "Accepted";
-    case 302:
-      return "Found";
-    case 400:
-      return "Bad Request";
-    case 404:
-      return "Not Found";
-    case 405:
-      return "Method Not Allowed";
-    case 409:
-      return "Conflict";
-    case 500:
-      return "Internal Server Error";
-    case 503:
-      return "Service Unavailable";
-    default:
-      return "Error";
+/* sc_setup's answer as the reply: its body (sc_setup's buffer, valid
+ * only until the next request) and Location copied to the heap, freed
+ * when sent; no-store, and the connection closes, as sc_setup asks */
+static void put_reply(const sc_setup_reply* answer, sc_api_reply* reply) {
+  size_t location_length =
+    answer->location != NULL ? strlen(answer->location) + 1 : 0;
+  char* bytes = malloc((size_t)answer->body_length + location_length + 1);
+  if(bytes == NULL) {
+    sc_api_reply_error(reply, 500, "out of memory");
+    reply->head.is_keep_alive = false;
+    return;
   }
+  memcpy(bytes, answer->body, answer->body_length);
+  char* location = bytes + answer->body_length;
+  if(answer->location != NULL)
+    memcpy(location, answer->location, location_length);
+  sc_api_reply_memory(reply, answer->status, answer->content_type, "no-store",
+                      bytes, answer->body_length, free);
+  reply->head.encoding = answer->content_encoding;
+  reply->head.location = answer->location != NULL ? location : NULL;
+  reply->head.is_keep_alive = false;
 }
 
-/* Adds a formatted line to head (capacity bytes) at *used. false when
- * it does not fit. */
-static bool append(char* head, size_t capacity, size_t* used,
-                   const char* format, const char* value) {
-  int length = snprintf(head + *used, capacity - *used, format, value);
-  if(length < 0 || (size_t)length >= capacity - *used) return false;
-  /* safe: length is positive and fits, checked above */
-  *used += (size_t)length;
-  return true;
-}
-
-/* reply on s, with the headers sc_setup asks for */
-static void send_reply(http_conn* s, const sc_setup_reply* reply) {
-  char head[512];
-  int length = snprintf(head, sizeof head,
-                        "HTTP/1.1 %u %s\r\nContent-Length: %" PRIu32
-                        "\r\nCache-Control: no-store\r\n"
-                        "Connection: close\r\n",
-                        reply->status, get_reason_phrase(reply->status),
-                        reply->body_length);
-  if(length < 0 || (size_t)length >= sizeof head) return;
-  /* safe: length is positive and fits, checked above */
-  size_t used = (size_t)length;
-  bool is_whole = append(head, sizeof head, &used, "Content-Type: %s\r\n",
-                         reply->content_type);
-  if(reply->content_encoding != NULL)
-    is_whole =
-      is_whole && append(head, sizeof head, &used, "Content-Encoding: %s\r\n",
-                         reply->content_encoding);
-  if(reply->location != NULL)
-    is_whole = is_whole && append(head, sizeof head, &used, "Location: %s\r\n",
-                                  reply->location);
-  is_whole = is_whole && append(head, sizeof head, &used, "%s", "\r\n");
-  if(is_whole == false) return;
-  if(http_send_all(s, head, used) != 0) return;
-  if(reply->body_length > 0)
-    http_send_all(s, (const char*)reply->body, reply->body_length);
-}
-
-bool setup_fake_route(http_req* r) {
+bool setup_fake_route(http_req* r, sc_api_reply* reply) {
   if(is_portal_path(r->path) == false) return false;
   pthread_mutex_lock(&g_setup_lock);
   sc_setup_poll(&g_setup, control_now_ms());
-  sc_setup_reply reply;
+  sc_setup_reply answer;
   /* the fake answers on whatever address it listens on, so it hands
    * sc_setup the AP's own: no request is a captive probe here (the
    * redirect is sancho/test/test_setup's) */
   /* safe: http_read keeps bodies far below 4 GiB (HTTP_UPLOAD_BODY_MAX) */
   sc_setup_handle(&g_setup, r->method, SC_SETUP_AP_ADDRESS, r->path, r->body,
-                  (uint32_t)r->nbody, &reply);
-  /* sent with the lock held: reply's body is sc_setup's buffer */
-  send_reply(r->s, &reply);
+                  (uint32_t)r->nbody, &answer);
+  /* copied with the lock held: answer's body is sc_setup's buffer */
+  put_reply(&answer, reply);
   pthread_mutex_unlock(&g_setup_lock);
   return true;
 }

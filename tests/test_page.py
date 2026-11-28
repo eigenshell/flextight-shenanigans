@@ -104,9 +104,19 @@ def preview_files(d, boxes, px=666, lines=4797, dark=400.0, white=14000.0,
     return d / "strip.raw", d / "strip.raw.cal", d / "strip.raw.txt"
 
 
+def closing(data):
+    """a request's bytes, its head's Connection made close"""
+    head, sep, rest = data.partition(b"\r\n\r\n")
+    lines = [line for line in head.split(b"\r\n")
+             if not line.lower().startswith(b"connection:")]
+    return b"\r\n".join(lines + [b"Connection: close"]) + sep + rest
+
+
 class Proxy:
-    """a TCP pipe in front of ftwebd (one request per connection, as
-    ftwebd answers), the box's slow Wi-Fi breaking. rule(proxy, head) ->
+    """a TCP pipe in front of ftwebd, one request per connection (its
+    rule is the request's: each goes up with Connection: close, so
+    ftwebd, which keeps connections, closes after it and the browser
+    opens the next), the box's slow Wi-Fi breaking. rule(proxy, head) ->
     None (passed) or a list of what to do first, in order: ("hold", path)
     waits while the file exists (at most 25 s: the box fails a sweep
     after 30 s without an answer), ("delay", s) waits s, ("crop", a)
@@ -174,7 +184,7 @@ class Proxy:
         if n == 0:
             return c.close()
         u = socket.create_connection(("127.0.0.1", self.up))
-        u.sendall(data)
+        u.sendall(closing(data))
 
         def up():                    # the rest of the request, if any
             try:
@@ -2491,12 +2501,12 @@ def test_page_calibration_edge(caledge):
     """rule (a), spec 10: a search still rising at the end of its reach:
     "focus calibration required at <scale>" (never blocking: the window
     is not scanned, frame 1 is to retry); nothing stored (the map's
-    header alone: its five lines)"""
+    header alone: its four lines, no cell line since D5)"""
     out, box, _ = caledge
     b = bucket(out["body"]["window"])
     assert ("focus calibration required at %d: no peak inside the sweep's "
             "reach" % b) in out["fmw"]
-    assert out["map"].count("\n") == 5
+    assert out["map"].count("\n") == 4
     assert out["state1"] == "retry"
 
 

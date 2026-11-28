@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* ws.h */
-#include "ws.h"
+#include "sc_ws.h"
 
 #include <mbedtls/base64.h>
 #include <psa/crypto.h>
@@ -35,9 +35,10 @@ static const char GUID[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 #define CLOSE_REASON_MAX (CONTROL_PAYLOAD_MAX - 2)
 #define MASK_BYTES 4
 
-int32_t ws_init(void) { return psa_crypto_init() == PSA_SUCCESS ? 0 : -1; }
+int32_t sc_ws_init(void) { return psa_crypto_init() == PSA_SUCCESS ? 0 : -1; }
 
-int32_t ws_accept_key(const char* client_key, char accept[WS_ACCEPT_TEXT]) {
+int32_t sc_ws_accept_key(const char* client_key,
+                         char accept[SC_WS_ACCEPT_TEXT]) {
   char joined[KEY_TEXT_LENGTH + sizeof GUID];
   uint8_t digest[SHA1_BYTES];
   size_t digest_length = 0;
@@ -50,17 +51,18 @@ int32_t ws_accept_key(const char* client_key, char accept[WS_ACCEPT_TEXT]) {
                                          KEY_TEXT_LENGTH + sizeof GUID - 1,
                                          digest, sizeof digest, &digest_length);
   if(status != PSA_SUCCESS) return -1;
-  /* base64 writes its NUL too: WS_ACCEPT_TEXT is 28 and the NUL */
-  if(mbedtls_base64_encode((unsigned char*)accept, WS_ACCEPT_TEXT, &written,
+  /* base64 writes its NUL too: SC_WS_ACCEPT_TEXT is 28 and the NUL */
+  if(mbedtls_base64_encode((unsigned char*)accept, SC_WS_ACCEPT_TEXT, &written,
                            digest, digest_length) != 0) {
     return -1;
   }
   return 0;
 }
 
-int32_t ws_handshake_reply(const char* client_key, char* out, size_t capacity) {
-  char accept[WS_ACCEPT_TEXT];
-  if(ws_accept_key(client_key, accept) != 0) return -1;
+int32_t sc_ws_handshake_reply(const char* client_key, char* out,
+                              size_t capacity) {
+  char accept[SC_WS_ACCEPT_TEXT];
+  if(sc_ws_accept_key(client_key, accept) != 0) return -1;
   int length = snprintf(out, capacity,
                         "HTTP/1.1 101 Switching Protocols\r\n"
                         "Upgrade: websocket\r\n"
@@ -71,8 +73,8 @@ int32_t ws_handshake_reply(const char* client_key, char* out, size_t capacity) {
   return length;
 }
 
-size_t ws_frame_head(ws_opcode opcode, uint64_t length,
-                     uint8_t head[WS_HEAD_MAX]) {
+size_t sc_ws_frame_head(sc_ws_opcode opcode, uint64_t length,
+                        uint8_t head[SC_WS_HEAD_MAX]) {
   head[0] = (uint8_t)(FIN_BIT | (uint8_t)opcode);
   if(length <= LENGTH_7_MAX) {
     head[1] = (uint8_t)length;
@@ -91,61 +93,63 @@ size_t ws_frame_head(ws_opcode opcode, uint64_t length,
   return 10;
 }
 
-size_t ws_close_frame(uint16_t code, const char* reason,
-                      uint8_t out[WS_CLOSE_FRAME_MAX]) {
+size_t sc_ws_close_frame(uint16_t code, const char* reason,
+                         uint8_t out[SC_WS_CLOSE_FRAME_MAX]) {
   size_t reason_length = strlen(reason);
   if(reason_length > CLOSE_REASON_MAX) reason_length = CLOSE_REASON_MAX;
-  size_t head_length = ws_frame_head(WS_CLOSE, 2 + reason_length, out);
+  size_t head_length = sc_ws_frame_head(SC_WS_CLOSE, 2 + reason_length, out);
   out[head_length] = (uint8_t)(code >> 8);
   out[head_length + 1] = (uint8_t)code;
   memcpy(out + head_length + 2, reason, reason_length);
   return head_length + 2 + reason_length;
 }
 
-void ws_reader_init(ws_reader* reader) { reader->used = 0; }
+void sc_ws_reader_init(sc_ws_reader* reader) { reader->used = 0; }
 
-uint8_t* ws_reader_space(ws_reader* reader, size_t* room) {
+uint8_t* sc_ws_reader_space(sc_ws_reader* reader, size_t* room) {
   *room = sizeof reader->bytes - reader->used;
   return reader->bytes + reader->used;
 }
 
-void ws_reader_add(ws_reader* reader, size_t count) { reader->used += count; }
+void sc_ws_reader_add(sc_ws_reader* reader, size_t count) {
+  reader->used += count;
+}
 
 static bool is_known_opcode(uint8_t opcode) {
   switch(opcode) {
-    case WS_TEXT:
-    case WS_BINARY:
-    case WS_CLOSE:
-    case WS_PING:
-    case WS_PONG:
+    case SC_WS_TEXT:
+    case SC_WS_BINARY:
+    case SC_WS_CLOSE:
+    case SC_WS_PING:
+    case SC_WS_PONG:
       return true;
     default:
       return false;
   }
 }
 
-ws_parse_result ws_parse(ws_reader* reader, ws_frame* frame) {
+sc_ws_parse_result sc_ws_parse(sc_ws_reader* reader, sc_ws_frame* frame) {
   const uint8_t* bytes = reader->bytes;
   size_t used = reader->used;
-  if(used < 2) return WS_PARSE_MORE;
+  if(used < 2) return SC_WS_PARSE_MORE;
   if((bytes[0] & FIN_BIT) == 0 || (bytes[0] & RESERVED_BITS) != 0) {
-    return WS_PARSE_BAD;
+    return SC_WS_PARSE_BAD;
   }
   uint8_t opcode = bytes[0] & OPCODE_BITS;
-  if(is_known_opcode(opcode) == false) return WS_PARSE_BAD;
-  if((bytes[1] & MASK_BIT) == 0) return WS_PARSE_BAD;
+  if(is_known_opcode(opcode) == false) return SC_WS_PARSE_BAD;
+  if((bytes[1] & MASK_BIT) == 0) return SC_WS_PARSE_BAD;
   uint64_t length = bytes[1] & LENGTH_BITS;
   size_t at = 2;
   switch(bytes[1] & LENGTH_BITS) {
     case LENGTH_16:
-      if(used < 4) return WS_PARSE_MORE;
+      if(used < 4) return SC_WS_PARSE_MORE;
       length = ((uint64_t)bytes[2] << 8) | bytes[3];
       at = 4;
       break;
     case LENGTH_64:
-      if(used < 10) return WS_PARSE_MORE;
+      if(used < 10) return SC_WS_PARSE_MORE;
       /* RFC 6455 5.2: the most significant bit must be 0 */
-      if((bytes[2] & 0x80) != 0) return WS_PARSE_BAD;
+      if((bytes[2] & 0x80) != 0) return SC_WS_PARSE_BAD;
       length = 0;
       /* big-endian: shift in one byte at a time */
       for(int i = 0; i < 8; i++) length = (length << 8) | bytes[2 + i];
@@ -154,12 +158,13 @@ ws_parse_result ws_parse(ws_reader* reader, ws_frame* frame) {
     default:
       break;
   }
-  if(opcode >= WS_CLOSE && length > CONTROL_PAYLOAD_MAX) return WS_PARSE_BAD;
-  if(length > WS_UP_PAYLOAD_MAX) return WS_PARSE_TOO_BIG;
-  /* safe: length <= WS_UP_PAYLOAD_MAX */
+  if(opcode >= SC_WS_CLOSE && length > CONTROL_PAYLOAD_MAX)
+    return SC_WS_PARSE_BAD;
+  if(length > SC_WS_UP_PAYLOAD_MAX) return SC_WS_PARSE_TOO_BIG;
+  /* safe: length <= SC_WS_UP_PAYLOAD_MAX */
   size_t payload_length = (size_t)length;
   size_t whole = at + MASK_BYTES + payload_length;
-  if(used < whole) return WS_PARSE_MORE;
+  if(used < whole) return SC_WS_PARSE_MORE;
   const uint8_t* mask = bytes + at;
   const uint8_t* payload = mask + MASK_BYTES;
   /* each payload byte XOR the mask's byte at its position modulo 4 */
@@ -168,9 +173,9 @@ ws_parse_result ws_parse(ws_reader* reader, ws_frame* frame) {
   }
   frame->payload[payload_length] = 0;
   frame->length = payload_length;
-  frame->opcode = (ws_opcode)opcode;
+  frame->opcode = (sc_ws_opcode)opcode;
   /* the frame's bytes gone: what came after it moves to the front */
   memmove(reader->bytes, reader->bytes + whole, used - whole);
   reader->used = used - whole;
-  return WS_PARSE_FRAME;
+  return SC_WS_PARSE_FRAME;
 }

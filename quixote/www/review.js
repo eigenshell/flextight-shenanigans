@@ -104,6 +104,11 @@ const edgeMarks = [],
 }
 const filmOf = (id) =>
   (ems.find((e) => e.id === id) || {}).mode === "slide" ? "slide" : "neg";
+// the tasks of the job this page's take-over ended: they stop on the
+// box, so their data is not pulled (a writer for it would only fail
+// when they do, and hold up the frames' new task) nor a sweep of theirs
+// answered; their frames go on from the scan's record once they end
+const tookOver = new Set();
 $("tko").onclick = async () => {
   if (
     !confirm(
@@ -111,8 +116,12 @@ $("tko").onclick = async () => {
     )
   )
     return;
+  const open = [...tk.values()].filter(
+    (j) => !j.closed && !ended(j.srv || j.state),
+  );
   const r = await claim(1);
   if (r !== true) return st("take over: " + r, 1);
+  for (const j of open) tookOver.add(j.id);
   booted = null;
   watchQ();
   route();
@@ -3298,9 +3307,9 @@ const onQueue = (q) =>
         if (j.kind !== "preview" || !ended(x.state)) j.state = x.state;
         // its data into this browser while the box holds it (before its
         // end is handled: its frames' files written as it comes)
-        if (x.state !== "queued") pull(j);
+        if (x.state !== "queued" && !tookOver.has(j.id)) pull(j);
         if (/running|waiting/.test(x.state) && !j.closed) follow(j);
-        if (x.state === "waiting") answer(j);
+        if (x.state === "waiting" && !tookOver.has(j.id)) answer(j);
         if (ended(x.state) && !j.closed && !j.ending) {
           j.ending = 1;
           done(j);

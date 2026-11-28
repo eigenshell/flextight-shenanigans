@@ -7,17 +7,18 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
-#include "body.h"
 #include "ft_microcode.h"
 #include "http.h"
+#include "sc_body.h"
 #include "task.h"
 
 /* <state>/MICROCOD.3XX at its longest, NUL included */
 #define STORED_PATH_MAX 600
-/* a string as JSON (body_write_string) at its longest: 6 bytes per byte
+/* a string as JSON (sc_body_write_string) at its longest: 6 bytes per byte
  * (\u00xx) at worst, the quotes and the NUL */
 #define ESCAPED_MAX(bytes) (6 * (bytes) + 3)
 /* an entry's version or models as JSON at its longest (the list's are
@@ -33,9 +34,11 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_path[STORED_PATH_MAX];
 /* what a POST's thread calls */
 static microcode_bring_up_function* g_bring_up;
-/* an image is stored: g_image is it, g_entry its line on the list */
+/* the executor a POST's upload is posted to */
+static sc_queue* g_queue;
+/* an image is stored (in g_path, checked), g_entry its line on the
+ * list; read when it is used, never kept in RAM (the Pico port, Part A) */
 static bool g_is_stored;
-static uint8_t g_image[FT_MICROCODE_BYTES];
 static const ft_microcode_entry* g_entry;
 /* what answered at the last open */
 static microcode_scanner g_scanner = MICROCODE_SCANNER_NONE;
@@ -70,10 +73,9 @@ static ft_microcode_match check(const uint8_t* image, size_t length) {
 }
 
 int32_t microcode_init(const char* state_dir,
-                       microcode_bring_up_function* bring_up) {
-  /* one byte past the image: a longer file is seen */
-  static uint8_t image[FT_MICROCODE_BYTES + 1];
+                       microcode_bring_up_function* bring_up, sc_queue* queue) {
   g_bring_up = bring_up;
+  g_queue = queue;
   int written =
     snprintf(g_path, sizeof g_path, "%s/%s", state_dir, FT_MICROCODE_FILE);
   /* safe: written is not negative in the second test */
@@ -89,19 +91,25 @@ int32_t microcode_init(const char* state_dir,
       g_path);
     return 0;
   }
-  FILE* file = fopen(g_path, "rb");
+  /* one byte past the image: a longer file is seen */
+  uint8_t* image = malloc(FT_MICROCODE_BYTES + 1);
+  FILE* file = image != NULL ? fopen(g_path, "rb") : NULL;
   if(file == NULL) {
-    fprintf(stderr, "ftwebd: cannot read %s: %s\n", g_path, strerror(errno));
+    fprintf(stderr, "ftwebd: cannot read %s: %s\n", g_path,
+            image == NULL ? "out of memory" : strerror(errno));
+    free(image);
     return -1;
   }
-  size_t length = fread(image, 1, sizeof image, file);
+  size_t length = fread(image, 1, FT_MICROCODE_BYTES + 1, file);
   int is_error = ferror(file);
   fclose(file);
   if(is_error) {
     fprintf(stderr, "ftwebd: cannot read %s: a read error\n", g_path);
+    free(image);
     return -1;
   }
   ft_microcode_match match = check(image, length);
+  free(image);
   switch(match.result) {
     case FT_MICROCODE_OK:
       break;
@@ -116,7 +124,6 @@ int32_t microcode_init(const char* state_dir,
       return 0;
   }
   pthread_mutex_lock(&g_lock);
-  memcpy(g_image, image, FT_MICROCODE_BYTES);
   g_entry = match.entry;
   g_is_stored = true;
   pthread_mutex_unlock(&g_lock);
@@ -127,9 +134,17 @@ int32_t microcode_init(const char* state_dir,
 bool microcode_copy_stored(uint8_t image[FT_MICROCODE_BYTES]) {
   pthread_mutex_lock(&g_lock);
   bool is_stored = g_is_stored;
-  if(is_stored) memcpy(image, g_image, FT_MICROCODE_BYTES);
   pthread_mutex_unlock(&g_lock);
-  return is_stored;
+  if(is_stored == false) return false;
+  /* the stored file again, whole and still the one checked */
+  FILE* file = fopen(g_path, "rb");
+  if(file == NULL) return false;
+  size_t length = fread(image, 1, FT_MICROCODE_BYTES, file);
+  bool is_longer = fgetc(file) != EOF;
+  fclose(file);
+  return length == FT_MICROCODE_BYTES &&
+         is_longer == false &&
+         check(image, length).result == FT_MICROCODE_OK;
 }
 
 void microcode_note_scanner(microcode_scanner seen) {
@@ -158,13 +173,13 @@ static void write_entry(const ft_microcode_entry* entry, char* out,
                         size_t capacity) {
   char version[FIELD_JSON_MAX], models[FIELD_JSON_MAX];
   /* the list's texts are short: FIELD_JSON_MAX holds them escaped */
-  body_write_string(entry->version, version, sizeof version);
-  body_write_string(entry->models, models, sizeof models);
+  sc_body_write_string(entry->version, version, sizeof version);
+  sc_body_write_string(entry->models, models, sizeof models);
   snprintf(out, capacity, "{\"sha256\":\"%s\",\"version\":%s,\"models\":%s}",
            entry->sha256, version, models);
 }
 
-void microcode_get(http_conn* s) {
+void microcode_get(sc_api_reply* reply) {
   static const char* SCANNERS[] = {"none", "loader", "microcode"};
   static const char* STATES[] = {"idle", "uploading", "failed"};
   char stored[STORED_JSON_MAX];
@@ -176,23 +191,23 @@ void microcode_get(http_conn* s) {
     snprintf(stored, sizeof stored, "null");
   }
   if(g_upload == MICROCODE_FAILED) {
-    body_write_string(g_error, error, sizeof error);
+    sc_body_write_string(g_error, error, sizeof error);
   } else {
     snprintf(error, sizeof error, "null");
   }
   microcode_scanner scanner = g_scanner;
   microcode_upload upload = g_upload;
   pthread_mutex_unlock(&g_lock);
-  http_json(s, 200,
-            "{\"scanner\":\"%s\",\"stored\":%s,\"state\":\"%s\","
-            "\"error\":%s}",
-            SCANNERS[scanner], stored, STATES[upload], error);
+  sc_api_reply_json(reply, 200,
+                    "{\"scanner\":\"%s\",\"stored\":%s,\"state\":\"%s\","
+                    "\"error\":%s}",
+                    SCANNERS[scanner], stored, STATES[upload], error);
 }
 
-/* A POST's thread: brings the scanner up with the image just stored,
- * then keeps how that went. */
-static void* bring_up(void* argument) {
-  (void)argument;
+/* A POST's job, on the executor: brings the scanner up with the image
+ * just stored, then keeps how that went. */
+static void bring_up(void* context) {
+  (void)context;
   char reason[MICROCODE_ERROR_MAX] = "";
   int32_t answer = -1;
   if(g_bring_up != NULL) answer = g_bring_up(reason);
@@ -203,10 +218,9 @@ static void* bring_up(void* argument) {
     set_upload(MICROCODE_FAILED, reason[0] != '\0' ? reason : "not uploaded");
   }
   pthread_mutex_unlock(&g_lock);
-  return NULL;
 }
 
-void microcode_post(http_conn* s, const char* body, size_t length,
+void microcode_post(sc_api_reply* reply, const char* body, size_t length,
                     bool has_job) {
   /* safe: the body is bytes; char and uint8_t are the same size */
   ft_microcode_match match = check((const uint8_t*)body, length);
@@ -214,12 +228,12 @@ void microcode_post(http_conn* s, const char* body, size_t length,
     case FT_MICROCODE_OK:
       break;
     case FT_MICROCODE_WRONG_SIZE:
-      http_json(s, 400, "{\"error\":\"size\",\"size\":%lu}",
-                (unsigned long)length);
+      sc_api_reply_json(reply, 400, "{\"error\":\"size\",\"size\":%lu}",
+                        (unsigned long)length);
       return;
     case FT_MICROCODE_UNKNOWN:
-      http_json(s, 422, "{\"error\":\"unknown\",\"sha256\":\"%s\"}",
-                match.sha256);
+      sc_api_reply_json(reply, 422, "{\"error\":\"unknown\",\"sha256\":\"%s\"}",
+                        match.sha256);
       return;
   }
 
@@ -230,11 +244,11 @@ void microcode_post(http_conn* s, const char* body, size_t length,
   if(is_busy == false) g_is_posting = true;
   pthread_mutex_unlock(&g_lock);
   if(has_job) {
-    http_error(s, 409, "busy: a task is queued or running");
+    sc_api_reply_error(reply, 409, "busy: a task is queued or running");
     return;
   }
   if(is_busy) {
-    http_error(s, 409, "busy: the microcode is being uploaded");
+    sc_api_reply_error(reply, 409, "busy: the microcode is being uploaded");
     return;
   }
 
@@ -243,13 +257,12 @@ void microcode_post(http_conn* s, const char* body, size_t length,
     g_is_posting = false;
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "ftwebd: cannot write %s\n", g_path);
-    http_error(s, 500, "cannot store the microcode");
+    sc_api_reply_error(reply, 500, "cannot store the microcode");
     return;
   }
   /* kept, then up to the scanner unless its microcode already runs (the
    * loader is the only one that may get it) */
   pthread_mutex_lock(&g_lock);
-  memcpy(g_image, body, FT_MICROCODE_BYTES);
   g_entry = match.entry;
   g_is_stored = true;
   bool is_upload_asked = g_scanner != MICROCODE_SCANNER_RUNNING;
@@ -258,16 +271,12 @@ void microcode_post(http_conn* s, const char* body, size_t length,
   pthread_mutex_unlock(&g_lock);
   printf("%s: stored, %s\n", g_path, match.entry->version);
 
-  if(is_upload_asked) {
-    pthread_t thread;
-    if(pthread_create(&thread, NULL, bring_up, NULL) != 0) {
-      microcode_note_upload(MICROCODE_FAILED, "cannot start the upload");
-    } else {
-      pthread_detach(thread);
-    }
-  }
+  /* the executor's next step runs it (a job is refused during one:
+   * none can be pending but an upload's, refused above) */
+  if(is_upload_asked && sc_queue_post_job(g_queue, bring_up, NULL) == false)
+    microcode_note_upload(MICROCODE_FAILED, "cannot start the upload");
   char stored[STORED_JSON_MAX];
   write_entry(match.entry, stored, sizeof stored);
-  http_json(s, 202, "{\"stored\":%s,\"uploading\":%s}", stored,
-            is_upload_asked ? "true" : "false");
+  sc_api_reply_json(reply, 202, "{\"stored\":%s,\"uploading\":%s}", stored,
+                    is_upload_asked ? "true" : "false");
 }
