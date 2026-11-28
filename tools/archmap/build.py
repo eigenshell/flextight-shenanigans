@@ -35,6 +35,17 @@ LAYERS = {
  "cli":     "Command-line tools",
 }
 
+# entry points: (label, file, function, what starts it). Resolved to ids at
+# build time; one that no longer exists is dropped with a warning.
+ENTRIES = [
+ ("Scanner bridge", "sancho/server/ftwebd.c", "main", "ftwebd: serves the page and /api, owns the scanner"),
+ ("Console tool", "ft/main.c", "main", "ft: scanner commands from a terminal"),
+ ("Engine on files", "quixote/engine/ftdev.c", "main", "ftdev: the page's engine on files (preview, share JPEG, DNG, Dmax)"),
+ ("Page engine boot", "quixote/www/ftweb.js", "ready", "loads ftweb.wasm; every ft(...) call goes through here"),
+ ("Engine handle", "quixote/engine/ftweb.c", "ftw_new", "creates the wasm engine the page drives"),
+ ("Review screen", "quixote/www/review.js", "review", "opens a strip; index.html's route() calls it"),
+]
+
 KW = set("""if for while switch return sizeof defined case else do typeof
  new catch function await async void delete in of throw yield super""".split())
 
@@ -246,6 +257,11 @@ def main():
                 for t in by_name.get(cfn, []):
                     edges[(fn["id"], t["id"], "wasm")] += 1
 
+    entries = []
+    for lab, f, n, why in ENTRIES:
+        t = next((x for x in by_name.get(n, []) if x["file"] == f), None)
+        if t: entries.append(dict(label=lab, id=t["id"], why=why))
+        else: print("build.py: entry point missing:", f, n, file=sys.stderr)
     hot = {f["id"] for f in files if f["lines"] >= 1000}
     data = dict(
         generated=__import__("datetime").date.today().isoformat(),
@@ -255,6 +271,7 @@ def main():
         funcs=[dict(id=f["id"], name=f["name"], file=f["file"], comp=f["comp"], line=f["line"],
                     len=f["end"] - f["line"] + 1, static=f["static"], sig=f["sig"], desc=f["desc"])
                for f in funcs],
+        entries=entries,
         edges=[[a, b, k, n] for (a, b, k), n in edges.items()],
     )
     if args.csv:
