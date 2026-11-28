@@ -10,6 +10,10 @@
   try {
     const opened = await QxGpu.open();
     if (!opened.gpu) throw new Error(opened.error);
+    // the adapter the steps run on (SwiftShader, or FT_TEST_GPU's GPU)
+    const info = opened.gpu.device.adapterInfo;
+    lines.push("adapter " + JSON.stringify({ vendor: info.vendor, architecture: info.architecture,
+                                             fallback: info.isFallbackAdapter }));
     let bandRows = 0, M = null;
     const reduce = new WebAssembly.Suspending((pixels, width, height, settings) =>
       QxGpu.reduceNoise(opened.gpu, M, pixels, width, height, settings, bandRows));

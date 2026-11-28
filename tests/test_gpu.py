@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The page's GPU step (quixote/engine/qx_gpu.c + quixote/www/gpu.js)
-against libft's C, in a headless Chromium on SwiftShader's WebGPU: the
-sensor noise reduction (Anscombe and Gaussian profiles), whole and in
-bands, NaN and inf in the input, a frame too small passed through (f32
-on the GPU, double between steps in C: a relative 1e-4). Skipped without
-the wasi-sdk or Chromium."""
+against libft's C, in a headless Chromium on SwiftShader's WebGPU (with
+FT_TEST_GPU=1 on the machine's GPU): the sensor noise reduction
+(Anscombe and Gaussian profiles), whole and in bands, NaN and inf in the
+input, a frame too small passed through (f32 on the GPU, double between
+steps in C: a relative 1e-4). Skipped without the wasi-sdk or
+Chromium."""
 import http.server
+import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +27,15 @@ CHROME = next((c for c in (shutil.which(n) for n in (
 pytestmark = pytest.mark.skipif(
     CHROME is None or not (WASI_SDK / "bin" / "clang").exists(),
     reason="needs Chromium and the wasi-sdk (WASI_SDK)")
+# WebGPU on SwiftShader (the CPU: the same everywhere, CI included), or
+# with FT_TEST_GPU=1 on the machine's GPU: GL through ANGLE on EGL, WebGPU
+# on Vulkan, the GPU sandbox kept (Chromium 158 on RADV: ANGLE on Vulkan
+# crashes its GPU process; tests/fixtures/ftwebd/page_e2e.mjs has the same)
+ON_GPU = os.environ.get("FT_TEST_GPU") == "1"
+WEBGPU_FLAGS = (["--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
+                 "--use-gl=angle", "--use-angle=gl-egl",
+                 "--enable-features=Vulkan"] if ON_GPU
+                else ["--disable-gpu", "--enable-unsafe-webgpu"])
 # the page's build renames these in ft_nr.c (quixote/engine/Makefile)
 GPU_STEPS = ("ft_reduce_sensor_noise", "ft_get_noise_reduction_scratch_bytes",
              "ft_reduce_grain")
@@ -93,7 +105,7 @@ def test_gpu_noise_reduction_is_libft_c(tmp_path):
                     "gpu.js": ROOT / "quixote" / "www" / "gpu.js"}, results)
     profile = tempfile.mkdtemp(dir=tmp_path)
     chrome = subprocess.Popen(
-        [CHROME, "--headless=new", "--disable-gpu", "--enable-unsafe-webgpu",
+        [CHROME, "--headless=new", *WEBGPU_FLAGS,
          "--no-first-run", "--user-data-dir=" + profile,
          "http://127.0.0.1:%d/check.html" % server.server_address[1]],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -109,8 +121,15 @@ def test_gpu_noise_reduction_is_libft_c(tmp_path):
     assert results, "no result from the page"
     lines = results[0].splitlines()
     assert not any(line.startswith("error") for line in lines), lines
-    assert len(lines) == 4, lines
-    for line in lines:
+    assert len(lines) == 5 and lines[0].startswith("adapter "), lines
+    # the adapter asked for: never a silent fall back to the CPU
+    adapter = json.loads(lines[0][len("adapter "):])
+    if ON_GPU:
+        assert adapter["architecture"] != "swiftshader" and \
+            not adapter["fallback"], adapter
+    else:
+        assert adapter["architecture"] == "swiftshader", adapter
+    for line in lines[1:]:
         name, worst, moved = line.rsplit(" ", 2)
         assert float(worst) < 1e-4, line
         # the C changed the frame (the small one passes through)
