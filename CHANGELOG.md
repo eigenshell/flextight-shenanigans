@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Faster resize
+
+- `ft_resize` works out each axis's filter weights once instead of per
+  pixel: the same output bits, a 24 MP frame in 0.27 s instead of 4.1 s
+  (the share JPEG's proxy, the page's frame views). Its scratch now holds
+  the weights too (`ft_get_resize_scratch_bytes` is larger).
+
 ### Dust removal per frame, on the preview and at every resolution
 
 - Review: a frame's "Dust removal" box (beside Focus peek, any time,

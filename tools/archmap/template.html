@@ -361,6 +361,7 @@ function panelMap() {
   p.innerHTML = `<div class="eyebrow">Whole application</div><h1>How the scanner software fits together</h1>
     <p class="lede">The page in the browser (Quixote) talks to the scanner bridge (Sancho) over HTTP. Both are built on libft, the shared C core. Click a box to open it. Arrows run from caller to callee, and thicker arrows mean more call sites.</p>
     <div class="stats"><div><b>${DATA.comps.length}</b><small>blocks</small></div><div><b>${DATA.files.length}</b><small>files</small></div><div><b>${DATA.funcs.length.toLocaleString()}</b><small>functions</small></div></div>
+    <h2>Entry points</h2><ul class="list">${(DATA.entries || []).map(e => { const f = DATA.funcs.find(x => x.id === e.id); return f ? listItem({ t: "fn", id: e.id }, e.label, f.file.split("/").pop() + ":" + f.line, e.why) : ""; }).join("")}</ul>
     <h2>Sizing a request</h2><div class="how">In &lt;block&gt;, change &lt;function&gt;.
 Seams &lt;X&gt; stay frozen.
 Test: &lt;one test target&gt;.</div>
