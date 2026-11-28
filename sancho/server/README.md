@@ -273,7 +273,7 @@ token). Bodies are JSON or text, at most 16 KiB (413), the microcode's
 | `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
 | `GET /api/ledger` | *viewer*; the last 4 tasks that ended (and ran), oldest first: `[{"boot":B,"id":7,"scan":H,"kind":"share","frame":3,"result":"done","reason":"","whole":true}]` (scan: the task's strip label's FNV-1a 32-bit hash; frame: its first frame, 0 for a preview; id: its low 16 bits; whole: its window was scanned to its end). RAM only: empty after a restart |
 | `GET\|PUT /api/focusmap` | the focus map, text (`focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop |
-| `GET /api/focusmap/status` | `{"state":"missing\|loaded\|corrupt","cells","dirty","store_failed"}` (state: how the map started) |
+| `GET /api/focusmap/status` | `{"state":"missing\|loaded\|corrupt","records","dirty","store_failed"}` (state: how the map started) |
 
 ### Sancho's own update (`ftwebd_fake --update-dir` only)
 
