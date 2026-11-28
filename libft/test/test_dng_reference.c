@@ -136,7 +136,8 @@ static void check_set(uint32_t bin, uint32_t lines, uint64_t want_length,
   uint32_t withheld = 2 * (FT_CCD_ROW_SPACING_LINES / bin);
   ft_dng_stream_info info = {PIXELS,    lines - withheld,
                              PPI,       description,
-                             DATE_TIME, FT_DNG_STREAM_SCAN_ORIENTATION};
+                             DATE_TIME, FT_DNG_STREAM_SCAN_ORIENTATION,
+                             NULL};
   ft_dng_stream dng;
   CHECK(ft_dng_stream_init(&dng, &info, &error) == 0);
   uint32_t header = ft_dng_stream_header_length(&dng);

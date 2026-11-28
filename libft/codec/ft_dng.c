@@ -2,6 +2,7 @@
 /* Tags per the DNG 1.4 specification (Adobe, 2012) and TIFF 6.0. */
 #include "ft_dng.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -50,7 +51,8 @@ enum {
   TAG_X_RESOLUTION = 282,
   TAG_PLANAR_CONFIGURATION = 284,
   TAG_DNG_VERSION = 50706,
-  TAG_COLOR_MATRIX1 = 50721
+  TAG_COLOR_MATRIX1 = 50721,
+  TAG_NOISE_PROFILE = 51041
 };
 static const uint32_t WANTED_TAGS[] = {TAG_IMAGE_WIDTH,
                                        TAG_IMAGE_LENGTH,
@@ -68,7 +70,8 @@ static const uint32_t WANTED_TAGS[] = {TAG_IMAGE_WIDTH,
                                        TAG_X_RESOLUTION,
                                        TAG_PLANAR_CONFIGURATION,
                                        TAG_DNG_VERSION,
-                                       TAG_COLOR_MATRIX1};
+                                       TAG_COLOR_MATRIX1,
+                                       TAG_NOISE_PROFILE};
 #define WANTED_TAG_COUNT (sizeof WANTED_TAGS / sizeof WANTED_TAGS[0])
 
 uint16_t ft_quantise_dng_sample(float value) {
@@ -271,6 +274,28 @@ static void read_text_tag(const uint8_t* bytes, const tag_reference* tags,
   text[length] = '\0';
 }
 
+/* NoiseProfile: DOUBLE pairs S, O, one per plane (6) or one for all
+ * (2), into profile; false when the file has none or a value is not a
+ * noise model (S < 0, O <= 0, not finite) */
+static bool read_noise_profile(const uint8_t* bytes, const tag_reference* tags,
+                               double profile[6]) {
+  const tag_reference* noise = find_tag(tags, TAG_NOISE_PROFILE);
+  if(noise == NULL || noise->type != TIFF_DOUBLE) return false;
+  if(noise->count != 6 && noise->count != 2) return false;
+  for(uint32_t index = 0; index < 6; index++) {
+    const uint8_t* value = bytes + noise->offset + 8 * (index % noise->count);
+    uint64_t bits = (uint64_t)ft_read_little_endian32(value) |
+                    (uint64_t)ft_read_little_endian32(value + 4) << 32;
+    memcpy(&profile[index], &bits, sizeof bits);
+    bool is_slope = index % 2 == 0;
+    if(!isfinite(profile[index]) ||
+       (is_slope ? profile[index] < 0 : !(profile[index] > 0))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* A DNG's rows as its IFD lays them out (read_layout). */
 typedef struct layout {
   /* pixels per row, rows */
@@ -400,6 +425,8 @@ int32_t ft_parse_dng(const uint8_t* bytes, size_t length, ft_image* image,
                 sizeof image->description);
   read_text_tag(bytes, tags, TAG_MAKE, image->make, sizeof image->make);
   read_text_tag(bytes, tags, TAG_MODEL, image->model, sizeof image->model);
+  image->has_noise_profile =
+    read_noise_profile(bytes, tags, image->noise_profile);
   return 0;
 }
 
@@ -447,5 +474,7 @@ int32_t ft_parse_dng_header(const uint8_t* head, size_t head_length,
   }
   read_text_tag(head, tags, TAG_IMAGE_DESCRIPTION, header->description,
                 sizeof header->description);
+  header->has_noise_profile =
+    read_noise_profile(head, tags, header->noise_profile);
   return 0;
 }

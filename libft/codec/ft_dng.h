@@ -36,6 +36,11 @@ typedef struct ft_dng_header {
   uint16_t orientation;
   /* ImageDescription, cut to fit ("": none) */
   char description[FT_DNG_DESCRIPTION_BYTES];
+  /* NoiseProfile (ft_noise_model.h's S_r O_r S_g O_g S_b O_b over the
+   * samples / 65535): one pair per plane, or one for all; each S >= 0
+   * and O > 0, finite. Anything else: none */
+  bool has_noise_profile;
+  double noise_profile[6];
 } ft_dng_header;
 
 /* A sample as the file stores it: 0..1 -> 0..65535, rounded. */

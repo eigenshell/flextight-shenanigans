@@ -100,11 +100,16 @@ const R = () => run0.getStore();
 const release = () => rmSync(R().gate, { force: true });
 const arm = () => writeFileSync(R().gate, "");
 const prof = mkdtempSync(join(tmpdir(), "ftweb-e2e-"));
+// WebGPU (the page's noise reduction, dust removal): on SwiftShader (the
+// CPU), the same everywhere; FT_TEST_GPU=1: on the machine's GPU (GL
+// through ANGLE on EGL, WebGPU on Vulkan; tests/test_gpu.py's flags)
+const WEBGPU = process.env.FT_TEST_GPU === "1"
+  ? ["--enable-unsafe-webgpu", "--ignore-gpu-blocklist", "--use-gl=angle",
+     "--use-angle=gl-egl", "--enable-features=Vulkan"]
+  : ["--disable-gpu", "--enable-unsafe-webgpu"];
 const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0",
   "--user-data-dir=" + prof, "--no-first-run", "--no-default-browser-check",
-  "--disable-gpu", "--window-size=1100,900",
-  // WebGPU on SwiftShader (the CPU): dust removal's (dustpv)
-  "--enable-unsafe-webgpu",
+  "--window-size=1100,900", ...WEBGPU,
   // runs at once, each its own window: none throttled as hidden or
   // in the background (timers, rendering)
   "--disable-background-timer-throttling", "--disable-renderer-backgrounding",

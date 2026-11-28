@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- The page's GPU noise reduction against libft's C (tests/test_gpu.py):
+     each case posts its largest relative difference to /result. -->
+<script src="gpu.js"></script>
+<script>
+"use strict";
+(async () => {
+  const lines = [];
+  try {
+    const opened = await QxGpu.open();
+    if (!opened.gpu) throw new Error(opened.error);
+    // the adapter the steps run on (SwiftShader, or FT_TEST_GPU's GPU)
+    const info = opened.gpu.device.adapterInfo;
+    lines.push("adapter " + JSON.stringify({ vendor: info.vendor, architecture: info.architecture,
+                                             fallback: info.isFallbackAdapter }));
+    let bandRows = 0, M = null;
+    const reduce = new WebAssembly.Suspending((pixels, width, height, settings) =>
+      QxGpu.reduceNoise(opened.gpu, M, pixels, width, height, settings, bandRows));
+    const { instance } = await WebAssembly.instantiateStreaming(fetch("ref.wasm"), {
+      wasi_snapshot_preview1: new Proxy({}, { get: () => () => 0 }),
+      qx_gpu: { reduce_noise: reduce } });
+    const X = instance.exports;
+    M = X.memory;
+    const sensorOnGpu = WebAssembly.promising(X.ft_reduce_sensor_noise);
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+    // name, width, height, rows per band (0: as many as fit), profile
+    const cases = [
+      ["sensor", 257, 193, 0, [2e-4, 1e-6, 3e-4, 2e-6, 1e-4, 4e-6]],
+      ["sensor bands", 257, 193, 70, [2e-4, 1e-6, 3e-4, 2e-6, 1e-4, 4e-6]],
+      ["sensor gaussian", 300, 90, 0, [0, 1e-5, 0, 2e-5, 0, 3e-5]],
+      ["small", 20, 50, 0, [2e-4, 1e-6, 3e-4, 2e-6, 1e-4, 4e-6]]];
+    for (const [name, width, height, band, profile] of cases) {
+      const count = 3 * width * height;
+      const gpu = X.ref_alloc(count * 4), cpu = X.ref_alloc(count * 4);
+      const scratch = X.ref_alloc(X.ft_get_noise_reduction_scratch_bytes_on_cpu(width, height));
+      const at = X.ref_alloc(48);
+      const pixels = new Float32Array(M.buffer, gpu, count);
+      for (let i = 0; i < count; i++) {
+        const x = (i / 3 | 0) % width, y = (i / 3 / width) | 0;
+        pixels[i] = 0.05 + 0.4 * (1 + Math.sin(x / 9 + i % 3) * Math.cos(y / 13)) +
+                    0.03 * (random() - 0.5);
+      }
+      pixels[5] = NaN;
+      pixels[count - 7] = Infinity;
+      new Float32Array(M.buffer, cpu, count).set(pixels);
+      const input = pixels.slice();
+      bandRows = band;
+      new Float64Array(M.buffer, at, 6).set(profile);
+      X.ft_reduce_sensor_noise_on_cpu(cpu, width, height, at, 2.0, 1.5, scratch);
+      await sensorOnGpu(gpu, width, height, at, 2.0, 1.5, scratch);
+      const a = new Float32Array(M.buffer, cpu, count);
+      const b = new Float32Array(M.buffer, gpu, count);
+      // the largest relative difference GPU - C, and the most the C moved a
+      // pixel (the NR did something)
+      let worst = 0, moved = 0;
+      for (let i = 0; i < count; i++) {
+        const relative = Math.abs(a[i] - b[i]) / Math.max(Math.abs(a[i]), 1e-3);
+        if (!(relative <= worst)) worst = relative;
+        if (Number.isFinite(input[i])) moved = Math.max(moved, Math.abs(a[i] - input[i]));
+      }
+      lines.push(name + " " + worst + " " + moved);
+    }
+  } catch (e) {
+    lines.push("error " + (e && e.stack || e));
+  }
+  fetch("/result", { method: "POST", body: lines.join("\n") });
+})();
+</script>

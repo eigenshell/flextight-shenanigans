@@ -23,7 +23,8 @@ static uint8_t* build(uint32_t width, uint32_t height, ft_dng_stream* dng,
                              6300,
                              "holder=h1 film=bw ppi=6300 bin=1 frame=3",
                              "2026:11:15 10:00:00",
-                             FT_DNG_STREAM_SCAN_ORIENTATION};
+                             FT_DNG_STREAM_SCAN_ORIENTATION,
+                             NULL};
   ft_err reason;
   CHECK(ft_dng_stream_init(dng, &info, &reason) == 0);
   uint32_t header = ft_dng_stream_header_length(dng);
@@ -230,6 +231,7 @@ static void check_header(uint32_t width, uint32_t height) {
   CHECK(header.orientation == FT_DNG_STREAM_SCAN_ORIENTATION);
   CHECK(strcmp(header.description,
                "holder=h1 film=bw ppi=6300 bin=1 frame=3") == 0);
+  CHECK(!header.has_noise_profile);
   for(uint32_t y = 0; y < height; y++) {
     const uint8_t* row = file + header.data_offset + (size_t)y * width * 6;
     for(uint32_t i = 0; i < width * 3; i++) {
@@ -288,24 +290,66 @@ static void check_header_strips(void) {
   free(file);
 }
 
+/* NoiseProfile (51041): six DOUBLEs written when given, read back
+ * exactly by the header reader and ft_parse_dng; one pair stands for
+ * every plane; a value no noise model has (S < 0, O <= 0) is none */
+static void check_noise_profile(void) {
+  const double profile[6] = {2.5e-5, 4e-9, 3.25e-5, 5e-9, 4.125e-5, 6e-9};
+  ft_dng_stream_info info = {
+    4, 3, 6300, "", "", FT_DNG_STREAM_SCAN_ORIENTATION, profile};
+  ft_dng_stream dng;
+  ft_dng_header header;
+  ft_err e;
+  CHECK(ft_dng_stream_init(&dng, &info, &e) == 0);
+  uint32_t head = ft_dng_stream_header_length(&dng);
+  uint64_t total = head + (uint64_t)dng.row_bytes * dng.height;
+  uint8_t* file = calloc(1, (size_t)total);
+  ft_dng_stream_read_header(&dng, 0, file, head);
+  size_t at = entry_of(file, 51041);
+  CHECK(at != 0 && ft_read_little_endian16(file + at + 2) == 12);
+  CHECK(ft_read_little_endian32(file + at + 4) == 6);
+  CHECK(ft_parse_dng_header(file, head, total, &header, &e) == 0);
+  CHECK(header.has_noise_profile);
+  CHECK(memcmp(header.noise_profile, profile, sizeof profile) == 0);
+  ft_image image;
+  ft_init_image(&image);
+  CHECK(ft_parse_dng(file, (size_t)total, &image, &e) == 0);
+  CHECK(image.has_noise_profile);
+  CHECK(memcmp(image.noise_profile, profile, sizeof profile) == 0);
+  ft_free_image(&image);
+  /* one pair: every plane's */
+  ft_write_little_endian32(file + at + 4, 2);
+  CHECK(ft_parse_dng_header(file, head, total, &header, &e) == 0);
+  CHECK(header.has_noise_profile);
+  for(int i = 0; i < 6; i++) CHECK(header.noise_profile[i] == profile[i % 2]);
+  /* a negative slope: none, the file still reads */
+  ft_write_little_endian32(file + at + 4, 6);
+  uint8_t* first = file + ft_read_little_endian32(file + at + 8);
+  first[7] |= 0x80;
+  CHECK(ft_parse_dng_header(file, head, total, &header, &e) == 0);
+  CHECK(!header.has_noise_profile);
+  free(file);
+}
+
 int main(void) {
+  check_noise_profile();
   check(7, 5);
   /* rows of 120000 B: 2 per strip, 4 strips (arrays outside the IFD) */
   check(20000, 7);
   ft_dng_stream dng;
   ft_err reason;
-  ft_dng_stream_info huge = {10000, 80000, 6300,
-                             "",    "",    FT_DNG_STREAM_SCAN_ORIENTATION};
+  ft_dng_stream_info huge = {
+    10000, 80000, 6300, "", "", FT_DNG_STREAM_SCAN_ORIENTATION, NULL};
   CHECK(ft_dng_stream_init(&dng, &huge, &reason) == -1);
   CHECK(strcmp(reason.message, "dng: 10000 x 80000 is over 4 GB") == 0);
-  ft_dng_stream_info empty = {0,  5,  6300,
-                              "", "", FT_DNG_STREAM_SCAN_ORIENTATION};
+  ft_dng_stream_info empty = {
+    0, 5, 6300, "", "", FT_DNG_STREAM_SCAN_ORIENTATION, NULL};
   CHECK(ft_dng_stream_init(&dng, &empty, &reason) == -1);
   /* the Orientation is the caller's: 7 lands in tag 274; 0 and 9 are
    * refused */
   {
     ft_dng_stream turned;
-    ft_dng_stream_info info = {4, 3, 6300, "", "", 7};
+    ft_dng_stream_info info = {4, 3, 6300, "", "", 7, NULL};
     CHECK(ft_dng_stream_init(&turned, &info, &reason) == 0);
     uint8_t* file = malloc(ft_dng_stream_header_length(&turned));
     ft_dng_stream_read_header(&turned, 0, file,

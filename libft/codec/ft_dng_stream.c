@@ -18,7 +18,8 @@ enum {
   TIFF_SHORT = 3,
   TIFF_LONG = 4,
   TIFF_RATIONAL = 5,
-  TIFF_SRATIONAL = 10
+  TIFF_SRATIONAL = 10,
+  TIFF_DOUBLE = 12
 };
 /* ColorMatrix1: ft_image's SRGB_FROM_XYZ x 10^7 */
 static const int32_t COLOR_MATRIX[9] = {32404542, -15371385, -4985314,
@@ -76,6 +77,14 @@ static void add_text(builder* b, uint16_t tag, const char* text) {
   add(b, tag, TIFF_ASCII, length, (const uint8_t*)text, length);
 }
 
+/* an IEEE 754 double, little-endian */
+static void write_double(uint8_t* bytes, double value) {
+  uint64_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  ft_write_little_endian32(bytes, (uint32_t)bits);
+  ft_write_little_endian32(bytes + 4, (uint32_t)(bits >> 32));
+}
+
 static void add_rational(builder* b, uint16_t tag, uint32_t numerator,
                          uint32_t denominator) {
   uint8_t bytes[8];
@@ -115,16 +124,19 @@ int32_t ft_dng_stream_init(ft_dng_stream* dng, const ft_dng_stream_info* info,
 
   bool has_description = info->description[0] != 0;
   bool has_date = info->date_time[0] != 0;
+  bool has_noise = info->noise_profile != NULL;
   builder b;
   memset(&b, 0, sizeof b);
   b.dng = dng;
-  b.entries = 25 + (has_description ? 1 : 0) + (has_date ? 1 : 0);
+  b.entries =
+    25 + (has_description ? 1 : 0) + (has_date ? 1 : 0) + (has_noise ? 1 : 0);
   b.value_at = HEADER_BYTES + 2 + ENTRY_BYTES * b.entries + 4;
 
   memcpy(dng->fixed, "II*\0", 4);
   ft_write_little_endian32(dng->fixed + 4, HEADER_BYTES);
   ft_write_little_endian16(dng->fixed + HEADER_BYTES, (uint16_t)b.entries);
-  /* ascending tags: 25, with ImageDescription and DateTime when given */
+  /* ascending tags: 25, with ImageDescription, DateTime and
+   * NoiseProfile when given */
   add_long(&b, 254, 0);
   add_long(&b, 256, info->width);
   add_long(&b, 257, info->height);
@@ -173,6 +185,12 @@ int32_t ft_dng_stream_init(ft_dng_stream* dng, const ft_dng_stream_info* info,
   }
   add(&b, 50728, TIFF_RATIONAL, 3, neutral, 24);
   add_short(&b, 50778, 21);
+  if(has_noise) {
+    uint8_t noise[48];
+    for(uint32_t i = 0; i < 6; i++)
+      write_double(noise + 8 * i, info->noise_profile[i]);
+    add(&b, 51041, TIFF_DOUBLE, 6, noise, 48);
+  }
   if(b.is_full || b.entry != b.entries) {
     ft_fail(error, "dng: header does not fit");
     return -1;
