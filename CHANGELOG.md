@@ -38,6 +38,66 @@
   `GET /api/tasks` and `GET /api/focusmap` come chunked, read a task or a
   record at a time; the rest keep their `Content-Length`.
 
+### The library edits a frame, its dust before and after
+
+- Library: a frame's Edit (its raw there at its size, the strip's
+  balance there) opens it beside its panel, both in one screen: the
+  film and paper (the whole scan), C/M/Y/D, the turn, Dust removal,
+  Noise reduction, Render, the frames before and after it, the review's
+  keys (its preset). Every change is kept in scan.json at once; the
+  frame's JPEG says "out of date" until Render.
+- The frame's DNG is read once into the engine, smaller (boxes averaged
+  to 2048 px on its long side; `ftw_look_begin`, `ftw_look_rows`), and
+  printed as a render prints it (the strip's balance, the recipe;
+  `ftw_look_print`, the rows as stored and the turn as their EXIF
+  orientation, the page turning them). On a real frame its print and the
+  render's thumb differ by 3.9 / 255 on average (the JPEG, the boxes).
+- With dust removal the same rows go through dust.js at the DNG's own
+  resolution, as its JPEG takes them, into a second copy: the print
+  shows the dust removed, Before / after the frame as scanned beside it.
+  The review's small pair under the frame's settings is gone.
+- Prints are quicker: the screen's output colour is compiled once
+  (a print's fixed cost 165 ms -> 24 ms, the review's previews too), and
+  the editor keeps the resized look between clicks.
+
+### Noise reduction per frame
+
+- Review and the library's editor: a frame's "Noise reduction" box
+  (`frames[].detail`: on = `ft_share_detail`, 1 and 2; off = 0). The
+  engine takes it per frame (`ftw_detail`) for the JPEG made while the
+  window scans and for a render. A frame already written gets its JPEG
+  again when it changes, as with dust removal. Seen at 1:1 in the JPEG.
+- scan.json v4: a JPEG's recipe says its noise reduction
+  (`frames[].out.detail`); a v3 JPEG is read as made with its frame's own.
+
+### Review in one screen
+
+- Wider than a phone, the review is one screen: the strip bar, the
+  progress, the status and the large view on the left (the view filling
+  what is left of the screen's height), the frame's panel down the right
+  (the number and name together, the film and paper, C/M/Y/D, the turn,
+  zoom and resolution in one row); the jobs and the log below. A phone
+  keeps one column.
+- Under the boxes the frame's dust removal says where it is: being
+  taken off the preview, off (on which GPU), or why not. The preview's
+  525 ppi takes about a quarter of the dust's density off, the JPEG from
+  its DNG about three quarters (notes/despeckle-lab/webgpu-check).
+
+### The library folder, shown and kept
+
+- Card C shows the library's folder by name in its own box (a page is
+  never told where a folder is on the disk) and what it is under it. A
+  folder remembered across a restart says so; Chrome asks once more
+  (Allow access; its "Allow on every visit" keeps it allowed). The page
+  asks the browser to keep its storage (the folder's handle).
+
+### Dust removal only on the graphics card
+
+- dust.js refuses a WebGPU adapter that is a CPU (SwiftShader, Mesa's
+  llvmpipe: minutes a frame) and says which adapter and the Chromium
+  flags for the GPU on Linux. The dust page test runs with FT_TEST_GPU=1
+  only.
+
 ### Noise reduction in every JPEG, on the GPU
 
 - A frame's JPEG gets libft's sensor noise reduction before its print

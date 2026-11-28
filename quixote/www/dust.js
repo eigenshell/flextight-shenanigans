@@ -25,8 +25,9 @@
 // with DUST_MARGIN pixels of context, as it was measured: its input is
 // each colour's density less the tile's median (over DUST_IN_SCALE),
 // beside a blurred copy. The repair then runs in sub-bands of DUST_SUB
-// rows. Without WebGPU (navigator.gpu) dustCleaner throws: there is no
-// other way to take the dust off. index.html loads this deferred, before
+// rows. Without WebGPU on a graphics card (navigator.gpu, an adapter
+// that is not a CPU) dustCleaner throws: there is no other way to take
+// the dust off. index.html loads this deferred, before
 // viewer.js.
 //
 // dust.bin (306 KB) sits beside this file in git (.forgejo/hygiene.sh
@@ -513,9 +514,16 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 }`,
 });
 
+// a WebGPU adapter that is a CPU (its vendor, architecture, device or
+// description); what Chromium on Linux needs for the graphics card
+const DUST_CPU = /swiftshader|llvmpipe|lavapipe|softpipe|software|basic render/i,
+  DUST_FLAGS = " (Chromium on Linux: --enable-unsafe-webgpu --enable-features=Vulkan " +
+    "--use-angle=gl-egl; chrome://gpu says what WebGPU runs on)";
 // the GPU, its pipelines and the network's weights: one per page (a
-// promise; a lost device or a failure lets the next call try again)
-let dustNet = null;
+// promise; a lost device or a failure lets the next call try again).
+// gpu: the adapter's name
+let dustNet = null,
+  dustGpu = "";
 function dustReady() {
   if (!dustNet)
     dustNet = dustOpen().catch((e) => {
@@ -530,7 +538,16 @@ async function dustOpen() {
   if (!navigator.gpu)
     throw new Error("this browser has no WebGPU (the GPU access dust removal runs on): use Chrome or Edge");
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-  if (!adapter) throw new Error("WebGPU found no GPU to run dust removal on");
+  if (!adapter) throw new Error("WebGPU found no GPU to run dust removal on" + DUST_FLAGS);
+  // a CPU behind WebGPU (SwiftShader, Mesa's llvmpipe): minutes a frame,
+  // refused (no CPU path behind the GPU's)
+  const info = adapter.info || {},
+    gpu = [info.vendor, info.architecture, info.device, info.description]
+      .filter(Boolean).join(" ") || "an adapter without a name";
+  if (info.isFallbackAdapter || adapter.isFallbackAdapter || DUST_CPU.test(gpu))
+    throw new Error("WebGPU runs on the CPU here (" + gpu + "), not on the graphics card: " +
+                    "dust removal needs the GPU" + DUST_FLAGS);
+  dustGpu = gpu;
   const device = await adapter.requestDevice();
   device.lost.then(() => {
     dustNet = null;
@@ -565,7 +582,7 @@ async function dustOpen() {
     const module = device.createShaderModule({ code: DUST_WGSL_COMMON + code });
     pipes[name] = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
   }));
-  return { device, pipes, weights, at: net.at, kernels, k0, widths: parsed.widths,
+  return { device, gpu, pipes, weights, at: net.at, kernels, k0, widths: parsed.widths,
            shapes: dustShapes(parsed.widths) };
 }
 

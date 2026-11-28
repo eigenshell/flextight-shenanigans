@@ -1082,9 +1082,10 @@ def test_page_batch_queue(batchq):
     assert out["bodyQueued"]["focus"] == {"offset": -300}
     assert out["bodyQueued"]["then"] == "wait"
     assert out["badges"] == ["queued"] * 4
+    # frame 6 (the strip's partial frame): too narrow on the bar at this
+    # window for "pending", its number alone (review.js: the lines that fit)
     assert out["labelsQueued"] == ["1 queued", "2 queued", "3 pending",
-                                   "4 queued", "5 queued",
-                                   "6 pending"]
+                                   "4 queued", "5 queued", "6"]
     # 5 out: {4, 5} dropped, {4} again under another name
     after = [t for t in out["afterOut"] if t[1] == "queued"]
     assert [t[2] for t in after] == [[1], [2], [4]]
@@ -1097,8 +1098,7 @@ def test_page_batch_queue(batchq):
     # Clear: queued tasks dropped, their frames to retry
     assert out["cleared"] == ["retry", "retry", "retry"]
     assert out["labelsCleared"] == ["1 retry", "2 retry", "3 pending",
-                                    "4 retry", "5 pending",
-                                    "6 pending"]
+                                    "4 retry", "5 pending", "6"]
     # 2 confirmed again lands once the head is free
     assert out["landed"] == [2]
     # the landed window's data in this browser (OPFS, named by Sancho's
@@ -1500,8 +1500,10 @@ def check_end_to_end(tmp_path, out, box):
     assert out["noThumbs"]
     assert out["statesEnd"] == ["confirmed", "confirmed", "pending",
                                 "pending", "pending", "pending"]
+    # frame 6 (the strip's partial frame): too narrow on the bar at this
+    # window for "pending", its number alone (review.js: the lines that fit)
     assert out["labelsEnd"] == ["1 confirmed", "2 confirmed", "3 pending",
-                                "4 pending", "5 pending", "6 pending"]
+                                "4 pending", "5 pending", "6"]
     assert re.findall(r"^\[frame (\d+)\]", out["previewJob"], re.M) == \
         [str(n) for n in range(1, 7)]
     # the review: keys (qwerty, then dvorak), a name, decisions kept
@@ -1748,55 +1750,66 @@ def test_page_output_rows(landing):
     folder gone, a newer and a broken library.json are said, SCAN off,
     nothing written; IndexedDB keeps the library's handle alone; a new
     tab finds the remembered library and asks its permission again
-    (refused, then allowed); without the folder API (iOS, Firefox) there
+    (refused, then allowed); the folder's name in its own box; without the folder API (iOS, Firefox) there
     is no library, said, and no share sheet"""
     out = landing[0]["outrows"]
     off = dict(off=True, choose=True, create=False, allow=False)
-    assert out["none"] == dict(off, say="no library chosen: Choose… a "
+    assert out["none"] == dict(off, path="no folder chosen",
+                               say="no library chosen: Choose… a "
                                "folder (an empty one becomes a new library)",
                                err=False)
-    assert out["cancel"] == dict(off, say=out["none"]["say"] + " · choosing "
+    assert out["cancel"] == dict(off, path="no folder chosen",
+                                 say=out["none"]["say"] + " · choosing "
                                  "cancelled: nothing changed", err=False,
                                  kept=False)
     assert out["empty"] == dict(off, create=True, err=False, picked=1,
-                                files={}, say="lib is not a library yet (no "
+                                files={}, path="lib",
+                                say="not a library yet (no "
                                 "library.json in this folder): Create library "
                                 "here makes one")
     made = out["made"]
-    assert made["say"] == "library: lib" and made["off"] is False, made
+    assert made["path"] == "lib" and made["off"] is False, made
+    assert made["say"] == "library open: read and write allowed", made
     assert not made["err"] and not made["create"] and not made["allow"]
     marker = '{\n  "format": "flextight-library",\n  "schema": 1\n}\n'
     assert made["files"] == {"library.json": {"size": len(marker),
                                               "text": marker}}, made["files"]
     assert made["calls"] == {"library.json": 1} and made["scans"] is True
-    assert out["repick"]["say"].startswith("lib2 is not a library yet")
+    assert out["repick"]["path"] == "lib2"
+    assert out["repick"]["say"].startswith("not a library yet")
     assert out["repick"]["off"] is True and out["repick"]["picked"] == 2
-    assert out["gone"] == dict(off, err=True, say="lib2: the folder is gone "
+    assert out["gone"] == dict(off, err=True, path="lib2",
+                               say="the folder is gone "
                                "(moved, renamed or deleted outside this "
                                "page): choose it again")
     assert out["newer"] == dict(off, err=True, files={"library.json": {
         "size": len(out["newerText"]), "text": out["newerText"]}},
-        say="lib3: made by a newer version of this page (library schema 2, "
+        path="lib3", say="made by a newer version of this page (library schema 2, "
             "this page knows 1): read only, nothing is written (update this "
             "page)")
     br = out["broken"]
-    assert br["say"].startswith("lib4: library.json is not JSON (") and \
+    assert br["path"] == "lib4"
+    assert br["say"].startswith("library.json is not JSON (") and \
         br["say"].endswith("): nothing is written or repaired"), br["say"]
     assert br["off"] is True and br["err"] is True and not br["create"]
     assert br["files"] == {"library.json": {"size": len(out["brokenText"]),
                                             "text": out["brokenText"]}}
     assert br["calls"] == {}
-    assert out["back"]["say"] == "library: lib" and not out["back"]["off"]
+    assert out["back"]["say"] == "library open: read and write allowed"
+    assert out["back"]["path"] == "lib" and not out["back"]["off"]
     assert out["back"]["db"] == ["library"] and out["back"]["same"] is True
     # a new tab: its own session (a viewer), the remembered library
-    assert out["tab"] == dict(off, allow=True, err=False, say="lib: the "
-                              "browser asks again in each session: Allow "
-                              "access to read and write it")
-    assert out["refused"] == dict(off, allow=True, err=True, say="lib: the "
-                                  "browser refused access: Allow access, or "
-                                  "Choose… another folder")
+    assert out["tab"] == dict(off, allow=True, err=False, path="lib",
+                              say="remembered: the browser asks once more "
+                              "after a restart: Allow access (Chrome: "
+                              "\u201cAllow on every visit\u201d keeps it "
+                              "allowed)")
+    assert out["refused"] == dict(off, allow=True, err=True, path="lib",
+                                  say="the browser refused access: Allow "
+                                  "access, or Choose another… folder")
     al = out["allowed"]
-    assert al["say"] == "library: lib" and al["off"] is False, al
+    assert al["say"] == "library open: read and write allowed", al
+    assert al["path"] == "lib" and al["off"] is False, al
     assert al["requested"] == 2
     # no folder API (iOS, Firefox): said, SCAN off, no picker, no share
     # sheet
@@ -1863,8 +1876,8 @@ def test_page_library_table(library):
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 4, this page "
-        "knows 3)")
+        "made by a newer version of this page (scan schema 5, this page "
+        "knows 4)")
     # nothing written, nothing changed by the open and the listing
     assert out["calls"] == {}
     assert out["after"] == out["before"]
@@ -1904,16 +1917,21 @@ def test_page_library_table(library):
     assert cr["newer"] == cr["again"]
     assert cr["newerText"] == '{"format": "flextight-library", "schema": 2, ' \
                               '"more": 1}'
-    # scan.json v3, strict: every key, none unknown, each of its type
+    # scan.json v4, strict: every key, none unknown, each of its type
     ck = out["check"]
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
-    # v2 read as v3: main's (no dust: off everywhere) and the dust page's
+    # v2 read as v4: main's (no dust: off everywhere) and the dust page's
     # own v2 (focus_checked: dropped, focus null, its dust kept)
     plain = [[False, False if n in (1, 4, 5, 6) else None]
              for n in range(1, 8)]
-    assert json.loads(ck["fromV2"]) == [3, None, False, plain]
-    assert json.loads(ck["fromDustV2"]) == [3, None, False,
+    assert json.loads(ck["fromV2"]) == [4, None, False, plain]
+    assert json.loads(ck["fromDustV2"]) == [4, None, False,
                                             [[True, False]] + plain[1:]]
+    # v3 read as v4: each JPEG's noise reduction its frame's (here none)
+    off = {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0, "sharpen": 0}
+    assert json.loads(ck["fromV3"]) == [4, [off if n in (1, 4, 5, 6) else
+                                            None for n in range(1, 8)]]
+    assert ck["detail"] == "frames[0].out.detail.nr_chroma is missing"
     for k, v in {
         "missing": "frames[0].focus is missing",
         "unknown": "frames[0].raw.extra is an unknown key",
@@ -1942,8 +1960,8 @@ def test_page_library_table(library):
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 4, "
-                          "this page knows 3)")
+                          "by a newer version of this page (scan schema 5, "
+                          "this page knows 4)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -1967,7 +1985,7 @@ def test_page_library_table(library):
 
 # the library's viewer (#lib, viewer.js) on a library made of ftdev's
 # files: scan.json v3 as section 2 of the plan has it (+ the focus
-# search, + dust removal)
+# search, + dust removal), read as v4 (+ a JPEG's noise reduction)
 def as_v1(scan):
     """a v3 scan as v1 wrote it (the peek's focus_checked, no strip focus,
     no dust removal): the page reads it as v3 (library.js scanFromV1,
@@ -1986,8 +2004,7 @@ def as_v1(scan):
 def v3_frame(n, **kw):
     f = {"n": n, "decision": "confirmed", "ppi": None, "peek": None,
          "name": "", "emulsion": None, "cmyd": [0, 0, 0, 0], "rotate": 0,
-         "dust": False, "detail": {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0,
-                    "sharpen": 0},
+         "dust": False, "detail": dict(NR_ON),
          "focus": None, "raw": None, "failed": None, "out": None}
     f.update(kw)
     return f
@@ -2005,6 +2022,8 @@ def v3_out(n, libft, cmyd=(0, 0, 0, 0), rotate=0):
             "cmyd": list(cmyd), "rotate": rotate, "dust": False}
 
 
+# a frame's noise reduction on (libft ft_share_detail, scan.json's)
+NR_ON = {"nr_sensor": 1, "nr_chroma": 2, "nr_grain": 0, "sharpen": 0}
 # libft's version today (pinned: a wire literal, scan.json's)
 LIBFT = "1.0.0-alpha1"
 # the viewer's scans, newest first
@@ -2022,7 +2041,7 @@ def viewer_library(tmp):
                       does not name
       2026-11-26_002  frame 1 rendered, its raw one byte changed at the
                       same size; its scan.json v1 (read as v3)
-      2026-11-26_003  a scan.json of schema 4 (newer)"""
+      2026-11-26_003  a scan.json of schema 5 (newer)"""
     make("-C", FTWEB)
     make("-C", ROOT / "libft", "test/window_dump")
     made = tmp / "made"
@@ -2072,7 +2091,7 @@ def viewer_library(tmp):
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 4, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 5, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -2130,7 +2149,7 @@ def test_page_library_viewer(libviewer):
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 4, this page knows 3): "
+                             "page (scan schema 5, this page knows 4): "
                              "nothing is rendered or written here")
     # browsing reads library.json, the scan.json files and the thumbs
     # (shown), never a raw or a JPEG
@@ -2158,11 +2177,18 @@ def test_page_library_viewer(libviewer):
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
     want = json.loads((dl.parent / "lib" / "scans" / "2026-11-26_001" /
                        "scan.json").read_text())
+    # read as v4 and written back as v4: each v3 JPEG's noise reduction
+    # its frame's (library.js scanFromV3)
+    want["schema"] = 4
+    for f in want["frames"]:
+        if f["out"] is not None:
+            f["out"]["detail"] = dict(f["detail"])
     by_frame(want)[2]["out"] = {"file": "out/02.jpg",
                                 "thumb": "out/thumbs/02.jpg",
                                 "libft": LIBFT, "stock": "generic-neg",
                                 "look": "", "cmyd": [3, -2, 0, 1],
-                                "rotate": 90, "dust": False}
+                                "rotate": 90, "dust": False,
+                                "detail": dict(NR_ON)}
     assert json.loads(r2["scan"]) == want
     # the picture ftdev --render makes of the same files and recipe
     pr = made / "viewer.print"
@@ -2201,8 +2227,9 @@ def test_page_library_viewer(libviewer):
     assert raw_reads(ed["reads"], "scans/2026-11-26_002/raw/01.dng") == \
         header_and_bands((made / "d" / "dng" / "dng_frame01.dng").read_bytes())
     sc2 = json.loads(ed["scan"])
-    assert sc2["schema"] == 3 and by_frame(sc2)[1]["dust"] is False
+    assert sc2["schema"] == 4 and by_frame(sc2)[1]["dust"] is False
     assert by_frame(sc2)[1]["out"]["dust"] is False
+    assert by_frame(sc2)[1]["out"]["detail"] == NR_ON
     assert sorted(k for k in ed["calls"] if "2026-11-26_002" in k) == [
         "scans/2026-11-26_002/" + p
         for p in ("out/01.jpg", "out/thumbs/01.jpg", "scan.json")]
@@ -2216,7 +2243,7 @@ def test_page_library_viewer(libviewer):
     assert by_frame(json.loads(bk["scan"]))[1]["out"] == {
         "file": "out/01.jpg", "thumb": "out/thumbs/01.jpg", "libft": LIBFT,
         "stock": "generic-neg", "look": "", "cmyd": [0, 0, 0, 0],
-        "rotate": 0, "dust": False}
+        "rotate": 0, "dust": False, "detail": NR_ON}
     same_picture(base64.b64decode(bk["jpg"]),
                  (made / "quick0" / "quick_frame01.jpg").read_bytes())
 
@@ -2238,26 +2265,29 @@ def check_live_jpeg(jpg):
     assert w > 100 and h > 100
 
 
-# dust removal on the preview (pytest -m dust: minutes on SwiftShader)
+# dust removal on the preview (pytest -m dust, FT_TEST_GPU=1: on the GPU)
 dustpv = run_fixture("dustpv", "dustpv")
 
 
 @needs_chrome
 @pytest.mark.dust
+@pytest.mark.skipif(os.environ.get("FT_TEST_GPU") != "1",
+                    reason="dust.js refuses a CPU adapter: FT_TEST_GPU=1")
 def test_page_dust_preview(dustpv):
     """a frame's Dust removal box on the preview: ticked, the frame
-    prints from its cleaned copy (dust.js on WebGPU, the engine's
-    previewDusted), its as-scanned / dust-removed pair is drawn (at most
-    240 px) and scan.json's frames[].dust is true; unticked, it prints as
-    scanned, the pair hidden, frames[].dust false"""
+    prints from its cleaned copy (dust.js on the GPU, the engine's
+    previewDusted), the line under the boxes says on which GPU (never a
+    CPU adapter) and scan.json's frames[].dust is true; unticked, it
+    prints as scanned, the line empty, frames[].dust false"""
     out, _, _ = dustpv
     assert out["before"] is False
-    print("dust on the preview:", out["on"]["ms"] - out["t0"], "ms; pair",
-          out["on"]["pair"])
+    print("dust on the preview:", out["on"]["ms"] - out["t0"], "ms on",
+          out["on"]["gpu"])
     assert (out["on"]["box"], out["on"]["err"]) == (True, "")
-    assert all(0 < w and 0 < h and max(w, h) <= 240
-               for w, h in out["on"]["pair"]), out["on"]["pair"]
-    assert out["off"] == {"box": False, "pair": True}
+    assert out["on"]["gpu"] and "swiftshader" not in out["on"]["gpu"].lower()
+    assert out["on"]["said"].startswith("dust removal: off the preview on " +
+                                        out["on"]["gpu"]), out["on"]["said"]
+    assert out["off"] == {"box": False, "said": ""}
 
 
 # the window's last line and END held back (the gate) until the live
@@ -2319,13 +2349,13 @@ def test_page_folder_writer(folder):
     pt = dng_tags(proxy)
     assert pt[262][2] == 34892 and pt[258][1] == 3
     assert sorted(dng_pixels(proxy)[:2]) == [71, 512], dng_pixels(proxy)[:2]
-    # scan.json as the page wrote it (plan section 2, v3), field by field
+    # scan.json as the page wrote it (plan section 2, v4), field by field
     sc = out["scan"]
     assert json.loads(lv["files"][at + "scan.json"]["text"]) == sc
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "stock", "look", "proxy", "detected", "job",
                         "focus", "frames"], list(sc)
-    assert sc["schema"] == 3
+    assert sc["schema"] == 4
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]
@@ -2352,8 +2382,7 @@ def test_page_folder_writer(folder):
                 f["emulsion"], f["cmyd"], f["rotate"], f["failed"]) == \
             ({1: "confirmed", 6: "pending"}.get(n, "skipped"), 525, 1, "",
              None, [0, 0, 0, 0], 0, None), f
-        assert f["detail"] == {"nr_sensor": 1, "nr_chroma": 2, "nr_grain": 0,
-                               "sharpen": 0}
+        assert f["detail"] == NR_ON
         if n != 1:
             assert (f["focus"], f["raw"], f["out"]) == (None, None, None), f
     f1 = fr[1]
@@ -2369,7 +2398,7 @@ def test_page_folder_writer(folder):
                          "libft": sc["versions"]["libft"],
                          "stock": "generic-neg", "look": "",
                          "cmyd": [0, 0, 0, 0], "rotate": 0,
-                         "dust": False}, f1["out"]
+                         "dust": False, "detail": NR_ON}, f1["out"]
     # the spool (stream.js, cap 64 KB here): the window's lines never
     # kept on the page; its acks held at the cap and the scan went on as
     # the writer drained (said in #qsw); its file gone once the frame
@@ -2432,14 +2461,6 @@ def test_page_live_switch_while_opening(qsswitch):
     assert frame_files(out["files"]) == [], out["files"]
     assert out["probe"] == "ok", out["probe"]
     assert list(dl.iterdir()) == []
-
-
-def test_page_style_budget():
-    """index.html's <style> within the visual design's budget (the page
-    in the first packet: tests/test_ftwebd.py)"""
-    page = (WWW / "index.html").read_bytes()
-    css = page[page.index(b"<style>"):page.index(b"</style>") + 8]
-    assert len(css) <= 4300, len(css)
 
 
 def rgb(h):

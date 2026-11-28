@@ -20,7 +20,7 @@ pythonpath = ["."]
 testpaths = ["tests"]
 # the one-off reverse-engineering tools' tests (tools/) stay out of the
 # default run and CI; pytest -m tools runs them. The dust network's page
-# test (SwiftShader's WebGPU: minutes) likewise: pytest -m dust
+# test (on the GPU only: FT_TEST_GPU=1) likewise: pytest -m dust
 addopts = ["-m", "not tools and not dust"]
 markers = [
     "tools: a test of a one-off reverse-engineering script in tools/",
