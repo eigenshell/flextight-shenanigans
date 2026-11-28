@@ -1589,8 +1589,9 @@ async function folder(out) {
 // broken library.json (read only, never rewritten), the library again
 // (IndexedDB: its handle alone); a new tab: the remembered library, its
 // permission asked again (refused, then allowed); no folder API
-const SAY = 'document.getElementById("oq-say").textContent';
-const CARD = `({say:${SAY},err:document.getElementById("oq-say").classList.contains("err"),
+const SAY = 'document.getElementById("oq-say").textContent',
+  PATH = 'document.getElementById("oq-path").textContent';
+const CARD = `({path:${PATH},say:${SAY},err:document.getElementById("oq-say").classList.contains("err"),
   off:document.getElementById("scan").disabled,choose:!document.getElementById("oq-choose").hidden,
   create:!document.getElementById("oq-create").hidden,allow:!document.getElementById("oq-allow").hidden})`;
 // an OPFS folder (name) with one file in it (text), made from the page
@@ -1619,7 +1620,7 @@ async function outrows(out) {
   // a re-pick wins: another empty folder; then gone outside the page
   await ev('window.__pick="lib2"');
   await ev('document.getElementById("oq-choose").click()');
-  await until('/^lib2 /.test(' + SAY + ')', "repick", 10000);
+  await until(PATH + '==="lib2"&&/not a library yet/.test(' + SAY + ')', "repick", 10000);
   out.repick = Object.assign(await ev(CARD), { picked: await ev("window.__picked") });
   await ev('navigator.storage.getDirectory().then(r=>r.removeEntry("lib2",{recursive:true}))');
   await ev("outSession()");
@@ -1631,11 +1632,11 @@ async function outrows(out) {
   await ev(MKLIB("lib4", "library.json", broken));
   await ev('window.__calls={};window.__pick="lib3"');
   await ev('document.getElementById("oq-choose").click()');
-  await until('/^lib3: /.test(' + SAY + ')', "newer", 10000);
+  await until(PATH + '==="lib3"&&/newer/.test(' + SAY + ')', "newer", 10000);
   out.newer = Object.assign(await ev(CARD), { files: await ev(LIB_LS("lib3")) });
   await ev('window.__pick="lib4"');
   await ev('document.getElementById("oq-choose").click()');
-  await until('/^lib4: /.test(' + SAY + ')', "broken", 10000);
+  await until(PATH + '==="lib4"&&/library.json/.test(' + SAY + ')', "broken", 10000);
   out.broken = Object.assign(await ev(CARD), { files: await ev(LIB_LS("lib4")), calls: await ev("window.__calls") });
   out.newerText = newer;
   out.brokenText = broken;
@@ -1647,7 +1648,7 @@ async function outrows(out) {
     db: await ev(`libDB().then(db=>new Promise(y=>{const q=db.transaction("folders").objectStore("folders").getAllKeys();q.onsuccess=()=>y(q.result)}))`),
     same: await ev('Promise.all([libGet(),navigator.storage.getDirectory().then(r=>r.getDirectoryHandle("lib"))]).then(([a,b])=>a.isSameEntry(b))') });
   // a new tab (its own session, a viewer): the remembered library, its
-  // permission asked again (Chrome: once per session): refused, allowed
+  // permission asked again (Chrome: once after a restart): refused, allowed
   const t2 = await tab();
   await fsa("prompt", "denied", "", t2, false);
   await cdp("Page.navigate", { url: R().url }, t2);
@@ -1836,21 +1837,22 @@ async function recover(out) {
 // a function run in the page (its source sent, so page globals inside),
 // its arguments as JSON
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
-// scan.json v3 as the plan's table has it (plan 2026-11-26 section 2,
-// + the focus search, + dust removal): a frame, its raw and out
-// records, a scan
+// scan.json v4 as the plan's table has it (plan 2026-11-26 section 2,
+// + the focus search, + dust removal, + a JPEG's noise reduction): a
+// frame, its raw and out records, a scan
 const NN2 = (n) => String(n).padStart(2, "0");
-const V3_FRAME = (n, o = {}) => Object.assign({
+const V4_FRAME = (n, o = {}) => Object.assign({
   n, decision: "confirmed", ppi: null, peek: null, name: "", emulsion: null, cmyd: [0, 0, 0, 0],
   rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
   raw: null, failed: null, out: null }, o);
-const V3_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+const V4_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
                                 task: 7, boot: 1 });
-const V3_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+const V4_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
                          libft: "1.0.0-alpha1", stock: "portra400", look: "", cmyd: [0, 0, 0, 0],
-                         rotate: 0, dust: false });
-const V3_SCAN = (frames, o = {}) => Object.assign({
-  schema: 3, created: "2026-11-26T10:00:00",
+                         rotate: 0, dust: false,
+                         detail: { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 } });
+const V4_SCAN = (frames, o = {}) => Object.assign({
+  schema: 4, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   stock: "portra400", look: "", proxy: null, detected: null, job: null, focus: null,
@@ -1879,16 +1881,16 @@ async function library(out) {
   await fsa("granted", "granted", "", R().sid, false);
   await bare();
   await ev(KIT);
-  const s1 = V3_SCAN([
-    V3_FRAME(1, { raw: V3_RAW(1, 10), out: V3_OUT(1) }),
-    V3_FRAME(2, { raw: V3_RAW(2, 10) }),
-    V3_FRAME(3, { raw: V3_RAW(3, 10) }),
-    V3_FRAME(4, { raw: V3_RAW(4, 10), out: V3_OUT(4) }),
-    V3_FRAME(5, { raw: V3_RAW(5, 10), out: V3_OUT(5) }),
-    V3_FRAME(6, { raw: V3_RAW(6, 10), out: V3_OUT(6) }),
-    V3_FRAME(7, { decision: "pending" }),
+  const s1 = V4_SCAN([
+    V4_FRAME(1, { raw: V4_RAW(1, 10), out: V4_OUT(1) }),
+    V4_FRAME(2, { raw: V4_RAW(2, 10) }),
+    V4_FRAME(3, { raw: V4_RAW(3, 10) }),
+    V4_FRAME(4, { raw: V4_RAW(4, 10), out: V4_OUT(4) }),
+    V4_FRAME(5, { raw: V4_RAW(5, 10), out: V4_OUT(5) }),
+    V4_FRAME(6, { raw: V4_RAW(6, 10), out: V4_OUT(6) }),
+    V4_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V3_SCAN([V3_FRAME(1, { raw: V3_RAW(1, 4) })]);
+  const one = V4_SCAN([V4_FRAME(1, { raw: V4_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   // the table's library, t/
   await inPage(async (s1, one, lib1) => {
@@ -1931,7 +1933,7 @@ async function library(out) {
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 4, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 5, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -1999,7 +2001,7 @@ async function library(out) {
     r.newerText = (await __kit.texts("n"))["library.json"];
     return r;
   });
-  // scan.json v3, strict: a valid scan, then one change each
+  // scan.json v4, strict: a valid scan, then one change each
   out.check = await inPage((s1) => {
     const r = { valid: scanCheck(s1) }, c = (f) => {
       const o = JSON.parse(JSON.stringify(s1));
@@ -2026,7 +2028,7 @@ async function library(out) {
                                               sweep: [-20, 0, 20], stats: "" }));
     r.source = c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
                                                sweep: [], stats: "" }));
-    // read as v3 (scanState): main's v2 (no dust anywhere), and a v2 the
+    // read as v4 (scanState): main's v2 (no dust anywhere), and a v2 the
     // dust page wrote before the focus search's (focus_checked, dust kept)
     const read = (f) => {
       const o = JSON.parse(JSON.stringify(s1));
@@ -2043,6 +2045,16 @@ async function library(out) {
         if (x.out) delete x.out.dust;
       }
     });
+    // a v3: its JPEGs' noise reduction their frames' own
+    r.fromV3 = (() => {
+      const o = JSON.parse(JSON.stringify(s1));
+      o.schema = 3;
+      for (const x of o.frames) if (x.out) delete x.out.detail;
+      const st = scanState(JSON.stringify(o));
+      return st.state !== "ok" ? st.why
+        : JSON.stringify([st.scan.schema, st.scan.frames.map((x) => x.out && x.out.detail)]);
+    })();
+    r.detail = c((o) => (o.frames[0].out.detail = { nr_sensor: 1 }));
     r.fromDustV2 = read((o) => {
       o.schema = 2;
       delete o.focus;
@@ -2200,11 +2212,12 @@ async function libviewer(out) {
 
 // landing: the output rows, then the look (each its own navigation;
 // out.outrows, out.look)
-// dustpv: dust removal on the preview (review.js pvDust; dust.js on
-// SwiftShader's WebGPU with quixote/www/dust.bin): frame 1's box ticked,
-// it prints from the cleaned copy (the engine's previewDusted 1), its
-// before / after pair is drawn and scan.json says so; unticked, as
-// scanned again, no pair
+// dustpv: dust removal on the preview (review.js pvDust; dust.js on the
+// machine's GPU, FT_TEST_GPU=1: it refuses SwiftShader; with
+// quixote/www/dust.bin): frame 1's box ticked, it prints from the
+// cleaned copy (the engine's previewDusted 1), its line under the boxes
+// says on which GPU, scan.json says so; unticked, as scanned again, the
+// line empty
 async function dustpv(out) {
   await previewEnd();
   await ev("startMs=1e9");
@@ -2214,15 +2227,14 @@ async function dustpv(out) {
   await ev('document.getElementById("fdust").click()');
   await until('(async()=>dustOf(1)&&!pvDusting.size&&(await ft("previewDusted",1))===1)()', "frame 1 cleaned", 240000)
     .catch(async (e) => { throw new Error(e.message + " err: " + (await ev('pvDustErr.get(1)||""'))); });
-  await until('!document.getElementById("fdc").hidden&&document.getElementById("fdc").dataset.frame==="1"', "the pair drawn", 60000);
   out.on = { box: await ev('document.getElementById("fdust").checked'), err: await ev('pvDustErr.get(1)||""'),
-             pair: await ev('["fdb","fda"].map(i=>[document.getElementById(i).width,document.getElementById(i).height])'),
+             said: await ev('document.getElementById("fds").textContent'), gpu: await ev("dustGpu"),
              ms: await ev("performance.now()") };
   await until(scanHas("F(1).dust===true"), "dust saved");
   await ev('document.getElementById("fdust").click()');
   await until('(async()=>!dustOf(1)&&!pvDusting.size&&(await ft("previewDusted",1))===0)()', "frame 1 as scanned", 60000);
   await until(scanHas("F(1).dust===false"), "dust off saved");
-  out.off = { box: await ev('document.getElementById("fdust").checked'), pair: await ev('document.getElementById("fdc").hidden') };
+  out.off = { box: await ev('document.getElementById("fdust").checked'), said: await ev('document.getElementById("fds").textContent') };
 }
 async function landing(out) {
   await outrows(out.outrows = {});

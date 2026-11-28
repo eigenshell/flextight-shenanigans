@@ -28,7 +28,7 @@ function localTime(d) {
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" +
     p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }
-// SCAN's new scan: its scan.json (v3, library.js scanCheck) from the
+// SCAN's new scan: its scan.json (v4, library.js scanCheck) from the
 // landing's choices (ppi, the holder picked, the film, the JPEG box) and
 // the engine's and Sancho's versions; the rest is filled as it goes
 async function scanNew(ppi, holder, stock, jpeg) {
@@ -141,7 +141,15 @@ const SC = {
 };
 // the image beds' fill (index.html's --bed)
 const BED = "#161616";
-const CSS = `#rv .pair{flex-wrap:nowrap;gap:6px}#rv .pair figure{margin:0;flex:1 1 0;min-width:0}#rv .pair canvas{display:block;width:100%;height:auto;background:var(--bed)}#rv .pair figcaption{font-size:10px;color:var(--dim)}
+// the review's work area (wide screens): the strip bar, the progress,
+// the status (a fixed height, its own scroll: words coming and going
+// never move the large view) and the large view on the left, the
+// frame's panel down the right, all in one screen (--top: where it
+// starts, fitWork); the jobs and the log under it. A phone: one column,
+// as long as it is
+const CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px 24px;height:calc(100dvh - var(--top,0px) - 14px);min-height:560px;margin-bottom:26px}
+.work>.bar{grid-area:1/1}.work>.prog{grid-area:2/1;margin:0;height:14px}.work>.sts{grid-area:3/1;min-width:0;height:88px;overflow:auto}.work>#bw{grid-area:4/1}
+.work>aside{grid-area:1/2/5/3;align-self:start;max-height:100%;display:flex;flex-direction:column;padding:30px 10px 10px 14px}.pan{overflow:auto;min-height:0;padding:0 4px 6px 0}
 #rv .bar{background:var(--bed);border:var(--b);border-block:12px solid var(--bed2);box-shadow:var(--s);padding:8px 0}
 .sw{position:relative}#live{display:block;width:100%;height:auto;max-height:140px;object-fit:contain;cursor:pointer;image-rendering:auto;touch-action:none}
 #marks{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
@@ -155,11 +163,11 @@ ${Object.entries(SC)
   .map(([k, c]) => "." + k.split(" ")[0] + "{--c:" + c + "}")
   .join("")}
 .tag{display:inline-block;font:700 11px var(--m);background:var(--c,var(--plate));border:2px solid var(--ink);padding:1px 6px;text-transform:uppercase}
-.view{display:grid;grid-template-columns:1fr 310px;gap:26px;align-items:start;margin:26px 0}
-#bw{background:var(--bed);border:var(--b);box-shadow:var(--s);text-align:center;overflow:hidden}#bw.z{overflow:auto;max-height:80vh;text-align:left}
-#big{max-width:100%;vertical-align:top;touch-action:none}#bw.z #big{max-width:none}
-aside{box-shadow:8px 8px 0 var(--blue);margin:0}aside .row{margin-top:14px}
-.n{display:flex;align-items:end;gap:12px;border-bottom:3px dashed #0003;padding-bottom:8px;margin-bottom:12px}#fno{font:900 80px/.9 var(--d)}
+#bw{background:var(--bed);border:var(--b);box-shadow:var(--s);overflow:hidden;min-height:0;display:flex;align-items:center;justify-content:center}#bw.z{display:block;overflow:auto}
+#big{max-width:100%;vertical-align:top;touch-action:none;flex:none}#bw.z #big{max-width:none}
+aside{box-shadow:8px 8px 0 var(--blue);margin:0}aside .row{margin-top:10px}#fds:empty{display:none}#fds{margin:8px 0 0}
+.n{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;align-items:end;justify-items:start;border-bottom:3px dashed #0003;padding-bottom:8px}#fno{font:900 60px/.9 var(--d);grid-row:span 2}
+#rv aside #name{font-size:15px;letter-spacing:.04em;min-height:36px;padding:4px 8px}
 .k{display:grid;grid-template-columns:22px 3em 1fr 44px 44px;gap:8px;align-items:center;padding:6px 0;border-bottom:3px dashed #0002}
 .k i{font:900 22px var(--d)}.k button{padding:0}
 kbd{font:700 10px var(--m);background:var(--yel);color:var(--ink);border:2px solid var(--ink);padding:0 3px;margin-right:3px;white-space:nowrap;text-transform:none}
@@ -172,25 +180,24 @@ details{color:var(--dim);font-size:12px;margin-top:12px}
 dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 12px 0 var(--ink);padding:18px;max-width:min(92vw,420px)}dialog::backdrop{background:#0006}
 #km{position:fixed;inset:10% 10% auto;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:14px;z-index:6;max-height:80vh;overflow:auto}
 #km td{padding:3px 10px 3px 0;border:0}
-@media (max-width:700px){.view{grid-template-columns:1fr}#toast{left:16px}}`;
-const HTML = `<div class="bar"><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
+@media (min-width:701px){#rv aside :is(button,select){min-height:36px}#rv .k button{min-height:34px}#rv aside label{min-height:30px;border:0;gap:6px}#rv aside .row{margin-top:8px;gap:4px 14px}#rv .k{padding:3px 0}#rv .acts button{padding:3px 2px}}
+@media (max-width:700px){#rv .work{display:block;height:auto;min-height:0}.work>*{margin-bottom:14px}.work>.prog{margin:18px 0 14px;height:26px}.work>aside{max-height:none}.work>.sts{height:auto;overflow:visible}.pan{overflow:visible}#bw{display:block;text-align:center}#bw.z{max-height:80vh;text-align:left}#toast{left:16px}}`;
+const HTML = `<div class="work" id="rvw"><div class="bar"><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
 <div class="prog"><div id="pb"></div></div>
-<div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="inv" aria-pressed="false" disabled title="the whole strip printed (its own balance, over what has come so far)">Invert</button><button id="clr" hidden>Clear queue</button><button id="alw" hidden>Allow the folder and go on</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
+<div class="sts"><div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="inv" aria-pressed="false" disabled title="the whole strip printed (its own balance, over what has come so far)">Invert</button><button id="clr" hidden>Clear queue</button><button id="alw" hidden>Allow the folder and go on</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
 <div class="note"><span id="gridn"></span></div>
 <div class="note" id="qsw" role="status" aria-live="polite"></div>
-<canvas id="fz" hidden></canvas>
-<div class="view"><div id="bw"><canvas id="big" width="0" height="0"></canvas></div>
-<aside><h2><em>P</em>Print</h2><div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper the strip prints on"></select></div>
-<h2><em id="ftab">—</em>Frame</h2><div class="n"><b id="fno">—</b><span id="fst" class="tag"></span></div>
-<div class="row"><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
+<canvas id="fz" hidden></canvas></div>
+<div id="bw"><canvas id="big" width="0" height="0"></canvas></div>
+<aside><h2><em id="ftab">—</em>Frame</h2><div class="pan"><div class="n"><b id="fno">—</b><span id="fst" class="tag"></span><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
+<div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper the strip prints on"></select></div>
 <div id="keys"></div>
-<div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button></div>
-<div class="row"><select id="fppi" aria-label="Frame resolution"></select><label class="note"><input type="checkbox" id="fpk"> Focus peek</label><label class="note"><input type="checkbox" id="fdust"> Dust removal</label></div>
-<div class="row pair" id="fdc" hidden><figure><canvas id="fdb"></canvas><figcaption>as scanned</figcaption></figure><figure><canvas id="fda"></canvas><figcaption>dust removed</figcaption></figure></div>
+<div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button><select id="fppi" aria-label="Frame resolution"></select></div>
+<div class="row"><label class="note"><input type="checkbox" id="fpk"> Focus peek</label><label class="note"><input type="checkbox" id="fdust"> Dust removal</label><label class="note"><input type="checkbox" id="fnr"> Noise reduction</label></div>
+<p class="note" id="fds" role="status"></p>
 <div class="row acts"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
-<div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button></div>
-<div class="row acts"><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>
-<p class="note"><a href="#" id="kh">keys (?)</a></p></aside></div>
+<div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>
+<p class="note"><a href="#" id="kh">keys (?)</a></p></div></aside></div>
 <section><h2><em>J</em>Jobs</h2><table id="jobs"></table></section><div id="fmw" class="note err" style="white-space:pre-line"></div>
 <details><summary>Log</summary><pre id="log"></pre></details>
 <div id="toast" hidden><span id="tt"></span><button id="tc">Cancel</button></div>
@@ -220,6 +227,15 @@ const ppiOf = (n) => fppi[n] || (scan ? scan.ppi : 0),
 // unless set; any time, before or after the frame is written
 let dusts = {};
 const dustOf = (n) => !!dusts[n];
+// each frame's noise reduction (its JPEG's; libft ft_look_detail), the
+// scan's frames[].detail: ft_share_detail unless set; off: nr_sensor 0.
+// Any time, before or after the frame is written
+const NR_ON = { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 },
+  NR_OFF = { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 };
+let nrs = {};
+const nrOf = (n) => nrs[n] || NR_ON,
+  nrOn = (n) => nrOf(n).nr_sensor > 0,
+  sameDetail = (a, b) => !!a && !!b && a.nr_sensor === b.nr_sensor && a.nr_chroma === b.nr_chroma;
 let pvOk = 0,
   pvImg = null,
   kk = {},
@@ -309,6 +325,7 @@ function scanSync() {
     e.ppi = ppiOf(f.n) || null;
     e.peek = peekOf(f.n);
     e.dust = dustOf(f.n);
+    e.detail = Object.assign({}, nrOf(f.n));
     if (gen.ok) {
       e.name = nm[f.n] || "";
       e.cmyd = kOf(f.n).slice();
@@ -444,6 +461,7 @@ async function review(s) {
     $("rv").innerHTML = HTML;
     wire();
   }
+  fitWork();
   // the scan's read first in line: a writer pulled from here on waits
   // for it (scanDirs)
   let opened;
@@ -463,6 +481,7 @@ async function review(s) {
   fppi = {};
   fpeek = {};
   dusts = {};
+  nrs = {};
   landed = [];
   sel = 0;
   kk = {};
@@ -670,11 +689,13 @@ async function edits() {
   fppi = {};
   fpeek = {};
   dusts = {};
+  nrs = {};
   for (const f of scan.frames) {
     dec[f.n] = f.decision;
     if (f.ppi !== null) fppi[f.n] = f.ppi;
     if (f.peek !== null) fpeek[f.n] = f.peek;
     if (f.dust) dusts[f.n] = true;
+    nrs[f.n] = Object.assign({}, f.detail);
   }
   try {
     await printFrom(scan);
@@ -1432,12 +1453,14 @@ const MONO =
   'ui-monospace,"SF Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,Menlo,monospace';
 // the pointer in the strip bar's own pixels
 function livePos(e) {
+  // the strip drawn inside its box (object-fit: contain: a wide bar
+  // shows it at its height, centred)
   const c = $("live"),
-    r = c.getBoundingClientRect();
-  return [
-    ((e.clientX - r.left) * c.width) / r.width,
-    ((e.clientY - r.top) * c.height) / r.height,
-  ];
+    r = c.getBoundingClientRect(),
+    k = Math.min(r.width / c.width, r.height / c.height),
+    x0 = (r.width - c.width * k) / 2,
+    y0 = (r.height - c.height * k) / 2;
+  return [(e.clientX - r.left - x0) / k, (e.clientY - r.top - y0) / k];
 }
 const frameAt = (x, y) =>
   frames.find((f) => x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h);
@@ -1827,6 +1850,7 @@ async function pvDust(n) {
     }
   })();
   pvDusting.set(n, job);
+  dustSay(n);
   try {
     await job;
   } catch (e) {
@@ -1834,6 +1858,7 @@ async function pvDust(n) {
     st("frame " + n + ": dust removal on the preview: " + e.message, 1);
   } finally {
     pvDusting.delete(n);
+    dustSay(n);
   }
 }
 // the selection's neighbours printed while the worker is idle (no call
@@ -1888,8 +1913,17 @@ function viewOf(f, r, I) {
     tw = r % 180 ? V.h : V.w,
     th = r % 180 ? V.w : V.h,
     CW = Math.round($("bw").clientWidth * dpr),
-    CH = Math.round(Math.min(innerHeight * 0.66, 640) * dpr);
+    CH = Math.round((wideView() ? $("bw").clientHeight : Math.min(innerHeight * 0.66, 640)) * dpr);
   return { V, tw, th, k: Math.min(CW / tw, CH / th) };
+}
+// the work area in one screen (CSS: wider than a phone): the large view
+// fills its bed; a phone's bed is as tall as its print
+const wideView = () => !matchMedia("(max-width:700px)").matches;
+// the work area's top on the page (--top: its height is the rest of the
+// screen), measured again when the header above it changes
+function fitWork() {
+  const w = $("rvw");
+  if (w) w.style.setProperty("--top", Math.round(w.getBoundingClientRect().top + scrollY) + "px");
 }
 // frame f's print edge in canvas px (drawBig's and prefetch's: one key)
 const edgeOf = (f) =>
@@ -1900,6 +1934,7 @@ async function drawBig(tok) {
     f = frame(sel);
   if (!f) {
     c.width = c.height = 0;
+    c.style.width = c.style.height = "";
     return;
   }
   const dpr = devicePixelRatio,
@@ -1920,15 +1955,18 @@ async function drawBig(tok) {
     c.width = bigPrint.width;
     c.height = bigPrint.height;
     c.style.width = c.width / dpr + "px";
+    c.style.height = c.height / dpr + "px";
     c.getContext("2d").drawImage(bigPrint, 0, 0);
     G = null;
     return;
   }
-  c.style.width = "";
   const I = stripImg(),
     { V, tw, th, k } = viewOf(f, r, I);
   c.width = Math.round(tw * k);
   c.height = Math.round(th * k);
+  // its size on screen: the bed's, at most (viewOf fits it)
+  c.style.width = c.width / dpr + "px";
+  c.style.height = c.height / dpr + "px";
   G = {
     k,
     r,
@@ -2214,41 +2252,35 @@ function frameCtrls(n) {
   $("fdust").checked = dustOf(n);
   $("fdust").disabled = !f;
   $("fdust").title = "the dust taken off this frame's JPEG, on the GPU, from its DNG once written " +
-    "(the DNG stays as scanned)";
-  dustPair(n);
+    "(the DNG stays as scanned); the library's editor shows it before and after";
+  // noise reduction: never locked either (a frame written gets its JPEG
+  // again)
+  $("fnr").checked = nrOn(n);
+  $("fnr").disabled = !f;
+  $("fnr").title = "the sensor noise taken off this frame's JPEG (luma and colour; the DNG " +
+    "stays as scanned): seen at 1:1 in the JPEG";
+  dustSay(n);
 }
-// a frame with dust removal: its preview as scanned and with the dust
-// off, side by side under its settings (DUST_PAIR_EDGE px), each drawn
-// once its cleaning is through; none for a frame without
-const DUST_PAIR_EDGE = 240;
-let pairTok = 0,
-  pairT = 0;
-async function dustPair(n) {
-  const tok = ++pairTok,
-    box = $("fdc");
-  // data-frame: the frame whose pair is drawn ("": none yet)
-  box.dataset.frame = "";
-  box.hidden = !(pvOk && frame(n) && dustOf(n));
-  if (box.hidden) return;
-  try {
-    await pvDust(n);
-    const [a, b] = await Promise.all([ft("previewPrintScanned", n, DUST_PAIR_EDGE),
-                                      ft("previewPrint", n, DUST_PAIR_EDGE)]);
-    if (tok !== pairTok) return;
-    for (const [id, d] of [["fdb", a], ["fda", b]]) {
-      const c = $(id);
-      c.width = d.w;
-      c.height = d.h;
-      c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h), 0, 0);
-    }
-    box.dataset.frame = String(n);
-  } catch (e) {
-    if (tok === pairTok) box.hidden = true;
-  }
+// the selected frame's dust removal said under its boxes: being taken
+// off the preview, off (on which GPU; the preview's 525 ppi takes about a
+// quarter of the dust's density, the JPEG from its DNG three quarters:
+// notes/despeckle-lab/webgpu-check), or why not
+function dustSay(n) {
+  const el = $("fds");
+  if (!el || n !== sel) return;
+  const why = pvDustErr.get(n);
+  el.classList.toggle("err", !!why);
+  el.title = "the preview's 525 ppi takes about a quarter of the dust's density off, " +
+    "the JPEG (from its DNG, at its own resolution) about three quarters";
+  el.textContent = !frame(n) || !dustOf(n) ? ""
+    : why ? "dust removal on the preview: " + why
+    : pvDusting.has(n) ? "dust removal: taking it off the preview on the GPU\u2026"
+    : !pvOk ? "dust removal: on the JPEG (no preview here)"
+    : "dust removal: off the preview" + (dustGpu ? " on " + dustGpu : "");
 }
 // a frame's dust removal turned on or off: kept (the scan's
 // frames[].dust); a frame already written whose JPEG was made the other
-// way gets it again (dustRender)
+// way gets it again (outRender)
 function dustSet(n, on) {
   const e = scan && scan.frames.find((x) => x.n === n);
   if (!frame(n) || !scan || !ctl()) {
@@ -2261,15 +2293,30 @@ function dustSet(n, on) {
   scanSave();
   frameCtrls(n);
   redraw();
-  if (e && e.raw && e.out && e.out.dust !== on) dustRender(scanAt, n);
+  if (e && e.raw && e.out && e.out.dust !== on) outRender(scanAt, n);
 }
-// frame n's JPEG made again from its DNG with the scan's recipe and its
-// dust removal (viewer.js vwRender: one render at a time; dust.js on the
-// GPU), once scan.json holds every change made before; each step said
-// under the frames (#qsw)
-function dustRender(id, n) {
+// a frame's noise reduction turned on or off: kept (the scan's
+// frames[].detail); a frame already written whose JPEG was made the
+// other way gets it again (outRender)
+function nrSet(n, on) {
+  const e = scan && scan.frames.find((x) => x.n === n);
+  if (!frame(n) || !scan || !ctl()) {
+    frameCtrls(n);
+    return;
+  }
+  nrs[n] = Object.assign({}, on ? NR_ON : NR_OFF);
+  scanSave();
+  frameCtrls(n);
+  if (e && e.raw && e.out && !sameDetail(e.out.detail, nrs[n])) outRender(scanAt, n);
+}
+// frame n's JPEG made again from its DNG with the scan's recipe, its
+// dust removal and noise reduction (viewer.js vwRender: one render at a
+// time; dust.js on the GPU), once scan.json holds every change made
+// before; each step said under the frames (#qsw)
+function outRender(id, n) {
   const say = (m, bad) => wrSay(n, "frame " + n + ": " + m, bad);
-  say("its JPEG made again " + (dustOf(n) ? "with" : "without") + " dust removal: queued");
+  say("its JPEG made again (dust removal " + (dustOf(n) ? "on" : "off") + ", noise reduction " +
+      (nrOn(n) ? "on" : "off") + "): queued");
   scanSave().then(() => vwRender(id, n, say));
 }
 // a frame's settings changed: kept (the scan's frames[].ppi and .peek),
@@ -2350,9 +2397,6 @@ function keys(k) {
 let render = { want: 0, busy: 0, done: Promise.resolve() };
 const stale = (tok) => tok !== undefined && tok !== render.want;
 function redraw() {
-  // the dust pair follows the print (clicks, turn), once things settle
-  clearTimeout(pairT);
-  pairT = setTimeout(() => dustPair(sel), 150);
   render.want++;
   if (render.busy) return render.done;
   render.busy = 1;
@@ -4036,10 +4080,12 @@ async function wrBegin(q, p) {
     await f.dng.sink.put(new Uint8Array(d.head));
     if (jpg) {
       // the recipe it prints with (frames[].out), as the handle takes it:
-      // never dust removal (it needs the whole DNG: dustRender, once done)
+      // never dust removal (it needs the whole DNG: outRender, once done)
       f.recipe = { libft: ftVersion, stock: film ? film.emulsion : scan.stock,
                    look: film ? film.paper : scan.look, cmyd: kOf(n).slice(), rotate: turnOf(n),
-                   dust: false };
+                   dust: false, detail: Object.assign({}, nrOf(n)) };
+      // its noise reduction, the frame's own
+      await ft("detail", n, nrOf(n));
       const r = await ft("jpegBegin", n, cal, mt, p.faul, null, THUMB_EDGE);
       f.jpg = { h: r.handle, sink: null, done: 0, out: null };
       if (await wrGone(q, f)) return;
@@ -4173,8 +4219,9 @@ function wrDone(q, f) {
       scanGone(dir, old.file);
       scanGone(dir, old.thumb);
     });
-    // with dust removal: its JPEG again, from the DNG now whole
-    if (dustOf(f.n)) dustRender(q.s, f.n);
+    // with dust removal, or its noise reduction changed while it was
+    // written: its JPEG again, from the DNG now whole
+    if (dustOf(f.n) || !sameDetail(out.detail, nrOf(f.n))) outRender(q.s, f.n);
   }
   const j = out ? ", out/" + f.base + ".jpg and its thumb" : "";
   wrSay(f.n, "wrote " + q.s + "/raw/" + f.base + ".dng" + j + (f.why ? "; " + f.why : ""), !!f.why);
@@ -4555,6 +4602,7 @@ function wire() {
   $("fppi").onchange = () => frameSet(sel, +$("fppi").value, peekOf(sel));
   $("fpk").onchange = () => frameSet(sel, ppiOf(sel), $("fpk").checked ? 1 : 0);
   $("fdust").onchange = () => dustSet(sel, $("fdust").checked);
+  $("fnr").onchange = () => nrSet(sel, $("fnr").checked);
   $("pfilm").onchange = () => setFilm("printEmulsion", $("pfilm").value);
   $("ppaper").onchange = () => setFilm("printPaper", $("ppaper").value);
   $("tl").onclick = () => turn(-90);
@@ -4604,11 +4652,22 @@ function wire() {
     }
   };
   addEventListener("keydown", onKey);
-  addEventListener("resize", () => {
+  // the screen or the header above the work area changed: the work area
+  // fitted again, the large view drawn again for its bed (one render for
+  // a burst: redraw)
+  let bed = "";
+  const refit = () => {
+    fitWork();
     drawMarks();
-    if (sel && !zoomed) {
-      bigPrint = null;
-      drawBig();
-    }
-  });
+    // the review hidden (another screen): nothing to fit; a phone's bed
+    // is as tall as its print: only its width counts
+    const b = $("bw"),
+      now = wideView() ? b.clientWidth + "x" + b.clientHeight : String(b.clientWidth);
+    if (!b.clientWidth || (wideView() && !b.clientHeight) || now === bed) return;
+    bed = now;
+    if (sel && !zoomed) redraw();
+  };
+  addEventListener("resize", refit);
+  new ResizeObserver(refit).observe(document.querySelector("header"));
+  new ResizeObserver(refit).observe($("bw"));
 }

@@ -127,9 +127,36 @@ typedef struct {
    * after its last */
   int has_profile;
   double profile[6];
+  /* the frame's noise reduction (ftw_detail, else ft_share_detail);
+   * nr_sensor 0: none, the rows go straight to the print */
+  ft_look_detail detail;
   ft_nr_stream noise;
   void* noise_memory;
 } wjpeg;
+
+/* a frame's DNG held smaller for the library's editor (ftw_look_*): its
+ * rows averaged into boxes (an area mean, as a binned scan reads them),
+ * as scanned (copy 0) and with the dust off (copy 1: the rows dust.js
+ * cleaned at the DNG's own resolution) */
+typedef struct {
+  int frame;
+  /* the DNG's rows and columns; the look's size */
+  long nr;
+  int nc, dw, dh;
+  /* each DNG column's look column; DNG columns per look column */
+  int* col;
+  int* per;
+  /* per copy: its pixels (none: no row in yet), the look row being
+   * filled (sums dw x 3, its row at, summed DNG rows in it), DNG rows in */
+  ft_image im[2];
+  double* sums[2];
+  int at[2];
+  long summed[2], got[2];
+  /* per copy: its pixels resized for the last print (fit), at fit_edge
+   * (0: none); a click or a turn prints from it again */
+  ft_image fit[2];
+  int fit_edge[2];
+} wlook;
 
 /* a frame's DNG being written (ftw_dng_begin): the window's flat field
  * and realign over the whole line (ft_flatfield), the frame's rows and
@@ -152,6 +179,7 @@ typedef struct {
 } wdng;
 
 static void dng_free(wdng* d);
+static void look_free(wlook* l);
 
 /* a frame of the preview (strip.raw): its box cut from the developed
  * preview, x along, as a share frame is */
@@ -272,6 +300,16 @@ struct ftw {
   /* the frame being rendered again from its DNG (ftw_render_*): its
    * print and JPEG as a quick JPEG's, no flat field; NULL: none */
   wjpeg* render;
+  /* each frame's noise reduction (ftw_detail): nd_n of them; a frame not
+   * there takes ft_share_detail */
+  struct {
+    int frame;
+    ft_look_detail detail;
+  } nd[FT_MAX_FRAMES];
+  int nd_n;
+  /* the frame held smaller for the library's editor (ftw_look_*); NULL:
+   * none */
+  wlook* look;
   /* a file's SHA-256 being worked out (ftw_sha256_*): the digest, the
    * bytes in so far; is_digesting 0: none begun */
   ft_sha256_state digest;
@@ -383,6 +421,7 @@ void ftw_free(ftw* w) {
   for(i = 0; i < FT_MAX_FRAMES; i++) jpeg_free(w->jp[i]);
   for(i = 0; i < FT_MAX_FRAMES; i++) dng_free(w->dn[i]);
   jpeg_free(w->render);
+  look_free(w->look);
   proxy_free(&w->proxy);
   free(w->jp_output);
   free(w->out);
@@ -1566,16 +1605,22 @@ static int rgba_out(ftw* w, const ft_emulsion* em, const ft_print_roll* roll,
                     const ft_print_frame* fr, ft_cmyd k, const ft_image* src,
                     int rot, int* pw, int* ph) {
   static ft_print_render pr;
+  /* the screen's output colour: the same for every print, compiled once */
   static ft_output out;
+  static int has_out;
   ft_print_auto a;
   ft_recipe r;
   ft_err e;
   float* px = NULL;
   size_t npx, i;
   int y, rw, rh;
+  if(!has_out) {
+    if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, &out, &e))
+      return fail_e(w, &e);
+    has_out = 1;
+  }
   if(ft_make_print_recipe(em, roll, fr, k, &r, &a, NULL, &e) ||
-     ft_compile_print(em, &r, &pr, &e) ||
-     ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, &out, &e))
+     ft_compile_print(em, &r, &pr, &e))
     return fail_e(w, &e);
   npx = (size_t)src->width * src->height;
   px = malloc(npx * 3 * sizeof *px);
@@ -1717,11 +1762,9 @@ static int preview_measure(ftw* w, const ft_emulsion* em, int i) {
   return 0;
 }
 
-/* a preview frame printed with strip.print's clicks and turn */
-/* a preview frame printed (ftw_preview_print), from its cleaned copy
- * when it has one and cleaned is set */
-static int preview_print(ftw* w, int frame, int long_edge, int cleaned, int* pw,
-                         int* ph) {
+/* a preview frame printed with strip.print's clicks and turn, from its
+ * cleaned copy when it has one */
+int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
   const ft_emulsion* em;
   ft_image d;
   int i, rc;
@@ -1730,23 +1773,14 @@ static int preview_print(ftw* w, int frame, int long_edge, int cleaned, int* pw,
   if(long_edge < 16) return fail(w, "display: too small");
   if(!(em = emulsion(w)) ||
      preview_measure(w, em, i) ||
-     fit(w, cleaned && w->pv[i].clean.pixels ? &w->pv[i].clean : &w->pv[i].im,
-         long_edge, &d))
+     fit(w, w->pv[i].clean.pixels ? &w->pv[i].clean : &w->pv[i].im, long_edge,
+         &d))
     return -1;
   rc = rgba_out(w, em, &w->pv[i].roll, &w->pv[i].pf,
                 ft_get_print_clicks(&w->pf, frame), &d,
                 ft_get_print_rotation(&w->pf, frame), pw, ph);
   ft_free_image(&d);
   return rc;
-}
-
-int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
-  return preview_print(w, frame, long_edge, 1, pw, ph);
-}
-
-int ftw_preview_print_scanned(ftw* w, int frame, int long_edge, int* pw,
-                              int* ph) {
-  return preview_print(w, frame, long_edge, 0, pw, ph);
 }
 
 int ftw_preview_px(void) { return FT_PREVIEW_PIXEL_COUNT; }
@@ -2192,6 +2226,41 @@ static int output_need(ftw* w) {
  * (ppi, the sRGB ICC profile, the text as its comment, the frame's turn as
  * its EXIF Orientation), its stream begun onto out and the thumb (0:
  * none). What a quick JPEG and a render share. 0, or -1 said */
+/* frame's noise reduction: its own (ftw_detail), else ft_share_detail */
+static ft_look_detail frame_detail(const ftw* w, int frame) {
+  int i;
+  for(i = 0; i < w->nd_n; i++)
+    if(w->nd[i].frame == frame) return w->nd[i].detail;
+  return ft_share_detail;
+}
+
+/* the JPEG's rows through the noise reduction: a noise profile and a
+ * strength */
+static int nr_on(const wjpeg* j) {
+  return j->has_profile && j->detail.nr_sensor > 0;
+}
+
+int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma) {
+  ft_look_detail d = ft_share_detail;
+  int i;
+  if(!(nr_sensor >= 0 && nr_sensor <= 16 && nr_chroma >= 0 && nr_chroma <= 16))
+    return fail(w, "detail: a strength from 0 to 16");
+  d.nr_sensor = nr_sensor;
+  d.nr_chroma = nr_chroma;
+  for(i = 0; i < w->nd_n && w->nd[i].frame != frame; i++);
+  if(i == w->nd_n) {
+    /* full: the oldest frame's goes (it takes ft_share_detail again) */
+    if(w->nd_n == FT_MAX_FRAMES) {
+      memmove(w->nd, w->nd + 1, (FT_MAX_FRAMES - 1) * sizeof w->nd[0]);
+      w->nd_n--;
+    }
+    i = w->nd_n++;
+  }
+  w->nd[i].frame = frame;
+  w->nd[i].detail = d;
+  return 0;
+}
+
 static int jpeg_open(ftw* w, wjpeg* j, const ft_emulsion* em, double ppi,
                      int thumb_long_edge) {
   static const ft_look_detail none;
@@ -2207,6 +2276,7 @@ static int jpeg_open(ftw* w, wjpeg* j, const ft_emulsion* em, double ppi,
     j->em_copy.print_parameters = &j->finish_copy;
   }
   j->em = &j->em_copy;
+  j->detail = frame_detail(w, j->frame);
   j->row = malloc((size_t)j->nc * 3 * sizeof *j->row);
   j->bytes = malloc((size_t)j->nc * 3);
   icc = malloc(FT_ICC_MAX_BYTES);
@@ -2221,11 +2291,11 @@ static int jpeg_open(ftw* w, wjpeg* j, const ft_emulsion* em, double ppi,
                           &automatic, NULL, &e))
     rc = fail_e(w, &e);
   if(!rc) {
-    /* the share's text, with what this JPEG did: the noise reduction
-     * when the frame has a noise profile, no sharpening */
+    /* the share's text, with what this JPEG did: the frame's noise
+     * reduction when it has a noise profile, no sharpening */
     len = ft_format_share_print_text(j->text, sizeof j->text, em, j->frame,
                                      clicks, &automatic, &j->recipe,
-                                     j->has_profile ? &ft_share_detail : &none);
+                                     nr_on(j) ? &j->detail : &none);
     if(rot && len >= 0 && len < (int)sizeof j->text)
       len += snprintf(j->text + len, sizeof j->text - (size_t)len,
                       "rotate=%d\n", rot);
@@ -2367,13 +2437,13 @@ static int32_t print_reduced(void* context, const float* row) {
  * or -1 said */
 static int reduce_row(ftw* w, wjpeg* j) {
   noise_target t = {w, j, 0};
-  if(!j->has_profile) return print_row(w, j);
+  if(!nr_on(j)) return print_row(w, j);
   if(!j->noise_memory) {
     j->noise_memory = malloc(ft_get_nr_stream_bytes((uint32_t)j->nc));
     if(!j->noise_memory) return fail(w, "out of memory");
     ft_begin_nr_stream(&j->noise, (uint32_t)j->nc, (uint32_t)j->nr, j->profile,
-                       ft_share_detail.nr_sensor,
-                       ft_share_detail.nr_sensor * ft_share_detail.nr_chroma,
+                       j->detail.nr_sensor,
+                       j->detail.nr_sensor * j->detail.nr_chroma,
                        j->noise_memory);
   }
   if(ft_push_nr_stream_row(&j->noise, j->row, print_reduced, &t))
@@ -2748,6 +2818,164 @@ int ftw_render_end(ftw* w) {
 int ftw_render_abort(ftw* w) {
   jpeg_free(w->render);
   w->render = NULL;
+  return 0;
+}
+
+/* ------------------------------------------------------------ look */
+
+static void look_free(wlook* l) {
+  int c;
+  if(!l) return;
+  for(c = 0; c < 2; c++) {
+    ft_free_image(&l->im[c]);
+    ft_free_image(&l->fit[c]);
+    free(l->sums[c]);
+  }
+  free(l->col);
+  free(l->per);
+  free(l);
+}
+
+int ftw_look_begin(ftw* w, int frame, const unsigned char* head, size_t head_n,
+                   size_t file_n, int long_edge) {
+  const ft_emulsion* em;
+  ft_dng_header h;
+  wlook* l;
+  ft_err e;
+  uint32_t dw, dh, big;
+  double scale;
+  int x;
+  ftw_look_end(w);
+  if(!(em = emulsion(w))) return -1;
+  if(long_edge < 16) return fail(w, "look: too small");
+  if(!w->proxy.image.pixels)
+    return fail(w, "look: no strip proxy (the strip's balance)");
+  if(strip_measure(w, em)) return -1;
+  if(!head) return fail(w, "look: no DNG header");
+  if(ft_parse_dng_header(head, head_n, file_n, &h, &e)) return fail_e(w, &e);
+  if(h.row_bytes != h.columns * FT_DNG_STREAM_PIXEL_BYTES)
+    return fail(w, "look: not 16-bit RGB rows");
+  big = h.columns > h.rows ? h.columns : h.rows;
+  scale = (double)long_edge / big;
+  ft_get_resized_size(h.columns, h.rows, scale > 1 ? 1 : scale, &dw, &dh);
+  l = calloc(1, sizeof *l);
+  if(!l) return fail(w, "out of memory");
+  l->frame = frame;
+  l->nr = (long)h.rows;
+  l->nc = (int)h.columns;
+  l->dw = (int)dw;
+  l->dh = (int)dh;
+  ft_init_image(&l->im[0]);
+  ft_init_image(&l->im[1]);
+  ft_init_image(&l->fit[0]);
+  ft_init_image(&l->fit[1]);
+  l->col = malloc((size_t)l->nc * sizeof *l->col);
+  l->per = calloc((size_t)l->dw, sizeof *l->per);
+  if(!l->col || !l->per) {
+    look_free(l);
+    return fail(w, "out of memory");
+  }
+  for(x = 0; x < l->nc; x++) {
+    l->col[x] = (int)((int64_t)x * l->dw / l->nc);
+    l->per[l->col[x]]++;
+  }
+  w->look = l;
+  snprintf(w->text, sizeof w->text,
+           "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u\nwidth=%d\n"
+           "height=%d\n",
+           (unsigned)h.rows, (unsigned)h.columns,
+           (unsigned long long)h.data_offset, (unsigned)h.row_bytes, l->dw,
+           l->dh);
+  return 0;
+}
+
+/* copy c's look row at: its sums over the DNG rows and columns in it */
+static void look_put(wlook* l, int c) {
+  float* o = l->im[c].pixels + (size_t)l->at[c] * l->dw * 3;
+  double* s = l->sums[c];
+  int x, k;
+  for(x = 0; x < l->dw; x++)
+    for(k = 0; k < 3; k++)
+      o[x * 3 + k] = (float)(s[x * 3 + k] / ((double)l->summed[c] * l->per[x]));
+  memset(s, 0, (size_t)l->dw * 3 * sizeof *s);
+  l->summed[c] = 0;
+}
+
+int ftw_look_rows(ftw* w, int cleaned, const unsigned char* rows, size_t n) {
+  wlook* l = w->look;
+  int c = cleaned ? 1 : 0, x, k;
+  size_t row_bytes, count, i;
+  ft_err e;
+  if(!l) return fail(w, "look: none begun");
+  /* its pixels change: the print's resized copy goes */
+  ft_free_image(&l->fit[c]);
+  ft_init_image(&l->fit[c]);
+  l->fit_edge[c] = 0;
+  /* no rows: the copy begun again (a cleaning that stopped half way) */
+  if(!rows && !n) {
+    ft_free_image(&l->im[c]);
+    ft_init_image(&l->im[c]);
+    free(l->sums[c]);
+    l->sums[c] = NULL;
+    l->at[c] = 0;
+    l->summed[c] = l->got[c] = 0;
+    return (int)l->nr;
+  }
+  row_bytes = (size_t)l->nc * FT_DNG_STREAM_PIXEL_BYTES;
+  if(n % row_bytes || !rows) return fail(w, "look: not whole rows");
+  if(!l->im[c].pixels) {
+    l->sums[c] = calloc((size_t)l->dw * 3, sizeof *l->sums[c]);
+    if(!l->sums[c] ||
+       ft_allocate_image(&l->im[c], (uint32_t)l->dw, (uint32_t)l->dh, &e))
+      return fail(w, "out of memory");
+  }
+  count = n / row_bytes;
+  for(i = 0; i < count && l->got[c] < l->nr; i++) {
+    const unsigned char* r = rows + i * row_bytes;
+    int at = (int)((int64_t)l->got[c] * l->dh / l->nr);
+    if(l->summed[c] && at != l->at[c]) look_put(l, c);
+    l->at[c] = at;
+    /* the samples as the file stores them (16-bit little-endian), read
+     * as a render reads them: the transmittance */
+    for(x = 0; x < l->nc; x++) {
+      double* t = l->sums[c] + (size_t)l->col[x] * 3;
+      for(k = 0; k < 3; k++)
+        t[k] += ft_read_little_endian16(r + 2 * ((size_t)x * 3 + k)) /
+                (double)DNG_SAMPLE_SCALE;
+    }
+    l->summed[c]++;
+    if(++l->got[c] == l->nr) look_put(l, c);
+  }
+  return (int)(l->nr - l->got[c]);
+}
+
+int ftw_look_print(ftw* w, int cleaned, int long_edge, int* pw, int* ph) {
+  wlook* l = w->look;
+  int c = cleaned ? 1 : 0;
+  const ft_emulsion* em;
+  if(!l) return fail(w, "look: none begun");
+  if(l->got[c] < l->nr)
+    return fail(w, c ? "look: the cleaned rows still to come"
+                     : "look: the rows still to come");
+  if(long_edge < 16) return fail(w, "display: too small");
+  if(!(em = emulsion(w)) || strip_measure(w, em)) return -1;
+  if(l->fit_edge[c] != long_edge) {
+    ft_free_image(&l->fit[c]);
+    l->fit_edge[c] = 0;
+    if(fit(w, &l->im[c], long_edge, &l->fit[c])) return -1;
+    l->fit_edge[c] = long_edge;
+  }
+  /* the rows as the DNG stores them; the turn as its JPEG's tag says it
+   * (the page shows it) */
+  snprintf(w->text, sizeof w->text, "orientation=%u\n",
+           (unsigned)turn_orientation(ft_get_print_rotation(&w->pf, l->frame)));
+  return rgba_out(w, em, &w->st_roll, &w->st_pf,
+                  ft_get_print_clicks(&w->pf, l->frame), &l->fit[c], 0, pw, ph);
+}
+
+int ftw_look_end(ftw* w) {
+  look_free(w->look);
+  w->look = NULL;
   return 0;
 }
 

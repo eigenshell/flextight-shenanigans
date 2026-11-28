@@ -7,8 +7,8 @@
 //   rendered      its JPEG and thumb are there, made with the scan's recipe
 //   not rendered  no JPEG (the scan's JPEG box was off, or out/ deleted)
 //   out of date   its JPEG was made with another recipe (the stock, the
-//                 look, the clicks, the turn or its dust removal changed
-//                 since)
+//                 look, the clicks, the turn, its dust removal or noise
+//                 reduction changed since)
 //   raw missing   scan.json names a raw that is not in the folder
 //   raw changed   the raw is not the size scan.json recorded
 //   not scanned   no raw yet (pending, skipped or failed)
@@ -18,14 +18,16 @@
 // checked: a raw edited since renders as it is now)
 // (through dust.js on the way when the frame has dust removal) through
 // the engine (ftweb.js renderBegin/Rows/End: today's libft, the scan's
-// recipe) into out/NN.jpg and out/thumbs/NN.jpg, both staged and
+// recipe, the frame's noise reduction) into out/NN.jpg and
+// out/thumbs/NN.jpg, both staged and
 // put in place only once both are whole; then scan.json's frames[].out
 // says the recipe they were made with. "Update look" is that Render on a
 // frame made by an older libft. A scan of a newer schema is shown read
 // only (nothing rendered or written); a broken one says why; files a
 // scan does not name are listed, never used. A v1 or v2 scan.json is
-// read as v3 (library.js scanFromV1, scanFromV2: no dust removal
-// anywhere). Renders go one
+// read as v4 (library.js scanFromV1 to scanFromV3: no dust removal
+// anywhere). Edit (editor.js): a frame's recipe changed while its print
+// is watched, then rendered. Renders go one
 // at a time (vwRender): a click here, a frame's dust removal from the
 // review. index.html loads this deferred, after library.js, review.js
 // and dust.js.
@@ -79,7 +81,7 @@ function vwLibWords() {
   if (typeof showDirectoryPicker !== "function") return [LIB_NO_API, true];
   if (!lib.dir) return [lib.why || "no library chosen: choose its folder on the scan screen (card C)", !!lib.why];
   const n = lib.dir.name;
-  if (lib.perm === "prompt") return [n + ": the browser asks again in each session: Allow access", false];
+  if (lib.perm === "prompt") return [n + ": " + OUT_ASK, false];
   if (lib.perm === "denied") return [n + ": the browser refused access: Allow access", true];
   if (lib.state === "not-a-library") return [n + " is not a library (" + lib.why + "): card C makes one", true];
   if (lib.state === "broken") return [n + ": " + lib.why + ": nothing is read or written", true];
@@ -108,7 +110,8 @@ function vwState(s, f, look) {
   if (look.out !== "rendered") return ["not rendered", "Render"];
   const o = f.out;
   if (o.stock !== s.stock || o.look !== s.look || !vwSame(o.cmyd, f.cmyd) || o.rotate !== f.rotate ||
-      o.dust !== f.dust)
+      o.dust !== f.dust || o.detail.nr_sensor !== f.detail.nr_sensor ||
+      o.detail.nr_chroma !== f.detail.nr_chroma)
     return ["out of date", "Render"];
   return ["rendered", o.libft === vw.libft ? "Render again" : "Update look"];
 }
@@ -250,6 +253,15 @@ async function vwFrame(id, s, f, look, dir, canRender) {
     btn.onclick = () => vwRender(id, f.n);
     cap.append(btn);
   }
+  // its recipe changed while its print is watched (editor.js): a raw
+  // there at its size, the strip's balance there
+  if (canRender && look.raw === "ok") {
+    const ed = document.createElement("button");
+    ed.textContent = "Edit";
+    ed.dataset.act = "edit";
+    ed.onclick = () => edOpen(id, f.n);
+    cap.append(ed);
+  }
   cap.append(said);
   fig.append(pic, cap);
   return fig;
@@ -267,10 +279,11 @@ function vwSay(key, text, bad) {
 }
 function vwButtons() {
   for (const b of document.querySelectorAll('#lib [data-act="render"]')) b.disabled = !!vw.busy;
+  if (typeof edButtons === "function") edButtons();
 }
 
 // frame n of scan id rendered again, after the renders asked before (a
-// click here; the review's dustRender, tell: its words there too) -> a
+// click here; the review's outRender, tell: its words there too) -> a
 // promise, never rejected (each step says where it is)
 let vwChain = Promise.resolve();
 function vwRender(id, n, tell) {
@@ -321,7 +334,7 @@ async function vwRenderNow(id, n, tell) {
     const proxy = new Uint8Array(await (await file(s.proxy)).arrayBuffer()),
       head = new Uint8Array(await raw.slice(0, VW_HEAD_BYTES).arrayBuffer()),
       recipe = { frame: n, stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
-                 job: s.job || s.detected, thumb: THUMB_EDGE };
+                 detail: f.detail, job: s.job || s.detected, thumb: THUMB_EDGE };
     rendering = true;
     const b = await ft.t("renderBegin", [proxy.buffer, head.buffer], recipe, proxy, head, raw.size);
     // its files: the names scan.json has, else the raw's (raw/01_2.dng:
@@ -373,8 +386,9 @@ async function vwRenderNow(id, n, tell) {
     written = jpgPath + " and its thumb written";
     await vwRecord(id, n, { file: jpgPath, thumb: thumbPath, libft: vw.libft || (await ft("version")),
                            stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
-                           dust: f.dust });
-    say("rendered " + jpgPath + (f.dust ? " with dust removal" : "") + " with libft " + vw.libft);
+                           dust: f.dust, detail: Object.assign({}, f.detail) });
+    say("rendered " + jpgPath + (f.dust ? " with dust removal" : "") +
+        (f.detail.nr_sensor > 0 ? "" : " without noise reduction") + " with libft " + vw.libft);
   } catch (e) {
     if (rendering) await ft("renderAbort").catch(() => {});
     for (const x of open) await x.abort();
@@ -422,7 +436,7 @@ async function vwRecord(id, n, out) {
   e.out = out;
   if (typeof scanAt === "string" && scanAt === id && scan) {
     const m = scan.frames.find((x) => x.n === n);
-    if (m) m.out = Object.assign({}, out, { cmyd: out.cmyd.slice() });
+    if (m) m.out = Object.assign({}, out, { cmyd: out.cmyd.slice(), detail: Object.assign({}, out.detail) });
   }
   await scanWrite(id, now.scan);
 }
