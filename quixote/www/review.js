@@ -474,6 +474,7 @@ async function review(s) {
   // the scan's read first in line: a writer pulled from here on waits
   // for it (scanDirs)
   let opened;
+  reviewed = "";
   scanOpened = new Promise((y) => (opened = y));
   // the last scan's pending save first (it holds its scan)
   await scanFlush();
@@ -558,7 +559,10 @@ async function review(s) {
     liveReset();
     await streamStart();
   } else await load();
-  if (s === cur) await onQueue(snap);
+  // the queue's tasks from here on; the newest snapshot (one the stream
+  // brought meanwhile is newer than review's)
+  reviewed = s;
+  if (s === cur) await onQueue(staleQ(snap) ? lastQ : snap);
   // not awaited: it may wait for the folder's permission (a click)
   if (s === cur) recoverQueue(s, touched);
 }
@@ -787,6 +791,11 @@ async function setFilm(op, id) {
 // the box's last snapshot: a task still there by name goes on from the
 // records this browser holds (stream.js)
 let lastQ = { tasks: [] };
+// the strip whose review has reset the scan's state and handles its
+// queue from here on (review: its snapshot replayed); until then a
+// snapshot only becomes lastQ: a task pulled before the reset would be
+// let go by it (its writer failed, tk cleared) and not pulled again
+let reviewed = "";
 const taskOf = (s, name) =>
   lastQ.tasks.find((x) => x.strip === s && x.name === name);
 const sdOpen = (s, name) => {
@@ -3261,6 +3270,7 @@ const onQueue = (q) =>
       warn(q);
       if (!s || location.hash.slice(1, 3) !== "s=") return;
       if (!ctl()) return viewerQ(q);
+      if (reviewed !== s) return;
       for (const x of q.tasks) {
         if (x.strip !== s) continue;
         let j = tk.get(x.id);
