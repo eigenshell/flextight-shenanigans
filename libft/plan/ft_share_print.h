@@ -26,6 +26,11 @@ typedef struct ft_look_detail {
   double sharpen;
 } ft_look_detail;
 
+/* The share JPEG's: sensor noise reduction at 1 sigma, chroma at 2 (k
+ * and k x nr_chroma of ft_reduce_sensor_noise); no grain reduction, no
+ * sharpening. */
+extern const ft_look_detail ft_share_detail;
+
 /* Write the shortest %g (6..9 digits) that reads back as value into
  * text. Returns text. */
 const char* ft_format_float(float value, char* text, size_t capacity);

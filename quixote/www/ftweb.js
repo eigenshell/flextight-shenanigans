@@ -3,6 +3,8 @@
 // message per call. Bytes in and out only; the work is the engine's.
 // Message {id, op, a: [args]} -> {id, r} or {id, err}.
 "use strict";
+// the GPU step (gpu.js); node's test driver runs this file without it
+if (typeof importScripts === "function") importScripts("gpu.js");
 let X, M, w;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const u8 = () => new Uint8Array(M.buffer);
@@ -22,10 +24,39 @@ const wasi = {
     return 0;
   },
 };
+// The engine's GPU step (quixote/engine/qx_gpu.c: the noise reduction
+// of every JPEG): the engine waits in it for the GPU (JSPI:
+// WebAssembly.Suspending). Without a GPU it throws, saying why: the page
+// needs one, there is no CPU copy.
+async function openGpu() {
+  if (typeof WebAssembly.Suspending !== "function") {
+    return { error: "this browser cannot wait for the GPU in wasm (JSPI)" };
+  }
+  if (!self.QxGpu) return { error: "no GPU step (gpu.js) in this worker" };
+  try {
+    return await self.QxGpu.open();
+  } catch (e) {
+    return { error: "WebGPU: " + (e && e.message || e) };
+  }
+}
+function gpuImports(opened) {
+  return {
+    reduce_noise: opened.gpu
+      ? new WebAssembly.Suspending((pixels, width, height, settings) =>
+          self.QxGpu.reduceNoise(opened.gpu, M, pixels, width, height, settings))
+      : () => { throw new Error("the GPU is needed: " + opened.error); },
+  };
+}
+// the engine calls that can reach the GPU step: they return a promise
+const GPU_CALLS = ["ftw_jpeg_lines", "ftw_render_rows"];
 const ready = (async () => {
+  const opened = await openGpu();
   const r = await WebAssembly.instantiateStreaming(fetch("ftweb.wasm"),
-                                                   { wasi_snapshot_preview1: wasi });
-  X = r.instance.exports;
+    { wasi_snapshot_preview1: wasi, qx_gpu: gpuImports(opened) });
+  X = { ...r.instance.exports };
+  if (typeof WebAssembly.promising === "function") {
+    for (const name of GPU_CALLS) X[name] = WebAssembly.promising(X[name]);
+  }
   M = X.memory;
   if (X._initialize) X._initialize();
   w = X.ftw_new();
@@ -59,6 +90,17 @@ function withPut(args, f) {
   const ps = bs.map((b, i) => (b == null ? 0 : put(b, typeof args[i] === "string")));
   try {
     return f(...ps.flatMap((p, i) => [p, bs[i] == null ? 0 : bs[i].length]));
+  } finally {
+    ps.forEach(p => p && X.ftw_release(p));
+  }
+}
+// withPut for an f that waits (it reaches the GPU step): released once
+// its promise settles
+async function withPutWaiting(args, f) {
+  const bs = args.map(a => (typeof a === "string" ? enc.encode(a) : a));
+  const ps = bs.map((b, i) => (b == null ? 0 : put(b, typeof args[i] === "string")));
+  try {
+    return await f(...ps.flatMap((p, i) => [p, bs[i] == null ? 0 : bs[i].length]));
   } finally {
     ps.forEach(p => p && X.ftw_release(p));
   }
@@ -320,22 +362,28 @@ const ops = {
   jpegBegin: (frame, cal, meta, faul, defects, thumb) =>
     withPut([cal, faul || null, meta, defects || null], (...a) =>
       ({ handle: ok(X.ftw_jpeg_begin(w, frame, ...a, thumb || 0)), jpg: out() })),
-  jpegLines: (handle, raw) => withPut([raw], (...a) =>
-    ({ left: ok(X.ftw_jpeg_lines(w, handle, ...a)), jpg: out() })),
+  jpegLines: (handle, raw) => withPutWaiting([raw], async (...a) =>
+    ({ left: ok(await X.ftw_jpeg_lines(w, handle, ...a)), jpg: out() })),
   // the window's raw lines to the open DNG handles (dh) and JPEG
   // handles (jh), put in the heap once -> {dng: [{left, bytes} | {err}],
   // jpeg: [{left, jpg} | {err}]} in their orders (one handle's refusal
   // is its own): the page's writer, one chunk at a time
-  feed: (dh, jh, raw) => withPut([raw], (p, n) => {
-    const each = (hs, f, key) => hs.map(h => {
-      try {
-        const left = ok(f(w, h, p, n));
-        return { left, [key]: out() };
-      } catch (e) {
-        return { err: String(e && e.message || e) };
+  // (a JPEG handle waits for the GPU step: one at a time)
+  feed: (dh, jh, raw) => withPutWaiting([raw], async (p, n) => {
+    const each = async (hs, f, key) => {
+      const got = [];
+      for (const h of hs) {
+        try {
+          const left = ok(await f(w, h, p, n));
+          got.push({ left, [key]: out() });
+        } catch (e) {
+          got.push({ err: String(e && e.message || e) });
+        }
       }
-    });
-    return { dng: each(dh, X.ftw_dng_lines, "bytes"), jpeg: each(jh, X.ftw_jpeg_lines, "jpg") };
+      return got;
+    };
+    return { dng: await each(dh, X.ftw_dng_lines, "bytes"),
+             jpeg: await each(jh, X.ftw_jpeg_lines, "jpg") };
   }),
   // a frame's DNG while its window scans (one-scan-path spec rule 2):
   // frame, the window's .cal (bytes), .txt, .faul (or null), the
@@ -393,7 +441,8 @@ const ops = {
   },
   renderRows: rows => {
     rwNeed();
-    return withPut([rows], (p, n) => ({ left: rok(X.ftw_render_rows(rw, p, n)), jpg: rout() }));
+    return withPutWaiting([rows], async (p, n) =>
+      ({ left: rok(await X.ftw_render_rows(rw, p, n)), jpg: rout() }));
   },
   renderEnd: () => {
     rwNeed();
@@ -438,7 +487,7 @@ async function run() {
     const { id, op, a } = waiting.shift();
     try {
       await ready;
-      const r = ops[op](...(a || []));
+      const r = await ops[op](...(a || []));
       const t = r && (r.rgba || r.jpg || r.head || (r instanceof Uint8Array ? r : null));
       self.postMessage({ id, r }, t ? [t.buffer] : []);
     } catch (err) {

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Noise reduction in every JPEG, on the GPU
+
+- A frame's JPEG gets libft's sensor noise reduction before its print
+  (1 sigma, chroma 2: `ft_share_detail`; no grain reduction, no
+  sharpening), both the JPEG made while its window scans and the one
+  made again from its DNG (the viewer's Render, dust removal). The
+  profile is the window's own, measured from its `.cal`
+  (`ft_measure_noise_profile`); the JPEG's text says
+  `nr_sensor=1 nr_chroma=2` (0 0 when the `.cal` gives none), and
+  `frames[].detail` in scan.json the same.
+- The rows run in bands as they come (`libft/science/ft_nr_stream.c`):
+  128 rows each, with the 62 rows around them the a-trous shrink reads,
+  so the pixels are the whole frame's, bit for bit; a JPEG's rows lag
+  its lines by up to 190 rows, the rest come at its last line.
+- The page does it on WebGPU (`quixote/www/gpu.js`, `quixote/engine/
+  qx_gpu.c`), the engine waiting for the GPU through JSPI; `ftweb.wasm`
+  has no CPU copy, so the page now needs WebGPU and JSPI (Chromium 137
+  or later) for any JPEG. ftdev (native and `ftdev.wasm`) runs libft's
+  C; `ftweb_cpu.wasm` (tests only) is the page's engine with it.
+- Each DNG carries its window's NoiseProfile (tag 51041: S, O per
+  channel, the same units as the samples / 65535), read back by
+  `ft_parse_dng_header`. A DNG from before has none: it renders without
+  noise reduction. The DNG's bytes change by that tag.
+
 ### Dust removal per frame, on the preview and at every resolution
 
 - Review: a frame's "Dust removal" box (beside Focus peek, any time,

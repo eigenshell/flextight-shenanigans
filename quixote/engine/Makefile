@@ -62,7 +62,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
 	ftw_microcode_check
 
-wasm: ftweb.wasm ftdev.wasm
+wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
 
 # the page's copy: ftwebd serves it from quixote/www (not in git)
 www: ../www/ftweb.wasm
@@ -80,21 +80,48 @@ wasm/ftweb.o: ftweb.c
 	@mkdir -p wasm
 	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ ftweb.c
 
-ftweb.wasm: wasm/ftweb.o $(WEB_OBJ)
+# the page's GPU step (qx_gpu.c) stands in for libft's: ft_nr.c is built
+# again for ftweb.wasm with those functions renamed away (and dropped by
+# --gc-sections; its grain reduction too, which nothing in the page
+# calls). ftdev.wasm keeps libft's.
+GPU_STEPS = ft_reduce_sensor_noise ft_get_noise_reduction_scratch_bytes \
+	ft_reduce_grain
+GPU_UNITS = ft_nr
+GPU_OBJ = $(addprefix wasm/gpu_,$(addsuffix .o,$(GPU_UNITS)))
+wasm/gpu_%.o: %.c
+	@mkdir -p wasm
+	$(WCC) $(WCFLAGS) $(foreach f,$(GPU_STEPS),-D$(f)=$(f)_on_cpu) \
+	    $(DEPFLAGS) -c -o $@ $<
+
+wasm/qx_gpu.o: qx_gpu.c
+	@mkdir -p wasm
+	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ qx_gpu.c
+
+PAGE_OBJ = $(filter-out $(addprefix wasm/,$(addsuffix .o,$(GPU_UNITS))),\
+	$(WEB_OBJ)) $(GPU_OBJ) wasm/qx_gpu.o
+
+ftweb.wasm: wasm/ftweb.o $(PAGE_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
 	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
 
 ftdev.wasm: ftdev.c wasm/ftweb.o $(WEB_OBJ)
 	$(WCC) $(WCFLAGS) $(WLDFLAGS) -o $@ $^ -lm
 
+# tests only: the page's engine with libft's noise reduction in place of
+# the GPU step, for node's test driver (no WebGPU there): the worker's
+# JPEGs then are ftdev's, byte for byte. Never served.
+ftweb_cpu.wasm: wasm/ftweb.o $(WEB_OBJ)
+	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
+	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
+
 comma = ,
 
 clean:
-	rm -rf ftdev ftweb.o ftweb.d wasm ftweb.wasm ftdev.wasm \
+	rm -rf ftdev ftweb.o ftweb.d wasm ftweb.wasm ftdev.wasm ftweb_cpu.wasm \
 	    ../www/ftweb.wasm
 
 FORCE:
 .PHONY: all clean purity-web wasm www FORCE
 
 # the header dependencies -MMD wrote, native and wasm
--include ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d)
+-include ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) $(GPU_OBJ:.o=.d) wasm/qx_gpu.d

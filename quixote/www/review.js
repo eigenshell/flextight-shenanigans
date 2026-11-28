@@ -287,7 +287,8 @@ function scanFrame(n) {
       cmyd: [0, 0, 0, 0],
       rotate: 0,
       dust: false,
-      detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 },
+      // the noise reduction every JPEG takes (libft ft_share_detail)
+      detail: { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 },
       focus: null,
       raw: null,
       failed: null,

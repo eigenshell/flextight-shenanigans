@@ -323,8 +323,9 @@ def test_engine_quick_jpeg_while_scanning(tools, window_scan, tmp_path):
     balance, the frame's clicks): the same bytes however the lines are
     chunked; the bytes out while the lines come; rows in scan order with
     the EXIF Orientation that shows the review's frame (5; 2 for frame 2,
-    turned 90); the .jpg.txt says no NR or sharpening; the thumbs too
-    the same bytes whatever the chunking"""
+    turned 90); the .jpg.txt says the noise reduction (the window's .cal
+    profile), no sharpening; the thumbs too the same bytes whatever the
+    chunking"""
     cli = tools
     pv = preview_raw(tmp_path / "pv")
     wins = windows(tmp_path / "w", window_scan)
@@ -340,9 +341,15 @@ def test_engine_quick_jpeg_while_scanning(tools, window_scan, tmp_path):
         assert b[0][:2] == b"\xff\xd8" and b[0][-2:] == b"\xff\xd9"
         assert [(o / (name + ".txt")).read_text() for o, _, _ in runs] == \
             [(runs[0][0] / (name + ".txt")).read_text()] * 4
-    # one line a call: the bytes came in pieces as the rows filled; all
-    # at once: the header, the rows, the end
-    assert min(runs[0][1].values()) > 100
+    # one line a call: the header, then the bytes in pieces as the rows
+    # filled, a band of the noise reduction's 128 rows at a time
+    # (ft_nr_stream: a band whose 62-row reach passes the end comes with
+    # the last), then the end; all at once: the header, the rows, the end
+    rows = jpeg_size((runs[0][0] / "quick_frame01.jpg").read_bytes())[1]
+    bands = -(-rows // 128)
+    assert all(v in (bands + 1, bands + 2) for v in runs[0][1].values()), \
+        (rows, runs[0][1])
+    assert bands > 5
     assert runs[3][1] == {1: 3, 2: 3, 3: 3}
     out = runs[1][0]
     q1 = (out / "quick_frame01.jpg").read_bytes()
@@ -354,7 +361,8 @@ def test_engine_quick_jpeg_while_scanning(tools, window_scan, tmp_path):
     t2 = (out / "quick_frame02.jpg.txt").read_text()
     assert t2.startswith("emulsion=generic-neg\n")
     assert "\nframe=2\ncmyd=3 -2 0 1\n" in t2 and t2.endswith("rotate=90\n")
-    assert "\nnr_sensor=0\nnr_chroma=0\nnr_grain=0\nsharpen=0\n" in t2
+    # the noise reduction on the window's .cal profile (ft_share_detail)
+    assert "\nnr_sensor=1\nnr_chroma=2\nnr_grain=0\nsharpen=0\n" in t2
     assert "rotate=" not in (out / "quick_frame01.jpg.txt").read_text()
 
 
@@ -585,10 +593,12 @@ REF_PIXELS, REF_FIRST_PIXEL, REF_PPI = 48, 5, 3150
 REF_CCD_LEAD_IN = 144             # CCD pixel = (p + first) x bin + this
 REF_LINES = {1: 60, 2: 40}        # image lines per bin
 REF_DATE_TIME = "2026:11:17 12:00:00"
-# sha256 of the DNG sc_archive wrote for each set
+# sha256 of the DNG sc_archive wrote for each set (476a3edd.., 73c8f79d..)
+# with the window's NoiseProfile (tag 51041) since noise reduction: the
+# rows as sc_archive wrote them
 REF_DNG_SHA256 = {
-    1: "476a3edd7c7aa5a299cc686bee241d157ec34b4d28c6bf879d43c3bc4f3fcadb",
-    2: "73c8f79d7c114921b1d9aab16fb21ec0459b9d797586063f98194e6652aaff9a",
+    1: "a15d5702679227315182f77813ca98f0c5ddc646807003ddf7317c081e17c4e3",
+    2: "540dd4b37b9c79294eeedf2c4de8ee44e424862aafaeb0e79805746d9010e53a",
 }
 
 
@@ -682,8 +692,9 @@ def dng_digests(r):
 @pytest.mark.parametrize("b", [1, 2])
 def test_engine_dng_window_is_the_archive_dng(tools, tmp_path, b, chunk):
     """frame 0 (the whole window) is, byte for byte, the DNG Sancho's
-    archive wrote for the same synthetic lines (its sha256 pinned;
-    one-scan-path plan A1), however the lines are chunked"""
+    archive wrote for the same synthetic lines with the window's
+    NoiseProfile added (its sha256 pinned; one-scan-path plan A1),
+    however the lines are chunked"""
     write_ref_window(tmp_path / "win.raw", b)
     out, boxes, r = dng_run(tools, tmp_path, [tmp_path / "win.raw"],
                             "--frame", 0, "--chunk", chunk)
@@ -1071,12 +1082,18 @@ needs_wasm = pytest.mark.skipif(
 # libc's own (stdio flushed at exit, the clock): the page stubs them.
 # Nothing that opens or reads files.
 WASM_IMPORTS = {"clock_time_get", "fd_close", "fd_seek", "fd_write"}
+# the page's GPU step (quixote/engine/qx_gpu.c, quixote/www/gpu.js)
+GPU_IMPORTS = {"reduce_noise"}
 
 
 @pytest.fixture(scope="module")
 def wasm(tools):
+    """the page's engine, ftdev under WASI, and the page's engine with
+    libft's noise reduction for the GPU step (ftweb_cpu.wasm: node has no
+    WebGPU; the worker's JPEGs on it are ftdev's, byte for byte)"""
     make("-C", FTWEB, "wasm", "WASI_SDK=%s" % WASI_SDK)
-    return FTWEB / "ftweb.wasm", FTWEB / "ftdev.wasm"
+    return (FTWEB / "ftweb.wasm", FTWEB / "ftdev.wasm",
+            FTWEB / "ftweb_cpu.wasm")
 
 
 @needs_cc
@@ -1089,8 +1106,13 @@ def test_wasm_module_imports_and_exports(wasm):
                        text=True)
     assert r.returncode == 0, r.stderr
     imports, exports = json.loads(r.stdout)
-    assert {i["module"] for i in imports} == {"wasi_snapshot_preview1"}
-    assert {i["name"] for i in imports} == WASM_IMPORTS
+    assert {i["module"] for i in imports} == {"wasi_snapshot_preview1",
+                                              "qx_gpu"}
+    assert {i["name"] for i in imports
+            if i["module"] == "wasi_snapshot_preview1"} == WASM_IMPORTS
+    # the noise reduction is the GPU's: no CPU copy in the page's engine
+    assert {i["name"] for i in imports if i["module"] == "qx_gpu"} == \
+        GPU_IMPORTS
     for name in ("ftw_new", "ftw_alloc", "ftw_frame_add", "ftw_frame_split",
                  "ftw_frame_merge", "ftw_frames_set", "ftw_frames_redetect",
                  "ftw_jpeg_begin", "ftw_jpeg_lines", "ftw_jpeg_end",
@@ -1241,7 +1263,8 @@ WORKER_JS = r'''
 @needs_cc
 @needs_wasm
 def test_wasm_worker_ops_are_ftdevs(wasm, tools, window_scan, tmp_path):
-    """the worker's ops (seam B, as review.js calls them): version, the
+    """the worker's ops (seam B, as review.js calls them; on
+    ftweb_cpu.wasm, the noise reduction in C as ftdev's): version, the
     strip's proxy written (stripProxy) and loaded back (proxyLoad), a
     frame's JPEG with its thumb (jpegBegin's thumb edge; jpegEnd's jpg,
     thumb and text) and its DNG with its digest (dngEnd) are ftdev's
@@ -1255,7 +1278,7 @@ def test_wasm_worker_ops_are_ftdevs(wasm, tools, window_scan, tmp_path):
     out.mkdir()
     r = subprocess.run([NODE, "-e", WORKER_JS,
                         str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm[0]), str(pv), str(wins[0]), str(pr),
+                        str(wasm[2]), str(pv), str(wins[0]), str(pr),
                         str(out)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
@@ -1349,8 +1372,9 @@ RENDER_WORKER_JS = r"""
 def test_wasm_render_and_digest_are_native(wasm, tools, window_scan,
                                            tmp_path):
     """re-apply on the wasm: ftdev.wasm's --render and --sha256 are the
-    native's, byte for byte; the worker's ops (the viewer's: sha256Begin/
-    Update/End in pieces, renderBegin with the recipe as the print setters
+    native's, byte for byte; the worker's ops (on ftweb_cpu.wasm: the
+    viewer's sha256Begin/Update/End in pieces, renderBegin with the
+    recipe as the print setters
     take it, renderRows a band of 64 rows at a time, renderEnd) give
     ftdev's render and hashlib's digest, on an engine of their own (the
     review's print untouched; rows after the end refused; a proxy that
@@ -1379,7 +1403,7 @@ def test_wasm_render_and_digest_are_native(wasm, tools, window_scan,
     out.mkdir()
     r = subprocess.run([NODE, "-e", RENDER_WORKER_JS,
                         str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm[0]), str(raw), str(proxy), str(job),
+                        str(wasm[2]), str(raw), str(proxy), str(job),
                         str(out)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
@@ -2147,8 +2171,10 @@ const wasi = {
   clock_time_get: () => 0,
 };
 (async () => {
+  // the GPU step (qx_gpu) is not reached by these calls: it throws
+  const gpu = { reduce_noise: () => { throw new Error("no GPU here"); } };
   const r = await WebAssembly.instantiate(fs.readFileSync(wasmPath),
-                                          { wasi_snapshot_preview1: wasi });
+                                          { wasi_snapshot_preview1: wasi, qx_gpu: gpu });
   const X = r.instance.exports;
   if (X._initialize) X._initialize();
   const mem = () => new Uint8Array(X.memory.buffer);

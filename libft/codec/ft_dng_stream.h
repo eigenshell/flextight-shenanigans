@@ -40,6 +40,9 @@ typedef struct ft_dng_stream_info {
   /* the TIFF Orientation, 1..8 (FT_DNG_STREAM_SCAN_ORIENTATION: rows as
    * scanned) */
   uint16_t orientation;
+  /* NoiseProfile: S_r O_r S_g O_g S_b O_b, variance = S x + O over the
+   * samples / 65535 (ft_noise_model.h's transmittance); NULL: none */
+  const double* noise_profile;
 } ft_dng_stream_info;
 
 typedef struct ft_dng_stream {

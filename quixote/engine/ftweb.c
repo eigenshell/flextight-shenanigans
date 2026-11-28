@@ -31,6 +31,8 @@
 #include "ft_job.h"
 #include "ft_jpeg.h"
 #include "ft_microcode.h"
+#include "ft_noise_model.h"
+#include "ft_nr_stream.h"
 #include "ft_output.h"
 #include "ft_paper.h"
 #include "ft_plan.h"
@@ -118,6 +120,15 @@ typedef struct {
   /* the thumb's file so far: thumb_length of thumb_capacity bytes */
   unsigned char* thumb_file;
   size_t thumb_length, thumb_capacity;
+  /* the sensor noise reduction before the print (ft_share_detail), on
+   * the frame's noise profile (the window's .cal, or the DNG's
+   * NoiseProfile); has_profile 0: none, the rows go straight to the
+   * print. The stream's memory comes at the frame's first row and goes
+   * after its last */
+  int has_profile;
+  double profile[6];
+  ft_nr_stream noise;
+  void* noise_memory;
 } wjpeg;
 
 /* a frame's DNG being written (ftw_dng_begin): the window's flat field
@@ -2028,7 +2039,17 @@ static void jpeg_free(wjpeg* j) {
   free(j->thumb_bytes);
   ft_free_jpeg_stream(j->thumb_js);
   free(j->thumb_file);
+  free(j->noise_memory);
   free(j);
+}
+
+/* the window's noise profile from its .cal (lines of px x 3 samples):
+ * 1, or 0 when it has none (too few dark or white lines) */
+static int cal_noise_profile(const unsigned short* cal, size_t lines, long px,
+                             double profile[6]) {
+  ft_err e;
+  return ft_measure_noise_profile((const uint16_t*)cal, (uint32_t)lines,
+                                  (uint32_t)px, profile, &e) != FT_NOISE_NONE;
 }
 
 /* the stream's pieces onto out */
@@ -2200,9 +2221,11 @@ static int jpeg_open(ftw* w, wjpeg* j, const ft_emulsion* em, double ppi,
                           &automatic, NULL, &e))
     rc = fail_e(w, &e);
   if(!rc) {
-    /* the share's text, with what this JPEG did: no NR, no sharpening */
+    /* the share's text, with what this JPEG did: the noise reduction
+     * when the frame has a noise profile, no sharpening */
     len = ft_format_share_print_text(j->text, sizeof j->text, em, j->frame,
-                                     clicks, &automatic, &j->recipe, &none);
+                                     clicks, &automatic, &j->recipe,
+                                     j->has_profile ? &ft_share_detail : &none);
     if(rot && len >= 0 && len < (int)sizeof j->text)
       len += snprintf(j->text + len, sizeof j->text - (size_t)len,
                       "rotate=%d\n", rot);
@@ -2279,6 +2302,8 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   rc = flat_begin(w, &j->flat, cal, cal_n / row, faul, faul ? faul_n : 0);
   if(!rc && flat_defects(&j->flat, defects ? &dfx : NULL))
     rc = fail(w, "jpeg: too many faulty pixels in a channel");
+  j->has_profile =
+    cal_noise_profile(cal, cal_n / row, (long)m.pixel_count, j->profile);
   if(!rc) rc = jpeg_open(w, j, em, m.ppi, thumb_long_edge);
   if(rc) {
     jpeg_free(j);
@@ -2321,6 +2346,45 @@ static int print_row(ftw* w, wjpeg* j) {
   return 0;
 }
 
+/* where the noise reduction gives its rows: the frame's print */
+typedef struct noise_target {
+  ftw* w;
+  wjpeg* j;
+  int is_failed;
+} noise_target;
+
+static int32_t print_reduced(void* context, const float* row) {
+  noise_target* t = context;
+  memcpy(t->j->row, row, (size_t)t->j->nc * 3 * sizeof *t->j->row);
+  if(print_row(t->w, t->j) == 0) return 0;
+  t->is_failed = 1;
+  return -1;
+}
+
+/* the frame's next row (j->row, transmittance) on to the print: with a
+ * noise profile through the noise reduction (ft_nr_stream: printed a
+ * band behind, the rest at the frame's last row), else printed now. 0,
+ * or -1 said */
+static int reduce_row(ftw* w, wjpeg* j) {
+  noise_target t = {w, j, 0};
+  if(!j->has_profile) return print_row(w, j);
+  if(!j->noise_memory) {
+    j->noise_memory = malloc(ft_get_nr_stream_bytes((uint32_t)j->nc));
+    if(!j->noise_memory) return fail(w, "out of memory");
+    ft_begin_nr_stream(&j->noise, (uint32_t)j->nc, (uint32_t)j->nr, j->profile,
+                       ft_share_detail.nr_sensor,
+                       ft_share_detail.nr_sensor * ft_share_detail.nr_chroma,
+                       j->noise_memory);
+  }
+  if(ft_push_nr_stream_row(&j->noise, j->row, print_reduced, &t))
+    return t.is_failed ? -1 : fail(w, "noise reduction: a row past the frame");
+  if(j->rows == j->nr) {
+    free(j->noise_memory);
+    j->noise_memory = NULL;
+  }
+  return 0;
+}
+
 /* aligned row a (its last raw line just in) printed into the JPEG */
 static int jpeg_row(ftw* w, wjpeg* j, long a) {
   size_t s = (size_t)(2 * j->k + 1), n = (size_t)j->nc * 3, c;
@@ -2333,7 +2397,7 @@ static int jpeg_row(ftw* w, wjpeg* j, long a) {
     j->row[c + 1] = green[c + 1];
     j->row[c + 2] = blue[c + 2];
   }
-  return print_row(w, j);
+  return reduce_row(w, j);
 }
 
 int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
@@ -2442,6 +2506,7 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   char text[FT_DNG_STREAM_DESCRIPTION_MAX], stamp[DNG_DATE_BYTES];
   const unsigned char* cb = (const unsigned char*)(const void*)cal;
   ft_dng_stream_info info;
+  double profile[6];
   int64_t box[4];
   long px, x, bin, ppi, lines;
   size_t row, core_n, ring_n, at, hl;
@@ -2514,6 +2579,9 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
     info.description = text;
     info.date_time = stamp;
     info.orientation = dng_orientation(w, frame);
+    /* the window's noise profile, for a JPEG made from the DNG later */
+    info.noise_profile =
+      cal_noise_profile(cal, cal_n / row, px, profile) ? profile : NULL;
     if(ft_dng_stream_init(&d->dng, &info, &e)) rc = fail_e(w, &e);
   }
   if(!rc) {
@@ -2631,6 +2699,10 @@ int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
   j->frame = frame;
   j->nr = (long)h.rows;
   j->nc = (int)h.columns;
+  /* the noise reduction on the DNG's NoiseProfile; a DNG without one
+   * (made before it was written) renders without */
+  j->has_profile = h.has_noise_profile;
+  memcpy(j->profile, h.noise_profile, sizeof j->profile);
   if(jpeg_open(w, j, em, h.ppi, thumb_long_edge)) {
     jpeg_free(j);
     return -1;
@@ -2658,7 +2730,7 @@ int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n) {
     for(c = 0; c < (size_t)j->nc * 3; c++)
       j->row[c] =
         (float)ft_read_little_endian16(row + 2 * c) / DNG_SAMPLE_SCALE;
-    if(print_row(w, j)) return -1;
+    if(reduce_row(w, j)) return -1;
   }
   return (int)(j->nr - j->rows);
 }
@@ -2727,6 +2799,8 @@ int ftw_strip_proxy(ftw* w, const char* description, size_t description_n,
   info.description = text;
   info.date_time = stamp;
   info.orientation = FT_DNG_STREAM_SCAN_ORIENTATION;
+  /* the strip's balance only: never rendered */
+  info.noise_profile = NULL;
   if(ft_dng_stream_init(&dng, &info, &e)) return fail_e(w, &e);
   header = ft_dng_stream_header_length(&dng);
   row = (size_t)p->image.width * FT_DNG_STREAM_PIXEL_BYTES;

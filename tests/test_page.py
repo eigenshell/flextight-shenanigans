@@ -2342,7 +2342,7 @@ def test_page_folder_writer(folder):
                 f["emulsion"], f["cmyd"], f["rotate"], f["failed"]) == \
             ({1: "confirmed", 6: "pending"}.get(n, "skipped"), 525, 1, "",
              None, [0, 0, 0, 0], 0, None), f
-        assert f["detail"] == {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0,
+        assert f["detail"] == {"nr_sensor": 1, "nr_chroma": 2, "nr_grain": 0,
                                "sharpen": 0}
         if n != 1:
             assert (f["focus"], f["raw"], f["out"]) == (None, None, None), f

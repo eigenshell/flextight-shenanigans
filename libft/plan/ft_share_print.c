@@ -16,6 +16,9 @@
 /* room for one formatted float */
 #define FLOAT_TEXT_BYTES 32
 
+const ft_look_detail ft_share_detail = {
+  .nr_sensor = 1, .nr_chroma = 2, .nr_grain = 0, .sharpen = 0};
+
 const char* ft_format_float(float value, char* text, size_t capacity) {
   for(int precision = 6; precision < 9; precision++) {
     snprintf(text, capacity, "%.*g", precision, (double)value);
