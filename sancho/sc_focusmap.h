@@ -94,6 +94,14 @@ int32_t sc_focusmap_flush(sc_focusmap* focusmap);
 /* The map's text into text (ft_format_focusmap); the length it needs. */
 size_t sc_focusmap_text(sc_focusmap* focusmap, char* text, size_t capacity);
 
+/* The same text a piece at a time (GET /api/focusmap: never whole in
+ * RAM), each read under the lock: *next 0 at the start. Returns the
+ * piece's length, 0 after the last. A merge between two pieces shows in
+ * those after it. */
+#define SC_FOCUSMAP_PIECE_MAX FT_FOCUSMAP_PIECE_MAX
+size_t sc_focusmap_text_piece(sc_focusmap* focusmap, uint32_t* next,
+                              char out[SC_FOCUSMAP_PIECE_MAX]);
+
 /* Origin, records, dirty, store failed. */
 sc_focusmap_status sc_focusmap_get_status(sc_focusmap* focusmap);
 

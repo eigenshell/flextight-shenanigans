@@ -136,6 +136,16 @@ int main(void) {
   CHECK(!sc_focusmap_get_status(&g_focusmap).is_dirty);
   sc_focusmap_text(&g_focusmap, text, sizeof text);
   CHECK(strcmp(text, TRUST) == 0);
+  /* a piece at a time: the same text, then nothing */
+  char piece[SC_FOCUSMAP_PIECE_MAX];
+  uint32_t next = 0;
+  size_t joined = 0, n;
+  while((n = sc_focusmap_text_piece(&g_focusmap, &next, piece)) > 0) {
+    CHECK(memcmp(text + joined, piece, n) == 0);
+    joined += n;
+  }
+  CHECK(joined == strlen(TRUST));
+  CHECK(sc_focusmap_text_piece(&g_focusmap, &next, piece) == 0);
   /* an edge line on its own changes the history, keeps the offset */
   const char* edge = "24x217 4000 edge 7 130 23100 1600000000\n";
   CHECK(sc_focusmap_merge(&g_focusmap, edge, strlen(edge), &changed, reason) ==

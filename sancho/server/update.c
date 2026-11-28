@@ -18,9 +18,9 @@
 #include <string.h>
 #include <time.h>
 
-#include "body.h"
 #include "control.h"
 #include "http.h"
+#include "sc_body.h"
 #include "sc_flash.h"
 #include "sc_queue.h"
 #include "sc_update.h"
@@ -300,18 +300,19 @@ static char* status_locked(int32_t* length) {
 
 /* the status (taken under the lock) sent after it is given back: a
  * slow client never holds the download up */
-static void send_status(http_conn* s, int code, char* json, int32_t length) {
+static void send_status(sc_api_reply* reply, int code, char* json,
+                        int32_t length) {
   if(json == NULL || length < 0) {
     free(json);
-    http_error(s, 500, "out of memory");
+    sc_api_reply_error(reply, 500, "out of memory");
     return;
   }
-  /* safe: length >= 0 here */
-  http_send(s, code, "application/json", json, (size_t)length);
-  free(json);
+  /* safe: length >= 0 here; json freed once sent */
+  sc_api_reply_memory(reply, code, "application/json", "no-store", json,
+                      (size_t)length, free);
 }
 
-static void answer_status(http_conn* s) {
+static void answer_status(sc_api_reply* reply) {
   int32_t length = -1;
   pthread_mutex_lock(&g_lock);
   /* the fake's stand-in for the Pico's 6-hourly check */
@@ -321,7 +322,7 @@ static void answer_status(http_conn* s) {
   if(is_settled && age_ms >= UPDATE_CHECK_MS) check_locked();
   char* json = status_locked(&length);
   pthread_mutex_unlock(&g_lock);
-  send_status(s, 200, json, length);
+  send_status(reply, 200, json, length);
 }
 
 /* The url's last part, a plain file name, as g_image_path in the
@@ -342,7 +343,7 @@ static int set_image_path(const char* url) {
   return written > 0 && (size_t)written < sizeof g_image_path ? 0 : -1;
 }
 
-static void install(http_conn* s) {
+static void install(sc_api_reply* reply) {
   int32_t length = -1;
   pthread_mutex_lock(&g_lock);
   switch(sc_update_begin_install(&g_update)) {
@@ -357,72 +358,74 @@ static void install(http_conn* s) {
       }
       char* json = status_locked(&length);
       pthread_mutex_unlock(&g_lock);
-      send_status(s, 202, json, length);
+      send_status(reply, 202, json, length);
       return;
     }
     case SC_UPDATE_INSTALL_BUSY:
       pthread_mutex_unlock(&g_lock);
-      http_error(s, 409,
-                 "a task is queued, running or waiting: install when the "
-                 "scanner is idle");
+      sc_api_reply_error(
+        reply, 409,
+        "a task is queued, running or waiting: install when the "
+        "scanner is idle");
       return;
     case SC_UPDATE_INSTALL_NONE:
       pthread_mutex_unlock(&g_lock);
-      http_error(s, 409, "no update available");
+      sc_api_reply_error(reply, 409, "no update available");
       return;
     case SC_UPDATE_INSTALL_NOT_IDLE:
       pthread_mutex_unlock(&g_lock);
-      http_error(s, 409, "the update is not idle");
+      sc_api_reply_error(reply, 409, "the update is not idle");
       return;
     case SC_UPDATE_INSTALL_FAILED: {
       char reason[sizeof g_update.error.message];
       snprintf(reason, sizeof reason, "%s", g_update.error.message);
       pthread_mutex_unlock(&g_lock);
-      http_error(s, 500, reason);
+      sc_api_reply_error(reply, 500, reason);
       return;
     }
   }
   pthread_mutex_unlock(&g_lock);
 }
 
-static void change_channel(http_conn* s, const http_req* r) {
-  char name[BODY_CHANNEL_MAX], reason[BODY_REASON_MAX];
+static void change_channel(sc_api_reply* reply, const http_req* r) {
+  char name[SC_BODY_CHANNEL_MAX], reason[SC_BODY_REASON_MAX];
   sc_update_channel channel;
   ft_err error;
   int32_t length = -1;
-  if(body_parse_channel(r->body ? r->body : "", r->nbody, name, reason) != 0) {
-    http_error(s, 422, reason);
+  if(sc_body_parse_channel(r->body ? r->body : "", r->nbody, name, reason) !=
+     0) {
+    sc_api_reply_error(reply, 422, reason);
     return;
   }
   if(sc_update_channel_from_name(name, &channel) != 0) {
-    http_error(s, 422, "channel must be release or main");
+    sc_api_reply_error(reply, 422, "channel must be release or main");
     return;
   }
   pthread_mutex_lock(&g_lock);
   if(sc_update_set_channel(&g_update, channel, &error) != 0) {
     pthread_mutex_unlock(&g_lock);
-    http_error(s, 409, error.message);
+    sc_api_reply_error(reply, 409, error.message);
     return;
   }
   check_locked();
   char* json = status_locked(&length);
   pthread_mutex_unlock(&g_lock);
-  send_status(s, 200, json, length);
+  send_status(reply, 200, json, length);
 }
 
-void update_route(http_conn* s, const http_req* r, int n, char** seg,
+void update_route(sc_api_reply* reply, const http_req* r, int n, char** seg,
                   bool is_get, bool is_post) {
   if(n == 2 && is_get) {
-    answer_status(s);
+    answer_status(reply);
     return;
   }
   if(n == 3 && is_post && strcmp(seg[2], "install") == 0) {
-    install(s);
+    install(reply);
     return;
   }
   if(n == 3 && is_post && strcmp(seg[2], "channel") == 0) {
-    change_channel(s, r);
+    change_channel(reply, r);
     return;
   }
-  http_error(s, 404, "not found");
+  sc_api_reply_error(reply, 404, "not found");
 }

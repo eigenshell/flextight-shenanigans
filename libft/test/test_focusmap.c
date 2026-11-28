@@ -64,6 +64,18 @@ static void test_parse_format(void) {
   size_t length = ft_format_focusmap(&g_map, g_text, sizeof g_text);
   CHECK(length == strlen(CANONICAL));
   CHECK(strcmp(g_text, CANONICAL) == 0);
+  /* a piece at a time (the header, then each record): the same text */
+  char piece[FT_FOCUSMAP_PIECE_MAX];
+  size_t joined = 0;
+  for(uint32_t index = 0; index <= g_map.trust_count; index++) {
+    size_t n = ft_format_focusmap_piece(&g_map, index, piece);
+    CHECK(n < FT_FOCUSMAP_PIECE_MAX && strlen(piece) == n);
+    CHECK(memcmp(g_text + joined, piece, n) == 0);
+    joined += n;
+  }
+  CHECK(joined == length);
+  CHECK(ft_format_focusmap_piece(&g_map, g_map.trust_count + 1, piece) == 0 &&
+        piece[0] == 0);
   /* out of order, comments, blank lines, \r and an old cell line
    * (dropped): the same map */
   CHECK(parse("# focusmap 3\r\n\n"

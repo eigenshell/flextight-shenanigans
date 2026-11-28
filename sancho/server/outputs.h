@@ -19,12 +19,15 @@
 
 #include "sancho.h"
 #include "sc_data.h"
+#include "sc_events.h"
 #include "sc_queue.h"
 
 typedef struct outputs_config {
   /* the running scan's abort flag (sc_queue's): a push into the data
    * ring gives up at once when it is set */
   volatile int* abort;
+  /* where its progress lines go */
+  sc_events* events;
 } outputs_config;
 
 /* Keeps config. */

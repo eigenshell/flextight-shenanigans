@@ -1056,11 +1056,18 @@ def test_boot_id_across_a_restart(binary, tmp_path):
         s.close()
 
 def test_body_unit():
-    """the JSON reader and writer's own tests (sancho/server/test)"""
+    """the JSON reader and writer's own tests (libsancho's sc_body:
+    sancho/test/test_body.c), and the server's (sancho/server/test)"""
     r = subprocess.run(["make", "-C", str(SRC), "test"], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "test/test_body.c: " in r.stdout
+    r = subprocess.run(["make", "-C", str(SRC.parent), "test/test_body"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run([str(SRC.parent / "test" / "test_body")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "test/test_body.c: " in r.stdout, \
+        r.stdout + r.stderr
 
 
 # --- the session lock (spec section 6) ---
@@ -1761,14 +1768,29 @@ def test_page_fits_the_first_packet(srv):
 
 
 def test_small_reply_in_one_recv(srv):
-    """A5: a small JSON reply's header and body go out in one write: the
-    first recv holds all of it"""
+    """A5: a small reply's head and body go out in one write: the first
+    recv holds all of it (a fixed one by its length; the snapshot,
+    rendered live a task a piece, chunked to its last chunk)"""
     with socket.create_connection(("127.0.0.1", srv.port), 5) as s:
+        s.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n")
+        first = s.recv(65536)
+        head, _, body = first.partition(b"\r\n\r\n")
+        n = int(re.search(rb"Content-Length: (\d+)", head).group(1))
+        assert n > 0 and len(body) == n, first
+        # the same connection, kept: the snapshot
         s.sendall(b"GET /api/tasks HTTP/1.1\r\nHost: x\r\n\r\n")
         first = s.recv(65536)
     head, _, body = first.partition(b"\r\n\r\n")
-    n = int(re.search(rb"Content-Length: (\d+)", head).group(1))
-    assert n > 0 and len(body) == n, first
+    assert b"Transfer-Encoding: chunked\r\n" in head, first
+    assert body.endswith(b"\r\n0\r\n\r\n"), first
+    joined = b""
+    while True:
+        size, _, body = body.partition(b"\r\n")
+        size = int(size, 16)
+        if size == 0:
+            break
+        joined, body = joined + body[:size], body[size + 2:]
+    assert json.loads(joined)["tasks"] == []
 
 
 def test_sequential_gets_do_not_stall(srv):

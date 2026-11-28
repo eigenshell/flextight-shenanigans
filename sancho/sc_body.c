@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "body.h"
+#include "sc_body.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -35,7 +35,7 @@ static int32_t refuse(reader* r, const char* format, ...) {
   if(r->is_refused) return -1;
   va_list arguments;
   va_start(arguments, format);
-  vsnprintf(r->reason, BODY_REASON_MAX, format, arguments);
+  vsnprintf(r->reason, SC_BODY_REASON_MAX, format, arguments);
   va_end(arguments);
   r->is_refused = true;
   return -1;
@@ -193,7 +193,7 @@ static int32_t expect_end(reader* r) {
 }
 
 static void start_reader(reader* r, const char* text, size_t length,
-                         char reason[BODY_REASON_MAX]) {
+                         char reason[SC_BODY_REASON_MAX]) {
   r->at = text;
   r->end = text + length;
   r->start = text;
@@ -296,7 +296,7 @@ static int32_t read_focus(reader* r, bool is_answer, sc_focus* focus) {
 static int32_t read_frames(reader* r, char frames[SC_TASK_FRAMES_MAX]) {
   int64_t numbers[SC_TASK_FRAMES_MAX];
   uint32_t count;
-  if(read_integers(r, 0, BODY_FRAME_MAX, numbers, SC_TASK_FRAMES_MAX, &count,
+  if(read_integers(r, 0, SC_BODY_FRAME_MAX, numbers, SC_TASK_FRAMES_MAX, &count,
                    "frames") != 0) {
     return -1;
   }
@@ -353,8 +353,8 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
   return 0;
 }
 
-int32_t body_parse_task(const char* text, size_t length, sc_task* task,
-                        char reason[BODY_REASON_MAX]) {
+int32_t sc_body_parse_task(const char* text, size_t length, sc_task* task,
+                           char reason[SC_BODY_REASON_MAX]) {
   reader r;
   start_reader(&r, text, length, reason);
   memset(task, 0, sizeof *task);
@@ -423,17 +423,17 @@ int32_t body_parse_task(const char* text, size_t length, sc_task* task,
   return check_task(&r, task, seen);
 }
 
-int32_t body_parse_focus(const char* text, size_t length, sc_focus* answer,
-                         char reason[BODY_REASON_MAX]) {
+int32_t sc_body_parse_focus(const char* text, size_t length, sc_focus* answer,
+                            char reason[SC_BODY_REASON_MAX]) {
   reader r;
   start_reader(&r, text, length, reason);
   if(read_focus(&r, true, answer) != 0) return -1;
   return expect_end(&r);
 }
 
-int32_t body_parse_channel(const char* text, size_t length,
-                           char channel[BODY_CHANNEL_MAX],
-                           char reason[BODY_REASON_MAX]) {
+int32_t sc_body_parse_channel(const char* text, size_t length,
+                              char channel[SC_BODY_CHANNEL_MAX],
+                              char reason[SC_BODY_REASON_MAX]) {
   reader r;
   start_reader(&r, text, length, reason);
   channel[0] = 0;
@@ -445,7 +445,7 @@ int32_t body_parse_channel(const char* text, size_t length,
   int32_t got;
   while((got = next_key(&r, &is_first, key)) == 1) {
     if(find_key(&r, key, keys, 1, seen) < 0) return -1;
-    if(read_string(&r, channel, BODY_CHANNEL_MAX, "channel") != 0) return -1;
+    if(read_string(&r, channel, SC_BODY_CHANNEL_MAX, "channel") != 0) return -1;
   }
   if(got < 0 || expect_end(&r) != 0) return -1;
   if(seen[0] == false) return refuse(&r, "needs channel");
@@ -531,59 +531,50 @@ static void start_writer(writer* w, char* out, size_t capacity) {
   if(capacity > 0) out[0] = 0;
 }
 
-int32_t body_write_string(const char* text, char* out, size_t capacity) {
+int32_t sc_body_write_string(const char* text, char* out, size_t capacity) {
   writer w;
   start_writer(&w, out, capacity);
   put_string(&w, text);
   return finish(&w);
 }
 
-void body_begin_snapshot(body_snapshot* snapshot, uint64_t revision,
-                         uint32_t boot, const sc_task_status* tasks,
-                         uint32_t count, const sc_queue_status* status) {
-  snapshot->revision = revision;
-  snapshot->boot = boot;
-  snapshot->is_park_failed = status->is_park_failed;
-  snapshot->tasks = tasks;
-  snapshot->count = count;
-  snapshot->next = 0;
+int32_t sc_body_write_snapshot_head(uint64_t revision, uint32_t boot,
+                                    bool is_park_failed,
+                                    char out[SC_BODY_SNAPSHOT_PIECE_MAX]) {
+  writer w;
+  start_writer(&w, out, SC_BODY_SNAPSHOT_PIECE_MAX);
+  put(&w,
+      "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
+      ",\"is_park_failed\":%s,\"tasks\":[",
+      revision, boot, is_park_failed ? "true" : "false");
+  return finish(&w);
 }
 
-int32_t body_next_snapshot(body_snapshot* snapshot,
-                           char out[BODY_SNAPSHOT_PIECE_MAX]) {
+int32_t sc_body_write_snapshot_task(const sc_task_status* task, bool is_first,
+                                    char out[SC_BODY_SNAPSHOT_PIECE_MAX]) {
   writer w;
-  start_writer(&w, out, BODY_SNAPSHOT_PIECE_MAX);
-  uint32_t piece = snapshot->next;
-  if(piece > snapshot->count + 1) return 0;
-  snapshot->next++;
-  if(piece == 0) {
-    put(&w,
-        "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
-        ",\"is_park_failed\":%s,\"tasks\":[",
-        snapshot->revision, snapshot->boot,
-        snapshot->is_park_failed ? "true" : "false");
-  } else if(piece <= snapshot->count) {
-    const sc_task_status* task = &snapshot->tasks[piece - 1];
-    put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", piece == 1 ? "" : ",",
-        task->id);
-    put_string(&w, task->strip);
-    put(&w, ",\"kind\":\"%s\",\"name\":", sc_task_kind_word(task->kind));
-    put_string(&w, task->name);
-    put(&w, ",\"frames\":");
-    put_frames(&w, task->frames);
-    put(&w, ",\"state\":\"%s\",\"reason\":", sc_task_state_word(task->state));
-    put_string(&w, task->reason);
-    put(&w, ",\"crops\":%" PRIu32 "}", task->crops_done);
-  } else {
-    put(&w, "]}");
-  }
+  start_writer(&w, out, SC_BODY_SNAPSHOT_PIECE_MAX);
+  put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", is_first ? "" : ",", task->id);
+  put_string(&w, task->strip);
+  put(&w, ",\"kind\":\"%s\",\"name\":", sc_task_kind_word(task->kind));
+  put_string(&w, task->name);
+  put(&w, ",\"frames\":");
+  put_frames(&w, task->frames);
+  put(&w, ",\"state\":\"%s\",\"reason\":", sc_task_state_word(task->state));
+  put_string(&w, task->reason);
+  put(&w, ",\"crops\":%" PRIu32 "}", task->crops_done);
   /* cannot be cut: a piece is a task at its longest, escaped */
   return finish(&w);
 }
 
-int32_t body_write_session(uint64_t revision, uint32_t boot,
-                           bool has_controller, uint32_t epoch, char* out,
-                           size_t capacity) {
+int32_t sc_body_write_snapshot_tail(char out[SC_BODY_SNAPSHOT_PIECE_MAX]) {
+  memcpy(out, "]}", 3);
+  return 2;
+}
+
+int32_t sc_body_write_session(uint64_t revision, uint32_t boot,
+                              bool has_controller, uint32_t epoch, char* out,
+                              size_t capacity) {
   writer w;
   start_writer(&w, out, capacity);
   put(&w,
@@ -593,8 +584,8 @@ int32_t body_write_session(uint64_t revision, uint32_t boot,
   return finish(&w);
 }
 
-int32_t body_write_ledger(const sc_ledger_record* records, uint32_t count,
-                          char* out, size_t capacity) {
+int32_t sc_body_write_ledger(const sc_ledger_record* records, uint32_t count,
+                             char* out, size_t capacity) {
   writer w;
   start_writer(&w, out, capacity);
   put(&w, "[");

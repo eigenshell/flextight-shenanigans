@@ -151,6 +151,18 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
  * capacity: cut short). */
 size_t ft_format_focusmap(const ft_focusmap* map, char* text, size_t capacity);
 
+/* a piece of the map's text at its longest, NUL included: a record's
+ * peaks, offset and edge lines (the header is shorter) */
+#define FT_FOCUSMAP_PIECE_MAX \
+  (FT_FOCUSMAP_PEAKS_LINE_MAX + 2 * FT_FOCUSMAP_LINE_MAX)
+
+/* ft_format_focusmap's text a piece at a time (Sancho never holds it
+ * whole): piece 0 the header, piece k (1..trust_count) the k-th
+ * record's lines, NUL-terminated. Returns the length (0: past the
+ * last, or a record with no line). */
+size_t ft_format_focusmap_piece(const ft_focusmap* map, uint32_t piece,
+                                char out[FT_FOCUSMAP_PIECE_MAX]);
+
 /* An empty map. */
 void ft_clear_focusmap(ft_focusmap* map);
 

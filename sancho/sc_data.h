@@ -121,6 +121,14 @@ typedef struct sc_data_stalls {
   sc_data_stall kept[SC_DATA_STALLS_KEPT];
 } sc_data_stalls;
 
+/* Called with the lock held at every change a reader waits on (from
+ * any thread): it may only signal (a byte down a pipe, a flag), never
+ * call back in. */
+#ifndef SC_WAKE_FUNCTION
+#define SC_WAKE_FUNCTION
+typedef void sc_wake_function(void* context);
+#endif
+
 typedef struct sc_data {
   /* guards everything below */
   sc_lock lock;
@@ -157,6 +165,9 @@ typedef struct sc_data {
   sc_data_stalls stalls;
   /* the records */
   uint8_t bytes[SC_DATA_RING_BYTES];
+  /* told of each change a reader waits on (NULL: no one) */
+  sc_wake_function* wake;
+  void* wake_context;
 } sc_data;
 
 /* The waits of the scan since its sc_data_begin (for the log). */
@@ -173,6 +184,9 @@ void sc_data_watch(sc_data* data, sc_data_clock_function* now_ms,
 
 /* Frees what sc_data_init took. */
 void sc_data_destroy(sc_data* data);
+
+/* wake told of each record pushed, acked or dropped, from now on */
+void sc_data_set_wake(sc_data* data, sc_wake_function* wake, void* context);
 
 /* The executor, before each scan of task: the ring becomes task's. When
  * it holds another task's records the page has not acked, waits for

@@ -13,8 +13,14 @@ INC = -I$(FTIO) -I$(LIBFT)/core
 SRC = sc_connect.c sc_commands.c sc_firmware.c sc_message.c sc_motion.c \
 	sc_stream.c sc_scan.c sc_run.c sc_safety.c \
 	sc_window.c sc_holder_code.c sc_thread.c sc_task.c sc_queue.c \
-	sc_ledger.c sc_session.c sc_focusmap.c sc_data.c
+	sc_ledger.c sc_session.c sc_focusmap.c sc_data.c sc_http.c sc_ws.c \
+	sc_body.c sc_api_reply.c sc_api.c sc_api_socket.c sc_events.c sc_caps.c
 OBJ = $(SRC:.c=.o)
+# mbedTLS: sc_ws's accept key (SHA-1, base64); the Pico links it for TLS
+TLS_PKG = mbedtls mbedx509 mbedcrypto
+TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
+TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
+	echo -lmbedtls -lmbedx509 -lmbedcrypto)
 # libft's scanner tier (SCANNER in libft/sources.mk)
 SCANNER_A = $(LIBFT)/libft_scanner.a
 
@@ -48,6 +54,9 @@ DEPFLAGS = -MMD -MP
 %.o: %.c
 	$(CC) $(CFLAGS) $(DEPFLAGS) $(INC) -c -o $@ $<
 
+sc_ws.o: sc_ws.c
+	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(DEPFLAGS) $(INC) -c -o $@ $<
+
 # the tests, on ftio's scripted fake scanner (ftio/test/ftio_fake.c):
 # each test_window mode runs in a fresh process (sc_run's first-scan hold
 # and the fake's virtual clock are per process) and compares the fake's
@@ -57,11 +66,12 @@ DEPFLAGS = -MMD -MP
 SC_FIXTURES ?= ../notes/fixtures/sancho
 TEST_INC = $(INC) -I. -I$(LIBFT)
 FAKE = $(FTIO)/test/ftio_fake.c
-TEST_LIBS = libsancho.a $(SCANNER_A) -lm -pthread
+TEST_LIBS = libsancho.a $(SCANNER_A) $(TLS_LIBS) -lm -pthread
 FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
 WINDOW_LOG = test/window.log
 TESTS = test/test_window test/test_ledger test/test_session test/test_queue \
-	test/test_focusmap test/test_data
+	test/test_focusmap test/test_data test/test_http test/test_ws test/test_body \
+	test/test_api test/test_events test/test_caps
 WINDOW_CASES = share detail preview crop
 
 $(TESTS): test/%: test/%.c $(FAKE) libsancho.a $(SCANNER_A) \
@@ -137,6 +147,12 @@ test: $(TESTS) test-setup test-update
 	./test/test_queue
 	./test/test_focusmap
 	./test/test_data
+	./test/test_http
+	./test/test_ws
+	./test/test_body
+	./test/test_api
+	./test/test_events
+	./test/test_caps
 	./test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./test/test_window refuse

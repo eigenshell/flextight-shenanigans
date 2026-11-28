@@ -60,10 +60,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "body.h"
-#include "caps.h"
 #include "control.h"
-#include "data_socket.h"
 #include "focusmap.h"
 #include "ft_dmax_text.h"
 #include "ft_focus.h"
@@ -73,15 +70,21 @@
 #include "http.h"
 #include "io_host.h"
 #include "io_scsi.h"
+#include "loop.h"
 #include "microcode.h"
 #include "outputs.h"
+#include "platform.h"
+#include "sc_api.h"
+#include "sc_body.h"
+#include "sc_events.h"
 #include "sc_focusmap.h"
+#include "sc_http.h"
 #include "sc_ledger.h"
 #include "sc_queue.h"
+#include "sc_ws.h"
 #include "scanner.h"
 #include "task.h"
 #include "tls.h"
-#include "ws.h"
 #ifdef FTWEBD_FAKE
 #include "setup_fake.h"
 #include "update.h"
@@ -89,11 +92,6 @@
 
 /* the lamp every queue scan uses (ft's jobs) */
 #define QUEUE_LAMP 255
-/* the stream's keep-alive comes this often per alive_ms (a dead peer is
- * noticed within about two of them, plus the socket's send limit) */
-#define HEARTBEATS_PER_ALIVE 3
-/* the queue's event pump looks at least this often */
-#define PUMP_WAIT_MS 1000
 
 static const char* g_www = "www";
 /* --state-dir: the device state (the stored microcode). The fake keeps
@@ -107,7 +105,10 @@ static ft_lens g_lens;
 static sc_ledger g_ledger;
 static sc_focusmap g_focusmap;
 static sc_queue g_queue;
-static sc_thread g_pump;
+/* the event stream's events (sc_events.h) */
+static sc_events g_events;
+/* Sancho's API (sc_api.h), behind control.c's lock */
+static sc_api g_api;
 /* https on the port (--no-tls: plain). The fake is plain unless
  * --tls. */
 #ifndef FTWEBD_FAKE
@@ -117,33 +118,9 @@ static bool g_is_tls = false;
 #endif
 
 /* s kept from any child process the platform might start */
-static void sock_private(sock_t s) {
+static void sock_private(int s) {
   int fl = fcntl(s, F_GETFD);
   if(fl >= 0) fcntl(s, F_SETFD, fl | FD_CLOEXEC);
-}
-
-/* a reply goes out at once: no Nagle wait for the client's delayed ACK */
-static void sock_no_delay(sock_t s) {
-  int one = 1;
-  setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
-}
-
-static sock_t accept_private(sock_t ls) {
-  sock_t c;
-#if defined(__linux__) && defined(SOCK_CLOEXEC)
-  c = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
-  if(c >= 0) {
-    sock_no_delay(c);
-    return c;
-  }
-  if(errno != ENOSYS) return c;
-#endif
-  c = accept(ls, NULL, NULL);
-  if(c >= 0) {
-    sock_private(c);
-    sock_no_delay(c);
-  }
-  return c;
 }
 
 static int make_dir(const char* p) {
@@ -151,7 +128,7 @@ static int make_dir(const char* p) {
 }
 
 /* path split on '/' (empty segments skipped): seg[0..n) point into a
- * copy; -1 past max. No strtok: a thread serves each connection */
+ * copy; -1 past max */
 static int split(const char* path, char* copy, size_t cap, char** seg,
                  int max) {
   int n = 0;
@@ -169,271 +146,29 @@ static int split(const char* path, char* copy, size_t cap, char** seg,
   return n;
 }
 
-/* a task id from the path: 1..UINT32_MAX, digits only; 0: not one */
-static uint32_t task_id(const char* text) {
-  uint64_t id = 0;
-  if(*text == 0 || strlen(text) > 10) return 0;
-  for(; *text; text++) {
-    if(*text < '0' || *text > '9') return 0;
-    id = id * 10 + (uint64_t)(*text - '0');
-  }
-  return id > UINT32_MAX ? 0 : (uint32_t)id;
-}
-
-static void api_session_claim(http_conn* s, const http_req* r) {
-  char force[8];
-  control_grant grant;
-  bool is_force = http_param(r->query, "force", force, sizeof force) == 0 &&
-                  strcmp(force, "1") == 0;
-  if(control_claim(r->token, is_force, &grant) != 0) {
-    http_error(s, 500, "no random bytes for a token");
-    return;
-  }
-  switch(grant.result) {
-    case SC_CLAIM_GRANTED:
-    case SC_CLAIM_END_JOB_THEN_GRANTED:
-      http_json(s, 200, "{\"token\":\"%s\",\"epoch\":%" PRIu32 "}", grant.token,
-                grant.epoch);
-      break;
-    case SC_CLAIM_HELD:
-      http_error(s, 409, "held");
-      break;
-    case SC_CLAIM_BUSY:
-      http_error(s, 409, "busy");
-      break;
-  }
-}
-
-static void api_session_release(http_conn* s, const http_req* r) {
-  switch(control_release(r->token)) {
-    case SC_RELEASE_DONE:
-      http_json(s, 200, "{\"ok\":true}");
-      break;
-    case SC_RELEASE_BUSY:
-      http_error(s, 409, "busy");
-      break;
-    case SC_RELEASE_NOT_CONTROLLER:
-      http_error(s, 403, "not the controller");
-      break;
-  }
-}
-
-/* Writes gathered into one send while they fit: a small reply's head and
- * body go out in one segment (test_small_reply_in_one_recv). */
-#define BATCH_BYTES 4096
-typedef struct batch {
-  http_conn* s;
-  size_t length;
-  bool is_failed;
-  char bytes[BATCH_BYTES];
-} batch;
-
-static void batch_put(batch* b, const char* bytes, size_t n) {
-  if(b->is_failed) return;
-  if(b->length + n > BATCH_BYTES && b->length > 0) {
-    b->is_failed = http_send_all(b->s, b->bytes, b->length) != 0;
-    b->length = 0;
-  }
-  if(b->is_failed) return;
-  if(n > BATCH_BYTES) {
-    b->is_failed = http_send_all(b->s, bytes, n) != 0;
-    return;
-  }
-  memcpy(b->bytes + b->length, bytes, n);
-  b->length += n;
-}
-
-/* the rest sent; 0, or -1 when a send failed */
-static int batch_end(batch* b) {
-  if(!b->is_failed && b->length > 0)
-    b->is_failed = http_send_all(b->s, b->bytes, b->length) != 0;
-  return b->is_failed ? -1 : 0;
-}
-
-/* The queue's snapshot (rev revision) to s a piece at a time
- * (body_next_snapshot: never whole in RAM), from a copy taken now on
- * this thread's stack: event_head NULL, a reply with its head (its
- * length counted first); else an event: event_head, the snapshot, its
- * end. 0 or -1 (a send failed). */
-static int send_snapshot(http_conn* s, uint64_t revision,
-                         const char* event_head, size_t event_head_n) {
-  sc_task_status tasks[SC_QUEUE_SLOTS];
-  char piece[BODY_SNAPSHOT_PIECE_MAX];
-  sc_queue_status status;
-  body_snapshot snapshot;
-  batch b = {s, 0, false, {0}};
-  int32_t n;
-  uint32_t count = sc_queue_snapshot(&g_queue, tasks, &status);
-  if(event_head == NULL) {
-    char head[HTTP_HEAD_MAX];
-    size_t length = 0;
-    body_begin_snapshot(&snapshot, revision, task_boot(), tasks, count,
-                        &status);
-    while((n = body_next_snapshot(&snapshot, piece)) > 0) length += (size_t)n;
-    int head_n = http_format_head(head, 200, "application/json", length);
-    if(head_n < 0) return -1;
-    batch_put(&b, head, (size_t)head_n);
-  } else {
-    batch_put(&b, event_head, event_head_n);
-  }
-  body_begin_snapshot(&snapshot, revision, task_boot(), tasks, count, &status);
-  while((n = body_next_snapshot(&snapshot, piece)) > 0)
-    batch_put(&b, piece, (size_t)n);
-  if(event_head != NULL) batch_put(&b, "\n\n", 2);
-  return batch_end(&b);
-}
-
-static void api_tasks_list(http_conn* s) {
-  send_snapshot(s, task_events_top(), NULL, 0);
-}
-
-static void api_task_add(http_conn* s, const http_req* r) {
-  static sc_task task;
-  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-  char reason[SC_REASON_MAX];
-  uint32_t id = SC_NO_TASK;
-  pthread_mutex_lock(&mu);
-  if(body_parse_task(r->body ? r->body : "", r->nbody, &task, reason) != 0) {
-    pthread_mutex_unlock(&mu);
-    http_error(s, 422, reason);
-    return;
-  }
-  /* the strip is the page's scan label only (sc_queue_add checks it is
-   * a name): Sancho keeps no folder for it */
-  sc_add_result result = sc_queue_add(&g_queue, &task, &id, reason);
-  pthread_mutex_unlock(&mu);
-  switch(result) {
-    case SC_ADD_QUEUED:
-      http_json(s, 202, "{\"id\":%" PRIu32 "}", id);
-      break;
-    case SC_ADD_BAD:
-    case SC_ADD_UNSAFE:
-      http_error(s, 422, reason);
-      break;
-    case SC_ADD_NAME_EXISTS:
-      http_error(s, 409, reason);
-      break;
-    case SC_ADD_FULL:
-      http_error(s, 507, reason);
-      break;
-  }
-}
-
-static void api_task_focus(http_conn* s, uint32_t id, const http_req* r) {
-  char reason[SC_REASON_MAX];
-  sc_focus answer;
-  if(body_parse_focus(r->body ? r->body : "", r->nbody, &answer, reason) != 0) {
-    http_error(s, 422, reason);
-    return;
-  }
-  switch(sc_queue_answer_focus(&g_queue, id, &answer, reason)) {
-    case SC_ANSWER_ACCEPTED:
-      http_json(s, 200, "{\"ok\":true}");
-      break;
-    case SC_ANSWER_UNKNOWN:
-      http_error(s, 404, "no such task");
-      break;
-    case SC_ANSWER_NOT_WAITING:
-      http_error(s, 409, "not waiting");
-      break;
-    case SC_ANSWER_BAD:
-      http_error(s, 422, "focus: an offset or 1..8 offsets");
-      break;
-    case SC_ANSWER_TOO_MANY_CROPS:
-      http_error(s, 422, "focus: more than 8 crops in all");
-      break;
-    case SC_ANSWER_UNSAFE:
-      http_error(s, 422, reason);
-      break;
-  }
-}
-
-static void api_task_delete(http_conn* s, uint32_t id) {
-  switch(sc_queue_delete(&g_queue, id)) {
-    case SC_DELETE_DROPPED:
-      http_json(s, 200, "{\"ok\":true,\"was\":\"dropped\"}");
-      break;
-    case SC_DELETE_STOPPING:
-      http_json(s, 200, "{\"ok\":true,\"was\":\"stopping\"}");
-      break;
-    case SC_DELETE_UNKNOWN:
-      http_error(s, 404, "no such task");
-      break;
-  }
-}
-
-/* The event stream: the latest queue and session events (or those
- * after since), then each as it comes; a keep-alive comment when
- * nothing was sent for a while. From the pool (caps.h): a controller's
- * stream takes over from an older one, a viewer's is refused (503)
- * when two are held. Ends when a send fails (the socket's limits bound
- * a dead peer), the peer closed (a reload: its slot frees within a
- * look), a newer controller stream took the slot, or ftwebd stops. A
- * controller's stream keeps it alive meanwhile. */
-static void api_events(http_conn* s, const http_req* r) {
-  static const char keepalive[] = ": keepalive\n\n";
-  char v[24];
-  uint64_t since = TASK_EVENTS_FRESH;
-  uint32_t heartbeat_ms = control_alive_ms() / HEARTBEATS_PER_ALIVE;
-  /* the stream wakes at least this often: its slot, its peer */
-  uint32_t look_ms = heartbeat_ms < CAPS_LOOK_MS ? heartbeat_ms : CAPS_LOOK_MS;
-  if(http_param(r->query, "since", v, sizeof v) == 0)
-    since = strtoull(v, NULL, 10);
-  if(r->last_event_id[0]) since = strtoull(r->last_event_id, NULL, 10);
-  bool is_controller = control_stream_opened(r->token);
-  caps_kind kind = is_controller ? CAPS_CONTROLLER_EVENTS : CAPS_VIEWER_EVENTS;
-  caps_slot slot;
-  if(caps_take(kind, CAPS_TAKE_WAIT_MS, &slot) == false) {
-    if(is_controller) control_stream_closed(r->token);
-    http_error(s, 503, "too many event streams: one controller, two viewers");
-    return;
-  }
-  char event[TASK_EVENT_TEXT_MAX];
-  task_cursor cursor;
-  task_start_events(&cursor, since);
-  http_sse_limits(s, heartbeat_ms);
-  if(http_sse_head(s) == 0) {
-    uint32_t sent_ms = control_now_ms();
-    for(;;) {
-      task_event_kind event_kind;
-      uint64_t number;
-      long n = task_next_event(&cursor, event, look_ms, &event_kind, &number);
-      if(n < 0) break;
-      if(n > 0) {
-        /* a queue event: its head, then its snapshot and end; safe: n
-         * > 0 */
-        if(event_kind == TASK_EVENT_QUEUE
-             ? send_snapshot(s, number, event, (size_t)n)
-             : http_send_all(s, event, (size_t)n))
-          break;
-        sent_ms = control_now_ms();
-        continue;
-      }
-      if(caps_is_current(&slot) == false || http_peer_closed(s)) break;
-      if(control_now_ms() - sent_ms < heartbeat_ms) continue;
-      if(http_send_all(s, keepalive, sizeof keepalive - 1)) break;
-      sent_ms = control_now_ms();
-    }
-  }
-  if(is_controller) control_stream_closed(r->token);
-  caps_give(&slot);
-}
-
-/* task id's state from the snapshot; false: no such task */
-static bool find_task(uint32_t id, sc_task_state* state) {
-  sc_task_status tasks[SC_QUEUE_SLOTS];
-  bool is_found = false;
-  uint32_t count = sc_queue_snapshot(&g_queue, tasks, NULL);
-  for(uint32_t i = 0; i < count; i++) {
-    if(tasks[i].id != id) continue;
-    *state = tasks[i].state;
-    is_found = true;
-  }
-  return is_found;
-}
-
 /* the watchdog: no page alive, the ring's unsaved data goes */
-static void drop_data(void) { sc_data_drop(outputs_data()); }
+static void drop_data(void* context) {
+  (void)context;
+  sc_data_drop(outputs_data());
+}
+
+/* focus.txt and dmax.txt checked by libft's parsers before a PUT is kept
+ * (sc_api's check_file) */
+static int32_t check_file(void* context, const char* name, const char* text,
+                          size_t n, char* reason) {
+  ft_err error;
+  int32_t result;
+  (void)context;
+  if(strcmp(name, "focus.txt") == 0) {
+    ft_lens lens;
+    result = ft_parse_lens(&lens, text, n, &error);
+  } else {
+    ft_dmax_table table;
+    result = ft_parse_dmax_table(&table, text, n, &error);
+  }
+  if(result != 0) snprintf(reason, SC_API_REASON_MAX, "%s", error.message);
+  return result != 0 ? -1 : 0;
+}
 
 /* sc_data: a push nobody read for SC_DATA_READER_TIMEOUT_MS; the task
  * stops as the page's Stop would (DELETE /api/tasks/{id}) */
@@ -443,292 +178,110 @@ static void stop_unread(void* context, uint32_t task) {
   sc_queue_delete(&g_queue, task);
 }
 
-static void api_focus_put(http_conn* s, const http_req* r) {
-  ft_lens lens;
-  ft_err e;
-  const char* body = r->body ? r->body : "";
-  if(ft_parse_lens(&lens, body, r->nbody, &e) != 0) {
-    http_error(s, 422, e.message);
-    return;
-  }
-  if(task_write_file("focus.txt", body, r->nbody) != 0) {
-    http_error(s, 500, "cannot write focus.txt");
-    return;
-  }
-  http_json(s, 200, "{\"ok\":true}");
-}
-
-static void api_dmax_put(http_conn* s, const http_req* r) {
-  ft_dmax_table table;
-  ft_err e;
-  const char* body = r->body ? r->body : "";
-  if(ft_parse_dmax_table(&table, body, r->nbody, &e) != 0) {
-    http_error(s, 422, e.message);
-    return;
-  }
-  if(task_write_file("dmax.txt", body, r->nbody) != 0) {
-    http_error(s, 500, "cannot write dmax.txt");
-    return;
-  }
-  http_json(s, 200, "{\"ok\":true}");
-}
-
-/* GET /api/ledger: the last ended tasks (sc_ledger.h) as JSON */
-static void api_ledger_get(http_conn* s) {
-  sc_ledger_record records[SC_LEDGER_TASKS];
-  char text[BODY_LEDGER_MAX];
-  uint32_t count = sc_ledger_read(&g_ledger, records);
-  int32_t length = body_write_ledger(records, count, text, sizeof text);
-  if(length < 0)
-    http_error(s, 500, "ledger too long");
-  else
-    http_send(s, 200, "application/json", text, (size_t)length);
-}
-
-/* The routes a viewer (no token) may use. */
-static bool is_viewer_route(int n, char** seg, const char* method) {
-  bool is_get = strcmp(method, "GET") == 0;
-  bool is_post = strcmp(method, "POST") == 0;
-  if(n <= 1) return true;
-  /* /api/data: the data socket's hello carries the token */
-  if(n == 2 &&
-     is_get &&
-     (strcmp(seg[1], "status") == 0 ||
-      strcmp(seg[1], "tasks") == 0 ||
-      strcmp(seg[1], "ledger") == 0 ||
-      strcmp(seg[1], "data") == 0))
-    return true;
-  if(n == 3 &&
-     is_get &&
-     strcmp(seg[1], "tasks") == 0 &&
-     strcmp(seg[2], "events") == 0)
-    return true;
-#ifdef FTWEBD_FAKE
-  /* the update's status (update.h) */
-  if(n == 2 && is_get && strcmp(seg[1], "update") == 0) return true;
-#endif
-  return n == 2 && is_post && strcmp(seg[1], "session") == 0;
-}
-
-static void route_tasks(http_conn* s, http_req* r, int n, char** seg, int get,
-                        int post, int put, int del) {
-  if(n == 2 && get) {
-    api_tasks_list(s);
-    return;
-  }
-  if(n == 2 && post) {
-    api_task_add(s, r);
-    return;
-  }
-  if(n == 2 && del) {
-    char st[16];
-    if(http_param(r->query, "state", st, sizeof st) ||
-       strcmp(st, "queued") != 0) {
-      http_error(s, 422, "DELETE /api/tasks?state=queued only");
-      return;
-    }
-    http_json(s, 200, "{\"dropped\":%" PRIu32 "}",
-              sc_queue_clear_queued(&g_queue));
-    return;
-  }
-  if(n == 3 && strcmp(seg[2], "events") == 0 && get) {
-    api_events(s, r);
-    return;
-  }
-  uint32_t id = n >= 3 ? task_id(seg[2]) : 0;
-  if(id == 0) {
-    http_error(s, 404, "not found");
-    return;
-  }
-  if(n == 3 && del)
-    api_task_delete(s, id);
-  else if(n == 4 && strcmp(seg[3], "focus") == 0 && put)
-    api_task_focus(s, id, r);
-  else
-    http_error(s, 404, "not found");
-}
-
 /* /setup/microcode: GET a viewer's, POST the controller's, refused
  * during a job (microcode.h) */
-static void route_microcode(http_req* r, int get, int post) {
-  http_conn* s = r->s;
+static void route_microcode(sc_api_reply* reply, http_req* r, int get,
+                            int post) {
   control_check check = control_touch(r->token);
   if(get) {
-    microcode_get(s);
+    microcode_get(reply);
     return;
   }
   if(post == false) {
-    http_error(s, 405, "GET or POST only");
+    sc_api_reply_error(reply, 405, "GET or POST only");
     return;
   }
   switch(check) {
     case CONTROL_OK:
       break;
     case CONTROL_NO_TOKEN:
-      http_error(s, 401, "no token: claim the session first");
+      sc_api_reply_error(reply, 401, "no token: claim the session first");
       return;
     case CONTROL_WRONG_TOKEN:
-      http_error(s, 403, "not the controller");
+      sc_api_reply_error(reply, 403, "not the controller");
       return;
   }
-  microcode_post(s, r->body, r->nbody, sc_queue_has_job(&g_queue));
+  microcode_post(reply, r->body, r->nbody, sc_queue_has_job(&g_queue));
 }
 
-static void route(http_req* r) {
-  http_conn* s = r->s;
-  char copy[512], *seg[8], p[600];
-  int n = split(r->path, copy, sizeof copy, seg, 8);
-  int get = strcmp(r->method, "GET") == 0;
-  int post = strcmp(r->method, "POST") == 0;
-  int put = strcmp(r->method, "PUT") == 0;
-  int del = strcmp(r->method, "DELETE") == 0;
-
 #ifdef FTWEBD_FAKE
-  /* the Wi-Fi setup portal: the fake's only (setup_fake.h) */
-  if(setup_fake_route(r)) return;
-#endif
-  if(n < 0) {
-    http_error(s, 404, "not found");
-    return;
+/* the fake's update (update.h): GET /api/update a viewer's, the rest the
+ * controller's; and its version once an installed update restarted it.
+ * true: answered */
+static bool route_update(http_req* r, sc_api_reply* reply, int n, char** seg,
+                         bool get, bool post) {
+  if(update_is_on() == false || n < 2 || strcmp(seg[0], "api") != 0)
+    return false;
+  if(n == 2 && strcmp(seg[1], "status") == 0 && get) {
+    char version[SC_UPDATE_VERSION_MAX];
+    control_touch(r->token);
+    update_current_version(version, sizeof version);
+    sc_api_reply_json(reply, 200, "{\"version\":\"%s\"}", version);
+    return true;
   }
-  if(n <= 1 && (n == 0 || sc_is_name_ok(seg[0]))) { /* the page's files */
-    snprintf(p, sizeof p, "%s/%s", g_www, n ? seg[0] : "index.html");
-    if(get)
-      http_static(s, p, r->if_none_match);
-    else
-      http_error(s, 405, "GET only");
-    return;
-  }
-  if(n == 2 &&
-     strcmp(seg[0], "setup") == 0 &&
-     strcmp(seg[1], "microcode") == 0) {
-    route_microcode(r, get, post);
-    return;
-  }
-  if(n < 2 || strcmp(seg[0], "api") != 0) {
-    http_error(s, 404, "not found");
-    return;
-  }
-  /* any request with the controller's token keeps it alive; the rest
-   * of the routes need it */
+  if(strcmp(seg[1], "update") != 0) return false;
   control_check check = control_touch(r->token);
-  if(is_viewer_route(n, seg, r->method) == false) {
+  if(!(n == 2 && get)) {
     switch(check) {
       case CONTROL_OK:
         break;
       case CONTROL_NO_TOKEN:
-        http_error(s, 401, "no token: claim the session first");
-        return;
+        sc_api_reply_error(reply, 401, "no token: claim the session first");
+        return true;
       case CONTROL_WRONG_TOKEN:
-        http_error(s, 403, "not the controller");
-        return;
+        sc_api_reply_error(reply, 403, "not the controller");
+        return true;
     }
   }
-  if(n == 2 && strcmp(seg[1], "data") == 0 && get) {
-    if(r->is_websocket == false) {
-      http_error(s, 400, "/api/data is a WebSocket (Upgrade: websocket)");
-      return;
-    }
-    data_socket_serve(s, r);
-    return;
-  }
-  if(n == 2 && strcmp(seg[1], "session") == 0 && (post || del)) {
-    if(post)
-      api_session_claim(s, r);
-    else
-      api_session_release(s, r);
-    return;
-  }
-  if(n == 2 && strcmp(seg[1], "focus.txt") == 0 && (get || put)) {
-    if(get)
-      http_file(s, "focus.txt");
-    else
-      api_focus_put(s, r);
-    return;
-  }
-  if(n == 2 && strcmp(seg[1], "dmax.txt") == 0 && (get || put)) {
-    if(get)
-      http_file(s, "dmax.txt");
-    else
-      api_dmax_put(s, r);
-    return;
-  }
-  if(n == 2 && strcmp(seg[1], "status") == 0 && get) {
-#ifdef FTWEBD_FAKE
-    /* an installed update's version once its restart came (update.h) */
-    if(update_is_on()) {
-      char version[SC_UPDATE_VERSION_MAX];
-      update_current_version(version, sizeof version);
-      http_json(s, 200, "{\"version\":\"%s\"}", version);
-      return;
-    }
-#endif
-    http_json(s, 200, "{\"version\":\"%s\"}", FT_VERSION);
-    return;
-  }
-  if(strcmp(seg[1], "focusmap") == 0) {
-    focusmap_route(&g_focusmap, s, r, n, seg, get, put);
-    return;
-  }
-  if(n == 2 && strcmp(seg[1], "ledger") == 0 && get) {
-    api_ledger_get(s);
-    return;
-  }
-  if(strcmp(seg[1], "tasks") == 0) {
-    route_tasks(s, r, n, seg, get, post, put, del);
-    return;
-  }
-#ifdef FTWEBD_FAKE
-  if(strcmp(seg[1], "update") == 0 && update_is_on()) {
-    update_route(s, r, n, seg, get, post);
-    return;
-  }
-#endif
-  http_error(s, 404, "not found");
+  update_route(reply, r, n, seg, get, post);
+  return true;
 }
+#endif
 
 /* plain http on the https port: the same URL as https (Host as the
  * browser sent it, with the port) */
-static void redirect_https(http_req* r) {
+static void redirect_https(http_req* r, sc_api_reply* reply) {
   char location[sizeof r->host + sizeof r->target + 8];
   if(r->host[0] == 0 || strpbrk(r->host, " \t/\\") != NULL) {
-    http_error(r->s, 400, "no Host: use https://");
+    sc_api_reply_error(reply, 400, "no Host: use https://");
     return;
   }
   snprintf(location, sizeof location, "https://%s%s", r->host, r->target);
-  http_redirect(r->s, location);
+  sc_api_reply_redirect(reply, location);
 }
 
-static void* serve(void* arg) {
-  http_conn c = {*(sock_t*)arg, &http_plain_io, NULL};
-  http_req r;
-  bool is_plain_on_tls = false;
-  free(arg);
-  if(g_is_tls) {
-    switch(tls_open(&c)) {
-      case TLS_OPENED:
-        break;
-      case TLS_PLAIN:
-        is_plain_on_tls = true;
-        break;
-      case TLS_FAILED:
-        close(c.s);
-        return NULL;
-    }
+/* The request's reply (the loop's route): plain http on the https port
+ * redirected; ftwebd's own routes (the microcode's; the fake's portal
+ * and update); else Sancho's API, which may hand a stream back to the
+ * loop. */
+static sc_api_route_result route(http_req* r, sc_api_reply* reply,
+                                 bool is_plain_on_tls) {
+  char copy[512], *seg[8];
+  if(is_plain_on_tls) {
+    redirect_https(r, reply);
+    return SC_API_REPLIED;
   }
-  memset(&r, 0, sizeof r);
-  r.s = &c;
-  int code = http_read(&r);
-  if(code)
-    http_error(r.s, code, "bad request");
-  else if(is_plain_on_tls)
-    redirect_https(&r);
-  else
-    route(&r);
-  http_free(&r);
-  tls_close(&c);
-  close(c.s);
-  return NULL;
+  int n = split(r->path, copy, sizeof copy, seg, 8);
+  bool get = strcmp(r->method, "GET") == 0;
+  bool post = strcmp(r->method, "POST") == 0;
+
+#ifdef FTWEBD_FAKE
+  /* the Wi-Fi setup portal: the fake's only (setup_fake.h) */
+  if(setup_fake_route(r, reply)) return SC_API_REPLIED;
+  if(route_update(r, reply, n, seg, get, post)) return SC_API_REPLIED;
+#endif
+  if(n == 2 &&
+     strcmp(seg[0], "setup") == 0 &&
+     strcmp(seg[1], "microcode") == 0) {
+    route_microcode(reply, r, get, post);
+    return SC_API_REPLIED;
+  }
+  sc_api_request request = {r->method,        r->path,
+                            r->query,         r->token,
+                            r->if_none_match, r->last_event_id,
+                            r->is_websocket,  r->body != NULL ? r->body : "",
+                            r->nbody};
+  return control_route(&request, reply);
 }
 
 static void usage(void) {
@@ -764,35 +317,38 @@ static void say_start(void* context, const char* text) {
   fprintf(stderr, "ftwebd: %s", text);
 }
 
-/* The pump: every change of the queue as a "queue" event; the focus
- * map stored at each job's end. */
-static void pump(void* argument) {
-  sc_task_status tasks[SC_QUEUE_SLOTS];
+/* The pump, a step of the loop's tick (the queue's changes wake the
+ * loop): every change of the queue as a "queue" event; the focus map
+ * stored at each job's end. */
+static void pump(void) {
+  static uint64_t seen;
+  static uint32_t newest_id;
+  static bool has_pumped, had_job;
+  sc_task_status task;
   sc_queue_status status;
-  uint64_t seen = 0;
-  uint32_t newest_id = 0;
-  bool is_first = true, had_job = false;
-  (void)argument;
-  for(;;) {
-    uint32_t count = sc_queue_snapshot(&g_queue, tasks, &status);
-    if(is_first || status.revision != seen) {
-      task_event_queue();
-      seen = status.revision;
-      is_first = false;
-    }
-    /* a task newer than any seen is a job, even one that came and went
-     * between two looks */
-    if(count > 0 && tasks[count - 1].id > newest_id) {
-      newest_id = tasks[count - 1].id;
-      had_job = true;
-    }
-    /* the job's end (the queue empty again): the focus map stored once
-     * (spec 8; a failed store stays dirty, tried at the next end) */
-    bool has_job = sc_queue_has_job(&g_queue);
-    if(had_job && !has_job) sc_focusmap_flush(&g_focusmap);
-    had_job = has_job;
-    sc_queue_wait_for_change(&g_queue, seen, PUMP_WAIT_MS);
+  sc_queue_status_after(&g_queue, UINT32_MAX, NULL, &status);
+  if(has_pumped == false || status.revision != seen) {
+    sc_events_queue(&g_events);
+    seen = status.revision;
+    has_pumped = true;
   }
+  /* a task newer than any seen is a job, even one that came and went
+   * between two looks */
+  while(sc_queue_status_after(&g_queue, newest_id, &task, NULL)) {
+    newest_id = task.id;
+    had_job = true;
+  }
+  /* the job's end (the queue empty again): the focus map stored once
+   * (spec 8; a failed store stays dirty, tried at the next end) */
+  bool has_job = sc_queue_has_job(&g_queue);
+  if(had_job && !has_job) sc_focusmap_flush(&g_focusmap);
+  had_job = has_job;
+}
+
+/* the loop's timers: the watchdog, the pump */
+static void tick(void) {
+  control_tick();
+  pump();
 }
 
 /* Stops cleanly: the watchdog, then the queue (a running scan aborted,
@@ -800,10 +356,9 @@ static void pump(void* argument) {
  * failed. */
 static void stop_and_exit(void) {
   fprintf(stderr, "ftwebd: stopping\n");
-  control_stop();
   int32_t parked = sc_queue_stop(&g_queue);
   sc_focusmap_flush(&g_focusmap);
-  task_events_stop();
+  sc_events_stop(&g_events);
   scanner_close();
   fprintf(stderr, "ftwebd: stopped%s\n",
           parked == 0 ? "" : " (the park failed)");
@@ -846,10 +401,10 @@ int main(int argc, char** argv) {
   const char* microcode = NULL;
   const char* tls_dir = ".";
   struct sockaddr_in a;
-  sock_t ls;
+  int ls;
   int i, port = 8080, one = 1;
   long alive_ms = SC_SESSION_ALIVE_MS;
-  long ping_ms = DATA_SOCKET_PING_MS;
+  long ping_ms = SC_API_SOCKET_PING_MS;
 #ifdef FTWEBD_FAKE
   const char* setup_flash = NULL;
   /* --update-dir: the update's folder (update.h); none: no update */
@@ -932,29 +487,37 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot block the stop signals\n");
     return 1;
   }
-  if(ws_init() != 0) {
+  if(sc_ws_init() != 0) {
     fprintf(stderr, "ftwebd: crypto init failed (the data socket)\n");
     return 1;
   }
-  caps_init();
   load_lens();
   /* a client gone mid-answer: send fails instead of killing ftwebd
    * (io_host_init does it too; the fake's does not) */
   signal(SIGPIPE, SIG_IGN);
   io_host_init();
   if(io_scsi_init(say_start, NULL) != 0) return 1;
-  /* this run's id, random (PSA, ready since ws_init): the page tells a
+  /* this run's id, random (PSA, ready since sc_ws_init): the page tells a
    * new run's events from an earlier run's by it */
   uint32_t boot = 0;
   if(psa_generate_random((uint8_t*)&boot, sizeof boot) != PSA_SUCCESS) {
     fprintf(stderr, "ftwebd: no random boot id\n");
     return 1;
   }
-  task_init(boot);
+  sc_events_init(&g_events, boot);
+  /* the executor's events, records and the queue's changes wake the
+   * loop */
+  if(loop_init() != 0) {
+    fprintf(stderr, "ftwebd: no wake pipe\n");
+    return 1;
+  }
+  sc_events_set_wake(&g_events, loop_wake_hook, NULL);
 
   outputs_config outputs;
   outputs.abort = &g_queue.abort;
+  outputs.events = &g_events;
   outputs_init(&outputs);
+  sc_data_set_wake(outputs_data(), loop_wake_hook, NULL);
   sc_ledger_init(&g_ledger, boot);
   if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return 1;
   /* before the scanner opens: a loader gets the stored image */
@@ -962,7 +525,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot create %s (--state-dir)\n", g_state_dir);
     return 1;
   }
-  if(microcode_init(g_state_dir, scanner_bring_up) != 0) return 1;
+  if(microcode_init(g_state_dir, scanner_bring_up, &g_queue) != 0) return 1;
 
   scanner_config scanner;
   scanner.microcode = microcode;
@@ -981,19 +544,30 @@ int main(int argc, char** argv) {
   config.ledger = &g_ledger;
   config.now_ms = control_clock;
   config.message = outputs_message;
+  config.changed = loop_wake_hook;
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
 #ifdef FTWEBD_FAKE
   if(update_dir != NULL && update_init(update_dir, &g_queue) != 0) return 1;
 #endif
+  sc_api_config api;
+  memset(&api, 0, sizeof api);
+  api.queue = &g_queue;
+  api.ledger = &g_ledger;
+  api.focusmap = &g_focusmap;
+  api.events = &g_events;
+  api.platform = platform_posix(g_www);
   /* safe: alive_ms was checked to be 100..SC_SESSION_ALIVE_MS */
-  control_init(&g_queue, (uint32_t)alive_ms, drop_data);
+  api.alive_ms = (uint32_t)alive_ms;
+  api.version = FT_VERSION;
+  api.check_file = check_file;
+  api.data = outputs_data();
   /* safe: ping_ms was checked to be 100..60000 */
-  data_socket_init((uint32_t)ping_ms, find_task);
-  if(sc_queue_start(&g_queue) != 0 ||
-     control_start() != 0 ||
-     sc_thread_start(&g_pump, pump, NULL) != 0 ||
-     catch_stop() != 0) {
+  api.ping_ms = (uint32_t)ping_ms;
+  api.gone = drop_data;
+  sc_api_init(&g_api, &api);
+  control_init(&g_api);
+  if(sc_queue_start(&g_queue) != 0 || catch_stop() != 0) {
     fprintf(stderr, "ftwebd: cannot start its threads\n");
     return 1;
   }
@@ -1009,23 +583,11 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot listen on port %d\n", port);
     stop_and_exit();
   }
+  fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK);
   printf("ftwebd: %s://<this machine>:%d/\n", g_is_tls ? "https" : "http",
          port);
   fflush(stdout);
-  for(;;) {
-    pthread_t th;
-    sock_t* c = malloc(sizeof *c);
-    if(!c) continue;
-    *c = accept_private(ls);
-    if(*c < 0) {
-      free(c);
-      continue;
-    }
-    if(pthread_create(&th, NULL, serve, c)) {
-      close(*c);
-      free(c);
-      continue;
-    }
-    pthread_detach(th);
-  }
+  loop_config loop = {ls, g_is_tls, route, tick};
+  loop_run(&loop);
+  return 0;
 }

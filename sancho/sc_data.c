@@ -64,8 +64,24 @@ static bool is_reader_gone(const sc_data* data) {
   return now(data) - data->progress_ms >= SC_DATA_READER_TIMEOUT_MS;
 }
 
+/* the readers waiting, and the hook (lock held) */
+static void wake(sc_data* data) {
+  sc_lock_wake(&data->lock);
+  if(data->wake != NULL) data->wake(data->wake_context);
+}
+
+void sc_data_set_wake(sc_data* data, sc_wake_function* function,
+                      void* context) {
+  sc_lock_take(&data->lock);
+  data->wake = function;
+  data->wake_context = context;
+  sc_lock_give(&data->lock);
+}
+
 void sc_data_init(sc_data* data) {
   sc_lock_init(&data->lock);
+  data->wake = NULL;
+  data->wake_context = NULL;
   data->task = 0;
   data->next = 0;
   data->is_failed = false;
@@ -124,7 +140,7 @@ int32_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort) {
   }
   data->is_scanning = true;
   memset(&data->stalls, 0, sizeof data->stalls);
-  sc_lock_wake(&data->lock);
+  wake(data);
   sc_lock_give(&data->lock);
   return 0;
 }
@@ -168,7 +184,7 @@ static uint32_t append(sc_data* data, sc_data_type type, const uint8_t* bytes,
   copy_in(data, tail, head, sizeof head);
   copy_in(data, tail + sizeof head, bytes, length);
   data->used += sizeof head + length;
-  sc_lock_wake(&data->lock);
+  wake(data);
   return index;
 }
 
@@ -253,7 +269,7 @@ static void free_below(sc_data* data, uint32_t record) {
     data->seek_index = data->first;
     data->seek_offset = data->head;
   }
-  sc_lock_wake(&data->lock);
+  wake(data);
 }
 
 bool sc_data_ack(sc_data* data, uint32_t task, uint32_t record) {
@@ -275,7 +291,7 @@ void sc_data_drop(sc_data* data) {
     data->is_failed = false;
     data->is_unread = false;
     empty(data);
-    sc_lock_wake(&data->lock);
+    wake(data);
   }
   sc_lock_give(&data->lock);
 }
@@ -284,7 +300,7 @@ uint32_t sc_data_attach(sc_data* data, uint32_t task, uint32_t from) {
   sc_lock_take(&data->lock);
   uint32_t reader = ++data->reader;
   if(data->task == task) free_below(data, from);
-  sc_lock_wake(&data->lock);
+  wake(data);
   sc_lock_give(&data->lock);
   return reader;
 }

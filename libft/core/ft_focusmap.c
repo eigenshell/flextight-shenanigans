@@ -608,18 +608,33 @@ size_t ft_format_focusmap_edges(const ft_focusmap_trust* trust,
   return format_trust_line(trust, "edge", numbers, 4, line);
 }
 
-size_t ft_format_focusmap(const ft_focusmap* map, char* text, size_t capacity) {
+size_t ft_format_focusmap_piece(const ft_focusmap* map, uint32_t piece,
+                                char out[FT_FOCUSMAP_PIECE_MAX]) {
   char line[FT_FOCUSMAP_PEAKS_LINE_MAX];
   size_t length = 0, n;
+  out[0] = 0;
+  if(piece == 0) {
+    append(out, FT_FOCUSMAP_PIECE_MAX, &length, HEADER, sizeof HEADER - 1);
+    return length;
+  }
+  if(piece > map->trust_count) return 0;
+  const ft_focusmap_trust* trust = &map->trusts[piece - 1];
+  n = ft_format_focusmap_peaks(trust, line);
+  append(out, FT_FOCUSMAP_PIECE_MAX, &length, line, n);
+  n = ft_format_focusmap_offset(trust, line);
+  append(out, FT_FOCUSMAP_PIECE_MAX, &length, line, n);
+  n = ft_format_focusmap_edges(trust, line);
+  append(out, FT_FOCUSMAP_PIECE_MAX, &length, line, n);
+  return length;
+}
+
+size_t ft_format_focusmap(const ft_focusmap* map, char* text, size_t capacity) {
+  char piece[FT_FOCUSMAP_PIECE_MAX];
+  size_t length = 0;
   if(capacity > 0) text[0] = 0;
-  append(text, capacity, &length, HEADER, sizeof HEADER - 1);
-  for(uint32_t index = 0; index < map->trust_count; index++) {
-    n = ft_format_focusmap_peaks(&map->trusts[index], line);
-    append(text, capacity, &length, line, n);
-    n = ft_format_focusmap_offset(&map->trusts[index], line);
-    append(text, capacity, &length, line, n);
-    n = ft_format_focusmap_edges(&map->trusts[index], line);
-    append(text, capacity, &length, line, n);
+  for(uint32_t index = 0; index <= map->trust_count; index++) {
+    size_t n = ft_format_focusmap_piece(map, index, piece);
+    append(text, capacity, &length, piece, n);
   }
   return length;
 }

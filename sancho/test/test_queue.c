@@ -1143,8 +1143,45 @@ static void test_thread(void) {
   finish_queue();
 }
 
+/* the jobs' runs, by the count each adds */
+static int g_job_runs;
+static void count_job(void* context) { g_job_runs += *(const int*)context; }
+
+/* a job: one pending at a time, run at the next step; ahead of a queued
+ * task (a scan needs the scanner up), behind a task under way (a sweep
+ * waiting for its answer) */
+static void test_jobs(void) {
+  static const int64_t SWEEP[] = {-500, 0, 500};
+  static int one = 1;
+  start_queue();
+  g_job_runs = 0;
+  CHECK(sc_queue_post_job(&g_queue, count_job, &one));
+  CHECK(sc_queue_post_job(&g_queue, count_job, &one) == false);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_JOB && g_job_runs == 1);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE && g_job_runs == 1);
+  sc_task task = make_sweep_task("w01", SWEEP, 3);
+  uint32_t id = add(&task);
+  CHECK(sc_queue_post_job(&g_queue, count_job, &one));
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_JOB && g_job_runs == 2);
+  expect_state(id, SC_TASK_QUEUED, "");
+  /* the sweep's crops, then it waits for the answer: a job waits too */
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(sc_queue_post_job(&g_queue, count_job, &one));
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_WAITING && g_job_runs == 2);
+  /* stopped (and parked): then the job */
+  CHECK(sc_queue_delete(&g_queue, id) == SC_DELETE_STOPPING);
+  sc_step_result step = SC_STEP_IDLE;
+  for(int k = 0; k < 4 && step != SC_STEP_JOB; k++) {
+    step = sc_queue_step(&g_queue);
+  }
+  CHECK(step == SC_STEP_JOB && g_job_runs == 3);
+  expect_state(id, SC_TASK_STOPPED, "deleted");
+  finish_queue();
+}
+
 int main(void) {
   test_order();
+  test_jobs();
   test_delete_queued();
   test_abort_running();
   test_refused_before_motion();

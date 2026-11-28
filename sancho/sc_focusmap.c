@@ -92,6 +92,20 @@ size_t sc_focusmap_text(sc_focusmap* focusmap, char* text, size_t capacity) {
   return length;
 }
 
+size_t sc_focusmap_text_piece(sc_focusmap* focusmap, uint32_t* next,
+                              char out[SC_FOCUSMAP_PIECE_MAX]) {
+  size_t length = 0;
+  out[0] = 0;
+  sc_lock_take(&focusmap->lock);
+  /* a record with no line gives none: the next one */
+  while(length == 0 && *next <= focusmap->map.trust_count) {
+    length = ft_format_focusmap_piece(&focusmap->map, *next, out);
+    (*next)++;
+  }
+  sc_lock_give(&focusmap->lock);
+  return length;
+}
+
 sc_focusmap_status sc_focusmap_get_status(sc_focusmap* focusmap) {
   sc_focusmap_status status;
   sc_lock_take(&focusmap->lock);
