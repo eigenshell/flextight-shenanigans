@@ -343,7 +343,7 @@ const ops = {
   edgeLines: (raw) => withPut([raw], (...a) => (ok(X.ftw_edge_lines(w, ...a)), JSON.parse(text()))),
   edgeEnd: () => (ok(X.ftw_edge_end(w)), JSON.parse(text())),
   edgeJoin: (fresh) => (ok(X.ftw_edge_join(w, fresh ? 1 : 0)), text()),
-  // calibration rule (b) at ppi x bin's bucket -> {bucket, cells, median, dof95, warn}
+  // calibration rule (b) at ppi x bin's bucket -> {bucket, results, median, dof95, warn}
   focusCalibration: (ppi, bin) => (ok(X.ftw_focus_calibration(w, ppi, bin)), JSON.parse(text())),
   // rule 7: columns x0..x0+nx of a window scan's band lines (the page
   // slices them) scored as a crop -> {sharp}

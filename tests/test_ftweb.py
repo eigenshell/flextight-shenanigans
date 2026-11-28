@@ -1748,7 +1748,7 @@ def map_file(tmp_path, text, name="focusmap.txt"):
 def test_engine_focusmap_records(tools, tmp_path):
     """the map's keys that are no holder type; a focus search's result
     into the history as the peaks line the page PUTs; refusals"""
-    m = map_file(tmp_path, MAP_A + "1 4000 3 10 1 20261101\n")
+    m = map_file(tmp_path, MAP_A + "1 4000 offset 10 1 20261101\n")
     # an old holder id (no holder type): kept, reported
     assert json.loads(cli_out(tools, "--focusmap", m, "24x217", "unknown")) \
         == ["1"]
@@ -1784,26 +1784,32 @@ def test_engine_focusmap_records(tools, tmp_path):
 
 @needs_cc
 def test_engine_focus_calibration(tools, tmp_path):
-    """rule (b), spec 10: >= 3 measured cells at the bucket (all holders)
-    and |median| > DOF95 at the bucket's scale, bin 1"""
+    """rule (b), spec 10: >= 3 focus results at the bucket (every
+    holder's peaks; an offset line without peaks as one; spec 2026-11-24:
+    no cells) and |median| > DOF95 at the bucket's scale, bin 1"""
     d = dof95(1750, 1)
 
-    def calib(offsets):
-        text = "# focusmap 1\n" + "".join(
-            "%s 1750 %d %d 1 20261101\n" % ("ab"[i % 2], i, o)
-            for i, o in enumerate(offsets))
+    def calib(offsets, extra=""):
+        text = "# focusmap 3\n" + "".join(
+            "%s 1750 peaks %s\n" % (h, " ".join(
+                "%d/20261101/2/0/0" % o for o in offsets[i::2]))
+            for i, h in enumerate("ab") if offsets[i::2]) + extra
         m = map_file(tmp_path, text, "c.txt")
         return json.loads(cli_out(tools, "--focusmap", m, "24x217", "calib",
                                   1729, 1))
     r = calib([round(d) + 40, round(d) + 50, round(d) + 60])
-    assert (r["bucket"], r["cells"], r["median"], r["warn"]) == \
+    assert (r["bucket"], r["results"], r["median"], r["warn"]) == \
         (1750, 3, round(d) + 50, 1)
     assert r["dof95"] == pytest.approx(d, abs=0.05)
     r = calib([round(d) - 60, round(d) - 50, round(d) - 40])
-    assert (r["cells"], r["warn"]) == (3, 0)
-    # two cells, however far: no warning
+    assert (r["results"], r["warn"]) == (3, 0)
+    # two results, however far: no warning; an old offset line is the
+    # third; an old cell line never counts
     r = calib([99000, 99000])
-    assert (r["cells"], r["warn"]) == (2, 0)
+    assert (r["results"], r["warn"]) == (2, 0)
+    r = calib([99000, 99000], "c 1750 offset 99000 4 20261101\n"
+                              "c 1750 3 99000 1 20261101\n")
+    assert (r["results"], r["median"], r["warn"]) == (3, 99000, 1)
 
 
 @needs_cc
@@ -1849,13 +1855,12 @@ def test_engine_tasks_from_the_focus_map(tools, tmp_path):
                          "-700/20261120/2/0/0 -600/20261121/3/0/0 "
                          "-500/20261122/2/0/0\n")
     assert got[0]["scan"] == -600
-    # a version 1 map: each holder + bucket's cells -> their median
-    # (-620, -400, 100: -400; the suspect 9000 out)
+    # a version 2 map with old cells (the version 1 migration's): the
+    # cells dropped, the offset line the base
     got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 1\n24x217 1750 8 -620 3 20261101\n"
-                         "24x217 1750 20 -400 1 20261101\n"
-                         "24x217 1750 30 100 1 20261101\n"
-                         "24x217 1750 31 9000 0 20261101\n")
+                    fmap="# focusmap 2\n24x217 1750 offset -400 1 20261101\n"
+                         "24x217 1750 8 -620 3 20261101\n"
+                         "24x217 1750 30 100 1 20261101\n")
     assert [t["task"]["focus"] for t in got] == [{"offset": -400}] * 3
     # the strip's deviation: frame 1 measured at -420 against its base
     # -620 (+200): every window's prior moves with it, across buckets

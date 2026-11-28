@@ -13,8 +13,10 @@
 /* a line's words at most: a peaks line's three and its eight entries,
  * and one more to see too many */
 #define WORDS_MAX (3 + FT_FOCUSMAP_PEAKS_MAX + 1)
-/* a cell's words at most */
-#define CELL_WORDS_MAX 7
+/* an old cell line's block at most */
+#define CELL_BLOCK_MAX 999
+/* the oldest version read */
+#define VERSION_MIN 2
 /* a date's bounds, YYYYMMDD */
 #define DATE_MIN 20000101
 #define DATE_MAX 99991231
@@ -24,8 +26,7 @@ static const char HEADER[] =
   "# focusmap 3\n"
   "# holder scale peaks offset/date/crops/miss/width/top ...\n"
   "# holder scale offset offset conf date\n"
-  "# holder scale edge strips blocks mean_nm m2_nm2\n"
-  "# holder scale block offset conf date [suspect]\n";
+  "# holder scale edge strips blocks mean_nm m2_nm2\n";
 /* the first line's start; the version follows */
 static const char MAGIC[] = "# focusmap ";
 
@@ -39,10 +40,9 @@ typedef struct word {
 typedef enum line_kind {
   /* empty, white space or a '#' comment */
   LINE_BLANK,
-  /* a cell */
+  /* an old cell, "<holder> <scale> <block> ...": skipped in a file,
+   * bad in a PUT */
   LINE_CELL,
-  /* "<holder> <scale> <block> -": the cell deleted (a PUT only) */
-  LINE_DELETE,
   /* a holder + bucket's offset */
   LINE_OFFSET,
   /* a holder + bucket's edge history */
@@ -248,27 +248,24 @@ static line_kind parse_trust(const word* words, uint32_t count,
   return LINE_EDGES;
 }
 
-/* One line (no '\n'): a cell, or a delete's key, into *cell; a holder +
- * bucket's offset or edge history, or its delete's key, into *trust;
- * *why for a bad one. */
+/* One line (no '\n'): a holder + bucket's peaks, offset or edge
+ * history, or its delete's key, into *trust; an old cell's key only
+ * read; *why for a bad one. */
 static line_kind parse_line(const char* line, size_t length,
-                            ft_focusmap_cell* cell, ft_focusmap_trust* trust,
-                            const char** why) {
+                            ft_focusmap_trust* trust, const char** why) {
   word words[WORDS_MAX];
   uint32_t count = split_words(line, length, words);
-  int64_t bucket, block, offset, conf, date;
+  int64_t bucket, block;
   if(count == 0 || words[0].at[0] == '#') return LINE_BLANK;
-  memset(cell, 0, sizeof *cell);
   memset(trust, 0, sizeof *trust);
   if(count < 4 || count > WORDS_MAX) {
-    *why = "a cell is: holder scale block offset conf date [suspect]";
+    *why = "a line is: holder scale peaks|offset|edge ...";
     return LINE_BAD;
   }
   if(!is_holder_word(words[0].at, words[0].length)) {
     *why = "holder: 1..31 of A-Z a-z 0-9 . _ -";
     return LINE_BAD;
   }
-  memcpy(cell->holder, words[0].at, words[0].length);
   memcpy(trust->holder, words[0].at, words[0].length);
   if(!read_integer(&words[1], false, FT_FOCUSMAP_BUCKET_MAX, &bucket) ||
      bucket == 0 ||
@@ -276,48 +273,16 @@ static line_kind parse_line(const char* line, size_t length,
     *why = "scale: a multiple of 50, 50..99950";
     return LINE_BAD;
   }
-  cell->bucket = (int32_t)bucket;
   trust->bucket = (int32_t)bucket;
   if(is_word(&words[2], "offset") ||
      is_word(&words[2], "edge") ||
      is_word(&words[2], "peaks")) {
     return parse_trust(words, count, trust, why);
   }
-  if(count == 5 || count > CELL_WORDS_MAX) {
-    *why = "a cell is: holder scale block offset conf date [suspect]";
-    return LINE_BAD;
-  }
-  if(!read_integer(&words[2], false, FT_FOCUSMAP_BLOCK_MAX, &block)) {
-    *why = "block: a whole number 0..999";
-    return LINE_BAD;
-  }
-  cell->block = (int32_t)block;
-  if(count == 4) {
-    if(is_word(&words[3], "-")) return LINE_DELETE;
-    *why = "a delete is: holder scale block -";
-    return LINE_BAD;
-  }
-  if(!read_integer(&words[3], true, FT_FOCUSMAP_OFFSET_MAX, &offset)) {
-    *why = "offset: a whole number of steps, -999999..999999";
-    return LINE_BAD;
-  }
-  if(!read_integer(&words[4], false, FT_FOCUSMAP_CONF_MAX, &conf)) {
-    *why = "conf: a whole number 0..9999";
-    return LINE_BAD;
-  }
-  if(!read_integer(&words[5], false, DATE_MAX, &date) || !is_date(date)) {
-    *why = "date: YYYYMMDD";
-    return LINE_BAD;
-  }
-  if(count == 7 && !is_word(&words[6], "suspect")) {
-    *why = "only suspect may follow the date";
-    return LINE_BAD;
-  }
-  cell->offset = offset;
-  cell->conf = (uint32_t)conf;
-  cell->date = (uint32_t)date;
-  cell->is_suspect = count == 7 || conf == 0;
-  return LINE_CELL;
+  /* an old cell: its block third */
+  if(read_integer(&words[2], false, CELL_BLOCK_MAX, &block)) return LINE_CELL;
+  *why = "the third word is peaks, offset or edge";
+  return LINE_BAD;
 }
 
 /* the next line of text from *at (its start and length, no '\n');
@@ -331,60 +296,6 @@ static bool next_line(const char* text, size_t length, size_t* at,
   *line = start;
   *line_length = n;
   *at += n + 1;
-  return true;
-}
-
-static int compare_key(const ft_focusmap_cell* cell, const char* holder,
-                       int32_t bucket, int32_t block) {
-  int order = strcmp(cell->holder, holder);
-  if(order != 0) return order;
-  if(cell->bucket != bucket) return cell->bucket < bucket ? -1 : 1;
-  if(cell->block != block) return cell->block < block ? -1 : 1;
-  return 0;
-}
-
-/* where the key is (*is_found), or where it would go in key order */
-static uint32_t locate(const ft_focusmap* map, const char* holder,
-                       int32_t bucket, int32_t block, bool* is_found) {
-  uint32_t low = 0, high = map->count;
-  while(low < high) {
-    uint32_t middle = low + (high - low) / 2;
-    if(compare_key(&map->cells[middle], holder, bucket, block) < 0) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  *is_found = low < map->count &&
-              compare_key(&map->cells[low], holder, bucket, block) == 0;
-  return low;
-}
-
-/* the cell in, replacing one with its key */
-static ft_focusmap_result put_cell(ft_focusmap* map,
-                                   const ft_focusmap_cell* cell) {
-  bool is_found;
-  uint32_t at = locate(map, cell->holder, cell->bucket, cell->block, &is_found);
-  if(is_found) {
-    map->cells[at] = *cell;
-    return FT_FOCUSMAP_OK;
-  }
-  if(map->count == FT_FOCUSMAP_CELLS_MAX) return FT_FOCUSMAP_FULL;
-  memmove(&map->cells[at + 1], &map->cells[at],
-          (map->count - at) * sizeof map->cells[0]);
-  map->cells[at] = *cell;
-  map->count++;
-  return FT_FOCUSMAP_OK;
-}
-
-/* the cell with key's key out; false when there was none */
-static bool remove_cell(ft_focusmap* map, const ft_focusmap_cell* key) {
-  bool is_found;
-  uint32_t at = locate(map, key->holder, key->bucket, key->block, &is_found);
-  if(!is_found) return false;
-  memmove(&map->cells[at], &map->cells[at + 1],
-          (map->count - at - 1) * sizeof map->cells[0]);
-  map->count--;
   return true;
 }
 
@@ -526,60 +437,6 @@ static bool remove_trust_part(ft_focusmap* map, const ft_focusmap_trust* key,
   return is_changed;
 }
 
-/* cells[first..end) (one holder + bucket): the k-th smallest measured
- * offset (from 0; k below their count) */
-static int64_t kth_in(const ft_focusmap* map, uint32_t first, uint32_t end,
-                      uint32_t k) {
-  for(uint32_t i = first; i < end; i++) {
-    if(map->cells[i].is_suspect) continue;
-    int64_t value = map->cells[i].offset;
-    uint32_t less = 0, equal = 0;
-    for(uint32_t j = first; j < end; j++) {
-      if(map->cells[j].is_suspect) continue;
-      if(map->cells[j].offset < value) less++;
-      if(map->cells[j].offset == value) equal++;
-    }
-    if(less <= k && k < less + equal) return value;
-  }
-  return 0;
-}
-
-/* version 1's cells as offsets: each holder + bucket with measured cells
- * and no offset gets their median, conf 1, the latest date. false: no
- * room for the records */
-static bool migrate(ft_focusmap* map) {
-  uint32_t first = 0;
-  while(first < map->count) {
-    const ft_focusmap_cell* head = &map->cells[first];
-    uint32_t end = first, measured = 0, date = 0;
-    while(end < map->count &&
-          map->cells[end].bucket == head->bucket &&
-          strcmp(map->cells[end].holder, head->holder) == 0) {
-      if(!map->cells[end].is_suspect) {
-        measured++;
-        if(map->cells[end].date > date) date = map->cells[end].date;
-      }
-      end++;
-    }
-    bool is_found;
-    locate_trust(map, head->holder, head->bucket, &is_found);
-    if(measured > 0 && !is_found) {
-      ft_focusmap_trust* trust = own_trust(map, head->holder, head->bucket);
-      if(trust == NULL) return false;
-      int64_t lower = kth_in(map, first, end, (measured - 1) / 2);
-      int64_t upper = kth_in(map, first, end, measured / 2);
-      /* C's division truncates toward zero */
-      trust->has_offset = true;
-      trust->offset = (lower + upper) / 2;
-      trust->conf = 1;
-      trust->date = date;
-      map->is_migrated = true;
-    }
-    first = end;
-  }
-  return true;
-}
-
 /* the header line: version into *version; false when it is not one */
 static bool read_header(const char* line, size_t length, int64_t* version) {
   size_t magic = sizeof MAGIC - 1;
@@ -597,11 +454,8 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
   const char* line;
   uint32_t number = 0;
   int64_t version = 0;
-  map->count = 0;
   map->trust_count = 0;
-  map->is_migrated = false;
   while(next_line(text, length, &at, &line, &line_length)) {
-    ft_focusmap_cell cell;
     ft_focusmap_trust trust;
     const char* why = "";
     line_kind kind;
@@ -611,33 +465,17 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
         ft_fail(error, "focusmap: the first line is not # focusmap 3");
         return FT_FOCUSMAP_BAD;
       }
-      if(version < 1 || version > FT_FOCUSMAP_VERSION) {
-        ft_fail(error, "focusmap: version %lld, this reads 1 to 3",
-                (long long)version);
+      if(version < VERSION_MIN || version > FT_FOCUSMAP_VERSION) {
+        ft_fail(error, "focusmap: version %lld, this reads %d to %d",
+                (long long)version, VERSION_MIN, FT_FOCUSMAP_VERSION);
         return FT_FOCUSMAP_BAD;
       }
       continue;
     }
-    kind = parse_line(line, line_length, &cell, &trust, &why);
-    /* version 1 had cells only */
-    if(version == 1 &&
-       kind != LINE_BLANK &&
-       kind != LINE_CELL &&
-       kind != LINE_DELETE &&
-       kind != LINE_BAD) {
-      kind = LINE_BAD;
-      why = "version 1 has cells only";
-    }
+    kind = parse_line(line, line_length, &trust, &why);
     switch(kind) {
       case LINE_BLANK:
-        break;
       case LINE_CELL:
-        if(put_cell(map, &cell) != FT_FOCUSMAP_OK) {
-          ft_clear_focusmap(map);
-          ft_fail(error, "focusmap line %u: more than %d cells",
-                  (unsigned)number, FT_FOCUSMAP_CELLS_MAX);
-          return FT_FOCUSMAP_BAD;
-        }
         break;
       case LINE_OFFSET:
       case LINE_EDGES:
@@ -649,7 +487,6 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
           return FT_FOCUSMAP_BAD;
         }
         break;
-      case LINE_DELETE:
       case LINE_DELETE_OFFSET:
       case LINE_DELETE_EDGES:
       case LINE_DELETE_PEAKS:
@@ -662,12 +499,6 @@ ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
         ft_fail(error, "focusmap line %u: %s", (unsigned)number, why);
         return FT_FOCUSMAP_BAD;
     }
-  }
-  if(version == 1 && !migrate(map)) {
-    ft_clear_focusmap(map);
-    ft_fail(error, "focusmap: more than %d holder + scales to migrate",
-            FT_FOCUSMAP_TRUSTS_MAX);
-    return FT_FOCUSMAP_BAD;
   }
   return FT_FOCUSMAP_OK;
 }
@@ -697,28 +528,6 @@ static size_t write_integer(int64_t value, char digits[24]) {
   } while(magnitude > 0);
   if(value < 0) digits[length++] = '-';
   while(count > 0) digits[length++] = reversed[--count];
-  return length;
-}
-
-/* one cell's line ('\n' ended, NUL-terminated); its length */
-static size_t format_cell(const ft_focusmap_cell* cell,
-                          char line[FT_FOCUSMAP_LINE_MAX]) {
-  const int64_t numbers[5] = {cell->bucket, cell->block, cell->offset,
-                              cell->conf, cell->date};
-  char digits[24];
-  size_t length = 0;
-  line[0] = 0;
-  append(line, FT_FOCUSMAP_LINE_MAX, &length, cell->holder,
-         strlen(cell->holder));
-  for(int index = 0; index < 5; index++) {
-    append(line, FT_FOCUSMAP_LINE_MAX, &length, " ", 1);
-    size_t n = write_integer(numbers[index], digits);
-    append(line, FT_FOCUSMAP_LINE_MAX, &length, digits, n);
-  }
-  if(cell->is_suspect) {
-    append(line, FT_FOCUSMAP_LINE_MAX, &length, " suspect", 8);
-  }
-  append(line, FT_FOCUSMAP_LINE_MAX, &length, "\n", 1);
   return length;
 }
 
@@ -812,18 +621,10 @@ size_t ft_format_focusmap(const ft_focusmap* map, char* text, size_t capacity) {
     n = ft_format_focusmap_edges(&map->trusts[index], line);
     append(text, capacity, &length, line, n);
   }
-  for(uint32_t index = 0; index < map->count; index++) {
-    n = format_cell(&map->cells[index], line);
-    append(text, capacity, &length, line, n);
-  }
   return length;
 }
 
-void ft_clear_focusmap(ft_focusmap* map) {
-  map->count = 0;
-  map->trust_count = 0;
-  map->is_migrated = false;
-}
+void ft_clear_focusmap(ft_focusmap* map) { map->trust_count = 0; }
 
 static bool is_trust_kind(line_kind kind) {
   return kind == LINE_OFFSET || kind == LINE_EDGES || kind == LINE_PEAKS;
@@ -831,48 +632,36 @@ static bool is_trust_kind(line_kind kind) {
 
 /* the line is a record whose key is new: not in the map */
 static bool is_new_key(const ft_focusmap* map, line_kind kind,
-                       const ft_focusmap_cell* cell,
                        const ft_focusmap_trust* trust) {
   bool is_found = true;
-  if(kind == LINE_CELL) {
-    locate(map, cell->holder, cell->bucket, cell->block, &is_found);
-  } else if(is_trust_kind(kind)) {
+  if(is_trust_kind(kind)) {
     locate_trust(map, trust->holder, trust->bucket, &is_found);
   }
   return !is_found;
 }
 
-/* the valid text's record lines of one sort (cells, or holder +
- * buckets: is_trust) whose key is neither in the map nor on an earlier
- * line: the records a merge adds (quadratic: only near full) */
+/* the valid text's record lines whose key is neither in the map nor on
+ * an earlier line: the records a merge adds (quadratic: only near full) */
 static uint32_t count_new_keys(const ft_focusmap* map, const char* text,
-                               size_t length, bool is_trust) {
+                               size_t length) {
   size_t at = 0, line_length;
   const char* line;
   const char* why = "";
-  ft_focusmap_cell cell, other_cell;
   ft_focusmap_trust trust, other_trust;
   uint32_t count = 0;
   while(next_line(text, length, &at, &line, &line_length)) {
-    line_kind kind = parse_line(line, line_length, &cell, &trust, &why);
-    if(is_trust ? !is_trust_kind(kind) : kind != LINE_CELL) continue;
-    bool is_found = !is_new_key(map, kind, &cell, &trust);
+    line_kind kind = parse_line(line, line_length, &trust, &why);
+    if(!is_trust_kind(kind)) continue;
+    bool is_found = !is_new_key(map, kind, &trust);
     size_t before = (size_t)(line - text), earlier_at = 0, earlier_length;
     const char* earlier;
     while(!is_found &&
           earlier_at < before &&
           next_line(text, length, &earlier_at, &earlier, &earlier_length)) {
-      line_kind other =
-        parse_line(earlier, earlier_length, &other_cell, &other_trust, &why);
-      if(is_trust) {
-        is_found = is_trust_kind(other) &&
-                   other_trust.bucket == trust.bucket &&
-                   strcmp(other_trust.holder, trust.holder) == 0;
-      } else {
-        is_found =
-          other == LINE_CELL &&
-          compare_key(&other_cell, cell.holder, cell.bucket, cell.block) == 0;
-      }
+      line_kind other = parse_line(earlier, earlier_length, &other_trust, &why);
+      is_found = is_trust_kind(other) &&
+                 other_trust.bucket == trust.bucket &&
+                 strcmp(other_trust.holder, trust.holder) == 0;
     }
     if(!is_found) count++;
   }
@@ -884,49 +673,34 @@ ft_focusmap_result ft_merge_focusmap(ft_focusmap* map, const char* text,
                                      ft_err* error) {
   size_t at = 0, line_length;
   const char* line;
-  uint32_t number = 0, inserts = 0, trust_inserts = 0;
-  ft_focusmap_cell cell;
+  uint32_t number = 0, inserts = 0;
   ft_focusmap_trust trust;
   const char* why = "";
   *changed = 0;
   /* every line checked and the new keys counted first: all or none */
   while(next_line(text, length, &at, &line, &line_length)) {
-    line_kind kind = parse_line(line, line_length, &cell, &trust, &why);
+    line_kind kind = parse_line(line, line_length, &trust, &why);
     number++;
-    if(kind == LINE_BAD) {
+    if(kind == LINE_CELL) why = "the map keeps no cells";
+    if(kind == LINE_BAD || kind == LINE_CELL) {
       ft_fail(error, "focusmap line %u: %s", (unsigned)number, why);
       return FT_FOCUSMAP_BAD;
     }
-    if(!is_new_key(map, kind, &cell, &trust)) continue;
-    if(kind == LINE_CELL) {
-      inserts++;
-    } else {
-      trust_inserts++;
-    }
+    if(is_new_key(map, kind, &trust)) inserts++;
   }
   /* past the room: counted again, a key repeated in the body once */
-  if((inserts > FT_FOCUSMAP_CELLS_MAX - map->count &&
-      count_new_keys(map, text, length, false) >
-        FT_FOCUSMAP_CELLS_MAX - map->count) ||
-     (trust_inserts > FT_FOCUSMAP_TRUSTS_MAX - map->trust_count &&
-      count_new_keys(map, text, length, true) >
-        FT_FOCUSMAP_TRUSTS_MAX - map->trust_count)) {
-    ft_fail(error, "focusmap: more than %d cells or %d holder + scales",
-            FT_FOCUSMAP_CELLS_MAX, FT_FOCUSMAP_TRUSTS_MAX);
+  if(inserts > FT_FOCUSMAP_TRUSTS_MAX - map->trust_count &&
+     count_new_keys(map, text, length) >
+       FT_FOCUSMAP_TRUSTS_MAX - map->trust_count) {
+    ft_fail(error, "focusmap: more than %d holder + scales",
+            FT_FOCUSMAP_TRUSTS_MAX);
     return FT_FOCUSMAP_FULL;
   }
   /* then applied: nothing can fail now */
   at = 0;
   while(next_line(text, length, &at, &line, &line_length)) {
-    line_kind kind = parse_line(line, line_length, &cell, &trust, &why);
+    line_kind kind = parse_line(line, line_length, &trust, &why);
     switch(kind) {
-      case LINE_CELL:
-        put_cell(map, &cell);
-        (*changed)++;
-        break;
-      case LINE_DELETE:
-        if(remove_cell(map, &cell)) (*changed)++;
-        break;
       case LINE_OFFSET:
       case LINE_EDGES:
       case LINE_PEAKS:
@@ -939,6 +713,7 @@ ft_focusmap_result ft_merge_focusmap(ft_focusmap* map, const char* text,
         if(remove_trust_part(map, &trust, kind)) (*changed)++;
         break;
       case LINE_BLANK:
+      case LINE_CELL:
       case LINE_BAD:
         break;
     }
@@ -956,36 +731,21 @@ static bool is_key(const char* holder, int32_t bucket) {
          bucket % 50 == 0;
 }
 
-static bool is_counted(const ft_focusmap_cell* cell, int32_t bucket) {
-  return !cell->is_suspect && cell->bucket == bucket;
-}
-
-/* the k-th smallest (from 0) counted offset at bucket; k < their count */
-static int64_t kth_offset(const ft_focusmap* map, int32_t bucket, uint32_t k) {
-  for(uint32_t index = 0; index < map->count; index++) {
-    if(!is_counted(&map->cells[index], bucket)) continue;
-    int64_t value = map->cells[index].offset;
-    uint32_t less = 0, equal = 0;
-    for(uint32_t other = 0; other < map->count; other++) {
-      if(!is_counted(&map->cells[other], bucket)) continue;
-      if(map->cells[other].offset < value) less++;
-      if(map->cells[other].offset == value) equal++;
-    }
-    if(less <= k && k < less + equal) return value;
-  }
-  return 0;
-}
-
 uint32_t ft_get_focusmap_median(const ft_focusmap* map, int32_t bucket,
                                 int64_t* median) {
+  int64_t offsets[FT_FOCUSMAP_TRUSTS_MAX * FT_FOCUSMAP_PEAKS_MAX];
   uint32_t count = 0;
-  for(uint32_t index = 0; index < map->count; index++) {
-    if(is_counted(&map->cells[index], bucket)) count++;
+  for(uint32_t at = 0; at < map->trust_count; at++) {
+    const ft_focusmap_trust* t = &map->trusts[at];
+    if(t->bucket != bucket) continue;
+    for(uint32_t index = 0; index < t->peak_count; index++) {
+      offsets[count++] = t->peaks[index].offset;
+    }
+    /* an old offset line (no peaks yet): one measurement */
+    if(t->peak_count == 0 && t->has_offset) offsets[count++] = t->offset;
   }
   if(count == 0) return 0;
-  int64_t lower = kth_offset(map, bucket, (count - 1) / 2);
-  int64_t upper = kth_offset(map, bucket, count / 2);
-  *median = (lower + upper) / 2;
+  *median = median_of(offsets, count);
   return count;
 }
 
@@ -994,7 +754,7 @@ bool ft_needs_focus_calibration(const ft_focusmap* map, int32_t bucket,
   int64_t value = 0;
   uint32_t count = ft_get_focusmap_median(map, bucket, &value);
   if(median != NULL) *median = value;
-  return count >= FT_FOCUSMAP_MEDIAN_CELLS_MIN && fabs((double)value) > dof95;
+  return count >= FT_FOCUSMAP_MEDIAN_MIN && fabs((double)value) > dof95;
 }
 
 const ft_focusmap_trust* ft_find_focusmap_trust(const ft_focusmap* map,

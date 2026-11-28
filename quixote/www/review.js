@@ -2675,7 +2675,7 @@ async function mapBoot() {
   if (old.length)
     fm.warn = "focus map: rows of " + old.join(", ") + " (not a holder type): kept, unused";
   fm.ok = 1;
-  if (s && s.state === "missing" && !s.cells)
+  if (s && s.state === "missing" && !s.records)
     fm.warn = "no focus map: first strips will sweep";
   if (s && s.state === "corrupt")
     fm.warn =

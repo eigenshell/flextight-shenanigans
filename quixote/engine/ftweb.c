@@ -3823,26 +3823,18 @@ int ftw_focusmap_load(ftw* w, const char* text, size_t n) {
   if(ft_parse_focusmap(&w->fm, text, n, &e) != FT_FOCUSMAP_OK) {
     return fail_e(w, &e);
   }
-  return (int)(w->fm.count + w->fm.trust_count);
+  return (int)w->fm.trust_count;
 }
 
 int ftw_focusmap_unknown(ftw* w) {
   const ft_focusmap* m = &w->fm;
   const char* last = NULL;
   int rc, count = 0;
-  uint32_t i = 0, k = 0;
   out_reset(w);
   rc = outf(w, "[");
-  /* the cells and the holder + bucket records are each in holder order:
-   * merged, each holder once */
-  while(rc == 0 && (i < m->count || k < m->trust_count)) {
-    const char* id;
-    if(k == m->trust_count ||
-       (i < m->count && strcmp(m->cells[i].holder, m->trusts[k].holder) < 0)) {
-      id = m->cells[i++].holder;
-    } else {
-      id = m->trusts[k++].holder;
-    }
+  /* the holder + bucket records are in holder order: each holder once */
+  for(uint32_t at = 0; rc == 0 && at < m->trust_count; at++) {
+    const char* id = m->trusts[at].holder;
     if(last != NULL && strcmp(last, id) == 0) continue;
     last = id;
     /* a holder type: in use, not reported */
@@ -3899,18 +3891,18 @@ int ftw_focus_calibration(ftw* w, double ppi, int bin) {
   int32_t bucket;
   double dof;
   int64_t median = 0;
-  uint32_t cells;
+  uint32_t results;
   int is_warned;
   if(!(ppi > 0) || bin < 1) return fail(w, "calibration: ppi and bin");
   bucket = ft_get_focusmap_bucket(ppi, bin);
   dof = ft_estimate_depth_of_field95(&w->lens, bucket, 1);
   is_warned = ft_needs_focus_calibration(&w->fm, bucket, dof, &median);
-  cells = ft_get_focusmap_median(&w->fm, bucket, &median);
+  results = ft_get_focusmap_median(&w->fm, bucket, &median);
   out_reset(w);
   return outf(w,
-              "{\"bucket\":%ld,\"cells\":%u,\"median\":%lld,"
+              "{\"bucket\":%ld,\"results\":%u,\"median\":%lld,"
               "\"dof95\":%.1f,\"warn\":%d}",
-              (long)bucket, (unsigned)cells, (long long)median, dof,
+              (long)bucket, (unsigned)results, (long long)median, dof,
               is_warned ? 1 : 0);
 }
 

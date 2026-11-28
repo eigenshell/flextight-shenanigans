@@ -26,6 +26,13 @@
   `ft_parse_dng_header`. A DNG from before has none: it renders without
   noise reduction. The DNG's bytes change by that tag.
 
+### Faster resize
+
+- `ft_resize` works out each axis's filter weights once instead of per
+  pixel: the same output bits, a 24 MP frame in 0.27 s instead of 4.1 s
+  (the share JPEG's proxy, the page's frame views). Its scratch now holds
+  the weights too (`ft_get_resize_scratch_bytes` is larger).
+
 ### Dust removal per frame, on the preview and at every resolution
 
 - Review: a frame's "Dust removal" box (beside Focus peek, any time,
@@ -119,6 +126,13 @@
   (`holder_code=`); the page decides the holder (libft
   `ft_decide_holder`). Request bodies are capped at 16 KiB (the
   microcode's 64 KiB). Sancho's static RAM drops by ~290 KB.
+- The focus map keeps no cells: an old file's cell lines (left from the
+  version 1 migration) are read and dropped, never written; a PUT with
+  one is refused; version 1 files no longer read. The calibration
+  warning (rule b) takes every focus search result at the scale (an old
+  offset line as one), 3 at least. `/api/focusmap/status` says
+  `records`, `focusCalibration` `results`. Sancho's map: 223 KB -> 59 KB
+  of RAM.
 
 ### Smaller codebase (94k -> 71k lines)
 

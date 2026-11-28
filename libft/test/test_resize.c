@@ -8,7 +8,9 @@
 #include "test/ftest.h"
 
 enum { W = 400, H = 300 };
-static float in[W * H * 3], out[W * H * 3], scratch[W * H * 3];
+static float in[W * H * 3], out[W * H * 3];
+/* doubles: the filters inside are 8-byte aligned */
+static double scratch[W * H * 3 / 2];
 
 int main(void) {
   ft_err e;
@@ -20,7 +22,8 @@ int main(void) {
   CHECK(ow == 2000 && oh == 1333);
   ft_get_resized_size(10, 10, 0.01, &ow, &oh);
   CHECK(ow == 1 && oh == 1);
-  CHECK(ft_get_resize_scratch_bytes(W, H, 133, 100) ==
+  /* the horizontal pass's rows and both axes' filters */
+  CHECK(ft_get_resize_scratch_bytes(W, H, 133, 100) >
         (size_t)H * 133 * 3 * sizeof(float));
 
   /* a flat field stays exactly flat, edges included */

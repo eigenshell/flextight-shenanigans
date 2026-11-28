@@ -1,27 +1,23 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The focus map: Sancho keeps it (focusmap.txt); the page plans from it.
  * Per holder + resolution bucket (notes/specs/2026-11-16-focus-trust-
- * design.md) one focus offset and the live edge check's history; per
- * holder x bucket x 5 mm block the measured cells archive mode plans
- * from (notes/specs/2026-11-14-focus-map-design.md, archive-mode-design).
- * Text, one line per record:
+ * design.md) one focus offset and the live edge check's history. Text,
+ * one line per record:
  *
  *   # focusmap 3
  *   24x217 6300 peaks -785/20261124/5/370/312/66000 -700/20261125/2/40/0/0
  *   24x217 4000 offset -350 3 20261116
  *   24x217 4000 edge 6 120 23000 1500000000
- *   24x217 6300 12 -350 3 20261114
- *   24x217 6300 20 -410 1 20261113 suspect
  *
  * peaks: the focus search's newest results (notes/specs/2026-11-25-
  * focus-search-design.md rule 6), each offset/date/crops/miss/width/top
  * (width: measured k / the model's, thousandths; top: the in-focus
  * score, millionths; 0 none; an entry without top reads as 0), the record's
  * offset their median; offset: an old (version 2) offset conf date, kept
- * until the first peak; edge: strips blocks mean_nm m2_nm2; a cell:
- * block offset conf date [suspect]. A version 1 file (cells only) still
- * reads: each holder + bucket's measured cells give it its offset, their
- * median (the migration).
+ * until the first peak; edge: strips blocks mean_nm m2_nm2. Older files
+ * also hold cell lines ("24x217 6300 12 -350 3 20261114": one 5 mm
+ * block's offset, left from the version 1 migration): read and dropped,
+ * never written (notes/specs/2026-11-24-library-folder-design.md).
  *
  * Scanner tier (libft/test/purity_scanner.sh): no heap, no stdio, no
  * strtod; integers are read and written here. */
@@ -35,17 +31,15 @@
 #include "ft.h"
 #include "ft_edgeband.h"
 
-/* the format's version (its first line: "# focusmap 3"); versions 1
- * (cells only) and 2 (no peaks lines) are read too */
+/* the format's version (its first line: "# focusmap 3"); version 2 (no
+ * peaks lines) is read too */
 #define FT_FOCUSMAP_VERSION 3
-/* cells a map holds (the spec's 3 holders x 3 buckets x 44 blocks = 396) */
-#define FT_FOCUSMAP_CELLS_MAX 1024
 /* holder + bucket records (offset, edge history) a map holds */
 #define FT_FOCUSMAP_TRUSTS_MAX 64
 /* a holder key, NUL included: [A-Za-z0-9._-], 1..31 (the holder type,
  * ft_holder's name; a map read may hold older ids too) */
 #define FT_FOCUSMAP_HOLDER_MAX 32
-/* one formatted cell line, '\n' and NUL included */
+/* one formatted offset or edge line, '\n' and NUL included */
 #define FT_FOCUSMAP_LINE_MAX 96
 /* results a holder + bucket keeps (the focus search's history, spec
  * 2026-11-25 rule 6), the newest last */
@@ -56,8 +50,7 @@
 #define FT_FOCUSMAP_PEAKS_LINE_MAX 384
 /* the whole map's text at its longest, NUL included */
 #define FT_FOCUSMAP_TEXT_MAX                             \
-  (FT_FOCUSMAP_CELLS_MAX * FT_FOCUSMAP_LINE_MAX +        \
-   FT_FOCUSMAP_TRUSTS_MAX * 2 * FT_FOCUSMAP_LINE_MAX +   \
+  (FT_FOCUSMAP_TRUSTS_MAX * 2 * FT_FOCUSMAP_LINE_MAX +   \
    FT_FOCUSMAP_TRUSTS_MAX * FT_FOCUSMAP_PEAKS_LINE_MAX + \
    256)
 /* a peak's bounds: crops a search took, its miss (steps), its width
@@ -67,8 +60,7 @@
 #define FT_FOCUSMAP_WIDTH_MAX 99999
 /* a peak's in-focus score, in millionths */
 #define FT_FOCUSMAP_TOP_MAX 9999999
-/* the largest block and bucket a line may name */
-#define FT_FOCUSMAP_BLOCK_MAX 999
+/* the largest bucket a line may name */
 #define FT_FOCUSMAP_BUCKET_MAX 99950
 /* conf saturates here */
 #define FT_FOCUSMAP_CONF_MAX 9999
@@ -80,27 +72,8 @@
 #define FT_FOCUSMAP_BLOCKS_MAX 999999999
 #define FT_FOCUSMAP_MEAN_NM_MAX 999999999
 #define FT_FOCUSMAP_M2_MAX 999999999999999999
-/* the calibration median needs this many measured cells */
-#define FT_FOCUSMAP_MEDIAN_CELLS_MIN 3
-
-/* One measured cell. */
-typedef struct ft_focusmap_cell {
-  /* the holder type (ft_holder's name) */
-  char holder[FT_FOCUSMAP_HOLDER_MAX];
-  /* 50 x round(ppi x bin / 50) */
-  int32_t bucket;
-  /* floor(y_mm / 5) along the strip from the holder's origin */
-  int32_t block;
-  /* the measured offset from the curve, tandem steps */
-  int64_t offset;
-  /* passed checks counted (1 after a sweep); 0: suspect */
-  uint32_t conf;
-  /* YYYYMMDD of the last measurement or pass */
-  uint32_t date;
-  /* suspect: conf 0 or the word on its line; planning treats it as
-   * empty (a sweep) */
-  bool is_suspect;
-} ft_focusmap_cell;
+/* the calibration median needs this many measured offsets */
+#define FT_FOCUSMAP_MEDIAN_MIN 3
 
 /* One focus search's result (spec 2026-11-25 rule 6). */
 typedef struct ft_focusmap_peak {
@@ -138,16 +111,10 @@ typedef struct ft_focusmap_trust {
   ft_edgeband edges;
 } ft_focusmap_trust;
 
-/* The map: cells in key order (holder, bucket, block), the holder +
- * bucket records in key order (holder, bucket). */
+/* The map: the holder + bucket records in key order (holder, bucket). */
 typedef struct ft_focusmap {
-  ft_focusmap_cell cells[FT_FOCUSMAP_CELLS_MAX];
-  uint32_t count;
   ft_focusmap_trust trusts[FT_FOCUSMAP_TRUSTS_MAX];
   uint32_t trust_count;
-  /* the last parse read a version 1 file and gave its holder + buckets
-   * their offsets (Sancho stores the map again) */
-  bool is_migrated;
 } ft_focusmap;
 
 /* What a parse, merge or record did. */
@@ -156,7 +123,7 @@ typedef enum ft_focusmap_result {
   FT_FOCUSMAP_OK = 0,
   /* a bad line or argument: nothing changed (a parse: the map emptied) */
   FT_FOCUSMAP_BAD = -1,
-  /* more than FT_FOCUSMAP_CELLS_MAX cells: nothing changed */
+  /* more than FT_FOCUSMAP_TRUSTS_MAX records: nothing changed */
   FT_FOCUSMAP_FULL = -2
 } ft_focusmap_result;
 
@@ -169,52 +136,51 @@ int32_t ft_get_focusmap_bucket(double ppi, int32_t bin);
  * holder type ft_find_holder knows. */
 bool ft_is_focusmap_holder(const char* id);
 
-/* Read a map's text: the first line "# focusmap 2" (or 1), then record
- * lines; '#' lines and blank lines skipped; a key twice: the later line.
- * An empty text (length 0) is an empty map. Version 1: each holder +
- * bucket with measured cells and no offset gets their median (an even
- * count: the mean of the middle two, toward zero), conf 1, the latest
- * cell's date; is_migrated then.
+/* Read a map's text: the first line "# focusmap 3" (or 2), then record
+ * lines; '#' lines, blank lines and old cell lines (a whole number
+ * third: "<holder> <scale> <block> ...") skipped; a key twice: the later
+ * line. An empty text (length 0) is an empty map.
  *
  * Returns FT_FOCUSMAP_OK, or FT_FOCUSMAP_BAD with error filled ("focusmap
  * line N: ...") and the map emptied (a corrupt file is an empty map). */
 ft_focusmap_result ft_parse_focusmap(ft_focusmap* map, const char* text,
                                      size_t length, ft_err* error);
 
-/* The map's text (the header, then the holder + bucket lines, then one
- * line per cell) into text, NUL-terminated when capacity > 0. Returns the
- * length it needs (>= capacity: cut short). */
+/* The map's text (the header, then the holder + bucket lines) into text,
+ * NUL-terminated when capacity > 0. Returns the length it needs (>=
+ * capacity: cut short). */
 size_t ft_format_focusmap(const ft_focusmap* map, char* text, size_t capacity);
 
 /* An empty map. */
 void ft_clear_focusmap(ft_focusmap* map);
 
-/* Merge a PUT body: each line replaces what has its key (a cell; a
- * holder + bucket's offset or edge history), "<holder> <scale> <block>
- * -", "<holder> <scale> offset -" and "<holder> <scale> edge -" delete
- * it, '#' and blank lines are skipped. All lines or none: every line is
- * checked first.
+/* Merge a PUT body: each line replaces what has its key (a holder +
+ * bucket's peaks, offset or edge history), "<holder> <scale> peaks -",
+ * "... offset -" and "... edge -" delete it, '#' and blank lines are
+ * skipped; a cell line is bad. All lines or none: every line is checked
+ * first.
  *
  * changed  receives the records set or deleted
  *
  * Returns FT_FOCUSMAP_OK; FT_FOCUSMAP_BAD (error: "focusmap line N:
  * ...") or FT_FOCUSMAP_FULL (the new keys would pass
- * FT_FOCUSMAP_CELLS_MAX or FT_FOCUSMAP_TRUSTS_MAX, counted before any
- * delete) with the map unchanged. */
+ * FT_FOCUSMAP_TRUSTS_MAX, counted before any delete) with the map
+ * unchanged. */
 ft_focusmap_result ft_merge_focusmap(ft_focusmap* map, const char* text,
                                      size_t length, uint32_t* changed,
                                      ft_err* error);
 
-/* The median offset of every measured cell at bucket (all holders and
- * blocks; an even count: the mean of the middle two, toward zero).
- * Returns the cells counted; *median untouched when 0. */
+/* The median of every focus measured at bucket (all holders): each
+ * peak there, and an offset line without peaks as one (an even count:
+ * the mean of the middle two, toward zero). Returns the offsets
+ * counted; *median untouched when 0. */
 uint32_t ft_get_focusmap_median(const ft_focusmap* map, int32_t bucket,
                                 int64_t* median);
 
-/* The calibration rule (b): at least FT_FOCUSMAP_MEDIAN_CELLS_MIN
- * measured cells at bucket and |median| > dof95 (the 95 % depth of
- * field at the bucket's scale, bin 1). *median: the median (0 when
- * none); may be NULL. */
+/* The calibration rule (b): at least FT_FOCUSMAP_MEDIAN_MIN offsets
+ * measured at bucket (ft_get_focusmap_median) and |median| > dof95 (the
+ * 95 % depth of field at the bucket's scale, bin 1). *median: the median
+ * (0 when none); may be NULL. */
 bool ft_needs_focus_calibration(const ft_focusmap* map, int32_t bucket,
                                 double dof95, int64_t* median);
 
