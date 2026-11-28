@@ -2896,8 +2896,7 @@ static void look_put(wlook* l, int c) {
   int x, k;
   for(x = 0; x < l->dw; x++)
     for(k = 0; k < 3; k++)
-      o[x * 3 + k] =
-        (float)(s[x * 3 + k] / ((double)l->summed[c] * l->per[x]));
+      o[x * 3 + k] = (float)(s[x * 3 + k] / ((double)l->summed[c] * l->per[x]));
   memset(s, 0, (size_t)l->dw * 3 * sizeof *s);
   l->summed[c] = 0;
 }
