@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -33,9 +34,9 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_path[STORED_PATH_MAX];
 /* what a POST's thread calls */
 static microcode_bring_up_function* g_bring_up;
-/* an image is stored: g_image is it, g_entry its line on the list */
+/* an image is stored (in g_path, checked), g_entry its line on the
+ * list; read when it is used, never kept in RAM (the Pico port, Part A) */
 static bool g_is_stored;
-static uint8_t g_image[FT_MICROCODE_BYTES];
 static const ft_microcode_entry* g_entry;
 /* what answered at the last open */
 static microcode_scanner g_scanner = MICROCODE_SCANNER_NONE;
@@ -71,8 +72,6 @@ static ft_microcode_match check(const uint8_t* image, size_t length) {
 
 int32_t microcode_init(const char* state_dir,
                        microcode_bring_up_function* bring_up) {
-  /* one byte past the image: a longer file is seen */
-  static uint8_t image[FT_MICROCODE_BYTES + 1];
   g_bring_up = bring_up;
   int written =
     snprintf(g_path, sizeof g_path, "%s/%s", state_dir, FT_MICROCODE_FILE);
@@ -89,19 +88,25 @@ int32_t microcode_init(const char* state_dir,
       g_path);
     return 0;
   }
-  FILE* file = fopen(g_path, "rb");
+  /* one byte past the image: a longer file is seen */
+  uint8_t* image = malloc(FT_MICROCODE_BYTES + 1);
+  FILE* file = image != NULL ? fopen(g_path, "rb") : NULL;
   if(file == NULL) {
-    fprintf(stderr, "ftwebd: cannot read %s: %s\n", g_path, strerror(errno));
+    fprintf(stderr, "ftwebd: cannot read %s: %s\n", g_path,
+            image == NULL ? "out of memory" : strerror(errno));
+    free(image);
     return -1;
   }
-  size_t length = fread(image, 1, sizeof image, file);
+  size_t length = fread(image, 1, FT_MICROCODE_BYTES + 1, file);
   int is_error = ferror(file);
   fclose(file);
   if(is_error) {
     fprintf(stderr, "ftwebd: cannot read %s: a read error\n", g_path);
+    free(image);
     return -1;
   }
   ft_microcode_match match = check(image, length);
+  free(image);
   switch(match.result) {
     case FT_MICROCODE_OK:
       break;
@@ -116,7 +121,6 @@ int32_t microcode_init(const char* state_dir,
       return 0;
   }
   pthread_mutex_lock(&g_lock);
-  memcpy(g_image, image, FT_MICROCODE_BYTES);
   g_entry = match.entry;
   g_is_stored = true;
   pthread_mutex_unlock(&g_lock);
@@ -127,9 +131,17 @@ int32_t microcode_init(const char* state_dir,
 bool microcode_copy_stored(uint8_t image[FT_MICROCODE_BYTES]) {
   pthread_mutex_lock(&g_lock);
   bool is_stored = g_is_stored;
-  if(is_stored) memcpy(image, g_image, FT_MICROCODE_BYTES);
   pthread_mutex_unlock(&g_lock);
-  return is_stored;
+  if(is_stored == false) return false;
+  /* the stored file again, whole and still the one checked */
+  FILE* file = fopen(g_path, "rb");
+  if(file == NULL) return false;
+  size_t length = fread(image, 1, FT_MICROCODE_BYTES, file);
+  bool is_longer = fgetc(file) != EOF;
+  fclose(file);
+  return length == FT_MICROCODE_BYTES &&
+         is_longer == false &&
+         check(image, length).result == FT_MICROCODE_OK;
 }
 
 void microcode_note_scanner(microcode_scanner seen) {
@@ -249,7 +261,6 @@ void microcode_post(http_conn* s, const char* body, size_t length,
   /* kept, then up to the scanner unless its microcode already runs (the
    * loader is the only one that may get it) */
   pthread_mutex_lock(&g_lock);
-  memcpy(g_image, body, FT_MICROCODE_BYTES);
   g_entry = match.entry;
   g_is_stored = true;
   bool is_upload_asked = g_scanner != MICROCODE_SCANNER_RUNNING;

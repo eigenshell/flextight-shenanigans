@@ -290,17 +290,22 @@ void http_free(http_req* r) {
   r->body = NULL;
 }
 
+int http_format_head(char head[HTTP_HEAD_MAX], int code, const char* type,
+                     size_t n) {
+  int length = snprintf(head, HTTP_HEAD_MAX,
+                        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n"
+                        "Content-Length: %lu\r\nCache-Control: no-store\r\n"
+                        "Connection: close\r\n\r\n",
+                        code, reason(code), type, (unsigned long)n);
+  return length < 0 || length >= HTTP_HEAD_MAX ? -1 : length;
+}
+
 void http_send(http_conn* s, int code, const char* type, const char* body,
                size_t n) {
-  char header[256];
+  char header[HTTP_HEAD_MAX];
   char* message;
-  int header_length =
-    snprintf(header, sizeof header,
-             "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n"
-             "Content-Length: %lu\r\nCache-Control: no-store\r\n"
-             "Connection: close\r\n\r\n",
-             code, reason(code), type, (unsigned long)n);
-  if(header_length < 0 || (size_t)header_length >= sizeof header) return;
+  int header_length = http_format_head(header, code, type, n);
+  if(header_length < 0) return;
   /* header and body in one buffer: one segment for a small reply */
   if(n > 0 && n <= HTTP_ONE_WRITE_MAX) {
     message = malloc((size_t)header_length + n);

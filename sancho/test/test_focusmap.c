@@ -39,11 +39,12 @@ static uint32_t g_stores;
 static bool g_is_store_failing;
 static char g_big[FT_FOCUSMAP_TEXT_MAX + 2];
 
-static int32_t keep_store(void* context, const char* text, size_t length) {
+/* the store: the map's text, as a store formats it */
+static int32_t keep_store(void* context, const ft_focusmap* map) {
   (void)context;
   if(g_is_store_failing) return -1;
-  CHECK(length < sizeof g_stored && strlen(text) == length);
-  memcpy(g_stored, text, length + 1);
+  size_t length = ft_format_focusmap(map, g_stored, sizeof g_stored);
+  CHECK(length < sizeof g_stored && strlen(g_stored) == length);
   g_stores++;
   return 0;
 }

@@ -32,7 +32,11 @@ static data_socket_find_function* g_find_task;
 /* The one data socket's record, room for its frame head in front.
  * Static, no heap: only the slot's holder (CAPS_DATA_SOCKET) uses it,
  * and a newer socket gets the slot only once the older let go. */
-static uint8_t g_frame[WS_HEAD_MAX + SC_DATA_RECORD_MAX];
+/* a record goes out a part at a time: this much of it per write (the
+ * Pico has no room for a whole 47 KB line twice; the Pico port, Part
+ * A) */
+#define RECORD_PART_BYTES 8192
+static uint8_t g_frame[WS_HEAD_MAX + RECORD_PART_BYTES];
 
 /* One socket's state, on its thread's stack. */
 typedef struct session {
@@ -101,17 +105,31 @@ static void send_frame(session* s, ws_opcode opcode, const uint8_t* payload,
   }
 }
 
-/* The record at g_frame + WS_HEAD_MAX (length bytes) as one binary
- * frame: its head written just in front of it, one write (one TLS
- * record for a short line). */
-static void send_record(session* s, size_t length) {
+/* Record index (length bytes, its first part at g_frame +
+ * WS_HEAD_MAX) as one binary frame: its head written just in front of
+ * the first part, one write (one TLS record for a short line), then the
+ * rest a part at a time from the ring. A record gone meanwhile (dropped:
+ * the controller left) ends the socket, the frame cut short. */
+static void send_record(session* s, uint32_t index, size_t length) {
   uint8_t head[WS_HEAD_MAX];
   size_t head_length = ws_frame_head(WS_BINARY, length, head);
   uint8_t* start = g_frame + WS_HEAD_MAX - head_length;
+  size_t part = length < RECORD_PART_BYTES ? length : RECORD_PART_BYTES;
   memcpy(start, head, head_length);
-  if(http_send_all(s->connection, (const char*)start, head_length + length) !=
+  if(http_send_all(s->connection, (const char*)start, head_length + part) !=
      0) {
     s->is_done = true;
+    return;
+  }
+  for(size_t at = part; at < length; at += part) {
+    part = length - at < RECORD_PART_BYTES ? length - at : RECORD_PART_BYTES;
+    if(sc_data_read_part(outputs_data(), s->task, s->reader_number, index, at,
+                         g_frame + WS_HEAD_MAX, part) == false ||
+       http_send_all(s->connection, (const char*)g_frame + WS_HEAD_MAX, part) !=
+         0) {
+      s->is_done = true;
+      return;
+    }
   }
 }
 
@@ -229,13 +247,13 @@ static void handle_open(session* s, const char* rest) {
   size_t length;
   sc_data_read_result got =
     sc_data_read(data, task, s->reader_number, &s->cursor,
-                 g_frame + WS_HEAD_MAX, SC_DATA_RECORD_MAX, &length, 0);
+                 g_frame + WS_HEAD_MAX, RECORD_PART_BYTES, &length, 0);
   bool is_moved = got == SC_DATA_NOTHING && s->cursor != from;
   if((got == SC_DATA_ELSEWHERE || is_moved) && s->is_task_ended) {
     send_close(s, DATA_CLOSE_GONE, "the task's records are gone");
     return;
   }
-  if(got == SC_DATA_GOT) send_record(s, length);
+  if(got == SC_DATA_GOT) send_record(s, s->cursor - 1, length);
 }
 
 static void handle_ack(session* s, const char* rest) {
@@ -365,10 +383,10 @@ static bool send_next_record(session* s) {
   size_t length;
   sc_data_read_result got =
     sc_data_read(outputs_data(), s->task, s->reader_number, &s->cursor,
-                 g_frame + WS_HEAD_MAX, SC_DATA_RECORD_MAX, &length, 0);
+                 g_frame + WS_HEAD_MAX, RECORD_PART_BYTES, &length, 0);
   switch(got) {
     case SC_DATA_GOT:
-      send_record(s, length);
+      send_record(s, s->cursor - 1, length);
       touch(s);
       return true;
     case SC_DATA_NOTHING:

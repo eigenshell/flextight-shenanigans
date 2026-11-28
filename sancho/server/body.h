@@ -21,11 +21,10 @@
 #define BODY_REASON_MAX 160
 /* a frame number's largest value (a task's frames) */
 #define BODY_FRAME_MAX 9999
-/* the snapshot's text at its longest: per task its fields escaped (six
- * bytes a character at worst) and its keys, and the head */
+/* a task's snapshot text at its longest: its fields escaped (six bytes
+ * a character at worst) and its keys; the head and the tail fit too */
 #define BODY_TASK_JSON_MAX \
   (6 * (2 * SC_TASK_NAME_MAX + SC_TASK_FRAMES_MAX + SC_REASON_MAX) + 256)
-#define BODY_SNAPSHOT_MAX (SC_QUEUE_SLOTS * BODY_TASK_JSON_MAX + 256)
 /* the ledger's text at its longest: a record's keys and its largest
  * numbers and words (about 140 bytes) */
 #define BODY_LEDGER_MAX (SC_LEDGER_TASKS * 192 + 8)
@@ -57,12 +56,30 @@ int32_t body_parse_channel(const char* text, size_t length,
 /* The queue's snapshot:
  * {"rev":R,"boot":B,"is_park_failed":b,"tasks":[{"id","strip","kind",
  * "name","frames":[..],"state","reason","crops"}]} with frames as the
- * page sent them (an array).
- * Returns the length, or -1 when it does not fit capacity. */
-int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
-                            const sc_task_status* tasks, uint32_t count,
-                            const sc_queue_status* status, char* out,
-                            size_t capacity);
+ * page sent them (an array), a piece at a time (never whole in RAM: the
+ * Pico port, Part A): the head, then each task, then the tail. */
+typedef struct body_snapshot {
+  uint64_t revision;
+  uint32_t boot;
+  bool is_park_failed;
+  /* the tasks (the caller's, until the last piece) */
+  const sc_task_status* tasks;
+  uint32_t count;
+  /* the next piece: 0 the head, 1..count a task, count + 1 the tail */
+  uint32_t next;
+} body_snapshot;
+
+/* a piece at its longest, NUL included */
+#define BODY_SNAPSHOT_PIECE_MAX BODY_TASK_JSON_MAX
+
+void body_begin_snapshot(body_snapshot* snapshot, uint64_t revision,
+                         uint32_t boot, const sc_task_status* tasks,
+                         uint32_t count, const sc_queue_status* status);
+
+/* The next piece into out (BODY_SNAPSHOT_PIECE_MAX). Returns its
+ * length, 0 after the tail. */
+int32_t body_next_snapshot(body_snapshot* snapshot,
+                           char out[BODY_SNAPSHOT_PIECE_MAX]);
 
 /* The session: {"rev":R,"boot":B,"has_controller":b,"epoch":E}. Returns
  * the length, or -1 when it does not fit capacity. */

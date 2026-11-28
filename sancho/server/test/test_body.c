@@ -203,9 +203,19 @@ static void test_writers(void) {
   tasks[1].state = SC_TASK_FAILED;
   snprintf(tasks[1].reason, sizeof tasks[1].reason, "say \"why\"");
   sc_queue_status status = {41, true};
-  static char out[BODY_SNAPSHOT_MAX];
-  int32_t length =
-    body_write_snapshot(12, 99, tasks, 2, &status, out, sizeof out);
+  static char out[4096];
+  char piece[BODY_SNAPSHOT_PIECE_MAX];
+  body_snapshot snapshot;
+  int32_t n, pieces = 0;
+  size_t length = 0;
+  /* the head, each task, the tail: one text */
+  body_begin_snapshot(&snapshot, 12, 99, tasks, 2, &status);
+  while((n = body_next_snapshot(&snapshot, piece)) > 0) {
+    memcpy(out + length, piece, (size_t)n);
+    length += (size_t)n;
+    pieces++;
+  }
+  out[length] = 0;
   const char* want =
     "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"tasks\":[{"
     "\"id\":7,\"strip\":\"webtest\",\"kind\":\"share\","
@@ -214,17 +224,21 @@ static void test_writers(void) {
     "\"name\":\"strip\",\"frames\":[],\"state\":\"failed\","
     "\"reason\":\"say \\\"why\\\"\",\"crops\":0}]}";
   CHECK(strcmp(out, want) == 0);
-  CHECK(length == (int32_t)strlen(want));
-  /* too small: -1, empty */
-  CHECK(body_write_snapshot(12, 99, tasks, 2, &status, out, 20) == -1);
-  CHECK(out[0] == 0);
+  CHECK(pieces == 4);
+  /* after the tail: nothing more */
+  CHECK(body_next_snapshot(&snapshot, piece) == 0);
+  /* an empty queue: the head and the tail */
+  body_begin_snapshot(&snapshot, 1, 2, tasks, 0, &status);
+  CHECK(body_next_snapshot(&snapshot, piece) > 0);
+  CHECK(body_next_snapshot(&snapshot, piece) == 2 && strcmp(piece, "]}") == 0);
+  CHECK(body_next_snapshot(&snapshot, piece) == 0);
   CHECK(body_write_session(13, 99, true, 2, out, sizeof out) > 0);
   CHECK(strcmp(
           out,
           "{\"rev\":13,\"boot\":99,\"has_controller\":true,\"epoch\":2}") == 0);
   CHECK(body_write_string("a\"b\\c\n", out, sizeof out) == 15);
   CHECK(strcmp(out, "\"a\\\"b\\\\c\\u000a\"") == 0);
-  /* every slot at its longest fits BODY_SNAPSHOT_MAX */
+  /* every slot at its longest: each piece fits BODY_SNAPSHOT_PIECE_MAX */
   static sc_task_status full[SC_QUEUE_SLOTS];
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
     full[index].id = UINT32_MAX;
@@ -234,8 +248,11 @@ static void test_writers(void) {
     memset(full[index].reason, '\n', SC_REASON_MAX - 1);
     full[index].crops_done = UINT32_MAX;
   }
-  CHECK(body_write_snapshot(UINT64_MAX, UINT32_MAX, full, SC_QUEUE_SLOTS,
-                            &status, out, sizeof out) > 0);
+  body_begin_snapshot(&snapshot, UINT64_MAX, UINT32_MAX, full, SC_QUEUE_SLOTS,
+                      &status);
+  pieces = 0;
+  while(body_next_snapshot(&snapshot, piece) > 0) pieces++;
+  CHECK(pieces == SC_QUEUE_SLOTS + 2);
 }
 
 /* the ledger: each record's numbers and words (the snapshot's), oldest

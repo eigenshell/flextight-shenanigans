@@ -82,6 +82,12 @@ void http_free(http_req* r);
 int http_send_all(http_conn* s, const char* b, size_t n);
 void http_send(http_conn* s, int code, const char* type, const char* body,
                size_t n);
+/* a reply's head at its longest, NUL included */
+#define HTTP_HEAD_MAX 256
+/* http_send's head for a body of n bytes into head, for a body sent in
+ * pieces after it (http_send_all): its length, or -1 */
+int http_format_head(char head[HTTP_HEAD_MAX], int code, const char* type,
+                     size_t n);
 /* body = printf(fmt, ...) as application/json */
 void http_json(http_conn* s, int code, const char* fmt, ...);
 /* an error's text at its longest, NUL included (longer: cut) */

@@ -2470,12 +2470,12 @@ def test_page_calibration_edge(caledge):
     """rule (a), spec 10: a search still rising at the end of its reach:
     "focus calibration required at <scale>" (never blocking: the window
     is not scanned, frame 1 is to retry); nothing stored (the map's
-    header alone: its five lines)"""
+    header alone: its four lines, no cell line since D5)"""
     out, box, _ = caledge
     b = bucket(out["body"]["window"])
     assert ("focus calibration required at %d: no peak inside the sweep's "
             "reach" % b) in out["fmw"]
-    assert out["map"].count("\n") == 5
+    assert out["map"].count("\n") == 4
     assert out["state1"] == "retry"
 
 

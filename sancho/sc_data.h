@@ -47,9 +47,11 @@
 #include "sc_thread.h"
 
 /* the ring's bytes. The widest line: bin 1, 32 mm at 6300 ppi, 7937 px
- * x 6 = 47622 B (5 records fit); bin 2, 32 mm at 3150 ppi, 3969 px x 6
- * = 23814 B (11 fit). Fixed at build time; never grows */
-#define SC_DATA_RING_BYTES ((size_t)256 * 1024)
+ * x 6 = 47622 B (2 records fit); bin 2, 32 mm at 3150 ppi, 3969 px x 6
+ * = 23814 B (5 fit). A full ring pauses the scanner (it waits, never
+ * aborts), so two lines in flight do; the Pico has no room for more
+ * (the Pico port, Part A). Fixed at build time; never grows */
+#define SC_DATA_RING_BYTES ((size_t)128 * 1024)
 /* a record's head: type, index, length */
 #define SC_DATA_HEAD_BYTES 9
 /* a record's payload at its longest: a line of one ReadExt
@@ -216,12 +218,21 @@ void sc_data_drop(sc_data* data);
  * reader's number for sc_data_read. */
 uint32_t sc_data_attach(sc_data* data, uint32_t task, uint32_t from);
 
-/* The record of task at *cursor (one below the oldest kept: the oldest)
- * copied into out (capacity: SC_DATA_RECORD_MAX), its bytes into
- * *length, waiting up to wait_ms for one. *cursor moves past it. */
+/* The record of task at *cursor (one below the oldest kept: the
+ * oldest), waiting up to wait_ms for one: its bytes into *length, as
+ * many as fit copied into out (capacity), the rest for
+ * sc_data_read_part (its index is *cursor - 1 after). *cursor moves
+ * past it. */
 sc_data_read_result sc_data_read(sc_data* data, uint32_t task, uint32_t reader,
                                  uint32_t* cursor, uint8_t* out,
                                  size_t capacity, size_t* length,
                                  uint32_t wait_ms);
+
+/* Bytes at .. at + n - 1 of task's record index (one sc_data_read gave
+ * this reader) into out. false: nothing copied, the record is no longer
+ * there (dropped, acked, the ring another task's) or a newer reader
+ * took over, or the bytes are past its end. */
+bool sc_data_read_part(sc_data* data, uint32_t task, uint32_t reader,
+                       uint32_t index, size_t at, uint8_t* out, size_t n);
 
 #endif

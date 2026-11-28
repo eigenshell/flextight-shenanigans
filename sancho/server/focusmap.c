@@ -21,15 +21,25 @@ static bool g_is_store_blocked;
 
 static const char* STATES[] = {"missing", "loaded", "corrupt"};
 
-/* sc_focusmap_store: the whole text, synced */
-static int32_t store(void* context, const char* text, size_t length) {
+/* sc_focusmap_store: the whole text, synced (formatted on the heap
+ * for the write: Sancho keeps no copy) */
+static int32_t store(void* context, const ft_focusmap* map) {
   (void)context;
   if(g_is_store_blocked) {
     fprintf(stderr, "ftwebd: %s is corrupt and still there: not written\n",
             g_path);
     return -1;
   }
-  if(task_sync_file(g_path, text, length) != 0) {
+  char* text = malloc(FT_FOCUSMAP_TEXT_MAX);
+  if(text == NULL) {
+    fprintf(stderr, "ftwebd: cannot write %s (out of memory)\n", g_path);
+    return -1;
+  }
+  size_t length = ft_format_focusmap(map, text, FT_FOCUSMAP_TEXT_MAX);
+  int written =
+    length < FT_FOCUSMAP_TEXT_MAX ? task_sync_file(g_path, text, length) : -1;
+  free(text);
+  if(written != 0) {
     fprintf(stderr, "ftwebd: cannot write %s\n", g_path);
     return -1;
   }

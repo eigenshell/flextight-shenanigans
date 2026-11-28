@@ -95,8 +95,15 @@ test/test_http: test/test_http.c http.c http.h body.c $(LIBSANCHO)
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c \
 		body.c $(LIBSANCHO)
 
+# the static RAM (.bss + .data) of what the Pico will run, from this
+# host build (tools/ram_budget.py; the Pico port, Part A): each trim
+# lowers it, so a buffer that grows back fails the test
+RAM_BUDGET = 221163
+ram-budget: ftwebd
+	python3 ../../tools/ram_budget.py ftwebd --budget $(RAM_BUDGET)
+
 test: test/test_body test/test_task test/test_tls test/test_ws test/test_caps \
-		test/test_http
+		test/test_http ram-budget
 	./test/test_body
 	./test/test_task
 	./test/test_tls
@@ -115,4 +122,4 @@ clean:
 		test/test_tls test/test_ws test/test_caps test/test_http
 
 FORCE:
-.PHONY: all test clean FORCE
+.PHONY: all test clean ram-budget FORCE

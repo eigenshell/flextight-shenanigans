@@ -89,8 +89,6 @@
 
 /* the lamp every queue scan uses (ft's jobs) */
 #define QUEUE_LAMP 255
-/* the event stream's buffer: one snapshot and many lines */
-#define EVENTS_BUFFER (256 * 1024)
 /* the stream's keep-alive comes this often per alive_ms (a dead peer is
  * noticed within about two of them, plus the socket's send limit) */
 #define HEARTBEATS_PER_ALIVE 3
@@ -220,20 +218,73 @@ static void api_session_release(http_conn* s, const http_req* r) {
   }
 }
 
-static void api_tasks_list(http_conn* s) {
-  static sc_task_status tasks[SC_QUEUE_SLOTS];
-  static char text[BODY_SNAPSHOT_MAX];
-  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+/* Writes gathered into one send while they fit: a small reply's head and
+ * body go out in one segment (test_small_reply_in_one_recv). */
+#define BATCH_BYTES 4096
+typedef struct batch {
+  http_conn* s;
+  size_t length;
+  bool is_failed;
+  char bytes[BATCH_BYTES];
+} batch;
+
+static void batch_put(batch* b, const char* bytes, size_t n) {
+  if(b->is_failed) return;
+  if(b->length + n > BATCH_BYTES && b->length > 0) {
+    b->is_failed = http_send_all(b->s, b->bytes, b->length) != 0;
+    b->length = 0;
+  }
+  if(b->is_failed) return;
+  if(n > BATCH_BYTES) {
+    b->is_failed = http_send_all(b->s, bytes, n) != 0;
+    return;
+  }
+  memcpy(b->bytes + b->length, bytes, n);
+  b->length += n;
+}
+
+/* the rest sent; 0, or -1 when a send failed */
+static int batch_end(batch* b) {
+  if(!b->is_failed && b->length > 0)
+    b->is_failed = http_send_all(b->s, b->bytes, b->length) != 0;
+  return b->is_failed ? -1 : 0;
+}
+
+/* The queue's snapshot (rev revision) to s a piece at a time
+ * (body_next_snapshot: never whole in RAM), from a copy taken now on
+ * this thread's stack: event_head NULL, a reply with its head (its
+ * length counted first); else an event: event_head, the snapshot, its
+ * end. 0 or -1 (a send failed). */
+static int send_snapshot(http_conn* s, uint64_t revision,
+                         const char* event_head, size_t event_head_n) {
+  sc_task_status tasks[SC_QUEUE_SLOTS];
+  char piece[BODY_SNAPSHOT_PIECE_MAX];
   sc_queue_status status;
-  pthread_mutex_lock(&mu);
+  body_snapshot snapshot;
+  batch b = {s, 0, false, {0}};
+  int32_t n;
   uint32_t count = sc_queue_snapshot(&g_queue, tasks, &status);
-  int32_t length = body_write_snapshot(task_events_top(), task_boot(), tasks,
-                                       count, &status, text, sizeof text);
-  if(length < 0)
-    http_error(s, 500, "snapshot too long");
-  else
-    http_send(s, 200, "application/json", text, (size_t)length);
-  pthread_mutex_unlock(&mu);
+  if(event_head == NULL) {
+    char head[HTTP_HEAD_MAX];
+    size_t length = 0;
+    body_begin_snapshot(&snapshot, revision, task_boot(), tasks, count,
+                        &status);
+    while((n = body_next_snapshot(&snapshot, piece)) > 0) length += (size_t)n;
+    int head_n = http_format_head(head, 200, "application/json", length);
+    if(head_n < 0) return -1;
+    batch_put(&b, head, (size_t)head_n);
+  } else {
+    batch_put(&b, event_head, event_head_n);
+  }
+  body_begin_snapshot(&snapshot, revision, task_boot(), tasks, count, &status);
+  while((n = body_next_snapshot(&snapshot, piece)) > 0)
+    batch_put(&b, piece, (size_t)n);
+  if(event_head != NULL) batch_put(&b, "\n\n", 2);
+  return batch_end(&b);
+}
+
+static void api_tasks_list(http_conn* s) {
+  send_snapshot(s, task_events_top(), NULL, 0);
 }
 
 static void api_task_add(http_conn* s, const http_req* r) {
@@ -337,22 +388,24 @@ static void api_events(http_conn* s, const http_req* r) {
     http_error(s, 503, "too many event streams: one controller, two viewers");
     return;
   }
-  char* buf = malloc(EVENTS_BUFFER);
-  if(!buf) {
-    if(is_controller) control_stream_closed(r->token);
-    caps_give(&slot);
-    http_error(s, 500, "out of memory");
-    return;
-  }
+  char event[TASK_EVENT_TEXT_MAX];
+  task_cursor cursor;
+  task_start_events(&cursor, since);
   http_sse_limits(s, heartbeat_ms);
   if(http_sse_head(s) == 0) {
     uint32_t sent_ms = control_now_ms();
     for(;;) {
-      long n = task_events_read(&since, buf, EVENTS_BUFFER, look_ms);
+      task_event_kind event_kind;
+      uint64_t number;
+      long n = task_next_event(&cursor, event, look_ms, &event_kind, &number);
       if(n < 0) break;
       if(n > 0) {
-        /* safe: n > 0 */
-        if(http_send_all(s, buf, (size_t)n)) break;
+        /* a queue event: its head, then its snapshot and end; safe: n
+         * > 0 */
+        if(event_kind == TASK_EVENT_QUEUE
+             ? send_snapshot(s, number, event, (size_t)n)
+             : http_send_all(s, event, (size_t)n))
+          break;
         sent_ms = control_now_ms();
         continue;
       }
@@ -364,22 +417,18 @@ static void api_events(http_conn* s, const http_req* r) {
   }
   if(is_controller) control_stream_closed(r->token);
   caps_give(&slot);
-  free(buf);
 }
 
 /* task id's state from the snapshot; false: no such task */
 static bool find_task(uint32_t id, sc_task_state* state) {
-  static sc_task_status tasks[SC_QUEUE_SLOTS];
-  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  sc_task_status tasks[SC_QUEUE_SLOTS];
   bool is_found = false;
-  pthread_mutex_lock(&mu);
   uint32_t count = sc_queue_snapshot(&g_queue, tasks, NULL);
   for(uint32_t i = 0; i < count; i++) {
     if(tasks[i].id != id) continue;
     *state = tasks[i].state;
     is_found = true;
   }
-  pthread_mutex_unlock(&mu);
   return is_found;
 }
 
@@ -718,7 +767,7 @@ static void say_start(void* context, const char* text) {
 /* The pump: every change of the queue as a "queue" event; the focus
  * map stored at each job's end. */
 static void pump(void* argument) {
-  static sc_task_status tasks[SC_QUEUE_SLOTS];
+  sc_task_status tasks[SC_QUEUE_SLOTS];
   sc_queue_status status;
   uint64_t seen = 0;
   uint32_t newest_id = 0;
@@ -727,7 +776,7 @@ static void pump(void* argument) {
   for(;;) {
     uint32_t count = sc_queue_snapshot(&g_queue, tasks, &status);
     if(is_first || status.revision != seen) {
-      task_event_queue(tasks, count, &status);
+      task_event_queue();
       seen = status.revision;
       is_first = false;
     }

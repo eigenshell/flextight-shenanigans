@@ -71,6 +71,43 @@ static void test_wire(void) {
   sc_data_destroy(&g_data);
 }
 
+/* a record longer than the reader's out: its first part and its whole
+ * length, the rest by parts (the data socket's way); a part past its end,
+ * after a newer reader took over, or once the record was dropped: none */
+static void test_parts(void) {
+  enum { LINE = 47622, PART = 8192 };
+  static uint8_t line[LINE], whole[SC_DATA_HEAD_BYTES + LINE];
+  static uint8_t part[PART];
+  for(uint32_t i = 0; i < LINE; i++) line[i] = (uint8_t)(i % 251);
+  sc_data_init(&g_data);
+  CHECK(sc_data_begin(&g_data, 4, NULL) == 0);
+  CHECK(sc_data_push(&g_data, 4, SC_DATA_IMAGE, line, LINE, NULL) == 0);
+  uint32_t reader = sc_data_attach(&g_data, 4, 0);
+  uint32_t cursor = 0;
+  size_t bytes;
+  CHECK(sc_data_read(&g_data, 4, reader, &cursor, part, PART, &bytes, 0) ==
+        SC_DATA_GOT);
+  CHECK(bytes == SC_DATA_HEAD_BYTES + LINE && cursor == 1);
+  memcpy(whole, part, PART);
+  for(size_t at = PART; at < bytes; at += PART) {
+    size_t n = bytes - at < PART ? bytes - at : PART;
+    CHECK(sc_data_read_part(&g_data, 4, reader, 0, at, whole + at, n));
+  }
+  /* pinned: type 4 (IMAGE), index 0, length 47622, then the line */
+  const uint8_t head[] = {4, 0, 0, 0, 0, 0x06, 0xba, 0, 0};
+  CHECK(memcmp(whole, head, sizeof head) == 0);
+  CHECK(memcmp(whole + SC_DATA_HEAD_BYTES, line, LINE) == 0);
+  CHECK(!sc_data_read_part(&g_data, 4, reader, 0, bytes - 1, part, 2));
+  CHECK(!sc_data_read_part(&g_data, 4, reader, 1, 0, part, 1));
+  uint32_t newer = sc_data_attach(&g_data, 4, 0);
+  CHECK(!sc_data_read_part(&g_data, 4, reader, 0, 0, part, 1));
+  CHECK(sc_data_read_part(&g_data, 4, newer, 0, 0, part, 1));
+  sc_data_fail(&g_data, 4, "stopped");
+  CHECK(!sc_data_read_part(&g_data, 4, newer, 0, 0, part, 1));
+  sc_data_close(&g_data, 4);
+  sc_data_destroy(&g_data);
+}
+
 /* lines of length bytes, line k filled with k */
 static void push_lines(uint32_t task, uint32_t from, uint32_t count,
                        uint32_t length) {
@@ -134,11 +171,14 @@ static void test_wrap(void) {
   uint32_t reader = sc_data_attach(&g_data, 1, 0);
   uint32_t cursor = 0, index, length, next = 0;
   uint8_t type;
-  /* 47622 B lines (bin 1 at its widest): many times round the ring */
+  /* 47622 B lines (bin 1 at its widest), as many as the ring holds
+   * (two), each round: many times round the ring */
+  const uint32_t held = SC_DATA_RING_BYTES / (SC_DATA_HEAD_BYTES + 47622);
+  CHECK(held == 2);
   for(int round = 0; round < 40; round++) {
-    push_lines(1, next, 3, 47622);
-    next += 3;
-    for(int i = 0; i < 3; i++) {
+    push_lines(1, next, held, 47622);
+    next += held;
+    for(uint32_t i = 0; i < held; i++) {
       CHECK(read_one(1, reader, &cursor, &type, &index, &length));
       CHECK(index == cursor - 1 && is_line(index, 47622));
     }
@@ -367,6 +407,7 @@ static void test_gate_opens_after_timeout(void) {
 
 int main(void) {
   test_wire();
+  test_parts();
   test_resume_without_loss();
   test_wrap();
   test_full();

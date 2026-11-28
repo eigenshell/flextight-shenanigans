@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ft_upload.h"
@@ -137,19 +138,26 @@ static int32_t read_microcode_file(uint8_t image[MICROCODE_BYTES]) {
 /* The loader gets the microcode: the stored image (microcode.h), else
  * the file. 0, or -1 (said why, the reason kept). */
 static int32_t upload_microcode(void) {
-  static uint8_t image[MICROCODE_BYTES];
   say(SC_MESSAGE_ERROR,
       "ftwebd: the scanner is in its loader (after a power-up): uploading "
       "its microcode\n");
+  /* on the heap while it goes up, never kept (the Pico port, Part A) */
+  uint8_t* image = malloc(MICROCODE_BYTES);
+  if(image == NULL) {
+    keep_reason("no microcode to upload: out of memory");
+    return -1;
+  }
   if(microcode_copy_stored(image)) {
     say(SC_MESSAGE_ERROR, "ftwebd: microcode: the stored image\n");
   } else if(read_microcode_file(image) != 0) {
+    free(image);
     keep_reason("no microcode to upload: none stored, no MICROCOD.3XX file");
     return -1;
   }
   microcode_note_upload(MICROCODE_UPLOADING, NULL);
   sc_upload_result result =
-    sc_upload_microcode(image, sizeof image, words(), NULL);
+    sc_upload_microcode(image, MICROCODE_BYTES, words(), NULL);
+  free(image);
   switch(result) {
     case SC_UPLOAD_DONE:
       say(SC_MESSAGE_ERROR, "ftwebd: microcode running\n");

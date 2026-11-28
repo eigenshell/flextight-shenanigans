@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* task.h: whole-file writes, and the event stream's events. Every event
  * gets the next number under the events' lock; a line is kept in the
- * ring with it, a queue or session event replaces the one before. A
- * reader merges them by number. */
+ * ring with it, a queue or session event replaces the one before (a
+ * queue event keeps only its number: its snapshot is written when sent).
+ * A reader takes them one at a time, merged by number. */
 #ifndef _POSIX_C_SOURCE
 /* fileno, fsync */
 #define _POSIX_C_SOURCE 200809L
@@ -20,8 +21,6 @@
 
 /* a line's text escaped at its longest (six bytes a character) */
 #define LINE_ESCAPED_MAX (6 * TASK_LINE_MAX)
-/* a line event's data at its longest: the id and the escaped text */
-#define LINE_DATA_MAX (LINE_ESCAPED_MAX + 32)
 /* a session event's data */
 #define SESSION_DATA_MAX 96
 
@@ -35,14 +34,6 @@ typedef struct line_event {
   char text[TASK_LINE_MAX];
 } line_event;
 
-/* A queue or session event: the latest only. */
-typedef struct latest_event {
-  /* its number; 0: none yet */
-  uint64_t number;
-  /* its data */
-  char* data;
-} latest_event;
-
 static struct {
   /* guards everything below */
   sc_lock lock;
@@ -53,14 +44,13 @@ static struct {
   /* the lines, oldest at first; count of them */
   line_event lines[TASK_RING];
   uint32_t first, count;
-  /* the latest snapshot and session */
-  latest_event queue, session;
+  /* the latest queue and session events' numbers (0: none yet), the
+   * session's data */
+  uint64_t queue_number, session_number;
+  char session[SESSION_DATA_MAX];
   /* task_events_stop was called */
   bool is_stopped;
 } T;
-
-static char g_queue_data[BODY_SNAPSHOT_MAX];
-static char g_session_data[SESSION_DATA_MAX];
 
 /* every file ftwebd writes goes to path.tmp and is renamed over path:
  * a reader (a GET in flight) has the old file or the new one, whole,
@@ -129,8 +119,6 @@ int task_local_time(time_t when, struct tm* out) {
 void task_init(uint32_t boot) {
   sc_lock_init(&T.lock);
   T.boot = boot;
-  T.queue.data = g_queue_data;
-  T.session.data = g_session_data;
 }
 
 uint32_t task_boot(void) { return T.boot; }
@@ -157,17 +145,10 @@ uint64_t task_event_line(uint32_t id, const char* text) {
   return number;
 }
 
-uint64_t task_event_queue(const sc_task_status* tasks, uint32_t count,
-                          const sc_queue_status* status) {
+uint64_t task_event_queue(void) {
   sc_lock_take(&T.lock);
   T.top++;
-  if(body_write_snapshot(T.top, T.boot, tasks, count, status, T.queue.data,
-                         BODY_SNAPSHOT_MAX) < 0) {
-    /* cannot happen: BODY_SNAPSHOT_MAX holds every slot at its longest */
-    snprintf(T.queue.data, BODY_SNAPSHOT_MAX,
-             "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32 "}", T.top, T.boot);
-  }
-  T.queue.number = T.top;
+  T.queue_number = T.top;
   uint64_t number = T.top;
   sc_lock_wake(&T.lock);
   sc_lock_give(&T.lock);
@@ -177,9 +158,9 @@ uint64_t task_event_queue(const sc_task_status* tasks, uint32_t count,
 uint64_t task_event_session(bool has_controller, uint32_t epoch) {
   sc_lock_take(&T.lock);
   T.top++;
-  body_write_session(T.top, T.boot, has_controller, epoch, T.session.data,
+  body_write_session(T.top, T.boot, has_controller, epoch, T.session,
                      SESSION_DATA_MAX);
-  T.session.number = T.top;
+  T.session_number = T.top;
   uint64_t number = T.top;
   sc_lock_wake(&T.lock);
   sc_lock_give(&T.lock);
@@ -193,108 +174,104 @@ uint64_t task_events_top(void) {
   return top;
 }
 
-/* One event as SSE text at out + *length; false when it does not fit
- * (nothing written). */
-static bool write_event(char* out, size_t capacity, size_t* length,
-                        uint64_t number, const char* name, const char* data) {
-  int written =
-    snprintf(out + *length, capacity - *length,
-             "id: %" PRIu64 "\nevent: %s\ndata: %s\n\n", number, name, data);
-  /* safe: written is not negative (checked first) */
-  if(written < 0 || (size_t)written >= capacity - *length) {
-    out[*length] = 0;
-    return false;
-  }
-  *length += (size_t)written;
-  return true;
-}
-
-/* The events after since, merged by number, into out (lock held).
- * Returns the bytes written; *since moves past them. */
-static size_t write_events(uint64_t* since, char* out, size_t capacity) {
-  size_t length = 0;
-  /* the first kept line after since */
-  uint32_t line = 0;
-  while(line < T.count &&
-        T.lines[(T.first + line) % TASK_RING].number <= *since) {
-    line++;
-  }
-  for(;;) {
-    /* the smallest number of: the next line, the queue, the session */
-    uint64_t best = UINT64_MAX;
-    const char* name = NULL;
-    const char* data = NULL;
-    /* the next line's {"id":N,"text":"..."} */
-    char line_data[LINE_DATA_MAX];
-    if(line < T.count) {
-      const line_event* next = &T.lines[(T.first + line) % TASK_RING];
-      char escaped[LINE_ESCAPED_MAX];
-      body_write_string(next->text, escaped, sizeof escaped);
-      snprintf(line_data, sizeof line_data, "{\"id\":%" PRIu32 ",\"text\":%s}",
-               next->id, escaped);
-      best = next->number;
-      name = "line";
-      data = line_data;
-    }
-    if(T.queue.number > *since && T.queue.number < best) {
-      best = T.queue.number;
-      name = "queue";
-      data = T.queue.data;
-    }
-    if(T.session.number > *since && T.session.number < best) {
-      best = T.session.number;
-      name = "session";
-      data = T.session.data;
-    }
-    if(name == NULL) break;
-    if(write_event(out, capacity, &length, best, name, data) == false) break;
-    if(strcmp(name, "line") == 0) line++;
-    *since = best;
-  }
-  return length;
-}
-
-long task_events_read(uint64_t* since, char* out, size_t capacity,
-                      uint32_t wait_ms) {
-  if(capacity > 0) out[0] = 0;
+void task_start_events(task_cursor* cursor, uint64_t since) {
   sc_lock_take(&T.lock);
+  if(since == TASK_EVENTS_FRESH || since > T.top) {
+    /* the latest queue and session (any number), then lines from now */
+    cursor->since = 0;
+    cursor->line_floor = T.top;
+  } else {
+    cursor->since = since;
+    cursor->line_floor = 0;
+  }
+  sc_lock_give(&T.lock);
+}
+
+/* The cursor's next event (lock held): its kind and number, a line's
+ * record; false when there is none yet. */
+static bool find_next(const task_cursor* cursor, task_event_kind* kind,
+                      uint64_t* number, const line_event** line) {
+  uint64_t after =
+    cursor->since > cursor->line_floor ? cursor->since : cursor->line_floor;
+  uint64_t best = UINT64_MAX;
+  bool is_found = false;
+  /* the first kept line after: the ring is in number order */
+  for(uint32_t at = 0; at < T.count; at++) {
+    const line_event* next = &T.lines[(T.first + at) % TASK_RING];
+    if(next->number <= after) continue;
+    best = next->number;
+    *kind = TASK_EVENT_LINE;
+    *line = next;
+    is_found = true;
+    break;
+  }
+  if(T.queue_number > cursor->since && T.queue_number < best) {
+    best = T.queue_number;
+    *kind = TASK_EVENT_QUEUE;
+    is_found = true;
+  }
+  if(T.session_number > cursor->since && T.session_number < best) {
+    best = T.session_number;
+    *kind = TASK_EVENT_SESSION;
+    is_found = true;
+  }
+  *number = best;
+  return is_found;
+}
+
+/* The event's SSE text into out (lock held): a line or the session
+ * whole, the queue its head; the length. */
+static long write_event(task_event_kind kind, uint64_t number,
+                        const line_event* line, char out[TASK_EVENT_TEXT_MAX]) {
+  char escaped[LINE_ESCAPED_MAX];
+  int written = 0;
+  switch(kind) {
+    case TASK_EVENT_LINE:
+      body_write_string(line->text, escaped, sizeof escaped);
+      written = snprintf(out, TASK_EVENT_TEXT_MAX,
+                         "id: %" PRIu64 "\nevent: line\ndata: {\"id\":%" PRIu32
+                         ",\"text\":%s}\n\n",
+                         number, line->id, escaped);
+      break;
+    case TASK_EVENT_QUEUE:
+      written = snprintf(out, TASK_EVENT_TEXT_MAX,
+                         "id: %" PRIu64 "\nevent: queue\ndata: ", number);
+      break;
+    case TASK_EVENT_SESSION:
+      written = snprintf(out, TASK_EVENT_TEXT_MAX,
+                         "id: %" PRIu64 "\nevent: session\ndata: %s\n\n",
+                         number, T.session);
+      break;
+  }
+  /* cannot be cut: TASK_EVENT_TEXT_MAX holds a line escaped at its
+   * longest */
+  return written < 0 || written >= TASK_EVENT_TEXT_MAX ? 0 : written;
+}
+
+long task_next_event(task_cursor* cursor, char out[TASK_EVENT_TEXT_MAX],
+                     uint32_t wait_ms, task_event_kind* kind,
+                     uint64_t* number) {
+  const line_event* line = NULL;
+  bool is_found = false;
+  out[0] = 0;
+  sc_lock_take(&T.lock);
+  if(T.is_stopped == false) {
+    is_found = find_next(cursor, kind, number, &line);
+    /* may return early: the caller asks again */
+    if(is_found == false) sc_lock_wait(&T.lock, wait_ms);
+  }
   if(T.is_stopped) {
     sc_lock_give(&T.lock);
     return -1;
   }
-  size_t length = 0;
-  /* since past the newest: a number of an earlier run (ftwebd started
-   * again, rev from 0): the stream starts fresh */
-  if(*since > T.top) *since = TASK_EVENTS_FRESH;
-  if(*since == TASK_EVENTS_FRESH) {
-    /* the latest queue and session events, in their order; the lines
-     * before now are not sent */
-    const latest_event* first = &T.queue;
-    const latest_event* second = &T.session;
-    if(second->number < first->number) {
-      first = &T.session;
-      second = &T.queue;
-    }
-    const latest_event* both[] = {first, second};
-    for(uint32_t index = 0; index < 2; index++) {
-      if(both[index]->number == 0) continue;
-      const char* name = both[index] == &T.queue ? "queue" : "session";
-      write_event(out, capacity, &length, both[index]->number, name,
-                  both[index]->data);
-    }
-    *since = T.top;
-  } else {
-    /* may return early: the caller reads again */
-    if(T.top <= *since) sc_lock_wait(&T.lock, wait_ms);
-    if(T.is_stopped) {
-      sc_lock_give(&T.lock);
-      return -1;
-    }
-    length = write_events(since, out, capacity);
+  if(is_found == false) is_found = find_next(cursor, kind, number, &line);
+  long length = 0;
+  if(is_found) {
+    length = write_event(*kind, *number, line, out);
+    cursor->since = *number;
   }
   sc_lock_give(&T.lock);
-  /* safe: length < capacity, which the caller keeps far below 2 GB */
-  return (long)length;
+  return length;
 }
 
 void task_events_stop(void) {

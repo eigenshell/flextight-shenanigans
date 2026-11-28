@@ -20,7 +20,6 @@ void sc_focusmap_init(sc_focusmap* focusmap, sc_focusmap_store* store,
   focusmap->origin = SC_FOCUSMAP_MISSING;
   focusmap->is_dirty = false;
   focusmap->is_store_failed = false;
-  focusmap->text[0] = 0;
   focusmap->store = store;
   focusmap->store_context = store_context;
   sc_lock_init(&focusmap->lock);
@@ -78,9 +77,7 @@ int32_t sc_focusmap_flush(sc_focusmap* focusmap) {
   sc_lock_take(&focusmap->lock);
   if(focusmap->is_dirty && focusmap->store == NULL) focusmap->is_dirty = false;
   if(focusmap->is_dirty) {
-    size_t length =
-      ft_format_focusmap(&focusmap->map, focusmap->text, sizeof focusmap->text);
-    result = focusmap->store(focusmap->store_context, focusmap->text, length);
+    result = focusmap->store(focusmap->store_context, &focusmap->map);
     focusmap->is_store_failed = result != 0;
     focusmap->is_dirty = result != 0;
   }

@@ -538,19 +538,33 @@ int32_t body_write_string(const char* text, char* out, size_t capacity) {
   return finish(&w);
 }
 
-int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
-                            const sc_task_status* tasks, uint32_t count,
-                            const sc_queue_status* status, char* out,
-                            size_t capacity) {
+void body_begin_snapshot(body_snapshot* snapshot, uint64_t revision,
+                         uint32_t boot, const sc_task_status* tasks,
+                         uint32_t count, const sc_queue_status* status) {
+  snapshot->revision = revision;
+  snapshot->boot = boot;
+  snapshot->is_park_failed = status->is_park_failed;
+  snapshot->tasks = tasks;
+  snapshot->count = count;
+  snapshot->next = 0;
+}
+
+int32_t body_next_snapshot(body_snapshot* snapshot,
+                           char out[BODY_SNAPSHOT_PIECE_MAX]) {
   writer w;
-  start_writer(&w, out, capacity);
-  put(&w,
-      "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
-      ",\"is_park_failed\":%s,\"tasks\":[",
-      revision, boot, status->is_park_failed ? "true" : "false");
-  for(uint32_t index = 0; index < count; index++) {
-    const sc_task_status* task = &tasks[index];
-    put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", index == 0 ? "" : ",",
+  start_writer(&w, out, BODY_SNAPSHOT_PIECE_MAX);
+  uint32_t piece = snapshot->next;
+  if(piece > snapshot->count + 1) return 0;
+  snapshot->next++;
+  if(piece == 0) {
+    put(&w,
+        "{\"rev\":%" PRIu64 ",\"boot\":%" PRIu32
+        ",\"is_park_failed\":%s,\"tasks\":[",
+        snapshot->revision, snapshot->boot,
+        snapshot->is_park_failed ? "true" : "false");
+  } else if(piece <= snapshot->count) {
+    const sc_task_status* task = &snapshot->tasks[piece - 1];
+    put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", piece == 1 ? "" : ",",
         task->id);
     put_string(&w, task->strip);
     put(&w, ",\"kind\":\"%s\",\"name\":", sc_task_kind_word(task->kind));
@@ -560,8 +574,10 @@ int32_t body_write_snapshot(uint64_t revision, uint32_t boot,
     put(&w, ",\"state\":\"%s\",\"reason\":", sc_task_state_word(task->state));
     put_string(&w, task->reason);
     put(&w, ",\"crops\":%" PRIu32 "}", task->crops_done);
+  } else {
+    put(&w, "]}");
   }
-  put(&w, "]}");
+  /* cannot be cut: a piece is a task at its longest, escaped */
   return finish(&w);
 }
 

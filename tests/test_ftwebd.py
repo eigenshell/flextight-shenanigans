@@ -1477,15 +1477,25 @@ def test_events(ctl):
     assert not any(l.startswith("progress file ") for l in lines)
     assert any(l.startswith("reading 4795 lines of ") for l in lines)
     st.close()
-    # resume after an id: exactly what came after it (lines and the
-    # latest queue event)
-    k = seen[5][0]
+    # resume after an id within the ring: exactly what came after it
+    # (lines and the latest queue event)
+    k = seen[-30][0]
     again = Stream(ctl, "?since=%d" % k)
     rest = again.until(lambda e: e[0] == seen[-1][0])
     want = [e for e in seen if e[0] > k and
             (e[1] == "line" or e[0] == seen[-1][0])]
     assert [e[:2] for e in rest] == [e[:2] for e in want]
     again.close()
+    # from before the ring: the newest lines it keeps (64, TASK_RING; a
+    # line after the last snapshot takes a place too), then the latest
+    # queue event; the oldest are gone
+    line_ids = [e[0] for e in seen if e[1] == "line"]
+    assert len(line_ids) > 64
+    old = Stream(ctl, "?since=%d" % seen[0][0])
+    rest = old.until(lambda e: e[0] == seen[-1][0])
+    got = [e[0] for e in rest if e[1] == "line"]
+    assert 0 < len(got) <= 64 and got == line_ids[-len(got):], got
+    old.close()
     # Last-Event-ID does the same
     c = socket.create_connection(("127.0.0.1", ctl.port), 5)
     c.sendall(b"GET /api/tasks/events HTTP/1.1\r\nLast-Event-ID: %d\r\n\r\n"

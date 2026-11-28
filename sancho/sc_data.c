@@ -330,16 +330,31 @@ sc_data_read_result sc_data_read(sc_data* data, uint32_t task, uint32_t reader,
   }
   size_t offset = find(data, *cursor);
   size_t bytes = record_bytes(data, offset);
-  if(bytes > capacity) {
-    /* a record longer than out (a caller's mistake): skipped */
-    (*cursor)++;
-    sc_lock_give(&data->lock);
-    return SC_DATA_NOTHING;
-  }
-  copy_out(data, offset, out, bytes);
+  /* a record longer than out: its first part, the rest by parts */
+  copy_out(data, offset, out, bytes < capacity ? bytes : capacity);
   *length = bytes;
   (*cursor)++;
   touch(data);
   sc_lock_give(&data->lock);
   return SC_DATA_GOT;
+}
+
+bool sc_data_read_part(sc_data* data, uint32_t task, uint32_t reader,
+                       uint32_t index, size_t at, uint8_t* out, size_t n) {
+  sc_lock_take(&data->lock);
+  bool is_there = data->reader == reader &&
+                  data->task == task &&
+                  index >= data->first &&
+                  index < data->next;
+  if(is_there) {
+    size_t offset = find(data, index);
+    is_there =
+      at <= record_bytes(data, offset) && n <= record_bytes(data, offset) - at;
+    if(is_there) {
+      copy_out(data, wrap(offset + at), out, n);
+      touch(data);
+    }
+  }
+  sc_lock_give(&data->lock);
+  return is_there;
 }

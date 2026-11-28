@@ -23,11 +23,12 @@
 /* why a merge or load was refused, NUL included (ft_err's message) */
 #define SC_FOCUSMAP_REASON_MAX 200
 
-/* Receives the whole map's text (text[length] is the NUL). 0 when
- * stored, -1 when not (the map stays dirty). Called with the map's lock
- * held: it must not call any sc_focusmap_* function. */
-typedef int32_t sc_focusmap_store(void* context, const char* text,
-                                  size_t length);
+/* Stores the map (its text: ft_format_focusmap, in whatever pieces
+ * the store can hold; Sancho keeps no copy of the text: the Pico port,
+ * Part A). 0 when stored, -1 when not (the map stays dirty). Called
+ * with the map's lock held: it must not call any sc_focusmap_*
+ * function. */
+typedef int32_t sc_focusmap_store(void* context, const ft_focusmap* map);
 
 /* How the map started (sc_focusmap_load). */
 typedef enum sc_focusmap_origin {
@@ -57,8 +58,6 @@ typedef struct sc_focusmap {
   sc_focusmap_origin origin;
   bool is_dirty;
   bool is_store_failed;
-  /* the text handed to store */
-  char text[FT_FOCUSMAP_TEXT_MAX];
   /* told on a flush; NULL: nowhere (a flush only clears dirty) */
   sc_focusmap_store* store;
   void* store_context;
