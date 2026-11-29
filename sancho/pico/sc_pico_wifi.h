@@ -34,4 +34,10 @@ void sc_pico_wifi_poll(void);
  * then may the station's servers start */
 bool sc_pico_wifi_is_on(void);
 
+struct netif;
+
+/* The station's interface while it is joined and has its address;
+ * NULL else. */
+struct netif* sc_pico_wifi_station(void);
+
 #endif

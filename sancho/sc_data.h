@@ -50,8 +50,12 @@
  * x 6 = 47622 B (2 records fit); bin 2, 32 mm at 3150 ppi, 3969 px x 6
  * = 23814 B (5 fit). A full ring pauses the scanner (it waits, never
  * aborts), so two lines in flight do; the Pico has no room for more
- * (the Pico port, Part A). Fixed at build time; never grows */
+ * (the Pico port, Part A). Fixed at build time; never grows. The Pico's
+ * server firmware sets 96 KiB: two of the widest lines still fit, and
+ * its TLS sessions take the rest (Part D). */
+#ifndef SC_DATA_RING_BYTES
 #define SC_DATA_RING_BYTES ((size_t)128 * 1024)
+#endif
 /* a record's head: type, index, length */
 #define SC_DATA_HEAD_BYTES 9
 /* a record's payload at its longest: a line of one ReadExt

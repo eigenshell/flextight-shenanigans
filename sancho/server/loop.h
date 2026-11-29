@@ -14,8 +14,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "http.h"
 #include "sc_api.h"
+#include "sc_conn.h"
 
 /* a kept connection closes when its next request does not start within
  * this (nor a request's head or body stalls longer) */
@@ -25,15 +25,16 @@
 
 /* A request's reply (ftwebd's routes, then Sancho's API; is_plain_on_tls:
  * plain http on the https port, answered with a redirect). */
-typedef sc_api_route_result loop_route_function(http_req* request,
-                                                sc_api_reply* reply,
-                                                bool is_plain_on_tls);
+typedef sc_api_route_result loop_route_function(const sc_conn_request* request,
+                                                sc_api_reply* reply);
 
 typedef struct loop_config {
   /* listening, non-blocking */
   int listen_fd;
   /* https on it (plain http there: is_plain_on_tls) */
   bool is_tls;
+  /* the API the connections stream from (behind control.c's lock) */
+  sc_api* api;
   loop_route_function* route;
   /* the timers' step (the watchdog, the pump), at every turn */
   void (*tick)(void);

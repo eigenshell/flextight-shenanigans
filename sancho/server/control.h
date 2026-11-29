@@ -50,22 +50,11 @@ uint32_t control_alive_ms(void);
 sc_api_route_result control_route(const sc_api_request* request,
                                   sc_api_reply* reply);
 
-/* GET /api/tasks/events: sc_api_open_events under the lock. */
-bool control_open_events(const sc_api_request* request, uint32_t waited_ms,
-                         sc_api_reply* reply);
-
-/* A reply whose state is the API's (an event stream) pulled, or ended,
- * under the lock. */
-int32_t control_pull(sc_api_reply* reply, char* out, size_t capacity);
-void control_end_reply(sc_api_reply* reply);
-
-/* The data socket's calls (sc_api_socket_*) under the lock. */
-sc_api_socket* control_socket_open(void);
-void control_socket_received(sc_api_socket* socket, const uint8_t* bytes,
-                             size_t n);
-int32_t control_socket_pull(sc_api_socket* socket, uint8_t* out,
-                            size_t capacity);
-void control_socket_end(sc_api_socket* socket);
+/* The lock taken and given around the connections' calls into the API
+ * (sc_conn_config's enter and leave: the event streams, the data
+ * socket, a reply ended). */
+void control_enter(void);
+void control_leave(void);
 
 /* A request's token ("": none): CONTROL_OK keeps the controller alive. */
 control_check control_touch(const char* token);

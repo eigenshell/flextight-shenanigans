@@ -71,6 +71,15 @@ uint32_t sc_record_capacity(const sc_record* record);
 sc_record_found sc_record_read(const sc_record* record, uint8_t* payload,
                                uint32_t capacity, uint32_t* length);
 
+/* Where the newest valid copy's payload lies, without reading it out
+ * (a platform whose flash is mapped reads it in place: the Pico's XIP).
+ * at receives its offset in the region, length its bytes (both 0
+ * unless found). The CRC was checked in the find; a later write to the
+ * record may replace the copy, so read it before the next write.
+ * Returns what it found. */
+sc_record_found sc_record_locate(const sc_record* record, uint32_t* at,
+                                 uint32_t* length);
+
 /* Writes payload as the record's next copy: erases the older (or
  * broken) copy, programs header and payload, reads it back. The other
  * copy is never touched.

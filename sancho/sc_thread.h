@@ -3,11 +3,28 @@
 #define SC_THREAD_H
 
 /* A lock with a wake-up, and one thread: the seam a port without
- * pthreads (the RP2350) implements. No heap: the caller holds the
- * structs. */
+ * pthreads implements. POSIX: sc_thread.c. The RP2350 (SC_THREAD_PICO):
+ * sancho/pico/sc_thread_pico.c, a lock that works across the two cores
+ * and one thread, the executor, on core 1. No heap: the caller holds
+ * the structs. */
 
-#include <pthread.h>
 #include <stdint.h>
+
+#ifdef SC_THREAD_PICO
+#include <pico/mutex.h>
+
+/* A mutex both cores take; its wake is an event to both (sev). */
+typedef struct sc_lock {
+  mutex_t mutex;
+} sc_lock;
+
+/* The one thread: core 1. */
+typedef struct sc_thread {
+  void (*function)(void* argument);
+  void* argument;
+} sc_thread;
+#else
+#include <pthread.h>
 
 /* A mutex and its "something changed" signal. */
 typedef struct sc_lock {
@@ -26,6 +43,7 @@ typedef struct sc_thread {
   /* the thread */
   pthread_t thread;
 } sc_thread;
+#endif
 
 /* Makes lock ready. */
 void sc_lock_init(sc_lock* lock);
@@ -48,11 +66,12 @@ void sc_lock_wait(sc_lock* lock, uint32_t timeout_ms);
 void sc_lock_wake(sc_lock* lock);
 
 /* Starts thread running function(argument). 0, or -1 when it did not
- * start. */
+ * start (the Pico: a second thread; it has one). */
 int32_t sc_thread_start(sc_thread* thread, void (*function)(void* argument),
                         void* argument);
 
-/* Waits until the thread has finished. */
+/* Waits until the thread has finished (the Pico's never does: it
+ * returns at once). */
 void sc_thread_join(sc_thread* thread);
 
 #endif

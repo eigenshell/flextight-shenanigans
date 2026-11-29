@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Sancho on the Pico: the server firmware
+
+- `sancho_pico` (`sancho/pico`, CMake) is Sancho standalone on a Pico 2
+  W: Wi-Fi (the setup AP and its portal as before, then the station),
+  HTTPS on port 443 with the page inside the image (gzipped at build
+  time from `quixote/www`, 537 KB, revalidated by ETag), Sancho's whole
+  API and its task queue, `https://sancho.local/` by mDNS, port 80 a
+  redirect to https. Not yet on a scanner (the bus bring-up is next):
+  the scanner is looked for at boot and before each task, as ftwebd
+  does.
+- Two cores, no RTOS: core 0 runs one loop (USB, the radio and lwIP,
+  the server, the API's watchdog and pump), core 1 the queue's executor
+  and all SCSI, each on a stack of its own; `sc_thread` has an RP2350
+  side (`sc_thread_pico.c`). Flash writes pause core 1.
+- HTTPS: mbedTLS 3.6, TLS 1.2, ECDHE-ECDSA-AES128-GCM; a self-signed
+  P-256 certificate made at first boot from the TRNG and kept in flash,
+  naming 192.168.4.1, sancho.local and the station's address (made again
+  when that changes); session tickets. Four connections at once, a
+  browser's others wait their turn.
+- What ftwebd keeps as files is kept as flash records (`sc_pico_store`,
+  0x3A0000..0x3C0000): focus.txt, dmax.txt, the focus map, the key and
+  certificate; the microcode in the data partition as before, read in
+  place.
+- The USB port prints the log (`cat /dev/ttyACM0`); a status line every
+  minute (heap, both stacks, connections).
+- The old firmware (USB bridge, setup, microcode step) builds as
+  `sancho_pico_bridge`.
+- The firmware's build makes the page's `ftweb.wasm` first (a stale one
+  lacked what the page's newer JS calls). `sancho/pico/fresh_uf2.py`
+  makes a UF2 that also blanks the store and the data partition: a unit
+  from scratch, flashed by copying it onto the BOOTSEL drive.
+- ftwebd's connections run on libsancho's `sc_conn` (each connection's
+  HTTP as a state machine, from `loop.c`): the Pico's server is the same
+  code.
+
 ### Sancho fits a Pico 2 W's RAM; its HTTP is portable
 
 - ftwebd's static RAM (.bss + .data) is 221 KB, from 2.2 MB: the event

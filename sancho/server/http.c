@@ -27,7 +27,7 @@ void http_fill_request(http_req* r, const sc_http_request* request) {
            request->websocket_key);
   r->is_websocket = request->is_websocket;
   r->is_keep_alive = request->is_keep_alive;
-  r->body = NULL;
+  r->body = "";
   r->nbody = 0;
 }
 
@@ -38,11 +38,6 @@ int http_check_length(const char* path, uint64_t length) {
     return 413;
   }
   return 0;
-}
-
-void http_free(http_req* r) {
-  free(r->body);
-  r->body = NULL;
 }
 
 static const char* mime(const char* path) {

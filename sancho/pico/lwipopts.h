@@ -64,4 +64,32 @@
 #define MEMP_STATS 0
 #define LINK_STATS 0
 
+/* The server firmware (SC_PICO_SERVER, the Pico port, Part D): HTTPS on
+ * port 443 for a browser's six connections at once (four served, the
+ * rest waiting, sc_pico_server.h), the page's 540 KB going out, the
+ * data socket's records; sancho.local by mDNS. Its sends are copied
+ * into lwIP's heap (TCP_WRITE_FLAG_COPY): MEM_SIZE holds the four
+ * send buffers. */
+#ifdef SC_PICO_SERVER
+#undef MEM_SIZE
+#define MEM_SIZE 26000
+#undef MEMP_NUM_TCP_PCB
+#define MEMP_NUM_TCP_PCB 20
+#undef MEMP_NUM_TCP_PCB_LISTEN
+#define MEMP_NUM_TCP_PCB_LISTEN 3
+#undef MEMP_NUM_TCP_SEG
+#define MEMP_NUM_TCP_SEG 64
+#undef TCP_SND_BUF
+#define TCP_SND_BUF (4 * TCP_MSS)
+#undef TCP_SND_QUEUELEN
+#define TCP_SND_QUEUELEN (4 * TCP_SND_BUF / TCP_MSS)
+#undef MEMP_NUM_UDP_PCB
+#define MEMP_NUM_UDP_PCB 8
+#define LWIP_IGMP 1
+#define LWIP_MDNS_RESPONDER 1
+#define LWIP_NUM_NETIF_CLIENT_DATA 1
+#define MDNS_MAX_SERVICES 1
+#define MEMP_NUM_SYS_TIMEOUT (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 8)
+#endif
+
 #endif

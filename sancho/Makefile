@@ -14,7 +14,8 @@ SRC = sc_connect.c sc_commands.c sc_firmware.c sc_message.c sc_motion.c \
 	sc_stream.c sc_scan.c sc_run.c sc_safety.c \
 	sc_window.c sc_holder_code.c sc_thread.c sc_task.c sc_queue.c \
 	sc_ledger.c sc_session.c sc_focusmap.c sc_data.c sc_http.c sc_ws.c \
-	sc_body.c sc_api_reply.c sc_api.c sc_api_socket.c sc_events.c sc_caps.c
+	sc_body.c sc_api_reply.c sc_api.c sc_api_socket.c sc_events.c sc_caps.c \
+	sc_conn.c
 OBJ = $(SRC:.c=.o)
 # mbedTLS: sc_ws's accept key (SHA-1, base64); the Pico links it for TLS
 TLS_PKG = mbedtls mbedx509 mbedcrypto

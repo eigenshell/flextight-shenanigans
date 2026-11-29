@@ -262,8 +262,10 @@ record at a time, never copied whole); the rest carry a
 Pico's too); ftwebd adds the microcode's and, in ftwebd_fake, the
 portal's and the update's. ftwebd serves every connection from one poll
 loop (`loop.c`: nothing waits on one page; TLS stepped without waiting);
-its other threads are the executor's (which also runs the microcode's
-upload after a POST) and the fake's update download.
+each connection's HTTP is libsancho's state machine (`sancho/sc_conn.c`,
+the Pico's server runs the same one); its other threads are the
+executor's (which also runs the microcode's upload after a POST) and
+the fake's update download.
 
 | | |
 |---|---|

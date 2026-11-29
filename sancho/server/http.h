@@ -42,7 +42,7 @@ typedef struct {
                                  Sec-WebSocket-Version: 13, a key */
   char websocket_key[HTTP_WEBSOCKET_KEY_MAX]; /* its Sec-WebSocket-Key
                                                  ("" = none) */
-  char* body; /* NUL-terminated, malloc'd (or NULL) */
+  const char* body; /* NUL-terminated ("" none): the connection's */
   size_t nbody;
 } http_req;
 
@@ -52,9 +52,6 @@ void http_fill_request(http_req* r, const sc_http_request* request);
 /* Is a body of length bytes taken on path? 0, or 413 (HTTP_BODY_MAX;
  * HTTP_UPLOAD_BODY_MAX on HTTP_UPLOAD_PATH). */
 int http_check_length(const char* path, uint64_t length);
-
-/* r's body freed */
-void http_free(http_req* r);
 
 /* a whole file, its type from the extension, no-store; 404 if missing */
 void http_reply_file(sc_api_reply* reply, const char* path);

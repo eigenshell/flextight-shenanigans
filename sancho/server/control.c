@@ -53,54 +53,9 @@ sc_api_route_result control_route(const sc_api_request* request,
   return result;
 }
 
-bool control_open_events(const sc_api_request* request, uint32_t waited_ms,
-                         sc_api_reply* reply) {
-  sc_lock_take(&C.lock);
-  bool is_filled = sc_api_open_events(C.api, request, waited_ms, reply);
-  sc_lock_give(&C.lock);
-  return is_filled;
-}
+void control_enter(void) { sc_lock_take(&C.lock); }
 
-int32_t control_pull(sc_api_reply* reply, char* out, size_t capacity) {
-  sc_lock_take(&C.lock);
-  int32_t n = sc_api_reply_pull(reply, out, capacity);
-  sc_lock_give(&C.lock);
-  return n;
-}
-
-void control_end_reply(sc_api_reply* reply) {
-  sc_lock_take(&C.lock);
-  sc_api_reply_end(reply);
-  sc_lock_give(&C.lock);
-}
-
-sc_api_socket* control_socket_open(void) {
-  sc_lock_take(&C.lock);
-  sc_api_socket* socket = sc_api_socket_open(C.api);
-  sc_lock_give(&C.lock);
-  return socket;
-}
-
-void control_socket_received(sc_api_socket* socket, const uint8_t* bytes,
-                             size_t n) {
-  sc_lock_take(&C.lock);
-  sc_api_socket_received(socket, bytes, n);
-  sc_lock_give(&C.lock);
-}
-
-int32_t control_socket_pull(sc_api_socket* socket, uint8_t* out,
-                            size_t capacity) {
-  sc_lock_take(&C.lock);
-  int32_t n = sc_api_socket_pull(socket, out, capacity);
-  sc_lock_give(&C.lock);
-  return n;
-}
-
-void control_socket_end(sc_api_socket* socket) {
-  sc_lock_take(&C.lock);
-  sc_api_socket_end(socket);
-  sc_lock_give(&C.lock);
-}
+void control_leave(void) { sc_lock_give(&C.lock); }
 
 control_check control_touch(const char* token) {
   sc_lock_take(&C.lock);

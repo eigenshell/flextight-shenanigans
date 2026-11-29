@@ -2,6 +2,7 @@
 #include "sc_pico_log.h"
 
 #include <hardware/sync.h>
+#include <hardware/sync/spin_lock.h>
 #include <pico/stdio.h>
 #include <pico/stdio/driver.h>
 #include <pico/time.h>
@@ -26,16 +27,34 @@ static uint32_t written_total = 0;
 static uint32_t read_total = 0;
 /* true once a read found text overwritten (the marker goes out next) */
 static bool is_marker_due = false;
+/* the ring's lock: both cores log (the server firmware's executor on
+ * core 1); NULL before sc_pico_log_init */
+static spin_lock_t* ring_lock = NULL;
+
+/* the ring taken: interrupts off on this core, and the other core kept
+ * out */
+static uint32_t take_ring(void) {
+  if(ring_lock == NULL) return save_and_disable_interrupts();
+  return spin_lock_blocking(ring_lock);
+}
+
+static void give_ring(uint32_t saved) {
+  if(ring_lock == NULL) {
+    restore_interrupts(saved);
+    return;
+  }
+  spin_unlock(ring_lock, saved);
+}
 
 /* Adds length bytes of text to the ring, overwriting the oldest. With
- * interrupts off, so a line is never torn by another writer. */
+ * the ring taken, so a line is never torn by another writer. */
 static void append(const char* text, uint32_t length) {
-  uint32_t saved = save_and_disable_interrupts();
+  uint32_t saved = take_ring();
   for(uint32_t i = 0; i < length; i++) {
     ring[written_total % LOG_RING_BYTES] = text[i];
     written_total++;
   }
-  restore_interrupts(saved);
+  give_ring(saved);
 }
 
 /* pico_stdio's output hook: printf text goes into the ring as it is */
@@ -53,7 +72,10 @@ static stdio_driver_t log_driver = {
 #endif
 };
 
-void sc_pico_log_init(void) { stdio_set_driver_enabled(&log_driver, true); }
+void sc_pico_log_init(void) {
+  ring_lock = spin_lock_instance((uint)spin_lock_claim_unused(true));
+  stdio_set_driver_enabled(&log_driver, true);
+}
 
 void sc_pico_log(const char* format, ...) {
   char line[LINE_MAX_BYTES];
@@ -74,7 +96,7 @@ void sc_pico_log(const char* format, ...) {
 }
 
 uint32_t sc_pico_log_read(uint8_t* out, uint32_t capacity) {
-  uint32_t saved = save_and_disable_interrupts();
+  uint32_t saved = take_ring();
   /* unsigned subtraction stays right when the counters wrap */
   uint32_t unread = written_total - read_total;
   if(unread > LOG_RING_BYTES) {
@@ -95,6 +117,6 @@ uint32_t sc_pico_log_read(uint8_t* out, uint32_t capacity) {
     read_total++;
     unread--;
   }
-  restore_interrupts(saved);
+  give_ring(saved);
   return copied;
 }
