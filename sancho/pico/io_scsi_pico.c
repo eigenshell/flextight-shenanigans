@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../../ftio/io_scsi.h"
@@ -285,4 +286,83 @@ void io_sleep_ms(uint32_t ms) {
     if(bus->idle != NULL) bus->idle(bus->context);
     bus->delay_ns(bus->context, SLEEP_STEP_NS);
   }
+}
+
+/* ---- the flood's read queue (sc_stream.c's sc_read_flood) ----------- */
+
+/* One command at a time (the initiator has no queue): an issue only
+ * notes the request, the wait runs its READ into the one buffer every
+ * slot shares and hands back how it ended. The flood reaps in order and
+ * is done with a line before its next wait, so one block's room is all
+ * it takes (eight would be 381 KB at bin 1). Not overlapped: the
+ * scanner idles while a block is handed on (Part G measures and tunes
+ * the data-in throughput). The buffer is the heap's while it is open. */
+struct io_read_queue {
+  uint8_t cdb[10];
+  uint16_t block_length;
+  uint32_t timeout_ms;
+  io_text_function* say;
+  void* context;
+  uint8_t* buffer;
+};
+
+io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
+                                  uint16_t block_length, uint32_t timeout_ms,
+                                  io_text_function* say, void* context) {
+  if(depth < 1 || block_length == 0) return NULL;
+  io_read_queue* queue = calloc(1, sizeof *queue);
+  if(queue == NULL) return NULL;
+  queue->buffer = malloc(block_length);
+  if(queue->buffer == NULL) {
+    if(say != NULL) say(context, "\nflood: no memory for its buffer\n");
+    free(queue);
+    return NULL;
+  }
+  memcpy(queue->cdb, cdb, sizeof queue->cdb);
+  queue->block_length = block_length;
+  queue->timeout_ms = timeout_ms;
+  queue->say = say;
+  queue->context = context;
+  return queue;
+}
+
+uint8_t* io_read_queue_buffer(io_read_queue* queue, int32_t slot) {
+  (void)slot;
+  return queue->buffer;
+}
+
+int32_t io_read_queue_issue(io_read_queue* queue, int32_t slot, long seq) {
+  (void)queue;
+  (void)slot;
+  (void)seq;
+  return 0;
+}
+
+io_read_result io_read_queue_wait(io_read_queue* queue, int32_t slot, long seq,
+                                  uint32_t timeout_ms, uint32_t* got) {
+  (void)slot;
+  (void)timeout_ms;
+  int32_t answer =
+    io_send_command(queue->cdb, sizeof queue->cdb, IO_FROM_DEVICE,
+                    queue->buffer, queue->block_length, queue->timeout_ms);
+  *got = 0;
+  if(answer >= 0) {
+    /* safe: answer >= 0, at most block_length */
+    *got = (uint32_t)answer;
+    return *got == queue->block_length ? IO_READ_FULL : IO_READ_SHORT;
+  }
+  if(queue->say != NULL) {
+    char line[160];
+    snprintf(line, sizeof line, "\nflood read %ld: %s\n", seq,
+             io_error_text(answer));
+    queue->say(queue->context, line);
+  }
+  return answer == IO_TIMED_OUT ? IO_READ_TIMEOUT : IO_READ_ERROR;
+}
+
+void io_read_queue_close(io_read_queue* queue, int32_t cancel) {
+  (void)cancel;
+  if(queue == NULL) return;
+  free(queue->buffer);
+  free(queue);
 }

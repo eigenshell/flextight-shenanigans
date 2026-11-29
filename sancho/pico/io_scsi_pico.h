@@ -4,8 +4,9 @@
  * sc_upload_microcode run unchanged on the RP2350. Only what those need
  * is here: the candidates, one command (io_send_command,
  * io_send_command_to), io_error_text, io_close_scanner, the clock and
- * the sleep. No io_scsi_init, no read queue, no bus reset (the board
- * has no RST driver): a caller of those does not link.
+ * the sleep, and the scan stream's read queue (one READ at a time, not
+ * overlapped: Part G tunes it). No io_scsi_init, no bus reset (the
+ * board has no RST driver): a caller of those does not link.
  *
  * Candidates are the SCSI IDs 0-6 (7 is ours), the one that last
  * answered selection first, so a probe of a scanner that is on usually

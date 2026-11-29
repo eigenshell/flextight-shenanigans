@@ -190,6 +190,20 @@ static sc_record_found find_newest(const sc_record* record, uint32_t* newest,
   return SC_RECORD_FOUND;
 }
 
+sc_record_found sc_record_locate(const sc_record* record, uint32_t* at,
+                                 uint32_t* length) {
+  *at = 0;
+  *length = 0;
+  if(sc_record_fits(record) == false) return SC_RECORD_FAILED;
+  uint32_t newest = 0;
+  copy_header header;
+  sc_record_found found = find_newest(record, &newest, &header);
+  if(found != SC_RECORD_FOUND) return found;
+  *at = get_copy_start(record, newest) + SC_RECORD_HEADER_BYTES;
+  *length = header.length;
+  return SC_RECORD_FOUND;
+}
+
 sc_record_found sc_record_read(const sc_record* record, uint8_t* payload,
                                uint32_t capacity, uint32_t* length) {
   *length = 0;

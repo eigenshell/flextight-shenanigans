@@ -53,7 +53,7 @@ static void test_upgrade(void) {
   CHECK(strcmp(r.websocket_key, RFC_KEY) == 0);
   CHECK(strcmp(r.path, "/api/data") == 0 && strcmp(r.query, "x=1") == 0);
   CHECK(strcmp(r.target, "/api/data?x=1") == 0 && strcmp(r.host, "x") == 0);
-  CHECK(r.body == NULL && r.nbody == 0);
+  CHECK(r.body != NULL && r.body[0] == '\0' && r.nbody == 0);
   /* Firefox: Connection is a list; any case */
   CHECK(
     is_upgrade("GET /api/data HTTP/1.1\r\n"

@@ -133,7 +133,9 @@ static int split(const char* path, char* copy, size_t cap, char** seg,
                  int max) {
   int n = 0;
   char* p;
-  snprintf(copy, cap, "%s", path);
+  size_t length = strlen(path);
+  if(length >= cap) return -1;
+  memcpy(copy, path, length + 1);
   for(p = copy; *p;) {
     if(*p == '/') {
       *p++ = 0;
@@ -253,11 +255,17 @@ static void redirect_https(http_req* r, sc_api_reply* reply) {
 /* The request's reply (the loop's route): plain http on the https port
  * redirected; ftwebd's own routes (the microcode's; the fake's portal
  * and update); else Sancho's API, which may hand a stream back to the
- * loop. */
-static sc_api_route_result route(http_req* r, sc_api_reply* reply,
-                                 bool is_plain_on_tls) {
+ * loop. The request's view is on the stack (5.5 KB: static, it would
+ * count against the RAM budget). */
+static sc_api_route_result route(const sc_conn_request* request_in,
+                                 sc_api_reply* reply) {
+  http_req req;
+  http_req* r = &req;
   char copy[512], *seg[8];
-  if(is_plain_on_tls) {
+  http_fill_request(r, request_in->head);
+  r->body = request_in->body;
+  r->nbody = request_in->body_length;
+  if(request_in->is_plain_on_tls) {
     redirect_https(r, reply);
     return SC_API_REPLIED;
   }
@@ -276,11 +284,9 @@ static sc_api_route_result route(http_req* r, sc_api_reply* reply,
     route_microcode(reply, r, get, post);
     return SC_API_REPLIED;
   }
-  sc_api_request request = {r->method,        r->path,
-                            r->query,         r->token,
-                            r->if_none_match, r->last_event_id,
-                            r->is_websocket,  r->body != NULL ? r->body : "",
-                            r->nbody};
+  sc_api_request request = {r->method,       r->path,          r->query,
+                            r->token,        r->if_none_match, r->last_event_id,
+                            r->is_websocket, r->body,          r->nbody};
   return control_route(&request, reply);
 }
 
@@ -587,7 +593,7 @@ int main(int argc, char** argv) {
   printf("ftwebd: %s://<this machine>:%d/\n", g_is_tls ? "https" : "http",
          port);
   fflush(stdout);
-  loop_config loop = {ls, g_is_tls, route, tick};
+  loop_config loop = {ls, g_is_tls, &g_api, route, tick};
   loop_run(&loop);
   return 0;
 }

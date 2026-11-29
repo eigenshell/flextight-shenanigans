@@ -3,6 +3,7 @@
 
 #include <hardware/flash.h>
 #include <hardware/regs/addressmap.h>
+#include <hardware/sync.h>
 #include <pico/flash.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -10,7 +11,7 @@
 
 #define SECTOR_BYTES FLASH_SECTOR_SIZE
 #define PAGE_BYTES FLASH_PAGE_SIZE
-/* flash_safe_execute's wait for the other core; ours never runs */
+/* flash_safe_execute's wait for the other core to pause */
 #define SAFE_ZONE_TIMEOUT_MS 100
 /* JEDEC "read identification": manufacturer, memory type, capacity */
 #define JEDEC_READ_ID 0x9Fu
@@ -23,8 +24,24 @@
  * here first, whatever the caller passed. */
 static uint8_t page_in_ram[PAGE_BYTES] __attribute__((aligned(4)));
 
+/* core 1 runs, and pauses for flash work (sc_pico_flash_note_core1):
+ * until then it waits in the boot ROM and nothing of it reads flash */
+static volatile bool is_core1_running = false;
+
 /* set by sc_pico_flash_open once the chip is known to be 4 MB or more */
 static bool is_chip_big_enough = false;
+
+/* A region of the chip (an sc_flash's ctx). */
+typedef struct region {
+  /* its first byte, as an offset into the chip */
+  uint32_t chip_offset;
+  uint32_t bytes;
+} region;
+
+static const region data_partition = {SC_PICO_DATA_PARTITION_OFFSET,
+                                      SC_PICO_DATA_PARTITION_BYTES};
+static const region store_partition = {SC_PICO_STORE_PARTITION_OFFSET,
+                                       SC_PICO_STORE_PARTITION_BYTES};
 
 /* What one flash_safe_execute call does (its callback gets one
  * pointer). */
@@ -62,8 +79,7 @@ static void read_jedec_id(void* param) {
 /* the chip's bytes from its JEDEC id, or 0 when unreadable */
 static uint32_t read_chip_bytes(void) {
   uint8_t answer[4] = {JEDEC_READ_ID, 0, 0, 0};
-  if(flash_safe_execute(read_jedec_id, answer, SAFE_ZONE_TIMEOUT_MS) != PICO_OK)
-    return 0;
+  if(sc_pico_flash_safely(read_jedec_id, answer) != PICO_OK) return 0;
   /* answer[3] is the capacity as a power of two */
   uint8_t capacity = answer[3];
   if(capacity == 0 || capacity > JEDEC_CAPACITY_MAX) return 0;
@@ -72,63 +88,77 @@ static uint32_t read_chip_bytes(void) {
 
 /* true when offset..offset+length lies inside the region (no overflow:
  * each part is checked against the size on its own first) */
-static bool is_inside(uint32_t offset, uint32_t length) {
+static bool is_inside(const region* place, uint32_t offset, uint32_t length) {
   if(is_chip_big_enough == false) return false;
-  if(offset > SC_PICO_DATA_PARTITION_BYTES) return false;
-  if(length > SC_PICO_DATA_PARTITION_BYTES) return false;
-  return offset + length <= SC_PICO_DATA_PARTITION_BYTES;
+  if(offset > place->bytes) return false;
+  if(length > place->bytes) return false;
+  return offset + length <= place->bytes;
 }
 
 static int32_t read_region(void* ctx, uint32_t offset, void* out,
                            uint32_t length) {
-  (void)ctx;
-  if(is_inside(offset, length) == false) return -1;
+  const region* place = ctx;
+  if(is_inside(place, offset, length) == false) return -1;
   /* The flash is mapped at XIP_BASE, so reading is a plain copy; the
    * SDK's erase and program flush the XIP cache, so this never sees
    * stale bytes. */
   const uint8_t* mapped =
-    (const uint8_t*)(XIP_BASE + SC_PICO_DATA_PARTITION_OFFSET + offset);
+    (const uint8_t*)(XIP_BASE + place->chip_offset + offset);
   memcpy(out, mapped, length);
   return 0;
 }
 
 static int32_t erase_region(void* ctx, uint32_t offset, uint32_t length) {
-  (void)ctx;
-  if(is_inside(offset, length) == false) return -1;
+  const region* place = ctx;
+  if(is_inside(place, offset, length) == false) return -1;
   if(offset % SECTOR_BYTES != 0 || length % SECTOR_BYTES != 0) return -1;
   /* one sector at a time: interrupts are off for ~50 ms each, not for
    * the whole range */
   for(uint32_t done = 0; done < length; done += SECTOR_BYTES) {
-    flash_job job = {SC_PICO_DATA_PARTITION_OFFSET + offset + done,
-                     SECTOR_BYTES, NULL};
-    if(flash_safe_execute(run_job, &job, SAFE_ZONE_TIMEOUT_MS) != PICO_OK)
-      return -1;
+    flash_job job = {place->chip_offset + offset + done, SECTOR_BYTES, NULL};
+    if(sc_pico_flash_safely(run_job, &job) != PICO_OK) return -1;
   }
   return 0;
 }
 
 static int32_t program_region(void* ctx, uint32_t offset, const void* data,
                               uint32_t length) {
-  (void)ctx;
-  if(is_inside(offset, length) == false) return -1;
+  const region* place = ctx;
+  if(is_inside(place, offset, length) == false) return -1;
   if(offset % PAGE_BYTES != 0 || length % PAGE_BYTES != 0) return -1;
   const uint8_t* source = data;
   for(uint32_t done = 0; done < length; done += PAGE_BYTES) {
     memcpy(page_in_ram, source + done, PAGE_BYTES);
-    flash_job job = {SC_PICO_DATA_PARTITION_OFFSET + offset + done, PAGE_BYTES,
+    flash_job job = {place->chip_offset + offset + done, PAGE_BYTES,
                      page_in_ram};
-    if(flash_safe_execute(run_job, &job, SAFE_ZONE_TIMEOUT_MS) != PICO_OK)
-      return -1;
+    if(sc_pico_flash_safely(run_job, &job) != PICO_OK) return -1;
   }
   return 0;
 }
 
-int32_t sc_pico_flash_open(sc_flash* flash) {
+void sc_pico_flash_note_core1(void) { is_core1_running = true; }
+
+bool sc_pico_flash_is_core1_running(void) { return is_core1_running; }
+
+int sc_pico_flash_safely(void (*function)(void*), void* param) {
+  /* before core 1 runs, flash_safe_execute would refuse (no core to
+   * pause): interrupts off is all it takes then */
+  if(is_core1_running == false) {
+    uint32_t saved = save_and_disable_interrupts();
+    function(param);
+    restore_interrupts(saved);
+    return PICO_OK;
+  }
+  return flash_safe_execute(function, param, SAFE_ZONE_TIMEOUT_MS);
+}
+
+static int32_t open_region(sc_flash* flash, const region* place) {
   memset(flash, 0, sizeof *flash);
   flash->read = read_region;
   flash->erase = erase_region;
   flash->program = program_region;
-  flash->ctx = NULL;
+  /* safe: the functions above only read the region */
+  flash->ctx = (void*)place;
   flash->sector_bytes = SECTOR_BYTES;
   flash->page_bytes = PAGE_BYTES;
   /* A smaller chip mirrors high addresses onto low ones: 0x3C0000 on a
@@ -139,6 +169,19 @@ int32_t sc_pico_flash_open(sc_flash* flash) {
     flash->size = 0;
     return -1;
   }
-  flash->size = SC_PICO_DATA_PARTITION_BYTES;
+  flash->size = place->bytes;
   return 0;
+}
+
+int32_t sc_pico_flash_open(sc_flash* flash) {
+  return open_region(flash, &data_partition);
+}
+
+int32_t sc_pico_flash_open_store(sc_flash* flash) {
+  return open_region(flash, &store_partition);
+}
+
+const uint8_t* sc_pico_flash_mapped(const sc_flash* flash, uint32_t offset) {
+  const region* place = flash->ctx;
+  return (const uint8_t*)(XIP_BASE + place->chip_offset + offset);
 }

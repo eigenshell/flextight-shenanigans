@@ -15,6 +15,12 @@
 #define USB_PRODUCT_ID 0x2023
 /* the firmware's USB release, binary-coded decimal (1.00) */
 #define USB_DEVICE_RELEASE 0x0100
+/* the product's name: the bridge's, which hosts look for; the server
+ * firmware's port is its log only, named apart so no host takes it for
+ * a bridge */
+#ifndef SC_PICO_USB_PRODUCT
+#define SC_PICO_USB_PRODUCT "Sancho Bridge"
+#endif
 /* what the bridge may draw from the port, in mA (the board, Pico and
  * radio; the SCSI terminators run from the same 5 V) */
 #define USB_POWER_MA 500
@@ -71,9 +77,9 @@ static const uint8_t configuration_descriptor[CONFIGURATION_BYTES] = {
 /* the text strings; the serial number is the RP2350's unique id */
 static const char* const string_texts[STRING_COUNT] = {
   [STRING_MANUFACTURER] = "Sancho",
-  [STRING_PRODUCT] = "Sancho Bridge",
+  [STRING_PRODUCT] = SC_PICO_USB_PRODUCT,
   [STRING_SERIAL] = NULL,
-  [STRING_INTERFACE] = "Sancho Bridge",
+  [STRING_INTERFACE] = SC_PICO_USB_PRODUCT,
 };
 
 /* a string descriptor's longest text, in characters */

@@ -6,6 +6,8 @@
 #include <hardware/structs/sio.h>
 #include <hardware/sync.h>
 #include <pico/cyw43_arch.h>
+#include <pico/error.h>
+#include <pico/flash.h>
 #include <pico/rand.h>
 #include <pico/sha256.h>
 #include <pico/unique_id.h>
@@ -630,6 +632,20 @@ static bool __no_inline_not_in_flash_func(is_bootsel_pressed)(void) {
   return is_pressed;
 }
 
+/* is_bootsel_pressed with the other core paused: it runs from flash,
+ * and no code can come from flash while the line is let go (the server
+ * firmware's executor on core 1). sc_pico_flash_safely does what the
+ * flash writes do: core 1 waits in RAM meanwhile. */
+static void __no_inline_not_in_flash_func(read_bootsel)(void* is_pressed) {
+  *(bool*)is_pressed = is_bootsel_pressed();
+}
+
+static bool is_bootsel_down(void) {
+  bool is_pressed = false;
+  int result = sc_pico_flash_safely(read_bootsel, &is_pressed);
+  return result == PICO_OK && is_pressed;
+}
+
 /* BOOTSEL held FACTORY_RESET_HOLD_MS early after power-up: the network
  * section is wiped and the setup AP opens. No reboot: with the button
  * still down the boot ROM would start USB boot instead. */
@@ -637,7 +653,7 @@ static void poll_factory_reset(uint32_t now_ms) {
   if(wifi.is_factory_reset_done) return;
   if(now_ms - wifi.boot_ms > FACTORY_RESET_WINDOW_MS + FACTORY_RESET_HOLD_MS)
     return;
-  if(is_bootsel_pressed() == false) {
+  if(is_bootsel_down() == false) {
     wifi.is_bootsel_timed = false;
     return;
   }
@@ -741,3 +757,8 @@ void sc_pico_wifi_poll(void) {
 }
 
 bool sc_pico_wifi_is_on(void) { return wifi.is_enabled; }
+
+struct netif* sc_pico_wifi_station(void) {
+  if(wifi.is_enabled == false || wifi.phase != STATION_UP) return NULL;
+  return get_station_interface();
+}
