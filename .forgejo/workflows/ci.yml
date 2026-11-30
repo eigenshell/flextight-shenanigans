@@ -79,6 +79,10 @@ jobs:
             range="origin/main..HEAD"
           fi
           .forgejo/hygiene.sh "$range"
+      # the page waits on signals, never on a bare timer (the script
+      # names the helper to use instead)
+      - name: No bare timer in the page
+        run: quixote/lint-timers.sh
 
   build:
     if: github.event_name != 'pull_request'

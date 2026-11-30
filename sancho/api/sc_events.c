@@ -80,6 +80,16 @@ uint64_t sc_events_session(sc_events* events, bool has_controller,
   return number;
 }
 
+uint64_t sc_events_changed(sc_events* events, sc_events_part part) {
+  sc_lock_take(&events->lock);
+  events->top++;
+  events->changed_numbers[part] = events->top;
+  uint64_t number = events->top;
+  wake(events);
+  sc_lock_give(&events->lock);
+  return number;
+}
+
 uint64_t sc_events_top(sc_events* events) {
   sc_lock_take(&events->lock);
   uint64_t top = events->top;
@@ -91,7 +101,8 @@ void sc_events_start(sc_events* events, sc_events_cursor* cursor,
                      uint64_t since) {
   sc_lock_take(&events->lock);
   if(since == SC_EVENTS_FRESH || since > events->top) {
-    /* the latest queue and session (any number), then lines from now */
+    /* the latest queue and session (any number), then lines and
+     * changes from now */
     cursor->since = 0;
     cursor->line_floor = events->top;
   } else {
@@ -131,12 +142,29 @@ static bool find_next(const sc_events* events, const sc_events_cursor* cursor,
     *kind = SC_EVENT_SESSION;
     is_found = true;
   }
+  for(uint32_t part = 0; part < SC_EVENTS_PARTS; part++) {
+    uint64_t changed = events->changed_numbers[part];
+    if(changed > after && changed < best) {
+      best = changed;
+      *kind = SC_EVENT_CHANGED;
+      is_found = true;
+    }
+  }
   *number = best;
   return is_found;
 }
 
-/* The event's SSE text into out (lock held): a line or the session
- * whole, the queue its head; the length. */
+/* the part a change's number is of (lock held) */
+static const char* changed_name(const sc_events* events, uint64_t number) {
+  static const char* const NAMES[SC_EVENTS_PARTS] = {"microcode", "update"};
+  for(uint32_t part = 0; part < SC_EVENTS_PARTS; part++) {
+    if(events->changed_numbers[part] == number) return NAMES[part];
+  }
+  return "";
+}
+
+/* The event's SSE text into out (lock held): a line, the session or a
+ * change whole, the queue its head; the length. */
 static int32_t write_event(const sc_events* events, sc_event_kind kind,
                            uint64_t number, const sc_line_event* line,
                            char out[SC_EVENTS_TEXT_MAX]) {
@@ -158,6 +186,11 @@ static int32_t write_event(const sc_events* events, sc_event_kind kind,
       written = snprintf(out, SC_EVENTS_TEXT_MAX,
                          "id: %" PRIu64 "\nevent: session\ndata: %s\n\n",
                          number, events->session);
+      break;
+    case SC_EVENT_CHANGED:
+      written = snprintf(out, SC_EVENTS_TEXT_MAX,
+                         "id: %" PRIu64 "\nevent: changed\ndata: \"%s\"\n\n",
+                         number, changed_name(events, number));
       break;
   }
   /* cannot be cut: SC_EVENTS_TEXT_MAX holds a line escaped at its

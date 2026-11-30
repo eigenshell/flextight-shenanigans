@@ -368,7 +368,7 @@ void sc_pico_sancho_setup(void) {
   sc_data_set_wake(outputs_data(), sc_pico_runtime_wake, NULL);
   sc_ledger_init(&g_ledger, boot);
   load_focusmap();
-  sc_pico_scanner_init(&g_data_flash, outputs_message);
+  sc_pico_scanner_init(&g_data_flash, outputs_message, &g_events);
 
   sc_queue_config config;
   memset(&config, 0, sizeof config);

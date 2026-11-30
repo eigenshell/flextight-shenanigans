@@ -3,7 +3,8 @@
  * queue or session event replacing the one before, a fresh reader's
  * latest queue and session then lines from now, a resume from since, the
  * ring dropping its oldest line, a line escaped and cut, no wait at 0,
- * and stop. */
+ * stop, and a part's change (one per part, from now for a fresh
+ * reader). */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -131,10 +132,54 @@ static void test_stop(void) {
   CHECK(sc_events_next(&g_events, &cursor, g_out, 20, &kind, &number) == -1);
 }
 
+static void test_changed(void) {
+  sc_events_cursor cursor;
+  sc_event_kind kind;
+  uint64_t number;
+  sc_events_init(&g_events, 1);
+  sc_events_start(&g_events, &cursor, 0);
+  CHECK(sc_events_changed(&g_events, SC_EVENTS_MICROCODE) == 1);
+  CHECK(sc_events_changed(&g_events, SC_EVENTS_UPDATE) == 2);
+  /* pinned: the part's name is the data */
+  CHECK(next(&cursor, &kind, &number) > 0 &&
+        kind == SC_EVENT_CHANGED &&
+        number == 1);
+  CHECK(strcmp(g_out, "id: 1\nevent: changed\ndata: \"microcode\"\n\n") == 0);
+  CHECK(next(&cursor, &kind, &number) > 0 &&
+        kind == SC_EVENT_CHANGED &&
+        number == 2);
+  CHECK(strcmp(g_out, "id: 2\nevent: changed\ndata: \"update\"\n\n") == 0);
+  CHECK(next(&cursor, &kind, &number) == 0);
+  /* a burst of one part's changes: told once, its latest */
+  sc_events_changed(&g_events, SC_EVENTS_UPDATE);
+  sc_events_changed(&g_events, SC_EVENTS_UPDATE);
+  sc_events_queue(&g_events);
+  CHECK(next(&cursor, &kind, &number) > 0 &&
+        kind == SC_EVENT_CHANGED &&
+        number == 4);
+  CHECK(
+    next(&cursor, &kind, &number) > 0 && kind == SC_EVENT_QUEUE && number == 5);
+  CHECK(next(&cursor, &kind, &number) == 0);
+  /* fresh: the past changes are not its (the page asks on open), the
+   * next one is */
+  sc_events_start(&g_events, &cursor, SC_EVENTS_FRESH);
+  CHECK(
+    next(&cursor, &kind, &number) > 0 && kind == SC_EVENT_QUEUE && number == 5);
+  CHECK(next(&cursor, &kind, &number) == 0);
+  sc_events_changed(&g_events, SC_EVENTS_MICROCODE);
+  CHECK(next(&cursor, &kind, &number) > 0 &&
+        kind == SC_EVENT_CHANGED &&
+        number == 6);
+  /* a resume from 3: the update's change at 4 and what came after */
+  sc_events_start(&g_events, &cursor, 3);
+  CHECK(next(&cursor, &kind, &number) > 0 && number == 4);
+}
+
 int main(void) {
   test_texts();
   test_fresh_and_resume();
   test_ring();
   test_stop();
+  test_changed();
   return TEST_DONE();
 }

@@ -50,6 +50,9 @@ static struct {
   const sc_flash* data;
   sc_message_function* message;
   sc_queue* queue;
+  /* told of each change of what GET /setup/microcode answers (outside
+   * the lock) */
+  sc_events* events;
   /* the executor's own (no lock: one SCSI call at a time) */
   bool is_lost;
   bool is_cold;
@@ -91,10 +94,17 @@ static const uint8_t* find_stored(const ft_microcode_entry** entry) {
   return image;
 }
 
+/* what GET answers changed: the page told (called without the lock) */
+static void tell(void) {
+  if(S.events != NULL) sc_events_changed(S.events, SC_EVENTS_MICROCODE);
+}
+
 static void note_scanner(seen_scanner seen) {
   sc_lock_take(&S.lock);
+  bool is_new = S.scanner != seen;
   S.scanner = seen;
   sc_lock_give(&S.lock);
+  if(is_new) tell();
 }
 
 /* called with the lock held */
@@ -109,6 +119,7 @@ static void note_upload(upload_state state, const char* error) {
   sc_lock_take(&S.lock);
   set_upload(state, error);
   sc_lock_give(&S.lock);
+  tell();
 }
 
 /* --- the scanner (the executor's) */
@@ -295,14 +306,17 @@ static void bring_up_job(void* context) {
     set_upload(UPLOAD_FAILED, S.reason[0] != '\0' ? S.reason : "not uploaded");
   }
   sc_lock_give(&S.lock);
+  tell();
 }
 
 /* --- the public functions */
 
-void sc_pico_scanner_init(const sc_flash* data, sc_message_function* message) {
+void sc_pico_scanner_init(const sc_flash* data, sc_message_function* message,
+                          sc_events* events) {
   memset(&S, 0, sizeof S);
   S.data = data;
   S.message = message;
+  S.events = events;
   S.is_lost = true;
   S.last_open = OPENED;
   sc_lock_init(&S.lock);
@@ -417,6 +431,7 @@ void sc_pico_scanner_post_microcode(sc_api_reply* reply, const char* body,
   if(is_upload_asked) set_upload(UPLOAD_UPLOADING, NULL);
   S.is_posting = false;
   sc_lock_give(&S.lock);
+  tell();
   printf("sancho: microcode stored, %s\n", match.entry->version);
   if(is_upload_asked &&
      sc_queue_post_job(S.queue, bring_up_job, NULL) == false) {

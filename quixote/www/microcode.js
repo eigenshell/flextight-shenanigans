@@ -13,7 +13,9 @@
 // list, exactly 65536 bytes and a tested sha256); anything else is
 // refused with its size and sha256 named and a request to report it. No
 // "upload anyway": a wrong image drives the drum. Then POST, and the
-// page waits for the microcode to answer before it goes on.
+// page waits for the microcode to answer before it goes on: it asks
+// again at each change Sancho says on its event stream ("changed"
+// microcode, review_queue.js's sancho:changed), never by time.
 //
 // Settings: "Scanner microcode: <version>" and Replace (the same check
 // and POST; with the microcode already running, Sancho only stores it).
@@ -24,8 +26,6 @@
 // verified (2026-11-26: hasselblad.com's downloads list no FlexColor);
 // while this is empty the step names the download without a link.
 const MC_DOWNLOAD_URL = "";
-// how often the page asks Sancho while an upload runs
-const MC_POLL_MS = 1000;
 // the only size a MICROCOD.3XX has
 const MC_BYTES = 65536;
 
@@ -58,6 +58,39 @@ async function mcAsk() {
   mcLast = await r.json();
   mcSettingsShow();
   return mcLast;
+}
+
+// Sancho's next word on the microcode: a promise kept at its event
+// stream's next change of it, or at the stream's (re)opening (what
+// changed meanwhile unknown). Taken before the question it follows: no
+// change falls between
+function mcNext() {
+  return new Promise((y) => {
+    const on = (e) => {
+      if (e.type === "sancho:changed" && e.detail !== "microcode") return;
+      removeEventListener("sancho:changed", on);
+      removeEventListener("sancho:open", on);
+      y();
+    };
+    addEventListener("sancho:changed", on);
+    addEventListener("sancho:open", on);
+  });
+}
+
+// Sancho's state once no upload runs: asked now, and again at each of
+// its changes. A question that fails is asked at the next one (said
+// with say, when given)
+async function mcSettled(say) {
+  for (;;) {
+    const next = mcNext();
+    try {
+      const m = await mcAsk();
+      if (m.state !== "uploading") return m;
+    } catch (e) {
+      if (say) say(e.message + "; asking again once Sancho says more…", true);
+    }
+    await next;
+  }
 }
 
 // the step is needed: an upload runs, or the loader answers and Sancho
@@ -111,24 +144,14 @@ async function mcSend(bytes, say) {
     return true;
   }
   say("uploading the microcode to the scanner (up to a minute)…");
-  for (;;) {
-    await new Promise((y) => setTimeout(y, MC_POLL_MS));
-    let m;
-    try {
-      m = await mcAsk();
-    } catch (e) {
-      say(e.message + "; asking again…", true);
-      continue;
-    }
-    if (m.state === "uploading") continue;
-    if (m.scanner === "microcode") {
-      say("the microcode runs: " + j.stored.version);
-      return true;
-    }
-    say("the upload failed: " + (m.error || "the scanner did not start its microcode") +
-        ". The file is stored: Try again sends it once more.", true);
-    return false;
+  const m = await mcSettled(say);
+  if (m.scanner === "microcode") {
+    say("the microcode runs: " + j.stored.version);
+    return true;
   }
+  say("the upload failed: " + (m.error || "the scanner did not start its microcode") +
+      ". The file is stored: Try again sends it once more.", true);
+  return false;
 }
 
 // A file the user picked or dropped: checked here, then sent. Refused:
@@ -251,20 +274,10 @@ async function mcGate() {
 
 // an upload Sancho had started before this page came: wait for its end
 async function mcWaitUpload(say) {
-  for (;;) {
-    await new Promise((y) => setTimeout(y, MC_POLL_MS));
-    let m;
-    try {
-      m = await mcAsk();
-    } catch (e) {
-      continue;
-    }
-    if (m.state === "uploading") continue;
-    if (m.scanner === "microcode") return mcDone();
-    say("the upload failed: " + (m.error || "the scanner did not start its microcode") +
-        ". Pick the file again to retry.", true);
-    return;
-  }
+  const m = await mcSettled();
+  if (m.scanner === "microcode") return mcDone();
+  say("the upload failed: " + (m.error || "the scanner did not start its microcode") +
+      ". Pick the file again to retry.", true);
 }
 
 // ------------------------------------------------------------ settings
@@ -294,7 +307,10 @@ function mcSettingsShow() {
 }
 
 mcSettingsBuild();
-// the settings row as Sancho has it now, each time Settings opens
-addEventListener("hashchange", () => {
+// the settings row as Sancho has it now, each time Settings opens and
+// at each change Sancho says while it is open
+const mcSettingsAsk = () => {
   if (location.hash === "#settings") mcAsk().catch((e) => st(e.message, 1));
-});
+};
+addEventListener("hashchange", mcSettingsAsk);
+addEventListener("sancho:changed", (e) => e.detail === "microcode" && !mcIsUp && mcSettingsAsk());

@@ -36,6 +36,8 @@ static char g_path[STORED_PATH_MAX];
 static microcode_bring_up_function* g_bring_up;
 /* the executor a POST's upload is posted to */
 static sc_queue* g_queue;
+/* told of each change of what GET answers (outside g_lock) */
+static sc_events* g_events;
 /* an image is stored (in g_path, checked), g_entry its line on the
  * list; read when it is used, never kept in RAM (the Pico port, Part A) */
 static bool g_is_stored;
@@ -73,9 +75,11 @@ static ft_microcode_match check(const uint8_t* image, size_t length) {
 }
 
 int32_t microcode_init(const char* state_dir,
-                       microcode_bring_up_function* bring_up, sc_queue* queue) {
+                       microcode_bring_up_function* bring_up, sc_queue* queue,
+                       sc_events* events) {
   g_bring_up = bring_up;
   g_queue = queue;
+  g_events = events;
   int written =
     snprintf(g_path, sizeof g_path, "%s/%s", state_dir, FT_MICROCODE_FILE);
   /* safe: written is not negative in the second test */
@@ -147,10 +151,17 @@ bool microcode_copy_stored(uint8_t image[FT_MICROCODE_BYTES]) {
          check(image, length).result == FT_MICROCODE_OK;
 }
 
+/* what GET answers changed: the page told (called without g_lock) */
+static void tell(void) {
+  if(g_events != NULL) sc_events_changed(g_events, SC_EVENTS_MICROCODE);
+}
+
 void microcode_note_scanner(microcode_scanner seen) {
   pthread_mutex_lock(&g_lock);
+  bool is_new = g_scanner != seen;
   g_scanner = seen;
   pthread_mutex_unlock(&g_lock);
+  if(is_new) tell();
 }
 
 /* The upload's state and reason; called with the lock held. */
@@ -166,6 +177,7 @@ void microcode_note_upload(microcode_upload state, const char* error) {
   pthread_mutex_lock(&g_lock);
   set_upload(state, error);
   pthread_mutex_unlock(&g_lock);
+  tell();
 }
 
 /* entry as the "stored" object into out: {"sha256","version","models"} */
@@ -269,6 +281,7 @@ void microcode_post(sc_api_reply* reply, const char* body, size_t length,
   if(is_upload_asked) set_upload(MICROCODE_UPLOADING, NULL);
   g_is_posting = false;
   pthread_mutex_unlock(&g_lock);
+  tell();
   printf("%s: stored, %s\n", g_path, match.entry->version);
 
   /* the executor's next step runs it (a job is refused during one:

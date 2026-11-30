@@ -11,8 +11,11 @@
 // (Sancho restarted into it) the page reloads, unless a scan is open
 // (its review screen): then as soon as it is closed. A Sancho without
 // its own update (the Debian box: ft-update) answers /api/update 404, and
-// none of this shows. index.html loads this deferred, after review.js
-// (lastQ, the queue's last snapshot).
+// none of this shows. Sancho is asked when it says something changed,
+// never by time: its event stream's "changed" update (each step, the
+// progress by whole percents) and the stream's (re)opening (a restart),
+// review_queue.js's sancho:* events. index.html loads this deferred,
+// after review.js (lastQ, the queue's last snapshot).
 "use strict";
 
 // GET /api/update's last answer; null: none yet, or no own update
@@ -22,11 +25,6 @@ let updBoot = "",
   updNew = "";
 // the last click's failure, shown until the next click
 let updSaid = "";
-// the next updTick
-let updTimer = 0;
-// how often Sancho is asked: an install under way, or else
-const UPD_FAST_MS = 1000,
-  UPD_SLOW_MS = 60000;
 const UPD_ACTIVE = /^(checking|downloading|verifying|ready)$/;
 
 // a task queued, running or waiting (review.js's last snapshot)
@@ -151,7 +149,8 @@ async function updFetch() {
     }
     if (r.ok) updNow = await r.json();
   } catch (e) {
-    // Sancho restarting: the last answer stays, asked again soon
+    // Sancho restarting: the last answer stays, asked again once its
+    // event stream opens again
   }
   return true;
 }
@@ -163,7 +162,7 @@ async function updVersion() {
     if (!updBoot) updBoot = v;
     else if (v !== updBoot) updNew = v;
   } catch (e) {
-    // Sancho restarting: asked again soon
+    // Sancho restarting: asked again once its event stream opens again
   }
   updReload();
 }
@@ -185,10 +184,6 @@ async function updSend(path, body) {
     await updFetch();
   }
   updRender();
-  // what the click started is followed from now on, not at the next
-  // slow look
-  clearTimeout(updTimer);
-  updTimer = setTimeout(updTick, UPD_FAST_MS);
 }
 // Install: the user's click is the only start (no silent install)
 function updInstall() {
@@ -200,19 +195,37 @@ function updInstall() {
 function updChannel(channel) {
   updSend("/api/update/channel", { channel });
 }
-// Sancho asked again and again: often while an install runs (its
-// progress, the restart), else rarely; the section redrawn every second
-// while it is shown (the queue and the session change under it)
+// Sancho asked: its update, then its version (not when it has no own
+// update), drawn
 async function updTick() {
   if (!(await updFetch())) return updRender();
   await updVersion();
   updRender();
-  const fast = updNew || (updNow && UPD_ACTIVE.test(updNow.state));
-  clearTimeout(updTimer);
-  updTimer = setTimeout(updTick, fast ? UPD_FAST_MS : UPD_SLOW_MS);
+}
+// updTick one at a time: asked while one is on its way, once more after
+// it (a burst of changes: at most two questions, at Sancho's pace)
+let updAsking = null,
+  updAgain = false;
+function updFollow() {
+  if (updAsking) {
+    updAgain = true;
+    return updAsking;
+  }
+  updAsking = (async () => {
+    do {
+      updAgain = false;
+      await updTick();
+    } while (updAgain);
+    updAsking = null;
+  })();
+  return updAsking;
 }
 addEventListener("hashchange", updReload);
-setInterval(() => {
-  if (updNow && !$("settings").hidden) updRender();
-}, 1000);
-updTick();
+addEventListener("sancho:open", updFollow);
+addEventListener("sancho:changed", (e) => e.detail === "update" && updFollow());
+// the section redrawn as the queue and the session change under it
+// (Install's gate), and when Settings opens
+const updRedraw = () => updNow && !$("settings").hidden && updRender();
+addEventListener("sancho:state", updRedraw);
+addEventListener("hashchange", updRedraw);
+updFollow();

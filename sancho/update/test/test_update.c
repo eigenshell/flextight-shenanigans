@@ -641,6 +641,13 @@ static bool is_busy(void* context) {
 
 static sc_flash g_slot;
 static sc_update g_update;
+/* the changes the update told (config.changed) */
+static uint32_t g_changes;
+
+static void count_change(void* context) {
+  (void)context;
+  g_changes++;
+}
 
 /* an update on a fresh fake region, running version and build,
  * following (and started on) channel, the idle gate open */
@@ -657,7 +664,10 @@ static void start_update(const char* version, uint32_t build,
   config.slot = &g_slot;
   config.is_busy = is_busy;
   config.busy_context = NULL;
+  config.changed = count_change;
+  config.changed_context = NULL;
   g_is_busy = false;
+  g_changes = 0;
   sc_update_init(&g_update, &config, channel);
 }
 
@@ -947,6 +957,46 @@ static void test_update_failures(void) {
   CHECK(sc_update_verify_step(&g_update) == SC_UPDATE_READY);
 }
 
+/* each change of what GET /api/update answers told once (the page asks
+ * again on it, never by time); a refusal tells nothing; the progress at
+ * each whole percent */
+static void test_update_told(void) {
+  ft_err error = {""};
+  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  /* the start */
+  CHECK(g_changes == 1);
+  CHECK(sc_update_begin_check(&g_update, &error) == 0 && g_changes == 2);
+  CHECK(sc_update_begin_check(&g_update, &error) == -1 && g_changes == 2);
+  CHECK(sc_update_take_manifest(&g_update, MANIFEST, sizeof MANIFEST - 1) ==
+          0 &&
+        g_changes == 3);
+  g_is_busy = true;
+  CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_BUSY &&
+        g_changes == 3);
+  g_is_busy = false;
+  CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_STARTED &&
+        g_changes == 4);
+  CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) ==
+          -1 &&
+        g_changes == 4);
+  /* 5000 bytes: under 50 less than a percent; 50 one; 60 still one */
+  make_image(g_image, IMAGE_BYTES);
+  CHECK(sc_update_add(&g_update, g_image, 49) == 0 && g_changes == 4);
+  CHECK(sc_update_add(&g_update, g_image + 49, 1) == 0 && g_changes == 5);
+  CHECK(sc_update_add(&g_update, g_image + 50, 10) == 0 && g_changes == 5);
+  CHECK(sc_update_add(&g_update, g_image + 60, IMAGE_BYTES - 60) == 0 &&
+        g_changes == 6);
+  CHECK(sc_update_finish(&g_update) == 0 && g_changes == 7);
+  CHECK(sc_update_verify_step(&g_update) == SC_UPDATE_READY && g_changes == 8);
+  /* a failure is a change too */
+  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(sc_update_begin_check(&g_update, &error) == 0);
+  sc_update_fail_check(&g_update, "no network");
+  CHECK(g_update.state == SC_UPDATE_FAILED && g_changes == 3);
+  CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) == 0 &&
+        g_changes == 4);
+}
+
 int main(void) {
   CHECK(sc_update_psa_init(&g_psa) == 0);
   test_parse_good();
@@ -960,5 +1010,6 @@ int main(void) {
   test_update_checks();
   test_update_order();
   test_update_failures();
+  test_update_told();
   return TEST_DONE();
 }

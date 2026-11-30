@@ -137,6 +137,13 @@ typedef bool sc_update_verify(
   const uint8_t digest[SC_SHA256_BYTES],
   const uint8_t signature[SC_UPDATE_SIGNATURE_BYTES]);
 
+/* Called at each change a reader waits on: may only signal, never call
+ * back in. */
+#ifndef SC_WAKE_FUNCTION
+#define SC_WAKE_FUNCTION
+typedef void sc_wake_function(void* context);
+#endif
+
 /* true while a task is queued, running or waiting: no install starts
  * and no restart comes then (ftwebd: sc_queue_has_job). */
 typedef bool sc_update_is_busy(void* context);
@@ -161,6 +168,12 @@ typedef struct sc_update_config {
   /* the idle gate, and its context */
   sc_update_is_busy* is_busy;
   void* busy_context;
+  /* told whenever what GET /api/update answers changed: the state, the
+   * channel, what is available, the progress by whole percents (NULL:
+   * no one). The page's signal to ask again (sc_events_changed), never
+   * a clock */
+  sc_wake_function* changed;
+  void* changed_context;
 } sc_update_config;
 
 /* One Sancho's update. The caller owns the struct (static storage is
@@ -184,6 +197,8 @@ typedef struct sc_update {
   sc_slot_writer writer;
   /* failed: why */
   ft_err error;
+  /* the progress last told, in whole percents of the image */
+  uint32_t told_percent;
 } sc_update;
 
 /* What sc_update_begin_install did. */
