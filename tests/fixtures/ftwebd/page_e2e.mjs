@@ -1763,8 +1763,8 @@ async function short(out) {
 // folder's permission, forgotten by the reload, is allowed (U21, #alw).
 // Then the preview's spool
 // gone and frame 3 confirmed, not yet queued: a reload scans the preview
-// again for the screen (the frames as they were, the scan's balance from
-// its raw/strip.dng) and queues frame 3 alone (U11, U13). Frame 4
+// again for the screen (the frames as they were, each its own balance
+// from it) and queues frame 3 alone (U11, U13). Frame 4
 // confirmed, its DNG failed last in the scan: on retry, not queued;
 // frame 5 written (its record): done
 const writing = (n) => '/writing \\S+\\/' + String(n).padStart(2, "0") + '\\.dng [1-9]\\d* %/.test(' + QSW + ')';
@@ -1828,8 +1828,8 @@ async function recover(out) {
                 nf: await ev("frames.length"),
                 st45: await ev("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))"),
                 q45: await ev("[4,5].map(n=>!!jobOf(n))"),
-                // frame 1's JPEG (the first preview's balance) and frame 3's
-                // (after the screen-only preview: the scan's, from raw/strip.dng)
+                // frame 1's JPEG and frame 3's (after the screen-only
+                // preview: its balance from that preview's crop)
                 jpg1: await fileB64("scans/" + out.strip + "/out/01.jpg"),
                 jpg3: await fileB64("scans/" + out.strip + "/out/03.jpg") };
 }
