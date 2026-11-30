@@ -27,6 +27,7 @@ all:
 # built and every test run;
 # sancho test: each component's tests (core, api, setup, update);
 # sancho/server test: ftwebd's JSON reader and writer;
+# sancho/pico/test: the Pico's SCSI initiator and upload path, on the host;
 # ft test: the sg result mapping, the maintenance packets and the fake
 # scanner build
 test:
@@ -34,6 +35,7 @@ test:
 	$(MAKE) -C sancho check-core contract layering built
 	$(MAKE) -C sancho test
 	$(MAKE) -C sancho/server test
+	$(MAKE) -C sancho/pico/test
 	$(MAKE) -C ft test
 
 clean:
