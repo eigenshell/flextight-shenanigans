@@ -96,7 +96,8 @@ jobs:
           make 2>&1 | tee -a build.log
           make -C quixote/engine wasm WASI_SDK="$WASI_SDK" 2>&1 | tee -a build.log
           # every libft suite built (not run: that is the sanitize job), and
-          # the layering check (sancho's check-core runs in its make above)
+          # the layering check (sancho's check-core, purity-core and layering
+          # run in its make above)
           make -C libft tests layering 2>&1 | tee -a build.log
           if grep -n "warning:" build.log; then
             echo "::error::the build printed warnings"

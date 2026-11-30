@@ -369,7 +369,7 @@ static void test_refuse(void) {
   refuse_scan(make_window(5000, 5000, 5000, 5000, 1000, 5, 0),
               "window: bin 5 not usable at 1000 ppi (the optics ppi x bin "
               "must be 1500..6300)\n");
-  /* FOCUS_OFFSET_MAX = FT_LENS_MAX_STEPS = 1010000 (sancho/sc_window.c:49,
+  /* FOCUS_OFFSET_MAX = FT_LENS_MAX_STEPS = 1010000 (core/sc_window.c:49,
    * libft/core/ft_focus.h:92): at the limit the offset passes and the
    * pair (285187/998540 on the curve) is refused; one beyond, the offset */
   refuse_scan(make_window(5000, 5000, 5000, 5000, 1000, 0, 1010000),

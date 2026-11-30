@@ -20,8 +20,8 @@
 #include "sc_window.h"
 
 /* FlexColor's captured SetWindow templates (scan and end descriptors)
- * live in sancho/sc_run.c (sc_copy_scan_template); IDLE_WIN and EXIT_WIN
- * (the moves' templates) in sancho/sc_motion.c. */
+ * live in sancho/core/sc_run.c (sc_copy_scan_template); IDLE_WIN and
+ * EXIT_WIN (the moves' templates) in sancho/core/sc_motion.c. */
 
 /* Descriptor geometry, all big-endian u32 (session 6: 2000/1000 ppi crops
  * and a 3f strip, checked against the TIFFs FlexColor saved):

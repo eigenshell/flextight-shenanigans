@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Sign a Sancho image and write its channel's manifest.
 
-The manifest format and what is signed: sancho/sc_update.h. In short, the
+The manifest format and what is signed: sancho/update/sc_update.h. In short, the
 manifest's lines up to the sig line (magic, version, build, channel,
 size, sha256, url, changelog lines) are signed with ECDSA on secp256k1
 over their SHA-256; sig is r then s as 128 hex digits.
@@ -19,7 +19,7 @@ They are `git describe --tags --always --dirty` without a tag's leading
 "v" (v1.0.0-alpha2 -> 1.0.0-alpha2; between tags
 1.0.0-alpha2-5-g1a2b3c4; no tag yet: the commit's short hash) and
 `git rev-list --count HEAD` (the commit count: it only grows along main,
-so a higher build is a newer one; sancho/sc_update.h offers only a
+so a higher build is a newer one; sancho/update/sc_update.h offers only a
 higher build on the channel a Sancho runs, any build after the user
 switched channel). Refused unless the checkout is complete (not
 shallow: the count would be wrong), clean (no "-dirty"), and the image
@@ -80,7 +80,7 @@ import tempfile
 KEY_VARIABLE = "SANCHO_UPDATE_KEY"
 MAGIC_LINE = "sancho-update 1"
 CHANNELS = ("release", "main")
-# the limits of sancho/sc_update.h (NUL included there, hence the - 1)
+# the limits of sancho/update/sc_update.h (NUL included there, hence the - 1)
 MANIFEST_MAX = 4096
 VERSION_MAX = 48 - 1
 BUILD_MAX = 0xFFFFFFFF

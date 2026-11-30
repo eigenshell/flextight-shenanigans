@@ -6,9 +6,9 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../ftio/io_scsi.h"
 #include "ft_endian.h"
 #include "ft_preview.h"
+#include "io_scsi.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
 

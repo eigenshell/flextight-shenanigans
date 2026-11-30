@@ -2,7 +2,7 @@
 #ifndef FTWEBD_SETUP_FAKE_H
 #define FTWEBD_SETUP_FAKE_H
 
-/* The Wi-Fi setup portal (sancho/sc_setup.h) in ftwebd_fake only, so
+/* The Wi-Fi setup portal (sancho/setup/sc_setup.h) in ftwebd_fake only, so
  * the page and its API can be tried on the host. On a Sancho the Pico
  * serves it on its own AP (Part A is Pico-only): ftwebd never builds
  * this file. Behind it: a scripted radio and the data partition (plan

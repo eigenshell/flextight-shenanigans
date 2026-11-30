@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""A page as gzipped C bytes: the setup portal's for sancho/sc_portal.h
+"""A page as gzipped C bytes: the setup portal's for sancho/setup/sc_portal.h
 by default, any other with its own symbol and header.
 
     python3 embed.py setup.html sc_portal_page.c

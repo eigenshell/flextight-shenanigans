@@ -42,7 +42,7 @@ pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="needs make, a C compiler and POSIX")
 
 # pinned: the park's SetWindow (FlexColor's shutdown descriptor, EXIT_WIN
-# in sancho/sc_motion.c) as the fake logs it
+# in sancho/core/sc_motion.c) as the fake logs it
 PARK = ("0 80 84 24000000000000540000 "
         "000000000000004c00000225510000000000000000000000000000000000"
         "00000000000000000000000000000000000000000001000200010006b731"
@@ -1057,16 +1057,16 @@ def test_boot_id_across_a_restart(binary, tmp_path):
 
 def test_body_unit():
     """the JSON reader and writer's own tests (libsancho's sc_body:
-    sancho/test/test_body.c), and the server's (sancho/server/test)"""
+    sancho/api/test/test_body.c), and the server's (sancho/server/test)"""
     r = subprocess.run(["make", "-C", str(SRC), "test"], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    r = subprocess.run(["make", "-C", str(SRC.parent), "test/test_body"],
+    r = subprocess.run(["make", "-C", str(SRC.parent), "api/test/test_body"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    r = subprocess.run([str(SRC.parent / "test" / "test_body")],
+    r = subprocess.run([str(SRC.parent / "api" / "test" / "test_body")],
                        capture_output=True, text=True)
-    assert r.returncode == 0 and "test/test_body.c: " in r.stdout, \
+    assert r.returncode == 0 and "api/test/test_body.c: " in r.stdout, \
         r.stdout + r.stderr
 
 

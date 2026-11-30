@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../ftio/io_scsi.h"
+#include "io_scsi.h"
 
 static const uint8_t CDB_INQUIRY[6] = {0x12, 0, 0, 0, 0x60, 0};
 static const uint8_t CDB_POLL[6] = {0xdf, 0, 0, 0, 0x02, 0};

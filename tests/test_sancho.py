@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Run Sancho's C tests (sancho/test: the window on the fake scanner,
-the queue, the ledger, the session) from pytest."""
+"""Run Sancho's C tests (each component's test/: the window on the fake
+scanner, the queue, the ledger, the session, the API, the setup and the
+update) from pytest."""
 import subprocess
 
 from tests.conftest import ROOT, needs_cc
