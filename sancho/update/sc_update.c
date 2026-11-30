@@ -447,13 +447,41 @@ int32_t sc_update_check_signature(
   return 0;
 }
 
+static uint32_t progress_bytes(const sc_update* update);
+
+/* the watcher told: what GET answers changed */
+static void tell(sc_update* update) {
+  const sc_update_config* config = &update->config;
+  update->told_percent = 0;
+  if(config->changed != NULL) config->changed(config->changed_context);
+}
+
+/* the update's new state, its other fields already set; told */
+static void set_state(sc_update* update, sc_update_state state) {
+  update->state = state;
+  tell(update);
+}
+
+/* the progress told again once it reached another whole percent */
+static void tell_progress(sc_update* update) {
+  uint32_t size = update->available.size_bytes;
+  if(size == 0) return;
+  /* safe: at most 100 */
+  uint32_t percent = (uint32_t)((uint64_t)progress_bytes(update) * 100 / size);
+  if(percent == update->told_percent) return;
+  tell(update);
+  update->told_percent = percent;
+}
+
 void sc_update_init(sc_update* update, const sc_update_config* config,
                     sc_update_channel channel) {
   memset(update, 0, sizeof *update);
   update->config = *config;
   update->channel = channel;
   update->boot_channel = channel;
-  update->state = SC_UPDATE_IDLE;
+  /* a start is a change too (ftwebd's restart into an update runs init
+   * again, its event stream still open) */
+  set_state(update, SC_UPDATE_IDLE);
 }
 
 /* idle or failed: a check or a channel change may start */
@@ -465,14 +493,14 @@ int32_t sc_update_begin_check(sc_update* update, ft_err* error) {
   if(is_settled(update) == false) {
     return ft_fail(error, "the update is %s", state_name(update->state));
   }
-  update->state = SC_UPDATE_CHECKING;
+  set_state(update, SC_UPDATE_CHECKING);
   return 0;
 }
 
 /* Failed (update->error already says why); nothing available. -1. */
 static int32_t fail_check(sc_update* update) {
   update->has_available = false;
-  update->state = SC_UPDATE_FAILED;
+  set_state(update, SC_UPDATE_FAILED);
   return -1;
 }
 
@@ -515,7 +543,7 @@ int32_t sc_update_take_manifest(sc_update* update, const char* text,
       strcmp(manifest->version, config->current_version) != 0;
   }
   update->error.message[0] = 0;
-  update->state = SC_UPDATE_IDLE;
+  set_state(update, SC_UPDATE_IDLE);
   return 0;
 }
 
@@ -533,7 +561,7 @@ int32_t sc_update_set_channel(sc_update* update, sc_update_channel channel,
   update->channel = channel;
   update->has_available = false;
   update->error.message[0] = 0;
-  update->state = SC_UPDATE_IDLE;
+  set_state(update, SC_UPDATE_IDLE);
   return 0;
 }
 
@@ -545,30 +573,31 @@ sc_update_install sc_update_begin_install(sc_update* update) {
   if(sc_slot_start(&update->writer, config->slot, config->sha256,
                    update->available.size_bytes, update->available.sha256,
                    &update->error) != 0) {
-    update->state = SC_UPDATE_FAILED;
+    set_state(update, SC_UPDATE_FAILED);
     return SC_UPDATE_INSTALL_FAILED;
   }
   update->error.message[0] = 0;
-  update->state = SC_UPDATE_DOWNLOADING;
+  set_state(update, SC_UPDATE_DOWNLOADING);
   return SC_UPDATE_INSTALL_STARTED;
 }
 
 int32_t sc_update_add(sc_update* update, const uint8_t* data, uint32_t length) {
   if(update->state != SC_UPDATE_DOWNLOADING) return -1;
   if(sc_slot_add(&update->writer, data, length, &update->error) != 0) {
-    update->state = SC_UPDATE_FAILED;
+    set_state(update, SC_UPDATE_FAILED);
     return -1;
   }
+  tell_progress(update);
   return 0;
 }
 
 int32_t sc_update_finish(sc_update* update) {
   if(update->state != SC_UPDATE_DOWNLOADING) return -1;
   if(sc_slot_finish(&update->writer, &update->error) != 0) {
-    update->state = SC_UPDATE_FAILED;
+    set_state(update, SC_UPDATE_FAILED);
     return -1;
   }
-  update->state = SC_UPDATE_VERIFYING;
+  set_state(update, SC_UPDATE_VERIFYING);
   return 0;
 }
 
@@ -577,12 +606,13 @@ sc_update_state sc_update_verify_step(sc_update* update) {
   switch(sc_slot_read_back(&update->writer, SC_UPDATE_VERIFY_STEP_BYTES,
                            &update->error)) {
     case SC_SLOT_MORE:
+      tell_progress(update);
       break;
     case SC_SLOT_DONE:
-      update->state = SC_UPDATE_READY;
+      set_state(update, SC_UPDATE_READY);
       break;
     case SC_SLOT_FAILED:
-      update->state = SC_UPDATE_FAILED;
+      set_state(update, SC_UPDATE_FAILED);
       break;
   }
   return update->state;
@@ -592,7 +622,7 @@ void sc_update_fail_download(sc_update* update, const char* reason) {
   if(update->state != SC_UPDATE_DOWNLOADING) return;
   sc_slot_abort(&update->writer);
   ft_fail(&update->error, "%s", reason);
-  update->state = SC_UPDATE_FAILED;
+  set_state(update, SC_UPDATE_FAILED);
 }
 
 bool sc_update_may_restart(sc_update* update) {

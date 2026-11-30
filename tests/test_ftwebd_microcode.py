@@ -10,7 +10,7 @@ import json
 import urllib.error
 import urllib.request
 
-from test_ftwebd import binary, fake, sweep  # noqa: F401 (fixture)
+from test_ftwebd import Stream, binary, fake, sweep  # noqa: F401 (fixture)
 
 # byte i = ((i * 7 + 3) XOR (i >> 8)) & 0xff, 64 KiB (libft's
 # test_microcode.c makes the same)
@@ -63,11 +63,19 @@ def test_loader_gets_the_stored_image(binary, tmp_path):
             "error": "unknown",
             "sha256": hashlib.sha256(other).hexdigest()})
         assert not (tmp_path / "state" / "MICROCOD.3XX").exists()
+        # the page waits on the event stream, never on a clock: each
+        # change of the state is an event "changed", data "microcode"
+        ev = Stream(s)
         code, body = post(s, SYNTHETIC)
         assert (code, body) == (202, {"stored": STORED, "uploading": True})
         assert (tmp_path / "state" / "MICROCOD.3XX").read_bytes() == SYNTHETIC
-        up = s.wait_for(lambda: (lambda b: b["scanner"] == "microcode" and b)(
-            state(s)))
+        up = None
+        while up is None:
+            ev.until(lambda e: e[1:] == ("changed", "microcode"))
+            b = state(s)
+            if b["state"] != "uploading":
+                up = b
+        ev.close()
         assert up == {"scanner": "microcode", "stored": STORED,
                       "state": "idle", "error": None}
         assert "microcode: the stored image" in s.output()

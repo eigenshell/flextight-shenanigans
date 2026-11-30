@@ -4,10 +4,10 @@
 "use strict";
 
 // the countdown before confirmed frames go to the queue (startT: its
-// timer, 0 when none; startMs: its length); full: a POST got 507 (the
+// cancel, clock.js's, null when none; startMs: its length); full: a POST got 507 (the
 // frames wait for a task to end); wins: the windows scanned whole (a
 // window sent again is a rescan, _g<k>)
-let startT = 0,
+let startT = null,
   startMs = 3000,
   full = 0;
 const wins = new Set();
@@ -31,7 +31,7 @@ function maybeStart() {
   if (!todo.length) return;
   const nopx = todo.find((n) => !pxOf(n));
   if (nopx) return st("no resolution for frame " + nopx, 1);
-  clearTimeout(startT);
+  if (startT) startT();
   $("tt").textContent =
     ([...tk.values()].some((j) => !j.closed && j.kind !== "preview")
       ? "adding "
@@ -41,16 +41,16 @@ function maybeStart() {
     (todo.length > 1 ? "s" : "") +
     " …";
   $("toast").hidden = false;
-  startT = setTimeout(() => {
-    startT = 0;
+  startT = clockAfter(startMs, () => {
+    startT = null;
     $("toast").hidden = true;
     enqueue(todoFrames());
-  }, startMs);
+  });
 }
 function cancelStart() {
   if (!startT) return;
-  clearTimeout(startT);
-  startT = 0;
+  startT();
+  startT = null;
   $("toast").hidden = true;
   st("scan not started: confirm or skip a frame to start it");
 }

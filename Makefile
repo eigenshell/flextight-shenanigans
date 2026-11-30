@@ -29,8 +29,9 @@ all:
 # sancho/server test: ftwebd's JSON reader and writer;
 # sancho/pico/test: the Pico's SCSI initiator and upload path, on the host;
 # ft test: the sg result mapping, the maintenance packets and the fake
-# scanner build
+# scanner build; lint-timers: no bare timer in the page
 test:
+	quixote/lint-timers.sh
 	$(MAKE) -C libft test
 	$(MAKE) -C sancho check-core contract layering built
 	$(MAKE) -C sancho test

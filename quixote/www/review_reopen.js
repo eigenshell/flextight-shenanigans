@@ -77,19 +77,15 @@ async function load() {
 // not written (the scan's record: landed); a task the box still works on keeps
 // its own (followed from it); the preview's stays. Best effort
 async function spoolSweep(s, ws) {
-  const dir = await (
-      await (await navigator.storage.getDirectory()).getDirectoryHandle("strips")
-    ).getDirectoryHandle(encodeURIComponent(s)),
-    have = new Set(),
+  const have = new Set(),
     gone = new Set();
-  for await (const f of dir.keys()) {
-    const m = decodeURIComponent(f).match(SPOOL_NAME);
-    if (!m || m[1] === "strip") continue;
-    const t = +m[2] === lastQ.boot && lastQ.tasks.find((x) => x.id === +m[3]),
-      w = ws.find(([n, id, b]) => n === m[1] && id === +m[3] && b === +m[2]);
-    if ((t && !ended(t.state)) || (w && framesOf(m[1]).some((n) => !landed.includes(n))))
-      have.add(m[1]);
-    else gone.add(m[1]);
+  for (const [name, id, boot] of await SD.list(s)) {
+    if (name === "strip") continue;
+    const t = boot === lastQ.boot && lastQ.tasks.find((x) => x.id === id),
+      w = ws.find(([n, i, b]) => n === name && i === id && b === boot);
+    if ((t && !ended(t.state)) || (w && framesOf(name).some((n) => !landed.includes(n))))
+      have.add(name);
+    else gone.add(name);
   }
   if (!spoolKeep) for (const n of gone) SD.remove(s, n);
   return have;

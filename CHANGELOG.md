@@ -20,6 +20,29 @@
   stream, refused by Sancho, tries again after 1 s, 2 s, 5 s ... up to
   4 min (was every 2 s), starting over once it opens.
 
+### The page waits on signals, never on a timer
+
+- Sancho says when its microcode step or its update changes: an event
+  `changed` on its event stream (data `"microcode"` or `"update"`; an
+  update's download by whole percents). The page asks again
+  on it, and when the stream opens again (a restart), instead of every
+  second (the microcode upload, an install) or every minute (the
+  update's check). The Settings section is redrawn when the queue or
+  the session changes, not every second.
+- The library editor writes a frame's choices one write at a time, the
+  next once the last is through (no 250 ms timer), as the review does.
+- A spool has one owner in the browser: the Web Locks API holds each
+  spool file for the run that has it, across tabs. A reloaded page's
+  run takes the file as soon as the old one is gone (no 3 s of 100 ms
+  retries); a second tab on the same strip waits for the first and says
+  so. Only `stream.js` lists or removes spools.
+- The two kinds of timer left live in two modules: `retry.js` (the retry
+  policy's waits) and `clock.js` (times the user sees: the start
+  countdown, a retry's seconds on screen). `quixote/lint-timers.sh`
+  refuses a bare `setTimeout`, `setInterval`, `requestIdleCallback` or
+  `sleep()` anywhere else in the page and names the signal to use; CI's
+  hygiene job runs it, and `make test`.
+
 ### Each frame balanced on itself, the strip on the strip
 
 - A frame's print takes its own balance (exposure and tint measured

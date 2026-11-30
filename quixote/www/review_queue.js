@@ -70,12 +70,27 @@ let bq = Promise.resolve(),
 // esFailures: the stream's failures in a row (retry.js's waits; its
 // opening starts them over)
 let esFailures = 0;
+// The stream is what the page waits on for Sancho's state, said to the
+// other modules as window events (none of them asks Sancho by time):
+//   sancho:open     the stream (re)opened: what changed while it was not
+//                   is unknown, ask again (a restart lands here too)
+//   sancho:changed  a part's state changed (detail: "microcode" or
+//                   "update"; Sancho's sc_events_changed): ask its route
+//   sancho:state    a queue snapshot or a session change was handled
+const sanchoSay = (type, detail) => dispatchEvent(new CustomEvent(type, { detail }));
 function watchQ() {
   if (es) es.close();
   const me = (es = new EventSource("/api/tasks/events" + (tok ? "?token=" + tok : "")));
-  me.onopen = () => (esFailures = 0);
-  me.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)));
-  me.addEventListener("session", (e) => onSession(JSON.parse(e.data)));
+  me.onopen = () => {
+    esFailures = 0;
+    sanchoSay("sancho:open");
+  };
+  me.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)).then(() => sanchoSay("sancho:state")));
+  me.addEventListener("session", (e) => {
+    onSession(JSON.parse(e.data));
+    sanchoSay("sancho:state");
+  });
+  me.addEventListener("changed", (e) => sanchoSay("sancho:changed", JSON.parse(e.data)));
   me.addEventListener("line", (e) => {
     const d = JSON.parse(e.data);
     onLine(d.text, d.id);
@@ -87,7 +102,7 @@ function watchQ() {
   // dropped connection is the EventSource's own to open again
   me.onerror = () => {
     if (me.readyState === EventSource.CLOSED)
-      setTimeout(() => es === me && watchQ(), retryWaitMs(esFailures++));
+      retryPause(esFailures++).p.then(() => es === me && watchQ());
   };
 }
 // the box's own troubles, on every screen

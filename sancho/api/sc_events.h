@@ -3,8 +3,10 @@
  * Every event gets the next number under the lock; a line is kept in the
  * ring with it, a queue or session event replaces the one before (a queue
  * event keeps only its number: its snapshot is rendered as it is sent,
- * sc_api_snapshot). A reader (a cursor) takes them one at a time, merged
- * by number. A producer on any thread or core; the lock is sc_thread's. */
+ * sc_api_snapshot), and so does a change of a part (sc_events_changed:
+ * the page asks that part's route again). A reader (a cursor) takes them one at
+ * a time, merged by number. A producer on any thread or core; the lock is
+ * sc_thread's. */
 #ifndef SC_EVENTS_H
 #define SC_EVENTS_H
 
@@ -38,8 +40,22 @@ typedef void sc_wake_function(void* context);
 typedef enum sc_event_kind {
   SC_EVENT_LINE,
   SC_EVENT_QUEUE,
-  SC_EVENT_SESSION
+  SC_EVENT_SESSION,
+  SC_EVENT_CHANGED
 } sc_event_kind;
+
+/* The parts whose state the page asks for on a change ("event: changed",
+ * data the part's name as a JSON string): what it waits on, never
+ * asked again by time. */
+typedef enum sc_events_part {
+  /* GET /setup/microcode: the scanner seen, the stored image, the
+   * upload */
+  SC_EVENTS_MICROCODE,
+  /* GET /api/update: the check, the download (whole percents), the
+   * install */
+  SC_EVENTS_UPDATE,
+  SC_EVENTS_PARTS
+} sc_events_part;
 
 /* One line event, kept as it came: escaped only when sent. */
 typedef struct sc_line_event {
@@ -63,6 +79,8 @@ typedef struct sc_events {
    * session's data */
   uint64_t queue_number, session_number;
   char session[SC_EVENTS_SESSION_MAX];
+  /* each part's latest change's number (0: none yet) */
+  uint64_t changed_numbers[SC_EVENTS_PARTS];
   /* sc_events_stop was called */
   bool is_stopped;
   /* told of each event (NULL: no one) */
@@ -70,8 +88,8 @@ typedef struct sc_events {
   void* wake_context;
 } sc_events;
 
-/* A reader's place: the last number it took; lines at or below
- * line_floor are not its (a fresh reader's: only what comes). */
+/* A reader's place: the last number it took; lines and changes at or
+ * below line_floor are not its (a fresh reader's: only what comes). */
 typedef struct sc_events_cursor {
   uint64_t since;
   uint64_t line_floor;
@@ -91,18 +109,20 @@ uint64_t sc_events_line(sc_events* events, uint32_t id, const char* text);
 uint64_t sc_events_queue(sc_events* events);
 uint64_t sc_events_session(sc_events* events, bool has_controller,
                            uint32_t epoch);
+uint64_t sc_events_changed(sc_events* events, sc_events_part part);
 
 /* the newest event's number */
 uint64_t sc_events_top(sc_events* events);
 
 /* cursor at since: the events after it, if the ring still holds them;
  * SC_EVENTS_FRESH (or a number from before a restart, past the top):
- * the latest queue and session events, then lines from now */
+ * the latest queue and session events, then lines and changes from
+ * now */
 void sc_events_start(sc_events* events, sc_events_cursor* cursor,
                      uint64_t since);
 
-/* The cursor's next event as SSE text into out: a line or the session
- * whole; a queue event only its head ("id: N\nevent: queue\ndata: ",
+/* The cursor's next event as SSE text into out: a line, the session or
+ * a change whole; a queue event only its head ("id: N\nevent: queue\ndata: ",
  * the snapshot and "\n\n" the caller's). kind and number say which.
  * Waits up to wait_ms for one (0: never waits; may return early).
  * Returns its length, 0 none yet, -1 the events stopped. */

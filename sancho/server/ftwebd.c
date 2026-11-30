@@ -531,7 +531,8 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot create %s (--state-dir)\n", g_state_dir);
     return 1;
   }
-  if(microcode_init(g_state_dir, scanner_bring_up, &g_queue) != 0) return 1;
+  if(microcode_init(g_state_dir, scanner_bring_up, &g_queue, &g_events) != 0)
+    return 1;
 
   scanner_config scanner;
   scanner.microcode = microcode;
@@ -554,7 +555,8 @@ int main(int argc, char** argv) {
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
 #ifdef FTWEBD_FAKE
-  if(update_dir != NULL && update_init(update_dir, &g_queue) != 0) return 1;
+  if(update_dir != NULL && update_init(update_dir, &g_queue, &g_events) != 0)
+    return 1;
 #endif
   sc_api_config api;
   memset(&api, 0, sizeof api);
