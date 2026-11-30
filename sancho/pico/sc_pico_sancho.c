@@ -13,11 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../ftio/io_scsi.h"
 #include "ft_dmax_text.h"
 #include "ft_focus.h"
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
+#include "io_scsi.h"
 #include "io_scsi_pico.h"
 #include "lwip/apps/mdns.h"
 #include "lwip/ip4_addr.h"

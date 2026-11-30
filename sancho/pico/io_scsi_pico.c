@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../ftio/io_scsi.h"
+#include "io_scsi.h"
 #include "sc_pico_scsi.h"
 
 /* the IDs 0..6 a target can have: 7 is ours */

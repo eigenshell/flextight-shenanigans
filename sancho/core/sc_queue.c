@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../ftio/io_scsi.h"
+#include "io_scsi.h"
 #include "sc_internal.h"
 #include "sc_motion.h"
 

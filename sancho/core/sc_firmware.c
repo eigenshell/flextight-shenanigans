@@ -7,8 +7,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../ftio/io_scsi.h"
 #include "ft_upload.h"
+#include "io_scsi.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
 

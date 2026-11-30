@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* task.h: whole-file writes and the local time (the event stream's
- * events are sancho/sc_events.c's). */
+ * events are sancho/api/sc_events.c's). */
 #ifndef _POSIX_C_SOURCE
 /* fileno, fsync */
 #define _POSIX_C_SOURCE 200809L

@@ -22,12 +22,16 @@ TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
 FTIO_POSIX = $(FTIO)/io_scsi_posix.c $(FTIO)/io_host_posix.c $(FTIO)/sgio.c
 FTIO_FAKE = $(FTIO)/test/ftio_fake.c
 LIBSANCHO = $(SANCHO)/libsancho.a
-INC = $(LIBFT_INC) -I$(FTIO) -I$(SANCHO)
+# sancho's components ftwebd builds on (sancho/test/layering.sh)
+SANCHO_INC = -I$(SANCHO)/core -I$(SANCHO)/api -I$(SANCHO)/setup \
+	-I$(SANCHO)/update
+INC = $(LIBFT_INC) -I$(FTIO) $(SANCHO_INC)
 LIBS = $(LIBSANCHO) $(LIBFT)/libft.a $(TLS_LIBS) -lm -pthread
 # the stamp (sc_version.h, below) is ftwebd_fake's alone: ftwebd neither
 # includes it nor runs release.py for it
 DEPS = $(SRC) $(filter-out sc_version.h,$(wildcard *.h)) $(FTIO)/*.h \
-	$(SANCHO)/*.h $(LIBSANCHO) $(LIBFT)/libft.a
+	$(SANCHO)/core/*.h $(SANCHO)/api/*.h $(SANCHO)/setup/*.h \
+	$(SANCHO)/update/*.h $(LIBSANCHO) $(LIBFT)/libft.a
 
 all: ftwebd
 
@@ -36,16 +40,16 @@ ftwebd: $(DEPS) $(FTIO_POSIX)
 
 # the Wi-Fi setup portal (Part A, the Pico's): in ftwebd_fake only, on
 # a scripted radio and a flash file; the setup core is portable C from
-# sancho/ (SANCHO_SETUP_UNITS), its page made there (sc_portal.h)
+# sancho/setup/ (SANCHO_SETUP_UNITS), its page made there (sc_portal.h)
 include $(SANCHO)/sources.mk
-PORTAL_PAGE = $(SANCHO)/portal/sc_portal_page.c
+PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
 SETUP_FAKE = setup_fake.c flash_file.c \
 	$(addprefix $(SANCHO)/,$(SANCHO_SETUP_UNITS)) $(PORTAL_PAGE)
 
 # -DFTWEBD_FAKE: the tests' hook (FTWEBD_FAKE_AUTO_ACK=1: each data
 # record freed as it is pushed), never in ftwebd. The fake alone also
-# rehearses Sancho's own update (update.c, --update-dir): sancho/'s
-# update units on mbedTLS's PSA, and the running version and build
+# rehearses Sancho's own update (update.c, --update-dir): sancho/update/'s
+# units on mbedTLS's PSA, and the running version and build
 # stamped from git (sc_version.h)
 UPDATE_FAKE = update.c $(addprefix $(SANCHO)/,$(SANCHO_UPDATE_UNITS) \
 	$(SANCHO_UPDATE_PSA_UNITS))
@@ -54,7 +58,7 @@ ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE) $(UPDATE_FAKE) sc_version.h
 		$(SETUP_FAKE) $(UPDATE_FAKE) $(FTIO_FAKE) $(LIBS)
 
 $(PORTAL_PAGE): FORCE
-	$(MAKE) -C $(SANCHO) portal/sc_portal_page.c
+	$(MAKE) -C $(SANCHO) setup/portal/sc_portal_page.c
 
 # The version and build a manifest's are compared with (update.c):
 # tools/release/release.py stamp, the same git describe and commit count

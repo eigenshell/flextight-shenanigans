@@ -3,7 +3,7 @@
 #define SANCHO_H
 #include <stdint.h>
 
-#include "../ftio/io_scsi.h"
+#include "io_scsi.h"
 
 typedef struct scanner_info {
   /* the scanner's handle; IO_NO_SCANNER = none found */

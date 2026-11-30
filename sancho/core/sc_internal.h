@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#include "../ftio/io_scsi.h"
+#include "io_scsi.h"
 #include "sancho.h"
 
 /* sc_connect.c: the kept device's INQUIRY answer (g_inq_n bytes; 0: none
