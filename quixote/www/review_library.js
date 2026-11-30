@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The scan's folders and files in the library (File System Access).
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // the library's files (File System Access; one-scan-path rule 7): each

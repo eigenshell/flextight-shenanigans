@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Going on where a scan was left: what ended while the page was away,
 // the confirmed frames not written queued again.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // a scan label's 32-bit FNV-1a hash, as Sancho's ledger keeps it

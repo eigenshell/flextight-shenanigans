@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A frame's JPEG settings (dust removal, noise reduction) and its JPEG
 // made again when they change after it was written.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // a frame's dust removal turned on or off: kept (the scan's

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The edits' undo and redo stacks (tab memory only).
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // this scan's undo and redo stacks (tab memory only, plan Q3): one entry

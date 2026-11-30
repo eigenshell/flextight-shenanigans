@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Each frame's files (DNG, JPEG, thumb) written as its window scans.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // One scan path (spec 2026-11-17): a window's frames are written into
@@ -191,7 +189,8 @@ async function wrBegin(q, p) {
   q.todo = q.todo.filter((n) => !was.has(n));
   q.n = q.todo.length;
   const jpg = jpegOn();
-  if (jpg) await pvReady(q.s);
+  // a JPEG prints from the preview's crop: once the engine holds it
+  if (jpg) await pvHeld(q.s);
   for (const n of q.todo) {
     if (q.dead) return;
     const f = { n, base: "", dng: null, jpg: null, of: 0, done: 0, dead: 0, why: "", recipe: null };

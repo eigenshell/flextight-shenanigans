@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The streamed preview: its lines into the engine's detector, the frames
 // it seals, its end; whether the engine holds it (pvHeld).
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // the standard preview's .txt (a header without the engine's keys)
@@ -92,6 +90,7 @@ async function previewDone(ok, j) {
       j.closed = 1;
       j.state = j.srv;
       sv.live = 0;
+      pvSay();
     };
   // the box may end before all its data came: the stream to its end
   // (stream.js: its records fed here first)
@@ -100,7 +99,10 @@ async function previewDone(ok, j) {
   if (!sv.begun || lv.bad || sv.dead) {
     end();
     // a screen-only preview that failed: not again by itself
-    if (sv.keep) return ($("again").hidden = false), st("preview: not scanned again", 1);
+    if (sv.keep) {
+      pvSay("the scan's preview was not scanned again");
+      return ($("again").hidden = false), st("preview: not scanned again", 1);
+    }
     return load();
   }
   end();
@@ -192,12 +194,29 @@ function pvFollow(td) {
     } else if (e.ev === "lines") await liveFeed(e.p, e.b);
   });
 }
-// the engine holds the streamed preview (live, or replayed by load);
-// a preview this browser does not hold never comes
-async function pvReady(s) {
-  for (let i = 0; s === cur && !(pvOk && !sv.live); i++) {
-    if (i > 1200) throw new Error("the scan's preview is not in this browser");
-    await new Promise((y) => setTimeout(y, 100));
+// whether the engine holds scan s's preview (streamed and ended, or
+// replayed by load): pvHeld(s) -> a promise kept once it does (at once
+// when it does now), broken once it never will. The preview's own steps
+// say which (pvSay): its end (previewDone), load once it replayed it or
+// found none, review once another scan opens. A new preview
+// (streamStart) is waited for in the same way
+let pvWait = null;
+function pvHeld(s) {
+  if (s !== cur) return Promise.reject(new Error("another scan opened"));
+  if (pvOk && !sv.live) return Promise.resolve();
+  if (!pvWait) {
+    const w = (pvWait = {});
+    w.p = new Promise((y, n) => ((w.y = y), (w.n = n)));
   }
-  if (s !== cur) throw new Error("another scan opened");
+  return pvWait.p;
+}
+// a step of the preview through: its waits kept if the engine holds the
+// preview now, else broken with why (when given: it never will)
+function pvSay(why) {
+  const w = pvWait;
+  if (!w) return;
+  if (pvOk && !sv.live) w.y();
+  else if (why) w.n(new Error(why));
+  else return;
+  pvWait = null;
 }

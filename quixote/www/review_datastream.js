@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A task's data stream retrying, said with a Cancel.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // a task's data stream retrying (stream.js): said with a Cancel. Cancel
@@ -10,7 +8,9 @@
 // or waiting, and says so. Every retry failing stops nothing: the box
 // keeps the task and this browser its spool, so a reload goes on per
 // record (spec rule 6, S1); with no reader for 11 min the box fails the
-// task itself (SC_DATA_READER_TIMEOUT_MS) and done() takes it from there
+// task itself (SC_DATA_READER_TIMEOUT_MS) and done() takes it from there.
+// stream.js says when a retry starts and ends (SD.onretry); dsTick only
+// counts its seconds down on screen while one waits
 let dsTick = 0;
 const dsTask = (td) => [...tk.values()].find((j) => j.td === td) || null;
 function dsShow() {

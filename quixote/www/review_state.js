@@ -2,9 +2,7 @@
 // What the page holds about the open scan's frames: the frames, their
 // decisions and per-frame settings, the queue's tasks, the streamed
 // preview; each frame's state word.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 let frames = [],

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The review screen's markup and styles: the frame states' colours, the
 // CSS and HTML put in once, the work area fitted to the screen.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // a frame's state's colour: its box on the strip bar and its word beside

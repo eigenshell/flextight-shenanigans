@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The scanner's queue followed: its event stream, snapshots, this
 // strip's tasks.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // the box's last snapshot: a task still there by name goes on from the
@@ -69,9 +67,13 @@ let bq = Promise.resolve(),
 // an ended task's frames that did not land to retry. After a 507 the
 // frames wait until a task leaves the queued|running|waiting set (ended
 // or dropped: a slot free), not for any snapshot
+// esFailures: the stream's failures in a row (retry.js's waits; its
+// opening starts them over)
+let esFailures = 0;
 function watchQ() {
   if (es) es.close();
   const me = (es = new EventSource("/api/tasks/events" + (tok ? "?token=" + tok : "")));
+  me.onopen = () => (esFailures = 0);
   me.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)));
   me.addEventListener("session", (e) => onSession(JSON.parse(e.data)));
   me.addEventListener("line", (e) => {
@@ -80,10 +82,12 @@ function watchQ() {
   });
   // refused (Sancho holds one controller stream and two viewers': 503)
   // or failed for good: a closed EventSource does not try again by
-  // itself, so this does, while it is still the page's
+  // itself, so this does, while it is still the page's, after the page's
+  // retry wait (retry.js; never given up: the page needs the stream). A
+  // dropped connection is the EventSource's own to open again
   me.onerror = () => {
     if (me.readyState === EventSource.CLOSED)
-      setTimeout(() => es === me && watchQ(), 2e3);
+      setTimeout(() => es === me && watchQ(), retryWaitMs(esFailures++));
   };
 }
 // the box's own troubles, on every screen

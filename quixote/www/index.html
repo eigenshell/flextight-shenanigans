@@ -48,7 +48,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <section id="upd" hidden></section></main>
 <main id="lib" hidden></main>
 <main id="rv"></main></div>
-<script src="stream.js" defer></script>
+<script src="retry.js" defer></script><script src="stream.js" defer></script>
 <!-- the review screen: review.js lists its parts, in this order -->
 <script src="landing.js" defer></script><script src="review_screen.js" defer></script><script src="review_state.js" defer></script><script src="review_scan.js" defer></script>
 <script src="review_print.js" defer></script><script src="review_preview.js" defer></script><script src="review_holder.js" defer></script><script src="review_proxy.js" defer></script>
@@ -67,7 +67,11 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
 const W=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
-W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
+// ftIdle(): a promise kept once no call is in flight or queued: when the
+// worker's last answer comes (at once when none is)
+const idleWaits=[],ftIdle=()=>calls.size?new Promise(y=>idleWaits.push(y)):Promise.resolve();
+W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r);
+ if(!calls.size)for(const y of idleWaits.splice(0))y()};
 // the engine, one worker (ftweb.js: calls in order, a quick one ahead of
 // queued heavy ones). eg: bumped when a call that changes what a print
 // reads is sent and when it ends (review.js's print cache)

@@ -25,10 +25,6 @@ const REC = { HEAD: 1, CAL: 2, FAUL: 3, IMAGE: 4, END: 5, ERROR: 6 },
   // the page's word for a strip whose data another browser holds
   SD_MISSING = "scan data is on another browser: rescan",
   SD_TORN = "scan data incomplete in this browser: rescan",
-  // a broken data socket tried again after these waits (about 9 min,
-  // under Sancho's SC_DATA_READER_TIMEOUT_MS of 11); records coming start
-  // them over. Closed 4410 (gone): final
-  SD_RETRY_MS = [1e3, 2e3, 5e3, 1e4, 2e4, 3e4, 6e4, 6e4, 12e4, 24e4],
   // the backlog's cap on disk: this, or half the free quota if less
   // (navigator.storage.estimate(), read at each task's start). At the
   // cap the acks wait: Sancho's ring fills, the scanner pauses
@@ -440,7 +436,10 @@ function sdWorker() {
           s.onclose = (e) => end(e.code, e.reason || "closed (" + e.code + ")");
         });
       if (!ended && m.live && m.id) {
-        const waits = m.retry || SD_RETRY_MS,
+        // a broken data socket tried again after the page's waits
+        // (retry.js, sent with the open); records coming start them
+        // over. Closed 4410 (gone): final
+        const waits = m.retry,
           free = await takeTurn();
         try {
           for (let tries = 0; !o.stop && !ended; ) {
@@ -809,7 +808,7 @@ function sdPage() {
       byName.set(key, td);
       byK.set(td.k, td);
       IO.postMessage({ op: "open", k: td.k, strip: o.strip, name: o.name, id, boot, live, tok,
-        retry: SD.retryMs, cap: SD.spoolCap });
+        retry: RETRY.waitsMs, cap: SD.spoolCap });
       return td;
     },
     // the part k of a task's data, whole (its file; with id the box's rest
@@ -845,9 +844,6 @@ function sdPage() {
     // onretry(td): a pull's retry state changed (td.retry, td.out,
     // td.cancelled); the page's to set
     onretry: null,
-    // the retry waits (ms) for pulls opened from now on; null:
-    // SD_RETRY_MS (the tests shorten them)
-    retryMs: null,
     // a writer takes the window's bytes in blocks (on), or no more
     feed: (td, on) => IO.postMessage({ op: "feed", k: td.k, on: on ? 1 : 0 }),
     // a block's n bytes in the folder's writables: its slot free

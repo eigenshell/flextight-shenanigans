@@ -96,6 +96,8 @@ async function review(s) {
   rescan.clear();
   wins.clear();
   pvOk = 0;
+  // a writer waiting for the last scan's preview: it never comes now
+  pvSay("another scan opened");
   pvImg = null;
   bigPrint = null;
   bcClear();

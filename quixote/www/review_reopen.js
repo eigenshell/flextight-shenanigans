@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A scan opened again from this browser's copy: its preview replayed,
 // its scanned windows' frames written from their spools.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // the scan's preview from this browser's copy (stream.js) -> frames (the
@@ -27,6 +25,8 @@ async function load() {
   if (!raw || !cal) {
     if (pj && job && (await recover(s, job))) return;
     $("again").hidden = !!pvOpen();
+    // none coming either: the writers waiting for it are told
+    if (!pvOpen()) pvSay("the scan's preview is not in this browser");
     if (pj) st("preview: " + w.m, 1);
     else if (!$("rst").classList.contains("err")) st("no preview yet");
     return;
@@ -44,7 +44,9 @@ async function load() {
       b = await ft("streamEnd");
     sv.grid = a.grid || b.grid;
     pvOk = 1;
+    pvSay();
   } catch (e) {
+    pvSay("the scan's preview: " + e.message);
     return st("preview: " + e.message, 1);
   }
   frames = (await ft("jobJson", meta)).frames;

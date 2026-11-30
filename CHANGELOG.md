@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### The review screen in parts, no guessed waits
+
+- `quixote/www/review.js` (4,692 lines) is split into one file per part
+  of the review (`review_screen.js`, `review_queue.js`,
+  `review_writer.js`, ...; `review.js` lists them), plus `landing.js`
+  for the landing's deferred helpers. The code moved as it was; what
+  the review shows and does is the same.
+- Nothing in the review waits by guessing at time any more: scan.json
+  is written one write at a time, the next once the last is through
+  (no 200 ms timer); the neighbours' prints wait for the worker's last
+  answer (`ftIdle`, no 100 ms poll); a frame's JPEG waits for the
+  preview until the preview's own steps say it is held or never will be
+  (`pvHeld`, no 2-minute poll).
+- One retry policy for the page (`retry.js`): the data socket's pulls
+  and the queue's event stream take their waits from it. The event
+  stream, refused by Sancho, tries again after 1 s, 2 s, 5 s ... up to
+  4 min (was every 2 s), starting over once it opens.
+
 ### Each frame balanced on itself, the strip on the strip
 
 - A frame's print takes its own balance (exposure and tint measured

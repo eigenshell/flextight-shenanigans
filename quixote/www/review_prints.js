@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The large view's prints: cached, and the neighbours printed ahead.
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // the large view's prints as ImageBitmaps, by everything they were
@@ -56,11 +54,12 @@ async function printFor(n, edge, keep = 1) {
   return bm;
 }
 // the selection's neighbours printed while the worker is idle (no call
-// in flight or queued: index.html's calls), one at a time, each at the
-// edge it will be shown at; a user action drops the ones not yet started
+// in flight or queued: index.html's ftIdle, kept by the worker's last
+// answer), one at a time, each at the edge it will be shown at; a user
+// action drops the ones not yet started. preBusy: one waiting for the
+// worker or printing
 let pre = [],
-  preBusy = 0,
-  preT = 0;
+  preBusy = 0;
 function prefetch() {
   const i = frames.findIndex((f) => f.n === sel);
   pre =
@@ -68,19 +67,19 @@ function prefetch() {
   preNext();
 }
 const preDrop = () => (pre = []);
-function preNext() {
+async function preNext() {
   if (preBusy || !pre.length) return;
-  if (calls.size) {
-    clearTimeout(preT);
-    preT = setTimeout(preNext, 100);
-    return;
-  }
-  const f = pre.shift();
   preBusy = 1;
-  printFor(f.n, edgeOf(f))
-    .catch(() => null)
-    .finally(() => {
-      preBusy = 0;
-      preNext();
-    });
+  try {
+    // a call sent as the worker went idle (the answer's own reader
+    // comes first): idle again first
+    while (calls.size) await ftIdle();
+    // the list as it is now (a pick meanwhile set it anew, a user action
+    // dropped it)
+    const f = pre.shift();
+    if (f) await printFor(f.n, edgeOf(f)).catch(() => null);
+  } finally {
+    preBusy = 0;
+  }
+  preNext();
 }

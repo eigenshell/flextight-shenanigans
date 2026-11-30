@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The open scan's record (scans/<id>/scan.json): read, kept in step with
 // the page and written whole; its frames written or failed (the ledger).
-// A part of the review screen (review.js lists them); index.html loads
-// it deferred, sharing its globals ($, ft, api, cur, ...) and the other
-// parts'.
+// A part of the review screen: review.js lists the parts.
 "use strict";
 
 // The open scan (scans/<id>/scan.json, v3: library.js) as this page holds
@@ -77,28 +75,31 @@ function scanPrune() {
   scan.frames = scan.frames.filter((e) => ns.has(e.n) || e.raw || e.out || e.failed !== null);
 }
 // the scan written whole (library.js scanWrite: one chain per scan, the
-// object as it is at the write, never over a broken or newer scan.json)
-// once SCAN_SAVE_MS pass without another change (a burst of clicks is
-// one write); only by the controlling page. -> a promise of true once a
-// write holding every change made before the call is through (false:
-// none, or it failed: said)
-const SCAN_SAVE_MS = 200;
-let scanT = 0,
-  scanDue = null;
+// object as it is at the write, never over a broken or newer scan.json),
+// only by the controlling page, one write at a time. A change made while
+// a write is on its way goes in the next one, which starts once that
+// write is through (the library says so: no timer); a change with none
+// on its way, once the code making it has run (a microtask: one click's
+// changes in one write). A burst of clicks is so at most two writes, at
+// the library's own pace. -> a promise of true once a write holding
+// every change made before the call is through (false: none, or it
+// failed: said)
+let scanDue = null,
+  // the write on its way (its promise), else null
+  scanWriting = null;
 function scanSave() {
   if (!scan || !ctl()) return Promise.resolve(false);
   if (scanDue && scanDue.scan !== scan) scanFlush();
   if (!scanDue) {
     let y;
-    scanDue = { id: scanAt, scan, p: new Promise((r) => (y = r)), y };
+    const d = (scanDue = { id: scanAt, scan, p: new Promise((r) => (y = r)), y });
+    (scanWriting || Promise.resolve()).then(() => scanDue === d && scanFlush());
   }
-  clearTimeout(scanT);
-  scanT = setTimeout(scanFlush, SCAN_SAVE_MS);
   return scanDue.p;
 }
-// a pending save now (review(): before another scan opens)
+// the waiting write on its way now (review(): before another scan opens;
+// the page going)
 function scanFlush() {
-  clearTimeout(scanT);
   const d = scanDue;
   if (!d) return Promise.resolve(true);
   scanDue = null;
@@ -108,6 +109,8 @@ function scanFlush() {
     return d.p;
   }
   if (d.scan === scan) scanSync();
+  scanWriting = d.p;
+  d.p.then(() => scanWriting === d.p && (scanWriting = null));
   scanWrite(d.id, d.scan).then(
     () => d.y(true),
     (e) => {
