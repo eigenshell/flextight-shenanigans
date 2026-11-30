@@ -346,7 +346,17 @@ async function vwRenderNow(id, n, tell) {
       jpg = await vwSink(outDir, jpgPath.slice(4)),
       thumbs = await outDir.getDirectoryHandle("thumbs", { create: true });
     open.push(jpg);
-    await jpg.put(b.jpg);
+    // the frame's own balance first: every row as scanned, once (the
+    // last band begins the JPEG)
+    for (let row = 0; row < b.rows; row += VW_BAND_ROWS) {
+      const at = b.data + row * b.rowBytes,
+        want = Math.min(VW_BAND_ROWS, b.rows - row) * b.rowBytes,
+        band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
+      if (band.length !== want) throw new Error(f.raw.file + " ended before its last row");
+      const x = await ft.t("renderMeasure", [band.buffer], band);
+      if (x.jpg.length) await jpg.put(x.jpg);
+      say("measuring " + f.raw.file + " " + Math.floor((100 * (row + want / b.rowBytes)) / b.rows) + " %");
+    }
     // with dust removal: the rows through dust.js (16-bit RGB, as stored),
     // its cleaned rows to the engine as they come
     if (f.dust) {

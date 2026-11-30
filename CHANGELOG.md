@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Each frame balanced on itself, the strip on the strip
+
+- A frame's print takes its own balance (exposure and tint measured
+  from the frame alone): the review's preview, the scan-time JPEG (from
+  the frame's preview crop), the library's Render and editor (from the
+  frame's DNG). A dark or snowy frame comes out exposed for itself, and
+  the preview you click on is the print its JPEG gets. Before, the
+  JPEGs took the whole strip's balance while the review showed each
+  frame's own, so odd frames came out very different.
+- The live strip (Invert) keeps the whole strip's balance: it still
+  shows which frames are over- or underexposed.
+- Render reads the DNG twice: once to measure the frame
+  (`ftw_render_measure`), once to print it. `raw/strip.dng` no longer
+  prints frames. A Render of an unchanged recipe is near the scan-time
+  JPEG, not equal (its balance came from the preview's crop).
+
 ### Sancho on the Pico: the server firmware
 
 - `sancho_pico` (`sancho/pico`, CMake) is Sancho standalone on a Pico 2

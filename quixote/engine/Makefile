@@ -48,7 +48,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_dng_begin ftw_dng_lines ftw_dng_end ftw_dng_abort \
 	ftw_preview_print ftw_preview_px ftw_preview_frame ftw_preview_dust ftw_preview_dusted ftw_live_begin ftw_live_rows ftw_strip_print \
 	ftw_strip_proxy ftw_proxy_load \
-	ftw_render_begin ftw_render_rows ftw_render_end ftw_render_abort ftw_detail \
+	ftw_render_begin ftw_render_measure ftw_render_rows ftw_render_end ftw_render_abort ftw_detail \
 	ftw_look_begin ftw_look_rows ftw_look_print ftw_look_end \
 	ftw_sha256_begin ftw_sha256_update ftw_sha256_end \
 	ftw_stream_begin ftw_stream_feed \

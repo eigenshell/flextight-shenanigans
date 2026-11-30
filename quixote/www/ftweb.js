@@ -440,11 +440,13 @@ const ops = {
   // begin: the recipe {frame, stock, look ("" the stock's own print),
   // cmyd, rotate, job (the scan's job text, or null), thumb (the thumb's
   // long edge)}, the strip's proxy (raw/strip.dng's bytes), the DNG's
-  // first bytes (its header: the first 256 KiB) and its size -> {jpg: the
-  // JPEG's first bytes, rows, columns, data: the first row's offset in
-  // the file, rowBytes}; rows: the DNG's next whole rows (bytes, from
-  // data on, a band at a time) -> {left: the rows still to come, jpg};
-  // end -> {jpg: the last bytes, thumb, text}; abort lets it go
+  // first bytes (its header: the first 256 KiB) and its size -> {jpg
+  // (none yet), rows, columns, data: the first row's offset in the file,
+  // rowBytes}; measure: the DNG's whole rows once (bytes, from data on, a
+  // band at a time) into the frame's own balance -> {left, jpg: at the
+  // last, the JPEG's first bytes}; rows: the same rows again -> {left:
+  // the rows still to come, jpg}; end -> {jpg: the last bytes, thumb,
+  // text}; abort lets it go
   renderBegin: (r, proxy, head, size) => {
     rwFree();
     rw = X.ftw_new();
@@ -464,6 +466,10 @@ const ops = {
       rwFree();
       throw e;
     }
+  },
+  renderMeasure: rows => {
+    rwNeed();
+    return withPut([rows], (p, n) => ({ left: rok(X.ftw_render_measure(rw, p, n)), jpg: rout() }));
   },
   renderRows: rows => {
     rwNeed();
@@ -536,7 +542,7 @@ const ops = {
 // call already running is not stopped (wasm cannot be). Between calls
 // the worker yields (a message to itself), so calls posted meanwhile are
 // queued, and sorted, before the next one starts
-const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderRows",
+const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows"]);
 const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
