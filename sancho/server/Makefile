@@ -94,11 +94,17 @@ RAM_BUDGET = 217844
 ram-budget: ftwebd
 	python3 ../../tools/ram_budget.py ftwebd --budget $(RAM_BUDGET)
 
-test: test/test_task test/test_tls \
-		test/test_http ram-budget
+TESTS = test/test_task test/test_tls test/test_http
+test: $(TESTS) ram-budget
 	./test/test_task
 	./test/test_tls
 	./test/test_http
+
+# what this Makefile compiles of server/ (paths from sancho/), for
+# sancho's check that every file is built (sancho/test/built.sh)
+units:
+	@echo $(addprefix server/,$(filter-out $(SANCHO)/%,$(SRC) $(SETUP_FAKE) \
+		$(UPDATE_FAKE)) $(TESTS:=.c))
 
 $(LIBSANCHO): FORCE
 	$(MAKE) -C $(SANCHO) libsancho.a
@@ -107,8 +113,7 @@ $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
 
 clean:
-	rm -f ftwebd ftwebd_fake sc_version.h test/test_task \
-		test/test_tls test/test_http
+	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS)
 
 FORCE:
-.PHONY: all test clean ram-budget FORCE
+.PHONY: all test clean ram-budget units FORCE

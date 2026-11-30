@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* purity_core.sh's negative sample (make purity-core): one call of each
+/* contract.sh's negative sample for core/ (make contract): one call of each
  * kind a core unit must not make (heap, files, stdio streams, the clock,
  * exit), a platform call past the sc_thread.h seam and one of ftio's
  * host side (io_host.h), not its SCSI seam. Never linked. */
