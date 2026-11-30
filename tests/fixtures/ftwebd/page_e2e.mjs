@@ -2002,43 +2002,43 @@ async function library(out) {
     return r;
   });
   // scan.json v4, strict: a valid scan, then one change each
-  out.check = await inPage((s1) => {
-    const r = { valid: scanCheck(s1) }, c = (f) => {
+  out.check = await inPage(async (s1) => {
+    const r = { valid: await scanCheck(s1) }, c = (f) => {
       const o = JSON.parse(JSON.stringify(s1));
       f(o);
       return scanCheck(o);
     };
-    r.missing = c((o) => delete o.frames[0].focus);
-    r.unknown = c((o) => (o.frames[0].raw.extra = 1));
-    r.bytes = c((o) => (o.frames[0].raw.bytes = "10"));
-    r.up = c((o) => (o.frames[0].raw.file = "raw/../x.dng"));
-    r.hidden = c((o) => (o.frames[0].raw.file = "raw/.x.dng"));
-    r.sha = c((o) => (o.frames[0].raw.sha256 = "ab"));
-    r.decision = c((o) => (o.frames[0].decision = "maybe"));
-    r.rotate = c((o) => (o.frames[0].rotate = 45));
-    r.cmyd = c((o) => (o.frames[0].cmyd = [0, 0, 0]));
-    r.created = c((o) => (o.created = "2026-11-26 10:00"));
-    r.code = c((o) => (o.holder.code = "0a1f"));
-    r.codeNone = c((o) => (o.holder.code = "none"));
-    r.twice = c((o) => (o.frames[1].n = 1));
-    r.jpeg = c((o) => (o.jpeg = "yes"));
-    r.frames = c((o) => (o.frames = {}));
-    r.thumb = c((o) => (o.frames[0].out.thumb = "out/01.jpg"));
-    r.focus = c((o) => (o.frames[0].focus = { offset: -12, scale: 1.5, source: "search",
+    r.missing = await c((o) => delete o.frames[0].focus);
+    r.unknown = await c((o) => (o.frames[0].raw.extra = 1));
+    r.bytes = await c((o) => (o.frames[0].raw.bytes = "10"));
+    r.up = await c((o) => (o.frames[0].raw.file = "raw/../x.dng"));
+    r.hidden = await c((o) => (o.frames[0].raw.file = "raw/.x.dng"));
+    r.sha = await c((o) => (o.frames[0].raw.sha256 = "ab"));
+    r.decision = await c((o) => (o.frames[0].decision = "maybe"));
+    r.rotate = await c((o) => (o.frames[0].rotate = 45));
+    r.cmyd = await c((o) => (o.frames[0].cmyd = [0, 0, 0]));
+    r.created = await c((o) => (o.created = "2026-11-26 10:00"));
+    r.code = await c((o) => (o.holder.code = "0a1f"));
+    r.codeNone = await c((o) => (o.holder.code = "none"));
+    r.twice = await c((o) => (o.frames[1].n = 1));
+    r.jpeg = await c((o) => (o.jpeg = "yes"));
+    r.frames = await c((o) => (o.frames = {}));
+    r.thumb = await c((o) => (o.frames[0].out.thumb = "out/01.jpg"));
+    r.focus = await c((o) => (o.frames[0].focus = { offset: -12, scale: 1.5, source: "search",
                                               sweep: [-20, 0, 20], stats: "" }));
-    r.source = c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
+    r.source = await c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
                                                sweep: [], stats: "" }));
     // read as v4 (scanState): main's v2 (no dust anywhere), and a v2 the
     // dust page wrote before the focus search's (focus_checked, dust kept)
-    const read = (f) => {
+    const read = async (f) => {
       const o = JSON.parse(JSON.stringify(s1));
       f(o);
-      const st = scanState(JSON.stringify(o));
+      const st = await scanState(JSON.stringify(o));
       return st.state !== "ok" ? st.why
         : JSON.stringify([st.scan.schema, st.scan.focus, "focus_checked" in st.scan,
                           st.scan.frames.map((x) => [x.dust, x.out && x.out.dust])]);
     };
-    r.fromV2 = read((o) => {
+    r.fromV2 = await read((o) => {
       o.schema = 2;
       for (const x of o.frames) {
         delete x.dust;
@@ -2046,16 +2046,16 @@ async function library(out) {
       }
     });
     // a v3: its JPEGs' noise reduction their frames' own
-    r.fromV3 = (() => {
+    r.fromV3 = await (async () => {
       const o = JSON.parse(JSON.stringify(s1));
       o.schema = 3;
       for (const x of o.frames) if (x.out) delete x.out.detail;
-      const st = scanState(JSON.stringify(o));
+      const st = await scanState(JSON.stringify(o));
       return st.state !== "ok" ? st.why
         : JSON.stringify([st.scan.schema, st.scan.frames.map((x) => x.out && x.out.detail)]);
     })();
-    r.detail = c((o) => (o.frames[0].out.detail = { nr_sensor: 1 }));
-    r.fromDustV2 = read((o) => {
+    r.detail = await c((o) => (o.frames[0].out.detail = { nr_sensor: 1 }));
+    r.fromDustV2 = await read((o) => {
       o.schema = 2;
       delete o.focus;
       o.focus_checked = true;

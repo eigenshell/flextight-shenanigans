@@ -142,3 +142,5 @@ jobs:
         run: make -C sancho test
       - name: ftwebd's JSON tests
         run: make -C sancho/server test
+      - name: the engine's modules (the page's logic in C)
+        run: make -C quixote/engine test

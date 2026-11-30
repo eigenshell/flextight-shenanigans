@@ -1122,7 +1122,7 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_proxy_load", "ftw_render_begin", "ftw_render_rows",
                  "ftw_render_end", "ftw_render_abort", "ftw_sha256_begin",
                  "ftw_sha256_update", "ftw_sha256_end", "ftw_holder_decide",
-                 "memory"):
+                 "ftw_scan_state", "ftw_scan_check", "memory"):
         assert name in exports
     assert wasm[0].stat().st_size < 400_000       # light: ~200 KB
 
@@ -2373,3 +2373,94 @@ def test_engine_frame_cap(tools, tmp_path):
     r = edit_job(tmp_path, job, "split", 1, 1000)
     assert r.returncode == 1 and "64 at most" in r.stderr
     assert edit_last(edit_job(tmp_path, job, "merge", 1))["n"] == [1]
+
+
+
+# the page's logic moved into the engine (quixote/engine/qx_*.c, each with
+# its C test in quixote/engine/test): its ops called through the page's
+# worker in node, so the bytes in and the answers out are carried as the
+# page carries them. Calls: a JSON list of [op, [args]] -> each answer, or
+# {"error": message}
+OPS_JS = r"""
+(async () => {
+  const fs = require("fs"), vm = require("vm");
+  const [jsPath, wasmPath, calls] = process.argv.slice(1);
+  globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
+    { headers: { "content-type": "application/wasm" } });
+  const waits = new Map();
+  let next = 1;
+  globalThis.self = {
+    postMessage(m) {
+      const [ok, no] = waits.get(m.id);
+      waits.delete(m.id);
+      if (m.err) no(new Error(m.err));
+      else ok(m.r);
+    },
+  };
+  vm.runInThisContext(fs.readFileSync(jsPath, "utf8"), { filename: jsPath });
+  const ft = (op, ...a) => new Promise((ok, no) => {
+    const id = next++;
+    waits.set(id, [ok, no]);
+    self.onmessage({ data: { id, op, a } });
+  });
+  const said = [];
+  for (const [op, args] of JSON.parse(calls))
+    said.push(await ft(op, ...args).catch(e => ({ error: e.message })));
+  console.log(JSON.stringify(said));
+})().catch(e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+def worker_ops(wasm, calls):
+    """calls ([op, [args]]) through the page's worker -> its answers"""
+    r = subprocess.run([NODE, "-e", OPS_JS,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm[2]), json.dumps(calls)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_scan_record_ops(wasm):
+    """library.js's scanState and scanCheck (qx_scan.c): a v2 record read
+    as v4, one unfit, one from a newer page, one not JSON"""
+    v2 = {"schema": 2, "created": "2026-11-26T10:00:00",
+          "versions": {"libft": "1", "sancho": "1"},
+          "holder": {"choice": "auto", "type": None, "code": None,
+                     "note": ""},
+          "ppi": 1730, "jpeg": True, "stock": "portra400", "look": "",
+          "proxy": None, "detected": None, "job": None,
+          "focus_checked": True,
+          "frames": [{"n": 1, "decision": "pending", "ppi": None,
+                      "peek": None, "name": "é", "emulsion": None,
+                      "cmyd": [0, 0, 0, 0], "rotate": 0,
+                      "detail": {"nr_sensor": 0.5, "nr_chroma": 0,
+                                 "nr_grain": 0, "sharpen": 0},
+                      "focus": None, "raw": None, "failed": None,
+                      "out": None}]}
+    want = dict(v2, schema=4, focus=None,
+                frames=[dict(v2["frames"][0], dust=False)])
+    del want["focus_checked"]
+    ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
+        ["scanState", [json.dumps(v2)]],
+        ["scanState", [json.dumps(dict(v2, ppi="x"))]],
+        ["scanState", ['{"schema": 5}']],
+        ["scanState", ["{"]],
+        # scanWrite's: the text it writes, white space and all
+        ["scanCheck", [json.dumps(want, indent=2) + "\n"]],
+        ["scanCheck", ['{"schema": 4}']]])
+    assert ok == {"state": "ok", "why": "", "scan": want}
+    # v2 -> v4 adds what is missing at the end, as the page did
+    assert list(ok["scan"])[-1] == "focus"
+    assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
+                     "number", "scan": None}
+    assert newer["state"] == "read-only" and newer["why"] == (
+        "made by a newer version of this page (scan schema 5, this page "
+        "knows 4)")
+    assert broken["why"].startswith("scan.json is not JSON (")
+    assert (fits, why) == ("", "created is missing")

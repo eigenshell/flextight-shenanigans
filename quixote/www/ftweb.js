@@ -534,6 +534,10 @@ const ops = {
   // models} | null}
   microcodeCheck: image =>
     withPut([image], p => (ok(X.ftw_microcode_check(w, p, image.length)), JSON.parse(text()))),
+  // a scan.json's text as found -> {state, why, scan} (library.js)
+  scanState: t => withPut([t], (...a) => (ok(X.ftw_scan_state(w, ...a)), JSON.parse(text()))),
+  // a scan record's JSON text -> "" when it fits v4, else what does not
+  scanCheck: t => withPut([t], (...a) => (ok(X.ftw_scan_check(w, ...a)), text())),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

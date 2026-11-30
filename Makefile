@@ -26,13 +26,15 @@ all:
 # sancho test: the window, queue, ledger and session tests;
 # sancho/server test: ftwebd's JSON reader and writer;
 # ft test: the sg result mapping, the maintenance packets and the fake
-# scanner build
+# scanner build;
+# quixote/engine test: the engine's own modules (qx_*.c), the page's logic
 test:
 	$(MAKE) -C libft test
 	$(MAKE) -C sancho check-core
 	$(MAKE) -C sancho test
 	$(MAKE) -C sancho/server test
 	$(MAKE) -C ft test
+	$(MAKE) -C quixote/engine test
 
 lint:
 	$(MAKE) -C quixote/lint

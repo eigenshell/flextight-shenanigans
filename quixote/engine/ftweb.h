@@ -571,4 +571,13 @@ int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
  * file that is not "ok" and never sends it. */
 int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n);
 
+/* ---- the page's logic in C (qx_*.c), its texts out ---- */
+
+/* a scan.json's text as found -> out: {"state","why","scan"}, read and
+ * brought up to schema 4 (qx_scan_state) */
+int ftw_scan_state(ftw* w, const char* text, size_t n);
+/* a scan record's JSON text -> out: "" when it fits schema 4, else what
+ * does not (qx_scan_check) */
+int ftw_scan_check(ftw* w, const char* text, size_t n);
+
 #endif

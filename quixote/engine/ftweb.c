@@ -49,6 +49,7 @@
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
 #include "ft_version.h"
+#include "qx_scan.h"
 
 /* the crops one sweep task may score (ftwebd allows 8) */
 #define SWEEP_MAX 16
@@ -4468,4 +4469,31 @@ int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n) {
     rc = rc ? rc : outf(w, "}");
   }
   return rc ? rc : outf(w, "}");
+}
+
+/* ------------------------------------------------------------ qx */
+/* The page's logic in C, one qx_ module each: these only carry their
+ * texts out. */
+
+/* text (malloc'd by a qx_ module; NULL: memory ran out) as out, freed */
+static int out_take(ftw* w, char* text) {
+  if(text == NULL) return fail(w, "out of memory");
+  out_reset(w);
+  size_t length = strlen(text);
+  if(out_room(w, length) != 0) {
+    free(text);
+    return fail(w, "out of memory");
+  }
+  memcpy(w->out, text, length + 1);
+  w->nout = length;
+  free(text);
+  return 0;
+}
+
+int ftw_scan_state(ftw* w, const char* text, size_t n) {
+  return out_take(w, qx_scan_state(text, n));
+}
+
+int ftw_scan_check(ftw* w, const char* text, size_t n) {
+  return out_take(w, qx_scan_check(text, n));
 }

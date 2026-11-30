@@ -6,9 +6,16 @@ include $(LIBFT)/libft.mk
 
 all: ftdev purity-web
 
+# the engine's own modules (qx_*.c), the page's logic in C: each is
+# linked into ftdev and the wasm builds, and has its C test in test/
+QX_UNITS = qx_json qx_scan
+QX_SRC = $(addsuffix .c,$(QX_UNITS))
+QX_OBJ = $(addsuffix .o,$(QX_UNITS))
+
 # the engine natively, driven from files (tests/test_ftweb.py)
-ftdev: ftdev.c ftweb.c ftweb.h $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(LIBFT_INC) -o $@ ftdev.c ftweb.c $(LIBFT)/libft.a -lm
+ftdev: ftdev.c ftweb.c ftweb.h $(QX_SRC) $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(LIBFT_INC) -o $@ ftdev.c ftweb.c $(QX_SRC) \
+	    $(LIBFT)/libft.a -lm
 
 # -MMD -MP: the compiler writes ftweb.d, the headers ftweb.c included
 # (libft's too), read back at the end of this file
@@ -16,9 +23,21 @@ DEPFLAGS = -MMD -MP
 ftweb.o: ftweb.c
 	$(CC) $(CFLAGS) $(DEPFLAGS) $(LIBFT_INC) -c -o $@ ftweb.c
 
+qx_%.o: qx_%.c
+	$(CC) $(CFLAGS) $(DEPFLAGS) $(LIBFT_INC) -c -o $@ $<
+
 # the engine is browser tier
-purity-web: ftweb.o
-	@sh $(LIBFT)/test/purity_web.sh ftweb.o
+purity-web: ftweb.o $(QX_OBJ)
+	@sh $(LIBFT)/test/purity_web.sh ftweb.o $(QX_OBJ)
+
+# the modules' C tests (libft's test/ftest.h), each run
+QX_TESTS = $(addprefix test/test_,$(QX_UNITS))
+test/test_%: test/test_%.c %.o $(QX_OBJ) $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< $(QX_OBJ) \
+	    $(LIBFT)/libft.a -lm
+
+test: $(QX_TESTS)
+	@for t in $(QX_TESTS); do ./$$t || exit 1; done
 
 $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
@@ -61,7 +80,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_focus_strip_load ftw_focus_strip_put \
 	ftw_focus_calibration \
 	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
-	ftw_microcode_check
+	ftw_microcode_check \
+	ftw_scan_state ftw_scan_check
 
 wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
 
@@ -94,35 +114,38 @@ wasm/gpu_%.o: %.c
 	$(WCC) $(WCFLAGS) $(foreach f,$(GPU_STEPS),-D$(f)=$(f)_on_cpu) \
 	    $(DEPFLAGS) -c -o $@ $<
 
-wasm/qx_gpu.o: qx_gpu.c
+wasm/qx_%.o: qx_%.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ qx_gpu.c
+	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ $<
+
+WASM_QX_OBJ = $(addprefix wasm/,$(QX_OBJ))
 
 PAGE_OBJ = $(filter-out $(addprefix wasm/,$(addsuffix .o,$(GPU_UNITS))),\
 	$(WEB_OBJ)) $(GPU_OBJ) wasm/qx_gpu.o
 
-ftweb.wasm: wasm/ftweb.o $(PAGE_OBJ)
+ftweb.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(PAGE_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
 	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
 
-ftdev.wasm: ftdev.c wasm/ftweb.o $(WEB_OBJ)
+ftdev.wasm: ftdev.c wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
 	$(WCC) $(WCFLAGS) $(WLDFLAGS) -o $@ $^ -lm
 
 # tests only: the page's engine with libft's noise reduction in place of
 # the GPU step, for node's test driver (no WebGPU there): the worker's
 # JPEGs then are ftdev's, byte for byte. Never served.
-ftweb_cpu.wasm: wasm/ftweb.o $(WEB_OBJ)
+ftweb_cpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
 	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
 
 comma = ,
 
 clean:
-	rm -rf ftdev ftweb.o ftweb.d wasm ftweb.wasm ftdev.wasm ftweb_cpu.wasm \
-	    ../www/ftweb.wasm
+	rm -rf ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) wasm \
+	    ftweb.wasm ftdev.wasm ftweb_cpu.wasm ../www/ftweb.wasm
 
 FORCE:
-.PHONY: all clean purity-web wasm www FORCE
+.PHONY: all clean purity-web test wasm www FORCE
 
 # the header dependencies -MMD wrote, native and wasm
--include ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) $(GPU_OBJ:.o=.d) wasm/qx_gpu.d
+-include ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) $(GPU_OBJ:.o=.d) wasm/qx_gpu.d \
+	$(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)

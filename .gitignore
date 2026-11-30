@@ -95,6 +95,8 @@ quixote/engine/*.o
 quixote/engine/*.d
 quixote/engine/*.wasm
 quixote/engine/wasm/
+quixote/engine/test/test_*
+!quixote/engine/test/test_*.c
 quixote/www/ftweb.wasm
 
 # sancho build output
