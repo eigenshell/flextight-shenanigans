@@ -54,6 +54,7 @@
 #include "qx_keymap.h"
 #include "qx_library.h"
 #include "qx_scan.h"
+#include "qx_texts.h"
 #include "qx_view.h"
 
 /* the crops one sweep task may score (ftwebd allows 8) */
@@ -4567,4 +4568,114 @@ int ftw_view(ftw* w, const double* numbers, int count) {
   memcpy(w->out, numbers_out, sizeof numbers_out);
   w->nout = sizeof numbers_out;
   return 0;
+}
+
+/* the page's words from the engine's results (qx_texts.c) */
+
+/* out as a new text (malloc'd; NULL: memory ran out) */
+static char* texts_out_copy(ftw* w) {
+  char* text = malloc(w->nout + 1);
+  if(text == NULL) return NULL;
+  if(w->nout > 0) memcpy(text, w->out, w->nout);
+  text[w->nout] = 0;
+  return text;
+}
+
+/* a qx_texts result: its text (malloc'd) as out, or its error */
+static int texts_out(ftw* w, int32_t rc, char* text, const ft_err* error) {
+  if(rc != 0) return fail_e(w, error);
+  return out_take(w, text);
+}
+
+int ftw_dng_text(ftw* w, const char* words, size_t n, const int* clock,
+                 int count) {
+  char* text = NULL;
+  ft_err error;
+  /* safe: count is the clock's fields, never negative from the page */
+  size_t fields = count > 0 ? (size_t)count : 0;
+  int32_t rc =
+    qx_texts_dng(words, n, (const int32_t*)clock, fields, &text, &error);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_day(ftw* w, const int* clock, int count) {
+  ft_err error;
+  size_t fields = count > 0 ? (size_t)count : 0;
+  int32_t day = qx_texts_day((const int32_t*)clock, fields, &error);
+  return day < 0 ? fail_e(w, &error) : day;
+}
+
+int ftw_edge_said(ftw* w, const char* what, size_t what_n, const char* result,
+                  size_t n) {
+  char* text = NULL;
+  ft_err error;
+  (void)what_n;
+  int32_t rc = qx_texts_edge(what, result, n, &text, &error);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_calibration_said(ftw* w, const char* result, size_t n, int is_edge) {
+  char* text = NULL;
+  ft_err error;
+  int32_t rc = qx_texts_calibration(result, n, is_edge != 0, &text, &error);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_redetect_said(ftw* w, const char* result, size_t n) {
+  char* text = NULL;
+  ft_err error;
+  int32_t rc = qx_texts_redetect(result, n, &text, &error);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
+                      size_t status_n) {
+  char load_error[sizeof w->err];
+  bool is_read = ftw_focusmap_load(w, text, n) >= 0;
+  /* unreadable: said, and the map starts empty */
+  if(is_read == false) {
+    memcpy(load_error, w->err, sizeof load_error);
+    if(ftw_focusmap_load(w, NULL, 0) < 0) return -1;
+  }
+  if(ftw_focusmap_unknown(w) < 0) return -1;
+  char* unknown = texts_out_copy(w);
+  if(unknown == NULL) return fail(w, "out of memory");
+  char* warning = NULL;
+  ft_err error;
+  int32_t rc = qx_texts_focusmap_warning(is_read ? NULL : load_error, unknown,
+                                         strlen(unknown), status, status_n,
+                                         &warning, &error);
+  free(unknown);
+  return texts_out(w, rc, warning, &error);
+}
+
+int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
+                          const char* end, size_t n) {
+  size_t start = 0;
+  size_t length = 0;
+  (void)choice_n;
+  if(qx_texts_find_holder_code(end, n, &start, &length) == false) {
+    out_reset(w);
+    return outf(w, "null");
+  }
+  char* code = malloc(length + 1);
+  if(code == NULL) return fail(w, "out of memory");
+  memcpy(code, end + start, length);
+  code[length] = 0;
+  int rc = ftw_holder_decide(w, choice, code);
+  free(code);
+  return rc;
+}
+
+int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
+                           size_t why_n) {
+  (void)why_n;
+  if(ftw_resolutions(w, ppi, n) != 0) return -1;
+  char* list = texts_out_copy(w);
+  if(list == NULL) return fail(w, "out of memory");
+  char* text = NULL;
+  ft_err error;
+  int32_t rc = qx_texts_resolutions(list, strlen(list), why, &text, &error);
+  free(list);
+  return texts_out(w, rc, text, &error);
 }

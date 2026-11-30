@@ -609,4 +609,34 @@ int ftw_library_new(ftw* w);
  * doubles (qx_view_write's order), little-endian. -1: not that count. */
 int ftw_view(ftw* w, const double* numbers, int count);
 
+/* the page's words from the engine's results (qx_texts.c).
+ * dng_text: words (a JSON object) and the page's clock (count fields:
+ * year, month, day, hours, minutes, seconds) -> out: {"description",
+ * "date"}, a DNG's ImageDescription and DateTime */
+int ftw_dng_text(ftw* w, const char* words, size_t n, const int* clock,
+                 int count);
+/* the clock's day, YYYYMMDD (the focus map's date); -1 on a bad clock */
+int ftw_day(ftw* w, const int* clock, int count);
+/* an edge result (ftw_edge_lines' JSON) for the task what -> out:
+ * {"said": [warnings], "marks": [the strip's marks]} */
+int ftw_edge_said(ftw* w, const char* what, size_t what_n, const char* result,
+                  size_t n);
+/* ftw_focus_calibration's JSON, is_edge 1 for rule a -> out: the
+ * warning ("" none) */
+int ftw_calibration_said(ftw* w, const char* result, size_t n, int is_edge);
+/* ftw_frames_redetect's JSON -> out: the note ("" none) */
+int ftw_redetect_said(ftw* w, const char* result, size_t n);
+/* Sancho's focus map (text, n 0: none) loaded (unreadable: empty) and
+ * its status (JSON, "null": none) -> out: the warning ("" none) */
+int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
+                      size_t status_n);
+/* ftw_holder_decide with the code an END record's text names -> out: its
+ * JSON, or null when the text names none */
+int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
+                          const char* end, size_t n);
+/* ftw_resolutions with each resolution's button: "html" and "title"; why
+ * ("" none): why the Dmax could not be measured */
+int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
+                           size_t why_n);
+
 #endif

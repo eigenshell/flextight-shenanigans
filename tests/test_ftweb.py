@@ -2602,3 +2602,46 @@ def test_wasm_view_op(wasm):
                                "m": [0, 1, -1, 0], "scale": 1,
                                "toX": 1000, "toY": 490}
     assert short == {"error": "the view takes 13 numbers"}
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_texts_ops(wasm):
+    """the page's words from the engine's results (qx_texts.c through the
+    worker): a DNG's description and date, the edge and calibration
+    warnings, the re-detect's note, the focus map's boot, the END
+    record's holder code and the landing page's buttons"""
+    clock = [2026, 3, 7, 9, 5, 0]
+    edge = {"blocks": [{"mm": [10, 12.5], "at": [1.5, 2], "spread": 12.25,
+                        "verdict": "out"}, {"mm": [0, 5], "verdict": "in"}],
+            "low": -0.04, "high": 9.96}
+    dng, day, said, calib, note, boot, none, holder, [res] = worker_ops(wasm, [
+        ["dngText", [{"holder": "35mm", "ppi": "3200", "bin": "", "scan": "s",
+                      "emulsion": "e", "frame": 12}, clock]],
+        ["day", [clock]],
+        ["edgeSaid", ["frame 3", edge]],
+        ["calibrationSaid", [{"bucket": 3200, "median": -120, "dof95": 42.5,
+                              "warn": 1}, 0]],
+        ["redetectSaid", [{"n": [4], "shift": [1.25, -0.75]}]],
+        ["focusmapBoot", ["garbage", {"state": "corrupt"}]],
+        ["holderDecideEnd", ["auto", "END lines=3"]],
+        ["holderDecideEnd", ["auto", "END holder_code=zz"]],
+        ["resolutions", [[6300], "no burst"]]])
+    assert dng == {"description": "holder=35mm ppi=3200 bin= scan=s "
+                   "emulsion=e frame=12", "date": "2026:03:07 09:05:00"}
+    assert day == 20260307
+    assert said == {"said": ["frame 3: the holder's edge at 10-12.5 mm is "
+                             "out of its usual sharpness (spread 12.3 um, "
+                             "band -0.0-10.0): focus may have drifted"],
+                    "marks": [[1.5, 2]]}
+    assert calib == ("focus calibration required at 3200: the map's median "
+                     "offset -120 steps is past DOF95 43")
+    assert note == "user frames kept (film shifted 1.3, -0.8 mm)"
+    assert boot == ("focus map corrupt (kept as focusmap.txt.bad): starting "
+                    "empty, first strips will sweep")
+    assert none is None
+    assert holder == {"error": "holder_code: 4 hex digits, none or unclear"}
+    assert res["ppi"] == 6300 and res["dmax"] is None
+    assert res["html"] == ("<b>6300</b><small>ppi · " + "%.1f" % res["mp"] +
+                           " MP</small><small>Dmax: #N/A</small>")
+    assert res["title"] == "Dmax: none measured (no burst)"

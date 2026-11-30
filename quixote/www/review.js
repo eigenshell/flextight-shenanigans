@@ -1022,18 +1022,18 @@ function holderSay() {
   fmHolder = holderOf();
   if (scan && scan.holder.note) st("holder: " + scan.holder.note, 1);
 }
+// the END record's holder_code (the engine finds it; none: nothing)
 async function holderCheck() {
-  const s = cur,
-    m = ((sv.td && sv.td.end) || "").match(/\bholder_code=(\S+)/);
-  if (!m || !scan) return;
+  const s = cur;
+  if (!scan) return;
   const h = scan.holder;
   let d;
   try {
-    d = await ft("holderDecide", h.choice, m[1]);
+    d = await ft("holderDecideEnd", h.choice, (sv.td && sv.td.end) || "");
   } catch (e) {
     return st("holder: " + e.message, 1);
   }
-  if (s !== cur || !scan) return;
+  if (!d || s !== cur || !scan) return;
   h.type = d.type;
   h.code = d.code;
   h.note = d.note;
@@ -1046,12 +1046,8 @@ async function holderCheck() {
 const PROXY = "strip.dng";
 async function proxyWrite(s) {
   try {
-    const d = new Date(),
-      p = (x) => String(x).padStart(2, "0"),
-      b = await ft("stripProxy",
-        "holder=" + holderOf() + " scan=" + s + " emulsion=" + emOf() + " proxy=strip",
-        d.getFullYear() + ":" + p(d.getMonth() + 1) + ":" + p(d.getDate()) + " " +
-          p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds())),
+    const t = await ft("dngText", { holder: holderOf(), scan: s, emulsion: emOf(), proxy: "strip" }, clock()),
+      b = await ft("stripProxy", t.description, t.date),
       dirs = await scanDirs(s);
     // written whole (a failure leaves the one before as it was)
     await libWrite(dirs.raw, PROXY, b);
@@ -1157,17 +1153,7 @@ async function redetectNow() {
     frames = (await ft("jobJson", meta)).frames;
     sortFrames();
     undoClear();
-    st(
-      r.shift
-        ? "user frames kept (film shifted " +
-          r.shift[0].toFixed(1) +
-          ", " +
-          r.shift[1].toFixed(1) +
-          " mm)"
-        : r.n.length
-          ? "user frames kept in place: no detected frame matched"
-          : "",
-    );
+    st(await ft("redetectSaid", r));
   } catch (e) {
     st("re-detect: " + e.message, 1);
   }
@@ -2691,10 +2677,14 @@ const wins = new Set();
 // (holderOf, "" while "auto" names none; holderSay)
 const fm = { ok: 0, warn: "" };
 let fmHolder = "";
-const ymd = () => {
+// the page's local time as the engine takes it (qx_texts: a DNG's date,
+// the focus map's day)
+const clock = () => {
   const d = new Date();
-  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
 };
+// Sancho's focus map into the engine (unreadable: empty) and its status:
+// the engine's warning ("" none; an old holder id's rows kept, unused)
 async function mapBoot() {
   if (fm.ok || !ctl()) return;
   const [t, s] = await Promise.all([
@@ -2702,24 +2692,8 @@ async function mapBoot() {
     api("/api/focusmap/status").catch(() => null),
   ]);
   fm.warn = "";
-  try {
-    await ft("focusmapLoad", t || "");
-  } catch (e) {
-    await ft("focusmapLoad", "");
-    fm.warn = "focus map unreadable (" + e.message + "): treated as empty";
-  }
-  // keys that are no holder type (an old holder id): kept, never used
-  const old = await ft("focusmapUnknown");
-  if (old.length)
-    fm.warn = "focus map: rows of " + old.join(", ") + " (not a holder type): kept, unused";
+  fm.warn = await ft("focusmapBoot", t || "", s);
   fm.ok = 1;
-  if (s && s.state === "missing" && !s.records)
-    fm.warn = "no focus map: first strips will sweep";
-  if (s && s.state === "corrupt")
-    fm.warn =
-      "focus map corrupt (kept as focusmap.txt.bad): starting empty, first strips will sweep";
-  if (s && s.store_failed)
-    fm.warn = "focus map not saved to flash: retried at the next job end";
 }
 // a line into Sancho's map (the engine's copy has it already)
 const mapPut = (line) =>
@@ -2757,9 +2731,9 @@ function edgeFollow(j, td) {
           await ft("edgeBegin", j.bucket, cal, e.p.head, j.body.window.y / 1000, meta || null);
           on = 1;
         }
-        edgeSay(j, await ft("edgeLines", e.b));
+        await edgeSay(j, await ft("edgeLines", e.b));
       } else if (e.ev === "end" && on) {
-        edgeSay(j, await ft("edgeEnd"));
+        await edgeSay(j, await ft("edgeEnd"));
         const line = await ft("edgeJoin", edgeStrips.has(s) ? 0 : 1);
         if (line) {
           edgeStrips.add(s);
@@ -2849,8 +2823,9 @@ function afterFollow(j, td) {
           Math.round(a.dof / 2) +
           "): soft, rescan it",
       );
+    const day = await ft("day", clock());
     await mapPut(
-      await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, ymd()),
+      await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, day),
     );
     if (j.frame)
       stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, f.peak, f.top));
@@ -2880,26 +2855,12 @@ function afterFollow(j, td) {
   });
 }
 // the blocks out of band: said and marked (preview lines along: at)
-function edgeSay(j, r) {
-  for (const b of r.blocks) {
-    if (b.verdict !== "out") continue;
-    fmSay(
-      what(j) +
-        ": the holder's edge at " +
-        b.mm[0] +
-        "-" +
-        b.mm[1] +
-        " mm is out of its usual sharpness (spread " +
-        b.spread.toFixed(1) +
-        " um, band " +
-        r.low.toFixed(1) +
-        "-" +
-        r.high.toFixed(1) +
-        "): focus may have drifted",
-    );
-    if (b.at) edgeMarks.push(b.at);
-  }
-  if (r.blocks.some((b) => b.verdict === "out")) drawMarks();
+// (the engine's words: edgeSaid)
+async function edgeSay(j, r) {
+  const e = await ft("edgeSaid", what(j), r);
+  for (const m of e.said) fmSay(m);
+  edgeMarks.push(...e.marks);
+  if (e.said.length) drawMarks();
 }
 // the strip's measured frames (spec 2026-11-25 rule 6): the engine's
 // text, kept in the scan (scan.focus, scanSync)
@@ -3630,22 +3591,9 @@ async function answer(j) {
 // edge, a sweep found no peak inside its reach (rule a); else the
 // map's median at the bucket is past DOF95 (rule b)
 async function calibCheck(win, edge) {
-  const c = await ft("focusCalibration", win.ppi, win.bin);
-  if (edge)
-    fmSay(
-      "focus calibration required at " +
-        c.bucket +
-        ": no peak inside the sweep's reach",
-    );
-  else if (c.warn)
-    fmSay(
-      "focus calibration required at " +
-        c.bucket +
-        ": the map's median offset " +
-        c.median +
-        " steps is past DOF95 " +
-        Math.round(c.dof95),
-    );
+  const c = await ft("focusCalibration", win.ppi, win.bin),
+    m = await ft("calibrationSaid", c, edge);
+  if (m) fmSay(m);
 }
 // a task's scores (the engine's search stats): onto its frames'
 // focus in the scan once they have one (focusPut takes them then; a
@@ -3887,20 +3835,11 @@ async function fileSink(dir, file) {
     },
   };
 }
-// the DNG's ImageDescription (plan decision U4) and DateTime (local)
-function dngText(s, n, kv) {
-  const d = new Date(),
-    p = (x) => String(x).padStart(2, "0");
-  return {
-    description:
-      "holder=" + holderOf() +
-      " ppi=" + (kv.ppi || "") + " bin=" + (kv.bin || "") + " scan=" + s +
-      " emulsion=" + emOf() + " frame=" + n,
-    date:
-      d.getFullYear() + ":" + p(d.getMonth() + 1) + ":" + p(d.getDate()) + " " +
-      p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()),
-  };
-}
+// the DNG's ImageDescription (plan decision U4) and DateTime (local),
+// the engine's words -> {description, date}
+const dngText = (s, n, kv) =>
+  ft("dngText", { holder: holderOf(), ppi: kv.ppi || "", bin: kv.bin || "", scan: s, emulsion: emOf(), frame: n },
+    clock());
 // the scan's JPEG box (scan.json jpeg, as SCAN made it; plan decision U5)
 const jpegOn = () => !!scan && scan.jpeg;
 // a thumb's long side in px (plan Q8: one with every JPEG, the viewer's)
@@ -4067,7 +4006,7 @@ async function wrBegin(q, p) {
     const f = { n, base: "", dng: null, jpg: null, of: 0, done: 0, dead: 0, why: "", recipe: null };
     q.fs.push(f);
     f.base = await frameBase(q.dir, n, jpg);
-    const t = dngText(q.s, n, p.kv),
+    const t = await dngText(q.s, n, p.kv),
       d = await ft("dngBegin", n, cal, mt, p.faul, t.description, t.date);
     f.dng = { h: d.handle, sink: null, done: 0 };
     if (await wrGone(q, f)) return;

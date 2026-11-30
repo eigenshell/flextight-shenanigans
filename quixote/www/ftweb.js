@@ -197,8 +197,10 @@ const ops = {
   version: () => (ok(X.ftw_version(w)), text()),
   emulsions: () => (ok(X.ftw_emulsions(w)), JSON.parse(text())),
   papers: () => (ok(X.ftw_papers(w)), JSON.parse(text())),
-  // ppis -> [{ppi, mp, px, dmax}]
-  resolutions: ppis => withF64(ppis, (p, n) => (ok(X.ftw_resolutions(w, p, n)), JSON.parse(text()))),
+  // ppis, why the Dmax is not measured ("" none) -> [{ppi, mp, px, dmax,
+  // html, title}]: html and title the landing page's button's
+  resolutions: (ppis, why) => withF64(ppis, (p, n) =>
+    withPut([why || ""], (q, k) => (ok(X.ftw_resolution_buttons(w, p, n, q, k)), JSON.parse(text())))),
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
   // the holder after a preview: the pick ("auto" or a type) and the
   // END record's holder_code ("" or null: not read) -> {type, code, note}
@@ -573,6 +575,32 @@ const ops = {
     return { x: v[0], y: v[1], w: v[2], h: v[3], tw: v[4], th: v[5], k: v[6], width: v[7], height: v[8],
              edge: v[9], grab: v[10], least: v[11], toScreen: map(12), toStrip: map(22) };
   }),
+  // the page's words from the engine's results (qx_texts.c). clock: the
+  // page's local time [year, month, day, hours, minutes, seconds].
+  // dngText: words {holder, ppi, bin, scan, emulsion, frame | proxy} ->
+  // {description, date} (a DNG's ImageDescription, DateTime); day -> YYYYMMDD
+  dngText: (words, clock) =>
+    withPut([JSON.stringify(words)], (p, n) => withInts(clock, (c, k) =>
+      (ok(X.ftw_dng_text(w, p, n, c, k)), JSON.parse(text())))),
+  day: clock => withInts(clock, (c, k) => ok(X.ftw_day(w, c, k))),
+  // an edgeLines / edgeEnd result for the task named what -> {said: the
+  // warnings, marks: the strip's marks}
+  edgeSaid: (what, r) =>
+    withPut([what, JSON.stringify(r)], (...a) => (ok(X.ftw_edge_said(w, ...a)), JSON.parse(text()))),
+  // a focusCalibration result (edge: rule a) -> the warning ("" none)
+  calibrationSaid: (c, edge) =>
+    withPut([JSON.stringify(c)], (...a) => (ok(X.ftw_calibration_said(w, ...a, edge ? 1 : 0)), text())),
+  // a framesRedetect result -> the note ("" none)
+  redetectSaid: r => withPut([JSON.stringify(r)], (...a) => (ok(X.ftw_redetect_said(w, ...a)), text())),
+  // Sancho's focus map ("" or null: empty; unreadable: empty, said) and
+  // its status (null: none) loaded -> the warning ("" none)
+  focusmapBoot: (t, status) =>
+    withPut([t || null, JSON.stringify(status ?? null)], (...a) =>
+      (ok(X.ftw_focusmap_boot(w, ...a)), text())),
+  // holderDecide with the code the END record's text names -> {type,
+  // code, note}, null when it names none
+  holderDecideEnd: (choice, end) =>
+    withPut([choice, end || ""], (...a) => (ok(X.ftw_holder_decide_end(w, ...a)), JSON.parse(text()))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls
