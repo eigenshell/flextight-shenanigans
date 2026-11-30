@@ -89,6 +89,15 @@ int qx_json_set(qx_json* object, const char* key, qx_json* value);
  * nothing when there is none. */
 void qx_json_remove(qx_json* object, const char* key);
 
+/* Whether member's key is one JS's Object.keys lists first, an array
+ * index ("0", "17", up to 2^32 - 2: no sign, no leading 0): its value in
+ * *index. */
+bool qx_json_is_index_key(const qx_json* member, double* index);
+
+/* A whole number as JS's String(number) writes it, onto buffer: its
+ * digits below 1e21, else the shortest text that reads back ("1e+21"). */
+void qx_json_write_js_whole(double number, ft_text_buffer* buffer);
+
 /* Whether a string value is the NUL-terminated text, byte for byte. */
 bool qx_json_string_is(const qx_json* value, const char* text);
 

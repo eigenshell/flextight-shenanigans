@@ -315,24 +315,6 @@ static bool check_whole_list(const qx_json* value, size_t count, const path* at,
   return true;
 }
 
-/* An array index's key ("0", "17": JS lists those first, in numeric
- * order, in Object.keys): its value in *index. */
-static bool is_index_key(const qx_json* member, double* index) {
-  /* 2^32 - 2: the largest array index */
-  const double LARGEST_INDEX = 4294967294.0;
-  const char* key = member->key;
-  size_t length = member->key_length;
-  if(length == 0 || length > 10) return false;
-  if(key[0] == '0' && length > 1) return false;
-  double value = 0;
-  for(size_t i = 0; i < length; i++) {
-    if(is_ascii_digit(key[i]) == false) return false;
-    value = value * 10 + (key[i] - '0');
-  }
-  *index = value;
-  return value <= LARGEST_INDEX;
-}
-
 static bool is_in_shape(const qx_json* member, const field* shape) {
   for(const field* rule = shape; rule->key != NULL; rule++) {
     if(strlen(rule->key) == member->key_length &&
@@ -353,7 +335,7 @@ static const qx_json* find_unknown_key(const qx_json* object,
   for(const qx_json* member = object->first; member != NULL;
       member = member->next) {
     double index = 0;
-    if(is_index_key(member, &index) &&
+    if(qx_json_is_index_key(member, &index) &&
        (smallest_index_key == NULL || index < smallest_index)) {
       smallest_index_key = member;
       smallest_index = index;
@@ -480,26 +462,6 @@ static bool check_value(const qx_json* value, const field* rule, const path* at,
   return false;
 }
 
-/* a number as JS's String(number) writes a whole one: digits below 1e21,
- * else the shortest text that reads back, 1e+21 */
-static void append_js_whole_number(ft_text_buffer* buffer, double number) {
-  /* JS writes whole numbers from 1e21 on with an exponent */
-  const double JS_EXPONENT_FROM = 1e21;
-  if(fabs(number) < JS_EXPONENT_FROM) {
-    ft_append_format(buffer, "%.0f", number);
-    return;
-  }
-  for(int digits = 1; digits <= 17; digits++) {
-    char text[32];
-    ft_text_buffer try_buffer = {text, sizeof text, 0};
-    ft_append_format(&try_buffer, "%.*g", digits, number);
-    if(strtod(text, NULL) == number || digits == 17) {
-      ft_append_text(buffer, text);
-      return;
-    }
-  }
-}
-
 /* the record against schema 4, then no frame number twice; false with
  * why written when it does not fit */
 static bool check_record(const qx_json* record, ft_text_buffer* why) {
@@ -512,7 +474,7 @@ static bool check_record(const qx_json* record, ft_text_buffer* why) {
         before = before->next) {
       if(qx_json_get(before, "n")->number == n) {
         ft_append_text(why, "frame ");
-        append_js_whole_number(why, n);
+        qx_json_write_js_whole(n, why);
         ft_append_text(why, " is there twice");
         return false;
       }
@@ -683,7 +645,7 @@ char* qx_scan_state(const char* text, size_t length) {
     ft_text_buffer buffer = {why, sizeof why, 0};
     ft_append_text(&buffer,
                    "made by a newer version of this page (scan schema ");
-    append_js_whole_number(&buffer, number);
+    qx_json_write_js_whole(number, &buffer);
     ft_append_format(&buffer, ", this page knows %d)", QX_SCAN_SCHEMA);
     return state_text("read-only", why, NULL);
   }

@@ -18,12 +18,10 @@
 // closed). index.html loads this deferred, before output.js.
 "use strict";
 
-const LIB_FORMAT = "flextight-library";
-// the newest schema of library.json and of scan.json this page reads and
-// writes; a newer one: read only (scan.json's is the engine's
-// QX_SCAN_SCHEMA: scanWrite's check refuses a record of any other)
-const LIB_SCHEMA = 1,
-  SCAN_SCHEMA = 4;
+// the newest schema of scan.json this page writes (a new scan's): the
+// engine's QX_SCAN_SCHEMA, scanWrite's check refuses a record of any
+// other. library.json's format and schema are the engine's (qx_library.c)
+const SCAN_SCHEMA = 4;
 const LIB_NO_API =
   "this browser cannot keep a library: it has no folder write API (the browser feature " +
   "that lets a page read and write a folder you pick). Use Chrome, Edge, or Chrome on Android";
@@ -91,7 +89,6 @@ async function libTree(dir, at = "", m = new Map()) {
   return m;
 }
 const libText = async (h) => (await h.getFile()).text();
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 // a file written whole: createWritable stages the bytes beside it (a
 // .crswap file) and puts them in its place at close, so a reader finds
 // the old file or the new one, never half of one; a failure aborts (the
@@ -116,31 +113,17 @@ async function libWrite(dir, name, text) {
 // A folder that is gone or refused throws (libErr says it)
 async function libOpen(dir) {
   const top = await libList(dir),
-    j = top.get("library.json"),
-    bad = (why) => ({ state: "broken", why: "library.json " + why, schema: 0 });
+    j = top.get("library.json");
   if (!j) return { state: "not-a-library", why: "no library.json in this folder", schema: 0 };
-  if (j.kind !== "file") return bad("is a folder, not a file");
-  let o;
-  try {
-    o = JSON.parse(await libText(j));
-  } catch (e) {
-    return bad("is not JSON (" + e.message + ")");
-  }
-  if (!isObject(o)) return bad("is not a JSON object");
-  if (o.format !== LIB_FORMAT) return bad('has no "format": "' + LIB_FORMAT + '"');
-  // v1 is the first schema: below it there is nothing to migrate from
-  if (!Number.isInteger(o.schema) || o.schema < 1)
-    return bad("has no schema (a whole number from 1)");
-  if (o.schema > LIB_SCHEMA)
-    return { state: "newer", schema: o.schema,
-             why: "made by a newer version of this page (library schema " + o.schema +
-                  ", this page knows " + LIB_SCHEMA + ")" };
-  const extra = Object.keys(o).find((k) => k !== "format" && k !== "schema");
-  if (extra !== undefined) return bad("has an unknown key " + JSON.stringify(extra));
-  const s = top.get("scans");
-  if (s && s.kind !== "directory")
-    return { state: "broken", why: "scans is a file, not a folder", schema: o.schema };
-  return { state: "library", why: "", schema: o.schema };
+  if (j.kind !== "file")
+    return { state: "broken", why: "library.json is a folder, not a file", schema: 0 };
+  // its text read by the engine (qx_library.c): this format and schema,
+  // its two keys and no more
+  const r = await ft("libraryState", await libText(j)),
+    s = top.get("scans");
+  if (r.state === "library" && s && s.kind !== "directory")
+    return { state: "broken", why: "scans is a file, not a folder", schema: r.schema };
+  return r;
 }
 // the library as it is now: its permission asked (no prompt), then
 // library.json read when granted; card C redrawn. Answers lib
@@ -217,8 +200,7 @@ async function libCreate() {
     throw new Error("this folder has a library.json already: nothing changed");
   }
   await dir.getDirectoryHandle("scans", { create: true });
-  await libWrite(dir, "library.json",
-    JSON.stringify({ format: LIB_FORMAT, schema: LIB_SCHEMA }, null, 2) + "\n");
+  await libWrite(dir, "library.json", await ft("libraryNew"));
   return libRefresh();
 }
 // this site's storage (IndexedDB: the folder's handle) asked to be kept:

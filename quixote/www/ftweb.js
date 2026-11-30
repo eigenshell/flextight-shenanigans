@@ -547,6 +547,10 @@ const ops = {
   // default (0/1) for every other frame -> the text
   jobWithPeeks: (t, pairs, dflt) => withPut([t], (p, n) => withInts(pairs, (q, k) =>
     (ok(X.ftw_job_with_peeks(w, p, n, q, k >> 1, dflt)), text()))),
+  // a library.json's text -> {state: library|newer|broken, why, schema};
+  // a new library's library.json -> its text (library.js)
+  libraryState: t => withPut([t], (...a) => (ok(X.ftw_library_state(w, ...a)), JSON.parse(text()))),
+  libraryNew: () => (ok(X.ftw_library_new(w)), text()),
   // the review's keyboard presets -> {presets, keys, ctrl, hint, rows}
   keymaps: () => (ok(X.ftw_keymaps(w)), JSON.parse(text())),
   // dust.bin's bytes -> {widths, shapes, at, kernels, k0, ellipse, data:

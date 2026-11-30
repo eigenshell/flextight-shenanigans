@@ -134,6 +134,40 @@ qx_json* qx_json_get(const qx_json* object, const char* key) {
   return find_member(object, key, strlen(key));
 }
 
+bool qx_json_is_index_key(const qx_json* member, double* index) {
+  /* 2^32 - 2: the largest array index */
+  const double LARGEST_INDEX = 4294967294.0;
+  const char* key = member->key;
+  size_t length = member->key_length;
+  if(key == NULL || length == 0 || length > 10) return false;
+  if(key[0] == '0' && length > 1) return false;
+  double value = 0;
+  for(size_t i = 0; i < length; i++) {
+    if(key[i] < '0' || key[i] > '9') return false;
+    value = value * 10 + (key[i] - '0');
+  }
+  *index = value;
+  return value <= LARGEST_INDEX;
+}
+
+void qx_json_write_js_whole(double number, ft_text_buffer* buffer) {
+  /* JS writes whole numbers from 1e21 on with an exponent */
+  const double JS_EXPONENT_FROM = 1e21;
+  if(fabs(number) < JS_EXPONENT_FROM) {
+    ft_append_format(buffer, "%.0f", number);
+    return;
+  }
+  for(int digits = 1; digits <= 17; digits++) {
+    char text[32];
+    ft_text_buffer try_buffer = {text, sizeof text, 0};
+    ft_append_format(&try_buffer, "%.*g", digits, number);
+    if(strtod(text, NULL) == number || digits == 17) {
+      ft_append_text(buffer, text);
+      return;
+    }
+  }
+}
+
 bool qx_json_string_is(const qx_json* value, const char* text) {
   if(value == NULL || value->type != QX_JSON_STRING) return false;
   size_t length = strlen(text);

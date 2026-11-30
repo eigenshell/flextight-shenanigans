@@ -599,4 +599,9 @@ int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part);
 /* the review's keyboard presets (qx_keymap.c) -> out: their JSON */
 int ftw_keymaps(ftw* w);
 
+/* a library.json's text as found -> out: {"state","why","schema"}
+ * (qx_library.c); a new library's library.json -> out: its text */
+int ftw_library_state(ftw* w, const char* text, size_t n);
+int ftw_library_new(ftw* w);
+
 #endif
