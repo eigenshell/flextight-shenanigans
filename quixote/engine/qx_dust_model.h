@@ -66,6 +66,38 @@ int qx_dust_model_read(const uint8_t* bytes, size_t length,
 int qx_dust_model_parse(const uint8_t* bytes, size_t length,
                         qx_dust_model* model, ft_err* error);
 
+/* The convs of a U-Net of widths (channels per level) and where their
+ * weights and biases start in data: model's widths, shapes, weights_at,
+ * biases_at and data_count (data itself is left as it is). The page's
+ * plans (qx_dust_plan.c) read these without the file. */
+void qx_dust_model_place(const uint32_t widths[QX_DUST_LEVELS],
+                         qx_dust_model* model);
+
+/* the blurs, in the order of the layout's kernels */
+typedef enum qx_dust_blur {
+  /* the network input's blurred copy */
+  QX_DUST_BLUR_INPUT,
+  /* the repair gate's soft edge */
+  QX_DUST_BLUR_GATE,
+  /* the colour weight's edge */
+  QX_DUST_BLUR_WEIGHT,
+  /* the colour smoothing */
+  QX_DUST_BLUR_COLOUR,
+  /* how many */
+  QX_DUST_BLURS
+} qx_dust_blur;
+
+/* one blur's taps among the layout's kernels */
+typedef struct qx_dust_taps {
+  /* its first tap */
+  uint32_t at;
+  /* its radius: 2 radius + 1 taps */
+  uint32_t radius;
+} qx_dust_taps;
+
+/* Each blur's place in the layout's kernels (its "k0"). */
+void qx_dust_blur_taps(qx_dust_taps taps[QX_DUST_BLURS]);
+
 /* Free model's data; an empty model: nothing. */
 void qx_dust_model_free(qx_dust_model* model);
 

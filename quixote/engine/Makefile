@@ -9,7 +9,7 @@ all: ftdev purity-web
 # the engine's own modules (qx_*.c), the page's logic in C: each is
 # linked into ftdev and the wasm builds, and has its C test in test/
 QX_UNITS = qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
-	qx_view qx_texts
+	qx_view qx_texts qx_dust_plan
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
@@ -87,7 +87,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_dust_model ftw_keymaps ftw_library_state ftw_library_new \
 	ftw_view \
 	ftw_dng_text ftw_day ftw_edge_said ftw_calibration_said ftw_redetect_said \
-	ftw_focusmap_boot ftw_holder_decide_end ftw_resolution_buttons
+	ftw_focusmap_boot ftw_holder_decide_end ftw_resolution_buttons \
+	ftw_dust_plan
 
 wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
 

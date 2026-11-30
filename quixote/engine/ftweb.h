@@ -639,4 +639,11 @@ int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
 int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
                            size_t why_n);
 
+/* dust removal on a frame of columns x rows pixels at ppi, for the
+ * network of widths (count of them: the dust model's 5 channels per
+ * level) -> out: its plan's JSON (qx_dust_plan.c); count 0: only whether
+ * the frame is taken (out empty). -1 with the refusal. */
+int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
+                  int count);
+
 #endif

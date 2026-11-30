@@ -44,6 +44,10 @@ static const struct {
   {"weight", 1},
   {"colour", 4},
 };
+/* (C99 has no static assert: a negative array size fails the build) */
+typedef char
+  blurs_are_qx_dust_blurs[sizeof BLURS / sizeof BLURS[0] == QX_DUST_BLURS ? 1
+                                                                          : -1];
 
 /* the convs of a network of these channels per level: [out, in, kernel];
  * down 0..4, up 3..0, the last 1x1 */
@@ -210,6 +214,24 @@ int qx_dust_model_parse(const uint8_t* bytes, size_t length,
     free(places);
     return -1;
   }
+  qx_dust_model_place(model->widths, model);
+  size_t used = model->data_count;
+  model->data = calloc(used > 0 ? used : 1, sizeof *model->data);
+  if(model->data == NULL) {
+    free(places);
+    model->data_count = 0;
+    return ft_fail(error, "out of memory");
+  }
+  pack_weights(bytes, places, model);
+  free(places);
+  return 0;
+}
+
+void qx_dust_model_place(const uint32_t widths[QX_DUST_LEVELS],
+                         qx_dust_model* model) {
+  /* memmove: widths may be model's own */
+  memmove(model->widths, widths, sizeof model->widths);
+  make_shapes(model->widths, model->shapes);
   size_t used = 0;
   for(size_t n = 0; n < QX_DUST_CONVS; n++) {
     const qx_dust_shape* shape = &model->shapes[n];
@@ -219,15 +241,19 @@ int qx_dust_model_parse(const uint8_t* bytes, size_t length,
     model->biases_at[n] = (uint32_t)used;
     used += round_to_four(shape->out);
   }
-  model->data = calloc(used > 0 ? used : 1, sizeof *model->data);
-  if(model->data == NULL) {
-    free(places);
-    return ft_fail(error, "out of memory");
-  }
   model->data_count = used;
-  pack_weights(bytes, places, model);
-  free(places);
-  return 0;
+}
+
+void qx_dust_blur_taps(qx_dust_taps taps[QX_DUST_BLURS]) {
+  double kernel[64];
+  uint32_t at = 0;
+  for(int blur = 0; blur < QX_DUST_BLURS; blur++) {
+    /* safe: a kernel has at most 64 taps */
+    uint32_t count = (uint32_t)qx_dust_gauss(BLURS[blur].sigma, kernel, 64);
+    taps[blur].at = at;
+    taps[blur].radius = count >> 1;
+    at += count;
+  }
 }
 
 void qx_dust_model_free(qx_dust_model* model) {

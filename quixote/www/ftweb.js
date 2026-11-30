@@ -601,6 +601,11 @@ const ops = {
   // code, note}, null when it names none
   holderDecideEnd: (choice, end) =>
     withPut([choice, end || ""], (...a) => (ok(X.ftw_holder_decide_end(w, ...a)), JSON.parse(text()))),
+  // dust removal on a frame of columns x rows pixels at ppi, for the
+  // network's widths (dustModel's) -> its plan (qx_dust_plan.h, dust.js);
+  // without widths: null when the frame is taken; else the refusal
+  dustPlan: (columns, rows, ppi, widths) => withInts(widths, (p, n) =>
+    (ok(X.ftw_dust_plan(w, columns, rows, ppi, p, n)), n ? JSON.parse(text()) : null)),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

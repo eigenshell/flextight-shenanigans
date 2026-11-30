@@ -2645,3 +2645,38 @@ def test_wasm_texts_ops(wasm):
     assert res["html"] == ("<b>6300</b><small>ppi · " + "%.1f" % res["mp"] +
                            " MP</small><small>Dmax: #N/A</small>")
     assert res["title"] == "Dmax: none measured (no burst)"
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_dust_plan_ops(wasm):
+    """dust.js's frame plan (qx_dust_plan.c through the worker): a frame
+    taken and refused before the GPU opens, and a frame's plan as the old
+    dust.js worked it out (pinned: its rows of tiles, the second's band
+    and carried lift, a tile's prep and a sub-band's words)"""
+    widths = [16, 32, 48, 48, 48]
+    taken, small, ppi, plan = worker_ops(wasm, [
+        ["dustPlan", [640, 480, 525]],
+        ["dustPlan", [63, 900, 6300]],
+        ["dustPlan", [640, 480, 1000]],
+        ["dustPlan", [1100, 1300, 3000, widths]]])
+    assert taken is None
+    assert small == {"error": "a frame of 63 x 900 pixels is too small "
+                              "for dust removal"}
+    assert ppi == {"error": "dust removal is not measured at 1000 ppi "
+                            "(only 525, 1220, 1730, 2450, 3000, 3460, "
+                            "4000, 4800, 6300)"}
+    assert plan["buffers"]["band"] == 4118400
+    rows = plan["rows"]
+    assert [r["ready"] for r in rows] == [560, 1072, 1300]
+    assert [r["keep"] for r in rows] == [448, 960, 1472]
+    assert (rows[1]["top"], rows[1]["lift"], rows[1]["carry"]) == \
+        (448, 1, [448 * 8800, 64 * 8800])
+    prep = rows[1]["tiles"][2]["dispatches"][0]
+    # the scale plane: Math.fround(Math.log2(6300 / 3000) / 4) as bits
+    assert prep == {"slot": "prep", "groups": [8, 38, 1],
+                    "words": [1100, 976, 16, 124, 608, 0, 0, 0, 1049166468]}
+    accept = rows[1]["subs"][0]["dispatches"][0]
+    assert accept == {"slot": "accept1", "groups": [69, 12, 1],
+                      "words": [1100, 192, 448, 1300, 448, 448, 480, 128]}

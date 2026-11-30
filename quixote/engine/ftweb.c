@@ -50,6 +50,7 @@
 #include "ft_stream_detect.h"
 #include "ft_version.h"
 #include "qx_dust_model.h"
+#include "qx_dust_plan.h"
 #include "qx_job_text.h"
 #include "qx_keymap.h"
 #include "qx_library.h"
@@ -4678,4 +4679,24 @@ int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
   int32_t rc = qx_texts_resolutions(list, strlen(list), why, &text, &error);
   free(list);
   return texts_out(w, rc, text, &error);
+}
+
+int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
+                  int count) {
+  ft_err error;
+  if(count == 0) {
+    if(qx_dust_plan_check(columns, rows, ppi, &error) != 0)
+      return fail_e(w, &error);
+    out_reset(w);
+    return 0;
+  }
+  if(count != QX_DUST_LEVELS) return fail(w, "dust: not the network's widths");
+  uint32_t levels[QX_DUST_LEVELS];
+  for(int k = 0; k < QX_DUST_LEVELS; k++) {
+    /* safe: the widths come from the engine's own layout, never negative */
+    levels[k] = (uint32_t)widths[k];
+  }
+  char* text = qx_dust_plan(columns, rows, ppi, levels, &error);
+  if(text == NULL) return fail_e(w, &error);
+  return out_take(w, text);
 }
