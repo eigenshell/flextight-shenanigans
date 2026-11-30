@@ -21,8 +21,14 @@
 # test/flash_ram.h). A component's tests (<component>/test/) follow its
 # rules. sc_version.h is made by each build (server/'s, the Pico's), no
 # component's.
+# The tree itself: at the top only the Makefile, sources.mk, README.md
+# and the components' folders (and test/, these checks); what make
+# leaves there (libsancho.a, objects) is no file of the tree. And a
+# header's name finds one file: no two components' headers (or two
+# tests' helpers) share one, nor one with libft's or ftio's, or where
+# below would pick one of them.
 # Usage: sh test/layering.sh [root]   (from sancho/; root holds the files
-# checked, default .; test/bad is the check's own negative sample)
+# checked, default .; test/bad_tree is the check's own negative sample)
 root=${1:-.}
 components="core posix api setup update server pico"
 libft_dirs="core codec science plan"
@@ -62,6 +68,52 @@ incs() {
   sed -n -E 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"]([^">]*)[">].*/\1/p' "$1"
 }
 bad=0
+for t in "$root"/*; do
+  [ -e "$t" ] || continue
+  top=${t##*/}
+  if [ -d "$t" ]; then
+    case " $components test " in
+      *" $top "*) ;;
+      *) echo "layering: $top/ is no component ($components, test)"; bad=1 ;;
+    esac
+  else
+    case $top in
+      Makefile | sources.mk | README.md) ;;
+      libsancho.a | scanner.syms | *.o | *.d) ;;
+      *) echo "layering: $top sits at the top (Makefile, sources.mk, README.md)"
+         bad=1 ;;
+    esac
+  fi
+done
+# the headers by the name an include gives: NAME, or test/NAME for a
+# test's helper; one line each, "name path"
+headers=$(for hc in $components; do
+  for hf in "$root/$hc"/*.h; do
+    [ -f "$hf" ] && echo "${hf##*/} $hc/${hf##*/}"
+  done
+  for hf in "$root/$hc"/test/*.h; do
+    [ -f "$hf" ] && echo "test/${hf##*/} $hc/test/${hf##*/}"
+  done
+done)
+# paths NAME: the files of that name
+paths() { echo "$headers" | awk -v n="$1" '$1 == n { print $2 }'; }
+names=$(echo "$headers" | awk 'NF == 2 { print $1 }' | LC_ALL=C sort)
+for dn in $(echo "$names" | uniq -d); do
+  echo "layering: two headers named $dn:" $(paths "$dn"); bad=1
+done
+for un in $(echo "$names" | uniq); do
+  theirs=
+  case $un in
+    test/*) [ -f "../libft/$un" ] && theirs="libft's $un" ;;
+    *)
+      ul=$(libft_where "$un")
+      [ "$ul" != none ] && theirs="libft's $ul/$un"
+      [ -f "../ftio/$un" ] && theirs="ftio's $un" ;;
+  esac
+  if [ -n "$theirs" ]; then
+    echo "layering:" $(paths "$un") "has the name of $theirs"; bad=1
+  fi
+done
 for c in $components; do
   for f in "$root/$c"/*.[ch] "$root/$c"/test/*.[ch]; do
     [ -f "$f" ] || continue
