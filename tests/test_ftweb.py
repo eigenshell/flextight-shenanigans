@@ -2464,3 +2464,25 @@ def test_wasm_scan_record_ops(wasm):
         "knows 4)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_job_text_ops(wasm):
+    """review.js's job text questions (qx_job_text.c): a job the edits
+    built, the frames an undo changes, the text with the page's peeks"""
+    was = "[frame 1]\ntype = full\nwindow = 1 2 3 4\n\n[frame 2]\n" \
+          "type = full\npeek = yes\n"
+    now = "[frame 1]\ntype = full\nwindow = 1 2 3 5\n\n[frame 3]\n" \
+          "type = user\nnext_frame = 4\n"
+    assert worker_ops(wasm, [
+        ["jobIsStructural", [was]], ["jobIsStructural", [now]],
+        ["jobChanged", [was, now]],
+        ["jobWithPeeks", [was, [1, 1, 2, 0], 0]],
+        ["jobWithPeeks", [was, [], 1]]]) == [
+        False, True, [1, 2, 3],
+        "[frame 1]\npeek = yes\ntype = full\nwindow = 1 2 3 4\n\n"
+        "[frame 2]\ntype = full\n",
+        "[frame 1]\npeek = yes\ntype = full\nwindow = 1 2 3 4\n\n"
+        "[frame 2]\npeek = yes\ntype = full\n"]

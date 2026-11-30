@@ -580,4 +580,15 @@ int ftw_scan_state(ftw* w, const char* text, size_t n);
  * does not (qx_scan_check) */
 int ftw_scan_check(ftw* w, const char* text, size_t n);
 
+/* the review's reading of a job text (qx_job_text.c): whether the user's
+ * edits built it (1) or not (0) */
+int ftw_job_is_structural(ftw* w, const char* text, size_t n);
+/* the frames two job texts differ in -> out: [numbers] */
+int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
+                    size_t now_n);
+/* the job text with the page's peeks: count pairs (frame, 0/1) at peeks,
+ * default_peek for the other frames -> out: the text */
+int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
+                       int count, int default_peek);
+
 #endif

@@ -538,6 +538,15 @@ const ops = {
   scanState: t => withPut([t], (...a) => (ok(X.ftw_scan_state(w, ...a)), JSON.parse(text()))),
   // a scan record's JSON text -> "" when it fits v4, else what does not
   scanCheck: t => withPut([t], (...a) => (ok(X.ftw_scan_check(w, ...a)), text())),
+  // a job text the user's edits built (a user frame, a number retired)?
+  jobIsStructural: t => withPut([t], (...a) => X.ftw_job_is_structural(w, ...a) === 1),
+  // two job texts -> the numbers of the frames they differ in
+  jobChanged: (was, now) =>
+    withPut([was, now], (...a) => (ok(X.ftw_job_changed(w, ...a)), JSON.parse(text()))),
+  // a job text with the page's peeks: pairs [frame, 0/1, ...], the
+  // default (0/1) for every other frame -> the text
+  jobWithPeeks: (t, pairs, dflt) => withPut([t], (p, n) => withInts(pairs, (q, k) =>
+    (ok(X.ftw_job_with_peeks(w, p, n, q, k >> 1, dflt)), text()))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

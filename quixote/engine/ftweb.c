@@ -49,6 +49,7 @@
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
 #include "ft_version.h"
+#include "qx_job_text.h"
 #include "qx_scan.h"
 
 /* the crops one sweep task may score (ftwebd allows 8) */
@@ -4496,4 +4497,22 @@ int ftw_scan_state(ftw* w, const char* text, size_t n) {
 
 int ftw_scan_check(ftw* w, const char* text, size_t n) {
   return out_take(w, qx_scan_check(text, n));
+}
+
+int ftw_job_is_structural(ftw* w, const char* text, size_t n) {
+  (void)w;
+  return qx_job_text_is_structural(text, n) ? 1 : 0;
+}
+
+int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
+                    size_t now_n) {
+  return out_take(w, qx_job_text_changed(was, was_n, now, now_n));
+}
+
+int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
+                       int count, int default_peek) {
+  /* safe: count is the pairs' count, never negative from the page */
+  size_t pairs = count > 0 ? (size_t)count : 0;
+  return out_take(w, qx_job_text_with_peeks(text, n, (const int32_t*)peeks,
+                                            pairs, default_peek));
 }

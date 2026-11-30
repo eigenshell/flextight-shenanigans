@@ -867,21 +867,9 @@ async function load() {
   st("");
 }
 // a job the user's edits built: a user frame, or a number retired
-// (next_frame is above every number the frames use)
-function isStructural(t) {
-  let highest = 0,
-    next = 0,
-    user = false;
-  for (const l of t.split("\n")) {
-    const h = l.match(/^\[frame (\d+)\]/);
-    if (h) highest = Math.max(highest, +h[1]);
-    const ty = l.match(/^type = (\w+)/);
-    if (ty && ty[1] === "user") user = true;
-    const x = l.match(/^next_frame = (\d+)/);
-    if (x) next = +x[1];
-  }
-  return user || next > highest + 1;
-}
+// (next_frame is above every number the frames use): the engine's
+// (qx_job_text.c) -> a promise of true or false
+const isStructural = (t) => ft("jobIsStructural", t);
 // the scan's job: the page's (it differs from the detected frames): its
 // windows (crops) onto the replayed frames; else the page writes it
 async function ownJob() {
@@ -889,7 +877,7 @@ async function ownJob() {
     pj = scan.detected;
   if (j && j !== pj)
     try {
-      if (isStructural(j)) {
+      if (await isStructural(j)) {
         // the user's frames, cut again from the replayed rows; the plan is
         // the page's (putJob writes the job back, unchanged)
         await ft("framesSet", j);
@@ -1540,35 +1528,10 @@ const startedNow = () =>
   [...new Set([...frames.map((f) => f.n), ...landed, ...scanning])]
     .filter(startedN)
     .sort((a, b) => a - b);
-// a job text's frames: number -> "type|window|include" (the numbers,
-// types and windows an undo compares; mm, as the file has them)
-function jobFrames(t) {
-  const o = {};
-  let n = 0;
-  for (const l of t.split("\n")) {
-    const h = l.match(/^\[frame (\d+)\]$/);
-    if (h) {
-      n = +h[1];
-      o[n] = { type: "", box: "", inc: "yes" };
-      continue;
-    }
-    if (!n) continue;
-    const m = l.match(/^(type|window|include) = ([^#]*)/);
-    if (m) o[n][m[1] === "window" ? "box" : m[1]] = m[2].trim();
-  }
-  return o;
-}
-const frameWord = (f) => f.type + "|" + f.box + "|" + f.inc;
 // the numbers whose box, type or presence differ between two job texts
-function undoDiff(was, now) {
-  const a = jobFrames(was),
-    b = jobFrames(now),
-    changed = [];
-  for (const n of new Set([...Object.keys(a), ...Object.keys(b)].map(Number))) {
-    if (!a[n] || !b[n] || frameWord(a[n]) !== frameWord(b[n])) changed.push(n);
-  }
-  return changed;
-}
+// (the engine's qx_job_text.c: each frame's type, window and include, mm
+// as the file has them) -> a promise of the list
+const undoDiff = (was, now) => ft("jobChanged", was, now);
 // one step back (-1) or forward (1): the entry's job text onto the page and
 // the engine, the current state onto the other stack; in turn with the edits
 undoEdit = (dir) => inTurn(() => undoStep(dir));
@@ -1580,7 +1543,7 @@ async function undoStep(dir) {
   const now = (scan && scan.job) || "";
   // the numbers this step changes: they are planned in a window of their
   // own and confirmed again (their old cut is not theirs any more)
-  const changed = undoDiff(e.text, now);
+  const changed = await undoDiff(e.text, now);
   // a frame the entry would change that is queued, scanning or done since
   // the edit: refused, the entry stays (and the rescan loop below is not
   // reached: the step never happens). Started before the entry was pushed,
@@ -1604,7 +1567,7 @@ async function undoStep(dir) {
     was = frame(sel);
   let r;
   try {
-    r = await ft("framesSet", peeksNow(e.text));
+    r = await ft("framesSet", await peeksNow(e.text));
   } catch (err) {
     return st(err.message, 1);
   }
@@ -1629,17 +1592,16 @@ async function undoStep(dir) {
   return r;
 }
 // a job text with each frame's peek as the scan has it (the page's
-// peekOf): an undo entry keeps the peek keys of its time, the per-frame
-// settings are the scan's and no undo step changes them
+// peekOf: fpeek's, else peekOn's), by the engine (qx_job_text.c): an
+// undo entry keeps the peek keys of its time, the per-frame settings are
+// the scan's and no undo step changes them -> a promise of the text
 const peeksNow = (t) =>
-  t
-    .split("\n")
-    .filter((l) => !/^peek = /.test(l))
-    .map((l) => {
-      const h = l.match(/^\[frame (\d+)\]$/);
-      return h && peekOf(+h[1]) ? l + "\npeek = yes" : l;
-    })
-    .join("\n");
+  ft(
+    "jobWithPeeks",
+    t,
+    Object.entries(fpeek).flatMap(([n, v]) => [+n, v ? 1 : 0]),
+    peekOn() ? 1 : 0,
+  );
 // the frame whose middle along is nearest f's
 const nearest = (f) =>
   frames.reduce((b, o) =>
@@ -4656,7 +4618,7 @@ function wire() {
   $("again").onclick = async () => {
     try {
       const old = (scan && scan.job) || "";
-      redetect = isStructural(old) ? old : "";
+      redetect = (await isStructural(old)) ? old : "";
       await redo(cur, "strip");
       await post("/api/tasks", {
         strip: cur,
