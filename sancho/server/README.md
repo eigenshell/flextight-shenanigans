@@ -236,7 +236,8 @@ written again.
 ## The page's files
 
 `index.html` (< 14 KB: the shell renders from the first packet),
-`review.js` (the review screen, deferred), `ftweb.js` (the worker) and
+`review.js` and its parts `review_*.js` (the review screen, deferred;
+`review.js` lists the parts), `ftweb.js` (the worker) and
 `ftweb.wasm` (~210 KB, ~90 KB gzip). They are sent with an ETag and
 `no-cache`: the browser keeps them and asks only whether they changed.
 

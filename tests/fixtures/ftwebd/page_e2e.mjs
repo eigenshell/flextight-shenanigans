@@ -715,8 +715,8 @@ async function batch(out) {
 
 async function fail(out) {
   await previewEnd();
-  // the data stream's retries short (stream.js's are about 9 min)
-  await ev("SD.retryMs=Array(10).fill(100)");
+  // the data stream's retries short (retry.js's are about 9 min)
+  await ev("RETRY.waitsMs=Array(10).fill(100)");
   await seedOffset(0);
   // frame 1 alone (the window holds 1 and 2: 2 skipped)
   await ev("startMs=200");
