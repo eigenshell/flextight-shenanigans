@@ -2721,3 +2721,53 @@ def test_wasm_words_ops(wasm):
     assert picked["result"] == "size"
     assert picked["refusal"].startswith("a.bin is 2 bytes, not 65536 ")
     assert (whole, torn) == (True, False)
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_library_view_ops(wasm):
+    """the library as the page shows it (qx_library_view.c through the
+    worker): card C's and the viewer's words (library.js's LIB_NO_API the
+    same), a scan folder's look, a render's checks, the editor's fit, a
+    new scan's id"""
+    scan = {"created": "2026-11-26T10:00:00", "stock": "generic-neg",
+            "look": "", "ppi": 1730, "proxy": "raw/strip.dng",
+            "frames": [{"n": 1, "name": "a", "cmyd": [0, 0, 0, 0],
+                        "rotate": 0, "dust": False,
+                        "detail": {"nr_sensor": 1, "nr_chroma": 2},
+                        "raw": {"file": "raw/01_2.dng", "bytes": 9},
+                        "out": None}]}
+    look_in = {"scan": scan, "files": [["scan.json", None],
+                                       ["raw/01_2.dng", 9], ["x", None]]}
+    read = {"state": "ok", "why": "", "scan": scan}
+    words, no_api, look, frame, size, fit, name = worker_ops(wasm, [
+        ["libraryWords", [{"api": True, "dir": "lib", "perm": "denied",
+                           "state": "", "why": "", "said": "",
+                           "said_bad": False}]],
+        ["libraryWords", [{"api": False, "dir": None}]],
+        ["libraryLook", [look_in]],
+        ["libraryFrame", [{"read": read, "n": 1, "size": None}]],
+        ["libraryFrame", [{"read": read, "n": 1, "size": 8}]],
+        ["editorFit", [{"bed_width": 808, "bed_height": 608, "dpr": 2,
+                        "compare": False, "rotate": 0, "width": 3000,
+                        "height": 2000}]],
+        ["libraryName", [{"date": "2026-11-26",
+                          "names": ["2026-11-26_009", "2026-11-25_100"]}]]])
+    assert words["card"]["text"] == ("the browser refused access: Allow "
+                                     "access, or Choose another… folder")
+    assert words["card"]["allow_hidden"] is False
+    assert words["viewer"] == {"words": {"text": "lib: the browser refused "
+                                         "access: Allow access",
+                                         "bad": True}, "allow": True}
+    lib_js = (ROOT / "quixote" / "www" / "library.js").read_text()
+    m = re.search(r'const LIB_NO_API =\s*("[^"]*")\s*\+\s*("[^"]*");', lib_js)
+    assert no_api["card"]["text"] == json.loads(m[1]) + json.loads(m[2])
+    assert look == {"proxy": "missing", "unknown": ["x"],
+                    "frames": [{"n": 1, "raw": "ok", "out": "not rendered"}]}
+    assert (frame["jpg"], frame["thumb_name"]) == ("out/01_2.jpg",
+                                                   "01_2.jpg")
+    assert size["why"] == ("raw/01_2.dng is 8 bytes, scan.json recorded 9: "
+                           "it changed since the scan")
+    assert fit == {"width": 1600, "height": 1200, "edge": 1200}
+    assert name == "2026-11-26_010"

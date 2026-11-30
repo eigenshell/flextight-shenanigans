@@ -664,4 +664,17 @@ int ftw_spool_ends_whole(ftw* w, const unsigned char* tail, size_t n);
  * held is gone: read it first). ftw_text stays as it is. */
 int ftw_text_fields(ftw* w);
 
+/* the library as the page shows it (qx_library_view.c): each takes the
+ * page's JSON text -> out: its JSON text (qx_library_view.h says which);
+ * -1 when the text is not JSON */
+int ftw_library_view_words(ftw* w, const char* text, size_t n);
+int ftw_library_view_look(ftw* w, const char* text, size_t n);
+int ftw_library_view_tiles(ftw* w, const char* text, size_t n);
+int ftw_library_view_frame(ftw* w, const char* text, size_t n);
+int ftw_library_view_editor(ftw* w, const char* text, size_t n);
+int ftw_library_view_fit(ftw* w, const char* text, size_t n);
+int ftw_library_view_canvas(ftw* w, const char* text, size_t n);
+int ftw_library_view_merge(ftw* w, const char* text, size_t n);
+int ftw_library_view_name(ftw* w, const char* text, size_t n);
+
 #endif

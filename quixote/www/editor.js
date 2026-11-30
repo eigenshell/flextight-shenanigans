@@ -70,10 +70,10 @@ function edBuild() {
   $("ed-paper").onchange = () => edChange(() => (ed.s.look = $("ed-paper").value));
   $("ed-tl").onclick = () => edTurn(-90);
   $("ed-tr").onclick = () => edTurn(90);
-  $("ed-cmp").onclick = () => {
+  $("ed-cmp").onclick = async () => {
     if (!ed) return;
     ed.cmp = !ed.cmp;
-    edCtrls();
+    await edCtrls();
     edRedraw();
   };
   $("ed-dust").onchange = () => edDust($("ed-dust").checked);
@@ -106,42 +106,34 @@ function edSay(m, bad) {
   el.textContent = m;
   el.classList.toggle("err", !!bad);
 }
-// the frame's JPEG against its recipe now: its state's words
-function edState() {
-  const s = ed.s,
-    f = ed.f,
-    o = f.out;
-  if (!o) return "not rendered";
-  return o.stock !== s.stock || o.look !== s.look || !vwSame(o.cmyd, f.cmyd) ||
-    o.rotate !== f.rotate || o.dust !== f.dust || o.detail.nr_sensor !== f.detail.nr_sensor ||
-    o.detail.nr_chroma !== f.detail.nr_chroma
-    ? "out of date"
-    : "rendered";
-}
-// the panel as the frame is now
-function edCtrls() {
+// the panel as the frame is now -> a promise, once drawn. Its state,
+// films and papers are the engine's (qx_library_view.c: the JPEG
+// against its recipe now, the films of the scan's own film type, the
+// papers that print it); a later call draws over an earlier one still
+// waiting for them
+let edCtrlsGen = 0;
+async function edCtrls() {
   if (!ed) return;
-  const s = ed.s,
-    f = ed.f,
-    on = ed.ready && !vw.busy;
-  $("ed-title").textContent = ed.id + " · frame " + NN(ed.n) + (f && f.name ? " " + f.name : "");
+  const e = ed,
+    g = ++edCtrlsGen;
+  $("ed-title").textContent = ed.id + " · frame " + NN(ed.n) + (ed.f && ed.f.name ? " " + ed.f.name : "");
   $("ed-no").textContent = ed.n;
   $("ed-tab").textContent = NN(ed.n);
-  if (!f) return;
-  const state = edState();
-  $("ed-st").textContent = state;
-  $("ed-st").dataset.state = state;
+  if (!ed.f) return;
+  const v = await ft("editorView", { stock: ed.s.stock, look: ed.s.look, frame: ed.f });
+  if (ed !== e || g !== edCtrlsGen) return;
+  const f = ed.f,
+    on = ed.ready && !vw.busy;
+  $("ed-st").textContent = v.state;
+  $("ed-st").dataset.state = v.state;
   // the film among those of the scan's own film type, the paper among
   // those that print it ("" the stock's own print)
-  const em = ems.find((e) => e.id === s.stock) || {},
-    opt = (v, t, sel) => Object.assign(new Option(t, v), { selected: sel });
-  $("ed-film").replaceChildren(...ems.filter((e) => e.mode === em.mode)
-    .map((e) => opt(e.id, e.name, e.id === s.stock)));
-  const fit = em.papers && ed.papers ? ed.papers.filter((p) => p.modes.includes(em.mode)) : [];
-  $("ed-paper").replaceChildren(opt("", em.papers ? "The stock's own print" : "No papers for this film", !s.look),
-    ...fit.map((p) => opt(p.id, p.name, p.id === s.look)));
+  const opt = (id, t, sel) => Object.assign(new Option(t, id), { selected: sel });
+  $("ed-film").replaceChildren(...v.films.map((x) => opt(x.id, x.name, x.selected)));
+  $("ed-paper").replaceChildren(opt("", v.own, v.own_selected),
+    ...v.papers.map((x) => opt(x.id, x.name, x.selected)));
   $("ed-film").disabled = !on;
-  $("ed-paper").disabled = !on || !fit.length;
+  $("ed-paper").disabled = !on || !v.papers.length;
   $("ed-keys").innerHTML = "";
   "CMYD".split("").forEach((c, i) => {
     const r = document.createElement("div"),
@@ -184,14 +176,13 @@ async function edOpen(id, n) {
   await edFlush();
   const g = ++edGen;
   await ft("lookEnd").catch(() => {});
-  ed = { id, n, g, s: null, f: null, raw: null, b: null, ready: false, dust: "", cmp: false,
-         papers: ed && ed.papers };
+  ed = { id, n, g, s: null, f: null, raw: null, b: null, ready: false, dust: "", cmp: false };
   $("ed").hidden = false;
   $("lib").classList.add("editing");
   document.body.classList.add("rvon");
   edFit();
   for (const c of ["ed-a", "ed-b"]) $(c).width = $(c).height = 0;
-  edCtrls();
+  await edCtrls();
   edSay("reading scans/" + id + "/scan.json");
   try {
     if (!libWritable()) throw new Error("no library open for writing (card C)");
@@ -203,17 +194,15 @@ async function edOpen(id, n) {
       if (q.tasks.some((x) => x.strip === id && /running|waiting|queued/.test(x.state)))
         throw new Error("this scan is still scanning: edit it in its review");
     }
-    ed.papers = ed.papers || (await ft("papers"));
-    const r = await scanRead(id);
-    if (r.state !== "ok") throw new Error("scan.json " + r.state + ": " + r.why);
-    const s = r.scan,
+    // scan.json's checks, as a render's (viewer.js vwCheck)
+    const r = await scanRead(id),
+      v = await vwCheck(r, n, null),
+      s = r.scan,
       f = s.frames.find((x) => x.n === n);
-    if (!f || !f.raw) throw new Error("frame " + n + " has no raw in scan.json");
-    if (!s.proxy) throw new Error("scan.json names no strip proxy (the strip's balance)");
     if (g !== edGen) return;
     ed.s = s;
     ed.f = f;
-    edCtrls();
+    await edCtrls();
     const dir = await vwScanDir(id),
       file = async (path) => {
         try {
@@ -222,11 +211,9 @@ async function edOpen(id, n) {
           throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)), { cause: e });
         }
       },
-      raw = await file(f.raw.file);
-    if (raw.size !== f.raw.bytes)
-      throw new Error(f.raw.file + " is " + raw.size + " bytes, scan.json recorded " + f.raw.bytes +
-                      ": it changed since the scan");
-    const proxy = new Uint8Array(await (await file(s.proxy)).arrayBuffer()),
+      raw = await file(v.raw);
+    await vwCheck(r, n, raw.size);
+    const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
       head = new Uint8Array(await raw.slice(0, VW_HEAD_BYTES).arrayBuffer());
     const b = await ft.t("lookBegin", [proxy.buffer, head.buffer], edRecipe(), proxy, head, raw.size);
     if (g !== edGen) return;
@@ -255,7 +242,7 @@ async function edOpen(id, n) {
     // the dust failed, the frame as scanned is in: it prints without
     edSay("frame " + n + ": " + ((e && e.message) || e), true);
   }
-  edCtrls();
+  await edCtrls();
   edRedraw();
 }
 // the recipe on the look's print
@@ -337,30 +324,28 @@ async function edDrawNow() {
     dpr = devicePixelRatio,
     clean = ed.f.dust && ed.dust === "ok",
     cmp = clean && ed.cmp,
-    swap = ed.f.rotate % 180 === 0,
-    lw = swap ? ed.b.height : ed.b.width,
-    lh = swap ? ed.b.width : ed.b.height,
-    capH = cmp ? 20 : 0,
-    W = ((cmp ? (bed.clientWidth - 8) / 2 : bed.clientWidth) - 8) * dpr,
-    H = (bed.clientHeight - 8 - capH) * dpr,
-    k = Math.min(W / lw, H / lh);
-  if (!(k > 0)) return;
-  const edge = Math.max(16, Math.round(Math.max(lw, lh) * Math.min(k, 1)));
-  const a = await ft("lookPrint", clean ? 1 : 0, edge),
-    b = cmp ? await ft("lookPrint", 0, edge) : null;
+    // the room in device px and the print's long side to ask for (the
+    // engine's: qx_library_view.c; edge 0: no room)
+    fit = await ft("editorFit", { bed_width: bed.clientWidth, bed_height: bed.clientHeight, dpr, compare: cmp,
+                                  rotate: ed.f.rotate, width: ed.b.width, height: ed.b.height });
+  if (!fit.edge || !ed || ed.g !== g) return;
+  const a = await ft("lookPrint", clean ? 1 : 0, fit.edge),
+    b = cmp ? await ft("lookPrint", 0, fit.edge) : null;
+  if (!ed || ed.g !== g) return;
+  // each canvas's pixels and its size on the page (the engine's)
+  const prints = [a, b].filter((d) => d),
+    sizes = await ft("editorCanvas", { width: fit.width, height: fit.height, dpr,
+                                       prints: prints.map((d) => ({ w: d.w, h: d.h, orientation: d.orientation })) });
   if (!ed || ed.g !== g) return;
   for (const [id, d] of [["ed-a", a], ["ed-b", b]]) {
     if (!d) continue;
     const c = $(id),
-      side = d.orientation >= 5,
-      tw = side ? d.h : d.w,
-      th = side ? d.w : d.h,
-      bm = await createImageBitmap(new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h)),
-      s = Math.min(W / tw, H / th) / dpr;
-    c.width = tw;
-    c.height = th;
-    c.style.width = tw * s + "px";
-    c.style.height = th * s + "px";
+      z = sizes[prints.indexOf(d)],
+      bm = await createImageBitmap(new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h));
+    c.width = z.width;
+    c.height = z.height;
+    c.style.width = z.css_width + "px";
+    c.style.height = z.css_height + "px";
     const x = c.getContext("2d");
     edOrient(x, d.orientation, d.w, d.h);
     x.drawImage(bm, 0, 0);
@@ -383,13 +368,14 @@ async function edChange(f) {
   } catch (e) {
     [ed.s.stock, ed.s.look, ed.f.cmyd, ed.f.rotate] = JSON.parse(was);
     await ft("lookSet", edRecipe()).catch(() => {});
-    edCtrls();
+    await edCtrls();
     return edSay(e.message, true);
   }
   edSay("");
-  edCtrls();
+  const drawn = edCtrls();
   edSave();
   edRedraw();
+  await drawn;
 }
 const edClick = (i, d) => edChange(() => (ed.f.cmyd[i] += d));
 const edTurn = (d) => edChange(() => (ed.f.rotate = (ed.f.rotate + d + 360) % 360));
@@ -402,7 +388,7 @@ async function edDust(on) {
   if (on && ed.dust !== "ok") {
     const g = ed.g;
     ed.dust = "busy";
-    edCtrls();
+    const drawn = edCtrls();
     try {
       if (!(await edRead(g, false, true))) return;
       ed.dust = "ok";
@@ -412,17 +398,19 @@ async function edDust(on) {
       ed.dust = e.message;
       edSay("dust removal: " + e.message, true);
     }
+    await drawn;
   }
-  edCtrls();
+  await edCtrls();
   edRedraw();
 }
 // noise reduction on or off: kept (the JPEG's; libft ft_share_detail on)
-function edNr(on) {
+async function edNr(on) {
   if (!ed || !ed.ready) return;
   ed.f.detail = Object.assign({}, on ? NR_ON : NR_OFF);
   edSave();
-  edCtrls();
+  const drawn = edCtrls();
   edSay("noise reduction " + (on ? "on" : "off") + ": seen in the JPEG once rendered, at 1:1");
+  await drawn;
 }
 
 // the frame's choices into scan.json (read again and written whole, after
@@ -454,15 +442,12 @@ function edFlush() {
 }
 async function edWrite(w) {
   await (scanChains.get(w.id) || Promise.resolve()).catch(() => {});
-  const now = await scanRead(w.id);
-  if (now.state !== "ok") throw new Error("scan.json " + now.state + ": " + now.why);
-  const f = now.scan.frames.find((x) => x.n === w.n);
-  if (!f) throw new Error("frame " + w.n + " is no longer in scan.json");
-  now.scan.stock = w.stock;
-  now.scan.look = w.look;
-  Object.assign(f, { cmyd: w.cmyd, rotate: w.rotate, dust: w.dust,
-                     detail: Object.assign({}, f.detail, w.detail) });
-  await scanWrite(w.id, now.scan);
+  // the choices merged into scan.json as it is now by the engine
+  // (qx_library_view.c: the film and paper the scan's, the rest the
+  // frame's, its noise reduction over the one there)
+  const m = await ft("editorMerge", { read: await scanRead(w.id), want: w });
+  if (m.why) throw new Error(m.why);
+  await scanWrite(w.id, m.scan);
 }
 
 // Render: the choices kept first, then the frame's JPEG made again
@@ -478,7 +463,7 @@ async function edRender() {
   if (!ed || ed.g !== g || !r || r.state !== "ok") return;
   const f = r.scan.frames.find((x) => x.n === n);
   if (f) ed.f.out = f.out;
-  edCtrls();
+  await edCtrls();
 }
 // the scan's next (d 1) or previous (-1) frame with a raw
 function edStep(d) {

@@ -75,20 +75,6 @@ async function libView() {
   await vwShow();
 }
 
-// the library's words on top: [text, bad]; null when its scans can be
-// listed
-function vwLibWords() {
-  if (typeof showDirectoryPicker !== "function") return [LIB_NO_API, true];
-  if (!lib.dir) return [lib.why || "no library chosen: choose its folder on the scan screen (card C)", !!lib.why];
-  const n = lib.dir.name;
-  if (lib.perm === "prompt") return [n + ": " + OUT_ASK, false];
-  if (lib.perm === "denied") return [n + ": the browser refused access: Allow access", true];
-  if (lib.state === "not-a-library") return [n + " is not a library (" + lib.why + "): card C makes one", true];
-  if (lib.state === "broken") return [n + ": " + lib.why + ": nothing is read or written", true];
-  if (lib.state !== "library" && lib.state !== "newer") return [n + ": " + (lib.why || "not opened"), true];
-  return null;
-}
-
 // a file's handle by its path from dir ("raw/01.dng"); a part missing
 // throws (NotFoundError)
 async function vwHandle(dir, path) {
@@ -100,28 +86,9 @@ async function vwHandle(dir, path) {
 async function vwScanDir(id) {
   return (await lib.dir.getDirectoryHandle("scans")).getDirectoryHandle(id);
 }
-const vwSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-// frame f of scan s as libScans found it (look: {raw, out}) -> [its
-// state, the button's words ("": none)]
-function vwState(s, f, look) {
-  if (!f.raw) return ["not scanned", ""];
-  if (look.raw === "missing") return ["raw missing", ""];
-  if (look.raw === "size changed") return ["raw changed", ""];
-  if (look.out !== "rendered") return ["not rendered", "Render"];
-  const o = f.out;
-  if (o.stock !== s.stock || o.look !== s.look || !vwSame(o.cmyd, f.cmyd) || o.rotate !== f.rotate ||
-      o.dust !== f.dust || o.detail.nr_sensor !== f.detail.nr_sensor ||
-      o.detail.nr_chroma !== f.detail.nr_chroma)
-    return ["out of date", "Render"];
-  return ["rendered", o.libft === vw.libft ? "Render again" : "Update look"];
-}
-// the name a person reads for a stock (the engine's list, else its id)
-function vwStockName(id) {
-  const e = (typeof ems === "object" ? ems : []).find((x) => x.id === id);
-  return e ? e.name : id;
-}
-
-// the library read and drawn again: its words, then each scan
+// the library read and drawn again: its words (the engine's, as card
+// C's: output.js outWords; null when its scans can be listed), then
+// each scan
 async function vwShow() {
   const g = ++vw.gen,
     say = $("vw-say"),
@@ -130,8 +97,10 @@ async function vwShow() {
   // library.json and the permission as they are now (no prompt)
   if (lib.dir) await libRefresh();
   if (g !== vw.gen) return;
-  const words = vwLibWords();
-  $("vw-allow").hidden = !(lib.dir && (lib.perm === "prompt" || lib.perm === "denied"));
+  const v = (await outWords()).viewer,
+    words = v.words;
+  if (g !== vw.gen) return;
+  $("vw-allow").hidden = !v.allow;
   let r = null;
   if (!words)
     try {
@@ -148,8 +117,8 @@ async function vwShow() {
   host.innerHTML = "";
   if (!r) {
     if (words) {
-      say.textContent = words[0];
-      say.classList.toggle("err", words[1]);
+      say.textContent = words.text;
+      say.classList.toggle("err", words.bad);
     }
     return;
   }
@@ -177,49 +146,41 @@ async function vwScan(s, ro) {
   h.append(s.id);
   note.className = "note";
   sec.append(h, note);
-  if (s.state !== "ok") {
-    note.textContent = s.state === "read-only"
-      ? "read only: " + s.why + ": nothing is rendered or written here"
-      : "broken: " + s.why + ": shown as it is, never written over";
-    note.classList.toggle("err", s.state === "broken");
-    return sec;
-  }
-  const o = s.scan,
-    canRender = !ro && libWritable() && s.proxy === "ok";
-  note.textContent = o.created.replace("T", " ") + " · " + vwStockName(o.stock) + " · " +
-    (o.look ? "on " + o.look : "the stock's own print") + " · " + o.ppi + " ppi" +
-    (s.proxy === "missing" ? " · " + o.proxy + " (the strip's balance) is missing: no frame can be rendered" : "");
+  // its words and tiles from the engine (qx_library_view.c): the line,
+  // each frame's state and button (Render only into a writable library
+  // with the strip's balance there)
+  const v = await ft("libraryTiles", { look: s, read_only: ro, writable: libWritable(), libft: vw.libft });
+  note.textContent = v.note;
+  note.classList.toggle("err", v.bad);
+  if (!v.tiles) return sec;
   const grid = document.createElement("div");
   grid.className = "vw-grid";
   const dir = await vwScanDir(s.id).catch(() => null);
-  for (const look of s.frames) {
-    const f = o.frames.find((x) => x.n === look.n);
-    grid.append(await vwFrame(s.id, o, f, look, dir, canRender));
-  }
+  for (const t of v.tiles) grid.append(await vwFrame(s.id, t, dir));
   sec.append(grid);
-  if (s.unknown.length) {
+  if (v.unknown) {
     const u = document.createElement("p");
     u.className = "note vw-unknown";
-    u.textContent = "files this scan does not name (left as they are, never used): " + s.unknown.join(", ");
+    u.textContent = v.unknown;
     sec.append(u);
   }
   return sec;
 }
 
-// one frame's tile: its thumb (when out/ holds it), number and name, its
-// state, the button, its last word
-async function vwFrame(id, s, f, look, dir, canRender) {
+// one frame's tile (t: the engine's, vwScan): its thumb (when out/ holds
+// it), number and name, its state, the button, its last word
+async function vwFrame(id, t, dir) {
   const fig = document.createElement("figure"),
     cap = document.createElement("figcaption"),
-    [state, act] = vwState(s, f, look),
-    key = id + "/" + f.n,
-    label = String(f.n).padStart(2, "0") + (f.name ? " " + f.name : "");
-  fig.dataset.n = f.n;
+    state = t.state,
+    key = id + "/" + t.n,
+    label = t.label;
+  fig.dataset.n = t.n;
   fig.dataset.state = state;
   let pic = null;
-  if (look.out === "rendered" && dir)
+  if (t.thumb && dir)
     try {
-      const u = URL.createObjectURL(await (await vwHandle(dir, f.out.thumb)).getFile());
+      const u = URL.createObjectURL(await (await vwHandle(dir, t.thumb)).getFile());
       vw.urls.push(u);
       pic = document.createElement("img");
       pic.src = u;
@@ -239,29 +200,28 @@ async function vwFrame(id, s, f, look, dir, canRender) {
   b.textContent = label;
   st_.className = "vw-st";
   st_.dataset.state = state;
-  st_.textContent = state +
-    (state === "rendered" && f.out.libft !== vw.libft ? " with libft " + f.out.libft + " (today " + vw.libft + ")" : "");
+  st_.textContent = t.text;
   said.className = "vw-say";
   if (w) {
     said.textContent = w[0];
     said.classList.toggle("err", w[1]);
   }
   cap.append(b, st_);
-  if (act && canRender) {
+  if (t.render) {
     const btn = document.createElement("button");
-    btn.textContent = act;
+    btn.textContent = t.render;
     btn.dataset.act = "render";
     btn.disabled = !!vw.busy;
-    btn.onclick = () => vwRender(id, f.n);
+    btn.onclick = () => vwRender(id, t.n);
     cap.append(btn);
   }
   // its recipe changed while its print is watched (editor.js): a raw
   // there at its size, the strip's balance there
-  if (canRender && look.raw === "ok") {
+  if (t.edit) {
     const ed = document.createElement("button");
     ed.textContent = "Edit";
     ed.dataset.act = "edit";
-    ed.onclick = () => edOpen(id, f.n);
+    ed.onclick = () => edOpen(id, t.n);
     cap.append(ed);
   }
   cap.append(said);
@@ -297,6 +257,16 @@ function vwRender(id, n, tell) {
   vwChain = vwChain.then(() => vwRenderNow(id, n, tell)).catch(() => {});
   return vwChain;
 }
+// frame n of scanRead's answer r checked before a render or an edit
+// (the engine's checks, qx_library_view.c; size: the raw's in bytes,
+// null: not read yet) -> a promise of {raw, bytes, proxy, jpg, thumb,
+// jpg_name, thumb_name}: the raw and the render's files; a refusal
+// rejects with why
+async function vwCheck(r, n, size) {
+  const v = await ft("libraryFrame", { read: r, n, size });
+  if (v.why) throw new Error(v.why);
+  return v;
+}
 // frame n of scan id rendered again with today's libft, its dust taken
 // off on the way (dust.js) when the frame has dust removal. Each step
 // says where it is; a refusal says why and leaves out/ and scan.json as
@@ -315,12 +285,12 @@ async function vwRenderNow(id, n, tell) {
   vwButtons();
   try {
     if (!libWritable()) throw new Error("no library open for writing (card C)");
-    const r = await scanRead(id);
-    if (r.state !== "ok") throw new Error("scan.json " + r.state + ": " + r.why);
-    const s = r.scan,
+    // scan.json's checks (the engine's: qx_library_view.c), its raw's
+    // size checked again once read; v: the raw and the render's files
+    const r = await scanRead(id),
+      v = await vwCheck(r, n, null),
+      s = r.scan,
       f = s.frames.find((x) => x.n === n);
-    if (!f || !f.raw) throw new Error("frame " + n + " has no raw in scan.json");
-    if (!s.proxy) throw new Error("scan.json names no strip proxy (the strip's balance)");
     const dir = await vwScanDir(id),
       file = async (path) => {
         try {
@@ -329,23 +299,20 @@ async function vwRenderNow(id, n, tell) {
           throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)), { cause: e });
         }
       },
-      raw = await file(f.raw.file);
-    if (raw.size !== f.raw.bytes)
-      throw new Error(f.raw.file + " is " + raw.size + " bytes, scan.json recorded " + f.raw.bytes +
-                      ": it changed since the scan");
-    const proxy = new Uint8Array(await (await file(s.proxy)).arrayBuffer()),
+      raw = await file(v.raw);
+    await vwCheck(r, n, raw.size);
+    const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
       head = new Uint8Array(await raw.slice(0, VW_HEAD_BYTES).arrayBuffer()),
       recipe = { frame: n, stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
                  detail: f.detail, job: s.job || s.detected, thumb: THUMB_EDGE };
     rendering = true;
     const b = await ft.t("renderBegin", [proxy.buffer, head.buffer], recipe, proxy, head, raw.size);
-    // its files: the names scan.json has, else the raw's (raw/01_2.dng:
-    // out/01_2.jpg); out/ made again when deleted
-    const base = f.raw.file.slice(4).replace(/\.dng$/, ""),
-      jpgPath = f.out ? f.out.file : "out/" + base + ".jpg",
-      thumbPath = f.out ? f.out.thumb : "out/thumbs/" + base + ".jpg",
+    // its files (vwCheck's): the names scan.json has, else the raw's
+    // (raw/01_2.dng: out/01_2.jpg); out/ made again when deleted
+    const jpgPath = v.jpg,
+      thumbPath = v.thumb,
       outDir = await dir.getDirectoryHandle("out", { create: true }),
-      jpg = await vwSink(outDir, jpgPath.slice(4)),
+      jpg = await vwSink(outDir, v.jpg_name),
       thumbs = await outDir.getDirectoryHandle("thumbs", { create: true });
     open.push(jpg);
     // the frame's own balance first: every row as scanned, once (the
@@ -388,7 +355,7 @@ async function vwRenderNow(id, n, tell) {
     const e = await ft("renderEnd");
     if (!e.thumb) throw new Error("the engine made no thumb");
     await jpg.put(e.jpg);
-    const thumb = await vwSink(thumbs, thumbPath.slice(11));
+    const thumb = await vwSink(thumbs, v.thumb_name);
     open.push(thumb);
     await thumb.put(e.thumb);
     // both whole: each put in place of the one before

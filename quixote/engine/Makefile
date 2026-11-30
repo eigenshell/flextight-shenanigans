@@ -9,7 +9,7 @@ all: ftdev purity-web
 # the engine's own modules (qx_*.c), the page's logic in C: each is
 # linked into ftdev and the wasm builds, and has its C test in test/
 QX_UNITS = qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
-	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields
+	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
@@ -90,7 +90,10 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_focusmap_boot ftw_holder_decide_end ftw_resolution_buttons \
 	ftw_dust_plan \
 	ftw_update_view ftw_microcode_status ftw_microcode_sent \
-	ftw_microcode_picked ftw_spool_ends_whole ftw_text_fields
+	ftw_microcode_picked ftw_spool_ends_whole ftw_text_fields \
+	ftw_library_view_words ftw_library_view_look ftw_library_view_tiles \
+	ftw_library_view_frame ftw_library_view_editor ftw_library_view_fit \
+	ftw_library_view_canvas ftw_library_view_merge ftw_library_view_name
 
 wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
 
@@ -123,9 +126,15 @@ wasm/gpu_%.o: %.c
 	$(WCC) $(WCFLAGS) $(foreach f,$(GPU_STEPS),-D$(f)=$(f)_on_cpu) \
 	    $(DEPFLAGS) -c -o $@ $<
 
+# the qx modules are glue (once per change, never per pixel): small over
+# fast, so the page's wasm stays light; qx_gpu.c keeps -O2 (its own rule)
+wasm/qx_gpu.o: qx_gpu.c
+	@mkdir -p wasm
+	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ qx_gpu.c
+
 wasm/qx_%.o: qx_%.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ $<
+	$(WCC) $(WCFLAGS) -Oz $(DEPFLAGS) -c -o $@ $<
 
 WASM_QX_OBJ = $(addprefix wasm/,$(QX_OBJ))
 

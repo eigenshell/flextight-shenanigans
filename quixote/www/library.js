@@ -143,8 +143,8 @@ async function libRefresh() {
   lib.state = now.state;
   lib.why = now.why;
   if (typeof outShow === "function") {
-    outShow();
     outGate();
+    await outShow();
   }
   return lib;
 }
@@ -163,8 +163,8 @@ async function libPermission(ask) {
     lib.perm = p;
     lib.state = "";
     if (typeof outShow === "function") {
-      outShow();
       outGate();
+      await outShow();
     }
   }
   return p;
@@ -291,28 +291,17 @@ async function scanLook(id, dir) {
   r.why = s.why;
   if (s.state !== "ok") return r;
   r.scan = s.scan;
-  const known = new Set(["scan.json"]),
-    size = async (p) => (await files.get(p).getFile()).size;
-  if (s.scan.proxy !== null) {
-    known.add(s.scan.proxy);
-    r.proxy = files.has(s.scan.proxy) ? "ok" : "missing";
-  }
-  for (const f of s.scan.frames) {
-    let raw = "none",
-      out = "not rendered";
-    if (f.raw) {
-      known.add(f.raw.file);
-      if (!files.has(f.raw.file)) raw = "missing";
-      else raw = (await size(f.raw.file)) === f.raw.bytes ? "ok" : "size changed";
-    }
-    if (f.out) {
-      known.add(f.out.file);
-      known.add(f.out.thumb);
-      if (files.has(f.out.file) && files.has(f.out.thumb)) out = "rendered";
-    }
-    r.frames.push({ n: f.n, raw, out });
-  }
-  r.unknown = [...files.keys()].filter((p) => !known.has(p)).sort();
+  // the sizes of the raws scan.json names that are in the folder; the
+  // engine (qx_library_view.c) holds them and the listing against it
+  const sizes = new Map();
+  for (const f of s.scan.frames)
+    if (f.raw && files.has(f.raw.file) && !sizes.has(f.raw.file))
+      sizes.set(f.raw.file, (await files.get(f.raw.file).getFile()).size);
+  const v = await ft("libraryLook", { scan: s.scan,
+                                      files: [...files.keys()].map((p) => [p, sizes.has(p) ? sizes.get(p) : null]) });
+  r.proxy = v.proxy;
+  r.frames = v.frames;
+  r.unknown = v.unknown;
   return r;
 }
 // a scan.json's text as found -> a promise of {state, why, scan} (scan:
@@ -328,14 +317,9 @@ const scanCheck = (scan) => ft("scanCheck", JSON.stringify(scan));
 // that date among scans/ (any entry: a name in use is never given), 001
 // for the day's first; date "YYYY-MM-DD" (index.html's today())
 async function scanName(date, dir = lib.dir) {
-  let top = 0;
-  const s = (await libList(dir)).get("scans");
-  if (s && s.kind === "directory")
-    for (const n of (await libList(s)).keys()) {
-      const m = n.match(/^(\d{4}-\d\d-\d\d)_(\d{3,})$/);
-      if (m && m[1] === date) top = Math.max(top, +m[2]);
-    }
-  return date + "_" + String(top + 1).padStart(3, "0");
+  const s = (await libList(dir)).get("scans"),
+    names = s && s.kind === "directory" ? [...(await libList(s)).keys()] : [];
+  return ft("libraryName", { date, names });
 }
 // a scan's scan.json, read and checked: {state, why, scan}. A scan
 // folder that is not there throws

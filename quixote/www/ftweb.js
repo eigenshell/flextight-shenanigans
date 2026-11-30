@@ -631,6 +631,21 @@ const ops = {
   // a spool's last bytes -> whether its last record is crop 0's END
   // (stream.js's SD.wholes; qx_spool)
   spoolEndsWhole: tail => withPut([tail], (p, n) => X.ftw_spool_ends_whole(w, p, n) === 1),
+  // the library as the page shows it (qx_library_view.h says each one's
+  // object in and out): card C's and the viewer's words (output.js,
+  // viewer.js); a scan folder against its scan.json, a new scan's id
+  // (library.js); a scan's tiles, a frame's checks before a render or an
+  // edit (viewer.js); the editor's panel, fit, canvases and save
+  // (editor.js)
+  libraryWords: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_words(w, ...a)), JSON.parse(text()))),
+  libraryLook: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_look(w, ...a)), JSON.parse(text()))),
+  libraryTiles: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_tiles(w, ...a)), JSON.parse(text()))),
+  libraryFrame: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_frame(w, ...a)), JSON.parse(text()))),
+  libraryName: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_name(w, ...a)), JSON.parse(text()))),
+  editorView: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_editor(w, ...a)), JSON.parse(text()))),
+  editorFit: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_fit(w, ...a)), JSON.parse(text()))),
+  editorCanvas: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_canvas(w, ...a)), JSON.parse(text()))),
+  editorMerge: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_merge(w, ...a)), JSON.parse(text()))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls
@@ -644,7 +659,7 @@ const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderM
 const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint",
-                      "view"]);
+                      "view", "libraryWords", "editorView", "editorFit", "editorCanvas"]);
 const waiting = [];
 let running = false;
 async function run() {

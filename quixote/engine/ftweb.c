@@ -55,6 +55,7 @@
 #include "qx_job_text.h"
 #include "qx_keymap.h"
 #include "qx_library.h"
+#include "qx_library_view.h"
 #include "qx_scan.h"
 #include "qx_spool.h"
 #include "qx_texts.h"
@@ -4732,3 +4733,48 @@ int ftw_spool_ends_whole(ftw* w, const unsigned char* tail, size_t n) {
 }
 
 int ftw_text_fields(ftw* w) { return out_take(w, qx_fields_json(w->text)); }
+
+/* a qx_library_view call: its JSON text out, or its error */
+static int out_view(ftw* w, char* (*view)(const char*, size_t, ft_err*),
+                    const char* text, size_t n) {
+  ft_err error;
+  char* said = view(text, n, &error);
+  if(said == NULL) return fail_e(w, &error);
+  return out_take(w, said);
+}
+
+int ftw_library_view_words(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_words, text, n);
+}
+
+int ftw_library_view_look(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_look, text, n);
+}
+
+int ftw_library_view_tiles(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_tiles, text, n);
+}
+
+int ftw_library_view_frame(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_frame, text, n);
+}
+
+int ftw_library_view_editor(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_editor, text, n);
+}
+
+int ftw_library_view_fit(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_fit, text, n);
+}
+
+int ftw_library_view_canvas(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_canvas, text, n);
+}
+
+int ftw_library_view_merge(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_merge, text, n);
+}
+
+int ftw_library_view_name(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_name, text, n);
+}
