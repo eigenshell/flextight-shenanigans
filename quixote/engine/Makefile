@@ -8,7 +8,7 @@ all: ftdev purity-web
 
 # the engine's own modules (qx_*.c), the page's logic in C: each is
 # linked into ftdev and the wasm builds, and has its C test in test/
-QX_UNITS = qx_json qx_scan qx_job_text
+QX_UNITS = qx_json qx_scan qx_job_text qx_dust_model
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
@@ -82,7 +82,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
 	ftw_microcode_check \
 	ftw_scan_state ftw_scan_check \
-	ftw_job_is_structural ftw_job_changed ftw_job_with_peeks
+	ftw_job_is_structural ftw_job_changed ftw_job_with_peeks \
+	ftw_dust_model
 
 wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
 

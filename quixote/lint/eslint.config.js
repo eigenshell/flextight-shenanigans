@@ -17,10 +17,17 @@ import globals from "globals";
 const WWW = path.resolve(import.meta.dirname, "../www");
 const PARSE = { ecmaVersion: "latest", sourceType: "script" };
 
-// the names a script declares at its top level
+// the names a script declares at its top level (none when it does not
+// parse: eslint then reports the syntax error in that file)
 function read_top_level_names(source) {
   const names = [];
-  for (const statement of espree.parse(source, PARSE).body) {
+  let body = [];
+  try {
+    body = espree.parse(source, PARSE).body;
+  } catch {
+    return names;
+  }
+  for (const statement of body) {
     if (statement.type === "FunctionDeclaration" ||
         statement.type === "ClassDeclaration") {
       names.push(statement.id.name);

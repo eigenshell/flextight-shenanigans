@@ -49,6 +49,7 @@
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
 #include "ft_version.h"
+#include "qx_dust_model.h"
 #include "qx_job_text.h"
 #include "qx_scan.h"
 
@@ -4515,4 +4516,27 @@ int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
   size_t pairs = count > 0 ? (size_t)count : 0;
   return out_take(w, qx_job_text_with_peeks(text, n, (const int32_t*)peeks,
                                             pairs, default_peek));
+}
+
+int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part) {
+  qx_dust_model model;
+  ft_err error;
+  if(qx_dust_model_read(bytes, n, &model, &error) != 0)
+    return fail_e(w, &error);
+  int rc = 0;
+  if(part == 0) {
+    rc = out_take(w, qx_dust_model_layout(&model));
+  } else {
+    size_t length = model.data_count * sizeof *model.data;
+    out_reset(w);
+    rc = out_room(w, length) != 0 ? fail(w, "out of memory") : 0;
+    if(rc == 0) {
+      /* the floats' bytes as they lie (little-endian: wasm's, and the
+       * page's, which dust.js checks) */
+      memcpy(w->out, model.data, length);
+      w->nout = length;
+    }
+  }
+  qx_dust_model_free(&model);
+  return rc;
 }

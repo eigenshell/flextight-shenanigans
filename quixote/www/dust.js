@@ -31,12 +31,14 @@
 // viewer.js.
 //
 // dust.bin (306 KB) sits beside this file in git (.forgejo/hygiene.sh
-// lets our own models through) and deploys with the page. DUST_SHA256
-// pins the one measured: another file is refused, never run.
+// lets our own models through) and deploys with the page. The engine
+// (quixote/engine/qx_dust_model.c) pins the one measured by its SHA-256
+// (another file is refused, never run), checks it against the U-Net's
+// shape and lays its weights out for the shaders, with the blurs'
+// kernels and the repair's ellipse masks.
 "use strict";
 
-const DUST_MODEL = "dust.bin",
-  DUST_SHA256 = "da6f2597ce037fc298a0faf2876ff5664321f0ae20d001c6294c30bb57e2b7df";
+const DUST_MODEL = "dust.bin";
 
 // a tile's own pixels, and the context around it (each side)
 const DUST_TILE = 512,
@@ -53,12 +55,6 @@ const DUST_TILE = 512,
   // density per network input unit, density per output unit (softplus)
   DUST_IN_SCALE = 0.3,
   DUST_OUT_UNIT = 0.1,
-  // the input's blurred copy, the gate's soft edge, the colour weight's
-  // edge, the colour smoothing (sigmas, pixels)
-  DUST_SIGMA_INPUT = 4,
-  DUST_SIGMA_GATE = 1.5,
-  DUST_SIGMA_WEIGHT = 1,
-  DUST_SIGMA_COLOUR = 4,
   // the smallest frame side the network's 4 halvings take
   DUST_MIN_SIDE = 64,
   // the resolutions it was measured at: the preview (525) and index.html's
@@ -70,108 +66,10 @@ const DUST_SPAN = DUST_TILE + 2 * DUST_MARGIN;
 const DUST_PLANES = 7,
   // the network's levels (4 halvings)
   DUST_LEVELS = 5;
-// the convs of a network of these channels per level, as dust.bin holds
-// them: [out, in, kernel]; down 0..4, up 3..0, the last 1x1
-function dustShapes(widths) {
-  const c = [];
-  for (let k = 0; k < DUST_LEVELS; k++)
-    c.push([widths[k], k ? widths[k - 1] : DUST_PLANES, 3], [widths[k], widths[k], 3]);
-  for (let k = DUST_LEVELS - 2; k >= 0; k--)
-    c.push([widths[k], widths[k + 1] + widths[k], 3], [widths[k], widths[k], 3]);
-  c.push([3, widths[0], 1]);
-  return c;
-}
 // one uniform slot per dispatch (minUniformBufferOffsetAlignment); the
 // network's slots first, the repair's from DUST_SLOTS
 const DUST_SLOT = 256,
   DUST_SLOTS = 32;
-
-// dust.bin: "FTDM", u32 version 2, u32 count, then per conv u32 out, in,
-// kernel, a float32 scale per output, its weights [out][in][ky][kx] as
-// int8 (weight = int8 x its output's scale; BatchNorm folded in), its
-// float32 biases -> {widths, convs: [{out, in, k, w, b}]} (Float32Array).
-// The widths come from the convs (each a multiple of 16: the conv shader's
-// outputs per thread), checked against the U-Net's shape
-function dustParse(bytes) {
-  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-    bad = (why) => new Error("dust.bin: " + why);
-  if (bytes.length < 12 || String.fromCharCode(...bytes.subarray(0, 4)) !== "FTDM")
-    throw bad("not a dust network");
-  if (v.getUint32(4, true) !== 2) throw bad("version " + v.getUint32(4, true) + ", this page reads 2");
-  const count = v.getUint32(8, true),
-    convs = [];
-  let at = 12;
-  for (let n = 0; n < count; n++) {
-    if (at + 12 > bytes.length) throw bad("ends early");
-    const [o, i, k] = [0, 4, 8].map((d) => v.getUint32(at + d, true));
-    at += 12;
-    const w = new Float32Array(o * i * k * k),
-      b = new Float32Array(o),
-      per = i * k * k;
-    if (at + 8 * o + w.length > bytes.length) throw bad("ends early");
-    const scale = [];
-    for (let j = 0; j < o; j++, at += 4) scale.push(v.getFloat32(at, true));
-    for (let j = 0; j < w.length; j++, at++) w[j] = v.getInt8(at) * scale[Math.floor(j / per)];
-    for (let j = 0; j < o; j++, at += 4) b[j] = v.getFloat32(at, true);
-    convs.push({ out: o, in: i, k, w, b });
-  }
-  if (at !== bytes.length) throw bad((bytes.length - at) + " bytes past its last conv");
-  const widths = [];
-  for (let k = 0; k < DUST_LEVELS; k++) widths.push(convs[2 * k] ? convs[2 * k].out : 0);
-  const shapes = dustShapes(widths);
-  if (count !== shapes.length) throw bad(count + " convs, a U-Net of " + DUST_LEVELS + " levels has " + shapes.length);
-  convs.forEach((c, n) => {
-    const [o, i, k] = shapes[n];
-    if (c.out !== o || c.in !== i || c.k !== k)
-      throw bad("conv " + n + " is " + [c.out, c.in, c.k].join("x") + ", not " + [o, i, k].join("x"));
-  });
-  if (widths.some((x) => x % 16)) throw bad("channels " + widths.join(" ") + ": each a multiple of 16");
-  return { widths, convs };
-}
-// the weights as the shaders read them, one Float32Array: each 3x3 conv
-// [in][ky*3+kx][out] then its biases, each at a multiple of 4 floats;
-// the last (1x1) conv [out][in] then its 3 biases -> {data, at: [{w, b}]}
-// (float offsets)
-function dustPack(convs) {
-  const at = [];
-  let n = 0;
-  const take = (k) => {
-    const o = n;
-    n += Math.ceil(k / 4) * 4;
-    return o;
-  };
-  for (const c of convs) at.push({ w: take(c.w.length), b: take(c.b.length) });
-  const data = new Float32Array(n);
-  convs.forEach((c, j) => {
-    const { w, b } = at[j];
-    if (c.k === 3)
-      for (let o = 0; o < c.out; o++)
-        for (let i = 0; i < c.in; i++)
-          for (let q = 0; q < 9; q++) data[w + (i * 9 + q) * c.out + o] = c.w[(o * c.in + i) * 9 + q];
-    else data.set(c.w, w);
-    data.set(c.b, b);
-  });
-  return { data, at };
-}
-// a Gaussian kernel as OpenCV makes it for a float image (ksize
-// round(8 sigma + 1) | 1, normalised): its taps
-function dustGauss(sigma) {
-  const r = (Math.round(sigma * 8 + 1) | 1) >> 1,
-    k = [];
-  for (let i = -r; i <= r; i++) k.push(Math.exp((-i * i) / (2 * sigma * sigma)));
-  const s = k.reduce((a, b) => a + b, 0);
-  return k.map((x) => x / s);
-}
-// OpenCV's MORPH_ELLIPSE of (2r+1) x (2r+1) as bits, row by row
-function dustEllipse(r) {
-  let bits = 0;
-  for (let y = 0; y <= 2 * r; y++) {
-    const dy = y - r,
-      dx = Math.round(r * Math.sqrt((r * r - dy * dy) / (r * r)));
-    for (let x = Math.max(r - dx, 0); x < Math.min(r + dx + 1, 2 * r + 1); x++) bits |= 1 << (y * (2 * r + 1) + x);
-  }
-  return bits;
-}
 
 const DUST_WGSL_COMMON = `
 const LOG2_10 = 3.32192809488736235;
@@ -554,26 +452,13 @@ async function dustOpen() {
   });
   const r = await fetch(DUST_MODEL);
   if (!r.ok) throw new Error(DUST_MODEL + " (the dust network): " + r.status + " " + r.statusText);
-  const bytes = new Uint8Array(await r.arrayBuffer()),
-    sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
-      .map((b) => b.toString(16).padStart(2, "0")).join("");
-  if (sha !== DUST_SHA256)
-    throw new Error(DUST_MODEL + " is not the dust network this page was measured with (SHA-256 " +
-                    sha.slice(0, 12) + "..., wants " + DUST_SHA256.slice(0, 12) + "...)");
-  const parsed = dustParse(bytes),
-    net = dustPack(parsed.convs);
+  // checked (its SHA-256 pinned), its weights packed and every kernel
+  // the blurs take, one after another: the engine's
+  const net = await ft("dustModel", new Uint8Array(await r.arrayBuffer()));
   const weights = device.createBuffer({ size: net.data.byteLength,
                                         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(weights, 0, net.data);
-  // every kernel the blurs take, one after another
-  const kern = [],
-    k0 = {};
-  for (const [name, sigma] of [["input", DUST_SIGMA_INPUT], ["gate", DUST_SIGMA_GATE],
-                               ["weight", DUST_SIGMA_WEIGHT], ["colour", DUST_SIGMA_COLOUR]]) {
-    const k = dustGauss(sigma);
-    k0[name] = { at: kern.length, r: k.length >> 1 };
-    kern.push(...k);
-  }
+  const kern = net.kernels;
   const kernels = device.createBuffer({ size: Math.ceil(kern.length / 4) * 16,
                                         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(kernels, 0, new Float32Array(kern));
@@ -582,8 +467,8 @@ async function dustOpen() {
     const module = device.createShaderModule({ code: DUST_WGSL_COMMON + code });
     pipes[name] = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
   }));
-  return { device, gpu, pipes, weights, at: net.at, kernels, k0, widths: parsed.widths,
-           shapes: dustShapes(parsed.widths) };
+  return { device, gpu, pipes, weights, at: net.at, kernels, k0: net.k0, widths: net.widths,
+           shapes: net.shapes, ellipse: net.ellipse };
 }
 
 // the cleaner of one frame (columns x rows at ppi): {push(bytes) -> the
@@ -838,11 +723,11 @@ function dustMake(net, W, H, scale) {
       kc = net.k0.colour;
     put(R.accept[lift], base);
     put(R.spots, base);
-    put(R.grow, [...base, 2, dustEllipse(2)]);
-    put(R.edgeGrow, [...base, 1, dustEllipse(1)]);
+    put(R.grow, [...base, 2, net.ellipse[2]]);
+    put(R.edgeGrow, [...base, 1, net.ellipse[1]]);
     put(R.edgeX, blur(kg, 1, 0));
     put(R.edgeY, blur(kg, 1, 1));
-    put(R.weightGrow, [...base, 2, dustEllipse(2)]);
+    put(R.weightGrow, [...base, 2, net.ellipse[2]]);
     put(R.weightX, blur(kw, 1, 0));
     put(R.weightY, blur(kw, 1, 1));
     put(R.lifted[lift], base);

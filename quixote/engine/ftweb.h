@@ -591,4 +591,9 @@ int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
 int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
                        int count, int default_peek);
 
+/* dust.bin's bytes checked and laid out for the page's shaders
+ * (qx_dust_model.c) -> out: part 0 the layout's JSON, part 1 the packed
+ * weights (float32s). -1 when the file is refused, saying why. */
+int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part);
+
 #endif

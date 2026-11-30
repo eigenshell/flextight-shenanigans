@@ -547,6 +547,15 @@ const ops = {
   // default (0/1) for every other frame -> the text
   jobWithPeeks: (t, pairs, dflt) => withPut([t], (p, n) => withInts(pairs, (q, k) =>
     (ok(X.ftw_job_with_peeks(w, p, n, q, k >> 1, dflt)), text()))),
+  // dust.bin's bytes -> {widths, shapes, at, kernels, k0, ellipse, data:
+  // the packed weights (Float32Array)}, or the refusal (dust.js)
+  dustModel: bytes => withPut([bytes], (p, n) => {
+    ok(X.ftw_dust_model(w, p, n, 0));
+    const layout = JSON.parse(text());
+    ok(X.ftw_dust_model(w, p, n, 1));
+    const floats = out();
+    return { ...layout, data: new Float32Array(floats.buffer, floats.byteOffset, floats.length >> 2) };
+  }),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

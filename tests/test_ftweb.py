@@ -2486,3 +2486,61 @@ def test_wasm_job_text_ops(wasm):
         "[frame 2]\ntype = full\n",
         "[frame 1]\npeek = yes\ntype = full\nwindow = 1 2 3 4\n\n"
         "[frame 2]\npeek = yes\ntype = full\n"]
+
+
+
+# the old dust.js's dustGauss (the page's kernels before the engine made
+# them), in node: V8's Math.exp
+GAUSS_JS = r"""
+const gauss = (sigma) => {
+  const r = (Math.round(sigma * 8 + 1) | 1) >> 1, k = [];
+  for (let i = -r; i <= r; i++) k.push(Math.exp((-i * i) / (2 * sigma * sigma)));
+  const s = k.reduce((a, b) => a + b, 0);
+  return k.map((x) => x / s);
+};
+console.log(JSON.stringify(Array.from(new Float32Array(
+  [4, 1.5, 1, 4].flatMap(gauss)))));
+"""
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_dust_model_op(wasm):
+    """dust.js's network (qx_dust_model.c through the worker): dust.bin
+    laid out as the old dust.js laid it out, its weights' floats pinned,
+    the kernels the old ones as the shaders get them (float32); another
+    file refused by its SHA-256"""
+    bin_path = ROOT / "quixote" / "www" / "dust.bin"
+    js = OPS_JS.replace(
+        "for (const [op, args] of JSON.parse(calls))",
+        "for (const [op, args] of JSON.parse(calls).map(([o, a]) => "
+        "[o, a.map(x => x === 'DUST' ? new Uint8Array(fs.readFileSync("
+        + json.dumps(str(bin_path)) + ")) : x === 'OTHER' ? "
+        "new Uint8Array(fs.readFileSync(" + json.dumps(str(bin_path)) +
+        ")).map((b, i) => i === 99 ? b ^ 1 : b) : x)]))").replace(
+        "said.push(await ft(op, ...args)",
+        "said.push(await ft(op, ...args).then(r => r && r.data ? "
+        "Object.assign(r, { data: require('crypto').createHash('sha256')"
+        ".update(Buffer.from(r.data.buffer, r.data.byteOffset, "
+        "r.data.byteLength)).digest('hex') }) : r)")
+    r = subprocess.run([NODE, "-e", js,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm[2]),
+                        json.dumps([["dustModel", ["DUST"]],
+                                    ["dustModel", ["OTHER"]]])],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    net, other = json.loads(r.stdout)
+    assert net["data"] == ("417df30e54adc120eade8cd8a7c0b949cf80e1987db84e3"
+                           "f97e8dc9bc8df9a21")
+    assert net["widths"] == [16, 32, 48, 48, 48]
+    assert net["ellipse"] == [0, 186, 5242852]
+    assert net["k0"]["colour"] == {"at": 55, "r": 16}
+    g = subprocess.run([NODE, "-e", GAUSS_JS], capture_output=True,
+                       text=True)
+    assert g.returncode == 0, g.stderr
+    f32 = [struct.unpack("<f", struct.pack("<f", x))[0]
+           for x in net["kernels"]]
+    assert f32 == json.loads(g.stdout)
+    assert other["error"].startswith("dust.bin is not the dust network "
+                                     "this page was measured with (SHA-256 ")
