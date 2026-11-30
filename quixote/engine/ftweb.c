@@ -51,6 +51,7 @@
 #include "ft_version.h"
 #include "qx_dust_model.h"
 #include "qx_job_text.h"
+#include "qx_keymap.h"
 #include "qx_scan.h"
 
 /* the crops one sweep task may score (ftwebd allows 8) */
@@ -4540,3 +4541,5 @@ int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part) {
   qx_dust_model_free(&model);
   return rc;
 }
+
+int ftw_keymaps(ftw* w) { return out_take(w, qx_keymap_json()); }

@@ -4265,111 +4265,19 @@ async function wrFail(q, why) {
   q.fin(0);
   wrShow();
 }
-// keymaps: presets matched on the typed character (a key's shifted
-// symbol beside it); the same physical block in every preset
-const COMMON = {
-  arrowleft: "prev",
-  arrowright: "next",
-  home: "first",
-  end: "last",
-  enter: "confirm",
-  x: "skip",
-  backspace: "undo",
-  0: "reset",
-  escape: "esc",
-  "?": "keys",
-  "/": "keys",
-};
-const KEYMAPS = {
-  qwerty: {
-    q: "d+",
-    a: "d-",
-    w: "c+",
-    s: "c-",
-    e: "m+",
-    d: "m-",
-    r: "y+",
-    f: "y-",
-    t: "left",
-    g: "right",
-    n: "name",
-    z: "zoom",
-    c: "split-here",
-    v: "merge-next",
-    u: "res+",
-    j: "res-",
-    m: "peek",
-    ctrl: { z: "undo-edit", Z: "redo-edit" },
-  },
-  dvorak: {
-    "'": "d+",
-    '"': "d+",
-    a: "d-",
-    ",": "c+",
-    "<": "c+",
-    o: "c-",
-    ".": "m+",
-    ">": "m+",
-    e: "m-",
-    p: "y+",
-    u: "y-",
-    y: "left",
-    i: "right",
-    b: "name",
-    f: "zoom",
-    j: "split-here",
-    k: "merge-next",
-    g: "res+",
-    h: "res-",
-    m: "peek",
-    ctrl: { z: "undo-edit", Z: "redo-edit" },
-  },
-};
-const ACT = {
-  "c+": "C +",
-  "c-": "C −",
-  "m+": "M +",
-  "m-": "M −",
-  "y+": "Y +",
-  "y-": "Y −",
-  "d+": "D +",
-  "d-": "D −",
-  left: "turn left",
-  right: "turn right",
-  name: "edit the name",
-  zoom: "zoom 1:1 / fit",
-  prev: "previous frame",
-  next: "next frame",
-  first: "first frame",
-  last: "last frame",
-  confirm: "confirm, next",
-  skip: "skip, next",
-  undo: "back to pending",
-  reset: "reset C/M/Y/D",
-  esc: "close / leave",
-  keys: "this keymap",
-  "split-here": "split here",
-  "merge-next": "merge with next",
-  "undo-edit": "undo last edit",
-  "redo-edit": "redo",
-  "res+": "resolution up",
-  "res-": "resolution down",
-  peek: "focus peek on / off",
-};
-const preset = () => (KEYMAPS[ls("keys")] ? ls("keys") : "qwerty");
+// keymaps (the engine's qx_keymap.c: qwerty and dvorak, matched on the
+// typed character, a key's shifted symbol beside it; the same physical
+// block in every preset): read once, then looked up at once (a key's
+// default is stopped while its event is handled). null until the engine
+// answers, which is before the review shows (its first call)
+let KM = null;
+ft("keymaps").then(
+  (k) => (KM = k),
+  (e) => st("keymaps: " + e.message, 1),
+);
+const preset = () => (KM && KM.keys[ls("keys")] ? ls("keys") : "qwerty");
 // an action's first key in the active preset (its hint beside the control)
-function keyFor(a) {
-  const p = preset(),
-    m = Object.assign({}, COMMON, KEYMAPS[p]),
-    k = Object.keys(m).find((x) => m[x] === a) || "";
-  if (k) return { arrowleft: "←", arrowright: "→", enter: "Enter" }[k] || k;
-  // the preset's Ctrl table: Ctrl+Z, Ctrl+Shift+Z
-  const ctrl = KEYMAPS[p].ctrl || {},
-    c = Object.keys(ctrl).find((x) => ctrl[x] === a);
-  return c
-    ? "Ctrl+" + (c !== c.toLowerCase() ? "Shift+" : "") + c.toUpperCase()
-    : "";
-}
+const keyFor = (a) => (KM && KM.hint[preset()][a]) || "";
 function act(a) {
   const m = a.match(/^([cmyd])([+-])$/);
   if (m) return click("cmyd".indexOf(m[1]), m[2] === "+" ? 1 : -1);
@@ -4406,37 +4314,19 @@ function keymap() {
     k.hidden = true;
     return;
   }
+  // the engine's rows: each action's keys and what it does
   const p = preset(),
-    m = Object.assign({}, KEYMAPS[p]),
-    rows = [];
-  const by = {};
-  for (const [key, a] of Object.entries(Object.assign({}, COMMON, m))) {
-    // the ctrl table's entries are not plain keys: they are read below
-    if (typeof a !== "string") continue;
-    (by[a] = by[a] || []).push(
-      key.length > 1 ? key[0].toUpperCase() + key.slice(1) : key.toUpperCase(),
-    );
-  }
-  for (const [key, a] of Object.entries(m.ctrl || {}))
-    (by[a] = by[a] || []).push(
-      "Ctrl+" +
-        (key !== key.toLowerCase() ? "Shift+" : "") +
-        key.toUpperCase(),
-    );
-  for (const a of Object.keys(ACT))
-    if (by[a])
-      rows.push(
+    rows = (KM ? KM.rows[p] : []).map(
+      ([keys, what]) =>
         "<tr><td>" +
-          by[a]
-            .map((x) => "<kbd>" + x.replace(/</g, "&lt;") + "</kbd>")
-            .join(" ") +
-          "</td><td>" +
-          ACT[a] +
-          "</td></tr>",
-      );
+        keys.map((x) => "<kbd>" + x.replace(/</g, "&lt;") + "</kbd>").join(" ") +
+        "</td><td>" +
+        what +
+        "</td></tr>",
+    );
   k.innerHTML =
     '<div class="row"><b>Keys</b><select id="kp" aria-label="Keyboard layout">' +
-    Object.keys(KEYMAPS)
+    (KM ? KM.presets : [])
       .map(
         (x) => "<option" + (x === p ? " selected" : "") + ">" + x + "</option>",
       )
@@ -4463,7 +4353,7 @@ function onKey(e) {
   // a preset's own Ctrl table, checked before the browser keeps the key:
   // Ctrl-Z inside a field stays the browser's
   if (e.ctrlKey && !e.metaKey && !e.altKey) {
-    const t = KEYMAPS[preset()].ctrl || {},
+    const t = (KM && KM.ctrl[preset()]) || {},
       // some platforms report Ctrl-Shift-Z as "z" with shiftKey
       key = e.shiftKey && e.key.toLowerCase() === "z" ? "Z" : e.key,
       a = inField ? "" : t[key];
@@ -4482,7 +4372,7 @@ function onKey(e) {
   }
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase(),
-    a = KEYMAPS[preset()][k] || COMMON[k];
+    a = KM && KM.keys[preset()][k];
   if (!a) return;
   e.preventDefault();
   act(a);

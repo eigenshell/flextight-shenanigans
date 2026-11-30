@@ -596,4 +596,7 @@ int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
  * weights (float32s). -1 when the file is refused, saying why. */
 int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part);
 
+/* the review's keyboard presets (qx_keymap.c) -> out: their JSON */
+int ftw_keymaps(ftw* w);
+
 #endif

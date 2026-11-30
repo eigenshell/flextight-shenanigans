@@ -13,7 +13,7 @@
 // the turn, the dust removal and the noise reduction for the frame);
 // its JPEG is "out of date" until Render (viewer.js vwRender). The
 // noise reduction shows in the JPEG only (at 1:1; the look is too small
-// for it). The keys are the review's preset's (review.js KEYMAPS).
+// for it). The keys are the review's preset's (review.js KM).
 // index.html loads this deferred, after viewer.js.
 "use strict";
 
@@ -499,13 +499,14 @@ async function edClose() {
   document.body.classList.remove("rvon");
   if (location.hash === "#lib") vwShow();
 }
-// the review's preset's keys (review.js KEYMAPS): the clicks, the turn,
+// the review's preset's keys (review.js KM): the clicks, the turn,
 // the frames, Esc closes; none in a field
 function edKey(e) {
   if (!ed || location.hash !== "#lib" || $("ed").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
-  const k = e.key.length === 1 ? e.key : e.key.toLowerCase(),
-    a = Object.assign({}, COMMON, KEYMAPS[preset()])[k] || Object.assign({}, COMMON, KEYMAPS[preset()])[k.toLowerCase()];
+  const keys = KM ? KM.keys[preset()] : {},
+    k = e.key.length === 1 ? e.key : e.key.toLowerCase(),
+    a = keys[k] || keys[k.toLowerCase()];
   if (!a) return;
   const m = a.match(/^([cmyd])([+-])$/),
     go = m ? () => edClick("cmyd".indexOf(m[1]), m[2] === "+" ? 1 : -1)

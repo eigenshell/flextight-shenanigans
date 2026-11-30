@@ -1329,7 +1329,7 @@ async function frames2Mode(out) {
   await previewEnd();
   await ev("startMs=1e9");
   // the keys: Ctrl-Z and Ctrl-Shift-Z in both presets
-  out.ctrl = await ev('["qwerty","dvorak"].map(p=>[KEYMAPS[p].ctrl.z,KEYMAPS[p].ctrl.Z])');
+  out.ctrl = await ev('["qwerty","dvorak"].map(p=>[KM.ctrl[p].z,KM.ctrl[p].Z])');
   // split 3 at its middle; C+2 on the new part
   await pick(3);
   await editStart();

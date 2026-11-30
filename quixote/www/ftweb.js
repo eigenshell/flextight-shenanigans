@@ -547,6 +547,8 @@ const ops = {
   // default (0/1) for every other frame -> the text
   jobWithPeeks: (t, pairs, dflt) => withPut([t], (p, n) => withInts(pairs, (q, k) =>
     (ok(X.ftw_job_with_peeks(w, p, n, q, k >> 1, dflt)), text()))),
+  // the review's keyboard presets -> {presets, keys, ctrl, hint, rows}
+  keymaps: () => (ok(X.ftw_keymaps(w)), JSON.parse(text())),
   // dust.bin's bytes -> {widths, shapes, at, kernels, k0, ellipse, data:
   // the packed weights (Float32Array)}, or the refusal (dust.js)
   dustModel: bytes => withPut([bytes], (p, n) => {

@@ -2544,3 +2544,18 @@ def test_wasm_dust_model_op(wasm):
     assert f32 == json.loads(g.stdout)
     assert other["error"].startswith("dust.bin is not the dust network "
                                      "this page was measured with (SHA-256 ")
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_keymaps_op(wasm):
+    """review.js's keyboard presets (qx_keymap.c through the worker): the
+    user's two layouts, one physical block, the hints and the dialog"""
+    [km] = worker_ops(wasm, [["keymaps", []]])
+    assert km["presets"] == ["qwerty", "dvorak"]
+    assert (km["keys"]["qwerty"]["q"], km["keys"]["dvorak"]["'"]) == \
+        ("d+", "d+")
+    assert km["ctrl"]["dvorak"] == {"z": "undo-edit", "Z": "redo-edit"}
+    assert km["hint"]["qwerty"]["next"] == "→"
+    assert km["rows"]["qwerty"][0] == [["W"], "C +"]
