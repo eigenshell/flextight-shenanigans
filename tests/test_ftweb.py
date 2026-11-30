@@ -369,8 +369,8 @@ def test_engine_quick_jpeg_while_scanning(tools, window_scan, tmp_path):
 @needs_cc
 def test_engine_quick_jpeg_refusals(tools, window_scan, tmp_path):
     """a frame whose window ends before its last row: its end refused
-    (the SOF0 height is fixed); no strip preview: no balance to print
-    with"""
+    (the SOF0 height is fixed); a frame not in the preview: no balance
+    of its own to print with"""
     cli = tools
     pv = preview_raw(tmp_path / "pv")
     wins = windows(tmp_path / "w", window_scan)
@@ -385,11 +385,11 @@ def test_engine_quick_jpeg_refusals(tools, window_scan, tmp_path):
     rows = round(36 / 25.4 * WIN_PPI)
     assert re.fullmatch(r"ftdev: frame 1: jpeg: \d+ of %d rows\n" % rows,
                         r.stderr), r.stderr
-    # an empty preview: no rows to make the strip's proxy (its balance)
+    # an empty preview: the frame is not in it (its balance)
     (tmp_path / "pv" / "strip.raw").write_bytes(b"")
     _, _, r = quick_run(cli, pv, tmp_path / "pv", wins[1:2], 0)
     assert (r.returncode, r.stderr) == \
-        (1, "ftdev: jpeg: no strip proxy (the strip's balance)\n")
+        (1, "ftdev: jpeg: the frame is not in the preview (its balance)\n")
 
 
 def srgb_to_linear(v):
@@ -534,12 +534,12 @@ def test_engine_strip_proxy_is_the_strip_in_16bit(tools, tmp_path):
 
 @needs_cc
 def test_engine_proxy_round_trip(tools, window_scan, tmp_path):
-    """the proxy written and loaded back (ftw_proxy_load, as recover() and
-    re-apply do) is the scan's balance: the JPEG and its .jpg.txt the
-    same bytes as the scan's own (a thumb asked there too: it leaves the
-    JPEG as it was); a proxy with other pixels moves the balance (it is
-    the source); a frame's DNG (over 512 px) and bytes that are no DNG are
-    refused"""
+    """the proxy written and loaded back (ftw_proxy_load, as recover()
+    does): the frame's JPEG and its .jpg.txt the same bytes as the scan's
+    own (a thumb asked there too: it leaves the JPEG as it was); a proxy
+    with other pixels leaves them too (a frame's balance is its own, the
+    proxy is the strip's); a frame's DNG (over 512 px) and bytes that are
+    no DNG are refused"""
     pv = preview_raw(tmp_path / "pv", PV_FRAMES[:3], lines=2480)
     wins = windows(tmp_path / "w", window_scan)[:1]
     proxy = tmp_path / "strip.dng"
@@ -552,7 +552,7 @@ def test_engine_proxy_round_trip(tools, window_scan, tmp_path):
     assert r.returncode == 0, r.stderr
     for name in ("quick_frame01.jpg", "quick_frame01.jpg.txt"):
         assert (back / name).read_bytes() == (scan / name).read_bytes()
-    # the proxy 10 % darker: another balance
+    # the proxy 10 % darker: the strip's balance, not the frame's
     b = bytearray(proxy.read_bytes())
     first = len(b) - len(dng_pixels(bytes(b))[2])
     samples = struct.unpack_from("<%dH" % ((len(b) - first) // 2), b, first)
@@ -563,11 +563,8 @@ def test_engine_proxy_round_trip(tools, window_scan, tmp_path):
     other, _, r = quick_run(tools, pv, tmp_path, wins, 0, "--proxy", darker,
                             name="other")
     assert r.returncode == 0, r.stderr
-    exposure = re.compile(r"^auto_exposure=(\S+)$", re.M)
-    t0 = (scan / "quick_frame01.jpg.txt").read_text()
-    t1 = (other / "quick_frame01.jpg.txt").read_text()
-    assert float(exposure.search(t1).group(1)) != \
-        float(exposure.search(t0).group(1))
+    for name in ("quick_frame01.jpg", "quick_frame01.jpg.txt"):
+        assert (other / name).read_bytes() == (scan / name).read_bytes()
     # a frame's DNG is no proxy; nor are bytes that are no DNG
     dngs, _, r = dng_run(tools, tmp_path / "d", wins)
     assert r.returncode == 0, r.stderr
@@ -815,10 +812,11 @@ def same_picture(a, b):
 
 
 def render_run(cli, raw, proxy, print_, frame, out, *args):
-    """ftdev --render (args: --job, --thumb, --chunk) into out -> (the
-    JPEG's bytes or None, the run)"""
+    """ftdev --render (args: --job, --thumb, --chunk; proxy None: none)
+    into out -> (the JPEG's bytes or None, the run)"""
     out.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run([str(cli), "--render", "--proxy", str(proxy),
+    r = subprocess.run([str(cli), "--render",
+                        *(["--proxy", str(proxy)] if proxy else []),
                         "--print", str(print_), "--frame", str(frame),
                         *map(str, args), "-o", str(out), str(raw)],
                        capture_output=True, text=True)
@@ -830,8 +828,8 @@ def made_scan(tools, d, scan):
     """a scan as the page writes it, made with ftdev: the preview (3
     frames) streamed, its job text and its proxy (strip.dng); windows 1
     and 2 (frame 2 turned 90, clicks 3 -2 0 1) as their scan-time JPEGs
-    with thumbs (the balance from the proxy, as the page's) and their
-    DNGs -> (job path, proxy path, quick dir, dng dir, windows)"""
+    with thumbs (each frame's balance its preview crop's, as the page's)
+    and their DNGs -> (job path, proxy path, quick dir, dng dir, windows)"""
     pv = preview_raw(d / "pv", PV_FRAMES[:3], lines=2480)
     wins = windows(d / "w", scan)[:2]
     _, _, job = stream_run(tools, pv, "--chunk", 99999)
@@ -849,26 +847,33 @@ def made_scan(tools, d, scan):
 @needs_cc
 def test_engine_render_is_the_scan_jpeg(tools, window_scan, tmp_path):
     """re-apply (plan C1): a frame's JPEG made again from its DNG with the
-    scan's recipe (strip.print, the job's film base, the strip's proxy)
-    is the scan-time JPEG by pixels (same_picture; frame 2's turn in the
-    Orientation), its text the scan's print but the base's rounding, its
-    thumb the scan's size; the same bytes however the rows come; another
-    recipe moves the pixels"""
+    scan's recipe (strip.print, the job's film base; the frame's own
+    balance, measured from the DNG) has the scan-time JPEG's size and turn
+    (frame 2's in the Orientation), its text the scan's print but the
+    base's rounding and the balance, its thumb the scan's size; the same
+    bytes however the rows come, and with no proxy (the strip's balance
+    prints no frame); another recipe moves the pixels. Not the scan-time
+    JPEG's pixels here: its balance is its preview crop's, and this
+    synthetic preview's frames are other pictures than the window's"""
     job, proxy, quick, dngs, wins = made_scan(tools, tmp_path, window_scan)
     pr = wins[0].parent / "strip.print"
+    made = {}
     for n in (1, 2):
         raw = dngs / ("dng_frame%02d.dng" % n)
         runs = [render_run(tools, raw, proxy, pr, n, tmp_path / ("r%d_%d" % (
             n, chunk)), "--job", job, "--thumb", 160, "--chunk", chunk)
             for chunk in (1, 64, 0, 99999)]
+        runs.append(render_run(tools, raw, None, pr, n, tmp_path / (
+            "r%d_none" % n), "--job", job, "--thumb", 160))
         for jpg, r in runs:
             assert jpg is not None, r.stderr
             assert jpg == runs[0][0]
         assert re.search(r"^render %02d: \d+ %d$" % (n, len(runs[0][0])),
                          runs[1][1].stdout, re.M), runs[1][1].stdout
+        made[n] = runs[0][0]
         scan_jpg = (quick / ("quick_frame%02d.jpg" % n)).read_bytes()
-        same_picture(runs[0][0], scan_jpg)
-        assert exif_orientation(runs[0][0]) == (5 if n == 1 else 2)
+        assert jpeg_size(made[n]) == jpeg_size(scan_jpg)
+        assert exif_orientation(made[n]) == (5 if n == 1 else 2)
         out = tmp_path / ("r%d_1" % n)
         text = (out / ("render_frame%02d.jpg.txt" % n)).read_text()
         want = (quick / ("quick_frame%02d.jpg.txt" % n)).read_text()
@@ -886,7 +891,7 @@ def test_engine_render_is_the_scan_jpeg(tools, window_scan, tmp_path):
                         tmp_path / "other", "--job", job)
     assert jpg is not None, r.stderr
     with pytest.raises(AssertionError):
-        same_picture(jpg, (quick / "quick_frame01.jpg").read_bytes())
+        same_picture(jpg, made[1])
 
 
 @needs_cc
@@ -1119,7 +1124,8 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_jpeg_abort", "ftw_dng_begin", "ftw_dng_lines",
                  "ftw_dng_end", "ftw_dng_abort", "ftw_decode_table",
                  "ftw_dark_offsets", "ftw_version", "ftw_strip_proxy",
-                 "ftw_proxy_load", "ftw_render_begin", "ftw_render_rows",
+                 "ftw_proxy_load", "ftw_render_begin", "ftw_render_measure",
+                 "ftw_render_rows",
                  "ftw_render_end", "ftw_render_abort", "ftw_sha256_begin",
                  "ftw_sha256_update", "ftw_sha256_end", "ftw_holder_decide",
                  "memory"):
@@ -1342,6 +1348,15 @@ RENDER_WORKER_JS = r"""
     cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
     thumb: 96 }, bytes(proxy), head, b.length);
   const parts = [r.jpg];
+  // the frame's own balance first: every row once (the last begins the
+  // JPEG)
+  let measured = 0;
+  for (let at = r.data; ; at += 64 * r.rowBytes) {
+    const x = await ft("renderMeasure", b.subarray(at, at + 64 * r.rowBytes));
+    parts.push(x.jpg);
+    measured++;
+    if (!x.left) break;
+  }
   let bands = 0;
   for (let at = r.data; ; at += 64 * r.rowBytes) {
     const x = await ft("renderRows", b.subarray(at, at + 64 * r.rowBytes));
@@ -1353,7 +1368,7 @@ RENDER_WORKER_JS = r"""
   parts.push(e.jpg);
   fs.writeFileSync(dir + "/frame02.jpg", Buffer.concat(parts));
   fs.writeFileSync(dir + "/frame02.thumb.jpg", e.thumb);
-  console.log(JSON.stringify({ digest, noneBegun, text: e.text, bands,
+  console.log(JSON.stringify({ digest, noneBegun, text: e.text, bands, measured,
     layout: [r.rows, r.columns, r.data, r.rowBytes],
     after: await said(ft("renderRows", b.subarray(0, 6))),
     review: await ft("printGet", 2),
@@ -1375,7 +1390,8 @@ def test_wasm_render_and_digest_are_native(wasm, tools, window_scan,
     native's, byte for byte; the worker's ops (on ftweb_cpu.wasm: the
     viewer's sha256Begin/Update/End in pieces, renderBegin with the
     recipe as the print setters
-    take it, renderRows a band of 64 rows at a time, renderEnd) give
+    take it, renderMeasure then renderRows a band of 64 rows at a time,
+    renderEnd) give
     ftdev's render and hashlib's digest, on an engine of their own (the
     review's print untouched; rows after the end refused; a proxy that
     is no DNG refused)"""
@@ -1413,7 +1429,7 @@ def test_wasm_render_and_digest_are_native(wasm, tools, window_scan,
     assert said["noneBegun"] == "sha256: none begun"
     w, h, rows = dng_pixels(b)
     assert said["layout"] == [h, w, len(b) - len(rows), w * 6]
-    assert said["bands"] == (h + 63) // 64
+    assert said["bands"] == said["measured"] == (h + 63) // 64
     native = tmp_path / "native"
     assert (out / "frame02.jpg").read_bytes() == \
         (native / "render_frame02.jpg").read_bytes()

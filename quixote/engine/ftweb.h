@@ -157,8 +157,9 @@ int ftw_print_text(ftw* w);
 int ftw_print_state(ftw* w);
 
 /* a frame of the streamed preview (ftw_stream_*) printed with
- * strip.print's emulsion, clicks and turn, its own balance (per-frame,
- * as the share prints it) and the job's film base, at most long_edge px
+ * strip.print's emulsion, clicks and turn, its own balance (per-frame:
+ * its preview crop's stats proxy, as its JPEG takes it) and the job's
+ * film base, at most long_edge px
  * -> out: RGBA rows; *pw x *ph. The review's view of a frame before it
  * is scanned. */
 int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph);
@@ -194,7 +195,8 @@ int ftw_live_begin(ftw* w, const unsigned short* cal, size_t cal_n, int px);
 int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px);
 int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph);
 /* The strip's proxy (library spec, plan Q5): the one source of the
- * strip's balance, at scan time and at every re-apply. Its pixels: the
+ * strip's balance (the live strip's print, ftw_strip_print; a frame's
+ * print is balanced on the frame alone). Its pixels: the
  * stats proxy of every row the streamed preview has (ft_make_share_proxy:
  * the long side, along the strip, FT_PRINT_STATS_EDGE_PIXELS = 512 px,
  * the other side to scale: about 71 px for a 24 mm strip), each sample
@@ -202,8 +204,8 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph);
  * read back as samples / 65535 (as ft_parse_dng reads them): the scan's
  * balance and a re-apply's from raw/strip.dng are the same numbers.
  * It is made at ftw_stream_end from all the preview's rows, or, for a
- * preview stopped before its end, at its first use (ftw_strip_proxy,
- * ftw_jpeg_begin) from the rows it had; ftw_proxy_load replaces it;
+ * preview stopped before its end, at its first use (ftw_strip_proxy)
+ * from the rows it had; ftw_proxy_load replaces it;
  * ftw_stream_begin drops it (ftw_job_load keeps it). Until there is one,
  * ftw_strip_print measures a proxy of the rows in hand, made the same
  * way and not kept.
@@ -249,11 +251,11 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n);
  * none) and .txt (ppi, px, x, y, bin, the share_frame boxes), and frame,
  * one of its share_frames, and thumb_long_edge: the thumb's long side
  * in px (0: no thumb). The box is the preview's (holder mm,
- * ft_locate_share_frame; no detection, no bleed). The print is the live
- * strip preview's (ftw_strip_print: strip.print's emulsion, the strip's
- * balance measured from the strip's proxy, made now from the preview's
- * rows if it has none yet; refused without either) with the frame's
- * clicks; no NR, no sharpening, no resize. The thumb: the JPEG's printed
+ * ft_locate_share_frame; no detection, no bleed). The print is the
+ * frame's preview's (ftw_preview_print: strip.print's emulsion, the
+ * frame's own balance from its preview crop; refused when the frame is
+ * not in the preview) with the frame's clicks; no sharpening, no
+ * resize. The thumb: the JPEG's printed
  * rows, still linear (before the output encoding), box-averaged as they
  * come (thumb column = column x tw / width, row = row x th / height,
  * integer division; tw x th = the frame scaled to thumb_long_edge as
@@ -325,25 +327,31 @@ int ftw_dng_abort(ftw* w, int handle);
  * made again from its DNG (raw/NN.dng, as ftw_dng_* wrote it) with the
  * recipe set on this ftw first: the print (ftw_print_new with the scan's
  * stock, ftw_print_paper its look, ftw_print_clicks and ftw_print_rotate
- * the frame's clicks and turn), the job (ftw_job_load: the film and its
- * base) and the strip's proxy (ftw_proxy_load: the strip's balance,
- * refused without one). The row print is the quick JPEG's (ftw_jpeg_*:
- * the same recipe, text, settings, thumb and bytes per printed row), the
- * rows the DNG's 16-bit samples / 65535 in place of the window's
- * flat-fielded lines: a render of an unchanged recipe is the scan-time
- * JPEG by pixels (the DNG's 16-bit steps apart). One render at a time on
- * an ftw; memory: one row (columns x 3 floats), one JPEG block row and
- * the thumb's (as ftw_jpeg_begin's), never the frame.
- * ftw_render_begin: frame (its clicks and turn in the print), head the
- * DNG's first head_n bytes (at least its header: ft_parse_dng_header,
- * the page reads the first 256 KiB), file_n the file's whole size,
- * thumb_long_edge as ftw_jpeg_begin's (0: no thumb). The DNG must be a
- * linear 16-bit RGB DNG whose strips are one run (ft_dng_stream's: the
- * rows one after the other). An open render is let go first. 0 -> out:
- * the JPEG's first bytes (SOI to SOS), ftw_text: "rows=<n>\ncolumns=<n>
+ * the frame's clicks and turn) and the job (ftw_job_load: the film and
+ * its base). The balance is the frame's own, measured from the DNG's
+ * rows first (ftw_render_measure: averaged into stats-proxy boxes, as
+ * the editor's ftw_look_rows does), so the DNG is read twice. The row
+ * print is the quick JPEG's (ftw_jpeg_*: the same text, settings, thumb
+ * and bytes per printed row), the rows the DNG's 16-bit samples / 65535
+ * in place of the window's flat-fielded lines. The scan-time JPEG's
+ * balance came from the frame's preview crop: a render of an unchanged
+ * recipe is near it, not equal (another scan of the box). One render at a time
+ * on an ftw; memory: one row (columns x 3 floats), one JPEG block row and the
+ * thumb's (as ftw_jpeg_begin's), never the frame. ftw_render_begin: frame (its
+ * clicks and turn in the print), head the DNG's first head_n bytes (at least
+ * its header: ft_parse_dng_header, the page reads the first 256 KiB), file_n
+ * the file's whole size, thumb_long_edge as ftw_jpeg_begin's (0: no thumb). The
+ * DNG must be a linear 16-bit RGB DNG whose strips are one run
+ * (ft_dng_stream's: the rows one after the other). An open render is let go
+ * first. 0 -> out: nothing yet, ftw_text: "rows=<n>\ncolumns=<n>
  * \ndata=<the first row's file offset>\nrow_bytes=<n>\n" (row r is the
  * file's bytes data + r x row_bytes, row_bytes = columns x 6). -1 said.
- * ftw_render_rows: the DNG's next whole rows as the file holds them
+ * ftw_render_measure: the DNG's next whole rows (n bytes, from data on,
+ * a band at a time, every row once) into the frame's balance; returns
+ * the rows still to come; at the last (0): the balance measured and the
+ * JPEG begun, out: its first bytes (SOI to SOS). -1 said.
+ * ftw_render_rows (refused until measured): the DNG's whole rows again
+ * from the first, as the file holds them
  * (n bytes, from data on; a band at a time); out: the bytes they
  * encoded; returns the rows still to come (rows after the last are
  * ignored).
@@ -353,6 +361,7 @@ int ftw_dng_abort(ftw* w, int handle);
  * render let go (0, also with none open). Both end the render. */
 int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
                      size_t head_n, size_t file_n, int thumb_long_edge);
+int ftw_render_measure(ftw* w, const unsigned char* rows, size_t n);
 int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n);
 int ftw_render_end(ftw* w);
 int ftw_render_abort(ftw* w);
@@ -364,21 +373,22 @@ int ftw_render_abort(ftw* w);
 int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma);
 /* A frame's DNG held smaller for the library's editor, printed as a
  * render prints it (the recipe set on this ftw first, as for
- * ftw_render_begin: the print, the job, the strip's proxy), without its
- * noise reduction. The DNG's rows are averaged into boxes of the look's
- * size; copy 0 as scanned, copy 1 the same rows with the dust off (the
- * page's dust.js, at the DNG's own resolution). Memory: the look's
- * pixels per copy, one look row of sums, never the frame. One look per
- * ftw.
- * ftw_look_begin: frame, head, head_n and file_n as ftw_render_begin's,
- * long_edge the look's long side at most (never larger than the DNG).
- * An open look is let go first. 0 -> ftw_text: "rows=, columns=, data=,
- * row_bytes=" as ftw_render_begin's, then "width=<n>\nheight=<n>\n" (the
+ * ftw_render_begin: the print and the job; the frame's own balance from
+ * copy 0's rows in stats-proxy boxes, as ftw_render_measure; measured
+ * again for another emulsion or paper), without its noise reduction. The DNG's
+ * rows are averaged into boxes of the look's size; copy 0 as scanned, copy 1
+ * the same rows with the dust off (the page's dust.js, at the DNG's own
+ * resolution). Memory: the look's pixels per copy, one look row of sums, never
+ * the frame. One look per ftw. ftw_look_begin: frame, head, head_n and file_n
+ * as ftw_render_begin's, long_edge the look's long side at most (never larger
+ * than the DNG). An open look is let go first. 0 -> ftw_text: "rows=, columns=,
+ * data=, row_bytes=" as ftw_render_begin's, then "width=<n>\nheight=<n>\n" (the
  * look's size). -1 said.
  * ftw_look_rows: the DNG's next whole rows (n bytes, from data on) into
  * copy 0, or cleaned 1 copy 1; returns the rows still to come for it.
  * No rows (NULL, 0): that copy begun again (all its rows to come).
- * ftw_look_print: copy 0 or 1 (all its rows in) printed with the print's
+ * ftw_look_print: copy 0 or 1 (all its rows in, and copy 0's: the
+ * balance) printed with the print's
  * emulsion, paper and the frame's clicks, at most long_edge on its long
  * side -> out: RGBA rows as the DNG stores them (scan order), *pw x *ph;
  * ftw_text: "orientation=<n>\n", the EXIF orientation of the frame's turn

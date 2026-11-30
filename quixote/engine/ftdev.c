@@ -49,16 +49,18 @@
  * <cols> <ftw_dng_end's out: {"sha256","bytes"}>". --print: the turns
  * (the Orientation).
  *
- *   ftdev --render --proxy strip.dng --print strip.print --frame N
+ *   ftdev --render [--proxy strip.dng] --print strip.print --frame N
  *         [--job job.txt] [--thumb N] [--chunk N] -o outdir raw.dng
  *
  * A frame's JPEG made again from its DNG (ftw_render_*, the viewer's
  * Render): the recipe first (strip.print: its emulsion, paper and frame
  * N's clicks and turn; the job: the film and its base, none: the base
- * estimated from the proxy; the proxy: the strip's balance), then the
- * DNG's first 256 KiB as its header and its rows N a call (0: 1..400 from
- * a fixed seed): outdir/render_frameNN.jpg and .jpg.txt (with --thumb,
- * .thumb.jpg); "render NN: <pieces> <bytes>" ("thumb NN: <bytes>").
+ * estimated from the frame; --proxy is loaded but no longer prints:
+ * the frame's balance is its own), then the DNG's first 256 KiB as its
+ * header and its rows N a call (0: 1..400 from a fixed seed), twice:
+ * measured (ftw_render_measure), then printed: outdir/render_frameNN.jpg and
+ * .jpg.txt (with --thumb, .thumb.jpg); "render NN: <pieces> <bytes>" ("thumb
+ * NN: <bytes>").
  *
  *   ftdev --sha256 [--chunk N] file
  *
@@ -767,7 +769,7 @@ static int render(ftw* w, const char* raw, const render_options* o,
   }
   if(load_print(w, o->print) ||
      (o->job && load_into(w, o->job, ftw_job_load)) ||
-     load_bytes(w, o->proxy, ftw_proxy_load))
+     (o->proxy && load_bytes(w, o->proxy, ftw_proxy_load)))
     goto out;
   head = n < RENDER_HEAD_BYTES ? n : RENDER_HEAD_BYTES;
   if(ftw_render_begin(w, o->frame, b, head, n, o->thumb)) {
@@ -780,12 +782,31 @@ static int render(ftw* w, const char* raw, const render_options* o,
   row_bytes = row_size;
   snprintf(path, sizeof path, "%s/render_frame%02d.jpg", outdir, o->frame);
   f = fopen(path, "wb");
-  if(!f || fwrite(ftw_out(w), 1, ftw_out_len(w), f) != ftw_out_len(w)) {
+  if(!f) {
     fprintf(stderr, "ftdev: cannot write %s\n", path);
     goto out;
   }
-  pieces++;
+  /* the frame's own balance from every row first (ftw_render_measure):
+   * its last call begins the JPEG */
+  for(at = data; left > 0 && row_bytes && at + row_bytes <= n;) {
+    size_t k = (size_t)o->chunk;
+    if(!k) {
+      seed = seed * 1103515245u + 12345u;
+      k = 1 + (seed >> 16) % 400;
+    }
+    k *= row_bytes;
+    if(at + k > n) k = (n - at) / row_bytes * row_bytes;
+    left = ftw_render_measure(w, b + at, k);
+    if(left < 0) {
+      said(w);
+      goto out;
+    }
+    at += k;
+  }
+  if(fwrite(ftw_out(w), 1, ftw_out_len(w), f) != ftw_out_len(w)) goto out;
+  pieces += ftw_out_len(w) > 0;
   bytes += (long)ftw_out_len(w);
+  left = 1;
   for(at = data; left > 0 && row_bytes && at + row_bytes <= n;) {
     size_t k = (size_t)o->chunk;
     if(!k) {
@@ -1100,7 +1121,7 @@ static void usage(void) {
           " [--thumb N] [--proxy strip.dng] -o outdir window.raw...\n"
           "       ftdev --dng [--chunk N] [--frame N] [--print strip.print]"
           " -o outdir window.raw...\n"
-          "       ftdev --render --proxy strip.dng --print strip.print"
+          "       ftdev --render [--proxy strip.dng] --print strip.print"
           " --frame N [--job job.txt] [--thumb N] [--chunk N] -o outdir"
           " raw.dng\n"
           "       ftdev --sha256 [--chunk N] file\n"
@@ -1407,7 +1428,7 @@ int main(int argc, char** argv) {
   }
   if(is_render) {
     render_options o;
-    if(!outdir || nw != 1 || !print || !proxy || dng_frame_only < 1) {
+    if(!outdir || nw != 1 || !print || dng_frame_only < 1) {
       usage();
       return 2;
     }
