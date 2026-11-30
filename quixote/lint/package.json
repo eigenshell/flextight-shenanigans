@@ -1,0 +1,12 @@
+{
+  "name": "quixote-lint",
+  "private": true,
+  "description": "ESLint for the page's scripts (quixote/www/*.js)",
+  "type": "module",
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.16.0",
+    "espree": "11.2.0",
+    "globals": "17.14.0"
+  }
+}

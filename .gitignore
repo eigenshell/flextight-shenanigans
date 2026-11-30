@@ -11,6 +11,9 @@ extracted/
 tools/*-src/
 tools/unshield-build/
 
+# node (quixote/lint's ESLint)
+node_modules/
+
 # python
 __pycache__/
 *.pyc

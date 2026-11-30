@@ -224,7 +224,9 @@ async function vwFrame(id, s, f, look, dir, canRender) {
       pic = document.createElement("img");
       pic.src = u;
       pic.alt = "frame " + label;
-    } catch (e) {}
+    } catch (e) {
+      // no thumbnail: the placeholder below
+    }
   if (!pic) {
     pic = document.createElement("div");
     pic.className = "vw-none";
@@ -324,7 +326,7 @@ async function vwRenderNow(id, n, tell) {
         try {
           return await (await vwHandle(dir, path)).getFile();
         } catch (e) {
-          throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)));
+          throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)), { cause: e });
         }
       },
       raw = await file(f.raw.file);

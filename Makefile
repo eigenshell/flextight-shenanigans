@@ -6,6 +6,7 @@
 #
 #   make          build everything native (not the wasm: make -C quixote/engine wasm)
 #   make test     the C tests and the libft / sancho checks
+#   make lint     ESLint on the page's scripts (quixote/lint, needs npm)
 #   make clean    remove what make built
 
 # ft, sancho and the others each build libft first: run one directory
@@ -33,6 +34,9 @@ test:
 	$(MAKE) -C sancho/server test
 	$(MAKE) -C ft test
 
+lint:
+	$(MAKE) -C quixote/lint
+
 clean:
 	$(MAKE) -C libft clean
 	$(MAKE) -C sancho clean
@@ -40,4 +44,4 @@ clean:
 	$(MAKE) -C sancho/server clean
 	$(MAKE) -C quixote/engine clean
 
-.PHONY: all test clean
+.PHONY: all test lint clean

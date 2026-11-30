@@ -156,7 +156,7 @@ const BED = "#161616";
 // frame's panel down the right, all in one screen (--top: where it
 // starts, fitWork); the jobs and the log under it. A phone: one column,
 // as long as it is
-const CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px 24px;height:calc(100dvh - var(--top,0px) - 14px);min-height:560px;margin-bottom:26px}
+const REVIEW_CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px 24px;height:calc(100dvh - var(--top,0px) - 14px);min-height:560px;margin-bottom:26px}
 .work>.bar{grid-area:1/1}.work>.prog{grid-area:2/1;margin:0;height:14px}.work>.sts{grid-area:3/1;min-width:0;height:88px;overflow:auto}.work>#bw{grid-area:4/1}
 .work>aside{grid-area:1/2/5/3;align-self:start;max-height:100%;display:flex;flex-direction:column;padding:30px 10px 10px 14px}.pan{overflow:auto;min-height:0;padding:0 4px 6px 0}
 #rv .bar{background:var(--bed);border:var(--b);border-block:12px solid var(--bed2);box-shadow:var(--s);padding:8px 0}
@@ -465,7 +465,7 @@ const started = (f) => /queued|scanning|done/.test(stateOf(f));
 async function review(s) {
   if (!$("live")) {
     const st_ = document.createElement("style");
-    st_.textContent = CSS;
+    st_.textContent = REVIEW_CSS;
     document.head.append(st_);
     $("rv").innerHTML = HTML;
     wire();
@@ -3559,8 +3559,7 @@ async function answer(j) {
   j.answering = 1;
   const s = cur,
     offs = offsetsOf(j),
-    win = b.window,
-    n = b.focus.sweep.length;
+    win = b.window;
   try {
     await replaySharp(j);
     fz = j.sharp.slice();
@@ -3834,7 +3833,7 @@ async function scanDirs(s) {
       thumbs: await out.getDirectoryHandle("thumbs", { create: true }),
     };
   } catch (e) {
-    throw new Error("library: scans/" + s + ": " + libErr(e));
+    throw new Error("library: scans/" + s + ": " + libErr(e), { cause: e });
   }
 }
 // a frame's free base name: NN, else NN_2, NN_3 ... free in raw/ (its
@@ -3859,7 +3858,9 @@ async function emptyGone(dir, name) {
   try {
     const g = await (await dir.getFileHandle(name)).getFile();
     if (!g.size) await dir.removeEntry(name);
-  } catch (e) {}
+  } catch (e) {
+    // no such file: nothing to drop
+  }
 }
 // a file the scan named and names no more (a rescan's newer one is in
 // scan.json now: plan Q6), removed; best effort
@@ -4559,7 +4560,7 @@ function liveMove(e) {
   lvDrag.moved ||= Math.abs(x - lvDrag.x0) + Math.abs(y - lvDrag.y0) > 4;
   drawMarks();
 }
-async function liveUp(e) {
+async function liveUp() {
   const d = lvDrag;
   lvDrag = null;
   drawMarks();

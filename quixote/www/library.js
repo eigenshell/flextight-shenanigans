@@ -193,12 +193,12 @@ async function libPick() {
   try {
     dir = await showDirectoryPicker({ id: "library", mode: "readwrite" });
   } catch (e) {
-    throw new Error(e.name === "AbortError" ? "cancelled" : libErr(e));
+    throw new Error(e.name === "AbortError" ? "cancelled" : libErr(e), { cause: e });
   }
   try {
     await libPut(dir);
   } catch (e) {
-    throw new Error("the browser could not remember the folder: " + libErr(e));
+    throw new Error("the browser could not remember the folder: " + libErr(e), { cause: e });
   }
   libKeep();
   lib.dir = dir;

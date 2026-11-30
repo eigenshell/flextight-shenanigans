@@ -219,7 +219,7 @@ async function edOpen(id, n) {
         try {
           return await (await vwHandle(dir, path)).getFile();
         } catch (e) {
-          throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)));
+          throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)), { cause: e });
         }
       },
       raw = await file(f.raw.file);

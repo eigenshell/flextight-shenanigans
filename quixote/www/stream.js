@@ -879,7 +879,9 @@ function sdPage() {
         if (!m || h.kind !== "file") continue;
         try {
           if (await endsWhole(await h.getFile())) r.push([m[1], +m[3], +m[2]]);
-        } catch (e) {}
+        } catch (e) {
+          // unreadable: not a spool to resume
+        }
       }
       return r;
     },
