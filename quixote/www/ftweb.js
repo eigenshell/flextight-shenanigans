@@ -562,6 +562,17 @@ const ops = {
     const floats = out();
     return { ...layout, data: new Float32Array(floats.buffer, floats.byteOffset, floats.length >> 2) };
   }),
+  // the review's large view: its 13 inputs (review.js viewIn) -> {x, y,
+  // w, h, tw, th, k, width, height, edge, grab, least, toScreen,
+  // toStrip}; a map {fromX, fromY, by, m: [4], scale, toX, toY}
+  view: input => withF64(input, (p, n) => {
+    ok(X.ftw_view(w, p, n));
+    const v = new Float64Array(out().buffer);
+    const map = i => ({ fromX: v[i], fromY: v[i + 1], by: v[i + 2], m: [...v.subarray(i + 3, i + 7)],
+                        scale: v[i + 7], toX: v[i + 8], toY: v[i + 9] });
+    return { x: v[0], y: v[1], w: v[2], h: v[3], tw: v[4], th: v[5], k: v[6], width: v[7], height: v[8],
+             edge: v[9], grab: v[10], least: v[11], toScreen: map(12), toStrip: map(22) };
+  }),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls
@@ -574,7 +585,8 @@ const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderM
                        "sha256Update", "lookRows"]);
 const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
-                      "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint"]);
+                      "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint",
+                      "view"]);
 const waiting = [];
 let running = false;
 async function run() {

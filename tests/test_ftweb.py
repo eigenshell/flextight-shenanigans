@@ -2576,3 +2576,29 @@ def test_wasm_library_ops(wasm):
     assert unknown == {"state": "broken", "schema": 0,
                        "why": 'library.json has an unknown key "x"'}
     assert new == '{\n  "format": "flextight-library",\n  "schema": 1\n}\n'
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_view_op(wasm):
+    """review.js's large view (qx_view.c through the worker): a frame
+    turned 90 on a wide bed at pixel ratio 2, its maps both ways; not 13
+    numbers refused"""
+    k = 1000 / 1240
+    view, short = worker_ops(wasm, [
+        ["view", [[500, 200, 1000, 600, 90, 1, 4000, 900, 800, 500, 1000,
+                   1, 2]]],
+        ["view", [[500, 200, 1000, 600, 90, 1, 4000, 900, 800, 500, 1000,
+                   1]]]])
+    assert {n: view[n] for n in ("x", "y", "w", "h", "tw", "th")} == \
+        {"x": 380, "y": 80, "w": 1240, "h": 820, "tw": 820, "th": 1240}
+    assert (view["k"], view["width"], view["height"], view["edge"]) == \
+        (k, 661, 1000, 806)
+    assert (view["grab"], view["least"]) == (20, 48)
+    assert view["toScreen"] == {"fromX": 1000, "fromY": 490, "by": 1,
+                                "m": [0, -1, 1, 0], "scale": k,
+                                "toX": 330.5, "toY": 500}
+    assert view["toStrip"] == {"fromX": 330.5, "fromY": 500, "by": k,
+                               "m": [0, 1, -1, 0], "scale": 1,
+                               "toX": 1000, "toY": 490}
+    assert short == {"error": "the view takes 13 numbers"}

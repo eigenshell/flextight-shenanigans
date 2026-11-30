@@ -54,6 +54,7 @@
 #include "qx_keymap.h"
 #include "qx_library.h"
 #include "qx_scan.h"
+#include "qx_view.h"
 
 /* the crops one sweep task may score (ftwebd allows 8) */
 #define SWEEP_MAX 16
@@ -4550,3 +4551,20 @@ int ftw_library_state(ftw* w, const char* text, size_t n) {
 }
 
 int ftw_library_new(ftw* w) { return out_take(w, qx_library_new_text()); }
+
+int ftw_view(ftw* w, const double* numbers, int count) {
+  qx_view_input input;
+  /* safe: count is the page's numbers' count, never negative from it */
+  size_t given = count > 0 ? (size_t)count : 0;
+  if(qx_view_input_read(numbers, given, &input) != 0)
+    return fail(w, "the view takes 13 numbers");
+  qx_view view = qx_view_make(&input);
+  double numbers_out[QX_VIEW_NUMBERS];
+  qx_view_write(&view, numbers_out);
+  out_reset(w);
+  if(out_room(w, sizeof numbers_out) != 0) return fail(w, "out of memory");
+  /* the doubles' bytes as they lie (little-endian: wasm's, the page's) */
+  memcpy(w->out, numbers_out, sizeof numbers_out);
+  w->nout = sizeof numbers_out;
+  return 0;
+}

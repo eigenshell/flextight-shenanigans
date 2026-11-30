@@ -604,4 +604,9 @@ int ftw_keymaps(ftw* w);
 int ftw_library_state(ftw* w, const char* text, size_t n);
 int ftw_library_new(ftw* w);
 
+/* the review's large view (qx_view.c): count numbers, a qx_view_input's
+ * fields in order (QX_VIEW_INPUTS) -> out: a qx_view as QX_VIEW_NUMBERS
+ * doubles (qx_view_write's order), little-endian. -1: not that count. */
+int ftw_view(ftw* w, const double* numbers, int count);
+
 #endif
