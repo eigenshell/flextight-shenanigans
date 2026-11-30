@@ -51,12 +51,15 @@
 #include "ft_version.h"
 #include "qx_dust_model.h"
 #include "qx_dust_plan.h"
+#include "qx_fields.h"
 #include "qx_job_text.h"
 #include "qx_keymap.h"
 #include "qx_library.h"
 #include "qx_scan.h"
+#include "qx_spool.h"
 #include "qx_texts.h"
 #include "qx_view.h"
+#include "qx_words.h"
 
 /* the crops one sweep task may score (ftwebd allows 8) */
 #define SWEEP_MAX 16
@@ -4700,3 +4703,32 @@ int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
   if(text == NULL) return fail_e(w, &error);
   return out_take(w, text);
 }
+
+/* ---- qx_words, qx_spool, qx_fields: the update's and the microcode's
+ * words, the spool's end, the engine's own texts as JSON ---- */
+
+int ftw_update_view(ftw* w, const char* status, size_t n, const char* running) {
+  return out_take(w, qx_words_update_view(status, n, running));
+}
+
+int ftw_microcode_status(ftw* w, const char* status, size_t n) {
+  return out_take(w, qx_words_microcode_status(status, n));
+}
+
+int ftw_microcode_sent(ftw* w, int http_status, const char* answer, size_t n) {
+  return out_take(w, qx_words_microcode_sent(http_status, answer, n));
+}
+
+int ftw_microcode_picked(ftw* w, const unsigned char* image, size_t n,
+                         const char* name) {
+  ft_microcode_match match =
+    ft_check_microcode(image, n, ft_microcode_known, ft_microcode_known_count);
+  return out_take(w, qx_words_microcode_picked(&match, n, name));
+}
+
+int ftw_spool_ends_whole(ftw* w, const unsigned char* tail, size_t n) {
+  (void)w;
+  return qx_spool_ends_whole(tail, n) ? 1 : 0;
+}
+
+int ftw_text_fields(ftw* w) { return out_take(w, qx_fields_json(w->text)); }

@@ -646,4 +646,22 @@ int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
 int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
                   int count);
 
+/* the update's view (qx_words_update_view): Sancho's status (JSON text)
+ * and the version it runs when another than the page's ("" none) -> out:
+ * its JSON */
+int ftw_update_view(ftw* w, const char* status, size_t n, const char* running);
+/* the microcode's words (qx_words.h): Sancho's GET /setup/microcode
+ * answer; a POST's HTTP status and answer; a picked file (image, n bytes,
+ * checked as ftw_microcode_check checks it) and its name -> out: JSON */
+int ftw_microcode_status(ftw* w, const char* status, size_t n);
+int ftw_microcode_sent(ftw* w, int http_status, const char* answer, size_t n);
+int ftw_microcode_picked(ftw* w, const unsigned char* image, size_t n,
+                         const char* name);
+/* a spool's last bytes (tail, n) -> 1 when the record that ends it is
+ * the END of crop 0, else 0 (qx_spool_ends_whole) */
+int ftw_spool_ends_whole(ftw* w, const unsigned char* tail, size_t n);
+/* ftw_text's key=value lines as JSON (qx_fields_json) -> out (what out
+ * held is gone: read it first). ftw_text stays as it is. */
+int ftw_text_fields(ftw* w);
+
 #endif

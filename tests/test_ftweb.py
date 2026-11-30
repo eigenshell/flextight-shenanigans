@@ -2680,3 +2680,44 @@ def test_wasm_dust_plan_ops(wasm):
     accept = rows[1]["subs"][0]["dispatches"][0]
     assert accept == {"slot": "accept1", "groups": [69, 12, 1],
                       "words": [1100, 192, 448, 1300, 448, 448, 480, 128]}
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_words_ops(wasm):
+    """update.js's view, microcode.js's words and stream.js's spool end
+    (qx_words.c, qx_spool.c through the worker)"""
+    status = {"current": "1.2.0", "current_build": 40, "channel": "main",
+              "available": {"version": "1.3.0", "build": 41,
+                            "size": 1250000, "changelog": "a\n\nb"},
+              "state": "idle", "progress": 0, "error": None}
+    end = list(b"crop=0 kept=1 wanted=1")
+    tail = [5, 0, 0, 0, 0, len(end), 0, 0, 0] + end
+    # {"bytes": [...]} arguments as Uint8Arrays
+    js = OPS_JS.replace(
+        "for (const [op, args] of JSON.parse(calls))",
+        "for (const [op, args] of JSON.parse(calls).map(([o, a]) => "
+        "[o, a.map(x => x && x.bytes ? new Uint8Array(x.bytes) : x)]))")
+    r = subprocess.run([NODE, "-e", js,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm[2]), json.dumps([
+        ["updateView", [json.dumps(status), ""]],
+        ["microcodeStatus", ['{"scanner":"loader","stored":null,'
+                             '"state":"idle","error":null}']],
+        ["microcodeSent", [409, "{}"]],
+        ["microcodePicked", [{"bytes": [1, 2]}, "a.bin"]],
+        ["spoolEndsWhole", [{"bytes": tail}]],
+        ["spoolEndsWhole", [{"bytes": tail[:-1]}]]])],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    view, mc, sent, picked, whole, torn = json.loads(r.stdout)
+    assert (view["state"], view["size"], view["changelog"]) == \
+        ("update 1.3.0 available", "build 41, 1.3 MB", ["a", "b"])
+    assert view["why"]["busy"].startswith("a scan is queued or running")
+    assert (mc["needed"], mc["version"]) == (True, "none stored")
+    assert sent["refusal"] == ("the scanner is busy (a scan): try again "
+                               "when it is done")
+    assert picked["result"] == "size"
+    assert picked["refusal"].startswith("a.bin is 2 bytes, not 65536 ")
+    assert (whole, torn) == (True, False)

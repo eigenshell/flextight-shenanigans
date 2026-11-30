@@ -192,6 +192,13 @@ function rgbaOf(fn, f, edge) {
   }
 }
 
+// engine e's ftw_text (key=value lines of numbers) as an object
+// (qx_fields): out is overwritten, so read it first
+function fieldsOf(e) {
+  if (X.ftw_text_fields(e) < 0) throw new Error(cstr(X.ftw_error(e)));
+  return JSON.parse(dec.decode(u8().slice(X.ftw_out(e), X.ftw_out(e) + X.ftw_out_len(e))));
+}
+
 const ops = {
   // libft's version (scan.json's versions.libft)
   version: () => (ok(X.ftw_version(w)), text()),
@@ -265,9 +272,8 @@ const ops = {
   // it prints cleaned, 0 not (a cut again drops the cleaned copy)
   previewFrame: f => {
     ok(X.ftw_preview_frame(w, f));
-    const k = {};
-    for (const m of cstr(X.ftw_text(w)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
-    return { rows: out(), columns: k.columns, count: k.rows };
+    const rows = out(), k = fieldsOf(w);
+    return { rows, columns: k.columns, count: k.rows };
   },
   previewDust: (f, rows) => withPut([rows], (p, n) => (ok(X.ftw_preview_dust(w, f, p, n)), null)),
   previewDusted: f => ok(X.ftw_preview_dusted(w, f)),
@@ -422,7 +428,7 @@ const ops = {
     withPut([cal, faul || null, meta, description, date], (...a) => {
       const handle = ok(X.ftw_dng_begin(w, frame, ...a));
       const head = out(),
-        box = cstr(X.ftw_text(w)).match(/^box=(\d+) (\d+) (\d+) (\d+)/).slice(1).map(Number);
+        box = fieldsOf(w).box;
       return { handle, head, box };
     }),
   dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), JSON.parse(text())),
@@ -461,9 +467,8 @@ const ops = {
       if (r.job) withPut([r.job], (p, n) => rok(X.ftw_job_load(rw, p, n)));
       withPut([proxy], (p, n) => rok(X.ftw_proxy_load(rw, p, n)));
       withPut([head], (p, n) => rok(X.ftw_render_begin(rw, r.frame, p, n, size, r.thumb || 0)));
-      const k = {};
-      for (const m of cstr(X.ftw_text(rw)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
-      return { jpg: rout(), rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
+      const jpg = rout(), k = fieldsOf(rw);
+      return { jpg, rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
     } catch (e) {
       rwFree();
       throw e;
@@ -505,8 +510,7 @@ const ops = {
       if (r.job) withPut([r.job], (p, n) => lok(X.ftw_job_load(lw, p, n)));
       withPut([proxy], (p, n) => lok(X.ftw_proxy_load(lw, p, n)));
       withPut([head], (p, n) => lok(X.ftw_look_begin(lw, r.frame, p, n, size, r.edge)));
-      const k = {};
-      for (const m of cstr(X.ftw_text(lw)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
+      const k = fieldsOf(lw);
       return { rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes,
                width: k.width, height: k.height };
     } catch (e) {
@@ -522,10 +526,12 @@ const ops = {
     const p = X.ftw_alloc(8);
     try {
       lok(X.ftw_look_print(lw, cleaned ? 1 : 0, edge, p, p + 4));
-      const d = new Int32Array(M.buffer, p, 2),
-        o = cstr(X.ftw_text(lw)).match(/^orientation=(\d)$/m);
-      return { w: d[0], h: d[1], orientation: o ? +o[1] : 1,
-               rgba: u8().slice(X.ftw_out(lw), X.ftw_out(lw) + X.ftw_out_len(lw)) };
+      // the sizes and pixels read before fieldsOf (its out, and the heap
+      // it may grow)
+      const d = new Int32Array(M.buffer, p, 2), width = d[0], height = d[1],
+        rgba = u8().slice(X.ftw_out(lw), X.ftw_out(lw) + X.ftw_out_len(lw)),
+        o = fieldsOf(lw).orientation;
+      return { w: width, h: height, orientation: o === undefined ? 1 : o, rgba };
     } finally {
       X.ftw_release(p);
     }
@@ -606,6 +612,25 @@ const ops = {
   // without widths: null when the frame is taken; else the refusal
   dustPlan: (columns, rows, ppi, widths) => withInts(widths, (p, n) =>
     (ok(X.ftw_dust_plan(w, columns, rows, ppi, p, n)), n ? JSON.parse(text()) : null)),
+  // update.js's view (qx_words): Sancho's update status (its JSON text)
+  // and the version it runs when another than the page's ("" none) ->
+  // {notice, running, channel, state, size, changelog, moving, max,
+  // value, install, can_install, settled, active, why: {away, idle, busy}}
+  updateView: (status, running) =>
+    withPut([status, running], (s, n, r) => (ok(X.ftw_update_view(w, s, n, r)), JSON.parse(text()))),
+  // microcode.js's words (qx_words): GET /setup/microcode's answer (JSON
+  // text) -> {needed, outcome, failed_retry, failed_pick, step, version,
+  // replace}; a POST's status and answer -> {accepted, refusal,
+  // uploading, stored, runs}; a picked file (bytes) and its name, checked
+  // as microcodeCheck does -> {result, refusal}
+  microcodeStatus: t => withPut([t], (...a) => (ok(X.ftw_microcode_status(w, ...a)), JSON.parse(text()))),
+  microcodeSent: (status, t) =>
+    withPut([t], (p, n) => (ok(X.ftw_microcode_sent(w, status, p, n)), JSON.parse(text()))),
+  microcodePicked: (image, name) =>
+    withPut([image, name], (p, n, q) => (ok(X.ftw_microcode_picked(w, p, n, q)), JSON.parse(text()))),
+  // a spool's last bytes -> whether its last record is crop 0's END
+  // (stream.js's SD.wholes; qx_spool)
+  spoolEndsWhole: tail => withPut([tail], (p, n) => X.ftw_spool_ends_whole(w, p, n) === 1),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

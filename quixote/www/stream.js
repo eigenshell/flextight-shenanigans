@@ -891,14 +891,11 @@ function sdPage() {
 // a spool file whose last record is its task's END of crop 0, read from
 // its tail only: a record is [u8 type][u32 index][u32 length][bytes] and
 // an END is short text ("crop=0 kept=N wanted=M"), so the one that ends
-// the file starts in its last END_TAIL bytes
+// the file starts in its last END_TAIL bytes. The page's half only (ft:
+// the engine judges the tail, qx_spool)
 const END_TAIL = 128;
 async function endsWhole(f) {
-  const b = new Uint8Array(await f.slice(Math.max(0, f.size - END_TAIL)).arrayBuffer()),
-    v = new DataView(b.buffer);
-  for (let o = 0; o + 9 <= b.length; o++)
-    if (b[o] === REC.END && v.getUint32(o + 5, true) === b.length - o - 9)
-      return /^crop=0\b/.test(END_DEC.decode(b.subarray(o + 9)));
-  return false;
+  const b = new Uint8Array(await f.slice(Math.max(0, f.size - END_TAIL)).arrayBuffer());
+  return ft("spoolEndsWhole", b);
 }
 var SD = typeof document === "undefined" ? (sdWorker(), null) : sdPage();
