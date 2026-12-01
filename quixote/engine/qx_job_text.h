@@ -19,9 +19,9 @@
 bool qx_job_text_is_structural(const char* text, size_t length);
 
 /* The frames whose type or window differ between two job texts, or that
- * are in only one of them -> a new JSON text (malloc'd: free it; NULL when memory ran out), a
- * list of their numbers: the old text's frames first, then the new
- * one's, each in ascending order.
+ * are in only one of them -> a new JSON text (malloc'd: free it; NULL when
+ * memory ran out), a list of their numbers: the old text's frames first, then
+ * the new one's, each in ascending order.
  *
  * include is not compared, on purpose: it is the plan's (a skipped or
  * unplanned frame says no), worked out again after an undo. Compared, a
