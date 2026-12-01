@@ -89,8 +89,9 @@ test/test_http: test/test_http.c http.c http.h $(LIBSANCHO)
 # the static RAM (.bss + .data) of what the Pico will run, from this
 # host build (tools/ram_budget.py; the Pico port, Part A): each trim
 # lowers it, so a buffer that grows back fails the test. +88 (Part D):
-# the connections' shared sc_conn_config
-RAM_BUDGET = 217844
+# the connections' shared sc_conn_config; +24: the microcode and update
+# events' numbers (sc_events) and microcode.c's pointer to them
+RAM_BUDGET = 217868
 ram-budget: ftwebd
 	python3 ../../tools/ram_budget.py ftwebd --budget $(RAM_BUDGET)
 

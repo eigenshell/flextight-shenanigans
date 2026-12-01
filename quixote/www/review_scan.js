@@ -97,11 +97,13 @@ function scanSave() {
   }
   return scanDue.p;
 }
-// the waiting write on its way now (review(): before another scan opens;
-// the page going)
+// the waiting write on its way now (review(): before another scan opens
+// or the scan is read back; the page going) -> a promise of true once
+// every change made before the call is written: the waiting write's, else
+// the one already on its way (none: at once)
 function scanFlush() {
   const d = scanDue;
-  if (!d) return Promise.resolve(true);
+  if (!d) return scanWriting || Promise.resolve(true);
   scanDue = null;
   // another page took control meanwhile: its scan.json, not this one's
   if (!ctl()) {

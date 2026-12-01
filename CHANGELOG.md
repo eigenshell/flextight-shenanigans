@@ -22,6 +22,12 @@
 
 ### The page waits on signals, never on a timer
 
+- ftwebd: a request that came with its connection waited up to 1 s for
+  its reply (the loop's idle look); it is answered at once now.
+- scanFlush waits for a scan.json write already on its way: review()
+  read the scan back before an undo's save landed.
+- The landing's own code moved from index.html to landing.js: the
+  first packet is 12.8 KB again (under 14 KB).
 - Sancho says when its microcode step or its update changes: an event
   `changed` on its event stream (data `"microcode"` or `"update"`; an
   update's download by whole percents). The page asks again
