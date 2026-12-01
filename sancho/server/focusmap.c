@@ -73,8 +73,6 @@ int32_t focusmap_init(sc_focusmap* focusmap, const char* path) {
   free(text);
   if(origin == SC_FOCUSMAP_CORRUPT_STARTED_EMPTY) {
     snprintf(bad, sizeof bad, "%s.bad", path);
-    /* Windows' rename does not replace: the older .bad goes first */
-    remove(bad);
     if(rename(path, bad) != 0) {
       g_is_corrupt_map_still_in_place = true;
       fprintf(stderr,

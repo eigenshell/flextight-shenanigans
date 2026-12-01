@@ -116,19 +116,10 @@ int cli_cmd_stop_as_flexcolor_ends_a_preview_twice_without_parking(void) {
 }
 
 int cli_cmd_scanstop(void) {
-  /* scsiscan rejects a NULL carrier (GLE 87): try no-data flags with a
-   * dummy buffer first, then a 2-byte data-in. */
-  uint8_t dummy[2] = {0, 0};
   int r = io_send_command(CDB_FLEXCOLOR_KHWISCANSTOP_NEVER_TRACED, 6, 0x00,
-                          dummy, 0, SC_COMMAND_TIMEOUT_MS);
+                          NULL, 0, SC_COMMAND_TIMEOUT_MS);
   printf("ScanStop (no data): %s\n",
          r >= 0 ? "ok" : io_describe_last_failure(r));
-  if(r < 0) {
-    r = io_send_command(CDB_FLEXCOLOR_KHWISCANSTOP_NEVER_TRACED, 6,
-                        IO_FROM_DEVICE, dummy, 2, SC_COMMAND_TIMEOUT_MS);
-    printf("ScanStop (2-byte in): %s\n",
-           r >= 0 ? "ok" : io_describe_last_failure(r));
-  }
   return r < 0;
 }
 

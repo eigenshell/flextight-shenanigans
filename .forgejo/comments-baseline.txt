@@ -4,18 +4,14 @@
 2 Makefile
 1 ft/Makefile
 5 ft/cmd_maint.c
-2 ft/cmd_scanner.c
 6 ft/live.c
 4 ft/microcode.c
 6 ftio/io_scsi_posix.c
 6 libft/Makefile
 2 libft/codec/ft_output.h
 4 libft/core/ft_focus_io.c
-2 libft/core/ft_focus_text.c
 1 libft/core/ft_preview.c
 6 libft/core/ft_text.h
-1 libft/plan/ft_share_job.c
-1 libft/science/ft_emulsion.h
 3 libft/science/ft_flatfield.h
 3 libft/science/ft_nr.c
 1 libft/science/ft_paper.c
@@ -25,7 +21,7 @@
 1 libft/science/ft_render_auto.c
 1 libft/science/ft_stream.c
 3 libft/sources.mk
-6 libft/test/purity_scanner.sh
+4 libft/test/purity_scanner.sh
 6 libft/test/synth.c
 3 libft/test/test_jpeg.c
 3 libft/test/test_jpeg_ref.c
@@ -96,7 +92,6 @@
 10 sancho/pico/sc_pico_wifi.c
 5 sancho/pico/sc_thread_pico.c
 5 sancho/server/control.h
-1 sancho/server/focusmap.c
 12 sancho/server/ftwebd.c
 1 sancho/server/ftwebd.service
 7 sancho/server/loop.c
@@ -104,8 +99,7 @@
 7 sancho/server/outputs.c
 4 sancho/server/scanner.c
 4 sancho/server/scanner.h
-5 sancho/server/setup_fake.c
-3 sancho/server/task.h
+3 sancho/server/setup_fake.c
 4 sancho/server/tls.c
 3 sancho/server/tls.h
 4 sancho/setup/portal/setup.html

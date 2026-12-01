@@ -2,7 +2,6 @@
 #include "setup_fake.h"
 
 #include <inttypes.h>
-#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -53,9 +52,6 @@ static fake_radio g_radio_state;
 static flash_file g_flash_file;
 static sc_flash g_flash;
 static sc_setup g_setup;
-/* every sc_setup call holds it: ftwebd serves each request on its own
- * thread, sc_setup is for one */
-static pthread_mutex_t g_setup_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int32_t fake_scan_start(void* ctx) {
   fake_radio* radio = ctx;
@@ -196,7 +192,6 @@ static void copy_answer_into_reply_closing_the_connection(
 
 bool setup_fake_route(http_req* r, sc_api_reply* reply) {
   if(is_portal_path(r->path) == false) return false;
-  pthread_mutex_lock(&g_setup_lock);
   sc_setup_poll(&g_setup, control_now_ms());
   sc_setup_reply answer;
   /* the fake answers on whatever address it listens on, so it hands
@@ -206,6 +201,5 @@ bool setup_fake_route(http_req* r, sc_api_reply* reply) {
   sc_setup_handle(&g_setup, r->method, SC_SETUP_AP_ADDRESS, r->path, r->body,
                   body_length_under_upload_max, &answer);
   copy_answer_into_reply_closing_the_connection(&answer, reply);
-  pthread_mutex_unlock(&g_setup_lock);
   return true;
 }
