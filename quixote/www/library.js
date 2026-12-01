@@ -1,174 +1,122 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The library (notes/specs/2026-11-24-library-folder-design.md): one
-// folder on this computer that holds every scan, picked once in card C
-// (output.js) and remembered by this browser. Chromium only: File System
-// Access is the browser feature that lets a page read and write a folder
-// the user picked (Firefox and iOS have none). The folder is the only
-// source of truth: IndexedDB (the browser's own small database) keeps the
-// folder's handle (the browser's pointer to it) and nothing else.
-//
-//   <library>/library.json          {"format": "flextight-library", "schema": 1}
-//   <library>/scans/<id>/scan.json  everything about one scan (scanCheck)
-//                       raw/        its DNGs; out/ its JPEGs; out/thumbs/
-//
-// Read as found, never repaired: a broken or newer file is said and left
-// as it is (no write ever goes over one); files the library does not know
-// are listed, never adopted; other entries in the library's root are
-// ignored, and so are Chrome's *.crswap files (a write staged, not yet
-// closed). index.html loads this deferred, before output.js.
 "use strict";
 
-// scan.json's and library.json's schemas are the engine's (qx_scan.c,
-// qx_scan_record.c, qx_library.c)
 const LIB_NO_API =
   "this browser cannot keep a library: it has no folder write API (the browser feature " +
   "that lets a page read and write a folder you pick). Use Chrome, Edge, or Chrome on Android";
 
-// ------------------------------------------- the handle, in IndexedDB
-// database "scans", store "folders", the one key "library" (the old
-// output folder's key "share" is dropped: the library is picked anew)
 const LIB_DB = "scans",
   LIB_STORE = "folders",
-  LIB_KEY = "library";
+  LIB_KEY = "library",
+  LIB_LEGACY_OUTPUT_FOLDER_KEY = "share";
+const CHROME_STAGED_WRITE_SUFFIX = ".crswap";
 function libDB() {
-  return new Promise((y, n) => {
-    const r = indexedDB.open(LIB_DB, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(LIB_STORE);
-    r.onsuccess = () => y(r.result);
-    r.onerror = () => n(r.error);
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(LIB_DB, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(LIB_STORE);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
 }
 function libGet() {
-  return libDB().then((db) => new Promise((y, n) => {
-    const q = db.transaction(LIB_STORE, "readonly").objectStore(LIB_STORE).get(LIB_KEY);
-    q.onsuccess = () => y(q.result || null);
-    q.onerror = () => n(q.error);
+  return libDB().then((db) => new Promise((resolve, reject) => {
+    const request = db.transaction(LIB_STORE, "readonly").objectStore(LIB_STORE).get(LIB_KEY);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error);
   }));
 }
-function libPut(h) {
-  return libDB().then((db) => new Promise((y, n) => {
-    const t = db.transaction(LIB_STORE, "readwrite"),
-      s = t.objectStore(LIB_STORE);
-    s.put(h, LIB_KEY);
-    s.delete("share");
-    t.oncomplete = () => y(h);
-    t.onerror = () => n(t.error);
+function libPut(handle) {
+  return libDB().then((db) => new Promise((resolve, reject) => {
+    const transaction = db.transaction(LIB_STORE, "readwrite"),
+      store = transaction.objectStore(LIB_STORE);
+    store.put(handle, LIB_KEY);
+    store.delete(LIB_LEGACY_OUTPUT_FOLDER_KEY);
+    transaction.oncomplete = () => resolve(handle);
+    transaction.onerror = () => reject(transaction.error);
   }));
 }
 
-// ------------------------------------------- the library this tab has open
-// dir: its handle (null: none chosen); perm: the browser's answer for
-// reading and writing it ("granted"; "prompt": to be asked with a click,
-// Chrome asks once after a restart unless allowed on every visit;
-// "denied"); state: what libOpen found
-// ("library", "not-a-library", "newer", "broken"; "": not opened); why:
-// the words for a problem (also an open that failed)
-const lib = { dir: null, perm: "", state: "", why: "" };
-// the page writes only into an open library of its own schema
-const libWritable = () => !!lib.dir && lib.perm === "granted" && lib.state === "library";
-// a failure in the user's words
+const lib = { dir: null, permission: "", state: "", why: "" };
+const libWritable = () => !!lib.dir && lib.permission === "granted" && lib.state === "library";
 function libErr(e) {
   if (e && e.name === "NotFoundError")
     return "the folder is gone (moved, renamed or deleted outside this page): choose it again";
   if (e && e.name === "NotAllowedError") return "the browser refused access to the folder";
   return (e && (e.message || e.name)) || String(e);
 }
-// a folder's entries by name, Chrome's *.crswap left out
 async function libList(dir) {
-  const m = new Map();
-  for await (const [n, h] of dir.entries()) if (!n.endsWith(".crswap")) m.set(n, h);
-  return m;
+  const entries = new Map();
+  for await (const [name, handle] of dir.entries()) if (!name.endsWith(CHROME_STAGED_WRITE_SUFFIX)) entries.set(name, handle);
+  return entries;
 }
-// every file under dir by its path from dir ("raw/01.dng"), *.crswap left out
-async function libTree(dir, at = "", m = new Map()) {
-  for (const [n, h] of await libList(dir))
-    if (h.kind === "directory") await libTree(h, at + n + "/", m);
-    else m.set(at + n, h);
-  return m;
+async function libTree(dir, pathPrefix = "", filesByPath = new Map()) {
+  for (const [name, handle] of await libList(dir))
+    if (handle.kind === "directory") await libTree(handle, pathPrefix + name + "/", filesByPath);
+    else filesByPath.set(pathPrefix + name, handle);
+  return filesByPath;
 }
-const libText = async (h) => (await h.getFile()).text();
-// a file written whole: createWritable stages the bytes beside it (a
-// .crswap file) and puts them in its place at close, so a reader finds
-// the old file or the new one, never half of one; a failure aborts (the
-// old file stays as it was)
+const libText = async (fileHandle) => (await fileHandle.getFile()).text();
 async function libWrite(dir, name, text) {
-  const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+  const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
   try {
-    await w.write(text);
-    await w.close();
+    await writable.write(text);
+    await writable.close();
   } catch (e) {
-    await w.abort().catch(() => {});
+    await writable.abort().catch(() => {});
     throw e;
   }
 }
 
-// what a folder is, only read: {state, why, schema}
-//   library: library.json of this page's schema, its two keys and no more
-//   not-a-library: no library.json (card C's "Create library here")
-//   newer: a newer schema: read only (a newer page may have added keys)
-//   broken: library.json not JSON, not this format, a key unknown or of
-//     the wrong type; or scans a file
-// A folder that is gone or refused throws (libErr says it)
 async function libOpen(dir) {
   const top = await libList(dir),
-    j = top.get("library.json");
-  if (!j) return { state: "not-a-library", why: "no library.json in this folder", schema: 0 };
-  if (j.kind !== "file")
+    libraryJson = top.get("library.json");
+  if (!libraryJson) return { state: "not-a-library", why: "no library.json in this folder", schema: 0 };
+  if (libraryJson.kind !== "file")
     return { state: "broken", why: "library.json is a folder, not a file", schema: 0 };
-  // its text read by the engine (qx_library.c): this format and schema,
-  // its two keys and no more
-  const r = await ft("libraryState", await libText(j)),
-    s = top.get("scans");
-  if (r.state === "library" && s && s.kind !== "directory")
-    return { state: "broken", why: "scans is a file, not a folder", schema: r.schema };
-  return r;
+  const engineState = await ft("libraryState", await libText(libraryJson)),
+    scansEntry = top.get("scans");
+  if (engineState.state === "library" && scansEntry && scansEntry.kind !== "directory")
+    return { state: "broken", why: "scans is a file, not a folder", schema: engineState.schema };
+  return engineState;
 }
-// the library as it is now: its permission asked (no prompt), then
-// library.json read when granted; card C redrawn. Answers lib
 async function libRefresh() {
   const dir = lib.dir,
-    now = { perm: "", state: "", why: "" };
+    now = { permission: "", state: "", why: "" };
   if (dir)
     try {
-      now.perm = await dir.queryPermission({ mode: "readwrite" });
-      if (now.perm === "granted") Object.assign(now, await libOpen(dir));
+      now.permission = await dir.queryPermission({ mode: "readwrite" });
+      if (now.permission === "granted") Object.assign(now, await libOpen(dir));
     } catch (e) {
       now.why = libErr(e);
     }
-  // a pick meanwhile: its own refresh says it
-  if (lib.dir !== dir) return lib;
-  lib.perm = now.perm;
+  const pickedAnotherMeanwhile = lib.dir !== dir;
+  if (pickedAnotherMeanwhile) return lib;
+  lib.permission = now.permission;
   lib.state = now.state;
   lib.why = now.why;
   if (typeof outShow === "function") {
-    outGate();
+    outEnableScanWhenReady();
     await outShow();
   }
   return lib;
 }
-// the library's permission (read and write). ask: in a click, Chrome's
-// prompt shown when it is not granted yet; once granted the library is
-// opened. -> "granted", "prompt" or "denied"
-async function libPermission(ask) {
+async function libPermission(askWithPrompt) {
   if (!lib.dir) return "";
-  const o = { mode: "readwrite" };
-  let p = await lib.dir.queryPermission(o);
-  if (p !== "granted" && ask) p = await lib.dir.requestPermission(o).catch(() => "denied");
-  if (p === "granted") {
-    if (lib.perm !== "granted" || !lib.state) await libRefresh();
-  } else if (p !== lib.perm) {
-    // the answer as given (a refusal said as one)
-    lib.perm = p;
+  const options = { mode: "readwrite" };
+  let permission = await lib.dir.queryPermission(options);
+  if (permission !== "granted" && askWithPrompt) permission = await lib.dir.requestPermission(options).catch(() => "denied");
+  if (permission === "granted") {
+    if (lib.permission !== "granted" || !lib.state) await libRefresh();
+  } else if (permission !== lib.permission) {
+    lib.permission = permission;
     lib.state = "";
     if (typeof outShow === "function") {
-      outGate();
+      outEnableScanWhenReady();
       await outShow();
     }
   }
-  return p;
+  return permission;
 }
-// card C's Choose… (a click: the picker needs one): the folder kept in
-// IndexedDB and opened. A cancel throws "cancelled": nothing changed
 async function libPick() {
   if (typeof showDirectoryPicker !== "function") throw new Error(LIB_NO_API);
   let dir;
@@ -182,7 +130,7 @@ async function libPick() {
   } catch (e) {
     throw new Error("the browser could not remember the folder: " + libErr(e), { cause: e });
   }
-  libKeep();
+  libAskPersistentStorage();
   lib.dir = dir;
   return libRefresh();
 }
@@ -192,7 +140,7 @@ async function libPick() {
 // nothing else in it touched
 async function libCreate() {
   const dir = lib.dir;
-  if (!dir || lib.perm !== "granted") throw new Error("no folder open to make a library in");
+  if (!dir || lib.permission !== "granted") throw new Error("no folder open to make a library in");
   if ((await libOpen(dir)).state !== "not-a-library") {
     await libRefresh();
     throw new Error("this folder has a library.json already: nothing changed");
@@ -201,16 +149,9 @@ async function libCreate() {
   await libWrite(dir, "library.json", await ft("libraryNew"));
   return libRefresh();
 }
-// this site's storage (IndexedDB: the folder's handle) asked to be kept:
-// a browser short of space clears storage it was not asked to keep, and
-// the library would be forgotten. Its answer is the browser's (Chrome:
-// by how the site is used); nothing waits for it
-function libKeep() {
+function libAskPersistentStorage() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
-// the remembered library, opened at load (no prompt: a permission Chrome
-// wants asked again waits for a click: after a restart, once, unless it
-// was allowed on every visit)
 const libBooted = (async () => {
   try {
     lib.dir = await libGet();
@@ -218,164 +159,119 @@ const libBooted = (async () => {
     lib.why = "the browser could not read the remembered folder: " + libErr(e);
   }
   if (lib.dir) {
-    libKeep();
+    libAskPersistentStorage();
     await libRefresh();
   }
 })();
-// the review's wait for the library's permission (plan decision U21):
-// after a reload nothing is written, queued or scanned for a strip's work
-// left until the click on "Allow the folder and go on" (the spool holds a
-// running window meanwhile). No library: the writer says so itself
-let libAsk = null;
+let libPermissionClickWait = null;
 async function libReady() {
   await libBooted;
   if (!lib.dir || (await libPermission(false)) === "granted") return;
-  if (!libAsk)
-    libAsk = new Promise((y) => {
-      const b = $("alw");
-      b.hidden = false;
+  if (!libPermissionClickWait)
+    libPermissionClickWait = new Promise((resolve) => {
+      const allowButton = $("alw");
+      allowButton.hidden = false;
       st("the library folder needs your permission again before the scan goes on", 1);
-      b.onclick = async () => {
+      allowButton.onclick = async () => {
         if ((await libPermission(true)) !== "granted")
           return st("library: the browser refused access to the folder", 1);
-        b.hidden = true;
-        libAsk = null;
+        allowButton.hidden = true;
+        libPermissionClickWait = null;
         st("");
-        y();
+        resolve();
       };
     });
-  return libAsk;
+  return libPermissionClickWait;
 }
 
-// ------------------------------------------- scans
-// every scan in scans/ as found, only read: {scans, unknown}; unknown:
-// the files directly in scans/ (a scan is a folder). Per scan (its folder
-// name is its id: renamed or moved inside scans/, still the same scan;
-// one removed is simply not there, no index to clean):
-//   {id, state, why, scan, frames, proxy, unknown}
-//   state: "ok" (scan.json v4, or v1 to v3 read as v4), "read-only" (a
-//     newer schema), "broken" (scan.json missing, not JSON or not v4: never
-//     rewritten)
-//   scan (ok only, else null): scan.json as read (the viewer's recipes)
-//   frames (ok only): [{n, raw, out}]
-//     raw: "ok", "missing", "size changed" (not scan.json's bytes; the
-//     SHA-256 is checked before a render), "none" (not written yet)
-//     out: "rendered" (its JPEG and thumb there), "not rendered" (none,
-//     or either deleted: out/ is a cache, an edited one stays as it is)
-//   proxy: the strip's balance image "ok", "missing" or "none"
-//   unknown (ok only): the scan folder's files scan.json does not name,
-//     by path from the scan folder: listed, never adopted
 async function libScans(dir = lib.dir) {
-  const r = { scans: [], unknown: [] },
-    s = (await libList(dir)).get("scans");
-  // no scans/ (removed by hand): no scans
-  if (!s) return r;
-  if (s.kind !== "directory") throw new Error("scans is a file, not a folder");
-  for (const [id, h] of await libList(s))
-    if (h.kind === "directory") r.scans.push(await scanLook(id, h));
-    else r.unknown.push("scans/" + id);
-  r.scans.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  r.unknown.sort();
-  return r;
+  const listing = { scans: [], unknown: [] },
+    scansEntry = (await libList(dir)).get("scans");
+  if (!scansEntry) return listing;
+  if (scansEntry.kind !== "directory") throw new Error("scans is a file, not a folder");
+  for (const [id, handle] of await libList(scansEntry))
+    if (handle.kind === "directory") listing.scans.push(await scanLook(id, handle));
+    else listing.unknown.push("scans/" + id);
+  listing.scans.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  listing.unknown.sort();
+  return listing;
 }
 async function scanLook(id, dir) {
   const files = await libTree(dir),
-    j = files.get("scan.json"),
-    r = { id, state: "broken", why: "no scan.json", scan: null, frames: [], proxy: "none",
+    scanJson = files.get("scan.json"),
+    look = { id, state: "broken", why: "no scan.json", scan: null, frames: [], proxy: "none",
           unknown: [] };
-  if (!j) return r;
-  const s = await scanState(await libText(j));
-  r.state = s.state;
-  r.why = s.why;
-  if (s.state !== "ok") return r;
-  r.scan = s.scan;
-  // the sizes of the raws scan.json names that are in the folder; the
-  // engine (qx_library_view.c) holds them and the listing against it
+  if (!scanJson) return look;
+  const engineState = await scanState(await libText(scanJson));
+  look.state = engineState.state;
+  look.why = engineState.why;
+  if (engineState.state !== "ok") return look;
+  look.scan = engineState.scan;
   const sizes = new Map();
-  for (const f of s.scan.frames)
+  for (const f of engineState.scan.frames)
     if (f.raw && files.has(f.raw.file) && !sizes.has(f.raw.file))
       sizes.set(f.raw.file, (await files.get(f.raw.file).getFile()).size);
-  const v = await ft("libraryLook", { scan: s.scan,
+  const v = await ft("libraryLook", { scan: engineState.scan,
                                       files: [...files.keys()].map((p) => [p, sizes.has(p) ? sizes.get(p) : null]) });
-  r.proxy = v.proxy;
-  r.frames = v.frames;
-  r.unknown = v.unknown;
-  return r;
+  look.proxy = v.proxy;
+  look.frames = v.frames;
+  look.unknown = v.unknown;
+  return look;
 }
-// a scan.json's text as found -> a promise of {state, why, scan} (scan:
-// the object, ok only): read by the engine (quixote/engine/qx_scan.c),
-// a v1, v2 or v3 brought up to v4, then checked as scanCheck checks
 const scanState = (text) => ft("scanState", text);
-// a scan object against v4 (the engine's qx_scan.c: every key there, none
-// unknown, each of its type, no frame number twice) -> a promise of ""
-// when it fits, else what does not, by the key's path
-// ("frames[0].raw.bytes is not a whole number from 0")
 const scanCheck = (scan) => ft("scanCheck", JSON.stringify(scan));
-// a new scan's id (plan Q1): <date>_NNN, NNN one above the highest of
-// that date among scans/ (any entry: a name in use is never given), 001
-// for the day's first; date "YYYY-MM-DD" (index.html's today())
 async function scanName(date, dir = lib.dir) {
-  const s = (await libList(dir)).get("scans"),
-    names = s && s.kind === "directory" ? [...(await libList(s)).keys()] : [];
+  const scansEntry = (await libList(dir)).get("scans"),
+    names = scansEntry && scansEntry.kind === "directory" ? [...(await libList(scansEntry)).keys()] : [];
   return ft("libraryName", { date, names });
 }
-// a scan's scan.json, read and checked: {state, why, scan}. A scan
-// folder that is not there throws
 async function scanRead(id, dir = lib.dir) {
-  const s = await (await dir.getDirectoryHandle("scans")).getDirectoryHandle(id);
-  let h;
+  const scanFolder = await (await dir.getDirectoryHandle("scans")).getDirectoryHandle(id);
+  let scanJsonHandle;
   try {
-    h = await s.getFileHandle("scan.json");
+    scanJsonHandle = await scanFolder.getFileHandle("scan.json");
   } catch (e) {
     if (e.name === "NotFoundError") return { state: "broken", why: "no scan.json", scan: null };
     throw e;
   }
-  return scanState(await libText(h));
+  return scanState(await libText(scanJsonHandle));
 }
-// one chain per scan id: its writes one after another, in call order
-const scanChains = new Map();
-// a scan's scan.json written whole (libWrite), into this tab's open,
-// writable library only. The object is checked first (v4: an unfit one is
-// never written) and taken as it is at the call. made: a new scan, its
-// folder made with raw/ and out/thumbs/, refused when the name is taken.
-// Else the scan.json there is read first and replaced only when it is ok:
-// never a broken or a newer one. -> a promise; a refusal rejects with why
-function scanWrite(id, scan, made) {
+const markRejectionHandledLater = (promise) => promise.catch(() => {});
+const scanWriteQueues = new Map();
+function scanWrite(id, scan, isNewScan) {
   const text = JSON.stringify(scan, null, 2) + "\n",
     dir = lib.dir,
     checked = ft("scanCheck", text).then((why) => {
       if (why) throw new Error("scan " + id + ": not written: " + why);
     }),
-    p = (scanChains.get(id) || Promise.resolve())
+    p = (scanWriteQueues.get(id) || Promise.resolve())
       .catch(() => {})
       .then(() => checked)
-      .then(() => scanPut(dir, id, text, made));
-  // (an unfit scan's refusal is p's: not unhandled while p waits its turn)
-  checked.catch(() => {});
-  scanChains.set(id, p);
+      .then(() => scanPut(dir, id, text, isNewScan));
+  markRejectionHandledLater(checked);
+  scanWriteQueues.set(id, p);
   return p;
 }
-async function scanPut(dir, id, text, made) {
-  const no = (why) => new Error("scan " + id + ": not written: " + why);
-  if (!libWritable() || lib.dir !== dir) throw no("no library open for writing (card C)");
-  const scans = await dir.getDirectoryHandle("scans", { create: !!made });
-  if (made) {
-    if ((await libList(scans)).has(id)) throw no("the name is taken");
-    const s = await scans.getDirectoryHandle(id, { create: true });
+async function scanPut(dir, id, text, isNewScan) {
+  const refusal = (why) => new Error("scan " + id + ": not written: " + why);
+  if (!libWritable() || lib.dir !== dir) throw refusal("no library open for writing (card C)");
+  const scans = await dir.getDirectoryHandle("scans", { create: !!isNewScan });
+  if (isNewScan) {
+    if ((await libList(scans)).has(id)) throw refusal("the name is taken");
+    const scanFolder = await scans.getDirectoryHandle(id, { create: true });
     try {
-      await s.getDirectoryHandle("raw", { create: true });
-      await (await s.getDirectoryHandle("out", { create: true }))
+      await scanFolder.getDirectoryHandle("raw", { create: true });
+      await (await scanFolder.getDirectoryHandle("out", { create: true }))
         .getDirectoryHandle("thumbs", { create: true });
-      await libWrite(s, "scan.json", text);
+      await libWrite(scanFolder, "scan.json", text);
     } catch (e) {
-      // this call's own half-made folder: gone again
       await scans.removeEntry(id, { recursive: true }).catch(() => {});
-      throw no(libErr(e));
+      throw refusal(libErr(e));
     }
     return;
   }
   const now = await scanRead(id, dir);
-  if (now.state === "read-only") throw no("read only: " + now.why);
-  if (now.state !== "ok") throw no("broken: " + now.why);
+  if (now.state === "read-only") throw refusal("read only: " + now.why);
+  if (now.state !== "ok") throw refusal("broken: " + now.why);
   await libWrite(await scans.getDirectoryHandle(id), "scan.json", text);
 }

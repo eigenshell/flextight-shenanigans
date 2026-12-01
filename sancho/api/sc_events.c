@@ -10,17 +10,21 @@
 #include "sc_body.h"
 #include "sc_thread.h"
 
-/* a line's text escaped at its longest (six bytes a character) */
-#define LINE_ESCAPED_MAX (6 * SC_EVENTS_LINE_MAX)
+#define LINE_ESCAPED_MAX SC_EVENTS_LINE_ESCAPED_MAX
 
-/* the readers waiting, and the hook (lock held) */
+typedef char
+  escaped_bytes_per_character_match[SC_EVENTS_ESCAPED_BYTES_PER_CHARACTER_MAX ==
+                                        SC_BODY_ESCAPED_BYTES_PER_CHARACTER_MAX
+                                      ? 1
+                                      : -1];
+
 static void wake(sc_events* events) {
   sc_lock_wake(&events->lock);
   if(events->wake != NULL) events->wake(events->wake_context);
 }
 
-void sc_events_set_wake(sc_events* events, sc_wake_function* function,
-                        void* context) {
+void sc_events_set_wake(sc_events* events,
+                        sc_signal_only_wake_function* function, void* context) {
   sc_lock_take(&events->lock);
   events->wake = function;
   events->wake_context = context;
@@ -35,7 +39,7 @@ void sc_events_init(sc_events* events, uint32_t boot) {
 
 uint32_t sc_events_boot(sc_events* events) { return events->boot; }
 
-uint64_t sc_events_line(sc_events* events, uint32_t id, const char* text) {
+uint64_t sc_events_line(sc_events* events, uint32_t task_id, const char* text) {
   sc_lock_take(&events->lock);
   events->top++;
   uint32_t index;
@@ -43,13 +47,12 @@ uint64_t sc_events_line(sc_events* events, uint32_t id, const char* text) {
     index = (events->first + events->count) % SC_EVENTS_RING;
     events->count++;
   } else {
-    /* the oldest goes */
     index = events->first;
     events->first = (events->first + 1) % SC_EVENTS_RING;
   }
   sc_line_event* line = &events->lines[index];
   line->number = events->top;
-  line->id = id;
+  line->task_id = task_id;
   snprintf(line->text, sizeof line->text, "%s", text);
   uint64_t number = events->top;
   wake(events);
@@ -83,7 +86,7 @@ uint64_t sc_events_session(sc_events* events, bool has_controller,
 uint64_t sc_events_changed(sc_events* events, sc_events_part part) {
   sc_lock_take(&events->lock);
   events->top++;
-  events->changed_numbers[part] = events->top;
+  events->latest_change_number_or_0_by_part[part] = events->top;
   uint64_t number = events->top;
   wake(events);
   sc_lock_give(&events->lock);
@@ -101,27 +104,24 @@ void sc_events_start(sc_events* events, sc_events_cursor* cursor,
                      uint64_t since) {
   sc_lock_take(&events->lock);
   if(since == SC_EVENTS_FRESH || since > events->top) {
-    /* the latest queue and session (any number), then lines and
-     * changes from now */
-    cursor->since = 0;
-    cursor->line_floor = events->top;
+    cursor->last_number_taken = 0;
+    cursor->newest_number_before_reader_joined = events->top;
   } else {
-    cursor->since = since;
-    cursor->line_floor = 0;
+    cursor->last_number_taken = since;
+    cursor->newest_number_before_reader_joined = 0;
   }
   sc_lock_give(&events->lock);
 }
 
-/* The cursor's next event (lock held): its kind and number, a line's
- * record; false when there is none yet. */
 static bool find_next(const sc_events* events, const sc_events_cursor* cursor,
                       sc_event_kind* kind, uint64_t* number,
                       const sc_line_event** line) {
   uint64_t after =
-    cursor->since > cursor->line_floor ? cursor->since : cursor->line_floor;
+    cursor->last_number_taken > cursor->newest_number_before_reader_joined
+      ? cursor->last_number_taken
+      : cursor->newest_number_before_reader_joined;
   uint64_t best = UINT64_MAX;
   bool is_found = false;
-  /* the first kept line after: the ring is in number order */
   for(uint32_t at = 0; at < events->count; at++) {
     const sc_line_event* next =
       &events->lines[(events->first + at) % SC_EVENTS_RING];
@@ -132,18 +132,20 @@ static bool find_next(const sc_events* events, const sc_events_cursor* cursor,
     is_found = true;
     break;
   }
-  if(events->queue_number > cursor->since && events->queue_number < best) {
+  if(events->queue_number > cursor->last_number_taken &&
+     events->queue_number < best) {
     best = events->queue_number;
     *kind = SC_EVENT_QUEUE;
     is_found = true;
   }
-  if(events->session_number > cursor->since && events->session_number < best) {
+  if(events->session_number > cursor->last_number_taken &&
+     events->session_number < best) {
     best = events->session_number;
     *kind = SC_EVENT_SESSION;
     is_found = true;
   }
   for(uint32_t part = 0; part < SC_EVENTS_PARTS; part++) {
-    uint64_t changed = events->changed_numbers[part];
+    uint64_t changed = events->latest_change_number_or_0_by_part[part];
     if(changed > after && changed < best) {
       best = changed;
       *kind = SC_EVENT_CHANGED;
@@ -154,20 +156,19 @@ static bool find_next(const sc_events* events, const sc_events_cursor* cursor,
   return is_found;
 }
 
-/* the part a change's number is of (lock held) */
-static const char* changed_name(const sc_events* events, uint64_t number) {
+static const char* find_changed_part_name_with_lock_held(
+  const sc_events* events, uint64_t number) {
   static const char* const NAMES[SC_EVENTS_PARTS] = {"microcode", "update"};
   for(uint32_t part = 0; part < SC_EVENTS_PARTS; part++) {
-    if(events->changed_numbers[part] == number) return NAMES[part];
+    if(events->latest_change_number_or_0_by_part[part] == number)
+      return NAMES[part];
   }
   return "";
 }
 
-/* The event's SSE text into out (lock held): a line, the session or a
- * change whole, the queue its head; the length. */
-static int32_t write_event(const sc_events* events, sc_event_kind kind,
-                           uint64_t number, const sc_line_event* line,
-                           char out[SC_EVENTS_TEXT_MAX]) {
+static int32_t write_event_sse_text_with_lock_held(
+  const sc_events* events, sc_event_kind kind, uint64_t number,
+  const sc_line_event* line, char out[SC_EVENTS_TEXT_MAX]) {
   char escaped[LINE_ESCAPED_MAX];
   int written = 0;
   switch(kind) {
@@ -176,7 +177,7 @@ static int32_t write_event(const sc_events* events, sc_event_kind kind,
       written = snprintf(out, SC_EVENTS_TEXT_MAX,
                          "id: %" PRIu64 "\nevent: line\ndata: {\"id\":%" PRIu32
                          ",\"text\":%s}\n\n",
-                         number, line->id, escaped);
+                         number, line->task_id, escaped);
       break;
     case SC_EVENT_QUEUE:
       written = snprintf(out, SC_EVENTS_TEXT_MAX,
@@ -188,13 +189,12 @@ static int32_t write_event(const sc_events* events, sc_event_kind kind,
                          number, events->session);
       break;
     case SC_EVENT_CHANGED:
-      written = snprintf(out, SC_EVENTS_TEXT_MAX,
-                         "id: %" PRIu64 "\nevent: changed\ndata: \"%s\"\n\n",
-                         number, changed_name(events, number));
+      written =
+        snprintf(out, SC_EVENTS_TEXT_MAX,
+                 "id: %" PRIu64 "\nevent: changed\ndata: \"%s\"\n\n", number,
+                 find_changed_part_name_with_lock_held(events, number));
       break;
   }
-  /* cannot be cut: SC_EVENTS_TEXT_MAX holds a line escaped at its
-   * longest */
   return written < 0 || written >= SC_EVENTS_TEXT_MAX ? 0 : (int32_t)written;
 }
 
@@ -207,7 +207,6 @@ int32_t sc_events_next(sc_events* events, sc_events_cursor* cursor,
   sc_lock_take(&events->lock);
   if(events->is_stopped == false) {
     is_found = find_next(events, cursor, kind, number, &line);
-    /* may return early: the caller asks again */
     if(is_found == false && wait_ms > 0) sc_lock_wait(&events->lock, wait_ms);
   }
   if(events->is_stopped) {
@@ -218,8 +217,9 @@ int32_t sc_events_next(sc_events* events, sc_events_cursor* cursor,
     is_found = find_next(events, cursor, kind, number, &line);
   int32_t length = 0;
   if(is_found) {
-    length = write_event(events, *kind, *number, line, out);
-    cursor->since = *number;
+    length =
+      write_event_sse_text_with_lock_held(events, *kind, *number, line, out);
+    cursor->last_number_taken = *number;
   }
   sc_lock_give(&events->lock);
   return length;

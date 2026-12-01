@@ -1,16 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Sancho's server firmware for the Pico 2 W on a BlueSCSI v2 Desktop
- * board (the Pico port, Parts C-F): the whole of Sancho standalone.
- * Wi-Fi (the setup AP and its portal, the station), HTTPS with the page
- * inside the image, Sancho's API and its task queue, the scanner over
- * the board's own initiator. No USB host, no bridge: the USB port is a
- * serial port that prints the log (read it with any terminal at any
- * speed: `cat /dev/ttyACM0`).
- *
- * Core 0 (here): one loop, never waiting on anything but the next
- * event: USB, the radio and lwIP, the HTTPS server and the API, the
- * watchdog. Core 1: the queue's executor, all SCSI
- * (sc_pico_runtime.h). */
 #include <hardware/watchdog.h>
 #include <pico/cyw43_arch.h>
 #include <pico/time.h>
@@ -24,21 +12,16 @@
 #include "sc_version.h"
 #include "tusb.h"
 
-/* A main loop stuck this long reboots the board. The RP2350's watchdog
- * counts at most ~16.7 s; a TLS handshake takes well under a second. */
-#define WATCHDOG_MS 15000
-/* the loop's longest sleep while something is under way (a stream's
- * timers, a reply waiting for room), and while all is idle (lwIP's own
- * timers wake it anyway) */
-#define BUSY_SLEEP_MS 5
-#define IDLE_SLEEP_MS 50
-/* the log copied to USB this many bytes at most per turn */
-#define LOG_CHUNK 256
+#define STUCK_MAIN_LOOP_REBOOT_MS 15000
+#define RP2350_WATCHDOG_MAX_MS 16777
+_Static_assert(STUCK_MAIN_LOOP_REBOOT_MS <= RP2350_WATCHDOG_MAX_MS,
+               "the RP2350's watchdog counts at most 16777 ms");
+#define LOOP_MAX_SLEEP_WHILE_BUSY_MS 5
+#define LOOP_MAX_SLEEP_WHILE_IDLE_MS 50
+#define LOG_BYTES_PER_TURN_MAX 256
 
-/* the log ring, out of the USB serial port while a terminal holds it
- * open (DTR); else it keeps the last 8 KiB */
-static void send_log(void) {
-  uint8_t chunk[LOG_CHUNK];
+static void send_log_while_terminal_open(void) {
+  uint8_t chunk[LOG_BYTES_PER_TURN_MAX];
   if(tud_cdc_connected() == false) return;
   uint32_t room = tud_cdc_write_available();
   if(room == 0) return;
@@ -58,13 +41,13 @@ static void run(void) {
   for(;;) {
     watchdog_update();
     tud_task();
-    send_log();
+    send_log_while_terminal_open();
     sc_pico_wifi_poll_network();
-    sc_pico_wifi_poll();
-    bool is_busy = sc_pico_sancho_poll();
+    sc_pico_wifi_poll_outside_commands();
+    bool is_busy = sc_pico_sancho_poll_is_busy();
     if(sc_pico_runtime_take_wake() || tud_task_event_ready()) continue;
-    /* the radio, lwIP's timers, core 1's wake (sev) end the sleep early */
-    uint32_t sleep_ms = is_busy ? BUSY_SLEEP_MS : IDLE_SLEEP_MS;
+    uint32_t sleep_ms =
+      is_busy ? LOOP_MAX_SLEEP_WHILE_BUSY_MS : LOOP_MAX_SLEEP_WHILE_IDLE_MS;
     if(sc_pico_wifi_is_on()) {
       cyw43_arch_wait_for_work_until(make_timeout_time_ms(sleep_ms));
     } else {
@@ -78,6 +61,6 @@ int main(void) {
   sc_pico_log("boot: %s (server)", SC_STAMP);
   if(watchdog_enable_caused_reboot())
     sc_pico_log("boot: the watchdog rebooted the board (a stuck loop)");
-  watchdog_enable(WATCHDOG_MS, true);
+  watchdog_enable(STUCK_MAIN_LOOP_REBOOT_MS, true);
   sc_pico_run_on_core0_stack(run);
 }

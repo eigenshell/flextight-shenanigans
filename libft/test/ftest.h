@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Minimal unit-test macros for libft (any hosted C99 toolchain). */
 #ifndef FTEST_H
 #define FTEST_H
 #include <math.h>

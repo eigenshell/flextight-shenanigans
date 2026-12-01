@@ -13,13 +13,15 @@
 #include "ft_resize.h"
 #include "ft_text.h"
 
-/* room for one formatted float */
 #define FLOAT_TEXT_BYTES 32
 
-const ft_look_detail ft_share_detail = {
-  .nr_sensor = 1, .nr_chroma = 2, .nr_grain = 0, .sharpen = 0};
+const ft_look_detail ft_share_detail = {.nr_sensor_sigmas = 1,
+                                        .nr_chroma_times_sensor = 2,
+                                        .nr_grain_sigmas = 0,
+                                        .sharpen_amount = 0};
 
-const char* ft_format_float(float value, char* text, size_t capacity) {
+const char* ft_format_shortest_round_trip_float(float value, char* text,
+                                                size_t capacity) {
   for(int precision = 6; precision < 9; precision++) {
     snprintf(text, capacity, "%.*g", precision, (double)value);
     if(strtof(text, NULL) == value) return text;
@@ -47,22 +49,22 @@ int32_t ft_make_share_proxy(const ft_image* cut, ft_image* proxy,
   return 0;
 }
 
-/* "name=r g b\n" with each value as ft_format_float writes it */
 static void append_triple(ft_text_buffer* buffer, const char* name,
                           const float values[3]) {
   char texts[3][FLOAT_TEXT_BYTES];
-  ft_append_format(buffer, "%s=%s %s %s\n", name,
-                   ft_format_float(values[0], texts[0], FLOAT_TEXT_BYTES),
-                   ft_format_float(values[1], texts[1], FLOAT_TEXT_BYTES),
-                   ft_format_float(values[2], texts[2], FLOAT_TEXT_BYTES));
+  ft_append_format(
+    buffer, "%s=%s %s %s\n", name,
+    ft_format_shortest_round_trip_float(values[0], texts[0], FLOAT_TEXT_BYTES),
+    ft_format_shortest_round_trip_float(values[1], texts[1], FLOAT_TEXT_BYTES),
+    ft_format_shortest_round_trip_float(values[2], texts[2], FLOAT_TEXT_BYTES));
 }
 
-/* "name=v\n" with the value as ft_format_float writes it */
 static void append_float(ft_text_buffer* buffer, const char* name,
                          float value) {
   char text[FLOAT_TEXT_BYTES];
-  ft_append_format(buffer, "%s=%s\n", name,
-                   ft_format_float(value, text, FLOAT_TEXT_BYTES));
+  ft_append_format(
+    buffer, "%s=%s\n", name,
+    ft_format_shortest_round_trip_float(value, text, FLOAT_TEXT_BYTES));
 }
 
 static const char* get_film_word(ft_render_mode mode) {
@@ -96,19 +98,20 @@ int32_t ft_format_share_print_text(char* text, size_t capacity,
   ft_append_format(&buffer, "cmyd=%d %d %d %d\n", (int)clicks.cyan,
                    (int)clicks.magenta, (int)clicks.yellow,
                    (int)clicks.density);
-  append_float(&buffer, "auto_exposure", automatic->exposure);
-  append_triple(&buffer, "auto_tint", automatic->tint);
+  append_float(&buffer, "auto_exposure", automatic->exposure_stops);
+  append_triple(&buffer, "auto_tint", automatic->tint_cc);
   ft_append_format(&buffer, "film=%s\n", get_film_word(recipe->mode));
-  append_triple(&buffer, "base", recipe->base_density);
-  append_triple(&buffer, "range", recipe->range_density);
-  append_float(&buffer, "exposure", recipe->exposure);
-  append_triple(&buffer, "tint", recipe->tint);
-  append_float(&buffer, "grade", recipe->grade);
-  append_float(&buffer, "paper_black", recipe->paper_black);
-  append_float(&buffer, "paper_white", recipe->paper_white);
-  ft_append_format(
-    &buffer, "nr_sensor=%g\nnr_chroma=%g\nnr_grain=%g\nsharpen=%g\n",
-    detail->nr_sensor, detail->nr_chroma, detail->nr_grain, detail->sharpen);
+  append_triple(&buffer, "base", recipe->base_or_slide_black_density);
+  append_triple(&buffer, "range", recipe->highlight_above_base_density);
+  append_float(&buffer, "exposure", recipe->print_exposure_stops);
+  append_triple(&buffer, "tint", recipe->filtration_cc);
+  append_float(&buffer, "grade", recipe->paper_grade);
+  append_float(&buffer, "paper_black", recipe->paper_black_density);
+  append_float(&buffer, "paper_white", recipe->paper_white_density);
+  ft_append_format(&buffer,
+                   "nr_sensor=%g\nnr_chroma=%g\nnr_grain=%g\nsharpen=%g\n",
+                   detail->nr_sensor_sigmas, detail->nr_chroma_times_sensor,
+                   detail->nr_grain_sigmas, detail->sharpen_amount);
   ft_append_format(&buffer, "space=srgb\ngamut=soft\n");
   return (int32_t)buffer.length;
 }
@@ -126,9 +129,9 @@ int32_t ft_choose_share_base(const double* known, uint32_t known_count,
                              uint32_t proxy_count, ft_render_mode mode,
                              float base[3], bool* was_estimated,
                              ft_err* error) {
-  if(known_count > FT_MAX_FRAMES) {
+  if(known_count > FT_MAX_FRAMES_PER_STRIP) {
     return ft_fail(error, "print: %u film bases (at most %d)",
-                   (unsigned)known_count, FT_MAX_FRAMES);
+                   (unsigned)known_count, FT_MAX_FRAMES_PER_STRIP);
   }
   if(was_estimated != NULL) *was_estimated = known_count == 0;
   if(known_count == 0) {
@@ -136,11 +139,11 @@ int32_t ft_choose_share_base(const double* known, uint32_t known_count,
                                         error);
   }
   for(uint32_t channel = 0; channel < 3; channel++) {
-    double values[FT_MAX_FRAMES];
+    double values[FT_MAX_FRAMES_PER_STRIP];
     for(uint32_t index = 0; index < known_count; index++) {
       values[index] = known[index * 3 + channel];
     }
-    base[channel] = (float)ft_get_print_median(values, known_count);
+    base[channel] = (float)ft_sort_and_get_print_median(values, known_count);
   }
   return 0;
 }

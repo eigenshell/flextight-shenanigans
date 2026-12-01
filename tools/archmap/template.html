@@ -3,9 +3,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
-/* Layout: sticky bar (breadcrumb + search) over a two-pane workspace —
-   zoomable diagram left, detail sheet right; stacks on phones. Palette
-   borrows from a light table: cool neutral glass, film-mask amber accent. */
 :root {
   --bg: #eef1f4; --surface: #ffffff; --sunk: #e3e7ec; --line: #c9d0d8;
   --fg: #1b2430; --muted: #5b6776; --accent: #b4580f; --accent-soft: #f6e6d6;
@@ -131,7 +128,7 @@ svg text.big { fill: var(--accent); }
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dagre/0.8.5/dagre.min.js"></script>
-<script>const DATA=/*__DATA__*/null;</script>
+<script>const DATA=null;</script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -139,7 +136,6 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const NS = "http://www.w3.org/2000/svg";
 const el = (t, a = {}, p) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (p) p.appendChild(e); return e; };
 
-// ---------- indexes ----------
 const comps = new Map(DATA.comps.map(c => [c.id, c]));
 const layers = new Map(DATA.layers.map(l => [l.id, l]));
 const files = new Map(DATA.files.map((f, i) => [f.id, Object.assign(f, { idx: i })]));
@@ -165,7 +161,6 @@ const SEAMS = [
   ["E · SCSI wire", "ftio + sc_window / sc_commands. Captured FlexColor descriptors only."],
 ];
 
-// ---------- view models ----------
 function aggregate(keyOf, include) {
   const m = new Map();
   for (const [A, B, kind, n] of EDGES) {
@@ -218,7 +213,6 @@ function viewFn(id) {
   return { nodes, edges, rank: "LR" };
 }
 
-// ---------- layout + draw ----------
 const svg = $("#svg"), vp = $("#vp");
 let vb = { x: 0, y: 0, w: 100, h: 100 }, bounds = vb;
 const defs = el("defs", {}, svg);
@@ -307,7 +301,6 @@ function highlight(key, nodeEls, edgeEls) {
   nodeEls.forEach((e, k) => e.classList.toggle("dimmed", !keep.has(k)));
 }
 
-// ---------- pan / zoom ----------
 const apply = () => svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
 function fit() {
   const r = svg.getBoundingClientRect(), rw = r.width || 800, rh = r.height || 500, ar = rw / rh;
@@ -343,7 +336,6 @@ svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", up)
 $("#zin").onclick = () => zoom(1 / 1.3); $("#zout").onclick = () => zoom(1.3); $("#fit").onclick = fit;
 addEventListener("resize", fit);
 
-// ---------- panel ----------
 const listItem = (go, name, meta, desc, extra = "") => `<li><button data-go="${esc(JSON.stringify(go))}"><span class="n">${esc(name)}${extra}</span><span class="m">${esc(meta)}</span>${desc ? `<span class="d">${esc(desc)}</span>` : ""}</button></li>`;
 const bindList = root => root.querySelectorAll("[data-go]").forEach(b => b.onclick = () => go(JSON.parse(b.dataset.go)));
 const capList = (items, n) => items.length > n ? items.slice(0, n).join("") + `<li class="dim" style="padding:6px 8px;font-size:12px">+${items.length - n} more: use search</li>` : items.join("");
@@ -430,7 +422,6 @@ function bindCopy(root) {
   });
 }
 
-// ---------- routing ----------
 function crumbs(st) {
   const parts = [{ label: "Application", go: { t: "map" } }];
   let cid, fid;
@@ -462,7 +453,6 @@ function render(st) {
 function go(st) { const h = "#" + hashOf(st); if (location.hash === h) render(st); else location.hash = h; }
 addEventListener("hashchange", () => render(fromHash()));
 
-// ---------- search ----------
 const idxS = [...DATA.files.map(f => ({ go: { t: "f", id: f.id }, name: base(f.id), sub: f.id, key: base(f.id).toLowerCase() })),
               ...DATA.funcs.map(f => ({ go: { t: "fn", id: f.id }, name: f.name + "()", sub: f.file + ":" + f.line, key: f.name.toLowerCase() }))];
 let hits = [], sel = 0;

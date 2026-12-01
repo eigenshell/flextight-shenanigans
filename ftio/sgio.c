@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sgio.c — see sgio.h. The constants are Linux's (scsi/sg.h, the SCSI
- * midlayer's host and driver bytes), spelled out so this file builds and
- * tests anywhere. */
 #include "sgio.h"
 
 #define SG_DXFER_NONE (-1)
@@ -18,36 +15,56 @@
 #define DID_ERROR 0x07
 #define DID_RESET 0x08
 
-#define DRIVER_TIMEOUT 0x06 /* low nibble of driver_status */
-#define DRIVER_SENSE 0x08   /* sense data is valid: not an error */
+#define DRIVER_CODE_MASK 0x0f
+#define DRIVER_TIMEOUT 0x06
+#define DRIVER_SENSE 0x08
 
-int io_sgio_dir(unsigned char dir, unsigned len) {
-  if(len == 0) return SG_DXFER_NONE;
-  if(dir == 0x40) return SG_DXFER_FROM_DEV;
-  if(dir == 0x80) return SG_DXFER_TO_DEV;
+#define SRB_FROM_DEVICE 0x40
+#define SRB_TO_DEVICE 0x80
+
+#define SET_WINDOW_OPCODE 0x24
+#define WRITE_BUFFER_OPCODE 0x3b
+#define TEN_BYTE_CDB 10
+
+int io_sgio_dir(unsigned char srb_direction, unsigned payload_length_bytes) {
+  if(payload_length_bytes == 0) return SG_DXFER_NONE;
+  if(srb_direction == SRB_FROM_DEVICE) return SG_DXFER_FROM_DEV;
+  if(srb_direction == SRB_TO_DEVICE) return SG_DXFER_TO_DEV;
   return SG_DXFER_NONE;
 }
 
-int io_sgio_result(int status, int host, int driver, int resid, unsigned len,
-                   unsigned* got) {
-  *got = 0;
-  if(host == DID_TIME_OUT || (driver & 0x0f) == DRIVER_TIMEOUT)
+int io_sgio_result(int status, int host_status, int driver_status, int resid,
+                   unsigned dxfer_length_bytes, unsigned* moved_bytes) {
+  *moved_bytes = 0;
+  if(host_status == DID_TIME_OUT ||
+     (driver_status & DRIVER_CODE_MASK) == DRIVER_TIMEOUT)
     return IO_SGIO_TIMEOUT;
-  if((status & 0xff) != 0 || host != DID_OK || (driver & ~DRIVER_SENSE))
+  if((status & 0xff) != 0 ||
+     host_status != DID_OK ||
+     (driver_status & ~DRIVER_SENSE))
     return IO_SGIO_ERROR;
   if(resid < 0) resid = 0;
-  *got = (unsigned)resid >= len ? 0 : len - (unsigned)resid;
+  *moved_bytes = (unsigned)resid >= dxfer_length_bytes
+                   ? 0
+                   : dxfer_length_bytes - (unsigned)resid;
   return 0;
 }
 
-unsigned io_sgio_out_len(const unsigned char* cdb, int cdb_len,
-                         unsigned data_len) {
-  if(cdb_len != 10 || (cdb[0] != 0x24 && cdb[0] != 0x3b)) return data_len;
+static unsigned microcode_data_out_dma_count_in_cdb_bytes_6_to_8(
+  const unsigned char* cdb) {
   return ((unsigned)cdb[6] << 16) | ((unsigned)cdb[7] << 8) | cdb[8];
 }
 
-const char* io_sgio_host_name(int host) {
-  switch(host) {
+unsigned io_sgio_out_len(const unsigned char* cdb, int cdb_length,
+                         unsigned host_data_length_bytes) {
+  if(cdb_length != TEN_BYTE_CDB ||
+     (cdb[0] != SET_WINDOW_OPCODE && cdb[0] != WRITE_BUFFER_OPCODE))
+    return host_data_length_bytes;
+  return microcode_data_out_dma_count_in_cdb_bytes_6_to_8(cdb);
+}
+
+const char* io_sgio_host_name(int host_status) {
+  switch(host_status) {
     case DID_OK:
       return "DID_OK";
     case DID_NO_CONNECT:

@@ -1,22 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Correlate flextrace_bufs.bin (payload sidecar) with flextrace_ioctl.jsonl.
-
-Sidecar record: 12-byte header <IIBBH (pid, seq, when, cand, len) + payload.
-Candidates: 0x36 = SRB offset-36 buffer, 0x51/0x52 = nested dwords of the
-0x36 descriptor, 0x60 = DeviceIoControl lpOutBuffer.
-JSONL: one object per line; ioctl records keyed by (pid, seq). 'seq' appears
-in both ioctl records and lasterr control records.
-
-Usage: sidecar_corr.py TRACEDIR [CDBHEX ...]
-  TRACEDIR: dir holding flextrace_ioctl.jsonl + flextrace_bufs.bin
-  CDBHEX: CDB opcodes to show (default: 12 df 3c 24 e0)
-Prints, per matching ioctl record, every sidecar dump for that (pid, seq).
-"""
 import json
 import struct
 import sys
 from pathlib import Path
+
+SRB_CDB_OPCODE_OFFSET = 20
 
 
 def load_sidecar(path):
@@ -47,7 +36,7 @@ def load_jsonl(path):
             except json.JSONDecodeError:
                 continue
             if r.get("tag") == "lasterr":
-                continue  # companion record, shares seq with the failed call
+                continue
             if "seq" in r and "code" in r:
                 recs.append(r)
     return recs
@@ -67,7 +56,8 @@ def main():
     shown = 0
     for r in jl:
         ih = r.get("in_head", "")
-        cdb = ih[40:42] if len(ih) >= 42 else ""  # SRB offset 20 -> hex 40
+        hex_start = 2 * SRB_CDB_OPCODE_OFFSET
+        cdb = ih[hex_start:hex_start + 2] if len(ih) >= hex_start + 2 else ""
         if cdb not in wanted:
             continue
         pid = r.get("pid")

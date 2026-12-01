@@ -19,32 +19,33 @@ static void fails(const char* t, const char* msg) {
   CHECK(strcmp(e.message, msg) == 0);
 }
 
-int main(void) {
-  static const char* TEXT =
-    "# roll 12, Portra\n"
-    "  emulsion=generic-neg\n"
-    "[frame 7]\n"
-    "cmyd = -1 0 0 +3   # warmer, darker\n"
-    "\n"
-    "[ frame 3 ]\n"
-    "cmyd = 0 2 0 -1\n";
-  static const char* CANON =
-    "emulsion = generic-neg\n"
-    "\n"
-    "[frame 3]\n"
-    "cmyd = 0 2 0 -1\n"
-    "\n"
-    "[frame 7]\n"
-    "cmyd = -1 0 0 3\n";
-  ft_cmyd k;
-  ft_err e;
-  size_t n;
+static const char* TEXT =
+  "# roll 12, Portra\n"
+  "  emulsion=generic-neg\n"
+  "[frame 7]\n"
+  "cmyd = -1 0 0 +3   # warmer, darker\n"
+  "\n"
+  "[ frame 3 ]\n"
+  "cmyd = 0 2 0 -1\n";
+static const char* CANON =
+  "emulsion = generic-neg\n"
+  "\n"
+  "[frame 3]\n"
+  "cmyd = 0 2 0 -1\n"
+  "\n"
+  "[frame 7]\n"
+  "cmyd = -1 0 0 3\n";
+static ft_err e;
+static size_t n;
 
-  /* parse, sorted, canonical text; byte-stable after that */
+static void test_parse_sorts_frames_and_writes_byte_stable_canonical_text(
+  void) {
+  ft_cmyd k;
   CHECK(parse(TEXT, &e) == 0);
   CHECK(strcmp(pf.emulsion, "generic-neg") == 0);
-  CHECK(
-    pf.frame_count == 2 && pf.frames[0].index == 3 && pf.frames[1].index == 7);
+  CHECK(pf.frame_count == 2 &&
+        pf.frames[0].frame_number == 3 &&
+        pf.frames[1].frame_number == 7);
   k = ft_get_print_clicks(&pf, 7);
   CHECK(k.cyan == -1 && k.magenta == 0 && k.yellow == 0 && k.density == 3);
   k = ft_get_print_clicks(&pf, 5);
@@ -54,26 +55,32 @@ int main(void) {
   CHECK(ft_parse_print_file(buf, n, &pf2, &e) == 0);
   CHECK(ft_format_print_file(&pf2, buf2, sizeof buf2) == n);
   CHECK(strcmp(buf, buf2) == 0);
-  /* truncation: the length still comes back, the text is cut */
+}
+
+static void test_a_short_buffer_gets_the_full_length_and_cut_text(void) {
   CHECK(ft_format_print_file(&pf, buf, 10) == n);
   CHECK(strlen(buf) == 9);
-  /* no frames */
+}
+
+static void test_a_file_without_frames_is_one_line(void) {
   CHECK(parse("emulsion = generic-bw\n", &e) == 0);
   CHECK(ft_format_print_file(&pf, buf, sizeof buf) == 22);
   CHECK(strcmp(buf, "emulsion = generic-bw\n") == 0);
+}
 
-  /* edits */
+static void test_setting_clicks_adds_sorts_drops_and_checks_sections(void) {
   ft_init_print_file(&pf, "generic-neg");
   CHECK(pf.frame_count == 0);
   CHECK(ft_set_print_clicks(&pf, 9, (ft_cmyd){0, 0, 1, 0}, &e) == 0);
   CHECK(ft_set_print_clicks(&pf, 2, (ft_cmyd){1, 0, 0, -2}, &e) == 0);
-  CHECK(
-    pf.frame_count == 2 && pf.frames[0].index == 2 && pf.frames[1].index == 9);
+  CHECK(pf.frame_count == 2 &&
+        pf.frames[0].frame_number == 2 &&
+        pf.frames[1].frame_number == 9);
   CHECK(ft_set_print_clicks(&pf, 2, (ft_cmyd){0, 0, 0, 5}, &e) == 0);
   CHECK(ft_get_print_clicks(&pf, 2).density == 5 &&
         ft_get_print_clicks(&pf, 2).cyan == 0);
   CHECK(ft_set_print_clicks(&pf, 9, (ft_cmyd){0, 0, 0, 0}, &e) == 0);
-  CHECK(pf.frame_count == 1 && pf.frames[0].index == 2); /* auto: no section */
+  CHECK(pf.frame_count == 1 && pf.frames[0].frame_number == 2);
   CHECK(ft_set_print_clicks(&pf, 4, (ft_cmyd){0, 0, 0, 100}, &e) == -1);
   CHECK(strcmp(e.message, "cmyd: D 100 is out of range (-99..99)") == 0);
   CHECK(ft_set_print_clicks(&pf, 10000, (ft_cmyd){0, 0, 0, 1}, &e) == -1);
@@ -86,63 +93,71 @@ int main(void) {
   ft_init_print_file(&pf, "nope");
   CHECK(ft_set_print_clicks(&pf, 1, (ft_cmyd){0, 0, 0, 1}, &e) == -1);
   CHECK(strcmp(e.message, "emulsion: 'nope' is not an emulsion") == 0);
+}
 
-  /* any [frame N] is kept and written back */
+static void test_source_line_is_the_section_line_or_0_when_set(void) {
+  CHECK(parse(TEXT, &e) == 0);
+  CHECK(pf.frames[0].source_line_number == 6 &&
+        pf.frames[1].source_line_number == 3);
+  CHECK(ft_set_print_clicks(&pf, 9, (ft_cmyd){0, 0, 1, 0}, &e) == 0);
+  CHECK(pf.frames[2].frame_number == 9 && pf.frames[2].source_line_number == 0);
+}
+
+static void test_any_frame_number_is_kept_and_written_back(void) {
   CHECK(parse("emulsion = generic-neg\n[frame 3]\ncmyd = 1 0 0 0\n"
               "[frame 7]\ncmyd = 0 0 0 1\n",
               &e) == 0);
   n = ft_format_print_file(&pf, buf, sizeof buf);
   CHECK(n < sizeof buf && strstr(buf, "[frame 7]\ncmyd = 0 0 0 1\n") != NULL);
+}
 
-  /* rotate: its own line, no cmyd = 0 0 0 0 beside it; a section
-   * stays while it says anything */
-  {
-    static const char* ROT =
-      "emulsion = generic-neg\n"
-      "\n"
-      "[frame 2]\n"
-      "rotate = 90\n"
-      "\n"
-      "[frame 5]\n"
-      "cmyd = 1 0 0 0\n"
-      "rotate = 270\n";
-    CHECK(parse("emulsion = generic-neg\n[frame 5]\nrotate = 270\n"
-                "cmyd = 1 0 0 0\n[frame 2]\ncmyd = 0 0 0 0\n"
-                "rotate = 90\n",
-                &e) == 0);
-    CHECK(ft_get_print_rotation(&pf, 2) == 90 &&
-          ft_get_print_rotation(&pf, 5) == 270 &&
-          ft_get_print_rotation(&pf, 3) == 0);
-    n = ft_format_print_file(&pf, buf, sizeof buf);
-    CHECK(strcmp(buf, ROT) == 0);
-    CHECK(ft_parse_print_file(buf, n, &pf2, &e) == 0);
-    CHECK(ft_format_print_file(&pf2, buf2, sizeof buf2) == n &&
-          strcmp(buf, buf2) == 0);
-    /* clicks back to auto keep a turned frame's section */
-    CHECK(ft_set_print_clicks(&pf, 5, (ft_cmyd){0, 0, 0, 0}, &e) == 0);
-    CHECK(pf.frame_count == 2 && ft_get_print_rotation(&pf, 5) == 270);
-    /* and the turn back to 0 drops it */
-    CHECK(ft_set_print_rotation(&pf, 5, 0, &e) == 0);
-    CHECK(pf.frame_count == 1 && pf.frames[0].index == 2);
-    CHECK(ft_set_print_rotation(&pf, 8, 0, &e) == 0);
-    CHECK(pf.frame_count == 1); /* nothing to say: none */
-    CHECK(ft_set_print_rotation(&pf, 8, 180, &e) == 0);
-    CHECK(pf.frame_count == 2 &&
-          pf.frames[1].index == 8 &&
-          ft_get_print_clicks(&pf, 8).density == 0);
-    CHECK(ft_set_print_rotation(&pf, 8, 45, &e) == -1);
-    CHECK(strcmp(e.message, "rotate: 45 is not 0, 90, 180 or 270") == 0);
-    CHECK(ft_set_print_rotation(&pf, -1, 90, &e) == -1);
-    CHECK(strcmp(e.message, "frame -1 (0..9999)") == 0);
-    /* rotate = 0 is never written */
-    CHECK(parse("emulsion = generic-neg\n[frame 1]\nrotate = 0\n", &e) == 0);
-    ft_format_print_file(&pf, buf, sizeof buf);
-    CHECK(strcmp(buf,
-                 "emulsion = generic-neg\n\n[frame 1]\n"
-                 "cmyd = 0 0 0 0\n") == 0);
-  }
+static void test_rotate_has_its_own_line_and_keeps_its_section(void) {
+  static const char* ROT =
+    "emulsion = generic-neg\n"
+    "\n"
+    "[frame 2]\n"
+    "rotate = 90\n"
+    "\n"
+    "[frame 5]\n"
+    "cmyd = 1 0 0 0\n"
+    "rotate = 270\n";
+  CHECK(parse("emulsion = generic-neg\n[frame 5]\nrotate = 270\n"
+              "cmyd = 1 0 0 0\n[frame 2]\ncmyd = 0 0 0 0\n"
+              "rotate = 90\n",
+              &e) == 0);
+  CHECK(ft_get_print_clockwise_degrees(&pf, 2) == 90 &&
+        ft_get_print_clockwise_degrees(&pf, 5) == 270 &&
+        ft_get_print_clockwise_degrees(&pf, 3) == 0);
+  n = ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(strcmp(buf, ROT) == 0);
+  CHECK(ft_parse_print_file(buf, n, &pf2, &e) == 0);
+  CHECK(ft_format_print_file(&pf2, buf2, sizeof buf2) == n &&
+        strcmp(buf, buf2) == 0);
+  CHECK(ft_set_print_clicks(&pf, 5, (ft_cmyd){0, 0, 0, 0}, &e) == 0);
+  CHECK(pf.frame_count == 2 && ft_get_print_clockwise_degrees(&pf, 5) == 270);
+  CHECK(ft_set_print_rotation(&pf, 5, 0, &e) == 0);
+  CHECK(pf.frame_count == 1 && pf.frames[0].frame_number == 2);
+  CHECK(ft_set_print_rotation(&pf, 8, 0, &e) == 0);
+  CHECK(pf.frame_count == 1);
+  CHECK(ft_set_print_rotation(&pf, 8, 180, &e) == 0);
+  CHECK(pf.frame_count == 2 &&
+        pf.frames[1].frame_number == 8 &&
+        ft_get_print_clicks(&pf, 8).density == 0);
+  CHECK(ft_set_print_rotation(&pf, 8, 45, &e) == -1);
+  CHECK(strcmp(e.message, "rotate: 45 is not 0, 90, 180 or 270") == 0);
+  CHECK(ft_set_print_rotation(&pf, -1, 90, &e) == -1);
+  CHECK(strcmp(e.message, "frame -1 (0..9999)") == 0);
+}
 
-  /* every error, pinned */
+static void test_rotate_0_is_never_written(void) {
+  CHECK(parse("emulsion = generic-neg\n[frame 1]\nrotate = 0\n", &e) == 0);
+  ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(strcmp(buf,
+               "emulsion = generic-neg\n\n[frame 1]\n"
+               "cmyd = 0 0 0 0\n") == 0);
+}
+
+static void test_every_parse_error_names_its_line(void) {
   fails("emulsion = generic-neg\n[frame 2]\nrotate = 45\n",
         "line 3: rotate: '45' is not 0, 90, 180 or 270");
   fails("emulsion = generic-neg\n[frame 2]\nrotate = -90\n",
@@ -192,54 +207,55 @@ int main(void) {
     big[sizeof big - 1] = 0;
     fails(big, "line 1: too long");
   }
-  /* more frames than a job holds */
-  {
-    size_t at = 0;
-    int i;
-    at += (size_t)sprintf(buf + at, "emulsion = generic-neg\n");
-    for(i = 0; i <= FT_MAX_FRAMES; i++)
-      at += (size_t)sprintf(buf + at, "[frame %d]\n", i);
-    fails(buf, "line 66: more than 64 frames");
-  }
-  /* names: a section may hold only a name; written first, byte-stable;
-   * set and cleared; file-safe characters only */
-  {
-    static const char* NAMED =
-      "emulsion = generic-neg\n\n[frame 2]\nname = beach_01\n"
-      "\n[frame 4]\nname = dog\ncmyd = 1 0 0 0\nrotate = 90\n";
-    ft_err e;
-    CHECK(parse(NAMED, &e) == 0);
-    CHECK(ft_format_print_file(&pf, buf, sizeof buf) == strlen(NAMED));
-    CHECK(strcmp(buf, NAMED) == 0);
-    CHECK(ft_set_print_name(&pf, 2, "", &e) == 0);
-    CHECK(pf.frame_count == 1); /* frame 2 said nothing */
-    CHECK(ft_set_print_name(&pf, 7, "x-7.a", &e) == 0);
-    CHECK(ft_set_print_rotation(&pf, 4, 0, &e) == 0);
-    ft_format_print_file(&pf, buf, sizeof buf);
-    CHECK(strcmp(buf,
-                 "emulsion = generic-neg\n\n[frame 4]\nname = dog\n"
-                 "cmyd = 1 0 0 0\n\n[frame 7]\nname = x-7.a\n") == 0);
-    CHECK(ft_set_print_name(&pf, 7, "a b", &e) == -1);
-    CHECK(strcmp(e.message,
-                 "name: 'a b' is not 1..64 of A-Z a-z 0-9 . _ - "
-                 "(not starting with .)") == 0);
-    CHECK(ft_set_print_name(&pf, 7, ".x", &e) == -1);
-  }
+}
+
+static void test_more_frames_than_a_job_holds_is_an_error(void) {
+  size_t at = 0;
+  int i;
+  at += (size_t)sprintf(buf + at, "emulsion = generic-neg\n");
+  for(i = 0; i <= FT_MAX_FRAMES_PER_STRIP; i++)
+    at += (size_t)sprintf(buf + at, "[frame %d]\n", i);
+  fails(buf, "line 66: more than 64 frames");
+}
+
+static void test_a_name_is_written_first_and_must_be_file_safe(void) {
+  static const char* NAMED =
+    "emulsion = generic-neg\n\n[frame 2]\nname = beach_01\n"
+    "\n[frame 4]\nname = dog\ncmyd = 1 0 0 0\nrotate = 90\n";
+  CHECK(parse(NAMED, &e) == 0);
+  CHECK(ft_format_print_file(&pf, buf, sizeof buf) == strlen(NAMED));
+  CHECK(strcmp(buf, NAMED) == 0);
+  CHECK(ft_set_print_name(&pf, 2, "", &e) == 0);
+  CHECK(pf.frame_count == 1);
+  CHECK(ft_set_print_name(&pf, 7, "x-7.a", &e) == 0);
+  CHECK(ft_set_print_rotation(&pf, 4, 0, &e) == 0);
+  ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(strcmp(buf,
+               "emulsion = generic-neg\n\n[frame 4]\nname = dog\n"
+               "cmyd = 1 0 0 0\n\n[frame 7]\nname = x-7.a\n") == 0);
+  CHECK(ft_set_print_name(&pf, 7, "a b", &e) == -1);
+  CHECK(strcmp(e.message,
+               "name: 'a b' is not 1..64 of A-Z a-z 0-9 . _ - "
+               "(not starting with .)") == 0);
+  CHECK(ft_set_print_name(&pf, 7, ".x", &e) == -1);
   fails("emulsion = generic-neg\n[frame 2]\nname = a/b\n",
         "line 3: name: 'a/b' is not 1..64 of A-Z a-z 0-9 . _ - (not "
         "starting with .)");
   fails("emulsion = generic-neg\n[frame 2]\nname = a\nname = b\n",
         "line 4: name: set twice");
-  /* paper: after the emulsion, one that suits it, written after it */
+}
+
+static void test_paper_comes_after_the_emulsion_and_must_suit_it(void) {
   CHECK(parse("emulsion = kodak-gold-200\npaper = kodak-endura\n[frame 1]\n"
               "cmyd = 1 0 0 0\n",
               &e) == 0);
-  CHECK(strcmp(pf.paper, "kodak-endura") == 0);
+  CHECK(strcmp(pf.paper_id_or_empty, "kodak-endura") == 0);
   ft_format_print_file(&pf, buf, sizeof buf);
   CHECK(strcmp(buf,
                "emulsion = kodak-gold-200\npaper = kodak-endura\n\n"
                "[frame 1]\ncmyd = 1 0 0 0\n") == 0);
-  CHECK(parse("emulsion = kodak-gold-200\n", &e) == 0 && pf.paper[0] == 0);
+  CHECK(parse("emulsion = kodak-gold-200\n", &e) == 0 &&
+        pf.paper_id_or_empty[0] == 0);
   fails("paper = kodak-endura\nemulsion = kodak-gold-200\n",
         "line 1: paper: before emulsion");
   fails(
@@ -257,10 +273,25 @@ int main(void) {
         "line 3: unknown key 'paper' in [frame 1]");
   ft_init_print_file(&pf, "kodak-gold-200");
   CHECK(ft_set_print_paper(&pf, "kodak-royal", &e) == 0);
-  CHECK(strcmp(pf.paper, "kodak-royal") == 0);
+  CHECK(strcmp(pf.paper_id_or_empty, "kodak-royal") == 0);
   CHECK(ft_set_print_paper(&pf, "fuji-type-r", &e) == -1);
-  CHECK(strcmp(pf.paper, "kodak-royal") == 0);
+  CHECK(strcmp(pf.paper_id_or_empty, "kodak-royal") == 0);
   CHECK(ft_set_print_paper(&pf, "nope", &e) == -1);
-  CHECK(ft_set_print_paper(&pf, "", &e) == 0 && pf.paper[0] == 0);
+  CHECK(ft_set_print_paper(&pf, "", &e) == 0 && pf.paper_id_or_empty[0] == 0);
+}
+
+int main(void) {
+  test_parse_sorts_frames_and_writes_byte_stable_canonical_text();
+  test_a_short_buffer_gets_the_full_length_and_cut_text();
+  test_a_file_without_frames_is_one_line();
+  test_setting_clicks_adds_sorts_drops_and_checks_sections();
+  test_source_line_is_the_section_line_or_0_when_set();
+  test_any_frame_number_is_kept_and_written_back();
+  test_rotate_has_its_own_line_and_keeps_its_section();
+  test_rotate_0_is_never_written();
+  test_every_parse_error_names_its_line();
+  test_more_frames_than_a_job_holds_is_an_error();
+  test_a_name_is_written_first_and_must_be_file_safe();
+  test_paper_comes_after_the_emulsion_and_must_suit_it();
   return TEST_DONE();
 }

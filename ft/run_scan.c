@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Scans on the wire: FlexColor's captured SetWindow templates and the
- * scan presets, one scan cycle (cmd_scan), synthesized crops and the
- * whole-holder previews, and the scan and crop commands. */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -19,43 +16,18 @@
 #include "sc_scan.h"
 #include "sc_window.h"
 
-/* FlexColor's captured SetWindow templates (scan and end descriptors)
- * live in sancho/core/sc_run.c (sc_copy_scan_template); IDLE_WIN and
- * EXIT_WIN (the moves' templates) in sancho/core/sc_motion.c. */
+#define F_FIRST_PIXEL 14
+#define F_FIRST_LINE 18
+#define F_PIXELS_PER_LINE 22
+#define F_LINE_COUNT 26
+#define F_CCD_PIXELS_PER_OUTPUT_PIXEL 51
 
-/* Descriptor geometry, all big-endian u32 (session 6: 2000/1000 ppi crops
- * and a 3f strip, checked against the TIFFs FlexColor saved):
- *  @10 resolution x 10000 (5250000 = 525 ppi preview, 63000000 = 6300 ppi
- *      max): line pitch along the strip.
- *  @14 first pixel across the film     @22 pixels per line (block = px*6)
- *  @18 first line along the strip      @26 number of lines
- *  @56 CCD position, @60 lens position, @64 drum position (motor steps,
- *      the CCD/OPTIC/DRUM columns of the scanner's FP<serial>.txt). The host
- *      picks them; they set magnification and focus, see F_CCD.
- * The six 3f frames differ ONLY in @18; each end descriptor is its scan
- * descriptor with bytes 8-52 zeroed. Never command outside the observed
- * range. */
-#define F_X 14
-#define F_Y 18
-#define F_PX 22
-#define F_LINES 26
-#define F_BIN                                           \
-  51 /* CCD pixels summed per output pixel: 12 preview, \
-        6 for 1000 ppi and 3f, 3 for 2000 ppi; byte 55  \
-        is always 12 / bin. Output pixel j covers CCD   \
-        pixels (x + j) * bin + 144 ... + bin - 1 */
-
-/* One scan as cmd_scan sends it: a scan descriptor and the end
- * descriptor that goes with it. */
 struct preset {
   const char* name;
   const uint8_t *scan, *end;
   const char* what;
 };
 
-/* Captured scan setups (sancho's templates, sc_copy_scan_template). Each
- * pairs a scan descriptor with the end descriptor FlexColor sent after
- * it. */
 static const struct preset_template {
   const char* name;
   sc_scan_template template_id;
@@ -66,69 +38,54 @@ static const struct preset_template {
   {"1000", SC_TEMPLATE_1000, "1000 ppi, one frame (session 6 crop)"},
   {"3f", SC_TEMPLATE_3F, "3f raw, 630 ppi, autoframe frame"},
 };
-/* 3f autoframe start lines for frames 1-6 of the 24x36x6 holder */
-static const long F3_Y[6] = {50, 967, 1910, 2852, 3795, 4737};
+static const long THREE_F_FRAME_START_LINES_24X36X6[6] = {50,   967,  1910,
+                                                          2852, 3795, 4737};
 
-long g_ccd = -1, g_optic = -1; /* -1: keep the template's */
+long g_ccd = CLI_KEEP_TEMPLATE_VALUE, g_optic = CLI_KEEP_TEMPLATE_VALUE;
 
-/* a crop or preview a check refused before anything was sent (a failed
- * scan is 1) */
-#define CROP_REFUSED 2
+#define CROP_REFUSED_BEFORE_SENDING 2
 
-/* sc_are_positions_ok (sc_safety.h): 1 when the CCD/lens pair is safe,
- * else 0 with the reason on stderr. */
-int cli_pos_ok(long a, long b) {
+int cli_are_positions_ok(long a, long b) {
   return sc_are_positions_ok(a, b, cli_print_message) ? 1 : 0;
 }
 
-/* Lamp level (u8 @76), the only light lever (2026-10-12): FlexColor's
- * maintenance Monitor sends 0..255 here as its lamp spinner moves; its
- * scan descriptors send 0, its idle/exit descriptors 1. 0 keeps the
- * current level, any other value sets it and it sticks across scans.
- * White level vs lamp (1000 ppi crop optics, R): 1 -> 47 %, 32 -> 67 %,
- * 64 -> 84 %, 80 -> 92 %, 96..255 -> 100 % (flat), no hysteresis; dimmer
- * is slightly redder. Nothing raises the light above 96; integration
- * time is not a descriptor field. */
-#define F_LAMP 76
-int g_lamp = -1; /* -1: keep the template's */
+#define F_LAMP_LEVEL 76
+int g_lamp = CLI_KEEP_TEMPLATE_VALUE;
 
-/* A flood's full lines go to its file. */
+#define PROGRESS_EVERY_LINES 500
+#define HOLD_WITH_WARM_LAMP_MS 2500
+
 static int32_t keep_line(FILE* f, const uint8_t* line, uint32_t length) {
   return fwrite(line, 1, length, f) != length;
 }
 
-/* the image flood's \r line counter, every 500 lines */
 static void print_line_count(void* context, const ft_progress* event) {
   (void)context;
-  if(event->type == FT_PROGRESS_LINES && event->step % 500 == 0)
+  if(event->type == FT_PROGRESS_LINES &&
+     event->step % PROGRESS_EVERY_LINES == 0)
     printf("  %ld/%ld\r", (long)event->step, (long)event->total),
       fflush(stdout);
 }
 
-/* One scan's files (cmd_scan's sinks for sc_run_scan): <out>.faul,
- * <out>.cal and <out>. */
 typedef struct scan_files {
-  /* the image file's name */
-  const char* out;
-  /* <out>.cal and <out>; NULL: not open */
-  FILE *cal, *raw;
-  /* a sidecar's name */
-  char meta[260];
+  const char* image_path;
+  FILE *calibration_file_or_null, *image_file_or_null;
+  char sidecar_path[260];
 } scan_files;
 
 static void save_faulty_pixels(void* context, const uint8_t* table,
                                uint32_t length) {
   scan_files* files = context;
-  sprintf(files->meta, "%s.faul", files->out);
-  cli_save_faul(files->meta, table, length);
+  sprintf(files->sidecar_path, "%s.faul", files->image_path);
+  cli_save_faul(files->sidecar_path, table, length);
 }
 
 static int32_t open_calibration(void* context) {
   scan_files* files = context;
-  sprintf(files->meta, "%s.cal", files->out);
-  files->cal = fopen(files->meta, "wb");
-  if(!files->cal) {
-    perror(files->meta);
+  sprintf(files->sidecar_path, "%s.cal", files->image_path);
+  files->calibration_file_or_null = fopen(files->sidecar_path, "wb");
+  if(!files->calibration_file_or_null) {
+    perror(files->sidecar_path);
     return -1;
   }
   return 0;
@@ -137,22 +94,22 @@ static int32_t open_calibration(void* context) {
 static int32_t keep_calibration_line(void* context, const uint8_t* line,
                                      uint32_t length) {
   scan_files* files = context;
-  return keep_line(files->cal, line, length);
+  return keep_line(files->calibration_file_or_null, line, length);
 }
 
 static void close_calibration(void* context) {
   scan_files* files = context;
-  if(files->cal) fclose(files->cal);
-  files->cal = NULL;
+  if(files->calibration_file_or_null) fclose(files->calibration_file_or_null);
+  files->calibration_file_or_null = NULL;
 }
 
 static int32_t open_image(void* context, int64_t lines, uint16_t block_length) {
   scan_files* files = context;
   (void)block_length;
-  printf("reading %ld lines -> %s\n", (long)lines, files->out);
-  files->raw = fopen(files->out, "wb");
-  if(!files->raw) {
-    perror(files->out);
+  printf("reading %ld lines -> %s\n", (long)lines, files->image_path);
+  files->image_file_or_null = fopen(files->image_path, "wb");
+  if(!files->image_file_or_null) {
+    perror(files->image_path);
     return -1;
   }
   return 0;
@@ -161,26 +118,24 @@ static int32_t open_image(void* context, int64_t lines, uint16_t block_length) {
 static int32_t keep_image_line(void* context, const uint8_t* line,
                                uint32_t length) {
   scan_files* files = context;
-  return keep_line(files->raw, line, length);
+  return keep_line(files->image_file_or_null, line, length);
 }
 
 static void close_image(void* context, int64_t kept, int64_t wanted,
                         uint16_t block_length) {
   scan_files* files = context;
-  fclose(files->raw);
-  files->raw = NULL;
-  printf("\nwrote %ld x %u B -> %s%s\n", (long)kept, block_length, files->out,
-         kept == wanted ? "" : " (INCOMPLETE)");
+  fclose(files->image_file_or_null);
+  files->image_file_or_null = NULL;
+  printf("\nwrote %ld x %u B -> %s%s\n", (long)kept, block_length,
+         files->image_path, kept == wanted ? "" : " (INCOMPLETE)");
 }
 
-/* <out>.txt: the scan's geometry, from the descriptor as the scanner left
- * it (the resolution, pixels and lines from the one sent). */
 static void write_metadata(const char* preset, const sc_scan_result* r,
                            scan_files* files) {
-  const uint8_t* desc = r->window;
+  const uint8_t* desc = r->descriptor_after_set_window;
   FILE* f;
-  sprintf(files->meta, "%s.txt", files->out);
-  f = fopen(files->meta, "w");
+  sprintf(files->sidecar_path, "%s.txt", files->image_path);
+  f = fopen(files->sidecar_path, "w");
   if(f) {
     fprintf(f,
             "preset=%s\n"
@@ -203,32 +158,31 @@ static void write_metadata(const char* preset, const sc_scan_result* r,
             "optic=%" PRIu32
             "\n"
             "lamp=%u\n",
-            preset, r->resolution / 10000, r->pixels,
-            ft_read_big_endian32(desc, F_X), r->window_lines,
-            ft_read_big_endian32(desc, F_Y), desc[F_BIN], r->block_length,
-            (long)r->kept_lines, ft_read_big_endian32(desc, F_CCD),
-            ft_read_big_endian32(desc, F_OPTIC), desc[F_LAMP]);
+            preset, r->resolution_ppi_x10000 / 10000, r->pixels_per_line,
+            ft_read_big_endian32(desc, F_FIRST_PIXEL), r->window_lines,
+            ft_read_big_endian32(desc, F_FIRST_LINE),
+            desc[F_CCD_PIXELS_PER_OUTPUT_PIXEL], r->line_bytes,
+            (long)r->kept_lines,
+            ft_read_big_endian32(desc, FT_SET_WINDOW_CCD_BE32_OFFSET),
+            ft_read_big_endian32(desc, FT_SET_WINDOW_LENS_BE32_OFFSET),
+            desc[F_LAMP_LEVEL]);
     fclose(f);
   }
 }
 
-/* ft's side of one scan: its files, the sinks into them and the task
- * context sc_window scans with (ft's globals). */
 typedef struct scan_run {
   scan_files files;
   sc_scan_sinks sinks;
   sc_task_context context;
 } scan_run;
 
-/* Sets up run for a scan into out: 0, or 1 when the name is too long
- * (said why). */
 static int prepare_scan(scan_run* run, const char* out) {
-  if(strlen(out) + sizeof ".faul" > sizeof run->files.meta) {
+  if(strlen(out) + sizeof ".faul" > sizeof run->files.sidecar_path) {
     fprintf(stderr, "output name too long: %s\n", out);
     return 1;
   }
   memset(run, 0, sizeof *run);
-  run->files.out = out;
+  run->files.image_path = out;
   run->sinks.context = &run->files;
   run->sinks.faulty_pixels = save_faulty_pixels;
   run->sinks.calibration_begin = open_calibration;
@@ -238,9 +192,9 @@ static int prepare_scan(scan_run* run, const char* out) {
   run->sinks.image_line = keep_image_line;
   run->sinks.image_end = close_image;
   run->sinks.hook = cli_run_hooks;
-  run->context.abort = &g_abort;
-  run->context.lamp = g_lamp;
-  run->context.first_hold_ms = g_first_hold;
+  run->context.abort_flag_or_null = &g_ctrl_c_pressed;
+  run->context.lamp_level_or_keep = g_lamp;
+  run->context.first_hold_ms = g_first_scan_minimum_hold_ms;
   run->context.lens = &g_lens;
   run->context.sinks = &run->sinks;
   run->context.progress = print_line_count;
@@ -248,21 +202,15 @@ static int prepare_scan(scan_run* run, const char* out) {
   return 0;
 }
 
-/* One scan (sancho's sc_run_scan, see sc_run.h for the sequence). Its
- * calibration lines go to <out>.cal and its image to <out>, the Faul
- * Pixs table to <out>.faul, the geometry to <out>.txt.
- *
- * y >= 0 moves the window along the strip (only @18 changes, exactly as
- * between FlexColor's 3f frames). keep > 0 stops after that many lines
- * with the end descriptor, as FlexColor's Stop does. */
-static int cmd_scan(const struct preset* p, long y, long keep, uint32_t hold_ms,
+static int cmd_scan(const struct preset* p, long start_line_or_negative,
+                    long stop_after_lines_or_zero, uint32_t hold_ms,
                     const char* out) {
   scan_run run;
   sc_scan_request request;
   sc_scan_result result;
   int32_t rc;
 
-  if(g_abort) {
+  if(g_ctrl_c_pressed) {
     printf("interrupted: not starting another scan\n");
     return 1;
   }
@@ -271,20 +219,19 @@ static int cmd_scan(const struct preset* p, long y, long keep, uint32_t hold_ms,
   memset(&request, 0, sizeof request);
   request.name = p->name;
   request.what = p->what;
-  request.scan = p->scan;
-  request.end = p->end;
-  request.ccd = g_ccd;
-  request.lens = g_optic;
-  request.start_line = y;
-  request.wanted_lines = keep;
-  request.hold_ms = hold_ms;
+  request.scan_descriptor = p->scan;
+  request.end_descriptor = p->end;
+  request.ccd_steps_or_keep = g_ccd;
+  request.lens_steps = g_optic;
+  request.start_line_or_keep = start_line_or_negative;
+  request.wanted_lines_or_0_for_window = stop_after_lines_or_zero;
+  request.hold_before_calibration_ms = hold_ms;
 
-  rc = sc_scan_descriptor(&request, &run.context, &result);
-  if(result.image_read) write_metadata(p->name, &result, &run.files);
+  rc = sc_scan_unchecked_descriptor(&request, &run.context, &result);
+  if(result.has_image_flood_run) write_metadata(p->name, &result, &run.files);
   return rc == 0 ? 0 : 1;
 }
 
-/* A captured preset (PRESETS) through cmd_scan. */
 static int scan_preset(const struct preset_template* t, long y, long keep,
                        uint32_t hold_ms, const char* out) {
   uint8_t scan[84], end[84];
@@ -297,57 +244,37 @@ static int scan_preset(const struct preset_template* t, long y, long keep,
   return cmd_scan(&p, y, keep, hold_ms, out);
 }
 
-/* Synthesized crop at any resolution: the 2000 ppi crop descriptor with
- * only the decoded fields replaced (session 6):
- *   @10 ppi x 10000, @14/@18 origin and @22/@26 size in output pixels at
- *   that ppi (square pixels; origin fixed on the holder: both captured
- *   crops centre the frame at 16.8 mm across), @51 bin = the largest divisor
- *   of 12 with ppi x bin <= 6300 (preview 12, 1000 -> 6, 2000 -> 3,
- *   1200 -> 4), @55 = 12 / bin.
- * CCD/lens @56/@60: the in-focus pair for the optical scale ppi x bin
- * (ft_find_optics_positions on the focus curve, see cli_load_lens), or -p.
- * mm in, clamped to the area the captured scans covered. */
-/* The crop's window, for sc_safety.h. */
 static sc_crop_window crop_window(const ft_crop_request* r) {
   sc_crop_window window;
-  window.ppi = r->ppi;
-  window.x = r->x;
-  window.y = r->y;
-  window.w = r->w;
-  window.h = r->h;
-  window.bin = r->bin;
-  window.ccd = r->ccd;
-  window.lens = r->optic;
-  window.focus_offset = r->focus_offset;
-  window.ccd_only = r->ccd_only != 0;
+  window.output_ppi = r->ppi;
+  window.x_across_mm = r->x_mm;
+  window.y_along_mm = r->y_mm;
+  window.w_mm = r->w_mm;
+  window.h_mm = r->h_mm;
+  window.bin_or_0_fastest = r->bin_or_0_fastest;
+  window.ccd_steps_or_curve = r->ccd;
+  window.lens_steps = r->optic;
+  window.focus_offset_steps = r->focus_offset;
+  window.is_offset_on_ccd_only = r->is_offset_on_ccd_only != 0;
   return window;
 }
 
 static long crop_bin(const ft_crop_request* r) {
   sc_crop_window window = crop_window(r);
-  return sc_crop_bin(&window);
+  return sc_get_crop_bin(&window);
 }
 
-/* Every check crop_scan makes before it sends anything (sc_check_crop):
- * 0 with the CCD/lens pair it would use in *ccd / *optic, or
- * CROP_REFUSED (reason printed). */
 static int check_crop(const ft_crop_request* r, long* ccd_out,
                       long* optic_out) {
   sc_crop_window window = crop_window(r);
   int64_t ccd, optic;
   if(sc_check_crop(&window, &g_lens, &ccd, &optic, cli_print_message))
-    return CROP_REFUSED;
+    return CROP_REFUSED_BEFORE_SENDING;
   *ccd_out = (long)ccd;
   *optic_out = (long)optic;
   return 0;
 }
 
-/* One scan from the captured 2000 ppi crop descriptor (SCAN_2000) with
- * only the decoded fields replaced: @10 ppi, @14/@18 origin and @22/@26
- * size in output pixels/lines, @51 bin, @55 = 12 / bin and the CCD/lens
- * pair (sancho's sc_scan_fields). Every synthesized scan (crops,
- * 1000/1500 ppi previews) is built there, so all of them follow the
- * same proven construction. */
 static int synth_scan(const char* name, const char* what, double ppi, long bin,
                       long x_out, long y_line, long px, long lines, long ccd,
                       long optic, long keep, uint32_t hold, const char* out) {
@@ -371,7 +298,7 @@ static int synth_scan(const char* name, const char* what, double ppi, long bin,
   scan.keep_lines = keep;
   scan.hold_ms = hold;
   rc = sc_scan_fields(&scan, &run.context, &result);
-  if(result.image_read) write_metadata(name, &result, &run.files);
+  if(result.has_image_flood_run) write_metadata(name, &result, &run.files);
   return rc ? 1 : 0;
 }
 
@@ -379,50 +306,50 @@ static int crop_scan(const ft_crop_request* r) {
   long bin, ccd, optic;
   double scale, cx;
 
-  if(check_crop(r, &ccd, &optic)) return CROP_REFUSED;
-  bin = crop_bin(r); /* check_crop: valid */
+  if(check_crop(r, &ccd, &optic)) return CROP_REFUSED_BEFORE_SENDING;
+  bin = crop_bin(r);
   scale = r->ppi * bin;
-  cx = ft_get_ccd_pixel_from_mm(r->x, scale);
-  return synth_scan(
-    "crop", "synthesized crop", r->ppi, bin,
-    (long)((cx - FT_CCD_FIRST_PIXEL) / bin + 0.5),
-    (long)(r->y / 25.4 * r->ppi + 0.5), (long)(r->w / 25.4 * r->ppi + 0.5),
-    (long)(r->h / 25.4 * r->ppi + 0.5), ccd, optic, r->keep, r->hold, r->out);
+  cx = ft_get_ccd_pixel_from_mm(r->x_mm, scale);
+  return synth_scan("crop", "synthesized crop", r->ppi, bin,
+                    (long)((cx - FT_CCD_PIXEL_AT_WINDOW_X_0) / bin + 0.5),
+                    (long)(r->y_mm / 25.4 * r->ppi + 0.5),
+                    (long)(r->w_mm / 25.4 * r->ppi + 0.5),
+                    (long)(r->h_mm / 25.4 * r->ppi + 0.5), ccd, optic, r->keep,
+                    r->hold, r->out);
 }
 
-/* A whole-holder preview at 1000 or 1500 ppi (libft/core/ft_preview.h):
- * synthesized over the standard preview's window at their optics (bin 6
- * / 4), on the focus curve: the fastest way to those resolutions. */
 static int preview_scan(const ft_preview* m, long keep, uint32_t hold,
                         const char* out) {
   static char what[80];
-  double x0, w, len, scale = m->ppi * m->bin;
+  double x0, w, len, scale = m->ppi_along_and_across * m->bin;
   int64_t ccd, optic;
   long x_out, px;
 
   if(ft_find_optics_positions(&g_lens, scale, &ccd, &optic)) {
     fprintf(stderr, "preview %s: no focus for optical scale %.0f\n", m->name,
             scale);
-    return CROP_REFUSED;
+    return CROP_REFUSED_BEFORE_SENDING;
   }
-  if(!cli_pos_ok(ccd, optic)) return CROP_REFUSED;
+  if(!cli_are_positions_ok(ccd, optic)) return CROP_REFUSED_BEFORE_SENDING;
   ft_get_preview_window(&x0, &w, &len);
   x_out =
-    (long)((ft_get_ccd_pixel_from_mm(x0, scale) - FT_CCD_FIRST_PIXEL) / m->bin +
+    (long)((ft_get_ccd_pixel_from_mm(x0, scale) - FT_CCD_PIXEL_AT_WINDOW_X_0) /
+             m->bin +
            0.5);
-  px = (long)(w / 25.4 * m->ppi + 0.5);
+  px = (long)(w / 25.4 * m->ppi_along_and_across + 0.5);
   if(x_out < 0 ||
-     (x_out + px) * m->bin > FT_CCD_PIXEL_COUNT ||
+     (x_out + px) * m->bin > FT_CCD_PIXELS_READ ||
      px * 6 > 60000) {
     fprintf(stderr, "preview %s: window runs off the CCD\n", m->name);
-    return CROP_REFUSED;
+    return CROP_REFUSED_BEFORE_SENDING;
   }
   snprintf(what, sizeof what,
            "%g ppi preview, whole holder (optics %.0f, "
            "bin %d)",
-           m->ppi, scale, m->bin);
-  return synth_scan(m->name, what, m->ppi, m->bin, x_out, 0, px,
-                    ft_get_preview_line_count(m), ccd, optic, keep, hold, out);
+           m->ppi_along_and_across, scale, m->bin);
+  return synth_scan(m->name, what, m->ppi_along_and_across, m->bin, x_out, 0,
+                    px, ft_get_preview_line_count(m), ccd, optic, keep, hold,
+                    out);
 }
 
 int cli_cmd_crop(int argc, char** argv) {
@@ -438,10 +365,10 @@ int cli_cmd_crop(int argc, char** argv) {
   }
   memset(&r, 0, sizeof r);
   r.ppi = atof(argv[0]);
-  r.x = atof(argv[1]);
-  r.y = atof(argv[2]);
-  r.w = atof(argv[3]);
-  r.h = atof(argv[4]);
+  r.x_mm = atof(argv[1]);
+  r.y_mm = atof(argv[2]);
+  r.w_mm = atof(argv[3]);
+  r.h_mm = atof(argv[4]);
   r.ccd = r.optic = -1;
   r.hold = 10000;
   r.out = "crop.raw";
@@ -449,7 +376,7 @@ int cli_cmd_crop(int argc, char** argv) {
     if(strcmp(argv[i], "-n") == 0)
       r.keep = atol(argv[i + 1]);
     else if(strcmp(argv[i], "-b") == 0)
-      r.bin = atoi(argv[i + 1]);
+      r.bin_or_0_fastest = atoi(argv[i + 1]);
     else if(strcmp(argv[i], "-h") == 0) {
       uint32_t hold;
       if(cli_parse_hold(argv[i + 1], &hold)) return 2;
@@ -460,7 +387,7 @@ int cli_cmd_crop(int argc, char** argv) {
       if(cli_parse_pos(argv[i + 1])) return 2;
       r.ccd = g_ccd;
       r.optic = g_optic;
-      g_ccd = g_optic = -1;
+      g_ccd = g_optic = CLI_KEEP_TEMPLATE_VALUE;
     } else if(strcmp(argv[i], "-l") == 0) {
       if(cli_parse_lamp(argv[i + 1])) return 2;
     } else {
@@ -543,14 +470,16 @@ int cli_scan_args(int argc, char** argv) {
     fprintf(stderr, "scan: frame 1-6 (0 = all)\n");
     return 2;
   }
-  if(frame > 0) return scan_preset(p, F3_Y[frame - 1], keep, hold, out);
+  if(frame > 0)
+    return scan_preset(p, THREE_F_FRAME_START_LINES_24X36X6[frame - 1], keep,
+                       hold, out);
   if(frame == 0) {
-    /* FlexColor's 3f strip: one full scan cycle per frame */
     for(i = 0; i < 6 && rc == 0; i++) {
       sprintf(name, "frame%d.raw", i + 1);
       printf("\n=== frame %d/6\n", i + 1);
-      rc = scan_preset(p, F3_Y[i], keep, hold, name);
-      hold = 2500; /* lamp warm after the first frame */
+      rc =
+        scan_preset(p, THREE_F_FRAME_START_LINES_24X36X6[i], keep, hold, name);
+      hold = HOLD_WITH_WARM_LAMP_MS;
     }
     return rc;
   }

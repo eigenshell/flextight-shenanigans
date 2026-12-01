@@ -7,13 +7,9 @@
 #include <stdio.h>
 #include <string.h>
 
-/* a request's method at its longest, NUL included */
 #define METHOD_MAX 8
-/* a Sec-WebSocket-Key at its longest, NUL included (a valid one is 24
- * characters); longer: none */
 #define WEBSOCKET_KEY_MAX 32
-/* the headers' end */
-static const char END[] = "\r\n\r\n";
+static const char HEADERS_END[] = "\r\n\r\n";
 static const char NONE[] = "";
 
 void sc_http_reset(sc_http_parser* parser) { parser->length = 0; }
@@ -31,10 +27,8 @@ static int hex_value(char c) {
   return -1;
 }
 
-/* text[0..n) %-decoded (and '+' as a space when is_form) into out
- * (capacity); 0, or -1 on a bad escape, a NUL, or no room */
-static int decode(const char* text, size_t n, bool is_form, char* out,
-                  size_t capacity) {
+static int percent_decode(const char* text, size_t n, bool is_form, char* out,
+                          size_t capacity) {
   size_t length = 0;
   for(size_t at = 0; at < n; at++) {
     int c = (unsigned char)text[at];
@@ -55,7 +49,8 @@ static int decode(const char* text, size_t n, bool is_form, char* out,
   return 0;
 }
 
-int sc_http_param(const char* query, const char* key, char* out, size_t n) {
+int sc_http_param(const char* query, const char* key, char* value_out,
+                  size_t value_capacity) {
   size_t key_length = strlen(key);
   const char* at = query;
   while(at != NULL && *at != 0) {
@@ -65,16 +60,15 @@ int sc_http_param(const char* query, const char* key, char* out, size_t n) {
        strncmp(at, key, key_length) == 0 &&
        at[key_length] == '=') {
       const char* value = at + key_length + 1;
-      return decode(value, (size_t)(end - value), true, out, n);
+      return percent_decode(value, (size_t)(end - value), true, value_out,
+                            value_capacity);
     }
     at = amp != NULL ? amp + 1 : NULL;
   }
   return -1;
 }
 
-/* Is name one of list's comma-separated items, ignoring case?
- * ("keep-alive, Upgrade" holds "upgrade") */
-static bool has_item(const char* list, const char* name) {
+static bool has_list_item_ignoring_case(const char* list, const char* name) {
   size_t length = strlen(name);
   const char* at = list;
   while(*at != 0) {
@@ -85,20 +79,17 @@ static bool has_item(const char* list, const char* name) {
     if(i == length && (after == 0 || after == ',' || is_blank(after))) {
       return true;
     }
-    /* the rest of this item */
     while(*at != 0 && *at != ',') at++;
   }
   return false;
 }
 
-/* Does line start with name and a ':' (the name ignoring case)? */
 static bool is_header(const char* line, const char* name) {
   size_t i = 0;
   while(name[i] != 0 && lower(line[i]) == lower(name[i])) i++;
   return name[i] == 0 && line[i] == ':';
 }
 
-/* The headers the request reads, by name; "" when it has none. */
 typedef struct headers {
   const char* host;
   const char* content_length;
@@ -111,9 +102,8 @@ typedef struct headers {
   const char* websocket_key;
 } headers;
 
-/* line's value (past "name:", blanks trimmed) into *slot, the first such
- * line only; line is NUL-terminated (its "\r\n" gone) */
-static void take(const char** slot, char* line, size_t name_length) {
+static void take_first_header_value(const char** slot, char* line,
+                                    size_t name_length) {
   if(*slot != NONE) return;
   char* value = line + name_length + 1;
   while(is_blank(*value)) value++;
@@ -122,10 +112,11 @@ static void take(const char** slot, char* line, size_t name_length) {
   *slot = value;
 }
 
+#define HEADER_NAME_MAX 24
+
 static void read_header(headers* h, char* line) {
-  /* the names inline (no pointers): read-only data on every target */
   static const struct {
-    char name[24];
+    char name[HEADER_NAME_MAX];
     size_t offset;
   } WANTED[] = {
     {"Host", offsetof(headers, host)},
@@ -140,15 +131,14 @@ static void read_header(headers* h, char* line) {
   };
   for(size_t i = 0; i < sizeof WANTED / sizeof WANTED[0]; i++) {
     if(is_header(line, WANTED[i].name)) {
-      take((const char**)((char*)h + WANTED[i].offset), line,
-           strlen(WANTED[i].name));
+      take_first_header_value((const char**)((char*)h + WANTED[i].offset), line,
+                              strlen(WANTED[i].name));
       return;
     }
   }
 }
 
-/* text as a Content-Length: digits only, at most SC_HTTP_LENGTH_MAX */
-static bool read_length(const char* text, uint32_t* length) {
+static bool read_content_length(const char* text, uint32_t* length) {
   uint64_t value = 0;
   if(*text == 0) return false;
   for(const char* at = text; *at != 0; at++) {
@@ -160,13 +150,9 @@ static bool read_length(const char* text, uint32_t* length) {
   return true;
 }
 
-/* The whole head (head[0..length), its last four bytes the END) read
- * in place into request. 0, or SC_HTTP_BAD. */
-static sc_http_feed_result parse(char* head, size_t length,
-                                 sc_http_request* request) {
+static sc_http_feed_result parse_whole_head(char* head, size_t length,
+                                            sc_http_request* request) {
   headers h = {NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE};
-  /* each line NUL-terminated where its "\r\n" was: the first the
-   * request line, the others headers (the empty last one skipped) */
   char* request_line = NULL;
   char* line = head;
   for(size_t at = 0; at + 1 < length; at++) {
@@ -184,7 +170,6 @@ static sc_http_feed_result parse(char* head, size_t length,
     at++;
   }
   if(request_line == NULL) return SC_HTTP_BAD;
-  /* the request line: method, target, version */
   char* method = request_line;
   char* target = strchr(method, ' ');
   if(target == NULL || target == method) return SC_HTTP_BAD;
@@ -195,37 +180,38 @@ static sc_http_feed_result parse(char* head, size_t length,
 
   memset(request, 0, sizeof *request);
   request->method = method;
-  request->target = target;
+  request->raw_target = target;
   char* question = strchr(target, '?');
-  request->query = question != NULL ? question + 1 : NONE;
+  request->raw_query = question != NULL ? question + 1 : NONE;
   size_t path_length =
     question != NULL ? (size_t)(question - target) : strlen(target);
-  if(decode(target, path_length, false, request->path, sizeof request->path)) {
+  if(percent_decode(target, path_length, false, request->decoded_path,
+                    sizeof request->decoded_path)) {
     return SC_HTTP_BAD;
   }
   request->host = h.host;
   request->last_event_id = h.last_event_id;
   request->if_none_match = h.if_none_match;
   if(h.content_length != NONE &&
-     !read_length(h.content_length, &request->content_length)) {
+     !read_content_length(h.content_length, &request->content_length)) {
     return SC_HTTP_BAD;
   }
   if(h.token != NONE) {
     snprintf(request->token, sizeof request->token, "%s", h.token);
-  } else if(sc_http_param(request->query, "token", request->token,
+  } else if(sc_http_param(request->raw_query, "token", request->token,
                           sizeof request->token) != 0) {
     request->token[0] = 0;
   }
   request->websocket_key =
     strlen(h.websocket_key) < WEBSOCKET_KEY_MAX ? h.websocket_key : NONE;
-  request->is_websocket = has_item(h.upgrade, "websocket") &&
-                          has_item(h.connection, "upgrade") &&
-                          strcmp(h.websocket_version, "13") == 0 &&
-                          request->websocket_key[0] != 0;
-  /* HTTP/1.1 keeps the connection unless it says close; 1.0 closes */
+  request->is_websocket =
+    has_list_item_ignoring_case(h.upgrade, "websocket") &&
+    has_list_item_ignoring_case(h.connection, "upgrade") &&
+    strcmp(h.websocket_version, "13") == 0 &&
+    request->websocket_key[0] != 0;
   request->is_keep_alive = version != NULL &&
                            strcmp(version, "HTTP/1.1") == 0 &&
-                           !has_item(h.connection, "close");
+                           !has_list_item_ignoring_case(h.connection, "close");
   return SC_HTTP_HEAD;
 }
 
@@ -237,13 +223,12 @@ sc_http_feed_result sc_http_feed(sc_http_parser* parser, const char* bytes,
   size_t copied = n < room ? n : room;
   memcpy(parser->head + before, bytes, copied);
   parser->length += copied;
-  /* the END may straddle the bytes held and the new ones */
   size_t from = before > 3 ? before - 3 : 0;
   for(size_t at = from; at + 4 <= parser->length; at++) {
-    if(memcmp(parser->head + at, END, 4) != 0) continue;
+    if(memcmp(parser->head + at, HEADERS_END, 4) != 0) continue;
     parser->length = at + 4;
     *used = parser->length - before;
-    return parse(parser->head, parser->length, request);
+    return parse_whole_head(parser->head, parser->length, request);
   }
   *used = copied;
   return copied < n || parser->length == SC_HTTP_HEAD_MAX ? SC_HTTP_TOO_LARGE
@@ -295,8 +280,6 @@ const char* sc_http_reason(int code) {
   }
 }
 
-/* "name: value\r\n" after out[*length] when value is given; false when
- * it does not fit */
 static bool add(char* out, size_t capacity, size_t* length, const char* name,
                 const char* value) {
   if(value == NULL) return true;
@@ -329,11 +312,10 @@ int32_t sc_http_format_head(const sc_http_head* head, char* out,
         head->is_chunked ? "chunked" : NULL) &&
     add(out, capacity, &length, "Connection",
         head->is_keep_alive ? "keep-alive" : "close");
-  if(!is_whole || length + 3 > capacity) {
+  if(!is_whole || length + 3 > capacity || length + 2 > INT32_MAX) {
     out[0] = 0;
     return -1;
   }
   memcpy(out + length, "\r\n", 3);
-  /* safe: length < capacity, which a caller keeps far below 2 GB */
   return (int32_t)(length + 2);
 }

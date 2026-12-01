@@ -24,21 +24,17 @@ static const char JSON[] = "application/json";
 static const char NO_STORE[] = "no-store";
 static const char TEXT[] = "text/plain; charset=utf-8";
 
-/* a path's segments at most; a path's copy at its longest */
 #define SEGMENTS_MAX 8
 #define PATH_MAX_BYTES 512
 
-/* the focus map's states, as sc_focusmap_origin numbers them */
-static const char* const FOCUSMAP_STATES[] = {"missing", "loaded", "corrupt"};
-
-/* --- the session */
+static const char* const FOCUSMAP_STATE_BY_ORIGIN[] = {"missing", "loaded",
+                                                       "corrupt"};
 
 static uint32_t now_ms(const sc_api* api) {
   return api->config.platform->now_ms(api->config.platform->context);
 }
 
-/* a line of Sancho's own: the log and a line event of no task */
-static void say(sc_api* api, const char* line) {
+static void log_and_publish_line(sc_api* api, const char* line) {
   api->config.platform->log(api->config.platform->context, line);
   sc_events_line(api->config.events, 0, line);
 }
@@ -51,12 +47,14 @@ static void publish_session(sc_api* api) {
 void sc_api_init(sc_api* api, const sc_api_config* config) {
   memset(api, 0, sizeof *api);
   api->config = *config;
-  sc_session_init(&api->session, config->alive_ms);
+  sc_session_init(&api->session, config->controller_alive_ms);
   sc_caps_init(&api->caps);
   publish_session(api);
 }
 
-uint32_t sc_api_alive_ms(const sc_api* api) { return api->config.alive_ms; }
+uint32_t sc_api_alive_ms(const sc_api* api) {
+  return api->config.controller_alive_ms;
+}
 
 sc_api_check sc_api_touch(sc_api* api, const char* token) {
   if(token[0] == 0) return SC_API_NO_TOKEN;
@@ -79,17 +77,15 @@ void sc_api_stream_closed(sc_api* api, const char* token) {
   sc_session_stream_closed(&api->session, token, now_ms(api));
 }
 
-void sc_api_tick(sc_api* api) {
+void sc_api_run_watchdog(sc_api* api) {
   bool has_job = sc_queue_has_job(api->config.queue);
   if(sc_session_check_gone(&api->session, now_ms(api), has_job)) {
     sc_queue_end_job(api->config.queue);
-    say(api, "sancho: the controller is gone: the job ends");
+    log_and_publish_line(api, "sancho: the controller is gone: the job ends");
   }
-  /* no page to save the data: it goes (a refresh within alive_ms
-   * resumes) */
-  if(api->config.gone != NULL &&
+  if(api->config.on_no_page_alive_or_null != NULL &&
      sc_session_is_alive(&api->session, now_ms(api)) == false) {
-    api->config.gone(api->config.gone_context);
+    api->config.on_no_page_alive_or_null(api->config.no_page_alive_context);
   }
 }
 
@@ -99,7 +95,7 @@ static void session_claim(sc_api* api, const sc_api_request* request,
   uint8_t bytes[SC_TOKEN_BYTES];
   char token[SC_TOKEN_TEXT];
   bool is_force =
-    sc_http_param(request->query, "force", force, sizeof force) == 0 &&
+    sc_http_param(request->raw_query, "force", force, sizeof force) == 0 &&
     strcmp(force, "1") == 0;
   if(api->config.platform->random(api->config.platform->context, bytes,
                                   sizeof bytes) != 0) {
@@ -117,7 +113,7 @@ static void session_claim(sc_api* api, const sc_api_request* request,
     result == SC_CLAIM_GRANTED || result == SC_CLAIM_END_JOB_THEN_GRANTED;
   if(result == SC_CLAIM_END_JOB_THEN_GRANTED) {
     sc_queue_end_job(api->config.queue);
-    say(api, "sancho: control taken over: the job ends");
+    log_and_publish_line(api, "sancho: control taken over: the job ends");
   }
   if(is_granted && (had_controller == false || strcmp(before, token) != 0)) {
     api->epoch++;
@@ -155,10 +151,7 @@ static void session_release(sc_api* api, const sc_api_request* request,
   }
 }
 
-/* --- the tasks */
-
-/* a task id from the path: 1..UINT32_MAX, digits only; 0: not one */
-static uint32_t task_id(const char* text) {
+static uint32_t parse_task_id_or_zero(const char* text) {
   uint64_t id = 0;
   if(*text == 0 || strlen(text) > 10) return 0;
   for(; *text; text++) {
@@ -170,21 +163,19 @@ static uint32_t task_id(const char* text) {
 
 static void task_add(sc_api* api, const sc_api_request* request,
                      sc_api_reply* reply) {
-  char reason[SC_REASON_MAX];
+  char reason[SC_REASON_TEXT_BYTES];
   uint32_t id = SC_NO_TASK;
   if(sc_body_parse_task(request->body, request->body_length, &api->task,
                         reason) != 0) {
     sc_api_reply_error(reply, 422, reason);
     return;
   }
-  /* the strip is the page's scan label only (sc_queue_add checks it is
-   * a name): Sancho keeps no folder for it */
   switch(sc_queue_add(api->config.queue, &api->task, &id, reason)) {
     case SC_ADD_QUEUED:
       sc_api_reply_json(reply, 202, "{\"id\":%" PRIu32 "}", id);
       break;
-    case SC_ADD_BAD:
-    case SC_ADD_UNSAFE:
+    case SC_ADD_MALFORMED_FIELD:
+    case SC_ADD_UNSAFE_WINDOW:
       sc_api_reply_error(reply, 422, reason);
       break;
     case SC_ADD_NAME_EXISTS:
@@ -198,7 +189,7 @@ static void task_add(sc_api* api, const sc_api_request* request,
 
 static void task_focus(sc_api* api, uint32_t id, const sc_api_request* request,
                        sc_api_reply* reply) {
-  char reason[SC_REASON_MAX];
+  char reason[SC_REASON_TEXT_BYTES];
   sc_focus answer;
   if(sc_body_parse_focus(request->body, request->body_length, &answer,
                          reason) != 0) {
@@ -209,19 +200,19 @@ static void task_focus(sc_api* api, uint32_t id, const sc_api_request* request,
     case SC_ANSWER_ACCEPTED:
       sc_api_reply_json(reply, 200, "{\"ok\":true}");
       break;
-    case SC_ANSWER_UNKNOWN:
+    case SC_ANSWER_NO_SUCH_TASK:
       sc_api_reply_error(reply, 404, "no such task");
       break;
     case SC_ANSWER_NOT_WAITING:
       sc_api_reply_error(reply, 409, "not waiting");
       break;
-    case SC_ANSWER_BAD:
+    case SC_ANSWER_MALFORMED:
       sc_api_reply_error(reply, 422, "focus: an offset or 1..8 offsets");
       break;
     case SC_ANSWER_TOO_MANY_CROPS:
       sc_api_reply_error(reply, 422, "focus: more than 8 crops in all");
       break;
-    case SC_ANSWER_UNSAFE:
+    case SC_ANSWER_UNSAFE_OFFSET:
       sc_api_reply_error(reply, 422, reason);
       break;
   }
@@ -235,18 +226,16 @@ static void task_delete(sc_api* api, uint32_t id, sc_api_reply* reply) {
     case SC_DELETE_STOPPING:
       sc_api_reply_json(reply, 200, "{\"ok\":true,\"was\":\"stopping\"}");
       break;
-    case SC_DELETE_UNKNOWN:
+    case SC_DELETE_NO_SUCH_TASK:
       sc_api_reply_error(reply, 404, "no such task");
       break;
   }
 }
 
-/* the request's method */
 typedef struct method {
   bool is_get, is_post, is_put, is_delete;
 } method;
 
-/* /api/tasks... */
 static sc_api_route_result route_tasks(sc_api* api,
                                        const sc_api_request* request, int n,
                                        char** seg, method m,
@@ -263,7 +252,7 @@ static sc_api_route_result route_tasks(sc_api* api,
   }
   if(n == 2 && m.is_delete) {
     char state[16];
-    if(sc_http_param(request->query, "state", state, sizeof state) ||
+    if(sc_http_param(request->raw_query, "state", state, sizeof state) ||
        strcmp(state, "queued") != 0) {
       sc_api_reply_error(reply, 422, "DELETE /api/tasks?state=queued only");
       return SC_API_REPLIED;
@@ -273,7 +262,7 @@ static sc_api_route_result route_tasks(sc_api* api,
     return SC_API_REPLIED;
   }
   if(n == 3 && strcmp(seg[2], "events") == 0 && m.is_get) return SC_API_EVENTS;
-  uint32_t id = n >= 3 ? task_id(seg[2]) : 0;
+  uint32_t id = n >= 3 ? parse_task_id_or_zero(seg[2]) : 0;
   if(id == 0) {
     sc_api_reply_error(reply, 404, "not found");
   } else if(n == 3 && m.is_delete) {
@@ -286,21 +275,18 @@ static sc_api_route_result route_tasks(sc_api* api,
   return SC_API_REPLIED;
 }
 
-/* --- the scanner's own files */
-
-/* one of the scanner's own files, checked (config.check_file), then
- * kept (focus.txt is read at the next start) */
-static void put_file(sc_api* api, const char* name,
-                     const sc_api_request* request, sc_api_reply* reply) {
+static void check_and_store_file(sc_api* api, const char* name,
+                                 const sc_api_request* request,
+                                 sc_api_reply* reply) {
   char reason[SC_API_REASON_MAX];
   if(api->config.check_file(api->config.check_context, name, request->body,
                             request->body_length, reason) != 0) {
     sc_api_reply_error(reply, 422, reason);
     return;
   }
-  if(api->config.platform->store_write(api->config.platform->context, name,
-                                       request->body,
-                                       request->body_length) != 0) {
+  if(api->config.platform->store_write_atomically(api->config.platform->context,
+                                                  name, request->body,
+                                                  request->body_length) != 0) {
     char message[64];
     snprintf(message, sizeof message, "cannot write %s", name);
     sc_api_reply_error(reply, 500, message);
@@ -309,21 +295,19 @@ static void put_file(sc_api* api, const char* name,
   sc_api_reply_json(reply, 200, "{\"ok\":true}");
 }
 
-/* /api/<name> of one of the scanner's own files: GET it, PUT it checked;
- * false: another method */
-static bool route_file(sc_api* api, const sc_api_request* request,
-                       const char* name, method m, sc_api_reply* reply) {
+static bool route_scanner_file(sc_api* api, const sc_api_request* request,
+                               const char* name, method m,
+                               sc_api_reply* reply) {
   if(m.is_get) {
-    api->config.platform->reply_record(api->config.platform->context, reply,
-                                       name);
+    api->config.platform->reply_record_no_store_or_404(
+      api->config.platform->context, reply, name);
     return true;
   }
   if(m.is_put == false) return false;
-  put_file(api, name, request, reply);
+  check_and_store_file(api, name, request, reply);
   return true;
 }
 
-/* the focus map's text: a piece of it at a time */
 typedef struct focusmap_text {
   sc_focusmap* focusmap;
   uint32_t next;
@@ -332,12 +316,10 @@ typedef struct focusmap_text {
 static int32_t next_focusmap_piece(void* state, char* out, size_t capacity) {
   focusmap_text* text = state;
   if(capacity < SC_FOCUSMAP_PIECE_MAX) return -1;
-  /* safe: a piece is under SC_FOCUSMAP_PIECE_MAX */
-  return (int32_t)sc_focusmap_text_piece(text->focusmap, &text->next, out);
+  return sc_api_pulled_length_or_failed(
+    sc_focusmap_text_piece(text->focusmap, &text->next, out));
 }
 
-/* /api/focusmap: GET its text (chunked: never whole in RAM), PUT lines
- * merged in, GET .../status */
 static void route_focusmap(sc_api* api, const sc_api_request* request, int n,
                            char** seg, method m, sc_api_reply* reply) {
   sc_focusmap* focusmap = api->config.focusmap;
@@ -372,7 +354,8 @@ static void route_focusmap(sc_api* api, const sc_api_request* request, int n,
     sc_api_reply_json(reply, 200,
                       "{\"state\":\"%s\",\"records\":%u,\"dirty\":%s,"
                       "\"store_failed\":%s}",
-                      FOCUSMAP_STATES[status.origin], (unsigned)status.records,
+                      FOCUSMAP_STATE_BY_ORIGIN[status.origin],
+                      (unsigned)status.holder_bucket_records,
                       status.is_dirty ? "true" : "false",
                       status.is_store_failed ? "true" : "false");
     return;
@@ -380,7 +363,6 @@ static void route_focusmap(sc_api* api, const sc_api_request* request, int n,
   sc_api_reply_error(reply, 404, "not found");
 }
 
-/* GET /api/ledger: the last ended tasks (sc_ledger.h) as JSON */
 static void get_ledger(sc_api* api, sc_api_reply* reply) {
   sc_ledger_record records[SC_LEDGER_TASKS];
   char text[SC_BODY_LEDGER_MAX];
@@ -393,30 +375,29 @@ static void get_ledger(sc_api* api, sc_api_reply* reply) {
   sc_api_reply_bytes(reply, 200, JSON, NO_STORE, text, (size_t)length);
 }
 
-/* --- the routes */
-
-/* path split on '/' (empty segments skipped): seg[0..n) point into
- * copy; -1 past max */
-static int split(const char* path, char* copy, size_t capacity, char** seg,
-                 int max) {
+static int split_path_into_segments(const char* path, char* copy,
+                                    size_t copy_capacity, char** segments,
+                                    int segments_max) {
   int n = 0;
-  snprintf(copy, capacity, "%s", path);
+  snprintf(copy, copy_capacity, "%s", path);
   for(char* p = copy; *p;) {
     if(*p == '/') {
       *p++ = 0;
       continue;
     }
-    if(n == max) return -1;
-    seg[n++] = p;
+    if(n == segments_max) return -1;
+    segments[n++] = p;
     while(*p && *p != '/') p++;
   }
   return n;
 }
 
-/* The routes a viewer (no token) may use. */
+static bool is_page_file_path(int n, char** seg) {
+  return n <= 1 && (n == 0 || sc_is_name_ok(seg[0]));
+}
+
 static bool is_viewer_route(int n, char** seg, method m) {
   if(n <= 1) return true;
-  /* /api/data: the data socket's hello carries the token */
   if(n == 2 &&
      m.is_get &&
      (strcmp(seg[1], "status") == 0 ||
@@ -435,7 +416,8 @@ static bool is_viewer_route(int n, char** seg, method m) {
 sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
                                  sc_api_reply* reply) {
   char copy[PATH_MAX_BYTES], *seg[SEGMENTS_MAX];
-  int n = split(request->path, copy, sizeof copy, seg, SEGMENTS_MAX);
+  int n = split_path_into_segments(request->decoded_path, copy, sizeof copy,
+                                   seg, SEGMENTS_MAX);
   method m = {strcmp(request->method, "GET") == 0,
               strcmp(request->method, "POST") == 0,
               strcmp(request->method, "PUT") == 0,
@@ -444,12 +426,11 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
     sc_api_reply_error(reply, 404, "not found");
     return SC_API_REPLIED;
   }
-  /* the page's files */
-  if(n <= 1 && (n == 0 || sc_is_name_ok(seg[0]))) {
+  if(is_page_file_path(n, seg)) {
     if(m.is_get) {
-      api->config.platform->reply_page(api->config.platform->context, reply,
-                                       n ? seg[0] : "index.html",
-                                       request->if_none_match);
+      api->config.platform->reply_page_or_404(api->config.platform->context,
+                                              reply, n ? seg[0] : "index.html",
+                                              request->if_none_match);
     } else {
       sc_api_reply_error(reply, 405, "GET only");
     }
@@ -459,8 +440,6 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
     sc_api_reply_error(reply, 404, "not found");
     return SC_API_REPLIED;
   }
-  /* any request with the controller's token keeps it alive; the rest
-   * of the routes need it */
   sc_api_check check = sc_api_touch(api, request->token);
   if(is_viewer_route(n, seg, m) == false) {
     switch(check) {
@@ -491,7 +470,7 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
   }
   if(n == 2 &&
      (strcmp(name, "focus.txt") == 0 || strcmp(name, "dmax.txt") == 0) &&
-     route_file(api, request, name, m, reply)) {
+     route_scanner_file(api, request, name, m, reply)) {
     return SC_API_REPLIED;
   }
   if(n == 2 && strcmp(name, "status") == 0 && m.is_get) {
@@ -513,18 +492,12 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
   return SC_API_REPLIED;
 }
 
-/* --- the event stream */
-
 static const char KEEPALIVE[] = ": keepalive\n\n";
 #define KEEPALIVE_LENGTH (sizeof KEEPALIVE - 1)
 
-/* "\n\n": a queue event's end */
-#define EVENT_END_LENGTH 2
+static const char EVENT_END[] = "\n\n";
+#define EVENT_END_LENGTH (sizeof EVENT_END - 1)
 
-/* The stream's next bytes: the events ready (a queue event's snapshot a
- * piece at a time, then its end), else the keep-alive comment when one
- * is due. -1: a newer controller stream took the slot, or the events
- * stopped. */
 static int32_t next_events(void* state, char* out, size_t capacity) {
   sc_api_events* stream = state;
   sc_api* api = stream->api;
@@ -538,7 +511,7 @@ static int32_t next_events(void* state, char* out, size_t capacity) {
                                        capacity - length - EVENT_END_LENGTH);
       if(n < 0) return -1;
       if(n == 0) {
-        memcpy(out + length, "\n\n", EVENT_END_LENGTH);
+        memcpy(out + length, EVENT_END, EVENT_END_LENGTH);
         length += EVENT_END_LENGTH;
         stream->is_in_queue_event = false;
       } else {
@@ -561,17 +534,16 @@ static int32_t next_events(void* state, char* out, size_t capacity) {
     }
   }
   uint32_t now = now_ms(api);
-  uint32_t heartbeat_ms = api->config.alive_ms / SC_API_HEARTBEATS_PER_ALIVE;
-  if(length == 0 && now - stream->sent_ms >= heartbeat_ms) {
+  uint32_t heartbeat_ms =
+    api->config.controller_alive_ms / SC_API_HEARTBEATS_PER_ALIVE;
+  if(length == 0 && now - stream->last_sent_ms >= heartbeat_ms) {
     memcpy(out, KEEPALIVE, KEEPALIVE_LENGTH);
     length = KEEPALIVE_LENGTH;
   }
-  if(length > 0) stream->sent_ms = now;
-  /* safe: length <= capacity, which a pull keeps far below 2 GB */
-  return (int32_t)length;
+  if(length > 0) stream->last_sent_ms = now;
+  return sc_api_pulled_length_or_failed(length);
 }
 
-/* The stream is done: its slot freed, a controller's stream closed. */
 static void end_events(void* state) {
   sc_api_events* stream = state;
   sc_api* api = stream->api;
@@ -584,15 +556,13 @@ bool sc_api_open_events(sc_api* api, const sc_api_request* request,
                         uint32_t waited_ms, sc_api_reply* reply) {
   char since_text[24];
   uint64_t since = SC_EVENTS_FRESH;
-  if(sc_http_param(request->query, "since", since_text, sizeof since_text) ==
-     0) {
+  if(sc_http_param(request->raw_query, "since", since_text,
+                   sizeof since_text) == 0) {
     since = strtoull(since_text, NULL, 10);
   }
   if(request->last_event_id[0] != 0) {
     since = strtoull(request->last_event_id, NULL, 10);
   }
-  /* the controller's stream keeps it alive (a touch decides which kind
-   * it is; opened only once it holds a slot) */
   bool is_controller = sc_api_touch(api, request->token) == SC_API_CONTROLLER;
   sc_caps_kind kind =
     is_controller ? SC_CAPS_CONTROLLER_EVENTS : SC_CAPS_VIEWER_EVENTS;
@@ -600,11 +570,9 @@ bool sc_api_open_events(sc_api* api, const sc_api_request* request,
   for(uint32_t index = 0; index < SC_API_EVENT_STREAMS; index++) {
     if(api->streams[index].is_used == false) stream = &api->streams[index];
   }
-  /* asked whatever the streams: a full controller's kind asks its
-   * holder to let go at the first try */
   sc_caps_slot slot;
-  bool is_taken = sc_caps_take(&api->caps, kind, waited_ms == 0, &slot);
-  /* cannot be: the streams are as many as the slots */
+  bool is_first_try = waited_ms == 0;
+  bool is_taken = sc_caps_take(&api->caps, kind, is_first_try, &slot);
   if(is_taken && stream == NULL) {
     sc_caps_give(&api->caps, &slot);
     is_taken = false;
@@ -626,46 +594,45 @@ bool sc_api_open_events(sc_api* api, const sc_api_request* request,
     sc_api_stream_opened(api, request->token);
   }
   sc_events_start(api->config.events, &stream->cursor, since);
-  stream->sent_ms = now_ms(api);
+  stream->last_sent_ms = now_ms(api);
   sc_api_reply_stream(reply, 200, "text/event-stream", NO_STORE, next_events,
                       end_events, stream);
   return true;
 }
 
-/* --- the snapshot */
+enum { SNAPSHOT_HEAD_NEXT, SNAPSHOT_TASKS_NEXT, SNAPSHOT_DONE };
 
-/* an sc_api_snapshot fits a reply's state */
-typedef char
-  snapshot_fits[sizeof(sc_api_snapshot) <= SC_API_STATE_MAX ? 1 : -1];
+typedef char snapshot_fits_in_reply_state
+  [sizeof(sc_api_snapshot) <= SC_API_STATE_MAX ? 1 : -1];
 
 void sc_api_begin_snapshot(sc_api_snapshot* snapshot, sc_queue* queue,
                            uint64_t revision, uint32_t boot) {
   snapshot->queue = queue;
   snapshot->revision = revision;
   snapshot->boot = boot;
-  snapshot->after_id = 0;
-  snapshot->stage = 0;
+  snapshot->last_task_id_written = 0;
+  snapshot->stage = SNAPSHOT_HEAD_NEXT;
 }
 
-int32_t sc_api_next_snapshot(void* state, char* out, size_t capacity) {
-  sc_api_snapshot* snapshot = state;
+int32_t sc_api_next_snapshot(void* snapshot_state, char* out, size_t capacity) {
+  sc_api_snapshot* snapshot = snapshot_state;
   sc_task_status task;
   sc_queue_status status;
   if(capacity < SC_BODY_SNAPSHOT_PIECE_MAX) return -1;
   switch(snapshot->stage) {
-    case 0:
-      snapshot->stage = 1;
+    case SNAPSHOT_HEAD_NEXT:
+      snapshot->stage = SNAPSHOT_TASKS_NEXT;
       sc_queue_status_after(snapshot->queue, UINT32_MAX, NULL, &status);
       return sc_body_write_snapshot_head(snapshot->revision, snapshot->boot,
                                          status.is_park_failed, out);
-    case 1: {
-      bool is_first = snapshot->after_id == 0;
-      if(sc_queue_status_after(snapshot->queue, snapshot->after_id, &task,
-                               NULL)) {
-        snapshot->after_id = task.id;
+    case SNAPSHOT_TASKS_NEXT: {
+      bool is_first = snapshot->last_task_id_written == 0;
+      if(sc_queue_status_after(snapshot->queue, snapshot->last_task_id_written,
+                               &task, NULL)) {
+        snapshot->last_task_id_written = task.id;
         return sc_body_write_snapshot_task(&task, is_first, out);
       }
-      snapshot->stage = 2;
+      snapshot->stage = SNAPSHOT_DONE;
       return sc_body_write_snapshot_tail(out);
     }
     default:

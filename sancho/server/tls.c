@@ -1,8 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* tls.h. mbedTLS 3.6 (Debian trixie) and 4.x (the dev box) differ in
- * the RNG only: 3.x takes one where 4.x takes its
- * randomness from PSA (RNG below hands 3.x PSA's). */
-#define _DEFAULT_SOURCE /* getifaddrs, gethostname, MSG_DONTWAIT */
+#define _DEFAULT_SOURCE
 #include "tls.h"
 
 #include <arpa/inet.h>
@@ -30,9 +27,10 @@
 #include <unistd.h>
 #if MBEDTLS_VERSION_MAJOR < 4
 #include <mbedtls/psa_util.h>
-#define RNG , mbedtls_psa_get_random, MBEDTLS_PSA_RANDOM_STATE
+#define RNG_ARGUMENTS_BEFORE_MBEDTLS_4 \
+  , mbedtls_psa_get_random, MBEDTLS_PSA_RANDOM_STATE
 #else
-#define RNG
+#define RNG_ARGUMENTS_BEFORE_MBEDTLS_4
 #endif
 
 #ifdef MSG_NOSIGNAL
@@ -41,13 +39,15 @@
 #define SEND_FLAGS 0
 #endif
 
-bool tls_san_covers(const char* const* san, size_t san_count,
-                    const char* const* ips, size_t ip_count) {
-  if(san_count == 0) return false;
-  for(size_t i = 0; i < ip_count; i++) {
+bool tls_san_covers(const char* const* certificate_names,
+                    size_t certificate_name_count,
+                    const char* const* machine_addresses,
+                    size_t machine_address_count) {
+  if(certificate_name_count == 0) return false;
+  for(size_t i = 0; i < machine_address_count; i++) {
     bool is_named = false;
-    for(size_t k = 0; k < san_count && is_named == false; k++) {
-      is_named = strcmp(san[k], ips[i]) == 0;
+    for(size_t k = 0; k < certificate_name_count && is_named == false; k++) {
+      is_named = strcmp(certificate_names[k], machine_addresses[i]) == 0;
     }
     if(is_named == false) return false;
   }
@@ -56,17 +56,18 @@ bool tls_san_covers(const char* const* san, size_t san_count,
 
 #define KEY_FILE "sancho.key"
 #define CERT_FILE "sancho.crt"
-/* the machine's IPv4 addresses a certificate names, at most */
-#define ADDRESSES_MAX 16
-/* a certificate's names read back, at most, and their longest text */
-#define NAMES_MAX 40
-#define NAME_TEXT_MAX 256
+#define MACHINE_ADDRESSES_MAX 16
+#define CERTIFICATE_NAMES_MAX 40
+#define NAME_TEXT_CAPACITY_BYTES 256
 #define VALID_YEARS 10
-/* a TLS record's first byte: handshake (a ClientHello) */
-#define RECORD_HANDSHAKE 0x16
+#define TLS_RECORD_TYPE_HANDSHAKE 0x16
+#define SERIAL_TOP_BIT_CLEARED_FOR_POSITIVE 0x7f
+#define SERIAL_NEXT_BIT_SET_FOR_NO_LEADING_ZERO_OCTET 0x40
+#define IS_NOT_A_CA 0
+#define NO_PATH_LENGTH_LIMIT (-1)
 
 typedef struct {
-  char text[NAMES_MAX][NAME_TEXT_MAX];
+  char text[CERTIFICATE_NAMES_MAX][NAME_TEXT_CAPACITY_BYTES];
   size_t count;
 } names;
 
@@ -91,16 +92,18 @@ static void add_name(names* n, const char* text) {
   for(size_t i = 0; i < n->count; i++) {
     if(strcmp(n->text[i], text) == 0) return;
   }
-  if(n->count == NAMES_MAX || strlen(text) >= NAME_TEXT_MAX) return;
+  if(n->count == CERTIFICATE_NAMES_MAX ||
+     strlen(text) >= NAME_TEXT_CAPACITY_BYTES)
+    return;
   strcpy(n->text[n->count++], text);
 }
 
-/* every up, non-loopback IPv4 address of the machine, as text */
-static void machine_addresses(names* out) {
+static void up_non_loopback_ipv4_addresses(names* out) {
   struct ifaddrs *all, *i;
   out->count = 0;
   if(getifaddrs(&all) != 0) return;
-  for(i = all; i != NULL && out->count < ADDRESSES_MAX; i = i->ifa_next) {
+  for(i = all; i != NULL && out->count < MACHINE_ADDRESSES_MAX;
+      i = i->ifa_next) {
     if(i->ifa_addr == NULL || i->ifa_addr->sa_family != AF_INET) continue;
     if((i->ifa_flags & IFF_UP) == 0 || (i->ifa_flags & IFF_LOOPBACK)) continue;
     const struct sockaddr_in* in = (const struct sockaddr_in*)i->ifa_addr;
@@ -112,13 +115,13 @@ static void machine_addresses(names* out) {
   freeifaddrs(all);
 }
 
-/* the certificate's IP and DNS subjectAltNames, as text */
-static void cert_names(const mbedtls_x509_crt* crt, names* out) {
+static void certificate_subject_alt_names(const mbedtls_x509_crt* crt,
+                                          names* out) {
   out->count = 0;
   for(const mbedtls_x509_sequence* s = &crt->subject_alt_names;
       s != NULL && s->buf.p != NULL; s = s->next) {
     mbedtls_x509_subject_alternative_name san;
-    char text[NAME_TEXT_MAX];
+    char text[NAME_TEXT_CAPACITY_BYTES];
     if(mbedtls_x509_parse_subject_alt_name(&s->buf, &san) != 0) continue;
     const mbedtls_x509_buf* b = &san.san.unstructured_name;
     text[0] = 0;
@@ -134,23 +137,25 @@ static void cert_names(const mbedtls_x509_crt* crt, names* out) {
 }
 
 static bool names_cover(const names* san, const names* ips) {
-  const char* s[NAMES_MAX];
-  const char* a[NAMES_MAX];
+  const char* s[CERTIFICATE_NAMES_MAX];
+  const char* a[CERTIFICATE_NAMES_MAX];
   for(size_t i = 0; i < san->count; i++) s[i] = san->text[i];
   for(size_t i = 0; i < ips->count; i++) a[i] = ips->text[i];
   return tls_san_covers(s, san->count, a, ips->count);
 }
 
-/* g_key and g_cert from the files: 0 when they are a pair and the
- * certificate names every address in ips, else -1 (nothing kept) */
-static int load(const char* key_path, const char* cert_path, const names* ips) {
+static int load_pair_naming_every_address(const char* key_path,
+                                          const char* cert_path,
+                                          const names* ips) {
   names san;
   mbedtls_x509_crt_init(&g_cert);
   mbedtls_pk_init(&g_key);
   if(mbedtls_x509_crt_parse_file(&g_cert, cert_path) == 0 &&
-     mbedtls_pk_parse_keyfile(&g_key, key_path, NULL RNG) == 0 &&
-     mbedtls_pk_check_pair(&g_cert.pk, &g_key RNG) == 0) {
-    cert_names(&g_cert, &san);
+     mbedtls_pk_parse_keyfile(&g_key, key_path,
+                              NULL RNG_ARGUMENTS_BEFORE_MBEDTLS_4) == 0 &&
+     mbedtls_pk_check_pair(&g_cert.pk, &g_key RNG_ARGUMENTS_BEFORE_MBEDTLS_4) ==
+       0) {
+    certificate_subject_alt_names(&g_cert, &san);
     if(names_cover(&san, ips)) return 0;
   }
   mbedtls_pk_free(&g_key);
@@ -158,9 +163,9 @@ static int load(const char* key_path, const char* cert_path, const names* ips) {
   return -1;
 }
 
-/* bytes to path through path.tmp, renamed over it, with mode */
-static int write_file(const char* path, const unsigned char* bytes, size_t n,
-                      mode_t mode) {
+static int write_through_temp_file_with_mode(const char* path,
+                                             const unsigned char* bytes,
+                                             size_t n, mode_t mode) {
   char tmp[600];
   snprintf(tmp, sizeof tmp, "%s.tmp", path);
   int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
@@ -182,28 +187,38 @@ static int write_file(const char* path, const unsigned char* bytes, size_t n,
   return rc;
 }
 
-/* "YYYYMMDDhhmmss", years after t (29 February as the 28th) */
-static void x509_time(const struct tm* t, int years, char out[32]) {
-  int day = t->tm_mon == 1 && t->tm_mday == 29 && years ? 28 : t->tm_mday;
+static int day_that_exists_years_later(const struct tm* t, int years) {
+  return t->tm_mon == 1 && t->tm_mday == 29 && years ? 28 : t->tm_mday;
+}
+
+static void format_x509_time_years_after(const struct tm* t, int years,
+                                         char out[32]) {
+  int day = day_that_exists_years_later(t, years);
   snprintf(out, 32, "%04d%02d%02d%02d%02d%02d", t->tm_year + 1900 + years,
            t->tm_mon + 1, day, t->tm_hour, t->tm_min, t->tm_sec);
 }
 
-/* a new P-256 key and its self-signed certificate naming 127.0.0.1,
- * ips, localhost, the host name and <host>.local; 0 or -1 */
-static int make(const char* key_path, const char* cert_path, const names* ips) {
+static void make_serial_positive_without_leading_zero_octet(
+  unsigned char* serial) {
+  serial[0] =
+    (unsigned char)((serial[0] & SERIAL_TOP_BIT_CLEARED_FOR_POSITIVE) |
+                    SERIAL_NEXT_BIT_SET_FOR_NO_LEADING_ZERO_OCTET);
+}
+
+static int make_key_and_self_signed_certificate(const char* key_path,
+                                                const char* cert_path,
+                                                const names* ips) {
   psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
   mbedtls_svc_key_id_t id;
   mbedtls_pk_context key;
   mbedtls_x509write_cert crt;
-  mbedtls_x509_san_list san[ADDRESSES_MAX + 4];
-  uint8_t ip[ADDRESSES_MAX + 1][4];
+  mbedtls_x509_san_list san[MACHINE_ADDRESSES_MAX + 4];
+  uint8_t ip[MACHINE_ADDRESSES_MAX + 1][4];
   names dns;
   unsigned char key_pem[1024], cert_pem[4096], serial[16];
   char host[200], local[208], from[32], to[32];
   size_t count = 0;
 
-  /* the names: 127.0.0.1 and ips, then the DNS ones */
   inet_pton(AF_INET, "127.0.0.1", ip[0]);
   for(size_t i = 0; i < ips->count; i++) {
     inet_pton(AF_INET, ips->text[i], ip[i + 1]);
@@ -236,8 +251,8 @@ static int make(const char* key_path, const char* cert_path, const names* ips) {
   time_t now = time(NULL);
   struct tm t;
   gmtime_r(&now, &t);
-  x509_time(&t, 0, from);
-  x509_time(&t, VALID_YEARS, to);
+  format_x509_time_years_after(&t, 0, from);
+  format_x509_time_years_after(&t, VALID_YEARS, to);
 
   mbedtls_pk_init(&key);
   mbedtls_x509write_crt_init(&crt);
@@ -252,11 +267,10 @@ static int make(const char* key_path, const char* cert_path, const names* ips) {
     code = mbedtls_pk_copy_from_psa(id, &key);
     psa_destroy_key(id);
   }
-  /* positive and with no leading zero octet */
   if(code == 0 && psa_generate_random(serial, sizeof serial) != PSA_SUCCESS) {
     code = -1;
   }
-  serial[0] = (unsigned char)((serial[0] & 0x7f) | 0x40);
+  make_serial_positive_without_leading_zero_octet(serial);
   if(code == 0) {
     mbedtls_x509write_crt_set_version(&crt, MBEDTLS_X509_CRT_VERSION_3);
     mbedtls_x509write_crt_set_md_alg(&crt, MBEDTLS_MD_SHA256);
@@ -271,9 +285,10 @@ static int make(const char* key_path, const char* cert_path, const names* ips) {
   if(code == 0) {
     code = mbedtls_x509write_crt_set_issuer_name(&crt, "CN=Sancho");
   }
-  /* a server's own certificate, not a CA: a browser takes it after
-   * its warning */
-  if(code == 0) code = mbedtls_x509write_crt_set_basic_constraints(&crt, 0, -1);
+  if(code == 0) {
+    code = mbedtls_x509write_crt_set_basic_constraints(&crt, IS_NOT_A_CA,
+                                                       NO_PATH_LENGTH_LIMIT);
+  }
   if(code == 0) {
     code = mbedtls_x509write_crt_set_key_usage(
       &crt, MBEDTLS_X509_KU_DIGITAL_SIGNATURE);
@@ -282,15 +297,18 @@ static int make(const char* key_path, const char* cert_path, const names* ips) {
     code = mbedtls_x509write_crt_set_subject_alternative_name(&crt, san);
   }
   if(code == 0) {
-    code = mbedtls_x509write_crt_pem(&crt, cert_pem, sizeof cert_pem RNG);
+    code = mbedtls_x509write_crt_pem(
+      &crt, cert_pem, sizeof cert_pem RNG_ARGUMENTS_BEFORE_MBEDTLS_4);
   }
   if(code == 0) code = mbedtls_pk_write_key_pem(&key, key_pem, sizeof key_pem);
   /* the key first: a certificate without its key does not load */
   if(code == 0) {
-    code = write_file(key_path, key_pem, strlen((char*)key_pem), 0600);
+    code = write_through_temp_file_with_mode(key_path, key_pem,
+                                             strlen((char*)key_pem), 0600);
   }
   if(code == 0) {
-    code = write_file(cert_path, cert_pem, strlen((char*)cert_pem), 0644);
+    code = write_through_temp_file_with_mode(cert_path, cert_pem,
+                                             strlen((char*)cert_pem), 0644);
   }
   mbedtls_platform_zeroize(key_pem, sizeof key_pem);
   mbedtls_x509write_crt_free(&crt);
@@ -298,7 +316,7 @@ static int make(const char* key_path, const char* cert_path, const names* ips) {
   if(code != 0) return -1;
   printf("ftwebd: a new TLS certificate %s for", cert_path);
   for(size_t i = 0; i < count; i++) {
-    char text[NAME_TEXT_MAX];
+    char text[NAME_TEXT_CAPACITY_BYTES];
     const mbedtls_x509_buf* b = &san[i].node.san.unstructured_name;
     if(san[i].node.type == MBEDTLS_X509_SAN_IP_ADDRESS) {
       inet_ntop(AF_INET, b->p, text, sizeof text);
@@ -311,19 +329,20 @@ static int make(const char* key_path, const char* cert_path, const names* ips) {
   return 0;
 }
 
-int tls_init(const char* dir) {
+int tls_init_key_and_certificate(const char* key_and_certificate_dir) {
   char key_path[512], cert_path[512], text[120];
   names ips;
   if(psa_crypto_init() != PSA_SUCCESS) {
     fprintf(stderr, "ftwebd: TLS: crypto init failed\n");
     return -1;
   }
-  snprintf(key_path, sizeof key_path, "%s/" KEY_FILE, dir);
-  snprintf(cert_path, sizeof cert_path, "%s/" CERT_FILE, dir);
-  machine_addresses(&ips);
-  if(load(key_path, cert_path, &ips) != 0 &&
-     (make(key_path, cert_path, &ips) != 0 ||
-      load(key_path, cert_path, &ips) != 0)) {
+  snprintf(key_path, sizeof key_path, "%s/" KEY_FILE, key_and_certificate_dir);
+  snprintf(cert_path, sizeof cert_path, "%s/" CERT_FILE,
+           key_and_certificate_dir);
+  up_non_loopback_ipv4_addresses(&ips);
+  if(load_pair_naming_every_address(key_path, cert_path, &ips) != 0 &&
+     (make_key_and_self_signed_certificate(key_path, cert_path, &ips) != 0 ||
+      load_pair_naming_every_address(key_path, cert_path, &ips) != 0)) {
     fprintf(stderr, "ftwebd: cannot make %s and %s\n", key_path, cert_path);
     return -1;
   }
@@ -346,10 +365,8 @@ int tls_init(const char* dir) {
   return 0;
 }
 
-/* The bio: the socket under the records, never waiting (the loop polls
- * it): no room or no bytes yet is mbedTLS's WANT_WRITE or WANT_READ.
- * Called with g_mu held. */
-static int bio_send(void* context, const unsigned char* b, size_t n) {
+static int bio_send_never_waiting(void* context, const unsigned char* b,
+                                  size_t n) {
   tls_session* t = context;
   ssize_t sent;
   do {
@@ -360,7 +377,8 @@ static int bio_send(void* context, const unsigned char* b, size_t n) {
   return MBEDTLS_ERR_NET_SEND_FAILED;
 }
 
-static int bio_receive(void* context, unsigned char* b, size_t n) {
+static int bio_receive_never_waiting(void* context, unsigned char* b,
+                                     size_t n) {
   tls_session* t = context;
   ssize_t got;
   do {
@@ -371,19 +389,18 @@ static int bio_receive(void* context, unsigned char* b, size_t n) {
   return MBEDTLS_ERR_NET_RECV_FAILED;
 }
 
-/* an mbedTLS answer as the loop's: TLS_AGAIN (*wants_write: for the
- * socket's room, else for its bytes), 0 the peer's close, or -1 */
-static int again_or_end(int code, bool* wants_write) {
+static bool is_peer_close_with_or_without_close_notify(int code) {
+  return code == 0 ||
+         code == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
+         code == MBEDTLS_ERR_SSL_CONN_EOF;
+}
+
+static int as_loop_answer(int code, bool* wants_write) {
   *wants_write = code == MBEDTLS_ERR_SSL_WANT_WRITE;
   if(code == MBEDTLS_ERR_SSL_WANT_READ || code == MBEDTLS_ERR_SSL_WANT_WRITE) {
     return TLS_AGAIN;
   }
-  /* the peer's close, with or without close_notify */
-  if(code == 0 ||
-     code == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
-     code == MBEDTLS_ERR_SSL_CONN_EOF) {
-    return 0;
-  }
+  if(is_peer_close_with_or_without_close_notify(code)) return 0;
   return -1;
 }
 
@@ -394,7 +411,7 @@ tls_first tls_peek_first(int fd) {
     got = recv(fd, &first, 1, MSG_PEEK | MSG_DONTWAIT);
   } while(got < 0 && errno == EINTR);
   if(got == 1)
-    return first == RECORD_HANDSHAKE ? TLS_FIRST_TLS : TLS_FIRST_PLAIN;
+    return first == TLS_RECORD_TYPE_HANDSHAKE ? TLS_FIRST_TLS : TLS_FIRST_PLAIN;
   if(got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
     return TLS_FIRST_WAIT;
   return TLS_FIRST_GONE;
@@ -407,7 +424,10 @@ tls_session* tls_start(int fd) {
   pthread_mutex_lock(&g_mu);
   mbedtls_ssl_init(&t->ssl);
   int code = mbedtls_ssl_setup(&t->ssl, &g_conf);
-  if(code == 0) mbedtls_ssl_set_bio(&t->ssl, t, bio_send, bio_receive, NULL);
+  if(code == 0) {
+    mbedtls_ssl_set_bio(&t->ssl, t, bio_send_never_waiting,
+                        bio_receive_never_waiting, NULL);
+  }
   if(code != 0) mbedtls_ssl_free(&t->ssl);
   pthread_mutex_unlock(&g_mu);
   if(code != 0) {
@@ -422,7 +442,7 @@ int tls_handshake(tls_session* t, bool* wants_write) {
   int code = mbedtls_ssl_handshake(&t->ssl);
   pthread_mutex_unlock(&g_mu);
   if(code == 0) return 0;
-  int answer = again_or_end(code, wants_write);
+  int answer = as_loop_answer(code, wants_write);
   return answer == TLS_AGAIN ? TLS_AGAIN : -1;
 }
 
@@ -432,7 +452,7 @@ int tls_read(tls_session* t, char* b, size_t n, bool* wants_write) {
   pthread_mutex_unlock(&g_mu);
   *wants_write = false;
   if(got > 0) return got;
-  return again_or_end(got, wants_write);
+  return as_loop_answer(got, wants_write);
 }
 
 int tls_write(tls_session* t, const char* b, size_t n, bool* wants_write) {
@@ -441,7 +461,7 @@ int tls_write(tls_session* t, const char* b, size_t n, bool* wants_write) {
   pthread_mutex_unlock(&g_mu);
   *wants_write = false;
   if(sent > 0) return sent;
-  int answer = again_or_end(sent, wants_write);
+  int answer = as_loop_answer(sent, wants_write);
   return answer == TLS_AGAIN ? TLS_AGAIN : -1;
 }
 
@@ -455,7 +475,6 @@ bool tls_has_pending(tls_session* t) {
 void tls_end(tls_session* t) {
   if(t == NULL) return;
   pthread_mutex_lock(&g_mu);
-  /* best effort: a full socket drops it, nothing waits */
   (void)mbedtls_ssl_close_notify(&t->ssl);
   mbedtls_ssl_free(&t->ssl);
   pthread_mutex_unlock(&g_mu);

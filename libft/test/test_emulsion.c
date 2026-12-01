@@ -2,14 +2,14 @@
 #include <string.h>
 
 #include "ft_emulsion.h"
+#include "ft_paper.h"
 #include "ft_pm.h"
 #include "test/ftest.h"
 
 static ft_print_render pr;
+static int n;
 
-/* a plausible colour negative: a grey ramp through dye gammas 0.55..0.70
- * on an orange mask */
-static void negative(ft_image* im, double scale) {
+static void fill_grey_ramp_negative_on_orange_mask(ft_image* im, double scale) {
   static const double GAMMA[3] = {0.55, 0.62, 0.70};
   static const double MASK[3] = {0.25, 0.6, 0.9};
   int x, y, c;
@@ -30,23 +30,15 @@ static int id_ok(const char* s) {
   return 1;
 }
 
-int main(void) {
-  static const float MASK[3] = {0.25f, 0.6f, 0.9f};
-  static const float BLACK[3] = {3.0f, 3.0f, 3.0f};
+static void test_the_generic_emulsions_are_in_the_table(void) {
   const ft_emulsion *em, *g;
-  ft_image im[3];
-  const ft_image* ptr[3];
-  ft_err e;
-  int i, j, n;
-
   CHECK(FT_EMULSION_REV >= 1);
   for(n = 0; ft_get_emulsion_at(n); n++);
   CHECK(n >= 3);
   CHECK(ft_get_emulsion_at(-1) == NULL && ft_get_emulsion_at(n) == NULL);
-  /* the v1 table */
   g = ft_find_emulsion("generic-neg");
   CHECK(g && g->mode == FT_RENDER_NEGATIVE);
-  CHECK(strcmp(g->name, "Generic colour negative") == 0);
+  CHECK(strcmp(g->display_name, "Generic colour negative") == 0);
   CHECK(strcmp(g->film->name, "stock") == 0 &&
         strcmp(g->balance->name, "frontier") == 0 &&
         strcmp(g->print->name, "classic") == 0 &&
@@ -57,21 +49,29 @@ int main(void) {
   CHECK(em && em->mode == FT_RENDER_BW);
   CHECK(ft_find_emulsion("portra400") == NULL);
   CHECK(ft_find_emulsion("") == NULL);
+}
 
+static void test_every_emulsion_has_a_unique_id_a_name_and_prints_a_roll(void) {
+  static const float MASK[3] = {0.25f, 0.6f, 0.9f};
+  static const float BLACK[3] = {3.0f, 3.0f, 3.0f};
+  const ft_emulsion* em;
+  ft_image im[3];
+  const ft_image* ptr[3];
+  ft_err e;
+  int i, j;
   for(i = 0; i < 3; i++) {
     ft_init_image(&im[i]);
     CHECK(ft_allocate_image(&im[i], 200, 60, &e) == 0);
-    negative(&im[i], i == 1 ? 0.3 : 1);
+    fill_grey_ramp_negative_on_orange_mask(&im[i], i == 1 ? 0.3 : 1);
     ptr[i] = &im[i];
   }
-  /* every entry: unique id, a name, and a chain that prints a roll */
   for(i = 0; i < n; i++) {
     ft_print_frame fr[3];
     ft_print_roll roll;
     ft_recipe r;
     float px[3] = {0.1f, 0.05f, 0.02f};
     em = ft_get_emulsion_at(i);
-    CHECK(id_ok(em->id) && em->name && em->name[0]);
+    CHECK(id_ok(em->id) && em->display_name && em->display_name[0]);
     for(j = 0; j < i; j++)
       CHECK(strcmp(ft_get_emulsion_at(j)->id, em->id) != 0);
     CHECK(em->film && em->balance && em->print && em->output);
@@ -83,20 +83,146 @@ int main(void) {
     ft_apply_print(&pr, px, px, 1);
     for(j = 0; j < 3; j++) CHECK(px[j] >= 0 && px[j] <= 1);
   }
-  /* generic-neg's aim: the paper prints e = aim as 18 % grey */
-  {
-    const ft_frontier_parameters* p = g->balance_parameters;
-    const ft_stock_film_parameters* s = g->film_parameters;
-    ft_recipe r;
-    float t[3], o[3];
-    ft_init_recipe(&r, FT_RENDER_NEGATIVE);
-    for(i = 0; i < 3; i++) {
-      r.range_density[i] = s->scale_density;
-      t[i] = (float)pow(10, -p->aim_density);
-    }
-    ft_render_pixel_directly(&r, t, o);
-    CHECK_NEAR(o[1], 0.18, 0.01);
-  }
   for(i = 0; i < 3; i++) ft_free_image(&im[i]);
+}
+
+static void test_generic_negative_prints_its_aim_density_as_18_percent_grey(
+  void) {
+  const ft_emulsion* g = ft_find_emulsion("generic-neg");
+  const ft_frontier_parameters* p = g->balance_parameters;
+  const ft_stock_film_parameters* s = g->film_parameters;
+  ft_recipe r;
+  float t[3], o[3];
+  int i;
+  ft_init_recipe(&r, FT_RENDER_NEGATIVE);
+  for(i = 0; i < 3; i++) {
+    r.highlight_above_base_density[i] = s->green_range_density;
+    t[i] = (float)pow(10, -p->aim_print_density);
+  }
+  ft_render_pixel_directly(&r, t, o);
+  CHECK_NEAR(o[1], 0.18, 0.01);
+}
+
+static void check_bands_within(const ft_finish_parameters* finish,
+                               float min_chroma, float max_chroma,
+                               float max_turn, float max_skin_turn) {
+  for(int band = 0; band < FT_FINISH_BANDS; band++) {
+    float turn = fabsf(finish->bands[band].hue_turn_degrees);
+    float limit = band == FT_FINISH_BAND_SKIN ? max_skin_turn : max_turn;
+    CHECK(finish->bands[band].chroma_factor >= min_chroma &&
+          finish->bands[band].chroma_factor <= max_chroma);
+    CHECK(turn <= limit);
+  }
+}
+
+static void test_stock_bands_stay_within_the_fit_limits(void) {
+  const ft_emulsion* em;
+  for(uint32_t i = 0; (em = ft_get_emulsion_at(i)) != NULL; i++) {
+    if(em->print != &ft_print_module_finish) continue;
+    check_bands_within(em->print_parameters, 0.7f, 1.45f, 10, 5);
+  }
+}
+
+static void test_paper_bands_stay_within_the_fit_limits(void) {
+  const ft_paper* paper;
+  for(uint32_t i = 0; (paper = ft_get_paper_at(i)) != NULL; i++) {
+    check_bands_within(&paper->change_to_stock_finish, 0.75f, 1.35f, 8, 4);
+  }
+}
+
+static uint64_t hash_bytes(uint64_t hash, const void* bytes, size_t length) {
+  const unsigned char* byte = bytes;
+  for(size_t index = 0; index < length; index++) {
+    hash ^= byte[index];
+    hash *= 1099511628211ull;
+  }
+  return hash;
+}
+
+static uint64_t hash_text(uint64_t hash, const char* text) {
+  return hash_bytes(hash, text ? text : "", text ? strlen(text) + 1 : 1);
+}
+
+static uint64_t hash_finish(uint64_t hash, const ft_finish_parameters* f) {
+  hash = hash_bytes(hash, &f->contrast_factor, sizeof f->contrast_factor);
+  hash = hash_bytes(hash, f->channel_contrast_factor,
+                    sizeof f->channel_contrast_factor);
+  hash = hash_bytes(hash, &f->shadow_hardness_factor,
+                    sizeof f->shadow_hardness_factor);
+  hash = hash_bytes(hash, &f->highlight_hardness_factor,
+                    sizeof f->highlight_hardness_factor);
+  hash =
+    hash_bytes(hash, &f->paper_black_density, sizeof f->paper_black_density);
+  hash =
+    hash_bytes(hash, &f->paper_white_density, sizeof f->paper_white_density);
+  hash = hash_bytes(hash, f->cast_shift, sizeof f->cast_shift);
+  hash = hash_bytes(hash, &f->saturation_factor, sizeof f->saturation_factor);
+  hash = hash_bytes(hash, f->bands, sizeof f->bands);
+  hash = hash_bytes(hash, &f->shadow_tint, sizeof f->shadow_tint);
+  hash = hash_bytes(hash, &f->highlight_tint, sizeof f->highlight_tint);
+  return hash_bytes(hash, &f->bw_paper_tone, sizeof f->bw_paper_tone);
+}
+
+static uint64_t hash_emulsion(uint64_t hash, const ft_emulsion* em) {
+  hash = hash_text(hash, em->id);
+  hash = hash_text(hash, em->display_name);
+  hash = hash_bytes(hash, &em->mode, sizeof em->mode);
+  hash = hash_text(hash, em->film->name);
+  hash = hash_text(hash, em->balance->name);
+  hash = hash_text(hash, em->print->name);
+  hash = hash_text(hash, em->output->name);
+  if(em->film == &ft_film_module_stock) {
+    const ft_stock_film_parameters* s = em->film_parameters;
+    hash =
+      hash_bytes(hash, &s->green_range_density, sizeof s->green_range_density);
+    hash = hash_bytes(hash, &s->has_fixed_ratio, sizeof s->has_fixed_ratio);
+    hash =
+      hash_bytes(hash, s->range_ratio_to_green, sizeof s->range_ratio_to_green);
+  }
+  if(em->balance == &ft_balance_module_frontier) {
+    const ft_frontier_parameters* p = em->balance_parameters;
+    hash = hash_bytes(hash, &p->aim_print_density, sizeof(double));
+    hash = hash_bytes(hash, &p->density_correction_share, sizeof(double));
+    hash = hash_bytes(hash, &p->colour_correction_share, sizeof(double));
+    hash = hash_bytes(hash, &p->max_colour_correction_density, sizeof(double));
+    hash = hash_bytes(hash, &p->max_channel_deviation_density, sizeof(double));
+    hash = hash_bytes(hash, p->short_roll_aim_colour,
+                      sizeof p->short_roll_aim_colour);
+    hash = hash_bytes(hash, &p->min_frames_for_roll_colour,
+                      sizeof p->min_frames_for_roll_colour);
+  }
+  if(em->print == &ft_print_module_finish) {
+    hash = hash_finish(hash, em->print_parameters);
+  }
+  return hash;
+}
+
+static void test_changing_an_emulsion_or_a_paper_needs_a_new_rev(void) {
+  uint64_t hash = 1469598103934665603ull;
+  const ft_emulsion* em;
+  const ft_paper* paper;
+  for(uint32_t i = 0; (em = ft_get_emulsion_at(i)) != NULL; i++) {
+    hash = hash_emulsion(hash, em);
+  }
+  for(uint32_t i = 0; (paper = ft_get_paper_at(i)) != NULL; i++) {
+    hash = hash_text(hash, paper->id);
+    hash = hash_text(hash, paper->display_name);
+    hash =
+      hash_bytes(hash, &paper->film_mode_bits, sizeof paper->film_mode_bits);
+    hash = hash_finish(hash, &paper->change_to_stock_finish);
+  }
+  if(hash != 0x6600dfb92c8e55edull) {
+    fprintf(stderr, "tables hash %016llx\n", (unsigned long long)hash);
+  }
+  CHECK(FT_EMULSION_REV == 2 && hash == 0x6600dfb92c8e55edull);
+}
+
+int main(void) {
+  test_the_generic_emulsions_are_in_the_table();
+  test_every_emulsion_has_a_unique_id_a_name_and_prints_a_roll();
+  test_generic_negative_prints_its_aim_density_as_18_percent_grey();
+  test_stock_bands_stay_within_the_fit_limits();
+  test_paper_bands_stay_within_the_fit_limits();
+  test_changing_an_emulsion_or_a_paper_needs_a_new_rev();
   return TEST_DONE();
 }

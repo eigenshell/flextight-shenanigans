@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* tls.c's SAN check: a certificate is kept while it names every one of
- * the machine's addresses, and remade when one is missing (a new DHCP
- * lease, a new interface) or when it names nothing. */
 #include <stddef.h>
 
 #include "test/ftest.h"
@@ -18,9 +15,13 @@ static void test_kept_while_all_named(void) {
   const char* const both[] = {"100.101.7.3", "192.168.1.145"};
   CHECK(tls_san_covers(g_san, COUNT(g_san), ips, COUNT(ips)));
   CHECK(tls_san_covers(g_san, COUNT(g_san), both, COUNT(both)));
-  /* no LAN address now (cable out): what it names still holds */
+}
+
+static void test_kept_with_no_address_at_all(void) {
   CHECK(tls_san_covers(g_san, COUNT(g_san), NULL, 0));
-  /* an address it names that the machine no longer has: kept */
+}
+
+static void test_kept_when_a_named_address_is_gone(void) {
   const char* const fewer[] = {"100.101.7.3"};
   CHECK(tls_san_covers(g_san, COUNT(g_san), fewer, COUNT(fewer)));
 }
@@ -30,7 +31,9 @@ static void test_remade_when_one_is_missing(void) {
   const char* const added[] = {"192.168.1.145", "10.0.0.7"};
   CHECK(tls_san_covers(g_san, COUNT(g_san), moved, COUNT(moved)) == false);
   CHECK(tls_san_covers(g_san, COUNT(g_san), added, COUNT(added)) == false);
-  /* whole names only: no prefix match */
+}
+
+static void test_remade_when_the_address_only_prefixes_a_name(void) {
   const char* const prefix[] = {"192.168.1.14"};
   CHECK(tls_san_covers(g_san, COUNT(g_san), prefix, COUNT(prefix)) == false);
 }
@@ -43,7 +46,10 @@ static void test_remade_when_it_names_nothing(void) {
 
 int main(void) {
   test_kept_while_all_named();
+  test_kept_with_no_address_at_all();
+  test_kept_when_a_named_address_is_gone();
   test_remade_when_one_is_missing();
+  test_remade_when_the_address_only_prefixes_a_name();
   test_remade_when_it_names_nothing();
   return TEST_DONE();
 }

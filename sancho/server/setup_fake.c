@@ -16,19 +16,16 @@
 #include "sc_config.h"
 #include "sc_setup.h"
 
-/* the Pico's data partition (plan S2): 256 KiB of 4 KiB sectors and
- * 256-byte pages, as the RP2350's flash */
 #define DATA_PARTITION_BYTES (256 * 1024)
 #define SECTOR_BYTES 4096
 #define PAGE_BYTES 256
-/* how long the scripted radio's scan and join take */
-#define SCAN_MS 1000
-#define JOIN_MS 1500
-/* the scripted networks a scan shows while it still runs */
-#define EARLY_NETWORKS 3
+#define SCRIPTED_SCAN_MS 1000
+#define SCRIPTED_JOIN_MS 1500
+#define NETWORKS_SHOWN_WHILE_SCANNING 3
+#define SCRIPTED_COUNT (sizeof scripted / sizeof scripted[0])
+#define MADE_UP_FINGERPRINT \
+  "5ac0de005ac0de005ac0de005ac0de005ac0de005ac0de005ac0de005ac0de00"
 
-/* What the scripted radio finds, raw: "Home" twice, a hidden one, UTF-8
- * in a name; "Faraway" fails to join (no_network). */
 static const struct {
   const char* ssid;
   int16_t rssi;
@@ -43,12 +40,9 @@ static const struct {
   {"Faraway", -89, SC_SETUP_AUTH_WPA2},
 };
 
-/* The scripted radio's state. */
 typedef struct fake_radio {
-  /* a scan was started; when */
   bool has_scanned;
   uint32_t scan_started_ms;
-  /* a join was started; when, and how it will end */
   bool has_joined;
   uint32_t join_started_ms;
   sc_setup_join outcome;
@@ -70,24 +64,25 @@ static int32_t fake_scan_start(void* ctx) {
   return 0;
 }
 
+typedef char scripted_count_fits_int32[SCRIPTED_COUNT <= INT32_MAX ? 1 : -1];
+
 static int32_t fake_scan_results(void* ctx, sc_setup_network* out,
                                  uint32_t capacity, bool* is_busy) {
   fake_radio* radio = ctx;
   *is_busy = false;
   if(radio->has_scanned == false) return 0;
-  uint32_t count = sizeof scripted / sizeof scripted[0];
-  if(control_now_ms() - radio->scan_started_ms < SCAN_MS) {
+  uint32_t count = SCRIPTED_COUNT;
+  if(control_now_ms() - radio->scan_started_ms < SCRIPTED_SCAN_MS) {
     *is_busy = true;
-    count = EARLY_NETWORKS;
+    count = NETWORKS_SHOWN_WHILE_SCANNING;
   }
   if(count > capacity) count = capacity;
   for(uint32_t i = 0; i < count; i++) {
     memset(&out[i], 0, sizeof out[i]);
     snprintf(out[i].ssid, sizeof out[i].ssid, "%s", scripted[i].ssid);
-    out[i].rssi = scripted[i].rssi;
+    out[i].rssi_dbm = scripted[i].rssi;
     out[i].auth = scripted[i].auth;
   }
-  /* safe: count is at most the script's length */
   return (int32_t)count;
 }
 
@@ -113,7 +108,7 @@ static sc_setup_join fake_join_poll(void* ctx, sc_setup_reason* reason,
                                     uint8_t ipv4[4]) {
   fake_radio* radio = ctx;
   if(radio->has_joined == false) return SC_SETUP_JOIN_BUSY;
-  if(control_now_ms() - radio->join_started_ms < JOIN_MS)
+  if(control_now_ms() - radio->join_started_ms < SCRIPTED_JOIN_MS)
     return SC_SETUP_JOIN_BUSY;
   *reason = radio->reason;
   ipv4[0] = 192;
@@ -135,7 +130,6 @@ static int32_t fake_fill_random(void* ctx, uint8_t* out, uint32_t length) {
   while(done < length) {
     ssize_t got = getrandom(out + done, length - done, 0);
     if(got <= 0) return -1;
-    /* safe: got is positive and at most length - done */
     done += (uint32_t)got;
   }
   return 0;
@@ -146,20 +140,19 @@ static const sc_setup_radio g_radio = {
   fake_ap_close,   fake_fill_random,  &g_radio_state,
 };
 
-/* a self-flashed unit; the fingerprint is made up (the fake speaks
- * plain http, no certificate stands behind it) */
-static const sc_setup_device g_device = {
+static const sc_setup_device g_self_flashed_device = {
   "C0DE",
   "Sancho-C0DE",
   SC_SETUP_SELF_FLASHED,
-  "5ac0de005ac0de005ac0de005ac0de005ac0de005ac0de005ac0de005ac0de00",
+  MADE_UP_FINGERPRINT,
 };
 
-int32_t setup_fake_init(const char* flash_path) {
-  if(flash_file_open(&g_flash_file, flash_path, DATA_PARTITION_BYTES,
-                     SECTOR_BYTES, PAGE_BYTES, &g_flash) != 0)
+int32_t setup_fake_init(const char* flash_path_or_null_for_a_temporary_file) {
+  if(flash_file_open(&g_flash_file, flash_path_or_null_for_a_temporary_file,
+                     DATA_PARTITION_BYTES, SECTOR_BYTES, PAGE_BYTES,
+                     &g_flash) != 0)
     return -1;
-  if(sc_setup_init(&g_setup, &g_flash, &g_radio, &g_device) != 0) {
+  if(sc_setup_init(&g_setup, &g_flash, &g_radio, &g_self_flashed_device) != 0) {
     flash_file_close(&g_flash_file);
     return -1;
   }
@@ -170,8 +163,6 @@ int32_t setup_fake_init(const char* flash_path) {
   return 0;
 }
 
-/* true when path is one of the portal's own (/setup/microcode is the
- * main page's, plan S4) */
 static bool is_portal_path(const char* path) {
   static const char* paths[] = {"/setup", "/setup/scan", "/setup/join",
                                 "/setup/status", "/setup/done"};
@@ -181,10 +172,8 @@ static bool is_portal_path(const char* path) {
   return false;
 }
 
-/* sc_setup's answer as the reply: its body (sc_setup's buffer, valid
- * only until the next request) and Location copied to the heap, freed
- * when sent; no-store, and the connection closes, as sc_setup asks */
-static void put_reply(const sc_setup_reply* answer, sc_api_reply* reply) {
+static void copy_answer_into_reply_closing_the_connection(
+  const sc_setup_reply* answer, sc_api_reply* reply) {
   size_t location_length =
     answer->location != NULL ? strlen(answer->location) + 1 : 0;
   char* bytes = malloc((size_t)answer->body_length + location_length + 1);
@@ -197,8 +186,9 @@ static void put_reply(const sc_setup_reply* answer, sc_api_reply* reply) {
   char* location = bytes + answer->body_length;
   if(answer->location != NULL)
     memcpy(location, answer->location, location_length);
-  sc_api_reply_memory(reply, answer->status, answer->content_type, "no-store",
-                      bytes, answer->body_length, free);
+  sc_api_reply_memory(reply, answer->status, answer->content_type,
+                      SC_SETUP_REPLY_CACHE_CONTROL, bytes, answer->body_length,
+                      free);
   reply->head.encoding = answer->content_encoding;
   reply->head.location = answer->location != NULL ? location : NULL;
   reply->head.is_keep_alive = false;
@@ -212,11 +202,10 @@ bool setup_fake_route(http_req* r, sc_api_reply* reply) {
   /* the fake answers on whatever address it listens on, so it hands
    * sc_setup the AP's own: no request is a captive probe here (the
    * redirect is sancho/setup/test/test_setup's) */
-  /* safe: http_read keeps bodies far below 4 GiB (HTTP_UPLOAD_BODY_MAX) */
+  uint32_t body_length_under_upload_max = (uint32_t)r->body_length_bytes;
   sc_setup_handle(&g_setup, r->method, SC_SETUP_AP_ADDRESS, r->path, r->body,
-                  (uint32_t)r->nbody, &answer);
-  /* copied with the lock held: answer's body is sc_setup's buffer */
-  put_reply(&answer, reply);
+                  body_length_under_upload_max, &answer);
+  copy_answer_into_reply_closing_the_connection(&answer, reply);
   pthread_mutex_unlock(&g_setup_lock);
   return true;
 }

@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_library: the library folder's library.json (qx_library.h). */
 #include "qx_library.h"
 
 #include <math.h>
@@ -10,33 +9,31 @@
 #include "ft_text.h"
 #include "qx_json.h"
 
-/* a macro's value as a string literal: the second macro expands it
- * first (1, not QX_LIBRARY_SCHEMA) */
-#define TEXT_OF(x) #x
-#define VALUE_TEXT_OF(x) TEXT_OF(x)
+#define TOKENS_AS_STRING_LITERAL(x) #x
+#define MACRO_VALUE_AS_STRING_LITERAL(x) TOKENS_AS_STRING_LITERAL(x)
 
-/* {"state","why","schema"} written twice: counted, then into a text */
+#define FIRST_LIBRARY_SCHEMA 1
+
 static char* state_text(const char* state, const char* why, double schema) {
-  ft_text_buffer count = {NULL, 0, 0};
+  ft_text_buffer counting_pass = {NULL, 0, 0};
   char* text = NULL;
   for(int pass = 0; pass < 2; pass++) {
-    ft_text_buffer fill = {text, count.length + 1, 0};
-    ft_text_buffer* buffer = pass == 0 ? &count : &fill;
+    ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
+    ft_text_buffer* buffer = pass == 0 ? &counting_pass : &filling_pass;
     ft_append_text(buffer, "{\"state\":");
     qx_json_write_string(state, buffer);
     ft_append_text(buffer, ",\"why\":");
     qx_json_write_string(why, buffer);
     ft_append_format(buffer, ",\"schema\":%.17g}", schema);
     if(pass == 0) {
-      text = malloc(count.length + 1);
+      text = malloc(counting_pass.length + 1);
       if(text == NULL) return NULL;
     }
   }
   return text;
 }
 
-/* "library.json " + what, broken */
-static char* broken(const char* what) {
+static char* broken_state_saying(const char* what) {
   size_t length = strlen(what) + sizeof "library.json ";
   char* why = malloc(length);
   if(why == NULL) return NULL;
@@ -48,9 +45,8 @@ static char* broken(const char* what) {
   return state;
 }
 
-/* the first key in Object.keys order that is neither format nor schema;
- * NULL when there is none */
-static const qx_json* find_extra_key(const qx_json* object) {
+static const qx_json* first_unknown_key_in_object_keys_order(
+  const qx_json* object) {
   const qx_json* smallest = NULL;
   double smallest_index = 0;
   for(const qx_json* m = object->first; m != NULL; m = m->next) {
@@ -70,19 +66,18 @@ static const qx_json* find_extra_key(const qx_json* object) {
   return NULL;
 }
 
-/* what library.json holds, the parsed object's verdict */
-static char* judge(const qx_json* o) {
-  if(qx_json_is_object(o) == false) return broken("is not a JSON object");
+static char* state_of_library_object(const qx_json* o) {
+  if(qx_json_is_object(o) == false)
+    return broken_state_saying("is not a JSON object");
   if(qx_json_string_is(qx_json_get(o, "format"), QX_LIBRARY_FORMAT) == false)
-    return broken("has no \"format\": \"" QX_LIBRARY_FORMAT "\"");
-  /* v1 is the first schema: below it there is nothing to migrate from */
+    return broken_state_saying("has no \"format\": \"" QX_LIBRARY_FORMAT "\"");
   const qx_json* schema = qx_json_get(o, "schema");
   bool is_whole = schema != NULL &&
                   schema->type == QX_JSON_NUMBER &&
                   isfinite(schema->number) &&
                   floor(schema->number) == schema->number;
-  if(is_whole == false || schema->number < 1)
-    return broken("has no schema (a whole number from 1)");
+  if(is_whole == false || schema->number < FIRST_LIBRARY_SCHEMA)
+    return broken_state_saying("has no schema (a whole number from 1)");
   if(schema->number > QX_LIBRARY_SCHEMA) {
     char why[160];
     ft_text_buffer buffer = {why, sizeof why, 0};
@@ -92,9 +87,8 @@ static char* judge(const qx_json* o) {
     ft_append_format(&buffer, ", this page knows %d)", QX_LIBRARY_SCHEMA);
     return state_text("newer", why, schema->number);
   }
-  const qx_json* extra = find_extra_key(o);
+  const qx_json* extra = first_unknown_key_in_object_keys_order(o);
   if(extra != NULL) {
-    /* the key as JSON.stringify quotes it */
     ft_text_buffer count = {NULL, 0, 0};
     ft_append_text(&count, "has an unknown key ");
     qx_json_write_string(extra->key, &count);
@@ -103,23 +97,23 @@ static char* judge(const qx_json* o) {
     ft_text_buffer fill = {what, count.length + 1, 0};
     ft_append_text(&fill, "has an unknown key ");
     qx_json_write_string(extra->key, &fill);
-    char* state = broken(what);
+    char* state = broken_state_saying(what);
     free(what);
     return state;
   }
   return state_text("library", "", schema->number);
 }
 
-char* qx_library_state(const char* text, size_t length) {
+char* qx_library_state(const char* library_json, size_t length) {
   ft_err error;
-  qx_json* o = qx_json_parse(text, length, &error);
+  qx_json* o = qx_json_parse(library_json, length, &error);
   if(o == NULL) {
     char what[sizeof error.message + 32];
     ft_text_buffer buffer = {what, sizeof what, 0};
     ft_append_format(&buffer, "is not JSON (%s)", error.message);
-    return broken(what);
+    return broken_state_saying(what);
   }
-  char* state = judge(o);
+  char* state = state_of_library_object(o);
   qx_json_free(o);
   return state;
 }
@@ -127,7 +121,8 @@ char* qx_library_state(const char* text, size_t length) {
 char* qx_library_new_text(void) {
   static const char TEXT[] =
     "{\n  \"format\": \"" QX_LIBRARY_FORMAT
-    "\",\n  \"schema\": " VALUE_TEXT_OF(QX_LIBRARY_SCHEMA) "\n}\n";
+    "\",\n  \"schema\": " MACRO_VALUE_AS_STRING_LITERAL(
+      QX_LIBRARY_SCHEMA) "\n}\n";
   char* text = malloc(sizeof TEXT);
   if(text != NULL) memcpy(text, TEXT, sizeof TEXT);
   return text;

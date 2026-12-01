@@ -1,12 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Tests for tools/xc4k_extract.py — XC4006E streams embedded in microcode.
-
-No vendor firmware is in the repo: tests build a SYNTHETIC stream and embed
-it in filler bytes. Geometry, offsets and hashes are pinned here as literals,
-not read from the tool. One test uses the real MICROCOD.3XX and is skipped
-when it is absent.
-"""
-
 import hashlib
 import random
 import subprocess
@@ -17,8 +9,6 @@ import pytest
 
 from tests.conftest import ROOT
 
-# a one-off reverse-engineering tool (tools/): deselected by default,
-# run with pytest -m tools
 pytestmark = pytest.mark.tools
 
 TOOL = ROOT / "tools" / "xc4k_extract.py"
@@ -26,8 +16,7 @@ REAL_3XX = Path(
     "/home/hugo/Projects/flexcolor_decomp/extracted/fc403_data/"
     "Program_Executable_Files/Firmware/MICROCOD.3XX")
 REAL_3XX_SHA256 = "d8d7188574c52b255cf7940bef7cc9192f744693aabc1f735758b7fecdec65f3"
-# (offset, sha256 of the 14980 embedded bytes)
-REAL_IMAGES = [
+REAL_IMAGE_OFFSET_AND_SHA256 = [
     (0x68D4, "8cbf5681e9541ecc9a1fe42d75f0ca7f003940040c6e382371a47e1155805360"),
     (0xA358, "bbbae76e2998f241241a448e696b151118845b2084facbbdaa3b444f4b63418a"),
 ]
@@ -106,10 +95,13 @@ def test_tiles_cover_16x16_clbs(tmp_path):
     run("extract", "-o", out, p)
     text = (out / "fw.bin_1234.tiles.txt").read_text()
     assert text.count("\n== c") == 256
-    # c08 starts at frame 330, r08 at bit 92 (after the centre line at 91).
+    c08_first_frame = 330
+    r08_first_bit_after_the_centre_line_at_91 = 92
     head = text.split("== c08 r08")[1].splitlines()
     assert "frames 330-365  bits 92-101" in head[0]
-    row = frames[330][92:102].replace("0", "#").replace("1", ".")
+    row = frames[c08_first_frame][r08_first_bit_after_the_centre_line_at_91:
+                                  r08_first_bit_after_the_centre_line_at_91 + 10]
+    row = row.replace("0", "#").replace("1", ".")
     assert head[1] == "330 " + row
 
 
@@ -125,7 +117,7 @@ def test_real_microcode(tmp_path):
     assert hashlib.sha256(REAL_3XX.read_bytes()).hexdigest() == REAL_3XX_SHA256
     r = run("extract", "-o", tmp_path, REAL_3XX)
     assert r.returncode == 0, r.stderr
-    for off, sha in REAL_IMAGES:
+    for off, sha in REAL_IMAGE_OFFSET_AND_SHA256:
         raw = (tmp_path / f"MICROCOD.3XX_{off:04x}.bin").read_bytes()
         assert hashlib.sha256(raw).hexdigest() == sha
     assert len(list(tmp_path.glob("*.bin"))) == 2

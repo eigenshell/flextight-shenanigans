@@ -1,29 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The engine's GPU steps (WebGPU), for the worker (ftweb.js). The page
-// needs a GPU: ftweb.wasm has no CPU copy of these steps.
-//
-// reduceNoise: libft/science/ft_nr.c's sensor noise reduction on RGB
-// transmittance, in place, in WGSL (f32): per channel the generalised
-// Anscombe transform (slope S, offset O), the opponent split Y, C1, C2,
-// each plane's a-trous shrinkage, the opponent join, the closed-form
-// unbiased inverse. The engine calls it on each band of a frame's rows
-// with the rows around it (libft/science/ft_nr_stream.c).
-// The a-trous shrinkage (ft_atrous.c): c_0 = plane, c_{j+1} = c_j smoothed
-// by [1 4 6 4 1]/16 with holes 2^j (vertical then horizontal, mirrored
-// edges), plane = c_5 + sum_j soft(c_j - c_{j+1}, threshold_j). The
-// engine works out every threshold (quixote/engine/qx_gpu.c).
-//
-// Every step but the shrinkage is per pixel and the shrinkage reads 64
-// rows each way (FT_ATROUS_HALO_ROWS), so a frame runs in bands of rows:
-// each band's rows go up once with their halo and come back once. The
-// rows the next band reads as its halo are kept before a band writes.
 "use strict";
 self.QxGpu = (() => {
   const SCALES = 5;
   const HALO_ROWS = 64;
+  const BAND_ROWS_LEAST_SO_KEPT_ROWS_ARE_UNWRITTEN = HALO_ROWS;
   const GROUP_SIDE = 16;
-  // the GPU memory one band may use: 11 planes of its rows
-  const BAND_BYTES_MOST = 768 * 1024 * 1024;
+  const BAND_GPU_MEMORY_BYTES_MOST = 768 * 1024 * 1024;
   const PLANES_PER_BAND = 11;
 
   const SHADER = `
@@ -179,7 +161,11 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-  // the GPU, or the reason there is none (shown with every GPU call)
+  function pushScopesSinceARefusedStepThrowsNothing(device) {
+    device.pushErrorScope("out-of-memory");
+    device.pushErrorScope("validation");
+  }
+
   async function open() {
     if (!self.navigator || !navigator.gpu) {
       return { error: "this browser has no WebGPU" };
@@ -203,12 +189,10 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
       return { error: "the GPU steps do not compile: " + errors[0].lineNum +
                       ":" + errors[0].linePos + " " + errors[0].message };
     }
-    // a step: its pipeline and the bindings its entry point uses ("auto"
-    // layouts hold only those)
-    const step = (entry, bindings) => ({
+    const step = (entry, bindingsInAutoLayout) => ({
       pipeline: device.createComputePipeline({
         layout: "auto", compute: { module, entryPoint: entry } }),
-      bindings,
+      bindingsInAutoLayout,
     });
     const gpu = {
       device,
@@ -224,9 +208,8 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
     return { gpu };
   }
 
-  // the engine's settings (qx_gpu.c, qx_gpu_noise) at settingsAt
-  function readSettings(memory, settingsAt) {
-    const view = new DataView(memory.buffer, settingsAt);
+  function readQxGpuNoise(memory, qxGpuNoiseByteOffset) {
+    const view = new DataView(memory.buffer, qxGpuNoiseByteOffset);
     const floats = at => Array.from({ length: 3 }, (_, i) =>
       view.getFloat32(at + 4 * i, true));
     const thresholds = Array.from({ length: 3 }, (_, plane) =>
@@ -235,13 +218,12 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
     return { slope: floats(0), offset: floats(12), thresholds };
   }
 
-  // the rows one band computes: what fits the memory and one binding
-  function getBandRows(gpu, width) {
+  function getBandRowsThatFitMemoryAndOneBinding(gpu, width) {
     const limits = gpu.device.limits;
     const bindingBytes = Math.min(limits.maxStorageBufferBindingSize,
                                   limits.maxBufferSize);
     const rowBytes = width * 4;
-    const rows = Math.min(Math.floor(BAND_BYTES_MOST / (PLANES_PER_BAND * rowBytes)),
+    const rows = Math.min(Math.floor(BAND_GPU_MEMORY_BYTES_MOST / (PLANES_PER_BAND * rowBytes)),
                           Math.floor(bindingBytes / (3 * rowBytes)));
     return rows - 2 * HALO_ROWS;
   }
@@ -263,20 +245,17 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
     return buffer;
   }
 
-  // the noise reduction of settingsAt on the width x height RGB floats at
-  // pixelsAt (bytes in memory), in place. bandRows: the rows per band
-  // (tests); default: as many as fit.
-  async function reduceNoise(gpu, memory, pixelsAt, width, height, settingsAt,
-                             bandRows) {
+  async function reduceNoise(gpu, memory, rgbPixelsByteOffset, width, height,
+                             qxGpuNoiseByteOffset, bandRowsOrZeroForAsManyAsFit) {
     if (gpu.lostReason !== null) {
       throw new Error("the GPU was lost: " + gpu.lostReason);
     }
     const device = gpu.device;
-    const settings = readSettings(memory, settingsAt);
-    // at least a halo tall: the rows kept for the next band are then this
-    // band's own, not yet written
-    const band = bandRows ? Math.max(bandRows, HALO_ROWS) : getBandRows(gpu, width);
-    if (band < HALO_ROWS) {
+    const settings = readQxGpuNoise(memory, qxGpuNoiseByteOffset);
+    const band = bandRowsOrZeroForAsManyAsFit
+      ? Math.max(bandRowsOrZeroForAsManyAsFit, BAND_ROWS_LEAST_SO_KEPT_ROWS_ARE_UNWRITTEN)
+      : getBandRowsThatFitMemoryAndOneBinding(gpu, width);
+    if (band < BAND_ROWS_LEAST_SO_KEPT_ROWS_ARE_UNWRITTEN) {
       throw new Error("gpu: a frame " + width + " wide does not fit");
     }
     const rowBytes = width * 4;
@@ -292,14 +271,12 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
     const makePlane = () => makeBuffer(regionRowsMost * rowBytes, storage);
     const rgb = makeBuffer(3 * regionRowsMost * rowBytes, storage);
     const opponent = [makePlane(), makePlane(), makePlane()];
-    // coarses[0] and coarses[1] take turns as c_j and c_{j+1}
     const coarses = [makePlane(), makePlane()];
     const verticalSum = makePlane();
     const total = makePlane();
     const readback = makeBuffer(3 * Math.min(height, band) * rowBytes,
                                 GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
-    // the input rows above the next band, kept before this band writes
-    let keptRows = null;
+    let nextBandHaloInputRows = null;
     try {
       for (let start = 0; start < height; start += band) {
         const end = Math.min(height, start + band);
@@ -307,23 +284,21 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
         const regionEnd = Math.min(height, end + HALO_ROWS);
         const regionRows = regionEnd - regionStart;
         let at = 0;
-        if (keptRows !== null) {
-          device.queue.writeBuffer(rgb, 0, keptRows);
-          at = keptRows.byteLength;
+        if (nextBandHaloInputRows !== null) {
+          device.queue.writeBuffer(rgb, 0, nextBandHaloInputRows);
+          at = nextBandHaloInputRows.byteLength;
         }
-        const firstFromMemory = keptRows !== null ? start : regionStart;
+        const firstFromMemory = nextBandHaloInputRows !== null ? start : regionStart;
         device.queue.writeBuffer(rgb, at, new Float32Array(
-          memory.buffer, pixelsAt + 3 * firstFromMemory * rowBytes,
+          memory.buffer, rgbPixelsByteOffset + 3 * firstFromMemory * rowBytes,
           3 * (regionEnd - firstFromMemory) * width));
         if (end < height) {
           const keepStart = Math.max(0, end - HALO_ROWS);
-          keptRows = new Float32Array(memory.buffer,
-                                      pixelsAt + 3 * keepStart * rowBytes,
-                                      3 * (end - keepStart) * width).slice();
+          nextBandHaloInputRows = new Float32Array(memory.buffer,
+                                                   rgbPixelsByteOffset + 3 * keepStart * rowBytes,
+                                                   3 * (end - keepStart) * width).slice();
         }
-        // a step WebGPU refuses does nothing, silently: caught here
-        device.pushErrorScope("out-of-memory");
-        device.pushErrorScope("validation");
+        pushScopesSinceARefusedStepThrowsNothing(device);
         const uniforms = [];
         const uniform = (spacing, threshold) => {
           const buffer = makePassUniform(device, width, regionRows, settings,
@@ -335,35 +310,34 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
         const compute = encoder.beginComputePass();
         const groupsX = Math.ceil(width / GROUP_SIDE);
         const groupsY = Math.ceil(regionRows / GROUP_SIDE);
-        // one step over the region; buffers by binding (null: unused)
-        const run = (step, buffers) => {
+        const runStepOverRegion = (step, buffersByBindingNullIfUnused) => {
           compute.setPipeline(step.pipeline);
           compute.setBindGroup(0, device.createBindGroup({
             layout: step.pipeline.getBindGroupLayout(0),
-            entries: step.bindings.map(binding => ({
-              binding, resource: { buffer: buffers[binding] } })),
+            entries: step.bindingsInAutoLayout.map(binding => ({
+              binding, resource: { buffer: buffersByBindingNullIfUnused[binding] } })),
           }));
           compute.dispatchWorkgroups(groupsX, groupsY);
         };
         const plain = uniform(0, 0);
-        run(gpu.split, [plain, rgb, ...opponent]);
+        runStepOverRegion(gpu.split, [plain, rgb, ...opponent]);
         for (let p = 0; p < 3; p++) {
           const shrinkBuffers = (pass, coarse, smoothed) =>
             [pass, null, null, null, null, opponent[p], coarse, verticalSum,
              smoothed, total];
-          run(gpu.beginShrink, shrinkBuffers(plain, coarses[0], coarses[1]));
+          runStepOverRegion(gpu.beginShrink, shrinkBuffers(plain, coarses[0], coarses[1]));
           for (let scale = 0; scale < SCALES; scale++) {
             const buffers = shrinkBuffers(uniform(1 << scale,
                                                   settings.thresholds[p][scale]),
                                           coarses[scale % 2],
                                           coarses[(scale + 1) % 2]);
-            run(gpu.smoothVertical, buffers);
-            run(gpu.smoothHorizontal, buffers);
+            runStepOverRegion(gpu.smoothVertical, buffers);
+            runStepOverRegion(gpu.smoothHorizontal, buffers);
           }
-          run(gpu.finishShrink, shrinkBuffers(plain, coarses[SCALES % 2],
+          runStepOverRegion(gpu.finishShrink, shrinkBuffers(plain, coarses[SCALES % 2],
                                               coarses[(SCALES + 1) % 2]));
         }
-        run(gpu.join, [plain, rgb, ...opponent]);
+        runStepOverRegion(gpu.join, [plain, rgb, ...opponent]);
         compute.end();
         const bandBytes = 3 * (end - start) * rowBytes;
         encoder.copyBufferToBuffer(rgb, 3 * (start - regionStart) * rowBytes,
@@ -374,10 +348,10 @@ fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
           if (error) throw new Error("gpu (" + scope + "): " + error.message);
         }
         await readback.mapAsync(GPUMapMode.READ, 0, bandBytes);
-        // memory.buffer again: the view from before the wait may be stale
-        new Float32Array(memory.buffer, pixelsAt + 3 * start * rowBytes,
-                         3 * (end - start) * width)
-          .set(new Float32Array(readback.getMappedRange(0, bandBytes)));
+        const heapViewMadeAfterTheAwait =
+          new Float32Array(memory.buffer, rgbPixelsByteOffset + 3 * start * rowBytes,
+                           3 * (end - start) * width);
+        heapViewMadeAfterTheAwait.set(new Float32Array(readback.getMappedRange(0, bandBytes)));
         readback.unmap();
         uniforms.forEach(buffer => buffer.destroy());
       }

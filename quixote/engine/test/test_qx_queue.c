@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_queue: the review's queue rules (review.js's, checked against the
- * page's JS in node when they moved), and the label hash Sancho's ledger
- * keeps (sancho/core/sc_ledger.c, compiled in here: the two must agree). */
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,8 +14,8 @@ void sc_lock_destroy(sc_lock* lock) { (void)lock; }
 void sc_lock_take(sc_lock* lock) { (void)lock; }
 void sc_lock_give(sc_lock* lock) { (void)lock; }
 
-/* call on input gives exactly want */
-static int gives(const char* call, const char* input, const char* want) {
+static int call_gives_exactly(const char* call, const char* input,
+                              const char* want) {
   ft_err error;
   char* got = qx_queue(call, input, strlen(input), &error);
   int same = got != NULL && strcmp(got, want) == 0;
@@ -27,8 +24,8 @@ static int gives(const char* call, const char* input, const char* want) {
   return same;
 }
 
-/* call on input is refused, its error starting with why */
-static int refuses(const char* call, const char* input, const char* why) {
+static int call_is_refused_with(const char* call, const char* input,
+                                const char* why) {
   ft_err error;
   char* got = qx_queue(call, input, strlen(input), &error);
   int refused = got == NULL && strncmp(error.message, why, strlen(why)) == 0;
@@ -37,8 +34,7 @@ static int refuses(const char* call, const char* input, const char* why) {
   return refused;
 }
 
-static void test_hash(void) {
-  /* Sancho's own vectors (sancho/test/test_ledger.c) */
+static void test_hash_label_is_fnv1a_32_as_sanchos_ledger_keeps_it(void) {
   CHECK(qx_queue_hash_label("", 0) == 0x811C9DC5u);
   CHECK(qx_queue_hash_label("a", 1) == 0xE40C292Cu);
   CHECK(qx_queue_hash_label("foobar", 6) == 0xBF9CF968u);
@@ -49,18 +45,21 @@ static void test_hash(void) {
     CHECK(qx_queue_hash_label(LABELS[i], strlen(LABELS[i])) ==
           sc_ledger_hash_label(LABELS[i]));
   }
-  /* "a" is 3826002220; a record of another scan is not this one's */
-  CHECK(gives("ledger",
-              "{\"label\":\"a\",\"ledger\":[{\"scan\":1},{\"scan\":3826002220},"
-              "{\"scan\":\"3826002220\"},7,{\"scan\":3826002220}]}",
-              "[1,4]"));
-  CHECK(gives("ledger", "{\"label\":\"a\",\"ledger\":null}", "[]"));
-  CHECK(refuses("ledger", "{\"label\":\"a\",\"ledger\":[null]}",
-                "Cannot read properties of null"));
 }
 
-/* frames 1-5: 1 done, 2 queued (task 7), 3 to retry, 4 confirmed, 5
- * skipped; 6 written, rescanned, scanning */
+static void test_ledger_lists_only_the_records_whose_scan_is_the_labels_hash(
+  void) {
+  CHECK(call_gives_exactly(
+    "ledger",
+    "{\"label\":\"a\",\"ledger\":[{\"scan\":1},{\"scan\":3826002220},"
+    "{\"scan\":\"3826002220\"},7,{\"scan\":3826002220}]}",
+    "[1,4]"));
+  CHECK(
+    call_gives_exactly("ledger", "{\"label\":\"a\",\"ledger\":null}", "[]"));
+  CHECK(call_is_refused_with("ledger", "{\"label\":\"a\",\"ledger\":[null]}",
+                             "Cannot read properties of null"));
+}
+
 static const char* const PAGE =
   "\"frames\":[1,2,3,4,5],\"dec\":{\"1\":\"confirmed\",\"2\":\"confirmed\","
   "\"3\":\"confirmed\",\"4\":\"confirmed\",\"5\":\"skipped\"},"
@@ -69,74 +68,85 @@ static const char* const PAGE =
   "\"closed\":false,\"frames\":[2]},{\"id\":8,\"kind\":\"preview\","
   "\"state\":\"running\",\"closed\":false,\"frames\":[4]}]";
 
-/* a frame's state once each decision is set: the decision itself, or its
- * state when that stays (queued, scanning, done) */
-#define AFTER_DECISION                                               \
+#define AFTER_EACH_DECISION_ITSELF                                   \
   ",\"after\":{\"confirmed\":\"confirmed\",\"skipped\":\"skipped\"," \
   "\"pending\":\"pending\"}"
-#define AFTER_ALL(state)                                         \
+#define AFTER_EVERY_DECISION_STAYS(state)                        \
   ",\"after\":{\"confirmed\":\"" state "\",\"skipped\":\"" state \
   "\",\"pending\":\"" state "\"}"
 
-static void test_table(void) {
+static void test_table_of_the_page(void) {
   char input[1024];
   snprintf(input, sizeof input, "{%s}", PAGE);
-  CHECK(gives(
+  CHECK(call_gives_exactly(
     "table", input,
     "{\"state\":{\"1\":\"done\",\"2\":\"queued\",\"3\":\"retry\",\"4\":"
     "\"confirmed\",\"5\":\"skipped\"},\"todo\":[4],\"started\":[1,2,6],"
     "\"bat\":\"Scanning \xc2\xb7 1 frame left\",\"clear\":true,\"decide\":{"
     "\"1\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":\"set\","
-    "\"pending\":\"frame 1 is done: its decision stays\"" AFTER_ALL(
+    "\"pending\":\"frame 1 is done: its decision "
+    "stays\"" AFTER_EVERY_DECISION_STAYS(
       "done") "},\"2\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":"
-              "\"unconfirm\",\"pending\":\"unconfirm\"" AFTER_ALL(
+              "\"unconfirm\",\"pending\":"
+              "\"unconfirm\"" AFTER_EVERY_DECISION_STAYS(
                 "queued") "},\"3\":{\"next\":null,\"confirmed\":\"set\","
                           "\"skipped\":\"set\","
-                          "\"pending\":\"set\"" AFTER_DECISION
+                          "\"pending\":\"set\"" AFTER_EACH_DECISION_ITSELF
                           "},\"4\":{\"next\":null,\"confirmed\":\"set\","
                           "\"skipped\":\"set\","
-                          "\"pending\":\"set\"" AFTER_DECISION
+                          "\"pending\":\"set\"" AFTER_EACH_DECISION_ITSELF
                           "},\"5\":{\"next\":null,\"confirmed\":\"set\","
                           "\"skipped\":\"set\","
-                          "\"pending\":\"set\"" AFTER_DECISION "}}}"));
-  /* the next pending frame wraps; a running task refuses with Stop */
-  CHECK(gives(
+                          "\"pending\":\"set\"" AFTER_EACH_DECISION_ITSELF
+                          "}}}"));
+}
+
+static void test_table_next_pending_frame_wraps_and_running_task_needs_stop(
+  void) {
+  CHECK(call_gives_exactly(
     "table",
     "{\"frames\":[3,1,2],\"dec\":{\"2\":\"confirmed\"},\"tasks\":[{\"id\":1,"
     "\"kind\":\"share\",\"state\":\"running\",\"frames\":[2,9]}]}",
     "{\"state\":{\"3\":\"pending\",\"1\":\"pending\",\"2\":\"queued\"},"
     "\"todo\":[],\"started\":[2],\"bat\":\"Scanning \xc2\xb7 2 frames left\","
     "\"clear\":false,\"decide\":{\"3\":{\"next\":1,\"confirmed\":\"set\","
-    "\"skipped\":\"set\",\"pending\":\"set\"" AFTER_DECISION
+    "\"skipped\":\"set\",\"pending\":\"set\"" AFTER_EACH_DECISION_ITSELF
     "},\"1\":{\"next\":3,\"confirmed\":\"set\",\"skipped\":\"set\","
-    "\"pending\":\"set\"" AFTER_DECISION
+    "\"pending\":\"set\"" AFTER_EACH_DECISION_ITSELF
     "},\"2\":{\"next\":3,\"confirmed\":\"set\",\"skipped\":\"frame 2 is "
     "in the job scanning now: Stop ends that job (its frames to retry)\","
     "\"pending\":\"frame 2 is in the job scanning now: Stop ends that job "
-    "(its frames to retry)\"" AFTER_ALL("queued") "}}}"));
+    "(its frames to retry)\"" AFTER_EVERY_DECISION_STAYS("queued") "}}}"));
 }
 
-static void test_step(void) {
-  /* a stale snapshot: nothing */
-  CHECK(gives("step",
-              "{\"q\":{\"boot\":5,\"rev\":2,\"tasks\":[]},\"last\":{\"boot\":5,"
-              "\"rev\":3}}",
-              "{\"do\":[]}"));
-  /* another run: its tasks go; not on the review: seen only */
-  CHECK(gives("step",
-              "{\"q\":{\"boot\":6,\"rev\":0,\"tasks\":[{\"id\":1,\"state\":"
-              "\"queued\"},{\"id\":2,\"state\":\"done\"}]},\"last\":{\"boot\":"
-              "5,\"rev\":9},\"live\":[4],\"strip\":\"s\",\"review\":false}",
-              "{\"do\":[[\"newRun\"],[\"seen\",[1]],[\"warn\"]]}"));
-  /* a viewer */
-  CHECK(gives("step",
-              "{\"q\":{\"tasks\":[]},\"last\":{},\"strip\":\"s\",\"review\":"
-              "true,\"control\":false}",
-              "{\"do\":[[\"seen\",[]],[\"warn\"],[\"viewer\"]]}"));
-  /* a task seen first waiting (kept: its body), one that ended unseen
-   * (its confirmed frame not written to retry), a queued one dropped
-   * elsewhere, a slot freed while full */
-  CHECK(gives(
+static void test_step_on_a_stale_snapshot_does_nothing(void) {
+  CHECK(call_gives_exactly(
+    "step",
+    "{\"q\":{\"boot\":5,\"rev\":2,\"tasks\":[]},\"last\":{\"boot\":5,"
+    "\"rev\":3}}",
+    "{\"do\":[]}"));
+}
+
+static void test_step_of_another_run_off_the_review_only_sees(void) {
+  CHECK(call_gives_exactly(
+    "step",
+    "{\"q\":{\"boot\":6,\"rev\":0,\"tasks\":[{\"id\":1,\"state\":"
+    "\"queued\"},{\"id\":2,\"state\":\"done\"}]},\"last\":{\"boot\":"
+    "5,\"rev\":9},\"live\":[4],\"strip\":\"s\",\"review\":false}",
+    "{\"do\":[[\"newRun\"],[\"seen\",[1]],[\"warn\"]]}"));
+}
+
+static void test_step_without_control_is_a_viewer(void) {
+  CHECK(call_gives_exactly(
+    "step",
+    "{\"q\":{\"tasks\":[]},\"last\":{},\"strip\":\"s\",\"review\":"
+    "true,\"control\":false}",
+    "{\"do\":[[\"seen\",[]],[\"warn\"],[\"viewer\"]]}"));
+}
+
+static void
+test_step_new_waiting_task_ended_unseen_task_dropped_task_and_freed_slot(void) {
+  CHECK(call_gives_exactly(
     "step",
     "{\"q\":{\"boot\":1,\"rev\":4,\"tasks\":[{\"id\":3,\"strip\":\"s\","
     "\"kind\":\"share\",\"name\":\"w01_h0000000a\",\"state\":\"waiting\","
@@ -160,8 +170,10 @@ static void test_step(void) {
     "\"failed\",\"srv\":\"failed\",\"frames\":[2,5],\"sharp\":[],\"more\":[],"
     "\"closed\":1,\"seenEnded\":1},[[\"body\"],[\"keys\"],[\"wait\"]]],"
     "[\"fail\",2],[\"drop\",2],[\"show\"],[\"start\"]]}"));
-  /* a task this page follows ends: done once; the preview stays running */
-  CHECK(gives(
+}
+
+static void test_step_followed_task_ends_once_and_preview_stays_running(void) {
+  CHECK(call_gives_exactly(
     "step",
     "{\"q\":{\"tasks\":[{\"id\":1,\"strip\":\"s\",\"kind\":\"preview\","
     "\"state\":\"done\",\"crops\":0},{\"id\":2,\"strip\":\"s\",\"state\":"
@@ -175,8 +187,8 @@ static void test_step(void) {
     "[[\"reason\"],[\"crops\"]]],[\"show\"]]}"));
 }
 
-static void test_recover(void) {
-  CHECK(gives(
+static void test_recover_says_what_ended_while_away_and_the_frames_left(void) {
+  CHECK(call_gives_exactly(
     "recover",
     "{\"frames\":[1,2,3,4],\"dec\":{\"1\":\"confirmed\",\"2\":\"confirmed\","
     "\"3\":\"confirmed\",\"4\":\"confirmed\"},\"landed\":[],\"tasks\":[],"
@@ -192,56 +204,166 @@ static void test_recover(void) {
     "[1,3]}"));
 }
 
-static void test_files(void) {
-  /* a name's last task; this run's above an earlier one's */
-  CHECK(gives("winFiles",
-              "{\"wholes\":[[\"w01_h0123abcd\",9,1],[\"strip\",3,2],"
-              "[\"w02.03_h0123abcd_g2\",4,2],[\"w01_h0123abcd\",2,2],"
-              "[\"w1_h0123abcd\",1,2]],\"boot\":2}",
-              "[3,2]"));
-  CHECK(gives("spoolSweep",
-              "{\"spools\":[[\"strip\",1,1],[\"w01_h0123abcd\",4,2],"
-              "[\"w02_h0123abcd\",5,2],[\"w03_h0123abcd\",6,1],[\"x\"],"
-              "[\"w03_h0123abcd\",6,2]],\"boot\":2,"
-              "\"tasks\":[[4,\"running\"],[6,\"done\"]],\"wholes\":"
-              "[[\"w02_h0123abcd\",5,2]],\"landed\":[1]}",
-              "{\"have\":[\"w01_h0123abcd\",\"w02_h0123abcd\"],\"gone\":"
-              "[\"w03_h0123abcd\"]}"));
+static void test_win_files_keep_a_names_last_task_this_run_above_earlier(void) {
+  CHECK(
+    call_gives_exactly("winFiles",
+                       "{\"wholes\":[[\"w01_h0123abcd\",9,1],[\"strip\",3,2],"
+                       "[\"w02.03_h0123abcd_g2\",4,2],[\"w01_h0123abcd\",2,2],"
+                       "[\"w1_h0123abcd\",1,2]],\"boot\":2}",
+                       "[3,2]"));
 }
 
-static void test_undo(void) {
-  CHECK(gives("undoTrim", "{\"up\":[1,2],\"re\":[3]}", "{\"up\":0,\"re\":0}"));
-  /* the bytes cap: up's bottom first, then re's, one always kept */
-  CHECK(gives("undoTrim", "{\"up\":[100000,100000],\"re\":[100000]}",
-              "{\"up\":2,\"re\":0}"));
-  CHECK(gives("undoTrim", "{\"up\":[],\"re\":[300000,300000]}",
-              "{\"up\":0,\"re\":1}"));
+static void test_spool_sweep_keeps_working_and_unwritten_drops_the_rest(void) {
+  CHECK(call_gives_exactly(
+    "spoolSweep",
+    "{\"spools\":[[\"strip\",1,1],[\"w01_h0123abcd\",4,2],"
+    "[\"w02_h0123abcd\",5,2],[\"w03_h0123abcd\",6,1],[\"x\"],"
+    "[\"w03_h0123abcd\",6,2]],\"boot\":2,"
+    "\"tasks\":[[4,\"running\"],[6,\"done\"]],\"wholes\":"
+    "[[\"w02_h0123abcd\",5,2]],\"landed\":[1]}",
+    "{\"have\":[\"w01_h0123abcd\",\"w02_h0123abcd\"],\"gone\":"
+    "[\"w03_h0123abcd\"]}"));
+}
+
+static void test_undo_trim_under_the_caps_keeps_all(void) {
+  CHECK(call_gives_exactly("undoTrim", "{\"up\":[1,2],\"re\":[3]}",
+                           "{\"up\":0,\"re\":0}"));
+}
+
+static void test_undo_trim_bytes_cap_takes_up_bottom_then_re_keeping_one(void) {
+  CHECK(call_gives_exactly("undoTrim",
+                           "{\"up\":[100000,100000],\"re\":[100000]}",
+                           "{\"up\":2,\"re\":0}"));
+  CHECK(call_gives_exactly("undoTrim", "{\"up\":[],\"re\":[300000,300000]}",
+                           "{\"up\":0,\"re\":1}"));
+}
+
+static void test_undo_trim_entry_cap_is_qx_queue_undo_max(void) {
   char input[512] = "{\"up\":[0";
-  for(int i = 1; i < QX_QUEUE_UNDO_MAX + 3; i++) strcat(input, ",0");
+  for(int i = 1; i < QX_QUEUE_UNDO_MAX_ENTRIES + 3; i++) strcat(input, ",0");
   strcat(input, "],\"re\":[]}");
-  CHECK(gives("undoTrim", input, "{\"up\":3,\"re\":0}"));
+  CHECK(call_gives_exactly("undoTrim", input, "{\"up\":3,\"re\":0}"));
+}
+
+static void test_undo_refusal_names_a_frame_started_since(void) {
   char refusal[1024];
   snprintf(refusal, sizeof refusal,
            "{%s,\"changed\":[5,6,2],\"before\":[6],\"dir\":-1}", PAGE);
-  CHECK(gives("undoRefusal", refusal,
-              "{\"text\":\"frame 2 is queued since: undo would change it\"}"));
+  CHECK(call_gives_exactly(
+    "undoRefusal", refusal,
+    "{\"text\":\"frame 2 is queued since: undo would change it\"}"));
   snprintf(refusal, sizeof refusal,
            "{%s,\"changed\":[1],\"before\":[],\"dir\":1}", PAGE);
-  CHECK(gives("undoRefusal", refusal,
-              "{\"text\":\"frame 1 is done since: redo would change it\"}"));
-  CHECK(gives("nearest", "{\"frames\":[[0,10],[20,10],[40,10]],\"f\":[24,4]}",
-              "1"));
-  CHECK(gives("nearest", "{\"frames\":[[0,10],[20,10]],\"f\":[10,10]}", "0"));
-  CHECK(refuses("nearest", "{\"frames\":[],\"f\":[1,1]}", "Reduce of empty"));
-  CHECK(refuses("other", "{}", "no queue call other"));
+  CHECK(call_gives_exactly(
+    "undoRefusal", refusal,
+    "{\"text\":\"frame 1 is done since: redo would change it\"}"));
+}
+
+static void test_nearest_frame_by_middle_first_of_equals(void) {
+  CHECK(call_gives_exactly(
+    "nearest", "{\"frames\":[[0,10],[20,10],[40,10]],\"f\":[24,4]}", "1"));
+  CHECK(call_gives_exactly("nearest",
+                           "{\"frames\":[[0,10],[20,10]],\"f\":[10,10]}", "0"));
+  CHECK(call_is_refused_with("nearest", "{\"frames\":[],\"f\":[1,1]}",
+                             "Reduce of empty"));
+}
+
+static void test_queue_refuses_an_unknown_call_and_input_not_json(void) {
+  CHECK(call_is_refused_with("table", "{", "unexpected end"));
+  CHECK(call_is_refused_with("other", "{}", "no queue call other"));
+}
+
+static void test_undo_entry_counts_48_bytes_beside_its_job_text(void) {
+  CHECK(call_gives_exactly("undoTrim", "{\"up\":[196512,0],\"re\":[]}",
+                           "{\"up\":0,\"re\":0}"));
+  CHECK(call_gives_exactly("undoTrim", "{\"up\":[196513,0],\"re\":[]}",
+                           "{\"up\":1,\"re\":0}"));
+}
+
+static void test_step_keeps_a_queued_task_newer_than_the_snapshot(void) {
+  CHECK(call_gives_exactly(
+    "step",
+    "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"state\":\"queued\"}]},"
+    "\"last\":{},\"strip\":\"s\",\"review\":true,\"control\":true,"
+    "\"reviewed\":\"s\",\"tasks\":[{\"id\":3,\"kind\":\"share\",\"state\":"
+    "\"queued\"},{\"id\":4,\"kind\":\"share\",\"state\":\"queued\"},"
+    "{\"id\":2,\"kind\":\"share\",\"state\":\"queued\"}],\"kept\":[null]}",
+    "{\"do\":[[\"seen\",[3]],[\"warn\"],[\"set\",3,{\"srv\":\"queued\","
+    "\"state\":\"queued\"},[[\"reason\"],[\"crops\"]]],[\"drop\",2],"
+    "[\"show\"]]}"));
+}
+
+static void test_step_a_preview_ended_while_live_is_not_closed_unseen(void) {
+  CHECK(call_gives_exactly(
+    "step",
+    "{\"q\":{\"tasks\":[{\"id\":5,\"strip\":\"s\",\"kind\":\"preview\","
+    "\"state\":\"done\"}]},\"last\":{},\"strip\":\"s\",\"review\":true,"
+    "\"control\":true,\"reviewed\":\"s\",\"preview_live\":true,"
+    "\"tasks\":[],\"kept\":[null]}",
+    "{\"do\":[[\"seen\",[]],[\"warn\"],[\"new\",{\"id\":5,\"kind\":"
+    "\"preview\",\"op\":\"preview\",\"state\":\"done\",\"srv\":\"done\","
+    "\"sharp\":[],\"more\":[]},[[\"name\"],[\"frames\"],[\"body\"],"
+    "[\"keys\"],[\"wait\"]]],[\"set\",5,{\"srv\":\"done\"},[[\"reason\"],"
+    "[\"crops\"]]],[\"pull\",5],[\"set\",5,{\"ending\":1},[]],[\"done\",5],"
+    "[\"show\"]]}"));
+}
+
+static void test_step_stamps_a_wait_only_for_crops_not_seen_waiting(void) {
+  CHECK(call_gives_exactly(
+    "step",
+    "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"kind\":\"share\","
+    "\"state\":\"waiting\",\"crops\":2}]},\"last\":{},\"strip\":\"s\","
+    "\"review\":true,\"control\":true,\"reviewed\":\"s\",\"tasks\":[{\"id\":"
+    "3,\"kind\":\"share\",\"state\":\"waiting\",\"wait\":[2],\"body\":true}],"
+    "\"kept\":[null],\"now\":5}",
+    "{\"do\":[[\"seen\",[3]],[\"warn\"],[\"set\",3,{\"srv\":\"waiting\","
+    "\"crops\":2,\"state\":\"waiting\"},[[\"reason\"]]],[\"pull\",3],"
+    "[\"follow\",3],[\"answer\",3],[\"show\"]]}"));
+  CHECK(call_gives_exactly(
+    "step",
+    "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"kind\":\"share\","
+    "\"state\":\"waiting\",\"crops\":4}]},\"last\":{},\"strip\":\"s\","
+    "\"review\":true,\"control\":true,\"reviewed\":\"s\",\"tasks\":[{\"id\":"
+    "3,\"kind\":\"share\",\"state\":\"waiting\",\"wait\":[2],\"body\":true}],"
+    "\"kept\":[null],\"now\":5}",
+    "{\"do\":[[\"seen\",[3]],[\"warn\"],[\"set\",3,{\"srv\":\"waiting\","
+    "\"crops\":4,\"wait\":[4,5],\"state\":\"waiting\"},[[\"reason\"]]],"
+    "[\"keep\",3],[\"pull\",3],[\"follow\",3],[\"answer\",3],[\"show\"]]}"));
+}
+
+static void test_window_names_are_w_two_digit_frames_h_8_hex_optional_g(void) {
+  CHECK(call_gives_exactly(
+    "winFiles",
+    "{\"wholes\":[[\"w01_h0123abcd\",1,2],[\"w01.02.03_h0123abcd_g12\",2,2],"
+    "[\"w01_h0123abc\",3,2],[\"w01_h0123ABCD\",4,2],[\"w01_h0123abcd_g\",5,2],"
+    "[\"w01.2_h0123abcd\",6,2],[\"x01_h0123abcd\",7,2],"
+    "[\"w01_h0123abcd_x1\",8,2]],\"boot\":2}",
+    "[0,1]"));
 }
 
 int main(void) {
-  test_hash();
-  test_table();
-  test_step();
-  test_recover();
-  test_files();
-  test_undo();
+  test_hash_label_is_fnv1a_32_as_sanchos_ledger_keeps_it();
+  test_ledger_lists_only_the_records_whose_scan_is_the_labels_hash();
+  test_table_of_the_page();
+  test_table_next_pending_frame_wraps_and_running_task_needs_stop();
+  test_step_on_a_stale_snapshot_does_nothing();
+  test_step_of_another_run_off_the_review_only_sees();
+  test_step_without_control_is_a_viewer();
+  test_step_new_waiting_task_ended_unseen_task_dropped_task_and_freed_slot();
+  test_step_followed_task_ends_once_and_preview_stays_running();
+  test_step_keeps_a_queued_task_newer_than_the_snapshot();
+  test_step_a_preview_ended_while_live_is_not_closed_unseen();
+  test_step_stamps_a_wait_only_for_crops_not_seen_waiting();
+  test_recover_says_what_ended_while_away_and_the_frames_left();
+  test_win_files_keep_a_names_last_task_this_run_above_earlier();
+  test_window_names_are_w_two_digit_frames_h_8_hex_optional_g();
+  test_spool_sweep_keeps_working_and_unwritten_drops_the_rest();
+  test_undo_trim_under_the_caps_keeps_all();
+  test_undo_trim_bytes_cap_takes_up_bottom_then_re_keeping_one();
+  test_undo_trim_entry_cap_is_qx_queue_undo_max();
+  test_undo_entry_counts_48_bytes_beside_its_job_text();
+  test_undo_refusal_names_a_frame_started_since();
+  test_nearest_frame_by_middle_first_of_equals();
+  test_queue_refuses_an_unknown_call_and_input_not_json();
   return TEST_DONE();
 }

@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* http.h */
-#define _POSIX_C_SOURCE 200809L /* fileno */
+#define _POSIX_C_SOURCE 200809L
 #include "http.h"
 
 #include <stdint.h>
@@ -12,29 +11,29 @@
 #include "sc_api_reply.h"
 #include "sc_http.h"
 
-void http_fill_request(http_req* r, const sc_http_request* request) {
-  snprintf(r->method, sizeof r->method, "%s", request->method);
-  snprintf(r->path, sizeof r->path, "%s", request->path);
-  snprintf(r->query, sizeof r->query, "%s", request->query);
-  snprintf(r->target, sizeof r->target, "%s", request->target);
-  snprintf(r->host, sizeof r->host, "%s", request->host);
-  snprintf(r->last_event_id, sizeof r->last_event_id, "%s",
-           request->last_event_id);
-  snprintf(r->if_none_match, sizeof r->if_none_match, "%s",
-           request->if_none_match);
-  snprintf(r->token, sizeof r->token, "%s", request->token);
-  snprintf(r->websocket_key, sizeof r->websocket_key, "%s",
-           request->websocket_key);
-  r->is_websocket = request->is_websocket;
-  r->is_keep_alive = request->is_keep_alive;
-  r->body = "";
-  r->nbody = 0;
+void http_fill_request(http_req* filled, const sc_http_request* parsed) {
+  snprintf(filled->method, sizeof filled->method, "%s", parsed->method);
+  snprintf(filled->path, sizeof filled->path, "%s", parsed->decoded_path);
+  snprintf(filled->query, sizeof filled->query, "%s", parsed->raw_query);
+  snprintf(filled->target, sizeof filled->target, "%s", parsed->raw_target);
+  snprintf(filled->host, sizeof filled->host, "%s", parsed->host);
+  snprintf(filled->last_event_id, sizeof filled->last_event_id, "%s",
+           parsed->last_event_id);
+  snprintf(filled->if_none_match, sizeof filled->if_none_match, "%s",
+           parsed->if_none_match);
+  snprintf(filled->token, sizeof filled->token, "%s", parsed->token);
+  snprintf(filled->websocket_key, sizeof filled->websocket_key, "%s",
+           parsed->websocket_key);
+  filled->is_websocket = parsed->is_websocket;
+  filled->is_keep_alive = parsed->is_keep_alive;
+  filled->body = "";
+  filled->body_length_bytes = 0;
 }
 
-int http_check_length(const char* path, uint64_t length) {
-  /* only the microcode's route takes more than HTTP_BODY_MAX */
-  if(length > HTTP_UPLOAD_BODY_MAX ||
-     (length > HTTP_BODY_MAX && strcmp(path, HTTP_UPLOAD_PATH) != 0)) {
+int http_check_length(const char* path, uint64_t body_length_bytes) {
+  if(body_length_bytes > HTTP_UPLOAD_BODY_MAX ||
+     (body_length_bytes > HTTP_BODY_MAX_BYTES &&
+      strcmp(path, HTTP_UPLOAD_PATH) != 0)) {
     return 413;
   }
   return 0;
@@ -60,30 +59,27 @@ static const char* mime(const char* path) {
   return "application/octet-stream";
 }
 
-/* a file's pieces: what is left of its length (a file that grew is
- * cut there; one that shrank fails the reply) */
 typedef struct file_state {
   FILE* file;
-  uint64_t left;
+  uint64_t bytes_left_of_length_at_open;
 } file_state;
 
 static int32_t next_file(void* state, char* out, size_t capacity) {
   file_state* f = state;
-  size_t want = f->left < capacity ? (size_t)f->left : capacity;
+  size_t want = f->bytes_left_of_length_at_open < capacity
+                  ? (size_t)f->bytes_left_of_length_at_open
+                  : capacity;
   if(want == 0) return 0;
   size_t got = fread(out, 1, want, f->file);
   if(got == 0) return -1;
-  f->left -= got;
-  /* safe: got <= capacity, which a pull keeps far below 2 GB */
-  return (int32_t)got;
+  f->bytes_left_of_length_at_open -= got;
+  return sc_api_pulled_length_or_failed(got);
 }
 
 static void end_file(void* state) { fclose(((file_state*)state)->file); }
 
-/* path's bytes with cache and etag (NULL: none); 404 when it is not a
- * file */
-static void reply_file(sc_api_reply* reply, const char* path, const char* cache,
-                       const char* etag) {
+static void reply_file(sc_api_reply* reply, const char* path,
+                       const char* cache_control, const char* etag_or_null) {
   struct stat st;
   FILE* file = fopen(path, "rb");
   if(file == NULL || fstat(fileno(file), &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -93,17 +89,18 @@ static void reply_file(sc_api_reply* reply, const char* path, const char* cache,
   }
   file_state* f = sc_api_reply_state(reply, sizeof *f);
   f->file = file;
-  f->left = (uint64_t)st.st_size;
-  sc_api_reply_pieces(reply, 200, mime(path), cache, (uint64_t)st.st_size,
-                      next_file, end_file, f);
-  if(etag != NULL) sc_api_reply_set_etag(reply, etag);
+  f->bytes_left_of_length_at_open = (uint64_t)st.st_size;
+  sc_api_reply_pieces(reply, 200, mime(path), cache_control,
+                      (uint64_t)st.st_size, next_file, end_file, f);
+  if(etag_or_null != NULL) sc_api_reply_set_etag(reply, etag_or_null);
 }
 
 void http_reply_file(sc_api_reply* reply, const char* path) {
   reply_file(reply, path, "no-store", NULL);
 }
 
-void http_reply_static(sc_api_reply* reply, const char* path, const char* inm) {
+void http_reply_static(sc_api_reply* reply, const char* path,
+                       const char* if_none_match) {
   char tag[48];
   struct stat st;
   if(stat(path, &st) || !S_ISREG(st.st_mode)) {
@@ -112,7 +109,7 @@ void http_reply_static(sc_api_reply* reply, const char* path, const char* inm) {
   }
   snprintf(tag, sizeof tag, "\"%lx-%lx\"", (unsigned long)st.st_size,
            (unsigned long)st.st_mtime);
-  if(inm && strcmp(inm, tag) == 0) {
+  if(if_none_match && strcmp(if_none_match, tag) == 0) {
     sc_api_reply_not_modified(reply, "no-cache", tag);
     return;
   }

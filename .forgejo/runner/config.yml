@@ -1,4 +1,3 @@
-# forgejo-runner daemon settings (compose.yml mounts this)
 log:
   level: info
 runner:

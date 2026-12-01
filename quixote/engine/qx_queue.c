@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_queue: the review's queue (qx_queue.h). */
 #include "qx_queue.h"
 
 #include <math.h>
@@ -9,35 +8,26 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_plan.h"
 
-/* FNV-1a's 32-bit start value and its prime (Sancho's) */
-#define FNV_OFFSET_BASIS 2166136261u
-#define FNV_PRIME 16777619u
-/* a window task's rank in winFiles when it is of this run: above any id */
-#define THIS_RUN_RANK 4294967296.0
-/* bytes an undo entry counts beside its job text */
-#define UNDO_ENTRY_BYTES 48
+#define FNV1A_32_OFFSET_BASIS 2166136261u
+#define FNV1A_32_PRIME 16777619u
+#define THIS_RUN_RANK_ABOVE_ANY_TASK_ID 4294967296.0
+#define UNDO_ENTRY_BYTES_BESIDE_JOB_TEXT 48
 
-/* each member m of list (an array or object; NULL or another value: none) */
-#define EACH(m, list)                                                      \
+#define FOR_EACH_MEMBER(m, list)                                           \
   for(const qx_json* m = (list) != NULL ? (list)->first : NULL; m != NULL; \
       m = m->next)
 
-/* the page's facts every call reads (qx_queue.h) */
-typedef struct facts {
-  /* the frames' numbers in strip order */
-  const qx_json* frames;
-  /* the decisions: {"<n>": "confirmed" | "skipped" | "pending"} */
-  const qx_json* dec;
-  /* numbers: written, set for a rescan, scanning, to retry */
-  const qx_json* landed;
-  const qx_json* rescan;
-  const qx_json* scanning;
-  const qx_json* failed;
-  /* the task map in its order: [{id, kind, state, closed, frames,
-   * seenEnded}] */
-  const qx_json* tasks;
-} facts;
+typedef struct page_facts {
+  const qx_json* frame_numbers_in_strip_order;
+  const qx_json* decision_by_frame;
+  const qx_json* written_frames;
+  const qx_json* rescan_frames;
+  const qx_json* scanning_frames;
+  const qx_json* retry_frames;
+  const qx_json* task_map;
+} page_facts;
 
 static const qx_json* get(const qx_json* object, const char* key) {
   return qx_json_get(object, key);
@@ -51,8 +41,7 @@ static bool is_number(const qx_json* value) {
   return value != NULL && value->type == QX_JSON_NUMBER;
 }
 
-/* JS's truthiness; NULL is undefined */
-static bool truthy(const qx_json* value) {
+static bool is_js_truthy(const qx_json* value) {
   if(value == NULL) return false;
   switch(value->type) {
     case QX_JSON_NULL:
@@ -70,9 +59,7 @@ static bool truthy(const qx_json* value) {
   return true;
 }
 
-/* JS's === on two parsed values (NULL: undefined); two arrays or objects
- * are never the same one */
-static bool same(const qx_json* a, const qx_json* b) {
+static bool is_js_strictly_equal(const qx_json* a, const qx_json* b) {
   if(a == NULL || b == NULL) return a == b;
   if(a->type != b->type) return false;
   switch(a->type) {
@@ -92,20 +79,10 @@ static bool same(const qx_json* a, const qx_json* b) {
   return false;
 }
 
-/* JS's ToInt32 */
-static int64_t to_int32(double value) {
-  const double WRAP = 4294967296.0;
-  if(!isfinite(value)) return 0;
-  double wrapped = fmod(trunc(value), WRAP);
-  if(wrapped < 0) wrapped += WRAP;
-  if(wrapped >= WRAP / 2) wrapped -= WRAP;
-  /* safe: wrapped is a whole number in the int32 range */
-  return (int64_t)wrapped;
-}
+static int64_t js_to_int32(double value) { return qx_plan_js_to_int32(value); }
 
-/* list.includes(number): SameValueZero */
-static bool has(const qx_json* list, double number) {
-  EACH(m, list) {
+static bool js_includes_number(const qx_json* list, double number) {
+  FOR_EACH_MEMBER(m, list) {
     if(is_number(m) &&
        (m->number == number || (isnan(m->number) && isnan(number)))) {
       return true;
@@ -114,8 +91,7 @@ static bool has(const qx_json* list, double number) {
   return false;
 }
 
-/* a number as JS's String(number) writes it */
-static void write_number_text(double number, ft_text_buffer* out) {
+static void write_js_string_of_number(double number, ft_text_buffer* out) {
   if(number == 0) {
     ft_append_text(out, "0");
   } else if(isfinite(number) && number == floor(number)) {
@@ -125,13 +101,13 @@ static void write_number_text(double number, ft_text_buffer* out) {
   }
 }
 
-/* a number as JSON */
-static void write_number(double number, ft_text_buffer* out) {
+static void write_json_number(double number, ft_text_buffer* out) {
   ft_append_format(out, "%.17g", number);
 }
 
-/* value as JS's String(value) writes it (NULL: undefined) */
-static void write_js_text(const qx_json* value, ft_text_buffer* out) {
+static void write_js_string_of(const qx_json* value_or_undefined,
+                               ft_text_buffer* out) {
+  const qx_json* value = value_or_undefined;
   if(value == NULL) {
     ft_append_text(out, "undefined");
     return;
@@ -144,15 +120,15 @@ static void write_js_text(const qx_json* value, ft_text_buffer* out) {
       ft_append_text(out, value->is_true ? "true" : "false");
       break;
     case QX_JSON_NUMBER:
-      write_number_text(value->number, out);
+      write_js_string_of_number(value->number, out);
       break;
     case QX_JSON_STRING:
       ft_append_text(out, value->string);
       break;
     case QX_JSON_ARRAY:
-      EACH(m, value) {
+      FOR_EACH_MEMBER(m, value) {
         if(m != value->first) ft_append_text(out, ",");
-        if(m->type != QX_JSON_NULL) write_js_text(m, out);
+        if(m->type != QX_JSON_NULL) write_js_string_of(m, out);
       }
       break;
     case QX_JSON_OBJECT:
@@ -161,94 +137,92 @@ static void write_js_text(const qx_json* value, ft_text_buffer* out) {
   }
 }
 
-/* dec[number] */
-static const qx_json* decision(const facts* page, double number) {
+static const qx_json* decision_of_frame(const page_facts* page, double number) {
   char key[40];
   ft_text_buffer buffer = {key, sizeof key, 0};
-  write_number_text(number, &buffer);
-  return get(page->dec, key);
+  write_js_string_of_number(number, &buffer);
+  return get(page->decision_by_frame, key);
 }
 
 static bool ended(const qx_json* state) {
   return is(state, "done") || is(state, "failed") || is(state, "stopped");
 }
 
-/* /word/.test(state) on a string state */
-static bool says(const qx_json* state, const char* word) {
+static bool state_contains_word(const qx_json* state, const char* word) {
   return state != NULL &&
          state->type == QX_JSON_STRING &&
          strstr(state->string, word) != NULL;
 }
 
-/* jobOf: the first open window task with number among its frames */
-static const qx_json* job_of(const facts* page, double number) {
-  EACH(task, page->tasks) {
-    if(!truthy(get(task, "closed")) &&
+static const qx_json* first_open_window_task_of_frame(const page_facts* page,
+                                                      double number) {
+  FOR_EACH_MEMBER(task, page->task_map) {
+    if(!is_js_truthy(get(task, "closed")) &&
        !is(get(task, "kind"), "preview") &&
-       has(get(task, "frames"), number)) {
+       js_includes_number(get(task, "frames"), number)) {
       return task;
     }
   }
   return NULL;
 }
 
-/* stateOf: a frame's state as the page shows it */
-static const char* state_of(const facts* page, double number) {
-  if(has(page->scanning, number)) return "scanning";
-  if(has(page->landed, number) && !has(page->rescan, number)) return "done";
-  if(job_of(page, number) != NULL) return "queued";
-  const qx_json* said = decision(page, number);
-  if(has(page->failed, number) && is(said, "confirmed")) return "retry";
+static const char* shown_state_of_frame(const page_facts* page, double number) {
+  if(js_includes_number(page->scanning_frames, number)) return "scanning";
+  if(js_includes_number(page->written_frames, number) &&
+     !js_includes_number(page->rescan_frames, number))
+    return "done";
+  if(first_open_window_task_of_frame(page, number) != NULL) return "queued";
+  const qx_json* said = decision_of_frame(page, number);
+  if(js_includes_number(page->retry_frames, number) && is(said, "confirmed"))
+    return "retry";
   if(said != NULL && said->type == QX_JSON_STRING && said->string_length > 0)
     return said->string;
   return "pending";
 }
 
-/* started: a state queued, scanning or done */
-static bool is_started(const char* state) {
+static bool is_started_state(const char* state) {
   return strstr(state, "queued") != NULL ||
          strstr(state, "scanning") != NULL ||
          strstr(state, "done") != NULL;
 }
 
-/* startedN: a number scanning, written or in an open task */
-static bool number_started(const facts* page, double number) {
-  return has(page->scanning, number) ||
-         has(page->landed, number) ||
-         job_of(page, number) != NULL;
+static bool is_frame_started(const page_facts* page, double number) {
+  return js_includes_number(page->scanning_frames, number) ||
+         js_includes_number(page->written_frames, number) ||
+         first_open_window_task_of_frame(page, number) != NULL;
 }
 
-static void facts_read(const qx_json* in, facts* page) {
-  page->frames = get(in, "frames");
-  page->dec = get(in, "dec");
-  page->landed = get(in, "landed");
-  page->rescan = get(in, "rescan");
-  page->scanning = get(in, "scanning");
-  page->failed = get(in, "failed");
-  page->tasks = get(in, "tasks");
+static void facts_read(const qx_json* in, page_facts* page) {
+  page->frame_numbers_in_strip_order = get(in, "frames");
+  page->decision_by_frame = get(in, "dec");
+  page->written_frames = get(in, "landed");
+  page->rescan_frames = get(in, "rescan");
+  page->scanning_frames = get(in, "scanning");
+  page->retry_frames = get(in, "failed");
+  page->task_map = get(in, "tasks");
 }
 
-/* numbers, each once, in the order added */
-typedef struct numbers {
+typedef struct unique_numbers {
   double* at;
   size_t count;
-} numbers;
+} unique_numbers;
 
-/* number added unless there; false when memory ran out */
-static bool numbers_add(numbers* set, double number, size_t room) {
+static bool numbers_add(unique_numbers* set, double number,
+                        size_t capacity_when_allocated) {
   for(size_t i = 0; i < set->count; i++)
     if(set->at[i] == number) return true;
-  if(set->at == NULL) set->at = malloc((room + 1) * sizeof *set->at);
+  if(set->at == NULL)
+    set->at = malloc((capacity_when_allocated + 1) * sizeof *set->at);
   if(set->at == NULL) return false;
   set->at[set->count++] = number;
   return true;
 }
 
-static void write_numbers(const numbers* set, ft_text_buffer* out) {
+static void write_numbers(const unique_numbers* set, ft_text_buffer* out) {
   ft_append_text(out, "[");
   for(size_t i = 0; i < set->count; i++) {
     if(i > 0) ft_append_text(out, ",");
-    write_number(set->at[i], out);
+    write_json_number(set->at[i], out);
   }
   ft_append_text(out, "]");
 }
@@ -261,16 +235,14 @@ static size_t count_of(const qx_json* list) {
   return list != NULL && list->type == QX_JSON_ARRAY ? list->count : 0;
 }
 
-/* "frame <n>" */
 static void write_frame(double number, ft_text_buffer* out) {
   ft_append_text(out, "frame ");
-  write_number_text(number, out);
+  write_js_string_of_number(number, out);
 }
 
-/* text (written by write into a counted text) as a JSON string */
-static int write_said(ft_text_buffer* out,
-                      void (*write)(ft_text_buffer*, const void*),
-                      const void* what) {
+static int write_as_json_string(ft_text_buffer* out,
+                                void (*write)(ft_text_buffer*, const void*),
+                                const void* what) {
   ft_text_buffer count = {NULL, 0, 0};
   write(&count, what);
   char* text = malloc(count.length + 1);
@@ -282,19 +254,16 @@ static int write_said(ft_text_buffer* out,
   return 0;
 }
 
-/* decide's outcome for frame at (index in frames) and decision d:
- * "set", "unconfirm", or the refusal said */
-static void write_decision(const facts* page, double number, const char* d,
-                           ft_text_buffer* out) {
-  const qx_json* job = job_of(page, number);
-  const char* state = state_of(page, number);
-  bool confirm = strcmp(d, "confirmed") == 0;
+static void write_decision(const page_facts* page, double number,
+                           const char* decision_word, ft_text_buffer* out) {
+  const qx_json* job = first_open_window_task_of_frame(page, number);
+  const char* state = shown_state_of_frame(page, number);
+  bool confirm = strcmp(decision_word, "confirmed") == 0;
   if(job != NULL && !confirm && strcmp(state, "done") != 0) {
     if(is(get(job, "state"), "queued")) {
       ft_append_text(out, "\"unconfirm\"");
       return;
     }
-    /* inRun's RUN */
     ft_append_text(out, "\"");
     write_frame(number, out);
     ft_append_text(out,
@@ -302,7 +271,7 @@ static void write_decision(const facts* page, double number, const char* d,
                    "(its frames to retry)\"");
     return;
   }
-  if(is_started(state) && strcmp(d, "pending") == 0) {
+  if(is_started_state(state) && strcmp(decision_word, "pending") == 0) {
     char said[200];
     ft_text_buffer text = {said, sizeof said, 0};
     write_frame(number, &text);
@@ -313,71 +282,89 @@ static void write_decision(const facts* page, double number, const char* d,
   ft_append_text(out, "\"set\"");
 }
 
-/* table: the facts -> {state: {n: state}, todo: [n], started: [n],
- * bat: the queue said, clear: Clear shown, decide: {n: {next: the next
- * pending frame after it (wrapping; null: none), confirmed, skipped,
- * pending: "set" | "unconfirm" | the refusal, after: {confirmed, skipped,
- * pending: its state once that is set}}}} */
+static void sort_ascending(unique_numbers* set) {
+  for(size_t i = 1; i < set->count; i++) {
+    double held = set->at[i];
+    size_t j = i;
+    for(; j > 0 && set->at[j - 1] > held; j--) set->at[j] = set->at[j - 1];
+    set->at[j] = held;
+  }
+}
+
+static const qx_json* next_pending_frame_wrapping(const page_facts* page,
+                                                  size_t index) {
+  const qx_json* next = NULL;
+  for(size_t pass = 0; pass < 2 && next == NULL; pass++) {
+    size_t at = 0;
+    FOR_EACH_MEMBER(g, page->frame_numbers_in_strip_order) {
+      bool in = pass == 0 ? at > index : at < index;
+      at++;
+      if(in && strcmp(shown_state_of_frame(page, g->number), "pending") == 0) {
+        next = g;
+        break;
+      }
+    }
+  }
+  return next;
+}
+
 static int call_table(const qx_json* in, ft_text_buffer* out) {
-  facts page;
+  page_facts page;
   facts_read(in, &page);
-  size_t frame_count = count_of(page.frames);
+  size_t frame_count = count_of(page.frame_numbers_in_strip_order);
   ft_append_text(out, "{\"state\":{");
-  EACH(f, page.frames) {
-    if(f != page.frames->first) ft_append_text(out, ",");
+  FOR_EACH_MEMBER(f, page.frame_numbers_in_strip_order) {
+    if(f != page.frame_numbers_in_strip_order->first) ft_append_text(out, ",");
     ft_append_text(out, "\"");
-    write_number_text(f->number, out);
+    write_js_string_of_number(f->number, out);
     ft_append_text(out, "\":");
-    qx_json_write_string(state_of(&page, f->number), out);
+    qx_json_write_string(shown_state_of_frame(&page, f->number), out);
   }
   ft_append_text(out, "},\"todo\":[");
   bool first = true;
-  EACH(f, page.frames) {
+  FOR_EACH_MEMBER(f, page.frame_numbers_in_strip_order) {
     double n = f->number;
-    if(is(decision(&page, n), "confirmed") &&
-       job_of(&page, n) == NULL &&
-       !has(page.failed, n) &&
-       (!has(page.landed, n) || has(page.rescan, n))) {
+    if(is(decision_of_frame(&page, n), "confirmed") &&
+       first_open_window_task_of_frame(&page, n) == NULL &&
+       !js_includes_number(page.retry_frames, n) &&
+       (!js_includes_number(page.written_frames, n) ||
+        js_includes_number(page.rescan_frames, n))) {
       if(!first) ft_append_text(out, ",");
-      write_number(n, out);
+      write_json_number(n, out);
       first = false;
     }
   }
-  /* startedNow: frames, landed, scanning, each once, started, sorted */
-  numbers started = {NULL, 0};
-  size_t room = frame_count + count_of(page.landed) + count_of(page.scanning);
-  const qx_json* sources[] = {page.frames, page.landed, page.scanning};
+  unique_numbers started = {NULL, 0};
+  size_t room = frame_count +
+                count_of(page.written_frames) +
+                count_of(page.scanning_frames);
+  const qx_json* sources[] = {page.frame_numbers_in_strip_order,
+                              page.written_frames, page.scanning_frames};
   for(size_t s = 0; s < 3; s++) {
-    EACH(m, sources[s]) {
+    FOR_EACH_MEMBER(m, sources[s]) {
       if(is_number(m) &&
-         number_started(&page, m->number) &&
+         is_frame_started(&page, m->number) &&
          !numbers_add(&started, m->number, room)) {
         return -1;
       }
     }
   }
-  for(size_t i = 1; i < started.count; i++) {
-    double held = started.at[i];
-    size_t j = i;
-    for(; j > 0 && started.at[j - 1] > held; j--)
-      started.at[j] = started.at[j - 1];
-    started.at[j] = held;
-  }
+  sort_ascending(&started);
   ft_append_text(out, "],\"started\":");
   write_numbers(&started, out);
   free(started.at);
-  /* batInd: the open window tasks' frames not written (or to rescan) */
-  numbers left = {NULL, 0};
+  unique_numbers left = {NULL, 0};
   bool queued = false;
   room = 0;
-  EACH(task, page.tasks) room += count_of(get(task, "frames"));
-  EACH(task, page.tasks) {
-    if(truthy(get(task, "closed")) || is(get(task, "kind"), "preview"))
+  FOR_EACH_MEMBER(task, page.task_map) room += count_of(get(task, "frames"));
+  FOR_EACH_MEMBER(task, page.task_map) {
+    if(is_js_truthy(get(task, "closed")) || is(get(task, "kind"), "preview"))
       continue;
     if(is(get(task, "state"), "queued")) queued = true;
-    EACH(m, get(task, "frames")) {
+    FOR_EACH_MEMBER(m, get(task, "frames")) {
       if(is_number(m) &&
-         (!has(page.landed, m->number) || has(page.rescan, m->number)) &&
+         (!js_includes_number(page.written_frames, m->number) ||
+          js_includes_number(page.rescan_frames, m->number)) &&
          !numbers_add(&left, m->number, room)) {
         return -1;
       }
@@ -392,26 +379,14 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
   ft_append_format(out, "\",\"clear\":%s,\"decide\":{",
                    queued ? "true" : "false");
   size_t index = 0;
-  EACH(f, page.frames) {
-    if(f != page.frames->first) ft_append_text(out, ",");
+  FOR_EACH_MEMBER(f, page.frame_numbers_in_strip_order) {
+    if(f != page.frame_numbers_in_strip_order->first) ft_append_text(out, ",");
     ft_append_text(out, "\"");
-    write_number_text(f->number, out);
+    write_js_string_of_number(f->number, out);
     ft_append_text(out, "\":{\"next\":");
-    /* the frames after it, then those before it */
-    const qx_json* next = NULL;
-    for(size_t pass = 0; pass < 2 && next == NULL; pass++) {
-      size_t at = 0;
-      EACH(g, page.frames) {
-        bool in = pass == 0 ? at > index : at < index;
-        at++;
-        if(in && strcmp(state_of(&page, g->number), "pending") == 0) {
-          next = g;
-          break;
-        }
-      }
-    }
+    const qx_json* next = next_pending_frame_wrapping(&page, index);
     if(next != NULL) {
-      write_number(next->number, out);
+      write_json_number(next->number, out);
     } else {
       ft_append_text(out, "null");
     }
@@ -420,15 +395,14 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
       ft_append_format(out, ",\"%s\":", DECISIONS[d]);
       write_decision(&page, f->number, DECISIONS[d], out);
     }
-    /* its state once d is set (its retry let go when confirmed; no other
-     * frame's state reads its decision): the page shows it at once */
-    const char* held = state_of(&page, f->number);
-    bool stays = strcmp(held, "scanning") == 0 ||
-                 strcmp(held, "done") == 0 ||
-                 strcmp(held, "queued") == 0;
+    const char* held = shown_state_of_frame(&page, f->number);
+    bool state_stays_whatever_is_decided = strcmp(held, "scanning") == 0 ||
+                                           strcmp(held, "done") == 0 ||
+                                           strcmp(held, "queued") == 0;
     for(size_t d = 0; d < 3; d++) {
       ft_append_format(out, "%s\"%s\":\"%s\"", d == 0 ? ",\"after\":{" : ",",
-                       DECISIONS[d], stays ? held : DECISIONS[d]);
+                       DECISIONS[d],
+                       state_stays_whatever_is_decided ? held : DECISIONS[d]);
     }
     ft_append_text(out, "}}");
     index++;
@@ -437,17 +411,15 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
-/* one task of the page's map as step sees it */
 typedef struct task {
   double id;
   const qx_json* kind;
   const qx_json* state;
   bool closed;
   bool ending;
-  /* j.wait truthy, and its first value (NULL: undefined) */
-  bool waits;
-  const qx_json* wait_crops;
-  bool body;
+  bool has_wait;
+  const qx_json* wait_crops_or_undefined;
+  bool has_body;
 } task;
 
 static task* find_task(task* tasks, size_t count, double id) {
@@ -456,57 +428,56 @@ static task* find_task(task* tasks, size_t count, double id) {
   return NULL;
 }
 
-/* key's place in an object: a comma before all but the first */
-static void put_key(const char* key, bool* first, ft_text_buffer* out) {
+static void write_key_with_comma_unless_first(const char* key, bool* first,
+                                              ft_text_buffer* out) {
   if(!*first) ft_append_text(out, ",");
   *first = false;
   qx_json_write_string(key, out);
   ft_append_text(out, ":");
 }
 
-/* key: value as a member, or key into undefined (an absent value) */
-static void write_member(const char* key, const qx_json* value, bool* first,
-                         ft_text_buffer* out, ft_text_buffer* undefined) {
+static void write_member(const char* key, const qx_json* value_or_undefined,
+                         bool* first, ft_text_buffer* out,
+                         ft_text_buffer* undefined_paths) {
+  const qx_json* value = value_or_undefined;
   if(value == NULL) {
-    ft_append_format(undefined, ",[\"%s\"]", key);
+    ft_append_format(undefined_paths, ",[\"%s\"]", key);
     return;
   }
-  put_key(key, first, out);
+  write_key_with_comma_unless_first(key, first, out);
   qx_json_write(value, out);
 }
 
-/* value, or [] when it is falsy (kept's value || []) */
-static void write_or_none(const qx_json* value, ft_text_buffer* out) {
-  if(truthy(value)) {
+static void write_or_empty_list_when_falsy(const qx_json* value,
+                                           ft_text_buffer* out) {
+  if(is_js_truthy(value)) {
     qx_json_write(value, out);
   } else {
     ft_append_text(out, "[]");
   }
 }
 
-/* undefined's paths (each written with a comma before it) as a list */
-static void write_paths(const char* undefined, ft_text_buffer* out) {
-  ft_append_format(out, "[%s]", undefined[0] == ',' ? undefined + 1 : "");
+static void write_comma_led_paths_as_list(const char* comma_led_paths,
+                                          ft_text_buffer* out) {
+  ft_append_format(out, "[%s]",
+                   comma_led_paths[0] == ',' ? comma_led_paths + 1 : "");
 }
 
-/* an action on a task: ["what",id] */
-static void write_act(const char* what, double id, ft_text_buffer* out) {
+static void write_task_action(const char* what, double id,
+                              ft_text_buffer* out) {
   ft_append_format(out, ",[\"%s\",", what);
-  write_number(id, out);
+  write_json_number(id, out);
   ft_append_text(out, "]");
 }
 
-/* x is not of the snapshot when no task in it has its id */
 static bool in_snapshot(const qx_json* snapshot, double id) {
-  EACH(x, snapshot) {
+  FOR_EACH_MEMBER(x, snapshot) {
     const qx_json* x_id = get(x, "id");
     if(is_number(x_id) && x_id->number == id) return true;
   }
   return false;
 }
 
-/* the task built from what this tab kept for it (kept(), or null):
- * ["new", task, undefined keys] */
 static int write_new(const qx_json* x, const qx_json* kept, bool unseen_end,
                      ft_text_buffer* out) {
   char undefined_text[160];
@@ -517,7 +488,7 @@ static int write_new(const qx_json* x, const qx_json* kept, bool unseen_end,
   ft_append_text(out, ",[\"new\",{");
   write_member("id", get(x, "id"), &first, out, &undefined);
   write_member("kind", get(x, "kind"), &first, out, &undefined);
-  put_key("op", &first, out);
+  write_key_with_comma_unless_first("op", &first, out);
   ft_append_text(out,
                  is(get(x, "kind"), "preview") ? "\"preview\"" : "\"scan\"");
   write_member("name", get(x, "name"), &first, out, &undefined);
@@ -526,38 +497,28 @@ static int write_new(const qx_json* x, const qx_json* kept, bool unseen_end,
   write_member("frames", get(x, "frames"), &first, out, &undefined);
   write_member("body", get(k, "body"), &first, out, &undefined);
   write_member("keys", get(k, "keys"), &first, out, &undefined);
-  put_key("sharp", &first, out);
-  write_or_none(get(k, "sharp"), out);
-  put_key("more", &first, out);
-  write_or_none(get(k, "more"), out);
+  write_key_with_comma_unless_first("sharp", &first, out);
+  write_or_empty_list_when_falsy(get(k, "sharp"), out);
+  write_key_with_comma_unless_first("more", &first, out);
+  write_or_empty_list_when_falsy(get(k, "more"), out);
   write_member("wait", get(k, "wait"), &first, out, &undefined);
   const qx_json* fm = get(k, "fm");
   if(fm != NULL && fm->type == QX_JSON_OBJECT) {
-    EACH(m, fm) {
-      put_key(m->key, &first, out);
+    FOR_EACH_MEMBER(m, fm) {
+      write_key_with_comma_unless_first(m->key, &first, out);
       qx_json_write(m, out);
     }
   }
   if(unseen_end) {
-    put_key("closed", &first, out);
+    write_key_with_comma_unless_first("closed", &first, out);
     ft_append_text(out, "1,\"seenEnded\":1");
   }
   ft_append_text(out, "},");
-  write_paths(undefined_text, out);
+  write_comma_led_paths_as_list(undefined_text, out);
   ft_append_text(out, "]");
   return undefined.length < sizeof undefined_text ? 0 : -1;
 }
 
-/* step: {q: the snapshot, last: {boot, rev} (lastQ's), live: [ids],
- * strip (cur), review (the review screen up), control (ctl()), reviewed,
- * full, preview_live (sv.live), took_over: [ids], landed, dec, tasks:
- * [{id, kind, state, closed, ending, wait: null (none) | [] (its first
- * undefined) | [first], body: bool}], kept: [per q.tasks: kept() or
- * null], now} -> {do: [[what, ...]]}, done in order:
- * ["newRun"], ["seen", live ids], ["warn"], ["viewer"],
- * ["new", task, undefined paths], ["fail", n],
- * ["set", id, fields, undefined paths], ["keep" | "pull" | "follow" |
- * "answer" | "done" | "drop", id], ["show"], ["start"] */
 static int call_step(const qx_json* in, ft_text_buffer* out) {
   const qx_json* q = get(in, "q");
   const qx_json* last = get(in, "last");
@@ -565,38 +526,37 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
   const qx_json* rev = get(q, "rev");
   const qx_json* last_rev = get(last, "rev");
   ft_append_text(out, "{\"do\":[");
-  /* a snapshot older than the one handled: its states gone by */
-  if(same(get(q, "boot"), get(last, "boot")) &&
+  if(is_js_strictly_equal(get(q, "boot"), get(last, "boot")) &&
      is_number(rev) &&
      is_number(last_rev) &&
      rev->number < last_rev->number) {
     ft_append_text(out, "]}");
     return 0;
   }
-  facts page;
+  page_facts page;
   facts_read(in, &page);
-  size_t room = count_of(page.tasks) + count_of(snapshot);
+  size_t room = count_of(page.task_map) + count_of(snapshot);
   task* tasks = calloc(room + 1, sizeof *tasks);
   if(tasks == NULL) return -1;
   size_t count = 0;
   const qx_json* live = get(in, "live");
-  bool new_run =
-    get(last, "boot") != NULL && !same(get(q, "boot"), get(last, "boot"));
+  bool new_run = get(last, "boot") != NULL &&
+                 !is_js_strictly_equal(get(q, "boot"), get(last, "boot"));
   if(new_run) {
     ft_append_text(out, "[\"newRun\"],");
     live = NULL;
   } else {
-    EACH(j, page.tasks) {
+    FOR_EACH_MEMBER(j, page.task_map) {
       const qx_json* wait = get(j, "wait");
       tasks[count++] = (task){
         .id = is_number(get(j, "id")) ? get(j, "id")->number : NAN,
         .kind = get(j, "kind"),
         .state = get(j, "state"),
-        .closed = truthy(get(j, "closed")),
-        .ending = truthy(get(j, "ending")),
-        .waits = wait != NULL && wait->type == QX_JSON_ARRAY,
-        .wait_crops = wait != NULL ? wait->first : NULL,
-        .body = truthy(get(j, "body")),
+        .closed = is_js_truthy(get(j, "closed")),
+        .ending = is_js_truthy(get(j, "ending")),
+        .has_wait = wait != NULL && wait->type == QX_JSON_ARRAY,
+        .wait_crops_or_undefined = wait != NULL ? wait->first : NULL,
+        .has_body = is_js_truthy(get(j, "body")),
       };
     }
   }
@@ -604,7 +564,7 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
   bool freed = false;
   ft_append_text(out, "[\"seen\",[");
   bool first = true;
-  EACH(x, snapshot) {
+  FOR_EACH_MEMBER(x, snapshot) {
     const qx_json* id = get(x, "id");
     if(is_number(id) && id->number > top) top = id->number;
     if(!ended(get(x, "state")) && id != NULL) {
@@ -614,28 +574,29 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
     }
   }
   ft_append_text(out, "]],[\"warn\"]");
-  EACH(id, live) {
+  FOR_EACH_MEMBER(id, live) {
     bool open = false;
-    EACH(x, snapshot) {
-      open = open || (!ended(get(x, "state")) && same(get(x, "id"), id));
+    FOR_EACH_MEMBER(x, snapshot) {
+      open = open || (!ended(get(x, "state")) &&
+                      is_js_strictly_equal(get(x, "id"), id));
     }
     freed = freed || !open;
   }
   const qx_json* strip = get(in, "strip");
   int rc = 0;
-  if(!truthy(strip) || !truthy(get(in, "review"))) goto end;
-  if(!truthy(get(in, "control"))) {
+  if(!is_js_truthy(strip) || !is_js_truthy(get(in, "review"))) goto end;
+  if(!is_js_truthy(get(in, "control"))) {
     ft_append_text(out, ",[\"viewer\"]");
     goto end;
   }
-  if(!same(get(in, "reviewed"), strip)) goto end;
+  if(!is_js_strictly_equal(get(in, "reviewed"), strip)) goto end;
   const qx_json* kept = first_of(get(in, "kept"));
   const qx_json* took_over = get(in, "took_over");
-  bool preview_live = truthy(get(in, "preview_live"));
+  bool preview_live = is_js_truthy(get(in, "preview_live"));
   const qx_json* now = get(in, "now");
   for(const qx_json* x = snapshot ? snapshot->first : NULL; x != NULL;
       x = x->next, kept = kept ? kept->next : NULL) {
-    if(!same(get(x, "strip"), strip)) continue;
+    if(!is_js_strictly_equal(get(x, "strip"), strip)) continue;
     const qx_json* state = get(x, "state");
     const qx_json* crops = get(x, "crops");
     double id = is_number(get(x, "id")) ? get(x, "id")->number : NAN;
@@ -652,24 +613,23 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
         .kind = get(x, "kind"),
         .state = state,
         .closed = unseen_end,
-        .waits = truthy(wait),
-        .wait_crops =
+        .has_wait = is_js_truthy(wait),
+        .wait_crops_or_undefined =
           wait != NULL && wait->type == QX_JSON_ARRAY ? wait->first : NULL,
-        .body = truthy(get(k, "body")),
+        .has_body = is_js_truthy(get(k, "body")),
       };
       if(write_new(x, kept, unseen_end, out) != 0) {
         rc = -1;
         goto end;
       }
       if(unseen_end) {
-        /* ended before this page saw it: its frames not landed to retry */
         if(!is(state, "done")) {
-          EACH(n, get(x, "frames")) {
+          FOR_EACH_MEMBER(n, get(x, "frames")) {
             if(is_number(n) &&
-               !has(page.landed, n->number) &&
-               is(decision(&page, n->number), "confirmed")) {
+               !js_includes_number(page.written_frames, n->number) &&
+               is(decision_of_frame(&page, n->number), "confirmed")) {
               ft_append_text(out, ",[\"fail\",");
-              write_number(n->number, out);
+              write_json_number(n->number, out);
               ft_append_text(out, "]");
             }
           }
@@ -682,16 +642,17 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
     undefined_text[0] = 0;
     bool none = true;
     ft_append_text(out, ",[\"set\",");
-    write_number(id, out);
+    write_json_number(id, out);
     ft_append_text(out, ",{");
     write_member("srv", state, &none, out, &undefined);
     write_member("reason", get(x, "reason"), &none, out, &undefined);
     write_member("crops", crops, &none, out, &undefined);
-    /* the wait stamped when first seen waiting for these crops */
-    bool stamp =
-      is(state, "waiting") && (!j->waits || !same(j->wait_crops, crops));
-    if(stamp) {
-      put_key("wait", &none, out);
+    bool stamps_wait_first_seen_waiting_for_these_crops =
+      is(state, "waiting") &&
+      (!j->has_wait ||
+       !is_js_strictly_equal(j->wait_crops_or_undefined, crops));
+    if(stamps_wait_first_seen_waiting_for_these_crops) {
+      write_key_with_comma_unless_first("wait", &none, out);
       ft_append_text(out, "[");
       if(crops != NULL) {
         qx_json_write(crops, out);
@@ -702,88 +663,88 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
       ft_append_text(out, ",");
       qx_json_write(now, out);
       ft_append_text(out, "]");
-      j->waits = true;
-      j->wait_crops = crops;
+      j->has_wait = true;
+      j->wait_crops_or_undefined = crops;
     }
-    /* the preview stays running here until its last line is fed */
     if(!is(j->kind, "preview") || !ended(state)) {
       write_member("state", state, &none, out, &undefined);
       j->state = state;
     }
     ft_append_text(out, "},");
-    write_paths(undefined_text, out);
+    write_comma_led_paths_as_list(undefined_text, out);
     ft_append_text(out, "]");
-    if(stamp && j->body) write_act("keep", id, out);
-    bool taken = has(took_over, id);
-    if(!is(state, "queued") && !taken) write_act("pull", id, out);
-    if((says(state, "running") || says(state, "waiting")) && !j->closed)
-      write_act("follow", id, out);
-    if(is(state, "waiting") && !taken) write_act("answer", id, out);
+    if(stamps_wait_first_seen_waiting_for_these_crops && j->has_body)
+      write_task_action("keep", id, out);
+    bool taken = js_includes_number(took_over, id);
+    if(!is(state, "queued") && !taken) write_task_action("pull", id, out);
+    if((state_contains_word(state, "running") ||
+        state_contains_word(state, "waiting")) &&
+       !j->closed)
+      write_task_action("follow", id, out);
+    if(is(state, "waiting") && !taken) write_task_action("answer", id, out);
     if(ended(state) && !j->closed && !j->ending) {
       j->ending = true;
       ft_append_text(out, ",[\"set\",");
-      write_number(id, out);
+      write_json_number(id, out);
       ft_append_text(out, ",{\"ending\":1},[]]");
-      write_act("done", id, out);
+      write_task_action("done", id, out);
     }
   }
-  /* queued tasks gone from the box (dropped elsewhere); a snapshot older
-   * than a task just posted does not list it yet */
   for(size_t i = 0; i < count; i++) {
     if(is(tasks[i].state, "queued") &&
        tasks[i].id < top &&
        !in_snapshot(snapshot, tasks[i].id)) {
-      write_act("drop", tasks[i].id, out);
+      write_task_action("drop", tasks[i].id, out);
     }
   }
   ft_append_text(out, ",[\"show\"]");
-  if(truthy(get(in, "full")) && freed) ft_append_text(out, ",[\"start\"]");
+  if(is_js_truthy(get(in, "full")) && freed)
+    ft_append_text(out, ",[\"start\"]");
 end:
   free(tasks);
   ft_append_text(out, "]}");
   return rc;
 }
 
-/* the ledger records awaySay says, NULL after the last */
-static void write_away(ft_text_buffer* out, const void* what) {
-  const qx_json* const* said = what;
+static void write_while_away_text(ft_text_buffer* out,
+                                  const void* null_ended_records) {
+  const qx_json* const* said = null_ended_records;
   ft_append_text(out, "while away: ");
   for(size_t i = 0; said[i] != NULL; i++) {
     const qx_json* r = said[i];
     if(i > 0) ft_append_text(out, ", ");
     ft_append_text(out, "frame ");
-    write_js_text(get(r, "frame"), out);
+    write_js_string_of(get(r, "frame"), out);
     ft_append_text(out, " ");
-    write_js_text(get(r, "result"), out);
-    if(truthy(get(r, "reason"))) {
+    write_js_string_of(get(r, "result"), out);
+    if(is_js_truthy(get(r, "reason"))) {
       ft_append_text(out, " (");
-      write_js_text(get(r, "reason"), out);
+      write_js_string_of(get(r, "reason"), out);
       ft_append_text(out, ")");
     }
   }
 }
 
-/* the open task of lastQ's run whose id's low 16 bits are r's id */
-static const qx_json* task_of_record(const facts* page, const qx_json* r) {
+static double low_16_bits_of_task_id(double task_id) {
+  return (double)(js_to_int32(task_id) & 0xffff);
+}
+
+static const qx_json* task_whose_low_16_id_bits_are_the_records_id(
+  const page_facts* page, const qx_json* r) {
   const qx_json* r_id = get(r, "id");
-  EACH(t, page->tasks) {
+  FOR_EACH_MEMBER(t, page->task_map) {
     const qx_json* id = get(t, "id");
     if(is_number(id) &&
        is_number(r_id) &&
-       (double)(to_int32(id->number) & 0xffff) == r_id->number) {
+       low_16_bits_of_task_id(id->number) == r_id->number) {
       return t;
     }
   }
   return NULL;
 }
 
-/* recover: the facts and {strip, q: the box's snapshot (its tasks), ring:
- * this scan's ledger records, keys: their taskKeys, said: [taskKeys said
- * before], boot (lastQ's), writing: [[n being written]], led_failed: [n]}
- * -> {said: [ring index said now], text: what awaySay says ("": nothing),
- * left: [n] (recoverQueue's)} */
 static int call_recover(const qx_json* in, ft_text_buffer* out) {
-  facts page;
+  page_facts page;
   facts_read(in, &page);
   const qx_json* ring = get(in, "ring");
   size_t ring_count = count_of(ring);
@@ -794,22 +755,24 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
     free(said_keys);
     return -1;
   }
-  /* awaySay: share windows whose frame is not written, of tasks this page
-   * did not follow to their end, once per task */
   ft_append_text(out, "{\"said\":[");
   size_t said_count = 0;
   const qx_json* key = first_of(get(in, "keys"));
   size_t index = 0;
-  EACH(r, ring) {
+  FOR_EACH_MEMBER(r, ring) {
     const qx_json* j =
-      same(get(r, "boot"), get(in, "boot")) ? task_of_record(&page, r) : NULL;
+      is_js_strictly_equal(get(r, "boot"), get(in, "boot"))
+        ? task_whose_low_16_id_bits_are_the_records_id(&page, r)
+        : NULL;
     const qx_json* frame = get(r, "frame");
     bool skip = !is(get(r, "kind"), "share") ||
-                (is_number(frame) && has(page.landed, frame->number)) ||
-                (j != NULL && !truthy(get(j, "seenEnded")));
-    EACH(k, get(in, "said")) skip = skip || same(k, key);
+                (is_number(frame) &&
+                 js_includes_number(page.written_frames, frame->number)) ||
+                (j != NULL && !is_js_truthy(get(j, "seenEnded")));
+    FOR_EACH_MEMBER(k, get(in, "said"))
+    skip = skip || is_js_strictly_equal(k, key);
     for(size_t i = 0; i < said_count; i++)
-      skip = skip || same(said_keys[i], key);
+      skip = skip || is_js_strictly_equal(said_keys[i], key);
     if(!skip) {
       if(said_count > 0) ft_append_text(out, ",");
       ft_append_format(out, "%lu", (unsigned long)index);
@@ -823,44 +786,43 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
   ft_append_text(out, "],\"text\":");
   int rc = 0;
   if(said_count > 0) {
-    rc = write_said(out, write_away, said);
+    rc = write_as_json_string(out, write_while_away_text, said);
   } else {
     ft_append_text(out, "\"\"");
   }
   free(said);
-  /* the tasks the box still works on, of this strip and not ended in the
-   * ledger, and the frames being written: busy */
   const qx_json* q = get(in, "q");
   ft_append_text(out, ",\"left\":[");
   bool first = true;
-  EACH(f, page.frames) {
+  FOR_EACH_MEMBER(f, page.frame_numbers_in_strip_order) {
     double n = f->number;
     bool busy = false;
-    EACH(x, get(q, "tasks")) {
-      if(!same(get(x, "strip"), get(in, "strip")) ||
+    FOR_EACH_MEMBER(x, get(q, "tasks")) {
+      if(!is_js_strictly_equal(get(x, "strip"), get(in, "strip")) ||
          ended(get(x, "state")) ||
-         !has(get(x, "frames"), n)) {
+         !js_includes_number(get(x, "frames"), n)) {
         continue;
       }
       const qx_json* x_id = get(x, "id");
       bool over = false;
-      EACH(r, ring) {
-        over = over || (same(get(r, "boot"), get(q, "boot")) &&
-                        is_number(x_id) &&
-                        is_number(get(r, "id")) &&
-                        get(r, "id")->number ==
-                          (double)(to_int32(x_id->number) & 0xffff));
+      FOR_EACH_MEMBER(r, ring) {
+        over = over ||
+               (is_js_strictly_equal(get(r, "boot"), get(q, "boot")) &&
+                is_number(x_id) &&
+                is_number(get(r, "id")) &&
+                get(r, "id")->number == low_16_bits_of_task_id(x_id->number));
       }
       busy = busy || !over;
     }
-    EACH(w, get(in, "writing")) busy = busy || has(w, n);
-    if(is(decision(&page, n), "confirmed") &&
-       !has(page.landed, n) &&
-       job_of(&page, n) == NULL &&
+    FOR_EACH_MEMBER(w, get(in, "writing"))
+    busy = busy || js_includes_number(w, n);
+    if(is(decision_of_frame(&page, n), "confirmed") &&
+       !js_includes_number(page.written_frames, n) &&
+       first_open_window_task_of_frame(&page, n) == NULL &&
        !busy &&
-       !has(get(in, "led_failed"), n)) {
+       !js_includes_number(get(in, "led_failed"), n)) {
       if(!first) ft_append_text(out, ",");
-      write_number(n, out);
+      write_json_number(n, out);
       first = false;
     }
   }
@@ -869,18 +831,15 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
 }
 
 uint32_t qx_queue_hash_label(const char* label, size_t length) {
-  uint32_t hash = FNV_OFFSET_BASIS;
+  const unsigned char* bytes = (const unsigned char*)label;
+  uint32_t hash = FNV1A_32_OFFSET_BASIS;
   for(size_t i = 0; i < length; i++) {
-    /* safe: the byte's value, 0..255 */
-    hash ^= (uint32_t)(unsigned char)label[i];
-    /* unsigned: the product wraps at 2^32, as FNV wants */
-    hash *= FNV_PRIME;
+    hash ^= bytes[i];
+    hash *= FNV1A_32_PRIME;
   }
   return hash;
 }
 
-/* ledger: {label, ledger: Sancho's ledger (an array, else none)} -> [the
- * indexes of this scan's records, oldest first] */
 static int call_ledger(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   const qx_json* label = get(in, "label");
   const qx_json* ledger = get(in, "ledger");
@@ -895,7 +854,7 @@ static int call_ledger(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   uint32_t hash = qx_queue_hash_label(label->string, label->string_length);
   size_t index = 0;
   bool first = true;
-  EACH(r, ledger) {
+  FOR_EACH_MEMBER(r, ledger) {
     if(r->type == QX_JSON_NULL)
       return ft_fail(error, "Cannot read properties of null (reading 'scan')");
     const qx_json* scan = get(r, "scan");
@@ -912,9 +871,7 @@ static int call_ledger(const qx_json* in, ft_text_buffer* out, ft_err* error) {
 
 static bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
-/* a window task's name (review.js WIN): w<nn>(.<nn>)*_h<8 hex>(_g<k>)?;
- * its frames' digits end at *frames_end */
-static bool is_window_name(const qx_json* name, size_t* frames_end) {
+static bool is_window_name(const qx_json* name, size_t* frame_digits_end) {
   if(name == NULL || name->type != QX_JSON_STRING) return false;
   const char* at = name->string;
   const char* end = at + name->string_length;
@@ -925,7 +882,7 @@ static bool is_window_name(const qx_json* name, size_t* frames_end) {
     if(at == end || *at != '.') break;
     at++;
   }
-  *frames_end = (size_t)(at - name->string);
+  *frame_digits_end = (size_t)(at - name->string);
   if(end - at < 10 || at[0] != '_' || at[1] != 'h') return false;
   at += 2;
   for(int i = 0; i < 8; i++, at++) {
@@ -938,14 +895,29 @@ static bool is_window_name(const qx_json* name, size_t* frames_end) {
   return true;
 }
 
-/* a whole's rank in winFiles: of this run above any of an earlier one */
 static double rank_of(const qx_json* whole, const qx_json* boot) {
   const qx_json* task_id = whole->first->next;
-  return (same(task_id->next, boot) ? THIS_RUN_RANK : 0) + task_id->number;
+  return (is_js_strictly_equal(task_id->next, boot)
+            ? THIS_RUN_RANK_ABOVE_ANY_TASK_ID
+            : 0) +
+         task_id->number;
 }
 
-/* winFiles: {wholes: [[name, task id, boot]], boot: lastQ's} -> [the
- * wholes' indexes kept: a name's last task, by rank] */
+static void sort_by_rank_stably(const qx_json** kept, size_t* index,
+                                size_t kept_count, const qx_json* boot) {
+  for(size_t i = 1; i < kept_count; i++) {
+    const qx_json* held = kept[i];
+    size_t held_index = index[i];
+    size_t j = i;
+    for(; j > 0 && rank_of(kept[j - 1], boot) > rank_of(held, boot); j--) {
+      kept[j] = kept[j - 1];
+      index[j] = index[j - 1];
+    }
+    kept[j] = held;
+    index[j] = held_index;
+  }
+}
+
 static int call_win_files(const qx_json* in, ft_text_buffer* out) {
   const qx_json* wholes = get(in, "wholes");
   const qx_json* boot = get(in, "boot");
@@ -959,11 +931,13 @@ static int call_win_files(const qx_json* in, ft_text_buffer* out) {
   }
   size_t kept_count = 0;
   size_t at = 0;
-  EACH(w, wholes) {
-    size_t frames_end = 0;
-    if(count_of(w) == 3 && is_window_name(w->first, &frames_end)) {
+  FOR_EACH_MEMBER(w, wholes) {
+    size_t frame_digits_end = 0;
+    if(count_of(w) == 3 && is_window_name(w->first, &frame_digits_end)) {
       size_t slot = 0;
-      while(slot < kept_count && !same(kept[slot]->first, w->first)) slot++;
+      while(slot < kept_count &&
+            !is_js_strictly_equal(kept[slot]->first, w->first))
+        slot++;
       if(slot == kept_count) kept_count++;
       if(!(kept[slot] != NULL &&
            rank_of(kept[slot], boot) > rank_of(w, boot))) {
@@ -973,18 +947,7 @@ static int call_win_files(const qx_json* in, ft_text_buffer* out) {
     }
     at++;
   }
-  /* by rank, stably */
-  for(size_t i = 1; i < kept_count; i++) {
-    const qx_json* held = kept[i];
-    size_t held_index = index[i];
-    size_t j = i;
-    for(; j > 0 && rank_of(kept[j - 1], boot) > rank_of(held, boot); j--) {
-      kept[j] = kept[j - 1];
-      index[j] = index[j - 1];
-    }
-    kept[j] = held;
-    index[j] = held_index;
-  }
+  sort_by_rank_stably(kept, index, kept_count, boot);
   ft_append_text(out, "[");
   for(size_t i = 0; i < kept_count; i++)
     ft_append_format(out, "%s%lu", i > 0 ? "," : "", (unsigned long)index[i]);
@@ -994,18 +957,16 @@ static int call_win_files(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
-/* digits from at to end as a number */
 static double digits_value(const char* at, const char* end) {
   double value = 0;
   for(; at < end; at++) value = value * 10 + (*at - '0');
   return value;
 }
 
-/* value into list (names, each once) */
-static void add_name(const qx_json* value, const qx_json** names,
-                     size_t* count) {
+static void add_name_once(const qx_json* value, const qx_json** names,
+                          size_t* count) {
   for(size_t i = 0; i < *count; i++)
-    if(same(names[i], value)) return;
+    if(is_js_strictly_equal(names[i], value)) return;
   names[(*count)++] = value;
 }
 
@@ -1019,11 +980,6 @@ static void write_names(const char* key, const qx_json* const* names,
   ft_append_text(out, "]");
 }
 
-/* spoolSweep: {spools: the strip's spools [[name, task id, boot]]
- * (stream.js SD.list), boot: lastQ's, tasks: lastQ's [[id, state]],
- * wholes: winFiles', landed} -> {have: [names kept], gone: [names to
- * remove]}: kept, a task the box still works on, or a scanned window with
- * a frame not written; the preview's ("strip") is not swept */
 static int call_spool_sweep(const qx_json* in, ft_text_buffer* out) {
   const qx_json* spools = get(in, "spools");
   const qx_json* landed = get(in, "landed");
@@ -1033,40 +989,40 @@ static int call_spool_sweep(const qx_json* in, ft_text_buffer* out) {
   const qx_json** gone = have + count;
   size_t have_count = 0;
   size_t gone_count = 0;
-  EACH(spool, spools) {
+  FOR_EACH_MEMBER(spool, spools) {
     if(count_of(spool) != 3) continue;
     const qx_json* name = spool->first;
     const qx_json* id = name->next;
     const qx_json* boot = spool->last;
     if(is(name, "strip")) continue;
     bool keep = false;
-    if(same(boot, get(in, "boot"))) {
-      EACH(t, get(in, "tasks")) {
-        if(count_of(t) == 2 && same(t->first, id)) {
+    if(is_js_strictly_equal(boot, get(in, "boot"))) {
+      FOR_EACH_MEMBER(t, get(in, "tasks")) {
+        if(count_of(t) == 2 && is_js_strictly_equal(t->first, id)) {
           keep = !ended(t->first->next);
           break;
         }
       }
     }
-    EACH(w, get(in, "wholes")) {
+    FOR_EACH_MEMBER(w, get(in, "wholes")) {
       if(keep ||
          count_of(w) != 3 ||
-         !same(w->first, name) ||
-         !same(w->first->next, id) ||
-         !same(w->last, boot)) {
+         !is_js_strictly_equal(w->first, name) ||
+         !is_js_strictly_equal(w->first->next, id) ||
+         !is_js_strictly_equal(w->last, boot)) {
         continue;
       }
-      size_t frames_end = 0;
-      if(!is_window_name(name, &frames_end)) break;
-      for(size_t at = 1; at + 2 <= frames_end && !keep; at += 3)
-        keep =
-          !has(landed, digits_value(name->string + at, name->string + at + 2));
+      size_t frame_digits_end = 0;
+      if(!is_window_name(name, &frame_digits_end)) break;
+      for(size_t at = 1; at + 2 <= frame_digits_end && !keep; at += 3)
+        keep = !js_includes_number(
+          landed, digits_value(name->string + at, name->string + at + 2));
       break;
     }
     if(keep) {
-      add_name(name, have, &have_count);
+      add_name_once(name, have, &have_count);
     } else {
-      add_name(name, gone, &gone_count);
+      add_name_once(name, gone, &gone_count);
     }
   }
   ft_append_text(out, "{");
@@ -1078,21 +1034,21 @@ static int call_spool_sweep(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
-/* undoTrim: {up: [the undo entries' job text lengths], re: [the redo
- * entries']} -> {up, re: how many go from each stack's bottom} */
 static int call_undo_trim(const qx_json* in, ft_text_buffer* out) {
   const qx_json* up = first_of(get(in, "up"));
   const qx_json* re = first_of(get(in, "re"));
   size_t count = count_of(get(in, "up")) + count_of(get(in, "re"));
   double bytes = 0;
-  EACH(m, get(in, "up")) bytes += m->number + UNDO_ENTRY_BYTES;
-  EACH(m, get(in, "re")) bytes += m->number + UNDO_ENTRY_BYTES;
+  FOR_EACH_MEMBER(m, get(in, "up"))
+  bytes += m->number + UNDO_ENTRY_BYTES_BESIDE_JOB_TEXT;
+  FOR_EACH_MEMBER(m, get(in, "re"))
+  bytes += m->number + UNDO_ENTRY_BYTES_BESIDE_JOB_TEXT;
   size_t up_gone = 0;
   size_t re_gone = 0;
-  while(count > QX_QUEUE_UNDO_MAX ||
-        (bytes > QX_QUEUE_UNDO_BYTES && count > 1)) {
+  while(count > QX_QUEUE_UNDO_MAX_ENTRIES ||
+        (bytes > QX_QUEUE_UNDO_MAX_JOB_TEXT_BYTES && count > 1)) {
     const qx_json** stack = up != NULL ? &up : &re;
-    bytes -= (*stack)->number + UNDO_ENTRY_BYTES;
+    bytes -= (*stack)->number + UNDO_ENTRY_BYTES_BESIDE_JOB_TEXT;
     *stack = (*stack)->next;
     if(stack == &up) {
       up_gone++;
@@ -1106,23 +1062,21 @@ static int call_undo_trim(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
-/* undoRefusal: the facts and {changed: [n the step changes], before: [n
- * started when the entry was pushed], dir: -1 undo, 1 redo} -> {text:
- * the refusal, "" when the step may go} */
 static int call_undo_refusal(const qx_json* in, ft_text_buffer* out) {
-  facts page;
+  page_facts page;
   facts_read(in, &page);
   const qx_json* dir = get(in, "dir");
   ft_append_text(out, "{\"text\":\"");
-  EACH(m, get(in, "changed")) {
+  FOR_EACH_MEMBER(m, get(in, "changed")) {
     double n = m->number;
-    if(number_started(&page, n) &&
-       !has(get(in, "before"), n) &&
-       !has(page.rescan, n)) {
+    if(is_frame_started(&page, n) &&
+       !js_includes_number(get(in, "before"), n) &&
+       !js_includes_number(page.rescan_frames, n)) {
       write_frame(n, out);
-      ft_append_format(out, " is %s since: %s would change it",
-                       has(page.landed, n) ? "done" : "queued",
-                       is_number(dir) && dir->number < 0 ? "undo" : "redo");
+      ft_append_format(
+        out, " is %s since: %s would change it",
+        js_includes_number(page.written_frames, n) ? "done" : "queued",
+        is_number(dir) && dir->number < 0 ? "undo" : "redo");
       break;
     }
   }
@@ -1130,8 +1084,6 @@ static int call_undo_refusal(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
-/* nearest: {frames: [[x, w]], f: [x, w]} -> the index of the frame whose
- * middle along is nearest f's (the first of equals) */
 static int call_nearest(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   const qx_json* f = get(in, "f");
   const qx_json* frames = get(in, "frames");
@@ -1142,7 +1094,7 @@ static int call_nearest(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   const qx_json* best = frames->first;
   size_t best_index = 0;
   size_t index = 0;
-  EACH(o, frames) {
+  FOR_EACH_MEMBER(o, frames) {
     double o_x = o->first->number;
     double o_w = o->last->number;
     double b_x = best->first->number;
@@ -1158,7 +1110,6 @@ static int call_nearest(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   return 0;
 }
 
-/* the calls by name */
 typedef enum call_kind {
   CALL_TABLE,
   CALL_STEP,
@@ -1215,7 +1166,6 @@ char* qx_queue(const char* call, const char* text, size_t length,
   }
   qx_json* in = qx_json_parse(text, length, error);
   if(in == NULL) return NULL;
-  /* written twice: counted, then into the text */
   ft_text_buffer count = {NULL, 0, 0};
   char* said = NULL;
   int rc = call_run((call_kind)kind, in, &count, error);

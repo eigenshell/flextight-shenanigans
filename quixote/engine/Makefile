@@ -6,33 +6,26 @@ include $(LIBFT)/libft.mk
 
 all: ftdev purity-web
 
-# the engine's own modules (qx_*.c), the page's logic in C: each is
-# linked into ftdev and the wasm builds, and has its C test in test/
 QX_UNITS = qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
 	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view \
 	qx_plan qx_scan_record qx_queue
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
-# the engine natively, driven from files (tests/test_ftweb.py)
 ftdev: ftdev.c ftweb.c ftweb.h $(QX_SRC) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -o $@ ftdev.c ftweb.c $(QX_SRC) \
 	    $(LIBFT)/libft.a -lm
 
-# -MMD -MP: the compiler writes ftweb.d, the headers ftweb.c included
-# (libft's too), read back at the end of this file
-DEPFLAGS = -MMD -MP
+WRITE_HEADER_DEPENDENCY_FILES = -MMD -MP
 ftweb.o: ftweb.c
-	$(CC) $(CFLAGS) $(DEPFLAGS) $(LIBFT_INC) -c -o $@ ftweb.c
+	$(CC) $(CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) $(LIBFT_INC) -c -o $@ ftweb.c
 
 qx_%.o: qx_%.c
-	$(CC) $(CFLAGS) $(DEPFLAGS) $(LIBFT_INC) -c -o $@ $<
+	$(CC) $(CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) $(LIBFT_INC) -c -o $@ $<
 
-# the engine is browser tier
 purity-web: ftweb.o $(QX_OBJ)
 	@sh $(LIBFT)/test/purity_web.sh ftweb.o $(QX_OBJ)
 
-# the modules' C tests (libft's test/ftest.h), each run
 QX_TESTS = $(addprefix test/test_,$(QX_UNITS))
 test/test_%: test/test_%.c %.o $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< $(QX_OBJ) \
@@ -44,19 +37,13 @@ test: $(QX_TESTS)
 $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
 
-# ---- wasm32 (wasi-sdk: https://github.com/WebAssembly/wasi-sdk, 34) ----
-# ftweb.wasm: the page's engine, a reactor exporting the ftw_* calls.
-# ftdev.wasm: ftdev as a WASI program (tests: wasm == native).
-# Only libft's browser tier links: another unit fails the link.
 WASI_SDK ?= $(HOME)/.local/opt/wasi-sdk-34.0-x86_64-linux
 WCC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1
 WCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_INC)
 WLDFLAGS = -Wl,-z,stack-size=1048576 -Wl,--gc-sections -Wl,--strip-all
-# libft's browser tier (WEB in libft/sources.mk), as bare unit names:
-# core/ft_geom.o becomes ft_geom (vpath below finds the .c)
 include $(LIBFT)/sources.mk
-WEB_UNITS = $(notdir $(basename $(WEB)))
-WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNITS)))
+WEB_UNIT_NAMES_WITHOUT_DIRECTORY = $(notdir $(basename $(WEB)))
+WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNIT_NAMES_WITHOUT_DIRECTORY)))
 EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_version ftw_emulsions ftw_resolutions ftw_holders ftw_holder_decide ftw_lens ftw_dmax_load ftw_dmax_measure ftw_job_load ftw_plan_load ftw_job_json \
 	ftw_plan ftw_job_text ftw_frame_box \
@@ -103,21 +90,19 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 
 wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
 
-# the page's copy: ftwebd serves it from quixote/www (not in git)
 www: ../www/ftweb.wasm
 
 ../www/ftweb.wasm: ftweb.wasm
 	cp ftweb.wasm $@
 
-# libft's sources, found in its component dirs
 vpath %.c $(addprefix $(LIBFT)/,$(LIBFT_DIRS))
 wasm/%.o: %.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ $<
+	$(WCC) $(WCFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
 
 wasm/ftweb.o: ftweb.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ ftweb.c
+	$(WCC) $(WCFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ ftweb.c
 
 # the page's GPU step (qx_gpu.c) stands in for libft's: ft_nr.c is built
 # again for ftweb.wasm with those functions renamed away (and dropped by
@@ -130,17 +115,17 @@ GPU_OBJ = $(addprefix wasm/gpu_,$(addsuffix .o,$(GPU_UNITS)))
 wasm/gpu_%.o: %.c
 	@mkdir -p wasm
 	$(WCC) $(WCFLAGS) $(foreach f,$(GPU_STEPS),-D$(f)=$(f)_on_cpu) \
-	    $(DEPFLAGS) -c -o $@ $<
+	    $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
 
 # the qx modules are glue (once per change, never per pixel): small over
 # fast, so the page's wasm stays light; qx_gpu.c keeps -O2 (its own rule)
 wasm/qx_gpu.o: qx_gpu.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ qx_gpu.c
+	$(WCC) $(WCFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ qx_gpu.c
 
 wasm/qx_%.o: qx_%.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) -Oz $(DEPFLAGS) -c -o $@ $<
+	$(WCC) $(WCFLAGS) -Oz $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
 
 WASM_QX_OBJ = $(addprefix wasm/,$(QX_OBJ))
 
@@ -170,6 +155,6 @@ clean:
 FORCE:
 .PHONY: all clean purity-web test wasm www FORCE
 
-# the header dependencies -MMD wrote, native and wasm
--include ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) $(GPU_OBJ:.o=.d) wasm/qx_gpu.d \
-	$(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)
+HEADER_DEPENDENCY_FILES = ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) \
+	$(GPU_OBJ:.o=.d) wasm/qx_gpu.d $(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)
+-include $(HEADER_DEPENDENCY_FILES)

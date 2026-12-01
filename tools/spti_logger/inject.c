@@ -1,20 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/*
- * inject.c - launcher: starts FlexColor.exe suspended, injects ft_hook.dll
- * (next to inject.exe) via remote LoadLibrary, resumes, and stays attached
- * until the app exits, propagating its exit code.
- *
- * Usage:  inject.exe <path\to\FlexColor.exe>
- *
- * Build: i686-w64-mingw32-gcc -O2 -Wall -Wextra -o inject.exe inject.c
- *
- * Note: the injected DLL path is built as ANSI, so the remote thread must run
- * LoadLibraryA (an earlier draft said LoadLibraryW - that would misread the
- * ANSI path buffer; see README.md).
- */
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
+
+#define LOADLIBRARY_WAIT_PAST_ANTIVIRUS_STALLS INFINITE
 
 #ifdef _WIN64
 #error "inject must be built 32-bit (FlexColor is a 32-bit app)"
@@ -33,14 +22,14 @@ static size_t ft_strlen_(const char* s) {
 int main(int argc, char** argv) {
   STARTUPINFOA si;
   PROCESS_INFORMATION pi;
-  char self[MAX_PATH];
-  char dllpath[MAX_PATH + 16];
+  char own_exe_path[MAX_PATH];
+  char hook_dll_path_next_to_exe[MAX_PATH + 16];
   char* slash;
-  size_t dirlen, dlllen;
+  size_t directory_length_with_backslash, dll_path_bytes_with_nul;
   LPVOID remote;
   SIZE_T written;
   HANDLE hthread;
-  DWORD wres, hmod, exitcode;
+  DWORD wres, remote_dll_handle, exitcode;
   FARPROC loadlib;
 
   if(argc < 2) {
@@ -59,8 +48,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  /* ft_hook.dll lives next to inject.exe */
-  if(!GetModuleFileNameA(NULL, self, MAX_PATH)) {
+  if(!GetModuleFileNameA(NULL, own_exe_path, MAX_PATH)) {
     fprintf(stderr, "inject: GetModuleFileNameA failed (%lu)\n",
             (unsigned long)GetLastError());
     TerminateProcess(pi.hProcess, 1);
@@ -68,7 +56,7 @@ int main(int argc, char** argv) {
     CloseHandle(pi.hProcess);
     return 1;
   }
-  slash = strrchr(self, '\\');
+  slash = strrchr(own_exe_path, '\\');
   if(!slash) {
     fprintf(stderr, "inject: no backslash in own path\n");
     TerminateProcess(pi.hProcess, 1);
@@ -76,14 +64,15 @@ int main(int argc, char** argv) {
     CloseHandle(pi.hProcess);
     return 1;
   }
-  dirlen = (size_t)(slash - self) + 1; /* keep the backslash */
-  ft_strcpy(dllpath, self);
-  dllpath[dirlen] = '\0';
-  ft_strcpy(dllpath + dirlen, "ft_hook.dll");
-  dlllen = ft_strlen_(dllpath) + 1; /* include NUL */
+  directory_length_with_backslash = (size_t)(slash - own_exe_path) + 1;
+  ft_strcpy(hook_dll_path_next_to_exe, own_exe_path);
+  hook_dll_path_next_to_exe[directory_length_with_backslash] = '\0';
+  ft_strcpy(hook_dll_path_next_to_exe + directory_length_with_backslash,
+            "ft_hook.dll");
+  dll_path_bytes_with_nul = ft_strlen_(hook_dll_path_next_to_exe) + 1;
 
-  remote = VirtualAllocEx(pi.hProcess, NULL, dlllen, MEM_COMMIT | MEM_RESERVE,
-                          PAGE_READWRITE);
+  remote = VirtualAllocEx(pi.hProcess, NULL, dll_path_bytes_with_nul,
+                          MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
   if(!remote) {
     fprintf(stderr, "inject: VirtualAllocEx failed (%lu)\n",
             (unsigned long)GetLastError());
@@ -92,8 +81,9 @@ int main(int argc, char** argv) {
     CloseHandle(pi.hProcess);
     return 1;
   }
-  if(!WriteProcessMemory(pi.hProcess, remote, dllpath, dlllen, &written) ||
-     written != dlllen) {
+  if(!WriteProcessMemory(pi.hProcess, remote, hook_dll_path_next_to_exe,
+                         dll_path_bytes_with_nul, &written) ||
+     written != dll_path_bytes_with_nul) {
     fprintf(stderr, "inject: WriteProcessMemory failed (%lu)\n",
             (unsigned long)GetLastError());
     TerminateProcess(pi.hProcess, 1);
@@ -124,19 +114,14 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  /* The remote thread always terminates (LoadLibrary cannot block
-   * indefinitely), so wait forever: under on-access AV scanning the first
-   * LoadLibrary can exceed any fixed timeout, and timing out here would
-   * needlessly kill FlexColor. */
-  wres = WaitForSingleObject(hthread, INFINITE);
-  hmod = 0;
-  if(wres == WAIT_OBJECT_0)
-    GetExitCodeThread(hthread, &hmod); /* = HINSTANCE of loaded DLL */
+  wres = WaitForSingleObject(hthread, LOADLIBRARY_WAIT_PAST_ANTIVIRUS_STALLS);
+  remote_dll_handle = 0;
+  if(wres == WAIT_OBJECT_0) GetExitCodeThread(hthread, &remote_dll_handle);
   CloseHandle(hthread);
 
-  if(wres != WAIT_OBJECT_0 || hmod == 0) {
+  if(wres != WAIT_OBJECT_0 || remote_dll_handle == 0) {
     fprintf(stderr, "inject: remote LoadLibrary failed (wait=%lu hmod=%lu)\n",
-            (unsigned long)wres, (unsigned long)hmod);
+            (unsigned long)wres, (unsigned long)remote_dll_handle);
     TerminateProcess(pi.hProcess, 1);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
@@ -145,7 +130,6 @@ int main(int argc, char** argv) {
 
   ResumeThread(pi.hThread);
 
-  /* keep the console attached; propagate the app's exit code */
   WaitForSingleObject(pi.hProcess, INFINITE);
   exitcode = 1;
   GetExitCodeProcess(pi.hProcess, &exitcode);

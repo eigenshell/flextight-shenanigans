@@ -1,47 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ftwebd: Sancho's web server. Owns the scanner (libsancho in-process:
- * the task queue, its 4-task ledger and the session lock), serves the
- * page, takes the page's tasks as JSON and streams what happens (SSE)
- * and each scan's data (the data ring: sc_data.h). Sancho stores no
- * user data: the page keeps every scan in its library. LAN only; one
- * controlling page at a time (the session token is a lock, not
- * security). The server does no image or planning work: the page does
- * (ftweb.wasm); here the scanner's own files (focus.txt, dmax.txt, the
- * focus map) are only checked before they are kept.
- *
- *   ftwebd [--port 8080] [--www www]
- *          [--microcode file] [--session-alive-ms 30000]
- *          [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]
- *          [--state-dir /var/lib/ftwebd]
- *
- * --state-dir: Sancho's device state, made when missing: the microcode
- * image a page handed over (microcode.h; ftwebd_fake's default: state in
- * the current directory). When the scanner answers as its loader (after
- * a power-up) that image is uploaded; without one, --microcode's
- * MICROCOD.3XX, else one beside ftwebd, then in the current
- * directory. --session-alive-ms: how long a
- * controller with no event stream and no request stays alive (tests
- * shorten it). --socket-ping-ms: how often the data socket pings (dead
- * after twice that without a frame; tests shorten it). Run it from its
- * folder: focus.txt (the lens model, read once at start), dmax.txt (the
- * page's measured Dmax) and focusmap.txt are there. https on
- * --port (tls.h: the key and self-signed certificate made in --tls-dir;
- * plain http there is answered with a 301 to https); --no-tls: plain
- * http only, as before. ftwebd_fake is plain unless
- * given --tls (the tests speak http). ftwebd_fake also serves the
- * Wi-Fi setup portal (setup_fake.h: /setup, /setup/scan, /setup/join,
- * /setup/status, /setup/done) on a scripted radio, its data partition
- * in --setup-flash FILE (default: a temporary file); ftwebd never does
- * (the portal is the Pico's). ftwebd_fake --update-dir DIR also serves
- * Sancho's own update from DIR (update.h: GET /api/update, POST
- * /api/update/install and /api/update/channel); ftwebd has none.
- *
- * The routes: sancho/server/README.md (API).
- *
- * Every file written goes to <file>.tmp and is renamed over it: a GET
- * racing a write gets the old file or the new one. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE /* accept4 */
+#define _GNU_SOURCE
 #endif
 #include <arpa/inet.h>
 #include <errno.h>
@@ -90,12 +49,9 @@
 #include "update.h"
 #endif
 
-/* the lamp every queue scan uses (ft's jobs) */
-#define QUEUE_LAMP 255
+#define QUEUE_SCAN_LAMP_LEVEL 255
 
 static const char* g_www = "www";
-/* --state-dir: the device state (the stored microcode). The fake keeps
- * it in its run folder: the tests run it in a fresh one each. */
 #ifdef FTWEBD_FAKE
 static const char* g_state_dir = "state";
 #else
@@ -105,20 +61,15 @@ static ft_lens g_lens;
 static sc_ledger g_ledger;
 static sc_focusmap g_focusmap;
 static sc_queue g_queue;
-/* the event stream's events (sc_events.h) */
 static sc_events g_events;
-/* Sancho's API (sc_api.h), behind control.c's lock */
 static sc_api g_api;
-/* https on the port (--no-tls: plain). The fake is plain unless
- * --tls. */
 #ifndef FTWEBD_FAKE
 static bool g_is_tls = true;
 #else
 static bool g_is_tls = false;
 #endif
 
-/* s kept from any child process the platform might start */
-static void sock_private(int s) {
+static void keep_socket_from_child_processes(int s) {
   int fl = fcntl(s, F_GETFD);
   if(fl >= 0) fcntl(s, F_SETFD, fl | FD_CLOEXEC);
 }
@@ -127,37 +78,35 @@ static int make_dir(const char* p) {
   return mkdir(p, 0777) && errno != EEXIST ? -1 : 0;
 }
 
-/* path split on '/' (empty segments skipped): seg[0..n) point into a
- * copy; -1 past max */
-static int split(const char* path, char* copy, size_t cap, char** seg,
-                 int max) {
+static int split_path_skipping_empty_segments(const char* path, char* copy,
+                                              size_t copy_capacity,
+                                              char** segments,
+                                              int segments_max) {
   int n = 0;
   char* p;
   size_t length = strlen(path);
-  if(length >= cap) return -1;
+  if(length >= copy_capacity) return -1;
   memcpy(copy, path, length + 1);
   for(p = copy; *p;) {
     if(*p == '/') {
       *p++ = 0;
       continue;
     }
-    if(n == max) return -1;
-    seg[n++] = p;
+    if(n == segments_max) return -1;
+    segments[n++] = p;
     while(*p && *p != '/') p++;
   }
   return n;
 }
 
-/* the watchdog: no page alive, the ring's unsaved data goes */
-static void drop_data(void* context) {
+static void drop_unsaved_data_when_no_page_is_alive(void* context) {
   (void)context;
-  sc_data_drop(outputs_data());
+  sc_data_drop(outputs_data_ring());
 }
 
-/* focus.txt and dmax.txt checked by libft's parsers before a PUT is kept
- * (sc_api's check_file) */
-static int32_t check_file(void* context, const char* name, const char* text,
-                          size_t n, char* reason) {
+static int32_t check_focus_or_dmax_text(void* context, const char* name,
+                                        const char* text, size_t n,
+                                        char* reason) {
   ft_err error;
   int32_t result;
   (void)context;
@@ -172,16 +121,12 @@ static int32_t check_file(void* context, const char* name, const char* text,
   return result != 0 ? -1 : 0;
 }
 
-/* sc_data: a push nobody read for SC_DATA_READER_TIMEOUT_MS; the task
- * stops as the page's Stop would (DELETE /api/tasks/{id}) */
-static void stop_unread(void* context, uint32_t task) {
+static void stop_task_nobody_reads(void* context, uint32_t task) {
   (void)context;
   fprintf(stderr, "ftwebd: task %" PRIu32 ": no reader: it stops\n", task);
   sc_queue_delete(&g_queue, task);
 }
 
-/* /setup/microcode: GET a viewer's, POST the controller's, refused
- * during a job (microcode.h) */
 static void route_microcode(sc_api_reply* reply, http_req* r, int get,
                             int post) {
   control_check check = control_touch(r->token);
@@ -203,15 +148,14 @@ static void route_microcode(sc_api_reply* reply, http_req* r, int get,
       sc_api_reply_error(reply, 403, "not the controller");
       return;
   }
-  microcode_post(reply, r->body, r->nbody, sc_queue_has_job(&g_queue));
+  microcode_post(reply, r->body, r->body_length_bytes,
+                 sc_queue_has_job(&g_queue));
 }
 
 #ifdef FTWEBD_FAKE
-/* the fake's update (update.h): GET /api/update a viewer's, the rest the
- * controller's; and its version once an installed update restarted it.
- * true: answered */
-static bool route_update(http_req* r, sc_api_reply* reply, int n, char** seg,
-                         bool get, bool post) {
+static bool is_answered_as_an_update_route(http_req* r, sc_api_reply* reply,
+                                           int n, char** seg, bool get,
+                                           bool post) {
   if(update_is_on() == false || n < 2 || strcmp(seg[0], "api") != 0)
     return false;
   if(n == 2 && strcmp(seg[1], "status") == 0 && get) {
@@ -240,9 +184,7 @@ static bool route_update(http_req* r, sc_api_reply* reply, int n, char** seg,
 }
 #endif
 
-/* plain http on the https port: the same URL as https (Host as the
- * browser sent it, with the port) */
-static void redirect_https(http_req* r, sc_api_reply* reply) {
+static void redirect_plain_http_to_https(http_req* r, sc_api_reply* reply) {
   char location[sizeof r->host + sizeof r->target + 8];
   if(r->host[0] == 0 || strpbrk(r->host, " \t/\\") != NULL) {
     sc_api_reply_error(reply, 400, "no Host: use https://");
@@ -264,19 +206,20 @@ static sc_api_route_result route(const sc_conn_request* request_in,
   char copy[512], *seg[8];
   http_fill_request(r, request_in->head);
   r->body = request_in->body;
-  r->nbody = request_in->body_length;
-  if(request_in->is_plain_on_tls) {
-    redirect_https(r, reply);
+  r->body_length_bytes = request_in->body_length;
+  if(request_in->is_plain_http_on_https_port) {
+    redirect_plain_http_to_https(r, reply);
     return SC_API_REPLIED;
   }
-  int n = split(r->path, copy, sizeof copy, seg, 8);
+  int n =
+    split_path_skipping_empty_segments(r->path, copy, sizeof copy, seg, 8);
   bool get = strcmp(r->method, "GET") == 0;
   bool post = strcmp(r->method, "POST") == 0;
 
 #ifdef FTWEBD_FAKE
-  /* the Wi-Fi setup portal: the fake's only (setup_fake.h) */
   if(setup_fake_route(r, reply)) return SC_API_REPLIED;
-  if(route_update(r, reply, n, seg, get, post)) return SC_API_REPLIED;
+  if(is_answered_as_an_update_route(r, reply, n, seg, get, post))
+    return SC_API_REPLIED;
 #endif
   if(n == 2 &&
      strcmp(seg[0], "setup") == 0 &&
@@ -284,9 +227,10 @@ static sc_api_route_result route(const sc_conn_request* request_in,
     route_microcode(reply, r, get, post);
     return SC_API_REPLIED;
   }
-  sc_api_request request = {r->method,       r->path,          r->query,
-                            r->token,        r->if_none_match, r->last_event_id,
-                            r->is_websocket, r->body,          r->nbody};
+  sc_api_request request = {
+    r->method,       r->path,          r->query,
+    r->token,        r->if_none_match, r->last_event_id,
+    r->is_websocket, r->body,          r->body_length_bytes};
   return control_route(&request, reply);
 }
 
@@ -317,20 +261,25 @@ static void load_lens(void) {
   fclose(f);
 }
 
-/* ftio's words while it starts */
-static void say_start(void* context, const char* text) {
+static void say_scsi_start_message(void* context, const char* text) {
   (void)context;
   fprintf(stderr, "ftwebd: %s", text);
 }
 
-/* The pump, a step of the loop's tick (the queue's changes wake the
- * loop): every change of the queue as a "queue" event; the focus map
- * stored at each job's end. */
-static void pump(void) {
+static bool has_a_task_newer_than(uint32_t* newest_id) {
+  sc_task_status task;
+  bool has_newer = false;
+  while(sc_queue_status_after(&g_queue, *newest_id, &task, NULL)) {
+    *newest_id = task.id;
+    has_newer = true;
+  }
+  return has_newer;
+}
+
+static void pump_queue_events_and_flush_focusmap_at_job_end(void) {
   static uint64_t seen;
   static uint32_t newest_id;
   static bool has_pumped, had_job;
-  sc_task_status task;
   sc_queue_status status;
   sc_queue_status_after(&g_queue, UINT32_MAX, NULL, &status);
   if(has_pumped == false || status.revision != seen) {
@@ -338,28 +287,18 @@ static void pump(void) {
     seen = status.revision;
     has_pumped = true;
   }
-  /* a task newer than any seen is a job, even one that came and went
-   * between two looks */
-  while(sc_queue_status_after(&g_queue, newest_id, &task, NULL)) {
-    newest_id = task.id;
-    had_job = true;
-  }
-  /* the job's end (the queue empty again): the focus map stored once
-   * (spec 8; a failed store stays dirty, tried at the next end) */
+  if(has_a_task_newer_than(&newest_id)) had_job = true;
   bool has_job = sc_queue_has_job(&g_queue);
-  if(had_job && !has_job) sc_focusmap_flush(&g_focusmap);
+  bool is_job_end = had_job && !has_job;
+  if(is_job_end) sc_focusmap_flush(&g_focusmap);
   had_job = has_job;
 }
 
-/* the loop's timers: the watchdog, the pump */
 static void tick(void) {
   control_tick();
-  pump();
+  pump_queue_events_and_flush_focusmap_at_job_end();
 }
 
-/* Stops cleanly: the watchdog, then the queue (a running scan aborted,
- * the scanner parked), then the streams; exits 0, or 1 when the park
- * failed. */
 static void stop_and_exit(void) {
   fprintf(stderr, "ftwebd: stopping\n");
   int32_t parked = sc_queue_stop(&g_queue);
@@ -413,8 +352,7 @@ int main(int argc, char** argv) {
   long ping_ms = SC_API_SOCKET_PING_MS;
 #ifdef FTWEBD_FAKE
   const char* setup_flash = NULL;
-  /* --update-dir: the update's folder (update.h); none: no update */
-  const char* update_dir = NULL;
+  const char* update_dir_or_null = NULL;
 #endif
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
@@ -422,7 +360,6 @@ int main(int argc, char** argv) {
     return 0;
   }
   for(i = 1; i < argc; i++) {
-    /* the flags without a value */
     if(strcmp(argv[i], "--no-tls") == 0) {
       g_is_tls = false;
       continue;
@@ -455,7 +392,7 @@ int main(int argc, char** argv) {
     else if(strcmp(argv[i], "--setup-flash") == 0)
       setup_flash = argv[++i];
     else if(strcmp(argv[i], "--update-dir") == 0)
-      update_dir = argv[++i];
+      update_dir_or_null = argv[++i];
 #endif
     else {
       usage();
@@ -471,6 +408,8 @@ int main(int argc, char** argv) {
     usage();
     return 2;
   }
+  uint32_t checked_alive_ms = (uint32_t)alive_ms;
+  uint32_t checked_ping_ms = (uint32_t)ping_ms;
   if(microcode) {
     FILE* f = fopen(microcode, "rb");
     if(!f) {
@@ -485,7 +424,8 @@ int main(int argc, char** argv) {
     return 1;
   }
 #endif
-  if(g_is_tls && (make_dir(tls_dir) != 0 || tls_init(tls_dir) != 0)) {
+  if(g_is_tls &&
+     (make_dir(tls_dir) != 0 || tls_init_key_and_certificate(tls_dir) != 0)) {
     fprintf(stderr, "ftwebd: no https (--no-tls for plain http)\n");
     return 1;
   }
@@ -493,7 +433,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot block the stop signals\n");
     return 1;
   }
-  if(sc_ws_init() != 0) {
+  if(sc_ws_init_crypto() != 0) {
     fprintf(stderr, "ftwebd: crypto init failed (the data socket)\n");
     return 1;
   }
@@ -502,17 +442,14 @@ int main(int argc, char** argv) {
    * (io_host_init does it too; the fake's does not) */
   signal(SIGPIPE, SIG_IGN);
   io_host_init();
-  if(io_scsi_init(say_start, NULL) != 0) return 1;
-  /* this run's id, random (PSA, ready since sc_ws_init): the page tells a
-   * new run's events from an earlier run's by it */
-  uint32_t boot = 0;
-  if(psa_generate_random((uint8_t*)&boot, sizeof boot) != PSA_SUCCESS) {
+  if(io_scsi_init(say_scsi_start_message, NULL) != 0) return 1;
+  uint32_t random_run_id_for_the_page = 0;
+  if(psa_generate_random((uint8_t*)&random_run_id_for_the_page,
+                         sizeof random_run_id_for_the_page) != PSA_SUCCESS) {
     fprintf(stderr, "ftwebd: no random boot id\n");
     return 1;
   }
-  sc_events_init(&g_events, boot);
-  /* the executor's events, records and the queue's changes wake the
-   * loop */
+  sc_events_init(&g_events, random_run_id_for_the_page);
   if(loop_init() != 0) {
     fprintf(stderr, "ftwebd: no wake pipe\n");
     return 1;
@@ -520,13 +457,12 @@ int main(int argc, char** argv) {
   sc_events_set_wake(&g_events, loop_wake_hook, NULL);
 
   outputs_config outputs;
-  outputs.abort = &g_queue.abort;
-  outputs.events = &g_events;
+  outputs.running_scan_abort_flag = &g_queue.abort;
+  outputs.progress_line_events = &g_events;
   outputs_init(&outputs);
-  sc_data_set_wake(outputs_data(), loop_wake_hook, NULL);
-  sc_ledger_init(&g_ledger, boot);
+  sc_data_set_wake(outputs_data_ring(), loop_wake_hook, NULL);
+  sc_ledger_init(&g_ledger, random_run_id_for_the_page);
   if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return 1;
-  /* before the scanner opens: a loader gets the stored image */
   if(make_dir(g_state_dir) != 0) {
     fprintf(stderr, "ftwebd: cannot create %s (--state-dir)\n", g_state_dir);
     return 1;
@@ -535,7 +471,7 @@ int main(int argc, char** argv) {
     return 1;
 
   scanner_config scanner;
-  scanner.microcode = microcode;
+  scanner.microcode_path_or_null = microcode;
   scanner.message = outputs_message;
   scanner_init(&scanner);
   if(scanner_open() != 0)
@@ -544,18 +480,20 @@ int main(int argc, char** argv) {
   sc_queue_config config;
   memset(&config, 0, sizeof config);
   config.lens = &g_lens;
-  config.lamp = QUEUE_LAMP;
+  config.lamp = QUEUE_SCAN_LAMP_LEVEL;
   config.first_hold_ms = scanner_first_hold_ms();
   config.outputs = outputs_for_queue();
   config.scanner = scanner_for_queue();
   config.ledger = &g_ledger;
-  config.now_ms = control_clock;
+  config.monotonic_ms_or_null = control_clock;
   config.message = outputs_message;
   config.changed = loop_wake_hook;
   sc_queue_init(&g_queue, &config);
-  sc_data_watch(outputs_data(), control_clock, stop_unread, NULL);
+  sc_data_watch(outputs_data_ring(), control_clock, stop_task_nobody_reads,
+                NULL);
 #ifdef FTWEBD_FAKE
-  if(update_dir != NULL && update_init(update_dir, &g_queue, &g_events) != 0)
+  if(update_dir_or_null != NULL &&
+     update_init(update_dir_or_null, &g_queue, &g_events) != 0)
     return 1;
 #endif
   sc_api_config api;
@@ -565,14 +503,12 @@ int main(int argc, char** argv) {
   api.focusmap = &g_focusmap;
   api.events = &g_events;
   api.platform = platform_posix(g_www);
-  /* safe: alive_ms was checked to be 100..SC_SESSION_ALIVE_MS */
-  api.alive_ms = (uint32_t)alive_ms;
+  api.controller_alive_ms = checked_alive_ms;
   api.version = FT_VERSION;
-  api.check_file = check_file;
-  api.data = outputs_data();
-  /* safe: ping_ms was checked to be 100..60000 */
-  api.ping_ms = (uint32_t)ping_ms;
-  api.gone = drop_data;
+  api.check_file = check_focus_or_dmax_text;
+  api.data_ring = outputs_data_ring();
+  api.data_socket_ping_ms = checked_ping_ms;
+  api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_is_alive;
   sc_api_init(&g_api, &api);
   control_init(&g_api);
   if(sc_queue_start(&g_queue) != 0 || catch_stop() != 0) {
@@ -581,7 +517,7 @@ int main(int argc, char** argv) {
   }
 
   ls = socket(AF_INET, SOCK_STREAM, 0);
-  sock_private(ls);
+  keep_socket_from_child_processes(ls);
   setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
   memset(&a, 0, sizeof a);
   a.sin_family = AF_INET;

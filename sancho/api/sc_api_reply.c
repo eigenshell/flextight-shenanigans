@@ -15,10 +15,17 @@
 static const char JSON[] = "application/json";
 static const char NO_STORE[] = "no-store";
 
-/* a chunk's size line at its longest ("%x\r\n": 8 hex digits), its CRLF
- * after, and the last chunk */
-#define CHUNK_HEAD 10
-#define CHUNK_TAIL 2
+enum { STAGE_HEAD_NEXT, STAGE_BODY_NEXT, STAGE_DONE };
+
+#define ERROR_BRACES_ROOM 16
+#define JSON_QUOTES_LENGTH 2
+#define ERROR_BRACES "{\"error\":}"
+typedef char error_braces_fit_their_room
+  [sizeof ERROR_BRACES - 1 <= ERROR_BRACES_ROOM ? 1 : -1];
+
+#define CHUNK_SIZE_HEX_DIGITS_MAX 8
+#define CHUNK_SIZE_LINE_MAX (CHUNK_SIZE_HEX_DIGITS_MAX + 2)
+#define CHUNK_END_CRLF_LENGTH 2
 static const char LAST_CHUNK[] = "0\r\n\r\n";
 #define LAST_CHUNK_LENGTH (sizeof LAST_CHUNK - 1)
 
@@ -28,17 +35,13 @@ void sc_api_reply_end(sc_api_reply* reply) {
   if(end != NULL) end(reply->state);
 }
 
-void* sc_api_reply_state(sc_api_reply* reply, size_t size) {
-  if(size > SC_API_STATE_MAX) return NULL;
-  /* the state there before is ended first: the room is reused */
+void* sc_api_reply_state(sc_api_reply* reply, size_t state_bytes) {
+  if(state_bytes > SC_API_STATE_MAX) return NULL;
   sc_api_reply_end(reply);
   memset(reply->scratch.bytes, 0, SC_API_STATE_MAX);
   return reply->scratch.bytes;
 }
 
-/* the reply emptied for a new head, the state before it ended (not the
- * scratch: a state the handler just put there is the new reply's); its
- * keep-alive (the request's, set by the transport) kept */
 static void begin(sc_api_reply* reply, int code, const char* type,
                   const char* cache, sc_api_body body) {
   bool is_keep_alive = reply->head.is_keep_alive;
@@ -54,8 +57,8 @@ static void begin(sc_api_reply* reply, int code, const char* type,
   reply->pieces = NULL;
   reply->stream = NULL;
   reply->state = NULL;
-  reply->stage = 0;
-  reply->sent = 0;
+  reply->stage = STAGE_HEAD_NEXT;
+  reply->body_bytes_sent = 0;
 }
 
 void sc_api_reply_bytes(sc_api_reply* reply, int code, const char* type,
@@ -70,11 +73,12 @@ void sc_api_reply_bytes(sc_api_reply* reply, int code, const char* type,
   reply->head.length = n;
 }
 
-void sc_api_reply_json(sc_api_reply* reply, int code, const char* format, ...) {
+void sc_api_reply_json(sc_api_reply* reply, int code, const char* printf_format,
+                       ...) {
   char text[SC_API_FIXED_MAX];
   va_list arguments;
-  va_start(arguments, format);
-  int written = vsnprintf(text, sizeof text, format, arguments);
+  va_start(arguments, printf_format);
+  int written = vsnprintf(text, sizeof text, printf_format, arguments);
   va_end(arguments);
   if(written < 0 || (size_t)written >= sizeof text) {
     sc_api_reply_error(reply, 500, "reply too long");
@@ -84,10 +88,9 @@ void sc_api_reply_json(sc_api_reply* reply, int code, const char* format, ...) {
 }
 
 void sc_api_reply_error(sc_api_reply* reply, int code, const char* message) {
-  /* the message cut, then escaped at its longest (six bytes a
-   * character, the quotes), leaving room for the braces */
-  char escaped[SC_API_FIXED_MAX - 16];
-  char cut[(sizeof escaped - 2) / 6];
+  char escaped[SC_API_FIXED_MAX - ERROR_BRACES_ROOM];
+  char cut[(sizeof escaped - JSON_QUOTES_LENGTH) /
+           SC_BODY_ESCAPED_BYTES_PER_CHARACTER_MAX];
   snprintf(cut, sizeof cut, "%s", message);
   if(sc_body_write_string(cut, escaped, sizeof escaped) < 0) {
     snprintf(escaped, sizeof escaped, "\"error\"");
@@ -95,8 +98,6 @@ void sc_api_reply_error(sc_api_reply* reply, int code, const char* message) {
   begin(reply, code, JSON, NO_STORE, SC_API_BODY_FIXED);
   int written =
     snprintf(reply->fixed, sizeof reply->fixed, "{\"error\":%s}", escaped);
-  /* cannot be cut: escaped is shorter than fixed by more than the
-   * braces */
   reply->fixed_length = (uint32_t)written;
   reply->head.length = (uint64_t)written;
 }
@@ -104,8 +105,6 @@ void sc_api_reply_error(sc_api_reply* reply, int code, const char* message) {
 void sc_api_reply_not_modified(sc_api_reply* reply, const char* cache,
                                const char* etag) {
   begin(reply, 304, NULL, cache, SC_API_BODY_FIXED);
-  /* no Content-Length: a 304 has no body, and its length would have to
-   * be the file's */
   reply->head.length = SC_HTTP_NO_LENGTH;
   sc_api_reply_set_etag(reply, etag);
 }
@@ -117,7 +116,6 @@ void sc_api_reply_redirect(sc_api_reply* reply, const char* location) {
     return;
   }
   begin(reply, 301, NULL, NULL, SC_API_BODY_FIXED);
-  /* the Location kept in fixed; the body (fixed_length) is empty */
   memcpy(reply->fixed, location, n + 1);
   reply->head.location = reply->fixed;
   reply->head.length = 0;
@@ -147,8 +145,7 @@ static int32_t next_memory(void* state, char* out, size_t capacity) {
   if(n > capacity) n = capacity;
   memcpy(out, m->bytes + m->at, n);
   m->at += n;
-  /* safe: n <= capacity, which a pull keeps far below 2 GB */
-  return (int32_t)n;
+  return sc_api_pulled_length_or_failed(n);
 }
 
 static void end_memory(void* state) {
@@ -183,79 +180,78 @@ void sc_api_reply_set_etag(sc_api_reply* reply, const char* etag) {
   reply->head.etag = reply->etag;
 }
 
-/* as much of the fixed body as fits after out[*length] */
 static void pull_fixed(sc_api_reply* reply, char* out, size_t capacity,
                        size_t* length) {
-  uint64_t left = reply->fixed_length - reply->sent;
+  uint64_t left = reply->fixed_length - reply->body_bytes_sent;
   size_t room = capacity - *length;
   size_t n = left < room ? (size_t)left : room;
-  memcpy(out + *length, reply->fixed + reply->sent, n);
+  memcpy(out + *length, reply->fixed + reply->body_bytes_sent, n);
   *length += n;
-  reply->sent += n;
-  if(reply->sent == reply->fixed_length) reply->stage = 2;
+  reply->body_bytes_sent += n;
+  if(reply->body_bytes_sent == reply->fixed_length) reply->stage = STAGE_DONE;
 }
 
-/* one piece framed as a chunk at out[*length]: its size line, the piece
- * (written after the longest size line, moved down), its CRLF */
-static int32_t pull_chunk(sc_api_reply* reply, char* out, size_t room,
-                          size_t* length) {
-  char* at = out + *length;
-  int32_t n = reply->pieces(reply->state, at + CHUNK_HEAD,
-                            room - CHUNK_HEAD - CHUNK_TAIL - LAST_CHUNK_LENGTH);
+static int32_t pull_piece_as_chunk(sc_api_reply* reply, char* out, size_t room,
+                                   size_t* length) {
+  char* size_line_at = out + *length;
+  char* piece_after_longest_size_line = size_line_at + CHUNK_SIZE_LINE_MAX;
+  int32_t n = reply->pieces(
+    reply->state, piece_after_longest_size_line,
+    room - CHUNK_SIZE_LINE_MAX - CHUNK_END_CRLF_LENGTH - LAST_CHUNK_LENGTH);
   if(n <= 0) return n;
-  char size[CHUNK_HEAD + 1];
-  int k = snprintf(size, sizeof size, "%" PRIx32 "\r\n", (uint32_t)n);
-  memmove(at + k, at + CHUNK_HEAD, (size_t)n);
-  memcpy(at, size, (size_t)k);
-  memcpy(at + k + n, "\r\n", CHUNK_TAIL);
-  *length += (size_t)k + (size_t)n + CHUNK_TAIL;
+  char size_line[CHUNK_SIZE_LINE_MAX + 1];
+  int k = snprintf(size_line, sizeof size_line, "%" PRIx32 "\r\n", (uint32_t)n);
+  char* piece_at = size_line_at + k;
+  memmove(piece_at, piece_after_longest_size_line, (size_t)n);
+  memcpy(size_line_at, size_line, (size_t)k);
+  memcpy(piece_at + n, "\r\n", CHUNK_END_CRLF_LENGTH);
+  *length += (size_t)k + (size_t)n + CHUNK_END_CRLF_LENGTH;
   return n;
 }
 
-/* pieces after out[*length] while a whole one (and its frame) fits; -1
- * failed */
 static int32_t pull_pieces(sc_api_reply* reply, char* out, size_t capacity,
                            size_t* length) {
   bool is_chunked = reply->head.is_chunked;
-  size_t frame = is_chunked ? CHUNK_HEAD + CHUNK_TAIL + LAST_CHUNK_LENGTH : 0;
+  size_t frame =
+    is_chunked ? CHUNK_SIZE_LINE_MAX + CHUNK_END_CRLF_LENGTH + LAST_CHUNK_LENGTH
+               : 0;
   while(capacity - *length >= SC_API_PIECE_MAX + frame) {
     size_t room = capacity - *length;
     int32_t n;
     if(is_chunked) {
-      n = pull_chunk(reply, out, room, length);
+      n = pull_piece_as_chunk(reply, out, room, length);
     } else {
       n = reply->pieces(reply->state, out + *length, room);
       if(n > 0) *length += (size_t)n;
     }
     if(n < 0) return -1;
     if(n == 0) {
-      /* the end: a known length must have been met */
       if(is_chunked) {
         memcpy(out + *length, LAST_CHUNK, LAST_CHUNK_LENGTH);
         *length += LAST_CHUNK_LENGTH;
-      } else if(reply->sent != reply->head.length) {
+      } else if(reply->body_bytes_sent != reply->head.length) {
         return -1;
       }
-      reply->stage = 2;
+      reply->stage = STAGE_DONE;
       break;
     }
-    reply->sent += (uint64_t)n;
-    if(!is_chunked && reply->sent > reply->head.length) return -1;
+    reply->body_bytes_sent += (uint64_t)n;
+    if(!is_chunked && reply->body_bytes_sent > reply->head.length) return -1;
   }
   return 0;
 }
 
 int32_t sc_api_reply_pull(sc_api_reply* reply, char* out, size_t capacity) {
   size_t length = 0;
-  if(reply->stage == 2) return SC_API_PULL_DONE;
-  if(reply->stage == 0) {
+  if(reply->stage == STAGE_DONE) return SC_API_PULL_DONE;
+  if(reply->stage == STAGE_HEAD_NEXT) {
     int32_t n = sc_http_format_head(&reply->head, out, capacity);
     if(n < 0) {
       sc_api_reply_end(reply);
       return SC_API_PULL_FAILED;
     }
     length = (size_t)n;
-    reply->stage = 1;
+    reply->stage = STAGE_BODY_NEXT;
   }
   int32_t failed = 0;
   switch(reply->body) {
@@ -266,7 +262,6 @@ int32_t sc_api_reply_pull(sc_api_reply* reply, char* out, size_t capacity) {
       failed = pull_pieces(reply, out, capacity, &length);
       break;
     case SC_API_BODY_STREAM: {
-      /* the head goes alone: a stream's first bytes may be a while */
       if(length > 0) break;
       int32_t n = reply->stream(reply->state, out, capacity);
       if(n < 0) failed = -1;
@@ -278,7 +273,7 @@ int32_t sc_api_reply_pull(sc_api_reply* reply, char* out, size_t capacity) {
     sc_api_reply_end(reply);
     return SC_API_PULL_FAILED;
   }
-  if(reply->stage == 2) sc_api_reply_end(reply);
-  if(length > 0) return (int32_t)length;
-  return reply->stage == 2 ? SC_API_PULL_DONE : SC_API_PULL_NOTHING;
+  if(reply->stage == STAGE_DONE) sc_api_reply_end(reply);
+  if(length > 0) return sc_api_pulled_length_or_failed(length);
+  return reply->stage == STAGE_DONE ? SC_API_PULL_DONE : SC_API_PULL_NOTHING;
 }

@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* purity_scanner.sh's negative sample: one call of each kind a scanner
- * unit must not make (heap, files, stdio, parsing, the clock, exit), and
- * vsnprintf, which only ft.o may call */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,8 +23,6 @@ int scanner_bad(const char* path, const char* text) {
   return value;
 }
 
-/* the heap, each call in a function of its own so none is optimised
- * away */
 void* scanner_bad_allocate(size_t size) { return malloc(size); }
 void* scanner_bad_allocate_zeroed(size_t count) { return calloc(count, 1); }
 void* scanner_bad_resize(void* memory, size_t size) {

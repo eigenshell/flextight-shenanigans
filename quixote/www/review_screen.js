@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The review screen's markup and styles: the frame states' colours, the
-// CSS and HTML put in once, the work area fitted to the screen.
-// A part of the review screen: review.js lists the parts.
 "use strict";
 
-// a frame's state's colour: its box on the strip bar and its word beside
-// the large view (pending: the ink)
-const SC = {
+const FRAME_STATE_COLOURS = {
   pending: "#f4f1ea",
   confirmed: "#ffd100",
   queued: "#5b95ff",
@@ -15,14 +10,7 @@ const SC = {
   retry: "#ff3b30",
   skipped: "#8f8f8f",
 };
-// the image beds' fill (index.html's --bed)
-const BED = "#161616";
-// the review's work area (wide screens): the strip bar, the progress,
-// the status (a fixed height, its own scroll: words coming and going
-// never move the large view) and the large view on the left, the
-// frame's panel down the right, all in one screen (--top: where it
-// starts, fitWork); the jobs and the log under it. A phone: one column,
-// as long as it is
+const BED_FILL_COLOUR = "#161616";
 const REVIEW_CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px 24px;height:calc(100dvh - var(--top,0px) - 14px);min-height:560px;margin-bottom:26px}
 .work>.bar{grid-area:1/1}.work>.prog{grid-area:2/1;margin:0;height:14px}.work>.sts{grid-area:3/1;min-width:0;height:88px;overflow:auto}.work>#bw{grid-area:4/1}
 .work>aside{grid-area:1/2/5/3;align-self:start;max-height:100%;display:flex;flex-direction:column;padding:30px 10px 10px 14px}.pan{overflow:auto;min-height:0;padding:0 4px 6px 0}
@@ -30,12 +18,12 @@ const REVIEW_CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 3
 .sw{position:relative}#live{display:block;width:100%;height:auto;max-height:140px;object-fit:contain;cursor:pointer;image-rendering:auto;touch-action:none}
 #marks{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
 .prog{margin:18px 0 14px;height:26px;border:var(--b);background:var(--plate);overflow:hidden}
-.prog div{height:100%;width:0;border-right:var(--b);background:repeating-linear-gradient(-45deg,${SC.scanning} 0 10px,var(--yel) 10px 20px) 0 0/28px 28px;transition:width .3s}
+.prog div{height:100%;width:0;border-right:var(--b);background:repeating-linear-gradient(-45deg,${FRAME_STATE_COLOURS.scanning} 0 10px,var(--yel) 10px 20px) 0 0/28px 28px;transition:width .3s}
 #rv:has(#stop:enabled) #pb{animation:p 1s linear infinite}@keyframes p{to{background-position:28px 0}}
 #rv .st{flex:1;min-height:1.4em}
-.stop:enabled{background:var(--red);color:#fff}.ok{background:${SC.done}}
+.stop:enabled{background:var(--red);color:#fff}.ok{background:${FRAME_STATE_COLOURS.done}}
 #fz{display:block;width:240px;height:64px;border:var(--b)}
-${Object.entries(SC)
+${Object.entries(FRAME_STATE_COLOURS)
   .map(([k, c]) => "." + k.split(" ")[0] + "{--c:" + c + "}")
   .join("")}
 .tag{display:inline-block;font:700 11px var(--m);background:var(--c,var(--plate));border:2px solid var(--ink);padding:1px 6px;text-transform:uppercase}
@@ -58,7 +46,7 @@ dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 
 #km td{padding:3px 10px 3px 0;border:0}
 @media (min-width:701px){#rv aside :is(button,select){min-height:36px}#rv .k button{min-height:34px}#rv aside label{min-height:30px;border:0;gap:6px}#rv aside .row{margin-top:8px;gap:4px 14px}#rv .k{padding:3px 0}#rv .acts button{padding:3px 2px}}
 @media (max-width:700px){#rv .work{display:block;height:auto;min-height:0}.work>*{margin-bottom:14px}.work>.prog{margin:18px 0 14px;height:26px}.work>aside{max-height:none}.work>.sts{height:auto;overflow:visible}.pan{overflow:visible}#bw{display:block;text-align:center}#bw.z{max-height:80vh;text-align:left}#toast{left:16px}}`;
-const HTML = `<div class="work" id="rvw"><div class="bar"><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
+const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
 <div class="prog"><div id="pb"></div></div>
 <div class="sts"><div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="inv" aria-pressed="false" disabled title="the whole strip printed (its own balance, over what has come so far)">Invert</button><button id="clr" hidden>Clear queue</button><button id="alw" hidden>Allow the folder and go on</button><button id="again" hidden>Preview again</button><button id="stop" class="stop" disabled>Stop</button></div>
 <div class="note"><span id="gridn"></span></div>
@@ -79,11 +67,7 @@ const HTML = `<div class="work" id="rvw"><div class="bar"><div class="sw"><canva
 <div id="toast" hidden><span id="tt"></span><button id="tc">Cancel</button></div>
 <dialog id="dlg"><p id="dq"></p><div class="row"><button id="dr">Rescan (R)</button><button id="dk">Keep old crop (K)</button><button id="dx">Cancel (Esc)</button></div></dialog>
 <div id="km" hidden></div>`;
-// the work area in one screen (CSS: wider than a phone): the large view
-// fills its bed; a phone's bed is as tall as its print
 const wideView = () => !matchMedia("(max-width:700px)").matches;
-// the work area's top on the page (--top: its height is the rest of the
-// screen), measured again when the header above it changes
 function fitWork() {
   const w = $("rvw");
   if (w) w.style.setProperty("--top", Math.round(w.getBoundingClientRect().top + scrollY) + "px");

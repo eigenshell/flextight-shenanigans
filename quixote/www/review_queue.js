@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The scanner's queue followed: its event stream, snapshots, this
-// strip's tasks.
-// A part of the review screen: review.js lists the parts.
 "use strict";
 
-// the box's last snapshot: a task still there by name goes on from the
-// records this browser holds (stream.js)
 let lastQ = { tasks: [] };
+const eventSourceGaveUpReconnecting = (source) => source.readyState === EventSource.CLOSED;
 // the strip whose review has reset the scan's state and handles its
 // queue from here on (review: its snapshot replayed); until then a
 // snapshot only becomes lastQ: a task pulled before the reset would be
-// let go by it (its writer failed, tk cleared) and not pulled again
+// let go by it (its writer failed, stripTasksById cleared) and not pulled again
 let reviewed = "";
 const taskOf = (s, name) =>
   lastQ.tasks.find((x) => x.strip === s && x.name === name);
@@ -18,21 +14,17 @@ const sdOpen = (s, name) => {
   const t = taskOf(s, name);
   return { strip: s, name, id: t ? t.id : 0, boot: t ? lastQ.boot || 0 : 0, live: 1 };
 };
-// a window task's name: its frames, then its window hashed (ft("tasks"));
-// _g<k>: a rescan of the same window
-const WIN = /^w(\d\d(?:\.\d\d)*)_h[0-9a-f]{8}(?:_g\d+)?$/,
-  framesOf = (n) => n.match(WIN)[1].split(".").map(Number);
-// through bq: no enqueue or unconfirm between the DELETE and the frames
-// marked
+const WINDOW_TASK_NAME = /^w(\d\d(?:\.\d\d)*)_h[0-9a-f]{8}(?:_g\d+)?$/,
+  framesOf = (n) => n.match(WINDOW_TASK_NAME)[1].split(".").map(Number);
 const clearQ = () =>
-  (bq = bq
+  (queueChangesInTurn = queueChangesInTurn
     .then(async () => {
       qTouch++;
       await api("/api/tasks?state=queued", { method: "DELETE" });
-      for (const [id, j] of tk)
+      for (const [id, j] of stripTasksById)
         if (j.state === "queued" && j.kind !== "preview") {
-          for (const n of j.frames) if (dec[n] === "confirmed") failed.add(n);
-          tk.delete(id);
+          for (const n of j.frames) if (dec[n] === "confirmed") framesToRetry.add(n);
+          stripTasksById.delete(id);
         }
       jobs();
       drawMarks();
@@ -40,72 +32,45 @@ const clearQ = () =>
     })
     .catch((e) => st(e.message, 1)));
 const ended = (s) => /^(done|failed|stopped)$/.test(s);
-// the open window task a frame is in: queued, running, waiting, or ended
-// with its end not handled here yet (its window's files being written)
 const jobOf = (n) =>
-  [...tk.values()].find(
+  [...stripTasksById.values()].find(
     (j) => !j.closed && j.kind !== "preview" && j.frames.includes(n),
   );
-// this strip's preview, while its lines are still coming (the page's
-// view: until the last line of its data is fed, whatever the box
-// says)
 const pvOpen = () =>
-  [...tk.values()].find((j) => j.kind === "preview" && !j.closed);
-// a window task whose sweep waits for the page's answer (or is not
-// answered yet): the windows after it wait for its offset
+  [...stripTasksById.values()].find((j) => j.kind === "preview" && !j.closed);
 const sweeping = () =>
-  [...tk.values()].some(
+  [...stripTasksById.values()].some(
     (j) => !j.closed && j.body && j.body.focus.sweep && !j.answered,
   );
-// bq: the queue's changes, one at a time (enqueue, unconfirm, clearQ,
-// onQueue); live: the box's queued|running|waiting task ids, as the last
-// snapshot had them
-let bq = Promise.resolve(),
-  live = new Set();
-// the queue (one event stream: "queue" snapshots, "session" changes, the
-// tasks' "line"s): this strip's tasks followed; a sweep waiting answered;
-// an ended task's frames that did not land to retry. After a 507 the
-// frames wait until a task leaves the queued|running|waiting set (ended
-// or dropped: a slot free), not for any snapshot
-// esFailures: the stream's failures in a row (retry.js's waits; its
-// opening starts them over)
-let esFailures = 0;
-// The stream is what the page waits on for Sancho's state, said to the
-// other modules as window events (none of them asks Sancho by time):
-//   sancho:open     the stream (re)opened: what changed while it was not
-//                   is unknown, ask again (a restart lands here too)
-//   sancho:changed  a part's state changed (detail: "microcode" or
-//                   "update"; Sancho's sc_events_changed): ask its route
-//   sancho:state    a queue snapshot or a session change was handled
+let queueChangesInTurn = Promise.resolve(),
+  boxActiveTaskIds = new Set();
+let eventStreamFailuresInARow = 0;
+const SANCHO_STREAM_OPENED_ASK_AGAIN = "sancho:open",
+  SANCHO_PART_CHANGED_ASK_ITS_ROUTE = "sancho:changed",
+  SANCHO_STATE_HANDLED = "sancho:state";
 const sanchoSay = (type, detail) => dispatchEvent(new CustomEvent(type, { detail }));
 function watchQ() {
-  if (es) es.close();
-  const me = (es = new EventSource("/api/tasks/events" + (tok ? "?token=" + tok : "")));
+  if (eventStream) eventStream.close();
+  const me = (eventStream = new EventSource("/api/tasks/events" + (sessionToken ? "?token=" + sessionToken : "")));
   me.onopen = () => {
-    esFailures = 0;
-    sanchoSay("sancho:open");
+    eventStreamFailuresInARow = 0;
+    sanchoSay(SANCHO_STREAM_OPENED_ASK_AGAIN);
   };
-  me.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)).then(() => sanchoSay("sancho:state")));
+  me.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)).then(() => sanchoSay(SANCHO_STATE_HANDLED)));
   me.addEventListener("session", (e) => {
     onSession(JSON.parse(e.data));
-    sanchoSay("sancho:state");
+    sanchoSay(SANCHO_STATE_HANDLED);
   });
-  me.addEventListener("changed", (e) => sanchoSay("sancho:changed", JSON.parse(e.data)));
+  me.addEventListener("changed", (e) => sanchoSay(SANCHO_PART_CHANGED_ASK_ITS_ROUTE, JSON.parse(e.data)));
   me.addEventListener("line", (e) => {
     const d = JSON.parse(e.data);
     onLine(d.text, d.id);
   });
-  // refused (Sancho holds one controller stream and two viewers': 503)
-  // or failed for good: a closed EventSource does not try again by
-  // itself, so this does, while it is still the page's, after the page's
-  // retry wait (retry.js; never given up: the page needs the stream). A
-  // dropped connection is the EventSource's own to open again
   me.onerror = () => {
-    if (me.readyState === EventSource.CLOSED)
-      retryPause(esFailures++).p.then(() => es === me && watchQ());
+    if (eventSourceGaveUpReconnecting(me))
+      retryPause(eventStreamFailuresInARow++).p.then(() => eventStream === me && watchQ());
   };
 }
-// the box's own troubles, on every screen
 const warn = (q) =>
   ($("wn").textContent = [
     q.is_park_failed
@@ -114,39 +79,24 @@ const warn = (q) =>
   ]
     .filter((x) => x)
     .join(" · "));
-// a snapshot older than the one handled (review()'s, fetched before the
-// stream's newer one came): stale, its states gone by. Another run's
-// (Sancho started again: rev from 0, a new boot id) is never stale
 function staleQ(q) {
   return q.boot === lastQ.boot && q.rev < lastQ.rev;
 }
-// a snapshot reconciled with the page's tasks by the engine (qx_queue.c
-// "step": what it reads of the page, and the time it first saw a sweep
-// wait), its actions done here in its order. Sancho started again
-// (another boot id): its task ids start at 1 again, so the old run's
-// tasks leave (their spools stay: their files name the run). Ended
-// before this page saw it: its frames not landed to retry (a preview
-// this page streams: its end is handled when done). A task's data comes
-// into this browser while the box holds it (before its end is handled:
-// its frames' files written as it comes); the preview stays running
-// here until its last line is fed. Queued tasks gone from the box
-// (dropped elsewhere) leave; a snapshot older than a task just posted
-// does not list it yet
 const qStep = (q, now) =>
   JSON.stringify({
     q,
     last: { boot: lastQ.boot, rev: lastQ.rev },
-    live: [...live],
+    live: [...boxActiveTaskIds],
     strip: cur,
     review: location.hash.slice(1, 3) === "s=",
     control: ctl(),
     reviewed,
-    full,
-    preview_live: !!sv.live,
-    took_over: [...tookOver],
-    landed,
+    full: queueFull,
+    preview_live: !!streamedPreview.live,
+    took_over: [...tasksEndedByOurTakeOver],
+    landed: framesWithDngInLibrary,
     dec,
-    tasks: [...tk.values()].map((j) => ({
+    tasks: [...stripTasksById.values()].map((j) => ({
       id: j.id,
       kind: j.kind,
       state: j.state,
@@ -158,46 +108,42 @@ const qStep = (q, now) =>
     kept: q.tasks.map((x) => (x.strip === cur ? kept(x.name) : null)),
     now,
   });
-// paths (key lists) of o set to undefined: what the engine's JSON leaves
-// out
-const unset = (o, ps) => {
-  for (const p of ps) p.slice(0, -1).reduce((t, k) => t[k], o)[p[p.length - 1]] = undefined;
+const unsetWhatJsonLeftOut = (o, keyPaths) => {
+  for (const p of keyPaths) p.slice(0, -1).reduce((t, k) => t[k], o)[p[p.length - 1]] = undefined;
 };
 function qApply(q, acts) {
   for (const [a, x, p, u] of acts) {
-    const j = tk.get(x);
+    const j = stripTasksById.get(x);
     switch (a) {
       case "newRun": newRun(); break;
-      case "seen": live = new Set(x); lastQ = q; break;
+      case "seen": boxActiveTaskIds = new Set(x); lastQ = q; break;
       case "warn": warn(q); break;
-      case "viewer": qtLate &= ~2; return viewerQ(q);
-      case "new": unset(x, p); tk.set(x.id, x); break;
-      case "fail": failed.add(x); break;
-      case "set": Object.assign(j, p); unset(j, u); break;
+      case "viewer": staleDrawingBits &= ~STALE_JOBS; return viewerQ(q);
+      case "new": unsetWhatJsonLeftOut(x, p); stripTasksById.set(x.id, x); break;
+      case "fail": framesToRetry.add(x); break;
+      case "set": Object.assign(j, p); unsetWhatJsonLeftOut(j, u); break;
       case "keep": keep(j); break;
       case "pull": pull(j); break;
       case "follow": follow(j); break;
       case "answer": answer(j); break;
       case "done": done(j); break;
-      case "drop": tk.delete(x); break;
+      case "drop": stripTasksById.delete(x); break;
       case "show": jobs(); drawMarks(); break;
-      case "start": full = 0; maybeStart(); break;
+      case "start": queueFull = 0; maybeStart(); break;
     }
   }
 }
 const onQueue = (q) =>
-  (bq = bq
+  (queueChangesInTurn = queueChangesInTurn
     .then(() => {
       const now = Date.now();
-      return onNow("step", () => qStep(q, now), (r) => qApply(q, r.do));
+      return queueCallUntilInputHolds("step", () => qStep(q, now), (r) => qApply(q, r.do));
     })
     .catch((e) => st(e.message, 1)));
-// the page's tasks of an earlier run let go: their pulls stopped (Sancho
-// holds none of their records now)
 function newRun() {
-  for (const j of tk.values()) if (j.td && j.td.state !== "done") SD.drop(j.td);
-  tk.clear();
-  live = new Set();
+  for (const j of stripTasksById.values()) if (j.td && j.td.state !== "done") SD.drop(j.td);
+  stripTasksById.clear();
+  boxActiveTaskIds = new Set();
 }
 const what = (j) =>
   j.kind === "preview"

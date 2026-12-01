@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Synthetic flat-fielded previews with known frames (detection tests). */
 #ifndef SYNTH_H
 #define SYNTH_H
 #include "ft.h"
@@ -9,76 +8,73 @@
 typedef struct {
   int px, lines;
   double y_mm_per_line, x_mm_per_px;
-  double x_mm0; /* mm at pixel 0 (default 0) */
+  double x_mm_at_pixel_0;
   ft_film film;
-  double film_y0, film_y1; /* film along, mm (holder metal outside) */
-  double film_x0, film_x1; /* film edges across, mm */
-  double img_x0, img_x1;   /* image area across, mm */
+  double film_along_start_mm, film_along_end_mm;
+  double film_across_start_mm, film_across_end_mm;
+  double image_across_start_mm, image_across_end_mm;
   double tilt_deg;
   int nframes;
   struct {
     double y0, len;
     int blank;
   } fr[SYNTH_MAX];
-  int npatch; /* base-like rectangles inside frames */
+  int base_like_patch_count;
   struct {
     double y0, y1, x0, x1;
-  } patch[4];
-  int blob; /* base-like circle */
+  } base_like_patches[4];
+  int has_base_like_blob;
   double blob_y, blob_x, blob_r;
   unsigned seed;
-  /* realistic degradations (all off after synth_default) */
-  float base[3];             /* film base transmittance */
-  double blur_mm;            /* separable box blur radius */
-  double grain;              /* multiplicative Gaussian, fraction */
-  double noise;              /* additive Gaussian sigma */
-  double drift;              /* base gain 1 + drift*sin(2 pi y / len) */
-  int nspeck;                /* open-beam specks on the film */
-  double speck_r;            /* their radius, mm */
-  int open_outside;          /* holder outside the film is open */
-  double metal, metal_noise; /* holder metal level (0: 0.0005), sigma */
-  double win_x0, win_x1;     /* holder window across, mm (metal
-                                outside; both 0: no window) */
-  double cut_mm;             /* strip start cut diagonally: open
-                                beam over this much along */
-  int nopen;                 /* open holder between loose pieces */
+  float base_transmittance[3];
+  double box_blur_radius_mm;
+  double multiplicative_grain_fraction;
+  double additive_noise_sigma;
+  double base_gain_sine_drift;
+  int open_beam_speck_count;
+  double speck_radius_mm;
+  int is_holder_open_outside_film;
+  double metal_level_or_0_for_default, metal_noise_sigma;
+  double holder_window_across_start_mm_or_0, holder_window_across_end_mm_or_0;
+  double diagonal_start_cut_along_mm;
+  int open_gap_between_pieces_count;
   struct {
     double y0, y1;
-  } open[4];
-  int nleak; /* light leaks: dense rectangles */
+  } open_gaps_between_pieces[4];
+  int dense_light_leak_count;
   struct {
     double y0, y1, x0, x1;
-  } leak[4];
+  } dense_light_leaks[4];
 } synth_spec;
 
 void synth_default(synth_spec* s, ft_film film);
 void synth_add(synth_spec* s, double y0, double len, int blank);
-float* synth_preview(const synth_spec* s); /* caller frees */
+float* synth_malloc_preview(const synth_spec* s);
 
-/* A window scan as ft writes it for a share job: raw lines with the
- * tri-linear rows offset (aligned row l = R of raw l + 2k, G of l + k, B
- * of l; k = 12 / bin), dark 300 and white 5000 everywhere, 200 + 50
- * calibration lines. Film fills the window; frames and base-like patches
- * at their true places, holder mm. */
+#define SYNTH_WINDOW_DARK_DN 300
+#define SYNTH_WINDOW_WHITE_DN 5000
+#define SYNTH_WINDOW_DARK_CALIBRATION_LINES 200
+#define SYNTH_WINDOW_WHITE_CALIBRATION_LINES 50
+
 typedef struct {
   double ppi;
   int bin;
-  double y0_mm, len_mm; /* window along */
-  double x0_mm, w_mm;   /* window across (approximately) */
+  double along_start_mm, along_length_mm;
+  double across_start_mm, across_width_approximate_mm;
   int nfr;
   double fy0[8], flen[8];
-  int npatch;
+  int base_like_patch_count;
   struct {
     double y0, y1, x0, x1;
-  } patch[4];
-  int open; /* no film: open beam everywhere */
+  } base_like_patches[4];
+  int is_open_beam_without_film;
 } synth_win;
 
 typedef struct {
-  unsigned short *raw, *cal; /* NULL: out of memory */
+  unsigned short *raw, *cal;
   int lines, px, cal_lines;
-  long x, y;     /* first output px, first line (.txt) */
-  float base[3]; /* the film base transmittance */
+  long first_output_pixel, first_line;
+  float base_transmittance[3];
 } synth_win_scan;
 
 void synth_window(const synth_win* w, synth_win_scan* s);

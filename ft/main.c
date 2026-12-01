@@ -1,22 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/*
- * main.c — ft, the FlexTight II (Precision II) proof-of-concept console
- * tool.
- *
- * Talks to the scanner directly (io_scsi.h): SG_IO on the scanner's
- * /dev/sgN (io_scsi_posix.c), opened exclusively. Build: make (Makefile).
- *
- * Device: sc_find_and_open_scanner() picks the node whose INQUIRY says
- * Imacon.
- *
- * SAFETY: every descriptor sent is one FlexColor sent, byte for byte. The
- * only fields ever patched are the resolution (BE u32 @10, goto/move on the
- * idle template) and the start line (BE u32 @18, scan -y; FlexColor's own
- * 3f frames differ only there), both clamped to ranges FlexColor used, plus
- * the window and lens/CCD fields of synthesized crops (crop) and the -p/-l
- * overrides, each within the values FlexColor sent. Park is FlexColor's
- * shutdown descriptor.
- */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,7 +18,7 @@ int cli_parse_pos(const char* v) {
     fprintf(stderr, "-p wants <ccd>,<lens>\n");
     return 1;
   }
-  if(!cli_pos_ok(a, b)) return 1;
+  if(!cli_are_positions_ok(a, b)) return 1;
   g_ccd = a;
   g_optic = b;
   return 0;
@@ -53,63 +35,64 @@ int cli_parse_lamp(const char* v) {
   return 0;
 }
 
-/* Ctrl+C / Ctrl+Break (scan, crop, park, goto, move, live): read_flood
- * stops, cmd_scan still sends the end descriptor, and no new scan starts. */
-volatile int g_abort;
+volatile int g_ctrl_c_pressed;
 
-/* The first scan of the process holds at least this long before its
- * calibration, whatever the caller asks (lamp warm-up). An automatic
- * microcode upload (a power-up: the lamp is cold) raises it to
- * FIRST_HOLD_COLD. */
-uint32_t g_first_hold = 10000;
+uint32_t g_first_scan_minimum_hold_ms = 10000;
 
-/* -h: hold before calibration, 0..120 s */
-int cli_parse_hold(const char* v, uint32_t* ms) {
+int cli_parse_hold(const char* seconds_text, uint32_t* hold_ms) {
   char* end;
-  long s = strtol(v, &end, 10);
-  if(end == v || *end || !(s >= 0 && s <= 120)) {
+  long s = strtol(seconds_text, &end, 10);
+  if(end == seconds_text || *end || !(s >= 0 && s <= 120)) {
     fprintf(stderr, "-h wants a hold of 0..120 s\n");
     return 1;
   }
-  *ms = (uint32_t)s * 1000;
+  *hold_ms = (uint32_t)s * 1000;
   return 0;
 }
 
-/* The open scanner answered as its loader (kept INQUIRY answer, nothing
- * sent): it needs the microcode first. */
-static bool scanner_is_loader(void) {
+static bool kept_inquiry_says_loader(void) {
   uint8_t inquiry_response[SC_KEPT_INQUIRY_LENGTH];
-  int32_t inquiry_length = sc_get_kept_inquiry(inquiry_response);
-  /* safe: the kept length is never negative */
-  return ft_is_loader(inquiry_response, (size_t)inquiry_length);
+  int32_t inquiry_length = sc_copy_kept_inquiry(inquiry_response);
+  return inquiry_length > 0 &&
+         ft_is_loader(inquiry_response, (size_t)inquiry_length);
 }
 
-/* ftio's words on stdout, where it always printed them (busreset) */
-static void print_out(void* context, const char* text) {
+static void print_ftio_text_on_stdout(void* context, const char* text) {
   (void)context;
   fputs(text, stdout);
 }
 
-/* ftio's words on a failed start, as ft's own error */
-static void print_start_failure(void* context, const char* text) {
+static void print_ftio_start_failure_as_ft_error(void* context,
+                                                 const char* text) {
   (void)context;
   fprintf(stderr, "ft: %s", text);
 }
 
-/* Rest position = FlexColor's own shutdown descriptor (sc_park). */
 static int cmd_park(void) { return sc_park(cli_print_message) != 0; }
+
+static bool command_stops_on_ctrl_c(const char* cmd) {
+  return strcmp(cmd, "scan") == 0 ||
+         strcmp(cmd, "crop") == 0 ||
+         strcmp(cmd, "park") == 0 ||
+         strcmp(cmd, "goto") == 0 ||
+         strcmp(cmd, "move") == 0 ||
+         strcmp(cmd, "live") == 0;
+}
+
+static bool loader_needs_upload_and_it_failed(const char* cmd, int* rc) {
+  return strcmp(cmd, "upload") != 0 &&
+         kept_inquiry_says_loader() &&
+         (*rc = cli_auto_upload()) != 0;
+}
 
 int main(int argc, char** argv) {
   const char* cmd;
   int rc = 0, i, k;
 
-  /* first: no device, no focus.txt */
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
     printf("ft %s\n", FT_VERSION);
     return 0;
   }
-  /* --probe, --stall, --microcode PATH and --device PATH anywhere:
-   * taken out before the commands parse argv */
   for(i = k = 1; i < argc; i++)
     if(strcmp(argv[i], "--probe") == 0 && i + 1 < argc) {
       if(cli_parse_probes(argv[++i])) {
@@ -129,7 +112,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "ft: --microcode needs a path\n");
         return 2;
       }
-      g_microcode = argv[++i];
+      g_microcode_path_or_null = argv[++i];
     } else if(strcmp(argv[i], "--device") == 0) {
       if(i + 1 >= argc) {
         fprintf(stderr, "ft: --device needs a path\n");
@@ -140,7 +123,7 @@ int main(int argc, char** argv) {
       argv[k++] = argv[i];
   argc = k;
   argv[argc] = NULL;
-  cli_load_lens();
+  cli_load_lens_from_focus_txt_or_built_in();
   if(argc < 2) {
     fprintf(
       stderr,
@@ -226,9 +209,8 @@ int main(int argc, char** argv) {
   cmd = argv[1];
 
   io_host_init();
-  if(io_scsi_init(print_start_failure, NULL) != 0) return 1;
+  if(io_scsi_init(print_ftio_start_failure_as_ft_error, NULL) != 0) return 1;
 
-  /* every command needs a live device */
   if(sc_find_and_open_scanner(SC_PREFER_MICROCODE, cli_print_inquiry_answer,
                               cli_print_message)
        .device_handle == IO_NO_SCANNER) {
@@ -241,26 +223,15 @@ int main(int argc, char** argv) {
   if(strcmp(cmd, "inquiry") == 0 || strcmp(cmd, "devices") == 0) {
     rc = cli_cmd_inquiry();
   } else {
-    /* commands that scan or move: Ctrl+C stops at the next safe point
-     * (end handshake sent, no new scan or move) instead of killing
-     * the process mid-scan */
-    if(strcmp(cmd, "scan") == 0 ||
-       strcmp(cmd, "crop") == 0 ||
-       strcmp(cmd, "park") == 0 ||
-       strcmp(cmd, "goto") == 0 ||
-       strcmp(cmd, "move") == 0 ||
-       strcmp(cmd, "live") == 0) {
-      if(io_catch_ctrl_c(&g_abort) != 0) {
+    if(command_stops_on_ctrl_c(cmd)) {
+      if(io_catch_ctrl_c(&g_ctrl_c_pressed) != 0) {
         fprintf(stderr, "ft: cannot catch Ctrl+C\n");
         return 1;
       }
     }
 
     if(0) {
-    } else if(strcmp(cmd, "upload") != 0 &&
-              scanner_is_loader() &&
-              (rc = cli_auto_upload()) != 0) {
-      /* still the loader: the command does not run */
+    } else if(loader_needs_upload_and_it_failed(cmd, &rc)) {
     } else if(strcmp(cmd, "poll") == 0) {
       int n = argc > 2 ? atoi(argv[2]) : 10;
       rc = cli_cmd_poll(n, n > 20);
@@ -275,11 +246,13 @@ int main(int argc, char** argv) {
     } else if(strcmp(cmd, "goto") == 0 && argc > 2) {
       rc = cli_cmd_goto(atol(argv[2]));
     } else if(strcmp(cmd, "busreset") == 0) {
-      rc = io_bus_reset(print_out, NULL) == 0 ? 0 : 1;
+      rc = io_reset_bus_if_scanner_alone(print_ftio_text_on_stdout, NULL) == 0
+             ? 0
+             : 1;
     } else if(strcmp(cmd, "scanstop") == 0) {
       rc = cli_cmd_scanstop();
     } else if(strcmp(cmd, "stop") == 0) {
-      rc = cli_cmd_stop();
+      rc = cli_cmd_stop_as_flexcolor_ends_a_preview_twice_without_parking();
     } else if(strcmp(cmd, "pages") == 0) {
       rc = cli_read_pages(1);
     } else if(strcmp(cmd, "grab") == 0 && argc > 2) {
@@ -294,7 +267,7 @@ int main(int argc, char** argv) {
     } else if(strcmp(cmd, "live") == 0) {
       rc = cli_cmd_live(argc - 2, argv + 2);
     } else if(strcmp(cmd, "upload") == 0) {
-      rc = cli_cmd_upload(argc > 2 ? argv[2] : g_microcode);
+      rc = cli_cmd_upload(argc > 2 ? argv[2] : g_microcode_path_or_null);
     } else {
       fprintf(stderr,
               "ft: unknown command '%s' (try without args "
@@ -304,6 +277,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  if(g_io_scanner != IO_NO_SCANNER) io_close_scanner(g_io_scanner);
+  if(g_io_open_scanner_or_none != IO_NO_SCANNER)
+    io_close_scanner(g_io_open_scanner_or_none);
   return rc;
 }

@@ -1,11 +1,5 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
-<!-- Sancho's Wi-Fi setup page (setup spec Part A, plan S3). Served by
-     the Pico on its setup AP, gzipped (sc_portal.h), in the phone's
-     captive sheet or a laptop browser: one file, no outside assets, no
-     modules, plain fetch and ES5 so old captive web views run it.
-     Every text from the radio (an SSID is anyone's) goes in through
-     textContent, never innerHTML. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -141,6 +135,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
   var OFFLINE = "Sancho does not answer. Is this device still on its" +
     " Wi-Fi?";
   var POLL_MS = 700;
+  var KEEP_WATCHING_CONNECTED_LINK_MS = 3 * POLL_MS;
   /* a request without an answer by then is given up: while Sancho
    * joins, its radio leaves this Wi-Fi's channel for a moment, and a
    * request lost then would otherwise hang until the phone's own TCP
@@ -148,8 +143,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
   var REQUEST_MS = 4000;
   var SWITCHING = "Sancho's radio is moving to that network's channel;" +
     " this device may drop off its Wi-Fi for a moment and rejoin.";
-  /* the network being set up: {ssid, auth}; auth null = typed in */
-  var chosen = {ssid: "", auth: null};
+  var networkBeingSetUp = {ssid: "", auth: null};
   var scanTimer = 0;
   var statusTimer = 0;
 
@@ -166,9 +160,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
     clearTimeout(statusTimer);
   }
 
-  /* One request; resolves to {status, data} (data {} when the answer
-   * is no JSON), rejects when Sancho does not answer at all. */
-  function api(method, path, body) {
+  function requestSancho(method, path, body) {
     var options = {method: method, cache: "no-store"};
     if (body !== undefined) {
       options.headers = {"Content-Type": "application/json"};
@@ -193,8 +185,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
     });
   }
 
-  /* text's length in UTF-8 bytes (the limits are in bytes) */
-  function utf8Length(text) {
+  function utf8ByteLength(text) {
     return encodeURIComponent(text).replace(/%[0-9A-F]{2}/g, "x").length;
   }
 
@@ -226,7 +217,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
   }
 
   function pollScan() {
-    api("GET", "/setup/scan").then(function (answer) {
+    requestSancho("GET", "/setup/scan").then(function (answer) {
       var networks = answer.data.networks || [];
       drawList(networks);
       if (answer.data.busy) {
@@ -242,12 +233,12 @@ a{color:inherit;font-weight:700;word-break:break-all}
     clearTimers();
     show("pick");
     $("scan-note").textContent = "Looking for networks…";
-    api("POST", "/setup/scan").then(pollScan, pollScan);
+    requestSancho("POST", "/setup/scan").then(pollScan, pollScan);
   }
 
   function choose(ssid, auth) {
     var isTyped = auth === null;
-    chosen = {ssid: ssid, auth: auth};
+    networkBeingSetUp = {ssid: ssid, auth: auth};
     $("form-title").textContent = isTyped ? "Other network" : ssid;
     $("ssid-label").className = isTyped ? "" : "hide";
     $("psk-label").className = auth === "open" ? "hide" : "";
@@ -259,35 +250,34 @@ a{color:inherit;font-weight:700;word-break:break-all}
     (isTyped ? $("ssid") : $("psk")).focus();
   }
 
-  /* what is wrong with the form, or "" (the server checks it again) */
-  function checkForm(ssid, psk, name) {
-    if (utf8Length(ssid) < 1 || utf8Length(ssid) > 32)
+  function formProblemOrEmpty(ssid, psk, name) {
+    if (utf8ByteLength(ssid) < 1 || utf8ByteLength(ssid) > 32)
       return "The network name is 1 to 32 bytes long.";
     if (psk.length > 0 &&
         (psk.length < 8 || psk.length > 63 || /[^\x20-\x7e]/.test(psk)))
       return "A Wi-Fi password is 8 to 63 letters, digits or symbols" +
         " (empty for an open network).";
-    if (utf8Length(name) > 32) return "The name is at most 32 bytes long.";
+    if (utf8ByteLength(name) > 32) return "The name is at most 32 bytes long.";
     return "";
   }
 
   function join(event) {
     if (event) event.preventDefault();
-    var ssid = chosen.auth === null ? $("ssid").value : chosen.ssid;
-    var psk = chosen.auth === "open" ? "" : $("psk").value;
+    var ssid = networkBeingSetUp.auth === null ? $("ssid").value : networkBeingSetUp.ssid;
+    var psk = networkBeingSetUp.auth === "open" ? "" : $("psk").value;
     var name = $("name").value.trim();
-    var problem = checkForm(ssid, psk, name);
+    var problem = formProblemOrEmpty(ssid, psk, name);
     $("form-error").textContent = problem;
     if (problem) return;
     var body = {ssid: ssid, psk: psk};
     if (name) body.name = name;
-    api("POST", "/setup/join", body).then(function (answer) {
+    requestSancho("POST", "/setup/join", body).then(function (answer) {
       if (answer.status !== 202) {
         $("form-error").textContent = answer.data.error ||
           "Sancho refused (" + answer.status + ").";
         return;
       }
-      chosen.ssid = ssid;
+      networkBeingSetUp.ssid = ssid;
       $("wait-text").textContent = "Joining " + ssid + "…";
       $("wait-hint").textContent = "";
       show("wait");
@@ -301,7 +291,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
 
   function pollStatus() {
     clearTimers();
-    api("GET", "/setup/status").then(function (answer) {
+    requestSancho("GET", "/setup/status").then(function (answer) {
       var status = answer.data;
       showDevice(status);
       switch (status.state) {
@@ -312,8 +302,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
         case "connected":
           $("joined-text").textContent = "Connected, IP " + status.ip;
           show("joined");
-          /* keep watching: a lost link turns into "failed" */
-          statusTimer = setTimeout(pollStatus, 3 * POLL_MS);
+          statusTimer = setTimeout(pollStatus, KEEP_WATCHING_CONNECTED_LINK_MS);
           break;
         case "failed":
           $("failed-text").textContent = REASONS[status.reason] ||
@@ -327,21 +316,23 @@ a{color:inherit;font-weight:700;word-break:break-all}
           scan();
       }
     }, function () {
-      /* no answer: most likely the radio's channel move (REQUEST_MS) */
       $("wait-hint").textContent = SWITCHING;
       statusTimer = setTimeout(pollStatus, 2 * POLL_MS);
     });
   }
 
-  /* "ab12.." as "AB:12:..", the way browsers show a fingerprint */
-  function formatFingerprint(hex) {
+  function formatFingerprintAsBrowsersShowIt(hex) {
     return hex.toUpperCase().match(/../g).join(":");
+  }
+
+  function urlWithPairingSecretInFragmentNeverSent(url, pairing) {
+    return url + "#pair=" + pairing;
   }
 
   function finish() {
     clearTimers();
     $("finish-error").textContent = "";
-    api("POST", "/setup/done").then(function (answer) {
+    requestSancho("POST", "/setup/done").then(function (answer) {
       if (answer.status !== 200) {
         $("finish-error").textContent = answer.data.error ||
           "Sancho refused (" + answer.status + ").";
@@ -350,13 +341,12 @@ a{color:inherit;font-weight:700;word-break:break-all}
       }
       var link = $("url");
       link.textContent = answer.data.url;
-      /* the pairing secret rides in the fragment, which no browser
-       * sends to a server: the main page picks it up from there */
-      link.href = answer.data.url + "#pair=" + answer.data.pairing;
+      link.href = urlWithPairingSecretInFragmentNeverSent(answer.data.url,
+        answer.data.pairing);
       var fingerprint = answer.data.fingerprint;
       $("fingerprint-box").className = fingerprint ? "" : "hide";
       if (fingerprint)
-        $("fingerprint").textContent = formatFingerprint(fingerprint);
+        $("fingerprint").textContent = formatFingerprintAsBrowsersShowIt(fingerprint);
       show("done");
     }, function () { $("finish-error").textContent = OFFLINE; });
   }
@@ -371,7 +361,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
   $("change").onclick = scan;
   $("finish").onclick = finish;
   $("choose").onclick = scan;
-  $("retry").onclick = function () { choose(chosen.ssid, chosen.auth); };
+  $("retry").onclick = function () { choose(networkBeingSetUp.ssid, networkBeingSetUp.auth); };
   pollStatus();
 })();
 </script>

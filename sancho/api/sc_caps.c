@@ -5,33 +5,42 @@
 #include <stdint.h>
 #include <string.h>
 
-/* slots per kind (sc_caps_kind's order) */
-static const uint32_t LIMIT[SC_CAPS_KIND_COUNT] = {1, 1, 2, 2};
-/* a full kind asks its holder to let go (the controller's kinds) or
- * refuses (the viewers', the sockets not yet greeted) */
-static const bool IS_TAKEOVER[SC_CAPS_KIND_COUNT] = {true, true, false, false};
+static const uint32_t SLOTS_PER_KIND[SC_CAPS_KIND_COUNT] = {
+  [SC_CAPS_DATA_SOCKET] = 1,
+  [SC_CAPS_CONTROLLER_EVENTS] = 1,
+  [SC_CAPS_VIEWER_EVENTS] = 2,
+  [SC_CAPS_DATA_PENDING] = 2,
+};
+static const bool FULL_KIND_ASKS_HOLDER_TO_LET_GO[SC_CAPS_KIND_COUNT] = {
+  [SC_CAPS_DATA_SOCKET] = true,
+  [SC_CAPS_CONTROLLER_EVENTS] = true,
+  [SC_CAPS_VIEWER_EVENTS] = false,
+  [SC_CAPS_DATA_PENDING] = false,
+};
 
 void sc_caps_init(sc_caps* caps) { memset(caps, 0, sizeof *caps); }
 
-bool sc_caps_take(sc_caps* caps, sc_caps_kind kind, bool is_first,
+bool sc_caps_take(sc_caps* caps, sc_caps_kind kind, bool is_first_try,
                   sc_caps_slot* slot) {
   slot->is_held = false;
-  bool is_full = caps->held[kind] >= LIMIT[kind];
-  if(is_full && is_first && IS_TAKEOVER[kind]) caps->asked[kind]++;
+  bool is_full = caps->slots_held[kind] >= SLOTS_PER_KIND[kind];
+  if(is_full && is_first_try && FULL_KIND_ASKS_HOLDER_TO_LET_GO[kind]) {
+    caps->takeovers_asked[kind]++;
+  }
   if(is_full) return false;
-  caps->held[kind]++;
+  caps->slots_held[kind]++;
   slot->kind = kind;
-  slot->generation = caps->asked[kind];
+  slot->takeovers_asked_when_taken = caps->takeovers_asked[kind];
   slot->is_held = true;
   return true;
 }
 
 bool sc_caps_is_current(const sc_caps* caps, const sc_caps_slot* slot) {
-  return slot->generation == caps->asked[slot->kind];
+  return slot->takeovers_asked_when_taken == caps->takeovers_asked[slot->kind];
 }
 
 void sc_caps_give(sc_caps* caps, sc_caps_slot* slot) {
   if(slot->is_held == false) return;
-  caps->held[slot->kind]--;
+  caps->slots_held[slot->kind]--;
   slot->is_held = false;
 }

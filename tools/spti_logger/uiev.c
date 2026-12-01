@@ -1,30 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/*
- * uiev.c - UI event timeline logger for the FlexColor capture rig.
- *
- * Runs ALONGSIDE a hooked FlexColor session, in any order (WH_MOUSE_LL /
- * WH_KEYBOARD_LL are system-wide; no injection into FlexColor needed — the
- * callbacks run in THIS process). Writes flextrace_uiev.jsonl next to this
- * exe, one compact JSON object per line, each stamped with:
- *
- *   t    GetTickCount() ms — the SAME clock ft_hook.dll stamps into the
- *        ioctl JSONL "t" field. One timeline across both files.
- *   what mouse button event / drag move / wheel / keystroke
- *   target  what was under the cursor: window class, control ID, window
- *        text (via SendMessageTimeout WM_GETTEXT — 100 ms ABORTIFHUNG cap,
- *        never blocks), window rect, up to two ancestor texts (dialog page)
- *   fg   foreground window text (context: which dialog had focus)
- *   title changes of the foreground window, polled at 4 Hz — catches
- *        progress text ("Scanning ... 47%") that changes without input
- *
- * Keystrokes are logged ONLY while a FlexColor.exe process owns the
- * foreground window (pid cache refreshed by the title poll, 4 Hz).
- * Mouse events are logged system-wide — clicks outside FlexColor are useful
- * gap context on a dedicated capture rig.
- *
- * Build (32-bit, same toolchain discipline as the rest — see README):
- *   i686-w64-mingw32-gcc -O2 -Wall -Wextra -static-libgcc -o uiev.exe uiev.c
- */
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -33,17 +7,17 @@
 
 #define UIEV_LOG_NAME "flextrace_uiev.jsonl"
 #define UIEV_TITLE_POLL_MS 250
-#define UIEV_DRAG_MIN_MS 50 /* throttle move spam while dragging */
-#define UIEV_GETTEXT_TIMEOUT 100
+#define UIEV_DRAG_MOVE_MIN_INTERVAL_MS 50
+#define UIEV_GETTEXT_TIMEOUT_MS 100
+#define UIEV_ANCESTORS_LOGGED 2
+#define KEY_STATE_DOWN_BIT 0x8000
 
 static FILE* g_log;
 static char g_path[MAX_PATH];
 static HHOOK g_hmouse, g_hkeyb;
-static DWORD g_flexpid;        /* 0 = FlexColor not running */
-static char g_last_title[512]; /* last logged foreground title */
-static DWORD g_last_move_t;    /* drag-move throttle timestamp */
-
-/* ---- path ---------------------------------------------------------------- */
+static DWORD g_flexcolor_pid_or_zero;
+static char g_last_logged_title[512];
+static DWORD g_last_drag_move_tick_ms;
 
 static void uiev_path_init(void) {
   char p[MAX_PATH];
@@ -53,7 +27,6 @@ static void uiev_path_init(void) {
   if(GetModuleFileNameA(NULL, p, sizeof p) == 0) p[0] = '\0';
   slash = strrchr(p, '\\');
   if(!slash) {
-    /* no module path (shouldn't happen) — cwd */
     strcpy(g_path, UIEV_LOG_NAME);
     return;
   }
@@ -63,12 +36,7 @@ static void uiev_path_init(void) {
   g_path[dirlen + j] = '\0';
 }
 
-/* ---- tiny JSON helpers ----------------------------------------------------
- */
-
-/* one JSON string (escaped) — control chars are not expected in window
- * titles but never let a bad byte break the line framing */
-static void uiev_json_str(const char* s) {
+static void write_json_string_escaped(const char* s) {
   fputc('"', g_log);
   for(; *s; s++) {
     unsigned char c = (unsigned char)*s;
@@ -90,18 +58,15 @@ static void uiev_wtext(HWND hwnd, char* out, int cap) {
   out[0] = '\0';
   if(hwnd == NULL) return;
   if(SendMessageTimeoutA(hwnd, WM_GETTEXT, (WPARAM)cap, (LPARAM)out,
-                         SMTO_ABORTIFHUNG, UIEV_GETTEXT_TIMEOUT, &res) == 0)
+                         SMTO_ABORTIFHUNG, UIEV_GETTEXT_TIMEOUT_MS, &res) == 0)
     out[0] = '\0';
 }
-
-/* ---- FlexColor pid cache ---------------------------------------------------
- */
 
 static void uiev_resolve_flexpid(void) {
   HANDLE snap;
   PROCESSENTRY32 pe;
 
-  g_flexpid = 0;
+  g_flexcolor_pid_or_zero = 0;
   snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if(snap == INVALID_HANDLE_VALUE) return;
   pe.dwSize = sizeof pe;
@@ -113,7 +78,7 @@ static void uiev_resolve_flexpid(void) {
         name[i] = (char)tolower((unsigned char)pe.szExeFile[i]);
       name[i] = '\0';
       if(strcmp(name, "flexcolor.exe") == 0) {
-        g_flexpid = pe.th32ProcessID;
+        g_flexcolor_pid_or_zero = pe.th32ProcessID;
         break;
       }
     } while(Process32Next(snap, &pe));
@@ -121,13 +86,9 @@ static void uiev_resolve_flexpid(void) {
   CloseHandle(snap);
 }
 
-/* ---- mouse event logging ----------------------------------------------------
- */
-
-/* kind: "mdown" "mup" "move" "wheel". btn may be NULL. wheel != 0 only for
- * wheel. */
-static void uiev_log_mouse(const char* kind, int x, int y, const char* btn,
-                           int wheel, DWORD t) {
+static void uiev_log_mouse(const char* kind, int x, int y,
+                           const char* button_or_null,
+                           int wheel_direction_or_zero, DWORD t) {
   POINT pt;
   HWND w, fg, parent;
   char cls[128], wtxt[512], atxt[512], ftxt[512];
@@ -142,8 +103,9 @@ static void uiev_log_mouse(const char* kind, int x, int y, const char* btn,
   fprintf(g_log,
           "{\"tag\":\"uiev\",\"t\":%lu,\"kind\":\"%s\",\"x\":%d,\"y\":%d",
           (unsigned long)t, kind, x, y);
-  if(btn != NULL) fprintf(g_log, ",\"btn\":\"%s\"", btn);
-  if(wheel != 0) fprintf(g_log, ",\"wheel\":%d", wheel);
+  if(button_or_null != NULL) fprintf(g_log, ",\"btn\":\"%s\"", button_or_null);
+  if(wheel_direction_or_zero != 0)
+    fprintf(g_log, ",\"wheel\":%d", wheel_direction_or_zero);
 
   if(w != NULL) {
     GetClassNameA(w, cls, sizeof cls);
@@ -151,25 +113,29 @@ static void uiev_log_mouse(const char* kind, int x, int y, const char* btn,
     ctl = GetDlgCtrlID(w);
     GetWindowRect(w, &rc);
     fprintf(g_log, ",\"class\":");
-    uiev_json_str(cls);
+    write_json_string_escaped(cls);
     fprintf(g_log, ",\"ctl\":%d,\"rect\":[%ld,%ld,%ld,%ld],\"wtext\":", ctl,
             (long)rc.left, (long)rc.top, (long)rc.right, (long)rc.bottom);
-    uiev_json_str(wtxt);
-    /* up to two ancestors: the dialog/page chain gives click context even
-     * when the clicked child itself has no label */
+    write_json_string_escaped(wtxt);
     parent = GetParent(w);
-    for(anc = 1; anc <= 2 && parent != NULL; anc++) {
+    for(anc = 1; anc <= UIEV_ANCESTORS_LOGGED && parent != NULL; anc++) {
       uiev_wtext(parent, atxt, sizeof atxt);
       fprintf(g_log, ",\"anc%d\":", anc);
-      uiev_json_str(atxt);
+      write_json_string_escaped(atxt);
       parent = GetParent(parent);
     }
   }
   uiev_wtext(fg, ftxt, sizeof ftxt);
   fprintf(g_log, ",\"fg\":");
-  uiev_json_str(ftxt);
+  write_json_string_escaped(ftxt);
   fputs("}\n", g_log);
   fflush(g_log);
+}
+
+static int is_any_mouse_button_held(void) {
+  return (GetAsyncKeyState(VK_LBUTTON) & KEY_STATE_DOWN_BIT) ||
+         (GetAsyncKeyState(VK_RBUTTON) & KEY_STATE_DOWN_BIT) ||
+         (GetAsyncKeyState(VK_MBUTTON) & KEY_STATE_DOWN_BIT);
 }
 
 static LRESULT CALLBACK uiev_mouse_ll(int code, WPARAM wp, LPARAM lp) {
@@ -202,12 +168,9 @@ static LRESULT CALLBACK uiev_mouse_ll(int code, WPARAM wp, LPARAM lp) {
         break;
       }
       case WM_MOUSEMOVE:
-        /* only while a button is held (a drag), throttled */
-        if((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
-           (GetAsyncKeyState(VK_RBUTTON) & 0x8000) ||
-           (GetAsyncKeyState(VK_MBUTTON) & 0x8000)) {
-          if(t - g_last_move_t >= UIEV_DRAG_MIN_MS) {
-            g_last_move_t = t;
+        if(is_any_mouse_button_held()) {
+          if(t - g_last_drag_move_tick_ms >= UIEV_DRAG_MOVE_MIN_INTERVAL_MS) {
+            g_last_drag_move_tick_ms = t;
             uiev_log_mouse("move", m->pt.x, m->pt.y, NULL, 0, t);
           }
         }
@@ -219,25 +182,22 @@ static LRESULT CALLBACK uiev_mouse_ll(int code, WPARAM wp, LPARAM lp) {
   return CallNextHookEx(g_hmouse, code, wp, lp);
 }
 
-/* ---- keyboard logging (FlexColor-scoped) ------------------------------------
- */
-
 static LRESULT CALLBACK uiev_key_ll(int code, WPARAM wp, LPARAM lp) {
   if(code == HC_ACTION &&
      (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN) &&
-     g_flexpid != 0) {
+     g_flexcolor_pid_or_zero != 0) {
     KBDLLHOOKSTRUCT* k = (KBDLLHOOKSTRUCT*)lp;
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     char ftxt[512];
 
     GetWindowThreadProcessId(fg, &pid);
-    if(pid == g_flexpid) {
+    if(pid == g_flexcolor_pid_or_zero) {
       uiev_wtext(fg, ftxt, sizeof ftxt);
       fprintf(g_log,
               "{\"tag\":\"uiev\",\"t\":%lu,\"kind\":\"key\",\"vk\":%lu,\"fg\":",
               (unsigned long)GetTickCount(), (unsigned long)k->vkCode);
-      uiev_json_str(ftxt);
+      write_json_string_escaped(ftxt);
       fputs("}\n", g_log);
       fflush(g_log);
     }
@@ -245,29 +205,27 @@ static LRESULT CALLBACK uiev_key_ll(int code, WPARAM wp, LPARAM lp) {
   return CallNextHookEx(g_hkeyb, code, wp, lp);
 }
 
-/* ---- foreground title poll
- * ----------------------------------------------------- */
+static int is_tick_of_the_timer_without_window_proc(const MSG* message) {
+  return message->message == WM_TIMER;
+}
 
 static void uiev_title_poll(void) {
   HWND fg;
   char ftxt[512];
 
-  uiev_resolve_flexpid(); /* keep the FlexColor pid cache fresh */
+  uiev_resolve_flexpid();
   fg = GetForegroundWindow();
   uiev_wtext(fg, ftxt, sizeof ftxt);
-  if(strcmp(ftxt, g_last_title) != 0) {
+  if(strcmp(ftxt, g_last_logged_title) != 0) {
     fprintf(g_log, "{\"tag\":\"uiev\",\"t\":%lu,\"kind\":\"title\",\"fg\":",
             (unsigned long)GetTickCount());
-    uiev_json_str(ftxt);
+    write_json_string_escaped(ftxt);
     fputs("}\n", g_log);
     fflush(g_log);
-    strncpy(g_last_title, ftxt, sizeof g_last_title - 1);
-    g_last_title[sizeof g_last_title - 1] = '\0';
+    strncpy(g_last_logged_title, ftxt, sizeof g_last_logged_title - 1);
+    g_last_logged_title[sizeof g_last_logged_title - 1] = '\0';
   }
 }
-
-/* ---- entry point
- * ----------------------------------------------------------------- */
 
 int main(void) {
   MSG msg;
@@ -289,21 +247,19 @@ int main(void) {
     return 1;
   }
   fprintf(g_log, "{\"tag\":\"uiev_loaded\",\"status\":\"ok\",\"path\":");
-  uiev_json_str(g_path);
+  write_json_string_escaped(g_path);
   fputs("}\n", g_log);
   fflush(g_log);
 
   SetTimer(NULL, 1, UIEV_TITLE_POLL_MS, NULL);
 
-  /* thread timer (NULL hwnd): WM_TIMER arrives with no window proc, handle
-   * it in the loop directly; everything else dispatches normally */
   while(GetMessage(&msg, NULL, 0, 0) > 0) {
-    if(msg.message == WM_TIMER)
+    if(is_tick_of_the_timer_without_window_proc(&msg))
       uiev_title_poll();
     else {
       TranslateMessage(&msg);
       DispatchMessage(&msg);
     }
   }
-  return 0; /* unreachable in practice; closed via console/taskkill */
+  return 0;
 }

@@ -4,62 +4,39 @@
 
 #include <stdint.h>
 
-/* The scanner's basic commands, each one CDB to the open scanner
- * (g_io_scanner, see io_scsi.h). Every function returns what io_send_command
- * returned: the bytes moved, or a negative io_result (io_error_text
- * says what it means). Nothing here prints. */
-
-/* how long one basic command may take */
 #define SC_COMMAND_TIMEOUT_MS 5000
-/* bytes asked for in INQUIRY */
 #define SC_INQUIRY_LENGTH 96
-/* a SetWindow descriptor */
-#define SC_WINDOW_LENGTH 84
+#define SC_SET_WINDOW_DESCRIPTOR_BYTES 84
 
-/* INQUIRY ("who are you?") into response (zeroed first). */
-int32_t sc_inquiry(uint8_t response[SC_INQUIRY_LENGTH]);
+int32_t sc_send_inquiry(uint8_t response_zeroed_first[SC_INQUIRY_LENGTH]);
 
-/* One ScannerReady poll: the 16-bit status (big-endian on the wire), or
- * a negative transport code. On POSIX a short reply is
- * IO_SHORT_REPLY, never "idle". */
-int32_t sc_poll_once(void);
+int32_t sc_poll_scanner_ready(void);
 
-/* The name of a ScannerReady status ("idle", "busy", ...; "?" when
- * unknown). */
-const char* sc_poll_name(uint32_t status);
+const char* sc_name_scanner_ready_status(uint32_t status);
 
-/* One SetWindow exchange: sends descriptor; the scanner overlays its
- * status into the same buffer. */
-int32_t sc_window_exchange(uint8_t descriptor[SC_WINDOW_LENGTH]);
+int32_t sc_exchange_set_window(
+  uint8_t descriptor_overlaid_with_status[SC_SET_WINDOW_DESCRIPTOR_BYTES]);
 
 /* Sends one descriptor template verbatim (a copy: the scanner overlays
  * status into it, the template stays unchanged). */
 int32_t sc_send_window(const uint8_t* template_descriptor);
 
-/* One of FlexColor's standard READ BUFFER pages. */
-typedef struct sc_page {
-  /* memory segment's high byte (d8 = D800, e0 = E000) */
-  uint8_t id;
-  /* offset inside the segment */
+typedef struct sc_read_buffer_page {
+  uint8_t segment_high_byte;
   uint32_t offset;
-  /* bytes to read */
   uint16_t length;
-  /* what lives there */
   const char* name;
-} sc_page;
+} sc_read_buffer_page;
 
-/* FlexColor's page burst, in its order */
-#define SC_STANDARD_PAGE_COUNT 5
-extern const sc_page sc_standard_pages[SC_STANDARD_PAGE_COUNT];
+#define SC_FLEXCOLOR_PAGE_BURST_COUNT 5
+extern const sc_read_buffer_page
+  sc_flexcolor_page_burst[SC_FLEXCOLOR_PAGE_BURST_COUNT];
 
-/* Reads page into buffer (zeroed first; at least page->length bytes). */
-int32_t sc_read_page(const sc_page* page, uint8_t* buffer);
+int32_t sc_read_page(const sc_read_buffer_page* page,
+                     uint8_t* page_length_bytes_zeroed_first);
 
-/* bytes in the Faul Pixs table (E000:0400) */
 #define SC_FAULTY_PIXELS_LENGTH 0x13e
 
-/* Reads the Faul Pixs table (the defective CCD pixels, E000:0400; the
- * "FaulPixs table" page) into buffer (zeroed first). */
 int32_t sc_read_faulty_pixels(uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]);
 
 #endif

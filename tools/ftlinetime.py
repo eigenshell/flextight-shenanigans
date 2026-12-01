@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Line time per ft run, and a fit t = a + b*px + c*px*bin.
-
-Usage: ftlinetime.py run1.log [run2.log ...]
-Each run.log (ft stdout) needs its scan metadata next to it as
-<log stem>.raw.txt (ft writes <-o file>.txt; use -o <stem>.raw).
-a = fixed per-line cost (exposure/schedule), b = per output pixel
-(digitise or transfer), c = per CCD pixel spanned (CCD clocked over the
-whole span). short% = share of reads that found no line ready: high means
-the host waited on the scanner.
-"""
 import re
 import sys
 from pathlib import Path
@@ -20,7 +10,6 @@ FLOOD = re.compile(r"\[flood: (\d+) reads in (\d+) ms; (\d+) full, (\d+) short")
 
 
 def parse_flood(text):
-    # the last flood is the image read; dark and white calibration come first
     found = FLOOD.findall(text)
     if not found:
         raise ValueError("no [flood: ...] line")
@@ -33,14 +22,16 @@ def parse_meta(text):
     return {"ppi": float(kv["ppi"]), "px": int(kv["px"]), "bin": int(kv["bin"])}
 
 
-def fit(rows):
-    """rows: (px, bin, ms_per_line). Returns (a, b, c) least squares."""
+def fit(px_bin_ms_per_line_rows):
+    rows = px_bin_ms_per_line_rows
     px = np.array([r[0] for r in rows], float)
     bn = np.array([r[1] for r in rows], float)
     t = np.array([r[2] for r in rows], float)
     m = np.column_stack([np.ones_like(px), px, px * bn])
-    (a, b, c), *_ = np.linalg.lstsq(m, t, rcond=None)
-    return float(a), float(b), float(c)
+    (fixed_ms, ms_per_output_pixel, ms_per_ccd_pixel_spanned), *_ = \
+        np.linalg.lstsq(m, t, rcond=None)
+    return (float(fixed_ms), float(ms_per_output_pixel),
+            float(ms_per_ccd_pixel_spanned))
 
 
 def main(argv):

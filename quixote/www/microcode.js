@@ -1,105 +1,60 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The microcode step (notes/specs/2026-11-24-sancho-setup-design.md,
-// Part C). After a power-up the scanner runs its boot loader and needs
-// MICROCOD.3XX before anything else. Sancho ships none: the user hands
-// it the file from their own FlexColor install, once; Sancho keeps it
-// and uploads it by itself at every power-up after.
-//
-// On load (index.html: mcGate() before the first route) the page asks
-// Sancho (GET /setup/microcode). The loader answering with nothing to
-// give it (none stored, or the stored one's upload failed), or an upload
-// on its way: this step, before any scanner screen (route() asks
-// mcHold()). The file is checked here first (ftweb.wasm: libft's known
-// list, exactly 65536 bytes and a tested sha256); anything else is
-// refused with its size and sha256 named and a request to report it. No
-// "upload anyway": a wrong image drives the drum. Then POST, and the
-// page waits for the microcode to answer before it goes on: it asks
-// again at each change Sancho says on its event stream ("changed"
-// microcode, review_queue.js's sancho:changed), never by time.
-//
-// Settings: "Scanner microcode: <version>" and Replace (the same check
-// and POST; with the microcode already running, Sancho only stores it).
-// The words, and what Sancho's answers mean, are the engine's (qx_words:
-// ft("microcodeStatus"), "microcodeSent", "microcodePicked").
-// index.html loads this deferred and shares its globals ($, H, ft, st).
 "use strict";
 
-// TODO(lead): Hasselblad's FlexColor download page. No URL could be
-// verified (2026-11-26: hasselblad.com's downloads list no FlexColor);
-// while this is empty the step names the download without a link.
-const MC_DOWNLOAD_URL = "";
+const MC_DOWNLOAD_URL_OR_EMPTY = "";
 
-// Sancho's last answer (GET /setup/microcode) in the engine's words
-// (ft("microcodeStatus")); null before the first
-let mcLast = null;
-// the step is showing: route() shows nothing else
-let mcIsUp = false;
-// the step is done (the microcode answers): mcGate goes on
-let mcDone = () => {};
-// the last file that passed the check: Try again sends it once more
-let mcBytes = null;
+let mcLastStatusOrNull = null;
+let mcStepShowing = false;
+let mcFinishStep = () => {};
+let mcLastCheckedBytes = null;
 
 function mcHold() {
-  return mcIsUp;
+  return mcStepShowing;
 }
 
-// a function that says text in el, as an error when is_error
-function mcSayer(el) {
-  return (text, is_error) => {
-    el.textContent = text;
-    el.classList.toggle("err", !!is_error);
-    el.classList.toggle("note", !is_error);
+function mcSayer(element) {
+  return (text, isError) => {
+    element.textContent = text;
+    element.classList.toggle("err", !!isError);
+    element.classList.toggle("note", !isError);
   };
 }
 
-// Sancho's state now, in the engine's words: {needed (the step: an
-// upload runs, or the loader answers and Sancho has nothing that worked
-// to give it), outcome (an upload's: wait|runs|failed), failed_retry,
-// failed_pick, step, version, replace} (and the settings row redrawn)
 async function mcAsk() {
   const r = await fetch("/setup/microcode", { headers: H() });
   if (!r.ok) throw new Error("scanner microcode: Sancho said " + r.status);
   const m = await r.json();
-  mcLast = await ft("microcodeStatus", JSON.stringify(m));
+  mcLastStatusOrNull = await ft("microcodeStatus", JSON.stringify(m));
   mcSettingsShow();
-  return mcLast;
+  return mcLastStatusOrNull;
 }
 
-// Sancho's next word on the microcode: a promise kept at its event
-// stream's next change of it, or at the stream's (re)opening (what
-// changed meanwhile unknown). Taken before the question it follows: no
-// change falls between
-function mcNext() {
-  return new Promise((y) => {
-    const on = (e) => {
+function mcNextMicrocodeChange() {
+  return new Promise((resolve) => {
+    const onChangeOrReopen = (e) => {
       if (e.type === "sancho:changed" && e.detail !== "microcode") return;
-      removeEventListener("sancho:changed", on);
-      removeEventListener("sancho:open", on);
-      y();
+      removeEventListener("sancho:changed", onChangeOrReopen);
+      removeEventListener("sancho:open", onChangeOrReopen);
+      resolve();
     };
-    addEventListener("sancho:changed", on);
-    addEventListener("sancho:open", on);
+    addEventListener("sancho:changed", onChangeOrReopen);
+    addEventListener("sancho:open", onChangeOrReopen);
   });
 }
 
-// Sancho's state once no upload runs: asked now, and again at each of
-// its changes. A question that fails is asked at the next one (said
-// with say, when given)
-async function mcSettled(say) {
+async function mcSettled(sayOrNull) {
   for (;;) {
-    const next = mcNext();
+    const changeSinceAsking = mcNextMicrocodeChange();
     try {
       const m = await mcAsk();
       if (m.outcome !== "wait") return m;
     } catch (e) {
-      if (say) say(e.message + "; asking again once Sancho says more…", true);
+      if (sayOrNull) sayOrNull(e.message + "; asking again once Sancho says more…", true);
     }
-    await next;
+    await changeSinceAsking;
   }
 }
 
-// Sends the checked bytes; with an upload asked, waits until it ended.
-// true: stored (and, when uploaded, the microcode answers)
 async function mcSend(bytes, say) {
   say("sending it to Sancho…");
   let r, j;
@@ -114,13 +69,12 @@ async function mcSend(bytes, say) {
     say("Sancho: " + e.message, true);
     return false;
   }
-  // Sancho's answer in words: refused (why), stored, uploading
   const sent = await ft("microcodeSent", r.status, JSON.stringify(j));
   if (!sent.accepted) {
     say(sent.refusal, true);
     return false;
   }
-  mcBytes = bytes;
+  mcLastCheckedBytes = bytes;
   if (!sent.uploading) {
     await mcAsk().catch(() => {});
     say(sent.stored);
@@ -136,23 +90,20 @@ async function mcSend(bytes, say) {
   return false;
 }
 
-// A file the user picked or dropped: checked here, then sent. Refused:
-// its size and sha256 named, nothing sent. true when it went up.
 async function mcPicked(file, say) {
-  let bytes, c;
+  let bytes, check;
   try {
     bytes = new Uint8Array(await file.arrayBuffer());
-    c = await ft("microcodePicked", bytes, file.name);
+    check = await ft("microcodePicked", bytes, file.name);
   } catch (e) {
     say(file.name + ": " + e.message, true);
     return false;
   }
-  if (c.result === "ok") return mcSend(bytes, say);
-  say(c.refusal, true);
+  if (check.result === "ok") return mcSend(bytes, say);
+  say(check.refusal, true);
   return false;
 }
 
-// ------------------------------------------------------------ the step
 function mcBuild() {
   if ($("mc")) return;
   const m = document.createElement("main");
@@ -179,9 +130,9 @@ function mcBuild() {
   const get = $("mc-get");
   get.textContent = "No FlexColor? Hasselblad gives it away free; every FlexColor from " +
     "3.6.6 to 4.8.13 carries the same MICROCOD.3XX.";
-  if (MC_DOWNLOAD_URL) {
+  if (MC_DOWNLOAD_URL_OR_EMPTY) {
     const a = document.createElement("a");
-    a.href = MC_DOWNLOAD_URL;
+    a.href = MC_DOWNLOAD_URL_OR_EMPTY;
     a.rel = "noopener";
     a.target = "_blank";
     a.textContent = "FlexColor download";
@@ -189,8 +140,8 @@ function mcBuild() {
   }
   const say = mcSayer($("mc-say"));
   const take = async (file) => {
-    if (await mcPicked(file, say)) mcDone();
-    else $("mc-again").hidden = mcBytes == null;
+    if (await mcPicked(file, say)) mcFinishStep();
+    else $("mc-again").hidden = mcLastCheckedBytes == null;
   };
   $("mc-pick").onclick = () => $("mc-file").click();
   $("mc-file").onchange = () => {
@@ -199,9 +150,8 @@ function mcBuild() {
     if (f) take(f);
   };
   $("mc-again").onclick = async () => {
-    if (mcBytes && (await mcSend(mcBytes, say))) mcDone();
+    if (mcLastCheckedBytes && (await mcSend(mcLastCheckedBytes, say))) mcFinishStep();
   };
-  // a file dropped anywhere on the step (macOS: out of FlexColor.app)
   m.addEventListener("dragover", (e) => e.preventDefault());
   m.addEventListener("drop", (e) => {
     e.preventDefault();
@@ -210,9 +160,6 @@ function mcBuild() {
   });
 }
 
-// Shows the step when Sancho needs the file, and returns once the
-// microcode answers (at once when it is not needed, or Sancho cannot
-// be asked: said).
 async function mcGate() {
   let m;
   try {
@@ -223,30 +170,28 @@ async function mcGate() {
   }
   if (!m.needed) return;
   mcBuild();
-  mcIsUp = true;
+  mcStepShowing = true;
   $("landing").hidden = true;
   $("settings").hidden = true;
   $("rv").style.display = "none";
   $("crumb").textContent = "scanner microcode";
   $("mc").hidden = false;
   const say = mcSayer($("mc-say"));
-  const finished = new Promise((y) => (mcDone = y));
+  const finished = new Promise((y) => (mcFinishStep = y));
   if (m.step) say(m.step.text, m.step.is_error);
-  if (m.outcome === "wait") mcWaitUpload(say);
+  if (m.outcome === "wait") mcWaitEarlierUpload(say);
   await finished;
-  mcDone = () => {};
-  mcIsUp = false;
+  mcFinishStep = () => {};
+  mcStepShowing = false;
   $("mc").hidden = true;
 }
 
-// an upload Sancho had started before this page came: wait for its end
-async function mcWaitUpload(say) {
+async function mcWaitEarlierUpload(say) {
   const m = await mcSettled();
-  if (m.outcome === "runs") return mcDone();
+  if (m.outcome === "runs") return mcFinishStep();
   say(m.failed_pick, true);
 }
 
-// ------------------------------------------------------------ settings
 function mcSettingsBuild() {
   const host = $("settings") && $("settings").querySelector("section");
   if (!host || $("mc-set")) return;
@@ -267,16 +212,14 @@ function mcSettingsBuild() {
 }
 function mcSettingsShow() {
   const v = $("mc-ver");
-  if (!v || !mcLast) return;
-  v.textContent = mcLast.version;
-  $("mc-replace").textContent = mcLast.replace;
+  if (!v || !mcLastStatusOrNull) return;
+  v.textContent = mcLastStatusOrNull.version;
+  $("mc-replace").textContent = mcLastStatusOrNull.replace;
 }
 
 mcSettingsBuild();
-// the settings row as Sancho has it now, each time Settings opens and
-// at each change Sancho says while it is open
 const mcSettingsAsk = () => {
   if (location.hash === "#settings") mcAsk().catch((e) => st(e.message, 1));
 };
 addEventListener("hashchange", mcSettingsAsk);
-addEventListener("sancho:changed", (e) => e.detail === "microcode" && !mcIsUp && mcSettingsAsk());
+addEventListener("sancho:changed", (e) => e.detail === "microcode" && !mcStepShowing && mcSettingsAsk());

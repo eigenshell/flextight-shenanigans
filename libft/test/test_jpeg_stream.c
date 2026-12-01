@@ -1,8 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft_jpeg's stream: the same bytes however the rows are pushed, whatever
- * the sizes (not multiples of 8); the EXIF Orientation read back; the
- * pieces, the refusals and a failing sink. (The bytes themselves:
- * test_jpeg_ref.) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,20 +7,26 @@
 #include "ft_jpeg.h"
 #include "test/ftest.h"
 
-/* the sink: the pieces end to end */
+#define OUTPUT_BUFFER_BYTES 4096
+
 typedef struct {
   unsigned char* bytes;
   size_t n, cap;
   size_t pieces, largest;
-  /* fail the piece with this number (0: never) */
-  size_t fail_at;
+  size_t fail_at_piece_or_0;
 } sink_buf;
+
+typedef enum {
+  PUSH_ALL_AT_ONCE,
+  PUSH_ONE_ROW_A_CALL,
+  PUSH_RANDOM_CHUNKS_1_TO_20
+} push_pattern;
 
 static int32_t collect(void* context, const uint8_t* bytes, size_t length) {
   sink_buf* s = context;
   s->pieces++;
   if(length > s->largest) s->largest = length;
-  if(s->fail_at && s->pieces == s->fail_at) return -1;
+  if(s->fail_at_piece_or_0 && s->pieces == s->fail_at_piece_or_0) return -1;
   if(s->n + length > s->cap) {
     size_t cap = s->cap ? s->cap : 1024;
     while(cap < s->n + length) cap *= 2;
@@ -54,16 +56,18 @@ static void fill(unsigned char* rgb, int w, int h, int kind) {
   }
 }
 
-/* pushes: 1 = a row a call, 2 = random chunks 1..20, 0 = all at once */
 static void stream(const unsigned char* rgb, int w, int h,
-                   const ft_jpeg_settings* s, int pushes, sink_buf* out) {
+                   const ft_jpeg_settings* s, push_pattern pushes,
+                   sink_buf* out) {
   ft_jpeg_stream* js;
   ft_err e;
   int y = 0;
   memset(out, 0, sizeof *out);
   CHECK(ft_begin_jpeg_stream(w, h, s, collect, out, &js, &e) == 0);
   while(y < h) {
-    int k = pushes == 1 ? 1 : pushes == 2 ? 1 + rnd(20) : h;
+    int k = pushes == PUSH_ONE_ROW_A_CALL          ? 1
+            : pushes == PUSH_RANDOM_CHUNKS_1_TO_20 ? 1 + rnd(20)
+                                                   : h;
     if(k > h - y) k = h - y;
     CHECK(ft_push_jpeg_rows(js, rgb + (size_t)y * w * 3, k, &e) == 0);
     y += k;
@@ -74,9 +78,7 @@ static void stream(const unsigned char* rgb, int w, int h,
 
 static uint32_t be16(const unsigned char* p) { return (p[0] << 8) | p[1]; }
 
-/* the Orientation of the JPEG's EXIF APP1 (0: none): walk the markers to
- * SOS, read IFD0 (either byte order) */
-static uint32_t read_orientation(const unsigned char* b, size_t n) {
+static uint32_t read_exif_orientation_or_0(const unsigned char* b, size_t n) {
   size_t i = 2;
   CHECK(n > 4 && b[0] == 0xFF && b[1] == 0xD8);
   while(i + 4 <= n && b[i] == 0xFF && b[i + 1] != 0xDA) {
@@ -106,27 +108,22 @@ static uint32_t read_orientation(const unsigned char* b, size_t n) {
   return 0;
 }
 
-int main(void) {
+static void test_same_bytes_however_the_rows_are_pushed(unsigned char* rgb) {
   static const int SZ[][2] = {{1, 1},   {8, 8},   {7, 9},   {17, 33},
                               {64, 48}, {33, 16}, {16, 17}, {257, 131}};
   static const int Q[] = {1, 50, 90, 100};
-  unsigned char icc[FT_ICC_MAX_BYTES], *rgb = malloc(257 * 131 * 3);
+  unsigned char icc[FT_ICC_MAX_BYTES];
   size_t icc_n = ft_build_icc_profile(FT_SPACE_SRGB, icc, sizeof icc);
-  size_t s, q;
-  int kind, pushes;
-  uint32_t o;
+  CHECK(icc_n > 0);
   ft_jpeg_settings set;
-  ft_jpeg_stream* js;
   sink_buf out;
-  ft_err e;
-
-  CHECK(rgb != NULL && icc_n > 0);
-  for(s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
-    for(kind = 0; kind < 2; kind++)
-      for(q = 0; q < sizeof Q / sizeof Q[0]; q++)
-        for(pushes = 0; pushes < 3; pushes++) {
+  for(size_t s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
+    for(int kind = 0; kind < 2; kind++)
+      for(size_t q = 0; q < sizeof Q / sizeof Q[0]; q++)
+        for(int pushes = PUSH_ALL_AT_ONCE; pushes <= PUSH_RANDOM_CHUNKS_1_TO_20;
+            pushes++) {
           int w = SZ[s][0], h = SZ[s][1];
-          sink_buf whole;
+          sink_buf all_at_once;
           fill(rgb, w, h, kind);
           ft_init_jpeg_settings(&set);
           set.quality = Q[q];
@@ -135,36 +132,54 @@ int main(void) {
           set.icc_profile = icc;
           set.icc_profile_length = icc_n;
           set.comment = "emulsion=portra400\n";
-          /* all rows at once against this push pattern */
-          stream(rgb, w, h, &set, 0, &whole);
-          stream(rgb, w, h, &set, pushes, &out);
-          if(out.n != whole.n || memcmp(out.bytes, whole.bytes, whole.n) != 0) {
+          stream(rgb, w, h, &set, PUSH_ALL_AT_ONCE, &all_at_once);
+          stream(rgb, w, h, &set, (push_pattern)pushes, &out);
+          if(out.n != all_at_once.n ||
+             memcmp(out.bytes, all_at_once.bytes, all_at_once.n) != 0) {
             fprintf(stderr, "%dx%d q%d kind %d pushes %d: differ\n", w, h, Q[q],
                     kind, pushes);
             CHECK(0);
           }
-          CHECK(read_orientation(out.bytes, out.n) == set.orientation);
-          free(whole.bytes);
+          CHECK(read_exif_orientation_or_0(out.bytes, out.n) ==
+                set.orientation);
+          free(all_at_once.bytes);
           free(out.bytes);
         }
+}
 
-  /* every orientation read back; 0 writes no EXIF */
+static void test_every_orientation_reads_back_and_0_writes_no_exif(
+  unsigned char* rgb) {
+  ft_jpeg_settings set;
+  sink_buf out;
   fill(rgb, 40, 24, 0);
-  for(o = 0; o <= 8; o++) {
+  for(uint32_t o = 0; o <= 8; o++) {
     ft_init_jpeg_settings(&set);
     set.orientation = o;
-    stream(rgb, 40, 24, &set, 2, &out);
-    CHECK(read_orientation(out.bytes, out.n) == o);
+    stream(rgb, 40, 24, &set, PUSH_RANDOM_CHUNKS_1_TO_20, &out);
+    CHECK(read_exif_orientation_or_0(out.bytes, out.n) == o);
     free(out.bytes);
   }
-  /* a big image: the sink gets it in pieces of at most the 4 KiB buffer */
+}
+
+static void test_sink_gets_a_big_image_in_pieces_of_at_most_4_kib(
+  unsigned char* rgb) {
+  ft_jpeg_settings set;
+  sink_buf out;
   fill(rgb, 257, 131, 1);
   ft_init_jpeg_settings(&set);
-  stream(rgb, 257, 131, &set, 1, &out);
-  CHECK(out.n > 16 * 4096 && out.pieces >= out.n / 4096 && out.largest <= 4096);
+  stream(rgb, 257, 131, &set, PUSH_ONE_ROW_A_CALL, &out);
+  CHECK(out.n > 16 * OUTPUT_BUFFER_BYTES &&
+        out.pieces >= out.n / OUTPUT_BUFFER_BYTES &&
+        out.largest <= OUTPUT_BUFFER_BYTES);
   free(out.bytes);
+}
 
-  /* refusals */
+static void test_bad_orientation_size_quality_and_row_counts_are_refused(
+  unsigned char* rgb) {
+  ft_jpeg_settings set;
+  ft_jpeg_stream* js;
+  sink_buf out;
+  ft_err e;
   ft_init_jpeg_settings(&set);
   set.orientation = 9;
   CHECK(ft_begin_jpeg_stream(8, 8, &set, collect, &out, &js, &e) == -1);
@@ -175,7 +190,7 @@ int main(void) {
   set.quality = 101;
   CHECK(ft_begin_jpeg_stream(5, 5, &set, collect, &out, &js, &e) == -1);
   CHECK(strcmp(e.message, "jpeg: quality 101 (1..100)") == 0);
-  set.quality = FT_JPEG_QUALITY;
+  set.quality = FT_JPEG_EXPORT_QUALITY;
   memset(&out, 0, sizeof out);
   CHECK(ft_begin_jpeg_stream(8, 10, &set, collect, &out, &js, &e) == 0);
   CHECK(ft_push_jpeg_rows(js, rgb, 9, &e) == 0);
@@ -185,15 +200,72 @@ int main(void) {
   CHECK(strcmp(e.message, "jpeg: 9 of 10 rows") == 0);
   ft_free_jpeg_stream(js);
   free(out.bytes);
-  /* a failing sink fails the stream, and it stays over */
+}
+
+static void test_failing_sink_fails_the_stream_for_good(unsigned char* rgb) {
+  ft_jpeg_settings set;
+  ft_jpeg_stream* js;
+  sink_buf out;
+  ft_err e;
+  ft_init_jpeg_settings(&set);
   memset(&out, 0, sizeof out);
-  out.fail_at = 2;
+  set.orientation = 1;
+  out.fail_at_piece_or_0 = 2;
   CHECK(ft_begin_jpeg_stream(64, 64, &set, collect, &out, &js, &e) == 0);
   CHECK(ft_push_jpeg_rows(js, rgb, 64, &e) == -1);
   CHECK(strcmp(e.message, "jpeg: the sink failed") == 0);
   CHECK(ft_end_jpeg_stream(js, &e) == -1);
   ft_free_jpeg_stream(js);
   free(out.bytes);
+}
+
+static void test_comment_of_max_bytes_fits_one_marker_one_more_refused(void) {
+  char* comment = malloc(FT_JPEG_COMMENT_MAX_BYTES + 2);
+  CHECK(comment != NULL);
+  memset(comment, 'c', FT_JPEG_COMMENT_MAX_BYTES + 1);
+  comment[FT_JPEG_COMMENT_MAX_BYTES] = '\0';
+  ft_jpeg_settings set;
+  ft_jpeg_stream* js;
+  sink_buf out;
+  ft_err e;
+  ft_init_jpeg_settings(&set);
+  set.comment = comment;
+  memset(&out, 0, sizeof out);
+  CHECK(ft_begin_jpeg_stream(8, 8, &set, collect, &out, &js, &e) == 0);
+  ft_free_jpeg_stream(js);
+  const unsigned char* com = NULL;
+  for(size_t i = 0; i + 4 <= out.n; i++) {
+    if(out.bytes[i] == 0xFF && out.bytes[i + 1] == 0xFE) {
+      com = out.bytes + i;
+      break;
+    }
+  }
+  CHECK(com != NULL && be16(com + 2) == 0xFFFF);
+  free(out.bytes);
+  comment[FT_JPEG_COMMENT_MAX_BYTES] = 'c';
+  comment[FT_JPEG_COMMENT_MAX_BYTES + 1] = '\0';
+  memset(&out, 0, sizeof out);
+  CHECK(ft_begin_jpeg_stream(8, 8, &set, collect, &out, &js, &e) == -1);
+  CHECK(strcmp(e.message, "jpeg: comment too long") == 0);
+  free(out.bytes);
+  free(comment);
+}
+
+static void test_freeing_a_null_stream_is_safe(void) {
+  ft_free_jpeg_stream(NULL);
+  CHECK(1);
+}
+
+int main(void) {
+  unsigned char* rgb = malloc(257 * 131 * 3);
+  CHECK(rgb != NULL);
+  test_same_bytes_however_the_rows_are_pushed(rgb);
+  test_every_orientation_reads_back_and_0_writes_no_exif(rgb);
+  test_sink_gets_a_big_image_in_pieces_of_at_most_4_kib(rgb);
+  test_bad_orientation_size_quality_and_row_counts_are_refused(rgb);
+  test_failing_sink_fails_the_stream_for_good(rgb);
+  test_comment_of_max_bytes_fits_one_marker_one_more_refused();
+  test_freeing_a_null_stream_is_safe();
   free(rgb);
   return TEST_DONE();
 }

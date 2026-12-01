@@ -1,12 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* loop.h. Each turn: poll every connection (and the listen socket, and
- * the wake pipe) at once; on the https port, a connection's first byte
- * and its TLS handshake; then libsancho's connection (sc_conn.h) reads
- * what its state takes and pulls its next bytes when its last ones went
- * (the pull is the flow control: a slow page holds its own connection,
- * no one else's); its timers; the tick. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE /* accept4 */
+#define _GNU_SOURCE
 #endif
 #include "loop.h"
 
@@ -35,30 +29,24 @@
 #define SEND_FLAGS MSG_DONTWAIT
 #endif
 
-/* the loop turns at least this often while a stream or a data socket is
- * open, or a stream asks for its slot (their timers: the heartbeat, the
- * ping, the hello, the linger, the slot's retries) */
-#define STREAM_LOOK_MS 50
-/* else at least this often (the idle connections, the watchdog) */
-#define IDLE_LOOK_MS 1000
+#define STREAM_POLL_TIMEOUT_MS 50
+#define IDLE_POLL_TIMEOUT_MS 1000
+#define LISTEN_AND_WAKE_FDS 2
+#define LISTEN_FD_INDEX 0
+#define WAKE_FD_INDEX 1
 
 typedef enum {
-  /* the https port: the first byte decides (TLS, or plain http) */
-  PHASE_FIRST,
+  PHASE_FIRST_BYTE_DECIDES_TLS_OR_PLAIN,
   PHASE_HANDSHAKE,
-  /* the connection's HTTP (sc_conn) */
   PHASE_HTTP
 } phase;
 
 typedef struct conn {
   int fd;
   phase phase;
-  /* the TLS session (NULL: plain) */
-  tls_session* tls;
-  /* TLS needs the socket's room before it reads on (or handshakes) */
-  bool wants_write;
-  /* the connection began (the handshake's limit) */
-  uint32_t since_ms;
+  tls_session* tls_or_null;
+  bool is_tls_waiting_for_room_to_write;
+  uint32_t began_ms;
   sc_conn http;
 } conn;
 
@@ -80,13 +68,12 @@ int loop_init(void) {
 
 void loop_wake(void) {
   char byte = 1;
-  /* a full pipe: the loop is woken already */
-  ssize_t written = write(g_wake[1], &byte, 1);
-  (void)written;
+  ssize_t ignored_a_full_pipe_is_woken_already = write(g_wake[1], &byte, 1);
+  (void)ignored_a_full_pipe_is_woken_already;
 }
 
-void loop_wake_hook(void* context) {
-  (void)context;
+void loop_wake_hook(void* unused_context) {
+  (void)unused_context;
   loop_wake();
 }
 
@@ -96,44 +83,46 @@ static void drain_wake(void) {
   }
 }
 
-/* --- a connection's bytes (sc_conn_io) */
+static int32_t count_or_broken(ssize_t count) {
+  if(count > INT32_MAX) return SC_CONN_BROKEN;
+  return (int32_t)count;
+}
 
 static int32_t conn_read(void* context, char* b, size_t n) {
   conn* c = context;
-  if(c->tls != NULL) {
+  if(c->tls_or_null != NULL) {
     bool wants_write = false;
-    int got = tls_read(c->tls, b, n, &wants_write);
-    c->wants_write = got == TLS_AGAIN && wants_write;
+    int got = tls_read(c->tls_or_null, b, n, &wants_write);
+    c->is_tls_waiting_for_room_to_write = got == TLS_AGAIN && wants_write;
     return got == TLS_AGAIN ? SC_CONN_AGAIN : got;
   }
   ssize_t got;
   do {
     got = recv(c->fd, b, n, MSG_DONTWAIT);
   } while(got < 0 && errno == EINTR);
-  /* safe: a recv is at most n, under 2^31 */
-  if(got >= 0) return (int32_t)got;
-  return errno == EAGAIN || errno == EWOULDBLOCK ? SC_CONN_AGAIN : -1;
+  if(got >= 0) return count_or_broken(got);
+  return errno == EAGAIN || errno == EWOULDBLOCK ? SC_CONN_AGAIN
+                                                 : SC_CONN_BROKEN;
 }
 
 static int32_t conn_write(void* context, const char* b, size_t n) {
   conn* c = context;
-  if(c->tls != NULL) {
+  if(c->tls_or_null != NULL) {
     bool wants_write = false;
-    int sent = tls_write(c->tls, b, n, &wants_write);
+    int sent = tls_write(c->tls_or_null, b, n, &wants_write);
     return sent == TLS_AGAIN ? SC_CONN_AGAIN : sent;
   }
   ssize_t sent;
   do {
     sent = send(c->fd, b, n, SEND_FLAGS);
   } while(sent < 0 && errno == EINTR);
-  /* safe: a send is at most n, under 2^31 */
-  if(sent >= 0) return (int32_t)sent;
-  return errno == EAGAIN || errno == EWOULDBLOCK ? SC_CONN_AGAIN : -1;
+  if(sent >= 0) return count_or_broken(sent);
+  return errno == EAGAIN || errno == EWOULDBLOCK ? SC_CONN_AGAIN
+                                                 : SC_CONN_BROKEN;
 }
 
-/* data unacknowledged this long breaks the connection: a dead page's
- * stream or socket ends (its bytes wait in our buffer meanwhile) */
-static void set_user_timeout(void* context, uint32_t ms) {
+static void break_connection_after_unacknowledged_ms(void* context,
+                                                     uint32_t ms) {
 #ifdef TCP_USER_TIMEOUT
   conn* c = context;
   unsigned int value = ms;
@@ -143,8 +132,6 @@ static void set_user_timeout(void* context, uint32_t ms) {
   (void)ms;
 #endif
 }
-
-/* --- the engine's hooks (sc_conn_config) */
 
 static char* body_take(void* context, size_t length) {
   (void)context;
@@ -170,14 +157,10 @@ static sc_api_route_result route(void* context, const sc_conn_request* request,
   return g_config->route(request, reply);
 }
 
-/* --- a connection */
-
-/* Closed now: its HTTP's state, the TLS session, the socket; freed at
- * the turn's end. */
 static void conn_close(conn* c) {
   if(c->phase == PHASE_HTTP) sc_conn_close(&c->http);
-  tls_end(c->tls);
-  c->tls = NULL;
+  tls_end(c->tls_or_null);
+  c->tls_or_null = NULL;
   if(c->fd >= 0) close(c->fd);
   c->fd = -1;
   c->phase = PHASE_HTTP;
@@ -189,16 +172,16 @@ static bool is_closed(const conn* c) {
 }
 
 static void begin_http(conn* c, bool is_plain_on_tls, uint32_t now) {
-  sc_conn_io io = {conn_read, conn_write, set_user_timeout, c};
+  sc_conn_io io = {conn_read, conn_write,
+                   break_connection_after_unacknowledged_ms, c};
   c->phase = PHASE_HTTP;
   sc_conn_begin(&c->http, &g_http, &io, is_plain_on_tls, now);
   /* the request may be in the handshake's last read */
   sc_conn_input(&c->http, now);
 }
 
-/* the https port's first byte, then the handshake */
-static void take_tls(conn* c, uint32_t now) {
-  if(c->phase == PHASE_FIRST) {
+static void take_first_byte_then_handshake(conn* c, uint32_t now) {
+  if(c->phase == PHASE_FIRST_BYTE_DECIDES_TLS_OR_PLAIN) {
     switch(tls_peek_first(c->fd)) {
       case TLS_FIRST_WAIT:
         return;
@@ -209,8 +192,8 @@ static void take_tls(conn* c, uint32_t now) {
         begin_http(c, true, now);
         return;
       case TLS_FIRST_TLS:
-        c->tls = tls_start(c->fd);
-        if(c->tls == NULL) {
+        c->tls_or_null = tls_start(c->fd);
+        if(c->tls_or_null == NULL) {
           conn_close(c);
           return;
         }
@@ -219,8 +202,8 @@ static void take_tls(conn* c, uint32_t now) {
     }
   }
   bool wants_write = false;
-  int code = tls_handshake(c->tls, &wants_write);
-  c->wants_write = code == TLS_AGAIN && wants_write;
+  int code = tls_handshake(c->tls_or_null, &wants_write);
+  c->is_tls_waiting_for_room_to_write = code == TLS_AGAIN && wants_write;
   if(code == TLS_AGAIN) return;
   if(code != 0) {
     conn_close(c);
@@ -233,7 +216,7 @@ static void take_input(conn* c, uint32_t now) {
   if(c->phase == PHASE_HTTP) {
     sc_conn_input(&c->http, now);
   } else {
-    take_tls(c, now);
+    take_first_byte_then_handshake(c, now);
   }
 }
 
@@ -243,14 +226,12 @@ static void advance(conn* c, uint32_t now) {
   if(c->http.state == SC_CONN_CLOSED) conn_close(c);
 }
 
-/* a stalled handshake; the HTTP's own (an idle or stalled request, a
- * reply nobody reads) */
-static void look_at_time(conn* c, uint32_t now) {
+static void close_if_timed_out(conn* c, uint32_t now) {
   if(c->phase != PHASE_HTTP) {
-    if(now - c->since_ms >= TLS_HANDSHAKE_MS) conn_close(c);
+    if(now - c->began_ms >= TLS_FIRST_BYTE_AND_HANDSHAKE_MAX_MS) conn_close(c);
     return;
   }
-  sc_conn_look_at_time(&c->http, now);
+  sc_conn_close_if_stalled(&c->http, now);
   if(c->http.state == SC_CONN_CLOSED) conn_close(c);
 }
 
@@ -266,28 +247,32 @@ static bool has_output(const conn* c) {
   return c->phase == PHASE_HTTP && sc_conn_has_output(&c->http);
 }
 
-/* decrypted bytes the socket's poll cannot see */
-static bool has_held_input(const conn* c) {
-  return c->tls != NULL && is_taking_input(c) && tls_has_pending(c->tls);
+static bool has_decrypted_input_poll_cannot_see(const conn* c) {
+  return c->tls_or_null != NULL &&
+         is_taking_input(c) &&
+         tls_has_pending(c->tls_or_null);
+}
+
+static void send_replies_without_nagle_delay(int fd) {
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 }
 
 static void accept_all(uint32_t now) {
   for(;;) {
     int fd;
 #if defined(__linux__) && defined(SOCK_NONBLOCK)
-    fd = accept4(g_config->listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    fd = accept4(g_config->listening_nonblocking_fd, NULL, NULL,
+                 SOCK_NONBLOCK | SOCK_CLOEXEC);
 #else
-    fd = accept(g_config->listen_fd, NULL, NULL);
+    fd = accept(g_config->listening_nonblocking_fd, NULL, NULL);
     if(fd >= 0) {
       fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
       fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
 #endif
     if(fd < 0) return;
-    /* a reply goes out at once: no Nagle wait for the client's delayed
-     * ACK */
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    send_replies_without_nagle_delay(fd);
     int slot = -1;
     for(int index = 0; index < LOOP_CONNECTIONS_MAX && slot < 0; index++) {
       if(g_conns[index] == NULL) slot = index;
@@ -298,10 +283,10 @@ static void accept_all(uint32_t now) {
       continue;
     }
     c->fd = fd;
-    c->since_ms = now;
+    c->began_ms = now;
     g_conns[slot] = c;
     if(g_config->is_tls) {
-      c->phase = PHASE_FIRST;
+      c->phase = PHASE_FIRST_BYTE_DECIDES_TLS_OR_PLAIN;
     } else {
       begin_http(c, false, now);
       /* a request that came with the connection is answered now: this
@@ -315,24 +300,23 @@ static void accept_all(uint32_t now) {
 }
 
 void loop_run(const loop_config* config) {
-  /* the turn's poll: the listen socket, the wake pipe, the connections */
-  struct pollfd fds[2 + LOOP_CONNECTIONS_MAX];
-  conn* polled[2 + LOOP_CONNECTIONS_MAX];
+  struct pollfd fds[LISTEN_AND_WAKE_FDS + LOOP_CONNECTIONS_MAX];
+  conn* polled[LISTEN_AND_WAKE_FDS + LOOP_CONNECTIONS_MAX];
   g_config = config;
   memset(&g_http, 0, sizeof g_http);
   g_http.api = config->api;
   g_http.route = route;
-  g_http.check_length = http_check_length;
-  g_http.body_take = body_take;
-  g_http.body_give = body_give;
+  g_http.body_refusal_status_or_0 = http_check_length;
+  g_http.take_body_memory_or_null = body_take;
+  g_http.give_body_memory = body_give;
   g_http.enter = control_enter;
   g_http.leave = control_leave;
   g_http.websocket_reply = websocket_reply;
-  g_http.idle_ms = LOOP_IDLE_MS;
+  g_http.idle_close_ms = LOOP_KEPT_CONNECTION_IDLE_MS;
   for(;;) {
     int count = 0;
     bool has_stream = false, has_held = false;
-    fds[count].fd = config->listen_fd;
+    fds[count].fd = config->listening_nonblocking_fd;
     fds[count].events = POLLIN;
     count++;
     fds[count].fd = g_wake[0];
@@ -342,27 +326,32 @@ void loop_run(const loop_config* config) {
       conn* c = g_conns[index];
       if(c == NULL) continue;
       short events = 0;
-      if(is_taking_input(c) && c->wants_write == false) events |= POLLIN;
-      if(has_output(c) || c->wants_write) events |= POLLOUT;
+      if(is_taking_input(c) && c->is_tls_waiting_for_room_to_write == false)
+        events |= POLLIN;
+      if(has_output(c) || c->is_tls_waiting_for_room_to_write)
+        events |= POLLOUT;
       has_stream = has_stream || is_stream(c);
-      has_held = has_held || has_held_input(c);
+      has_held = has_held || has_decrypted_input_poll_cannot_see(c);
       polled[count] = c;
       fds[count].fd = c->fd;
       fds[count].events = events;
       count++;
     }
-    int timeout = has_held ? 0 : has_stream ? STREAM_LOOK_MS : IDLE_LOOK_MS;
+    int timeout = has_held     ? 0
+                  : has_stream ? STREAM_POLL_TIMEOUT_MS
+                               : IDLE_POLL_TIMEOUT_MS;
     for(int i = 0; i < count; i++) fds[i].revents = 0;
     int ready = poll(fds, (nfds_t)count, timeout);
     if(ready < 0 && errno != EINTR) continue;
     uint32_t now = control_now_ms();
-    if(fds[1].revents & POLLIN) drain_wake();
-    for(int i = 2; i < count; i++) {
+    if(fds[WAKE_FD_INDEX].revents & POLLIN) drain_wake();
+    for(int i = LISTEN_AND_WAKE_FDS; i < count; i++) {
       conn* c = polled[i];
       short revents = fds[i].revents;
-      bool is_ready = (revents & (POLLIN | POLLHUP | POLLERR)) != 0 ||
-                      (c->wants_write && (revents & POLLOUT) != 0) ||
-                      has_held_input(c);
+      bool is_ready =
+        (revents & (POLLIN | POLLHUP | POLLERR)) != 0 ||
+        (c->is_tls_waiting_for_room_to_write && (revents & POLLOUT) != 0) ||
+        has_decrypted_input_poll_cannot_see(c);
       if(is_ready) take_input(c, now);
       if(is_closed(c) == false) advance(c, now);
       if((revents & POLLERR) != 0 &&
@@ -370,10 +359,9 @@ void loop_run(const loop_config* config) {
          is_taking_input(c) == false) {
         conn_close(c);
       }
-      if(is_closed(c) == false) look_at_time(c, now);
+      if(is_closed(c) == false) close_if_timed_out(c, now);
     }
-    if(fds[0].revents & POLLIN) accept_all(now);
-    /* the new ones (nothing read yet: a first try) and the freed */
+    if(fds[LISTEN_FD_INDEX].revents & POLLIN) accept_all(now);
     for(int index = 0; index < LOOP_CONNECTIONS_MAX; index++) {
       conn* c = g_conns[index];
       if(c == NULL) continue;
@@ -383,6 +371,6 @@ void loop_run(const loop_config* config) {
         g_conns[index] = NULL;
       }
     }
-    if(config->tick != NULL) config->tick();
+    if(config->tick_every_turn != NULL) config->tick_every_turn();
   }
 }

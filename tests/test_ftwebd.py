@@ -1,16 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""ftwebd, Sancho's web server, on ftio's scripted fake scanner
-(ftwebd_fake, as ft_fake): the session lock and its token checks, the
-viewer's metadata-only routes, the task queue's JSON routes and every
-refusal, a focus sweep answered over HTTP, the end of a job (controller
-gone, take-over), the event stream, the 4-task ledger in RAM (task ids
-per run), a failed park, the microcode at start, a clean stop, and one
-share window's data stream byte for byte as ft wrote its files
-(tests/fixtures/ftwebd/share_window.json); the data socket itself (every
-record from 0, a newer socket that resumes without loss or duplicate, a
-full ring that pauses the scanner); the preview's END with the holder's
-barcode; Sancho keeps no file of a scan (no strips folder, no ledger
-file); also the page's files."""
 import base64
 import hashlib
 import json
@@ -41,18 +29,20 @@ pytestmark = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or
     sys.platform == "win32", reason="needs make, a C compiler and POSIX")
 
-# pinned: the park's SetWindow (FlexColor's shutdown descriptor, EXIT_WIN
-# in sancho/core/sc_motion.c) as the fake logs it
-PARK = ("0 80 84 24000000000000540000 "
+FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED = ("0 80 84 24000000000000540000 "
         "000000000000004c00000225510000000000000000000000000000000000"
         "00000000000000000000000000000000000000000001000200010006b731"
         "000da8e400005fb40000000200001e0001010000000000b4")
-# the fake's poll (ScannerReady)
-POLL = "0 40 2 df0000000200"
-# a short controller life for the tests (ftwebd --session-alive-ms)
-ALIVE_MS = 600
-# a window the fake scans in a moment: 2 x 1 mm at 1000 ppi
-WINDOW = {"x": 5000, "y": 5000, "w": 2000, "h": 1000, "ppi": 1000, "bin": 0}
+SCANNER_READY_POLL_AS_LOGGED = "0 40 2 df0000000200"
+SHORT_SESSION_ALIVE_MS = 600
+QUICK_WINDOW = {"x": 5000, "y": 5000, "w": 2000, "h": 1000, "ppi": 1000, "bin": 0}
+PREVIEW_LINES_WITH_BARCODE_LEAD = 4795 + 658
+TASK_RING_EVENTS = 64
+QUEUE_SLOTS = 32
+STRIPS_WITH_TASKS_MOST = 8
+SET_WINDOW_LINES_AT = 26
+SET_WINDOW_DRUM_POSITION_AT = 64
+CALIBRATION_TOTAL_HEX_THAT_SKIPS_CALIBRATION = "000a"
 CROP = {"x": 5000, "y": 5000, "w": 2000, "h": 500}
 
 
@@ -64,14 +54,21 @@ def binary():
     return SRC / "ftwebd_fake"
 
 
+def fake_line_after_its_stale_or_lead_marker_byte(line):
+    return line[1:]
+
+
+def set_window_field_hex(set_window_hex, byte_offset):
+    return set_window_hex[byte_offset * 2:(byte_offset + 4) * 2]
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
 
-def insecure():
-    """TLS that takes the fake's self-signed certificate"""
+def tls_context_taking_self_signed_certificate():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -79,35 +76,27 @@ def insecure():
 
 
 class Server:
-    """ftwebd_fake in cwd; devs: the fake's personas"""
 
     def __init__(self, binary, cwd, args=(), devs="micro-scan", env=None,
-                 alive_ms=ALIVE_MS, auto_ack=False):
-        """auto_ack: each data record freed as it is pushed (a page that
-        saves at once: fake() below), so a test that reads no stream
-        never fills the ring; False (a page that reads the data stream,
-        and the data stream's own tests): records wait for their ack"""
+                 alive_ms=SHORT_SESSION_ALIVE_MS, ack_each_record_as_pushed=False):
         self.cwd = Path(cwd)
         self.log = self.cwd / "cdb.log"
         env = dict(os.environ, FTIO_FAKE_DEVS=devs,
                    FTIO_FAKE_LOG=str(self.log), **(env or {}))
         env.setdefault("FTIO_FAKE_IMAGE", "")
-        if auto_ack:
+        if ack_each_record_as_pushed:
             env.setdefault("FTWEBD_FAKE_AUTO_ACK", "1")
         self.token = ""
-        # ftwebd_fake --tls: https on its port (its certificate made in
-        # cwd, not checked here)
         self.scheme = "https" if "--tls" in [str(a) for a in args] \
             else "http"
         # a free port, asked of the OS; another test (pytest -n) may take
         # it before ftwebd binds it: then again on a new one
         for _ in range(5):
-            if self.start(binary, args, env, alive_ms):
+            if self.start_unless_port_taken_first(binary, args, env, alive_ms):
                 return
         raise RuntimeError("ftwebd found no free port: " + self.output())
 
-    def start(self, binary, args, env, alive_ms):
-        """ftwebd on a free port; False when the port was taken first"""
+    def start_unless_port_taken_first(self, binary, args, env, alive_ms):
         self.port = free_port()
         self.out = open(self.cwd / "ftwebd.out", "wb")
         self.p = subprocess.Popen(
@@ -135,7 +124,6 @@ class Server:
 
     def req(self, method, path, body=None, raw=False, token=None,
             headers=None):
-        """(code, JSON or bytes); token: None = self.token, "" = none"""
         data = None
         if isinstance(body, dict):
             data = json.dumps(body).encode()
@@ -152,7 +140,7 @@ class Server:
         try:
             with urllib.request.urlopen(
                     r, timeout=10,
-                    context=insecure() if self.scheme == "https"
+                    context=tls_context_taking_self_signed_certificate() if self.scheme == "https"
                     else None) as f:
                 code, text = f.status, f.read()
         except urllib.error.HTTPError as e:
@@ -206,9 +194,7 @@ class Server:
 
 
 def fake(binary, cwd, **kw):
-    """Server with auto_ack on unless said: for the tests that read no
-    data stream"""
-    kw.setdefault("auto_ack", True)
+    kw.setdefault("ack_each_record_as_pushed", True)
     return Server(binary, cwd, **kw)
 
 
@@ -217,14 +203,14 @@ def preview(name="pv", strip="a", then="home"):
 
 
 def share(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
-          window=WINDOW):
+          window=QUICK_WINDOW):
     return {"strip": strip, "kind": "share", "name": name, "window": window,
             "focus": {"offset": offset}, "frames": list(frames),
             "then": then}
 
 
 def sweep(name="w01", strip="a", offsets=(-500, 0, 500), then="home"):
-    return {"strip": strip, "kind": "share", "name": name, "window": WINDOW,
+    return {"strip": strip, "kind": "share", "name": name, "window": QUICK_WINDOW,
             "focus": {"sweep": list(offsets), "crop": CROP},
             "frames": [2], "then": then}
 
@@ -238,13 +224,11 @@ def srv(binary, tmp_path):
 
 @pytest.fixture
 def ctl(srv):
-    """srv with the session claimed"""
     srv.claim()
     return srv
 
 
-class Stream:
-    """the event stream on a raw socket: [(id, event, data)]"""
+class EventStream:
 
     def __init__(self, s, query=""):
         self.c = socket.create_connection(("127.0.0.1", s.port), 5)
@@ -272,7 +256,6 @@ class Stream:
         return head
 
     def event(self, secs=10):
-        """the next event (comments skipped), within secs"""
         t_end = time.time() + secs
         while True:
             left = t_end - time.time()
@@ -294,22 +277,20 @@ class Stream:
                 return seen
         raise RuntimeError("not seen")
 
+    def set_linger_zero_so_close_sends_rst(self):
+        self.c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                          struct.pack("ii", 1, 0))
+
     def close(self, reset=False):
-        if reset:   # RST: the peer is gone at once
-            self.c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
-                              struct.pack("ii", 1, 0))
+        if reset:
+            self.set_linger_zero_so_close_sends_rst()
         self.c.close()
 
 
-# --- the data socket (sancho/server/data_socket.h) ---
 
-# the record types, pinned (the page reads the same numbers)
 HEADER, CAL, FAUL, IMAGE, END, ERROR = 1, 2, 3, 4, 5, 6
 
-# RFC 6455 section 1.3
-GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-# the close codes, pinned (ws.h, data_socket.h; stream.js reads 4410
-# as final)
+WEBSOCKET_ACCEPT_GUID_RFC_6455 = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CLOSE_NORMAL, CLOSE_PROTOCOL, CLOSE_UNSUPPORTED, CLOSE_TOO_BIG = \
     1000, 1002, 1003, 1009
 CLOSE_REPLACED, CLOSE_BAD, CLOSE_NO_TOKEN, CLOSE_NOT_CONTROLLER = \
@@ -317,16 +298,12 @@ CLOSE_REPLACED, CLOSE_BAD, CLOSE_NO_TOKEN, CLOSE_NOT_CONTROLLER = \
 CLOSE_NO_TASK, CLOSE_GONE, CLOSE_BUSY = 4404, 4410, 4503
 
 
-class Sock:
-    """the data socket (GET /api/data, a WebSocket) on a raw socket, as
-    the page speaks it: hello <token> first, then open and ack, masked
-    text frames; its records as (type, index, payload). tls: over https
-    (ftwebd_fake --tls)"""
+class DataSocket:
 
     def __init__(self, s, token=None, hello=True, tls=False):
         self.c = socket.create_connection(("127.0.0.1", s.port), 5)
         if tls:
-            self.c = insecure().wrap_socket(self.c,
+            self.c = tls_context_taking_self_signed_certificate().wrap_socket(self.c,
                                             server_hostname="127.0.0.1")
         key = base64.b64encode(os.urandom(16)).decode()
         self.c.sendall(("GET /api/data HTTP/1.1\r\nHost: 127.0.0.1\r\n"
@@ -334,21 +311,19 @@ class Sock:
                         "Sec-WebSocket-Key: %s\r\n"
                         "Sec-WebSocket-Version: 13\r\n\r\n" % key).encode())
         self.c.settimeout(0.2)
-        # what came, and where the unread part starts (no copy a frame)
-        self.buf = bytearray()
-        self.at = 0
+        self.received = bytearray()
+        self.unread_at = 0
         self.eof = False
-        # Sancho's close frame: (code, reason) once it came
-        self.closed = None
-        # pings heard; answered with a pong unless answer_pings is False
-        self.pings = 0
+        self.close_code_and_reason = None
+        self.pings_heard = 0
         self.answer_pings = True
         head = self.take_until(b"\r\n\r\n")
         self.status = int(head.split()[1])
         self.head = head
         if self.status != 101:
             return
-        want = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest())
+        want = base64.b64encode(hashlib.sha1(
+            (key + WEBSOCKET_ACCEPT_GUID_RFC_6455).encode()).digest())
         assert b"Sec-WebSocket-Accept: " + want in head, head
         if hello:
             self.text("hello " + (s.token if token is None else token))
@@ -364,18 +339,18 @@ class Sock:
                 d = b""
             if not d:
                 self.eof = True
-            self.buf += d
+            self.received += d
             return d
         return None
 
     def take_until(self, mark, secs=10):
         t0 = time.time()
-        while self.buf.find(mark, self.at) < 0:
+        while self.received.find(mark, self.unread_at) < 0:
             if time.time() - t0 > secs or self.fill(secs) == b"":
-                raise RuntimeError("no %r in %r" % (mark, self.buf[-300:]))
-        end = self.buf.find(mark, self.at)
-        head = bytes(self.buf[self.at:end])
-        self.at = end + len(mark)
+                raise RuntimeError("no %r in %r" % (mark, self.received[-300:]))
+        end = self.received.find(mark, self.unread_at)
+        head = bytes(self.received[self.unread_at:end])
+        self.unread_at = end + len(mark)
         return head
 
     def send_frame(self, op, payload, mask=True, fin=True):
@@ -403,9 +378,8 @@ class Sock:
     def ack(self, tid, n):
         self.text("ack %d %d" % (tid, n))
 
-    def parse(self):
-        """one whole frame of Sancho's (op, payload), or None for more"""
-        b, o = self.buf, self.at
+    def parse_one_whole_frame(self):
+        b, o = self.received, self.unread_at
         if len(b) - o < 2:
             return None
         n, at = b[o + 1] & 0x7F, o + 2
@@ -422,18 +396,16 @@ class Sock:
         assert not b[o + 1] & 0x80, "a server frame is not masked"
         assert b[o] & 0x80, "Sancho sends no fragments"
         op, payload = b[o] & 0x0F, bytes(b[at:at + n])
-        self.at = at + n
-        if self.at > 1 << 20:
-            del self.buf[:self.at]
-            self.at = 0
+        self.unread_at = at + n
+        if self.unread_at > 1 << 20:
+            del self.received[:self.unread_at]
+            self.unread_at = 0
         return op, payload
 
     def frame(self, secs=10):
-        """Sancho's next frame (op, payload); None at the connection's
-        end"""
         t_end = time.time() + secs
         while True:
-            f = self.parse()
+            f = self.parse_one_whole_frame()
             if f is not None:
                 return f
             if self.eof:
@@ -443,9 +415,6 @@ class Sock:
             self.fill(0.2)
 
     def record(self, secs=10):
-        """the next record, pings answered (answer_pings); None once
-        Sancho closed (self.closed: its code and reason) or the
-        connection ended"""
         t_end = time.time() + secs
         while True:
             f = self.frame(max(0.0, t_end - time.time()))
@@ -457,18 +426,17 @@ class Sock:
                 assert len(p) == 9 + length
                 return kind, index, p[9:]
             if op == 9:
-                self.pings += 1
+                self.pings_heard += 1
                 if self.answer_pings:
                     self.send_frame(10, p)
             elif op == 8:
                 code = struct.unpack(">H", p[:2])[0] if len(p) >= 2 else None
-                self.closed = (code, p[2:].decode())
+                self.close_code_and_reason = (code, p[2:].decode())
                 return None
             else:
                 assert op == 10, op
 
-    def idle(self, secs):
-        """True when no record came for secs (pings answered)"""
+    def no_record_for(self, secs):
         try:
             self.record(secs)
         except RuntimeError:
@@ -476,14 +444,11 @@ class Sock:
         return False
 
     def close_code(self, secs=10):
-        """the code Sancho closed with (records before it skipped); None:
-        the connection ended without a close frame"""
         while self.record(secs) is not None:
             pass
-        return self.closed[0] if self.closed else None
+        return self.close_code_and_reason[0] if self.close_code_and_reason else None
 
-    def bye(self):
-        """the closing handshake: a close frame (1000), Sancho's back"""
+    def closing_handshake(self):
         self.send_frame(8, struct.pack(">H", CLOSE_NORMAL))
         assert self.close_code(5) == CLOSE_NORMAL
         self.c.close()
@@ -492,9 +457,7 @@ class Sock:
         self.c.close()
 
 
-def last_record(r):
-    """a task's last record: an ERROR, or the END of its window or
-    preview (crop=0; a focus crop's END has crop=k, k > 0)"""
+def is_last_record_of_task(r):
     if r[0] == ERROR:
         return True
     m = re.match(rb"crop=(\d+)", r[2])
@@ -502,9 +465,7 @@ def last_record(r):
 
 
 def sock_all(s, tid, frm=0, ack_every=16, secs=60, tls=False):
-    """every record of task tid from frm on over the data socket, acked
-    as they come and at its last (last_record)"""
-    d = Sock(s, tls=tls)
+    d = DataSocket(s, tls=tls)
     assert d.status == 101, d.head
     d.open(tid, frm)
     got = []
@@ -512,13 +473,13 @@ def sock_all(s, tid, frm=0, ack_every=16, secs=60, tls=False):
     while True:
         assert time.time() < t_end, "the task never ended"
         r = d.record(secs)
-        assert r is not None, d.closed
+        assert r is not None, d.close_code_and_reason
         got.append(r)
-        if len(got) % ack_every == 0 or last_record(r):
+        if len(got) % ack_every == 0 or is_last_record_of_task(r):
             d.ack(tid, r[1] + 1)
-        if last_record(r):
+        if is_last_record_of_task(r):
             break
-    d.bye()
+    d.closing_handshake()
     return got
 
 
@@ -530,14 +491,12 @@ def keys(payload):
     return dict(l.split("=", 1) for l in text(payload).splitlines())
 
 
-def set_windows(s):
-    """the fake's command log: every SetWindow's (0x24) data, in hex"""
+def logged_set_window_data_hex(s):
     return [l.split()[-1] for l in s.log.read_text().splitlines()
             if l.split()[3].startswith("24")]
 
 
-def scans(records):
-    """the records per scan: {crop: {header, faul, cal, image, end}}"""
+def records_per_scan(records):
     out = {}
     cur = None
     for kind, index, payload in records:
@@ -562,9 +521,7 @@ def scans(records):
     return out
 
 
-def scan_files(scan):
-    """one scan's stream as ft's files were: .raw, .raw.cal, .raw.faul,
-    .raw.txt (the keys in ft's order, kept from END)"""
+def scan_as_ft_files(scan):
     h = scan["header"]
     txt = "".join("%s=%s\n" % (k, h[k] if k != "kept" else scan["end"]["kept"])
                   for k in ("preset", "ppi", "px", "x", "lines", "y", "bin",
@@ -574,44 +531,35 @@ def scan_files(scan):
             ".raw.faul": scan["faul"], ".raw.txt": txt.encode()}
 
 
-def no_scan_files(s):
-    """Sancho keeps no file of a scan: no strips folder, no raw data, no
-    ledger file"""
+def assert_sancho_keeps_no_scan_file(s):
     assert not (s.cwd / "strips").exists()
     assert not (s.cwd / "ledger.txt").exists()
     assert not list(s.cwd.rglob("*.raw*"))
 
 
-def fnv1a(text):
-    """a scan label's 32-bit FNV-1a hash (the ledger's scan), from the
-    published constants"""
+def scan_label_fnv1a_32(text):
     h = 0x811C9DC5
     for byte in text.encode():
         h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
     return h
 
 
-def ledger(s):
-    """GET /api/ledger as a viewer"""
+def ledger_as_viewer(s):
     code, body = s.req("GET", "/api/ledger", token="")
     assert code == 200, body
     return body
 
 
-def data_server(binary, tmp_path, **kw):
-    """ftwebd_fake whose data stays until a reader acks it; a controller
-    alive long enough for a test that pauses on purpose"""
-    s = Server(binary, tmp_path, auto_ack=False, alive_ms=5000, **kw)
+def server_keeping_data_until_acked(binary, tmp_path, **kw):
+    s = Server(binary, tmp_path, ack_each_record_as_pushed=False, alive_ms=5000, **kw)
     s.claim()
     return s
 
 
 def test_data_full_ring_pauses_the_scanner(binary, tmp_path):
-    """a window far over the ring: unread, the scan waits (no more READs
-    go to the fake) and stays running; read, it finishes whole"""
-    s = data_server(binary, tmp_path)
+    s = server_keeping_data_until_acked(binary, tmp_path)
     try:
-        big = dict(WINDOW, w=20000, h=4000)
+        big = dict(QUICK_WINDOW, w=20000, h=4000)
         tid = s.add(share(window=big))
         def reads():
             return len([l for l in s.cdb() if l.split()[3].startswith("28")])
@@ -624,7 +572,7 @@ def test_data_full_ring_pauses_the_scanner(binary, tmp_path):
         recs = sock_all(s, tid)
         assert s.wait(tid)["state"] == "done"
         assert reads() > n
-        sc = scans(recs)[0]
+        sc = records_per_scan(recs)[0]
         assert len(sc["image"]) == int(sc["header"]["lines"])
         assert sc["end"]["kept"] == sc["header"]["lines"]
     finally:
@@ -632,35 +580,29 @@ def test_data_full_ring_pauses_the_scanner(binary, tmp_path):
 
 
 def test_data_no_scan_files_after_preview_and_share(binary, tmp_path):
-    s = data_server(binary, tmp_path)
+    s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         pv = s.add(preview(then="wait"))
         recs = sock_all(s, pv)
         assert s.wait(pv)["state"] == "done"
-        sc = scans(recs)[0]
+        sc = records_per_scan(recs)[0]
         assert sc["header"]["preset"] == "preview"
         assert sc["header"]["ppi"] == "525"
         assert len(sc["image"]) == 4795
         sh = s.add(share())
         sock_all(s, sh)
         assert s.wait(sh)["state"] == "done"
-        no_scan_files(s)
+        assert_sancho_keeps_no_scan_file(s)
     finally:
         s.close()
 
 
 def sqrt1(sample, offset=0):
-    """the spec's sqrt1 code of one sample above its channel's dark
-    offset (notes/specs/2026-11-17-preview-8bit-design.md), computed
-    here: not libft's table"""
     above = min(max(sample - offset, 0), 16383)
     return min(255, math.floor(255 * math.sqrt(above / 16383) + 0.5))
 
 
 def dark_offsets(cal):
-    """the dark offsets (R, G, B) from a scan's CAL lines, computed here:
-    per channel the lowest sample of the first 100 lines minus 8, floored
-    at 0; no lines: 0"""
     lowest = [None] * 3
     for line in cal[:100]:
         v = struct.unpack("<%dH" % (len(line) // 2), line)
@@ -671,22 +613,15 @@ def dark_offsets(cal):
 
 
 def test_preview_image_lines_are_sqrt1(binary, tmp_path):
-    """the preview task's IMAGE lines go out one byte a sample (666 px x 3
-    = 1998 B), each sample's sqrt1 code above its channel's dark offset
-    (from the CAL lines that came before), samples above 14 bits as the
-    top code; its HEADER says bits=8, encoding=sqrt1; CAL and FAUL stay
-    16-bit; a share window's lines stay 16-bit (bits=16, linear)"""
     per_line = 666 * 3
-    # five lines over the whole 14-bit range, two samples far above it
-    # (above 16383 + the dark offset: the top code)
     samples = [(i * 37) % 16384 for i in range(5 * per_line)]
     samples[3], samples[4] = 40000, 65535
     image = tmp_path / "image.bin"
     image.write_bytes(struct.pack("<%dH" % len(samples), *samples))
-    s = data_server(binary, tmp_path, env={"FTIO_FAKE_IMAGE": str(image)})
+    s = server_keeping_data_until_acked(binary, tmp_path, env={"FTIO_FAKE_IMAGE": str(image)})
     try:
         pv = s.add(preview(then="wait"))
-        sc = scans(sock_all(s, pv))[0]
+        sc = records_per_scan(sock_all(s, pv))[0]
         assert s.wait(pv)["state"] == "done"
         h = sc["header"]
         assert (h["preset"], h["px"], h["blklen"], h["bits"],
@@ -694,19 +629,17 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
         assert len(sc["image"]) == 4795
         assert all(len(l) == 1998 for l in sc["image"])
         offsets = dark_offsets(sc["cal"])
-        # the fake's dark lines are not 0: the offsets do something
         assert any(offsets), offsets
         want = [bytes(sqrt1(v, offsets[i % 3]) for i, v in
                       enumerate(samples[k * per_line:(k + 1) * per_line]))
                 for k in range(5)]
-        # each line one of the file's five, encoded; all five come round
         assert all(l in want for l in sc["image"])
         assert {want.index(l) for l in sc["image"]} == set(range(5))
         assert want[0][3:5] == b"\xff\xff"
         assert all(len(l) == 3996 for l in sc["cal"])
         assert len(sc["cal"]) == 250 and len(sc["faul"]) == 318
         sh = s.add(share())
-        hs = scans(sock_all(s, sh))[0]["header"]
+        hs = records_per_scan(sock_all(s, sh))[0]["header"]
         assert s.wait(sh)["state"] == "done"
         assert (hs["bits"], hs["encoding"]) == ("16", "linear")
     finally:
@@ -714,18 +647,10 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
 
 
 def test_data_search_calibrates_once(binary, tmp_path):
-    """a focus search calibrates once (spec 2026-11-25 Part B): crop 1's
-    scan carries the 250 CAL lines; crops 2 and 3 go out with the
-    descriptor's calibration total (@52) at 10 (no calibration, the drum
-    moves: firmware walkthrough section 3), carry none (cal_lines=0,
-    cal_from=1, their first IMAGE right after the FAUL) and their image
-    from the first flood once the scanner scans (no stale ring lines),
-    the firmware's kept lead lines dropped: their lines are crop 1's; every
-    end descriptor as captured (@52 230)"""
-    s = data_server(binary, tmp_path)
+    s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         tid = s.add(sweep())
-        d = Sock(s)
+        d = DataSocket(s)
         d.open(tid)
         got = []
         while not got or got[-1][0] != END or \
@@ -735,7 +660,7 @@ def test_data_search_calibrates_once(binary, tmp_path):
                 d.ack(tid, got[-1][1] + 1)
         d.ack(tid, got[-1][1] + 1)
         s.wait(tid, ("waiting",))
-        sc = scans(got)
+        sc = records_per_scan(got)
         assert sorted(sc) == [1, 2, 3]
         assert len(sc[1]["cal"]) == 250
         assert sc[1]["header"]["cal_lines"] == "250"
@@ -746,29 +671,27 @@ def test_data_search_calibrates_once(binary, tmp_path):
             assert h["cal_from"] == "1"
             assert int(h["image_base"]) == sc[k]["first"] + 2
             assert len(sc[k]["image"]) == len(sc[1]["image"]) > 0
-            # the fake's lines: 0x01 from byte 1 (stale 0xee, lead 0xdd)
-            assert [l[1:] for l in sc[k]["image"]] == \
-                [l[1:] for l in sc[1]["image"]]
-        d.bye()
-        # the SetWindows: three scans, each followed by its end x2
-        windows = set_windows(s)
+            assert [fake_line_after_its_stale_or_lead_marker_byte(l)
+                    for l in sc[k]["image"]] == \
+                [fake_line_after_its_stale_or_lead_marker_byte(l)
+                 for l in sc[1]["image"]]
+        d.closing_handshake()
+        windows = logged_set_window_data_hex(s)
         scans_out = [w for w in windows if w[22 * 2:26 * 2] != "00000000"]
         ends = [w for w in windows if w[22 * 2:26 * 2] == "00000000"]
         assert [w[52 * 2:54 * 2] for w in scans_out[-3:]] == \
-            ["00e6", "000a", "000a"]
+            ["00e6", CALIBRATION_TOTAL_HEX_THAT_SKIPS_CALIBRATION,
+             CALIBRATION_TOTAL_HEX_THAT_SKIPS_CALIBRATION]
         assert {w[52 * 2:54 * 2] for w in ends} == {"00e6"}
     finally:
         s.close()
 
 
 def test_data_stopped_task_sends_error(binary, tmp_path):
-    """a deleted waiting sweep: its crops' records dropped, one ERROR,
-    then nothing (the socket stays, idle)"""
-    s = data_server(binary, tmp_path)
+    s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         tid = s.add(sweep())
-        # three crops are more than the ring: read them as they come
-        d = Sock(s)
+        d = DataSocket(s)
         d.open(tid)
         got = []
         while not got or got[-1][0] != END or \
@@ -778,36 +701,30 @@ def test_data_stopped_task_sends_error(binary, tmp_path):
                 d.ack(tid, got[-1][1] + 1)
         d.ack(tid, got[-1][1] + 1)
         s.wait(tid, ("waiting",))
-        assert sorted(scans(got)) == [1, 2, 3]
+        assert sorted(records_per_scan(got)) == [1, 2, 3]
         assert [r[1] for r in got] == list(range(len(got)))
         assert s.req("DELETE", "/api/tasks/%d" % tid)[1]["was"] == "stopping"
         r = d.record()
         assert r[0] == ERROR and r[1] == got[-1][1] + 1
         assert r[2] == b"stopped"
         d.ack(tid, r[1] + 1)
-        assert d.idle(0.5)
-        d.bye()
-        no_scan_files(s)
+        assert d.no_record_for(0.5)
+        d.closing_handshake()
+        assert_sancho_keeps_no_scan_file(s)
     finally:
         s.close()
 
 
-def test_socket_handshake(ctl):
-    """GET /api/data upgrades (Sec-WebSocket-Accept is base64(SHA-1(key
-    + GUID)), checked by Sock); a GET of it without Upgrade is 400"""
-    d = Sock(ctl)
+def test_socket_handshake_upgrades_and_a_get_without_upgrade_is_400(ctl):
+    d = DataSocket(ctl)
     assert d.status == 101
-    d.bye()
+    d.closing_handshake()
     assert ctl.req("GET", "/api/data", raw=True)[0] == 400
 
 
 def test_socket_refusals(ctl):
-    """hello <token> first (none 4401, another's 4403); open <task>
-    <from> of a task that is (4404) and well formed (4400); text frames
-    only (1003), masked and whole (1002), at most 256 bytes (1009); an
-    unknown word 4400"""
     def refused(token, *frames):
-        d = Sock(ctl, hello=False)
+        d = DataSocket(ctl, hello=False)
         assert d.status == 101
         if token is not None:
             d.text("hello " + token)
@@ -835,23 +752,20 @@ def test_socket_refusals(ctl):
 
 
 def test_socket_from_zero_then_gone(binary, tmp_path):
-    """open from 0: every record once, in order, one binary frame each,
-    to the END; all acked, open from the next index: nothing (the
-    socket stays); from 0 again: gone (4410)"""
-    s = data_server(binary, tmp_path)
+    s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         tid = s.add(share())
         recs = sock_all(s, tid)
         assert s.wait(tid)["state"] == "done"
         assert [r[1] for r in recs] == list(range(len(recs)))
-        sc = scans(recs)
+        sc = records_per_scan(recs)
         assert list(sc) == [0]
         assert len(sc[0]["cal"]) == 250 and len(sc[0]["image"]) == 39
         assert recs[-1][0] == END
-        no_scan_files(s)
-        d = Sock(s)
+        assert_sancho_keeps_no_scan_file(s)
+        d = DataSocket(s)
         d.open(tid, len(recs))
-        assert d.idle(0.5)
+        assert d.no_record_for(0.5)
         d.open(tid, 0)
         assert d.close_code() == CLOSE_GONE
         d.close()
@@ -860,49 +774,43 @@ def test_socket_from_zero_then_gone(binary, tmp_path):
 
 
 def test_socket_newer_takes_over_and_resumes(binary, tmp_path):
-    """a page that read some and reloaded: its new socket's hello takes
-    over (4000 to the older); open from n gives n on, once each, in
-    order; an ack past the newest frees all"""
-    s = data_server(binary, tmp_path)
+    s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         tid = s.add(share())
-        first = Sock(s)
+        first = DataSocket(s)
         first.open(tid)
         got = [first.record() for _ in range(100)]
         assert [r[1] for r in got] == list(range(100))
         first.ack(tid, 60)
-        second = Sock(s)
+        second = DataSocket(s)
         assert first.close_code() == CLOSE_REPLACED
         first.close()
         second.open(tid, 60)
         rest = []
-        while not rest or not last_record(rest[-1]):
+        while not rest or not is_last_record_of_task(rest[-1]):
             r = second.record()
-            assert r is not None, second.closed
+            assert r is not None, second.close_code_and_reason
             rest.append(r)
             if len(rest) % 16 == 0:
                 second.ack(tid, r[1] + 1)
         assert [r[1] for r in rest] == list(range(60, 60 + len(rest)))
         whole = got[:60] + rest
         assert [r[1] for r in whole] == list(range(len(whole)))
-        assert whole[-1][0] == END and len(scans(whole)[0]["image"]) == 39
+        assert whole[-1][0] == END and len(records_per_scan(whole)[0]["image"]) == 39
         second.ack(tid, 4294967295)
         assert s.wait(tid)["state"] == "done"
-        second.bye()
+        second.closing_handshake()
     finally:
         s.close()
 
 
 def test_socket_full_ring_and_fast_reader(binary, tmp_path):
-    """a preview read by a reader that acks each record at once: whole,
-    and the scanner waited for it only briefly (the stall log: no wait
-    of 250 ms or more; the HTTPS acks gave 132 of 100-400 ms)"""
-    s = data_server(binary, tmp_path)
+    s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         pv = s.add(preview(then="wait"))
         recs = sock_all(s, pv, ack_every=1)
         assert s.wait(pv)["state"] == "done"
-        assert len(scans(recs)[0]["image"]) == 4795
+        assert len(records_per_scan(recs)[0]["image"]) == 4795
         m = re.search(r"data: scanner waited for the page (\d+)x, (\d+) ms "
                       r"in all, longest (\d+) ms", s.output())
         assert m, s.output()[-2000:]
@@ -912,29 +820,24 @@ def test_socket_full_ring_and_fast_reader(binary, tmp_path):
 
 
 def test_socket_ping_timeout(binary, tmp_path):
-    """Sancho pings every --socket-ping-ms; a page silent for twice that
-    is dead: its socket ends (no close frame, nobody listens); one that
-    answers stays"""
-    s = data_server(binary, tmp_path, args=("--socket-ping-ms", 200))
+    s = server_keeping_data_until_acked(binary, tmp_path, args=("--socket-ping-ms", 200))
     try:
-        quiet = Sock(s)
+        quiet = DataSocket(s)
         quiet.answer_pings = False
         t0 = time.time()
         assert quiet.record(5) is None
-        assert quiet.pings >= 1 and quiet.closed is None
+        assert quiet.pings_heard >= 1 and quiet.close_code_and_reason is None
         assert time.time() - t0 < 2
         quiet.close()
-        live = Sock(s)
-        assert live.idle(1.5)
-        assert live.pings >= 5
-        live.bye()
+        live = DataSocket(s)
+        assert live.no_record_for(1.5)
+        assert live.pings_heard >= 5
+        live.closing_handshake()
     finally:
         s.close()
 
 
 def test_socket_over_tls(binary, tmp_path):
-    """https (ftwebd_fake --tls): the upgrade and the records over TLS,
-    the acks read as they come (TLS receive_within)"""
     s = Server(binary, tmp_path, args=("--tls",), alive_ms=5000)
     try:
         s.claim()
@@ -948,14 +851,11 @@ def test_socket_over_tls(binary, tmp_path):
 
 
 def test_socket_hello_deadline_and_pending_cap(ctl):
-    """a socket with no valid hello is closed 4401 about 5 s after its
-    101 (DATA_SOCKET_HELLO_MS); two not yet greeted at a time, a third
-    refused 503 before the Upgrade; a greeted one counts no more"""
-    greeted = Sock(ctl)
+    greeted = DataSocket(ctl)
     t0 = time.time()
-    a, b = Sock(ctl, hello=False), Sock(ctl, hello=False)
+    a, b = DataSocket(ctl, hello=False), DataSocket(ctl, hello=False)
     assert a.status == 101 and b.status == 101
-    third = Sock(ctl, hello=False)
+    third = DataSocket(ctl, hello=False)
     assert third.status == 503, third.head
     third.close()
     assert a.close_code(10) == CLOSE_NO_TOKEN
@@ -963,26 +863,21 @@ def test_socket_hello_deadline_and_pending_cap(ctl):
     assert b.close_code(2) == CLOSE_NO_TOKEN
     a.close()
     b.close()
-    # their slots free once they are closed: room again
-    d = Sock(ctl, hello=False)
+    d = DataSocket(ctl, hello=False)
     assert d.status == 101
-    greeted.bye()
+    greeted.closing_handshake()
     d.text("hello " + ctl.token)
-    d.bye()
+    d.closing_handshake()
 
 
 def test_socket_close_code_survives_acks(binary, tmp_path):
-    """a page that keeps acking while Sancho closes 4410 still gets the
-    close frame: Sancho reads and drops its frames until the page's
-    close or its end (DATA_SOCKET_LINGER_MS), no reset beating the code
-    to the page, and the page's close back ends the connection clean"""
-    s = data_server(binary, tmp_path)
+    s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         tid = s.add(share())
         recs = sock_all(s, tid)
         assert s.wait(tid)["state"] == "done"
         for _ in range(3):
-            d = Sock(s)
+            d = DataSocket(s)
             lock = threading.Lock()
             stop = threading.Event()
 
@@ -998,15 +893,13 @@ def test_socket_close_code_survives_acks(binary, tmp_path):
             time.sleep(0.1)
             with lock:
                 d.open(tid, 0)
-            # the acks go on a while before the page reads
-            time.sleep(0.3)
+            acks_go_on_a_while_before_the_page_reads_s = 0.3
+            time.sleep(acks_go_on_a_while_before_the_page_reads_s)
             try:
                 assert d.close_code() == CLOSE_GONE
             finally:
                 stop.set()
                 t.join()
-            # the page's close back: Sancho read the acks meanwhile, so
-            # the connection ends clean (no reset)
             d.send_frame(8, struct.pack(">H", CLOSE_GONE))
             d.c.settimeout(5)
             while d.c.recv(65536):
@@ -1017,17 +910,13 @@ def test_socket_close_code_survives_acks(binary, tmp_path):
 
 
 def test_boot_id_across_a_restart(binary, tmp_path):
-    """the snapshot and the queue and session events carry this run's
-    boot id next to rev; a restarted ftwebd has another (rev starts
-    again), and a stream resumed from an earlier run's id (past the
-    newest) starts fresh"""
     s = fake(binary, tmp_path)
     try:
         s.claim()
         s.wait(s.add(preview()))
         snap = s.req("GET", "/api/tasks")[1]
         first = snap["boot"]
-        st = Stream(s)
+        st = EventStream(s)
         evs = [st.event(), st.event()]
         assert {e[2]["boot"] for e in evs} == {first}
         st.close()
@@ -1055,9 +944,7 @@ def test_boot_id_across_a_restart(binary, tmp_path):
     finally:
         s.close()
 
-def test_body_unit():
-    """the JSON reader and writer's own tests (libsancho's sc_body:
-    sancho/api/test/test_body.c), and the server's (sancho/server/test)"""
+def test_json_body_and_server_unit_tests():
     r = subprocess.run(["make", "-C", str(SRC), "test"], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -1070,7 +957,6 @@ def test_body_unit():
         r.stdout + r.stderr
 
 
-# --- the session lock (spec section 6) ---
 
 def test_claim_table(binary, tmp_path):
     s = fake(binary, tmp_path)
@@ -1078,31 +964,25 @@ def test_claim_table(binary, tmp_path):
         first = s.claim()
         assert re.fullmatch(r"[0-9a-f]{32}", first["token"])
         assert first["epoch"] == 1
-        # the controller again: the same token
         assert s.req("POST", "/api/session")[1] == first
-        # idle, controller alive: held
         assert s.req("POST", "/api/session", token="") == \
             (409, {"error": "held"})
-        # a job, controller alive: busy (a sweep waits for its answer)
         tid = s.add(sweep())
         s.wait(tid, ("waiting",))
         assert s.req("POST", "/api/session", token="") == \
             (409, {"error": "busy"})
         assert s.req("DELETE", "/api/session") == (409, {"error": "busy"})
-        # a job, controller gone: the job ends, then granted
-        time.sleep(ALIVE_MS / 1000 + 0.3)
+        time.sleep(SHORT_SESSION_ALIVE_MS / 1000 + 0.3)
         s.wait(tid, ("stopped",))
         code, b = s.req("POST", "/api/session", token="")
         assert code == 200 and b["epoch"] == 2 and b["token"] != s.token
         old, s.token = s.token, b["token"]
         assert s.task(tid)["reason"] == "job ended"
         assert s.req("DELETE", "/api/session", token=old)[0] == 403
-        # released: the next claim is granted at once
         assert s.req("DELETE", "/api/session") == (200, {"ok": True})
         code, b = s.req("POST", "/api/session", token="")
         assert code == 200 and b["epoch"] == 3
-        # idle, controller gone: granted
-        time.sleep(ALIVE_MS / 1000 + 0.1)
+        time.sleep(SHORT_SESSION_ALIVE_MS / 1000 + 0.1)
         code, b = s.req("POST", "/api/session", token="")
         assert code == 200 and b["epoch"] == 4
     finally:
@@ -1118,10 +998,8 @@ def test_force_takes_over_and_ends_the_job(ctl):
     assert b["token"] != a and b["epoch"] == 2
     t = ctl.wait(tid, ("stopped",))
     assert t["reason"] == "job ended"
-    # the old controller is a viewer now
     assert ctl.req("POST", "/api/tasks", preview(), token=a)[0] == 403
-    # its crops went (an aborted task leaves nothing)
-    no_scan_files(ctl)
+    assert_sancho_keeps_no_scan_file(ctl)
 
 
 @pytest.mark.parametrize("method, path, body", [
@@ -1137,14 +1015,12 @@ def test_force_takes_over_and_ends_the_job(ctl):
     ("PUT", "/api/focusmap", "junk\n"),
 ])
 def test_token_checks(ctl, method, path, body):
-    """no token 401, another token 403; the controller's goes through"""
     assert ctl.req(method, path, body, raw=True, token="")[0] == 401
     assert ctl.req(method, path, body, raw=True, token="0" * 32)[0] == 403
     assert ctl.req(method, path, body, raw=True)[0] not in (401, 403)
 
 
-def test_token_in_the_query(ctl):
-    """an EventSource sends no header: token= does as well"""
+def test_token_in_the_query_as_an_eventsource_sends_no_header(ctl):
     (ctl.cwd / "dmax.txt").write_bytes(b"# none\n")
     p = "/api/dmax.txt"
     assert ctl.req("GET", p + "?token=" + ctl.token, raw=True, token="") == \
@@ -1158,20 +1034,16 @@ def test_viewer_gets_metadata_only(ctl):
     ctl.wait(tid)
     for path in ("/api/status", "/api/tasks", "/api/ledger", "/"):
         assert ctl.req("GET", path, raw=True, token="")[0] == 200, path
-    # no image data: the data socket wants the controller's token (its
-    # hello "hello " is closed 4401 before any record)
-    d = Sock(ctl, token="")
+    d = DataSocket(ctl, token="")
     assert d.status == 101
-    assert d.record() is None and d.closed[0] == CLOSE_NO_TOKEN
+    assert d.record() is None and d.close_code_and_reason[0] == CLOSE_NO_TOKEN
     d.close()
-    # the stream carries no image data at all, only metadata
-    st = Stream(ctl, "?since=0")
+    st = EventStream(ctl, "?since=0")
     seen = st.until(lambda e: e[1] == "line" and
                     e[2]["text"].startswith("progress lines "))
     st.close()
     assert {e[1] for e in seen} <= {"queue", "session", "line", "changed"}
     for _, kind, data in seen:
-        # a changed event names the part only (the page GETs its state)
         if kind == "changed":
             assert data in ("microcode", "update"), data
             continue
@@ -1180,7 +1052,6 @@ def test_viewer_gets_metadata_only(ctl):
                              {"rev", "boot", "is_park_failed", "tasks"})
 
 
-# --- tasks ---
 
 def test_preview_task(ctl):
     tid = ctl.add(preview(then="home"))
@@ -1188,34 +1059,29 @@ def test_preview_task(ctl):
     t = ctl.wait(tid)
     assert t == {"id": 1, "strip": "a", "kind": "preview", "name": "pv",
                  "frames": [], "state": "done", "reason": "", "crops": 0}
-    # no scan file: the data went to the (auto-acking) stream
-    no_scan_files(ctl)
-    # then = home: parked at once
-    assert ctl.cdb()[-3:] == [PARK, POLL, POLL]
+    assert_sancho_keeps_no_scan_file(ctl)
+    assert ctl.cdb()[-3:] == [FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED,
+                              SCANNER_READY_POLL_AS_LOGGED,
+                              SCANNER_READY_POLL_AS_LOGGED]
     snap = ctl.tasks()
     assert snap["is_park_failed"] is False and "is_ledger_failed" not in snap
 
 
 def test_share_window_files_equal_ft(binary, tmp_path):
-    """one share window: its files are those ft wrote for the same
-    window through the fake (captured before ft's job path went)"""
-    # a pinned literal reference: captured once with the JSON's "ft"
-    # command line (ft crop, which ft keeps; ft's job commands are gone)
-    # and never recaptured by the tests
     fx = json.loads((FIX / "share_window.json").read_text())
     image = tmp_path / "image.bin"
     image.write_bytes(bytes((i * 7 + 3) & 0xff for i in range(4093)))
-    s = data_server(binary, tmp_path, env={"FTIO_FAKE_IMAGE": str(image)})
+    s = server_keeping_data_until_acked(binary, tmp_path, env={"FTIO_FAKE_IMAGE": str(image)})
     try:
         tid = s.add(share(window=fx["window"]))
-        files = scan_files(scans(sock_all(s, tid))[0])
+        files = scan_as_ft_files(records_per_scan(sock_all(s, tid))[0])
         assert s.wait(tid)["state"] == "done"
         for name, want in fx["files"].items():
             b = files[name[len("w01"):]]
             assert (len(b), hashlib.sha1(b).hexdigest()) == \
                 (want["size"], want["sha1"]), name
         assert files[".raw.txt"].decode() == fx["txt"]
-        no_scan_files(s)
+        assert_sancho_keeps_no_scan_file(s)
     finally:
         s.close()
 
@@ -1239,8 +1105,6 @@ def test_task_refused(ctl, body, reason):
 
 
 def test_one_window_kind(ctl):
-    """one scan path: "archive" is no kind, dir and note are no keys
-    (Sancho writes no scan file; the page writes each frame's files)"""
     assert ctl.req("POST", "/api/tasks", dict(share(), kind="archive")) == \
         (422, {"error": "kind: preview or share"})
     assert ctl.req("POST", "/api/tasks", dict(share(), note="frame=1")) == \
@@ -1251,29 +1115,24 @@ def test_one_window_kind(ctl):
 
 
 def test_task_refusals_by_the_queue(ctl):
-    # unsafe: sc_plan_window's words, nothing sent
     before = len(ctl.cdb())
     code, e = ctl.req("POST", "/api/tasks",
-                      share(window=dict(WINDOW, ppi=100)))
+                      share(window=dict(QUICK_WINDOW, ppi=100)))
     assert (code, e) == (422, {"error": "window: ppi 525..6300"})
     code, e = ctl.req("POST", "/api/tasks", share(offset=10 ** 9))
     assert code == 422 and e["error"]
     assert len(ctl.cdb()) == before
-    # the strip is a label (Sancho keeps no folder): a name, or refused
     assert ctl.req("POST", "/api/tasks", preview(strip=".nope")) == \
         (422, {"error": "bad strip"})
-    # a name taken
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
     assert ctl.req("POST", "/api/tasks", share()) == \
         (409, {"error": "name exists"})
-    # 8 strips with tasks; a 9th: full
-    for k in range(2, 9):
+    for k in range(2, STRIPS_WITH_TASKS_MOST + 1):
         ctl.add(preview(strip="s%d" % k))
     assert ctl.req("POST", "/api/tasks", preview(strip="s9")) == \
         (507, {"error": "too many strips"})
-    # 32 slots: the head waits, the rest queue up behind it
-    for k in range(32 - 8):
+    for k in range(QUEUE_SLOTS - STRIPS_WITH_TASKS_MOST):
         ctl.add(preview(name="p%d" % k))
     assert ctl.req("POST", "/api/tasks", preview(name="p99")) == \
         (507, {"error": "queue full"})
@@ -1298,22 +1157,19 @@ def test_sweep_waiting_answer(ctl):
     tid = ctl.add(sweep(offsets=(-500, 0, 500)))
     t = ctl.wait(tid, ("waiting",))
     assert t["crops"] == 3
-    # more crops: the same band
     assert ctl.req("PUT", "/api/tasks/%d/focus" % tid,
                    {"sweep": [-250, 250]}) == (200, {"ok": True})
     t = ctl.wait_for(lambda: (lambda t: t["state"] == "waiting" and
                               t["crops"] == 5 and t)(ctl.task(tid)))
-    # 8 crops in all at most
     assert ctl.req("PUT", "/api/tasks/%d/focus" % tid,
                    {"sweep": [1, 2, 3, 4]}) == \
         (422, {"error": "focus: more than 8 crops in all"})
     assert ctl.req("PUT", "/api/tasks/%d/focus" % tid, {"offset": -250}) == \
         (200, {"ok": True})
     assert ctl.wait(tid)["state"] == "done"
-    no_scan_files(ctl)
-    # the ledger's record: frame 2 (the sweep's frames), scanned whole
-    assert ledger(ctl) == [{"boot": ctl.tasks()["boot"], "id": 1,
-                            "scan": fnv1a("a"), "kind": "share", "frame": 2,
+    assert_sancho_keeps_no_scan_file(ctl)
+    assert ledger_as_viewer(ctl) == [{"boot": ctl.tasks()["boot"], "id": 1,
+                            "scan": scan_label_fnv1a_32("a"), "kind": "share", "frame": 2,
                             "result": "done", "reason": "", "whole": True}]
 
 
@@ -1326,44 +1182,36 @@ def test_delete_queued_and_waiting(ctl):
     assert [t["id"] for t in ctl.tasks()["tasks"]] == [first]
     assert ctl.req("DELETE", "/api/tasks/%d" % first)[1]["was"] == "stopping"
     assert ctl.wait(first)["state"] == "stopped"
-    no_scan_files(ctl)
+    assert_sancho_keeps_no_scan_file(ctl)
 
 
 def test_discard_leaves_other_files(ctl):
-    """a deleted task writes nothing, and removes nothing of Sancho's own
-    (its focus map stays as it was)"""
     (ctl.cwd / "focusmap.txt").write_bytes(b"\x03" * 5)
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
     assert ctl.req("DELETE", "/api/tasks/%d" % tid)[1]["was"] == "stopping"
     assert ctl.wait(tid)["state"] == "stopped"
-    no_scan_files(ctl)
+    assert_sancho_keeps_no_scan_file(ctl)
     assert (ctl.cwd / "focusmap.txt").read_bytes() == b"\x03" * 5
 
 
 def test_failed_scan_sends_error(binary, tmp_path):
-    """no scanner: the preview fails and its stream says ERROR"""
-    s = data_server(binary, tmp_path, devs="none")
+    s = server_keeping_data_until_acked(binary, tmp_path, devs="none")
     try:
         tid = s.add(preview())
         assert s.wait(tid)["state"] == "failed"
-        d = Sock(s)
+        d = DataSocket(s)
         d.open(tid)
         r = d.record()
-        # its ERROR, or (failed before its scan began: the ring never
-        # was its) gone
         assert (r is not None and r[0] == ERROR) or \
-            d.closed[0] == CLOSE_GONE, (r, d.closed)
+            d.close_code_and_reason[0] == CLOSE_GONE, (r, d.close_code_and_reason)
         d.close()
     finally:
         s.close()
 
 
 def test_fake_short_scan(binary, tmp_path):
-    """the fake's FTWEBD_FAKE_SHORT_SCAN=K:N (the page's short-scan
-    tests): the K-th scan, of any kind, ends after N image lines; its
-    task fails, its stream ends in ERROR after those lines"""
-    s = data_server(binary, tmp_path,
+    s = server_keeping_data_until_acked(binary, tmp_path,
                     env={"FTWEBD_FAKE_SHORT_SCAN": "2:10"})
     try:
         pv = s.add(preview(then="wait"))
@@ -1379,7 +1227,6 @@ def test_fake_short_scan(binary, tmp_path):
         s.close()
 
 
-# --- the end of a job (spec section 7) ---
 
 def test_controller_gone_ends_the_job(ctl):
     done = ctl.add(preview(then="wait"))
@@ -1387,62 +1234,52 @@ def test_controller_gone_ends_the_job(ctl):
     waiting = ctl.add(sweep())
     queued = ctl.add(share(name="w02"))
     ctl.wait(waiting, ("waiting",))
-    # no stream, no request: gone after ALIVE_MS, the watchdog ends it
     t = ctl.wait(waiting, ("stopped",), secs=5)
     assert t["reason"] == "job ended"
     assert ctl.task(queued)["state"] == "stopped"
-    # no scan file, finished or not
-    no_scan_files(ctl)
-    ctl.wait_for(lambda: ctl.cdb()[-3:] == [PARK, POLL, POLL])
-    # the ledger: the preview, then the sweep the job's end stopped; the
-    # queued window never ran (no record)
+    assert_sancho_keeps_no_scan_file(ctl)
+    ctl.wait_for(lambda: ctl.cdb()[-3:] == [
+        FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED, SCANNER_READY_POLL_AS_LOGGED,
+        SCANNER_READY_POLL_AS_LOGGED])
     boot = ctl.tasks()["boot"]
     assert [(r["id"], r["kind"], r["frame"], r["result"], r["reason"],
-             r["whole"], r["boot"]) for r in ledger(ctl)] == [
+             r["whole"], r["boot"]) for r in ledger_as_viewer(ctl)] == [
         (done, "preview", 0, "done", "", True, boot),
         (waiting, "share", 2, "stopped", "job ended", False, boot)]
 
 
 def test_open_stream_keeps_the_controller(ctl):
-    st = Stream(ctl, "?token=" + ctl.token)
+    st = EventStream(ctl, "?token=" + ctl.token)
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
-    # 3 x ALIVE_MS without a request: the open stream keeps it alive
-    time.sleep(3 * ALIVE_MS / 1000)
+    time.sleep(3 * SHORT_SESSION_ALIVE_MS / 1000)
     assert ctl.req("GET", "/api/tasks", token="")[1]["tasks"][0]["state"] \
         == "waiting"
     assert ctl.req("POST", "/api/session", token="")[0] == 409
-    # the peer goes (RST): the next write fails, the stream ends, and
-    # ALIVE_MS later the job
     st.close(reset=True)
     t = ctl.wait(tid, ("stopped",), secs=10)
     assert t["reason"] == "job ended"
 
 
-def test_stream_keepalive(ctl):
-    """nothing new: a comment every ALIVE_MS / 3, so a dead peer is
-    found by the failed write"""
-    st = Stream(ctl, "?since=%d" % (1 << 40))
+def test_stream_keepalive_comment_every_third_of_alive_ms(ctl):
+    st = EventStream(ctl, "?since=%d" % (1 << 40))
     t0 = time.time()
     st.read_until(b": keepalive\n\n", secs=5)
-    assert time.time() - t0 < 2 * ALIVE_MS / 1000 + 0.5
+    assert time.time() - t0 < 2 * SHORT_SESSION_ALIVE_MS / 1000 + 0.5
     st.close()
 
 
 def test_event_stream_caps(ctl):
-    """two viewers' streams; a third is refused (503) once its wait for
-    a free one runs out; a closed one's slot frees within a look; a
-    second controller stream takes over and the first ends"""
-    a, b = Stream(ctl), Stream(ctl)
+    a, b = EventStream(ctl), EventStream(ctl)
     c = socket.create_connection(("127.0.0.1", ctl.port), 5)
     c.sendall(b"GET /api/tasks/events HTTP/1.1\r\n\r\n")
     c.settimeout(5)
     assert c.recv(65536).startswith(b"HTTP/1.1 503 ")
     c.close()
     a.close()
-    d = Stream(ctl)
-    first = Stream(ctl, "?token=" + ctl.token)
-    second = Stream(ctl, "?token=" + ctl.token)
+    d = EventStream(ctl)
+    first = EventStream(ctl, "?token=" + ctl.token)
+    second = EventStream(ctl, "?token=" + ctl.token)
     t0 = time.time()
     with pytest.raises(RuntimeError, match="stream closed"):
         first.read_until(b"never", secs=5)
@@ -1452,11 +1289,9 @@ def test_event_stream_caps(ctl):
         st.close()
 
 
-# --- the event stream ---
 
 def test_events(ctl):
-    st = Stream(ctl)
-    # a fresh stream: the latest queue and session first
+    st = EventStream(ctl)
     (i1, e1, d1), (i2, e2, d2) = st.event(), st.event()
     assert {e1, e2} == {"queue", "session"} and i1 < i2
     sess = d1 if e1 == "session" else d2
@@ -1469,8 +1304,6 @@ def test_events(ctl):
     lines = [d["text"] for _, e, d in seen if e == "line"]
     assert all(d["id"] == tid for _, e, d in seen if e == "line"
                and d["text"].startswith("progress"))
-    # ft_progress's grammar: the calibration floods tagged apart from
-    # the image's (the page sizes and fetches the strip on lines only)
     prog = [l for l in lines if re.match(r"progress (lines|calibration) ",
                                          l)]
     assert prog[:5] == ["progress calibration 50/200",
@@ -1478,36 +1311,28 @@ def test_events(ctl):
                         "progress calibration 150/200",
                         "progress calibration 200/200",
                         "progress calibration 50/50"]
-    # 5453: the holder's 4795 lines at 525 ppi and the barcode's lead
-    # (ft_extend_preview_for_holder_code)
-    assert all(l.startswith("progress lines ") and l.endswith("/5453")
+    assert all(l.startswith("progress lines ") and
+               l.endswith("/%d" % PREVIEW_LINES_WITH_BARCODE_LEAD)
                for l in prog[5:])
     assert "progress lines 50/5453" in lines
     assert "progress lines 5453/5453" in lines
-    # no file: no file line, the lines go to the data stream
     assert not any(l.startswith("progress file ") for l in lines)
     assert any(l.startswith("reading 4795 lines of ") for l in lines)
     st.close()
-    # resume after an id within the ring: exactly what came after it
-    # (lines and the latest queue event)
     k = seen[-30][0]
-    again = Stream(ctl, "?since=%d" % k)
+    again = EventStream(ctl, "?since=%d" % k)
     rest = again.until(lambda e: e[0] == seen[-1][0])
     want = [e for e in seen if e[0] > k and
             (e[1] == "line" or e[0] == seen[-1][0])]
     assert [e[:2] for e in rest] == [e[:2] for e in want]
     again.close()
-    # from before the ring: the newest lines it keeps (64, TASK_RING; a
-    # line after the last snapshot takes a place too), then the latest
-    # queue event; the oldest are gone
     line_ids = [e[0] for e in seen if e[1] == "line"]
-    assert len(line_ids) > 64
-    old = Stream(ctl, "?since=%d" % seen[0][0])
+    assert len(line_ids) > TASK_RING_EVENTS
+    old = EventStream(ctl, "?since=%d" % seen[0][0])
     rest = old.until(lambda e: e[0] == seen[-1][0])
     got = [e[0] for e in rest if e[1] == "line"]
-    assert 0 < len(got) <= 64 and got == line_ids[-len(got):], got
+    assert 0 < len(got) <= TASK_RING_EVENTS and got == line_ids[-len(got):], got
     old.close()
-    # Last-Event-ID does the same
     c = socket.create_connection(("127.0.0.1", ctl.port), 5)
     c.sendall(b"GET /api/tasks/events HTTP/1.1\r\nLast-Event-ID: %d\r\n\r\n"
               % seen[-2][0])
@@ -1521,7 +1346,7 @@ def test_events(ctl):
 
 
 def test_session_events(ctl):
-    st = Stream(ctl)
+    st = EventStream(ctl)
     st.event()
     st.event()
     ctl.claim(force=True)
@@ -1533,11 +1358,8 @@ def test_session_events(ctl):
     st.close()
 
 
-# --- the scanner: absent, a failed park, the microcode, the stop ---
 
 def test_no_scanner_and_park_failed(binary, tmp_path):
-    """no scanner answers: ftwebd still serves; the task fails, the park
-    after it fails and the snapshot says so; nothing else starts"""
     s = fake(binary, tmp_path, devs="none")
     try:
         assert "no scanner yet" in s.output()
@@ -1549,17 +1371,12 @@ def test_no_scanner_and_park_failed(binary, tmp_path):
         second = s.add(preview(name="pv2"))
         time.sleep(0.5)
         assert s.task(second)["state"] == "queued"
-        # said once, when it went missing (not at each retry)
         assert s.output().count("no scanner answered") == 1
     finally:
         s.close()
 
 
 def test_microcode_at_start(binary, tmp_path):
-    """the scanner in its loader: the microcode goes up at start (as ft's
-    automatic upload), and the first scan holds the cold lamp's 35 s
-    (the fake's uploaded persona answers but does not scan: the task
-    fails after the hold)"""
     (tmp_path / "MICROCOD.3XX").write_bytes(b"\x01" * 65536)
     s = fake(binary, tmp_path, devs="loader-up",
                args=["--microcode", tmp_path / "MICROCOD.3XX"])
@@ -1583,47 +1400,39 @@ def test_microcode_must_exist(binary, tmp_path):
 
 
 def test_stop_parks(ctl):
-    """SIGTERM: the queue stops (a waiting task ends, its crops go), the
-    scanner parks, ftwebd exits 0"""
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
     ctl.p.send_signal(signal.SIGTERM)
     assert ctl.p.wait(10) == 0
-    assert ctl.cdb()[-3:] == [PARK, POLL, POLL]
+    assert ctl.cdb()[-3:] == [FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED,
+                              SCANNER_READY_POLL_AS_LOGGED,
+                              SCANNER_READY_POLL_AS_LOGGED]
     assert "ftwebd: stopped\n" in ctl.output()
-    # the ledger is RAM only: no file left behind
-    no_scan_files(ctl)
+    assert_sancho_keeps_no_scan_file(ctl)
 
 
 def test_ledger_ring(ctl):
-    """the last 4 tasks that ended (and ran), oldest first, 16 bytes each
-    in RAM: run, id, scan (its label's FNV-1a hash), kind, first frame,
-    result, reason, whole; another scan's tasks in the same ring"""
-    assert ledger(ctl) == []
+    assert ledger_as_viewer(ctl) == []
     ids = [ctl.wait(ctl.add(preview(name="pv%d" % k, then="wait")))["id"]
            for k in range(3)]
     other = ctl.add(share(name="w07", strip="2026-11-27_001", frames=(7, 8)))
     assert ctl.wait(other)["state"] == "done"
     boot = ctl.tasks()["boot"]
-    assert [r["id"] for r in ledger(ctl)] == ids + [other]
+    assert [r["id"] for r in ledger_as_viewer(ctl)] == ids + [other]
     last = ctl.add(share(name="w10", frames=(10, 11)))
     assert ctl.wait(last)["state"] == "done"
-    led = ledger(ctl)
-    # the oldest of 5 pushed out
+    led = ledger_as_viewer(ctl)
     assert [r["id"] for r in led] == ids[1:] + [other, last]
     assert led[2] == {"boot": boot, "id": other, "scan":
-                      fnv1a("2026-11-27_001"), "kind": "share", "frame": 7,
+                      scan_label_fnv1a_32("2026-11-27_001"), "kind": "share", "frame": 7,
                       "result": "done", "reason": "", "whole": True}
-    assert led[0] == {"boot": boot, "id": ids[1], "scan": fnv1a("a"),
+    assert led[0] == {"boot": boot, "id": ids[1], "scan": scan_label_fnv1a_32("a"),
                       "kind": "preview", "frame": 0, "result": "done",
                       "reason": "", "whole": True}
-    assert led[3]["frame"] == 10 and led[3]["scan"] == fnv1a("a")
+    assert led[3]["frame"] == 10 and led[3]["scan"] == scan_label_fnv1a_32("a")
 
 
 def test_ids_per_boot(binary, tmp_path):
-    """task ids start at 1 each run (no ledger to go on from: it is RAM
-    only); a restarted ftwebd's ledger is empty and its boot id another,
-    so (boot, id) names a task across restarts"""
     s = fake(binary, tmp_path)
     try:
         s.claim()
@@ -1632,20 +1441,20 @@ def test_ids_per_boot(binary, tmp_path):
         assert s.add(preview(name="pv2")) == 2
         s.wait(2)
         first = s.tasks()["boot"]
-        assert [(r["boot"], r["id"]) for r in ledger(s)] == \
+        assert [(r["boot"], r["id"]) for r in ledger_as_viewer(s)] == \
             [(first, 1), (first, 2)]
     finally:
         s.close()
-    no_scan_files(s)
+    assert_sancho_keeps_no_scan_file(s)
     s = fake(binary, tmp_path)
     try:
         s.claim()
-        assert ledger(s) == []
+        assert ledger_as_viewer(s) == []
         assert s.add(preview()) == 1
         s.wait(1)
         second = s.tasks()["boot"]
         assert second != first
-        assert [(r["boot"], r["id"]) for r in ledger(s)] == [(second, 1)]
+        assert [(r["boot"], r["id"]) for r in ledger_as_viewer(s)] == [(second, 1)]
     finally:
         s.close()
 
@@ -1659,13 +1468,11 @@ def test_focus_txt(ctl):
     assert ctl.req("PUT", "/api/focus.txt", good) == (200, {"ok": True})
     assert (ctl.cwd / "focus.txt").read_text() == good
     assert ctl.req("GET", "/api/focus.txt", raw=True) == (200, good.encode())
-    # an unknown key: refused (libft's parser knows the keys)
     assert ctl.req("PUT", "/api/focus.txt", good + "x = 1\n") == \
         (422, {"error": "focus file line 5: unknown key x"})
 
 
 def test_dmax_txt(ctl):
-    """the page's measured Dmax: kept as sent, checked by libft's parser"""
     assert ctl.req("GET", "/api/dmax.txt", raw=True)[0] == 404
     code, e = ctl.req("PUT", "/api/dmax.txt", "6300 185 53 330\n")
     assert code == 422 and e["error"].startswith("dmax file line 1")
@@ -1675,19 +1482,16 @@ def test_dmax_txt(ctl):
     assert ctl.req("PUT", "/api/dmax.txt", good) == (200, {"ok": True})
     assert (ctl.cwd / "dmax.txt").read_text() == good
     assert ctl.req("GET", "/api/dmax.txt", raw=True) == (200, good.encode())
-    # no read noise: not a measurement
-    assert ctl.req("PUT", "/api/dmax.txt", good.replace(" 3.1 3.1 ", " 0 3.1 "))\
+    zero_read_noise = good.replace(" 3.1 3.1 ", " 0 3.1 ")
+    assert ctl.req("PUT", "/api/dmax.txt", zero_read_noise)\
         == (422, {"error": "dmax file line 2: values out of range"})
 
 
-# --- the strip is a label; the strip store's routes are gone ---
 
 @pytest.mark.parametrize("name, why", [
     ("", "bad strip"), (".a", "bad strip"), ("a/b", "bad strip"),
     ("..", "bad strip"), ("a b", "bad strip"), ("x" * 64, "strip: too long")])
 def test_strip_labels(ctl, name, why):
-    """a task's strip is the page's scan id: a name (no folder behind
-    it), else refused"""
     assert ctl.req("POST", "/api/tasks", preview(strip=name)) == \
         (422, {"error": why})
 
@@ -1695,7 +1499,7 @@ def test_strip_labels(ctl, name, why):
 def test_strip_label_63(ctl):
     tid = ctl.add(preview(strip="x" * 63))
     assert ctl.wait(tid)["strip"] == "x" * 63
-    no_scan_files(ctl)
+    assert_sancho_keeps_no_scan_file(ctl)
 
 
 @pytest.mark.parametrize("method, path, body", [
@@ -1710,16 +1514,10 @@ def test_strip_label_63(ctl):
     ("GET", "/..%2f..%2fetc%2fpasswd", None),
 ])
 def test_strip_store_gone(ctl, method, path, body):
-    """Sancho stores no user data: the strip store's and the old ledger's
-    routes answer 404"""
     assert ctl.req(method, path, body, raw=True)[0] == 404
 
 
 def test_body_cap(ctl):
-    """bodies are 16 KiB at most (413, said from the head alone: no body
-    sent here): the focus map's lines, focus.txt and dmax.txt are a few
-    KB; the microcode's route alone takes 64 KiB (sancho/server/test's
-    test_http reads the bodies that fit)"""
     def code_for(path, length):
         with socket.create_connection(("127.0.0.1", ctl.port), 5) as c:
             c.sendall(b"PUT %s HTTP/1.1\r\nX-Sancho-Token: %s\r\n"
@@ -1773,10 +1571,7 @@ def test_page_fits_the_first_packet(srv):
 
 
 
-def test_request_with_the_connection_answered_at_once(srv):
-    """a request already there when its connection is accepted is
-    answered in that turn, not at the loop's next idle look (1 s): each
-    of these fresh connections sends its request with the connect"""
+def test_request_sent_with_the_connect_answered_in_the_accept_turn_not_the_idle_look(srv):
     for _ in range(10):
         with socket.create_connection(("127.0.0.1", srv.port), 5) as c:
             t0 = time.time()
@@ -1788,16 +1583,12 @@ def test_request_with_the_connection_answered_at_once(srv):
 
 
 def test_small_reply_in_one_recv(srv):
-    """A5: a small reply's head and body go out in one write: the first
-    recv holds all of it (a fixed one by its length; the snapshot,
-    rendered live a task a piece, chunked to its last chunk)"""
     with socket.create_connection(("127.0.0.1", srv.port), 5) as s:
         s.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n")
         first = s.recv(65536)
         head, _, body = first.partition(b"\r\n\r\n")
         n = int(re.search(rb"Content-Length: (\d+)", head).group(1))
         assert n > 0 and len(body) == n, first
-        # the same connection, kept: the snapshot
         s.sendall(b"GET /api/tasks HTTP/1.1\r\nHost: x\r\n\r\n")
         first = s.recv(65536)
     head, _, body = first.partition(b"\r\n\r\n")
@@ -1813,9 +1604,7 @@ def test_small_reply_in_one_recv(srv):
     assert json.loads(joined)["tasks"] == []
 
 
-def test_sequential_gets_do_not_stall(srv):
-    """A5: TCP_NODELAY and one write: 50 GETs in a row on loopback,
-    median under 10 ms (Nagle plus a delayed ACK would hold each ~40 ms)"""
+def test_sequential_gets_do_not_stall_on_nagle_and_a_delayed_ack(srv):
     times = []
     for _ in range(50):
         t0 = time.perf_counter()
@@ -1826,7 +1615,6 @@ def test_sequential_gets_do_not_stall(srv):
 
 
 def test_status_version(binary, srv):
-    # pinned: the release name is a wire literal
     assert srv.req("GET", "/api/status") == (200, {"version": "1.0.0-alpha1"})
     r = subprocess.run([str(binary), "--version"], capture_output=True,
                        text=True)
@@ -1835,41 +1623,33 @@ def test_status_version(binary, srv):
 
 @pytest.mark.parametrize("code", [None, "none", "7706"])
 def test_preview_reads_the_holder_code(binary, tmp_path, code):
-    """a preview starts on the holder's barcode (drum position 24500 -
-    12000, 4795 + 658 lines) and reads the fake holder's code (ftio_fake:
-    the lead before FlexColor's line 0); its END record says it
-    (holder_code=, the page decides the holder: test_ftweb.py's
-    test_wasm_holder_decide); the page still gets the stock preview's
-    4795 lines; a share window's END says none"""
     image = tmp_path / "image.bin"
     image.write_bytes(struct.pack("<H", 2000) * (666 * 3 * 5))
     env = {"FTIO_FAKE_IMAGE": str(image)}
     if code:
         env["FTIO_FAKE_HOLDER_CODE"] = code
-    s = data_server(binary, tmp_path, env=env)
+    s = server_keeping_data_until_acked(binary, tmp_path, env=env)
     try:
         pv = s.add(preview(strip="h", then="wait"))
         recs = sock_all(s, pv)
-        sc = scans(recs)[0]
+        sc = records_per_scan(recs)[0]
         assert s.wait(pv)["state"] == "done"
         assert sc["header"]["lines"] == "4795"
         assert len(sc["image"]) == 4795
-        # every line the file's: no lead line (holder or barcode) passed
         assert len(set(sc["image"])) == 1
-        # pinned: the END's text, the seam (stream.js keeps it)
         assert recs[-1][0] == END
         assert recs[-1][2] == b"crop=0 kept=4795 wanted=4795 holder_code=" + \
             (code or "770C").encode()
         assert sc["end"]["holder_code"] == (code or "770C")
         sh = s.add(share(strip="h"))
-        assert scans(sock_all(s, sh))[0]["end"].keys() == \
+        assert records_per_scan(sock_all(s, sh))[0]["end"].keys() == \
             {"crop", "kept", "wanted"}
-        no_scan_files(s)
-        # the preview's SetWindow: drum 12500 (0x30d4) at @64, 5453
-        # (0x154d) lines at @26
-        windows = set_windows(s)
-        assert any(w[26 * 2:30 * 2] == "0000154d" and
-                   w[64 * 2:68 * 2] == "000030d4" for w in windows), windows
+        assert_sancho_keeps_no_scan_file(s)
+        windows = logged_set_window_data_hex(s)
+        assert any(
+            set_window_field_hex(w, SET_WINDOW_LINES_AT) == "0000154d" and
+            set_window_field_hex(w, SET_WINDOW_DRUM_POSITION_AT) == "000030d4"
+            for w in windows), windows
     finally:
         s.close()
 
@@ -1894,8 +1674,6 @@ def test_routes_under_concurrent_requests(ctl):
     assert bad == []
 
 
-# --- the focus map (focusmap.txt, spec 2026-11-14 sections 1, 8; version
-# 2: spec 2026-11-16; version 3, the peaks: spec 2026-11-25) ---
 
 MAP_HEAD = ("# focusmap 3\n"
             "# holder scale peaks offset/date/crops/miss/width/top ...\n"
@@ -1914,10 +1692,8 @@ def test_focusmap_starts_empty_and_merges(ctl):
     assert ctl.req("PUT", "/api/focusmap", LINE) == \
         (200, {"ok": True, "changed": 1})
     assert ctl.req("GET", "/api/focusmap", raw=True) == (200, MAP_ONE.encode())
-    # RAM only: nothing on disk until a save or a job's end
     assert not (ctl.cwd / "focusmap.txt").exists()
     assert ctl.req("GET", "/api/focusmap/status")[1]["dirty"] is True
-    # the controller's: a viewer gets nothing
     assert ctl.req("GET", "/api/focusmap", raw=True, token="")[0] == 401
 
 
@@ -1930,20 +1706,15 @@ def test_focusmap_bad_line_merges_nothing(ctl):
     assert e == {"error":
                  "focusmap line 2: the third word is peaks, offset or edge"}
     assert ctl.req("GET", "/api/focusmap", raw=True)[1] == MAP_ONE.encode()
-    # a cell (spec 2026-11-24: the map keeps none)
     code, e = ctl.req("PUT", "/api/focusmap", "24x217 4000 12 -350 3 20261114\n")
     assert (code, e) == (400, {"error":
                                "focusmap line 1: the map keeps no cells"})
-    # a delete line
     assert ctl.req("PUT", "/api/focusmap", "24x217 4000 offset -\n") == \
         (200, {"ok": True, "changed": 1})
     assert ctl.req("GET", "/api/focusmap", raw=True)[1] == MAP_HEAD.encode()
 
 
 def test_focusmap_store_failure_is_visible(ctl):
-    """focusmap.txt cannot be written at a job's end (a folder in its
-    way): the map stays dirty and says so; the next job's end stores
-    it"""
     ctl.req("PUT", "/api/focusmap", LINE)
     (ctl.cwd / "focusmap.txt.tmp").mkdir()
     ctl.wait(ctl.add(preview()))
@@ -1973,8 +1744,6 @@ def test_focusmap_loaded_at_start(binary, tmp_path):
 
 
 def test_focusmap_corrupt_is_kept_aside(binary, tmp_path):
-    """a corrupt focusmap.txt: renamed to .bad (the next store would
-    destroy it), the map empty, said"""
     (tmp_path / "focusmap.txt").write_text("garbage\n")
     s = fake(binary, tmp_path)
     try:
@@ -1991,8 +1760,6 @@ def test_focusmap_corrupt_is_kept_aside(binary, tmp_path):
 
 
 def test_focusmap_corrupt_unmoved_is_never_overwritten(binary, tmp_path):
-    """a corrupt focusmap.txt that cannot be renamed (a non-empty folder
-    named .bad in its way): said loudly, and no store overwrites it"""
     (tmp_path / "focusmap.txt").write_text("garbage\n")
     (tmp_path / "focusmap.txt.bad").mkdir()
     (tmp_path / "focusmap.txt.bad" / "x").write_text("")
@@ -2013,9 +1780,6 @@ def test_focusmap_corrupt_unmoved_is_never_overwritten(binary, tmp_path):
 
 
 def test_focusmap_flushed_at_job_end(ctl):
-    """spec 8: PUTs merge in RAM; one store when the job ends (the queue
-    empty again), never per PUT; a job that changed nothing stores
-    nothing"""
     ctl.req("PUT", "/api/focusmap", LINE)
     assert not (ctl.cwd / "focusmap.txt").exists()
     ctl.wait(ctl.add(preview()))
@@ -2030,7 +1794,6 @@ def test_focusmap_flushed_at_job_end(ctl):
 
 
 def test_focusmap_flushed_on_stop(ctl):
-    """a clean stop stores a dirty map"""
     ctl.req("PUT", "/api/focusmap", LINE)
     ctl.p.send_signal(signal.SIGTERM)
     assert ctl.p.wait(timeout=20) == 0

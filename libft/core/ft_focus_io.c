@@ -12,16 +12,15 @@
 
 #include "ft_focus_text.h"
 
-/* the read buffer's first size; it doubles when full */
 #define FIRST_CAPACITY_BYTES 16384
 
-char* ft_read_whole_stream(FILE* file, size_t* length) {
+char* ft_read_whole_stream(FILE* file, size_t* length_bytes) {
   char* text = NULL;
   size_t capacity = 0;
   size_t bytes_read;
-  *length = 0;
+  *length_bytes = 0;
   do {
-    if(*length == capacity) {
+    if(*length_bytes == capacity) {
       capacity = capacity > 0 ? 2 * capacity : FIRST_CAPACITY_BYTES;
       char* bigger = realloc(text, capacity);
       if(bigger == NULL) {
@@ -30,8 +29,8 @@ char* ft_read_whole_stream(FILE* file, size_t* length) {
       }
       text = bigger;
     }
-    bytes_read = fread(text + *length, 1, capacity - *length, file);
-    *length += bytes_read;
+    bytes_read = fread(text + *length_bytes, 1, capacity - *length_bytes, file);
+    *length_bytes += bytes_read;
   } while(bytes_read > 0);
   return text;
 }

@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# ftwebd on the Debian scanner box (README.md: Debian). /root/run is the
-# run folder: ftwebd, MICROCOD.3XX, www/, (optional) focus.txt and the
-# dmax.txt and focusmap.txt ftwebd keeps;
-# change the paths below if yours differs. Root: the scanner's /dev/sgN
-# is root-only (seen: /dev/sg1 root:root 0600).
-#   cp ftwebd.service /etc/systemd/system/
-#   systemctl daemon-reload && systemctl enable --now ftwebd
+# /dev/sgN is root:root 0600 on the Debian scanner box (seen on /dev/sg1)
 [Unit]
 Description=ftwebd, the FlexTight scanner's web server (port 8080)
 After=network-online.target
@@ -15,8 +9,6 @@ Wants=network-online.target
 User=root
 WorkingDirectory=/root/run
 ExecStart=/root/run/ftwebd --microcode /root/run/MICROCOD.3XX
-# stop: SIGTERM; ftwebd aborts a running scan at its next line read
-# (the end descriptor goes out first), parks the scanner, then exits
 TimeoutStopSec=60
 Restart=on-failure
 RestartSec=5

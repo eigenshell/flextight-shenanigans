@@ -1,19 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The microcode step on the Pico (setup spec Part C, plan S2, S4): the
- * scanner section of the data partition, the station's HTTP site (GET
- * /, GET and POST /setup/microcode, sc_microcode's) and, while no USB
- * host has the port open, the scanner probes and the upload of the
- * stored image to the loader (libsancho's sc_find_and_open_scanner and
- * sc_upload_microcode over io_scsi_pico). The rules are sc_microcode's;
- * this file wires them to the board: the flash, the bridge's one 64 KiB
- * buffer, the HTTP server and the log.
- *
- * A POST's 65536 bytes stream into the bridge's buffer (lent while no
- * USB host has the port open: 409 otherwise); the main loop then checks
- * and stores them and answers, never an lwIP callback. The upload reads
- * the stored image into the same buffer and holds it until done; USB
- * requests wait meanwhile. Cadence: sc_microcode.h (a probe every 10 s,
- * a failed upload retried after 60 s, three times per power-up). */
 #ifndef SC_PICO_MICROCODE_H
 #define SC_PICO_MICROCODE_H
 

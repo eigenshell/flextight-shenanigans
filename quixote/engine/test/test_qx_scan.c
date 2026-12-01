@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_scan: scan.json v4 checked strictly, older schemas brought up, the
- * state of a record as found. The record and the cases are the page
- * test's (tests/fixtures/ftwebd/page_e2e.mjs, library: s1). */
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,8 +6,7 @@
 #include "qx_scan.h"
 #include "test/ftest.h"
 
-/* s1: seven frames, 1 and 4-6 with a JPEG, 7 pending */
-static const char S1[] =
+static const char SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING[] =
   "{\"schema\":4,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\":"
   "\"1"
   ".0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{\"choice\":\"auto\","
@@ -96,8 +92,7 @@ static const char S1[] =
   "etail\":{\"nr_sensor\":0,\"nr_chroma\":0,\"nr_grain\":0,\"sharpen\":0},\"foc"
   "us\":null,\"raw\":null,\"failed\":null,\"out\":null}]}";
 
-/* one change made to s1 (its tree) */
-typedef void change_function(qx_json* record);
+typedef void record_change_function(qx_json* record);
 
 static qx_json* frame_of(qx_json* record, int index) {
   qx_json* frame = qx_json_get(record, "frames")->first;
@@ -110,9 +105,10 @@ static void set_string(qx_json* object, const char* key, const char* text) {
   CHECK(value != NULL && qx_json_set(object, key, value) == 0);
 }
 
-/* s1 changed, as a text (free it) */
-static char* changed_text(change_function* change) {
-  qx_json* record = qx_json_parse(S1, strlen(S1), NULL);
+static char* seven_frames_changed_text(record_change_function* change) {
+  qx_json* record = qx_json_parse(
+    SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING,
+    strlen(SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING), NULL);
   CHECK(record != NULL);
   if(change != NULL) change(record);
   char* text = qx_json_to_text(record);
@@ -120,9 +116,8 @@ static char* changed_text(change_function* change) {
   return text;
 }
 
-/* what the check says of s1 changed: want */
-static int check_says(change_function* change, const char* want) {
-  char* text = changed_text(change);
+static int check_says(record_change_function* change, const char* want) {
+  char* text = seven_frames_changed_text(change);
   char* why = qx_scan_check(text, strlen(text));
   int same = why != NULL && strcmp(why, want) == 0;
   if(same == 0) fprintf(stderr, "said \"%s\", want \"%s\"\n", why, want);
@@ -194,8 +189,15 @@ static void sweep_half(qx_json* r) {
   focus_search(r);
   set_string(qx_json_get(frame_of(r, 0), "focus"), "sweep", "[1,2.5]");
 }
+static void rotate_minus_0(qx_json* r) {
+  set_string(frame_of(r, 0), "rotate", "-0");
+}
+static void raw_extra_and_no_bytes(qx_json* r) {
+  raw_extra(r);
+  qx_json_remove(qx_json_get(frame_of(r, 0), "raw"), "bytes");
+}
 
-static void test_check(void) {
+static void test_check_says_each_unfit_value_by_its_path(void) {
   CHECK(check_says(NULL, ""));
   CHECK(check_says(focus_search, ""));
   CHECK(check_says(code_none, ""));
@@ -225,10 +227,24 @@ static void test_check(void) {
                    "\"check\", \"sweep\", \"search\""));
   CHECK(check_says(detail_short, "frames[0].out.detail.nr_chroma is missing"));
   CHECK(check_says(ppi_text, "ppi is not a number"));
-  /* Object.keys order: the index keys first, the smallest first */
-  CHECK(check_says(index_key, "3 is an unknown key"));
   CHECK(
     check_says(sweep_half, "frames[0].focus.sweep[1] is not a whole number"));
+}
+
+static void test_unknown_index_keys_are_said_first_smallest_first(void) {
+  CHECK(check_says(index_key, "3 is an unknown key"));
+}
+
+static void test_unknown_key_is_said_before_a_missing_key(void) {
+  CHECK(check_says(raw_extra_and_no_bytes,
+                   "frames[0].raw.extra is an unknown key"));
+}
+
+static void test_turn_minus_0_is_turn_0_as_js_includes_takes_it(void) {
+  CHECK(check_says(rotate_minus_0, ""));
+}
+
+static void test_check_of_a_list_or_of_no_json(void) {
   char* why = qx_scan_check("[1]", 3);
   CHECK(why != NULL && strcmp(why, "it is not an object") == 0);
   free(why);
@@ -237,8 +253,7 @@ static void test_check(void) {
   free(why);
 }
 
-/* the state of text: {"state","why","scan"} read back */
-static qx_json* state_of(const char* text) {
+static qx_json* parsed_state_of(const char* text) {
   char* state = qx_scan_state(text, strlen(text));
   CHECK(state != NULL);
   qx_json* value = qx_json_parse(state, strlen(state), NULL);
@@ -248,7 +263,7 @@ static qx_json* state_of(const char* text) {
 }
 
 static int state_says(const char* text, const char* state, const char* why) {
-  qx_json* value = state_of(text);
+  qx_json* value = parsed_state_of(text);
   int same = qx_json_string_is(qx_json_get(value, "state"), state) &&
              qx_json_string_is(qx_json_get(value, "why"), why);
   if(same == 0) {
@@ -259,7 +274,7 @@ static int state_says(const char* text, const char* state, const char* why) {
   return same;
 }
 
-static void test_state(void) {
+static void test_broken_or_read_only_state_says_why(void) {
   CHECK(state_says("{", "broken",
                    "scan.json is not JSON (unexpected end of the text at "
                    "byte 1)"));
@@ -279,19 +294,21 @@ static void test_state(void) {
                    "1e+21, this page knows 4)"));
   CHECK(state_says("{\"schema\":4,\"rating\":1}", "broken",
                    "scan.json rating is an unknown key"));
-  /* ok: the record itself, as read */
-  qx_json* value = state_of(S1);
+}
+
+static void test_ok_state_holds_the_record_as_read(void) {
+  qx_json* value =
+    parsed_state_of(SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING);
   CHECK(qx_json_string_is(qx_json_get(value, "state"), "ok"));
   char* scan = qx_json_to_text(qx_json_get(value, "scan"));
-  char* s1 = changed_text(NULL);
-  CHECK(strcmp(scan, s1) == 0);
+  char* unchanged = seven_frames_changed_text(NULL);
+  CHECK(strcmp(scan, unchanged) == 0);
   free(scan);
-  free(s1);
+  free(unchanged);
   qx_json_free(value);
 }
 
-/* s1 as v2: no dust anywhere (main's v2) */
-static void as_v2(qx_json* r) {
+static void as_v2_without_dust(qx_json* r) {
   set_string(r, "schema", "2");
   for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next) {
     qx_json_remove(f, "dust");
@@ -299,32 +316,27 @@ static void as_v2(qx_json* r) {
     if(qx_json_is_object(out)) qx_json_remove(out, "dust");
   }
 }
-/* the dust page's own v2: focus_checked where focus is, frame 1's dust
- * on (its JPEG's off) */
-static void as_dust_v2(qx_json* r) {
-  as_v2(r);
+static void as_dust_page_v2_with_focus_checked_and_frame_1_dust(qx_json* r) {
+  as_v2_without_dust(r);
   qx_json_remove(r, "focus");
   set_string(r, "focus_checked", "true");
   set_string(frame_of(r, 0), "dust", "true");
   set_string(qx_json_get(frame_of(r, 0), "out"), "dust", "false");
 }
-/* a v3: no JPEG holds its noise reduction */
-static void as_v3(qx_json* r) {
+static void as_v3_without_jpeg_detail(qx_json* r) {
   set_string(r, "schema", "3");
   for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next) {
     qx_json* out = qx_json_get(f, "out");
     if(qx_json_is_object(out)) qx_json_remove(out, "detail");
   }
 }
-/* a v1: v2 with focus_checked in place of focus */
-static void as_v1(qx_json* r) {
-  as_dust_v2(r);
+static void as_v1_with_focus_checked_and_frame_1_dust(qx_json* r) {
+  as_dust_page_v2_with_focus_checked_and_frame_1_dust(r);
   set_string(r, "schema", "1");
 }
 
-/* s1 changed, read: ok; its {"state","why","scan"} (free it) */
-static qx_json* read_ok(change_function* change) {
-  char* text = changed_text(change);
+static qx_json* read_changed_expecting_ok(record_change_function* change) {
+  char* text = seven_frames_changed_text(change);
   char* state = qx_scan_state(text, strlen(text));
   free(text);
   CHECK(state != NULL);
@@ -334,14 +346,14 @@ static qx_json* read_ok(change_function* change) {
   return value;
 }
 
-/* frames[i].dust and frames[i].out.dust (2: no out) */
-static void check_dust(const qx_json* scan, int frame_1_dust) {
+static void check_jpegs_dust_off_frames_too_but_frame_1(
+  const qx_json* scan, bool is_frame_1_dust_on) {
   int index = 0;
   for(qx_json* f = qx_json_get(scan, "frames")->first; f != NULL;
       f = f->next, index++) {
     qx_json* dust = qx_json_get(f, "dust");
     CHECK(dust->type == QX_JSON_BOOL &&
-          dust->is_true == (index == 0 && frame_1_dust));
+          dust->is_true == (index == 0 && is_frame_1_dust_on));
     qx_json* out = qx_json_get(f, "out");
     bool has_out = index == 0 || (index >= 3 && index <= 5);
     CHECK(has_out ? qx_json_get(out, "dust")->is_true == false
@@ -349,32 +361,38 @@ static void check_dust(const qx_json* scan, int frame_1_dust) {
   }
 }
 
-static void test_bring_up(void) {
-  qx_json* value = read_ok(as_v2);
+static void test_v2_is_brought_up_with_dust_off(void) {
+  qx_json* value = read_changed_expecting_ok(as_v2_without_dust);
   qx_json* scan = qx_json_get(value, "scan");
   CHECK(qx_json_get(scan, "schema")->number == 4);
   CHECK(qx_json_get(scan, "focus")->type == QX_JSON_NULL);
-  check_dust(scan, 0);
+  check_jpegs_dust_off_frames_too_but_frame_1(scan, false);
   qx_json_free(value);
+}
 
-  value = read_ok(as_dust_v2);
-  scan = qx_json_get(value, "scan");
+static void test_dust_page_v2_drops_focus_checked_adds_focus_last_as_js(void) {
+  qx_json* value = read_changed_expecting_ok(
+    as_dust_page_v2_with_focus_checked_and_frame_1_dust);
+  qx_json* scan = qx_json_get(value, "scan");
   CHECK(qx_json_get(scan, "focus_checked") == NULL);
   CHECK(qx_json_get(scan, "focus")->type == QX_JSON_NULL);
-  /* focus came back last: JS adds a missing key at the end */
   CHECK(qx_json_get(scan, "focus")->next == NULL);
-  check_dust(scan, 1);
+  check_jpegs_dust_off_frames_too_but_frame_1(scan, true);
   qx_json_free(value);
+}
 
-  value = read_ok(as_v1);
-  scan = qx_json_get(value, "scan");
+static void test_v1_is_brought_up_to_4_keeping_its_dust(void) {
+  qx_json* value =
+    read_changed_expecting_ok(as_v1_with_focus_checked_and_frame_1_dust);
+  qx_json* scan = qx_json_get(value, "scan");
   CHECK(qx_json_get(scan, "schema")->number == 4);
-  check_dust(scan, 1);
+  check_jpegs_dust_off_frames_too_but_frame_1(scan, true);
   qx_json_free(value);
+}
 
-  /* v3: each JPEG's noise reduction its frame's (here all 0) */
-  value = read_ok(as_v3);
-  scan = qx_json_get(value, "scan");
+static void test_v3_jpeg_takes_its_frames_noise_reduction(void) {
+  qx_json* value = read_changed_expecting_ok(as_v3_without_jpeg_detail);
+  qx_json* scan = qx_json_get(value, "scan");
   for(qx_json* f = qx_json_get(scan, "frames")->first; f != NULL; f = f->next) {
     qx_json* out = qx_json_get(f, "out");
     if(out->type == QX_JSON_NULL) continue;
@@ -385,16 +403,25 @@ static void test_bring_up(void) {
     free(detail);
   }
   qx_json_free(value);
+}
 
-  /* a v3 frame without a detail of its own: its JPEG's is null, and the
-   * check says so */
+static void test_v3_frame_without_detail_is_brought_up_then_checked(void) {
   CHECK(state_says("{\"schema\":3,\"frames\":[{\"out\":{}}]}", "broken",
                    "scan.json created is missing"));
 }
 
 int main(void) {
-  test_check();
-  test_state();
-  test_bring_up();
+  test_check_says_each_unfit_value_by_its_path();
+  test_unknown_index_keys_are_said_first_smallest_first();
+  test_unknown_key_is_said_before_a_missing_key();
+  test_turn_minus_0_is_turn_0_as_js_includes_takes_it();
+  test_check_of_a_list_or_of_no_json();
+  test_broken_or_read_only_state_says_why();
+  test_ok_state_holds_the_record_as_read();
+  test_v2_is_brought_up_with_dust_off();
+  test_dust_page_v2_drops_focus_checked_adds_focus_last_as_js();
+  test_v1_is_brought_up_to_4_keeping_its_dust();
+  test_v3_jpeg_takes_its_frames_noise_reduction();
+  test_v3_frame_without_detail_is_brought_up_then_checked();
   return TEST_DONE();
 }

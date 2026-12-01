@@ -1,12 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/*
- * Minimal Win32 API stub — OFFLINE SYNTAX CHECK ONLY.
- *
- * The dev box has no mingw toolchain, so hook.c / inject.c are compile-checked
- * with `gcc -fsyntax-only -I test/win32stub`. This header declares just enough
- * of the Win32 surface for that check; it is NEVER used to build the real
- * DLL/exe (that happens with i686-w64-mingw32-gcc or cl on Windows).
- */
 #ifndef FT_WIN32STUB_WINDOWS_H
 #define FT_WIN32STUB_WINDOWS_H
 
@@ -80,7 +72,6 @@ typedef struct _PROCESS_INFORMATION {
 
 typedef DWORD (*LPTHREAD_START_ROUTINE)(LPVOID lpParameter);
 
-/* CRITICAL_SECTION (stub shape only — real one lives in winnt.h) */
 typedef struct _CRITICAL_SECTION {
   void* DebugInfo;
   long LockCount;
@@ -105,8 +96,6 @@ BOOL VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect,
 BOOL FlushInstructionCache(HANDLE hProcess, LPCVOID lpBaseAddress,
                            SIZE_T dwSize);
 
-/* MEMORY_BASIC_INFORMATION + VirtualQuery (used by the payload sidecar to
- * guard dereferences of SRB data pointers) */
 typedef struct _MEMORY_BASIC_INFORMATION {
   LPVOID BaseAddress;
   LPVOID AllocationBase;
@@ -158,7 +147,6 @@ BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
 BOOL CloseHandle(HANDLE hObject);
 DWORD GetLastError(void);
 
-/* --- names used by ft/main.c --- */
 #define GENERIC_READ 0x80000000UL
 #define GENERIC_WRITE 0x40000000UL
 #define FILE_SHARE_READ 0x1
@@ -182,4 +170,4 @@ BOOL WINAPI SetConsoleCtrlHandler(PHANDLER_ROUTINE, BOOL);
 #define MOVEFILE_REPLACE_EXISTING 0x1
 BOOL WINAPI MoveFileExA(LPCSTR, LPCSTR, DWORD);
 
-#endif /* FT_WIN32STUB_WINDOWS_H */
+#endif

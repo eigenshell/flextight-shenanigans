@@ -1,25 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The library's editor (#lib, a frame's Edit in viewer.js): a frame's
-// recipe changed while its print is watched, then rendered. The frame's
-// DNG is read once into the engine, smaller (ftweb.js lookBegin and
-// lookRows: boxes averaged to ED_EDGE px on its long side; never the
-// whole frame in memory), and with dust removal the same rows go
-// through dust.js at the DNG's own resolution, as its JPEG takes them,
-// into a second copy: the print shows the dust removed; Before / after
-// puts the frame as scanned beside it. The print is the render's (the
-// strip's balance, the film, the paper, the frame's clicks and turn:
-// lookPrint), printed again at each change. Every change is kept in
-// scan.json at once (the film and paper for the whole scan; the clicks,
-// the turn, the dust removal and the noise reduction for the frame);
-// its JPEG is "out of date" until Render (viewer.js vwRender). The
-// noise reduction shows in the JPEG only (at 1:1; the look is too small
-// for it). The keys are the review's preset's (review_keys.js KM).
-// index.html loads this deferred, after viewer.js.
 "use strict";
 
-// the look's long side at most (px); the DNG's rows per band read
-const ED_EDGE = 2048,
-  ED_BAND_ROWS = 256;
+const ED_LOOK_LONG_SIDE_PX = 2048,
+  ED_DNG_ROWS_PER_BAND = 256;
 const ED_CSS = `#ed .ed-work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto minmax(0,1fr);gap:10px 24px;height:calc(100dvh - var(--top,0px) - 14px);min-height:480px}
 #ed .ed-top{grid-area:1/1;margin:0;flex-wrap:nowrap}#ed-say{flex:1;min-width:0}
 #ed-bed{grid-area:2/1;min-height:0;background:var(--bed);border:var(--b);box-shadow:var(--s);display:flex;align-items:center;justify-content:center;gap:8px;overflow:hidden}
@@ -46,33 +29,27 @@ const ED_HTML = `<div class="ed-work" id="ed-work">
 <div class="row acts"><button id="ed-prev" aria-label="previous frame">‹<kbd></kbd></button><button id="ed-render">Render</button><button id="ed-next" aria-label="next frame">›<kbd></kbd></button></div>
 <p class="note" id="ed-note"></p></div></aside></div>`;
 
-// the open frame: id, n, g (its open: an older one's steps stop), s
-// (scan.json as read, kept as edited), f (its frame in s), raw (the
-// DNG's File), b (the look's layout: lookBegin's), ready (copy 0 in),
-// dust ("" none, "busy", "ok", or why not), cmp (Before / after);
-// null: none open
 let ed = null,
-  edGen = 0;
+  edLatestOpen = 0;
 
-// the editor built once into #lib (viewer.js's screen)
 function edBuild() {
   if ($("ed")) return;
-  const st_ = document.createElement("style");
-  st_.textContent = ED_CSS;
-  document.head.append(st_);
+  const styleElement = document.createElement("style");
+  styleElement.textContent = ED_CSS;
+  document.head.append(styleElement);
   const d = document.createElement("div");
   d.id = "ed";
   d.hidden = true;
   d.innerHTML = ED_HTML;
   $("lib").prepend(d);
   $("ed-close").onclick = () => edClose();
-  $("ed-film").onchange = () => edChange(() => (ed.s.stock = $("ed-film").value));
-  $("ed-paper").onchange = () => edChange(() => (ed.s.look = $("ed-paper").value));
+  $("ed-film").onchange = () => edChange(() => (ed.scan.stock = $("ed-film").value));
+  $("ed-paper").onchange = () => edChange(() => (ed.scan.look = $("ed-paper").value));
   $("ed-tl").onclick = () => edTurn(-90);
   $("ed-tr").onclick = () => edTurn(90);
   $("ed-cmp").onclick = async () => {
     if (!ed) return;
-    ed.cmp = !ed.cmp;
+    ed.compare = !ed.compare;
     await edCtrls();
     edRedraw();
   };
@@ -93,8 +70,6 @@ function edBuild() {
     }
   }).observe($("ed-bed"));
 }
-// the work area's top on the page (--top: its height is the rest of the
-// screen)
 function edFit() {
   const w = $("ed-work");
   if (w && !$("ed").hidden)
@@ -106,32 +81,25 @@ function edSay(m, bad) {
   el.textContent = m;
   el.classList.toggle("err", !!bad);
 }
-// the panel as the frame is now -> a promise, once drawn. Its state,
-// films and papers are the engine's (qx_library_view.c: the JPEG
-// against its recipe now, the films of the scan's own film type, the
-// papers that print it); a later call draws over an earlier one still
-// waiting for them
-let edCtrlsGen = 0;
+let edCtrlsLatestCall = 0;
 async function edCtrls() {
   if (!ed) return;
   const e = ed,
-    g = ++edCtrlsGen;
-  $("ed-title").textContent = ed.id + " · frame " + NN(ed.n) + (ed.f && ed.f.name ? " " + ed.f.name : "");
+    thisCall = ++edCtrlsLatestCall;
+  $("ed-title").textContent = ed.id + " · frame " + NN(ed.n) + (ed.frame && ed.frame.name ? " " + ed.frame.name : "");
   $("ed-no").textContent = ed.n;
   $("ed-tab").textContent = NN(ed.n);
-  if (!ed.f) return;
-  const v = await ft("editorView", { stock: ed.s.stock, look: ed.s.look, frame: ed.f });
-  if (ed !== e || g !== edCtrlsGen) return;
-  const f = ed.f,
-    on = ed.ready && !vw.busy;
+  if (!ed.frame) return;
+  const v = await ft("editorView", { stock: ed.scan.stock, look: ed.scan.look, frame: ed.frame });
+  if (ed !== e || thisCall !== edCtrlsLatestCall) return;
+  const f = ed.frame,
+    on = ed.ready && !vw.renderingFrameKey;
   $("ed-st").textContent = v.state;
   $("ed-st").dataset.state = v.state;
-  // the film among those of the scan's own film type, the paper among
-  // those that print it ("" the stock's own print)
-  const opt = (id, t, sel) => Object.assign(new Option(t, id), { selected: sel });
-  $("ed-film").replaceChildren(...v.films.map((x) => opt(x.id, x.name, x.selected)));
-  $("ed-paper").replaceChildren(opt("", v.own, v.own_selected),
-    ...v.papers.map((x) => opt(x.id, x.name, x.selected)));
+  const option = (id, t, sel) => Object.assign(new Option(t, id), { selected: sel });
+  $("ed-film").replaceChildren(...v.films.map((x) => option(x.id, x.name, x.selected)));
+  $("ed-paper").replaceChildren(option("", v.own, v.own_selected),
+    ...v.papers.map((x) => option(x.id, x.name, x.selected)));
   $("ed-film").disabled = !on;
   $("ed-paper").disabled = !on || !v.papers.length;
   $("ed-keys").innerHTML = "";
@@ -154,29 +122,27 @@ async function edCtrls() {
     $(id).querySelector("kbd").textContent = a === "esc" ? "Esc" : keyFor(a);
   $("ed-tl").disabled = $("ed-tr").disabled = !on;
   $("ed-dust").checked = f.dust;
-  $("ed-dust").disabled = !on || ed.dust === "busy";
+  $("ed-dust").disabled = !on || ed.dustState === "busy";
   $("ed-nr").checked = f.detail.nr_sensor > 0;
   $("ed-nr").disabled = !on;
-  const both = f.dust && ed.dust === "ok";
+  const both = f.dust && ed.dustState === "ok";
   $("ed-cmp").disabled = !both;
-  $("ed-cmp").setAttribute("aria-pressed", String(both && ed.cmp));
+  $("ed-cmp").setAttribute("aria-pressed", String(both && ed.compare));
   $("ed-note").textContent = "film and paper: the whole scan · noise reduction: in the JPEG (1:1)";
   edButtons();
 }
-// Render held while any render runs (viewer.js: one at a time)
 function edButtons() {
   if (!ed || !$("ed-render")) return;
-  $("ed-render").disabled = !ed.ready || !!vw.busy;
-  $("ed-render").textContent = vw.busy === ed.id + "/" + ed.n ? "Rendering…" : "Render";
+  $("ed-render").disabled = !ed.ready || !!vw.renderingFrameKey;
+  $("ed-render").textContent = vw.renderingFrameKey === ed.id + "/" + ed.n ? "Rendering…" : "Render";
 }
 
-// frame n of scan id opened in the editor (viewer.js's Edit)
 async function edOpen(id, n) {
   edBuild();
   await edFlush();
-  const g = ++edGen;
+  const openGeneration = ++edLatestOpen;
   await ft("lookEnd").catch(() => {});
-  ed = { id, n, g, s: null, f: null, raw: null, b: null, ready: false, dust: "", cmp: false };
+  ed = { id, n, openGeneration, scan: null, frame: null, rawFile: null, layout: null, ready: false, dustState: "", compare: false };
   $("ed").hidden = false;
   $("lib").classList.add("editing");
   document.body.classList.add("rvon");
@@ -186,22 +152,20 @@ async function edOpen(id, n) {
   edSay("reading scans/" + id + "/scan.json");
   try {
     if (!libWritable()) throw new Error("no library open for writing (card C)");
-    // the review holding this scan: its pending save first; a scan still
-    // scanning is edited there
-    if (typeof scanAt === "string" && scanAt === id) {
+    const reviewHoldsThisScan = typeof openScanId === "string" && openScanId === id;
+    if (reviewHoldsThisScan) {
       await scanFlush();
       const q = await api("/api/tasks").catch(() => ({ tasks: [] }));
       if (q.tasks.some((x) => x.strip === id && /running|waiting|queued/.test(x.state)))
         throw new Error("this scan is still scanning: edit it in its review");
     }
-    // scan.json's checks, as a render's (viewer.js vwCheck)
     const r = await scanRead(id),
       v = await vwCheck(r, n, null),
       s = r.scan,
       f = s.frames.find((x) => x.n === n);
-    if (g !== edGen) return;
-    ed.s = s;
-    ed.f = f;
+    if (openGeneration !== edLatestOpen) return;
+    ed.scan = s;
+    ed.frame = f;
     await edCtrls();
     const dir = await vwScanDir(id),
       file = async (path) => {
@@ -214,159 +178,138 @@ async function edOpen(id, n) {
       raw = await file(v.raw);
     await vwCheck(r, n, raw.size);
     const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
-      head = new Uint8Array(await raw.slice(0, VW_HEAD_BYTES).arrayBuffer());
+      head = new Uint8Array(await raw.slice(0, VW_DNG_HEADER_MAX_BYTES).arrayBuffer());
     const b = await ft.t("lookBegin", [proxy.buffer, head.buffer], edRecipe(), proxy, head, raw.size);
-    if (g !== edGen) return;
-    ed.raw = raw;
-    ed.b = b;
-    // as scanned, and with the dust off when the frame has dust removal,
-    // in one read; the dust failing, as scanned alone (read again)
+    if (openGeneration !== edLatestOpen) return;
+    ed.rawFile = raw;
+    ed.layout = b;
     let done;
-    if (f.dust) ed.dust = "busy";
+    if (f.dust) ed.dustState = "busy";
     try {
-      done = await edRead(g, true, f.dust);
-      if (f.dust) ed.dust = "ok";
+      done = await edRead(openGeneration, true, f.dust);
+      if (f.dust) ed.dustState = "ok";
     } catch (e) {
-      if (!f.dust || g !== edGen) throw e;
-      ed.dust = e.message;
+      if (!f.dust || openGeneration !== edLatestOpen) throw e;
+      ed.dustState = e.message;
       await ft("lookRows", 0, null);
-      done = await edRead(g, true, false);
+      done = await edRead(openGeneration, true, false);
     }
-    if (g !== edGen || !done) return;
+    if (openGeneration !== edLatestOpen || !done) return;
     ed.ready = true;
-    edSay(ed.dust === "ok" ? "dust removed" + (dustGpu ? " on " + dustGpu : "")
-      : f.dust ? "dust removal: " + ed.dust : "", f.dust && ed.dust !== "ok");
+    edSay(ed.dustState === "ok" ? "dust removed" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "")
+      : f.dust ? "dust removal: " + ed.dustState : "", f.dust && ed.dustState !== "ok");
   } catch (e) {
-    if (g !== edGen) return;
-    if (ed.dust === "busy") ed.dust = e.message;
-    // the dust failed, the frame as scanned is in: it prints without
+    if (openGeneration !== edLatestOpen) return;
+    if (ed.dustState === "busy") ed.dustState = e.message;
     edSay("frame " + n + ": " + ((e && e.message) || e), true);
   }
   await edCtrls();
   edRedraw();
 }
-// the recipe on the look's print
 function edRecipe() {
-  return { frame: ed.n, stock: ed.s.stock, look: ed.s.look, cmyd: ed.f.cmyd.slice(),
-           rotate: ed.f.rotate, job: ed.s.job || ed.s.detected, edge: ED_EDGE };
+  return { frame: ed.n, stock: ed.scan.stock, look: ed.scan.look, cmyd: ed.frame.cmyd.slice(),
+           rotate: ed.frame.rotate, job: ed.scan.job || ed.scan.detected, edge: ED_LOOK_LONG_SIDE_PX };
 }
-// the DNG read through once, a band at a time, into the look as scanned
-// (scanned) and through dust.js into the cleaned copy (cleaned: begun
-// again first). -> false when another open came meanwhile
-async function edRead(g, scanned, cleaned) {
-  const b = ed.b,
-    raw = ed.raw,
-    f = ed.f;
-  let clean = null;
-  if (cleaned) {
-    if (b.rowBytes !== b.columns * 6)
-      throw new Error(f.raw.file + ": rows of " + b.rowBytes + " bytes; dust removal reads 16-bit RGB");
+async function edRead(openGeneration, intoScannedLook, intoCleanedLook) {
+  const layout = ed.layout,
+    rawFile = ed.rawFile,
+    frame = ed.frame;
+  let cleaner = null;
+  if (intoCleanedLook) {
+    if (layout.rowBytes !== layout.columns * 6)
+      throw new Error(frame.raw.file + ": rows of " + layout.rowBytes + " bytes; dust removal reads 16-bit RGB");
     edSay("dust removal: starting the GPU");
-    clean = await dustCleaner(b.columns, b.rows, f.ppi || ed.s.ppi);
+    cleaner = await dustCleaner(layout.columns, layout.rows, frame.ppi || ed.scan.ppi);
     await ft("lookRows", 1, null);
   }
   try {
-    for (let row = 0; row < b.rows; row += ED_BAND_ROWS) {
-      if (g !== edGen) return false;
-      const at = b.data + row * b.rowBytes,
-        want = Math.min(ED_BAND_ROWS, b.rows - row) * b.rowBytes,
-        band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
-      if (band.length !== want) throw new Error(f.raw.file + " ended before its last row");
+    for (let row = 0; row < layout.rows; row += ED_DNG_ROWS_PER_BAND) {
+      if (openGeneration !== edLatestOpen) return false;
+      const at = layout.data + row * layout.rowBytes,
+        want = Math.min(ED_DNG_ROWS_PER_BAND, layout.rows - row) * layout.rowBytes,
+        band = new Uint8Array(await rawFile.slice(at, at + want).arrayBuffer());
+      if (band.length !== want) throw new Error(frame.raw.file + " ended before its last row");
       // the cleaner copies the band: it goes on to the engine after
-      const rows = clean ? await clean.push(band) : null;
-      if (scanned) await ft.t("lookRows", [band.buffer], 0, band);
+      const rows = cleaner ? await cleaner.push(band) : null;
+      if (intoScannedLook) await ft.t("lookRows", [band.buffer], 0, band);
       if (rows && rows.length) await ft.t("lookRows", [rows.buffer], 1, rows);
-      edSay((clean ? (dustGpu ? "dust removal on " + dustGpu + ", " : "dust removal, ") : "") + "reading " +
-            f.raw.file + " " + Math.floor((100 * (row + want / b.rowBytes)) / b.rows) + " %");
+      edSay((cleaner ? (dustGpuAdapterName ? "dust removal on " + dustGpuAdapterName + ", " : "dust removal, ") : "") + "reading " +
+            frame.raw.file + " " + Math.floor((100 * (row + want / layout.rowBytes)) / layout.rows) + " %");
     }
-    if (clean) clean.end();
+    if (cleaner) cleaner.end();
   } finally {
-    if (clean) clean.free();
+    if (cleaner) cleaner.free();
   }
   return true;
 }
 
-// the print drawn again for the latest state (requests coalesce: one
-// print at a time, the ones asked in between are never drawn)
-const edDraw = { want: 0, busy: 0 };
+const edDraw = { requested: 0, drawing: 0 };
 function edRedraw() {
-  edDraw.want++;
-  if (edDraw.busy) return;
-  edDraw.busy = 1;
+  edDraw.requested++;
+  if (edDraw.drawing) return;
+  edDraw.drawing = 1;
   (async () => {
     try {
-      for (let done = -1; done !== edDraw.want; ) {
-        done = edDraw.want;
+      for (let done = -1; done !== edDraw.requested; ) {
+        done = edDraw.requested;
         await edDrawNow();
       }
     } catch (e) {
       edSay(e.message, true);
     } finally {
-      edDraw.busy = 0;
+      edDraw.drawing = 0;
     }
   })();
 }
-// the canvas transform that shows rows of w x h as EXIF orientation o
-// says (2 to 8: mirrored and turned; 5 to 8 swap the sides)
-function edOrient(x, o, w, h) {
-  x.setTransform(...({ 2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h],
-                       5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, h, 0], 7: [0, -1, -1, 0, h, w],
-                       8: [0, -1, 1, 0, 0, w] }[o] || [1, 0, 0, 1, 0, 0]));
+function edApplyExifOrientation(context, exifOrientation, width, height) {
+  context.setTransform(...({ 2: [-1, 0, 0, 1, width, 0], 3: [-1, 0, 0, -1, width, height], 4: [1, 0, 0, -1, 0, height],
+                       5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, height, 0], 7: [0, -1, -1, 0, height, width],
+                       8: [0, -1, 1, 0, 0, width] }[exifOrientation] || [1, 0, 0, 1, 0, 0]));
 }
-// the print in its bed: with the dust off when the frame has dust
-// removal and its copy is in; Before / after: as scanned beside it. The
-// engine prints the rows as the DNG stores them (scan order: a frame
-// lies transposed, its turn 0 is EXIF 5); the canvas shows them turned
 async function edDrawNow() {
   if (!ed || !ed.ready || $("ed").hidden) return;
-  const g = ed.g,
+  const openGeneration = ed.openGeneration,
     bed = $("ed-bed"),
     dpr = devicePixelRatio,
-    clean = ed.f.dust && ed.dust === "ok",
-    cmp = clean && ed.cmp,
-    // the room in device px and the print's long side to ask for (the
-    // engine's: qx_library_view.c; edge 0: no room)
+    clean = ed.frame.dust && ed.dustState === "ok",
+    cmp = clean && ed.compare,
     fit = await ft("editorFit", { bed_width: bed.clientWidth, bed_height: bed.clientHeight, dpr, compare: cmp,
-                                  rotate: ed.f.rotate, width: ed.b.width, height: ed.b.height });
-  if (!fit.edge || !ed || ed.g !== g) return;
+                                  rotate: ed.frame.rotate, width: ed.layout.width, height: ed.layout.height });
+  if (!fit.edge || !ed || ed.openGeneration !== openGeneration) return;
   const a = await ft("lookPrint", clean ? 1 : 0, fit.edge),
     b = cmp ? await ft("lookPrint", 0, fit.edge) : null;
-  if (!ed || ed.g !== g) return;
-  // each canvas's pixels and its size on the page (the engine's)
+  if (!ed || ed.openGeneration !== openGeneration) return;
   const prints = [a, b].filter((d) => d),
     sizes = await ft("editorCanvas", { width: fit.width, height: fit.height, dpr,
                                        prints: prints.map((d) => ({ w: d.w, h: d.h, orientation: d.orientation })) });
-  if (!ed || ed.g !== g) return;
+  if (!ed || ed.openGeneration !== openGeneration) return;
   for (const [id, d] of [["ed-a", a], ["ed-b", b]]) {
     if (!d) continue;
-    const c = $(id),
-      z = sizes[prints.indexOf(d)],
-      bm = await createImageBitmap(new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h));
-    c.width = z.width;
-    c.height = z.height;
-    c.style.width = z.css_width + "px";
-    c.style.height = z.css_height + "px";
-    const x = c.getContext("2d");
-    edOrient(x, d.orientation, d.w, d.h);
-    x.drawImage(bm, 0, 0);
-    x.setTransform(1, 0, 0, 1, 0, 0);
-    bm.close();
+    const canvas = $(id),
+      canvasSize = sizes[prints.indexOf(d)],
+      bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h));
+    canvas.width = canvasSize.width;
+    canvas.height = canvasSize.height;
+    canvas.style.width = canvasSize.css_width + "px";
+    canvas.style.height = canvasSize.css_height + "px";
+    const context = canvas.getContext("2d");
+    edApplyExifOrientation(context, d.orientation, d.w, d.h);
+    context.drawImage(bitmap, 0, 0);
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    bitmap.close();
   }
   $("ed-fb").hidden = !cmp;
   $("ed-ca").textContent = cmp ? "dust removed" : "";
 }
 
-// a change to the recipe (f: makes it on ed.s and ed.f): the look's print
-// told, scan.json kept, drawn again; one the engine refuses (a click the
-// film cannot take) is undone and said
-async function edChange(f) {
+async function edChange(applyChange) {
   if (!ed || !ed.ready) return;
-  const was = JSON.stringify([ed.s.stock, ed.s.look, ed.f.cmyd, ed.f.rotate]);
-  f();
+  const recipeBefore = JSON.stringify([ed.scan.stock, ed.scan.look, ed.frame.cmyd, ed.frame.rotate]);
+  applyChange();
   try {
     await ft("lookSet", edRecipe());
   } catch (e) {
-    [ed.s.stock, ed.s.look, ed.f.cmyd, ed.f.rotate] = JSON.parse(was);
+    [ed.scan.stock, ed.scan.look, ed.frame.cmyd, ed.frame.rotate] = JSON.parse(recipeBefore);
     await ft("lookSet", edRecipe()).catch(() => {});
     await edCtrls();
     return edSay(e.message, true);
@@ -377,25 +320,23 @@ async function edChange(f) {
   edRedraw();
   await drawn;
 }
-const edClick = (i, d) => edChange(() => (ed.f.cmyd[i] += d));
-const edTurn = (d) => edChange(() => (ed.f.rotate = (ed.f.rotate + d + 360) % 360));
-// dust removal on or off: kept; on, the cleaned copy made when there is
-// none (the DNG read again through dust.js)
+const edClick = (cmydIndex, clicks) => edChange(() => (ed.frame.cmyd[cmydIndex] += clicks));
+const edTurn = (degrees) => edChange(() => (ed.frame.rotate = (ed.frame.rotate + degrees + 360) % 360));
 async function edDust(on) {
   if (!ed || !ed.ready) return;
-  ed.f.dust = on;
+  ed.frame.dust = on;
   edSave();
-  if (on && ed.dust !== "ok") {
-    const g = ed.g;
-    ed.dust = "busy";
+  if (on && ed.dustState !== "ok") {
+    const openGeneration = ed.openGeneration;
+    ed.dustState = "busy";
     const drawn = edCtrls();
     try {
-      if (!(await edRead(g, false, true))) return;
-      ed.dust = "ok";
-      edSay("dust removed" + (dustGpu ? " on " + dustGpu : ""));
+      if (!(await edRead(openGeneration, false, true))) return;
+      ed.dustState = "ok";
+      edSay("dust removed" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : ""));
     } catch (e) {
-      if (g !== edGen) return;
-      ed.dust = e.message;
+      if (openGeneration !== edLatestOpen) return;
+      ed.dustState = e.message;
       edSay("dust removal: " + e.message, true);
     }
     await drawn;
@@ -403,85 +344,71 @@ async function edDust(on) {
   await edCtrls();
   edRedraw();
 }
-// noise reduction on or off: kept (the JPEG's; libft ft_share_detail on)
 async function edNr(on) {
   if (!ed || !ed.ready) return;
-  ed.f.detail = Object.assign({}, on ? NR_ON : NR_OFF);
+  ed.frame.detail = Object.assign({}, on ? NR_ON : NR_OFF);
   edSave();
   const drawn = edCtrls();
   edSay("noise reduction " + (on ? "on" : "off") + ": seen in the JPEG once rendered, at 1:1");
   await drawn;
 }
 
-// the frame's choices into scan.json (read again and written whole, after
-// the writes queued on it), one write at a time: a change made while one
-// is on its way goes in the next, started once the last is through (a
-// burst: at most two writes, at the library's pace) -> a promise of true
-// once written (false: refused, said)
-let edDue = null,
-  edWriting = null;
+let edPendingWrite = null,
+  edWriteInFlight = null;
 function edSave() {
-  const want = { id: ed.id, n: ed.n, stock: ed.s.stock, look: ed.s.look, cmyd: ed.f.cmyd.slice(),
-                 rotate: ed.f.rotate, dust: ed.f.dust, detail: Object.assign({}, ed.f.detail) };
-  // another frame's waiting choices on their way first: never merged
-  if (edDue && (edDue.want.id !== want.id || edDue.want.n !== want.n)) edFlush();
-  if (!edDue) {
-    let y;
-    const d = (edDue = { p: new Promise((r) => (y = r)), y, want });
-    (edWriting || Promise.resolve()).then(() => edDue === d && edFlush());
+  const want = { id: ed.id, n: ed.n, stock: ed.scan.stock, look: ed.scan.look, cmyd: ed.frame.cmyd.slice(),
+                 rotate: ed.frame.rotate, dust: ed.frame.dust, detail: Object.assign({}, ed.frame.detail) };
+  const pendingIsOtherFrame = edPendingWrite && (edPendingWrite.want.id !== want.id || edPendingWrite.want.n !== want.n);
+  if (pendingIsOtherFrame) edFlush();
+  if (!edPendingWrite) {
+    let resolveWritten;
+    const pending = (edPendingWrite = { p: new Promise((r) => (resolveWritten = r)), resolveWritten, want });
+    (edWriteInFlight || Promise.resolve()).then(() => edPendingWrite === pending && edFlush());
   }
-  edDue.want = want;
-  return edDue.p;
+  edPendingWrite.want = want;
+  return edPendingWrite.p;
 }
-// the waiting write on its way now (a frame switch, the editor closing)
 function edFlush() {
-  const d = edDue;
-  if (!d) return Promise.resolve(true);
-  edDue = null;
-  edWriting = d.p;
-  d.p.then(() => edWriting === d.p && (edWriting = null));
-  edWrite(d.want).then(() => d.y(true), (e) => {
+  const pending = edPendingWrite;
+  if (!pending) return Promise.resolve(true);
+  edPendingWrite = null;
+  edWriteInFlight = pending.p;
+  pending.p.then(() => edWriteInFlight === pending.p && (edWriteInFlight = null));
+  edWrite(pending.want).then(() => pending.resolveWritten(true), (e) => {
     edSay("not kept: " + e.message, true);
-    d.y(false);
+    pending.resolveWritten(false);
   });
-  return d.p;
+  return pending.p;
 }
-async function edWrite(w) {
-  await (scanChains.get(w.id) || Promise.resolve()).catch(() => {});
-  // the choices merged into scan.json as it is now by the engine
-  // (qx_library_view.c: the film and paper the scan's, the rest the
-  // frame's, its noise reduction over the one there)
-  const m = await ft("editorMerge", { read: await scanRead(w.id), want: w });
-  if (m.why) throw new Error(m.why);
-  await scanWrite(w.id, m.scan);
+async function edWrite(wanted) {
+  await (scanWriteQueues.get(wanted.id) || Promise.resolve()).catch(() => {});
+  const merged = await ft("editorMerge", { read: await scanRead(wanted.id), want: wanted });
+  if (merged.why) throw new Error(merged.why);
+  await scanWrite(wanted.id, merged.scan);
 }
 
-// Render: the choices kept first, then the frame's JPEG made again
-// (viewer.js: one render at a time), its new recipe read back
 async function edRender() {
   if (!ed || !ed.ready) return;
-  const { id, n, g } = ed;
+  const { id, n, openGeneration } = ed;
   if (!(await edFlush())) return;
   await vwRender(id, n, (m, bad) => {
-    if (ed && ed.g === g) edSay(m, bad);
+    if (ed && ed.openGeneration === openGeneration) edSay(m, bad);
   });
   const r = await scanRead(id).catch(() => null);
-  if (!ed || ed.g !== g || !r || r.state !== "ok") return;
+  if (!ed || ed.openGeneration !== openGeneration || !r || r.state !== "ok") return;
   const f = r.scan.frames.find((x) => x.n === n);
-  if (f) ed.f.out = f.out;
+  if (f) ed.frame.out = f.out;
   await edCtrls();
 }
-// the scan's next (d 1) or previous (-1) frame with a raw
-function edStep(d) {
-  if (!ed || !ed.s) return;
-  const ns = ed.s.frames.filter((x) => x.raw).map((x) => x.n),
-    i = ns.indexOf(ed.n) + d;
-  if (i >= 0 && i < ns.length) edOpen(ed.id, ns[i]);
+function edStep(direction) {
+  if (!ed || !ed.scan) return;
+  const framesWithRaw = ed.scan.frames.filter((x) => x.raw).map((x) => x.n),
+    index = framesWithRaw.indexOf(ed.n) + direction;
+  if (index >= 0 && index < framesWithRaw.length) edOpen(ed.id, framesWithRaw[index]);
 }
-// the editor closed: its choices kept, the look let go, the library again
 async function edClose() {
   if (!ed && (!$("ed") || $("ed").hidden)) return;
-  edGen++;
+  edLatestOpen++;
   ed = null;
   await edFlush();
   await ft("lookEnd").catch(() => {});
@@ -490,8 +417,6 @@ async function edClose() {
   document.body.classList.remove("rvon");
   if (location.hash === "#lib") vwShow();
 }
-// the review's preset's keys (review_keys.js KM): the clicks, the turn,
-// the frames, Esc closes; none in a field
 function edKey(e) {
   if (!ed || location.hash !== "#lib" || $("ed").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
@@ -503,7 +428,7 @@ function edKey(e) {
     go = m ? () => edClick("cmyd".indexOf(m[1]), m[2] === "+" ? 1 : -1)
       : { left: () => edTurn(-90), right: () => edTurn(90), prev: () => edStep(-1),
           next: () => edStep(1), esc: () => edClose(),
-          reset: () => edChange(() => (ed.f.cmyd = [0, 0, 0, 0])) }[a];
+          reset: () => edChange(() => (ed.frame.cmyd = [0, 0, 0, 0])) }[a];
   if (!go) return;
   e.preventDefault();
   go();

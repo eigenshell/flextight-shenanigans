@@ -24,9 +24,8 @@ runs:
     - shell: bash
       run: echo "$ARM_TOOLCHAIN/bin" >> "$GITHUB_PATH"
 
-    # only the submodules the firmware links (no btstack: its CMake only
-    # warns), shallow, without .git: the cache holds the sources alone
-    - id: sdk
+    - name: pico-sdk without lib/btstack, which pico-sdk 2.2.0's CMake only warns about
+      id: sdk
       uses: https://github.com/actions/cache@v6
       with:
         path: ${{ env.PICO_SDK_PATH }}
@@ -41,10 +40,8 @@ runs:
           lib/cyw43-driver lib/lwip lib/mbedtls lib/tinyusb
         rm -rf "$PICO_SDK_PATH/.git" "$PICO_SDK_PATH"/lib/*/.git
 
-    # picotool built once and cached: left to itself the SDK clones and
-    # builds it in every fresh build tree, a network fetch and a C++
-    # build on each run. No libusb: the build only signs and converts.
-    - id: picotool
+    - name: picotool installed, else pico-sdk 2.2.0 clones and builds it in every fresh build tree
+      id: picotool
       uses: https://github.com/actions/cache@v6
       with:
         path: ${{ env.PICOTOOL }}

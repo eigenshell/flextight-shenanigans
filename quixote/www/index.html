@@ -49,7 +49,6 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <main id="lib" hidden></main>
 <main id="rv"></main></div>
 <script src="clock.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
-<!-- the review screen: review.js lists its parts, in this order -->
 <script src="landing.js" defer></script><script src="review_screen.js" defer></script><script src="review_state.js" defer></script><script src="review_scan.js" defer></script>
 <script src="review_print.js" defer></script><script src="review_preview.js" defer></script><script src="review_holder.js" defer></script><script src="review_proxy.js" defer></script>
 <script src="review_dmax.js" defer></script><script src="review_reopen.js" defer></script><script src="review_recover.js" defer></script><script src="review_job.js" defer></script>
@@ -66,47 +65,33 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
-const W=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
-// ftIdle(): a promise kept once no call is in flight or queued: when the
-// worker's last answer comes (at once when none is)
+const W=new Worker("ftweb.js"),calls=new Map();let cid=0,printInputGeneration=0;
 const idleWaits=[],ftIdle=()=>calls.size?new Promise(y=>idleWaits.push(y)):Promise.resolve();
 W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r);
  if(!calls.size)for(const y of idleWaits.splice(0))y()};
-// the engine, one worker (ftweb.js: calls in order, a quick one ahead of
-// queued heavy ones). eg: bumped when a call that changes what a print
-// reads is sent and when it ends (review.js's print cache)
-const EG=/^(print(Load|New|Emulsion|Paper)|streamBegin|streamWindows|frame(Box|Add|Split|Merge)|frames(Set|Redetect))$/;
+const PRINT_INPUT_OPS=/^(print(Load|New|Emulsion|Paper)|streamBegin|streamWindows|frame(Box|Add|Split|Merge)|frames(Set|Redetect))$/;
 const ft=(op,...a)=>ft.t(op,[],...a);
-ft.t=(op,t,...a)=>{const b=EG.test(op);if(b)eg++;const p=new Promise((y,n)=>{calls.set(++cid,[y,n]);W.postMessage({id:cid,op,a},t)});return b?p.finally(()=>eg++):p};
+ft.t=(op,t,...a)=>{const b=PRINT_INPUT_OPS.test(op);if(b)printInputGeneration++;const p=new Promise((y,n)=>{calls.set(++cid,[y,n]);W.postMessage({id:cid,op,a},t)});return b?p.finally(()=>printInputGeneration++):p};
 function st(m,err){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err)}
-// the session (spec: one controlling page): its token on every request
-// (kept per tab: a reload claims it again); held or busy: a viewer
-let tok=ss("tok")||"",epoch=0;
+let sessionToken=ss("tok")||"",epoch=0;
 function ss(k,v){try{return v===undefined?sessionStorage.getItem(k):sessionStorage.setItem(k,v)}catch(e){return null}}
-const H=h=>Object.assign({},h,tok?{"X-Sancho-Token":tok}:{}),ctl=()=>!!tok;
+const H=h=>Object.assign({},h,sessionToken?{"X-Sancho-Token":sessionToken}:{}),ctl=()=>!!sessionToken;
 async function api(p,o){o=Object.assign({},o);o.headers=H(o.headers);const r=await fetch(p,o),t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
  if(!r.ok)throw new Error(j&&j.error?j.error:r.status+" "+r.statusText);return j}
 const post=(p,o)=>api(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(o)});
-// a redo: an ended task of strip s still holding name is dropped first (DELETE frees it)
-async function redo(s,n){for(const x of(await api("/api/tasks")).tasks)if(x.strip===s&&x.name===n&&/^(done|failed|stopped)$/.test(x.state))await api("/api/tasks/"+x.id,{method:"DELETE"})}
+async function redo(strip,name){for(const task of(await api("/api/tasks")).tasks)if(task.strip===strip&&task.name===name&&/^(done|failed|stopped)$/.test(task.state))await api("/api/tasks/"+task.id,{method:"DELETE"})}
 async function claim(force){const r=await fetch("/api/session"+(force?"?force=1":""),{method:"POST",headers:H()}),j=await r.json().catch(()=>({}));
- if(r.ok){tok=j.token;epoch=j.epoch}else tok="";ss("tok",tok);if(typeof outSession==="function")outSession();$("vw").hidden=ctl();return r.ok||j.error}
+ if(r.ok){sessionToken=j.token;epoch=j.epoch}else sessionToken="";ss("tok",sessionToken);if(typeof outSession==="function")outSession();$("vw").hidden=ctl();return r.ok||j.error}
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
 let cur="",ems=[],res=[],choice={};
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
-// the engine's lists and this scanner's focus fit, once
 let booted=null;
-// this scanner's lens (404: the built-in curve) and measured Dmax (404:
-// none, #N/A); a viewer cannot read them
 const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});
  if(r.ok)await ft("lens",await r.text()).catch(e=>st("focus.txt: "+e.message,1));else if(r.status!==404)st("focus.txt: "+r.status,1);
  const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st("dmax.txt: "+e.message,1))})();
-// screens by the hash: "" landing, #settings, #lib the library (viewer.js), #s=<scan> its review
-// (microcode.js: its step, while up, is the only screen)
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  if(h!=="lib"&&typeof edClose==="function")edClose();document.body.classList.toggle("rvon",!!s);$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
- // the rail (Review: the last strip)
- const L=s||ls("last"),n=document.querySelectorAll("nav a");n[1].hidden=!L;if(L)n[1].href="#s="+encodeURIComponent(L);n.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
+ const lastStrip=s||ls("last"),railLinks=document.querySelectorAll("nav a");railLinks[1].hidden=!lastStrip;if(lastStrip)railLinks[1].href="#s="+encodeURIComponent(lastStrip);railLinks.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
  if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(h==="lib"){try{await boot()}catch(e){st("engine: "+e.message,1)}await libView()}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
 (async()=>{await PR;await claim(0);watchQ();await mcGate();route()})();

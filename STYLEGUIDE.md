@@ -141,7 +141,7 @@ Not all at the top of the function (that was old C89 style).
 
 ### Long calls: one argument group per line, closing bracket on its own line
 ```c
-response = io_send_command_to(candidate, inquiry_command, 6,
+response = io_send_command_to_candidate(candidate, inquiry_command, 6,
   IO_FROM_DEVICE, response_buffer, sizeof response_buffer, 3000
 );
 ```
@@ -224,7 +224,7 @@ Every file starts with `/* SPDX-License-Identifier: GPL-2.0-or-later */`.
   memory for the caller. That's rare here.
 
 ### `(void)` for "no arguments"
-`int32_t sc_poll_once(void);`. Empty `()` means "unknown arguments" in
+`int32_t sc_poll_scanner_ready(void);`. Empty `()` means "unknown arguments" in
 older C.
 
 ### "Nothing found" is a value, not a crash

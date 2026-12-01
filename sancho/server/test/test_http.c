@@ -1,10 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* http.c: a parsed head as ftwebd's request (a WebSocket upgrade read
- * from its headers in any case, Connection a list as Firefox sends it;
- * requests that are not one), the body's limits (HTTP_BODY_MAX, the
- * microcode's route HTTP_UPLOAD_BODY_MAX), and a file as a reply pulled
- * whole, a missing one 404, a page file 304 while its ETag matches. The
- * connections are the loop's (tests/test_ftwebd.py). */
 #define _POSIX_C_SOURCE 200809L
 #include <stdbool.h>
 #include <stdio.h>
@@ -19,8 +13,7 @@
 
 #define RFC_KEY "dGhlIHNhbXBsZSBub25jZQ=="
 
-/* text's head parsed and filled into *r; false: not a whole head */
-static bool fill(const char* text, http_req* r) {
+static bool parse_whole_head_into(const char* text, http_req* r) {
   static sc_http_parser parser;
   sc_http_request request;
   size_t used = 0;
@@ -34,27 +27,28 @@ static bool fill(const char* text, http_req* r) {
   return true;
 }
 
-/* text: whether it is an upgrade */
 static bool is_upgrade(const char* text) {
   http_req r;
-  CHECK(fill(text, &r));
+  CHECK(parse_whole_head_into(text, &r));
   return r.is_websocket;
 }
 
-static void test_upgrade(void) {
+static void test_upgrade_fills_the_request(void) {
   http_req r;
   CHECK(
-    fill("GET /api/data?x=1 HTTP/1.1\r\nHost: x\r\n"
-         "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-         "Sec-WebSocket-Key: " RFC_KEY "\r\n"
-         "Sec-WebSocket-Version: 13\r\n\r\n",
-         &r));
+    parse_whole_head_into("GET /api/data?x=1 HTTP/1.1\r\nHost: x\r\n"
+                          "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                          "Sec-WebSocket-Key: " RFC_KEY "\r\n"
+                          "Sec-WebSocket-Version: 13\r\n\r\n",
+                          &r));
   CHECK(r.is_websocket && r.is_keep_alive);
   CHECK(strcmp(r.websocket_key, RFC_KEY) == 0);
   CHECK(strcmp(r.path, "/api/data") == 0 && strcmp(r.query, "x=1") == 0);
   CHECK(strcmp(r.target, "/api/data?x=1") == 0 && strcmp(r.host, "x") == 0);
-  CHECK(r.body != NULL && r.body[0] == '\0' && r.nbody == 0);
-  /* Firefox: Connection is a list; any case */
+  CHECK(r.body != NULL && r.body[0] == '\0' && r.body_length_bytes == 0);
+}
+
+static void test_upgrade_headers_in_any_case_and_connection_as_a_list(void) {
   CHECK(
     is_upgrade("GET /api/data HTTP/1.1\r\n"
                "upgrade: WebSocket\r\nconnection: keep-alive, Upgrade\r\n"
@@ -62,90 +56,163 @@ static void test_upgrade(void) {
                "sec-websocket-version: 13\r\n\r\n"));
 }
 
-static void test_not_an_upgrade(void) {
-  /* another version, no key, no Upgrade, Connection without upgrade */
+static void test_websocket_version_other_than_13_is_not_an_upgrade(void) {
   CHECK(is_upgrade("GET /api/data HTTP/1.1\r\n"
                    "Upgrade: websocket\r\nConnection: Upgrade\r\n"
                    "Sec-WebSocket-Key: " RFC_KEY "\r\n"
                    "Sec-WebSocket-Version: 8\r\n\r\n") == false);
+}
+
+static void test_upgrade_without_a_key_is_not_an_upgrade(void) {
   CHECK(is_upgrade("GET /api/data HTTP/1.1\r\n"
                    "Upgrade: websocket\r\nConnection: Upgrade\r\n"
                    "Sec-WebSocket-Version: 13\r\n\r\n") == false);
+}
+
+static void test_without_an_upgrade_header_is_not_an_upgrade(void) {
   CHECK(is_upgrade("GET /api/data HTTP/1.1\r\nConnection: Upgrade\r\n"
                    "Sec-WebSocket-Key: " RFC_KEY "\r\n"
                    "Sec-WebSocket-Version: 13\r\n\r\n") == false);
+}
+
+static void test_connection_without_upgrade_is_not_an_upgrade(void) {
   CHECK(is_upgrade("GET /api/data HTTP/1.1\r\n"
                    "Upgrade: websocket\r\nConnection: keep-alive\r\n"
                    "Sec-WebSocket-Key: " RFC_KEY "\r\n"
                    "Sec-WebSocket-Version: 13\r\n\r\n") == false);
+}
+
+static void test_plain_get_is_not_an_upgrade(void) {
   CHECK(is_upgrade("GET /api/status HTTP/1.1\r\n\r\n") == false);
 }
 
-static void test_body_limits(void) {
-  CHECK(HTTP_BODY_MAX == 16 * 1024);
-  CHECK(http_check_length("/api/focusmap", HTTP_BODY_MAX) == 0);
-  CHECK(http_check_length("/api/focusmap", HTTP_BODY_MAX + 1) == 413);
-  /* the microcode image: its route alone takes more */
-  CHECK(http_check_length(HTTP_UPLOAD_PATH, HTTP_BODY_MAX + 1) == 0);
-  CHECK(http_check_length(HTTP_UPLOAD_PATH, HTTP_UPLOAD_BODY_MAX + 1) == 413);
-  CHECK(http_check_length("/setup/microcode/x", HTTP_BODY_MAX + 1) == 413);
+static void test_body_limit_is_16_kib_on_other_routes(void) {
+  CHECK(HTTP_BODY_MAX_BYTES == 16 * 1024);
+  CHECK(http_check_length("/api/focusmap", HTTP_BODY_MAX_BYTES) == 0);
+  CHECK(http_check_length("/api/focusmap", HTTP_BODY_MAX_BYTES + 1) == 413);
+  CHECK(http_check_length("/setup/microcode/x", HTTP_BODY_MAX_BYTES + 1) ==
+        413);
 }
 
-/* the reply pulled whole into got (NUL-terminated); its length */
-static size_t pull_whole(sc_api_reply* reply, char* got, size_t capacity) {
+static void test_microcode_route_alone_takes_a_larger_body(void) {
+  CHECK(http_check_length(HTTP_UPLOAD_PATH, HTTP_BODY_MAX_BYTES + 1) == 0);
+  CHECK(http_check_length(HTTP_UPLOAD_PATH, HTTP_UPLOAD_BODY_MAX + 1) == 413);
+}
+
+static int32_t pull_all(sc_api_reply* reply, char* got, size_t capacity,
+                        size_t* length) {
   static char out[16384];
-  size_t length = 0;
   int32_t n;
+  *length = 0;
   while((n = sc_api_reply_pull(reply, out, sizeof out)) > 0) {
-    CHECK(length + (size_t)n < capacity);
-    memcpy(got + length, out, (size_t)n);
-    length += (size_t)n;
+    CHECK(*length + (size_t)n < capacity);
+    memcpy(got + *length, out, (size_t)n);
+    *length += (size_t)n;
   }
-  CHECK(n == SC_API_PULL_DONE);
-  got[length] = 0;
+  got[*length] = 0;
+  return n;
+}
+
+static size_t pull_whole_reply_returning_length(sc_api_reply* reply, char* got,
+                                                size_t capacity) {
+  size_t length;
+  CHECK(pull_all(reply, got, capacity, &length) == SC_API_PULL_DONE);
   return length;
 }
 
-static void test_file_reply(void) {
-  char path[] = "/tmp/test_http_XXXXXX";
-  int fd = mkstemp(path);
+static char g_path[] = "/tmp/test_http_XXXXXX";
+static char g_bytes[40000];
+static sc_api_reply g_reply;
+static char g_got[48000];
+
+static void make_file(void) {
+  snprintf(g_path, sizeof g_path, "/tmp/test_http_XXXXXX");
+  int fd = mkstemp(g_path);
   CHECK(fd >= 0);
-  static char bytes[40000];
-  for(size_t i = 0; i < sizeof bytes; i++) bytes[i] = (char)('a' + i % 26);
-  CHECK(write(fd, bytes, sizeof bytes) == (ssize_t)sizeof bytes);
+  for(size_t i = 0; i < sizeof g_bytes; i++) {
+    g_bytes[i] = (char)('a' + i % 26);
+  }
+  CHECK(write(fd, g_bytes, sizeof g_bytes) == (ssize_t)sizeof g_bytes);
   close(fd);
-  static sc_api_reply reply;
-  static char got[48000];
-  memset(&reply, 0, sizeof reply);
-  reply.head.is_keep_alive = true;
-  http_reply_file(&reply, path);
-  size_t length = pull_whole(&reply, got, sizeof got);
-  char* body = strstr(got, "\r\n\r\n");
-  CHECK(body != NULL && strstr(got, "Content-Length: 40000\r\n") != NULL);
-  CHECK(strstr(got, "Connection: keep-alive\r\n") != NULL);
-  CHECK(strstr(got, "Cache-Control: no-store\r\n") != NULL);
-  CHECK(length - (size_t)(body + 4 - got) == sizeof bytes);
-  CHECK(memcmp(body + 4, bytes, sizeof bytes) == 0);
-  /* a page file: its ETag; asked with it, 304 without a body */
-  http_reply_static(&reply, path, "");
-  CHECK(reply.head.code == 200 && reply.head.etag != NULL);
+  memset(&g_reply, 0, sizeof g_reply);
+  g_reply.head.is_keep_alive = true;
+}
+
+static void test_file_reply_is_whole_and_no_store(void) {
+  make_file();
+  http_reply_file(&g_reply, g_path);
+  size_t length =
+    pull_whole_reply_returning_length(&g_reply, g_got, sizeof g_got);
+  char* body = strstr(g_got, "\r\n\r\n");
+  CHECK(body != NULL && strstr(g_got, "Content-Length: 40000\r\n") != NULL);
+  CHECK(strstr(g_got, "Connection: keep-alive\r\n") != NULL);
+  CHECK(strstr(g_got, "Cache-Control: no-store\r\n") != NULL);
+  CHECK(length - (size_t)(body + 4 - g_got) == sizeof g_bytes);
+  CHECK(memcmp(body + 4, g_bytes, sizeof g_bytes) == 0);
+  unlink(g_path);
+}
+
+static void test_page_file_is_304_without_body_while_its_etag_matches(void) {
+  make_file();
+  http_reply_static(&g_reply, g_path, "");
+  CHECK(g_reply.head.code == 200 && g_reply.head.etag != NULL);
   char etag[48];
-  snprintf(etag, sizeof etag, "%s", reply.head.etag);
-  sc_api_reply_end(&reply);
-  http_reply_static(&reply, path, etag);
-  length = pull_whole(&reply, got, sizeof got);
-  CHECK(strstr(got, "HTTP/1.1 304 Not Modified\r\n") == got);
-  CHECK(strcmp(got + length - 4, "\r\n\r\n") == 0);
-  /* a missing one: 404 */
-  unlink(path);
-  http_reply_file(&reply, path);
-  CHECK(reply.head.code == 404);
+  snprintf(etag, sizeof etag, "%s", g_reply.head.etag);
+  sc_api_reply_end(&g_reply);
+  http_reply_static(&g_reply, g_path, etag);
+  size_t length =
+    pull_whole_reply_returning_length(&g_reply, g_got, sizeof g_got);
+  CHECK(strstr(g_got, "HTTP/1.1 304 Not Modified\r\n") == g_got);
+  CHECK(strcmp(g_got + length - 4, "\r\n\r\n") == 0);
+  unlink(g_path);
+}
+
+static void test_missing_file_is_404(void) {
+  make_file();
+  unlink(g_path);
+  http_reply_file(&g_reply, g_path);
+  CHECK(g_reply.head.code == 404);
+}
+
+static void test_file_that_grew_after_the_reply_began_is_cut_at_its_length(
+  void) {
+  make_file();
+  http_reply_file(&g_reply, g_path);
+  FILE* file = fopen(g_path, "ab");
+  CHECK(file != NULL);
+  fputs("grown", file);
+  fclose(file);
+  size_t length =
+    pull_whole_reply_returning_length(&g_reply, g_got, sizeof g_got);
+  char* body = strstr(g_got, "\r\n\r\n");
+  CHECK(body != NULL);
+  CHECK(length - (size_t)(body + 4 - g_got) == sizeof g_bytes);
+  unlink(g_path);
+}
+
+static void test_file_that_shrank_after_the_reply_began_fails_it(void) {
+  make_file();
+  http_reply_file(&g_reply, g_path);
+  CHECK(truncate(g_path, 10) == 0);
+  size_t length;
+  CHECK(pull_all(&g_reply, g_got, sizeof g_got, &length) == SC_API_PULL_FAILED);
+  unlink(g_path);
 }
 
 int main(void) {
-  test_upgrade();
-  test_not_an_upgrade();
-  test_body_limits();
-  test_file_reply();
+  test_upgrade_fills_the_request();
+  test_upgrade_headers_in_any_case_and_connection_as_a_list();
+  test_websocket_version_other_than_13_is_not_an_upgrade();
+  test_upgrade_without_a_key_is_not_an_upgrade();
+  test_without_an_upgrade_header_is_not_an_upgrade();
+  test_connection_without_upgrade_is_not_an_upgrade();
+  test_plain_get_is_not_an_upgrade();
+  test_body_limit_is_16_kib_on_other_routes();
+  test_microcode_route_alone_takes_a_larger_body();
+  test_file_reply_is_whole_and_no_store();
+  test_page_file_is_304_without_body_while_its_etag_matches();
+  test_missing_file_is_404();
+  test_file_that_grew_after_the_reply_began_is_cut_at_its_length();
+  test_file_that_shrank_after_the_reply_began_fails_it();
   return TEST_DONE();
 }

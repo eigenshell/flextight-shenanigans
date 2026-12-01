@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The code atlas: functions and call edges from the source tree, injected
-into template.html as one self-contained page.
-
-    python3 tools/archmap/build.py                    # notes/archmap/archmap.html
-    python3 tools/archmap/build.py --out x.atlas --dagre dagre.min.js
-
---dagre inlines the layout library instead of loading it from cdnjs (for
-Forgejo's sandboxed iframe renderer, see .forgejo/workflows/atlas.yml).
-"""
 import argparse, json, os, re, sys
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 
-# compartment id -> (layer, label, dirs, small-change hint)
 COMPS = [
  ("Q1",   "browser", "Page UI",            ["quixote/www"],     "one .js file: a control, the review screen, a destination"),
  ("Q2",   "browser", "Page engine (wasm)", ["quixote/engine"],  "one ftweb.c section: expose a libft step to the page"),
@@ -35,8 +25,6 @@ LAYERS = {
  "cli":     "Command-line tools",
 }
 
-# entry points: (label, file, function, what starts it). Resolved to ids at
-# build time; one that no longer exists is dropped with a warning.
 ENTRIES = [
  ("Scanner bridge", "sancho/server/ftwebd.c", "main", "ftwebd: serves the page and /api, owns the scanner"),
  ("Console tool", "ft/main.c", "main", "ft: scanner commands from a terminal"),
@@ -66,8 +54,7 @@ def strip_code(s, keep_strings=False):
         s = re.sub(r"`(?:\\.|[^`\\])*`", "``", s, flags=re.S)
     return s
 
-def comment_above(lines, i):
-    """Comment block ending right above line i -> first sentence."""
+def first_sentence_of_comment_above(lines, i):
     j = i - 1
     buf = []
     while j >= 0 and lines[j].strip() == "": j -= 1
@@ -86,8 +73,7 @@ def comment_above(lines, i):
     m = re.match(r"(.{20,240}?[.:;])(\s|$)", t)
     return (m.group(1) if m else t[:240]).strip()
 
-def file_desc(lines):
-    """First real comment in a file, skipping SPDX/includes."""
+def first_sentence_of_first_comment(lines):
     txt = "\n".join(lines[:60])
     for m in re.finditer(r"/\*(.*?)\*/|((?:^\s*//[^\n]*\n)+)", txt, flags=re.S | re.M):
         body = m.group(1) or m.group(2) or ""
@@ -110,7 +96,6 @@ def parse_c(path):
         L = lines[i]
         m = C_DEF.match(L)
         if m and "=" not in L.split("(")[0] and not L.rstrip().endswith(";"):
-            # accumulate signature until '{' or ';'
             j = i; sig = L
             while "{" not in sig and ";" not in sig and j < i + 12 and j + 1 < len(lines):
                 j += 1; sig += "\n" + lines[j]
@@ -125,7 +110,7 @@ def parse_c(path):
                 funcs.append(dict(name=name, line=i + 1, end=end + 1,
                     static=L.lstrip().startswith("static"),
                     sig=re.sub(r"\s+", " ", sig.split("{")[0]).strip()[:200],
-                    desc=comment_above(lines, i), body=body))
+                    desc=first_sentence_of_comment_above(lines, i), body=body))
                 i = end + 1; continue
         i += 1
     return lines, funcs
@@ -137,7 +122,7 @@ def header_docs(paths):
         for i, L in enumerate(lines):
             m = C_DEF.match(L)
             if m:
-                d = comment_above(lines, i)
+                d = first_sentence_of_comment_above(lines, i)
                 if d and m.group(1) not in docs: docs[m.group(1)] = d
     return docs
 
@@ -166,7 +151,7 @@ def parse_js(path):
             while e + 1 < nxt and not re.search(r";\s*$", lines[e]) and lines[e + 1].startswith((" ", "\t", ")")): e += 1
             end = e
         funcs.append(dict(name=name, line=i + 1, end=end + 1, static=False,
-            sig=lines[i].strip()[:200], desc=comment_above(lines, i),
+            sig=lines[i].strip()[:200], desc=first_sentence_of_comment_above(lines, i),
             body="\n".join(lines[i:end + 1])))
     return lines, funcs
 
@@ -188,21 +173,21 @@ def main():
                 lines, fs = (parse_c if f.endswith(".c") else parse_js)(p)
                 fid = rel(p)
                 hp = p[:-2] + ".h" if f.endswith(".c") else None
-                desc = file_desc(lines)
+                desc = first_sentence_of_first_comment(lines)
                 if (not desc or desc.startswith("include")) and hp and os.path.exists(hp):
-                    desc = file_desc(open(hp, encoding="utf-8", errors="replace").read().split("\n"))
+                    desc = first_sentence_of_first_comment(open(hp, encoding="utf-8", errors="replace").read().split("\n"))
                 files.append(dict(id=fid, comp=c[0], lang="js" if f.endswith(".js") else "c",
                                   lines=len(lines), desc=desc))
                 seen = set()
                 for fn in fs:
                     fn["file"] = fid; fn["comp"] = c[0]
                     fn["id"] = fid + "::" + fn["name"]
-                    if fn["id"] in seen:  # #ifdef variants of one function
+                    is_ifdef_variant = fn["id"] in seen
+                    if is_ifdef_variant:
                         fn["id"] += "@" + str(fn["line"])
                     seen.add(fn["id"])
                     funcs.append(fn)
     hdoc = header_docs(hdrs)
-    # indexes
     by_name = defaultdict(list)
     for fn in funcs: by_name[fn["name"]].append(fn)
     for fn in funcs:
@@ -219,20 +204,18 @@ def main():
         sc = [c for c in glob if c["comp"] == frm["comp"]]
         return (sc or glob)[0]
 
-    # wasm: ops table in ftweb.js  ->  op name -> [ftw_* C funcs]
-    ops = {}
+    wasm_op_to_ftw_functions = {}
     fwj = os.path.join(ROOT, "quixote/www/ftweb.js")
     txt = open(fwj, encoding="utf-8").read()
     for m in re.finditer(r"^\s{2}([A-Za-z_]\w*):\s*(.*?)(?=^\s{2}[A-Za-z_]\w*:|^\};)", txt, flags=re.S | re.M):
-        ops[m.group(1)] = sorted(set(re.findall(r"X\.(ftw_\w+)", m.group(2))))
-    # http: route seg -> server handler funcs
-    routes = defaultdict(set)
+        wasm_op_to_ftw_functions[m.group(1)] = sorted(set(re.findall(r"X\.(ftw_\w+)", m.group(2))))
+    http_route_to_handler_ids = defaultdict(set)
     for fn in funcs:
         if fn["comp"] != "S3": continue
         for r in re.findall(r'strcmp\(seg\[1\],\s*"([a-z_-]+)"\)', fn["body"]):
-            routes[r].add(fn["id"])
+            http_route_to_handler_ids[r].add(fn["id"])
 
-    edges = defaultdict(int)   # (from, to, kind) -> count
+    count_by_from_to_kind = defaultdict(int)
     idx = {fn["id"]: fn for fn in funcs}
     for fn in funcs:
         raw = fn["body"]
@@ -242,20 +225,20 @@ def main():
             if first and name == fn["name"]: first = False; continue
             if name in KW: continue
             t = resolve(name, fn)
-            if t and t["id"] != fn["id"]: edges[(fn["id"], t["id"], "call")] += 1
+            if t and t["id"] != fn["id"]: count_by_from_to_kind[(fn["id"], t["id"], "call")] += 1
         if lang(fn) == "js":
             keep = strip_code(raw, keep_strings=True)
             for op in re.findall(r'\bft\(\s*"([A-Za-z_]\w*)"', keep):
-                for cfn in ops.get(op, []):
+                for cfn in wasm_op_to_ftw_functions.get(op, []):
                     for t in by_name.get(cfn, []):
-                        edges[(fn["id"], t["id"], "wasm")] += 1
+                        count_by_from_to_kind[(fn["id"], t["id"], "wasm")] += 1
             for r in re.findall(r'fetch\(\s*[`"\']/api/([a-z_-]+)', keep):
-                for h in routes.get(r, []):
-                    edges[(fn["id"], h, "http")] += 1
+                for h in http_route_to_handler_ids.get(r, []):
+                    count_by_from_to_kind[(fn["id"], h, "http")] += 1
         if fn["file"].endswith("ftweb.js"):
             for cfn in re.findall(r"X\.(ftw_\w+)", raw):
                 for t in by_name.get(cfn, []):
-                    edges[(fn["id"], t["id"], "wasm")] += 1
+                    count_by_from_to_kind[(fn["id"], t["id"], "wasm")] += 1
 
     entries = []
     for lab, f, n, why in ENTRIES:
@@ -272,12 +255,12 @@ def main():
                     len=f["end"] - f["line"] + 1, static=f["static"], sig=f["sig"], desc=f["desc"])
                for f in funcs],
         entries=entries,
-        edges=[[a, b, k, n] for (a, b, k), n in edges.items()],
+        edges=[[a, b, k, n] for (a, b, k), n in count_by_from_to_kind.items()],
     )
     if args.csv:
-        write_csv(args.csv, data)
+        write_codeatlas_tables_csv(args.csv, data)
     tpl = open(os.path.join(HERE, "template.html"), encoding="utf-8").read()
-    out = tpl.replace("/*__DATA__*/null", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
+    out = tpl.replace("const DATA=null;", "const DATA=" + json.dumps(data, separators=(",", ":")).replace("</", "<\\/") + ";")
     if args.dagre:
         lib = open(args.dagre, encoding="utf-8").read().replace("</script", "<\\/script")
         tag = '<script src="https://cdnjs.cloudflare.com/ajax/libs/dagre/0.8.5/dagre.min.js"></script>'
@@ -286,12 +269,11 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     open(args.out, "w", encoding="utf-8").write(out)
     kinds = defaultdict(int)
-    for (a, b, k) in edges: kinds[k] += 1
+    for (a, b, k) in count_by_from_to_kind: kinds[k] += 1
     print(f"files {len(files)}  funcs {len(funcs)}  edges {dict(kinds)}  "
           f"undoc {sum(1 for f in funcs if not f['desc'])}  bytes {len(out)}", file=sys.stderr)
 
-def write_csv(out, data):
-    """The atlas as tables for codeatlas.* in Postgres (load_pg.sh)."""
+def write_codeatlas_tables_csv(out, data):
     import csv, subprocess
     os.makedirs(out, exist_ok=True)
     fn = {f["id"]: f for f in data["funcs"]}

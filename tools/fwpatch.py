@@ -1,39 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Build patched copies of the Precision II microcode (MICROCOD.3XX).
-
-Black-box CCD-board experiments (notes/plans/2026-10-19-blackbox-ccd-loop.md)
-upload a modified microcode into the scanner's RAM: power-cycle, then
-``ft upload <patched.bin>`` while the scanner answers as its loader. The
-image lives in RAM only; a power cycle restores stock. Flash is never
-touched (never send WriteBuffer flash sub-commands 0x10/0x20/0x30/0x50).
-
-This tool never ships firmware bytes: it reads the stock image the user
-extracted from the FlexColor installer, checks it is exactly the known
-stock file (65536 bytes, sha256 STOCK_SHA256), verifies the stock bytes at
-every patch site, and writes a copy with the patch bytes plus a manifest.
-
-Patches (file offsets; stock -> new):
-
-  e0-marker          0xDF20 FF -> A5. Free space (0xFF fill); proves the
-                     loader accepts a modified image. Read back after the
-                     upload with ``ft maint peek 3000:DF20 1``.
-  bincode:<bin>=<c>  FUN_185e variant-1 immediates written to port 0x340
-                     bits 4-7, one per bin. Each site is the imm8 of
-                     ``C6 46 FF imm`` (mov byte [bp-1], imm). Stock codes:
-                     bin1 0x18BC=00, bin2 0x18C2=01, bin3 0x18C8=02,
-                     bin4 0x18CE=03, bin6 0x18D4=04, bin12 0x18DA=06.
-                     Code 0..15.
-  demand-dma         0x16E3 and 0x2C2C 45 -> 05: the imm8 of ``B0 45``
-                     (mov al, 45h) written to DMAMOD1; single -> demand
-                     transfer mode. 0x85 (block mode) is refused: it starves
-                     the tick ISR.
-
-Usage:
-  fwpatch.py list
-  fwpatch.py build -o OUT.bin [--in STOCK] [--allow-any-input] PATCH...
-  fwpatch.py verify OUT.bin [--in STOCK] [--allow-any-input]
-"""
-
 import argparse
 import hashlib
 import os
@@ -51,8 +16,7 @@ E0_STOCK = 0xFF
 E0_NEW = 0xA5
 E0_PEEK = "ft maint peek 3000:DF20 1"
 
-# bin -> (file offset of imm8, stock code). Each preceded by C6 46 FF.
-BINCODE_SITES = {
+BINCODE_IMM8_OFFSET_AND_STOCK_CODE_BY_BIN = {
     1: (0x18BC, 0x00),
     2: (0x18C2, 0x01),
     3: (0x18C8, 0x02),
@@ -60,14 +24,13 @@ BINCODE_SITES = {
     6: (0x18D4, 0x04),
     12: (0x18DA, 0x06),
 }
-BINCODE_PREFIX = bytes([0xC6, 0x46, 0xFF])
+BINCODE_MOV_BP_MINUS_1_BEFORE_IMM8 = bytes([0xC6, 0x46, 0xFF])
 
-# DMAMOD1 values (imm8 of B0 xx, mov al).
-DMA_SITES = (0x16E3, 0x2C2C)
-DMA_PREFIX = bytes([0xB0])
-DMA_STOCK = 0x45  # single transfer
-DMA_DEMAND = 0x05
-DMA_BLOCK = 0x85  # never: starves the tick ISR
+DMAMOD1_IMM8_OFFSETS = (0x16E3, 0x2C2C)
+DMAMOD1_MOV_AL_BEFORE_IMM8 = bytes([0xB0])
+DMAMOD1_SINGLE_TRANSFER = 0x45
+DMAMOD1_DEMAND_TRANSFER = 0x05
+DMAMOD1_BLOCK_TRANSFER_STARVES_TICK_ISR = 0x85
 
 REMINDER = ("power-cycle restores stock; never send WriteBuffer flash "
             "sub-cmds 0x10/0x20/0x30/0x50")
@@ -78,21 +41,19 @@ class PatchError(Exception):
 
 
 class Site:
-    """One byte write: offset, expected stock byte, new byte, and the
-    instruction bytes that must precede it in the stock image."""
-
-    def __init__(self, patch, offset, old, new, prefix=b""):
+    def __init__(self, patch, offset, stock_byte, new_byte,
+                 required_preceding_bytes=b""):
         self.patch = patch
         self.offset = offset
-        self.old = old
-        self.new = new
-        self.prefix = prefix
+        self.stock_byte = stock_byte
+        self.new_byte = new_byte
+        self.required_preceding_bytes = required_preceding_bytes
 
 
-def known_offsets():
-    """Every offset any patch may change (verify's whitelist)."""
-    offs = {E0_OFFSET} | set(DMA_SITES)
-    offs |= {off for off, _ in BINCODE_SITES.values()}
+def patchable_offsets():
+    offs = {E0_OFFSET} | set(DMAMOD1_IMM8_OFFSETS)
+    offs |= {off for off, _ in
+             BINCODE_IMM8_OFFSET_AND_STOCK_CODE_BY_BIN.values()}
     return offs
 
 
@@ -104,12 +65,12 @@ def _parse_int(s):
 
 
 def parse_patch(spec):
-    """PATCH spec -> list of Site."""
     if spec == "e0-marker":
         return [Site(spec, E0_OFFSET, E0_STOCK, E0_NEW)]
     if spec == "demand-dma":
-        return [Site(spec, off, DMA_STOCK, DMA_DEMAND, DMA_PREFIX)
-                for off in DMA_SITES]
+        return [Site(spec, off, DMAMOD1_SINGLE_TRANSFER,
+                     DMAMOD1_DEMAND_TRANSFER, DMAMOD1_MOV_AL_BEFORE_IMM8)
+                for off in DMAMOD1_IMM8_OFFSETS]
     if spec.startswith("bincode:"):
         body = spec[len("bincode:"):]
         if "=" not in body:
@@ -121,13 +82,15 @@ def parse_patch(spec):
             c = _parse_int(c)
         except ValueError:
             raise PatchError("bincode: bad number in %r" % spec)
-        if b not in BINCODE_SITES:
+        if b not in BINCODE_IMM8_OFFSET_AND_STOCK_CODE_BY_BIN:
             raise PatchError("bincode: bin %d has no site (bins %s)" % (
-                b, ", ".join(str(k) for k in sorted(BINCODE_SITES))))
+                b, ", ".join(str(k) for k in sorted(
+                    BINCODE_IMM8_OFFSET_AND_STOCK_CODE_BY_BIN))))
         if not 0 <= c <= 15:
             raise PatchError("bincode: code %d out of range 0..15" % c)
-        off, old = BINCODE_SITES[b]
-        return [Site(spec, off, old, c, BINCODE_PREFIX)]
+        off, stock_code = BINCODE_IMM8_OFFSET_AND_STOCK_CODE_BY_BIN[b]
+        return [Site(spec, off, stock_code, c,
+                     BINCODE_MOV_BP_MINUS_1_BEFORE_IMM8)]
     raise PatchError("unknown patch %r (see 'fwpatch.py list')" % spec)
 
 
@@ -150,8 +113,6 @@ def load_stock(path, allow_any=False):
 
 
 def apply_patches(stock, specs):
-    """Verify every site against stock and return (patched bytes, sites).
-    Raises PatchError before changing anything on any mismatch."""
     sites = []
     seen = {}
     for spec in specs:
@@ -164,23 +125,26 @@ def apply_patches(stock, specs):
     if not sites:
         raise PatchError("no patches given")
     for s in sites:
-        if s.offset in DMA_SITES and s.new == DMA_BLOCK:
+        if (s.offset in DMAMOD1_IMM8_OFFSETS
+                and s.new_byte == DMAMOD1_BLOCK_TRANSFER_STARVES_TICK_ISR):
             raise PatchError("0x%04X: DMAMOD1 0x85 is block mode; refused "
                              "(starves the tick ISR)" % s.offset)
         cur = stock[s.offset]
-        if cur != s.old:
+        if cur != s.stock_byte:
             raise PatchError("%s: 0x%04X holds %02X, expected stock %02X; "
-                             "refusing" % (s.patch, s.offset, cur, s.old))
-        if s.prefix:
-            start = s.offset - len(s.prefix)
+                             "refusing" % (s.patch, s.offset, cur,
+                                           s.stock_byte))
+        if s.required_preceding_bytes:
+            start = s.offset - len(s.required_preceding_bytes)
             got = stock[start:s.offset]
-            if got != s.prefix:
+            if got != s.required_preceding_bytes:
                 raise PatchError("%s: 0x%04X preceded by %s, expected %s; "
-                                 "refusing" % (s.patch, s.offset, got.hex(" "),
-                                               s.prefix.hex(" ")))
+                                 "refusing" % (
+                                     s.patch, s.offset, got.hex(" "),
+                                     s.required_preceding_bytes.hex(" ")))
     out = bytearray(stock)
     for s in sites:
-        out[s.offset] = s.new
+        out[s.offset] = s.new_byte
     return bytes(out), sites
 
 
@@ -195,7 +159,7 @@ def manifest(in_path, stock, out_path, out, sites):
     ]
     for s in sites:
         lines.append("  %-18s 0x%04X %02X -> %02X" % (
-            s.patch, s.offset, s.old, s.new))
+            s.patch, s.offset, s.stock_byte, s.new_byte))
     lines.append("upload (after a cold boot, loader mode): ft upload %s"
                  % os.path.basename(out_path))
     if any(s.offset == E0_OFFSET for s in sites):
@@ -210,13 +174,13 @@ def cmd_list(_args):
               E0_OFFSET, E0_STOCK, E0_NEW, E0_PEEK))
     print("bincode:<bin>=<c>  FUN_185e variant-1 imm8 of C6 46 FF imm, port "
           "0x340 bits 4-7; code 0..15")
-    for b in sorted(BINCODE_SITES):
-        off, old = BINCODE_SITES[b]
+    for b in sorted(BINCODE_IMM8_OFFSET_AND_STOCK_CODE_BY_BIN):
+        off, old = BINCODE_IMM8_OFFSET_AND_STOCK_CODE_BY_BIN[b]
         print("    bin %-2d         0x%04X stock %02X" % (b, off, old))
     print("demand-dma         %s %02X -> %02X  DMAMOD1 single -> demand "
           "(imm8 of B0 45); 0x85 block mode refused" % (
-              " ".join("0x%04X" % o for o in DMA_SITES), DMA_STOCK,
-              DMA_DEMAND))
+              " ".join("0x%04X" % o for o in DMAMOD1_IMM8_OFFSETS),
+              DMAMOD1_SINGLE_TRANSFER, DMAMOD1_DEMAND_TRANSFER))
     return 0
 
 
@@ -248,7 +212,7 @@ def cmd_verify(args):
         print("fwpatch: %s: %d bytes, expected %d" % (
             args.image, len(img), IMAGE_SIZE), file=sys.stderr)
         return 1
-    known = known_offsets()
+    known = patchable_offsets()
     print("image   %s sha256 %s" % (args.image, sha256(img)))
     print("stock   %s sha256 %s" % (args.inp, sha256(stock)))
     bad = 0
@@ -261,7 +225,8 @@ def cmd_verify(args):
         if off not in known:
             note = "  OUTSIDE KNOWN PATCH SITES"
             bad += 1
-        elif off in DMA_SITES and img[off] == DMA_BLOCK:
+        elif (off in DMAMOD1_IMM8_OFFSETS
+              and img[off] == DMAMOD1_BLOCK_TRANSFER_STARVES_TICK_ISR):
             note = "  DMAMOD1 BLOCK MODE (refused)"
             bad += 1
         print("0x%04X %02X -> %02X%s" % (off, stock[off], img[off], note))

@@ -1,24 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The page inside the Pico's server firmware (the Pico port, Part F):
-every file of the page's folder (quixote/www, ftweb.wasm built) gzipped
-into a C array, with its type and ETag (its SHA-256's first 16 hex
-digits: the browser revalidates, a new image answers 200). Generated at
-build time, never in git.
-
-  embed_page.py <www> <out.c> [--max BYTES]
-
---max: the gzipped page's budget (the firmware's slot); over it, the
-build fails.
-"""
 import argparse
 import gzip
 import hashlib
 import pathlib
 import sys
 
-# as sancho/server/http.c's mime()
-TYPES = {
+CONTENT_TYPE_BY_SUFFIX = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript",
     ".css": "text/css",
@@ -29,8 +17,8 @@ TYPES = {
     ".txt": "text/plain; charset=utf-8",
     ".bin": "application/octet-stream",
 }
-# the page cannot run without these
-REQUIRED = ("index.html", "ftweb.js", "ftweb.wasm")
+PAGE_REQUIRED_FILES = ("index.html", "ftweb.js", "ftweb.wasm")
+ETAG_HEX_DIGITS = 16
 
 
 def c_bytes(data):
@@ -44,13 +32,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("www")
     parser.add_argument("out")
-    parser.add_argument("--max", type=int, default=0)
+    parser.add_argument("--max", dest="max_gzipped_bytes", metavar="MAX",
+                        type=int, default=0)
     args = parser.parse_args()
     www = pathlib.Path(args.www)
     files = sorted(p for p in www.iterdir()
                    if p.is_file() and not p.name.startswith("."))
     names = {p.name for p in files}
-    missing = [name for name in REQUIRED if name not in names]
+    missing = [name for name in PAGE_REQUIRED_FILES if name not in names]
     if missing:
         sys.exit(f"embed_page.py: {www} lacks {', '.join(missing)} "
                  "(build the page first: make -C quixote)")
@@ -62,24 +51,27 @@ def main():
         raw = path.read_bytes()
         packed = gzip.compress(raw, compresslevel=9, mtime=0)
         total += len(packed)
-        etag = '\\"' + hashlib.sha256(raw).hexdigest()[:16] + '\\"'
-        kind = TYPES.get(path.suffix, "application/octet-stream")
+        digest = hashlib.sha256(raw).hexdigest()
+        quoted_etag = '\\"' + digest[:ETAG_HEX_DIGITS] + '\\"'
+        kind = CONTENT_TYPE_BY_SUFFIX.get(path.suffix,
+                                          "application/octet-stream")
         out.append(f"static const uint8_t file_{index}[{len(packed)}] = {{")
         out.append(c_bytes(packed))
         out.append("};")
-        table.append(f'  {{"{path.name}", "{kind}", "{etag}", file_{index}, '
+        table.append(f'  {{"{path.name}", "{kind}", "{quoted_etag}", '
+                     f'file_{index}, '
                      f"{len(packed)}u}},")
     out.append("")
     out.append("const sc_pico_page_file sc_pico_page_files[] = {")
     out.extend(table)
     out.append("};")
     out.append(f"const uint32_t sc_pico_page_file_count = {len(files)}u;")
-    out.append(f"const uint32_t sc_pico_page_bytes = {total}u;")
+    out.append(f"const uint32_t sc_pico_page_gzipped_bytes = {total}u;")
     pathlib.Path(args.out).write_text("\n".join(out) + "\n")
     print(f"embed_page.py: {len(files)} files, {total} bytes gzipped")
-    if args.max and total > args.max:
+    if args.max_gzipped_bytes and total > args.max_gzipped_bytes:
         sys.exit(f"embed_page.py: the page is {total} bytes gzipped, over "
-                 f"its budget of {args.max}")
+                 f"its budget of {args.max_gzipped_bytes}")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define INT64_DIGITS_SIGN_AND_NUL_FIT_IN_BYTES 24
+
 void ft_append_text(ft_text_buffer* buffer, const char* text) {
   for(; *text != '\0'; text++, buffer->length++) {
     if(buffer->length + 1 < buffer->capacity) {
@@ -21,14 +23,15 @@ void ft_append_text(ft_text_buffer* buffer, const char* text) {
   }
 }
 
+static uint64_t magnitude_without_overflow(int64_t value) {
+  return value < 0 ? 0u - (uint64_t)value : (uint64_t)value;
+}
+
 void ft_append_integer(ft_text_buffer* buffer, int64_t value) {
-  /* room for 19 digits, the sign and the NUL; filled from the end */
-  char out[24];
+  char out[INT64_DIGITS_SIGN_AND_NUL_FIT_IN_BYTES];
   size_t start = sizeof out - 1;
   out[start] = '\0';
-  /* the magnitude as unsigned: safe even for the most negative value */
-  uint64_t magnitude = value < 0 ? 0u - (uint64_t)value : (uint64_t)value;
-  /* the digits come out last first */
+  uint64_t magnitude = magnitude_without_overflow(value);
   do {
     start--;
     out[start] = (char)('0' + magnitude % 10);
@@ -55,7 +58,8 @@ bool ft_is_blank(const char* text) {
   return *text == '\0';
 }
 
-char* ft_trim(char* text) {
+char* ft_trim(char* text_trimmed_in_place) {
+  char* text = text_trimmed_in_place;
   while(ft_is_space(*text)) text++;
   size_t length = strlen(text);
   while(length > 0 && ft_is_space(text[length - 1])) {

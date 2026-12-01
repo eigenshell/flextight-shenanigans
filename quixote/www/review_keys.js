@@ -1,27 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The keymaps (qwerty, dvorak) and the keys' actions.
-// A part of the review screen: review.js lists the parts.
 "use strict";
 
-// keymaps (the engine's qx_keymap.c: qwerty and dvorak, matched on the
-// typed character, a key's shifted symbol beside it; the same physical
-// block in every preset): read once, then looked up at once (a key's
-// default is stopped while its event is handled). null until the engine
-// answers, which is before the review shows (its first call)
 let KM = null;
 ft("keymaps").then(
   (k) => (KM = k),
   (e) => st("keymaps: " + e.message, 1),
 );
 const preset = () => (KM && KM.keys[ls("keys")] ? ls("keys") : "qwerty");
-// an action's first key in the active preset (its hint beside the control)
 const keyFor = (a) => (KM && KM.hint[preset()][a]) || "";
 function act(a) {
   const m = a.match(/^([cmyd])([+-])$/);
   if (m) return click("cmyd".indexOf(m[1]), m[2] === "+" ? 1 : -1);
   ({
-    prev: () => step(-1),
-    next: () => step(1),
+    prev: () => stepInStripOrder(-1),
+    next: () => stepInStripOrder(1),
     first: () => frames[0] && pick(frames[0].n),
     last: () => frames.length && pick(frames[frames.length - 1].n),
     confirm: () => decide("confirmed"),
@@ -42,7 +34,7 @@ function act(a) {
     keys: keymap,
     esc: () => {
       if (!$("km").hidden) return keymap();
-      if (startT) cancelStart();
+      if (cancelCountdown) cancelStart();
     },
   })[a]();
 }
@@ -52,7 +44,6 @@ function keymap() {
     k.hidden = true;
     return;
   }
-  // the engine's rows: each action's keys and what it does
   const p = preset(),
     rows = (KM ? KM.rows[p] : []).map(
       ([keys, what]) =>
@@ -88,12 +79,10 @@ function onKey(e) {
   )
     return;
   const inField = /INPUT|SELECT|TEXTAREA/.test(e.target.tagName);
-  // a preset's own Ctrl table, checked before the browser keeps the key:
-  // Ctrl-Z inside a field stays the browser's
   if (e.ctrlKey && !e.metaKey && !e.altKey) {
     const t = (KM && KM.ctrl[preset()]) || {},
-      // some platforms report Ctrl-Shift-Z as "z" with shiftKey
-      key = e.shiftKey && e.key.toLowerCase() === "z" ? "Z" : e.key,
+      ctrlShiftZReportedAsLowercase = e.shiftKey && e.key.toLowerCase() === "z",
+      key = ctrlShiftZReportedAsLowercase ? "Z" : e.key,
       a = inField ? "" : t[key];
     if (!a) return;
     e.preventDefault();

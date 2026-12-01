@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// A frame confirmed, skipped or set back to pending.
-// A part of the review screen: review.js lists the parts.
 "use strict";
 
-// decisions one at a time, in the order asked, each on a fresh qt (its
-// outcome per frame: the engine's qx_queue.c "table")
-let dq = Promise.resolve();
+let decisionQueue = Promise.resolve();
 const decide = (d) =>
-  (dq = dq
+  (decisionQueue = decisionQueue
     .then(async () => {
       while (qStale()) await qSync();
       decideNow(d);
@@ -18,19 +14,18 @@ function decideNow(d) {
   if (!f) return;
   qTouch++;
   const j = jobOf(f.n),
-    o = qt.decide[f.n];
-  want[f.n] = d;
+    o = queueTable.decide[f.n];
+  lastDecisionAsked[f.n] = d;
   if (o[d] === "unconfirm") return unconfirm(f, j, d);
   if (o[d] !== "set") return st(o[d], 1);
-  // a retry: sent again
   if (d === "confirmed") {
-    failed.delete(f.n);
-    ledFailed.delete(f.n);
+    framesToRetry.delete(f.n);
+    framesWhoseLastDngFailed.delete(f.n);
   }
   dec[f.n] = d;
   // its new state shown at once, as before the table (the engine's
-  // "after"; the rest of qt is made fresh by the draws below)
-  qt.state[f.n] = o.after[d];
+  // "after"; the rest of queueTable is made fresh by the draws below)
+  queueTable.state[f.n] = o.after[d];
   scanSave();
   jobs();
   drawStrip();
@@ -38,21 +33,16 @@ function decideNow(d) {
     if (o.next !== null) pick(o.next);
     else {
       pick(f.n);
-      waiting = 1;
+      pickNextSealedFrame = 1;
     }
   }
   maybeStart();
 }
-// a frame out of its queued window task: the task dropped (DELETE; one
-// that started meanwhile is stopped: its other frames to retry) and its
-// other frames, still confirmed, sent again at once as their own window
-// (re-planned). A decision made after it (want: the last one per frame)
-// wins: then nothing changes here
-const want = {};
+const lastDecisionAsked = {};
 const unconfirm = (f, j, d) =>
-  (bq = bq
+  (queueChangesInTurn = queueChangesInTurn
     .then(async () => {
-      if (want[f.n] !== d) return maybeStart();
+      if (lastDecisionAsked[f.n] !== d) return maybeStart();
       let rest = [];
       if (!j.closed && j.frames.includes(f.n)) {
         const r = await fetch("/api/tasks/" + j.id, {
@@ -64,7 +54,7 @@ const unconfirm = (f, j, d) =>
           throw new Error(o.error || r.status + " " + r.statusText);
         if (o.was === "stopping") j.stopping = 1;
         else {
-          tk.delete(j.id);
+          stripTasksById.delete(j.id);
           rest = j.frames.filter((n) => n !== f.n);
         }
       }
@@ -75,13 +65,11 @@ const unconfirm = (f, j, d) =>
       if (rest.length) enqueue(rest);
     })
     .catch((e) => st(e.message, 1)));
-// a frame of the job that runs (not yet landed): no decision change, its
-// job's Stop instead
 const inRun = (f) => {
     const j = jobOf(f.n);
     return !!j && j.state !== "queued" && stateOf(f) !== "done";
   },
-  RUN = (f) =>
+  inRunSaid = (f) =>
     "frame " +
     f.n +
     " is in the job scanning now: Stop ends that job (its frames to retry)";

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200809L /* clock_gettime */
+#define _POSIX_C_SOURCE 200809L
 #endif
 #include "control.h"
 
@@ -12,55 +12,52 @@
 #include "sc_api.h"
 #include "sc_thread.h"
 
-/* the watchdog's checks per alive_ms, at least */
-#define WATCHDOG_CHECKS_PER_ALIVE 10
-/* ms per second, ns per ms */
+#define WATCHDOG_MIN_CHECKS_PER_ALIVE_PERIOD 10
 #define MS_PER_SECOND 1000
 #define NS_PER_MS 1000000
 
 static struct {
-  /* guards the API: one caller at a time (the loop, and the threads
-   * that still call in: the microcode's, the fake's update) */
-  sc_lock lock;
+  sc_lock api_lock;
   sc_api* api;
 } C;
 
 uint32_t control_now_ms(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
-  /* safe: the ms wrap at 2^32 by design (differences stay right) */
-  return (uint32_t)((uint64_t)now.tv_sec * MS_PER_SECOND +
-                    (uint64_t)now.tv_nsec / NS_PER_MS);
+  uint64_t monotonic_ms =
+    (uint64_t)now.tv_sec * MS_PER_SECOND + (uint64_t)now.tv_nsec / NS_PER_MS;
+  uint32_t ms_wrapping_at_2_to_the_32 = (uint32_t)monotonic_ms;
+  return ms_wrapping_at_2_to_the_32;
 }
 
-uint32_t control_clock(void* context) {
-  (void)context;
+uint32_t control_clock(void* unused_context) {
+  (void)unused_context;
   return control_now_ms();
 }
 
-void control_init(sc_api* api) {
-  sc_lock_init(&C.lock);
-  C.api = api;
+void control_init(sc_api* api_outliving_control) {
+  sc_lock_init(&C.api_lock);
+  C.api = api_outliving_control;
 }
 
 uint32_t control_alive_ms(void) { return sc_api_alive_ms(C.api); }
 
 sc_api_route_result control_route(const sc_api_request* request,
                                   sc_api_reply* reply) {
-  sc_lock_take(&C.lock);
+  sc_lock_take(&C.api_lock);
   sc_api_route_result result = sc_api_route(C.api, request, reply);
-  sc_lock_give(&C.lock);
+  sc_lock_give(&C.api_lock);
   return result;
 }
 
-void control_enter(void) { sc_lock_take(&C.lock); }
+void control_enter(void) { sc_lock_take(&C.api_lock); }
 
-void control_leave(void) { sc_lock_give(&C.lock); }
+void control_leave(void) { sc_lock_give(&C.api_lock); }
 
-control_check control_touch(const char* token) {
-  sc_lock_take(&C.lock);
-  sc_api_check check = sc_api_touch(C.api, token);
-  sc_lock_give(&C.lock);
+control_check control_touch(const char* token_or_empty) {
+  sc_lock_take(&C.api_lock);
+  sc_api_check check = sc_api_touch(C.api, token_or_empty);
+  sc_lock_give(&C.api_lock);
   switch(check) {
     case SC_API_CONTROLLER:
       return CONTROL_OK;
@@ -76,12 +73,15 @@ void control_tick(void) {
   static uint32_t last_ms;
   static bool has_ticked;
   uint32_t now = control_now_ms();
-  uint32_t period_ms = sc_api_alive_ms(C.api) / WATCHDOG_CHECKS_PER_ALIVE;
-  if(period_ms > CONTROL_WATCHDOG_MS) period_ms = CONTROL_WATCHDOG_MS;
+  uint32_t period_ms =
+    sc_api_alive_ms(C.api) / WATCHDOG_MIN_CHECKS_PER_ALIVE_PERIOD;
+  if(period_ms > CONTROL_WATCHDOG_MAX_PERIOD_MS) {
+    period_ms = CONTROL_WATCHDOG_MAX_PERIOD_MS;
+  }
   if(has_ticked && now - last_ms < period_ms) return;
   has_ticked = true;
   last_ms = now;
-  sc_lock_take(&C.lock);
-  sc_api_tick(C.api);
-  sc_lock_give(&C.lock);
+  sc_lock_take(&C.api_lock);
+  sc_api_run_watchdog(C.api);
+  sc_lock_give(&C.api_lock);
 }

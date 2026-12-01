@@ -1,35 +1,4 @@
 #!/usr/bin/env python3
-"""focus_box: drive Sancho (ftwebd) from a script for the focus search
-tests (notes/specs/2026-11-25-focus-search-design.md): previews and
-focus crops over the HTTPS API and the data socket, each scan saved as
-ft's files (.raw, .raw.cal, .raw.faul, .raw.txt), the crops scored with
-focus_score. Scan data goes under notes/ (never the repo).
-
-  focus_box.py [--box URL] [--force] [--out DIR] preview STRIP
-  focus_box.py ... gate1 STRIP --ppi P [--bin B] [--centre C] [--step S]
-                   [--n N] [--spots K] [--repeat]
-  focus_box.py ... report STRIP
-  focus_box.py ... repeat STRIP --ppi P [--bin B] [--frames 2,6] [--rounds R]
-                   [--centre C] [--jitter J]
-  focus_box.py ... repeat-report STRIP
-  focus_box.py ... caltest STRIP --ppi P [--bin B] --frame N [--centre C]
-
-preview: the strip's preview scanned (STRIP is only a label: Sancho
-keeps no strips) and saved (OUT/STRIP/strip.raw...), the frames found by
-the engine (ftdev --stream) -> OUT/STRIP/strip.job.
-gate1: spots along the strip (frame middles and gaps between frames), a
-focus task each (a share task over the band whose window is never
-scanned: once the crops decided, the driver stops it; N offsets STEP
-apart around the expected peak, 2 more past an end when a region peaks
-there), each crop
-scored by region (picture, rebate, all) -> OUT/STRIP/gate1-<ppi>.jsonl.
-The next spot starts at this one's peak. --repeat: the first spot once
-more at the end (drift and repeatability).
-report: Gate 1's numbers from the jsonl files.
-
-The session: claimed (--force takes it from an open page); kept alive by
-the polls. Ctrl-C stops the task (DELETE) before leaving.
-"""
 import argparse
 import base64
 import hashlib
@@ -52,15 +21,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import focus_score  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+DESCRIPTION = """focus_box: drive Sancho (ftwebd) from a script for the focus search
+tests (notes/specs/2026-11-25-focus-search-design.md): previews and
+focus crops over the HTTPS API and the data socket, each scan saved as
+ft's files (.raw, .raw.cal, .raw.faul, .raw.txt), the crops scored with
+focus_score. Scan data goes under notes/ (never the repo)."""
 HEADER, CAL, FAUL, IMAGE, END, ERROR = 1, 2, 3, 4, 5, 6
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-# ft's .raw.txt keys, in its order
-TXT_KEYS = ("preset", "ppi", "px", "x", "lines", "y", "bin", "blklen",
-            "kept", "cal_lines", "ccd", "optic", "lamp")
-# the 95 % depth of field (ft_focus.h): K (1 + m) / m^2 x bin
+RAW_TXT_KEYS_IN_FT_ORDER = ("preset", "ppi", "px", "x", "lines", "y", "bin",
+                            "blklen", "kept", "cal_lines", "ccd", "optic",
+                            "lamp")
 PITCH, DOF_K = 3.4799e-4, 980.0
-# this run's stamp in its task names (Sancho refuses a name twice a strip)
-STAMP = time.strftime("%H%M%S")
+SQRT1_DARK_CAL_LINES = 100
+SQRT1_DARK_MARGIN = 8
+MIN_GAP_MM = 0.5
+TASK_NAME_STAMP = time.strftime("%H%M%S")
 
 
 def dof95(ppi, b):
@@ -69,14 +44,10 @@ def dof95(ppi, b):
 
 
 def search_step(dof):
-    """a search's crop step (ft_get_share_focus_step: DOF95/2 on a 50-step
-    grid, at least 500)"""
     return max(500, int(dof / 2 / 50 + 0.5) * 50)
 
 
-def band_mm(ppi, b):
-    """the engine's focus band height (focus_band_mm): as many lines as
-    the score needs, at most 1 mm"""
+def focus_band_height_mm(ppi, b):
     return min(1.0, (64 + 12 // b + 2) * 25.4 / ppi)
 
 
@@ -142,8 +113,7 @@ class Box:
         return None
 
 
-class Data:
-    """the data socket (GET /api/data), as the page speaks it"""
+class DataSocket:
 
     def __init__(self, box):
         c = socket.create_connection((box.host, box.port), 20)
@@ -210,9 +180,7 @@ class Data:
         del b[:at + n]
         return op, p
 
-    def record(self):
-        """the next record (kind, index, payload); None when none came in
-        ~0.5 s; raises when Sancho closed"""
+    def next_record_or_none(self):
         while True:
             f = self.frame()
             if f is None:
@@ -248,11 +216,9 @@ def keys(payload):
 
 
 def sqrt1_decode(codes, files):
-    """a preview line's sqrt1 codes (notes/specs/2026-11-17-preview-8bit-
-    design.md) back to 16-bit samples above each channel's dark offset
-    (the lowest of the first 100 CAL lines' samples - 8)"""
     if files["table"] is None:
-        offs = [max(m - 8, 0) if m is not None else 0 for m in files["low"]]
+        offs = [max(m - SQRT1_DARK_MARGIN, 0) if m is not None else 0
+                for m in files["low"]]
         files["table"] = [[o + round(16383 * (c / 255) ** 2)
                            for c in range(256)] for o in offs]
     t = files["table"]
@@ -260,12 +226,8 @@ def sqrt1_decode(codes, files):
                        *(t[i % 3][c] for i, c in enumerate(codes)))
 
 
-def run(box, task, out, decide=None):
-    """task posted and streamed: each scan saved to out (a preview as
-    strip.*, crop k as <name>_f<k>.*); decide(crops [(offset, base path)])
-    -> an answer ({"sweep": [...]} or {"offset": N}) once every asked
-    crop is in. Returns (the task's last state, crops)."""
-    data = Data(box)
+def post_and_stream_task(box, task, out, decide=None):
+    data = DataSocket(box)
     code, b = box.req("POST", "/api/tasks", task)
     if code != 202:
         data.close()
@@ -276,7 +238,7 @@ def run(box, task, out, decide=None):
     crops, cur, files, ended, last_poll = [], None, None, False, 0
     try:
         while True:
-            r = data.record()
+            r = data.next_record_or_none()
             if time.time() - last_poll > 3:
                 last_poll = time.time()
                 t = box.task(tid)
@@ -302,7 +264,7 @@ def run(box, task, out, decide=None):
                 (Path(str(files["path"]) + ".faul")).write_bytes(p)
             elif kind == CAL:
                 files["cal"].write(p)
-                if files["sqrt1"] and files["cals"] < 100:
+                if files["sqrt1"] and files["cals"] < SQRT1_DARK_CAL_LINES:
                     v = struct.unpack("<%dH" % (len(p) // 2), p)
                     for c in range(3):
                         m, lo = min(v[c::3]), files["low"][c]
@@ -318,16 +280,17 @@ def run(box, task, out, decide=None):
                 e = keys(p)
                 files["raw"].close()
                 files["cal"].close()
-                # a crop with no calibration of its own (cal_from=n: the
-                # search calibrates once): crop n's, so ft's files hold
-                if files["cals"] == 0 and cur.get("cal_from"):
+                reuses_calibration_of_earlier_crop = (
+                    files["cals"] == 0 and cur.get("cal_from"))
+                if reuses_calibration_of_earlier_crop:
                     src = out / ("%s_f%s.raw.cal" % (task["name"],
                                                      cur["cal_from"]))
                     Path(str(files["path"]) + ".cal").write_bytes(
                         src.read_bytes())
                 cur["kept"] = e.get("kept", cur.get("lines", ""))
                 Path(str(files["path"]) + ".txt").write_text(
-                    "".join("%s=%s\n" % (k, cur.get(k, "")) for k in TXT_KEYS))
+                    "".join("%s=%s\n" % (k, cur.get(k, ""))
+                            for k in RAW_TXT_KEYS_IN_FT_ORDER))
                 k = files["k"]
                 cur = None
                 if k == 0:
@@ -337,9 +300,8 @@ def run(box, task, out, decide=None):
                 say("crop %d at %+d" % (k, asked[k - 1]))
                 if len(crops) == len(asked) and decide is not None:
                     a = decide(crops)
-                    if "sweep" not in a:
-                        # the focus found: the share task's window is
-                        # not wanted, the task stopped
+                    focus_found = "sweep" not in a
+                    if focus_found:
                         c, bb = box.req("DELETE", "/api/tasks/%d" % tid)
                         if c not in (200, 202):
                             raise RuntimeError("stop: %d %s" % (c, bb))
@@ -364,10 +326,8 @@ def run(box, task, out, decide=None):
         data.close()
 
 
-# ------------------------------------------------------------ preview
 
-def frames_of(job_text):
-    """[(n, type, y0, x0, length, width)] from a job's text (mm)"""
+def frames_n_type_y0_x0_length_width(job_text):
     out, n, typ = [], None, None
     for line in job_text.splitlines():
         m = re.match(r"\[frame (\d+)\]", line)
@@ -383,8 +343,8 @@ def frames_of(job_text):
 
 
 def cmd_preview(box, a, out):
-    t, _ = run(box, {"strip": a.strip, "kind": "preview", "name": "strip",
-                     "then": "home"}, out)
+    t, _ = post_and_stream_task(box, {"strip": a.strip, "kind": "preview",
+                                      "name": "strip", "then": "home"}, out)
     if t["state"] != "done":
         sys.exit("preview: %s" % t)
     cli = ROOT / "quixote" / "engine" / "ftdev"
@@ -394,16 +354,13 @@ def cmd_preview(box, a, out):
         sys.exit("frames: %s" % (r.stderr or r.stdout)[-500:])
     job = r.stdout[r.stdout.index("[strip]"):]
     (out / "strip.job").write_text(job)
-    for f in frames_of(job):
+    for f in frames_n_type_y0_x0_length_width(job):
         say("frame %d %s: y %.2f..%.2f x %.2f..%.2f" %
             (f[0], f[1], f[2], f[2] + f[4], f[3], f[3] + f[5]))
 
 
-# ------------------------------------------------------------ gate 1
 
-def log_peak(xs, ys):
-    """the log-parabola's top through the highest point and its
-    neighbours; None at an end or not finite"""
+def log_parabola_peak_or_none(xs, ys):
     good = [(x, y) for x, y in zip(xs, ys) if y is not None and y > 0]
     if len(good) < 3:
         return None
@@ -422,17 +379,14 @@ def log_peak(xs, ys):
     return {"peak": p, "top": top, "k": -q}
 
 
-def spots(frames, k):
-    """k spots spread along the strip: frame middles and gaps between
-    frames (>= 0.5 mm), alternating; (label, y_mm band centre, band h,
-    frame across x0..x1)"""
+def alternating_frame_and_gap_spots(frames, k):
     fr = sorted(frames, key=lambda f: f[2])
     middles = [("frame%d" % f[0], f[2] + f[4] / 2, 0.6, (f[3], f[3] + f[5]))
                for f in fr if f[1] in ("full", "half", "partial")]
     gaps = []
     for f, g in zip(fr, fr[1:]):
         a, b = f[2] + f[4], g[2]
-        if b - a >= 0.5:
+        if b - a >= MIN_GAP_MM:
             gaps.append(("gap%d-%d" % (f[0], g[0]), (a + b) / 2,
                          min(0.6, b - a - 0.2), (f[3], f[3] + f[5])))
     picked, i = [], 0
@@ -444,8 +398,7 @@ def spots(frames, k):
     return sorted(picked, key=lambda s: s[1])
 
 
-def bucket_offset(box, holder, ppi, b):
-    """the map's offset for holder at ppi x bin's bucket (nearest), 0"""
+def nearest_bucket_offset_or_zero(box, holder, ppi, b):
     code, text = box.req("GET", "/api/focusmap", raw=True)
     best = None
     for line in text.decode(errors="replace").splitlines():
@@ -459,14 +412,14 @@ def bucket_offset(box, holder, ppi, b):
 
 def cmd_gate1(box, a, out):
     job = (out / "strip.job").read_text()
-    frames = frames_of(job)
+    frames = frames_n_type_y0_x0_length_width(job)
     holder = re.search(r"holder = (\S+)", job).group(1)
     b = a.bin
     dof = dof95(a.ppi, b)
     step = a.step or max(250, round(dof / 2 / 50) * 50)
     centre = a.centre if a.centre is not None else \
-        bucket_offset(box, holder, a.ppi, b)
-    plan = spots(frames, a.spots)
+        nearest_bucket_offset_or_zero(box, holder, a.ppi, b)
+    plan = alternating_frame_and_gap_spots(frames, a.spots)
     if a.repeat:
         plan.append(plan[0])
     say("ppi %d bin %d DOF95 %.0f step %d start %+d; %d spots" %
@@ -479,7 +432,7 @@ def cmd_gate1(box, a, out):
                 "w": round((x1 - x0) * 1000), "h": round(h * 1000)}
         offs = [round(centre + (i - (a.n - 1) / 2) * step)
                 for i in range(a.n)]
-        name = "g%d_s%02d_%s" % (a.ppi, si, STAMP)
+        name = "g%d_s%02d_%s" % (a.ppi, si, TASK_NAME_STAMP)
         scores = {}
         regions = ("all",) if label.startswith("gap") else \
             ("picture", "rebate")
@@ -505,7 +458,7 @@ def cmd_gate1(box, a, out):
                         extended[0] = True
                         return {"sweep": [edge + sgn * step,
                                           edge + 2 * sgn * step]}
-            pk = log_peak(xs, [(sc[x][regions[0]] or {}).get("grain")
+            pk = log_parabola_peak_or_none(xs, [(sc[x][regions[0]] or {}).get("grain")
                                for x in xs])
             return {"offset": round(pk["peak"]) if pk else round(centre)}
 
@@ -515,7 +468,7 @@ def cmd_gate1(box, a, out):
         task = {"strip": a.strip, "kind": "share", "name": name,
                 "window": dict(band, ppi=a.ppi, bin=b),
                 "focus": {"sweep": offs, "crop": band}, "then": "home"}
-        t, crops = run(box, task, out, decide)
+        t, crops = post_and_stream_task(box, task, out, decide)
         sc = score_all(crops)
         xs = sorted(sc)
         rec = {"spot": label, "y": y, "h": h, "band": [x0, x1],
@@ -527,7 +480,7 @@ def cmd_gate1(box, a, out):
         for reg in ("picture", "rebate", "all"):
             ys = [(sc[x].get(reg) or {}).get("grain") for x in xs]
             if None not in ys:
-                rec["peaks"][reg] = log_peak(xs, ys)
+                rec["peaks"][reg] = log_parabola_peak_or_none(xs, ys)
         with open(log, "a") as f:
             f.write(json.dumps(rec) + "\n")
         main_peak = rec["peaks"].get(regions[0])
@@ -540,15 +493,11 @@ def cmd_gate1(box, a, out):
             centre = round(main_peak["peak"])
 
 
-# ------------------------------------------------------------ repeat
 
-def textured_band(out, frame):
-    """the frame's 1 mm band for a focus search (mm along), from the
-    preview (strip.raw), the page's rule (ft_find_focus_band): of 9
-    candidates 2 mm in from its ends, those with at least half the most
-    texture, then the brightest (the grain's signal over the noise)"""
+def textured_band_centre_mm(out, frame):
     meta = focus_score.read_meta(out / "strip.raw")
-    t, _, _ = focus_score.load(out / "strip.raw")
+    t, _, _ = focus_score.load_green_transmittance_pair_noise_and_meta(
+        out / "strip.raw")
     ppi = float(meta["ppi"])
     per_mm = ppi / 25.4
     n, typ, y0, x0, length, width = frame
@@ -571,8 +520,6 @@ def textured_band(out, frame):
 
 
 def engine_search(ppi, b, centre, width, reference, crops, typical=0):
-    """ftdev --search over the crops [(offset, path)]: the crops'
-    grain scores and the decision (the page's engine, exactly)"""
     cli = ROOT / "quixote" / "engine" / "ftdev"
     r = subprocess.run([str(cli), "--search", str(ppi), str(b), str(centre),
                         str(width), str(reference), str(typical), "1",
@@ -586,30 +533,27 @@ def engine_search(ppi, b, centre, width, reference, crops, typical=0):
 
 
 def cmd_repeat(box, a, out):
-    """each chosen frame searched a.rounds times from the same prior (the
-    map's base, + a.jitter steps on odd rounds), crops only: how far the
-    found focus spreads, how many crops each took"""
     job = (out / "strip.job").read_text()
-    frames = {f[0]: f for f in frames_of(job)}
+    frames = {f[0]: f for f in frames_n_type_y0_x0_length_width(job)}
     holder = re.search(r"holder = (\S+)", job).group(1)
     b = a.bin
     dof = dof95(a.ppi, b)
     step = search_step(dof)
     base = a.centre if a.centre is not None else \
-        bucket_offset(box, holder, a.ppi, b)
+        nearest_bucket_offset_or_zero(box, holder, a.ppi, b)
     picked = [int(x) for x in a.frames.split(",")]
     log = out / ("repeat-%d.jsonl" % a.ppi)
     widths, tops = [], []
     say("ppi %d bin %d DOF95 %.0f step %d base %+d; frames %s x %d rounds" %
         (a.ppi, b, dof, step, base, picked, a.rounds))
-    bands = {n: textured_band(out, frames[n]) for n in picked}
+    bands = {n: textured_band_centre_mm(out, frames[n]) for n in picked}
     for rnd in range(a.rounds):
         for n in picked:
             f = frames[n]
             y = bands[n]
             x0 = max(0.811, f[3] + 0.5)
             x1 = min(31.99, f[3] + f[5] - 0.5)
-            h = band_mm(a.ppi, b)
+            h = focus_band_height_mm(a.ppi, b)
             band = {"x": round(x0 * 1000), "y": round((y - h / 2) * 1000),
                     "w": round((x1 - x0) * 1000), "h": round(h * 1000)}
             prior = base + (a.jitter if rnd % 2 else 0)
@@ -628,12 +572,12 @@ def cmd_repeat(box, a, out):
                     return {"offset": round(d["peak"])}
                 return {"offset": prior}
             t0 = time.time()
-            name = "r%d_f%02d_%d_%s" % (a.ppi, n, rnd, STAMP)
+            name = "r%d_f%02d_%d_%s" % (a.ppi, n, rnd, TASK_NAME_STAMP)
             task = {"strip": a.strip, "kind": "share", "name": name,
                     "window": dict(band, ppi=a.ppi, bin=b),
                     "focus": {"sweep": first, "crop": band}, "then": "home"}
             say("round %d frame %d band %.2f prior %+d" % (rnd, n, y, prior))
-            t, crops = run(box, task, out, decide)
+            t, crops = post_and_stream_task(box, task, out, decide)
             rec = {"round": rnd, "frame": n, "band": y, "prior": prior,
                    "width_in": width, "ppi": a.ppi, "bin": b, "dof95": dof,
                    "step": step, "secs": round(time.time() - t0),
@@ -653,9 +597,7 @@ def cmd_repeat(box, a, out):
                  else "none: %s" % rec["none"], rec["crops"], rec["secs"]))
 
 
-def register(ref, img):
-    """(lines, pixels, z): img[y, x] == ref[y + lines, x + pixels], by
-    phase correlation (fm_driver's); z the peak in standard deviations"""
+def phase_correlation_lines_pixels_z(ref, img):
     np = focus_score.np
     h, w = min(ref.shape[0], img.shape[0]), min(ref.shape[1], img.shape[1])
     a, b = ref[:h, :w] - ref[:h, :w].mean(), img[:h, :w] - img[:h, :w].mean()
@@ -670,17 +612,13 @@ def register(ref, img):
 
 
 def cmd_caltest(box, a, out):
-    """calibration reuse on the scanner (spec 2026-11-25 Part B): one
-    focus task, crop 1 calibrated at c, then reused crops at c, c + step
-    and c again: each crop's time, score (crop 1's calibration) and its
-    registration against crop 1"""
     job = (out / "strip.job").read_text()
-    f = {fr[0]: fr for fr in frames_of(job)}[a.frame]
+    f = {fr[0]: fr for fr in frames_n_type_y0_x0_length_width(job)}[a.frame]
     b = a.bin
     dof = dof95(a.ppi, b)
     step = search_step(dof)
-    y = textured_band(out, f)
-    h = band_mm(a.ppi, b)
+    y = textured_band_centre_mm(out, f)
+    h = focus_band_height_mm(a.ppi, b)
     x0 = max(0.811, f[3] + 0.5)
     x1 = min(31.99, f[3] + f[5] - 0.5)
     band = {"x": round(x0 * 1000), "y": round((y - h / 2) * 1000),
@@ -688,7 +626,7 @@ def cmd_caltest(box, a, out):
     c = a.centre if a.centre is not None else 0
     plan = [c, c, c + step, c]
     times = []
-    name = "cal%d_f%02d_%s" % (a.ppi, a.frame, STAMP)
+    name = "cal%d_f%02d_%s" % (a.ppi, a.frame, TASK_NAME_STAMP)
 
     def decide(crops):
         times.append(time.time())
@@ -700,17 +638,18 @@ def cmd_caltest(box, a, out):
             "focus": {"sweep": [plan[0]], "crop": band}, "then": "home"}
     say("frame %d band %.2f h %.2f mm; crops at %s" % (a.frame, y, h, plan))
     t0 = time.time()
-    t, crops = run(box, task, out, decide)
+    t, crops = post_and_stream_task(box, task, out, decide)
     say("state %s" % t["state"])
     ends = [t0] + times
     np = focus_score.np
-    first, _, _ = focus_score.load(crops[0][1])
+    first, _, _ = focus_score.load_green_transmittance_pair_noise_and_meta(
+        crops[0][1])
     rows = []
     for k, (o, p) in enumerate(crops):
         meta = focus_score.read_meta(p)
         scores, _ = engine_search(a.ppi, b, c, 0, 0, [(o, p)])
-        g, _, _ = focus_score.load(p)
-        dy, dx, z = register(first, g)
+        g, _, _ = focus_score.load_green_transmittance_pair_noise_and_meta(p)
+        dy, dx, z = phase_correlation_lines_pixels_z(first, g)
         rows.append({"crop": k + 1, "offset": o, "secs": round(ends[k + 1] - ends[k], 1),
                      "cal_bytes": Path(str(p) + ".cal").stat().st_size,
                      "lines": int(meta.get("kept") or 0), "score": scores[0],
@@ -768,7 +707,7 @@ def cmd_report(a, out):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=DESCRIPTION)
     ap.add_argument("--box", default="https://192.168.1.145:8080")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--out", default=str(ROOT / "notes" / "hw" /

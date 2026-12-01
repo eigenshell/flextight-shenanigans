@@ -1,13 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_update and sc_slot: the manifest format (a good one, and every way
- * it is refused), its signature (a manifest tools/release/release.py
- * signed with a throwaway key, and a key made here at test time), the
- * slot writer on a fake flash (chunks of every size, too many and too
- * few bytes, a wrong SHA-256, failing and lying flash calls: what was
- * touched is erased, nothing else), and the update's states with the
- * idle gate, the order of builds (higher only on the channel it started
- * on, any other version after a switch) and the status JSON (pinned).
- * Crypto: mbedTLS's PSA (sc_update_psa.c). */
 #include <psa/crypto.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -20,11 +11,7 @@
 #include "sc_update_psa.h"
 #include "test/ftest.h"
 
-/* The manifest release.py wrote for IMAGE_BYTES of make_image (the
- * changelog from a file, one line with a UTF-8 middle dot), signed with
- * a key made for this once and thrown away: only its public half,
- * PUBLIC_KEY, is kept. */
-static const char MANIFEST[] =
+static const char RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY[] =
   "sancho-update 1\n"
   "version 1.0.0-alpha2\n"
   "build 380\n"
@@ -36,7 +23,6 @@ static const char MANIFEST[] =
   "changelog libft: 4800 ppi \xc2\xb7 6300 ppi\n"
   "sig c08a198a845d8a3e4c6b31a3b1598948e6f00d29ed1788b565279ffa172cafff"
   "59a6aa4c7ffe54ca39ea11ccf16c8cb79a0729d5331547d0c1aeab3fb5b094a1\n";
-/* where its sig line starts: the signed bytes are the ones before */
 #define MANIFEST_SIGNED_BYTES 286
 static const uint8_t PUBLIC_KEY[SC_UPDATE_PUBLIC_KEY_BYTES] = {
   0x04, 0x45, 0x38, 0xa9, 0xf1, 0x80, 0x2f, 0x1a, 0x2c, 0xe6, 0xe8, 0xb0, 0x88,
@@ -45,26 +31,22 @@ static const uint8_t PUBLIC_KEY[SC_UPDATE_PUBLIC_KEY_BYTES] = {
   0x42, 0xb9, 0x66, 0xbc, 0x2b, 0xf8, 0x6a, 0xd8, 0xbe, 0x03, 0x3e, 0x50, 0xe6,
   0xaa, 0xaf, 0x31, 0xd0, 0xe0, 0x50, 0xb3, 0x9c, 0x65, 0x7c, 0x9c, 0xe9, 0x2c};
 #define IMAGE_BYTES 5000
-/* its build, and the running ones the tests start from: older, newer */
 #define MANIFEST_BUILD 380
-#define OLDER_BUILD 372
-#define NEWER_BUILD 400
+#define RUNNING_OLDER_BUILD 372
+#define RUNNING_NEWER_BUILD 400
 #define CHANGELOG "quixote: update prompt\nlibft: 4800 ppi \xc2\xb7 6300 ppi"
 
-/* the fake flash: the RP2350's units, a small region */
 #define SECTOR_BYTES 4096
 #define PAGE_BYTES 256
 #define REGION_SECTORS 4
 #define REGION_BYTES (REGION_SECTORS * SECTOR_BYTES)
-/* what the region holds before a test: no write ever leaves this */
 #define UNTOUCHED_BYTE 0xA5
-/* the largest image a test writes, and the largest manifest it edits */
+#define LYING_PROGRAM_BIT_LEFT_SET 0x10
 #define IMAGE_MAX REGION_BYTES
 #define TEXT_MAX (2 * SC_UPDATE_MANIFEST_MAX)
 
 static sc_update_psa g_psa;
 
-/* make_image's bytes: the same rule release.py's input was made with */
 static void make_image(uint8_t* image, uint32_t length) {
   for(uint32_t i = 0; i < length; i++) {
     image[i] = (uint8_t)(i * 7 + (i >> 8));
@@ -79,21 +61,13 @@ static void hash_bytes(const uint8_t* data, uint32_t length,
   CHECK(sha256->finish(sha256->context, digest) == 0);
 }
 
-/* A region of flash in RAM that checks sc_flash's rules and fails or
- * lies on the call a test names. */
 typedef struct fake_flash {
-  /* the region's bytes */
   uint8_t bytes[REGION_BYTES];
-  /* calls so far */
   uint32_t reads, erases, programs;
-  /* the call (1..) of its kind that fails, returning -1; 0: none */
-  uint32_t failing_read, failing_erase, failing_program;
-  /* the program call (1..) that says 0 but stores one bit wrong; 0:
-   * none */
-  uint32_t lying_program;
-  /* a call broke the rules: out of the region, not aligned, or a
-   * program onto bytes not erased */
-  bool is_broken;
+  uint32_t read_call_that_fails, erase_call_that_fails;
+  uint32_t program_call_that_fails;
+  uint32_t program_call_that_lies;
+  bool is_flash_rule_broken;
 } fake_flash;
 
 static fake_flash g_fake;
@@ -107,10 +81,10 @@ static int32_t fake_read(void* ctx, uint32_t offset, void* out,
   fake_flash* fake = ctx;
   fake->reads++;
   if(is_inside(offset, length) == false) {
-    fake->is_broken = true;
+    fake->is_flash_rule_broken = true;
     return -1;
   }
-  if(fake->reads == fake->failing_read) return -1;
+  if(fake->reads == fake->read_call_that_fails) return -1;
   memcpy(out, fake->bytes + offset, length);
   return 0;
 }
@@ -121,10 +95,10 @@ static int32_t fake_erase(void* ctx, uint32_t offset, uint32_t length) {
   if(is_inside(offset, length) == false ||
      offset % SECTOR_BYTES != 0 ||
      length % SECTOR_BYTES != 0) {
-    fake->is_broken = true;
+    fake->is_flash_rule_broken = true;
     return -1;
   }
-  if(fake->erases == fake->failing_erase) return -1;
+  if(fake->erases == fake->erase_call_that_fails) return -1;
   memset(fake->bytes + offset, 0xFF, length);
   return 0;
 }
@@ -136,21 +110,21 @@ static int32_t fake_program(void* ctx, uint32_t offset, const void* data,
   if(is_inside(offset, length) == false ||
      offset % PAGE_BYTES != 0 ||
      length % PAGE_BYTES != 0) {
-    fake->is_broken = true;
+    fake->is_flash_rule_broken = true;
     return -1;
   }
   for(uint32_t i = 0; i < length; i++) {
-    if(fake->bytes[offset + i] != 0xFF) fake->is_broken = true;
+    if(fake->bytes[offset + i] != 0xFF) fake->is_flash_rule_broken = true;
   }
-  if(fake->programs == fake->failing_program) return -1;
+  if(fake->programs == fake->program_call_that_fails) return -1;
   memcpy(fake->bytes + offset, data, length);
-  /* flash programming only clears bits: the lie keeps one set */
-  if(fake->programs == fake->lying_program) fake->bytes[offset + 3] ^= 0x10;
+  if(fake->programs == fake->program_call_that_lies) {
+    fake->bytes[offset + 3] ^= LYING_PROGRAM_BIT_LEFT_SET;
+  }
   return 0;
 }
 
-/* The fake as an sc_flash, its region UNTOUCHED_BYTE, no faults set. */
-static sc_flash make_region(void) {
+static sc_flash make_untouched_region(void) {
   memset(&g_fake, 0, sizeof g_fake);
   memset(g_fake.bytes, UNTOUCHED_BYTE, sizeof g_fake.bytes);
   sc_flash slot = {fake_read,    fake_erase,   fake_program, &g_fake,
@@ -158,10 +132,8 @@ static sc_flash make_region(void) {
   return slot;
 }
 
-/* After a failed write that touched touched_bytes: those read erased,
- * the rest as before, no rule broken. */
 static void check_erased_up_to(uint32_t touched_bytes) {
-  CHECK(g_fake.is_broken == false);
+  CHECK(g_fake.is_flash_rule_broken == false);
   for(uint32_t i = 0; i < REGION_BYTES; i++) {
     uint8_t expected = i < touched_bytes ? 0xFF : UNTOUCHED_BYTE;
     if(g_fake.bytes[i] != expected) {
@@ -172,24 +144,22 @@ static void check_erased_up_to(uint32_t touched_bytes) {
   }
 }
 
-/* MANIFEST with the first from replaced by to, into out (NUL-terminated).
- * Returns its length. */
 static uint32_t edit(const char* from, const char* to, char out[TEXT_MAX]) {
-  const char* at = strstr(MANIFEST, from);
+  const char* at =
+    strstr(RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY, from);
   CHECK(at != NULL);
-  size_t head = (size_t)(at - MANIFEST);
+  size_t head = (size_t)(at - RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY);
   size_t tail = strlen(at + strlen(from));
-  CHECK(head + strlen(to) + tail < TEXT_MAX);
-  memcpy(out, MANIFEST, head);
+  size_t edited_length_under_text_max = head + strlen(to) + tail;
+  CHECK(edited_length_under_text_max < TEXT_MAX);
+  memcpy(out, RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY, head);
   memcpy(out + head, to, strlen(to));
   memcpy(out + head + strlen(to), at + strlen(from), tail + 1);
-  /* safe: under TEXT_MAX, just checked */
-  return (uint32_t)(head + strlen(to) + tail);
+  return (uint32_t)edited_length_under_text_max;
 }
 
 static sc_update_manifest g_manifest;
 
-/* text must be refused; the message names what. */
 static void check_refused(const char* text, uint32_t length,
                           const char* message_part) {
   ft_err error = {""};
@@ -204,7 +174,6 @@ static void check_refused(const char* text, uint32_t length,
   }
 }
 
-/* MANIFEST with from replaced by to must be refused with message_part. */
 static void check_edit_refused(const char* from, const char* to,
                                const char* message_part) {
   char text[TEXT_MAX];
@@ -216,8 +185,10 @@ static void test_parse_good(void) {
   ft_err error = {""};
   uint8_t image[IMAGE_BYTES];
   uint8_t digest[SC_SHA256_BYTES];
-  CHECK(sc_update_parse_manifest(MANIFEST, sizeof MANIFEST - 1, &g_manifest,
-                                 &error) == 0);
+  CHECK(sc_update_parse_manifest(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1,
+          &g_manifest, &error) == 0);
   CHECK(strcmp(g_manifest.version, "1.0.0-alpha2") == 0);
   CHECK(g_manifest.build == MANIFEST_BUILD);
   CHECK(g_manifest.channel == SC_UPDATE_CHANNEL_RELEASE);
@@ -227,12 +198,17 @@ static void test_parse_good(void) {
                "sancho-1.0.0-alpha2.bin") == 0);
   CHECK(strcmp(g_manifest.changelog, CHANGELOG) == 0);
   CHECK(g_manifest.signed_bytes == MANIFEST_SIGNED_BYTES);
-  CHECK(memcmp(MANIFEST + MANIFEST_SIGNED_BYTES, "sig ", 4) == 0);
+  CHECK(memcmp(RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY +
+                 MANIFEST_SIGNED_BYTES,
+               "sig ", 4) == 0);
   CHECK(g_manifest.signature[0] == 0xc0 && g_manifest.signature[63] == 0xa1);
   make_image(image, IMAGE_BYTES);
   hash_bytes(image, IMAGE_BYTES, digest);
   CHECK(memcmp(digest, g_manifest.sha256, SC_SHA256_BYTES) == 0);
-  /* no changelog at all is fine too */
+}
+
+static void test_parse_no_changelog_at_all(void) {
+  ft_err error = {""};
   char text[TEXT_MAX];
   uint32_t length = edit(
     "changelog quixote: update prompt\n"
@@ -240,11 +216,14 @@ static void test_parse_good(void) {
     "", text);
   CHECK(sc_update_parse_manifest(text, length, &g_manifest, &error) == 0);
   CHECK(g_manifest.changelog[0] == 0);
-  /* the largest size there is */
-  length = edit("size 5000\n", "size 4294967295\n", text);
+}
+
+static void test_parse_the_largest_size_and_build(void) {
+  ft_err error = {""};
+  char text[TEXT_MAX];
+  uint32_t length = edit("size 5000\n", "size 4294967295\n", text);
   CHECK(sc_update_parse_manifest(text, length, &g_manifest, &error) == 0);
   CHECK(g_manifest.size_bytes == UINT32_MAX);
-  /* the largest build there is */
   length = edit("build 380\n", "build 4294967295\n", text);
   CHECK(sc_update_parse_manifest(text, length, &g_manifest, &error) == 0);
   CHECK(g_manifest.build == UINT32_MAX);
@@ -256,9 +235,10 @@ static void test_parse_good(void) {
 }
 
 static void test_parse_refused(void) {
-  uint32_t length = sizeof MANIFEST - 1;
-  check_refused(MANIFEST, 0, "0 bytes");
-  check_refused(MANIFEST, length - 1, "no newline");
+  uint32_t length = sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1;
+  check_refused(RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY, 0, "0 bytes");
+  check_refused(RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY, length - 1,
+                "no newline");
   check_edit_refused("sancho-update 1", "sancho-update 2", "line 1");
   check_edit_refused("version 1.0.0-alpha2\nbuild 380\n",
                      "build 380\nversion 1.0.0-alpha2\n",
@@ -274,11 +254,16 @@ static void test_parse_refused(void) {
                      "line 8: expected \"changelog\" or \"sig\"");
   check_edit_refused("size 5000\n", "size 5000\r\n", "bad size value");
   check_edit_refused("size 5000\n", "size 5000\n\n", "expected \"sha256\"");
-  /* a NUL inside a value */
+}
+
+static void test_parse_refuses_a_nul_inside_a_value(void) {
   char text[TEXT_MAX];
-  length = edit("1.0.0-alpha2\n", "1.0#0-alpha2\n", text);
+  uint32_t length = edit("1.0.0-alpha2\n", "1.0#0-alpha2\n", text);
   *strchr(text, '#') = 0;
   check_refused(text, length, "bad version");
+}
+
+static void test_parse_refuses_bad_values(void) {
   check_edit_refused("1.0.0-alpha2\n", "1.0.0/alpha2\n", "bad version");
   check_edit_refused("1.0.0-alpha2\n",
                      "1.0.0-alpha2-01234567890123456789012345678901234\n",
@@ -337,7 +322,9 @@ static void test_parse_refused(void) {
   check_edit_refused("b094a1\n", "b094a1\nsize 5000\n",
                      "line 11: nothing may follow sig");
   check_edit_refused("sig c08a", "signature c08a", "expected \"changelog\"");
-  /* a changelog line too long, and the manifest too long */
+}
+
+static void test_parse_refuses_a_changelog_line_too_long(void) {
   char line[SC_UPDATE_CHANGELOG_LINE_MAX + 32];
   memset(line, 'x', sizeof line);
   memcpy(line, "changelog ", 10);
@@ -345,8 +332,10 @@ static void test_parse_refused(void) {
   line[10 + SC_UPDATE_CHANGELOG_LINE_MAX + 1] = 0;
   check_edit_refused("changelog quixote: update prompt\n", line,
                      "changelog line too long");
-  /* 21 lines of 150 bytes: 3170 joined, past the changelog's limit,
-   * the manifest under its own */
+}
+
+static void test_parse_refuses_21_lines_past_changelog_25_past_manifest(void) {
+  char text[TEXT_MAX];
   char lines[TEXT_MAX];
   lines[0] = 0;
   for(uint32_t i = 0; i < 25; i++) {
@@ -361,13 +350,11 @@ static void test_parse_refused(void) {
                          "changelog too long");
     }
   }
-  /* 25 of them: past the manifest's 4096 bytes */
-  length = edit("changelog quixote: update prompt\n", lines, text);
+  uint32_t length = edit("changelog quixote: update prompt\n", lines, text);
   CHECK(length > SC_UPDATE_MANIFEST_MAX);
   check_refused(text, length, "not 1..4096");
 }
 
-/* A key pair made now (PSA), its public half into public_key. */
 static psa_key_id_t make_key(uint8_t public_key[SC_UPDATE_PUBLIC_KEY_BYTES]) {
   psa_key_attributes_t attributes = psa_key_attributes_init();
   psa_set_key_type(&attributes,
@@ -384,16 +371,14 @@ static psa_key_id_t make_key(uint8_t public_key[SC_UPDATE_PUBLIC_KEY_BYTES]) {
   return key;
 }
 
-/* MANIFEST's signed part (version edited to version) signed with key
- * into out: a whole manifest. Returns its length. */
-static uint32_t sign_manifest(psa_key_id_t key, const char* version,
-                              char out[TEXT_MAX]) {
+static uint32_t sign_manifest_with_version(psa_key_id_t key,
+                                           const char* version,
+                                           char out[TEXT_MAX]) {
   static const char HEX[] = "0123456789abcdef";
   char edited[TEXT_MAX];
   edit("1.0.0-alpha2\n", version, edited);
   const char* sig = strstr(edited, "sig ");
   CHECK(sig != NULL);
-  /* safe: inside edited */
   uint32_t signed_bytes = (uint32_t)(sig - edited);
   uint8_t digest[SC_SHA256_BYTES];
   uint8_t signature[SC_UPDATE_SIGNATURE_BYTES];
@@ -415,9 +400,8 @@ static uint32_t sign_manifest(psa_key_id_t key, const char* version,
   return length;
 }
 
-/* text parses; its signature checks with public_key or not */
-static int32_t check_signed(const char* text, uint32_t length,
-                            const uint8_t* public_key) {
+static int32_t parse_then_check_signature(const char* text, uint32_t length,
+                                          const uint8_t* public_key) {
   ft_err error = {""};
   CHECK(sc_update_parse_manifest(text, length, &g_manifest, &error) == 0);
   return sc_update_check_signature(text, &g_manifest, &g_psa.sha256,
@@ -425,58 +409,71 @@ static int32_t check_signed(const char* text, uint32_t length,
                                    &error);
 }
 
-static void test_signature(void) {
+static void test_release_py_signature_checks(void) {
+  CHECK(parse_then_check_signature(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1,
+          PUBLIC_KEY) == 0);
+}
+
+static void test_signed_field_changed_fails_the_signature(void) {
   char text[TEXT_MAX];
-  uint32_t length = sizeof MANIFEST - 1;
-  /* release.py's (openssl's) signature, checked here */
-  CHECK(check_signed(MANIFEST, length, PUBLIC_KEY) == 0);
-  /* a signed field changed: the version, the size, the changelog */
-  length = edit("1.0.0-alpha2\n", "1.0.0-alpha3\n", text);
-  CHECK(check_signed(text, length, PUBLIC_KEY) == -1);
+  uint32_t length = edit("1.0.0-alpha2\n", "1.0.0-alpha3\n", text);
+  CHECK(parse_then_check_signature(text, length, PUBLIC_KEY) == -1);
   length = edit("build 380", "build 381", text);
-  CHECK(check_signed(text, length, PUBLIC_KEY) == -1);
+  CHECK(parse_then_check_signature(text, length, PUBLIC_KEY) == -1);
   length = edit("size 5000", "size 5001", text);
-  CHECK(check_signed(text, length, PUBLIC_KEY) == -1);
+  CHECK(parse_then_check_signature(text, length, PUBLIC_KEY) == -1);
   length = edit("update prompt", "update promp7", text);
-  CHECK(check_signed(text, length, PUBLIC_KEY) == -1);
-  /* the signature changed: one digit of r, one of s */
-  length = edit("sig c08a", "sig c08b", text);
-  CHECK(check_signed(text, length, PUBLIC_KEY) == -1);
+  CHECK(parse_then_check_signature(text, length, PUBLIC_KEY) == -1);
+}
+
+static void test_one_digit_of_r_or_s_changed_fails_the_signature(void) {
+  char text[TEXT_MAX];
+  uint32_t length = edit("sig c08a", "sig c08b", text);
+  CHECK(parse_then_check_signature(text, length, PUBLIC_KEY) == -1);
   length = edit("b094a1\n", "b094a0\n", text);
-  CHECK(check_signed(text, length, PUBLIC_KEY) == -1);
-  /* a key that is not a point on the curve */
+  CHECK(parse_then_check_signature(text, length, PUBLIC_KEY) == -1);
+}
+
+static void test_key_not_on_the_curve_fails(void) {
   uint8_t broken_key[SC_UPDATE_PUBLIC_KEY_BYTES];
   memcpy(broken_key, PUBLIC_KEY, sizeof broken_key);
   broken_key[64] ^= 1;
-  CHECK(check_signed(MANIFEST, sizeof MANIFEST - 1, broken_key) == -1);
-  /* a key made now: its own manifests check, the release key's do not,
-   * and the release key does not check its manifests */
+  CHECK(parse_then_check_signature(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1,
+          broken_key) == -1);
+}
+
+static void test_each_key_checks_only_its_own_manifests(void) {
+  char text[TEXT_MAX];
   uint8_t test_key[SC_UPDATE_PUBLIC_KEY_BYTES];
   psa_key_id_t key = make_key(test_key);
-  length = sign_manifest(key, "1.0.0-alpha9\n", text);
-  CHECK(check_signed(text, length, test_key) == 0);
+  uint32_t length = sign_manifest_with_version(key, "1.0.0-alpha9\n", text);
+  CHECK(parse_then_check_signature(text, length, test_key) == 0);
   CHECK(strcmp(g_manifest.version, "1.0.0-alpha9") == 0);
-  CHECK(check_signed(text, length, PUBLIC_KEY) == -1);
-  CHECK(check_signed(MANIFEST, sizeof MANIFEST - 1, test_key) == -1);
+  CHECK(parse_then_check_signature(text, length, PUBLIC_KEY) == -1);
+  CHECK(parse_then_check_signature(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1,
+          test_key) == -1);
   psa_destroy_key(key);
 }
 
 static uint8_t g_image[IMAGE_MAX];
 
-/* sent_bytes of make_image written in chunks of every awkward size, as
- * an image of image_bytes (whose SHA-256 is sha256_override, or else
- * the right one); returns 0 when finished and read back, -1 when the
- * writer failed somewhere. */
-static int32_t write_image(const sc_flash* slot, uint32_t image_bytes,
-                           uint32_t sent_bytes,
-                           const uint8_t* sha256_override) {
+static int32_t write_image_in_awkward_chunks(const sc_flash* slot,
+                                             uint32_t image_bytes,
+                                             uint32_t sent_bytes,
+                                             const uint8_t* sha256_or_null) {
   static const uint32_t CHUNKS[] = {1, 7, 255, 256, 257, 4095, 4096, 5000};
   uint8_t digest[SC_SHA256_BYTES];
   sc_slot_writer writer;
   ft_err error = {""};
   make_image(g_image, image_bytes > sent_bytes ? image_bytes : sent_bytes);
   hash_bytes(g_image, image_bytes, digest);
-  if(sha256_override != NULL) memcpy(digest, sha256_override, sizeof digest);
+  if(sha256_or_null != NULL) memcpy(digest, sha256_or_null, sizeof digest);
   if(sc_slot_start(&writer, slot, &g_psa.sha256, image_bytes, digest, &error) !=
      0) {
     return -1;
@@ -487,16 +484,18 @@ static int32_t write_image(const sc_flash* slot, uint32_t image_bytes,
     if(chunk > sent_bytes - sent) chunk = sent_bytes - sent;
     if(sc_slot_add(&writer, g_image + sent, chunk, &error) != 0) {
       CHECK(error.message[0] != 0);
-      /* ended: more is refused */
-      CHECK(sc_slot_add(&writer, g_image, 1, &error) == -1);
+      bool is_more_refused_once_ended =
+        sc_slot_add(&writer, g_image, 1, &error) == -1;
+      CHECK(is_more_refused_once_ended);
       return -1;
     }
     sent += chunk;
   }
   if(sc_slot_finish(&writer, &error) != 0) return -1;
   sc_slot_progress progress;
-  /* read back in small steps: several calls */
-  while((progress = sc_slot_read_back(&writer, 1000, &error)) == SC_SLOT_MORE) {
+  uint32_t small_read_back_step = 1000;
+  while((progress = sc_slot_read_back(&writer, small_read_back_step, &error)) ==
+        SC_SLOT_MORE) {
   }
   if(progress == SC_SLOT_FAILED) {
     CHECK(error.message[0] != 0);
@@ -506,13 +505,12 @@ static int32_t write_image(const sc_flash* slot, uint32_t image_bytes,
   return 0;
 }
 
-/* After a good write of image_bytes: the image, 0xFF to its page's end,
- * every other byte untouched; one erase per sector used. */
-static void check_written(uint32_t image_bytes) {
+static void check_image_then_erased_to_sector_end_rest_untouched(
+  uint32_t image_bytes) {
   uint32_t pages_end = (image_bytes + PAGE_BYTES - 1) / PAGE_BYTES * PAGE_BYTES;
   uint32_t sectors_end =
     (image_bytes + SECTOR_BYTES - 1) / SECTOR_BYTES * SECTOR_BYTES;
-  CHECK(g_fake.is_broken == false);
+  CHECK(g_fake.is_flash_rule_broken == false);
   CHECK(memcmp(g_fake.bytes, g_image, image_bytes) == 0);
   for(uint32_t i = image_bytes; i < REGION_BYTES; i++) {
     CHECK(g_fake.bytes[i] == (i < sectors_end ? 0xFF : UNTOUCHED_BYTE));
@@ -525,44 +523,60 @@ static void test_writer_good(void) {
   static const uint32_t SIZES[] = {
     1, 255, 256, 257, 4096, 4097, 5000, REGION_BYTES - 1, REGION_BYTES};
   for(uint32_t i = 0; i < sizeof SIZES / sizeof SIZES[0]; i++) {
-    sc_flash slot = make_region();
-    CHECK(write_image(&slot, SIZES[i], SIZES[i], NULL) == 0);
-    check_written(SIZES[i]);
+    sc_flash slot = make_untouched_region();
+    CHECK(write_image_in_awkward_chunks(&slot, SIZES[i], SIZES[i], NULL) == 0);
+    check_image_then_erased_to_sector_end_rest_untouched(SIZES[i]);
   }
 }
 
-static void test_writer_refused(void) {
+static void test_writer_refuses_too_big_or_empty_before_any_flash_call(void) {
   sc_slot_writer writer;
   ft_err error = {""};
   uint8_t digest[SC_SHA256_BYTES] = {0};
-  /* too big, empty: refused before any flash call */
-  sc_flash slot = make_region();
+  sc_flash slot = make_untouched_region();
   CHECK(sc_slot_start(&writer, &slot, &g_psa.sha256, REGION_BYTES + 1, digest,
                       &error) == -1);
   CHECK(strstr(error.message, "bigger than the slot") != NULL);
   CHECK(sc_slot_start(&writer, &slot, &g_psa.sha256, 0, digest, &error) == -1);
   CHECK(g_fake.reads + g_fake.erases + g_fake.programs == 0);
-  /* geometry the writer does not handle */
+}
+
+static void test_writer_refuses_geometry_it_does_not_handle(void) {
+  sc_slot_writer writer;
+  ft_err error = {""};
+  uint8_t digest[SC_SHA256_BYTES] = {0};
+  sc_flash slot = make_untouched_region();
   slot.page_bytes = 2 * SC_SLOT_PAGE_MAX;
   slot.sector_bytes = 4 * SC_SLOT_PAGE_MAX;
   CHECK(sc_slot_start(&writer, &slot, &g_psa.sha256, 10, digest, &error) == -1);
-  slot = make_region();
+  slot = make_untouched_region();
   slot.sector_bytes = 1000;
   CHECK(sc_slot_start(&writer, &slot, &g_psa.sha256, 10, digest, &error) == -1);
-  slot = make_region();
-  slot.size = REGION_BYTES - PAGE_BYTES;
+  slot = make_untouched_region();
+  slot.sector_multiple_region_bytes = REGION_BYTES - PAGE_BYTES;
   CHECK(sc_slot_start(&writer, &slot, &g_psa.sha256, 10, digest, &error) == -1);
-  slot = make_region();
+  slot = make_untouched_region();
   slot.erase = NULL;
   CHECK(sc_slot_start(&writer, &slot, &g_psa.sha256, 10, digest, &error) == -1);
-  /* never started, or ended: nothing taken, abort harmless */
+}
+
+static void test_writer_never_started_takes_nothing_and_abort_is_harmless(
+  void) {
+  sc_slot_writer writer;
+  ft_err error = {""};
+  uint8_t digest[SC_SHA256_BYTES] = {0};
   memset(&writer, 0, sizeof writer);
   CHECK(sc_slot_add(&writer, digest, 1, &error) == -1);
   CHECK(sc_slot_finish(&writer, &error) == -1);
   CHECK(sc_slot_read_back(&writer, 1, &error) == SC_SLOT_FAILED);
   sc_slot_abort(&writer);
-  /* abort part way: what was written is erased */
-  slot = make_region();
+}
+
+static void test_writer_abort_part_way_erases_what_was_written(void) {
+  sc_slot_writer writer;
+  ft_err error = {""};
+  uint8_t digest[SC_SHA256_BYTES] = {0};
+  sc_flash slot = make_untouched_region();
   make_image(g_image, 5000);
   CHECK(sc_slot_start(&writer, &slot, &g_psa.sha256, 5000, digest, &error) ==
         0);
@@ -572,107 +586,115 @@ static void test_writer_refused(void) {
   CHECK(sc_slot_add(&writer, g_image, 1, &error) == -1);
 }
 
-static void test_writer_mismatch(void) {
-  uint8_t wrong[SC_SHA256_BYTES];
-  /* one byte too many, in the chunk that crosses the end */
-  sc_flash slot = make_region();
-  CHECK(write_image(&slot, 5000, 5001, NULL) == -1);
+static void test_writer_one_byte_too_many_in_the_chunk_crossing_the_end(void) {
+  sc_flash slot = make_untouched_region();
+  CHECK(write_image_in_awkward_chunks(&slot, 5000, 5001, NULL) == -1);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* far too many: refused at the first chunk past the end */
-  slot = make_region();
-  CHECK(write_image(&slot, 300, 9000, NULL) == -1);
+}
+
+static void test_writer_far_too_many_refused_at_first_chunk_past_end(void) {
+  sc_flash slot = make_untouched_region();
+  CHECK(write_image_in_awkward_chunks(&slot, 300, 9000, NULL) == -1);
   check_erased_up_to(SECTOR_BYTES);
-  /* too few */
-  slot = make_region();
-  CHECK(write_image(&slot, 5000, 4999, NULL) == -1);
+}
+
+static void test_writer_too_few_or_no_bytes(void) {
+  sc_flash slot = make_untouched_region();
+  CHECK(write_image_in_awkward_chunks(&slot, 5000, 4999, NULL) == -1);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* nothing at all */
-  slot = make_region();
-  CHECK(write_image(&slot, 5000, 0, NULL) == -1);
+  slot = make_untouched_region();
+  CHECK(write_image_in_awkward_chunks(&slot, 5000, 0, NULL) == -1);
   check_erased_up_to(0);
-  /* the bytes are not the ones the manifest names */
-  slot = make_region();
+}
+
+static void test_writer_bytes_other_than_the_manifest_names(void) {
+  uint8_t wrong[SC_SHA256_BYTES];
+  sc_flash slot = make_untouched_region();
   memset(wrong, 0x42, sizeof wrong);
-  CHECK(write_image(&slot, 5000, 5000, wrong) == -1);
+  CHECK(write_image_in_awkward_chunks(&slot, 5000, 5000, wrong) == -1);
   check_erased_up_to(2 * SECTOR_BYTES);
 }
 
-static void test_writer_faults(void) {
-  /* the second sector's erase fails: both are erased again */
-  sc_flash slot = make_region();
-  g_fake.failing_erase = 2;
-  CHECK(write_image(&slot, 9000, 9000, NULL) == -1);
+static void test_writer_failing_second_sector_erase_erases_both_again(void) {
+  sc_flash slot = make_untouched_region();
+  g_fake.erase_call_that_fails = 2;
+  CHECK(write_image_in_awkward_chunks(&slot, 9000, 9000, NULL) == -1);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* the first erase fails */
-  slot = make_region();
-  g_fake.failing_erase = 1;
-  CHECK(write_image(&slot, 9000, 9000, NULL) == -1);
+}
+
+static void test_writer_failing_first_erase(void) {
+  sc_flash slot = make_untouched_region();
+  g_fake.erase_call_that_fails = 1;
+  CHECK(write_image_in_awkward_chunks(&slot, 9000, 9000, NULL) == -1);
   check_erased_up_to(SECTOR_BYTES);
-  /* a program fails in the second sector */
-  slot = make_region();
-  g_fake.failing_program = 20;
-  CHECK(write_image(&slot, 9000, 9000, NULL) == -1);
+}
+
+static void test_writer_failing_program_in_the_second_sector(void) {
+  sc_flash slot = make_untouched_region();
+  g_fake.program_call_that_fails = 20;
+  CHECK(write_image_in_awkward_chunks(&slot, 9000, 9000, NULL) == -1);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* the last part page's program fails (in finish) */
-  slot = make_region();
-  g_fake.failing_program = 20;
-  CHECK(write_image(&slot, 4900, 4900, NULL) == -1);
+}
+
+static void test_writer_failing_last_part_page_program_in_finish(void) {
+  sc_flash slot = make_untouched_region();
+  g_fake.program_call_that_fails = 20;
+  CHECK(write_image_in_awkward_chunks(&slot, 4900, 4900, NULL) == -1);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* a read fails while reading back */
-  slot = make_region();
-  g_fake.failing_read = 7;
-  CHECK(write_image(&slot, 9000, 9000, NULL) == -1);
-  check_erased_up_to(3 * SECTOR_BYTES);
-  /* a program says it worked but one bit did not take: the read back
-   * finds it */
-  slot = make_region();
-  g_fake.lying_program = 3;
-  CHECK(write_image(&slot, 9000, 9000, NULL) == -1);
+}
+
+static void test_writer_failing_read_while_reading_back(void) {
+  sc_flash slot = make_untouched_region();
+  g_fake.read_call_that_fails = 7;
+  CHECK(write_image_in_awkward_chunks(&slot, 9000, 9000, NULL) == -1);
   check_erased_up_to(3 * SECTOR_BYTES);
 }
 
-/* the idle gate's answer (a task queued, running or waiting) */
-static bool g_is_busy;
+static void test_writer_read_back_finds_a_lying_program(void) {
+  sc_flash slot = make_untouched_region();
+  g_fake.program_call_that_lies = 3;
+  CHECK(write_image_in_awkward_chunks(&slot, 9000, 9000, NULL) == -1);
+  check_erased_up_to(3 * SECTOR_BYTES);
+}
+
+static bool g_is_task_queued_running_or_waiting;
 
 static bool is_busy(void* context) {
   (void)context;
-  return g_is_busy;
+  return g_is_task_queued_running_or_waiting;
 }
 
 static sc_flash g_slot;
 static sc_update g_update;
-/* the changes the update told (config.changed) */
-static uint32_t g_changes;
+static uint32_t g_changes_told;
 
 static void count_change(void* context) {
   (void)context;
-  g_changes++;
+  g_changes_told++;
 }
 
-/* an update on a fresh fake region, running version and build,
- * following (and started on) channel, the idle gate open */
-static void start_update(const char* version, uint32_t build,
-                         sc_update_channel channel) {
+static void start_update_on_untouched_region_idle_gate_open(
+  const char* running_version, uint32_t running_build,
+  sc_update_channel boot_channel) {
   sc_update_config config;
-  g_slot = make_region();
-  config.current_version = version;
-  config.current_build = build;
-  config.public_key = PUBLIC_KEY;
+  g_slot = make_untouched_region();
+  config.running_version = running_version;
+  config.running_build = running_build;
+  config.compiled_in_public_key = PUBLIC_KEY;
   config.sha256 = &g_psa.sha256;
   config.verify = sc_update_psa_verify;
   config.verify_context = NULL;
   config.slot = &g_slot;
   config.is_busy = is_busy;
   config.busy_context = NULL;
-  config.changed = count_change;
-  config.changed_context = NULL;
-  g_is_busy = false;
-  g_changes = 0;
-  sc_update_init(&g_update, &config, channel);
+  config.on_status_changed_or_null = count_change;
+  config.status_changed_context = NULL;
+  g_is_task_queued_running_or_waiting = false;
+  g_changes_told = 0;
+  sc_update_init(&g_update, &config, boot_channel);
 }
 
-/* the status JSON must be exactly expected */
-static void check_status(const char* expected) {
+static void check_status_is_exactly(const char* expected) {
   static char json[SC_UPDATE_STATUS_MAX];
   int32_t length = sc_update_write_status(&g_update, json, sizeof json);
   CHECK(length > 0 && (size_t)length == strlen(json));
@@ -682,7 +704,6 @@ static void check_status(const char* expected) {
   }
 }
 
-/* a check of text: 0 (idle after) or -1 (failed) */
 static int32_t check_with(const char* text, uint32_t length) {
   ft_err error = {""};
   CHECK(sc_update_begin_check(&g_update, &error) == 0);
@@ -692,25 +713,32 @@ static int32_t check_with(const char* text, uint32_t length) {
 
 static void test_update_install(void) {
   ft_err error = {""};
-  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  check_status(
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha1\",\"current_build\":372,\"channel\":"
     "\"release\","
     "\"available\":null,\"state\":\"idle\",\"progress\":0,"
     "\"error\":null}");
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_NONE);
   CHECK(sc_update_begin_check(&g_update, &error) == 0);
-  check_status(
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha1\",\"current_build\":372,\"channel\":"
     "\"release\","
     "\"available\":null,\"state\":\"checking\",\"progress\":0,"
     "\"error\":null}");
-  /* one check at a time; no channel change, no install meanwhile */
+}
+
+static void test_one_check_at_a_time_no_channel_change_or_install_meanwhile(
+  void) {
+  ft_err error = {""};
   CHECK(sc_update_begin_check(&g_update, &error) == -1);
   CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) == -1);
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_NOT_IDLE);
-  CHECK(sc_update_take_manifest(&g_update, MANIFEST, sizeof MANIFEST - 1) == 0);
-  check_status(
+  CHECK(sc_update_take_manifest(
+          &g_update, RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha1\",\"current_build\":372,\"channel\":"
     "\"release\","
     "\"available\":{\"version\":\"1.0.0-alpha2\",\"build\":380,"
@@ -718,11 +746,14 @@ static void test_update_install(void) {
     "\"changelog\":\"quixote: update prompt\\nlibft: 4800 ppi "
     "\xc2\xb7 6300 ppi\"},\"state\":\"idle\",\"progress\":0,"
     "\"error\":null}");
-  /* the idle gate: nothing starts, nothing changes */
-  g_is_busy = true;
+}
+
+static void test_idle_gate_starts_nothing_changes_nothing(void) {
+  ft_err error = {""};
+  g_is_task_queued_running_or_waiting = true;
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_BUSY);
   CHECK(g_update.state == SC_UPDATE_IDLE && g_fake.erases == 0);
-  g_is_busy = false;
+  g_is_task_queued_running_or_waiting = false;
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_STARTED);
   CHECK(g_update.state == SC_UPDATE_DOWNLOADING);
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_NOT_IDLE);
@@ -730,7 +761,7 @@ static void test_update_install(void) {
   CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) == -1);
   make_image(g_image, IMAGE_BYTES);
   CHECK(sc_update_add(&g_update, g_image, 3000) == 0);
-  check_status(
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha1\",\"current_build\":372,\"channel\":"
     "\"release\","
     "\"available\":{\"version\":\"1.0.0-alpha2\",\"build\":380,"
@@ -746,7 +777,7 @@ static void test_update_install(void) {
   CHECK(g_update.state == SC_UPDATE_VERIFYING);
   CHECK(sc_update_verify_step(&g_update) == SC_UPDATE_READY);
   CHECK(memcmp(g_fake.bytes, g_image, IMAGE_BYTES) == 0);
-  check_status(
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha1\",\"current_build\":372,\"channel\":"
     "\"release\","
     "\"available\":{\"version\":\"1.0.0-alpha2\",\"build\":380,"
@@ -754,185 +785,263 @@ static void test_update_install(void) {
     "\"changelog\":\"quixote: update prompt\\nlibft: 4800 ppi "
     "\xc2\xb7 6300 ppi\"},\"state\":\"ready\","
     "\"progress\":5000,\"error\":null}");
-  /* ready waits for the idle gate too; nothing else starts */
-  g_is_busy = true;
+}
+
+static void test_ready_waits_for_the_idle_gate_and_nothing_else_starts(void) {
+  ft_err error = {""};
+  g_is_task_queued_running_or_waiting = true;
   CHECK(sc_update_may_restart(&g_update) == false);
-  g_is_busy = false;
+  g_is_task_queued_running_or_waiting = false;
   CHECK(sc_update_may_restart(&g_update));
   CHECK(sc_update_begin_check(&g_update, &error) == -1);
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_NOT_IDLE);
-  CHECK(g_fake.is_broken == false);
-  /* too small a buffer: -1, never past it */
+  CHECK(g_fake.is_flash_rule_broken == false);
+}
+
+static void test_status_into_too_small_a_buffer_is_minus_1_never_past_it(void) {
   char small[40];
   CHECK(sc_update_write_status(&g_update, small, sizeof small) == -1);
   CHECK(strlen(small) < sizeof small);
 }
 
-static void test_update_checks(void) {
-  ft_err error = {""};
-  char text[TEXT_MAX];
-  uint32_t length;
-  /* the running version: nothing to offer */
-  start_update("1.0.0-alpha2", MANIFEST_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+static void test_running_version_has_nothing_to_offer(void) {
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha2", MANIFEST_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(g_update.has_available == false);
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_NONE);
-  /* another channel's manifest */
-  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_MAIN);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == -1);
-  check_status(
+}
+
+static void test_another_channels_manifest_fails_the_check(void) {
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_MAIN);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == -1);
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha1\",\"current_build\":372,\"channel\":\"main\","
     "\"available\":null,\"state\":\"failed\",\"progress\":0,"
     "\"error\":\"the manifest is for channel release, not "
     "main\"}");
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_NOT_IDLE);
-  /* switched back: the next check offers it */
+}
+
+static void test_switched_back_the_next_check_offers_it(void) {
+  ft_err error = {""};
   CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_RELEASE, &error) ==
         0);
   CHECK(g_update.state == SC_UPDATE_IDLE);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(g_update.has_available);
-  /* a channel switch forgets it until checked */
+}
+
+static void test_channel_switch_forgets_the_offer_until_checked(void) {
+  ft_err error = {""};
   CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) == 0);
   CHECK(g_update.has_available == false);
-  /* a bad manifest: its error, quotes escaped */
-  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  length = edit("version 1.0.0-alpha2\nbuild 380\n",
-                "build 380\nversion 1.0.0-alpha2\n", text);
+}
+
+static void test_bad_manifest_error_has_its_quotes_escaped(void) {
+  char text[TEXT_MAX];
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  uint32_t length = edit("version 1.0.0-alpha2\nbuild 380\n",
+                         "build 380\nversion 1.0.0-alpha2\n", text);
   CHECK(check_with(text, length) == -1);
-  check_status(
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha1\",\"current_build\":372,\"channel\":"
     "\"release\","
     "\"available\":null,\"state\":\"failed\",\"progress\":0,"
     "\"error\":\"manifest line 2: expected \\\"version\\\"\"}");
-  /* not signed by the compiled-in key */
-  length = edit("size 5000", "size 5001", text);
+}
+
+static void test_manifest_not_signed_by_the_compiled_in_key_fails(void) {
+  char text[TEXT_MAX];
+  uint32_t length = edit("size 5000", "size 5001", text);
   CHECK(check_with(text, length) == -1);
   CHECK(strstr(g_update.error.message, "signature") != NULL);
-  /* a good check after a failed one clears the failure */
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+}
+
+static void test_good_check_after_a_failed_one_clears_the_failure(void) {
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(g_update.has_available && g_update.error.message[0] == 0);
-  /* a failed check forgets what an earlier one offered */
+}
+
+static void test_failed_check_forgets_an_earlier_offer(void) {
+  ft_err error = {""};
   CHECK(sc_update_begin_check(&g_update, &error) == 0);
   sc_update_fail_check(&g_update, "no network");
   CHECK(g_update.state == SC_UPDATE_FAILED);
   CHECK(g_update.has_available == false);
   CHECK(strcmp(g_update.error.message, "no network") == 0);
-  /* only while checking */
+}
+
+static void test_fail_check_and_take_manifest_only_while_checking(void) {
   sc_update_fail_check(&g_update, "late");
   CHECK(strcmp(g_update.error.message, "no network") == 0);
-  CHECK(sc_update_take_manifest(&g_update, MANIFEST, sizeof MANIFEST - 1) ==
-        -1);
+  CHECK(sc_update_take_manifest(
+          &g_update, RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == -1);
   CHECK(g_update.state == SC_UPDATE_FAILED);
-  /* an image bigger than the slot is refused at the check */
-  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  g_slot.size = SECTOR_BYTES;
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == -1);
+}
+
+static void test_image_bigger_than_the_slot_refused_at_the_check(void) {
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  g_slot.sector_multiple_region_bytes = SECTOR_BYTES;
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == -1);
   CHECK(strstr(g_update.error.message, "does not fit the slot") != NULL);
 }
 
-/* Which build is offered: on the channel it started on only a higher
- * one; after the user's switch any other version, older too (the only
- * way down); back on the first channel, higher only again. */
-static void test_update_order(void) {
-  ft_err error = {""};
-  /* a higher build than the running one: offered */
-  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+static void test_higher_build_than_running_is_offered(void) {
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(g_update.has_available);
-  /* the same build under another version: not newer, not offered */
-  start_update("1.0.0-alpha1", MANIFEST_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+}
+
+static void test_same_build_under_another_version_is_not_offered(void) {
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", MANIFEST_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(g_update.has_available == false);
-  /* an older build on the channel it started on: never by itself */
-  start_update("1.0.0-alpha3", NEWER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+}
+
+static void test_older_build_on_the_boot_channel_is_never_offered(void) {
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha3", RUNNING_NEWER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(g_update.has_available == false);
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_NONE);
-  check_status(
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha3\",\"current_build\":400,"
     "\"channel\":\"release\",\"available\":null,\"state\":\"idle\","
     "\"progress\":0,\"error\":null}");
-  /* started on main, switched to release: the older build is offered,
-   * its build below current_build (a downgrade) */
-  start_update("1.0.0-alpha3", NEWER_BUILD, SC_UPDATE_CHANNEL_MAIN);
+}
+
+static void test_switched_from_main_to_release_offers_the_older_build(void) {
+  ft_err error = {""};
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha3", RUNNING_NEWER_BUILD, SC_UPDATE_CHANNEL_MAIN);
   CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_RELEASE, &error) ==
         0);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(g_update.has_available);
-  check_status(
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha3\",\"current_build\":400,"
     "\"channel\":\"release\",\"available\":{\"version\":"
     "\"1.0.0-alpha2\",\"build\":380,\"size\":5000,\"changelog\":"
     "\"quixote: update prompt\\nlibft: 4800 ppi \xc2\xb7 6300 ppi\"},"
     "\"state\":\"idle\",\"progress\":0,\"error\":null}");
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_STARTED);
-  /* switched, but the version running: nothing to install */
-  start_update("1.0.0-alpha2", MANIFEST_BUILD, SC_UPDATE_CHANNEL_MAIN);
+}
+
+static void test_switched_but_the_version_running_has_nothing_to_install(void) {
+  ft_err error = {""};
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha2", MANIFEST_BUILD, SC_UPDATE_CHANNEL_MAIN);
   CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_RELEASE, &error) ==
         0);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
-  CHECK(g_update.has_available == false);
-  /* release -> main -> release: back on the channel it started on, the
-   * older build is not offered again */
-  start_update("1.0.0-alpha3", NEWER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) == 0);
-  CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_RELEASE, &error) ==
-        0);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
-  CHECK(g_update.has_available == false);
-  /* the same channel picked again ("Check now") is no switch */
-  start_update("1.0.0-alpha3", NEWER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_RELEASE, &error) ==
-        0);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(g_update.has_available == false);
 }
 
-/* An update checked and its Install started; g_image is the image. */
-static void start_install(void) {
-  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+static void test_back_on_the_boot_channel_the_older_build_is_not_offered(void) {
+  ft_err error = {""};
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha3", RUNNING_NEWER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) == 0);
+  CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_RELEASE, &error) ==
+        0);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
+  CHECK(g_update.has_available == false);
+}
+
+static void test_same_channel_picked_again_is_no_switch(void) {
+  ft_err error = {""};
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha3", RUNNING_NEWER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_RELEASE, &error) ==
+        0);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
+  CHECK(g_update.has_available == false);
+}
+
+static void start_checked_install_with_g_image(void) {
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_STARTED);
   make_image(g_image, IMAGE_BYTES);
 }
 
-static void test_update_failures(void) {
-  /* the download breaks: the slot erased, failed with the reason */
-  start_install();
+static void test_broken_download_erases_the_slot_and_fails_with_reason(void) {
+  start_checked_install_with_g_image();
   CHECK(sc_update_add(&g_update, g_image, 4500) == 0);
   sc_update_fail_download(&g_update, "the connection closed");
   CHECK(g_update.state == SC_UPDATE_FAILED);
   CHECK(strcmp(g_update.error.message, "the connection closed") == 0);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* too many bytes */
-  start_install();
+}
+
+static void test_download_too_many_bytes_fails(void) {
+  start_checked_install_with_g_image();
   CHECK(sc_update_add(&g_update, g_image, IMAGE_BYTES) == 0);
   CHECK(sc_update_add(&g_update, g_image, 1) == -1);
   CHECK(g_update.state == SC_UPDATE_FAILED);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* other bytes than the signed image's */
-  start_install();
+}
+
+static void test_download_other_bytes_than_the_signed_image_fails(void) {
+  start_checked_install_with_g_image();
   g_image[1234] ^= 1;
   CHECK(sc_update_add(&g_update, g_image, IMAGE_BYTES) == 0);
   CHECK(sc_update_finish(&g_update) == -1);
   CHECK(g_update.state == SC_UPDATE_FAILED);
   CHECK(strstr(g_update.error.message, "SHA-256") != NULL);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* short */
-  start_install();
+}
+
+static void test_download_short_fails(void) {
+  start_checked_install_with_g_image();
   CHECK(sc_update_add(&g_update, g_image, IMAGE_BYTES - 1) == 0);
   CHECK(sc_update_finish(&g_update) == -1);
   check_erased_up_to(2 * SECTOR_BYTES);
-  /* the flash lies: the stream was right, the read back is not */
-  start_install();
-  g_fake.lying_program = 2;
+}
+
+static void test_lying_flash_right_stream_fails_the_read_back(void) {
+  start_checked_install_with_g_image();
+  g_fake.program_call_that_lies = 2;
   CHECK(sc_update_add(&g_update, g_image, IMAGE_BYTES) == 0);
   CHECK(sc_update_finish(&g_update) == 0);
   CHECK(sc_update_verify_step(&g_update) == SC_UPDATE_FAILED);
   CHECK(strstr(g_update.error.message, "read back") != NULL);
   check_erased_up_to(2 * SECTOR_BYTES);
-  check_status(
+  check_status_is_exactly(
     "{\"current\":\"1.0.0-alpha1\",\"current_build\":372,\"channel\":"
     "\"release\","
     "\"available\":{\"version\":\"1.0.0-alpha2\",\"build\":380,"
@@ -940,76 +1049,169 @@ static void test_update_failures(void) {
     "\"changelog\":\"quixote: update prompt\\nlibft: 4800 ppi "
     "\xc2\xb7 6300 ppi\"},\"state\":\"failed\",\"progress\":0,"
     "\"error\":\"the slot does not read back as the image\"}");
-  /* the flash fails at the first erase: failed, nothing left */
-  start_install();
-  g_fake.failing_erase = 1;
+}
+
+static void test_failing_first_erase_fails_and_leaves_nothing(void) {
+  start_checked_install_with_g_image();
+  g_fake.erase_call_that_fails = 1;
   CHECK(sc_update_add(&g_update, g_image, 300) == -1);
   CHECK(g_update.state == SC_UPDATE_FAILED);
   check_erased_up_to(SECTOR_BYTES);
-  /* failed: a new check, then Install again works */
-  start_install();
+}
+
+static void test_after_a_failure_a_new_check_lets_install_work_again(void) {
+  start_checked_install_with_g_image();
   sc_update_fail_download(&g_update, "gone");
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_NOT_IDLE);
-  CHECK(check_with(MANIFEST, sizeof MANIFEST - 1) == 0);
+  CHECK(check_with(
+          RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0);
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_STARTED);
   CHECK(sc_update_add(&g_update, g_image, IMAGE_BYTES) == 0);
   CHECK(sc_update_finish(&g_update) == 0);
   CHECK(sc_update_verify_step(&g_update) == SC_UPDATE_READY);
 }
 
-/* each change of what GET /api/update answers told once (the page asks
- * again on it, never by time); a refusal tells nothing; the progress at
- * each whole percent */
-static void test_update_told(void) {
+static void test_init_is_told_as_a_change_to_a_stream_open_across_a_restart(
+  void) {
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(g_changes_told == 1);
+}
+
+static void test_each_change_of_the_get_answer_is_told_once_a_refusal_never(
+  void) {
   ft_err error = {""};
-  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
-  /* the start */
-  CHECK(g_changes == 1);
-  CHECK(sc_update_begin_check(&g_update, &error) == 0 && g_changes == 2);
-  CHECK(sc_update_begin_check(&g_update, &error) == -1 && g_changes == 2);
-  CHECK(sc_update_take_manifest(&g_update, MANIFEST, sizeof MANIFEST - 1) ==
-          0 &&
-        g_changes == 3);
-  g_is_busy = true;
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+  CHECK(g_changes_told == 1);
+  CHECK(sc_update_begin_check(&g_update, &error) == 0 && g_changes_told == 2);
+  CHECK(sc_update_begin_check(&g_update, &error) == -1 && g_changes_told == 2);
+  CHECK(sc_update_take_manifest(
+          &g_update, RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY,
+          sizeof RELEASE_PY_MANIFEST_SIGNED_WITH_A_DESTROYED_KEY - 1) == 0 &&
+        g_changes_told == 3);
+  g_is_task_queued_running_or_waiting = true;
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_BUSY &&
-        g_changes == 3);
-  g_is_busy = false;
+        g_changes_told == 3);
+  g_is_task_queued_running_or_waiting = false;
   CHECK(sc_update_begin_install(&g_update) == SC_UPDATE_INSTALL_STARTED &&
-        g_changes == 4);
+        g_changes_told == 4);
   CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) ==
           -1 &&
-        g_changes == 4);
-  /* 5000 bytes: under 50 less than a percent; 50 one; 60 still one */
-  make_image(g_image, IMAGE_BYTES);
-  CHECK(sc_update_add(&g_update, g_image, 49) == 0 && g_changes == 4);
-  CHECK(sc_update_add(&g_update, g_image + 49, 1) == 0 && g_changes == 5);
-  CHECK(sc_update_add(&g_update, g_image + 50, 10) == 0 && g_changes == 5);
-  CHECK(sc_update_add(&g_update, g_image + 60, IMAGE_BYTES - 60) == 0 &&
-        g_changes == 6);
-  CHECK(sc_update_finish(&g_update) == 0 && g_changes == 7);
-  CHECK(sc_update_verify_step(&g_update) == SC_UPDATE_READY && g_changes == 8);
-  /* a failure is a change too */
-  start_update("1.0.0-alpha1", OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
+        g_changes_told == 4);
+}
+
+static void test_progress_is_told_at_each_whole_percent(void) {
+  enum { ONE_PERCENT_OF_IMAGE_BYTES = IMAGE_BYTES / 100 };
+  start_checked_install_with_g_image();
+  g_changes_told = 0;
+  CHECK(sc_update_add(&g_update, g_image, ONE_PERCENT_OF_IMAGE_BYTES - 1) ==
+          0 &&
+        g_changes_told == 0);
+  CHECK(sc_update_add(&g_update, g_image + ONE_PERCENT_OF_IMAGE_BYTES - 1, 1) ==
+          0 &&
+        g_changes_told == 1);
+  CHECK(sc_update_add(&g_update, g_image + ONE_PERCENT_OF_IMAGE_BYTES, 10) ==
+          0 &&
+        g_changes_told == 1);
+  CHECK(sc_update_add(&g_update, g_image + ONE_PERCENT_OF_IMAGE_BYTES + 10,
+                      IMAGE_BYTES - ONE_PERCENT_OF_IMAGE_BYTES - 10) == 0 &&
+        g_changes_told == 2);
+  CHECK(sc_update_finish(&g_update) == 0 && g_changes_told == 3);
+  CHECK(sc_update_verify_step(&g_update) == SC_UPDATE_READY &&
+        g_changes_told == 4);
+}
+
+static void test_a_failed_check_is_told_and_so_is_a_channel_change(void) {
+  ft_err error = {""};
+  start_update_on_untouched_region_idle_gate_open(
+    "1.0.0-alpha1", RUNNING_OLDER_BUILD, SC_UPDATE_CHANNEL_RELEASE);
   CHECK(sc_update_begin_check(&g_update, &error) == 0);
   sc_update_fail_check(&g_update, "no network");
-  CHECK(g_update.state == SC_UPDATE_FAILED && g_changes == 3);
+  CHECK(g_update.state == SC_UPDATE_FAILED && g_changes_told == 3);
   CHECK(sc_update_set_channel(&g_update, SC_UPDATE_CHANNEL_MAIN, &error) == 0 &&
-        g_changes == 4);
+        g_changes_told == 4);
+}
+
+static void test_psa_start_drops_an_unfinished_digest(void) {
+  static const uint8_t SHA256_OF_ABC[SC_SHA256_BYTES] = {
+    0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
+    0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+    0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
+  const sc_sha256* sha256 = &g_psa.sha256;
+  uint8_t digest[SC_SHA256_BYTES];
+  CHECK(sha256->start(sha256->context) == 0);
+  CHECK(sha256->add(sha256->context, (const uint8_t*)"dropped", 7) == 0);
+  CHECK(sha256->start(sha256->context) == 0);
+  CHECK(sha256->add(sha256->context, (const uint8_t*)"abc", 3) == 0);
+  CHECK(sha256->finish(sha256->context, digest) == 0);
+  CHECK(memcmp(digest, SHA256_OF_ABC, sizeof digest) == 0);
 }
 
 int main(void) {
   CHECK(sc_update_psa_init(&g_psa) == 0);
+  test_psa_start_drops_an_unfinished_digest();
   test_parse_good();
+  test_parse_no_changelog_at_all();
+  test_parse_the_largest_size_and_build();
   test_parse_refused();
-  test_signature();
+  test_parse_refuses_a_nul_inside_a_value();
+  test_parse_refuses_bad_values();
+  test_parse_refuses_a_changelog_line_too_long();
+  test_parse_refuses_21_lines_past_changelog_25_past_manifest();
+  test_release_py_signature_checks();
+  test_signed_field_changed_fails_the_signature();
+  test_one_digit_of_r_or_s_changed_fails_the_signature();
+  test_key_not_on_the_curve_fails();
+  test_each_key_checks_only_its_own_manifests();
   test_writer_good();
-  test_writer_refused();
-  test_writer_mismatch();
-  test_writer_faults();
+  test_writer_refuses_too_big_or_empty_before_any_flash_call();
+  test_writer_refuses_geometry_it_does_not_handle();
+  test_writer_never_started_takes_nothing_and_abort_is_harmless();
+  test_writer_abort_part_way_erases_what_was_written();
+  test_writer_one_byte_too_many_in_the_chunk_crossing_the_end();
+  test_writer_far_too_many_refused_at_first_chunk_past_end();
+  test_writer_too_few_or_no_bytes();
+  test_writer_bytes_other_than_the_manifest_names();
+  test_writer_failing_second_sector_erase_erases_both_again();
+  test_writer_failing_first_erase();
+  test_writer_failing_program_in_the_second_sector();
+  test_writer_failing_last_part_page_program_in_finish();
+  test_writer_failing_read_while_reading_back();
+  test_writer_read_back_finds_a_lying_program();
   test_update_install();
-  test_update_checks();
-  test_update_order();
-  test_update_failures();
-  test_update_told();
+  test_one_check_at_a_time_no_channel_change_or_install_meanwhile();
+  test_idle_gate_starts_nothing_changes_nothing();
+  test_ready_waits_for_the_idle_gate_and_nothing_else_starts();
+  test_status_into_too_small_a_buffer_is_minus_1_never_past_it();
+  test_running_version_has_nothing_to_offer();
+  test_another_channels_manifest_fails_the_check();
+  test_switched_back_the_next_check_offers_it();
+  test_channel_switch_forgets_the_offer_until_checked();
+  test_bad_manifest_error_has_its_quotes_escaped();
+  test_manifest_not_signed_by_the_compiled_in_key_fails();
+  test_good_check_after_a_failed_one_clears_the_failure();
+  test_failed_check_forgets_an_earlier_offer();
+  test_fail_check_and_take_manifest_only_while_checking();
+  test_image_bigger_than_the_slot_refused_at_the_check();
+  test_higher_build_than_running_is_offered();
+  test_same_build_under_another_version_is_not_offered();
+  test_older_build_on_the_boot_channel_is_never_offered();
+  test_switched_from_main_to_release_offers_the_older_build();
+  test_switched_but_the_version_running_has_nothing_to_install();
+  test_back_on_the_boot_channel_the_older_build_is_not_offered();
+  test_same_channel_picked_again_is_no_switch();
+  test_broken_download_erases_the_slot_and_fails_with_reason();
+  test_download_too_many_bytes_fails();
+  test_download_other_bytes_than_the_signed_image_fails();
+  test_download_short_fails();
+  test_lying_flash_right_stream_fails_the_read_back();
+  test_failing_first_erase_fails_and_leaves_nothing();
+  test_after_a_failure_a_new_check_lets_install_work_again();
+  test_init_is_told_as_a_change_to_a_stream_open_across_a_restart();
+  test_each_change_of_the_get_answer_is_told_once_a_refusal_never();
+  test_progress_is_told_at_each_whole_percent();
+  test_a_failed_check_is_told_and_so_is_a_channel_change();
   return TEST_DONE();
 }

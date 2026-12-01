@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Run a WASI program (ftdev.wasm) under node with one directory
-// opened at its own absolute path:  node wasi_run.mjs prog.wasm dir args...
 import { readFile } from 'node:fs/promises';
 import { WASI } from 'node:wasi';
 
-const [wasm, dir, ...args] = process.argv.slice(2);
+const [wasmPath, directoryOpenedAtItsOwnPath, ...args] = process.argv.slice(2);
 const wasi = new WASI({
     version: 'preview1',
     args: ['ftdev', ...args],
     env: {},
-    preopens: { [dir]: dir },
+    preopens: { [directoryOpenedAtItsOwnPath]: directoryOpenedAtItsOwnPath },
     returnOnExit: true,
 });
-const mod = await WebAssembly.compile(await readFile(wasm));
+const mod = await WebAssembly.compile(await readFile(wasmPath));
 const inst = await WebAssembly.instantiate(mod, wasi.getImportObject());
 process.exitCode = wasi.start(inst);

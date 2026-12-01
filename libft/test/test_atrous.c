@@ -20,12 +20,10 @@ static float big[N * N], c0[N * N], c1[N * N], row[N];
 static float in[W * H], out[W * H], band[W * H];
 static unsigned char scratch[(2 * N * N + N) * sizeof(float)];
 
-int main(void) {
-  int i, j;
+static void test_noise_std_factors_match_unit_white_noise_within_2_percent(
+  void) {
   float *a = c0, *b = c1, *t;
-
-  /* the exact factors F_j match the measured std of w_j on unit white
-   * noise (+-2 %) */
+  int i, j;
   for(i = 0; i < N * N; i++) big[i] = (float)gauss();
   memcpy(a, big, sizeof big);
   for(j = 0; j < FT_ATROUS_SCALES; j++) {
@@ -43,43 +41,66 @@ int main(void) {
     a = b;
     b = t;
   }
+}
 
-  /* threshold 0 reconstructs */
+static void test_threshold_0_reconstructs_the_plane(void) {
+  int i;
   for(i = 0; i < W * H; i++) in[i] = (float)urand();
   ft_shrink_atrous(in, W, H, out, 0, 1, scratch);
   for(i = 0; i < W * H; i++) CHECK(fabs(out[i] - in[i]) <= 1e-6);
+}
 
-  /* shrinkage at k = 3 removes most of unit white noise */
+static void test_threshold_3_removes_most_unit_white_noise(void) {
+  double so = 0;
+  int i;
   for(i = 0; i < W * H; i++) in[i] = (float)gauss();
   ft_shrink_atrous(in, W, H, out, 3, 1, scratch);
-  {
-    double so = 0;
-    for(i = 0; i < W * H; i++) so += (double)out[i] * out[i];
-    CHECK(sqrt(so / (W * H)) < 0.25);
-  }
+  for(i = 0; i < W * H; i++) so += (double)out[i] * out[i];
+  CHECK(sqrt(so / (W * H)) < 0.25);
+}
 
-  /* a gradient has no detail away from the mirrored edges: it survives
-   * any threshold */
+static void test_gradient_away_from_the_edges_survives_any_threshold(void) {
+  const int edge = 64;
+  int i;
   for(i = 0; i < W * H; i++)
     in[i] = (float)(0.001 * (i % W) + 0.0005 * (i / W));
   ft_shrink_atrous(in, W, H, out, 3, 0.01, scratch);
   for(i = 0; i < W * H; i++)
-    if(i % W >= 64 && i % W < W - 64 && i / W >= 64 && i / W < H - 64)
+    if(i % W >= edge && i % W < W - edge && i / W >= edge && i / W < H - edge)
       CHECK(fabs(out[i] - in[i]) <= 1e-5);
+}
 
-  /* in place: the same as into another plane */
+static void test_in_place_shrink_equals_one_into_another_plane(void) {
+  int i;
   for(i = 0; i < W * H; i++) in[i] = (float)(urand() + (i % W > W / 2));
   ft_shrink_atrous(in, W, H, out, 1.7, 0.2, scratch);
   memcpy(band, in, sizeof in);
   ft_shrink_atrous(band, W, H, band, 1.7, 0.2, scratch);
   CHECK(memcmp(out, band, sizeof out) == 0);
+}
 
-  /* a plane below the support passes through, NaN/inf -> 0 */
+static void test_plane_below_min_side_passes_with_nan_and_inf_as_0(void) {
+  int i;
   for(i = 0; i < 20 * 20; i++) in[i] = (float)urand();
   in[0] = NAN;
   in[1] = INFINITY;
   ft_shrink_atrous(in, 20, 20, out, 2, 1, scratch);
   CHECK(out[0] == 0 && out[1] == 0);
   for(i = 2; i < 20 * 20; i++) CHECK(out[i] == in[i]);
+}
+
+static void test_min_side_lets_one_mirror_cover_the_widest_hole(void) {
+  int widest_tap_offset = 2 * (1 << (FT_ATROUS_SCALES - 1));
+  CHECK(FT_ATROUS_MIN_SIDE - 1 >= widest_tap_offset);
+}
+
+int main(void) {
+  test_noise_std_factors_match_unit_white_noise_within_2_percent();
+  test_threshold_0_reconstructs_the_plane();
+  test_threshold_3_removes_most_unit_white_noise();
+  test_gradient_away_from_the_edges_survives_any_threshold();
+  test_in_place_shrink_equals_one_into_another_plane();
+  test_plane_below_min_side_passes_with_nan_and_inf_as_0();
+  test_min_side_lets_one_mirror_cover_the_widest_hole();
   return TEST_DONE();
 }
