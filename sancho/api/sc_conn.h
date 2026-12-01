@@ -39,11 +39,6 @@ typedef struct sc_conn_config {
   char* (*take_body_memory_or_null)(void* context, size_t length_without_nul);
   void (*give_body_memory)(void* context, char* body);
   void* body_context;
-  /* around each call into the API (ftwebd's lock); NULL: nothing */
-  void (*enter)(void);
-  void (*leave)(void);
-  /* the Upgrade's 101 for key into out (sc_ws_handshake_reply, under
-   * whatever lock its crypto needs): its length, or -1 */
   int32_t (*websocket_reply)(const char* key, char* out, size_t capacity);
   uint32_t idle_close_ms;
 } sc_conn_config;

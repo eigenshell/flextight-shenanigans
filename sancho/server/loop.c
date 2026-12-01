@@ -140,14 +140,6 @@ static void body_give(void* context, char* body) {
   free(body);
 }
 
-/* PSA is mbedTLS: one call at a time (tls.h) */
-static int32_t websocket_reply(const char* key, char* out, size_t capacity) {
-  tls_lock();
-  int32_t length = sc_ws_handshake_reply(key, out, capacity);
-  tls_unlock();
-  return length;
-}
-
 static sc_api_route_result route(void* context, const sc_conn_request* request,
                                  sc_api_reply* reply) {
   (void)context;
@@ -316,10 +308,9 @@ void loop_run(const loop_config* config) {
   g_http.body_refusal_status_or_0 = http_check_length;
   g_http.take_body_memory_or_null = body_take;
   g_http.give_body_memory = body_give;
-  g_http.enter = control_enter;
-  g_http.leave = control_leave;
-  g_http.websocket_reply = websocket_reply;
+  g_http.websocket_reply = sc_ws_handshake_reply;
   g_http.idle_close_ms = LOOP_KEPT_CONNECTION_IDLE_MS;
+  uint32_t ms_until_tick_due = LOOP_NO_TICK_DUE;
   for(;;) {
     int count = 0;
     bool has_stream = false, has_held = false;
@@ -347,6 +338,7 @@ void loop_run(const loop_config* config) {
     int timeout = has_held     ? 0
                   : has_stream ? STREAM_POLL_TIMEOUT_MS
                                : IDLE_POLL_TIMEOUT_MS;
+    if(ms_until_tick_due < (uint32_t)timeout) timeout = (int)ms_until_tick_due;
     for(int i = 0; i < count; i++) fds[i].revents = 0;
     int ready = poll(fds, (nfds_t)count, timeout);
     if(ready < 0 && errno != EINTR) continue;
@@ -368,6 +360,7 @@ void loop_run(const loop_config* config) {
         g_conns[index] = NULL;
       }
     }
-    if(config->tick_every_turn != NULL) config->tick_every_turn();
+    if(config->tick_then_ms_until_next != NULL)
+      ms_until_tick_due = config->tick_then_ms_until_next();
   }
 }

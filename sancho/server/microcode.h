@@ -2,10 +2,6 @@
 #ifndef FTWEBD_MICROCODE_H
 #define FTWEBD_MICROCODE_H
 
-/* Locks: microcode's own is a leaf (nothing is called while it is held);
- * scanner.c calls in here with its scanner lock held, never the other
- * way. */
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

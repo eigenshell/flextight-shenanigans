@@ -9,7 +9,7 @@ void sc_ledger_init(sc_ledger* ledger, uint32_t run_boot_id) {
   ledger->oldest_index = 0;
   ledger->record_count = 0;
   ledger->run_boot_id = run_boot_id;
-  sc_lock_init(&ledger->lock);
+  sc_lock_init(&ledger->lock, "ledger", SC_LOCK_HELD_ALONE);
 }
 
 void sc_ledger_destroy(sc_ledger* ledger) { sc_lock_destroy(&ledger->lock); }

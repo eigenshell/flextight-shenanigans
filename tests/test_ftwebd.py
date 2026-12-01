@@ -1890,3 +1890,46 @@ def test_focusmap_flushed_on_stop(ctl):
     ctl.p.send_signal(signal.SIGTERM)
     assert ctl.p.wait(timeout=20) == 0
     assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
+
+
+def publish_update(tmp_path, image_bytes):
+    out = tmp_path / "update"
+    key = tmp_path / "update.pem"
+    image = tmp_path / "sancho.bin"
+    image.write_bytes(os.urandom(image_bytes))
+    changelog = tmp_path / "changelog.txt"
+    changelog.write_text("a change\n")
+    subprocess.run(["openssl", "ecparam", "-name", "secp256k1", "-genkey",
+                    "-noout", "-out", str(key)], check=True)
+    subprocess.run([sys.executable,
+                    str(ROOT / "tools" / "release" / "release.py"),
+                    "--image", str(image), "--version", "1.0.0-alpha2",
+                    "--build", "99999", "--channel", "release",
+                    "--url-base", "https://update.example/sancho/release",
+                    "--out", str(out), "--changelog", str(changelog)],
+                   check=True, capture_output=True,
+                   env=dict(os.environ, SANCHO_UPDATE_KEY=str(key)))
+    return out
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_an_update_downloads_verifies_and_restarts_while_the_page_is_served(
+        binary, tmp_path):
+    update_dir = publish_update(tmp_path, 300000)
+    s = Server(binary, tmp_path, args=("--update-dir", update_dir))
+    try:
+        s.claim()
+        code, status = s.req("POST", "/api/update/install")
+        assert code == 202, status
+        assert status["state"] == "downloading"
+        seen = set()
+
+        def restarted():
+            seen.add(s.req("GET", "/api/update")[1]["state"])
+            return s.req("GET", "/api/status")[1]["version"] == "1.0.0-alpha2"
+
+        s.wait_for(restarted)
+        assert {"downloading", "ready"} <= seen
+        assert s.req("GET", "/api/update")[1]["state"] == "idle"
+    finally:
+        s.close()

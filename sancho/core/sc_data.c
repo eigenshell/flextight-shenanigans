@@ -87,7 +87,7 @@ void sc_data_set_wake(sc_data* data, sc_signal_only_wake_function* function,
 }
 
 void sc_data_init(sc_data* data) {
-  sc_lock_init(&data->lock);
+  sc_lock_init(&data->lock, "data ring", SC_LOCK_MAY_NEST_UNDER_SCANNER);
   data->wake = NULL;
   data->wake_context = NULL;
   data->task = SC_DATA_NO_TASK;

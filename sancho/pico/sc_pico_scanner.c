@@ -313,7 +313,7 @@ void sc_pico_scanner_init(const sc_flash* data, sc_message_target message,
   S.events_told_outside_lock = events_told_outside_lock;
   S.executor.is_lost = true;
   S.executor.last_open = OPENED;
-  sc_lock_init(&S.shared.lock);
+  sc_lock_init(&S.shared.lock, "microcode state", SC_LOCK_HELD_ALONE);
   const ft_microcode_entry* entry = NULL;
   if(find_checked_stored_image(&entry) != NULL) {
     S.shared.is_stored = true;

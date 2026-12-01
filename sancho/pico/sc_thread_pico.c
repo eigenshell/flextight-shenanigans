@@ -14,7 +14,9 @@
 static bool is_core1_started;
 static sc_thread* core1_thread;
 
-void sc_lock_init(sc_lock* lock) {
+void sc_lock_init(sc_lock* lock, const char* name, sc_lock_nesting nesting) {
+  (void)name;
+  (void)nesting;
   mutex_init(&lock->mutex);
   lock->wake_count = 0;
 }

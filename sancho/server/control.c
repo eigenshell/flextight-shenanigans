@@ -10,14 +10,12 @@
 #include <time.h>
 
 #include "sc_api.h"
-#include "sc_thread.h"
 
 #define WATCHDOG_MIN_CHECKS_PER_ALIVE_PERIOD 10
 #define MS_PER_SECOND 1000
 #define NS_PER_MS 1000000
 
 static struct {
-  sc_lock api_lock;
   sc_api* api;
 } C;
 
@@ -36,7 +34,6 @@ uint32_t control_clock(void* unused_context) {
 }
 
 void control_init(sc_api* api_outliving_control) {
-  sc_lock_init(&C.api_lock);
   C.api = api_outliving_control;
 }
 
@@ -44,21 +41,11 @@ uint32_t control_alive_ms(void) { return sc_api_alive_ms(C.api); }
 
 sc_api_route_result control_route(const sc_api_request* request,
                                   sc_api_reply* reply) {
-  sc_lock_take(&C.api_lock);
-  sc_api_route_result result = sc_api_route(C.api, request, reply);
-  sc_lock_give(&C.api_lock);
-  return result;
+  return sc_api_route(C.api, request, reply);
 }
 
-void control_enter(void) { sc_lock_take(&C.api_lock); }
-
-void control_leave(void) { sc_lock_give(&C.api_lock); }
-
 control_check control_touch(const char* token_or_empty) {
-  sc_lock_take(&C.api_lock);
-  sc_api_check check = sc_api_touch(C.api, token_or_empty);
-  sc_lock_give(&C.api_lock);
-  switch(check) {
+  switch(sc_api_touch(C.api, token_or_empty)) {
     case SC_API_CONTROLLER:
       return CONTROL_OK;
     case SC_API_NO_TOKEN:
@@ -81,7 +68,5 @@ void control_tick(void) {
   if(has_ticked && now - last_ms < period_ms) return;
   has_ticked = true;
   last_ms = now;
-  sc_lock_take(&C.api_lock);
   sc_api_run_watchdog(C.api);
-  sc_lock_give(&C.api_lock);
 }

@@ -22,7 +22,7 @@ void sc_focusmap_init(sc_focusmap* focusmap, sc_focusmap_store* store,
   focusmap->is_flushing = false;
   focusmap->store = store;
   focusmap->store_context = store_context;
-  sc_lock_init(&focusmap->lock);
+  sc_lock_init(&focusmap->lock, "focus map", SC_LOCK_HELD_ALONE);
 }
 
 void sc_focusmap_destroy(sc_focusmap* focusmap) {

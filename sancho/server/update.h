@@ -4,11 +4,14 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "http.h"
 #include "sc_events.h"
 #include "sc_queue.h"
 #include "sc_update.h"
+
+#define UPDATE_NO_STEP_DUE UINT32_MAX
 
 int update_init(const char* update_folder_outliving_the_run,
                 sc_queue* idle_gate_queue,
@@ -17,6 +20,8 @@ int update_init(const char* update_folder_outliving_the_run,
 bool update_is_on(void);
 
 void update_current_version(char* out, size_t capacity);
+
+uint32_t update_step_then_ms_until_next(uint32_t now_ms);
 
 void update_route(sc_api_reply* reply, const http_req* r, int segment_count,
                   char** segments, bool is_get, bool is_post);

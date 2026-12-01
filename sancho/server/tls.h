@@ -33,12 +33,6 @@ bool tls_has_pending(tls_session* t);
 
 void tls_end(tls_session* t);
 
-/* mbedTLS one call at a time (PSA is global; the dev box's 4.x has no
- * MBEDTLS_THREADING_C). Held around each mbedTLS call only (the bios
- * never wait). */
-void tls_lock(void);
-void tls_unlock(void);
-
 bool tls_san_covers(const char* const* certificate_names,
                     size_t certificate_name_count,
                     const char* const* machine_addresses,
