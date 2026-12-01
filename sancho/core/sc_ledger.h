@@ -38,6 +38,4 @@ void sc_ledger_add(sc_ledger* ledger, const sc_ledger_record* record);
 uint32_t sc_ledger_read(sc_ledger* ledger,
                         sc_ledger_record records_oldest_first[SC_LEDGER_TASKS]);
 
-uint32_t sc_ledger_hash_label(const char* label);
-
 #endif

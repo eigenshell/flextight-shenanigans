@@ -217,6 +217,7 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/core/ft_holder.c
   ${LIBFT_DIR}/core/ft_sha256.c
   ${LIBFT_DIR}/core/ft_microcode.c
+  ${LIBFT_DIR}/core/ft_label.c
   ${LIBFT_DIR}/core/ft_progress.c
   ${LIBFT_DIR}/core/ft_focus_text.c
   ${LIBFT_DIR}/core/ft_text.c

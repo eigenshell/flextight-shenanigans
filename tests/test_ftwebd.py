@@ -839,6 +839,77 @@ def test_socket_over_tls(binary, tmp_path):
         s.close()
 
 
+def leave_mid_answer_with_a_reset(s, tls=False):
+    c = socket.socket()
+    c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    c.connect(("127.0.0.1", s.port))
+    if tls:
+        c = tls_context_taking_self_signed_certificate().wrap_socket(c)
+    c.sendall(b"GET /dust.bin HTTP/1.1\r\nHost: x\r\n\r\n")
+    assert c.recv(1024).startswith(b"HTTP/1.1 200 ")
+    c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c.close()
+
+
+@pytest.mark.parametrize("args", [(), ("--tls",)], ids=["plain", "tls"])
+def test_a_client_gone_mid_answer_leaves_ftwebd_serving(binary, tmp_path,
+                                                         args):
+    s = Server(binary, tmp_path, args=args)
+    try:
+        for _ in range(3):
+            leave_mid_answer_with_a_reset(s, tls=bool(args))
+        time.sleep(0.3)
+        assert s.p.poll() is None, s.output()
+        assert s.req("GET", "/api/tasks", token="")[0] == 200
+    finally:
+        s.close()
+
+
+def setup_answer_head(s, host):
+    with socket.create_connection(("127.0.0.1", s.port), 5) as c:
+        c.sendall(b"GET /setup HTTP/1.1\r\nHost: %s\r\n\r\n" % host.encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            got = c.recv(4096)
+            assert got, head
+            head += got
+    return head.split(b"\r\n\r\n")[0].decode()
+
+
+def test_the_fakes_portal_redirects_a_foreign_host_and_serves_its_own(srv):
+    probe = setup_answer_head(srv, "connectivitycheck.gstatic.com")
+    assert probe.startswith("HTTP/1.1 302 "), probe
+    assert "\r\nLocation: http://192.168.4.1/setup" in probe, probe
+    own = setup_answer_head(srv, "127.0.0.1:%d" % srv.port)
+    assert own.startswith("HTTP/1.1 200 "), own
+    other_port = setup_answer_head(srv, "127.0.0.1:%d" % (srv.port ^ 1))
+    assert other_port.startswith("HTTP/1.1 302 "), other_port
+
+
+def start_tls_and_stop(binary, cwd):
+    s = Server(binary, cwd, args=("--tls",))
+    try:
+        assert s.req("GET", "/api/status", token="")[0] == 200
+        return s.output()
+    finally:
+        s.close()
+
+
+def test_a_tls_pair_left_half_written_is_remade_at_start(binary, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    assert "a new TLS certificate" in start_tls_and_stop(binary, a)
+    assert "a new TLS certificate" not in start_tls_and_stop(binary, a)
+    start_tls_and_stop(binary, b)
+    (a / "sancho.key").write_bytes((b / "sancho.key").read_bytes())
+    certificate_before = (a / "sancho.crt").read_bytes()
+    assert "a new TLS certificate" in start_tls_and_stop(binary, a)
+    assert (a / "sancho.crt").read_bytes() != certificate_before
+    (a / "sancho.crt").unlink()
+    assert "a new TLS certificate" in start_tls_and_stop(binary, a)
+
+
 def test_socket_hello_deadline_and_pending_cap(ctl):
     greeted = DataSocket(ctl)
     t0 = time.time()
@@ -1404,6 +1475,16 @@ def test_stop_parks(ctl):
     assert_sancho_keeps_no_scan_file(ctl)
 
 
+def test_stop_right_at_start_stops_cleanly(binary, tmp_path):
+    s = fake(binary, tmp_path)
+    try:
+        s.p.send_signal(signal.SIGTERM)
+        assert s.p.wait(10) == 0
+        assert "ftwebd: stopped\n" in s.output()
+    finally:
+        s.close()
+
+
 def test_ledger_ring(ctl):
     assert ledger_as_viewer(ctl) == []
     ids = [ctl.wait(ctl.add(preview(name="pv%d" % k, then="wait")))["id"]
@@ -1573,6 +1654,24 @@ def test_request_sent_with_the_connect_answered_in_the_accept_turn_not_the_idle_
             first = c.recv(65536)
             assert first.startswith(b"HTTP/1.1 200 ")
             assert time.time() - t0 < 0.5
+
+
+def test_request_sent_after_the_tls_handshake_answered_at_once(binary,
+                                                                tmp_path):
+    s = Server(binary, tmp_path, args=("--tls",))
+    try:
+        for _ in range(10):
+            raw = socket.create_connection(("127.0.0.1", s.port), 5)
+            with tls_context_taking_self_signed_certificate().wrap_socket(
+                    raw) as c:
+                t0 = time.time()
+                c.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n"
+                          b"Connection: close\r\n\r\n")
+                first = c.recv(65536)
+                assert first.startswith(b"HTTP/1.1 200 ")
+                assert time.time() - t0 < 0.5
+    finally:
+        s.close()
 
 
 def test_small_reply_in_one_recv(srv):

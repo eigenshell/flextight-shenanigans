@@ -23,11 +23,7 @@
 #include "sc_ws.h"
 #include "tls.h"
 
-#ifdef MSG_NOSIGNAL
 #define SEND_FLAGS (MSG_NOSIGNAL | MSG_DONTWAIT)
-#else
-#define SEND_FLAGS MSG_DONTWAIT
-#endif
 
 #define STREAM_POLL_TIMEOUT_MS 50
 #define IDLE_POLL_TIMEOUT_MS 1000
@@ -47,6 +43,7 @@ typedef struct conn {
   tls_session* tls_or_null;
   bool is_tls_waiting_for_room_to_write;
   uint32_t began_ms;
+  short revents;
   sc_conn http;
 } conn;
 
@@ -176,8 +173,6 @@ static void begin_http(conn* c, bool is_plain_on_tls, uint32_t now) {
                    break_connection_after_unacknowledged_ms, c};
   c->phase = PHASE_HTTP;
   sc_conn_begin(&c->http, &g_http, &io, is_plain_on_tls, now);
-  /* the request may be in the handshake's last read */
-  sc_conn_input(&c->http, now);
 }
 
 static void take_first_byte_then_handshake(conn* c, uint32_t now) {
@@ -284,19 +279,31 @@ static void accept_all(uint32_t now) {
     }
     c->fd = fd;
     c->began_ms = now;
+    c->revents = POLLIN;
     g_conns[slot] = c;
     if(g_config->is_tls) {
       c->phase = PHASE_FIRST_BYTE_DECIDES_TLS_OR_PLAIN;
     } else {
       begin_http(c, false, now);
-      /* a request that came with the connection is answered now: this
-       * turn's connections were stepped before the accept, and the next
-       * poll has nothing to wait for on it (no input taken while it
-       * replies, no output yet), so its reply would sit until the loop's
-       * idle look (IDLE_LOOK_MS) */
-      advance(c, now);
     }
   }
+}
+
+static void step(conn* c, uint32_t now) {
+  short revents = c->revents;
+  c->revents = 0;
+  bool is_ready =
+    (revents & (POLLIN | POLLHUP | POLLERR)) != 0 ||
+    (c->is_tls_waiting_for_room_to_write && (revents & POLLOUT) != 0) ||
+    has_decrypted_input_poll_cannot_see(c);
+  if(is_ready) take_input(c, now);
+  if(is_closed(c) == false) advance(c, now);
+  if((revents & POLLERR) != 0 &&
+     is_closed(c) == false &&
+     is_taking_input(c) == false) {
+    conn_close(c);
+  }
+  if(is_closed(c) == false) close_if_timed_out(c, now);
 }
 
 void loop_run(const loop_config* config) {
@@ -346,22 +353,12 @@ void loop_run(const loop_config* config) {
     uint32_t now = control_now_ms();
     if(fds[WAKE_FD_INDEX].revents & POLLIN) drain_wake();
     for(int i = LISTEN_AND_WAKE_FDS; i < count; i++) {
-      conn* c = polled[i];
-      short revents = fds[i].revents;
-      bool is_ready =
-        (revents & (POLLIN | POLLHUP | POLLERR)) != 0 ||
-        (c->is_tls_waiting_for_room_to_write && (revents & POLLOUT) != 0) ||
-        has_decrypted_input_poll_cannot_see(c);
-      if(is_ready) take_input(c, now);
-      if(is_closed(c) == false) advance(c, now);
-      if((revents & POLLERR) != 0 &&
-         is_closed(c) == false &&
-         is_taking_input(c) == false) {
-        conn_close(c);
-      }
-      if(is_closed(c) == false) close_if_timed_out(c, now);
+      polled[i]->revents = fds[i].revents;
     }
     if(fds[LISTEN_FD_INDEX].revents & POLLIN) accept_all(now);
+    for(int index = 0; index < LOOP_CONNECTIONS_MAX; index++) {
+      if(g_conns[index] != NULL) step(g_conns[index], now);
+    }
     for(int index = 0; index < LOOP_CONNECTIONS_MAX; index++) {
       conn* c = g_conns[index];
       if(c == NULL) continue;

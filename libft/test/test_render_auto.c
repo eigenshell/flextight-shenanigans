@@ -431,14 +431,16 @@ test_metal_with_resize_ringing_is_never_the_highlight_for_any_noise_seed(void) {
   ft_free_image(&nm);
 }
 
-static void test_no_pixels_is_an_error_not_a_crash(void) {
+static void test_no_pixels_is_an_error_saying_so_not_a_crash(void) {
   ft_image empty;
   const ft_image* z[1];
   float d[3];
   ft_init_image(&empty);
   z[0] = &empty;
   CHECK(ft_estimate_base_from_frames(z, 1, FT_RENDER_NEGATIVE, d, &e) == -1);
+  CHECK(strcmp(e.message, "auto: no pixels for a film base estimate") == 0);
   CHECK(ft_estimate_recipe(z, 1, &r, &e) == -1);
+  CHECK(strcmp(e.message, "auto: no pixels to estimate from") == 0);
 }
 
 int main(void) {
@@ -467,7 +469,7 @@ int main(void) {
   test_a_noisy_3_5_d_slide_black_is_found();
   test_a_band_of_infinite_red_does_not_move_the_red_base();
   test_metal_with_resize_ringing_is_never_the_highlight_for_any_noise_seed();
-  test_no_pixels_is_an_error_not_a_crash();
+  test_no_pixels_is_an_error_saying_so_not_a_crash();
   ft_free_image(&im);
   return TEST_DONE();
 }

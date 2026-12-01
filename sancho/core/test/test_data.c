@@ -278,17 +278,41 @@ static void test_failed_task_and_the_next_one(void) {
   sc_data_destroy(&g_data);
 }
 
-static void test_next_index_is_minus_one_unless_the_ring_is_the_tasks(void) {
+static void test_begin_hands_back_the_index_the_tasks_next_record_takes(void) {
   sc_data_init(&g_data);
-  CHECK(sc_data_next_index(&g_data, 5) == -1);
   CHECK(sc_data_begin(&g_data, 5, NULL) == 0);
-  CHECK(sc_data_next_index(&g_data, 5) == 0);
   push_lines_filled_with_their_index(5, 0, 2, 10);
-  CHECK(sc_data_next_index(&g_data, 5) == 2);
-  CHECK(sc_data_next_index(&g_data, 6) == -1);
-  sc_data_fail(&g_data, 5, "stopped");
-  CHECK(sc_data_next_index(&g_data, 5) == -1);
   sc_data_close(&g_data, 5);
+  CHECK(sc_data_begin(&g_data, 5, NULL) == 2);
+  push_lines_filled_with_their_index(5, 2, 1, 10);
+  sc_data_close(&g_data, 5);
+  sc_data_destroy(&g_data);
+}
+
+static void test_two_pushers_each_get_their_own_records_index(void) {
+  sc_data_init(&g_data);
+  CHECK(sc_data_begin(&g_data, 6, NULL) == 0);
+  const uint8_t first[] = {'a'};
+  const uint8_t second[] = {'b'};
+  int64_t first_index[3];
+  int64_t second_index[3];
+  for(uint32_t k = 0; k < 3; k++) {
+    first_index[k] =
+      sc_data_push(&g_data, 6, SC_DATA_IMAGE, first, sizeof first, NULL);
+    second_index[k] =
+      sc_data_push(&g_data, 6, SC_DATA_IMAGE, second, sizeof second, NULL);
+  }
+  uint32_t reader = sc_data_attach(&g_data, 6, 0);
+  uint32_t cursor = 0;
+  uint8_t type;
+  uint32_t index, length;
+  for(uint32_t k = 0; k < 3; k++) {
+    CHECK(read_one_without_waiting(6, reader, &cursor, &type, &index, &length));
+    CHECK(index == first_index[k] && g_record[SC_DATA_HEAD_BYTES] == 'a');
+    CHECK(read_one_without_waiting(6, reader, &cursor, &type, &index, &length));
+    CHECK(index == second_index[k] && g_record[SC_DATA_HEAD_BYTES] == 'b');
+  }
+  sc_data_close(&g_data, 6);
   sc_data_destroy(&g_data);
 }
 
@@ -455,7 +479,8 @@ int main(void) {
   test_widest_lines_wrap_the_ring_whole_two_at_a_time();
   test_full_ring_holds_the_pusher_until_an_ack_or_abort();
   test_failed_task_and_the_next_one();
-  test_next_index_is_minus_one_unless_the_ring_is_the_tasks();
+  test_begin_hands_back_the_index_the_tasks_next_record_takes();
+  test_two_pushers_each_get_their_own_records_index();
   test_unread_task_fails_no_reader_and_keeps_that_reason();
   test_ack_or_read_restarts_the_reader_timeout();
   test_next_task_takes_the_ring_once_nobody_reads_it();

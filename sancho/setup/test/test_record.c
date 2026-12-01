@@ -268,6 +268,29 @@ static void test_too_long_payload_or_failing_flash_fails(void) {
   CHECK(strcmp(text, "alpha") == 0);
 }
 
+static void test_read_reads_and_checks_the_payload_once(void) {
+  char text[64];
+  fresh();
+  CHECK(write_text("alpha") == 0);
+  g_ram.read_bytes = 0;
+  CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
+  CHECK(g_ram.read_bytes == 2 * SC_RECORD_HEADER_BYTES + 5);
+}
+
+static void test_a_glitch_in_the_payload_read_is_never_handed_on(void) {
+  char text[64];
+  fresh();
+  CHECK(write_text("alpha") == 0);
+  CHECK(write_text("beta") == 0);
+  g_ram.reads_before_glitch_or_no_glitch = 2;
+  CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
+  CHECK(strcmp(text, "alpha") == 0);
+  fresh();
+  CHECK(write_text("alpha") == 0);
+  g_ram.reads_before_glitch_or_no_glitch = 2;
+  CHECK(read_text(text, sizeof text) == SC_RECORD_EMPTY);
+}
+
 static void test_wipe_erases_both_copies_and_nothing_around(void) {
   char text[64];
   fresh();
@@ -310,6 +333,8 @@ int main(void) {
   test_power_cut_mid_write_keeps_the_old_record();
   test_damaged_copy_falls_back_to_the_other();
   test_too_long_payload_or_failing_flash_fails();
+  test_read_reads_and_checks_the_payload_once();
+  test_a_glitch_in_the_payload_read_is_never_handed_on();
   test_wipe_erases_both_copies_and_nothing_around();
   test_locate_points_at_the_newest_payload_in_place();
   return TEST_DONE();

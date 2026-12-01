@@ -33,11 +33,7 @@
 #define RNG_ARGUMENTS_BEFORE_MBEDTLS_4
 #endif
 
-#ifdef MSG_NOSIGNAL
 #define SEND_FLAGS MSG_NOSIGNAL
-#else
-#define SEND_FLAGS 0
-#endif
 
 bool tls_san_covers(const char* const* certificate_names,
                     size_t certificate_name_count,
@@ -301,7 +297,6 @@ static int make_key_and_self_signed_certificate(const char* key_path,
       &crt, cert_pem, sizeof cert_pem RNG_ARGUMENTS_BEFORE_MBEDTLS_4);
   }
   if(code == 0) code = mbedtls_pk_write_key_pem(&key, key_pem, sizeof key_pem);
-  /* the key first: a certificate without its key does not load */
   if(code == 0) {
     code = write_through_temp_file_with_mode(key_path, key_pem,
                                              strlen((char*)key_pem), 0600);

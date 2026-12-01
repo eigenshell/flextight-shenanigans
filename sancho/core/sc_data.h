@@ -101,7 +101,7 @@ void sc_data_destroy(sc_data* data);
 void sc_data_set_wake(sc_data* data, sc_signal_only_wake_function* wake,
                       void* context);
 
-int32_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort);
+int64_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort);
 
 void sc_data_close(sc_data* data, uint32_t task);
 
@@ -114,10 +114,6 @@ int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
  * SC_DATA_NO_READER. Never waits (the ring is empty then): safe under the
  * queue's lock. Nothing when the ring is not task's. */
 void sc_data_fail(sc_data* data, uint32_t task, const char* text);
-
-/* The index the next record of task will take, or -1 when the ring is
- * not task's. Only the one pusher (the executor) may rely on it. */
-int64_t sc_data_next_index(sc_data* data, uint32_t task);
 
 bool sc_data_ack(sc_data* data, uint32_t task, uint32_t free_below_record);
 

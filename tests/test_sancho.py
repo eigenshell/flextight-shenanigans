@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import argparse
+import importlib.util
 import re
+import subprocess
+
+import pytest
 
 from tests.conftest import ROOT, needs_cc, run_make
 
@@ -48,3 +53,48 @@ def test_sancho_takes_as_many_focus_crops_as_libft_plans():
     sancho_queue = SANCHO / "core" / "sc_queue.h"
     assert define_value(libft_plan, "FT_SEARCH_CROPS_MAX") == \
         define_value(sancho_queue, "SC_FOCUS_CROPS_MAX")
+
+
+def load_release_py():
+    spec = importlib.util.spec_from_file_location(
+        "release", ROOT / "tools" / "release" / "release.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def release_arguments(tmp_path, out):
+    image = tmp_path / "sancho.bin"
+    image.write_bytes(b"\x01" * 5000)
+    changelog = tmp_path / "changelog.txt"
+    changelog.write_text("a change\n")
+    return argparse.Namespace(
+        image=str(image), version="1.0.0", build=1, channel="release",
+        url_base="https://update.example/sancho", out=str(out), tag=None,
+        changelog=str(changelog))
+
+
+def test_a_release_cut_short_at_the_image_leaves_no_manifest(
+        tmp_path, monkeypatch):
+    key = tmp_path / "key.pem"
+    subprocess.run(["openssl", "ecparam", "-name", "secp256k1", "-genkey",
+                    "-noout", "-out", str(key)], check=True)
+    monkeypatch.setenv("SANCHO_UPDATE_KEY", str(key))
+    release = load_release_py()
+    out = tmp_path / "out"
+    put = release.put_file_atomically
+
+    def put_failing_at_the_image(path, data):
+        if path.endswith(".bin"):
+            raise OSError("cut short")
+        put(path, data)
+
+    monkeypatch.setattr(release, "put_file_atomically",
+                        put_failing_at_the_image)
+    with pytest.raises(OSError):
+        release.publish(release_arguments(tmp_path, out))
+    assert not (out / "release.manifest").exists()
+    monkeypatch.setattr(release, "put_file_atomically", put)
+    release.publish(release_arguments(tmp_path, out))
+    assert sorted(p.name for p in out.iterdir()) == [
+        "release.manifest", "sancho-1.0.0.bin", "update.pub"]

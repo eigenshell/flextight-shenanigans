@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "ft_focus.h"
+#include "ft_label.h"
 #include "sc_ledger.h"
 #include "sc_queue.h"
 #include "test/ftest.h"
@@ -209,7 +210,9 @@ static const char* find_scan_label_s0_to_s9(uint32_t hash) {
   static const char* const LABELS[] = {"s0", "s1", "s2", "s3", "s4",
                                        "s5", "s6", "s7", "s8", "s9"};
   for(uint32_t index = 0; index < sizeof LABELS / sizeof LABELS[0]; index++) {
-    if(sc_ledger_hash_label(LABELS[index]) == hash) return LABELS[index];
+    if(ft_hash_label(LABELS[index], strlen(LABELS[index])) == hash) {
+      return LABELS[index];
+    }
   }
   return "?";
 }
@@ -1199,6 +1202,25 @@ static void test_end_job_stops_a_waiting_task(void) {
   finish_queue();
 }
 
+static void test_a_failing_park_after_end_job_keeps_the_ended_tasks(void) {
+  start_queue();
+  static const int64_t SWEEP[] = {-500};
+  sc_task task = make_sweep_task("w01", SWEEP, 1);
+  uint32_t id = add(&task);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  g_trace[0] = 0;
+  g_parks_left_to_fail = 1;
+  sc_queue_end_job(&g_queue);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
+  expect_trace_then_clear("discard 1\npark failed\n");
+  expect_state(id, SC_TASK_STOPPED, "job ended");
+  CHECK(strcmp(write_ledger_oldest_first(),
+               "1 s1 share frame=3 stopped job ended\n") == 0);
+  CHECK(sc_queue_has_job(&g_queue) == false);
+  CHECK(read_status().is_park_failed);
+  finish_queue();
+}
+
 static void test_ids_start_at_1_every_run(void) {
   start_queue();
   sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
@@ -1357,6 +1379,7 @@ int main(void) {
   test_delete_after_the_window_scan_leaves_it_done();
   test_delete_during_sweep_stops_further_crops();
   test_end_job_stops_a_waiting_task();
+  test_a_failing_park_after_end_job_keeps_the_ended_tasks();
   test_stop_ends_a_waiting_task_stopped_and_restarts();
   test_stop_during_scan_ends_it_stopped_and_answers_park();
   test_executor_thread_runs_a_task();

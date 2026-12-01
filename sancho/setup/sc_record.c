@@ -106,12 +106,12 @@ static bool is_sequence_newer_across_wrap(uint32_t sequence,
   return steps_ahead != 0 && steps_ahead < HALF_SEQUENCE_RANGE;
 }
 
-static copy_check check_copy(const sc_record* record, uint32_t copy_index,
-                             copy_header* header) {
+static copy_check read_copy_header(const sc_record* record, uint32_t copy_index,
+                                   copy_header* header,
+                                   uint8_t head[SC_RECORD_HEADER_BYTES]) {
   const sc_flash* flash = record->flash;
   uint32_t start = get_copy_start(record, copy_index);
-  uint8_t head[SC_RECORD_HEADER_BYTES];
-  if(flash->read(flash->ctx, start, head, sizeof head) != 0)
+  if(flash->read(flash->ctx, start, head, SC_RECORD_HEADER_BYTES) != 0)
     return COPY_UNREADABLE;
   if(memcmp(head + MAGIC_AT, record_magic, sizeof record_magic) != 0)
     return COPY_INVALID;
@@ -122,48 +122,86 @@ static copy_check check_copy(const sc_record* record, uint32_t copy_index,
   header->stored_crc = get_little_endian32(head + CRC_AT);
   if(header->payload_bytes > record->copy_bytes - SC_RECORD_HEADER_BYTES)
     return COPY_INVALID;
+  return COPY_VALID;
+}
+
+static copy_check check_copy_payload(const sc_record* record,
+                                     uint32_t copy_index,
+                                     const copy_header* header,
+                                     const uint8_t head[SC_RECORD_HEADER_BYTES],
+                                     uint8_t* payload_or_null) {
+  const sc_flash* flash = record->flash;
+  uint32_t start = get_copy_start(record, copy_index);
   uint32_t crc = sc_record_crc32(0, head, CRC_AT);
   uint8_t chunk[CRC_CHUNK_BYTES];
   uint32_t done = 0;
   while(done < header->payload_bytes) {
     uint32_t piece = header->payload_bytes - done;
     if(piece > sizeof chunk) piece = sizeof chunk;
+    uint8_t* landing = payload_or_null != NULL ? payload_or_null + done : chunk;
     uint32_t at = start + SC_RECORD_HEADER_BYTES + done;
-    if(flash->read(flash->ctx, at, chunk, piece) != 0) return COPY_UNREADABLE;
-    crc = sc_record_crc32(crc, chunk, piece);
+    if(flash->read(flash->ctx, at, landing, piece) != 0) return COPY_UNREADABLE;
+    crc = sc_record_crc32(crc, landing, piece);
     done += piece;
   }
   if(crc != header->stored_crc) return COPY_INVALID;
   return COPY_VALID;
 }
 
+static copy_check check_copy(const sc_record* record, uint32_t copy_index,
+                             copy_header* header) {
+  uint8_t head[SC_RECORD_HEADER_BYTES];
+  copy_check check = read_copy_header(record, copy_index, header, head);
+  if(check != COPY_VALID) return check;
+  return check_copy_payload(record, copy_index, header, head, NULL);
+}
+
 static sc_record_found find_newest(const sc_record* record,
                                    uint32_t* newest_copy_index,
-                                   copy_header* header) {
+                                   copy_header* header,
+                                   uint8_t* payload_or_null,
+                                   uint32_t payload_capacity_bytes) {
   copy_header headers[COPY_COUNT];
-  bool is_valid[COPY_COUNT];
+  uint8_t heads[COPY_COUNT][SC_RECORD_HEADER_BYTES];
+  bool is_plausible[COPY_COUNT];
   for(uint32_t copy = 0; copy < COPY_COUNT; copy++) {
-    switch(check_copy(record, copy, &headers[copy])) {
+    switch(read_copy_header(record, copy, &headers[copy], heads[copy])) {
       case COPY_VALID:
-        is_valid[copy] = true;
+        is_plausible[copy] = true;
         break;
       case COPY_INVALID:
-        is_valid[copy] = false;
+        is_plausible[copy] = false;
         break;
       case COPY_UNREADABLE:
         return SC_RECORD_FAILED;
     }
   }
-  if(is_valid[0] == false && is_valid[1] == false) return SC_RECORD_EMPTY;
-  uint32_t pick = 0;
-  if(is_valid[0] == false) pick = 1;
-  if(is_valid[0] &&
-     is_valid[1] &&
+  uint32_t first = 0;
+  if(is_plausible[0] == false) first = 1;
+  if(is_plausible[0] &&
+     is_plausible[1] &&
      is_sequence_newer_across_wrap(headers[1].sequence, headers[0].sequence))
-    pick = 1;
-  *newest_copy_index = pick;
-  *header = headers[pick];
-  return SC_RECORD_FOUND;
+    first = 1;
+  uint32_t newest_first[COPY_COUNT] = {first, COPY_COUNT - 1 - first};
+  for(uint32_t turn = 0; turn < COPY_COUNT; turn++) {
+    uint32_t copy = newest_first[turn];
+    if(is_plausible[copy] == false) continue;
+    uint8_t* landing = headers[copy].payload_bytes <= payload_capacity_bytes
+                         ? payload_or_null
+                         : NULL;
+    switch(
+      check_copy_payload(record, copy, &headers[copy], heads[copy], landing)) {
+      case COPY_VALID:
+        *newest_copy_index = copy;
+        *header = headers[copy];
+        return SC_RECORD_FOUND;
+      case COPY_INVALID:
+        break;
+      case COPY_UNREADABLE:
+        return SC_RECORD_FAILED;
+    }
+  }
+  return SC_RECORD_EMPTY;
 }
 
 sc_record_found sc_record_locate(const sc_record* record,
@@ -174,7 +212,7 @@ sc_record_found sc_record_locate(const sc_record* record,
   if(sc_record_fits(record) == false) return SC_RECORD_FAILED;
   uint32_t newest = 0;
   copy_header header;
-  sc_record_found found = find_newest(record, &newest, &header);
+  sc_record_found found = find_newest(record, &newest, &header, NULL, 0);
   if(found != SC_RECORD_FOUND) return found;
   *payload_offset_in_region_or_0 =
     get_copy_start(record, newest) + SC_RECORD_HEADER_BYTES;
@@ -189,23 +227,10 @@ sc_record_found sc_record_read(const sc_record* record, uint8_t* payload,
   if(sc_record_fits(record) == false) return SC_RECORD_FAILED;
   uint32_t newest = 0;
   copy_header header;
-  sc_record_found found = find_newest(record, &newest, &header);
+  sc_record_found found =
+    find_newest(record, &newest, &header, payload, payload_capacity_bytes);
   if(found != SC_RECORD_FOUND) return found;
   if(header.payload_bytes > payload_capacity_bytes) return SC_RECORD_FAILED;
-  const sc_flash* flash = record->flash;
-  uint32_t start = get_copy_start(record, newest);
-  uint8_t head[SC_RECORD_HEADER_BYTES];
-  if(flash->read(flash->ctx, start, head, sizeof head) != 0)
-    return SC_RECORD_FAILED;
-  if(header.payload_bytes > 0 &&
-     flash->read(flash->ctx, start + SC_RECORD_HEADER_BYTES, payload,
-                 header.payload_bytes) != 0)
-    return SC_RECORD_FAILED;
-  /* the copy was checked a moment ago; check again what actually
-   * landed in payload, so a read glitch is never handed on */
-  uint32_t crc = sc_record_crc32(0, head, CRC_AT);
-  crc = sc_record_crc32(crc, payload, header.payload_bytes);
-  if(crc != header.stored_crc) return SC_RECORD_FAILED;
   *payload_bytes = header.payload_bytes;
   return SC_RECORD_FOUND;
 }
@@ -238,7 +263,7 @@ int32_t sc_record_write(const sc_record* record, const uint8_t* payload,
   copy_header newest_header;
   uint32_t target = 0;
   uint32_t sequence = 1;
-  switch(find_newest(record, &newest, &newest_header)) {
+  switch(find_newest(record, &newest, &newest_header, NULL, 0)) {
     case SC_RECORD_FOUND:
       target = COPY_COUNT - 1 - newest;
       sequence = newest_header.sequence + 1;
