@@ -32,12 +32,17 @@ typedef enum strip_key {
   STRIP_FOCUS_OFFSET,
   STRIP_FILM_BASE,
   STRIP_SHARE,
-  STRIP_HALF_FRAMES,
+  STRIP_EVERY_FRAME_AT_STRIP_PPI,
   STRIP_NEXT_FRAME
 } strip_key;
-static const char* const STRIP_KEYS[] = {"holder",       "film",      "focus",
-                                         "focus_offset", "film_base", "share",
-                                         "hf_half_res",  "next_frame"};
+static const char* const STRIP_KEYS[] = {"holder",
+                                         "film",
+                                         "focus",
+                                         "focus_offset",
+                                         "film_base",
+                                         "share",
+                                         FT_WIDENED_HF_HALF_RES_KEY,
+                                         "next_frame"};
 
 typedef enum frame_key {
   FRAME_TYPE,
@@ -163,9 +168,9 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity) {
   if(job->share_long_side_pixels_or_0 > 0) {
     ft_append_format(out,
                      "share = %g   # scan to share: px on each frame's long "
-                     "side\nhf_half_res = %s\n",
+                     "side\n" FT_WIDENED_HF_HALF_RES_KEY " = %s\n",
                      job->share_long_side_pixels_or_0,
-                     yes_or_no(job->half_frames_at_full_frame_ppi));
+                     yes_or_no(job->every_frame_at_strip_ppi));
   }
   if(job->next_frame_number > find_highest_frame_index(job) + 1) {
     ft_append_format(out, "next_frame = %u\n",
@@ -267,8 +272,8 @@ static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
     case STRIP_SHARE:
       return ft_parse_number(value, &job->share_long_side_pixels_or_0) &&
              is_share_in_range(job->share_long_side_pixels_or_0);
-    case STRIP_HALF_FRAMES:
-      return parse_yes_no(value, &job->half_frames_at_full_frame_ppi);
+    case STRIP_EVERY_FRAME_AT_STRIP_PPI:
+      return parse_yes_no(value, &job->every_frame_at_strip_ppi);
     case STRIP_NEXT_FRAME: {
       int32_t number;
       if(parse_integer_in(value, 1, MAX_FRAME_NUMBER, &number) == false) {

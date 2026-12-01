@@ -79,6 +79,7 @@
 #define DNG_DATE_TIME_BYTES sizeof "YYYY:MM:DD HH:MM:SS"
 #define RAW_BYTES_PER_PIXEL 6
 #define PLANNER_DEFAULT_PPI 2000
+#define PAGE_PLANS_EVERY_FRAME_AT_STRIP_PPI true
 #define WHOLE_WINDOW_FRAME 0
 #define TAKEN_FRAME_INDEX 0
 #define MATCH_MIN_AREA_FRACTION 0.5
@@ -1316,7 +1317,7 @@ int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
     j.frames[i].has_focus_peek_before_window = peek && peek[i] != 0;
   h = ft_find_holder(j.holder_type);
   if(!h) return fail(w, "plan: unknown holder");
-  ng = ft_plan_share_sizes(&j, px, j.half_frames_at_full_frame_ppi, &w->lens,
+  ng = ft_plan_share_sizes(&j, px, j.every_frame_at_strip_ppi, &w->lens,
                            h->crop_along_max_mm, &e);
   if(ng < 0 || ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
   w->planned_job = j;
@@ -3147,9 +3148,7 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
            h->type_id);
   w->base_job.film = film;
   w->base_job.focus_mode = FT_FOCUS_SHIFTED_FROM_MEASURED;
-  /* every frame at the strip's ppi (the widened hf_half_res): the page
-   * plans with it on, and old strip.job files keep their meaning */
-  w->base_job.half_frames_at_full_frame_ppi = true;
+  w->base_job.every_frame_at_strip_ppi = PAGE_PLANS_EVERY_FRAME_AT_STRIP_PPI;
   w->base_job.next_frame_number = 1;
   w->has_base_job = 1;
   w->has_planned_job = 0;

@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "ft_atrous.h"
-#include "ft_nr.h"
+#include "ft_nr_backend.h"
 #include "ft_nr_stream.h"
 #include "test/ftest.h"
 

@@ -20,7 +20,7 @@ typedef struct ft_share_metadata {
   ft_film film;
   char holder[16];
   double share_pixels;
-  bool half_frames_at_full_frame_ppi;
+  bool every_frame_at_strip_ppi;
   bool has_film_base;
   double film_base_density[3];
   uint32_t frame_count;

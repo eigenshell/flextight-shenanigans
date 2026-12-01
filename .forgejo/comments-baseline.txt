@@ -5,10 +5,8 @@
 6 ft/live.c
 4 ft/microcode.c
 6 ftio/io_scsi_posix.c
-7 quixote/engine/Makefile
-8 quixote/engine/ftweb.c
+6 quixote/engine/ftweb.c
 15 quixote/engine/ftweb.h
-5 quixote/engine/qx_gpu.c
 3 quixote/www/dust.js
 1 quixote/www/editor.js
 8 quixote/www/ftweb.js

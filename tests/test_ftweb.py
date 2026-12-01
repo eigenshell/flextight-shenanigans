@@ -1014,7 +1014,21 @@ WasmBuilds = collections.namedtuple(
 def wasm(tools):
     make("-C", FTWEB, "wasm", "WASI_SDK=%s" % WASI_SDK)
     return WasmBuilds(FTWEB / "ftweb.wasm", FTWEB / "ftdev.wasm",
-                      FTWEB / "ftweb_cpu.wasm")
+                      FTWEB / "ftweb_nr_on_cpu_for_node_without_webgpu.wasm")
+
+
+def test_page_links_the_gpu_nr_backend_and_never_libfts_cpu_one():
+    r = run_make("-n", "-B", "-C", FTWEB, "WASI_SDK=%s" % WASI_SDK,
+                 "ftweb.wasm", "ftweb_nr_on_cpu_for_node_without_webgpu.wasm")
+    assert r.returncode == 0, r.stdout + r.stderr
+    commands = r.stdout.replace("\\\n", " ").splitlines()
+    links = {line.split(" -o ")[1].split()[0]: line.split()
+             for line in commands if "-mexec-model=reactor" in line}
+    page = links["ftweb.wasm"]
+    node = links["ftweb_nr_on_cpu_for_node_without_webgpu.wasm"]
+    assert "wasm/qx_gpu.o" in page and "wasm/ft_nr_cpu.o" not in page
+    assert "wasm/ft_nr_cpu.o" in node and "wasm/qx_gpu.o" not in node
+    assert "-Dft_" not in r.stdout
 
 
 @needs_cc
@@ -3999,6 +4013,23 @@ def test_engine_stream_windows_moves_frames_of_the_same_number_only(
         three_frame_preview)
     assert (moved, again) == (1, 0)
     assert window.startswith("window = 4.")
+
+
+@needs_cc
+@needs_wasm
+def test_engine_page_plans_every_frame_at_strip_ppi_old_jobs_keep_no(
+        wasm, three_frame_preview):
+    streamed, reloaded = engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
+        const sizes = () => f64([2450, 2450, 2450])[0];
+        const key = () => /^hf_half_res = .*$/m.exec(text())[0];
+        X.ftw_plan(w, sizes(), 0, 3);
+        X.ftw_job_text(w);
+        const streamed = key();
+        X.ftw_job_load(w, ...s(text().replace(key(), "hf_half_res = no")));
+        X.ftw_plan(w, sizes(), 0, 3);
+        X.ftw_job_text(w);
+        return [streamed, key()];""", three_frame_preview)
+    assert (streamed, reloaded) == ("hf_half_res = yes", "hf_half_res = no")
 
 
 def window_files(scan):

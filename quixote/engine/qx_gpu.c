@@ -1,14 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The page's GPU step (ftweb.wasm only): libft calls it by its libft
- * name, the page's worker runs it on the GPU (quixote/www/gpu.js) and the
- * engine waits for it (JSPI). ftweb.wasm has no CPU copy: libft's own
- * functions are renamed away when the engine is built for the page
- * (Makefile). Native builds and ftdev.wasm keep libft's. */
 #include <stddef.h>
 #include <stdint.h>
 
 #include "ft_atrous.h"
 #include "ft_nr.h"
+#include "ft_nr_backend.h"
 
 #define QX_GPU_IMPORT(name) \
   __attribute__((import_module("qx_gpu"), import_name(name)))

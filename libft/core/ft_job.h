@@ -39,13 +39,14 @@ typedef struct ft_job {
   bool has_film_base;
   double base_or_slide_black_density[3];
   double share_long_side_pixels_or_0;
-  bool half_frames_at_full_frame_ppi;
+  bool every_frame_at_strip_ppi;
   uint32_t next_frame_number;
   uint32_t frame_count;
   ft_job_frame frames[FT_MAX_FRAMES_PER_STRIP];
 } ft_job;
 
 #define FT_JOB_FIELD_OUT_OF_RANGE ((size_t)-1)
+#define FT_WIDENED_HF_HALF_RES_KEY "hf_half_res"
 
 size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity);
 

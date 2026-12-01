@@ -32,7 +32,7 @@ SWIFTSHADER_SAME_EVERYWHERE_WEBGPU_FLAGS = ["--disable-gpu",
 WEBGPU_FLAGS = (MACHINE_GPU_WEBGPU_FLAGS if ON_GPU
                 else SWIFTSHADER_SAME_EVERYWHERE_WEBGPU_FLAGS)
 RELATIVE_TOLERANCE_F32_ON_GPU_AGAINST_DOUBLE_IN_C = 1e-4
-FT_NR_FUNCTIONS_THE_PAGE_BUILD_RENAMES_AWAY = (
+FT_NR_CPU_FUNCTIONS_THE_REFERENCE_RENAMES = (
     "ft_reduce_sensor_noise", "ft_get_noise_reduction_scratch_bytes",
              "ft_reduce_grain")
 
@@ -66,17 +66,17 @@ def serve_on_localhost_collecting_posts(path_by_served_name, results):
     return server
 
 
-def build_reference_with_libft_nr_renamed_on_cpu(tmp_path):
+def build_reference_with_libft_cpu_nr_renamed_on_cpu(tmp_path):
     clang = [str(WASI_SDK / "bin" / "clang"), "--target=wasm32-wasip1",
              "-std=c99", "-O2"]
     include = ["-I", str(ROOT / "libft" / "science"), "-I",
                str(ROOT / "libft" / "core")]
-    renamed = tmp_path / "ft_nr.o"
+    renamed = tmp_path / "ft_nr_cpu.o"
     subprocess.run([*clang, *include,
                     *("-D%s=%s_on_cpu" % (f, f)
-                      for f in FT_NR_FUNCTIONS_THE_PAGE_BUILD_RENAMES_AWAY),
+                      for f in FT_NR_CPU_FUNCTIONS_THE_REFERENCE_RENAMES),
                     "-c", "-o", str(renamed),
-                    str(ROOT / "libft" / "science" / "ft_nr.c")], check=True)
+                    str(ROOT / "libft" / "science" / "ft_nr_cpu.c")], check=True)
     ref = tmp_path / "ref.wasm"
     exports = ["ref_alloc", "ft_get_noise_reduction_scratch_bytes_on_cpu",
                "ft_reduce_sensor_noise", "ft_reduce_sensor_noise_on_cpu"]
@@ -84,7 +84,8 @@ def build_reference_with_libft_nr_renamed_on_cpu(tmp_path):
                     *("-Wl,--export=" + name for name in exports),
                     "-o", str(ref), str(FIX / "ref.c"),
                     str(ROOT / "quixote" / "engine" / "qx_gpu.c"),
-                    str(renamed), str(ROOT / "libft" / "core" / "ft.c"),
+                    str(renamed), str(ROOT / "libft" / "science" / "ft_nr.c"),
+                    str(ROOT / "libft" / "core" / "ft.c"),
                     str(ROOT / "libft" / "science" / "ft_atrous.c"),
                     str(ROOT / "libft" / "core" / "ft_stats.c"), "-lm"],
                    check=True)
@@ -100,7 +101,7 @@ def assert_adapter_never_silently_falls_back_to_the_cpu(adapter):
 
 
 def test_gpu_noise_reduction_is_libft_c(tmp_path):
-    ref = build_reference_with_libft_nr_renamed_on_cpu(tmp_path)
+    ref = build_reference_with_libft_cpu_nr_renamed_on_cpu(tmp_path)
     results = []
     server = serve_on_localhost_collecting_posts({
         "check.html": FIX / "check.html", "ref.wasm": ref,

@@ -237,7 +237,7 @@ static void make_share_job(ft_job* c) {
   memset(c, 0, sizeof *c);
   strcpy(c->holder_type, "24x217");
   c->share_long_side_pixels_or_0 = 2000;
-  c->half_frames_at_full_frame_ppi = 1;
+  c->every_frame_at_strip_ppi = 1;
   c->frame_count = 3;
   for(size_t n = 0; n < 3; n++) {
     c->frames[n].number = (int)n + 1;
@@ -270,11 +270,27 @@ static void test_share_keys_and_groups_round_trip(void) {
   CHECK(strstr(buf, "group = 2") != NULL);
   CHECK(read_text(&g_back, buf, &e) == 0);
   CHECK(g_back.share_long_side_pixels_or_0 == 2000 &&
-        g_back.half_frames_at_full_frame_ppi);
+        g_back.every_frame_at_strip_ppi);
   CHECK(g_back.frames[0].share_group_or_0 == 1 &&
         g_back.frames[1].share_group_or_0 == 0 &&
         g_back.frames[2].share_group_or_0 == 2);
   CHECK(ft_validate_job(&g_back, &ft_lens_default, &e) == 0);
+}
+
+static void test_every_frame_at_strip_ppi_keeps_the_hf_half_res_key_and_its_no(
+  void) {
+  ft_err e;
+  char buf[4096];
+  make_share_job(&g_job);
+  g_job.every_frame_at_strip_ppi = false;
+  write_to_buffer(&g_job, buf, sizeof buf);
+  CHECK(strstr(buf, "\nhf_half_res = no\n") != NULL);
+  CHECK(read_text(&g_back, buf, &e) == 0);
+  CHECK(g_back.every_frame_at_strip_ppi == false);
+  g_job.every_frame_at_strip_ppi = true;
+  write_to_buffer(&g_job, buf, sizeof buf);
+  CHECK(read_text(&g_back, buf, &e) == 0);
+  CHECK(g_back.every_frame_at_strip_ppi == true);
 }
 
 static void test_an_ordinary_job_writes_no_share_keys_and_no_groups(void) {
@@ -563,7 +579,7 @@ static void make_golden_job(ft_job* g) {
   g->base_or_slide_black_density[1] = 0.6;
   g->base_or_slide_black_density[2] = 0.91234;
   g->share_long_side_pixels_or_0 = 2450;
-  g->half_frames_at_full_frame_ppi = 1;
+  g->every_frame_at_strip_ppi = 1;
   g->frame_count = 2;
   g->frames[0].number = 1;
   g->frames[0].type = FT_FRAME_FULL;
@@ -632,7 +648,7 @@ static void test_parse_reads_exactly_n_bytes_and_round_trips_byte_stable(void) {
         g_back.frames[1].number == 7 &&
         g_back.frames[1].share_group_or_0 == 2 &&
         g_back.share_long_side_pixels_or_0 == 2450 &&
-        g_back.half_frames_at_full_frame_ppi);
+        g_back.every_frame_at_strip_ppi);
   CHECK(ft_format_job(&g_back, buf2, sizeof buf2) == n &&
         strcmp(buf2, GOLDEN) == 0);
   CHECK(read_text(&g_back, GOLDEN, &e) == 0 && g_back.frames[1].was_scanned);
@@ -724,6 +740,7 @@ int main(void) {
   test_film_base_round_trips_and_absent_means_not_set();
   test_film_base_is_three_densities_from_0_to_4_5();
   test_share_keys_and_groups_round_trip();
+  test_every_frame_at_strip_ppi_keeps_the_hf_half_res_key_and_its_no();
   test_an_ordinary_job_writes_no_share_keys_and_no_groups();
   test_share_rules_group_ppi_bin_peek_order_and_no_split();
   test_share_reader_limits();

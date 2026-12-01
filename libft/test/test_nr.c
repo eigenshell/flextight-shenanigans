@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ft_nr.h"
+#include "ft_nr_backend.h"
 #include "test/ftest.h"
 
 static uint32_t rng = 5;

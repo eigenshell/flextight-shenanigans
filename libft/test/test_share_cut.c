@@ -28,9 +28,8 @@ static void test_parse_reads_scan_and_share_keys(void) {
         m.first_line_along == 5787 &&
         m.planned_lines_or_0 == 2400);
   CHECK(m.bin == 1 && m.film == FT_FILM_SLIDE && m.share_pixels == 2000);
-  CHECK(m.half_frames_at_full_frame_ppi == 1 &&
-        m.has_film_base &&
-        m.frame_count == 2);
+  CHECK(
+    m.every_frame_at_strip_ppi == 1 && m.has_film_base && m.frame_count == 2);
   CHECK_NEAR(m.film_base_density[2], 0.9929, 1e-9);
   CHECK(m.preview_frames[1].job_frame_number == 4 &&
         m.preview_frames[1].type == FT_FRAME_HALF);
@@ -133,7 +132,7 @@ static void test_format_listed_frames_user_frame_slide_and_base(void) {
     "share_frame=1 full 4.000 36.000 4.100 24.000\n"
     "share_frame=3 user 80.000 36.000 4.100 24.000\n";
   j.film = FT_FILM_SLIDE;
-  j.half_frames_at_full_frame_ppi = true;
+  j.every_frame_at_strip_ppi = true;
   j.has_film_base = true;
   j.base_or_slide_black_density[0] = 0.41;
   j.base_or_slide_black_density[1] = 0.68;
