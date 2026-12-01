@@ -1,11 +1,9 @@
-# Host networking for the runner and its jobs: the tailnet name of the
-# Forgejo server resolves through the host only.
 services:
   runner:
     image: code.forgejo.org/forgejo/runner:13.2.0
     restart: unless-stopped
-    user: "0:0" # the Docker socket
-    network_mode: host
+    user: &root_for_the_docker_socket "0:0"
+    network_mode: &forgejo_tailnet_name_resolves_through_the_host_only host
     environment:
       FORGEJO_URL: https://git.fiordland-pirarucu.ts.net
       FORGEJO_RUNNER_TOKEN: ${FORGEJO_RUNNER_TOKEN:-}

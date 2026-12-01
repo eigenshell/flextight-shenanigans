@@ -50,7 +50,6 @@ typedef long LONG;
 #define WAIT_TIMEOUT 0x102
 #define STILL_ACTIVE 0x103
 #define ERROR_IO_PENDING 997L
-#define ERROR_IO_INCOMPLETE 996L
 
 typedef struct _STARTUPINFOA {
   DWORD cb;

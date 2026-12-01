@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const MC_DOWNLOAD_URL_OR_EMPTY = "";
+const MC_FLEXCOLOR_NAMED_WITHOUT_A_LINK_AS_NO_DOWNLOAD_URL_IS_VERIFIED =
+  "No FlexColor? Hasselblad gives it away free; every FlexColor from " +
+  "3.6.6 to 4.8.13 carries the same MICROCOD.3XX.";
 
 let mcLastStatusOrNull = null;
 let mcStepShowing = false;
@@ -127,17 +129,7 @@ function mcBuild() {
     '<input type="file" id="mc-file" hidden></div>' +
     '<p id="mc-say" class="note"></p></section>';
   $("landing").before(m);
-  const get = $("mc-get");
-  get.textContent = "No FlexColor? Hasselblad gives it away free; every FlexColor from " +
-    "3.6.6 to 4.8.13 carries the same MICROCOD.3XX.";
-  if (MC_DOWNLOAD_URL_OR_EMPTY) {
-    const a = document.createElement("a");
-    a.href = MC_DOWNLOAD_URL_OR_EMPTY;
-    a.rel = "noopener";
-    a.target = "_blank";
-    a.textContent = "FlexColor download";
-    get.append(" ", a);
-  }
+  $("mc-get").textContent = MC_FLEXCOLOR_NAMED_WITHOUT_A_LINK_AS_NO_DOWNLOAD_URL_IS_VERIFIED;
   const say = mcSayer($("mc-say"));
   const take = async (file) => {
     if (await mcPicked(file, say)) mcFinishStep();
