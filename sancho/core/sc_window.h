@@ -23,7 +23,7 @@ typedef enum {
 } sc_window_outcome;
 
 typedef struct sc_task_context {
-  volatile int* abort_flag_or_null;
+  sc_atomic_flag* abort_flag_or_null;
   int32_t lamp_level_or_keep;
   uint32_t first_hold_ms;
   bool is_calibration_reused;
@@ -31,7 +31,7 @@ typedef struct sc_task_context {
   const sc_scan_sinks* sinks;
   sc_progress_function* progress;
   void* progress_context;
-  sc_message_function* message;
+  const sc_message_target* message;
 } sc_task_context;
 
 typedef struct sc_window {
@@ -59,7 +59,8 @@ typedef struct sc_fields_scan {
 } sc_fields_scan;
 
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
-                       sc_window_fields* fields, sc_message_function* message);
+                       sc_window_fields* fields,
+                       const sc_message_target* message);
 
 int32_t sc_scan_unchecked_descriptor(
   const sc_scan_request* captured_template_or_checked_request,

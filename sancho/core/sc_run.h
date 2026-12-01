@@ -39,7 +39,7 @@ typedef struct sc_scan_request {
   uint32_t hold_before_calibration_ms;
   uint32_t first_hold_ms;
   bool is_calibration_reused;
-  volatile int* abort;
+  sc_atomic_flag* abort;
   sc_progress_function* progress;
   void* progress_context;
 } sc_scan_request;
@@ -101,7 +101,7 @@ typedef struct sc_scan_result {
 
 int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
                     sc_scan_result* result_zeroed_first,
-                    sc_message_function* message_or_null);
+                    const sc_message_target* message_or_null);
 
 void sc_run_reset_session(void);
 

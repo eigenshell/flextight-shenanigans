@@ -20,8 +20,13 @@ typedef void sc_inquiry_report(uint32_t candidate_index,
 
 typedef enum { SC_MESSAGE_OUT, SC_MESSAGE_ERROR } sc_message_stream;
 
-typedef void sc_message_function(sc_message_stream stream,
+typedef void sc_message_function(void* context, sc_message_stream stream,
                                  const char* whole_lines_text);
+
+typedef struct sc_message_target {
+  sc_message_function* function;
+  void* context;
+} sc_message_target;
 
 /* Opens every candidate in turn and asks it INQUIRY (up to 8 times: a
  * fresh handle can fail its first few). Keeps the one that answers as
@@ -36,7 +41,7 @@ typedef void sc_message_function(sc_message_stream stream,
  * answer untouched). */
 scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
                                       sc_inquiry_report* report,
-                                      sc_message_function* message);
+                                      const sc_message_target* message);
 
 #define SC_KEPT_INQUIRY_LENGTH 96
 

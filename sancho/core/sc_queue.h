@@ -109,7 +109,7 @@ typedef sc_window_outcome sc_preview_scanner(void* context, int64_t keep_lines,
                                              uint32_t hold_ms,
                                              const sc_task_context* task,
                                              sc_scan_result* result);
-typedef int32_t sc_parker(void* context, sc_message_function* message);
+typedef int32_t sc_parker(void* context, const sc_message_target* message);
 typedef struct sc_queue_scanner {
   void* context;
   sc_window_scanner* scan_window_or_null;
@@ -122,12 +122,7 @@ typedef int32_t sc_output_open(void* context, uint32_t id, const sc_task* task,
 typedef void sc_output_close(void* context, uint32_t id, const sc_task* task,
                              uint32_t crop, const sc_scan_result* result,
                              bool keep);
-/* An aborted task (deleted while running or waiting, a job ended, or
- * the queue stopped): delete every output it wrote. Called with the
- * queue's lock held: it must not call any sc_queue_* function (the lock
- * does not nest: that deadlocks), and must not block for long (every
- * HTTP request waits for the lock meanwhile). */
-typedef void sc_output_discard(void* context, uint32_t id, const sc_task* task);
+typedef void sc_output_discard(void* context, uint32_t id);
 typedef void sc_task_progress(void* context, uint32_t id,
                               const ft_progress* event);
 typedef struct sc_queue_outputs {
@@ -141,9 +136,6 @@ typedef struct sc_queue_outputs {
 typedef void sc_queue_job_function(void* context);
 
 typedef struct sc_queue_config {
-  /* told of each change (the revision moved), with the queue's lock
-   * held: it may only signal (a byte down a pipe), never call back in;
-   * NULL: no one */
   void (*changed)(void* context);
   void* changed_context;
   const ft_lens* lens;
@@ -151,13 +143,10 @@ typedef struct sc_queue_config {
   uint32_t first_hold_ms;
   sc_queue_outputs outputs;
   sc_queue_scanner scanner;
-  /* where each ended task that ran gets its record; NULL: no ledger.
-   * Added to with the queue's lock held (the ledger's own lock after
-   * it) */
   sc_ledger* ledger;
   sc_clock_function* monotonic_ms_or_null;
   void* clock_context;
-  sc_message_function* message;
+  sc_message_target message;
 } sc_queue_config;
 
 typedef enum { SC_PHASE_NONE, SC_PHASE_SWEEP, SC_PHASE_WINDOW } sc_task_phase;
@@ -192,13 +181,9 @@ typedef struct sc_queue {
   uint32_t next_id;
   uint64_t revision;
   uint64_t ended_count;
-  /* the running scan's abort flag (sc_task_context.abort_flag_or_null). One
-   * writer at a time, under the lock: set to 1 while a task runs (delete, end
-   * of job, stop), cleared only by the executor before a task starts. The scan
-   * reads it through *abort without the lock, by design: the same volatile-int
-   * contract as ft's signal-set g_abort (C99, no stdatomic, cl builds it) */
-  volatile int abort;
+  sc_atomic_flag abort;
   bool is_end_job_asked;
+  bool is_change_untold;
   uint32_t next_job_first_id;
   sc_queue_strip strips[SC_QUEUE_STRIPS];
   bool is_holding;
@@ -228,13 +213,6 @@ sc_delete_result sc_queue_delete(sc_queue* queue, uint32_t id);
 
 uint32_t sc_queue_clear_queued(sc_queue* queue);
 
-/* Ends the job (the controller gone, or a forced claim): the executor
- * aborts the running or waiting task and discards its outputs (its
- * ledger record added), stops every queued one, then parks. Finished
- * outputs stay. The job is the tasks added before this call: one added
- * after it, before the executor got to it, starts the next job and
- * stays queued. discard and the ledger run with the queue's lock held:
- * they must not call sc_queue_* themselves. */
 void sc_queue_end_job(sc_queue* queue);
 
 bool sc_queue_has_job(sc_queue* queue);

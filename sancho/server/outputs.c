@@ -30,12 +30,6 @@
 
 static outputs_config g_config;
 
-/* the task scanning now (open to close); 0: none. Written by the
- * executor alone; read by the message function, which runs on the
- * executor, in main before the executor starts, or on the stop thread
- * after it was joined */
-static uint32_t g_current_id;
-
 static sc_data g_data;
 
 typedef struct scan_stream {
@@ -52,6 +46,38 @@ typedef struct scan_stream {
 
 static scan_stream g_stream;
 static uint8_t g_companded_line[COMPANDED_LINE_MAX_BYTES];
+
+static void send_each_nonempty_line_as_an_event(uint32_t id, const char* text) {
+  const char* at = text;
+  while(*at != 0) {
+    size_t length = strcspn(at, "\n");
+    if(length > 0) {
+      char line[MESSAGE_LINE_CAPACITY_BYTES];
+      snprintf(line, sizeof line, "%.*s", (int)length, at);
+      sc_events_line(g_config.progress_line_events, id, line);
+    }
+    at += length;
+    if(*at == '\n') at++;
+  }
+}
+
+static void say_for_stream(const scan_stream* scanning,
+                           sc_message_stream stream, const char* text) {
+  FILE* log = stream == SC_MESSAGE_ERROR ? stderr : stdout;
+  fputs(text, log);
+  fflush(log);
+  send_each_nonempty_line_as_an_event(scanning->id, text);
+}
+
+static void say_for_the_open_stream(void* scanning, sc_message_stream stream,
+                                    const char* text) {
+  say_for_stream(scanning, stream, text);
+}
+
+sc_message_target outputs_message_target(void) {
+  sc_message_target target = {say_for_the_open_stream, &g_stream};
+  return target;
+}
 
 void outputs_init(const outputs_config* config) {
   g_config = *config;
@@ -181,7 +207,7 @@ static int32_t begin_image(void* context, int64_t lines,
   char text[128];
   snprintf(text, sizeof text, "reading %" PRId64 " lines of %u B\n", lines,
            block_length);
-  outputs_message(SC_MESSAGE_OUT, text);
+  say_for_stream(stream, SC_MESSAGE_OUT, text);
   return stream->is_broken ? -1 : 0;
 }
 
@@ -228,7 +254,7 @@ static void say_waits_on_a_full_ring(const scan_stream* stream) {
            "data: scanner waited for the page %" PRIu32 "x, %" PRIu32
            " ms in all, longest %" PRIu32 " ms\n",
            st.count, st.total_ms, st.longest_ms);
-  outputs_message(SC_MESSAGE_OUT, text);
+  say_for_stream(stream, SC_MESSAGE_OUT, text);
   for(uint32_t i = 0; i < st.kept_count; i++) {
     int64_t line =
       (int64_t)st.kept[i].record - stream->first_image_record_index;
@@ -239,7 +265,7 @@ static void say_waits_on_a_full_ring(const scan_stream* stream) {
       snprintf(text, sizeof text, "  wait %" PRIu32 " ms at line %" PRId64 "\n",
                st.kept[i].ms, line);
     }
-    outputs_message(SC_MESSAGE_OUT, text);
+    say_for_stream(stream, SC_MESSAGE_OUT, text);
   }
 }
 
@@ -248,7 +274,7 @@ static void end_image(void* context, int64_t kept, int64_t wanted,
   char text[128];
   snprintf(text, sizeof text, "read %" PRId64 " x %u B%s\n", kept, block_length,
            kept == wanted ? "" : " (INCOMPLETE)");
-  outputs_message(SC_MESSAGE_OUT, text);
+  say_for_stream(context, SC_MESSAGE_OUT, text);
   say_waits_on_a_full_ring(context);
 }
 
@@ -265,11 +291,10 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
   g_stream.preset = preset_name(task);
   g_stream.is_companded = task->kind == SC_TASK_PREVIEW;
   ft_companding_dark_begin(&g_stream.dark_from_calibration_lines);
-  g_current_id = id;
   g_stream.next_record_index =
     sc_data_begin(&g_data, id, g_config.running_scan_abort_flag);
   if(g_stream.next_record_index < 0) {
-    g_current_id = 0;
+    g_stream.id = 0;
     fprintf(stderr, "ftwebd: task %" PRIu32 ": stopped before its scan\n", id);
     return -1;
   }
@@ -308,7 +333,7 @@ static void close_stream(uint32_t id, uint32_t crop,
     sc_data_fail(&g_data, id, text);
   }
   sc_data_close(&g_data, id);
-  g_current_id = 0;
+  g_stream.id = 0;
 }
 
 static void close_output(void* context, uint32_t id, const sc_task* task,
@@ -317,14 +342,10 @@ static void close_output(void* context, uint32_t id, const sc_task* task,
   (void)context;
   (void)task;
   close_stream(id, crop, result, keep);
-  g_current_id = 0;
 }
 
-/* An aborted task leaves nothing: its records dropped (the page gets
- * ERROR). Never waits (the queue's lock is held). */
-static void discard_output(void* context, uint32_t id, const sc_task* task) {
+static void discard_output(void* context, uint32_t id) {
   (void)context;
-  (void)task;
   sc_data_fail(&g_data, id, "stopped");
 }
 
@@ -345,25 +366,4 @@ sc_queue_outputs outputs_for_queue(void) {
   outputs.discard = discard_output;
   outputs.progress = report_progress;
   return outputs;
-}
-
-static void send_each_nonempty_line_as_an_event(const char* text) {
-  const char* at = text;
-  while(*at != 0) {
-    size_t length = strcspn(at, "\n");
-    if(length > 0) {
-      char line[MESSAGE_LINE_CAPACITY_BYTES];
-      snprintf(line, sizeof line, "%.*s", (int)length, at);
-      sc_events_line(g_config.progress_line_events, g_current_id, line);
-    }
-    at += length;
-    if(*at == '\n') at++;
-  }
-}
-
-void outputs_message(sc_message_stream stream, const char* text) {
-  FILE* log = stream == SC_MESSAGE_ERROR ? stderr : stdout;
-  fputs(text, log);
-  fflush(log);
-  send_each_nonempty_line_as_an_event(text);
 }

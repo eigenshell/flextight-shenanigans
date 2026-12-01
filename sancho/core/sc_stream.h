@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "sancho.h"
+#include "sc_thread.h"
 
 #define SC_FLOOD_DEPTH 8
 
@@ -27,8 +28,8 @@ typedef struct sc_flood {
   sc_flood_report* report;
   void* report_context;
   sc_flood_hook* hook;
-  volatile int* abort;
-  sc_message_function* message;
+  sc_atomic_flag* abort;
+  const sc_message_target* message;
 } sc_flood;
 
 int64_t sc_read_flood(int64_t total_lines, uint16_t line_bytes,

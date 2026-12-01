@@ -7,10 +7,11 @@
 #include "ft_focus.h"
 #include "ft_preview.h"
 #include "sancho.h"
+#include "sc_thread.h"
 
 #define CLI_KEEP_TEMPLATE_VALUE (-1)
 
-extern volatile int g_ctrl_c_pressed;
+extern sc_atomic_flag g_ctrl_c_pressed;
 #define FIRST_SCAN_HOLD_AFTER_POWER_UP_MS 35000
 extern uint32_t g_first_scan_minimum_hold_ms;
 int cli_parse_pos(const char* v);
@@ -24,7 +25,9 @@ void cli_load_lens_from_focus_txt_or_built_in(void);
 void cli_print_inquiry_answer(uint32_t candidate_index,
                               const uint8_t* inquiry_response,
                               int32_t inquiry_length);
-void cli_print_message(sc_message_stream stream, const char* text);
+void cli_print_message(void* context, sc_message_stream stream,
+                       const char* text);
+extern const sc_message_target g_cli_messages;
 
 int cli_cmd_maint(int argc, char** argv);
 int32_t cli_maint_peek(const uint8_t read_buffer_command[10],

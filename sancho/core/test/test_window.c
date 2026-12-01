@@ -28,7 +28,9 @@
 static char last_error[MESSAGE_MAX];
 static char last_hold_said[MESSAGE_MAX];
 
-static void keep_message(sc_message_stream stream, const char* text) {
+static void keep_message(void* context, sc_message_stream stream,
+                         const char* text) {
+  (void)context;
   if(stream == SC_MESSAGE_ERROR) {
     snprintf(last_error, sizeof last_error, "%s", text);
   }
@@ -36,6 +38,8 @@ static void keep_message(sc_message_stream stream, const char* text) {
     snprintf(last_hold_said, sizeof last_hold_said, "%s", text);
   }
 }
+
+static const sc_message_target KEEP_MESSAGE = {keep_message, NULL};
 
 static char g_sink_trace[512];
 static const char* g_last_sink;
@@ -128,7 +132,7 @@ static int32_t refuse_scan_begin(void* context, const uint8_t* descriptor,
 }
 
 static sc_scan_sinks g_sinks;
-static volatile int g_abort;
+static sc_atomic_flag g_abort;
 
 static sc_task_context make_context(int32_t lamp, uint32_t first_hold_ms) {
   sc_task_context context;
@@ -149,7 +153,7 @@ static sc_task_context make_context(int32_t lamp, uint32_t first_hold_ms) {
   context.first_hold_ms = first_hold_ms;
   context.lens = &ft_lens_default;
   context.sinks = &g_sinks;
-  context.message = keep_message;
+  context.message = &KEEP_MESSAGE;
   return context;
 }
 
@@ -170,14 +174,15 @@ static sc_window make_window(int32_t x_um, int32_t y_um, int32_t w_um,
 static sc_window_fields plan(sc_window window) {
   sc_window_fields fields;
   memset(&fields, 0, sizeof fields);
-  CHECK(sc_plan_window(&window, &ft_lens_default, &fields, keep_message) == 0);
+  CHECK(sc_plan_window(&window, &ft_lens_default, &fields, &KEEP_MESSAGE) == 0);
   return fields;
 }
 
 static void expect_plan_refusal(sc_window window, const char* want) {
   sc_window_fields fields;
   last_error[0] = 0;
-  CHECK(sc_plan_window(&window, &ft_lens_default, &fields, keep_message) == -1);
+  CHECK(sc_plan_window(&window, &ft_lens_default, &fields, &KEEP_MESSAGE) ==
+        -1);
   if(strcmp(last_error, want) != 0) {
     fprintf(stderr, "got: %swant: %s", last_error, want);
   }
@@ -370,10 +375,11 @@ static void test_pins(void) {
   crop.ccd_steps_or_curve = -1;
   int64_t ccd = 0;
   int64_t lens = 0;
-  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, keep_message) == 0);
+  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, &KEEP_MESSAGE) ==
+        0);
   crop.w_mm = 0.001;
   last_error[0] = 0;
-  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, keep_message) ==
+  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, &KEEP_MESSAGE) ==
         -1);
   CHECK(strcmp(last_error,
                "crop: w 0.001 mm rounds to 0 pixels at 1000 "
@@ -381,7 +387,7 @@ static void test_pins(void) {
   crop.w_mm = 5;
   crop.h_mm = 0.012;
   last_error[0] = 0;
-  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, keep_message) ==
+  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, &KEEP_MESSAGE) ==
         -1);
   CHECK(strcmp(last_error,
                "crop: h 0.012 mm rounds to 0 lines at 1000 "
@@ -485,10 +491,10 @@ static void check_aborted_task_starts_no_scan(void) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
   sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
-  g_abort = 1;
+  sc_atomic_flag_set(&g_abort);
   CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_FAILED);
-  g_abort = 0;
+  sc_atomic_flag_clear(&g_abort);
   check_only_the_inquiry_was_sent();
 }
 
@@ -760,7 +766,7 @@ static test_mode classify_mode(const char* word) {
 
 static void open_scanner(void) {
   scanner_info scanner =
-    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, keep_message);
+    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, &KEEP_MESSAGE);
   CHECK(scanner.device_handle != IO_NO_SCANNER);
 }
 

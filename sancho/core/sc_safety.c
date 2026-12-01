@@ -21,7 +21,7 @@
 #define MM_PER_INCH 25.4
 
 bool sc_are_positions_ok(int64_t ccd, int64_t lens,
-                         sc_message_function* message) {
+                         const sc_message_target* message) {
   if(ft_are_positions_safe(ccd, lens)) return true;
   sc_say(message, SC_MESSAGE_ERROR,
          "CCD/lens %" PRId64 "/%" PRId64
@@ -33,7 +33,8 @@ bool sc_are_positions_ok(int64_t ccd, int64_t lens,
 }
 
 int32_t sc_check_holder_end(int64_t start_line, uint32_t lines,
-                            uint32_t resolution, sc_message_function* message) {
+                            uint32_t resolution,
+                            const sc_message_target* message) {
   long holder_lines = (long)((double)FT_PREVIEW_LINES_AT_525 *
                              resolution /
                              PREVIEW_525_PPI_RESOLUTION_FIELD);
@@ -94,7 +95,7 @@ static bool is_on_ccd_and_not_nan(double first_ccd_pixel,
 
 int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
                       int64_t* ccd_out, int64_t* lens_out,
-                      sc_message_function* message) {
+                      const sc_message_target* message) {
   const sc_crop_window* r = window;
   int64_t ccd = r->ccd_steps_or_curve, optic = r->lens_steps;
 

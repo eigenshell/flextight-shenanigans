@@ -14,14 +14,14 @@ void io_host_init(void) {
   survive_a_closed_stdout_to_send_the_end_descriptor();
 }
 
-static volatile int* g_flag;
+static io_stop_function* g_stop;
 static sigset_t g_sigs;
 
 static void* take_signals_so_no_blocking_sg_io_orphans_its_command(void* arg) {
   int sig;
   (void)arg;
   for(;;)
-    if(sigwait(&g_sigs, &sig) == 0) *g_flag = 1;
+    if(sigwait(&g_sigs, &sig) == 0) g_stop();
   return NULL;
 }
 
@@ -30,9 +30,9 @@ static int block_in_this_and_every_thread_started_later(
   return pthread_sigmask(SIG_BLOCK, signals, NULL);
 }
 
-int32_t io_catch_ctrl_c(volatile int* abort_flag) {
+int32_t io_catch_ctrl_c(io_stop_function* stop) {
   pthread_t t;
-  g_flag = abort_flag;
+  g_stop = stop;
   sigemptyset(&g_sigs);
   sigaddset(&g_sigs, SIGINT);
   sigaddset(&g_sigs, SIGTERM);

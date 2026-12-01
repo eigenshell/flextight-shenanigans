@@ -17,27 +17,29 @@ static const char* g_path;
 #define READ_LIMIT_BYTES_TO_SEE_AN_OVERLONG_MAP (FT_FOCUSMAP_TEXT_BYTES + 1)
 static bool g_is_corrupt_map_still_in_place;
 
-static int32_t store_whole_text_synced(void* context, const ft_focusmap* map) {
+static int32_t store_whole_text_synced(void* context, const char* text,
+                                       size_t length) {
   (void)context;
   if(g_is_corrupt_map_still_in_place) {
     fprintf(stderr, "ftwebd: %s is corrupt and still there: not written\n",
             g_path);
     return -1;
   }
-  char* text = malloc(FT_FOCUSMAP_TEXT_BYTES);
-  if(text == NULL) {
-    fprintf(stderr, "ftwebd: cannot write %s (out of memory)\n", g_path);
-    return -1;
-  }
-  size_t length = ft_format_focusmap(map, text, FT_FOCUSMAP_TEXT_BYTES);
-  int written =
-    length < FT_FOCUSMAP_TEXT_BYTES ? task_sync_file(g_path, text, length) : -1;
-  free(text);
-  if(written != 0) {
+  if(task_sync_file(g_path, text, length) != 0) {
     fprintf(stderr, "ftwebd: cannot write %s\n", g_path);
     return -1;
   }
   return 0;
+}
+
+int32_t focusmap_flush(sc_focusmap* focusmap) {
+  char* text = malloc(FT_FOCUSMAP_TEXT_BYTES);
+  if(text == NULL) {
+    fprintf(stderr, "ftwebd: cannot write %s (out of memory)\n", g_path);
+  }
+  int32_t flushed = sc_focusmap_flush(focusmap, text, FT_FOCUSMAP_TEXT_BYTES);
+  free(text);
+  return flushed;
 }
 
 static int32_t refuse(const char* why) {

@@ -12,14 +12,20 @@ UPLOAD_SOURCES = test_upload.c ../io_scsi_pico.c ../sc_pico_scsi.c \
 UPLOAD_HEADERS = $(HEADERS) ../io_scsi_pico.h ../../../ftio/io_scsi.h \
 	../../core/sc_firmware.h ../../core/sc_commands.h ../../core/sc_internal.h \
 	../../core/sancho.h ../../../libft/core/ft_upload.h
+THREAD_INC = -DSC_THREAD_PICO -Isdk -I.. -I../../core -I../../../libft
+THREAD_SOURCES = test_thread_pico.c ../sc_thread_pico.c
+THREAD_HEADERS = ../../core/sc_thread.h ../sc_pico_flash.h ../sc_pico_runtime.h \
+	../../../libft/test/ftest.h $(wildcard sdk/*/*.h)
 
-test: test_scsi test_upload
+test: test_scsi test_upload test_thread_pico
 	./test_scsi
 	./test_upload
+	./test_thread_pico
 
-sanitize: test_scsi_sanitized test_upload_sanitized
+sanitize: test_scsi_sanitized test_upload_sanitized test_thread_pico_sanitized
 	./test_scsi_sanitized
 	./test_upload_sanitized
+	./test_thread_pico_sanitized
 
 test_scsi: $(SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) $(INC) -o $@ $(SOURCES)
@@ -33,7 +39,14 @@ test_upload: $(UPLOAD_SOURCES) $(UPLOAD_HEADERS)
 test_upload_sanitized: $(UPLOAD_SOURCES) $(UPLOAD_HEADERS)
 	$(CC) $(CFLAGS) $(SANITIZE) $(UPLOAD_INC) -o $@ $(UPLOAD_SOURCES)
 
+test_thread_pico: $(THREAD_SOURCES) $(THREAD_HEADERS)
+	$(CC) $(CFLAGS) $(THREAD_INC) -o $@ $(THREAD_SOURCES)
+
+test_thread_pico_sanitized: $(THREAD_SOURCES) $(THREAD_HEADERS)
+	$(CC) $(CFLAGS) $(SANITIZE) $(THREAD_INC) -o $@ $(THREAD_SOURCES)
+
 clean:
-	rm -f test_scsi test_scsi_sanitized test_upload test_upload_sanitized
+	rm -f test_scsi test_scsi_sanitized test_upload test_upload_sanitized \
+		test_thread_pico test_thread_pico_sanitized
 
 .PHONY: test sanitize clean

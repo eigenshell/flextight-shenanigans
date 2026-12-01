@@ -59,7 +59,7 @@ static void write_resolution_field(uint8_t* descriptor,
                         position_within_max);
 }
 
-int32_t sc_wait_settled(uint32_t timeout_ms, sc_message_function* message) {
+int32_t sc_wait_settled(uint32_t timeout_ms, const sc_message_target* message) {
   uint32_t start_ms = io_monotonic_ms();
   int32_t last = -1;
   bool seen_busy = false;
@@ -84,7 +84,7 @@ int32_t sc_wait_settled(uint32_t timeout_ms, sc_message_function* message) {
 }
 
 int32_t sc_wait_move(uint32_t min_ms, uint32_t timeout_ms, const char* what,
-                     sc_message_function* message) {
+                     const sc_message_target* message) {
   uint32_t start_ms = io_monotonic_ms();
   int32_t last = -1;
   for(;;) {
@@ -110,7 +110,7 @@ int32_t sc_wait_move(uint32_t min_ms, uint32_t timeout_ms, const char* what,
 }
 
 int32_t sc_move_to(int64_t position, const char* why,
-                   sc_message_function* message) {
+                   const sc_message_target* message) {
   if(!(position >= 0 && position <= SC_POSITION_MAX)) {
     sc_say(message, SC_MESSAGE_ERROR,
            "refusing position %" PRId64 " (observed range 0..%ld)\n", position,
@@ -141,7 +141,7 @@ int32_t sc_move_to(int64_t position, const char* why,
   return 0;
 }
 
-int32_t sc_park(sc_message_function* message) {
+int32_t sc_park(const sc_message_target* message) {
   sc_say(message, SC_MESSAGE_OUT,
          "park -> %" PRId64 " (FlexColor shutdown descriptor)\n",
          read_resolution_field(FLEXCOLOR_SHUTDOWN_SESSION4_SEQ67705));
@@ -163,8 +163,8 @@ int32_t sc_park(sc_message_function* message) {
   return 0;
 }
 
-int32_t sc_move_by(int64_t delta, int32_t steps, volatile int* abort,
-                   sc_message_function* message) {
+int32_t sc_move_by(int64_t delta, int32_t steps, sc_atomic_flag* abort,
+                   const sc_message_target* message) {
   if(steps < 1) steps = 1;
   if(steps > MOVE_BY_MAX_STEPS) {
     sc_say(message, SC_MESSAGE_ERROR, "steps capped at 50\n");
@@ -185,7 +185,7 @@ int32_t sc_move_by(int64_t delta, int32_t steps, volatile int* abort,
     if(sc_park(message) != 0) return -1;
   }
   for(int32_t step = 0; step < steps; step++) {
-    if(*abort) {
+    if(sc_atomic_flag_is_set(abort)) {
       sc_say(message, SC_MESSAGE_OUT,
              "interrupted after %" PRId32 " of %" PRId32 " steps\n", step,
              steps);

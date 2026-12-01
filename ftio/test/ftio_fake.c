@@ -484,8 +484,8 @@ int32_t io_reset_bus_if_scanner_alone(io_failure_lines_function* say,
   return -1;
 }
 
-int32_t io_catch_ctrl_c(volatile int* abort_flag) {
-  (void)abort_flag;
+int32_t io_catch_ctrl_c(io_stop_function* stop) {
+  (void)stop;
   return 0;
 }
 

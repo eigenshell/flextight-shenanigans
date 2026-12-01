@@ -8,4 +8,6 @@
 
 int32_t focusmap_init(sc_focusmap* focusmap, const char* path);
 
+int32_t focusmap_flush(sc_focusmap* focusmap);
+
 #endif

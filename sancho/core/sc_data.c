@@ -66,7 +66,16 @@ static bool is_reader_gone_locked(const sc_data* data) {
 
 static void wake_readers_locked(sc_data* data) {
   sc_lock_wake(&data->lock);
-  if(data->wake != NULL) data->wake(data->wake_context);
+  data->is_wake_untold = true;
+}
+
+static void give_lock_then_wake(sc_data* data) {
+  bool is_woken = data->is_wake_untold;
+  data->is_wake_untold = false;
+  sc_signal_only_wake_function* wake = data->wake;
+  void* context = data->wake_context;
+  sc_lock_give(&data->lock);
+  if(is_woken && wake != NULL) wake(context);
 }
 
 void sc_data_set_wake(sc_data* data, sc_signal_only_wake_function* function,
@@ -74,7 +83,7 @@ void sc_data_set_wake(sc_data* data, sc_signal_only_wake_function* function,
   sc_lock_take(&data->lock);
   data->wake = function;
   data->wake_context = context;
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
 }
 
 void sc_data_init(sc_data* data) {
@@ -86,6 +95,7 @@ void sc_data_init(sc_data* data) {
   data->is_failed = false;
   data->is_unread = false;
   data->is_scanning = false;
+  data->is_wake_untold = false;
   data->newest_reader = 0;
   data->now_ms = NULL;
   data->unread = NULL;
@@ -101,23 +111,25 @@ void sc_data_watch(sc_data* data, sc_data_clock_function* now_ms,
   data->unread = unread;
   data->watch_context = context;
   restart_reader_timeout_locked(data);
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
 }
 
 void sc_data_destroy(sc_data* data) { sc_lock_destroy(&data->lock); }
 
-static bool is_aborted(volatile int* abort) { return abort != NULL && *abort; }
+static bool is_aborted(sc_atomic_flag* abort) {
+  return abort != NULL && sc_atomic_flag_is_set(abort);
+}
 
 static void fail_locked(sc_data* data, const char* text);
 
-int64_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort) {
+int64_t sc_data_begin(sc_data* data, uint32_t task, sc_atomic_flag* abort) {
   sc_lock_take(&data->lock);
   while(data->task != task &&
         data->task != SC_DATA_NO_TASK &&
         data->used_bytes > 0 &&
         data->is_failed == false) {
     if(is_aborted(abort)) {
-      sc_lock_give(&data->lock);
+      give_lock_then_wake(data);
       return -1;
     }
     if(is_reader_gone_locked(data)) {
@@ -139,14 +151,14 @@ int64_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort) {
   memset(&data->stalls, 0, sizeof data->stalls);
   wake_readers_locked(data);
   int64_t next = data->next_index;
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
   return next;
 }
 
 sc_data_stalls sc_data_get_stalls(sc_data* data) {
   sc_lock_take(&data->lock);
   sc_data_stalls stalls = data->stalls;
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
   return stalls;
 }
 
@@ -168,7 +180,7 @@ static void count_stall_locked(sc_data* data, uint32_t record,
 void sc_data_close(sc_data* data, uint32_t task) {
   sc_lock_take(&data->lock);
   if(data->task == task) data->is_scanning = false;
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
 }
 
 static uint32_t append_locked(sc_data* data, sc_data_type type,
@@ -189,7 +201,7 @@ static uint32_t append_locked(sc_data* data, sc_data_type type,
 
 int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
                      const uint8_t* bytes, uint32_t length,
-                     volatile int* abort) {
+                     sc_atomic_flag* abort) {
   if(length > SC_DATA_PAYLOAD_MAX) return -1;
   size_t needed = SC_DATA_HEAD_BYTES + (size_t)length;
   sc_lock_take(&data->lock);
@@ -197,7 +209,7 @@ int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
   uint32_t waited_from = 0;
   for(;;) {
     if(data->task != task || data->is_failed || is_aborted(abort)) {
-      sc_lock_give(&data->lock);
+      give_lock_then_wake(data);
       return -1;
     }
     if(SC_DATA_RING_BYTES - data->used_bytes >= needed) break;
@@ -206,7 +218,7 @@ int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
       data->is_unread = true;
       sc_data_unread_function* unread = data->unread;
       void* context = data->watch_context;
-      sc_lock_give(&data->lock);
+      give_lock_then_wake(data);
       if(unread != NULL) unread(context, task);
       return -1;
     }
@@ -222,7 +234,7 @@ int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
       ms_elapsed_across_clock_wrap(read_clock_locked(data), waited_from));
   }
   uint32_t index = append_locked(data, type, bytes, length);
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
   return index;
 }
 
@@ -239,7 +251,7 @@ static void fail_locked(sc_data* data, const char* text) {
 void sc_data_fail(sc_data* data, uint32_t task, const char* text) {
   sc_lock_take(&data->lock);
   if(data->task == task && data->is_unread == false) fail_locked(data, text);
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
 }
 
 static void free_below_locked(sc_data* data, uint32_t record) {
@@ -268,7 +280,7 @@ bool sc_data_ack(sc_data* data, uint32_t task, uint32_t free_below_record) {
     free_below_locked(data, free_below_record);
     restart_reader_timeout_locked(data);
   }
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
   return is_own;
 }
 
@@ -282,7 +294,7 @@ void sc_data_drop(sc_data* data) {
     forget_records_locked(data);
     wake_readers_locked(data);
   }
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
 }
 
 uint32_t sc_data_attach(sc_data* data, uint32_t task, uint32_t from_record) {
@@ -290,7 +302,7 @@ uint32_t sc_data_attach(sc_data* data, uint32_t task, uint32_t from_record) {
   uint32_t reader = ++data->newest_reader;
   if(data->task == task) free_below_locked(data, from_record);
   wake_readers_locked(data);
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
   return reader;
 }
 
@@ -317,7 +329,7 @@ sc_data_read_result sc_data_read(sc_data* data, uint32_t task, uint32_t reader,
   bool has_waited = false;
   for(;;) {
     if(data->newest_reader != reader) {
-      sc_lock_give(&data->lock);
+      give_lock_then_wake(data);
       return SC_DATA_REPLACED;
     }
     if(data->task == task) {
@@ -327,7 +339,7 @@ sc_data_read_result sc_data_read(sc_data* data, uint32_t task, uint32_t reader,
     if(has_waited || wait_ms == 0) {
       sc_data_read_result result =
         data->task == task ? SC_DATA_NOTHING : SC_DATA_ELSEWHERE;
-      sc_lock_give(&data->lock);
+      give_lock_then_wake(data);
       return result;
     }
     sc_lock_wait(&data->lock, wait_ms);
@@ -339,7 +351,7 @@ sc_data_read_result sc_data_read(sc_data* data, uint32_t task, uint32_t reader,
   *record_bytes = bytes;
   (*cursor)++;
   restart_reader_timeout_locked(data);
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
   return SC_DATA_GOT;
 }
 
@@ -360,6 +372,6 @@ bool sc_data_read_part(sc_data* data, uint32_t task, uint32_t reader,
       restart_reader_timeout_locked(data);
     }
   }
-  sc_lock_give(&data->lock);
+  give_lock_then_wake(data);
   return is_there;
 }

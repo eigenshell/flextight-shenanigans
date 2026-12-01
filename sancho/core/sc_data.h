@@ -59,8 +59,6 @@ typedef struct sc_data_stalls {
   sc_data_stall kept[SC_DATA_STALLS_KEPT];
 } sc_data_stalls;
 
-/* Called with the lock held, from any thread, at every change a reader
- * waits on. */
 #ifndef SC_WAKE_FUNCTION
 #define SC_WAKE_FUNCTION
 typedef void sc_signal_only_wake_function(void* context);
@@ -74,6 +72,7 @@ typedef struct sc_data {
   bool is_failed;
   bool is_unread;
   bool is_scanning;
+  bool is_wake_untold;
   uint32_t newest_reader;
   uint32_t seek_index;
   size_t seek_offset;
@@ -101,18 +100,14 @@ void sc_data_destroy(sc_data* data);
 void sc_data_set_wake(sc_data* data, sc_signal_only_wake_function* wake,
                       void* context);
 
-int64_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort);
+int64_t sc_data_begin(sc_data* data, uint32_t task, sc_atomic_flag* abort);
 
 void sc_data_close(sc_data* data, uint32_t task);
 
 int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
                      const uint8_t* bytes, uint32_t length,
-                     volatile int* abort);
+                     sc_atomic_flag* abort);
 
-/* task leaves no data: every record dropped, then one ERROR of text
- * (cut to fit); a task failed for want of a reader keeps its
- * SC_DATA_NO_READER. Never waits (the ring is empty then): safe under the
- * queue's lock. Nothing when the ring is not task's. */
 void sc_data_fail(sc_data* data, uint32_t task, const char* text);
 
 bool sc_data_ack(sc_data* data, uint32_t task, uint32_t free_below_record);

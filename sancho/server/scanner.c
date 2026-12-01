@@ -41,18 +41,19 @@ void scanner_init(const scanner_config* config_outliving_the_run) {
   g_config = *config_outliving_the_run;
 }
 
-static sc_message_function* message_function_unless_repeat(void) {
-  return g_is_repeat_of_last_failure ? NULL : g_config.message;
+static const sc_message_target* message_unless_repeat(void) {
+  return g_is_repeat_of_last_failure ? NULL : &g_config.message;
 }
 
 static void say(sc_message_stream stream, const char* format, ...) {
-  if(g_config.message == NULL || g_is_repeat_of_last_failure) return;
+  sc_message_function* function = g_config.message.function;
+  if(function == NULL || g_is_repeat_of_last_failure) return;
   char text[MESSAGE_CAPACITY_BYTES];
   va_list arguments;
   va_start(arguments, format);
   vsnprintf(text, sizeof text, format, arguments);
   va_end(arguments);
-  g_config.message(stream, text);
+  function(g_config.message.context, stream, text);
 }
 
 static int32_t find_first_openable_microcode_path(
@@ -128,8 +129,8 @@ static int32_t upload_stored_image_else_file(void) {
     return -1;
   }
   microcode_note_upload(MICROCODE_UPLOADING, NULL);
-  sc_upload_result result = sc_upload_microcode(
-    image, MICROCODE_BYTES, message_function_unless_repeat(), NULL);
+  sc_upload_result result =
+    sc_upload_microcode(image, MICROCODE_BYTES, message_unless_repeat(), NULL);
   free(image);
   switch(result) {
     case SC_UPLOAD_DONE:
@@ -167,8 +168,8 @@ static void close_scanner(void) {
 static int32_t reopen(void) {
   close_scanner();
   g_is_repeat_of_last_failure = g_last_reopen == NO_SCANNER_ANSWERED;
-  scanner_info info = sc_find_and_open_scanner(
-    SC_PREFER_MICROCODE, NULL, message_function_unless_repeat());
+  scanner_info info = sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL,
+                                               message_unless_repeat());
   if(info.device_handle == IO_NO_SCANNER) {
     say(SC_MESSAGE_ERROR, "ftwebd: no scanner answered\n");
     g_is_repeat_of_last_failure = false;
@@ -249,8 +250,8 @@ static uint32_t hold_ms_raised_for_a_cold_lamp(uint32_t hold_ms) {
 
 static void lose_scanner_if_failed_unaborted(sc_window_outcome outcome,
                                              const sc_task_context* task) {
-  bool is_aborted =
-    task->abort_flag_or_null != NULL && *task->abort_flag_or_null != 0;
+  bool is_aborted = task->abort_flag_or_null != NULL &&
+                    sc_atomic_flag_is_set(task->abort_flag_or_null);
   if(outcome == SC_WINDOW_FAILED && is_aborted == false) {
     g_must_reopen_before_next = true;
   }
@@ -293,7 +294,7 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
   return outcome;
 }
 
-static int32_t park(void* context, sc_message_function* message) {
+static int32_t park(void* context, const sc_message_target* message) {
   (void)context;
   pthread_mutex_lock(&g_scanner_lock);
   int32_t answer = -1;

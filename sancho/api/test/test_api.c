@@ -447,9 +447,10 @@ static void fake_gone(void* context) {
   g_gone++;
 }
 
-static int32_t keep_nothing(void* context, const ft_focusmap* map) {
+static int32_t keep_nothing(void* context, const char* text, size_t length) {
   (void)context;
-  (void)map;
+  (void)text;
+  (void)length;
   return 0;
 }
 

@@ -19,7 +19,7 @@ extern int32_t g_kept_inquiry_length;
 #define SC_MESSAGE_MAX (4096 + 512)
 #endif
 
-void sc_say(sc_message_function* message_or_null, sc_message_stream stream,
+void sc_say(const sc_message_target* message_or_null, sc_message_stream stream,
             const char* format, ...);
 
 #endif

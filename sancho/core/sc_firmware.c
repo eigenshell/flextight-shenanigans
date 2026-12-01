@@ -27,7 +27,7 @@
 #define CHUNK_FIRST_SEGMENT_HIGH_BYTE 0x30
 
 static int32_t await_microcode_on_this_or_another_candidate(
-  sc_message_function* message, sc_inquiry_report* report) {
+  const sc_message_target* message, sc_inquiry_report* report) {
   uint32_t start_ms = io_monotonic_ms();
   memset(g_kept_inquiry, 0, sizeof g_kept_inquiry);
   int32_t response = -1;
@@ -58,9 +58,9 @@ static int32_t await_microcode_on_this_or_another_candidate(
   return -1;
 }
 
-static int32_t wait_for_loader_idle_after_trailer(uint32_t start_ms,
-                                                  sc_message_function* message,
-                                                  sc_inquiry_report* report) {
+static int32_t wait_for_loader_idle_after_trailer(
+  uint32_t start_ms, const sc_message_target* message,
+  sc_inquiry_report* report) {
   int32_t last = NO_STATUS_SEEN_YET;
   uint32_t fails = 0;
   for(;;) {
@@ -104,7 +104,7 @@ static int32_t wait_for_loader_idle_after_trailer(uint32_t start_ms,
 }
 
 static void read_loader_page_d800_before_chunks_as_flexcolor_does(
-  uint8_t page_out[LOADER_D800_PAGE_LENGTH], sc_message_function* message) {
+  uint8_t page_out[LOADER_D800_PAGE_LENGTH], const sc_message_target* message) {
   static const uint8_t page_command[10] = {
     0x3c, 0, 0xd8, 0, 0, 0, 0, 0, LOADER_D800_PAGE_LENGTH, 0};
   int32_t response =
@@ -116,7 +116,7 @@ static void read_loader_page_d800_before_chunks_as_flexcolor_does(
 
 static int32_t send_chunks_or_fail_before_any_trailer(
   const uint8_t* image, uint8_t* packet, size_t packet_size,
-  sc_message_function* message) {
+  const sc_message_target* message) {
   for(uint32_t i = 0; i < FT_UPLOAD_CHUNK_COUNT; i++) {
     const uint8_t* code = image + (size_t)i * FT_UPLOAD_CHUNK_BYTES;
     uint8_t command[10];
@@ -144,7 +144,7 @@ static int32_t send_chunks_or_fail_before_any_trailer(
 }
 
 sc_upload_result sc_upload_microcode(const uint8_t* image, size_t length,
-                                     sc_message_function* message,
+                                     const sc_message_target* message,
                                      sc_inquiry_report* report) {
   static uint8_t packet[FT_UPLOAD_CHUNK_BYTES + CHUNK_HEADER_BYTES];
   uint8_t inquiry_response[SC_INQUIRY_LENGTH];

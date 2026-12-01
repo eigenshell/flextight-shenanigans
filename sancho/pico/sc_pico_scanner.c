@@ -58,7 +58,7 @@ typedef struct shared_under_lock_state {
 
 static struct {
   const sc_flash* data;
-  sc_message_function* message;
+  sc_message_target message;
   sc_queue* queue;
   sc_events* events_told_outside_lock;
   executor_only_state executor;
@@ -114,18 +114,18 @@ static void note_upload(upload_state state, const char* error) {
   tell_page_microcode_changed();
 }
 
-static sc_message_function* words(void) {
-  return S.executor.is_quiet ? NULL : S.message;
+static const sc_message_target* words(void) {
+  return S.executor.is_quiet ? NULL : &S.message;
 }
 
 static void say(const char* format, ...) {
-  if(S.message == NULL || S.executor.is_quiet) return;
+  if(S.message.function == NULL || S.executor.is_quiet) return;
   char text[MESSAGE_CAPACITY];
   va_list arguments;
   va_start(arguments, format);
   vsnprintf(text, sizeof text, format, arguments);
   va_end(arguments);
-  S.message(SC_MESSAGE_ERROR, text);
+  S.message.function(S.message.context, SC_MESSAGE_ERROR, text);
 }
 
 static void keep_reason(const char* reason) {
@@ -232,8 +232,8 @@ static uint32_t next_hold(uint32_t hold_ms) {
 
 static void note_outcome(sc_window_outcome outcome,
                          const sc_task_context* task) {
-  bool is_aborted =
-    task->abort_flag_or_null != NULL && *task->abort_flag_or_null != 0;
+  bool is_aborted = task->abort_flag_or_null != NULL &&
+                    sc_atomic_flag_is_set(task->abort_flag_or_null);
   if(outcome == SC_WINDOW_FAILED && is_aborted == false) {
     S.executor.is_lost = true;
   }
@@ -269,7 +269,7 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
   return outcome;
 }
 
-static int32_t park(void* context, sc_message_function* message) {
+static int32_t park(void* context, const sc_message_target* message) {
   (void)context;
   if(is_ready() == false) return -1;
   int32_t answer = sc_park(message);
@@ -305,7 +305,7 @@ static void bring_up_after_post_job(void* context) {
   tell_page_microcode_changed();
 }
 
-void sc_pico_scanner_init(const sc_flash* data, sc_message_function* message,
+void sc_pico_scanner_init(const sc_flash* data, sc_message_target message,
                           sc_events* events_told_outside_lock) {
   memset(&S, 0, sizeof S);
   S.data = data;

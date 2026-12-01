@@ -176,9 +176,17 @@ static void test_widest_lines_wrap_the_ring_whole_two_at_a_time(void) {
   sc_data_destroy(&g_data);
 }
 
-static volatile int g_abort;
-static volatile uint32_t g_pushed;
-static volatile bool g_push_failed;
+static sc_atomic_flag g_abort;
+static uint32_t g_pushed;
+static sc_atomic_flag g_push_failed;
+
+static uint32_t read_shared(const uint32_t* value) {
+  return __atomic_load_n(value, __ATOMIC_SEQ_CST);
+}
+
+static void write_shared(uint32_t* value, uint32_t new_value) {
+  __atomic_store_n(value, new_value, __ATOMIC_SEQ_CST);
+}
 
 static void push_widest_lines_until_aborted(void* argument) {
   static uint8_t line[WIDEST_LINE_BYTES];
@@ -186,10 +194,10 @@ static void push_widest_lines_until_aborted(void* argument) {
   for(uint32_t k = 0; k < 20; k++) {
     if(sc_data_push(&g_data, 1, SC_DATA_IMAGE, line, sizeof line, &g_abort) <
        0) {
-      g_push_failed = true;
+      sc_atomic_flag_set(&g_push_failed);
       return;
     }
-    g_pushed = k + 1;
+    write_shared(&g_pushed, k + 1);
   }
 }
 
@@ -205,22 +213,22 @@ static void wait_ms(uint32_t ms) {
 static void test_full_ring_holds_the_pusher_until_an_ack_or_abort(void) {
   sc_data_init(&g_data);
   CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
-  g_abort = 0;
-  g_pushed = 0;
-  g_push_failed = false;
+  sc_atomic_flag_clear(&g_abort);
+  write_shared(&g_pushed, 0);
+  sc_atomic_flag_clear(&g_push_failed);
   sc_thread thread;
   CHECK(sc_thread_start(&thread, push_widest_lines_until_aborted, NULL) == 0);
   wait_ms(300);
-  uint32_t held = g_pushed;
+  uint32_t held = read_shared(&g_pushed);
   CHECK(held == SC_DATA_RING_BYTES / (SC_DATA_HEAD_BYTES + WIDEST_LINE_BYTES));
   wait_ms(300);
-  CHECK(g_pushed == held);
+  CHECK(read_shared(&g_pushed) == held);
   CHECK(sc_data_ack(&g_data, 1, 2));
   wait_ms(300);
-  CHECK(g_pushed == held + 2);
-  g_abort = 1;
+  CHECK(read_shared(&g_pushed) == held + 2);
+  sc_atomic_flag_set(&g_abort);
   sc_thread_join(&thread);
-  CHECK(g_push_failed);
+  CHECK(sc_atomic_flag_is_set(&g_push_failed));
   sc_data_close(&g_data, 1);
   sc_data_destroy(&g_data);
 }
@@ -238,14 +246,15 @@ static void check_failed_task_leaves_only_its_error(void) {
 }
 
 static void check_next_task_waits_for_unacked_records_until_aborted(void) {
-  volatile int abort = 1;
+  sc_atomic_flag abort;
+  sc_atomic_flag_set(&abort);
   CHECK(sc_data_begin(&g_data, 2, &abort) == 0);
   push_lines_filled_with_their_index(2, 0, 2, 100);
   sc_data_close(&g_data, 2);
   CHECK(sc_data_begin(&g_data, 3, &abort) == -1);
   CHECK(g_data.task == 2);
   CHECK(sc_data_ack(&g_data, 2, 2));
-  abort = 0;
+  sc_atomic_flag_clear(&abort);
   CHECK(sc_data_begin(&g_data, 3, &abort) == 0);
   CHECK(g_data.task == 3 && g_data.next_index == 0);
 }
@@ -316,33 +325,37 @@ static void test_two_pushers_each_get_their_own_records_index(void) {
   sc_data_destroy(&g_data);
 }
 
-static volatile uint32_t g_now_ms;
-static volatile uint32_t g_unread_task;
+static uint32_t g_now_ms;
+static uint32_t g_unread_task;
+
+static void advance_fake_clock_ms(uint32_t ms) {
+  write_shared(&g_now_ms, read_shared(&g_now_ms) + ms);
+}
 
 static uint32_t fake_clock(void* context) {
   (void)context;
-  return g_now_ms;
+  return read_shared(&g_now_ms);
 }
 
 static void heard_unread(void* context, uint32_t task) {
   (void)context;
-  g_unread_task = task;
+  write_shared(&g_unread_task, task);
 }
 
 static void watch_fake_clock_near_its_wrap(void) {
-  g_now_ms = UINT32_MAX - 1000;
-  g_unread_task = 0;
+  write_shared(&g_now_ms, UINT32_MAX - 1000);
+  write_shared(&g_unread_task, 0);
   sc_data_watch(&g_data, fake_clock, heard_unread, NULL);
 }
 
 static void start_pusher_on_a_full_ring(sc_thread* thread) {
   CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
-  g_abort = 0;
-  g_pushed = 0;
-  g_push_failed = false;
+  sc_atomic_flag_clear(&g_abort);
+  write_shared(&g_pushed, 0);
+  sc_atomic_flag_clear(&g_push_failed);
   CHECK(sc_thread_start(thread, push_widest_lines_until_aborted, NULL) == 0);
   wait_ms(300);
-  CHECK(g_pushed ==
+  CHECK(read_shared(&g_pushed) ==
         SC_DATA_RING_BYTES / (SC_DATA_HEAD_BYTES + WIDEST_LINE_BYTES));
 }
 
@@ -351,14 +364,17 @@ static void test_unread_task_fails_no_reader_and_keeps_that_reason(void) {
   watch_fake_clock_near_its_wrap();
   sc_thread thread;
   start_pusher_on_a_full_ring(&thread);
-  uint32_t held = g_pushed;
-  g_now_ms += SC_DATA_READER_TIMEOUT_MS - 1;
+  uint32_t held = read_shared(&g_pushed);
+  advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1);
   wait_ms(300);
-  CHECK(g_pushed == held && g_push_failed == false && g_unread_task == 0);
-  g_now_ms += 1;
+  CHECK(read_shared(&g_pushed) == held &&
+        sc_atomic_flag_is_set(&g_push_failed) == false &&
+        read_shared(&g_unread_task) == 0);
+  advance_fake_clock_ms(1);
   sc_thread_join(&thread);
-  CHECK(g_push_failed && g_pushed == held);
-  CHECK(g_unread_task == 1);
+  CHECK(sc_atomic_flag_is_set(&g_push_failed) &&
+        read_shared(&g_pushed) == held);
+  CHECK(read_shared(&g_unread_task) == 1);
   uint32_t reader = sc_data_attach(&g_data, 1, 0);
   uint32_t cursor = 0, index, length;
   uint8_t type;
@@ -379,25 +395,28 @@ static void test_ack_or_read_restarts_the_reader_timeout(void) {
   watch_fake_clock_near_its_wrap();
   sc_thread thread;
   start_pusher_on_a_full_ring(&thread);
-  uint32_t held = g_pushed;
-  g_now_ms += SC_DATA_READER_TIMEOUT_MS - 1000;
+  uint32_t held = read_shared(&g_pushed);
+  advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1000);
   CHECK(sc_data_ack(&g_data, 1, 1));
   wait_ms(300);
-  CHECK(g_pushed == held + 1);
-  g_now_ms += SC_DATA_READER_TIMEOUT_MS - 1000;
+  CHECK(read_shared(&g_pushed) == held + 1);
+  advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1000);
   wait_ms(300);
-  CHECK(g_pushed == held + 1 && g_push_failed == false);
-  CHECK(g_unread_task == 0);
+  CHECK(read_shared(&g_pushed) == held + 1 &&
+        sc_atomic_flag_is_set(&g_push_failed) == false);
+  CHECK(read_shared(&g_unread_task) == 0);
   uint32_t reader = sc_data_attach(&g_data, 1, 0);
   uint32_t cursor = 0, index, length;
   uint8_t type;
   CHECK(read_one_without_waiting(1, reader, &cursor, &type, &index, &length));
-  g_now_ms += SC_DATA_READER_TIMEOUT_MS - 1000;
+  advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1000);
   wait_ms(300);
-  CHECK(g_push_failed == false && g_unread_task == 0);
-  g_now_ms += 1000;
+  CHECK(sc_atomic_flag_is_set(&g_push_failed) == false &&
+        read_shared(&g_unread_task) == 0);
+  advance_fake_clock_ms(1000);
   sc_thread_join(&thread);
-  CHECK(g_push_failed && g_unread_task == 1);
+  CHECK(sc_atomic_flag_is_set(&g_push_failed) &&
+        read_shared(&g_unread_task) == 1);
   sc_data_close(&g_data, 1);
   sc_data_destroy(&g_data);
 }
@@ -408,16 +427,17 @@ static void test_next_task_takes_the_ring_once_nobody_reads_it(void) {
   CHECK(sc_data_begin(&g_data, 2, NULL) == 0);
   push_lines_filled_with_their_index(2, 0, 2, 100);
   sc_data_close(&g_data, 2);
-  volatile int abort = 1;
-  g_now_ms += SC_DATA_READER_TIMEOUT_MS - 1;
+  sc_atomic_flag abort;
+  sc_atomic_flag_set(&abort);
+  advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1);
   CHECK(sc_data_begin(&g_data, 3, &abort) == -1);
   CHECK(g_data.task == 2 && g_data.used_bytes > 0);
-  g_now_ms += 1;
-  abort = 0;
+  advance_fake_clock_ms(1);
+  sc_atomic_flag_clear(&abort);
   CHECK(sc_data_begin(&g_data, 3, &abort) == 0);
   CHECK(g_data.task == 3 && g_data.next_index == 0 && g_data.used_bytes == 0);
   CHECK(g_data.is_failed == false && g_data.is_unread == false);
-  CHECK(g_unread_task == 0);
+  CHECK(read_shared(&g_unread_task) == 0);
   push_lines_filled_with_their_index(3, 0, 1, 100);
   sc_data_close(&g_data, 3);
   sc_data_destroy(&g_data);
@@ -428,16 +448,16 @@ static void test_stalls_count_every_wait_across_the_clock_wrap(void) {
   watch_fake_clock_near_its_wrap();
   sc_thread thread;
   start_pusher_on_a_full_ring(&thread);
-  uint32_t held = g_pushed;
-  g_now_ms += SC_DATA_STALL_KEEP_MS - 50;
+  uint32_t held = read_shared(&g_pushed);
+  advance_fake_clock_ms(SC_DATA_STALL_KEEP_MS - 50);
   CHECK(sc_data_ack(&g_data, 1, 1));
   wait_ms(300);
-  CHECK(g_pushed == held + 1);
-  g_now_ms += 1100;
+  CHECK(read_shared(&g_pushed) == held + 1);
+  advance_fake_clock_ms(1100);
   CHECK(sc_data_ack(&g_data, 1, 2));
   wait_ms(300);
-  CHECK(g_pushed == held + 2);
-  g_abort = 1;
+  CHECK(read_shared(&g_pushed) == held + 2);
+  sc_atomic_flag_set(&g_abort);
   sc_thread_join(&thread);
   sc_data_stalls stalls = sc_data_get_stalls(&g_data);
   CHECK(stalls.count == 2);
@@ -471,8 +491,29 @@ static void test_wake_is_told_of_push_ack_and_drop(void) {
   sc_data_destroy(&g_data);
 }
 
+static void count_wake_reading_the_ring(void* context) {
+  (void)context;
+  CHECK(sc_data_get_stalls(&g_data).count == 0);
+  g_wakes++;
+}
+
+static void test_wake_may_call_back_into_the_ring(void) {
+  sc_data_init(&g_data);
+  CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
+  sc_data_set_wake(&g_data, count_wake_reading_the_ring, NULL);
+  g_wakes = 0;
+  push_lines_filled_with_their_index(1, 0, 1, 10);
+  CHECK(sc_data_ack(&g_data, 1, 1));
+  sc_data_fail(&g_data, 1, "stopped");
+  sc_data_close(&g_data, 1);
+  sc_data_drop(&g_data);
+  CHECK(g_wakes == 4);
+  sc_data_destroy(&g_data);
+}
+
 int main(void) {
   test_wake_is_told_of_push_ack_and_drop();
+  test_wake_may_call_back_into_the_ring();
   test_record_is_type_index_length_little_endian_then_bytes();
   test_long_record_is_read_by_parts_until_dropped_or_replaced();
   test_reconnect_after_ack_resumes_without_loss_or_duplicate();

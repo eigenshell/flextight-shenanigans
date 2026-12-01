@@ -14,7 +14,10 @@
 static bool is_core1_started;
 static sc_thread* core1_thread;
 
-void sc_lock_init(sc_lock* lock) { mutex_init(&lock->mutex); }
+void sc_lock_init(sc_lock* lock) {
+  mutex_init(&lock->mutex);
+  lock->wake_count = 0;
+}
 
 void sc_lock_destroy(sc_lock* lock) { (void)lock; }
 
@@ -22,22 +25,23 @@ void sc_lock_take(sc_lock* lock) { mutex_enter_blocking(&lock->mutex); }
 
 void sc_lock_give(sc_lock* lock) { mutex_exit(&lock->mutex); }
 
+static uint32_t read_wake_count(const sc_lock* lock) {
+  return __atomic_load_n(&lock->wake_count, __ATOMIC_SEQ_CST);
+}
+
 void sc_lock_wait(sc_lock* lock, uint32_t timeout_ms) {
   absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
+  uint32_t seen_wake_count = read_wake_count(lock);
   mutex_exit(&lock->mutex);
-  /* the exit's own event (mutex_exit sends one) taken first, or the
-   * wait would end at once: an event of our own makes sure one is set,
-   * the wfe takes it without sleeping. A wake in these few
-   * instructions is lost to it, which costs one timeout at most (every
-   * caller waits in a loop that looks again) */
-  __sev();
-  __wfe();
-  best_effort_wfe_or_timeout(deadline);
+  bool is_timed_out = false;
+  while(read_wake_count(lock) == seen_wake_count && is_timed_out == false) {
+    is_timed_out = best_effort_wfe_or_timeout(deadline);
+  }
   mutex_enter_blocking(&lock->mutex);
 }
 
 void sc_lock_wake(sc_lock* lock) {
-  (void)lock;
+  __atomic_add_fetch(&lock->wake_count, 1, __ATOMIC_SEQ_CST);
   __sev();
 }
 
