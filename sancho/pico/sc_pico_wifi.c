@@ -146,7 +146,7 @@ static int32_t make_identity(void) {
     wifi.device.unique_id_last_4_hex_upper[i] = digit;
   }
   wifi.device.unique_id_last_4_hex_upper[4] = 0;
-  snprintf(wifi.device.ap_ssid, sizeof wifi.device.ap_ssid, "Sancho-%s",
+  snprintf(wifi.device.ap_ssid, sizeof wifi.device.ap_ssid, "Scanner-%s",
            wifi.device.unique_id_last_4_hex_upper);
   wifi.device.kind = SC_SETUP_SELF_FLASHED;
   wifi.device.certificate_sha256_hex_or_empty[0] = 0;

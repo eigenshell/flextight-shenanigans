@@ -24,7 +24,7 @@ function mcSayer(element) {
 
 async function mcAsk() {
   const r = await fetch("/setup/microcode", { headers: H() });
-  if (!r.ok) throw new Error("scanner microcode: Sancho said " + r.status);
+  if (!r.ok) throw new Error("scanner microcode: Scanner said " + r.status);
   const m = await r.json();
   mcLastStatusOrNull = await ft("microcodeStatus", JSON.stringify(m));
   mcSettingsShow();
@@ -34,13 +34,13 @@ async function mcAsk() {
 function mcNextMicrocodeChange() {
   return new Promise((resolve) => {
     const onChangeOrReopen = (e) => {
-      if (e.type === "sancho:changed" && e.detail !== "microcode") return;
-      removeEventListener("sancho:changed", onChangeOrReopen);
-      removeEventListener("sancho:open", onChangeOrReopen);
+      if (e.type === "scanner:changed" && e.detail !== "microcode") return;
+      removeEventListener("scanner:changed", onChangeOrReopen);
+      removeEventListener("scanner:open", onChangeOrReopen);
       resolve();
     };
-    addEventListener("sancho:changed", onChangeOrReopen);
-    addEventListener("sancho:open", onChangeOrReopen);
+    addEventListener("scanner:changed", onChangeOrReopen);
+    addEventListener("scanner:open", onChangeOrReopen);
   });
 }
 
@@ -51,14 +51,14 @@ async function mcSettled(sayOrNull) {
       const m = await mcAsk();
       if (m.outcome !== "wait") return m;
     } catch (e) {
-      if (sayOrNull) sayOrNull(e.message + "; asking again once Sancho says more…", true);
+      if (sayOrNull) sayOrNull(e.message + "; asking again once Scanner says more…", true);
     }
     await changeSinceAsking;
   }
 }
 
 async function mcSend(bytes, say) {
-  say("sending it to Sancho…");
+  say("sending it to Scanner…");
   let r, j;
   try {
     r = await fetch("/setup/microcode", {
@@ -68,7 +68,7 @@ async function mcSend(bytes, say) {
     });
     j = await r.json().catch(() => ({}));
   } catch (e) {
-    say("Sancho: " + e.message, true);
+    say("Scanner: " + e.message, true);
     return false;
   }
   const sent = await ft("microcodeSent", r.status, JSON.stringify(j));
@@ -113,7 +113,7 @@ function mcBuild() {
   m.hidden = true;
   m.innerHTML =
     '<section><h2><em>M</em>Scanner microcode</h2>' +
-    "<p>The scanner waits for its microcode, as after every power-up. Sancho keeps a copy " +
+    "<p>The scanner waits for its microcode, as after every power-up. Scanner keeps a copy " +
     "once you hand it over and loads it by itself from then on.</p>" +
     "<p><b>Pick MICROCOD.3XX from your FlexColor install</b></p>" +
     "<table><tbody>" +
@@ -214,4 +214,4 @@ const mcSettingsAsk = () => {
   if (location.hash === "#settings") mcAsk().catch((e) => st(e.message, 1));
 };
 addEventListener("hashchange", mcSettingsAsk);
-addEventListener("sancho:changed", (e) => e.detail === "microcode" && !mcStepShowing && mcSettingsAsk());
+addEventListener("scanner:changed", (e) => e.detail === "microcode" && !mcStepShowing && mcSettingsAsk());

@@ -110,7 +110,7 @@ static void fresh(void) {
   flash_ram_init(&g_ram, &g_flash);
   memset(&g_device, 0, sizeof g_device);
   memcpy(g_device.unique_id_last_4_hex_upper, "1A2B", 5);
-  memcpy(g_device.ap_ssid, "Sancho-1A2B", 12);
+  memcpy(g_device.ap_ssid, "Scanner-1A2B", sizeof "Scanner-1A2B");
   g_device.kind = SC_SETUP_SELF_FLASHED;
   memcpy(g_device.certificate_sha256_hex_or_empty, FINGERPRINT, 65);
   CHECK(sc_setup_init(&g_setup, &g_flash, &g_radio, &g_device) == 0);
@@ -185,7 +185,7 @@ static void test_os_probes_typed_names_and_no_host_go_to_the_portal(void) {
   static const char* hosts[] = {"captive.apple.com",
                                 "connectivitycheck.gstatic.com",
                                 "www.msftconnecttest.com",
-                                "sancho.local",
+                                "scanner.local",
                                 "192.168.4.2",
                                 "192.168.4.10",
                                 "",
@@ -371,7 +371,7 @@ static void test_join_refusals(void) {
   CHECK(g_script.join_starts == 0);
   CHECK(answers("GET", "/setup/status", NULL, 200,
                 "{\"state\":\"idle\",\"reason\":null,\"ip\":null,"
-                "\"device\":\"Sancho-1A2B\",\"kind\":\"self-flashed\","
+                "\"device\":\"Scanner-1A2B\",\"kind\":\"self-flashed\","
                 "\"url\":null,\"fingerprint\":\"" FINGERPRINT "\"}"));
   CHECK(is_flash_untouched());
 }
@@ -412,10 +412,10 @@ static void test_join_open_network_with_a_32_byte_ssid_and_no_name(void) {
   CHECK(is_flash_untouched());
 }
 
-#define STATUS_CONNECTED(state)                           \
-  "{\"state\":\"" state                                   \
-  "\",\"reason\":null,\"ip\":\"192.168.1.77\","           \
-  "\"device\":\"Sancho-1A2B\",\"kind\":\"self-flashed\"," \
+#define STATUS_CONNECTED(state)                            \
+  "{\"state\":\"" state                                    \
+  "\",\"reason\":null,\"ip\":\"192.168.1.77\","            \
+  "\"device\":\"Scanner-1A2B\",\"kind\":\"self-flashed\"," \
   "\"url\":\"https://192.168.1.77/\",\"fingerprint\":\"" FINGERPRINT "\"}"
 
 static void connect_home(uint32_t now_ms) {
@@ -426,7 +426,7 @@ static void connect_home(uint32_t now_ms) {
   sc_setup_poll(&g_setup, now_ms);
   CHECK(answers("GET", "/setup/status", NULL, 200,
                 "{\"state\":\"joining\",\"reason\":null,\"ip\":null,"
-                "\"device\":\"Sancho-1A2B\",\"kind\":\"self-flashed\","
+                "\"device\":\"Scanner-1A2B\",\"kind\":\"self-flashed\","
                 "\"url\":null,\"fingerprint\":\"" FINGERPRINT "\"}"));
   g_script.join_poll_answer = SC_SETUP_JOIN_CONNECTED;
   g_script.join_poll_ipv4[0] = 192;
@@ -465,7 +465,7 @@ static void test_join_failures_say_their_reason_and_refuse_done(void) {
     char expected[512];
     snprintf(expected, sizeof expected,
              "{\"state\":\"failed\",\"reason\":\"%s\",\"ip\":null,"
-             "\"device\":\"Sancho-1A2B\",\"kind\":\"self-flashed\","
+             "\"device\":\"Scanner-1A2B\",\"kind\":\"self-flashed\","
              "\"url\":null,\"fingerprint\":\"" FINGERPRINT "\"}",
              outcomes[i].word);
     CHECK(answers("GET", "/setup/status", NULL, 200, expected));
@@ -637,7 +637,7 @@ static void test_device_read_at_every_request_licensed_has_no_fingerprint(
   g_device.certificate_sha256_hex_or_empty[0] = 0;
   CHECK(answers("GET", "/setup/status", NULL, 200,
                 "{\"state\":\"idle\",\"reason\":null,\"ip\":null,"
-                "\"device\":\"Sancho-1A2B\",\"kind\":\"licensed\","
+                "\"device\":\"Scanner-1A2B\",\"kind\":\"licensed\","
                 "\"url\":null,\"fingerprint\":null}"));
   CHECK(ask("POST", "/setup/join", "{\"ssid\":\"Home\",\"psk\":\"\"}") == 202);
   g_script.join_poll_answer = SC_SETUP_JOIN_CONNECTED;

@@ -138,7 +138,7 @@ static const sc_setup_radio g_radio = {
 
 static const sc_setup_device g_self_flashed_device = {
   "C0DE",
-  "Sancho-C0DE",
+  "Scanner-C0DE",
   SC_SETUP_SELF_FLASHED,
   MADE_UP_FINGERPRINT,
 };

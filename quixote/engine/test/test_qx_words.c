@@ -97,7 +97,7 @@ static void test_update_changelog_splits_at_newline_drops_empty_keeps_cr(void) {
 static void test_update_notice_when_sancho_runs_another_version(void) {
   char* v = view(OFFER, "1.3.0");
   CHECK(said(v, "notice",
-             "Sancho runs 1.3.0: the page reloads after this "
+             "Scanner runs 1.3.0: the page reloads after this "
              "scan"));
   free(v);
 }
@@ -152,7 +152,7 @@ static void test_update_active_while_checking_moving_or_ready(void) {
   free(v);
   v = view("{\"available\":{\"version\":\"3\"},\"state\":\"ready\"}", "");
   CHECK(said(v, "state",
-             "3 installed: Sancho restarts once the scanner is "
+             "3 installed: Scanner restarts once the scanner is "
              "idle"));
   CHECK(said_bool(v, "active", 1));
   free(v);
@@ -319,13 +319,13 @@ static void test_microcode_sent_refusals_by_http_status(void) {
     qx_words_microcode_sent(400, "{\"error\":\"size\",\"size\":12}", 26);
   CHECK(said_bool(s, "accepted", 0));
   CHECK(said(s, "refusal",
-             "Sancho refused it: 12 bytes, not 65536. Please "
+             "Scanner refused it: 12 bytes, not 65536. Please "
              "report it."));
   free(s);
   const char* t = "{\"error\":\"unknown\",\"sha256\":\"ab\"}";
   s = qx_words_microcode_sent(422, t, strlen(t));
   CHECK(said(s, "refusal",
-             "Sancho refused it: sha256 ab is not on its known "
+             "Scanner refused it: sha256 ab is not on its known "
              "list. Please report it."));
   free(s);
   s = qx_words_microcode_sent(403, "{}", 2);
@@ -339,10 +339,10 @@ static void test_microcode_sent_refusals_by_http_status(void) {
              "is done"));
   free(s);
   s = qx_words_microcode_sent(500, "{\"error\":\"disk\"}", 16);
-  CHECK(said(s, "refusal", "Sancho: 500 disk"));
+  CHECK(said(s, "refusal", "Scanner: 500 disk"));
   free(s);
   s = qx_words_microcode_sent(502, "{}", 2);
-  CHECK(said(s, "refusal", "Sancho: 502"));
+  CHECK(said(s, "refusal", "Scanner: 502"));
   free(s);
 }
 

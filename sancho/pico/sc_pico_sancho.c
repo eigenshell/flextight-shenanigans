@@ -50,7 +50,7 @@
 #define API_WATCHDOG_PERIOD_MAX_MS 1000
 #define STATION_LOOK_PERIOD_MS 1000
 #define STATUS_LOG_PERIOD_MS 60000
-#define MDNS_HOST "sancho"
+#define MDNS_HOST "scanner"
 #define REDIRECT_LOCATION_MAX_BYTES 320
 
 static ft_lens g_lens;
@@ -93,29 +93,29 @@ static void load_lens_or_default(void) {
   ft_err error;
   g_lens = ft_lens_default;
   if(text == NULL) {
-    sc_pico_log("sancho: focus.txt: none; the built-in curve");
+    sc_pico_log("focus.txt: none; the built-in curve");
     return;
   }
   if(ft_parse_lens(&g_lens, (const char*)text, length, &error) != 0) {
-    sc_pico_log("sancho: focus.txt: %s; the built-in curve", error.message);
+    sc_pico_log("focus.txt: %s; the built-in curve", error.message);
     g_lens = ft_lens_default;
     return;
   }
-  sc_pico_log("sancho: focus.txt: this scanner's fit");
+  sc_pico_log("focus.txt: this scanner's fit");
 }
 
 static int32_t store_focusmap(void* context, const char* text, size_t length) {
   (void)context;
   int32_t written =
     sc_pico_store_write_pausing_core1("focusmap", (const uint8_t*)text, length);
-  if(written != 0) sc_pico_log("sancho: the focus map is not stored (flash)");
+  if(written != 0) sc_pico_log("the focus map is not stored (flash)");
   return written;
 }
 
 static void flush_focusmap(void) {
   char* text = malloc(FT_FOCUSMAP_TEXT_BYTES);
   if(text == NULL) {
-    sc_pico_log("sancho: the focus map is not stored (out of memory)");
+    sc_pico_log("the focus map is not stored (out of memory)");
   }
   sc_focusmap_flush(&g_focusmap, text, FT_FOCUSMAP_TEXT_BYTES);
   free(text);
@@ -129,11 +129,11 @@ static void load_focusmap(void) {
   sc_focusmap_origin origin =
     sc_focusmap_load(&g_focusmap, (const char*)text, length, reason);
   if(text == NULL) {
-    sc_pico_log("sancho: no focus map yet");
+    sc_pico_log("no focus map yet");
   } else if(origin == SC_FOCUSMAP_CORRUPT_STARTED_EMPTY) {
-    sc_pico_log("sancho: the focus map is corrupt (%s): an empty one", reason);
+    sc_pico_log("the focus map is corrupt (%s): an empty one", reason);
   } else {
-    sc_pico_log("sancho: the focus map loaded");
+    sc_pico_log("the focus map loaded");
   }
 }
 
@@ -144,7 +144,7 @@ static void drop_unsaved_data_when_no_page_alive(void* context) {
 
 static void stop_task_with_no_reader(void* context, uint32_t task) {
   (void)context;
-  sc_pico_log("sancho: task %" PRIu32 ": no reader: it stops", task);
+  sc_pico_log("task %" PRIu32 ": no reader: it stops", task);
   sc_queue_delete(&g_queue, task);
 }
 
@@ -290,11 +290,11 @@ static void look_at_station(uint32_t now) {
   }
   if(is_mdns_on == false) {
     is_mdns_on = mdns_resp_add_netif(station, MDNS_HOST) == ERR_OK;
-    if(is_mdns_on == false) sc_pico_log("sancho: no mDNS name");
+    if(is_mdns_on == false) sc_pico_log("no mDNS name");
   } else {
     mdns_resp_announce(station);
   }
-  sc_pico_log("sancho: https://%s/ (https://" MDNS_HOST ".local/)",
+  sc_pico_log("https://%s/ (https://" MDNS_HOST ".local/)",
               ip4addr_ntoa(netif_ip4_addr(station)));
 }
 
@@ -316,11 +316,11 @@ static void log_status(uint32_t now) {
 
 void sc_pico_sancho_setup(void) {
   if(sc_pico_store_open() != 0)
-    sc_pico_log("sancho: flash below 4 MB: no store, nothing is kept");
+    sc_pico_log("flash below 4 MB: no store, nothing is kept");
   if(sc_pico_flash_open_data_partition(&g_data_flash) != 0)
-    sc_pico_log("sancho: flash below 4 MB: no microcode store");
+    sc_pico_log("flash below 4 MB: no microcode store");
   if(sc_pico_tls_init() != 0) {
-    sc_pico_log("sancho: no HTTPS: the page is not served");
+    sc_pico_log("no HTTPS: the page is not served");
     return;
   }
   load_lens_or_default();
@@ -379,19 +379,19 @@ void sc_pico_sancho_setup(void) {
 
   if(sc_pico_scanner_start(&g_data_flash, outputs_message_target(), &g_events,
                            &g_queue, &config) != 0) {
-    sc_pico_log("sancho: the executor did not start");
+    sc_pico_log("the executor did not start");
     return;
   }
   if(sc_pico_server_start(&g_conn) != 0) {
-    sc_pico_log("sancho: no HTTPS listener (lwIP out of PCBs)");
+    sc_pico_log("no HTTPS listener (lwIP out of PCBs)");
     return;
   }
   if(sc_pico_http_serve_station(&redirect_site) != 0)
-    sc_pico_log("sancho: no redirect on port 80");
+    sc_pico_log("no redirect on port 80");
   mdns_resp_init();
   g_is_running = true;
-  sc_pico_log("sancho: %s up: the executor on core 1, https on port %u",
-              SC_STAMP, (unsigned)SC_PICO_SERVER_PORT);
+  sc_pico_log("%s up: the executor on core 1, https on port %u", SC_STAMP,
+              (unsigned)SC_PICO_SERVER_PORT);
 }
 
 bool sc_pico_sancho_poll_is_busy(void) {

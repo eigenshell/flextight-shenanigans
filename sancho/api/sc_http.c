@@ -123,7 +123,7 @@ static void read_header(headers* h, char* line) {
     {"Content-Length", offsetof(headers, content_length)},
     {"Last-Event-ID", offsetof(headers, last_event_id)},
     {"If-None-Match", offsetof(headers, if_none_match)},
-    {"X-Sancho-Token", offsetof(headers, token)},
+    {"X-Scanner-Token", offsetof(headers, token)},
     {"Upgrade", offsetof(headers, upgrade)},
     {"Connection", offsetof(headers, connection)},
     {"Sec-WebSocket-Version", offsetof(headers, websocket_version)},

@@ -10,7 +10,7 @@
 #define FT_DNG_STREAM_FIXED_MAX 2048
 #define FT_DNG_STREAM_DESCRIPTION_MAX 512
 #define FT_DNG_STREAM_PIXEL_BYTES 6
-#define FT_DNG_STREAM_SOFTWARE "flextight-shenanigans sancho"
+#define FT_DNG_STREAM_SOFTWARE "flextight-shenanigans"
 #define FT_DNG_STREAM_ORIENTATION_ROWS_ARE_SCAN_LINES 5
 
 typedef struct ft_dng_stream_info {

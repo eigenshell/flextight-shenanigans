@@ -75,7 +75,7 @@ ft.t=(op,t,...a)=>{const b=PRINT_INPUT_OPS.test(op);if(b)printInputGeneration++;
 function st(m,err){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err)}
 let sessionToken=ss("tok")||"",epoch=0;
 function ss(k,v){try{return v===undefined?sessionStorage.getItem(k):sessionStorage.setItem(k,v)}catch(e){return null}}
-const H=h=>Object.assign({},h,sessionToken?{"X-Sancho-Token":sessionToken}:{}),ctl=()=>!!sessionToken;
+const H=h=>Object.assign({},h,sessionToken?{"X-Scanner-Token":sessionToken}:{}),ctl=()=>!!sessionToken;
 async function api(p,o){o=Object.assign({},o);o.headers=H(o.headers);const r=await fetch(p,o),t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
  if(!r.ok)throw new Error(j&&j.error?j.error:r.status+" "+r.statusText);return j}
 const post=(p,o)=>api(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(o)});

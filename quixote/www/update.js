@@ -31,7 +31,7 @@ function updPanelBuildOnce() {
   const s = $("upd");
   if (!s || $("upi")) return;
   s.innerHTML =
-    "<h2><em>U</em>Sancho update</h2>" +
+    "<h2><em>U</em>Scanner update</h2>" +
     '<div class="row"><b>Running</b><span id="upcur"></span></div>' +
     '<label>Channel <select id="upch" aria-label="Update channel">' +
     '<option value="release">release: tagged versions</option>' +
@@ -135,7 +135,7 @@ function updInstall() {
 function updChannel(channel) {
   updSend("/api/update/channel", { channel });
 }
-async function updAskSancho() {
+async function updAskScanner() {
   if (!(await updFetchHasOwnUpdate())) {
     updEngineViewOrNull = null;
     return updRender();
@@ -154,16 +154,16 @@ function updFollow() {
   updAskingNow = (async () => {
     do {
       updAskAgainAfter = false;
-      await updAskSancho();
+      await updAskScanner();
     } while (updAskAgainAfter);
     updAskingNow = null;
   })();
   return updAskingNow;
 }
 addEventListener("hashchange", updReload);
-addEventListener("sancho:open", updFollow);
-addEventListener("sancho:changed", (e) => e.detail === "update" && updFollow());
+addEventListener("scanner:open", updFollow);
+addEventListener("scanner:changed", (e) => e.detail === "update" && updFollow());
 const updRedraw = () => updLastAnswerOrNull && !$("settings").hidden && updRender();
-addEventListener("sancho:state", updRedraw);
+addEventListener("scanner:state", updRedraw);
 addEventListener("hashchange", updRedraw);
 updFollow();

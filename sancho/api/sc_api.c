@@ -81,7 +81,7 @@ void sc_api_run_watchdog(sc_api* api) {
   bool has_job = sc_queue_has_job(api->config.queue);
   if(sc_session_check_gone(&api->session, now_ms(api), has_job)) {
     sc_queue_end_job(api->config.queue);
-    log_and_publish_line(api, "sancho: the controller is gone: the job ends");
+    log_and_publish_line(api, "the controller is gone: the job ends");
   }
   if(api->config.on_no_page_alive_or_null != NULL &&
      sc_session_is_alive(&api->session, now_ms(api)) == false) {
@@ -113,7 +113,7 @@ static void session_claim(sc_api* api, const sc_api_request* request,
     result == SC_CLAIM_GRANTED || result == SC_CLAIM_END_JOB_THEN_GRANTED;
   if(result == SC_CLAIM_END_JOB_THEN_GRANTED) {
     sc_queue_end_job(api->config.queue);
-    log_and_publish_line(api, "sancho: control taken over: the job ends");
+    log_and_publish_line(api, "control taken over: the job ends");
   }
   if(is_granted && (had_controller == false || strcmp(before, token) != 0)) {
     api->epoch++;

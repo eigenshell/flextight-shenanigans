@@ -267,10 +267,10 @@ static int make_key_and_self_signed_certificate(const char* key_path,
   }
   if(code == 0) code = mbedtls_x509write_crt_set_validity(&crt, from, to);
   if(code == 0) {
-    code = mbedtls_x509write_crt_set_subject_name(&crt, "CN=Sancho");
+    code = mbedtls_x509write_crt_set_subject_name(&crt, "CN=Scanner");
   }
   if(code == 0) {
-    code = mbedtls_x509write_crt_set_issuer_name(&crt, "CN=Sancho");
+    code = mbedtls_x509write_crt_set_issuer_name(&crt, "CN=Scanner");
   }
   if(code == 0) {
     code = mbedtls_x509write_crt_set_basic_constraints(&crt, IS_NOT_A_CA,

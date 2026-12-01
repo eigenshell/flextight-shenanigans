@@ -9,7 +9,7 @@
 #define USB_PRODUCT_ID 0x2023
 #define USB_DEVICE_RELEASE_BCD 0x0100
 #ifndef SC_PICO_USB_PRODUCT
-#define SC_PICO_USB_PRODUCT "Sancho Bridge"
+#define SC_PICO_USB_PRODUCT "Scanner"
 #endif
 #define USB_MAX_POWER_MA 500
 
@@ -58,7 +58,7 @@ static const uint8_t configuration_descriptor[CONFIGURATION_BYTES] = {
 };
 
 static const char* const string_texts[STRING_COUNT] = {
-  [STRING_MANUFACTURER] = "Sancho",
+  [STRING_MANUFACTURER] = "Scanner",
   [STRING_PRODUCT] = SC_PICO_USB_PRODUCT,
   [STRING_SERIAL] = NULL,
   [STRING_INTERFACE] = SC_PICO_USB_PRODUCT,

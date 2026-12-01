@@ -140,7 +140,7 @@ static void fail_upload(const char* reason) {
 
 static int32_t upload_microcode(void) {
   say(
-    "sancho: the scanner is in its loader (after a power-up): uploading "
+    "the scanner is in its loader (after a power-up): uploading "
     "its microcode\n");
   const uint8_t* image = find_checked_stored_image(NULL);
   if(image == NULL) {
@@ -155,17 +155,17 @@ static int32_t upload_microcode(void) {
     &S.executor.scanner, image, FT_MICROCODE_BYTES, words(), NULL);
   switch(result) {
     case SC_UPLOAD_DONE:
-      say("sancho: microcode running\n");
+      say("microcode running\n");
       note_upload(UPLOAD_IDLE, NULL);
       return 0;
     case SC_UPLOAD_FAILED:
     case SC_UPLOAD_BAD_IMAGE_NOTHING_SENT:
-      say("sancho: the microcode upload failed\n");
+      say("the microcode upload failed\n");
       fail_upload("the microcode upload failed");
       return -1;
     case SC_UPLOAD_NO_MICROCODE_ANSWER:
       say(
-        "sancho: the microcode did not answer within 30 s of the upload. "
+        "the microcode did not answer within 30 s of the upload. "
         "Power the scanner off (>= 10 s) and on.\n");
       fail_upload(
         "the microcode did not answer within 30 s of the upload: "
@@ -187,7 +187,7 @@ static int32_t reopen_uploading_to_a_loader(void) {
   S.executor.scanner =
     sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, words()).device_handle;
   if(S.executor.scanner == IO_NO_SCANNER) {
-    say("sancho: no scanner answered\n");
+    say("no scanner answered\n");
     S.executor.is_quiet = false;
     S.executor.last_open = NOT_ANSWERED;
     keep_reason("no scanner answered");
@@ -196,7 +196,7 @@ static int32_t reopen_uploading_to_a_loader(void) {
   }
   S.executor.is_quiet = false;
   if(S.executor.last_open == NOT_ANSWERED) {
-    say("sancho: a scanner answers again\n");
+    say("a scanner answers again\n");
   }
   uint8_t inquiry[SC_KEPT_INQUIRY_LENGTH];
   int32_t never_negative_inquiry_length = sc_copy_kept_inquiry(inquiry);
@@ -280,7 +280,7 @@ static int32_t park(void* context, const sc_message_target* message) {
 static void first_open_job(void* context) {
   (void)context;
   if(reopen_uploading_to_a_loader() != 0) {
-    say("sancho: no scanner yet; each task tries again\n");
+    say("no scanner yet; each task tries again\n");
   }
 }
 
@@ -328,9 +328,9 @@ static void find_stored_image(const sc_flash* data, sc_message_target message,
   if(find_checked_stored_image(&entry) != NULL) {
     S.shared.is_stored = true;
     S.shared.entry = entry;
-    printf("sancho: microcode stored: %s\n", entry->version);
+    printf("microcode stored: %s\n", entry->version);
   } else {
-    printf("sancho: no microcode stored\n");
+    printf("no microcode stored\n");
   }
 }
 
@@ -343,7 +343,7 @@ int32_t sc_pico_scanner_start(const sc_flash* data, sc_message_target message,
   sc_queue_init(queue, &config_with_scanner);
   S.queue = queue;
   if(sc_queue_post_job(queue, first_open_job, NULL) == false)
-    printf("sancho: cannot post the scanner's first open\n");
+    printf("cannot post the scanner's first open\n");
   return sc_queue_start(queue);
 }
 
@@ -429,7 +429,7 @@ void sc_pico_scanner_store_pausing_core1_and_upload_microcode(
     sc_lock_take(&S.shared.lock);
     S.shared.is_posting = false;
     sc_lock_give(&S.shared.lock);
-    printf("sancho: cannot store the microcode\n");
+    printf("cannot store the microcode\n");
     sc_api_reply_error(reply, 500, "cannot store the microcode");
     return;
   }
@@ -441,7 +441,7 @@ void sc_pico_scanner_store_pausing_core1_and_upload_microcode(
   S.shared.is_posting = false;
   sc_lock_give(&S.shared.lock);
   tell_page_microcode_changed();
-  printf("sancho: microcode stored, %s\n", match.entry->version);
+  printf("microcode stored, %s\n", match.entry->version);
   if(is_upload_asked &&
      sc_queue_post_job(S.queue, bring_up_after_post_job, NULL) == false) {
     note_upload(UPLOAD_FAILED, "cannot start the upload");

@@ -12,7 +12,7 @@ static sc_http_request g_request;
 
 static const char BROWSER[] =
   "GET /api/tasks/events?since=5&token=ab%2Bc HTTP/1.1\r\n"
-  "host: sancho.local:8443\r\n"
+  "host: scanner.local:8443\r\n"
   "User-Agent: Mozilla/5.0 (X11; Linux x86_64)\r\n"
   "LAST-EVENT-ID:   41  \r\n"
   "If-None-Match: \"1a-2b\"\r\n"
@@ -34,7 +34,7 @@ static void test_first_host_trimmed_any_case_and_the_query_token(void) {
                "/api/tasks/events?since=5&token=ab%2Bc") == 0);
   CHECK(strcmp(g_request.decoded_path, "/api/tasks/events") == 0);
   CHECK(strcmp(g_request.raw_query, "since=5&token=ab%2Bc") == 0);
-  CHECK(strcmp(g_request.host, "sancho.local:8443") == 0);
+  CHECK(strcmp(g_request.host, "scanner.local:8443") == 0);
   CHECK(strcmp(g_request.last_event_id, "41") == 0);
   CHECK(strcmp(g_request.if_none_match, "\"1a-2b\"") == 0);
   CHECK(strcmp(g_request.token, "ab+c") == 0);
@@ -58,7 +58,7 @@ static void test_a_head_fed_byte_by_byte_is_whole_at_its_last_byte(void) {
 
 static void test_a_body_after_its_head_and_two_requests_on_one_read(void) {
   static const char TWO[] =
-    "PUT /api/focus.txt HTTP/1.1\r\nX-Sancho-Token: t1\r\n"
+    "PUT /api/focus.txt HTTP/1.1\r\nX-Scanner-Token: t1\r\n"
     "Content-Length: 5\r\n\r\nhello"
     "GET /api/status?token=t2 HTTP/1.1\r\nConnection: close\r\n\r\n";
   size_t used = 0, at = 0, n = strlen(TWO);
@@ -89,7 +89,7 @@ static void test_an_event_source_sends_no_headers_so_the_query_holds_its_token(
 
 static void test_the_header_token_wins_over_the_query_token(void) {
   size_t used;
-  CHECK(feed("GET /a?token=q HTTP/1.1\r\nX-Sancho-Token: h\r\n\r\n", &used) ==
+  CHECK(feed("GET /a?token=q HTTP/1.1\r\nX-Scanner-Token: h\r\n\r\n", &used) ==
         SC_HTTP_HEAD);
   CHECK(strcmp(g_request.token, "h") == 0);
 }

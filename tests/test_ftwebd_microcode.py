@@ -22,7 +22,7 @@ def post(s, data, token=None):
         headers={"Content-Type": "application/octet-stream"})
     token = s.token if token is None else token
     if token:
-        r.add_header("X-Sancho-Token", token)
+        r.add_header("X-Scanner-Token", token)
     try:
         with urllib.request.urlopen(r, timeout=10) as f:
             return f.status, json.loads(f.read())

@@ -120,7 +120,7 @@ class Server:
                                    data=data, method=method)
         token = self.token if token is None else token
         if token:
-            r.add_header("X-Sancho-Token", token)
+            r.add_header("X-Scanner-Token", token)
         for k, v in (headers or {}).items():
             r.add_header(k, v)
         try:
@@ -1596,7 +1596,7 @@ def test_strip_store_gone(ctl, method, path, body):
 def test_body_cap(ctl):
     def code_for(path, length):
         with socket.create_connection(("127.0.0.1", ctl.port), 5) as c:
-            c.sendall(b"PUT %s HTTP/1.1\r\nX-Sancho-Token: %s\r\n"
+            c.sendall(b"PUT %s HTTP/1.1\r\nX-Scanner-Token: %s\r\n"
                       b"Content-Length: %d\r\n\r\n"
                       % (path.encode(), ctl.token.encode(), length))
             return int(c.recv(65536).split()[1])
