@@ -4,12 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-/* jpeglib.h uses FILE and size_t without including <stdio.h> itself,
- * so it has to come after the standard headers. Keep clang-format from
- * sorting it to the top. */
-/* clang-format off */
+
 #include <jpeglib.h>
-/* clang-format on */
 
 #include "ft_icc.h"
 #include "ft_jpeg.h"

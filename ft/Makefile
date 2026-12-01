@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 CC ?= cc
-# the usage text is one long string (fine for gcc, past C99's minimum)
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic -Wno-overlength-strings
+CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 LIBFT = ../libft
 include $(LIBFT)/libft.mk
 FTIO = ../ftio
@@ -38,8 +37,10 @@ test: $(FTIO)/test/test_sgio test/test_maint ft_fake
 $(LIBSANCHO): FORCE
 	$(MAKE) -C $(SANCHO) libsancho.a
 
+ifndef LIBFT_BUILT
 $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
+endif
 
 clean:
 	rm -f ft ft_fake $(FTIO)/test/test_sgio test/test_maint

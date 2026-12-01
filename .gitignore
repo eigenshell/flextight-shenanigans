@@ -43,6 +43,7 @@ docs/
 libft/*/*.o
 libft/*/*.d
 libft/*.a
+libft/build/
 libft/test/test_*
 !libft/test/test_*.c
 libft/test/window_dump
@@ -83,6 +84,7 @@ quixote/www/ftweb.wasm
 sancho/*/*.o
 sancho/*/*.d
 sancho/libsancho.a
+sancho/build/
 sancho/core.syms
 sancho/*/test/test_*
 !sancho/*/test/test_*.c

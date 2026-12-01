@@ -1,13 +1,10 @@
 3 .forgejo/runner/compose.yml
 1 .forgejo/runner/config.yml
-6 .forgejo/workflows/ci.yml
-2 Makefile
-1 ft/Makefile
+5 .forgejo/workflows/ci.yml
 5 ft/cmd_maint.c
 6 ft/live.c
 4 ft/microcode.c
 6 ftio/io_scsi_posix.c
-6 libft/Makefile
 2 libft/codec/ft_output.h
 4 libft/core/ft_focus_io.c
 1 libft/core/ft_preview.c
@@ -23,9 +20,7 @@
 3 libft/sources.mk
 4 libft/test/purity_scanner.sh
 6 libft/test/synth.c
-3 libft/test/test_jpeg.c
-3 libft/test/test_jpeg_ref.c
-9 quixote/engine/Makefile
+7 quixote/engine/Makefile
 12 quixote/engine/ftweb.c
 15 quixote/engine/ftweb.h
 5 quixote/engine/qx_gpu.c
@@ -53,7 +48,7 @@
 3 quixote/www/review_writer.js
 3 quixote/www/stream.js
 2 quixote/www/viewer.js
-6 sancho/Makefile
+2 sancho/Makefile
 1 sancho/api/sc_api.h
 1 sancho/api/sc_api_reply.c
 3 sancho/api/sc_conn.h
@@ -108,7 +103,6 @@
 2 sancho/setup/sc_record.c
 3 sancho/setup/sc_setup.c
 1 sancho/setup/sc_setup.h
-2 sancho/sources.mk
 1 sancho/update/sc_slot.c
 2 sancho/update/sc_update.c
 8 tests/conftest.py

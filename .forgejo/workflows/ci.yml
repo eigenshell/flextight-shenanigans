@@ -153,7 +153,6 @@ jobs:
           ls -l "$build"/*.uf2
 
   # the C suites under AddressSanitizer and UndefinedBehaviorSanitizer;
-  # libft's check skips purity, which would see the sanitizer runtime;
   # fortify is Debian's default too, spelled out so a local run catches it
   sanitize:
     if: github.event_name != 'push'
@@ -164,12 +163,12 @@ jobs:
       CFLAGS: >-
         -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
         -fsanitize=address,undefined -fno-sanitize-recover=all
-        -Wall -Wextra -Wpedantic -Wno-overlength-strings
+        -Wall -Wextra -Wpedantic
     steps:
       - uses: https://github.com/actions/checkout@v7
       - uses: ./.forgejo/actions/c-deps
       - name: libft tests
-        run: make -C libft check
+        run: make -C libft test
       - name: ftio and ft tests
         run: make -C ft test
       - name: Sancho tests

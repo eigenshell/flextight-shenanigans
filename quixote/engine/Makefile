@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 CC ?= cc
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
+.DEFAULT_GOAL := all
 LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 
@@ -34,8 +35,10 @@ test/test_%: test/test_%.c %.o $(QX_OBJ) $(LIBFT)/libft.a
 test: $(QX_TESTS)
 	@for t in $(QX_TESTS); do ./$$t || exit 1; done
 
+ifndef LIBFT_BUILT
 $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
+endif
 
 WASI_SDK ?= $(HOME)/.local/opt/wasi-sdk-34.0-x86_64-linux
 WCC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1
@@ -117,17 +120,10 @@ wasm/gpu_%.o: %.c
 	$(WCC) $(WCFLAGS) $(foreach f,$(GPU_STEPS),-D$(f)=$(f)_on_cpu) \
 	    $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
 
-# the qx modules are glue (once per change, never per pixel): small over
-# fast, so the page's wasm stays light; qx_gpu.c keeps -O2 (its own rule)
-wasm/qx_gpu.o: qx_gpu.c
-	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ qx_gpu.c
-
-wasm/qx_%.o: qx_%.c
+WASM_QX_OBJ = $(addprefix wasm/,$(QX_OBJ))
+$(WASM_QX_OBJ): wasm/%.o: %.c
 	@mkdir -p wasm
 	$(WCC) $(WCFLAGS) -Oz $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
-
-WASM_QX_OBJ = $(addprefix wasm/,$(QX_OBJ))
 
 PAGE_OBJ = $(filter-out $(addprefix wasm/,$(addsuffix .o,$(GPU_UNITS))),\
 	$(WEB_OBJ)) $(GPU_OBJ) wasm/qx_gpu.o
