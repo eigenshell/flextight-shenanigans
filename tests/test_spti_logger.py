@@ -80,6 +80,20 @@ def test_sidecar_corr_matches_a_record_without_pid_by_seq_as_old_traces_have(
     ]
 
 
+def test_sidecar_corr_lists_an_overlapped_answer_dumped_at_the_next_srb(
+        tmp_path, monkeypatch, capsys):
+    pending = ioctl_record(100, 7, ok=0, err=997)
+    write_trace(tmp_path, [pending],
+                sidecar_record(100, 7, 0, 0x60, b"\x00" * 6)
+                + sidecar_record(100, 7, 2, 0x60, b"Imacon"))
+    out = run(sidecar_corr, monkeypatch, capsys, str(tmp_path)).splitlines()
+    assert out == [
+        "pid=100 seq=7 cdb=12 ok=0 err=997 out_len=0 out_head=",
+        "  when=0 cand=0x60 len=6 000000000000",
+        f"  when=2 cand=0x60 len=6 {b'Imacon'.hex()}",
+    ]
+
+
 def test_sidecar_corr_skips_control_records_that_carry_no_seq(
         tmp_path, monkeypatch, capsys):
     hook_loaded = {"tag": "hook_loaded", "target": "DeviceIoControl",
@@ -100,4 +114,18 @@ def test_merge_trace_shows_the_error_of_a_failed_call_in_its_own_line(
     assert out.splitlines() == [
         "[t=103] SCSI pid=100 seq=3 cdb=df(VENDOR_POLL) ok=0 err=997 out_len=0",
         "[t=104] SCSI pid=100 seq=4 cdb=24(STATUS?) ok=1 out_len=0",
+    ]
+
+
+def test_merge_trace_reads_a_trace_from_before_pid_and_err(
+        tmp_path, monkeypatch, capsys):
+    failed = ioctl_record(100, 3, ok=0, cdb_opcode=0xdf)
+    del failed["pid"], failed["err"]
+    last_error = {"tag": "lasterr", "seq": 3, "h": "0x1c",
+                  "code": SCANNER_SRB, "err": 31}
+    write_trace(tmp_path, [last_error, failed], b"")
+    out = run(merge_trace, monkeypatch, capsys, str(tmp_path), "--scsi-only")
+    assert out.splitlines() == [
+        "[t=103] SCSI pid=None seq=3 cdb=df(VENDOR_POLL) ok=0 err=None "
+        "out_len=0",
     ]

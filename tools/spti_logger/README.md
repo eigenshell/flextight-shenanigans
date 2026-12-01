@@ -1,8 +1,6 @@
 # spti_logger — FlexColor 4.0.3 DeviceIoControl transport trace
 
-In-process inline hook on `kernel32!DeviceIoControl` (plus
-`GetOverlappedResult` / `WaitForSingleObject` to see overlapped calls
-complete), injected into
+In-process inline hook on `kernel32!DeviceIoControl`, injected into
 `FlexColor.exe` at launch, logging every call (including Imacon's private
 `IOCTL_SCSISCAN_CMD` — its numeric value is recovered from the trace) as JSONL.
 The device protocol it helped document is summarized in `ft/`.
@@ -50,8 +48,10 @@ install.
   rather than fail on it.
 - **Overlapped (async) calls** are logged at call time as
   `ok:0,err:997,out_len:0,out_head:""`; `err:997` is a pending call, not a
-  failure. Their answer is in the sidecar's `when=1` dump, taken when the
-  app's `GetOverlappedResult` or `WaitForSingleObject` sees the I/O complete.
+  failure. There is no completion record in the JSONL: their answer is in
+  the sidecar's `when=2` dump, taken at the app's next scanner SRB (the app
+  waits for one command's answer before it sends the next, so by then the
+  buffer is final).
 - **Payloads live in the sidecar, not the record.** Command payloads (df/e0
   writes, 24/3c/INQUIRY responses) are dumped into `flextrace_bufs.bin` keyed
   by `(pid, seq)`; see "Payload sidecar" below.
@@ -118,9 +118,9 @@ never committed); rotate them between sessions.
 
 The JSONL record is header-only; payloads live in a second file written next to
 it. For every non-`28` scanner SRB, the hook dumps up to four payload candidates
-**pre-call** (what the app sent) and **on completion** (what the device
-answered: at return for a synchronous call, at the app's completing
-`GetOverlappedResult` / `WaitForSingleObject` for an overlapped one):
+**pre-call** (what the app sent) and **once answered** (what the device
+answered: at return for a synchronous call, at the app's next scanner SRB
+for an overlapped one):
 
 | cand | source | finding |
 |---|---|---|
@@ -129,9 +129,14 @@ answered: at return for a synchronous call, at the app's completing
 | `0x52` | `*(u32*)(cand36 buf + 4)` | the other — one of 51/52 is the real data pointer |
 | `0x60` | DeviceIoControl `lpOutBuffer` | the METHOD_OUT_DIRECT carrier; driver copies responses here ("Imacon" confirmed pre-sidecar) |
 
-Record: 12-byte header `<IIBBH` = u32 pid, u32 seq, u8 when (0=sent,
-1=answered), u8 cand, u16 len, then len payload bytes — little-endian.
-Correlate to the JSONL record by `(pid, seq)`. All pointers are VirtualQuery-guarded (`MEM_COMMIT` +
+Record: 12-byte header `<IIBBH` = u32 pid, u32 seq, u8 when (0, 1 or 2),
+u8 cand, u16 len, then len payload bytes — little-endian. Correlate to the
+JSONL record by `(pid, seq)` (by `seq` alone in traces whose records carry no
+`pid`: one FlexColor process per trace); `when` picks sent (0), answered-sync
+(1), or **answered-async (2)** — FlexColor issues nearly everything overlapped
+(err 997), so the device data for those calls only exists in the `when=2`
+late-completion dump (fired at the next scanner-SRB hook, when the app has
+waited for the I/O). All pointers are VirtualQuery-guarded (`MEM_COMMIT` +
 readable protect); anything doubtful is skipped, never dereferenced blindly.
 Per-dump cap 8192 bytes (the startup `3b` microcode chunks are 4106).
 
