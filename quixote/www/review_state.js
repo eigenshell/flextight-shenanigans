@@ -22,7 +22,20 @@ let fppi = {},
   resPx = new Map();
 const ppiOf = (n) => fppi[n] || (scan ? scan.ppi : 0),
   peekOf = (n) => (fpeek[n] != null ? fpeek[n] : peekOn() ? 1 : 0),
-  pxOf = (n) => resPx.get(ppiOf(n)) || 0;
+  pxOf = (n) => resPx.get(ppiOf(n)) || 0,
+  // what the engine plans the frames from (ftw_plan_frames: pxOf and
+  // peekOf of each frame in strip order): the frames planned, some: 1
+  // when none planned is nothing to plan
+  planSpec = (planned, some) => ({
+    frames: frames.map((f) => f.n),
+    planned,
+    some,
+    ppi: fppi,
+    scan_ppi: scan ? scan.ppi : 0,
+    px: [...resPx],
+    peek: fpeek,
+    peek_on: peekOn() ? 1 : 0,
+  });
 // each frame's dust removal (dust.js), the scan's frames[].dust: off
 // unless set; any time, before or after the frame is written
 let dusts = {};
@@ -74,18 +87,70 @@ const NN = (n) => String(n).padStart(2, "0"),
 const autoName = (n) => cur + "_frame" + NN(n);
 // every frame scans at the strip's ppi (share planning prices them all on a
 // 36 mm long side), so a partial, half or user frame is an ordinary frame
-function stateOf(f) {
-  return scanning.has(f.n)
-    ? "scanning"
-    : landed.includes(f.n) && !rescan.has(f.n)
-      ? "done"
-      : jobOf(f.n)
-        ? "queued"
-        : failed.has(f.n) && dec[f.n] === "confirmed"
-          ? "retry"
-          : dec[f.n] || "pending";
-}
+// (the engine's qx_queue.c: "table", read from qt)
+const stateOf = (f) => qt.state[f.n];
 const started = (f) => /queued|scanning|done/.test(stateOf(f));
+// the queue table (qx_queue.c "table"): every frame's state, the frames
+// to queue, the numbers started, the queue said and each decision's
+// outcome, from the page's facts (qFacts). Read synchronously (drawMarks
+// draws every frame's state at every draw); made again once per change
+// (qSync, a worker away). key: the facts it was made from. qtLate: drawn
+// from a table gone stale (qLate's bits): drawn again once fresh.
+// What must not read a stale one first waits:
+// while (qStale()) await qSync();
+let qt = { key: "", state: {}, todo: [], started: [], bat: "", clear: false, decide: {} },
+  qtRun = null,
+  qtLate = 0;
+const qPage = () => ({
+    frames: frames.map((f) => f.n),
+    dec,
+    landed,
+    rescan: [...rescan],
+    scanning: [...scanning],
+    failed: [...failed],
+    tasks: [...tk.values()].map((j) => ({ id: j.id, kind: j.kind, state: j.state,
+                                          closed: !!j.closed, frames: j.frames,
+                                          seenEnded: !!j.seenEnded })),
+  }),
+  qFacts = () => JSON.stringify(qPage()),
+  qStale = () => qFacts() !== qt.key;
+function qSync() {
+  return (qtRun =
+    qtRun ||
+    (async () => {
+      try {
+        for (let key = qFacts(); key !== qt.key; key = qFacts()) {
+          const r = await ft("queue", "table", key);
+          if (qFacts() === key) qt = Object.assign(r, { key });
+        }
+      } finally {
+        qtRun = null;
+      }
+      const late = qtLate;
+      qtLate = 0;
+      if (late & 1) drawMarks();
+      if (late & 2) jobs();
+      if (late & 4 && frame(sel)) stateCtrls(sel);
+    })());
+}
+// a drawing (bit: 1 drawMarks, 2 jobs, 4 stateCtrls) made from qt: when
+// it is stale, made fresh and the drawing done again
+function qLate(bit) {
+  if (!qStale()) return;
+  qtLate |= bit;
+  qSync().catch((e) => st(e.message, 1));
+}
+// an engine call (qx_queue.c) on the page's state as it stands: input()
+// (its JSON) read again after the call (anything may change meanwhile)
+// and the call made again until it held; then use(answer) at once,
+// before anything else can change it
+async function onNow(call, input, use) {
+  for (;;) {
+    const a = input(),
+      r = await ft("queue", call, a);
+    if (input() === a) return use(r);
+  }
+}
 // the page's frames in strip order: the engine's job order, so the sizes
 // putJob and planFor send positionally land on the right frames
 const sortFrames = () => frames.sort((a, b) => a.x - b.x || a.n - b.n);

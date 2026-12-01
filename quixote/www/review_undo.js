@@ -5,9 +5,7 @@
 
 // this scan's undo and redo stacks (tab memory only, plan Q3): one entry
 // per edit, the job text and the page's sets before it (the buttons and
-// the keys read them from here on)
-const UNDO_MAX = 50,
-  UNDO_BYTES = 192 * 1024;
+// the keys read them from here on; their caps: the engine's undoTrim)
 let undo = { up: [], re: [] };
 // one entry: the scan's job text before the edit, and the op, numbers
 // and time; the page's own sets are not in it (the rescan set is rebuilt
@@ -23,66 +21,39 @@ async function undoSnap(op, nums) {
     when: new Date().toISOString().slice(0, 19) + "Z",
   };
 }
-const undoCount = (u = undo) => u.up.length + u.re.length;
-const undoBytes = (u = undo) =>
-  [...u.up, ...u.re].reduce((n, e) => n + e.text.length + 48, 0);
 // the oldest goes until both caps hold (the undo stack's bottom first;
-// the bytes cap keeps the stack's tab memory small)
-function undoTrim(u = undo) {
-  while (undoCount(u) > UNDO_MAX || (undoBytes(u) > UNDO_BYTES && undoCount(u) > 1)) {
-    (u.up.length ? u.up : u.re).shift();
-  }
-}
-function undoPush(e) {
+// the bytes cap keeps the stack's tab memory small): the engine's
+// (qx_queue.c "undoTrim", QX_QUEUE_UNDO_MAX and _BYTES)
+const undoTrim = (u = undo) =>
+  onNow(
+    "undoTrim",
+    () => JSON.stringify({ up: u.up.map((e) => e.text.length), re: u.re.map((e) => e.text.length) }),
+    (r) => {
+      u.up.splice(0, r.up);
+      u.re.splice(0, r.re);
+    },
+  );
+async function undoPush(e) {
   if (!e) return;
+  while (qStale()) await qSync();
   undo.re = []; // a new edit drops what could be redone
   e.started = startedNow();
   undo.up.push(e);
-  undoTrim();
+  await undoTrim();
   editButtons();
 }
 function undoClear() {
   undo = { up: [], re: [] };
   editButtons();
 }
-// a number's state now, also when the frame itself is gone (a merge
-// retires one): queued, scanning or done means the edit is settled
-const startedN = (n) =>
-  scanning.has(n) || landed.includes(n) || !!jobOf(n);
-// every number started now: an undo entry's "since the edit" is the rest
-const startedNow = () =>
-  [...new Set([...frames.map((f) => f.n), ...landed, ...scanning])]
-    .filter(startedN)
-    .sort((a, b) => a - b);
-// a job text's frames: number -> "type|window|include" (the numbers,
-// types and windows an undo compares; mm, as the file has them)
-function jobFrames(t) {
-  const o = {};
-  let n = 0;
-  for (const l of t.split("\n")) {
-    const h = l.match(/^\[frame (\d+)\]$/);
-    if (h) {
-      n = +h[1];
-      o[n] = { type: "", box: "", inc: "yes" };
-      continue;
-    }
-    if (!n) continue;
-    const m = l.match(/^(type|window|include) = ([^#]*)/);
-    if (m) o[n][m[1] === "window" ? "box" : m[1]] = m[2].trim();
-  }
-  return o;
-}
-const frameWord = (f) => f.type + "|" + f.box + "|" + f.inc;
+// every number started now (queued, scanning or done: the edit is
+// settled), also when the frame itself is gone (a merge retires one): an
+// undo entry's "since the edit" is the rest (qt: read it fresh)
+const startedNow = () => qt.started.slice();
 // the numbers whose box, type or presence differ between two job texts
-function undoDiff(was, now) {
-  const a = jobFrames(was),
-    b = jobFrames(now),
-    changed = [];
-  for (const n of new Set([...Object.keys(a), ...Object.keys(b)].map(Number))) {
-    if (!a[n] || !b[n] || frameWord(a[n]) !== frameWord(b[n])) changed.push(n);
-  }
-  return changed;
-}
+// (the engine's qx_job_text.c: each frame's type and window, mm
+// as the file has them) -> a promise of the list
+const undoDiff = (was, now) => ft("jobChanged", was, now);
 // one step back (-1) or forward (1): the entry's job text onto the page and
 // the engine, the current state onto the other stack; in turn with the edits
 const undoEdit = (dir) => inTurn(() => undoStep(dir));
@@ -94,34 +65,27 @@ async function undoStep(dir) {
   const now = (scan && scan.job) || "";
   // the numbers this step changes: they are planned in a window of their
   // own and confirmed again (their old cut is not theirs any more)
-  const changed = undoDiff(e.text, now);
+  const changed = await undoDiff(e.text, now);
   // a frame the entry would change that is queued, scanning or done since
   // the edit: refused, the entry stays (and the rescan loop below is not
   // reached: the step never happens). Started before the entry was pushed,
   // or set for a rescan: the step makes it a rescan, as the edit did
-  const before = new Set(e.started || []);
-  for (const n of changed) {
-    if (startedN(n) && !before.has(n) && !rescan.has(n)) {
-      return st(
-        "frame " +
-          n +
-          " is " +
-          (landed.includes(n) ? "done" : "queued") +
-          " since: " +
-          (dir < 0 ? "undo" : "redo") +
-          " would change it",
-        1,
-      );
-    }
-  }
+  // (the engine's qx_queue.c "undoRefusal")
+  const no = await onNow(
+    "undoRefusal",
+    () => JSON.stringify({ ...qPage(), changed, before: e.started || [], dir }),
+    (r) => r.text,
+  );
+  if (no) return st(no, 1);
   const here = await undoSnap(e.op, e.nums),
     was = frame(sel);
   let r;
   try {
-    r = await ft("framesSet", peeksNow(e.text));
+    r = await ft("framesSet", await peeksNow(e.text));
   } catch (err) {
     return st(err.message, 1);
   }
+  while (qStale()) await qSync();
   from.pop();
   if (here) {
     here.started = startedNow();
@@ -131,7 +95,7 @@ async function undoStep(dir) {
   frames = (await ft("jobJson", meta)).frames;
   sortFrames();
   // the selected frame gone (an undone split's part): the nearest one
-  if (!frame(sel) && was && frames.length) sel = nearest(was).n;
+  if (!frame(sel) && was && frames.length) await nearest(was);
   st("");
   await putJob();
   drawStrip();
@@ -143,22 +107,21 @@ async function undoStep(dir) {
   return r;
 }
 // a job text with each frame's peek as the scan has it (the page's
-// peekOf): an undo entry keeps the peek keys of its time, the per-frame
-// settings are the scan's and no undo step changes them
+// peekOf: fpeek's, else peekOn's), by the engine (qx_job_text.c): an
+// undo entry keeps the peek keys of its time, the per-frame settings are
+// the scan's and no undo step changes them -> a promise of the text
 const peeksNow = (t) =>
-  t
-    .split("\n")
-    .filter((l) => !/^peek = /.test(l))
-    .map((l) => {
-      const h = l.match(/^\[frame (\d+)\]$/);
-      return h && peekOf(+h[1]) ? l + "\npeek = yes" : l;
-    })
-    .join("\n");
-// the frame whose middle along is nearest f's
+  ft(
+    "jobWithPeeks",
+    t,
+    Object.entries(fpeek).flatMap(([n, v]) => [+n, v ? 1 : 0]),
+    peekOn() ? 1 : 0,
+  );
+// the frame whose middle along is nearest f's, selected (the engine's
+// qx_queue.c "nearest")
 const nearest = (f) =>
-  frames.reduce((b, o) =>
-    Math.abs(o.x + o.w / 2 - f.x - f.w / 2) <
-    Math.abs(b.x + b.w / 2 - f.x - f.w / 2)
-      ? o
-      : b,
+  onNow(
+    "nearest",
+    () => JSON.stringify({ frames: frames.map((o) => [o.x, o.w]), f: [f.x, f.w] }),
+    (i) => (sel = frames[i].n),
   );

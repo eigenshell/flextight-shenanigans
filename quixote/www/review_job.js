@@ -4,21 +4,9 @@
 "use strict";
 
 // a job the user's edits built: a user frame, or a number retired
-// (next_frame is above every number the frames use)
-function isStructural(t) {
-  let highest = 0,
-    next = 0,
-    user = false;
-  for (const l of t.split("\n")) {
-    const h = l.match(/^\[frame (\d+)\]/);
-    if (h) highest = Math.max(highest, +h[1]);
-    const ty = l.match(/^type = (\w+)/);
-    if (ty && ty[1] === "user") user = true;
-    const x = l.match(/^next_frame = (\d+)/);
-    if (x) next = +x[1];
-  }
-  return user || next > highest + 1;
-}
+// (next_frame is above every number the frames use): the engine's
+// (qx_job_text.c) -> a promise of true or false
+const isStructural = (t) => ft("jobIsStructural", t);
 // the scan's job: the page's (it differs from the detected frames): its
 // windows (crops) onto the replayed frames; else the page writes it
 async function ownJob() {
@@ -26,7 +14,7 @@ async function ownJob() {
     pj = scan.detected;
   if (j && j !== pj)
     try {
-      if (isStructural(j)) {
+      if (await isStructural(j)) {
         // the user's frames, cut again from the replayed rows; the plan is
         // the page's (putJob writes the job back, unchanged)
         await ft("framesSet", j);
@@ -55,11 +43,13 @@ async function putJob() {
     jobDirty = 1;
     return;
   }
-  const sz = frames.map((f) => (dec[f.n] === "skipped" ? 0 : pxOf(f.n))),
-    pk = frames.map((f) => peekOf(f.n));
-  if (!sz.some((x) => x > 0)) return;
+  const spec = planSpec(
+    frames.filter((f) => dec[f.n] !== "skipped").map((f) => f.n),
+    1,
+  );
   try {
-    const r = await ft("plan", sz, pk);
+    const r = await ft("planFrames", spec);
+    if (!r) return; // no frame to plan
     // read back from its text (0.001 mm, as the job keeps it): the
     // queue's tasks as a reload would plan them
     await ft("planLoad", r.text);
@@ -76,16 +66,9 @@ async function putJob() {
 // frames ns planned (the rest skipped): each frame's depth of field
 async function planFor(ns) {
   sortFrames(); // as putJob: one size per frame, by position
-  const r = await ft(
-    "plan",
-    frames.map((f) => (ns.includes(f.n) ? pxOf(f.n) : 0)),
-    frames.map((f) => peekOf(f.n)),
-  );
+  const r = await ft("planFrames", planSpec(ns, 0));
   // read back from its text (0.001 mm, as the job keeps it): the
   // queue's tasks as a reload would plan them
   await ft("planLoad", r.text);
-  const j = await ft("jobJson", meta),
-    ds = {};
-  for (const f of j.frames) if (f.group) ds[f.n] = f.dof;
-  return ds;
+  return await ft("planDofs", meta);
 }

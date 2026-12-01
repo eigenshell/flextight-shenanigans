@@ -36,7 +36,7 @@ char* qx_queue(const char* call, const char* text, size_t length,
                ft_err* error);
 
 /* A scan label's 32-bit FNV-1a hash over length bytes (its UTF-8), as
- * Sancho's ledger keeps it (sancho/sc_ledger.c sc_ledger_hash_label). */
+ * Sancho's ledger keeps it (sancho/core/sc_ledger.c sc_ledger_hash_label). */
 uint32_t qx_queue_hash_label(const char* label, size_t length);
 
 #endif

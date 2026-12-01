@@ -56,7 +56,7 @@
 async function review(s) {
   if (!$("live")) {
     const st_ = document.createElement("style");
-    st_.textContent = CSS;
+    st_.textContent = REVIEW_CSS;
     document.head.append(st_);
     $("rv").innerHTML = HTML;
     wire();
@@ -220,7 +220,7 @@ function wire() {
   $("again").onclick = async () => {
     try {
       const old = (scan && scan.job) || "";
-      redetect = isStructural(old) ? old : "";
+      redetect = (await isStructural(old)) ? old : "";
       await redo(cur, "strip");
       await post("/api/tasks", {
         strip: cur,

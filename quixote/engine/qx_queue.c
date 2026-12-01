@@ -990,105 +990,48 @@ static double digits_value(const char* at, const char* end) {
   return value;
 }
 
-/* a spool's name (stream.js SPOOL_NAME): <name>@<boot>.<id>.rec, the name
- * without line ends -> its length, boot and id; false when it is not */
-static bool spool_name(const qx_json* file, size_t* name_length, double* boot,
-                       double* id) {
-  if(file == NULL || file->type != QX_JSON_STRING) return false;
-  const char* text = file->string;
-  const char* end = text + file->string_length;
-  const char* at_sign = NULL;
-  for(const char* c = text; c < end; c++)
-    if(*c == '@') at_sign = c;
-  if(at_sign == NULL) return false;
-  for(const char* c = text; c < at_sign; c++) {
-    if(*c == '\n' ||
-       *c == '\r' ||
-       (at_sign - c >= 3 &&
-        (unsigned char)c[0] == 0xe2 &&
-        (unsigned char)c[1] == 0x80 &&
-        ((unsigned char)c[2] == 0xa8 || (unsigned char)c[2] == 0xa9))) {
-      return false;
-    }
-  }
-  const char* c = at_sign + 1;
-  const char* boot_start = c;
-  while(c < end && is_digit(*c)) c++;
-  if(c == boot_start || c == end || *c != '.') return false;
-  *boot = digits_value(boot_start, c);
-  const char* id_start = ++c;
-  while(c < end && is_digit(*c)) c++;
-  if(c == id_start || end - c != 4 || memcmp(c, ".rec", 4) != 0) return false;
-  *id = digits_value(id_start, c);
-  *name_length = (size_t)(at_sign - text);
-  return true;
-}
-
-/* a string value is these bytes */
-static bool is_bytes(const qx_json* value, const char* text, size_t length) {
-  return value != NULL &&
-         value->type == QX_JSON_STRING &&
-         value->string_length == length &&
-         memcmp(value->string, text, length) == 0;
-}
-
-/* name (length bytes) into list (an output of names, each once) */
-static void add_name(const char* name, size_t length, const char** names,
-                     size_t* lengths, size_t* count) {
+/* value into list (names, each once) */
+static void add_name(const qx_json* value, const qx_json** names,
+                     size_t* count) {
   for(size_t i = 0; i < *count; i++)
-    if(lengths[i] == length && memcmp(names[i], name, length) == 0) return;
-  names[*count] = name;
-  lengths[(*count)++] = length;
+    if(same(names[i], value)) return;
+  names[(*count)++] = value;
 }
 
-static void write_names(const char* key, const char** names,
-                        const size_t* lengths, size_t count,
-                        ft_text_buffer* out) {
+static void write_names(const char* key, const qx_json* const* names,
+                        size_t count, ft_text_buffer* out) {
   ft_append_format(out, "\"%s\":[", key);
   for(size_t i = 0; i < count; i++) {
-    char* name = malloc(lengths[i] + 1);
-    if(name == NULL) return;
-    memcpy(name, names[i], lengths[i]);
-    name[lengths[i]] = 0;
     if(i > 0) ft_append_text(out, ",");
-    qx_json_write_string(name, out);
-    free(name);
+    qx_json_write(names[i], out);
   }
   ft_append_text(out, "]");
 }
 
-/* spoolSweep: {names: the strip's spool files (decoded), boot: lastQ's,
- * tasks: lastQ's [[id, state]], wholes: winFiles', landed} -> {have:
- * [names kept], gone: [names to remove]}: kept, a task the box still
- * works on, or a scanned window with a frame not written */
+/* spoolSweep: {spools: the strip's spools [[name, task id, boot]]
+ * (stream.js SD.list), boot: lastQ's, tasks: lastQ's [[id, state]],
+ * wholes: winFiles', landed} -> {have: [names kept], gone: [names to
+ * remove]}: kept, a task the box still works on, or a scanned window with
+ * a frame not written; the preview's ("strip") is not swept */
 static int call_spool_sweep(const qx_json* in, ft_text_buffer* out) {
-  const qx_json* files = get(in, "names");
+  const qx_json* spools = get(in, "spools");
   const qx_json* landed = get(in, "landed");
-  size_t count = count_of(files);
-  const char** have = calloc(2 * count + 1, sizeof *have);
-  size_t* have_lengths = calloc(2 * count + 1, sizeof *have_lengths);
-  if(have == NULL || have_lengths == NULL) {
-    free(have);
-    free(have_lengths);
-    return -1;
-  }
-  const char** gone = have + count;
-  size_t* gone_lengths = have_lengths + count;
+  size_t count = count_of(spools);
+  const qx_json** have = calloc(2 * count + 1, sizeof *have);
+  if(have == NULL) return -1;
+  const qx_json** gone = have + count;
   size_t have_count = 0;
   size_t gone_count = 0;
-  EACH(file, files) {
-    size_t length = 0;
-    double boot = 0;
-    double id = 0;
-    if(!spool_name(file, &length, &boot, &id)) continue;
-    const char* name = file->string;
-    /* the preview's spool stays */
-    if(length == 5 && memcmp(name, "strip", 5) == 0) continue;
+  EACH(spool, spools) {
+    if(count_of(spool) != 3) continue;
+    const qx_json* name = spool->first;
+    const qx_json* id = name->next;
+    const qx_json* boot = spool->last;
+    if(is(name, "strip")) continue;
     bool keep = false;
-    const qx_json* last_boot = get(in, "boot");
-    if(is_number(last_boot) && last_boot->number == boot) {
+    if(same(boot, get(in, "boot"))) {
       EACH(t, get(in, "tasks")) {
-        if(count_of(t) == 2 && is_number(t->first) && t->first->number == id) {
+        if(count_of(t) == 2 && same(t->first, id)) {
           keep = !ended(t->first->next);
           break;
         }
@@ -1097,32 +1040,30 @@ static int call_spool_sweep(const qx_json* in, ft_text_buffer* out) {
     EACH(w, get(in, "wholes")) {
       if(keep ||
          count_of(w) != 3 ||
-         !is_bytes(w->first, name, length) ||
-         !is_number(w->first->next) ||
-         w->first->next->number != id ||
-         !is_number(w->last) ||
-         w->last->number != boot) {
+         !same(w->first, name) ||
+         !same(w->first->next, id) ||
+         !same(w->last, boot)) {
         continue;
       }
       size_t frames_end = 0;
-      if(!is_window_name(w->first, &frames_end)) break;
+      if(!is_window_name(name, &frames_end)) break;
       for(size_t at = 1; at + 2 <= frames_end && !keep; at += 3)
-        keep = !has(landed, digits_value(name + at, name + at + 2));
+        keep =
+          !has(landed, digits_value(name->string + at, name->string + at + 2));
       break;
     }
     if(keep) {
-      add_name(name, length, have, have_lengths, &have_count);
+      add_name(name, have, &have_count);
     } else {
-      add_name(name, length, gone, gone_lengths, &gone_count);
+      add_name(name, gone, &gone_count);
     }
   }
   ft_append_text(out, "{");
-  write_names("have", have, have_lengths, have_count, out);
+  write_names("have", have, have_count, out);
   ft_append_text(out, ",");
-  write_names("gone", gone, gone_lengths, gone_count, out);
+  write_names("gone", gone, gone_count, out);
   ft_append_text(out, "}");
   free(have);
-  free(have_lengths);
   return 0;
 }
 

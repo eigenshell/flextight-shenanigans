@@ -17,6 +17,7 @@ const tag = (c, t) =>
   t.replace(/&/g, "&amp;").replace(/</g, "&lt;") +
   "</i>";
 function jobs() {
+  qLate(2); // the states from qt
   const t = $("jobs"),
     ns = frames.map((f) => f.n).join();
   if (t.dataset.ns !== ns || !t.rows.length) {
@@ -36,28 +37,15 @@ function jobs() {
       name = nm[f.n] || autoName(f.n),
       s = stateOf(f);
     if (r.cells[1].textContent !== name) r.cells[1].textContent = name;
-    if (r.cells[2].textContent !== s) r.cells[2].innerHTML = tag(s, s);
+    if (s !== undefined && r.cells[2].textContent !== s) r.cells[2].innerHTML = tag(s, s);
   }
   batInd();
   wakeHold();
 }
 // the queue, said: this strip's frames still to come; Clear (shown with
 // a queued task) drops the queued tasks, box-wide, their frames to retry
+// (the engine's qx_queue.c "table": qt.bat, qt.clear)
 function batInd() {
-  const left = new Set();
-  let q = 0;
-  for (const j of tk.values())
-    if (!j.closed && j.kind !== "preview") {
-      if (j.state === "queued") q = 1;
-      for (const n of j.frames)
-        if (!landed.includes(n) || rescan.has(n)) left.add(n);
-    }
-  $("bat").textContent = left.size
-    ? "Scanning · " +
-      left.size +
-      " frame" +
-      (left.size > 1 ? "s" : "") +
-      " left"
-    : "";
-  $("clr").hidden = !q;
+  $("bat").textContent = qt.bat;
+  $("clr").hidden = !qt.clear;
 }

@@ -31,6 +31,7 @@ function hatch(x, f, k) {
 const MONO =
   'ui-monospace,"SF Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,Menlo,monospace';
 function drawMarks() {
+  qLate(1); // the states from qt
   const f0 = frame(sel);
   if (f0) {
     const r = inRun(f0);
@@ -55,6 +56,8 @@ function drawMarks() {
     const s = stateOf(f),
       on = f.n === sel,
       lw = (on ? 4 : 2) * k;
+    // a frame newer than qt: drawn once it is fresh
+    if (s === undefined) continue;
     if (s === "skipped") hatch(x, f, k);
     x.lineWidth = lw;
     x.strokeStyle = SC[s];

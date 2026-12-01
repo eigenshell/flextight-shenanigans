@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* qx_queue: the review's queue rules (review.js's, checked against the
  * page's JS in node when they moved), and the label hash Sancho's ledger
- * keeps (sancho/sc_ledger.c, compiled in here: the two must agree). */
+ * keeps (sancho/core/sc_ledger.c, compiled in here: the two must agree). */
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,7 +11,7 @@
 
 /* sc_ledger.c whole, for sc_ledger_hash_label; its lock is never taken
  * here */
-#include "../../../sancho/sc_ledger.c"
+#include "../../../sancho/core/sc_ledger.c"
 void sc_lock_init(sc_lock* lock) { (void)lock; }
 void sc_lock_destroy(sc_lock* lock) { (void)lock; }
 void sc_lock_take(sc_lock* lock) { (void)lock; }
@@ -187,9 +187,9 @@ static void test_files(void) {
               "[\"w1_h0123abcd\",1,2]],\"boot\":2}",
               "[3,2]"));
   CHECK(gives("spoolSweep",
-              "{\"names\":[\"strip@1.1.rec\",\"w01_h0123abcd@2.4.rec\","
-              "\"w02_h0123abcd@2.5.rec\",\"w03_h0123abcd@1.6.rec\",\"junk\","
-              "\"a\\nb@2.7.rec\",\"w03_h0123abcd@2.6.rec\"],\"boot\":2,"
+              "{\"spools\":[[\"strip\",1,1],[\"w01_h0123abcd\",4,2],"
+              "[\"w02_h0123abcd\",5,2],[\"w03_h0123abcd\",6,1],[\"x\"],"
+              "[\"w03_h0123abcd\",6,2]],\"boot\":2,"
               "\"tasks\":[[4,\"running\"],[6,\"done\"]],\"wholes\":"
               "[[\"w02_h0123abcd\",5,2]],\"landed\":[1]}",
               "{\"have\":[\"w01_h0123abcd\",\"w02_h0123abcd\"],\"gone\":"

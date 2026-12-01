@@ -51,13 +51,14 @@ function doEdit(op, touched, run) {
       dec[n] = "confirmed";
     }
     await afterEdit(r);
-    undoPush(snap);
+    await undoPush(snap);
     return r;
   });
 }
 // a crop: the job's window, kept (the scan's job); a frame already in a
 // scan asks first
 async function crop(f, b) {
+  while (qStale()) await qSync();
   if (started(f) && !rescan.has(f.n)) {
     const a = await ask(
       "Frame " +
@@ -90,7 +91,7 @@ async function cropNow(f, b) {
     drawStrip();
     jobs();
     maybeStart();
-    undoPush(snap);
+    await undoPush(snap);
   } catch (e) {
     st(e.message, 1);
     drawBig();
@@ -104,13 +105,8 @@ async function splitFrame() {
   // a frame in an open task is not touched: stop or unconfirm it first
   if (jobOf(f.n)) return st(RUN(f), 1);
   // the split line (hover), else the last tap on it (touch), else the
-  // middle along
-  const inside = (x) => x > f.x && x < f.x + f.w,
-    at = inside(cutAt)
-      ? cutAt
-      : tapAt && tapAt.n === f.n && inside(tapAt.x)
-        ? tapAt.x
-        : f.x + f.w / 2;
+  // middle along (qx_plan_split_cut)
+  const at = await ft("splitCut", f.x, f.w, cutAt, tapAt ? tapAt.n : NaN, tapAt ? tapAt.x : NaN, f.n);
   const r = await doEdit("split", [f.n], () =>
     ft("frameSplit", f.n, at, meta),
   );

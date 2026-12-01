@@ -18,10 +18,11 @@
  * frame's number plus one). */
 bool qx_job_text_is_structural(const char* text, size_t length);
 
-/* The frames whose type, window or include differ between two job texts,
- * or that are in only one of them -> a new JSON text (malloc'd: free it;
- * NULL when memory ran out), a list of their numbers: the old text's
- * frames first, then the new one's, each in ascending order. */
+/* The frames whose type or window differ between two job texts, or that
+ * are in only one of them (include is not compared: the page never did)
+ * -> a new JSON text (malloc'd: free it; NULL when memory ran out), a
+ * list of their numbers: the old text's frames first, then the new
+ * one's, each in ascending order. */
 char* qx_job_text_changed(const char* was, size_t was_length, const char* now,
                           size_t now_length);
 

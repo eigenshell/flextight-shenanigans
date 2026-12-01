@@ -19,6 +19,8 @@
 //
 // Settings: "Scanner microcode: <version>" and Replace (the same check
 // and POST; with the microcode already running, Sancho only stores it).
+// The words, and what Sancho's answers mean, are the engine's (qx_words:
+// ft("microcodeStatus"), "microcodeSent", "microcodePicked").
 // index.html loads this deferred and shares its globals ($, H, ft, st).
 "use strict";
 
@@ -26,10 +28,9 @@
 // verified (2026-11-26: hasselblad.com's downloads list no FlexColor);
 // while this is empty the step names the download without a link.
 const MC_DOWNLOAD_URL = "";
-// the only size a MICROCOD.3XX has
-const MC_BYTES = 65536;
 
-// Sancho's last answer (GET /setup/microcode); null before the first
+// Sancho's last answer (GET /setup/microcode) in the engine's words
+// (ft("microcodeStatus")); null before the first
 let mcLast = null;
 // the step is showing: route() shows nothing else
 let mcIsUp = false;
@@ -51,11 +52,15 @@ function mcSayer(el) {
   };
 }
 
-// Sancho's state now (and the settings row redrawn)
+// Sancho's state now, in the engine's words: {needed (the step: an
+// upload runs, or the loader answers and Sancho has nothing that worked
+// to give it), outcome (an upload's: wait|runs|failed), failed_retry,
+// failed_pick, step, version, replace} (and the settings row redrawn)
 async function mcAsk() {
   const r = await fetch("/setup/microcode", { headers: H() });
   if (!r.ok) throw new Error("scanner microcode: Sancho said " + r.status);
-  mcLast = await r.json();
+  const m = await r.json();
+  mcLast = await ft("microcodeStatus", JSON.stringify(m));
   mcSettingsShow();
   return mcLast;
 }
@@ -85,35 +90,11 @@ async function mcSettled(say) {
     const next = mcNext();
     try {
       const m = await mcAsk();
-      if (m.state !== "uploading") return m;
+      if (m.outcome !== "wait") return m;
     } catch (e) {
       if (say) say(e.message + "; asking again once Sancho says more…", true);
     }
     await next;
-  }
-}
-
-// the step is needed: an upload runs, or the loader answers and Sancho
-// has nothing that worked to give it
-function mcIsNeeded(m) {
-  return m.state === "uploading" ||
-    (m.scanner === "loader" && (m.stored === null || m.state === "failed"));
-}
-
-// why Sancho refused the POST, in words
-function mcRefusal(status, j) {
-  switch (status) {
-    case 400:
-      return "Sancho refused it: " + j.size + " bytes, not " + MC_BYTES + ". Please report it.";
-    case 422:
-      return "Sancho refused it: sha256 " + j.sha256 + " is not on its known list. Please report it.";
-    case 401:
-    case 403:
-      return "another device controls the scanner: Take over first";
-    case 409:
-      return "the scanner is busy (" + (j.error || "a scan") + "): try again when it is done";
-    default:
-      return "Sancho: " + status + (j.error ? " " + j.error : "");
   }
 }
 
@@ -133,24 +114,25 @@ async function mcSend(bytes, say) {
     say("Sancho: " + e.message, true);
     return false;
   }
-  if (r.status !== 202) {
-    say(mcRefusal(r.status, j), true);
+  // Sancho's answer in words: refused (why), stored, uploading
+  const sent = await ft("microcodeSent", r.status, JSON.stringify(j));
+  if (!sent.accepted) {
+    say(sent.refusal, true);
     return false;
   }
   mcBytes = bytes;
-  if (!j.uploading) {
+  if (!sent.uploading) {
     await mcAsk().catch(() => {});
-    say("stored: " + j.stored.version);
+    say(sent.stored);
     return true;
   }
   say("uploading the microcode to the scanner (up to a minute)…");
   const m = await mcSettled(say);
-  if (m.scanner === "microcode") {
-    say("the microcode runs: " + j.stored.version);
+  if (m.outcome === "runs") {
+    say(sent.runs);
     return true;
   }
-  say("the upload failed: " + (m.error || "the scanner did not start its microcode") +
-      ". The file is stored: Try again sends it once more.", true);
+  say(m.failed_retry, true);
   return false;
 }
 
@@ -160,25 +142,14 @@ async function mcPicked(file, say) {
   let bytes, c;
   try {
     bytes = new Uint8Array(await file.arrayBuffer());
-    c = await ft("microcodeCheck", bytes);
+    c = await ft("microcodePicked", bytes, file.name);
   } catch (e) {
     say(file.name + ": " + e.message, true);
     return false;
   }
-  switch (c.result) {
-    case "ok":
-      return mcSend(bytes, say);
-    case "size":
-      say(file.name + " is " + c.size + " bytes, not " + MC_BYTES + " (sha256 " + c.sha256 +
-          "): not the scanner's microcode. Pick MICROCOD.3XX; if this is the file from your " +
-          "FlexColor install, please report its size and sha256.", true);
-      return false;
-    default:
-      say(file.name + " is not a microcode this page knows (sha256 " + c.sha256 + "): not sent, " +
-          "an untested microcode could drive the scanner wrong. Please report the sha256 with " +
-          "your FlexColor version and scanner model.", true);
-      return false;
-  }
+  if (c.result === "ok") return mcSend(bytes, say);
+  say(c.refusal, true);
+  return false;
 }
 
 // ------------------------------------------------------------ the step
@@ -250,7 +221,7 @@ async function mcGate() {
     st(e.message, 1);
     return;
   }
-  if (!mcIsNeeded(m)) return;
+  if (!m.needed) return;
   mcBuild();
   mcIsUp = true;
   $("landing").hidden = true;
@@ -260,12 +231,8 @@ async function mcGate() {
   $("mc").hidden = false;
   const say = mcSayer($("mc-say"));
   const finished = new Promise((y) => (mcDone = y));
-  if (m.state === "uploading") {
-    say("uploading the microcode to the scanner…");
-    mcWaitUpload(say);
-  } else if (m.state === "failed") {
-    say("the last upload failed: " + m.error + ". Pick the file again to retry.", true);
-  }
+  if (m.step) say(m.step.text, m.step.is_error);
+  if (m.outcome === "wait") mcWaitUpload(say);
   await finished;
   mcDone = () => {};
   mcIsUp = false;
@@ -275,9 +242,8 @@ async function mcGate() {
 // an upload Sancho had started before this page came: wait for its end
 async function mcWaitUpload(say) {
   const m = await mcSettled();
-  if (m.scanner === "microcode") return mcDone();
-  say("the upload failed: " + (m.error || "the scanner did not start its microcode") +
-      ". Pick the file again to retry.", true);
+  if (m.outcome === "runs") return mcDone();
+  say(m.failed_pick, true);
 }
 
 // ------------------------------------------------------------ settings
@@ -302,8 +268,8 @@ function mcSettingsBuild() {
 function mcSettingsShow() {
   const v = $("mc-ver");
   if (!v || !mcLast) return;
-  v.textContent = mcLast.stored ? mcLast.stored.version : "none stored";
-  $("mc-replace").textContent = mcLast.stored ? "Replace" : "Choose…";
+  v.textContent = mcLast.version;
+  $("mc-replace").textContent = mcLast.replace;
 }
 
 mcSettingsBuild();

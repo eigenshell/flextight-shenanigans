@@ -37,16 +37,16 @@ async function scanDirs(s) {
       thumbs: await out.getDirectoryHandle("thumbs", { create: true }),
     };
   } catch (e) {
-    throw new Error("library: scans/" + s + ": " + libErr(e));
+    throw new Error("library: scans/" + s + ": " + libErr(e), { cause: e });
   }
 }
 // a frame's free base name: NN, else NN_2, NN_3 ... free in raw/ (its
 // DNG) and, with the JPEG box, in out/ and out/thumbs/ (its files keep
 // one name)
 async function frameBase(d, n, jpg) {
-  const at = jpg ? [[d.raw, ".dng"], [d.out, ".jpg"], [d.thumbs, ".jpg"]] : [[d.raw, ".dng"]];
-  for (let i = 1; i <= 999; i++) {
-    const b = NN(n) + (i === 1 ? "" : "_" + i);
+  const at = jpg ? [[d.raw, ".dng"], [d.out, ".jpg"], [d.thumbs, ".jpg"]] : [[d.raw, ".dng"]],
+    c = await ft("frameNames", n);
+  for (const b of c.names) {
     let taken = false;
     for (const [dir, x] of at) {
       await emptyGone(dir, b + x);
@@ -54,7 +54,7 @@ async function frameBase(d, n, jpg) {
     }
     if (!taken) return b;
   }
-  throw new Error("library: too many " + NN(n) + " files");
+  throw new Error(c.full);
 }
 // a reload's leftover: the old page's empty entry (a file written is
 // never empty)
@@ -62,7 +62,9 @@ async function emptyGone(dir, name) {
   try {
     const g = await (await dir.getFileHandle(name)).getFile();
     if (!g.size) await dir.removeEntry(name);
-  } catch (e) {}
+  } catch (e) {
+    // no such file: nothing to drop
+  }
 }
 // a file the scan named and names no more (a rescan's newer one is in
 // scan.json now: plan Q6), removed; best effort

@@ -77,7 +77,10 @@ async function preNext() {
     // the list as it is now (a pick meanwhile set it anew, a user action
     // dropped it)
     const f = pre.shift();
-    if (f) await printFor(f.n, edgeOf(f)).catch(() => null);
+    if (f)
+      await edgeOf(f)
+        .then((edge) => printFor(f.n, edge))
+        .catch(() => null);
   } finally {
     preBusy = 0;
   }

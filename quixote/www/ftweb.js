@@ -570,7 +570,7 @@ const ops = {
     const floats = out();
     return { ...layout, data: new Float32Array(floats.buffer, floats.byteOffset, floats.length >> 2) };
   }),
-  // the review's large view: its 13 inputs (review.js viewIn) -> {x, y,
+  // the review's large view: its 13 inputs (review_big.js viewIn) -> {x, y,
   // w, h, tw, th, k, width, height, edge, grab, least, toScreen,
   // toStrip}; a map {fromX, fromY, by, m: [4], scale, toX, toY}
   view: input => withF64(input, (p, n) => {

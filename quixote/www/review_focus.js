@@ -14,27 +14,25 @@ const offsetsOf = (j) =>
 // than DOF95/2 is said soft. Only a window followed from its start
 // the crops scored so far into the engine (its search replays them):
 // posted at once, the worker takes them in order
-const replaySharp = (j) =>
-  Promise.all([ft("sweepReset"), ...j.sharp.map(([o, v]) => ft("sweepPoint", o, v == null ? NaN : v))]);
+const replaySharp = (j) => ft("sweepReplay", j.sharp);
 function afterFollow(j, td) {
   if (j.kind !== "share" || j.srv === "done" || j.src !== "search") return;
   if (!j.body || !j.body.focus.crop) return;
   const s = cur,
     win = j.body.window,
-    crop = j.body.focus.crop,
-    // um to the scan's lines and pixels (25400 um an inch); the colour
-    // rows' alignment drops 12 / bin lines: a margin each side
-    per = win.ppi / 25400,
-    margin = Math.ceil(12 / win.bin) + 1,
-    y0 = Math.max(0, Math.floor((crop.y - win.y) * per) - margin),
-    ny = Math.ceil(crop.h * per) + 2 * margin,
-    x0 = Math.max(0, Math.floor((crop.x - win.x) * per)),
-    nx = Math.floor(crop.w * per);
+    crop = j.body.focus.crop;
   let seen = 0,
     bad = 0,
     part = null,
     band = null,
-    got = 0;
+    got = 0,
+    g = null;
+  // the crop's band in the window's lines and pixels (qx_plan_band),
+  // asked at once: the first lines wait for it
+  const at = ft("searchBand", win.ppi, win.bin, win.x, win.y, crop.x, crop.y, crop.w, crop.h).catch((err) => {
+    bad = 1;
+    fmSay(what(j) + ": focus check after the scan: " + err.message);
+  });
   // the check at the window's end (its band's lines: raw), off the
   // window's listener chain: its file writes go on meanwhile
   const check = async (raw) => {
@@ -43,7 +41,7 @@ function afterFollow(j, td) {
     // the band's lines not all there (it reaches past the window):
     // no check, the search's result stored as found
     const r =
-      lines < 16 || x0 >= px
+      lines < 16 || g.x0 >= px
         ? { sharp: null }
         : await ft(
             "regionSharp",
@@ -51,54 +49,34 @@ function afterFollow(j, td) {
             part.cal(),
             metaOf(part.head),
             part.faul,
-            x0,
-            Math.min(nx, px - x0),
+            g.x0,
+            Math.min(g.nx, px - g.x0),
           );
-    await replaySharp(j);
-    const a =
-      r.sharp == null
-        ? { none: 1 }
-        : await ft("searchAfter", win.ppi, win.bin, Math.round(j.found.peak), r.sharp);
-    // the window's band unlike the crops (its score under half or over
-    // twice their best), or a fit more than 2 DOF95 off the search's
-    // own peak: it does not match them and says nothing: kept as found
-    const best = Math.max(...j.sharp.map(([, v]) => v || 0)),
-      trusted =
-        !a.none &&
-        a.off <= 2 * a.dof &&
-        r.sharp >= best / 2 &&
-        r.sharp <= best * 2;
-    // the band's in-focus score (rule 3's reference next time): the
-    // window's own, measured at the focus, when it was in focus;
-    // soft, the fit's top
-    const f = trusted
-      ? { peak: a.peak, top: a.soft ? a.top : r.sharp, width: a.width || j.found.width, crops: j.found.crops }
-      : j.found;
-    if (trusted && a.soft)
-      fmSay(
-        what(j) +
-          ": its focus was off by " +
-          a.off +
-          " steps (more than DOF95/2 = " +
-          Math.round(a.dof / 2) +
-          "): soft, rescan it",
-      );
+    // the crops replayed, the band checked against them (trusted: its
+    // fit within 2 DOF95 of the search's peak, its score within half
+    // and twice their best): the result, else the search's as found
+    const f = await ft("searchCheck", win.ppi, win.bin, r.sharp, j.sharp, j.found, what(j));
+    if (f.say) fmSay(f.say);
+    const day = await ft("day", localClock());
     await mapPut(
-      await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, ymd()),
+      await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, day),
     );
     if (j.frame)
       stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, f.peak, f.top));
   };
-  td.on((e) => {
+  // (the stream waits for a listener's promise: the events stay in turn)
+  td.on(async (e) => {
     if (s !== cur || bad || (e.p && e.p.crop)) return;
     if (e.ev === "lines") {
+      if (!g) g = await at;
+      if (!g) return;
       part = e.p;
       const len = e.b.length / e.n;
       // the lines of this batch inside y0 .. y0 + ny, into one buffer
-      const from = Math.max(y0, seen),
-        to = Math.min(y0 + ny, seen + e.n);
+      const from = Math.max(g.y0, seen),
+        to = Math.min(g.y0 + g.ny, seen + e.n);
       if (to > from) {
-        if (!band) band = new Uint8Array(ny * len);
+        if (!band) band = new Uint8Array(g.ny * len);
         band.set(e.b.subarray((from - seen) * len, (to - seen) * len), got);
         got += (to - from) * len;
       }
@@ -126,9 +104,8 @@ function stripFocusPut(text) {
 // engine's scores (stats, which may come first)
 function focusPut(j, o) {
   if (!scan) return;
-  for (const n of j.frames)
-    scanFrame(n).focus = { offset: o.offset, scale: o.scale, source: o.source,
-                           sweep: offsetsOf(j).slice(), stats: j.stats || "" };
+  scanChange({ op: "focus", frames: j.frames, offset: o.offset, scale: o.scale, source: o.source,
+               sweep: offsetsOf(j), stats: j.stats });
   scanSave();
 }
 // a sweep task waiting (spec: the page answers it): its new crops
@@ -149,8 +126,7 @@ async function answer(j) {
   j.answering = 1;
   const s = cur,
     offs = offsetsOf(j),
-    win = b.window,
-    n = b.focus.sweep.length;
+    win = b.window;
   try {
     await replaySharp(j);
     fz = j.sharp.slice();
@@ -173,8 +149,10 @@ async function answer(j) {
     const P = "/api/tasks/" + j.id + "/focus";
     // the focus search (spec 2026-11-25): the crops so far decide the
     // next crop, the focus, or none; never a question
+    // (qx_plan_answer: the offset, half the DOF, the focus record and
+    // the message with it)
     const d = await ft(
-      "searchDecide",
+      "searchAnswer",
       win.ppi,
       win.bin,
       j.scan,
@@ -182,13 +160,15 @@ async function answer(j) {
       j.reference,
       j.typical,
       j.lean,
+      j.dof,
+      what(j),
     );
     if (d.next != null) {
       j.more = j.more.concat([d.next]);
       keep(j);
       await api(P, { method: "PUT", body: JSON.stringify({ sweep: [d.next] }) });
     } else if (d.peak != null) {
-      const offset = Math.round(d.peak);
+      const offset = d.offset;
       j.found = { peak: d.peak, top: d.top, width: d.width, crops: d.crops };
       keep(j);
       await api(P, { method: "PUT", body: JSON.stringify({ offset }) });
@@ -197,37 +177,20 @@ async function answer(j) {
       if (j.frame)
         stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, d.peak, d.top));
       j.answered = 1;
-      const h = j.dof ? Math.round(j.dof / 2) : 0;
-      fzAt = [offset, "", h];
+      fzAt = [offset, "", d.half];
       plot();
-      st(
-        what(j) +
-          " · focus " +
-          (offset > 0 ? "+" : "") +
-          offset +
-          " (" +
-          d.crops +
-          " crop" +
-          (d.crops > 1 ? "s" : "") +
-          ")" +
-          (h ? " · DOF ±" + h + " steps" : ""),
-      );
+      st(d.say);
       stats(j, d.stats);
-      focusPut(j, { offset, scale: win.ppi * win.bin, source: "search" });
+      focusPut(j, d.focus);
       await calibCheck(win, 0);
       // the windows held behind this search: their prior now
+      while (qStale()) await qSync();
       enqueue(todoFrames());
     } else {
       j.nopeak = 1;
       stats(j, d.stats);
       await api("/api/tasks/" + j.id, { method: "DELETE" });
-      st(
-        what(j) +
-          ": no focus peak (" +
-          d.none +
-          "): not scanned; Confirm sends them again",
-        1,
-      );
+      st(d.say, 1);
       if (d.edge) await calibCheck(win, 1);
     }
   } catch (e) {
@@ -245,22 +208,9 @@ async function answer(j) {
 // edge, a sweep found no peak inside its reach (rule a); else the
 // map's median at the bucket is past DOF95 (rule b)
 async function calibCheck(win, edge) {
-  const c = await ft("focusCalibration", win.ppi, win.bin);
-  if (edge)
-    fmSay(
-      "focus calibration required at " +
-        c.bucket +
-        ": no peak inside the sweep's reach",
-    );
-  else if (c.warn)
-    fmSay(
-      "focus calibration required at " +
-        c.bucket +
-        ": the map's median offset " +
-        c.median +
-        " steps is past DOF95 " +
-        Math.round(c.dof95),
-    );
+  const c = await ft("focusCalibration", win.ppi, win.bin),
+    m = await ft("calibrationSaid", c, edge);
+  if (m) fmSay(m);
 }
 // a task's scores (the engine's search stats): onto its frames'
 // focus in the scan once they have one (focusPut takes them then; a
@@ -268,9 +218,6 @@ async function calibCheck(win, edge) {
 function stats(j, t) {
   j.stats = t || "";
   if (!scan) return;
-  for (const n of j.frames) {
-    const e = scan.frames.find((f) => f.n === n);
-    if (e && e.focus) e.focus.stats = j.stats;
-  }
+  scanChange({ op: "stats", frames: j.frames, stats: j.stats });
   scanSave();
 }

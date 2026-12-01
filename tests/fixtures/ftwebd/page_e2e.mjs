@@ -1107,7 +1107,7 @@ async function framesMode(out) {
   // touching parts still pass ft_share's order check after a reload/undo
   await pick(7);
   const f7 = await ev("frame(7)");
-  const cut7 = await ev('(async()=>{const f=frame(7),j=jobFrames(scan.job)[7],b=j.box.split(" ").map(Number),m=25.4/525,t=Math.round((b[0]+b[2]/2)*1000)/1000;return f.x+(t-b[0])/m})()');
+  const cut7 = await ev('(async()=>{const f=frame(7),b=scan.job.split("[frame 7]\\n")[1].match(/^window = ([^#\\n]*)/m)[1].trim().split(" ").map(Number),m=25.4/525,t=Math.round((b[0]+b[2]/2)*1000)/1000;return f.x+(t-b[0])/m})()');
   await ev("cutAt=" + cut7);
   await editStart();
   await key("c");
@@ -1163,7 +1163,7 @@ async function framesMode(out) {
   out.undone = await ev("frames.map(f=>f.n)");
   out.undoPeek = await ev('(async()=>{const b=pk7;' +
     'const sc=await ' + SCAN_NOW + ';' +
-    'return [b(e0),b(peeksNow(e0)),b(sc.job),b(await ft("jobText")),sc.frames.find(f=>f.n===7).peek]})()');
+    'return [b(e0),b(await peeksNow(e0)),b(sc.job),b(await ft("jobText")),sc.frames.find(f=>f.n===7).peek]})()');
   await editStart();
   await ev('document.getElementById("rd").click()');
   await until('frames.map(f=>[f.n,f.type,f.x]).join("|") === undo0', "redone");

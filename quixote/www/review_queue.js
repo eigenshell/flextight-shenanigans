@@ -120,93 +120,76 @@ const warn = (q) =>
 function staleQ(q) {
   return q.boot === lastQ.boot && q.rev < lastQ.rev;
 }
+// a snapshot reconciled with the page's tasks by the engine (qx_queue.c
+// "step": what it reads of the page, and the time it first saw a sweep
+// wait), its actions done here in its order. Sancho started again
+// (another boot id): its task ids start at 1 again, so the old run's
+// tasks leave (their spools stay: their files name the run). Ended
+// before this page saw it: its frames not landed to retry (a preview
+// this page streams: its end is handled when done). A task's data comes
+// into this browser while the box holds it (before its end is handled:
+// its frames' files written as it comes); the preview stays running
+// here until its last line is fed. Queued tasks gone from the box
+// (dropped elsewhere) leave; a snapshot older than a task just posted
+// does not list it yet
+const qStep = (q, now) =>
+  JSON.stringify({
+    q,
+    last: { boot: lastQ.boot, rev: lastQ.rev },
+    live: [...live],
+    strip: cur,
+    review: location.hash.slice(1, 3) === "s=",
+    control: ctl(),
+    reviewed,
+    full,
+    preview_live: !!sv.live,
+    took_over: [...tookOver],
+    landed,
+    dec,
+    tasks: [...tk.values()].map((j) => ({
+      id: j.id,
+      kind: j.kind,
+      state: j.state,
+      closed: !!j.closed,
+      ending: !!j.ending,
+      wait: j.wait ? (j.wait[0] === undefined ? [] : [j.wait[0]]) : null,
+      body: !!j.body,
+    })),
+    kept: q.tasks.map((x) => (x.strip === cur ? kept(x.name) : null)),
+    now,
+  });
+// paths (key lists) of o set to undefined: what the engine's JSON leaves
+// out
+const unset = (o, ps) => {
+  for (const p of ps) p.slice(0, -1).reduce((t, k) => t[k], o)[p[p.length - 1]] = undefined;
+};
+function qApply(q, acts) {
+  for (const [a, x, p, u] of acts) {
+    const j = tk.get(x);
+    switch (a) {
+      case "newRun": newRun(); break;
+      case "seen": live = new Set(x); lastQ = q; break;
+      case "warn": warn(q); break;
+      case "viewer": qtLate &= ~2; return viewerQ(q);
+      case "new": unset(x, p); tk.set(x.id, x); break;
+      case "fail": failed.add(x); break;
+      case "set": Object.assign(j, p); unset(j, u); break;
+      case "keep": keep(j); break;
+      case "pull": pull(j); break;
+      case "follow": follow(j); break;
+      case "answer": answer(j); break;
+      case "done": done(j); break;
+      case "drop": tk.delete(x); break;
+      case "show": jobs(); drawMarks(); break;
+      case "start": full = 0; maybeStart(); break;
+    }
+  }
+}
 const onQueue = (q) =>
   (bq = bq
-    .then(async () => {
-      if (staleQ(q)) return;
-      // Sancho started again (another boot id): its task ids start at 1
-      // again, so the old run's tasks leave (their spools stay: their
-      // files name the run)
-      if (lastQ.boot !== undefined && q.boot !== lastQ.boot) newRun();
-      const s = cur,
-        top = Math.max(0, ...q.tasks.map((x) => x.id)),
-        now = new Set(q.tasks.filter((x) => !ended(x.state)).map((x) => x.id)),
-        freed = [...live].some((id) => !now.has(id));
-      live = now;
-      lastQ = q;
-      warn(q);
-      if (!s || location.hash.slice(1, 3) !== "s=") return;
-      if (!ctl()) return viewerQ(q);
-      if (reviewed !== s) return;
-      for (const x of q.tasks) {
-        if (x.strip !== s) continue;
-        let j = tk.get(x.id);
-        if (!j) {
-          const k = kept(x.name) || {};
-          j = {
-            id: x.id,
-            kind: x.kind,
-            op: x.kind === "preview" ? "preview" : "scan",
-            name: x.name,
-            state: x.state,
-            srv: x.state,
-            frames: x.frames,
-            body: k.body,
-            keys: k.keys,
-            sharp: k.sharp || [],
-            more: k.more || [],
-            wait: k.wait,
-          };
-          Object.assign(j, k.fm || {});
-          tk.set(x.id, j);
-          // ended before this page saw it: its frames not landed to retry
-          // (a preview this page streams: its end is handled below)
-          if (ended(x.state) && !(x.kind === "preview" && sv.live)) {
-            j.closed = 1;
-            j.seenEnded = 1;
-            if (x.state !== "done")
-              for (const n of x.frames)
-                if (!landed.includes(n) && dec[n] === "confirmed")
-                  failed.add(n);
-            continue;
-          }
-        }
-        j.srv = x.state;
-        j.reason = x.reason;
-        j.crops = x.crops;
-        // when this page first saw the task wait for these crops (Sancho
-        // has no clock to give): its answer timer runs from about then
-        if (x.state === "waiting" && (!j.wait || j.wait[0] !== x.crops)) {
-          j.wait = [x.crops, Date.now()];
-          if (j.body) keep(j);
-        }
-        // the preview stays running here until its last line is fed
-        if (j.kind !== "preview" || !ended(x.state)) j.state = x.state;
-        // its data into this browser while the box holds it (before its
-        // end is handled: its frames' files written as it comes)
-        if (x.state !== "queued" && !tookOver.has(j.id)) pull(j);
-        if (/running|waiting/.test(x.state) && !j.closed) follow(j);
-        if (x.state === "waiting" && !tookOver.has(j.id)) answer(j);
-        if (ended(x.state) && !j.closed && !j.ending) {
-          j.ending = 1;
-          done(j);
-        }
-      }
-      // queued tasks gone from the box (dropped elsewhere); a snapshot
-      // older than a task just posted does not list it yet
-      for (const [id, j] of tk)
-        if (
-          j.state === "queued" &&
-          id < top &&
-          !q.tasks.some((x) => x.id === id)
-        )
-          tk.delete(id);
-      jobs();
-      drawMarks();
-      if (full && freed) {
-        full = 0;
-        maybeStart();
-      }
+    .then(() => {
+      const now = Date.now();
+      return onNow("step", () => qStep(q, now), (r) => qApply(q, r.do));
     })
     .catch((e) => st(e.message, 1)));
 // the page's tasks of an earlier run let go: their pulls stopped (Sancho

@@ -57,20 +57,11 @@ function wrShow() {
   el.classList.toggle("err", all.some((x) => x[1]));
 }
 SD.onspool = wrShow;
-// the DNG's ImageDescription (plan decision U4) and DateTime (local)
-function dngText(s, n, kv) {
-  const d = new Date(),
-    p = (x) => String(x).padStart(2, "0");
-  return {
-    description:
-      "holder=" + holderOf() +
-      " ppi=" + (kv.ppi || "") + " bin=" + (kv.bin || "") + " scan=" + s +
-      " emulsion=" + emOf() + " frame=" + n,
-    date:
-      d.getFullYear() + ":" + p(d.getMonth() + 1) + ":" + p(d.getDate()) + " " +
-      p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()),
-  };
-}
+// the DNG's ImageDescription (plan decision U4) and DateTime (local),
+// the engine's words -> {description, date}
+const dngText = (s, n, kv) =>
+  ft("dngText", { holder: holderOf(), ppi: kv.ppi || "", bin: kv.bin || "", scan: s, emulsion: emOf(), frame: n },
+    localClock());
 // the scan's JPEG box (scan.json jpeg, as SCAN made it; plan decision U5)
 const jpegOn = () => !!scan && scan.jpeg;
 // a thumb's long side in px (plan Q8: one with every JPEG, the viewer's)
@@ -196,7 +187,7 @@ async function wrBegin(q, p) {
     const f = { n, base: "", dng: null, jpg: null, of: 0, done: 0, dead: 0, why: "", recipe: null };
     q.fs.push(f);
     f.base = await frameBase(q.dir, n, jpg);
-    const t = dngText(q.s, n, p.kv),
+    const t = await dngText(q.s, n, p.kv),
       d = await ft("dngBegin", n, cal, mt, p.faul, t.description, t.date);
     f.dng = { h: d.handle, sink: null, done: 0 };
     if (await wrGone(q, f)) return;
@@ -204,13 +195,15 @@ async function wrBegin(q, p) {
     if (await wrGone(q, f)) return;
     await f.dng.sink.put(new Uint8Array(d.head));
     if (jpg) {
-      // the recipe it prints with (frames[].out), as the handle takes it:
-      // never dust removal (it needs the whole DNG: outRender, once done)
-      f.recipe = { libft: ftVersion, stock: film ? film.emulsion : scan.stock,
-                   look: film ? film.paper : scan.look, cmyd: kOf(n).slice(), rotate: turnOf(n),
-                   dust: false, detail: Object.assign({}, nrOf(n)) };
+      // its record with the recipe it prints with (frames[].out), as the
+      // handle takes it: never dust removal (it needs the whole DNG:
+      // outRender, once done); the engine's (qx_scan_record.c)
+      const nr = nrOf(n),
+        rec = ft("scanOut", { base: f.base, libft: ftVersion, stock: film ? film.emulsion : scan.stock,
+                              look: film ? film.paper : scan.look, cmyd: kOf(n), rotate: turnOf(n), detail: nr });
       // its noise reduction, the frame's own
-      await ft("detail", n, nrOf(n));
+      await ft("detail", n, nr);
+      f.recipe = await rec;
       const r = await ft("jpegBegin", n, cal, mt, p.faul, null, THUMB_EDGE);
       f.jpg = { h: r.handle, sink: null, done: 0, out: null };
       if (await wrGone(q, f)) return;
@@ -273,16 +266,12 @@ async function wrDngClose(q, f) {
   await f.dng.sink.close();
   f.dng.done = 1;
   if (!scan || scanAt !== q.s) return;
-  const e = scanFrame(f.n),
-    old = e.raw,
-    raw = { file: "raw/" + f.base + ".dng", bytes: d.bytes, sha256: d.sha256,
-            task: q.id, boot: q.boot };
-  e.raw = raw;
-  e.failed = null;
-  ledgerDone(taskKey(raw.boot, raw.task), f.n);
+  const ch = scanChange({ op: "raw", n: f.n, base: f.base, bytes: d.bytes, sha256: d.sha256,
+                          task: q.id, boot: q.boot });
+  ledgerDone(taskKey(q.boot, q.id), f.n);
   // a rescan's older DNG goes once scan.json names the new one (Q6)
   const dir = q.dir;
-  scanSave().then((ok) => ok && old && old.file !== raw.file && scanGone(dir, old.file));
+  Promise.all([ch, scanSave()]).then(([r, ok]) => ok && r && r.gone.forEach((g) => scanGone(dir, g)));
 }
 // a frame's JPEG at its last row: closed, its thumb written whole beside
 // it (out/thumbs); a thumb that fails takes the JPEG with it (the viewer
@@ -306,8 +295,7 @@ async function wrJpegClose(q, f) {
     f.why = "thumb: " + libErr(e) + ": out/" + f.base + ".jpg not kept";
     return;
   }
-  x.out = Object.assign({ file: "out/" + f.base + ".jpg", thumb: "out/thumbs/" + f.base + ".jpg" },
-                        f.recipe);
+  x.out = f.recipe;
 }
 // a frame's JPEG failed on its own: its file removed, said; the DNG goes
 // on (plan decision U15)
@@ -335,15 +323,9 @@ function wrDone(q, f) {
   scanning.delete(f.n);
   const out = f.jpg && f.jpg.done && f.jpg.out;
   if (out && scan && scanAt === q.s) {
-    const e = scanFrame(f.n),
-      old = e.out,
-      dir = q.dir;
-    e.out = out;
-    scanSave().then((ok) => {
-      if (!ok || !old || old.file === out.file) return;
-      scanGone(dir, old.file);
-      scanGone(dir, old.thumb);
-    });
+    const dir = q.dir,
+      ch = scanChange({ op: "out", n: f.n, out });
+    Promise.all([ch, scanSave()]).then(([r, ok]) => ok && r && r.gone.forEach((g) => scanGone(dir, g)));
     // with dust removal, or its noise reduction changed while it was
     // written: its JPEG again, from the DNG now whole
     if (dustOf(f.n) || !sameDetail(out.detail, nrOf(f.n))) outRender(q.s, f.n);

@@ -15,17 +15,20 @@
 // never by time: its event stream's "changed" update (each step, the
 // progress by whole percents) and the stream's (re)opening (a restart),
 // review_queue.js's sancho:* events. index.html loads this deferred,
-// after review.js (lastQ, the queue's last snapshot).
+// after review.js (lastQ, the queue's last snapshot). What it shows is
+// the engine's (qx_words, ft("updateView")): made once per answer from
+// Sancho, read by every render.
 "use strict";
 
 // GET /api/update's last answer; null: none yet, or no own update
 let updNow = null;
+// the engine's view of updNow and updNew (updLook); null with updNow
+let updView = null;
 // the version this page was loaded with (/api/status), and a newer one
 let updBoot = "",
   updNew = "";
 // the last click's failure, shown until the next click
 let updSaid = "";
-const UPD_ACTIVE = /^(checking|downloading|verifying|ready)$/;
 
 // a task queued, running or waiting (review.js's last snapshot)
 function updBusy() {
@@ -37,38 +40,21 @@ function updBusy() {
 // a scan open on this page: its review screen
 const updScanOpen = () => location.hash.startsWith("#s=");
 // why Install cannot be used now, beyond what the state line says; ""
-// for nothing
+// for nothing (the engine's words for this page's situation)
 function updWhy() {
-  const u = updNow;
-  if (!ctl()) return "another device controls the scanner (Take over)";
-  if (!u.available) return "";
-  if (u.state === "failed") return "Check now, then Install again";
-  if (u.state === "idle" && updBusy())
-    return "a scan is queued or running: install when the scanner is idle";
-  return "";
+  const why = updView.why;
+  if (!ctl()) return why.away;
+  // the queue only asked where it matters (an offer, nothing under way)
+  if (why.busy !== why.idle && updBusy()) return why.busy;
+  return why.idle;
 }
-// the offer is an older build than the running one (a channel switch)
-const updIsDown = (u) => u.available && u.available.build < u.current_build;
-const updSize = (bytes) =>
-  bytes < 1e6 ? Math.ceil(bytes / 1e3) + " KB" : (bytes / 1e6).toFixed(1) + " MB";
-// the state in words, with its progress
-function updState(u) {
-  const a = u.available,
-    pc = a && a.size ? Math.floor((100 * u.progress) / a.size) : 0;
-  switch (u.state) {
-    case "checking":
-      return "checking the " + u.channel + " channel";
-    case "downloading":
-      return "downloading " + a.version + ": " + pc + " %";
-    case "verifying":
-      return "verifying " + a.version + ": " + pc + " %";
-    case "ready":
-      return a.version + " installed: Sancho restarts once the scanner is idle";
-    case "failed":
-      return "failed: " + u.error;
-  }
-  if (!a) return "up to date";
-  return (updIsDown(u) ? "downgrade to " : "update ") + a.version + " available";
+// updNow and updNew as the engine sees them, kept in updView; a newer
+// answer or version meanwhile keeps its own (its own look follows it)
+async function updLook() {
+  const u = updNow,
+    v = updNew;
+  const view = u ? await ft("updateView", JSON.stringify(u), String(v)) : null;
+  if (u === updNow && v === updNew) updView = view;
 }
 // the settings section, built once
 function updPanel() {
@@ -94,48 +80,40 @@ function updPanel() {
 }
 // the header's notice and the settings section, as Sancho said last
 function updRender() {
-  const u = updNow,
+  const v = updNow && updView,
     n = $("upn");
-  if (!u) {
+  if (!v) {
     n.hidden = true;
     $("upd").hidden = true;
     return;
   }
   updPanel();
   $("upd").hidden = false;
-  if (updNew)
-    n.textContent = "Sancho runs " + updNew + ": the page reloads after this scan";
-  else if (u.available || UPD_ACTIVE.test(u.state)) n.textContent = updState(u);
-  else n.textContent = "";
+  n.textContent = v.notice;
   n.hidden = !n.textContent;
-  $("upcur").textContent = u.current + " (build " + u.current_build + ")";
+  $("upcur").textContent = v.running;
   // a choice being sent stays as picked until Sancho answers
-  if (document.activeElement !== $("upch")) $("upch").value = u.channel;
-  $("upv").textContent = updState(u);
-  $("upsz").textContent = u.available
-    ? "build " + u.available.build + ", " + updSize(u.available.size)
-    : "";
+  if (document.activeElement !== $("upch")) $("upch").value = v.channel;
+  $("upv").textContent = v.state;
+  $("upsz").textContent = v.size;
   const cl = $("upcl");
   cl.textContent = "";
-  for (const line of u.available ? u.available.changelog.split("\n") : []) {
-    if (!line) continue;
+  for (const line of v.changelog) {
     const li = document.createElement("li");
     li.textContent = line;
     cl.append(li);
   }
-  const p = $("upp"),
-    moving = /^(downloading|verifying)$/.test(u.state);
-  p.hidden = !moving;
-  if (moving) {
-    p.max = u.available.size;
-    p.value = u.progress;
+  const p = $("upp");
+  p.hidden = !v.moving;
+  if (v.moving) {
+    p.max = v.max;
+    p.value = v.value;
   }
-  const why = updWhy(),
-    settled = u.state === "idle" || u.state === "failed";
-  $("upi").disabled = !!why || u.state !== "idle" || !u.available;
-  $("upi").textContent = "Install" + (u.available ? " " + u.available.version : "");
-  $("upk").disabled = !ctl() || !settled;
-  $("upch").disabled = !ctl() || !settled;
+  const why = updWhy();
+  $("upi").disabled = !!why || !v.can_install;
+  $("upi").textContent = v.install;
+  $("upk").disabled = !ctl() || !v.settled;
+  $("upch").disabled = !ctl() || !v.settled;
   $("upwhy").textContent = why;
   $("upst").textContent = updSaid;
 }
@@ -183,11 +161,12 @@ async function updSend(path, body) {
     updSaid = e.message;
     await updFetch();
   }
+  await updLook();
   updRender();
 }
 // Install: the user's click is the only start (no silent install)
 function updInstall() {
-  if (updWhy()) return;
+  if (!updView || updWhy()) return;
   updSend("/api/update/install");
 }
 // a channel picked (the same one again: a new check); Sancho answers
@@ -198,8 +177,12 @@ function updChannel(channel) {
 // Sancho asked: its update, then its version (not when it has no own
 // update), drawn
 async function updTick() {
-  if (!(await updFetch())) return updRender();
+  if (!(await updFetch())) {
+    updView = null;
+    return updRender();
+  }
   await updVersion();
+  await updLook();
   updRender();
 }
 // updTick one at a time: asked while one is on its way, once more after

@@ -68,13 +68,14 @@ static void test_changed(void) {
   char* spaced = job_with("1.000 40.000 36.000 24.000   #",
                           "1.000 40.000 36.000 24.000  #x ");
   CHECK(changed_is(JOB, spaced, "[]"));
-  /* include: yes when the frame says nothing; ppi and peek not compared */
+  /* include, ppi and peek not compared (the page compared type and
+   * window only) */
   char* quiet = job_with("[frame 3]\ntype = full\ninclude = yes\nppi = 0",
                          "[frame 3]\ntype = full\nppi = 300");
   CHECK(changed_is(JOB, quiet, "[]"));
   char* out = job_with("[frame 3]\ntype = full\ninclude = yes",
                        "[frame 3]\ntype = full\ninclude = no");
-  CHECK(changed_is(JOB, out, "[3]"));
+  CHECK(changed_is(JOB, out, "[]"));
   /* frames gone and new: the old text's first, then the new text's */
   CHECK(changed_is(JOB, "[frame 4]\n[frame 2]\n[frame 1]\ntype = full\n",
                    "[1,2,3,4]"));

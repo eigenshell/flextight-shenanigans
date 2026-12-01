@@ -13,10 +13,14 @@ const edgeMarks = [],
 // (holderOf, "" while "auto" names none; holderSay)
 const fm = { ok: 0, warn: "" };
 let fmHolder = "";
-const ymd = () => {
+// the page's local time as the engine takes it (qx_texts: a DNG's date,
+// the focus map's day)
+const localClock = () => {
   const d = new Date();
-  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
 };
+// Sancho's focus map into the engine (unreadable: empty) and its status:
+// the engine's warning ("" none; an old holder id's rows kept, unused)
 async function mapBoot() {
   if (fm.ok || !ctl()) return;
   const [t, s] = await Promise.all([
@@ -24,24 +28,8 @@ async function mapBoot() {
     api("/api/focusmap/status").catch(() => null),
   ]);
   fm.warn = "";
-  try {
-    await ft("focusmapLoad", t || "");
-  } catch (e) {
-    await ft("focusmapLoad", "");
-    fm.warn = "focus map unreadable (" + e.message + "): treated as empty";
-  }
-  // keys that are no holder type (an old holder id): kept, never used
-  const old = await ft("focusmapUnknown");
-  if (old.length)
-    fm.warn = "focus map: rows of " + old.join(", ") + " (not a holder type): kept, unused";
+  fm.warn = await ft("focusmapBoot", t || "", s);
   fm.ok = 1;
-  if (s && s.state === "missing" && !s.records)
-    fm.warn = "no focus map: first strips will sweep";
-  if (s && s.state === "corrupt")
-    fm.warn =
-      "focus map corrupt (kept as focusmap.txt.bad): starting empty, first strips will sweep";
-  if (s && s.store_failed)
-    fm.warn = "focus map not saved to flash: retried at the next job end";
 }
 // a line into Sancho's map (the engine's copy has it already)
 const mapPut = (line) =>
@@ -79,9 +67,9 @@ function edgeFollow(j, td) {
           await ft("edgeBegin", j.bucket, cal, e.p.head, j.body.window.y / 1000, meta || null);
           on = 1;
         }
-        edgeSay(j, await ft("edgeLines", e.b));
+        await edgeSay(j, await ft("edgeLines", e.b));
       } else if (e.ev === "end" && on) {
-        edgeSay(j, await ft("edgeEnd"));
+        await edgeSay(j, await ft("edgeEnd"));
         const line = await ft("edgeJoin", edgeStrips.has(s) ? 0 : 1);
         if (line) {
           edgeStrips.add(s);
@@ -95,24 +83,10 @@ function edgeFollow(j, td) {
   });
 }
 // the blocks out of band: said and marked (preview lines along: at)
-function edgeSay(j, r) {
-  for (const b of r.blocks) {
-    if (b.verdict !== "out") continue;
-    fmSay(
-      what(j) +
-        ": the holder's edge at " +
-        b.mm[0] +
-        "-" +
-        b.mm[1] +
-        " mm is out of its usual sharpness (spread " +
-        b.spread.toFixed(1) +
-        " um, band " +
-        r.low.toFixed(1) +
-        "-" +
-        r.high.toFixed(1) +
-        "): focus may have drifted",
-    );
-    if (b.at) edgeMarks.push(b.at);
-  }
-  if (r.blocks.some((b) => b.verdict === "out")) drawMarks();
+// (the engine's words: edgeSaid)
+async function edgeSay(j, r) {
+  const e = await ft("edgeSaid", what(j), r);
+  for (const m of e.said) fmSay(m);
+  edgeMarks.push(...e.marks);
+  if (e.said.length) drawMarks();
 }

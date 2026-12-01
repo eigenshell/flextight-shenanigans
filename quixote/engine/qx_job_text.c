@@ -112,10 +112,10 @@ bool qx_job_text_is_structural(const char* text, size_t length) {
 typedef struct frame_words {
   /* the frame's number */
   double number;
-  /* its type, window and include ("" "" "yes" when the text has none) */
+  /* its type and window ("" when the text has none; its include is not
+   * compared: the page never compared it) */
   line type;
   line window;
-  line include;
 } frame_words;
 
 /* the frames of one text, in the order their numbers first came */
@@ -150,12 +150,11 @@ static frame_words* find_frame(const frame_list* list, double number) {
 }
 
 /* A text's frames: each "[frame N]" starts (or starts again) frame N;
- * type, window and include lines after it are its, until the next frame
+ * type and window lines after it are its, until the next frame
  * line (another section in between does not end it: the page read it so).
  * -1 when memory ran out. */
 static int read_frames(const char* text, size_t length, frame_list* list) {
   static const line NONE = {"", 0};
-  static const line YES = {"yes", 3};
   frame_words* current = NULL;
   size_t at = 0;
   bool done = false;
@@ -174,7 +173,7 @@ static int read_frames(const char* text, size_t length, frame_list* list) {
         }
         frame = &list->frames[list->count++];
       }
-      *frame = (frame_words){number, NONE, NONE, YES};
+      *frame = (frame_words){number, NONE, NONE};
       /* frame 0 is listed but takes no lines: the page's "if(!n)" */
       current = number != 0 ? frame : NULL;
       continue;
@@ -183,7 +182,6 @@ static int read_frames(const char* text, size_t length, frame_list* list) {
     line value;
     if(read_value(&l, "type = ", &value)) current->type = value;
     if(read_value(&l, "window = ", &value)) current->window = value;
-    if(read_value(&l, "include = ", &value)) current->include = value;
   }
   return 0;
 }
@@ -220,9 +218,7 @@ static bool same_line(const line* a, const line* b) {
 }
 
 static bool same_words(const frame_words* a, const frame_words* b) {
-  return same_line(&a->type, &b->type) &&
-         same_line(&a->window, &b->window) &&
-         same_line(&a->include, &b->include);
+  return same_line(&a->type, &b->type) && same_line(&a->window, &b->window);
 }
 
 char* qx_job_text_changed(const char* was, size_t was_length, const char* now,

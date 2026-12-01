@@ -9,12 +9,8 @@
 const PROXY = "strip.dng";
 async function proxyWrite(s) {
   try {
-    const d = new Date(),
-      p = (x) => String(x).padStart(2, "0"),
-      b = await ft("stripProxy",
-        "holder=" + holderOf() + " scan=" + s + " emulsion=" + emOf() + " proxy=strip",
-        d.getFullYear() + ":" + p(d.getMonth() + 1) + ":" + p(d.getDate()) + " " +
-          p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds())),
+    const t = await ft("dngText", { holder: holderOf(), scan: s, emulsion: emOf(), proxy: "strip" }, localClock()),
+      b = await ft("stripProxy", t.description, t.date),
       dirs = await scanDirs(s);
     // written whole (a failure leaves the one before as it was)
     await libWrite(dirs.raw, PROXY, b);

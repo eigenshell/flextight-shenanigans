@@ -13,7 +13,7 @@
 // the turn, the dust removal and the noise reduction for the frame);
 // its JPEG is "out of date" until Render (viewer.js vwRender). The
 // noise reduction shows in the JPEG only (at 1:1; the look is too small
-// for it). The keys are the review's preset's (review.js KM).
+// for it). The keys are the review's preset's (review_keys.js KM).
 // index.html loads this deferred, after viewer.js.
 "use strict";
 
@@ -490,7 +490,7 @@ async function edClose() {
   document.body.classList.remove("rvon");
   if (location.hash === "#lib") vwShow();
 }
-// the review's preset's keys (review.js KM): the clicks, the turn,
+// the review's preset's keys (review_keys.js KM): the clicks, the turn,
 // the frames, Esc closes; none in a field
 function edKey(e) {
   if (!ed || location.hash !== "#lib" || $("ed").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
