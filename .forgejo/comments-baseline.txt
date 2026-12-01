@@ -1,13 +1,3 @@
-6 quixote/engine/ftweb.c
-15 quixote/engine/ftweb.h
-1 quixote/www/editor.js
-3 quixote/www/ftweb.js
-2 quixote/www/review_decide.js
-2 quixote/www/review_job.js
-2 quixote/www/review_preview.js
-3 quixote/www/review_print.js
-2 quixote/www/review_state.js
-2 quixote/www/review_strip.js
 1 sancho/api/sc_api.h
 1 sancho/api/sc_api_reply.c
 11 sancho/core/sancho.h

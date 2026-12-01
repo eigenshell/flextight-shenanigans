@@ -178,7 +178,7 @@ async function edOpen(id, n) {
       raw = await file(v.raw);
     await vwCheck(r, n, raw.size);
     const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
-      head = new Uint8Array(await raw.slice(0, VW_DNG_HEADER_MAX_BYTES).arrayBuffer());
+      head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer());
     const b = await ft.t("lookBegin", [proxy.buffer, head.buffer], edRecipe(), proxy, head, raw.size);
     if (openGeneration !== edLatestOpen) return;
     ed.rawFile = raw;
@@ -229,8 +229,7 @@ async function edRead(openGeneration, intoScannedLook, intoCleanedLook) {
         want = Math.min(ED_DNG_ROWS_PER_BAND, layout.rows - row) * layout.rowBytes,
         band = new Uint8Array(await rawFile.slice(at, at + want).arrayBuffer());
       if (band.length !== want) throw new Error(frame.raw.file + " ended before its last row");
-      // the cleaner copies the band: it goes on to the engine after
-      const rows = cleaner ? await cleaner.push(band) : null;
+      const rows = cleaner ? await cleaner.pushCopyOf(band) : null;
       if (intoScannedLook) await ft.t("lookRows", [band.buffer], 0, band);
       if (rows && rows.length) await ft.t("lookRows", [rows.buffer], 1, rows);
       edSay((cleaner ? (dustGpuAdapterName ? "dust removal on " + dustGpuAdapterName + ", " : "dust removal, ") : "") + "reading " +

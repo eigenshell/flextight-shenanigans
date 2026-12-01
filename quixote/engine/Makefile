@@ -48,7 +48,7 @@ WLDFLAGS = -Wl,-z,stack-size=1048576 -Wl,--gc-sections -Wl,--strip-all
 include $(LIBFT)/sources.mk
 WEB_UNIT_NAMES_WITHOUT_DIRECTORY = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNIT_NAMES_WITHOUT_DIRECTORY)))
-EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
+EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw_dng_head_bytes \
 	ftw_version ftw_emulsions ftw_resolutions ftw_holders ftw_holder_decide ftw_lens ftw_dmax_load ftw_dmax_measure ftw_job_load ftw_plan_load ftw_job_json \
 	ftw_plan ftw_job_text ftw_frame_box \
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \

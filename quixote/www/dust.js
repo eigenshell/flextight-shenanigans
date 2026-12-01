@@ -562,7 +562,7 @@ function dustMake(net, W, H, plan) {
     return o;
   };
   return {
-    async push(bytes) {
+    async pushCopyOf(bytes) {
       if (dead) throw new Error("dust removal: this frame's cleaner is closed");
       if (bytes.length % (rowSamples * 2)) throw new Error("dust removal: not whole rows");
       const v = bytes.byteOffset % 2 ? new Uint16Array(bytes.slice().buffer)

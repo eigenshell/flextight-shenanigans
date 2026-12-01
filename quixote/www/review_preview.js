@@ -100,9 +100,7 @@ async function previewDone(ok, j) {
     } catch (e) {
       st("job: " + e.message, 1);
     }
-    // after streamEnd: its proxy replaced by the scan's (streamBegin
-    // dropped any loaded before)
-    await proxyKeep(s);
+    await replaceTheEndedStreamsProxyWithTheScans(s);
     if (s !== cur) return;
     pvImg = copyBar();
     if (streamedPreview.td) SD.drop(streamedPreview.td);

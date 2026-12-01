@@ -29,15 +29,18 @@ static void test_to_int32_is_js_toint32_truncating_wrapping_nan_to_0(void) {
   CHECK(qx_plan_js_to_int32(4294967297.0) == 1);
 }
 
+static const int32_t JOB_FRAMES[] = {1, 2, 3};
+
 static const char SIZES_SPEC[] =
-  "{\"frames\":[1,2,3],\"planned\":[1,3],\"some\":1,"
+  "{\"planned\":[1,3],\"some\":1,"
   "\"ppi\":{\"3\":3200},\"scan_ppi\":1730,"
   "\"px\":[[1730,2450],[3200,4500]],\"peek\":{\"2\":1,\"3\":null},"
   "\"peek_on\":0}";
 
 static void test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans(void) {
   qx_plan_sizes sizes;
-  CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), &sizes, NULL) == 0);
+  CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), JOB_FRAMES, 3,
+                           &sizes, NULL) == 0);
   CHECK(sizes.count == 3 && sizes.is_empty == false);
   CHECK(sizes.share_long_side_px_or_0_unplanned[0] == 2450 &&
         sizes.share_long_side_px_or_0_unplanned[1] == 0 &&
@@ -47,20 +50,36 @@ static void test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans(void) {
 
 static void test_a_frames_peek_is_its_own_else_peek_on(void) {
   qx_plan_sizes sizes;
-  CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), &sizes, NULL) == 0);
+  CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), JOB_FRAMES, 3,
+                           &sizes, NULL) == 0);
   CHECK(sizes.focus_peek_before_window[0] == 0 &&
         sizes.focus_peek_before_window[1] == 1 &&
         sizes.focus_peek_before_window[2] == 0);
   qx_plan_sizes_free(&sizes);
 }
 
+static void test_sizes_follow_the_jobs_frame_numbers_in_any_order(void) {
+  static const int32_t JOB_FRAMES_SHUFFLED[] = {3, 1, 2};
+  qx_plan_sizes sizes;
+  CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), JOB_FRAMES_SHUFFLED,
+                           3, &sizes, NULL) == 0);
+  CHECK(sizes.count == 3);
+  CHECK(sizes.share_long_side_px_or_0_unplanned[0] == 4500 &&
+        sizes.share_long_side_px_or_0_unplanned[1] == 2450 &&
+        sizes.share_long_side_px_or_0_unplanned[2] == 0);
+  CHECK(sizes.focus_peek_before_window[0] == 0 &&
+        sizes.focus_peek_before_window[1] == 0 &&
+        sizes.focus_peek_before_window[2] == 1);
+  qx_plan_sizes_free(&sizes);
+}
+
 static void test_some_asked_and_no_px_above_0_is_nothing_to_plan(void) {
   static const char NO_PX_FOR_THE_PPI[] =
-    "{\"frames\":[1],\"planned\":[1],\"some\":1,\"ppi\":{},"
+    "{\"planned\":[1],\"some\":1,\"ppi\":{},"
     "\"scan_ppi\":999,\"px\":[[1730,2450]],\"peek\":{},\"peek_on\":1}";
   qx_plan_sizes sizes;
-  CHECK(qx_plan_sizes_read(NO_PX_FOR_THE_PPI, strlen(NO_PX_FOR_THE_PPI), &sizes,
-                           NULL) == 0);
+  CHECK(qx_plan_sizes_read(NO_PX_FOR_THE_PPI, strlen(NO_PX_FOR_THE_PPI),
+                           JOB_FRAMES, 1, &sizes, NULL) == 0);
   CHECK(sizes.is_empty &&
         sizes.share_long_side_px_or_0_unplanned[0] == 0 &&
         sizes.focus_peek_before_window[0] == 1);
@@ -332,6 +351,7 @@ int main(void) {
   test_to_int32_is_js_toint32_truncating_wrapping_nan_to_0();
   test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans();
   test_a_frames_peek_is_its_own_else_peek_on();
+  test_sizes_follow_the_jobs_frame_numbers_in_any_order();
   test_some_asked_and_no_px_above_0_is_nothing_to_plan();
   test_dofs_list_each_frame_in_a_window_group_not_0();
   test_a_window_task_posts_its_record_with_the_history_focus();

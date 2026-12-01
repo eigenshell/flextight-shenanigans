@@ -23,7 +23,7 @@ async function printSync() {
     kk[p.n] = p.cmyd;
     turns[p.n] = p.rot;
   }
-  G.ok = 1;
+  G.isPrintRead = 1;
 }
 const scanStockId = () =>
   (openScan && openScan.stock) || (ems.find((e) => e.mode === "negative") || ems[0]).id;
@@ -100,11 +100,8 @@ async function readPrint(n) {
   if (clicksUnchangedSinceAsked) kk[n] = k;
   if (turnUnchangedSinceAsked) turns[n] = r;
 }
-// a change to frame n by the page (f: "k" clicks, "t" turn): none until
-// the print is read (one made before would overwrite the saved clicks
-// and turn)
-function change(n, f) {
-  if (!n || !printEditGenerations.ok) return 0;
+function countEditOnlyOnceThePrintIsRead(n, f) {
+  if (!n || !printEditGenerations.isPrintRead) return 0;
   printEditGenerations[f][n] = (printEditGenerations[f][n] || 0) + 1;
   return 1;
 }
@@ -120,7 +117,7 @@ function click(i, d) {
   preDrop();
   const n = sel;
   if (!frame(n)) return;
-  if (!change(n, "k")) return;
+  if (!countEditOnlyOnceThePrintIsRead(n, "k")) return;
   const k = kOf(n).slice();
   k[i] += d;
   kk[n] = k;
@@ -134,7 +131,7 @@ function reset() {
   preDrop();
   const n = sel;
   if (!frame(n)) return;
-  if (!change(n, "k")) return;
+  if (!countEditOnlyOnceThePrintIsRead(n, "k")) return;
   kk[n] = [0, 0, 0, 0];
   keys(kk[n]);
   ft("clicks", n, kk[n]).catch((e) => resync(n, e));
@@ -146,7 +143,7 @@ function turn(d) {
   preDrop();
   const n = sel;
   if (!frame(n)) return;
-  if (!change(n, "t")) return;
+  if (!countEditOnlyOnceThePrintIsRead(n, "t")) return;
   turns[n] = (turnOf(n) + d + 360) % 360;
   ft("rotate", n, turns[n]).catch((e) => resync(n, e));
   redraw();

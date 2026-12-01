@@ -152,17 +152,13 @@ static qx_json* parse(const char* text, size_t length, ft_err* error) {
   return qx_json_parse(text, length, error);
 }
 
-int qx_plan_sizes_read(const char* text, size_t length, qx_plan_sizes* sizes,
-                       ft_err* error) {
+int qx_plan_sizes_read(const char* text, size_t length,
+                       const int32_t* job_frame_numbers, size_t job_frame_count,
+                       qx_plan_sizes* sizes, ft_err* error) {
   *sizes = (qx_plan_sizes){NULL, NULL, 0, false};
   qx_json* spec = parse(text, length, error);
   if(spec == NULL) return -1;
-  const qx_json* frames = qx_json_get(spec, "frames");
-  if(frames == NULL || frames->type != QX_JSON_ARRAY) {
-    qx_json_free(spec);
-    return ft_fail(error, "plan: no frames");
-  }
-  size_t count = frames->count;
+  size_t count = job_frame_count;
   sizes->share_long_side_px_or_0_unplanned = malloc(
     (count ? count : 1) * sizeof *sizes->share_long_side_px_or_0_unplanned);
   sizes->focus_peek_before_window =
@@ -176,8 +172,8 @@ int qx_plan_sizes_read(const char* text, size_t length, qx_plan_sizes* sizes,
   const qx_json* planned = qx_json_get(spec, "planned");
   const qx_json* pairs = qx_json_get(spec, "px");
   bool is_any = false;
-  for(const qx_json* f = frames->first; f != NULL; f = f->next) {
-    double n = number_as_passed_to_wasm(f);
+  for(size_t index = 0; index < job_frame_count; index++) {
+    double n = job_frame_numbers[index];
     double px = 0;
     bool is_planned = false;
     for(const qx_json* p = planned ? planned->first : NULL; p; p = p->next)

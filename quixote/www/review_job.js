@@ -28,7 +28,6 @@ async function ownJob() {
 }
 async function putJob() {
   if (!frames.length) return;
-  sortFrames(); // the engine's job order: ftw_plan is positional
   if (pvOpen()) {
     jobWaitsForPreviewEnd = 1;
     return;
@@ -52,7 +51,6 @@ async function putJob() {
   }
 }
 async function planFor(plannedFrameNumbers) {
-  sortFrames(); // as putJob: one size per frame, by position
   const r = await ft("planFrames", planSpec(plannedFrameNumbers, 0));
   await planFromJobTextAsReloadWould(r.text);
   return await ft("planDofs", meta);

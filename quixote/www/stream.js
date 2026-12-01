@@ -444,7 +444,7 @@ function sdPage() {
       const td = byK.get(e.data.k);
       if (td) td.msg(e.data);
     });
-  const widen = (bytes8, decodeTable, darkOffsets) => {
+  const decodeCompandedLineAsSanchoEncodedIt = (bytes8, decodeTable, darkOffsets) => {
     const o = new Uint16Array(bytes8.length);
     for (let i = 0, channel = 0; i < bytes8.length; i++, channel = channel === 2 ? 0 : channel + 1)
       o[i] = Math.min(65535, darkOffsets[channel] + decodeTable[bytes8[i]]);
@@ -620,7 +620,7 @@ function sdPage() {
       } else if (r.t === REC.FAUL) p.faul = b;
       else if (r.t === REC.IMAGE) {
         if (p.table && !p.darkOffsets) return this.offsetsOf(p);
-        const img = p.table ? widen(b, p.table, p.darkOffsets) : b,
+        const img = p.table ? decodeCompandedLineAsSanchoEncodedIt(b, p.table, p.darkOffsets) : b,
           len = img.length / r.n,
           need = (p.lineCount + r.n) * len;
         p.lineBytes = len;

@@ -741,10 +741,10 @@ async function speed(out) {
   await until(IDLE, "the print's read refused");
   await ev("click(0,1);turn(90)");
   await settle();
-  out.readFail = [await ev("(2 in kk)||(2 in turns)||!!printEditGenerations.ok"), await ev(f2("0 2 0 0", 90))];
+  out.readFail = [await ev("(2 in kk)||(2 in turns)||!!printEditGenerations.isPrintRead"), await ev(f2("0 2 0 0", 90))];
   await ev("W.postMessage=__pm");
   await ev("printSync()");
-  await until("printEditGenerations.ok&&" + IDLE, "the print read");
+  await until("printEditGenerations.isPrintRead&&" + IDLE, "the print read");
   await pick(1);
   await ev('pick(2);ft("printText").then(()=>click(0,1))');
   await settle();

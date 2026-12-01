@@ -2339,6 +2339,7 @@ const fs = require("fs"), vm = require("vm"), path = require("path");
 const [www, callsJson] = process.argv.slice(1);
 const replies = new Map();
 globalThis.self = globalThis;
+globalThis.importScripts = () => {};
 globalThis.postMessage = (m, transfer) => replies.get(m.id)({ m, transfer: transfer || [] });
 globalThis.fetch = async () => new Response(fs.readFileSync(path.join(www, "ftweb.wasm")),
   { headers: { "content-type": "application/wasm" } });
@@ -2356,10 +2357,10 @@ vm.runInThisContext(fs.readFileSync(path.join(www, "ftweb.js"), "utf8"), { filen
       fields = r && typeof r === "object" && !ArrayBuffer.isView(r) ? Object.values(r) : [],
       answerBuffers = new Set([r, ...fields].filter((b) => ArrayBuffer.isView(b)).map((b) => b.buffer));
     said.push({ op, transferred: transfer.map((t) => t instanceof ArrayBuffer && answerBuffers.has(t)),
-                jpg: r && typeof r.jpg });
+                jpg: r && typeof r.jpg, jpg_path: r && typeof r.jpg_path });
   }
   console.log(JSON.stringify(said));
-})().catch((e) => {
+})().then(() => process.exit(0), (e) => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -2381,6 +2382,7 @@ def test_worker_transfers_the_bytes_each_op_declares_never_a_file_name(
     assert r.returncode == 0, r.stderr
     said = {s["op"]: s for s in json.loads(r.stdout)}
     assert said["decodeTable"]["transferred"] == [True], said
-    assert said["libraryFrame"]["jpg"] == "string", said
+    assert said["libraryFrame"]["jpg"] == "undefined", said
+    assert said["libraryFrame"]["jpg_path"] == "string", said
     assert said["libraryFrame"]["transferred"] == [], said
     assert said["version"]["transferred"] == [], said

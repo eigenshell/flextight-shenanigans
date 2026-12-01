@@ -61,7 +61,7 @@ function liveSize(imageLines) {
   liveBar.scannedRows.height = liveBar.px;
   drawMarks();
 }
-async function liveFeed(p, chunk) {
+async function liveFeed(p, chunkThatStreamGrowMovesLast) {
   const c = $("live");
   if (!liveBar.engineRefused)
     try {
@@ -73,9 +73,7 @@ async function liveFeed(p, chunk) {
         await ft("liveBegin", cal, liveBar.px);
         liveBar.engineHasCalibration = 1;
       }
-      // a view, not a copy: liveRows copies it (structured clone),
-      // streamFeed then moves it (its last use)
-      const d = await ft("liveRows", chunk, liveBar.px);
+      const d = await ft("liveRows", chunkThatStreamGrowMovesLast, liveBar.px);
       const o = new OffscreenCanvas(d.w, d.h);
       o.getContext("2d").putImageData(
         new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h),
@@ -93,7 +91,7 @@ async function liveFeed(p, chunk) {
     } catch (e) {
       liveBar.engineRefused = 1;
     }
-  await streamGrow(p, chunk);
+  await streamGrow(p, chunkThatStreamGrowMovesLast);
   if (inv.on) invRender();
 }
 let stripShown = null;

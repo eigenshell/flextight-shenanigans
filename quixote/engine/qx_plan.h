@@ -19,8 +19,9 @@ typedef struct qx_plan_sizes {
   bool is_empty;
 } qx_plan_sizes;
 
-int qx_plan_sizes_read(const char* text, size_t length, qx_plan_sizes* sizes,
-                       ft_err* error);
+int qx_plan_sizes_read(const char* text, size_t length,
+                       const int32_t* job_frame_numbers, size_t job_frame_count,
+                       qx_plan_sizes* sizes, ft_err* error);
 void qx_plan_sizes_free(qx_plan_sizes* sizes);
 
 char* qx_plan_dofs(const char* job_json, size_t length, ft_err* error);
