@@ -97,7 +97,7 @@ def preview_files(d, boxes, px=666, lines=4797, dark=400.0, white=14000.0,
     return d / "strip.raw", d / "strip.raw.cal", d / "strip.raw.txt"
 
 
-def with_connection_close(data):
+def one_request_per_connection_so_each_takes_its_own_rule(data):
     head, sep, rest = data.partition(b"\r\n\r\n")
     lines = [line for line in head.split(b"\r\n")
              if not line.lower().startswith(b"connection:")]
@@ -161,8 +161,7 @@ class Proxy:
         if n == 0:
             return c.close()
         u = socket.create_connection(("127.0.0.1", self.up))
-        # one request per connection (its rule is the request's: each goes up with Connection: close, so ftwebd, which keeps connections, closes after it and the browser opens the next)
-        u.sendall(with_connection_close(data))
+        u.sendall(one_request_per_connection_so_each_takes_its_own_rule(data))
 
         def pipe_the_rest_of_the_request_up():
             try:
@@ -1531,6 +1530,20 @@ ALTERED_FOLDERS_TABLE_FRAMES = [
 
 
 @needs_chrome
+def test_page_a_failed_library_create_leaves_no_library_json(library):
+    cr = library[0]["create"]
+    assert cr["failedCreate"] == "failed"
+    assert cr["failedCreateFiles"] == ["scans"], cr["failedCreateFiles"]
+
+
+@needs_chrome
+def test_page_a_failed_scan_json_save_keeps_the_older_dng(library):
+    cr = library[0]["create"]
+    assert cr["olderDngAfterAFailedSave"] == ["01.dng"]
+    assert cr["olderDngAfterASave"] == []
+
+
+@needs_chrome
 def test_page_library_table_reports_altered_folders_never_repairs(
         library):
     out = library[0]
@@ -2293,3 +2306,55 @@ def test_page_recovers_per_record_then_per_frame(recover):
     assert a["st45"] == ["retry", "done"], a
     assert a["q45"] == [False, False], a
     assert not [t for t in shares if 4 in t or 5 in t], a["tasks"]
+
+
+WORKER_TRANSFER_LISTS_IN_NODE_JS = r"""
+const fs = require("fs"), vm = require("vm"), path = require("path");
+const [www, callsJson] = process.argv.slice(1);
+const replies = new Map();
+globalThis.self = globalThis;
+globalThis.postMessage = (m, transfer) => replies.get(m.id)({ m, transfer: transfer || [] });
+globalThis.fetch = async () => new Response(fs.readFileSync(path.join(www, "ftweb.wasm")),
+  { headers: { "content-type": "application/wasm" } });
+vm.runInThisContext(fs.readFileSync(path.join(www, "ftweb.js"), "utf8"), { filename: "ftweb.js" });
+(async () => {
+  const said = [];
+  let id = 0;
+  for (const [op, a] of JSON.parse(callsJson)) {
+    const { m, transfer } = await new Promise((y) => {
+      replies.set(++id, y);
+      self.onmessage({ data: { id, op, a } });
+    });
+    if (m.err != null) throw new Error(op + ": " + m.err);
+    const r = m.r,
+      fields = r && typeof r === "object" && !ArrayBuffer.isView(r) ? Object.values(r) : [],
+      answerBuffers = new Set([r, ...fields].filter((b) => ArrayBuffer.isView(b)).map((b) => b.buffer));
+    said.push({ op, transferred: transfer.map((t) => t instanceof ArrayBuffer && answerBuffers.has(t)),
+                jpg: r && typeof r.jpg });
+  }
+  console.log(JSON.stringify(said));
+})().catch((e) => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+def test_worker_transfers_the_bytes_each_op_declares_never_a_file_name(
+        built):
+    frame_with_a_raw = {"read": {"state": "ok", "scan": {
+        "proxy": "raw/strip.dng",
+        "frames": [{"n": 1, "raw": {"file": "raw/01.dng", "bytes": 8}}]}},
+        "n": 1, "size": None}
+    calls = [["decodeTable", ["sqrt1"]],
+             ["libraryFrame", [frame_with_a_raw]],
+             ["version", []]]
+    r = subprocess.run([NODE, "-e", WORKER_TRANSFER_LISTS_IN_NODE_JS,
+                        str(WWW), json.dumps(calls)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    said = {s["op"]: s for s in json.loads(r.stdout)}
+    assert said["decodeTable"]["transferred"] == [True], said
+    assert said["libraryFrame"]["jpg"] == "string", said
+    assert said["libraryFrame"]["transferred"] == [], said
+    assert said["version"]["transferred"] == [], said

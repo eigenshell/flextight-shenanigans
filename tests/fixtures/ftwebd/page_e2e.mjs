@@ -779,10 +779,7 @@ async function dragLive(x0, y0, x1, y1) {
     await mouse("mouseMoved", l + (x0 + (x1 - x0) * i / 5) * k, t + (y0 + (y1 - y0) * i / 5) * k);
   await mouse("mouseReleased", l + x1 * k, t + y1 * k);
 }
-// an edit is settled once its putJob has the scan's job (scanHasPageJob): reset
-// before the action, wait after, so the next undoSnap reads the new text
-const editStart = () => ev("scanHasPageJob=0");
-const editSettled = () => until("scanHasPageJob", "edit settled");
+const editSettled = () => ev("lastEditStep");
 async function framesMode(out) {
   await previewEnd();
   await ev(COUNTDOWN_NEVER_ENDS);
@@ -793,7 +790,6 @@ async function framesMode(out) {
     bandWidthPx = 150;
   const y0 = Math.round(f1.y + f1.h + belowFilmGapPx), y1 = y0 + bandHeightPx;
   const x0 = Math.round(f6.x + f6.w + afterLastFrameGapPx), x1 = x0 + bandWidthPx;
-  await editStart();
   await dragLive(x0, y0, x1, y1);
   await until('frames.length === 7 && frame(7)', "frame 7 drawn");
   await editSettled();
@@ -801,20 +797,14 @@ async function framesMode(out) {
   await dragLive(x1 + 30, y0, x1 + 50, y0 + 4);
   await until('/under the minimum/.test(document.getElementById("rst").textContent)', "small refused");
   out.draw.small = await ev('document.getElementById("rst").textContent');
-  // split at the cursor (qwerty c): the upper part keeps the number. The
-  // cut is chosen on a 3-decimal mm (the job text's precision), so the two
-  // touching parts still pass ft_share's order check after a reload/undo
   await pick(7);
-  const f7 = await ev("frame(7)");
-  const cut7 = await ev('(async()=>{const f=frame(7),b=openScan.job.split("[frame 7]\\n")[1].match(/^window = ([^#\\n]*)/m)[1].trim().split(" ").map(Number),m=25.4/525,t=Math.round((b[0]+b[2]/2)*1000)/1000;return f.x+(t-b[0])/m})()');
+  const cut7 = await ev("frame(7).x + frame(7).w / 2 + 0.3141");
   await ev("splitCutPreviewPx=" + cut7);
-  await editStart();
   await key("c");
   await until('frames.length === 8 && frame(8)', "split by c");
   await editSettled();
   out.split = { n: 8, type: await ev("frame(8).type") };
   await ev("pick(7)");
-  await editStart();
   await key("v");
   await until("frames.length === 7", "merged by v");
   await editSettled();
@@ -822,11 +812,9 @@ async function framesMode(out) {
   await ev('localStorage.setItem("keys","dvorak")');
   await ev("pick(7)");
   await ev("splitCutPreviewPx=" + cut7);
-  await editStart();
   await key("j");
   await until("frames.length === 8", "split by j");
   await editSettled();
-  await editStart();
   await key("k");
   await until("frames.length === 7", "merged by k");
   await editSettled();
@@ -834,11 +822,9 @@ async function framesMode(out) {
   await ev('localStorage.setItem("keys","qwerty")');
   await pick(7);
   await ev("splitCutPreviewPx=" + cut7);
-  await editStart();
   await ev('document.getElementById("sp").click()');
   await until("frames.length === 8", "split by button");
   await editSettled();
-  await editStart();
   await ev('document.getElementById("mg").click()');
   await until("frames.length === 7", "merge by button");
   await editSettled();
@@ -848,7 +834,6 @@ async function framesMode(out) {
   await ev("window.e0=undo.up[undo.up.length-1].text");
   await ev("frameSet(7, ppiOf(7), pk7(e0) ? 0 : 1)");
   await sleep(400);
-  await editStart();
   await ev('document.getElementById("un").click()');
   await until('frames.map(f=>[f.n,f.type,f.x]).join("|") !== undo0', "undone");
   await editSettled();
@@ -856,7 +841,6 @@ async function framesMode(out) {
   out.undoPeek = await ev('(async()=>{const b=pk7;' +
     'const sc=await ' + SCAN_NOW + ';' +
     'return [b(e0),b(await peeksNow(e0)),b(sc.job),b(await ft("jobText")),sc.frames.find(f=>f.n===7).peek]})()');
-  await editStart();
   await ev('document.getElementById("rd").click()');
   await until('frames.map(f=>[f.n,f.type,f.x]).join("|") === undo0', "redone");
   await editSettled();
@@ -986,7 +970,6 @@ async function frames2Mode(out) {
   await ev(COUNTDOWN_NEVER_ENDS);
   out.ctrl = await ev('["qwerty","dvorak"].map(p=>[KM.ctrl[p].z,KM.ctrl[p].Z])');
   await pick(3);
-  await editStart();
   await key("c");
   await until("frames.length === 7", "3 split");
   await editSettled();
@@ -995,13 +978,11 @@ async function frames2Mode(out) {
   await pick(made);
   await ev("click(0,1);click(0,1)");
   await until("kOf(" + made + ")[0] === 2", "C+2");
-  await editStart();
   await ctrlKey("z");
   await until("frames.length === 6", "split undone");
   await editSettled();
   out.undoSel = await ev("[sel, !!frame(sel)]");
   await ev('localStorage.setItem("keys","dvorak")');
-  await editStart();
   await ctrlKey("Z");
   await until("frames.length === 7 && !!frame(" + made + ")", "split redone");
   await editSettled();
@@ -1014,7 +995,6 @@ async function frames2Mode(out) {
     shown: await ev(keysNow),
     file: (await scanNow()).frames.find((f) => f.n === made),
   };
-  await editStart();
   await key("v");
   await until("frames.length === 6 && !frame(" + made + ")", "merged");
   await editSettled();
@@ -1029,12 +1009,10 @@ async function frames2Mode(out) {
   out.reloadUndo = { n: await ev("frames.map(f=>f.n)"), said: await rst(), stacks: await ev(stacks) };
   const n0 = await ev("frames.length");
   await pick(5);
-  await editStart();
   await key("c");
   await until("frames.length === " + (n0 + 1), "5 split after reload");
   await editSettled();
   const made5 = await ev("Math.max(...frames.map(f=>f.n))");
-  await editStart();
   await key("v");
   await until("frames.length === " + n0, "5 merged after reload");
   await editSettled();
@@ -1057,13 +1035,11 @@ async function frames2Mode(out) {
   await ev(WR_IDLE);
   await ev(COUNTDOWN_NEVER_ENDS);
   await ev('(async()=>{const t=openScan.job;const e=await undoSnap("crop",[1]);e.text=t.replace(/(\\[frame 1\\][^]*?window = )([\\d.]+)/,(m,a,b)=>a+(+b+0.5).toFixed(3));undo.up.push(e);e.started=[]})()');
-  await editStart();
   await ctrlKey("z");
   await until('/frame 1 is done since: undo would change it/.test(document.getElementById("rst").textContent)', "undo over 1 refused", 10000).catch(() => {});
   out.doneRefused = await rst();
   await ev("undo.up[undo.up.length-1].started=[1]");
   await ev('document.getElementById("rst").textContent=""');
-  await editStart();
   await ctrlKey("z");
   await until("rescan.has(1)", "undo over 1 allowed", 20000).catch(() => {});
   out.doneAllowed = [await rst(), await ev("rescan.has(1)")];
@@ -1527,14 +1503,29 @@ async function library(out) {
   });
   out.create = await inPage(async () => {
     window.__calls = {};
-    await libCreate();
+    await libCreateOnClick();
     const r = { state: lib.state, texts: await __kit.texts("e"), dirs: await __kit.dirs("e"),
                 calls: { ...window.__calls } };
-    r.again = await libCreate().then(() => "made", (e) => e.message);
+    r.again = await libCreateOnClick().then(() => "made", (e) => e.message);
     lib.dir = await __kit.dirAt("n");
     await libRefresh();
-    r.newer = await libCreate().then(() => "made", (e) => e.message);
+    r.newer = await libCreateOnClick().then(() => "made", (e) => e.message);
     r.newerText = (await __kit.texts("n"))["library.json"];
+    await __kit.put("fc/scans", "a file");
+    lib.dir = await __kit.dirAt("fc");
+    await libRefresh();
+    r.failedCreate = await libCreateOnClick().then(() => "made", () => "failed");
+    r.failedCreateFiles = Object.keys(await __kit.texts("fc"));
+    const raw = await __kit.dirAt("q6/raw"), save = scanSave,
+      olderDngGone = () => Promise.resolve({ gone: ["raw/01.dng"] });
+    await __kit.put("q6/raw/01.dng", 4);
+    scanSave = async () => false;
+    await deleteTheOlderFilesOnceScanJsonNamesTheNew({ raw }, olderDngGone());
+    r.olderDngAfterAFailedSave = Object.keys(await __kit.texts("q6/raw"));
+    scanSave = async () => true;
+    await deleteTheOlderFilesOnceScanJsonNamesTheNew({ raw }, olderDngGone());
+    r.olderDngAfterASave = Object.keys(await __kit.texts("q6/raw"));
+    scanSave = save;
     return r;
   });
   out.check = await inPage(async (s1) => {

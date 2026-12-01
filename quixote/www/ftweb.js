@@ -70,7 +70,8 @@ function ok(rc) {
   if (rc < 0) throw new Error(cstr(X.ftw_error(w)));
   return rc;
 }
-const out = () => u8().slice(X.ftw_out(w), X.ftw_out(w) + X.ftw_out_len(w));
+const outOf = e => u8().slice(X.ftw_out(e), X.ftw_out(e) + X.ftw_out_len(e));
+const out = () => outOf(w);
 const text = () => dec.decode(out());
 function withPut(args, callWithPointerLengthPairs) {
   const encodedArgs = args.map(a => (typeof a === "string" ? enc.encode(a) : a));
@@ -129,7 +130,7 @@ function renderOk(rc) {
   if (rc < 0) throw new Error(cstr(X.ftw_error(renderEngine)));
   return rc;
 }
-const renderOut = () => u8().slice(X.ftw_out(renderEngine), X.ftw_out(renderEngine) + X.ftw_out_len(renderEngine));
+const renderOut = () => outOf(renderEngine);
 function renderEngineNeed() {
   if (!renderEngine) throw new Error("render: none begun");
 }
@@ -164,11 +165,13 @@ function rgbaOf(printExport, frame, edgePx) {
   }
 }
 
-// engine e's ftw_text (key=value lines of numbers) as an object
-// (qx_fields): out is overwritten, so read it first
-function fieldsOf(e) {
+function fieldsOverwritingOutOf(e) {
   if (X.ftw_text_fields(e) < 0) throw new Error(cstr(X.ftw_error(e)));
-  return JSON.parse(dec.decode(u8().slice(X.ftw_out(e), X.ftw_out(e) + X.ftw_out_len(e))));
+  return JSON.parse(dec.decode(outOf(e)));
+}
+function outThenFieldsOf(e) {
+  const bytes = outOf(e);
+  return { bytes, fields: fieldsOverwritingOutOf(e) };
 }
 
 const ops = {
@@ -220,7 +223,7 @@ const ops = {
   previewPx: () => X.ftw_preview_px(),
   previewFrame: f => {
     ok(X.ftw_preview_frame(w, f));
-    const rows = out(), k = fieldsOf(w);
+    const { bytes: rows, fields: k } = outThenFieldsOf(w);
     return { rows, columns: k.columns, count: k.rows };
   },
   previewDust: (f, cleanedRowsOrNull) => withPut([cleanedRowsOrNull], (p, n) => (ok(X.ftw_preview_dust(w, f, p, n)), null)),
@@ -307,9 +310,8 @@ const ops = {
   dngBegin: (frame, cal, meta, faul, description, date) =>
     withPut([cal, faul || null, meta, description, date], (...a) => {
       const handle = ok(X.ftw_dng_begin(w, frame, ...a));
-      const head = out(),
-        box = fieldsOf(w).box;
-      return { handle, head, box };
+      const { bytes: head, fields } = outThenFieldsOf(w);
+      return { handle, head, box: fields.box };
     }),
   dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), JSON.parse(text())),
   dngAbort: handle => (ok(X.ftw_dng_abort(w, handle)), null),
@@ -333,7 +335,7 @@ const ops = {
       if (recipe.job) withPut([recipe.job], (p, n) => renderOk(X.ftw_job_load(renderEngine, p, n)));
       withPut([proxy], (p, n) => renderOk(X.ftw_proxy_load(renderEngine, p, n)));
       withPut([dngHead], (p, n) => renderOk(X.ftw_render_begin(renderEngine, recipe.frame, p, n, dngSizeBytes, recipe.thumb || 0)));
-      const jpg = renderOut(), k = fieldsOf(renderEngine);
+      const { bytes: jpg, fields: k } = outThenFieldsOf(renderEngine);
       return { jpg, rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
     } catch (e) {
       renderEngineFree();
@@ -367,7 +369,7 @@ const ops = {
       if (recipe.job) withPut([recipe.job], (p, n) => lookOk(X.ftw_job_load(lookEngine, p, n)));
       withPut([proxy], (p, n) => lookOk(X.ftw_proxy_load(lookEngine, p, n)));
       withPut([dngHead], (p, n) => lookOk(X.ftw_look_begin(lookEngine, recipe.frame, p, n, dngSizeBytes, recipe.edge)));
-      const k = fieldsOf(lookEngine);
+      const k = fieldsOverwritingOutOf(lookEngine);
       return { rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes,
                width: k.width, height: k.height };
     } catch (e) {
@@ -383,11 +385,9 @@ const ops = {
     const p = X.ftw_alloc(8);
     try {
       lookOk(X.ftw_look_print(lookEngine, cleanedCopy ? 1 : 0, edgePx, p, p + 4));
-      // the sizes and pixels read before fieldsOf (its out, and the heap
-      // it may grow)
       const d = new Int32Array(M.buffer, p, 2), width = d[0], height = d[1],
-        rgba = u8().slice(X.ftw_out(lookEngine), X.ftw_out(lookEngine) + X.ftw_out_len(lookEngine)),
-        o = fieldsOf(lookEngine).orientation;
+        { bytes: rgba, fields } = outThenFieldsOf(lookEngine),
+        o = fields.orientation;
       return { w: width, h: height, orientation: o === undefined ? 1 : o, rgba };
     } finally {
       X.ftw_release(p);
@@ -481,6 +481,14 @@ const ops = {
     withPut([call, input], (...a) => (ok(X.ftw_queue(w, ...a)), JSON.parse(text()))),
 };
 
+const ANSWER_BYTES_TRANSFERRED_BY_OP = {
+  previewPrint: r => [r.rgba], liveRows: r => [r.rgba], stripPrint: r => [r.rgba], lookPrint: r => [r.rgba],
+  jpegBegin: r => [r.jpg], jpegLines: r => [r.jpg], jpegEnd: r => [r.jpg],
+  renderBegin: r => [r.jpg], renderMeasure: r => [r.jpg], renderRows: r => [r.jpg], renderEnd: r => [r.jpg],
+  dngBegin: r => [r.head],
+  decodeTable: r => [r], darkOffsets: r => [r], stripProxy: r => [r],
+};
+const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows"]);
 const QUICK_OPS = new Set(["queue", "clicks", "rotate", "setName", "printGet", "rotation",
@@ -503,9 +511,7 @@ async function run() {
     try {
       await ready;
       const r = await ops[op](...(a || []));
-      const t = r && (r.rgba || r.jpg || r.head || (r instanceof Uint8Array ? r : null));
-      // (bytes only: an answer's jpg may be a file's name, libraryFrame)
-      self.postMessage({ id, r }, ArrayBuffer.isView(t) ? [t.buffer] : []);
+      self.postMessage({ id, r }, transferListOf(op, r));
     } catch (err) {
       self.postMessage({ id, err: String(err && err.message || err) });
     }

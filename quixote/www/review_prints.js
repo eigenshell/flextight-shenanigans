@@ -29,21 +29,18 @@ function bcClear() {
   for (const e of printCache.values()) if (e.bm !== bigPrint) e.bm.close();
   printCache.clear();
 }
-// frame n's print at edge px along: cached, else printed from the
-// preview (no window is kept here); null without it. keep 0: not cached
-// (1:1 zoom). The key is taken before the call: the state it was asked for
-async function printFor(n, edge, keep = 1) {
+async function printFor(n, edge, keepInCache = 1) {
   const src = pvOk ? "previewPrint" : "";
   if (!src) return null;
   await pvDust(n);
-  const key = bcKey(n, edge, src),
-    hit = keep && bcGet(key);
+  const keyOfTheStateAsked = bcKey(n, edge, src),
+    hit = keepInCache && bcGet(keyOfTheStateAsked);
   if (hit) return hit;
   const d = await ft(src, n, edge),
     bm = await createImageBitmap(
       new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h),
     );
-  if (keep) bcPut(key, bm);
+  if (keepInCache) bcPut(keyOfTheStateAsked, bm);
   return bm;
 }
 let pre = [],
@@ -59,9 +56,7 @@ async function preNext() {
   if (preBusy || !pre.length) return;
   preBusy = 1;
   try {
-    // a call sent as the worker went idle (the answer's own reader
-    // comes first): idle again first
-    while (calls.size) await ftIdle();
+    await ftIdle();
     const f = pre.shift();
     if (f)
       await edgeOf(f)

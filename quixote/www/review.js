@@ -10,15 +10,9 @@ async function review(s) {
     wire();
   }
   fitWork();
-  // the scan's read first in line: a writer pulled from here on waits
-  // for it (scanDirs)
-  let opened;
-  reviewed = "";
-  scanOpened = new Promise((y) => (opened = y));
-  // the last scan's pending save first (it holds its scan)
-  await scanFlush();
-  openScan = null;
-  openScanId = "";
+  stripWhoseReviewHandlesItsQueue = "";
+  const opened = holdWritersFromNowOnUntilTheScanIsRead();
+  await closeTheLastScanAfterItsPendingSave();
   film = null;
   framesWrittenByTask.clear();
   framesWhoseLastDngFailed.clear();
@@ -92,10 +86,12 @@ async function review(s) {
     liveReset();
     await streamStart();
   } else await load();
-  reviewed = s;
+  stripWhoseReviewHandlesItsQueue = s;
   if (s === cur) await onQueue(staleQ(snap) ? lastQ : snap);
-  // not awaited: it may wait for the folder's permission (a click)
-  if (s === cur) recoverQueue(s, touched);
+  if (s === cur) recoverQueueWithoutWaitingForAPermissionClick(s, touched);
+}
+function recoverQueueWithoutWaitingForAPermissionClick(s, touched) {
+  recoverQueue(s, touched);
 }
 function wire() {
   $("live").onpointerdown = liveDown;
