@@ -2906,7 +2906,11 @@ def test_wasm_queue_op(wasm):
     assert table["bat"] == "Scanning \u00b7 1 frame left"
     assert table["decide"]["1"] == {"next": 2, "confirmed": "set",
                                     "skipped": "unconfirm",
-                                    "pending": "unconfirm"}
+                                    "pending": "unconfirm",
+                                    "after": {"confirmed": "queued",
+                                              "skipped": "queued",
+                                              "pending": "queued"}}
+    assert table["decide"]["2"]["after"]["skipped"] == "skipped"
     assert acts["do"] == [["seen", [5]], ["warn"], ["drop", 3], ["show"],
                           ["start"]]
     assert refused["error"].startswith("Reduce of empty array")

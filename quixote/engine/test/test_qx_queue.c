@@ -69,6 +69,15 @@ static const char* const PAGE =
   "\"closed\":false,\"frames\":[2]},{\"id\":8,\"kind\":\"preview\","
   "\"state\":\"running\",\"closed\":false,\"frames\":[4]}]";
 
+/* a frame's state once each decision is set: the decision itself, or its
+ * state when that stays (queued, scanning, done) */
+#define AFTER_DECISION                                               \
+  ",\"after\":{\"confirmed\":\"confirmed\",\"skipped\":\"skipped\"," \
+  "\"pending\":\"pending\"}"
+#define AFTER_ALL(state)                                         \
+  ",\"after\":{\"confirmed\":\"" state "\",\"skipped\":\"" state \
+  "\",\"pending\":\"" state "\"}"
+
 static void test_table(void) {
   char input[1024];
   snprintf(input, sizeof input, "{%s}", PAGE);
@@ -78,15 +87,18 @@ static void test_table(void) {
     "\"confirmed\",\"5\":\"skipped\"},\"todo\":[4],\"started\":[1,2,6],"
     "\"bat\":\"Scanning \xc2\xb7 1 frame left\",\"clear\":true,\"decide\":{"
     "\"1\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":\"set\","
-    "\"pending\":\"frame 1 is done: its decision stays\"},"
-    "\"2\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":\"unconfirm\","
-    "\"pending\":\"unconfirm\"},"
-    "\"3\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":\"set\","
-    "\"pending\":\"set\"},"
-    "\"4\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":\"set\","
-    "\"pending\":\"set\"},"
-    "\"5\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":\"set\","
-    "\"pending\":\"set\"}}}"));
+    "\"pending\":\"frame 1 is done: its decision stays\"" AFTER_ALL(
+      "done") "},\"2\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":"
+              "\"unconfirm\",\"pending\":\"unconfirm\"" AFTER_ALL(
+                "queued") "},\"3\":{\"next\":null,\"confirmed\":\"set\","
+                          "\"skipped\":\"set\","
+                          "\"pending\":\"set\"" AFTER_DECISION
+                          "},\"4\":{\"next\":null,\"confirmed\":\"set\","
+                          "\"skipped\":\"set\","
+                          "\"pending\":\"set\"" AFTER_DECISION
+                          "},\"5\":{\"next\":null,\"confirmed\":\"set\","
+                          "\"skipped\":\"set\","
+                          "\"pending\":\"set\"" AFTER_DECISION "}}}"));
   /* the next pending frame wraps; a running task refuses with Stop */
   CHECK(gives(
     "table",
@@ -95,12 +107,13 @@ static void test_table(void) {
     "{\"state\":{\"3\":\"pending\",\"1\":\"pending\",\"2\":\"queued\"},"
     "\"todo\":[],\"started\":[2],\"bat\":\"Scanning \xc2\xb7 2 frames left\","
     "\"clear\":false,\"decide\":{\"3\":{\"next\":1,\"confirmed\":\"set\","
-    "\"skipped\":\"set\",\"pending\":\"set\"},\"1\":{\"next\":3,"
-    "\"confirmed\":\"set\",\"skipped\":\"set\",\"pending\":\"set\"},"
-    "\"2\":{\"next\":3,\"confirmed\":\"set\",\"skipped\":\"frame 2 is in "
-    "the job scanning now: Stop ends that job (its frames to retry)\","
+    "\"skipped\":\"set\",\"pending\":\"set\"" AFTER_DECISION
+    "},\"1\":{\"next\":3,\"confirmed\":\"set\",\"skipped\":\"set\","
+    "\"pending\":\"set\"" AFTER_DECISION
+    "},\"2\":{\"next\":3,\"confirmed\":\"set\",\"skipped\":\"frame 2 is "
+    "in the job scanning now: Stop ends that job (its frames to retry)\","
     "\"pending\":\"frame 2 is in the job scanning now: Stop ends that job "
-    "(its frames to retry)\"}}}"));
+    "(its frames to retry)\"" AFTER_ALL("queued") "}}}"));
 }
 
 static void test_step(void) {

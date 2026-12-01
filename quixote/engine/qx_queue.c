@@ -316,7 +316,8 @@ static void write_decision(const facts* page, double number, const char* d,
 /* table: the facts -> {state: {n: state}, todo: [n], started: [n],
  * bat: the queue said, clear: Clear shown, decide: {n: {next: the next
  * pending frame after it (wrapping; null: none), confirmed, skipped,
- * pending: "set" | "unconfirm" | the refusal}}} */
+ * pending: "set" | "unconfirm" | the refusal, after: {confirmed, skipped,
+ * pending: its state once that is set}}}} */
 static int call_table(const qx_json* in, ft_text_buffer* out) {
   facts page;
   facts_read(in, &page);
@@ -419,7 +420,17 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
       ft_append_format(out, ",\"%s\":", DECISIONS[d]);
       write_decision(&page, f->number, DECISIONS[d], out);
     }
-    ft_append_text(out, "}");
+    /* its state once d is set (its retry let go when confirmed; no other
+     * frame's state reads its decision): the page shows it at once */
+    const char* held = state_of(&page, f->number);
+    bool stays = strcmp(held, "scanning") == 0 ||
+                 strcmp(held, "done") == 0 ||
+                 strcmp(held, "queued") == 0;
+    for(size_t d = 0; d < 3; d++) {
+      ft_append_format(out, "%s\"%s\":\"%s\"", d == 0 ? ",\"after\":{" : ",",
+                       DECISIONS[d], stays ? held : DECISIONS[d]);
+    }
+    ft_append_text(out, "}}");
     index++;
   }
   ft_append_text(out, "}}");

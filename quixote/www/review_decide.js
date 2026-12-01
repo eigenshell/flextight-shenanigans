@@ -28,6 +28,9 @@ function decideNow(d) {
     ledFailed.delete(f.n);
   }
   dec[f.n] = d;
+  // its new state shown at once, as before the table (the engine's
+  // "after"; the rest of qt is made fresh by the draws below)
+  qt.state[f.n] = o.after[d];
   scanSave();
   jobs();
   drawStrip();
