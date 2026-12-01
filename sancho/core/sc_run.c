@@ -402,6 +402,8 @@ static uint16_t line_bytes_for_the_16_bit_read_length(uint32_t pixels) {
   return (uint16_t)(pixels * BYTES_PER_PIXEL);
 }
 
+void sc_run_reset_session(void) { has_sent_scan_descriptor = false; }
+
 int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
                     sc_scan_result* result, sc_message_function* message) {
   memset(result, 0, sizeof *result);

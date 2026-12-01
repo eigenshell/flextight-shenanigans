@@ -13,6 +13,7 @@ static int frame_count, used_grid, sealed_at_end_count;
 static float base[3];
 static int has_base;
 static float* preview;
+static synth_scene* default_negative_scene;
 
 static void axes(const synth_spec* s, ft_axes* ax) {
   ax->line_0_centre_along_mm = 0;
@@ -46,9 +47,9 @@ static void feed_one_line_a_call(const synth_spec* s, const float* t,
   ft_free_stream_detector(&d);
 }
 
-static void run_whole_strip(const synth_spec* s) {
+static void run_whole_strip(const synth_spec* s, synth_scene* scene_or_null) {
   free(preview);
-  preview = synth_malloc_preview(s);
+  preview = synth_malloc_preview(s, scene_or_null);
   CHECK(preview != NULL);
   feed_one_line_a_call(s, preview, 1);
 }
@@ -90,7 +91,7 @@ static void test_six_full_colour_negative_frames(void) {
   int i;
   synth_default(&s, FT_FILM_NEGATIVE);
   for(i = 0; i < 6; i++) synth_add(&s, 4 + 38.0 * i, 36, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFFF");
   for(i = 0; i < 6; i++) {
     expect_padded_box(i, 4 + 38.0 * i, 36, &s, 0.15);
@@ -121,7 +122,7 @@ static void test_frames_with_grain_noise_blur_and_tilt_where_real_strips_lie(
     s.box_blur_radius_mm = 0.1;
     s.tilt_deg = 0.3;
     for(i = 0; i < 6; i++) synth_add(&s, 4 + 38.0 * i, 36, 0);
-    run_whole_strip(&s);
+    run_whole_strip(&s, NULL);
     expect_types("FFFFFF");
     for(i = 0; i < 6; i++) {
       CHECK(frames[i].along_start_mm <=
@@ -144,7 +145,7 @@ static void test_twelve_half_frames_with_1_mm_gaps_stay_in_the_holder(void) {
   int i;
   synth_default(&s, FT_FILM_NEGATIVE);
   for(i = 0; i < 12; i++) synth_add(&s, 4 + 19.0 * i, 18, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("HHHHHHHHHHHH");
   for(i = 0; i < 11; i++) expect_padded_box(i, 4 + 19.0 * i, 18, &s, 0.15);
   CHECK(frames[11].along_end_mm == h->crop_along_max_mm);
@@ -160,7 +161,7 @@ static void test_full_and_half_frames_mixed_on_one_strip(void) {
   synth_add(&s, 120, 36, 0);
   synth_add(&s, 158, 18, 0);
   synth_add(&s, 178, 36, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FHHFFHF");
   expect_padded_box(2, 62, 18, &s, 0.15);
   expect_padded_box(6, 178, 36, &s, 0.15);
@@ -171,7 +172,7 @@ static void test_touching_frames_are_cut_by_the_grid_from_the_last_gap(void) {
   int i;
   synth_default(&s, FT_FILM_NEGATIVE);
   for(i = 0; i < 6; i++) synth_add(&s, 4 + 36.0 * i, 36, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFFF");
   CHECK(used_grid);
   for(i = 0; i < 6; i++) {
@@ -194,7 +195,7 @@ static void test_base_like_dip_shorter_than_a_gap_stays_one_full_frame(void) {
   s.base_like_patches[0].y1 = 42 + 18.2;
   s.base_like_patches[0].x0 = 0;
   s.base_like_patches[0].x1 = 40;
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFFF");
   expect_padded_box(1, 42, 36, &s, 0.15);
 }
@@ -204,7 +205,7 @@ static void test_slide_with_dark_gaps_and_a_dark_leader(void) {
   int i;
   synth_default(&s, FT_FILM_SLIDE);
   for(i = 0; i < 6; i++) synth_add(&s, 4 + 38.0 * i, 36, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, NULL);
   expect_types("FFFFFF");
   for(i = 0; i < 6; i++) expect_padded_box(i, 4 + 38.0 * i, 36, &s, 0.15);
   CHECK(has_base);
@@ -222,7 +223,7 @@ static void test_frames_cut_by_the_film_start_and_end_are_partial(void) {
   synth_add(&s, 108, 36, 0);
   synth_add(&s, 146, 36, 0);
   synth_add(&s, 184, 36, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("pFFFFp");
   CHECK_NEAR(frames[0].along_start_mm,
              s.film_along_start_mm - FT_STREAM_DETECT_PAD_MM, 0.15);
@@ -240,7 +241,7 @@ static void test_frame_cut_0_5_mm_short_by_the_film_end_is_still_full(void) {
   s.film_along_start_mm = 20;
   s.film_along_end_mm = 208.5;
   for(i = 0; i < 5; i++) synth_add(&s, 21 + 38.0 * i, 36, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFF");
   for(i = 0; i < 4; i++) expect_padded_box(i, 21 + 38.0 * i, 36, &s, 0.15);
   CHECK_NEAR(frames[4].along_end_mm, 208.5 + FT_STREAM_DETECT_PAD_MM, 0.15);
@@ -255,7 +256,7 @@ static void test_thin_leader_and_edge_after_a_thin_gap_are_not_frame(void) {
   s.film_along_end_mm = 209.6;
   for(i = 0; i < 5; i++) synth_add(&s, 20.3 + 38.0 * i, 36, 0);
   synth_add(&s, 208.6, 1.0, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFF");
   for(i = 0; i < 5; i++) expect_padded_box(i, 20.3 + 38.0 * i, 36, &s, 0.15);
 }
@@ -267,7 +268,7 @@ static void test_open_run_is_sealed_only_by_the_strip_end(void) {
   s.film_along_end_mm = 240;
   for(i = 0; i < 5; i++) synth_add(&s, 4 + 38.0 * i, 36, 0);
   synth_add(&s, 194, 40, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFFp");
   CHECK(sealed_at_end_count == 1);
   feed_one_line_a_call(&s, preview, 0);
@@ -281,7 +282,7 @@ static void test_no_sprocket_holes_in_view_gives_the_same_frames(void) {
   s.film_across_start_mm = -6;
   s.film_across_end_mm = 36;
   for(i = 0; i < 6; i++) synth_add(&s, 4 + 38.0 * i, 36, 0);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFFF");
   for(i = 0; i < 6; i++) expect_padded_box(i, 4 + 38.0 * i, 36, &s, 0.15);
 }
@@ -291,7 +292,7 @@ static void test_blank_frame_between_frames_is_gap(void) {
   int i;
   synth_default(&s, FT_FILM_NEGATIVE);
   for(i = 0; i < 6; i++) synth_add(&s, 4 + 38.0 * i, 36, i == 2);
-  run_whole_strip(&s);
+  run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFF");
   expect_padded_box(2, 4 + 38.0 * 3, 36, &s, 0.15);
   CHECK(frames[2].index == 3);
@@ -359,6 +360,10 @@ static void test_layout_to_job_clamps_windows_and_base_into_the_job_range(
 }
 
 int main(void) {
+  synth_spec default_negative;
+  synth_default(&default_negative, FT_FILM_NEGATIVE);
+  default_negative_scene = synth_new_scene(&default_negative);
+  CHECK(default_negative_scene != NULL);
   test_holder_knows_where_the_image_may_lie_across();
   test_six_full_colour_negative_frames();
   test_frames_with_grain_noise_blur_and_tilt_where_real_strips_lie();
@@ -377,5 +382,6 @@ int main(void) {
   test_no_base_before_any_film_line_leaves_the_base_untouched();
   test_layout_to_job_clamps_windows_and_base_into_the_job_range();
   free(preview);
+  synth_free_scene(default_negative_scene);
   return TEST_DONE();
 }

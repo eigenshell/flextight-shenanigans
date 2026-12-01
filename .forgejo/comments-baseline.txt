@@ -19,7 +19,6 @@
 1 libft/science/ft_stream.c
 3 libft/sources.mk
 4 libft/test/purity_scanner.sh
-6 libft/test/synth.c
 7 quixote/engine/Makefile
 12 quixote/engine/ftweb.c
 15 quixote/engine/ftweb.h
@@ -48,7 +47,6 @@
 3 quixote/www/review_writer.js
 3 quixote/www/stream.js
 2 quixote/www/viewer.js
-2 sancho/Makefile
 1 sancho/api/sc_api.h
 1 sancho/api/sc_api_reply.c
 3 sancho/api/sc_conn.h
@@ -105,10 +103,7 @@
 1 sancho/setup/sc_setup.h
 1 sancho/update/sc_slot.c
 2 sancho/update/sc_update.c
-8 tests/conftest.py
 5 tests/fixtures/ftwebd/page_e2e.mjs
-2 tests/test_ftweb.py
-4 tests/test_ftwebd.py
 1 tests/test_page.py
 1 tools/release/release.py
 13 tools/spti_logger/hook.c

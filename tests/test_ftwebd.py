@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import run_make
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "sancho" / "server"
 FIX = ROOT / "tests" / "fixtures" / "ftwebd"
@@ -48,8 +50,7 @@ CROP = {"x": 5000, "y": 5000, "w": 2000, "h": 500}
 
 @pytest.fixture(scope="module")
 def binary():
-    r = subprocess.run(["make", "-C", str(SRC), "ftwebd_fake"],
-                       capture_output=True, text=True)
+    r = run_make("-C", SRC, "ftwebd_fake")
     assert r.returncode == 0, r.stdout + r.stderr
     return SRC / "ftwebd_fake"
 
@@ -60,12 +61,6 @@ def fake_line_after_its_stale_or_lead_marker_byte(line):
 
 def set_window_field_hex(set_window_hex, byte_offset):
     return set_window_hex[byte_offset * 2:(byte_offset + 4) * 2]
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def tls_context_taking_self_signed_certificate():
@@ -89,32 +84,23 @@ class Server:
         self.token = ""
         self.scheme = "https" if "--tls" in [str(a) for a in args] \
             else "http"
-        # a free port, asked of the OS; another test (pytest -n) may take
-        # it before ftwebd binds it: then again on a new one
-        for _ in range(5):
-            if self.start_unless_port_taken_first(binary, args, env, alive_ms):
-                return
-        raise RuntimeError("ftwebd found no free port: " + self.output())
-
-    def start_unless_port_taken_first(self, binary, args, env, alive_ms):
-        self.port = free_port()
         self.out = open(self.cwd / "ftwebd.out", "wb")
         self.p = subprocess.Popen(
-            [str(binary), "--port", str(self.port),
+            [str(binary), "--port", "0",
              "--www", str(ROOT / "quixote" / "www"),
              "--session-alive-ms", str(alive_ms), *map(str, args)],
             cwd=self.cwd, env=env, stdout=self.out, stderr=subprocess.STDOUT)
-        # up once it says its URL (printed after listen): a connect alone
-        # could reach another test's ftwebd on a port taken first
-        ready = re.compile(r"^ftwebd: https?://.*:%d/$" % self.port, re.M)
+        self.port = self.port_it_bound()
+
+    def port_it_bound(self):
+        bound = re.compile(r"^ftwebd: https?://.*:(\d+)/$", re.M)
         t0 = time.time()
         while time.time() - t0 < 10:
-            if ready.search(self.output()):
-                return True
+            m = bound.search(self.output())
+            if m:
+                return int(m.group(1))
             if self.p.poll() is not None:
                 self.out.close()
-                if "cannot listen on port" in self.output():
-                    return False
                 raise RuntimeError("ftwebd exited: " + self.output())
             time.sleep(0.02)
         raise RuntimeError("ftwebd did not start")
@@ -286,6 +272,9 @@ class EventStream:
             self.set_linger_zero_so_close_sends_rst()
         self.c.close()
 
+
+def controller_stream_keeping_the_session_alive(s):
+    return EventStream(s, "?token=" + s.token)
 
 
 HEADER, CAL, FAUL, IMAGE, END, ERROR = 1, 2, 3, 4, 5, 6
@@ -945,11 +934,9 @@ def test_boot_id_across_a_restart(binary, tmp_path):
         s.close()
 
 def test_json_body_and_server_unit_tests():
-    r = subprocess.run(["make", "-C", str(SRC), "test"], capture_output=True,
-                       text=True)
+    r = run_make("-C", SRC, "test")
     assert r.returncode == 0, r.stdout + r.stderr
-    r = subprocess.run(["make", "-C", str(SRC.parent), "api/test/test_body"],
-                       capture_output=True, text=True)
+    r = run_make("-C", SRC.parent, "api/test/test_body")
     assert r.returncode == 0, r.stdout + r.stderr
     r = subprocess.run([str(SRC.parent / "api" / "test" / "test_body")],
                        capture_output=True, text=True)
@@ -967,11 +954,13 @@ def test_claim_table(binary, tmp_path):
         assert s.req("POST", "/api/session")[1] == first
         assert s.req("POST", "/api/session", token="") == \
             (409, {"error": "held"})
+        page = controller_stream_keeping_the_session_alive(s)
         tid = s.add(sweep())
         s.wait(tid, ("waiting",))
         assert s.req("POST", "/api/session", token="") == \
             (409, {"error": "busy"})
         assert s.req("DELETE", "/api/session") == (409, {"error": "busy"})
+        page.close()
         time.sleep(SHORT_SESSION_ALIVE_MS / 1000 + 0.3)
         s.wait(tid, ("stopped",))
         code, b = s.req("POST", "/api/session", token="")
@@ -991,10 +980,12 @@ def test_claim_table(binary, tmp_path):
 
 def test_force_takes_over_and_ends_the_job(ctl):
     a = ctl.token
+    page = controller_stream_keeping_the_session_alive(ctl)
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
     assert ctl.req("POST", "/api/session", token="")[0] == 409
     b = ctl.claim(force=True)
+    page.close()
     assert b["token"] != a and b["epoch"] == 2
     t = ctl.wait(tid, ("stopped",))
     assert t["reason"] == "job ended"
@@ -1115,6 +1106,7 @@ def test_one_window_kind(ctl):
 
 
 def test_task_refusals_by_the_queue(ctl):
+    page = controller_stream_keeping_the_session_alive(ctl)
     before = len(ctl.cdb())
     code, e = ctl.req("POST", "/api/tasks",
                       share(window=dict(QUICK_WINDOW, ppi=100)))
@@ -1151,6 +1143,7 @@ def test_task_refusals_by_the_queue(ctl):
     assert ctl.req("DELETE", "/api/tasks/%d" % tid) == \
         (200, {"ok": True, "was": "stopping"})
     assert ctl.wait(tid)["reason"] == "deleted"
+    page.close()
 
 
 def test_sweep_waiting_answer(ctl):

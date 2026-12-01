@@ -346,6 +346,7 @@ int main(int argc, char** argv) {
   const char* microcode = NULL;
   const char* tls_dir = ".";
   struct sockaddr_in a;
+  socklen_t bound_length;
   int ls;
   int i, port = 8080, one = 1;
   long alive_ms = SC_SESSION_ALIVE_MS;
@@ -399,7 +400,7 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  if(port < 1 ||
+  if(port < 0 ||
      port > 65535 ||
      alive_ms < 100 ||
      alive_ms > SC_SESSION_ALIVE_MS ||
@@ -523,13 +524,16 @@ int main(int argc, char** argv) {
   a.sin_family = AF_INET;
   a.sin_addr.s_addr = htonl(INADDR_ANY);
   a.sin_port = htons((unsigned short)port);
-  if(bind(ls, (struct sockaddr*)&a, sizeof a) || listen(ls, 16)) {
+  bound_length = sizeof a;
+  if(bind(ls, (struct sockaddr*)&a, sizeof a) ||
+     listen(ls, 16) ||
+     getsockname(ls, (struct sockaddr*)&a, &bound_length)) {
     fprintf(stderr, "ftwebd: cannot listen on port %d\n", port);
     stop_and_exit();
   }
   fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK);
   printf("ftwebd: %s://<this machine>:%d/\n", g_is_tls ? "https" : "http",
-         port);
+         ntohs(a.sin_port));
   fflush(stdout);
   loop_config loop = {ls, g_is_tls, &g_api, route, tick};
   loop_run(&loop);

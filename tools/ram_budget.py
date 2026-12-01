@@ -8,6 +8,8 @@ DESCRIPTION = "The static RAM of the code the Pico will run (notes: the Pico por
 EXCLUDED_WITH_REASON = {
     "g_pad": "ftio/io_scsi_posix.c: SG_IO's padding (the Pico's ftio is "
              "io_scsi_pico)",
+    "_GLOBAL_OFFSET_TABLE_": "the host's dynamic-linking table: one entry per "
+                             "libc call (the Pico links statically)",
 }
 NM_BSS_AND_DATA_TYPES = {"b", "B", "d", "D"}
 SHOWN_MIN = 1024

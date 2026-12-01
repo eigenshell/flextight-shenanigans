@@ -949,6 +949,7 @@ static void usage(void) {
           " [--thumb N] [--proxy strip.dng] -o outdir window.raw...\n"
           "       ftdev --dng [--chunk N] [--frame N] [--print strip.print]"
           " -o outdir window.raw...\n"
+          "       ftdev --dng [--chunk N] --frame 0 -o outdir window.raw\n"
           "       ftdev --render [--proxy strip.dng] --print strip.print"
           " --frame N [--job job.txt] [--thumb N] [--chunk N] -o outdir"
           " raw.dng\n"
@@ -1262,7 +1263,8 @@ int main(int argc, char** argv) {
     goto out;
   }
   if(dng) {
-    if(!outdir || nw == 0) {
+    bool is_whole_window_of_several = dng_frame_only == 0 && nw > 1;
+    if(!outdir || nw == 0 || is_whole_window_of_several) {
       usage();
       return EXIT_BAD_COMMAND_LINE;
     }

@@ -49,7 +49,10 @@ typedef struct {
 
 void synth_default(synth_spec* s, ft_film film);
 void synth_add(synth_spec* s, double y0, double len, int blank);
-float* synth_malloc_preview(const synth_spec* s);
+typedef struct synth_scene synth_scene;
+synth_scene* synth_new_scene(const synth_spec* grid);
+void synth_free_scene(synth_scene* scene);
+float* synth_malloc_preview(const synth_spec* s, synth_scene* scene_or_null);
 
 #define SYNTH_WINDOW_DARK_DN 300
 #define SYNTH_WINDOW_WHITE_DN 5000
