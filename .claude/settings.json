@@ -7,6 +7,10 @@
           {
             "type": "command",
             "command": "jq -r .tool_input.command | \"$CLAUDE_PROJECT_DIR/.forgejo/attribution.sh\" || exit 2"
+          },
+          {
+            "type": "command",
+            "command": "jq -r .tool_input.command | \"$CLAUDE_PROJECT_DIR/.forgejo/push-guard.sh\" || exit 2"
           }
         ]
       }
