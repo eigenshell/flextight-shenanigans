@@ -8,29 +8,42 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_text.h"
 
 #define TOKENS_AS_STRING_LITERAL(x) #x
 #define MACRO_VALUE_AS_STRING_LITERAL(x) TOKENS_AS_STRING_LITERAL(x)
 
 #define FIRST_LIBRARY_SCHEMA 1
 
+typedef struct library_state {
+  const char* state;
+  const char* why;
+  double schema;
+} library_state;
+
+static int32_t write_state(const void* context, ft_text_buffer* buffer,
+                           ft_err* error) {
+  (void)error;
+  const library_state* library = context;
+  ft_append_text(buffer, "{\"state\":");
+  qx_json_write_string(library->state, buffer);
+  ft_append_text(buffer, ",\"why\":");
+  qx_json_write_string(library->why, buffer);
+  ft_append_format(buffer, ",\"schema\":%.17g}", library->schema);
+  return 0;
+}
+
 static char* state_text(const char* state, const char* why, double schema) {
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  char* text = NULL;
-  for(int pass = 0; pass < 2; pass++) {
-    ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
-    ft_text_buffer* buffer = pass == 0 ? &counting_pass : &filling_pass;
-    ft_append_text(buffer, "{\"state\":");
-    qx_json_write_string(state, buffer);
-    ft_append_text(buffer, ",\"why\":");
-    qx_json_write_string(why, buffer);
-    ft_append_format(buffer, ",\"schema\":%.17g}", schema);
-    if(pass == 0) {
-      text = malloc(counting_pass.length + 1);
-      if(text == NULL) return NULL;
-    }
-  }
-  return text;
+  library_state library = {state, why, schema};
+  return qx_write_into_new_text(write_state, &library, NULL);
+}
+
+static int32_t write_unknown_key(const void* context, ft_text_buffer* buffer,
+                                 ft_err* error) {
+  (void)error;
+  ft_append_text(buffer, "has an unknown key ");
+  qx_json_write_string(context, buffer);
+  return 0;
 }
 
 static char* broken_state_saying(const char* what) {
@@ -89,14 +102,8 @@ static char* state_of_library_object(const qx_json* o) {
   }
   const qx_json* extra = first_unknown_key_in_object_keys_order(o);
   if(extra != NULL) {
-    ft_text_buffer count = {NULL, 0, 0};
-    ft_append_text(&count, "has an unknown key ");
-    qx_json_write_string(extra->key, &count);
-    char* what = malloc(count.length + 1);
+    char* what = qx_write_into_new_text(write_unknown_key, extra->key, NULL);
     if(what == NULL) return NULL;
-    ft_text_buffer fill = {what, count.length + 1, 0};
-    ft_append_text(&fill, "has an unknown key ");
-    qx_json_write_string(extra->key, &fill);
     char* state = broken_state_saying(what);
     free(what);
     return state;

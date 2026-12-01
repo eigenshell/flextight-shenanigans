@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "qx_text.h"
 #define MAX_NESTED_ARRAYS_AND_OBJECTS 256
 #define MAX_NUMBER_TEXT_BYTES 400
 #define DOUBLE_ROUND_TRIP_DIGITS 17
@@ -651,14 +652,15 @@ void qx_json_write_string_bytes(const char* bytes, size_t length,
   write_escaped_json_string(bytes, length, buffer);
 }
 
+static int32_t write_json(const void* context, ft_text_buffer* buffer,
+                          ft_err* error) {
+  (void)error;
+  qx_json_write(context, buffer);
+  return 0;
+}
+
 char* qx_json_to_text(const qx_json* value) {
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  qx_json_write(value, &counting_pass);
-  char* text = malloc(counting_pass.length + 1);
-  if(text == NULL) return NULL;
-  ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
-  qx_json_write(value, &filling_pass);
-  return text;
+  return qx_write_into_new_text(write_json, value, NULL);
 }
 
 void qx_json_write(const qx_json* value, ft_text_buffer* buffer) {

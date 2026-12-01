@@ -7,7 +7,7 @@ CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT)
 
 all: ftdev purity-web
 
-QX_UNITS = qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
+QX_UNITS = qx_text qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
 	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view \
 	qx_plan qx_scan_record qx_queue
 QX_SRC = $(addsuffix .c,$(QX_UNITS))

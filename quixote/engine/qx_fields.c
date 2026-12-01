@@ -7,6 +7,7 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_text.h"
 
 static bool is_key_character(char character) {
   return (character >= 'a' && character <= 'z') ||
@@ -63,7 +64,10 @@ static void append_numbers_without_leading_zeros(ft_text_buffer* buffer,
   if(count > 1) ft_append_text(buffer, "]");
 }
 
-static void write_fields(const char* text, ft_text_buffer* buffer) {
+static int32_t write_fields(const void* context, ft_text_buffer* buffer,
+                            ft_err* error) {
+  (void)error;
+  const char* text = context;
   ft_append_text(buffer, "{");
   bool is_first = true;
   const char* line = text;
@@ -90,6 +94,7 @@ static void write_fields(const char* text, ft_text_buffer* buffer) {
     if(*line == '\n') line++;
   }
   ft_append_text(buffer, "}");
+  return 0;
 }
 
 static char* rewrite_with_each_key_once(const char* json, size_t length) {
@@ -102,13 +107,9 @@ static char* rewrite_with_each_key_once(const char* json, size_t length) {
 }
 
 char* qx_fields_json(const char* key_value_lines) {
-  ft_text_buffer count = {NULL, 0, 0};
-  write_fields(key_value_lines, &count);
-  char* raw = malloc(count.length + 1);
+  char* raw = qx_write_into_new_text(write_fields, key_value_lines, NULL);
   if(raw == NULL) return NULL;
-  ft_text_buffer fill = {raw, count.length + 1, 0};
-  write_fields(key_value_lines, &fill);
-  char* json = rewrite_with_each_key_once(raw, fill.length);
+  char* json = rewrite_with_each_key_once(raw, strlen(raw));
   free(raw);
   return json;
 }

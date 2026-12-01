@@ -8,6 +8,7 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_text.h"
 
 static const int32_t MEASURED_PPIS[] = {525,  1220, 1730, 2450, 3000,
                                         3460, 4000, 4800, 6300};
@@ -501,7 +502,10 @@ static void write_buffers(const frame_plan* plan, ft_text_buffer* buffer) {
                                             row_samples)));
 }
 
-static void write_plan(const frame_plan* plan, ft_text_buffer* buffer) {
+static int32_t write_plan(const void* context, ft_text_buffer* buffer,
+                          ft_err* error) {
+  (void)error;
+  const frame_plan* plan = context;
   ft_append_text(buffer, "{");
   write_buffers(plan, buffer);
   ft_append_text(buffer, ",\"rows\":[");
@@ -511,6 +515,7 @@ static void write_plan(const frame_plan* plan, ft_text_buffer* buffer) {
     write_tile_row(plan, buffer, row, row_count);
   }
   ft_append_text(buffer, "]}");
+  return 0;
 }
 
 char* qx_dust_plan(int32_t frame_columns, int32_t frame_rows, double scan_ppi,
@@ -529,14 +534,5 @@ char* qx_dust_plan(int32_t frame_columns, int32_t frame_rows, double scan_ppi,
   qx_dust_place_blur_kernels(plan.blur_kernels);
   for(int32_t r = 0; r < 3; r++)
     plan.ellipse_bits_by_radius[r] = qx_dust_ellipse_bits_row_major(r);
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  write_plan(&plan, &counting_pass);
-  char* text = malloc(counting_pass.length + 1);
-  if(text == NULL) {
-    ft_fail(error, "out of memory");
-    return NULL;
-  }
-  ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
-  write_plan(&plan, &filling_pass);
-  return text;
+  return qx_write_into_new_text(write_plan, &plan, error);
 }

@@ -10,6 +10,7 @@
 #include "ft_text.h"
 #include "qx_json.h"
 #include "qx_plan.h"
+#include "qx_text.h"
 
 #define THIS_RUN_RANK_ABOVE_ANY_TASK_ID 4294967296.0
 #define UNDO_ENTRY_BYTES_BESIDE_JOB_TEXT 48
@@ -239,15 +240,10 @@ static void write_frame(double number, ft_text_buffer* out) {
   write_js_string_of_number(number, out);
 }
 
-static int write_as_json_string(ft_text_buffer* out,
-                                void (*write)(ft_text_buffer*, const void*),
+static int write_as_json_string(ft_text_buffer* out, qx_write_function* write,
                                 const void* what) {
-  ft_text_buffer count = {NULL, 0, 0};
-  write(&count, what);
-  char* text = malloc(count.length + 1);
+  char* text = qx_write_into_new_text(write, what, NULL);
   if(text == NULL) return -1;
-  ft_text_buffer fill = {text, count.length + 1, 0};
-  write(&fill, what);
   qx_json_write_string(text, out);
   free(text);
   return 0;
@@ -705,8 +701,9 @@ end:
   return rc;
 }
 
-static void write_while_away_text(ft_text_buffer* out,
-                                  const void* null_ended_records) {
+static int32_t write_while_away_text(const void* null_ended_records,
+                                     ft_text_buffer* out, ft_err* error) {
+  (void)error;
   const qx_json* const* said = null_ended_records;
   ft_append_text(out, "while away: ");
   for(size_t i = 0; said[i] != NULL; i++) {
@@ -722,6 +719,7 @@ static void write_while_away_text(ft_text_buffer* out,
       ft_append_text(out, ")");
     }
   }
+  return 0;
 }
 
 static double low_16_bits_of_task_id(double task_id) {
@@ -1117,9 +1115,16 @@ static const char* const CALL_NAMES[CALL_COUNT] = {
   "spoolSweep", "undoTrim", "undoRefusal", "nearest",
 };
 
-static int call_run(call_kind kind, const qx_json* in, ft_text_buffer* out,
-                    ft_err* error) {
-  switch(kind) {
+typedef struct queue_call {
+  call_kind kind;
+  const qx_json* in;
+} queue_call;
+
+static int32_t write_call(const void* context, ft_text_buffer* out,
+                          ft_err* error) {
+  const queue_call* call = context;
+  const qx_json* in = call->in;
+  switch(call->kind) {
     case CALL_TABLE:
       return call_table(in, out);
     case CALL_STEP:
@@ -1155,18 +1160,8 @@ char* qx_queue(const char* call, const char* text, size_t length,
   }
   qx_json* in = qx_json_parse(text, length, error);
   if(in == NULL) return NULL;
-  ft_text_buffer count = {NULL, 0, 0};
-  char* said = NULL;
-  int rc = call_run((call_kind)kind, in, &count, error);
-  if(rc == 0) said = malloc(count.length + 1);
-  if(said != NULL) {
-    ft_text_buffer fill = {said, count.length + 1, 0};
-    rc = call_run((call_kind)kind, in, &fill, error);
-    if(rc != 0 || fill.length != count.length) {
-      free(said);
-      said = NULL;
-    }
-  }
+  queue_call run = {(call_kind)kind, in};
+  char* said = qx_write_into_new_text(write_call, &run, error);
   if(said == NULL && error != NULL && error->message[0] == 0)
     ft_fail(error, "out of memory");
   qx_json_free(in);

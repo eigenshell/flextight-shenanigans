@@ -17,17 +17,9 @@ typedef struct qx_view_input {
   double canvas_px_per_css_px;
 } qx_view_input;
 
-/* one of the view's maps, a point (x, y) to
- * (to_x, to_y) + m * ((x, y) - (from_x, from_y)) / by * scale,
- * worked in that order: the 2x2 m (row by row) is the turn's, of -1, 0
- * and 1 only. The order is the old page's (a plain 2x3 would round
- * differently); one of by and scale is 1. */
 typedef struct qx_view_map {
-  double from_x, from_y;
-  double by;
-  double m[4];
-  double scale;
-  double to_x, to_y;
+  double x_per_x, x_per_y, x_at_origin;
+  double y_per_x, y_per_y, y_at_origin;
 } qx_view_map;
 
 typedef struct qx_view {
@@ -42,6 +34,9 @@ typedef struct qx_view {
 } qx_view;
 
 qx_view qx_view_make(const qx_view_input* input);
+
+void qx_view_map_point(const qx_view_map* map, double x, double y,
+                       double* mapped_x, double* mapped_y);
 
 enum { QX_VIEW_INPUTS = 13, QX_VIEW_NUMBERS = 32 };
 
