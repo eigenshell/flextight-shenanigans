@@ -29,7 +29,7 @@
 #define RECORD_MAX_BYTES \
   (HEAD_BYTES + 2 + KEY_DER_MAX_BYTES + 2 + CERT_DER_MAX_BYTES)
 static const uint8_t SETUP_AP_ADDRESS[4] = {192, 168, 4, 1};
-#define MDNS_NAME "sancho.local"
+#define MDNS_NAME "scanner.local"
 #define CERTIFICATE_VALID_DAYS 820
 #define APPLE_MAX_VALID_DAYS 825
 _Static_assert(CERTIFICATE_VALID_DAYS <= APPLE_MAX_VALID_DAYS,
@@ -149,8 +149,9 @@ static int32_t make_certificate_der_at_end(uint32_t address, uint8_t* out,
     code = mbedtls_x509write_crt_set_serial_raw(&crt, serial, sizeof serial);
   if(code == 0) code = mbedtls_x509write_crt_set_validity(&crt, from, to);
   if(code == 0)
-    code = mbedtls_x509write_crt_set_subject_name(&crt, "CN=Sancho");
-  if(code == 0) code = mbedtls_x509write_crt_set_issuer_name(&crt, "CN=Sancho");
+    code = mbedtls_x509write_crt_set_subject_name(&crt, "CN=Scanner");
+  if(code == 0)
+    code = mbedtls_x509write_crt_set_issuer_name(&crt, "CN=Scanner");
   if(code == 0) {
     code = mbedtls_x509write_crt_set_basic_constraints(&crt, IS_NOT_A_CA,
                                                        NO_PATH_LENGTH_LIMIT);

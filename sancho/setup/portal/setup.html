@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sancho setup</title>
+<title>Scanner setup</title>
 <style>
 :root{--paper:#f1ebdd;--plate:#fff;--ink:#111;--dim:#5e584d;
   --red:#d92e1f;--blue:#1f4fd8;--yel:#ffd100;
@@ -56,7 +56,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
 </style>
 </head>
 <body>
-<h1>Sancho setup</h1>
+<h1>Scanner setup</h1>
 <p id="device" class="dim"></p>
 
 <section id="pick">
@@ -76,7 +76,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
     <input id="psk" type="password" autocapitalize="off" autocorrect="off"
       spellcheck="false"></label>
   <label id="show-label"><input id="show" type="checkbox"> Show password</label>
-  <label>Name for this Sancho (optional)
+  <label>Scanner name (optional)
     <input id="name" type="text" maxlength="32"></label>
   <p id="form-error" class="err"></p>
   <button id="back" type="button">Back</button>
@@ -93,7 +93,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
 <section id="joined" class="hide">
   <h2>Connected</h2>
   <p id="joined-text"></p>
-  <p class="dim">Finish saves this network on Sancho and closes its setup
+  <p class="dim">Finish saves this network on Scanner and closes its setup
     Wi-Fi.</p>
   <p id="finish-error" class="err"></p>
   <button id="change" type="button">Other network</button>
@@ -108,12 +108,12 @@ a{color:inherit;font-weight:700;word-break:break-all}
 </section>
 
 <section id="done" class="hide">
-  <h2>Sancho is on your Wi-Fi</h2>
+  <h2>Scanner is on your Wi-Fi</h2>
   <p>Switch this phone or laptop back to your home Wi-Fi, then open:</p>
   <p><a id="url"></a></p>
   <div id="fingerprint-box">
     <p>Your browser will warn once that the certificate is not trusted:
-      this Sancho made its own. Go ahead only if the browser shows this
+      Scanner made its own. Go ahead only if the browser shows this
       SHA-256 fingerprint:</p>
     <p><code id="fingerprint"></code></p>
   </div>
@@ -127,17 +127,17 @@ a{color:inherit;font-weight:700;word-break:break-all}
   var REASONS = {
     password: "Wrong password.",
     no_network: "Network not found: out of range, or the name is wrong.",
-    no_dhcp: "Joined, but the router gave Sancho no address (DHCP).",
-    timeout: "No answer in time. Move Sancho closer to the router and" +
+    no_dhcp: "Joined, but the router gave Scanner no address (DHCP).",
+    timeout: "No answer in time. Move Scanner closer to the router and" +
       " try again.",
     other: "Joining failed."
   };
-  var OFFLINE = "Sancho does not answer. Is this device still on its" +
+  var OFFLINE = "Scanner does not answer. Is this device still on its" +
     " Wi-Fi?";
   var POLL_MS = 700;
   var KEEP_WATCHING_CONNECTED_LINK_MS = 3 * POLL_MS;
   var GIVE_UP_ON_A_REQUEST_LOST_IN_THE_JOINS_CHANNEL_SWITCH_MS = 4000;
-  var SWITCHING = "Sancho's radio is moving to that network's channel;" +
+  var SWITCHING = "Scanner's radio is moving to that network's channel;" +
     " this device may drop off its Wi-Fi for a moment and rejoin.";
   var networkBeingSetUp = {ssid: "", auth: null};
   var scanTimer = 0;
@@ -156,7 +156,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
     clearTimeout(statusTimer);
   }
 
-  function requestSancho(method, path, body) {
+  function requestScanner(method, path, body) {
     var options = {method: method, cache: "no-store"};
     if (body !== undefined) {
       options.headers = {"Content-Type": "application/json"};
@@ -214,7 +214,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
   }
 
   function pollScan() {
-    requestSancho("GET", "/setup/scan").then(function (answer) {
+    requestScanner("GET", "/setup/scan").then(function (answer) {
       var networks = answer.data.networks || [];
       drawList(networks);
       if (answer.data.busy) {
@@ -230,7 +230,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
     clearTimers();
     show("pick");
     $("scan-note").textContent = "Looking for networks…";
-    requestSancho("POST", "/setup/scan").then(pollScan, pollScan);
+    requestScanner("POST", "/setup/scan").then(pollScan, pollScan);
   }
 
   function choose(ssid, auth) {
@@ -268,10 +268,10 @@ a{color:inherit;font-weight:700;word-break:break-all}
     if (problem) return;
     var body = {ssid: ssid, psk: psk};
     if (name) body.name = name;
-    requestSancho("POST", "/setup/join", body).then(function (answer) {
+    requestScanner("POST", "/setup/join", body).then(function (answer) {
       if (answer.status !== 202) {
         $("form-error").textContent = answer.data.error ||
-          "Sancho refused (" + answer.status + ").";
+          "Scanner refused (" + answer.status + ").";
         return;
       }
       networkBeingSetUp.ssid = ssid;
@@ -288,7 +288,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
 
   function pollStatus() {
     clearTimers();
-    requestSancho("GET", "/setup/status").then(function (answer) {
+    requestScanner("GET", "/setup/status").then(function (answer) {
       var status = answer.data;
       showDevice(status);
       switch (status.state) {
@@ -329,10 +329,10 @@ a{color:inherit;font-weight:700;word-break:break-all}
   function finish() {
     clearTimers();
     $("finish-error").textContent = "";
-    requestSancho("POST", "/setup/done").then(function (answer) {
+    requestScanner("POST", "/setup/done").then(function (answer) {
       if (answer.status !== 200) {
         $("finish-error").textContent = answer.data.error ||
-          "Sancho refused (" + answer.status + ").";
+          "Scanner refused (" + answer.status + ").";
         if (answer.status === 409) pollStatus();
         return;
       }

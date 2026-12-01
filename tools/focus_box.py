@@ -80,7 +80,7 @@ class Box:
             data = body.encode()
         r = urllib.request.Request(self.url + path, data=data, method=method)
         if self.token:
-            r.add_header("X-Sancho-Token", self.token)
+            r.add_header("X-Scanner-Token", self.token)
         try:
             with urllib.request.urlopen(
                     r, timeout=20,

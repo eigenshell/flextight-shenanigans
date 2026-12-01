@@ -106,11 +106,11 @@ static void test_a_state_over_state_max_gets_no_room(void) {
 
 static void test_a_redirect_has_a_location_and_no_body(void) {
   g_reply.head.is_keep_alive = false;
-  sc_api_reply_redirect(&g_reply, "https://sancho.local/a?b");
+  sc_api_reply_redirect(&g_reply, "https://scanner.local/a?b");
   int32_t n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
   g_out[n] = 0;
   CHECK(strstr(g_out, "HTTP/1.1 301 Moved Permanently\r\n") == g_out);
-  CHECK(strstr(g_out, "Location: https://sancho.local/a?b\r\n") != NULL);
+  CHECK(strstr(g_out, "Location: https://scanner.local/a?b\r\n") != NULL);
   CHECK(strstr(g_out, "Content-Length: 0\r\n") != NULL);
   CHECK(strcmp(g_out + n - 4, "\r\n\r\n") == 0);
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) == SC_API_PULL_DONE);
@@ -630,7 +630,7 @@ static void test_routes(void) {
   CHECK(g_log[0] == 0 && g_gone == 0);
   g_now_ms += 1000;
   sc_api_run_watchdog(&g_api);
-  CHECK(strcmp(g_log, "sancho: the controller is gone: the job ends") == 0);
+  CHECK(strcmp(g_log, "the controller is gone: the job ends") == 0);
   CHECK(g_gone == 1);
   CHECK(sc_api_touch(&g_api, "") == SC_API_NO_TOKEN);
   sc_queue_destroy(&g_api_queue);

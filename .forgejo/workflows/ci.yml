@@ -79,6 +79,8 @@ jobs:
         run: python3 .forgejo/comments.py check
       - name: No bare timer in the page
         run: quixote/lint-timers.sh
+      - name: No internal codename shown to the user
+        run: python3 .forgejo/codenames.py
 
   lint:
     runs-on: docker

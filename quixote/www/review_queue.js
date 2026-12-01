@@ -41,9 +41,9 @@ const sweeping = () =>
 let queueChangesInTurn = Promise.resolve(),
   boxActiveTaskIds = new Set();
 let eventStreamFailuresInARow = 0;
-const SANCHO_STREAM_OPENED_ASK_AGAIN = "sancho:open",
-  SANCHO_PART_CHANGED_ASK_ITS_ROUTE = "sancho:changed",
-  SANCHO_STATE_HANDLED = "sancho:state";
+const SANCHO_STREAM_OPENED_ASK_AGAIN = "scanner:open",
+  SANCHO_PART_CHANGED_ASK_ITS_ROUTE = "scanner:changed",
+  SANCHO_STATE_HANDLED = "scanner:state";
 const sanchoSay = (type, detail) => dispatchEvent(new CustomEvent(type, { detail }));
 function watchQ() {
   if (eventStream) eventStream.close();

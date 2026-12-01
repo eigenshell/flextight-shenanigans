@@ -8,7 +8,7 @@
 
 static const char* const g_san[] = {"127.0.0.1",   "192.168.1.145",
                                     "100.101.7.3", "localhost",
-                                    "sancho",      "sancho.local"};
+                                    "scanner",     "scanner.local"};
 
 static void test_kept_while_all_named(void) {
   const char* const ips[] = {"192.168.1.145"};

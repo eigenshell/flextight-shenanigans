@@ -24,8 +24,8 @@ knows, never on time; use the signal for what is awaited:
   the engine's calls done      ftIdle()               index.html
   the preview held             pvHeld(s)              review_preview.js
   Sancho's state (queue,       window events          review_queue.js
-    session, microcode,          sancho:open, sancho:state,
-    update)                      sancho:changed (detail: the part)
+    session, microcode,          scanner:open, scanner:state,
+    update)                      scanner:changed (detail: the part)
   a part of Sancho without     an sc_events_changed() call where its state
     an event yet                 changes (sancho/sc_events.h), then the above
   a task's scan data / spool   its events             stream.js (td.on,

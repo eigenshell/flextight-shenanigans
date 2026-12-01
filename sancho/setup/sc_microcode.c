@@ -15,8 +15,8 @@
 #define HTML_TYPE "text/html; charset=utf-8"
 #define UPLOAD_PATH "/setup/microcode"
 #define UINT32_DECIMAL_DIGITS_MAX 10
-#define NO_SCANNER_ERROR                                          \
-  "no scanner answered: switch it on; Sancho uploads the stored " \
+#define NO_SCANNER_ERROR                                           \
+  "no scanner answered: switch it on; Scanner uploads the stored " \
   "microcode when its loader answers"
 
 typedef enum route { ROUTE_PAGE, ROUTE_MICROCODE, ROUTE_UNKNOWN } route;

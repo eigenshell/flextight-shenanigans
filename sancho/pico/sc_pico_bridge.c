@@ -24,7 +24,7 @@
 #define BOOTSEL_TOUCH_BAUD 1200
 #define CAPS_WITHOUT_RST_AND_ATN_DRIVERS 0
 
-#define SANCHO_PICO_NAME "sancho-pico " SC_VERSION
+#define SANCHO_PICO_NAME "scanner-pico " SC_VERSION
 
 _Static_assert(SC_PICO_SCSI_DATA_NONE == SB_DIR_NONE, "direction numbers");
 _Static_assert(SC_PICO_SCSI_DATA_IN == SB_DIR_IN, "direction numbers");

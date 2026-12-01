@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sancho: scanner microcode</title>
+<title>Scanner microcode</title>
 <style>
 :root{--paper:#f1ebdd;--plate:#fff;--ink:#111;--dim:#5e584d;
   --red:#d92e1f;--blue:#1f4fd8;--yel:#ffd100;
@@ -44,18 +44,18 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
 </style>
 </head>
 <body>
-<h1>Sancho: scanner microcode</h1>
+<h1>Scanner microcode</h1>
 
 <section>
   <h2>Now</h2>
-  <p id="scanner" class="dim">Asking Sancho&hellip;</p>
+  <p id="scanner" class="dim">Asking Scanner&hellip;</p>
   <p id="stored"></p>
   <p id="state"></p>
 </section>
 
 <section id="drop">
-  <h2>Hand Sancho the microcode</h2>
-  <p>After every power-up the scanner waits for its microcode. Sancho
+  <h2>Hand Scanner the microcode</h2>
+  <p>After every power-up the scanner waits for its microcode. Scanner
     keeps a copy once you hand it over and loads it by itself from then
     on.</p>
   <p><b>Pick MICROCOD.3XX from your FlexColor install</b></p>
@@ -82,12 +82,12 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
   var POLL_INTERVAL_MS = 3000;
   var POLL_INTERVAL_DURING_UPLOAD_MS = 1000;
   var SCANNERS = {
-    none: "No scanner answers. Switch it on; Sancho finds it within" +
+    none: "No scanner answers. Switch it on; Scanner finds it within" +
       " seconds.",
     loader: "The scanner waits for its microcode (its loader answers).",
     microcode: "The scanner runs its microcode."
   };
-  var OFFLINE = "Sancho does not answer.";
+  var OFFLINE = "Scanner does not answer.";
   var timer = 0;
   var isPostOnItsWay = false;
 
@@ -149,10 +149,10 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
   function refusalInWords(status, data, fileName) {
     switch (status) {
       case 400:
-        return "Sancho refused " + fileName + ": " + data.size + " bytes, not " +
+        return "Scanner refused " + fileName + ": " + data.size + " bytes, not " +
           MICROCODE_FILE_BYTES + ". Please report it.";
       case 422:
-        return "Sancho refused " + fileName + ": sha256 " + data.sha256 +
+        return "Scanner refused " + fileName + ": sha256 " + data.sha256 +
           " is not on its known list; an untested microcode could drive" +
           " the scanner wrong. Please report the sha256 with your" +
           " FlexColor version and scanner model.";
@@ -160,13 +160,13 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
         return "the scanner is busy (" + (data.error || "a scan") +
           "): try again when it is done";
       default:
-        return "Sancho: " + status + (data.error ? " " + data.error : "");
+        return "Scanner: " + status + (data.error ? " " + data.error : "");
     }
   }
 
   function send(fileName, bytes) {
     isPostOnItsWay = true;
-    say("sending it to Sancho…");
+    say("sending it to Scanner…");
     askMicrocodeRoute("POST", bytes).then(function (answer) {
       isPostOnItsWay = false;
       if (answer.status !== 202) {
@@ -177,7 +177,7 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
       if (answer.data.uploading) {
         say("stored: " + stored.version + "; uploading it to the scanner…");
       } else {
-        say("stored: " + stored.version + ". Sancho uploads it whenever" +
+        say("stored: " + stored.version + ". Scanner uploads it whenever" +
           " the scanner starts and waits for it.");
       }
       askNowAndAgainLater();

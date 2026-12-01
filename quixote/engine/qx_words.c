@@ -248,7 +248,7 @@ static void add_state(ft_text_buffer* buffer, const qx_json* status,
       return;
     case UPDATE_READY:
       add_js_string_of_value(buffer, version);
-      add_text(buffer, " installed: Sancho restarts once the scanner is idle");
+      add_text(buffer, " installed: Scanner restarts once the scanner is idle");
       return;
     case UPDATE_FAILED:
       add_text(buffer, "failed: ");
@@ -317,7 +317,7 @@ static int32_t write_update_view(const void* context, ft_text_buffer* buffer,
     state == UPDATE_CHECKING || is_moving || state == UPDATE_READY;
   ft_append_text(buffer, "{\"notice\":\"");
   if(view->running_version_if_other_or_empty[0] != '\0') {
-    add_text(buffer, "Sancho runs ");
+    add_text(buffer, "Scanner runs ");
     add_text(buffer, view->running_version_if_other_or_empty);
     add_text(buffer, ": the page reloads after this scan");
   } else if(has_offer || is_active) {
@@ -472,14 +472,14 @@ static void add_refusal(ft_text_buffer* buffer, const microcode_sent* sent) {
   const qx_json* error = qx_json_get(sent->answer_or_null_if_not_json, "error");
   switch(sent->http_status) {
     case 400:
-      add_text(buffer, "Sancho refused it: ");
+      add_text(buffer, "Scanner refused it: ");
       add_js_string_of_value(
         buffer, qx_json_get(sent->answer_or_null_if_not_json, "size"));
       ft_append_format(buffer, " bytes, not %lu. Please report it.",
                        (unsigned long)FT_MICROCODE_BYTES);
       return;
     case 422:
-      add_text(buffer, "Sancho refused it: sha256 ");
+      add_text(buffer, "Scanner refused it: sha256 ");
       add_js_string_of_value(
         buffer, qx_json_get(sent->answer_or_null_if_not_json, "sha256"));
       add_text(buffer, " is not on its known list. Please report it.");
@@ -498,7 +498,7 @@ static void add_refusal(ft_text_buffer* buffer, const microcode_sent* sent) {
       add_text(buffer, "): try again when it is done");
       return;
   }
-  ft_append_format(buffer, "Sancho: %ld", (long)sent->http_status);
+  ft_append_format(buffer, "Scanner: %ld", (long)sent->http_status);
   if(is_truthy(error)) {
     add_text(buffer, " ");
     add_js_string_of_value(buffer, error);
