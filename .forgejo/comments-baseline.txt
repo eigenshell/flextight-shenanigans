@@ -1,7 +1,3 @@
-5 ft/cmd_maint.c
-6 ft/live.c
-4 ft/microcode.c
-6 ftio/io_scsi_posix.c
 6 quixote/engine/ftweb.c
 15 quixote/engine/ftweb.h
 1 quixote/www/editor.js
@@ -17,7 +13,6 @@
 1 sancho/api/sc_api.h
 1 sancho/api/sc_api_reply.c
 11 sancho/core/sancho.h
-2 sancho/core/sc_commands.h
 3 sancho/core/sc_data.h
 1 sancho/core/sc_firmware.h
 5 sancho/core/sc_internal.h

@@ -91,7 +91,7 @@ static const char* const usage_lines[] = {
   "usage: ft <command> [args]",
   "  inquiry            identity (run first)",
   "  poll [n]           n ScannerReady polls (default 10)",
-  "  win                one SetWindow exchange (idle template), hexdump",
+  "  win                one SetWindow (idle template), hexdump",
   "  getwin             GET WINDOW: live CCD/lens positions (@56/@60)",
   "  park               rest position (FlexColor's shutdown descriptor)",
   "  goto <ppi*10000>   idle template with @10 set, 0..63000000",

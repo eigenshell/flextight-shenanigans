@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <math.h>
 #include <stdbool.h>
@@ -10,7 +11,10 @@
 #include "ft_endian.h"
 #include "ft_focus.h"
 #include "ft_geom.h"
+#include "ft_upload.h"
 #include "sancho.h"
+#include "sc_commands.h"
+#include "sc_firmware.h"
 #include "sc_motion.h"
 #include "sc_run.h"
 #include "sc_safety.h"
@@ -800,6 +804,52 @@ static void test_every_window_case_in_one_process(const char* fixture_dir) {
   }
 }
 
+static void test_set_window_sends_a_read_only_template_as_it_stands(void) {
+  static const uint8_t READ_ONLY_END_TEMPLATE[SC_SET_WINDOW_DESCRIPTOR_BYTES] =
+    {[SC_SET_WINDOW_DESCRIPTOR_BYTES - 1] = 0xb4};
+  const char* log_path = getenv("FTIO_FAKE_LOG");
+  CHECK(log_path != NULL);
+  remove(log_path);
+  CHECK(sc_send_window(READ_ONLY_END_TEMPLATE) ==
+        SC_SET_WINDOW_DESCRIPTOR_BYTES);
+  char want[2 * SC_SET_WINDOW_DESCRIPTOR_BYTES + 64];
+  int at = snprintf(want, sizeof want, "0 80 %d 24000000000000540000 ",
+                    SC_SET_WINDOW_DESCRIPTOR_BYTES);
+  for(uint32_t i = 0; i < SC_SET_WINDOW_DESCRIPTOR_BYTES; i++) {
+    at += snprintf(want + at, sizeof want - (size_t)at, "%02x",
+                   READ_ONLY_END_TEMPLATE[i]);
+  }
+  snprintf(want + at, sizeof want - (size_t)at, "\n");
+  long length = 0;
+  char* log = read_file(log_path, &length);
+  CHECK(log != NULL && strcmp(log, want) == 0);
+  free(log);
+}
+
+static const char* crop_and_tell_the_hold(void) {
+  sc_task_context context = make_context(-1, DEFAULT_FIRST_HOLD_MS);
+  sc_scan_result result;
+  sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
+  last_hold_said[0] = 0;
+  CHECK(sc_scan_window(&window, 3, 0, &context, &result) == SC_WINDOW_SCANNED);
+  return last_hold_said;
+}
+
+static void test_first_scan_after_a_microcode_upload_holds_the_first_hold_again(
+  void) {
+  static const char FIRST_HOLD[] = "holding 10000 ms before calibration\n";
+  static uint8_t image[FT_UPLOAD_CHUNK_BYTES * FT_UPLOAD_CHUNK_COUNT];
+  sc_run_reset_session();
+  open_scanner();
+  CHECK(strcmp(crop_and_tell_the_hold(), FIRST_HOLD) == 0);
+  CHECK(strcmp(crop_and_tell_the_hold(), "holding 0 ms before calibration\n") ==
+        0);
+  CHECK(setenv("FTIO_FAKE_DEVS", "loader-up-scan", 1) == 0);
+  open_scanner();
+  CHECK(sc_upload_microcode(image, sizeof image, NULL, NULL) == SC_UPLOAD_DONE);
+  CHECK(strcmp(crop_and_tell_the_hold(), FIRST_HOLD) == 0);
+}
+
 int main(int argc, char** argv) {
   CHECK(argc >= 2);
   test_mode mode = classify_mode(argv[1]);
@@ -817,6 +867,8 @@ int main(int argc, char** argv) {
     case MODE_WINDOWS:
       CHECK(has_fixture_path);
       test_every_window_case_in_one_process(argv[2]);
+      test_set_window_sends_a_read_only_template_as_it_stands();
+      test_first_scan_after_a_microcode_upload_holds_the_first_hold_again();
       break;
     case MODE_UNKNOWN:
       CHECK(mode != MODE_UNKNOWN);

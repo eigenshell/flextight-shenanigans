@@ -8,12 +8,9 @@
 #include "cli_internal.h"
 #include "io_scsi.h"
 #include "maint.h"
+#include "sc_commands.h"
 
-/* How long to stay off the bus after a write, in milliseconds. The
- * scanner runs a write (0x3b) later, in its main loop. If another command
- * (even a status poll or a read) arrives before that, the write is lost.
- * The handoff says "a few ms"; ft maint waits 3000 ms when idle. */
-#define DEFAULT_SETTLE_MS 10
+#define DEFAULT_SETTLE_MS_THE_HANDOFF_CALLS_A_FEW 10
 
 #define SCAN_STATE_IDLE 8
 #define SCAN_STATE_SCANNING 36
@@ -64,17 +61,13 @@ static poke_result poke_and_verify(uint32_t offset_in_data_segment,
   }
 
   uint32_t accepted_packet_length = (uint32_t)packet_length;
-  int response =
-    io_send_command(write_command, sizeof write_command, IO_TO_DEVICE,
-                    write_packet, accepted_packet_length, COMMAND_TIMEOUT_MS);
+  int response = sc_write_and_let_the_main_loop_run_it(
+    write_command, write_packet, accepted_packet_length, COMMAND_TIMEOUT_MS,
+    settle_ms);
   if(response < 0) {
     *failed_io_result_or_zero = response;
     return POKE_SEND_FAILED;
   }
-
-  /* Stay off the bus so the scanner's main loop runs the write before
-   * the next command (our read) replaces it. */
-  io_sleep_ms(settle_ms);
 
   uint8_t peek_command[10];
   if(cli_build_memory_read(MAINT_SEGMENT_DATA, offset_in_data_segment,
@@ -126,7 +119,7 @@ int cli_cmd_live(int argc, char** argv) {
     return 2;
   }
 
-  uint32_t settle_ms = DEFAULT_SETTLE_MS;
+  uint32_t settle_ms = DEFAULT_SETTLE_MS_THE_HANDOFF_CALLS_A_FEW;
   if(argc == 4) {
     settle_ms = (uint32_t)strtoul(argv[3], NULL, 10);
   }

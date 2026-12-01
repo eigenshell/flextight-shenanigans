@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <stdbool.h>
 #include <string.h>
 
 #include "ftest.h"
@@ -138,6 +139,46 @@ static void test_six_byte_scanner_ready_cdb_keeps_the_host_length(void) {
   CHECK(io_sgio_out_len(scanner_ready_cdb, 6, 2) == 2);
 }
 
+#define FLEXCOLOR_SET_WINDOW_CDB_COUNT_BYTES 21504
+#define LINUX_DATA_OUT_PAD_BYTES 0x10000
+
+static void test_zero_pad_a_short_data_out_aic7xxx_fails_after_the_target_acts(
+  void) {
+  static unsigned char descriptor[SET_WINDOW_DESCRIPTOR_BYTES];
+  static unsigned char padded[LINUX_DATA_OUT_PAD_BYTES];
+  unsigned index;
+  bool is_zero_after_the_descriptor = true;
+  for(index = 0; index < sizeof descriptor; index++)
+    descriptor[index] = (unsigned char)(index + 1);
+  memset(padded, 0xee, sizeof padded);
+  CHECK(io_sgio_pad_short_data_out_with_zeros(
+          descriptor, sizeof descriptor, FLEXCOLOR_SET_WINDOW_CDB_COUNT_BYTES,
+          padded, sizeof padded) == 0);
+  CHECK(memcmp(padded, descriptor, sizeof descriptor) == 0);
+  for(index = sizeof descriptor; index < FLEXCOLOR_SET_WINDOW_CDB_COUNT_BYTES;
+      index++)
+    if(padded[index] != 0) is_zero_after_the_descriptor = false;
+  CHECK(is_zero_after_the_descriptor);
+  CHECK(padded[FLEXCOLOR_SET_WINDOW_CDB_COUNT_BYTES] == 0xee);
+}
+
+static void test_a_cdb_count_past_the_pad_buffer_is_refused(void) {
+  static unsigned char descriptor[SET_WINDOW_DESCRIPTOR_BYTES];
+  static unsigned char padded[LINUX_DATA_OUT_PAD_BYTES];
+  CHECK(io_sgio_pad_short_data_out_with_zeros(descriptor, sizeof descriptor,
+                                              LINUX_DATA_OUT_PAD_BYTES + 1,
+                                              padded, sizeof padded) == -1);
+}
+
+static void
+test_a_padded_set_window_counts_the_callers_84_bytes_as_windows_does(void) {
+  CHECK(io_sgio_count_the_callers_bytes_as_windows_does(
+          FLEXCOLOR_SET_WINDOW_CDB_COUNT_BYTES, SET_WINDOW_DESCRIPTOR_BYTES) ==
+        SET_WINDOW_DESCRIPTOR_BYTES);
+  CHECK(io_sgio_count_the_callers_bytes_as_windows_does(
+          2, SET_WINDOW_DESCRIPTOR_BYTES) == 2);
+}
+
 int main(void) {
   test_direction_follows_the_srb_byte();
   test_no_payload_is_always_no_data_phase();
@@ -155,5 +196,8 @@ int main(void) {
   test_flexcolor_set_window_asks_for_21504_bytes_not_84();
   test_microcode_chunk_and_trailer_ask_for_their_own_length();
   test_six_byte_scanner_ready_cdb_keeps_the_host_length();
+  test_zero_pad_a_short_data_out_aic7xxx_fails_after_the_target_acts();
+  test_a_cdb_count_past_the_pad_buffer_is_refused();
+  test_a_padded_set_window_counts_the_callers_84_bytes_as_windows_does();
   return TEST_DONE();
 }

@@ -60,22 +60,18 @@ typedef enum { READ_DONE, READ_NOT_OPENED, READ_WRONG_SIZE } read_outcome;
 
 typedef struct microcode_file {
   read_outcome outcome;
-  int fopen_errno;
+  int errno_kept_past_the_loader_inquiry;
   long file_size_bytes_or_minus_one;
   size_t bytes_read;
 } microcode_file;
 
-/* Reads file_name into image. Says nothing: Sancho first checks that
- * the scanner is the loader, and only then may a file problem be told
- * (see report_file_problem). */
-static microcode_file read_microcode(const char* file_name,
-                                     uint8_t image[MICROCODE_BYTES]) {
+static microcode_file read_microcode_saying_nothing_before_the_loader_check(
+  const char* file_name, uint8_t image[MICROCODE_BYTES]) {
   microcode_file result = {READ_WRONG_SIZE, 0, 0, 0};
   FILE* file = fopen(file_name, "rb");
   if(file == NULL) {
-    /* the INQUIRY sent before the message may change errno: keep it */
     result.outcome = READ_NOT_OPENED;
-    result.fopen_errno = errno;
+    result.errno_kept_past_the_loader_inquiry = errno;
     return result;
   }
   fseek(file, 0, SEEK_END);
@@ -95,7 +91,8 @@ static void report_file_problem(const char* file_name,
     case READ_DONE:
       break;
     case READ_NOT_OPENED:
-      print_error("%s: %s\n", file_name, strerror(file->fopen_errno));
+      print_error("%s: %s\n", file_name,
+                  strerror(file->errno_kept_past_the_loader_inquiry));
       break;
     case READ_WRONG_SIZE:
       print_error("%s is %ld bytes, expected 65536 (MICROCOD.3XX)\n", file_name,
@@ -106,7 +103,8 @@ static void report_file_problem(const char* file_name,
 
 static int upload_microcode(const char* file_name) {
   static uint8_t image[MICROCODE_BYTES];
-  microcode_file file = read_microcode(file_name, image);
+  microcode_file file =
+    read_microcode_saying_nothing_before_the_loader_check(file_name, image);
   const uint8_t* image_or_null = file.outcome == READ_DONE ? image : NULL;
 
   sc_upload_result result = sc_upload_microcode(

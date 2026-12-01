@@ -63,6 +63,27 @@ unsigned io_sgio_out_len(const unsigned char* cdb, int cdb_length,
   return microcode_data_out_dma_count_in_cdb_bytes_6_to_8(cdb);
 }
 
+int io_sgio_pad_short_data_out_with_zeros(const unsigned char* data,
+                                          unsigned data_length_bytes,
+                                          unsigned cdb_count_bytes,
+                                          unsigned char* padded,
+                                          unsigned padded_capacity_bytes) {
+  unsigned index;
+  if(cdb_count_bytes > padded_capacity_bytes ||
+     data_length_bytes > cdb_count_bytes)
+    return -1;
+  for(index = 0; index < data_length_bytes; index++)
+    padded[index] = data[index];
+  for(; index < cdb_count_bytes; index++) padded[index] = 0;
+  return 0;
+}
+
+unsigned io_sgio_count_the_callers_bytes_as_windows_does(
+  unsigned moved_bytes, unsigned caller_data_length_bytes) {
+  if(moved_bytes > caller_data_length_bytes) return caller_data_length_bytes;
+  return moved_bytes;
+}
+
 const char* io_sgio_host_name(int host_status) {
   switch(host_status) {
     case DID_OK:

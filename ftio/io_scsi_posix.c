@@ -168,11 +168,6 @@ static int count_bytes_or_keep_failure(const sg_io_hdr_t* h,
   return (int)got;
 }
 
-/* Zero padding for data-out commands whose CDB asks for more than the
- * host's payload (io_sgio_out_len: SetWindow's 84-byte descriptor in a
- * 21504-byte transfer). Linux must move every byte the target asks for:
- * aic7xxx fails a short data-out as an overrun (DID_ERROR) after the
- * target has already acted on it. Windows pads the same way unseen. */
 #define OUT_PAD_MAX 0x10000
 static uint8_t g_pad[OUT_PAD_MAX];
 
@@ -189,12 +184,11 @@ int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
   if(direction_or_zero_for_no_data == IO_TO_DEVICE && data_length_bytes)
     want = io_sgio_out_len(cdb, cdb_length, data_length_bytes);
   if(want > data_length_bytes) {
-    if(want > OUT_PAD_MAX) {
+    if(io_sgio_pad_short_data_out_with_zeros(data, data_length_bytes, want,
+                                             g_pad, sizeof g_pad) != 0) {
       g_last_rejected_errno = EINVAL;
       return IO_REJECTED_BY_OS;
     }
-    memcpy(g_pad, data, data_length_bytes);
-    memset(g_pad + data_length_bytes, 0, want - data_length_bytes);
     fill_hdr(&h, cdb, cdb_length, direction_or_zero_for_no_data, g_pad, want,
              sense, timeout_ms);
   } else {
@@ -206,8 +200,9 @@ int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
     return IO_REJECTED_BY_OS;
   }
   r = count_bytes_or_keep_failure(&h, sense);
-  /* the caller's bytes, as on Windows (SetWindow: 84) */
-  return r > (int)data_length_bytes ? (int32_t)data_length_bytes : r;
+  if(r < 0) return r;
+  return (int32_t)io_sgio_count_the_callers_bytes_as_windows_does(
+    (unsigned)r, data_length_bytes);
 }
 
 int32_t io_send_command(const uint8_t* cdb, int32_t cdb_length,

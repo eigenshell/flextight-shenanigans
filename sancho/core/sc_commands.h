@@ -14,12 +14,12 @@ int32_t sc_poll_scanner_ready(void);
 
 const char* sc_name_scanner_ready_status(uint32_t status);
 
-int32_t sc_exchange_set_window(
-  uint8_t descriptor_overlaid_with_status[SC_SET_WINDOW_DESCRIPTOR_BYTES]);
+int32_t sc_send_window(
+  const uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES]);
 
-/* Sends one descriptor template verbatim (a copy: the scanner overlays
- * status into it, the template stays unchanged). */
-int32_t sc_send_window(const uint8_t* template_descriptor);
+int32_t sc_write_and_let_the_main_loop_run_it(
+  const uint8_t write_buffer_command[10], const uint8_t* packet,
+  uint32_t packet_length_bytes, uint32_t timeout_ms, uint32_t settle_ms);
 
 typedef struct sc_read_buffer_page {
   uint8_t segment_high_byte;

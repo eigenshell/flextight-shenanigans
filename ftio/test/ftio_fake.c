@@ -27,6 +27,21 @@ static long g_holder_lead_lines;
 #define STALE_BYTE 0xee
 #define LEAD_BYTE 0xdd
 static int g_state = FAKE_STATE_IDLE;
+#define FAKE_MAIN_LOOP_RUNS_A_WRITE_AFTER_MS 5
+#define DATA_SEGMENT_BYTES 0x10000
+#define DATA_SEGMENT 0x4000
+#define WRITE_PACKET_MAX_BYTES 0x110
+#define WRITE_PACKET_SEGMENT_OFFSET 1
+#define WRITE_PACKET_ADDRESS_OFFSET 3
+#define WRITE_PACKET_FLAGS_OFFSET 9
+#define WRITE_PACKET_FLAGS_MEMORY 0x00
+#define POLL_PENDING_7639_HIGH_BYTE 0x08
+static uint8_t g_data_segment[DATA_SEGMENT_BYTES];
+static uint8_t g_pending_write_packet[WRITE_PACKET_MAX_BYTES];
+static uint32_t g_pending_write_bytes;
+static uint32_t g_pending_write_since_ms;
+static int g_is_write_pending;
+static int g_is_7639_left_set_by_a_lost_write;
 static int g_last_scan_has_no_calibration;
 static uint32_t g_set_window_at_ms;
 static long g_lead_lines_to_send;
@@ -49,6 +64,7 @@ static int scan_state_now_seeking_first_when_uncalibrated(void) {
 #define CODE_CELLS 33
 
 #define WRITE_BUFFER_OPCODE 0x3b
+#define READ_BUFFER_OPCODE 0x3c
 #define INQUIRY_OPCODE 0x12
 #define SCANNER_READY_OPCODE 0xdf
 #define SET_WINDOW_OPCODE 0x24
@@ -89,6 +105,8 @@ static const char* persona_acting_now(const char* p) {
     return g_upload_trailer_arrived ? "gone" : "loader";
   if(strcmp(p, "micro-late") == 0)
     return g_upload_trailer_arrived ? "micro" : "dead";
+  if(strcmp(p, "loader-up-scan") == 0)
+    return g_upload_trailer_arrived ? "micro-scan" : "loader";
   return p;
 }
 
@@ -195,6 +213,49 @@ static long uncalibrated_lead_lines_before_the_image(uint8_t bin) {
                       (UNCALIBRATED_LEAD_LINES_PER_PASS_AT_BIN_1 / bin);
 }
 
+static uint32_t read_big_endian16_at(const uint8_t* bytes) {
+  return ((uint32_t)bytes[0] << 8) | bytes[1];
+}
+
+static void write_into_the_data_segment(const uint8_t* packet,
+                                        uint32_t packet_bytes) {
+  uint32_t segment = read_big_endian16_at(packet + WRITE_PACKET_SEGMENT_OFFSET);
+  uint32_t address = read_big_endian16_at(packet + WRITE_PACKET_ADDRESS_OFFSET);
+  uint32_t data_bytes = packet_bytes - PACKET_HEADER_BYTES;
+  if(packet[WRITE_PACKET_FLAGS_OFFSET] != WRITE_PACKET_FLAGS_MEMORY ||
+     segment != DATA_SEGMENT ||
+     address + data_bytes > DATA_SEGMENT_BYTES)
+    return;
+  memcpy(g_data_segment + address, packet + PACKET_HEADER_BYTES, data_bytes);
+}
+
+static void hold_write_until_the_main_loop_runs_it(const uint8_t* packet,
+                                                   uint32_t packet_bytes) {
+  if(packet_bytes <= PACKET_HEADER_BYTES ||
+     packet_bytes > sizeof g_pending_write_packet)
+    return;
+  memcpy(g_pending_write_packet, packet, packet_bytes);
+  g_pending_write_bytes = packet_bytes;
+  g_pending_write_since_ms = g_virtual_now_ms;
+  g_is_write_pending = 1;
+}
+
+static void run_the_pending_write_unless_this_command_came_too_soon(void) {
+  if(g_is_write_pending == 0) return;
+  g_is_write_pending = 0;
+  if(g_virtual_now_ms - g_pending_write_since_ms <
+     FAKE_MAIN_LOOP_RUNS_A_WRITE_AFTER_MS) {
+    g_is_7639_left_set_by_a_lost_write = 1;
+    return;
+  }
+  write_into_the_data_segment(g_pending_write_packet, g_pending_write_bytes);
+}
+
+static bool is_data_segment_read(const uint8_t* cdb) {
+  return cdb[0] == READ_BUFFER_OPCODE &&
+         read_big_endian16_at(cdb + 2) == DATA_SEGMENT;
+}
+
 static long read_drum_position_big_endian(const uint8_t* data) {
   const uint8_t* drum = data + DESCRIPTOR_DRUM_OFFSET;
   return ((long)drum[0] << 24) |
@@ -216,6 +277,13 @@ int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
   if(strcmp(p, "gone") == 0) return -3;
   if(is_upload_run_trailer(cdb, dir, data_len) && strcmp(p, "loader") == 0)
     g_upload_trailer_arrived = 1;
+  if(strncmp(p, "micro", 5) == 0) {
+    run_the_pending_write_unless_this_command_came_too_soon();
+    if(cdb[0] == WRITE_BUFFER_OPCODE && dir == IO_TO_DEVICE) {
+      hold_write_until_the_main_loop_runs_it(data, data_len);
+      return (int)data_len;
+    }
+  }
   if(cdb[0] == INQUIRY_OPCODE) {
     const char* id;
     if(strcmp(p, "dead") == 0) return -3;
@@ -239,13 +307,22 @@ int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
         data[0] = 0x08;
         g_next_poll_is_busy = 0;
       }
+      if(g_is_7639_left_set_by_a_lost_write && data_len >= 1)
+        data[0] = POLL_PENDING_7639_HIGH_BYTE;
       return strcmp(p, "micro-empty") == 0 ? 0 : (int)data_len;
+    }
+    if(is_data_segment_read(cdb)) {
+      uint32_t address = read_big_endian16_at(cdb + 4);
+      if(address + data_len > DATA_SEGMENT_BYTES) return -3;
+      memcpy(data, g_data_segment + address, data_len);
+      return (int)data_len;
     }
     for(i = 0; i < data_len; i++) data[i] = (uint8_t)i;
     return (int)data_len;
   }
   if(cdb[0] == SET_WINDOW_OPCODE && strcmp(p, "micro-scan") == 0) {
     g_next_poll_is_busy = 1;
+    g_is_7639_left_set_by_a_lost_write = 0;
     g_floods_since_set_window = 0;
     g_image_lines_since_set_window = 0;
     g_holder_lead_lines = 0;
@@ -416,7 +493,7 @@ io_read_queue* io_read_queue_open(int32_t queue_depth, const uint8_t cdb[10],
                                   uint32_t timeout_ms,
                                   io_failure_lines_function* say,
                                   void* context) {
-  const char* p = persona(g_io_open_scanner_or_none);
+  const char* p = persona_acting_now(persona(g_io_open_scanner_or_none));
   io_read_queue* q;
   (void)queue_depth;
   (void)timeout_ms;

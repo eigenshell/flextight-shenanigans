@@ -123,7 +123,7 @@ int32_t sc_move_to(int64_t position, const char* why,
   uint32_t position_within_max = (uint32_t)position;
   write_resolution_field(descriptor, position_within_max);
   sc_say(message, SC_MESSAGE_OUT, "move -> %" PRId64 " (%s)\n", position, why);
-  int32_t response = sc_exchange_set_window(descriptor);
+  int32_t response = sc_send_window(descriptor);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "SetWindow: %s\n",
            io_describe_last_failure(response));
