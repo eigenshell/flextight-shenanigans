@@ -136,6 +136,7 @@ void sc_api_reply_pieces(sc_api_reply* reply, int code, const char* type,
 typedef struct memory {
   const char* bytes;
   size_t length, at;
+  void* owned;
   void (*release)(void* bytes);
 } memory;
 
@@ -148,20 +149,29 @@ static int32_t next_memory(void* state, char* out, size_t capacity) {
   return sc_api_pulled_length_or_failed(n);
 }
 
-static void end_memory(void* state) {
+static void release_owned_memory(void* state) {
   memory* m = state;
-  /* cast: the caller's bytes, given back as they were given */
-  if(m->release != NULL) m->release((void*)m->bytes);
+  m->release(m->owned);
 }
 
-void sc_api_reply_memory(sc_api_reply* reply, int code, const char* type,
-                         const char* cache, const void* bytes, size_t n,
-                         void (*release)(void* bytes)) {
+void sc_api_reply_borrowed(sc_api_reply* reply, int code, const char* type,
+                           const char* cache, const void* bytes, size_t n) {
   memory* m = sc_api_reply_state(reply, sizeof *m);
   m->bytes = bytes;
   m->length = n;
+  sc_api_reply_pieces(reply, code, type, cache, n, next_memory, NULL, m);
+}
+
+void sc_api_reply_owned(sc_api_reply* reply, int code, const char* type,
+                        const char* cache, void* bytes, size_t n,
+                        void (*release)(void* bytes)) {
+  memory* m = sc_api_reply_state(reply, sizeof *m);
+  m->bytes = bytes;
+  m->length = n;
+  m->owned = bytes;
   m->release = release;
-  sc_api_reply_pieces(reply, code, type, cache, n, next_memory, end_memory, m);
+  sc_api_reply_pieces(reply, code, type, cache, n, next_memory,
+                      release_owned_memory, m);
 }
 
 void sc_api_reply_stream(sc_api_reply* reply, int code, const char* type,

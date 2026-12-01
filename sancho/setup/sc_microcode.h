@@ -42,7 +42,6 @@ typedef struct sc_microcode {
   bool is_next_probe_at_once;
   uint32_t failed_uploads_to_this_loader;
   uint32_t last_failure_end_ms;
-  uint8_t last_reply_json[SC_MICROCODE_JSON_REPLY_MAX];
 } sc_microcode;
 
 sc_microcode_loaded sc_microcode_init(
@@ -50,29 +49,24 @@ sc_microcode_loaded sc_microcode_init(
   const ft_microcode_entry* known_that_outlives_microcode, uint32_t known_count,
   uint8_t scratch_image_out[FT_MICROCODE_BYTES], ft_microcode_match* match_out);
 
-/* Answers one request on the station.
- * method       "GET", "POST", ...
- * path         the request target; a "?query" is ignored
- * body         the request body (NULL when body_length is 0); for POST
- *              /setup/microcode the file, checked and stored here (the
- *              flash is written: call it outside any SCSI command)
- * body_length  its bytes
- * now_ms       a millisecond clock (the cadence's)
- * reply        receives the answer (always filled); its body lasts
- *              until the next call that fills a reply */
-void sc_microcode_handle(sc_microcode* microcode, const char* method,
-                         const char* path, const uint8_t* body,
-                         uint32_t body_length, uint32_t now_ms,
-                         sc_setup_reply* reply);
+void sc_microcode_handle(
+  sc_microcode* microcode, const char* method, const char* path_query_ignored,
+  const uint8_t* posted_file_written_to_flash_outside_any_scsi_command,
+  uint32_t body_length,
+  uint8_t json_kept_until_the_reply_is_sent[SC_MICROCODE_JSON_REPLY_MAX],
+  sc_setup_reply* reply_always_filled);
 
 bool sc_microcode_takes_body(const char* method, const char* path);
 
-bool sc_microcode_refuse_size(sc_microcode* microcode, uint32_t content_length,
-                              sc_setup_reply* reply);
+bool sc_microcode_refuse_size(
+  uint32_t content_length,
+  uint8_t json_kept_until_the_reply_is_sent[SC_MICROCODE_JSON_REPLY_MAX],
+  sc_setup_reply* reply);
 
-void sc_microcode_refuse_busy(sc_microcode* microcode,
-                              const char* platform_busy_reason,
-                              sc_setup_reply* reply);
+void sc_microcode_refuse_busy(
+  const char* platform_busy_reason,
+  uint8_t json_kept_until_the_reply_is_sent[SC_MICROCODE_JSON_REPLY_MAX],
+  sc_setup_reply* reply);
 
 bool sc_microcode_is_probe_due(const sc_microcode* microcode, uint32_t now_ms);
 

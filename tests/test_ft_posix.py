@@ -32,11 +32,13 @@ def fake():
     return POC / "ft_fake"
 
 
-def run(fake, tmp_path, *args, devs="micro"):
+def run(fake, tmp_path, *args, devs="micro", handle_log=None):
     log = tmp_path / "cmds.log"
     if log.exists():
         log.unlink()
     env = dict(os.environ, FTIO_FAKE_DEVS=devs, FTIO_FAKE_LOG=str(log))
+    if handle_log is not None:
+        env["FTIO_FAKE_HANDLE_LOG"] = str(handle_log)
     r = subprocess.run([str(fake), *args], capture_output=True, text=True,
                        env=env, cwd=tmp_path, timeout=30)
     cmds = [l.split() for l in log.read_text().splitlines()] \
@@ -172,6 +174,21 @@ def test_maint_write_runs_and_leaves_the_scanner_idle(fake, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "still pending" not in r.stdout
     assert [c[3] for c in cmds[-2:]] == ["3b010000000000000c00", POLL]
+def test_upload_that_brings_the_microcode_up_on_another_device_leaves_ft_owning_that_one_closed_once(
+        fake, tmp_path):
+    microcode = tmp_path / "MICROCOD.3XX"
+    microcode.write_bytes(bytes(65536))
+    handles = tmp_path / "handles.log"
+    r, cmds = run(fake, tmp_path, "--microcode", str(microcode), "poll", "1",
+                  devs="loader-gone,micro-late", handle_log=handles)
+    assert r.returncode == 0, r.stderr
+    assert "microcode running" in r.stderr
+    assert cmds[-1] == ["1", "40", "2", POLL]
+    events = [line.split() for line in handles.read_text().splitlines()]
+    for handle in ("0", "1"):
+        assert events.count(["open", handle]) == \
+            events.count(["close", handle]) >= 1
+    assert events[-1] == ["close", "1"]
 
 
 def test_stop_sends_end_descriptor_twice(fake, tmp_path):

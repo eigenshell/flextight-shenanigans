@@ -28,7 +28,6 @@ typedef char sgio_c_directions_match_the_kernels[SG_DXFER_NONE == -1 &&
 #define REAP_WAIT_PAST_KERNEL_TIMEOUT_MS 1000
 #define POLL_STEP_MS 20
 
-io_scanner_handle g_io_open_scanner_or_none = -1;
 static const char* g_only_device_path_or_null;
 
 static int g_last_rejected_errno;
@@ -171,11 +170,10 @@ static int count_bytes_or_keep_failure(const sg_io_hdr_t* h,
 #define OUT_PAD_MAX 0x10000
 static uint8_t g_pad[OUT_PAD_MAX];
 
-int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
-                                     const uint8_t* cdb, int32_t cdb_length,
-                                     uint8_t direction_or_zero_for_no_data,
-                                     uint8_t* data, uint32_t data_length_bytes,
-                                     uint32_t timeout_ms) {
+int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
+                        int32_t cdb_length,
+                        uint8_t direction_or_zero_for_no_data, uint8_t* data,
+                        uint32_t data_length_bytes, uint32_t timeout_ms) {
   sg_io_hdr_t h;
   uint8_t sense[SENSE_LEN];
   uint32_t want = data_length_bytes;
@@ -195,7 +193,7 @@ int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
     fill_hdr(&h, cdb, cdb_length, direction_or_zero_for_no_data, data,
              data_length_bytes, sense, timeout_ms);
   }
-  if(ioctl(candidate_device, SG_IO, &h) < 0) {
+  if(ioctl(scanner, SG_IO, &h) < 0) {
     g_last_rejected_errno = errno;
     return IO_REJECTED_BY_OS;
   }
@@ -203,14 +201,6 @@ int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
   if(r < 0) return r;
   return (int32_t)io_sgio_count_the_callers_bytes_as_windows_does(
     (unsigned)r, data_length_bytes);
-}
-
-int32_t io_send_command(const uint8_t* cdb, int32_t cdb_length,
-                        uint8_t direction_or_zero_for_no_data, uint8_t* data,
-                        uint32_t data_length_bytes, uint32_t timeout_ms) {
-  return io_send_command_to_candidate(g_io_open_scanner_or_none, cdb,
-                                      cdb_length, direction_or_zero_for_no_data,
-                                      data, data_length_bytes, timeout_ms);
 }
 
 const char* io_describe_last_failure(int32_t negative_io_result) {
@@ -252,6 +242,7 @@ struct slot {
 };
 
 struct io_read_queue {
+  io_scanner_handle scanner;
   struct slot* sl;
   int depth;
   uint8_t cdb[10];
@@ -261,11 +252,13 @@ struct io_read_queue {
   void* failure_context;
 };
 
-static int read_collects_only_the_named_pack_id(int enabled) {
-  return ioctl(g_io_open_scanner_or_none, SG_SET_FORCE_PACK_ID, &enabled);
+static int read_collects_only_the_named_pack_id(io_scanner_handle scanner,
+                                                int enabled) {
+  return ioctl(scanner, SG_SET_FORCE_PACK_ID, &enabled);
 }
 
-io_read_queue* io_read_queue_open(int32_t queue_depth, const uint8_t cdb[10],
+io_read_queue* io_read_queue_open(io_scanner_handle scanner,
+                                  int32_t queue_depth, const uint8_t cdb[10],
                                   uint16_t block_length_bytes,
                                   uint32_t timeout_ms,
                                   io_failure_lines_function* say,
@@ -278,6 +271,7 @@ io_read_queue* io_read_queue_open(int32_t queue_depth, const uint8_t cdb[10],
     free(q);
     return NULL;
   }
+  q->scanner = scanner;
   q->depth = queue_depth;
   memcpy(q->cdb, cdb, 10);
   q->blklen = block_length_bytes;
@@ -291,7 +285,7 @@ io_read_queue* io_read_queue_open(int32_t queue_depth, const uint8_t cdb[10],
       return NULL;
     }
   }
-  if(read_collects_only_the_named_pack_id(1) < 0) {
+  if(read_collects_only_the_named_pack_id(scanner, 1) < 0) {
     tell(say, context, "\nflood: SG_SET_FORCE_PACK_ID: %s\n", strerror(errno));
     io_read_queue_close(q, 0);
     return NULL;
@@ -311,7 +305,7 @@ int32_t io_read_queue_issue(io_read_queue* queue, int32_t slot,
   fill_hdr(&s->h, queue->cdb, 10, IO_FROM_DEVICE, s->buf, queue->blklen,
            s->sense, queue->timeout_ms);
   s->h.pack_id = (int)sequence_number;
-  do n = write(g_io_open_scanner_or_none, &s->h, sizeof s->h);
+  do n = write(queue->scanner, &s->h, sizeof s->h);
   while(n < 0 && errno == EINTR);
   if(n != (ssize_t)sizeof s->h) {
     tell(queue->failure_say, queue->failure_context, "\nflood issue %ld: %s\n",
@@ -331,9 +325,10 @@ static void build_v3_read_header_naming(sg_io_hdr_t* header,
   header->pack_id = (int)sequence_number;
 }
 
-static void wait_until_any_request_is_done(uint32_t wait_ms) {
+static void wait_until_any_request_is_done(io_scanner_handle scanner,
+                                           uint32_t wait_ms) {
   struct pollfd any_request_done;
-  any_request_done.fd = g_io_open_scanner_or_none;
+  any_request_done.fd = scanner;
   any_request_done.events = POLLIN;
   any_request_done.revents = 0;
   poll(&any_request_done, 1, (int)wait_ms);
@@ -347,7 +342,7 @@ static int collect_completion_into_slot(const io_read_queue* q, struct slot* s,
     ssize_t n;
     uint32_t dt;
     build_v3_read_header_naming(&r, s->seq);
-    n = read(g_io_open_scanner_or_none, &r, sizeof r);
+    n = read(q->scanner, &r, sizeof r);
     if(n == (ssize_t)sizeof r) break;
     if(n >= 0 || (errno != EAGAIN && errno != EINTR)) {
       tell(q->failure_say, q->failure_context, "\nflood read %ld: %s\n", s->seq,
@@ -356,8 +351,9 @@ static int collect_completion_into_slot(const io_read_queue* q, struct slot* s,
     }
     dt = io_monotonic_ms() - t0;
     if(dt >= timeout_ms) return IO_READ_TIMEOUT;
-    wait_until_any_request_is_done(
-      timeout_ms - dt < POLL_STEP_MS ? timeout_ms - dt : POLL_STEP_MS);
+    wait_until_any_request_is_done(q->scanner, timeout_ms - dt < POLL_STEP_MS
+                                                 ? timeout_ms - dt
+                                                 : POLL_STEP_MS);
   }
   s->busy = 0;
   if(r.pack_id != (int)s->seq) {
@@ -410,7 +406,8 @@ void io_read_queue_close(io_read_queue* queue, int32_t drain_in_flight_first) {
         collect_completion_into_slot(
           queue, &queue->sl[i],
           queue->timeout_ms + REAP_WAIT_PAST_KERNEL_TIMEOUT_MS);
-  if(g_io_open_scanner_or_none >= 0) read_collects_only_the_named_pack_id(0);
+  if(queue->scanner >= 0)
+    read_collects_only_the_named_pack_id(queue->scanner, 0);
   for(i = 0; i < queue->depth; i++) free(queue->sl[i].buf);
   free(queue->sl);
   free(queue);
@@ -433,7 +430,8 @@ static void read_scsi_device_attribute(const char* device_hctl,
   while(n && (value[n - 1] == '\n' || value[n - 1] == ' ')) value[--n] = 0;
 }
 
-int32_t io_reset_bus_if_scanner_alone(io_failure_lines_function* say,
+int32_t io_reset_bus_if_scanner_alone(io_scanner_handle scanner,
+                                      io_failure_lines_function* say,
                                       void* context) {
   struct sg_scsi_id id;
   DIR* d;
@@ -441,7 +439,7 @@ int32_t io_reset_bus_if_scanner_alone(io_failure_lines_function* say,
   int foreign = 0, op = SG_SCSI_RESET_BUS;
 
   memset(&id, 0, sizeof id);
-  if(ioctl(g_io_open_scanner_or_none, SG_GET_SCSI_ID, &id) < 0) {
+  if(ioctl(scanner, SG_GET_SCSI_ID, &id) < 0) {
     tell(say, context, "SG_GET_SCSI_ID failed (%s)\n", strerror(errno));
     return -1;
   }
@@ -471,7 +469,7 @@ int32_t io_reset_bus_if_scanner_alone(io_failure_lines_function* say,
          id.host_no, id.channel);
     return -1;
   }
-  if(ioctl(g_io_open_scanner_or_none, SG_SCSI_RESET, &op) < 0) {
+  if(ioctl(scanner, SG_SCSI_RESET, &op) < 0) {
     tell(say, context, "bus reset failed (%s)\n", strerror(errno));
     return -1;
   }

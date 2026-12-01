@@ -7,7 +7,7 @@
 void sc_say(const sc_message_target* message, sc_message_stream stream,
             const char* format, ...) {
   if(message == NULL || message->function == NULL) return;
-  char text[SC_MESSAGE_MAX];
+  char text[SC_SAY_TEXT_ON_THE_STACK_BYTES_LONGER_IS_CUT];
   va_list arguments;
   va_start(arguments, format);
   vsnprintf(text, sizeof text, format, arguments);

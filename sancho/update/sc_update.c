@@ -460,37 +460,43 @@ static int32_t fail_check(sc_update* update) {
 int32_t sc_update_take_manifest(sc_update* update, const char* text,
                                 uint32_t length) {
   const sc_update_config* config = &update->config;
-  sc_update_manifest* manifest = &update->available;
+  sc_update_manifest* available_parsed_in_place_not_on_the_stack =
+    &update->available;
   if(update->state != SC_UPDATE_CHECKING) return -1;
-  /* parsed straight into available (no second manifest on the stack:
-   * the Pico's is small); has_available says whether it counts */
   update->has_available = false;
-  if(sc_update_parse_manifest(text, length, manifest, &update->error) != 0) {
+  if(sc_update_parse_manifest(text, length,
+                              available_parsed_in_place_not_on_the_stack,
+                              &update->error) != 0) {
     return fail_check(update);
   }
   if(sc_update_check_signature(
-       text, manifest, config->sha256, config->verify, config->verify_context,
-       config->compiled_in_public_key, &update->error) != 0) {
+       text, available_parsed_in_place_not_on_the_stack, config->sha256,
+       config->verify, config->verify_context, config->compiled_in_public_key,
+       &update->error) != 0) {
     return fail_check(update);
   }
-  if(manifest->channel != update->channel) {
+  if(available_parsed_in_place_not_on_the_stack->channel != update->channel) {
     ft_fail(&update->error, "the manifest is for channel %s, not %s",
-            sc_update_channel_name(manifest->channel),
+            sc_update_channel_name(
+              available_parsed_in_place_not_on_the_stack->channel),
             sc_update_channel_name(update->channel));
     return fail_check(update);
   }
-  if(manifest->size_bytes > config->slot->sector_multiple_region_bytes) {
-    ft_fail(&update->error,
-            "the image (%lu bytes) does not fit the slot (%lu bytes)",
-            (unsigned long)manifest->size_bytes,
-            (unsigned long)config->slot->sector_multiple_region_bytes);
+  if(available_parsed_in_place_not_on_the_stack->size_bytes >
+     config->slot->sector_multiple_region_bytes) {
+    ft_fail(
+      &update->error, "the image (%lu bytes) does not fit the slot (%lu bytes)",
+      (unsigned long)available_parsed_in_place_not_on_the_stack->size_bytes,
+      (unsigned long)config->slot->sector_multiple_region_bytes);
     return fail_check(update);
   }
   if(update->channel == update->boot_channel) {
-    update->has_available = manifest->build > config->running_build;
+    update->has_available =
+      available_parsed_in_place_not_on_the_stack->build > config->running_build;
   } else {
     update->has_available =
-      strcmp(manifest->version, config->running_version) != 0;
+      strcmp(available_parsed_in_place_not_on_the_stack->version,
+             config->running_version) != 0;
   }
   update->error.message[0] = 0;
   set_state_and_tell(update, SC_UPDATE_IDLE);

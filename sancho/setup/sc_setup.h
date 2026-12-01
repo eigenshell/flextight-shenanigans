@@ -94,8 +94,7 @@ typedef struct sc_setup {
   const sc_setup_device* device;
   sc_config saved_config;
   bool has_saved_config;
-  /* the record /setup/done is writing (kept off the stack) */
-  sc_config saving;
+  sc_config config_built_off_the_stack_so_a_failed_save_keeps_the_old;
   sc_setup_state state;
   sc_setup_reason last_join_failure;
   uint8_t joined_ipv4[4];

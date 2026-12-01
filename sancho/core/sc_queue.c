@@ -9,7 +9,6 @@
 #include "ft_label.h"
 #include "io_scsi.h"
 #include "sc_internal.h"
-#include "sc_motion.h"
 
 #define FIRST_SWEEP_CROP 1
 
@@ -296,10 +295,7 @@ static int32_t park(sc_queue* queue) {
   give_lock_then_tell(queue, NULL);
   if(is_due == false) return -1;
   const sc_queue_scanner* scanner = &queue->config.scanner;
-  int32_t parked =
-    scanner->park_or_null != NULL
-      ? scanner->park_or_null(scanner->context, &queue->config.message)
-      : sc_park(&queue->config.message);
+  int32_t parked = scanner->park(scanner->context, &queue->config.message);
   sc_lock_take(&queue->lock);
   queue->park_tried_ms = read_clock(queue);
   bool is_failed = parked != 0;
@@ -605,19 +601,12 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
 
   sc_window_outcome outcome;
   if(task->kind == SC_TASK_PREVIEW) {
-    outcome =
-      scanner->scan_preview_or_null != NULL
-        ? scanner->scan_preview_or_null(scanner->context, SC_WINDOW_ALL_LINES,
-                                        SC_QUEUE_SCAN_HOLD_MS, &context, result)
-        : sc_scan_preview(SC_WINDOW_ALL_LINES, SC_QUEUE_SCAN_HOLD_MS, &context,
-                          result);
+    outcome = scanner->scan_preview(scanner->context, SC_WINDOW_ALL_LINES,
+                                    SC_QUEUE_SCAN_HOLD_MS, &context, result);
   } else {
-    outcome = scanner->scan_window_or_null != NULL
-                ? scanner->scan_window_or_null(
-                    scanner->context, window, SC_WINDOW_ALL_LINES,
-                    SC_QUEUE_SCAN_HOLD_MS, &context, result)
-                : sc_scan_window(window, SC_WINDOW_ALL_LINES,
-                                 SC_QUEUE_SCAN_HOLD_MS, &context, result);
+    outcome =
+      scanner->scan_window(scanner->context, window, SC_WINDOW_ALL_LINES,
+                           SC_QUEUE_SCAN_HOLD_MS, &context, result);
   }
   outputs->close(outputs->context, id, task, crop, result,
                  outcome == SC_WINDOW_SCANNED);

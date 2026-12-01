@@ -21,22 +21,18 @@ static volatile bool is_woken;
 
 extern char __HeapLimit;
 
-/* newlib's heap lock, which the SDK leaves empty: pico_malloc guards
- * malloc and free with its own mutex, but not mallinfo (the status
- * line), which walks the free lists while core 1 may allocate. newlib
- * takes it around every heap walk, nested (recursive). */
-auto_init_recursive_mutex(heap_lock);
+auto_init_recursive_mutex(mallinfo_heap_walk_lock_the_sdk_leaves_empty);
 
 struct _reent;
 
 void __malloc_lock(struct _reent* reent) {
   (void)reent;
-  recursive_mutex_enter_blocking(&heap_lock);
+  recursive_mutex_enter_blocking(&mallinfo_heap_walk_lock_the_sdk_leaves_empty);
 }
 
 void __malloc_unlock(struct _reent* reent) {
   (void)reent;
-  recursive_mutex_exit(&heap_lock);
+  recursive_mutex_exit(&mallinfo_heap_walk_lock_the_sdk_leaves_empty);
 }
 
 static void paint(uint32_t* stack, size_t words) {

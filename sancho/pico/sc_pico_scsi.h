@@ -32,10 +32,7 @@ typedef struct sc_pico_scsi_bus_ops {
   void (*drive_control)(void* context, uint32_t asserted_control_lines);
   uint32_t (*now_us)(void* context);
   void (*delay_ns)(void* context, uint32_t delay_ns);
-  /* Called about once a millisecond while the initiator waits for the
-   * target (for the firmware's USB / Wi-Fi polling). It must not touch
-   * the bus or start a command. NULL: nothing is called. */
-  void (*idle)(void* context);
+  void (*idle_that_never_touches_the_bus)(void* context);
 } sc_pico_scsi_bus_ops;
 
 typedef enum {

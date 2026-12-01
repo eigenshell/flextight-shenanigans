@@ -39,8 +39,7 @@ static void say_open_failure(void* message_target_pointer, const char* text) {
   sc_say(message, SC_MESSAGE_ERROR, "%s", text);
 }
 
-static void make_current_scanner(const scanner_info* info) {
-  g_io_open_scanner_or_none = info->device_handle;
+static void keep_inquiry_of(const scanner_info* info) {
   memcpy(g_kept_inquiry, info->inquiry_response, sizeof g_kept_inquiry);
   uint32_t length_at_most_inquiry_capacity = info->inquiry_length;
   g_kept_inquiry_length = (int32_t)length_at_most_inquiry_capacity;
@@ -72,9 +71,8 @@ scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
       uint8_t response_buffer[96];
       int response;
       memset(response_buffer, 0, sizeof response_buffer);
-      response = io_send_command_to_candidate(candidate, inquiry_command, 6,
-                                              IO_FROM_DEVICE, response_buffer,
-                                              sizeof response_buffer, 3000);
+      response = io_send_command(candidate, inquiry_command, 6, IO_FROM_DEVICE,
+                                 response_buffer, sizeof response_buffer, 3000);
       if(response >= 0 && report != NULL) {
         report(i, response_buffer, response);
       }
@@ -92,7 +90,7 @@ scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
                  sizeof result.inquiry_response);
           result.inquiry_length = (uint32_t)response;
           result.is_loader = 0;
-          make_current_scanner(&result);
+          keep_inquiry_of(&result);
           return result;
         case ANSWER_LOADER:
           if(mode == SC_PREFER_MICROCODE &&
@@ -116,10 +114,8 @@ scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
       io_close_scanner(candidate);
     }
   }
-  if(loader_found.device_handle == IO_NO_SCANNER) {
-    g_io_open_scanner_or_none = IO_NO_SCANNER;
-  } else {
-    make_current_scanner(&loader_found);
+  if(loader_found.device_handle != IO_NO_SCANNER) {
+    keep_inquiry_of(&loader_found);
   }
   return loader_found;
 }

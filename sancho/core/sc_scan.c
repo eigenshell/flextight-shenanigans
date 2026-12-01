@@ -33,11 +33,11 @@ void sc_apply_scan_overrides(const uint8_t* scan, int64_t ccd, int64_t lens,
          SC_END_DESCRIPTOR_ZEROED_END - SC_END_DESCRIPTOR_ZEROED_FIRST);
 }
 
-int32_t sc_hold(uint32_t start_ms, uint32_t hold_ms,
+int32_t sc_hold(io_scanner_handle scanner, uint32_t start_ms, uint32_t hold_ms,
                 const sc_message_target* message) {
   int32_t last = -1;
   while(io_monotonic_ms() - start_ms < hold_ms) {
-    int32_t status = sc_poll_scanner_ready();
+    int32_t status = sc_poll_scanner_ready(scanner);
     if(status < 0) {
       sc_say(message, SC_MESSAGE_OUT, "poll: %s\n",
              io_describe_last_failure(status));
@@ -54,13 +54,14 @@ int32_t sc_hold(uint32_t start_ms, uint32_t hold_ms,
   return 0;
 }
 
-int32_t sc_wait_start_line(const sc_message_target* message) {
+int32_t sc_wait_start_line(io_scanner_handle scanner,
+                           const sc_message_target* message) {
   bool seen_busy = false;
   uint32_t start_ms = io_monotonic_ms();
   int32_t last = -1;
   int32_t status;
   for(;;) {
-    status = sc_poll_scanner_ready();
+    status = sc_poll_scanner_ready(scanner);
     if(status < 0) break;
     if(status != last) {
       sc_say(message, SC_MESSAGE_OUT, "  ... %04" PRIx32 " %s (%lu ms)\n",

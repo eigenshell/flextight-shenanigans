@@ -252,9 +252,9 @@ static void start_queue(void) {
   config.outputs.close = close_output;
   config.outputs.discard = discard_output;
   config.outputs.progress = report_progress;
-  config.scanner.scan_window_or_null = scan_window;
-  config.scanner.scan_preview_or_null = scan_preview;
-  config.scanner.park_or_null = park;
+  config.scanner.scan_window = scan_window;
+  config.scanner.scan_preview = scan_preview;
+  config.scanner.park = park;
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = read_test_clock;
   sc_ledger_init(&g_ledger, LEDGER_BOOT_ID);

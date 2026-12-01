@@ -22,6 +22,7 @@
 #define MESSAGE_CAPACITY_BYTES (IO_PATH_MAX + 512)
 
 static sc_lock g_scanner_lock;
+static io_scanner_handle g_scanner = IO_NO_SCANNER;
 static scanner_config g_config;
 static bool g_must_reopen_before_next = true;
 static bool g_is_lamp_cold_after_upload;
@@ -130,8 +131,8 @@ static int32_t upload_stored_image_else_file(void) {
     return -1;
   }
   microcode_note_upload(MICROCODE_UPLOADING, NULL);
-  sc_upload_result result =
-    sc_upload_microcode(image, MICROCODE_BYTES, message_unless_repeat(), NULL);
+  sc_upload_result result = sc_upload_microcode(
+    &g_scanner, image, MICROCODE_BYTES, message_unless_repeat(), NULL);
   free(image);
   switch(result) {
     case SC_UPLOAD_DONE:
@@ -156,22 +157,18 @@ static int32_t upload_stored_image_else_file(void) {
   return -1;
 }
 
-/* Closes the open scanner. The transport's handle (g_io_open_scanner_or_none)
- * is the one open scanner: an upload closes the loader's and may open the
- * microcode on another device (sc_firmware.c), so no copy of it is kept
- * here, and it is closed once, as ft's main does. */
 static void close_scanner(void) {
-  if(g_io_open_scanner_or_none != IO_NO_SCANNER)
-    io_close_scanner(g_io_open_scanner_or_none);
-  g_io_open_scanner_or_none = IO_NO_SCANNER;
+  if(g_scanner != IO_NO_SCANNER) io_close_scanner(g_scanner);
+  g_scanner = IO_NO_SCANNER;
 }
 
 static int32_t reopen(void) {
   close_scanner();
   g_is_repeat_of_last_failure = g_last_reopen == NO_SCANNER_ANSWERED;
-  scanner_info info = sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL,
-                                               message_unless_repeat());
-  if(info.device_handle == IO_NO_SCANNER) {
+  g_scanner =
+    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, message_unless_repeat())
+      .device_handle;
+  if(g_scanner == IO_NO_SCANNER) {
     say(SC_MESSAGE_ERROR, "ftwebd: no scanner answered\n");
     g_is_repeat_of_last_failure = false;
     g_last_reopen = NO_SCANNER_ANSWERED;
@@ -267,7 +264,7 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
   sc_window_outcome outcome = SC_WINDOW_FAILED;
   if(reopen_if_lost_and_say_if_ready()) {
     outcome =
-      sc_scan_window(window, keep_lines,
+      sc_scan_window(g_scanner, window, keep_lines,
                      hold_ms_raised_for_a_cold_lamp(hold_ms), task, result);
     lose_scanner_if_failed_unaborted(outcome, task);
   } else {
@@ -285,8 +282,9 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
   sc_lock_take(&g_scanner_lock);
   sc_window_outcome outcome = SC_WINDOW_FAILED;
   if(reopen_if_lost_and_say_if_ready()) {
-    outcome = sc_scan_preview(
-      keep_lines, hold_ms_raised_for_a_cold_lamp(hold_ms), task, result);
+    outcome =
+      sc_scan_preview(g_scanner, keep_lines,
+                      hold_ms_raised_for_a_cold_lamp(hold_ms), task, result);
     lose_scanner_if_failed_unaborted(outcome, task);
   } else {
     memset(result, 0, sizeof *result);
@@ -300,7 +298,7 @@ static int32_t park(void* context, const sc_message_target* message) {
   sc_lock_take(&g_scanner_lock);
   int32_t answer = -1;
   if(reopen_if_lost_and_say_if_ready()) {
-    answer = sc_park(message);
+    answer = sc_park(g_scanner, message);
     if(answer != 0) g_must_reopen_before_next = true;
   }
   sc_lock_give(&g_scanner_lock);
@@ -310,9 +308,9 @@ static int32_t park(void* context, const sc_message_target* message) {
 sc_queue_scanner scanner_for_queue(void) {
   sc_queue_scanner scanner;
   memset(&scanner, 0, sizeof scanner);
-  scanner.scan_window_or_null = scan_window;
-  scanner.scan_preview_or_null = scan_preview;
-  scanner.park_or_null = park;
+  scanner.scan_window = scan_window;
+  scanner.scan_preview = scan_preview;
+  scanner.park = park;
   return scanner;
 }
 

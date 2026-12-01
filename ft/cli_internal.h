@@ -11,6 +11,7 @@
 
 #define CLI_KEEP_TEMPLATE_VALUE (-1)
 
+extern io_scanner_handle g_cli_scanner;
 extern sc_atomic_flag g_ctrl_c_pressed;
 #define FIRST_SCAN_HOLD_AFTER_POWER_UP_MS 35000
 extern uint32_t g_first_scan_minimum_hold_ms;

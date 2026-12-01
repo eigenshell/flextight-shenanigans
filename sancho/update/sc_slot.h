@@ -29,7 +29,10 @@ typedef struct sc_slot_writer {
   bool is_reading_back;
   uint32_t programmed_bytes;
   uint32_t touched_bytes;
-  uint8_t page[SC_SLOT_PAGE_MAX];
+  union {
+    uint8_t page_being_written[SC_SLOT_PAGE_MAX];
+    uint8_t piece_being_read_back[SC_SLOT_PAGE_MAX];
+  } bytes_of_the_phase;
   uint32_t page_fill_bytes;
 } sc_slot_writer;
 

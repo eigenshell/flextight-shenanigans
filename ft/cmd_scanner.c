@@ -30,7 +30,7 @@ static void print_live_fields_of_inquiry_handler_3000_2199(
 int cli_cmd_inquiry(void) {
   uint8_t buf[SC_INQUIRY_LENGTH];
   int r, i;
-  r = sc_send_inquiry(buf);
+  r = sc_send_inquiry(g_cli_scanner, buf);
   if(r < 0) {
     printf("INQUIRY: %s\n", io_describe_last_failure(r));
     return 1;
@@ -55,7 +55,7 @@ int cli_cmd_inquiry(void) {
 int cli_cmd_poll(int n, int quiet) {
   int i;
   for(i = 0; i < n; i++) {
-    int v = sc_poll_scanner_ready();
+    int v = sc_poll_scanner_ready(g_cli_scanner);
     if(v < 0) {
       printf("poll %d: %s\n", i, io_describe_last_failure(v));
       return 1;
@@ -71,7 +71,7 @@ int cli_cmd_poll(int n, int quiet) {
 }
 
 int cli_send_win(const uint8_t* tmpl, const char* label) {
-  int r = sc_send_window(tmpl);
+  int r = sc_send_window(g_cli_scanner, tmpl);
   if(r < 0) printf("SetWindow (%s): %s\n", label, io_describe_last_failure(r));
   return r < 0 ? 1 : 0;
 }
@@ -82,7 +82,7 @@ int cli_cmd_win(void) {
   printf("  sent:");
   for(uint32_t i = 0; i < sizeof desc; i++) printf(" %02x", desc[i]);
   printf("\n");
-  int r = sc_send_window(desc);
+  int r = sc_send_window(g_cli_scanner, desc);
   if(r < 0) {
     printf("SetWindow: %s\n", io_describe_last_failure(r));
     return 1;
@@ -99,8 +99,9 @@ int cli_cmd_stop_as_flexcolor_ends_a_preview_twice_without_parking(void) {
 }
 
 static int send_untraced_scanstop_without_data(void) {
-  int r = io_send_command(CDB_FLEXCOLOR_KHWISCANSTOP_NEVER_TRACED, 6, 0x00,
-                          NULL, 0, SC_COMMAND_TIMEOUT_MS);
+  int r =
+    io_send_command(g_cli_scanner, CDB_FLEXCOLOR_KHWISCANSTOP_NEVER_TRACED, 6,
+                    0x00, NULL, 0, SC_COMMAND_TIMEOUT_MS);
   printf("ScanStop (no data): %s\n",
          r >= 0 ? "ok" : io_describe_last_failure(r));
   return r;
@@ -108,9 +109,9 @@ static int send_untraced_scanstop_without_data(void) {
 
 static int send_untraced_scanstop_reading_two_bytes(void) {
   uint8_t two_bytes[2] = {0, 0};
-  int r =
-    io_send_command(CDB_FLEXCOLOR_KHWISCANSTOP_NEVER_TRACED, 6, IO_FROM_DEVICE,
-                    two_bytes, sizeof two_bytes, SC_COMMAND_TIMEOUT_MS);
+  int r = io_send_command(
+    g_cli_scanner, CDB_FLEXCOLOR_KHWISCANSTOP_NEVER_TRACED, 6, IO_FROM_DEVICE,
+    two_bytes, sizeof two_bytes, SC_COMMAND_TIMEOUT_MS);
   printf("ScanStop (2-byte in): %s\n",
          r >= 0 ? "ok" : io_describe_last_failure(r));
   return r;
@@ -123,11 +124,12 @@ int cli_cmd_scanstop(void) {
 }
 
 int cli_cmd_goto(long pos) {
-  return sc_move_to(pos, "absolute", &g_cli_messages) != 0;
+  return sc_move_to(g_cli_scanner, pos, "absolute", &g_cli_messages) != 0;
 }
 
 int cli_cmd_move(long delta, int steps) {
-  return sc_move_by(delta, steps, &g_ctrl_c_pressed, &g_cli_messages) != 0;
+  return sc_move_by(g_cli_scanner, delta, steps, &g_ctrl_c_pressed,
+                    &g_cli_messages) != 0;
 }
 
 int cli_read_pages(int print_first_bytes) {
@@ -136,7 +138,7 @@ int cli_read_pages(int print_first_bytes) {
     const sc_read_buffer_page* page = &sc_flexcolor_page_burst[i];
     uint8_t buf[1024];
     int r, j;
-    r = sc_read_page(page, buf);
+    r = sc_read_page(g_cli_scanner, page, buf);
     if(r < 0) {
       printf("%s: %s\n", page->name, io_describe_last_failure(r));
       continue;
@@ -181,7 +183,7 @@ int cli_cmd_grab(long blocks, uint16_t blklen, const char* out) {
   memcpy(cdb, CDB_READ10_IMAGE, sizeof cdb);
   put_block_length_in_bytes_7_8(cdb, blklen);
   for(b = 0; b < blocks; b++) {
-    int r = io_send_command(cdb, 10, IO_FROM_DEVICE, buf, blklen,
+    int r = io_send_command(g_cli_scanner, cdb, 10, IO_FROM_DEVICE, buf, blklen,
                             SC_COMMAND_TIMEOUT_MS);
     if(r < 0) {
       printf("grab %ld: %s, stopping\n", b, io_describe_last_failure(r));
@@ -206,7 +208,7 @@ int cli_cmd_getwin(void) {
   uint8_t buf[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   int r, i;
   memset(buf, 0, SC_SET_WINDOW_DESCRIPTOR_BYTES);
-  r = io_send_command(CDB_GET_WINDOW, 10, IO_FROM_DEVICE, buf,
+  r = io_send_command(g_cli_scanner, CDB_GET_WINDOW, 10, IO_FROM_DEVICE, buf,
                       SC_SET_WINDOW_DESCRIPTOR_BYTES, SC_COMMAND_TIMEOUT_MS);
   if(r < 0) {
     printf("getwin: %s\n", io_describe_last_failure(r));

@@ -136,6 +136,7 @@ static int32_t refuse_scan_begin(void* context, const uint8_t* descriptor,
 }
 
 static sc_scan_sinks g_sinks;
+static io_scanner_handle g_scanner = IO_NO_SCANNER;
 static sc_atomic_flag g_abort;
 
 static sc_task_context make_context(int32_t lamp, uint32_t first_hold_ms) {
@@ -419,7 +420,7 @@ static void expect_window_refused_unsent(sc_window window, const char* want) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
   last_error[0] = 0;
-  CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
+  CHECK(sc_scan_window(g_scanner, &window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_REFUSED);
   CHECK(result.has_image_flood_run == false);
   check_said(want);
@@ -437,7 +438,7 @@ static void expect_fields_refused_unsent(sc_window_fields fields,
   scan.fields = fields;
   scan.hold_ms = JOB_HOLD_MS;
   last_error[0] = 0;
-  CHECK(sc_scan_fields(&scan, &context, &result) == -1);
+  CHECK(sc_scan_fields(g_scanner, &scan, &context, &result) == -1);
   CHECK(result.has_image_flood_run == false);
   check_said(want);
   check_only_the_inquiry_was_sent();
@@ -457,12 +458,13 @@ static void check_lamp_above_255_is_refused_at_every_entry(
   sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
   const char* lamp_refusal = "lamp 256 outside 0..255 (< 0 keeps it)\n";
   last_error[0] = 0;
-  CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
+  CHECK(sc_scan_window(g_scanner, &window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_REFUSED);
   check_said(lamp_refusal);
   check_only_the_inquiry_was_sent();
   last_error[0] = 0;
-  CHECK(sc_scan_preview(0, 0, &context, &result) == SC_WINDOW_REFUSED);
+  CHECK(sc_scan_preview(g_scanner, 0, 0, &context, &result) ==
+        SC_WINDOW_REFUSED);
   check_said(lamp_refusal);
   check_only_the_inquiry_was_sent();
   sc_fields_scan scan;
@@ -471,7 +473,7 @@ static void check_lamp_above_255_is_refused_at_every_entry(
   scan.what = "synthesized crop";
   scan.fields = *good;
   last_error[0] = 0;
-  CHECK(sc_scan_fields(&scan, &context, &result) == -1);
+  CHECK(sc_scan_fields(g_scanner, &scan, &context, &result) == -1);
   check_said(lamp_refusal);
   check_only_the_inquiry_was_sent();
   uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
@@ -486,7 +488,8 @@ static void check_lamp_above_255_is_refused_at_every_entry(
   request.ccd_steps_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
   request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
   last_error[0] = 0;
-  CHECK(sc_scan_unchecked_descriptor(&request, &context, &result) == -1);
+  CHECK(sc_scan_unchecked_descriptor(g_scanner, &request, &context, &result) ==
+        -1);
   check_said(lamp_refusal);
   check_only_the_inquiry_was_sent();
 }
@@ -496,7 +499,7 @@ static void check_aborted_task_starts_no_scan(void) {
   sc_scan_result result;
   sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
   sc_atomic_flag_set(&g_abort);
-  CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
+  CHECK(sc_scan_window(g_scanner, &window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_FAILED);
   sc_atomic_flag_clear(&g_abort);
   check_only_the_inquiry_was_sent();
@@ -507,7 +510,7 @@ static void check_refusing_scan_begin_sends_nothing(void) {
   sc_scan_result result;
   sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
   g_sinks.scan_begin = refuse_scan_begin;
-  CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
+  CHECK(sc_scan_window(g_scanner, &window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_FAILED);
   check_only_the_inquiry_was_sent();
 }
@@ -604,12 +607,12 @@ static void test_share(void) {
     for(uint32_t index = 0; index < 5; index++) {
       sc_window crop =
         make_window(1600, BANDS_UM[band], 24400, 1000, 1729, 1, OFFSETS[index]);
-      CHECK(sc_scan_window(&crop, 0, JOB_HOLD_MS, &context, &result) ==
-            SC_WINDOW_SCANNED);
+      CHECK(sc_scan_window(g_scanner, &crop, 0, JOB_HOLD_MS, &context,
+                           &result) == SC_WINDOW_SCANNED);
     }
   }
   sc_window window = make_window(10, 2000, 31980, 192000, 1729, 1, 0);
-  CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
+  CHECK(sc_scan_window(g_scanner, &window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_SCANNED);
   CHECK(result.kept_lines == 13070);
 }
@@ -623,7 +626,7 @@ static void test_detail(void) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
   sc_window window = make_window(10, 1000, 31980, 80000, 3150, 1, 0);
-  CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
+  CHECK(sc_scan_window(g_scanner, &window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_SCANNED);
   CHECK(result.kept_lines == 9921);
   check_only_the_preview_tries_a_holder_code(&result);
@@ -669,7 +672,8 @@ static void test_preview(void) {
   sc_scan_result result;
   g_event_count = 0;
   context.progress = keep_progress;
-  CHECK(sc_scan_preview(0, 0, &context, &result) == SC_WINDOW_SCANNED);
+  CHECK(sc_scan_preview(g_scanner, 0, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
   CHECK(result.kept_lines == STOCK_PREVIEW_LINES);
   CHECK(result.window_lines == STOCK_PREVIEW_LINES);
   CHECK(g_event_count ==
@@ -686,7 +690,8 @@ static void test_crop(void) {
   g_event_count = 0;
   last_hold_said[0] = 0;
   context.progress = keep_progress;
-  CHECK(sc_scan_window(&window, 3, 0, &context, &result) == SC_WINDOW_SCANNED);
+  CHECK(sc_scan_window(g_scanner, &window, 3, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
   CHECK(result.kept_lines == 3);
   CHECK(g_event_count == CALIBRATION_EVENT_COUNT + 1);
   check_calibration_then_image_progress(
@@ -769,9 +774,9 @@ static test_mode classify_mode(const char* word) {
 }
 
 static void open_scanner(void) {
-  scanner_info scanner =
-    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, &KEEP_MESSAGE);
-  CHECK(scanner.device_handle != IO_NO_SCANNER);
+  g_scanner = sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, &KEEP_MESSAGE)
+                .device_handle;
+  CHECK(g_scanner != IO_NO_SCANNER);
 }
 
 static void open_scanner_in_a_fresh_session(void) {
@@ -810,7 +815,7 @@ static void test_set_window_sends_a_read_only_template_as_it_stands(void) {
   const char* log_path = getenv("FTIO_FAKE_LOG");
   CHECK(log_path != NULL);
   remove(log_path);
-  CHECK(sc_send_window(READ_ONLY_END_TEMPLATE) ==
+  CHECK(sc_send_window(g_scanner, READ_ONLY_END_TEMPLATE) ==
         SC_SET_WINDOW_DESCRIPTOR_BYTES);
   char want[2 * SC_SET_WINDOW_DESCRIPTOR_BYTES + 64];
   int at = snprintf(want, sizeof want, "0 80 %d 24000000000000540000 ",
@@ -831,7 +836,8 @@ static const char* crop_and_tell_the_hold(void) {
   sc_scan_result result;
   sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
   last_hold_said[0] = 0;
-  CHECK(sc_scan_window(&window, 3, 0, &context, &result) == SC_WINDOW_SCANNED);
+  CHECK(sc_scan_window(g_scanner, &window, 3, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
   return last_hold_said;
 }
 
@@ -846,7 +852,8 @@ static void test_first_scan_after_a_microcode_upload_holds_the_first_hold_again(
         0);
   CHECK(setenv("FTIO_FAKE_DEVS", "loader-up-scan", 1) == 0);
   open_scanner();
-  CHECK(sc_upload_microcode(image, sizeof image, NULL, NULL) == SC_UPLOAD_DONE);
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, NULL, NULL) ==
+        SC_UPLOAD_DONE);
   CHECK(strcmp(crop_and_tell_the_hold(), FIRST_HOLD) == 0);
 }
 

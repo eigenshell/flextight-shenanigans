@@ -31,6 +31,8 @@ typedef struct microcode_glue {
   bool is_step_on;
   sc_flash flash;
   sc_microcode state;
+  uint8_t reply_json_kept_until_sent[SC_MICROCODE_JSON_REPLY_MAX];
+  io_scanner_handle scanner;
   sc_pico_http_site_inside_lwip_callbacks site;
   bool is_post_waiting_for_the_loop_to_store;
   uint32_t post_turn;
@@ -95,14 +97,14 @@ static sc_pico_http_body place_body(void* context,
   (void)context;
   if(sc_microcode_takes_body(request->method, request->path) == false)
     return SC_PICO_HTTP_BODY_IN_SERVER_BUFFER;
-  if(sc_microcode_refuse_size(&glue.state, request->content_length_or_0,
-                              refusal))
+  if(sc_microcode_refuse_size(request->content_length_or_0,
+                              glue.reply_json_kept_until_sent, refusal))
     return SC_PICO_HTTP_BODY_DRAINED_THEN_REFUSED;
   uint8_t* lent = sc_pico_bridge_lend_buffer_unless_a_usb_host_has_the_port(
     SC_PICO_BUFFER_MICROCODE_POST);
   if(lent == NULL) {
-    sc_microcode_refuse_busy(&glue.state,
-                             get_busy_reason_from_the_buffers_owner(), refusal);
+    sc_microcode_refuse_busy(get_busy_reason_from_the_buffers_owner(),
+                             glue.reply_json_kept_until_sent, refusal);
     return SC_PICO_HTTP_BODY_DRAINED_THEN_REFUSED;
   }
   glue.post_body = lent;
@@ -128,7 +130,7 @@ static void answer(void* context, const sc_pico_http_request* request,
     return;
   }
   sc_microcode_handle(&glue.state, request->method, request->path, NULL, 0,
-                      now_ms(), reply);
+                      glue.reply_json_kept_until_sent, reply);
 }
 
 static void drop_body(void* context) {
@@ -144,7 +146,8 @@ static void store_post(void) {
   } else {
     sc_setup_reply reply;
     sc_microcode_handle(&glue.state, "POST", "/setup/microcode", glue.post_body,
-                        glue.post_length, now_ms(), &reply);
+                        glue.post_length, glue.reply_json_kept_until_sent,
+                        &reply);
     const ft_microcode_entry* stored = sc_microcode_get_stored(&glue.state);
     if(reply.status == 202 && stored != NULL) {
       sc_pico_log("microcode: stored %s (sha256 %.*s...)", stored->version,
@@ -160,8 +163,10 @@ static void store_post(void) {
 }
 
 static sc_microcode_scanner probe(void) {
+  if(glue.scanner != IO_NO_SCANNER) io_close_scanner(glue.scanner);
   scanner_info found =
     sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, &glue_messages);
+  glue.scanner = found.device_handle;
   if(found.device_handle == IO_NO_SCANNER) return SC_MICROCODE_SCANNER_NONE;
   if(found.is_loader != 0) return SC_MICROCODE_SCANNER_LOADER;
   return SC_MICROCODE_SCANNER_RUNNING;
@@ -178,8 +183,8 @@ static void log_scanner_when_changed(sc_microcode_scanner seen) {
   uint8_t inquiry[SC_KEPT_INQUIRY_LENGTH];
   sc_copy_kept_inquiry(inquiry);
   sc_pico_log(
-    "microcode: SCSI ID %d answers \"%.*s\" (%s)",
-    (int)g_io_open_scanner_or_none, INQUIRY_VENDOR_PRODUCT_REVISION_CHARACTERS,
+    "microcode: SCSI ID %d answers \"%.*s\" (%s)", (int)glue.scanner,
+    INQUIRY_VENDOR_PRODUCT_REVISION_CHARACTERS,
     (const char*)inquiry + INQUIRY_VENDOR_PRODUCT_REVISION_AT,
     seen == SC_MICROCODE_SCANNER_LOADER ? "its loader" : "the microcode");
 }
@@ -205,8 +210,8 @@ static void upload_stored_image_to_loader(void) {
     sc_microcode_note_upload(&glue.state, SC_MICROCODE_UPLOADING, NULL,
                              now_ms());
     glue.last_said_line[0] = 0;
-    sc_upload_result result =
-      sc_upload_microcode(image, FT_MICROCODE_BYTES, &glue_messages, NULL);
+    sc_upload_result result = sc_upload_microcode(
+      &glue.scanner, image, FT_MICROCODE_BYTES, &glue_messages, NULL);
     char reason[SC_MICROCODE_ERROR_MAX];
     switch(result) {
       case SC_UPLOAD_DONE:
@@ -239,8 +244,9 @@ static void upload_stored_image_to_loader(void) {
   sc_pico_buffer_release(SC_PICO_BUFFER_MICROCODE_UPLOAD);
 }
 
-void sc_pico_microcode_setup(void) {
+void sc_pico_microcode_setup_after_the_bridge_and_wifi(void) {
   memset(&glue, 0, sizeof glue);
+  glue.scanner = IO_NO_SCANNER;
   io_scsi_pico_start(sc_pico_bridge_get_bus_ops());
   if(sc_pico_flash_open_data_partition(&glue.flash) != 0) {
     sc_pico_log("microcode: flash below 4 MB, no data partition: off");
@@ -289,7 +295,7 @@ void sc_pico_microcode_setup(void) {
               (unsigned)(SC_MICROCODE_PROBE_MS / 1000u));
 }
 
-void sc_pico_microcode_poll(void) {
+void sc_pico_microcode_poll_from_the_main_loop_never_a_command(void) {
   if(glue.is_step_on == false) return;
   if(glue.is_post_waiting_for_the_loop_to_store) {
     store_post();

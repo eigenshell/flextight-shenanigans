@@ -35,10 +35,12 @@ static void send_log_while_terminal_open(void) {
   tud_cdc_write_flush();
 }
 
-static void run(void) {
-  /* USB first: the radio's start holds up enumeration a little; hosts
-   * wait seconds */
+static void start_usb_before_the_radio_whose_start_holds_up_enumeration(void) {
   tusb_init();
+}
+
+static void run(void) {
+  start_usb_before_the_radio_whose_start_holds_up_enumeration();
   sc_pico_wifi_setup();
   sc_pico_sancho_setup();
   for(;;) {

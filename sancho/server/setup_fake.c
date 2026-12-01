@@ -182,9 +182,9 @@ static void copy_answer_into_reply_closing_the_connection(
   char* location = bytes + answer->body_length;
   if(answer->location != NULL)
     memcpy(location, answer->location, location_length);
-  sc_api_reply_memory(reply, answer->status, answer->content_type,
-                      SC_SETUP_REPLY_CACHE_CONTROL, bytes, answer->body_length,
-                      free);
+  sc_api_reply_owned(reply, answer->status, answer->content_type,
+                     SC_SETUP_REPLY_CACHE_CONTROL, bytes, answer->body_length,
+                     free);
   reply->head.encoding = answer->content_encoding;
   reply->head.location = answer->location != NULL ? location : NULL;
   reply->head.is_keep_alive = false;

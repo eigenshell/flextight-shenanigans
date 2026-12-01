@@ -8,7 +8,6 @@
 #include "io_host.h"
 #include "io_scsi.h"
 
-io_scanner_handle g_io_open_scanner_or_none = -1;
 static const char* g_only_device_path_or_null;
 static uint32_t g_virtual_now_ms;
 static int g_next_poll_is_busy;
@@ -152,7 +151,17 @@ static io_scanner_handle open_path(const char* path) {
   return i;
 }
 
-void io_close_scanner(io_scanner_handle device) { (void)device; }
+static void log_open_or_close(const char* what, io_scanner_handle device) {
+  const char* path = getenv("FTIO_FAKE_HANDLE_LOG");
+  FILE* f;
+  if(!path || !(f = fopen(path, "a"))) return;
+  fprintf(f, "%s %d\n", what, device);
+  fclose(f);
+}
+
+void io_close_scanner(io_scanner_handle device) {
+  log_open_or_close("close", device);
+}
 
 uint32_t io_candidate_count(void) {
   uint32_t n = 0;
@@ -169,7 +178,9 @@ io_scanner_handle io_open_candidate(uint32_t candidate_index,
   (void)context;
   if(io_candidate_path((int32_t)candidate_index, path, sizeof path) == false)
     return -1;
-  return open_path(path);
+  io_scanner_handle opened = open_path(path);
+  if(opened >= 0) log_open_or_close("open", opened);
+  return opened;
 }
 
 static void log_cmd(io_scanner_handle device, const uint8_t* cdb, int cdb_len,
@@ -264,15 +275,14 @@ static long read_drum_position_big_endian(const uint8_t* data) {
          (long)drum[3];
 }
 
-int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
-                                     const uint8_t* cdb, int32_t cdb_len,
-                                     uint8_t dir, uint8_t* data,
-                                     uint32_t data_len, uint32_t timeout_ms) {
+int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
+                        int32_t cdb_len, uint8_t dir, uint8_t* data,
+                        uint32_t data_len, uint32_t timeout_ms) {
   static const uint8_t head[8] = {0x06, 0x00, 0x02, 0x02, 0x1f, 0, 0, 0};
-  const char* p = persona_acting_now(persona(candidate_device));
+  const char* p = persona_acting_now(persona(scanner));
   uint32_t i;
   (void)timeout_ms;
-  log_cmd(candidate_device, cdb, cdb_len, dir, data, data_len);
+  log_cmd(scanner, cdb, cdb_len, dir, data, data_len);
   if(!p) return -1;
   if(strcmp(p, "gone") == 0) return -3;
   if(is_upload_run_trailer(cdb, dir, data_len) && strcmp(p, "loader") == 0)
@@ -347,12 +357,6 @@ int32_t io_send_command_to_candidate(io_scanner_handle candidate_device,
     }
   }
   return (int)data_len;
-}
-
-int32_t io_send_command(const uint8_t* cdb, int32_t cdb_len, uint8_t dir,
-                        uint8_t* data, uint32_t data_len, uint32_t timeout_ms) {
-  return io_send_command_to_candidate(g_io_open_scanner_or_none, cdb, cdb_len,
-                                      dir, data, data_len, timeout_ms);
 }
 
 const char* io_describe_last_failure(int32_t negative_io_result) {
@@ -488,19 +492,19 @@ static int filled_ring_line_before_image(uint8_t* buf, uint16_t len) {
   return 1;
 }
 
-io_read_queue* io_read_queue_open(int32_t queue_depth, const uint8_t cdb[10],
+io_read_queue* io_read_queue_open(io_scanner_handle scanner,
+                                  int32_t queue_depth, const uint8_t cdb[10],
                                   uint16_t block_length_bytes,
                                   uint32_t timeout_ms,
                                   io_failure_lines_function* say,
                                   void* context) {
-  const char* p = persona_acting_now(persona(g_io_open_scanner_or_none));
+  const char* p = persona_acting_now(persona(scanner));
   io_read_queue* q;
   (void)queue_depth;
   (void)timeout_ms;
   (void)say;
   (void)context;
-  log_cmd(g_io_open_scanner_or_none, cdb, 10, IO_FROM_DEVICE, NULL,
-          block_length_bytes);
+  log_cmd(scanner, cdb, 10, IO_FROM_DEVICE, NULL, block_length_bytes);
   if(!p || strcmp(p, "micro-scan") != 0 || !(q = calloc(1, sizeof *q)))
     return NULL;
   q->blklen = block_length_bytes;
@@ -562,8 +566,10 @@ void io_read_queue_close(io_read_queue* q, int32_t drain_in_flight_first) {
   free(q);
 }
 
-int32_t io_reset_bus_if_scanner_alone(io_failure_lines_function* say,
+int32_t io_reset_bus_if_scanner_alone(io_scanner_handle scanner,
+                                      io_failure_lines_function* say,
                                       void* context) {
+  (void)scanner;
   if(say != NULL) say(context, "fake: no bus reset\n");
   return -1;
 }

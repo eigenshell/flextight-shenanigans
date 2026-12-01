@@ -72,7 +72,9 @@ static int32_t program_page(sc_slot_writer* writer, ft_err* error) {
       return ft_fail(error, "flash erase failed at %lu", (unsigned long)offset);
     }
   }
-  if(slot->program(slot->ctx, offset, writer->page, slot->page_bytes) != 0) {
+  if(slot->program(slot->ctx, offset,
+                   writer->bytes_of_the_phase.page_being_written,
+                   slot->page_bytes) != 0) {
     return ft_fail(error, "flash program failed at %lu", (unsigned long)offset);
   }
   writer->programmed_bytes = offset + slot->page_bytes;
@@ -101,7 +103,9 @@ int32_t sc_slot_add(sc_slot_writer* writer, const uint8_t* data,
     uint32_t room = page_bytes - writer->page_fill_bytes;
     uint32_t left = length - taken;
     uint32_t part = left < room ? left : room;
-    memcpy(writer->page + writer->page_fill_bytes, data + taken, part);
+    memcpy(
+      writer->bytes_of_the_phase.page_being_written + writer->page_fill_bytes,
+      data + taken, part);
     writer->page_fill_bytes += part;
     taken += part;
     if(writer->page_fill_bytes == page_bytes &&
@@ -126,8 +130,9 @@ int32_t sc_slot_finish(sc_slot_writer* writer, ft_err* error) {
   }
   if(writer->page_fill_bytes > 0) {
     uint32_t page_bytes = writer->slot->page_bytes;
-    memset(writer->page + writer->page_fill_bytes, ERASED_BYTE,
-           page_bytes - writer->page_fill_bytes);
+    memset(
+      writer->bytes_of_the_phase.page_being_written + writer->page_fill_bytes,
+      ERASED_BYTE, page_bytes - writer->page_fill_bytes);
     writer->page_fill_bytes = page_bytes;
     if(program_page(writer, error) != 0) return end_failed_write(writer, -1);
   }
@@ -156,7 +161,6 @@ sc_slot_progress sc_slot_read_back(sc_slot_writer* writer,
   }
   const sc_flash* slot = writer->slot;
   const sc_sha256* sha256 = writer->sha256;
-  /* the page buffer, free by now, holds each piece read */
   uint32_t end = writer->image_bytes;
   if(max_bytes_this_call < end - writer->read_back_bytes) {
     end = writer->read_back_bytes + max_bytes_this_call;
@@ -165,12 +169,13 @@ sc_slot_progress sc_slot_read_back(sc_slot_writer* writer,
     uint32_t offset = writer->read_back_bytes;
     uint32_t left = end - offset;
     uint32_t part = left < SC_SLOT_PAGE_MAX ? left : SC_SLOT_PAGE_MAX;
-    if(slot->read(slot->ctx, offset, writer->page, part) != 0) {
+    uint8_t* piece = writer->bytes_of_the_phase.piece_being_read_back;
+    if(slot->read(slot->ctx, offset, piece, part) != 0) {
       end_failed_write(writer, ft_fail(error, "flash read failed at %lu",
                                        (unsigned long)offset));
       return SC_SLOT_FAILED;
     }
-    if(sha256->add(sha256->context, writer->page, part) != 0) {
+    if(sha256->add(sha256->context, piece, part) != 0) {
       end_failed_write(writer, ft_fail(error, "SHA-256 failed"));
       return SC_SLOT_FAILED;
     }

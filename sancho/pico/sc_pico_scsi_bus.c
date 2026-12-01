@@ -144,6 +144,6 @@ const sc_pico_scsi_bus_ops* sc_pico_scsi_bus_open(void (*idle)(void* context)) {
   board_ops.drive_control = drive_control;
   board_ops.now_us = read_clock;
   board_ops.delay_ns = wait_ns;
-  board_ops.idle = idle;
+  board_ops.idle_that_never_touches_the_bus = idle;
   return &board_ops;
 }

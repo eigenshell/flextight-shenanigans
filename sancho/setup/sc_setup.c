@@ -758,10 +758,8 @@ static void answer_done(sc_setup* setup, sc_setup_reply* reply) {
       reply_error(setup, reply, 409, "not connected");
       return;
   }
-  /* the record so far (zeroed when there was none), the new network on
-   * top; built aside (in setup, not on the stack), so a failed save
-   * keeps the old one */
-  sc_config* config = &setup->saving;
+  sc_config* config =
+    &setup->config_built_off_the_stack_so_a_failed_save_keeps_the_old;
   *config = setup->saved_config;
   if(sc_config_add_network(config, setup->last_join_network.ssid,
                            setup->last_join_network.psk) != 0) {

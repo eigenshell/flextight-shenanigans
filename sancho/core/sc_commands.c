@@ -41,17 +41,20 @@ const sc_read_buffer_page
     {0xe0, 0x000000, 0x0400, "buffer e0/400"},
 };
 
-int32_t sc_send_inquiry(uint8_t response_zeroed_first[SC_INQUIRY_LENGTH]) {
+int32_t sc_send_inquiry(io_scanner_handle scanner,
+                        uint8_t response_zeroed_first[SC_INQUIRY_LENGTH]) {
   memset(response_zeroed_first, 0, SC_INQUIRY_LENGTH);
-  return io_send_command(CDB_INQUIRY, 6, IO_FROM_DEVICE, response_zeroed_first,
-                         SC_INQUIRY_LENGTH, SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(scanner, CDB_INQUIRY, 6, IO_FROM_DEVICE,
+                         response_zeroed_first, SC_INQUIRY_LENGTH,
+                         SC_COMMAND_TIMEOUT_MS);
 }
 
-int32_t sc_poll_scanner_ready(void) {
+int32_t sc_poll_scanner_ready(io_scanner_handle scanner) {
   uint8_t status[2];
   memset(status, 0, sizeof status);
-  int32_t response = io_send_command(CDB_POLL, 6, IO_FROM_DEVICE, status,
-                                     sizeof status, SC_COMMAND_TIMEOUT_MS);
+  int32_t response =
+    io_send_command(scanner, CDB_POLL, 6, IO_FROM_DEVICE, status, sizeof status,
+                    SC_COMMAND_TIMEOUT_MS);
   if(response < 0) return response;
   bool is_short_reply = response != (int32_t)sizeof status;
   if(is_short_reply) return IO_SHORT_REPLY_FOUND_BY_CALLER;
@@ -90,24 +93,27 @@ static uint8_t* drop_const_a_data_out_is_only_read(const uint8_t* bytes) {
 }
 
 int32_t sc_send_window(
+  io_scanner_handle scanner,
   const uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES]) {
-  return io_send_command(CDB_WIN, 10, IO_TO_DEVICE,
+  return io_send_command(scanner, CDB_WIN, 10, IO_TO_DEVICE,
                          drop_const_a_data_out_is_only_read(descriptor),
                          SC_SET_WINDOW_DESCRIPTOR_BYTES, SC_COMMAND_TIMEOUT_MS);
 }
 
 int32_t sc_write_and_let_the_main_loop_run_it(
-  const uint8_t write_buffer_command[10], const uint8_t* packet,
-  uint32_t packet_length_bytes, uint32_t timeout_ms, uint32_t settle_ms) {
-  int32_t response = io_send_command(write_buffer_command, 10, IO_TO_DEVICE,
-                                     drop_const_a_data_out_is_only_read(packet),
-                                     packet_length_bytes, timeout_ms);
+  io_scanner_handle scanner, const uint8_t write_buffer_command[10],
+  const uint8_t* packet, uint32_t packet_length_bytes, uint32_t timeout_ms,
+  uint32_t settle_ms) {
+  int32_t response =
+    io_send_command(scanner, write_buffer_command, 10, IO_TO_DEVICE,
+                    drop_const_a_data_out_is_only_read(packet),
+                    packet_length_bytes, timeout_ms);
   if(response < 0) return response;
   io_sleep_ms(settle_ms);
   return response;
 }
 
-int32_t sc_read_page(const sc_read_buffer_page* page,
+int32_t sc_read_page(io_scanner_handle scanner, const sc_read_buffer_page* page,
                      uint8_t* page_length_bytes_zeroed_first) {
   uint8_t cdb[10];
   memcpy(cdb, CDB_READ_BUFFER, sizeof cdb);
@@ -115,7 +121,7 @@ int32_t sc_read_page(const sc_read_buffer_page* page,
   write_big_endian24(cdb + READ_BUFFER_OFFSET_BE24_AT, page->offset);
   write_big_endian16(cdb + READ_BUFFER_LENGTH_BE16_AT, page->length);
   memset(page_length_bytes_zeroed_first, 0, page->length);
-  return io_send_command(cdb, 10, IO_FROM_DEVICE,
+  return io_send_command(scanner, cdb, 10, IO_FROM_DEVICE,
                          page_length_bytes_zeroed_first, page->length,
                          SC_COMMAND_TIMEOUT_MS);
 }
@@ -124,6 +130,7 @@ static const sc_read_buffer_page faulty_pixels_page = {
   FAULTY_PIXELS_SEGMENT_HIGH_BYTE, FAULTY_PIXELS_OFFSET,
   SC_FAULTY_PIXELS_LENGTH, "FaulPixs table"};
 
-int32_t sc_read_faulty_pixels(uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]) {
-  return sc_read_page(&faulty_pixels_page, buffer);
+int32_t sc_read_faulty_pixels(io_scanner_handle scanner,
+                              uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]) {
+  return sc_read_page(scanner, &faulty_pixels_page, buffer);
 }

@@ -25,7 +25,7 @@ typedef char write_packet_fits_in_the_peek_buffer
 static int wait_idle_printing_polls(void) {
   uint32_t start_ms = io_monotonic_ms();
   for(;;) {
-    int32_t status = sc_poll_scanner_ready();
+    int32_t status = sc_poll_scanner_ready(g_cli_scanner);
     printf("  poll %04" PRIx32 " %s\n", status < 0 ? 0 : (uint32_t)status,
            status < 0 ? "poll failed"
                       : sc_name_scanner_ready_status((uint32_t)status));
@@ -43,7 +43,7 @@ static int wait_idle_printing_polls(void) {
 }
 
 static int refuse_unless_idle_now(void) {
-  int32_t status = sc_poll_scanner_ready();
+  int32_t status = sc_poll_scanner_ready(g_cli_scanner);
   if(status != POLL_IDLE) {
     fprintf(stderr, "maint: scanner not idle (%04" PRIx32 " %s); refusing\n",
             status < 0 ? 0 : (uint32_t)status,
@@ -78,7 +78,7 @@ static int32_t read_flash_image(uint8_t image[FLASH_DUMP_BYTES]) {
         return -1;
       }
       int32_t response =
-        io_send_command(command, 10, IO_FROM_DEVICE, image + at,
+        io_send_command(g_cli_scanner, command, 10, IO_FROM_DEVICE, image + at,
                         MAINT_MAX_PEEK_BYTES, SC_COMMAND_TIMEOUT_MS);
       if(response != MAINT_MAX_PEEK_BYTES) {
         printf(
@@ -103,8 +103,8 @@ static int32_t read_flash_image(uint8_t image[FLASH_DUMP_BYTES]) {
 int32_t cli_maint_peek(const uint8_t read_buffer_command[10],
                        uint8_t* zeroed_buffer, uint32_t length_bytes) {
   memset(zeroed_buffer, 0, length_bytes);
-  return io_send_command(read_buffer_command, 10, IO_FROM_DEVICE, zeroed_buffer,
-                         length_bytes, SC_COMMAND_TIMEOUT_MS);
+  return io_send_command(g_cli_scanner, read_buffer_command, 10, IO_FROM_DEVICE,
+                         zeroed_buffer, length_bytes, SC_COMMAND_TIMEOUT_MS);
 }
 
 static int maint_dump_flash(const char* path) {
@@ -226,8 +226,8 @@ int cli_cmd_maint(int argc, char** argv) {
   printf("data:");
   for(i = 0; i < len; i++) printf(" %02x", buf[i]);
   printf("\n");
-  r = sc_write_and_let_the_main_loop_run_it(cdb, buf, (uint32_t)len,
-                                            SC_COMMAND_TIMEOUT_MS, SETTLE_MS);
+  r = sc_write_and_let_the_main_loop_run_it(
+    g_cli_scanner, cdb, buf, (uint32_t)len, SC_COMMAND_TIMEOUT_MS, SETTLE_MS);
   printf("send: %s\n",
          r < 0 ? io_describe_last_failure(r) : "ok (check with peek)");
   if(r < 0) return 1;

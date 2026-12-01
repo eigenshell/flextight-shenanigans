@@ -24,8 +24,6 @@
 #define NO_ANSWERED_ID (-1)
 #define ERROR_TEXT_CAPACITY 160
 
-io_scanner_handle g_io_open_scanner_or_none = IO_NO_SCANNER;
-
 static const sc_pico_scsi_bus_ops* bus = NULL;
 static bool is_parity_check_off[TARGET_ID_COUNT];
 static int32_t last_answered_id = NO_ANSWERED_ID;
@@ -110,7 +108,6 @@ void io_scsi_pico_start(const sc_pico_scsi_bus_ops* clock_and_idle_bus_ops) {
   counted_us_since_first_reading = 0;
   is_clock_started = false;
   memset(&last_failure, 0, sizeof last_failure);
-  g_io_open_scanner_or_none = IO_NO_SCANNER;
 }
 
 uint32_t io_candidate_count(void) { return TARGET_ID_COUNT; }
@@ -140,7 +137,8 @@ io_scanner_handle io_open_candidate(uint32_t index,
     result = unchecked;
   }
   if(result.outcome == SC_PICO_SCSI_NO_SELECT) {
-    if(bus->idle != NULL) bus->idle(bus->context);
+    if(bus->idle_that_never_touches_the_bus != NULL)
+      bus->idle_that_never_touches_the_bus(bus->context);
     return IO_NO_SCANNER;
   }
   last_answered_id = id;
@@ -149,19 +147,9 @@ io_scanner_handle io_open_candidate(uint32_t index,
 
 void io_close_scanner(io_scanner_handle device) { (void)device; }
 
-int32_t io_send_command(const uint8_t* cdb, int32_t cdb_length, uint8_t dir,
-                        uint8_t* data, uint32_t data_length,
-                        uint32_t timeout_ms) {
-  return io_send_command_to_candidate(g_io_open_scanner_or_none, cdb,
-                                      cdb_length, dir, data, data_length,
-                                      timeout_ms);
-}
-
-int32_t io_send_command_to_candidate(io_scanner_handle device,
-                                     const uint8_t* cdb, int32_t cdb_length,
-                                     uint8_t dir, uint8_t* data,
-                                     uint32_t data_length,
-                                     uint32_t timeout_ms) {
+int32_t io_send_command(io_scanner_handle device, const uint8_t* cdb,
+                        int32_t cdb_length, uint8_t dir, uint8_t* data,
+                        uint32_t data_length, uint32_t timeout_ms) {
   if(bus == NULL ||
      device < 0 ||
      device >= TARGET_ID_COUNT ||
@@ -264,40 +252,37 @@ void io_sleep_ms(uint32_t ms) {
   if(bus == NULL) return;
   uint32_t start_ms = io_monotonic_ms();
   while(io_monotonic_ms() - start_ms < ms) {
-    if(bus->idle != NULL) bus->idle(bus->context);
+    if(bus->idle_that_never_touches_the_bus != NULL)
+      bus->idle_that_never_touches_the_bus(bus->context);
     bus->delay_ns(bus->context, IDLE_STEP_IN_SLEEP_NS);
   }
 }
 
-/* One command at a time (the initiator has no queue): an issue only
- * notes the request, the wait runs its READ into the one buffer every
- * slot shares and hands back how it ended. The flood reaps in order and
- * is done with a line before its next wait, so one block's room is all
- * it takes (eight would be 381 KB at bin 1). Not overlapped: the
- * scanner idles while a block is handed on (Part G measures and tunes
- * the data-in throughput). The buffer is the heap's while it is open. */
 struct io_read_queue {
+  io_scanner_handle scanner;
   uint8_t cdb[10];
   uint16_t block_length;
   uint32_t timeout_ms;
   io_failure_lines_function* say;
   void* context;
-  uint8_t* buffer;
+  uint8_t* one_block_every_slot_shares;
 };
 
-io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
-                                  uint16_t block_length, uint32_t timeout_ms,
+io_read_queue* io_read_queue_open(io_scanner_handle scanner, int32_t depth,
+                                  const uint8_t cdb[10], uint16_t block_length,
+                                  uint32_t timeout_ms,
                                   io_failure_lines_function* say,
                                   void* context) {
   if(depth < 1 || block_length == 0) return NULL;
   io_read_queue* queue = calloc(1, sizeof *queue);
   if(queue == NULL) return NULL;
-  queue->buffer = malloc(block_length);
-  if(queue->buffer == NULL) {
+  queue->one_block_every_slot_shares = malloc(block_length);
+  if(queue->one_block_every_slot_shares == NULL) {
     if(say != NULL) say(context, "\nflood: no memory for its buffer\n");
     free(queue);
     return NULL;
   }
+  queue->scanner = scanner;
   memcpy(queue->cdb, cdb, sizeof queue->cdb);
   queue->block_length = block_length;
   queue->timeout_ms = timeout_ms;
@@ -308,7 +293,7 @@ io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
 
 uint8_t* io_read_queue_buffer(io_read_queue* queue, int32_t slot) {
   (void)slot;
-  return queue->buffer;
+  return queue->one_block_every_slot_shares;
 }
 
 int32_t io_read_queue_issue(io_read_queue* queue, int32_t slot, long seq) {
@@ -322,9 +307,9 @@ io_read_result io_read_queue_wait(io_read_queue* queue, int32_t slot, long seq,
                                   uint32_t timeout_ms, uint32_t* got) {
   (void)slot;
   (void)timeout_ms;
-  int32_t answer =
-    io_send_command(queue->cdb, sizeof queue->cdb, IO_FROM_DEVICE,
-                    queue->buffer, queue->block_length, queue->timeout_ms);
+  int32_t answer = io_send_command(
+    queue->scanner, queue->cdb, sizeof queue->cdb, IO_FROM_DEVICE,
+    queue->one_block_every_slot_shares, queue->block_length, queue->timeout_ms);
   *got = 0;
   if(answer >= 0) {
     *got = (uint32_t)answer;
@@ -342,6 +327,6 @@ io_read_result io_read_queue_wait(io_read_queue* queue, int32_t slot, long seq,
 void io_read_queue_close(io_read_queue* queue, int32_t cancel) {
   (void)cancel;
   if(queue == NULL) return;
-  free(queue->buffer);
+  free(queue->one_block_every_slot_shares);
   free(queue);
 }

@@ -411,7 +411,7 @@ static void start_bus(void) {
   g_ops.drive_control = fake_drive_control;
   g_ops.now_us = fake_now_us;
   g_ops.delay_ns = fake_delay_ns;
-  g_ops.idle = fake_idle;
+  g_ops.idle_that_never_touches_the_bus = fake_idle;
   sc_pico_scsi_init(&g_ops);
 }
 
@@ -995,7 +995,7 @@ static void test_data_in_on_a_data_out_command_is_dropped_as_overrun(void) {
   CHECK(result.status == 0x00);
 }
 
-static void test_data_out_beyond_the_buffer_is_sent_as_zeros(void) {
+static void test_data_out_beyond_the_cdbs_count_is_zeros_and_an_overrun(void) {
   start_bus();
   static uint8_t chunk[256];
   static uint8_t got[256 + 16];
@@ -1006,11 +1006,45 @@ static void test_data_out_beyond_the_buffer_is_sent_as_zeros(void) {
   add_out(script, FAKE_DATA_OUT, got, sizeof got);
   add_status_and_complete(script, STATUS_GOOD);
   sc_pico_scsi_command writing = make_write_command(chunk, sizeof chunk);
+  writing.cdb[6] = 0;
+  writing.cdb[7] = (uint8_t)(sizeof chunk >> 8);
+  writing.cdb[8] = (uint8_t)(sizeof chunk & 0xff);
   sc_pico_scsi_result result = run_and_check_the_bus_is_free(&writing);
   CHECK(result.outcome == SC_PICO_SCSI_OVERRUN);
   CHECK(result.transferred_bytes == sizeof chunk);
   CHECK(memcmp(got, chunk, sizeof chunk) == 0);
   for(uint32_t i = sizeof chunk; i < sizeof got; i++) CHECK(got[i] == 0);
+}
+
+static const uint8_t FLEXCOLOR_SET_WINDOW_CDB[10] = {0x24, 0, 0,    0, 0,
+                                                     0,    0, 0x54, 0, 0};
+#define SET_WINDOW_DESCRIPTOR_BYTES 84
+#define SET_WINDOW_BYTES_THE_CDB_ASKS_FOR 0x5400
+
+static void test_set_window_zero_padding_up_to_the_cdbs_count_ends_normally(
+  void) {
+  start_bus();
+  static uint8_t descriptor[SET_WINDOW_DESCRIPTOR_BYTES];
+  static uint8_t got[SET_WINDOW_BYTES_THE_CDB_ASKS_FOR];
+  memset(got, 0xee, sizeof got);
+  for(uint32_t i = 0; i < sizeof descriptor; i++)
+    descriptor[i] = (uint8_t)(i + 1);
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, NULL, 10);
+  add_out(script, FAKE_DATA_OUT, got, sizeof got);
+  add_status_and_complete(script, STATUS_GOOD);
+  sc_pico_scsi_command window = make_command(FLEXCOLOR_SET_WINDOW_CDB, 10);
+  window.direction = SC_PICO_SCSI_DATA_OUT;
+  window.data_out = descriptor;
+  window.data_length = sizeof descriptor;
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&window);
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(result.transferred_bytes == sizeof descriptor);
+  CHECK(memcmp(got, descriptor, sizeof descriptor) == 0);
+  uint32_t padding_bytes_not_zero = 0;
+  for(uint32_t i = sizeof descriptor; i < sizeof got; i++)
+    if(got[i] != 0) padding_bytes_not_zero++;
+  CHECK(padding_bytes_not_zero == 0);
 }
 
 static void test_data_in_beyond_the_buffer_is_dropped_as_overrun(void) {
@@ -1174,8 +1208,9 @@ int main(void) {
   test_second_status_is_a_phase_error();
   test_a_longer_cdb_than_given_is_filled_with_zeros();
   test_data_in_on_a_data_out_command_is_dropped_as_overrun();
-  test_data_out_beyond_the_buffer_is_sent_as_zeros();
+  test_data_out_beyond_the_cdbs_count_is_zeros_and_an_overrun();
   test_data_in_beyond_the_buffer_is_dropped_as_overrun();
+  test_set_window_zero_padding_up_to_the_cdbs_count_ends_normally();
   test_extended_and_two_byte_messages_are_skipped_whole();
   test_a_message_cut_off_by_a_phase_change_is_over();
   test_restore_pointers_resends_data_from_the_saved_pointer();

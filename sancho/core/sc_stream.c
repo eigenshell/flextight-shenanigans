@@ -31,8 +31,8 @@ static long sequence_number_of(int64_t read_index_far_below_2_to_31) {
   return (long)read_index_far_below_2_to_31;
 }
 
-int64_t sc_read_flood(int64_t total_lines, uint16_t line_bytes,
-                      const sc_flood* flood) {
+int64_t sc_read_flood(io_scanner_handle scanner, int64_t total_lines,
+                      uint16_t line_bytes, const sc_flood* flood) {
   const sc_message_target* message = flood->message;
   int64_t issued = 0, done = 0, kept = 0, shorts = 0, short_bytes = 0;
   bool failed = false, hook_due = false;
@@ -43,8 +43,8 @@ int64_t sc_read_flood(int64_t total_lines, uint16_t line_bytes,
   memcpy(cdb, CDB_READ10_IMAGE, sizeof cdb);
   ft_write_big_endian16(cdb, READ10_BLOCK_LENGTH_OFFSET, line_bytes);
   io_read_queue* queue =
-    io_read_queue_open(SC_FLOOD_DEPTH, cdb, line_bytes, SC_COMMAND_TIMEOUT_MS,
-                       say_queue_failure, &message);
+    io_read_queue_open(scanner, SC_FLOOD_DEPTH, cdb, line_bytes,
+                       SC_COMMAND_TIMEOUT_MS, say_queue_failure, &message);
   if(queue == NULL) return 0;
 
   uint32_t last_full_ms = io_monotonic_ms();

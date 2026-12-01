@@ -8,14 +8,14 @@
 #include "sancho.h"
 
 typedef enum {
-  /* uploaded: g_io_open_scanner_or_none is the microcode's handle */
   SC_UPLOAD_DONE = 0,
   SC_UPLOAD_FAILED = -1,
   SC_UPLOAD_BAD_IMAGE_NOTHING_SENT = -2,
   SC_UPLOAD_NO_MICROCODE_ANSWER = -3
 } sc_upload_result;
 
-sc_upload_result sc_upload_microcode(const uint8_t* image_or_null,
+sc_upload_result sc_upload_microcode(io_scanner_handle* scanner_reopened,
+                                     const uint8_t* image_or_null,
                                      size_t length,
                                      const sc_message_target* message_or_null,
                                      sc_inquiry_report* report);

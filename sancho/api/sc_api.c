@@ -165,12 +165,13 @@ static void task_add(sc_api* api, const sc_api_request* request,
                      sc_api_reply* reply) {
   char reason[SC_REASON_TEXT_BYTES];
   uint32_t id = SC_NO_TASK;
-  if(sc_body_parse_task(request->body, request->body_length, &api->task,
-                        reason) != 0) {
+  if(sc_body_parse_task(request->body, request->body_length,
+                        &api->posted_task_parsed_off_the_stack, reason) != 0) {
     sc_api_reply_error(reply, 422, reason);
     return;
   }
-  switch(sc_queue_add(api->config.queue, &api->task, &id, reason)) {
+  switch(sc_queue_add(api->config.queue, &api->posted_task_parsed_off_the_stack,
+                      &id, reason)) {
     case SC_ADD_QUEUED:
       sc_api_reply_json(reply, 202, "{\"id\":%" PRIu32 "}", id);
       break;

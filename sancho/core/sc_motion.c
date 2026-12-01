@@ -59,12 +59,13 @@ static void write_resolution_field(uint8_t* descriptor,
                         position_within_max);
 }
 
-int32_t sc_wait_settled(uint32_t timeout_ms, const sc_message_target* message) {
+int32_t sc_wait_settled(io_scanner_handle scanner, uint32_t timeout_ms,
+                        const sc_message_target* message) {
   uint32_t start_ms = io_monotonic_ms();
   int32_t last = -1;
   bool seen_busy = false;
   for(;;) {
-    int32_t status = sc_poll_scanner_ready();
+    int32_t status = sc_poll_scanner_ready(scanner);
     if(status < 0) return status;
     uint32_t elapsed_ms = io_monotonic_ms() - start_ms;
     if(status != last) {
@@ -83,13 +84,14 @@ int32_t sc_wait_settled(uint32_t timeout_ms, const sc_message_target* message) {
   }
 }
 
-int32_t sc_wait_move(uint32_t min_ms, uint32_t timeout_ms, const char* what,
+int32_t sc_wait_move(io_scanner_handle scanner, uint32_t min_ms,
+                     uint32_t timeout_ms, const char* what,
                      const sc_message_target* message) {
   uint32_t start_ms = io_monotonic_ms();
   int32_t last = -1;
   for(;;) {
     io_sleep_ms(FLEXCOLOR_MOVE_POLL_MS);
-    int32_t status = sc_poll_scanner_ready();
+    int32_t status = sc_poll_scanner_ready(scanner);
     if(status < 0) {
       sc_say(message, SC_MESSAGE_OUT, "poll: %s\n",
              io_describe_last_failure(status));
@@ -109,7 +111,7 @@ int32_t sc_wait_move(uint32_t min_ms, uint32_t timeout_ms, const char* what,
   }
 }
 
-int32_t sc_move_to(int64_t position, const char* why,
+int32_t sc_move_to(io_scanner_handle scanner, int64_t position, const char* why,
                    const sc_message_target* message) {
   if(!(position >= 0 && position <= SC_POSITION_MAX)) {
     sc_say(message, SC_MESSAGE_ERROR,
@@ -123,13 +125,13 @@ int32_t sc_move_to(int64_t position, const char* why,
   uint32_t position_within_max = (uint32_t)position;
   write_resolution_field(descriptor, position_within_max);
   sc_say(message, SC_MESSAGE_OUT, "move -> %" PRId64 " (%s)\n", position, why);
-  int32_t response = sc_send_window(descriptor);
+  int32_t response = sc_send_window(scanner, descriptor);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "SetWindow: %s\n",
            io_describe_last_failure(response));
     return -1;
   }
-  response = sc_wait_settled(MOVE_TIMEOUT_MS, message);
+  response = sc_wait_settled(scanner, MOVE_TIMEOUT_MS, message);
   if(response != 0) {
     sc_say(message, SC_MESSAGE_OUT,
            "warning: carriage did not report idle (%" PRId32 ")\n", response);
@@ -141,17 +143,18 @@ int32_t sc_move_to(int64_t position, const char* why,
   return 0;
 }
 
-int32_t sc_park(const sc_message_target* message) {
+int32_t sc_park(io_scanner_handle scanner, const sc_message_target* message) {
   sc_say(message, SC_MESSAGE_OUT,
          "park -> %" PRId64 " (FlexColor shutdown descriptor)\n",
          read_resolution_field(FLEXCOLOR_SHUTDOWN_SESSION4_SEQ67705));
-  int32_t response = sc_send_window(FLEXCOLOR_SHUTDOWN_SESSION4_SEQ67705);
+  int32_t response =
+    sc_send_window(scanner, FLEXCOLOR_SHUTDOWN_SESSION4_SEQ67705);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "SetWindow (park): %s\n",
            io_describe_last_failure(response));
     return -1;
   }
-  if(sc_wait_settled(MOVE_TIMEOUT_MS, message) != 0) {
+  if(sc_wait_settled(scanner, MOVE_TIMEOUT_MS, message) != 0) {
     sc_say(message, SC_MESSAGE_OUT, "warning: carriage did not report idle\n");
     return -1;
   }
@@ -163,8 +166,8 @@ int32_t sc_park(const sc_message_target* message) {
   return 0;
 }
 
-int32_t sc_move_by(int64_t delta, int32_t steps, sc_atomic_flag* abort,
-                   const sc_message_target* message) {
+int32_t sc_move_by(io_scanner_handle scanner, int64_t delta, int32_t steps,
+                   sc_atomic_flag* abort, const sc_message_target* message) {
   if(steps < 1) steps = 1;
   if(steps > MOVE_BY_MAX_STEPS) {
     sc_say(message, SC_MESSAGE_ERROR, "steps capped at 50\n");
@@ -182,7 +185,7 @@ int32_t sc_move_by(int64_t delta, int32_t steps, sc_atomic_flag* abort,
   if(g_is_commanded_resolution_field_known == 0) {
     sc_say(message, SC_MESSAGE_OUT,
            "position unknown — parking first for a known reference\n");
-    if(sc_park(message) != 0) return -1;
+    if(sc_park(scanner, message) != 0) return -1;
   }
   for(int32_t step = 0; step < steps; step++) {
     if(sc_atomic_flag_is_set(abort)) {
@@ -191,8 +194,8 @@ int32_t sc_move_by(int64_t delta, int32_t steps, sc_atomic_flag* abort,
              steps);
       return -1;
     }
-    if(sc_move_to(g_commanded_resolution_field + delta, "relative step",
-                  message) != 0)
+    if(sc_move_to(scanner, g_commanded_resolution_field + delta,
+                  "relative step", message) != 0)
       return -1;
   }
   return 0;

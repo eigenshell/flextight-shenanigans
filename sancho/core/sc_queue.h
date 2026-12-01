@@ -112,9 +112,9 @@ typedef sc_window_outcome sc_preview_scanner(void* context, int64_t keep_lines,
 typedef int32_t sc_parker(void* context, const sc_message_target* message);
 typedef struct sc_queue_scanner {
   void* context;
-  sc_window_scanner* scan_window_or_null;
-  sc_preview_scanner* scan_preview_or_null;
-  sc_parker* park_or_null;
+  sc_window_scanner* scan_window;
+  sc_preview_scanner* scan_preview;
+  sc_parker* park;
 } sc_queue_scanner;
 
 typedef int32_t sc_output_open(void* context, uint32_t id, const sc_task* task,

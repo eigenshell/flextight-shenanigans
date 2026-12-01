@@ -51,8 +51,8 @@ static void reply_record(void* context, sc_api_reply* reply, const char* name) {
     sc_api_reply_error(reply, 404, "no such file");
     return;
   }
-  sc_api_reply_memory(reply, 200, "text/plain; charset=utf-8", "no-store",
-                      bytes, length, NULL);
+  sc_api_reply_borrowed(reply, 200, "text/plain; charset=utf-8", "no-store",
+                        bytes, length);
 }
 
 static const sc_pico_page_file* find_page(const char* name) {
@@ -76,8 +76,8 @@ static void reply_page(void* context, sc_api_reply* reply, const char* name,
     sc_api_reply_not_modified(reply, "no-cache", file->quoted_etag);
     return;
   }
-  sc_api_reply_memory(reply, 200, file->content_type, "no-cache",
-                      file->gzipped_bytes, file->gzipped_length, NULL);
+  sc_api_reply_borrowed(reply, 200, file->content_type, "no-cache",
+                        file->gzipped_bytes, file->gzipped_length);
   sc_api_reply_set_etag(reply, file->quoted_etag);
   reply->head.encoding = "gzip";
 }

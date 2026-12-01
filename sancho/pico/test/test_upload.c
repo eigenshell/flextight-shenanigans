@@ -516,7 +516,7 @@ static void start_bus_with_scanner(scanner_mode mode, int32_t target_id) {
   g_ops.drive_control = sim_drive_control;
   g_ops.now_us = sim_now_us;
   g_ops.delay_ns = sim_delay_ns;
-  g_ops.idle = sim_idle;
+  g_ops.idle_that_never_touches_the_bus = sim_idle;
   sc_pico_scsi_init(&g_ops);
   io_scsi_pico_start(&g_ops);
 }
@@ -558,8 +558,13 @@ static void make_image(void) {
   }
 }
 
+static io_scanner_handle g_scanner = IO_NO_SCANNER;
+
 static scanner_info probe(void) {
-  return sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, &COLLECT);
+  scanner_info found =
+    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, &COLLECT);
+  g_scanner = found.device_handle;
+  return found;
 }
 
 static scanner_info start_loader_and_probe(void) {
@@ -571,7 +576,7 @@ static scanner_info start_loader_and_probe(void) {
 static void start_loader_probe_and_upload(void) {
   start_loader_and_probe();
   sc_upload_result result =
-    sc_upload_microcode(image, sizeof image, &COLLECT, NULL);
+    sc_upload_microcode(&g_scanner, image, sizeof image, &COLLECT, NULL);
   if(result != SC_UPLOAD_DONE) fprintf(stderr, "%s", said);
   CHECK(result == SC_UPLOAD_DONE);
 }
@@ -580,7 +585,7 @@ static void test_probe_asks_every_id_once_and_the_loader_twice(void) {
   scanner_info found = start_loader_and_probe();
   CHECK(found.device_handle == SCANNER_ID);
   CHECK(found.is_loader == 1);
-  CHECK(g_io_open_scanner_or_none == SCANNER_ID);
+  CHECK(g_scanner == SCANNER_ID);
   for(uint32_t id = 0; id < SC_PICO_SCSI_OWN_ID; id++) {
     CHECK(g_sim.selections_at[id] == (id == SCANNER_ID ? 2u : 1u));
   }
@@ -609,7 +614,7 @@ static void test_upload_to_loader(void) {
                  image + chunk * FT_UPLOAD_CHUNK_BYTES,
                  FT_UPLOAD_CHUNK_BYTES) == 0);
   }
-  CHECK(g_io_open_scanner_or_none == SCANNER_ID);
+  CHECK(g_scanner == SCANNER_ID);
   uint8_t kept[SC_KEPT_INQUIRY_LENGTH];
   CHECK(sc_copy_kept_inquiry(kept) >= 36);
   CHECK(memcmp(kept + 16, "FlexTight II    M333", 20) == 0);
@@ -639,7 +644,7 @@ static void test_uploaded_microcode_never_gets_a_second_upload(void) {
   start_loader_probe_and_upload();
   probe();
   uint32_t writes = g_sim.write_buffers;
-  CHECK(sc_upload_microcode(image, sizeof image, &COLLECT, NULL) ==
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, &COLLECT, NULL) ==
         SC_UPLOAD_FAILED);
   CHECK(g_sim.write_buffers == writes);
   CHECK(is_bus_clean());
@@ -653,7 +658,7 @@ static void test_running_microcode_ends_the_probe_before_ids_5_and_6(void) {
   CHECK(found.is_loader == 0);
   CHECK(g_sim.selections_at[5] == 0);
   CHECK(g_sim.selections_at[6] == 0);
-  CHECK(sc_upload_microcode(image, sizeof image, &COLLECT, NULL) ==
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, &COLLECT, NULL) ==
         SC_UPLOAD_FAILED);
   CHECK(g_sim.write_buffers == 0);
   CHECK(g_sim.page_reads == 0);
@@ -667,7 +672,7 @@ static void test_no_scanner(void) {
   uint64_t started_ns = g_sim.now_ns;
   scanner_info found = probe();
   CHECK(found.device_handle == IO_NO_SCANNER);
-  CHECK(g_io_open_scanner_or_none == IO_NO_SCANNER);
+  CHECK(g_scanner == IO_NO_SCANNER);
   uint64_t probe_ms = (g_sim.now_ns - started_ns) / NS_PER_MS;
   CHECK(probe_ms >= 1750 && probe_ms < 1850);
   CHECK(g_sim.idle_calls == 7);
@@ -679,15 +684,15 @@ static void test_command_to_a_missing_id_reports_no_selection(void) {
   start_bus_with_scanner(SCANNER_LOADER, NO_TARGET);
   uint8_t answer[96];
   static const uint8_t inquiry[6] = {0x12, 0, 0, 0, 96, 0};
-  int32_t response = io_send_command_to_candidate(2, inquiry, 6, IO_FROM_DEVICE,
-                                                  answer, 96, 3000);
+  int32_t response =
+    io_send_command(2, inquiry, 6, IO_FROM_DEVICE, answer, 96, 3000);
   CHECK(response == IO_COMPLETED_WITH_ERROR_STATUS);
   CHECK(strcmp(io_describe_last_failure(response),
                "ID 2: no target answered selection") == 0);
-  CHECK(io_send_command_to_candidate(7, inquiry, 6, IO_FROM_DEVICE, answer, 96,
-                                     3000) == IO_REJECTED_BY_OS);
-  CHECK(io_send_command_to_candidate(IO_NO_SCANNER, inquiry, 6, IO_FROM_DEVICE,
-                                     answer, 96, 3000) == IO_REJECTED_BY_OS);
+  CHECK(io_send_command(7, inquiry, 6, IO_FROM_DEVICE, answer, 96, 3000) ==
+        IO_REJECTED_BY_OS);
+  CHECK(io_send_command(IO_NO_SCANNER, inquiry, 6, IO_FROM_DEVICE, answer, 96,
+                        3000) == IO_REJECTED_BY_OS);
   CHECK(is_bus_clean());
 }
 
@@ -697,7 +702,7 @@ static void test_failed_chunk_stops_the_upload_before_the_trailer(void) {
   forget_said();
   scanner_info found = probe();
   CHECK(found.device_handle == SCANNER_ID);
-  CHECK(sc_upload_microcode(image, sizeof image, &COLLECT, NULL) ==
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, &COLLECT, NULL) ==
         SC_UPLOAD_FAILED);
   uint32_t chunks_0_to_2_and_the_failing_3 = 4;
   CHECK(g_sim.write_buffers == chunks_0_to_2_and_the_failing_3);
@@ -723,7 +728,7 @@ static void test_scanner_without_parity_gets_parity_off_said_once(void) {
   CHECK(strstr(said,
                "SCSI ID 4 answers with bad parity: parity checks off "
                "for it\n") != NULL);
-  CHECK(sc_upload_microcode(image, sizeof image, &COLLECT, NULL) ==
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, &COLLECT, NULL) ==
         SC_UPLOAD_DONE);
   CHECK(g_sim.trailers == 1);
   forget_said();
@@ -740,7 +745,7 @@ static void test_reserved_status_bits_still_read_as_good(void) {
   scanner_info found = probe();
   CHECK(found.device_handle == SCANNER_ID);
   CHECK(found.is_loader == 1);
-  CHECK(sc_upload_microcode(image, sizeof image, &COLLECT, NULL) ==
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, &COLLECT, NULL) ==
         SC_UPLOAD_DONE);
   CHECK(g_sim.sense_requests == 0);
   CHECK(is_bus_clean());
