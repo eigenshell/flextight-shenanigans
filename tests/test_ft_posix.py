@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from tests.conftest import ROOT, needs_cc
+from tests.conftest import ROOT, needs_cc, run_make
 
 POC = ROOT / "ft"
 
@@ -26,8 +26,7 @@ FLEXCOLOR_END_OF_SCAN_STOP_DESCRIPTOR_TRACE_5_SEQ_64719 = ("000000000000004c0000
 def fake():
     if shutil.which("make") is None or shutil.which("cc") is None:
         pytest.skip("needs make and a C compiler")
-    r = subprocess.run(["make", "-C", str(POC), "test"], capture_output=True,
-                       text=True)
+    r = run_make("-C", POC, "test")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "checks ok" in r.stdout
     return POC / "ft_fake"

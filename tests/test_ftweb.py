@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import (ROOT, SHARE_WINDOW_PPI, WASI_SDK, jpeg_size,
-                            needs_cc)
+                            needs_cc, run_make)
 
 LIBFT = ROOT / "libft"
 FTWEB = ROOT / "quixote" / "engine"
@@ -23,8 +23,7 @@ PRINT_FRAME2_TURNED = ("emulsion = generic-neg\n\n[frame 2]\ncmyd = 3 -2 0 1\n"
 
 
 def make(*args):
-    r = subprocess.run(["make", "-s", *map(str, args)], capture_output=True,
-                       text=True)
+    r = run_make("-s", *args)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
@@ -658,14 +657,20 @@ def test_engine_dng_window_is_the_archive_dng_whatever_the_chunking(
 
 
 @needs_cc
+def test_engine_dng_whole_window_takes_one_window(
+        tools, synthetic_share_window_scan, tmp_path):
+    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
+    out, _, r = dng_run(tools, tmp_path, wins[:2], "--frame", 0)
+    assert r.returncode == 2 and "--frame 0 -o outdir window.raw\n" in \
+        r.stderr
+    assert list(out.iterdir()) == []
+
+
+@needs_cc
 def test_engine_dng_frames_are_window_crops(
         tools, synthetic_share_window_scan, tmp_path):
     wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
-    out0, _, r = dng_run(tools, tmp_path / "a", wins[:2], "--frame", 0)
-    assert r.returncode == 0, r.stderr
-    # --frame 0 over two windows: the second overwrites the first's file;
-    # window 1's whole DNG is the one wanted, so run it alone
-    out0, _, r = dng_run(tools, tmp_path / "a1", wins[:1], "--frame", 0)
+    out0, _, r = dng_run(tools, tmp_path / "a", wins[:1], "--frame", 0)
     assert r.returncode == 0, r.stderr
     W, H, whole = dng_pixels((out0 / "dng_frame00.dng").read_bytes())
     out1, boxes, r = dng_run(tools, tmp_path / "b", wins[:2], "--print",

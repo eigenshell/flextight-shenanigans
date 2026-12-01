@@ -4,7 +4,9 @@ import json
 import urllib.error
 import urllib.request
 
-from test_ftwebd import EventStream, binary, fake, sweep  # noqa: F401
+from test_ftwebd import (EventStream, binary,  # noqa: F401
+                         controller_stream_keeping_the_session_alive, fake,
+                         sweep)
 
 SYNTHETIC = bytes((((i * 7 + 3) ^ (i >> 8)) & 0xff) for i in range(65536))
 SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST = \
@@ -96,10 +98,12 @@ def test_refused_during_a_job_and_a_bad_stored_file_unused_at_start(
         assert state(s) == {"scanner": "microcode", "stored": None,
                             "state": "idle", "error": None}
         s.claim()
+        page = controller_stream_keeping_the_session_alive(s)
         tid = s.add(sweep())
         s.wait(tid, ("waiting",))
         code, body = post(s, SYNTHETIC)
         assert code == 409, body
+        page.close()
         assert (tmp_path / "state" / "MICROCOD.3XX").read_bytes() == \
             b"\x02" * 65536
         assert state(s)["stored"] is None

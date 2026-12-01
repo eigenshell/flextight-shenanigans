@@ -103,4 +103,6 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
                     sc_scan_result* result_zeroed_first,
                     sc_message_function* message_or_null);
 
+void sc_run_reset_session(void);
+
 #endif

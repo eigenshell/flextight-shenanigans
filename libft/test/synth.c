@@ -94,58 +94,44 @@ static int leak_area(const synth_spec* s, double x, double y_tilted) {
   return 0;
 }
 
-/* The scene's film value of each pixel and channel (the negative's
- * density term, the slide's transmittance) depends on the grid, the
- * tilt and the seed only, not on the frames: the tests draw many strips
- * on one grid, so from a grid's second strip on its values stay here
- * (the last grid per film), filled as first needed (NAN: not yet). A
- * one-off strip (window_dump, strip_raw) keeps no copy. */
-typedef struct {
-  int px, lines;
-  double y_mm_per_line, x_mm_per_px, x_mm_at_pixel_0, tilt_deg,
-    image_across_start_mm, image_across_end_mm;
-  unsigned seed;
+struct synth_scene {
+  synth_spec grid;
   double* value;
-} scene_cache;
+};
 
-static scene_cache CACHE_BY_IS_NEGATIVE[2];
-
-static int is_same_grid(const scene_cache* c, const synth_spec* s) {
-  int is_same_tilt_centre =
-    s->tilt_deg == 0 || (c->image_across_start_mm == s->image_across_start_mm &&
-                         c->image_across_end_mm == s->image_across_end_mm);
-  return c->px == s->px &&
-         c->lines == s->lines &&
-         c->y_mm_per_line == s->y_mm_per_line &&
-         c->x_mm_per_px == s->x_mm_per_px &&
-         c->x_mm_at_pixel_0 == s->x_mm_at_pixel_0 &&
-         c->tilt_deg == s->tilt_deg &&
-         c->seed == s->seed &&
-         is_same_tilt_centre;
+synth_scene* synth_new_scene(const synth_spec* grid) {
+  size_t n = (size_t)grid->lines * grid->px * 3, i;
+  synth_scene* scene = malloc(sizeof *scene);
+  if(!scene) return NULL;
+  scene->grid = *grid;
+  scene->value = malloc(n * sizeof *scene->value);
+  if(!scene->value) {
+    free(scene);
+    return NULL;
+  }
+  for(i = 0; i < n; i++) scene->value[i] = NAN;
+  return scene;
 }
 
-static double* cached_scene_values_or_null(const synth_spec* s) {
-  scene_cache* c = &CACHE_BY_IS_NEGATIVE[s->film == FT_FILM_NEGATIVE];
-  size_t n = (size_t)s->lines * s->px * 3, i;
-  if(is_same_grid(c, s)) {
-    if(c->value) return c->value;
-    c->value = malloc(n * sizeof *c->value);
-    if(c->value)
-      for(i = 0; i < n; i++) c->value[i] = NAN;
-    return c->value;
-  }
-  free(c->value);
-  c->value = NULL;
-  c->px = s->px;
-  c->lines = s->lines;
-  c->y_mm_per_line = s->y_mm_per_line;
-  c->x_mm_per_px = s->x_mm_per_px;
-  c->x_mm_at_pixel_0 = s->x_mm_at_pixel_0;
-  c->tilt_deg = s->tilt_deg;
-  c->image_across_start_mm = s->image_across_start_mm;
-  c->image_across_end_mm = s->image_across_end_mm;
-  c->seed = s->seed;
-  return NULL;
+void synth_free_scene(synth_scene* scene) {
+  if(!scene) return;
+  free(scene->value);
+  free(scene);
+}
+
+static int is_same_grid(const synth_spec* g, const synth_spec* s) {
+  int is_same_tilt_centre =
+    s->tilt_deg == 0 || (g->image_across_start_mm == s->image_across_start_mm &&
+                         g->image_across_end_mm == s->image_across_end_mm);
+  return g->film == s->film &&
+         g->px == s->px &&
+         g->lines == s->lines &&
+         g->y_mm_per_line == s->y_mm_per_line &&
+         g->x_mm_per_px == s->x_mm_per_px &&
+         g->x_mm_at_pixel_0 == s->x_mm_at_pixel_0 &&
+         g->tilt_deg == s->tilt_deg &&
+         g->seed == s->seed &&
+         is_same_tilt_centre;
 }
 
 static double gaussian_from_own_lcg(unsigned* st) {
@@ -191,9 +177,9 @@ static void blur(const synth_spec* s, float* t) {
   free(tmp);
 }
 
-float* synth_malloc_preview(const synth_spec* s) {
+float* synth_malloc_preview(const synth_spec* s, synth_scene* scene_or_null) {
   const float* base = s->base_transmittance;
-  float* t = malloc((size_t)s->lines * s->px * 3 * sizeof *t);
+  float* t;
   double tn = tan(s->tilt_deg * PI / 180),
          xc = 0.5 * (s->image_across_start_mm + s->image_across_end_mm);
   double sy[64], sx[64], xmax = s->x_mm_at_pixel_0 + s->px * s->x_mm_per_px;
@@ -201,10 +187,13 @@ float* synth_malloc_preview(const synth_spec* s) {
   unsigned rng = s->seed * 2654435761u + 1, g = s->seed * 40503u + 7;
   int l, c, k, i,
     nsp = s->open_beam_speck_count < 64 ? s->open_beam_speck_count : 64;
-  double* across = malloc((size_t)s->px * 3 * sizeof *across);
+  double* across;
   double along[3];
-  double* scene = cached_scene_values_or_null(s);
+  double* scene = scene_or_null ? scene_or_null->value : NULL;
 
+  if(scene_or_null && !is_same_grid(&scene_or_null->grid, s)) return NULL;
+  t = malloc((size_t)s->lines * s->px * 3 * sizeof *t);
+  across = malloc((size_t)s->px * 3 * sizeof *across);
   if(!t || !across) {
     free(t);
     free(across);
@@ -386,7 +375,7 @@ void synth_window(const synth_win* w, synth_win_scan* s) {
   sp.base_like_patch_count = w->base_like_patch_count;
   memcpy(s->base_transmittance, sp.base_transmittance,
          sizeof s->base_transmittance);
-  t = synth_malloc_preview(&sp);
+  t = synth_malloc_preview(&sp, NULL);
   s->raw = malloc((size_t)s->lines * s->px * 3 * sizeof *s->raw);
   s->cal_lines =
     SYNTH_WINDOW_DARK_CALIBRATION_LINES + SYNTH_WINDOW_WHITE_CALIBRATION_LINES;

@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
     synth_add(&spec, FIRST_FRAME_MM + FRAME_PITCH_MM * frame, FRAME_LENGTH_MM,
               0);
   }
-  float* transmittance = synth_malloc_preview(&spec);
+  float* transmittance = synth_malloc_preview(&spec, NULL);
   uint8_t* line = malloc((size_t)spec.px * 6);
   FILE* out = fopen(argv[1], "wb");
   int32_t result = 0;

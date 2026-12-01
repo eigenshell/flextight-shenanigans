@@ -43,7 +43,7 @@ static void make_strip_raw_synth_strip(void) {
   s.x_mm_per_px = ax.mm_per_pixel;
   s.y_mm_per_line = ax.mm_per_line;
   for(k = 0; k < 5; k++) synth_add(&s, 4.0 + 38.0 * k, 36.0, 0);
-  strip = synth_malloc_preview(&s);
+  strip = synth_malloc_preview(&s, NULL);
   CHECK(strip != NULL);
   lines = s.lines;
   px = s.px;

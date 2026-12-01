@@ -741,23 +741,16 @@ static void compare_log_with_fixture_or_skip(const char* mode_word,
   free(want);
 }
 
-typedef enum {
-  MODE_PINS,
-  MODE_REFUSE,
-  MODE_SHARE,
-  MODE_DETAIL,
-  MODE_PREVIEW,
-  MODE_CROP,
-  MODE_UNKNOWN
-} test_mode;
+typedef enum { MODE_PINS, MODE_REFUSE, MODE_WINDOWS, MODE_UNKNOWN } test_mode;
 
 static test_mode classify_mode(const char* word) {
   static const struct {
     const char* word;
     test_mode mode;
   } MODES[] = {
-    {"pins", MODE_PINS},     {"refuse", MODE_REFUSE},   {"share", MODE_SHARE},
-    {"detail", MODE_DETAIL}, {"preview", MODE_PREVIEW}, {"crop", MODE_CROP},
+    {"pins", MODE_PINS},
+    {"refuse", MODE_REFUSE},
+    {"windows", MODE_WINDOWS},
   };
   for(uint32_t index = 0; index < sizeof MODES / sizeof MODES[0]; index++) {
     if(strcmp(MODES[index].word, word) == 0) return MODES[index].mode;
@@ -769,6 +762,36 @@ static void open_scanner(void) {
   scanner_info scanner =
     sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, keep_message);
   CHECK(scanner.device_handle != IO_NO_SCANNER);
+}
+
+static void open_scanner_in_a_fresh_session(void) {
+  const char* log_path = getenv("FTIO_FAKE_LOG");
+  CHECK(log_path != NULL);
+  remove(log_path);
+  sc_run_reset_session();
+  open_scanner();
+}
+
+static const struct {
+  const char* word;
+  void (*run)(void);
+} WINDOW_CASES[] = {
+  {"share", test_share},
+  {"detail", test_detail},
+  {"preview", test_preview},
+  {"crop", test_crop},
+};
+
+static void test_every_window_case_in_one_process(const char* fixture_dir) {
+  for(uint32_t index = 0; index < sizeof WINDOW_CASES / sizeof WINDOW_CASES[0];
+      index++) {
+    char fixture[MESSAGE_MAX];
+    snprintf(fixture, sizeof fixture, "%s/%s.cdb", fixture_dir,
+             WINDOW_CASES[index].word);
+    open_scanner_in_a_fresh_session();
+    WINDOW_CASES[index].run();
+    compare_log_with_fixture_or_skip(WINDOW_CASES[index].word, fixture);
+  }
 }
 
 int main(int argc, char** argv) {
@@ -785,29 +808,9 @@ int main(int argc, char** argv) {
       test_refused_window_sends_nothing();
       break;
     }
-    case MODE_SHARE:
+    case MODE_WINDOWS:
       CHECK(has_fixture_path);
-      open_scanner();
-      test_share();
-      compare_log_with_fixture_or_skip(argv[1], argv[2]);
-      break;
-    case MODE_DETAIL:
-      CHECK(has_fixture_path);
-      open_scanner();
-      test_detail();
-      compare_log_with_fixture_or_skip(argv[1], argv[2]);
-      break;
-    case MODE_PREVIEW:
-      CHECK(has_fixture_path);
-      open_scanner();
-      test_preview();
-      compare_log_with_fixture_or_skip(argv[1], argv[2]);
-      break;
-    case MODE_CROP:
-      CHECK(has_fixture_path);
-      open_scanner();
-      test_crop();
-      compare_log_with_fixture_or_skip(argv[1], argv[2]);
+      test_every_window_case_in_one_process(argv[2]);
       break;
     case MODE_UNKNOWN:
       CHECK(mode != MODE_UNKNOWN);

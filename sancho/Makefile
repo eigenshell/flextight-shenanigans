@@ -179,8 +179,6 @@ $(CHECK)/setup/%_page.o: setup/portal/%_page.c
 	@mkdir -p $(@D)
 	$(CC) $(PLAIN_CFLAGS) -Isetup -c -o $@ $<
 
-# each test_window mode runs in a fresh process (sc_run's first-scan hold
-# and the fake's virtual clock are per process)
 SC_FIXTURES ?= ../notes/fixtures/sancho
 FAKE = $(FTIO)/test/ftio_fake.c
 TEST_LIBS = libsancho.a $(SCANNER_A) $(TLS_LIBS) -lm -pthread
@@ -192,7 +190,6 @@ CORE_TESTS = core/test/test_window core/test/test_ledger \
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 TESTS = $(CORE_TESTS) $(API_TESTS)
-WINDOW_CASES = share detail preview crop
 
 $(CORE_TESTS): %: %.c $(FAKE) libsancho.a $(SCANNER_A) $(LIBFT)/test/ftest.h
 	$(CC) $(CFLAGS) $(CORE_INC) -I$(LIBFT) -o $@ $< $(FAKE) $(TEST_LIBS)
@@ -271,11 +268,8 @@ test: $(TESTS) test-setup test-update contract
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse
-	@for c in $(WINDOW_CASES); do \
-	    rm -f $(WINDOW_LOG); \
-	    $(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) \
-	        ./core/test/test_window $$c $(SC_FIXTURES)/$$c.cdb || exit 1; \
-	done
+	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) \
+		./core/test/test_window windows $(SC_FIXTURES)
 	rm -f $(WINDOW_LOG)
 
 clean:

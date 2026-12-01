@@ -15,7 +15,7 @@ package = false
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = ["-m", "not tools and not dust"]
+addopts = ["-m", "not tools and not dust", "--dist", "loadgroup"]
 markers = [
     "tools: a test of a one-off reverse-engineering script in tools/",
     "dust: the dust network on the page (slow; needs quixote/www/dust.bin)",

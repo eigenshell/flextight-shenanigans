@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import re
-import subprocess
 
-from tests.conftest import ROOT, needs_cc
+from tests.conftest import ROOT, needs_cc, run_make
 
 SANCHO = ROOT / "sancho"
 PORTAL_PAGES = [SANCHO / "setup" / "portal" / "setup.html",
@@ -17,8 +16,7 @@ def script_of(page):
 
 @needs_cc
 def test_sancho_unit_tests():
-    r = subprocess.run(["make", "-C", str(SANCHO), "test"],
-                       capture_output=True, text=True)
+    r = run_make("-C", SANCHO, "test")
     assert r.returncode == 0, r.stdout + r.stderr
 
 
