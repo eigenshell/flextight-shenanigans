@@ -19,10 +19,14 @@
 bool qx_job_text_is_structural(const char* text, size_t length);
 
 /* The frames whose type or window differ between two job texts, or that
- * are in only one of them (include is not compared: the page never did)
- * -> a new JSON text (malloc'd: free it; NULL when memory ran out), a
+ * are in only one of them -> a new JSON text (malloc'd: free it; NULL when memory ran out), a
  * list of their numbers: the old text's frames first, then the new
- * one's, each in ascending order. */
+ * one's, each in ascending order.
+ *
+ * include is not compared, on purpose: it is the plan's (a skipped or
+ * unplanned frame says no), worked out again after an undo. Compared, a
+ * frame skipped or confirmed since the edit would count as changed by
+ * the undo: refused, or set to rescan, though the undo never touches it. */
 char* qx_job_text_changed(const char* was, size_t was_length, const char* now,
                           size_t now_length);
 
