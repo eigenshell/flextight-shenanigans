@@ -44,9 +44,9 @@ for t in "$root"/*; do
   [ -e "$t" ] || continue
   top=${t##*/}
   if [ -d "$t" ]; then
-    case " $components test " in
+    case " $components test build " in
       *" $top "*) ;;
-      *) echo "layering: $top/ is no component ($components, test)"; bad=1 ;;
+      *) echo "layering: $top/ is no component ($components, test, build)"; bad=1 ;;
     esac
   else
     case $top in

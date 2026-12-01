@@ -1,24 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# ft, sancho and the others each build libft first: run one directory
-# at a time, also under make -j, so two never build libft at once
-.NOTPARALLEL:
+DIRECTORIES_ON_LIBFT = sancho ft sancho/server quixote/engine
 
-all:
+all: libft $(DIRECTORIES_ON_LIBFT)
+
+libft:
 	$(MAKE) -C libft
-	$(MAKE) -C sancho
-	$(MAKE) -C ft
-	$(MAKE) -C sancho/server
-	$(MAKE) -C quixote/engine
 
-test:
+$(DIRECTORIES_ON_LIBFT): libft
+	$(MAKE) -C $@ LIBFT_BUILT=1
+
+ft sancho/server: sancho
+
+test: all
 	quixote/lint-timers.sh
 	$(MAKE) -C libft test
-	$(MAKE) -C sancho check-core contract layering built
-	$(MAKE) -C sancho test
-	$(MAKE) -C sancho/server test
+	$(MAKE) -C sancho test LIBFT_BUILT=1
+	$(MAKE) -C sancho/server test LIBFT_BUILT=1
 	$(MAKE) -C sancho/pico/test
-	$(MAKE) -C ft test
-	$(MAKE) -C quixote/engine test
+	$(MAKE) -C ft test LIBFT_BUILT=1
+	$(MAKE) -C quixote/engine test LIBFT_BUILT=1
 
 lint:
 	$(MAKE) -C quixote/lint
@@ -33,4 +33,4 @@ clean:
 	$(MAKE) -C sancho/server clean
 	$(MAKE) -C quixote/engine clean
 
-.PHONY: all test lint check-comments clean
+.PHONY: all test lint check-comments clean libft $(DIRECTORIES_ON_LIBFT)

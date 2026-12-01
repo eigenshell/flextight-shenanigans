@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 CC ?= cc
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
+.DEFAULT_GOAL := all
 LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
@@ -65,7 +66,9 @@ ram-budget: ftwebd
 		--budget $(PICO_STATIC_RAM_BUDGET_BYTES)
 
 TESTS = test/test_task test/test_tls test/test_http
-test: $(TESTS) ram-budget
+IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
+
+test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
 	./test/test_task
 	./test/test_tls
 	./test/test_http
@@ -77,8 +80,10 @@ units:
 $(LIBSANCHO): FORCE
 	$(MAKE) -C $(SANCHO) libsancho.a
 
+ifndef LIBFT_BUILT
 $(LIBFT)/libft.a: FORCE
 	$(MAKE) -C $(LIBFT) libft.a
+endif
 
 clean:
 	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS)

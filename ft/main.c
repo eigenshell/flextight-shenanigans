@@ -85,6 +85,78 @@ static bool loader_needs_upload_and_it_failed(const char* cmd, int* rc) {
          (*rc = cli_auto_upload()) != 0;
 }
 
+static const char* const usage_lines[] = {
+  "usage: ft <command> [args]",
+  "  inquiry            identity (run first)",
+  "  poll [n]           n ScannerReady polls (default 10)",
+  "  win                one SetWindow exchange (idle template), hexdump",
+  "  getwin             GET WINDOW: live CCD/lens positions (@56/@60)",
+  "  park               rest position (FlexColor's shutdown descriptor)",
+  "  goto <ppi*10000>   idle template with @10 set, 0..63000000",
+  "  move <+/-d> [n]    n relative @10 steps of d (max 5000000, 50 steps)",
+  "  stop               end-of-scan descriptor x2 (FlexColor end/Stop)",
+  "  pages              read the standard ReadBuffer pages",
+  "  grab <n> [len]     n ReadExt blocks (default len 3996) -> grab.raw",
+  "  scan [preset] [-n lines] [-y line] [-f frame] [-h hold_s] [-o file]",
+  "                     presets: preview (525 ppi), 2000, 1000, 3f (630 ppi);",
+  "                     preview1000, preview1500: whole-holder previews at",
+  "                     the 6000 crop optics (-n, -h, -l, -o only)",
+  "                     -n stop after n lines (default: the whole window)",
+  "                     -y start line along the strip (holder-clamped)",
+  "                     -f 3f frame 1-6, or 0 = whole strip (frameN.raw)",
+  "                     -h hold before calibration, 0..120 s (default 10; 35 "
+  "cold)",
+  "                     -p <ccd>,<lens> positions @56/@60 (clamped to",
+  "                        FlexColor's values, lens - CCD >= 150000)",
+  "                     -l <0..255> lamp level @76 (scans send 0)",
+  "                     -> scan.raw (+ .cal 250 calibration lines, .txt)",
+  "  crop <ppi> <x> <y> <w> <h> [-b bin] [-n lines] [-h s] [-p ccd,lens]",
+  "       [-l lamp] [-o file]",
+  "                     SYNTHESIZED window in mm at any ppi (525..6300)",
+  "                     -b CCD px per output px (default the fastest);",
+  "                        smaller = lower magnification, more light",
+  "                     -> crop.raw (+ .cal .faul .txt)",
+  "  maint io <0x342|0x344> <byte> --confirm",
+  "  maint mem 4000:<off> <hexbytes> --confirm   (4000:7640..76bb)",
+  "  maint peek <3000|4000|c000|e000|f000>:<off> <len>   (len <= 0x400)",
+  "  maint dump-flash <file>   E000..FFFF + loader C000..C7FF backup (reads)",
+  "                     one whitelisted microcode maintenance write or",
+  "                     memory read, idle only; everything else is",
+  "                     refused (README: Maintenance writes)",
+  "  live poke <hexoff> <hexbytes> [settle_ms]   (1..4 bytes)",
+  "                     live-mode write to 4000:<hexoff> + read back",
+  "                     (test H10); only 7557+1/2, 8ed4/8edc/8ee4/",
+  "                     8eee+4; scan state 36 or 8 only; settle",
+  "                     default 10 ms",
+  "  upload [file]      MICROCOD.3XX upload (loader mode only!); file:",
+  "                     as --microcode",
+  "  --version          ft's release (no device needed)",
+  "  --probe L[:igp],.. (scan, crop) at image line L: INQUIRY (i), GET",
+  "                     WINDOW (g), peek drum 4000:8ed0 (p); default i",
+  "  --stall L:ms       (scan, crop) stop reading for ms at image line L",
+  "  --microcode PATH   the MICROCOD.3XX to upload (default: beside",
+  "                     ft, then the current directory)",
+  "  --device PATH      probe only this device (Linux: e.g. /dev/sg1;",
+  "                     default: every " IO_SCANNER_DEVICE_NAME
+  " whose vendor is",
+  "                     Imacon)",
+  "",
+  "After a power-up the scanner answers as its loader (\"SCSI Loader\"):",
+  "every command but inquiry and upload then uploads the microcode",
+  "first, finds it again (it can move to another /dev/sgN) and",
+  "carries on.",
+  "CLOSE FlexColor first. Motion is slow and clamped. The first scan of a",
+  "run holds at least 10 s (35 s after an automatic microcode upload).",
+  "Ctrl+C: scans (scan, crop) stop at the next line read",
+  "and send END; park and goto finish their current move (Ctrl+C is held",
+  "until then); move stops before its next step. Nothing new starts.",
+};
+
+static void print_usage(void) {
+  for(size_t i = 0; i < sizeof usage_lines / sizeof usage_lines[0]; i++)
+    fprintf(stderr, "%s\n", usage_lines[i]);
+}
+
 int main(int argc, char** argv) {
   const char* cmd;
   int rc = 0, i, k;
@@ -125,85 +197,7 @@ int main(int argc, char** argv) {
   argv[argc] = NULL;
   cli_load_lens_from_focus_txt_or_built_in();
   if(argc < 2) {
-    fprintf(
-      stderr,
-      "usage: ft <command> [args]\n"
-      "  inquiry            identity (run first)\n"
-      "  poll [n]           n ScannerReady polls (default 10)\n"
-      "  win                one SetWindow exchange (idle template), hexdump\n"
-      "  getwin             GET WINDOW: live CCD/lens positions (@56/@60)\n"
-      "  park               rest position (FlexColor's shutdown descriptor)\n"
-      "  goto <ppi*10000>   idle template with @10 set, 0..63000000\n"
-      "  move <+/-d> [n]    n relative @10 steps of d (max 5000000, 50 "
-      "steps)\n"
-      "  stop               end-of-scan descriptor x2 (FlexColor end/Stop)\n"
-      "  pages              read the standard ReadBuffer pages\n"
-      "  grab <n> [len]     n ReadExt blocks (default len 3996) -> grab.raw\n"
-      "  scan [preset] [-n lines] [-y line] [-f frame] [-h hold_s] [-o "
-      "file]\n"
-      "                     presets: preview (525 ppi), 2000, 1000, 3f (630 "
-      "ppi);\n"
-      "                     preview1000, preview1500: whole-holder previews "
-      "at\n"
-      "                     the 6000 crop optics (-n, -h, -l, -o only)\n"
-      "                     -n stop after n lines (default: the whole "
-      "window)\n"
-      "                     -y start line along the strip (holder-clamped)\n"
-      "                     -f 3f frame 1-6, or 0 = whole strip "
-      "(frameN.raw)\n"
-      "                     -h hold before calibration, 0..120 s (default "
-      "10; 35 cold)\n"
-      "                     -p <ccd>,<lens> positions @56/@60 (clamped to\n"
-      "                        FlexColor's values, lens - CCD >= 150000)\n"
-      "                     -l <0..255> lamp level @76 (scans send 0)\n"
-      "                     -> scan.raw (+ .cal 250 calibration lines, "
-      ".txt)\n"
-      "  crop <ppi> <x> <y> <w> <h> [-b bin] [-n lines] [-h s] [-p "
-      "ccd,lens]\n"
-      "       [-l lamp] [-o file]\n"
-      "                     SYNTHESIZED window in mm at any ppi (525..6300)\n"
-      "                     -b CCD px per output px (default the fastest);\n"
-      "                        smaller = lower magnification, more light\n"
-      "                     -> crop.raw (+ .cal .faul .txt)\n"
-      "  maint io <0x342|0x344> <byte> --confirm\n"
-      "  maint mem 4000:<off> <hexbytes> --confirm   (4000:7640..76bb)\n"
-      "  maint peek <3000|4000|c000|e000|f000>:<off> <len>   (len <= 0x400)\n"
-      "  maint dump-flash <file>   E000..FFFF + loader C000..C7FF backup "
-      "(reads)\n"
-      "                     one whitelisted microcode maintenance write or\n"
-      "                     memory read, idle only; everything else is\n"
-      "                     refused (README: Maintenance writes)\n"
-      "  live poke <hexoff> <hexbytes> [settle_ms]   (1..4 bytes)\n"
-      "                     live-mode write to 4000:<hexoff> + read back\n"
-      "                     (test H10); only 7557+1/2, 8ed4/8edc/8ee4/\n"
-      "                     8eee+4; scan state 36 or 8 only; settle\n"
-      "                     default 10 ms\n"
-      "  upload [file]      MICROCOD.3XX upload (loader mode only!); file:\n"
-      "                     as --microcode\n"
-      "  --version          ft's release (no device needed)\n"
-      "  --probe L[:igp],.. (scan, crop) at image line L: INQUIRY (i), GET\n"
-      "                     WINDOW (g), peek drum 4000:8ed0 (p); default i\n"
-      "  --stall L:ms       (scan, crop) stop reading for ms at image line "
-      "L\n"
-      "  --microcode PATH   the MICROCOD.3XX to upload (default: beside\n"
-      "                     ft, then the current directory)\n"
-      "  --device PATH      probe only this device (Linux: e.g. /dev/sg1;\n"
-      "                     default: every " IO_SCANNER_DEVICE_NAME
-      " whose vendor is\n"
-      "                     Imacon)\n"
-      "\n"
-      "After a power-up the scanner answers as its loader (\"SCSI "
-      "Loader\"):\n"
-      "every command but inquiry and upload then uploads the microcode\n"
-      "first, finds it again (it can move to another /dev/sgN) and\n"
-      "carries on.\n"
-      "CLOSE FlexColor first. Motion is slow and clamped. The first scan of "
-      "a\n"
-      "run holds at least 10 s (35 s after an automatic microcode upload).\n"
-      "Ctrl+C: scans (scan, crop) stop at the next line read\n"
-      "and send END; park and goto finish their current move (Ctrl+C is "
-      "held\n"
-      "until then); move stops before its next step. Nothing new starts.\n");
+    print_usage();
     return 2;
   }
   cmd = argv[1];

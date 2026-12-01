@@ -63,6 +63,20 @@ while IFS=$'\t' read -r meta path; do
   fi
 done < <(git ls-tree -r -l HEAD)
 
+make_rule_line='^[^[:space:]#=:][^=:]*:([^=:]|$)'
+while IFS= read -r sources_list; do
+  if grep -qE "$make_rule_line" "$sources_list"; then
+    fail "$sources_list" "a rule in a sources.mk, which holds variables only"
+  fi
+done < <(git ls-files '*sources.mk')
+
+while IFS= read -r makefile; do
+  if grep -qE '^include .*sources\.mk' "$makefile" &&
+    ! grep -qE '^\.DEFAULT_GOAL :?=' "$makefile"; then
+    fail "$makefile" "includes a sources.mk but sets no .DEFAULT_GOAL"
+  fi
+done < <(git ls-files '*Makefile')
+
 if [ "$bad" -ne 0 ]; then
   echo "hygiene: see the errors above; such files belong in ignored notes/"
   exit 1

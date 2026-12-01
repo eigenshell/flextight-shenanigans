@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 CC ?= cc
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
+PLAIN_CFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic
+CFLAGS ?= $(PLAIN_CFLAGS)
+.DEFAULT_GOAL := all
 LIBFT = ../libft
 FTIO = ../ftio
 BASE_INC = -I$(FTIO) -I$(LIBFT)/core
@@ -24,14 +26,12 @@ TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
 SCANNER_A = $(LIBFT)/libft_scanner.a
 
 include sources.mk
+include ../mk/archive.mk
 
 all: libsancho.a check-core contract layering built
 
-# removed first: ar would keep a member that has left SRC, and
-# check-core would still see its calls
 libsancho.a: $(OBJ)
-	rm -f $@
-	$(AR) rcs $@ $(OBJ)
+	$(archive_from_prerequisites)
 
 check-core: libsancho.a $(SCANNER_A)
 	@nm --defined-only $(SCANNER_A) | awk '{print $$3}' | LC_ALL=C sort -u > scanner.syms
@@ -56,45 +56,51 @@ fails_importing_each_symbol = out=$$($(2)); \
 	    { echo "$(1): the check did not reject $$symbol"; exit 1; }; \
 	done
 
-# Not a prerequisite of test:
-# a sanitizer's runtime would be an import.
-SETUP_OBJ = $(SANCHO_SETUP_UNITS:.c=.o) $(SANCHO_MICROCODE_UNITS:.c=.o)
-SETUP_PORTAL_PAGE_OBJ = setup/sc_portal_page.o setup/sc_microcode_page.o
-UPDATE_OBJ = $(SANCHO_UPDATE_UNITS:.c=.o) $(SANCHO_UPDATE_PSA_UNITS:.c=.o)
-POSIX_OBJ = $(POSIX:.c=.o)
-API_OBJ = $(API:.c=.o)
+CHECK = build/check
+checked = $(addprefix $(CHECK)/,$(1))
+CORE_OBJ_PLAIN = $(call checked,$(CORE_OBJ))
+API_OBJ_PLAIN = $(call checked,$(API:.c=.o))
+POSIX_OBJ_PLAIN = $(call checked,$(POSIX:.c=.o))
+SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
+	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o \
+	setup/sc_microcode_page.o)
+UPDATE_OBJ_PLAIN = $(call checked,$(SANCHO_UPDATE_UNITS:.c=.o) \
+	$(SANCHO_UPDATE_PSA_UNITS:.c=.o))
+CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
+	$(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN)
 CONTRACT = sh test/contract.sh
-CONTRACT_DEFINERS = $(SCANNER_A) $(CORE_OBJ) --
-CONTRACT_BAD = test/bad/core_bad.o test/bad/api_bad.o \
-	test/bad/setup_bad.o test/bad/update_bad.o test/bad/posix_bad.o
+CONTRACT_DEFINERS = $(SCANNER_A) $(CORE_OBJ_PLAIN) --
+CONTRACT_BAD = $(call checked,test/bad/core_bad.o test/bad/api_bad.o \
+	test/bad/setup_bad.o test/bad/update_bad.o test/bad/posix_bad.o)
 CORE_BAD = malloc free fopen fprintf time exit pthread_mutex_lock \
 	io_host_init
 API_BAD = malloc fopen pthread_mutex_lock
 SETUP_BAD = malloc snprintf
 UPDATE_BAD = malloc mbedtls_base64_encode
-POSIX_BAD = "test/bad/posix_bad.o defines sc_thread_count"
-contract: $(SCANNER_A) $(CORE_OBJ) $(API_OBJ) $(POSIX_OBJ) $(SETUP_OBJ) \
-		$(SETUP_PORTAL_PAGE_OBJ) $(UPDATE_OBJ) $(CONTRACT_BAD)
-	@$(CONTRACT) core $(CONTRACT_DEFINERS) $(CORE_OBJ)
-	@$(CONTRACT) api $(CONTRACT_DEFINERS) $(API_OBJ)
-	@$(CONTRACT) setup $(CONTRACT_DEFINERS) $(SETUP_OBJ) $(SETUP_PORTAL_PAGE_OBJ)
-	@$(CONTRACT) update $(CONTRACT_DEFINERS) $(UPDATE_OBJ)
-	@$(CONTRACT) posix $(CONTRACT_DEFINERS) $(POSIX_OBJ)
+POSIX_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count"
+contract: $(SCANNER_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
+	@$(CONTRACT) core $(CONTRACT_DEFINERS) $(CORE_OBJ_PLAIN)
+	@$(CONTRACT) api $(CONTRACT_DEFINERS) $(API_OBJ_PLAIN)
+	@$(CONTRACT) setup $(CONTRACT_DEFINERS) $(SETUP_OBJ_PLAIN)
+	@$(CONTRACT) update $(CONTRACT_DEFINERS) $(UPDATE_OBJ_PLAIN)
+	@$(CONTRACT) posix $(CONTRACT_DEFINERS) $(POSIX_OBJ_PLAIN)
 	@$(call fails_importing_each_symbol,contract (core),\
-	    $(CONTRACT) core $(CONTRACT_DEFINERS) test/bad/core_bad.o,$(CORE_BAD))
+	    $(CONTRACT) core $(CONTRACT_DEFINERS) \
+	    $(CHECK)/test/bad/core_bad.o,$(CORE_BAD))
 	@$(call fails_importing_each_symbol,contract (api),\
-	    $(CONTRACT) api $(CONTRACT_DEFINERS) test/bad/api_bad.o,$(API_BAD))
+	    $(CONTRACT) api $(CONTRACT_DEFINERS) \
+	    $(CHECK)/test/bad/api_bad.o,$(API_BAD))
 	@$(call fails_importing_each_symbol,contract (setup),\
-	    $(CONTRACT) setup $(CONTRACT_DEFINERS) test/bad/setup_bad.o,$(SETUP_BAD))
+	    $(CONTRACT) setup $(CONTRACT_DEFINERS) \
+	    $(CHECK)/test/bad/setup_bad.o,$(SETUP_BAD))
 	@$(call fails_importing_each_symbol,contract (update),\
-	    $(CONTRACT) update $(CONTRACT_DEFINERS) test/bad/update_bad.o,$(UPDATE_BAD))
+	    $(CONTRACT) update $(CONTRACT_DEFINERS) \
+	    $(CHECK)/test/bad/update_bad.o,$(UPDATE_BAD))
 	@$(call fails_saying_each_line,contract (posix),\
-	    $(CONTRACT) posix $(CONTRACT_DEFINERS) test/bad/posix_bad.o,$(POSIX_BAD))
+	    $(CONTRACT) posix $(CONTRACT_DEFINERS) \
+	    $(CHECK)/test/bad/posix_bad.o,$(POSIX_BAD))
 
 purity-core: contract
-
-test/bad/%.o: test/bad/%.c
-	$(CC) $(CFLAGS) -c -o $@ $<
 
 LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"two headers named sc_twice.h: core/sc_twice.h api/sc_twice.h" \
@@ -137,8 +143,10 @@ built:
 	    core: core/sc_gone.c core/test/test_never.c \
 	    api: core/sc_layering_bad.c run:,$(BUILT_BAD))
 
+ifndef LIBFT_BUILT
 $(LIBFT)/libft_scanner.a: FORCE
 	$(MAKE) -C $(LIBFT) libft_scanner.a
+endif
 
 WRITE_HEADER_DEPENDENCIES_AS_RULES = -MMD
 ADD_EMPTY_RULE_PER_HEADER_SO_A_DELETED_ONE_IS_NO_ERROR = -MP
@@ -156,18 +164,20 @@ api/%.o: api/%.c
 api/sc_ws.o: api/sc_ws.c
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(DEPFLAGS) $(API_INC) -c -o $@ $<
 
-setup/%.o: setup/%.c
-	$(CC) $(CFLAGS) $(DEPFLAGS) -Icore -Isetup -I$(LIBFT)/core -c -o $@ $<
+$(CHECK)/core/%.o $(CHECK)/posix/%.o: UNIT_INC = $(CORE_INC)
+$(CHECK)/api/%.o: UNIT_INC = $(API_INC)
+$(CHECK)/api/sc_ws.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC)
+$(CHECK)/setup/%.o: UNIT_INC = -Icore -Isetup -I$(LIBFT)/core
+$(CHECK)/update/%.o: UNIT_INC = -Icore -Iupdate -I$(LIBFT)/core
+$(CHECK)/update/sc_update_psa.o: UNIT_INC = $(PSA_CFLAGS) -Icore -Iupdate \
+	-I$(LIBFT)/core
+$(CHECK)/%.o: %.c
+	@mkdir -p $(@D)
+	$(CC) $(PLAIN_CFLAGS) $(DEPFLAGS) $(UNIT_INC) -c -o $@ $<
 
-setup/%_page.o: setup/portal/%_page.c
-	$(CC) $(CFLAGS) -Isetup -c -o $@ $<
-
-update/%.o: update/%.c
-	$(CC) $(CFLAGS) $(DEPFLAGS) -Icore -Iupdate -I$(LIBFT)/core -c -o $@ $<
-
-update/sc_update_psa.o: update/sc_update_psa.c
-	$(CC) $(CFLAGS) $(PSA_CFLAGS) $(DEPFLAGS) -Icore -Iupdate \
-		-I$(LIBFT)/core -c -o $@ $<
+$(CHECK)/setup/%_page.o: setup/portal/%_page.c
+	@mkdir -p $(@D)
+	$(CC) $(PLAIN_CFLAGS) -Isetup -c -o $@ $<
 
 # each test_window mode runs in a fresh process (sc_run's first-scan hold
 # and the fake's virtual clock are per process)
@@ -246,7 +256,7 @@ $(UPDATE_TESTS): %: %.c $(SANCHO_UPDATE_UNITS) \
 test-update: $(UPDATE_TESTS)
 	./update/test/test_update
 
-test: $(TESTS) test-setup test-update
+test: $(TESTS) test-setup test-update contract
 	./core/test/test_ledger
 	./core/test/test_session
 	./core/test/test_queue
@@ -269,16 +279,14 @@ test: $(TESTS) test-setup test-update
 	rm -f $(WINDOW_LOG)
 
 clean:
+	rm -rf build
 	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
 		$(SETUP_TESTS) $(PORTAL_PAGE) $(MICROCODE_TESTS) \
-		$(MICROCODE_PAGE) $(UPDATE_TESTS) $(CONTRACT_BAD) \
-		$(SETUP_OBJ) $(SETUP_OBJ:.o=.d) $(SETUP_PORTAL_PAGE_OBJ) \
-		$(UPDATE_OBJ) $(UPDATE_OBJ:.o=.d)
+		$(MICROCODE_PAGE) $(UPDATE_TESTS)
 
 FORCE:
 .PHONY: all check-core contract purity-core layering built test test-setup \
 	test-update clean FORCE
 
-HEADER_DEPENDENCY_RULES_IF_BUILT = $(OBJ:.o=.d) $(SETUP_OBJ:.o=.d) \
-	$(UPDATE_OBJ:.o=.d)
+HEADER_DEPENDENCY_RULES_IF_BUILT = $(OBJ:.o=.d) $(CONTRACT_OBJ_PLAIN:.o=.d)
 -include $(HEADER_DEPENDENCY_RULES_IF_BUILT)

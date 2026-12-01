@@ -26,7 +26,7 @@ own `test/`; `test/` here holds the checks across components. `make`
 runs them, and fails on any break:
 
 - `layering` (`test/layering.sh`): only the Makefile, `sources.mk`,
-  this README and the folders above (and `test/`) at the top. Core
+  this README and the folders above (and `test/`, `build/`) at the top. Core
   includes only core; posix, api, setup and update core; server and
   pico those four, pico also server's `outputs.h`; of libft and ftio
   each only the parts it may. No two headers share a name, nor one
