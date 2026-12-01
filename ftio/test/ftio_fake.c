@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define _POSIX_C_SOURCE 200809L
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,7 +98,13 @@ int32_t io_scsi_init(io_failure_lines_function* say, void* context) {
   return 0;
 }
 
-void io_host_init(void) {}
+static void survive_a_closed_stdout_to_send_the_end_descriptor(void) {
+  signal(SIGPIPE, SIG_IGN);
+}
+
+void io_host_init(void) {
+  survive_a_closed_stdout_to_send_the_end_descriptor();
+}
 
 void io_set_device_path(const char* only_device_path_or_null) {
   g_only_device_path_or_null = only_device_path_or_null;
