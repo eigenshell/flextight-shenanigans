@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <hardware/watchdog.h>
+#include <pico/binary_info.h>
 #include <pico/cyw43_arch.h>
 #include <pico/time.h>
 #include <stdbool.h>
@@ -19,6 +20,8 @@ _Static_assert(STUCK_MAIN_LOOP_REBOOT_MS <= RP2350_WATCHDOG_MAX_MS,
 #define LOOP_MAX_SLEEP_WHILE_BUSY_MS 5
 #define LOOP_MAX_SLEEP_WHILE_IDLE_MS 50
 #define LOG_BYTES_PER_TURN_MAX 256
+
+bi_decl(bi_program_version_string(SC_STAMP));
 
 static void send_log_while_terminal_open(void) {
   uint8_t chunk[LOG_BYTES_PER_TURN_MAX];

@@ -16,12 +16,9 @@
 #include "mbedtls/ssl_ticket.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
+#include "sc_pico_build_day.h"
 #include "sc_pico_log.h"
 #include "sc_pico_store.h"
-/* not used here, but rewritten for every new commit: this file then
- * compiles again, and __DATE__ (the certificate's first day) is the
- * firmware's build day */
-#include "sc_version.h"
 
 #define RECORD_NAME "tls"
 #define KEY_DER_MAX_BYTES 256
@@ -76,18 +73,8 @@ static void civil_from_days_since_1970(int32_t z, int32_t* y, int32_t* m,
 }
 
 static int32_t build_day_since_1970(void) {
-  static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-  const char* date = __DATE__;
-  int32_t month = 1;
-  for(int32_t index = 0; index < 12; index++) {
-    if(strncmp(months + 3 * index, date, 3) == 0) month = index + 1;
-  }
-  int32_t day = (date[4] == ' ' ? 0 : date[4] - '0') * 10 + (date[5] - '0');
-  int32_t year = (date[7] - '0') * 1000 +
-                 (date[8] - '0') * 100 +
-                 (date[9] - '0') * 10 +
-                 (date[10] - '0');
-  return days_since_1970_from_civil(year, month, day);
+  return days_since_1970_from_civil(
+    SC_BUILD_DAY / 10000, SC_BUILD_DAY / 100 % 100, SC_BUILD_DAY % 100);
 }
 
 static void format_day_yyyymmdd(int32_t days_since_1970,

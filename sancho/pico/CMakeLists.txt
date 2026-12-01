@@ -57,6 +57,13 @@ add_custom_target(sancho_version
   BYPRODUCTS ${SC_VERSION_H}
   COMMENT "Stamping Sancho's version from git"
 )
+set(SC_BUILD_DAY_H "${CMAKE_CURRENT_BINARY_DIR}/sc_pico_build_day.h")
+add_custom_target(sancho_build_day
+  COMMAND ${CMAKE_COMMAND} -DOUT=${SC_BUILD_DAY_H}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/stamp_build_day.cmake
+  BYPRODUCTS ${SC_BUILD_DAY_H}
+  COMMENT "Stamping the build day from git"
+)
 
 set(SANCHO_PICO_SOURCES
   sc_pico_main.c
@@ -240,7 +247,7 @@ add_executable(sancho_pico
   # the SDK's list predates that)
   ${PICO_SDK_PATH}/lib/mbedtls/library/x509write.c
 )
-add_dependencies(sancho_pico sancho_version)
+add_dependencies(sancho_pico sancho_version sancho_build_day)
 target_include_directories(sancho_pico PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_BINARY_DIR}

@@ -18,8 +18,7 @@
 #define OWN_ID SC_PICO_SCSI_OWN_ID
 #define NAME_MAX_CHARACTERS (SB_HELLO_TEXT_LENGTH - 1)
 #define NETWORK_POLL_INTERVAL_US 2000
-/* BOOTSEL: the reply and USB's status stage get this long to go out */
-#define BOOTSEL_FLUSH_MS 100
+#define BOOTSEL_REPLY_SEND_MAX_MS 500
 #define REQUEST_MAX_BYTES (SB_EXEC_REQUEST + SB_MAX_DATA)
 #define BOOTSEL_TOUCH_BAUD 1200
 #define CAPS_WITHOUT_RST_AND_ATN_DRIVERS 0
@@ -62,6 +61,7 @@ static request_state request;
 static uint8_t data[SB_MAX_DATA] __attribute__((aligned(4)));
 static uint8_t reply_head[SB_HEADER + SB_EXEC_REPLY];
 static bool is_bootsel_requested = false;
+static bool is_everything_written_sent = true;
 static uint32_t host_sessions_ended_by_dtr_drop = 0;
 static uint32_t last_network_poll_us = 0;
 static const sc_pico_scsi_bus_ops* bus_ops = NULL;
@@ -91,6 +91,12 @@ static void reset_request(void) {
   request.head_bytes = 0;
   request.stored_data_bytes = 0;
   request.bytes_to_discard = 0;
+}
+
+void tud_cdc_tx_complete_cb(uint8_t interface) {
+  (void)interface;
+  if(tud_cdc_write_available() == CFG_TUD_CDC_TX_BUFSIZE)
+    is_everything_written_sent = true;
 }
 
 void tud_cdc_line_coding_cb(uint8_t interface,
@@ -127,12 +133,6 @@ void sc_pico_bridge_serve_usb_wifi_and_watchdog(void) {
 
 static void reboot_to_bootsel(void) {
   sc_pico_log("bridge: rebooting into the USB bootloader");
-  absolute_time_t until = make_timeout_time_ms(BOOTSEL_FLUSH_MS);
-  /* let the last reply and USB's status stage out */
-  while(time_reached(until) == false) {
-    watchdog_update();
-    tud_task();
-  }
   reset_usb_boot(0, 0);
 }
 
@@ -165,6 +165,19 @@ static void send_result(uint8_t op, uint8_t tag, uint8_t result) {
   write_reply_header(op, tag, SB_RESULT_REPLY);
   reply_head[SB_HEADER] = result;
   send_all_unless_host_gone(reply_head, SB_HEADER + SB_RESULT_REPLY);
+}
+
+static void answer_bootsel_then_reboot(uint8_t tag) {
+  is_everything_written_sent = false;
+  send_result(SB_OP_BOOTSEL, tag, SB_RESULT_OK);
+  absolute_time_t until = make_timeout_time_ms(BOOTSEL_REPLY_SEND_MAX_MS);
+  while(is_everything_written_sent == false &&
+        tud_cdc_connected() &&
+        time_reached(until) == false) {
+    watchdog_update();
+    tud_task();
+  }
+  reboot_to_bootsel();
 }
 
 static void answer_hello(uint8_t tag) {
@@ -270,8 +283,7 @@ static void dispatch(uint8_t op, uint8_t tag, uint32_t length) {
       send_result(op, tag, SB_RESULT_UNSUPPORTED);
       break;
     case SB_OP_BOOTSEL:
-      send_result(op, tag, SB_RESULT_OK);
-      reboot_to_bootsel();
+      answer_bootsel_then_reboot(tag);
       break;
     case SB_OP_LOG:
       answer_log(tag);

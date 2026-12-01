@@ -305,8 +305,17 @@ static void bring_up_after_post_job(void* context) {
   tell_page_microcode_changed();
 }
 
-void sc_pico_scanner_init(const sc_flash* data, sc_message_target message,
-                          sc_events* events_told_outside_lock) {
+static sc_queue_scanner get_scanner_for_queue(void) {
+  sc_queue_scanner scanner;
+  memset(&scanner, 0, sizeof scanner);
+  scanner.scan_window_or_null = scan_window;
+  scanner.scan_preview_or_null = scan_preview;
+  scanner.park_or_null = park;
+  return scanner;
+}
+
+static void find_stored_image(const sc_flash* data, sc_message_target message,
+                              sc_events* events_told_outside_lock) {
   memset(&S, 0, sizeof S);
   S.data = data;
   S.message = message;
@@ -324,19 +333,17 @@ void sc_pico_scanner_init(const sc_flash* data, sc_message_target message,
   }
 }
 
-void sc_pico_scanner_start(sc_queue* queue) {
+int32_t sc_pico_scanner_start(const sc_flash* data, sc_message_target message,
+                              sc_events* events, sc_queue* queue,
+                              const sc_queue_config* queue_config) {
+  find_stored_image(data, message, events);
+  sc_queue_config config_with_scanner = *queue_config;
+  config_with_scanner.scanner = get_scanner_for_queue();
+  sc_queue_init(queue, &config_with_scanner);
   S.queue = queue;
   if(sc_queue_post_job(queue, first_open_job, NULL) == false)
     printf("sancho: cannot post the scanner's first open\n");
-}
-
-sc_queue_scanner sc_pico_scanner_for_queue(void) {
-  sc_queue_scanner scanner;
-  memset(&scanner, 0, sizeof scanner);
-  scanner.scan_window_or_null = scan_window;
-  scanner.scan_preview_or_null = scan_preview;
-  scanner.park_or_null = park;
-  return scanner;
+  return sc_queue_start(queue);
 }
 
 static void write_entry(const ft_microcode_entry* entry, char* out,

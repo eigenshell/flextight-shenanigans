@@ -254,12 +254,8 @@ static void receive_message(void* arg, struct udp_pcb* socket, struct pbuf* p,
   (void)socket;
   (void)address;
   (void)port;
-  /* only the AP's clients (udp_bind_netif already filters; this keeps
-   * it true if the binding ever changes) */
-  if(ip_current_input_netif() != ap_interface) {
-    pbuf_free(p);
-    return;
-  }
+  LWIP_ASSERT("dhcp: a message from outside the AP",
+              ip_current_input_netif() == ap_interface);
   uint32_t length = pbuf_copy_partial(p, request, sizeof request, 0);
   pbuf_free(p);
   if(length < MESSAGE_OPTIONS) return;
@@ -298,16 +294,22 @@ static void receive_message(void* arg, struct udp_pcb* socket, struct pbuf* p,
   }
 }
 
+static err_t bind_to_ap_netif(struct udp_pcb* socket, struct netif* ap) {
+  err_t bound = udp_bind(socket, IP4_ADDR_ANY, SERVER_PORT);
+  if(bound != ERR_OK) return bound;
+  udp_bind_netif(socket, ap);
+  return ERR_OK;
+}
+
 int32_t sc_pico_dhcp_start(struct netif* ap) {
   if(server_socket != NULL) return 0;
   struct udp_pcb* socket = udp_new_ip_type(IPADDR_TYPE_V4);
   if(socket == NULL) return -1;
   ip_set_option(socket, SOF_BROADCAST);
-  if(udp_bind(socket, IP4_ADDR_ANY, SERVER_PORT) != ERR_OK) {
+  if(bind_to_ap_netif(socket, ap) != ERR_OK) {
     udp_remove(socket);
     return -1;
   }
-  udp_bind_netif(socket, ap);
   memset(pool, 0, sizeof pool);
   ap_interface = ap;
   server_socket = socket;

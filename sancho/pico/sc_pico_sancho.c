@@ -339,7 +339,6 @@ void sc_pico_sancho_setup(void) {
   sc_data_set_wake(outputs_data_ring(), sc_pico_runtime_wake, NULL);
   sc_ledger_init(&g_ledger, boot_run_id);
   load_focusmap();
-  sc_pico_scanner_init(&g_data_flash, outputs_message_target(), &g_events);
 
   sc_queue_config config;
   memset(&config, 0, sizeof config);
@@ -347,12 +346,10 @@ void sc_pico_sancho_setup(void) {
   config.lamp = QUEUE_SCAN_LAMP;
   config.first_hold_ms = SC_PICO_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
   config.outputs = outputs_for_queue();
-  config.scanner = sc_pico_scanner_for_queue();
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = queue_clock;
   config.message = outputs_message_target();
   config.changed = sc_pico_runtime_wake;
-  sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data_ring(), queue_clock, stop_task_with_no_reader,
                 NULL);
 
@@ -380,11 +377,11 @@ void sc_pico_sancho_setup(void) {
   g_conn.websocket_reply = sc_ws_handshake_reply;
   g_conn.idle_close_ms = KEPT_CONNECTION_IDLE_CLOSE_MS;
 
-  if(sc_queue_start(&g_queue) != 0) {
+  if(sc_pico_scanner_start(&g_data_flash, outputs_message_target(), &g_events,
+                           &g_queue, &config) != 0) {
     sc_pico_log("sancho: the executor did not start");
     return;
   }
-  sc_pico_scanner_start(&g_queue);
   if(sc_pico_server_start(&g_conn) != 0) {
     sc_pico_log("sancho: no HTTPS listener (lwIP out of PCBs)");
     return;
