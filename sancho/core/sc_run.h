@@ -99,7 +99,8 @@ typedef struct sc_scan_result {
   uint16_t holder_code_or_0;
 } sc_scan_result;
 
-int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
+int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
+                    const sc_scan_sinks* sinks,
                     sc_scan_result* result_zeroed_first,
                     const sc_message_target* message_or_null);
 

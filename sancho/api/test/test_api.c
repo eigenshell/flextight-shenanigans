@@ -246,23 +246,36 @@ static void release(void* bytes) {
   g_released++;
 }
 
-static void test_memory_released_once_sent(void) {
+static void test_owned_memory_released_once_sent(void) {
   static char got[16384];
   static char text[] = "held";
   int pulls;
   memset(&g_reply, 0, sizeof g_reply);
-  sc_api_reply_memory(&g_reply, 200, "text/plain", NULL, text, 4, release);
+  sc_api_reply_owned(&g_reply, 200, "text/plain", NULL, text, 4, release);
   CHECK(pull_all(got, sizeof got, &pulls) == SC_API_PULL_DONE);
   CHECK(strcmp(strstr(got, "\r\n\r\n") + 4, "held") == 0);
   CHECK(strstr(got, "Content-Length: 4\r\n") != NULL);
   CHECK(g_released == 1);
 }
 
-static void test_memory_replaced_unsent_is_released_all_the_same(void) {
+static void test_owned_memory_replaced_unsent_is_released_all_the_same(void) {
   static char text[] = "held";
-  sc_api_reply_memory(&g_reply, 200, "text/plain", NULL, text, 4, release);
+  sc_api_reply_owned(&g_reply, 200, "text/plain", NULL, text, 4, release);
   sc_api_reply_json(&g_reply, 200, "{}");
   CHECK(g_released == 2);
+}
+
+static void test_borrowed_memory_is_sent_and_never_released(void) {
+  static char got[16384];
+  static const char text[] = "lent";
+  int pulls;
+  int released_before = g_released;
+  sc_api_reply_borrowed(&g_reply, 200, "text/plain", NULL, text, 4);
+  CHECK(pull_all(got, sizeof got, &pulls) == SC_API_PULL_DONE);
+  CHECK(strcmp(strstr(got, "\r\n\r\n") + 4, "lent") == 0);
+  sc_api_reply_borrowed(&g_reply, 200, "text/plain", NULL, text, 4);
+  sc_api_reply_json(&g_reply, 200, "{}");
+  CHECK(g_released == released_before);
 }
 
 static int32_t g_stream_next;
@@ -898,8 +911,9 @@ int main(void) {
   test_a_replaced_or_dropped_reply_ends_its_state_once();
   test_chunked_framing();
   test_an_empty_chunked_body_is_only_the_last_chunk();
-  test_memory_released_once_sent();
-  test_memory_replaced_unsent_is_released_all_the_same();
+  test_owned_memory_released_once_sent();
+  test_owned_memory_replaced_unsent_is_released_all_the_same();
+  test_borrowed_memory_is_sent_and_never_released();
   test_a_stream_sends_its_head_alone_and_closes();
   test_snapshot_rendered_live_from_the_queue();
   test_routes();

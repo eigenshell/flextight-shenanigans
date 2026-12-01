@@ -324,8 +324,8 @@ static void send_status(sc_api_reply* reply, int code, char* json,
     sc_api_reply_error(reply, 500, "out of memory");
     return;
   }
-  sc_api_reply_memory(reply, code, "application/json", "no-store", json,
-                      (size_t)length, free);
+  sc_api_reply_owned(reply, code, "application/json", "no-store", json,
+                     (size_t)length, free);
 }
 
 static void answer_status(sc_api_reply* reply) {

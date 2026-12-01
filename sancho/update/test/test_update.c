@@ -657,6 +657,14 @@ static void test_writer_read_back_finds_a_lying_program(void) {
   check_erased_up_to(3 * SECTOR_BYTES);
 }
 
+static void test_writer_reads_back_in_the_page_bytes_so_needs_no_more_ram(
+  void) {
+  sc_slot_writer writer;
+  CHECK(sizeof writer.bytes_of_the_phase == SC_SLOT_PAGE_MAX);
+  CHECK(sizeof writer.bytes_of_the_phase.piece_being_read_back ==
+        sizeof writer.bytes_of_the_phase.page_being_written);
+}
+
 static bool g_is_task_queued_running_or_waiting;
 
 static bool is_busy(void* context) {
@@ -1180,6 +1188,7 @@ int main(void) {
   test_writer_failing_last_part_page_program_in_finish();
   test_writer_failing_read_while_reading_back();
   test_writer_read_back_finds_a_lying_program();
+  test_writer_reads_back_in_the_page_bytes_so_needs_no_more_ram();
   test_update_install();
   test_one_check_at_a_time_no_channel_change_or_install_meanwhile();
   test_idle_gate_starts_nothing_changes_nothing();

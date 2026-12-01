@@ -96,27 +96,25 @@ static void clear_reply(sc_setup_reply* reply) {
   memset(reply, 0, sizeof *reply);
 }
 
-static void reply_error(sc_microcode* microcode, sc_setup_reply* reply,
-                        uint16_t status, const char* message);
+static void reply_error(uint8_t* json, sc_setup_reply* reply, uint16_t status,
+                        const char* message);
 
-static void reply_json_or_500_if_full(sc_microcode* microcode,
-                                      sc_setup_reply* reply, uint16_t status,
+static void reply_json_or_500_if_full(sc_setup_reply* reply, uint16_t status,
                                       const writer* w) {
   if(w->is_full) {
-    reply_error(microcode, reply, 500, "reply too long");
+    reply_error(w->buffer, reply, 500, "reply too long");
     return;
   }
   clear_reply(reply);
   reply->status = status;
   reply->content_type = JSON_TYPE;
-  reply->body = microcode->last_reply_json;
+  reply->body = w->buffer;
   reply->body_length = w->length;
 }
 
-static void reply_error(sc_microcode* microcode, sc_setup_reply* reply,
-                        uint16_t status, const char* message) {
-  writer w =
-    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
+static void reply_error(uint8_t* json, sc_setup_reply* reply, uint16_t status,
+                        const char* message) {
+  writer w = start_writer(json, SC_MICROCODE_JSON_REPLY_MAX);
   put_text(&w, "{\"error\":");
   put_json_string(&w, message);
   put_character(&w, '}');
@@ -125,7 +123,7 @@ static void reply_error(sc_microcode* microcode, sc_setup_reply* reply,
     w.is_full = false;
     put_text(&w, "{\"error\":\"reply too long\"}");
   }
-  reply_json_or_500_if_full(microcode, reply, status, &w);
+  reply_json_or_500_if_full(reply, status, &w);
 }
 
 static void reply_page(sc_setup_reply* reply) {
@@ -137,24 +135,21 @@ static void reply_page(sc_setup_reply* reply) {
   reply->content_encoding = "gzip";
 }
 
-static void reply_size(sc_microcode* microcode, sc_setup_reply* reply,
-                       uint32_t size) {
-  writer w =
-    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
+static void reply_size(uint8_t* json, sc_setup_reply* reply, uint32_t size) {
+  writer w = start_writer(json, SC_MICROCODE_JSON_REPLY_MAX);
   put_text(&w, "{\"error\":\"size\",\"size\":");
   put_number(&w, size);
   put_character(&w, '}');
-  reply_json_or_500_if_full(microcode, reply, 400, &w);
+  reply_json_or_500_if_full(reply, 400, &w);
 }
 
-static void reply_unknown(sc_microcode* microcode, sc_setup_reply* reply,
+static void reply_unknown(uint8_t* json, sc_setup_reply* reply,
                           const char* sha256) {
-  writer w =
-    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
+  writer w = start_writer(json, SC_MICROCODE_JSON_REPLY_MAX);
   put_text(&w, "{\"error\":\"unknown\",\"sha256\":");
   put_json_string(&w, sha256);
   put_character(&w, '}');
-  reply_json_or_500_if_full(microcode, reply, 422, &w);
+  reply_json_or_500_if_full(reply, 422, &w);
 }
 
 static bool is_path_with_optional_query(const char* path, const char* name) {
@@ -189,11 +184,11 @@ static void set_upload(sc_microcode* microcode, sc_microcode_upload state,
   microcode->last_upload_error[length] = 0;
 }
 
-static void answer_status(sc_microcode* microcode, sc_setup_reply* reply) {
+static void answer_status(const sc_microcode* microcode, uint8_t* json,
+                          sc_setup_reply* reply) {
   static const char* const SCANNERS[] = {"none", "loader", "microcode"};
   static const char* const STATES[] = {"idle", "uploading", "failed"};
-  writer w =
-    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
+  writer w = start_writer(json, SC_MICROCODE_JSON_REPLY_MAX);
   put_text(&w, "{\"scanner\":");
   put_json_string(&w, SCANNERS[microcode->scanner_at_last_probe]);
   put_text(&w, ",\"stored\":");
@@ -211,11 +206,12 @@ static void answer_status(sc_microcode* microcode, sc_setup_reply* reply) {
     put_text(&w, "null");
   }
   put_character(&w, '}');
-  reply_json_or_500_if_full(microcode, reply, 200, &w);
+  reply_json_or_500_if_full(reply, 200, &w);
 }
 
 static void answer_upload(sc_microcode* microcode, const uint8_t* body,
-                          uint32_t body_length, sc_setup_reply* reply) {
+                          uint32_t body_length, uint8_t* json,
+                          sc_setup_reply* reply) {
   ft_microcode_match match;
   sc_microcode_saved saved =
     sc_microcode_store_save(microcode->flash, body, body_length,
@@ -225,13 +221,13 @@ static void answer_upload(sc_microcode* microcode, const uint8_t* body,
       break;
     case SC_MICROCODE_SAVE_REFUSED:
       if(match.result == FT_MICROCODE_WRONG_SIZE) {
-        reply_size(microcode, reply, body_length);
+        reply_size(json, reply, body_length);
       } else {
-        reply_unknown(microcode, reply, match.sha256);
+        reply_unknown(json, reply, match.sha256);
       }
       return;
     case SC_MICROCODE_SAVE_FAILED:
-      reply_error(microcode, reply, 500, "cannot store the microcode");
+      reply_error(json, reply, 500, "cannot store the microcode");
       return;
   }
 
@@ -246,14 +242,13 @@ static void answer_upload(sc_microcode* microcode, const uint8_t* body,
   } else {
     set_upload(microcode, SC_MICROCODE_IDLE, NULL);
   }
-  writer w =
-    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
+  writer w = start_writer(json, SC_MICROCODE_JSON_REPLY_MAX);
   put_text(&w, "{\"stored\":");
   put_entry(&w, match.entry);
   put_text(&w, ",\"uploading\":");
   put_text(&w, is_uploading ? "true" : "false");
   put_character(&w, '}');
-  reply_json_or_500_if_full(microcode, reply, 202, &w);
+  reply_json_or_500_if_full(reply, 202, &w);
 }
 
 sc_microcode_loaded sc_microcode_init(
@@ -279,10 +274,9 @@ sc_microcode_loaded sc_microcode_init(
 
 void sc_microcode_handle(sc_microcode* microcode, const char* method,
                          const char* path, const uint8_t* body,
-                         uint32_t body_length, uint32_t now_ms,
+                         uint32_t body_length,
+                         uint8_t json[SC_MICROCODE_JSON_REPLY_MAX],
                          sc_setup_reply* reply) {
-  /* the clock is the cadence's; a request needs none today */
-  (void)now_ms;
   request_method kind = classify_method(method);
   switch(classify_route(path)) {
     case ROUTE_PAGE:
@@ -293,19 +287,19 @@ void sc_microcode_handle(sc_microcode* microcode, const char* method,
       break;
     case ROUTE_MICROCODE:
       if(kind == METHOD_GET) {
-        answer_status(microcode, reply);
+        answer_status(microcode, json, reply);
         return;
       }
       if(kind == METHOD_POST) {
-        answer_upload(microcode, body, body_length, reply);
+        answer_upload(microcode, body, body_length, json, reply);
         return;
       }
       break;
     case ROUTE_UNKNOWN:
-      reply_error(microcode, reply, 404, "not found");
+      reply_error(json, reply, 404, "not found");
       return;
   }
-  reply_error(microcode, reply, 405, "method not allowed");
+  reply_error(json, reply, 405, "method not allowed");
 }
 
 bool sc_microcode_takes_body(const char* method, const char* path) {
@@ -313,17 +307,18 @@ bool sc_microcode_takes_body(const char* method, const char* path) {
          classify_route(path) == ROUTE_MICROCODE;
 }
 
-bool sc_microcode_refuse_size(sc_microcode* microcode, uint32_t content_length,
+bool sc_microcode_refuse_size(uint32_t content_length,
+                              uint8_t json[SC_MICROCODE_JSON_REPLY_MAX],
                               sc_setup_reply* reply) {
   if(content_length == FT_MICROCODE_BYTES) return false;
-  reply_size(microcode, reply, content_length);
+  reply_size(json, reply, content_length);
   return true;
 }
 
-void sc_microcode_refuse_busy(sc_microcode* microcode,
-                              const char* platform_busy_reason,
+void sc_microcode_refuse_busy(const char* platform_busy_reason,
+                              uint8_t json[SC_MICROCODE_JSON_REPLY_MAX],
                               sc_setup_reply* reply) {
-  reply_error(microcode, reply, 409, platform_busy_reason);
+  reply_error(json, reply, 409, platform_busy_reason);
 }
 
 bool sc_microcode_is_probe_due(const sc_microcode* microcode, uint32_t now_ms) {

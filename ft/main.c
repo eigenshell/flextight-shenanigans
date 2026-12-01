@@ -35,6 +35,7 @@ int cli_parse_lamp(const char* v) {
   return 0;
 }
 
+io_scanner_handle g_cli_scanner = IO_NO_SCANNER;
 sc_atomic_flag g_ctrl_c_pressed;
 
 static void note_ctrl_c(void) { sc_atomic_flag_set(&g_ctrl_c_pressed); }
@@ -70,7 +71,9 @@ static void print_ftio_start_failure_as_ft_error(void* context,
   fprintf(stderr, "ft: %s", text);
 }
 
-static int cmd_park(void) { return sc_park(&g_cli_messages) != 0; }
+static int cmd_park(void) {
+  return sc_park(g_cli_scanner, &g_cli_messages) != 0;
+}
 
 static bool command_stops_on_ctrl_c(const char* cmd) {
   return strcmp(cmd, "scan") == 0 ||
@@ -207,9 +210,11 @@ int main(int argc, char** argv) {
   io_host_init();
   if(io_scsi_init(print_ftio_start_failure_as_ft_error, NULL) != 0) return 1;
 
-  if(sc_find_and_open_scanner(SC_PREFER_MICROCODE, cli_print_inquiry_answer,
-                              &g_cli_messages)
-       .device_handle == IO_NO_SCANNER) {
+  g_cli_scanner =
+    sc_find_and_open_scanner(SC_PREFER_MICROCODE, cli_print_inquiry_answer,
+                             &g_cli_messages)
+      .device_handle;
+  if(g_cli_scanner == IO_NO_SCANNER) {
     fprintf(stderr, "ft: no " IO_SCANNER_DEVICE_NAME
                     " answered as Imacon. Is the scanner powered,\n"
                     "and FlexColor (or anything else holding it) closed?\n");
@@ -242,7 +247,8 @@ int main(int argc, char** argv) {
     } else if(strcmp(cmd, "goto") == 0 && argc > 2) {
       rc = cli_cmd_goto(atol(argv[2]));
     } else if(strcmp(cmd, "busreset") == 0) {
-      rc = io_reset_bus_if_scanner_alone(print_ftio_text_on_stdout, NULL) == 0
+      rc = io_reset_bus_if_scanner_alone(g_cli_scanner,
+                                         print_ftio_text_on_stdout, NULL) == 0
              ? 0
              : 1;
     } else if(strcmp(cmd, "scanstop") == 0) {
@@ -273,7 +279,6 @@ int main(int argc, char** argv) {
     }
   }
 
-  if(g_io_open_scanner_or_none != IO_NO_SCANNER)
-    io_close_scanner(g_io_open_scanner_or_none);
+  if(g_cli_scanner != IO_NO_SCANNER) io_close_scanner(g_cli_scanner);
   return rc;
 }

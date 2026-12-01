@@ -63,18 +63,22 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
                        const sc_message_target* message);
 
 int32_t sc_scan_unchecked_descriptor(
+  io_scanner_handle scanner,
   const sc_scan_request* captured_template_or_checked_request,
   const sc_task_context* context, sc_scan_result* result);
 
-int32_t sc_scan_fields(const sc_fields_scan* scan_placed_by_its_caller,
+int32_t sc_scan_fields(io_scanner_handle scanner,
+                       const sc_fields_scan* scan_placed_by_its_caller,
                        const sc_task_context* context, sc_scan_result* result);
 
-sc_window_outcome sc_scan_window(const sc_window* window, int64_t keep_lines,
+sc_window_outcome sc_scan_window(io_scanner_handle scanner,
+                                 const sc_window* window, int64_t keep_lines,
                                  uint32_t hold_ms,
                                  const sc_task_context* context,
                                  sc_scan_result* result);
 
-sc_window_outcome sc_scan_preview(int64_t keep_lines, uint32_t hold_ms,
+sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
+                                  uint32_t hold_ms,
                                   const sc_task_context* context,
                                   sc_scan_result* result);
 

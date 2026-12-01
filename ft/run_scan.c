@@ -227,7 +227,8 @@ static int cmd_scan(const struct preset* p, long start_line_or_negative,
   request.wanted_lines_or_0_for_window = stop_after_lines_or_zero;
   request.hold_before_calibration_ms = hold_ms;
 
-  rc = sc_scan_unchecked_descriptor(&request, &run.context, &result);
+  rc = sc_scan_unchecked_descriptor(g_cli_scanner, &request, &run.context,
+                                    &result);
   if(result.has_image_flood_run) write_metadata(p->name, &result, &run.files);
   return rc == 0 ? 0 : 1;
 }
@@ -297,7 +298,7 @@ static int synth_scan(const char* name, const char* what, double ppi, long bin,
   scan.fields.lens = optic;
   scan.keep_lines = keep;
   scan.hold_ms = hold;
-  rc = sc_scan_fields(&scan, &run.context, &result);
+  rc = sc_scan_fields(g_cli_scanner, &scan, &run.context, &result);
   if(result.has_image_flood_run) write_metadata(name, &result, &run.files);
   return rc ? 1 : 0;
 }

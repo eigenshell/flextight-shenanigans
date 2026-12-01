@@ -28,20 +28,9 @@ typedef struct sc_message_target {
   void* context;
 } sc_message_target;
 
-/* Opens every candidate in turn and asks it INQUIRY (up to 8 times: a
- * fresh handle can fail its first few). Keeps the one that answers as
- * Imacon, following mode. On success g_io_open_scanner_or_none is the
- * kept handle and its answer is kept (sc_copy_kept_inquiry gives it).
- * report    called for each answer and each silent candidate; NULL: none
- * message   told (SC_MESSAGE_ERROR) about a candidate that could not be
- *           opened for a reason the user must see (busy, forbidden);
- *           NULL: silent
- * Returns the kept scanner, or device_handle IO_NO_SCANNER when none
- * answered (g_io_open_scanner_or_none is then IO_NO_SCANNER, the kept
- * answer untouched). */
-scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
-                                      sc_inquiry_report* report,
-                                      const sc_message_target* message);
+scanner_info sc_find_and_open_scanner(
+  sc_connect_mode mode, sc_inquiry_report* report_or_null,
+  const sc_message_target* told_unopenable_candidates_or_null);
 
 #define SC_KEPT_INQUIRY_LENGTH 96
 

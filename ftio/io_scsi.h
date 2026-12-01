@@ -21,8 +21,6 @@ typedef enum io_command_failure {
 typedef void io_failure_lines_function(void* caller_context,
                                        const char* newline_ended_lines);
 
-extern io_scanner_handle g_io_open_scanner_or_none;
-
 int32_t io_scsi_init(io_failure_lines_function* say, void* context);
 
 uint32_t io_candidate_count(void);
@@ -35,10 +33,7 @@ void io_close_scanner(io_scanner_handle device);
 typedef int32_t io_bytes_transferred_or_command_failure;
 
 io_bytes_transferred_or_command_failure io_send_command(
-  const uint8_t* cdb, int32_t cdb_length, uint8_t direction_or_zero_for_no_data,
-  uint8_t* data, uint32_t data_length_bytes, uint32_t timeout_ms);
-io_bytes_transferred_or_command_failure io_send_command_to_candidate(
-  io_scanner_handle candidate_device, const uint8_t* cdb, int32_t cdb_length,
+  io_scanner_handle scanner, const uint8_t* cdb, int32_t cdb_length,
   uint8_t direction_or_zero_for_no_data, uint8_t* data,
   uint32_t data_length_bytes, uint32_t timeout_ms);
 const char* io_describe_last_failure(int32_t negative_io_command_failure);
@@ -50,12 +45,10 @@ typedef enum io_read_result {
   IO_READ_TIMEOUT = -2,
   IO_READ_ERROR = -3
 } io_read_result;
-io_read_queue* io_read_queue_open(int32_t commands_in_flight,
-                                  const uint8_t read_cdb[10],
-                                  uint16_t block_length_bytes,
-                                  uint32_t timeout_ms,
-                                  io_failure_lines_function* say_every_failure,
-                                  void* context);
+io_read_queue* io_read_queue_open(
+  io_scanner_handle scanner, int32_t commands_in_flight,
+  const uint8_t read_cdb[10], uint16_t block_length_bytes, uint32_t timeout_ms,
+  io_failure_lines_function* say_every_failure, void* context);
 uint8_t* io_read_queue_buffer(io_read_queue* queue,
                               int32_t sequence_modulo_depth);
 int32_t io_read_queue_issue(io_read_queue* queue, int32_t sequence_modulo_depth,
@@ -66,7 +59,8 @@ io_read_result io_read_queue_wait(io_read_queue* queue,
                                   uint32_t* received_bytes_no_line_on_underrun);
 void io_read_queue_close(io_read_queue* queue, int32_t drain_in_flight_first);
 
-int32_t io_reset_bus_if_scanner_alone(io_failure_lines_function* say,
+int32_t io_reset_bus_if_scanner_alone(io_scanner_handle scanner,
+                                      io_failure_lines_function* say,
                                       void* context);
 
 uint32_t io_monotonic_ms(void);

@@ -107,8 +107,9 @@ static int upload_microcode(const char* file_name) {
     read_microcode_saying_nothing_before_the_loader_check(file_name, image);
   const uint8_t* image_or_null = file.outcome == READ_DONE ? image : NULL;
 
-  sc_upload_result result = sc_upload_microcode(
-    image_or_null, file.bytes_read, &g_cli_messages, cli_print_inquiry_answer);
+  sc_upload_result result =
+    sc_upload_microcode(&g_cli_scanner, image_or_null, file.bytes_read,
+                        &g_cli_messages, cli_print_inquiry_answer);
   switch(result) {
     case SC_UPLOAD_DONE:
       return 0;

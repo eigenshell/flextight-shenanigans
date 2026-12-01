@@ -1,7 +1,4 @@
 1 sancho/api/sc_api.h
-1 sancho/api/sc_api_reply.c
-11 sancho/core/sancho.h
-1 sancho/core/sc_firmware.h
 5 sancho/core/sc_internal.h
 4 sancho/core/sc_window.c
 7 sancho/pico/io_scsi_pico.c
@@ -12,10 +9,6 @@
 3 sancho/pico/sc_pico_scsi.h
 2 sancho/pico/sc_pico_server_main.c
 5 sancho/server/ftwebd.c
-4 sancho/server/scanner.c
-1 sancho/setup/sc_microcode.c
-10 sancho/setup/sc_microcode.h
 3 sancho/setup/sc_setup.c
 1 sancho/setup/sc_setup.h
-1 sancho/update/sc_slot.c
 2 sancho/update/sc_update.c

@@ -39,6 +39,7 @@ typedef enum { UPLOAD_IDLE, UPLOAD_UPLOADING, UPLOAD_FAILED } upload_state;
 typedef enum { OPENED, NOT_ANSWERED, UPLOAD_REFUSED } open_state;
 
 typedef struct executor_only_state {
+  io_scanner_handle scanner;
   bool is_lost;
   bool is_cold;
   bool is_quiet;
@@ -48,12 +49,12 @@ typedef struct executor_only_state {
 
 typedef struct shared_under_lock_state {
   sc_lock lock;
-  bool is_stored;
   const ft_microcode_entry* entry;
+  bool is_stored;
+  bool is_posting;
   seen_scanner scanner;
   upload_state upload;
   char error[ERROR_MAX];
-  bool is_posting;
 } shared_under_lock_state;
 
 static struct {
@@ -150,8 +151,8 @@ static int32_t upload_microcode(void) {
     return -1;
   }
   note_upload(UPLOAD_UPLOADING, NULL);
-  sc_upload_result result =
-    sc_upload_microcode(image, FT_MICROCODE_BYTES, words(), NULL);
+  sc_upload_result result = sc_upload_microcode(
+    &S.executor.scanner, image, FT_MICROCODE_BYTES, words(), NULL);
   switch(result) {
     case SC_UPLOAD_DONE:
       say("sancho: microcode running\n");
@@ -176,17 +177,16 @@ static int32_t upload_microcode(void) {
 }
 
 static void close_scanner(void) {
-  if(g_io_open_scanner_or_none != IO_NO_SCANNER)
-    io_close_scanner(g_io_open_scanner_or_none);
-  g_io_open_scanner_or_none = IO_NO_SCANNER;
+  if(S.executor.scanner != IO_NO_SCANNER) io_close_scanner(S.executor.scanner);
+  S.executor.scanner = IO_NO_SCANNER;
 }
 
 static int32_t reopen_uploading_to_a_loader(void) {
   close_scanner();
   S.executor.is_quiet = S.executor.last_open == NOT_ANSWERED;
-  scanner_info info =
-    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, words());
-  if(info.device_handle == IO_NO_SCANNER) {
+  S.executor.scanner =
+    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, words()).device_handle;
+  if(S.executor.scanner == IO_NO_SCANNER) {
     say("sancho: no scanner answered\n");
     S.executor.is_quiet = false;
     S.executor.last_open = NOT_ANSWERED;
@@ -248,8 +248,8 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
     memset(result, 0, sizeof *result);
     return SC_WINDOW_FAILED;
   }
-  sc_window_outcome outcome =
-    sc_scan_window(window, keep_lines, next_hold(hold_ms), task, result);
+  sc_window_outcome outcome = sc_scan_window(
+    S.executor.scanner, window, keep_lines, next_hold(hold_ms), task, result);
   note_outcome(outcome, task);
   return outcome;
 }
@@ -263,8 +263,8 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
     memset(result, 0, sizeof *result);
     return SC_WINDOW_FAILED;
   }
-  sc_window_outcome outcome =
-    sc_scan_preview(keep_lines, next_hold(hold_ms), task, result);
+  sc_window_outcome outcome = sc_scan_preview(S.executor.scanner, keep_lines,
+                                              next_hold(hold_ms), task, result);
   note_outcome(outcome, task);
   return outcome;
 }
@@ -272,7 +272,7 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
 static int32_t park(void* context, const sc_message_target* message) {
   (void)context;
   if(is_ready() == false) return -1;
-  int32_t answer = sc_park(message);
+  int32_t answer = sc_park(S.executor.scanner, message);
   if(answer != 0) S.executor.is_lost = true;
   return answer;
 }
@@ -308,9 +308,9 @@ static void bring_up_after_post_job(void* context) {
 static sc_queue_scanner get_scanner_for_queue(void) {
   sc_queue_scanner scanner;
   memset(&scanner, 0, sizeof scanner);
-  scanner.scan_window_or_null = scan_window;
-  scanner.scan_preview_or_null = scan_preview;
-  scanner.park_or_null = park;
+  scanner.scan_window = scan_window;
+  scanner.scan_preview = scan_preview;
+  scanner.park = park;
   return scanner;
 }
 
@@ -320,6 +320,7 @@ static void find_stored_image(const sc_flash* data, sc_message_target message,
   S.data = data;
   S.message = message;
   S.events_told_outside_lock = events_told_outside_lock;
+  S.executor.scanner = IO_NO_SCANNER;
   S.executor.is_lost = true;
   S.executor.last_open = OPENED;
   sc_lock_init(&S.shared.lock, "microcode state", SC_LOCK_HELD_ALONE);

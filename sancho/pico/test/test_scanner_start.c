@@ -44,7 +44,6 @@ static uint8_t stored_image[FT_MICROCODE_BYTES];
 const ft_microcode_entry ft_microcode_tested[] = {
   {"00", "3.0.test", "Precision II"}};
 const uint32_t ft_microcode_tested_count = 1;
-io_scanner_handle g_io_open_scanner_or_none = IO_NO_SCANNER;
 
 static void note_step(start_step step) {
   CHECK(step_count < STEPS_MAX);
@@ -85,9 +84,9 @@ ft_microcode_match ft_check_microcode(const uint8_t* file_bytes_or_null,
 void sc_queue_init(sc_queue* queue, const sc_queue_config* config) {
   memset(queue, 0, sizeof *queue);
   queue->config = *config;
-  is_scanner_in_queue_config = config->scanner.scan_window_or_null != NULL &&
-                               config->scanner.scan_preview_or_null != NULL &&
-                               config->scanner.park_or_null != NULL;
+  is_scanner_in_queue_config = config->scanner.scan_window != NULL &&
+                               config->scanner.scan_preview != NULL &&
+                               config->scanner.park != NULL;
   note_step(STEP_QUEUE_MADE);
 }
 
@@ -151,12 +150,12 @@ bool ft_is_loader(const uint8_t* inquiry_data, size_t inquiry_length_bytes) {
 
 void io_close_scanner(io_scanner_handle device) { (void)device; }
 
-scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
-                                      sc_inquiry_report* report,
-                                      const sc_message_target* message) {
+scanner_info sc_find_and_open_scanner(
+  sc_connect_mode mode, sc_inquiry_report* report_or_null,
+  const sc_message_target* told_unopenable_candidates_or_null) {
   (void)mode;
-  (void)report;
-  (void)message;
+  (void)report_or_null;
+  (void)told_unopenable_candidates_or_null;
   scanner_info info;
   memset(&info, 0, sizeof info);
   info.device_handle = IO_NO_SCANNER;
@@ -168,10 +167,12 @@ int32_t sc_copy_kept_inquiry(uint8_t response_out[SC_KEPT_INQUIRY_LENGTH]) {
   return 0;
 }
 
-sc_upload_result sc_upload_microcode(const uint8_t* image_or_null,
+sc_upload_result sc_upload_microcode(io_scanner_handle* scanner_reopened,
+                                     const uint8_t* image_or_null,
                                      size_t length,
                                      const sc_message_target* message_or_null,
                                      sc_inquiry_report* report) {
+  (void)scanner_reopened;
   (void)image_or_null;
   (void)length;
   (void)message_or_null;
@@ -194,15 +195,18 @@ sc_microcode_saved sc_microcode_store_save(const sc_flash* flash,
   return SC_MICROCODE_SAVE_FAILED;
 }
 
-int32_t sc_park(const sc_message_target* message) {
+int32_t sc_park(io_scanner_handle scanner, const sc_message_target* message) {
+  (void)scanner;
   (void)message;
   return 0;
 }
 
-sc_window_outcome sc_scan_window(const sc_window* window, int64_t keep_lines,
+sc_window_outcome sc_scan_window(io_scanner_handle scanner,
+                                 const sc_window* window, int64_t keep_lines,
                                  uint32_t hold_ms,
                                  const sc_task_context* context,
                                  sc_scan_result* result) {
+  (void)scanner;
   (void)window;
   (void)keep_lines;
   (void)hold_ms;
@@ -211,9 +215,11 @@ sc_window_outcome sc_scan_window(const sc_window* window, int64_t keep_lines,
   return SC_WINDOW_FAILED;
 }
 
-sc_window_outcome sc_scan_preview(int64_t keep_lines, uint32_t hold_ms,
+sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
+                                  uint32_t hold_ms,
                                   const sc_task_context* context,
                                   sc_scan_result* result) {
+  (void)scanner;
   (void)keep_lines;
   (void)hold_ms;
   (void)context;

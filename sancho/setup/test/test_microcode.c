@@ -40,6 +40,7 @@ static uint8_t image_a[FT_MICROCODE_BYTES];
 static uint8_t image_b[FT_MICROCODE_BYTES];
 static uint8_t scratch[FT_MICROCODE_BYTES];
 static sc_microcode state;
+static uint8_t reply_json[SC_MICROCODE_JSON_REPLY_MAX];
 static uint32_t g_cadence_start_ms;
 static uint32_t g_cadence_now_ms;
 
@@ -79,7 +80,7 @@ static sc_setup_reply ask(const char* method, const char* path,
                           const uint8_t* body, uint32_t length) {
   sc_setup_reply reply;
   memset(&reply, 0xA5, sizeof reply);
-  sc_microcode_handle(&state, method, path, body, length, 0, &reply);
+  sc_microcode_handle(&state, method, path, body, length, reply_json, &reply);
   return reply;
 }
 
@@ -264,6 +265,20 @@ static void test_api_with_nothing_stored(void) {
   CHECK(reply.location == NULL);
 }
 
+static void test_each_reply_body_stays_in_the_buffer_its_caller_gave(void) {
+  static uint8_t first_json[SC_MICROCODE_JSON_REPLY_MAX];
+  static uint8_t second_json[SC_MICROCODE_JSON_REPLY_MAX];
+  sc_setup_reply first;
+  sc_setup_reply second;
+  sc_microcode_handle(&state, "GET", "/nothing", NULL, 0, first_json, &first);
+  sc_microcode_handle(&state, "PUT", "/setup/microcode", NULL, 0, second_json,
+                      &second);
+  CHECK(first.body == first_json);
+  CHECK(second.body == second_json);
+  check_reply(&first, 404, "{\"error\":\"not found\"}");
+  check_reply(&second, 405, "{\"error\":\"method not allowed\"}");
+}
+
 static void test_root_serves_the_gzipped_page(void) {
   sc_setup_reply reply = ask("GET", "/", NULL, 0);
   CHECK(reply.status == 200);
@@ -291,12 +306,13 @@ static void test_api_refusals_store_nothing(void) {
   CHECK(sc_microcode_takes_body("POST", "/setup/microcode?a"));
   CHECK(sc_microcode_takes_body("GET", "/setup/microcode") == false);
   CHECK(sc_microcode_takes_body("POST", "/") == false);
-  CHECK(sc_microcode_refuse_size(&state, 70000, &reply));
+  CHECK(sc_microcode_refuse_size(70000, reply_json, &reply));
   check_reply(&reply, 400, "{\"error\":\"size\",\"size\":70000}");
-  CHECK(sc_microcode_refuse_size(&state, 0, &reply));
+  CHECK(sc_microcode_refuse_size(0, reply_json, &reply));
   check_reply(&reply, 400, "{\"error\":\"size\",\"size\":0}");
-  CHECK(sc_microcode_refuse_size(&state, FT_MICROCODE_BYTES, &reply) == false);
-  sc_microcode_refuse_busy(&state, "busy: a \"USB\" host", &reply);
+  CHECK(sc_microcode_refuse_size(FT_MICROCODE_BYTES, reply_json, &reply) ==
+        false);
+  sc_microcode_refuse_busy("busy: a \"USB\" host", reply_json, &reply);
   check_reply(&reply, 409, "{\"error\":\"busy: a \\\"USB\\\" host\"}");
   reply = ask("GET", "/nothing", NULL, 0);
   check_reply(&reply, 404, "{\"error\":\"not found\"}");
@@ -379,7 +395,7 @@ static void test_busy_reason_too_long_for_a_reply_says_reply_too_long(void) {
   memset(reason, 'x', sizeof reason - 1);
   reason[sizeof reason - 1] = 0;
   sc_setup_reply reply;
-  sc_microcode_refuse_busy(&state, reason, &reply);
+  sc_microcode_refuse_busy(reason, reply_json, &reply);
   check_reply(&reply, 409, "{\"error\":\"reply too long\"}");
 }
 
@@ -495,6 +511,7 @@ int main(void) {
   test_loader_gets_no_dropped_image();
   test_copy_changed_under_its_crc_is_never_read();
   test_api_with_nothing_stored();
+  test_each_reply_body_stays_in_the_buffer_its_caller_gave();
   test_root_serves_the_gzipped_page();
   test_api_refusals_store_nothing();
   test_stored_with_no_scanner_is_kept_and_asks_a_probe();

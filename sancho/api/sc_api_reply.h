@@ -65,9 +65,13 @@ void sc_api_reply_pieces(sc_api_reply* reply, int code, const char* type,
                          sc_api_pieces_function* pieces,
                          sc_api_end_function* end_or_null, void* state);
 
-void sc_api_reply_memory(sc_api_reply* reply, int code, const char* type,
-                         const char* cache, const void* bytes, size_t n,
-                         void (*release_or_null)(void* bytes));
+void sc_api_reply_borrowed(sc_api_reply* reply, int code, const char* type,
+                           const char* cache,
+                           const void* bytes_outliving_the_reply, size_t n);
+
+void sc_api_reply_owned(sc_api_reply* reply, int code, const char* type,
+                        const char* cache, void* bytes_released_at_the_end,
+                        size_t n, void (*release)(void* bytes));
 
 void sc_api_reply_stream(sc_api_reply* reply, int code, const char* type,
                          const char* cache, sc_api_stream_function* stream,

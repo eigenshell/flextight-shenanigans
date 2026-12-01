@@ -32,7 +32,7 @@ typedef struct sc_flood {
   const sc_message_target* message;
 } sc_flood;
 
-int64_t sc_read_flood(int64_t total_lines, uint16_t line_bytes,
-                      const sc_flood* flood);
+int64_t sc_read_flood(io_scanner_handle scanner, int64_t total_lines,
+                      uint16_t line_bytes, const sc_flood* flood);
 
 #endif

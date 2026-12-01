@@ -24,8 +24,6 @@
 #define NO_ANSWERED_ID (-1)
 #define ERROR_TEXT_CAPACITY 160
 
-io_scanner_handle g_io_open_scanner_or_none = IO_NO_SCANNER;
-
 static const sc_pico_scsi_bus_ops* bus = NULL;
 static bool is_parity_check_off[TARGET_ID_COUNT];
 static int32_t last_answered_id = NO_ANSWERED_ID;
@@ -110,7 +108,6 @@ void io_scsi_pico_start(const sc_pico_scsi_bus_ops* clock_and_idle_bus_ops) {
   counted_us_since_first_reading = 0;
   is_clock_started = false;
   memset(&last_failure, 0, sizeof last_failure);
-  g_io_open_scanner_or_none = IO_NO_SCANNER;
 }
 
 uint32_t io_candidate_count(void) { return TARGET_ID_COUNT; }
@@ -149,19 +146,9 @@ io_scanner_handle io_open_candidate(uint32_t index,
 
 void io_close_scanner(io_scanner_handle device) { (void)device; }
 
-int32_t io_send_command(const uint8_t* cdb, int32_t cdb_length, uint8_t dir,
-                        uint8_t* data, uint32_t data_length,
-                        uint32_t timeout_ms) {
-  return io_send_command_to_candidate(g_io_open_scanner_or_none, cdb,
-                                      cdb_length, dir, data, data_length,
-                                      timeout_ms);
-}
-
-int32_t io_send_command_to_candidate(io_scanner_handle device,
-                                     const uint8_t* cdb, int32_t cdb_length,
-                                     uint8_t dir, uint8_t* data,
-                                     uint32_t data_length,
-                                     uint32_t timeout_ms) {
+int32_t io_send_command(io_scanner_handle device, const uint8_t* cdb,
+                        int32_t cdb_length, uint8_t dir, uint8_t* data,
+                        uint32_t data_length, uint32_t timeout_ms) {
   if(bus == NULL ||
      device < 0 ||
      device >= TARGET_ID_COUNT ||
@@ -277,6 +264,7 @@ void io_sleep_ms(uint32_t ms) {
  * scanner idles while a block is handed on (Part G measures and tunes
  * the data-in throughput). The buffer is the heap's while it is open. */
 struct io_read_queue {
+  io_scanner_handle scanner;
   uint8_t cdb[10];
   uint16_t block_length;
   uint32_t timeout_ms;
@@ -285,8 +273,9 @@ struct io_read_queue {
   uint8_t* buffer;
 };
 
-io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
-                                  uint16_t block_length, uint32_t timeout_ms,
+io_read_queue* io_read_queue_open(io_scanner_handle scanner, int32_t depth,
+                                  const uint8_t cdb[10], uint16_t block_length,
+                                  uint32_t timeout_ms,
                                   io_failure_lines_function* say,
                                   void* context) {
   if(depth < 1 || block_length == 0) return NULL;
@@ -298,6 +287,7 @@ io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
     free(queue);
     return NULL;
   }
+  queue->scanner = scanner;
   memcpy(queue->cdb, cdb, sizeof queue->cdb);
   queue->block_length = block_length;
   queue->timeout_ms = timeout_ms;
@@ -322,9 +312,9 @@ io_read_result io_read_queue_wait(io_read_queue* queue, int32_t slot, long seq,
                                   uint32_t timeout_ms, uint32_t* got) {
   (void)slot;
   (void)timeout_ms;
-  int32_t answer =
-    io_send_command(queue->cdb, sizeof queue->cdb, IO_FROM_DEVICE,
-                    queue->buffer, queue->block_length, queue->timeout_ms);
+  int32_t answer = io_send_command(
+    queue->scanner, queue->cdb, sizeof queue->cdb, IO_FROM_DEVICE,
+    queue->buffer, queue->block_length, queue->timeout_ms);
   *got = 0;
   if(answer >= 0) {
     *got = (uint32_t)answer;

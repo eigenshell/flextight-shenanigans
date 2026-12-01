@@ -4,22 +4,27 @@
 
 #include <stdint.h>
 
+#include "io_scsi.h"
+
 #define SC_COMMAND_TIMEOUT_MS 5000
 #define SC_INQUIRY_LENGTH 96
 #define SC_SET_WINDOW_DESCRIPTOR_BYTES 84
 
-int32_t sc_send_inquiry(uint8_t response_zeroed_first[SC_INQUIRY_LENGTH]);
+int32_t sc_send_inquiry(io_scanner_handle scanner,
+                        uint8_t response_zeroed_first[SC_INQUIRY_LENGTH]);
 
-int32_t sc_poll_scanner_ready(void);
+int32_t sc_poll_scanner_ready(io_scanner_handle scanner);
 
 const char* sc_name_scanner_ready_status(uint32_t status);
 
 int32_t sc_send_window(
+  io_scanner_handle scanner,
   const uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES]);
 
 int32_t sc_write_and_let_the_main_loop_run_it(
-  const uint8_t write_buffer_command[10], const uint8_t* packet,
-  uint32_t packet_length_bytes, uint32_t timeout_ms, uint32_t settle_ms);
+  io_scanner_handle scanner, const uint8_t write_buffer_command[10],
+  const uint8_t* packet, uint32_t packet_length_bytes, uint32_t timeout_ms,
+  uint32_t settle_ms);
 
 typedef struct sc_read_buffer_page {
   uint8_t segment_high_byte;
@@ -32,11 +37,12 @@ typedef struct sc_read_buffer_page {
 extern const sc_read_buffer_page
   sc_flexcolor_page_burst[SC_FLEXCOLOR_PAGE_BURST_COUNT];
 
-int32_t sc_read_page(const sc_read_buffer_page* page,
+int32_t sc_read_page(io_scanner_handle scanner, const sc_read_buffer_page* page,
                      uint8_t* page_length_bytes_zeroed_first);
 
 #define SC_FAULTY_PIXELS_LENGTH 0x13e
 
-int32_t sc_read_faulty_pixels(uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]);
+int32_t sc_read_faulty_pixels(io_scanner_handle scanner,
+                              uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]);
 
 #endif

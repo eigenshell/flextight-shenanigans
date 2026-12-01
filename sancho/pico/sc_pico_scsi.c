@@ -40,6 +40,10 @@ _Static_assert(SC_PICO_SCSI_AUTOSENSE_BYTES <= 0xffu,
 #define PHASE_WEIGHT_IO 1u
 
 #define REQUEST_SENSE 0x03
+#define SET_WINDOW 0x24
+#define WRITE_BUFFER 0x3b
+#define TEN_BYTE_CDB_LENGTH 10
+#define DATA_OUT_COUNT_BE24_FIRST_BYTE 6
 #define REQUEST_SENSE_CDB_LENGTH 6
 #define REQUEST_SENSE_ALLOCATION_BYTE 4
 
@@ -89,6 +93,7 @@ typedef struct command_progress {
   uint32_t last_idle_call_us;
   uint32_t next_cdb_index;
   uint32_t next_data_index;
+  uint32_t data_out_end_after_zero_padding;
   uint32_t saved_data_index;
   uint32_t message_bytes_to_skip;
   bool is_extended_length_next;
@@ -311,13 +316,14 @@ static bool RUN_FROM_RAM(move_data_in_bytes)(command_progress* progress,
 
 static bool RUN_FROM_RAM(move_data_out_byte)(command_progress* progress) {
   const sc_pico_scsi_command* command = progress->command;
-  bool is_wanted = command->direction == SC_PICO_SCSI_DATA_OUT &&
-                   progress->next_data_index < command->data_length &&
-                   progress->is_recovering == false;
+  bool is_wanted =
+    command->direction == SC_PICO_SCSI_DATA_OUT &&
+    progress->next_data_index < progress->data_out_end_after_zero_padding &&
+    progress->is_recovering == false;
   uint8_t byte = 0;
-  if(is_wanted) {
+  if(is_wanted && progress->next_data_index < command->data_length) {
     byte = command->data_out[progress->next_data_index];
-  } else if(progress->is_recovering == false) {
+  } else if(is_wanted == false && progress->is_recovering == false) {
     progress->has_overrun = true;
   }
   bool is_taken = send_byte(progress, byte);
@@ -514,6 +520,29 @@ static bool is_command_valid(const sc_pico_scsi_command* command) {
   return false;
 }
 
+static uint32_t get_data_out_bytes_the_cdb_counts(
+  const sc_pico_scsi_command* command) {
+  bool is_counted_in_bytes_6_to_8 =
+    command->cdb_length == TEN_BYTE_CDB_LENGTH &&
+    (command->cdb[0] == SET_WINDOW || command->cdb[0] == WRITE_BUFFER);
+  if(is_counted_in_bytes_6_to_8 == false) return 0;
+  const uint8_t* count = command->cdb + DATA_OUT_COUNT_BE24_FIRST_BYTE;
+  return ((uint32_t)count[0] << 16) | ((uint32_t)count[1] << 8) | count[2];
+}
+
+static uint32_t get_data_out_end_padded_with_zeros_to_the_cdbs_count(
+  const sc_pico_scsi_command* command) {
+  if(command->direction != SC_PICO_SCSI_DATA_OUT) return command->data_length;
+  uint32_t counted = get_data_out_bytes_the_cdb_counts(command);
+  return counted > command->data_length ? counted : command->data_length;
+}
+
+static uint32_t get_callers_bytes_moved(const command_progress* progress) {
+  uint32_t data_length = progress->command->data_length;
+  if(progress->next_data_index > data_length) return data_length;
+  return progress->next_data_index;
+}
+
 static sc_pico_scsi_outcome decide_outcome(const command_progress* progress) {
   if(progress->is_recovering) return SC_PICO_SCSI_TIMEOUT;
   if(progress->has_parity_error) return SC_PICO_SCSI_PARITY;
@@ -536,6 +565,8 @@ static sc_pico_scsi_result run_command_without_autosense(
     progress.result.outcome = SC_PICO_SCSI_BAD_REQUEST;
     return progress.result;
   }
+  progress.data_out_end_after_zero_padding =
+    get_data_out_end_padded_with_zeros_to_the_cdbs_count(command);
 
   uint32_t timeout_ms = command->timeout_ms;
   if(timeout_ms == 0) timeout_ms = SC_PICO_SCSI_DEFAULT_TIMEOUT_MS;
@@ -554,7 +585,7 @@ static sc_pico_scsi_result run_command_without_autosense(
   }
   start_deadline(&progress, timeout_us);
   run_phases(&progress);
-  progress.result.transferred_bytes = progress.next_data_index;
+  progress.result.transferred_bytes = get_callers_bytes_moved(&progress);
   progress.result.elapsed_us = now_us() - started_us;
   progress.result.outcome = decide_outcome(&progress);
   return progress.result;

@@ -34,9 +34,9 @@ static int32_t read_scan_state(void) {
   uint8_t inquiry_response[INQUIRY_LENGTH];
   memset(inquiry_response, 0, sizeof inquiry_response);
 
-  int response = io_send_command(inquiry_command, sizeof inquiry_command,
-                                 IO_FROM_DEVICE, inquiry_response,
-                                 sizeof inquiry_response, COMMAND_TIMEOUT_MS);
+  int response = io_send_command(
+    g_cli_scanner, inquiry_command, sizeof inquiry_command, IO_FROM_DEVICE,
+    inquiry_response, sizeof inquiry_response, COMMAND_TIMEOUT_MS);
   bool answer_reaches_the_scan_state = response > INQUIRY_SCAN_STATE_OFFSET;
   if(answer_reaches_the_scan_state == false) {
     return SCAN_STATE_UNKNOWN;
@@ -62,8 +62,8 @@ static poke_result poke_and_verify(uint32_t offset_in_data_segment,
 
   uint32_t accepted_packet_length = (uint32_t)packet_length;
   int response = sc_write_and_let_the_main_loop_run_it(
-    write_command, write_packet, accepted_packet_length, COMMAND_TIMEOUT_MS,
-    settle_ms);
+    g_cli_scanner, write_command, write_packet, accepted_packet_length,
+    COMMAND_TIMEOUT_MS, settle_ms);
   if(response < 0) {
     *failed_io_result_or_zero = response;
     return POKE_SEND_FAILED;
@@ -75,8 +75,9 @@ static poke_result poke_and_verify(uint32_t offset_in_data_segment,
     return POKE_REFUSED_NOTHING_SENT;
   }
   memset(read_back, 0, length_bytes);
-  response = io_send_command(peek_command, sizeof peek_command, IO_FROM_DEVICE,
-                             read_back, length_bytes, COMMAND_TIMEOUT_MS);
+  response = io_send_command(g_cli_scanner, peek_command, sizeof peek_command,
+                             IO_FROM_DEVICE, read_back, length_bytes,
+                             COMMAND_TIMEOUT_MS);
   if(response < 0) {
     *failed_io_result_or_zero = response;
     return POKE_READ_BACK_FAILED;
