@@ -22,10 +22,8 @@ jobs:
     container:
       image: node:26-trixie
     steps:
-      # CI_PUSH_TOKEN (a repository secret, a token of a user who may push)
-      # makes the fix commit start its own run; the automatic token's push
-      # starts none, so the fixed commit would carry no checks.
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out with CI_PUSH_TOKEN, so a pushed format fix starts its own checked run
+        uses: https://github.com/actions/checkout@v7
         with:
           token: ${{ secrets.CI_PUSH_TOKEN || github.token }}
       - uses: https://github.com/astral-sh/setup-uv@v10.3.3

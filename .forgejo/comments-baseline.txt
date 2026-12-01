@@ -1,6 +1,6 @@
 3 .forgejo/runner/compose.yml
 1 .forgejo/runner/config.yml
-5 .forgejo/workflows/ci.yml
+2 .forgejo/workflows/ci.yml
 5 ft/cmd_maint.c
 6 ft/live.c
 4 ft/microcode.c
