@@ -52,11 +52,12 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
       .then(() => (q.dead ? null : f()))
       .catch((e) => wrFail(q, errText(e)));
   };
+  const holdTheWindowsPartPastADropThatEmptiesTdParts = () => {
+    if (!q.p) q.p = td.parts[0];
+  };
   const drain = async () => {
     try {
-      // the window's part, held here: a drop (SD.drop) empties td.parts
-      // before its failure reaches this writer
-      if (!q.p) q.p = td.parts[0];
+      holdTheWindowsPartPastADropThatEmptiesTdParts();
       if (q.blks.length && !q.begun) await wrBegin(q, q.p);
       if (!q.t0) q.t0 = Date.now();
       while (!q.dead && !q.halt && q.blks.length) {
@@ -81,7 +82,7 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
     q.draining = 1;
     run(drain);
   };
-  td.onWithReplay((e) => {
+  td.onEachInTurnWithReplay((e) => {
     if (e.p && e.p.crop) return;
     if (e.ev === "blk") {
       q.blks.push(e.b);
@@ -206,9 +207,11 @@ async function wrDngClose(q, f) {
   const ch = scanChange({ op: "raw", n: f.n, base: f.base, bytes: d.bytes, sha256: d.sha256,
                           task: q.id, boot: q.boot });
   recordFrameWrittenByTask(taskKey(q.boot, q.id), f.n);
-  // a rescan's older DNG goes once scan.json names the new one (Q6)
-  const dir = q.dir;
-  Promise.all([ch, scanSave()]).then(([r, ok]) => ok && r && r.gone.forEach((g) => scanGone(dir, g)));
+  deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, ch);
+}
+function deleteTheOlderFilesOnceScanJsonNamesTheNew(dir, change) {
+  return Promise.all([change, scanSave()]).then(([r, ok]) =>
+    ok && r ? Promise.all(r.gone.map((g) => scanGone(dir, g))) : null);
 }
 async function wrJpegClose(q, f) {
   const x = f.jpg,
@@ -252,9 +255,7 @@ function wrDone(q, f) {
   scanning.delete(f.n);
   const out = f.jpg && f.jpg.done && f.jpg.out;
   if (out && openScan && openScanId === q.s) {
-    const dir = q.dir,
-      ch = scanChange({ op: "out", n: f.n, out });
-    Promise.all([ch, scanSave()]).then(([r, ok]) => ok && r && r.gone.forEach((g) => scanGone(dir, g)));
+    deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, scanChange({ op: "out", n: f.n, out }));
     const jpegAgainFromWholeDng = dustOf(f.n) || !sameDetail(out.detail, nrOf(f.n));
     if (jpegAgainFromWholeDng) outRender(q.s, f.n);
   }

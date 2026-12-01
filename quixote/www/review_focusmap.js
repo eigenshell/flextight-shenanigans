@@ -33,7 +33,7 @@ function edgeFollow(j, td) {
   const s = cur;
   let edgeBegun = 0,
     bad = 0;
-  td.onWithReplay(async (e) => {
+  td.onEachInTurnWithReplay(async (e) => {
     if (s !== cur || bad || (e.p && e.p.crop)) return;
     try {
       if (e.ev === "lines") {

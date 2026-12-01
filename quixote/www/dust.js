@@ -10,6 +10,7 @@ const DUST_MIN_MEAN_DENSITY = 0.03,
 const DUST_SPOT_WALK_RADIUS = 5;
 const DUST_PREP_MEDIAN_FIRST_WORD = 5;
 const DUST_UNET_LEVELS = 5;
+const SPARE_SAMPLES_FOR_A_BAND_WRITE_IN_WHOLE_U32S = 2;
 const WEBGPU_DEFAULT_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 256;
 const DUST_UNIFORM_SLOT_BYTES = WEBGPU_DEFAULT_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
   DUST_SLOTS_PER_STAGE = 32;
@@ -469,12 +470,9 @@ function dustMake(net, W, H, plan) {
   });
   if (slotNext > 2 * DUST_SLOTS_PER_STAGE) throw new Error("dust removal: " + slotNext + " slots");
 
-  // the input rows held (frame rows stTop .. stTop + stRows; 2 samples
-  // spare: a band's write rounds up to whole u32s); a tile's median per
-  // colour from them (a histogram of the 16-bit samples)
-  let st = new Uint16Array(2),
-    stTop = 0,
-    stRows = 0,
+  let heldSamples = new Uint16Array(SPARE_SAMPLES_FOR_A_BAND_WRITE_IN_WHOLE_U32S),
+    heldTopRow = 0,
+    heldRowCount = 0,
     got = 0,
     next = 0,
     dead = false;
@@ -483,7 +481,7 @@ function dustMake(net, W, H, plan) {
   function medianDensityFromSampleHistogram(c, y0, y1, xa, xb) {
     hist.fill(0);
     for (let y = y0; y < y1; y++)
-      for (let i = ((y - stTop) * W + xa) * 3 + c, e = i + (xb - xa) * 3; i < e; i += 3) hist[st[i]]++;
+      for (let i = ((y - heldTopRow) * W + xa) * 3 + c, e = i + (xb - xa) * 3; i < e; i += 3) hist[heldSamples[i]]++;
     const n = (y1 - y0) * (xb - xa),
       lowerMiddleRank = (n - 1) >> 1,
       upperMiddleRank = n >> 1;
@@ -498,25 +496,25 @@ function dustMake(net, W, H, plan) {
     return Math.fround((density(a) + density(b)) / 2);
   }
   function hold(v) {
-    const need = stRows * rowSamples + v.length + 2;
-    if (need > st.length) {
-      const grown = new Uint16Array(Math.max(need, st.length * 2));
-      grown.set(st.subarray(0, stRows * rowSamples));
-      st = grown;
+    const need = heldRowCount * rowSamples + v.length + SPARE_SAMPLES_FOR_A_BAND_WRITE_IN_WHOLE_U32S;
+    if (need > heldSamples.length) {
+      const grown = new Uint16Array(Math.max(need, heldSamples.length * 2));
+      grown.set(heldSamples.subarray(0, heldRowCount * rowSamples));
+      heldSamples = grown;
     }
-    st.set(v, stRows * rowSamples);
-    stRows += v.length / rowSamples;
+    heldSamples.set(v, heldRowCount * rowSamples);
+    heldRowCount += v.length / rowSamples;
   }
   function drop(top) {
-    if (top <= stTop) return;
-    const k = top - stTop;
-    st.copyWithin(0, k * rowSamples, stRows * rowSamples);
-    stRows -= k;
-    stTop = top;
+    if (top <= heldTopRow) return;
+    const k = top - heldTopRow;
+    heldSamples.copyWithin(0, k * rowSamples, heldRowCount * rowSamples);
+    heldRowCount -= k;
+    heldTopRow = top;
   }
 
   async function tileRow(row) {
-    dev.queue.writeBuffer(band, 0, st, (row.top - stTop) * rowSamples, row.samples);
+    dev.queue.writeBuffer(band, 0, heldSamples, (row.top - heldTopRow) * rowSamples, row.samples);
     if (row.carry) {
       const e = dev.createCommandEncoder();
       e.copyBufferToBuffer(lifts[1 - row.lift], row.carry[0], lifts[row.lift], 0, row.carry[1]);

@@ -3,11 +3,7 @@
 
 let lastQ = { tasks: [] };
 const eventSourceGaveUpReconnecting = (source) => source.readyState === EventSource.CLOSED;
-// the strip whose review has reset the scan's state and handles its
-// queue from here on (review: its snapshot replayed); until then a
-// snapshot only becomes lastQ: a task pulled before the reset would be
-// let go by it (its writer failed, stripTasksById cleared) and not pulled again
-let reviewed = "";
+let stripWhoseReviewHandlesItsQueue = "";
 const taskOf = (s, name) =>
   lastQ.tasks.find((x) => x.strip === s && x.name === name);
 const sdOpen = (s, name) => {
@@ -90,7 +86,7 @@ const qStep = (q, now) =>
     strip: cur,
     review: location.hash.slice(1, 3) === "s=",
     control: ctl(),
-    reviewed,
+    reviewed: stripWhoseReviewHandlesItsQueue,
     full: queueFull,
     preview_live: !!streamedPreview.live,
     took_over: [...tasksEndedByOurTakeOver],

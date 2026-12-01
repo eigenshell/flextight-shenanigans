@@ -93,19 +93,16 @@ async function postPlan(frameNumbers, isRescan) {
       return st(p.full, 1);
     }
     const j = Object.assign({ id: o.id }, p.record);
-    own(j);
+    ownSentTaskMergedIntoTheEventThatCameFirst(j);
     if (p.say) st(p.say);
     if (p.focus) focusPut(j, p.focus);
   }
 }
-// a task this page sent: the event stream may have brought it first
-// (without what the page sent): merged there; a sweep already waiting is
-// answered now
-function own(j) {
-  const x = stripTasksById.get(j.id);
-  if (x) {
-    for (const k of ["body", "keys", "dof", "rescan", ...FOCUS_MAP_TASK_KEYS]) x[k] = j[k];
-    j = x;
+function ownSentTaskMergedIntoTheEventThatCameFirst(j) {
+  const taskTheEventStreamBroughtFirst = stripTasksById.get(j.id);
+  if (taskTheEventStreamBroughtFirst) {
+    for (const k of TASK_KEYS_ONLY_THE_SENDING_PAGE_KNOWS) taskTheEventStreamBroughtFirst[k] = j[k];
+    j = taskTheEventStreamBroughtFirst;
   } else stripTasksById.set(j.id, j);
   keep(j);
   if (j.srv === "waiting") answer(j);
@@ -113,6 +110,7 @@ function own(j) {
 }
 const FOCUS_MAP_TASK_KEYS = ["src", "bucket", "scan", "step", "width", "reference",
   "typical", "lean", "frame", "band", "found"];
+const TASK_KEYS_ONLY_THE_SENDING_PAGE_KNOWS = ["body", "keys", "dof", "rescan", ...FOCUS_MAP_TASK_KEYS];
 const keep = (j) =>
   ss(
     "t:" + cur + ":" + j.name,

@@ -48,7 +48,7 @@ async function emptyLeftoverOfAReloadGone(dir, name) {
 function scanGone(d, path) {
   const i = path.lastIndexOf("/"),
     dir = { raw: d.raw, out: d.out, "out/thumbs": d.thumbs }[path.slice(0, i)];
-  if (dir) dir.removeEntry(path.slice(i + 1)).catch(() => {});
+  return dir ? dir.removeEntry(path.slice(i + 1)).catch(() => {}) : null;
 }
 async function fileSink(dir, file) {
   const refused = (e) => new Error("library: " + file + ": " + (e.message || e.name));

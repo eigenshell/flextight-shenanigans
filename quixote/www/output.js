@@ -66,7 +66,7 @@ function outPanel() {
     ' <small>same size as the DNG</small></label>';
   host.append(s);
   document.getElementById("oq-choose").onclick = () => outClick(libPick);
-  document.getElementById("oq-create").onclick = () => outClick(libCreate);
+  document.getElementById("oq-create").onclick = () => outClick(libCreateOnClick);
   document.getElementById("oq-allow").onclick = () => outClick(() => libPermission(true));
   const jpegBox = document.getElementById("oq-jpeg");
   jpegBox.checked = ls("jpeg") === "1";

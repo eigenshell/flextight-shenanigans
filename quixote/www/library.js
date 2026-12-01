@@ -134,20 +134,19 @@ async function libPick() {
   lib.dir = dir;
   return libRefresh();
 }
-// card C's "Create library here" (a click, never on its own): scans/,
-// then library.json (the marker last: a failure between leaves a folder
-// that is still not a library), only while the folder is not a library;
-// nothing else in it touched
-async function libCreate() {
+async function libCreateOnClick() {
   const dir = lib.dir;
   if (!dir || lib.permission !== "granted") throw new Error("no folder open to make a library in");
   if ((await libOpen(dir)).state !== "not-a-library") {
     await libRefresh();
     throw new Error("this folder has a library.json already: nothing changed");
   }
+  await makeScansThenTheLibraryJsonMarkerLast(dir);
+  return libRefresh();
+}
+async function makeScansThenTheLibraryJsonMarkerLast(dir) {
   await dir.getDirectoryHandle("scans", { create: true });
   await libWrite(dir, "library.json", await ft("libraryNew"));
-  return libRefresh();
 }
 function libAskPersistentStorage() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

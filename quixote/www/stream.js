@@ -355,10 +355,7 @@ function sdWorker() {
             }
             if (!turnT) turnT = nextTurn(settle);
           };
-          // its end, once: closed, or let go (the close handshake not
-          // waited for: the file's handle is free at once, for the page
-          // that took over)
-          const end = (code, why) => {
+          const endOnceAndFreeTheFileWithoutTheCloseHandshake = (code, why) => {
             if (turnT) {
               turnT();
               settle();
@@ -368,8 +365,8 @@ function sdWorker() {
             o.ack = null;
             done({ code, why, got });
           };
-          o.ab = { abort: () => (s.close(1000), end(1000, "closed")) };
-          s.onclose = (e) => end(e.code, e.reason || "closed (" + e.code + ")");
+          o.ab = { abort: () => (s.close(1000), endOnceAndFreeTheFileWithoutTheCloseHandshake(1000, "closed")) };
+          s.onclose = (e) => endOnceAndFreeTheFileWithoutTheCloseHandshake(e.code, e.reason || "closed (" + e.code + ")");
         });
       if (!ended && m.live && m.id) {
         const waits = m.retry,
@@ -497,7 +494,7 @@ function sdPage() {
       for (const f of this.ls) this.q = this.q.then(() => f(ev)).catch((e) =>
         console.error(e));
     }
-    onWithReplay(f) {
+    onEachInTurnWithReplay(f) {
       this.ls.push(f);
       for (const k of Object.keys(this.parts)) {
         const p = this.parts[k];

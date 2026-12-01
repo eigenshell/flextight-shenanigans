@@ -42,11 +42,9 @@ function afterFollow(j, td) {
     await mapPut(
       await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, day),
     );
-    if (j.frame)
-      stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, f.peak, f.top));
+    await putTheFramesFocusForTheWindowsAfterIt(j, f.peak, f.top);
   };
-  // (the stream waits for a listener's promise: the events stay in turn)
-  td.onWithReplay(async (e) => {
+  td.onEachInTurnWithReplay(async (e) => {
     if (s !== cur || bad || (e.p && e.p.crop)) return;
     if (e.ev === "lines") {
       if (!g) g = await bandAsked;
@@ -75,6 +73,9 @@ function stripFocusPut(text) {
   if (!openScan) return;
   openScan.focus = text;
   scanSave();
+}
+async function putTheFramesFocusForTheWindowsAfterIt(j, peak, top) {
+  if (j.frame) stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, peak, top));
 }
 function focusPut(j, o) {
   if (!openScan) return;
@@ -134,10 +135,7 @@ async function answer(j) {
       j.found = { peak: d.peak, top: d.top, width: d.width, crops: d.crops };
       keep(j);
       await api(P, { method: "PUT", body: JSON.stringify({ offset }) });
-      // this frame's result before the windows after it plan their prior
-      // from it (rule 2); the window's own lines refine it (rule 7)
-      if (j.frame)
-        stripFocusPut(await ft("focusStripPut", j.frame, j.band, j.bucket, d.peak, d.top));
+      await putTheFramesFocusForTheWindowsAfterIt(j, d.peak, d.top);
       j.answered = 1;
       focusTakenWithHalfDof = [offset, "", d.half];
       plot();
@@ -161,9 +159,10 @@ async function answer(j) {
   } finally {
     j.answering = 0;
   }
-  // the next crops may have come while this answer was on its way
-  if (j.srv === "waiting" && !j.closed && !j.answered && !j.nopeak)
-    answer(j);
+  answerTheCropsThatCameWhileAnswering(j);
+}
+function answerTheCropsThatCameWhileAnswering(j) {
+  if (j.srv === "waiting" && !j.closed && !j.answered && !j.nopeak) answer(j);
 }
 async function calibCheck(win, sweepFoundNoPeakInReach) {
   const c = await ft("focusCalibration", win.ppi, win.bin),

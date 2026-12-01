@@ -147,7 +147,7 @@ async function redetectNow() {
 function pvFollow(td) {
   const followedPreview = streamedPreview;
   streamedPreview.td = td;
-  td.onWithReplay(async (e) => {
+  td.onEachInTurnWithReplay(async (e) => {
     if (streamedPreview !== followedPreview || e.p && e.p.crop) return;
     if (e.ev === "head") {
       streamedPreview.p = e.p;

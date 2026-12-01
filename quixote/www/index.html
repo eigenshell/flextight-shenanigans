@@ -66,7 +66,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
 const W=new Worker("ftweb.js"),calls=new Map();let cid=0,printInputGeneration=0;
-const idleWaits=[],ftIdle=()=>calls.size?new Promise(y=>idleWaits.push(y)):Promise.resolve();
+const idleWaits=[],ftIdle=async()=>{while(calls.size)await new Promise(y=>idleWaits.push(y))};
 W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r);
  if(!calls.size)for(const y of idleWaits.splice(0))y()};
 const PRINT_INPUT_OPS=/^(print(Load|New|Emulsion|Paper)|streamBegin|streamWindows|frame(Box|Add|Split|Merge)|frames(Set|Redetect))$/;

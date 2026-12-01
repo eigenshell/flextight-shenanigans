@@ -89,6 +89,16 @@ function scanFlush() {
   });
   return d.p;
 }
+function holdWritersFromNowOnUntilTheScanIsRead() {
+  let opened;
+  scanOpened = new Promise((y) => (opened = y));
+  return opened;
+}
+async function closeTheLastScanAfterItsPendingSave() {
+  await scanFlush();
+  openScan = null;
+  openScanId = "";
+}
 async function scanOpen(s) {
   await libReady();
   if (s !== cur) return false;

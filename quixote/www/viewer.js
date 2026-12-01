@@ -295,12 +295,13 @@ async function vwRenderNow(id, n, tell) {
                 : "not rendered: " + why + "; out/ and scan.json left as they were", true);
   } finally {
     if (cleaner) cleaner.free();
-    // the screen drawn again when it is built (the buttons held off),
-    // then the next one
-    if ($("vw-say")) await vwShow();
-    vw.renderingFrameKey = "";
-    vwButtons();
+    await vwRedrawWithRenderButtonsHeldThenFreeThem();
   }
+}
+async function vwRedrawWithRenderButtonsHeldThenFreeThem() {
+  if ($("vw-say")) await vwShow();
+  vw.renderingFrameKey = "";
+  vwButtons();
 }
 async function vwStagedFile(dir, name) {
   let existedBefore = true;
