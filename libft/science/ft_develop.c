@@ -96,6 +96,30 @@ static int32_t add_user_defects_to_faulty_pixels(const ft_defects* defects,
   return 0;
 }
 
+static int32_t collect_faulty_pixels(const char* faul_pixs_dump_or_null,
+                                     size_t faul_pixs_dump_length_bytes,
+                                     const ft_defects* user_defects_or_null,
+                                     ft_faulty_pixels* faulty, ft_err* error) {
+  faulty->count_per_channel[0] = 0;
+  faulty->count_per_channel[1] = 0;
+  faulty->count_per_channel[2] = 0;
+  if(faul_pixs_dump_or_null != NULL) {
+    ft_parse_faulty_pixels(faul_pixs_dump_or_null, faul_pixs_dump_length_bytes,
+                           faulty);
+  }
+  return add_user_defects_to_faulty_pixels(user_defects_or_null, faulty, error);
+}
+
+int32_t ft_check_defects(const char* faul_pixs_dump_or_null,
+                         size_t faul_pixs_dump_length_bytes,
+                         const ft_defects* user_defects_or_null,
+                         ft_err* error) {
+  ft_faulty_pixels faulty;
+  return collect_faulty_pixels(faul_pixs_dump_or_null,
+                               faul_pixs_dump_length_bytes,
+                               user_defects_or_null, &faulty, error);
+}
+
 int32_t ft_repair_defects(float* transmittance_in_place, uint32_t lines,
                           uint32_t pixels, const char* faul_pixs_dump_or_null,
                           size_t faul_pixs_dump_length_bytes,
@@ -103,15 +127,8 @@ int32_t ft_repair_defects(float* transmittance_in_place, uint32_t lines,
                           int32_t window_first_pixel, int32_t bin,
                           ft_err* error) {
   ft_faulty_pixels faulty;
-  faulty.count_per_channel[0] = 0;
-  faulty.count_per_channel[1] = 0;
-  faulty.count_per_channel[2] = 0;
-  if(faul_pixs_dump_or_null != NULL) {
-    ft_parse_faulty_pixels(faul_pixs_dump_or_null, faul_pixs_dump_length_bytes,
-                           &faulty);
-  }
-  if(add_user_defects_to_faulty_pixels(user_defects_or_null, &faulty, error) !=
-     0) {
+  if(collect_faulty_pixels(faul_pixs_dump_or_null, faul_pixs_dump_length_bytes,
+                           user_defects_or_null, &faulty, error) != 0) {
     return -1;
   }
   if(bin < 1 ||

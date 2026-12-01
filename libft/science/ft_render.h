@@ -39,15 +39,11 @@ void ft_set_recipe_base(ft_recipe* recipe, const float density[3]);
 #define FT_RENDER_INPUT_SIZE 15591
 #define FT_RENDER_OUTPUT_CURVE_SIZE 16384
 
-/* A compiled recipe. ~380 KB: keep it static or on the heap, not on a
- * (wasm) stack. */
-typedef struct ft_render {
-  ft_render_mode mode;
-  float bw_luminance_weights[3];
-  float film_to_linear[3][FT_RENDER_INPUT_SIZE];
-  float scanner_to_rec2020[9];
-  float output_curve[3][FT_RENDER_OUTPUT_CURVE_SIZE];
-} ft_render;
+typedef struct ft_render ft_render;
+
+ft_render* ft_new_render(void);
+
+void ft_free_render(ft_render* render);
 
 float ft_get_render_input_node_transmittance(uint32_t node_index);
 

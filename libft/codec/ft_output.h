@@ -37,20 +37,11 @@ double ft_decode_space(ft_space space, double value);
 void ft_convert_xyz_to_oklab(const double xyz_d65[3], double lab[3]);
 void ft_convert_oklab_to_xyz(const double lab[3], double xyz_d65[3]);
 
-/* A compiled output stage. ~330 KB: static or heap, not on a (wasm)
- * stack. */
-typedef struct ft_output {
-  ft_space space;
-  ft_gamut gamut;
-  float linear_rec2020_to_linear_target[9];
-  double target_linear_to_xyz[9];
-  double xyz_to_target_linear[9];
-  float target_max_chroma[FT_OUTPUT_BOUNDARY_LIGHTNESS_STEPS + 1]
-                         [FT_OUTPUT_BOUNDARY_HUE_STEPS + 1];
-  float rec2020_max_chroma[FT_OUTPUT_BOUNDARY_LIGHTNESS_STEPS + 1]
-                          [FT_OUTPUT_BOUNDARY_HUE_STEPS + 1];
-  float curve_by_sqrt_value[FT_OUTPUT_SQRT_INDEXED_CURVE_ENTRIES];
-} ft_output;
+typedef struct ft_output ft_output;
+
+ft_output* ft_new_output(void);
+
+void ft_free_output(ft_output* output);
 
 int32_t ft_compile_output(ft_space space, ft_gamut gamut, ft_output* output,
                           ft_err* error);

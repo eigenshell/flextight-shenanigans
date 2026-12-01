@@ -69,13 +69,6 @@ char* ft_trim(char* text_trimmed_in_place) {
   return text;
 }
 
-char* ft_find_character(char* text, char character) {
-  for(; *text != '\0'; text++) {
-    if(*text == character) return text;
-  }
-  return NULL;
-}
-
 bool ft_parse_number(const char* text, double* value) {
   char* end;
   *value = strtod(text, &end);

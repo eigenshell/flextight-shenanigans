@@ -5,9 +5,9 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_image.c core/ft_job.c core/ft_text.c core/ft_stats.c \
   core/ft_focusmap.c core/ft_edgeband.c core/ft_companding.c \
   core/ft_holder_code.c core/ft_sha256.c core/ft_microcode.c \
-  core/ft_label.c
+  core/ft_label.c core/ft_format.c core/ft_decimal.c core/ft_stream_io.c
 CODEC = codec/ft_dng.c codec/ft_dng_stream.c codec/ft_jpeg.c codec/ft_icc.c \
-  codec/ft_output.c
+  codec/ft_output.c codec/ft_output_heap.c
 SCIENCE = science/ft_calib.c science/ft_stream.c \
   science/ft_stream_detect.c science/ft_develop.c \
   science/ft_render.c science/ft_render_auto.c \
@@ -15,11 +15,13 @@ SCIENCE = science/ft_calib.c science/ft_stream.c \
   science/ft_sharpen.c science/ft_print.c science/ft_pm_classic.c \
   science/ft_pm_stock.c science/ft_pm_frontier.c science/ft_pm_finish.c science/ft_paper.c science/ft_emulsion.c \
   science/ft_print_file.c science/ft_sharpness.c \
-  science/ft_dmax_cal.c science/ft_dmax_text.c science/ft_flatfield.c
+  science/ft_dmax_cal.c science/ft_dmax_text.c science/ft_flatfield.c \
+  science/ft_print_heap.c
 PLAN = plan/ft_dmax.c plan/ft_share.c plan/ft_share_cut.c \
   plan/ft_share_print.c plan/ft_share_job.c plan/ft_focus_search.c
 
-PURE = science/ft_render.o science/ft_render_auto.o \
+PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
+       science/ft_render.o science/ft_render_auto.o \
        core/ft_plan.o plan/ft_dmax.o \
        core/ft_geom.o plan/ft_share.o codec/ft_output.o codec/ft_icc.o \
        science/ft_resize.o science/ft_atrous.o science/ft_noise_model.o \
@@ -34,12 +36,9 @@ SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
           core/ft_plan.o core/ft_preview.o core/ft_upload.o \
           core/ft_focusmap.o core/ft_companding.o core/ft_holder_code.o \
           core/ft_holder.o core/ft_sha256.o core/ft_microcode.o \
-          core/ft_label.o
+          core/ft_label.o core/ft_format.o core/ft_decimal.o
 
-# core/ft.o (ft_fail, which every unit calls) formats with vsnprintf, so
-# it is web but not PURE. It comes first: that keeps ftweb.wasm's layout
-# as it was when Quixote kept its own list.
-WEB = core/ft.o $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \
+WEB = $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \
       core/ft_focus_text.o core/ft_holder.o core/ft_progress.o \
       codec/ft_jpeg.o plan/ft_share_cut.o codec/ft_dng.o \
       science/ft_calib.o science/ft_develop.o \
@@ -47,4 +46,5 @@ WEB = core/ft.o $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \
       plan/ft_share_job.o \
       science/ft_sharpness.o core/ft_focusmap.o \
       core/ft_edgeband.o science/ft_dmax_text.o science/ft_flatfield.o \
-      codec/ft_dng_stream.o core/ft_holder_code.o
+      codec/ft_dng_stream.o core/ft_holder_code.o codec/ft_output_heap.o \
+      science/ft_print_heap.o

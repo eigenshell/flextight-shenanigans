@@ -4,11 +4,11 @@
 #include <string.h>
 
 #include "ft_pm.h"
-#include "ft_print.h"
+#include "ft_print_private.h"
 #include "test/ftest.h"
 
-static ft_print_render classic;
-static ft_print_render finished;
+static ft_print_render* classic;
+static ft_print_render* finished;
 static ft_err error;
 
 static const float BASE[3] = {0.3f, 0.6f, 0.85f};
@@ -52,19 +52,19 @@ static void test_a_neutral_finish_prints_exactly_as_the_classic_paper(void) {
   for(int32_t mode = FT_RENDER_NEGATIVE; mode <= FT_RENDER_BW; mode++) {
     if(mode == FT_RENDER_SLIDE) continue;
     ft_recipe recipe = make_recipe((ft_render_mode)mode);
-    CHECK(ft_compile_render(&recipe, &classic.compiled.render, &error) == 0);
-    classic.kind = FT_PRINT_KIND_RENDER;
-    CHECK(ft_print_module_finish.compile(&ft_finish_neutral, &recipe, &finished,
+    CHECK(ft_compile_render(&recipe, &classic->compiled.render, &error) == 0);
+    classic->kind = FT_PRINT_KIND_RENDER;
+    CHECK(ft_print_module_finish.compile(&ft_finish_neutral, &recipe, finished,
                                          &error) == 0);
-    CHECK(finished.kind == FT_PRINT_KIND_FINISH);
-    CHECK(finished.compiled.finish.has_colour_stage == false);
+    CHECK(finished->kind == FT_PRINT_KIND_FINISH);
+    CHECK(finished->compiled.finish.has_colour_stage == false);
     for(uint32_t step = 0; step <= 40; step++) {
       float t = powf(10, -2.5f * (float)step / 40);
       float in[3] = {t, t * 0.8f, t * 0.6f};
       float a[3];
       float b[3];
-      ft_apply_print(&classic, in, a, 1);
-      ft_apply_print(&finished, in, b, 1);
+      ft_apply_print(classic, in, a, 1);
+      ft_apply_print(finished, in, b, 1);
       for(uint32_t k = 0; k < 3; k++) CHECK_NEAR(b[k], a[k], 1e-6);
     }
   }
@@ -129,9 +129,8 @@ static ft_finish_parameters make_coloured_finish(void) {
 static void compile_coloured_finish(const ft_finish_parameters* finish) {
   ft_recipe recipe = make_recipe(FT_RENDER_NEGATIVE);
   ft_print_module_finish.set_recipe_paper(finish, &recipe);
-  CHECK(ft_print_module_finish.compile(finish, &recipe, &finished, &error) ==
-        0);
-  CHECK(finished.compiled.finish.has_colour_stage == true);
+  CHECK(ft_print_module_finish.compile(finish, &recipe, finished, &error) == 0);
+  CHECK(finished->compiled.finish.has_colour_stage == true);
 }
 
 static void get_fixed_walk_colour(uint32_t step, double rgb[3]) {
@@ -158,7 +157,7 @@ static void test_the_cube_follows_the_direct_colour_stage(void) {
     for(uint32_t k = 0; k < 3; k++) {
       position[k] = sqrtf(in[k]) * (FT_FINISH_CUBE_NODES_PER_AXIS - 1);
     }
-    ft_interpolate_cube_tetrahedral(&finished.compiled.finish.cube, position,
+    ft_interpolate_cube_tetrahedral(&finished->compiled.finish.cube, position,
                                     compiled);
     ft_apply_finish_colour(&finish, FT_RENDER_NEGATIVE, rgb, direct);
     for(uint32_t k = 0; k < 3; k++) {
@@ -174,7 +173,7 @@ static void test_a_coloured_finish_never_leaves_0_to_1_or_turns_nan(void) {
   for(uint32_t i = 0; i < sizeof extremes / sizeof extremes[0]; i++) {
     float in[3] = {extremes[i], 0.3f, extremes[i]};
     float out[3];
-    ft_apply_print(&finished, in, out, 1);
+    ft_apply_print(finished, in, out, 1);
     for(uint32_t k = 0; k < 3; k++) CHECK(out[k] >= 0 && out[k] <= 1);
   }
 }
@@ -182,8 +181,8 @@ static void test_a_coloured_finish_never_leaves_0_to_1_or_turns_nan(void) {
 static void test_apply_print_in_place_equals_out_of_place(void) {
   float in[6] = {0.4f, 0.2f, 0.05f, 0.01f, 0.3f, 0.9f};
   float out[6];
-  ft_apply_print(&finished, in, out, 2);
-  ft_apply_print(&finished, in, in, 2);
+  ft_apply_print(finished, in, out, 2);
+  ft_apply_print(finished, in, in, 2);
   CHECK(memcmp(in, out, sizeof out) == 0);
 }
 
@@ -223,19 +222,23 @@ static void test_a_positive_cast_prints_that_channel_lighter(void) {
   ft_finish_parameters cast = ft_finish_neutral;
   cast.cast_shift[0] = 0.02f;
   ft_recipe recipe = make_recipe(FT_RENDER_NEGATIVE);
-  CHECK(ft_print_module_finish.compile(&ft_finish_neutral, &recipe, &classic,
+  CHECK(ft_print_module_finish.compile(&ft_finish_neutral, &recipe, classic,
                                        &error) == 0);
-  CHECK(ft_print_module_finish.compile(&cast, &recipe, &finished, &error) == 0);
+  CHECK(ft_print_module_finish.compile(&cast, &recipe, finished, &error) == 0);
   float in[3] = {0.1f, 0.05f, 0.03f};
   float neutral_out[3];
   float cast_out[3];
-  ft_apply_print(&classic, in, neutral_out, 1);
-  ft_apply_print(&finished, in, cast_out, 1);
+  ft_apply_print(classic, in, neutral_out, 1);
+  ft_apply_print(finished, in, cast_out, 1);
   CHECK(cast_out[0] > neutral_out[0]);
   CHECK(cast_out[0] / neutral_out[0] > cast_out[2] / neutral_out[2]);
 }
 
 int main(void) {
+  classic = ft_new_print_render();
+  CHECK(classic != NULL);
+  finished = ft_new_print_render();
+  CHECK(finished != NULL);
   test_a_neutral_finish_prints_exactly_as_the_classic_paper();
   test_a_neutral_colour_stage_gives_the_colour_back();
   test_saturation_scales_chroma_and_keeps_hue();
@@ -247,5 +250,7 @@ int main(void) {
   test_bw_without_paper_tone_stays_grey_to_rounding();
   test_bw_paper_tone_is_strongest_in_the_shadows();
   test_a_positive_cast_prints_that_channel_lighter();
+  ft_free_print_render(classic);
+  ft_free_print_render(finished);
   return TEST_DONE();
 }

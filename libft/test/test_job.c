@@ -7,6 +7,7 @@
 #include "ft_focus.h"
 #include "ft_focus_io.h"
 #include "ft_job.h"
+#include "ft_stream_io.h"
 #include "test/ftest.h"
 
 static int32_t write_job(const ft_job* job, FILE* f) {

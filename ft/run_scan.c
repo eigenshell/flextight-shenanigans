@@ -312,10 +312,10 @@ static int crop_scan(const ft_crop_request* r) {
   cx = ft_get_ccd_pixel_from_mm(r->x_mm, scale);
   return synth_scan("crop", "synthesized crop", r->ppi, bin,
                     (long)((cx - FT_CCD_PIXEL_AT_WINDOW_X_0) / bin + 0.5),
-                    (long)(r->y_mm / 25.4 * r->ppi + 0.5),
-                    (long)(r->w_mm / 25.4 * r->ppi + 0.5),
-                    (long)(r->h_mm / 25.4 * r->ppi + 0.5), ccd, optic, r->keep,
-                    r->hold, r->out);
+                    (long)ft_get_output_pixels_from_mm(r->y_mm, r->ppi),
+                    (long)ft_get_output_pixels_from_mm(r->w_mm, r->ppi),
+                    (long)ft_get_output_pixels_from_mm(r->h_mm, r->ppi), ccd,
+                    optic, r->keep, r->hold, r->out);
 }
 
 static int preview_scan(const ft_preview* m, long keep, uint32_t hold,
@@ -336,7 +336,7 @@ static int preview_scan(const ft_preview* m, long keep, uint32_t hold,
     (long)((ft_get_ccd_pixel_from_mm(x0, scale) - FT_CCD_PIXEL_AT_WINDOW_X_0) /
              m->bin +
            0.5);
-  px = (long)(w / 25.4 * m->ppi_along_and_across + 0.5);
+  px = (long)ft_get_output_pixels_from_mm(w, m->ppi_along_and_across);
   if(x_out < 0 ||
      (x_out + px) * m->bin > FT_CCD_PIXELS_READ ||
      px * 6 > 60000) {

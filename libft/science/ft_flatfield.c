@@ -28,8 +28,8 @@ size_t ft_flatfield_core_bytes(uint32_t pixels, uint32_t bin) {
   if(is_geometry_ok(pixels, bin) == false) return 0;
   size_t values = (size_t)pixels * 3;
   size_t dark_and_gain_bytes = values * sizeof(float) * 2;
-  size_t work_line_bytes = values * sizeof(uint16_t);
-  return dark_and_gain_bytes + work_line_bytes;
+  size_t line_bytes = values * sizeof(uint16_t);
+  return dark_and_gain_bytes + line_bytes;
 }
 
 size_t ft_flatfield_ring_bytes(uint32_t pixels, uint32_t bin) {
@@ -40,7 +40,9 @@ size_t ft_flatfield_ring_bytes(uint32_t pixels, uint32_t bin) {
 }
 
 static void zero_calibration_sums(ft_flatfield* flatfield) {
-  memset(flatfield->dark, 0, (size_t)flatfield->values_per_line * 4 * 2);
+  size_t sums_bytes = (size_t)flatfield->values_per_line * sizeof(float);
+  memset(flatfield->dark_sums, 0, sums_bytes);
+  memset(flatfield->white_sums, 0, sums_bytes);
 }
 
 int32_t ft_flatfield_init(ft_flatfield* flatfield, void* core,
@@ -70,11 +72,11 @@ int32_t ft_flatfield_init(ft_flatfield* flatfield, void* core,
   flatfield->window_first_pixel = first_pixel;
   flatfield->values_per_line = pixels * 3;
   uint8_t* at = core;
-  flatfield->dark = (float*)(void*)at;
+  flatfield->dark_sums = (float*)(void*)at;
   at += (size_t)flatfield->values_per_line * 4;
-  flatfield->gain = (float*)(void*)at;
+  flatfield->white_sums = (float*)(void*)at;
   at += (size_t)flatfield->values_per_line * 4;
-  flatfield->work_line = (uint16_t*)(void*)at;
+  flatfield->held_line = (uint16_t*)(void*)at;
   flatfield->blue_ring = ring;
   flatfield->green_ring =
     flatfield->blue_ring + (size_t)2 * flatfield->row_spacing_lines * pixels;
@@ -101,11 +103,11 @@ static void classify_held_line_and_add_to_its_sums(ft_flatfield* flatfield,
   float* sums = NULL;
   switch(class) {
     case FT_FLATFIELD_LINE_DARK:
-      sums = flatfield->dark;
+      sums = flatfield->dark_sums;
       flatfield->dark_count++;
       break;
     case FT_FLATFIELD_LINE_WHITE:
-      sums = flatfield->gain;
+      sums = flatfield->white_sums;
       flatfield->white_count++;
       break;
     case FT_FLATFIELD_LINE_NEITHER:
@@ -113,13 +115,17 @@ static void classify_held_line_and_add_to_its_sums(ft_flatfield* flatfield,
   }
   if(sums == NULL) return;
   for(uint32_t i = 0; i < flatfield->values_per_line; i++) {
-    sums[i] += (float)flatfield->work_line[i];
+    sums[i] += (float)flatfield->held_line[i];
   }
 }
 
 int32_t ft_flatfield_calibration_line(ft_flatfield* flatfield,
                                       const uint8_t* line_le16,
                                       uint32_t length_bytes, ft_err* error) {
+  if(flatfield->is_ready) {
+    ft_fail(error, "calibration: already done");
+    return -1;
+  }
   if(length_bytes != flatfield->values_per_line * 2) {
     ft_fail(error, "calibration: a %u B line, not %u", (unsigned)length_bytes,
             (unsigned)(flatfield->values_per_line * 2));
@@ -144,7 +150,7 @@ int32_t ft_flatfield_calibration_line(ft_flatfield* flatfield,
   }
   if(index > 0) classify_held_line_and_add_to_its_sums(flatfield, index - 1);
   for(uint32_t i = 0; i < flatfield->values_per_line; i++) {
-    flatfield->work_line[i] =
+    flatfield->held_line[i] =
       (uint16_t)ft_read_little_endian16(line_le16 + 2 * i);
   }
   flatfield->calibration_lines_seen++;
@@ -152,6 +158,10 @@ int32_t ft_flatfield_calibration_line(ft_flatfield* flatfield,
 }
 
 int32_t ft_flatfield_calibration_done(ft_flatfield* flatfield, ft_err* error) {
+  if(flatfield->is_ready) {
+    ft_fail(error, "calibration: already done");
+    return -1;
+  }
   if(flatfield->calibration_lines_seen > 0) {
     classify_held_line_and_add_to_its_sums(
       flatfield, flatfield->calibration_lines_seen - 1);
@@ -162,13 +172,20 @@ int32_t ft_flatfield_calibration_done(ft_flatfield* flatfield, ft_err* error) {
             (unsigned)flatfield->dark_count, (unsigned)flatfield->white_count);
     return -1;
   }
+  flatfield->dark = flatfield->dark_sums;
+  flatfield->gain = flatfield->white_sums;
+  flatfield->corrected_line = flatfield->held_line;
   for(uint32_t i = 0; i < flatfield->values_per_line; i++) {
-    float dark = flatfield->dark[i] / (float)flatfield->dark_count;
-    float span = flatfield->gain[i] / (float)flatfield->white_count - dark;
+    float dark = flatfield->dark_sums[i] / (float)flatfield->dark_count;
+    float span =
+      flatfield->white_sums[i] / (float)flatfield->white_count - dark;
     if(span < MIN_SPAN_DN) span = MIN_SPAN_DN;
     flatfield->dark[i] = dark;
     flatfield->gain[i] = SAMPLE_MAX_DN / span;
   }
+  flatfield->dark_sums = NULL;
+  flatfield->white_sums = NULL;
+  flatfield->held_line = NULL;
   flatfield->is_ready = true;
   return 0;
 }
@@ -352,7 +369,7 @@ int32_t ft_flatfield_image_line(ft_flatfield* flatfield,
             (unsigned)(flatfield->values_per_line * 2));
     return -1;
   }
-  uint16_t* out = flatfield->work_line;
+  uint16_t* out = flatfield->corrected_line;
   for(uint32_t i = 0; i < flatfield->values_per_line; i++) {
     float raw = (float)ft_read_little_endian16(line_le16 + 2 * i);
     out[i] = round_to_clamped_u16_sample((raw - flatfield->dark[i]) *

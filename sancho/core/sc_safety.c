@@ -13,7 +13,6 @@
 #include "sc_internal.h"
 #include "sc_run.h"
 
-#define PREVIEW_525_PPI_RESOLUTION_FIELD 5250000.0
 #define READEXT_MAX_BYTES 60000
 #define BYTES_PER_PIXEL 6
 #define MIN_CROP_PPI 525
@@ -35,16 +34,13 @@ bool sc_are_positions_ok(int64_t ccd, int64_t lens,
 int32_t sc_check_holder_end(int64_t start_line, uint32_t lines,
                             uint32_t resolution,
                             const sc_message_target* message) {
-  long holder_lines = (long)((double)FT_PREVIEW_LINES_AT_525 *
-                             resolution /
-                             PREVIEW_525_PPI_RESOLUTION_FIELD);
+  int64_t holder_lines = ft_get_holder_end_line(resolution);
   if(start_line < 0) return 0;
   if(start_line + (int64_t)lines > holder_lines) {
     sc_say(message, SC_MESSAGE_ERROR,
            "start line %" PRId64 " + %" PRIu32
            " lines is past the holder end "
-           "(%ld"
-           "lines at %" PRIu32 " ppi)\n",
+           "(%" PRId64 "lines at %" PRIu32 " ppi)\n",
            start_line, lines, holder_lines, resolution / 10000);
     return -1;
   }
@@ -129,10 +125,8 @@ int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
     return -1;
   }
   double scale = r->output_ppi * bin;
-  /* the pixels and lines ft crop (ft/run_scan.c crop_scan) will send, rounded
-   * as it does */
-  long pixels = (long)(r->w_mm / MM_PER_INCH * r->output_ppi + 0.5);
-  long lines = (long)(r->h_mm / MM_PER_INCH * r->output_ppi + 0.5);
+  int64_t pixels = ft_get_output_pixels_from_mm(r->w_mm, r->output_ppi);
+  int64_t lines = ft_get_output_pixels_from_mm(r->h_mm, r->output_ppi);
   if(pixels * BYTES_PER_PIXEL > READEXT_MAX_BYTES) {
     sc_say(message, SC_MESSAGE_ERROR, "crop: line too long for one ReadExt\n");
     return -1;

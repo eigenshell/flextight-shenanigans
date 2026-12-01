@@ -31,8 +31,6 @@
 #define REFERENCE_SCALE_PPI 6000
 #define REFERENCE_PIXELS_PER_STEP 30
 #define UM_PER_REFERENCE_STEP 127
-#define HOLDER_LINES_AT_525 4795
-#define HOLDER_LINES_PPI 525
 #define FOCUS_OFFSET_MAX FT_SCAN_LENS_MAX_STEPS
 #define DUMP_BYTES_PER_ROW 28
 #define DUMP_TEXT_MAX 512
@@ -255,9 +253,8 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
            window->h_um, window->ppi);
     return -1;
   }
-  /* the crop path sends no start line, so sc_run_scan's holder check
-   * never sees it: check the end here, in lines at this ppi */
-  int64_t holder_lines = HOLDER_LINES_AT_525 * ppi / HOLDER_LINES_PPI;
+  uint32_t resolution = field_checked_within_uint32(ppi * RESOLUTION_PER_PPI);
+  int64_t holder_lines = ft_get_holder_end_line(resolution);
   if(first_line + lines > holder_lines) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: lines %" PRId64 "..%" PRId64
@@ -265,7 +262,7 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
            first_line, first_line + lines, holder_lines, ppi);
     return -1;
   }
-  fields->resolution = field_checked_within_uint32(ppi * RESOLUTION_PER_PPI);
+  fields->resolution = resolution;
   fields->bin = field_checked_within_uint32(bin);
   fields->first_pixel = field_checked_within_uint32(first_pixel);
   fields->first_line = field_checked_within_uint32(first_line);

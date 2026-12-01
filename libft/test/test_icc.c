@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "ft_icc.h"
-#include "ft_output.h"
+#include "ft_output_private.h"
 #include "test/ftest.h"
 
 #define SPACE_COUNT 4
@@ -82,11 +82,12 @@ static unsigned short quantise_to_16_bits_rounded(float value) {
 
 static void test_lcms_decodes_our_encoding_within_de2000_0_1(int sp,
                                                              cmsHPROFILE prof) {
-  static ft_output o;
+  ft_output* o = ft_new_output();
   ft_err e;
   int i, k;
   double worst = 0;
-  CHECK(ft_compile_output((ft_space)sp, FT_GAMUT_CLIP, &o, &e) == 0);
+  CHECK(o != NULL);
+  CHECK(ft_compile_output((ft_space)sp, FT_GAMUT_CLIP, o, &e) == 0);
   cmsHPROFILE lab = cmsCreateLab4Profile(NULL);
   cmsHTRANSFORM tr = cmsCreateTransform(prof, TYPE_RGB_16, lab, TYPE_Lab_DBL,
                                         INTENT_RELATIVE_COLORIMETRIC, 0);
@@ -98,14 +99,14 @@ static void test_lcms_decodes_our_encoding_within_de2000_0_1(int sp,
     double xyz[3];
     cmsCIELab got, want;
     for(k = 0; k < 3; k++) t[k] = (float)(rand() / (RAND_MAX + 1.0));
-    get_target_rgb_in_rec2020(&o, t, in);
-    ft_apply_output(&o, in, enc, 1);
+    get_target_rgb_in_rec2020(o, t, in);
+    ft_apply_output(o, in, enc, 1);
     for(k = 0; k < 3; k++) px[k] = quantise_to_16_bits_rounded(enc[k]);
     cmsDoTransform(tr, px, &got, 1);
     for(k = 0; k < 3; k++)
-      xyz[k] = o.target_linear_to_xyz[3 * k] * t[0] +
-               o.target_linear_to_xyz[3 * k + 1] * t[1] +
-               o.target_linear_to_xyz[3 * k + 2] * t[2];
+      xyz[k] = o->target_linear_to_xyz[3 * k] * t[0] +
+               o->target_linear_to_xyz[3 * k + 1] * t[1] +
+               o->target_linear_to_xyz[3 * k + 2] * t[2];
     get_lcms_pcs_lab_d50_from_xyz_d65(xyz, &want);
     if(cmsCIE2000DeltaE(&got, &want, 1, 1, 1) > worst)
       worst = cmsCIE2000DeltaE(&got, &want, 1, 1, 1);
@@ -113,6 +114,7 @@ static void test_lcms_decodes_our_encoding_within_de2000_0_1(int sp,
   CHECK(worst < 0.1);
   cmsDeleteTransform(tr);
   cmsCloseProfile(lab);
+  ft_free_output(o);
 }
 
 static void test_profile_of_each_space(void) {

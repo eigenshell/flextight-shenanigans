@@ -374,7 +374,7 @@ void ftw_free(ftw* w) {
   jpeg_free(w->render);
   look_free(w->look);
   proxy_free(&w->proxy);
-  free(w->jpeg_output);
+  ft_free_output(w->jpeg_output);
   free(w->out);
   free(w);
 }
@@ -1519,36 +1519,50 @@ static void spread_rgb_at_row_end_to_rgba(unsigned char* row_rgba,
   }
 }
 
+static int compile_jpeg_output_once(ftw* w) {
+  ft_err e;
+  if(w->jpeg_output) return 0;
+  w->jpeg_output = ft_new_output();
+  if(!w->jpeg_output) return fail(w, "out of memory");
+  if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, w->jpeg_output, &e)) {
+    ft_free_output(w->jpeg_output);
+    w->jpeg_output = NULL;
+    return fail_e(w, &e);
+  }
+  return 0;
+}
+
 static int out_print_rgba(ftw* w, const ft_emulsion* em,
                           const ft_print_roll* roll,
                           const ft_print_frame* frame, ft_cmyd clicks,
                           const ft_image* transmittance, int turn_degrees,
                           int* width_out, int* height_out) {
-  static ft_print_render pr;
-  static ft_output screen_output;
-  static int is_screen_output_compiled;
+  ft_print_render* pr;
   ft_print_auto a;
   ft_recipe r;
   ft_err e;
   float* px = NULL;
   size_t npx;
   int y, rw, rh;
-  if(!is_screen_output_compiled) {
-    if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, &screen_output, &e))
-      return fail_e(w, &e);
-    is_screen_output_compiled = 1;
-  }
-  if(ft_make_print_recipe(em, roll, frame, clicks, &r, &a, NULL, &e) ||
-     ft_compile_print(em, &r, &pr, &e))
+  if(compile_jpeg_output_once(w)) return -1;
+  if(ft_make_print_recipe(em, roll, frame, clicks, &r, &a, NULL, &e))
     return fail_e(w, &e);
+  pr = ft_new_print_render();
+  if(!pr) return fail(w, "out of memory");
+  if(ft_compile_print(em, &r, pr, &e)) {
+    ft_free_print_render(pr);
+    return fail_e(w, &e);
+  }
   npx = (size_t)transmittance->width * transmittance->height;
   px = malloc(npx * 3 * sizeof *px);
   out_reset(w);
   if(!px || out_room(w, npx * 4)) {
+    ft_free_print_render(pr);
     free(px);
     return fail(w, "out of memory");
   }
-  ft_apply_print(&pr, transmittance->pixels, px, npx);
+  ft_apply_print(pr, transmittance->pixels, px, npx);
+  ft_free_print_render(pr);
   rw = transmittance->width;
   rh = transmittance->height;
   if(turn_degrees) {
@@ -1570,7 +1584,7 @@ static int out_print_rgba(ftw* w, const ft_emulsion* em,
   for(y = 0; y < rh; y++) {
     float* row = px + (size_t)y * rw * 3;
     unsigned char* o = w->out + (size_t)y * rw * 4;
-    ft_apply_output(&screen_output, row, row, (size_t)rw);
+    ft_apply_output(w->jpeg_output, row, row, (size_t)rw);
     unsigned char* rgb_at_row_end = o + (size_t)rw;
     ft_quantise_output8(row, rgb_at_row_end, (size_t)rw, (size_t)y * rw);
     spread_rgb_at_row_end_to_rgba(o, (size_t)rw);
@@ -1980,7 +1994,7 @@ static void jpeg_free(frame_jpeg* j) {
   free(j->line_ring);
   free(j->row);
   free(j->row_bytes);
-  free(j->print_render);
+  ft_free_print_render(j->print_render);
   ft_free_jpeg_stream(j->jpeg_stream);
   free(j->thumb_row_sums);
   free(j->frame_columns_per_thumb_column);
@@ -2119,19 +2133,6 @@ static int add_defects_to_faulty_pixels(flat_field* f, const ft_defects* d) {
       f->faulty.ccd_pixels[c][f->faulty.count_per_channel[c]++] =
         d->ccd_pixel[i];
     }
-  }
-  return 0;
-}
-
-static int compile_jpeg_output_once(ftw* w) {
-  ft_err e;
-  if(w->jpeg_output) return 0;
-  w->jpeg_output = malloc(sizeof *w->jpeg_output);
-  if(!w->jpeg_output) return fail(w, "out of memory");
-  if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, w->jpeg_output, &e)) {
-    free(w->jpeg_output);
-    w->jpeg_output = NULL;
-    return fail_e(w, &e);
   }
   return 0;
 }
@@ -2313,7 +2314,7 @@ static frame_jpeg* jpeg_at(ftw* w, int handle) {
 static int print_row_into_jpeg(ftw* w, frame_jpeg* j) {
   ft_err e;
   if(!j->print_render) {
-    j->print_render = malloc(sizeof *j->print_render);
+    j->print_render = ft_new_print_render();
     if(!j->print_render) return fail(w, "out of memory");
     if(ft_compile_print(j->emulsion, &j->recipe, j->print_render, &e))
       return fail_e(w, &e);
@@ -2327,7 +2328,7 @@ static int print_row_into_jpeg(ftw* w, frame_jpeg* j) {
     return fail_e(w, &e);
   j->rows_printed++;
   if(j->rows_printed == j->row_count) {
-    free(j->print_render);
+    ft_free_print_render(j->print_render);
     j->print_render = NULL;
   }
   return 0;
@@ -2624,8 +2625,9 @@ int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
     a = d->aligned_rows_out++;
     if(a < d->first_row) continue;
     if(out_room(w, bytes)) return fail(w, "out of memory");
-    ft_dng_stream_read_row(d->flatfield.work_line + (size_t)d->first_column * 3,
-                           0, w->out + w->nout, (uint32_t)bytes);
+    ft_dng_stream_read_row(
+      d->flatfield.corrected_line + (size_t)d->first_column * 3, 0,
+      w->out + w->nout, (uint32_t)bytes);
     ft_sha256_add(&d->digest_of_bytes_out, w->out + w->nout, bytes);
     d->bytes_out += bytes;
     w->nout += bytes;

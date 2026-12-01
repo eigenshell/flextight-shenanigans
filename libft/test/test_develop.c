@@ -38,6 +38,26 @@ static void test_defect_map_past_64_entries_is_refused(void) {
   CHECK(ft_parse_defects(txt, used, &d, &e) == -1);
 }
 
+static void test_check_defects_counts_each_channel_without_pixels(void) {
+  static const char FAUL_PIXS_ONE_IN_RED[] = "Faul Pixs\n100\t0\n999\t+999\n";
+  ft_defects red;
+  ft_err e;
+  red.count = FT_DEFECT_MAP_ENTRIES_MAX - 1;
+  for(uint32_t i = 0; i < FT_DEFECT_MAP_ENTRIES_MAX; i++) {
+    red.ccd_pixel[i] = 1000 + (int32_t)i;
+    red.channel_bits[i] = FT_DEFECT_RED;
+  }
+  CHECK(ft_check_defects(FAUL_PIXS_ONE_IN_RED, sizeof FAUL_PIXS_ONE_IN_RED - 1,
+                         &red, &e) == 0);
+  red.count = FT_DEFECT_MAP_ENTRIES_MAX;
+  CHECK(ft_check_defects(NULL, 0, &red, &e) == 0);
+  CHECK(ft_check_defects(FAUL_PIXS_ONE_IN_RED, sizeof FAUL_PIXS_ONE_IN_RED - 1,
+                         &red, &e) == -1);
+  CHECK(strcmp(e.message,
+               "defects: more than 64 in channel 0 with Faul Pixs") == 0);
+  CHECK(ft_check_defects(NULL, 0, NULL, &e) == 0);
+}
+
 enum { L = 5, P = 4 };
 static float scan[L * P * 3];
 
@@ -153,5 +173,6 @@ int main(void) {
   test_crop_past_the_scan_is_refused();
   test_develop_flat_fields_repairs_a_user_defect_aligns_and_crops();
   test_defect_map_past_64_entries_is_refused();
+  test_check_defects_counts_each_channel_without_pixels();
   return TEST_DONE();
 }

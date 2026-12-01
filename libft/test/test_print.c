@@ -3,12 +3,12 @@
 #include <string.h>
 
 #include "ft_pm.h"
-#include "ft_print.h"
+#include "ft_print_private.h"
 #include "ft_render_auto.h"
 #include "test/ftest.h"
 
-static ft_render ref;
-static ft_print_render pr;
+static ft_render* ref;
+static ft_print_render* pr;
 
 static uint32_t rng = 7;
 static double urand(void) {
@@ -134,11 +134,11 @@ static void test_the_classic_chain_is_estimate_recipe_bit_for_bit(void) {
   CHECK(ft_estimate_recipe(one, 1, &a, &e) == 0);
   one_frame(&CLASSIC, &im, NONE, &r);
   CHECK(memcmp(&r, &a, sizeof r) == 0);
-  CHECK(ft_compile_render(&a, &ref, &e) == 0);
-  CHECK(ft_compile_print(&CLASSIC, &r, &pr, &e) == 0);
-  CHECK(pr.kind == FT_PRINT_KIND_RENDER);
-  ft_apply_render(&ref, im.pixels, out1.pixels, (size_t)W * H);
-  ft_apply_print(&pr, im.pixels, out2.pixels, (size_t)W * H);
+  CHECK(ft_compile_render(&a, ref, &e) == 0);
+  CHECK(ft_compile_print(&CLASSIC, &r, pr, &e) == 0);
+  CHECK(pr->kind == FT_PRINT_KIND_RENDER);
+  ft_apply_render(ref, im.pixels, out1.pixels, (size_t)W * H);
+  ft_apply_print(pr, im.pixels, out2.pixels, (size_t)W * H);
   CHECK(memcmp(out1.pixels, out2.pixels, sizeof(float) * 3 * W * H) == 0);
 }
 
@@ -341,6 +341,10 @@ static void test_median_sorts_its_values_in_place(void) {
 }
 
 int main(void) {
+  pr = ft_new_print_render();
+  CHECK(pr != NULL);
+  ref = ft_new_render();
+  CHECK(ref != NULL);
   ft_init_image(&im);
   ft_init_image(&underexposed);
   ft_init_image(&out1);
@@ -377,5 +381,7 @@ int main(void) {
   ft_free_image(&underexposed);
   ft_free_image(&out1);
   ft_free_image(&out2);
+  ft_free_render(ref);
+  ft_free_print_render(pr);
   return TEST_DONE();
 }

@@ -72,6 +72,10 @@ static effective_optics get_effective_optics(double scale_ppi) {
   return optics;
 }
 
+int64_t ft_get_output_pixels_from_mm(double mm, double ppi) {
+  return (int64_t)(mm / MM_PER_INCH * ppi + 0.5);
+}
+
 double ft_get_ccd_pixel_from_mm(double across_holder_mm, double scale_ppi) {
   effective_optics optics = get_effective_optics(scale_ppi);
   double reference_pixel =

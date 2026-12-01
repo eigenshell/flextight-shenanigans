@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "ft_output.h"
+#include "ft_output_private.h"
 #include "test/ftest.h"
 
 #define PI 3.14159265358979323846
@@ -15,7 +15,10 @@
 #define MONOTONE_SLACK 2e-4
 #define TWO_DEGREES (2 * PI / 180)
 
-static ft_output out_s, out_p3, out_a, out_clip;
+static ft_output* out_s;
+static ft_output* out_p3;
+static ft_output* out_a;
+static ft_output* out_clip;
 static ft_err e;
 
 static double frand(void) { return rand() / (RAND_MAX + 1.0); }
@@ -149,18 +152,17 @@ static void test_compile_takes_known_spaces_and_gamuts_only(void) {
   static const double BT2087_INVERSE_REC2020_TO_SRGB[9] = {
     1.6604910021,  -0.5876411388, -0.0728498633, -0.1245504745, 1.1328998971,
     -0.0083494226, -0.0181507634, -0.1005788980, 1.1187296614};
-  CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, &out_s, &e) == 0);
+  CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, out_s, &e) == 0);
   for(int i = 0; i < 9; i++) {
-    CHECK_NEAR(out_s.linear_rec2020_to_linear_target[i],
+    CHECK_NEAR(out_s->linear_rec2020_to_linear_target[i],
                BT2087_INVERSE_REC2020_TO_SRGB[i], 2e-6);
   }
-  CHECK(ft_compile_output(FT_SPACE_DISPLAY_P3, FT_GAMUT_SOFT, &out_p3, &e) ==
-        0);
-  CHECK(ft_compile_output(FT_SPACE_ADOBE_RGB, FT_GAMUT_SOFT, &out_a, &e) == 0);
-  CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_CLIP, &out_clip, &e) == 0);
-  CHECK(ft_compile_output((ft_space)9, FT_GAMUT_SOFT, &out_clip, &e) == -1);
-  CHECK(ft_compile_output(FT_SPACE_SRGB, (ft_gamut)5, &out_clip, &e) == -1);
-  CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_CLIP, &out_clip, &e) == 0);
+  CHECK(ft_compile_output(FT_SPACE_DISPLAY_P3, FT_GAMUT_SOFT, out_p3, &e) == 0);
+  CHECK(ft_compile_output(FT_SPACE_ADOBE_RGB, FT_GAMUT_SOFT, out_a, &e) == 0);
+  CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_CLIP, out_clip, &e) == 0);
+  CHECK(ft_compile_output((ft_space)9, FT_GAMUT_SOFT, out_clip, &e) == -1);
+  CHECK(ft_compile_output(FT_SPACE_SRGB, (ft_gamut)5, out_clip, &e) == -1);
+  CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_CLIP, out_clip, &e) == 0);
 }
 
 static void test_oklab_matches_ottossons_published_pairs(void) {
@@ -226,14 +228,14 @@ static void test_curve_table_is_within_1_5_of_65535_of_the_exact_curve(void) {
     double x = pow(frand(), 2.2);
     grey_fits_every_space[0] = grey_fits_every_space[1] =
       grey_fits_every_space[2] = (float)x;
-    ft_apply_output(&out_a, grey_fits_every_space, o, 1);
-    to_target(&out_a, grey_fits_every_space, v);
+    ft_apply_output(out_a, grey_fits_every_space, o, 1);
+    to_target(out_a, grey_fits_every_space, v);
     for(int k = 0; k < 3; k++) {
       double d = fabs(o[k] - ft_encode_space(FT_SPACE_ADOBE_RGB, v[k]));
       if(d > worst) worst = d;
     }
-    ft_apply_output(&out_s, grey_fits_every_space, o, 1);
-    to_target(&out_s, grey_fits_every_space, v);
+    ft_apply_output(out_s, grey_fits_every_space, o, 1);
+    to_target(out_s, grey_fits_every_space, v);
     for(int k = 0; k < 3; k++) {
       double d = fabs(o[k] - ft_encode_space(FT_SPACE_SRGB, v[k]));
       if(d > worst) worst = d;
@@ -244,7 +246,7 @@ static void test_curve_table_is_within_1_5_of_65535_of_the_exact_curve(void) {
 
 static void test_mid_grey_encodes_to_0_4614_nan_and_inf_black_in_place(void) {
   float px[9] = {0.18f, 0.18f, 0.18f, NAN, 0.5f, 0.5f, 0.5f, INFINITY, 0.5f};
-  ft_apply_output(&out_s, px, px, 3);
+  ft_apply_output(out_s, px, px, 3);
   CHECK_NEAR(px[0], 0.46135612, 2.0 / 65535);
   CHECK(fabs(px[0] - px[1]) < 1e-6 && fabs(px[1] - px[2]) < 1e-6);
   for(int i = 3; i < 9; i++) CHECK(px[i] == 0);
@@ -261,7 +263,7 @@ static double look_up_table_bilinear(
 }
 
 static void test_boundary_table_is_within_8_percent_of_the_true_boundary(void) {
-  const ft_output* outs[3] = {&out_s, &out_p3, &out_a};
+  const ft_output* outs[3] = {out_s, out_p3, out_a};
   for(int k = 0; k < 3; k++) {
     for(int row = 6; row < FT_OUTPUT_BOUNDARY_LIGHTNESS_STEPS - 6; row += 5) {
       for(int column = 0; column < FT_OUTPUT_BOUNDARY_HUE_STEPS; column += 3) {
@@ -289,13 +291,13 @@ static void test_soft_gamut_leaves_greys_and_colours_below_knee_identical(
     rgb[2] = (float)frand();
     bool is_grey = i % 10 == 0;
     if(is_grey) rgb[1] = rgb[2] = rgb[0];
-    lch_of(&out_s, rgb, lch);
+    lch_of(out_s, rgb, lch);
     memcpy(before, rgb, sizeof rgb);
-    ft_map_output_gamut(&out_s, rgb);
-    if(is_grey || lch[1] < UNDER_THE_KNEE_BY_MORE_THAN_THE_TABLE_ERROR *
-                             FT_OUTPUT_KNEE_SHARE_OF_BOUNDARY *
-                             find_target_max_chroma_independently(
-                               &out_s, lch[0], lch[2])) {
+    ft_map_output_gamut(out_s, rgb);
+    if(is_grey ||
+       lch[1] < UNDER_THE_KNEE_BY_MORE_THAN_THE_TABLE_ERROR *
+                  FT_OUTPUT_KNEE_SHARE_OF_BOUNDARY *
+                  find_target_max_chroma_independently(out_s, lch[0], lch[2])) {
       CHECK(memcmp(before, rgb, sizeof rgb) == 0);
       identical_checks_run++;
     }
@@ -304,7 +306,7 @@ static void test_soft_gamut_leaves_greys_and_colours_below_knee_identical(
 }
 
 static void test_rec2020_maps_in_keeping_hue_lightness_monotone_chroma(void) {
-  const ft_output* outs[3] = {&out_s, &out_p3, &out_a};
+  const ft_output* outs[3] = {out_s, out_p3, out_a};
   double worst_h = 0, worst_l = 0;
   int pull_in_checks_run = 0;
   for(int k = 0; k < 3; k++) {
@@ -356,23 +358,25 @@ static void test_rec2020_maps_in_keeping_hue_lightness_monotone_chroma(void) {
 static void test_huge_input_stays_in_range_and_nan_is_black(void) {
   static const float BAD[3][3] = {
     {3e38f, 0, 0}, {-3e38f, 3e38f, 0}, {1e30f, 1e30f, 1e30f}};
-  const ft_output* all[4] = {&out_s, &out_p3, &out_a, &out_clip};
-  static ft_output rec;
+  const ft_output* all[4] = {out_s, out_p3, out_a, out_clip};
+  ft_output* rec = ft_new_output();
   float nan3[3] = {NAN, 0.5f, 0.5f};
-  CHECK(ft_compile_output(FT_SPACE_REC2020, FT_GAMUT_SOFT, &rec, &e) == 0);
+  CHECK(rec != NULL);
+  CHECK(ft_compile_output(FT_SPACE_REC2020, FT_GAMUT_SOFT, rec, &e) == 0);
   for(int k = 0; k < 5; k++)
     for(int j = 0; j < 3; j++) {
       float o[3];
-      ft_apply_output(k < 4 ? all[k] : &rec, BAD[j], o, 1);
+      ft_apply_output(k < 4 ? all[k] : rec, BAD[j], o, 1);
       for(int c = 0; c < 3; c++) CHECK(o[c] >= 0 && o[c] <= 1);
     }
-  ft_map_output_gamut(&out_s, nan3);
+  ft_free_output(rec);
+  ft_map_output_gamut(out_s, nan3);
   CHECK(nan3[0] == 0 && nan3[1] == 0 && nan3[2] == 0);
 }
 
 static void test_clip_is_a_plain_per_channel_clamp(void) {
   float v[3] = {-0.2f, 0.5f, 1.3f};
-  ft_map_output_gamut(&out_clip, v);
+  ft_map_output_gamut(out_clip, v);
   CHECK(v[0] == 0 && v[1] == 0.5f && v[2] == 1);
 }
 
@@ -402,6 +406,14 @@ static void test_8_bit_dither_is_deterministic_unbiased_tiled_exact_ends(void) {
 }
 
 int main(void) {
+  out_s = ft_new_output();
+  CHECK(out_s != NULL);
+  out_p3 = ft_new_output();
+  CHECK(out_p3 != NULL);
+  out_a = ft_new_output();
+  CHECK(out_a != NULL);
+  out_clip = ft_new_output();
+  CHECK(out_clip != NULL);
   test_space_names_and_unknown_is_question_mark();
   test_unknown_space_has_srgb_primaries();
   test_matrices_match_published_with_white_y_1_at_d65();
@@ -420,5 +432,9 @@ int main(void) {
   test_huge_input_stays_in_range_and_nan_is_black();
   test_clip_is_a_plain_per_channel_clamp();
   test_8_bit_dither_is_deterministic_unbiased_tiled_exact_ends();
+  ft_free_output(out_s);
+  ft_free_output(out_p3);
+  ft_free_output(out_a);
+  ft_free_output(out_clip);
   return TEST_DONE();
 }

@@ -24,18 +24,10 @@ bool ft_is_blank(const char* text);
 
 char* ft_trim(char* text_trimmed_in_place);
 
-/* The first character in text (NUL-terminated) that is character, or
- * NULL when there is none. strchr's job; strchr is not on the purity list
- * (libft/test/purity.sh). */
-char* ft_find_character(char* text, char character);
-
 bool ft_parse_number(const char* text, double* value);
 
 bool ft_parse_film(const char* text, ft_film* film);
 
-/* printf onto the end of buffer, kept as ft_append_text keeps text: what
- * does not fit is counted in buffer->length but not written. In ft.c,
- * the one scanner unit that may call vsnprintf (purity_scanner.sh). */
 #ifdef __GNUC__
 __attribute__((format(printf, 2, 3)))
 #endif
