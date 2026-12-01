@@ -152,15 +152,13 @@ jobs:
           done
           ls -l "$build"/*.uf2
 
-  # the C suites under AddressSanitizer and UndefinedBehaviorSanitizer;
-  # fortify is Debian's default too, spelled out so a local run catches it
   sanitize:
     if: github.event_name != 'push'
     runs-on: docker
     container:
       image: node:26-trixie
     env:
-      CFLAGS: >-
+      CFLAGS: &asan_ubsan_and_debians_default_fortify_spelled_out_for_local_runs >-
         -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
         -fsanitize=address,undefined -fno-sanitize-recover=all
         -Wall -Wextra -Wpedantic

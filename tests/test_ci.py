@@ -17,6 +17,44 @@ def test_ci_keeps_every_job_branch_protection_requires():
     assert JOBS_BRANCH_PROTECTION_REQUIRES <= ci_job_names()
 
 
+def ci_job(name):
+    workflow = (ROOT / ".forgejo" / "workflows" / "ci.yml").read_text()
+    after_its_key = workflow.split(f"\n  {name}:\n", 1)[1]
+    return re.split(r"^  [\w-]+:$", after_its_key, maxsplit=1, flags=re.M)[0]
+
+
+def runner_file(name):
+    return (ROOT / ".forgejo" / "runner" / name).read_text()
+
+
+def yaml_value(text, key):
+    found = re.search(rf"^\s*{key}: (?:&\w+ )?(.*)$", text, re.M)
+    return found.group(1) if found else None
+
+
+def test_the_runner_and_its_jobs_use_host_networking_for_tailnet_names():
+    assert yaml_value(runner_file("compose.yml"), "network_mode") == "host"
+    assert yaml_value(runner_file("config.yml"), "network") == "host"
+
+
+def test_the_runner_runs_as_root_for_the_docker_socket():
+    compose = runner_file("compose.yml")
+    assert yaml_value(compose, "user") == '"0:0"'
+    assert "- /var/run/docker.sock:/var/run/docker.sock" in compose
+
+
+def test_the_format_job_pushes_its_fix_with_ci_push_token():
+    format_job = ci_job("format")
+    assert "token: ${{ secrets.CI_PUSH_TOKEN || github.token }}" in format_job
+    assert 'push origin "HEAD:${GITHUB_REF#refs/heads/}"' in format_job
+
+
+def test_sanitize_spells_out_fortify_beside_asan_and_ubsan():
+    sanitize_job = ci_job("sanitize")
+    assert "-D_FORTIFY_SOURCE=3" in sanitize_job
+    assert "-fsanitize=address,undefined" in sanitize_job
+
+
 def makefiles():
     names = ("Makefile", "*.mk")
     return [p for n in names for p in ROOT.rglob(n)

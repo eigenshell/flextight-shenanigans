@@ -5,8 +5,7 @@ runner:
   capacity: 2
   timeout: 3h
 container:
-  # the jobs reach the Forgejo server by its tailnet name, as the host does
-  network: host
+  network: &jobs_reach_forgejo_by_its_tailnet_name_as_the_host_does host
   privileged: false
 cache:
   enabled: true
