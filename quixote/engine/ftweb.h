@@ -104,8 +104,7 @@ int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw,
 int ftw_dng_end(ftw* w, int handle);
 int ftw_dng_abort(ftw* w, int handle);
 
-/* head the DNG's first head_bytes bytes (at least
- * its header: ft_parse_dng_header, the page reads the first 256 KiB) */
+int ftw_dng_head_bytes(void);
 int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
                      size_t head_bytes, size_t file_bytes,
                      int thumb_long_edge_px_or_0);
@@ -122,9 +121,6 @@ int ftw_look_rows(ftw* w, int is_cleaned_copy,
 int ftw_look_print(ftw* w, int is_cleaned_copy, int long_edge_px, int* width_px,
                    int* height_px);
 int ftw_look_end(ftw* w);
-/* A file's SHA-256 a piece at a time (the check before a render: the
- * raw is the one scan.json names; SubtleCrypto has no incremental
- * digest). */
 int ftw_sha256_begin(ftw* w);
 int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n);
 int ftw_sha256_end(ftw* w);
@@ -142,21 +138,17 @@ int ftw_search_decide(ftw* w, double ppi, int bin, double centre, double width,
                       double reference, double typical, int lean);
 int ftw_search_after(ftw* w, double ppi, int bin, double window_offset,
                      double window_score);
-/* (its .cal, .faul or NULL/0, .txt: px, x, bin; the band's lines only:
- * the page slices them) */
-int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_bytes,
-                         const unsigned short* cal, size_t cal_bytes,
-                         const char* faul_or_null, size_t faul_bytes,
-                         const char* window_txt, size_t window_txt_bytes,
-                         int first_pixel, int pixel_count);
+int ftw_region_sharpness(ftw* w, const unsigned short* band_lines_raw,
+                         size_t band_lines_bytes, const unsigned short* cal,
+                         size_t cal_bytes, const char* faul_or_null,
+                         size_t faul_bytes, const char* window_txt,
+                         size_t window_txt_bytes, int first_pixel,
+                         int pixel_count);
 int ftw_focus_strip_load(ftw* w, const char* strip_focus_or_null,
                          size_t strip_focus_bytes);
 int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
                         double offset, double top);
 
-/* The page keeps
- * it in step: every line it PUTs comes from ftw_focusmap_peak or
- * ftw_edge_join, which change it here first. */
 int ftw_focusmap_load(ftw* w, const char* focusmap_txt_or_null,
                       size_t focusmap_txt_bytes);
 int ftw_focusmap_unknown(ftw* w);
@@ -177,11 +169,6 @@ int ftw_focus_calibration(ftw* w, double ppi, int bin);
 void* ftw_alloc(size_t n);
 void ftw_release(void* p);
 
-/* the stream encodings (a HEADER's encoding=, libft's ft_companding.h):
- * the page widens an 8-bit preview line with ftw_decode_table's table
- * and ftw_dark_offsets' offsets (the first 100 lines' lowest sample per
- * channel, as Sancho encodes with them): sample s of channel c as
- * offset[c] + table[s]. */
 int ftw_decode_table(ftw* w, const char* encoding);
 int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t cal_bytes,
                      int samples_per_line);
@@ -230,6 +217,7 @@ int ftw_microcode_picked(ftw* w, const unsigned char* image, size_t n,
                          const char* name);
 int ftw_spool_ends_whole(ftw* w, const unsigned char* tail, size_t n);
 int ftw_text_fields(ftw* w);
+const char* ftw_fields(const ftw* w);
 
 int ftw_library_view_words(ftw* w, const char* text, size_t n);
 int ftw_library_view_look(ftw* w, const char* text, size_t n);

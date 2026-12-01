@@ -14,7 +14,6 @@ const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
   peekOf = (n) => (framePeekOverride[n] != null ? framePeekOverride[n] : peekOn() ? 1 : 0),
   pxOf = (n) => longSidePxByPpi.get(ppiOf(n)) || 0,
   planSpec = (planned, emptyPlanIsNothing) => ({
-    frames: frames.map((f) => f.n),
     planned,
     some: emptyPlanIsNothing,
     ppi: framePpiOverride,
@@ -106,6 +105,4 @@ async function queueCallUntilInputHolds(call, inputJson, useAnswerAtOnce) {
     if (inputJson() === a) return useAnswerAtOnce(r);
   }
 }
-// the page's frames in strip order: the engine's job order, so the sizes
-// putJob and planFor send positionally land on the right frames
 const sortFrames = () => frames.sort((a, b) => a.x - b.x || a.n - b.n);

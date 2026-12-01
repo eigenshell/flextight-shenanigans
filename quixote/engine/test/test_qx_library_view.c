@@ -216,8 +216,8 @@ static void test_frame(void) {
   CHECK(view_gives_exactly(
     qx_library_view_frame, input,
     "{\"why\":\"\",\"raw\":\"raw/02_2.dng\",\"bytes\":7,"
-    "\"proxy\":\"raw/strip.dng\",\"jpg\":\"out/02_2.jpg\","
-    "\"thumb\":\"out/thumbs/02_2.jpg\",\"jpg_name\":\"02_2.jpg\","
+    "\"proxy\":\"raw/strip.dng\",\"jpg_path\":\"out/02_2.jpg\","
+    "\"thumb_path\":\"out/thumbs/02_2.jpg\",\"jpg_name\":\"02_2.jpg\","
     "\"thumb_name\":\"02_2.jpg\"}"));
   snprintf(input, sizeof input,
            "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":%s},\"n\":2,"

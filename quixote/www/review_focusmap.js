@@ -19,7 +19,7 @@ async function mapBoot() {
   fm.warn = await ft("focusmapBoot", t || "", s);
   fm.ok = 1;
 }
-const mapPut = (line) =>
+const putLineTheEnginesMapAlreadyHas = (line) =>
   api("/api/focusmap", { method: "PUT", body: line }).catch((e) =>
     fmSay("focus map: " + e.message),
   );
@@ -50,7 +50,7 @@ function edgeFollow(j, td) {
         const line = await ft("edgeJoin", stripsJoinedEdgeHistory.has(s) ? 0 : 1);
         if (line) {
           stripsJoinedEdgeHistory.add(s);
-          await mapPut(line);
+          await putLineTheEnginesMapAlreadyHas(line);
         }
       }
     } catch (err) {

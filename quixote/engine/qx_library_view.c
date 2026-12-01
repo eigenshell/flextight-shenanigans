@@ -1036,9 +1036,9 @@ char* qx_library_view_frame(const char* text, size_t length, ft_err* error) {
     grow_json(&out, member(raw, "bytes"));
     grow_text(&out, ",\"proxy\":");
     grow_json(&out, member(member(read, "scan"), "proxy"));
-    grow_text(&out, ",\"jpg\":");
+    grow_text(&out, ",\"jpg_path\":");
     grow_json_text(&out, &jpg);
-    grow_text(&out, ",\"thumb\":");
+    grow_text(&out, ",\"thumb_path\":");
     grow_json_text(&out, &thumb);
     size_t jpg_from = sizeof "out/" - 1;
     size_t thumb_from = sizeof "out/thumbs/" - 1;

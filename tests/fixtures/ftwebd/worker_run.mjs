@@ -6,6 +6,7 @@ import vm from "node:vm";
 const [wwwDirectory, callsPath] = process.argv.slice(2);
 const replies = new Map();
 globalThis.self = globalThis;
+globalThis.importScripts = () => {};
 globalThis.postMessage = m => replies.get(m.id)(m);
 globalThis.fetch = async () => new Response(readFileSync(join(wwwDirectory, "ftweb.wasm")),
                                             { headers: { "content-type": "application/wasm" } });
@@ -34,3 +35,4 @@ for (const c of JSON.parse(readFileSync(callsPath, "utf8"))) {
   replyPerCall.push({ r });
 }
 console.log(JSON.stringify(replyPerCall));
+process.exit(0);

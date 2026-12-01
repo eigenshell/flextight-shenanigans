@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
-// the GPU step (gpu.js); node's test driver runs this file without it
-if (typeof importScripts === "function") importScripts("gpu.js");
+importScripts("gpu.js");
 let X, M, w;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const u8 = () => new Uint8Array(M.buffer);
@@ -165,14 +164,11 @@ function rgbaOf(printExport, frame, edgePx) {
   }
 }
 
-function fieldsOverwritingOutOf(e) {
+function fieldsOf(e) {
   if (X.ftw_text_fields(e) < 0) throw new Error(cstr(X.ftw_error(e)));
-  return JSON.parse(dec.decode(outOf(e)));
+  return JSON.parse(cstr(X.ftw_fields(e)));
 }
-function outThenFieldsOf(e) {
-  const bytes = outOf(e);
-  return { bytes, fields: fieldsOverwritingOutOf(e) };
-}
+const outAndFieldsOf = e => ({ bytes: outOf(e), fields: fieldsOf(e) });
 
 const ops = {
   version: () => (ok(X.ftw_version(w)), text()),
@@ -223,7 +219,7 @@ const ops = {
   previewPx: () => X.ftw_preview_px(),
   previewFrame: f => {
     ok(X.ftw_preview_frame(w, f));
-    const { bytes: rows, fields: k } = outThenFieldsOf(w);
+    const { bytes: rows, fields: k } = outAndFieldsOf(w);
     return { rows, columns: k.columns, count: k.rows };
   },
   previewDust: (f, cleanedRowsOrNull) => withPut([cleanedRowsOrNull], (p, n) => (ok(X.ftw_preview_dust(w, f, p, n)), null)),
@@ -310,7 +306,7 @@ const ops = {
   dngBegin: (frame, cal, meta, faul, description, date) =>
     withPut([cal, faul || null, meta, description, date], (...a) => {
       const handle = ok(X.ftw_dng_begin(w, frame, ...a));
-      const { bytes: head, fields } = outThenFieldsOf(w);
+      const { bytes: head, fields } = outAndFieldsOf(w);
       return { handle, head, box: fields.box };
     }),
   dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), JSON.parse(text())),
@@ -320,6 +316,7 @@ const ops = {
     return { jpg: o.slice(0, k), thumb: o.length > k ? o.slice(k) : null, text: cstr(X.ftw_text(w)) };
   },
   jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
+  dngHeadBytes: () => X.ftw_dng_head_bytes(),
   sha256Begin: () => (ok(X.ftw_sha256_begin(w)), null),
   sha256Update: b => withPut([b], (...a) => (ok(X.ftw_sha256_update(w, ...a)), null)),
   sha256End: () => (ok(X.ftw_sha256_end(w)), JSON.parse(text())),
@@ -335,7 +332,7 @@ const ops = {
       if (recipe.job) withPut([recipe.job], (p, n) => renderOk(X.ftw_job_load(renderEngine, p, n)));
       withPut([proxy], (p, n) => renderOk(X.ftw_proxy_load(renderEngine, p, n)));
       withPut([dngHead], (p, n) => renderOk(X.ftw_render_begin(renderEngine, recipe.frame, p, n, dngSizeBytes, recipe.thumb || 0)));
-      const { bytes: jpg, fields: k } = outThenFieldsOf(renderEngine);
+      const { bytes: jpg, fields: k } = outAndFieldsOf(renderEngine);
       return { jpg, rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
     } catch (e) {
       renderEngineFree();
@@ -369,7 +366,7 @@ const ops = {
       if (recipe.job) withPut([recipe.job], (p, n) => lookOk(X.ftw_job_load(lookEngine, p, n)));
       withPut([proxy], (p, n) => lookOk(X.ftw_proxy_load(lookEngine, p, n)));
       withPut([dngHead], (p, n) => lookOk(X.ftw_look_begin(lookEngine, recipe.frame, p, n, dngSizeBytes, recipe.edge)));
-      const k = fieldsOverwritingOutOf(lookEngine);
+      const k = fieldsOf(lookEngine);
       return { rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes,
                width: k.width, height: k.height };
     } catch (e) {
@@ -386,7 +383,7 @@ const ops = {
     try {
       lookOk(X.ftw_look_print(lookEngine, cleanedCopy ? 1 : 0, edgePx, p, p + 4));
       const d = new Int32Array(M.buffer, p, 2), width = d[0], height = d[1],
-        { bytes: rgba, fields } = outThenFieldsOf(lookEngine),
+        { bytes: rgba, fields } = outAndFieldsOf(lookEngine),
         o = fields.orientation;
       return { w: width, h: height, orientation: o === undefined ? 1 : o, rgba };
     } finally {
@@ -497,15 +494,13 @@ const QUICK_OPS = new Set(["queue", "clicks", "rotate", "setName", "printGet", "
                       "view", "libraryWords", "editorView", "editorFit", "editorCanvas"]);
 const waiting = [];
 let running = false;
+const yieldChannel = new MessageChannel();
+let wake = null;
+yieldChannel.port1.onmessage = () => wake();
+const yieldToQueuedMessages = () => new Promise(y => { wake = y; yieldChannel.port2.postMessage(0); });
 async function run() {
   if (running) return;
   running = true;
-  // the yield's channel, closed when the queue is empty (an open port
-  // would keep node's test driver alive)
-  const ch = new MessageChannel();
-  let wake = null;
-  ch.port1.onmessage = () => wake();
-  const yieldToQueuedMessages = () => new Promise(y => { wake = y; ch.port2.postMessage(0); });
   while (waiting.length) {
     const { id, op, a } = waiting.shift();
     try {
@@ -517,7 +512,6 @@ async function run() {
     }
     await yieldToQueuedMessages();
   }
-  ch.port1.close();
   running = false;
 }
 self.onmessage = e => {

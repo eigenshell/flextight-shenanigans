@@ -39,7 +39,7 @@ function afterFollow(j, td) {
     const f = await ft("searchCheck", win.ppi, win.bin, r.sharp, j.sharp, j.found, what(j));
     if (f.say) fmSay(f.say);
     const day = await ft("day", localClock());
-    await mapPut(
+    await putLineTheEnginesMapAlreadyHas(
       await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, day),
     );
     await putTheFramesFocusForTheWindowsAfterIt(j, f.peak, f.top);

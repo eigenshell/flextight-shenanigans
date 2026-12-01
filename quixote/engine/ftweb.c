@@ -267,6 +267,7 @@ struct ftw {
   int is_digesting;
   unsigned char* out;
   size_t nout, cap;
+  char* fields_json;
   char text[FT_SHARE_TEXT_BYTES];
   char err[sizeof(((ft_err*)0)->message)];
 };
@@ -279,6 +280,8 @@ static void proxy_free(strip_proxy* p);
 static void jpeg_free(frame_jpeg* j);
 static void box_free(box_average* b);
 static int recut_stream_frame(ftw* w, int frame, ft_err* e);
+static void replan_with_the_plans_sizes(ftw* w);
+static void keep_only_the_base(ft_job* j);
 static int recut_edited(ftw* w, int frame, ft_err* e);
 static void drop_preview_frame(ftw* w, int frame);
 static int refuse_open_preview(ftw* w);
@@ -380,6 +383,7 @@ void ftw_free(ftw* w) {
   proxy_free(&w->proxy);
   ft_free_output(w->jpeg_output);
   free(w->out);
+  free(w->fields_json);
   free(w);
 }
 
@@ -573,6 +577,7 @@ static int job_parse(ftw* w, const char* text, size_t n, ft_job* to) {
 
 int ftw_job_load(ftw* w, const char* text, size_t n) {
   if(job_parse(w, text, n, &w->base_job)) return -1;
+  keep_only_the_base(&w->base_job);
   w->film_base_generation++;
   stream_free(w);
   w->has_base_job = 1;
@@ -722,17 +727,16 @@ static void clear_frame_plan_fields(ft_job_frame* f) {
   f->share_long_side_pixels_or_0 = 0;
 }
 
-/* the base job an op edits: the strip's own keys, the plan's fields gone
- * (a job loaded from a planned strip.job has share and a group per frame,
- * and a new frame with group 0 would fail check_share_groups), the frames
- * in strip order */
-static void editable_base_job(ftw* w, ft_job* j) {
+static void keep_only_the_base(ft_job* j) {
   uint32_t index;
-  *j = w->base_job;
   j->share_long_side_pixels_or_0 = 0;
   for(index = 0; index < j->frame_count; index++) {
     clear_frame_plan_fields(&j->frames[index]);
   }
+}
+
+static void copy_base_job_in_strip_order(const ftw* w, ft_job* j) {
+  *j = w->base_job;
   sort_frames_into_strip_order(j);
 }
 
@@ -933,7 +937,7 @@ int ftw_frame_box(ftw* w, int frame, const double* box, const char* preview_txt,
   }
   ft_get_preview_axes(ft_find_preview("standard"),
                       x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, &ax);
-  editable_base_job(w, &j);
+  copy_base_job_in_strip_order(w, &j);
   i = find_frame_slot_or_minus1(&j, frame);
   j.frames[i].along_start_mm =
     ax.line_0_centre_along_mm + box[0] * ax.mm_per_line;
@@ -945,6 +949,7 @@ int ftw_frame_box(ftw* w, int frame, const double* box, const char* preview_txt,
   sort_frames_into_strip_order(&j);
   if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
   w->base_job = j;
+  replan_with_the_plans_sizes(w);
   if(recut_stream_frame(w, frame, &e)) return fail_e(w, &e);
   len = ft_format_job(&j, NULL, 0);
   out_reset(w);
@@ -963,18 +968,17 @@ int ftw_frames_set(ftw* w, const char* text, size_t n) {
   if(refuse_open_preview(w)) return -1;
   if(ft_parse_job(&snapshot, text, n, &e)) return fail_e(w, &e);
   before = w->base_job;
-  editable_base_job(w, &j);
+  copy_base_job_in_strip_order(w, &j);
   j.frame_count = snapshot.frame_count;
-  for(i = 0; i < (int)snapshot.frame_count; i++) {
+  keep_only_the_base(&snapshot);
+  for(i = 0; i < (int)snapshot.frame_count; i++)
     j.frames[i] = snapshot.frames[i];
-    clear_frame_plan_fields(&j.frames[i]);
-  }
   if(snapshot.next_frame_number > j.next_frame_number)
     j.next_frame_number = snapshot.next_frame_number;
   sort_frames_into_strip_order(&j);
   if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
   w->base_job = j;
-  w->has_planned_job = 0;
+  replan_with_the_plans_sizes(w);
   for(i = 0; i < (int)j.frame_count; i++) {
     int at = find_frame_slot_or_minus1(&before, (int)j.frames[i].number);
     if(at < 0 || !frame_edit_fields_same(&before.frames[at], &j.frames[i])) {
@@ -1014,7 +1018,7 @@ int ftw_frame_add(ftw* w, const double* box, const char* preview_txt,
   give_nearest_frames_ppi_and_bin(w, &added);
   made = (int)w->base_job.next_frame_number;
   added.number = (uint32_t)made;
-  editable_base_job(w, &j);
+  copy_base_job_in_strip_order(w, &j);
   j.frames[j.frame_count++] = added;
   sort_frames_into_strip_order(&j);
   if(check_frame_fits(w, &j, find_frame_slot_or_minus1(&j, made), -1, -1, -1))
@@ -1022,7 +1026,7 @@ int ftw_frame_add(ftw* w, const double* box, const char* preview_txt,
   if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
   j.next_frame_number++;
   w->base_job = j;
-  w->has_planned_job = 0;
+  replan_with_the_plans_sizes(w);
   if(recut_edited(w, made, &e)) return fail_e(w, &e);
   return op_out(w, &made, 1);
 }
@@ -1058,7 +1062,7 @@ int ftw_frame_split(ftw* w, int frame, double at, const char* preview_txt,
              FRAME_MIN_ALONG_MM);
     return fail(w, message);
   }
-  editable_base_job(w, &j);
+  copy_base_job_in_strip_order(w, &j);
   i = find_frame_slot_or_minus1(&j, frame);
   made = (int)j.next_frame_number;
   {
@@ -1087,7 +1091,7 @@ int ftw_frame_split(ftw* w, int frame, double at, const char* preview_txt,
   if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
   j.next_frame_number++;
   w->base_job = j;
-  w->has_planned_job = 0;
+  replan_with_the_plans_sizes(w);
   if(recut_edited(w, frame, &e) || recut_edited(w, made, &e)) {
     return fail_e(w, &e);
   }
@@ -1111,7 +1115,7 @@ int ftw_frame_merge(ftw* w, int frame, const char* unused_preview_txt,
     snprintf(message, sizeof message, "frame %d is not in the job", frame);
     return fail(w, message);
   }
-  editable_base_job(w, &j);
+  copy_base_job_in_strip_order(w, &j);
   i = find_frame_slot_or_minus1(&j, frame);
   next = i + 1;
   if(next >= (int)j.frame_count) {
@@ -1168,7 +1172,7 @@ int ftw_frame_merge(ftw* w, int frame, const char* unused_preview_txt,
     return -1;
   if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
   w->base_job = j;
-  w->has_planned_job = 0;
+  replan_with_the_plans_sizes(w);
   if(recut_edited(w, made, &e)) return fail_e(w, &e);
   drop_preview_frame(w, retired);
   return op_out(w, &made, 1);
@@ -1271,12 +1275,9 @@ int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
     return fail(w, "re-detect: more than 64 frames");
   }
   for(i = 0; i < user_count; i++) installed[installed_count++] = user[i];
-  editable_base_job(w, &j);
+  copy_base_job_in_strip_order(w, &j);
   j.frame_count = (uint32_t)installed_count;
-  for(i = 0; i < installed_count; i++) {
-    j.frames[i] = installed[i];
-    clear_frame_plan_fields(&j.frames[i]);
-  }
+  for(i = 0; i < installed_count; i++) j.frames[i] = installed[i];
   j.next_frame_number = (uint32_t)next_number;
   sort_frames_into_strip_order(&j);
   for(i = 0; i < user_count; i++) {
@@ -1287,7 +1288,7 @@ int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
   }
   if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
   w->base_job = j;
-  w->has_planned_job = 0;
+  replan_with_the_plans_sizes(w);
   for(k = w->preview_frame_count - 1; k >= 0; k--) {
     if(find_frame_slot_or_minus1(&j, (int)w->preview_frames[k].frame) < 0)
       drop_preview_frame(w, (int)w->preview_frames[k].frame);
@@ -1323,6 +1324,35 @@ int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
   w->planned_job = j;
   w->has_planned_job = 1;
   return ng;
+}
+
+static void replan_with_the_plans_sizes(ftw* w) {
+  static double px[FT_MAX_FRAMES_PER_STRIP];
+  static int peek[FT_MAX_FRAMES_PER_STRIP];
+  char error_before[sizeof w->err];
+  const ft_job* plan = &w->planned_job;
+  bool is_any_planned = false;
+  int i, at;
+  if(!w->has_planned_job) return;
+  for(i = 0; i < (int)w->base_job.frame_count; i++) {
+    const ft_job_frame* f = NULL;
+    at = find_frame_slot_or_minus1(plan, (int)w->base_job.frames[i].number);
+    if(at >= 0) f = &plan->frames[at];
+    px[i] = f != NULL &&
+                f->is_included &&
+                f->share_group_or_0 > 0 &&
+                plan->share_long_side_pixels_or_0 > 0
+              ? ft_get_frame_share_pixels(plan, f)
+              : 0;
+    peek[i] = f != NULL && f->has_focus_peek_before_window;
+    is_any_planned = is_any_planned || px[i] > 0;
+  }
+  memcpy(error_before, w->err, sizeof error_before);
+  if(!is_any_planned ||
+     ftw_plan(w, px, peek, (int)w->base_job.frame_count) < 0) {
+    w->has_planned_job = 0;
+  }
+  memcpy(w->err, error_before, sizeof error_before);
 }
 
 int ftw_job_text(ftw* w) {
@@ -2760,6 +2790,10 @@ static int add_dng_rows_to_boxes(box_average* b, const unsigned char* rows,
   return 0;
 }
 
+#define DNG_HEAD_BYTES_THE_HEADER_FITS_IN 262144
+
+int ftw_dng_head_bytes(void) { return DNG_HEAD_BYTES_THE_HEADER_FITS_IN; }
+
 int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
                      size_t head_n, size_t file_n, int thumb_long_edge) {
   const ft_emulsion* em;
@@ -3316,8 +3350,6 @@ static int recut_stream_frame(ftw* w, int frame, ft_err* e) {
                        w->stream_pixels_per_line, &w->stream_axes,
                        &w->base_job.frames[i], &w->preview_frames[k], e) < 0)
     return -1;
-  /* the base job changed under the plan: ftw_plan is run again by the page
-   * (the ops clear has_plan; this keeps a recut from resurrecting it) */
   if(k == w->preview_frame_count && w->preview_frames[k].frame == frame)
     w->preview_frame_count++;
   else if(w->preview_frames[k].frame != frame) {
@@ -3377,6 +3409,7 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n) {
         got++;
       }
     }
+  if(got > 0) replan_with_the_plans_sizes(w);
   return got;
 }
 
@@ -4254,15 +4287,16 @@ int ftw_edge_join(ftw* w, int is_new_strip) {
   return (int)joined;
 }
 
-int ftw_region_sharpness(ftw* w, const unsigned short* raw, size_t raw_n,
-                         const unsigned short* cal, size_t cal_n,
-                         const char* faul, size_t faul_n, const char* meta,
-                         size_t meta_n, int x0, int nx) {
+int ftw_region_sharpness(ftw* w, const unsigned short* band_lines_raw,
+                         size_t band_lines_bytes, const unsigned short* cal,
+                         size_t cal_n, const char* faul, size_t faul_n,
+                         const char* meta, size_t meta_n, int x0, int nx) {
   double sharpness;
   if(nx < REGION_MIN_LINES_AND_COLUMNS)
     return fail(w, "region: outside the scan");
-  if(score_columns(w, raw, raw_n, cal, cal_n, faul, faul_n, meta, meta_n, x0,
-                   nx, REGION_MIN_LINES_AND_COLUMNS, &sharpness) != 0) {
+  if(score_columns(w, band_lines_raw, band_lines_bytes, cal, cal_n, faul,
+                   faul_n, meta, meta_n, x0, nx, REGION_MIN_LINES_AND_COLUMNS,
+                   &sharpness) != 0) {
     return -1;
   }
   out_reset(w);
@@ -4556,7 +4590,15 @@ int ftw_spool_ends_whole(ftw* w, const unsigned char* tail, size_t n) {
 }
 
 int ftw_text_fields(ftw* w) {
-  return out_take_owned_text(w, qx_fields_json(w->text));
+  char* json = qx_fields_json(w->text);
+  if(json == NULL) return fail(w, "out of memory");
+  free(w->fields_json);
+  w->fields_json = json;
+  return 0;
+}
+
+const char* ftw_fields(const ftw* w) {
+  return w->fields_json != NULL ? w->fields_json : "{}";
 }
 
 static int out_view(ftw* w, char* (*view)(const char*, size_t, ft_err*),
@@ -4608,9 +4650,15 @@ static int plan_out(ftw* w, char* text, const ft_err* error) {
 }
 
 int ftw_plan_frames(ftw* w, const char* text, size_t n) {
+  static int32_t numbers[FT_MAX_FRAMES_PER_STRIP];
   qx_plan_sizes sizes;
   ft_err error;
-  if(qx_plan_sizes_read(text, n, &sizes, &error) != 0) return fail_e(w, &error);
+  if(!w->has_base_job) return fail(w, "no strip.job");
+  for(uint32_t i = 0; i < w->base_job.frame_count; i++)
+    numbers[i] = (int32_t)w->base_job.frames[i].number;
+  if(qx_plan_sizes_read(text, n, numbers, w->base_job.frame_count, &sizes,
+                        &error) != 0)
+    return fail_e(w, &error);
   int rc = 0;
   out_reset(w);
   if(sizes.is_empty == false) {
@@ -4619,6 +4667,8 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
                sizes.count ? (const int*)sizes.focus_peek_before_window : NULL,
                (int)sizes.count);
     if(rc >= 0 && ftw_job_text(w) != 0) rc = -1;
+  } else {
+    w->has_planned_job = 0;
   }
   qx_plan_sizes_free(&sizes);
   return rc;

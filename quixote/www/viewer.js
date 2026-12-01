@@ -2,7 +2,6 @@
 "use strict";
 
 const VW_RAW_ROWS_PER_BAND = 64;
-const VW_DNG_HEADER_MAX_BYTES = 256 * 1024;
 const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "" };
 const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin:12px 0}
 #lib figure{margin:0;border:var(--b);background:var(--paper);display:flex;flex-direction:column;min-width:0}
@@ -228,13 +227,13 @@ async function vwRenderNow(id, n, tell) {
       raw = await file(v.raw);
     await vwCheck(r, n, raw.size);
     const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
-      head = new Uint8Array(await raw.slice(0, VW_DNG_HEADER_MAX_BYTES).arrayBuffer()),
+      head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer()),
       recipe = { frame: n, stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
                  detail: f.detail, job: s.job || s.detected, thumb: THUMB_LONG_SIDE_PX };
     rendering = true;
     const layout = await ft.t("renderBegin", [proxy.buffer, head.buffer], recipe, proxy, head, raw.size);
-    const jpgPath = v.jpg,
-      thumbPath = v.thumb,
+    const jpgPath = v.jpg_path,
+      thumbPath = v.thumb_path,
       outDir = await dir.getDirectoryHandle("out", { create: true }),
       jpg = await vwStagedFile(outDir, v.jpg_name),
       thumbs = await outDir.getDirectoryHandle("thumbs", { create: true });
@@ -260,7 +259,7 @@ async function vwRenderNow(id, n, tell) {
         want = Math.min(VW_RAW_ROWS_PER_BAND, layout.rows - row) * layout.rowBytes,
         band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
       if (band.length !== want) throw new Error(f.raw.file + " ended before its last row");
-      const rows = cleaner ? await cleaner.push(band) : band;
+      const rows = cleaner ? await cleaner.pushCopyOf(band) : band;
       if (rows.length) {
         const answer = await ft.t("renderRows", [rows.buffer], rows);
         if (answer.jpg.length) await jpg.put(answer.jpg);

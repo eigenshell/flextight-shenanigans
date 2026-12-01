@@ -557,8 +557,6 @@ static int pass_text_file_to(ftw* w, const char* path,
   return rc < 0 ? report_engine_error(w) : 0;
 }
 
-#define RENDER_HEADER_BYTES_AS_THE_VIEWER_READS 262144
-
 typedef struct {
   const char *strip_print_path, *proxy_dng_path_or_null, *job_path_or_null;
   int frame, rows_per_call_or_0_for_random, thumb_long_side_px_or_0;
@@ -617,9 +615,7 @@ static int render(ftw* w, const char* raw, const render_options* o,
      (o->proxy_dng_path_or_null &&
       pass_file_bytes_to(w, o->proxy_dng_path_or_null, ftw_proxy_load)))
     goto out;
-  head = n < RENDER_HEADER_BYTES_AS_THE_VIEWER_READS
-           ? n
-           : RENDER_HEADER_BYTES_AS_THE_VIEWER_READS;
+  head = n < (size_t)ftw_dng_head_bytes() ? n : (size_t)ftw_dng_head_bytes();
   if(ftw_render_begin(w, o->frame, b, head, n, o->thumb_long_side_px_or_0)) {
     report_engine_error(w);
     goto out;

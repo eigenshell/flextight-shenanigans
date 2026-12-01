@@ -23,9 +23,7 @@ function decideNow(d) {
     framesWhoseLastDngFailed.delete(f.n);
   }
   dec[f.n] = d;
-  // its new state shown at once, as before the table (the engine's
-  // "after"; the rest of queueTable is made fresh by the draws below)
-  queueTable.state[f.n] = o.after[d];
+  showTheEnginesAfterStateUntilTheNextTable(f.n, o.after[d]);
   scanSave();
   jobs();
   drawStrip();
@@ -38,6 +36,7 @@ function decideNow(d) {
   }
   maybeStart();
 }
+const showTheEnginesAfterStateUntilTheNextTable = (n, after) => (queueTable.state[n] = after);
 const lastDecisionAsked = {};
 const unconfirm = (f, j, d) =>
   (queueChangesInTurn = queueChangesInTurn

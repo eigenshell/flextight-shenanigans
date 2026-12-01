@@ -47,7 +47,7 @@ function scanSync() {
       peek: peekOf(f.n),
       dust: dustOf(f.n),
       detail: nrOf(f.n),
-      print: printEditGenerations.ok ? { name: nm[f.n], cmyd: kOf(f.n), rotate: turnOf(f.n) } : undefined,
+      print: printEditGenerations.isPrintRead ? { name: nm[f.n], cmyd: kOf(f.n), rotate: turnOf(f.n) } : undefined,
     })),
     film,
   });

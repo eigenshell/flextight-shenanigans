@@ -15,7 +15,7 @@ async function proxyWrite(s) {
     st("raw/" + STRIP_PROXY_FILE + ": " + errText(e), 1);
   }
 }
-async function proxyKeep(s) {
+async function replaceTheEndedStreamsProxyWithTheScans(s) {
   if (!openScan.proxy) return proxyWrite(s);
   try {
     const d = await scanDirs(s),

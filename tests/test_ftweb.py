@@ -1133,6 +1133,7 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
     { headers: { "content-type": "application/wasm" } });
   const waits = new Map();
   let next = 1;
+  globalThis.importScripts = () => {};
   globalThis.self = {
     postMessage(m) {
       const [ok, no] = waits.get(m.id);
@@ -1186,7 +1187,7 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
                    Buffer.concat([j.jpg, f.jpeg[0].jpg, end.jpg]));
   fs.writeFileSync(dir + "/frame01.thumb.jpg", end.thumb);
   console.log(JSON.stringify({ version, digest, text: end.text, dust }));
-})().catch(e => {
+})().then(() => process.exit(0), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -1239,6 +1240,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     { headers: { "content-type": "application/wasm" } });
   const waits = new Map();
   let next = 1;
+  globalThis.importScripts = () => {};
   globalThis.self = {
     postMessage(m) {
       const [ok, no] = waits.get(m.id);
@@ -1294,7 +1296,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     bad: await said(ft("renderBegin", { frame: 1, stock: "generic-neg",
       look: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null, thumb: 0 },
       new TextEncoder().encode("not a dng"), head, b.length)) }));
-})().catch(e => {
+})().then(() => process.exit(0), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -1361,6 +1363,7 @@ HOLDER_DECIDE_OP_IN_NODE_JS = r"""
     { headers: { "content-type": "application/wasm" } });
   const waits = new Map();
   let next = 1;
+  globalThis.importScripts = () => {};
   globalThis.self = {
     postMessage(m) {
       const [ok, no] = waits.get(m.id);
@@ -1379,7 +1382,7 @@ HOLDER_DECIDE_OP_IN_NODE_JS = r"""
   for (const [choice, code] of JSON.parse(cases))
     out.push(await ft("holderDecide", choice, code).catch(e => e.message));
   console.log(JSON.stringify(out));
-})().catch(e => {
+})().then(() => process.exit(0), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -2336,6 +2339,7 @@ PAGE_WORKER_CALLS_IN_NODE_JS = r"""
     { headers: { "content-type": "application/wasm" } });
   const waits = new Map();
   let next = 1;
+  globalThis.importScripts = () => {};
   globalThis.self = {
     postMessage(m) {
       const [ok, no] = waits.get(m.id);
@@ -2354,7 +2358,7 @@ PAGE_WORKER_CALLS_IN_NODE_JS = r"""
   for (const [op, args] of JSON.parse(calls))
     said.push(await ft(op, ...args).catch(e => ({ error: e.message })));
   console.log(JSON.stringify(said));
-})().catch(e => {
+})().then(() => process.exit(0), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -2687,8 +2691,9 @@ def test_wasm_library_view_ops(wasm):
     assert no_api["card"]["text"] == json.loads(m[1]) + json.loads(m[2])
     assert look == {"proxy": "missing", "unknown": ["x"],
                     "frames": [{"n": 1, "raw": "ok", "out": "not rendered"}]}
-    assert (frame["jpg"], frame["thumb_name"]) == ("out/01_2.jpg",
-                                                   "01_2.jpg")
+    assert (frame["jpg_path"], frame["thumb_name"]) == ("out/01_2.jpg",
+                                                        "01_2.jpg")
+    assert "jpg" not in frame and "thumb" not in frame
     assert size["why"] == ("raw/01_2.dng is 8 bytes, scan.json recorded 9: "
                            "it changed since the scan")
     assert fit == {"width": 1600, "height": 1200, "edge": 1200}
@@ -2700,7 +2705,7 @@ def test_wasm_library_view_ops(wasm):
 @needs_wasm
 def test_wasm_plan_ops(wasm):
     job = PREVIEW_JOB.read_text()
-    spec = {"frames": [1, 2, 3, 4, 5, 6], "planned": [1, 2], "some": 1,
+    spec = {"planned": [2, 1], "some": 1,
             "ppi": {}, "scan_ppi": 1000, "px": [[1000, 1500]],
             "peek": {"2": 1}, "peek_on": 0}
     (_, plan, frames, none, dofs, band, replay, twice, names,
@@ -2871,12 +2876,14 @@ ENGINE_EXPORTS_IN_NODE_JS = r"""
   const u16Out = () => Array.from(new Uint16Array(out().buffer));
   const file = (path) => bytes(fs.readFileSync(path));
   const ftwText = () => cstr(X.ftw_text(w));
+  const fieldsJson = () => JSON.parse(cstr(X.ftw_fields(w)));
   const run = new Function("X", "w", "s", "f64", "i32", "u16", "err",
-    "text", "json", "u16Out", "data", "out", "file", "ftwText", body);
+    "text", "json", "u16Out", "data", "out", "file", "ftwText",
+    "fieldsJson", body);
   console.log(JSON.stringify(run(X, w, s, f64, i32, u16, err, text, json,
                                  u16Out, JSON.parse(data), out, file,
-                                 ftwText)));
-})().catch(e => {
+                                 ftwText, fieldsJson)));
+})().then(() => process.exit(0), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -3400,7 +3407,7 @@ def test_engine_plan_wants_one_size_per_frame_of_the_job(wasm):
 @needs_wasm
 def test_engine_job_text_is_the_plan_once_planned_else_the_base(wasm):
     base, planned = engine_exports(wasm, """
-        X.ftw_job_load(w, ...s(data.replace(/^group = .*\\n/gm, "")));
+        X.ftw_job_load(w, ...s(data));
         X.ftw_job_text(w);
         const base = text();
         X.ftw_plan(w, f64(%s)[0], 0, 6);
@@ -3408,8 +3415,24 @@ def test_engine_job_text_is_the_plan_once_planned_else_the_base(wasm):
         return [base, text()];""" % PLANNED_SIZES_BY_FRAME,
         PREVIEW_JOB.read_text())
     groups = lambda t: set(re.findall(r"^group = (\d+)", t, re.M))
-    assert groups(base) == {"0"}
+    assert groups(base) == set() and "share = " not in base
     assert groups(planned) == {"0", "1", "2", "3"}
+
+
+@needs_cc
+@needs_wasm
+def test_engine_job_load_keeps_the_base_a_plan_in_the_text_is_plan_loads(
+        wasm):
+    after_load, after_plan_load = engine_exports(wasm, """
+        X.ftw_job_load(w, ...s(data));
+        X.ftw_job_json(w, 0, 0);
+        const afterLoad = json();
+        X.ftw_plan_load(w, ...s(data));
+        X.ftw_job_json(w, 0, 0);
+        return [afterLoad, json()];""", PREVIEW_JOB.read_text())
+    assert after_load["windows"] == 0
+    assert {f["group"] for f in after_load["frames"]} == {0}
+    assert after_plan_load["windows"] > 0
 
 
 @needs_cc
@@ -3432,7 +3455,7 @@ def test_engine_job_json_box_is_preview_lines_along_pixels_across_from_x(
 
 @needs_cc
 @needs_wasm
-def test_engine_crop_keeps_the_old_plan_until_ftw_plan_runs_again(wasm):
+def test_engine_crop_replans_with_the_plans_sizes_at_once(wasm):
     after_crop, after_plan, outside = engine_exports(wasm, """
         X.ftw_job_load(w, ...s(data));
         const sizes = f64(%s)[0];
@@ -3450,21 +3473,66 @@ def test_engine_crop_keeps_the_old_plan_until_ftw_plan_runs_again(wasm):
         return [afterCrop, afterPlan,
                 [X.ftw_frame_box(w, 3, far, 0, 0), err()]];""" %
         PLANNED_SIZES_BY_FRAME, PREVIEW_JOB.read_text())
-    assert after_crop["px"] == after_plan["px"] == PX_6MP
-    assert after_crop["ppi"] != after_plan["ppi"]
+    assert after_crop == after_plan and after_crop["px"] == PX_6MP
     assert outside[0] == REFUSED and "holder" in outside[1], outside
 
 
 @needs_cc
 @needs_wasm
-def test_engine_frames_set_answers_the_changed_frames_drops_the_plan(wasm):
+def test_engine_split_replans_the_frames_by_number_the_new_one_unplanned(
+        wasm):
+    planned, split, unplanned_edit = engine_exports(wasm, """
+        X.ftw_job_load(w, ...s(data));
+        X.ftw_frame_box(w, 1, f64([100, 20, 200, 300])[0], 0, 0);
+        X.ftw_job_json(w, 0, 0);
+        const unplanned = json().windows;
+        X.ftw_plan(w, f64(%s)[0], 0, 6);
+        X.ftw_job_json(w, 0, 0);
+        const planned = json().frames;
+        X.ftw_frame_split(w, 2, 1200, 0, 0);
+        const made = json().n[1];
+        X.ftw_job_json(w, 0, 0);
+        return [planned, [made, json().frames], unplanned];""" %
+        PLANNED_SIZES_BY_FRAME, PREVIEW_JOB.read_text())
+    made, frames = split
+    px = {f["n"]: f["px"] for f in frames}
+    assert px[made] == 0
+    assert all(px[f["n"]] == f["px"] for f in planned if f["n"] != 2)
+    assert unplanned_edit == 0
+
+
+@needs_cc
+@needs_wasm
+def test_engine_nothing_left_to_plan_drops_the_plan_and_edits_keep_none(
+        wasm):
+    planned, emptied, after_edit = engine_exports(wasm, """
+        X.ftw_job_load(w, ...s(data));
+        const spec = (planned) => s(JSON.stringify({planned, some: 1,
+            ppi: {}, scan_ppi: 1000, px: [[1000, 1500]], peek: {},
+            peek_on: 0}));
+        X.ftw_plan_frames(w, ...spec([3, 1, 2]));
+        X.ftw_job_json(w, 0, 0);
+        const planned = json().windows;
+        X.ftw_plan_frames(w, ...spec([]));
+        X.ftw_job_json(w, 0, 0);
+        const emptied = json().windows;
+        X.ftw_frame_split(w, 2, 1200, 0, 0);
+        X.ftw_job_json(w, 0, 0);
+        return [planned, emptied, json().windows];""",
+        PREVIEW_JOB.read_text())
+    assert planned > 0 and emptied == 0 and after_edit == 0
+
+
+@needs_cc
+@needs_wasm
+def test_engine_frames_set_answers_the_changed_frames_and_replans(wasm):
     unchanged, moved, windows, film = engine_exports(wasm, """
         X.ftw_job_load(w, ...s(data));
-        X.ftw_plan(w, f64(%s)[0], 0, 6);
+        const planned = X.ftw_plan(w, f64(%s)[0], 0, 6);
         X.ftw_frames_set(w, ...s(data));
         const unchanged = json().n;
         X.ftw_job_json(w, 0, 0);
-        const windows = json().windows;
+        const windows = [planned, json().windows];
         const moved = data.replace("window = 42.000", "window = 42.500")
                           .replace("film = negative", "film = slide");
         X.ftw_frames_set(w, ...s(moved));
@@ -3473,7 +3541,7 @@ def test_engine_frames_set_answers_the_changed_frames_drops_the_plan(wasm):
         return [unchanged, n, windows, json().film];""" %
         PLANNED_SIZES_BY_FRAME, PREVIEW_JOB.read_text())
     assert unchanged == [] and moved == [2]
-    assert windows == 0
+    assert windows[0] > 0 and windows[1] == windows[0]
     the_strip_section_stays = "neg"
     assert film == the_strip_section_stays
 
@@ -3735,7 +3803,7 @@ def test_engine_preview_frame_is_16bit_little_endian_rgb_columns_by_rows(
         X.ftw_preview_frame(w, 2);
         const bytes = out().length, said = ftwText();
         X.ftw_text_fields(w);
-        return [bytes, said, json()];""", three_frame_preview)
+        return [bytes, said, fieldsJson()];""", three_frame_preview)
     columns, rows = map(int, re.fullmatch(r"columns=(\d+)\nrows=(\d+)\n",
                                           said).groups())
     assert rgb16_bytes == columns * rows * 3 * 2
@@ -4333,14 +4401,18 @@ def test_engine_edge_answers_preview_lines_with_a_preview_and_join_ends_it(
 
 @needs_cc
 @needs_wasm
-def test_engine_text_fields_replace_out_and_leave_ftw_text_as_it_is(
+def test_engine_text_fields_have_their_own_buffer_out_and_ftw_text_stay(
         wasm, synthetic_share_window_scan):
-    said, fields, said_after = engine_exports(wasm, OPEN_THE_WINDOW_JS + """
+    said, fields, said_after, out_kept = engine_exports(
+        wasm, OPEN_THE_WINDOW_JS + """
         dngBegin(1);
-        const said = ftwText();
+        const said = ftwText(), head = Array.from(out());
         X.ftw_text_fields(w);
-        return [said, json(), ftwText()];""",
+        const kept = Array.from(out());
+        return [said, fieldsJson(), ftwText(),
+                kept.length > 0 && kept.every((b, i) => b === head[i]) &&
+                kept.length === head.length];""",
         window_files(synthetic_share_window_scan))
-    assert said_after == said
+    assert said_after == said and out_kept
     assert list(fields) == ["box", "ppi"]
     assert fields["ppi"] == SHARE_WINDOW_PPI
