@@ -11,20 +11,18 @@ let startT = null,
   startMs = 3000,
   full = 0;
 const wins = new Set();
-const todoFrames = () =>
-  frames
-    .filter(
-      (f) =>
-        dec[f.n] === "confirmed" &&
-        !jobOf(f.n) &&
-        !failed.has(f.n) &&
-        (!landed.includes(f.n) || rescan.has(f.n)),
-    )
-    .map((f) => f.n);
+// the confirmed frames in no task, not to retry, not written (or set for
+// a rescan): the engine's (qx_queue.c "table"; read it fresh)
+const todoFrames = () => qt.todo.slice();
 // each decision starts the countdown again; at its end the confirmed
 // frames not in a task go to the queue. Not while this strip's preview is
 // open (its frames still coming): its end starts the countdown
-function maybeStart() {
+async function maybeStart() {
+  try {
+    while (qStale()) await qSync();
+  } catch (e) {
+    return st(e.message, 1);
+  }
   if (!frames.length || !ctl()) return;
   if (pvOpen()) return;
   const todo = todoFrames();
@@ -41,11 +39,20 @@ function maybeStart() {
     (todo.length > 1 ? "s" : "") +
     " …";
   $("toast").hidden = false;
-  startT = clockAfter(startMs, () => {
+  // (still counting while qt is made fresh: a cancel or a new countdown
+  // meanwhile wins)
+  const t = clockAfter(startMs, async () => {
+    try {
+      while (qStale()) await qSync();
+    } catch (e) {
+      return st(e.message, 1);
+    }
+    if (startT !== t) return;
     startT = null;
     $("toast").hidden = true;
     enqueue(todoFrames());
   });
+  startT = t;
 }
 function cancelStart() {
   if (!startT) return;
@@ -89,72 +96,33 @@ async function postPlan(ns, re) {
     ts = await ft("tasks", cur);
   for (const t of ts) {
     if (sweeping()) return;
-    const fr = framesOf(t.name);
-    if ([...tk.values()].some((j) => !j.closed && j.name === t.name)) continue;
-    let name = t.name;
-    if (wins.has(name)) {
-      if (!re) continue;
-      for (let g = 1; wins.has(name); g++) name = t.name + "_g" + g;
-    }
-    const body = Object.assign({}, t.task, { name });
+    // the engine's record (qx_plan_task): none for a task open already,
+    // or a window done unless rescanned (then named <name>_g<k>)
+    const p = await ft("planTask", {
+      task: t,
+      open: [...tk.values()].filter((j) => !j.closed).map((j) => j.name),
+      wins: [...wins],
+      rescan: re,
+      dofs: ds,
+      asked: ns,
+    });
+    if (!p) continue;
     let o;
     try {
       // a retry of a window whose task ended: that task dropped first
-      await redo(cur, name);
-      o = await post("/api/tasks", body);
+      await redo(cur, p.record.name);
+      o = await post("/api/tasks", p.record.body);
     } catch (e) {
       if (!/queue full|too many strips/.test(e.message)) throw e;
       full = 1;
-      return st(
-        "the queue is full: frame" +
-          (ns.length > 1 ? "s " : " ") +
-          ns.join(", ") +
-          " wait for a task to end",
-        1,
-      );
+      return st(p.full, 1);
     }
-    const j = {
-      id: o.id,
-      kind: "share",
-      op: "scan",
-      name,
-      state: "queued",
-      srv: "queued",
-      frames: body.frames.slice(),
-      body,
-      keys: t.keys,
-      src: t.source,
-      bucket: t.bucket,
-      scan: t.scan,
-      step: t.step,
-      width: t.width || 0,
-      reference: t.reference || 0,
-      typical: t.typical || 0,
-      lean: t.lean || 1,
-      frame: t.frame || 0,
-      band: t.band,
-      dof: ds[fr[0]] || 0,
-      rescan: re,
-      sharp: [],
-      more: [],
-    };
+    const j = Object.assign({ id: o.id }, p.record);
     own(j);
-    // rule 9: this holder's history says its frames need no crops here
-    if (t.skipped)
-      st(
-        what(j) +
-          " · focus " +
-          (t.scan > 0 ? "+" : "") +
-          t.scan +
-          " from history (the peek is not needed at this resolution)",
-      );
-    // the scan records what its frames used (spec 9)
-    if (t.source === "offset")
-      focusPut(j, {
-        offset: t.scan,
-        scale: body.window.ppi * body.window.bin,
-        source: "offset",
-      });
+    // rule 9: a focus from history said; the scan records what its
+    // frames used (spec 9)
+    if (p.say) st(p.say);
+    if (p.focus) focusPut(j, p.focus);
   }
 }
 // a task this page sent: the event stream may have brought it first

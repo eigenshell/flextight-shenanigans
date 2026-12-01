@@ -12,25 +12,52 @@ const stripImg = () =>
   (inv.on && inv.img) ||
   pvImg ||
   (lv.line && $("live").width > 1 ? $("live") : null);
-// the large view's geometry for frame f turned r on image I: the view V
-// (the frame and a margin, within I), its turned size tw x th, scale k
-function viewOf(f, r, I) {
-  const m = 0.12 * Math.max(f.w, f.h),
-    iw = I ? I.naturalWidth || I.width : f.x + f.w + m,
-    ih = I ? I.naturalHeight || I.height : f.y + f.h + m,
-    V = { x: Math.max(0, f.x - m), y: Math.max(0, f.y - m) };
-  V.w = Math.min(iw, f.x + f.w + m) - V.x;
-  V.h = Math.min(ih, f.y + f.h + m) - V.y;
-  const dpr = devicePixelRatio,
-    tw = r % 180 ? V.h : V.w,
-    th = r % 180 ? V.w : V.h,
-    CW = Math.round($("bw").clientWidth * dpr),
-    CH = Math.round((wideView() ? $("bw").clientHeight : Math.min(innerHeight * 0.66, 640)) * dpr);
-  return { V, tw, th, k: Math.min(CW / tw, CH / th) };
+// the large view's geometry for frame f turned r on image I, the
+// engine's (qx_view.c): the view on the strip (x, y, w, h: the frame and
+// a margin, within I), its turned size tw x th, scale k, the canvas's
+// size (width, height), the print's edge, grab and least (a pointer's
+// reach to an edge, a crop's least side) and the maps toScreen and
+// toStrip (strip px <-> canvas px). Asked once per change of its inputs
+// and kept: a pointer event maps its point at once, with no call.
+const views = new Map();
+// the view's inputs as the engine takes them (qx_view_input's order)
+function viewIn(f, r, I) {
+  const b = $("bw"),
+    wide = wideView();
+  return [
+    f.x,
+    f.y,
+    f.w,
+    f.h,
+    r,
+    I ? 1 : 0,
+    I ? I.naturalWidth || I.width : 0,
+    I ? I.naturalHeight || I.height : 0,
+    b.clientWidth,
+    wide ? b.clientHeight : 0,
+    innerHeight,
+    wide ? 1 : 0,
+    devicePixelRatio,
+  ];
 }
+// the inputs as a key (-0 apart from 0: the engine tells them apart)
+const viewKey = (a) =>
+  a.map((v) => (Object.is(v, -0) ? "-0" : String(v))).join(" ");
+// the view kept for inputs a, or undefined
+const viewKept = (a) => views.get(viewKey(a));
+// the view for inputs a: kept, else the engine's (then kept; a few at
+// most: the selection's and its neighbours')
+async function viewAsk(a) {
+  const key = viewKey(a);
+  if (views.has(key)) return views.get(key);
+  const v = await ft("view", a);
+  if (views.size >= 16) views.clear();
+  views.set(key, v);
+  return v;
+}
+const viewOf = (f, r, I) => viewAsk(viewIn(f, r, I));
 // frame f's print edge in canvas px (drawBig's and prefetch's: one key)
-const edgeOf = (f) =>
-  Math.round(viewOf(f, turnOf(f.n), stripImg()).k * Math.max(f.w, f.h));
+const edgeOf = async (f) => (await viewOf(f, turnOf(f.n), stripImg())).edge;
 let zoomBm = null;
 async function drawBig(tok) {
   const c = $("big"),
@@ -64,35 +91,35 @@ async function drawBig(tok) {
     return;
   }
   const I = stripImg(),
-    { V, tw, th, k } = viewOf(f, r, I);
-  c.width = Math.round(tw * k);
-  c.height = Math.round(th * k);
-  // its size on screen: the bed's, at most (viewOf fits it)
+    a = viewIn(f, r, I);
+  // a view not kept is the engine's first (the old one stays meanwhile:
+  // it is the one on screen); a draw moved on by then is a later one's
+  let v = viewKept(a);
+  if (!v) {
+    v = await viewAsk(a);
+    if (moved() || zoomed) return;
+  }
+  const { k, toScreen: on } = v;
+  c.width = v.width;
+  c.height = v.height;
+  // its size on screen: the bed's, at most (the view fits it)
   c.style.width = c.width / dpr + "px";
   c.style.height = c.height / dpr + "px";
-  G = {
-    k,
-    r,
-    cx: c.width / 2,
-    cy: c.height / 2,
-    vx: V.x + V.w / 2,
-    vy: V.y + V.h / 2,
-    dpr,
-  };
+  G = v;
   const x = c.getContext("2d");
   x.fillStyle = BED;
   x.fillRect(0, 0, c.width, c.height);
   x.setTransform(1, 0, 0, 1, 0, 0);
-  x.translate(G.cx, G.cy);
+  x.translate(on.toX, on.toY);
   x.rotate((r * Math.PI) / 180);
   x.scale(k, k);
-  x.translate(-G.vx, -G.vy);
+  x.translate(-on.fromX, -on.fromY);
   // the frame from the strip bar stands in at once (turned with it); the
   // print at full size replaces it
   const B = drag ? drag.box : f;
   if (I) {
     x.globalAlpha = 0.4;
-    x.drawImage(I, V.x, V.y, V.w, V.h, V.x, V.y, V.w, V.h);
+    x.drawImage(I, v.x, v.y, v.w, v.h, v.x, v.y, v.w, v.h);
     x.globalAlpha = 1;
     if (!bigPrint) x.drawImage(I, B.x, B.y, B.w, B.h, B.x, B.y, B.w, B.h);
   }
@@ -100,7 +127,7 @@ async function drawBig(tok) {
   const S = toScreen(B);
   if (!bigPrint) {
     const n = f.n,
-      p = await printFor(n, edgeOf(f));
+      p = await printFor(n, v.edge);
     if (moved()) return;
     bigPrint = p;
   }
@@ -122,36 +149,22 @@ async function drawBig(tok) {
   ])
     x.fillRect(S.x + px * S.w - h / 2, S.y + py * S.h - h / 2, h, h);
 }
-// strip px <-> canvas px through G (rotation r about the view's centre)
-function rot(dx, dy, deg) {
-  const a = (deg * Math.PI) / 180,
-    c = Math.round(Math.cos(a)),
-    s = Math.round(Math.sin(a));
-  return [dx * c - dy * s, dx * s + dy * c];
+// a point (x, y) through one of the view's maps (qx_view.c), in its
+// order: to + m((x, y) - from) / by * scale
+function mapPoint(T, x, y) {
+  const u = (x - T.fromX) / T.by,
+    v = (y - T.fromY) / T.by;
+  return [
+    T.toX + (u * T.m[0] + v * T.m[1]) * T.scale,
+    T.toY + (u * T.m[2] + v * T.m[3]) * T.scale,
+  ];
 }
-function toScreen(b) {
-  const p = [
-    [b.x, b.y],
-    [b.x + b.w, b.y + b.h],
-  ].map(([x, y]) => {
-    const [u, v] = rot(x - G.vx, y - G.vy, G.r);
-    return [G.cx + u * G.k, G.cy + v * G.k];
-  });
-  return {
-    x: Math.min(p[0][0], p[1][0]),
-    y: Math.min(p[0][1], p[1][1]),
-    w: Math.abs(p[1][0] - p[0][0]),
-    h: Math.abs(p[1][1] - p[0][1]),
-  };
-}
-function toStrip(S) {
-  const p = [
-    [S.x, S.y],
-    [S.x + S.w, S.y + S.h],
-  ].map(([x, y]) => {
-    const [u, v] = rot((x - G.cx) / G.k, (y - G.cy) / G.k, -G.r);
-    return [G.vx + u, G.vy + v];
-  });
+// strip px <-> canvas px through G (the turn about the view's centre):
+// box b through map T, the box its corners span
+const toScreen = (b) => mapBox(G.toScreen, b);
+const toStrip = (S) => mapBox(G.toStrip, S);
+function mapBox(T, b) {
+  const p = [mapPoint(T, b.x, b.y), mapPoint(T, b.x + b.w, b.y + b.h)];
   return {
     x: Math.min(p[0][0], p[1][0]),
     y: Math.min(p[0][1], p[1][1]),
@@ -172,7 +185,7 @@ function onDown(e) {
   if (!G || !f) return;
   const [x, y] = cpos(e),
     S = toScreen(f),
-    t = 10 * G.dpr;
+    t = G.grab;
   const L = Math.abs(x - S.x) < t,
     R = Math.abs(x - S.x - S.w) < t,
     T = Math.abs(y - S.y) < t,
@@ -198,7 +211,7 @@ function onMove(e) {
     dx = x - drag.x0,
     dy = y - drag.y0,
     S = Object.assign({}, drag.S0),
-    mn = 24 * G.dpr;
+    mn = G.least;
   if (drag.move) {
     S.x += dx;
     S.y += dy;

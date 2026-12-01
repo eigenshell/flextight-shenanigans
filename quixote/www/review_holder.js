@@ -18,18 +18,18 @@ function holderSay() {
   fmHolder = holderOf();
   if (scan && scan.holder.note) st("holder: " + scan.holder.note, 1);
 }
+// the END record's holder_code (the engine finds it; none: nothing)
 async function holderCheck() {
-  const s = cur,
-    m = ((sv.td && sv.td.end) || "").match(/\bholder_code=(\S+)/);
-  if (!m || !scan) return;
+  const s = cur;
+  if (!scan) return;
   const h = scan.holder;
   let d;
   try {
-    d = await ft("holderDecide", h.choice, m[1]);
+    d = await ft("holderDecideEnd", h.choice, (sv.td && sv.td.end) || "");
   } catch (e) {
     return st("holder: " + e.message, 1);
   }
-  if (s !== cur || !scan) return;
+  if (!d || s !== cur || !scan) return;
   h.type = d.type;
   h.code = d.code;
   h.note = d.note;

@@ -14,7 +14,8 @@ async function load() {
   const s = cur;
   const w = await SD.whole(sdOpen(s, "strip"));
   if (s !== cur || !scan) return;
-  scanLanded();
+  await scanLanded();
+  if (s !== cur || !scan) return;
   const pj = scan.detected,
     job = scan.job;
   const p = w.p,
@@ -68,6 +69,7 @@ async function load() {
   // the frames from the preview
   drawStrip();
   jobs();
+  while (qStale()) await qSync();
   const first = frames.find((f) => stateOf(f) === "pending") || frames[0];
   if (first) await pick(first.n);
   st("");
@@ -77,18 +79,23 @@ async function load() {
 // not written (the scan's record: landed); a task the box still works on keeps
 // its own (followed from it); the preview's stays. Best effort
 async function spoolSweep(s, ws) {
-  const have = new Set(),
-    gone = new Set();
-  for (const [name, id, boot] of await SD.list(s)) {
-    if (name === "strip") continue;
-    const t = boot === lastQ.boot && lastQ.tasks.find((x) => x.id === id),
-      w = ws.find(([n, i, b]) => n === name && i === id && b === boot);
-    if ((t && !ended(t.state)) || (w && framesOf(name).some((n) => !landed.includes(n))))
-      have.add(name);
-    else gone.add(name);
-  }
-  if (!spoolKeep) for (const n of gone) SD.remove(s, n);
-  return have;
+  // which stay: the engine's (qx_queue.c "spoolSweep")
+  const spools = (await SD.list(s)).map(([name, id, boot]) => [name, id, boot]);
+  return onNow(
+    "spoolSweep",
+    () =>
+      JSON.stringify({
+        spools,
+        boot: lastQ.boot,
+        tasks: lastQ.tasks.map((x) => [x.id, x.state]),
+        wholes: ws,
+        landed,
+      }),
+    (r) => {
+      if (!spoolKeep) for (const n of r.gone) SD.remove(s, n);
+      return new Set(r.have);
+    },
+  );
 }
 // a scanned window's frames not written yet, written from its spool here
 // (rule 6: recovery per record; boot: the run its task id is of); those
@@ -110,12 +117,12 @@ function spoolWrite(s, name, id, boot) {
 // (their spools' own END, stream.js SD.wholes) -> [[name, task id,
 // boot]], a name's last task (this run's first: task ids start at 1 each
 // time Sancho starts, so only one run's ids compare)
+// (the engine's qx_queue.c "winFiles": each name's last, by rank)
 async function winFiles(s) {
-  const at = {},
-    rank = ([t, b]) => (b === lastQ.boot ? 2 ** 32 : 0) + t;
-  for (const [n, t, b] of await SD.wholes(s).catch(() => []))
-    if (WIN.test(n) && !(at[n] && rank(at[n]) > rank([t, b]))) at[n] = [t, b];
-  return Object.keys(at)
-    .sort((a, b) => rank(at[a]) - rank(at[b]))
-    .map((n) => [n, at[n][0], at[n][1]]);
+  const wholes = await SD.wholes(s).catch(() => []);
+  return onNow(
+    "winFiles",
+    () => JSON.stringify({ wholes, boot: lastQ.boot }),
+    (r) => r.map((i) => wholes[i].slice()),
+  );
 }

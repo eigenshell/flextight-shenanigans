@@ -6,18 +6,13 @@
 
 // a scan label's 32-bit FNV-1a hash, as Sancho's ledger keeps it
 // (sc_ledger_hash_label: its UTF-8 bytes)
-function fnv1a(s) {
-  let h = 0x811c9dc5;
-  for (const b of new TextEncoder().encode(s)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
-  return h;
-}
+// (qx_queue.c qx_queue_hash_label: its UTF-8 bytes)
 // Sancho's ledger: its last 4 tasks that ended (RAM only, every scan's)
 // -> this scan's, oldest first: [{boot, id, scan, kind, frame, result,
 // reason, whole}]; none read: []
 async function ledgerOf(s) {
-  const h = fnv1a(s),
-    l = await api("/api/ledger").catch(() => []);
-  return Array.isArray(l) ? l.filter((r) => r.scan === h) : [];
+  const l = await api("/api/ledger").catch(() => []);
+  return (await ft("queue", "ledger", JSON.stringify({ label: s, ledger: l }))).map((i) => l[i]);
 }
 // the scan's word on what is left (plan decision U13): confirmed
 // frames without a written DNG (frames[].raw), in no task here, not
@@ -35,19 +30,31 @@ async function recoverQueue(s, t = qTouch) {
   // the box asked afresh: the snapshot review() handled may be older
   // than one already in (its tasks not followed here yet)
   const q = await api("/api/tasks").catch(() => null),
-    ring = await ledgerOf(s),
-    over = new Set(ring.filter((r) => r.boot === (q && q.boot)).map((r) => r.id)),
-    busy_ = new Set();
+    ring = await ledgerOf(s);
   if (!q || s !== cur || t !== qTouch) return;
-  for (const x of q.tasks)
-    if (x.strip === s && !ended(x.state) && !over.has(x.id & 0xffff))
-      for (const n of x.frames) busy_.add(n);
-  for (const w of wrOn.values()) for (const n of w.todo) busy_.add(n);
-  awaySay(ring);
-  const left = frames
-    .filter((f) => dec[f.n] === "confirmed" && !landed.includes(f.n) && !jobOf(f.n) && !busy_.has(f.n))
-    .filter((f) => !ledFailed.has(f.n))
-    .map((f) => f.n);
+  // awaySay and the frames left: the engine's (qx_queue.c "recover")
+  const keys = ring.map((r) => taskKey(r.boot, r.id)),
+    left = await onNow(
+      "recover",
+      () =>
+        JSON.stringify({
+          ...qPage(),
+          strip: s,
+          q,
+          ring,
+          keys,
+          said: [...awaySaid],
+          boot: lastQ.boot,
+          writing: [...wrOn.values()].map((w) => [...w.todo]),
+          led_failed: [...ledFailed],
+        }),
+      (r) => {
+        if (s !== cur || t !== qTouch) return [];
+        for (const i of r.said) awaySaid.add(keys[i]);
+        if (r.text) st(r.text);
+        return r.left;
+      },
+    );
   if (!left.length) return;
   await libReady();
   if (s !== cur || t !== qTouch) return;
@@ -60,20 +67,8 @@ async function recoverQueue(s, t = qTouch) {
 // windows whose first frame is not written, of tasks this page did not
 // follow to their end (none in its map, or one already ended when it
 // first saw it)
+// (awaySay: qx_queue.c "recover")
 const awaySaid = new Set();
-function awaySay(recs) {
-  const said = recs.filter((r) => {
-    const k = taskKey(r.boot, r.id),
-      j = r.boot === lastQ.boot ? [...tk.values()].find((x) => (x.id & 0xffff) === r.id) : null;
-    if (r.kind !== "share" || landed.includes(r.frame)) return false;
-    if (awaySaid.has(k) || (j && !j.seenEnded)) return false;
-    awaySaid.add(k);
-    return true;
-  });
-  if (!said.length) return;
-  st("while away: " + said.map((r) => "frame " + r.frame + " " + r.result +
-    (r.reason ? " (" + r.reason + ")" : "")).join(", "));
-}
 // work left (confirmed frames without a written DNG) on a scan whose
 // preview spool is gone (another browser, storage cleared; plan decision
 // U11): its frames from the scan's job as the user left them, the box's

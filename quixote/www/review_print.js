@@ -38,15 +38,12 @@ async function printSync() {
 const emOf = () =>
   (scan && scan.stock) || (ems.find((e) => e.mode === "negative") || ems[0]).id;
 // the engine's print from the scan: its stock and look, each frame's
-// clicks, turn and name (the print setters; no print text is kept)
-async function printFrom(sc) {
-  await ft("printNew", sc.stock);
-  if (sc.look) await ft("printPaper", sc.look);
-  for (const f of sc.frames) {
-    if (f.cmyd.some((k) => k !== 0)) await ft("clicks", f.n, f.cmyd);
-    if (f.rotate) await ft("rotate", f.n, f.rotate);
-    if (f.name) await ft("setName", f.n, f.name);
-  }
+// clicks, turn and name (the print setters, one engine call; no print
+// text is kept), once the changes queued before are in (scanQ)
+function printFrom(sc) {
+  const p = scanQ.then(() => ft("printFrom", sc));
+  scanQ = p.catch(() => null);
+  return p;
 }
 // the print's film and paper: the film among the emulsions of the
 // scan's own film type (a negative strip never prints as a slide), the

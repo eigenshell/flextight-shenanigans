@@ -6,6 +6,7 @@
 #
 #   make          build everything native (not the wasm: make -C quixote/engine wasm)
 #   make test     the C tests and the libft / sancho checks
+#   make lint     ESLint on the page's scripts (quixote/lint, needs npm)
 #   make clean    remove what make built
 
 # ft, sancho and the others each build libft first: run one directory
@@ -29,7 +30,8 @@ all:
 # sancho/server test: ftwebd's JSON reader and writer;
 # sancho/pico/test: the Pico's SCSI initiator and upload path, on the host;
 # ft test: the sg result mapping, the maintenance packets and the fake
-# scanner build; lint-timers: no bare timer in the page
+# scanner build; lint-timers: no bare timer in the page;
+# quixote/engine test: the engine's own modules (qx_*.c), the page's logic
 test:
 	quixote/lint-timers.sh
 	$(MAKE) -C libft test
@@ -38,6 +40,10 @@ test:
 	$(MAKE) -C sancho/server test
 	$(MAKE) -C sancho/pico/test
 	$(MAKE) -C ft test
+	$(MAKE) -C quixote/engine test
+
+lint:
+	$(MAKE) -C quixote/lint
 
 clean:
 	$(MAKE) -C libft clean
@@ -46,4 +52,4 @@ clean:
 	$(MAKE) -C sancho/server clean
 	$(MAKE) -C quixote/engine clean
 
-.PHONY: all test clean
+.PHONY: all test lint clean

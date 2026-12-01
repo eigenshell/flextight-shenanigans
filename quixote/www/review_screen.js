@@ -23,7 +23,7 @@ const BED = "#161616";
 // frame's panel down the right, all in one screen (--top: where it
 // starts, fitWork); the jobs and the log under it. A phone: one column,
 // as long as it is
-const CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px 24px;height:calc(100dvh - var(--top,0px) - 14px);min-height:560px;margin-bottom:26px}
+const REVIEW_CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px 24px;height:calc(100dvh - var(--top,0px) - 14px);min-height:560px;margin-bottom:26px}
 .work>.bar{grid-area:1/1}.work>.prog{grid-area:2/1;margin:0;height:14px}.work>.sts{grid-area:3/1;min-width:0;height:88px;overflow:auto}.work>#bw{grid-area:4/1}
 .work>aside{grid-area:1/2/5/3;align-self:start;max-height:100%;display:flex;flex-direction:column;padding:30px 10px 10px 14px}.pan{overflow:auto;min-height:0;padding:0 4px 6px 0}
 #rv .bar{background:var(--bed);border:var(--b);border-block:12px solid var(--bed2);box-shadow:var(--s);padding:8px 0}

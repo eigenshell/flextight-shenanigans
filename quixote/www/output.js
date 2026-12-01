@@ -26,67 +26,34 @@ function outGate() {
   const b = document.getElementById("scan");
   if (b) b.disabled = !outReady();
 }
-// the words for a library that is remembered and needs a click: after
-// a restart Chrome asks once more (its "Allow on every visit" keeps it
-// allowed from then on). viewer.js says the same
-const OUT_ASK = "remembered: the browser asks once more after a restart: Allow access " +
-  "(Chrome: \u201cAllow on every visit\u201d keeps it allowed)";
+// the library as the engine reads it (qx_library_view.c): card C's
+// words and buttons, the viewer's words (viewer.js) -> a promise of
+// {card, viewer}. Taken from lib (and the last click's outcome) at the
+// call
+function outWords() {
+  return ft("libraryWords", { api: typeof showDirectoryPicker === "function",
+                              dir: lib.dir ? lib.dir.name : null, perm: lib.perm, state: lib.state,
+                              why: lib.why, said: outSaid, said_bad: outBad });
+}
 // card C's folder, words and buttons for the library as it is now: the
 // folder's name in its own box (the browser tells a page a folder's
-// name, never where it is on the disk), what it is under it
-function outShow() {
-  const say = document.getElementById("oq-say");
-  if (!say) return;
-  const path = document.getElementById("oq-path"),
-    pick = document.getElementById("oq-choose"),
-    make = document.getElementById("oq-create"),
-    allow = document.getElementById("oq-allow");
-  let m = "",
-    bad = false;
-  pick.hidden = false;
-  pick.textContent = lib.dir ? "Choose another\u2026" : "Choose\u2026";
-  make.hidden = true;
-  allow.hidden = true;
-  path.textContent = lib.dir ? lib.dir.name : "no folder chosen";
-  path.classList.toggle("none", !lib.dir);
-  if (typeof showDirectoryPicker !== "function") {
-    // iOS and Firefox: no folder picker, no library
-    pick.hidden = true;
-    m = LIB_NO_API;
-    bad = true;
-  } else if (!lib.dir) {
-    m = lib.why || "no library chosen: Choose\u2026 a folder (an empty one becomes a new library)";
-    bad = !!lib.why;
-  } else if (lib.perm === "prompt") {
-    allow.hidden = false;
-    m = OUT_ASK;
-  } else if (lib.perm === "denied") {
-    allow.hidden = false;
-    m = "the browser refused access: Allow access, or Choose another\u2026 folder";
-    bad = true;
-  } else if (!lib.state) {
-    m = lib.why || "not opened";
-    bad = true;
-  } else
-    switch (lib.state) {
-      case "library":
-        m = "library open: read and write allowed";
-        break;
-      case "not-a-library":
-        make.hidden = false;
-        m = "not a library yet (" + lib.why + "): Create library here makes one";
-        break;
-      case "newer":
-        m = lib.why + ": read only, nothing is written (update this page)";
-        bad = true;
-        break;
-      case "broken":
-        m = lib.why + ": nothing is written or repaired";
-        bad = true;
-        break;
-    }
-  say.textContent = m + (outSaid ? " \u00b7 " + outSaid : "");
-  say.classList.toggle("err", bad || outBad);
+// name, never where it is on the disk), what it is under it. -> a
+// promise, once drawn (calls draw in call order: the engine answers in
+// order)
+async function outShow() {
+  if (!document.getElementById("oq-say")) return;
+  const c = (await outWords()).card,
+    say = document.getElementById("oq-say"),
+    path = document.getElementById("oq-path"),
+    pick = document.getElementById("oq-choose");
+  pick.hidden = c.pick_hidden;
+  pick.textContent = c.pick_label;
+  document.getElementById("oq-create").hidden = c.make_hidden;
+  document.getElementById("oq-allow").hidden = c.allow_hidden;
+  path.textContent = c.path;
+  path.classList.toggle("none", c.path_none);
+  say.textContent = c.text;
+  say.classList.toggle("err", c.bad);
 }
 // the rows as they are now (library.json read again; libRefresh redraws
 // them and gates SCAN)
@@ -109,8 +76,8 @@ async function outClick(f) {
     outSaid = cancel ? "choosing cancelled: nothing changed" : libErr(e);
     outBad = !cancel;
   }
-  outShow();
   outGate();
+  await outShow();
   // the landing's recent scans (review.js) from the library as it is now
   if (typeof recentShow === "function") recentShow().catch(() => {});
 }
@@ -138,6 +105,6 @@ function outPanel() {
 
 outPanel();
 libBooted.then(() => {
-  outShow();
   outGate();
+  return outShow();
 });

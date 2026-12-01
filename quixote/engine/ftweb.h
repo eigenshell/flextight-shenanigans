@@ -571,4 +571,159 @@ int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
  * file that is not "ok" and never sends it. */
 int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n);
 
+/* ---- the page's logic in C (qx_*.c), its texts out ---- */
+
+/* a scan.json's text as found -> out: {"state","why","scan"}, read and
+ * brought up to schema 4 (qx_scan_state) */
+int ftw_scan_state(ftw* w, const char* text, size_t n);
+/* a scan record's JSON text -> out: "" when it fits schema 4, else what
+ * does not (qx_scan_check) */
+int ftw_scan_check(ftw* w, const char* text, size_t n);
+
+/* the review's reading of a job text (qx_job_text.c): whether the user's
+ * edits built it (1) or not (0) */
+int ftw_job_is_structural(ftw* w, const char* text, size_t n);
+/* the frames two job texts differ in -> out: [numbers] */
+int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
+                    size_t now_n);
+/* the job text with the page's peeks: count pairs (frame, 0/1) at peeks,
+ * default_peek for the other frames -> out: the text */
+int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
+                       int count, int default_peek);
+
+/* dust.bin's bytes checked and laid out for the page's shaders
+ * (qx_dust_model.c) -> out: part 0 the layout's JSON, part 1 the packed
+ * weights (float32s). -1 when the file is refused, saying why. */
+int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part);
+
+/* the review's keyboard presets (qx_keymap.c) -> out: their JSON */
+int ftw_keymaps(ftw* w);
+
+/* a library.json's text as found -> out: {"state","why","schema"}
+ * (qx_library.c); a new library's library.json -> out: its text */
+int ftw_library_state(ftw* w, const char* text, size_t n);
+int ftw_library_new(ftw* w);
+
+/* the review's large view (qx_view.c): count numbers, a qx_view_input's
+ * fields in order (QX_VIEW_INPUTS) -> out: a qx_view as QX_VIEW_NUMBERS
+ * doubles (qx_view_write's order), little-endian. -1: not that count. */
+int ftw_view(ftw* w, const double* numbers, int count);
+
+/* the page's words from the engine's results (qx_texts.c).
+ * dng_text: words (a JSON object) and the page's clock (count fields:
+ * year, month, day, hours, minutes, seconds) -> out: {"description",
+ * "date"}, a DNG's ImageDescription and DateTime */
+int ftw_dng_text(ftw* w, const char* words, size_t n, const int* clock,
+                 int count);
+/* the clock's day, YYYYMMDD (the focus map's date); -1 on a bad clock */
+int ftw_day(ftw* w, const int* clock, int count);
+/* an edge result (ftw_edge_lines' JSON) for the task what -> out:
+ * {"said": [warnings], "marks": [the strip's marks]} */
+int ftw_edge_said(ftw* w, const char* what, size_t what_n, const char* result,
+                  size_t n);
+/* ftw_focus_calibration's JSON, is_edge 1 for rule a -> out: the
+ * warning ("" none) */
+int ftw_calibration_said(ftw* w, const char* result, size_t n, int is_edge);
+/* ftw_frames_redetect's JSON -> out: the note ("" none) */
+int ftw_redetect_said(ftw* w, const char* result, size_t n);
+/* Sancho's focus map (text, n 0: none) loaded (unreadable: empty) and
+ * its status (JSON, "null": none) -> out: the warning ("" none) */
+int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
+                      size_t status_n);
+/* ftw_holder_decide with the code an END record's text names -> out: its
+ * JSON, or null when the text names none */
+int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
+                          const char* end, size_t n);
+/* ftw_resolutions with each resolution's button: "html" and "title"; why
+ * ("" none): why the Dmax could not be measured */
+int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
+                           size_t why_n);
+
+/* dust removal on a frame of columns x rows pixels at ppi, for the
+ * network of widths (count of them: the dust model's 5 channels per
+ * level) -> out: its plan's JSON (qx_dust_plan.c); count 0: only whether
+ * the frame is taken (out empty). -1 with the refusal. */
+int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
+                  int count);
+
+/* the update's view (qx_words_update_view): Sancho's status (JSON text)
+ * and the version it runs when another than the page's ("" none) -> out:
+ * its JSON */
+int ftw_update_view(ftw* w, const char* status, size_t n, const char* running);
+/* the microcode's words (qx_words.h): Sancho's GET /setup/microcode
+ * answer; a POST's HTTP status and answer; a picked file (image, n bytes,
+ * checked as ftw_microcode_check checks it) and its name -> out: JSON */
+int ftw_microcode_status(ftw* w, const char* status, size_t n);
+int ftw_microcode_sent(ftw* w, int http_status, const char* answer, size_t n);
+int ftw_microcode_picked(ftw* w, const unsigned char* image, size_t n,
+                         const char* name);
+/* a spool's last bytes (tail, n) -> 1 when the record that ends it is
+ * the END of crop 0, else 0 (qx_spool_ends_whole) */
+int ftw_spool_ends_whole(ftw* w, const unsigned char* tail, size_t n);
+/* ftw_text's key=value lines as JSON (qx_fields_json) -> out (what out
+ * held is gone: read it first). ftw_text stays as it is. */
+int ftw_text_fields(ftw* w);
+
+/* the library as the page shows it (qx_library_view.c): each takes the
+ * page's JSON text -> out: its JSON text (qx_library_view.h says which);
+ * -1 when the text is not JSON */
+int ftw_library_view_words(ftw* w, const char* text, size_t n);
+int ftw_library_view_look(ftw* w, const char* text, size_t n);
+int ftw_library_view_tiles(ftw* w, const char* text, size_t n);
+int ftw_library_view_frame(ftw* w, const char* text, size_t n);
+int ftw_library_view_editor(ftw* w, const char* text, size_t n);
+int ftw_library_view_fit(ftw* w, const char* text, size_t n);
+int ftw_library_view_canvas(ftw* w, const char* text, size_t n);
+int ftw_library_view_merge(ftw* w, const char* text, size_t n);
+int ftw_library_view_name(ftw* w, const char* text, size_t n);
+
+/* the review's planning of its windows (qx_plan.c). planFrames: the
+ * plan from the page's frames ({frames, planned, some, ppi, scan_ppi,
+ * px, peek, peek_on}) -> out: the plan's job text ("": nothing to plan),
+ * the windows' count; planDofs (the preview's .txt) -> out: {n: dof} */
+int ftw_plan_frames(ftw* w, const char* text, size_t n);
+int ftw_plan_dofs(ftw* w, const char* preview_txt, size_t n);
+/* one task to post (qx_plan_task) -> out: null or its record */
+int ftw_plan_task(ftw* w, const char* text, size_t n);
+/* a window's crop band (um) -> out: {y0, ny, x0, nx}, its lines and
+ * pixels in the window */
+int ftw_search_band(ftw* w, double ppi, double bin, double window_x,
+                    double window_y, double crop_x, double crop_y,
+                    double crop_w, double crop_h);
+/* the crops so far ([[offset, score|null]]) into the sweep, anew */
+int ftw_sweep_replay(ftw* w, const char* text, size_t n);
+/* rule 7 after a window: the crops replayed, the band's score (NaN:
+ * none) checked against them -> out: {say, peak, top, width, crops} */
+int ftw_search_check(ftw* w, double ppi, double bin, double score,
+                     const char* sharp, size_t sharp_n, const char* found,
+                     size_t found_n, const char* what, size_t what_n);
+/* the focus search's answer: ftw_search_decide's, with its offset, half
+ * DOF, focus record and message (qx_plan_answer) */
+int ftw_search_answer(ftw* w, double ppi, double bin, double centre,
+                      double width, double reference, double typical, int lean,
+                      double dof, const char* what, size_t what_n);
+/* a frame's file bases in the order tried -> out: {names, full} */
+int ftw_frame_names(ftw* w, double frame);
+/* where a frame splits (qx_plan_split_cut) -> out: the line */
+int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
+                  double tap_x, double frame);
+
+/* the open scan's record (qx_scan_record.c) -> out: a new scan's record
+ * from the landing's choices (args JSON); its frames (JSON) after a
+ * change (JSON {op, ...}); the page's maps read back from its frames; a
+ * frame's JPEG record (args JSON) */
+int ftw_scan_new(ftw* w, const char* args, size_t n);
+int ftw_scan_change(ftw* w, const char* frames, size_t frames_n,
+                    const char* change, size_t change_n);
+int ftw_scan_decode(ftw* w, const char* frames, size_t n);
+int ftw_scan_out(ftw* w, const char* args, size_t n);
+/* the print from a scan's record (JSON): its stock, paper, and each
+ * frame's clicks, turn and name, as the page set them one call each */
+int ftw_print_from(ftw* w, const char* scan, size_t n);
+
+/* the review's queue (qx_queue.c): call (its name, NUL after it) on text
+ * (JSON) -> out: the answer's JSON; -1 when refused, saying why */
+int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,
+              size_t n);
+
 #endif

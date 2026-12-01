@@ -49,6 +49,21 @@
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
 #include "ft_version.h"
+#include "qx_dust_model.h"
+#include "qx_dust_plan.h"
+#include "qx_fields.h"
+#include "qx_job_text.h"
+#include "qx_keymap.h"
+#include "qx_library.h"
+#include "qx_library_view.h"
+#include "qx_plan.h"
+#include "qx_queue.h"
+#include "qx_scan.h"
+#include "qx_scan_record.h"
+#include "qx_spool.h"
+#include "qx_texts.h"
+#include "qx_view.h"
+#include "qx_words.h"
 
 /* the crops one sweep task may score (ftwebd allows 8) */
 #define SWEEP_MAX 16
@@ -4468,4 +4483,475 @@ int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n) {
     rc = rc ? rc : outf(w, "}");
   }
   return rc ? rc : outf(w, "}");
+}
+
+/* ------------------------------------------------------------ qx */
+/* The page's logic in C, one qx_ module each: these only carry their
+ * texts out. */
+
+/* text (malloc'd by a qx_ module; NULL: memory ran out) as out, freed */
+static int out_take(ftw* w, char* text) {
+  if(text == NULL) return fail(w, "out of memory");
+  out_reset(w);
+  size_t length = strlen(text);
+  if(out_room(w, length) != 0) {
+    free(text);
+    return fail(w, "out of memory");
+  }
+  memcpy(w->out, text, length + 1);
+  w->nout = length;
+  free(text);
+  return 0;
+}
+
+int ftw_scan_state(ftw* w, const char* text, size_t n) {
+  return out_take(w, qx_scan_state(text, n));
+}
+
+int ftw_scan_check(ftw* w, const char* text, size_t n) {
+  return out_take(w, qx_scan_check(text, n));
+}
+
+int ftw_job_is_structural(ftw* w, const char* text, size_t n) {
+  (void)w;
+  return qx_job_text_is_structural(text, n) ? 1 : 0;
+}
+
+int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
+                    size_t now_n) {
+  return out_take(w, qx_job_text_changed(was, was_n, now, now_n));
+}
+
+int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
+                       int count, int default_peek) {
+  /* safe: count is the pairs' count, never negative from the page */
+  size_t pairs = count > 0 ? (size_t)count : 0;
+  return out_take(w, qx_job_text_with_peeks(text, n, (const int32_t*)peeks,
+                                            pairs, default_peek));
+}
+
+int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part) {
+  qx_dust_model model;
+  ft_err error;
+  if(qx_dust_model_read(bytes, n, &model, &error) != 0)
+    return fail_e(w, &error);
+  int rc = 0;
+  if(part == 0) {
+    rc = out_take(w, qx_dust_model_layout(&model));
+  } else {
+    size_t length = model.data_count * sizeof *model.data;
+    out_reset(w);
+    rc = out_room(w, length) != 0 ? fail(w, "out of memory") : 0;
+    if(rc == 0) {
+      /* the floats' bytes as they lie (little-endian: wasm's, and the
+       * page's, which dust.js checks) */
+      memcpy(w->out, model.data, length);
+      w->nout = length;
+    }
+  }
+  qx_dust_model_free(&model);
+  return rc;
+}
+
+int ftw_keymaps(ftw* w) { return out_take(w, qx_keymap_json()); }
+
+int ftw_library_state(ftw* w, const char* text, size_t n) {
+  return out_take(w, qx_library_state(text, n));
+}
+
+int ftw_library_new(ftw* w) { return out_take(w, qx_library_new_text()); }
+
+int ftw_view(ftw* w, const double* numbers, int count) {
+  qx_view_input input;
+  /* safe: count is the page's numbers' count, never negative from it */
+  size_t given = count > 0 ? (size_t)count : 0;
+  if(qx_view_input_read(numbers, given, &input) != 0)
+    return fail(w, "the view takes 13 numbers");
+  qx_view view = qx_view_make(&input);
+  double numbers_out[QX_VIEW_NUMBERS];
+  qx_view_write(&view, numbers_out);
+  out_reset(w);
+  if(out_room(w, sizeof numbers_out) != 0) return fail(w, "out of memory");
+  /* the doubles' bytes as they lie (little-endian: wasm's, the page's) */
+  memcpy(w->out, numbers_out, sizeof numbers_out);
+  w->nout = sizeof numbers_out;
+  return 0;
+}
+
+/* the page's words from the engine's results (qx_texts.c) */
+
+/* out as a new text (malloc'd; NULL: memory ran out) */
+static char* texts_out_copy(ftw* w) {
+  char* text = malloc(w->nout + 1);
+  if(text == NULL) return NULL;
+  if(w->nout > 0) memcpy(text, w->out, w->nout);
+  text[w->nout] = 0;
+  return text;
+}
+
+/* a qx_texts result: its text (malloc'd) as out, or its error */
+static int texts_out(ftw* w, int32_t rc, char* text, const ft_err* error) {
+  if(rc != 0) return fail_e(w, error);
+  return out_take(w, text);
+}
+
+int ftw_dng_text(ftw* w, const char* words, size_t n, const int* clock,
+                 int count) {
+  char* text = NULL;
+  ft_err error;
+  /* safe: count is the clock's fields, never negative from the page */
+  size_t fields = count > 0 ? (size_t)count : 0;
+  int32_t rc =
+    qx_texts_dng(words, n, (const int32_t*)clock, fields, &text, &error);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_day(ftw* w, const int* clock, int count) {
+  ft_err error;
+  size_t fields = count > 0 ? (size_t)count : 0;
+  int32_t day = qx_texts_day((const int32_t*)clock, fields, &error);
+  return day < 0 ? fail_e(w, &error) : day;
+}
+
+int ftw_edge_said(ftw* w, const char* what, size_t what_n, const char* result,
+                  size_t n) {
+  char* text = NULL;
+  ft_err error;
+  (void)what_n;
+  int32_t rc = qx_texts_edge(what, result, n, &text, &error);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_calibration_said(ftw* w, const char* result, size_t n, int is_edge) {
+  char* text = NULL;
+  ft_err error;
+  int32_t rc = qx_texts_calibration(result, n, is_edge != 0, &text, &error);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_redetect_said(ftw* w, const char* result, size_t n) {
+  char* text = NULL;
+  ft_err error;
+  int32_t rc = qx_texts_redetect(result, n, &text, &error);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
+                      size_t status_n) {
+  char load_error[sizeof w->err];
+  bool is_read = ftw_focusmap_load(w, text, n) >= 0;
+  /* unreadable: said, and the map starts empty */
+  if(is_read == false) {
+    memcpy(load_error, w->err, sizeof load_error);
+    if(ftw_focusmap_load(w, NULL, 0) < 0) return -1;
+  }
+  if(ftw_focusmap_unknown(w) < 0) return -1;
+  char* unknown = texts_out_copy(w);
+  if(unknown == NULL) return fail(w, "out of memory");
+  char* warning = NULL;
+  ft_err error;
+  int32_t rc = qx_texts_focusmap_warning(is_read ? NULL : load_error, unknown,
+                                         strlen(unknown), status, status_n,
+                                         &warning, &error);
+  free(unknown);
+  return texts_out(w, rc, warning, &error);
+}
+
+int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
+                          const char* end, size_t n) {
+  size_t start = 0;
+  size_t length = 0;
+  (void)choice_n;
+  if(qx_texts_find_holder_code(end, n, &start, &length) == false) {
+    out_reset(w);
+    return outf(w, "null");
+  }
+  char* code = malloc(length + 1);
+  if(code == NULL) return fail(w, "out of memory");
+  memcpy(code, end + start, length);
+  code[length] = 0;
+  int rc = ftw_holder_decide(w, choice, code);
+  free(code);
+  return rc;
+}
+
+int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
+                           size_t why_n) {
+  (void)why_n;
+  if(ftw_resolutions(w, ppi, n) != 0) return -1;
+  char* list = texts_out_copy(w);
+  if(list == NULL) return fail(w, "out of memory");
+  char* text = NULL;
+  ft_err error;
+  int32_t rc = qx_texts_resolutions(list, strlen(list), why, &text, &error);
+  free(list);
+  return texts_out(w, rc, text, &error);
+}
+
+int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
+                  int count) {
+  ft_err error;
+  if(count == 0) {
+    if(qx_dust_plan_check(columns, rows, ppi, &error) != 0)
+      return fail_e(w, &error);
+    out_reset(w);
+    return 0;
+  }
+  if(count != QX_DUST_LEVELS) return fail(w, "dust: not the network's widths");
+  uint32_t levels[QX_DUST_LEVELS];
+  for(int k = 0; k < QX_DUST_LEVELS; k++) {
+    /* safe: the widths come from the engine's own layout, never negative */
+    levels[k] = (uint32_t)widths[k];
+  }
+  char* text = qx_dust_plan(columns, rows, ppi, levels, &error);
+  if(text == NULL) return fail_e(w, &error);
+  return out_take(w, text);
+}
+
+/* ---- qx_words, qx_spool, qx_fields: the update's and the microcode's
+ * words, the spool's end, the engine's own texts as JSON ---- */
+
+int ftw_update_view(ftw* w, const char* status, size_t n, const char* running) {
+  return out_take(w, qx_words_update_view(status, n, running));
+}
+
+int ftw_microcode_status(ftw* w, const char* status, size_t n) {
+  return out_take(w, qx_words_microcode_status(status, n));
+}
+
+int ftw_microcode_sent(ftw* w, int http_status, const char* answer, size_t n) {
+  return out_take(w, qx_words_microcode_sent(http_status, answer, n));
+}
+
+int ftw_microcode_picked(ftw* w, const unsigned char* image, size_t n,
+                         const char* name) {
+  ft_microcode_match match =
+    ft_check_microcode(image, n, ft_microcode_known, ft_microcode_known_count);
+  return out_take(w, qx_words_microcode_picked(&match, n, name));
+}
+
+int ftw_spool_ends_whole(ftw* w, const unsigned char* tail, size_t n) {
+  (void)w;
+  return qx_spool_ends_whole(tail, n) ? 1 : 0;
+}
+
+int ftw_text_fields(ftw* w) { return out_take(w, qx_fields_json(w->text)); }
+
+/* a qx_library_view call: its JSON text out, or its error */
+static int out_view(ftw* w, char* (*view)(const char*, size_t, ft_err*),
+                    const char* text, size_t n) {
+  ft_err error;
+  char* said = view(text, n, &error);
+  if(said == NULL) return fail_e(w, &error);
+  return out_take(w, said);
+}
+
+int ftw_library_view_words(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_words, text, n);
+}
+
+int ftw_library_view_look(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_look, text, n);
+}
+
+int ftw_library_view_tiles(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_tiles, text, n);
+}
+
+int ftw_library_view_frame(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_frame, text, n);
+}
+
+int ftw_library_view_editor(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_editor, text, n);
+}
+
+int ftw_library_view_fit(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_fit, text, n);
+}
+
+int ftw_library_view_canvas(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_canvas, text, n);
+}
+
+int ftw_library_view_merge(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_merge, text, n);
+}
+
+int ftw_library_view_name(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_name, text, n);
+}
+
+/* ---- qx_plan: the review's planning of its windows */
+
+/* a qx_plan text as out, or its refusal */
+static int plan_out(ftw* w, char* text, const ft_err* error) {
+  return text == NULL ? fail_e(w, error) : out_take(w, text);
+}
+
+int ftw_plan_frames(ftw* w, const char* text, size_t n) {
+  qx_plan_sizes sizes;
+  ft_err error;
+  if(qx_plan_sizes_read(text, n, &sizes, &error) != 0) return fail_e(w, &error);
+  int rc = 0;
+  out_reset(w);
+  if(sizes.is_empty == false) {
+    rc = ftw_plan(w, sizes.px, sizes.count ? (const int*)sizes.peeks : NULL,
+                  (int)sizes.count);
+    if(rc >= 0 && ftw_job_text(w) != 0) rc = -1;
+  }
+  qx_plan_sizes_free(&sizes);
+  return rc;
+}
+
+int ftw_plan_dofs(ftw* w, const char* preview_txt, size_t n) {
+  ft_err error;
+  if(ftw_job_json(w, preview_txt, n) != 0) return -1;
+  return plan_out(w, qx_plan_dofs((const char*)w->out, w->nout, &error),
+                  &error);
+}
+
+int ftw_plan_task(ftw* w, const char* text, size_t n) {
+  ft_err error;
+  return plan_out(w, qx_plan_task(text, n, &error), &error);
+}
+
+int ftw_search_band(ftw* w, double ppi, double bin, double window_x,
+                    double window_y, double crop_x, double crop_y,
+                    double crop_w, double crop_h) {
+  const double numbers[8] = {ppi,    bin,    window_x, window_y,
+                             crop_x, crop_y, crop_w,   crop_h};
+  ft_err error;
+  return plan_out(w, qx_plan_band(numbers, &error), &error);
+}
+
+/* the crops [[offset, score]] into the sweep anew, each in turn (the
+ * first refused one said, the others still in): their best in *best */
+static int sweep_replay(ftw* w, const char* text, size_t n, double* best) {
+  qx_plan_sharp sharp;
+  ft_err error;
+  char said[sizeof w->err];
+  int rc = 0;
+  if(qx_plan_sharp_read(text, n, &sharp, &error) != 0) return fail_e(w, &error);
+  ftw_sweep_reset(w);
+  for(size_t k = 0; k < sharp.count; k++) {
+    if(ftw_sweep_point(w, sharp.offsets[k], sharp.scores[k]) != 0 && rc == 0) {
+      memcpy(said, w->err, sizeof said);
+      rc = -1;
+    }
+  }
+  if(rc != 0) memcpy(w->err, said, sizeof said);
+  *best = sharp.best;
+  qx_plan_sharp_free(&sharp);
+  return rc;
+}
+
+int ftw_sweep_replay(ftw* w, const char* text, size_t n) {
+  double best;
+  return sweep_replay(w, text, n, &best);
+}
+
+int ftw_search_check(ftw* w, double ppi, double bin, double score,
+                     const char* sharp, size_t sharp_n, const char* found,
+                     size_t found_n, const char* what, size_t what_n) {
+  static const char NONE[] = "{\"none\":1}";
+  const char* after = NONE;
+  size_t after_n = sizeof NONE - 1;
+  double best;
+  ft_err error;
+  (void)what_n;
+  if(sweep_replay(w, sharp, sharp_n, &best) != 0) return -1;
+  /* no band score (NaN): no check */
+  if(!isnan(score)) {
+    if(ftw_search_after(w, ppi, qx_plan_to_int32(bin),
+                        qx_plan_found_offset(found, found_n), score) != 0)
+      return -1;
+    after = (const char*)w->out;
+    after_n = w->nout;
+  }
+  return plan_out(w,
+                  qx_plan_after(after, after_n, score, best, found, found_n,
+                                what ? what : "", &error),
+                  &error);
+}
+
+int ftw_search_answer(ftw* w, double ppi, double bin, double centre,
+                      double width, double reference, double typical, int lean,
+                      double dof, const char* what, size_t what_n) {
+  ft_err error;
+  (void)what_n;
+  if(ftw_search_decide(w, ppi, qx_plan_to_int32(bin), centre, width, reference,
+                       typical, lean) != 0)
+    return -1;
+  return plan_out(w,
+                  qx_plan_answer((const char*)w->out, w->nout, dof, ppi, bin,
+                                 what ? what : "", &error),
+                  &error);
+}
+
+int ftw_frame_names(ftw* w, double frame) {
+  return out_take(w, qx_plan_frame_names(frame));
+}
+
+int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
+                  double tap_x, double frame) {
+  out_reset(w);
+  return outf(w, "%.17g",
+              qx_plan_split_cut(x, width, cut, tap_frame, tap_x, frame));
+}
+
+/* the open scan's record (qx_scan_record.c): a new scan's, its frames
+ * changed, read back, a frame's JPEG record */
+int ftw_scan_new(ftw* w, const char* args, size_t n) {
+  ft_err error = {""};
+  char* text = qx_scan_record_new(args, n, FT_VERSION, &error);
+  return text == NULL ? fail_e(w, &error) : out_take(w, text);
+}
+
+int ftw_scan_change(ftw* w, const char* frames, size_t frames_n,
+                    const char* change, size_t change_n) {
+  ft_err error = {""};
+  char* text =
+    qx_scan_record_change(frames, frames_n, change, change_n, &error);
+  return text == NULL ? fail_e(w, &error) : out_take(w, text);
+}
+
+int ftw_scan_decode(ftw* w, const char* frames, size_t n) {
+  ft_err error = {""};
+  char* text = qx_scan_record_decode(frames, n, &error);
+  return text == NULL ? fail_e(w, &error) : out_take(w, text);
+}
+
+int ftw_scan_out(ftw* w, const char* args, size_t n) {
+  ft_err error = {""};
+  char* text = qx_scan_record_out(args, n, &error);
+  return text == NULL ? fail_e(w, &error) : out_take(w, text);
+}
+
+int ftw_print_from(ftw* w, const char* scan, size_t n) {
+  qx_scan_record_print print;
+  ft_err error;
+  if(qx_scan_record_print_read(scan, n, &print, &error) != 0)
+    return fail_e(w, &error);
+  /* the page's calls, in its order; the first refusal is the answer */
+  int rc = ftw_print_new(w, print.stock);
+  if(rc >= 0 && print.look != NULL) rc = ftw_print_paper(w, print.look);
+  for(size_t i = 0; rc >= 0 && i < print.frame_count; i++) {
+    const qx_scan_record_print_frame* f = &print.frames[i];
+    if(f->has_clicks)
+      rc = ftw_print_clicks(w, f->n, f->cmyd[0], f->cmyd[1], f->cmyd[2],
+                            f->cmyd[3]);
+    if(rc >= 0 && f->has_rotate) rc = ftw_print_rotate(w, f->n, f->rotate);
+    if(rc >= 0 && f->name != NULL) rc = ftw_print_set_name(w, f->n, f->name);
+  }
+  qx_scan_record_print_free(&print);
+  return rc < 0 ? -1 : 0;
+}
+
+int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,
+              size_t n) {
+  (void)call_n;
+  ft_err error;
+  char* said = qx_queue(call, text, n, &error);
+  return said != NULL ? out_take(w, said) : fail_e(w, &error);
 }

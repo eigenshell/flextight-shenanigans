@@ -6,172 +6,56 @@
 // sampled as the scanner samples every resolution the page offers and
 // the preview) predicts, per pixel and colour, the density dust adds.
 // Its input says the resolution (a 7th plane); a resolution it was not
-// measured at (DUST_PPIS) is refused. Where it predicts at least DUST_KEEP
-// on average (spots of DUST_SPOT pixels or more), that density comes off:
-// the picture under the dust stays, nothing is painted over. The repair
-// has a soft edge, and the colour inside it is smoothed (dust is grey:
-// the colour fringes at its edges go). On frames the network never saw,
-// at every resolution: 74-80 % of the dust's density off at 6300 ppi,
-// 44-82 % from 1220 to 4800, the preview's visible fibres gone; the
-// picture away from dust changed on 0.1-0.3 % of its pixels.
+// measured at (the engine's list) is refused. Where it predicts at least
+// DUST_KEEP on average (spots of DUST_SPOT pixels or more), that density
+// comes off: the picture under the dust stays, nothing is painted over.
+// The repair has a soft edge, and the colour inside it is smoothed (dust
+// is grey: the colour fringes at its edges go). On frames the network
+// never saw, at every resolution: 74-80 % of the dust's density off at
+// 6300 ppi, 44-82 % from 1220 to 4800, the preview's visible fibres
+// gone; the picture away from dust changed on 0.1-0.3 % of its pixels.
 //
 // A frame goes through as the re-apply reads its DNG (viewer.js), or a
 // preview frame as the engine gives it (review.js): whole rows of 16-bit
 // RGB (value / 65535 = transmittance), a band at a time.
 // dustCleaner(columns, rows, ppi) takes them (push) and gives the cleaned
-// rows in the same layout, up to DUST_TILE + DUST_MARGIN + DUST_REACH rows
-// behind; end() checks every row came. Pixels the repair does not reach
-// come back bit for bit. The network runs on tiles of DUST_TILE pixels
-// with DUST_MARGIN pixels of context, as it was measured: its input is
-// each colour's density less the tile's median (over DUST_IN_SCALE),
-// beside a blurred copy. The repair then runs in sub-bands of DUST_SUB
-// rows. Without WebGPU on a graphics card (navigator.gpu, an adapter
-// that is not a CPU) dustCleaner throws: there is no other way to take
-// the dust off. index.html loads this deferred, before
-// viewer.js.
+// rows in the same layout, up to a tile + its margin + the repair's reach
+// (512 + 48 + 32) rows behind; end() checks every row came. Pixels the
+// repair does not reach come back bit for bit. The network runs on tiles
+// of 512 pixels with 48 pixels of context, as it was measured: its input
+// is each colour's density less the tile's median (over DUST_IN_SCALE),
+// beside a blurred copy. The repair then runs in sub-bands of 128 rows.
+// The engine plans every frame (quixote/engine/qx_dust_plan.c: the
+// frame refused or not, buffer sizes, tiles, sub-bands and each
+// dispatch's uniform words); this file holds the rows, works out each
+// tile's median and runs the GPU. Without WebGPU on a graphics card
+// (navigator.gpu, an adapter that is not a CPU) dustCleaner throws: there
+// is no other way to take the dust off. index.html loads this deferred,
+// before viewer.js.
 //
 // dust.bin (306 KB) sits beside this file in git (.forgejo/hygiene.sh
-// lets our own models through) and deploys with the page. DUST_SHA256
-// pins the one measured: another file is refused, never run.
+// lets our own models through) and deploys with the page. The engine
+// (quixote/engine/qx_dust_model.c) pins the one measured by its SHA-256
+// (another file is refused, never run), checks it against the U-Net's
+// shape and lays its weights out for the shaders, with the blurs'
+// kernels and the repair's ellipse masks.
 "use strict";
 
-const DUST_MODEL = "dust.bin",
-  DUST_SHA256 = "da6f2597ce037fc298a0faf2876ff5664321f0ae20d001c6294c30bb57e2b7df";
+const DUST_MODEL = "dust.bin";
 
-// a tile's own pixels, and the context around it (each side)
-const DUST_TILE = 512,
-  DUST_MARGIN = 48,
-  // rows past a row the repair reads: spots (5) + grow (2) + the colour
-  // blur's reach (16) + the gate's (1 + 6), rounded up
-  DUST_REACH = 32,
-  // rows the repair writes per sub-band
-  DUST_SUB = 128,
-  // density (D) the network's mean over the colours must reach
-  DUST_KEEP = 0.03,
+// density (D) the network's mean over the colours must reach
+const DUST_KEEP = 0.03,
   // a spot smaller than this (pixels, 8-connected) is grain
   DUST_SPOT = 6,
   // density per network input unit, density per output unit (softplus)
   DUST_IN_SCALE = 0.3,
-  DUST_OUT_UNIT = 0.1,
-  // the input's blurred copy, the gate's soft edge, the colour weight's
-  // edge, the colour smoothing (sigmas, pixels)
-  DUST_SIGMA_INPUT = 4,
-  DUST_SIGMA_GATE = 1.5,
-  DUST_SIGMA_WEIGHT = 1,
-  DUST_SIGMA_COLOUR = 4,
-  // the smallest frame side the network's 4 halvings take
-  DUST_MIN_SIDE = 64,
-  // the resolutions it was measured at: the preview (525) and index.html's
-  // PPI; the scale plane is log2(6300 / ppi) / 4
-  DUST_PPIS = [525, 1220, 1730, 2450, 3000, 3460, 4000, 4800, 6300];
-// a tile with its context, pixels per side
-const DUST_SPAN = DUST_TILE + 2 * DUST_MARGIN;
-// the input planes: each colour's density, its blurred copy, the scale
-const DUST_PLANES = 7,
-  // the network's levels (4 halvings)
-  DUST_LEVELS = 5;
-// the convs of a network of these channels per level, as dust.bin holds
-// them: [out, in, kernel]; down 0..4, up 3..0, the last 1x1
-function dustShapes(widths) {
-  const c = [];
-  for (let k = 0; k < DUST_LEVELS; k++)
-    c.push([widths[k], k ? widths[k - 1] : DUST_PLANES, 3], [widths[k], widths[k], 3]);
-  for (let k = DUST_LEVELS - 2; k >= 0; k--)
-    c.push([widths[k], widths[k + 1] + widths[k], 3], [widths[k], widths[k], 3]);
-  c.push([3, widths[0], 1]);
-  return c;
-}
+  DUST_OUT_UNIT = 0.1;
+// the network's levels (4 halvings)
+const DUST_LEVELS = 5;
 // one uniform slot per dispatch (minUniformBufferOffsetAlignment); the
 // network's slots first, the repair's from DUST_SLOTS
 const DUST_SLOT = 256,
   DUST_SLOTS = 32;
-
-// dust.bin: "FTDM", u32 version 2, u32 count, then per conv u32 out, in,
-// kernel, a float32 scale per output, its weights [out][in][ky][kx] as
-// int8 (weight = int8 x its output's scale; BatchNorm folded in), its
-// float32 biases -> {widths, convs: [{out, in, k, w, b}]} (Float32Array).
-// The widths come from the convs (each a multiple of 16: the conv shader's
-// outputs per thread), checked against the U-Net's shape
-function dustParse(bytes) {
-  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-    bad = (why) => new Error("dust.bin: " + why);
-  if (bytes.length < 12 || String.fromCharCode(...bytes.subarray(0, 4)) !== "FTDM")
-    throw bad("not a dust network");
-  if (v.getUint32(4, true) !== 2) throw bad("version " + v.getUint32(4, true) + ", this page reads 2");
-  const count = v.getUint32(8, true),
-    convs = [];
-  let at = 12;
-  for (let n = 0; n < count; n++) {
-    if (at + 12 > bytes.length) throw bad("ends early");
-    const [o, i, k] = [0, 4, 8].map((d) => v.getUint32(at + d, true));
-    at += 12;
-    const w = new Float32Array(o * i * k * k),
-      b = new Float32Array(o),
-      per = i * k * k;
-    if (at + 8 * o + w.length > bytes.length) throw bad("ends early");
-    const scale = [];
-    for (let j = 0; j < o; j++, at += 4) scale.push(v.getFloat32(at, true));
-    for (let j = 0; j < w.length; j++, at++) w[j] = v.getInt8(at) * scale[Math.floor(j / per)];
-    for (let j = 0; j < o; j++, at += 4) b[j] = v.getFloat32(at, true);
-    convs.push({ out: o, in: i, k, w, b });
-  }
-  if (at !== bytes.length) throw bad((bytes.length - at) + " bytes past its last conv");
-  const widths = [];
-  for (let k = 0; k < DUST_LEVELS; k++) widths.push(convs[2 * k] ? convs[2 * k].out : 0);
-  const shapes = dustShapes(widths);
-  if (count !== shapes.length) throw bad(count + " convs, a U-Net of " + DUST_LEVELS + " levels has " + shapes.length);
-  convs.forEach((c, n) => {
-    const [o, i, k] = shapes[n];
-    if (c.out !== o || c.in !== i || c.k !== k)
-      throw bad("conv " + n + " is " + [c.out, c.in, c.k].join("x") + ", not " + [o, i, k].join("x"));
-  });
-  if (widths.some((x) => x % 16)) throw bad("channels " + widths.join(" ") + ": each a multiple of 16");
-  return { widths, convs };
-}
-// the weights as the shaders read them, one Float32Array: each 3x3 conv
-// [in][ky*3+kx][out] then its biases, each at a multiple of 4 floats;
-// the last (1x1) conv [out][in] then its 3 biases -> {data, at: [{w, b}]}
-// (float offsets)
-function dustPack(convs) {
-  const at = [];
-  let n = 0;
-  const take = (k) => {
-    const o = n;
-    n += Math.ceil(k / 4) * 4;
-    return o;
-  };
-  for (const c of convs) at.push({ w: take(c.w.length), b: take(c.b.length) });
-  const data = new Float32Array(n);
-  convs.forEach((c, j) => {
-    const { w, b } = at[j];
-    if (c.k === 3)
-      for (let o = 0; o < c.out; o++)
-        for (let i = 0; i < c.in; i++)
-          for (let q = 0; q < 9; q++) data[w + (i * 9 + q) * c.out + o] = c.w[(o * c.in + i) * 9 + q];
-    else data.set(c.w, w);
-    data.set(c.b, b);
-  });
-  return { data, at };
-}
-// a Gaussian kernel as OpenCV makes it for a float image (ksize
-// round(8 sigma + 1) | 1, normalised): its taps
-function dustGauss(sigma) {
-  const r = (Math.round(sigma * 8 + 1) | 1) >> 1,
-    k = [];
-  for (let i = -r; i <= r; i++) k.push(Math.exp((-i * i) / (2 * sigma * sigma)));
-  const s = k.reduce((a, b) => a + b, 0);
-  return k.map((x) => x / s);
-}
-// OpenCV's MORPH_ELLIPSE of (2r+1) x (2r+1) as bits, row by row
-function dustEllipse(r) {
-  let bits = 0;
-  for (let y = 0; y <= 2 * r; y++) {
-    const dy = y - r,
-      dx = Math.round(r * Math.sqrt((r * r - dy * dy) / (r * r)));
-    for (let x = Math.max(r - dx, 0); x < Math.min(r + dx + 1, 2 * r + 1); x++) bits |= 1 << (y * (2 * r + 1) + x);
-  }
-  return bits;
-}
 
 const DUST_WGSL_COMMON = `
 const LOG2_10 = 3.32192809488736235;
@@ -554,26 +438,13 @@ async function dustOpen() {
   });
   const r = await fetch(DUST_MODEL);
   if (!r.ok) throw new Error(DUST_MODEL + " (the dust network): " + r.status + " " + r.statusText);
-  const bytes = new Uint8Array(await r.arrayBuffer()),
-    sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
-      .map((b) => b.toString(16).padStart(2, "0")).join("");
-  if (sha !== DUST_SHA256)
-    throw new Error(DUST_MODEL + " is not the dust network this page was measured with (SHA-256 " +
-                    sha.slice(0, 12) + "..., wants " + DUST_SHA256.slice(0, 12) + "...)");
-  const parsed = dustParse(bytes),
-    net = dustPack(parsed.convs);
+  // checked (its SHA-256 pinned), its weights packed and every kernel
+  // the blurs take, one after another: the engine's
+  const net = await ft("dustModel", new Uint8Array(await r.arrayBuffer()));
   const weights = device.createBuffer({ size: net.data.byteLength,
                                         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(weights, 0, net.data);
-  // every kernel the blurs take, one after another
-  const kern = [],
-    k0 = {};
-  for (const [name, sigma] of [["input", DUST_SIGMA_INPUT], ["gate", DUST_SIGMA_GATE],
-                               ["weight", DUST_SIGMA_WEIGHT], ["colour", DUST_SIGMA_COLOUR]]) {
-    const k = dustGauss(sigma);
-    k0[name] = { at: kern.length, r: k.length >> 1 };
-    kern.push(...k);
-  }
+  const kern = net.kernels;
   const kernels = device.createBuffer({ size: Math.ceil(kern.length / 4) * 16,
                                         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(kernels, 0, new Float32Array(kern));
@@ -582,64 +453,61 @@ async function dustOpen() {
     const module = device.createShaderModule({ code: DUST_WGSL_COMMON + code });
     pipes[name] = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
   }));
-  return { device, gpu, pipes, weights, at: net.at, kernels, k0, widths: parsed.widths,
-           shapes: dustShapes(parsed.widths) };
+  return { device, gpu, pipes, weights, at: net.at, kernels, k0: net.k0, widths: net.widths,
+           shapes: net.shapes, ellipse: net.ellipse };
 }
+
 
 // the cleaner of one frame (columns x rows at ppi): {push(bytes) -> the
 // cleaned rows ready (bytes, maybe none), end() (every row came),
 // free()}. push takes whole rows, in order; nothing is kept between frames
 async function dustCleaner(columns, rows, ppi) {
-  if (!(columns >= DUST_MIN_SIDE && rows >= DUST_MIN_SIDE))
-    throw new Error("a frame of " + columns + " x " + rows + " pixels is too small for dust removal");
-  if (!DUST_PPIS.includes(ppi))
-    throw new Error("dust removal is not measured at " + ppi + " ppi (only " + DUST_PPIS.join(", ") + ")");
-  return dustMake(await dustReady(), columns, rows, Math.log2(6300 / ppi) / 4);
+  // a frame the network does not take is refused before the GPU opens
+  await ft("dustPlan", columns, rows, ppi);
+  const net = await dustReady();
+  return dustMake(net, columns, rows, await ft("dustPlan", columns, rows, ppi, net.widths));
 }
-function dustMake(net, W, H, scale) {
+// plan: the engine's (quixote/engine/qx_dust_plan.h): every buffer's
+// size, and per row of tiles the rows it waits for, its band, its tiles
+// and sub-bands with each dispatch's workgroups and uniform words
+function dustMake(net, W, H, plan) {
   const dev = net.device,
     P = net.pipes,
     U = GPUBufferUsage,
     made = [],
-    rowSamples = W * 3;
-  const buffer = (bytes, usage) => {
-    const b = dev.createBuffer({ size: Math.max(16, Math.ceil(bytes / 16) * 16), usage: usage || U.STORAGE });
+    rowSamples = W * 3,
+    B = plan.buffers;
+  const buffer = (size, usage) => {
+    const b = dev.createBuffer({ size, usage: usage || U.STORAGE });
     made.push(b);
     return b;
   };
-  // the network's planes for the largest tile; level k: its side, the
-  // first conv's output (t), the block's (s), the pooled input (p)
-  const S = DUST_SPAN,
-    side = (k) => S >> k,
-    x0 = buffer(DUST_PLANES * S * S * 4),
-    blurTmp = buffer(3 * S * S * 4),
+  // the network's planes for the largest tile; level k: the first conv's
+  // output (t), the block's (s), the pooled input (p)
+  const x0 = buffer(B.input),
+    blurTmp = buffer(B.blur),
     t = [],
     s = [],
     p = [];
-  const WS = net.widths;
   for (let k = 0; k < DUST_LEVELS; k++) {
-    t.push(buffer(WS[k] * side(k) ** 2 * 4));
-    s.push(buffer(WS[k] * side(k) ** 2 * 4));
-    p.push(k ? buffer(WS[k - 1] * side(k) ** 2 * 4) : null);
+    t.push(buffer(B.conv[k]));
+    s.push(buffer(B.block[k]));
+    p.push(k ? buffer(B.pool[k - 1]) : null);
   }
   // the band: the input rows the network and the repair read (packed
-  // 16-bit); the lift of two bands (a band carries the last
-  // 2 DUST_REACH rows of the one before)
-  const bandMax = 2 * DUST_REACH + DUST_TILE + DUST_MARGIN,
-    band = buffer(Math.ceil((bandMax * rowSamples) / 2) * 4, U.STORAGE | U.COPY_DST),
-    liftRows = 2 * DUST_REACH + DUST_TILE,
-    lifts = [buffer(liftRows * W * 8, U.STORAGE | U.COPY_SRC | U.COPY_DST),
-             buffer(liftRows * W * 8, U.STORAGE | U.COPY_SRC | U.COPY_DST)];
+  // 16-bit); the lift of two bands (a band carries the last rows of the
+  // one before)
+  const band = buffer(B.band, U.STORAGE | U.COPY_DST),
+    lifts = [buffer(B.lift, U.STORAGE | U.COPY_SRC | U.COPY_DST),
+             buffer(B.lift, U.STORAGE | U.COPY_SRC | U.COPY_DST)];
   // the repair's planes over a sub-band with its reach
-  const subMax = DUST_SUB + 2 * DUST_REACH,
-    plane = () => buffer(subMax * W * 4),
-    [A, B, C, D, E] = [plane(), plane(), plane(), plane(), plane()],
-    CH = buffer(3 * subMax * W * 4),
-    T3 = buffer(3 * subMax * W * 4),
-    CS = buffer(3 * subMax * W * 4),
-    outBytes = Math.ceil((DUST_SUB * rowSamples) / 2) * 4,
-    out = buffer(outBytes, U.STORAGE | U.COPY_SRC),
-    read = buffer(outBytes, U.MAP_READ | U.COPY_DST);
+  const plane = () => buffer(B.plane),
+    [A, Bp, C, D, E] = [plane(), plane(), plane(), plane(), plane()],
+    CH = buffer(B.planes3),
+    T3 = buffer(B.planes3),
+    CS = buffer(B.planes3),
+    out = buffer(B.out, U.STORAGE | U.COPY_SRC),
+    read = buffer(B.out, U.MAP_READ | U.COPY_DST);
   // one uniform slot per dispatch
   const uni = buffer(2 * DUST_SLOTS * DUST_SLOT, U.UNIFORM | U.COPY_DST),
     ub = new ArrayBuffer(2 * DUST_SLOTS * DUST_SLOT),
@@ -651,52 +519,53 @@ function dustMake(net, W, H, scale) {
     res.forEach((b, i) => entries.push({ binding: i + 1, resource: { buffer: b } }));
     return { slot, pipe: P[pipe], group: dev.createBindGroup({ layout: P[pipe].getBindGroupLayout(0), entries }) };
   };
-  // the values of a slot: u32s (a float: {f: x})
-  const put = (d, values) =>
-    values.forEach((v, i) => {
-      if (typeof v === "object") uv.setFloat32(d.slot * DUST_SLOT + 4 * i, v.f, true);
-      else uv.setUint32(d.slot * DUST_SLOT + 4 * i, v, true);
-    });
-  const run = (pass, d, x, y, z) => {
+  // the values of a slot (u32s)
+  const put = (d, words) => words.forEach((v, i) => uv.setUint32(d.slot * DUST_SLOT + 4 * i, v, true));
+  const run = (pass, d, groups) => {
     pass.setPipeline(d.pipe);
     pass.setBindGroup(0, d.group);
-    pass.dispatchWorkgroups(x, y || 1, z || 1);
+    pass.dispatchWorkgroups(...groups);
   };
-  const g16 = (n) => Math.ceil(n / 16);
 
-  // the network's dispatches (bound once: the buffers never move)
+  // the dispatches by the plan's slot names (bound once: the buffers
+  // never move): the network's first
   const N = {
     prep: bind("prep", band, x0),
     blurX: bind("blur", x0, blurTmp, net.kernels),
     blurY: bind("blur", blurTmp, x0, net.kernels),
-    heads: lifts.map((l) => bind("head", s[0], net.weights, l)),
-    convs: [],
-    pools: [null],
+    head0: bind("head", s[0], net.weights, lifts[0]),
+    head1: bind("head", s[0], net.weights, lifts[1]),
   };
+  let j = 0;
   for (let k = 0; k < DUST_LEVELS; k++) {
-    if (k) N.pools.push(bind("pool", s[k - 1], p[k]));
-    N.convs.push(bind("conv", k ? p[k] : x0, x0, net.weights, t[k]), bind("conv", t[k], x0, net.weights, s[k]));
+    if (k) N["pool" + k] = bind("pool", s[k - 1], p[k]);
+    N["conv" + j++] = bind("conv", k ? p[k] : x0, x0, net.weights, t[k]);
+    N["conv" + j++] = bind("conv", t[k], x0, net.weights, s[k]);
   }
-  for (let k = DUST_LEVELS - 2; k >= 0; k--)
-    N.convs.push(bind("conv", s[k + 1], s[k], net.weights, t[k]), bind("conv", t[k], x0, net.weights, s[k]));
+  for (let k = DUST_LEVELS - 2; k >= 0; k--) {
+    N["conv" + j++] = bind("conv", s[k + 1], s[k], net.weights, t[k]);
+    N["conv" + j++] = bind("conv", t[k], x0, net.weights, s[k]);
+  }
   if (slotNext > DUST_SLOTS) throw new Error("dust removal: " + slotNext + " network slots");
   slotNext = DUST_SLOTS;
   // the repair's (lift: per band, either buffer)
-  const R = {
-    accept: lifts.map((l) => bind("accept", l, A)),
-    spots: bind("spots", A, B),
-    grow: bind("dilate", B, C),
+  Object.assign(N, {
+    accept0: bind("accept", lifts[0], A),
+    accept1: bind("accept", lifts[1], A),
+    spots: bind("spots", A, Bp),
+    grow: bind("dilate", Bp, C),
     edgeGrow: bind("dilate", C, A),
     edgeX: bind("blur", A, D, net.kernels),
     edgeY: bind("blur", D, A, net.kernels),
-    weightGrow: bind("dilate", C, B),
-    weightX: bind("blur", B, D, net.kernels),
-    weightY: bind("blur", D, B, net.kernels),
-    lifted: lifts.map((l) => bind("lifted", l, band, A, C, E, CH)),
+    weightGrow: bind("dilate", C, Bp),
+    weightX: bind("blur", Bp, D, net.kernels),
+    weightY: bind("blur", D, Bp, net.kernels),
+    lifted0: bind("lifted", lifts[0], band, A, C, E, CH),
+    lifted1: bind("lifted", lifts[1], band, A, C, E, CH),
     colourX: bind("blur", CH, T3, net.kernels),
     colourY: bind("blur", T3, CS, net.kernels),
-    out: bind("out", band, A, C, B, E, CH, CS, out),
-  };
+    out: bind("out", band, A, C, Bp, E, CH, CS, out),
+  });
   if (slotNext > 2 * DUST_SLOTS) throw new Error("dust removal: " + slotNext + " slots");
 
   // the input rows held (frame rows stTop .. stTop + stRows; 2 samples
@@ -707,8 +576,6 @@ function dustMake(net, W, H, scale) {
     stRows = 0,
     got = 0,
     next = 0,
-    liftTop = 0,
-    lift = 0,
     dead = false;
   const hist = new Uint32Array(65536),
     density = (v) => Math.fround(-Math.log10(Math.max(Math.fround(v / 65535), 1e-5)));
@@ -749,121 +616,48 @@ function dustMake(net, W, H, scale) {
     stTop = top;
   }
 
-  // tile row r: its lift (the network on each tile), then the rows it
-  // finishes, a sub-band at a time -> [bytes]
-  async function tileRow(r) {
-    const y0 = r * DUST_TILE,
-      y1 = Math.min(H, y0 + DUST_TILE),
-      top = Math.max(0, y0 - 2 * DUST_REACH),
-      bottom = Math.min(H, y1 + DUST_MARGIN),
-      was = lift,
-      wasTop = liftTop,
-      count = (bottom - top) * rowSamples;
-    lift = r & 1;
-    liftTop = top;
-    dev.queue.writeBuffer(band, 0, st, (top - stTop) * rowSamples, count + (count & 1));
-    if (y0 > top) {
+  // a row of tiles: its band up, the lift rows it carries, the network
+  // on each tile, then the rows it finishes, a sub-band at a time ->
+  // [bytes]
+  async function tileRow(row) {
+    dev.queue.writeBuffer(band, 0, st, (row.top - stTop) * rowSamples, row.samples);
+    if (row.carry) {
       const e = dev.createCommandEncoder();
-      e.copyBufferToBuffer(lifts[was], (top - wasTop) * W * 8, lifts[lift], 0, (y0 - top) * W * 8);
+      e.copyBufferToBuffer(lifts[1 - row.lift], row.carry[0], lifts[row.lift], 0, row.carry[1]);
       dev.queue.submit([e.finish()]);
     }
-    for (let x = 0; x < W; x += DUST_TILE) tile(y0, y1, top, x);
-    const done = [],
-      f0 = r ? y0 - DUST_REACH : 0,
-      f1 = y1 === H ? H : y1 - DUST_REACH;
-    for (let a = f0; a < f1; a += DUST_SUB) done.push(await repair(a, Math.min(f1, a + DUST_SUB), top));
+    for (const t of row.tiles) tile(t);
+    const done = [];
+    for (const sub of row.subs) done.push(await repair(sub));
     return done;
   }
-  // one tile (its own pixels: rows y0 .. y1, columns x .. x + DUST_TILE;
-  // the band's input from frame row top)
-  function tile(y0, y1, top, x) {
-    const ty0 = Math.max(0, y0 - DUST_MARGIN),
-      ty1 = Math.min(H, y1 + DUST_MARGIN),
-      tx0 = Math.max(0, x - DUST_MARGIN),
-      tx1 = Math.min(W, x + DUST_TILE + DUST_MARGIN),
-      tw = tx1 - tx0,
-      th = ty1 - ty0,
-      cw = Math.min(DUST_TILE, W - x),
-      m = [0, 1, 2].map((c) => median(c, ty0, ty1, tx0, tx1)),
-      ws = [tw],
-      hs = [th],
-      SH = net.shapes;
-    for (let k = 1; k < DUST_LEVELS; k++) {
-      ws.push(ws[k - 1] >> 1);
-      hs.push(hs[k - 1] >> 1);
-    }
-    put(N.prep, [W, tx0, ty0 - top, tw, th, { f: m[0] }, { f: m[1] }, { f: m[2] }, { f: scale }]);
-    const ki = net.k0.input;
-    put(N.blurX, [tw, th, 3, 0, 0, th, ki.r, ki.at, 0, 0]);
-    put(N.blurY, [tw, th, 3, 1, 0, th, ki.r, ki.at, 0, 3 * tw * th]);
-    // the convs in dust.bin's order: down 0..4, then up 3..0 (the first
-    // of each up block reads the level below, bilinearly, then the skip)
-    let j = 0;
-    for (let k = 0; k < DUST_LEVELS; k++) {
-      if (k) put(N.pools[k], [ws[k], hs[k], ws[k - 1], hs[k - 1]]);
-      for (let q = 0; q < 2; q++, j++)
-        put(N.convs[j], [ws[k], hs[k], SH[j][1], 0, SH[j][0], net.at[j].w / 4, net.at[j].b, 1, 0, 0, 0]);
-    }
-    for (let k = DUST_LEVELS - 2; k >= 0; k--)
-      for (let q = 0; q < 2; q++, j++)
-        put(N.convs[j], q ? [ws[k], hs[k], SH[j][1], 0, SH[j][0], net.at[j].w / 4, net.at[j].b, 1, 0, 0, 0]
-                          : [ws[k], hs[k], WS[k + 1], WS[k], SH[j][0], net.at[j].w / 4, net.at[j].b, 1,
-                             ws[k + 1], hs[k + 1], 1]);
-    put(N.heads[lift], [tw, th, x - tx0, y0 - ty0, cw, y1 - y0, W, x, y0 - liftTop, net.at[j].w, net.at[j].b]);
+  // one tile: its first dispatch (prep) takes the tile's median density
+  // per colour (words 5, 6, 7) from the rows held
+  function tile(t) {
+    const [y0, y1, x0, x1] = t.median,
+      prep = N[t.dispatches[0].slot];
+    for (const d of t.dispatches) put(N[d.slot], d.words);
+    for (let c = 0; c < 3; c++)
+      uv.setFloat32(prep.slot * DUST_SLOT + 4 * (5 + c), median(c, y0, y1, x0, x1), true);
     dev.queue.writeBuffer(uni, 0, ub, 0, DUST_SLOTS * DUST_SLOT);
     const e = dev.createCommandEncoder(),
       pass = e.beginComputePass();
-    run(pass, N.prep, g16(tw), g16(th));
-    run(pass, N.blurX, g16(tw), g16(th));
-    run(pass, N.blurY, g16(tw), g16(th));
-    j = 0;
-    for (let k = 0; k < DUST_LEVELS; k++) {
-      if (k) run(pass, N.pools[k], g16(ws[k]), g16(hs[k]), WS[k - 1]);
-      for (let q = 0; q < 2; q++, j++) run(pass, N.convs[j], g16(ws[k]), g16(hs[k]), WS[k] / 16);
-    }
-    for (let k = DUST_LEVELS - 2; k >= 0; k--)
-      for (let q = 0; q < 2; q++, j++) run(pass, N.convs[j], g16(ws[k]), g16(hs[k]), WS[k] / 16);
-    run(pass, N.heads[lift], g16(cw), g16(y1 - y0));
+    for (const d of t.dispatches) run(pass, N[d.slot], d.groups);
     pass.end();
     dev.queue.submit([e.finish()]);
   }
-  // output rows a0 .. a1 (the band's input from frame row top) -> bytes
-  async function repair(a0, a1, top) {
-    const sTop = Math.max(0, a0 - DUST_REACH),
-      rows = Math.min(H, a1 + DUST_REACH) - sTop,
-      base = [W, rows, sTop, H, liftTop, top, a0, a1 - a0],
-      blur = (k, c, axis) => [W, rows, c, axis, sTop, H, k.r, k.at, 0, 0],
-      kg = net.k0.gate,
-      kw = net.k0.weight,
-      kc = net.k0.colour;
-    put(R.accept[lift], base);
-    put(R.spots, base);
-    put(R.grow, [...base, 2, dustEllipse(2)]);
-    put(R.edgeGrow, [...base, 1, dustEllipse(1)]);
-    put(R.edgeX, blur(kg, 1, 0));
-    put(R.edgeY, blur(kg, 1, 1));
-    put(R.weightGrow, [...base, 2, dustEllipse(2)]);
-    put(R.weightX, blur(kw, 1, 0));
-    put(R.weightY, blur(kw, 1, 1));
-    put(R.lifted[lift], base);
-    put(R.colourX, blur(kc, 3, 0));
-    put(R.colourY, blur(kc, 3, 1));
-    put(R.out, base);
+  // one sub-band's repair -> its rows' bytes
+  async function repair(sub) {
+    for (const d of sub.dispatches) put(N[d.slot], d.words);
     dev.queue.writeBuffer(uni, DUST_SLOTS * DUST_SLOT, ub, DUST_SLOTS * DUST_SLOT, DUST_SLOTS * DUST_SLOT);
-    const words = Math.ceil(((a1 - a0) * rowSamples) / 2),
-      e = dev.createCommandEncoder(),
-      pass = e.beginComputePass(),
-      gx = g16(W),
-      gy = g16(rows);
-    for (const d of [R.accept[lift], R.spots, R.grow, R.edgeGrow, R.edgeX, R.edgeY, R.weightGrow, R.weightX,
-                     R.weightY, R.lifted[lift], R.colourX, R.colourY])
-      run(pass, d, gx, gy);
-    run(pass, R.out, Math.ceil(words / 256));
+    const e = dev.createCommandEncoder(),
+      pass = e.beginComputePass();
+    for (const d of sub.dispatches) run(pass, N[d.slot], d.groups);
     pass.end();
-    e.copyBufferToBuffer(out, 0, read, 0, words * 4);
+    e.copyBufferToBuffer(out, 0, read, 0, sub.read);
     dev.queue.submit([e.finish()]);
-    await read.mapAsync(GPUMapMode.READ, 0, words * 4);
-    const bytes = new Uint8Array(read.getMappedRange(0, words * 4)).slice(0, (a1 - a0) * rowSamples * 2);
+    await read.mapAsync(GPUMapMode.READ, 0, sub.read);
+    const bytes = new Uint8Array(read.getMappedRange(0, sub.read)).slice(0, sub.bytes);
     read.unmap();
     return bytes;
   }
@@ -885,12 +679,12 @@ function dustMake(net, W, H, scale) {
       got += v.length / rowSamples;
       if (got > H) throw new Error("dust removal: more than the frame's " + H + " rows");
       hold(v);
-      const done = [],
-        tileRows = Math.ceil(H / DUST_TILE);
-      while (next < tileRows && got >= Math.min(H, next * DUST_TILE + DUST_TILE + DUST_MARGIN)) {
-        done.push(...(await tileRow(next)));
+      const done = [];
+      while (next < plan.rows.length && got >= plan.rows[next].ready) {
+        const row = plan.rows[next];
+        done.push(...(await tileRow(row)));
         next++;
-        drop(Math.max(0, next * DUST_TILE - 2 * DUST_REACH));
+        drop(row.keep);
       }
       return join(done);
     },

@@ -1,8 +1,8 @@
 # Forgejo Actions. Every push: format (fixed and committed back on branches
-# other than main), build and the hygiene guard. Every pull request:
-# format, hygiene and the C suites under the sanitizers (no pytest job,
-# see below). Both: the Pico firmware. Branch protection on main makes
-# "format", "hygiene" and "sanitize" required to merge.
+# other than main), build, lint and the hygiene guard. Every pull request:
+# format, hygiene, lint and the C suites under the sanitizers (no pytest
+# job, see below). Both: the Pico firmware. Branch protection on main
+# makes "format", "hygiene", "lint" and "sanitize" required to merge.
 #
 # Runs on a runner labelled "docker" (.forgejo/runner); every job in a
 # Debian trixie container with node 26 (node 20 and 22 crash on the wasm
@@ -91,6 +91,17 @@ jobs:
       # names the helper to use instead)
       - name: No bare timer in the page
         run: quixote/lint-timers.sh
+
+  # ESLint on the page's scripts (quixote/lint: the recommended rules, no
+  # WebGPU fallback adapter), the versions package-lock.json pins
+  lint:
+    runs-on: docker
+    container:
+      image: node:26-trixie
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - name: ESLint on quixote/www
+        run: make -C quixote/lint
 
   build:
     if: github.event_name != 'pull_request'
@@ -195,3 +206,5 @@ jobs:
         run: make -C sancho/server test
       - name: Pico host tests
         run: make -C sancho/pico/test sanitize
+      - name: the engine's modules (the page's logic in C)
+        run: make -C quixote/engine test

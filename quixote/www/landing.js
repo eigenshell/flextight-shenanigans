@@ -13,31 +13,14 @@ async function get(p, bin) {
   if (!r.ok) return null;
   return bin ? new Uint8Array(await r.arrayBuffer()) : r.text();
 }
-// a time as scan.json keeps it: local, "YYYY-MM-DDTHH:MM:SS"
-function localTime(d) {
-  const p = (n) => String(n).padStart(2, "0");
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" +
-    p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
-}
 // SCAN's new scan: its scan.json (v4, library.js scanCheck) from the
-// landing's choices (ppi, the holder picked, the film, the JPEG box) and
-// the engine's and Sancho's versions; the rest is filled as it goes
+// landing's choices (ppi, the holder picked, the film, the JPEG box),
+// the local time now and Sancho's version: the engine's
+// (qx_scan_record.c, with its own version); the rest is filled as it goes
 async function scanNew(ppi, holder, stock, jpeg) {
-  return {
-    schema: SCAN_SCHEMA,
-    created: localTime(new Date()),
-    versions: { libft: await ft("version"), sancho: (await api("/api/status")).version },
-    holder: { choice: holder, type: null, code: null, note: "" },
-    ppi,
-    jpeg,
-    stock,
-    look: "",
-    proxy: null,
-    detected: null,
-    job: null,
-    focus: null,
-    frames: [],
-  };
+  const d = new Date(),
+    created = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
+  return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, stock });
 }
 // the landing's recent scans (card E), newest first (their names sort by
 // date), each its link; at most RECENT_MAX, each scan.json read once
@@ -103,7 +86,7 @@ function pickRes(ppi) {
 async function landing() {
   try {
     await boot();
-    res = await ft("resolutions", PPI);
+    res = await ft("resolutions", PPI, dmaxWhy);
     const hs = await ft("holders");
     $("em").innerHTML = "";
     for (const e of ems) $("em").append(new Option(e.name, e.id));
@@ -115,12 +98,9 @@ async function landing() {
       const b = document.createElement("button");
       b.className = "res";
       b.dataset.ppi = r.ppi;
-      b.innerHTML = "<b>" + r.ppi + "</b><small>ppi · " + r.mp.toFixed(1) +
-        " MP</small><small>Dmax" + (r.dmax == null ? ": #N/A" : " " + r.dmax.toFixed(1)) +
-        "</small>";
-      b.title = r.dmax != null
-        ? "Dmax measured " + r.dmax_taken + " at " + r.dmax_scale + " optics"
-        : "Dmax: none measured" + (dmaxWhy ? " (" + dmaxWhy + ")" : " yet (a preview measures it)");
+      // the engine's words (qx_texts)
+      b.innerHTML = r.html;
+      b.title = r.title;
       b.onclick = () => pickRes(r.ppi);
       $("res").append(b);
     }
@@ -147,7 +127,9 @@ async function landing() {
   let r = "";
   try {
     r = ((await api("/api/tasks")).tasks.find((x) => x.state === "running") || {}).strip;
-  } catch (e) {}
+  } catch (e) {
+    // Sancho not answering: no running scan to name
+  }
   const last = r || (ids.includes(ls("last")) ? ls("last") : ids[0]);
   $("cont").innerHTML = last
     ? (r ? "scanning" : "continue") + ' <a href="#s=' + encodeURIComponent(last) + '">' +

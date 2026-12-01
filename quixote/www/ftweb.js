@@ -192,13 +192,22 @@ function rgbaOf(fn, f, edge) {
   }
 }
 
+// engine e's ftw_text (key=value lines of numbers) as an object
+// (qx_fields): out is overwritten, so read it first
+function fieldsOf(e) {
+  if (X.ftw_text_fields(e) < 0) throw new Error(cstr(X.ftw_error(e)));
+  return JSON.parse(dec.decode(u8().slice(X.ftw_out(e), X.ftw_out(e) + X.ftw_out_len(e))));
+}
+
 const ops = {
   // libft's version (scan.json's versions.libft)
   version: () => (ok(X.ftw_version(w)), text()),
   emulsions: () => (ok(X.ftw_emulsions(w)), JSON.parse(text())),
   papers: () => (ok(X.ftw_papers(w)), JSON.parse(text())),
-  // ppis -> [{ppi, mp, px, dmax}]
-  resolutions: ppis => withF64(ppis, (p, n) => (ok(X.ftw_resolutions(w, p, n)), JSON.parse(text()))),
+  // ppis, why the Dmax is not measured ("" none) -> [{ppi, mp, px, dmax,
+  // html, title}]: html and title the landing page's button's
+  resolutions: (ppis, why) => withF64(ppis, (p, n) =>
+    withPut([why || ""], (q, k) => (ok(X.ftw_resolution_buttons(w, p, n, q, k)), JSON.parse(text())))),
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
   // the holder after a preview: the pick ("auto" or a type) and the
   // END record's holder_code ("" or null: not read) -> {type, code, note}
@@ -263,9 +272,8 @@ const ops = {
   // it prints cleaned, 0 not (a cut again drops the cleaned copy)
   previewFrame: f => {
     ok(X.ftw_preview_frame(w, f));
-    const k = {};
-    for (const m of cstr(X.ftw_text(w)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
-    return { rows: out(), columns: k.columns, count: k.rows };
+    const rows = out(), k = fieldsOf(w);
+    return { rows, columns: k.columns, count: k.rows };
   },
   previewDust: (f, rows) => withPut([rows], (p, n) => (ok(X.ftw_preview_dust(w, f, p, n)), null)),
   previewDusted: f => ok(X.ftw_preview_dusted(w, f)),
@@ -420,7 +428,7 @@ const ops = {
     withPut([cal, faul || null, meta, description, date], (...a) => {
       const handle = ok(X.ftw_dng_begin(w, frame, ...a));
       const head = out(),
-        box = cstr(X.ftw_text(w)).match(/^box=(\d+) (\d+) (\d+) (\d+)/).slice(1).map(Number);
+        box = fieldsOf(w).box;
       return { handle, head, box };
     }),
   dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), JSON.parse(text())),
@@ -459,9 +467,8 @@ const ops = {
       if (r.job) withPut([r.job], (p, n) => rok(X.ftw_job_load(rw, p, n)));
       withPut([proxy], (p, n) => rok(X.ftw_proxy_load(rw, p, n)));
       withPut([head], (p, n) => rok(X.ftw_render_begin(rw, r.frame, p, n, size, r.thumb || 0)));
-      const k = {};
-      for (const m of cstr(X.ftw_text(rw)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
-      return { jpg: rout(), rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
+      const jpg = rout(), k = fieldsOf(rw);
+      return { jpg, rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
     } catch (e) {
       rwFree();
       throw e;
@@ -503,8 +510,7 @@ const ops = {
       if (r.job) withPut([r.job], (p, n) => lok(X.ftw_job_load(lw, p, n)));
       withPut([proxy], (p, n) => lok(X.ftw_proxy_load(lw, p, n)));
       withPut([head], (p, n) => lok(X.ftw_look_begin(lw, r.frame, p, n, size, r.edge)));
-      const k = {};
-      for (const m of cstr(X.ftw_text(lw)).matchAll(/^(\w+)=(\d+)$/gm)) k[m[1]] = Number(m[2]);
+      const k = fieldsOf(lw);
       return { rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes,
                width: k.width, height: k.height };
     } catch (e) {
@@ -520,10 +526,12 @@ const ops = {
     const p = X.ftw_alloc(8);
     try {
       lok(X.ftw_look_print(lw, cleaned ? 1 : 0, edge, p, p + 4));
-      const d = new Int32Array(M.buffer, p, 2),
-        o = cstr(X.ftw_text(lw)).match(/^orientation=(\d)$/m);
-      return { w: d[0], h: d[1], orientation: o ? +o[1] : 1,
-               rgba: u8().slice(X.ftw_out(lw), X.ftw_out(lw) + X.ftw_out_len(lw)) };
+      // the sizes and pixels read before fieldsOf (its out, and the heap
+      // it may grow)
+      const d = new Int32Array(M.buffer, p, 2), width = d[0], height = d[1],
+        rgba = u8().slice(X.ftw_out(lw), X.ftw_out(lw) + X.ftw_out_len(lw)),
+        o = fieldsOf(lw).orientation;
+      return { w: width, h: height, orientation: o === undefined ? 1 : o, rgba };
     } finally {
       X.ftw_release(p);
     }
@@ -534,6 +542,160 @@ const ops = {
   // models} | null}
   microcodeCheck: image =>
     withPut([image], p => (ok(X.ftw_microcode_check(w, p, image.length)), JSON.parse(text()))),
+  // a scan.json's text as found -> {state, why, scan} (library.js)
+  scanState: t => withPut([t], (...a) => (ok(X.ftw_scan_state(w, ...a)), JSON.parse(text()))),
+  // a scan record's JSON text -> "" when it fits v4, else what does not
+  scanCheck: t => withPut([t], (...a) => (ok(X.ftw_scan_check(w, ...a)), text())),
+  // a job text the user's edits built (a user frame, a number retired)?
+  jobIsStructural: t => withPut([t], (...a) => X.ftw_job_is_structural(w, ...a) === 1),
+  // two job texts -> the numbers of the frames they differ in
+  jobChanged: (was, now) =>
+    withPut([was, now], (...a) => (ok(X.ftw_job_changed(w, ...a)), JSON.parse(text()))),
+  // a job text with the page's peeks: pairs [frame, 0/1, ...], the
+  // default (0/1) for every other frame -> the text
+  jobWithPeeks: (t, pairs, dflt) => withPut([t], (p, n) => withInts(pairs, (q, k) =>
+    (ok(X.ftw_job_with_peeks(w, p, n, q, k >> 1, dflt)), text()))),
+  // a library.json's text -> {state: library|newer|broken, why, schema};
+  // a new library's library.json -> its text (library.js)
+  libraryState: t => withPut([t], (...a) => (ok(X.ftw_library_state(w, ...a)), JSON.parse(text()))),
+  libraryNew: () => (ok(X.ftw_library_new(w)), text()),
+  // the review's keyboard presets -> {presets, keys, ctrl, hint, rows}
+  keymaps: () => (ok(X.ftw_keymaps(w)), JSON.parse(text())),
+  // dust.bin's bytes -> {widths, shapes, at, kernels, k0, ellipse, data:
+  // the packed weights (Float32Array)}, or the refusal (dust.js)
+  dustModel: bytes => withPut([bytes], (p, n) => {
+    ok(X.ftw_dust_model(w, p, n, 0));
+    const layout = JSON.parse(text());
+    ok(X.ftw_dust_model(w, p, n, 1));
+    const floats = out();
+    return { ...layout, data: new Float32Array(floats.buffer, floats.byteOffset, floats.length >> 2) };
+  }),
+  // the review's large view: its 13 inputs (review_big.js viewIn) -> {x, y,
+  // w, h, tw, th, k, width, height, edge, grab, least, toScreen,
+  // toStrip}; a map {fromX, fromY, by, m: [4], scale, toX, toY}
+  view: input => withF64(input, (p, n) => {
+    ok(X.ftw_view(w, p, n));
+    const v = new Float64Array(out().buffer);
+    const map = i => ({ fromX: v[i], fromY: v[i + 1], by: v[i + 2], m: [...v.subarray(i + 3, i + 7)],
+                        scale: v[i + 7], toX: v[i + 8], toY: v[i + 9] });
+    return { x: v[0], y: v[1], w: v[2], h: v[3], tw: v[4], th: v[5], k: v[6], width: v[7], height: v[8],
+             edge: v[9], grab: v[10], least: v[11], toScreen: map(12), toStrip: map(22) };
+  }),
+  // the page's words from the engine's results (qx_texts.c). clock: the
+  // page's local time [year, month, day, hours, minutes, seconds].
+  // dngText: words {holder, ppi, bin, scan, emulsion, frame | proxy} ->
+  // {description, date} (a DNG's ImageDescription, DateTime); day -> YYYYMMDD
+  dngText: (words, clock) =>
+    withPut([JSON.stringify(words)], (p, n) => withInts(clock, (c, k) =>
+      (ok(X.ftw_dng_text(w, p, n, c, k)), JSON.parse(text())))),
+  day: clock => withInts(clock, (c, k) => ok(X.ftw_day(w, c, k))),
+  // an edgeLines / edgeEnd result for the task named what -> {said: the
+  // warnings, marks: the strip's marks}
+  edgeSaid: (what, r) =>
+    withPut([what, JSON.stringify(r)], (...a) => (ok(X.ftw_edge_said(w, ...a)), JSON.parse(text()))),
+  // a focusCalibration result (edge: rule a) -> the warning ("" none)
+  calibrationSaid: (c, edge) =>
+    withPut([JSON.stringify(c)], (...a) => (ok(X.ftw_calibration_said(w, ...a, edge ? 1 : 0)), text())),
+  // a framesRedetect result -> the note ("" none)
+  redetectSaid: r => withPut([JSON.stringify(r)], (...a) => (ok(X.ftw_redetect_said(w, ...a)), text())),
+  // Sancho's focus map ("" or null: empty; unreadable: empty, said) and
+  // its status (null: none) loaded -> the warning ("" none)
+  focusmapBoot: (t, status) =>
+    withPut([t || null, JSON.stringify(status ?? null)], (...a) =>
+      (ok(X.ftw_focusmap_boot(w, ...a)), text())),
+  // holderDecide with the code the END record's text names -> {type,
+  // code, note}, null when it names none
+  holderDecideEnd: (choice, end) =>
+    withPut([choice, end || ""], (...a) => (ok(X.ftw_holder_decide_end(w, ...a)), JSON.parse(text()))),
+  // dust removal on a frame of columns x rows pixels at ppi, for the
+  // network's widths (dustModel's) -> its plan (qx_dust_plan.h, dust.js);
+  // without widths: null when the frame is taken; else the refusal
+  dustPlan: (columns, rows, ppi, widths) => withInts(widths, (p, n) =>
+    (ok(X.ftw_dust_plan(w, columns, rows, ppi, p, n)), n ? JSON.parse(text()) : null)),
+  // update.js's view (qx_words): Sancho's update status (its JSON text)
+  // and the version it runs when another than the page's ("" none) ->
+  // {notice, running, channel, state, size, changelog, moving, max,
+  // value, install, can_install, settled, active, why: {away, idle, busy}}
+  updateView: (status, running) =>
+    withPut([status, running], (s, n, r) => (ok(X.ftw_update_view(w, s, n, r)), JSON.parse(text()))),
+  // microcode.js's words (qx_words): GET /setup/microcode's answer (JSON
+  // text) -> {needed, outcome, failed_retry, failed_pick, step, version,
+  // replace}; a POST's status and answer -> {accepted, refusal,
+  // uploading, stored, runs}; a picked file (bytes) and its name, checked
+  // as microcodeCheck does -> {result, refusal}
+  microcodeStatus: t => withPut([t], (...a) => (ok(X.ftw_microcode_status(w, ...a)), JSON.parse(text()))),
+  microcodeSent: (status, t) =>
+    withPut([t], (p, n) => (ok(X.ftw_microcode_sent(w, status, p, n)), JSON.parse(text()))),
+  microcodePicked: (image, name) =>
+    withPut([image, name], (p, n, q) => (ok(X.ftw_microcode_picked(w, p, n, q)), JSON.parse(text()))),
+  // a spool's last bytes -> whether its last record is crop 0's END
+  // (stream.js's SD.wholes; qx_spool)
+  spoolEndsWhole: tail => withPut([tail], (p, n) => X.ftw_spool_ends_whole(w, p, n) === 1),
+  // the library as the page shows it (qx_library_view.h says each one's
+  // object in and out): card C's and the viewer's words (output.js,
+  // viewer.js); a scan folder against its scan.json, a new scan's id
+  // (library.js); a scan's tiles, a frame's checks before a render or an
+  // edit (viewer.js); the editor's panel, fit, canvases and save
+  // (editor.js)
+  libraryWords: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_words(w, ...a)), JSON.parse(text()))),
+  libraryLook: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_look(w, ...a)), JSON.parse(text()))),
+  libraryTiles: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_tiles(w, ...a)), JSON.parse(text()))),
+  libraryFrame: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_frame(w, ...a)), JSON.parse(text()))),
+  libraryName: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_name(w, ...a)), JSON.parse(text()))),
+  editorView: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_editor(w, ...a)), JSON.parse(text()))),
+  editorFit: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_fit(w, ...a)), JSON.parse(text()))),
+  editorCanvas: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_canvas(w, ...a)), JSON.parse(text()))),
+  editorMerge: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_merge(w, ...a)), JSON.parse(text()))),
+  // the review's planning (qx_plan.c). planFrames: the plan from the
+  // page's frames ({frames, planned, some, ppi, scan_ppi, px, peek,
+  // peek_on}) -> {windows, text}, or null (some asked, none planned);
+  // planDofs (the preview's .txt) -> {n: the frame's DOF95} of the
+  // frames in a window; planTask ({task, open, wins, rescan, dofs,
+  // asked}) -> null (not posted) | {record, say, focus, full}
+  planFrames: (spec) => withPut([JSON.stringify(spec)], (...a) => {
+    const windows = ok(X.ftw_plan_frames(w, ...a));
+    const t = text();
+    return t ? { windows, text: t } : null;
+  }),
+  planDofs: (meta) => withPut([meta || null], (...a) => (ok(X.ftw_plan_dofs(w, ...a)), JSON.parse(text()))),
+  planTask: (spec) => withPut([JSON.stringify(spec)], (...a) => (ok(X.ftw_plan_task(w, ...a)), JSON.parse(text()))),
+  // a window's crop band: the window's ppi, bin, x, y and the crop's x,
+  // y, w, h (um) -> {y0, ny, x0, nx} (its lines, a margin each side, and
+  // pixels)
+  searchBand: (...n) => (ok(X.ftw_search_band(w, ...n)), JSON.parse(text())),
+  // the crops so far ([[offset, score | null]]) into the sweep, anew
+  sweepReplay: (sharp) => withPut([JSON.stringify(sharp)], (...a) => (ok(X.ftw_sweep_replay(w, ...a)), null)),
+  // rule 7 after the window: the crops replayed, the band's score (null:
+  // none) against the search's result found -> {say, peak, top, width,
+  // crops} (found's when the band does not match the crops)
+  searchCheck: (ppi, bin, score, sharp, found, what) =>
+    withPut([JSON.stringify(sharp), JSON.stringify(found), what], (...a) =>
+      (ok(X.ftw_search_check(w, ppi, bin, score == null ? NaN : score, ...a)), JSON.parse(text()))),
+  // searchDecide's answer with its window's DOF95 and what (the frames,
+  // as said) -> searchDecide's, a peak with {offset, half, focus, say},
+  // none with {say}
+  searchAnswer: (ppi, bin, centre, width, reference, typical, lean, dof, what) =>
+    withPut([what], (...a) => (ok(X.ftw_search_answer(w, ppi, bin, centre, width, reference, typical, lean, dof, ...a)),
+      JSON.parse(text()))),
+  // a frame's file bases in the order tried -> {names, full}
+  frameNames: (n) => (ok(X.ftw_frame_names(w, n)), JSON.parse(text())),
+  // where a frame (x, w) splits: the hover's line, the last tap's (its
+  // frame and x; NaN none) -> the line
+  splitCut: (x, fw, cut, tapN, tapX, n) => (ok(X.ftw_split_cut(w, x, fw, cut, tapN, tapX, n)), JSON.parse(text())),
+  // the open scan's record (qx_scan_record.c, review.js): a new scan's
+  // from the landing's choices; its frames after a change ({op, ...}) ->
+  // {frames, gone, film, stock, look}; the page's maps read back from
+  // its frames; a frame's JPEG record; the print set from the record
+  scanNew: a => withPut([JSON.stringify(a)], (...p) => (ok(X.ftw_scan_new(w, ...p)), JSON.parse(text()))),
+  scanChange: (frames, change) => withPut([JSON.stringify(frames), JSON.stringify(change)],
+    (...p) => (ok(X.ftw_scan_change(w, ...p)), JSON.parse(text()))),
+  scanDecode: frames => withPut([JSON.stringify(frames)], (...p) => (ok(X.ftw_scan_decode(w, ...p)), JSON.parse(text()))),
+  scanOut: a => withPut([JSON.stringify(a)], (...p) => (ok(X.ftw_scan_out(w, ...p)), JSON.parse(text()))),
+  printFrom: scan => withPut([JSON.stringify(scan)], (...p) => (ok(X.ftw_print_from(w, ...p)), null)),
+  // the review's queue (qx_queue.c): a call's name and its input's JSON
+  // text -> its answer (review.js; a quick call, JUMP)
+  queue: (call, input) =>
+    withPut([call, input], (...a) => (ok(X.ftw_queue(w, ...a)), JSON.parse(text()))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls
@@ -544,9 +706,10 @@ const ops = {
 // queued, and sorted, before the next one starts
 const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows"]);
-const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
+const JUMP = new Set(["queue", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
-                      "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint"]);
+                      "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint",
+                      "view", "libraryWords", "editorView", "editorFit", "editorCanvas"]);
 const waiting = [];
 let running = false;
 async function run() {
@@ -564,7 +727,8 @@ async function run() {
       await ready;
       const r = await ops[op](...(a || []));
       const t = r && (r.rgba || r.jpg || r.head || (r instanceof Uint8Array ? r : null));
-      self.postMessage({ id, r }, t ? [t.buffer] : []);
+      // (bytes only: an answer's jpg may be a file's name, libraryFrame)
+      self.postMessage({ id, r }, ArrayBuffer.isView(t) ? [t.buffer] : []);
     } catch (err) {
       self.postMessage({ id, err: String(err && err.message || err) });
     }

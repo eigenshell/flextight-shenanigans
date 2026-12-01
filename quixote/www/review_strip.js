@@ -179,7 +179,7 @@ function liveMove(e) {
   lvDrag.moved ||= Math.abs(x - lvDrag.x0) + Math.abs(y - lvDrag.y0) > 4;
   drawMarks();
 }
-async function liveUp(e) {
+async function liveUp() {
   const d = lvDrag;
   lvDrag = null;
   drawMarks();

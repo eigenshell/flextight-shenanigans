@@ -3,34 +3,39 @@
 // A part of the review screen: review.js lists the parts.
 "use strict";
 
-function decide(d) {
+// decisions one at a time, in the order asked, each on a fresh qt (its
+// outcome per frame: the engine's qx_queue.c "table")
+let dq = Promise.resolve();
+const decide = (d) =>
+  (dq = dq
+    .then(async () => {
+      while (qStale()) await qSync();
+      decideNow(d);
+    })
+    .catch((e) => st(e.message, 1)));
+function decideNow(d) {
   const f = frame(sel);
   if (!f) return;
   qTouch++;
-  const j = jobOf(f.n);
+  const j = jobOf(f.n),
+    o = qt.decide[f.n];
   want[f.n] = d;
-  if (j && d !== "confirmed" && stateOf(f) !== "done") {
-    if (j.state !== "queued") return st(RUN(f), 1);
-    return unconfirm(f, j, d);
-  }
-  if (started(f) && d === "pending")
-    return st("frame " + f.n + " is " + stateOf(f) + ": its decision stays", 1);
+  if (o[d] === "unconfirm") return unconfirm(f, j, d);
+  if (o[d] !== "set") return st(o[d], 1);
   // a retry: sent again
   if (d === "confirmed") {
     failed.delete(f.n);
     ledFailed.delete(f.n);
   }
   dec[f.n] = d;
+  // its new state shown at once, as before the table (the engine's
+  // "after"; the rest of qt is made fresh by the draws below)
+  qt.state[f.n] = o.after[d];
   scanSave();
   jobs();
   drawStrip();
   if (d !== "pending") {
-    const i = frames.indexOf(f),
-      nx = frames
-        .slice(i + 1)
-        .concat(frames.slice(0, i))
-        .find((g) => stateOf(g) === "pending");
-    if (nx) pick(nx.n);
+    if (o.next !== null) pick(o.next);
     else {
       pick(f.n);
       waiting = 1;

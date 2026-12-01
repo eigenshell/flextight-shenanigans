@@ -76,6 +76,7 @@ async function sealed(r) {
   drawMarks();
   jobs();
   if (!sel || waiting) {
+    while (qStale()) await qSync();
     const p = r.frames.find((f) => stateOf(f) === "pending") || r.frames[0];
     await pick(p.n);
   }
@@ -132,6 +133,7 @@ async function previewDone(ok, j) {
     if (jobDirty) await putJob();
     drawStrip();
     jobs();
+    while (qStale()) await qSync();
     const first = frames.find((f) => stateOf(f) === "pending") || frames[0];
     if (sel) await redraw();
     else if (first) await pick(first.n);
@@ -165,17 +167,7 @@ async function redetectNow() {
     frames = (await ft("jobJson", meta)).frames;
     sortFrames();
     undoClear();
-    st(
-      r.shift
-        ? "user frames kept (film shifted " +
-          r.shift[0].toFixed(1) +
-          ", " +
-          r.shift[1].toFixed(1) +
-          " mm)"
-        : r.n.length
-          ? "user frames kept in place: no detected frame matched"
-          : "",
-    );
+    st(await ft("redetectSaid", r));
   } catch (e) {
     st("re-detect: " + e.message, 1);
   }

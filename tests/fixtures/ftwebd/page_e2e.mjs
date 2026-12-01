@@ -166,6 +166,9 @@ async function ev(expr, s = R().sid) {
   if (r.exceptionDetails) throw new Error(expr + ": " + JSON.stringify(r.exceptionDetails));
   return r.result.value;
 }
+// expr once the page's queue table is fresh (review.js qt: made by the
+// engine a worker away after each change)
+const fresh = (expr) => "(async()=>{while(qStale())await qSync();return " + expr + "})()";
 async function until(expr, what, ms = 60000, s = R().sid) {
   // an expression that throws (the page still coming up) is not yet
   let thrown = "";
@@ -443,9 +446,9 @@ async function full(out) {
   // scan's job the page's own, its detected frames the stream's
   await previewEnd();
   out.f1End = await ev("JSON.stringify(frame(1))");
-  out.state1 = await ev("stateOf(frame(1))");
+  out.state1 = await ev(fresh("stateOf(frame(1))"));
   out.labelsEnd = await labels();
-  out.statesEnd = await ev('frames.map(f=>stateOf(f))');
+  out.statesEnd = await ev(fresh("frames.map(f=>stateOf(f))"));
   out.noThumbs = await ev('!document.getElementById("thumbs") && !document.querySelector(".th")');
   out.previewJob = (await scanNow()).detected;
   // frame 3: a crop (its right edge dragged in), kept as the job's window
@@ -493,7 +496,7 @@ async function full(out) {
   out.scanLanded = await scanNow();
   out.map = await ev('get("/api/focusmap")');
   out.landed1 = await ev("landed.slice()");
-  out.states = await ev('frames.map(f=>stateOf(f))');
+  out.states = await ev(fresh("frames.map(f=>stateOf(f))"));
   out.labelsLanded = await labels();
   out.plot = await ev("!!plotted");
   // the live JPEGs of both windows (several frames open at once)
@@ -553,7 +556,7 @@ async function replay(out) {
   release();
   await ev("startMs=1e9");
   out.f1After = await ev("JSON.stringify(frame(1))");
-  out.state1 = await ev("stateOf(frame(1))");
+  out.state1 = await ev(fresh("stateOf(frame(1))"));
   out.clicks1 = await ev('ft("printGet",1)');
   await previewEnd();
   out.nf = await ev("frames.length");
@@ -635,7 +638,7 @@ async function batch(out) {
   await pick(1);
   await key("Enter");
   await until('task && task.state === "running" && task.kind === "share" && !document.getElementById("stop").disabled', "sweep running", 30000);
-  out.stopOn = await ev('[document.getElementById("stop").disabled,stateOf(frame(1))]');
+  out.stopOn = await ev(fresh('[document.getElementById("stop").disabled,stateOf(frame(1))]'));
   await ev('document.getElementById("stop").click()');
   await until(markIs(1, "retry"), "frame 1 to retry", 30000);
   out.stopped = await ev('[...tk.values()].filter(j=>j.kind==="share").map(j=>[j.state,j.reason])');
@@ -1104,7 +1107,7 @@ async function framesMode(out) {
   // touching parts still pass ft_share's order check after a reload/undo
   await pick(7);
   const f7 = await ev("frame(7)");
-  const cut7 = await ev('(async()=>{const f=frame(7),j=jobFrames(scan.job)[7],b=j.box.split(" ").map(Number),m=25.4/525,t=Math.round((b[0]+b[2]/2)*1000)/1000;return f.x+(t-b[0])/m})()');
+  const cut7 = await ev('(async()=>{const f=frame(7),b=scan.job.split("[frame 7]\\n")[1].match(/^window = ([^#\\n]*)/m)[1].trim().split(" ").map(Number),m=25.4/525,t=Math.round((b[0]+b[2]/2)*1000)/1000;return f.x+(t-b[0])/m})()');
   await ev("cutAt=" + cut7);
   await editStart();
   await key("c");
@@ -1160,7 +1163,7 @@ async function framesMode(out) {
   out.undone = await ev("frames.map(f=>f.n)");
   out.undoPeek = await ev('(async()=>{const b=pk7;' +
     'const sc=await ' + SCAN_NOW + ';' +
-    'return [b(e0),b(peeksNow(e0)),b(sc.job),b(await ft("jobText")),sc.frames.find(f=>f.n===7).peek]})()');
+    'return [b(e0),b(await peeksNow(e0)),b(sc.job),b(await ft("jobText")),sc.frames.find(f=>f.n===7).peek]})()');
   await editStart();
   await ev('document.getElementById("rd").click()');
   await until('frames.map(f=>[f.n,f.type,f.x]).join("|") === undo0', "redone");
@@ -1170,7 +1173,7 @@ async function framesMode(out) {
   // 51 edits: at most 50 stay (the byte cap may cut it further)
   await ev('window.n51=undo.up.length+undo.re.length');
   await ev("window.u0=undo.up[0]");
-  await ev('(async()=>{for(let i=0;i<51;i++){const e=await undoSnap("crop",[1]);undoPush(e)}})()');
+  await ev('(async()=>{for(let i=0;i<51;i++){const e=await undoSnap("crop",[1]);await undoPush(e)}})()');
   out.cap = await ev("undo.up.length + undo.re.length");
   // the oldest entry went first
   out.capOldGone = await ev("!!u0 && !undo.up.includes(u0)");
@@ -1329,7 +1332,7 @@ async function frames2Mode(out) {
   await previewEnd();
   await ev("startMs=1e9");
   // the keys: Ctrl-Z and Ctrl-Shift-Z in both presets
-  out.ctrl = await ev('["qwerty","dvorak"].map(p=>[KEYMAPS[p].ctrl.z,KEYMAPS[p].ctrl.Z])');
+  out.ctrl = await ev('["qwerty","dvorak"].map(p=>[KM.ctrl[p].z,KM.ctrl[p].Z])');
   // split 3 at its middle; C+2 on the new part
   await pick(3);
   await editStart();
@@ -1499,7 +1502,7 @@ async function edge(out) {
   out.body = await ev(share1 + ".body");
   await until('[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)', "window ended", 60000);
   out.map = await ev('get("/api/focusmap")');
-  out.state1 = await ev("stateOf(frame(1))");
+  out.state1 = await ev(fresh("stateOf(frame(1))"));
 }
 
 // the page's look at w x h: a screenshot (name.png in the screenshot dir)
@@ -1810,9 +1813,9 @@ async function recover(out) {
   }
   // frame 4: written, then its rescan's DNG failed; frame 5: a DNG
   // written (its records only: the files are not the point)
-  const raw = (n) => '{file:"raw/0' + n + '.dng",bytes:1,sha256:"0".repeat(64),task:999,boot:0}';
-  await ev('(()=>{const f4=scanFrame(4),f5=scanFrame(5);f4.raw=' + raw(4) + ';f4.failed="test";' +
-           'f5.raw=' + raw(5) + ';f5.failed=null;scanSave()})()');
+  const raw = (n) => '{op:"raw",n:' + n + ',base:"0' + n + '",bytes:1,sha256:"0".repeat(64),task:999,boot:0}';
+  await ev('(async()=>{scanChange(' + raw(4) + ');scanChange({op:"failed",n:4,why:"test"});' +
+           'await scanChange(' + raw(5) + ');scanSave()})()');
   await scanNow();
   await ev('SD.remove(cur,"strip")');
   await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith("strip@")))', "preview spool removed", 10000);
@@ -1826,7 +1829,7 @@ async function recover(out) {
                 job: await ev("scan.job"), tasks: await ev(tasksNow),
                 previews: await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind==="preview").map(x=>[x.id,x.state]))'),
                 nf: await ev("frames.length"),
-                st45: await ev("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))"),
+                st45: await ev(fresh("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))")),
                 q45: await ev("[4,5].map(n=>!!jobOf(n))"),
                 // frame 1's JPEG and frame 3's (after the screen-only
                 // preview: its balance from that preview's crop)
@@ -2002,43 +2005,43 @@ async function library(out) {
     return r;
   });
   // scan.json v4, strict: a valid scan, then one change each
-  out.check = await inPage((s1) => {
-    const r = { valid: scanCheck(s1) }, c = (f) => {
+  out.check = await inPage(async (s1) => {
+    const r = { valid: await scanCheck(s1) }, c = (f) => {
       const o = JSON.parse(JSON.stringify(s1));
       f(o);
       return scanCheck(o);
     };
-    r.missing = c((o) => delete o.frames[0].focus);
-    r.unknown = c((o) => (o.frames[0].raw.extra = 1));
-    r.bytes = c((o) => (o.frames[0].raw.bytes = "10"));
-    r.up = c((o) => (o.frames[0].raw.file = "raw/../x.dng"));
-    r.hidden = c((o) => (o.frames[0].raw.file = "raw/.x.dng"));
-    r.sha = c((o) => (o.frames[0].raw.sha256 = "ab"));
-    r.decision = c((o) => (o.frames[0].decision = "maybe"));
-    r.rotate = c((o) => (o.frames[0].rotate = 45));
-    r.cmyd = c((o) => (o.frames[0].cmyd = [0, 0, 0]));
-    r.created = c((o) => (o.created = "2026-11-26 10:00"));
-    r.code = c((o) => (o.holder.code = "0a1f"));
-    r.codeNone = c((o) => (o.holder.code = "none"));
-    r.twice = c((o) => (o.frames[1].n = 1));
-    r.jpeg = c((o) => (o.jpeg = "yes"));
-    r.frames = c((o) => (o.frames = {}));
-    r.thumb = c((o) => (o.frames[0].out.thumb = "out/01.jpg"));
-    r.focus = c((o) => (o.frames[0].focus = { offset: -12, scale: 1.5, source: "search",
+    r.missing = await c((o) => delete o.frames[0].focus);
+    r.unknown = await c((o) => (o.frames[0].raw.extra = 1));
+    r.bytes = await c((o) => (o.frames[0].raw.bytes = "10"));
+    r.up = await c((o) => (o.frames[0].raw.file = "raw/../x.dng"));
+    r.hidden = await c((o) => (o.frames[0].raw.file = "raw/.x.dng"));
+    r.sha = await c((o) => (o.frames[0].raw.sha256 = "ab"));
+    r.decision = await c((o) => (o.frames[0].decision = "maybe"));
+    r.rotate = await c((o) => (o.frames[0].rotate = 45));
+    r.cmyd = await c((o) => (o.frames[0].cmyd = [0, 0, 0]));
+    r.created = await c((o) => (o.created = "2026-11-26 10:00"));
+    r.code = await c((o) => (o.holder.code = "0a1f"));
+    r.codeNone = await c((o) => (o.holder.code = "none"));
+    r.twice = await c((o) => (o.frames[1].n = 1));
+    r.jpeg = await c((o) => (o.jpeg = "yes"));
+    r.frames = await c((o) => (o.frames = {}));
+    r.thumb = await c((o) => (o.frames[0].out.thumb = "out/01.jpg"));
+    r.focus = await c((o) => (o.frames[0].focus = { offset: -12, scale: 1.5, source: "search",
                                               sweep: [-20, 0, 20], stats: "" }));
-    r.source = c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
+    r.source = await c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
                                                sweep: [], stats: "" }));
     // read as v4 (scanState): main's v2 (no dust anywhere), and a v2 the
     // dust page wrote before the focus search's (focus_checked, dust kept)
-    const read = (f) => {
+    const read = async (f) => {
       const o = JSON.parse(JSON.stringify(s1));
       f(o);
-      const st = scanState(JSON.stringify(o));
+      const st = await scanState(JSON.stringify(o));
       return st.state !== "ok" ? st.why
         : JSON.stringify([st.scan.schema, st.scan.focus, "focus_checked" in st.scan,
                           st.scan.frames.map((x) => [x.dust, x.out && x.out.dust])]);
     };
-    r.fromV2 = read((o) => {
+    r.fromV2 = await read((o) => {
       o.schema = 2;
       for (const x of o.frames) {
         delete x.dust;
@@ -2046,16 +2049,16 @@ async function library(out) {
       }
     });
     // a v3: its JPEGs' noise reduction their frames' own
-    r.fromV3 = (() => {
+    r.fromV3 = await (async () => {
       const o = JSON.parse(JSON.stringify(s1));
       o.schema = 3;
       for (const x of o.frames) if (x.out) delete x.out.detail;
-      const st = scanState(JSON.stringify(o));
+      const st = await scanState(JSON.stringify(o));
       return st.state !== "ok" ? st.why
         : JSON.stringify([st.scan.schema, st.scan.frames.map((x) => x.out && x.out.detail)]);
     })();
-    r.detail = c((o) => (o.frames[0].out.detail = { nr_sensor: 1 }));
-    r.fromDustV2 = read((o) => {
+    r.detail = await c((o) => (o.frames[0].out.detail = { nr_sensor: 1 }));
+    r.fromDustV2 = await read((o) => {
       o.schema = 2;
       delete o.focus;
       o.focus_checked = true;

@@ -5,6 +5,7 @@
 
 // the selected frame's state (a frame written changes it)
 function stateCtrls(n) {
+  qLate(4); // the state from qt
   const f = frame(n);
   $("fst").className = "tag " + stateOf(f);
   $("fst").textContent = stateOf(f);
@@ -41,6 +42,7 @@ function frameCtrls(n) {
 // a frame's settings changed: kept (the scan's frames[].ppi and .peek),
 // the plan again (the scan's job)
 async function frameSet(n, ppi, peek) {
+  while (qStale()) await qSync();
   const f = frame(n);
   if (!f || started(f)) return;
   fppi[n] = ppi;

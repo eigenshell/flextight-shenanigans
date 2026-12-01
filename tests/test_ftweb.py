@@ -1128,9 +1128,10 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_render_rows",
                  "ftw_render_end", "ftw_render_abort", "ftw_sha256_begin",
                  "ftw_sha256_update", "ftw_sha256_end", "ftw_holder_decide",
-                 "memory"):
+                 "ftw_scan_state", "ftw_scan_check", "memory"):
         assert name in exports
-    assert wasm[0].stat().st_size < 400_000       # light: ~200 KB
+    # light: the page's logic in C (qx_*.c, -Oz) took it from ~320 KB
+    assert wasm[0].stat().st_size < 450_000
 
 
 @needs_cc
@@ -2389,3 +2390,527 @@ def test_engine_frame_cap(tools, tmp_path):
     r = edit_job(tmp_path, job, "split", 1, 1000)
     assert r.returncode == 1 and "64 at most" in r.stderr
     assert edit_last(edit_job(tmp_path, job, "merge", 1))["n"] == [1]
+
+
+
+# the page's logic moved into the engine (quixote/engine/qx_*.c, each with
+# its C test in quixote/engine/test): its ops called through the page's
+# worker in node, so the bytes in and the answers out are carried as the
+# page carries them. Calls: a JSON list of [op, [args]] -> each answer, or
+# {"error": message}
+OPS_JS = r"""
+(async () => {
+  const fs = require("fs"), vm = require("vm");
+  const [jsPath, wasmPath, calls] = process.argv.slice(1);
+  globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
+    { headers: { "content-type": "application/wasm" } });
+  const waits = new Map();
+  let next = 1;
+  globalThis.self = {
+    postMessage(m) {
+      const [ok, no] = waits.get(m.id);
+      waits.delete(m.id);
+      if (m.err) no(new Error(m.err));
+      else ok(m.r);
+    },
+  };
+  vm.runInThisContext(fs.readFileSync(jsPath, "utf8"), { filename: jsPath });
+  const ft = (op, ...a) => new Promise((ok, no) => {
+    const id = next++;
+    waits.set(id, [ok, no]);
+    self.onmessage({ data: { id, op, a } });
+  });
+  const said = [];
+  for (const [op, args] of JSON.parse(calls))
+    said.push(await ft(op, ...args).catch(e => ({ error: e.message })));
+  console.log(JSON.stringify(said));
+})().catch(e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+def worker_ops(wasm, calls):
+    """calls ([op, [args]]) through the page's worker -> its answers"""
+    r = subprocess.run([NODE, "-e", OPS_JS,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm[2]), json.dumps(calls)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_scan_record_ops(wasm):
+    """library.js's scanState and scanCheck (qx_scan.c): a v2 record read
+    as v4, one unfit, one from a newer page, one not JSON"""
+    v2 = {"schema": 2, "created": "2026-11-26T10:00:00",
+          "versions": {"libft": "1", "sancho": "1"},
+          "holder": {"choice": "auto", "type": None, "code": None,
+                     "note": ""},
+          "ppi": 1730, "jpeg": True, "stock": "portra400", "look": "",
+          "proxy": None, "detected": None, "job": None,
+          "focus_checked": True,
+          "frames": [{"n": 1, "decision": "pending", "ppi": None,
+                      "peek": None, "name": "é", "emulsion": None,
+                      "cmyd": [0, 0, 0, 0], "rotate": 0,
+                      "detail": {"nr_sensor": 0.5, "nr_chroma": 0,
+                                 "nr_grain": 0, "sharpen": 0},
+                      "focus": None, "raw": None, "failed": None,
+                      "out": None}]}
+    want = dict(v2, schema=4, focus=None,
+                frames=[dict(v2["frames"][0], dust=False)])
+    del want["focus_checked"]
+    ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
+        ["scanState", [json.dumps(v2)]],
+        ["scanState", [json.dumps(dict(v2, ppi="x"))]],
+        ["scanState", ['{"schema": 5}']],
+        ["scanState", ["{"]],
+        # scanWrite's: the text it writes, white space and all
+        ["scanCheck", [json.dumps(want, indent=2) + "\n"]],
+        ["scanCheck", ['{"schema": 4}']]])
+    assert ok == {"state": "ok", "why": "", "scan": want}
+    # v2 -> v4 adds what is missing at the end, as the page did
+    assert list(ok["scan"])[-1] == "focus"
+    assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
+                     "number", "scan": None}
+    assert newer["state"] == "read-only" and newer["why"] == (
+        "made by a newer version of this page (scan schema 5, this page "
+        "knows 4)")
+    assert broken["why"].startswith("scan.json is not JSON (")
+    assert (fits, why) == ("", "created is missing")
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_job_text_ops(wasm):
+    """review.js's job text questions (qx_job_text.c): a job the edits
+    built, the frames an undo changes, the text with the page's peeks"""
+    was = "[frame 1]\ntype = full\nwindow = 1 2 3 4\n\n[frame 2]\n" \
+          "type = full\npeek = yes\n"
+    now = "[frame 1]\ntype = full\nwindow = 1 2 3 5\n\n[frame 3]\n" \
+          "type = user\nnext_frame = 4\n"
+    assert worker_ops(wasm, [
+        ["jobIsStructural", [was]], ["jobIsStructural", [now]],
+        ["jobChanged", [was, now]],
+        ["jobWithPeeks", [was, [1, 1, 2, 0], 0]],
+        ["jobWithPeeks", [was, [], 1]]]) == [
+        False, True, [1, 2, 3],
+        "[frame 1]\npeek = yes\ntype = full\nwindow = 1 2 3 4\n\n"
+        "[frame 2]\ntype = full\n",
+        "[frame 1]\npeek = yes\ntype = full\nwindow = 1 2 3 4\n\n"
+        "[frame 2]\npeek = yes\ntype = full\n"]
+
+
+
+# the old dust.js's dustGauss (the page's kernels before the engine made
+# them), in node: V8's Math.exp
+GAUSS_JS = r"""
+const gauss = (sigma) => {
+  const r = (Math.round(sigma * 8 + 1) | 1) >> 1, k = [];
+  for (let i = -r; i <= r; i++) k.push(Math.exp((-i * i) / (2 * sigma * sigma)));
+  const s = k.reduce((a, b) => a + b, 0);
+  return k.map((x) => x / s);
+};
+console.log(JSON.stringify(Array.from(new Float32Array(
+  [4, 1.5, 1, 4].flatMap(gauss)))));
+"""
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_dust_model_op(wasm):
+    """dust.js's network (qx_dust_model.c through the worker): dust.bin
+    laid out as the old dust.js laid it out, its weights' floats pinned,
+    the kernels the old ones as the shaders get them (float32); another
+    file refused by its SHA-256"""
+    bin_path = ROOT / "quixote" / "www" / "dust.bin"
+    js = OPS_JS.replace(
+        "for (const [op, args] of JSON.parse(calls))",
+        "for (const [op, args] of JSON.parse(calls).map(([o, a]) => "
+        "[o, a.map(x => x === 'DUST' ? new Uint8Array(fs.readFileSync("
+        + json.dumps(str(bin_path)) + ")) : x === 'OTHER' ? "
+        "new Uint8Array(fs.readFileSync(" + json.dumps(str(bin_path)) +
+        ")).map((b, i) => i === 99 ? b ^ 1 : b) : x)]))").replace(
+        "said.push(await ft(op, ...args)",
+        "said.push(await ft(op, ...args).then(r => r && r.data ? "
+        "Object.assign(r, { data: require('crypto').createHash('sha256')"
+        ".update(Buffer.from(r.data.buffer, r.data.byteOffset, "
+        "r.data.byteLength)).digest('hex') }) : r)")
+    r = subprocess.run([NODE, "-e", js,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm[2]),
+                        json.dumps([["dustModel", ["DUST"]],
+                                    ["dustModel", ["OTHER"]]])],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    net, other = json.loads(r.stdout)
+    assert net["data"] == ("417df30e54adc120eade8cd8a7c0b949cf80e1987db84e3"
+                           "f97e8dc9bc8df9a21")
+    assert net["widths"] == [16, 32, 48, 48, 48]
+    assert net["ellipse"] == [0, 186, 5242852]
+    assert net["k0"]["colour"] == {"at": 55, "r": 16}
+    g = subprocess.run([NODE, "-e", GAUSS_JS], capture_output=True,
+                       text=True)
+    assert g.returncode == 0, g.stderr
+    f32 = [struct.unpack("<f", struct.pack("<f", x))[0]
+           for x in net["kernels"]]
+    assert f32 == json.loads(g.stdout)
+    assert other["error"].startswith("dust.bin is not the dust network "
+                                     "this page was measured with (SHA-256 ")
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_keymaps_op(wasm):
+    """review.js's keyboard presets (qx_keymap.c through the worker): the
+    user's two layouts, one physical block, the hints and the dialog"""
+    [km] = worker_ops(wasm, [["keymaps", []]])
+    assert km["presets"] == ["qwerty", "dvorak"]
+    assert (km["keys"]["qwerty"]["q"], km["keys"]["dvorak"]["'"]) == \
+        ("d+", "d+")
+    assert km["ctrl"]["dvorak"] == {"z": "undo-edit", "Z": "redo-edit"}
+    assert km["hint"]["qwerty"]["next"] == "→"
+    assert km["rows"]["qwerty"][0] == [["W"], "C +"]
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_library_ops(wasm):
+    """library.js's library.json (qx_library.c through the worker): read
+    as found, and a new library's marker as the page wrote it"""
+    ok, unknown, new = worker_ops(wasm, [
+        ["libraryState", ['{"format": "flextight-library", "schema": 1}']],
+        ["libraryState", ['{"format": "flextight-library", "schema": 1, '
+                          '"x": 0}']],
+        ["libraryNew", []]])
+    assert ok == {"state": "library", "why": "", "schema": 1}
+    assert unknown == {"state": "broken", "schema": 0,
+                       "why": 'library.json has an unknown key "x"'}
+    assert new == '{\n  "format": "flextight-library",\n  "schema": 1\n}\n'
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_view_op(wasm):
+    """review.js's large view (qx_view.c through the worker): a frame
+    turned 90 on a wide bed at pixel ratio 2, its maps both ways; not 13
+    numbers refused"""
+    k = 1000 / 1240
+    view, short = worker_ops(wasm, [
+        ["view", [[500, 200, 1000, 600, 90, 1, 4000, 900, 800, 500, 1000,
+                   1, 2]]],
+        ["view", [[500, 200, 1000, 600, 90, 1, 4000, 900, 800, 500, 1000,
+                   1]]]])
+    assert {n: view[n] for n in ("x", "y", "w", "h", "tw", "th")} == \
+        {"x": 380, "y": 80, "w": 1240, "h": 820, "tw": 820, "th": 1240}
+    assert (view["k"], view["width"], view["height"], view["edge"]) == \
+        (k, 661, 1000, 806)
+    assert (view["grab"], view["least"]) == (20, 48)
+    assert view["toScreen"] == {"fromX": 1000, "fromY": 490, "by": 1,
+                                "m": [0, -1, 1, 0], "scale": k,
+                                "toX": 330.5, "toY": 500}
+    assert view["toStrip"] == {"fromX": 330.5, "fromY": 500, "by": k,
+                               "m": [0, 1, -1, 0], "scale": 1,
+                               "toX": 1000, "toY": 490}
+    assert short == {"error": "the view takes 13 numbers"}
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_texts_ops(wasm):
+    """the page's words from the engine's results (qx_texts.c through the
+    worker): a DNG's description and date, the edge and calibration
+    warnings, the re-detect's note, the focus map's boot, the END
+    record's holder code and the landing page's buttons"""
+    clock = [2026, 3, 7, 9, 5, 0]
+    edge = {"blocks": [{"mm": [10, 12.5], "at": [1.5, 2], "spread": 12.25,
+                        "verdict": "out"}, {"mm": [0, 5], "verdict": "in"}],
+            "low": -0.04, "high": 9.96}
+    dng, day, said, calib, note, boot, none, holder, [res] = worker_ops(wasm, [
+        ["dngText", [{"holder": "35mm", "ppi": "3200", "bin": "", "scan": "s",
+                      "emulsion": "e", "frame": 12}, clock]],
+        ["day", [clock]],
+        ["edgeSaid", ["frame 3", edge]],
+        ["calibrationSaid", [{"bucket": 3200, "median": -120, "dof95": 42.5,
+                              "warn": 1}, 0]],
+        ["redetectSaid", [{"n": [4], "shift": [1.25, -0.75]}]],
+        ["focusmapBoot", ["garbage", {"state": "corrupt"}]],
+        ["holderDecideEnd", ["auto", "END lines=3"]],
+        ["holderDecideEnd", ["auto", "END holder_code=zz"]],
+        ["resolutions", [[6300], "no burst"]]])
+    assert dng == {"description": "holder=35mm ppi=3200 bin= scan=s "
+                   "emulsion=e frame=12", "date": "2026:03:07 09:05:00"}
+    assert day == 20260307
+    assert said == {"said": ["frame 3: the holder's edge at 10-12.5 mm is "
+                             "out of its usual sharpness (spread 12.3 um, "
+                             "band -0.0-10.0): focus may have drifted"],
+                    "marks": [[1.5, 2]]}
+    assert calib == ("focus calibration required at 3200: the map's median "
+                     "offset -120 steps is past DOF95 43")
+    assert note == "user frames kept (film shifted 1.3, -0.8 mm)"
+    assert boot == ("focus map corrupt (kept as focusmap.txt.bad): starting "
+                    "empty, first strips will sweep")
+    assert none is None
+    assert holder == {"error": "holder_code: 4 hex digits, none or unclear"}
+    assert res["ppi"] == 6300 and res["dmax"] is None
+    assert res["html"] == ("<b>6300</b><small>ppi · " + "%.1f" % res["mp"] +
+                           " MP</small><small>Dmax: #N/A</small>")
+    assert res["title"] == "Dmax: none measured (no burst)"
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_dust_plan_ops(wasm):
+    """dust.js's frame plan (qx_dust_plan.c through the worker): a frame
+    taken and refused before the GPU opens, and a frame's plan as the old
+    dust.js worked it out (pinned: its rows of tiles, the second's band
+    and carried lift, a tile's prep and a sub-band's words)"""
+    widths = [16, 32, 48, 48, 48]
+    taken, small, ppi, plan = worker_ops(wasm, [
+        ["dustPlan", [640, 480, 525]],
+        ["dustPlan", [63, 900, 6300]],
+        ["dustPlan", [640, 480, 1000]],
+        ["dustPlan", [1100, 1300, 3000, widths]]])
+    assert taken is None
+    assert small == {"error": "a frame of 63 x 900 pixels is too small "
+                              "for dust removal"}
+    assert ppi == {"error": "dust removal is not measured at 1000 ppi "
+                            "(only 525, 1220, 1730, 2450, 3000, 3460, "
+                            "4000, 4800, 6300)"}
+    assert plan["buffers"]["band"] == 4118400
+    rows = plan["rows"]
+    assert [r["ready"] for r in rows] == [560, 1072, 1300]
+    assert [r["keep"] for r in rows] == [448, 960, 1472]
+    assert (rows[1]["top"], rows[1]["lift"], rows[1]["carry"]) == \
+        (448, 1, [448 * 8800, 64 * 8800])
+    prep = rows[1]["tiles"][2]["dispatches"][0]
+    # the scale plane: Math.fround(Math.log2(6300 / 3000) / 4) as bits
+    assert prep == {"slot": "prep", "groups": [8, 38, 1],
+                    "words": [1100, 976, 16, 124, 608, 0, 0, 0, 1049166468]}
+    accept = rows[1]["subs"][0]["dispatches"][0]
+    assert accept == {"slot": "accept1", "groups": [69, 12, 1],
+                      "words": [1100, 192, 448, 1300, 448, 448, 480, 128]}
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_words_ops(wasm):
+    """update.js's view, microcode.js's words and stream.js's spool end
+    (qx_words.c, qx_spool.c through the worker)"""
+    status = {"current": "1.2.0", "current_build": 40, "channel": "main",
+              "available": {"version": "1.3.0", "build": 41,
+                            "size": 1250000, "changelog": "a\n\nb"},
+              "state": "idle", "progress": 0, "error": None}
+    end = list(b"crop=0 kept=1 wanted=1")
+    tail = [5, 0, 0, 0, 0, len(end), 0, 0, 0] + end
+    # {"bytes": [...]} arguments as Uint8Arrays
+    js = OPS_JS.replace(
+        "for (const [op, args] of JSON.parse(calls))",
+        "for (const [op, args] of JSON.parse(calls).map(([o, a]) => "
+        "[o, a.map(x => x && x.bytes ? new Uint8Array(x.bytes) : x)]))")
+    r = subprocess.run([NODE, "-e", js,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm[2]), json.dumps([
+        ["updateView", [json.dumps(status), ""]],
+        ["microcodeStatus", ['{"scanner":"loader","stored":null,'
+                             '"state":"idle","error":null}']],
+        ["microcodeSent", [409, "{}"]],
+        ["microcodePicked", [{"bytes": [1, 2]}, "a.bin"]],
+        ["spoolEndsWhole", [{"bytes": tail}]],
+        ["spoolEndsWhole", [{"bytes": tail[:-1]}]]])],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    view, mc, sent, picked, whole, torn = json.loads(r.stdout)
+    assert (view["state"], view["size"], view["changelog"]) == \
+        ("update 1.3.0 available", "build 41, 1.3 MB", ["a", "b"])
+    assert view["why"]["busy"].startswith("a scan is queued or running")
+    assert (mc["needed"], mc["version"]) == (True, "none stored")
+    assert sent["refusal"] == ("the scanner is busy (a scan): try again "
+                               "when it is done")
+    assert picked["result"] == "size"
+    assert picked["refusal"].startswith("a.bin is 2 bytes, not 65536 ")
+    assert (whole, torn) == (True, False)
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_library_view_ops(wasm):
+    """the library as the page shows it (qx_library_view.c through the
+    worker): card C's and the viewer's words (library.js's LIB_NO_API the
+    same), a scan folder's look, a render's checks, the editor's fit, a
+    new scan's id"""
+    scan = {"created": "2026-11-26T10:00:00", "stock": "generic-neg",
+            "look": "", "ppi": 1730, "proxy": "raw/strip.dng",
+            "frames": [{"n": 1, "name": "a", "cmyd": [0, 0, 0, 0],
+                        "rotate": 0, "dust": False,
+                        "detail": {"nr_sensor": 1, "nr_chroma": 2},
+                        "raw": {"file": "raw/01_2.dng", "bytes": 9},
+                        "out": None}]}
+    look_in = {"scan": scan, "files": [["scan.json", None],
+                                       ["raw/01_2.dng", 9], ["x", None]]}
+    read = {"state": "ok", "why": "", "scan": scan}
+    words, no_api, look, frame, size, fit, name = worker_ops(wasm, [
+        ["libraryWords", [{"api": True, "dir": "lib", "perm": "denied",
+                           "state": "", "why": "", "said": "",
+                           "said_bad": False}]],
+        ["libraryWords", [{"api": False, "dir": None}]],
+        ["libraryLook", [look_in]],
+        ["libraryFrame", [{"read": read, "n": 1, "size": None}]],
+        ["libraryFrame", [{"read": read, "n": 1, "size": 8}]],
+        ["editorFit", [{"bed_width": 808, "bed_height": 608, "dpr": 2,
+                        "compare": False, "rotate": 0, "width": 3000,
+                        "height": 2000}]],
+        ["libraryName", [{"date": "2026-11-26",
+                          "names": ["2026-11-26_009", "2026-11-25_100"]}]]])
+    assert words["card"]["text"] == ("the browser refused access: Allow "
+                                     "access, or Choose another… folder")
+    assert words["card"]["allow_hidden"] is False
+    assert words["viewer"] == {"words": {"text": "lib: the browser refused "
+                                         "access: Allow access",
+                                         "bad": True}, "allow": True}
+    lib_js = (ROOT / "quixote" / "www" / "library.js").read_text()
+    m = re.search(r'const LIB_NO_API =\s*("[^"]*")\s*\+\s*("[^"]*");', lib_js)
+    assert no_api["card"]["text"] == json.loads(m[1]) + json.loads(m[2])
+    assert look == {"proxy": "missing", "unknown": ["x"],
+                    "frames": [{"n": 1, "raw": "ok", "out": "not rendered"}]}
+    assert (frame["jpg"], frame["thumb_name"]) == ("out/01_2.jpg",
+                                                   "01_2.jpg")
+    assert size["why"] == ("raw/01_2.dng is 8 bytes, scan.json recorded 9: "
+                           "it changed since the scan")
+    assert fit == {"width": 1600, "height": 1200, "edge": 1200}
+    assert name == "2026-11-26_010"
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_plan_ops(wasm):
+    """review.js's planning (qx_plan.c through the worker): the plan from
+    the page's frames as the old size arrays made it, a window task's
+    record, the crop band, a replay, the frame names and the split"""
+    job = PREVIEW_JOB.read_text()
+    spec = {"frames": [1, 2, 3, 4, 5, 6], "planned": [1, 2], "some": 1,
+            "ppi": {}, "scan_ppi": 1000, "px": [[1000, 1500]],
+            "peek": {"2": 1}, "peek_on": 0}
+    (_, plan, frames, none, dofs, band, replay, twice, names,
+     cut) = worker_ops(wasm, [
+        ["job", [job]],
+        ["plan", [[1500, 1500, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0]]],
+        ["planFrames", [spec]],
+        ["planFrames", [dict(spec, planned=[])]],
+        ["planDofs", [None]],
+        ["searchBand", [1730, 2, 0, 0, 1000, 2000, 3000, 4000]],
+        ["sweepReplay", [[[0, 0.1], [10, None]]]],
+        ["sweepReplay", [[[0, 0.1], [0, 0.2]]]],
+        ["frameNames", [7]],
+        ["splitCut", [10, 20, 0, 1, 12, 1]]])
+    assert frames == plan and "text" in plan and none is None
+    assert band == {"y0": 129, "ny": 287, "x0": 68, "nx": 204}
+    assert replay is None and twice == {"error": "sweep: an offset twice"}
+    assert names["names"][:2] == ["07", "07_2"] and len(names["names"]) == 999
+    assert names["full"] == "library: too many 07 files"
+    assert cut == 12
+    task = {"name": "w01_h0badf00d", "source": "offset", "scan": 4,
+            "skipped": 1, "keys": "k",
+            "task": {"name": "w01_h0badf00d", "frames": [1],
+                     "window": {"ppi": 1000, "bin": 2}}}
+    [p, skip] = worker_ops(wasm, [
+        ["planTask", [{"task": task, "open": [], "wins": [task["name"]],
+                       "rescan": 1, "dofs": {"1": 30}, "asked": [1]}]],
+        ["planTask", [{"task": task, "open": [task["name"]], "wins": [],
+                       "rescan": 0, "dofs": {}, "asked": [1]}]]])
+    assert skip is None
+    assert p["record"]["name"] == p["record"]["body"]["name"] == \
+        "w01_h0badf00d_g1"
+    assert p["record"]["dof"] == 30 and p["record"]["lean"] == 1
+    assert p["say"] == ("frame 1 · focus +4 from history (the peek is not "
+                        "needed at this resolution)")
+    assert p["focus"] == {"offset": 4, "scale": 2000, "source": "offset"}
+    assert isinstance(dofs, dict)
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_scan_change_ops(wasm):
+    """review.js's scan record (qx_scan_record.c through the worker): a
+    new scan, a frame's DNG over an older one, the maps read back, a
+    JPEG's record, the print set from the record in one call"""
+    new, raw, read, out, printed, state, unknown = worker_ops(wasm, [
+        ["scanNew", [{"created": [2026, 12, 1, 9, 5, 0], "sancho": "0.9",
+                      "holder": "auto", "ppi": 1730, "jpeg": True,
+                      "stock": "generic-neg"}]],
+        ["scanChange", [[{"n": 2, "raw": {"file": "raw/02.dng"},
+                          "failed": "x"}],
+                        {"op": "raw", "n": 2, "base": "02_2", "bytes": 9,
+                         "sha256": "s", "task": 7, "boot": 1}]],
+        ["scanDecode", [[{"n": 2, "decision": "confirmed", "ppi": None,
+                          "peek": 1, "dust": True, "detail": {},
+                          "raw": {"boot": 1, "task": 7},
+                          "failed": None}]]],
+        ["scanOut", [{"base": "02", "libft": "1", "stock": "s",
+                      "look": "", "cmyd": [0, 0, 0, 0], "rotate": 0,
+                      "detail": {"nr_sensor": 1}}]],
+        ["printFrom", [{"stock": "generic-neg", "look": "", "frames": [
+            {"n": 3, "cmyd": [0, 0, 0, 0], "rotate": 90, "name": "x"}]}]],
+        ["printState", []],
+        ["printFrom", [{"stock": "nope", "frames": []}]]])
+    assert list(new) == ["schema", "created", "versions", "holder", "ppi",
+                         "jpeg", "stock", "look", "proxy", "detected",
+                         "job", "focus", "frames"]
+    assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
+        (4, "2026-12-01T09:05:00", "0.9")
+    assert raw == {"frames": [{"n": 2, "raw": {
+        "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
+        "boot": 1}, "failed": None}], "gone": ["raw/02.dng"],
+        "film": False}
+    assert (read["dec"], read["peek"], read["ledger"], read["landed"]) == \
+        ({"2": "confirmed"}, {"2": 1}, [[1, 7, 2]], [2])
+    assert (out["file"], out["thumb"], out["dust"]) == \
+        ("out/02.jpg", "out/thumbs/02.jpg", False)
+    assert printed is None
+    assert state == [{"n": 3, "cmyd": [0, 0, 0, 0], "rot": 90,
+                      "name": "x"}]
+    assert unknown == {"error": "not an emulsion"}
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_queue_op(wasm):
+    """review.js's queue (qx_queue.c through the worker): the table read
+    while the page's facts hold, a snapshot's actions, a refusal"""
+    page = {"frames": [1, 2], "dec": {"1": "confirmed"}, "landed": [],
+            "rescan": [], "scanning": [], "failed": [],
+            "tasks": [{"id": 3, "kind": "share", "state": "queued",
+                       "closed": False, "frames": [1]}]}
+    step = {"q": {"boot": 1, "rev": 2, "tasks": [
+                {"id": 5, "strip": "t", "state": "running"}]},
+            "last": {"boot": 1, "rev": 1}, "live": [3], "strip": "s",
+            "review": True, "control": True, "reviewed": "s", "full": 1,
+            "tasks": page["tasks"], "kept": [], "now": 5}
+    table, acts, refused = worker_ops(wasm, [
+        ["queue", ["table", json.dumps(page)]],
+        ["queue", ["step", json.dumps(step)]],
+        ["queue", ["nearest", '{"frames": [], "f": [0, 1]}']]])
+    assert table["state"] == {"1": "queued", "2": "pending"}
+    assert table["bat"] == "Scanning \u00b7 1 frame left"
+    assert table["decide"]["1"] == {"next": 2, "confirmed": "set",
+                                    "skipped": "unconfirm",
+                                    "pending": "unconfirm",
+                                    "after": {"confirmed": "queued",
+                                              "skipped": "queued",
+                                              "pending": "queued"}}
+    assert table["decide"]["2"]["after"]["skipped"] == "skipped"
+    assert acts["do"] == [["seen", [5]], ["warn"], ["drop", 3], ["show"],
+                          ["start"]]
+    assert refused["error"].startswith("Reduce of empty array")
