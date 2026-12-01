@@ -136,11 +136,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
     " Wi-Fi?";
   var POLL_MS = 700;
   var KEEP_WATCHING_CONNECTED_LINK_MS = 3 * POLL_MS;
-  /* a request without an answer by then is given up: while Sancho
-   * joins, its radio leaves this Wi-Fi's channel for a moment, and a
-   * request lost then would otherwise hang until the phone's own TCP
-   * timeout (up to a minute) before the next poll */
-  var REQUEST_MS = 4000;
+  var GIVE_UP_ON_A_REQUEST_LOST_IN_THE_JOINS_CHANNEL_SWITCH_MS = 4000;
   var SWITCHING = "Sancho's radio is moving to that network's channel;" +
     " this device may drop off its Wi-Fi for a moment and rejoin.";
   var networkBeingSetUp = {ssid: "", auth: null};
@@ -170,7 +166,8 @@ a{color:inherit;font-weight:700;word-break:break-all}
     if (window.AbortController) {
       var controller = new AbortController();
       options.signal = controller.signal;
-      timer = setTimeout(function () { controller.abort(); }, REQUEST_MS);
+      timer = setTimeout(function () { controller.abort(); },
+        GIVE_UP_ON_A_REQUEST_LOST_IN_THE_JOINS_CHANNEL_SWITCH_MS);
     }
     return fetch(path, options).then(function (response) {
       return response.text().then(function (text) {

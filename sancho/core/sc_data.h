@@ -15,9 +15,6 @@
 #define SC_DATA_PAYLOAD_MAX 60000
 #define SC_DATA_RECORD_MAX (SC_DATA_HEAD_BYTES + SC_DATA_PAYLOAD_MAX)
 #define SC_DATA_ABORT_POLL_MS 250
-/* a task whose records nobody reads or acks this long fails ("no
- * reader"): a push waiting for room, or the next task waiting for its
- * records, gives up. Longer than the page's retries (about 9 min) */
 #define SC_DATA_READER_TIMEOUT_MS ((uint32_t)11 * 60 * 1000)
 #define SC_DATA_NO_READER "no reader"
 #define SC_DATA_NO_TASK 0

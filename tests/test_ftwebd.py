@@ -1012,6 +1012,11 @@ def test_json_body_and_server_unit_tests():
         r.stdout + r.stderr
 
 
+def test_ftwebd_service_runs_as_root_since_dev_sg_is_root_only_on_the_box():
+    unit = (SRC / "ftwebd.service").read_text().splitlines()
+    assert "User=root" in unit
+
+
 
 def test_claim_table(binary, tmp_path):
     s = fake(binary, tmp_path)
