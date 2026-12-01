@@ -22,31 +22,14 @@ async function get(p, bin) {
   if (!r.ok) return null;
   return bin ? new Uint8Array(await r.arrayBuffer()) : r.text();
 }
-// a time as scan.json keeps it: local, "YYYY-MM-DDTHH:MM:SS"
-function localTime(d) {
-  const p = (n) => String(n).padStart(2, "0");
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" +
-    p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
-}
 // SCAN's new scan: its scan.json (v4, library.js scanCheck) from the
-// landing's choices (ppi, the holder picked, the film, the JPEG box) and
-// the engine's and Sancho's versions; the rest is filled as it goes
+// landing's choices (ppi, the holder picked, the film, the JPEG box),
+// the local time now and Sancho's version: the engine's
+// (qx_scan_record.c, with its own version); the rest is filled as it goes
 async function scanNew(ppi, holder, stock, jpeg) {
-  return {
-    schema: SCAN_SCHEMA,
-    created: localTime(new Date()),
-    versions: { libft: await ft("version"), sancho: (await api("/api/status")).version },
-    holder: { choice: holder, type: null, code: null, note: "" },
-    ppi,
-    jpeg,
-    stock,
-    look: "",
-    proxy: null,
-    detected: null,
-    job: null,
-    focus: null,
-    frames: [],
-  };
+  const d = new Date(),
+    created = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
+  return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, stock });
 }
 // the landing's recent scans (card E), newest first (their names sort by
 // date), each its link; at most RECENT_MAX, each scan.json read once
@@ -310,60 +293,74 @@ let scan = null,
   film = null,
   // libft's version (the engine's): a JPEG's recipe (frames[].out.libft)
   ftVersion = "";
-// frame n's entry in the scan, made when missing (a frame first sealed,
-// drawn or split); scan.frames by number
-function scanFrame(n) {
-  let e = scan.frames.find((f) => f.n === n);
-  if (!e) {
-    e = {
-      n,
-      decision: "pending",
-      ppi: null,
-      peek: null,
-      name: "",
-      emulsion: null,
-      cmyd: [0, 0, 0, 0],
-      rotate: 0,
-      dust: false,
-      // the noise reduction every JPEG takes (libft ft_share_detail)
-      detail: { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 },
-      focus: null,
-      raw: null,
-      failed: null,
-      out: null,
-    };
-    scan.frames.push(e);
-    scan.frames.sort((a, b) => a.n - b.n);
-  }
-  return e;
+// The scan's frames are the engine's to change (qx_scan_record.c: an
+// entry made with its defaults when missing, the frames by number):
+// one step at a time, in call order, each on the frames as the step
+// before left them; what comes back is put into the same scan object
+// (its readers and scanSave see one object). A writer (scanFlush) waits
+// for the steps queued before it. scanQ: the last step
+let scanQ = Promise.resolve(null);
+// run(sc) on the open scan sc once the steps before are through -> its
+// promise (null: no scan open)
+function scanStep(run) {
+  const sc = scan;
+  if (!sc) return Promise.resolve(null);
+  const p = scanQ.then(() => run(sc));
+  scanQ = p.catch(() => null);
+  return p;
+}
+// a change to the scan's frames ({op, ...}, qx_scan_record.h) -> a
+// promise of the engine's answer ({frames, gone: the files it names no
+// more, ...}; null: no scan, or the engine refused: said)
+function scanChange(change) {
+  return scanStep(async (sc) => {
+    const r = await ft("scanChange", sc.frames, change);
+    sc.frames = r.frames;
+    if (r.film) {
+      sc.stock = r.stock;
+      sc.look = r.look;
+    }
+    return r;
+  }).catch((e) => {
+    st(e.message, 1);
+    return null;
+  });
+}
+// the scan's frames read back once the changes before are in -> a
+// promise of the page's maps and ledger (scanDecode in ftweb.js; null:
+// no scan, or another opened meanwhile)
+function scanDecode() {
+  return scanStep(async (sc) => {
+    const r = await ft("scanDecode", sc.frames);
+    return scan === sc ? r : null;
+  }).catch((e) => {
+    st(e.message, 1);
+    return null;
+  });
 }
 // the page's maps into the scan: each frame's decision, resolution,
 // peek and dust removal; its name, clicks and turn once the print is read
-// here (gen.ok: before, the scan's own stay); the film and paper
+// here (gen.ok: before, the scan's own stay); the film and paper. The
+// maps as they are now -> a promise, settled once they are in
 function scanSync() {
-  for (const f of frames) {
-    const e = scanFrame(f.n);
-    e.decision = dec[f.n] || "pending";
-    e.ppi = ppiOf(f.n) || null;
-    e.peek = peekOf(f.n);
-    e.dust = dustOf(f.n);
-    e.detail = Object.assign({}, nrOf(f.n));
-    if (gen.ok) {
-      e.name = nm[f.n] || "";
-      e.cmyd = kOf(f.n).slice();
-      e.rotate = turnOf(f.n);
-    }
-  }
-  if (film) {
-    scan.stock = film.emulsion;
-    scan.look = film.paper;
-  }
+  return scanChange({
+    op: "sync",
+    frames: frames.map((f) => ({
+      n: f.n,
+      decision: dec[f.n],
+      ppi: ppiOf(f.n),
+      peek: peekOf(f.n),
+      dust: dustOf(f.n),
+      detail: nrOf(f.n),
+      print: gen.ok ? { name: nm[f.n], cmyd: kOf(f.n), rotate: turnOf(f.n) } : undefined,
+    })),
+    film,
+  });
 }
 // a new job's frames are the scan's: an entry of a number the job has
 // no more (a merge, a re-detect) goes, unless it holds a file's record
 function scanPrune() {
-  const ns = new Set(frames.map((f) => f.n));
-  scan.frames = scan.frames.filter((e) => ns.has(e.n) || e.raw || e.out || e.failed !== null);
+  scanChange({ op: "prune", keep: frames.map((f) => f.n) });
 }
 // the scan written whole (library.js scanWrite: one chain per scan, the
 // object as it is at the write, never over a broken or newer scan.json)
@@ -385,18 +382,31 @@ function scanSave() {
   scanT = setTimeout(scanFlush, SCAN_SAVE_MS);
   return scanDue.p;
 }
-// a pending save now (review(): before another scan opens)
-function scanFlush() {
+// a pending save now (review(): before another scan opens); none: once
+// a save on its way (its changes going in) has sent its write
+let scanSending = Promise.resolve();
+async function scanFlush() {
   clearTimeout(scanT);
   const d = scanDue;
-  if (!d) return Promise.resolve(true);
+  if (!d) {
+    await scanSending;
+    return true;
+  }
   scanDue = null;
   // another page took control meanwhile: its scan.json, not this one's
   if (!ctl()) {
     d.y(false);
     return d.p;
   }
-  if (d.scan === scan) scanSync();
+  let sent;
+  scanSending = new Promise((y) => (sent = y));
+  // every change made before, the page's maps last, in the scan first
+  await (d.scan === scan ? scanSync() : scanQ);
+  sent();
+  if (!ctl()) {
+    d.y(false);
+    return d.p;
+  }
   scanWrite(d.id, d.scan).then(
     () => d.y(true),
     (e) => {
@@ -709,22 +719,20 @@ const PVM = () => "px=" + (lv.px || 666) + "\nx=2\nbin=12\n",
 // the scan's decisions, settings and print onto the page and the engine:
 // the edits find their frames again by number
 async function edits() {
-  const s = cur;
-  if (!scan) return;
-  dec = {};
-  fppi = {};
-  fpeek = {};
-  dusts = {};
-  nrs = {};
-  for (const f of scan.frames) {
-    dec[f.n] = f.decision;
-    if (f.ppi !== null) fppi[f.n] = f.ppi;
-    if (f.peek !== null) fpeek[f.n] = f.peek;
-    if (f.dust) dusts[f.n] = true;
-    nrs[f.n] = Object.assign({}, f.detail);
-  }
+  const s = cur,
+    sc = scan;
+  if (!sc) return;
+  // read by the engine (scanDecode); another scan opened meanwhile has
+  // its own
+  const r = await scanDecode();
+  if (!r || s !== cur || scan !== sc) return;
+  dec = r.dec;
+  fppi = r.ppi;
+  fpeek = r.peek;
+  dusts = r.dust;
+  nrs = r.detail;
   try {
-    await printFrom(scan);
+    await printFrom(sc);
   } catch (e) {
     // a stock this engine does not know: its own default negative
     st("print: " + e.message, 1);
@@ -735,15 +743,12 @@ async function edits() {
   await filmCtrls();
 }
 // the engine's print from the scan: its stock and look, each frame's
-// clicks, turn and name (the print setters; no print text is kept)
-async function printFrom(sc) {
-  await ft("printNew", sc.stock);
-  if (sc.look) await ft("printPaper", sc.look);
-  for (const f of sc.frames) {
-    if (f.cmyd.some((k) => k !== 0)) await ft("clicks", f.n, f.cmyd);
-    if (f.rotate) await ft("rotate", f.n, f.rotate);
-    if (f.name) await ft("setName", f.n, f.name);
-  }
+// clicks, turn and name (the print setters, one engine call; no print
+// text is kept), once the changes queued before are in
+function printFrom(sc) {
+  const p = scanQ.then(() => ft("printFrom", sc));
+  scanQ = p.catch(() => null);
+  return p;
 }
 // the print's film and paper: the film among the emulsions of the
 // scan's own film type (a negative strip never prints as a slide), the
@@ -825,7 +830,8 @@ async function load() {
   const s = cur;
   const w = await SD.whole(sdOpen(s, "strip"));
   if (s !== cur || !scan) return;
-  scanLanded();
+  await scanLanded();
+  if (s !== cur || !scan) return;
   const pj = scan.detected,
     job = scan.job;
   const p = w.p,
@@ -2862,9 +2868,8 @@ function stripFocusPut(text) {
 // engine's scores (stats, which may come first)
 function focusPut(j, o) {
   if (!scan) return;
-  for (const n of j.frames)
-    scanFrame(n).focus = { offset: o.offset, scale: o.scale, source: o.source,
-                           sweep: offsetsOf(j).slice(), stats: j.stats || "" };
+  scanChange({ op: "focus", frames: j.frames, offset: o.offset, scale: o.scale, source: o.source,
+               sweep: offsetsOf(j), stats: j.stats });
   scanSave();
 }
 const todoFrames = () =>
@@ -3528,10 +3533,7 @@ async function calibCheck(win, edge) {
 function stats(j, t) {
   j.stats = t || "";
   if (!scan) return;
-  for (const n of j.frames) {
-    const e = scan.frames.find((f) => f.n === n);
-    if (e && e.focus) e.focus.stats = j.stats;
-  }
+  scanChange({ op: "stats", frames: j.frames, stats: j.stats });
   scanSave();
 }
 
@@ -3784,25 +3786,27 @@ function ledgerDone(key, n) {
   if (!ledDone.has(key)) ledDone.set(key, new Set());
   ledDone.get(key).add(n);
 }
-function scanLanded() {
+// (read by the engine, scanDecode: ledger [boot, task, n], failed, landed
+// ascending) -> a promise, settled once they are the open scan's
+async function scanLanded() {
+  const sc = scan,
+    r = await scanDecode();
+  if (!r || scan !== sc) return;
   ledDone.clear();
   ledFailed.clear();
-  landed = [];
-  for (const f of scan.frames) {
-    if (f.raw) ledgerDone(taskKey(f.raw.boot, f.raw.task), f.n);
-    if (f.failed !== null) {
-      ledFailed.add(f.n);
-      failed.add(f.n);
-    } else if (f.raw) landed.push(f.n);
+  for (const [boot, task, n] of r.ledger) ledgerDone(taskKey(boot, task), n);
+  for (const n of r.failed) {
+    ledFailed.add(n);
+    failed.add(n);
   }
-  landed.sort((a, b) => a - b);
+  landed = r.landed;
 }
 // a frame's DNG failed (dropped, or its window's data failed before it
 // opened): frames[].failed in the writer's own scan (q.s; none once
 // another opened), the frame on retry (an older raw stays)
 function scanFailed(q, n, why) {
   if (!scan || scanAt !== q.s) return;
-  scanFrame(n).failed = String(why || "failed");
+  scanChange({ op: "failed", n, why: String(why || "failed") });
   scanSave();
 }
 // the engine holds the streamed preview (live, or replayed by load);
@@ -3941,13 +3945,15 @@ async function wrBegin(q, p) {
     if (await wrGone(q, f)) return;
     await f.dng.sink.put(new Uint8Array(d.head));
     if (jpg) {
-      // the recipe it prints with (frames[].out), as the handle takes it:
-      // never dust removal (it needs the whole DNG: outRender, once done)
-      f.recipe = { libft: ftVersion, stock: film ? film.emulsion : scan.stock,
-                   look: film ? film.paper : scan.look, cmyd: kOf(n).slice(), rotate: turnOf(n),
-                   dust: false, detail: Object.assign({}, nrOf(n)) };
+      // its record with the recipe it prints with (frames[].out), as the
+      // handle takes it: never dust removal (it needs the whole DNG:
+      // outRender, once done); the engine's (qx_scan_record.c)
+      const nr = nrOf(n),
+        rec = ft("scanOut", { base: f.base, libft: ftVersion, stock: film ? film.emulsion : scan.stock,
+                              look: film ? film.paper : scan.look, cmyd: kOf(n), rotate: turnOf(n), detail: nr });
       // its noise reduction, the frame's own
-      await ft("detail", n, nrOf(n));
+      await ft("detail", n, nr);
+      f.recipe = await rec;
       const r = await ft("jpegBegin", n, cal, mt, p.faul, null, THUMB_EDGE);
       f.jpg = { h: r.handle, sink: null, done: 0, out: null };
       if (await wrGone(q, f)) return;
@@ -4010,16 +4016,12 @@ async function wrDngClose(q, f) {
   await f.dng.sink.close();
   f.dng.done = 1;
   if (!scan || scanAt !== q.s) return;
-  const e = scanFrame(f.n),
-    old = e.raw,
-    raw = { file: "raw/" + f.base + ".dng", bytes: d.bytes, sha256: d.sha256,
-            task: q.id, boot: q.boot };
-  e.raw = raw;
-  e.failed = null;
-  ledgerDone(taskKey(raw.boot, raw.task), f.n);
+  const ch = scanChange({ op: "raw", n: f.n, base: f.base, bytes: d.bytes, sha256: d.sha256,
+                          task: q.id, boot: q.boot });
+  ledgerDone(taskKey(q.boot, q.id), f.n);
   // a rescan's older DNG goes once scan.json names the new one (Q6)
   const dir = q.dir;
-  scanSave().then((ok) => ok && old && old.file !== raw.file && scanGone(dir, old.file));
+  Promise.all([ch, scanSave()]).then(([r, ok]) => ok && r && r.gone.forEach((g) => scanGone(dir, g)));
 }
 // a frame's JPEG at its last row: closed, its thumb written whole beside
 // it (out/thumbs); a thumb that fails takes the JPEG with it (the viewer
@@ -4043,8 +4045,7 @@ async function wrJpegClose(q, f) {
     f.why = "thumb: " + libErr(e) + ": out/" + f.base + ".jpg not kept";
     return;
   }
-  x.out = Object.assign({ file: "out/" + f.base + ".jpg", thumb: "out/thumbs/" + f.base + ".jpg" },
-                        f.recipe);
+  x.out = f.recipe;
 }
 // a frame's JPEG failed on its own: its file removed, said; the DNG goes
 // on (plan decision U15)
@@ -4072,15 +4073,9 @@ function wrDone(q, f) {
   scanning.delete(f.n);
   const out = f.jpg && f.jpg.done && f.jpg.out;
   if (out && scan && scanAt === q.s) {
-    const e = scanFrame(f.n),
-      old = e.out,
-      dir = q.dir;
-    e.out = out;
-    scanSave().then((ok) => {
-      if (!ok || !old || old.file === out.file) return;
-      scanGone(dir, old.file);
-      scanGone(dir, old.thumb);
-    });
+    const dir = q.dir,
+      ch = scanChange({ op: "out", n: f.n, out });
+    Promise.all([ch, scanSave()]).then(([r, ok]) => ok && r && r.gone.forEach((g) => scanGone(dir, g)));
     // with dust removal, or its noise reduction changed while it was
     // written: its JPEG again, from the DNG now whole
     if (dustOf(f.n) || !sameDetail(out.detail, nrOf(f.n))) outRender(q.s, f.n);

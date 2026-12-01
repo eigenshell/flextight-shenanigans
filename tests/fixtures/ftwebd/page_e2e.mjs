@@ -1810,9 +1810,9 @@ async function recover(out) {
   }
   // frame 4: written, then its rescan's DNG failed; frame 5: a DNG
   // written (its records only: the files are not the point)
-  const raw = (n) => '{file:"raw/0' + n + '.dng",bytes:1,sha256:"0".repeat(64),task:999,boot:0}';
-  await ev('(()=>{const f4=scanFrame(4),f5=scanFrame(5);f4.raw=' + raw(4) + ';f4.failed="test";' +
-           'f5.raw=' + raw(5) + ';f5.failed=null;scanSave()})()');
+  const raw = (n) => '{op:"raw",n:' + n + ',base:"0' + n + '",bytes:1,sha256:"0".repeat(64),task:999,boot:0}';
+  await ev('(async()=>{scanChange(' + raw(4) + ');scanChange({op:"failed",n:4,why:"test"});' +
+           'await scanChange(' + raw(5) + ');scanSave()})()');
   await scanNow();
   await ev('SD.remove(cur,"strip")');
   await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith("strip@")))', "preview spool removed", 10000);

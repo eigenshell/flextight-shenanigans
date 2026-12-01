@@ -682,6 +682,16 @@ const ops = {
   // where a frame (x, w) splits: the hover's line, the last tap's (its
   // frame and x; NaN none) -> the line
   splitCut: (x, fw, cut, tapN, tapX, n) => (ok(X.ftw_split_cut(w, x, fw, cut, tapN, tapX, n)), JSON.parse(text())),
+  // the open scan's record (qx_scan_record.c, review.js): a new scan's
+  // from the landing's choices; its frames after a change ({op, ...}) ->
+  // {frames, gone, film, stock, look}; the page's maps read back from
+  // its frames; a frame's JPEG record; the print set from the record
+  scanNew: a => withPut([JSON.stringify(a)], (...p) => (ok(X.ftw_scan_new(w, ...p)), JSON.parse(text()))),
+  scanChange: (frames, change) => withPut([JSON.stringify(frames), JSON.stringify(change)],
+    (...p) => (ok(X.ftw_scan_change(w, ...p)), JSON.parse(text()))),
+  scanDecode: frames => withPut([JSON.stringify(frames)], (...p) => (ok(X.ftw_scan_decode(w, ...p)), JSON.parse(text()))),
+  scanOut: a => withPut([JSON.stringify(a)], (...p) => (ok(X.ftw_scan_out(w, ...p)), JSON.parse(text()))),
+  printFrom: scan => withPut([JSON.stringify(scan)], (...p) => (ok(X.ftw_print_from(w, ...p)), null)),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

@@ -58,6 +58,7 @@
 #include "qx_library_view.h"
 #include "qx_plan.h"
 #include "qx_scan.h"
+#include "qx_scan_record.h"
 #include "qx_spool.h"
 #include "qx_texts.h"
 #include "qx_view.h"
@@ -4896,4 +4897,52 @@ int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
   out_reset(w);
   return outf(w, "%.17g",
               qx_plan_split_cut(x, width, cut, tap_frame, tap_x, frame));
+}
+
+/* the open scan's record (qx_scan_record.c): a new scan's, its frames
+ * changed, read back, a frame's JPEG record */
+int ftw_scan_new(ftw* w, const char* args, size_t n) {
+  ft_err error = {""};
+  char* text = qx_scan_record_new(args, n, FT_VERSION, &error);
+  return text == NULL ? fail_e(w, &error) : out_take(w, text);
+}
+
+int ftw_scan_change(ftw* w, const char* frames, size_t frames_n,
+                    const char* change, size_t change_n) {
+  ft_err error = {""};
+  char* text =
+    qx_scan_record_change(frames, frames_n, change, change_n, &error);
+  return text == NULL ? fail_e(w, &error) : out_take(w, text);
+}
+
+int ftw_scan_decode(ftw* w, const char* frames, size_t n) {
+  ft_err error = {""};
+  char* text = qx_scan_record_decode(frames, n, &error);
+  return text == NULL ? fail_e(w, &error) : out_take(w, text);
+}
+
+int ftw_scan_out(ftw* w, const char* args, size_t n) {
+  ft_err error = {""};
+  char* text = qx_scan_record_out(args, n, &error);
+  return text == NULL ? fail_e(w, &error) : out_take(w, text);
+}
+
+int ftw_print_from(ftw* w, const char* scan, size_t n) {
+  qx_scan_record_print print;
+  ft_err error;
+  if(qx_scan_record_print_read(scan, n, &print, &error) != 0)
+    return fail_e(w, &error);
+  /* the page's calls, in its order; the first refusal is the answer */
+  int rc = ftw_print_new(w, print.stock);
+  if(rc >= 0 && print.look != NULL) rc = ftw_print_paper(w, print.look);
+  for(size_t i = 0; rc >= 0 && i < print.frame_count; i++) {
+    const qx_scan_record_print_frame* f = &print.frames[i];
+    if(f->has_clicks)
+      rc = ftw_print_clicks(w, f->n, f->cmyd[0], f->cmyd[1], f->cmyd[2],
+                            f->cmyd[3]);
+    if(rc >= 0 && f->has_rotate) rc = ftw_print_rotate(w, f->n, f->rotate);
+    if(rc >= 0 && f->name != NULL) rc = ftw_print_set_name(w, f->n, f->name);
+  }
+  qx_scan_record_print_free(&print);
+  return rc < 0 ? -1 : 0;
 }

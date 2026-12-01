@@ -18,10 +18,8 @@
 // closed). index.html loads this deferred, before output.js.
 "use strict";
 
-// the newest schema of scan.json this page writes (a new scan's): the
-// engine's QX_SCAN_SCHEMA, scanWrite's check refuses a record of any
-// other. library.json's format and schema are the engine's (qx_library.c)
-const SCAN_SCHEMA = 4;
+// scan.json's and library.json's schemas are the engine's (qx_scan.c,
+// qx_scan_record.c, qx_library.c)
 const LIB_NO_API =
   "this browser cannot keep a library: it has no folder write API (the browser feature " +
   "that lets a page read and write a folder you pick). Use Chrome, Edge, or Chrome on Android";

@@ -2820,3 +2820,48 @@ def test_wasm_plan_ops(wasm):
                         "needed at this resolution)")
     assert p["focus"] == {"offset": 4, "scale": 2000, "source": "offset"}
     assert isinstance(dofs, dict)
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_scan_change_ops(wasm):
+    """review.js's scan record (qx_scan_record.c through the worker): a
+    new scan, a frame's DNG over an older one, the maps read back, a
+    JPEG's record, the print set from the record in one call"""
+    new, raw, read, out, printed, state, unknown = worker_ops(wasm, [
+        ["scanNew", [{"created": [2026, 12, 1, 9, 5, 0], "sancho": "0.9",
+                      "holder": "auto", "ppi": 1730, "jpeg": True,
+                      "stock": "generic-neg"}]],
+        ["scanChange", [[{"n": 2, "raw": {"file": "raw/02.dng"},
+                          "failed": "x"}],
+                        {"op": "raw", "n": 2, "base": "02_2", "bytes": 9,
+                         "sha256": "s", "task": 7, "boot": 1}]],
+        ["scanDecode", [[{"n": 2, "decision": "confirmed", "ppi": None,
+                          "peek": 1, "dust": True, "detail": {},
+                          "raw": {"boot": 1, "task": 7},
+                          "failed": None}]]],
+        ["scanOut", [{"base": "02", "libft": "1", "stock": "s",
+                      "look": "", "cmyd": [0, 0, 0, 0], "rotate": 0,
+                      "detail": {"nr_sensor": 1}}]],
+        ["printFrom", [{"stock": "generic-neg", "look": "", "frames": [
+            {"n": 3, "cmyd": [0, 0, 0, 0], "rotate": 90, "name": "x"}]}]],
+        ["printState", []],
+        ["printFrom", [{"stock": "nope", "frames": []}]]])
+    assert list(new) == ["schema", "created", "versions", "holder", "ppi",
+                         "jpeg", "stock", "look", "proxy", "detected",
+                         "job", "focus", "frames"]
+    assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
+        (4, "2026-12-01T09:05:00", "0.9")
+    assert raw == {"frames": [{"n": 2, "raw": {
+        "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
+        "boot": 1}, "failed": None}], "gone": ["raw/02.dng"],
+        "film": False}
+    assert (read["dec"], read["peek"], read["ledger"], read["landed"]) == \
+        ({"2": "confirmed"}, {"2": 1}, [[1, 7, 2]], [2])
+    assert (out["file"], out["thumb"], out["dust"]) == \
+        ("out/02.jpg", "out/thumbs/02.jpg", False)
+    assert printed is None
+    assert state == [{"n": 3, "cmyd": [0, 0, 0, 0], "rot": 90,
+                      "name": "x"}]
+    assert unknown == {"error": "not an emulsion"}

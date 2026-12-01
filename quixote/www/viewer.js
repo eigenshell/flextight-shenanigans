@@ -413,9 +413,8 @@ async function vwRecord(id, n, out) {
   const e = now.scan.frames.find((x) => x.n === n);
   if (!e) throw new Error("frame " + n + " is no longer in scan.json: " + out.file + " not recorded");
   e.out = out;
-  if (typeof scanAt === "string" && scanAt === id && scan) {
-    const m = scan.frames.find((x) => x.n === n);
-    if (m) m.out = Object.assign({}, out, { cmyd: out.cmyd.slice(), detail: Object.assign({}, out.detail) });
-  }
+  // (a change of the review's scan, review.js scanChange: an entry
+  // already there only)
+  if (typeof scanAt === "string" && scanAt === id && scan) scanChange({ op: "out", n, out, existing: true });
   await scanWrite(id, now.scan);
 }

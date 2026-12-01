@@ -708,4 +708,17 @@ int ftw_frame_names(ftw* w, double frame);
 int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
                   double tap_x, double frame);
 
+/* the open scan's record (qx_scan_record.c) -> out: a new scan's record
+ * from the landing's choices (args JSON); its frames (JSON) after a
+ * change (JSON {op, ...}); the page's maps read back from its frames; a
+ * frame's JPEG record (args JSON) */
+int ftw_scan_new(ftw* w, const char* args, size_t n);
+int ftw_scan_change(ftw* w, const char* frames, size_t frames_n,
+                    const char* change, size_t change_n);
+int ftw_scan_decode(ftw* w, const char* frames, size_t n);
+int ftw_scan_out(ftw* w, const char* args, size_t n);
+/* the print from a scan's record (JSON): its stock, paper, and each
+ * frame's clicks, turn and name, as the page set them one call each */
+int ftw_print_from(ftw* w, const char* scan, size_t n);
+
 #endif
