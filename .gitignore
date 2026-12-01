@@ -85,6 +85,8 @@ sancho/*/*.o
 sancho/*/*.d
 sancho/libsancho.a
 sancho/build/
+sancho/*/test/fuzz_*
+!sancho/*/test/fuzz_*.c
 sancho/core.syms
 sancho/*/test/test_*
 !sancho/*/test/test_*.c

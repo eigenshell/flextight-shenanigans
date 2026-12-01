@@ -126,9 +126,9 @@ PICO_UNITS_IN_CMAKE_SOURCES_LISTS = sed -n -E \
 TESTS_RUN_BY_RECIPE = tr ' ;' '\n\n' | sed -n 's|^\./||p'
 DRY_RUN = $(MAKE) -n -s --no-print-directory
 BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
-	api: $(API) $(API_TESTS:=.c) \
+	api: $(API) $(API_TESTS:=.c) $(API_FUZZ:=.c) \
 	setup: $(SANCHO_SETUP_UNITS) $(SANCHO_MICROCODE_UNITS) \
-	$(SETUP_TESTS:=.c) $(MICROCODE_TESTS:=.c) \
+	$(SETUP_TESTS:=.c) $(MICROCODE_TESTS:=.c) $(SETUP_FUZZ:=.c) \
 	update: $(SANCHO_UPDATE_UNITS) $(SANCHO_UPDATE_PSA_UNITS) \
 	$(UPDATE_TESTS:=.c) \
 	server: $$($(MAKE) -s --no-print-directory -C server units) \
@@ -199,6 +199,19 @@ API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 TESTS = $(CORE_TESTS) $(API_TESTS)
 
+FUZZ_REPLAY = test/fuzz_replay.c
+FUZZ_REQUIRE = test/fuzz_require.h
+FUZZ_INC = -Itest
+API_FUZZ = api/test/fuzz_http api/test/fuzz_ws api/test/fuzz_body
+SETUP_FUZZ = setup/test/fuzz_record
+FUZZ = $(API_FUZZ) $(SETUP_FUZZ)
+FUZZ_CC = clang
+FUZZ_CFLAGS = -std=c99 -O1 -g -fno-omit-frame-pointer \
+	-fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+	$(LOCK_CHECKS_CFLAGS)
+FUZZ_SECONDS ?= 60
+FUZZ_BUILD = build/fuzz
+
 TEST_PREREQUISITES = $(FAKE) $(CHECKED_THREAD) libsancho.a $(SCANNER_A) \
 	$(LIBFT)/test/ftest.h
 $(CORE_TESTS): %: %.c $(TEST_PREREQUISITES)
@@ -268,7 +281,55 @@ $(UPDATE_TESTS): %: %.c $(SANCHO_UPDATE_UNITS) \
 test-update: $(UPDATE_TESTS)
 	./update/test/test_update
 
-test: $(TESTS) test-setup test-update contract
+$(API_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) $(TEST_PREREQUISITES)
+	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) $(FUZZ_INC) -o $@ $< \
+		$(FUZZ_REPLAY) $(FAKE) $(TEST_LIBS)
+
+$(SETUP_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) setup/sc_record.c \
+	$(SETUP_HEADERS)
+	$(CC) $(CFLAGS) $(SETUP_INC) $(FUZZ_INC) -o $@ $< $(FUZZ_REPLAY) \
+		setup/sc_record.c
+
+fuzz-replay: $(FUZZ)
+	@for f in $(FUZZ); do \
+	  ./$$f $$(dirname $$f)/seeds/$$(basename $$f) || exit 1; \
+	done
+
+$(API_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c $(SRC) $(FUZZ_REQUIRE) \
+	$(SCANNER_A)
+	@mkdir -p $(@D)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(TLS_CFLAGS) $(API_INC) $(FUZZ_INC) \
+		-I$(LIBFT) -o $@ $< $(SRC) $(FAKE) $(SCANNER_A) $(TLS_LIBS) -lm \
+		-pthread
+
+$(SETUP_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c setup/sc_record.c \
+	$(FUZZ_REQUIRE) $(SETUP_HEADERS)
+	@mkdir -p $(@D)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(SETUP_INC) $(FUZZ_INC) -o $@ $< \
+		setup/sc_record.c
+
+FUZZ_ONLY ?= $(FUZZ)
+fuzz: $(FUZZ_ONLY:%=$(FUZZ_BUILD)/%)
+	@for f in $(FUZZ_ONLY); do \
+	  name=$$(basename $$f); corpus=$(FUZZ_BUILD)/corpus/$$name; \
+	  mkdir -p $$corpus; \
+	  for seed in $$(dirname $$f)/seeds/$$name/*.hex; do \
+	    xxd -r -p $$seed > $$corpus/$$(basename $$seed .hex); \
+	  done; \
+	  $(FUZZ_BUILD)/$$f -max_total_time=$(FUZZ_SECONDS) \
+	    -artifact_prefix=$(FUZZ_BUILD)/$$name- $$corpus || exit 1; \
+	done
+
+fuzz-keep:
+	@test -n "$(INPUT)" || { echo "fuzz-keep: INPUT=build/fuzz/<harness>-crash-..."; exit 2; }
+	@name=$$(basename $(INPUT) | sed -E 's/-(crash|leak|timeout|oom|slow-unit)-.*//'); \
+	harness=$$(echo $(FUZZ) | tr ' ' '\n' | grep "/$$name$$"); \
+	test -n "$$harness" || { echo "fuzz-keep: no harness $$name"; exit 2; }; \
+	seeds=$$(dirname $$harness)/seeds/$$name; \
+	kept=$$seeds/found-$$(sha1sum < $(INPUT) | cut -c1-12).hex; \
+	xxd -p $(INPUT) > $$kept && echo "fuzz-keep: $$kept"
+
+test: $(TESTS) test-setup test-update contract fuzz-replay
 	./core/test/test_ledger
 	./core/test/test_session
 	./core/test/test_queue
@@ -293,10 +354,11 @@ clean:
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
 		$(SETUP_TESTS) $(PORTAL_PAGE) $(MICROCODE_TESTS) \
-		$(MICROCODE_PAGE) $(UPDATE_TESTS)
+		$(MICROCODE_PAGE) $(UPDATE_TESTS) $(FUZZ)
 
 FORCE:
 .PHONY: all check-core contract purity-core layering built test test-setup \
+	fuzz fuzz-replay fuzz-keep \
 	test-update clean FORCE
 
 HEADER_DEPENDENCY_RULES_IF_BUILT = $(OBJ:.o=.d) $(CHECKED_THREAD:.o=.d) \
