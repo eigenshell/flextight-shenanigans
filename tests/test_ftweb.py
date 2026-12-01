@@ -2865,3 +2865,32 @@ def test_wasm_scan_change_ops(wasm):
     assert state == [{"n": 3, "cmyd": [0, 0, 0, 0], "rot": 90,
                       "name": "x"}]
     assert unknown == {"error": "not an emulsion"}
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_queue_op(wasm):
+    """review.js's queue (qx_queue.c through the worker): the table read
+    while the page's facts hold, a snapshot's actions, a refusal"""
+    page = {"frames": [1, 2], "dec": {"1": "confirmed"}, "landed": [],
+            "rescan": [], "scanning": [], "failed": [],
+            "tasks": [{"id": 3, "kind": "share", "state": "queued",
+                       "closed": False, "frames": [1]}]}
+    step = {"q": {"boot": 1, "rev": 2, "tasks": [
+                {"id": 5, "strip": "t", "state": "running"}]},
+            "last": {"boot": 1, "rev": 1}, "live": [3], "strip": "s",
+            "review": True, "control": True, "reviewed": "s", "full": 1,
+            "tasks": page["tasks"], "kept": [], "now": 5}
+    table, acts, refused = worker_ops(wasm, [
+        ["queue", ["table", json.dumps(page)]],
+        ["queue", ["step", json.dumps(step)]],
+        ["queue", ["nearest", '{"frames": [], "f": [0, 1]}']]])
+    assert table["state"] == {"1": "queued", "2": "pending"}
+    assert table["bat"] == "Scanning \u00b7 1 frame left"
+    assert table["decide"]["1"] == {"next": 2, "confirmed": "set",
+                                    "skipped": "unconfirm",
+                                    "pending": "unconfirm"}
+    assert acts["do"] == [["seen", [5]], ["warn"], ["drop", 3], ["show"],
+                          ["start"]]
+    assert refused["error"].startswith("Reduce of empty array")

@@ -471,18 +471,70 @@ async function printSync() {
 const autoName = (n) => cur + "_frame" + NN(n);
 // every frame scans at the strip's ppi (share planning prices them all on a
 // 36 mm long side), so a partial, half or user frame is an ordinary frame
-function stateOf(f) {
-  return scanning.has(f.n)
-    ? "scanning"
-    : landed.includes(f.n) && !rescan.has(f.n)
-      ? "done"
-      : jobOf(f.n)
-        ? "queued"
-        : failed.has(f.n) && dec[f.n] === "confirmed"
-          ? "retry"
-          : dec[f.n] || "pending";
-}
+// (the engine's qx_queue.c: "table", read from qt)
+const stateOf = (f) => qt.state[f.n];
 const started = (f) => /queued|scanning|done/.test(stateOf(f));
+// the queue table (qx_queue.c "table"): every frame's state, the frames
+// to queue, the numbers started, the queue said and each decision's
+// outcome, from the page's facts (qFacts). Read synchronously (drawMarks
+// draws every frame's state at every draw); made again once per change
+// (qSync, a worker away). key: the facts it was made from. qtLate: drawn
+// from a table gone stale (1 drawMarks, 2 jobs): drawn again once fresh.
+// What must not read a stale one first waits:
+// while (qStale()) await qSync();
+let qt = { key: "", state: {}, todo: [], started: [], bat: "", clear: false, decide: {} },
+  qtRun = null,
+  qtLate = 0;
+const qPage = () => ({
+    frames: frames.map((f) => f.n),
+    dec,
+    landed,
+    rescan: [...rescan],
+    scanning: [...scanning],
+    failed: [...failed],
+    tasks: [...tk.values()].map((j) => ({ id: j.id, kind: j.kind, state: j.state,
+                                          closed: !!j.closed, frames: j.frames,
+                                          seenEnded: !!j.seenEnded })),
+  }),
+  qFacts = () => JSON.stringify(qPage()),
+  qStale = () => qFacts() !== qt.key;
+function qSync() {
+  return (qtRun =
+    qtRun ||
+    (async () => {
+      try {
+        for (let key = qFacts(); key !== qt.key; key = qFacts()) {
+          const r = await ft("queue", "table", key);
+          if (qFacts() === key) qt = Object.assign(r, { key });
+        }
+      } finally {
+        qtRun = null;
+      }
+      const late = qtLate;
+      qtLate = 0;
+      if (late & 1) drawMarks();
+      if (late & 2) jobs();
+      if (late & 4 && frame(sel)) stateCtrls(sel);
+    })());
+}
+// a drawing (bit: 1 drawMarks, 2 jobs, 4 stateCtrls) made from qt: when
+// it is stale, made fresh and the drawing done again
+function qLate(bit) {
+  if (!qStale()) return;
+  qtLate |= bit;
+  qSync().catch((e) => st(e.message, 1));
+}
+// an engine call (qx_queue.c) on the page's state as it stands: input()
+// (its JSON) read again after the call (anything may change meanwhile)
+// and the call made again until it held; then use(answer) at once,
+// before anything else can change it
+async function onNow(call, input, use) {
+  for (;;) {
+    const a = input(),
+      r = await ft("queue", call, a);
+    if (input() === a) return use(r);
+  }
+}
 
 // ---------------------------------------------------------------- screen
 async function review(s) {
@@ -591,18 +643,13 @@ async function review(s) {
 }
 // a scan label's 32-bit FNV-1a hash, as Sancho's ledger keeps it
 // (sc_ledger_hash_label: its UTF-8 bytes)
-function fnv1a(s) {
-  let h = 0x811c9dc5;
-  for (const b of new TextEncoder().encode(s)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
-  return h;
-}
+// (qx_queue.c qx_queue_hash_label: its UTF-8 bytes)
 // Sancho's ledger: its last 4 tasks that ended (RAM only, every scan's)
 // -> this scan's, oldest first: [{boot, id, scan, kind, frame, result,
 // reason, whole}]; none read: []
 async function ledgerOf(s) {
-  const h = fnv1a(s),
-    l = await api("/api/ledger").catch(() => []);
-  return Array.isArray(l) ? l.filter((r) => r.scan === h) : [];
+  const l = await api("/api/ledger").catch(() => []);
+  return (await ft("queue", "ledger", JSON.stringify({ label: s, ledger: l }))).map((i) => l[i]);
 }
 // the scan's word on what is left (plan decision U13): confirmed
 // frames without a written DNG (frames[].raw), in no task here, not
@@ -620,19 +667,31 @@ async function recoverQueue(s, t = qTouch) {
   // the box asked afresh: the snapshot review() handled may be older
   // than one already in (its tasks not followed here yet)
   const q = await api("/api/tasks").catch(() => null),
-    ring = await ledgerOf(s),
-    over = new Set(ring.filter((r) => r.boot === (q && q.boot)).map((r) => r.id)),
-    busy_ = new Set();
+    ring = await ledgerOf(s);
   if (!q || s !== cur || t !== qTouch) return;
-  for (const x of q.tasks)
-    if (x.strip === s && !ended(x.state) && !over.has(x.id & 0xffff))
-      for (const n of x.frames) busy_.add(n);
-  for (const w of wrOn.values()) for (const n of w.todo) busy_.add(n);
-  awaySay(ring);
-  const left = frames
-    .filter((f) => dec[f.n] === "confirmed" && !landed.includes(f.n) && !jobOf(f.n) && !busy_.has(f.n))
-    .filter((f) => !ledFailed.has(f.n))
-    .map((f) => f.n);
+  // awaySay and the frames left: the engine's (qx_queue.c "recover")
+  const keys = ring.map((r) => taskKey(r.boot, r.id)),
+    left = await onNow(
+      "recover",
+      () =>
+        JSON.stringify({
+          ...qPage(),
+          strip: s,
+          q,
+          ring,
+          keys,
+          said: [...awaySaid],
+          boot: lastQ.boot,
+          writing: [...wrOn.values()].map((w) => [...w.todo]),
+          led_failed: [...ledFailed],
+        }),
+      (r) => {
+        if (s !== cur || t !== qTouch) return [];
+        for (const i of r.said) awaySaid.add(keys[i]);
+        if (r.text) st(r.text);
+        return r.left;
+      },
+    );
   if (!left.length) return;
   await libReady();
   if (s !== cur || t !== qTouch) return;
@@ -645,20 +704,8 @@ async function recoverQueue(s, t = qTouch) {
 // windows whose first frame is not written, of tasks this page did not
 // follow to their end (none in its map, or one already ended when it
 // first saw it)
+// (awaySay: qx_queue.c "recover")
 const awaySaid = new Set();
-function awaySay(recs) {
-  const said = recs.filter((r) => {
-    const k = taskKey(r.boot, r.id),
-      j = r.boot === lastQ.boot ? [...tk.values()].find((x) => (x.id & 0xffff) === r.id) : null;
-    if (r.kind !== "share" || landed.includes(r.frame)) return false;
-    if (awaySaid.has(k) || (j && !j.seenEnded)) return false;
-    awaySaid.add(k);
-    return true;
-  });
-  if (!said.length) return;
-  st("while away: " + said.map((r) => "frame " + r.frame + " " + r.result +
-    (r.reason ? " (" + r.reason + ")" : "")).join(", "));
-}
 // work left (confirmed frames without a written DNG) on a scan whose
 // preview spool is gone (another browser, storage cleared; plan decision
 // U11): its frames from the scan's job as the user left them, the box's
@@ -881,6 +928,7 @@ async function load() {
   // the frames from the preview
   drawStrip();
   jobs();
+  while (qStale()) await qSync();
   const first = frames.find((f) => stateOf(f) === "pending") || frames[0];
   if (first) await pick(first.n);
   st("");
@@ -1024,6 +1072,7 @@ async function sealed(r) {
   drawMarks();
   jobs();
   if (!sel || waiting) {
+    while (qStale()) await qSync();
     const p = r.frames.find((f) => stateOf(f) === "pending") || r.frames[0];
     await pick(p.n);
   }
@@ -1141,6 +1190,7 @@ async function previewDone(ok, j) {
     if (jobDirty) await putJob();
     drawStrip();
     jobs();
+    while (qStale()) await qSync();
     const first = frames.find((f) => stateOf(f) === "pending") || frames[0];
     if (sel) await redraw();
     else if (first) await pick(first.n);
@@ -1235,19 +1285,24 @@ async function spoolSweep(s, ws) {
   const dir = await (
       await (await navigator.storage.getDirectory()).getDirectoryHandle("strips")
     ).getDirectoryHandle(encodeURIComponent(s)),
-    have = new Set(),
-    gone = new Set();
-  for await (const f of dir.keys()) {
-    const m = decodeURIComponent(f).match(SPOOL_NAME);
-    if (!m || m[1] === "strip") continue;
-    const t = +m[2] === lastQ.boot && lastQ.tasks.find((x) => x.id === +m[3]),
-      w = ws.find(([n, id, b]) => n === m[1] && id === +m[3] && b === +m[2]);
-    if ((t && !ended(t.state)) || (w && framesOf(m[1]).some((n) => !landed.includes(n))))
-      have.add(m[1]);
-    else gone.add(m[1]);
-  }
-  if (!spoolKeep) for (const n of gone) SD.remove(s, n);
-  return have;
+    names = [];
+  for await (const f of dir.keys()) names.push(decodeURIComponent(f));
+  // which stay: the engine's (qx_queue.c "spoolSweep")
+  return onNow(
+    "spoolSweep",
+    () =>
+      JSON.stringify({
+        names,
+        boot: lastQ.boot,
+        tasks: lastQ.tasks.map((x) => [x.id, x.state]),
+        wholes: ws,
+        landed,
+      }),
+    (r) => {
+      if (!spoolKeep) for (const n of r.gone) SD.remove(s, n);
+      return new Set(r.have);
+    },
+  );
 }
 // a scanned window's frames not written yet, written from its spool here
 // (rule 6: recovery per record; boot: the run its task id is of); those
@@ -1269,14 +1324,14 @@ function spoolWrite(s, name, id, boot) {
 // (their spools' own END, stream.js SD.wholes) -> [[name, task id,
 // boot]], a name's last task (this run's first: task ids start at 1 each
 // time Sancho starts, so only one run's ids compare)
+// (the engine's qx_queue.c "winFiles": each name's last, by rank)
 async function winFiles(s) {
-  const at = {},
-    rank = ([t, b]) => (b === lastQ.boot ? 2 ** 32 : 0) + t;
-  for (const [n, t, b] of await SD.wholes(s).catch(() => []))
-    if (WIN.test(n) && !(at[n] && rank(at[n]) > rank([t, b]))) at[n] = [t, b];
-  return Object.keys(at)
-    .sort((a, b) => rank(at[a]) - rank(at[b]))
-    .map((n) => [n, at[n][0], at[n][1]]);
+  const wholes = await SD.wholes(s).catch(() => []);
+  return onNow(
+    "winFiles",
+    () => JSON.stringify({ wholes, boot: lastQ.boot }),
+    (r) => r.map((i) => wholes[i].slice()),
+  );
 }
 // the strip bar: the preview as it comes in, then strip.png with the boxes
 // cal: the engine has the preview's calibration (liveBegin); bad: the
@@ -1494,22 +1549,25 @@ async function undoSnap(op, nums) {
     when: new Date().toISOString().slice(0, 19) + "Z",
   };
 }
-const undoCount = (u = undo) => u.up.length + u.re.length;
-const undoBytes = (u = undo) =>
-  [...u.up, ...u.re].reduce((n, e) => n + e.text.length + 48, 0);
 // the oldest goes until both caps hold (the undo stack's bottom first;
-// the bytes cap keeps the stack's tab memory small)
-function undoTrim(u = undo) {
-  while (undoCount(u) > UNDO_MAX || (undoBytes(u) > UNDO_BYTES && undoCount(u) > 1)) {
-    (u.up.length ? u.up : u.re).shift();
-  }
-}
-function undoPush(e) {
+// the bytes cap keeps the stack's tab memory small): the engine's
+// (qx_queue.c "undoTrim", QX_QUEUE_UNDO_MAX and _BYTES)
+const undoTrim = (u = undo) =>
+  onNow(
+    "undoTrim",
+    () => JSON.stringify({ up: u.up.map((e) => e.text.length), re: u.re.map((e) => e.text.length) }),
+    (r) => {
+      u.up.splice(0, r.up);
+      u.re.splice(0, r.re);
+    },
+  );
+async function undoPush(e) {
   if (!e) return;
+  while (qStale()) await qSync();
   undo.re = []; // a new edit drops what could be redone
   e.started = startedNow();
   undo.up.push(e);
-  undoTrim();
+  await undoTrim();
   editButtons();
 }
 let undoEdit = () => st("undo is not in yet", 1);
@@ -1526,15 +1584,10 @@ function undoClear() {
   undo = { up: [], re: [] };
   editButtons();
 }
-// a number's state now, also when the frame itself is gone (a merge
-// retires one): queued, scanning or done means the edit is settled
-const startedN = (n) =>
-  scanning.has(n) || landed.includes(n) || !!jobOf(n);
-// every number started now: an undo entry's "since the edit" is the rest
-const startedNow = () =>
-  [...new Set([...frames.map((f) => f.n), ...landed, ...scanning])]
-    .filter(startedN)
-    .sort((a, b) => a - b);
+// every number started now (queued, scanning or done: the edit is
+// settled), also when the frame itself is gone (a merge retires one): an
+// undo entry's "since the edit" is the rest (qt: read it fresh)
+const startedNow = () => qt.started.slice();
 // the numbers whose box, type or presence differ between two job texts
 // (the engine's qx_job_text.c: each frame's type, window and include, mm
 // as the file has them) -> a promise of the list
@@ -1555,21 +1608,13 @@ async function undoStep(dir) {
   // the edit: refused, the entry stays (and the rescan loop below is not
   // reached: the step never happens). Started before the entry was pushed,
   // or set for a rescan: the step makes it a rescan, as the edit did
-  const before = new Set(e.started || []);
-  for (const n of changed) {
-    if (startedN(n) && !before.has(n) && !rescan.has(n)) {
-      return st(
-        "frame " +
-          n +
-          " is " +
-          (landed.includes(n) ? "done" : "queued") +
-          " since: " +
-          (dir < 0 ? "undo" : "redo") +
-          " would change it",
-        1,
-      );
-    }
-  }
+  // (the engine's qx_queue.c "undoRefusal")
+  const no = await onNow(
+    "undoRefusal",
+    () => JSON.stringify({ ...qPage(), changed, before: e.started || [], dir }),
+    (r) => r.text,
+  );
+  if (no) return st(no, 1);
   const here = await undoSnap(e.op, e.nums),
     was = frame(sel);
   let r;
@@ -1578,6 +1623,7 @@ async function undoStep(dir) {
   } catch (err) {
     return st(err.message, 1);
   }
+  while (qStale()) await qSync();
   from.pop();
   if (here) {
     here.started = startedNow();
@@ -1587,7 +1633,7 @@ async function undoStep(dir) {
   frames = (await ft("jobJson", meta)).frames;
   sortFrames();
   // the selected frame gone (an undone split's part): the nearest one
-  if (!frame(sel) && was && frames.length) sel = nearest(was).n;
+  if (!frame(sel) && was && frames.length) await nearest(was);
   st("");
   await putJob();
   drawStrip();
@@ -1609,13 +1655,13 @@ const peeksNow = (t) =>
     Object.entries(fpeek).flatMap(([n, v]) => [+n, v ? 1 : 0]),
     peekOn() ? 1 : 0,
   );
-// the frame whose middle along is nearest f's
+// the frame whose middle along is nearest f's, selected (the engine's
+// qx_queue.c "nearest")
 const nearest = (f) =>
-  frames.reduce((b, o) =>
-    Math.abs(o.x + o.w / 2 - f.x - f.w / 2) <
-    Math.abs(b.x + b.w / 2 - f.x - f.w / 2)
-      ? o
-      : b,
+  onNow(
+    "nearest",
+    () => JSON.stringify({ frames: frames.map((o) => [o.x, o.w]), f: [f.x, f.w] }),
+    (i) => (sel = frames[i].n),
   );
 // after an edit: the page's frames from the engine's job (its strip order),
 // the plan and the screen — the crop's path, for every op
@@ -1656,11 +1702,12 @@ function doEdit(op, touched, run) {
       dec[n] = "confirmed";
     }
     await afterEdit(r);
-    undoPush(snap);
+    await undoPush(snap);
     return r;
   });
 }
 function drawMarks() {
+  qLate(1); // the states from qt
   const f0 = frame(sel);
   if (f0) {
     const r = inRun(f0);
@@ -1685,6 +1732,8 @@ function drawMarks() {
     const s = stateOf(f),
       on = f.n === sel,
       lw = (on ? 4 : 2) * k;
+    // a frame newer than qt: drawn once it is fresh
+    if (s === undefined) continue;
     if (s === "skipped") hatch(x, f, k);
     x.lineWidth = lw;
     x.strokeStyle = SC[s];
@@ -2127,6 +2176,7 @@ async function onUp() {
 // a crop: the job's window, kept (the scan's job); a frame already in a
 // scan asks first
 async function crop(f, b) {
+  while (qStale()) await qSync();
   if (started(f) && !rescan.has(f.n)) {
     const a = await ask(
       "Frame " +
@@ -2159,7 +2209,7 @@ async function cropNow(f, b) {
     drawStrip();
     jobs();
     maybeStart();
-    undoPush(snap);
+    await undoPush(snap);
   } catch (e) {
     st(e.message, 1);
     drawBig();
@@ -2224,6 +2274,7 @@ const ask = (q) =>
 
 // the selected frame's state (a frame written changes it)
 function stateCtrls(n) {
+  qLate(4); // the state from qt
   const f = frame(n);
   $("fst").className = "tag " + stateOf(f);
   $("fst").textContent = stateOf(f);
@@ -2318,6 +2369,7 @@ function outRender(id, n) {
 // a frame's settings changed: kept (the scan's frames[].ppi and .peek),
 // the plan again (the scan's job)
 async function frameSet(n, ppi, peek) {
+  while (qStale()) await qSync();
   const f = frame(n);
   if (!f || started(f)) return;
   fppi[n] = ppi;
@@ -2503,18 +2555,25 @@ async function setName() {
     st(e.message, 1);
   }
 }
-function decide(d) {
+// decisions one at a time, in the order asked, each on a fresh qt (its
+// outcome per frame: the engine's qx_queue.c "table")
+let dq = Promise.resolve();
+const decide = (d) =>
+  (dq = dq
+    .then(async () => {
+      while (qStale()) await qSync();
+      decideNow(d);
+    })
+    .catch((e) => st(e.message, 1)));
+function decideNow(d) {
   const f = frame(sel);
   if (!f) return;
   qTouch++;
-  const j = jobOf(f.n);
+  const j = jobOf(f.n),
+    o = qt.decide[f.n];
   want[f.n] = d;
-  if (j && d !== "confirmed" && stateOf(f) !== "done") {
-    if (j.state !== "queued") return st(RUN(f), 1);
-    return unconfirm(f, j, d);
-  }
-  if (started(f) && d === "pending")
-    return st("frame " + f.n + " is " + stateOf(f) + ": its decision stays", 1);
+  if (o[d] === "unconfirm") return unconfirm(f, j, d);
+  if (o[d] !== "set") return st(o[d], 1);
   // a retry: sent again
   if (d === "confirmed") {
     failed.delete(f.n);
@@ -2525,12 +2584,7 @@ function decide(d) {
   jobs();
   drawStrip();
   if (d !== "pending") {
-    const i = frames.indexOf(f),
-      nx = frames
-        .slice(i + 1)
-        .concat(frames.slice(0, i))
-        .find((g) => stateOf(g) === "pending");
-    if (nx) pick(nx.n);
+    if (o.next !== null) pick(o.next);
     else {
       pick(f.n);
       waiting = 1;
@@ -2600,6 +2654,7 @@ const tag = (c, t) =>
   t.replace(/&/g, "&amp;").replace(/</g, "&lt;") +
   "</i>";
 function jobs() {
+  qLate(2); // the states from qt
   const t = $("jobs"),
     ns = frames.map((f) => f.n).join();
   if (t.dataset.ns !== ns || !t.rows.length) {
@@ -2619,30 +2674,17 @@ function jobs() {
       name = nm[f.n] || autoName(f.n),
       s = stateOf(f);
     if (r.cells[1].textContent !== name) r.cells[1].textContent = name;
-    if (r.cells[2].textContent !== s) r.cells[2].innerHTML = tag(s, s);
+    if (s !== undefined && r.cells[2].textContent !== s) r.cells[2].innerHTML = tag(s, s);
   }
   batInd();
   wakeHold();
 }
 // the queue, said: this strip's frames still to come; Clear (shown with
 // a queued task) drops the queued tasks, box-wide, their frames to retry
+// (the engine's qx_queue.c "table": qt.bat, qt.clear)
 function batInd() {
-  const left = new Set();
-  let q = 0;
-  for (const j of tk.values())
-    if (!j.closed && j.kind !== "preview") {
-      if (j.state === "queued") q = 1;
-      for (const n of j.frames)
-        if (!landed.includes(n) || rescan.has(n)) left.add(n);
-    }
-  $("bat").textContent = left.size
-    ? "Scanning · " +
-      left.size +
-      " frame" +
-      (left.size > 1 ? "s" : "") +
-      " left"
-    : "";
-  $("clr").hidden = !q;
+  $("bat").textContent = qt.bat;
+  $("clr").hidden = !qt.clear;
 }
 // through bq: no enqueue or unconfirm between the DELETE and the frames
 // marked
@@ -2872,20 +2914,18 @@ function focusPut(j, o) {
                sweep: offsetsOf(j), stats: j.stats });
   scanSave();
 }
-const todoFrames = () =>
-  frames
-    .filter(
-      (f) =>
-        dec[f.n] === "confirmed" &&
-        !jobOf(f.n) &&
-        !failed.has(f.n) &&
-        (!landed.includes(f.n) || rescan.has(f.n)),
-    )
-    .map((f) => f.n);
+// the confirmed frames in no task, not to retry, not written (or set for
+// a rescan): the engine's (qx_queue.c "table"; read it fresh)
+const todoFrames = () => qt.todo.slice();
 // each decision starts the countdown again; at its end the confirmed
 // frames not in a task go to the queue. Not while this strip's preview is
 // open (its frames still coming): its end starts the countdown
-function maybeStart() {
+async function maybeStart() {
+  try {
+    while (qStale()) await qSync();
+  } catch (e) {
+    return st(e.message, 1);
+  }
   if (!frames.length || !ctl()) return;
   if (pvOpen()) return;
   const todo = todoFrames();
@@ -2902,11 +2942,20 @@ function maybeStart() {
     (todo.length > 1 ? "s" : "") +
     " …";
   $("toast").hidden = false;
-  startT = setTimeout(() => {
+  // (still counting while qt is made fresh: a cancel or a new countdown
+  // meanwhile wins)
+  const t = setTimeout(async () => {
+    try {
+      while (qStale()) await qSync();
+    } catch (e) {
+      return st(e.message, 1);
+    }
+    if (startT !== t) return;
     startT = 0;
     $("toast").hidden = true;
     enqueue(todoFrames());
   }, startMs);
+  startT = t;
 }
 function cancelStart() {
   if (!startT) return;
@@ -3136,93 +3185,76 @@ const warn = (q) =>
 function staleQ(q) {
   return q.boot === lastQ.boot && q.rev < lastQ.rev;
 }
+// a snapshot reconciled with the page's tasks by the engine (qx_queue.c
+// "step": what it reads of the page, and the time it first saw a sweep
+// wait), its actions done here in its order. Sancho started again
+// (another boot id): its task ids start at 1 again, so the old run's
+// tasks leave (their spools stay: their files name the run). Ended
+// before this page saw it: its frames not landed to retry (a preview
+// this page streams: its end is handled when done). A task's data comes
+// into this browser while the box holds it (before its end is handled:
+// its frames' files written as it comes); the preview stays running
+// here until its last line is fed. Queued tasks gone from the box
+// (dropped elsewhere) leave; a snapshot older than a task just posted
+// does not list it yet
+const qStep = (q, now) =>
+  JSON.stringify({
+    q,
+    last: { boot: lastQ.boot, rev: lastQ.rev },
+    live: [...live],
+    strip: cur,
+    review: location.hash.slice(1, 3) === "s=",
+    control: ctl(),
+    reviewed,
+    full,
+    preview_live: !!sv.live,
+    took_over: [...tookOver],
+    landed,
+    dec,
+    tasks: [...tk.values()].map((j) => ({
+      id: j.id,
+      kind: j.kind,
+      state: j.state,
+      closed: !!j.closed,
+      ending: !!j.ending,
+      wait: j.wait ? (j.wait[0] === undefined ? [] : [j.wait[0]]) : null,
+      body: !!j.body,
+    })),
+    kept: q.tasks.map((x) => (x.strip === cur ? kept(x.name) : null)),
+    now,
+  });
+// paths (key lists) of o set to undefined: what the engine's JSON leaves
+// out
+const unset = (o, ps) => {
+  for (const p of ps) p.slice(0, -1).reduce((t, k) => t[k], o)[p[p.length - 1]] = undefined;
+};
+function qApply(q, acts) {
+  for (const [a, x, p, u] of acts) {
+    const j = tk.get(x);
+    switch (a) {
+      case "newRun": newRun(); break;
+      case "seen": live = new Set(x); lastQ = q; break;
+      case "warn": warn(q); break;
+      case "viewer": qtLate &= ~2; return viewerQ(q);
+      case "new": unset(x, p); tk.set(x.id, x); break;
+      case "fail": failed.add(x); break;
+      case "set": Object.assign(j, p); unset(j, u); break;
+      case "keep": keep(j); break;
+      case "pull": pull(j); break;
+      case "follow": follow(j); break;
+      case "answer": answer(j); break;
+      case "done": done(j); break;
+      case "drop": tk.delete(x); break;
+      case "show": jobs(); drawMarks(); break;
+      case "start": full = 0; maybeStart(); break;
+    }
+  }
+}
 const onQueue = (q) =>
   (bq = bq
-    .then(async () => {
-      if (staleQ(q)) return;
-      // Sancho started again (another boot id): its task ids start at 1
-      // again, so the old run's tasks leave (their spools stay: their
-      // files name the run)
-      if (lastQ.boot !== undefined && q.boot !== lastQ.boot) newRun();
-      const s = cur,
-        top = Math.max(0, ...q.tasks.map((x) => x.id)),
-        now = new Set(q.tasks.filter((x) => !ended(x.state)).map((x) => x.id)),
-        freed = [...live].some((id) => !now.has(id));
-      live = now;
-      lastQ = q;
-      warn(q);
-      if (!s || location.hash.slice(1, 3) !== "s=") return;
-      if (!ctl()) return viewerQ(q);
-      if (reviewed !== s) return;
-      for (const x of q.tasks) {
-        if (x.strip !== s) continue;
-        let j = tk.get(x.id);
-        if (!j) {
-          const k = kept(x.name) || {};
-          j = {
-            id: x.id,
-            kind: x.kind,
-            op: x.kind === "preview" ? "preview" : "scan",
-            name: x.name,
-            state: x.state,
-            srv: x.state,
-            frames: x.frames,
-            body: k.body,
-            keys: k.keys,
-            sharp: k.sharp || [],
-            more: k.more || [],
-            wait: k.wait,
-          };
-          Object.assign(j, k.fm || {});
-          tk.set(x.id, j);
-          // ended before this page saw it: its frames not landed to retry
-          // (a preview this page streams: its end is handled below)
-          if (ended(x.state) && !(x.kind === "preview" && sv.live)) {
-            j.closed = 1;
-            j.seenEnded = 1;
-            if (x.state !== "done")
-              for (const n of x.frames)
-                if (!landed.includes(n) && dec[n] === "confirmed")
-                  failed.add(n);
-            continue;
-          }
-        }
-        j.srv = x.state;
-        j.reason = x.reason;
-        j.crops = x.crops;
-        // when this page first saw the task wait for these crops (Sancho
-        // has no clock to give): its answer timer runs from about then
-        if (x.state === "waiting" && (!j.wait || j.wait[0] !== x.crops)) {
-          j.wait = [x.crops, Date.now()];
-          if (j.body) keep(j);
-        }
-        // the preview stays running here until its last line is fed
-        if (j.kind !== "preview" || !ended(x.state)) j.state = x.state;
-        // its data into this browser while the box holds it (before its
-        // end is handled: its frames' files written as it comes)
-        if (x.state !== "queued" && !tookOver.has(j.id)) pull(j);
-        if (/running|waiting/.test(x.state) && !j.closed) follow(j);
-        if (x.state === "waiting" && !tookOver.has(j.id)) answer(j);
-        if (ended(x.state) && !j.closed && !j.ending) {
-          j.ending = 1;
-          done(j);
-        }
-      }
-      // queued tasks gone from the box (dropped elsewhere); a snapshot
-      // older than a task just posted does not list it yet
-      for (const [id, j] of tk)
-        if (
-          j.state === "queued" &&
-          id < top &&
-          !q.tasks.some((x) => x.id === id)
-        )
-          tk.delete(id);
-      jobs();
-      drawMarks();
-      if (full && freed) {
-        full = 0;
-        maybeStart();
-      }
+    .then(() => {
+      const now = Date.now();
+      return onNow("step", () => qStep(q, now), (r) => qApply(q, r.do));
     })
     .catch((e) => st(e.message, 1)));
 // the page's tasks of an earlier run let go: their pulls stopped (Sancho
@@ -3500,6 +3532,7 @@ async function answer(j) {
       focusPut(j, d.focus);
       await calibCheck(win, 0);
       // the windows held behind this search: their prior now
+      while (qStale()) await qSync();
       enqueue(todoFrames());
     } else {
       j.nopeak = 1;

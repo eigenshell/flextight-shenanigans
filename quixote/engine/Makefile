@@ -10,7 +10,7 @@ all: ftdev purity-web
 # linked into ftdev and the wasm builds, and has its C test in test/
 QX_UNITS = qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
 	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view \
-	qx_plan qx_scan_record
+	qx_plan qx_scan_record qx_queue
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
@@ -98,7 +98,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_plan_frames ftw_plan_dofs ftw_plan_task ftw_search_band \
 	ftw_sweep_replay ftw_search_check ftw_search_answer ftw_frame_names \
 	ftw_split_cut \
-	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from
+	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
+	ftw_queue
 
 wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
 

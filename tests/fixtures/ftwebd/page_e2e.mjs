@@ -166,6 +166,9 @@ async function ev(expr, s = R().sid) {
   if (r.exceptionDetails) throw new Error(expr + ": " + JSON.stringify(r.exceptionDetails));
   return r.result.value;
 }
+// expr once the page's queue table is fresh (review.js qt: made by the
+// engine a worker away after each change)
+const fresh = (expr) => "(async()=>{while(qStale())await qSync();return " + expr + "})()";
 async function until(expr, what, ms = 60000, s = R().sid) {
   // an expression that throws (the page still coming up) is not yet
   let thrown = "";
@@ -443,9 +446,9 @@ async function full(out) {
   // scan's job the page's own, its detected frames the stream's
   await previewEnd();
   out.f1End = await ev("JSON.stringify(frame(1))");
-  out.state1 = await ev("stateOf(frame(1))");
+  out.state1 = await ev(fresh("stateOf(frame(1))"));
   out.labelsEnd = await labels();
-  out.statesEnd = await ev('frames.map(f=>stateOf(f))');
+  out.statesEnd = await ev(fresh("frames.map(f=>stateOf(f))"));
   out.noThumbs = await ev('!document.getElementById("thumbs") && !document.querySelector(".th")');
   out.previewJob = (await scanNow()).detected;
   // frame 3: a crop (its right edge dragged in), kept as the job's window
@@ -493,7 +496,7 @@ async function full(out) {
   out.scanLanded = await scanNow();
   out.map = await ev('get("/api/focusmap")');
   out.landed1 = await ev("landed.slice()");
-  out.states = await ev('frames.map(f=>stateOf(f))');
+  out.states = await ev(fresh("frames.map(f=>stateOf(f))"));
   out.labelsLanded = await labels();
   out.plot = await ev("!!plotted");
   // the live JPEGs of both windows (several frames open at once)
@@ -553,7 +556,7 @@ async function replay(out) {
   release();
   await ev("startMs=1e9");
   out.f1After = await ev("JSON.stringify(frame(1))");
-  out.state1 = await ev("stateOf(frame(1))");
+  out.state1 = await ev(fresh("stateOf(frame(1))"));
   out.clicks1 = await ev('ft("printGet",1)');
   await previewEnd();
   out.nf = await ev("frames.length");
@@ -635,7 +638,7 @@ async function batch(out) {
   await pick(1);
   await key("Enter");
   await until('task && task.state === "running" && task.kind === "share" && !document.getElementById("stop").disabled', "sweep running", 30000);
-  out.stopOn = await ev('[document.getElementById("stop").disabled,stateOf(frame(1))]');
+  out.stopOn = await ev(fresh('[document.getElementById("stop").disabled,stateOf(frame(1))]'));
   await ev('document.getElementById("stop").click()');
   await until(markIs(1, "retry"), "frame 1 to retry", 30000);
   out.stopped = await ev('[...tk.values()].filter(j=>j.kind==="share").map(j=>[j.state,j.reason])');
@@ -1170,7 +1173,7 @@ async function framesMode(out) {
   // 51 edits: at most 50 stay (the byte cap may cut it further)
   await ev('window.n51=undo.up.length+undo.re.length');
   await ev("window.u0=undo.up[0]");
-  await ev('(async()=>{for(let i=0;i<51;i++){const e=await undoSnap("crop",[1]);undoPush(e)}})()');
+  await ev('(async()=>{for(let i=0;i<51;i++){const e=await undoSnap("crop",[1]);await undoPush(e)}})()');
   out.cap = await ev("undo.up.length + undo.re.length");
   // the oldest entry went first
   out.capOldGone = await ev("!!u0 && !undo.up.includes(u0)");
@@ -1499,7 +1502,7 @@ async function edge(out) {
   out.body = await ev(share1 + ".body");
   await until('[...tk.values()].filter(j=>j.kind==="share").every(j=>j.closed)', "window ended", 60000);
   out.map = await ev('get("/api/focusmap")');
-  out.state1 = await ev("stateOf(frame(1))");
+  out.state1 = await ev(fresh("stateOf(frame(1))"));
 }
 
 // the page's look at w x h: a screenshot (name.png in the screenshot dir)
@@ -1826,7 +1829,7 @@ async function recover(out) {
                 job: await ev("scan.job"), tasks: await ev(tasksNow),
                 previews: await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind==="preview").map(x=>[x.id,x.state]))'),
                 nf: await ev("frames.length"),
-                st45: await ev("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))"),
+                st45: await ev(fresh("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))")),
                 q45: await ev("[4,5].map(n=>!!jobOf(n))"),
                 // frame 1's JPEG (the first preview's balance) and frame 3's
                 // (after the screen-only preview: the scan's, from raw/strip.dng)

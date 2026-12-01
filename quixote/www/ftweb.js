@@ -692,6 +692,10 @@ const ops = {
   scanDecode: frames => withPut([JSON.stringify(frames)], (...p) => (ok(X.ftw_scan_decode(w, ...p)), JSON.parse(text()))),
   scanOut: a => withPut([JSON.stringify(a)], (...p) => (ok(X.ftw_scan_out(w, ...p)), JSON.parse(text()))),
   printFrom: scan => withPut([JSON.stringify(scan)], (...p) => (ok(X.ftw_print_from(w, ...p)), null)),
+  // the review's queue (qx_queue.c): a call's name and its input's JSON
+  // text -> its answer (review.js; a quick call, JUMP)
+  queue: (call, input) =>
+    withPut([call, input], (...a) => (ok(X.ftw_queue(w, ...a)), JSON.parse(text()))),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls
@@ -702,7 +706,7 @@ const ops = {
 // queued, and sorted, before the next one starts
 const HEAVY = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows"]);
-const JUMP = new Set(["clicks", "rotate", "setName", "printGet", "rotation",
+const JUMP = new Set(["queue", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint",
                       "view", "libraryWords", "editorView", "editorFit", "editorCanvas"]);

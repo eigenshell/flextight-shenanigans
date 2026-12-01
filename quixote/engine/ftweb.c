@@ -57,6 +57,7 @@
 #include "qx_library.h"
 #include "qx_library_view.h"
 #include "qx_plan.h"
+#include "qx_queue.h"
 #include "qx_scan.h"
 #include "qx_scan_record.h"
 #include "qx_spool.h"
@@ -4945,4 +4946,12 @@ int ftw_print_from(ftw* w, const char* scan, size_t n) {
   }
   qx_scan_record_print_free(&print);
   return rc < 0 ? -1 : 0;
+}
+
+int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,
+              size_t n) {
+  (void)call_n;
+  ft_err error;
+  char* said = qx_queue(call, text, n, &error);
+  return said != NULL ? out_take(w, said) : fail_e(w, &error);
 }

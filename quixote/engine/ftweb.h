@@ -721,4 +721,9 @@ int ftw_scan_out(ftw* w, const char* args, size_t n);
  * frame's clicks, turn and name, as the page set them one call each */
 int ftw_print_from(ftw* w, const char* scan, size_t n);
 
+/* the review's queue (qx_queue.c): call (its name, NUL after it) on text
+ * (JSON) -> out: the answer's JSON; -1 when refused, saying why */
+int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,
+              size_t n);
+
 #endif
