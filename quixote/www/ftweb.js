@@ -727,7 +727,8 @@ async function run() {
       await ready;
       const r = await ops[op](...(a || []));
       const t = r && (r.rgba || r.jpg || r.head || (r instanceof Uint8Array ? r : null));
-      self.postMessage({ id, r }, t ? [t.buffer] : []);
+      // (bytes only: an answer's jpg may be a file's name, libraryFrame)
+      self.postMessage({ id, r }, ArrayBuffer.isView(t) ? [t.buffer] : []);
     } catch (err) {
       self.postMessage({ id, err: String(err && err.message || err) });
     }
