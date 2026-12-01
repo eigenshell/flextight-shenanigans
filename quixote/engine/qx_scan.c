@@ -10,6 +10,7 @@
 #include "ft.h"
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_text.h"
 
 typedef enum field_kind {
   KIND_WHOLE_NUMBER,
@@ -442,15 +443,23 @@ static bool check_record_and_frame_numbers_once(const qx_json* record,
   return true;
 }
 
+static int32_t write_why_record_does_not_fit(const void* context,
+                                             ft_text_buffer* why,
+                                             ft_err* error) {
+  (void)error;
+  check_record_and_frame_numbers_once(context, why);
+  return 0;
+}
+
+static int32_t write_not_json(const void* context, ft_text_buffer* buffer,
+                              ft_err* error) {
+  (void)error;
+  ft_append_format(buffer, "it is not JSON (%s)", (const char*)context);
+  return 0;
+}
+
 static char* new_why_text_empty_when_record_fits(const qx_json* record) {
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  check_record_and_frame_numbers_once(record, &counting_pass);
-  char* why = malloc(counting_pass.length + 1);
-  if(why == NULL) return NULL;
-  why[0] = '\0';
-  ft_text_buffer filling_pass = {why, counting_pass.length + 1, 0};
-  check_record_and_frame_numbers_once(record, &filling_pass);
-  return why;
+  return qx_write_into_new_text(write_why_record_does_not_fit, record, NULL);
 }
 
 char* qx_scan_check(const char* record_json, size_t record_json_length_bytes) {
@@ -458,13 +467,7 @@ char* qx_scan_check(const char* record_json, size_t record_json_length_bytes) {
   qx_json* record =
     qx_json_parse(record_json, record_json_length_bytes, &error);
   if(record == NULL) {
-    ft_text_buffer count = {NULL, 0, 0};
-    ft_append_format(&count, "it is not JSON (%s)", error.message);
-    char* why = malloc(count.length + 1);
-    if(why == NULL) return NULL;
-    ft_text_buffer fill = {why, count.length + 1, 0};
-    ft_append_format(&fill, "it is not JSON (%s)", error.message);
-    return why;
+    return qx_write_into_new_text(write_not_json, error.message, NULL);
   }
   char* why = new_why_text_empty_when_record_fits(record);
   qx_json_free(record);
@@ -522,39 +525,46 @@ static int bring_up_v3_to_v4(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(4));
 }
 
+typedef struct scan_state {
+  const char* state;
+  const char* why;
+  const qx_json* record_or_null;
+} scan_state;
+
+static int32_t write_state(const void* context, ft_text_buffer* buffer,
+                           ft_err* error) {
+  (void)error;
+  const scan_state* scan = context;
+  ft_append_text(buffer, "{\"state\":");
+  qx_json_write_string(scan->state, buffer);
+  ft_append_text(buffer, ",\"why\":");
+  qx_json_write_string(scan->why, buffer);
+  ft_append_text(buffer, ",\"scan\":");
+  if(scan->record_or_null == NULL) {
+    ft_append_text(buffer, "null");
+  } else {
+    qx_json_write(scan->record_or_null, buffer);
+  }
+  ft_append_text(buffer, "}");
+  return 0;
+}
+
 static char* new_state_text(const char* state, const char* why,
                             const qx_json* record_or_null) {
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  char* text = NULL;
-  for(int pass = 0; pass < 2; pass++) {
-    ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
-    ft_text_buffer* buffer = pass == 0 ? &counting_pass : &filling_pass;
-    ft_append_text(buffer, "{\"state\":");
-    qx_json_write_string(state, buffer);
-    ft_append_text(buffer, ",\"why\":");
-    qx_json_write_string(why, buffer);
-    ft_append_text(buffer, ",\"scan\":");
-    if(record_or_null == NULL) {
-      ft_append_text(buffer, "null");
-    } else {
-      qx_json_write(record_or_null, buffer);
-    }
-    ft_append_text(buffer, "}");
-    if(pass == 0) {
-      text = malloc(counting_pass.length + 1);
-      if(text == NULL) return NULL;
-    }
-  }
-  return text;
+  scan_state scan = {state, why, record_or_null};
+  return qx_write_into_new_text(write_state, &scan, NULL);
+}
+
+static int32_t write_scan_json_saying(const void* context,
+                                      ft_text_buffer* buffer, ft_err* error) {
+  (void)error;
+  ft_append_format(buffer, "scan.json %s", (const char*)context);
+  return 0;
 }
 
 static char* new_broken_state_text_scan_json(const char* what) {
-  ft_text_buffer count = {NULL, 0, 0};
-  ft_append_format(&count, "scan.json %s", what);
-  char* why = malloc(count.length + 1);
+  char* why = qx_write_into_new_text(write_scan_json_saying, what, NULL);
   if(why == NULL) return NULL;
-  ft_text_buffer fill = {why, count.length + 1, 0};
-  ft_append_format(&fill, "scan.json %s", what);
   char* state = new_state_text("broken", why, NULL);
   free(why);
   return state;

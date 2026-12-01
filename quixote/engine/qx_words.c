@@ -8,6 +8,7 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_text.h"
 
 #define ELLIPSIS "\xe2\x80\xa6"
 #define DOUBLE_ROUND_TRIP_DIGITS 17
@@ -187,18 +188,6 @@ static void append_bool(ft_text_buffer* buffer, bool is_true) {
   ft_append_text(buffer, is_true ? "true" : "false");
 }
 
-typedef void write_function(const void* context, ft_text_buffer* buffer);
-
-static char* text_from(write_function* write, const void* context) {
-  ft_text_buffer count = {NULL, 0, 0};
-  write(context, &count);
-  char* text = malloc(count.length + 1);
-  if(text == NULL) return NULL;
-  ft_text_buffer fill = {text, count.length + 1, 0};
-  write(context, &fill);
-  return text;
-}
-
 typedef enum update_state {
   UPDATE_IDLE,
   UPDATE_CHECKING,
@@ -314,7 +303,9 @@ static void append_json_or_null(ft_text_buffer* buffer, const qx_json* value) {
   qx_json_write(value, buffer);
 }
 
-static void write_update_view(const void* context, ft_text_buffer* buffer) {
+static int32_t write_update_view(const void* context, ft_text_buffer* buffer,
+                                 ft_err* error) {
+  (void)error;
   const update_view* view = context;
   const qx_json* status = view->status_or_null_if_not_json;
   const qx_json* offer = qx_json_get(status, "available");
@@ -385,6 +376,7 @@ static void write_update_view(const void* context, ft_text_buffer* buffer) {
   ft_append_text(buffer, "\",\"busy\":\"");
   add_text(buffer, why_when_a_task_is_queued_running_or_waiting);
   ft_append_text(buffer, "\"}}");
+  return 0;
 }
 
 char* qx_words_update_view(const char* status, size_t length,
@@ -392,7 +384,7 @@ char* qx_words_update_view(const char* status, size_t length,
   ft_err error;
   qx_json* parsed = qx_json_parse(status, length, &error);
   update_view view = {parsed, running_version_if_other_or_empty};
-  char* text = text_from(write_update_view, &view);
+  char* text = qx_write_into_new_text(write_update_view, &view, NULL);
   qx_json_free(parsed);
   return text;
 }
@@ -408,8 +400,10 @@ static void add_upload_failed(ft_text_buffer* buffer, const qx_json* error,
   add_text(buffer, way_on);
 }
 
-static void write_microcode_status(const void* context,
-                                   ft_text_buffer* buffer) {
+static int32_t write_microcode_status(const void* context,
+                                      ft_text_buffer* buffer,
+                                      ft_err* error_or_null) {
+  (void)error_or_null;
   const qx_json* status = context;
   const qx_json* scanner = qx_json_get(status, "scanner");
   const qx_json* stored = qx_json_get(status, "stored");
@@ -458,12 +452,13 @@ static void write_microcode_status(const void* context,
   ft_append_text(buffer, "\",\"replace\":\"");
   add_text(buffer, is_truthy(stored) ? "Replace" : "Choose" ELLIPSIS);
   ft_append_text(buffer, "\"}");
+  return 0;
 }
 
 char* qx_words_microcode_status(const char* status, size_t length) {
   ft_err error;
   qx_json* parsed = qx_json_parse(status, length, &error);
-  char* text = text_from(write_microcode_status, parsed);
+  char* text = qx_write_into_new_text(write_microcode_status, parsed, NULL);
   qx_json_free(parsed);
   return text;
 }
@@ -510,7 +505,9 @@ static void add_refusal(ft_text_buffer* buffer, const microcode_sent* sent) {
   }
 }
 
-static void write_microcode_sent(const void* context, ft_text_buffer* buffer) {
+static int32_t write_microcode_sent(const void* context, ft_text_buffer* buffer,
+                                    ft_err* error) {
+  (void)error;
   const microcode_sent* sent = context;
   const int32_t HTTP_ACCEPTED = 202;
   bool is_accepted = sent->http_status == HTTP_ACCEPTED;
@@ -530,6 +527,7 @@ static void write_microcode_sent(const void* context, ft_text_buffer* buffer) {
   add_text(buffer, "the microcode runs: ");
   add_js_string_of_value(buffer, version);
   ft_append_text(buffer, "\"}");
+  return 0;
 }
 
 char* qx_words_microcode_sent(int32_t http_status, const char* answer,
@@ -537,7 +535,7 @@ char* qx_words_microcode_sent(int32_t http_status, const char* answer,
   ft_err error;
   qx_json* parsed = qx_json_parse(answer, length, &error);
   microcode_sent sent = {http_status, parsed};
-  char* text = text_from(write_microcode_sent, &sent);
+  char* text = qx_write_into_new_text(write_microcode_sent, &sent, NULL);
   qx_json_free(parsed);
   return text;
 }
@@ -548,8 +546,9 @@ typedef struct microcode_picked {
   const char* file_name;
 } microcode_picked;
 
-static void write_microcode_picked(const void* context,
-                                   ft_text_buffer* buffer) {
+static int32_t write_microcode_picked(const void* context,
+                                      ft_text_buffer* buffer, ft_err* error) {
+  (void)error;
   const microcode_picked* picked = context;
   const char* result = "ok";
   switch(picked->match->result) {
@@ -589,11 +588,12 @@ static void write_microcode_picked(const void* context,
       break;
   }
   ft_append_text(buffer, "\"}");
+  return 0;
 }
 
 char* qx_words_microcode_picked(const ft_microcode_match* match,
                                 size_t file_length_bytes,
                                 const char* file_name) {
   microcode_picked picked = {match, file_length_bytes, file_name};
-  return text_from(write_microcode_picked, &picked);
+  return qx_write_into_new_text(write_microcode_picked, &picked, NULL);
 }

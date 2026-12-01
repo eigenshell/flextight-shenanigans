@@ -7,26 +7,11 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_text.h"
 
 #define UM_PER_INCH 25400
 #define COLOUR_ROW_ALIGNMENT_DROPPED_LINES 12
 #define MOST_FILE_BASES_PER_FRAME 999
-
-typedef void write_function(const void* context, ft_text_buffer* buffer);
-
-static char* new_text_counted_then_filled(write_function* write,
-                                          const void* context, ft_err* error) {
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  write(context, &counting_pass);
-  char* text = malloc(counting_pass.length + 1);
-  if(text == NULL) {
-    ft_fail(error, "out of memory");
-    return NULL;
-  }
-  ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
-  write(context, &filling_pass);
-  return text;
-}
 
 int32_t qx_plan_js_to_int32(double number) {
   if(!isfinite(number)) return 0;
@@ -231,7 +216,9 @@ void qx_plan_sizes_free(qx_plan_sizes* sizes) {
   *sizes = (qx_plan_sizes){NULL, NULL, 0, false};
 }
 
-static void write_dofs(const void* context, ft_text_buffer* buffer) {
+static int32_t write_dofs(const void* context, ft_text_buffer* buffer,
+                          ft_err* error) {
+  (void)error;
   const qx_json* frames = context;
   bool first = true;
   ft_append_text(buffer, "{");
@@ -250,13 +237,14 @@ static void write_dofs(const void* context, ft_text_buffer* buffer) {
     first = false;
   }
   ft_append_text(buffer, "}");
+  return 0;
 }
 
 char* qx_plan_dofs(const char* job_json, size_t length, ft_err* error) {
   qx_json* job = parse(job_json, length, error);
   if(job == NULL) return NULL;
   char* text =
-    new_text_counted_then_filled(write_dofs, qx_json_get(job, "frames"), error);
+    qx_write_into_new_text(write_dofs, qx_json_get(job, "frames"), error);
   qx_json_free(job);
   return text;
 }
@@ -338,7 +326,9 @@ static const record_field RECORD_FIELDS[] = {
   {"lean", "lean", "1"},           {"frame", "frame", "0"},
   {"band", "band", NULL},          {"dof", NULL, "0"}};
 
-static void write_task(const void* context, ft_text_buffer* buffer) {
+static int32_t write_task(const void* context, ft_text_buffer* buffer,
+                          ft_err* error) {
+  (void)error;
   const task_parts* p = context;
   const qx_json* t = p->task_entry;
   const qx_json* window = qx_json_get(qx_json_get(t, "task"), "window");
@@ -415,6 +405,7 @@ static void write_task(const void* context, ft_text_buffer* buffer) {
   ft_append_text(buffer, ",\"full\":");
   qx_json_write_string(said, buffer);
   ft_append_text(buffer, "}");
+  return 0;
 }
 
 static void write_first_free_rescan_name(const qx_json* name,
@@ -465,13 +456,15 @@ char* qx_plan_task(const char* text, size_t length, ft_err* error) {
       write_first_free_rescan_name(name, wins, renamed, sizeof renamed);
       p.posted_name = renamed;
     }
-    out = new_text_counted_then_filled(write_task, &p, error);
+    out = qx_write_into_new_text(write_task, &p, error);
   }
   qx_json_free(in);
   return out;
 }
 
-static void write_band(const void* context, ft_text_buffer* buffer) {
+static int32_t write_band(const void* context, ft_text_buffer* buffer,
+                          ft_err* error) {
+  (void)error;
   const double* band = context;
   ft_append_text(buffer, "{\"y0\":");
   write_round_trip_number(band[0], buffer);
@@ -482,6 +475,7 @@ static void write_band(const void* context, ft_text_buffer* buffer) {
   ft_append_text(buffer, ",\"nx\":");
   write_round_trip_number(band[3], buffer);
   ft_append_text(buffer, "}");
+  return 0;
 }
 
 char* qx_plan_band(const double ppi_bin_window_xy_um_crop_xywh_um[8],
@@ -500,7 +494,7 @@ char* qx_plan_band(const double ppi_bin_window_xy_um_crop_xywh_um[8],
       return NULL;
     }
   }
-  return new_text_counted_then_filled(write_band, band, error);
+  return qx_write_into_new_text(write_band, band, error);
 }
 
 int qx_plan_sharp_read(const char* text, size_t length, qx_plan_sharp* sharp,
@@ -555,7 +549,9 @@ typedef struct after_parts {
   double band_score, best_crop_score;
 } after_parts;
 
-static void write_after(const void* context, ft_text_buffer* buffer) {
+static int32_t write_after(const void* context, ft_text_buffer* buffer,
+                           ft_err* error) {
+  (void)error;
   const after_parts* p = context;
   const qx_json* a = p->after_check;
   double off = number_as_passed_to_wasm(qx_json_get(a, "off"));
@@ -604,6 +600,7 @@ static void write_after(const void* context, ft_text_buffer* buffer) {
   write_member_unless_undefined("crops", qx_json_get(p->found_search, "crops"),
                                 buffer);
   ft_append_text(buffer, "}");
+  return 0;
 }
 
 char* qx_plan_after(const char* after_json, size_t after_length,
@@ -615,7 +612,7 @@ char* qx_plan_after(const char* after_json, size_t after_length,
   char* text = NULL;
   if(f != NULL) {
     after_parts p = {a, f, frames_said, band_score, best_crop_score};
-    text = new_text_counted_then_filled(write_after, &p, error);
+    text = qx_write_into_new_text(write_after, &p, error);
   }
   qx_json_free(a);
   qx_json_free(f);
@@ -628,7 +625,9 @@ typedef struct answer_parts {
   double depth_of_field_steps, ppi, bin;
 } answer_parts;
 
-static void write_answer(const void* context, ft_text_buffer* buffer) {
+static int32_t write_answer(const void* context, ft_text_buffer* buffer,
+                            ft_err* error) {
+  (void)error;
   const answer_parts* p = context;
   const qx_json* d = p->decide;
   const qx_json* peak = qx_json_get(d, "peak");
@@ -642,7 +641,7 @@ static void write_answer(const void* context, ft_text_buffer* buffer) {
   const qx_json* next = qx_json_get(d, "next");
   if(next != NULL && next->type != QX_JSON_NULL) {
     ft_append_text(buffer, "}");
-    return;
+    return 0;
   }
   ft_append_text(&say, p->frames_said);
   if(peak != NULL && peak->type != QX_JSON_NULL) {
@@ -681,6 +680,7 @@ static void write_answer(const void* context, ft_text_buffer* buffer) {
   ft_append_text(buffer, ",\"say\":");
   qx_json_write_string(said, buffer);
   ft_append_text(buffer, "}");
+  return 0;
 }
 
 char* qx_plan_answer(const char* decide_json, size_t length,
@@ -693,13 +693,15 @@ char* qx_plan_answer(const char* decide_json, size_t length,
     ft_fail(error, "answer: the search's result is no object");
   } else {
     answer_parts p = {d, frames_said, depth_of_field_steps, ppi, bin};
-    text = new_text_counted_then_filled(write_answer, &p, error);
+    text = qx_write_into_new_text(write_answer, &p, error);
   }
   qx_json_free(d);
   return text;
 }
 
-static void write_names(const void* context, ft_text_buffer* buffer) {
+static int32_t write_names(const void* context, ft_text_buffer* buffer,
+                           ft_err* error) {
+  (void)error;
   const char* nn = context;
   ft_append_text(buffer, "{\"names\":[");
   for(int k = 1; k <= MOST_FILE_BASES_PER_FRAME; k++) {
@@ -711,6 +713,7 @@ static void write_names(const void* context, ft_text_buffer* buffer) {
   ft_append_text(buffer, "],\"full\":\"library: too many ");
   ft_append_text(buffer, nn);
   ft_append_text(buffer, " files\"}");
+  return 0;
 }
 
 char* qx_plan_frame_names(double frame) {
@@ -722,7 +725,7 @@ char* qx_plan_frame_names(double frame) {
     nn[0] = '0';
     from = nn;
   }
-  return new_text_counted_then_filled(write_names, from, NULL);
+  return qx_write_into_new_text(write_names, from, NULL);
 }
 
 double qx_plan_split_cut(double x, double width, double hover_cut_x,

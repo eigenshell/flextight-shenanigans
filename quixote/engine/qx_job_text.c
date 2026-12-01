@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ft_text.h"
+#include "qx_text.h"
 
 #define LARGEST_ARRAY_INDEX 4294967294.0
 
@@ -200,6 +201,32 @@ static bool same_words(const frame_words* a, const frame_words* b) {
   return same_line(&a->type, &b->type) && same_line(&a->window, &b->window);
 }
 
+typedef struct changed_frames {
+  const frame_list* before;
+  const frame_list* after;
+  const keyed* order;
+  size_t count;
+} changed_frames;
+
+static int32_t write_changed_numbers(const void* context,
+                                     ft_text_buffer* buffer, ft_err* error) {
+  (void)error;
+  const changed_frames* changed = context;
+  ft_append_text(buffer, "[");
+  bool first = true;
+  for(size_t i = 0; i < changed->count; i++) {
+    double number = changed->order[i].number;
+    const frame_words* a = find_frame(changed->before, number);
+    const frame_words* b = find_frame(changed->after, number);
+    if(a != NULL && b != NULL && same_words(a, b)) continue;
+    if(first == false) ft_append_text(buffer, ",");
+    ft_append_format(buffer, "%.17g", number);
+    first = false;
+  }
+  ft_append_text(buffer, "]");
+  return 0;
+}
+
 char* qx_job_text_changed(const char* was, size_t was_length, const char* now,
                           size_t now_length) {
   frame_list before = {NULL, 0, 0};
@@ -217,26 +244,8 @@ char* qx_job_text_changed(const char* was, size_t was_length, const char* now,
   for(size_t i = 0; i < added_count; i++) {
     if(find_frame(&before, added[i].number) == NULL) order[count++] = added[i];
   }
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  for(int pass = 0; pass < 2; pass++) {
-    ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
-    ft_text_buffer* buffer = pass == 0 ? &counting_pass : &filling_pass;
-    ft_append_text(buffer, "[");
-    bool first = true;
-    for(size_t i = 0; i < count; i++) {
-      const frame_words* a = find_frame(&before, order[i].number);
-      const frame_words* b = find_frame(&after, order[i].number);
-      if(a != NULL && b != NULL && same_words(a, b)) continue;
-      if(first == false) ft_append_text(buffer, ",");
-      ft_append_format(buffer, "%.17g", order[i].number);
-      first = false;
-    }
-    ft_append_text(buffer, "]");
-    if(pass == 0) {
-      text = malloc(counting_pass.length + 1);
-      if(text == NULL) goto done;
-    }
-  }
+  changed_frames changed = {&before, &after, order, count};
+  text = qx_write_into_new_text(write_changed_numbers, &changed, NULL);
 done:
   free(before.frames_in_order_first_seen);
   free(after.frames_in_order_first_seen);

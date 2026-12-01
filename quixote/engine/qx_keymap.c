@@ -7,6 +7,7 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_text.h"
 
 typedef struct binding {
   const char* key;
@@ -217,7 +218,10 @@ static void write_dialog_rows(ft_text_buffer* buffer, const binding* merged,
   ft_append_text(buffer, "]");
 }
 
-static void write_keymap(ft_text_buffer* buffer) {
+static int32_t write_keymap(const void* context, ft_text_buffer* buffer,
+                            ft_err* error) {
+  (void)error;
+  (void)context;
   binding merged[PRESET_COUNT][MAX_KEYS_OF_A_PRESET_WITH_THE_COMMON_ONES];
   size_t counts[PRESET_COUNT];
   for(size_t p = 0; p < PRESET_COUNT; p++)
@@ -248,14 +252,9 @@ static void write_keymap(ft_text_buffer* buffer) {
     ft_append_text(buffer, "}");
   }
   ft_append_text(buffer, "}");
+  return 0;
 }
 
 char* qx_keymap_json(void) {
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  write_keymap(&counting_pass);
-  char* text = malloc(counting_pass.length + 1);
-  if(text == NULL) return NULL;
-  ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
-  write_keymap(&filling_pass);
-  return text;
+  return qx_write_into_new_text(write_keymap, NULL, NULL);
 }

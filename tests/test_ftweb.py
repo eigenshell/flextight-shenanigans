@@ -2501,7 +2501,7 @@ def test_wasm_library_ops(wasm):
 
 @needs_cc
 @needs_wasm
-def test_wasm_view_op(wasm):
+def test_wasm_view_maps_are_plain_affines_in_the_pages_slots(wasm):
     k = 1000 / 1240
     view, short = worker_ops(wasm, [
         ["view", [[500, 200, 1000, 600, 90, 1, 4000, 900, 800, 500, 1000,
@@ -2513,12 +2513,14 @@ def test_wasm_view_op(wasm):
     assert (view["k"], view["width"], view["height"], view["edge"]) == \
         (k, 661, 1000, 806)
     assert (view["grab"], view["least"]) == (20, 48)
-    assert view["toScreen"] == {"fromX": 1000, "fromY": 490, "by": 1,
-                                "m": [0, -1, 1, 0], "scale": k,
-                                "toX": 330.5, "toY": 500}
-    assert view["toStrip"] == {"fromX": 330.5, "fromY": 500, "by": k,
-                               "m": [0, 1, -1, 0], "scale": 1,
-                               "toX": 1000, "toY": 490}
+    assert view["toScreen"] == {"fromX": 0, "fromY": 0, "by": 1,
+                                "m": [0, -k, k, 0], "scale": 1,
+                                "toX": 330.5 - (0 * 1000 + -k * 490),
+                                "toY": 500 - (k * 1000 + 0 * 490)}
+    assert view["toStrip"] == {"fromX": 0, "fromY": 0, "by": 1,
+                               "m": [0, 1 / k, -1 / k, 0], "scale": 1,
+                               "toX": 1000 - (0 * 330.5 + 1 / k * 500),
+                               "toY": 490 - (-1 / k * 330.5 + 0 * 500)}
     assert short == {"error": "the view takes 13 numbers"}
 
 
@@ -3610,6 +3612,89 @@ def test_engine_preview_print_is_rgba_rows_at_most_long_edge_turned(
 
 @needs_cc
 @needs_wasm
+def test_engine_balance_is_keyed_on_the_emulsion_and_never_on_the_paper(
+        wasm, three_frame_preview):
+    portra, on_endura, portra_400, fresh_on_endura, fresh_400 = \
+        engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
+        const digest = (engine) => {
+            const b = new Uint8Array(X.memory.buffer, X.ftw_out(engine),
+                                     X.ftw_out_len(engine));
+            let h = 2166136261;
+            for (const x of b) h = Math.imul(h ^ x, 16777619) >>> 0;
+            return h;
+        };
+        const prints = (engine) => {
+            X.ftw_preview_print(engine, 2, 200, size, size + 4);
+            const frame = digest(engine);
+            X.ftw_strip_print(engine, 300, size, size + 4);
+            return [frame, digest(engine)];
+        };
+        const fresh = (emulsion, paper) => {
+            const e = X.ftw_new();
+            X.ftw_print_new(e, s(emulsion)[0]);
+            X.ftw_print_paper(e, s(paper)[0]);
+            X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+            X.ftw_stream_feed(e, raw, rawBytes);
+            X.ftw_stream_end(e);
+            const made = prints(e);
+            X.ftw_free(e);
+            return made;
+        };
+        X.ftw_print_emulsion(w, s("kodak-portra-160")[0]);
+        const portra = prints(w);
+        X.ftw_print_paper(w, s("kodak-endura")[0]);
+        const onEndura = prints(w);
+        X.ftw_print_emulsion(w, s("kodak-portra-400")[0]);
+        return [portra, onEndura, prints(w),
+                fresh("kodak-portra-160", "kodak-endura"),
+                fresh("kodak-portra-400", "kodak-endura")];""",
+        three_frame_preview)
+    assert portra[0] != on_endura[0] and portra[1] != on_endura[1]
+    assert on_endura == fresh_on_endura
+    assert portra_400 == fresh_400
+    assert portra_400 != on_endura
+
+
+@needs_cc
+@needs_wasm
+def test_engine_a_new_film_base_measures_the_balance_again(
+        wasm, three_frame_preview):
+    before, after, fresh, has_base = engine_exports(
+        wasm, STREAM_THE_PREVIEW_JS + """
+        const digest = (engine) => {
+            X.ftw_preview_print(engine, 2, 200, size, size + 4);
+            const b = new Uint8Array(X.memory.buffer, X.ftw_out(engine),
+                                     X.ftw_out_len(engine));
+            let h = 2166136261;
+            for (const x of b) h = Math.imul(h ^ x, 16777619) >>> 0;
+            return h;
+        };
+        X.ftw_job_text(w);
+        const streamed = text();
+        const base = "film_base = 0.3000 0.6000 0.9000";
+        const job = /^film_base = .*$/m.test(streamed)
+            ? streamed.replace(/^film_base = .*$/m, base)
+            : streamed.replace("[strip]\\n", "[strip]\\n" + base + "\\n");
+        const before = digest(w);
+        X.ftw_job_load(w, ...s(job));
+        const after = digest(w);
+        const e = X.ftw_new();
+        X.ftw_print_new(e, s("generic-neg")[0]);
+        X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+        X.ftw_stream_feed(e, raw, rawBytes);
+        X.ftw_stream_end(e);
+        X.ftw_job_load(e, ...s(job));
+        const fresh = digest(e);
+        X.ftw_job_text(w);
+        return [before, after, fresh, text().includes(base)];""",
+        three_frame_preview)
+    assert has_base
+    assert after != before
+    assert after == fresh
+
+
+@needs_cc
+@needs_wasm
 def test_engine_preview_print_balance_is_the_frames_own_not_the_proxys(
         wasm, three_frame_preview):
     assert engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
@@ -3868,6 +3953,33 @@ def test_engine_stream_begin_starts_an_empty_24x217_job_drops_the_preview(
     assert (job["holder"], job["frames"]) == ("24x217", [])
     assert frame_1 == REFUSED
     assert (negative, slide) == ("neg", "slide")
+
+
+@needs_cc
+@needs_wasm
+def test_engine_stream_is_not_begun_then_open_then_ended(
+        wasm, three_frame_preview):
+    not_begun, while_open, ended = engine_exports(wasm, """
+        const [cal, calBytes] = file(data.base + ".raw.cal");
+        const [raw, rawBytes] = file(data.base + ".raw");
+        const meta = s(data.meta);
+        const notBegun = [[X.ftw_stream_feed(w, raw, 0), err()],
+                          [X.ftw_stream_end(w), err()]];
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+        X.ftw_job_text(w);
+        const job = s(text());
+        const whileOpen = [X.ftw_frames_set(w, ...job), err()];
+        X.ftw_stream_feed(w, raw, rawBytes);
+        X.ftw_stream_end(w);
+        X.ftw_job_text(w);
+        const sealed = s(text());
+        return [notBegun, whileOpen,
+                [[X.ftw_stream_feed(w, raw, 0), err()],
+                 [X.ftw_stream_end(w), err()],
+                 X.ftw_frames_set(w, ...sealed)]];""", three_frame_preview)
+    assert not_begun == [[REFUSED, "stream: not begun"]] * 2
+    assert while_open == [REFUSED, "the preview is still coming"]
+    assert ended == [[REFUSED, "stream: already ended"]] * 2 + [0]
 
 
 @needs_cc

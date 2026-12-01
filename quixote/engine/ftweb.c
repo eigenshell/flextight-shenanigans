@@ -138,6 +138,13 @@ typedef struct {
   int render_thumb_long_edge;
 } frame_jpeg;
 
+typedef struct balance_key {
+  const ft_emulsion* emulsion;
+  uint32_t film_base_generation;
+} balance_key;
+
+static const balance_key NO_BALANCE = {NULL, 0};
+
 typedef enum look_copy {
   COPY_AS_SCANNED,
   COPY_DUST_REMOVED,
@@ -150,7 +157,7 @@ typedef struct {
   int dng_columns, look_width, look_height;
   box_average copy[COPY_COUNT];
   box_average balance_boxes;
-  char balance_emulsion[FT_PRINT_ID_BYTES], balance_paper[FT_PRINT_ID_BYTES];
+  balance_key balance_measured_for;
   ft_print_roll balance_roll;
   ft_print_frame balance_frame;
   ft_image resized[COPY_COUNT];
@@ -177,7 +184,7 @@ typedef struct {
   ft_image image;
   ft_image dust_removed;
   ft_image stats_proxy;
-  int is_balance_measured;
+  balance_key balance_measured_for;
   ft_print_roll balance_roll;
   ft_print_frame balance_frame;
 } preview_frame;
@@ -196,6 +203,8 @@ typedef struct {
   uint32_t dng_ppi;
 } strip_proxy;
 
+typedef enum { NO_STREAM, STREAM_OPEN, STREAM_ENDED } stream_state;
+
 struct ftw {
   ft_lens lens;
   ft_dmax_table measured_dmax;
@@ -210,8 +219,8 @@ struct ftw {
   int preview_frame_count;
   preview_frame preview_frames[FT_MAX_FRAMES_PER_STRIP];
   flat_field live_bar_flat;
-  int is_streaming, stream_pixels_per_line;
-  int has_stream_ended;
+  stream_state stream;
+  int stream_pixels_per_line;
   int detector_frames_taken;
   ft_axes stream_axes;
   flat_field stream_flat;
@@ -222,8 +231,8 @@ struct ftw {
   ft_stream_detector stream_detector;
   int has_grid_frame;
   long strip_balance_rows;
-  const ft_emulsion* strip_balance_emulsion;
-  int strip_balance_has_base;
+  balance_key strip_balance_measured_for;
+  uint32_t film_base_generation;
   ft_print_roll strip_roll;
   ft_print_frame strip_frame;
   strip_proxy proxy;
@@ -353,12 +362,6 @@ static void preview_free(ftw* w) {
     ft_free_image(&w->preview_frames[i].stats_proxy);
   }
   w->preview_frame_count = 0;
-}
-
-static void forget_preview_balances(ftw* w) {
-  int i;
-  for(i = 0; i < w->preview_frame_count; i++)
-    w->preview_frames[i].is_balance_measured = 0;
 }
 
 void ftw_free(ftw* w) {
@@ -569,6 +572,7 @@ static int job_parse(ftw* w, const char* text, size_t n, ft_job* to) {
 
 int ftw_job_load(ftw* w, const char* text, size_t n) {
   if(job_parse(w, text, n, &w->base_job)) return -1;
+  w->film_base_generation++;
   stream_free(w);
   w->has_base_job = 1;
   w->has_planned_job = 0;
@@ -1338,8 +1342,6 @@ int ftw_print_load(ftw* w, const char* text, size_t n) {
   if(ft_parse_print_file(text, n, &pf, &e)) return fail_e(w, &e);
   w->print_file = pf;
   w->has_print = 1;
-  w->strip_balance_emulsion = NULL;
-  forget_preview_balances(w);
   return 0;
 }
 
@@ -1347,8 +1349,6 @@ int ftw_print_new(ftw* w, const char* emulsion) {
   if(!ft_find_emulsion(emulsion)) return fail(w, "not an emulsion");
   ft_init_print_file(&w->print_file, emulsion);
   w->has_print = 1;
-  w->strip_balance_emulsion = NULL;
-  forget_preview_balances(w);
   return 0;
 }
 
@@ -1378,8 +1378,6 @@ int ftw_print_emulsion(ftw* w, const char* emulsion) {
   }
   keep_paper_if_it_prints(&pf, w->print_file.paper_id_or_empty, &e);
   w->print_file = pf;
-  w->strip_balance_emulsion = NULL;
-  forget_preview_balances(w);
   out_reset(w);
   return outf(w, "%s", em->id) ? -1 : dropped;
 }
@@ -1388,8 +1386,6 @@ int ftw_print_paper(ftw* w, const char* paper) {
   ft_err e;
   if(!w->has_print) return fail(w, "no strip.print");
   if(ft_set_print_paper(&w->print_file, paper, &e)) return fail_e(w, &e);
-  /* the balance does not depend on the paper; the prints do */
-  forget_preview_balances(w);
   out_reset(w);
   return outf(w, "%s", w->print_file.paper_id_or_empty) ? -1 : 0;
 }
@@ -1668,7 +1664,7 @@ static cut_result cut_preview_frame(const float* aligned_rows, int line_count,
     return CUT_FAILED;
   }
   cut->frame = f->number;
-  cut->is_balance_measured = 0;
+  cut->balance_measured_for = NO_BALANCE;
   return CUT_MADE;
 }
 
@@ -1693,14 +1689,28 @@ static int measure_frame_balance(ftw* w, const ft_emulsion* em,
   return 0;
 }
 
+static balance_key find_balance_key(const ftw* w) {
+  balance_key key = {ft_find_emulsion(w->print_file.emulsion),
+                     w->film_base_generation};
+  return key;
+}
+
+static bool is_same_balance(balance_key a, balance_key b) {
+  return a.emulsion != NULL &&
+         a.emulsion == b.emulsion &&
+         a.film_base_generation == b.film_base_generation;
+}
+
 static int measure_preview_frame_balance_once(ftw* w, const ft_emulsion* em,
                                               int i) {
   preview_frame* p = &w->preview_frames[i];
-  if(p->is_balance_measured) return 0;
+  balance_key key = find_balance_key(w);
+  if(is_same_balance(p->balance_measured_for, key)) return 0;
+  p->balance_measured_for = NO_BALANCE;
   if(measure_frame_balance(w, em, &p->stats_proxy, &p->balance_roll,
                            &p->balance_frame))
     return -1;
-  p->is_balance_measured = 1;
+  p->balance_measured_for = key;
   return 0;
 }
 
@@ -1918,13 +1928,13 @@ static int keep_new_strip_proxy(ftw* w) {
   if(make_strip_proxy(w, &made)) return -1;
   proxy_free(&w->proxy);
   w->proxy = made;
-  w->strip_balance_emulsion = NULL;
+  w->strip_balance_measured_for = NO_BALANCE;
   return 0;
 }
 
 static int need_strip_proxy(ftw* w, const char* why) {
   if(w->proxy.balance_image.pixels) return 0;
-  if(w->is_streaming && w->stream_row_count >= 1)
+  if(w->stream != NO_STREAM && w->stream_row_count >= 1)
     return keep_new_strip_proxy(w);
   return fail(w, why);
 }
@@ -1940,8 +1950,7 @@ static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
   ft_err e;
   int rc;
   if(w->strip_balance_rows == over &&
-     w->strip_balance_emulsion == em &&
-     w->strip_balance_has_base == j->has_film_base)
+     is_same_balance(w->strip_balance_measured_for, find_balance_key(w)))
     return 0;
   if((j->film == FT_FILM_SLIDE) != (em->mode == FT_RENDER_SLIDE))
     return fail(w, j->film == FT_FILM_SLIDE
@@ -1961,8 +1970,7 @@ static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
   if(source == &rows) proxy_free(&rows);
   if(rc) return fail_e(w, &e);
   w->strip_balance_rows = over;
-  w->strip_balance_emulsion = em;
-  w->strip_balance_has_base = j->has_film_base;
+  w->strip_balance_measured_for = find_balance_key(w);
   return 0;
 }
 
@@ -1971,7 +1979,7 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
   const ft_emulsion* em;
   ft_image strip, d;
   int rc;
-  if(!w->is_streaming || w->stream_row_count < 1)
+  if(w->stream == NO_STREAM || w->stream_row_count < 1)
     return fail(w, "strip: no preview rows");
   if(long_edge < 16) return fail(w, "display: too small");
   if(!(em = choose_print_emulsion(w)) || measure_strip_balance(w, em))
@@ -2924,7 +2932,7 @@ int ftw_look_rows(ftw* w, int cleaned, const unsigned char* rows, size_t n) {
     box_reset(&l->copy[c]);
     if(c == COPY_AS_SCANNED) {
       box_reset(&l->balance_boxes);
-      l->balance_emulsion[0] = '\0';
+      l->balance_measured_for = NO_BALANCE;
     }
     return (int)l->dng_rows;
   }
@@ -2951,16 +2959,12 @@ int ftw_look_print(ftw* w, int cleaned, int long_edge, int* pw, int* ph) {
     return fail(w, "look: the rows as scanned still to come (its balance)");
   if(long_edge < 16) return fail(w, "display: too small");
   if(!(em = choose_print_emulsion(w))) return -1;
-  if(strcmp(l->balance_emulsion, w->print_file.emulsion) ||
-     strcmp(l->balance_paper, w->print_file.paper_id_or_empty)) {
-    l->balance_emulsion[0] = '\0';
+  if(is_same_balance(l->balance_measured_for, find_balance_key(w)) == false) {
+    l->balance_measured_for = NO_BALANCE;
     if(measure_frame_balance(w, em, &l->balance_boxes.image, &l->balance_roll,
                              &l->balance_frame))
       return -1;
-    snprintf(l->balance_emulsion, sizeof l->balance_emulsion, "%s",
-             w->print_file.emulsion);
-    snprintf(l->balance_paper, sizeof l->balance_paper, "%s",
-             w->print_file.paper_id_or_empty);
+    l->balance_measured_for = find_balance_key(w);
   }
   if(l->resized_long_edge[c] != long_edge) {
     ft_free_image(&l->resized[c]);
@@ -3081,7 +3085,7 @@ int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t n) {
                      : (uint32_t)lround(loaded.balance_image.output_ppi_or_0);
   proxy_free(&w->proxy);
   w->proxy = loaded;
-  w->strip_balance_emulsion = NULL;
+  w->strip_balance_measured_for = NO_BALANCE;
   return 0;
 }
 
@@ -3091,8 +3095,7 @@ static void stream_free(ftw* w) {
   free(w->stream_rows);
   ft_free_stream_detector(&w->stream_detector);
   w->last_two_flat_lines = w->stream_rows = NULL;
-  w->is_streaming = 0;
-  w->has_stream_ended = 0;
+  w->stream = NO_STREAM;
   w->detector_frames_taken = 0;
   w->stream_row_count = w->stream_row_capacity = w->stream_raw_lines_in =
     w->strip_balance_rows = 0;
@@ -3111,7 +3114,7 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
   stream_free(w);
   preview_free(w);
   proxy_free(&w->proxy);
-  w->strip_balance_emulsion = NULL;
+  w->strip_balance_measured_for = NO_BALANCE;
   read_flat_meta(f, meta, meta_n);
   px = f->pixels_per_line;
   if(px < 1 || px > 20000 || f->first_pixel < 0 || f->bin != pm->bin)
@@ -3135,11 +3138,11 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
     return fail_e(w, &e);
   }
   w->stream_pixels_per_line = (int)px;
-  w->is_streaming = 1;
+  w->stream = STREAM_OPEN;
   w->has_grid_frame = 0;
-  w->has_stream_ended = 0;
   w->detector_frames_taken = 0;
   memset(&w->base_job, 0, sizeof w->base_job);
+  w->film_base_generation++;
   snprintf(w->base_job.holder_type, sizeof w->base_job.holder_type, "%s",
            h->type_id);
   w->base_job.film = film;
@@ -3183,6 +3186,7 @@ static int seal_detector_frame(ftw* w, const ft_stream_frame* f, ft_err* e) {
     memcpy(w->base_job.base_or_slide_black_density,
            j.base_or_slide_black_density, sizeof j.base_or_slide_black_density);
     w->base_job.has_film_base = 1;
+    w->film_base_generation++;
   }
   w->base_job.frames[w->base_job.frame_count++] = j.frames[0];
   w->has_grid_frame |= f->is_from_grid;
@@ -3207,12 +3211,24 @@ static int out_frames_sealed_since(ftw* w, int from) {
   return rc ? -1 : (int)w->base_job.frame_count - from;
 }
 
+static int refuse_unless_stream_open(ftw* w) {
+  switch(w->stream) {
+    case NO_STREAM:
+      return fail(w, "stream: not begun");
+    case STREAM_ENDED:
+      return fail(w, "stream: already ended");
+    case STREAM_OPEN:
+      break;
+  }
+  return 0;
+}
+
 int ftw_stream_feed(ftw* w, const unsigned short* raw, size_t n) {
   size_t row = (size_t)w->stream_pixels_per_line * 3, lines, i;
   int from = w->base_job.frame_count;
   float* ff;
   ft_err e;
-  if(!w->is_streaming) return fail(w, "stream: not begun");
+  if(refuse_unless_stream_open(w)) return -1;
   if(n % (row * 2)) return fail(w, "stream: not whole lines");
   lines = n / (row * 2);
   if(w->stream_row_count + (long)lines > w->stream_row_capacity) {
@@ -3266,7 +3282,7 @@ int ftw_stream_feed(ftw* w, const unsigned short* raw, size_t n) {
 int ftw_stream_end(ftw* w) {
   int from = w->base_job.frame_count;
   ft_err e;
-  if(!w->is_streaming) return fail(w, "stream: not begun");
+  if(refuse_unless_stream_open(w)) return -1;
   ft_end_stream_detection(&w->stream_detector);
   while(w->detector_frames_taken < (int)w->stream_detector.frame_count) {
     if(seal_detector_frame(
@@ -3275,7 +3291,7 @@ int ftw_stream_end(ftw* w) {
     }
     w->detector_frames_taken++;
   }
-  w->has_stream_ended = 1;
+  w->stream = STREAM_ENDED;
   if(w->stream_row_count >= 1 && keep_new_strip_proxy(w)) return -1;
   return out_frames_sealed_since(w, from);
 }
@@ -3287,7 +3303,7 @@ static int recut_stream_frame(ftw* w, int frame, ft_err* e) {
       i++);
   for(k = 0; k < w->preview_frame_count && w->preview_frames[k].frame != frame;
       k++);
-  if(!w->is_streaming || i == (int)w->base_job.frame_count) return 0;
+  if(w->stream == NO_STREAM || i == (int)w->base_job.frame_count) return 0;
   if(k < w->preview_frame_count) {
     ft_free_image(&w->preview_frames[k].image);
     ft_free_image(&w->preview_frames[k].dust_removed);
@@ -3314,7 +3330,7 @@ static int recut_stream_frame(ftw* w, int frame, ft_err* e) {
 }
 
 static int recut_edited(ftw* w, int frame, ft_err* e) {
-  if(!w->is_streaming) return 0;
+  if(w->stream == NO_STREAM) return 0;
   return recut_stream_frame(w, frame, e);
 }
 
@@ -3331,12 +3347,8 @@ static void drop_preview_frame(ftw* w, int frame) {
   w->preview_frame_count--;
 }
 
-/* the ops are refused while the preview is open: the rows are still
- * coming and the job is the stream's (st_on stays set after
- * ftw_stream_end for stream_recut, so st_ended says it is over) */
 static int refuse_open_preview(ftw* w) {
-  if(w->is_streaming && !w->has_stream_ended)
-    return fail(w, "the preview is still coming");
+  if(w->stream == STREAM_OPEN) return fail(w, "the preview is still coming");
   return 0;
 }
 

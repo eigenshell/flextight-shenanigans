@@ -15,6 +15,8 @@
 #define HTML_CANVAS_DEFAULT_WIDTH_PX 300.0
 #define HTML_CANVAS_DEFAULT_HEIGHT_PX 150.0
 #define WEBIDL_UNSIGNED_LONG_WRAPS_AT 4294967296.0
+#define PAGE_MAP_FROM_ORIGIN 0.0
+#define PAGE_MAP_UNSCALED 1.0
 
 static double js_math_min(double a, double b) {
   if(isnan(a) || isnan(b)) return NAN;
@@ -44,14 +46,26 @@ static double canvas_size_as_html_keeps_it(double x, double default_size) {
   return wrapped > HTML_CANVAS_LARGEST_SIZE_PX ? default_size : wrapped;
 }
 
-static void fill_turn_matrix_rounded_as_rot_did(double degrees, double m[4]) {
-  double angle = (degrees * JS_MATH_PI) / 180;
-  double cosine = qx_plan_js_math_round(cos(angle));
-  double sine = qx_plan_js_math_round(sin(angle));
-  m[0] = cosine;
-  m[1] = -sine;
-  m[2] = sine;
-  m[3] = cosine;
+static qx_view_map make_turned_scaled_map(double turn_degrees, double scale,
+                                          double from_x, double from_y,
+                                          double to_x, double to_y) {
+  double angle = (turn_degrees * JS_MATH_PI) / 180;
+  double cosine = round(cos(angle));
+  double sine = round(sin(angle));
+  qx_view_map map;
+  map.x_per_x = cosine * scale;
+  map.x_per_y = -sine * scale;
+  map.y_per_x = sine * scale;
+  map.y_per_y = cosine * scale;
+  map.x_at_origin = to_x - (map.x_per_x * from_x + map.x_per_y * from_y);
+  map.y_at_origin = to_y - (map.y_per_x * from_x + map.y_per_y * from_y);
+  return map;
+}
+
+void qx_view_map_point(const qx_view_map* map, double x, double y,
+                       double* mapped_x, double* mapped_y) {
+  *mapped_x = map->x_at_origin + (map->x_per_x * x + map->x_per_y * y);
+  *mapped_y = map->y_at_origin + (map->y_per_x * x + map->y_per_y * y);
 }
 
 qx_view qx_view_make(const qx_view_input* input) {
@@ -109,23 +123,12 @@ qx_view qx_view_make(const qx_view_input* input) {
   double canvas_centre_x = view.canvas_width_px / 2;
   double canvas_centre_y = view.canvas_height_px / 2;
 
-  view.strip_to_canvas.from_x = view_centre_strip_x;
-  view.strip_to_canvas.from_y = view_centre_strip_y;
-  view.strip_to_canvas.by = 1;
-  fill_turn_matrix_rounded_as_rot_did(input->turn_degrees_clockwise,
-                                      view.strip_to_canvas.m);
-  view.strip_to_canvas.scale = view.canvas_px_per_strip_px;
-  view.strip_to_canvas.to_x = canvas_centre_x;
-  view.strip_to_canvas.to_y = canvas_centre_y;
-
-  view.canvas_to_strip.from_x = canvas_centre_x;
-  view.canvas_to_strip.from_y = canvas_centre_y;
-  view.canvas_to_strip.by = view.canvas_px_per_strip_px;
-  fill_turn_matrix_rounded_as_rot_did(-input->turn_degrees_clockwise,
-                                      view.canvas_to_strip.m);
-  view.canvas_to_strip.scale = 1;
-  view.canvas_to_strip.to_x = view_centre_strip_x;
-  view.canvas_to_strip.to_y = view_centre_strip_y;
+  view.strip_to_canvas = make_turned_scaled_map(
+    input->turn_degrees_clockwise, view.canvas_px_per_strip_px,
+    view_centre_strip_x, view_centre_strip_y, canvas_centre_x, canvas_centre_y);
+  view.canvas_to_strip = make_turned_scaled_map(
+    -input->turn_degrees_clockwise, 1 / view.canvas_px_per_strip_px,
+    canvas_centre_x, canvas_centre_y, view_centre_strip_x, view_centre_strip_y);
   return view;
 }
 
@@ -150,9 +153,11 @@ int qx_view_input_read(const double* numbers, size_t count,
 
 static double* write_map_returning_next_free(const qx_view_map* map,
                                              double* numbers) {
-  const double fields[] = {map->from_x, map->from_y, map->by,   map->m[0],
-                           map->m[1],   map->m[2],   map->m[3], map->scale,
-                           map->to_x,   map->to_y};
+  const double fields[] = {PAGE_MAP_FROM_ORIGIN, PAGE_MAP_FROM_ORIGIN,
+                           PAGE_MAP_UNSCALED,    map->x_per_x,
+                           map->x_per_y,         map->y_per_x,
+                           map->y_per_y,         PAGE_MAP_UNSCALED,
+                           map->x_at_origin,     map->y_at_origin};
   for(size_t i = 0; i < sizeof fields / sizeof fields[0]; i++)
     *numbers++ = fields[i];
   return numbers;

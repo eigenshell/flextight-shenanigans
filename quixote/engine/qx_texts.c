@@ -7,6 +7,7 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_text.h"
 
 #define JS_EXPONENT_AND_NO_TO_FIXED_FROM 1e21
 #define FRACTION_DIGITS_OF_SMALLEST_DOUBLE_2_TO_MINUS_1074 1074
@@ -14,30 +15,11 @@
 #define DOUBLE_ROUND_TRIP_DIGITS 17
 #define MIDDLE_DOT "\xc2\xb7"
 
-typedef int32_t write_function(const void* context, ft_text_buffer* buffer,
-                               ft_err* error);
-
-static int32_t build_text_counted_then_written(write_function* write,
-                                               const void* context, char** text,
-                                               ft_err* error) {
-  ft_text_buffer count = {NULL, 0, 0};
-  if(write(context, &count, error) != 0) return -1;
-  char* built = malloc(count.length + 1);
-  if(built == NULL) return ft_fail(error, "out of memory");
-  /* an empty text: nothing appended writes no NUL */
-  built[0] = 0;
-  ft_text_buffer fill = {built, count.length + 1, 0};
-  /* the same text again: it cannot fail where counting did not */
-  write(context, &fill, error);
-  *text = built;
-  return 0;
-}
-
-static int32_t write_as_json_string(write_function* write, const void* context,
-                                    ft_text_buffer* buffer, ft_err* error) {
-  char* text = NULL;
-  if(build_text_counted_then_written(write, context, &text, error) != 0)
-    return -1;
+static int32_t write_as_json_string(qx_write_function* write,
+                                    const void* context, ft_text_buffer* buffer,
+                                    ft_err* error) {
+  char* text = qx_write_into_new_text(write, context, error);
+  if(text == NULL) return -1;
   qx_json_write_string(text, buffer);
   free(text);
   return 0;
@@ -286,7 +268,8 @@ int32_t qx_texts_dng(const char* words, size_t length, const int32_t* clock,
     return ft_fail(error, "DNG text: the words are no object");
   }
   dng_text dng = {parsed, clock};
-  int32_t rc = build_text_counted_then_written(write_dng, &dng, text, error);
+  *text = qx_write_into_new_text(write_dng, &dng, error);
+  int32_t rc = *text != NULL ? 0 : -1;
   qx_json_free(parsed);
   return rc;
 }
@@ -339,12 +322,15 @@ static bool is_out(const qx_json* block) {
   return qx_json_string_is(qx_json_get(block, "verdict"), "out");
 }
 
-/* the edge result's warnings and marks; context: an edge_block with no
- * block yet */
+typedef struct edge_marks_context {
+  const char* task_name;
+  const qx_json* edge_result;
+} edge_marks_context;
+
 static int32_t write_edge(const void* context, ft_text_buffer* buffer,
                           ft_err* error) {
-  edge_block edge = *(const edge_block*)context;
-  const qx_json* blocks = qx_json_get(edge.edge_result, "blocks");
+  const edge_marks_context* marks = context;
+  const qx_json* blocks = qx_json_get(marks->edge_result, "blocks");
   if(blocks == NULL || blocks->type != QX_JSON_ARRAY) {
     return ft_fail(error, "a list missing in the engine's result");
   }
@@ -353,7 +339,7 @@ static int32_t write_edge(const void* context, ft_text_buffer* buffer,
   for(const qx_json* b = blocks->first; b != NULL; b = b->next) {
     if(is_out(b) == false) continue;
     if(is_first == false) ft_append_text(buffer, ",");
-    edge.block = b;
+    edge_block edge = {marks->task_name, b, marks->edge_result};
     if(write_as_json_string(write_edge_warning, &edge, buffer, error) != 0)
       return -1;
     is_first = false;
@@ -375,8 +361,9 @@ int32_t qx_texts_edge(const char* task_name, const char* result, size_t length,
                       char** text, ft_err* error) {
   qx_json* parsed = NULL;
   if(parse(result, length, &parsed, error) != 0) return -1;
-  edge_block edge = {task_name != NULL ? task_name : "", NULL, parsed};
-  int32_t rc = build_text_counted_then_written(write_edge, &edge, text, error);
+  edge_marks_context marks = {task_name != NULL ? task_name : "", parsed};
+  *text = qx_write_into_new_text(write_edge, &marks, error);
+  int32_t rc = *text != NULL ? 0 : -1;
   qx_json_free(parsed);
   return rc;
 }
@@ -415,8 +402,8 @@ int32_t qx_texts_calibration(const char* result, size_t length,
   qx_json* parsed = NULL;
   if(parse(result, length, &parsed, error) != 0) return -1;
   calibration c = {parsed, is_no_peak_inside_sweep_reach};
-  int32_t rc =
-    build_text_counted_then_written(write_calibration, &c, text, error);
+  *text = qx_write_into_new_text(write_calibration, &c, error);
+  int32_t rc = *text != NULL ? 0 : -1;
   qx_json_free(parsed);
   return rc;
 }
@@ -452,8 +439,8 @@ int32_t qx_texts_redetect(const char* result, size_t length, char** text,
                           ft_err* error) {
   qx_json* parsed = NULL;
   if(parse(result, length, &parsed, error) != 0) return -1;
-  int32_t rc =
-    build_text_counted_then_written(write_redetect, parsed, text, error);
+  *text = qx_write_into_new_text(write_redetect, parsed, error);
+  int32_t rc = *text != NULL ? 0 : -1;
   qx_json_free(parsed);
   return rc;
 }
@@ -510,8 +497,8 @@ int32_t qx_texts_focusmap_warning(const char* load_error_or_null,
     return -1;
   }
   focusmap_boot boot = {load_error_or_null, unknown_list, status_value};
-  int32_t rc =
-    build_text_counted_then_written(write_focusmap_warning, &boot, text, error);
+  *text = qx_write_into_new_text(write_focusmap_warning, &boot, error);
+  int32_t rc = *text != NULL ? 0 : -1;
   qx_json_free(unknown_list);
   qx_json_free(status_value);
   return rc;
@@ -611,14 +598,17 @@ static int32_t write_title(const void* context, ft_text_buffer* buffer,
   return 0;
 }
 
-/* the list again, each resolution with its html and title; context: a
- * resolution whose value is the list */
+typedef struct resolution_list_context {
+  const qx_json* list;
+  const char* why_dmax_unmeasured_or_empty;
+} resolution_list_context;
+
 static int32_t write_resolutions(const void* context, ft_text_buffer* buffer,
                                  ft_err* error) {
-  const resolution* all = context;
+  const resolution_list_context* all = context;
   ft_append_text(buffer, "[");
-  for(const qx_json* r = all->value->first; r != NULL; r = r->next) {
-    if(r != all->value->first) ft_append_text(buffer, ",");
+  for(const qx_json* r = all->list->first; r != NULL; r = r->next) {
+    if(r != all->list->first) ft_append_text(buffer, ",");
     if(qx_json_is_object(r) == false) {
       return ft_fail(error, "resolutions: an entry is no object");
     }
@@ -650,11 +640,11 @@ int32_t qx_texts_resolutions(const char* resolutions, size_t length,
     qx_json_free(parsed);
     return ft_fail(error, "a list missing in the engine's result");
   }
-  resolution all = {parsed, why_dmax_unmeasured_or_empty != NULL
-                              ? why_dmax_unmeasured_or_empty
-                              : ""};
-  int32_t rc =
-    build_text_counted_then_written(write_resolutions, &all, text, error);
+  resolution_list_context all = {parsed, why_dmax_unmeasured_or_empty != NULL
+                                           ? why_dmax_unmeasured_or_empty
+                                           : ""};
+  *text = qx_write_into_new_text(write_resolutions, &all, error);
+  int32_t rc = *text != NULL ? 0 : -1;
   qx_json_free(parsed);
   return rc;
 }

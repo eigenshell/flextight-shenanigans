@@ -27,15 +27,6 @@
 #define JS_MOST_DIGITS_BEFORE_POINT 21
 #define JS_FEWEST_DIGITS_BEFORE_POINT -6
 
-/* The text helpers below are called from a few hundred places: the
- * compiler copying them into each one (inlining) made the page's engine
- * some 40 KB larger, so they stay one copy each. */
-#ifdef __GNUC__
-#define ONE_COPY __attribute__((noinline))
-#else
-#define ONE_COPY
-#endif
-
 typedef struct heap_text {
   char* bytes;
   size_t length;
@@ -43,7 +34,7 @@ typedef struct heap_text {
   bool ran_out_of_memory;
 } heap_text;
 
-static ONE_COPY bool grow_room_for(heap_text* text, size_t more_bytes) {
+static bool grow_room_for(heap_text* text, size_t more_bytes) {
   if(text->ran_out_of_memory) return false;
   if(text->length + more_bytes + 1 <= text->capacity) return true;
   size_t capacity = text->capacity > 0 ? text->capacity : 256;
@@ -58,19 +49,18 @@ static ONE_COPY bool grow_room_for(heap_text* text, size_t more_bytes) {
   return true;
 }
 
-static ONE_COPY void grow_bytes(heap_text* text, const char* bytes,
-                                size_t count) {
+static void grow_bytes(heap_text* text, const char* bytes, size_t count) {
   if(grow_room_for(text, count) == false) return;
   if(count > 0) memcpy(text->bytes + text->length, bytes, count);
   text->length += count;
   text->bytes[text->length] = '\0';
 }
 
-static ONE_COPY void grow_text(heap_text* text, const char* words) {
+static void grow_text(heap_text* text, const char* words) {
   grow_bytes(text, words, strlen(words));
 }
 
-static ONE_COPY void grow_json(heap_text* text, const qx_json* value) {
+static void grow_json(heap_text* text, const qx_json* value) {
   ft_text_buffer count = {NULL, 0, 0};
   qx_json_write(value, &count);
   if(grow_room_for(text, count.length) == false) return;
@@ -79,8 +69,8 @@ static ONE_COPY void grow_json(heap_text* text, const qx_json* value) {
   text->length += count.length;
 }
 
-static ONE_COPY void grow_json_string(heap_text* text, const char* bytes,
-                                      size_t byte_count) {
+static void grow_json_string(heap_text* text, const char* bytes,
+                             size_t byte_count) {
   ft_text_buffer counting_pass = {NULL, 0, 0};
   qx_json_write_string_bytes(bytes, byte_count, &counting_pass);
   if(grow_room_for(text, counting_pass.length) == false) return;
@@ -90,15 +80,15 @@ static ONE_COPY void grow_json_string(heap_text* text, const char* bytes,
   text->length += counting_pass.length;
 }
 
-static ONE_COPY void grow_json_text(heap_text* text, const heap_text* words) {
+static void grow_json_text(heap_text* text, const heap_text* words) {
   grow_json_string(text, words->bytes, words->length);
 }
 
-static ONE_COPY void grow_json_bool(heap_text* text, bool is_true) {
+static void grow_json_bool(heap_text* text, bool is_true) {
   grow_text(text, is_true ? "true" : "false");
 }
 
-static ONE_COPY void grow_json_number(heap_text* text, double number) {
+static void grow_json_number(heap_text* text, double number) {
   qx_json node;
   memset(&node, 0, sizeof node);
   node.type = QX_JSON_NUMBER;
@@ -127,7 +117,7 @@ static void write_shortest_round_trip_scientific(char* scientific,
   }
 }
 
-static ONE_COPY void grow_js_string_of_number(heap_text* text, double number) {
+static void grow_js_string_of_number(heap_text* text, double number) {
   if(isnan(number)) {
     grow_text(text, "NaN");
     return;
@@ -187,8 +177,8 @@ static ONE_COPY void grow_js_string_of_number(heap_text* text, double number) {
   }
 }
 
-static ONE_COPY void grow_js_string_of(heap_text* text,
-                                       const qx_json* value_or_undefined) {
+static void grow_js_string_of(heap_text* text,
+                              const qx_json* value_or_undefined) {
   const qx_json* value = value_or_undefined;
   if(value == NULL) {
     grow_text(text, "undefined");

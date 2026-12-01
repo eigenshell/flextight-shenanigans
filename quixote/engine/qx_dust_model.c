@@ -9,6 +9,7 @@
 #include "ft_endian.h"
 #include "ft_sha256.h"
 #include "ft_text.h"
+#include "qx_text.h"
 
 #define MAGIC "FTDM"
 #define MAGIC_BYTES 4
@@ -352,7 +353,10 @@ uint32_t qx_dust_ellipse_bits_row_major(int32_t radius_0_to_2) {
   return bits;
 }
 
-static void write_layout(const qx_dust_model* model, ft_text_buffer* buffer) {
+static int32_t write_layout(const void* context, ft_text_buffer* buffer,
+                            ft_err* error) {
+  (void)error;
+  const qx_dust_model* model = context;
   ft_append_text(buffer, "{\"widths\":[");
   for(int k = 0; k < QX_DUST_LEVELS; k++) {
     ft_append_format(buffer, "%s%u", k ? "," : "",
@@ -390,14 +394,9 @@ static void write_layout(const qx_dust_model* model, ft_text_buffer* buffer) {
                    (unsigned)qx_dust_ellipse_bits_row_major(0),
                    (unsigned)qx_dust_ellipse_bits_row_major(1),
                    (unsigned)qx_dust_ellipse_bits_row_major(2));
+  return 0;
 }
 
 char* qx_dust_model_layout(const qx_dust_model* model) {
-  ft_text_buffer counting_pass = {NULL, 0, 0};
-  write_layout(model, &counting_pass);
-  char* text = malloc(counting_pass.length + 1);
-  if(text == NULL) return NULL;
-  ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
-  write_layout(model, &filling_pass);
-  return text;
+  return qx_write_into_new_text(write_layout, model, NULL);
 }
