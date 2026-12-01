@@ -125,8 +125,6 @@ typedef char FRAME3F_END_SESSION6_SEQ296339_is_84
 #define STATUS_DATA_READY 0x1060
 #define STATUS_IDLE 0x0000
 
-static bool has_sent_scan_descriptor = false;
-
 void sc_copy_scan_template(sc_scan_template which,
                            uint8_t scan[SC_SET_WINDOW_DESCRIPTOR_BYTES],
                            uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES]) {
@@ -403,7 +401,9 @@ static uint16_t line_bytes_for_the_16_bit_read_length(uint32_t pixels) {
   return (uint16_t)(pixels * BYTES_PER_PIXEL);
 }
 
-void sc_run_reset_session(void) { has_sent_scan_descriptor = false; }
+void sc_run_reset_session(void) {
+  g_has_sent_scan_descriptor_since_the_microcode_started = false;
+}
 
 int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
                     sc_scan_result* result, const sc_message_target* message) {
@@ -440,7 +440,8 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
   }
   int64_t wanted = sc_cap_lines(request->wanted_lines_or_0_for_window, lines);
   uint32_t hold_ms = request->hold_before_calibration_ms;
-  if(has_sent_scan_descriptor == false && hold_ms < request->first_hold_ms) {
+  if(g_has_sent_scan_descriptor_since_the_microcode_started == false &&
+     hold_ms < request->first_hold_ms) {
     hold_ms = request->first_hold_ms;
   }
   uint16_t block_length = line_bytes_for_the_16_bit_read_length(pixels);
@@ -471,13 +472,13 @@ int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
   read_page_burst(message);
   read_faulty_pixels(sinks, message);
   sc_say(message, SC_MESSAGE_OUT, "scan descriptor\n");
-  int32_t response = sc_exchange_set_window(descriptor);
+  int32_t response = sc_send_window(descriptor);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "SetWindow (scan): %s\n",
            io_describe_last_failure(response));
     return -1;
   }
-  has_sent_scan_descriptor = true;
+  g_has_sent_scan_descriptor_since_the_microcode_started = true;
   memcpy(result->descriptor_after_set_window, descriptor,
          sizeof result->descriptor_after_set_window);
 

@@ -85,17 +85,26 @@ const char* sc_name_scanner_ready_status(uint32_t status) {
   }
 }
 
-int32_t sc_exchange_set_window(
-  uint8_t descriptor_overlaid_with_status[SC_SET_WINDOW_DESCRIPTOR_BYTES]) {
+static uint8_t* drop_const_a_data_out_is_only_read(const uint8_t* bytes) {
+  return (uint8_t*)bytes;
+}
+
+int32_t sc_send_window(
+  const uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES]) {
   return io_send_command(CDB_WIN, 10, IO_TO_DEVICE,
-                         descriptor_overlaid_with_status,
+                         drop_const_a_data_out_is_only_read(descriptor),
                          SC_SET_WINDOW_DESCRIPTOR_BYTES, SC_COMMAND_TIMEOUT_MS);
 }
 
-int32_t sc_send_window(const uint8_t* template_descriptor) {
-  uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
-  memcpy(descriptor, template_descriptor, sizeof descriptor);
-  return sc_exchange_set_window(descriptor);
+int32_t sc_write_and_let_the_main_loop_run_it(
+  const uint8_t write_buffer_command[10], const uint8_t* packet,
+  uint32_t packet_length_bytes, uint32_t timeout_ms, uint32_t settle_ms) {
+  int32_t response = io_send_command(write_buffer_command, 10, IO_TO_DEVICE,
+                                     drop_const_a_data_out_is_only_read(packet),
+                                     packet_length_bytes, timeout_ms);
+  if(response < 0) return response;
+  io_sleep_ms(settle_ms);
+  return response;
 }
 
 int32_t sc_read_page(const sc_read_buffer_page* page,

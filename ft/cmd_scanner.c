@@ -70,22 +70,6 @@ int cli_cmd_poll(int n, int quiet) {
   return 0;
 }
 
-static int win_exchange(uint8_t descriptor_then_status[84],
-                        int print_both_sides) {
-  uint8_t send[84];
-  int r, i;
-  memcpy(send, descriptor_then_status, 84);
-  r = sc_exchange_set_window(descriptor_then_status);
-  if(print_both_sides) {
-    printf("  sent:");
-    for(i = 0; i < 84; i++) printf(" %02x", send[i]);
-    printf("\n  recv:");
-    for(i = 0; i < 84; i++) printf(" %02x", descriptor_then_status[i]);
-    printf("\n");
-  }
-  return r;
-}
-
 int cli_send_win(const uint8_t* tmpl, const char* label) {
   int r = sc_send_window(tmpl);
   if(r < 0) printf("SetWindow (%s): %s\n", label, io_describe_last_failure(r));
@@ -93,18 +77,17 @@ int cli_send_win(const uint8_t* tmpl, const char* label) {
 }
 
 int cli_cmd_win(void) {
-  uint8_t desc[84];
-  int r;
+  uint8_t desc[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   sc_copy_idle_window(desc);
-  r = win_exchange(desc, 1);
+  printf("  sent:");
+  for(uint32_t i = 0; i < sizeof desc; i++) printf(" %02x", desc[i]);
+  printf("\n");
+  int r = sc_send_window(desc);
   if(r < 0) {
     printf("SetWindow: %s\n", io_describe_last_failure(r));
     return 1;
   }
-  printf(
-    "SetWindow: %d bytes; device state bytes 0-7 = %02x %02x %02x %02x "
-    "%02x %02x %02x %02x\n",
-    r, desc[0], desc[1], desc[2], desc[3], desc[4], desc[5], desc[6], desc[7]);
+  printf("SetWindow: %d bytes\n", r);
   return 0;
 }
 

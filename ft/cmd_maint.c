@@ -226,17 +226,11 @@ int cli_cmd_maint(int argc, char** argv) {
   printf("data:");
   for(i = 0; i < len; i++) printf(" %02x", buf[i]);
   printf("\n");
-  r = io_send_command(cdb, 10, IO_TO_DEVICE, buf, (uint32_t)len,
-                      SC_COMMAND_TIMEOUT_MS);
+  r = sc_write_and_let_the_main_loop_run_it(cdb, buf, (uint32_t)len,
+                                            SC_COMMAND_TIMEOUT_MS, SETTLE_MS);
   printf("send: %s\n",
          r < 0 ? io_describe_last_failure(r) : "ok (check with peek)");
   if(r < 0) return 1;
-  /* The completed 3b sets "pending" (7639, poll 0800) and the main loop
-   * runs it only while the last CDB opcode (8f42) is still 3b: any
-   * command sent before that (a poll) overwrites 8f42, the packet is
-   * never run and 7639 stays set until the next scan. So stay off the bus
-   * for SETTLE_MS first, then wait for idle. */
-  io_sleep_ms(SETTLE_MS);
   if(wait_idle_printing_polls()) {
     printf("still pending: the write was probably NOT executed\n");
     return 1;

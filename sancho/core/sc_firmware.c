@@ -26,6 +26,8 @@
 #define CHUNK_HEADER_BYTES 10
 #define CHUNK_FIRST_SEGMENT_HIGH_BYTE 0x30
 
+bool g_has_sent_scan_descriptor_since_the_microcode_started;
+
 static int32_t await_microcode_on_this_or_another_candidate(
   const sc_message_target* message, sc_inquiry_report* report) {
   uint32_t start_ms = io_monotonic_ms();
@@ -201,5 +203,6 @@ sc_upload_result sc_upload_microcode(const uint8_t* image, size_t length,
     return SC_UPLOAD_NO_MICROCODE_ANSWER;
   sc_say(message, SC_MESSAGE_OUT,
          "upload complete. Don't upload again until a power cycle\n");
+  g_has_sent_scan_descriptor_since_the_microcode_started = false;
   return SC_UPLOAD_DONE;
 }

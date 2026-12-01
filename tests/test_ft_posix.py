@@ -124,6 +124,56 @@ def test_loader_without_microcode_file_sends_nothing(fake, tmp_path):
     assert all(c[3] == INQUIRY for c in cmds)
 
 
+def test_upload_to_the_running_microcode_tells_no_file_problem(
+        fake, tmp_path):
+    missing = tmp_path / "missing.3xx"
+    r, cmds = run(fake, tmp_path, "upload", str(missing), devs="micro")
+    assert r.returncode == 1
+    assert "device is not the loader" in r.stderr
+    assert str(missing) not in r.stdout + r.stderr
+    assert all(c[3] == INQUIRY for c in cmds)
+
+
+def test_upload_to_the_loader_tells_the_fopen_error_after_its_inquiry(
+        fake, tmp_path):
+    missing = tmp_path / "missing.3xx"
+    r, cmds = run(fake, tmp_path, "upload", str(missing), devs="loader")
+    assert r.returncode == 1
+    assert f"{missing}: No such file or directory\n" in r.stderr
+    assert all(c[3] == INQUIRY for c in cmds)
+
+
+LIVE_TEST_TARGET_WRITE = "3b01000000000000" + "0e00"
+LIVE_TEST_TARGET_READ = "3c0040008eee00000400"
+
+
+def test_live_poke_kept_when_ft_stays_off_the_bus_after_the_write(
+        fake, tmp_path):
+    r, cmds = run(fake, tmp_path, "live", "poke", "8eee", "11223344",
+                  devs="micro-scan")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "(settle 10 ms)" in r.stdout
+    assert "read back: same bytes: PASS" in r.stdout
+    assert [c[3] for c in cmds[-2:]] == [LIVE_TEST_TARGET_WRITE,
+                                         LIVE_TEST_TARGET_READ]
+
+
+def test_live_poke_lost_when_the_read_back_follows_the_write_at_once(
+        fake, tmp_path):
+    r, cmds = run(fake, tmp_path, "live", "poke", "8eee", "11223344", "0",
+                  devs="micro-scan")
+    assert r.returncode == 1
+    assert "MISMATCH: write lost or not run yet" in r.stdout
+
+
+def test_maint_write_runs_and_leaves_the_scanner_idle(fake, tmp_path):
+    r, cmds = run(fake, tmp_path, "maint", "mem", "4000:7640", "0102",
+                  "--confirm", devs="micro-scan")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "still pending" not in r.stdout
+    assert [c[3] for c in cmds[-2:]] == ["3b010000000000000c00", POLL]
+
+
 def test_stop_sends_end_descriptor_twice(fake, tmp_path):
     r, cmds = run(fake, tmp_path, "stop")
     assert r.returncode == 0, r.stderr

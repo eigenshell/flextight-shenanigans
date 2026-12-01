@@ -2,6 +2,7 @@
 #ifndef SC_INTERNAL_H
 #define SC_INTERNAL_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "io_scsi.h"
@@ -9,6 +10,7 @@
 
 extern uint8_t g_kept_inquiry[SC_KEPT_INQUIRY_LENGTH];
 extern int32_t g_kept_inquiry_length;
+extern bool g_has_sent_scan_descriptor_since_the_microcode_started;
 
 /* the longest message sc_say passes on (with its NUL): room for a whole
  * host path (4096 bytes on Linux; ftio names one when a candidate does
