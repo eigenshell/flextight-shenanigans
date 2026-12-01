@@ -16,7 +16,6 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <psa/crypto.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,17 +71,9 @@ struct tls_session {
   int fd;
 };
 
-/* mbedTLS one call at a time (the dev box's 4.x is built without
- * MBEDTLS_THREADING_C, and the config, key and PSA are shared); the bio
- * never waits on its socket, so a stalled peer holds no one */
-static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static mbedtls_ssl_config g_conf;
 static mbedtls_x509_crt g_cert;
 static mbedtls_pk_context g_key;
-
-void tls_lock(void) { pthread_mutex_lock(&g_mu); }
-
-void tls_unlock(void) { pthread_mutex_unlock(&g_mu); }
 
 static void add_name(names* n, const char* text) {
   for(size_t i = 0; i < n->count; i++) {
@@ -416,16 +407,14 @@ tls_session* tls_start(int fd) {
   tls_session* t = malloc(sizeof *t);
   if(t == NULL) return NULL;
   t->fd = fd;
-  pthread_mutex_lock(&g_mu);
   mbedtls_ssl_init(&t->ssl);
   int code = mbedtls_ssl_setup(&t->ssl, &g_conf);
   if(code == 0) {
     mbedtls_ssl_set_bio(&t->ssl, t, bio_send_never_waiting,
                         bio_receive_never_waiting, NULL);
   }
-  if(code != 0) mbedtls_ssl_free(&t->ssl);
-  pthread_mutex_unlock(&g_mu);
   if(code != 0) {
+    mbedtls_ssl_free(&t->ssl);
     free(t);
     return NULL;
   }
@@ -433,27 +422,21 @@ tls_session* tls_start(int fd) {
 }
 
 int tls_handshake(tls_session* t, bool* wants_write) {
-  pthread_mutex_lock(&g_mu);
   int code = mbedtls_ssl_handshake(&t->ssl);
-  pthread_mutex_unlock(&g_mu);
   if(code == 0) return 0;
   int answer = as_loop_answer(code, wants_write);
   return answer == TLS_AGAIN ? TLS_AGAIN : -1;
 }
 
 int tls_read(tls_session* t, char* b, size_t n, bool* wants_write) {
-  pthread_mutex_lock(&g_mu);
   int got = mbedtls_ssl_read(&t->ssl, (unsigned char*)b, n);
-  pthread_mutex_unlock(&g_mu);
   *wants_write = false;
   if(got > 0) return got;
   return as_loop_answer(got, wants_write);
 }
 
 int tls_write(tls_session* t, const char* b, size_t n, bool* wants_write) {
-  pthread_mutex_lock(&g_mu);
   int sent = mbedtls_ssl_write(&t->ssl, (const unsigned char*)b, n);
-  pthread_mutex_unlock(&g_mu);
   *wants_write = false;
   if(sent > 0) return sent;
   int answer = as_loop_answer(sent, wants_write);
@@ -461,17 +444,12 @@ int tls_write(tls_session* t, const char* b, size_t n, bool* wants_write) {
 }
 
 bool tls_has_pending(tls_session* t) {
-  pthread_mutex_lock(&g_mu);
-  bool is_pending = mbedtls_ssl_get_bytes_avail(&t->ssl) > 0;
-  pthread_mutex_unlock(&g_mu);
-  return is_pending;
+  return mbedtls_ssl_get_bytes_avail(&t->ssl) > 0;
 }
 
 void tls_end(tls_session* t) {
   if(t == NULL) return;
-  pthread_mutex_lock(&g_mu);
   (void)mbedtls_ssl_close_notify(&t->ssl);
   mbedtls_ssl_free(&t->ssl);
-  pthread_mutex_unlock(&g_mu);
   free(t);
 }

@@ -5,11 +5,8 @@
 #include "task.h"
 
 #include <inttypes.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <unistd.h>
-
-static pthread_mutex_t temp_file_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int rename_over_or_remove(const char* temp_path, const char* path,
                                  int write_failed) {
@@ -33,18 +30,12 @@ static int write_whole_through_temp_file(const char* path, const char* bytes,
      sizeof temp_path) {
     return -1;
   }
-  pthread_mutex_lock(&temp_file_lock);
   f = fopen(temp_path, "wb");
-  if(!f) {
-    pthread_mutex_unlock(&temp_file_lock);
-    return -1;
-  }
+  if(!f) return -1;
   rc = fwrite(bytes, 1, length_bytes, f) != length_bytes;
   if(is_flushed_to_disk) rc |= flush_to_disk(f) != 0;
   rc |= fclose(f) != 0;
-  rc = rename_over_or_remove(temp_path, path, rc);
-  pthread_mutex_unlock(&temp_file_lock);
-  return rc;
+  return rename_over_or_remove(temp_path, path, rc);
 }
 
 int task_write_file(const char* path, const char* bytes, size_t length_bytes) {

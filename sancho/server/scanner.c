@@ -2,7 +2,6 @@
 #include "scanner.h"
 
 #include <errno.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,12 +15,13 @@
 #include "microcode.h"
 #include "sc_firmware.h"
 #include "sc_motion.h"
+#include "sc_thread.h"
 #include "sc_window.h"
 
 #define MICROCODE_BYTES (FT_UPLOAD_CHUNK_BYTES * FT_UPLOAD_CHUNK_COUNT)
 #define MESSAGE_CAPACITY_BYTES (IO_PATH_MAX + 512)
 
-static pthread_mutex_t g_scanner_lock = PTHREAD_MUTEX_INITIALIZER;
+static sc_lock g_scanner_lock;
 static scanner_config g_config;
 static bool g_must_reopen_before_next = true;
 static bool g_is_lamp_cold_after_upload;
@@ -38,6 +38,7 @@ static bool g_is_repeat_of_last_failure;
 static char g_last_open_failure_reason[MICROCODE_ERROR_CAPACITY_BYTES];
 
 void scanner_init(const scanner_config* config_outliving_the_run) {
+  sc_lock_init(&g_scanner_lock, "scanner", SC_LOCK_SCANNER);
   g_config = *config_outliving_the_run;
 }
 
@@ -203,13 +204,13 @@ static int32_t reopen(void) {
 }
 
 int32_t scanner_open(void) {
-  pthread_mutex_lock(&g_scanner_lock);
+  sc_lock_take(&g_scanner_lock);
   int32_t answer = reopen();
   if(answer == 0 && g_is_lamp_cold_after_upload) {
     g_first_hold_ms = SCANNER_COLD_LAMP_HOLD_MS;
   }
   g_is_lamp_cold_after_upload = false;
-  pthread_mutex_unlock(&g_scanner_lock);
+  sc_lock_give(&g_scanner_lock);
   return answer;
 }
 
@@ -220,7 +221,7 @@ static void forget_last_failure_so_this_open_is_said(void) {
 }
 
 int32_t scanner_bring_up(char reason[MICROCODE_ERROR_CAPACITY_BYTES]) {
-  pthread_mutex_lock(&g_scanner_lock);
+  sc_lock_take(&g_scanner_lock);
   int32_t answer = 0;
   if(g_must_reopen_before_next) {
     forget_last_failure_so_this_open_is_said();
@@ -230,7 +231,7 @@ int32_t scanner_bring_up(char reason[MICROCODE_ERROR_CAPACITY_BYTES]) {
     snprintf(reason, MICROCODE_ERROR_CAPACITY_BYTES, "%s",
              g_last_open_failure_reason);
   }
-  pthread_mutex_unlock(&g_scanner_lock);
+  sc_lock_give(&g_scanner_lock);
   return answer;
 }
 
@@ -262,7 +263,7 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
                                      const sc_task_context* task,
                                      sc_scan_result* result) {
   (void)context;
-  pthread_mutex_lock(&g_scanner_lock);
+  sc_lock_take(&g_scanner_lock);
   sc_window_outcome outcome = SC_WINDOW_FAILED;
   if(reopen_if_lost_and_say_if_ready()) {
     outcome =
@@ -272,7 +273,7 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
   } else {
     memset(result, 0, sizeof *result);
   }
-  pthread_mutex_unlock(&g_scanner_lock);
+  sc_lock_give(&g_scanner_lock);
   return outcome;
 }
 
@@ -281,7 +282,7 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
                                       const sc_task_context* task,
                                       sc_scan_result* result) {
   (void)context;
-  pthread_mutex_lock(&g_scanner_lock);
+  sc_lock_take(&g_scanner_lock);
   sc_window_outcome outcome = SC_WINDOW_FAILED;
   if(reopen_if_lost_and_say_if_ready()) {
     outcome = sc_scan_preview(
@@ -290,19 +291,19 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
   } else {
     memset(result, 0, sizeof *result);
   }
-  pthread_mutex_unlock(&g_scanner_lock);
+  sc_lock_give(&g_scanner_lock);
   return outcome;
 }
 
 static int32_t park(void* context, const sc_message_target* message) {
   (void)context;
-  pthread_mutex_lock(&g_scanner_lock);
+  sc_lock_take(&g_scanner_lock);
   int32_t answer = -1;
   if(reopen_if_lost_and_say_if_ready()) {
     answer = sc_park(message);
     if(answer != 0) g_must_reopen_before_next = true;
   }
-  pthread_mutex_unlock(&g_scanner_lock);
+  sc_lock_give(&g_scanner_lock);
   return answer;
 }
 
@@ -316,8 +317,8 @@ sc_queue_scanner scanner_for_queue(void) {
 }
 
 void scanner_close(void) {
-  pthread_mutex_lock(&g_scanner_lock);
+  sc_lock_take(&g_scanner_lock);
   close_scanner();
   g_must_reopen_before_next = true;
-  pthread_mutex_unlock(&g_scanner_lock);
+  sc_lock_give(&g_scanner_lock);
 }

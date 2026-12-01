@@ -322,7 +322,7 @@ void sc_queue_init(sc_queue* queue, const sc_queue_config* config) {
   memset(queue, 0, sizeof *queue);
   queue->config = *config;
   queue->next_id = 1;
-  sc_lock_init(&queue->lock);
+  sc_lock_init(&queue->lock, "queue", SC_LOCK_MAY_NEST_UNDER_SCANNER);
 }
 
 void sc_queue_destroy(sc_queue* queue) { sc_lock_destroy(&queue->lock); }

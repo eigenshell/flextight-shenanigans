@@ -4,12 +4,10 @@
 #endif
 #include "update.h"
 
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "control.h"
 #include "http.h"
@@ -40,7 +38,13 @@ typedef char download_chunk_fits_uint32
 #define MANIFEST_READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE \
   (SC_UPDATE_MANIFEST_MAX + 1)
 
-static pthread_mutex_t g_update_lock = PTHREAD_MUTEX_INITIALIZER;
+typedef enum {
+  INSTALL_IDLE,
+  INSTALL_DOWNLOADING,
+  INSTALL_VERIFYING,
+  INSTALL_RESTARTING_WHEN_IDLE
+} install_step;
+
 static bool g_is_on;
 static const char* g_update_folder;
 static uint8_t g_public_key[SC_UPDATE_PUBLIC_KEY_BYTES];
@@ -52,13 +56,9 @@ static sc_update_config g_config;
 static sc_update g_update;
 static uint32_t g_last_check_ms;
 static char g_image_path[PATH_MAX_BYTES];
-
-static void sleep_ms(uint32_t milliseconds) {
-  struct timespec wait;
-  wait.tv_sec = milliseconds / 1000;
-  wait.tv_nsec = (long)(milliseconds % 1000) * 1000000L;
-  nanosleep(&wait, NULL);
-}
+static install_step g_install_step;
+static FILE* g_image_or_null;
+static uint32_t g_next_step_ms;
 
 static bool is_inside_slot(uint32_t offset, uint32_t length) {
   return offset <= SLOT_BYTES && length <= SLOT_BYTES - offset;
@@ -138,7 +138,7 @@ static int read_public_key(const char* dir) {
 typedef char manifest_read_limit_fits_uint32
   [MANIFEST_READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE <= UINT32_MAX ? 1 : -1];
 
-static void check_channel_under_lock(void) {
+static void check_channel(void) {
   ft_err error;
   static char text[MANIFEST_READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE];
   char path[PATH_MAX_BYTES];
@@ -158,7 +158,7 @@ static void check_channel_under_lock(void) {
   sc_update_take_manifest(&g_update, text, (uint32_t)length);
 }
 
-static void restart_in_this_process_under_lock(void) {
+static void restart_in_this_process(void) {
   sc_update_channel channel = g_update.channel;
   snprintf(g_current_version, sizeof g_current_version, "%s",
            g_update.available.version);
@@ -167,55 +167,96 @@ static void restart_in_this_process_under_lock(void) {
   printf("ftwebd: update: restarted into %s build %lu (same process)\n",
          g_current_version, (unsigned long)g_config.running_build);
   fflush(stdout);
-  check_channel_under_lock();
+  check_channel();
 }
 
-static void* download_verify_then_restart_when_idle(void* argument) {
-  static uint8_t chunk[DOWNLOAD_CHUNK_BYTES_NOT_WHOLE_PAGES];
-  (void)argument;
-  FILE* file = fopen(g_image_path, "rb");
-  if(file == NULL) {
-    pthread_mutex_lock(&g_update_lock);
-    sc_update_fail_download(&g_update, "the image is not on the server");
-    pthread_mutex_unlock(&g_update_lock);
-    return NULL;
-  }
-  bool is_going = true;
-  while(is_going) {
-    size_t length = fread(chunk, 1, sizeof chunk, file);
-    if(length == 0) break;
-    pthread_mutex_lock(&g_update_lock);
-    is_going = sc_update_add(&g_update, chunk, (uint32_t)length) == 0;
-    pthread_mutex_unlock(&g_update_lock);
-    sleep_ms(DOWNLOAD_PAUSE_MS);
-  }
-  bool is_read_error = ferror(file) != 0;
-  fclose(file);
-  pthread_mutex_lock(&g_update_lock);
-  if(is_going && is_read_error) {
+static void go_on_after_ms(install_step step, uint32_t now_ms,
+                           uint32_t pause_ms) {
+  g_install_step = step;
+  g_next_step_ms = now_ms + pause_ms;
+}
+
+static void end_download_then_verify(uint32_t now_ms) {
+  bool is_read_error = ferror(g_image_or_null) != 0;
+  fclose(g_image_or_null);
+  g_image_or_null = NULL;
+  if(is_read_error) {
     sc_update_fail_download(&g_update, "the image's download broke");
-  } else if(is_going) {
+  } else {
     sc_update_finish(&g_update);
   }
-  while(sc_update_verify_step(&g_update) == SC_UPDATE_VERIFYING) {
-    pthread_mutex_unlock(&g_update_lock);
-    sleep_ms(VERIFY_STEP_PAUSE_MS);
-    pthread_mutex_lock(&g_update_lock);
+  go_on_after_ms(INSTALL_VERIFYING, now_ms, 0);
+}
+
+static void download_a_chunk(uint32_t now_ms) {
+  static uint8_t chunk[DOWNLOAD_CHUNK_BYTES_NOT_WHOLE_PAGES];
+  if(g_image_or_null == NULL) g_image_or_null = fopen(g_image_path, "rb");
+  if(g_image_or_null == NULL) {
+    sc_update_fail_download(&g_update, "the image is not on the server");
+    g_install_step = INSTALL_IDLE;
+    return;
   }
-  bool is_ready = g_update.state == SC_UPDATE_READY;
-  pthread_mutex_unlock(&g_update_lock);
-  if(is_ready == false) return NULL;
-  sleep_ms(READY_LASTS_BEFORE_RESTART_MS);
-  for(;;) {
-    pthread_mutex_lock(&g_update_lock);
-    if(sc_update_may_restart(&g_update)) {
-      restart_in_this_process_under_lock();
-      pthread_mutex_unlock(&g_update_lock);
-      return NULL;
-    }
-    pthread_mutex_unlock(&g_update_lock);
-    sleep_ms(IDLE_GATE_POLL_MS);
+  size_t length = fread(chunk, 1, sizeof chunk, g_image_or_null);
+  if(length == 0) {
+    end_download_then_verify(now_ms);
+    return;
   }
+  if(sc_update_add(&g_update, chunk, (uint32_t)length) != 0) {
+    fclose(g_image_or_null);
+    g_image_or_null = NULL;
+    g_install_step = INSTALL_IDLE;
+    return;
+  }
+  go_on_after_ms(INSTALL_DOWNLOADING, now_ms, DOWNLOAD_PAUSE_MS);
+}
+
+static void verify_a_step(uint32_t now_ms) {
+  switch(sc_update_verify_step(&g_update)) {
+    case SC_UPDATE_VERIFYING:
+      go_on_after_ms(INSTALL_VERIFYING, now_ms, VERIFY_STEP_PAUSE_MS);
+      return;
+    case SC_UPDATE_READY:
+      go_on_after_ms(INSTALL_RESTARTING_WHEN_IDLE, now_ms,
+                     READY_LASTS_BEFORE_RESTART_MS);
+      return;
+    case SC_UPDATE_IDLE:
+    case SC_UPDATE_CHECKING:
+    case SC_UPDATE_DOWNLOADING:
+    case SC_UPDATE_FAILED:
+      g_install_step = INSTALL_IDLE;
+      return;
+  }
+}
+
+static void restart_once_idle(uint32_t now_ms) {
+  if(sc_update_may_restart(&g_update) == false) {
+    go_on_after_ms(INSTALL_RESTARTING_WHEN_IDLE, now_ms, IDLE_GATE_POLL_MS);
+    return;
+  }
+  restart_in_this_process();
+  g_install_step = INSTALL_IDLE;
+}
+
+uint32_t update_step_then_ms_until_next(uint32_t now_ms) {
+  if(g_install_step == INSTALL_IDLE) return UPDATE_NO_STEP_DUE;
+  int32_t ms_until_due = (int32_t)(g_next_step_ms - now_ms);
+  if(ms_until_due > 0) return (uint32_t)ms_until_due;
+  switch(g_install_step) {
+    case INSTALL_IDLE:
+      break;
+    case INSTALL_DOWNLOADING:
+      download_a_chunk(now_ms);
+      break;
+    case INSTALL_VERIFYING:
+      verify_a_step(now_ms);
+      break;
+    case INSTALL_RESTARTING_WHEN_IDLE:
+      restart_once_idle(now_ms);
+      break;
+  }
+  if(g_install_step == INSTALL_IDLE) return UPDATE_NO_STEP_DUE;
+  int32_t ms_until_next = (int32_t)(g_next_step_ms - now_ms);
+  return ms_until_next > 0 ? (uint32_t)ms_until_next : 0;
 }
 
 static void tell_page_update_changed(void* events) {
@@ -250,10 +291,9 @@ int update_init(const char* update_folder_outliving_the_run,
   g_config.busy_context = idle_gate_queue;
   g_config.on_status_changed_or_null = tell_page_update_changed;
   g_config.status_changed_context = events_told_of_each_change;
-  pthread_mutex_lock(&g_update_lock);
   g_update_folder = update_folder_outliving_the_run;
   sc_update_init(&g_update, &g_config, SC_UPDATE_CHANNEL_RELEASE);
-  check_channel_under_lock();
+  check_channel();
   g_is_on = true;
   const char* said = "up to date";
   if(g_update.has_available) said = g_update.available.version;
@@ -261,33 +301,24 @@ int update_init(const char* update_folder_outliving_the_run,
   printf("ftwebd: update: %s build %lu, from %s, release channel: %s\n",
          g_current_version, (unsigned long)g_config.running_build,
          update_folder_outliving_the_run, said);
-  pthread_mutex_unlock(&g_update_lock);
   return 0;
 }
 
-bool update_is_on(void) {
-  pthread_mutex_lock(&g_update_lock);
-  bool is_on = g_is_on;
-  pthread_mutex_unlock(&g_update_lock);
-  return is_on;
-}
+bool update_is_on(void) { return g_is_on; }
 
 void update_current_version(char* out, size_t capacity) {
-  pthread_mutex_lock(&g_update_lock);
   snprintf(out, capacity, "%s", g_current_version);
-  pthread_mutex_unlock(&g_update_lock);
 }
 
-static char* status_json_under_lock_for_the_caller_to_free(int32_t* length) {
+static char* status_json_for_the_caller_to_free(int32_t* length) {
   char* json = malloc(SC_UPDATE_STATUS_MAX);
   if(json == NULL) return NULL;
   *length = sc_update_write_status(&g_update, json, SC_UPDATE_STATUS_MAX);
   return json;
 }
 
-static void send_status_after_the_lock_is_given_back(sc_api_reply* reply,
-                                                     int code, char* json,
-                                                     int32_t length) {
+static void send_status(sc_api_reply* reply, int code, char* json,
+                        int32_t length) {
   if(json == NULL || length < 0) {
     free(json);
     sc_api_reply_error(reply, 500, "out of memory");
@@ -299,16 +330,14 @@ static void send_status_after_the_lock_is_given_back(sc_api_reply* reply,
 
 static void answer_status(sc_api_reply* reply) {
   int32_t length = -1;
-  pthread_mutex_lock(&g_update_lock);
   uint32_t age_ms = control_clock(NULL) - g_last_check_ms;
   bool is_settled =
     g_update.state == SC_UPDATE_IDLE || g_update.state == SC_UPDATE_FAILED;
   if(is_settled && age_ms >= FAKE_RECHECK_ON_STATUS_READ_AFTER_MS) {
-    check_channel_under_lock();
+    check_channel();
   }
-  char* json = status_json_under_lock_for_the_caller_to_free(&length);
-  pthread_mutex_unlock(&g_update_lock);
-  send_status_after_the_lock_is_given_back(reply, 200, json, length);
+  char* json = status_json_for_the_caller_to_free(&length);
+  send_status(reply, 200, json, length);
 }
 
 static int set_image_path_from_the_url_file_name(const char* url) {
@@ -329,48 +358,33 @@ static int set_image_path_from_the_url_file_name(const char* url) {
 
 static void install(sc_api_reply* reply) {
   int32_t length = -1;
-  pthread_mutex_lock(&g_update_lock);
   switch(sc_update_begin_install(&g_update)) {
     case SC_UPDATE_INSTALL_STARTED: {
-      pthread_t thread;
       if(set_image_path_from_the_url_file_name(g_update.available.url) != 0) {
         sc_update_fail_download(&g_update, "the image's url names no file");
-      } else if(pthread_create(&thread, NULL,
-                               download_verify_then_restart_when_idle,
-                               NULL) != 0) {
-        sc_update_fail_download(&g_update, "the download did not start");
       } else {
-        pthread_detach(thread);
+        go_on_after_ms(INSTALL_DOWNLOADING, control_now_ms(), 0);
       }
-      char* json = status_json_under_lock_for_the_caller_to_free(&length);
-      pthread_mutex_unlock(&g_update_lock);
-      send_status_after_the_lock_is_given_back(reply, 202, json, length);
+      char* json = status_json_for_the_caller_to_free(&length);
+      send_status(reply, 202, json, length);
       return;
     }
     case SC_UPDATE_INSTALL_BUSY:
-      pthread_mutex_unlock(&g_update_lock);
       sc_api_reply_error(
         reply, 409,
         "a task is queued, running or waiting: install when the "
         "scanner is idle");
       return;
     case SC_UPDATE_INSTALL_NONE:
-      pthread_mutex_unlock(&g_update_lock);
       sc_api_reply_error(reply, 409, "no update available");
       return;
     case SC_UPDATE_INSTALL_NOT_IDLE:
-      pthread_mutex_unlock(&g_update_lock);
       sc_api_reply_error(reply, 409, "the update is not idle");
       return;
-    case SC_UPDATE_INSTALL_FAILED: {
-      char reason[sizeof g_update.error.message];
-      snprintf(reason, sizeof reason, "%s", g_update.error.message);
-      pthread_mutex_unlock(&g_update_lock);
-      sc_api_reply_error(reply, 500, reason);
+    case SC_UPDATE_INSTALL_FAILED:
+      sc_api_reply_error(reply, 500, g_update.error.message);
       return;
-    }
   }
-  pthread_mutex_unlock(&g_update_lock);
 }
 
 static void change_channel(sc_api_reply* reply, const http_req* r) {
@@ -387,16 +401,13 @@ static void change_channel(sc_api_reply* reply, const http_req* r) {
     sc_api_reply_error(reply, 422, "channel must be release or main");
     return;
   }
-  pthread_mutex_lock(&g_update_lock);
   if(sc_update_set_channel(&g_update, channel, &error) != 0) {
-    pthread_mutex_unlock(&g_update_lock);
     sc_api_reply_error(reply, 409, error.message);
     return;
   }
-  check_channel_under_lock();
-  char* json = status_json_under_lock_for_the_caller_to_free(&length);
-  pthread_mutex_unlock(&g_update_lock);
-  send_status_after_the_lock_is_given_back(reply, 200, json, length);
+  check_channel();
+  char* json = status_json_for_the_caller_to_free(&length);
+  send_status(reply, 200, json, length);
 }
 
 void update_route(sc_api_reply* reply, const http_req* r, int segment_count,

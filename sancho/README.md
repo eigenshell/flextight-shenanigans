@@ -80,7 +80,12 @@ queue's head until answered, timed out or deleted. Beside it:
 `sc_ledger.h` (the last 4 ended tasks, 16 bytes each, in RAM only),
 `sc_session.h` (one controller at a time; a controller gone during a job
 ends the job) and `sc_thread.h` (the lock and thread seam, pthreads
-here).
+here). No lock is taken while another is held, except the few named
+`SC_LOCK_MAY_NEST_UNDER_SCANNER` under the scanner's own lock (ftwebd's
+`scanner.c`). Each test and `ftwebd_fake` link `posix/sc_thread_checked.o`
+(`SC_LOCK_CHECKS`), which checks that rule on every take and aborts naming
+both locks; a sanitizer build (`-fsanitize` in `CFLAGS`) compiles the check
+into `libsancho.a` too. Plain builds and the Pico leave it out.
 Sancho keeps no scan file: a task's lines go to the page through
 `sc_data.h`, a fixed 256 KiB ring of records (the wire is at its top)
 that the page acks; a full ring holds the scan, so the scanner pauses.

@@ -48,7 +48,13 @@ static inline bool sc_atomic_flag_is_set(const sc_atomic_flag* flag) {
   return __atomic_load_n(&flag->value, __ATOMIC_SEQ_CST) != 0;
 }
 
-void sc_lock_init(sc_lock* lock);
+typedef enum sc_lock_nesting {
+  SC_LOCK_HELD_ALONE,
+  SC_LOCK_MAY_NEST_UNDER_SCANNER,
+  SC_LOCK_SCANNER
+} sc_lock_nesting;
+
+void sc_lock_init(sc_lock* lock, const char* name, sc_lock_nesting nesting);
 
 void sc_lock_destroy(sc_lock* lock);
 
@@ -59,6 +65,14 @@ void sc_lock_give(sc_lock* lock);
 void sc_lock_wait(sc_lock* held_lock, uint32_t timeout_ms_or_earlier);
 
 void sc_lock_wake(sc_lock* held_lock);
+
+#ifdef SC_LOCK_CHECKS
+typedef void sc_lock_failure_function(const char* held_name,
+                                      const char* taken_name);
+
+sc_lock_failure_function* sc_lock_set_failure(
+  sc_lock_failure_function* failure);
+#endif
 
 int32_t sc_thread_start(sc_thread* thread, void (*function)(void* argument),
                         void* argument);

@@ -76,7 +76,7 @@ void sc_pico_flash_note_core1_pausable(void) {}
 bool sc_pico_flash_is_core1_running(void) { return true; }
 
 static void start_waiting(sc_lock* lock) {
-  sc_lock_init(lock);
+  sc_lock_init(lock, "test", SC_LOCK_HELD_ALONE);
   g_is_event_set = false;
   g_timeouts = 0;
   sc_lock_take(lock);

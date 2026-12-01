@@ -47,8 +47,6 @@
 2 quixote/www/viewer.js
 1 sancho/api/sc_api.h
 1 sancho/api/sc_api_reply.c
-3 sancho/api/sc_conn.h
-2 sancho/api/sc_ws.h
 11 sancho/core/sancho.h
 2 sancho/core/sc_commands.h
 3 sancho/core/sc_data.h
@@ -76,15 +74,9 @@
 2 sancho/pico/sc_pico_store.h
 3 sancho/pico/sc_pico_tls.c
 10 sancho/pico/sc_pico_wifi.c
-5 sancho/server/control.h
 5 sancho/server/ftwebd.c
 1 sancho/server/ftwebd.service
-1 sancho/server/loop.c
-3 sancho/server/microcode.h
 4 sancho/server/scanner.c
-4 sancho/server/scanner.h
-3 sancho/server/tls.c
-3 sancho/server/tls.h
 4 sancho/setup/portal/setup.html
 1 sancho/setup/sc_microcode.c
 10 sancho/setup/sc_microcode.h

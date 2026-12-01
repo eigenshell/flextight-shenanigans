@@ -14,6 +14,9 @@ CORE = $(addprefix core/,sc_connect.c sc_commands.c sc_firmware.c \
 	sc_window.c sc_holder_code.c sc_task.c sc_queue.c sc_ledger.c \
 	sc_session.c sc_focusmap.c sc_data.c)
 POSIX = posix/sc_thread.c
+LOCK_CHECKS_CFLAGS = -DSC_LOCK_CHECKS
+IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
+CHECKED_THREAD = posix/sc_thread_checked.o
 API = $(addprefix api/,sc_http.c sc_ws.c sc_body.c sc_api_reply.c sc_api.c \
 	sc_api_socket.c sc_events.c sc_caps.c sc_conn.c)
 SRC = $(CORE) $(POSIX) $(API)
@@ -156,7 +159,11 @@ core/%.o: core/%.c
 	$(CC) $(CFLAGS) $(DEPFLAGS) $(CORE_INC) -c -o $@ $<
 
 posix/%.o: posix/%.c
-	$(CC) $(CFLAGS) $(DEPFLAGS) $(CORE_INC) -c -o $@ $<
+	$(CC) $(CFLAGS) $(if $(IS_SANITIZER_BUILD),$(LOCK_CHECKS_CFLAGS)) \
+		$(DEPFLAGS) $(CORE_INC) -c -o $@ $<
+
+$(CHECKED_THREAD): posix/sc_thread.c
+	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(DEPFLAGS) $(CORE_INC) -c -o $@ $<
 
 api/%.o: api/%.c
 	$(CC) $(CFLAGS) $(DEPFLAGS) $(API_INC) -c -o $@ $<
@@ -181,21 +188,26 @@ $(CHECK)/setup/%_page.o: setup/portal/%_page.c
 
 SC_FIXTURES ?= ../notes/fixtures/sancho
 FAKE = $(FTIO)/test/ftio_fake.c
-TEST_LIBS = libsancho.a $(SCANNER_A) $(TLS_LIBS) -lm -pthread
+TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(SCANNER_A) $(TLS_LIBS) -lm \
+	-pthread
 FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
 WINDOW_LOG = core/test/window.log
 CORE_TESTS = core/test/test_window core/test/test_ledger \
 	core/test/test_session core/test/test_queue core/test/test_focusmap \
-	core/test/test_data
+	core/test/test_data core/test/test_lock
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 TESTS = $(CORE_TESTS) $(API_TESTS)
 
-$(CORE_TESTS): %: %.c $(FAKE) libsancho.a $(SCANNER_A) $(LIBFT)/test/ftest.h
-	$(CC) $(CFLAGS) $(CORE_INC) -I$(LIBFT) -o $@ $< $(FAKE) $(TEST_LIBS)
+TEST_PREREQUISITES = $(FAKE) $(CHECKED_THREAD) libsancho.a $(SCANNER_A) \
+	$(LIBFT)/test/ftest.h
+$(CORE_TESTS): %: %.c $(TEST_PREREQUISITES)
+	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(CORE_INC) -I$(LIBFT) -o $@ $< \
+		$(FAKE) $(TEST_LIBS)
 
-$(API_TESTS): %: %.c $(FAKE) libsancho.a $(SCANNER_A) $(LIBFT)/test/ftest.h
-	$(CC) $(CFLAGS) $(API_INC) -I$(LIBFT) -o $@ $< $(FAKE) $(TEST_LIBS)
+$(API_TESTS): %: %.c $(TEST_PREREQUISITES)
+	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) -I$(LIBFT) -o $@ $< \
+		$(FAKE) $(TEST_LIBS)
 
 SETUP_INC = -Icore -Isetup -I$(LIBFT)
 PORTAL_PAGE = setup/portal/sc_portal_page.c
@@ -258,6 +270,7 @@ test: $(TESTS) test-setup test-update contract
 	./core/test/test_session
 	./core/test/test_queue
 	./core/test/test_focusmap
+	./core/test/test_lock
 	./core/test/test_data
 	./api/test/test_http
 	./api/test/test_ws
@@ -274,7 +287,8 @@ test: $(TESTS) test-setup test-update contract
 
 clean:
 	rm -rf build
-	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
+	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
+		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
 		$(SETUP_TESTS) $(PORTAL_PAGE) $(MICROCODE_TESTS) \
 		$(MICROCODE_PAGE) $(UPDATE_TESTS)
 
@@ -282,5 +296,6 @@ FORCE:
 .PHONY: all check-core contract purity-core layering built test test-setup \
 	test-update clean FORCE
 
-HEADER_DEPENDENCY_RULES_IF_BUILT = $(OBJ:.o=.d) $(CONTRACT_OBJ_PLAIN:.o=.d)
+HEADER_DEPENDENCY_RULES_IF_BUILT = $(OBJ:.o=.d) $(CHECKED_THREAD:.o=.d) \
+	$(CONTRACT_OBJ_PLAIN:.o=.d)
 -include $(HEADER_DEPENDENCY_RULES_IF_BUILT)

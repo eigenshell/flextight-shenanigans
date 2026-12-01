@@ -10,6 +10,7 @@
 
 #define LOOP_KEPT_CONNECTION_IDLE_MS 30000
 #define LOOP_CONNECTIONS_MAX 64
+#define LOOP_NO_TICK_DUE UINT32_MAX
 
 typedef sc_api_route_result loop_route_function(const sc_conn_request* request,
                                                 sc_api_reply* reply);
@@ -19,7 +20,7 @@ typedef struct loop_config {
   bool is_tls;
   sc_api* api;
   loop_route_function* route;
-  void (*tick_every_turn)(void);
+  uint32_t (*tick_then_ms_until_next)(void);
 } loop_config;
 
 int loop_init(void);

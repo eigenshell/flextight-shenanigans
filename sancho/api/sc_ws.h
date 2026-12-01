@@ -52,8 +52,6 @@ typedef enum {
 
 int32_t sc_ws_init_crypto(void);
 
-/* The Sec-WebSocket-Accept for client_key (24 characters). 0, or -1:
- * not a key, or the hash failed. Uses PSA: ftwebd holds tls_lock. */
 int32_t sc_ws_accept_key(const char* client_key,
                          char accept[SC_WS_ACCEPT_TEXT]);
 

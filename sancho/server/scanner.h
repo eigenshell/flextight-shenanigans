@@ -2,11 +2,6 @@
 #ifndef FTWEBD_SCANNER_H
 #define FTWEBD_SCANNER_H
 
-/* One lock: every function here (and each of scanner_for_queue's) holds
- * it while it runs, so the executor's scans, a POST's upload
- * (scanner_bring_up, on its own thread) and the stop never meet on the
- * scanner. A scan holds it for the whole scan. */
-
 #include <stdint.h>
 
 #include "microcode.h"

@@ -13,14 +13,6 @@
 
 typedef char out_fits_a_pull[SC_CONN_OUT_BYTES >= SC_API_PULL_MIN ? 1 : -1];
 
-static void enter(const sc_conn* conn) {
-  if(conn->config->enter != NULL) conn->config->enter();
-}
-
-static void leave(const sc_conn* conn) {
-  if(conn->config->leave != NULL) conn->config->leave();
-}
-
 static void give_body(sc_conn* conn) {
   if(conn->body != NULL)
     conn->config->give_body_memory(conn->config->body_context, conn->body);
@@ -31,10 +23,8 @@ static void give_body(sc_conn* conn) {
 
 void sc_conn_close(sc_conn* conn) {
   if(conn->state == SC_CONN_CLOSED) return;
-  enter(conn);
   sc_api_reply_end(&conn->reply);
   if(conn->socket != NULL) sc_api_socket_end(conn->socket);
-  leave(conn);
   conn->socket = NULL;
   give_body(conn);
   conn->state = SC_CONN_CLOSED;
@@ -92,10 +82,8 @@ static void upgrade(sc_conn* conn) {
     refuse(conn, 400, "a bad Sec-WebSocket-Key");
     return;
   }
-  enter(conn);
   conn->socket = sc_api_socket_open(conn->config->api);
   uint32_t alive_ms = sc_api_alive_ms(conn->config->api);
-  leave(conn);
   if(conn->socket == NULL) {
     refuse(conn, 503, "too many data sockets without a hello");
     return;
@@ -215,9 +203,7 @@ static void take_stream(sc_conn* conn, uint32_t now) {
     }
     conn->last_active_ms = now;
     if(conn->state == SC_CONN_SOCKET) {
-      enter(conn);
       sc_api_socket_received(conn->socket, (const uint8_t*)bytes, (size_t)got);
-      leave(conn);
     }
   }
 }
@@ -262,11 +248,9 @@ static bool open_events(sc_conn* conn, uint32_t now) {
     conn->has_asked_events = true;
     conn->state_since_ms = now;
   }
-  enter(conn);
   bool is_filled = sc_api_open_events(conn->config->api, &request,
                                       now - conn->state_since_ms, &conn->reply);
   uint32_t alive_ms = sc_api_alive_ms(conn->config->api);
-  leave(conn);
   if(is_filled == false) return false;
   if(conn->reply.body == SC_API_BODY_STREAM) {
     set_unacknowledged_data_timeout(conn,
@@ -308,9 +292,7 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
         if(open_events(conn, now) == false) return;
         continue;
       case SC_CONN_EVENTS:
-        enter(conn);
         n = sc_api_reply_pull(&conn->reply, conn->out, sizeof conn->out);
-        leave(conn);
         if(n == SC_API_PULL_NOTHING) return;
         if(n < 0) {
           sc_conn_close(conn);
@@ -318,10 +300,8 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
         }
         break;
       case SC_CONN_SOCKET:
-        enter(conn);
         n = sc_api_socket_pull(conn->socket, (uint8_t*)conn->out,
                                sizeof conn->out);
-        leave(conn);
         if(n == 0) return;
         if(n < 0) {
           sc_conn_close(conn);

@@ -266,7 +266,8 @@ loop (`loop.c`: nothing waits on one page; TLS stepped without waiting);
 each connection's HTTP is libsancho's state machine (`sancho/api/sc_conn.c`,
 the Pico's server runs the same one); its other threads are the
 executor's (which also runs the microcode's upload after a POST) and
-the fake's update download.
+the stop signal's. TLS, PSA and the fake's update download (a chunk a
+loop turn) run on the loop only.
 
 | | |
 |---|---|

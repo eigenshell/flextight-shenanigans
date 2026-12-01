@@ -33,7 +33,7 @@ void sc_events_set_wake(sc_events* events,
 
 void sc_events_init(sc_events* events, uint32_t boot) {
   memset(events, 0, sizeof *events);
-  sc_lock_init(&events->lock);
+  sc_lock_init(&events->lock, "events", SC_LOCK_MAY_NEST_UNDER_SCANNER);
   events->boot = boot;
 }
 

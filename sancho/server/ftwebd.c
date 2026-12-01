@@ -294,9 +294,14 @@ static void pump_queue_events_and_flush_focusmap_at_job_end(void) {
   had_job = has_job;
 }
 
-static void tick(void) {
+static uint32_t tick(void) {
   control_tick();
   pump_queue_events_and_flush_focusmap_at_job_end();
+#ifdef FTWEBD_FAKE
+  return update_step_then_ms_until_next(control_now_ms());
+#else
+  return LOOP_NO_TICK_DUE;
+#endif
 }
 
 typedef struct stop_signals {

@@ -203,7 +203,7 @@ static void push_widest_lines_until_aborted(void* argument) {
 
 static void wait_ms(uint32_t ms) {
   sc_lock lock;
-  sc_lock_init(&lock);
+  sc_lock_init(&lock, "test sleep", SC_LOCK_HELD_ALONE);
   sc_lock_take(&lock);
   sc_lock_wait(&lock, ms);
   sc_lock_give(&lock);
