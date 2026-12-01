@@ -25,10 +25,16 @@ typedef BOOL(WINAPI* DeviceIoControl_fn)(HANDLE hDevice, DWORD dwIoControlCode,
                                          DWORD nOutBufferSize,
                                          LPDWORD lpBytesReturned,
                                          LPOVERLAPPED lpOverlapped);
+typedef BOOL(WINAPI* GetOverlappedResult_fn)(HANDLE hFile,
+                                             LPOVERLAPPED lpOverlapped,
+                                             LPDWORD lpNumberOfBytesTransferred,
+                                             BOOL bWait);
+typedef DWORD(WINAPI* WaitForSingleObject_fn)(HANDLE hHandle,
+                                              DWORD dwMilliseconds);
 
 static DeviceIoControl_fn g_trampoline_to_original;
-static LPVOID g_trampoline_memory;
-static int g_hook_installed;
+static GetOverlappedResult_fn g_get_overlapped_result_original;
+static WaitForSingleObject_fn g_wait_for_single_object_original;
 static int g_is_inside_hook;
 static int g_passthru_without_logging;
 static int g_log_only_scanner_srbs;
@@ -92,18 +98,6 @@ static void write_trace_line_in_one_fwrite(const char* line, size_t len) {
   }
   LeaveCriticalSection(&g_trace_write_lock);
 }
-
-static void log_last_error_record(unsigned long h, unsigned long code,
-                                  unsigned long seq) {
-  char line[200];
-  int n = snprintf(line, sizeof line,
-                   "{\"tag\":\"lasterr\",\"seq\":%lu,\"h\":\"0x%lx\","
-                   "\"code\":\"0x%lx\",\"err\":%lu}",
-                   seq, h, code, (unsigned long)GetLastError());
-  if(n > 0 && (size_t)n < sizeof line)
-    write_trace_line_in_one_fwrite(line, (size_t)n);
-}
-
 #define SRB_DATA_LENGTH_OFFSET 16
 #define SRB_CDB_OPCODE_OFFSET 20
 #define SRB_HEADER_BYTES 44
@@ -112,11 +106,7 @@ static void log_last_error_record(unsigned long h, unsigned long code,
 
 #define FT_SIDECAR_DUMP_CAP_BYTES 8192
 
-enum sidecar_moment {
-  SIDECAR_PRE_CALL = 0,
-  SIDECAR_POST_CALL = 1,
-  SIDECAR_LATE_OVERLAPPED_COMPLETION = 2
-};
+enum sidecar_moment { SIDECAR_PRE_CALL = 0, SIDECAR_ON_COMPLETION = 1 };
 
 enum sidecar_candidate {
   CANDIDATE_SRB_DATA_POINTER_TARGET = 0x36,
@@ -173,28 +163,12 @@ static size_t srb_data_length_clamped(const BYTE* srb) {
   return data_length_bytes;
 }
 
-static void dump_payload_candidates(unsigned long seq,
-                                    const void* srb_in_buffer,
-                                    const void* out_buffer,
-                                    size_t out_buffer_len, int when) {
-  const BYTE* b = (const BYTE*)srb_in_buffer;
-  size_t dlen;
-  DWORD pid;
-  void* srb_data_pointer = NULL;
+static void dump_candidates_holding_lock(DWORD pid, unsigned long seq, int when,
+                                         void* srb_data_pointer, size_t dlen,
+                                         const void* out_buffer,
+                                         size_t out_buffer_len) {
   DWORD nested0, nested1;
 
-  if(!g_payload_sidecar_file) return;
-  dlen = srb_data_length_clamped(b);
-  if(dlen == 0) return;
-  pid = GetCurrentProcessId();
-
-  EnterCriticalSection(&g_trace_write_lock);
-  if(!g_payload_sidecar_file) {
-    LeaveCriticalSection(&g_trace_write_lock);
-    return;
-  }
-
-  ft_copy(&srb_data_pointer, b + SRB_DATA_POINTER_OFFSET, 4);
   if(is_committed_and_readable(srb_data_pointer, dlen))
     write_sidecar_record_holding_lock(pid, seq, when,
                                       CANDIDATE_SRB_DATA_POINTER_TARGET,
@@ -219,26 +193,38 @@ static void dump_payload_candidates(unsigned long seq,
      is_committed_and_readable(out_buffer, out_buffer_len))
     write_sidecar_record_holding_lock(pid, seq, when, CANDIDATE_OUT_BUFFER,
                                       out_buffer, out_buffer_len);
+}
 
-  fflush(g_payload_sidecar_file);
+static void dump_payload_candidates(unsigned long seq,
+                                    const void* srb_in_buffer,
+                                    const void* out_buffer,
+                                    size_t out_buffer_len, int when) {
+  const BYTE* b = (const BYTE*)srb_in_buffer;
+  size_t dlen;
+  void* srb_data_pointer = NULL;
+
+  if(!g_payload_sidecar_file) return;
+  dlen = srb_data_length_clamped(b);
+  if(dlen == 0) return;
+  ft_copy(&srb_data_pointer, b + SRB_DATA_POINTER_OFFSET, 4);
+
+  EnterCriticalSection(&g_trace_write_lock);
+  if(g_payload_sidecar_file) {
+    dump_candidates_holding_lock(GetCurrentProcessId(), seq, when,
+                                 srb_data_pointer, dlen, out_buffer,
+                                 out_buffer_len);
+    fflush(g_payload_sidecar_file);
+  }
   LeaveCriticalSection(&g_trace_write_lock);
 }
 
-/* ---- async completion tracking ------------------------------------------- *
- * Overlapped (err 997) calls fill lpOutBuffer AFTER DeviceIoControl returns,
- * so the when=1 dump at return time is too early (the buffer still holds
- * pre-call content). The app must wait for completion before issuing the
- * next dependent SCSI command, so by the time the NEXT scanner SRB arrives
- * the buffer is final. We therefore track pending async calls and re-dump
- * their buffers once, tagged when=2, at the next scanner-SRB hook.
- * All pointers re-checked with VirtualQuery at dump time; buffers that the
- * app has since freed are skipped silently.                        */
 #define FT_PENDING_CALLS_MAX 64
 
 typedef struct {
   int active;
   unsigned long seq;
-  DWORD issue_tick_ms;
+  LPOVERLAPPED overlapped;
+  HANDLE signalled_on_completion;
   const void* out_buffer;
   size_t out_buffer_len;
   void* srb_data_pointer;
@@ -247,73 +233,75 @@ typedef struct {
 
 static pending_overlapped_call g_pending_calls[FT_PENDING_CALLS_MAX];
 static unsigned g_pending_next;
+static volatile long g_pending_active;
 
-static void remember_pending_call(unsigned long seq, const void* out_buffer,
-                                  size_t out_buffer_len,
+static void forget_pending_call_holding_lock(pending_overlapped_call* r) {
+  if(!r->active) return;
+  r->active = 0;
+  g_pending_active--;
+}
+
+static HANDLE handle_signalled_on_completion(HANDLE device,
+                                             const OVERLAPPED* overlapped) {
+  HANDLE event = (HANDLE)((ULONG_PTR)overlapped->hEvent & ~(ULONG_PTR)1);
+  return event != NULL ? event : device;
+}
+
+static void remember_pending_call(unsigned long seq, HANDLE device,
+                                  LPOVERLAPPED overlapped,
+                                  const void* out_buffer, size_t out_buffer_len,
                                   const void* srb_in_buffer) {
   const BYTE* b = (const BYTE*)srb_in_buffer;
-  pending_overlapped_call* r = &g_pending_calls[g_pending_next];
-
-  r->data_length_bytes = srb_data_length_clamped(b);
-  if(r->data_length_bytes == 0) {
-    r->active = 0;
-    return;
-  }
-  r->seq = seq;
-  r->issue_tick_ms = GetTickCount();
-  r->out_buffer = out_buffer;
-  r->out_buffer_len = out_buffer_len;
-  ft_copy(&r->srb_data_pointer, b + SRB_DATA_POINTER_OFFSET, 4);
-  r->active = 1;
-  g_pending_next = (g_pending_next + 1) % FT_PENDING_CALLS_MAX;
-}
-
-static void redump_pending_call_holding_lock(pending_overlapped_call* r,
-                                             DWORD pid) {
-  DWORD nested0, nested1;
-
-  if(r->srb_data_pointer != NULL &&
-     is_committed_and_readable(r->srb_data_pointer, r->data_length_bytes))
-    write_sidecar_record_holding_lock(
-      pid, r->seq, SIDECAR_LATE_OVERLAPPED_COMPLETION,
-      CANDIDATE_SRB_DATA_POINTER_TARGET, r->srb_data_pointer,
-      r->data_length_bytes);
-  if(is_committed_and_readable(r->srb_data_pointer, 8)) {
-    ft_copy(&nested0, (BYTE*)r->srb_data_pointer + 0, 4);
-    ft_copy(&nested1, (BYTE*)r->srb_data_pointer + 4, 4);
-    if(is_committed_and_readable((void*)nested0, r->data_length_bytes))
-      write_sidecar_record_holding_lock(pid, r->seq,
-                                        SIDECAR_LATE_OVERLAPPED_COMPLETION,
-                                        CANDIDATE_DESCRIPTOR_WORD0_TARGET,
-                                        (void*)nested0, r->data_length_bytes);
-    if(is_committed_and_readable((void*)nested1, r->data_length_bytes))
-      write_sidecar_record_holding_lock(pid, r->seq,
-                                        SIDECAR_LATE_OVERLAPPED_COMPLETION,
-                                        CANDIDATE_DESCRIPTOR_WORD1_TARGET,
-                                        (void*)nested1, r->data_length_bytes);
-  }
-  if(r->out_buffer != NULL &&
-     r->out_buffer_len > 0 &&
-     r->out_buffer_len <= FT_SIDECAR_DUMP_CAP_BYTES &&
-     is_committed_and_readable(r->out_buffer, r->out_buffer_len))
-    write_sidecar_record_holding_lock(
-      pid, r->seq, SIDECAR_LATE_OVERLAPPED_COMPLETION, CANDIDATE_OUT_BUFFER,
-      r->out_buffer, r->out_buffer_len);
-}
-
-static void redump_all_pending_calls(void) {
-  DWORD pid = GetCurrentProcessId();
+  size_t dlen = srb_data_length_clamped(b);
+  pending_overlapped_call* r;
   unsigned i;
 
+  if(dlen == 0 || overlapped == NULL) return;
   EnterCriticalSection(&g_trace_write_lock);
-  if(g_payload_sidecar_file) {
-    for(i = 0; i < FT_PENDING_CALLS_MAX; i++) {
-      if(!g_pending_calls[i].active) continue;
-      g_pending_calls[i].active = 0;
-      redump_pending_call_holding_lock(&g_pending_calls[i], pid);
-    }
-    fflush(g_payload_sidecar_file);
+  for(i = 0; i < FT_PENDING_CALLS_MAX; i++)
+    if(g_pending_calls[i].overlapped == overlapped)
+      forget_pending_call_holding_lock(&g_pending_calls[i]);
+  r = &g_pending_calls[g_pending_next];
+  forget_pending_call_holding_lock(r);
+  r->seq = seq;
+  r->overlapped = overlapped;
+  r->signalled_on_completion =
+    handle_signalled_on_completion(device, overlapped);
+  r->out_buffer = out_buffer;
+  r->out_buffer_len = out_buffer_len;
+  r->data_length_bytes = dlen;
+  ft_copy(&r->srb_data_pointer, b + SRB_DATA_POINTER_OFFSET, 4);
+  r->active = 1;
+  g_pending_active++;
+  g_pending_next = (g_pending_next + 1) % FT_PENDING_CALLS_MAX;
+  LeaveCriticalSection(&g_trace_write_lock);
+}
+
+static int completes_pending_call(const pending_overlapped_call* r,
+                                  LPOVERLAPPED overlapped, HANDLE waited) {
+  if(!r->active) return 0;
+  if(overlapped != NULL) return r->overlapped == overlapped;
+  return r->signalled_on_completion == waited;
+}
+
+static void finish_pending_calls(LPOVERLAPPED overlapped, HANDLE waited,
+                                 int dump) {
+  DWORD pid;
+  unsigned i;
+
+  if(g_pending_active == 0) return;
+  pid = GetCurrentProcessId();
+  EnterCriticalSection(&g_trace_write_lock);
+  for(i = 0; i < FT_PENDING_CALLS_MAX; i++) {
+    pending_overlapped_call* r = &g_pending_calls[i];
+    if(!completes_pending_call(r, overlapped, waited)) continue;
+    if(dump && g_payload_sidecar_file)
+      dump_candidates_holding_lock(pid, r->seq, SIDECAR_ON_COMPLETION,
+                                   r->srb_data_pointer, r->data_length_bytes,
+                                   r->out_buffer, r->out_buffer_len);
+    forget_pending_call_holding_lock(r);
   }
+  if(g_payload_sidecar_file) fflush(g_payload_sidecar_file);
   LeaveCriticalSection(&g_trace_write_lock);
 }
 
@@ -339,7 +327,7 @@ static BOOL WINAPI hooked_DeviceIoControl(
   unsigned char out_head[FT_HEAD_CAPTURE_BYTES];
   size_t in_head_len = 0, out_head_len = 0;
   BOOL ret;
-  DWORD last_error_right_after_call = 0;
+  DWORD last_error_right_after_call;
   char rec[540];
   int rlen;
 
@@ -351,6 +339,9 @@ static BOOL WINAPI hooked_DeviceIoControl(
   g_is_inside_hook = 1;
   {
     unsigned long seq = g_call_sequence++;
+    int is_dumped_srb =
+      g_payload_sidecar_file && is_scanner_srb_other_than_read10(
+                                  dwIoControlCode, lpInBuffer, nInBufferSize);
 
     if(lpInBuffer != NULL &&
        nInBufferSize > 0 &&
@@ -361,70 +352,75 @@ static BOOL WINAPI hooked_DeviceIoControl(
       ft_copy(in_head, lpInBuffer, in_head_len);
     }
 
-    if(g_payload_sidecar_file &&
-       is_scanner_srb_other_than_read10(dwIoControlCode, lpInBuffer,
-                                        nInBufferSize)) {
-      redump_all_pending_calls();
+    if(is_dumped_srb)
       dump_payload_candidates(seq, lpInBuffer, lpOutBuffer, nOutBufferSize,
                               SIDECAR_PRE_CALL);
-    }
 
     ret = g_trampoline_to_original(hDevice, dwIoControlCode, lpInBuffer,
                                    nInBufferSize, lpOutBuffer, nOutBufferSize,
                                    lpBytesReturned, lpOverlapped);
-    if(ret == 0) last_error_right_after_call = GetLastError();
+    last_error_right_after_call = GetLastError();
 
-    if(g_payload_sidecar_file &&
-       ret != 0 &&
-       is_scanner_srb_other_than_read10(dwIoControlCode, lpInBuffer,
-                                        nInBufferSize))
+    if(is_dumped_srb && ret != 0)
       dump_payload_candidates(seq, lpInBuffer, lpOutBuffer, nOutBufferSize,
-                              SIDECAR_POST_CALL);
-
-    if(g_payload_sidecar_file &&
+                              SIDECAR_ON_COMPLETION);
+    if(is_dumped_srb &&
        ret == 0 &&
-       last_error_right_after_call == ERROR_IO_PENDING &&
-       is_scanner_srb_other_than_read10(dwIoControlCode, lpInBuffer,
-                                        nInBufferSize))
-      remember_pending_call(seq, lpOutBuffer, nOutBufferSize, lpInBuffer);
+       last_error_right_after_call == ERROR_IO_PENDING)
+      remember_pending_call(seq, hDevice, lpOverlapped, lpOutBuffer,
+                            nOutBufferSize, lpInBuffer);
 
-    /* The true failure reason must be captured NOW: our own CRT logging
-     * calls below (fopen/fwrite/...) clobber GetLastError. Emitted as a
-     * separate foreign-schema control record so the ioctl-record schema
-     * stays untouched. */
-    if(ret == 0 && is_logged_code(dwIoControlCode))
-      log_last_error_record((unsigned long)(ULONG_PTR)hDevice,
-                            (unsigned long)dwIoControlCode, seq);
+    if(is_logged_code(dwIoControlCode) &&
+       !(g_log_only_scanner_srbs &&
+         g_records_logged >= FT_QUIET_RECORD_LIMIT)) {
+      g_records_logged++;
 
-    if(is_logged_code(dwIoControlCode) == 0) {
-      g_is_inside_hook = 0;
-      return ret;
+      if(ret != 0 &&
+         lpOutBuffer != NULL &&
+         lpBytesReturned != NULL &&
+         *lpBytesReturned > 0) {
+        DWORD ob = *lpBytesReturned;
+        out_head_len = ob < FT_HEAD_CAPTURE_BYTES ? ob : FT_HEAD_CAPTURE_BYTES;
+        ft_copy(out_head, lpOutBuffer, out_head_len);
+      }
+
+      rlen = ft_fmt_ioctl_record(
+        rec, sizeof rec, (unsigned long)(ULONG_PTR)hDevice,
+        (unsigned long)GetCurrentProcessId(), seq,
+        (unsigned long)GetTickCount(), (unsigned long)dwIoControlCode,
+        (size_t)nInBufferSize, in_head, in_head_len, ret != 0,
+        ret != 0 ? 0 : (unsigned long)last_error_right_after_call,
+        (ret != 0 && lpBytesReturned != NULL) ? (size_t)*lpBytesReturned : 0,
+        out_head, out_head_len);
+      if(rlen > 0) write_trace_line_in_one_fwrite(rec, (size_t)rlen);
     }
-    if(g_log_only_scanner_srbs && g_records_logged >= FT_QUIET_RECORD_LIMIT) {
-      g_is_inside_hook = 0;
-      return ret;
-    }
-    g_records_logged++;
-
-    if(ret != 0 &&
-       lpOutBuffer != NULL &&
-       lpBytesReturned != NULL &&
-       *lpBytesReturned > 0) {
-      DWORD ob = *lpBytesReturned;
-      out_head_len = ob < FT_HEAD_CAPTURE_BYTES ? ob : FT_HEAD_CAPTURE_BYTES;
-      ft_copy(out_head, lpOutBuffer, out_head_len);
-    }
-
-    rlen = ft_fmt_ioctl_record(
-      rec, sizeof rec, (unsigned long)(ULONG_PTR)hDevice, seq,
-      (unsigned long)GetTickCount(), (unsigned long)dwIoControlCode,
-      (size_t)nInBufferSize, in_head, in_head_len, ret != 0,
-      (ret != 0 && lpBytesReturned != NULL) ? (size_t)*lpBytesReturned : 0,
-      out_head, out_head_len);
-    if(rlen > 0) write_trace_line_in_one_fwrite(rec, (size_t)rlen);
   }
 
   g_is_inside_hook = 0;
+  SetLastError(last_error_right_after_call);
+  return ret;
+}
+
+static BOOL WINAPI
+hooked_GetOverlappedResult(HANDLE hFile, LPOVERLAPPED lpOverlapped,
+                           LPDWORD lpNumberOfBytesTransferred, BOOL bWait) {
+  BOOL ret = g_get_overlapped_result_original(
+    hFile, lpOverlapped, lpNumberOfBytesTransferred, bWait);
+  DWORD last_error = GetLastError();
+
+  if(ret != 0 || last_error != ERROR_IO_INCOMPLETE)
+    finish_pending_calls(lpOverlapped, NULL, ret != 0);
+  SetLastError(last_error);
+  return ret;
+}
+
+static DWORD WINAPI hooked_WaitForSingleObject(HANDLE hHandle,
+                                               DWORD dwMilliseconds) {
+  DWORD ret = g_wait_for_single_object_original(hHandle, dwMilliseconds);
+  DWORD last_error = GetLastError();
+
+  if(ret == WAIT_OBJECT_0) finish_pending_calls(NULL, hHandle, 1);
+  SetLastError(last_error);
   return ret;
 }
 
@@ -474,84 +470,86 @@ static int is_stealable_prologue(const BYTE* p, const char** reason) {
   return 1;
 }
 
-static int install_hook(const char** reason) {
-  HMODULE k32 = GetModuleHandleA("kernel32.dll");
-  void* target;
+static int install_hook(void* target, void* replacement, void** original,
+                        const char** reason) {
+  BYTE* trampoline;
   DWORD jmp_back;
 
-  if(!k32) {
-    *reason = "kernel32_not_found";
-    return 0;
-  }
-  target = (void*)GetProcAddress(k32, "DeviceIoControl");
-  if(!target) {
-    *reason = "DeviceIoControl_not_found";
-    return 0;
-  }
   if(!is_stealable_prologue((const BYTE*)target, reason)) return 0;
 
-  g_trampoline_memory = VirtualAlloc(
+  trampoline = (BYTE*)VirtualAlloc(
     NULL, TRAMPOLINE_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-  if(!g_trampoline_memory) {
+  if(!trampoline) {
     *reason = "VirtualAlloc_failed";
     return 0;
   }
 
-  ft_copy(g_trampoline_memory, target, STOLEN_PROLOGUE_BYTES);
-  if(is_win7_jmp_thunk_to_kernelbase((const BYTE*)g_trampoline_memory))
-    rebase_jmp_rel32_moved_from_target_to_trampoline(
-      (const BYTE*)target, (BYTE*)g_trampoline_memory);
-  ((BYTE*)g_trampoline_memory)[TRAMPOLINE_JMP_BACK_OPCODE_AT] =
-    X86_JMP_REL32_OPCODE;
+  ft_copy(trampoline, target, STOLEN_PROLOGUE_BYTES);
+  if(is_win7_jmp_thunk_to_kernelbase(trampoline))
+    rebase_jmp_rel32_moved_from_target_to_trampoline((const BYTE*)target,
+                                                     trampoline);
+  trampoline[TRAMPOLINE_JMP_BACK_OPCODE_AT] = X86_JMP_REL32_OPCODE;
   jmp_back = (DWORD)((BYTE*)target +
                      STOLEN_PROLOGUE_BYTES -
-                     (BYTE*)g_trampoline_memory -
+                     trampoline -
                      TRAMPOLINE_JMP_BACK_OPCODE_AT -
                      X86_JMP_REL32_BYTES);
-  ft_copy((BYTE*)g_trampoline_memory + TRAMPOLINE_JMP_BACK_REL32_AT, &jmp_back,
-          4);
+  ft_copy(trampoline + TRAMPOLINE_JMP_BACK_REL32_AT, &jmp_back, 4);
 
-  g_trampoline_to_original = (DeviceIoControl_fn)(void*)g_trampoline_memory;
+  *original = (void*)trampoline;
 
-  if(!write_jmp_rel32(target, (void*)hooked_DeviceIoControl)) {
+  if(!write_jmp_rel32(target, replacement)) {
     *reason = "VirtualProtect_failed";
     return 0;
   }
   return 1;
 }
 
-static void log_hook_loaded(const char* status, const char* prologue) {
+static void log_hook_loaded(const char* name, const char* prologue) {
   char line[200];
   int n;
   n = snprintf(line, sizeof line,
-               "{\"tag\":\"hook_loaded\",\"target\":\"DeviceIoControl\","
-               "\"status\":\"%s\",\"prologue\":\"%s\",\"pid\":%lu}",
-               status, prologue, (unsigned long)GetCurrentProcessId());
+               "{\"tag\":\"hook_loaded\",\"target\":\"%s\","
+               "\"status\":\"ok\",\"prologue\":\"%s\",\"pid\":%lu}",
+               name, prologue, (unsigned long)GetCurrentProcessId());
   if(n > 0 && (size_t)n < sizeof line)
     write_trace_line_in_one_fwrite(line, (size_t)n);
 }
 
-static void log_install_failed(const char* reason) {
+static void log_install_failed(const char* name, const char* reason) {
   char line[200];
   int n;
   n = snprintf(line, sizeof line,
-               "{\"tag\":\"install_failed\",\"target\":\"DeviceIoControl\","
+               "{\"tag\":\"install_failed\",\"target\":\"%s\","
                "\"reason\":\"%s\",\"pid\":%lu}",
-               reason, (unsigned long)GetCurrentProcessId());
+               name, reason, (unsigned long)GetCurrentProcessId());
   if(n > 0 && (size_t)n < sizeof line)
     write_trace_line_in_one_fwrite(line, (size_t)n);
+}
+
+static void hook_kernel32_export(const char* name, void* replacement,
+                                 void** original) {
+  HMODULE k32 = GetModuleHandleA("kernel32.dll");
+  void* target = k32 ? (void*)GetProcAddress(k32, name) : NULL;
+  const char* fail_reason = "unknown";
+  const char* prologue;
+
+  if(!target) {
+    log_install_failed(name, k32 ? "export_not_found" : "kernel32_not_found");
+    return;
+  }
+  prologue = is_win7_jmp_thunk_to_kernelbase((const BYTE*)target)
+               ? "e9_thunk"
+               : "xp_hotpatch";
+  if(install_hook(target, replacement, original, &fail_reason))
+    log_hook_loaded(name, prologue);
+  else
+    log_install_failed(name, fail_reason);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
-  (void)hinst;
   (void)reserved;
   if(reason == DLL_PROCESS_ATTACH) {
-    const char* fail_reason = "unknown";
-    const char* prologue =
-      (*(BYTE*)GetProcAddress(GetModuleHandleA("kernel32.dll"),
-                              "DeviceIoControl") == X86_JMP_REL32_OPCODE)
-        ? "e9_thunk"
-        : "xp_hotpatch";
     char envbuf[8];
     DWORD envn = GetEnvironmentVariableA("FT_PASSTHRU", envbuf, sizeof envbuf);
     DWORD qn = GetEnvironmentVariableA("FT_QUIET", envbuf, sizeof envbuf);
@@ -562,11 +560,14 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     g_payload_sidecar_file = fopen(g_payload_sidecar_path, "ab");
     g_passthru_without_logging = (envn > 0 && envn < sizeof envbuf);
     g_log_only_scanner_srbs = (qn > 0 && qn < sizeof envbuf);
-    g_hook_installed = install_hook(&fail_reason);
-    if(g_hook_installed)
-      log_hook_loaded("ok", prologue);
-    else
-      log_install_failed(fail_reason);
+    hook_kernel32_export("GetOverlappedResult",
+                         (void*)hooked_GetOverlappedResult,
+                         (void**)&g_get_overlapped_result_original);
+    hook_kernel32_export("WaitForSingleObject",
+                         (void*)hooked_WaitForSingleObject,
+                         (void**)&g_wait_for_single_object_original);
+    hook_kernel32_export("DeviceIoControl", (void*)hooked_DeviceIoControl,
+                         (void**)&g_trampoline_to_original);
   } else if(reason == DLL_PROCESS_DETACH) {
     EnterCriticalSection(&g_trace_write_lock);
     if(g_log_file_kept_open_between_records) {

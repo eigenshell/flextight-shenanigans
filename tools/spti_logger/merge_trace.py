@@ -42,10 +42,13 @@ def fmt_scsi(r):
     hex_start = 2 * SRB_CDB_OPCODE_OFFSET
     cdb = ih[hex_start:hex_start + 2] if len(ih) >= hex_start + 2 else "?"
     name = CDB_NAMES.get(cdb, "")
-    s = f"seq={r['seq']} cdb={cdb}"
+    s = f"pid={r.get('pid')} seq={r['seq']} cdb={cdb}"
     if name:
         s += f"({name})"
-    s += f" ok={r.get('ok')} out_len={r.get('out_len')}"
+    s += f" ok={r.get('ok')}"
+    if not r.get("ok"):
+        s += f" err={r.get('err')}"
+    s += f" out_len={r.get('out_len')}"
     return s
 
 
