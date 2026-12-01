@@ -8,6 +8,7 @@
 #include "ft_geom.h"
 
 #define FT_PREVIEW_LINES_AT_525 4795L
+#define FT_RESOLUTION_FIELD_PER_PPI 10000
 #define FT_PREVIEW_FIRST_PIXEL 2
 #define FT_PREVIEW_PIXEL_COUNT 666
 
@@ -22,6 +23,8 @@ const ft_preview* ft_find_preview(const char* name_or_null);
 
 void ft_get_preview_window(double* across_start_mm, double* across_width_mm,
                            double* along_length_from_0_mm);
+
+int64_t ft_get_holder_end_line(uint32_t resolution_field_ppi_x10000);
 
 int64_t ft_get_preview_line_count(const ft_preview* preview);
 

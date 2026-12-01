@@ -130,7 +130,7 @@ static void check_flatfield_matches_stream_within_1_dn(uint32_t bin) {
     if(got == 1) rows++;
     for(uint32_t i = 0; got == 1 && i < values; i++) {
       int32_t expected = ft_quantise_dng_sample(out[i]);
-      int32_t diff = (int32_t)f.work_line[i] - expected;
+      int32_t diff = (int32_t)f.corrected_line[i] - expected;
       CHECK(diff >= -1 && diff <= 1);
     }
   }
@@ -218,6 +218,27 @@ static void test_too_few_white_lines_are_refused_with_the_counts(void) {
   free(cal);
 }
 
+static void test_the_sums_become_dark_and_gain_once_calibration_is_done(void) {
+  uint16_t* cal = synth_cal_with_lit_rise_and_half_lit_fall(40, 185, 0);
+  ft_flatfield f;
+  ft_err reason;
+  uint8_t line[240];
+  memset(line, 0, sizeof line);
+  CHECK(ft_flatfield_init(&f, MEMORY, 40, 1, 0, &reason) == 0);
+  CHECK(f.dark == NULL && f.gain == NULL && f.corrected_line == NULL);
+  CHECK(f.dark_sums != NULL && f.white_sums != NULL && f.held_line != NULL);
+  float* sums_region = f.dark_sums;
+  load_calibration(&f, cal);
+  CHECK(ft_flatfield_calibration_done(&f, &reason) == 0);
+  CHECK(f.dark_sums == NULL && f.white_sums == NULL && f.held_line == NULL);
+  CHECK(f.dark == sums_region && f.gain != NULL && f.corrected_line != NULL);
+  CHECK(ft_flatfield_calibration_line(&f, line, 240, &reason) == -1);
+  CHECK(strcmp(reason.message, "calibration: already done") == 0);
+  CHECK(ft_flatfield_calibration_done(&f, &reason) == -1);
+  CHECK(strcmp(reason.message, "calibration: already done") == 0);
+  free(cal);
+}
+
 static void test_calibration_line_of_a_wrong_length_is_refused(void) {
   ft_flatfield f;
   ft_err reason;
@@ -293,6 +314,7 @@ int main(int argc, char** argv) {
   check_flatfield_matches_split_calibration(cal, 250, 40, 2);
   free(cal);
   test_too_few_white_lines_are_refused_with_the_counts();
+  test_the_sums_become_dark_and_gain_once_calibration_is_done();
   test_calibration_line_of_a_wrong_length_is_refused();
   test_too_small_core_or_a_bad_bin_is_refused();
   test_ring_too_small_or_missing_is_refused();

@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "ft_print.h"
-
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "ft_pm.h"
+#include "ft_print_private.h"
 #include "ft_render_auto.h"
 #include "ft_resize.h"
 

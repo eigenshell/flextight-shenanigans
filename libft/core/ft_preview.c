@@ -58,11 +58,16 @@ void ft_get_preview_window(double* across_start_mm, double* across_width_mm,
     FT_PREVIEW_LINES_AT_525 * MM_PER_INCH / STANDARD_PPI;
 }
 
-int64_t ft_get_preview_line_count(const ft_preview* preview) {
-  /* the same rounding as Sancho's holder-end check */
+int64_t ft_get_holder_end_line(uint32_t resolution_field_ppi_x10000) {
   return (int64_t)((double)FT_PREVIEW_LINES_AT_525 *
-                   preview->ppi_along_and_across /
-                   STANDARD_PPI);
+                   resolution_field_ppi_x10000 /
+                   (STANDARD_PPI * FT_RESOLUTION_FIELD_PER_PPI));
+}
+
+int64_t ft_get_preview_line_count(const ft_preview* preview) {
+  return ft_get_holder_end_line(
+    (uint32_t)(preview->ppi_along_and_across * FT_RESOLUTION_FIELD_PER_PPI +
+               0.5));
 }
 
 int32_t ft_get_preview_rgb_row_offset_lines(const ft_preview* preview) {

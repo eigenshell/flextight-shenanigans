@@ -3,11 +3,11 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ft_render.h"
+#include "ft_render_private.h"
 #include "ft_stats.h"
 #include "test/ftest.h"
 
-static ft_render cr;
+static ft_render* cr;
 
 static uint32_t rng = 12345;
 static double urand(void) {
@@ -26,11 +26,11 @@ static double get_worst_encoded_lut_error(const ft_recipe* r,
   double worst = 0;
   ft_err e;
   int i, c;
-  CHECK(ft_compile_render(r, &cr, &e) == 0);
+  CHECK(ft_compile_render(r, cr, &e) == 0);
   for(i = 0; i < log_uniform_pixel_count; i++) {
     float t[3], a[3], b[3];
     for(c = 0; c < 3; c++) t[c] = (float)pow(10, -4.5 + urand() * 4.6);
-    ft_apply_render(&cr, t, a, 1);
+    ft_apply_render(cr, t, a, 1);
     ft_render_pixel_directly(r, t, b);
     for(c = 0; c < 3; c++) {
       double d = fabs(ft_encode_srgb(a[c]) - ft_encode_srgb(b[c]));
@@ -42,7 +42,7 @@ static double get_worst_encoded_lut_error(const ft_recipe* r,
     for(i = 0; i < (int)(sizeof odd / sizeof *odd); i++) {
       float t[3], a[3], b[3];
       for(c = 0; c < 3; c++) t[c] = odd[i];
-      ft_apply_render(&cr, t, a, 1);
+      ft_apply_render(cr, t, a, 1);
       ft_render_pixel_directly(r, t, b);
       for(c = 0; c < 3; c++) {
         double d = fabs(ft_encode_srgb(a[c]) - ft_encode_srgb(b[c]));
@@ -122,7 +122,7 @@ static void test_defaults_validate_each_bad_field_is_named_and_compile_checks(
   q = r;
   q.mode = (ft_render_mode)7;
   CHECK(ft_validate_recipe(&q, &e) == -1);
-  CHECK(ft_compile_render(&q, &cr, &e) == -1);
+  CHECK(ft_compile_render(&q, cr, &e) == -1);
   ft_init_recipe(&q, FT_RENDER_BW);
   q.filtration_cc[1] = 5;
   CHECK(ft_validate_recipe(&q, &e) == -1 && strstr(e.message, "b&w"));
@@ -276,11 +276,11 @@ static void test_bw_folds_the_base_and_prints_r_equal_g_equal_b(void) {
   CHECK_NEAR(r.base_or_slide_black_density[0], 0.3, 1e-5);
   CHECK_NEAR(r.base_or_slide_black_density[1], 0.3, 1e-5);
   CHECK_NEAR(r.base_or_slide_black_density[2], 0.3, 1e-5);
-  CHECK(ft_compile_render(&r, &cr, &e) == 0);
+  CHECK(ft_compile_render(&r, cr, &e) == 0);
   for(i = 0; i < 1000; i++) {
     float t[3], o[3];
     for(c = 0; c < 3; c++) t[c] = (float)pow(10, -urand() * 3);
-    ft_apply_render(&cr, t, o, 1);
+    ft_apply_render(cr, t, o, 1);
     CHECK(o[0] == o[1] && o[1] == o[2]);
   }
 }
@@ -289,7 +289,7 @@ static void test_nan_and_inf_stay_out_nan_is_the_floor_and_in_place_matches(
   void) {
   int i;
   ft_init_recipe(&r, FT_RENDER_NEGATIVE);
-  CHECK(ft_compile_render(&r, &cr, &e) == 0);
+  CHECK(ft_compile_render(&r, cr, &e) == 0);
   float bad[9] = {
     (float)NAN, (float)NAN, (float)NAN, (float)INFINITY, -(float)INFINITY, -1,
     0,          2,          0.01f};
@@ -298,11 +298,11 @@ static void test_nan_and_inf_stay_out_nan_is_the_floor_and_in_place_matches(
                    (float)FT_TRANSMITTANCE_FLOOR_DENSITY_4_5,
                    (float)FT_TRANSMITTANCE_FLOOR_DENSITY_4_5},
     fo[3];
-  ft_apply_render(&cr, bad, o, 3);
+  ft_apply_render(cr, bad, o, 3);
   for(i = 0; i < 9; i++) CHECK(isfinite(o[i]) && o[i] >= 0 && o[i] <= 1);
-  ft_apply_render(&cr, floor_px, fo, 1);
+  ft_apply_render(cr, floor_px, fo, 1);
   CHECK(o[0] == fo[0]);
-  ft_apply_render(&cr, bad, bad, 3);
+  ft_apply_render(cr, bad, bad, 3);
   for(i = 0; i < 9; i++) CHECK(bad[i] == o[i]);
 }
 
@@ -329,15 +329,15 @@ static void test_init_recipe_is_neutral_for_each_mode(void) {
 
 static void test_bw_compile_zeroes_the_unused_channel_tables(void) {
   ft_init_recipe(&r, FT_RENDER_BW);
-  memset(&cr, 0xff, sizeof cr);
-  CHECK(ft_compile_render(&r, &cr, &e) == 0);
+  memset(cr, 0xff, sizeof *cr);
+  CHECK(ft_compile_render(&r, cr, &e) == 0);
   for(int channel = 0; channel < 3; channel += 2) {
     bool is_zero = true;
     for(int index = 0; index < FT_RENDER_INPUT_SIZE; index++) {
-      if(cr.film_to_linear[channel][index] != 0) is_zero = false;
+      if(cr->film_to_linear[channel][index] != 0) is_zero = false;
     }
     CHECK(is_zero);
-    CHECK(cr.output_curve[channel][FT_RENDER_OUTPUT_CURVE_SIZE - 1] == 0);
+    CHECK(cr->output_curve[channel][FT_RENDER_OUTPUT_CURVE_SIZE - 1] == 0);
   }
 }
 
@@ -350,6 +350,8 @@ static void test_print_position_is_0_at_mid_grey_and_positive_towards_black(
 }
 
 int main(void) {
+  cr = ft_new_render();
+  CHECK(cr != NULL);
   test_lut_layout_constants_match_the_float_bit_patterns();
   test_input_nodes_double_every_1024_nodes();
   test_defaults_validate_each_bad_field_is_named_and_compile_checks();
@@ -368,5 +370,6 @@ int main(void) {
   test_init_recipe_is_neutral_for_each_mode();
   test_bw_compile_zeroes_the_unused_channel_tables();
   test_print_position_is_0_at_mid_grey_and_positive_towards_black();
+  ft_free_render(cr);
   return TEST_DONE();
 }

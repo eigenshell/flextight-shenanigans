@@ -151,7 +151,8 @@ static void test_window_dng_matches_the_archive_bytes(uint32_t bin,
       ft_flatfield_image_line(&flatfield, line_bytes, LINE_BYTES, &error);
     CHECK(ready >= 0);
     if(ready == 0) continue;
-    ft_dng_stream_read_row(flatfield.work_line, 0, got + at, dng.row_bytes);
+    ft_dng_stream_read_row(flatfield.corrected_line, 0, got + at,
+                           dng.row_bytes);
     at += dng.row_bytes;
   }
   CHECK(at == total);

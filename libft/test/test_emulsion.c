@@ -6,7 +6,7 @@
 #include "ft_pm.h"
 #include "test/ftest.h"
 
-static ft_print_render pr;
+static ft_print_render* pr;
 static int n;
 
 static void fill_grey_ramp_negative_on_orange_mask(ft_image* im, double scale) {
@@ -79,8 +79,8 @@ static void test_every_emulsion_has_a_unique_id_a_name_and_prints_a_roll(void) {
                                 ptr, 3, fr, &roll, &e) == 0);
     CHECK(ft_make_print_recipe(em, &roll, &fr[1], (ft_cmyd){0, 0, 0, 1}, &r,
                                NULL, NULL, &e) == 0);
-    CHECK(ft_compile_print(em, &r, &pr, &e) == 0);
-    ft_apply_print(&pr, px, px, 1);
+    CHECK(ft_compile_print(em, &r, pr, &e) == 0);
+    ft_apply_print(pr, px, px, 1);
     for(j = 0; j < 3; j++) CHECK(px[j] >= 0 && px[j] <= 1);
   }
   for(i = 0; i < 3; i++) ft_free_image(&im[i]);
@@ -218,11 +218,14 @@ static void test_changing_an_emulsion_or_a_paper_needs_a_new_rev(void) {
 }
 
 int main(void) {
+  pr = ft_new_print_render();
+  CHECK(pr != NULL);
   test_the_generic_emulsions_are_in_the_table();
   test_every_emulsion_has_a_unique_id_a_name_and_prints_a_roll();
   test_generic_negative_prints_its_aim_density_as_18_percent_grey();
   test_stock_bands_stay_within_the_fit_limits();
   test_paper_bands_stay_within_the_fit_limits();
   test_changing_an_emulsion_or_a_paper_needs_a_new_rev();
+  ft_free_print_render(pr);
   return TEST_DONE();
 }

@@ -80,7 +80,8 @@ static double measure_noise_sigma_on_the_flattest_blocks(const float* plane,
   float* smooth1 = scratch;
   float* smooth2 = smooth1 + pixel_count;
   float* smooth3 = smooth2 + pixel_count;
-  float* energies = smooth3 + pixel_count;
+  float* row_buffer = smooth3 + pixel_count;
+  float* energies = row_buffer + width;
   uint32_t blocks_across = width / NOISE_BLOCK_PIXELS;
   uint32_t blocks_down = height / NOISE_BLOCK_PIXELS;
   int64_t block_count = (int64_t)blocks_across * blocks_down;
@@ -89,10 +90,9 @@ static double measure_noise_sigma_on_the_flattest_blocks(const float* plane,
      block_count < 1) {
     return 0;
   }
-  /* c1, c2, c3; the rows of energies serve as the smoothing row buffer */
-  ft_smooth_atrous(plane, width, height, 0, smooth1, energies);
-  ft_smooth_atrous(smooth1, width, height, 1, smooth2, energies);
-  ft_smooth_atrous(smooth2, width, height, 2, smooth3, energies);
+  ft_smooth_atrous(plane, width, height, 0, smooth1, row_buffer);
+  ft_smooth_atrous(smooth1, width, height, 1, smooth2, row_buffer);
+  ft_smooth_atrous(smooth2, width, height, 2, smooth3, row_buffer);
   float* energies_for_the_cut = energies + block_count;
   for(int64_t block = 0; block < block_count; block++) {
     uint32_t block_x = (uint32_t)(block % blocks_across);
@@ -113,8 +113,7 @@ static double measure_noise_sigma_on_the_flattest_blocks(const float* plane,
   int64_t kept_blocks = get_flattest_quarter_block_count(block_count);
   float cut =
     ft_select_kth_float(energies_for_the_cut, block_count, kept_blocks - 1);
-  /* |the finest scale| of the kept blocks into smooth3 (no longer
-   * needed) */
+  float* finest_scale_magnitudes = smooth3;
   int64_t sample_count = 0;
   for(int64_t block = 0;
       block < block_count &&
@@ -128,12 +127,13 @@ static double measure_noise_sigma_on_the_flattest_blocks(const float* plane,
       for(uint32_t x = block_x * NOISE_BLOCK_PIXELS;
           x < (block_x + 1) * NOISE_BLOCK_PIXELS; x++) {
         size_t at = (size_t)y * width + x;
-        smooth3[sample_count] = fabsf(plane[at] - smooth1[at]);
+        finest_scale_magnitudes[sample_count] = fabsf(plane[at] - smooth1[at]);
         sample_count++;
       }
     }
   }
-  return ft_select_kth_float(smooth3, sample_count, sample_count / 2) /
+  return ft_select_kth_float(finest_scale_magnitudes, sample_count,
+                             sample_count / 2) /
          MAD_TO_SIGMA_DIVISOR /
          FT_ATROUS_NOISE_STD[0];
 }

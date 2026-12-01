@@ -194,7 +194,19 @@ static void test_ccd_pixels_read_are_the_standard_previews_666_at_bin_12(void) {
   CHECK(FT_CCD_PIXELS_READ == FT_PREVIEW_PIXEL_COUNT * standard->bin);
 }
 
+static void test_holder_end_is_4795_lines_at_525_ppi_cut_down_to_a_line(void) {
+  CHECK(ft_get_holder_end_line(5250000) == 4795);
+  CHECK(ft_get_holder_end_line(10000000) == 9133);
+  CHECK(ft_get_holder_end_line(63000000) == 57540);
+  CHECK(ft_get_holder_end_line(12345678) == 11275);
+  for(int64_t ppi = 525; ppi <= 6300; ppi++) {
+    uint32_t resolution = (uint32_t)(ppi * FT_RESOLUTION_FIELD_PER_PPI);
+    CHECK(ft_get_holder_end_line(resolution) == 4795 * ppi / 525);
+  }
+}
+
 int main(void) {
+  test_holder_end_is_4795_lines_at_525_ppi_cut_down_to_a_line();
   test_o3150_preview_is_525_ppi_at_bin_6_for_3150_scans();
   test_find_preview_by_name_and_525_alias();
   test_synthesized_previews_use_the_6000_crop_optics();

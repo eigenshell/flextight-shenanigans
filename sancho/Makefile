@@ -257,10 +257,13 @@ UPDATE_HEADERS = core/sc_flash.h update/sc_slot.h update/sc_update.h \
 
 UPDATE_TESTS = update/test/test_update
 $(UPDATE_TESTS): %: %.c $(SANCHO_UPDATE_UNITS) \
-		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c $(UPDATE_HEADERS)
+		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c \
+		$(LIBFT)/core/ft_format.c $(LIBFT)/core/ft_decimal.c \
+		$(UPDATE_HEADERS)
 	$(CC) $(CFLAGS) $(PSA_CFLAGS) -Icore -Iupdate -I$(LIBFT) \
 		-I$(LIBFT)/core -o $@ $< $(SANCHO_UPDATE_UNITS) \
-		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c $(PSA_LIBS)
+		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c \
+		$(LIBFT)/core/ft_format.c $(LIBFT)/core/ft_decimal.c $(PSA_LIBS)
 
 test-update: $(UPDATE_TESTS)
 	./update/test/test_update

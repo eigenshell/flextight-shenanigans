@@ -272,7 +272,7 @@ int32_t ft_parse_print_file(const char* text, size_t text_length,
     }
     if(position < text_length && text[position] == '\n') position++;
     line[length] = '\0';
-    char* hash = ft_find_character(line, '#');
+    char* hash = strchr(line, '#');
     if(hash != NULL) *hash = '\0';
     char* content = ft_trim(line);
     if(content[0] == '\0') continue;
@@ -286,7 +286,7 @@ int32_t ft_parse_print_file(const char* text, size_t text_length,
       if(start_frame(&state, ft_trim(content + 1), error) != 0) return -1;
       continue;
     }
-    char* equals = ft_find_character(content, '=');
+    char* equals = strchr(content, '=');
     if(equals == NULL) {
       return ft_fail(error, "line %u: expected key = value",
                      (unsigned)state.line_number);

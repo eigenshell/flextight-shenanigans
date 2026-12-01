@@ -6,7 +6,7 @@
 #include "ft_render_auto.h"
 #include "test/ftest.h"
 
-static ft_render cr;
+static ft_render* cr;
 
 static uint32_t rng = 99;
 static double urand(void) {
@@ -147,8 +147,8 @@ static void test_auto_exposure_alone_matches_bit_for_bit_and_follows_grade(
 static void test_the_rendered_grey_steps_are_neutral_rising_and_reach_white(
   void) {
   int s;
-  CHECK(ft_compile_render(&r, &cr, &e) == 0);
-  ft_apply_render(&cr, im.pixels, im.pixels, (size_t)im.width * im.height);
+  CHECK(ft_compile_render(&r, cr, &e) == 0);
+  ft_apply_render(cr, im.pixels, im.pixels, (size_t)im.width * im.height);
   double prev = -1;
   for(s = 0; s < STEPS; s++) {
     double m[3], l[3];
@@ -321,7 +321,7 @@ static void test_a_noisy_holder_band_does_not_drive_the_range(void) {
   for(c = 0; c < 3; c++)
     CHECK_NEAR(r.highlight_above_base_density[c],
                DYE_LAYER_GAMMA[c] * log10(1 / 0.002), 0.06);
-  CHECK(ft_compile_render(&r, &cr, &e) == 0);
+  CHECK(ft_compile_render(&r, cr, &e) == 0);
 }
 
 static void test_a_clear_band_off_the_block_grid_is_not_the_thinnest_film(
@@ -444,6 +444,8 @@ static void test_no_pixels_is_an_error_saying_so_not_a_crash(void) {
 }
 
 int main(void) {
+  cr = ft_new_render();
+  CHECK(cr != NULL);
   ft_init_image(&im);
   CHECK(ft_allocate_image(&im, W, H, &e) == 0);
   negative(&im);
@@ -471,5 +473,6 @@ int main(void) {
   test_metal_with_resize_ringing_is_never_the_highlight_for_any_noise_seed();
   test_no_pixels_is_an_error_saying_so_not_a_crash();
   ft_free_image(&im);
+  ft_free_render(cr);
   return TEST_DONE();
 }

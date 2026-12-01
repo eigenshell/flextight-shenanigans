@@ -8,6 +8,7 @@
 #include "ft_focus_io.h"
 #include "ft_focus_text.h"
 #include "ft_sharpness.h"
+#include "ft_stream_io.h"
 #include "test/ftest.h"
 
 static void test_bin_is_the_largest_whose_scale_stays_at_most_6300(void) {

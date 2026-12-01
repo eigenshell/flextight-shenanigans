@@ -34,6 +34,10 @@ typedef struct ft_develop_options {
   const ft_defects* user_defects_or_null;
 } ft_develop_options;
 
+int32_t ft_check_defects(const char* faul_pixs_dump_or_null,
+                         size_t faul_pixs_dump_length_bytes,
+                         const ft_defects* user_defects_or_null, ft_err* error);
+
 int32_t ft_repair_defects(float* transmittance_in_place, uint32_t lines,
                           uint32_t pixels, const char* faul_pixs_dump_or_null,
                           size_t faul_pixs_dump_length_bytes,

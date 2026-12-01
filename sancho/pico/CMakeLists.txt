@@ -86,6 +86,8 @@ set(SANCHO_CORE_SOURCES
 )
 set(LIBFT_SOURCES
   ${LIBFT_CORE_DIR}/ft.c
+  ${LIBFT_CORE_DIR}/ft_format.c
+  ${LIBFT_CORE_DIR}/ft_decimal.c
   ${LIBFT_CORE_DIR}/ft_sha256.c
   ${LIBFT_CORE_DIR}/ft_microcode.c
   ${LIBFT_CORE_DIR}/ft_upload.c
@@ -205,6 +207,8 @@ set(SERVER_SANCHO_SOURCES
 set(LIBFT_DIR "${SANCHO_DIR}/../libft")
 set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/core/ft.c
+  ${LIBFT_DIR}/core/ft_format.c
+  ${LIBFT_DIR}/core/ft_decimal.c
   ${LIBFT_DIR}/core/ft_endian.c
   ${LIBFT_DIR}/core/ft_focus.c
   ${LIBFT_DIR}/core/ft_geom.c

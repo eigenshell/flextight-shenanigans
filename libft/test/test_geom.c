@@ -34,6 +34,16 @@ static void test_output_pixels_sum_bin_ccd_pixels_from_144(void) {
   CHECK_NEAR(ft_get_across_mm_from_ccd_pixel(4118, 6000), 16.8233, 1e-4);
 }
 
+static void test_output_pixels_from_mm_round_half_up_at_the_ppi(void) {
+  CHECK(ft_get_output_pixels_from_mm(5, 1000) == 197);
+  CHECK(ft_get_output_pixels_from_mm(0.012, 1000) == 0);
+  CHECK(ft_get_output_pixels_from_mm(0.0127, 1000) == 1);
+  CHECK(ft_get_output_pixels_from_mm(0.0381, 1000) == 2);
+  CHECK(ft_get_output_pixels_from_mm(1.27, 2000) == 100);
+  CHECK(ft_get_output_pixels_from_mm(32, 6300) == 7937);
+  CHECK(ft_get_output_pixels_from_mm(231, 525) == 4775);
+}
+
 static void test_correction_below_3150_matches_the_measured_edges(void) {
   const double hc[5] = {5061.3, 2913.3, 3009.7, 4967.4, 5063.3};
   const double hm[5] = {28.663, 1.276, 2.499, 27.456, 28.681};
@@ -125,6 +135,7 @@ static void test_crop_window_limits_are_32_by_231_mm(void) {
 }
 
 int main(void) {
+  test_output_pixels_from_mm_round_half_up_at_the_ppi();
   test_mm_map_straight_onto_ccd_pixels_from_144_at_scale_6000();
   test_optical_axis_is_the_fixed_point_of_every_scale();
   test_hardware_crop_at_13_mm_and_2400_ppi_bin_2_starts_at_1626();

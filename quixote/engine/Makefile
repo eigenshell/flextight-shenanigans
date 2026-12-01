@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 CC ?= cc
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 .DEFAULT_GOAL := all
 LIBFT = ../../libft
 include $(LIBFT)/libft.mk
+CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT)
 
 all: ftdev purity-web
 
@@ -42,7 +42,8 @@ endif
 
 WASI_SDK ?= $(HOME)/.local/opt/wasi-sdk-34.0-x86_64-linux
 WCC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1
-WCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_INC)
+WCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT) \
+	-Werror=frame-larger-than $(LIBFT_INC)
 WLDFLAGS = -Wl,-z,stack-size=1048576 -Wl,--gc-sections -Wl,--strip-all
 include $(LIBFT)/sources.mk
 WEB_UNIT_NAMES_WITHOUT_DIRECTORY = $(notdir $(basename $(WEB)))

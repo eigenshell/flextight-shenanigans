@@ -33,11 +33,10 @@ typedef struct ft_flatfield {
   uint32_t pixels, bin, row_spacing_lines;
   int32_t window_first_pixel;
   uint32_t values_per_line;
-  /* calibration: sums; after ft_flatfield_calibration_done: dark, gain */
+  float *dark_sums, *white_sums;
+  uint16_t* held_line;
   float *dark, *gain;
-  /* the held calibration line, then each image line corrected and
-   * realigned in place */
-  uint16_t* work_line;
+  uint16_t* corrected_line;
   uint16_t *blue_ring, *green_ring;
   uint32_t calibration_lines_seen;
   uint64_t calibration_line_sums[FT_FLATFIELD_CALIBRATION_LINES_MAX];

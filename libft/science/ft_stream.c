@@ -96,12 +96,10 @@ ft_stream* ft_open_stream(uint32_t pixels, const uint16_t* calibration_raw,
                           stream->dark, stream->white, error) != 0) {
     goto fail;
   }
-  /* check the defect lists once here, on a scratch line */
-  if(ft_repair_defects(
-       stream->flat_fielded_ring, 1, pixels,
+  if(ft_check_defects(
        stream->faul_pixs_dump_copy_or_null, stream->faul_pixs_dump_length_bytes,
        stream->has_user_defects ? &stream->user_defects_copy : NULL,
-       stream->window_first_pixel, stream->bin, error) != 0) {
+       error) != 0) {
     goto fail;
   }
   return stream;

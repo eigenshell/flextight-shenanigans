@@ -68,6 +68,10 @@ typedef struct ft_balance_module {
 
 typedef struct ft_print_render ft_print_render;
 
+ft_print_render* ft_new_print_render(void);
+
+void ft_free_print_render(ft_print_render* render);
+
 typedef struct ft_print_module {
   const char* name;
   void (*set_recipe_paper)(const void* parameters, ft_recipe* recipe);
@@ -99,32 +103,6 @@ typedef struct ft_cube {
   int32_t nodes_per_axis;
   const float* nodes;
 } ft_cube;
-
-#define FT_FINISH_CUBE_NODES_PER_AXIS 25
-
-typedef struct ft_print_finish {
-  ft_render render;
-  bool has_colour_stage;
-  ft_cube cube;
-  float nodes[FT_FINISH_CUBE_NODES_PER_AXIS *
-              FT_FINISH_CUBE_NODES_PER_AXIS *
-              FT_FINISH_CUBE_NODES_PER_AXIS *
-              3];
-} ft_print_finish;
-
-typedef enum ft_print_kind {
-  FT_PRINT_KIND_RENDER,
-  FT_PRINT_KIND_FINISH
-} ft_print_kind;
-
-/* A compiled print. ~570 KB: keep it static or on the heap. */
-struct ft_print_render {
-  ft_print_kind kind;
-  union {
-    ft_render render;
-    ft_print_finish finish;
-  } compiled;
-};
 
 int32_t ft_measure_print_roll(const ft_emulsion* emulsion,
                               const float base_or_slide_black_density[3],

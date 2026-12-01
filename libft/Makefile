@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 CC ?= cc
-PLAIN_CFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic
-CFLAGS ?= $(PLAIN_CFLAGS)
 .DEFAULT_GOAL := all
 LIBFT = .
 include libft.mk
+PLAIN_CFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT)
+CFLAGS ?= $(PLAIN_CFLAGS)
 INC = $(LIBFT_INC) -I.
 include sources.mk
 include ../mk/archive.mk
@@ -70,7 +70,7 @@ $(TESTS:%=run-%): run-%: %
 layering:
 	@sh test/layering.sh
 
-test: check purity purity-web purity-scanner layering
+test: check purity purity-web purity-scanner layering compiled-only-on-the-heap
 
 clean:
 	rm -rf build
@@ -105,6 +105,18 @@ purity-scanner: $(call checked,$(SCANNER) test/scanner/scanner_bad.o)
 	    { echo "purity-scanner: the check did not reject $$symbol"; exit 1; }; \
 	done
 
-.PHONY: all tests check $(TESTS:%=run-%) test layering clean purity purity-web purity-scanner companding
+COMPILED_TYPES = ft_render ft_print_render ft_output
+compiled-only-on-the-heap:
+	@$(CC) $(PLAIN_CFLAGS) $(INC) -DCOMPILED_TYPE=ft_recipe -fsyntax-only \
+	    test/heap/on_the_stack.c || \
+	    { echo "$@: the check does not compile a small type"; exit 1; }
+	@for type in $(COMPILED_TYPES); do \
+	    $(CC) $(PLAIN_CFLAGS) $(INC) -DCOMPILED_TYPE=$$type -fsyntax-only \
+	        test/heap/on_the_stack.c 2>/dev/null && \
+	    { echo "$@: $$type compiles on the stack"; exit 1; }; \
+	done; \
+	echo "$@: $(COMPILED_TYPES) come only from ft_new_*"
+
+.PHONY: all tests check $(TESTS:%=run-%) test layering clean purity purity-web purity-scanner companding compiled-only-on-the-heap
 
 -include $(OBJ:.o=.d) $(call checked,$(OBJ:.o=.d))

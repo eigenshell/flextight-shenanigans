@@ -87,9 +87,6 @@ void ft_guard_finish(const ft_finish_parameters* finish, ft_render_mode mode,
 
 extern const ft_finish_parameters ft_finish_neutral;
 
-void ft_apply_finish(const ft_print_finish* finish, const float* transmittance,
-                     float* linear_rec2020, size_t pixel_count);
-
 void ft_apply_finish_colour(const ft_finish_parameters* finish,
                             ft_render_mode mode, const double linear_rec2020[3],
                             double coloured_rec2020[3]);

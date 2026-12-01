@@ -369,7 +369,6 @@ static ft_finish_tint add_tints_as_oklab_vectors(ft_finish_tint first,
   double b = first.oklab_chroma_amount * sin(first_radians) +
              second.oklab_chroma_amount * sin(second_radians);
   ft_finish_tint sum = {0, 0};
-  /* sqrt rather than hypot: the browser build's libm (test/purity.sh) */
   double amount = sqrt(a * a + b * b);
   if(amount == 0) return sum;
   double degrees = atan2(b, a) * 180 / PI;

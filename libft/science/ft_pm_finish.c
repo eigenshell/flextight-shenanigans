@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "ft_pm.h"
+#include "ft_print_private.h"
 
 #define GREEN_CHANNEL 1
 #define PI 3.14159265358979323846
@@ -142,8 +143,6 @@ void ft_apply_finish_colour(const ft_finish_parameters* finish,
   push_towards_tint(&finish->highlight_tint, pow(highlight, TINT_RAMP_EXPONENT),
                     &a, &b);
 
-  /* sqrt rather than hypot: the browser build's allowed libm calls
-   * (test/purity.sh); OKLab values are small, nothing overflows */
   double chroma = sqrt(a * a + b * b);
   double hue = atan2(b, a) * 180 / PI;
   double scale = finish->saturation_factor;
