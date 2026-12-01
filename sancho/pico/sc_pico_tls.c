@@ -213,7 +213,7 @@ static int32_t store_key_and_load_new_certificate(uint32_t address) {
     return -1;
   }
   T.named_station_address_or_zero = address;
-  if(sc_pico_store_write(RECORD_NAME, record, at) != 0)
+  if(sc_pico_store_write_pausing_core1(RECORD_NAME, record, at) != 0)
     sc_pico_log("tls: the certificate is not stored (flash)");
   mbedtls_platform_zeroize(record, sizeof record);
   return 0;

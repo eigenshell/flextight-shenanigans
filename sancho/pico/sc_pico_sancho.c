@@ -107,7 +107,7 @@ static void load_lens_or_default(void) {
 static int32_t store_focusmap(void* context, const char* text, size_t length) {
   (void)context;
   int32_t written =
-    sc_pico_store_write("focusmap", (const uint8_t*)text, length);
+    sc_pico_store_write_pausing_core1("focusmap", (const uint8_t*)text, length);
   if(written != 0) sc_pico_log("sancho: the focus map is not stored (flash)");
   return written;
 }
@@ -191,7 +191,7 @@ static void route_microcode(const sc_conn_request* request,
       sc_api_reply_error(reply, 403, "not the controller");
       return;
   }
-  sc_pico_scanner_store_and_upload_microcode(
+  sc_pico_scanner_store_pausing_core1_and_upload_microcode(
     reply, request->body, request->body_length, sc_queue_has_job(&g_queue));
 }
 
@@ -236,8 +236,8 @@ static void answer_redirect(void* context, const sc_pico_http_request* request,
   reply->location = location;
 }
 
-static const sc_pico_http_site redirect_site = {NULL, answer_redirect, NULL,
-                                                NULL};
+static const sc_pico_http_site_inside_lwip_callbacks redirect_site = {
+  NULL, answer_redirect, NULL, NULL};
 
 static void publish_queue_changes(void) {
   static uint64_t seen;

@@ -115,15 +115,19 @@ void sc_pico_flash_note_core1_pausable(void) { is_core1_running = true; }
 
 bool sc_pico_flash_is_core1_running(void) { return is_core1_running; }
 
+static int run_with_interrupts_off_as_flash_safe_execute_has_no_core1_to_pause(
+  void (*function)(void*), void* argument) {
+  uint32_t saved = save_and_disable_interrupts();
+  function(argument);
+  restore_interrupts(saved);
+  return PICO_OK;
+}
+
 int sc_pico_flash_run_with_no_flash_reads(void (*function)(void*),
                                           void* argument) {
-  /* before core 1 runs, flash_safe_execute would refuse (no core to
-   * pause): interrupts off is all it takes then */
   if(is_core1_running == false) {
-    uint32_t saved = save_and_disable_interrupts();
-    function(argument);
-    restore_interrupts(saved);
-    return PICO_OK;
+    return run_with_interrupts_off_as_flash_safe_execute_has_no_core1_to_pause(
+      function, argument);
   }
   return flash_safe_execute(function, argument, CORE1_PAUSE_TIMEOUT_MS);
 }

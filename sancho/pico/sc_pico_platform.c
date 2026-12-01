@@ -40,7 +40,7 @@ static const uint8_t* bytes_of_text(const char* text) {
 static int32_t store_write(void* context, const char* name, const char* bytes,
                            size_t n) {
   (void)context;
-  return sc_pico_store_write(name, bytes_of_text(bytes), n);
+  return sc_pico_store_write_pausing_core1(name, bytes_of_text(bytes), n);
 }
 
 static void reply_record(void* context, sc_api_reply* reply, const char* name) {

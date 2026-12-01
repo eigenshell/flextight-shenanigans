@@ -68,6 +68,7 @@ add_custom_target(sancho_build_day
 set(SANCHO_PICO_SOURCES
   sc_pico_main.c
   sc_pico_bridge.c
+  sc_pico_buffer.c
   sc_pico_usb.c
   sc_pico_log.c
   sc_pico_flash.c
@@ -237,15 +238,17 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/science/ft_noise_model.c
 )
 
+set(MBEDTLS_3_6_SUBJECT_ALT_NAME_WRITER_LEFT_OUT_OF_PICO_SDK_2_2_LIST
+  ${PICO_SDK_PATH}/lib/mbedtls/library/x509write.c
+)
+
 add_executable(sancho_pico
   ${SERVER_SOURCES}
   ${SERVER_SANCHO_SOURCES}
   ${SERVER_LIBFT_SOURCES}
   ${PORTAL_PAGE_C}
   ${PAGE_C}
-  # the certificate writer's subjectAltName (mbedTLS 3.6 moved it here;
-  # the SDK's list predates that)
-  ${PICO_SDK_PATH}/lib/mbedtls/library/x509write.c
+  ${MBEDTLS_3_6_SUBJECT_ALT_NAME_WRITER_LEFT_OUT_OF_PICO_SDK_2_2_LIST}
 )
 add_dependencies(sancho_pico sancho_version sancho_build_day)
 target_include_directories(sancho_pico PRIVATE

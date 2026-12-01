@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "sancho_bridge_wire.h"
+#include "sc_pico_buffer.h"
 #include "sc_pico_log.h"
 #include "sc_pico_scsi.h"
 #include "sc_pico_wifi.h"
@@ -46,6 +47,9 @@ _Static_assert(SC_PICO_SCSI_CDB_MAX_BYTES == SB_EXEC_CDB_LENGTH_MAX,
                "the longest cdb fits the command");
 _Static_assert(SC_PICO_SCSI_DEFAULT_TIMEOUT_MS == SB_EXEC_TIMEOUT_MS_WHEN_0,
                "timeout 0 means the wire's default");
+_Static_assert(SC_PICO_BUFFER_BYTES == SB_MAX_DATA,
+               "the shared buffer holds the longest data phase");
+_Static_assert(SB_LOG_MAX <= SB_MAX_DATA, "a LOG reply fits the buffer");
 
 typedef struct request_state {
   uint8_t head[SB_HEADER + SB_EXEC_REQUEST];
@@ -55,18 +59,12 @@ typedef struct request_state {
 } request_state;
 
 static request_state request;
-/* The one data buffer: a command moves data one way only, so it holds
- * either the request's data-out or the reply's data-in (or a LOG
- * reply's text). Word aligned for the bus code. */
-static uint8_t data[SB_MAX_DATA] __attribute__((aligned(4)));
 static uint8_t reply_head[SB_HEADER + SB_EXEC_REPLY];
 static bool is_bootsel_requested = false;
 static bool is_everything_written_sent = true;
 static uint32_t host_sessions_ended_by_dtr_drop = 0;
 static uint32_t last_network_poll_us = 0;
 static const sc_pico_scsi_bus_ops* bus_ops = NULL;
-static bool is_data_lent = false;
-static bool is_serving = false;
 
 static uint32_t read_little_endian_u32(const uint8_t* bytes) {
   return (uint32_t)bytes[0] |
@@ -105,20 +103,20 @@ void tud_cdc_line_coding_cb(uint8_t interface,
   if(coding->bit_rate == BOOTSEL_TOUCH_BAUD) is_bootsel_requested = true;
 }
 
-/* TinyUSB: DTR/RTS changed. Linux drops DTR when the last program
- * closes the port: whatever that program still had queued here is
- * nobody's now, so it must not reach the scanner. Runs inside
- * tud_task(), never while the parser runs, so its state may be reset
- * here; doing it now (not in the loop) keeps a quick reopen's first
- * requests. */
-void tud_cdc_line_state_cb(uint8_t interface, bool dtr, bool rts) {
-  (void)interface;
-  (void)rts;
-  if(dtr) return;
+static void drop_the_closed_programs_leftovers_before_a_reopen_sends_more(
+  void) {
   host_sessions_ended_by_dtr_drop++;
   tud_cdc_read_flush();
   tud_cdc_write_clear();
   reset_request();
+}
+
+void tud_cdc_line_state_cb(uint8_t interface, bool dtr, bool rts) {
+  (void)interface;
+  (void)rts;
+  bool has_last_program_closed_the_port = dtr == false;
+  if(has_last_program_closed_the_port)
+    drop_the_closed_programs_leftovers_before_a_reopen_sends_more();
 }
 
 void sc_pico_bridge_serve_usb_wifi_and_watchdog(void) {
@@ -217,7 +215,8 @@ static uint32_t count_trusted_data_in_bytes(const sc_pico_scsi_command* command,
   return run->transferred_bytes;
 }
 
-static void answer_exec(uint8_t tag, uint32_t length) {
+static void answer_exec(uint8_t tag, uint32_t length,
+                        uint8_t* data_one_way_per_command) {
   const uint8_t* fixed = request.head + SB_HEADER;
   uint8_t* fields = reply_head + SB_HEADER;
   if(length < SB_EXEC_REQUEST) {
@@ -242,8 +241,8 @@ static void answer_exec(uint8_t tag, uint32_t length) {
   memcpy(command.cdb, fixed + SB_EXEC_CDB, command.cdb_length);
   uint8_t validated_direction = fixed[SB_EXEC_DIR];
   command.direction = (sc_pico_scsi_direction)validated_direction;
-  command.data_in = data;
-  command.data_out = data;
+  command.data_in = data_one_way_per_command;
+  command.data_out = data_one_way_per_command;
   command.data_length = read_little_endian_u32(fixed + SB_EXEC_DATA_LENGTH);
   command.check_parity = (flags & SB_FLAG_PARITY) != 0;
   command.autosense = (flags & SB_FLAG_AUTOSENSE) != 0;
@@ -260,24 +259,24 @@ static void answer_exec(uint8_t tag, uint32_t length) {
   memcpy(fields + SB_EXEC_SENSE, run.sense, run.sense_length);
   write_reply_header(SB_OP_EXEC, tag, SB_EXEC_REPLY + data_back);
   send_all_unless_host_gone(reply_head, SB_HEADER + SB_EXEC_REPLY);
-  send_all_unless_host_gone(data, data_back);
+  send_all_unless_host_gone(data_one_way_per_command, data_back);
 }
 
-static void answer_log(uint8_t tag) {
-  /* the data buffer is free between commands */
-  uint32_t length = sc_pico_log_read(data, SB_LOG_MAX);
+static void answer_log(uint8_t tag, uint8_t* log_text) {
+  uint32_t length = sc_pico_log_read(log_text, SB_LOG_MAX);
   write_reply_header(SB_OP_LOG, tag, length);
   send_all_unless_host_gone(reply_head, SB_HEADER);
-  send_all_unless_host_gone(data, length);
+  send_all_unless_host_gone(log_text, length);
 }
 
-static void dispatch(uint8_t op, uint8_t tag, uint32_t length) {
+static void dispatch(uint8_t op, uint8_t tag, uint32_t length,
+                     uint8_t* data_one_way_per_command) {
   switch(op) {
     case SB_OP_HELLO:
       answer_hello(tag);
       break;
     case SB_OP_EXEC:
-      answer_exec(tag, length);
+      answer_exec(tag, length, data_one_way_per_command);
       break;
     case SB_OP_BUS_RESET:
       send_result(op, tag, SB_RESULT_UNSUPPORTED);
@@ -286,7 +285,7 @@ static void dispatch(uint8_t op, uint8_t tag, uint32_t length) {
       answer_bootsel_then_reboot(tag);
       break;
     case SB_OP_LOG:
-      answer_log(tag);
+      answer_log(tag, data_one_way_per_command);
       break;
     default:
       send_result(op, tag, SB_RESULT_BAD_REQUEST);
@@ -294,7 +293,8 @@ static void dispatch(uint8_t op, uint8_t tag, uint32_t length) {
   }
 }
 
-static void gather_and_dispatch_one_request(void) {
+static void gather_and_dispatch_one_request_into(
+  uint8_t* data_one_way_per_command) {
   for(;;) {
     uint32_t available = tud_cdc_available();
     if(available == 0) return;
@@ -345,7 +345,7 @@ static void gather_and_dispatch_one_request(void) {
         if(wanted > room) wanted = room;
         into = request.head + request.head_bytes;
       } else {
-        into = data + request.stored_data_bytes;
+        into = data_one_way_per_command + request.stored_data_bytes;
       }
       available = tud_cdc_available();
       if(wanted > available) wanted = available;
@@ -360,13 +360,21 @@ static void gather_and_dispatch_one_request(void) {
     }
 
     reset_request();
-    /* the network runs while a command waits; the microcode step must
-     * not borrow data meanwhile, even if the host lets go of the port */
-    is_serving = true;
-    dispatch(op, tag, length);
-    is_serving = false;
+    dispatch(op, tag, length, data_one_way_per_command);
     return;
   }
+}
+
+static void gather_and_dispatch_one_request(void) {
+  uint8_t* data_one_way_per_command =
+    sc_pico_buffer_claim(SC_PICO_BUFFER_BRIDGE_REQUEST);
+  if(data_one_way_per_command == NULL) return;
+  gather_and_dispatch_one_request_into(data_one_way_per_command);
+  sc_pico_buffer_release(SC_PICO_BUFFER_BRIDGE_REQUEST);
+}
+
+static bool is_buffer_lent_so_requests_wait_in_usb(void) {
+  return sc_pico_buffer_owner_of() != SC_PICO_BUFFER_FREE;
 }
 
 static void serve_while_bus_waits(void* context) {
@@ -384,8 +392,7 @@ void sc_pico_bridge_setup_as_initiator(void) {
 
 void sc_pico_bridge_serve_next_request(void) {
   if(is_bootsel_requested) reboot_to_bootsel();
-  /* the microcode step has data: requests wait in USB's buffers */
-  if(is_data_lent) return;
+  if(is_buffer_lent_so_requests_wait_in_usb()) return;
   if(tud_mounted() && tud_cdc_connected()) {
     gather_and_dispatch_one_request();
     return;
@@ -399,11 +406,8 @@ bool sc_pico_bridge_is_usb_host_connected(void) {
   return tud_mounted() && tud_cdc_connected();
 }
 
-uint8_t* sc_pico_bridge_lend_buffer(void) {
-  if(is_data_lent || is_serving) return NULL;
+uint8_t* sc_pico_bridge_lend_buffer_unless_a_usb_host_has_the_port(
+  sc_pico_buffer_owner borrower) {
   if(sc_pico_bridge_is_usb_host_connected()) return NULL;
-  is_data_lent = true;
-  return data;
+  return sc_pico_buffer_claim(borrower);
 }
-
-void sc_pico_bridge_return_buffer(void) { is_data_lent = false; }
