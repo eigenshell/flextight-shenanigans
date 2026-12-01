@@ -77,6 +77,14 @@ while IFS= read -r makefile; do
   fi
 done < <(git ls-files '*Makefile')
 
+if [ $# -gt 0 ]; then
+  for commit in $(git rev-list --no-merges "$1"); do
+    if ! git log -1 --format=%B "$commit" | .forgejo/attribution.sh; then
+      fail "$commit" "commit message carries a tool attribution line"
+    fi
+  done
+fi
+
 if [ "$bad" -ne 0 ]; then
   echo "hygiene: see the errors above; such files belong in ignored notes/"
   exit 1
