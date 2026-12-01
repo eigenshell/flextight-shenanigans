@@ -115,11 +115,27 @@ int cli_cmd_stop_as_flexcolor_ends_a_preview_twice_without_parking(void) {
   return cli_send_win(end, "end") || cli_send_win(end, "end");
 }
 
-int cli_cmd_scanstop(void) {
+static int send_untraced_scanstop_without_data(void) {
   int r = io_send_command(CDB_FLEXCOLOR_KHWISCANSTOP_NEVER_TRACED, 6, 0x00,
                           NULL, 0, SC_COMMAND_TIMEOUT_MS);
   printf("ScanStop (no data): %s\n",
          r >= 0 ? "ok" : io_describe_last_failure(r));
+  return r;
+}
+
+static int send_untraced_scanstop_reading_two_bytes(void) {
+  uint8_t two_bytes[2] = {0, 0};
+  int r =
+    io_send_command(CDB_FLEXCOLOR_KHWISCANSTOP_NEVER_TRACED, 6, IO_FROM_DEVICE,
+                    two_bytes, sizeof two_bytes, SC_COMMAND_TIMEOUT_MS);
+  printf("ScanStop (2-byte in): %s\n",
+         r >= 0 ? "ok" : io_describe_last_failure(r));
+  return r;
+}
+
+int cli_cmd_scanstop(void) {
+  int r = send_untraced_scanstop_without_data();
+  if(r < 0) r = send_untraced_scanstop_reading_two_bytes();
   return r < 0;
 }
 

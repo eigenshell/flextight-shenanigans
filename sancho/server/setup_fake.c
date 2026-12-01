@@ -49,7 +49,6 @@ typedef struct fake_radio {
 } fake_radio;
 
 static fake_radio g_radio_state;
-static char g_own_port_suffix[sizeof ":65535"];
 static flash_file g_flash_file;
 static sc_flash g_flash;
 static sc_setup g_setup;
@@ -144,11 +143,6 @@ static const sc_setup_device g_self_flashed_device = {
   MADE_UP_FINGERPRINT,
 };
 
-void setup_fake_answer_as_ap_on_port(uint16_t listening_port) {
-  snprintf(g_own_port_suffix, sizeof g_own_port_suffix, ":%u",
-           (unsigned)listening_port);
-}
-
 int32_t setup_fake_init(const char* flash_path_or_null_for_a_temporary_file) {
   if(flash_file_open(&g_flash_file, flash_path_or_null_for_a_temporary_file,
                      DATA_PARTITION_BYTES, SECTOR_BYTES, PAGE_BYTES,
@@ -174,15 +168,6 @@ static bool is_portal_path(const char* path) {
   return false;
 }
 
-static const char* get_host_as_the_ap_sees_it(const char* host) {
-  size_t host_length = strlen(host);
-  size_t suffix_length = strlen(g_own_port_suffix);
-  bool is_own_address =
-    host_length > suffix_length &&
-    strcmp(host + host_length - suffix_length, g_own_port_suffix) == 0;
-  return is_own_address ? SC_SETUP_AP_ADDRESS : host;
-}
-
 static void copy_answer_into_reply_closing_the_connection(
   const sc_setup_reply* answer, sc_api_reply* reply) {
   size_t location_length =
@@ -205,12 +190,17 @@ static void copy_answer_into_reply_closing_the_connection(
   reply->head.is_keep_alive = false;
 }
 
+static const char* const
+  HOST_THE_FAKE_ANSWERS_AS_SO_NO_REQUEST_IS_A_CAPTIVE_PROBE =
+    SC_SETUP_AP_ADDRESS;
+
 bool setup_fake_route(http_req* r, sc_api_reply* reply) {
   if(is_portal_path(r->path) == false) return false;
   sc_setup_poll(&g_setup, control_now_ms());
   sc_setup_reply answer;
   uint32_t body_length_under_upload_max = (uint32_t)r->body_length_bytes;
-  sc_setup_handle(&g_setup, r->method, get_host_as_the_ap_sees_it(r->host),
+  sc_setup_handle(&g_setup, r->method,
+                  HOST_THE_FAKE_ANSWERS_AS_SO_NO_REQUEST_IS_A_CAPTIVE_PROBE,
                   r->path, r->body, body_length_under_upload_max, &answer);
   copy_answer_into_reply_closing_the_connection(&answer, reply);
   return true;

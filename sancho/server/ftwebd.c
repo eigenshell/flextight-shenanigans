@@ -575,9 +575,6 @@ int main(int argc, char** argv) {
     fprintf(stderr, "ftwebd: cannot listen on port %d\n", port);
     stop_and_exit(&running);
   }
-#ifdef FTWEBD_FAKE
-  setup_fake_answer_as_ap_on_port(ntohs(a.sin_port));
-#endif
   fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK);
   printf("ftwebd: %s://<this machine>:%d/\n", g_is_tls ? "https" : "http",
          ntohs(a.sin_port));

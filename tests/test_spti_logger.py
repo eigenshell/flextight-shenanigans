@@ -68,6 +68,18 @@ def test_sidecar_corr_pairs_payloads_by_pid_and_seq_across_two_processes(
     ]
 
 
+def test_sidecar_corr_matches_a_record_without_pid_by_seq_as_old_traces_have(
+        tmp_path, monkeypatch, capsys):
+    record = ioctl_record(100, 7)
+    del record["pid"]
+    write_trace(tmp_path, [record], sidecar_record(100, 7, 1, 0x60, b"Imacon"))
+    out = run(sidecar_corr, monkeypatch, capsys, str(tmp_path)).splitlines()
+    assert out == [
+        "pid=None seq=7 cdb=12 ok=1 err=0 out_len=0 out_head=",
+        f"  when=1 cand=0x60 len=6 {b'Imacon'.hex()}",
+    ]
+
+
 def test_sidecar_corr_skips_control_records_that_carry_no_seq(
         tmp_path, monkeypatch, capsys):
     hook_loaded = {"tag": "hook_loaded", "target": "DeviceIoControl",

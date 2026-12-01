@@ -876,14 +876,11 @@ def setup_answer_head(s, host):
     return head.split(b"\r\n\r\n")[0].decode()
 
 
-def test_the_fakes_portal_redirects_a_foreign_host_and_serves_its_own(srv):
-    probe = setup_answer_head(srv, "connectivitycheck.gstatic.com")
-    assert probe.startswith("HTTP/1.1 302 "), probe
-    assert "\r\nLocation: http://192.168.4.1/setup" in probe, probe
-    own = setup_answer_head(srv, "127.0.0.1:%d" % srv.port)
-    assert own.startswith("HTTP/1.1 200 "), own
-    other_port = setup_answer_head(srv, "127.0.0.1:%d" % (srv.port ^ 1))
-    assert other_port.startswith("HTTP/1.1 302 "), other_port
+def test_the_fakes_portal_answers_every_host_as_the_ap(srv):
+    for host in ("connectivitycheck.gstatic.com", "127.0.0.1:%d" % srv.port,
+                 "127.0.0.1:%d" % (srv.port ^ 1)):
+        head = setup_answer_head(srv, host)
+        assert head.startswith("HTTP/1.1 200 "), (host, head)
 
 
 def start_tls_and_stop(binary, cwd):

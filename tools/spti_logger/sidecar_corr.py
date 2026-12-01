@@ -35,7 +35,7 @@ def load_jsonl(path):
                 r = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if "pid" in r and "seq" in r and "code" in r:
+            if "seq" in r and "code" in r:
                 recs.append(r)
     return recs
 
@@ -44,6 +44,17 @@ def brief(payload, limit=64):
     if len(payload) <= limit:
         return payload.hex()
     return payload[:limit].hex() + f"...({len(payload)}B)"
+
+
+def sidecar_keys_of(record, side):
+    if "pid" in record:
+        key = (record["pid"], record["seq"])
+        return [key] if key in side else []
+    return seq_matches_in_a_one_process_trace(record["seq"], side)
+
+
+def seq_matches_in_a_one_process_trace(seq, side):
+    return [key for key in side if key[1] == seq]
 
 
 def main():
@@ -58,15 +69,16 @@ def main():
         cdb = ih[hex_start:hex_start + 2] if len(ih) >= hex_start + 2 else ""
         if cdb not in wanted:
             continue
-        key = (r["pid"], r["seq"])
-        if key not in side:
+        keys = sidecar_keys_of(r, side)
+        if not keys:
             continue
-        print(f"pid={r['pid']} seq={r['seq']} cdb={cdb} ok={r.get('ok')} "
+        print(f"pid={r.get('pid')} seq={r['seq']} cdb={cdb} ok={r.get('ok')} "
               f"err={r.get('err')} out_len={r.get('out_len')} "
               f"out_head={r.get('out_head', '')[:32]}")
-        for when, cand, payload in side[key]:
-            print(f"  when={when} cand=0x{cand:02x} len={len(payload)} "
-                  f"{brief(payload)}")
+        for key in keys:
+            for when, cand, payload in side[key]:
+                print(f"  when={when} cand=0x{cand:02x} len={len(payload)} "
+                      f"{brief(payload)}")
         shown += 1
         if shown >= 40:
             print("...(capped at 40 matching records)")
