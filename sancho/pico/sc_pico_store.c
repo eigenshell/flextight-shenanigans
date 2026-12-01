@@ -56,8 +56,8 @@ const uint8_t* sc_pico_store_find(const char* name, uint32_t* length) {
   return sc_pico_flash_mapped_address(&store_flash, at);
 }
 
-int32_t sc_pico_store_write(const char* name, const uint8_t* bytes,
-                            size_t length) {
+int32_t sc_pico_store_write_pausing_core1(const char* name,
+                                          const uint8_t* bytes, size_t length) {
   sc_record record;
   if(is_open == false || find_place(name, &record) == false) return -1;
   if(length > sc_record_capacity(&record)) return -1;

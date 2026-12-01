@@ -22,6 +22,8 @@ SCANNER_INC = -DSC_THREAD_PICO -Isdk -I.. -I../../core -I../../api \
 SCANNER_SOURCES = test_scanner_start.c ../sc_pico_scanner.c
 SCANNER_HEADERS = ../sc_pico_scanner.h ../sc_pico_flash.h \
 	../../core/sc_queue.h ../../../libft/test/ftest.h $(wildcard sdk/*/*.h)
+BUFFER_SOURCES = test_buffer.c ../sc_pico_buffer.c
+BUFFER_HEADERS = ../sc_pico_buffer.h ../../../libft/test/ftest.h
 LWIP = $(PICO_SDK_PATH)/lib/lwip/src
 DHCP_INC = -Ilwip -I$(LWIP)/include -I.. -I../../setup -I../../core \
 	-I../../../libft
@@ -38,19 +40,23 @@ else
 DHCP_TEST = no_lwip_for_test_dhcp
 endif
 
-test: test_scsi test_upload test_thread_pico test_scanner_start $(DHCP_TEST)
+test: test_scsi test_upload test_thread_pico test_scanner_start test_buffer \
+		$(DHCP_TEST)
 	./test_scsi
 	./test_upload
 	./test_thread_pico
 	./test_scanner_start
+	./test_buffer
 	$(DHCP_RUN)
 
 sanitize: test_scsi_sanitized test_upload_sanitized test_thread_pico_sanitized \
-		test_scanner_start_sanitized $(DHCP_TEST:%=%_sanitized)
+		test_scanner_start_sanitized test_buffer_sanitized \
+		$(DHCP_TEST:%=%_sanitized)
 	./test_scsi_sanitized
 	./test_upload_sanitized
 	./test_thread_pico_sanitized
 	./test_scanner_start_sanitized
+	./test_buffer_sanitized
 	$(DHCP_RUN_SANITIZED)
 
 test_scsi: $(SOURCES) $(HEADERS)
@@ -77,6 +83,12 @@ test_scanner_start: $(SCANNER_SOURCES) $(SCANNER_HEADERS)
 test_scanner_start_sanitized: $(SCANNER_SOURCES) $(SCANNER_HEADERS)
 	$(CC) $(CFLAGS) $(SANITIZE) $(SCANNER_INC) -o $@ $(SCANNER_SOURCES)
 
+test_buffer: $(BUFFER_SOURCES) $(BUFFER_HEADERS)
+	$(CC) $(CFLAGS) $(INC) -o $@ $(BUFFER_SOURCES)
+
+test_buffer_sanitized: $(BUFFER_SOURCES) $(BUFFER_HEADERS)
+	$(CC) $(CFLAGS) $(SANITIZE) $(INC) -o $@ $(BUFFER_SOURCES)
+
 test_dhcp: $(DHCP_SOURCES) $(DHCP_HEADERS)
 	$(CC) $(CFLAGS) $(DHCP_INC) -o $@ $(DHCP_SOURCES)
 
@@ -90,6 +102,7 @@ clean:
 	rm -f test_scsi test_scsi_sanitized test_upload test_upload_sanitized \
 		test_thread_pico test_thread_pico_sanitized \
 		test_scanner_start test_scanner_start_sanitized \
+		test_buffer test_buffer_sanitized \
 		test_dhcp test_dhcp_sanitized
 
 .PHONY: test sanitize clean no_lwip_for_test_dhcp no_lwip_for_test_dhcp_sanitized

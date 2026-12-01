@@ -64,6 +64,13 @@ typedef struct scanned_network {
   uint8_t cyw43_auth_mode_bits;
 } scanned_network;
 
+typedef struct cyw43_requests_deferred_out_of_lwip_callbacks {
+  bool is_scan_requested;
+  bool is_join_requested;
+  bool is_ap_close_requested;
+  sc_config_network join_target;
+} cyw43_requests_deferred_out_of_lwip_callbacks;
+
 typedef struct wifi_state {
   bool is_enabled;
   sc_flash flash;
@@ -74,12 +81,7 @@ typedef struct wifi_state {
   char ap_password[AP_PASSWORD_LENGTH + 1];
   bool is_ap_open;
   bool is_ap_opened_for_recovery;
-  /* sc_setup's requests, carried out by the next poll (never inside an
-   * lwIP callback, where cyw43 may be in the middle of a transfer) */
-  bool is_scan_requested;
-  bool is_join_requested;
-  bool is_ap_close_requested;
-  sc_config_network join_target;
+  cyw43_requests_deferred_out_of_lwip_callbacks deferred;
   scanned_network last_scan[SCAN_MAX];
   uint32_t scan_count;
   bool is_scan_running;
@@ -406,11 +408,12 @@ static void manage_saved_networks(uint32_t now_ms) {
     wifi.pause_started_ms = now_ms;
     return;
   }
-  /* a copy: the record may be re-read while the join starts */
-  sc_config_network network = config->networks[wifi.next_saved_network_index];
+  sc_config_network network_copied_as_the_join_may_reload_the_record =
+    config->networks[wifi.next_saved_network_index];
   wifi.next_saved_network_index++;
-  start_station_join(network.ssid, network.psk);
-  wipe_passphrase_copy(&network);
+  start_station_join(network_copied_as_the_join_may_reload_the_record.ssid,
+                     network_copied_as_the_join_may_reload_the_record.psk);
+  wipe_passphrase_copy(&network_copied_as_the_join_may_reload_the_record);
 }
 
 static void blank_hidden_network_ssid(char* ssid, uint32_t length) {
@@ -461,8 +464,8 @@ static int on_scan_result(void* env, const cyw43_ev_scan_result_t* result) {
 
 static int32_t radio_scan_start(void* ctx) {
   (void)ctx;
-  if(wifi.is_scan_requested || wifi.is_scan_running) return -1;
-  wifi.is_scan_requested = true;
+  if(wifi.deferred.is_scan_requested || wifi.is_scan_running) return -1;
+  wifi.deferred.is_scan_requested = true;
   wifi.is_portal_driving = true;
   wifi.portal_request_ms = sys_now();
   return 0;
@@ -471,7 +474,7 @@ static int32_t radio_scan_start(void* ctx) {
 static int32_t radio_scan_results(void* ctx, sc_setup_network* out,
                                   uint32_t capacity, bool* is_busy) {
   (void)ctx;
-  *is_busy = wifi.is_scan_requested || wifi.is_scan_running;
+  *is_busy = wifi.deferred.is_scan_requested || wifi.is_scan_running;
   uint32_t count_at_most_scan_max =
     wifi.scan_count < capacity ? wifi.scan_count : capacity;
   for(uint32_t i = 0; i < count_at_most_scan_max; i++)
@@ -481,10 +484,11 @@ static int32_t radio_scan_results(void* ctx, sc_setup_network* out,
 
 static int32_t radio_join_start(void* ctx, const char* ssid, const char* psk) {
   (void)ctx;
-  if(wifi.is_join_requested) return -1;
-  snprintf(wifi.join_target.ssid, sizeof wifi.join_target.ssid, "%s", ssid);
-  snprintf(wifi.join_target.psk, sizeof wifi.join_target.psk, "%s", psk);
-  wifi.is_join_requested = true;
+  sc_config_network* target = &wifi.deferred.join_target;
+  if(wifi.deferred.is_join_requested) return -1;
+  snprintf(target->ssid, sizeof target->ssid, "%s", ssid);
+  snprintf(target->psk, sizeof target->psk, "%s", psk);
+  wifi.deferred.is_join_requested = true;
   wifi.is_portal_driving = true;
   wifi.portal_request_ms = sys_now();
   wifi.phase = STATION_JOINING;
@@ -515,7 +519,7 @@ static sc_setup_join radio_join_poll(void* ctx, sc_setup_reason* reason,
 
 static void radio_ap_close(void* ctx) {
   (void)ctx;
-  wifi.is_ap_close_requested = true;
+  wifi.deferred.is_ap_close_requested = true;
 }
 
 static int32_t radio_fill_random(void* ctx, uint8_t* out, uint32_t length) {
@@ -528,22 +532,34 @@ static int32_t radio_fill_random(void* ctx, uint8_t* out, uint32_t length) {
   return 0;
 }
 
+static bool take_before_cyw43_reenters_the_portal(bool* is_requested) {
+  bool was_requested = *is_requested;
+  *is_requested = false;
+  return was_requested;
+}
+
+static bool take_join_before_cyw43_reenters_the_portal(
+  sc_config_network* target) {
+  if(take_before_cyw43_reenters_the_portal(&wifi.deferred.is_join_requested) ==
+     false) {
+    return false;
+  }
+  *target = wifi.deferred.join_target;
+  wipe_passphrase_copy(&wifi.deferred.join_target);
+  return true;
+}
+
 static void carry_out_requests_outside_lwip_callbacks(void) {
-  if(wifi.is_ap_close_requested) {
-    wifi.is_ap_close_requested = false;
+  if(take_before_cyw43_reenters_the_portal(
+       &wifi.deferred.is_ap_close_requested)) {
     close_setup_ap();
   }
-  /* cyw43 calls below may run lwIP, and so the portal, which may ask
-   * again: each request is taken (copied, flag cleared) before it runs */
-  if(wifi.is_join_requested) {
-    sc_config_network target = wifi.join_target;
-    wipe_passphrase_copy(&wifi.join_target);
-    wifi.is_join_requested = false;
+  sc_config_network target;
+  if(take_join_before_cyw43_reenters_the_portal(&target)) {
     start_station_join(target.ssid, target.psk);
     wipe_passphrase_copy(&target);
   }
-  if(wifi.is_scan_requested) {
-    wifi.is_scan_requested = false;
+  if(take_before_cyw43_reenters_the_portal(&wifi.deferred.is_scan_requested)) {
     wifi.scan_count = 0;
     wifi.is_scan_running = true;
     cyw43_wifi_scan_options_t options;
@@ -671,6 +687,11 @@ void sc_pico_wifi_poll_network(void) {
   cyw43_arch_poll();
 }
 
+static void poll_setup_then_carry_out_what_it_asked(uint32_t now_ms) {
+  if(wifi.is_setup_ready) sc_setup_poll(&wifi.setup, now_ms);
+  carry_out_requests_outside_lwip_callbacks();
+}
+
 void sc_pico_wifi_poll_outside_commands(void) {
   if(wifi.is_enabled == false) return;
   carry_out_requests_outside_lwip_callbacks();
@@ -678,9 +699,7 @@ void sc_pico_wifi_poll_outside_commands(void) {
   if(now_ms - wifi.last_poll_ms < SETUP_POLL_PERIOD_MS) return;
   wifi.last_poll_ms = now_ms;
   poll_station(now_ms);
-  if(wifi.is_setup_ready) sc_setup_poll(&wifi.setup, now_ms);
-  /* sc_setup_poll may have asked for the AP's close */
-  carry_out_requests_outside_lwip_callbacks();
+  poll_setup_then_carry_out_what_it_asked(now_ms);
   manage_saved_networks(now_ms);
   poll_network_reset_button(now_ms);
 }

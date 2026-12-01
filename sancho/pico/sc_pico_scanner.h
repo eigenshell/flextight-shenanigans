@@ -21,10 +21,8 @@ int32_t sc_pico_scanner_start(const sc_flash* data, sc_message_target message,
 
 void sc_pico_scanner_get_microcode(sc_api_reply* reply);
 
-/* POST /setup/microcode, on core 0 (the flash write pauses core 1) */
-void sc_pico_scanner_store_and_upload_microcode(sc_api_reply* reply,
-                                                const char* file_body,
-                                                size_t file_bytes,
-                                                bool has_queue_job);
+void sc_pico_scanner_store_pausing_core1_and_upload_microcode(
+  sc_api_reply* reply, const char* file_body, size_t file_bytes,
+  bool has_queue_job);
 
 #endif

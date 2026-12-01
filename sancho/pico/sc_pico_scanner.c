@@ -384,10 +384,17 @@ static const uint8_t* bytes_of_text(const char* text) {
   return (const uint8_t*)text;
 }
 
-void sc_pico_scanner_store_and_upload_microcode(sc_api_reply* reply,
-                                                const char* file_body,
-                                                size_t file_bytes,
-                                                bool has_queue_job) {
+static sc_microcode_saved save_while_the_executor_idles(const uint8_t* image,
+                                                        size_t image_bytes) {
+  ft_microcode_match rechecked_by_the_store;
+  return sc_microcode_store_save(S.data, image, (uint32_t)image_bytes,
+                                 ft_microcode_tested, ft_microcode_tested_count,
+                                 &rechecked_by_the_store);
+}
+
+void sc_pico_scanner_store_pausing_core1_and_upload_microcode(
+  sc_api_reply* reply, const char* file_body, size_t file_bytes,
+  bool has_queue_job) {
   ft_microcode_match match;
   const uint8_t* image = bytes_of_text(file_body);
   match = ft_check_microcode(image, file_bytes, ft_microcode_tested,
@@ -417,13 +424,7 @@ void sc_pico_scanner_store_and_upload_microcode(sc_api_reply* reply,
     sc_api_reply_error(reply, 409, "busy: the microcode is being uploaded");
     return;
   }
-  /* written on core 0 (the executor is idle: no job, no upload); the
-   * check runs again inside */
-  ft_microcode_match saved_match;
-  sc_microcode_saved saved = sc_microcode_store_save(
-    S.data, image, (uint32_t)file_bytes, ft_microcode_tested,
-    ft_microcode_tested_count, &saved_match);
-  if(saved != SC_MICROCODE_SAVED) {
+  if(save_while_the_executor_idles(image, file_bytes) != SC_MICROCODE_SAVED) {
     sc_lock_take(&S.shared.lock);
     S.shared.is_posting = false;
     sc_lock_give(&S.shared.lock);

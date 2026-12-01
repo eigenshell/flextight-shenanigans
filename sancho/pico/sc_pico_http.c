@@ -20,6 +20,7 @@
 #define POLL_INTERVAL_HALF_SECONDS 2
 #define CONTENT_LENGTH_MAX_PARSED 0x7FFFFFFFu
 #define CONTENT_LENGTH_TOO_LONG (CONTENT_LENGTH_MAX_PARSED + 1)
+#define TCP_WRITE_WITHOUT_COPY 0
 
 typedef enum connection_phase {
   PHASE_FREE,
@@ -33,15 +34,10 @@ typedef struct connection {
   struct tcp_pcb* socket;
   connection_phase phase;
   uint32_t timeout_start_ms;
-  const sc_pico_http_site* site;
+  const sc_pico_http_site_inside_lwip_callbacks* site;
 } connection;
 
-/* The request being served and its reply. tcp_write is given pointers
- * into the header and the reply's body (no copy), so both stay put
- * until every byte is acknowledged: the body is a page in flash, a
- * literal, or a site's answer, which lasts until its next answer, and
- * only the next turn asks for that. */
-typedef struct exchange {
+typedef struct one_exchange_kept_until_acknowledged {
   connection* owner;
   uint32_t number;
   char request[REQUEST_MAX + 1];
@@ -56,11 +52,11 @@ typedef struct exchange {
   sc_setup_reply refusal_after_body;
   char reply_header[REPLY_HEADER_MAX_BYTES];
   uint32_t reply_header_length;
-  const uint8_t* reply_body;
+  const uint8_t* reply_body_lasting_until_the_next_turns_answer;
   uint32_t reply_body_length;
   uint32_t bytes_queued;
   uint32_t bytes_acknowledged;
-} exchange;
+} one_exchange_kept_until_acknowledged;
 
 typedef enum request_check {
   REQUEST_INCOMPLETE,
@@ -72,12 +68,12 @@ typedef enum request_check {
 
 static struct tcp_pcb* listen_socket = NULL;
 static connection connections[MAX_OPEN_CONNECTIONS];
-static exchange turn;
+static one_exchange_kept_until_acknowledged turn;
 static bool is_portal_on = false;
 static bool has_portal_address = false;
 static ip_addr_t portal_address;
 static sc_setup* setup_state = NULL;
-static const sc_pico_http_site* station_site = NULL;
+static const sc_pico_http_site_inside_lwip_callbacks* station_site = NULL;
 
 static const char* get_reason_phrase(uint16_t status) {
   switch(status) {
@@ -135,13 +131,14 @@ static void answer_portal(void* context, const sc_pico_http_request* request,
                   request->path, text_of_bytes(body), body_length, reply);
 }
 
-static const sc_pico_http_site portal_site = {NULL, answer_portal, NULL, NULL};
+static const sc_pico_http_site_inside_lwip_callbacks portal_site = {
+  NULL, answer_portal, NULL, NULL};
 
 static void release_slot(connection* client) {
   if(turn.owner == client) {
     if(turn.is_drop_body_owed) {
       turn.is_drop_body_owed = false;
-      const sc_pico_http_site* site = client->site;
+      const sc_pico_http_site_inside_lwip_callbacks* site = client->site;
       if(site != NULL && site->take_back_body_buffer_or_null != NULL)
         site->take_back_body_buffer_or_null(site->context);
     }
@@ -165,7 +162,7 @@ static void take_turn(connection* client) {
   turn.is_drop_body_owed = false;
   memset(&turn.refusal_after_body, 0, sizeof turn.refusal_after_body);
   turn.reply_header_length = 0;
-  turn.reply_body = NULL;
+  turn.reply_body_lasting_until_the_next_turns_answer = NULL;
   turn.reply_body_length = 0;
   turn.bytes_queued = 0;
   turn.bytes_acknowledged = 0;
@@ -212,12 +209,14 @@ static err_t send_more_of_reply(connection* client) {
       from = bytes_of_text(turn.reply_header) + turn.bytes_queued;
       left = turn.reply_header_length - turn.bytes_queued;
     } else {
-      from = turn.reply_body + (turn.bytes_queued - turn.reply_header_length);
+      from = turn.reply_body_lasting_until_the_next_turns_answer +
+             (turn.bytes_queued - turn.reply_header_length);
       left = total - turn.bytes_queued;
     }
     uint32_t chunk_within_sndbuf = left < room ? left : room;
-    uint8_t flags =
-      turn.bytes_queued + chunk_within_sndbuf < total ? TCP_WRITE_FLAG_MORE : 0;
+    uint8_t flags = TCP_WRITE_WITHOUT_COPY;
+    if(turn.bytes_queued + chunk_within_sndbuf < total)
+      flags |= TCP_WRITE_FLAG_MORE;
     err_t result = tcp_write(socket, from, (u16_t)chunk_within_sndbuf, flags);
     if(result == ERR_MEM) break;
     if(result != ERR_OK) {
@@ -263,12 +262,12 @@ static void build_reply(const sc_setup_reply* answer) {
       "\r\n";
     memcpy(turn.reply_header, too_big, sizeof too_big - 1);
     turn.reply_header_length = sizeof too_big - 1;
-    turn.reply_body = NULL;
+    turn.reply_body_lasting_until_the_next_turns_answer = NULL;
     turn.reply_body_length = 0;
     return;
   }
   turn.reply_header_length = (uint32_t)written;
-  turn.reply_body = answer->body;
+  turn.reply_body_lasting_until_the_next_turns_answer = answer->body;
   turn.reply_body_length = body_length;
 }
 
@@ -396,7 +395,7 @@ static request_check parse_head_and_place_body(connection* client) {
   turn.parsed.turn_for_deferred_answer = turn.number;
   turn.has_parsed_head = true;
 
-  const sc_pico_http_site* site = client->site;
+  const sc_pico_http_site_inside_lwip_callbacks* site = client->site;
   uint8_t* buffer = NULL;
   turn.placement = SC_PICO_HTTP_BODY_IN_SERVER_BUFFER;
   if(site->place_body_or_null != NULL) {
@@ -466,11 +465,11 @@ static request_check finish_request(connection* client) {
       turn.is_drop_body_owed = false;
       break;
   }
-  const sc_pico_http_site* site = client->site;
+  const sc_pico_http_site_inside_lwip_callbacks* site = client->site;
   sc_setup_reply answer;
   memset(&answer, 0, sizeof answer);
   site->answer_now_or_defer(site->context, &turn.parsed, body, &answer);
-  if(answer.status == 0) return REQUEST_DEFERRED;
+  if(answer.status == SC_PICO_HTTP_STATUS_DEFERRED) return REQUEST_DEFERRED;
   build_reply(&answer);
   return REQUEST_ANSWERED;
 }
@@ -569,8 +568,8 @@ static err_t on_poll(void* arg, struct tcp_pcb* socket) {
   return ERR_OK;
 }
 
-static const sc_pico_http_site* choose_site_by_local_address(
-  const struct tcp_pcb* socket) {
+static const sc_pico_http_site_inside_lwip_callbacks*
+choose_site_by_local_address(const struct tcp_pcb* socket) {
   if(has_portal_address && ip_addr_eq(&socket->local_ip, &portal_address)) {
     if(is_portal_on) return &portal_site;
     return NULL;
@@ -581,7 +580,8 @@ static const sc_pico_http_site* choose_site_by_local_address(
 static err_t on_accept(void* arg, struct tcp_pcb* socket, err_t error) {
   (void)arg;
   if(error != ERR_OK || socket == NULL) return ERR_VAL;
-  const sc_pico_http_site* site = choose_site_by_local_address(socket);
+  const sc_pico_http_site_inside_lwip_callbacks* site =
+    choose_site_by_local_address(socket);
   connection* client = NULL;
   for(uint32_t i = 0; i < MAX_OPEN_CONNECTIONS && client == NULL; i++) {
     if(connections[i].phase == PHASE_FREE) client = &connections[i];
@@ -656,7 +656,7 @@ void sc_pico_http_stop_portal(void) {
 }
 
 int32_t sc_pico_http_serve_station(
-  const sc_pico_http_site* site_outliving_server) {
+  const sc_pico_http_site_inside_lwip_callbacks* site_outliving_server) {
   station_site = site_outliving_server;
   return open_listener();
 }
@@ -667,11 +667,11 @@ bool sc_pico_http_is_deferred_answer_awaited(uint32_t number) {
          turn.owner->phase == PHASE_AWAITING_SITE_ANSWER;
 }
 
-void sc_pico_http_send_deferred_answer(uint32_t number,
-                                       const sc_setup_reply* reply) {
+void sc_pico_http_send_deferred_answer_from_the_loop_if_awaited(
+  uint32_t number, const sc_setup_reply* reply_with_body_kept_until_sent) {
   if(sc_pico_http_is_deferred_answer_awaited(number) == false) return;
   connection* client = turn.owner;
-  build_reply(reply);
+  build_reply(reply_with_body_kept_until_sent);
   client->phase = PHASE_SENDING_REPLY;
   send_more_of_reply(client);
 }
