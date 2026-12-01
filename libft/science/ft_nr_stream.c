@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ft_nr.h"
+#include "ft_nr_backend.h"
 
 #define HELD_ROWS_MOST (FT_NR_STREAM_BAND_ROWS + 2 * FT_NR_STREAM_REACH_ROWS)
 

@@ -92,7 +92,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
 	ftw_queue
 
-wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
+wasm: ftweb.wasm ftdev.wasm ftweb_nr_on_cpu_for_node_without_webgpu.wasm
 
 www: ../www/ftweb.wasm
 
@@ -108,26 +108,15 @@ wasm/ftweb.o: ftweb.c
 	@mkdir -p wasm
 	$(WCC) $(WCFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ ftweb.c
 
-# the page's GPU step (qx_gpu.c) stands in for libft's: ft_nr.c is built
-# again for ftweb.wasm with those functions renamed away (and dropped by
-# --gc-sections; its grain reduction too, which nothing in the page
-# calls). ftdev.wasm keeps libft's.
-GPU_STEPS = ft_reduce_sensor_noise ft_get_noise_reduction_scratch_bytes \
-	ft_reduce_grain
-GPU_UNITS = ft_nr
-GPU_OBJ = $(addprefix wasm/gpu_,$(addsuffix .o,$(GPU_UNITS)))
-wasm/gpu_%.o: %.c
-	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(foreach f,$(GPU_STEPS),-D$(f)=$(f)_on_cpu) \
-	    $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
-
 WASM_QX_OBJ = $(addprefix wasm/,$(QX_OBJ))
 $(WASM_QX_OBJ): wasm/%.o: %.c
 	@mkdir -p wasm
 	$(WCC) $(WCFLAGS) -Oz $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
 
-PAGE_OBJ = $(filter-out $(addprefix wasm/,$(addsuffix .o,$(GPU_UNITS))),\
-	$(WEB_OBJ)) $(GPU_OBJ) wasm/qx_gpu.o
+NR_BACKEND_ON_CPU = wasm/ft_nr_cpu.o
+NR_BACKEND_ON_THE_PAGES_GPU = wasm/qx_gpu.o
+PAGE_OBJ = $(filter-out $(NR_BACKEND_ON_CPU),$(WEB_OBJ)) \
+	$(NR_BACKEND_ON_THE_PAGES_GPU)
 
 ftweb.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(PAGE_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
@@ -136,10 +125,7 @@ ftweb.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(PAGE_OBJ)
 ftdev.wasm: ftdev.c wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
 	$(WCC) $(WCFLAGS) $(WLDFLAGS) -o $@ $^ -lm
 
-# tests only: the page's engine with libft's noise reduction in place of
-# the GPU step, for node's test driver (no WebGPU there): the worker's
-# JPEGs then are ftdev's, byte for byte. Never served.
-ftweb_cpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
+ftweb_nr_on_cpu_for_node_without_webgpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
 	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
 
@@ -147,11 +133,12 @@ comma = ,
 
 clean:
 	rm -rf ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) wasm \
-	    ftweb.wasm ftdev.wasm ftweb_cpu.wasm ../www/ftweb.wasm
+	    ftweb.wasm ftdev.wasm ftweb_nr_on_cpu_for_node_without_webgpu.wasm \
+	    ../www/ftweb.wasm
 
 FORCE:
 .PHONY: all clean purity-web test wasm www FORCE
 
 HEADER_DEPENDENCY_FILES = ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) \
-	$(GPU_OBJ:.o=.d) wasm/qx_gpu.d $(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)
+	$(NR_BACKEND_ON_THE_PAGES_GPU:.o=.d) $(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)
 -include $(HEADER_DEPENDENCY_FILES)

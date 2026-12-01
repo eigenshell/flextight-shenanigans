@@ -129,7 +129,7 @@ static void test_plan_puts_every_type_at_one_ppi_strips_own_target(void) {
   setup_job_frame(&j, 0, FT_FRAME_FULL, 4, 36);
   setup_job_frame(&j, 1, FT_FRAME_HALF, 43, 18);
   CHECK(ft_plan_share_sizes(&j, px, 1, &ft_lens_default, 231.0, &e) >= 1);
-  CHECK(j.half_frames_at_full_frame_ppi == 1);
+  CHECK(j.every_frame_at_strip_ppi == 1);
   CHECK(j.frames[0].is_included && j.frames[1].is_included);
   CHECK(j.frames[0].output_ppi == j.frames[1].output_ppi);
   CHECK(j.frames[0].bin_or_0_fastest == j.frames[1].bin_or_0_fastest);
@@ -358,7 +358,7 @@ static void test_plan_on_a_job_and_the_groups_windows(void) {
   CHECK(ft_plan_share_sizes(&j, tg, 1, &ft_lens_default,
                             o.holder_scan_length_mm, &e) == 3);
   CHECK(j.share_long_side_pixels_or_0 == 2000 &&
-        j.half_frames_at_full_frame_ppi == 1);
+        j.every_frame_at_strip_ppi == 1);
   CHECK(!j.frames[1].is_included && j.frames[1].share_group_or_0 == 0);
   CHECK(!j.frames[6].is_included && j.frames[6].share_group_or_0 == 0);
   CHECK(j.frames[0].is_included && j.frames[0].share_group_or_0 == 1);
@@ -381,7 +381,7 @@ static void test_plan_on_a_job_and_the_groups_windows(void) {
   CHECK(ft_plan_share_sizes(&s, tg, 1, &ft_lens_default,
                             o.holder_scan_length_mm, &e) == 3);
   CHECK(s.share_long_side_pixels_or_0 == j.share_long_side_pixels_or_0 &&
-        s.half_frames_at_full_frame_ppi == j.half_frames_at_full_frame_ppi);
+        s.every_frame_at_strip_ppi == j.every_frame_at_strip_ppi);
   bool is_measured_on_the_first_window =
     s.focus_mode == FT_FOCUS_PER_FRAME && s.shifted_focus_offset_steps == 0;
   CHECK(is_measured_on_the_first_window);
@@ -411,7 +411,7 @@ static void test_sizes_per_frame_runs_never_share_a_window(void) {
   int n = ft_plan_share_sizes(&s, tg, 0, &ft_lens_default, 231.0, &e);
   CHECK(n >= 3);
   CHECK(s.share_long_side_pixels_or_0 == FT_SHARE_4MP_PIXELS &&
-        s.half_frames_at_full_frame_ppi == 0);
+        s.every_frame_at_strip_ppi == 0);
   CHECK(s.frames[0].share_long_side_pixels_or_0 == 0 &&
         s.frames[1].share_long_side_pixels_or_0 == 0 &&
         s.frames[2].share_long_side_pixels_or_0 == FT_SHARE_6MP_PIXELS &&
@@ -490,7 +490,7 @@ static void test_full_partial_and_merged_frame_share_ppi_own_pixels(void) {
   setup_job_frame(&j, 1, FT_FRAME_PARTIAL, 43, 20);
   setup_job_frame(&j, 2, FT_FRAME_USER_EDITED, 66, 72);
   CHECK(ft_plan_share_sizes(&j, px, 1, &ft_lens_default, 231.0, &e) >= 1);
-  CHECK(j.half_frames_at_full_frame_ppi == 1);
+  CHECK(j.every_frame_at_strip_ppi == 1);
   for(int i = 0; i < 3; i++) {
     CHECK(j.frames[i].is_included);
     CHECK(j.frames[i].output_ppi == j.frames[0].output_ppi);

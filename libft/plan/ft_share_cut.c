@@ -193,8 +193,8 @@ int32_t ft_parse_share_metadata(const char* text, size_t text_length,
                  metadata->share_pixels >= MIN_SHARE_PIXELS &&
                  metadata->share_pixels <= MAX_SHARE_PIXELS;
       seen |= SEEN_SHARE;
-    } else if(strcmp(key, "hf_half_res") == 0) {
-      is_valid = parse_0_or_1(value, &metadata->half_frames_at_full_frame_ppi);
+    } else if(strcmp(key, FT_WIDENED_HF_HALF_RES_KEY) == 0) {
+      is_valid = parse_0_or_1(value, &metadata->every_frame_at_strip_ppi);
     } else if(strcmp(key, "film") == 0) {
       is_valid = ft_parse_film(value, &metadata->film);
     } else if(strcmp(key, "holder") == 0) {
@@ -321,10 +321,11 @@ int32_t ft_format_share_metadata(char* text_or_null, size_t capacity,
   ft_text_buffer buffer = {
     .text = text_or_null, .capacity = capacity, .length = 0};
   if(text_or_null != NULL && capacity > 0) text_or_null[0] = '\0';
-  ft_append_format(&buffer, "film=%s\nholder=%s\nshare=%g\nhf_half_res=%d\n",
+  ft_append_format(&buffer, "film=%s\nholder=%s\nshare=%g\n",
                    job->film == FT_FILM_SLIDE ? "slide" : "negative",
-                   job->holder_type, share_pixels,
-                   job->half_frames_at_full_frame_ppi ? 1 : 0);
+                   job->holder_type, share_pixels);
+  ft_append_format(&buffer, FT_WIDENED_HF_HALF_RES_KEY "=%d\n",
+                   job->every_frame_at_strip_ppi ? 1 : 0);
   if(job->has_film_base) {
     ft_append_format(&buffer, "film_base=%.4f %.4f %.4f\n",
                      job->base_or_slide_black_density[0],

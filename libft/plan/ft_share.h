@@ -82,9 +82,8 @@ uint32_t ft_pick_most_light(const ft_share_estimate* candidates,
 
 int32_t ft_plan_share_sizes(ft_job* job,
                             const double* target_pixels_per_job_frame_or_0,
-                            bool half_frames_at_full_frame_ppi,
-                            const ft_lens* lens, double scan_length_mm,
-                            ft_err* error);
+                            bool every_frame_at_strip_ppi, const ft_lens* lens,
+                            double scan_length_mm, ft_err* error);
 
 int32_t ft_get_share_group_window(const ft_job* job, int32_t group,
                                   const ft_share_options* options,

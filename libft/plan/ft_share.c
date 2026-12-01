@@ -251,9 +251,8 @@ static uint32_t find_window_index_holding(const ft_share_estimate* estimate,
 
 int32_t ft_plan_share_sizes(ft_job* job,
                             const double* target_pixels_per_job_frame_or_0,
-                            bool half_frames_at_full_frame_ppi,
-                            const ft_lens* lens, double scan_length_mm,
-                            ft_err* error) {
+                            bool every_frame_at_strip_ppi, const ft_lens* lens,
+                            double scan_length_mm, ft_err* error) {
   ft_share_frame selected_in_strip_order[FT_MAX_FRAMES_PER_STRIP];
   double targets[FT_MAX_FRAMES_PER_STRIP];
   bool peeks[FT_MAX_FRAMES_PER_STRIP];
@@ -308,7 +307,7 @@ int32_t ft_plan_share_sizes(ft_job* job,
     ft_share_options options;
     ft_init_share_options(&options, scan_length_mm);
     options.target_long_side_pixels = targets[run_start];
-    options.every_frame_at_strip_ppi = half_frames_at_full_frame_ppi;
+    options.every_frame_at_strip_ppi = every_frame_at_strip_ppi;
     int32_t candidate_count = ft_find_share_candidates(
       selected_in_strip_order + run_start, run_end - run_start + 1, &options,
       lens, candidates, error);
@@ -334,7 +333,7 @@ int32_t ft_plan_share_sizes(ft_job* job,
     group_count += (int32_t)estimate->window_count;
   }
   job->share_long_side_pixels_or_0 = smallest_target;
-  job->half_frames_at_full_frame_ppi = half_frames_at_full_frame_ppi;
+  job->every_frame_at_strip_ppi = every_frame_at_strip_ppi;
   job->focus_mode = FT_FOCUS_PER_FRAME;
   job->shifted_focus_offset_steps = 0;
   return group_count;
