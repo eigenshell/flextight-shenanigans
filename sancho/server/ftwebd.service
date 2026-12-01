@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# /dev/sgN is root:root 0600 on the Debian scanner box (seen on /dev/sg1)
 [Unit]
 Description=ftwebd, the FlexTight scanner's web server (port 8080)
 After=network-online.target

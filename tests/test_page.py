@@ -851,6 +851,32 @@ def test_page_resumes_a_broken_transfer(full):
     assert int(WS_OPEN_TASK_FROM.match(gets[-1]).group(2)) > 0
 
 
+def page_retry_waits_ms():
+    r = subprocess.run(
+        [NODE, "-e", "eval(require('fs').readFileSync(process.argv[1], 'utf8')"
+         " + ';process.stdout.write(JSON.stringify(RETRY.waitsMs))')",
+         str(WWW / "retry.js")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def sancho_reader_timeout_ms(tmp_path):
+    src, exe = tmp_path / "reader_timeout.c", tmp_path / "reader_timeout"
+    src.write_text('#include <stdio.h>\n#include "sc_data.h"\n'
+                   "int main(void) {\n"
+                   '  printf("%lu", (unsigned long)SC_DATA_READER_TIMEOUT_MS);\n'
+                   "  return 0;\n}\n")
+    subprocess.run(["cc", "-std=c99", "-I", str(ROOT / "sancho" / "core"),
+                    str(src), "-o", str(exe)], check=True)
+    return int(subprocess.run([str(exe)], capture_output=True, text=True,
+                              check=True).stdout)
+
+
+def test_page_data_stream_gives_up_before_sancho_fails_its_task_for_no_reader(
+        tmp_path):
+    assert sum(page_retry_waits_ms()) < sancho_reader_timeout_ms(tmp_path)
+
+
 replayed = run_fixture("replayed", "replay", gate="preview")
 
 

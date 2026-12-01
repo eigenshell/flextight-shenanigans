@@ -53,12 +53,11 @@ function onLine(t, id) {
     $("pb").style.width = ((k / n) * 100).toFixed(1) + "%";
     st(what(j) + " · calibrating · line " + k + "/" + n);
   } else if (w[1] === "lines") {
-    const [k, n] = w[2].split("/").map(Number);
-    $("pb").style.width = ((k / n) * 100).toFixed(1) + "%";
-    st(what(j) + " · line " + k + "/" + n);
-    // the box's n counts the holder barcode's lead: only until the
-    // header's lines (the image's) came
-    if (j.kind === "preview" && ctl() && !(streamedPreview.p && streamedPreview.p.lines)) liveSize(n);
+    const [k, linesWithTheBarcodeLead] = w[2].split("/").map(Number);
+    $("pb").style.width = ((k / linesWithTheBarcodeLead) * 100).toFixed(1) + "%";
+    st(what(j) + " · line " + k + "/" + linesWithTheBarcodeLead);
+    const headerGaveTheImageLines = !!(streamedPreview.p && streamedPreview.p.lines);
+    if (j.kind === "preview" && ctl() && !headerGaveTheImageLines) liveSize(linesWithTheBarcodeLead);
   } else if (w[1] === "focus") {
     const o = offsetsOf(j)[+w[2] - 1];
     st(
