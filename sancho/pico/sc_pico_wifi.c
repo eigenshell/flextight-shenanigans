@@ -186,6 +186,21 @@ static void configure_station_after_enable(void) {
   cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
 }
 
+static void turn_interface_off_and_out_of_lwip(int interface) {
+  if(interface == CYW43_ITF_AP) {
+    cyw43_arch_disable_ap_mode();
+  } else {
+    cyw43_arch_disable_sta_mode();
+  }
+  cyw43_cb_tcpip_deinit(&cyw43_state, interface);
+}
+
+static void restart_station_without_address(void) {
+  turn_interface_off_and_out_of_lwip(CYW43_ITF_STA);
+  cyw43_arch_enable_sta_mode();
+  configure_station_after_enable();
+}
+
 static void open_setup_ap(bool is_recovery) {
   if(wifi.is_ap_open) return;
   wifi.is_setup_ready =
@@ -253,10 +268,7 @@ static void close_setup_ap(void) {
   sc_pico_http_stop_portal();
   sc_pico_dns_stop();
   sc_pico_dhcp_stop();
-  cyw43_arch_disable_ap_mode();
-  /* cyw43_arch_disable_ap_mode leaves the AP's netif in lwIP's list,
-   * still claiming 192.168.4.0/24: take it out */
-  cyw43_cb_tcpip_deinit(&cyw43_state, CYW43_ITF_AP);
+  turn_interface_off_and_out_of_lwip(CYW43_ITF_AP);
   if(cyw43_state.itf_state & (1u << CYW43_ITF_STA))
     netif_set_default(get_station_interface());
   wifi.is_ap_open = false;
@@ -301,11 +313,7 @@ static void fail_station(sc_setup_reason reason) {
 }
 
 static void start_station_join(const char* ssid, const char* psk) {
-  /* A fresh station interface: a new join must not show the last
-   * network's address as its own before DHCP has run. */
-  cyw43_arch_disable_sta_mode();
-  cyw43_arch_enable_sta_mode();
-  configure_station_after_enable();
+  restart_station_without_address();
   snprintf(wifi.station_ssid, sizeof wifi.station_ssid, "%s", ssid);
   wifi.phase = STATION_JOINING;
   wifi.failure = SC_SETUP_REASON_NONE;
@@ -603,10 +611,8 @@ static void poll_network_reset_button(uint32_t now_ms) {
   }
   sc_pico_log("Wi-Fi: network reset: saved networks wiped");
   close_setup_ap();
-  cyw43_arch_disable_sta_mode();
   wifi.phase = STATION_IDLE;
-  cyw43_arch_enable_sta_mode();
-  configure_station_after_enable();
+  restart_station_without_address();
   open_setup_ap(false);
 }
 

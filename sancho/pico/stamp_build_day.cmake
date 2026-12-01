@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+execute_process(
+  COMMAND git log -1 --format=%ct
+  WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+  OUTPUT_VARIABLE COMMIT_SECONDS
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE GIT_RESULT
+  ERROR_QUIET
+)
+if(NOT DEFINED ENV{SOURCE_DATE_EPOCH} AND GIT_RESULT EQUAL 0
+   AND COMMIT_SECONDS MATCHES "^[0-9]+$")
+  set(ENV{SOURCE_DATE_EPOCH} ${COMMIT_SECONDS})
+endif()
+string(TIMESTAMP BUILD_DAY "%Y%m%d" UTC)
+set(TEXT "/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef SC_PICO_BUILD_DAY_H
+#define SC_PICO_BUILD_DAY_H
+
+#define SC_BUILD_DAY ${BUILD_DAY}
+
+#endif
+")
+set(OLD_TEXT "")
+if(EXISTS ${OUT})
+  file(READ ${OUT} OLD_TEXT)
+endif()
+if(NOT OLD_TEXT STREQUAL TEXT)
+  file(WRITE ${OUT} "${TEXT}")
+endif()

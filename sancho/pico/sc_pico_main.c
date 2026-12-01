@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <hardware/watchdog.h>
+#include <pico/binary_info.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -15,10 +16,10 @@
 _Static_assert(STUCK_MAIN_LOOP_REBOOT_MS <= RP2350_WATCHDOG_MAX_MS,
                "the RP2350's watchdog counts at most 16777 ms");
 
+bi_decl(bi_program_version_string(SC_STAMP));
+
 int main(void) {
   sc_pico_log_init();
-  /* the version and build the update compares with a manifest's; the
-   * text is also what tools/release/release.py looks for in the image */
   sc_pico_log("boot: %s", SC_STAMP);
   if(watchdog_enable_caused_reboot())
     sc_pico_log("boot: the watchdog rebooted the board (a stuck loop)");
