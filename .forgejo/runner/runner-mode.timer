@@ -1,0 +1,11 @@
+[Unit]
+Description=forgejo-runner mode at 08:30 and 22:45, and after boot
+
+[Timer]
+OnCalendar=*-*-* 08:30:00
+OnCalendar=*-*-* 22:45:00
+OnBootSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

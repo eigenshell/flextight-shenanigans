@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eu
+cd /opt/forgejo-runner
+now=$(date +%H%M)
+if [ "$now" -ge 0830 ] && [ "$now" -lt 2245 ]; then
+	mode=day
+else
+	mode=task-hours
+fi
+if cmp -s "config.$mode.yml" config.yml; then
+	exit 0
+fi
+cp "config.$mode.yml" config.yml
+echo "runner mode: $mode"
+docker restart -t 1800 forgejo-runner-runner-1 >/dev/null

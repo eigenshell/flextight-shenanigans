@@ -7,7 +7,7 @@ license = "GPL-2.0-or-later"
 license-files = ["LICENSE"]
 
 [project.optional-dependencies]
-test = ["rawpy", "numpy", "pillow", "pytest-xdist"]
+test = ["rawpy", "numpy", "pillow", "pytest-xdist", "pytest-timeout"]
 
 [tool.uv]
 package = false
@@ -16,6 +16,7 @@ package = false
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = ["-m", "not tools and not dust", "--dist", "loadgroup"]
+timeout = 120
 markers = [
     "tools: a test of a one-off reverse-engineering script in tools/",
     "dust: the dust network on the page (slow; needs quixote/www/dust.bin)",

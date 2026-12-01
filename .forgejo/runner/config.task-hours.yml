@@ -1,0 +1,13 @@
+log:
+  level: info
+runner:
+  file: .runner
+  capacity: 1
+  timeout: 3h
+  shutdown_timeout: &running_jobs_finish_before_a_mode_switch 30m
+container:
+  network: &jobs_reach_forgejo_by_its_tailnet_name_as_the_host_does host
+  privileged: false
+  options: --memory=2g --memory-swap=2g --cpus=2 --device=/dev/dri/renderD128 --group-add=992
+cache:
+  enabled: true

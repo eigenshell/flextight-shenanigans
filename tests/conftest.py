@@ -58,8 +58,13 @@ def join_the_xdist_group_of_its_shared_module_fixture(item):
         for name, defs in info.name2fixturedefs.items()
         if name not in BUILD_ONLY_FIXTURES_EVERY_WORKER_MAY_RUN and
         defs[-1].scope in ("module", "session"))
+    fixtures_the_others_build_on = {
+        "%s::%s" % (item.module.__name__, arg)
+        for name, defs in info.name2fixturedefs.items()
+        for arg in defs[-1].argnames}
+    roots = [name for name in shared if name in fixtures_the_others_build_on]
     if shared:
-        item.add_marker(pytest.mark.xdist_group(shared[0]))
+        item.add_marker(pytest.mark.xdist_group((roots or shared)[0]))
 
 
 @pytest.hookimpl(tryfirst=True)

@@ -891,7 +891,7 @@ async function framesMode(out) {
   out.halfState = (await badges([6]))[0];
   await until("framesWithDngInLibrary.includes(6) && [...stripTasksById.values()].every(j=>j.closed)", "landed", 120000);
   out.halfTask = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="share"&&j.frames.includes(6));return j&&{frames:j.frames,body:j.body,state:j.state}})()');
-  out.halfJob = await ev("scan.job");
+  out.halfJob = await ev("openScan.job");
   await ev(WR_IDLE);
   out.halfJpeg = await fileB64("scans/" + out.strip + "/out/06.jpg");
   await ev(COUNTDOWN_NEVER_ENDS);
@@ -1328,7 +1328,7 @@ async function recover(out) {
   await pick(6);
   await key("Enter");
   await until(writing(6), "frame 6 writing", 120000);
-  out.before = { tasks: await ev(tasksNow), job: await ev("scan.job") };
+  out.before = { tasks: await ev(tasksNow), job: await ev("openScan.job") };
   await reload(R().sid, "prompt");
   releaseGatedStream();
   await until('!document.getElementById("alw").hidden', "the folder asked", 30000);
@@ -1365,7 +1365,7 @@ async function recover(out) {
   await scanNow();
   out.again = { files: await ev(LIB_NAMES), calls: await ev("Object.keys(window.__calls).sort()"),
                 landed: await ev("framesWithDngInLibrary.slice()"),
-                job: await ev("scan.job"), tasks: await ev(tasksNow),
+                job: await ev("openScan.job"), tasks: await ev(tasksNow),
                 previews: await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind==="preview").map(x=>[x.id,x.state]))'),
                 nf: await ev("frames.length"),
                 st45: await ev(afterQueueTableSync("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))")),

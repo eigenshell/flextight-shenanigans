@@ -33,10 +33,13 @@ FIX = ROOT / "tests" / "fixtures" / "ftwebd"
 CHROME = next((c for c in (shutil.which(n) for n in (
     "chromium", "chromium-browser", "google-chrome", "google-chrome-stable"))
     if c), None)
-pytestmark = pytest.mark.skipif(
+PAGE_RUN_HUNG_AFTER_S = 240
+A_TEST_WAITS_ON_EVERY_RUN_QUEUED_BEFORE_ITS_OWN_S = 900
+pytestmark = [pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or
     not (WASI_SDK / "bin" / "clang").exists() or NODE is None,
-    reason="needs make, cc, the wasi-sdk (WASI_SDK) and node >= 22 (NODE)")
+    reason="needs make, cc, the wasi-sdk (WASI_SDK) and node >= 22 (NODE)"),
+    pytest.mark.timeout(A_TEST_WAITS_ON_EVERY_RUN_QUEUED_BEFORE_ITS_OWN_S)]
 
 
 @pytest.fixture(scope="module")
@@ -558,7 +561,7 @@ class Driver:
                 q.put(None)
             self.waits.clear()
 
-    def run(self, cmd, timeout=600):
+    def run(self, cmd, timeout=PAGE_RUN_HUNG_AFTER_S):
         q = queue.Queue()
         with self.lock:
             if self.dead:
@@ -598,6 +601,7 @@ class Driver:
 RUNS_AT_ONCE_FITTING_THE_SUITE_S_4_GB_MEMORY_MAX = int(
     os.environ.get("FT_PAGE_JOBS", "4"))
 RUN_PAGE_KEYWORDS_BY_FIXTURE = {}
+RUNS_TIMING_THE_PAGE_AGAINST_THE_SCANNER_SO_RUN_ALONE = set()
 
 
 class Pages:
@@ -613,14 +617,26 @@ class Pages:
         self.done = {n: threading.Event() for n in self.tmps}
         self.res = {}
         self.todo = queue.Queue()
+        alone = [n for n in self.tmps
+                 if n in RUNS_TIMING_THE_PAGE_AGAINST_THE_SCANNER_SO_RUN_ALONE]
         for n in self.tmps:
-            self.todo.put(n)
-        self.threads = [
+            if n not in alone:
+                self.todo.put(n)
+        together = [
             threading.Thread(target=self.work, daemon=True)
             for _ in range(min(RUNS_AT_ONCE_FITTING_THE_SUITE_S_4_GB_MEMORY_MAX,
-                               len(self.tmps)))]
+                               len(self.tmps) - len(alone)))]
+        self.threads = together + [threading.Thread(
+            target=self.work_alone_after, args=(together, alone), daemon=True)]
         for t in self.threads:
             t.start()
+
+    def work_alone_after(self, together, alone):
+        for t in together:
+            t.join()
+        for n in alone:
+            self.todo.put(n)
+            self.work()
 
     def live_driver(self):
         with self.lock:
@@ -666,8 +682,10 @@ def pages(built, tmp_path_factory, request):
     ps.close()
 
 
-def run_fixture(name, mode, **kw):
+def run_fixture(name, mode, alone=False, **kw):
     RUN_PAGE_KEYWORDS_BY_FIXTURE[name] = dict(kw, mode=mode)
+    if alone:
+        RUNS_TIMING_THE_PAGE_AGAINST_THE_SCANNER_SO_RUN_ALONE.add(name)
 
     @pytest.fixture(scope="module", name=name)
     def f(pages):
@@ -909,7 +927,7 @@ def test_page_reload_mid_preview_replays_from_the_records_kept(replayed):
     assert not (box / "strips").exists()
 
 
-reopened = run_fixture("reopened", "reopen")
+reopened = run_fixture("reopened", "reopen", alone=True)
 
 
 @needs_chrome
@@ -2252,7 +2270,7 @@ def scanner_waits_per_scan(box):
         r"longest (\d+) ms", log)]
 
 
-slowfolder = run_fixture("slowfolder", "slowfolder")
+slowfolder = run_fixture("slowfolder", "slowfolder", alone=True)
 
 
 @needs_chrome
