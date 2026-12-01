@@ -33,9 +33,9 @@ static inquiry_answer classify_answer(int response,
   }
 }
 
-static void say_open_failure(void* message_function_pointer, const char* text) {
-  sc_message_function* message =
-    *(sc_message_function**)message_function_pointer;
+static void say_open_failure(void* message_target_pointer, const char* text) {
+  const sc_message_target* message =
+    *(const sc_message_target**)message_target_pointer;
   sc_say(message, SC_MESSAGE_ERROR, "%s", text);
 }
 
@@ -48,7 +48,7 @@ static void make_current_scanner(const scanner_info* info) {
 
 scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
                                       sc_inquiry_report* report,
-                                      sc_message_function* message) {
+                                      const sc_message_target* message) {
   static const uint8_t inquiry_command[6] = {0x12, 0, 0, 0, 0x60, 0};
   scanner_info result;
   memset(&result, 0, sizeof result);

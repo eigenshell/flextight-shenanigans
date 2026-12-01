@@ -13,11 +13,11 @@
 #define SC_CROP_Y_MAX_MM FT_CROP_ALONG_MAX_MM
 
 bool sc_are_positions_ok(int64_t ccd, int64_t lens,
-                         sc_message_function* message);
+                         const sc_message_target* message);
 
 int32_t sc_check_holder_end(int64_t start_line, uint32_t lines,
                             uint32_t resolution_field_ppi_x10000,
-                            sc_message_function* message);
+                            const sc_message_target* message);
 
 int64_t sc_cap_lines(int64_t wanted_or_0_for_whole_window,
                      uint32_t window_lines_never_exceeded);
@@ -34,6 +34,6 @@ int32_t sc_get_crop_bin(const sc_crop_window* window);
 
 int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
                       int64_t* ccd_it_would_use, int64_t* lens_it_would_use,
-                      sc_message_function* message);
+                      const sc_message_target* message);
 
 #endif

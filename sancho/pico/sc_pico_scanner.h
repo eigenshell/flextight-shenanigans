@@ -19,7 +19,7 @@
  * the scanner says) and events (told of each change of the microcode's
  * state: SC_EVENTS_SETUP_MICROCODE), looks for a stored image. Before the
  * queue starts. */
-void sc_pico_scanner_init(const sc_flash* data, sc_message_function* message,
+void sc_pico_scanner_init(const sc_flash* data, sc_message_target message,
                           sc_events* events);
 
 /* The queue whose executor runs the jobs (after sc_queue_init); the

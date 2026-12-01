@@ -11,7 +11,7 @@
 #include "sc_queue.h"
 
 typedef struct outputs_config {
-  volatile int* running_scan_abort_flag;
+  sc_atomic_flag* running_scan_abort_flag;
   sc_events* progress_line_events;
 } outputs_config;
 
@@ -21,6 +21,6 @@ sc_data* outputs_data_ring(void);
 
 sc_queue_outputs outputs_for_queue(void);
 
-void outputs_message(sc_message_stream stream, const char* text);
+sc_message_target outputs_message_target(void);
 
 #endif

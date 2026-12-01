@@ -35,7 +35,9 @@ int cli_parse_lamp(const char* v) {
   return 0;
 }
 
-volatile int g_ctrl_c_pressed;
+sc_atomic_flag g_ctrl_c_pressed;
+
+static void note_ctrl_c(void) { sc_atomic_flag_set(&g_ctrl_c_pressed); }
 
 uint32_t g_first_scan_minimum_hold_ms = 10000;
 
@@ -68,7 +70,7 @@ static void print_ftio_start_failure_as_ft_error(void* context,
   fprintf(stderr, "ft: %s", text);
 }
 
-static int cmd_park(void) { return sc_park(cli_print_message) != 0; }
+static int cmd_park(void) { return sc_park(&g_cli_messages) != 0; }
 
 static bool command_stops_on_ctrl_c(const char* cmd) {
   return strcmp(cmd, "scan") == 0 ||
@@ -206,7 +208,7 @@ int main(int argc, char** argv) {
   if(io_scsi_init(print_ftio_start_failure_as_ft_error, NULL) != 0) return 1;
 
   if(sc_find_and_open_scanner(SC_PREFER_MICROCODE, cli_print_inquiry_answer,
-                              cli_print_message)
+                              &g_cli_messages)
        .device_handle == IO_NO_SCANNER) {
     fprintf(stderr, "ft: no " IO_SCANNER_DEVICE_NAME
                     " answered as Imacon. Is the scanner powered,\n"
@@ -218,7 +220,7 @@ int main(int argc, char** argv) {
     rc = cli_cmd_inquiry();
   } else {
     if(command_stops_on_ctrl_c(cmd)) {
-      if(io_catch_ctrl_c(&g_ctrl_c_pressed) != 0) {
+      if(io_catch_ctrl_c(note_ctrl_c) != 0) {
         fprintf(stderr, "ft: cannot catch Ctrl+C\n");
         return 1;
       }

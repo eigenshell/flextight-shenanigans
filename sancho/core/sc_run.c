@@ -157,7 +157,7 @@ void sc_copy_scan_template(sc_scan_template which,
   }
 }
 
-static void read_page_burst(sc_message_function* message) {
+static void read_page_burst(const sc_message_target* message) {
   for(uint32_t i = 0; i < SC_FLEXCOLOR_PAGE_BURST_COUNT; i++) {
     const sc_read_buffer_page* page = &sc_flexcolor_page_burst[i];
     uint8_t buffer[PAGE_BUFFER_LENGTH];
@@ -170,7 +170,7 @@ static void read_page_burst(sc_message_function* message) {
 }
 
 static void read_faulty_pixels(const sc_scan_sinks* sinks,
-                               sc_message_function* message) {
+                               const sc_message_target* message) {
   uint8_t table[SC_FAULTY_PIXELS_LENGTH];
   int32_t response = sc_read_faulty_pixels(table);
   if(response < 0) {
@@ -182,7 +182,8 @@ static void read_faulty_pixels(const sc_scan_sinks* sinks,
   sinks->faulty_pixels(sinks->context, table, (uint32_t)response);
 }
 
-static int32_t send_end_once(const uint8_t* end, sc_message_function* message) {
+static int32_t send_end_once(const uint8_t* end,
+                             const sc_message_target* message) {
   int32_t response = sc_send_window(end);
   if(response < 0) {
     sc_say(message, SC_MESSAGE_OUT, "SetWindow (end): %s\n",
@@ -194,7 +195,7 @@ static int32_t send_end_once(const uint8_t* end, sc_message_function* message) {
 
 static void send_end_twice_as_flexcolor_does(const char* name,
                                              const uint8_t* end,
-                                             sc_message_function* message) {
+                                             const sc_message_target* message) {
   sc_say(message, SC_MESSAGE_OUT, "end of scan (%s end descriptor x2)\n", name);
   if(send_end_once(end, message) != 0) return;
   send_end_once(end, message);
@@ -226,7 +227,7 @@ static int64_t read_lines(int64_t total, uint16_t block_length,
                           sc_line_sink* sink, ft_progress_type type,
                           sc_flood_hook* hook, const sc_scan_request* request,
                           const sc_scan_sinks* sinks,
-                          sc_message_function* message) {
+                          const sc_message_target* message) {
   flood_progress progress;
   progress.request = request;
   progress.type = type;
@@ -263,7 +264,7 @@ static int64_t kept_lead_lines(const uint8_t* descriptor) {
 
 static int32_t read_image(int64_t lead, const sc_scan_request* request,
                           const sc_scan_sinks* sinks, sc_scan_result* result,
-                          sc_message_function* message) {
+                          const sc_message_target* message) {
   uint16_t block_length = result->line_bytes;
   int64_t wanted = result->wanted_lines_after_cap;
   if(sinks->image_begin(sinks->context, wanted, block_length) != 0) return -1;
@@ -291,11 +292,11 @@ static int32_t read_scan_state(void) {
 }
 
 static int32_t wait_scanning(const sc_scan_request* request,
-                             sc_message_function* message) {
+                             const sc_message_target* message) {
   uint32_t start_ms = io_monotonic_ms();
   int32_t last = -2;
   for(;;) {
-    if(*request->abort) {
+    if(sc_atomic_flag_is_set(request->abort)) {
       sc_say(message, SC_MESSAGE_OUT, "\ninterrupted\n");
       return -1;
     }
@@ -321,7 +322,7 @@ static int32_t run_reusing_calibration(int64_t lead,
                                        const sc_scan_request* request,
                                        const sc_scan_sinks* sinks,
                                        sc_scan_result* result,
-                                       sc_message_function* message) {
+                                       const sc_message_target* message) {
   sc_say(message, SC_MESSAGE_OUT,
          "calibration reused: no hold, no calibration lines\n");
   if(wait_scanning(request, message) != 0) return -1;
@@ -329,7 +330,7 @@ static int32_t run_reusing_calibration(int64_t lead,
 }
 
 static int32_t wait_out_the_move_between_batches_without_reading(
-  sc_message_function* message) {
+  const sc_message_target* message) {
   return sc_wait_move(BATCH_MOVE_MIN_MS, BATCH_MOVE_TIMEOUT_MS,
                       "between calibration batches", message);
 }
@@ -337,7 +338,7 @@ static int32_t wait_out_the_move_between_batches_without_reading(
 static int32_t read_calibration(uint16_t block_length,
                                 const sc_scan_request* request,
                                 const sc_scan_sinks* sinks,
-                                sc_message_function* message) {
+                                const sc_message_target* message) {
   if(sinks->calibration_begin(sinks->context) != 0) return -1;
   sc_say(message, SC_MESSAGE_OUT, "calibration: 200 lines\n");
   int64_t got =
@@ -370,7 +371,7 @@ static int32_t run_after_descriptor(uint32_t start_ms, uint32_t hold_ms,
                                     const sc_scan_request* request,
                                     const sc_scan_sinks* sinks,
                                     sc_scan_result* result,
-                                    sc_message_function* message) {
+                                    const sc_message_target* message) {
   uint16_t block_length = result->line_bytes;
   if(sc_wait_settled(SETTLE_TIMEOUT_MS, message) != 0) {
     sc_say(message, SC_MESSAGE_OUT, "device never settled; stopping\n");
@@ -405,7 +406,7 @@ static uint16_t line_bytes_for_the_16_bit_read_length(uint32_t pixels) {
 void sc_run_reset_session(void) { has_sent_scan_descriptor = false; }
 
 int32_t sc_run_scan(const sc_scan_request* request, const sc_scan_sinks* sinks,
-                    sc_scan_result* result, sc_message_function* message) {
+                    sc_scan_result* result, const sc_message_target* message) {
   memset(result, 0, sizeof *result);
 
   uint8_t scan[SC_SET_WINDOW_DESCRIPTOR_BYTES];

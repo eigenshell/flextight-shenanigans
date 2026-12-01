@@ -18,7 +18,8 @@ static const uint8_t CDB_READ10_IMAGE[10] = {0x28, 0, 0, 0, 0x28,
 #define READ10_BLOCK_LENGTH_OFFSET 7
 
 static void say_queue_failure(void* message_pointer, const char* text) {
-  sc_message_function* message = *(sc_message_function**)message_pointer;
+  const sc_message_target* message =
+    *(const sc_message_target**)message_pointer;
   sc_say(message, SC_MESSAGE_OUT, "%s", text);
 }
 
@@ -32,7 +33,7 @@ static long sequence_number_of(int64_t read_index_far_below_2_to_31) {
 
 int64_t sc_read_flood(int64_t total_lines, uint16_t line_bytes,
                       const sc_flood* flood) {
-  sc_message_function* message = flood->message;
+  const sc_message_target* message = flood->message;
   int64_t issued = 0, done = 0, kept = 0, shorts = 0, short_bytes = 0;
   bool failed = false, hook_due = false;
   int64_t next_hook_line = flood->hook != NULL ? 0 : SC_FLOOD_NO_HOOK_LINE;
@@ -48,7 +49,7 @@ int64_t sc_read_flood(int64_t total_lines, uint16_t line_bytes,
 
   uint32_t last_full_ms = io_monotonic_ms();
   while(kept < total_lines) {
-    if(*flood->abort && failed == false) {
+    if(sc_atomic_flag_is_set(flood->abort) && failed == false) {
       sc_say(message, SC_MESSAGE_OUT, "\ninterrupted\n");
       failed = true;
     }

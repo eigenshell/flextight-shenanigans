@@ -34,7 +34,7 @@ void sc_apply_scan_overrides(const uint8_t* scan, int64_t ccd, int64_t lens,
 }
 
 int32_t sc_hold(uint32_t start_ms, uint32_t hold_ms,
-                sc_message_function* message) {
+                const sc_message_target* message) {
   int32_t last = -1;
   while(io_monotonic_ms() - start_ms < hold_ms) {
     int32_t status = sc_poll_scanner_ready();
@@ -54,7 +54,7 @@ int32_t sc_hold(uint32_t start_ms, uint32_t hold_ms,
   return 0;
 }
 
-int32_t sc_wait_start_line(sc_message_function* message) {
+int32_t sc_wait_start_line(const sc_message_target* message) {
   bool seen_busy = false;
   uint32_t start_ms = io_monotonic_ms();
   int32_t last = -1;

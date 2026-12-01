@@ -23,7 +23,7 @@ static void print_error(const char* format, ...) {
   va_start(arguments, format);
   vsnprintf(text, sizeof text, format, arguments);
   va_end(arguments);
-  cli_print_message(SC_MESSAGE_ERROR, text);
+  cli_print_message(NULL, SC_MESSAGE_ERROR, text);
 }
 
 static int find_microcode_file(char* path, size_t path_capacity_bytes) {
@@ -109,9 +109,8 @@ static int upload_microcode(const char* file_name) {
   microcode_file file = read_microcode(file_name, image);
   const uint8_t* image_or_null = file.outcome == READ_DONE ? image : NULL;
 
-  sc_upload_result result =
-    sc_upload_microcode(image_or_null, file.bytes_read, cli_print_message,
-                        cli_print_inquiry_answer);
+  sc_upload_result result = sc_upload_microcode(
+    image_or_null, file.bytes_read, &g_cli_messages, cli_print_inquiry_answer);
   switch(result) {
     case SC_UPLOAD_DONE:
       return 0;

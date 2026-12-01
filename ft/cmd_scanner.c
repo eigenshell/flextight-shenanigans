@@ -124,11 +124,11 @@ int cli_cmd_scanstop(void) {
 }
 
 int cli_cmd_goto(long pos) {
-  return sc_move_to(pos, "absolute", cli_print_message) != 0;
+  return sc_move_to(pos, "absolute", &g_cli_messages) != 0;
 }
 
 int cli_cmd_move(long delta, int steps) {
-  return sc_move_by(delta, steps, &g_ctrl_c_pressed, cli_print_message) != 0;
+  return sc_move_by(delta, steps, &g_ctrl_c_pressed, &g_cli_messages) != 0;
 }
 
 int cli_read_pages(int print_first_bytes) {

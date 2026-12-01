@@ -46,7 +46,7 @@ long g_ccd = CLI_KEEP_TEMPLATE_VALUE, g_optic = CLI_KEEP_TEMPLATE_VALUE;
 #define CROP_REFUSED_BEFORE_SENDING 2
 
 int cli_are_positions_ok(long a, long b) {
-  return sc_are_positions_ok(a, b, cli_print_message) ? 1 : 0;
+  return sc_are_positions_ok(a, b, &g_cli_messages) ? 1 : 0;
 }
 
 #define F_LAMP_LEVEL 76
@@ -198,7 +198,7 @@ static int prepare_scan(scan_run* run, const char* out) {
   run->context.lens = &g_lens;
   run->context.sinks = &run->sinks;
   run->context.progress = print_line_count;
-  run->context.message = cli_print_message;
+  run->context.message = &g_cli_messages;
   return 0;
 }
 
@@ -210,7 +210,7 @@ static int cmd_scan(const struct preset* p, long start_line_or_negative,
   sc_scan_result result;
   int32_t rc;
 
-  if(g_ctrl_c_pressed) {
+  if(sc_atomic_flag_is_set(&g_ctrl_c_pressed)) {
     printf("interrupted: not starting another scan\n");
     return 1;
   }
@@ -268,7 +268,7 @@ static int check_crop(const ft_crop_request* r, long* ccd_out,
                       long* optic_out) {
   sc_crop_window window = crop_window(r);
   int64_t ccd, optic;
-  if(sc_check_crop(&window, &g_lens, &ccd, &optic, cli_print_message))
+  if(sc_check_crop(&window, &g_lens, &ccd, &optic, &g_cli_messages))
     return CROP_REFUSED_BEFORE_SENDING;
   *ccd_out = (long)ccd;
   *optic_out = (long)optic;

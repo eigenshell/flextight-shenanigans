@@ -30,25 +30,6 @@ static sc_ledger g_ledger;
 static char g_ledger_text[SC_LEDGER_TASKS * 96];
 static uint32_t g_target_id;
 static bool g_use_real_clock;
-/* test_thread: the checks the callbacks made on the executor thread, and
- * the first that failed (NULL: none). Written only by the executor,
- * read by main after sc_queue_stop joined it (CHECK's counter is not
- * thread-safe) */
-static uint32_t g_thread_checks;
-static const char* g_thread_failure;
-
-#define CHECK_CALLBACK(condition)                            \
-  do {                                                       \
-    if(g_use_real_clock) {                                   \
-      g_thread_checks++;                                     \
-      if((condition) == false && g_thread_failure == NULL) { \
-        g_thread_failure = #condition;                       \
-      }                                                      \
-    } else {                                                 \
-      CHECK(condition);                                      \
-    }                                                        \
-  } while(0)
-
 static uint64_t read_status_revision(void);
 
 static void trace(const char* format, ...) {
@@ -79,22 +60,23 @@ static uint32_t read_test_clock(void* context) {
   return g_now_ms;
 }
 
-/* test_stop_scanning: the scan tells main it has begun (g_scan_begun,
- * under g_scan_mutex), then waits for the queue to change (the stop)
- * and fails, as an aborted scan does. It never reads *task->abort:
- * main writes that through sc_queue_stop meanwhile */
 static bool g_is_scan_blocking;
 static bool g_scan_begun;
 static pthread_mutex_t g_scan_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_scan_changed = PTHREAD_COND_INITIALIZER;
 
-static sc_window_outcome block_scan(void) {
+static sc_window_outcome scan_until_aborted(const sc_task_context* task) {
   uint64_t revision = read_status_revision();
   pthread_mutex_lock(&g_scan_mutex);
   g_scan_begun = true;
   pthread_cond_broadcast(&g_scan_changed);
   pthread_mutex_unlock(&g_scan_mutex);
-  sc_queue_wait_for_change(&g_queue, revision, THREAD_PATIENCE_MS);
+  uint32_t start_ms = real_now_ms();
+  while(sc_atomic_flag_is_set(task->abort_flag_or_null) == false &&
+        real_now_ms() - start_ms < THREAD_PATIENCE_MS) {
+    revision = sc_queue_wait_for_change(&g_queue, revision, 100);
+  }
+  CHECK(sc_atomic_flag_is_set(task->abort_flag_or_null));
   return SC_WINDOW_FAILED;
 }
 
@@ -117,16 +99,18 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
     g_is_calibration_reused_per_scan[g_window_scan_count++] =
       task->is_calibration_reused;
   }
-  CHECK_CALLBACK(keep_lines == SC_WINDOW_ALL_LINES);
-  CHECK_CALLBACK(hold_ms == SC_QUEUE_SCAN_HOLD_MS);
-  CHECK_CALLBACK(task->lamp_level_or_keep == 255);
+  CHECK(keep_lines == SC_WINDOW_ALL_LINES);
+  CHECK(hold_ms == SC_QUEUE_SCAN_HOLD_MS);
+  CHECK(task->lamp_level_or_keep == 255);
   trace("scan x=%" PRId32 " y=%" PRId32 " w=%" PRId32 " h=%" PRId32
         " ppi=%" PRId32 " bin=%" PRId32 " offset=%" PRId64 "\n",
         window->x_um, window->y_um, window->w_um, window->h_um, window->ppi,
         window->bin, window->focus_offset);
-  if(g_is_scan_blocking) return block_scan();
+  if(g_is_scan_blocking) return scan_until_aborted(task);
   run_during_scan();
-  if(*task->abort_flag_or_null != 0) return SC_WINDOW_FAILED;
+  if(sc_atomic_flag_is_set(task->abort_flag_or_null)) {
+    return SC_WINDOW_FAILED;
+  }
   sc_window_outcome outcome = g_next_window_outcome;
   g_next_window_outcome = SC_WINDOW_SCANNED;
   if(outcome == SC_WINDOW_SCANNED) result->kept_lines = FAKE_WINDOW_LINES;
@@ -148,7 +132,7 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
 
 static uint32_t g_parks_left_to_fail;
 
-static int32_t park(void* context, sc_message_function* message) {
+static int32_t park(void* context, const sc_message_target* message) {
   (void)context;
   (void)message;
   if(g_parks_left_to_fail > 0) {
@@ -191,10 +175,30 @@ static void close_output(void* context, uint32_t id, const sc_task* task,
   if(hook != NULL) hook();
 }
 
-static void discard_output(void* context, uint32_t id, const sc_task* task) {
+static bool g_does_discard_call_back;
+static uint32_t g_changes_told;
+static uint32_t g_ledger_records_at_last_change;
+
+static uint32_t count_ledger_records(void) {
+  sc_ledger_record records[SC_LEDGER_TASKS];
+  return sc_ledger_read(&g_ledger, records);
+}
+
+static void discard_output(void* context, uint32_t id) {
   (void)context;
-  (void)task;
   trace("discard %" PRIu32 "\n", id);
+  if(g_does_discard_call_back) {
+    trace("discard sees job=%d ledger=%" PRIu32 "\n",
+          sc_queue_has_job(&g_queue), count_ledger_records());
+  }
+}
+
+static void count_change_calling_back(void* context) {
+  (void)context;
+  static sc_task_status tasks[SC_QUEUE_SLOTS];
+  sc_queue_snapshot(&g_queue, tasks, NULL);
+  g_changes_told++;
+  g_ledger_records_at_last_change = count_ledger_records();
 }
 
 static void report_progress(void* context, uint32_t id,
@@ -397,6 +401,29 @@ static void delete_target(void) {
   CHECK(sc_queue_delete(&g_queue, g_target_id) == SC_DELETE_STOPPING);
 }
 
+static void test_hooks_run_after_the_lock_and_may_call_the_queue(void) {
+  start_queue();
+  g_queue.config.changed = count_change_calling_back;
+  g_changes_told = 0;
+  g_does_discard_call_back = true;
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  g_target_id = add(&task);
+  CHECK(g_changes_told == 1);
+  task = make_offset_task("s1", "w02", SC_THEN_WAIT);
+  add(&task);
+  g_run_once_during_next_scan = delete_target;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_PARKED);
+  expect_trace_then_clear("open 1 crop 0\n" OFFSET_SCAN
+                          "close 1 crop 0 drop\n"
+                          "discard 1\n"
+                          "discard sees job=1 ledger=0\n"
+                          "park\n");
+  CHECK(g_ledger_records_at_last_change == 1);
+  g_does_discard_call_back = false;
+  finish_queue();
+}
+
 static void test_delete_while_scanning_stops_discards_and_parks(void) {
   start_queue();
   sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
@@ -458,6 +485,60 @@ static void test_unsafe_or_malformed_task_is_refused_before_motion(void) {
   expect_trace_then_clear("");
   CHECK(sc_queue_has_job(&g_queue) == false);
   finish_queue();
+}
+
+#define REFUSALS_PER_QUEUE 2000
+
+typedef struct refusing_queue {
+  sc_queue queue;
+  sc_task task;
+  const char* want;
+} refusing_queue;
+
+static void add_the_unsafe_task_again_and_again(void* argument) {
+  refusing_queue* refusing = argument;
+  for(uint32_t index = 0; index < REFUSALS_PER_QUEUE; index++) {
+    char reason[SC_REASON_TEXT_BYTES];
+    uint32_t id = SC_NO_TASK;
+    CHECK(sc_queue_add(&refusing->queue, &refusing->task, &id, reason) ==
+          SC_ADD_UNSAFE_WINDOW);
+    CHECK(strcmp(reason, refusing->want) == 0);
+  }
+}
+
+static void start_refusing_queue(refusing_queue* refusing, const sc_task* task,
+                                 const char* want) {
+  sc_queue_config config;
+  memset(&config, 0, sizeof config);
+  config.lens = &ft_lens_default;
+  sc_queue_init(&refusing->queue, &config);
+  refusing->task = *task;
+  refusing->want = want;
+}
+
+static void test_two_queues_on_two_threads_each_keep_their_own_refusal(void) {
+  static refusing_queue far_off_focus, crop_off_the_ccd;
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  task.focus.offset_from_curve_steps = 100000;
+  start_refusing_queue(&far_off_focus, &task,
+                       "CCD/lens 561681/965344 outside the safe range (CCD "
+                       "56674..466453, lens 217000..1010000, lens - CCD >= "
+                       "150000)");
+  static const int64_t SWEEP[] = {-500, 0, 500};
+  task = make_sweep_task("w02", SWEEP, 3);
+  task.focus.crop_x_um = 0;
+  task.focus.crop_w_um = 31900;
+  task.window.ppi = 6300;
+  task.window.bin = 0;
+  start_refusing_queue(&crop_off_the_ccd, &task,
+                       "window: runs off the CCD at this scale");
+  sc_thread thread;
+  CHECK(sc_thread_start(&thread, add_the_unsafe_task_again_and_again,
+                        &far_off_focus) == 0);
+  add_the_unsafe_task_again_and_again(&crop_off_the_ccd);
+  sc_thread_join(&thread);
+  sc_queue_destroy(&far_off_focus.queue);
+  sc_queue_destroy(&crop_off_the_ccd.queue);
 }
 
 static void expect_refusal(const sc_task* task, const char* want) {
@@ -1082,17 +1163,8 @@ static bool wait_until_task_is_in_state(uint32_t id, sc_task_state state) {
   }
 }
 
-static void expect_joined_executor_checks_passed(void) {
-  if(g_thread_failure != NULL) {
-    fprintf(stderr, "executor thread: FAIL: %s\n", g_thread_failure);
-  }
-  CHECK(g_thread_failure == NULL);
-}
-
 static void test_stop_ends_a_waiting_task_stopped_and_restarts(void) {
   start_queue();
-  g_thread_checks = 0;
-  g_thread_failure = NULL;
   g_use_real_clock = true;
   static const int64_t SWEEP[] = {-500};
   sc_task task = make_sweep_task("w01", SWEEP, 1);
@@ -1101,7 +1173,6 @@ static void test_stop_ends_a_waiting_task_stopped_and_restarts(void) {
   CHECK(sc_queue_start(&g_queue) == -1);
   CHECK(wait_until_task_is_in_state(id, SC_TASK_WAITING));
   CHECK(sc_queue_stop(&g_queue) == 0);
-  expect_joined_executor_checks_passed();
   expect_trace_then_clear("focus 1 crop 1 at -500\nopen 1 crop 1\n" CROP_SCAN(
     "-500") "close 1 crop 1 keep\n"
             "discard 1\npark\n");
@@ -1116,8 +1187,6 @@ static void test_stop_ends_a_waiting_task_stopped_and_restarts(void) {
 
 static void test_stop_during_scan_ends_it_stopped_and_answers_park(void) {
   start_queue();
-  g_thread_checks = 0;
-  g_thread_failure = NULL;
   g_use_real_clock = true;
   g_is_scan_blocking = true;
   g_scan_begun = false;
@@ -1134,7 +1203,6 @@ static void test_stop_during_scan_ends_it_stopped_and_answers_park(void) {
   pthread_mutex_unlock(&g_scan_mutex);
   CHECK(sc_queue_stop(&g_queue) == -1);
   g_is_scan_blocking = false;
-  expect_joined_executor_checks_passed();
   expect_trace_then_clear("open 1 crop 0\n" OFFSET_SCAN
                           "close 1 crop 0 drop\n"
                           "discard 1\npark failed\n");
@@ -1241,8 +1309,6 @@ static void test_ids_start_at_1_every_run(void) {
 
 static void test_executor_thread_runs_a_task(void) {
   start_queue();
-  g_thread_checks = 0;
-  g_thread_failure = NULL;
   g_use_real_clock = true;
   CHECK(sc_queue_start(&g_queue) == 0);
   sc_task task = make_offset_task("s1", "w01", SC_THEN_HOME);
@@ -1257,11 +1323,6 @@ static void test_executor_thread_runs_a_task(void) {
     is_done = tasks[0].id == id && tasks[0].state == SC_TASK_DONE;
   }
   sc_queue_stop(&g_queue);
-  if(g_thread_failure != NULL) {
-    fprintf(stderr, "executor thread: FAIL: %s\n", g_thread_failure);
-  }
-  CHECK(g_thread_failure == NULL);
-  CHECK(g_thread_checks >= 3);
   CHECK(is_done);
   expect_trace_then_clear("open 1 crop 0\n" OFFSET_SCAN
                           "close 1 crop 0 keep\npark\n");
@@ -1333,6 +1394,23 @@ static void test_state_words_and_which_states_are_ended(void) {
   CHECK(sc_task_is_ended(SC_TASK_STOPPED));
 }
 
+#define CHECKS_PER_THREAD 100000
+
+static void check_many_times(void* argument) {
+  (void)argument;
+  for(uint32_t index = 0; index < CHECKS_PER_THREAD; index++) CHECK(true);
+}
+
+static void test_checks_from_two_threads_are_all_counted(void) {
+  int before = __atomic_load_n(&ft_checks, __ATOMIC_SEQ_CST);
+  sc_thread thread;
+  CHECK(sc_thread_start(&thread, check_many_times, NULL) == 0);
+  check_many_times(NULL);
+  sc_thread_join(&thread);
+  int after = __atomic_load_n(&ft_checks, __ATOMIC_SEQ_CST);
+  CHECK(after - before == 2 * CHECKS_PER_THREAD + 1);
+}
+
 static void test_kind_state_and_reason_fit_a_ledger_byte(void) {
   CHECK(SC_TASK_SHARE <= UINT8_MAX);
   CHECK(SC_TASK_STOPPED <= UINT8_MAX);
@@ -1347,7 +1425,9 @@ int main(void) {
   test_posted_job_runs_before_queued_but_after_waiting_task();
   test_delete_drops_a_queued_task_and_clear_drops_all_queued();
   test_delete_while_scanning_stops_discards_and_parks();
+  test_hooks_run_after_the_lock_and_may_call_the_queue();
   test_unsafe_or_malformed_task_is_refused_before_motion();
+  test_two_queues_on_two_threads_each_keep_their_own_refusal();
   test_frames_allow_digits_commas_and_spaces_only();
   test_failed_scan_fails_the_task_and_the_next_runs();
   test_failed_task_frees_its_name();
@@ -1383,5 +1463,6 @@ int main(void) {
   test_stop_ends_a_waiting_task_stopped_and_restarts();
   test_stop_during_scan_ends_it_stopped_and_answers_park();
   test_executor_thread_runs_a_task();
+  test_checks_from_two_threads_are_all_counted();
   return TEST_DONE();
 }

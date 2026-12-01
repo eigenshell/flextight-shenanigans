@@ -17,7 +17,7 @@ typedef enum {
 
 sc_upload_result sc_upload_microcode(const uint8_t* image_or_null,
                                      size_t length,
-                                     sc_message_function* message_or_null,
+                                     const sc_message_target* message_or_null,
                                      sc_inquiry_report* report);
 
 #endif

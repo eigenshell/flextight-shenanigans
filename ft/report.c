@@ -22,10 +22,14 @@ static void print_now_for_a_reading_pipe(const char* text) {
   fflush(stdout);
 }
 
-void cli_print_message(sc_message_stream stream, const char* text) {
+void cli_print_message(void* context, sc_message_stream stream,
+                       const char* text) {
+  (void)context;
   if(stream == SC_MESSAGE_ERROR) {
     fputs(text, stderr);
   } else {
     print_now_for_a_reading_pipe(text);
   }
 }
+
+const sc_message_target g_cli_messages = {cli_print_message, NULL};

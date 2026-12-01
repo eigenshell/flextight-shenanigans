@@ -46,8 +46,10 @@ static microcode_glue glue;
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
-static void log_each_line_keeping_the_last(sc_message_stream stream,
+static void log_each_line_keeping_the_last(void* context,
+                                           sc_message_stream stream,
                                            const char* text) {
+  microcode_glue* owner = context;
   (void)stream;
   const char* line = text;
   while(*line != 0) {
@@ -56,16 +58,19 @@ static void log_each_line_keeping_the_last(sc_message_stream stream,
     if(length > 0) {
       sc_pico_log("microcode: %.*s", (int)length, line);
       size_t kept = length;
-      if(kept >= sizeof glue.last_said_line) {
-        kept = sizeof glue.last_said_line - 1;
+      if(kept >= sizeof owner->last_said_line) {
+        kept = sizeof owner->last_said_line - 1;
       }
-      memcpy(glue.last_said_line, line, kept);
-      glue.last_said_line[kept] = 0;
+      memcpy(owner->last_said_line, line, kept);
+      owner->last_said_line[kept] = 0;
     }
     if(end == NULL) break;
     line = end + 1;
   }
 }
+
+static const sc_message_target glue_messages = {log_each_line_keeping_the_last,
+                                                &glue};
 
 static const char* get_busy_reason(void) {
   if(glue.is_uploading) return BUSY_UPLOAD;
@@ -142,8 +147,8 @@ static void store_post(void) {
 }
 
 static sc_microcode_scanner probe(void) {
-  scanner_info found = sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL,
-                                                log_each_line_keeping_the_last);
+  scanner_info found =
+    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, &glue_messages);
   if(found.device_handle == IO_NO_SCANNER) return SC_MICROCODE_SCANNER_NONE;
   if(found.is_loader != 0) return SC_MICROCODE_SCANNER_LOADER;
   return SC_MICROCODE_SCANNER_RUNNING;
@@ -187,8 +192,8 @@ static void upload_stored_image_to_loader(void) {
     sc_microcode_note_upload(&glue.state, SC_MICROCODE_UPLOADING, NULL,
                              now_ms());
     glue.last_said_line[0] = 0;
-    sc_upload_result result = sc_upload_microcode(
-      image, FT_MICROCODE_BYTES, log_each_line_keeping_the_last, NULL);
+    sc_upload_result result =
+      sc_upload_microcode(image, FT_MICROCODE_BYTES, &glue_messages, NULL);
     char reason[SC_MICROCODE_ERROR_MAX];
     switch(result) {
       case SC_UPLOAD_DONE:

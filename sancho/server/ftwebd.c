@@ -290,7 +290,7 @@ static void pump_queue_events_and_flush_focusmap_at_job_end(void) {
   if(has_a_task_newer_than(&newest_id)) had_job = true;
   bool has_job = sc_queue_has_job(&g_queue);
   bool is_job_end = had_job && !has_job;
-  if(is_job_end) sc_focusmap_flush(&g_focusmap);
+  if(is_job_end) focusmap_flush(&g_focusmap);
   had_job = has_job;
 }
 
@@ -322,7 +322,7 @@ typedef struct ftwebd_options {
 static void stop_and_exit(const running_ftwebd* running) {
   fprintf(stderr, "ftwebd: stopping\n");
   int32_t parked = sc_queue_stop(running->queue);
-  sc_focusmap_flush(running->focusmap);
+  focusmap_flush(running->focusmap);
   sc_events_stop(running->events);
   scanner_close();
   fprintf(stderr, "ftwebd: stopped%s\n",
@@ -403,7 +403,7 @@ static int32_t start_modules(const ftwebd_options* options) {
 
   scanner_config scanner;
   scanner.microcode_path_or_null = options->microcode_or_null;
-  scanner.message = outputs_message;
+  scanner.message = outputs_message_target();
   scanner_init(&scanner);
   if(scanner_open() != 0)
     fprintf(stderr, "ftwebd: no scanner yet; each task tries again\n");
@@ -417,7 +417,7 @@ static int32_t start_modules(const ftwebd_options* options) {
   config.scanner = scanner_for_queue();
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = control_clock;
-  config.message = outputs_message;
+  config.message = outputs_message_target();
   config.changed = loop_wake_hook;
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data_ring(), control_clock, stop_task_nobody_reads,

@@ -61,10 +61,8 @@ static request_state request;
  * reply's text). Word aligned for the bus code. */
 static uint8_t data[SB_MAX_DATA] __attribute__((aligned(4)));
 static uint8_t reply_head[SB_HEADER + SB_EXEC_REPLY];
-/* set by the 1200-baud touch (inside tud_task) */
-static volatile bool is_bootsel_requested = false;
-/* counts DTR drops: each one ends a host's session */
-static volatile uint32_t session = 0;
+static bool is_bootsel_requested = false;
+static uint32_t host_sessions_ended_by_dtr_drop = 0;
 static uint32_t last_network_poll_us = 0;
 static const sc_pico_scsi_bus_ops* bus_ops = NULL;
 static bool is_data_lent = false;
@@ -111,7 +109,7 @@ void tud_cdc_line_state_cb(uint8_t interface, bool dtr, bool rts) {
   (void)interface;
   (void)rts;
   if(dtr) return;
-  session++;
+  host_sessions_ended_by_dtr_drop++;
   tud_cdc_read_flush();
   tud_cdc_write_clear();
   reset_request();
@@ -139,11 +137,11 @@ static void reboot_to_bootsel(void) {
 }
 
 static void send_all_unless_host_gone(const uint8_t* bytes, uint32_t length) {
-  uint32_t started_session = session;
+  uint32_t started_session = host_sessions_ended_by_dtr_drop;
   while(length > 0 &&
         tud_mounted() &&
         tud_cdc_connected() &&
-        started_session == session) {
+        started_session == host_sessions_ended_by_dtr_drop) {
     uint32_t room = tud_cdc_write_available();
     if(room > 0) {
       uint32_t written = tud_cdc_write(bytes, length < room ? length : room);

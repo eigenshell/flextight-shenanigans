@@ -19,6 +19,7 @@ void sc_focusmap_init(sc_focusmap* focusmap, sc_focusmap_store* store,
   focusmap->origin = SC_FOCUSMAP_MISSING;
   focusmap->is_dirty = false;
   focusmap->is_store_failed = false;
+  focusmap->is_flushing = false;
   focusmap->store = store;
   focusmap->store_context = store_context;
   sc_lock_init(&focusmap->lock);
@@ -71,15 +72,34 @@ ft_focusmap_result sc_focusmap_merge(sc_focusmap* focusmap, const char* text,
   return result;
 }
 
-int32_t sc_focusmap_flush(sc_focusmap* focusmap) {
-  int32_t result = 0;
+int32_t sc_focusmap_flush(sc_focusmap* focusmap, char* text_or_null,
+                          size_t text_capacity) {
   sc_lock_take(&focusmap->lock);
-  if(focusmap->is_dirty && focusmap->store == NULL) focusmap->is_dirty = false;
-  if(focusmap->is_dirty) {
-    result = focusmap->store(focusmap->store_context, &focusmap->map);
-    focusmap->is_store_failed = result != 0;
-    focusmap->is_dirty = result != 0;
+  while(focusmap->is_flushing) {
+    sc_lock_wait(&focusmap->lock, SC_FOCUSMAP_FLUSH_RECHECK_MS);
   }
+  if(focusmap->is_dirty && focusmap->store == NULL) focusmap->is_dirty = false;
+  if(focusmap->is_dirty == false) {
+    sc_lock_give(&focusmap->lock);
+    return 0;
+  }
+  size_t length = 0;
+  bool is_text_whole = false;
+  if(text_or_null != NULL) {
+    length = ft_format_focusmap(&focusmap->map, text_or_null, text_capacity);
+    is_text_whole = length < text_capacity;
+  }
+  focusmap->is_dirty = false;
+  focusmap->is_flushing = true;
+  sc_focusmap_store* store = focusmap->store;
+  void* context = focusmap->store_context;
+  sc_lock_give(&focusmap->lock);
+  int32_t result = is_text_whole ? store(context, text_or_null, length) : -1;
+  sc_lock_take(&focusmap->lock);
+  focusmap->is_flushing = false;
+  focusmap->is_store_failed = result != 0;
+  if(result != 0) focusmap->is_dirty = true;
+  sc_lock_wake(&focusmap->lock);
   sc_lock_give(&focusmap->lock);
   return result == 0 ? 0 : -1;
 }

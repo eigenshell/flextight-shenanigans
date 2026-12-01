@@ -18,7 +18,7 @@
 
 typedef struct scanner_config {
   const char* microcode_path_or_null;
-  sc_message_function* message;
+  sc_message_target message;
 } scanner_config;
 
 void scanner_init(const scanner_config* config_outliving_the_run);

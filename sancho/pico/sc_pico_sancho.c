@@ -104,21 +104,21 @@ static void load_lens_or_default(void) {
   sc_pico_log("sancho: focus.txt: this scanner's fit");
 }
 
-static int32_t store_focusmap(void* context, const ft_focusmap* map) {
+static int32_t store_focusmap(void* context, const char* text, size_t length) {
   (void)context;
+  int32_t written =
+    sc_pico_store_write("focusmap", (const uint8_t*)text, length);
+  if(written != 0) sc_pico_log("sancho: the focus map is not stored (flash)");
+  return written;
+}
+
+static void flush_focusmap(void) {
   char* text = malloc(FT_FOCUSMAP_TEXT_BYTES);
   if(text == NULL) {
     sc_pico_log("sancho: the focus map is not stored (out of memory)");
-    return -1;
   }
-  size_t length = ft_format_focusmap(map, text, FT_FOCUSMAP_TEXT_BYTES);
-  int32_t written =
-    length < FT_FOCUSMAP_TEXT_BYTES
-      ? sc_pico_store_write("focusmap", (const uint8_t*)text, length)
-      : -1;
+  sc_focusmap_flush(&g_focusmap, text, FT_FOCUSMAP_TEXT_BYTES);
   free(text);
-  if(written != 0) sc_pico_log("sancho: the focus map is not stored (flash)");
-  return written;
 }
 
 static void load_focusmap(void) {
@@ -256,7 +256,7 @@ static void publish_queue_changes(void) {
     had_job = true;
   }
   bool has_job = sc_queue_has_job(&g_queue);
-  if(had_job && !has_job) sc_focusmap_flush(&g_focusmap);
+  if(had_job && !has_job) flush_focusmap();
   had_job = has_job;
 }
 
@@ -339,7 +339,7 @@ void sc_pico_sancho_setup(void) {
   sc_data_set_wake(outputs_data_ring(), sc_pico_runtime_wake, NULL);
   sc_ledger_init(&g_ledger, boot_run_id);
   load_focusmap();
-  sc_pico_scanner_init(&g_data_flash, outputs_message, &g_events);
+  sc_pico_scanner_init(&g_data_flash, outputs_message_target(), &g_events);
 
   sc_queue_config config;
   memset(&config, 0, sizeof config);
@@ -350,7 +350,7 @@ void sc_pico_sancho_setup(void) {
   config.scanner = sc_pico_scanner_for_queue();
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = queue_clock;
-  config.message = outputs_message;
+  config.message = outputs_message_target();
   config.changed = sc_pico_runtime_wake;
   sc_queue_init(&g_queue, &config);
   sc_data_watch(outputs_data_ring(), queue_clock, stop_task_with_no_reader,

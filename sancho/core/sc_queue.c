@@ -13,20 +13,16 @@
 
 #define FIRST_SWEEP_CROP 1
 
-/* sc_plan_window's refusal, kept by keep_refusal. Written only by
- * sc_queue_add and sc_queue_answer_focus with the queue's lock held
- * (one queue per process). */
-static char g_refusal[SC_REASON_TEXT_BYTES];
-
 static void drop_trailing_newline(char* text) {
   size_t length = strlen(text);
   if(length > 0 && text[length - 1] == '\n') text[length - 1] = 0;
 }
 
-static void keep_refusal(sc_message_stream stream, const char* text) {
+static void keep_refusal(void* reason, sc_message_stream stream,
+                         const char* text) {
   if(stream != SC_MESSAGE_ERROR) return;
-  snprintf(g_refusal, sizeof g_refusal, "%s", text);
-  drop_trailing_newline(g_refusal);
+  snprintf(reason, SC_REASON_TEXT_BYTES, "%s", text);
+  drop_trailing_newline(reason);
 }
 
 static uint32_t read_clock(const sc_queue* queue) {
@@ -67,11 +63,12 @@ static bool is_window_safe_locked(const sc_queue* queue,
                                   const sc_window* window,
                                   char reason[SC_REASON_TEXT_BYTES]) {
   sc_window_fields fields;
-  g_refusal[0] = 0;
-  if(sc_plan_window(window, queue->config.lens, &fields, keep_refusal) == 0) {
+  sc_message_target refusal = {keep_refusal, reason};
+  reason[0] = 0;
+  if(sc_plan_window(window, queue->config.lens, &fields, &refusal) == 0) {
+    reason[0] = 0;
     return true;
   }
-  say_reason(reason, g_refusal);
   return false;
 }
 
@@ -160,9 +157,45 @@ static sc_queue_slot* find_free_or_oldest_ended_slot_locked(sc_queue* queue) {
 
 static void note_change_locked(sc_queue* queue) {
   queue->revision++;
+  queue->is_change_untold = true;
   sc_lock_wake(&queue->lock);
-  if(queue->config.changed != NULL) {
-    queue->config.changed(queue->config.changed_context);
+}
+
+typedef struct untold_hooks {
+  uint32_t discard_ids[SC_QUEUE_SLOTS];
+  uint32_t discard_count;
+  sc_ledger_record records[SC_QUEUE_SLOTS];
+  uint32_t record_count;
+} untold_hooks;
+
+static void clear_hooks(untold_hooks* hooks) {
+  hooks->discard_count = 0;
+  hooks->record_count = 0;
+}
+
+static void note_discard_locked(untold_hooks* hooks,
+                                const sc_queue_slot* slot) {
+  hooks->discard_ids[hooks->discard_count] = slot->id;
+  hooks->discard_count++;
+}
+
+static void give_lock_then_tell(sc_queue* queue,
+                                const untold_hooks* hooks_or_null) {
+  bool is_changed = queue->is_change_untold;
+  queue->is_change_untold = false;
+  sc_lock_give(&queue->lock);
+  const sc_queue_config* config = &queue->config;
+  if(hooks_or_null != NULL) {
+    for(uint32_t index = 0; index < hooks_or_null->discard_count; index++) {
+      config->outputs.discard(config->outputs.context,
+                              hooks_or_null->discard_ids[index]);
+    }
+    for(uint32_t index = 0; index < hooks_or_null->record_count; index++) {
+      sc_ledger_add(config->ledger, &hooks_or_null->records[index]);
+    }
+  }
+  if(is_changed && config->changed != NULL) {
+    config->changed(config->changed_context);
   }
 }
 
@@ -234,20 +267,21 @@ static uint16_t get_first_frame_or_0(
   return (uint16_t)frame_at_most_uint16_max;
 }
 
-static void add_ledger_record_locked(sc_queue* queue,
-                                     const sc_queue_slot* slot) {
+static void note_ledger_record_locked(const sc_queue* queue,
+                                      const sc_queue_slot* slot,
+                                      untold_hooks* hooks) {
   if(queue->config.ledger == NULL || slot->has_run == false) return;
-  sc_ledger_record record;
-  memset(&record, 0, sizeof record);
-  record.strip_label_hash =
+  sc_ledger_record* record = &hooks->records[hooks->record_count];
+  hooks->record_count++;
+  memset(record, 0, sizeof *record);
+  record->strip_label_hash =
     ft_hash_label(slot->task.strip_label, strlen(slot->task.strip_label));
-  record.task_id_low_16_bits = (uint16_t)(slot->id & UINT16_MAX);
-  record.first_frame_or_0 = get_first_frame_or_0(slot->task.frames);
-  record.task_kind = (uint8_t)slot->task.kind;
-  record.end_state = (uint8_t)slot->state;
-  record.end_reason = (uint8_t)slot->reason;
-  record.flags = slot->is_window_whole ? SC_LEDGER_FLAG_ENDED_WHOLE : 0;
-  sc_ledger_add(queue->config.ledger, &record);
+  record->task_id_low_16_bits = (uint16_t)(slot->id & UINT16_MAX);
+  record->first_frame_or_0 = get_first_frame_or_0(slot->task.frames);
+  record->task_kind = (uint8_t)slot->task.kind;
+  record->end_state = (uint8_t)slot->state;
+  record->end_reason = (uint8_t)slot->reason;
+  record->flags = slot->is_window_whole ? SC_LEDGER_FLAG_ENDED_WHOLE : 0;
 }
 
 static bool is_park_due_locked(const sc_queue* queue) {
@@ -259,13 +293,13 @@ static int32_t park(sc_queue* queue) {
   sc_lock_take(&queue->lock);
   queue->is_holding = false;
   bool is_due = is_park_due_locked(queue);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   if(is_due == false) return -1;
   const sc_queue_scanner* scanner = &queue->config.scanner;
   int32_t parked =
     scanner->park_or_null != NULL
-      ? scanner->park_or_null(scanner->context, queue->config.message)
-      : sc_park(queue->config.message);
+      ? scanner->park_or_null(scanner->context, &queue->config.message)
+      : sc_park(&queue->config.message);
   sc_lock_take(&queue->lock);
   queue->park_tried_ms = read_clock(queue);
   bool is_failed = parked != 0;
@@ -274,12 +308,13 @@ static int32_t park(sc_queue* queue) {
     queue->is_park_failed = is_failed;
     note_change_locked(queue);
   }
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return parked == 0 ? 0 : -1;
 }
 
-static sc_step_result unlock_then_park(sc_queue* queue) {
-  sc_lock_give(&queue->lock);
+static sc_step_result unlock_then_park(sc_queue* queue,
+                                       const untold_hooks* hooks_or_null) {
+  give_lock_then_tell(queue, hooks_or_null);
   return park(queue) == 0 ? SC_STEP_PARKED : SC_STEP_PARK_FAILED;
 }
 
@@ -300,7 +335,7 @@ sc_add_result sc_queue_add(sc_queue* queue, const sc_task* task, uint32_t* id,
   if(answer != SC_ADD_QUEUED) return answer;
   sc_lock_take(&queue->lock);
   if(is_task_safe_locked(queue, task, reason) == false) {
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return SC_ADD_UNSAFE_WINDOW;
   }
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
@@ -312,20 +347,20 @@ sc_add_result sc_queue_add(sc_queue* queue, const sc_task* task, uint32_t* id,
                     strcmp(slot->task.name, task->name) == 0;
     if(is_taken) {
       say_reason(reason, "name exists");
-      sc_lock_give(&queue->lock);
+      give_lock_then_tell(queue, NULL);
       return SC_ADD_NAME_EXISTS;
     }
   }
   sc_queue_slot* slot = find_free_or_oldest_ended_slot_locked(queue);
   if(slot == NULL) {
     say_reason(reason, "queue full");
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return SC_ADD_FULL;
   }
   sc_queue_strip* entry = find_or_take_strip_locked(queue, task->strip_label);
   if(entry == NULL) {
     say_reason(reason, "too many strips");
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return SC_ADD_FULL;
   }
   entry->task_count++;
@@ -337,7 +372,7 @@ sc_add_result sc_queue_add(sc_queue* queue, const sc_task* task, uint32_t* id,
   slot->state = SC_TASK_QUEUED;
   *id = slot->id;
   note_change_locked(queue);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return SC_ADD_QUEUED;
 }
 
@@ -386,7 +421,7 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
     result = SC_ANSWER_MALFORMED;
   }
   if(result == SC_ANSWER_ACCEPTED) note_change_locked(queue);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return result;
 }
 
@@ -398,7 +433,7 @@ sc_delete_result sc_queue_delete(sc_queue* queue, uint32_t id) {
     result = SC_DELETE_NO_SUCH_TASK;
   } else if(slot->state == SC_TASK_RUNNING || slot->state == SC_TASK_WAITING) {
     slot->is_delete_asked = true;
-    queue->abort = 1;
+    sc_atomic_flag_set(&queue->abort);
     result = SC_DELETE_STOPPING;
     note_change_locked(queue);
   } else {
@@ -407,7 +442,7 @@ sc_delete_result sc_queue_delete(sc_queue* queue, uint32_t id) {
     forget_job_if_empty_locked(queue);
     note_change_locked(queue);
   }
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return result;
 }
 
@@ -426,7 +461,7 @@ uint32_t sc_queue_clear_queued(sc_queue* queue) {
     forget_job_if_empty_locked(queue);
     note_change_locked(queue);
   }
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return dropped;
 }
 
@@ -434,15 +469,15 @@ void sc_queue_end_job(sc_queue* queue) {
   sc_lock_take(&queue->lock);
   queue->is_end_job_asked = true;
   queue->next_job_first_id = queue->next_id;
-  queue->abort = 1;
+  sc_atomic_flag_set(&queue->abort);
   note_change_locked(queue);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
 }
 
 bool sc_queue_has_job(sc_queue* queue) {
   sc_lock_take(&queue->lock);
   bool has_job = has_job_locked(queue);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return has_job;
 }
 
@@ -489,7 +524,7 @@ uint32_t sc_queue_snapshot(sc_queue* queue,
     after_id = next->id;
   }
   if(status_or_null != NULL) copy_queue_status(queue, status_or_null);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return count;
 }
 
@@ -500,7 +535,7 @@ bool sc_queue_status_after(sc_queue* queue, uint32_t after_id,
   const sc_queue_slot* next = slot_after_locked(queue, after_id);
   if(next != NULL && task_or_null != NULL) copy_status(next, task_or_null);
   if(status_or_null != NULL) copy_queue_status(queue, status_or_null);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return next != NULL;
 }
 
@@ -514,7 +549,7 @@ uint64_t sc_queue_wait_for_change(sc_queue* queue, uint64_t since_revision,
     sc_lock_wait(&queue->lock, timeout_ms - spent_ms);
   }
   uint64_t revision = queue->revision;
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return revision;
 }
 
@@ -562,11 +597,11 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   context.sinks = &sinks;
   context.progress = report_progress;
   context.progress_context = &target;
-  context.message = queue->config.message;
+  context.message = &queue->config.message;
 
   sc_lock_take(&queue->lock);
   queue->needs_park = true;
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
 
   sc_window_outcome outcome;
   if(task->kind == SC_TASK_PREVIEW) {
@@ -617,14 +652,16 @@ static void fail_slot_locked(sc_queue* queue, sc_queue_slot* slot,
 
 static sc_step_result finish_task_and_unlock(sc_queue* queue,
                                              sc_queue_slot* slot) {
-  add_ledger_record_locked(queue, slot);
+  untold_hooks hooks;
+  clear_hooks(&hooks);
+  note_ledger_record_locked(queue, slot, &hooks);
   bool is_home = slot->task.then == SC_THEN_HOME;
   forget_job_if_empty_locked(queue);
   if(is_home == false) {
     queue->is_holding = true;
     queue->hold_since_ms = read_clock(queue);
   }
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, &hooks);
   if(is_home) park(queue);
   return SC_STEP_RAN;
 }
@@ -640,7 +677,7 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
   for(;;) {
     sc_lock_take(&queue->lock);
     if(is_interrupted_locked(queue, slot)) {
-      sc_lock_give(&queue->lock);
+      give_lock_then_tell(queue, NULL);
       return SC_STEP_RAN;
     }
     if(slot->pending_sweep_count == 0) {
@@ -648,7 +685,7 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
       slot->phase = SC_PHASE_NONE;
       slot->waiting_since_ms = read_clock(queue);
       note_change_locked(queue);
-      sc_lock_give(&queue->lock);
+      give_lock_then_tell(queue, NULL);
       return SC_STEP_RAN;
     }
     int64_t offset = slot->pending_sweep_offsets[0];
@@ -659,7 +696,7 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
     uint32_t crop = slot->crops_done + 1;
     sc_task task = slot->task;
     uint32_t id = slot->id;
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
 
     ft_progress event;
     memset(&event, 0, sizeof event);
@@ -680,26 +717,26 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
     note_change_locked(queue);
     if(outcome != SCAN_DONE) {
       if(is_interrupted_locked(queue, slot)) {
-        sc_lock_give(&queue->lock);
+        give_lock_then_tell(queue, NULL);
         return SC_STEP_RAN;
       }
       fail_slot_locked(queue, slot, outcome);
       return finish_task_and_unlock(queue, slot);
     }
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
   }
 }
 
 static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
   sc_lock_take(&queue->lock);
   if(is_interrupted_locked(queue, slot)) {
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return SC_STEP_RAN;
   }
   sc_task task = slot->task;
   uint32_t id = slot->id;
   sc_window window = window_at_offset(&task, slot->window_focus_offset);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
 
   sc_scan_result result;
   scan_outcome outcome =
@@ -712,7 +749,7 @@ static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
     return finish_task_and_unlock(queue, slot);
   }
   if(is_interrupted_locked(queue, slot)) {
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return SC_STEP_RAN;
   }
   fail_slot_locked(queue, slot, outcome);
@@ -722,13 +759,12 @@ static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
 static sc_step_result stop_deleted_task_and_unlock(sc_queue* queue,
                                                    sc_queue_slot* slot) {
   end_slot_locked(queue, slot, SC_TASK_STOPPED, SC_END_DELETED);
-  const sc_queue_outputs* outputs = &queue->config.outputs;
-  if(outputs->discard != NULL) {
-    outputs->discard(outputs->context, slot->id, &slot->task);
-  }
-  add_ledger_record_locked(queue, slot);
+  untold_hooks hooks;
+  clear_hooks(&hooks);
+  if(queue->config.outputs.discard != NULL) note_discard_locked(&hooks, slot);
+  note_ledger_record_locked(queue, slot, &hooks);
   forget_job_if_empty_locked(queue);
-  return unlock_then_park(queue);
+  return unlock_then_park(queue, &hooks);
 }
 
 static size_t index_of_strip_in_queue(const sc_queue* queue,
@@ -737,7 +773,8 @@ static size_t index_of_strip_in_queue(const sc_queue* queue,
 }
 
 static sc_step_result end_job_and_unlock(sc_queue* queue) {
-  const sc_queue_outputs* outputs = &queue->config.outputs;
+  untold_hooks hooks;
+  clear_hooks(&hooks);
   uint32_t next_job_task_counts[SC_QUEUE_STRIPS];
   memset(next_job_task_counts, 0, sizeof next_job_task_counts);
   uint32_t next_job_first_id = queue->next_job_first_id;
@@ -756,10 +793,10 @@ static sc_step_result end_job_and_unlock(sc_queue* queue) {
     if(is_stopped == false) continue;
     bool was_started = slot->state != SC_TASK_QUEUED;
     end_slot_locked(queue, slot, SC_TASK_STOPPED, SC_END_JOB_ENDED);
-    if(was_started && outputs->discard != NULL) {
-      outputs->discard(outputs->context, slot->id, &slot->task);
+    if(was_started && queue->config.outputs.discard != NULL) {
+      note_discard_locked(&hooks, slot);
     }
-    add_ledger_record_locked(queue, slot);
+    note_ledger_record_locked(queue, slot, &hooks);
   }
   for(uint32_t index = 0; index < SC_QUEUE_STRIPS; index++) {
     sc_queue_strip* entry = &queue->strips[index];
@@ -769,7 +806,7 @@ static sc_step_result end_job_and_unlock(sc_queue* queue) {
   forget_job_if_empty_locked(queue);
   queue->is_holding = false;
   note_change_locked(queue);
-  unlock_then_park(queue);
+  unlock_then_park(queue, &hooks);
   return SC_STEP_ENDED_JOB;
 }
 
@@ -782,7 +819,7 @@ bool sc_queue_post_job(sc_queue* queue, sc_queue_job_function* function,
     queue->posted_job_context = context;
     sc_lock_wake(&queue->lock);
   }
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return is_free;
 }
 
@@ -799,7 +836,7 @@ sc_step_result sc_queue_step(sc_queue* queue) {
     sc_queue_job_function* job = queue->posted_job;
     void* context = queue->posted_job_context;
     queue->posted_job = NULL;
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     job(context);
     return SC_STEP_JOB;
   }
@@ -809,16 +846,16 @@ sc_step_result sc_queue_step(sc_queue* queue) {
       end_slot_locked(queue, head, SC_TASK_FAILED, SC_END_NO_ANSWER);
       return finish_task_and_unlock(queue, head);
     }
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return SC_STEP_WAITING;
   }
   if(head != NULL && queue->is_stop_asked) {
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return SC_STEP_IDLE;
   }
   if(head != NULL) {
     if(head->state == SC_TASK_QUEUED && queue->is_park_failed) {
-      return unlock_then_park(queue);
+      return unlock_then_park(queue, NULL);
     }
     if(head->state == SC_TASK_QUEUED) {
       head->state = SC_TASK_RUNNING;
@@ -835,24 +872,24 @@ sc_step_result sc_queue_step(sc_queue* queue) {
       }
       note_change_locked(queue);
     }
-    queue->abort = 0;
+    sc_atomic_flag_clear(&queue->abort);
     queue->is_holding = false;
     sc_task_phase phase = head->phase;
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     if(phase == SC_PHASE_SWEEP) return run_sweep(queue, head);
     return run_window(queue, head);
   }
   if(queue->is_holding) {
     if(now_ms - queue->hold_since_ms >= SC_QUEUE_HOLD_MS) {
-      return unlock_then_park(queue);
+      return unlock_then_park(queue, NULL);
     }
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return SC_STEP_HOLDING;
   }
   if(queue->needs_park) {
-    return unlock_then_park(queue);
+    return unlock_then_park(queue, NULL);
   }
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return SC_STEP_IDLE;
 }
 
@@ -860,7 +897,7 @@ static void run_executor(void* argument) {
   sc_queue* queue = argument;
   sc_lock_take(&queue->lock);
   while(queue->is_stop_asked == false) {
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     sc_step_result step = sc_queue_step(queue);
     sc_lock_take(&queue->lock);
     bool is_resting = step == SC_STEP_IDLE ||
@@ -871,40 +908,41 @@ static void run_executor(void* argument) {
       sc_lock_wait(&queue->lock, SC_QUEUE_EXECUTOR_RECHECK_MS);
     }
   }
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
 }
 
 int32_t sc_queue_start(sc_queue* queue) {
   sc_lock_take(&queue->lock);
   if(queue->is_thread_running) {
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return -1;
   }
   queue->is_thread_running = true;
   queue->is_stop_asked = false;
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   if(sc_thread_start(&queue->thread, run_executor, queue) == 0) return 0;
   sc_lock_take(&queue->lock);
   queue->is_thread_running = false;
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   return -1;
 }
 
 int32_t sc_queue_stop(sc_queue* queue) {
   sc_lock_take(&queue->lock);
   if(queue->is_thread_running == false) {
-    sc_lock_give(&queue->lock);
+    give_lock_then_tell(queue, NULL);
     return 0;
   }
   queue->is_stop_asked = true;
-  queue->abort = 1;
+  sc_atomic_flag_set(&queue->abort);
   note_change_locked(queue);
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, NULL);
   sc_thread_join(&queue->thread);
   sc_lock_take(&queue->lock);
   queue->is_thread_running = false;
   queue->is_stop_asked = false;
-  const sc_queue_outputs* outputs = &queue->config.outputs;
+  untold_hooks hooks;
+  clear_hooks(&hooks);
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
     sc_queue_slot* slot = &queue->slots[index];
     bool is_started =
@@ -913,14 +951,12 @@ int32_t sc_queue_stop(sc_queue* queue) {
     end_slot_locked(
       queue, slot, SC_TASK_STOPPED,
       slot->is_delete_asked ? SC_END_DELETED : SC_END_QUEUE_STOPPED);
-    if(outputs->discard != NULL) {
-      outputs->discard(outputs->context, slot->id, &slot->task);
-    }
-    add_ledger_record_locked(queue, slot);
+    if(queue->config.outputs.discard != NULL) note_discard_locked(&hooks, slot);
+    note_ledger_record_locked(queue, slot, &hooks);
   }
   forget_job_if_empty_locked(queue);
   bool needs_park = queue->needs_park;
-  sc_lock_give(&queue->lock);
+  give_lock_then_tell(queue, &hooks);
   if(needs_park == false) return 0;
   return park(queue);
 }

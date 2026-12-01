@@ -2,6 +2,7 @@
 #ifndef SC_THREAD_H
 #define SC_THREAD_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef SC_THREAD_PICO
@@ -9,6 +10,7 @@
 
 typedef struct sc_lock {
   mutex_t mutex;
+  uint32_t wake_count;
 } sc_lock;
 
 typedef struct sc_thread {
@@ -29,6 +31,22 @@ typedef struct sc_thread {
   pthread_t thread;
 } sc_thread;
 #endif
+
+typedef struct sc_atomic_flag {
+  int32_t value;
+} sc_atomic_flag;
+
+static inline void sc_atomic_flag_set(sc_atomic_flag* flag) {
+  __atomic_store_n(&flag->value, 1, __ATOMIC_SEQ_CST);
+}
+
+static inline void sc_atomic_flag_clear(sc_atomic_flag* flag) {
+  __atomic_store_n(&flag->value, 0, __ATOMIC_SEQ_CST);
+}
+
+static inline bool sc_atomic_flag_is_set(const sc_atomic_flag* flag) {
+  return __atomic_load_n(&flag->value, __ATOMIC_SEQ_CST) != 0;
+}
 
 void sc_lock_init(sc_lock* lock);
 

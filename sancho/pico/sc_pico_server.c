@@ -26,6 +26,7 @@ typedef struct slot {
   bool is_peer_closed;
   bool is_broken;
   uint32_t taken_ms;
+  uint32_t polled_ms;
   uint32_t last_ack_ms;
   uint32_t unacked_timeout_ms_or_zero;
   mbedtls_ssl_context ssl;
@@ -46,8 +47,6 @@ static waiter waiting_oldest_first[SC_PICO_SERVER_WAITING];
 static uint32_t waiting_count;
 static struct tcp_pcb* listener;
 static const sc_conn_config* conn_config;
-/* the loop's clock for the callbacks (set by each poll) */
-static uint32_t clock_ms;
 static bool is_heap_shortage_logged;
 
 static waiter* find_waiting(const struct tcp_pcb* pcb) {
@@ -145,7 +144,7 @@ static err_t on_sent(void* arg, struct tcp_pcb* pcb, u16_t length) {
   slot* s = arg;
   (void)pcb;
   (void)length;
-  s->last_ack_ms = clock_ms;
+  s->last_ack_ms = s->polled_ms;
   return ERR_OK;
 }
 
@@ -167,7 +166,7 @@ static int bio_send(void* context, const unsigned char* bytes, size_t length) {
     tcp_write(s->pcb, bytes, (u16_t)room_within_sndbuf, TCP_WRITE_FLAG_COPY);
   if(err == ERR_MEM) return MBEDTLS_ERR_SSL_WANT_WRITE;
   if(err != ERR_OK) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
-  if(was_idle) s->last_ack_ms = clock_ms;
+  if(was_idle) s->last_ack_ms = s->polled_ms;
   return (int)room_within_sndbuf;
 }
 
@@ -256,6 +255,7 @@ static bool take_oldest_waiting(slot* s, uint32_t now) {
   s->pcb = pcb;
   s->phase = SLOT_HANDSHAKE;
   s->taken_ms = now;
+  s->polled_ms = now;
   s->last_ack_ms = now;
   mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_receive, NULL);
   tcp_arg(pcb, s);
@@ -353,7 +353,6 @@ int32_t sc_pico_server_start(const sc_conn_config* config) {
 
 bool sc_pico_server_poll_is_busy(uint32_t now_ms) {
   bool is_busy = false;
-  clock_ms = now_ms;
   while(waiting_count > 0) {
     slot* s = find_free_or_idle_slot();
     if(s == NULL) break;
@@ -366,6 +365,7 @@ bool sc_pico_server_poll_is_busy(uint32_t now_ms) {
       free_slot(s, false);
       continue;
     }
+    s->polled_ms = now_ms;
     if(s->phase == SLOT_HANDSHAKE) {
       step_handshake(s, now_ms);
     } else {

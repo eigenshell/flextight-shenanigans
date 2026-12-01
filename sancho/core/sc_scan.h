@@ -17,8 +17,8 @@ void sc_apply_scan_overrides(const uint8_t* scan,
                              uint8_t* scan_out, uint8_t* end_out);
 
 int32_t sc_hold(uint32_t start_ms, uint32_t hold_ms_after_start,
-                sc_message_function* message);
+                const sc_message_target* message);
 
-int32_t sc_wait_start_line(sc_message_function* message);
+int32_t sc_wait_start_line(const sc_message_target* message);
 
 #endif

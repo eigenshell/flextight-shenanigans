@@ -170,7 +170,8 @@ static uint32_t field_checked_within_uint32(int64_t value_checked_above) {
 }
 
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
-                       sc_window_fields* fields, sc_message_function* message) {
+                       sc_window_fields* fields,
+                       const sc_message_target* message) {
   if(window->ppi < SC_WINDOW_PPI_MIN || window->ppi > SC_WINDOW_PPI_MAX) {
     sc_say(message, SC_MESSAGE_ERROR, "window: ppi %d..%d\n", SC_WINDOW_PPI_MIN,
            SC_WINDOW_PPI_MAX);
@@ -287,7 +288,8 @@ int32_t sc_scan_unchecked_descriptor(const sc_scan_request* request,
                                      const sc_task_context* context,
                                      sc_scan_result* result) {
   memset(result, 0, sizeof *result);
-  if(context->abort_flag_or_null != NULL && *context->abort_flag_or_null != 0) {
+  if(context->abort_flag_or_null != NULL &&
+     sc_atomic_flag_is_set(context->abort_flag_or_null)) {
     sc_say(context->message, SC_MESSAGE_OUT,
            "interrupted: not starting another scan\n");
     return -1;
@@ -308,7 +310,7 @@ static size_t length_written(int snprintf_answer) {
 }
 
 static void say_descriptor(const char* name, const uint8_t* descriptor,
-                           sc_message_function* message) {
+                           const sc_message_target* message) {
   char text[DUMP_TEXT_MAX];
   size_t length =
     length_written(snprintf(text, sizeof text, "%s descriptor:", name));
@@ -341,7 +343,7 @@ int32_t sc_scan_fields(const sc_fields_scan* scan,
   uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   uint8_t unused_end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   const sc_window_fields* fields = &scan->fields;
-  sc_message_function* message = context->message;
+  const sc_message_target* message = context->message;
 
   memset(result, 0, sizeof *result);
   if(is_lamp_ok(context) == false) return -1;
@@ -424,7 +426,7 @@ sc_window_outcome sc_scan_window(const sc_window* window, int64_t keep_lines,
 }
 
 static void say_holder_code(const sc_scan_result* result,
-                            sc_message_function* message) {
+                            const sc_message_target* message) {
   switch(result->holder_code_outcome) {
     case FT_HOLDER_CODE_NOT_TRIED:
       break;
