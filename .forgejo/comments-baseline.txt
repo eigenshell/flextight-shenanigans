@@ -72,5 +72,3 @@
 2 sancho/update/sc_update.c
 5 tests/fixtures/ftwebd/page_e2e.mjs
 1 tests/test_page.py
-13 tools/spti_logger/hook.c
-2 tools/spti_logger/sidecar_corr.py

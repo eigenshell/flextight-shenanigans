@@ -35,9 +35,7 @@ def load_jsonl(path):
                 r = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if r.get("tag") == "lasterr":
-                continue
-            if "seq" in r and "code" in r:
+            if "pid" in r and "seq" in r and "code" in r:
                 recs.append(r)
     return recs
 
@@ -60,21 +58,15 @@ def main():
         cdb = ih[hex_start:hex_start + 2] if len(ih) >= hex_start + 2 else ""
         if cdb not in wanted:
             continue
-        pid = r.get("pid")
-        if pid is None:
-            # jsonl ioctl records may not carry pid; sidecar pid is per-process
-            # and the smoke box runs one FlexColor process — match by seq.
-            keys = [k for k in side if k[1] == r["seq"]]
-        else:
-            keys = [(pid, r["seq"])] if (pid, r["seq"]) in side else []
-        if not keys:
+        key = (r["pid"], r["seq"])
+        if key not in side:
             continue
-        print(f"seq={r['seq']} cdb={cdb} ok={r.get('ok')} "
-              f"out_len={r.get('out_len')} out_head={r.get('out_head', '')[:32]}")
-        for k in keys:
-            for when, cand, payload in side[k]:
-                print(f"  when={when} cand=0x{cand:02x} len={len(payload)} "
-                      f"{brief(payload)}")
+        print(f"pid={r['pid']} seq={r['seq']} cdb={cdb} ok={r.get('ok')} "
+              f"err={r.get('err')} out_len={r.get('out_len')} "
+              f"out_head={r.get('out_head', '')[:32]}")
+        for when, cand, payload in side[key]:
+            print(f"  when={when} cand=0x{cand:02x} len={len(payload)} "
+                  f"{brief(payload)}")
         shown += 1
         if shown >= 40:
             print("...(capped at 40 matching records)")

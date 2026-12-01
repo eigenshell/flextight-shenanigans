@@ -31,7 +31,9 @@ typedef long LONG;
 #define WINAPI
 #define TRUE 1
 #define FALSE 0
+#ifndef NULL
 #define NULL ((void*)0)
+#endif
 
 #define MAX_PATH 260
 #define DLL_PROCESS_ATTACH 1
@@ -48,6 +50,7 @@ typedef long LONG;
 #define WAIT_TIMEOUT 0x102
 #define STILL_ACTIVE 0x103
 #define ERROR_IO_PENDING 997L
+#define ERROR_IO_INCOMPLETE 996L
 
 typedef struct _STARTUPINFOA {
   DWORD cb;
@@ -146,6 +149,7 @@ DWORD ResumeThread(HANDLE hThread);
 BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
 BOOL CloseHandle(HANDLE hObject);
 DWORD GetLastError(void);
+void SetLastError(DWORD dwErrCode);
 
 #define GENERIC_READ 0x80000000UL
 #define GENERIC_WRITE 0x40000000UL

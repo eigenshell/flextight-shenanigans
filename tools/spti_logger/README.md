@@ -1,6 +1,8 @@
 # spti_logger — FlexColor 4.0.3 DeviceIoControl transport trace
 
-In-process inline hook on `kernel32!DeviceIoControl`, injected into
+In-process inline hook on `kernel32!DeviceIoControl` (plus
+`GetOverlappedResult` / `WaitForSingleObject` to see overlapped calls
+complete), injected into
 `FlexColor.exe` at launch, logging every call (including Imacon's private
 `IOCTL_SCSISCAN_CMD` — its numeric value is recovered from the trace) as JSONL.
 The device protocol it helped document is summarized in `ft/`.
@@ -24,16 +26,17 @@ The device protocol it helped document is summarized in `ft/`.
 One compact JSON object per line, lowercase hex, no spaces:
 
 ```
-{"h":"0x12","seq":0,"t":61234,"code":"0x2a002c","in_len":36,"in_head":"12000000240000","ok":1,"out_len":36,"out_head":"..."}
+{"h":"0x12","pid":1234,"seq":0,"t":61234,"code":"0x2a002c","in_len":36,"in_head":"12000000240000","ok":1,"err":0,"out_len":36,"out_head":"..."}
 ```
 
-Fields: `h` (handle, hex), `seq` (per-process call counter, decimal — keys the
-payload sidecar), `t` (**GetTickCount() ms — the same system-wide clock
+Fields: `h` (handle, hex), `pid` (process id, decimal), `seq` (per-process
+call counter, decimal — `(pid, seq)` keys the payload sidecar), `t` (**GetTickCount() ms — the same system-wide clock
 uiev.exe stamps UI events with; merge the two files on this field**),
 `code` (IOCTL code, hex — **the unknown
 IOCTL_SCSISCAN_CMD value shows up here**), `in_len` (decimal), `in_head`
 (lowercase hex of up to the first 64 bytes of the input buffer, `""` if none),
-`ok` (1 on return != 0), `out_len` (bytes returned), `out_head` (up to 64 bytes
+`ok` (1 on return != 0), `err` (`GetLastError()` right after a failed call,
+0 when ok; 997 = overlapped I/O pending), `out_len` (bytes returned), `out_head` (up to 64 bytes
 of output buffer, `""` unless ok). A `{"tag":"hook_loaded",...}` line marks a
 successfully installed hook; `{"tag":"install_failed",...}` one that refused to
 install.
@@ -45,13 +48,10 @@ install.
   written with the same one-object-per-line framing but a DIFFERENT schema —
   parsers must skip any line that does not match the ioctl-record schema
   rather than fail on it.
-- **Overlapped (async) calls are a known asymmetry.** A call issued with an
-  `LPOVERLAPPED` completes later via the overlapped structure; the hook logs
-  it at call time as `ok:0,out_len:0,out_head:""` (DeviceIoControl returns 0
-  for pending overlapped I/O) and there is NO completion record when the I/O
-  actually finishes. FlexColor's scanner traffic is synchronous, so this
-  should rarely matter, but parsers must not treat `ok:0` as proof of a failed
-  command without checking for an async pattern.
+- **Overlapped (async) calls** are logged at call time as
+  `ok:0,err:997,out_len:0,out_head:""`; `err:997` is a pending call, not a
+  failure. Their answer is in the sidecar's `when=1` dump, taken when the
+  app's `GetOverlappedResult` or `WaitForSingleObject` sees the I/O complete.
 - **Payloads live in the sidecar, not the record.** Command payloads (df/e0
   writes, 24/3c/INQUIRY responses) are dumped into `flextrace_bufs.bin` keyed
   by `(pid, seq)`; see "Payload sidecar" below.
@@ -90,12 +90,11 @@ install.
 
 ### Diagnostic aids (added after the first live session)
 
-- **`{"tag":"lasterr",...}` records**: for every failed ioctl (`ok:0`), the
-  hook emits a separate control record with the real `GetLastError`,
-  captured immediately after the tramp returns (the hook's own CRT logging
-  clobbers it afterwards, and the host app's error dialog only shows a
-  *stale* value — e.g. 183 from an unrelated earlier call). This is how we
-  learned the first Windows rig's failure storm wasn't dispatch corruption.
+- **`err` field**: for every failed ioctl (`ok:0`), the real `GetLastError`,
+  read right after the tramp returns and restored for the app before the
+  hook returns (the host app's error dialog only shows a *stale* value —
+  e.g. 183 from an unrelated earlier call). This is how we learned the first
+  Windows rig's failure storm wasn't dispatch corruption.
 - **`FT_PASSTHRU=1` environment variable**: installs the hook but forwards
   every call with zero logging work — bisects {patch/dispatch} vs
   {our logging code} when a hooked app misbehaves. If pass-through is clean
@@ -119,9 +118,9 @@ never committed); rotate them between sessions.
 
 The JSONL record is header-only; payloads live in a second file written next to
 it. For every non-`28` scanner SRB, the hook dumps up to four payload candidates
-**pre-call** (what the app sent) and **post-call when the call returned success**
-(what the device answered; overlapped-pending calls are skipped to avoid racing
-in-flight I/O):
+**pre-call** (what the app sent) and **on completion** (what the device
+answered: at return for a synchronous call, at the app's completing
+`GetOverlappedResult` / `WaitForSingleObject` for an overlapped one):
 
 | cand | source | finding |
 |---|---|---|
@@ -130,13 +129,9 @@ in-flight I/O):
 | `0x52` | `*(u32*)(cand36 buf + 4)` | the other — one of 51/52 is the real data pointer |
 | `0x60` | DeviceIoControl `lpOutBuffer` | the METHOD_OUT_DIRECT carrier; driver copies responses here ("Imacon" confirmed pre-sidecar) |
 
-Record: 12-byte header `<IIBBH` = u32 pid, u32 seq, u8 when (0=pre/1=post),
-u8 cand, u16 len, then len payload bytes — little-endian. Correlate to the
-JSONL record by `(pid, seq)`; `when` picks sent (0), answered-sync (1), or
-**answered-async (2)** — FlexColor issues nearly everything overlapped
-(err 997), so the device data for those calls only exists in the `when=2`
-late-completion dump (fired at the next scanner-SRB hook, when the app has
-waited for the I/O). All pointers are VirtualQuery-guarded (`MEM_COMMIT` +
+Record: 12-byte header `<IIBBH` = u32 pid, u32 seq, u8 when (0=sent,
+1=answered), u8 cand, u16 len, then len payload bytes — little-endian.
+Correlate to the JSONL record by `(pid, seq)`. All pointers are VirtualQuery-guarded (`MEM_COMMIT` +
 readable protect); anything doubtful is skipped, never dereferenced blindly.
 Per-dump cap 8192 bytes (the startup `3b` microcode chunks are 4106).
 
@@ -201,8 +196,8 @@ useless against a 32-bit target process.
   steals bytes after verifying them against known-good prologues (XP/2K
   `8B FF 55 8B EC`, or a Win7+ `E9 rel32` jmp-thunk; any `0xE8` call-rel32 is
   rejected). If a future Windows changes the prologue, the hook fails CLOSED
-  (no patch, `{"tag":"install_failed","reason":...}` record, DeviceIoControl
-  untouched). Blind 5-byte stealing without this check would risk splitting an
+  (no patch, `{"tag":"install_failed","target":...,"reason":...}` record,
+  that export untouched). Blind 5-byte stealing without this check would risk splitting an
   instruction mid-operand and crashing the host.
 - **Thread-safe logging.** Each record is emitted as ONE fwrite of
   line+'\n' in append mode (each individual write is atomic at the filesystem
