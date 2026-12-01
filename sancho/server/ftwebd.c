@@ -299,11 +299,31 @@ static void tick(void) {
   pump_queue_events_and_flush_focusmap_at_job_end();
 }
 
-static void stop_and_exit(void) {
+typedef struct stop_signals {
+  sigset_t blocked;
+} stop_signals;
+
+typedef struct running_ftwebd {
+  stop_signals signals;
+  sc_queue* queue;
+  sc_focusmap* focusmap;
+  sc_events* events;
+} running_ftwebd;
+
+typedef struct ftwebd_options {
+  const char* microcode_or_null;
+  const char* tls_dir;
+  uint32_t alive_ms;
+  uint32_t ping_ms;
+  const char* setup_flash_or_null;
+  const char* update_dir_or_null;
+} ftwebd_options;
+
+static void stop_and_exit(const running_ftwebd* running) {
   fprintf(stderr, "ftwebd: stopping\n");
-  int32_t parked = sc_queue_stop(&g_queue);
-  sc_focusmap_flush(&g_focusmap);
-  sc_events_stop(&g_events);
+  int32_t parked = sc_queue_stop(running->queue);
+  sc_focusmap_flush(running->focusmap);
+  sc_events_stop(running->events);
   scanner_close();
   fprintf(stderr, "ftwebd: stopped%s\n",
           parked == 0 ? "" : " (the park failed)");
@@ -312,33 +332,137 @@ static void stop_and_exit(void) {
   exit(parked == 0 ? 0 : 1);
 }
 
-static sigset_t g_stop_signals;
-
 static void* wait_for_stop(void* argument) {
+  const running_ftwebd* running = argument;
   int signal_number;
-  (void)argument;
-  while(sigwait(&g_stop_signals, &signal_number) != 0) {
+  while(sigwait(&running->signals.blocked, &signal_number) != 0) {
   }
-  stop_and_exit();
+  stop_and_exit(running);
   return NULL;
 }
 
-/* SIGINT and SIGTERM blocked in every thread (before any starts: a
- * signal during SG_IO orphans the command); one that comes stays
- * pending until catch_stop's thread takes it. 0 or -1 */
-static int block_stop(void) {
-  sigemptyset(&g_stop_signals);
-  sigaddset(&g_stop_signals, SIGINT);
-  sigaddset(&g_stop_signals, SIGTERM);
-  return pthread_sigmask(SIG_BLOCK, &g_stop_signals, NULL) != 0 ? -1 : 0;
+static int32_t block_stop_signals(stop_signals* signals) {
+  sigemptyset(&signals->blocked);
+  sigaddset(&signals->blocked, SIGINT);
+  sigaddset(&signals->blocked, SIGTERM);
+  return pthread_sigmask(SIG_BLOCK, &signals->blocked, NULL) != 0 ? -1 : 0;
 }
 
-/* One thread takes them: stop_and_exit. Started once everything it
- * stops is running (it reads their state). 0 or -1 */
-static int catch_stop(void) {
+static int32_t catch_stop(running_ftwebd* running) {
   pthread_t thread;
-  if(pthread_create(&thread, NULL, wait_for_stop, NULL) != 0) return -1;
+  if(pthread_create(&thread, NULL, wait_for_stop, running) != 0) return -1;
   pthread_detach(thread);
+  return 0;
+}
+
+static int32_t start_modules(const ftwebd_options* options) {
+#ifdef FTWEBD_FAKE
+  if(setup_fake_init(options->setup_flash_or_null) != 0) {
+    fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
+    return -1;
+  }
+#endif
+  if(g_is_tls && (make_dir(options->tls_dir) != 0 ||
+                  tls_init_key_and_certificate(options->tls_dir) != 0)) {
+    fprintf(stderr, "ftwebd: no https (--no-tls for plain http)\n");
+    return -1;
+  }
+  if(sc_ws_init_crypto() != 0) {
+    fprintf(stderr, "ftwebd: crypto init failed (the data socket)\n");
+    return -1;
+  }
+  load_lens();
+  io_host_init();
+  if(io_scsi_init(say_scsi_start_message, NULL) != 0) return -1;
+  uint32_t random_run_id_for_the_page = 0;
+  if(psa_generate_random((uint8_t*)&random_run_id_for_the_page,
+                         sizeof random_run_id_for_the_page) != PSA_SUCCESS) {
+    fprintf(stderr, "ftwebd: no random boot id\n");
+    return -1;
+  }
+  sc_events_init(&g_events, random_run_id_for_the_page);
+  if(loop_init() != 0) {
+    fprintf(stderr, "ftwebd: no wake pipe\n");
+    return -1;
+  }
+  sc_events_set_wake(&g_events, loop_wake_hook, NULL);
+
+  outputs_config outputs;
+  outputs.running_scan_abort_flag = &g_queue.abort;
+  outputs.progress_line_events = &g_events;
+  outputs_init(&outputs);
+  sc_data_set_wake(outputs_data_ring(), loop_wake_hook, NULL);
+  sc_ledger_init(&g_ledger, random_run_id_for_the_page);
+  if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return -1;
+  if(make_dir(g_state_dir) != 0) {
+    fprintf(stderr, "ftwebd: cannot create %s (--state-dir)\n", g_state_dir);
+    return -1;
+  }
+  if(microcode_init(g_state_dir, scanner_bring_up, &g_queue, &g_events) != 0)
+    return -1;
+
+  scanner_config scanner;
+  scanner.microcode_path_or_null = options->microcode_or_null;
+  scanner.message = outputs_message;
+  scanner_init(&scanner);
+  if(scanner_open() != 0)
+    fprintf(stderr, "ftwebd: no scanner yet; each task tries again\n");
+
+  sc_queue_config config;
+  memset(&config, 0, sizeof config);
+  config.lens = &g_lens;
+  config.lamp = QUEUE_SCAN_LAMP_LEVEL;
+  config.first_hold_ms = scanner_first_hold_ms();
+  config.outputs = outputs_for_queue();
+  config.scanner = scanner_for_queue();
+  config.ledger = &g_ledger;
+  config.monotonic_ms_or_null = control_clock;
+  config.message = outputs_message;
+  config.changed = loop_wake_hook;
+  sc_queue_init(&g_queue, &config);
+  sc_data_watch(outputs_data_ring(), control_clock, stop_task_nobody_reads,
+                NULL);
+#ifdef FTWEBD_FAKE
+  if(options->update_dir_or_null != NULL &&
+     update_init(options->update_dir_or_null, &g_queue, &g_events) != 0)
+    return -1;
+#endif
+  sc_api_config api;
+  memset(&api, 0, sizeof api);
+  api.queue = &g_queue;
+  api.ledger = &g_ledger;
+  api.focusmap = &g_focusmap;
+  api.events = &g_events;
+  api.platform = platform_posix(g_www);
+  api.controller_alive_ms = options->alive_ms;
+  api.version = FT_VERSION;
+  api.check_file = check_focus_or_dmax_text;
+  api.data_ring = outputs_data_ring();
+  api.data_socket_ping_ms = options->ping_ms;
+  api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_is_alive;
+  sc_api_init(&g_api, &api);
+  control_init(&g_api);
+  return 0;
+}
+
+static int32_t start_ftwebd(const ftwebd_options* options,
+                            running_ftwebd* running) {
+  if(block_stop_signals(&running->signals) != 0) {
+    fprintf(stderr, "ftwebd: cannot block the stop signals\n");
+    return -1;
+  }
+  if(start_modules(options) != 0) return -1;
+  if(sc_queue_start(&g_queue) != 0) {
+    fprintf(stderr, "ftwebd: cannot start its threads\n");
+    return -1;
+  }
+  running->queue = &g_queue;
+  running->focusmap = &g_focusmap;
+  running->events = &g_events;
+  if(catch_stop(running) != 0) {
+    fprintf(stderr, "ftwebd: cannot start its threads\n");
+    return -1;
+  }
   return 0;
 }
 
@@ -419,103 +543,18 @@ int main(int argc, char** argv) {
     }
     fclose(f);
   }
+  ftwebd_options options;
+  memset(&options, 0, sizeof options);
+  options.microcode_or_null = microcode;
+  options.tls_dir = tls_dir;
+  options.alive_ms = checked_alive_ms;
+  options.ping_ms = checked_ping_ms;
 #ifdef FTWEBD_FAKE
-  if(setup_fake_init(setup_flash) != 0) {
-    fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
-    return 1;
-  }
+  options.setup_flash_or_null = setup_flash;
+  options.update_dir_or_null = update_dir_or_null;
 #endif
-  if(g_is_tls &&
-     (make_dir(tls_dir) != 0 || tls_init_key_and_certificate(tls_dir) != 0)) {
-    fprintf(stderr, "ftwebd: no https (--no-tls for plain http)\n");
-    return 1;
-  }
-  if(block_stop() != 0) {
-    fprintf(stderr, "ftwebd: cannot block the stop signals\n");
-    return 1;
-  }
-  if(sc_ws_init_crypto() != 0) {
-    fprintf(stderr, "ftwebd: crypto init failed (the data socket)\n");
-    return 1;
-  }
-  load_lens();
-  /* a client gone mid-answer: send fails instead of killing ftwebd
-   * (io_host_init does it too; the fake's does not) */
-  signal(SIGPIPE, SIG_IGN);
-  io_host_init();
-  if(io_scsi_init(say_scsi_start_message, NULL) != 0) return 1;
-  uint32_t random_run_id_for_the_page = 0;
-  if(psa_generate_random((uint8_t*)&random_run_id_for_the_page,
-                         sizeof random_run_id_for_the_page) != PSA_SUCCESS) {
-    fprintf(stderr, "ftwebd: no random boot id\n");
-    return 1;
-  }
-  sc_events_init(&g_events, random_run_id_for_the_page);
-  if(loop_init() != 0) {
-    fprintf(stderr, "ftwebd: no wake pipe\n");
-    return 1;
-  }
-  sc_events_set_wake(&g_events, loop_wake_hook, NULL);
-
-  outputs_config outputs;
-  outputs.running_scan_abort_flag = &g_queue.abort;
-  outputs.progress_line_events = &g_events;
-  outputs_init(&outputs);
-  sc_data_set_wake(outputs_data_ring(), loop_wake_hook, NULL);
-  sc_ledger_init(&g_ledger, random_run_id_for_the_page);
-  if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return 1;
-  if(make_dir(g_state_dir) != 0) {
-    fprintf(stderr, "ftwebd: cannot create %s (--state-dir)\n", g_state_dir);
-    return 1;
-  }
-  if(microcode_init(g_state_dir, scanner_bring_up, &g_queue, &g_events) != 0)
-    return 1;
-
-  scanner_config scanner;
-  scanner.microcode_path_or_null = microcode;
-  scanner.message = outputs_message;
-  scanner_init(&scanner);
-  if(scanner_open() != 0)
-    fprintf(stderr, "ftwebd: no scanner yet; each task tries again\n");
-
-  sc_queue_config config;
-  memset(&config, 0, sizeof config);
-  config.lens = &g_lens;
-  config.lamp = QUEUE_SCAN_LAMP_LEVEL;
-  config.first_hold_ms = scanner_first_hold_ms();
-  config.outputs = outputs_for_queue();
-  config.scanner = scanner_for_queue();
-  config.ledger = &g_ledger;
-  config.monotonic_ms_or_null = control_clock;
-  config.message = outputs_message;
-  config.changed = loop_wake_hook;
-  sc_queue_init(&g_queue, &config);
-  sc_data_watch(outputs_data_ring(), control_clock, stop_task_nobody_reads,
-                NULL);
-#ifdef FTWEBD_FAKE
-  if(update_dir_or_null != NULL &&
-     update_init(update_dir_or_null, &g_queue, &g_events) != 0)
-    return 1;
-#endif
-  sc_api_config api;
-  memset(&api, 0, sizeof api);
-  api.queue = &g_queue;
-  api.ledger = &g_ledger;
-  api.focusmap = &g_focusmap;
-  api.events = &g_events;
-  api.platform = platform_posix(g_www);
-  api.controller_alive_ms = checked_alive_ms;
-  api.version = FT_VERSION;
-  api.check_file = check_focus_or_dmax_text;
-  api.data_ring = outputs_data_ring();
-  api.data_socket_ping_ms = checked_ping_ms;
-  api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_is_alive;
-  sc_api_init(&g_api, &api);
-  control_init(&g_api);
-  if(sc_queue_start(&g_queue) != 0 || catch_stop() != 0) {
-    fprintf(stderr, "ftwebd: cannot start its threads\n");
-    return 1;
-  }
+  running_ftwebd running;
+  if(start_ftwebd(&options, &running) != 0) return 1;
 
   ls = socket(AF_INET, SOCK_STREAM, 0);
   keep_socket_from_child_processes(ls);
@@ -529,8 +568,11 @@ int main(int argc, char** argv) {
      listen(ls, 16) ||
      getsockname(ls, (struct sockaddr*)&a, &bound_length)) {
     fprintf(stderr, "ftwebd: cannot listen on port %d\n", port);
-    stop_and_exit();
+    stop_and_exit(&running);
   }
+#ifdef FTWEBD_FAKE
+  setup_fake_answer_as_ap_on_port(ntohs(a.sin_port));
+#endif
   fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK);
   printf("ftwebd: %s://<this machine>:%d/\n", g_is_tls ? "https" : "http",
          ntohs(a.sin_port));

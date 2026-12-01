@@ -13,6 +13,4 @@
 char* qx_queue(const char* call_name, const char* page_json,
                size_t page_json_bytes, ft_err* error);
 
-uint32_t qx_queue_hash_label(const char* label_utf8, size_t label_bytes);
-
 #endif

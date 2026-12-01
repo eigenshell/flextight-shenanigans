@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ft_label.h"
 #include "io_scsi.h"
 #include "sc_internal.h"
 #include "sc_motion.h"
@@ -238,7 +239,8 @@ static void add_ledger_record_locked(sc_queue* queue,
   if(queue->config.ledger == NULL || slot->has_run == false) return;
   sc_ledger_record record;
   memset(&record, 0, sizeof record);
-  record.strip_label_hash = sc_ledger_hash_label(slot->task.strip_label);
+  record.strip_label_hash =
+    ft_hash_label(slot->task.strip_label, strlen(slot->task.strip_label));
   record.task_id_low_16_bits = (uint16_t)(slot->id & UINT16_MAX);
   record.first_frame_or_0 = get_first_frame_or_0(slot->task.frames);
   record.task_kind = (uint8_t)slot->task.kind;
@@ -276,7 +278,8 @@ static int32_t park(sc_queue* queue) {
   return parked == 0 ? 0 : -1;
 }
 
-static sc_step_result park_step(sc_queue* queue) {
+static sc_step_result unlock_then_park(sc_queue* queue) {
+  sc_lock_give(&queue->lock);
   return park(queue) == 0 ? SC_STEP_PARKED : SC_STEP_PARK_FAILED;
 }
 
@@ -725,8 +728,7 @@ static sc_step_result stop_deleted_task_and_unlock(sc_queue* queue,
   }
   add_ledger_record_locked(queue, slot);
   forget_job_if_empty_locked(queue);
-  sc_lock_give(&queue->lock);
-  return park_step(queue);
+  return unlock_then_park(queue);
 }
 
 static size_t index_of_strip_in_queue(const sc_queue* queue,
@@ -767,9 +769,7 @@ static sc_step_result end_job_and_unlock(sc_queue* queue) {
   forget_job_if_empty_locked(queue);
   queue->is_holding = false;
   note_change_locked(queue);
-  sc_lock_give(&queue->lock);
-  /* 3: park (after the files: a park that fails leaves them written) */
-  park(queue);
+  unlock_then_park(queue);
   return SC_STEP_ENDED_JOB;
 }
 
@@ -818,8 +818,7 @@ sc_step_result sc_queue_step(sc_queue* queue) {
   }
   if(head != NULL) {
     if(head->state == SC_TASK_QUEUED && queue->is_park_failed) {
-      sc_lock_give(&queue->lock);
-      return park_step(queue);
+      return unlock_then_park(queue);
     }
     if(head->state == SC_TASK_QUEUED) {
       head->state = SC_TASK_RUNNING;
@@ -845,15 +844,13 @@ sc_step_result sc_queue_step(sc_queue* queue) {
   }
   if(queue->is_holding) {
     if(now_ms - queue->hold_since_ms >= SC_QUEUE_HOLD_MS) {
-      sc_lock_give(&queue->lock);
-      return park_step(queue);
+      return unlock_then_park(queue);
     }
     sc_lock_give(&queue->lock);
     return SC_STEP_HOLDING;
   }
   if(queue->needs_park) {
-    sc_lock_give(&queue->lock);
-    return park_step(queue);
+    return unlock_then_park(queue);
   }
   sc_lock_give(&queue->lock);
   return SC_STEP_IDLE;

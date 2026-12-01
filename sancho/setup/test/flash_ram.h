@@ -12,6 +12,7 @@
 #define FLASH_RAM_SECTOR 4096
 #define FLASH_RAM_PAGE 256
 #define FLASH_RAM_NO_CUT (-1)
+#define FLASH_RAM_NO_GLITCH (-1)
 #define FLASH_RAM_ERASED_BEFORE_CUT_BYTES (FLASH_RAM_SECTOR / 2)
 
 typedef struct flash_ram {
@@ -20,6 +21,8 @@ typedef struct flash_ram {
   int32_t erases_before_cut_or_no_cut;
   bool is_cut;
   bool is_read_failing;
+  int32_t reads_before_glitch_or_no_glitch;
+  uint32_t read_bytes;
   bool has_overprogram;
   uint32_t program_calls;
   uint32_t erase_calls;
@@ -40,6 +43,11 @@ static inline int32_t flash_ram_read(void* ctx, uint32_t offset, void* out,
   if(ram->is_read_failing || ram->is_cut) return -1;
   if(offset > FLASH_RAM_BYTES || FLASH_RAM_BYTES - offset < length) return -1;
   memcpy(out, ram->bytes + offset, length);
+  ram->read_bytes += length;
+  uint8_t* landed = out;
+  if(ram->reads_before_glitch_or_no_glitch == 0 && length > 0) landed[0] ^= 1;
+  if(ram->reads_before_glitch_or_no_glitch >= 0)
+    ram->reads_before_glitch_or_no_glitch--;
   return 0;
 }
 
@@ -90,6 +98,7 @@ static inline void flash_ram_init(flash_ram* ram, sc_flash* flash_view_out) {
   memset(ram->bytes, 0xFF, sizeof ram->bytes);
   ram->programs_before_cut_or_no_cut = FLASH_RAM_NO_CUT;
   ram->erases_before_cut_or_no_cut = FLASH_RAM_NO_CUT;
+  ram->reads_before_glitch_or_no_glitch = FLASH_RAM_NO_GLITCH;
   flash_view_out->read = flash_ram_read;
   flash_view_out->erase = flash_ram_erase;
   flash_view_out->program = flash_ram_program;

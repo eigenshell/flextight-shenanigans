@@ -6,14 +6,6 @@
 #include "qx_queue.h"
 #include "test/ftest.h"
 
-/* sc_ledger.c whole, for sc_ledger_hash_label; its lock is never taken
- * here */
-#include "../../../sancho/core/sc_ledger.c"
-void sc_lock_init(sc_lock* lock) { (void)lock; }
-void sc_lock_destroy(sc_lock* lock) { (void)lock; }
-void sc_lock_take(sc_lock* lock) { (void)lock; }
-void sc_lock_give(sc_lock* lock) { (void)lock; }
-
 static int call_gives_exactly(const char* call, const char* input,
                               const char* want) {
   ft_err error;
@@ -32,19 +24,6 @@ static int call_is_refused_with(const char* call, const char* input,
   if(!refused) fprintf(stderr, "%s gave %s\n", call, got ? got : "-");
   free(got);
   return refused;
-}
-
-static void test_hash_label_is_fnv1a_32_as_sanchos_ledger_keeps_it(void) {
-  CHECK(qx_queue_hash_label("", 0) == 0x811C9DC5u);
-  CHECK(qx_queue_hash_label("a", 1) == 0xE40C292Cu);
-  CHECK(qx_queue_hash_label("foobar", 6) == 0xBF9CF968u);
-  static const char* const LABELS[] = {"2026-11-26_001", "strip",
-                                       "Ä Portra 400 \xe2\x80\x94 rouleau 3",
-                                       "\xf0\x9f\x8e\x9e", "x\ty\nz"};
-  for(size_t i = 0; i < sizeof LABELS / sizeof LABELS[0]; i++) {
-    CHECK(qx_queue_hash_label(LABELS[i], strlen(LABELS[i])) ==
-          sc_ledger_hash_label(LABELS[i]));
-  }
 }
 
 static void test_ledger_lists_only_the_records_whose_scan_is_the_labels_hash(
@@ -342,7 +321,6 @@ static void test_window_names_are_w_two_digit_frames_h_8_hex_optional_g(void) {
 }
 
 int main(void) {
-  test_hash_label_is_fnv1a_32_as_sanchos_ledger_keeps_it();
   test_ledger_lists_only_the_records_whose_scan_is_the_labels_hash();
   test_table_of_the_page();
   test_table_next_pending_frame_wraps_and_running_task_needs_stop();

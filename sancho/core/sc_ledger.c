@@ -4,9 +4,6 @@
 #include <stdint.h>
 #include <string.h>
 
-#define FNV_OFFSET_BASIS 2166136261u
-#define FNV_PRIME 16777619u
-
 void sc_ledger_init(sc_ledger* ledger, uint32_t run_boot_id) {
   memset(ledger->records, 0, sizeof ledger->records);
   ledger->oldest_index = 0;
@@ -42,17 +39,4 @@ uint32_t sc_ledger_read(
   }
   sc_lock_give(&ledger->lock);
   return count;
-}
-
-static uint32_t fnv1a_mix_byte(uint32_t hash, uint8_t byte) {
-  return (hash ^ byte) * FNV_PRIME;
-}
-
-uint32_t sc_ledger_hash_label(const char* label) {
-  uint32_t hash = FNV_OFFSET_BASIS;
-  const unsigned char* label_bytes = (const unsigned char*)label;
-  for(const unsigned char* at = label_bytes; *at != 0; at++) {
-    hash = fnv1a_mix_byte(hash, *at);
-  }
-  return hash;
 }

@@ -110,7 +110,7 @@ static bool is_aborted(volatile int* abort) { return abort != NULL && *abort; }
 
 static void fail_locked(sc_data* data, const char* text);
 
-int32_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort) {
+int64_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort) {
   sc_lock_take(&data->lock);
   while(data->task != task &&
         data->task != SC_DATA_NO_TASK &&
@@ -138,8 +138,9 @@ int32_t sc_data_begin(sc_data* data, uint32_t task, volatile int* abort) {
   data->is_scanning = true;
   memset(&data->stalls, 0, sizeof data->stalls);
   wake_readers_locked(data);
+  int64_t next = data->next_index;
   sc_lock_give(&data->lock);
-  return 0;
+  return next;
 }
 
 sc_data_stalls sc_data_get_stalls(sc_data* data) {
@@ -223,15 +224,6 @@ int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
   uint32_t index = append_locked(data, type, bytes, length);
   sc_lock_give(&data->lock);
   return index;
-}
-
-int64_t sc_data_next_index(sc_data* data, uint32_t task) {
-  sc_lock_take(&data->lock);
-  int64_t next = data->task == task && data->is_failed == false
-                   ? (int64_t)data->next_index
-                   : -1;
-  sc_lock_give(&data->lock);
-  return next;
 }
 
 static void fail_locked(sc_data* data, const char* text) {

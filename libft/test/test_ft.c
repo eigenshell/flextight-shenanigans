@@ -4,6 +4,7 @@
 
 #include "ft.h"
 #include "ft_image.h"
+#include "ft_label.h"
 #include "test/ftest.h"
 
 static void test_free_image_is_safe_without_pixels_and_twice(void) {
@@ -52,11 +53,21 @@ static void test_rotate_image_refuses_an_angle_but_0_90_180_or_270(void) {
   ft_free_image(&image);
 }
 
+static void test_hash_label_is_fnv1a_32_of_the_labels_bytes(void) {
+  CHECK(ft_hash_label("", 0) == 0x811C9DC5u);
+  CHECK(ft_hash_label("a", 1) == 0xE40C292Cu);
+  CHECK(ft_hash_label("foobar", 6) == 0xBF9CF968u);
+  CHECK(ft_hash_label("foobarbaz", 6) == 0xBF9CF968u);
+  CHECK(ft_hash_label("2026-11-26_001", 14) !=
+        ft_hash_label("2026-11-26_002", 14));
+}
+
 int main(void) {
   test_free_image_is_safe_without_pixels_and_twice();
   test_init_image_has_no_pixels_and_linear_srgb_colour();
   test_allocate_image_refuses_a_0_size_and_starts_at_0();
   test_rotate_image_refuses_an_angle_but_0_90_180_or_270();
+  test_hash_label_is_fnv1a_32_of_the_labels_bytes();
   ft_err e;
   CHECK(ft_fail(&e, "line %d: %s", 7, "bad") == -1);
   CHECK(strcmp(e.message, "line 7: bad") == 0);

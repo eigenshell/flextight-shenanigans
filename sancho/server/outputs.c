@@ -42,6 +42,7 @@ typedef struct scan_stream {
   uint32_t id, focus_crop_or_zero_for_the_window;
   const char* preset;
   bool is_broken;
+  int64_t next_record_index;
   int64_t first_image_record_index;
   bool is_companded;
   ft_companding_dark dark_from_calibration_lines;
@@ -97,10 +98,12 @@ static int32_t push_waiting_while_full(scan_stream* stream, sc_data_type type,
                                        const uint8_t* bytes, uint32_t length) {
   if(stream->is_broken) return -1;
   if(sc_data_push(&g_data, stream->id, type, bytes, length,
-                  g_config.running_scan_abort_flag) < 0) {
+                  g_config.running_scan_abort_flag) !=
+     stream->next_record_index) {
     stream->is_broken = true;
     return -1;
   }
+  stream->next_record_index++;
   fake_auto_ack(stream->id);
   return 0;
 }
@@ -116,12 +119,7 @@ static int32_t push_text(scan_stream* stream, sc_data_type type,
 static int32_t push_header_record(void* context, const uint8_t* descriptor,
                                   const sc_scan_result* r) {
   scan_stream* stream = context;
-  /* the executor alone pushes: the HEADER takes this index */
-  int64_t at = sc_data_next_index(&g_data, stream->id);
-  if(at < 0) {
-    stream->is_broken = true;
-    return -1;
-  }
+  int64_t at = stream->next_record_index;
   uint32_t bits = stream->is_companded ? 8 : 16;
   const char* encoding = stream->is_companded
                            ? FT_COMPANDING_HEADER_ENCODING_SQRT1
@@ -268,7 +266,9 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
   g_stream.is_companded = task->kind == SC_TASK_PREVIEW;
   ft_companding_dark_begin(&g_stream.dark_from_calibration_lines);
   g_current_id = id;
-  if(sc_data_begin(&g_data, id, g_config.running_scan_abort_flag) != 0) {
+  g_stream.next_record_index =
+    sc_data_begin(&g_data, id, g_config.running_scan_abort_flag);
+  if(g_stream.next_record_index < 0) {
     g_current_id = 0;
     fprintf(stderr, "ftwebd: task %" PRIu32 ": stopped before its scan\n", id);
     return -1;

@@ -211,10 +211,9 @@ static uint64_t count_histogram(const ft_image* const* images,
   return total;
 }
 
-static double get_quantile_density(const uint32_t* histogram, uint64_t total,
-                                   double quantile) {
-  /* defensive: an empty histogram has no quantile (callers check) */
-  if(total == 0) return HISTOGRAM_FIRST_DENSITY;
+static bool find_quantile_density(const uint32_t* histogram, uint64_t total,
+                                  double quantile, double* density_out) {
+  if(total == 0) return false;
   double wanted = quantile * (double)(total - 1);
   double cumulative = 0;
   uint32_t bin = 0;
@@ -223,7 +222,8 @@ static double get_quantile_density(const uint32_t* histogram, uint64_t total,
     if(cumulative > wanted) break;
   }
   if(bin == HISTOGRAM_BINS) bin = HISTOGRAM_BINS - 1;
-  return HISTOGRAM_FIRST_DENSITY + (bin + 0.5) * HISTOGRAM_BIN_DENSITY;
+  *density_out = HISTOGRAM_FIRST_DENSITY + (bin + 0.5) * HISTOGRAM_BIN_DENSITY;
+  return true;
 }
 
 int32_t ft_estimate_base_from_frames(const ft_image* const* pooled_frames,
@@ -244,12 +244,13 @@ int32_t ft_estimate_base_from_frames(const ft_image* const* pooled_frames,
                    is_slide ? NO_OPEN_BEAM_TEST : OPEN_BEAM_MIN_TRANSMITTANCE}};
     uint64_t total =
       count_histogram(pooled_frames, frame_count, &request, histogram);
-    if(total == 0) {
+    double quantile;
+    if(find_quantile_density(
+         histogram, total,
+         is_slide ? DENSEST_FILM_QUANTILE : THINNEST_FILM_QUANTILE,
+         &quantile) == false) {
       return ft_fail(error, "auto: no pixels for a film base estimate");
     }
-    double quantile = get_quantile_density(
-      histogram, total,
-      is_slide ? DENSEST_FILM_QUANTILE : THINNEST_FILM_QUANTILE);
     if(quantile > MAX_ESTIMATE_DENSITY) quantile = MAX_ESTIMATE_DENSITY;
     if(!(quantile > 0)) quantile = 0;
     base_density_out[channel] = (float)quantile;
@@ -281,9 +282,12 @@ int32_t ft_estimate_recipe(const ft_image* const* pooled_frames,
     .limits = limits};
   uint64_t total =
     count_histogram(pooled_frames, frame_count, &request, histogram);
-  if(total == 0) return ft_fail(error, "auto: no pixels to estimate from");
-  double minimum = get_quantile_density(histogram, total, HIGHLIGHT_QUANTILE) -
-                   HISTOGRAM_BIN_DENSITY / 2;
+  double highlight;
+  if(find_quantile_density(histogram, total, HIGHLIGHT_QUANTILE, &highlight) ==
+     false) {
+    return ft_fail(error, "auto: no pixels to estimate from");
+  }
+  double minimum = highlight - HISTOGRAM_BIN_DENSITY / 2;
 
   uint32_t channel_count = is_bw ? 1 : 3;
   for(uint32_t channel = 0; channel < channel_count; channel++) {
@@ -291,17 +295,18 @@ int32_t ft_estimate_recipe(const ft_image* const* pooled_frames,
     request.selection_channel_or_none = (int32_t)selection;
     request.selection_min_density = minimum;
     total = count_histogram(pooled_frames, frame_count, &request, histogram);
-    double range;
-    if(total == 0) {
+    double density;
+    if(find_quantile_density(histogram, total, MEDIAN_QUANTILE, &density) ==
+       false) {
       request.selection_channel_or_none = NO_SELECTION;
       request.selection_min_density = 0;
       total = count_histogram(pooled_frames, frame_count, &request, histogram);
-      range = get_quantile_density(histogram, total, HIGHLIGHT_QUANTILE) -
-              recipe->base_or_slide_black_density[channel];
-    } else {
-      range = get_quantile_density(histogram, total, MEDIAN_QUANTILE) -
-              recipe->base_or_slide_black_density[channel];
+      if(find_quantile_density(histogram, total, HIGHLIGHT_QUANTILE,
+                               &density) == false) {
+        return ft_fail(error, "auto: no pixels to estimate from");
+      }
     }
+    double range = density - recipe->base_or_slide_black_density[channel];
     if(!(range > MIN_RANGE_DENSITY)) range = MIN_RANGE_DENSITY;
     if(range > MAX_ESTIMATE_DENSITY) range = MAX_ESTIMATE_DENSITY;
     recipe->highlight_above_base_density[channel] = (float)range;

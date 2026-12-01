@@ -6,12 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_label.h"
 #include "ft_text.h"
 #include "qx_json.h"
 #include "qx_plan.h"
 
-#define FNV1A_32_OFFSET_BASIS 2166136261u
-#define FNV1A_32_PRIME 16777619u
 #define THIS_RUN_RANK_ABOVE_ANY_TASK_ID 4294967296.0
 #define UNDO_ENTRY_BYTES_BESIDE_JOB_TEXT 48
 
@@ -830,16 +829,6 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
   return rc;
 }
 
-uint32_t qx_queue_hash_label(const char* label, size_t length) {
-  const unsigned char* bytes = (const unsigned char*)label;
-  uint32_t hash = FNV1A_32_OFFSET_BASIS;
-  for(size_t i = 0; i < length; i++) {
-    hash ^= bytes[i];
-    hash *= FNV1A_32_PRIME;
-  }
-  return hash;
-}
-
 static int call_ledger(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   const qx_json* label = get(in, "label");
   const qx_json* ledger = get(in, "ledger");
@@ -851,7 +840,7 @@ static int call_ledger(const qx_json* in, ft_text_buffer* out, ft_err* error) {
     ft_append_text(out, "]");
     return 0;
   }
-  uint32_t hash = qx_queue_hash_label(label->string, label->string_length);
+  uint32_t hash = ft_hash_label(label->string, label->string_length);
   size_t index = 0;
   bool first = true;
   FOR_EACH_MEMBER(r, ledger) {

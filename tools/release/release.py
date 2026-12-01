@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -271,6 +270,21 @@ def check_fields(version, build, channel, url):
              % (URL_MAX + 1))
 
 
+def put_file_atomically(path, data):
+    with open(path + ".tmp", "wb") as f:
+        f.write(data)
+    os.replace(path + ".tmp", path)
+
+
+def put_files_then_manifest(out, files, manifest_name, manifest):
+    os.makedirs(out, exist_ok=True)
+    for name, data in files:
+        put_file_atomically(os.path.join(out, name), data)
+    manifest_path = os.path.join(out, manifest_name)
+    put_file_atomically(manifest_path, manifest)
+    return manifest_path
+
+
 def publish(arguments):
     path = key_path()
     with open(arguments.image, "rb") as f:
@@ -301,17 +315,10 @@ def publish(arguments):
     manifest = signed + "sig " + signature.hex() + "\n"
     if len(manifest.encode("utf-8")) > MANIFEST_MAX:
         fail("the manifest is over %d bytes" % MANIFEST_MAX)
-    os.makedirs(arguments.out, exist_ok=True)
-    image_path = os.path.join(arguments.out, name)
-    if os.path.abspath(arguments.image) != os.path.abspath(image_path):
-        shutil.copyfile(arguments.image, image_path)
-    with open(os.path.join(arguments.out, "update.pub"), "w") as f:
-        f.write(uncompressed_public_point(path).hex() + "\n")
-    # last: a reader of the folder never finds a manifest without its image
-    manifest_path = os.path.join(arguments.out, arguments.channel + ".manifest")
-    with open(manifest_path + ".tmp", "wb") as f:
-        f.write(manifest.encode("utf-8"))
-    os.replace(manifest_path + ".tmp", manifest_path)
+    public_key = (uncompressed_public_point(path).hex() + "\n").encode()
+    manifest_path = put_files_then_manifest(
+        arguments.out, [(name, image), ("update.pub", public_key)],
+        arguments.channel + ".manifest", manifest.encode("utf-8"))
     print("%s: %s %s build %d, %d bytes, %d changelog lines"
           % (manifest_path, arguments.channel, version, build, len(image),
              len(lines)))
