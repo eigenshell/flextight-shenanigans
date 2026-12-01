@@ -1124,7 +1124,8 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_sha256_update", "ftw_sha256_end", "ftw_holder_decide",
                  "ftw_scan_state", "ftw_scan_check", "memory"):
         assert name in exports
-    assert wasm[0].stat().st_size < 400_000       # light: ~200 KB
+    # light: the page's logic in C (qx_*.c, -Oz) took it from ~320 KB
+    assert wasm[0].stat().st_size < 450_000
 
 
 @needs_cc
@@ -2771,3 +2772,51 @@ def test_wasm_library_view_ops(wasm):
                            "it changed since the scan")
     assert fit == {"width": 1600, "height": 1200, "edge": 1200}
     assert name == "2026-11-26_010"
+
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_plan_ops(wasm):
+    """review.js's planning (qx_plan.c through the worker): the plan from
+    the page's frames as the old size arrays made it, a window task's
+    record, the crop band, a replay, the frame names and the split"""
+    job = PREVIEW_JOB.read_text()
+    spec = {"frames": [1, 2, 3, 4, 5, 6], "planned": [1, 2], "some": 1,
+            "ppi": {}, "scan_ppi": 1000, "px": [[1000, 1500]],
+            "peek": {"2": 1}, "peek_on": 0}
+    (_, plan, frames, none, dofs, band, replay, twice, names,
+     cut) = worker_ops(wasm, [
+        ["job", [job]],
+        ["plan", [[1500, 1500, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0]]],
+        ["planFrames", [spec]],
+        ["planFrames", [dict(spec, planned=[])]],
+        ["planDofs", [None]],
+        ["searchBand", [1730, 2, 0, 0, 1000, 2000, 3000, 4000]],
+        ["sweepReplay", [[[0, 0.1], [10, None]]]],
+        ["sweepReplay", [[[0, 0.1], [0, 0.2]]]],
+        ["frameNames", [7]],
+        ["splitCut", [10, 20, 0, 1, 12, 1]]])
+    assert frames == plan and "text" in plan and none is None
+    assert band == {"y0": 129, "ny": 287, "x0": 68, "nx": 204}
+    assert replay is None and twice == {"error": "sweep: an offset twice"}
+    assert names["names"][:2] == ["07", "07_2"] and len(names["names"]) == 999
+    assert names["full"] == "library: too many 07 files"
+    assert cut == 12
+    task = {"name": "w01_h0badf00d", "source": "offset", "scan": 4,
+            "skipped": 1, "keys": "k",
+            "task": {"name": "w01_h0badf00d", "frames": [1],
+                     "window": {"ppi": 1000, "bin": 2}}}
+    [p, skip] = worker_ops(wasm, [
+        ["planTask", [{"task": task, "open": [], "wins": [task["name"]],
+                       "rescan": 1, "dofs": {"1": 30}, "asked": [1]}]],
+        ["planTask", [{"task": task, "open": [task["name"]], "wins": [],
+                       "rescan": 0, "dofs": {}, "asked": [1]}]]])
+    assert skip is None
+    assert p["record"]["name"] == p["record"]["body"]["name"] == \
+        "w01_h0badf00d_g1"
+    assert p["record"]["dof"] == 30 and p["record"]["lean"] == 1
+    assert p["say"] == ("frame 1 · focus +4 from history (the peek is not "
+                        "needed at this resolution)")
+    assert p["focus"] == {"offset": 4, "scale": 2000, "source": "offset"}
+    assert isinstance(dofs, dict)

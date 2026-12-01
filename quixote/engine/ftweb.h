@@ -677,4 +677,35 @@ int ftw_library_view_canvas(ftw* w, const char* text, size_t n);
 int ftw_library_view_merge(ftw* w, const char* text, size_t n);
 int ftw_library_view_name(ftw* w, const char* text, size_t n);
 
+/* the review's planning of its windows (qx_plan.c). planFrames: the
+ * plan from the page's frames ({frames, planned, some, ppi, scan_ppi,
+ * px, peek, peek_on}) -> out: the plan's job text ("": nothing to plan),
+ * the windows' count; planDofs (the preview's .txt) -> out: {n: dof} */
+int ftw_plan_frames(ftw* w, const char* text, size_t n);
+int ftw_plan_dofs(ftw* w, const char* preview_txt, size_t n);
+/* one task to post (qx_plan_task) -> out: null or its record */
+int ftw_plan_task(ftw* w, const char* text, size_t n);
+/* a window's crop band (um) -> out: {y0, ny, x0, nx}, its lines and
+ * pixels in the window */
+int ftw_search_band(ftw* w, double ppi, double bin, double window_x,
+                    double window_y, double crop_x, double crop_y,
+                    double crop_w, double crop_h);
+/* the crops so far ([[offset, score|null]]) into the sweep, anew */
+int ftw_sweep_replay(ftw* w, const char* text, size_t n);
+/* rule 7 after a window: the crops replayed, the band's score (NaN:
+ * none) checked against them -> out: {say, peak, top, width, crops} */
+int ftw_search_check(ftw* w, double ppi, double bin, double score,
+                     const char* sharp, size_t sharp_n, const char* found,
+                     size_t found_n, const char* what, size_t what_n);
+/* the focus search's answer: ftw_search_decide's, with its offset, half
+ * DOF, focus record and message (qx_plan_answer) */
+int ftw_search_answer(ftw* w, double ppi, double bin, double centre,
+                      double width, double reference, double typical, int lean,
+                      double dof, const char* what, size_t what_n);
+/* a frame's file bases in the order tried -> out: {names, full} */
+int ftw_frame_names(ftw* w, double frame);
+/* where a frame splits (qx_plan_split_cut) -> out: the line */
+int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
+                  double tap_x, double frame);
+
 #endif

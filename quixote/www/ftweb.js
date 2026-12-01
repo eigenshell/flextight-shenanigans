@@ -646,6 +646,42 @@ const ops = {
   editorFit: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_fit(w, ...a)), JSON.parse(text()))),
   editorCanvas: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_canvas(w, ...a)), JSON.parse(text()))),
   editorMerge: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_merge(w, ...a)), JSON.parse(text()))),
+  // the review's planning (qx_plan.c). planFrames: the plan from the
+  // page's frames ({frames, planned, some, ppi, scan_ppi, px, peek,
+  // peek_on}) -> {windows, text}, or null (some asked, none planned);
+  // planDofs (the preview's .txt) -> {n: the frame's DOF95} of the
+  // frames in a window; planTask ({task, open, wins, rescan, dofs,
+  // asked}) -> null (not posted) | {record, say, focus, full}
+  planFrames: (spec) => withPut([JSON.stringify(spec)], (...a) => {
+    const windows = ok(X.ftw_plan_frames(w, ...a));
+    const t = text();
+    return t ? { windows, text: t } : null;
+  }),
+  planDofs: (meta) => withPut([meta || null], (...a) => (ok(X.ftw_plan_dofs(w, ...a)), JSON.parse(text()))),
+  planTask: (spec) => withPut([JSON.stringify(spec)], (...a) => (ok(X.ftw_plan_task(w, ...a)), JSON.parse(text()))),
+  // a window's crop band: the window's ppi, bin, x, y and the crop's x,
+  // y, w, h (um) -> {y0, ny, x0, nx} (its lines, a margin each side, and
+  // pixels)
+  searchBand: (...n) => (ok(X.ftw_search_band(w, ...n)), JSON.parse(text())),
+  // the crops so far ([[offset, score | null]]) into the sweep, anew
+  sweepReplay: (sharp) => withPut([JSON.stringify(sharp)], (...a) => (ok(X.ftw_sweep_replay(w, ...a)), null)),
+  // rule 7 after the window: the crops replayed, the band's score (null:
+  // none) against the search's result found -> {say, peak, top, width,
+  // crops} (found's when the band does not match the crops)
+  searchCheck: (ppi, bin, score, sharp, found, what) =>
+    withPut([JSON.stringify(sharp), JSON.stringify(found), what], (...a) =>
+      (ok(X.ftw_search_check(w, ppi, bin, score == null ? NaN : score, ...a)), JSON.parse(text()))),
+  // searchDecide's answer with its window's DOF95 and what (the frames,
+  // as said) -> searchDecide's, a peak with {offset, half, focus, say},
+  // none with {say}
+  searchAnswer: (ppi, bin, centre, width, reference, typical, lean, dof, what) =>
+    withPut([what], (...a) => (ok(X.ftw_search_answer(w, ppi, bin, centre, width, reference, typical, lean, dof, ...a)),
+      JSON.parse(text()))),
+  // a frame's file bases in the order tried -> {names, full}
+  frameNames: (n) => (ok(X.ftw_frame_names(w, n)), JSON.parse(text())),
+  // where a frame (x, w) splits: the hover's line, the last tap's (its
+  // frame and x; NaN none) -> the line
+  splitCut: (x, fw, cut, tapN, tapX, n) => (ok(X.ftw_split_cut(w, x, fw, cut, tapN, tapX, n)), JSON.parse(text())),
 };
 
 // one call at a time. A quick call (JUMP) goes ahead of the heavy calls

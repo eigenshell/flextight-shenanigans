@@ -56,6 +56,7 @@
 #include "qx_keymap.h"
 #include "qx_library.h"
 #include "qx_library_view.h"
+#include "qx_plan.h"
 #include "qx_scan.h"
 #include "qx_spool.h"
 #include "qx_texts.h"
@@ -4777,4 +4778,122 @@ int ftw_library_view_merge(ftw* w, const char* text, size_t n) {
 
 int ftw_library_view_name(ftw* w, const char* text, size_t n) {
   return out_view(w, qx_library_view_name, text, n);
+}
+
+/* ---- qx_plan: the review's planning of its windows */
+
+/* a qx_plan text as out, or its refusal */
+static int plan_out(ftw* w, char* text, const ft_err* error) {
+  return text == NULL ? fail_e(w, error) : out_take(w, text);
+}
+
+int ftw_plan_frames(ftw* w, const char* text, size_t n) {
+  qx_plan_sizes sizes;
+  ft_err error;
+  if(qx_plan_sizes_read(text, n, &sizes, &error) != 0) return fail_e(w, &error);
+  int rc = 0;
+  out_reset(w);
+  if(sizes.is_empty == false) {
+    rc = ftw_plan(w, sizes.px, sizes.count ? (const int*)sizes.peeks : NULL,
+                  (int)sizes.count);
+    if(rc >= 0 && ftw_job_text(w) != 0) rc = -1;
+  }
+  qx_plan_sizes_free(&sizes);
+  return rc;
+}
+
+int ftw_plan_dofs(ftw* w, const char* preview_txt, size_t n) {
+  ft_err error;
+  if(ftw_job_json(w, preview_txt, n) != 0) return -1;
+  return plan_out(w, qx_plan_dofs((const char*)w->out, w->nout, &error),
+                  &error);
+}
+
+int ftw_plan_task(ftw* w, const char* text, size_t n) {
+  ft_err error;
+  return plan_out(w, qx_plan_task(text, n, &error), &error);
+}
+
+int ftw_search_band(ftw* w, double ppi, double bin, double window_x,
+                    double window_y, double crop_x, double crop_y,
+                    double crop_w, double crop_h) {
+  const double numbers[8] = {ppi,    bin,    window_x, window_y,
+                             crop_x, crop_y, crop_w,   crop_h};
+  ft_err error;
+  return plan_out(w, qx_plan_band(numbers, &error), &error);
+}
+
+/* the crops [[offset, score]] into the sweep anew, each in turn (the
+ * first refused one said, the others still in): their best in *best */
+static int sweep_replay(ftw* w, const char* text, size_t n, double* best) {
+  qx_plan_sharp sharp;
+  ft_err error;
+  char said[sizeof w->err];
+  int rc = 0;
+  if(qx_plan_sharp_read(text, n, &sharp, &error) != 0) return fail_e(w, &error);
+  ftw_sweep_reset(w);
+  for(size_t k = 0; k < sharp.count; k++) {
+    if(ftw_sweep_point(w, sharp.offsets[k], sharp.scores[k]) != 0 && rc == 0) {
+      memcpy(said, w->err, sizeof said);
+      rc = -1;
+    }
+  }
+  if(rc != 0) memcpy(w->err, said, sizeof said);
+  *best = sharp.best;
+  qx_plan_sharp_free(&sharp);
+  return rc;
+}
+
+int ftw_sweep_replay(ftw* w, const char* text, size_t n) {
+  double best;
+  return sweep_replay(w, text, n, &best);
+}
+
+int ftw_search_check(ftw* w, double ppi, double bin, double score,
+                     const char* sharp, size_t sharp_n, const char* found,
+                     size_t found_n, const char* what, size_t what_n) {
+  static const char NONE[] = "{\"none\":1}";
+  const char* after = NONE;
+  size_t after_n = sizeof NONE - 1;
+  double best;
+  ft_err error;
+  (void)what_n;
+  if(sweep_replay(w, sharp, sharp_n, &best) != 0) return -1;
+  /* no band score (NaN): no check */
+  if(!isnan(score)) {
+    if(ftw_search_after(w, ppi, qx_plan_to_int32(bin),
+                        qx_plan_found_offset(found, found_n), score) != 0)
+      return -1;
+    after = (const char*)w->out;
+    after_n = w->nout;
+  }
+  return plan_out(w,
+                  qx_plan_after(after, after_n, score, best, found, found_n,
+                                what ? what : "", &error),
+                  &error);
+}
+
+int ftw_search_answer(ftw* w, double ppi, double bin, double centre,
+                      double width, double reference, double typical, int lean,
+                      double dof, const char* what, size_t what_n) {
+  ft_err error;
+  (void)what_n;
+  if(ftw_search_decide(w, ppi, qx_plan_to_int32(bin), centre, width, reference,
+                       typical, lean) != 0)
+    return -1;
+  return plan_out(w,
+                  qx_plan_answer((const char*)w->out, w->nout, dof, ppi, bin,
+                                 what ? what : "", &error),
+                  &error);
+}
+
+int ftw_frame_names(ftw* w, double frame) {
+  return out_take(w, qx_plan_frame_names(frame));
+}
+
+int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
+                  double tap_x, double frame) {
+  out_reset(w);
+  return outf(w, "%.17g",
+              qx_plan_split_cut(x, width, cut, tap_frame, tap_x, frame));
 }

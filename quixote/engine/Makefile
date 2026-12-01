@@ -9,7 +9,8 @@ all: ftdev purity-web
 # the engine's own modules (qx_*.c), the page's logic in C: each is
 # linked into ftdev and the wasm builds, and has its C test in test/
 QX_UNITS = qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
-	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view
+	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view \
+	qx_plan
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
@@ -93,7 +94,10 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text \
 	ftw_microcode_picked ftw_spool_ends_whole ftw_text_fields \
 	ftw_library_view_words ftw_library_view_look ftw_library_view_tiles \
 	ftw_library_view_frame ftw_library_view_editor ftw_library_view_fit \
-	ftw_library_view_canvas ftw_library_view_merge ftw_library_view_name
+	ftw_library_view_canvas ftw_library_view_merge ftw_library_view_name \
+	ftw_plan_frames ftw_plan_dofs ftw_plan_task ftw_search_band \
+	ftw_sweep_replay ftw_search_check ftw_search_answer ftw_frame_names \
+	ftw_split_cut
 
 wasm: ftweb.wasm ftdev.wasm ftweb_cpu.wasm
 
