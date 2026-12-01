@@ -1,12 +1,3 @@
-# Forgejo Actions. Every push: format (fixed and committed back on branches
-# other than main), build, lint and the hygiene guard. Every pull request:
-# format, hygiene, lint and the C suites under the sanitizers (no pytest
-# job, see below). Both: the Pico firmware. Branch protection on main
-# makes "format", "hygiene", "lint" and "sanitize" required to merge.
-#
-# Runs on a runner labelled "docker" (.forgejo/runner); every job in a
-# Debian trixie container with node 26 (node 20 and 22 crash on the wasm
-# tests). Actions come from GitHub by full URL.
 name: ci
 
 on:
@@ -14,11 +5,9 @@ on:
   pull_request:
 
 env:
-  # the same wheel the style commit was checked with (23.1.3 == 23.1.4 here)
   CLANG_FORMAT_VERSION: "23.1.3"
   WASI_SDK_VERSION: "34"
   WASI_SDK: /opt/wasi-sdk
-  # the Pico firmware's tools (.forgejo/actions/pico-sdk)
   ARM_TOOLCHAIN_VERSION: "14.2.rel1"
   ARM_TOOLCHAIN_SHA256: 62a63b981fe391a9cbad7ef51b17e49aeaa3e7b0d029b36ca1e9c3b2a9b78823
   ARM_TOOLCHAIN: /opt/arm-gnu-toolchain
@@ -70,9 +59,10 @@ jobs:
     container:
       image: node:26-trixie
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out the whole history, for the paths each new commit added
+        uses: https://github.com/actions/checkout@v7
         with:
-          fetch-depth: 0 # the added paths of every new commit
+          fetch-depth: 0
       - name: No vendor data, notes, traces or scans
         env:
           BEFORE: ${{ github.event.before }}
@@ -87,13 +77,11 @@ jobs:
             range="origin/main..HEAD"
           fi
           .forgejo/hygiene.sh "$range"
-      # the page waits on signals, never on a bare timer (the script
-      # names the helper to use instead)
+      - name: No new comments, and each file's count only falls
+        run: python3 .forgejo/comments.py check
       - name: No bare timer in the page
         run: quixote/lint-timers.sh
 
-  # ESLint on the page's scripts (quixote/lint: the recommended rules, no
-  # WebGPU fallback adapter), the versions package-lock.json pins
   lint:
     runs-on: docker
     container:
@@ -115,21 +103,14 @@ jobs:
       - name: Build everything, failing on any warning
         run: |
           set -o pipefail
-          # the root Makefile: each directory's default target, in order
           make 2>&1 | tee -a build.log
           make -C quixote/engine wasm WASI_SDK="$WASI_SDK" 2>&1 | tee -a build.log
-          # every libft suite built (not run: that is the sanitize job), and
-          # the layering check (sancho's check-core, purity-core and layering
-          # run in its make above)
           make -C libft tests layering 2>&1 | tee -a build.log
           if grep -n "warning:" build.log; then
             echo "::error::the build printed warnings"
             exit 1
           fi
 
-  # Sancho's two firmware images for the Pico 2 W. Only our own warnings
-  # fail it: the SDK's lwIP and mbedTLS build into the same targets and
-  # warn on their own. -j 2: the runner is shared.
   pico:
     runs-on: docker
     container:
@@ -141,9 +122,7 @@ jobs:
           extra: cmake ninja-build python3 xz-utils
       - uses: ./.forgejo/actions/wasi-sdk
       - uses: ./.forgejo/actions/pico-sdk
-      # the page the server image embeds; CMake makes it again, a no-op
-      # then. Every warning here is ours.
-      - name: The page's ftweb.wasm
+      - name: The page's ftweb.wasm the server image embeds, failing on any warning
         run: |
           set -o pipefail
           make -C quixote/engine www 2>&1 | tee page.log
@@ -151,20 +130,17 @@ jobs:
             echo "::error::the page's build printed warnings"
             exit 1
           fi
-      - name: Build both images, failing on our warnings
+      - name: Build both images, failing on our warnings but not the SDK's
         run: |
           set -o pipefail
-          # the version stamp reads git (tools/release/release.py)
           git config --global --add safe.directory "$PWD"
           build=/tmp/sancho-pico-build
           cmake -S sancho/pico -B "$build" -G Ninja \
             -DPICO_SDK_PATH="$PICO_SDK_PATH" \
             -Dpicotool_DIR="$PICOTOOL/picotool" 2>&1 | tee pico.log
           cmake --build "$build" -j 2 2>&1 | tee -a pico.log
-          # GCC names each file by its absolute path: ours are under the
-          # checkout, the SDK's under $PICO_SDK_PATH
-          ours='^(sancho|libft|ftio|quixote)/[^ :]+:[0-9]+(:[0-9]+)?: warning:'
-          if sed "s|^$PWD/||" pico.log | grep -En "$ours"; then
+          warning_in_our_tree='^(sancho|libft|ftio|quixote)/[^ :]+:[0-9]+(:[0-9]+)?: warning:'
+          if sed "s|^$PWD/||" pico.log | grep -En "$warning_in_our_tree"; then
             echo "::error::the firmware build printed warnings"
             exit 1
           fi
@@ -175,10 +151,6 @@ jobs:
             fi
           done
           ls -l "$build"/*.uf2
-
-  # No pytest job: the full suite (Chromium page tests, a fake scanner)
-  # starved the Forgejo container the runner shares. Run it locally:
-  # uv run --extra test --with pytest pytest -n 4
 
   # the C suites under AddressSanitizer and UndefinedBehaviorSanitizer;
   # libft's check skips purity, which would see the sanitizer runtime;

@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* task.c's whole-file writes: the bytes land, a stale temp file is
- * replaced, and a missing folder fails. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "task.h"
 #include "test/ftest.h"
 
 static char g_dir[] = "/tmp/test_task_XXXXXX";
+static char g_path[64];
+static char g_temp_path[80];
 
 static int has_text(const char* path, const char* text) {
   char got[64] = "";
@@ -22,28 +23,41 @@ static int has_text(const char* path, const char* text) {
   return strcmp(got, text) == 0;
 }
 
-static void test_whole(void) {
-  char path[64], tmp[80];
-  snprintf(path, sizeof path, "%s/focusmap.txt", g_dir);
-  snprintf(tmp, sizeof tmp, "%s.tmp", path);
-  CHECK(task_sync_file(path, "a\n", 2) == 0);
-  CHECK(has_text(path, "a\n"));
-  /* over the old file, and over a stale temp file */
-  FILE* stale = fopen(tmp, "wb");
+static void test_synced_file_has_the_bytes(void) {
+  CHECK(task_sync_file(g_path, "a\n", 2) == 0);
+  CHECK(has_text(g_path, "a\n"));
+}
+
+static void test_write_replaces_the_old_file_and_a_stale_temp_file(void) {
+  FILE* stale = fopen(g_temp_path, "wb");
   CHECK(stale != NULL);
   fputs("stale", stale);
   fclose(stale);
-  CHECK(task_write_file(path, "b\n", 2) == 0);
-  CHECK(has_text(path, "b\n"));
-  CHECK(access(tmp, F_OK) != 0);
-  /* a folder that is not there: -1 */
+  CHECK(task_write_file(g_path, "b\n", 2) == 0);
+  CHECK(has_text(g_path, "b\n"));
+  CHECK(access(g_temp_path, F_OK) != 0);
+}
+
+static void test_failed_write_leaves_the_old_file_as_it_was(void) {
+  CHECK(mkdir(g_temp_path, 0700) == 0);
+  CHECK(task_write_file(g_path, "c\n", 2) == -1);
+  CHECK(has_text(g_path, "b\n"));
+  rmdir(g_temp_path);
+}
+
+static void test_write_into_a_missing_folder_fails(void) {
   CHECK(task_sync_file("/nonexistent/x/focusmap.txt", "d", 1) == -1);
-  remove(path);
 }
 
 int main(void) {
   CHECK(mkdtemp(g_dir) != NULL);
-  test_whole();
+  snprintf(g_path, sizeof g_path, "%s/focusmap.txt", g_dir);
+  snprintf(g_temp_path, sizeof g_temp_path, "%s.tmp", g_path);
+  test_synced_file_has_the_bytes();
+  test_write_replaces_the_old_file_and_a_stale_temp_file();
+  test_failed_write_leaves_the_old_file_as_it_was();
+  test_write_into_a_missing_folder_fails();
+  remove(g_path);
   rmdir(g_dir);
   return TEST_DONE();
 }

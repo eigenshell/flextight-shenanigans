@@ -1,15 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Focus: a thin lens on one rail, positions in motor steps.
- *
- * The film is at film_steps, the lens at L and the CCD at C:
- *   u = film_steps - L          (object distance)
- *   v = L - C + gap_offset_steps (image distance)
- *   1/u + 1/v = 1/focal_length_steps
- *   v/u = m = pixel_pitch_inches x scale
- * where scale = ppi x bin = CCD pixels per inch of film.
- *
- * ft_lens_default is this scanner's fit to eight focus brackets
- * (2026-10-12, rms 223 CCD / 114 lens steps). */
 #ifndef FT_FOCUS_H
 #define FT_FOCUS_H
 
@@ -19,139 +8,65 @@
 
 #include "ft.h"
 
-/* the most points a lens correction table holds */
 #define FT_LENS_CORRECTION_MAX 16
 
-/* The focus curve of one scanner. */
 typedef struct ft_lens {
-  /* the film's position on the rail, in motor steps */
   double film_steps;
-  /* added to lens - CCD to give the image distance, in motor steps */
-  double gap_offset_steps;
-  /* the lens's focal length, in motor steps */
+  double image_distance_offset_steps;
   double focal_length_steps;
-  /* the size of one CCD pixel, in inches */
   double pixel_pitch_inches;
-  /* points in the correction table; 0 = no correction.
-   *
-   * Below ~3000 the thin-lens curve drifts from the true focus on this
-   * unit (focus survey 2026-10-15/16, notes/hw/focusmap/RESULTS.md; the
-   * same trend on three films). The correction adds tandem steps to
-   * both carriers (a film-side focus plane shift) per scale, linear
-   * between the points and held flat past the ends. */
   uint32_t correction_count;
-  /* the scales (ppi x bin) of the points, ascending */
   double correction_scale_ppi[FT_LENS_CORRECTION_MAX];
-  /* the tandem steps added at each point */
-  double correction_offset_steps[FT_LENS_CORRECTION_MAX];
+  double correction_tandem_steps[FT_LENS_CORRECTION_MAX];
 } ft_lens;
 
-/* this scanner's focus curve */
 extern const ft_lens ft_lens_default;
 
-/* The lens's correction at scale_ppi, in tandem steps; 0 without a
- * table. */
 double ft_get_lens_correction(const ft_lens* lens, double scale_ppi);
 
-/* The fit spans 3807..6230; the scanner's own focus table (FP<serial>.txt)
- * sits within ~2400 tandem steps of the curve down to scale ~1475
- * (m 0.51), so the curve is trusted to 1500 (2026-10-13). */
-#define FT_SCALE_MIN_PPI 1500.0
+#define FT_CURVE_TRUSTED_MIN_SCALE_PPI 1500.0
 #define FT_SCALE_MAX_PPI 6300.0
-/* The lowest optics the scanner reaches at all: its focus table's A4
- * reflective pair (FP entries 4/18, m 0.342, scale ~984). Only explicit
- * positions (crop -p) go below FT_SCALE_MIN_PPI; the curve is not trusted
- * there (user, 2026-10-15: every zoom down to A4 reflective). */
-#define FT_SCALE_REACH_MIN_PPI 980.0
+#define FT_EXPLICIT_POSITIONS_MIN_SCALE_PPI 980.0
 
-/* Focus offsets move the CCD and the lens together (tandem, as the manual
- * says): the gap and so the magnification stay, only the film-side focus
- * plane moves. Moving the CCD alone also changes the magnification (~1 %
- * for -9000 steps at 6300) and is ~m^2 (~5x) less sensitive. Hardware
- * 2026-10-12, 6300 ppi: the tandem curve is 4-5x narrower than CCD-only. */
+#define FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS 4000L
+#define FT_CALIBRATION_CCD_STEPS_COSTING_5_PERCENT 1200L
+#define FT_CALIBRATION_CCD_BRACKET_MAX_STEPS 12000L
 
-/* a tandem bracket never goes further from the curve */
-#define FT_BRACKET_MAX_STEPS 4000L
-/* calibrate-focus brackets the CCD alone (lens on the curve): CCD steps
- * that cost ~5 % sharpness, and the furthest it goes */
-#define FT_CALIBRATION_MARGIN_STEPS 1200L
-#define FT_CALIBRATION_BRACKET_MAX_STEPS 12000L
+#define FT_SCAN_CCD_MIN_STEPS 56674L
+#define FT_SCAN_CCD_MAX_STEPS 466453L
+#define FT_SCAN_LENS_MIN_STEPS 217000L
+#define FT_SCAN_LENS_MAX_STEPS 1010000L
 
-/* Scan positions stay inside the scanner's own focus table
- * (FP<serial>.txt), scanning entries only (user, 2026-10-15): CCD 56674
- * (entry 4, A4 reflective) .. 466453 (entry 16, 1:1), lens 217000
- * (entry 4) .. 1010000 (user: past the table's 1000000 and FlexColor's
- * own 1004246 for 6300, under the ~1020000 park). Both counters grow
- * towards the film below; a lower CCD value moves the CCD up, away from
- * the lens. Before: CCD 240000..1020000, lens 530000..1021000. */
-#define FT_CCD_MIN_STEPS 56674L
-#define FT_CCD_MAX_STEPS 466453L
-#define FT_LENS_MIN_STEPS 217000L
-#define FT_LENS_MAX_STEPS 1010000L
+#define FT_PARK_GAP_STEPS 1000L
+#define FT_SCAN_GAP_MIN_STEPS 150000L
 
-/* Carrier gap (lens - CCD, steps). Collisions depend on the gap alone:
- * both counters share one scale. FlexColor's maintenance "bottom" parks
- * them at 1020000 / 1021000 (gap 1000, the smallest proven safe; parking,
- * not a scan position); a crossed pair (1020000 / 997296, gap -22704)
- * lost the white batch and the carriage never moved. The scanner's own
- * focus table (FP<serial>.txt) never goes below a 160231 gap, so scans
- * keep FT_GAP_MIN_STEPS (user, 2026-10-13). */
-#define FT_GAP_BOTTOM_STEPS 1000L
-#define FT_GAP_MIN_STEPS 150000L
-
-/* The 95 % depth of field: the tandem steps across which sharpness stays
- * >= 95 % of its peak. ~K (1+m)/m^2 x bin, with m = pixel pitch x scale.
- * A fit to the focus survey 2026-10-15/16 (notes/hw/focusmap/RESULTS.md
- * 4: measured 636 at 6300, 3651 at 2000, 5653 at 1500, bin 1; within
- * ~10 %). */
 #define FT_DEPTH_OF_FIELD95_K 980.0
 
-/* The 95 % depth of field in tandem steps at scale_ppi (ppi x bin) and
- * bin. A bin below 1 counts as 1. */
-double ft_estimate_depth_of_field95(const ft_lens* lens, double scale_ppi,
-                                    int32_t bin);
+double ft_estimate_depth_of_field95_steps(const ft_lens* lens, double scale_ppi,
+                                          int32_t bin);
 
-/* The largest bin whose scale ppi x bin stays at or under 6300.
- * Returns the bin, or -1 when ppi is over 6300. */
 int32_t ft_get_bin_for_ppi(double ppi);
 
-/* Can crop scan ppi in focus? */
 bool ft_is_ppi_supported(double ppi);
 
-/* The CCD and lens positions that focus the curve at scale_ppi.
- *
- * Returns 0 and fills both, or -1 (both untouched) when scale_ppi is out
- * of range or NaN, the lens is implausible, or a position overflows. */
 int32_t ft_find_optics_positions(const ft_lens* lens, double scale_ppi,
                                  int64_t* ccd_steps, int64_t* lens_steps);
 
-/* The same as ft_find_optics_positions, then offset_steps added to both
- * (tandem). The same results. */
 int32_t ft_find_focused_optics_positions(const ft_lens* lens, double scale_ppi,
-                                         int64_t offset_steps,
+                                         int64_t tandem_offset_steps,
                                          int64_t* ccd_steps,
                                          int64_t* lens_steps);
 
-/* Are these positions inside the scanner's safe scan range (both
- * limits and the minimum gap)? */
 bool ft_are_positions_safe(int64_t ccd_steps, int64_t lens_steps);
 
-/* What ft_find_peak found. The values match its old int results. */
 typedef enum ft_peak_result {
-  /* the maximum is at an end: *peak is that x */
   FT_PEAK_AT_END = 1,
-  /* a parabola through the maximum and its neighbours: *peak is its top */
   FT_PEAK_FOUND = 0,
-  /* fewer than 3 points, or a y that is not finite: *peak untouched */
   FT_PEAK_NONE = -1
 } ft_peak_result;
 
-/* Find the peak of y over x.
- *
- * x      ascending positions
- * y      the values at them
- * count  points in x and y */
-ft_peak_result ft_find_peak(const int64_t* x, const double* y, uint32_t count,
-                            double* peak);
+ft_peak_result ft_find_peak(const int64_t* positions_ascending,
+                            const double* values, uint32_t point_count,
+                            double* peak_position);
 
 #endif

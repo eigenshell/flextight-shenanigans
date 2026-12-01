@@ -1,11 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* --probe L[:kinds][,L...] and --stall L:ms (scan, crop): verification
- * hooks in the image flood only (not calibration), run as Sancho's flood
- * hook (sc_stream.h sc_flood_hook). At kept line L the read queue is
- * drained, then: i = INQUIRY (live ring indices, state), g = GET WINDOW,
- * p = peek 4000:8ed0 (drum pos + target). Default kinds "i". A stall
- * stops reading for ms at line L (host-stall test). Every image flood
- * runs them all again. */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,21 +11,23 @@
 #include "io_scsi.h"
 #include "maint.h"
 
-/* --probe: at most this many probe lines */
 #define MAX_PROBES 16
+#define MAX_KINDS 3
+#define PROBE_INQUIRY 'i'
+#define PROBE_GET_WINDOW 'g'
+#define PROBE_PEEK_DRUM_POSITION_AND_TARGET 'p'
+#define DRUM_POSITION_AND_TARGET_OFFSET 0x8ed0
+#define DRUM_POSITION_AND_TARGET_BYTES 8
 
 static struct {
   int64_t line;
-  /* up to 3 kinds and the NUL */
-  char kinds[4];
-  /* already run in this flood */
-  bool done;
+  char kinds[MAX_KINDS + 1];
+  bool ran_in_this_flood;
 } probes[MAX_PROBES];
 static int32_t probe_count;
 static int64_t stall_line = -1;
 static uint32_t stall_ms;
-/* the stall already ran in this flood */
-static bool stalled;
+static bool stalled_in_this_flood;
 
 int cli_parse_probes(const char* text) {
   const char* s = text;
@@ -43,12 +38,12 @@ int cli_parse_probes(const char* text) {
     if(e == s || l < 0 || probe_count == MAX_PROBES) return -1;
     probes[probe_count].line = l;
     if(*e == ':') {
-      for(e++; *e && *e != ',' && k < 3; e++) {
+      for(e++; *e && *e != ',' && k < MAX_KINDS; e++) {
         if(strchr("igp", *e) == NULL) return -1;
         probes[probe_count].kinds[k++] = *e;
       }
     }
-    if(k == 0) probes[probe_count].kinds[k++] = 'i';
+    if(k == 0) probes[probe_count].kinds[k++] = PROBE_INQUIRY;
     probes[probe_count].kinds[k] = 0;
     probe_count++;
     if(*e == ',') {
@@ -61,30 +56,31 @@ int cli_parse_probes(const char* text) {
   return 0;
 }
 
-void cli_set_stall(int64_t line, uint32_t milliseconds) {
-  stall_line = line;
+void cli_set_stall(int64_t image_line_or_negative, uint32_t milliseconds) {
+  stall_line = image_line_or_negative;
   stall_ms = milliseconds;
 }
 
-/* One --probe at image line line, t ms into the flood: i = INQUIRY (live
- * ring indices, state), g = GET WINDOW, p = peek 4000:8ed0 (drum pos +
- * target). */
-static void run_probe(int64_t line, const char* kinds, uint32_t t) {
+static void run_probe(int64_t line, const char* kinds,
+                      uint32_t elapsed_in_flood_ms) {
   uint8_t cdb[10], buf[96];
   ft_err e;
   int r, i;
-  printf("\nprobe line %ld (+%lu ms):\n", (long)line, (unsigned long)t);
+  printf("\nprobe line %ld (+%lu ms):\n", (long)line,
+         (unsigned long)elapsed_in_flood_ms);
   for(; *kinds; kinds++) {
-    if(*kinds == 'i') {
+    if(*kinds == PROBE_INQUIRY) {
       cli_cmd_inquiry();
-    } else if(*kinds == 'g') {
+    } else if(*kinds == PROBE_GET_WINDOW) {
       cli_cmd_getwin();
-    } else if(*kinds == 'p' &&
-              cli_build_memory_read(0x4000, 0x8ed0, 8, cdb, &e) >= 0) {
+    } else if(*kinds == PROBE_PEEK_DRUM_POSITION_AND_TARGET &&
+              cli_build_memory_read(
+                MAINT_SEGMENT_DATA, DRUM_POSITION_AND_TARGET_OFFSET,
+                DRUM_POSITION_AND_TARGET_BYTES, cdb, &e) >= 0) {
       memset(buf, 0, sizeof buf);
-      r = cli_maint_peek(cdb, buf, 8);
+      r = cli_maint_peek(cdb, buf, DRUM_POSITION_AND_TARGET_BYTES);
       if(r < 0) {
-        printf("peek 8ed0: %s\n", io_error_text(r));
+        printf("peek 8ed0: %s\n", io_describe_last_failure(r));
         continue;
       }
       printf("peek 4000:8ed0:");
@@ -97,35 +93,39 @@ static void run_probe(int64_t line, const char* kinds, uint32_t t) {
 }
 
 int64_t cli_run_hooks(int64_t line, uint32_t elapsed_ms) {
-  uint32_t called_ms = io_now_ms();
-  /* line 0 is a new flood's first call */
-  if(line == 0) {
-    for(int32_t i = 0; i < probe_count; i++) probes[i].done = false;
-    stalled = false;
+  uint32_t called_ms = io_monotonic_ms();
+  bool is_new_flood = line == 0;
+  if(is_new_flood) {
+    for(int32_t i = 0; i < probe_count; i++)
+      probes[i].ran_in_this_flood = false;
+    stalled_in_this_flood = false;
   }
   for(int32_t i = 0; i < probe_count; i++) {
-    if(probes[i].done == false && line >= probes[i].line) {
-      probes[i].done = true;
-      run_probe(line, probes[i].kinds, elapsed_ms + (io_now_ms() - called_ms));
+    if(probes[i].ran_in_this_flood == false && line >= probes[i].line) {
+      probes[i].ran_in_this_flood = true;
+      run_probe(line, probes[i].kinds,
+                elapsed_ms + (io_monotonic_ms() - called_ms));
     }
   }
-  if(stalled == false && stall_line >= 0 && line >= stall_line) {
-    stalled = true;
+  if(stalled_in_this_flood == false && stall_line >= 0 && line >= stall_line) {
+    stalled_in_this_flood = true;
     printf("\nstall at line %" PRId64 ": no reads for %lu ms\n", line,
            (unsigned long)stall_ms);
     fflush(stdout);
     io_sleep_ms(stall_ms);
   }
 
-  /* the next line one of them is due at, past line */
-  int64_t next = -1;
+  int64_t next_due_line = -1;
   for(int32_t i = 0; i < probe_count; i++) {
-    if(probes[i].done == false && (next < 0 || probes[i].line < next)) {
-      next = probes[i].line;
+    if(probes[i].ran_in_this_flood == false &&
+       (next_due_line < 0 || probes[i].line < next_due_line)) {
+      next_due_line = probes[i].line;
     }
   }
-  if(stalled == false && stall_line >= 0 && (next < 0 || stall_line < next)) {
-    next = stall_line;
+  if(stalled_in_this_flood == false &&
+     stall_line >= 0 &&
+     (next_due_line < 0 || stall_line < next_due_line)) {
+    next_due_line = stall_line;
   }
-  return next;
+  return next_due_line;
 }

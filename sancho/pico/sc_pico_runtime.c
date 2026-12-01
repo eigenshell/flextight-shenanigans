@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_pico_runtime.h */
 #include "sc_pico_runtime.h"
 
 #include <hardware/sync.h>
@@ -10,19 +9,16 @@
 #include <stdint.h>
 #include <unistd.h>
 
-/* what an unused stack word holds (painted at boot) */
-#define STACK_PAINT 0x5ac0c0deu
-/* a stack's top keeps 8-byte alignment (AAPCS) */
-#define STACK_ALIGNMENT 8u
+#define UNUSED_STACK_WORD_PAINT 0x5ac0c0deu
+#define AAPCS_STACK_ALIGNMENT_BYTES 8u
 
 static uint32_t core0_stack[SC_PICO_CORE0_STACK_BYTES / sizeof(uint32_t)]
-  __attribute__((aligned(STACK_ALIGNMENT)));
+  __attribute__((aligned(AAPCS_STACK_ALIGNMENT_BYTES)));
 uint32_t sc_pico_core1_stack[SC_PICO_CORE1_STACK_BYTES / sizeof(uint32_t)]
-  __attribute__((aligned(STACK_ALIGNMENT)));
+  __attribute__((aligned(AAPCS_STACK_ALIGNMENT_BYTES)));
 
 static volatile bool is_woken;
 
-/* the linker's end of the heap (memmap_default.ld) */
 extern char __HeapLimit;
 
 /* newlib's heap lock, which the SDK leaves empty: pico_malloc guards
@@ -44,27 +40,20 @@ void __malloc_unlock(struct _reent* reent) {
 }
 
 static void paint(uint32_t* stack, size_t words) {
-  for(size_t index = 0; index < words; index++) stack[index] = STACK_PAINT;
+  for(size_t index = 0; index < words; index++) {
+    stack[index] = UNUSED_STACK_WORD_PAINT;
+  }
 }
 
-/* the bytes from the deepest word ever written to the top */
-static size_t used(const uint32_t* stack, size_t words) {
+static size_t peak_used_bytes(const uint32_t* stack, size_t words) {
   size_t index = 0;
-  while(index < words && stack[index] == STACK_PAINT) index++;
+  while(index < words && stack[index] == UNUSED_STACK_WORD_PAINT) index++;
   return (words - index) * sizeof(uint32_t);
 }
 
-void sc_pico_run_on_core0_stack(void (*function)(void)) {
-  size_t words = sizeof core0_stack / sizeof core0_stack[0];
-  paint(core0_stack, words);
-  paint(sc_pico_core1_stack,
-        sizeof sc_pico_core1_stack / sizeof sc_pico_core1_stack[0]);
-  uint32_t* bottom = core0_stack;
-  uint32_t* top = core0_stack + words;
-  /* the stack limit first (the new stack lies below the boot stack's
-   * old limit), then the stack itself; interrupts use it too (one
-   * stack, MSP). function never returns: nothing of the boot stack is
-   * used again. */
+static void __attribute__((noreturn)) set_limit_before_stack_then_call(
+  uint32_t* bottom_below_boot_stack_limit, uint32_t* top,
+  void (*function_never_returning)(void)) {
   __asm volatile(
     "msr msplim, %[bottom]\n"
     "msr msp, %[top]\n"
@@ -72,15 +61,23 @@ void sc_pico_run_on_core0_stack(void (*function)(void)) {
     "blx %[function]\n"
     "1: b 1b\n"
     :
-    : [bottom] "r"(bottom), [top] "r"(top), [function] "r"(function)
+    : [bottom] "r"(bottom_below_boot_stack_limit), [top] "r"(top),
+      [function] "r"(function_never_returning)
     : "memory");
   __builtin_unreachable();
+}
+
+void sc_pico_run_on_core0_stack(void (*function)(void)) {
+  size_t words = sizeof core0_stack / sizeof core0_stack[0];
+  paint(core0_stack, words);
+  paint(sc_pico_core1_stack,
+        sizeof sc_pico_core1_stack / sizeof sc_pico_core1_stack[0]);
+  set_limit_before_stack_then_call(core0_stack, core0_stack + words, function);
 }
 
 void sc_pico_runtime_wake(void* context) {
   (void)context;
   is_woken = true;
-  /* the loop may sleep in a wfe (cyw43_arch_wait_for_work_until) */
   __sev();
 }
 
@@ -90,21 +87,20 @@ bool sc_pico_runtime_take_wake(void) {
   return true;
 }
 
-size_t sc_pico_core0_stack_used(void) {
-  return used(core0_stack, sizeof core0_stack / sizeof core0_stack[0]);
+size_t sc_pico_core0_stack_peak_bytes(void) {
+  return peak_used_bytes(core0_stack,
+                         sizeof core0_stack / sizeof core0_stack[0]);
 }
 
-size_t sc_pico_core1_stack_used(void) {
-  return used(sc_pico_core1_stack,
-              sizeof sc_pico_core1_stack / sizeof sc_pico_core1_stack[0]);
+size_t sc_pico_core1_stack_peak_bytes(void) {
+  return peak_used_bytes(sc_pico_core1_stack, sizeof sc_pico_core1_stack /
+                                                sizeof sc_pico_core1_stack[0]);
 }
 
-size_t sc_pico_heap_free(void) {
+size_t sc_pico_heap_free_bytes(void) {
   struct mallinfo info = mallinfo();
-  /* free inside the arena, and what sbrk has not handed out yet */
   char* brk = sbrk(0);
-  size_t untouched =
+  size_t bytes_not_yet_given_by_sbrk =
     brk != (char*)-1 && brk < &__HeapLimit ? (size_t)(&__HeapLimit - brk) : 0;
-  /* safe: fordblks counts bytes, never negative */
-  return (size_t)info.fordblks + untouched;
+  return info.fordblks + bytes_not_yet_given_by_sbrk;
 }

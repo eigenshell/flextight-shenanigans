@@ -7,14 +7,17 @@
 #include "sancho.h"
 #include "sc_internal.h"
 
-uint8_t g_inq[SC_KEPT_INQUIRY_LENGTH];
-int32_t g_inq_n;
+uint8_t g_kept_inquiry[SC_KEPT_INQUIRY_LENGTH];
+int32_t g_kept_inquiry_length;
+
+typedef char
+  inquiry_capacity_fits_int32_t[SC_KEPT_INQUIRY_LENGTH <= INT32_MAX ? 1 : -1];
 
 typedef enum {
-  ANSWER_NONE,       /* no reply (yet) */
-  ANSWER_NOT_IMACON, /* some other device */
-  ANSWER_FIRMWARE,   /* Imacon, firmware running */
-  ANSWER_LOADER      /* Imacon, boot loader */
+  ANSWER_NONE,
+  ANSWER_NOT_IMACON,
+  ANSWER_FIRMWARE,
+  ANSWER_LOADER
 } inquiry_answer;
 
 static inquiry_answer classify_answer(int response,
@@ -30,33 +33,28 @@ static inquiry_answer classify_answer(int response,
   }
 }
 
-/* ftio's words about a candidate it could not open: a problem the user
- * must see. context is the sc_message_function* to tell. */
-static void say_open_failure(void* context, const char* text) {
-  sc_message_function* message = *(sc_message_function**)context;
+static void say_open_failure(void* message_function_pointer, const char* text) {
+  sc_message_function* message =
+    *(sc_message_function**)message_function_pointer;
   sc_say(message, SC_MESSAGE_ERROR, "%s", text);
 }
 
-/* The kept scanner becomes the open one: g_io_scanner, g_inq, g_inq_n. */
-static void make_current(const scanner_info* info) {
-  g_io_scanner = info->device_handle;
-  memcpy(g_inq, info->inquiry_response, sizeof g_inq);
-  /* safe: an INQUIRY answer is at most 96 bytes */
-  g_inq_n = (int32_t)info->inquiry_length;
+static void make_current_scanner(const scanner_info* info) {
+  g_io_open_scanner_or_none = info->device_handle;
+  memcpy(g_kept_inquiry, info->inquiry_response, sizeof g_kept_inquiry);
+  uint32_t length_at_most_inquiry_capacity = info->inquiry_length;
+  g_kept_inquiry_length = (int32_t)length_at_most_inquiry_capacity;
 }
 
 scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
                                       sc_inquiry_report* report,
                                       sc_message_function* message) {
-  static const uint8_t inquiry_command[6] = {0x12, 0,    0,
-                                             0,    0x60, 0};  // Who are you?
-  scanner_info result;  // a place to hold the result of the inquiry
+  static const uint8_t inquiry_command[6] = {0x12, 0, 0, 0, 0x60, 0};
+  scanner_info result;
   memset(&result, 0, sizeof result);
-  result.device_handle = IO_NO_SCANNER;  // set default to indicate no scanner
-                                         // found
+  result.device_handle = IO_NO_SCANNER;
 
-  scanner_info
-    loader_found;  // in case we find a bootloader instead of a scanner
+  scanner_info loader_found;
   memset(&loader_found, 0, sizeof loader_found);
   loader_found.device_handle = IO_NO_SCANNER;
 
@@ -74,9 +72,9 @@ scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
       uint8_t response_buffer[96];
       int response;
       memset(response_buffer, 0, sizeof response_buffer);
-      response =
-        io_send_command_to(candidate, inquiry_command, 6, IO_FROM_DEVICE,
-                           response_buffer, sizeof response_buffer, 3000);
+      response = io_send_command_to_candidate(candidate, inquiry_command, 6,
+                                              IO_FROM_DEVICE, response_buffer,
+                                              sizeof response_buffer, 3000);
       if(response >= 0 && report != NULL) {
         report(i, response_buffer, response);
       }
@@ -94,11 +92,9 @@ scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
                  sizeof result.inquiry_response);
           result.inquiry_length = (uint32_t)response;
           result.is_loader = 0;
-          make_current(&result);
+          make_current_scanner(&result);
           return result;
         case ANSWER_LOADER:
-          /* after an upload a loader is never kept: only the microcode
-           * may answer now */
           if(mode == SC_PREFER_MICROCODE &&
              loader_found.device_handle == IO_NO_SCANNER) {
             loader_found.device_handle = candidate;
@@ -121,9 +117,9 @@ scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
     }
   }
   if(loader_found.device_handle == IO_NO_SCANNER) {
-    g_io_scanner = IO_NO_SCANNER;
+    g_io_open_scanner_or_none = IO_NO_SCANNER;
   } else {
-    make_current(&loader_found);
+    make_current_scanner(&loader_found);
   }
   return loader_found;
 }
@@ -137,7 +133,7 @@ void sc_close_scanner(scanner_info* info) {
   }
 }
 
-int32_t sc_get_kept_inquiry(uint8_t response[SC_KEPT_INQUIRY_LENGTH]) {
-  memcpy(response, g_inq, sizeof g_inq);
-  return g_inq_n;
+int32_t sc_copy_kept_inquiry(uint8_t response[SC_KEPT_INQUIRY_LENGTH]) {
+  memcpy(response, g_kept_inquiry, sizeof g_kept_inquiry);
+  return g_kept_inquiry_length;
 }

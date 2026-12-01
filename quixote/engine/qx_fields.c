@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_fields: the engine's key=value texts as JSON (qx_fields.h). */
 #include "qx_fields.h"
 
 #include <stdbool.h>
@@ -9,7 +8,6 @@
 #include "ft_text.h"
 #include "qx_json.h"
 
-/* a letter, a digit or _ */
 static bool is_key_character(char character) {
   return (character >= 'a' && character <= 'z') ||
          (character >= 'A' && character <= 'Z') ||
@@ -21,9 +19,8 @@ static bool is_digit(char character) {
   return character >= '0' && character <= '9';
 }
 
-/* Whether value (length bytes) is whole numbers, one space between:
- * how many in *count. */
-static bool count_numbers(const char* value, size_t length, size_t* count) {
+static bool count_space_separated_whole_numbers(const char* value,
+                                                size_t length, size_t* count) {
   *count = 0;
   size_t at = 0;
   while(at < length) {
@@ -43,10 +40,9 @@ static bool count_numbers(const char* value, size_t length, size_t* count) {
   return *count > 0;
 }
 
-/* value's numbers (count_numbers said yes) as JSON: leading zeros
- * dropped, so JSON reads them */
-static void append_numbers(ft_text_buffer* buffer, const char* value,
-                           size_t length, size_t count) {
+static void append_numbers_without_leading_zeros(ft_text_buffer* buffer,
+                                                 const char* value,
+                                                 size_t length, size_t count) {
   if(count > 1) ft_append_text(buffer, "[");
   size_t at = 0;
   for(size_t i = 0; i < count; i++) {
@@ -67,7 +63,6 @@ static void append_numbers(ft_text_buffer* buffer, const char* value,
   if(count > 1) ft_append_text(buffer, "]");
 }
 
-/* the lines that are fields, as one JSON object (a key may come twice) */
 static void write_fields(const char* text, ft_text_buffer* buffer) {
   ft_append_text(buffer, "{");
   bool is_first = true;
@@ -78,16 +73,17 @@ static void write_fields(const char* text, ft_text_buffer* buffer) {
     while(key_length < line_length && is_key_character(line[key_length]))
       key_length++;
     size_t count = 0;
-    bool is_field = key_length > 0 &&
-                    key_length < line_length &&
-                    line[key_length] == '=' &&
-                    count_numbers(line + key_length + 1,
-                                  line_length - key_length - 1, &count);
+    bool is_field =
+      key_length > 0 &&
+      key_length < line_length &&
+      line[key_length] == '=' &&
+      count_space_separated_whole_numbers(line + key_length + 1,
+                                          line_length - key_length - 1, &count);
     if(is_field) {
       ft_append_format(buffer, "%s\"%.*s\":", is_first ? "" : ",",
                        (int)key_length, line);
-      append_numbers(buffer, line + key_length + 1,
-                     line_length - key_length - 1, count);
+      append_numbers_without_leading_zeros(buffer, line + key_length + 1,
+                                           line_length - key_length - 1, count);
       is_first = false;
     }
     line += line_length;
@@ -96,20 +92,23 @@ static void write_fields(const char* text, ft_text_buffer* buffer) {
   ft_append_text(buffer, "}");
 }
 
-char* qx_fields_json(const char* text) {
+static char* rewrite_with_each_key_once(const char* json, size_t length) {
+  ft_err error;
+  qx_json* object = qx_json_parse(json, length, &error);
+  if(object == NULL) return NULL;
+  char* rewritten = qx_json_to_text(object);
+  qx_json_free(object);
+  return rewritten;
+}
+
+char* qx_fields_json(const char* key_value_lines) {
   ft_text_buffer count = {NULL, 0, 0};
-  write_fields(text, &count);
+  write_fields(key_value_lines, &count);
   char* raw = malloc(count.length + 1);
   if(raw == NULL) return NULL;
   ft_text_buffer fill = {raw, count.length + 1, 0};
-  write_fields(text, &fill);
-  /* read back and written again: a key given twice once, as JSON.parse
-   * keeps it */
-  ft_err error;
-  qx_json* object = qx_json_parse(raw, fill.length, &error);
+  write_fields(key_value_lines, &fill);
+  char* json = rewrite_with_each_key_once(raw, fill.length);
   free(raw);
-  if(object == NULL) return NULL;
-  char* json = qx_json_to_text(object);
-  qx_json_free(object);
   return json;
 }

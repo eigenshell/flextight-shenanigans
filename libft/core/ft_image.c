@@ -1,22 +1,28 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ft_image.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* IEC 61966-2-1 (sRGB), XYZ D65 -> linear sRGB */
-static const double SRGB_FROM_XYZ[9] = {
+static const double LINEAR_SRGB_FROM_XYZ_D65_IEC_61966_2_1[9] = {
   3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108,
   0.0415560, 0.0556434,  -0.2040259, 1.0572252,
 };
 
 void ft_init_image(ft_image* image) {
   memset(image, 0, sizeof *image);
-  image->film = -1;
-  memcpy(image->xyz_to_rgb, SRGB_FROM_XYZ, sizeof image->xyz_to_rgb);
+  image->film_or_minus_1 = -1;
+  memcpy(image->xyz_to_rgb, LINEAR_SRGB_FROM_XYZ_D65_IEC_61966_2_1,
+         sizeof image->xyz_to_rgb);
   strcpy(image->make, "Imacon");
   strcpy(image->model, "Flextight Precision II");
+}
+
+static bool is_float_count_beyond_size_t(uint32_t width, uint32_t height) {
+  double float_count_without_wrap = (double)width * height * 3;
+  return float_count_without_wrap > (double)(SIZE_MAX / sizeof(float));
 }
 
 int32_t ft_allocate_image(ft_image* image, uint32_t width, uint32_t height,
@@ -25,9 +31,7 @@ int32_t ft_allocate_image(ft_image* image, uint32_t width, uint32_t height,
     return ft_fail(error, "image: bad size %ux%u", (unsigned)width,
                    (unsigned)height);
   }
-  /* in double, so the check itself cannot overflow */
-  double value_count = (double)width * height * 3;
-  if(value_count > (double)(SIZE_MAX / sizeof(float))) {
+  if(is_float_count_beyond_size_t(width, height)) {
     return ft_fail(error, "image: %ux%u is too large", (unsigned)width,
                    (unsigned)height);
   }
@@ -48,26 +52,27 @@ void ft_free_image(ft_image* image) {
   image->height = 0;
 }
 
-int32_t ft_rotate_image(const ft_image* image, int32_t degrees,
+int32_t ft_rotate_image(const ft_image* image, int32_t clockwise_degrees,
                         ft_image* rotated, ft_err* error) {
-  if(degrees != 0 && degrees != 90 && degrees != 180 && degrees != 270) {
-    return ft_fail(error, "rotate: %d is not 0, 90, 180 or 270", (int)degrees);
+  if(clockwise_degrees != 0 &&
+     clockwise_degrees != 90 &&
+     clockwise_degrees != 180 &&
+     clockwise_degrees != 270) {
+    return ft_fail(error, "rotate: %d is not 0, 90, 180 or 270",
+                   (int)clockwise_degrees);
   }
-  /* a quarter turn swaps width and height */
-  bool is_quarter_turn = degrees == 90 || degrees == 270;
+  bool is_quarter_turn = clockwise_degrees == 90 || clockwise_degrees == 270;
   uint32_t width = is_quarter_turn ? image->height : image->width;
   uint32_t height = is_quarter_turn ? image->width : image->height;
   *rotated = *image;
   rotated->pixels = NULL;
   if(ft_allocate_image(rotated, width, height, error) != 0) return -1;
 
-  /* for every pixel (x, y) of the result, the source pixel it comes
-   * from */
   for(uint32_t y = 0; y < height; y++) {
     for(uint32_t x = 0; x < width; x++) {
       uint32_t source_x;
       uint32_t source_y;
-      switch(degrees) {
+      switch(clockwise_degrees) {
         case 90:
           source_x = y;
           source_y = image->height - 1 - x;

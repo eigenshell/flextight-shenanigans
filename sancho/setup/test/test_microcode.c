@@ -1,8 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The scanner section (sc_microcode_store) and the microcode step's API
- * and cadence (sc_microcode) on a RAM flash. Synthetic 64 KiB images
- * only, with their hashes on a test-only list: no MICROCOD file is ever
- * used in a test. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,23 +11,25 @@
 #include "test/flash_ram.h"
 #include "test/ftest.h"
 
-/* image A: byte i = ((i * 7 + 3) XOR (i >> 8)) & 0xff, the image
- * ftwebd_fake's tests use; image B: ((i * 13 + 5) XOR (i >> 7)) & 0xff.
- * Their sha256s, pinned (worked out with Python's hashlib). */
 #define SHA256_A \
   "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4"
 #define SHA256_B \
   "2f9b6840ed07a3e02f033ef7abf059c90f097be7dd1882be9facf66d17de7a08"
-/* image A with bit 0 of byte 1000 flipped: right size, on no list */
 #define SHA256_A_FLIPPED \
   "fd11e8b03a709df1521a0e5572aba5704e903849f715d84d87e9ce7caeed3064"
+
+#define RECORD_MAGIC "SCRD"
+#define RECORD_HEADER_BYTES 20
+#define GZIP_MAGIC_FIRST 0x1f
+#define GZIP_MAGIC_SECOND 0x8b
+#define CUT_AT_THE_ERASE (-1)
+#define CUT_AT_LAST_PAGE_AFTER_THE_IMAGE_LANDED 256
 
 static const ft_microcode_entry TEST_LIST[] = {
   {SHA256_A, "synthetic A (tests only)", "the RAM flash"},
   {SHA256_B, "synthetic B (tests only)", "the RAM flash"},
 };
 static const uint32_t TEST_COUNT = sizeof TEST_LIST / sizeof TEST_LIST[0];
-/* the list after a release that dropped image A */
 static const ft_microcode_entry LIST_WITHOUT_A[] = {
   {SHA256_B, "synthetic B (tests only)", "the RAM flash"},
 };
@@ -42,6 +40,8 @@ static uint8_t image_a[FT_MICROCODE_BYTES];
 static uint8_t image_b[FT_MICROCODE_BYTES];
 static uint8_t scratch[FT_MICROCODE_BYTES];
 static sc_microcode state;
+static uint32_t g_cadence_start_ms;
+static uint32_t g_cadence_now_ms;
 
 static void make_images(void) {
   for(uint32_t i = 0; i < FT_MICROCODE_BYTES; i++) {
@@ -50,15 +50,13 @@ static void make_images(void) {
   }
 }
 
-/* true when every byte of the RAM flash from start to end is erased */
-static bool is_erased(uint32_t start, uint32_t end) {
+static bool is_flash_erased_from_to(uint32_t start, uint32_t end) {
   for(uint32_t i = start; i < end; i++) {
     if(ram.bytes[i] != 0xFF) return false;
   }
   return true;
 }
 
-/* reply's body as a NUL-terminated string (the test's own copy) */
 static const char* body_text(const sc_setup_reply* reply) {
   static char text[2048];
   CHECK(reply->body_length < sizeof text);
@@ -85,8 +83,6 @@ static sc_setup_reply ask(const char* method, const char* path,
   return reply;
 }
 
-/* ---- the store -------------------------------------------------------- */
-
 static void test_round_trip(void) {
   flash_ram_init(&ram, &flash);
   ft_microcode_match match;
@@ -102,27 +98,30 @@ static void test_round_trip(void) {
   CHECK(match.entry == &TEST_LIST[0]);
   CHECK(strcmp(match.sha256, SHA256_A) == 0);
   CHECK(ram.has_overprogram == false);
-  /* copy A at 0x10000: sc_record's magic, then the image after its
-   * 20-byte header; nothing outside the section was touched */
-  CHECK(memcmp(ram.bytes + SC_MICROCODE_STORE_OFFSET, "SCRD", 4) == 0);
-  CHECK(memcmp(ram.bytes + SC_MICROCODE_STORE_OFFSET + 20, image_a,
-               FT_MICROCODE_BYTES) == 0);
-  CHECK(is_erased(0, SC_MICROCODE_STORE_OFFSET));
+}
+
+static void test_copy_a_is_magic_then_image_and_nothing_else_touched(void) {
+  CHECK(memcmp(ram.bytes + SC_MICROCODE_STORE_OFFSET, RECORD_MAGIC, 4) == 0);
+  CHECK(memcmp(ram.bytes + SC_MICROCODE_STORE_OFFSET + RECORD_HEADER_BYTES,
+               image_a, FT_MICROCODE_BYTES) == 0);
+  CHECK(is_flash_erased_from_to(0, SC_MICROCODE_STORE_OFFSET));
   uint32_t section_end =
     SC_MICROCODE_STORE_OFFSET + 2 * SC_MICROCODE_STORE_COPY_BYTES;
   CHECK(section_end == 0x32000u);
-  CHECK(is_erased(section_end, FLASH_RAM_BYTES));
+  CHECK(is_flash_erased_from_to(section_end, FLASH_RAM_BYTES));
+}
 
-  /* a second image goes to copy B; A's bytes stay until the third */
+static void test_second_image_goes_to_copy_b_and_copy_a_stays(void) {
+  ft_microcode_match match;
   CHECK(sc_microcode_store_save(&flash, image_b, FT_MICROCODE_BYTES, TEST_LIST,
                                 TEST_COUNT, &match) == SC_MICROCODE_SAVED);
   CHECK(memcmp(ram.bytes +
                  SC_MICROCODE_STORE_OFFSET +
                  SC_MICROCODE_STORE_COPY_BYTES +
-                 20,
+                 RECORD_HEADER_BYTES,
                image_b, FT_MICROCODE_BYTES) == 0);
-  CHECK(memcmp(ram.bytes + SC_MICROCODE_STORE_OFFSET + 20, image_a,
-               FT_MICROCODE_BYTES) == 0);
+  CHECK(memcmp(ram.bytes + SC_MICROCODE_STORE_OFFSET + RECORD_HEADER_BYTES,
+               image_a, FT_MICROCODE_BYTES) == 0);
   CHECK(sc_microcode_store_load(&flash, scratch, TEST_LIST, TEST_COUNT,
                                 &match) == SC_MICROCODE_LOADED);
   CHECK(memcmp(scratch, image_b, FT_MICROCODE_BYTES) == 0);
@@ -146,40 +145,55 @@ static void test_refusals_write_nothing(void) {
                                 &match) == SC_MICROCODE_SAVE_REFUSED);
   CHECK(match.result == FT_MICROCODE_UNKNOWN);
   CHECK(strcmp(match.sha256, SHA256_A_FLIPPED) == 0);
-  /* libft's own list holds no synthetic image */
+  const ft_microcode_entry* libft_list_with_no_synthetic_image =
+    ft_microcode_tested;
   CHECK(sc_microcode_store_save(&flash, image_a, FT_MICROCODE_BYTES,
-                                ft_microcode_known, ft_microcode_known_count,
+                                libft_list_with_no_synthetic_image,
+                                ft_microcode_tested_count,
                                 &match) == SC_MICROCODE_SAVE_REFUSED);
-  CHECK(ram.erases == 0);
-  CHECK(ram.programs == 0);
+  CHECK(ram.erase_calls == 0);
+  CHECK(ram.program_calls == 0);
 }
 
-/* A power cut during the second save, at its erase and at programs
- * spread over the copy (the header's page, the payload, the last page):
- * after the reboot a whole image is stored, the first one unless the
- * cut came when every byte of the second had landed. */
-static void test_power_cut_keeps_old_image(void) {
+static void test_one_save_is_one_erase_and_257_page_programs(void) {
   ft_microcode_match match;
-  /* how many erases and programs one save takes */
   flash_ram_init(&ram, &flash);
   CHECK(sc_microcode_store_save(&flash, image_a, FT_MICROCODE_BYTES, TEST_LIST,
                                 TEST_COUNT, &match) == SC_MICROCODE_SAVED);
-  /* sc_record erases the copy's sectors in one call; 65556 bytes are
-   * 257 pages of 256 */
-  CHECK(ram.erases == 1);
-  CHECK(ram.programs == 257);
-  /* the cuts: -1 is the erase, the others the program of that page */
-  static const int32_t cuts[] = {-1, 0, 1, 2, 64, 128, 255, 256};
+  CHECK(ram.erase_calls == 1);
+  CHECK(ram.program_calls == 257);
+  CHECK(FT_MICROCODE_BYTES + RECORD_HEADER_BYTES == 65556);
+}
+
+static void check_next_save_with_the_power_on_works(void) {
+  ft_microcode_match match;
+  CHECK(sc_microcode_store_save(&flash, image_b, FT_MICROCODE_BYTES, TEST_LIST,
+                                TEST_COUNT, &match) == SC_MICROCODE_SAVED);
+  CHECK(sc_microcode_store_load(&flash, scratch, TEST_LIST, TEST_COUNT,
+                                &match) == SC_MICROCODE_LOADED);
+  CHECK(memcmp(scratch, image_b, FT_MICROCODE_BYTES) == 0);
+}
+
+static void test_power_cut_in_second_save_keeps_the_first_image_whole(void) {
+  ft_microcode_match match;
+  static const int32_t cuts[] = {CUT_AT_THE_ERASE,
+                                 0,
+                                 1,
+                                 2,
+                                 64,
+                                 128,
+                                 255,
+                                 CUT_AT_LAST_PAGE_AFTER_THE_IMAGE_LANDED};
   for(uint32_t i = 0; i < sizeof cuts / sizeof cuts[0]; i++) {
     int32_t cut = cuts[i];
     flash_ram_init(&ram, &flash);
     CHECK(sc_microcode_store_save(&flash, image_a, FT_MICROCODE_BYTES,
                                   TEST_LIST, TEST_COUNT,
                                   &match) == SC_MICROCODE_SAVED);
-    if(cut < 0) {
-      ram.erases_left = 0;
+    if(cut == CUT_AT_THE_ERASE) {
+      ram.erases_before_cut_or_no_cut = 0;
     } else {
-      ram.programs_left = cut;
+      ram.programs_before_cut_or_no_cut = cut;
     }
     CHECK(sc_microcode_store_save(&flash, image_b, FT_MICROCODE_BYTES,
                                   TEST_LIST, TEST_COUNT,
@@ -188,26 +202,16 @@ static void test_power_cut_keeps_old_image(void) {
     flash_ram_reboot(&ram);
     CHECK(sc_microcode_store_load(&flash, scratch, TEST_LIST, TEST_COUNT,
                                   &match) == SC_MICROCODE_LOADED);
-    /* the last page holds only the image's last 20 bytes, in its first
-     * half, which lands before the cut: the new copy is whole */
-    if(cut == 256) {
+    if(cut == CUT_AT_LAST_PAGE_AFTER_THE_IMAGE_LANDED) {
       CHECK(memcmp(scratch, image_b, FT_MICROCODE_BYTES) == 0);
     } else {
       CHECK(memcmp(scratch, image_a, FT_MICROCODE_BYTES) == 0);
     }
-    /* and the next save, with the power on, works */
-    CHECK(sc_microcode_store_save(&flash, image_b, FT_MICROCODE_BYTES,
-                                  TEST_LIST, TEST_COUNT,
-                                  &match) == SC_MICROCODE_SAVED);
-    CHECK(sc_microcode_store_load(&flash, scratch, TEST_LIST, TEST_COUNT,
-                                  &match) == SC_MICROCODE_LOADED);
-    CHECK(memcmp(scratch, image_b, FT_MICROCODE_BYTES) == 0);
+    check_next_save_with_the_power_on_works();
   }
 }
 
-/* A stored image the known list no longer has is not used (load and
- * init), and a broken copy falls back to the other one. */
-static void test_stale_image_not_used(void) {
+static void test_image_dropped_from_the_list_is_not_used(void) {
   flash_ram_init(&ram, &flash);
   ft_microcode_match match;
   CHECK(sc_microcode_store_save(&flash, image_a, FT_MICROCODE_BYTES, TEST_LIST,
@@ -223,16 +227,21 @@ static void test_stale_image_not_used(void) {
   check_reply(&reply, 200,
               "{\"scanner\":\"none\",\"stored\":null,\"state\":\"idle\","
               "\"error\":null}");
-  /* a loader now gets nothing */
+}
+
+static void test_loader_gets_no_dropped_image(void) {
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_LOADER, 0);
   CHECK(sc_microcode_should_upload(&state, 0) == false);
+}
 
-  /* a copy whose bytes changed under its CRC is never read */
+static void test_copy_changed_under_its_crc_is_never_read(void) {
+  ft_microcode_match match;
   CHECK(sc_microcode_store_save(&flash, image_b, FT_MICROCODE_BYTES, TEST_LIST,
                                 TEST_COUNT, &match) == SC_MICROCODE_SAVED);
-  ram.bytes
-    [SC_MICROCODE_STORE_OFFSET + SC_MICROCODE_STORE_COPY_BYTES + 20 + 5000] &=
-    0x0F;
+  ram.bytes[SC_MICROCODE_STORE_OFFSET +
+            SC_MICROCODE_STORE_COPY_BYTES +
+            RECORD_HEADER_BYTES +
+            5000] &= 0x0F;
   CHECK(sc_microcode_store_load(&flash, scratch, TEST_LIST, TEST_COUNT,
                                 &match) == SC_MICROCODE_LOADED);
   CHECK(memcmp(scratch, image_a, FT_MICROCODE_BYTES) == 0);
@@ -241,9 +250,7 @@ static void test_stale_image_not_used(void) {
                                 &match) == SC_MICROCODE_LOAD_FAILED);
 }
 
-/* ---- the API (plan S4) ------------------------------------------------ */
-
-static void test_api(void) {
+static void test_api_with_nothing_stored(void) {
   flash_ram_init(&ram, &flash);
   ft_microcode_match match;
   CHECK(sc_microcode_init(&state, &flash, TEST_LIST, TEST_COUNT, scratch,
@@ -255,29 +262,31 @@ static void test_api(void) {
   CHECK(strcmp(reply.content_type, "application/json") == 0);
   CHECK(reply.content_encoding == NULL);
   CHECK(reply.location == NULL);
+}
 
-  /* the page */
-  reply = ask("GET", "/", NULL, 0);
+static void test_root_serves_the_gzipped_page(void) {
+  sc_setup_reply reply = ask("GET", "/", NULL, 0);
   CHECK(reply.status == 200);
-  CHECK(reply.body == sc_microcode_page);
-  CHECK(reply.body_length == sc_microcode_page_bytes);
+  CHECK(reply.body == sc_microcode_page_gzip);
+  CHECK(reply.body_length == sc_microcode_page_gzip_bytes);
   CHECK(strcmp(reply.content_encoding, "gzip") == 0);
   CHECK(strncmp(reply.content_type, "text/html", 9) == 0);
-  /* gzip's magic */
-  CHECK(sc_microcode_page_bytes > 1000);
-  CHECK(sc_microcode_page[0] == 0x1f && sc_microcode_page[1] == 0x8b);
+  CHECK(sc_microcode_page_gzip_bytes > 1000);
+  CHECK(sc_microcode_page_gzip[0] == GZIP_MAGIC_FIRST &&
+        sc_microcode_page_gzip[1] == GZIP_MAGIC_SECOND);
   reply = ask("GET", "/?x=1", NULL, 0);
   CHECK(reply.status == 200);
+}
 
-  /* refusals: nothing stored */
-  reply = ask("POST", "/setup/microcode", image_a, 100);
+static void test_api_refusals_store_nothing(void) {
+  sc_setup_reply reply = ask("POST", "/setup/microcode", image_a, 100);
   check_reply(&reply, 400, "{\"error\":\"size\",\"size\":100}");
   memcpy(scratch, image_a, FT_MICROCODE_BYTES);
   scratch[1000] ^= 1;
   reply = ask("POST", "/setup/microcode", scratch, FT_MICROCODE_BYTES);
   check_reply(&reply, 422,
               "{\"error\":\"unknown\",\"sha256\":\"" SHA256_A_FLIPPED "\"}");
-  CHECK(ram.programs == 0);
+  CHECK(ram.program_calls == 0);
   CHECK(sc_microcode_takes_body("POST", "/setup/microcode"));
   CHECK(sc_microcode_takes_body("POST", "/setup/microcode?a"));
   CHECK(sc_microcode_takes_body("GET", "/setup/microcode") == false);
@@ -295,11 +304,13 @@ static void test_api(void) {
   check_reply(&reply, 405, "{\"error\":\"method not allowed\"}");
   reply = ask("POST", "/", NULL, 0);
   check_reply(&reply, 405, "{\"error\":\"method not allowed\"}");
+}
 
-  /* stored with no scanner: kept, not uploading, a probe asked */
+static void test_stored_with_no_scanner_is_kept_and_asks_a_probe(void) {
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_NONE, 0);
   CHECK(sc_microcode_is_probe_due(&state, 1) == false);
-  reply = ask("POST", "/setup/microcode", image_a, FT_MICROCODE_BYTES);
+  sc_setup_reply reply =
+    ask("POST", "/setup/microcode", image_a, FT_MICROCODE_BYTES);
   check_reply(&reply, 202,
               "{\"stored\":{\"sha256\":\"" SHA256_A
               "\",\"version\":\"synthetic A (tests only)\","
@@ -311,16 +322,20 @@ static void test_api(void) {
               "\",\"version\":\"synthetic A (tests only)\","
               "\"models\":\"the RAM flash\"},\"state\":\"idle\","
               "\"error\":null}");
-  /* it survives a reboot */
+}
+
+static void test_stored_image_survives_a_reboot(void) {
+  ft_microcode_match match;
   CHECK(sc_microcode_init(&state, &flash, TEST_LIST, TEST_COUNT, scratch,
                           &match) == SC_MICROCODE_LOADED);
   CHECK(sc_microcode_get_stored(&state) == &TEST_LIST[0]);
   CHECK(memcmp(scratch, image_a, FT_MICROCODE_BYTES) == 0);
+}
 
-  /* to the loader: uploading at once; no loader at the next probe ends
-   * it as failed */
+static void test_post_to_loader_uploads_at_once_and_fails_without_loader(void) {
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_LOADER, 10);
-  reply = ask("POST", "/setup/microcode", image_b, FT_MICROCODE_BYTES);
+  sc_setup_reply reply =
+    ask("POST", "/setup/microcode", image_b, FT_MICROCODE_BYTES);
   check_reply(&reply, 202,
               "{\"stored\":{\"sha256\":\"" SHA256_B
               "\",\"version\":\"synthetic B (tests only)\","
@@ -333,27 +348,59 @@ static void test_api(void) {
   reply = ask("GET", "/setup/microcode", NULL, 0);
   CHECK(strstr(body_text(&reply),
                "\"state\":\"failed\",\"error\":\"no scanner answered") != NULL);
-  /* an asked upload that meets the microcode running is over */
+}
+
+static void test_upload_that_meets_the_running_microcode_is_over(void) {
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_LOADER, 30);
-  reply = ask("POST", "/setup/microcode", image_b, FT_MICROCODE_BYTES);
+  sc_setup_reply reply =
+    ask("POST", "/setup/microcode", image_b, FT_MICROCODE_BYTES);
   CHECK(reply.status == 202);
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_RUNNING, 40);
   CHECK(sc_microcode_get_upload(&state) == SC_MICROCODE_IDLE);
-  /* the microcode runs: stored only */
-  reply = ask("POST", "/setup/microcode", image_a, FT_MICROCODE_BYTES);
+}
+
+static void test_post_while_the_microcode_runs_only_stores(void) {
+  sc_setup_reply reply =
+    ask("POST", "/setup/microcode", image_a, FT_MICROCODE_BYTES);
   CHECK(reply.status == 202);
   CHECK(strstr(body_text(&reply), "\"uploading\":false") != NULL);
+}
 
-  /* a failed upload's reason, escaped; non-ASCII bytes become '?' */
+static void test_failed_upload_reason_is_escaped_non_ascii_as_question(void) {
   sc_microcode_note_upload(&state, SC_MICROCODE_FAILED,
                            "product \"SCSI\\Loader\"\n\xe9", 50);
-  reply = ask("GET", "/setup/microcode", NULL, 0);
+  sc_setup_reply reply = ask("GET", "/setup/microcode", NULL, 0);
   CHECK(strstr(body_text(&reply),
                "\"error\":\"product \\\"SCSI\\\\Loader\\\"??\"}") != NULL);
+}
 
-  /* the flash fails: 500, the stored image stays */
+static void test_busy_reason_too_long_for_a_reply_says_reply_too_long(void) {
+  char reason[SC_MICROCODE_JSON_REPLY_MAX + 1];
+  memset(reason, 'x', sizeof reason - 1);
+  reason[sizeof reason - 1] = 0;
+  sc_setup_reply reply;
+  sc_microcode_refuse_busy(&state, reason, &reply);
+  check_reply(&reply, 409, "{\"error\":\"reply too long\"}");
+}
+
+static void test_failed_upload_error_is_cut_to_error_max(void) {
+  char error[SC_MICROCODE_ERROR_MAX + 50];
+  memset(error, 'e', sizeof error - 1);
+  error[sizeof error - 1] = 0;
+  sc_microcode_note_upload(&state, SC_MICROCODE_FAILED, error, 60);
+  sc_setup_reply reply = ask("GET", "/setup/microcode", NULL, 0);
+  const char* text = strstr(body_text(&reply), "\"error\":\"");
+  CHECK(text != NULL);
+  text += strlen("\"error\":\"");
+  CHECK(strspn(text, "e") == SC_MICROCODE_ERROR_MAX - 1);
+  CHECK(text[SC_MICROCODE_ERROR_MAX - 1] == '"');
+}
+
+static void test_flash_failure_is_500_and_the_stored_image_stays(void) {
+  ft_microcode_match match;
   ram.is_read_failing = true;
-  reply = ask("POST", "/setup/microcode", image_b, FT_MICROCODE_BYTES);
+  sc_setup_reply reply =
+    ask("POST", "/setup/microcode", image_b, FT_MICROCODE_BYTES);
   check_reply(&reply, 500, "{\"error\":\"cannot store the microcode\"}");
   ram.is_read_failing = false;
   CHECK(sc_microcode_get_stored(&state) == &TEST_LIST[0]);
@@ -361,15 +408,12 @@ static void test_api(void) {
   CHECK(memcmp(scratch, image_a, FT_MICROCODE_BYTES) == 0);
 }
 
-/* ---- the cadence ------------------------------------------------------ */
-
-static void test_cadence(void) {
+static void test_first_probe_at_once_then_every_probe_period_across_wrap(void) {
   flash_ram_init(&ram, &flash);
   ft_microcode_match match;
   sc_microcode_init(&state, &flash, TEST_LIST, TEST_COUNT, scratch, &match);
-  /* the first probe at once; then every SC_MICROCODE_PROBE_MS, also
-   * across the clock's wrap */
   uint32_t start = 0xFFFFF000u;
+  g_cadence_start_ms = start;
   CHECK(sc_microcode_is_probe_due(&state, start));
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_LOADER, start);
   CHECK(sc_microcode_is_probe_due(&state, start + 9999) == false);
@@ -377,18 +421,21 @@ static void test_cadence(void) {
   sc_microcode_ask_probe(&state);
   CHECK(sc_microcode_is_probe_due(&state, start + 1));
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_LOADER, start);
+}
 
-  /* nothing stored: no upload */
+static void test_nothing_stored_means_no_upload(void) {
+  uint32_t start = g_cadence_start_ms;
+  ft_microcode_match match;
   CHECK(sc_microcode_should_upload(&state, start) == false);
   CHECK(sc_microcode_store_save(&flash, image_a, FT_MICROCODE_BYTES, TEST_LIST,
                                 TEST_COUNT, &match) == SC_MICROCODE_SAVED);
   sc_microcode_init(&state, &flash, TEST_LIST, TEST_COUNT, scratch, &match);
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_LOADER, start);
   CHECK(sc_microcode_should_upload(&state, start));
+}
 
-  /* three failures, each retried SC_MICROCODE_RETRY_MS later; then not
-   * until the scanner was seen as something else */
-  uint32_t now = start;
+static void test_failures_retried_then_none_until_scanner_seen_otherwise(void) {
+  uint32_t now = g_cadence_start_ms;
   for(uint32_t attempt = 0; attempt < SC_MICROCODE_ATTEMPTS; attempt++) {
     CHECK(sc_microcode_should_upload(&state, now));
     sc_microcode_note_upload(&state, SC_MICROCODE_UPLOADING, NULL, now);
@@ -401,23 +448,34 @@ static void test_cadence(void) {
   CHECK(sc_microcode_should_upload(&state, now + 1000000) == false);
   sc_setup_reply reply = ask("GET", "/setup/microcode", NULL, 0);
   CHECK(strstr(body_text(&reply), "the microcode upload failed") != NULL);
-  /* power-cycled (nothing answers), back as the loader: tries again */
+  g_cadence_now_ms = now;
+}
+
+static void test_power_cycled_back_as_the_loader_tries_again(void) {
+  uint32_t now = g_cadence_now_ms;
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_NONE, now);
   sc_microcode_note_scanner(&state, SC_MICROCODE_SCANNER_LOADER, now);
   CHECK(sc_microcode_should_upload(&state, now));
-  /* a new image also gives the tries back */
+}
+
+static void test_new_image_gives_the_tries_back(void) {
+  uint32_t now = g_cadence_now_ms;
   for(uint32_t attempt = 0; attempt < SC_MICROCODE_ATTEMPTS; attempt++)
     sc_microcode_note_upload(&state, SC_MICROCODE_FAILED, "x", now);
   CHECK(sc_microcode_should_upload(&state, now + SC_MICROCODE_RETRY_MS) ==
         false);
-  reply = ask("POST", "/setup/microcode", image_b, FT_MICROCODE_BYTES);
+  sc_setup_reply reply =
+    ask("POST", "/setup/microcode", image_b, FT_MICROCODE_BYTES);
   CHECK(reply.status == 202);
   CHECK(sc_microcode_should_upload(&state, now));
-  /* done: the microcode runs, no upload */
+}
+
+static void test_running_microcode_needs_no_upload(void) {
+  uint32_t now = g_cadence_now_ms;
   sc_microcode_note_upload(&state, SC_MICROCODE_IDLE, NULL, now);
   CHECK(sc_microcode_get_scanner(&state) == SC_MICROCODE_SCANNER_RUNNING);
   CHECK(sc_microcode_should_upload(&state, now) == false);
-  reply = ask("GET", "/setup/microcode", NULL, 0);
+  sc_setup_reply reply = ask("GET", "/setup/microcode", NULL, 0);
   CHECK(strstr(body_text(&reply),
                "{\"scanner\":\"microcode\",\"stored\":{\"sha256\":\"" SHA256_B
                "\"") != NULL);
@@ -428,11 +486,32 @@ static void test_cadence(void) {
 int main(void) {
   make_images();
   test_round_trip();
+  test_copy_a_is_magic_then_image_and_nothing_else_touched();
+  test_second_image_goes_to_copy_b_and_copy_a_stays();
   test_refusals_write_nothing();
-  test_power_cut_keeps_old_image();
-  test_stale_image_not_used();
-  test_api();
-  test_cadence();
+  test_one_save_is_one_erase_and_257_page_programs();
+  test_power_cut_in_second_save_keeps_the_first_image_whole();
+  test_image_dropped_from_the_list_is_not_used();
+  test_loader_gets_no_dropped_image();
+  test_copy_changed_under_its_crc_is_never_read();
+  test_api_with_nothing_stored();
+  test_root_serves_the_gzipped_page();
+  test_api_refusals_store_nothing();
+  test_stored_with_no_scanner_is_kept_and_asks_a_probe();
+  test_stored_image_survives_a_reboot();
+  test_post_to_loader_uploads_at_once_and_fails_without_loader();
+  test_upload_that_meets_the_running_microcode_is_over();
+  test_post_while_the_microcode_runs_only_stores();
+  test_failed_upload_reason_is_escaped_non_ascii_as_question();
+  test_busy_reason_too_long_for_a_reply_says_reply_too_long();
+  test_failed_upload_error_is_cut_to_error_max();
+  test_flash_failure_is_500_and_the_stored_image_stays();
+  test_first_probe_at_once_then_every_probe_period_across_wrap();
+  test_nothing_stored_means_no_upload();
+  test_failures_retried_then_none_until_scanner_seen_otherwise();
+  test_power_cycled_back_as_the_loader_tries_again();
+  test_new_image_gives_the_tries_back();
+  test_running_microcode_needs_no_upload();
   printf("test_microcode: %d checks ok\n", ft_checks);
   return 0;
 }

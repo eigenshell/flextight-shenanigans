@@ -1,12 +1,5 @@
-# The forgejo-runner for this repo's CI: label "docker", each job a sibling
-# container on this host's Docker (node:26-trixie unless the job says).
 # Host networking for the runner and its jobs: the tailnet name of the
 # Forgejo server resolves through the host only.
-#
-# First start registers it (the token: Forgejo, site/org/repo settings,
-# Actions, Runners, "Create new runner"):
-#   FORGEJO_RUNNER_TOKEN=<token> docker compose up -d
-# Later starts reuse data/.runner; the token is not needed again.
 services:
   runner:
     image: code.forgejo.org/forgejo/runner:13.2.0

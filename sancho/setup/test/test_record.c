@@ -1,9 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_record: the header bytes and the CRC (pinned against zlib), the
- * newest valid copy wins (sequence order, also across the wrap), a
- * write goes to the older or broken copy, a power cut mid-write keeps
- * the old record, CRC damage falls back, wipe. On a RAM flash with NOR
- * rules (flash_ram.h). */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,13 +8,12 @@
 #include "test/flash_ram.h"
 #include "test/ftest.h"
 
-/* zlib.crc32 of the 16 header bytes of copy A's first write of "one"
- * (sequence 1, length 3) and "one" itself (Python, 2026-11-26) */
-#define ONE_CRC 0xdfcba283u
-/* the CRC-32 check value of "123456789" (every CRC-32 catalogue) */
-#define CHECK_CRC 0xcbf43926u
-/* a payload spanning several program pages */
-#define LONG_BYTES 3000
+#define ZLIB_CRC32_OF_COPY_A_HEADER_0_TO_15_AND_ONE 0xdfcba283u
+#define CATALOGUE_CRC32_OF_123456789 0xcbf43926u
+#define LONG_PAYLOAD_BYTES 3000
+#define LONG_RECORD_PAGES                                               \
+  ((SC_RECORD_HEADER_BYTES + LONG_PAYLOAD_BYTES + FLASH_RAM_PAGE - 1) / \
+   FLASH_RAM_PAGE)
 
 static flash_ram g_ram;
 static sc_flash g_flash;
@@ -32,20 +26,18 @@ static void fresh(void) {
   g_record.copy_bytes = 4096;
 }
 
-/* copy (0 = A, 1 = B)'s first byte in the RAM flash */
-static uint8_t* copy_bytes(uint32_t copy) {
-  return g_ram.bytes + g_record.offset + copy * g_record.copy_bytes;
+static uint8_t* copy_bytes(uint32_t copy_index) {
+  return g_ram.bytes + g_record.offset + copy_index * g_record.copy_bytes;
 }
 
-static uint32_t get_sequence(uint32_t copy) {
-  const uint8_t* at = copy_bytes(copy) + 8;
+static uint32_t get_sequence(uint32_t copy_index) {
+  const uint8_t* at = copy_bytes(copy_index) + 8;
   return (uint32_t)at[0] |
          ((uint32_t)at[1] << 8) |
          ((uint32_t)at[2] << 16) |
          ((uint32_t)at[3] << 24);
 }
 
-/* reads the record as text into out; returns what it found */
 static sc_record_found read_text(char* out, uint32_t capacity) {
   uint32_t length = 99;
   sc_record_found found =
@@ -60,10 +52,9 @@ static int32_t write_text(const char* text) {
                          (uint32_t)strlen(text));
 }
 
-/* a copy built by hand (not by sc_record_write): its header as the
- * table in sc_record.h says, CRC by zlib's rule */
-static void put_copy(uint32_t copy, uint32_t sequence, const char* text) {
-  uint8_t* at = copy_bytes(copy);
+static void put_copy_by_hand(uint32_t copy_index, uint32_t sequence,
+                             const char* text) {
+  uint8_t* at = copy_bytes(copy_index);
   uint32_t length = (uint32_t)strlen(text);
   memset(at, 0xFF, g_record.copy_bytes);
   memcpy(at, "SCRD", 4);
@@ -81,16 +72,15 @@ static void put_copy(uint32_t copy, uint32_t sequence, const char* text) {
   for(uint32_t i = 0; i < 4; i++) at[16 + i] = (uint8_t)(crc >> (8 * i));
 }
 
-static void test_crc(void) {
+static void test_crc32_matches_the_catalogue_and_chains_in_pieces(void) {
   const uint8_t* digits = (const uint8_t*)"123456789";
-  CHECK(sc_record_crc32(0, digits, 9) == CHECK_CRC);
-  /* in pieces: the same */
+  CHECK(sc_record_crc32(0, digits, 9) == CATALOGUE_CRC32_OF_123456789);
   uint32_t crc = sc_record_crc32(0, digits, 4);
-  CHECK(sc_record_crc32(crc, digits + 4, 5) == CHECK_CRC);
+  CHECK(sc_record_crc32(crc, digits + 4, 5) == CATALOGUE_CRC32_OF_123456789);
   CHECK(sc_record_crc32(0, digits, 0) == 0);
 }
 
-static void test_fits(void) {
+static void test_place_must_fit_sectors_pages_and_the_region(void) {
   fresh();
   CHECK(sc_record_fits(&g_record));
   CHECK(sc_record_capacity(&g_record) == 4096 - SC_RECORD_HEADER_BYTES);
@@ -108,7 +98,6 @@ static void test_fits(void) {
   CHECK(sc_record_fits(&bad));
   bad.offset = 0xFFFFF000u;
   CHECK(sc_record_fits(&bad) == false);
-  /* Part C's scanner section: 2 x 68 KiB at 0x10000 (plan S2) */
   bad.offset = 0x10000;
   bad.copy_bytes = 68 * 1024;
   CHECK(sc_record_fits(&bad));
@@ -122,7 +111,7 @@ static void test_fits(void) {
   CHECK(sc_record_write(&bad, (const uint8_t*)"x", 1) == -1);
 }
 
-static void test_header_bytes(void) {
+static void test_header_bytes_are_magic_format_sequence_length_crc(void) {
   fresh();
   char text[64];
   CHECK(read_text(text, sizeof text) == SC_RECORD_EMPTY);
@@ -131,50 +120,45 @@ static void test_header_bytes(void) {
                                      1,   0,   0,   0,   3, 0, 0, 0};
   CHECK(memcmp(copy_bytes(0), header, sizeof header) == 0);
   const uint8_t* crc = copy_bytes(0) + 16;
-  CHECK(crc[0] == (ONE_CRC & 0xFF));
-  CHECK(crc[1] == ((ONE_CRC >> 8) & 0xFF));
-  CHECK(crc[2] == ((ONE_CRC >> 16) & 0xFF));
-  CHECK(crc[3] == (ONE_CRC >> 24));
+  CHECK(crc[0] == (ZLIB_CRC32_OF_COPY_A_HEADER_0_TO_15_AND_ONE & 0xFF));
+  CHECK(crc[1] == ((ZLIB_CRC32_OF_COPY_A_HEADER_0_TO_15_AND_ONE >> 8) & 0xFF));
+  CHECK(crc[2] == ((ZLIB_CRC32_OF_COPY_A_HEADER_0_TO_15_AND_ONE >> 16) & 0xFF));
+  CHECK(crc[3] == (ZLIB_CRC32_OF_COPY_A_HEADER_0_TO_15_AND_ONE >> 24));
   CHECK(memcmp(copy_bytes(0) + 20, "one", 3) == 0);
-  /* the rest of the page stays erased, copy B is untouched */
   CHECK(copy_bytes(0)[23] == 0xFF);
   CHECK(copy_bytes(1)[0] == 0xFF);
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "one") == 0);
-  /* an empty payload is a record too */
   CHECK(write_text("") == 0);
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "") == 0);
   CHECK(g_ram.has_overprogram == false);
 }
 
-static void test_sequence_order(void) {
+static void test_newest_valid_copy_wins_by_sequence_even_across_wrap(void) {
   fresh();
   char text[64];
   CHECK(write_text("first") == 0);
   CHECK(write_text("second") == 0);
   CHECK(write_text("third") == 0);
-  /* A, B, A: each write goes to the older copy */
   CHECK(get_sequence(0) == 3);
   CHECK(get_sequence(1) == 2);
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "third") == 0);
   CHECK(g_ram.has_overprogram == false);
 
-  /* B newer than A only by sequence, not by place */
   fresh();
-  put_copy(0, 7, "seven");
-  put_copy(1, 8, "eight");
+  put_copy_by_hand(0, 7, "seven");
+  put_copy_by_hand(1, 8, "eight");
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "eight") == 0);
-  put_copy(0, 9, "nine");
+  put_copy_by_hand(0, 9, "nine");
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "nine") == 0);
 
-  /* across the wrap: 0 follows 0xFFFFFFFF */
   fresh();
-  put_copy(0, 0xFFFFFFFFu, "old");
-  put_copy(1, 0, "new");
+  put_copy_by_hand(0, 0xFFFFFFFFu, "old");
+  put_copy_by_hand(1, 0, "new");
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "new") == 0);
   CHECK(write_text("newer") == 0);
@@ -183,53 +167,46 @@ static void test_sequence_order(void) {
   CHECK(strcmp(text, "newer") == 0);
 }
 
-static void test_power_cut(void) {
-  char text[LONG_BYTES + 1];
+static void test_power_cut_mid_write_keeps_the_old_record(void) {
+  char text[LONG_PAYLOAD_BYTES + 1];
   uint8_t copy_a[4096];
 
-  /* cut on the first program of the second write (to B): its page
-   * lands half, so the new text must be longer than that half */
-  char new_text[201];
-  memset(new_text, 'n', 200);
-  new_text[200] = 0;
+  char text_longer_than_half_a_page[201];
+  memset(text_longer_than_half_a_page, 'n', 200);
+  text_longer_than_half_a_page[200] = 0;
   fresh();
   CHECK(write_text("old") == 0);
   memcpy(copy_a, copy_bytes(0), sizeof copy_a);
-  g_ram.programs_left = 0;
-  CHECK(write_text(new_text) == -1);
+  g_ram.programs_before_cut_or_no_cut = 0;
+  CHECK(write_text(text_longer_than_half_a_page) == -1);
   flash_ram_reboot(&g_ram);
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "old") == 0);
   CHECK(memcmp(copy_a, copy_bytes(0), sizeof copy_a) == 0);
-  /* the next write goes to the broken copy again, then reads */
-  CHECK(write_text(new_text) == 0);
+  CHECK(write_text(text_longer_than_half_a_page) == 0);
   CHECK(memcmp(copy_a, copy_bytes(0), sizeof copy_a) == 0);
   CHECK(get_sequence(1) == 2);
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
-  CHECK(strcmp(text, new_text) == 0);
+  CHECK(strcmp(text, text_longer_than_half_a_page) == 0);
 
-  /* cut mid-erase of the target */
   fresh();
   CHECK(write_text("old") == 0);
   CHECK(write_text("older-copy-goes") == 0);
-  g_ram.erases_left = 0;
+  g_ram.erases_before_cut_or_no_cut = 0;
   CHECK(write_text("lost") == -1);
   flash_ram_reboot(&g_ram);
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "older-copy-goes") == 0);
 
-  /* a long payload cut after two of its pages: torn third page */
-  for(uint32_t cut = 0; cut < 12; cut++) {
+  for(int32_t cut = 0; cut < LONG_RECORD_PAGES; cut++) {
     fresh();
-    char long_text[LONG_BYTES + 1];
-    for(uint32_t i = 0; i < LONG_BYTES; i++)
+    char long_text[LONG_PAYLOAD_BYTES + 1];
+    for(uint32_t i = 0; i < LONG_PAYLOAD_BYTES; i++)
       long_text[i] = (char)('a' + i % 26);
-    long_text[LONG_BYTES] = 0;
+    long_text[LONG_PAYLOAD_BYTES] = 0;
     CHECK(write_text("kept") == 0);
     memcpy(copy_a, copy_bytes(0), sizeof copy_a);
-    /* safe: cut is at most 11 */
-    g_ram.programs_left = (int32_t)cut;
-    /* 3020 bytes are 12 pages: a cut on any of them fails the write */
+    g_ram.programs_before_cut_or_no_cut = cut;
     CHECK(write_text(long_text) == -1);
     flash_ram_reboot(&g_ram);
     CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
@@ -242,41 +219,36 @@ static void test_power_cut(void) {
   }
 }
 
-static void test_crc_damage(void) {
+static void test_damaged_copy_falls_back_to_the_other(void) {
   char text[64];
   fresh();
   CHECK(write_text("alpha") == 0);
   CHECK(write_text("beta") == 0);
-  /* a payload bit in the newer copy (B): A is read */
   copy_bytes(1)[21] ^= 0x01;
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "alpha") == 0);
-  /* the next write repairs B, A stays */
   CHECK(write_text("gamma") == 0);
   CHECK(get_sequence(1) == 2);
   CHECK(memcmp(copy_bytes(0) + 20, "alpha", 5) == 0);
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "gamma") == 0);
-  /* the length field: longer than the copy, or just wrong */
   copy_bytes(1)[12] = 0xFF;
   copy_bytes(1)[13] = 0xFF;
   CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
   CHECK(strcmp(text, "alpha") == 0);
-  /* the magic, the format */
   copy_bytes(0)[0] = 'X';
   CHECK(read_text(text, sizeof text) == SC_RECORD_EMPTY);
   fresh();
   CHECK(write_text("alpha") == 0);
   copy_bytes(0)[4] = 2;
   CHECK(read_text(text, sizeof text) == SC_RECORD_EMPTY);
-  /* the CRC field itself */
   fresh();
   CHECK(write_text("alpha") == 0);
   copy_bytes(0)[19] ^= 0x80;
   CHECK(read_text(text, sizeof text) == SC_RECORD_EMPTY);
 }
 
-static void test_limits(void) {
+static void test_too_long_payload_or_failing_flash_fails(void) {
   char text[64];
   static uint8_t big[4096];
   fresh();
@@ -284,10 +256,8 @@ static void test_limits(void) {
   CHECK(sc_record_write(&g_record, big, 4096 - SC_RECORD_HEADER_BYTES) == 0);
   CHECK(sc_record_write(&g_record, big, 4096 - SC_RECORD_HEADER_BYTES + 1) ==
         -1);
-  /* found, but longer than the buffer */
   CHECK(read_text(text, sizeof text) == SC_RECORD_FAILED);
   CHECK(sc_record_write(&g_record, NULL, 1) == -1);
-  /* a flash that cannot read */
   fresh();
   CHECK(write_text("alpha") == 0);
   g_ram.is_read_failing = true;
@@ -298,10 +268,9 @@ static void test_limits(void) {
   CHECK(strcmp(text, "alpha") == 0);
 }
 
-static void test_wipe(void) {
+static void test_wipe_erases_both_copies_and_nothing_around(void) {
   char text[64];
   fresh();
-  /* the record at 0x10000, so the bytes around it can be watched */
   g_record.offset = 0x10000;
   memset(g_ram.bytes, 0x5A, 0x10000);
   memset(g_ram.bytes + 0x10000 + 2 * 4096, 0x5A, 4096);
@@ -316,14 +285,32 @@ static void test_wipe(void) {
   CHECK(get_sequence(0) == 1);
 }
 
+static void test_locate_points_at_the_newest_payload_in_place(void) {
+  uint32_t at = 99;
+  uint32_t length = 99;
+  fresh();
+  CHECK(sc_record_locate(&g_record, &at, &length) == SC_RECORD_EMPTY);
+  CHECK(at == 0 && length == 0);
+  CHECK(write_text("first") == 0);
+  CHECK(write_text("second") == 0);
+  CHECK(sc_record_locate(&g_record, &at, &length) == SC_RECORD_FOUND);
+  CHECK(at == g_record.copy_bytes + SC_RECORD_HEADER_BYTES);
+  CHECK(length == 6 && memcmp(g_ram.bytes + at, "second", 6) == 0);
+  sc_record bad = g_record;
+  bad.offset = 100;
+  CHECK(sc_record_locate(&bad, &at, &length) == SC_RECORD_FAILED);
+  CHECK(at == 0 && length == 0);
+}
+
 int main(void) {
-  test_crc();
-  test_fits();
-  test_header_bytes();
-  test_sequence_order();
-  test_power_cut();
-  test_crc_damage();
-  test_limits();
-  test_wipe();
+  test_crc32_matches_the_catalogue_and_chains_in_pieces();
+  test_place_must_fit_sectors_pages_and_the_region();
+  test_header_bytes_are_magic_format_sequence_length_crc();
+  test_newest_valid_copy_wins_by_sequence_even_across_wrap();
+  test_power_cut_mid_write_keeps_the_old_record();
+  test_damaged_copy_falls_back_to_the_other();
+  test_too_long_payload_or_failing_flash_fails();
+  test_wipe_erases_both_copies_and_nothing_around();
+  test_locate_points_at_the_newest_payload_in_place();
   return TEST_DONE();
 }

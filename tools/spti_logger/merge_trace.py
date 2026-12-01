@@ -1,27 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""merge_trace.py - interleave the ioctl and UI-event timelines.
-
-Both flextrace_ioctl.jsonl (ft_hook.dll) and flextrace_uiev.jsonl (uiev.exe)
-stamp records with t = GetTickCount() ms — the same system-wide clock — so
-the files interleave exactly and a UI action can be tied to the SCSI traffic
-it caused:
-
-    [t=61234] UIEV  mdown btn=l class=Button ctl=1042 wtext="Descreen"
-    [t=61235] SCSI  seq=12034 cdb=e0 ok=1 out_len=4   <- the apply that followed
-
-Usage: merge_trace.py TRACEDIR [--from T --to T] [--scsi-only|--uiev-only]
-  TRACEDIR: dir holding flextrace_ioctl.jsonl and flextrace_uiev.jsonl
-  --from/--to: only records with from <= t <= to (GetTickCount ms values)
-"""
 import json
 import sys
 from pathlib import Path
+
+SRB_CDB_OPCODE_OFFSET = 20
+UIEV_BEFORE_SCSI_IN_SAME_MS = 0
+SCSI_AFTER_UIEV_IN_SAME_MS = 1
 
 CDB_NAMES = {
     "12": "INQUIRY", "24": "STATUS?", "28": "READ(10)", "3c": "READ_BUF",
     "df": "VENDOR_POLL", "e0": "VENDOR_SET",
 }
+
+
+def by_get_tick_count_one_clock_in_every_process_then_source(record):
+    return (record[0], record[1])
 
 
 def load(path, kinds):
@@ -45,7 +39,8 @@ def load(path, kinds):
 
 def fmt_scsi(r):
     ih = r.get("in_head", "")
-    cdb = ih[40:42] if len(ih) >= 42 else "?"
+    hex_start = 2 * SRB_CDB_OPCODE_OFFSET
+    cdb = ih[hex_start:hex_start + 2] if len(ih) >= hex_start + 2 else "?"
     name = CDB_NAMES.get(cdb, "")
     s = f"seq={r['seq']} cdb={cdb}"
     if name:
@@ -87,12 +82,12 @@ def main():
     recs = []
     if not uiev_only:
         for r in load(d / "flextrace_ioctl.jsonl", ("scsi",)):
-            recs.append((r["t"], 1, "SCSI", r))
+            recs.append((r["t"], SCSI_AFTER_UIEV_IN_SAME_MS, "SCSI", r))
     if not scsi_only:
         for r in load(d / "flextrace_uiev.jsonl", ("mdown", "mup", "move", "wheel", "key", "title")):
-            recs.append((r["t"], 0, "UIEV", r))
+            recs.append((r["t"], UIEV_BEFORE_SCSI_IN_SAME_MS, "UIEV", r))
 
-    recs.sort(key=lambda x: (x[0], x[1]))  # uiev first within the same ms
+    recs.sort(key=by_get_tick_count_one_clock_in_every_process_then_source)
     n = 0
     for t, _, src, r in recs:
         if t0 is not None and t < t0:

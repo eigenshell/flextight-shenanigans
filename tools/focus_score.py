@@ -1,34 +1,15 @@
 #!/usr/bin/env python3
-"""focus_score: score one focus crop (ft's files: .raw, .raw.cal,
-.raw.txt) by region, for the focus search tests
-(notes/specs/2026-11-25-focus-search-design.md, Gate 1).
-
-Green channel only (no colour-row realignment needed). Two scores per
-region:
-  sobel  the page's metric today (ft_measure_sharpness): rms Sobel of the
-         3x3-box-denoised image over its mean
-  grain  differences of neighbours along the line, the sensor's noise
-         in such a difference taken out: sqrt(mean(d^2) - noise) /
-         mean, the noise each pair's difference variance over the
-         crop's own calibration lines (dark and white, linear in
-         signal): what the line's pixels share (flicker) cancels, as in
-         libft's ft_measure_grain_sharpness
-
-Regions (across, mm; the crop's band given as x0..x1):
-  picture  the frame's box, 0.5 mm in from its edges
-  rebate   outside the frame's box (0.3 mm out), holes and markings
-           masked: only pixels within 25 % of the region's median
-           transmittance, eroded
-  all      the whole band, base-masked the same way (a band in a gap
-           between frames: all base)
-
-  focus_score.py crop.raw --band X0,X1 [--frame FX0,FX1]   -> JSON
-"""
 import argparse
 import json
 import sys
 
 import numpy as np
+
+PICTURE_INSET_MM = 0.5
+REBATE_OUTSET_MM = 0.3
+BASE_TOLERANCE_OF_MEDIAN = 0.25
+BASE_ERODE_PX = 3
+SOBEL_EXTRA_ERODE_PX = 2
 
 
 def read_meta(path):
@@ -36,9 +17,7 @@ def read_meta(path):
         return dict(l.strip().split("=", 1) for l in f if "=" in l)
 
 
-def load(path):
-    """green transmittance (lines, px), the pair noise along the line
-    (dark, white: px - 1 each, transmittance units squared), meta"""
+def load_green_transmittance_pair_noise_and_meta(path):
     meta = read_meta(path)
     px = int(meta["px"])
     raw = np.fromfile(path, "<u2")
@@ -56,10 +35,11 @@ def load(path):
     span = np.maximum(white - dark, 1.0)
     t = (raw - dark) / span
 
-    def pairs(lines):
+    def neighbour_difference_variance(lines):
         d = lines[:, 1:] / span[1:] - lines[:, :-1] / span[:-1]
         return d.var(0, ddof=1) if len(lines) > 1 else 0 * d[0]
-    return t, (pairs(dark_lines), pairs(white_lines)), meta
+    return t, (neighbour_difference_variance(dark_lines),
+               neighbour_difference_variance(white_lines)), meta
 
 
 def box3(a):
@@ -83,14 +63,13 @@ def erode(keep, r):
 
 
 def sobel_score(t, keep):
-    """the page's metric over the kept pixels (eroded 2 more)"""
     d = box3(t)
     p = np.pad(d, 1, mode="edge")
     h, w = d.shape
     s = lambda i, j: p[i:i + h, j:j + w]
     gx = (s(0, 2) + 2 * s(1, 2) + s(2, 2)) - (s(0, 0) + 2 * s(1, 0) + s(2, 0))
     gy = (s(2, 0) + 2 * s(2, 1) + s(2, 2)) - (s(0, 0) + 2 * s(0, 1) + s(0, 2))
-    k = erode(keep, 2)
+    k = erode(keep, SOBEL_EXTRA_ERODE_PX)
     if k.sum() < 100:
         return None
     m = t[k].mean()
@@ -98,8 +77,6 @@ def sobel_score(t, keep):
 
 
 def grain_score(t, noise, keep):
-    """differences of neighbours along the line over kept pairs, the
-    pairs' noise (calibration) taken out"""
     dark_pairs, white_pairs = noise
     k = keep[:, 1:] & keep[:, :-1]
     n = int(k.sum())
@@ -119,26 +96,26 @@ def grain_score(t, noise, keep):
             "mean_t": m, "pixels": int(keep.sum())}
 
 
-def base_keep(t, cols):
-    """the base pixels of these columns: within 25 % of their median
-    transmittance (no holes, no markings), eroded 3 px"""
+def base_pixels_of_columns(t, cols):
     keep = np.zeros(t.shape, bool)
     keep[:, cols] = True
     if keep.sum() < 100:
         return keep
     med = np.median(t[keep])
-    keep &= np.abs(t - med) < 0.25 * med
-    return erode(keep, 3)
+    keep &= np.abs(t - med) < BASE_TOLERANCE_OF_MEDIAN * med
+    return erode(keep, BASE_ERODE_PX)
 
 
 def score(path, band, frame=None):
-    t, noise, meta = load(path)
+    t, noise, meta = load_green_transmittance_pair_noise_and_meta(path)
     px = t.shape[1]
     x = band[0] + (np.arange(px) + 0.5) * (band[1] - band[0]) / px
     regions = {"all": np.ones(px, bool)}
     if frame is not None:
-        regions["picture"] = (x > frame[0] + 0.5) & (x < frame[1] - 0.5)
-        regions["rebate"] = (x < frame[0] - 0.3) | (x > frame[1] + 0.3)
+        regions["picture"] = ((x > frame[0] + PICTURE_INSET_MM)
+                              & (x < frame[1] - PICTURE_INSET_MM))
+        regions["rebate"] = ((x < frame[0] - REBATE_OUTSET_MM)
+                             | (x > frame[1] + REBATE_OUTSET_MM))
     out = {"lines": int(t.shape[0]), "px": px, "ppi": meta.get("ppi"),
            "bin": meta.get("bin")}
     for name, cols in regions.items():
@@ -147,7 +124,7 @@ def score(path, band, frame=None):
             keep[:, cols] = True
             keep = erode(keep, 2)
         else:
-            keep = base_keep(t, cols)
+            keep = base_pixels_of_columns(t, cols)
         g = grain_score(t, noise, keep) if keep.sum() >= 100 else None
         if g is not None:
             g["sobel"] = sobel_score(t, keep)

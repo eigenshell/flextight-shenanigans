@@ -10,9 +10,8 @@
 #include "ft_focusmap.h"
 #include "sc_thread.h"
 
-/* reason holds an ft_err's whole message (compile-time check) */
-typedef char
-  reason_fits[sizeof(((ft_err*)0)->message) == SC_FOCUSMAP_REASON_MAX ? 1 : -1];
+typedef char reason_holds_an_ft_err_whole_message
+  [sizeof(((ft_err*)0)->message) == SC_FOCUSMAP_REASON_MAX ? 1 : -1];
 
 void sc_focusmap_init(sc_focusmap* focusmap, sc_focusmap_store* store,
                       void* store_context) {
@@ -39,15 +38,15 @@ sc_focusmap_origin sc_focusmap_load(sc_focusmap* focusmap, const char* text,
   if(text == NULL) {
     ft_clear_focusmap(&focusmap->map);
     focusmap->origin = SC_FOCUSMAP_MISSING;
-  } else if(length > FT_FOCUSMAP_TEXT_MAX) {
+  } else if(length > FT_FOCUSMAP_TEXT_BYTES) {
     ft_clear_focusmap(&focusmap->map);
-    ft_fail(&error, "focusmap: longer than %d bytes", FT_FOCUSMAP_TEXT_MAX);
+    ft_fail(&error, "focusmap: longer than %d bytes", FT_FOCUSMAP_TEXT_BYTES);
     memcpy(reason, error.message, SC_FOCUSMAP_REASON_MAX);
-    focusmap->origin = SC_FOCUSMAP_CORRUPT;
+    focusmap->origin = SC_FOCUSMAP_CORRUPT_STARTED_EMPTY;
   } else if(ft_parse_focusmap(&focusmap->map, text, length, &error) !=
             FT_FOCUSMAP_OK) {
     memcpy(reason, error.message, SC_FOCUSMAP_REASON_MAX);
-    focusmap->origin = SC_FOCUSMAP_CORRUPT;
+    focusmap->origin = SC_FOCUSMAP_CORRUPT_STARTED_EMPTY;
   } else {
     focusmap->origin = SC_FOCUSMAP_LOADED;
   }
@@ -97,7 +96,6 @@ size_t sc_focusmap_text_piece(sc_focusmap* focusmap, uint32_t* next,
   size_t length = 0;
   out[0] = 0;
   sc_lock_take(&focusmap->lock);
-  /* a record with no line gives none: the next one */
   while(length == 0 && *next <= focusmap->map.trust_count) {
     length = ft_format_focusmap_piece(&focusmap->map, *next, out);
     (*next)++;
@@ -110,7 +108,7 @@ sc_focusmap_status sc_focusmap_get_status(sc_focusmap* focusmap) {
   sc_focusmap_status status;
   sc_lock_take(&focusmap->lock);
   status.origin = focusmap->origin;
-  status.records = focusmap->map.trust_count;
+  status.holder_bucket_records = focusmap->map.trust_count;
   status.is_dirty = focusmap->is_dirty;
   status.is_store_failed = focusmap->is_store_failed;
   sc_lock_give(&focusmap->lock);

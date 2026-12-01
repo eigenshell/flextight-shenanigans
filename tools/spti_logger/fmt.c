@@ -1,18 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/*
- * fmt.c - JSONL record formatter (pure C90, no libc beyond <stddef.h>).
- */
 #include "fmt.h"
 
-/* ---- tiny append helpers (no libc) ------------------------------------ */
+#define RECORD_SCRATCH_BYTES 540
 
-static char* ft_str(char* p, const char* s) {
+static char* append_string(char* p, const char* s) {
   while(*s) *p++ = *s++;
   return p;
 }
 
-/* lowercase hex, no leading zeros ("0" for zero) */
-static char* ft_hex(char* p, unsigned long v) {
+static char* append_hex_without_leading_zeros(char* p, unsigned long v) {
   char tmp[2 * sizeof(unsigned long)];
   int n = 0;
   int i;
@@ -29,7 +25,7 @@ static char* ft_hex(char* p, unsigned long v) {
   return p;
 }
 
-static char* ft_dec(char* p, size_t v) {
+static char* append_decimal(char* p, size_t v) {
   char tmp[3 * sizeof(size_t)];
   int n = 0;
   int i;
@@ -45,8 +41,7 @@ static char* ft_dec(char* p, size_t v) {
   return p;
 }
 
-/* n bytes -> 2n lowercase hex chars */
-static char* ft_bytes(char* p, const unsigned char* b, size_t n) {
+static char* append_bytes_as_hex(char* p, const unsigned char* b, size_t n) {
   static const char hd[] = "0123456789abcdef";
   size_t i;
   for(i = 0; i < n; i++) {
@@ -56,53 +51,50 @@ static char* ft_bytes(char* p, const unsigned char* b, size_t n) {
   return p;
 }
 
-/* ---- public API -------------------------------------------------------- */
-
-int ft_fmt_ioctl_record(char* buf, size_t cap, unsigned long h_device,
-                        unsigned long seq, unsigned long tick,
-                        unsigned long io_code, size_t in_len,
-                        const unsigned char* in_head, size_t in_head_len,
-                        int success, size_t out_len,
+int ft_fmt_ioctl_record(char* record_buffer, size_t record_capacity_bytes,
+                        unsigned long h_device, unsigned long seq,
+                        unsigned long tick_count_ms, unsigned long io_code,
+                        size_t in_len, const unsigned char* in_head,
+                        size_t in_head_len, int success, size_t out_len,
                         const unsigned char* out_head, size_t out_head_len) {
-  /* worst case: 2*8 hex + 3*10 dec + 2*128 head + ~80 punctuation + NUL */
-  char tmp[540];
+  char tmp[RECORD_SCRATCH_BYTES];
   char* p = tmp;
 
   if(in_head == (const unsigned char*)0)
     in_head_len = 0;
-  else if(in_head_len > FT_MAX_HEAD)
-    in_head_len = FT_MAX_HEAD;
+  else if(in_head_len > FT_HEAD_CAPTURE_BYTES)
+    in_head_len = FT_HEAD_CAPTURE_BYTES;
   if(out_head == (const unsigned char*)0)
     out_head_len = 0;
-  else if(out_head_len > FT_MAX_HEAD)
-    out_head_len = FT_MAX_HEAD;
+  else if(out_head_len > FT_HEAD_CAPTURE_BYTES)
+    out_head_len = FT_HEAD_CAPTURE_BYTES;
 
-  p = ft_str(p, "{\"h\":\"0x");
-  p = ft_hex(p, h_device);
-  p = ft_str(p, "\",\"seq\":");
-  p = ft_dec(p, (size_t)seq);
-  p = ft_str(p, ",\"t\":");
-  p = ft_dec(p, (size_t)tick);
-  p = ft_str(p, ",\"code\":\"0x");
-  p = ft_hex(p, io_code);
-  p = ft_str(p, "\",\"in_len\":");
-  p = ft_dec(p, in_len);
-  p = ft_str(p, ",\"in_head\":\"");
-  p = ft_bytes(p, in_head, in_head_len);
-  p = ft_str(p, "\",\"ok\":");
+  p = append_string(p, "{\"h\":\"0x");
+  p = append_hex_without_leading_zeros(p, h_device);
+  p = append_string(p, "\",\"seq\":");
+  p = append_decimal(p, (size_t)seq);
+  p = append_string(p, ",\"t\":");
+  p = append_decimal(p, (size_t)tick_count_ms);
+  p = append_string(p, ",\"code\":\"0x");
+  p = append_hex_without_leading_zeros(p, io_code);
+  p = append_string(p, "\",\"in_len\":");
+  p = append_decimal(p, in_len);
+  p = append_string(p, ",\"in_head\":\"");
+  p = append_bytes_as_hex(p, in_head, in_head_len);
+  p = append_string(p, "\",\"ok\":");
   *p++ = success ? '1' : '0';
-  p = ft_str(p, ",\"out_len\":");
-  p = ft_dec(p, out_len);
-  p = ft_str(p, ",\"out_head\":\"");
-  p = ft_bytes(p, out_head, out_head_len);
-  p = ft_str(p, "\"}");
+  p = append_string(p, ",\"out_len\":");
+  p = append_decimal(p, out_len);
+  p = append_string(p, ",\"out_head\":\"");
+  p = append_bytes_as_hex(p, out_head, out_head_len);
+  p = append_string(p, "\"}");
 
   {
     size_t len = (size_t)(p - tmp);
     size_t i;
-    if(len + 1 > cap) return -1;
-    for(i = 0; i < len; i++) buf[i] = tmp[i];
-    buf[len] = '\0';
+    if(len + 1 > record_capacity_bytes) return -1;
+    for(i = 0; i < len; i++) record_buffer[i] = tmp[i];
+    record_buffer[len] = '\0';
     return (int)len;
   }
 }

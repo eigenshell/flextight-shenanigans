@@ -2,20 +2,6 @@
 #ifndef SC_QUEUE_H
 #define SC_QUEUE_H
 
-/* The task queue: Sancho owns the scanner and runs the tasks the page
- * posts, one window each, in order, on one executor thread. A static
- * FIFO of SC_QUEUE_SLOTS; no HTTP and no file paths in here: outputs go
- * through the caller's functions, each ended task that ran into the
- * caller's ledger (sc_ledger.h, RAM only), the clock is injected, and
- * the scanner itself sits behind sc_queue_scanner (sc_window and
- * sc_park by default) so the tests can run without one.
- *
- * States: queued -> running -> done | failed | stopped; a focus sweep
- * goes running -> waiting (the page scores the crops) -> running (the
- * page answered) or failed ("no focus answer" after SC_FOCUS_ANSWER_MS).
- * A waiting task holds the head of the queue: nothing behind it runs
- * until it is answered, times out or is deleted. */
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -29,185 +15,93 @@
 #include "sc_thread.h"
 #include "sc_window.h"
 
-/* tasks the queue holds, ended ones included */
 #define SC_QUEUE_SLOTS 32
-/* strips in one job (the tasks since the queue was last empty) */
 #define SC_QUEUE_STRIPS 8
-/* then = wait: hold the position this long for the next task */
 #define SC_QUEUE_HOLD_MS 30000
-/* a waiting task fails ("no focus answer") after this long */
 #define SC_FOCUS_ANSWER_MS 30000
-/* focus crops per task, every sweep together */
 #define SC_FOCUS_CROPS_MAX 8
-/* the hold before each scan of a task (ft's job crops and windows) */
 #define SC_QUEUE_SCAN_HOLD_MS 3000
-/* after a failed park, the next try comes no sooner than this */
 #define SC_QUEUE_PARK_RETRY_MS 5000
-/* the executor thread looks again at least this often */
-#define SC_QUEUE_TICK_MS 250
-/* the opaque frames text, NUL included */
-#define SC_TASK_FRAMES_MAX 64
-/* a failed or stopped task's reason, NUL included */
-#define SC_REASON_MAX 256
-/* "no task" (ids start at 1) */
+#define SC_QUEUE_EXECUTOR_RECHECK_MS 250
+#define SC_TASK_FRAMES_TEXT_BYTES 64
+#define SC_REASON_TEXT_BYTES 256
 #define SC_NO_TASK 0
+#define SC_QUEUE_WINDOW_CROP 0
 
-/* After the task. */
-typedef enum {
-  /* hold the position up to SC_QUEUE_HOLD_MS for the next task */
-  SC_THEN_WAIT,
-  /* park at once */
-  SC_THEN_HOME
-} sc_task_then;
+typedef enum { SC_THEN_WAIT, SC_THEN_HOME } sc_task_then;
 
-/* How a task finds its focus. */
-typedef enum {
-  /* a preview: none */
-  SC_FOCUS_NONE,
-  /* scan the window at offset */
-  SC_FOCUS_OFFSET,
-  /* scan the crop once per sweep offset, then wait for the page */
-  SC_FOCUS_SWEEP
-} sc_focus_form;
+typedef enum { SC_FOCUS_NONE, SC_FOCUS_OFFSET, SC_FOCUS_SWEEP } sc_focus_form;
 
-/* A task's focus, or the page's answer to a waiting task. */
 typedef struct sc_focus {
-  /* which of the fields below count */
   sc_focus_form form;
-  /* SC_FOCUS_OFFSET: optics steps on the focus curve's CCD and lens */
-  int64_t offset;
-  /* SC_FOCUS_SWEEP: the offsets, scanned in this order */
+  int64_t offset_from_curve_steps;
   int64_t sweep[SC_FOCUS_CROPS_MAX];
-  /* how many of sweep count (1..SC_FOCUS_CROPS_MAX) */
   uint32_t sweep_count;
-  /* SC_FOCUS_SWEEP in a task: the crop band, um (the window's ppi and
-   * bin); an answer's sweep reuses the task's crop */
   int32_t crop_x_um, crop_y_um, crop_w_um, crop_h_um;
 } sc_focus;
 
-/* A task as the page posts it (ftwebd parses the JSON into this). */
 typedef struct sc_task {
-  /* the scan it belongs to: a label only (the page's scan id; Sancho
-   * keeps no folder for it) */
-  char strip[SC_TASK_NAME_MAX];
-  /* preview or share */
+  char strip_label[SC_TASK_NAME_MAX];
   sc_task_kind kind;
-  /* unique per strip; outputs are named after it */
   char name[SC_TASK_NAME_MAX];
-  /* share: the window (its focus_offset is not used: the offset comes
-   * from focus) */
   sc_window window;
-  /* share: offset or sweep; preview: none */
   sc_focus focus;
-  /* opaque to Sancho, echoed in the snapshot: digits, ',' and ' ' only
-   * ("3, 4"; the page's [3,4] without its brackets); "" for none */
-  char frames[SC_TASK_FRAMES_MAX];
-  /* after the task */
+  char frames[SC_TASK_FRAMES_TEXT_BYTES];
   sc_task_then then;
 } sc_task;
 
-/* One line of the snapshot. */
 typedef struct sc_task_status {
-  /* the task's id (1..) */
   uint32_t id;
-  /* as posted */
-  char strip[SC_TASK_NAME_MAX];
+  char strip_label[SC_TASK_NAME_MAX];
   char name[SC_TASK_NAME_MAX];
-  char frames[SC_TASK_FRAMES_MAX];
+  char frames[SC_TASK_FRAMES_TEXT_BYTES];
   sc_task_kind kind;
-  /* where it is */
   sc_task_state state;
-  /* failed or stopped: why; else "" */
-  char reason[SC_REASON_MAX];
-  /* focus crops scanned so far */
+  char reason[SC_REASON_TEXT_BYTES];
   uint32_t crops_done;
 } sc_task_status;
 
-/* The queue as a whole, with the snapshot. */
 typedef struct sc_queue_status {
-  /* the revision the snapshot belongs to (sc_queue_wait_for_change) */
   uint64_t revision;
-  /* the last park failed: the scanner may not be parked. The executor
-   * tries again every SC_QUEUE_PARK_RETRY_MS, and no queued task starts
-   * (none fails either) until a park succeeds, which clears it. Every
-   * change of it moves the revision */
   bool is_park_failed;
 } sc_queue_status;
 
-/* What sc_queue_add did. */
 typedef enum {
-  /* queued; *id is its id */
   SC_ADD_QUEUED,
-  /* a field is malformed (422; reason says which) */
-  SC_ADD_BAD,
-  /* sc_plan_window refused the window or a sweep crop (422; reason is
-   * its message) */
-  SC_ADD_UNSAFE,
-  /* the strip has a queued, running, waiting or done task of that name
-   * (409) */
+  SC_ADD_MALFORMED_FIELD,
+  SC_ADD_UNSAFE_WINDOW,
   SC_ADD_NAME_EXISTS,
-  /* every slot holds a task that has not ended, or the job has
-   * SC_QUEUE_STRIPS strips and this is another one (507; reason says
-   * which: "queue full" or "too many strips") */
   SC_ADD_FULL
 } sc_add_result;
 
-/* What sc_queue_answer_focus did. */
 typedef enum {
-  /* accepted: the executor scans the window or the new crops */
   SC_ANSWER_ACCEPTED,
-  /* no such task (404) */
-  SC_ANSWER_UNKNOWN,
-  /* the task is not waiting (409) */
+  SC_ANSWER_NO_SUCH_TASK,
   SC_ANSWER_NOT_WAITING,
-  /* the answer is not an offset or a 1..8 offset sweep (422) */
-  SC_ANSWER_BAD,
-  /* more than SC_FOCUS_CROPS_MAX crops in all (422) */
+  SC_ANSWER_MALFORMED,
   SC_ANSWER_TOO_MANY_CROPS,
-  /* sc_plan_window refused the offset (422; reason is its message) */
-  SC_ANSWER_UNSAFE
+  SC_ANSWER_UNSAFE_OFFSET
 } sc_answer_result;
 
-/* What sc_queue_delete did. */
 typedef enum {
-  /* it was queued or had ended: gone from the queue */
   SC_DELETE_DROPPED,
-  /* it was running or waiting: abort asked. It is being stopped, then
-   * the scanner parks; but a scan that had already finished is not
-   * undone: the final state is the snapshot's (see sc_queue_delete) */
   SC_DELETE_STOPPING,
-  /* no such task (404) */
-  SC_DELETE_UNKNOWN
+  SC_DELETE_NO_SUCH_TASK
 } sc_delete_result;
 
-/* What one sc_queue_step did. */
 typedef enum {
-  /* nothing to do (parked, or nothing ever ran) */
   SC_STEP_IDLE,
-  /* a task ran: scans, and maybe it ended */
   SC_STEP_RAN,
-  /* the head task waits for its focus answer */
   SC_STEP_WAITING,
-  /* then = wait: holding the position for the next task */
   SC_STEP_HOLDING,
-  /* parked the scanner */
   SC_STEP_PARKED,
-  /* ended the job (sc_queue_end_job): aborted, cleared, parked */
   SC_STEP_ENDED_JOB,
-  /* ran the job posted (sc_queue_post_job) */
   SC_STEP_JOB,
-  /* a park failed (sc_queue_status.is_park_failed), or failed again: no
-   * task starts until a park succeeds; the next try comes
-   * SC_QUEUE_PARK_RETRY_MS after the last one */
   SC_STEP_PARK_FAILED
 } sc_step_result;
 
-/* ms from a monotonic clock (io_now_ms); differences wrap safely */
 typedef uint32_t sc_clock_function(void* context);
 
-/* The scanner behind the queue; NULL members: sc_scan_window,
- * sc_scan_preview and sc_park. Called without the queue's lock (park
- * also from sc_queue_stop); park: 0, or nonzero when it failed. */
 typedef sc_window_outcome sc_window_scanner(
   void* context, const sc_window* window, int64_t keep_lines, uint32_t hold_ms,
   const sc_task_context* task, sc_scan_result* result);
@@ -217,20 +111,12 @@ typedef sc_window_outcome sc_preview_scanner(void* context, int64_t keep_lines,
                                              sc_scan_result* result);
 typedef int32_t sc_parker(void* context, sc_message_function* message);
 typedef struct sc_queue_scanner {
-  /* handed to each function */
   void* context;
-  sc_window_scanner* scan_window;
-  sc_preview_scanner* scan_preview;
-  sc_parker* park;
+  sc_window_scanner* scan_window_or_null;
+  sc_preview_scanner* scan_preview_or_null;
+  sc_parker* park_or_null;
 } sc_queue_scanner;
 
-/* The caller's outputs. crop 0 is the task's window (or preview); crop
- * k = 1..SC_FOCUS_CROPS_MAX is its k-th focus crop (<name>_f<k>). open,
- * close and progress run on the executor without the queue's lock.
- * open: fills sinks for that scan (scan_begin and hook may stay
- * empty); 0, or -1: the task fails ("output: cannot open").
- * close: after the scan; keep false: the scan did not finish, delete
- * what it wrote. */
 typedef int32_t sc_output_open(void* context, uint32_t id, const sc_task* task,
                                uint32_t crop, sc_scan_sinks* sinks);
 typedef void sc_output_close(void* context, uint32_t id, const sc_task* task,
@@ -242,189 +128,104 @@ typedef void sc_output_close(void* context, uint32_t id, const sc_task* task,
  * does not nest: that deadlocks), and must not block for long (every
  * HTTP request waits for the lock meanwhile). */
 typedef void sc_output_discard(void* context, uint32_t id, const sc_task* task);
-/* A running task's progress: FT_PROGRESS_CALIBRATION and
- * FT_PROGRESS_LINES (sc_window) and FT_PROGRESS_FOCUS (crop k = step,
- * before each focus crop). */
 typedef void sc_task_progress(void* context, uint32_t id,
                               const ft_progress* event);
 typedef struct sc_queue_outputs {
-  /* handed to each function */
   void* context;
   sc_output_open* open;
   sc_output_close* close;
   sc_output_discard* discard;
-  /* NULL: no progress */
   sc_task_progress* progress;
 } sc_queue_outputs;
 
-/* A job for the executor (sc_queue_post_job). */
 typedef void sc_queue_job_function(void* context);
 
-/* What the queue is given once. */
 typedef struct sc_queue_config {
   /* told of each change (the revision moved), with the queue's lock
    * held: it may only signal (a byte down a pipe), never call back in;
    * NULL: no one */
   void (*changed)(void* context);
   void* changed_context;
-  /* the focus curve (focus.txt, read by the caller) */
   const ft_lens* lens;
-  /* lamp level for every scan (ft's jobs: 255) */
   int32_t lamp;
-  /* the least hold of the process's first scan (a cold lamp) */
   uint32_t first_hold_ms;
-  /* the outputs (open and close needed) */
   sc_queue_outputs outputs;
-  /* the scanner; members NULL: the real one */
   sc_queue_scanner scanner;
   /* where each ended task that ran gets its record; NULL: no ledger.
    * Added to with the queue's lock held (the ledger's own lock after
    * it) */
   sc_ledger* ledger;
-  /* the monotonic clock; NULL: io_now_ms */
-  sc_clock_function* now_ms;
-  /* handed to now_ms */
+  sc_clock_function* monotonic_ms_or_null;
   void* clock_context;
-  /* what the scans say; NULL: silent */
   sc_message_function* message;
 } sc_queue_config;
 
-/* What the executor still has to do for a task. */
-typedef enum {
-  /* nothing: it waits, or has ended */
-  SC_PHASE_NONE,
-  /* scan the pending sweep crops */
-  SC_PHASE_SWEEP,
-  /* scan the window (or the preview) */
-  SC_PHASE_WINDOW
-} sc_task_phase;
+typedef enum { SC_PHASE_NONE, SC_PHASE_SWEEP, SC_PHASE_WINDOW } sc_task_phase;
 
-/* One slot (the queue's own; read through sc_queue_snapshot). */
 typedef struct sc_queue_slot {
-  /* holds a task */
   bool is_used;
-  /* the task's id */
   uint32_t id;
-  /* the task as posted */
   sc_task task;
-  /* where it is */
   sc_task_state state;
-  /* failed or stopped: why */
   sc_end_reason reason;
-  /* what the executor does next */
   sc_task_phase phase;
-  /* the sweep to scan: offsets and how many */
-  int64_t pending[SC_FOCUS_CROPS_MAX];
-  uint32_t pending_count;
-  /* the crops scanned so far */
+  int64_t pending_sweep_offsets[SC_FOCUS_CROPS_MAX];
+  uint32_t pending_sweep_count;
   uint32_t crops_done;
-  /* the window's offset (from the task, or the answer) */
-  int64_t window_offset;
-  /* the window (or preview) was scanned to its end (the ledger's
-   * SC_LEDGER_WHOLE) */
+  int64_t window_focus_offset;
   bool is_window_whole;
-  /* when it began to wait */
   uint32_t waiting_since_ms;
-  /* delete asked while running or waiting */
   bool is_delete_asked;
-  /* it ran at least once (gets a ledger record when it ends) */
   bool has_run;
-  /* order of ending (the oldest ended slot is reused first) */
   uint64_t ended_order;
 } sc_queue_slot;
 
-/* One strip of the job: its tasks since the queue was last empty (a
- * job holds SC_QUEUE_STRIPS strips at most). */
 typedef struct sc_queue_strip {
-  /* holds a strip */
   bool is_used;
-  /* the strip's name */
   char name[SC_TASK_NAME_MAX];
-  /* its tasks added (a queued one dropped is taken off again; an ended
-   * one deleted still counts) */
-  uint32_t total;
+  uint32_t task_count;
 } sc_queue_strip;
 
-/* The queue. The caller owns the struct (static storage is fine). */
 typedef struct sc_queue {
-  /* as given to sc_queue_init */
   sc_queue_config config;
-  /* the FIFO, in id order (not slot order) */
   sc_queue_slot slots[SC_QUEUE_SLOTS];
-  /* the next task's id */
   uint32_t next_id;
-  /* counts every change (sc_queue_wait_for_change) */
   uint64_t revision;
-  /* counts endings (ended_order) */
   uint64_t ended_count;
-  /* the running scan's abort flag (sc_task_context.abort). One writer
-   * at a time, under the lock: set to 1 while a task runs (delete, end of
-   * job, stop), cleared only by the executor before a task starts. The
-   * scan reads it through *abort without the lock, by design: the same
-   * volatile-int contract as ft's signal-set g_abort (C99, no stdatomic,
-   * cl builds it) */
+  /* the running scan's abort flag (sc_task_context.abort_flag_or_null). One
+   * writer at a time, under the lock: set to 1 while a task runs (delete, end
+   * of job, stop), cleared only by the executor before a task starts. The scan
+   * reads it through *abort without the lock, by design: the same volatile-int
+   * contract as ft's signal-set g_abort (C99, no stdatomic, cl builds it) */
   volatile int abort;
-  /* sc_queue_end_job asked */
   bool is_end_job_asked;
-  /* the job being ended holds the tasks with ids below this (the
-   * next_id when sc_queue_end_job was asked); later ones are the next
-   * job's */
-  uint32_t end_before_id;
-  /* the job's strips, in the order they first came; cleared when the
-   * queue goes empty */
+  uint32_t next_job_first_id;
   sc_queue_strip strips[SC_QUEUE_STRIPS];
-  /* then = wait: holding since hold_since_ms */
   bool is_holding;
   uint32_t hold_since_ms;
-  /* the scanner moved since it last parked (stays set when a park
-   * fails) */
   bool needs_park;
-  /* the last park failed (sc_queue_status.is_park_failed) */
   bool is_park_failed;
-  /* when the last park was tried (the retry's clock) */
   uint32_t park_tried_ms;
-  /* the executor thread: running, asked to stop */
   bool is_thread_running, is_stop_asked;
-  /* the executor thread */
   sc_thread thread;
-  /* the job posted, not run yet (NULL: none) */
-  sc_queue_job_function* job;
-  void* job_context;
-  /* guards everything above */
+  sc_queue_job_function* posted_job;
+  void* posted_job_context;
   sc_lock lock;
 } sc_queue;
 
-/* An empty queue with config (copied). Starts no thread. Task ids start
- * at 1 (every run: the ledger's records name their run). */
 void sc_queue_init(sc_queue* queue, const sc_queue_config* config);
 
-/* Frees what sc_queue_init took (sc_queue_stop first). */
-void sc_queue_destroy(sc_queue* queue);
+void sc_queue_destroy(sc_queue* stopped_queue);
 
-/* Adds a task at the end: checks its fields, then sc_plan_window on the
- * window (offset: at that offset; sweep: at the curve) and on the crop at
- * every sweep offset, before anything moves. A full queue reuses its
- * oldest ended slot. id receives the new id; reason (SC_REASON_MAX)
- * says why it was refused. */
 sc_add_result sc_queue_add(sc_queue* queue, const sc_task* task, uint32_t* id,
-                           char reason[SC_REASON_MAX]);
+                           char reason[SC_REASON_TEXT_BYTES]);
 
-/* The page's answer to a waiting task: an offset (the window scan
- * follows) or a sweep of more crops on the same band. Every offset is
- * checked with sc_plan_window first. */
 sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
                                        const sc_focus* answer,
-                                       char reason[SC_REASON_MAX]);
+                                       char reason[SC_REASON_TEXT_BYTES]);
 
-/* Drops a queued (or ended) task; stops a running or waiting one (abort,
- * its outputs discarded, park), the queue then goes on. STOPPING means
- * only that the abort was asked: the final state is whatever the
- * snapshot then shows. A delete that comes after the task's window scan
- * had finished leaves it done, its outputs kept (nothing discarded, no
- * park); one during a scan or a wait ends it stopped ("deleted"). */
 sc_delete_result sc_queue_delete(sc_queue* queue, uint32_t id);
 
-/* Drops every queued task. Returns how many. */
 uint32_t sc_queue_clear_queued(sc_queue* queue);
 
 /* Ends the job (the controller gone, or a forced claim): the executor
@@ -436,56 +237,26 @@ uint32_t sc_queue_clear_queued(sc_queue* queue);
  * they must not call sc_queue_* themselves. */
 void sc_queue_end_job(sc_queue* queue);
 
-/* true while any task is queued, running or waiting. */
 bool sc_queue_has_job(sc_queue* queue);
 
-/* Copies every task the queue holds, in id order, into tasks
- * (SC_QUEUE_SLOTS). status (NULL: not wanted) receives the queue's own
- * state at the same moment: the revision the copy belongs to, and
- * whether the last park failed. Returns how many. */
 uint32_t sc_queue_snapshot(sc_queue* queue,
                            sc_task_status tasks[SC_QUEUE_SLOTS],
-                           sc_queue_status* status);
+                           sc_queue_status* status_or_null);
 
-/* The task with the smallest id after after_id into task (NULL: not
- * wanted; false: there is none), and the queue's own state into status
- * (NULL: not wanted) at the same moment: the queue read a task at a
- * time, never copied whole (a snapshot rendered live: sc_api; a task by
- * its id: after_id = id - 1, the id checked). */
 bool sc_queue_status_after(sc_queue* queue, uint32_t after_id,
-                           sc_task_status* task, sc_queue_status* status);
+                           sc_task_status* task_or_null,
+                           sc_queue_status* status_or_null);
 
-/* Waits until the revision is past since, or timeout_ms (the queue's
- * clock) went by. Returns the revision then. With an injected clock that
- * does not move, pass 0. */
-uint64_t sc_queue_wait_for_change(sc_queue* queue, uint64_t since,
+uint64_t sc_queue_wait_for_change(sc_queue* queue, uint64_t since_revision,
                                   uint32_t timeout_ms);
 
-/* Work for the executor that is no task's (the scanner's SCSI is all
- * the executor's: on the Pico, core 1's): the microcode's upload after
- * a POST. function(context) runs on the executor's thread at its next
- * step with no task under way (before a queued task starts: a scan
- * needs the scanner up). One at a time: false when one is pending. */
 bool sc_queue_post_job(sc_queue* queue, sc_queue_job_function* function,
                        void* context);
 
-/* The executor's one step: ends the job when asked; else stops a task
- * whose delete was asked; else times out or waits on a waiting task;
- * else runs the head task (its sweep crops, or its window); else holds
- * or parks. Runs the scans in the calling thread. The tests call it
- * directly; sc_queue_start runs it on a thread. */
 sc_step_result sc_queue_step(sc_queue* queue);
 
-/* Starts the executor thread (sc_queue_step until sc_queue_stop). 0, or
- * -1 when the thread did not start or already runs. */
 int32_t sc_queue_start(sc_queue* queue);
 
-/* Stops the executor thread: aborts a running scan, waits for the
- * thread, then ends the running or waiting task as stopped (reason
- * "queue stopped"; its outputs discarded, its ledger record added) and
- * parks if the scanner moved. Queued tasks stay queued. 0, or -1 when
- * that park failed (sc_queue_status.is_park_failed). 0 at once when no
- * thread runs. */
 int32_t sc_queue_stop(sc_queue* queue);
 
 #endif

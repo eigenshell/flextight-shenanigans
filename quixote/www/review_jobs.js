@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The job list under the work area, and the frames still to come.
-// A part of the review screen: review.js lists the parts.
 "use strict";
 
-// the job list; confirmed frames go to the box's batch (a FIFO of jobs
-// run one after the other) a moment after the last decision
-// one row per frame, keyed by its number; a cell is set only when its
-// text changed, the rows rebuilt only when the frame list did; names
-// from the page's map (nm), no worker call
 let jobRows = new Map();
-// a state in its tag (class: the state; t: the text, escaped)
-const tag = (c, t) =>
+const tag = (stateClass, text) =>
   '<i class="tag ' +
-  c +
+  stateClass +
   '">' +
-  t.replace(/&/g, "&amp;").replace(/</g, "&lt;") +
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;") +
   "</i>";
 function jobs() {
-  qLate(2); // the states from qt
+  qLate(STALE_JOBS);
   const t = $("jobs"),
     ns = frames.map((f) => f.n).join();
   if (t.dataset.ns !== ns || !t.rows.length) {
@@ -42,10 +34,7 @@ function jobs() {
   batInd();
   wakeHold();
 }
-// the queue, said: this strip's frames still to come; Clear (shown with
-// a queued task) drops the queued tasks, box-wide, their frames to retry
-// (the engine's qx_queue.c "table": qt.bat, qt.clear)
 function batInd() {
-  $("bat").textContent = qt.bat;
-  $("clr").hidden = !qt.clear;
+  $("bat").textContent = queueTable.bat;
+  $("clr").hidden = !queueTable.clear;
 }

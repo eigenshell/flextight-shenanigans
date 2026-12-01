@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Load the atlas tables (build.py --csv DIR) into codeatlas.* in one
-# transaction: readers see the old atlas or the new one, never half.
-# Usage: ATLAS_PG_URL=postgresql://codeatlas:...@host/solar_dw load_pg.sh DIR
 set -euo pipefail
 dir=${1:?usage: load_pg.sh DIR}
 : "${ATLAS_PG_URL:?ATLAS_PG_URL is not set}"

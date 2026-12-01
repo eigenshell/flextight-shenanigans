@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_json: JSON read into a tree, changed and written back (qx_json.h). */
 #include "qx_json.h"
 
 #include <math.h>
@@ -7,23 +6,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* deeper than this is refused (each level is a C call: the wasm stack is
- * 1 MB); the page's records nest four deep */
-#define MAX_DEPTH 256
-/* a number's text is copied here for strtod; longer ones are refused */
-#define MAX_NUMBER_TEXT 400
+#define MAX_NESTED_ARRAYS_AND_OBJECTS 256
+#define MAX_NUMBER_TEXT_BYTES 400
+#define DOUBLE_ROUND_TRIP_DIGITS 17
 
-/* where the reader is in the text */
 typedef struct reader {
-  /* the text and its length */
   const char* text;
   size_t length;
-  /* the next byte to read */
-  size_t at;
-  /* how many arrays and objects the reader is inside */
-  int depth;
-  /* the first failure; message empty while none */
-  ft_err* error;
+  size_t next_byte;
+  int open_arrays_and_objects;
+  ft_err* first_error;
 } reader;
 
 static qx_json* new_value(qx_json_type type) {
@@ -46,21 +38,20 @@ qx_json* qx_json_new_bool(bool is_true) {
   return value;
 }
 
-void qx_json_free(qx_json* value) {
-  if(value == NULL) return;
-  qx_json* member = value->first;
+void qx_json_free(qx_json* value_or_null) {
+  if(value_or_null == NULL) return;
+  qx_json* member = value_or_null->first;
   while(member != NULL) {
     qx_json* next = member->next;
     qx_json_free(member);
     member = next;
   }
-  free(value->string);
-  free(value->key);
-  free(value);
+  free(value_or_null->string);
+  free(value_or_null->key);
+  free(value_or_null);
 }
 
-/* a copy of length bytes with a NUL after them; NULL when memory ran out */
-static char* copy_bytes(const char* bytes, size_t length) {
+static char* copy_bytes_nul_terminated(const char* bytes, size_t length) {
   char* copy = malloc(length + 1);
   if(copy == NULL) return NULL;
   memcpy(copy, bytes, length);
@@ -68,8 +59,8 @@ static char* copy_bytes(const char* bytes, size_t length) {
   return copy;
 }
 
-/* value appended to container's members (no key check) */
-static void append_member(qx_json* container, qx_json* value) {
+static void append_member_without_key_check(qx_json* container,
+                                            qx_json* value) {
   if(container->last == NULL) {
     container->first = value;
   } else {
@@ -85,7 +76,8 @@ qx_json* qx_json_new_copy(const qx_json* value) {
   copy->is_true = value->is_true;
   copy->number = value->number;
   if(value->string != NULL) {
-    copy->string = copy_bytes(value->string, value->string_length);
+    copy->string =
+      copy_bytes_nul_terminated(value->string, value->string_length);
     copy->string_length = value->string_length;
     if(copy->string == NULL) {
       qx_json_free(copy);
@@ -100,7 +92,8 @@ qx_json* qx_json_new_copy(const qx_json* value) {
       return NULL;
     }
     if(member->key != NULL) {
-      member_copy->key = copy_bytes(member->key, member->key_length);
+      member_copy->key =
+        copy_bytes_nul_terminated(member->key, member->key_length);
       member_copy->key_length = member->key_length;
       if(member_copy->key == NULL) {
         qx_json_free(member_copy);
@@ -108,7 +101,7 @@ qx_json* qx_json_new_copy(const qx_json* value) {
         return NULL;
       }
     }
-    append_member(copy, member_copy);
+    append_member_without_key_check(copy, member_copy);
   }
   return copy;
 }
@@ -117,7 +110,6 @@ bool qx_json_is_object(const qx_json* value) {
   return value != NULL && value->type == QX_JSON_OBJECT;
 }
 
-/* object's member whose key is key_length bytes of key, or NULL */
 static qx_json* find_member(const qx_json* object, const char* key,
                             size_t key_length) {
   if(qx_json_is_object(object) == false) return NULL;
@@ -135,8 +127,7 @@ qx_json* qx_json_get(const qx_json* object, const char* key) {
 }
 
 bool qx_json_is_index_key(const qx_json* member, double* index) {
-  /* 2^32 - 2: the largest array index */
-  const double LARGEST_INDEX = 4294967294.0;
+  const double LARGEST_ARRAY_INDEX = 4294967294.0;
   const char* key = member->key;
   size_t length = member->key_length;
   if(key == NULL || length == 0 || length > 10) return false;
@@ -147,21 +138,21 @@ bool qx_json_is_index_key(const qx_json* member, double* index) {
     value = value * 10 + (key[i] - '0');
   }
   *index = value;
-  return value <= LARGEST_INDEX;
+  return value <= LARGEST_ARRAY_INDEX;
 }
 
-void qx_json_write_js_whole(double number, ft_text_buffer* buffer) {
-  /* JS writes whole numbers from 1e21 on with an exponent */
-  const double JS_EXPONENT_FROM = 1e21;
-  if(fabs(number) < JS_EXPONENT_FROM) {
-    ft_append_format(buffer, "%.0f", number);
+void qx_json_write_js_whole(double whole_number, ft_text_buffer* buffer) {
+  const double JS_WRITES_AN_EXPONENT_FROM = 1e21;
+  if(fabs(whole_number) < JS_WRITES_AN_EXPONENT_FROM) {
+    ft_append_format(buffer, "%.0f", whole_number);
     return;
   }
-  for(int digits = 1; digits <= 17; digits++) {
+  for(int digits = 1; digits <= DOUBLE_ROUND_TRIP_DIGITS; digits++) {
     char text[32];
     ft_text_buffer try_buffer = {text, sizeof text, 0};
-    ft_append_format(&try_buffer, "%.*g", digits, number);
-    if(strtod(text, NULL) == number || digits == 17) {
+    ft_append_format(&try_buffer, "%.*g", digits, whole_number);
+    if(strtod(text, NULL) == whole_number ||
+       digits == DOUBLE_ROUND_TRIP_DIGITS) {
       ft_append_text(buffer, text);
       return;
     }
@@ -175,15 +166,13 @@ bool qx_json_string_is(const qx_json* value, const char* text) {
          memcmp(value->string, text, length) == 0;
 }
 
-/* object[key] = value with key key_length bytes: JS's assignment. The old
- * member's place is kept: value takes over its key and its next. */
-static int set_member(qx_json* object, char* key, size_t key_length,
-                      qx_json* value) {
+static int assign_member(qx_json* object, char* owned_key, size_t key_length,
+                         qx_json* value) {
   qx_json* previous = NULL;
   for(qx_json* member = object->first; member != NULL; member = member->next) {
     if(member->key_length == key_length &&
-       memcmp(member->key, key, key_length) == 0) {
-      value->key = key;
+       memcmp(member->key, owned_key, key_length) == 0) {
+      value->key = owned_key;
       value->key_length = key_length;
       value->next = member->next;
       if(previous == NULL) {
@@ -198,22 +187,23 @@ static int set_member(qx_json* object, char* key, size_t key_length,
     }
     previous = member;
   }
-  value->key = key;
+  value->key = owned_key;
   value->key_length = key_length;
-  append_member(object, value);
+  append_member_without_key_check(object, value);
   return 0;
 }
 
-int qx_json_set(qx_json* object, const char* key, qx_json* value) {
+int qx_json_set(qx_json* object, const char* key, qx_json* owned_value) {
+  qx_json* value = owned_value;
   if(value == NULL) return -1;
   size_t key_length = strlen(key);
-  char* key_copy = copy_bytes(key, key_length);
+  char* key_copy = copy_bytes_nul_terminated(key, key_length);
   if(qx_json_is_object(object) == false || key_copy == NULL) {
     free(key_copy);
     qx_json_free(value);
     return -1;
   }
-  return set_member(object, key_copy, key_length, value);
+  return assign_member(object, key_copy, key_length, value);
 }
 
 void qx_json_remove(qx_json* object, const char* key) {
@@ -238,172 +228,181 @@ void qx_json_remove(qx_json* object, const char* key) {
   }
 }
 
-/* ---- reading ---- */
+static bool has_failed(const reader* r) {
+  return r->first_error->message[0] != '\0';
+}
 
-/* Fail at the reader's byte: what came there (or the end). Returns NULL,
- * so a reader can write `return fail_here(r)`. Only the first failure is
- * kept. */
-static qx_json* fail_here(reader* r) {
-  if(r->error->message[0] != '\0') return NULL;
-  if(r->at >= r->length) {
-    ft_fail(r->error, "unexpected end of the text at byte %zu", r->at);
+static qx_json* fail_at_next_byte(reader* r) {
+  if(has_failed(r)) return NULL;
+  if(r->next_byte >= r->length) {
+    ft_fail(r->first_error, "unexpected end of the text at byte %zu",
+            r->next_byte);
     return NULL;
   }
-  unsigned char found = (unsigned char)r->text[r->at];
+  unsigned char found = (unsigned char)r->text[r->next_byte];
   if(found >= 0x20 && found < 0x7f) {
-    ft_fail(r->error, "unexpected '%c' at byte %zu", found, r->at);
+    ft_fail(r->first_error, "unexpected '%c' at byte %zu", found, r->next_byte);
   } else {
-    ft_fail(r->error, "unexpected byte 0x%02x at byte %zu", found, r->at);
+    ft_fail(r->first_error, "unexpected byte 0x%02x at byte %zu", found,
+            r->next_byte);
   }
   return NULL;
 }
 
 static qx_json* fail_memory(reader* r) {
-  if(r->error->message[0] == '\0') ft_fail(r->error, "out of memory");
+  if(has_failed(r) == false) ft_fail(r->first_error, "out of memory");
   return NULL;
 }
 
-/* JSON's white space: space, tab, line feed, carriage return */
-static void skip_space(reader* r) {
-  while(r->at < r->length) {
-    char c = r->text[r->at];
+static void skip_white_space(reader* r) {
+  while(r->next_byte < r->length) {
+    char c = r->text[r->next_byte];
     if(c != ' ' && c != '\t' && c != '\n' && c != '\r') return;
-    r->at++;
+    r->next_byte++;
   }
 }
 
-/* whether the text at the reader is word (and step over it) */
-static bool take_word(reader* r, const char* word) {
+static bool step_over_word(reader* r, const char* word) {
   size_t length = strlen(word);
-  if(r->length - r->at < length) return false;
-  if(memcmp(r->text + r->at, word, length) != 0) return false;
-  r->at += length;
+  if(r->length - r->next_byte < length) return false;
+  if(memcmp(r->text + r->next_byte, word, length) != 0) return false;
+  r->next_byte += length;
   return true;
 }
 
 static bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
-/* digits from the reader on; false when there is not one */
-static bool take_digits(reader* r) {
-  size_t start = r->at;
-  while(r->at < r->length && is_digit(r->text[r->at])) r->at++;
-  return r->at > start;
+static bool is_control_character(unsigned char c) { return c < 0x20; }
+
+static bool step_over_digits(reader* r) {
+  size_t start = r->next_byte;
+  while(r->next_byte < r->length && is_digit(r->text[r->next_byte]))
+    r->next_byte++;
+  return r->next_byte > start;
 }
 
-/* -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? */
 static qx_json* read_number(reader* r) {
-  size_t start = r->at;
-  if(r->text[r->at] == '-') r->at++;
-  if(r->at < r->length && r->text[r->at] == '0') {
-    r->at++;
-  } else if(take_digits(r) == false) {
-    return fail_here(r);
+  size_t start = r->next_byte;
+  if(r->text[r->next_byte] == '-') r->next_byte++;
+  if(r->next_byte < r->length && r->text[r->next_byte] == '0') {
+    r->next_byte++;
+  } else if(step_over_digits(r) == false) {
+    return fail_at_next_byte(r);
   }
-  if(r->at < r->length && r->text[r->at] == '.') {
-    r->at++;
-    if(take_digits(r) == false) return fail_here(r);
+  if(r->next_byte < r->length && r->text[r->next_byte] == '.') {
+    r->next_byte++;
+    if(step_over_digits(r) == false) return fail_at_next_byte(r);
   }
-  if(r->at < r->length && (r->text[r->at] == 'e' || r->text[r->at] == 'E')) {
-    r->at++;
-    if(r->at < r->length && (r->text[r->at] == '+' || r->text[r->at] == '-'))
-      r->at++;
-    if(take_digits(r) == false) return fail_here(r);
+  if(r->next_byte < r->length &&
+     (r->text[r->next_byte] == 'e' || r->text[r->next_byte] == 'E')) {
+    r->next_byte++;
+    if(r->next_byte < r->length &&
+       (r->text[r->next_byte] == '+' || r->text[r->next_byte] == '-'))
+      r->next_byte++;
+    if(step_over_digits(r) == false) return fail_at_next_byte(r);
   }
-  size_t length = r->at - start;
-  if(length >= MAX_NUMBER_TEXT) {
-    ft_fail(r->error, "a number of %zu characters at byte %zu", length, start);
+  size_t length = r->next_byte - start;
+  if(length >= MAX_NUMBER_TEXT_BYTES) {
+    ft_fail(r->first_error, "a number of %zu characters at byte %zu", length,
+            start);
     return NULL;
   }
-  /* strtod reads up to a NUL: the number copied out with one after it */
-  char number_text[MAX_NUMBER_TEXT];
-  memcpy(number_text, r->text + start, length);
-  number_text[length] = '\0';
+  char nul_terminated_number_text[MAX_NUMBER_TEXT_BYTES];
+  memcpy(nul_terminated_number_text, r->text + start, length);
+  nul_terminated_number_text[length] = '\0';
   qx_json* value = new_value(QX_JSON_NUMBER);
   if(value == NULL) return fail_memory(r);
-  /* JSON.parse: past the double's range is infinite, as strtod's HUGE_VAL */
-  value->number = strtod(number_text, NULL);
+  value->number = strtod(nul_terminated_number_text, NULL);
   return value;
 }
 
-/* the value of one hex digit, or -1 */
-static int hex_value(char c) {
+static int hex_digit_value_or_minus_one(char c) {
   if(c >= '0' && c <= '9') return c - '0';
   if(c >= 'a' && c <= 'f') return c - 'a' + 10;
   if(c >= 'A' && c <= 'F') return c - 'A' + 10;
   return -1;
 }
 
-/* four hex digits after \u -> their value, or -1 */
-static int32_t read_hex4(reader* r) {
-  if(r->length - r->at < 4) return -1;
+static int32_t read_four_hex_digits_or_minus_one(reader* r) {
+  if(r->length - r->next_byte < 4) return -1;
   int32_t value = 0;
   for(int i = 0; i < 4; i++) {
-    int digit = hex_value(r->text[r->at + (size_t)i]);
+    int digit = hex_digit_value_or_minus_one(r->text[r->next_byte + (size_t)i]);
     if(digit < 0) return -1;
     value = value * 16 + digit;
   }
-  r->at += 4;
+  r->next_byte += 4;
   return value;
 }
 
-/* code point as UTF-8 at out (room for 4); the number of bytes. A lone
- * surrogate (0xD800-0xDFFF) is written as if it were a character, three
- * bytes, as JS keeps it in its string (written back the same way). */
-static size_t put_utf8(uint32_t code_point, char* out) {
-  /* each byte after the first carries 6 bits under a 10xxxxxx mark */
+static char utf8_continuation_byte_of_low_6_bits(uint32_t bits) {
+  return (char)(0x80 | (bits & 0x3f));
+}
+
+static size_t write_utf8_returning_byte_count(uint32_t code_point,
+                                              char out[4]) {
   if(code_point < 0x80) {
     out[0] = (char)code_point;
     return 1;
   }
   if(code_point < 0x800) {
     out[0] = (char)(0xc0 | (code_point >> 6));
-    out[1] = (char)(0x80 | (code_point & 0x3f));
+    out[1] = utf8_continuation_byte_of_low_6_bits(code_point);
     return 2;
   }
   if(code_point < 0x10000) {
     out[0] = (char)(0xe0 | (code_point >> 12));
-    out[1] = (char)(0x80 | ((code_point >> 6) & 0x3f));
-    out[2] = (char)(0x80 | (code_point & 0x3f));
+    out[1] = utf8_continuation_byte_of_low_6_bits(code_point >> 6);
+    out[2] = utf8_continuation_byte_of_low_6_bits(code_point);
     return 3;
   }
   out[0] = (char)(0xf0 | (code_point >> 18));
-  out[1] = (char)(0x80 | ((code_point >> 12) & 0x3f));
-  out[2] = (char)(0x80 | ((code_point >> 6) & 0x3f));
-  out[3] = (char)(0x80 | (code_point & 0x3f));
+  out[1] = utf8_continuation_byte_of_low_6_bits(code_point >> 12);
+  out[2] = utf8_continuation_byte_of_low_6_bits(code_point >> 6);
+  out[3] = utf8_continuation_byte_of_low_6_bits(code_point);
   return 4;
 }
 
-/* a string after its opening quote, up to and over the closing one ->
- * its bytes in *out (malloc'd, NUL after), their count in *out_length.
- * The decoded text is never longer than the escaped one, so one buffer of
- * the rest's length holds it. Returns false on failure (error set). */
-static bool read_string_bytes(reader* r, char** out, size_t* out_length) {
-  char* bytes = malloc(r->length - r->at + 1);
+static bool is_high_surrogate(int32_t unit) {
+  return unit >= 0xd800 && unit <= 0xdbff;
+}
+
+static bool is_low_surrogate(int32_t unit) {
+  return unit >= 0xdc00 && unit <= 0xdfff;
+}
+
+static uint32_t code_point_from_surrogate_pair(int32_t high, int32_t low) {
+  return 0x10000 + (((uint32_t)high - 0xd800) << 10) + ((uint32_t)low - 0xdc00);
+}
+
+static bool read_string_after_opening_quote(reader* r, char** bytes_out,
+                                            size_t* byte_count_out) {
+  size_t decoded_never_longer_than_escaped_rest = r->length - r->next_byte;
+  char* bytes = malloc(decoded_never_longer_than_escaped_rest + 1);
   if(bytes == NULL) {
     fail_memory(r);
     return false;
   }
   size_t used = 0;
   while(true) {
-    if(r->at >= r->length) break;
-    unsigned char c = (unsigned char)r->text[r->at];
+    if(r->next_byte >= r->length) break;
+    unsigned char c = (unsigned char)r->text[r->next_byte];
     if(c == '"') {
-      r->at++;
+      r->next_byte++;
       bytes[used] = '\0';
-      *out = bytes;
-      *out_length = used;
+      *bytes_out = bytes;
+      *byte_count_out = used;
       return true;
     }
-    /* JSON forbids control characters inside a string, unescaped */
-    if(c < 0x20) break;
+    if(is_control_character(c)) break;
     if(c != '\\') {
       bytes[used++] = (char)c;
-      r->at++;
+      r->next_byte++;
       continue;
     }
-    r->at++;
-    if(r->at >= r->length) break;
-    char escape = r->text[r->at++];
+    r->next_byte++;
+    if(r->next_byte >= r->length) break;
+    char escape = r->text[r->next_byte++];
     switch(escape) {
       case '"':
       case '\\':
@@ -428,37 +427,31 @@ static bool read_string_bytes(reader* r, char** out, size_t* out_length) {
       case 'u':
         break;
       default:
-        r->at--;
+        r->next_byte--;
         free(bytes);
-        fail_here(r);
+        fail_at_next_byte(r);
         return false;
     }
-    int32_t unit = read_hex4(r);
+    int32_t unit = read_four_hex_digits_or_minus_one(r);
     if(unit < 0) break;
     uint32_t code_point = (uint32_t)unit;
-    /* a high surrogate followed by \u and a low one: one character above
-     * 0xFFFF, made of the two halves' 10 bits each */
-    bool is_high = unit >= 0xd800 && unit <= 0xdbff;
-    if(is_high &&
-       r->length - r->at >= 6 &&
-       r->text[r->at] == '\\' &&
-       r->text[r->at + 1] == 'u') {
-      size_t before = r->at;
-      r->at += 2;
-      int32_t low = read_hex4(r);
-      if(low >= 0xdc00 && low <= 0xdfff) {
-        code_point = 0x10000 +
-                     (((uint32_t)unit - 0xd800) << 10) +
-                     ((uint32_t)low - 0xdc00);
+    if(is_high_surrogate(unit) &&
+       r->length - r->next_byte >= 6 &&
+       r->text[r->next_byte] == '\\' &&
+       r->text[r->next_byte + 1] == 'u') {
+      size_t before = r->next_byte;
+      r->next_byte += 2;
+      int32_t low = read_four_hex_digits_or_minus_one(r);
+      if(is_low_surrogate(low)) {
+        code_point = code_point_from_surrogate_pair(unit, low);
       } else {
-        /* not a low half: the lone high one alone, the \u read again */
-        r->at = before;
+        r->next_byte = before;
       }
     }
-    used += put_utf8(code_point, bytes + used);
+    used += write_utf8_returning_byte_count(code_point, bytes + used);
   }
   free(bytes);
-  fail_here(r);
+  fail_at_next_byte(r);
   return false;
 }
 
@@ -467,25 +460,25 @@ static qx_json* read_value(reader* r);
 static qx_json* read_array(reader* r) {
   qx_json* array = new_value(QX_JSON_ARRAY);
   if(array == NULL) return fail_memory(r);
-  skip_space(r);
-  if(r->at < r->length && r->text[r->at] == ']') {
-    r->at++;
+  skip_white_space(r);
+  if(r->next_byte < r->length && r->text[r->next_byte] == ']') {
+    r->next_byte++;
     return array;
   }
   while(true) {
     qx_json* member = read_value(r);
     if(member == NULL) break;
-    append_member(array, member);
-    skip_space(r);
-    if(r->at < r->length && r->text[r->at] == ',') {
-      r->at++;
+    append_member_without_key_check(array, member);
+    skip_white_space(r);
+    if(r->next_byte < r->length && r->text[r->next_byte] == ',') {
+      r->next_byte++;
       continue;
     }
-    if(r->at < r->length && r->text[r->at] == ']') {
-      r->at++;
+    if(r->next_byte < r->length && r->text[r->next_byte] == ']') {
+      r->next_byte++;
       return array;
     }
-    fail_here(r);
+    fail_at_next_byte(r);
     break;
   }
   qx_json_free(array);
@@ -495,45 +488,44 @@ static qx_json* read_array(reader* r) {
 static qx_json* read_object(reader* r) {
   qx_json* object = new_value(QX_JSON_OBJECT);
   if(object == NULL) return fail_memory(r);
-  skip_space(r);
-  if(r->at < r->length && r->text[r->at] == '}') {
-    r->at++;
+  skip_white_space(r);
+  if(r->next_byte < r->length && r->text[r->next_byte] == '}') {
+    r->next_byte++;
     return object;
   }
   while(true) {
-    skip_space(r);
-    if(r->at >= r->length || r->text[r->at] != '"') {
-      fail_here(r);
+    skip_white_space(r);
+    if(r->next_byte >= r->length || r->text[r->next_byte] != '"') {
+      fail_at_next_byte(r);
       break;
     }
-    r->at++;
+    r->next_byte++;
     char* key = NULL;
     size_t key_length = 0;
-    if(read_string_bytes(r, &key, &key_length) == false) break;
-    skip_space(r);
-    if(r->at >= r->length || r->text[r->at] != ':') {
+    if(read_string_after_opening_quote(r, &key, &key_length) == false) break;
+    skip_white_space(r);
+    if(r->next_byte >= r->length || r->text[r->next_byte] != ':') {
       free(key);
-      fail_here(r);
+      fail_at_next_byte(r);
       break;
     }
-    r->at++;
+    r->next_byte++;
     qx_json* member = read_value(r);
     if(member == NULL) {
       free(key);
       break;
     }
-    /* a key given twice: the first place, the last value (JSON.parse) */
-    set_member(object, key, key_length, member);
-    skip_space(r);
-    if(r->at < r->length && r->text[r->at] == ',') {
-      r->at++;
+    assign_member(object, key, key_length, member);
+    skip_white_space(r);
+    if(r->next_byte < r->length && r->text[r->next_byte] == ',') {
+      r->next_byte++;
       continue;
     }
-    if(r->at < r->length && r->text[r->at] == '}') {
-      r->at++;
+    if(r->next_byte < r->length && r->text[r->next_byte] == '}') {
+      r->next_byte++;
       return object;
     }
-    fail_here(r);
+    fail_at_next_byte(r);
     break;
   }
   qx_json_free(object);
@@ -541,72 +533,78 @@ static qx_json* read_object(reader* r) {
 }
 
 static qx_json* read_value(reader* r) {
-  skip_space(r);
-  if(r->at >= r->length) return fail_here(r);
-  char c = r->text[r->at];
+  skip_white_space(r);
+  if(r->next_byte >= r->length) return fail_at_next_byte(r);
+  char c = r->text[r->next_byte];
   if(c == '{' || c == '[') {
-    if(r->depth >= MAX_DEPTH) {
-      ft_fail(r->error, "nested deeper than %d at byte %zu", MAX_DEPTH, r->at);
+    if(r->open_arrays_and_objects >= MAX_NESTED_ARRAYS_AND_OBJECTS) {
+      ft_fail(r->first_error, "nested deeper than %d at byte %zu",
+              MAX_NESTED_ARRAYS_AND_OBJECTS, r->next_byte);
       return NULL;
     }
-    r->at++;
-    r->depth++;
+    r->next_byte++;
+    r->open_arrays_and_objects++;
     qx_json* value = c == '{' ? read_object(r) : read_array(r);
-    r->depth--;
+    r->open_arrays_and_objects--;
     return value;
   }
   if(c == '"') {
-    r->at++;
+    r->next_byte++;
     qx_json* value = new_value(QX_JSON_STRING);
     if(value == NULL) return fail_memory(r);
-    if(read_string_bytes(r, &value->string, &value->string_length) == false) {
+    if(read_string_after_opening_quote(r, &value->string,
+                                       &value->string_length) == false) {
       qx_json_free(value);
       return NULL;
     }
     return value;
   }
   if(c == '-' || is_digit(c)) return read_number(r);
-  if(take_word(r, "true")) return qx_json_new_bool(true);
-  if(take_word(r, "false")) return qx_json_new_bool(false);
-  if(take_word(r, "null")) return qx_json_new_null();
-  return fail_here(r);
+  if(step_over_word(r, "true")) return qx_json_new_bool(true);
+  if(step_over_word(r, "false")) return qx_json_new_bool(false);
+  if(step_over_word(r, "null")) return qx_json_new_null();
+  return fail_at_next_byte(r);
 }
 
 qx_json* qx_json_parse(const char* text, size_t length, ft_err* error) {
   ft_err ignored;
   reader r = {text, length, 0, 0, error != NULL ? error : &ignored};
-  r.error->message[0] = '\0';
+  r.first_error->message[0] = '\0';
   qx_json* value = read_value(&r);
   if(value == NULL) {
-    if(r.error->message[0] == '\0') ft_fail(r.error, "out of memory");
+    if(r.first_error->message[0] == '\0')
+      ft_fail(r.first_error, "out of memory");
     return NULL;
   }
-  skip_space(&r);
-  if(r.at < r.length) {
+  skip_white_space(&r);
+  if(r.next_byte < r.length) {
     qx_json_free(value);
-    fail_here(&r);
+    fail_at_next_byte(&r);
     return NULL;
   }
   return value;
 }
 
-/* ---- writing ---- */
+static bool starts_utf8_encoded_surrogate(const char* bytes, size_t i,
+                                          size_t length) {
+  return (unsigned char)bytes[i] == 0xed &&
+         i + 2 < length &&
+         ((unsigned char)bytes[i + 1] & 0xe0) == 0xa0;
+}
 
-/* bytes as a JSON string, quoted and escaped as JSON.stringify escapes:
- * " and \, the control characters (\b \f \n \r \t by name, the rest as
- * \u00XX), and a lone surrogate's three bytes as its \uXXXX */
-static void write_string(const char* bytes, size_t length,
-                         ft_text_buffer* buffer) {
+static uint32_t surrogate_of_utf8_encoding(const char* three_bytes) {
+  return 0xd000 |
+         (((uint32_t)three_bytes[1] & 0x3f) << 6) |
+         ((uint32_t)three_bytes[2] & 0x3f);
+}
+
+static void write_escaped_json_string(const char* bytes, size_t length,
+                                      ft_text_buffer* buffer) {
   ft_append_text(buffer, "\"");
   for(size_t i = 0; i < length; i++) {
     unsigned char c = (unsigned char)bytes[i];
-    /* ED A0..BF xx: UTF-8's shape for 0xD800-0xDFFF, a lone surrogate */
-    if(c == 0xed &&
-       i + 2 < length &&
-       ((unsigned char)bytes[i + 1] & 0xe0) == 0xa0) {
-      uint32_t unit = 0xd000 |
-                      (((uint32_t)bytes[i + 1] & 0x3f) << 6) |
-                      ((uint32_t)bytes[i + 2] & 0x3f);
+    if(starts_utf8_encoded_surrogate(bytes, i, length)) {
+      uint32_t unit = surrogate_of_utf8_encoding(bytes + i);
       ft_append_format(buffer, "\\u%04x", (unsigned)unit);
       i += 2;
       continue;
@@ -634,7 +632,7 @@ static void write_string(const char* bytes, size_t length,
         ft_append_text(buffer, "\\t");
         continue;
     }
-    if(c < 0x20) {
+    if(is_control_character(c)) {
       ft_append_format(buffer, "\\u%04x", (unsigned)c);
     } else {
       char one[2] = {(char)c, '\0'};
@@ -645,17 +643,21 @@ static void write_string(const char* bytes, size_t length,
 }
 
 void qx_json_write_string(const char* text, ft_text_buffer* buffer) {
-  write_string(text, strlen(text), buffer);
+  write_escaped_json_string(text, strlen(text), buffer);
+}
+
+void qx_json_write_string_bytes(const char* bytes, size_t length,
+                                ft_text_buffer* buffer) {
+  write_escaped_json_string(bytes, length, buffer);
 }
 
 char* qx_json_to_text(const qx_json* value) {
-  /* written twice: once to count the bytes, once into a text that size */
-  ft_text_buffer count = {NULL, 0, 0};
-  qx_json_write(value, &count);
-  char* text = malloc(count.length + 1);
+  ft_text_buffer counting_pass = {NULL, 0, 0};
+  qx_json_write(value, &counting_pass);
+  char* text = malloc(counting_pass.length + 1);
   if(text == NULL) return NULL;
-  ft_text_buffer fill = {text, count.length + 1, 0};
-  qx_json_write(value, &fill);
+  ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
+  qx_json_write(value, &filling_pass);
   return text;
 }
 
@@ -668,16 +670,15 @@ void qx_json_write(const qx_json* value, ft_text_buffer* buffer) {
       ft_append_text(buffer, value->is_true ? "true" : "false");
       return;
     case QX_JSON_NUMBER:
-      /* JSON.stringify writes what is not finite as null */
       if(isfinite(value->number) == false) {
         ft_append_text(buffer, "null");
       } else {
-        /* 17 significant digits: every double reads back as itself */
-        ft_append_format(buffer, "%.17g", value->number);
+        ft_append_format(buffer, "%.*g", DOUBLE_ROUND_TRIP_DIGITS,
+                         value->number);
       }
       return;
     case QX_JSON_STRING:
-      write_string(value->string, value->string_length, buffer);
+      write_escaped_json_string(value->string, value->string_length, buffer);
       return;
     case QX_JSON_ARRAY:
       ft_append_text(buffer, "[");
@@ -692,7 +693,7 @@ void qx_json_write(const qx_json* value, ft_text_buffer* buffer) {
       ft_append_text(buffer, "{");
       for(const qx_json* member = value->first; member != NULL;
           member = member->next) {
-        write_string(member->key, member->key_length, buffer);
+        write_escaped_json_string(member->key, member->key_length, buffer);
         ft_append_text(buffer, ":");
         qx_json_write(member, buffer);
         if(member->next != NULL) ft_append_text(buffer, ",");

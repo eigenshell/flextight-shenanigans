@@ -1,8 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft_share_job: pinned to ft's old share_request, group_todo,
- * focus_dof95 (ft_estimate_depth_of_field95) and share_focus_step (values from
- * the pre-split ft code, characterization run, 2026-11-11; the same code and
- * flags, so exact ==). */
 #include <string.h>
 
 #include "ft_focus.h"
@@ -11,8 +7,7 @@
 #include "ft_share_job.h"
 #include "test/ftest.h"
 
-/* the characterization run's share job, verbatim */
-static const char JOB[] =
+static const char PRE_SPLIT_FT_CHARACTERIZATION_JOB[] =
   "[strip]\n"
   "holder = 24x217\n"
   "film = negative\n"
@@ -117,58 +112,66 @@ static const char JOB[] =
   "done = no\n"
   "group = 0   # window: frames of one group scan together\n";
 
-int main(void) {
-  static ft_job j;
-  ft_err e;
-  ft_crop_request q, fill;
-  const ft_lens* l = &ft_lens_default;
-  const ft_holder* h = ft_find_holder("24x217");
-  int i;
+static ft_job j;
 
-  /* the depth of field, ft_get_share_focus_step on the default lens */
-  CHECK(ft_estimate_depth_of_field95(l, 0.5, 1) == 32376365740.75108);
-  CHECK(ft_estimate_depth_of_field95(l, 0.5, 3) == 97129097222.253235);
+static void test_share_focus_step_is_half_the_dof95_at_least_500(void) {
+  const ft_lens* l = &ft_lens_default;
+  CHECK(ft_estimate_depth_of_field95_steps(l, 0.5, 1) == 32376365740.75108);
+  CHECK(ft_estimate_depth_of_field95_steps(l, 0.5, 3) == 97129097222.253235);
   CHECK(ft_get_share_focus_step(l, 0.5, 3) == 48564548600);
   CHECK(ft_get_share_focus_step(l, 0.5, 1) == 16188182850);
-  CHECK(ft_estimate_depth_of_field95(l, 1729, 1) == 4335.8762577112539);
-  CHECK(ft_estimate_depth_of_field95(l, 1729 * 3, 3) == 2531.1501458732873);
+  CHECK(ft_estimate_depth_of_field95_steps(l, 1729, 1) == 4335.8762577112539);
+  CHECK(ft_estimate_depth_of_field95_steps(l, 1729 * 3, 3) ==
+        2531.1501458732873);
   CHECK(ft_get_share_focus_step(l, 1729, 1) == 2150);
   CHECK(ft_get_share_focus_step(l, 1729 * 3, 3) == 1250);
+}
 
+static void test_share_request_of_group_1_and_none_for_2_and_0(void) {
+  ft_err e;
+  ft_crop_request q, untouched;
+  const ft_holder* h = ft_find_holder("24x217");
   CHECK(h != NULL);
-  CHECK(ft_parse_job(&j, JOB, sizeof JOB - 1, &e) == 0);
+  CHECK(ft_parse_job(&j, PRE_SPLIT_FT_CHARACTERIZATION_JOB,
+                     sizeof PRE_SPLIT_FT_CHARACTERIZATION_JOB - 1, &e) == 0);
   CHECK(j.frame_count == 6);
-  memset(&fill, 0x5a, sizeof fill);
-
-  /* ft_make_share_request: group 1's window; 2 and 0 have no frame */
+  memset(&untouched, 0x5a, sizeof untouched);
   memset(&q, 0x5a, sizeof q);
   CHECK(ft_make_share_request(&j, h, 1, &q) == 0);
   CHECK(q.ppi == 1729);
-  CHECK(q.x == 0.01);
-  CHECK(q.y == 2);
-  CHECK(q.w == 31.979999999999997);
-  CHECK(q.h == 192);
-  CHECK(q.bin == 1);
+  CHECK(q.x_mm == 0.01);
+  CHECK(q.y_mm == 2);
+  CHECK(q.w_mm == 31.979999999999997);
+  CHECK(q.h_mm == 192);
+  CHECK(q.bin_or_0_fastest == 1);
   CHECK(q.ccd == -1 && q.optic == -1);
   CHECK(q.focus_offset == 0);
-  CHECK(q.ccd_only == 0);
+  CHECK(q.is_offset_on_ccd_only == 0);
   CHECK(q.keep == 0);
   CHECK(q.hold == 3000);
   CHECK(q.out == NULL);
   memset(&q, 0x5a, sizeof q);
   CHECK(ft_make_share_request(&j, h, 2, &q) == -1);
-  CHECK(memcmp(&q, &fill, sizeof q) == 0);
+  CHECK(memcmp(&q, &untouched, sizeof q) == 0);
   memset(&q, 0x5a, sizeof q);
   CHECK(ft_make_share_request(&j, h, 0, &q) == -1);
-  CHECK(memcmp(&q, &fill, sizeof q) == 0);
+  CHECK(memcmp(&q, &untouched, sizeof q) == 0);
+}
 
-  /* ft_get_group_todo */
+static void test_group_is_todo_while_an_included_frame_is_not_done(void) {
+  int i;
   CHECK(ft_get_group_todo(&j, 1) == 1);
   CHECK(ft_get_group_todo(&j, 2) == 0);
   CHECK(ft_get_group_todo(&j, 0) == 0);
-  j.frames[0].is_done = 1;
+  j.frames[0].was_scanned = 1;
   CHECK(ft_get_group_todo(&j, 1) == 1);
-  for(i = 0; i < (int)j.frame_count; i++) j.frames[i].is_done = 1;
+  for(i = 0; i < (int)j.frame_count; i++) j.frames[i].was_scanned = 1;
   CHECK(ft_get_group_todo(&j, 1) == 0);
+}
+
+int main(void) {
+  test_share_focus_step_is_half_the_dof95_at_least_500();
+  test_share_request_of_group_1_and_none_for_2_and_0();
+  test_group_is_todo_while_an_included_frame_is_not_done();
   return TEST_DONE();
 }

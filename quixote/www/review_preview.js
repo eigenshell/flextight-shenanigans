@@ -1,106 +1,83 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The streamed preview: its lines into the engine's detector, the frames
-// it seals, its end; whether the engine holds it (pvHeld).
-// A part of the review screen: review.js lists the parts.
 "use strict";
 
-// the standard preview's .txt (a header without the engine's keys)
-const PVM = () => "px=" + (lv.px || 666) + "\nx=2\nbin=12\n",
-  slideOf = () => filmOf(emOf()) === "slide",
-  // a part's .txt (its HEADER, the old .raw.txt's keys): as it is when it
-  // has px, x and bin, else after the standard preview's
-  metaOf = (t) =>
-    t && /^px=/m.test(t) && /^x=/m.test(t) && /^bin=/m.test(t)
-      ? t
-      : PVM() + (t || "");
+const standardPreviewHeader = () => "px=" + (liveBar.px || 666) + "\nx=2\nbin=12\n",
+  slideOf = () => filmOf(scanStockId()) === "slide",
+  partHeaderOrStandard = (partHeader) =>
+    partHeader && /^px=/m.test(partHeader) && /^x=/m.test(partHeader) && /^bin=/m.test(partHeader)
+      ? partHeader
+      : standardPreviewHeader() + (partHeader || "");
 const gridNote = () =>
-  ($("gridn").textContent = sv.grid
+  ($("gridn").textContent = streamedPreview.grid
     ? "frames from the holder grid (no gap seen between some frames): check their boxes"
     : "");
-// the streamed preview: a new scan's frames from nothing; keep (the
-// scan's job): for the screen only, the frames stay (recover)
-async function streamStart(keep) {
-  sv = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: keep || "" };
-  if (!keep) {
+async function streamStart(screenOnlyKeepJob) {
+  streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: screenOnlyKeepJob || "" };
+  if (!screenOnlyKeepJob) {
     frames = [];
     sel = 0;
   }
-  waiting = 0;
+  pickNextSealedFrame = 0;
   pvOk = 0;
   drawMarks();
-  meta = PVM();
-  // a preview already pulled (its snapshot came first): followed anew,
-  // its data so far replayed into this stream
-  const j = pvOpen();
-  if (j && j.td) pvFollow(j.td);
+  meta = standardPreviewHeader();
+  const alreadyPulledPreview = pvOpen();
+  if (alreadyPulledPreview && alreadyPulledPreview.td) pvFollow(alreadyPulledPreview.td);
   await edits();
   jobs();
   gridNote();
   drawBig();
 }
-// raw lines (whole) to the stream: begun at the first (the part's
-// calibration and faulty pixels came before its image)
 async function streamGrow(p, b) {
-  if (sv.dead) return;
-  if (b && b.length) sv.pend.push(b);
+  if (streamedPreview.dead) return;
+  if (b && b.length) streamedPreview.pend.push(b);
   try {
-    if (!sv.begun) {
+    if (!streamedPreview.begun) {
       const cal = p.cal();
       if (!cal) throw new Error("no calibration before the image");
-      dmaxFrom(cal, p.head);
-      await ft("streamBegin", cal, metaOf(p.head), p.faul, slideOf());
-      sv.begun = 1;
+      dmaxFromFreshScan(cal, p.head);
+      await ft("streamBegin", cal, partHeaderOrStandard(p.head), p.faul, slideOf());
+      streamedPreview.begun = 1;
       pvOk = 1;
     }
-    while (sv.pend.length) {
-      const b = sv.pend.shift();
-      // its last use: moved to the worker (transferred), not copied
+    while (streamedPreview.pend.length) {
+      const b = streamedPreview.pend.shift();
       await sealed(await ft.t("streamFeed", [b.buffer], b));
     }
   } catch (e) {
-    sv.dead = 1;
+    streamedPreview.dead = 1;
     st("preview frames: " + e.message, 1);
   }
 }
-// frames the detector sealed: to the list, judged at once, locked
 async function sealed(r) {
-  // a preview for the screen only (recover): the detector's frames are
-  // not this strip's (the user's stay)
-  if (!r || sv.keep) return;
-  if (r.grid && !sv.grid) {
-    sv.grid = 1;
+  if (!r || streamedPreview.keep) return;
+  if (r.grid && !streamedPreview.grid) {
+    streamedPreview.grid = 1;
     gridNote();
   }
   if (!r.frames.length) return;
   for (const f of r.frames) frames.push(f);
   drawMarks();
   jobs();
-  if (!sel || waiting) {
+  if (!sel || pickNextSealedFrame) {
     while (qStale()) await qSync();
     const p = r.frames.find((f) => stateOf(f) === "pending") || r.frames[0];
     await pick(p.n);
   }
 }
-// the preview ended (ok) or stopped: the rest of its lines, the open run
-// sealed (ok) or dropped (stopped); the scan's proxy, its detected frames
-// (the frames the stream found, ok only) and its job if a frame was
-// sealed
 async function previewDone(ok, j) {
   const s = cur,
     end = () => {
       j.closed = 1;
       j.state = j.srv;
-      sv.live = 0;
+      streamedPreview.live = 0;
       pvSay();
     };
-  // the box may end before all its data came: the stream to its end
-  // (stream.js: its records fed here first)
-  if (sv.td) await sv.td.done;
+  if (streamedPreview.td) await streamedPreview.td.done;
   if (s !== cur) return;
-  if (!sv.begun || lv.bad || sv.dead) {
+  if (!streamedPreview.begun || liveBar.engineRefused || streamedPreview.dead) {
     end();
-    // a screen-only preview that failed: not again by itself
-    if (sv.keep) {
+    if (streamedPreview.keep) {
       pvSay("the scan's preview was not scanned again");
       return ($("again").hidden = false), st("preview: not scanned again", 1);
     }
@@ -114,11 +91,10 @@ async function previewDone(ok, j) {
       ),
     );
   if (ok) await holderCheck();
-  if (sv.keep) {
-    // the scan's own frames again, cut from the new rows
-    if (sv.p) meta = metaOf(sv.p.head);
+  if (streamedPreview.keep) {
+    if (streamedPreview.p) meta = partHeaderOrStandard(streamedPreview.p.head);
     try {
-      await ft("framesSet", sv.keep);
+      await ft("framesSet", streamedPreview.keep);
       frames = (await ft("jobJson", meta)).frames;
       sortFrames();
     } catch (e) {
@@ -129,8 +105,8 @@ async function previewDone(ok, j) {
     await proxyKeep(s);
     if (s !== cur) return;
     pvImg = copyBar();
-    if (sv.td) SD.drop(sv.td);
-    if (jobDirty) await putJob();
+    if (streamedPreview.td) SD.drop(streamedPreview.td);
+    if (jobWaitsForPreviewEnd) await putJob();
     drawStrip();
     jobs();
     while (qStale()) await qSync();
@@ -140,15 +116,14 @@ async function previewDone(ok, j) {
     await recoverQueue(s);
     return;
   }
-  if (ok && redetect) await redetectNow();
-  if (sv.p) meta = metaOf(sv.p.head);
-  if (ok && frames.length && scan) scan.detected = await ft("jobText");
+  if (ok && jobBeforePreviewAgain) await redetectNow();
+  if (streamedPreview.p) meta = partHeaderOrStandard(streamedPreview.p.head);
+  if (ok && frames.length && openScan) openScan.detected = await ft("jobText");
   await proxyWrite(s);
   if (s !== cur) return;
   await putJob();
   pvImg = copyBar();
-  // the preview's copy here let go (its file stays: a reload reads it)
-  if (sv.td) SD.drop(sv.td);
+  if (streamedPreview.td) SD.drop(streamedPreview.td);
   drawStrip();
   jobs();
   if (!frames.length) {
@@ -156,12 +131,9 @@ async function previewDone(ok, j) {
     st(ok ? "no frame found" : "stopped: no frame sealed");
   }
 }
-// the new detection in, the user's frames kept (their numbers, shifted with
-// the film), the rest numbered from next_frame; the undo stack goes (its
-// snapshots point at the old preview)
 async function redetectNow() {
-  const old = redetect;
-  redetect = "";
+  const old = jobBeforePreviewAgain;
+  jobBeforePreviewAgain = "";
   try {
     const r = await ft("framesRedetect", old, meta);
     frames = (await ft("jobJson", meta)).frames;
@@ -172,43 +144,32 @@ async function redetectNow() {
     st("re-detect: " + e.message, 1);
   }
 }
-// this strip's preview task followed: its data (stream.js; replayed from
-// this browser's file first after a reload) into the live bar and the
-// stream, in order; a new preview (sv) leaves it
 function pvFollow(td) {
-  const g = sv;
-  sv.td = td;
-  td.on(async (e) => {
-    if (sv !== g || e.p && e.p.crop) return;
+  const followedPreview = streamedPreview;
+  streamedPreview.td = td;
+  td.onWithReplay(async (e) => {
+    if (streamedPreview !== followedPreview || e.p && e.p.crop) return;
     if (e.ev === "head") {
-      sv.p = e.p;
-      meta = metaOf(e.p.head);
+      streamedPreview.p = e.p;
+      meta = partHeaderOrStandard(e.p.head);
     } else if (e.ev === "lines") await liveFeed(e.p, e.b);
   });
 }
-// whether the engine holds scan s's preview (streamed and ended, or
-// replayed by load): pvHeld(s) -> a promise kept once it does (at once
-// when it does now), broken once it never will. The preview's own steps
-// say which (pvSay): its end (previewDone), load once it replayed it or
-// found none, review once another scan opens. A new preview
-// (streamStart) is waited for in the same way
 let pvWait = null;
 function pvHeld(s) {
   if (s !== cur) return Promise.reject(new Error("another scan opened"));
-  if (pvOk && !sv.live) return Promise.resolve();
+  if (pvOk && !streamedPreview.live) return Promise.resolve();
   if (!pvWait) {
     const w = (pvWait = {});
     w.p = new Promise((y, n) => ((w.y = y), (w.n = n)));
   }
   return pvWait.p;
 }
-// a step of the preview through: its waits kept if the engine holds the
-// preview now, else broken with why (when given: it never will)
-function pvSay(why) {
+function pvSay(neverWillWhy) {
   const w = pvWait;
   if (!w) return;
-  if (pvOk && !sv.live) w.y();
-  else if (why) w.n(new Error(why));
+  if (pvOk && !streamedPreview.live) w.y();
+  else if (neverWillWhy) w.n(new Error(neverWillWhy));
   else return;
   pvWait = null;
 }

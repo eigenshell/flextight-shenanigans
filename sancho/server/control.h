@@ -2,14 +2,7 @@
 #ifndef FTWEBD_CONTROL_H
 #define FTWEBD_CONTROL_H
 
-/* Sancho's API (sc_api.h: the routes, the session lock of spec section
- * 6) behind one lock (the loop calls in, and so does the fake's update
- * download): every request routed, every
- * token check, the controller's event streams, the data socket, and
- * the watchdog's tick (a controller gone alive_ms during a job ends it).
- * Also ftwebd's clocks.
- *
- * Locks, always taken in this order, never the other way: control's
+/* Locks, always taken in this order, never the other way: control's
  * (here) -> the queue's (sc_queue_has_job, sc_queue_end_job) -> the
  * ledger's -> the focus map's -> the events' (sc_events.h) -> the file
  * lock (task_write_file). Nothing that runs under the queue's lock calls
@@ -21,46 +14,30 @@
 
 #include "sc_api.h"
 
-/* the watchdog looks at least this often (and 10 times per alive_ms) */
-#define CONTROL_WATCHDOG_MS 1000
+#define CONTROL_WATCHDOG_MAX_PERIOD_MS 1000
 
-/* What a request's token is. */
 typedef enum {
-  /* the controller's (the request kept it alive) */
   CONTROL_OK,
-  /* none sent (401) */
   CONTROL_NO_TOKEN,
-  /* not the controller's (403) */
   CONTROL_WRONG_TOKEN
 } control_check;
 
-/* ms from a monotonic clock (wraps after 49 days; differences do not). */
 uint32_t control_now_ms(void);
 
-/* control_now_ms as sc_queue's clock (context unused). */
-uint32_t control_clock(void* context);
+uint32_t control_clock(void* unused_context);
 
-/* Serves api (sc_api_init'd; it must outlive control). */
-void control_init(sc_api* api);
+void control_init(sc_api* api_outliving_control);
 
-/* the API's alive_ms */
 uint32_t control_alive_ms(void);
 
-/* The request's reply (sc_api_route), under the lock. */
 sc_api_route_result control_route(const sc_api_request* request,
                                   sc_api_reply* reply);
 
-/* The lock taken and given around the connections' calls into the API
- * (sc_conn_config's enter and leave: the event streams, the data
- * socket, a reply ended). */
 void control_enter(void);
 void control_leave(void);
 
-/* A request's token ("": none): CONTROL_OK keeps the controller alive. */
-control_check control_touch(const char* token);
+control_check control_touch(const char* token_or_empty);
 
-/* The watchdog's step, at every turn of the loop: the API's tick at
- * most every CONTROL_WATCHDOG_MS (and 10 times per alive_ms). */
 void control_tick(void);
 
 #endif

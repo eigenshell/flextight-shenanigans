@@ -9,8 +9,6 @@ spec = importlib.util.spec_from_file_location(
 ftlinetime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ftlinetime)
 
-# a one-off reverse-engineering tool (tools/): deselected by default,
-# run with pytest -m tools
 pytestmark = pytest.mark.tools
 
 
@@ -20,8 +18,7 @@ def test_parse_flood_line():
     assert f == {"reads": 412, "ms": 4120, "full": 300, "short": 112}
 
 
-def test_parse_flood_takes_the_image_read():
-    # a scan log has the dark and white calibration floods first
+def test_parse_flood_takes_the_image_read_after_the_calibration_floods():
     log = ("calibration: 200 lines\n"
            "  [flood: 200 reads in 250 ms; 200 full, 0 short (0 bytes)]\n"
            "calibration: 50 lines\n"
@@ -43,7 +40,6 @@ def test_parse_meta():
 
 
 def test_fit_recovers_per_pixel_model():
-    # t = 2 ms + 0.01 ms * px  (pure per-output-pixel cost, no bin term)
     rows = [(px, b, 2.0 + 0.01 * px) for px in (300, 600, 1200) for b in (1, 3)]
     a, b, c = ftlinetime.fit(rows)
     assert a == pytest.approx(2.0, abs=1e-6)
@@ -52,7 +48,6 @@ def test_fit_recovers_per_pixel_model():
 
 
 def test_fit_recovers_ccd_span_model():
-    # t = 1 ms + 0.004 ms * px * bin  (cost per CCD pixel spanned)
     rows = [(px, b, 1.0 + 0.004 * px * b) for px in (300, 600, 1200) for b in (1, 2, 6)]
     a, b, c = ftlinetime.fit(rows)
     assert a == pytest.approx(1.0, abs=1e-6)

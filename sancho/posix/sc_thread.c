@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* clock_gettime, pthread_condattr_setclock and pthread_cond_timedwait */
 #define _POSIX_C_SOURCE 200112L
 
 #include "sc_thread.h"
@@ -13,8 +12,6 @@
 
 void sc_lock_init(sc_lock* lock) {
   pthread_mutex_init(&lock->mutex, NULL);
-  /* the waits measure time on the monotonic clock: a wall-clock step
-   * (NTP, the user) neither cuts nor stretches them */
   pthread_condattr_t attributes;
   pthread_condattr_init(&attributes);
   pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
@@ -32,13 +29,11 @@ void sc_lock_take(sc_lock* lock) { pthread_mutex_lock(&lock->mutex); }
 void sc_lock_give(sc_lock* lock) { pthread_mutex_unlock(&lock->mutex); }
 
 void sc_lock_wait(sc_lock* lock, uint32_t timeout_ms) {
-  /* timedwait takes a deadline on the condition's clock (monotonic,
-   * sc_lock_init): now + timeout_ms */
   struct timespec deadline;
   clock_gettime(CLOCK_MONOTONIC, &deadline);
   deadline.tv_sec += timeout_ms / MS_PER_SECOND;
-  /* safe: the remainder is below MS_PER_SECOND, so it fits a long */
-  deadline.tv_nsec += (long)(timeout_ms % MS_PER_SECOND) * NS_PER_MS;
+  uint32_t remainder_below_a_second_ms = timeout_ms % MS_PER_SECOND;
+  deadline.tv_nsec += (long)remainder_below_a_second_ms * NS_PER_MS;
   if(deadline.tv_nsec >= NS_PER_SECOND) {
     deadline.tv_sec++;
     deadline.tv_nsec -= NS_PER_SECOND;

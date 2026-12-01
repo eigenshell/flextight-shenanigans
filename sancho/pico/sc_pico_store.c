@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_pico_store.h */
 #include "sc_pico_store.h"
 
 #include <stdbool.h>
@@ -11,7 +10,6 @@
 #include "sc_pico_flash.h"
 #include "sc_record.h"
 
-/* One record's place (the table in sc_pico_store.h). */
 typedef struct place {
   const char* name;
   uint32_t offset;
@@ -27,9 +25,8 @@ static const place places[] = {
 
 #define PLACE_COUNT (sizeof places / sizeof places[0])
 
-/* the last place ends inside the region */
-typedef char
-  places_fit[0x1C000u + 2u * 0x1000u <= SC_PICO_STORE_PARTITION_BYTES ? 1 : -1];
+typedef char tls_place_ends_inside_store_partition
+  [0x1C000u + 2u * 0x1000u <= SC_PICO_STORE_PARTITION_BYTES ? 1 : -1];
 
 static sc_flash store_flash;
 static bool is_open;
@@ -56,7 +53,7 @@ const uint8_t* sc_pico_store_find(const char* name, uint32_t* length) {
   *length = 0;
   if(is_open == false || find_place(name, &record) == false) return NULL;
   if(sc_record_locate(&record, &at, length) != SC_RECORD_FOUND) return NULL;
-  return sc_pico_flash_mapped(&store_flash, at);
+  return sc_pico_flash_mapped_address(&store_flash, at);
 }
 
 int32_t sc_pico_store_write(const char* name, const uint8_t* bytes,
@@ -64,11 +61,10 @@ int32_t sc_pico_store_write(const char* name, const uint8_t* bytes,
   sc_record record;
   if(is_open == false || find_place(name, &record) == false) return -1;
   if(length > sc_record_capacity(&record)) return -1;
-  /* safe: under the record's capacity, a few KiB */
   return sc_record_write(&record, bytes, (uint32_t)length);
 }
 
-uint32_t sc_pico_store_capacity(const char* name) {
+uint32_t sc_pico_store_capacity_bytes(const char* name) {
   sc_record record;
   if(find_place(name, &record) == false) return 0;
   return sc_record_capacity(&record);

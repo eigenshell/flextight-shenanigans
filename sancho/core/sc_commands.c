@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "sc_commands.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -9,41 +10,55 @@
 static const uint8_t CDB_INQUIRY[6] = {0x12, 0, 0, 0, 0x60, 0};
 static const uint8_t CDB_POLL[6] = {0xdf, 0, 0, 0, 0x02, 0};
 static const uint8_t CDB_WIN[10] = {0x24, 0, 0, 0, 0, 0, 0, 0x54, 0, 0};
-static const uint8_t CDB_PAGE[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint8_t CDB_READ_BUFFER[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+#define READ_BUFFER_SEGMENT_HIGH_BYTE_AT 2
+#define READ_BUFFER_OFFSET_BE24_AT 3
+#define READ_BUFFER_LENGTH_BE16_AT 7
+#define FAULTY_PIXELS_SEGMENT_HIGH_BYTE 0xe0
+#define FAULTY_PIXELS_OFFSET 0x000400
 
-/* CDB: 3c 00 SS SS OO OO LL LL LL 00. The microcode treats READ BUFFER
- * as a memory read: segment @2, offset @4 (16-bit big-endian each),
- * 24-bit big-endian length @6. So "buffer e0, offset 0x400" is memory
- * E000:0400 (Faul Pixs, boot flash) and d8 is D800:xxxx. The id/off
- * fields below encode the same bytes; see cmd_maint for raw peeks. */
-const sc_page sc_standard_pages[SC_STANDARD_PAGE_COUNT] = {
-  {0xd8, 0x000000, 0x0042, "descriptor page"},
-  {0xd8, 0x000037, 0x000a, "descriptor tail"},
-  {0xe0, 0x000400, 0x0016, "FaulPixs header"},
-  {0xe0, 0x000400, 0x013e, "FaulPixs table"},
-  {0xe0, 0x000000, 0x0400, "buffer e0/400"},
+static int32_t read_big_endian16(const uint8_t bytes[2]) {
+  return (bytes[0] << 8) | bytes[1];
+}
+
+static void write_big_endian16(uint8_t* at, uint16_t value) {
+  at[0] = (uint8_t)(value >> 8);
+  at[1] = (uint8_t)(value & 0xff);
+}
+
+static void write_big_endian24(uint8_t* at, uint32_t value) {
+  at[0] = (uint8_t)(value >> 16);
+  at[1] = (uint8_t)(value >> 8);
+  at[2] = (uint8_t)(value & 0xff);
+}
+
+const sc_read_buffer_page
+  sc_flexcolor_page_burst[SC_FLEXCOLOR_PAGE_BURST_COUNT] = {
+    {0xd8, 0x000000, 0x0042, "descriptor page"},
+    {0xd8, 0x000037, 0x000a, "descriptor tail"},
+    {0xe0, 0x000400, 0x0016, "FaulPixs header"},
+    {0xe0, 0x000400, 0x013e, "FaulPixs table"},
+    {0xe0, 0x000000, 0x0400, "buffer e0/400"},
 };
 
-int32_t sc_inquiry(uint8_t response[SC_INQUIRY_LENGTH]) {
-  memset(response, 0, SC_INQUIRY_LENGTH);
-  return io_send_command(CDB_INQUIRY, 6, IO_FROM_DEVICE, response,
+int32_t sc_send_inquiry(uint8_t response_zeroed_first[SC_INQUIRY_LENGTH]) {
+  memset(response_zeroed_first, 0, SC_INQUIRY_LENGTH);
+  return io_send_command(CDB_INQUIRY, 6, IO_FROM_DEVICE, response_zeroed_first,
                          SC_INQUIRY_LENGTH, SC_COMMAND_TIMEOUT_MS);
 }
 
-int32_t sc_poll_once(void) {
+int32_t sc_poll_scanner_ready(void) {
   uint8_t status[2];
   memset(status, 0, sizeof status);
   int32_t response = io_send_command(CDB_POLL, 6, IO_FROM_DEVICE, status,
                                      sizeof status, SC_COMMAND_TIMEOUT_MS);
   if(response < 0) return response;
-  /* SG_IO completes an underrun as a short read (scsiscan: -3); a
-   * short status reply is no status, never "idle" (the zeroed buffer) */
-  if(response != (int32_t)sizeof status) return IO_SHORT_REPLY;
-  /* big-endian: the first byte is the high 8 bits */
-  return (status[0] << 8) | status[1];
+  bool is_short_reply = response != (int32_t)sizeof status;
+  if(is_short_reply) return IO_SHORT_REPLY_FOUND_BY_CALLER;
+  return read_big_endian16(status);
 }
 
-const char* sc_poll_name(uint32_t status) {
+const char* sc_name_scanner_ready_status(uint32_t status) {
   switch(status) {
     case 0x0000:
       return "idle";
@@ -70,38 +85,35 @@ const char* sc_poll_name(uint32_t status) {
   }
 }
 
-int32_t sc_window_exchange(uint8_t descriptor[SC_WINDOW_LENGTH]) {
-  return io_send_command(CDB_WIN, 10, IO_TO_DEVICE, descriptor,
-                         SC_WINDOW_LENGTH, SC_COMMAND_TIMEOUT_MS);
+int32_t sc_exchange_set_window(
+  uint8_t descriptor_overlaid_with_status[SC_SET_WINDOW_DESCRIPTOR_BYTES]) {
+  return io_send_command(CDB_WIN, 10, IO_TO_DEVICE,
+                         descriptor_overlaid_with_status,
+                         SC_SET_WINDOW_DESCRIPTOR_BYTES, SC_COMMAND_TIMEOUT_MS);
 }
 
 int32_t sc_send_window(const uint8_t* template_descriptor) {
-  uint8_t descriptor[SC_WINDOW_LENGTH];
+  uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   memcpy(descriptor, template_descriptor, sizeof descriptor);
-  return sc_window_exchange(descriptor);
+  return sc_exchange_set_window(descriptor);
 }
 
-int32_t sc_read_page(const sc_page* page, uint8_t* buffer) {
+int32_t sc_read_page(const sc_read_buffer_page* page,
+                     uint8_t* page_length_bytes_zeroed_first) {
   uint8_t cdb[10];
-  memcpy(cdb, CDB_PAGE, sizeof cdb);
-  cdb[2] = page->id;
-  /* the 24-bit offset, high byte first: shift each byte down to the
-   * bottom 8 bits */
-  cdb[3] = (uint8_t)(page->offset >> 16);
-  cdb[4] = (uint8_t)(page->offset >> 8);
-  cdb[5] = (uint8_t)(page->offset & 0xff);
-  /* the 16-bit length, high byte first */
-  cdb[7] = (uint8_t)(page->length >> 8);
-  cdb[8] = (uint8_t)(page->length & 0xff);
-  memset(buffer, 0, page->length);
-  return io_send_command(cdb, 10, IO_FROM_DEVICE, buffer, page->length,
+  memcpy(cdb, CDB_READ_BUFFER, sizeof cdb);
+  cdb[READ_BUFFER_SEGMENT_HIGH_BYTE_AT] = page->segment_high_byte;
+  write_big_endian24(cdb + READ_BUFFER_OFFSET_BE24_AT, page->offset);
+  write_big_endian16(cdb + READ_BUFFER_LENGTH_BE16_AT, page->length);
+  memset(page_length_bytes_zeroed_first, 0, page->length);
+  return io_send_command(cdb, 10, IO_FROM_DEVICE,
+                         page_length_bytes_zeroed_first, page->length,
                          SC_COMMAND_TIMEOUT_MS);
 }
 
-/* the Faul Pixs table: the same bytes as sc_standard_pages' "FaulPixs
- * table" */
-static const sc_page faulty_pixels_page = {
-  0xe0, 0x000400, SC_FAULTY_PIXELS_LENGTH, "FaulPixs table"};
+static const sc_read_buffer_page faulty_pixels_page = {
+  FAULTY_PIXELS_SEGMENT_HIGH_BYTE, FAULTY_PIXELS_OFFSET,
+  SC_FAULTY_PIXELS_LENGTH, "FaulPixs table"};
 
 int32_t sc_read_faulty_pixels(uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]) {
   return sc_read_page(&faulty_pixels_page, buffer);

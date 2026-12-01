@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The release every binary reports (--version) */
 #ifndef FT_VERSION_H
 #define FT_VERSION_H
 

@@ -1,17 +1,29 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Writes a synthetic share window scan for tests/test_ftweb.py:
- * <base>.raw, .raw.cal and .raw.txt, as a share job's window scan. One
- * full frame, 1500 ppi bin 1 (or the ppi given: a lighter window for the
- * tests that need no full size; the share size scales with it, so the
- * share is still a downscale), at holder 100..136 mm; the preview put it
- * at 101 (it crept 1 mm); window 99..139 mm; a patch of bare film base
- * inside the frame (renders as a neutral dark grey). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "test/synth.h"
+
+#define DEFAULT_PPI 1500
+#define FULL_SIZE_SHARE_PIXELS 2000
+#define WINDOW_START_MM 99
+#define WINDOW_LENGTH_MM 40
+#define FRAME_START_MM 100
+#define FRAME_LENGTH_MM 36
+
+static int get_share_pixels_scaled_with_ppi(double ppi) {
+  return (int)floor(FULL_SIZE_SHARE_PIXELS * ppi / DEFAULT_PPI + 0.5);
+}
+
+static void add_bare_film_base_patch_inside_the_frame(synth_win* w) {
+  w->base_like_patch_count = 1;
+  w->base_like_patches[0].y0 = 105;
+  w->base_like_patches[0].y1 = 110;
+  w->base_like_patches[0].x0 = 10;
+  w->base_like_patches[0].x1 = 14;
+}
 
 static int dump(const char* path, const void* p, size_t n) {
   FILE* f = fopen(path, "wb");
@@ -32,24 +44,20 @@ int main(int argc, char** argv) {
     return 2;
   }
   memset(&w, 0, sizeof w);
-  w.ppi = argc == 3 ? atoi(argv[2]) : 1500;
+  w.ppi = argc == 3 ? atoi(argv[2]) : DEFAULT_PPI;
   if(w.ppi < 100 || w.ppi > 6300) {
     fprintf(stderr, "window_dump: ppi %s: not 100..6300\n", argv[2]);
     return 2;
   }
   w.bin = 1;
-  w.y0_mm = 99;
-  w.len_mm = 40;
-  w.x0_mm = 1.0;
-  w.w_mm = 31;
+  w.along_start_mm = WINDOW_START_MM;
+  w.along_length_mm = WINDOW_LENGTH_MM;
+  w.across_start_mm = 1.0;
+  w.across_width_approximate_mm = 31;
   w.nfr = 1;
-  w.fy0[0] = 100;
-  w.flen[0] = 36;
-  w.npatch = 1;
-  w.patch[0].y0 = 105;
-  w.patch[0].y1 = 110;
-  w.patch[0].x0 = 10;
-  w.patch[0].x1 = 14;
+  w.fy0[0] = FRAME_START_MM;
+  w.flen[0] = FRAME_LENGTH_MM;
+  add_bare_film_base_patch_inside_the_frame(&w);
   synth_window(&w, &s);
   if(!s.raw) {
     fprintf(stderr, "window_dump: out of memory\n");
@@ -68,9 +76,10 @@ int main(int argc, char** argv) {
             "share=%d\nhf_half_res=0\n"
             "film_base=%.4f %.4f %.4f\n"
             "share_frame=1 full 101.000 36.000 4.100 24.000\n",
-            (int)w.ppi, s.px, s.x, s.lines, s.y, s.lines,
-            (int)floor(2000 * w.ppi / 1500 + 0.5), -log10(s.base[0]),
-            -log10(s.base[1]), -log10(s.base[2]));
+            (int)w.ppi, s.px, s.first_output_pixel, s.lines, s.first_line,
+            s.lines, get_share_pixels_scaled_with_ppi(w.ppi),
+            -log10(s.base_transmittance[0]), -log10(s.base_transmittance[1]),
+            -log10(s.base_transmittance[2]));
     rc |= fclose(f) ? -1 : 0;
   } else {
     rc = -1;

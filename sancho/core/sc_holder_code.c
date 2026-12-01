@@ -11,169 +11,172 @@
 #include "sc_commands.h"
 #include "sc_run.h"
 
-/* bytes per pixel in a line: red, green, blue, 16 bits each, low byte
- * first; green is the second */
-#define PIXEL_BYTES 6
-#define GREEN_OFFSET 2
-/* the calibration's dark lines come first, then the white ones */
-#define DARK_LINES 200
+#define RGB16_PIXEL_BYTES 6
+#define GREEN_BYTE_OFFSET_IN_PIXEL 2
+#define DARK_LINES_BEFORE_WHITE 200
 
-/* The lines the lead adds, without the lead: never below 0. */
-static int64_t remove_lead(int64_t lines) {
-  if(lines <= FT_HOLDER_CODE_LEAD_LINES) return 0;
-  return lines - FT_HOLDER_CODE_LEAD_LINES;
+static int64_t lines_without_lead(int64_t lines) {
+  if(lines <= FT_HOLDER_CODE_PREVIEW_EXTRA_LINES) return 0;
+  return lines - FT_HOLDER_CODE_PREVIEW_EXTRA_LINES;
 }
 
-/* The descriptor as the stock preview has it: the drum position and
- * lines ft_extend_preview_for_holder_code moved, back. */
-static void restore_descriptor(uint8_t descriptor[SC_WINDOW_LENGTH]) {
+static void restore_stock_preview_descriptor(
+  uint8_t descriptor_with_lead[SC_SET_WINDOW_DESCRIPTOR_BYTES]) {
   uint32_t drum_steps =
-    ft_read_big_endian32(descriptor, FT_DESCRIPTOR_DRUM_OFFSET);
-  uint32_t lines = ft_read_big_endian32(descriptor, FT_DESCRIPTOR_LINES_OFFSET);
-  ft_write_big_endian32(descriptor, FT_DESCRIPTOR_DRUM_OFFSET,
-                        drum_steps + FT_HOLDER_CODE_DRUM_STEPS);
-  /* safe: the extended window has the lead lines on top */
-  ft_write_big_endian32(descriptor, FT_DESCRIPTOR_LINES_OFFSET,
-                        lines - FT_HOLDER_CODE_LEAD_LINES);
+    ft_read_big_endian32(descriptor_with_lead, FT_SET_WINDOW_DRUM_BE32_OFFSET);
+  uint32_t lines_with_lead =
+    ft_read_big_endian32(descriptor_with_lead, FT_SET_WINDOW_LINES_BE32_OFFSET);
+  ft_write_big_endian32(descriptor_with_lead, FT_SET_WINDOW_DRUM_BE32_OFFSET,
+                        drum_steps + FT_HOLDER_CODE_PREVIEW_EARLIER_STEPS);
+  ft_write_big_endian32(descriptor_with_lead, FT_SET_WINDOW_LINES_BE32_OFFSET,
+                        lines_with_lead - FT_HOLDER_CODE_PREVIEW_EXTRA_LINES);
 }
 
-/* The scan's geometry without the lead. A window the scan never set
- * (zeroed: it failed before the SetWindow) has no lead to take off. */
-static void restore_result(sc_scan_result* result) {
-  uint32_t window_lines =
-    ft_read_big_endian32(result->window, FT_DESCRIPTOR_LINES_OFFSET);
-  if(window_lines >= FT_HOLDER_CODE_LEAD_LINES) {
-    restore_descriptor(result->window);
+static void restore_stock_preview_result(sc_scan_result* result) {
+  uint32_t window_lines = ft_read_big_endian32(
+    result->descriptor_after_set_window, FT_SET_WINDOW_LINES_BE32_OFFSET);
+  bool is_window_set_with_lead =
+    window_lines >= FT_HOLDER_CODE_PREVIEW_EXTRA_LINES;
+  if(is_window_set_with_lead) {
+    restore_stock_preview_descriptor(result->descriptor_after_set_window);
   }
-  if(result->window_lines > FT_HOLDER_CODE_LEAD_LINES) {
-    result->window_lines -= FT_HOLDER_CODE_LEAD_LINES;
+  if(result->window_lines > FT_HOLDER_CODE_PREVIEW_EXTRA_LINES) {
+    result->window_lines -= FT_HOLDER_CODE_PREVIEW_EXTRA_LINES;
   }
-  result->wanted_lines = remove_lead(result->wanted_lines);
-  result->kept_lines = remove_lead(result->kept_lines);
+  result->wanted_lines_after_cap =
+    lines_without_lead(result->wanted_lines_after_cap);
+  result->kept_lines = lines_without_lead(result->kept_lines);
 }
 
-/* Copies a line's green into filter->green. */
 static void read_green(sc_holder_code_filter* filter, const uint8_t* line) {
-  for(uint32_t pixel = 0; pixel < filter->pixel_count; pixel++) {
-    filter->green[pixel] = (uint16_t)ft_read_little_endian16(
-      line + pixel * PIXEL_BYTES + GREEN_OFFSET);
+  for(uint32_t pixel = 0; pixel < filter->readable_pixels_per_line; pixel++) {
+    filter->line_green[pixel] = (uint16_t)ft_read_little_endian16(
+      line + pixel * RGB16_PIXEL_BYTES + GREEN_BYTE_OFFSET_IN_PIXEL);
   }
 }
 
 static int32_t begin_scan(void* context, const uint8_t* descriptor,
                           const sc_scan_result* result) {
   sc_holder_code_filter* filter = context;
-  if(filter->downstream->scan_begin == NULL) return 0;
-  uint8_t stock_descriptor[SC_WINDOW_LENGTH];
+  if(filter->stock_preview_sinks->scan_begin == NULL) return 0;
+  uint8_t stock_descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   memcpy(stock_descriptor, descriptor, sizeof stock_descriptor);
-  restore_descriptor(stock_descriptor);
+  restore_stock_preview_descriptor(stock_descriptor);
   sc_scan_result stock_result = *result;
-  restore_result(&stock_result);
-  return filter->downstream->scan_begin(filter->downstream->context,
-                                        stock_descriptor, &stock_result);
+  restore_stock_preview_result(&stock_result);
+  return filter->stock_preview_sinks->scan_begin(
+    filter->stock_preview_sinks->context, stock_descriptor, &stock_result);
 }
 
 static void take_faulty_pixels(void* context, const uint8_t* table,
                                uint32_t length) {
   sc_holder_code_filter* filter = context;
-  if(filter->downstream->faulty_pixels == NULL) return;
-  filter->downstream->faulty_pixels(filter->downstream->context, table, length);
+  if(filter->stock_preview_sinks->faulty_pixels == NULL) return;
+  filter->stock_preview_sinks->faulty_pixels(
+    filter->stock_preview_sinks->context, table, length);
 }
 
 static int32_t begin_calibration(void* context) {
   sc_holder_code_filter* filter = context;
-  if(filter->downstream->calibration_begin == NULL) return 0;
-  return filter->downstream->calibration_begin(filter->downstream->context);
+  if(filter->stock_preview_sinks->calibration_begin == NULL) return 0;
+  return filter->stock_preview_sinks->calibration_begin(
+    filter->stock_preview_sinks->context);
 }
 
-/* Adds the line's green to the dark or the white sums, then passes it
- * on. */
 static int32_t take_calibration_line(void* context, const uint8_t* line,
                                      uint32_t length) {
   sc_holder_code_filter* filter = context;
-  uint32_t pixel_count = length / PIXEL_BYTES;
-  if(filter->calibration_lines == 0) filter->pixel_count = pixel_count;
-  /* a line of another width, or wider than the buffers: not read */
-  if(pixel_count != filter->pixel_count ||
-     pixel_count > FT_PREVIEW_PIXEL_COUNT) {
-    filter->pixel_count = 0;
+  uint32_t pixel_count = length / RGB16_PIXEL_BYTES;
+  if(filter->calibration_lines_seen == 0)
+    filter->readable_pixels_per_line = pixel_count;
+  bool is_line_unreadable = pixel_count != filter->readable_pixels_per_line ||
+                            pixel_count > FT_PREVIEW_PIXEL_COUNT;
+  if(is_line_unreadable) {
+    filter->readable_pixels_per_line = 0;
   }
-  if(filter->pixel_count > 0) {
+  if(filter->readable_pixels_per_line > 0) {
     read_green(filter, line);
-    uint32_t* sums = filter->calibration_lines < DARK_LINES
-                       ? filter->dark_sums
-                       : filter->white_sums;
-    for(uint32_t pixel = 0; pixel < filter->pixel_count; pixel++) {
-      sums[pixel] += filter->green[pixel];
+    uint32_t* sums = filter->calibration_lines_seen < DARK_LINES_BEFORE_WHITE
+                       ? filter->dark_green_sums
+                       : filter->white_green_sums;
+    for(uint32_t pixel = 0; pixel < filter->readable_pixels_per_line; pixel++) {
+      sums[pixel] += filter->line_green[pixel];
     }
   }
-  filter->calibration_lines++;
-  if(filter->downstream->calibration_line == NULL) return 0;
-  return filter->downstream->calibration_line(filter->downstream->context, line,
-                                              length);
+  filter->calibration_lines_seen++;
+  if(filter->stock_preview_sinks->calibration_line == NULL) return 0;
+  return filter->stock_preview_sinks->calibration_line(
+    filter->stock_preview_sinks->context, line, length);
 }
 
-/* The calibration's means, then the caller's close. */
 static void end_calibration(void* context) {
   sc_holder_code_filter* filter = context;
-  uint32_t white_lines = filter->calibration_lines > DARK_LINES
-                           ? filter->calibration_lines - DARK_LINES
-                           : 0;
-  /* without both kinds of line nothing can be classified */
-  if(filter->calibration_lines <= DARK_LINES) filter->pixel_count = 0;
-  for(uint32_t pixel = 0; pixel < filter->pixel_count; pixel++) {
-    filter->dark[pixel] = (uint16_t)(filter->dark_sums[pixel] / DARK_LINES);
-    filter->white[pixel] = (uint16_t)(filter->white_sums[pixel] / white_lines);
+  uint32_t white_lines =
+    filter->calibration_lines_seen > DARK_LINES_BEFORE_WHITE
+      ? filter->calibration_lines_seen - DARK_LINES_BEFORE_WHITE
+      : 0;
+  bool has_dark_and_white_lines =
+    filter->calibration_lines_seen > DARK_LINES_BEFORE_WHITE;
+  if(has_dark_and_white_lines == false) filter->readable_pixels_per_line = 0;
+  for(uint32_t pixel = 0; pixel < filter->readable_pixels_per_line; pixel++) {
+    filter->dark_green_means[pixel] =
+      (uint16_t)(filter->dark_green_sums[pixel] / DARK_LINES_BEFORE_WHITE);
+    filter->white_green_means[pixel] =
+      (uint16_t)(filter->white_green_sums[pixel] / white_lines);
   }
-  if(filter->downstream->calibration_end == NULL) return;
-  filter->downstream->calibration_end(filter->downstream->context);
+  if(filter->stock_preview_sinks->calibration_end == NULL) return;
+  filter->stock_preview_sinks->calibration_end(
+    filter->stock_preview_sinks->context);
 }
 
 static int32_t begin_image(void* context, int64_t lines,
                            uint16_t block_length) {
   sc_holder_code_filter* filter = context;
-  if(filter->downstream->image_begin == NULL) return 0;
-  return filter->downstream->image_begin(filter->downstream->context,
-                                         remove_lead(lines), block_length);
+  if(filter->stock_preview_sinks->image_begin == NULL) return 0;
+  return filter->stock_preview_sinks->image_begin(
+    filter->stock_preview_sinks->context, lines_without_lead(lines),
+    block_length);
 }
 
-/* A lead line is read for the code and kept back; every later line goes
- * on. */
 static int32_t take_image_line(void* context, const uint8_t* line,
                                uint32_t length) {
   sc_holder_code_filter* filter = context;
-  int64_t index = filter->image_lines;
-  filter->image_lines++;
-  if(index >= FT_HOLDER_CODE_LEAD_LINES) {
-    if(filter->downstream->image_line == NULL) return 0;
-    return filter->downstream->image_line(filter->downstream->context, line,
-                                          length);
+  int64_t index = filter->image_lines_seen;
+  filter->image_lines_seen++;
+  bool is_lead_line = index < FT_HOLDER_CODE_PREVIEW_EXTRA_LINES;
+  if(is_lead_line == false) {
+    if(filter->stock_preview_sinks->image_line == NULL) return 0;
+    return filter->stock_preview_sinks->image_line(
+      filter->stock_preview_sinks->context, line, length);
   }
-  if(filter->pixel_count == 0 || length / PIXEL_BYTES != filter->pixel_count) {
+  if(filter->readable_pixels_per_line == 0 ||
+     length / RGB16_PIXEL_BYTES != filter->readable_pixels_per_line) {
     return 0;
   }
   read_green(filter, line);
   uint16_t code = 0;
-  bool found =
-    ft_read_holder_code_line(filter->green, filter->dark, filter->white,
-                             filter->pixel_count, filter->ppi, &code);
-  ft_count_holder_code_line(&filter->votes, found, code);
+  bool found = ft_read_holder_code_line(
+    filter->line_green, filter->dark_green_means, filter->white_green_means,
+    filter->readable_pixels_per_line, filter->output_ppi_across, &code);
+  ft_count_holder_code_line(&filter->lead_line_votes, found, code);
   return 0;
 }
 
 static void end_image(void* context, int64_t kept, int64_t wanted,
                       uint16_t block_length) {
   sc_holder_code_filter* filter = context;
-  if(filter->downstream->image_end == NULL) return;
-  filter->downstream->image_end(filter->downstream->context, remove_lead(kept),
-                                remove_lead(wanted), block_length);
+  if(filter->stock_preview_sinks->image_end == NULL) return;
+  filter->stock_preview_sinks->image_end(
+    filter->stock_preview_sinks->context, lines_without_lead(kept),
+    lines_without_lead(wanted), block_length);
 }
 
 void sc_start_holder_code_filter(sc_holder_code_filter* filter,
-                                 const sc_scan_sinks* downstream, double ppi) {
+                                 const sc_scan_sinks* downstream_outliving_scan,
+                                 double ppi) {
   memset(filter, 0, sizeof *filter);
-  filter->downstream = downstream;
-  filter->ppi = ppi;
+  filter->stock_preview_sinks = downstream_outliving_scan;
+  filter->output_ppi_across = ppi;
   sc_scan_sinks* sinks = &filter->sinks;
   sinks->context = filter;
   sinks->scan_begin = begin_scan;
@@ -184,17 +187,17 @@ void sc_start_holder_code_filter(sc_holder_code_filter* filter,
   sinks->image_begin = begin_image;
   sinks->image_line = take_image_line;
   sinks->image_end = end_image;
-  sinks->hook = downstream->hook;
+  sinks->hook = downstream_outliving_scan->hook;
 }
 
 void sc_finish_holder_code_filter(const sc_holder_code_filter* filter,
                                   sc_scan_result* result) {
-  restore_result(result);
+  restore_stock_preview_result(result);
   uint16_t code = 0;
-  result->holder_code = 0;
+  result->holder_code_or_0 = 0;
   result->holder_code_outcome =
-    ft_get_holder_code_outcome(&filter->votes, &code);
+    ft_get_holder_code_outcome(&filter->lead_line_votes, &code);
   if(result->holder_code_outcome == FT_HOLDER_CODE_FOUND) {
-    result->holder_code = code;
+    result->holder_code_or_0 = code;
   }
 }

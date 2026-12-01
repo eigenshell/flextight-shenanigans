@@ -1,13 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Tests for tools/fwpatch.py — patched MICROCOD.3XX copies.
-
-No vendor firmware is in the repo: tests build a SYNTHETIC 65536-byte image
-(0x5A fill) with the expected stock bytes planted at each site, and pass
---allow-any-input. Offsets and stock/new bytes are pinned here as literals,
-not read from the tool's tables. One test uses the real stock file and is
-skipped when it is absent.
-"""
-
 import hashlib
 import subprocess
 import sys
@@ -17,8 +8,6 @@ import pytest
 
 from tests.conftest import ROOT
 
-# a one-off reverse-engineering tool (tools/): deselected by default,
-# run with pytest -m tools
 pytestmark = pytest.mark.tools
 
 TOOL = ROOT / "tools" / "fwpatch.py"
@@ -27,8 +16,7 @@ REAL_STOCK = Path(
     "Program_Executable_Files/Firmware/MICROCOD.3XX")
 STOCK_SHA256 = "d8d7188574c52b255cf7940bef7cc9192f744693aabc1f735758b7fecdec65f3"
 
-# (bin, offset, stock code) — pinned literally.
-BIN_SITES = [
+BIN_OFFSET_AND_STOCK_CODE_SITES = [
     (1, 0x18BC, 0x00),
     (2, 0x18C2, 0x01),
     (3, 0x18C8, 0x02),
@@ -41,7 +29,7 @@ BIN_SITES = [
 def synthetic():
     img = bytearray([0x5A]) * 65536
     img[0xDF20] = 0xFF
-    for _, off, code in BIN_SITES:
+    for _, off, code in BIN_OFFSET_AND_STOCK_CODE_SITES:
         img[off - 3:off + 1] = bytes([0xC6, 0x46, 0xFF, code])
     for off in (0x16E3, 0x2C2C):
         img[off - 1:off + 1] = bytes([0xB0, 0x45])
@@ -99,7 +87,7 @@ def test_e0_marker(stock, tmp_path):
     assert "0xDF20 FF -> A5" in m
 
 
-@pytest.mark.parametrize("b,off,old", BIN_SITES)
+@pytest.mark.parametrize("b,off,old", BIN_OFFSET_AND_STOCK_CODE_SITES)
 def test_bincode_each_site(stock, tmp_path, b, off, old):
     out = tmp_path / "o.bin"
     r = build(stock, out, "bincode:%d=0x0F" % b)
@@ -166,11 +154,11 @@ def test_same_site_twice(stock, tmp_path, patches):
 @pytest.mark.parametrize("off,val,spec", [
     (0xDF20, 0x00, "e0-marker"),
     (0x18DA, 0x05, "bincode:12=7"),
-    (0x18D9, 0x00, "bincode:12=7"),   # FF of C6 46 FF
-    (0x18D7, 0x90, "bincode:12=7"),   # C6
+    pytest.param(0x18D9, 0x00, "bincode:12=7", id="bincode-ff-of-c6-46-ff"),
+    pytest.param(0x18D7, 0x90, "bincode:12=7", id="bincode-c6-of-c6-46-ff"),
     (0x16E3, 0x85, "demand-dma"),
     (0x2C2C, 0x05, "demand-dma"),
-    (0x2C2B, 0x90, "demand-dma"),     # B0 of mov al
+    pytest.param(0x2C2B, 0x90, "demand-dma", id="demand-dma-b0-of-mov-al"),
 ])
 def test_stock_mismatch_refused(tmp_path, off, val, spec):
     img = bytearray(synthetic())

@@ -11,8 +11,7 @@
 #include "ft_noise_model.h"
 #include "ft_text.h"
 
-/* the longest line read or written */
-#define LINE_MAX_LENGTH 256
+#define LONGEST_LINE_BYTES 256
 
 static const char HEADER[] =
   "# Dmax measured from the calibration lines (libft ft_dmax_cal.h),\n"
@@ -20,19 +19,20 @@ static const char HEADER[] =
   "# scale dark_lines white_lines dark_r dark_g dark_b span_r span_g span_b"
   " sigma_r sigma_g sigma_b taken\n";
 
-/* Whether a row's values make sense: what ft_measure_dmax could have
- * measured. */
-static bool is_row_sane(const ft_dmax_measure* row) {
-  if(isfinite(row->scale_ppi) == false || !(row->scale_ppi > 0)) return false;
-  if(row->dark_lines < FT_NOISE_MIN_DARK) return false;
-  if(row->white_lines < FT_NOISE_MIN_WHITE) return false;
+static bool could_ft_measure_dmax_have_measured(const ft_dmax_measure* row) {
+  if(isfinite(row->optical_scale_ppi) == false || !(row->optical_scale_ppi > 0))
+    return false;
+  if(row->dark_lines < FT_NOISE_MIN_DARK_LINES) return false;
+  if(row->white_lines < FT_NOISE_MIN_WHITE_LINES) return false;
   for(uint32_t channel = 0; channel < 3; channel++) {
-    bool is_dark_sane =
-      row->dark[channel] >= 0 && row->dark[channel] < FT_RAW_MAX;
-    bool is_span_sane = row->span[channel] >= 1 &&
-                        row->dark[channel] + row->span[channel] <= FT_RAW_MAX;
-    bool is_sigma_sane =
-      row->sigma[channel] > 0 && isfinite(row->sigma[channel]);
+    bool is_dark_sane = row->mean_dark_dn[channel] >= 0 &&
+                        row->mean_dark_dn[channel] < FT_ADC_RAW_MAX;
+    bool is_span_sane =
+      row->mean_white_minus_dark_dn[channel] >= 1 &&
+      row->mean_dark_dn[channel] + row->mean_white_minus_dark_dn[channel] <=
+        FT_ADC_RAW_MAX;
+    bool is_sigma_sane = row->read_noise_sigma_dn[channel] > 0 &&
+                         isfinite(row->read_noise_sigma_dn[channel]);
     if(is_dark_sane == false ||
        is_span_sane == false ||
        is_sigma_sane == false) {
@@ -42,8 +42,10 @@ static bool is_row_sane(const ft_dmax_measure* row) {
   return true;
 }
 
-int32_t ft_parse_dmax_table(ft_dmax_table* table, const char* text,
-                            size_t text_length, ft_err* error) {
+int32_t ft_parse_dmax_table(ft_dmax_table* table_replaced_or_untouched,
+                            const char* dmax_txt, size_t text_length,
+                            ft_err* error) {
+  const char* text = dmax_txt;
   ft_dmax_table parsed;
   memset(&parsed, 0, sizeof parsed);
   uint32_t line_number = 0;
@@ -51,7 +53,7 @@ int32_t ft_parse_dmax_table(ft_dmax_table* table, const char* text,
   size_t position = 0;
 
   while(position < text_length) {
-    char line[LINE_MAX_LENGTH];
+    char line[LONGEST_LINE_BYTES];
     const char* line_start = text + position;
     const char* newline = memchr(line_start, '\n', text_length - position);
     size_t line_length =
@@ -75,16 +77,17 @@ int32_t ft_parse_dmax_table(ft_dmax_table* table, const char* text,
     memset(&row, 0, sizeof row);
     unsigned dark_lines = 0;
     unsigned white_lines = 0;
-    char taken[FT_DMAX_TAKEN_MAX];
-    /* %n stores how many characters sscanf used, to check nothing
-     * follows the row */
-    int used = 0;
-    int read = sscanf(
-      cursor, "%lf %u %u %lf %lf %lf %lf %lf %lf %lf %lf %lf %31s %n",
-      &row.scale_ppi, &dark_lines, &white_lines, &row.dark[0], &row.dark[1],
-      &row.dark[2], &row.span[0], &row.span[1], &row.span[2], &row.sigma[0],
-      &row.sigma[1], &row.sigma[2], taken, &used);
-    if(read != 13 || cursor[used] != '\0') {
+    char taken[FT_DMAX_TAKEN_TEXT_BYTES];
+    int parsed_characters = 0;
+    int read =
+      sscanf(cursor, "%lf %u %u %lf %lf %lf %lf %lf %lf %lf %lf %lf %31s %n",
+             &row.optical_scale_ppi, &dark_lines, &white_lines,
+             &row.mean_dark_dn[0], &row.mean_dark_dn[1], &row.mean_dark_dn[2],
+             &row.mean_white_minus_dark_dn[0], &row.mean_white_minus_dark_dn[1],
+             &row.mean_white_minus_dark_dn[2], &row.read_noise_sigma_dn[0],
+             &row.read_noise_sigma_dn[1], &row.read_noise_sigma_dn[2], taken,
+             &parsed_characters);
+    if(read != 13 || cursor[parsed_characters] != '\0') {
       return ft_fail(error,
                      "dmax file line %u: expected scale, 2 line "
                      "counts, 9 numbers and a date",
@@ -92,39 +95,46 @@ int32_t ft_parse_dmax_table(ft_dmax_table* table, const char* text,
     }
     row.dark_lines = dark_lines;
     row.white_lines = white_lines;
-    if(is_row_sane(&row) == false) {
+    if(could_ft_measure_dmax_have_measured(&row) == false) {
       return ft_fail(error, "dmax file line %u: values out of range",
                      (unsigned)line_number);
     }
-    if(row_count == FT_DMAX_TABLE_MAX) {
-      return ft_fail(error, "dmax file: more than %d rows", FT_DMAX_TABLE_MAX);
+    if(row_count == FT_DMAX_TABLE_ROWS_MAX) {
+      return ft_fail(error, "dmax file: more than %d rows",
+                     FT_DMAX_TABLE_ROWS_MAX);
     }
     row_count++;
-    if(strcmp(taken, "-") != 0) memcpy(row.taken, taken, sizeof row.taken);
+    if(strcmp(taken, "-") != 0)
+      memcpy(row.taken_text_or_empty, taken, sizeof row.taken_text_or_empty);
     for(uint32_t channel = 0; channel < 3; channel++) {
-      row.dmax[channel] = log10(row.span[channel] / row.sigma[channel]);
+      row.dmax[channel] = log10(row.mean_white_minus_dark_dn[channel] /
+                                row.read_noise_sigma_dn[channel]);
     }
     ft_put_dmax_measure(&parsed, &row);
   }
-  *table = parsed;
+  *table_replaced_or_untouched = parsed;
   return 0;
 }
 
-size_t ft_format_dmax_table(const ft_dmax_table* table, char* text,
+size_t ft_format_dmax_table(const ft_dmax_table* table, char* dmax_txt_out,
                             size_t capacity) {
+  char* text = dmax_txt_out;
   ft_text_buffer buffer = {.text = text, .capacity = capacity, .length = 0};
   if(capacity > 0) text[0] = '\0';
   ft_append_text(&buffer, HEADER);
   for(uint32_t index = 0; index < table->count; index++) {
     const ft_dmax_measure* row = &table->rows[index];
-    char line[LINE_MAX_LENGTH];
-    snprintf(line, sizeof line,
-             "%g %u %u %.2f %.2f %.2f %.2f %.2f %.2f %.3f %.3f %.3f %s\n",
-             row->scale_ppi, (unsigned)row->dark_lines,
-             (unsigned)row->white_lines, row->dark[0], row->dark[1],
-             row->dark[2], row->span[0], row->span[1], row->span[2],
-             row->sigma[0], row->sigma[1], row->sigma[2],
-             row->taken[0] != '\0' ? row->taken : "-");
+    char line[LONGEST_LINE_BYTES];
+    snprintf(
+      line, sizeof line,
+      "%g %u %u %.2f %.2f %.2f %.2f %.2f %.2f %.3f %.3f %.3f %s\n",
+      row->optical_scale_ppi, (unsigned)row->dark_lines,
+      (unsigned)row->white_lines, row->mean_dark_dn[0], row->mean_dark_dn[1],
+      row->mean_dark_dn[2], row->mean_white_minus_dark_dn[0],
+      row->mean_white_minus_dark_dn[1], row->mean_white_minus_dark_dn[2],
+      row->read_noise_sigma_dn[0], row->read_noise_sigma_dn[1],
+      row->read_noise_sigma_dn[2],
+      row->taken_text_or_empty[0] != '\0' ? row->taken_text_or_empty : "-");
     ft_append_text(&buffer, line);
   }
   return buffer.length;

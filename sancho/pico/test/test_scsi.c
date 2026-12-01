@@ -1,12 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_pico_scsi against a simulated target on the bus ops. The target is
- * a state machine stepped after every op: it sees the lines the
- * initiator drives, answers selection, and runs a script of phases byte
- * by byte with the REQ/ACK handshake. Time is simulated (1 us per bus
- * read, plus every delay), so the 10 s recovery runs in a moment.
- * The bus also polices the initiator: data bus contention, data driven
- * while I/O is asserted, ACK without REQ, data not set up before ACK,
- * bad parity on our bytes, SEL on a busy bus or without both IDs. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,22 +7,19 @@
 #include "sc_pico_scsi.h"
 #include "test/ftest.h"
 
-/* ---- the simulated bus and target ------------------------------------ */
-
-/* simulated time per read_lines, in ns */
-#define NS_PER_READ 1000u
-/* the simulated target's SCSI ID */
+#define SIMULATED_NS_PER_READ 1000u
 #define TARGET_ID 3
-/* the target asserts BSY this long after it sees its selection */
-#define TARGET_SELECT_NS 3000u
-/* the target holds a new phase this long before REQ (a bus settle) */
-#define TARGET_SETTLE_NS 400u
-/* with ringing, the real next REQ comes this long after ACK goes */
+#define NO_TARGET (-1)
+#define TARGET_SELECTION_RESPONSE_NS 3000u
+#define TARGET_PHASE_SETTLE_NS 400u
 #define RINGING_GAP_NS 5000u
-/* what the data lines carry while REQ rings */
-#define RINGING_JUNK 0x1a5u
-/* our data must be on the bus this long before ACK (deskew + cable skew) */
-#define ACK_SETUP_NS 55u
+#define RINGING_JUNK_LINES 0x1a5u
+#define SCSI_DESKEW_DELAY_NS 45u
+#define SCSI_CABLE_SKEW_DELAY_NS 10u
+#define DATA_SETUP_BEFORE_ACK_NS \
+  (SCSI_DESKEW_DELAY_NS + SCSI_CABLE_SKEW_DELAY_NS)
+#define TWO_DESKEW_DELAYS_NS (2 * SCSI_DESKEW_DELAY_NS)
+#define CLOCK_START_US_BEFORE_WRAP 500000u
 #define NS_PER_US 1000u
 #define NS_PER_MS 1000000u
 #define NS_PER_S 1000000000ull
@@ -38,15 +27,13 @@
 #define SCRIPTS_MAX 3
 #define PHASE_LINES \
   (SC_PICO_SCSI_LINE_MSG | SC_PICO_SCSI_LINE_CD | SC_PICO_SCSI_LINE_IO)
-/* the lines the Desktop board can read in initiator mode */
-#define READABLE_TARGET_LINES \
-  (SC_PICO_SCSI_LINE_BSY |    \
-   SC_PICO_SCSI_LINE_REQ |    \
-   SC_PICO_SCSI_LINE_MSG |    \
-   SC_PICO_SCSI_LINE_CD |     \
+#define DESKTOP_BOARD_READABLE_TARGET_LINES \
+  (SC_PICO_SCSI_LINE_BSY |                  \
+   SC_PICO_SCSI_LINE_REQ |                  \
+   SC_PICO_SCSI_LINE_MSG |                  \
+   SC_PICO_SCSI_LINE_CD |                   \
    SC_PICO_SCSI_LINE_IO)
 
-/* MSG = 4, C/D = 2, I/O = 1, as the standard numbers them */
 typedef enum {
   FAKE_DATA_OUT = 0,
   FAKE_DATA_IN = 1,
@@ -58,98 +45,63 @@ typedef enum {
   FAKE_MESSAGE_IN = 7
 } fake_phase;
 
-/* One stretch of a target's script: length bytes in one phase. */
 typedef struct target_part {
-  /* the phase the target asserts */
   fake_phase phase;
-  /* bytes in this stretch */
   uint32_t length;
-  /* in-phases: what the target sends; NULL: byte i is pattern_byte(i) */
-  const uint8_t* bytes;
-  /* out-phases: where the target keeps what it got; NULL: dropped */
-  uint8_t* received;
-  /* stall before byte stall_at for stall_ns */
+  const uint8_t* sent_bytes_or_null_for_pattern;
+  uint8_t* received_bytes_or_null;
   bool has_stall;
-  uint32_t stall_at;
+  uint32_t stall_before_byte;
   uint64_t stall_ns;
-  /* in-phases: byte bad_parity_at goes out with the wrong parity */
   bool has_bad_parity;
   uint32_t bad_parity_at;
-  /* after our ACK of byte hold_request_at, REQ stays asserted forever */
-  bool holds_request;
-  uint32_t hold_request_at;
+  bool holds_request_forever;
+  uint32_t hold_request_after_byte;
 } target_part;
 
-/* What the target does for one selection. */
 typedef struct target_script {
-  /* the stretches, in order */
   target_part parts[PARTS_MAX];
-  /* stretches used */
   uint32_t part_count;
-  /* at the end keep BSY instead of going bus free */
   bool keeps_busy_at_end;
-  /* REQ rings: after every ACK goes, one bus read sees REQ asserted
-   * (with junk on the data lines) before the target's real next REQ */
-  bool rings;
+  bool rings_request_after_every_ack;
 } target_script;
 
 typedef enum {
-  /* bus free, waiting for SEL with our ID */
   TARGET_WAIT_SELECTION,
-  /* BSY asserted, waiting for the initiator to release SEL */
-  TARGET_SELECTED,
-  /* setting up the next byte (or bus free after the script) */
+  TARGET_SELECTED_WAIT_SEL_RELEASE,
   TARGET_NEXT_BYTE,
-  /* REQ asserted, waiting for ACK */
   TARGET_WAIT_ACK,
-  /* REQ released, waiting for ACK to go */
   TARGET_WAIT_ACK_RELEASE,
-  /* frozen with its lines as they are, forever */
-  TARGET_STUCK
+  TARGET_STUCK_FOREVER
 } target_state;
 
 typedef struct fake_bus {
-  /* simulated time */
   uint64_t now_ns;
-  /* the initiator drives the data bus, with these lines asserted */
   bool initiator_drives_data;
   uint32_t initiator_data;
-  /* when the initiator's data last changed */
   uint64_t initiator_data_since_ns;
-  /* SEL / ACK as the initiator drives them */
   uint32_t initiator_control;
-  /* BSY, REQ, MSG, C/D, I/O as the target drives them */
   uint32_t target_lines;
-  /* the target drives the data bus, with these lines asserted */
+  uint64_t target_bsy_since_ns;
   bool target_drives_data;
   uint32_t target_data;
-  /* the target's ID; -1: no target on the bus */
   int32_t target_id;
-  /* one script per selection, in order */
   target_script scripts[SCRIPTS_MAX];
   uint32_t script_count;
   uint32_t script_index;
-  /* where the target is in its script */
   target_state state;
   uint32_t part_index;
   uint32_t byte_index;
-  /* the target does nothing before this */
-  uint64_t ready_ns;
-  /* the current part's stall has happened */
-  bool has_stalled;
-  /* bus reads still to see a ringing REQ */
-  uint32_t ringing_reads;
-  /* the target has seen its selection since selection_seen_ns */
+  uint64_t target_idle_until_ns;
+  bool has_stalled_in_part;
+  uint32_t ringing_reads_left;
   bool is_selection_seen;
   uint64_t selection_seen_ns;
-  /* times the target was selected / the initiator asserted SEL */
   uint32_t selections;
   uint32_t sel_assertions;
-  /* calls of the idle op */
   uint32_t idle_calls;
-  /* broken rules, and the first one in words */
   uint32_t violations;
-  char first_violation[160];
+  char first_violation_text[160];
 } fake_bus;
 
 static fake_bus g_bus;
@@ -157,7 +109,7 @@ static sc_pico_scsi_bus_ops g_ops;
 
 static void note_violation(fake_bus* bus, const char* what) {
   if(bus->violations == 0) {
-    snprintf(bus->first_violation, sizeof bus->first_violation,
+    snprintf(bus->first_violation_text, sizeof bus->first_violation_text,
              "%s (at %llu ns)", what, (unsigned long long)bus->now_ns);
   }
   bus->violations++;
@@ -191,7 +143,7 @@ static uint32_t lines_of_phase(fake_phase phase) {
 static bool is_in_phase(fake_phase phase) { return (phase & 1) != 0; }
 
 static bool step_selection(fake_bus* bus) {
-  if(bus->target_id < 0 || bus->script_index >= bus->script_count) {
+  if(bus->target_id == NO_TARGET || bus->script_index >= bus->script_count) {
     return false;
   }
   bool is_mine = (bus->initiator_control & SC_PICO_SCSI_LINE_SEL) != 0 &&
@@ -206,7 +158,9 @@ static bool step_selection(fake_bus* bus) {
     bus->selection_seen_ns = bus->now_ns;
     return false;
   }
-  if(bus->now_ns - bus->selection_seen_ns < TARGET_SELECT_NS) return false;
+  if(bus->now_ns - bus->selection_seen_ns < TARGET_SELECTION_RESPONSE_NS) {
+    return false;
+  }
   if((bus->initiator_data & (1u << 7)) == 0) {
     note_violation(bus, "selection without the initiator's ID");
   }
@@ -214,44 +168,50 @@ static bool step_selection(fake_bus* bus) {
     note_violation(bus, "selection IDs with bad parity");
   }
   bus->target_lines = SC_PICO_SCSI_LINE_BSY;
-  bus->state = TARGET_SELECTED;
+  bus->target_bsy_since_ns = bus->now_ns;
+  bus->state = TARGET_SELECTED_WAIT_SEL_RELEASE;
   bus->selections++;
   return true;
+}
+
+static void go_bus_free(fake_bus* bus) {
+  bus->target_lines = 0;
+  bus->target_drives_data = false;
+  bus->state = TARGET_WAIT_SELECTION;
+  bus->is_selection_seen = false;
+  bus->script_index++;
 }
 
 static bool step_next_byte(fake_bus* bus) {
   const target_script* script = &bus->scripts[bus->script_index];
   if(bus->part_index == script->part_count) {
     if(script->keeps_busy_at_end) {
-      bus->state = TARGET_STUCK;
+      bus->state = TARGET_STUCK_FOREVER;
       return true;
     }
-    /* bus free */
-    bus->target_lines = 0;
-    bus->target_drives_data = false;
-    bus->state = TARGET_WAIT_SELECTION;
-    bus->is_selection_seen = false;
-    bus->script_index++;
+    go_bus_free(bus);
     return true;
   }
   const target_part* part = &script->parts[bus->part_index];
   if(part->has_stall &&
-     bus->byte_index == part->stall_at &&
-     bus->has_stalled == false) {
-    bus->has_stalled = true;
-    bus->ready_ns = bus->now_ns + part->stall_ns;
+     bus->byte_index == part->stall_before_byte &&
+     bus->has_stalled_in_part == false) {
+    bus->has_stalled_in_part = true;
+    bus->target_idle_until_ns = bus->now_ns + part->stall_ns;
     return true;
   }
-  if(bus->now_ns < bus->ready_ns) return false;
+  if(bus->now_ns < bus->target_idle_until_ns) return false;
   uint32_t phase_lines = lines_of_phase(part->phase);
   if((bus->target_lines & PHASE_LINES) != phase_lines) {
     bus->target_lines = (bus->target_lines & ~PHASE_LINES) | phase_lines;
-    bus->ready_ns = bus->now_ns + TARGET_SETTLE_NS;
+    bus->target_idle_until_ns = bus->now_ns + TARGET_PHASE_SETTLE_NS;
     return true;
   }
   if(is_in_phase(part->phase)) {
     uint8_t byte = pattern_byte(bus->byte_index);
-    if(part->bytes != NULL) byte = part->bytes[bus->byte_index];
+    if(part->sent_bytes_or_null_for_pattern != NULL) {
+      byte = part->sent_bytes_or_null_for_pattern[bus->byte_index];
+    }
     bool is_wrong =
       part->has_bad_parity && bus->byte_index == part->bad_parity_at;
     bus->target_data = with_parity(byte, is_wrong);
@@ -273,13 +233,15 @@ static bool step_ack(fake_bus* bus) {
       if(has_odd_parity(bus->initiator_data) == false) {
         note_violation(bus, "initiator byte with bad parity");
       }
-      if(part->received != NULL) {
-        part->received[bus->byte_index] = (uint8_t)bus->initiator_data;
+      if(part->received_bytes_or_null != NULL) {
+        part->received_bytes_or_null[bus->byte_index] =
+          (uint8_t)bus->initiator_data;
       }
     }
   }
-  if(part->holds_request && bus->byte_index == part->hold_request_at) {
-    bus->state = TARGET_STUCK;
+  if(part->holds_request_forever &&
+     bus->byte_index == part->hold_request_after_byte) {
+    bus->state = TARGET_STUCK_FOREVER;
     return true;
   }
   bus->target_lines &= ~SC_PICO_SCSI_LINE_REQ;
@@ -292,31 +254,30 @@ static bool step_ack_release(fake_bus* bus) {
   const target_part* part =
     &bus->scripts[bus->script_index].parts[bus->part_index];
   bus->target_drives_data = false;
-  if(bus->scripts[bus->script_index].rings) {
-    bus->ringing_reads = 1;
-    bus->ready_ns = bus->now_ns + RINGING_GAP_NS;
+  if(bus->scripts[bus->script_index].rings_request_after_every_ack) {
+    bus->ringing_reads_left = 1;
+    bus->target_idle_until_ns = bus->now_ns + RINGING_GAP_NS;
   }
   bus->byte_index++;
   if(bus->byte_index == part->length) {
     bus->part_index++;
     bus->byte_index = 0;
-    bus->has_stalled = false;
+    bus->has_stalled_in_part = false;
   }
   bus->state = TARGET_NEXT_BYTE;
   return true;
 }
 
-/* One step of the target; true when it changed something. */
-static bool step_target(fake_bus* bus) {
+static bool step_target_has_changed(fake_bus* bus) {
   switch(bus->state) {
     case TARGET_WAIT_SELECTION:
       return step_selection(bus);
-    case TARGET_SELECTED:
+    case TARGET_SELECTED_WAIT_SEL_RELEASE:
       if((bus->initiator_control & SC_PICO_SCSI_LINE_SEL) != 0) return false;
       bus->part_index = 0;
       bus->byte_index = 0;
-      bus->has_stalled = false;
-      bus->ready_ns = bus->now_ns;
+      bus->has_stalled_in_part = false;
+      bus->target_idle_until_ns = bus->now_ns;
       bus->state = TARGET_NEXT_BYTE;
       return true;
     case TARGET_NEXT_BYTE:
@@ -325,15 +286,14 @@ static bool step_target(fake_bus* bus) {
       return step_ack(bus);
     case TARGET_WAIT_ACK_RELEASE:
       return step_ack_release(bus);
-    case TARGET_STUCK:
+    case TARGET_STUCK_FOREVER:
       return false;
   }
   return false;
 }
 
-/* Lets the target react until it is quiet, then checks the bus rules. */
-static void settle(fake_bus* bus) {
-  for(uint32_t step = 0; step < 32 && step_target(bus); step++) {
+static void let_target_react_and_check_rules(fake_bus* bus) {
+  for(uint32_t step = 0; step < 32 && step_target_has_changed(bus); step++) {
   }
   if(bus->initiator_drives_data && bus->target_drives_data) {
     note_violation(bus, "data bus contention");
@@ -344,17 +304,18 @@ static void settle(fake_bus* bus) {
   }
 }
 
-static uint32_t fake_read_lines(void* context) {
+static uint32_t fake_read_asserted_lines(void* context) {
   fake_bus* bus = context;
-  bus->now_ns += NS_PER_READ;
-  settle(bus);
+  bus->now_ns += SIMULATED_NS_PER_READ;
+  let_target_react_and_check_rules(bus);
   uint32_t data = 0;
   if(bus->initiator_drives_data) data |= bus->initiator_data;
   if(bus->target_drives_data) data |= bus->target_data;
-  uint32_t lines = data | (bus->target_lines & READABLE_TARGET_LINES);
-  if(bus->ringing_reads > 0) {
-    bus->ringing_reads--;
-    lines |= SC_PICO_SCSI_LINE_REQ | RINGING_JUNK;
+  uint32_t lines =
+    data | (bus->target_lines & DESKTOP_BOARD_READABLE_TARGET_LINES);
+  if(bus->ringing_reads_left > 0) {
+    bus->ringing_reads_left--;
+    lines |= SC_PICO_SCSI_LINE_REQ | RINGING_JUNK_LINES;
   }
   return lines;
 }
@@ -366,52 +327,67 @@ static void fake_drive_data(void* context, uint32_t data_lines) {
   }
   bus->initiator_drives_data = true;
   bus->initiator_data = data_lines;
-  settle(bus);
+  let_target_react_and_check_rules(bus);
 }
 
 static void fake_release_data(void* context) {
   fake_bus* bus = context;
   bus->initiator_drives_data = false;
-  settle(bus);
+  let_target_react_and_check_rules(bus);
+}
+
+static void check_sel_rising(fake_bus* bus) {
+  bus->sel_assertions++;
+  if((bus->target_lines & SC_PICO_SCSI_LINE_BSY) != 0) {
+    note_violation(bus, "SEL while BSY is asserted");
+  }
+  if(bus->initiator_drives_data == false) {
+    note_violation(bus, "SEL without IDs on the data bus");
+  } else if(bus->now_ns - bus->initiator_data_since_ns < TWO_DESKEW_DELAYS_NS) {
+    note_violation(bus, "SEL less than two deskew delays after the IDs");
+  }
+}
+
+static void check_sel_falling(fake_bus* bus) {
+  bool is_bsy = (bus->target_lines & SC_PICO_SCSI_LINE_BSY) != 0;
+  if(is_bsy && bus->now_ns - bus->target_bsy_since_ns < TWO_DESKEW_DELAYS_NS) {
+    note_violation(bus, "SEL released less than two deskew delays after BSY");
+  }
+}
+
+static void check_ack_rising(fake_bus* bus) {
+  if((bus->target_lines & SC_PICO_SCSI_LINE_REQ) == 0) {
+    note_violation(bus, "ACK without REQ");
+  }
+  bool is_out = (bus->target_lines & SC_PICO_SCSI_LINE_IO) == 0;
+  bool is_set_up =
+    bus->initiator_drives_data &&
+    bus->now_ns - bus->initiator_data_since_ns >= DATA_SETUP_BEFORE_ACK_NS;
+  if(is_out && is_set_up == false) {
+    note_violation(bus, "ACK before the data was set up");
+  }
 }
 
 static void fake_drive_control(void* context, uint32_t control_lines) {
   fake_bus* bus = context;
   uint32_t rising = control_lines & ~bus->initiator_control;
-  if((rising & SC_PICO_SCSI_LINE_SEL) != 0) {
-    bus->sel_assertions++;
-    if((bus->target_lines & SC_PICO_SCSI_LINE_BSY) != 0) {
-      note_violation(bus, "SEL while BSY is asserted");
-    }
-    if(bus->initiator_drives_data == false) {
-      note_violation(bus, "SEL without IDs on the data bus");
-    }
-  }
-  if((rising & SC_PICO_SCSI_LINE_ACK) != 0) {
-    if((bus->target_lines & SC_PICO_SCSI_LINE_REQ) == 0) {
-      note_violation(bus, "ACK without REQ");
-    }
-    bool is_out = (bus->target_lines & SC_PICO_SCSI_LINE_IO) == 0;
-    bool is_set_up = bus->initiator_drives_data &&
-                     bus->now_ns - bus->initiator_data_since_ns >= ACK_SETUP_NS;
-    if(is_out && is_set_up == false) {
-      note_violation(bus, "ACK before the data was set up");
-    }
-  }
+  uint32_t falling = bus->initiator_control & ~control_lines;
+  if((rising & SC_PICO_SCSI_LINE_SEL) != 0) check_sel_rising(bus);
+  if((falling & SC_PICO_SCSI_LINE_SEL) != 0) check_sel_falling(bus);
+  if((rising & SC_PICO_SCSI_LINE_ACK) != 0) check_ack_rising(bus);
   bus->initiator_control = control_lines;
-  settle(bus);
+  let_target_react_and_check_rules(bus);
 }
 
 static uint32_t fake_now_us(void* context) {
   fake_bus* bus = context;
-  /* the real clock is 32 bits of microseconds too */
   return (uint32_t)(bus->now_ns / NS_PER_US);
 }
 
 static void fake_delay_ns(void* context, uint32_t delay_ns) {
   fake_bus* bus = context;
   bus->now_ns += delay_ns;
-  settle(bus);
+  let_target_react_and_check_rules(bus);
 }
 
 static void fake_idle(void* context) {
@@ -419,16 +395,17 @@ static void fake_idle(void* context) {
   bus->idle_calls++;
 }
 
-/* A fresh bus with the target at TARGET_ID and no script yet. */
+static uint64_t ns_just_before_the_clock_wrap(void) {
+  return (uint64_t)(UINT32_MAX - CLOCK_START_US_BEFORE_WRAP) * NS_PER_US;
+}
+
 static void start_bus(void) {
   memset(&g_bus, 0, sizeof g_bus);
   g_bus.target_id = TARGET_ID;
-  /* start the clock just below its 32-bit wrap, so every test runs
-   * across it */
-  g_bus.now_ns = (uint64_t)(UINT32_MAX - 500000u) * NS_PER_US;
+  g_bus.now_ns = ns_just_before_the_clock_wrap();
   memset(&g_ops, 0, sizeof g_ops);
   g_ops.context = &g_bus;
-  g_ops.read_lines = fake_read_lines;
+  g_ops.read_asserted_lines = fake_read_asserted_lines;
   g_ops.drive_data = fake_drive_data;
   g_ops.release_data = fake_release_data;
   g_ops.drive_control = fake_drive_control;
@@ -458,12 +435,12 @@ static target_part* add_part(target_script* script, fake_phase phase,
 
 static void add_in(target_script* script, fake_phase phase,
                    const uint8_t* bytes, uint32_t length) {
-  add_part(script, phase, length)->bytes = bytes;
+  add_part(script, phase, length)->sent_bytes_or_null_for_pattern = bytes;
 }
 
 static void add_out(target_script* script, fake_phase phase, uint8_t* received,
                     uint32_t length) {
-  add_part(script, phase, length)->received = received;
+  add_part(script, phase, length)->received_bytes_or_null = received;
 }
 
 static const uint8_t STATUS_GOOD[1] = {0x00};
@@ -489,23 +466,42 @@ static sc_pico_scsi_command make_command(const uint8_t* cdb,
   return command;
 }
 
+static sc_pico_scsi_command make_data_in_command(const uint8_t* cdb,
+                                                 uint8_t cdb_length,
+                                                 uint8_t* buffer,
+                                                 uint32_t buffer_length) {
+  sc_pico_scsi_command command = make_command(cdb, cdb_length);
+  command.direction = SC_PICO_SCSI_DATA_IN;
+  command.data_in = buffer;
+  command.data_length = buffer_length;
+  return command;
+}
+
 static bool is_bus_clean(void) {
   if(g_bus.violations != 0) {
-    fprintf(stderr, "bus rule broken: %s\n", g_bus.first_violation);
+    fprintf(stderr, "bus rule broken: %s\n", g_bus.first_violation_text);
   }
   return g_bus.violations == 0 &&
          g_bus.initiator_control == 0 &&
          g_bus.initiator_drives_data == false;
 }
 
-/* ---- the tests -------------------------------------------------------- */
+static sc_pico_scsi_result run_and_check_the_bus_is_free(
+  sc_pico_scsi_command* command) {
+  sc_pico_scsi_result result = sc_pico_scsi_run(command);
+  CHECK(is_bus_clean());
+  CHECK(sc_pico_scsi_is_bus_idle());
+  return result;
+}
 
 static const uint8_t INQUIRY_CDB[6] = {0x12, 0, 0, 0, 96, 0};
 static const uint8_t TEST_UNIT_READY_CDB[6] = {0, 0, 0, 0, 0, 0};
 static const uint8_t WRITE_BUFFER_CDB[10] = {0x3b, 0x02, 0,    0, 0,
                                              0,    0,    0x10, 0, 0};
+static const uint8_t SENSE_INVALID_FIELD[18] = {
+  0x70, 0, 0x05, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x24, 0, 0, 0, 0, 0};
 
-static void test_not_initialised(void) {
+static void test_run_before_any_init_is_a_bad_request(void) {
   sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
   sc_pico_scsi_result result = sc_pico_scsi_run(&command);
   CHECK(result.outcome == SC_PICO_SCSI_BAD_REQUEST);
@@ -524,17 +520,15 @@ static void test_inquiry(void) {
   add_status_and_complete(script, STATUS_GOOD);
 
   uint8_t buffer[36];
-  sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
   command.cdb[4] = sizeof buffer;
-  command.direction = SC_PICO_SCSI_DATA_IN;
-  command.data_in = buffer;
-  command.data_length = sizeof buffer;
   sc_pico_scsi_result result = sc_pico_scsi_run(&command);
 
   CHECK(result.outcome == SC_PICO_SCSI_OK);
   CHECK(result.status == 0x00);
   CHECK(result.last_message == 0x00);
-  CHECK(result.transferred == sizeof answer);
+  CHECK(result.transferred_bytes == sizeof answer);
   CHECK(memcmp(buffer, answer, sizeof answer) == 0);
   CHECK(memcmp(cdb_got, command.cdb, 6) == 0);
   CHECK(result.sense_length == 0);
@@ -544,8 +538,18 @@ static void test_inquiry(void) {
   CHECK(sc_pico_scsi_is_bus_idle());
 }
 
-/* a 4 KiB data-out, as one of the microcode's chunks */
-static void test_data_out_4k(void) {
+static void test_selection_keeps_two_deskew_delays_around_sel(void) {
+  start_bus();
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, NULL, 6);
+  add_status_and_complete(script, STATUS_GOOD);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(g_bus.selections == 1);
+}
+
+static void test_data_out_of_a_4_kib_microcode_chunk(void) {
   start_bus();
   static uint8_t chunk[4096];
   static uint8_t got[4096];
@@ -565,16 +569,15 @@ static void test_data_out_4k(void) {
 
   CHECK(result.outcome == SC_PICO_SCSI_OK);
   CHECK(result.status == 0x00);
-  CHECK(result.transferred == sizeof chunk);
+  CHECK(result.transferred_bytes == sizeof chunk);
   CHECK(memcmp(got, chunk, sizeof chunk) == 0);
   CHECK(memcmp(cdb_got, WRITE_BUFFER_CDB, 10) == 0);
   CHECK(is_bus_clean());
   CHECK(sc_pico_scsi_is_bus_idle());
 }
 
-/* the target sends 36 of 96 bytes: a short count with good status, and
- * the STATUS and MESSAGE bytes never land in the buffer */
-static void test_short_data_in(void) {
+static void test_short_data_in_is_good_and_keeps_status_out_of_the_buffer(
+  void) {
   start_bus();
   target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
@@ -583,35 +586,38 @@ static void test_short_data_in(void) {
 
   uint8_t buffer[96];
   memset(buffer, 0xee, sizeof buffer);
-  sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
-  command.direction = SC_PICO_SCSI_DATA_IN;
-  command.data_in = buffer;
-  command.data_length = sizeof buffer;
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
   sc_pico_scsi_result result = sc_pico_scsi_run(&command);
 
   CHECK(result.outcome == SC_PICO_SCSI_OK);
   CHECK(result.status == 0x00);
-  CHECK(result.transferred == 36);
+  CHECK(result.transferred_bytes == 36);
   for(uint32_t i = 0; i < 36; i++) CHECK(buffer[i] == pattern_byte(i));
   for(uint32_t i = 36; i < sizeof buffer; i++) CHECK(buffer[i] == 0xee);
   CHECK(is_bus_clean());
 }
 
+static void add_failing_then_sensing_scripts(const uint8_t* failing_status,
+                                             const uint8_t* sensing_status,
+                                             uint8_t* sense_cdb_got) {
+  target_script* failing = new_script();
+  add_out(failing, FAKE_COMMAND, NULL, 6);
+  add_status_and_complete(failing, failing_status);
+  target_script* sensing = new_script();
+  add_out(sensing, FAKE_COMMAND, sense_cdb_got, 6);
+  add_in(sensing, FAKE_DATA_IN, SENSE_INVALID_FIELD,
+         sizeof SENSE_INVALID_FIELD);
+  add_status_and_complete(sensing, sensing_status);
+}
+
 static void test_check_condition_autosense(void) {
-  static const uint8_t sense[18] = {0x70, 0, 0x05, 0,    0, 0, 0, 10, 0,
-                                    0,    0, 0,    0x24, 0, 0, 0, 0,  0};
   static const uint8_t request_sense_cdb[6] = {0x03, 0, 0, 0, 32, 0};
   for(uint32_t round = 0; round < 2; round++) {
     bool is_autosense = round == 0;
     start_bus();
-    target_script* failing = new_script();
-    add_out(failing, FAKE_COMMAND, NULL, 6);
-    add_status_and_complete(failing, STATUS_CHECK);
     uint8_t cdb_got[6] = {0};
-    target_script* sensing = new_script();
-    add_out(sensing, FAKE_COMMAND, cdb_got, 6);
-    add_in(sensing, FAKE_DATA_IN, sense, sizeof sense);
-    add_status_and_complete(sensing, STATUS_GOOD);
+    add_failing_then_sensing_scripts(STATUS_CHECK, STATUS_GOOD, cdb_got);
 
     sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
     command.autosense = is_autosense;
@@ -624,8 +630,9 @@ static void test_check_condition_autosense(void) {
     if(is_autosense) {
       CHECK(g_bus.selections == 2);
       CHECK(memcmp(cdb_got, request_sense_cdb, 6) == 0);
-      CHECK(result.sense_length == sizeof sense);
-      CHECK(memcmp(result.sense, sense, sizeof sense) == 0);
+      CHECK(result.sense_length == sizeof SENSE_INVALID_FIELD);
+      CHECK(memcmp(result.sense, SENSE_INVALID_FIELD,
+                   sizeof SENSE_INVALID_FIELD) == 0);
     } else {
       CHECK(g_bus.selections == 1);
       CHECK(result.sense_length == 0);
@@ -633,31 +640,96 @@ static void test_check_condition_autosense(void) {
   }
 }
 
-static void test_selection_timeout(void) {
+static void test_autosense_is_not_counted_in_elapsed(void) {
+  uint32_t elapsed_us[2] = {0, 0};
+  for(uint32_t round = 0; round < 2; round++) {
+    start_bus();
+    add_failing_then_sensing_scripts(STATUS_CHECK, STATUS_GOOD, NULL);
+    sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+    command.autosense = round == 0;
+    elapsed_us[round] = sc_pico_scsi_run(&command).elapsed_us;
+  }
+  CHECK(elapsed_us[0] == elapsed_us[1]);
+}
+
+static void test_failed_autosense_leaves_no_sense(void) {
   start_bus();
-  g_bus.target_id = -1;
+  add_failing_then_sensing_scripts(STATUS_CHECK, STATUS_CHECK, NULL);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  command.autosense = true;
+  sc_pico_scsi_result result = sc_pico_scsi_run(&command);
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(result.status == 0x02);
+  CHECK(g_bus.selections == 2);
+  CHECK(result.sense_length == 0);
+  for(uint32_t i = 0; i < sizeof result.sense; i++) {
+    CHECK(result.sense[i] == 0);
+  }
+  CHECK(is_bus_clean());
+}
+
+static void test_reserved_status_bits_are_ignored(void) {
+  static const uint8_t check_with_reserved_bits[1] = {0xc3};
+  start_bus();
+  add_failing_then_sensing_scripts(check_with_reserved_bits, STATUS_GOOD, NULL);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  command.autosense = true;
+  sc_pico_scsi_result result = sc_pico_scsi_run(&command);
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(result.status == 0xc3);
+  CHECK(g_bus.selections == 2);
+  CHECK(result.sense_length == sizeof SENSE_INVALID_FIELD);
+  CHECK(is_bus_clean());
+}
+
+static void test_timed_out_check_condition_gets_no_autosense(void) {
+  start_bus();
+  target_script* failing = new_script();
+  add_out(failing, FAKE_COMMAND, NULL, 6);
+  target_part* status = add_part(failing, FAKE_STATUS, 1);
+  status->sent_bytes_or_null_for_pattern = STATUS_CHECK;
+  status->has_stall = true;
+  status->stall_ns = 2 * NS_PER_S;
+  add_in(failing, FAKE_MESSAGE_IN, COMMAND_COMPLETE, 1);
+  target_script* sensing = new_script();
+  add_out(sensing, FAKE_COMMAND, NULL, 6);
+  add_in(sensing, FAKE_DATA_IN, SENSE_INVALID_FIELD,
+         sizeof SENSE_INVALID_FIELD);
+  add_status_and_complete(sensing, STATUS_GOOD);
+
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  command.autosense = true;
+  sc_pico_scsi_result result = sc_pico_scsi_run(&command);
+  CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
+  CHECK(result.status == 0x02);
+  CHECK(g_bus.selections == 1);
+  CHECK(result.sense_length == 0);
+  CHECK(is_bus_clean());
+}
+
+static void test_selection_times_out_after_250_ms_and_the_abort_time(void) {
+  start_bus();
+  g_bus.target_id = NO_TARGET;
   sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
   sc_pico_scsi_result result = sc_pico_scsi_run(&command);
   CHECK(result.outcome == SC_PICO_SCSI_NO_SELECT);
   CHECK(result.status == SC_PICO_SCSI_NO_BYTE);
   CHECK(result.last_message == SC_PICO_SCSI_NO_BYTE);
-  /* 250 ms, then the selection abort time (200 us) with SEL held */
-  CHECK(result.elapsed_us >= 250200 && result.elapsed_us < 250300);
+  uint32_t selection_timeout_and_abort_us = 250000 + 200;
+  CHECK(result.elapsed_us >= selection_timeout_and_abort_us &&
+        result.elapsed_us < selection_timeout_and_abort_us + 100);
   CHECK(g_bus.sel_assertions == 1);
   CHECK(is_bus_clean());
   CHECK(sc_pico_scsi_is_bus_idle());
 }
 
-/* The target stops for 2 s in the middle of 1000 data-in bytes, with a
- * 1 s timeout: the initiator releases the bus at 1 s and clocks the rest
- * as dummies until bus free; the bus is usable again afterwards. */
-static void test_stall_then_resume(void) {
+static void test_stall_past_the_timeout_clocks_dummies_until_bus_free(void) {
   start_bus();
   target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   target_part* data = add_part(script, FAKE_DATA_IN, 1000);
   data->has_stall = true;
-  data->stall_at = 500;
+  data->stall_before_byte = 500;
   data->stall_ns = 2 * NS_PER_S;
   add_status_and_complete(script, STATUS_GOOD);
   target_script* next = new_script();
@@ -665,19 +737,17 @@ static void test_stall_then_resume(void) {
   add_status_and_complete(next, STATUS_GOOD);
 
   static uint8_t buffer[1000];
-  sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
-  command.direction = SC_PICO_SCSI_DATA_IN;
-  command.data_in = buffer;
-  command.data_length = sizeof buffer;
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
   sc_pico_scsi_result result = sc_pico_scsi_run(&command);
 
   CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
-  CHECK(result.transferred == 500);
-  /* the status that came while recovering is kept */
-  CHECK(result.status == 0x00);
+  CHECK(result.transferred_bytes == 500);
+  bool is_status_from_the_recovery_kept = result.status == 0x00;
+  CHECK(is_status_from_the_recovery_kept);
   CHECK(result.elapsed_us >= 2000000 && result.elapsed_us < 2100000);
-  /* idle about every millisecond while waiting */
-  CHECK(g_bus.idle_calls >= 1900);
+  uint32_t idle_calls_at_one_per_ms_of_waiting = 1900;
+  CHECK(g_bus.idle_calls >= idle_calls_at_one_per_ms_of_waiting);
   CHECK(is_bus_clean());
   CHECK(sc_pico_scsi_is_bus_idle());
 
@@ -688,31 +758,34 @@ static void test_stall_then_resume(void) {
   CHECK(is_bus_clean());
 }
 
-/* The target stops for a minute: the recovery gives up after 10 s, the
- * bus stays busy, and the next command times out waiting for bus free
- * without selecting. */
-static void test_stall_forever(void) {
+static target_part* add_data_in_stalled_forever(target_script* script,
+                                                uint32_t length,
+                                                uint32_t stall_before_byte) {
+  target_part* data = add_part(script, FAKE_DATA_IN, length);
+  data->has_stall = true;
+  data->stall_before_byte = stall_before_byte;
+  data->stall_ns = 60 * NS_PER_S;
+  return data;
+}
+
+static void test_stall_forever_gives_up_after_10_s_of_recovery(void) {
   start_bus();
   target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
-  target_part* data = add_part(script, FAKE_DATA_IN, 100);
-  data->has_stall = true;
-  data->stall_at = 50;
-  data->stall_ns = 60 * NS_PER_S;
+  add_data_in_stalled_forever(script, 100, 50);
   add_status_and_complete(script, STATUS_GOOD);
 
   uint8_t buffer[100];
-  sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
-  command.direction = SC_PICO_SCSI_DATA_IN;
-  command.data_in = buffer;
-  command.data_length = sizeof buffer;
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
   sc_pico_scsi_result result = sc_pico_scsi_run(&command);
 
   CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
-  CHECK(result.transferred == 50);
+  CHECK(result.transferred_bytes == 50);
   CHECK(result.status == SC_PICO_SCSI_NO_BYTE);
-  /* 1 s timeout + 10 s recovery */
-  CHECK(result.elapsed_us >= 11000000 && result.elapsed_us < 11100000);
+  uint32_t timeout_and_recovery_us = 1000000 + 10000000;
+  CHECK(result.elapsed_us >= timeout_and_recovery_us &&
+        result.elapsed_us < timeout_and_recovery_us + 100000);
   CHECK(is_bus_clean());
   CHECK(sc_pico_scsi_is_bus_idle() == false);
 
@@ -727,53 +800,63 @@ static void test_stall_forever(void) {
   CHECK(is_bus_clean());
 }
 
-/* The target takes our ACK but never releases REQ: the handshake wait
- * has a deadline too. */
-static void test_request_held(void) {
+static void test_timeout_of_zero_means_30_s(void) {
+  start_bus();
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, NULL, 6);
+  add_data_in_stalled_forever(script, 100, 50);
+  add_status_and_complete(script, STATUS_GOOD);
+
+  uint8_t buffer[100];
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
+  command.timeout_ms = 0;
+  sc_pico_scsi_result result = sc_pico_scsi_run(&command);
+
+  CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
+  uint32_t default_timeout_and_recovery_us = 30000000 + 10000000;
+  CHECK(result.elapsed_us >= default_timeout_and_recovery_us &&
+        result.elapsed_us < default_timeout_and_recovery_us + 100000);
+  CHECK(is_bus_clean());
+}
+
+static void test_request_held_forever_times_out_the_handshake(void) {
   start_bus();
   target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   target_part* data = add_part(script, FAKE_DATA_IN, 36);
-  data->holds_request = true;
-  data->hold_request_at = 10;
+  data->holds_request_forever = true;
+  data->hold_request_after_byte = 10;
   add_status_and_complete(script, STATUS_GOOD);
 
   uint8_t buffer[36];
-  sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
-  command.direction = SC_PICO_SCSI_DATA_IN;
-  command.data_in = buffer;
-  command.data_length = sizeof buffer;
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
   sc_pico_scsi_result result = sc_pico_scsi_run(&command);
 
   CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
-  CHECK(result.transferred == 10);
+  CHECK(result.transferred_bytes == 10);
   CHECK(result.elapsed_us >= 11000000 && result.elapsed_us < 11100000);
-  /* the only rule it may break: none (ACK only ever answers REQ) */
   CHECK(is_bus_clean());
   CHECK(sc_pico_scsi_is_bus_idle() == false);
 }
 
-/* REQ rings after every byte: the initiator reads REQ twice before it
- * believes it, so it takes no junk byte and never ACKs a ghost REQ (in
- * the DATA IN run and in the main loop alike). */
-static void test_ringing_request(void) {
+static void test_ringing_request_is_never_taken_for_a_byte(void) {
   start_bus();
   uint8_t cdb_got[6] = {0};
   target_script* script = new_script();
-  script->rings = true;
+  script->rings_request_after_every_ack = true;
   add_out(script, FAKE_COMMAND, cdb_got, 6);
   add_in(script, FAKE_DATA_IN, NULL, 64);
   add_status_and_complete(script, STATUS_GOOD);
 
   uint8_t buffer[64];
-  sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
-  command.direction = SC_PICO_SCSI_DATA_IN;
-  command.data_in = buffer;
-  command.data_length = sizeof buffer;
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
   sc_pico_scsi_result result = sc_pico_scsi_run(&command);
 
   CHECK(result.outcome == SC_PICO_SCSI_OK);
-  CHECK(result.transferred == sizeof buffer);
+  CHECK(result.transferred_bytes == sizeof buffer);
   for(uint32_t i = 0; i < sizeof buffer; i++) {
     CHECK(buffer[i] == pattern_byte(i));
   }
@@ -781,56 +864,44 @@ static void test_ringing_request(void) {
   CHECK(is_bus_clean());
 }
 
-static void test_parity_error(void) {
-  for(uint32_t round = 0; round < 3; round++) {
-    start_bus();
-    target_script* script = new_script();
-    add_out(script, FAKE_COMMAND, NULL, 6);
-    target_part* data = add_part(script, FAKE_DATA_IN, 64);
-    target_part* status = add_part(script, FAKE_STATUS, 1);
-    status->bytes = STATUS_GOOD;
-    add_in(script, FAKE_MESSAGE_IN, COMMAND_COMPLETE, 1);
-    /* round 0: a data byte, unchecked; 1: the same, checked; 2: the
-     * status byte, checked */
-    if(round < 2) {
-      data->has_bad_parity = true;
-      data->bad_parity_at = 10;
-    } else {
-      status->has_bad_parity = true;
-      status->bad_parity_at = 0;
-    }
+static sc_pico_scsi_result run_with_one_bad_parity_byte(bool is_in_status,
+                                                        bool check_parity) {
+  start_bus();
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, NULL, 6);
+  target_part* data = add_part(script, FAKE_DATA_IN, 64);
+  target_part* status = add_part(script, FAKE_STATUS, 1);
+  status->sent_bytes_or_null_for_pattern = STATUS_GOOD;
+  add_in(script, FAKE_MESSAGE_IN, COMMAND_COMPLETE, 1);
+  target_part* bad = is_in_status ? status : data;
+  bad->has_bad_parity = true;
+  bad->bad_parity_at = is_in_status ? 0 : 10;
 
-    uint8_t buffer[64];
-    sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
-    command.direction = SC_PICO_SCSI_DATA_IN;
-    command.data_in = buffer;
-    command.data_length = sizeof buffer;
-    command.check_parity = round > 0;
-    sc_pico_scsi_result result = sc_pico_scsi_run(&command);
-
-    if(round == 0) {
-      CHECK(result.outcome == SC_PICO_SCSI_OK);
-    } else {
-      CHECK(result.outcome == SC_PICO_SCSI_PARITY);
-    }
-    CHECK(result.status == 0x00);
-    CHECK(result.transferred == 64);
-    CHECK(is_bus_clean());
-    CHECK(sc_pico_scsi_is_bus_idle());
-  }
-}
-
-/* Runs a 6-byte TEST UNIT READY-like command against script 0 and checks
- * that the bus was left clean and free. */
-static sc_pico_scsi_result run_simple(sc_pico_scsi_command* command) {
-  sc_pico_scsi_result result = sc_pico_scsi_run(command);
-  CHECK(is_bus_clean());
-  CHECK(sc_pico_scsi_is_bus_idle());
+  uint8_t buffer[64];
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
+  command.check_parity = check_parity;
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
+  CHECK(result.status == 0x00);
+  CHECK(result.transferred_bytes == 64);
   return result;
 }
 
-static void test_unexpected_phases(void) {
-  /* MESSAGE OUT without ATN: answered with NO OPERATION */
+static void test_bad_data_parity_without_the_check_is_ok(void) {
+  CHECK(run_with_one_bad_parity_byte(false, false).outcome == SC_PICO_SCSI_OK);
+}
+
+static void test_bad_data_parity_with_the_check_is_a_parity_error(void) {
+  CHECK(run_with_one_bad_parity_byte(false, true).outcome ==
+        SC_PICO_SCSI_PARITY);
+}
+
+static void test_bad_status_parity_is_a_parity_error(void) {
+  CHECK(run_with_one_bad_parity_byte(true, true).outcome ==
+        SC_PICO_SCSI_PARITY);
+}
+
+static void test_message_out_is_answered_with_no_operation(void) {
   start_bus();
   uint8_t message_got[1] = {0};
   target_script* script = new_script();
@@ -838,148 +909,207 @@ static void test_unexpected_phases(void) {
   add_out(script, FAKE_MESSAGE_OUT, message_got, 1);
   add_status_and_complete(script, STATUS_GOOD);
   sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
-  sc_pico_scsi_result result = run_simple(&command);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
   CHECK(result.outcome == SC_PICO_SCSI_PHASE);
   CHECK(message_got[0] == 0x08);
   CHECK(result.status == 0x00);
+}
 
-  /* a reserved phase */
+static void test_reserved_phase_is_a_phase_error(void) {
   start_bus();
-  script = new_script();
+  target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   add_in(script, FAKE_RESERVED_IN, NULL, 2);
   add_status_and_complete(script, STATUS_GOOD);
-  result = run_simple(&command);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
   CHECK(result.outcome == SC_PICO_SCSI_PHASE);
+}
 
-  /* bus free without status */
+static void test_bus_free_without_status_is_a_phase_error(void) {
   start_bus();
-  script = new_script();
+  target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
-  result = run_simple(&command);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
   CHECK(result.outcome == SC_PICO_SCSI_PHASE);
   CHECK(result.status == SC_PICO_SCSI_NO_BYTE);
   CHECK(result.last_message == SC_PICO_SCSI_NO_BYTE);
+}
 
-  /* status, then bus free without COMMAND COMPLETE */
+static void test_bus_free_without_command_complete_is_a_phase_error(void) {
   start_bus();
-  script = new_script();
+  target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   add_in(script, FAKE_STATUS, STATUS_GOOD, 1);
-  result = run_simple(&command);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
   CHECK(result.outcome == SC_PICO_SCSI_PHASE);
   CHECK(result.status == 0x00);
+}
 
-  /* the target wants a 10-byte CDB, we have 6: zeros fill it */
+static void test_second_status_is_a_phase_error(void) {
+  start_bus();
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, NULL, 6);
+  add_in(script, FAKE_STATUS, STATUS_GOOD, 1);
+  add_status_and_complete(script, STATUS_GOOD);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
+  CHECK(result.outcome == SC_PICO_SCSI_PHASE);
+}
+
+static void test_a_longer_cdb_than_given_is_filled_with_zeros(void) {
   start_bus();
   uint8_t cdb_got[10];
   memset(cdb_got, 0xee, sizeof cdb_got);
-  script = new_script();
+  target_script* script = new_script();
   add_out(script, FAKE_COMMAND, cdb_got, 10);
   add_status_and_complete(script, STATUS_GOOD);
-  result = run_simple(&command);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
   CHECK(result.outcome == SC_PICO_SCSI_PHASE);
   for(uint32_t i = 6; i < 10; i++) CHECK(cdb_got[i] == 0);
+}
 
-  /* DATA IN on a DATA OUT command: dropped, overrun */
-  start_bus();
-  static uint8_t chunk[256];
-  script = new_script();
-  add_out(script, FAKE_COMMAND, NULL, 10);
-  add_in(script, FAKE_DATA_IN, NULL, 16);
-  add_status_and_complete(script, STATUS_GOOD);
+static sc_pico_scsi_command make_write_command(const uint8_t* chunk,
+                                               uint32_t chunk_length) {
   sc_pico_scsi_command writing = make_command(WRITE_BUFFER_CDB, 10);
   writing.direction = SC_PICO_SCSI_DATA_OUT;
   writing.data_out = chunk;
-  writing.data_length = sizeof chunk;
-  result = run_simple(&writing);
-  CHECK(result.outcome == SC_PICO_SCSI_OVERRUN);
-  CHECK(result.transferred == 0);
-  CHECK(result.status == 0x00);
+  writing.data_length = chunk_length;
+  return writing;
+}
 
-  /* the target wants 16 more data-out bytes than we have: zeros */
+static void test_data_in_on_a_data_out_command_is_dropped_as_overrun(void) {
   start_bus();
+  static uint8_t chunk[256];
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, NULL, 10);
+  add_in(script, FAKE_DATA_IN, NULL, 16);
+  add_status_and_complete(script, STATUS_GOOD);
+  sc_pico_scsi_command writing = make_write_command(chunk, sizeof chunk);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&writing);
+  CHECK(result.outcome == SC_PICO_SCSI_OVERRUN);
+  CHECK(result.transferred_bytes == 0);
+  CHECK(result.status == 0x00);
+}
+
+static void test_data_out_beyond_the_buffer_is_sent_as_zeros(void) {
+  start_bus();
+  static uint8_t chunk[256];
   static uint8_t got[256 + 16];
   memset(got, 0xee, sizeof got);
   for(uint32_t i = 0; i < sizeof chunk; i++) chunk[i] = (uint8_t)(i + 1);
-  script = new_script();
+  target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 10);
   add_out(script, FAKE_DATA_OUT, got, sizeof got);
   add_status_and_complete(script, STATUS_GOOD);
-  result = run_simple(&writing);
+  sc_pico_scsi_command writing = make_write_command(chunk, sizeof chunk);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&writing);
   CHECK(result.outcome == SC_PICO_SCSI_OVERRUN);
-  CHECK(result.transferred == sizeof chunk);
+  CHECK(result.transferred_bytes == sizeof chunk);
   CHECK(memcmp(got, chunk, sizeof chunk) == 0);
   for(uint32_t i = sizeof chunk; i < sizeof got; i++) CHECK(got[i] == 0);
+}
 
-  /* 64 data-in bytes into a 32-byte buffer: the first 32 are kept */
+static void test_data_in_beyond_the_buffer_is_dropped_as_overrun(void) {
   start_bus();
-  script = new_script();
+  target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   add_in(script, FAKE_DATA_IN, NULL, 64);
   add_status_and_complete(script, STATUS_GOOD);
   uint8_t buffer[32];
-  sc_pico_scsi_command reading = make_command(INQUIRY_CDB, 6);
-  reading.direction = SC_PICO_SCSI_DATA_IN;
-  reading.data_in = buffer;
-  reading.data_length = sizeof buffer;
-  result = run_simple(&reading);
+  sc_pico_scsi_command reading =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&reading);
   CHECK(result.outcome == SC_PICO_SCSI_OVERRUN);
-  CHECK(result.transferred == sizeof buffer);
+  CHECK(result.transferred_bytes == sizeof buffer);
   for(uint32_t i = 0; i < sizeof buffer; i++)
     CHECK(buffer[i] == pattern_byte(i));
 }
 
-static void test_messages(void) {
-  /* SAVE DATA POINTER first; after the data an extended message (SDTR,
-   * 01 03 01 03 00: its 0x03 is no RESTORE POINTERS, its 0x00 no
-   * COMMAND COMPLETE), NO OPERATION, a two-byte message, MESSAGE
-   * REJECT; then status and COMMAND COMPLETE */
-  static const uint8_t save[1] = {0x02};
-  static const uint8_t extras[9] = {0x01, 0x03, 0x01, 0x03, 0x00,
-                                    0x08, 0x23, 0x03, 0x07};
+static void test_extended_and_two_byte_messages_are_skipped_whole(void) {
+  static const uint8_t save_data_pointer[1] = {0x02};
+  static const uint8_t sdtr_no_operation_two_byte_and_reject[9] = {
+    0x01, 0x03, 0x01, 0x03, 0x00, 0x08, 0x23, 0x03, 0x07};
   start_bus();
   target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
-  add_in(script, FAKE_MESSAGE_IN, save, 1);
+  add_in(script, FAKE_MESSAGE_IN, save_data_pointer, 1);
   add_in(script, FAKE_DATA_IN, NULL, 36);
-  add_in(script, FAKE_MESSAGE_IN, extras, sizeof extras);
+  add_in(script, FAKE_MESSAGE_IN, sdtr_no_operation_two_byte_and_reject,
+         sizeof sdtr_no_operation_two_byte_and_reject);
   add_status_and_complete(script, STATUS_GOOD);
   uint8_t buffer[96];
-  sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
-  command.direction = SC_PICO_SCSI_DATA_IN;
-  command.data_in = buffer;
-  command.data_length = sizeof buffer;
-  sc_pico_scsi_result result = run_simple(&command);
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
   CHECK(result.outcome == SC_PICO_SCSI_OK);
-  CHECK(result.transferred == 36);
+  CHECK(result.transferred_bytes == 36);
   CHECK(result.last_message == 0x00);
+}
 
-  /* RESTORE POINTERS: the target sends 16 bytes, goes back, sends 16
-   * others in their place */
-  static const uint8_t restore[1] = {0x03};
+static void test_a_message_cut_off_by_a_phase_change_is_over(void) {
+  static const uint8_t extended_cut_after_one_of_three[3] = {0x01, 0x03, 0x01};
+  start_bus();
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, NULL, 6);
+  add_in(script, FAKE_MESSAGE_IN, extended_cut_after_one_of_three,
+         sizeof extended_cut_after_one_of_three);
+  add_status_and_complete(script, STATUS_GOOD);
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+}
+
+static const uint8_t RESTORE_POINTERS[1] = {0x03};
+
+static void test_restore_pointers_resends_data_from_the_saved_pointer(void) {
   static uint8_t second[16];
   for(uint32_t i = 0; i < sizeof second; i++) second[i] = (uint8_t)(0xa0 + i);
   start_bus();
-  script = new_script();
+  target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   add_in(script, FAKE_DATA_IN, NULL, 16);
-  add_in(script, FAKE_MESSAGE_IN, restore, 1);
+  add_in(script, FAKE_MESSAGE_IN, RESTORE_POINTERS, 1);
   add_in(script, FAKE_DATA_IN, second, sizeof second);
   add_status_and_complete(script, STATUS_GOOD);
-  result = run_simple(&command);
+  uint8_t buffer[96];
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
   CHECK(result.outcome == SC_PICO_SCSI_OK);
-  CHECK(result.transferred == 16);
+  CHECK(result.transferred_bytes == 16);
   CHECK(memcmp(buffer, second, sizeof second) == 0);
+}
 
-  /* DISCONNECT, then bus free: we never allowed it (no IDENTIFY), and
-   * no status came */
+static void test_restore_pointers_resends_the_cdb_from_its_start(void) {
+  uint8_t first_got[3] = {0};
+  uint8_t second_got[6] = {0};
+  start_bus();
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, first_got, sizeof first_got);
+  add_in(script, FAKE_MESSAGE_IN, RESTORE_POINTERS, 1);
+  add_out(script, FAKE_COMMAND, second_got, sizeof second_got);
+  add_status_and_complete(script, STATUS_GOOD);
+  sc_pico_scsi_command command = make_command(INQUIRY_CDB, 6);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(memcmp(first_got, INQUIRY_CDB, sizeof first_got) == 0);
+  CHECK(memcmp(second_got, INQUIRY_CDB, sizeof second_got) == 0);
+}
+
+static void test_disconnect_without_identify_is_a_phase_error(void) {
   static const uint8_t disconnect[1] = {0x04};
   start_bus();
-  script = new_script();
+  target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   add_in(script, FAKE_MESSAGE_IN, disconnect, 1);
-  result = run_simple(&command);
+  uint8_t buffer[96];
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
   CHECK(result.outcome == SC_PICO_SCSI_PHASE);
   CHECK(result.last_message == 0x04);
   CHECK(result.status == SC_PICO_SCSI_NO_BYTE);
@@ -988,10 +1118,8 @@ static void test_messages(void) {
 static void test_bad_requests(void) {
   start_bus();
   uint8_t buffer[8];
-  sc_pico_scsi_command good = make_command(INQUIRY_CDB, 6);
-  good.direction = SC_PICO_SCSI_DATA_IN;
-  good.data_in = buffer;
-  good.data_length = sizeof buffer;
+  sc_pico_scsi_command good =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
 
   sc_pico_scsi_command bad = good;
   bad.target_id = SC_PICO_SCSI_OWN_ID;
@@ -1000,7 +1128,7 @@ static void test_bad_requests(void) {
   bad.cdb_length = 0;
   CHECK(sc_pico_scsi_run(&bad).outcome == SC_PICO_SCSI_BAD_REQUEST);
   bad = good;
-  bad.cdb_length = SC_PICO_SCSI_CDB_MAX + 1;
+  bad.cdb_length = SC_PICO_SCSI_CDB_MAX_BYTES + 1;
   CHECK(sc_pico_scsi_run(&bad).outcome == SC_PICO_SCSI_BAD_REQUEST);
   bad = good;
   bad.data_in = NULL;
@@ -1009,8 +1137,8 @@ static void test_bad_requests(void) {
   bad.direction = SC_PICO_SCSI_DATA_OUT;
   CHECK(sc_pico_scsi_run(&bad).outcome == SC_PICO_SCSI_BAD_REQUEST);
   bad = good;
-  /* a direction number off the wire that is no direction */
-  bad.direction = (sc_pico_scsi_direction)3;
+  const uint8_t direction_number_off_the_wire = 3;
+  bad.direction = (sc_pico_scsi_direction)direction_number_off_the_wire;
   CHECK(sc_pico_scsi_run(&bad).outcome == SC_PICO_SCSI_BAD_REQUEST);
   bad = good;
   bad.timeout_ms = SC_PICO_SCSI_MAX_TIMEOUT_MS + 1;
@@ -1020,20 +1148,39 @@ static void test_bad_requests(void) {
 }
 
 int main(void) {
-  /* first: before any sc_pico_scsi_init */
-  test_not_initialised();
+  test_run_before_any_init_is_a_bad_request();
   test_inquiry();
-  test_data_out_4k();
-  test_short_data_in();
+  test_selection_keeps_two_deskew_delays_around_sel();
+  test_data_out_of_a_4_kib_microcode_chunk();
+  test_short_data_in_is_good_and_keeps_status_out_of_the_buffer();
   test_check_condition_autosense();
-  test_selection_timeout();
-  test_stall_then_resume();
-  test_stall_forever();
-  test_request_held();
-  test_ringing_request();
-  test_parity_error();
-  test_unexpected_phases();
-  test_messages();
+  test_autosense_is_not_counted_in_elapsed();
+  test_failed_autosense_leaves_no_sense();
+  test_reserved_status_bits_are_ignored();
+  test_timed_out_check_condition_gets_no_autosense();
+  test_selection_times_out_after_250_ms_and_the_abort_time();
+  test_stall_past_the_timeout_clocks_dummies_until_bus_free();
+  test_stall_forever_gives_up_after_10_s_of_recovery();
+  test_timeout_of_zero_means_30_s();
+  test_request_held_forever_times_out_the_handshake();
+  test_ringing_request_is_never_taken_for_a_byte();
+  test_bad_data_parity_without_the_check_is_ok();
+  test_bad_data_parity_with_the_check_is_a_parity_error();
+  test_bad_status_parity_is_a_parity_error();
+  test_message_out_is_answered_with_no_operation();
+  test_reserved_phase_is_a_phase_error();
+  test_bus_free_without_status_is_a_phase_error();
+  test_bus_free_without_command_complete_is_a_phase_error();
+  test_second_status_is_a_phase_error();
+  test_a_longer_cdb_than_given_is_filled_with_zeros();
+  test_data_in_on_a_data_out_command_is_dropped_as_overrun();
+  test_data_out_beyond_the_buffer_is_sent_as_zeros();
+  test_data_in_beyond_the_buffer_is_dropped_as_overrun();
+  test_extended_and_two_byte_messages_are_skipped_whole();
+  test_a_message_cut_off_by_a_phase_change_is_over();
+  test_restore_pointers_resends_data_from_the_saved_pointer();
+  test_restore_pointers_resends_the_cdb_from_its_start();
+  test_disconnect_without_identify_is_a_phase_error();
   test_bad_requests();
   return TEST_DONE();
 }

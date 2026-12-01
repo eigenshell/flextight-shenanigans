@@ -19,40 +19,25 @@
 #include "sc_pico_net.h"
 #include "sc_pico_wifi.h"
 
-/* the part of a sha256 the log shows */
 #define SHA256_LOGGED_CHARACTERS 16
-/* the INQUIRY answer's vendor, product and revision: bytes 8..35 */
-#define INQUIRY_NAME_AT 8
-#define INQUIRY_NAME_CHARACTERS 28
-/* the 409's reasons */
+#define INQUIRY_VENDOR_PRODUCT_REVISION_AT 8
+#define INQUIRY_VENDOR_PRODUCT_REVISION_CHARACTERS 28
 #define BUSY_HOST "busy: a USB host drives the scanner"
 #define BUSY_UPLOAD "busy: the microcode is being uploaded to the scanner"
 #define BUSY_STORING "busy: another file is being stored"
 
-/* Everything this module keeps. */
 typedef struct microcode_glue {
-  /* false without a data partition: the step is off */
-  bool is_ready;
-  /* the data partition (plan S2) */
+  bool is_step_on;
   sc_flash flash;
-  /* the step's rules and state */
   sc_microcode state;
-  /* the station's HTTP site */
   sc_pico_http_site site;
-  /* the bridge's buffer is lent for a POST's body: from its headers
-   * until the main loop stored it (or the client went away) */
-  bool is_holding_body;
-  /* the whole body is in: the next poll stores it and answers */
+  bool is_holding_post_body;
   bool is_post_pending;
-  /* that POST's turn and bytes, and where they are */
   uint32_t post_turn;
   uint32_t post_length;
   uint8_t* post_body;
-  /* an upload runs (the buffer is lent for its image) */
   bool is_uploading;
-  /* the last line sc_upload_microcode said (a failure's reason) */
-  char last_line[SC_MICROCODE_ERROR_MAX];
-  /* what the last probe saw, as logged: only changes are logged */
+  char last_said_line[SC_MICROCODE_ERROR_MAX];
   bool has_logged_scanner;
   sc_microcode_scanner logged_scanner;
 } microcode_glue;
@@ -61,9 +46,8 @@ static microcode_glue glue;
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
-/* libsancho's words (one or more lines) into the log, one line each;
- * the last one kept as a failure's reason */
-static void log_message(sc_message_stream stream, const char* text) {
+static void log_each_line_keeping_the_last(sc_message_stream stream,
+                                           const char* text) {
   (void)stream;
   const char* line = text;
   while(*line != 0) {
@@ -72,21 +56,20 @@ static void log_message(sc_message_stream stream, const char* text) {
     if(length > 0) {
       sc_pico_log("microcode: %.*s", (int)length, line);
       size_t kept = length;
-      if(kept >= sizeof glue.last_line) kept = sizeof glue.last_line - 1;
-      memcpy(glue.last_line, line, kept);
-      glue.last_line[kept] = 0;
+      if(kept >= sizeof glue.last_said_line) {
+        kept = sizeof glue.last_said_line - 1;
+      }
+      memcpy(glue.last_said_line, line, kept);
+      glue.last_said_line[kept] = 0;
     }
     if(end == NULL) break;
     line = end + 1;
   }
 }
 
-/* ---- the station's site (inside lwIP callbacks) ------------------------ */
-
-/* why a POST cannot have the buffer now */
 static const char* get_busy_reason(void) {
   if(glue.is_uploading) return BUSY_UPLOAD;
-  if(glue.is_holding_body) return BUSY_STORING;
+  if(glue.is_holding_post_body) return BUSY_STORING;
   return BUSY_HOST;
 }
 
@@ -95,20 +78,21 @@ static sc_pico_http_body place_body(void* context,
                                     uint8_t** buffer, sc_setup_reply* refusal) {
   (void)context;
   if(sc_microcode_takes_body(request->method, request->path) == false)
-    return SC_PICO_HTTP_BODY_OWN;
-  if(sc_microcode_refuse_size(&glue.state, request->content_length, refusal))
-    return SC_PICO_HTTP_BODY_REFUSED;
+    return SC_PICO_HTTP_BODY_IN_SERVER_BUFFER;
+  if(sc_microcode_refuse_size(&glue.state, request->content_length_or_0,
+                              refusal))
+    return SC_PICO_HTTP_BODY_DRAINED_THEN_REFUSED;
   /* the reason first: lending changes it */
   const char* busy = get_busy_reason();
   uint8_t* lent = sc_pico_bridge_lend_buffer();
   if(lent == NULL) {
     sc_microcode_refuse_busy(&glue.state, busy, refusal);
-    return SC_PICO_HTTP_BODY_REFUSED;
+    return SC_PICO_HTTP_BODY_DRAINED_THEN_REFUSED;
   }
-  glue.is_holding_body = true;
+  glue.is_holding_post_body = true;
   glue.post_body = lent;
   *buffer = lent;
-  return SC_PICO_HTTP_BODY_SITE;
+  return SC_PICO_HTTP_BODY_IN_SITE_BUFFER;
 }
 
 static void answer(void* context, const sc_pico_http_request* request,
@@ -119,8 +103,8 @@ static void answer(void* context, const sc_pico_http_request* request,
     /* the file is in the lent buffer: the main loop checks and stores
      * it (a flash write, never inside an lwIP callback) and answers */
     glue.is_post_pending = true;
-    glue.post_turn = request->turn;
-    glue.post_length = request->content_length;
+    glue.post_turn = request->turn_for_deferred_answer;
+    glue.post_length = request->content_length_or_0;
     memset(reply, 0, sizeof *reply);
     return;
   }
@@ -130,18 +114,14 @@ static void answer(void* context, const sc_pico_http_request* request,
 
 static void drop_body(void* context) {
   (void)context;
-  glue.is_holding_body = false;
+  glue.is_holding_post_body = false;
   glue.is_post_pending = false;
   sc_pico_bridge_return_buffer();
 }
 
-/* ---- the main loop's work ----------------------------------------------- */
-
-/* A POST's file: checked and stored, then answered (unless its client
- * went away: then nothing is stored, the user sends it again). */
 static void store_post(void) {
   glue.is_post_pending = false;
-  if(sc_pico_http_is_answer_awaited(glue.post_turn) == false) {
+  if(sc_pico_http_is_deferred_answer_awaited(glue.post_turn) == false) {
     sc_pico_log("microcode: a file's sender went away; not stored");
   } else {
     sc_setup_reply reply;
@@ -150,28 +130,26 @@ static void store_post(void) {
     const ft_microcode_entry* stored = sc_microcode_get_stored(&glue.state);
     if(reply.status == 202 && stored != NULL) {
       sc_pico_log("microcode: stored %s (sha256 %.*s...)", stored->version,
-                  SHA256_LOGGED_CHARACTERS, stored->sha256);
+                  SHA256_LOGGED_CHARACTERS, stored->file_sha256_lower_hex);
     } else {
       sc_pico_log("microcode: a file refused: %u %.*s", (unsigned)reply.status,
                   (int)reply.body_length, (const char*)reply.body);
     }
-    sc_pico_http_answer(glue.post_turn, &reply);
+    sc_pico_http_send_deferred_answer(glue.post_turn, &reply);
   }
-  glue.is_holding_body = false;
+  glue.is_holding_post_body = false;
   sc_pico_bridge_return_buffer();
 }
 
-/* What answers on the bus now (SC_PREFER_MICROCODE: the microcode
- * wins over a loader). */
 static sc_microcode_scanner probe(void) {
-  scanner_info found =
-    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, log_message);
+  scanner_info found = sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL,
+                                                log_each_line_keeping_the_last);
   if(found.device_handle == IO_NO_SCANNER) return SC_MICROCODE_SCANNER_NONE;
   if(found.is_loader != 0) return SC_MICROCODE_SCANNER_LOADER;
   return SC_MICROCODE_SCANNER_RUNNING;
 }
 
-static void log_scanner(sc_microcode_scanner seen) {
+static void log_scanner_when_changed(sc_microcode_scanner seen) {
   if(glue.has_logged_scanner && glue.logged_scanner == seen) return;
   glue.has_logged_scanner = true;
   glue.logged_scanner = seen;
@@ -180,18 +158,17 @@ static void log_scanner(sc_microcode_scanner seen) {
     return;
   }
   uint8_t inquiry[SC_KEPT_INQUIRY_LENGTH];
-  sc_get_kept_inquiry(inquiry);
+  sc_copy_kept_inquiry(inquiry);
   sc_pico_log(
-    "microcode: SCSI ID %d answers \"%.*s\" (%s)", (int)g_io_scanner,
-    INQUIRY_NAME_CHARACTERS, (const char*)inquiry + INQUIRY_NAME_AT,
+    "microcode: SCSI ID %d answers \"%.*s\" (%s)",
+    (int)g_io_open_scanner_or_none, INQUIRY_VENDOR_PRODUCT_REVISION_CHARACTERS,
+    (const char*)inquiry + INQUIRY_VENDOR_PRODUCT_REVISION_AT,
     seen == SC_MICROCODE_SCANNER_LOADER ? "its loader" : "the microcode");
 }
 
-/* The stored image to the loader (the last probe saw it). */
-static void upload(void) {
+static void upload_stored_image_to_loader(void) {
   uint8_t* image = sc_pico_bridge_lend_buffer();
   if(image == NULL) {
-    /* a host came, or a POST holds the buffer: once more next pass */
     sc_microcode_ask_probe(&glue.state);
     return;
   }
@@ -209,9 +186,9 @@ static void upload(void) {
                 match.entry->version);
     sc_microcode_note_upload(&glue.state, SC_MICROCODE_UPLOADING, NULL,
                              now_ms());
-    glue.last_line[0] = 0;
-    sc_upload_result result =
-      sc_upload_microcode(image, FT_MICROCODE_BYTES, log_message, NULL);
+    glue.last_said_line[0] = 0;
+    sc_upload_result result = sc_upload_microcode(
+      image, FT_MICROCODE_BYTES, log_each_line_keeping_the_last, NULL);
     char reason[SC_MICROCODE_ERROR_MAX];
     switch(result) {
       case SC_UPLOAD_DONE:
@@ -220,11 +197,10 @@ static void upload(void) {
                                  now_ms());
         break;
       case SC_UPLOAD_FAILED:
-      case SC_UPLOAD_BAD_IMAGE:
-        /* ftwebd's words, and libsancho's last line for the why */
-        if(glue.last_line[0] != 0) {
+      case SC_UPLOAD_BAD_IMAGE_NOTHING_SENT:
+        if(glue.last_said_line[0] != 0) {
           snprintf(reason, sizeof reason, "the microcode upload failed: %s",
-                   glue.last_line);
+                   glue.last_said_line);
         } else {
           snprintf(reason, sizeof reason, "the microcode upload failed");
         }
@@ -232,7 +208,7 @@ static void upload(void) {
         sc_microcode_note_upload(&glue.state, SC_MICROCODE_FAILED, reason,
                                  now_ms());
         break;
-      case SC_UPLOAD_NO_ANSWER:
+      case SC_UPLOAD_NO_MICROCODE_ANSWER:
         sc_pico_log("microcode: no answer within 30 s of the upload");
         sc_microcode_note_upload(
           &glue.state, SC_MICROCODE_FAILED,
@@ -246,17 +222,13 @@ static void upload(void) {
   sc_pico_bridge_return_buffer();
 }
 
-/* ---- public ---------------------------------------------------------------
- */
-
 void sc_pico_microcode_setup(void) {
   memset(&glue, 0, sizeof glue);
-  io_scsi_pico_start(sc_pico_bridge_get_bus());
-  if(sc_pico_flash_open(&glue.flash) != 0) {
+  io_scsi_pico_start(sc_pico_bridge_get_bus_ops());
+  if(sc_pico_flash_open_data_partition(&glue.flash) != 0) {
     sc_pico_log("microcode: flash below 4 MB, no data partition: off");
     return;
   }
-  /* at boot no host has the port yet: the buffer is free */
   uint8_t* scratch = sc_pico_bridge_lend_buffer();
   if(scratch == NULL) {
     sc_pico_log("microcode: the bridge's buffer is busy at boot: off");
@@ -264,8 +236,8 @@ void sc_pico_microcode_setup(void) {
   }
   ft_microcode_match match;
   sc_microcode_loaded loaded =
-    sc_microcode_init(&glue.state, &glue.flash, ft_microcode_known,
-                      ft_microcode_known_count, scratch, &match);
+    sc_microcode_init(&glue.state, &glue.flash, ft_microcode_tested,
+                      ft_microcode_tested_count, scratch, &match);
   sc_pico_bridge_return_buffer();
   switch(loaded) {
     case SC_MICROCODE_LOADED:
@@ -285,10 +257,10 @@ void sc_pico_microcode_setup(void) {
       sc_pico_log("microcode: the scanner section cannot be read");
       break;
   }
-  glue.is_ready = true;
-  glue.site.place_body = place_body;
-  glue.site.answer = answer;
-  glue.site.drop_body = drop_body;
+  glue.is_step_on = true;
+  glue.site.place_body_or_null = place_body;
+  glue.site.answer_now_or_defer = answer;
+  glue.site.take_back_body_buffer_or_null = drop_body;
   glue.site.context = NULL;
   if(sc_pico_wifi_is_on() == false) {
     sc_pico_log("microcode: Wi-Fi off, no page (the upload still runs)");
@@ -300,24 +272,22 @@ void sc_pico_microcode_setup(void) {
 }
 
 void sc_pico_microcode_poll(void) {
-  if(glue.is_ready == false) return;
+  if(glue.is_step_on == false) return;
   if(glue.is_post_pending) {
     store_post();
     return;
   }
-  /* a host may drive the scanner: nothing on the bus from here */
-  if(sc_pico_bridge_is_host_connected()) return;
+  if(sc_pico_bridge_is_usb_host_connected()) return;
   /* a POST's body streams in: the upload would need the buffer */
-  if(glue.is_holding_body) return;
+  if(glue.is_holding_post_body) return;
   if(sc_microcode_is_probe_due(&glue.state, now_ms()) == false) return;
   sc_microcode_scanner seen = probe();
   sc_microcode_note_scanner(&glue.state, seen, now_ms());
-  log_scanner(seen);
+  log_scanner_when_changed(seen);
   if(sc_microcode_should_upload(&glue.state, now_ms()) == false) return;
-  /* a host that came during the probe goes first */
-  if(sc_pico_bridge_is_host_connected()) {
+  if(sc_pico_bridge_is_usb_host_connected()) {
     sc_microcode_ask_probe(&glue.state);
     return;
   }
-  upload();
+  upload_stored_image_to_loader();
 }

@@ -10,11 +10,7 @@
 #include "ft_sharpness.h"
 #include "test/ftest.h"
 
-int main(void) {
-  int64_t c, o;
-  double pk;
-
-  /* bin: largest divisor of 12 with ppi x bin <= 6300 */
+static void test_bin_is_the_largest_whose_scale_stays_at_most_6300(void) {
   CHECK(ft_get_bin_for_ppi(525) == 12);
   CHECK(ft_get_bin_for_ppi(1000) == 6);
   CHECK(ft_get_bin_for_ppi(1075) == 4);
@@ -25,9 +21,10 @@ int main(void) {
   CHECK(ft_get_bin_for_ppi(4000) == 1);
   CHECK(ft_get_bin_for_ppi(6300) == 1);
   CHECK(ft_get_bin_for_ppi(6301) == -1);
+}
 
-  /* supported: 525..6300 (every bin's scale is >= 3150 >= FT_SCALE_MIN_PPI) */
-  CHECK(FT_SCALE_MIN_PPI == 1500.0);
+static void test_supported_ppi_is_525_to_6300(void) {
+  CHECK(FT_CURVE_TRUSTED_MIN_SCALE_PPI == 1500.0);
   CHECK(ft_is_ppi_supported(525));
   CHECK(ft_is_ppi_supported(600));
   CHECK(ft_is_ppi_supported(634));
@@ -36,323 +33,410 @@ int main(void) {
   CHECK(ft_is_ppi_supported(3800));
   CHECK(!ft_is_ppi_supported(500));
   CHECK(!ft_is_ppi_supported(6301));
+}
 
-  /* thin-lens optics, this scanner's curve (values from the 2026-10-12 fit) */
+static void test_optics_positions_match_the_2026_10_12_fit(void) {
+  int64_t c, o;
   CHECK(ft_find_optics_positions(&ft_lens_default, 3807, &c, &o) == 0);
   CHECK(c == 440053 && o == 910852);
   CHECK(ft_find_optics_positions(&ft_lens_default, 6000, &c, &o) == 0);
   CHECK(c == 285187 && o == 998540);
   CHECK(ft_find_optics_positions(&ft_lens_default, 6300, &c, &o) == 0);
   CHECK(c == 259254 && o == 1005789);
-  /* low scales: the thin lens (checked against the scanner's FP table)
-   * plus the survey's correction, tandem: -4778 at 1500, -1358 at 2000 */
+}
+
+static void test_low_scales_add_the_survey_correction_in_tandem(void) {
+  int64_t c, o;
   CHECK(ft_find_optics_positions(&ft_lens_default, 1500, &c, &o) == 0);
   CHECK(c == 326230 - 4778 && o == 541866 - 4778);
   CHECK(ft_are_positions_safe(c, o));
   CHECK(ft_find_optics_positions(&ft_lens_default, 2000, &c, &o) == 0);
   CHECK(c == 423152 - 1358 && o == 694091 - 1358);
   CHECK(ft_are_positions_safe(c, o));
-  /* the correction: linear between its points, held past the ends, 0
-   * from 3000 up (the high scales above stay the 2026-10-12 fit) */
+}
+
+static void test_lens_correction_is_linear_and_held_flat_past_the_ends(void) {
+  int64_t c, o;
   CHECK_NEAR(ft_get_lens_correction(&ft_lens_default, 1750), -3068, 1e-9);
   CHECK_NEAR(ft_get_lens_correction(&ft_lens_default, 2500), -679, 1e-9);
   CHECK(ft_get_lens_correction(&ft_lens_default, 3807) == 0);
   CHECK(ft_get_lens_correction(&ft_lens_default, 1000) == -11278);
-  {
-    ft_lens bare = ft_lens_default;
-    bare.correction_count = 0;
-    CHECK(ft_get_lens_correction(&bare, 1500) == 0);
-    CHECK(ft_find_optics_positions(&bare, 1500, &c, &o) == 0);
-    CHECK(c == 326230 && o == 541866);
-  }
+  ft_lens bare = ft_lens_default;
+  bare.correction_count = 0;
+  CHECK(ft_get_lens_correction(&bare, 1500) == 0);
+  CHECK(ft_find_optics_positions(&bare, 1500, &c, &o) == 0);
+  CHECK(c == 326230 && o == 541866);
   CHECK(ft_find_optics_positions(&ft_lens_default, 1499, &c, &o) == -1);
-  /* scan positions: the FP table's scanning envelope (user, 2026-10-15) */
-  CHECK(FT_CCD_MIN_STEPS == 56674 && FT_CCD_MAX_STEPS == 466453);
-  CHECK(FT_LENS_MIN_STEPS == 217000 && FT_LENS_MAX_STEPS == 1010000);
-  CHECK(FT_SCALE_REACH_MIN_PPI == 980.0);
-  CHECK(ft_are_positions_safe(317523, 530820)); /* FP entry 6, m 0.51 */
-  CHECK(ft_are_positions_safe(56674, 217000));  /* FP entry 4, A4 reflective */
-  CHECK(ft_are_positions_safe(466453, 833910)); /* FP entry 16, 1:1 */
+}
+
+static void test_safe_positions_are_the_fp_table_scanning_envelope(void) {
+  int64_t c, o;
+  CHECK(FT_SCAN_CCD_MIN_STEPS == 56674 && FT_SCAN_CCD_MAX_STEPS == 466453);
+  CHECK(FT_SCAN_LENS_MIN_STEPS == 217000 && FT_SCAN_LENS_MAX_STEPS == 1010000);
+  CHECK(FT_EXPLICIT_POSITIONS_MIN_SCALE_PPI == 980.0);
+  CHECK(ft_are_positions_safe(317523, 530820));
+  CHECK(ft_are_positions_safe(56674, 217000));
+  CHECK(ft_are_positions_safe(466453, 833910));
   CHECK(!ft_are_positions_safe(56673, 217000));
   CHECK(!ft_are_positions_safe(56674, 216999));
   CHECK(!ft_are_positions_safe(466454, 833910));
   CHECK(ft_are_positions_safe(259254, 1010000));
   CHECK(!ft_are_positions_safe(259254, 1010001));
   CHECK(ft_find_optics_positions(&ft_lens_default, 6400, &c, &o) == -1);
-
   CHECK(ft_are_positions_safe(285187, 998540));
-  CHECK(!ft_are_positions_safe(1020000, 997296)); /* CCD past the lens */
-  CHECK(ft_are_positions_safe(200000, 998540));   /* inside the FP table */
-  /* carrier gap: lens - CCD >= 150000 while scanning (FP table >= 160231) */
-  CHECK(FT_GAP_BOTTOM_STEPS == 1000 && FT_GAP_MIN_STEPS == 150000);
-  CHECK(ft_are_positions_safe(300000, 450000));  /* gap 150000 */
-  CHECK(!ft_are_positions_safe(300001, 450000)); /* gap 149999 */
-  CHECK(!ft_are_positions_safe(1020000,
-                               1021000)); /* maintenance bottom, gap 1000 */
+  CHECK(ft_are_positions_safe(200000, 998540));
+}
 
-  /* parabola peak: the 4800-scale bracket measured on hardware */
-  {
-    int64_t x[5] = {378816, 379816, 380816, 381816, 382816};
-    double y[5] = {.0927, .1006, .1027, .0977, .0890};
-    CHECK(ft_find_peak(x, y, 5, &pk) == 0);
-    CHECK_NEAR(pk, 380612, 1);
-  }
-  {
-    int64_t x[3] = {0, 1000, 2000};
-    double y[3] = {.1, .2, .3}; /* still rising: edge */
-    CHECK(ft_find_peak(x, y, 3, &pk) == 1);
-    CHECK_NEAR(pk, 2000, 1e-9);
-    CHECK(ft_find_peak(x, y, 2, &pk) == -1);
-  }
+static void test_crossed_carriers_are_unsafe(void) {
+  CHECK(!ft_are_positions_safe(1020000, 997296));
+}
 
-  /* tandem focus: CCD and lens move together, the gap stays */
-  {
-    int64_t c0, o0, c1, o1;
-    CHECK(ft_find_optics_positions(&ft_lens_default, 6300, &c0, &o0) == 0);
-    CHECK(ft_find_focused_optics_positions(&ft_lens_default, 6300, -2068, &c1,
-                                           &o1) == 0);
-    CHECK(c1 == c0 - 2068 && o1 == o0 - 2068);
-    CHECK(ft_find_focused_optics_positions(&ft_lens_default, 100, 0, &c1,
-                                           &o1) == -1);
-    CHECK(FT_BRACKET_MAX_STEPS == 4000);
-    CHECK(FT_CALIBRATION_MARGIN_STEPS == 1200 &&
-          FT_CALIBRATION_BRACKET_MAX_STEPS == 12000);
+static void test_carrier_gap_must_be_at_least_150000_while_scanning(void) {
+  CHECK(FT_PARK_GAP_STEPS == 1000 && FT_SCAN_GAP_MIN_STEPS == 150000);
+  CHECK(ft_are_positions_safe(300000, 450000));
+  CHECK(!ft_are_positions_safe(300001, 450000));
+  CHECK(!ft_are_positions_safe(1020000, 1021000));
+}
+
+static void test_peak_of_a_hardware_bracket_at_scale_4800(void) {
+  double pk;
+  int64_t x[5] = {378816, 379816, 380816, 381816, 382816};
+  double y[5] = {.0927, .1006, .1027, .0977, .0890};
+  CHECK(ft_find_peak(x, y, 5, &pk) == 0);
+  CHECK_NEAR(pk, 380612, 1);
+}
+
+static void test_peak_is_at_the_end_while_still_rising(void) {
+  double pk;
+  int64_t x[3] = {0, 1000, 2000};
+  double y[3] = {.1, .2, .3};
+  CHECK(ft_find_peak(x, y, 3, &pk) == 1);
+  CHECK_NEAR(pk, 2000, 1e-9);
+  CHECK(ft_find_peak(x, y, 2, &pk) == -1);
+}
+
+static void test_peak_of_a_non_finite_value_is_none_and_untouched(void) {
+  double pk = 7;
+  int64_t x[3] = {0, 1000, 2000};
+  double y[3] = {.1, NAN, .3};
+  CHECK(ft_find_peak(x, y, 3, &pk) == FT_PEAK_NONE);
+  CHECK(pk == 7);
+}
+
+static void test_tandem_focus_moves_ccd_and_lens_together(void) {
+  int64_t c0, o0, c1, o1;
+  CHECK(ft_find_optics_positions(&ft_lens_default, 6300, &c0, &o0) == 0);
+  CHECK(ft_find_focused_optics_positions(&ft_lens_default, 6300, -2068, &c1,
+                                         &o1) == 0);
+  CHECK(c1 == c0 - 2068 && o1 == o0 - 2068);
+  CHECK(ft_find_focused_optics_positions(&ft_lens_default, 100, 0, &c1, &o1) ==
+        -1);
+  CHECK(FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS == 4000);
+  CHECK(FT_CALIBRATION_CCD_STEPS_COSTING_5_PERCENT == 1200 &&
+        FT_CALIBRATION_CCD_BRACKET_MAX_STEPS == 12000);
+}
+
+static void test_sharpness_prefers_crisp_and_ignores_gain(void) {
+  float crisp[128], soft[128], flat[128], ramp[128], dim[128];
+  int i;
+  for(i = 0; i < 128; i++) {
+    crisp[i] = (i / 4) % 2 ? 0.8f : 0.2f;
+    soft[i] = 0.5f + 0.15f * (float)sin(i * 3.14159 / 4);
+    flat[i] = 0.5f;
+    ramp[i] = 0.1f + 0.001f * (i % 16);
+    dim[i] = crisp[i] * 0.01f;
   }
-  /* sharpness: a crisp pattern beats a blurred one, flat is zero */
-  {
-    float crisp[128], soft[128], flat[128], ramp[128], dim[128];
-    int i;
-    for(i = 0; i < 128; i++) {
-      crisp[i] = (i / 4) % 2 ? 0.8f : 0.2f;
-      soft[i] = 0.5f + 0.15f * (float)sin(i * 3.14159 / 4);
-      flat[i] = 0.5f;
-      ramp[i] = 0.1f + 0.001f * (i % 16);
-      dim[i] = crisp[i] * 0.01f;
+  CHECK(ft_measure_sharpness(crisp, 16, 8) > ft_measure_sharpness(soft, 16, 8));
+  CHECK_NEAR(ft_measure_sharpness(flat, 16, 8), 0, 1e-12);
+  CHECK_NEAR(ft_measure_sharpness(ramp, 16, 8), 0.001 / 0.1075, 0.0005);
+  CHECK_NEAR(ft_measure_sharpness(dim, 16, 8),
+             ft_measure_sharpness(crisp, 16, 8), 1e-5);
+  CHECK(ft_measure_sharpness(crisp, 4, 32) == 0);
+}
+
+static void test_sharpness_beats_defocus_on_a_dense_noisy_slide(void) {
+  enum { W = 96, H = 48 };
+  static float crisp[W * H], soft[W * H], clean[W];
+  unsigned st = 12345;
+  int x, y, k;
+  for(x = 0; x < W; x++) clean[x] = (x / 12) % 2 ? 0.014f : 0.006f;
+  for(y = 0; y < H; y++)
+    for(x = 0; x < W; x++) {
+      double u, v, n, box_sum = 0;
+      for(k = -5; k <= 5; k++) box_sum += clean[(x + k + W) % W];
+      st = st * 1103515245u + 12345u;
+      u = (((st >> 8) & 0xffffff) + 0.5) / 16777216.0;
+      st = st * 1103515245u + 12345u;
+      v = ((st >> 8) & 0xffffff) / 16777216.0;
+      n = 0.003 * sqrt(-2 * log(u)) * cos(2 * 3.14159265 * v);
+      crisp[y * W + x] = (float)(clean[x] + n);
+      soft[y * W + x] = (float)(box_sum / 11 + n);
     }
-    CHECK(ft_measure_sharpness(crisp, 16, 8) >
-          ft_measure_sharpness(soft, 16, 8));
-    CHECK_NEAR(ft_measure_sharpness(flat, 16, 8), 0, 1e-12);
-    /* relative gradient per pixel: 0.001 / ~0.1075 */
-    CHECK_NEAR(ft_measure_sharpness(ramp, 16, 8), 0.001 / 0.1075, 0.0005);
-    /* gain-free: a denser frame or a dimmer lamp scores the same */
-    CHECK_NEAR(ft_measure_sharpness(dim, 16, 8),
-               ft_measure_sharpness(crisp, 16, 8), 1e-5);
-    CHECK(ft_measure_sharpness(crisp, 4, 32) == 0); /* too small */
-  }
-  /* sharpness on a dense slide (hardware 2026-10-13): transmittance
-   * ~0.01 with sensor noise as large as the detail. The crisp edge
-   * pattern must still clearly beat the same pattern defocused; a
-   * per-pixel log gradient is noise-dominated here (B2: 8 % contrast
-   * over a whole focus sweep, against 73 % for this metric). */
-  {
-    enum { W = 96, H = 48 };
-    static float crisp[W * H], soft[W * H], clean[W];
-    unsigned st = 12345;
-    int x, y, k;
-    for(x = 0; x < W; x++) clean[x] = (x / 12) % 2 ? 0.014f : 0.006f;
-    for(y = 0; y < H; y++)
-      for(x = 0; x < W; x++) {
-        double u, v, n, sm = 0;
-        for(k = -5; k <= 5; k++) /* defocus: 11-px box */
-          sm += clean[(x + k + W) % W];
-        st = st * 1103515245u + 12345u;
-        u = (((st >> 8) & 0xffffff) + 0.5) / 16777216.0;
-        st = st * 1103515245u + 12345u;
-        v = ((st >> 8) & 0xffffff) / 16777216.0;
-        n = 0.003 * sqrt(-2 * log(u)) * cos(2 * 3.14159265 * v);
-        crisp[y * W + x] = (float)(clean[x] + n);
-        soft[y * W + x] = (float)(sm / 11 + n);
-      }
-    CHECK(ft_measure_sharpness(crisp, W, H) >
-          1.3 * ft_measure_sharpness(soft, W, H));
-  }
+  CHECK(ft_measure_sharpness(crisp, W, H) >
+        1.3 * ft_measure_sharpness(soft, W, H));
+}
 
-  /* a focus file (the default curve as focus.txt holds it) through a
-   * stream */
-  {
-    ft_lens a = ft_lens_default, b;
-    ft_err e;
-    FILE* f = tmpfile();
-    CHECK(f != NULL);
-    fputs(
-      "# ft focus curve (thin lens, motor steps)\n"
-      "film = 1468601.0\nw = 268105.0\nfl = 317836.0\np = 3.479900e-04\n"
-      "correct = 1200 -11278\ncorrect = 1500 -4778\n"
-      "correct = 2000 -1358\ncorrect = 3000 0\ncorrect = 6300 0\n",
-      f);
-    rewind(f);
-    CHECK(ft_read_lens(&b, f, &e) == 0);
-    CHECK_NEAR(b.film_steps, a.film_steps, 0.05);
-    CHECK_NEAR(b.pixel_pitch_inches, a.pixel_pitch_inches, 1e-9);
-    CHECK(b.correction_count == a.correction_count && b.correction_count == 5);
-    CHECK(b.correction_scale_ppi[1] == 1500 &&
-          b.correction_offset_steps[1] == -4778);
-    fclose(f);
+static void test_focus_file_reads_from_a_stream(void) {
+  ft_lens a = ft_lens_default, b;
+  ft_err e;
+  FILE* f = tmpfile();
+  CHECK(f != NULL);
+  fputs(
+    "# ft focus curve (thin lens, motor steps)\n"
+    "film = 1468601.0\nw = 268105.0\nfl = 317836.0\np = 3.479900e-04\n"
+    "correct = 1200 -11278\ncorrect = 1500 -4778\n"
+    "correct = 2000 -1358\ncorrect = 3000 0\ncorrect = 6300 0\n",
+    f);
+  rewind(f);
+  CHECK(ft_read_lens(&b, f, &e) == 0);
+  CHECK_NEAR(b.film_steps, a.film_steps, 0.05);
+  CHECK_NEAR(b.pixel_pitch_inches, a.pixel_pitch_inches, 1e-9);
+  CHECK(b.correction_count == a.correction_count && b.correction_count == 5);
+  CHECK(b.correction_scale_ppi[1] == 1500 &&
+        b.correction_tandem_steps[1] == -4778);
+  fclose(f);
+}
+
+static void test_focus_file_without_fl_and_p_is_refused(void) {
+  ft_lens b;
+  ft_err e;
+  FILE* f = tmpfile();
+  fputs("film = 1\nw = 2\n", f);
+  rewind(f);
+  CHECK(ft_read_lens(&b, f, &e) == -1);
+  fclose(f);
+}
+
+static void test_optics_refuse_nan_scale_and_implausible_lens(void) {
+  ft_lens bad = ft_lens_default;
+  int64_t c2 = 7, o2 = 7;
+  CHECK(ft_find_optics_positions(&ft_lens_default, NAN, &c2, &o2) == -1);
+  bad.pixel_pitch_inches = 0;
+  CHECK(ft_find_optics_positions(&bad, 5000, &c2, &o2) == -1);
+  CHECK(c2 == 7 && o2 == 7);
+}
+
+static void test_default_curve_reproduces_the_eight_measured_peaks(void) {
+  int64_t c, o;
+  double M[8] = {3807, 4000, 4309, 4787, 5384, 5678, 5947, 6230};
+  int64_t C[8] = {440254, 429917, 412759, 380637,
+                  335765, 312131, 289987, 265226};
+  int64_t L[8] = {911050, 922360, 938639, 959966,
+                  981011, 989872, 997296, 1004246};
+  int i;
+  for(i = 0; i < 8; i++) {
+    CHECK(ft_find_optics_positions(&ft_lens_default, M[i], &c, &o) == 0);
+    CHECK(llabs(c - C[i]) < 700 && llabs(o - L[i]) < 350);
+  }
+}
+
+static void test_focus_file_is_strict_and_leaves_the_lens_alone_on_failure(
+  void) {
+  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}}, l = keep;
+  ft_err e;
+  char big[400];
+  static const char* bad[] = {
+    "film = 1\nw = 2\nfl = 3\np = nan\n",
+    "film = 1\nw = 2\nfl = 3\np = 1 junk\n",
+    "film = 1\nw = 2\nfl = 3\np = 1\nbogus = 5\n",
+    "film = 1\nw = 2\nfl = 3\np = 0\n",
+    "film = 1\nw = 2\nfl = -3\np = 1\n",
+  };
+  int i;
+  FILE* f;
+  for(i = 0; i < 5; i++) {
     f = tmpfile();
-    fputs("film = 1\nw = 2\n", f);
+    fputs(bad[i], f);
     rewind(f);
-    CHECK(ft_read_lens(&b, f, &e) == -1); /* fl and p missing */
-    fclose(f);
-  }
-
-  /* hardening: optics rejects NaN scale and implausible lenses */
-  {
-    ft_lens bad = ft_lens_default;
-    int64_t c2 = 7, o2 = 7;
-    CHECK(ft_find_optics_positions(&ft_lens_default, NAN, &c2, &o2) == -1);
-    bad.pixel_pitch_inches = 0;
-    CHECK(ft_find_optics_positions(&bad, 5000, &c2, &o2) == -1);
-    CHECK(c2 == 7 && o2 == 7);
-  }
-
-  /* default curve reproduces the eight measured peaks */
-  {
-    double M[8] = {3807, 4000, 4309, 4787, 5384, 5678, 5947, 6230};
-    int64_t C[8] = {440254, 429917, 412759, 380637,
-                    335765, 312131, 289987, 265226};
-    int64_t L[8] = {911050, 922360, 938639, 959966,
-                    981011, 989872, 997296, 1004246};
-    int i;
-    for(i = 0; i < 8; i++) {
-      CHECK(ft_find_optics_positions(&ft_lens_default, M[i], &c, &o) == 0);
-      CHECK(llabs(c - C[i]) < 700 && llabs(o - L[i]) < 350);
-    }
-  }
-
-  /* focus file parsing is strict and leaves *l alone on failure */
-  {
-    ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}}, l = keep;
-    ft_err e;
-    char big[400];
-    static const char* bad[] = {
-      "film = 1\nw = 2\nfl = 3\np = nan\n",
-      "film = 1\nw = 2\nfl = 3\np = 1 junk\n",
-      "film = 1\nw = 2\nfl = 3\np = 1\nbogus = 5\n",
-      "film = 1\nw = 2\nfl = 3\np = 0\n",
-      "film = 1\nw = 2\nfl = -3\np = 1\n",
-    };
-    int i;
-    FILE* f;
-    for(i = 0; i < 5; i++) {
-      f = tmpfile();
-      fputs(bad[i], f);
-      rewind(f);
-      CHECK(ft_read_lens(&l, f, &e) == -1);
-      CHECK(l.film_steps == 1 &&
-            l.gap_offset_steps == 2 &&
-            l.focal_length_steps == 3 &&
-            l.pixel_pitch_inches == 4);
-      fclose(f);
-    }
-    memset(big, 'x', 200);
-    big[200] = 0;
-    f = tmpfile();
-    fprintf(f, "# %s\n  # indented\nfilm = 1\nw = 2\nfl = 3\np = 4\n", big);
-    rewind(f);
-    CHECK(ft_read_lens(&l, f, &e) == 0);
+    CHECK(ft_read_lens(&l, f, &e) == -1);
     CHECK(l.film_steps == 1 &&
-          l.gap_offset_steps == 2 &&
+          l.image_distance_offset_steps == 2 &&
           l.focal_length_steps == 3 &&
           l.pixel_pitch_inches == 4);
     fclose(f);
   }
+  memset(big, 'x', 200);
+  big[200] = 0;
+  f = tmpfile();
+  fprintf(f, "# %s\n  # indented\nfilm = 1\nw = 2\nfl = 3\np = 4\n", big);
+  rewind(f);
+  CHECK(ft_read_lens(&l, f, &e) == 0);
+  CHECK(l.film_steps == 1 &&
+        l.image_distance_offset_steps == 2 &&
+        l.focal_length_steps == 3 &&
+        l.pixel_pitch_inches == 4);
+  fclose(f);
+}
 
-  /* focus file from a buffer (the page's planner): the stream reader's
-   * rules, n bytes only (no NUL needed) */
-  {
-    ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}}, l = keep, s;
-    ft_err e;
-    char line[200], text[400];
-    static const char good[] =
-      "# fit\n  # x\nfilm = 1\nw = 2\nfl = 3\n"
-      "p = 4"; /* no last '\n' */
-    static const char* bad[] = {
-      "film = 1\nw = 2\nfl = 3\np = nan\n",
-      "film = 1\nw = 2\nfl = 3\np = 1 junk\n",
-      "film = 1\nw = 2\nfl = 3\np = 1\nbogus = 5\n",
-      "film = 1\nw = 2\nfl = 3\np = 0\n",
-      "film = 1\nw = 2\n",
-    };
-    static const char* msg[] = {
-      "focus file line 4: value not finite",
-      "focus file line 4: expected key = number",
-      "focus file line 5: unknown key bogus",
-      "focus file: fl and p must be positive",
-      "focus file: needs film, w, fl and p",
-    };
-    int i;
-    FILE* f;
-    CHECK(ft_parse_lens(&l, good, sizeof good - 1, &e) == 0);
-    CHECK(l.film_steps == 1 &&
-          l.gap_offset_steps == 2 &&
-          l.focal_length_steps == 3 &&
-          l.pixel_pitch_inches == 4);
-    /* n bytes only: "p = 4" cut to "p = " */
+static void test_focus_file_from_a_buffer_reads_only_its_length(void) {
+  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}}, l = keep, s;
+  ft_err e;
+  static const char good_without_last_newline[] =
+    "# fit\n  # x\nfilm = 1\nw = 2\nfl = 3\n"
+    "p = 4";
+  static const char* bad[] = {
+    "film = 1\nw = 2\nfl = 3\np = nan\n",
+    "film = 1\nw = 2\nfl = 3\np = 1 junk\n",
+    "film = 1\nw = 2\nfl = 3\np = 1\nbogus = 5\n",
+    "film = 1\nw = 2\nfl = 3\np = 0\n",
+    "film = 1\nw = 2\n",
+  };
+  static const char* msg[] = {
+    "focus file line 4: value not finite",
+    "focus file line 4: expected key = number",
+    "focus file line 5: unknown key bogus",
+    "focus file: fl and p must be positive",
+    "focus file: needs film, w, fl and p",
+  };
+  int i;
+  FILE* f;
+  CHECK(ft_parse_lens(&l, good_without_last_newline,
+                      sizeof good_without_last_newline - 1, &e) == 0);
+  CHECK(l.film_steps == 1 &&
+        l.image_distance_offset_steps == 2 &&
+        l.focal_length_steps == 3 &&
+        l.pixel_pitch_inches == 4);
+  l = keep;
+  CHECK(ft_parse_lens(&l, good_without_last_newline,
+                      sizeof good_without_last_newline - 2, &e) == -1);
+  CHECK(strcmp(e.message, "focus file line 6: expected key = number") == 0);
+  for(i = 0; i < 5; i++) {
     l = keep;
-    CHECK(ft_parse_lens(&l, good, sizeof good - 2, &e) == -1);
-    CHECK(strcmp(e.message, "focus file line 6: expected key = number") == 0);
-    for(i = 0; i < 5; i++) {
-      l = keep;
-      CHECK(ft_parse_lens(&l, bad[i], strlen(bad[i]), &e) == -1);
-      CHECK(strcmp(e.message, msg[i]) == 0);
-      CHECK(l.film_steps == 1 &&
-            l.gap_offset_steps == 2 &&
-            l.focal_length_steps == 3 &&
-            l.pixel_pitch_inches == 4);
-      /* the stream reader says the same */
-      f = tmpfile();
-      fputs(bad[i], f);
-      rewind(f);
-      CHECK(ft_read_lens(&s, f, &e) == -1);
-      CHECK(strcmp(e.message, msg[i]) == 0);
-      fclose(f);
-    }
-    /* a long comment is fine, a long key line is not (158 chars of
-     * content fit fgets' 160, 159 do not) */
-    memset(line, 'x', 190);
-    line[190] = 0;
-    snprintf(text, sizeof text, "# %s\nfilm = 1\nw = 2\nfl = 3\np = 4\n", line);
-    CHECK(ft_parse_lens(&l, text, strlen(text), &e) == 0);
-    for(i = 158; i <= 159; i++) {
-      int k = snprintf(text, sizeof text,
-                       "film = 1%*s\nw = 2\nfl = 3\n"
-                       "p = 4\n",
-                       i - 8, "");
-      int rp = ft_parse_lens(&l, text, (size_t)k, &e), rs;
-      f = tmpfile();
-      fputs(text, f);
-      rewind(f);
-      rs = ft_read_lens(&s, f, &e);
-      fclose(f);
-      CHECK(rp == rs);
-      CHECK(rp == (i == 158 ? 0 : -1));
-    }
-    CHECK(strcmp(e.message, "focus file line 1: too long") == 0);
+    CHECK(ft_parse_lens(&l, bad[i], strlen(bad[i]), &e) == -1);
+    CHECK(strcmp(e.message, msg[i]) == 0);
+    CHECK(l.film_steps == 1 &&
+          l.image_distance_offset_steps == 2 &&
+          l.focal_length_steps == 3 &&
+          l.pixel_pitch_inches == 4);
+    f = tmpfile();
+    fputs(bad[i], f);
+    rewind(f);
+    CHECK(ft_read_lens(&s, f, &e) == -1);
+    CHECK(strcmp(e.message, msg[i]) == 0);
+    fclose(f);
   }
+}
 
-  /* the 95 % depth of field: the survey's fit, K pinned; against the
-   * survey's measured widths (2026-10-15/16, bin 1) within 10 % (the
-   * law is a fit: 651 / 3431 / 5474 here); bin scales it */
+static void test_long_comment_is_fine_but_a_key_line_of_159_is_too_long(void) {
+  ft_lens l, s;
+  ft_err e;
+  char line[200], text[400];
+  FILE* f;
+  int i;
+  memset(line, 'x', 190);
+  line[190] = 0;
+  snprintf(text, sizeof text, "# %s\nfilm = 1\nw = 2\nfl = 3\np = 4\n", line);
+  CHECK(ft_parse_lens(&l, text, strlen(text), &e) == 0);
+  for(i = 158; i <= 159; i++) {
+    int k = snprintf(text, sizeof text,
+                     "film = 1%*s\nw = 2\nfl = 3\n"
+                     "p = 4\n",
+                     i - 8, "");
+    int rp = ft_parse_lens(&l, text, (size_t)k, &e), rs;
+    f = tmpfile();
+    fputs(text, f);
+    rewind(f);
+    rs = ft_read_lens(&s, f, &e);
+    fclose(f);
+    CHECK(rp == rs);
+    CHECK(rp == (i == 158 ? 0 : -1));
+  }
+  CHECK(strcmp(e.message, "focus file line 1: too long") == 0);
+}
+
+static void test_correction_scales_must_ascend(void) {
+  ft_lens l;
+  ft_err e;
+  static const char text[] =
+    "film = 1\nw = 2\nfl = 3\np = 4\n"
+    "correct = 2000 -1\ncorrect = 1500 -2\n";
+  CHECK(ft_parse_lens(&l, text, sizeof text - 1, &e) == -1);
+  CHECK(strcmp(e.message, "focus file line 6: correction scales must ascend") ==
+        0);
+}
+
+static void test_depth_of_field_matches_the_survey_within_10_percent(void) {
   CHECK(FT_DEPTH_OF_FIELD95_K == 980.0);
-  CHECK_NEAR(ft_estimate_depth_of_field95(&ft_lens_default, 6300, 1), 636,
+  CHECK_NEAR(ft_estimate_depth_of_field95_steps(&ft_lens_default, 6300, 1), 636,
              63.6);
-  CHECK_NEAR(ft_estimate_depth_of_field95(&ft_lens_default, 2000, 1), 3651,
-             365.1);
-  CHECK_NEAR(ft_estimate_depth_of_field95(&ft_lens_default, 1500, 1), 5653,
-             565.3);
-  CHECK_NEAR(ft_estimate_depth_of_field95(&ft_lens_default, 6300, 1), 650.9,
-             0.5);
-  CHECK_NEAR(ft_estimate_depth_of_field95(&ft_lens_default, 3150, 2),
-             2 * ft_estimate_depth_of_field95(&ft_lens_default, 3150, 1), 1e-9);
-  CHECK(ft_estimate_depth_of_field95(&ft_lens_default, 3150, 0) ==
-        ft_estimate_depth_of_field95(&ft_lens_default, 3150, 1));
-  {
-    ft_lens l = ft_lens_default;
-    double m = 2 * l.pixel_pitch_inches * 3000;
-    l.pixel_pitch_inches *= 2; /* the lens' p, not the default's */
-    CHECK_NEAR(ft_estimate_depth_of_field95(&l, 3000, 1),
-               980 * (1 + m) / (m * m), 1e-9);
-  }
+  CHECK_NEAR(ft_estimate_depth_of_field95_steps(&ft_lens_default, 2000, 1),
+             3651, 365.1);
+  CHECK_NEAR(ft_estimate_depth_of_field95_steps(&ft_lens_default, 1500, 1),
+             5653, 565.3);
+  CHECK_NEAR(ft_estimate_depth_of_field95_steps(&ft_lens_default, 6300, 1),
+             650.9, 0.5);
+}
 
+static void test_depth_of_field_scales_with_bin_and_counts_bin_0_as_1(void) {
+  CHECK_NEAR(ft_estimate_depth_of_field95_steps(&ft_lens_default, 3150, 2),
+             2 * ft_estimate_depth_of_field95_steps(&ft_lens_default, 3150, 1),
+             1e-9);
+  CHECK(ft_estimate_depth_of_field95_steps(&ft_lens_default, 3150, 0) ==
+        ft_estimate_depth_of_field95_steps(&ft_lens_default, 3150, 1));
+}
+
+static void test_depth_of_field_uses_the_lens_pixel_pitch(void) {
+  ft_lens l = ft_lens_default;
+  double m = 2 * l.pixel_pitch_inches * 3000;
+  l.pixel_pitch_inches *= 2;
+  CHECK_NEAR(ft_estimate_depth_of_field95_steps(&l, 3000, 1),
+             980 * (1 + m) / (m * m), 1e-9);
+}
+
+#define FP_TABLE_SMALLEST_GAP_STEPS 160231L
+#define FP_TABLE_A4_REFLECTIVE_SCALE_PPI 984.0
+
+static void test_scan_gap_min_stays_below_the_fp_tables_smallest_gap(void) {
+  CHECK(FT_SCAN_GAP_MIN_STEPS < FP_TABLE_SMALLEST_GAP_STEPS);
+}
+
+static void test_explicit_positions_reach_the_fp_tables_a4_reflective_scale(
+  void) {
+  CHECK(FT_EXPLICIT_POSITIONS_MIN_SCALE_PPI <=
+        FP_TABLE_A4_REFLECTIVE_SCALE_PPI);
+}
+
+static void test_whole_stream_is_every_byte_without_a_nul_added(void) {
+  FILE* f = tmpfile();
+  CHECK(f != NULL);
+  fputs("abc", f);
+  rewind(f);
+  size_t length = 0;
+  char* bytes = ft_read_whole_stream(f, &length);
+  CHECK(bytes != NULL && length == 3 && memcmp(bytes, "abc", 3) == 0);
+  CHECK(ferror(f) == 0);
+  free(bytes);
+  fclose(f);
+}
+
+int main(void) {
+  test_bin_is_the_largest_whose_scale_stays_at_most_6300();
+  test_supported_ppi_is_525_to_6300();
+  test_optics_positions_match_the_2026_10_12_fit();
+  test_low_scales_add_the_survey_correction_in_tandem();
+  test_lens_correction_is_linear_and_held_flat_past_the_ends();
+  test_safe_positions_are_the_fp_table_scanning_envelope();
+  test_crossed_carriers_are_unsafe();
+  test_carrier_gap_must_be_at_least_150000_while_scanning();
+  test_peak_of_a_hardware_bracket_at_scale_4800();
+  test_peak_is_at_the_end_while_still_rising();
+  test_peak_of_a_non_finite_value_is_none_and_untouched();
+  test_tandem_focus_moves_ccd_and_lens_together();
+  test_sharpness_prefers_crisp_and_ignores_gain();
+  test_sharpness_beats_defocus_on_a_dense_noisy_slide();
+  test_focus_file_reads_from_a_stream();
+  test_focus_file_without_fl_and_p_is_refused();
+  test_optics_refuse_nan_scale_and_implausible_lens();
+  test_default_curve_reproduces_the_eight_measured_peaks();
+  test_focus_file_is_strict_and_leaves_the_lens_alone_on_failure();
+  test_focus_file_from_a_buffer_reads_only_its_length();
+  test_long_comment_is_fine_but_a_key_line_of_159_is_too_long();
+  test_correction_scales_must_ascend();
+  test_depth_of_field_matches_the_survey_within_10_percent();
+  test_depth_of_field_scales_with_bin_and_counts_bin_0_as_1();
+  test_depth_of_field_uses_the_lens_pixel_pitch();
+  test_scan_gap_min_stays_below_the_fp_tables_smallest_gap();
+  test_explicit_positions_reach_the_fp_tables_a4_reflective_scale();
+  test_whole_stream_is_every_byte_without_a_nul_added();
   return TEST_DONE();
 }

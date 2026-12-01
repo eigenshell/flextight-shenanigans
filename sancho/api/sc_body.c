@@ -8,29 +8,19 @@
 #include <stdio.h>
 #include <string.h>
 
-/* a key's text at its longest, NUL included */
 #define KEY_MAX 16
-/* a kind or then word at its longest, NUL included (as a name: a
- * longer word is refused as "too long") */
 #define WORD_MAX SC_TASK_NAME_MAX
-/* printable ASCII, the only characters a string may hold */
 #define FIRST_PRINTABLE ' '
 #define LAST_PRINTABLE '~'
 
-/* Where the parser is in the text, and why it stopped. */
 typedef struct reader {
-  /* the next byte, and one past the last */
   const char* at;
   const char* end;
-  /* the text's first byte (a refusal names the offset) */
   const char* start;
-  /* why it was refused */
   char* reason;
-  /* a refusal was said: later ones keep the first */
   bool is_refused;
 } reader;
 
-/* Refuses with a reason (the first one stays). Returns -1. */
 static int32_t refuse(reader* r, const char* format, ...) {
   if(r->is_refused) return -1;
   va_list arguments;
@@ -41,10 +31,13 @@ static int32_t refuse(reader* r, const char* format, ...) {
   return -1;
 }
 
-/* Refuses with "bad JSON at byte N". Returns -1. */
+static size_t bytes_between(const char* from, const char* at_or_after_from) {
+  return (size_t)(at_or_after_from - from);
+}
+
 static int32_t refuse_syntax(reader* r) {
-  /* safe: at is at or after start, inside the text */
-  return refuse(r, "bad JSON at byte %lu", (unsigned long)(r->at - r->start));
+  return refuse(r, "bad JSON at byte %lu",
+                (unsigned long)bytes_between(r->start, r->at));
 }
 
 static void skip_space(reader* r) {
@@ -54,8 +47,7 @@ static void skip_space(reader* r) {
   }
 }
 
-/* true (and past it) when the next byte after any space is c */
-static bool take(reader* r, char c) {
+static bool skip_spaces_and_take(reader* r, char c) {
   skip_space(r);
   if(r->at < r->end && *r->at == c) {
     r->at++;
@@ -64,11 +56,9 @@ static bool take(reader* r, char c) {
   return false;
 }
 
-/* A string: printable ASCII, escapes \" and \\ only, into out
- * (capacity, NUL included). 0, or -1 (refused). */
 static int32_t read_string(reader* r, char* out, size_t capacity,
                            const char* field) {
-  if(take(r, '"') == false) return refuse_syntax(r);
+  if(skip_spaces_and_take(r, '"') == false) return refuse_syntax(r);
   size_t length = 0;
   for(;;) {
     if(r->at >= r->end) return refuse_syntax(r);
@@ -92,8 +82,6 @@ static int32_t read_string(reader* r, char* out, size_t capacity,
   return 0;
 }
 
-/* An integer: an optional '-', then digits (no leading zero but "0"),
- * within minimum..maximum. 0, or -1 (refused). */
 static int32_t read_integer(reader* r, int64_t minimum, int64_t maximum,
                             int64_t* value, const char* field) {
   skip_space(r);
@@ -103,27 +91,25 @@ static int32_t read_integer(reader* r, int64_t minimum, int64_t maximum,
     r->at++;
   }
   const char* digits = r->at;
-  /* the magnitude, as a negative number: INT64_MIN fits */
-  int64_t negative = 0;
+  int64_t negated_magnitude = 0;
   while(r->at < r->end && *r->at >= '0' && *r->at <= '9') {
     int64_t digit = *r->at - '0';
-    if(negative < (INT64_MIN + digit) / 10) {
+    if(negated_magnitude < (INT64_MIN + digit) / 10) {
       return refuse(r, "%s: out of range", field);
     }
-    negative = negative * 10 - digit;
+    negated_magnitude = negated_magnitude * 10 - digit;
     r->at++;
   }
-  /* safe: r->at is at or after digits */
-  size_t count = (size_t)(r->at - digits);
+  size_t count = bytes_between(digits, r->at);
   if(count == 0) return refuse_syntax(r);
   if(count > 1 && digits[0] == '0') return refuse_syntax(r);
   if(r->at < r->end && (*r->at == '.' || *r->at == 'e' || *r->at == 'E')) {
     return refuse(r, "%s: a whole number", field);
   }
-  if(is_negative == false && negative == INT64_MIN) {
+  if(is_negative == false && negated_magnitude == INT64_MIN) {
     return refuse(r, "%s: out of range", field);
   }
-  int64_t number = is_negative ? negative : -negative;
+  int64_t number = is_negative ? negated_magnitude : -negated_magnitude;
   if(number < minimum || number > maximum) {
     return refuse(r, "%s: out of range", field);
   }
@@ -131,22 +117,19 @@ static int32_t read_integer(reader* r, int64_t minimum, int64_t maximum,
   return 0;
 }
 
-/* An integer that fits int32_t. 0, or -1. */
 static int32_t read_int32(reader* r, int32_t* value, const char* field) {
   int64_t number;
   if(read_integer(r, INT32_MIN, INT32_MAX, &number, field) != 0) return -1;
-  /* safe: read_integer kept it within int32_t */
   *value = (int32_t)number;
   return 0;
 }
 
-/* [n, ...] of 0..maximum integers within minimum..maximum. 0, or -1. */
 static int32_t read_integers(reader* r, int64_t minimum, int64_t maximum,
                              int64_t* values, uint32_t capacity,
                              uint32_t* count, const char* field) {
   *count = 0;
-  if(take(r, '[') == false) return refuse_syntax(r);
-  if(take(r, ']')) return 0;
+  if(skip_spaces_and_take(r, '[') == false) return refuse_syntax(r);
+  if(skip_spaces_and_take(r, ']')) return 0;
   for(;;) {
     if(*count == capacity) {
       return refuse(r, "%s: at most %" PRIu32 " numbers", field, capacity);
@@ -155,37 +138,39 @@ static int32_t read_integers(reader* r, int64_t minimum, int64_t maximum,
       return -1;
     }
     (*count)++;
-    if(take(r, ']')) return 0;
-    if(take(r, ',') == false) return refuse_syntax(r);
+    if(skip_spaces_and_take(r, ']')) return 0;
+    if(skip_spaces_and_take(r, ',') == false) return refuse_syntax(r);
   }
 }
 
-/* The next key of an object (after '{' or a value): 1 with key read and
- * its ':' passed, 0 at the closing '}', -1 refused. */
-static int32_t next_key(reader* r, bool* is_first, char key[KEY_MAX]) {
-  if(take(r, '}')) return 0;
-  if(*is_first == false && take(r, ',') == false) return refuse_syntax(r);
+typedef enum { KEY_REFUSED = -1, KEY_OBJECT_END = 0, KEY_READ = 1 } key_step;
+
+static key_step next_key(reader* r, bool* is_first, char key[KEY_MAX]) {
+  if(skip_spaces_and_take(r, '}')) return KEY_OBJECT_END;
+  if(*is_first == false && skip_spaces_and_take(r, ',') == false) {
+    refuse_syntax(r);
+    return KEY_REFUSED;
+  }
   *is_first = false;
-  if(read_string(r, key, KEY_MAX, "key") != 0) return -1;
-  if(take(r, ':') == false) return refuse_syntax(r);
-  return 1;
+  if(read_string(r, key, KEY_MAX, "key") != 0) return KEY_REFUSED;
+  if(skip_spaces_and_take(r, ':') == false) {
+    refuse_syntax(r);
+    return KEY_REFUSED;
+  }
+  return KEY_READ;
 }
 
-/* key's index in names (count of them), or -1 refused (unknown key, or
- * one seen before: seen is updated). */
 static int32_t find_key(reader* r, const char* key, const char* const* names,
-                        uint32_t count, bool* seen) {
-  for(uint32_t index = 0; index < count; index++) {
+                        int32_t count, bool* seen) {
+  for(int32_t index = 0; index < count; index++) {
     if(strcmp(key, names[index]) != 0) continue;
     if(seen[index]) return refuse(r, "key \"%s\" twice", key);
     seen[index] = true;
-    /* safe: index < count, a handful */
-    return (int32_t)index;
+    return index;
   }
   return refuse(r, "unknown key \"%s\"", key);
 }
 
-/* The text must end after the value (spaces aside). 0, or -1. */
 static int32_t expect_end(reader* r) {
   skip_space(r);
   if(r->at != r->end) return refuse_syntax(r);
@@ -202,28 +187,25 @@ static void start_reader(reader* r, const char* text, size_t length,
   reason[0] = 0;
 }
 
-/* A rectangle's keys; with ppi and bin, a window's. */
 typedef enum { RECT_X, RECT_Y, RECT_W, RECT_H, RECT_PPI, RECT_BIN } rect_key;
 static const char* const RECT_KEYS[] = {"x", "y", "w", "h", "ppi", "bin"};
 #define RECT_KEYS_CROP 4
 #define RECT_KEYS_WINDOW 6
 
-/* {"x","y","w","h"} (key_count 4) or with "ppi","bin" (6), every key
- * needed, into values. 0, or -1. */
-static int32_t read_rect(reader* r, uint32_t key_count, int32_t values[6],
+static int32_t read_rect(reader* r, int32_t key_count, int32_t values[6],
                          const char* field) {
   bool seen[RECT_KEYS_WINDOW] = {false};
-  if(take(r, '{') == false) return refuse_syntax(r);
+  if(skip_spaces_and_take(r, '{') == false) return refuse_syntax(r);
   bool is_first = true;
   char key[KEY_MAX];
-  int32_t got;
-  while((got = next_key(r, &is_first, key)) == 1) {
+  key_step got;
+  while((got = next_key(r, &is_first, key)) == KEY_READ) {
     int32_t index = find_key(r, key, RECT_KEYS, key_count, seen);
     if(index < 0) return -1;
     if(read_int32(r, &values[index], RECT_KEYS[index]) != 0) return -1;
   }
-  if(got < 0) return -1;
-  for(uint32_t index = 0; index < key_count; index++) {
+  if(got == KEY_REFUSED) return -1;
+  for(int32_t index = 0; index < key_count; index++) {
     if(seen[index] == false) {
       return refuse(r, "%s: needs %s", field, RECT_KEYS[index]);
     }
@@ -231,29 +213,27 @@ static int32_t read_rect(reader* r, uint32_t key_count, int32_t values[6],
   return 0;
 }
 
-/* A focus object's keys. */
 typedef enum { FOCUS_OFFSET, FOCUS_SWEEP, FOCUS_CROP } focus_key;
 static const char* const FOCUS_KEYS[] = {"offset", "sweep", "crop"};
 #define FOCUS_KEY_COUNT 3
 
-/* {"offset":N} or {"sweep":[..],"crop":{..}} (is_answer: the sweep
- * without a crop, the task's is reused). 0, or -1. */
-static int32_t read_focus(reader* r, bool is_answer, sc_focus* focus) {
+static int32_t read_focus(reader* r, bool is_answer_reusing_task_crop,
+                          sc_focus* focus) {
   bool seen[FOCUS_KEY_COUNT] = {false};
   memset(focus, 0, sizeof *focus);
-  if(take(r, '{') == false) return refuse_syntax(r);
+  if(skip_spaces_and_take(r, '{') == false) return refuse_syntax(r);
   bool is_first = true;
   char key[KEY_MAX];
-  int32_t got;
-  while((got = next_key(r, &is_first, key)) == 1) {
+  key_step got;
+  while((got = next_key(r, &is_first, key)) == KEY_READ) {
     int32_t index = find_key(r, key, FOCUS_KEYS, FOCUS_KEY_COUNT, seen);
     if(index < 0) return -1;
     int32_t crop[RECT_KEYS_WINDOW];
-    /* safe: find_key returned one of FOCUS_KEYS' indices */
-    switch((focus_key)index) {
+    focus_key found_key = (focus_key)index;
+    switch(found_key) {
       case FOCUS_OFFSET:
-        if(read_integer(r, INT64_MIN, INT64_MAX, &focus->offset, "offset") !=
-           0) {
+        if(read_integer(r, INT64_MIN, INT64_MAX,
+                        &focus->offset_from_curve_steps, "offset") != 0) {
           return -1;
         }
         break;
@@ -273,7 +253,7 @@ static int32_t read_focus(reader* r, bool is_answer, sc_focus* focus) {
         break;
     }
   }
-  if(got < 0) return -1;
+  if(got == KEY_REFUSED) return -1;
   bool has_offset = seen[FOCUS_OFFSET];
   bool has_sweep = seen[FOCUS_SWEEP];
   bool has_crop = seen[FOCUS_CROP];
@@ -281,10 +261,12 @@ static int32_t read_focus(reader* r, bool is_answer, sc_focus* focus) {
     focus->form = SC_FOCUS_OFFSET;
     return 0;
   }
-  bool is_sweep_whole =
-    has_sweep && has_offset == false && has_crop == (is_answer == false);
+  bool is_sweep_whole = has_sweep &&
+                        has_offset == false &&
+                        has_crop == (is_answer_reusing_task_crop == false);
   if(is_sweep_whole == false) {
-    if(is_answer) return refuse(r, "focus: {\"offset\":N} or {\"sweep\":[..]}");
+    if(is_answer_reusing_task_crop)
+      return refuse(r, "focus: {\"offset\":N} or {\"sweep\":[..]}");
     return refuse(r, "focus: {\"offset\":N} or {\"sweep\":[..],\"crop\":{..}}");
   }
   if(focus->sweep_count == 0) return refuse(r, "sweep: at least one offset");
@@ -292,22 +274,20 @@ static int32_t read_focus(reader* r, bool is_answer, sc_focus* focus) {
   return 0;
 }
 
-/* frames [n, ..] as Sancho keeps them: "3,4". 0, or -1. */
-static int32_t read_frames(reader* r, char frames[SC_TASK_FRAMES_MAX]) {
-  int64_t numbers[SC_TASK_FRAMES_MAX];
+static int32_t read_frames(reader* r, char frames[SC_TASK_FRAMES_TEXT_BYTES]) {
+  int64_t numbers[SC_TASK_FRAMES_TEXT_BYTES];
   uint32_t count;
-  if(read_integers(r, 0, SC_BODY_FRAME_MAX, numbers, SC_TASK_FRAMES_MAX, &count,
-                   "frames") != 0) {
+  if(read_integers(r, 0, SC_BODY_FRAME_MAX, numbers, SC_TASK_FRAMES_TEXT_BYTES,
+                   &count, "frames") != 0) {
     return -1;
   }
   size_t length = 0;
   frames[0] = 0;
   for(uint32_t index = 0; index < count; index++) {
     int written =
-      snprintf(frames + length, SC_TASK_FRAMES_MAX - length,
+      snprintf(frames + length, SC_TASK_FRAMES_TEXT_BYTES - length,
                index == 0 ? "%" PRId64 : ",%" PRId64, numbers[index]);
-    /* safe: written is not negative (checked first) */
-    if(written < 0 || (size_t)written >= SC_TASK_FRAMES_MAX - length) {
+    if(written < 0 || (size_t)written >= SC_TASK_FRAMES_TEXT_BYTES - length) {
       return refuse(r, "frames: too many");
     }
     length += (size_t)written;
@@ -315,7 +295,6 @@ static int32_t read_frames(reader* r, char frames[SC_TASK_FRAMES_MAX]) {
   return 0;
 }
 
-/* A task's keys. */
 typedef enum {
   TASK_STRIP,
   TASK_KIND,
@@ -329,8 +308,6 @@ static const char* const TASK_KEYS[] = {"strip", "kind",   "name", "window",
                                         "focus", "frames", "then"};
 #define TASK_KEY_COUNT 7
 
-/* A task's fields after its keys were read: the combinations. 0, or
- * -1. */
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
   const char* const needed[] = {"strip", "kind", "name", "then"};
   const task_key needed_keys[] = {TASK_STRIP, TASK_KIND, TASK_NAME, TASK_THEN};
@@ -353,27 +330,28 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
   return 0;
 }
 
-int32_t sc_body_parse_task(const char* text, size_t length, sc_task* task,
-                           char reason[SC_BODY_REASON_MAX]) {
+int32_t sc_body_parse_task(const char* body_text, size_t body_length,
+                           sc_task* task, char reason[SC_BODY_REASON_MAX]) {
   reader r;
-  start_reader(&r, text, length, reason);
+  start_reader(&r, body_text, body_length, reason);
   memset(task, 0, sizeof *task);
   task->then = SC_THEN_HOME;
   bool seen[TASK_KEY_COUNT] = {false};
-  if(take(&r, '{') == false) return refuse_syntax(&r);
+  if(skip_spaces_and_take(&r, '{') == false) return refuse_syntax(&r);
   bool is_first = true;
   char key[KEY_MAX];
-  int32_t got;
-  while((got = next_key(&r, &is_first, key)) == 1) {
+  key_step got;
+  while((got = next_key(&r, &is_first, key)) == KEY_READ) {
     int32_t index = find_key(&r, key, TASK_KEYS, TASK_KEY_COUNT, seen);
     if(index < 0) return -1;
     char word[WORD_MAX];
     int32_t window[RECT_KEYS_WINDOW];
     int32_t answer = 0;
-    /* safe: find_key returned one of TASK_KEYS' indices */
-    switch((task_key)index) {
+    task_key found_key = (task_key)index;
+    switch(found_key) {
       case TASK_STRIP:
-        answer = read_string(&r, task->strip, sizeof task->strip, "strip");
+        answer =
+          read_string(&r, task->strip_label, sizeof task->strip_label, "strip");
         break;
       case TASK_NAME:
         answer = read_string(&r, task->name, sizeof task->name, "name");
@@ -419,7 +397,7 @@ int32_t sc_body_parse_task(const char* text, size_t length, sc_task* task,
     }
     if(answer != 0) return -1;
   }
-  if(got < 0 || expect_end(&r) != 0) return -1;
+  if(got == KEY_REFUSED || expect_end(&r) != 0) return -1;
   return check_task(&r, task, seen);
 }
 
@@ -437,29 +415,25 @@ int32_t sc_body_parse_channel(const char* text, size_t length,
   reader r;
   start_reader(&r, text, length, reason);
   channel[0] = 0;
-  if(take(&r, '{') == false) return refuse_syntax(&r);
+  if(skip_spaces_and_take(&r, '{') == false) return refuse_syntax(&r);
   bool is_first = true;
   bool seen[1] = {false};
   const char* const keys[] = {"channel"};
   char key[KEY_MAX];
-  int32_t got;
-  while((got = next_key(&r, &is_first, key)) == 1) {
+  key_step got;
+  while((got = next_key(&r, &is_first, key)) == KEY_READ) {
     if(find_key(&r, key, keys, 1, seen) < 0) return -1;
     if(read_string(&r, channel, SC_BODY_CHANNEL_MAX, "channel") != 0) return -1;
   }
-  if(got < 0 || expect_end(&r) != 0) return -1;
+  if(got == KEY_REFUSED || expect_end(&r) != 0) return -1;
   if(seen[0] == false) return refuse(&r, "needs channel");
   return 0;
 }
 
-/* Where JSON is written. */
 typedef struct writer {
-  /* the buffer and its size */
   char* out;
   size_t capacity;
-  /* bytes written (the NUL not counted) */
   size_t length;
-  /* something did not fit: the text is cut */
   bool is_full;
 } writer;
 
@@ -470,7 +444,6 @@ static void put(writer* w, const char* format, ...) {
   int written =
     vsnprintf(w->out + w->length, w->capacity - w->length, format, arguments);
   va_end(arguments);
-  /* safe: written is not negative (checked first) */
   if(written < 0 || (size_t)written >= w->capacity - w->length) {
     w->is_full = true;
     return;
@@ -481,8 +454,7 @@ static void put(writer* w, const char* format, ...) {
 static void put_string(writer* w, const char* text) {
   put(w, "\"");
   for(const char* at = text; *at != 0 && w->is_full == false; at++) {
-    /* safe: unsigned char holds every char value */
-    unsigned char c = (unsigned char)*at;
+    unsigned char c = *at;
     if(c == '"' || c == '\\') {
       put(w, "\\%c", c);
     } else if(c < FIRST_PRINTABLE) {
@@ -494,7 +466,6 @@ static void put_string(writer* w, const char* text) {
   put(w, "\"");
 }
 
-/* "3,4" (or "3, 4") as [3,4] */
 static void put_frames(writer* w, const char* frames) {
   put(w, "[");
   bool is_first = true;
@@ -515,11 +486,10 @@ static void put_frames(writer* w, const char* frames) {
 }
 
 static int32_t finish(writer* w) {
-  if(w->is_full) {
+  if(w->is_full || w->length > INT32_MAX) {
     if(w->capacity > 0) w->out[0] = 0;
     return -1;
   }
-  /* safe: length < capacity, which a caller keeps far below 2 GB */
   return (int32_t)w->length;
 }
 
@@ -550,12 +520,14 @@ int32_t sc_body_write_snapshot_head(uint64_t revision, uint32_t boot,
   return finish(&w);
 }
 
-int32_t sc_body_write_snapshot_task(const sc_task_status* task, bool is_first,
+int32_t sc_body_write_snapshot_task(const sc_task_status* task,
+                                    bool is_first_without_comma,
                                     char out[SC_BODY_SNAPSHOT_PIECE_MAX]) {
   writer w;
   start_writer(&w, out, SC_BODY_SNAPSHOT_PIECE_MAX);
-  put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", is_first ? "" : ",", task->id);
-  put_string(&w, task->strip);
+  put(&w, "%s{\"id\":%" PRIu32 ",\"strip\":", is_first_without_comma ? "" : ",",
+      task->id);
+  put_string(&w, task->strip_label);
   put(&w, ",\"kind\":\"%s\",\"name\":", sc_task_kind_word(task->kind));
   put_string(&w, task->name);
   put(&w, ",\"frames\":");
@@ -563,7 +535,6 @@ int32_t sc_body_write_snapshot_task(const sc_task_status* task, bool is_first,
   put(&w, ",\"state\":\"%s\",\"reason\":", sc_task_state_word(task->state));
   put_string(&w, task->reason);
   put(&w, ",\"crops\":%" PRIu32 "}", task->crops_done);
-  /* cannot be cut: a piece is a task at its longest, escaped */
   return finish(&w);
 }
 
@@ -594,13 +565,14 @@ int32_t sc_body_write_ledger(const sc_ledger_record* records, uint32_t count,
     put(&w,
         "%s{\"boot\":%" PRIu32 ",\"id\":%u,\"scan\":%" PRIu32
         ",\"kind\":\"%s\",\"frame\":%u,\"result\":\"%s\",\"reason\":",
-        index == 0 ? "" : ",", record->boot, (unsigned)record->id,
-        record->scan_hash, sc_task_kind_word((sc_task_kind)record->kind),
-        (unsigned)record->frame,
-        sc_task_state_word((sc_task_state)record->result));
-    put_string(&w, sc_end_reason_word((sc_end_reason)record->reason));
+        index == 0 ? "" : ",", record->boot_id,
+        (unsigned)record->task_id_low_16_bits, record->strip_label_hash,
+        sc_task_kind_word((sc_task_kind)record->task_kind),
+        (unsigned)record->first_frame_or_0,
+        sc_task_state_word((sc_task_state)record->end_state));
+    put_string(&w, sc_end_reason_word((sc_end_reason)record->end_reason));
     put(&w, ",\"whole\":%s}",
-        (record->flags & SC_LEDGER_WHOLE) != 0 ? "true" : "false");
+        (record->flags & SC_LEDGER_FLAG_ENDED_WHOLE) != 0 ? "true" : "false");
   }
   put(&w, "]");
   return finish(&w);

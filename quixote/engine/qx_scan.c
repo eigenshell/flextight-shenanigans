@@ -1,6 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_scan: scan.json read as found, brought up to schema 4 and checked
- * (qx_scan.h). */
 #include "qx_scan.h"
 
 #include <math.h>
@@ -13,205 +11,170 @@
 #include "ft_text.h"
 #include "qx_json.h"
 
-/* what one key of the record must hold */
 typedef enum field_kind {
-  /* a whole number */
-  KIND_WHOLE,
-  /* a whole number from 0 */
-  KIND_COUNT,
-  /* a frame's number: a whole number from 1 */
+  KIND_WHOLE_NUMBER,
+  KIND_WHOLE_NUMBER_FROM_0,
   KIND_FRAME_NUMBER,
-  /* a finite number */
-  KIND_NUMBER,
+  KIND_FINITE_NUMBER,
   KIND_STRING,
-  /* true or false */
   KIND_BOOL,
-  /* a turn: 0, 90, 180 or 270 */
-  KIND_ROTATE,
-  /* "pending", "confirmed" or "skipped" */
+  KIND_ROTATE_DEGREES,
   KIND_DECISION,
-  /* a focus peek: 0 or 1 */
-  KIND_PEEK,
-  /* where a frame's focus came from */
+  KIND_FOCUS_PEEK,
   KIND_FOCUS_SOURCE,
-  /* this schema's number, QX_SCAN_SCHEMA */
   KIND_SCHEMA,
-  /* a local time, YYYY-MM-DDTHH:MM:SS */
-  KIND_TIME,
-  /* a holder barcode as read: 4 upper-case hex digits, none or unclear */
+  KIND_LOCAL_TIME,
   KIND_HOLDER_CODE,
-  /* a SHA-256: 64 lower-case hex digits */
   KIND_SHA256,
-  /* a file in raw/, out/ or out/thumbs/ */
   KIND_RAW_FILE,
   KIND_OUT_FILE,
   KIND_THUMB_FILE,
-  /* C, M, Y, D clicks: a list of 4 whole numbers */
-  KIND_CMYD,
-  /* a list of whole numbers */
-  KIND_WHOLE_LIST,
-  /* a list of frames, each an object of the field's shape */
+  KIND_CMYD_CLICKS,
+  KIND_WHOLE_NUMBER_LIST,
   KIND_FRAMES,
-  /* an object of the field's shape */
   KIND_OBJECT
 } field_kind;
 
-/* One key of an object's shape; a shape is a list of them, ending with a
- * field whose key is NULL. */
 typedef struct field {
-  /* the key; NULL ends the shape */
-  const char* key;
-  /* what its value must be */
+  const char* key_or_null_at_end;
   field_kind kind;
-  /* whether null is also fine */
   bool may_be_null;
-  /* KIND_OBJECT and KIND_FRAMES: the shape of the object(s) */
-  const struct field* shape;
+  const struct field* object_shape;
 } field;
 
-/* the noise reduction (libft ft_look_detail; nr_sensor 0: none) */
-static const field DETAIL[] = {
-  {"nr_sensor", KIND_NUMBER, false, NULL},
-  {"nr_chroma", KIND_NUMBER, false, NULL},
-  {"nr_grain", KIND_NUMBER, false, NULL},
-  {"sharpen", KIND_NUMBER, false, NULL},
-  {NULL, KIND_NUMBER, false, NULL},
+#define END_OF_SHAPE {NULL, KIND_FINITE_NUMBER, false, NULL}
+
+static const field DETAIL_NOISE_REDUCTION[] = {
+  {"nr_sensor", KIND_FINITE_NUMBER, false, NULL},
+  {"nr_chroma", KIND_FINITE_NUMBER, false, NULL},
+  {"nr_grain", KIND_FINITE_NUMBER, false, NULL},
+  {"sharpen", KIND_FINITE_NUMBER, false, NULL},
+  END_OF_SHAPE,
 };
 
-/* a frame's focus: the offset it scanned at, and how it was found */
-static const field FOCUS[] = {
-  {"offset", KIND_WHOLE, false, NULL},
-  {"scale", KIND_NUMBER, false, NULL},
+static const field FRAME_FOCUS[] = {
+  {"offset", KIND_WHOLE_NUMBER, false, NULL},
+  {"scale", KIND_FINITE_NUMBER, false, NULL},
   {"source", KIND_FOCUS_SOURCE, false, NULL},
-  {"sweep", KIND_WHOLE_LIST, false, NULL},
+  {"sweep", KIND_WHOLE_NUMBER_LIST, false, NULL},
   {"stats", KIND_STRING, false, NULL},
-  {NULL, KIND_NUMBER, false, NULL},
+  END_OF_SHAPE,
 };
 
-/* a frame's DNG, as written */
-static const field RAW[] = {
-  {"file", KIND_RAW_FILE, false, NULL}, {"bytes", KIND_COUNT, false, NULL},
-  {"sha256", KIND_SHA256, false, NULL}, {"task", KIND_WHOLE, false, NULL},
-  {"boot", KIND_WHOLE, false, NULL},    {NULL, KIND_NUMBER, false, NULL},
+static const field RAW_DNG[] = {
+  {"file", KIND_RAW_FILE, false, NULL},
+  {"bytes", KIND_WHOLE_NUMBER_FROM_0, false, NULL},
+  {"sha256", KIND_SHA256, false, NULL},
+  {"task", KIND_WHOLE_NUMBER, false, NULL},
+  {"boot", KIND_WHOLE_NUMBER, false, NULL},
+  END_OF_SHAPE,
 };
 
-/* a frame's JPEG and the recipe it was made with */
-static const field OUT[] = {
+static const field OUT_JPEG_AND_RECIPE[] = {
   {"file", KIND_OUT_FILE, false, NULL},
   {"thumb", KIND_THUMB_FILE, false, NULL},
   {"libft", KIND_STRING, false, NULL},
   {"stock", KIND_STRING, false, NULL},
   {"look", KIND_STRING, false, NULL},
-  {"cmyd", KIND_CMYD, false, NULL},
-  {"rotate", KIND_ROTATE, false, NULL},
+  {"cmyd", KIND_CMYD_CLICKS, false, NULL},
+  {"rotate", KIND_ROTATE_DEGREES, false, NULL},
   {"dust", KIND_BOOL, false, NULL},
-  {"detail", KIND_OBJECT, false, DETAIL},
-  {NULL, KIND_NUMBER, false, NULL},
+  {"detail", KIND_OBJECT, false, DETAIL_NOISE_REDUCTION},
+  END_OF_SHAPE,
 };
 
 static const field FRAME[] = {
   {"n", KIND_FRAME_NUMBER, false, NULL},
   {"decision", KIND_DECISION, false, NULL},
-  {"ppi", KIND_NUMBER, true, NULL},
-  {"peek", KIND_PEEK, true, NULL},
+  {"ppi", KIND_FINITE_NUMBER, true, NULL},
+  {"peek", KIND_FOCUS_PEEK, true, NULL},
   {"name", KIND_STRING, false, NULL},
   {"emulsion", KIND_STRING, true, NULL},
-  {"cmyd", KIND_CMYD, false, NULL},
-  {"rotate", KIND_ROTATE, false, NULL},
-  /* the dust taken off its JPEG (dust.js), a frame's own choice */
+  {"cmyd", KIND_CMYD_CLICKS, false, NULL},
+  {"rotate", KIND_ROTATE_DEGREES, false, NULL},
   {"dust", KIND_BOOL, false, NULL},
-  /* the noise reduction its JPEG takes, a frame's own choice */
-  {"detail", KIND_OBJECT, false, DETAIL},
-  {"focus", KIND_OBJECT, true, FOCUS},
-  {"raw", KIND_OBJECT, true, RAW},
+  {"detail", KIND_OBJECT, false, DETAIL_NOISE_REDUCTION},
+  {"focus", KIND_OBJECT, true, FRAME_FOCUS},
+  {"raw", KIND_OBJECT, true, RAW_DNG},
   {"failed", KIND_STRING, true, NULL},
-  {"out", KIND_OBJECT, true, OUT},
-  {NULL, KIND_NUMBER, false, NULL},
+  {"out", KIND_OBJECT, true, OUT_JPEG_AND_RECIPE},
+  END_OF_SHAPE,
 };
 
 static const field VERSIONS[] = {
   {"libft", KIND_STRING, false, NULL},
   {"sancho", KIND_STRING, false, NULL},
-  {NULL, KIND_NUMBER, false, NULL},
+  END_OF_SHAPE,
 };
 
-/* the holder picked and the barcode as read (code null: not read yet) */
-static const field HOLDER[] = {
-  {"choice", KIND_STRING, false, NULL}, {"type", KIND_STRING, true, NULL},
-  {"note", KIND_STRING, false, NULL},   {"code", KIND_HOLDER_CODE, true, NULL},
-  {NULL, KIND_NUMBER, false, NULL},
+static const field HOLDER_PICKED_AND_READ[] = {
+  {"choice", KIND_STRING, false, NULL},
+  {"type", KIND_STRING, true, NULL},
+  {"note", KIND_STRING, false, NULL},
+  {"code", KIND_HOLDER_CODE, true, NULL},
+  END_OF_SHAPE,
 };
 
 static const field SCAN[] = {
   {"schema", KIND_SCHEMA, false, NULL},
-  {"created", KIND_TIME, false, NULL},
+  {"created", KIND_LOCAL_TIME, false, NULL},
   {"versions", KIND_OBJECT, false, VERSIONS},
-  {"holder", KIND_OBJECT, false, HOLDER},
-  {"ppi", KIND_NUMBER, false, NULL},
+  {"holder", KIND_OBJECT, false, HOLDER_PICKED_AND_READ},
+  {"ppi", KIND_FINITE_NUMBER, false, NULL},
   {"jpeg", KIND_BOOL, false, NULL},
   {"stock", KIND_STRING, false, NULL},
   {"look", KIND_STRING, false, NULL},
   {"proxy", KIND_RAW_FILE, true, NULL},
   {"detected", KIND_STRING, true, NULL},
   {"job", KIND_STRING, true, NULL},
-  /* the strip's measured frames (spec 2026-11-25 rule 6: the engine's
-   * ftw_focus_strip_* text; null: none) */
   {"focus", KIND_STRING, true, NULL},
   {"frames", KIND_FRAMES, false, FRAME},
-  {NULL, KIND_NUMBER, false, NULL},
+  END_OF_SHAPE,
 };
 
-/* Where a value sits in the record: its key in its object, or its index
- * in its list, below its parent's place. Only written out on failure. */
-typedef struct path {
-  /* the place of the object or list it is in; NULL: the record itself */
-  const struct path* parent;
-  /* a member: its key and its length; NULL for a list's element */
-  const char* key;
-  size_t key_length;
-  /* a list's element: its index */
-  size_t index;
-} path;
+typedef struct value_path {
+  const struct value_path* parent_or_null_for_record;
+  const char* member_key_or_null_for_element;
+  size_t member_key_length;
+  size_t element_index;
+} value_path;
 
-/* key_length bytes of key onto buffer (up to a NUL inside it) */
-static void append_bytes(ft_text_buffer* buffer, const char* key,
-                         size_t key_length) {
+static void append_bytes_up_to_nul(ft_text_buffer* buffer, const char* key,
+                                   size_t key_length) {
   for(size_t i = 0; i < key_length && key[i] != '\0'; i++) {
     char one[2] = {key[i], '\0'};
     ft_append_text(buffer, one);
   }
 }
 
-/* the page's path text: "frames[0].raw.bytes"; "" for the record */
-static void append_path(ft_text_buffer* buffer, const path* at) {
+static void append_path(ft_text_buffer* buffer, const value_path* at) {
   if(at == NULL) return;
-  append_path(buffer, at->parent);
-  if(at->key == NULL) {
-    ft_append_format(buffer, "[%zu]", at->index);
+  append_path(buffer, at->parent_or_null_for_record);
+  if(at->member_key_or_null_for_element == NULL) {
+    ft_append_format(buffer, "[%zu]", at->element_index);
     return;
   }
-  if(at->parent != NULL) ft_append_text(buffer, ".");
-  append_bytes(buffer, at->key, at->key_length);
+  if(at->parent_or_null_for_record != NULL) ft_append_text(buffer, ".");
+  append_bytes_up_to_nul(buffer, at->member_key_or_null_for_element,
+                         at->member_key_length);
 }
 
-/* "<path> is not <what>"; returns false (the value does not fit) */
-static bool say_is_not(ft_text_buffer* why, const path* at, const char* what) {
+static bool fail_saying_is_not(ft_text_buffer* why, const value_path* at,
+                               const char* what) {
   append_path(why, at);
   ft_append_text(why, " is not ");
   ft_append_text(why, what);
   return false;
 }
 
-/* Number.isInteger */
-static bool is_whole(const qx_json* value) {
+static bool is_js_integer(const qx_json* value) {
   return value->type == QX_JSON_NUMBER &&
          isfinite(value->number) &&
          floor(value->number) == value->number;
 }
 
-/* a number value equal to one of count numbers (JS includes: -0 is 0) */
-static bool is_number_of(const qx_json* value, const double* numbers,
-                         size_t count) {
+static bool is_one_of_numbers(const qx_json* value, const double* numbers,
+                              size_t count) {
   if(value->type != QX_JSON_NUMBER) return false;
   for(size_t i = 0; i < count; i++) {
     if(value->number == numbers[i]) return true;
@@ -219,9 +182,8 @@ static bool is_number_of(const qx_json* value, const double* numbers,
   return false;
 }
 
-/* a string value equal to one of count texts */
-static bool is_text_of(const qx_json* value, const char* const* texts,
-                       size_t count) {
+static bool is_one_of_texts(const qx_json* value, const char* const* texts,
+                            size_t count) {
   for(size_t i = 0; i < count; i++) {
     if(qx_json_string_is(value, texts[i])) return true;
   }
@@ -238,21 +200,19 @@ static bool is_lower_hex(char c) {
   return is_ascii_digit(c) || (c >= 'a' && c <= 'f');
 }
 
-/* ^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$ */
-static bool is_time_text(const qx_json* value) {
-  /* the pattern, '9' standing for a digit */
+static bool is_local_time_text(const qx_json* value) {
+  static const char ANY_DIGIT = '9';
   static const char PATTERN[] = "9999-99-99T99:99:99";
   if(value->type != QX_JSON_STRING) return false;
   if(value->string_length != sizeof PATTERN - 1) return false;
   for(size_t i = 0; i < value->string_length; i++) {
     char c = value->string[i];
-    bool fits = PATTERN[i] == '9' ? is_ascii_digit(c) : c == PATTERN[i];
+    bool fits = PATTERN[i] == ANY_DIGIT ? is_ascii_digit(c) : c == PATTERN[i];
     if(fits == false) return false;
   }
   return true;
 }
 
-/* ^([0-9A-F]{4}|none|unclear)$ */
 static bool is_holder_code_text(const qx_json* value) {
   if(value->type != QX_JSON_STRING) return false;
   if(qx_json_string_is(value, "none") || qx_json_string_is(value, "unclear"))
@@ -264,10 +224,9 @@ static bool is_holder_code_text(const qx_json* value) {
   return true;
 }
 
-/* ^[0-9a-f]{64}$ */
 static bool is_sha256_text(const qx_json* value) {
-  /* a SHA-256 is 32 bytes, two hex digits each */
-  const size_t SHA256_HEX_DIGITS = 64;
+  const size_t SHA256_BYTES = 32;
+  const size_t SHA256_HEX_DIGITS = SHA256_BYTES * 2;
   if(value->type != QX_JSON_STRING) return false;
   if(value->string_length != SHA256_HEX_DIGITS) return false;
   for(size_t i = 0; i < SHA256_HEX_DIGITS; i++) {
@@ -276,9 +235,8 @@ static bool is_sha256_text(const qx_json* value) {
   return true;
 }
 
-/* ^<folder>/(?!\.)[^/\\]+$: a file's path from the scan folder, inside
- * folder (a name not starting with a dot: no "..", nothing hidden) */
-static bool is_file_text(const qx_json* value, const char* folder) {
+static bool is_unhidden_file_right_in_folder(const qx_json* value,
+                                             const char* folder) {
   if(value->type != QX_JSON_STRING) return false;
   size_t folder_length = strlen(folder);
   if(value->string_length <= folder_length + 1) return false;
@@ -293,43 +251,41 @@ static bool is_file_text(const qx_json* value, const char* folder) {
   return true;
 }
 
-static bool check_value(const qx_json* value, const field* rule, const path* at,
-                        ft_text_buffer* why);
+static bool check_value(const qx_json* value, const field* rule,
+                        const value_path* at, ft_text_buffer* why);
 
-/* a list of whole numbers (count: how many it must hold; 0: any) */
-static bool check_whole_list(const qx_json* value, size_t count, const path* at,
-                             ft_text_buffer* why) {
-  if(value->type != QX_JSON_ARRAY) return say_is_not(why, at, "a list");
-  if(count > 0 && value->count != count) {
+static bool check_whole_number_list(const qx_json* value,
+                                    size_t required_count_or_0_for_any,
+                                    const value_path* at, ft_text_buffer* why) {
+  if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
+  if(required_count_or_0_for_any > 0 &&
+     value->count != required_count_or_0_for_any) {
     append_path(why, at);
-    ft_append_format(why, " does not hold %zu", count);
+    ft_append_format(why, " does not hold %zu", required_count_or_0_for_any);
     return false;
   }
   size_t index = 0;
   for(const qx_json* element = value->first; element != NULL;
       element = element->next, index++) {
-    path element_at = {at, NULL, 0, index};
-    if(is_whole(element) == false)
-      return say_is_not(why, &element_at, "a whole number");
+    value_path element_at = {at, NULL, 0, index};
+    if(is_js_integer(element) == false)
+      return fail_saying_is_not(why, &element_at, "a whole number");
   }
   return true;
 }
 
 static bool is_in_shape(const qx_json* member, const field* shape) {
-  for(const field* rule = shape; rule->key != NULL; rule++) {
-    if(strlen(rule->key) == member->key_length &&
-       memcmp(rule->key, member->key, member->key_length) == 0) {
+  for(const field* rule = shape; rule->key_or_null_at_end != NULL; rule++) {
+    if(strlen(rule->key_or_null_at_end) == member->key_length &&
+       memcmp(rule->key_or_null_at_end, member->key, member->key_length) == 0) {
       return true;
     }
   }
   return false;
 }
 
-/* The first key of object (in Object.keys order: index keys first, the
- * smallest first, then the rest as written) that shape does not have;
- * NULL when there is none. No shape has an index key. */
-static const qx_json* find_unknown_key(const qx_json* object,
-                                       const field* shape) {
+static const qx_json* find_first_unknown_key_in_object_keys_order(
+  const qx_json* object, const field* shape) {
   const qx_json* smallest_index_key = NULL;
   double smallest_index = 0;
   for(const qx_json* member = object->first; member != NULL;
@@ -349,27 +305,27 @@ static const qx_json* find_unknown_key(const qx_json* object,
   return NULL;
 }
 
-/* an object of shape: none of its keys unknown, then each key of the
- * shape there and fitting, in the shape's order */
 static bool check_object(const qx_json* value, const field* shape,
-                         const path* at, ft_text_buffer* why) {
+                         const value_path* at, ft_text_buffer* why) {
   if(qx_json_is_object(value) == false) {
     if(at == NULL) {
       ft_append_text(why, "it is not an object");
       return false;
     }
-    return say_is_not(why, at, "an object");
+    return fail_saying_is_not(why, at, "an object");
   }
-  const qx_json* unknown = find_unknown_key(value, shape);
+  const qx_json* unknown =
+    find_first_unknown_key_in_object_keys_order(value, shape);
   if(unknown != NULL) {
-    path unknown_at = {at, unknown->key, unknown->key_length, 0};
+    value_path unknown_at = {at, unknown->key, unknown->key_length, 0};
     append_path(why, &unknown_at);
     ft_append_text(why, " is an unknown key");
     return false;
   }
-  for(const field* rule = shape; rule->key != NULL; rule++) {
-    path member_at = {at, rule->key, strlen(rule->key), 0};
-    const qx_json* member = qx_json_get(value, rule->key);
+  for(const field* rule = shape; rule->key_or_null_at_end != NULL; rule++) {
+    value_path member_at = {at, rule->key_or_null_at_end,
+                            strlen(rule->key_or_null_at_end), 0};
+    const qx_json* member = qx_json_get(value, rule->key_or_null_at_end);
     if(member == NULL) {
       append_path(why, &member_at);
       ft_append_text(why, " is missing");
@@ -381,19 +337,19 @@ static bool check_object(const qx_json* value, const field* shape,
 }
 
 static bool check_frames(const qx_json* value, const field* shape,
-                         const path* at, ft_text_buffer* why) {
-  if(value->type != QX_JSON_ARRAY) return say_is_not(why, at, "a list");
+                         const value_path* at, ft_text_buffer* why) {
+  if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
   size_t index = 0;
   for(const qx_json* element = value->first; element != NULL;
       element = element->next, index++) {
-    path element_at = {at, NULL, 0, index};
+    value_path element_at = {at, NULL, 0, index};
     if(check_object(element, shape, &element_at, why) == false) return false;
   }
   return true;
 }
 
-static bool check_value(const qx_json* value, const field* rule, const path* at,
-                        ft_text_buffer* why) {
+static bool check_value(const qx_json* value, const field* rule,
+                        const value_path* at, ft_text_buffer* why) {
   static const double TURNS[] = {0, 90, 180, 270};
   static const double PEEKS[] = {0, 1};
   static const double SCHEMAS[] = {QX_SCAN_SCHEMA};
@@ -401,70 +357,73 @@ static bool check_value(const qx_json* value, const field* rule, const path* at,
   static const char* const SOURCES[] = {"offset", "check", "sweep", "search"};
   if(rule->may_be_null && value->type == QX_JSON_NULL) return true;
   switch(rule->kind) {
-    case KIND_WHOLE:
-      return is_whole(value) || say_is_not(why, at, "a whole number");
-    case KIND_COUNT:
-      return (is_whole(value) && value->number >= 0) ||
-             say_is_not(why, at, "a whole number from 0");
+    case KIND_WHOLE_NUMBER:
+      return is_js_integer(value) ||
+             fail_saying_is_not(why, at, "a whole number");
+    case KIND_WHOLE_NUMBER_FROM_0:
+      return (is_js_integer(value) && value->number >= 0) ||
+             fail_saying_is_not(why, at, "a whole number from 0");
     case KIND_FRAME_NUMBER:
-      return (is_whole(value) && value->number >= 1) ||
-             say_is_not(why, at, "a whole number from 1");
-    case KIND_NUMBER:
+      return (is_js_integer(value) && value->number >= 1) ||
+             fail_saying_is_not(why, at, "a whole number from 1");
+    case KIND_FINITE_NUMBER:
       return (value->type == QX_JSON_NUMBER && isfinite(value->number)) ||
-             say_is_not(why, at, "a number");
+             fail_saying_is_not(why, at, "a number");
     case KIND_STRING:
-      return value->type == QX_JSON_STRING || say_is_not(why, at, "a string");
+      return value->type == QX_JSON_STRING ||
+             fail_saying_is_not(why, at, "a string");
     case KIND_BOOL:
       return value->type == QX_JSON_BOOL ||
-             say_is_not(why, at, "true or false");
-    case KIND_ROTATE:
-      return is_number_of(value, TURNS, 4) ||
-             say_is_not(why, at, "one of 0, 90, 180, 270");
+             fail_saying_is_not(why, at, "true or false");
+    case KIND_ROTATE_DEGREES:
+      return is_one_of_numbers(value, TURNS, 4) ||
+             fail_saying_is_not(why, at, "one of 0, 90, 180, 270");
     case KIND_DECISION:
-      return is_text_of(value, DECISIONS, 3) ||
-             say_is_not(why, at,
-                        "one of \"pending\", \"confirmed\", \"skipped\"");
-    case KIND_PEEK:
-      return is_number_of(value, PEEKS, 2) ||
-             say_is_not(why, at, "one of 0, 1");
+      return is_one_of_texts(value, DECISIONS, 3) ||
+             fail_saying_is_not(
+               why, at, "one of \"pending\", \"confirmed\", \"skipped\"");
+    case KIND_FOCUS_PEEK:
+      return is_one_of_numbers(value, PEEKS, 2) ||
+             fail_saying_is_not(why, at, "one of 0, 1");
     case KIND_FOCUS_SOURCE:
-      return is_text_of(value, SOURCES, 4) ||
-             say_is_not(why, at,
-                        "one of \"offset\", \"check\", \"sweep\", \"search\"");
+      return is_one_of_texts(value, SOURCES, 4) ||
+             fail_saying_is_not(
+               why, at, "one of \"offset\", \"check\", \"sweep\", \"search\"");
     case KIND_SCHEMA:
-      return is_number_of(value, SCHEMAS, 1) || say_is_not(why, at, "one of 4");
-    case KIND_TIME:
-      return is_time_text(value) ||
-             say_is_not(why, at, "a time YYYY-MM-DDTHH:MM:SS");
+      return is_one_of_numbers(value, SCHEMAS, 1) ||
+             fail_saying_is_not(why, at, "one of 4");
+    case KIND_LOCAL_TIME:
+      return is_local_time_text(value) ||
+             fail_saying_is_not(why, at, "a time YYYY-MM-DDTHH:MM:SS");
     case KIND_HOLDER_CODE:
       return is_holder_code_text(value) ||
-             say_is_not(why, at, "XXXX (hex), \"none\" or \"unclear\"");
+             fail_saying_is_not(why, at, "XXXX (hex), \"none\" or \"unclear\"");
     case KIND_SHA256:
-      return is_sha256_text(value) || say_is_not(why, at, "64 hex digits");
+      return is_sha256_text(value) ||
+             fail_saying_is_not(why, at, "64 hex digits");
     case KIND_RAW_FILE:
-      return is_file_text(value, "raw") ||
-             say_is_not(why, at, "a file in raw/");
+      return is_unhidden_file_right_in_folder(value, "raw") ||
+             fail_saying_is_not(why, at, "a file in raw/");
     case KIND_OUT_FILE:
-      return is_file_text(value, "out") ||
-             say_is_not(why, at, "a file in out/");
+      return is_unhidden_file_right_in_folder(value, "out") ||
+             fail_saying_is_not(why, at, "a file in out/");
     case KIND_THUMB_FILE:
-      return is_file_text(value, "out/thumbs") ||
-             say_is_not(why, at, "a file in out/thumbs/");
-    case KIND_CMYD:
-      return check_whole_list(value, 4, at, why);
-    case KIND_WHOLE_LIST:
-      return check_whole_list(value, 0, at, why);
+      return is_unhidden_file_right_in_folder(value, "out/thumbs") ||
+             fail_saying_is_not(why, at, "a file in out/thumbs/");
+    case KIND_CMYD_CLICKS:
+      return check_whole_number_list(value, 4, at, why);
+    case KIND_WHOLE_NUMBER_LIST:
+      return check_whole_number_list(value, 0, at, why);
     case KIND_FRAMES:
-      return check_frames(value, rule->shape, at, why);
+      return check_frames(value, rule->object_shape, at, why);
     case KIND_OBJECT:
-      return check_object(value, rule->shape, at, why);
+      return check_object(value, rule->object_shape, at, why);
   }
   return false;
 }
 
-/* the record against schema 4, then no frame number twice; false with
- * why written when it does not fit */
-static bool check_record(const qx_json* record, ft_text_buffer* why) {
+static bool check_record_and_frame_numbers_once(const qx_json* record,
+                                                ft_text_buffer* why) {
   if(check_object(record, SCAN, NULL, why) == false) return false;
   const qx_json* frames = qx_json_get(record, "frames");
   for(const qx_json* frame = frames->first; frame != NULL;
@@ -483,22 +442,21 @@ static bool check_record(const qx_json* record, ft_text_buffer* why) {
   return true;
 }
 
-/* check_record's why as a new text: "" when it fits */
-static char* check_record_text(const qx_json* record) {
-  /* checked twice: once to count the reason's bytes, once to write it */
-  ft_text_buffer count = {NULL, 0, 0};
-  check_record(record, &count);
-  char* why = malloc(count.length + 1);
+static char* new_why_text_empty_when_record_fits(const qx_json* record) {
+  ft_text_buffer counting_pass = {NULL, 0, 0};
+  check_record_and_frame_numbers_once(record, &counting_pass);
+  char* why = malloc(counting_pass.length + 1);
   if(why == NULL) return NULL;
   why[0] = '\0';
-  ft_text_buffer fill = {why, count.length + 1, 0};
-  check_record(record, &fill);
+  ft_text_buffer filling_pass = {why, counting_pass.length + 1, 0};
+  check_record_and_frame_numbers_once(record, &filling_pass);
   return why;
 }
 
-char* qx_scan_check(const char* text, size_t length) {
+char* qx_scan_check(const char* record_json, size_t record_json_length_bytes) {
   ft_err error;
-  qx_json* record = qx_json_parse(text, length, &error);
+  qx_json* record =
+    qx_json_parse(record_json, record_json_length_bytes, &error);
   if(record == NULL) {
     ft_text_buffer count = {NULL, 0, 0};
     ft_append_format(&count, "it is not JSON (%s)", error.message);
@@ -508,25 +466,18 @@ char* qx_scan_check(const char* text, size_t length) {
     ft_append_format(&fill, "it is not JSON (%s)", error.message);
     return why;
   }
-  char* why = check_record_text(record);
+  char* why = new_why_text_empty_when_record_fits(record);
   qx_json_free(record);
   return why;
 }
 
-/* ---- older schemas, brought up in place; only what is missing added:
- * anything else unfit stays for the check to say ---- */
-
-/* the first of the record's frames; NULL when there is none or frames
- * is not a list */
-static qx_json* first_frame(const qx_json* record) {
+static qx_json* first_frame_or_null(const qx_json* record) {
   const qx_json* frames = qx_json_get(record, "frames");
   if(frames == NULL || frames->type != QX_JSON_ARRAY) return NULL;
   return frames->first;
 }
 
-/* v1 -> v2: v2 keeps the strip's measured frames (focus, spec
- * 2026-11-25: none before) where v1 had the peek's focus_checked */
-static int bring_up_from_v1(qx_json* record) {
+static int bring_up_v1_to_v2(qx_json* record) {
   qx_json_remove(record, "focus_checked");
   if(qx_json_get(record, "focus") == NULL &&
      qx_json_set(record, "focus", qx_json_new_null()) != 0)
@@ -534,18 +485,14 @@ static int bring_up_from_v1(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(2));
 }
 
-/* v2 -> v3: v3 added dust removal per frame (frames[].dust) and in a
- * JPEG's recipe (frames[].out.dust), none before. A dust-model page's own
- * v2 (before the focus search's v2) has dust already and the peek's
- * focus_checked where v2 has focus: that is read as v1's is. */
-static int bring_up_from_v2(qx_json* record) {
+static int bring_up_v2_to_v3(qx_json* record) {
   if(qx_json_get(record, "focus_checked") != NULL) {
     qx_json_remove(record, "focus_checked");
     if(qx_json_get(record, "focus") == NULL &&
        qx_json_set(record, "focus", qx_json_new_null()) != 0)
       return -1;
   }
-  for(qx_json* frame = first_frame(record); frame != NULL;
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
       frame = frame->next) {
     if(qx_json_is_object(frame) == false) continue;
     if(qx_json_get(frame, "dust") == NULL &&
@@ -560,11 +507,8 @@ static int bring_up_from_v2(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(3));
 }
 
-/* v3 -> v4: v4 added the noise reduction to a JPEG's recipe
- * (frames[].out.detail). A v3 JPEG was made with its frame's own
- * (frames[].detail), copied; null when the frame has none. */
-static int bring_up_from_v3(qx_json* record) {
-  for(qx_json* frame = first_frame(record); frame != NULL;
+static int bring_up_v3_to_v4(qx_json* record) {
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
       frame = frame->next) {
     if(qx_json_is_object(frame) == false) continue;
     qx_json* out = qx_json_get(frame, "out");
@@ -578,65 +522,65 @@ static int bring_up_from_v3(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(4));
 }
 
-/* {"state","why","scan"} as a new text: scan the record (NULL: null) */
-static char* state_text(const char* state, const char* why,
-                        const qx_json* record) {
-  ft_text_buffer count = {NULL, 0, 0};
+static char* new_state_text(const char* state, const char* why,
+                            const qx_json* record_or_null) {
+  ft_text_buffer counting_pass = {NULL, 0, 0};
   char* text = NULL;
-  /* written twice: once to count, once into a text that size */
   for(int pass = 0; pass < 2; pass++) {
-    ft_text_buffer fill = {text, count.length + 1, 0};
-    ft_text_buffer* buffer = pass == 0 ? &count : &fill;
+    ft_text_buffer filling_pass = {text, counting_pass.length + 1, 0};
+    ft_text_buffer* buffer = pass == 0 ? &counting_pass : &filling_pass;
     ft_append_text(buffer, "{\"state\":");
     qx_json_write_string(state, buffer);
     ft_append_text(buffer, ",\"why\":");
     qx_json_write_string(why, buffer);
     ft_append_text(buffer, ",\"scan\":");
-    if(record == NULL) {
+    if(record_or_null == NULL) {
       ft_append_text(buffer, "null");
     } else {
-      qx_json_write(record, buffer);
+      qx_json_write(record_or_null, buffer);
     }
     ft_append_text(buffer, "}");
     if(pass == 0) {
-      text = malloc(count.length + 1);
+      text = malloc(counting_pass.length + 1);
       if(text == NULL) return NULL;
     }
   }
   return text;
 }
 
-/* "scan.json " + what, broken */
-static char* broken_text(const char* what) {
+static char* new_broken_state_text_scan_json(const char* what) {
   ft_text_buffer count = {NULL, 0, 0};
   ft_append_format(&count, "scan.json %s", what);
   char* why = malloc(count.length + 1);
   if(why == NULL) return NULL;
   ft_text_buffer fill = {why, count.length + 1, 0};
   ft_append_format(&fill, "scan.json %s", what);
-  char* state = state_text("broken", why, NULL);
+  char* state = new_state_text("broken", why, NULL);
   free(why);
   return state;
 }
 
-char* qx_scan_state(const char* text, size_t length) {
+char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
+  static const double FIRST_SCHEMA = 1;
   ft_err error;
-  qx_json* record = qx_json_parse(text, length, &error);
+  qx_json* record = qx_json_parse(scan_json, scan_json_length_bytes, &error);
   if(record == NULL) {
     char what[sizeof error.message + 32];
     ft_text_buffer buffer = {what, sizeof what, 0};
     ft_append_format(&buffer, "is not JSON (%s)", error.message);
-    return broken_text(what);
+    return new_broken_state_text_scan_json(what);
   }
   if(qx_json_is_object(record) == false) {
     qx_json_free(record);
-    return broken_text("is not a JSON object");
+    return new_broken_state_text_scan_json("is not a JSON object");
   }
-  /* v1 is the first schema: below 1 is broken */
   const qx_json* schema = qx_json_get(record, "schema");
-  if(schema == NULL || is_whole(schema) == false || schema->number < 1) {
+  if(schema == NULL ||
+     is_js_integer(schema) == false ||
+     schema->number < FIRST_SCHEMA) {
     qx_json_free(record);
-    return broken_text("has no schema (a whole number from 1)");
+    return new_broken_state_text_scan_json(
+      "has no schema (a whole number from 1)");
   }
   double number = schema->number;
   if(number > QX_SCAN_SCHEMA) {
@@ -647,31 +591,31 @@ char* qx_scan_state(const char* text, size_t length) {
                    "made by a newer version of this page (scan schema ");
     qx_json_write_js_whole(number, &buffer);
     ft_append_format(&buffer, ", this page knows %d)", QX_SCAN_SCHEMA);
-    return state_text("read-only", why, NULL);
+    return new_state_text("read-only", why, NULL);
   }
   int rc = 0;
-  if(number == 1) rc = bring_up_from_v1(record);
-  if(rc == 0 && number <= 2) rc = bring_up_from_v2(record);
-  if(rc == 0 && number <= 3) rc = bring_up_from_v3(record);
+  if(number == 1) rc = bring_up_v1_to_v2(record);
+  if(rc == 0 && number <= 2) rc = bring_up_v2_to_v3(record);
+  if(rc == 0 && number <= 3) rc = bring_up_v3_to_v4(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;
   }
-  char* why = check_record_text(record);
+  char* why = new_why_text_empty_when_record_fits(record);
   if(why == NULL) {
     qx_json_free(record);
     return NULL;
   }
   char* state = NULL;
   if(why[0] == '\0') {
-    state = state_text("ok", "", record);
+    state = new_state_text("ok", "", record);
   } else {
     char* what = malloc(strlen(why) + sizeof "scan.json ");
     if(what != NULL) {
       ft_text_buffer buffer = {what, strlen(why) + sizeof "scan.json ", 0};
       ft_append_text(&buffer, "scan.json ");
       ft_append_text(&buffer, why);
-      state = state_text("broken", what, NULL);
+      state = new_state_text("broken", what, NULL);
       free(what);
     }
   }

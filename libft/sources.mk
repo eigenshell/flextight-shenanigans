@@ -1,10 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# libft's units, the one list. Paths are relative to libft/; a consumer
-# in another directory adds its own prefix (quixote/engine/Makefile).
-# Only variables here, no rules: an including Makefile keeps its own
-# default target.
-
-# the components, lowest layer first (libft.mk has their -I flags)
 CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_focus.c core/ft_focus_text.c core/ft_focus_io.c core/ft_plan.c \
   core/ft_preview.c core/ft_upload.c core/ft_progress.c \
@@ -24,9 +18,6 @@ SCIENCE = science/ft_calib.c science/ft_stream.c \
 PLAN = plan/ft_dmax.c plan/ft_share.c plan/ft_share_cut.c \
   plan/ft_share_print.c plan/ft_share_job.c plan/ft_focus_search.c
 
-# the render core, the share planner, the output colour units, the NR /
-# sharpen units and the print chain also build for the browser (WASM):
-# libm and mem* only (test/purity.sh)
 PURE = science/ft_render.o science/ft_render_auto.o \
        core/ft_plan.o plan/ft_dmax.o \
        core/ft_geom.o plan/ft_share.o codec/ft_output.o codec/ft_icc.o \
@@ -38,19 +29,11 @@ PURE = science/ft_render.o science/ft_render_auto.o \
        science/ft_dmax_cal.o core/ft_companding.o core/ft_sha256.o \
        core/ft_microcode.o plan/ft_focus_search.o
 
-# the scanner tier: the core units Sancho links, which will run on the
-# scanner's RP2350 (no heap to speak of, no file system). Derived from a
-# link map of libsancho.a against libft; sancho/Makefile's check-core
-# keeps Sancho inside it. test/purity_scanner.sh: no heap, files, stdio
-# (but ft.o's vsnprintf), clock or exit.
 SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
           core/ft_plan.o core/ft_preview.o core/ft_upload.o \
           core/ft_focusmap.o core/ft_companding.o core/ft_holder_code.o \
           core/ft_holder.o core/ft_sha256.o core/ft_microcode.o
 
-# the browser tier (WASM with a libc): heap and formatting into buffers
-# are fine; file and stream I/O, threads and processes are not
-# (test/purity_web.sh). Quixote's engine links exactly these.
 # core/ft.o (ft_fail, which every unit calls) formats with vsnprintf, so
 # it is web but not PURE. It comes first: that keeps ftweb.wasm's layout
 # as it was when Quixote kept its own list.

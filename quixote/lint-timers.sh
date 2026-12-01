@@ -1,21 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The page waits on what knows, never on time. No bare timer in Quixote's
-# page code (quixote/www: every .js and .html): setTimeout, setInterval,
-# requestIdleCallback or a sleep() is refused outside the two modules
-# that provide one:
-#   retry.js  the one retry policy (retryPause, retryWaitMs)
-#   clock.js  times the user sees (clockAfter, clockEvery) and the event
-#             loop's turn (nextTurn)
-# A comment line may name them. Run from anywhere; CI runs it on every
-# push (.forgejo/workflows/ci.yml, the hygiene job). Exit 1 on a find.
 set -eu
 cd "$(dirname "$0")/www"
 
-found=$(grep -nE '\b(setTimeout|setInterval|requestIdleCallback)[[:space:]]*\(|\bsleep[[:space:]]*\(' \
+timer_call='\b(setTimeout|setInterval|requestIdleCallback)[[:space:]]*\(|\bsleep[[:space:]]*\('
+in_timer_module='^\./(retry|clock)\.js:'
+on_comment_line='^[^:]+:[0-9]+:[[:space:]]*(//|/?\*)'
+found=$(grep -nE "$timer_call" \
   --include='*.js' --include='*.html' -r . |
-  grep -vE '^\./(retry|clock)\.js:' |
-  grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|/?\*)' || true)
+  grep -vE "$in_timer_module" |
+  grep -vE "$on_comment_line" || true)
 
 if [ -z "$found" ]; then
   echo "lint-timers: no bare timer in quixote/www"

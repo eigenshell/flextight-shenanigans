@@ -1,13 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_api's reply: a fixed one in one pull with its head (pinned), the
- * request's keep-alive kept; an error escaped; too long: 500; a
- * redirect; 304 without a length; pieces, several to a pull while a
- * whole one fits, a failed piece, a body short of or past its length;
- * chunked (pinned); memory released once; a state ended once (whole,
- * failed, replaced, dropped); a stream: its head, nothing now, bytes,
- * its end; the snapshot rendered live from a queue; the routes over a
- * fake platform (the session, the tasks, the scanner's files, the
- * streams handed back, the watchdog). */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,8 +16,6 @@
 static sc_api_reply g_reply;
 static char g_out[4096];
 
-/* every pull of the reply into got (NUL-terminated); the last pull's
- * answer */
 static int32_t pull_all(char* got, size_t capacity, int* pulls) {
   size_t length = 0;
   int32_t n;
@@ -41,35 +30,48 @@ static int32_t pull_all(char* got, size_t capacity, int* pulls) {
   return n;
 }
 
-static void test_fixed(void) {
+static void test_a_fixed_reply_goes_whole_with_its_head_in_one_pull(void) {
   memset(&g_reply, 0, sizeof g_reply);
   g_reply.head.is_keep_alive = true;
   sc_api_reply_json(&g_reply, 200, "{\"token\":\"%s\",\"epoch\":%d}", "ab", 3);
   int32_t n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
-  /* pinned: the head and the body in one pull (one write) */
   const char* want =
     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
     "Content-Length: 24\r\nCache-Control: no-store\r\n"
     "Connection: keep-alive\r\n\r\n{\"token\":\"ab\",\"epoch\":3}";
   CHECK(n == (int32_t)strlen(want) && memcmp(g_out, want, (size_t)n) == 0);
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) == SC_API_PULL_DONE);
+}
 
-  /* an error: the message escaped; a closing request */
+static void test_an_error_is_escaped_and_a_closing_request_closes(void) {
   g_reply.head.is_keep_alive = false;
   sc_api_reply_error(&g_reply, 409, "say \"no\"\n");
-  n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
+  int32_t n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
   CHECK(n > 0);
   g_out[n] = 0;
   CHECK(strstr(g_out, "HTTP/1.1 409 Conflict\r\n") == g_out);
   CHECK(strstr(g_out, "Connection: close\r\n") != NULL);
   CHECK(strstr(g_out, "\r\n\r\n{\"error\":\"say \\\"no\\\"\\u000a\"}") != NULL);
+}
 
-  /* too long for a fixed body: 500 */
+static void test_a_fixed_body_too_long_is_a_500(void) {
   static char big[SC_API_FIXED_MAX + 1];
   memset(big, 'x', sizeof big);
   sc_api_reply_bytes(&g_reply, 200, "text/plain", NULL, big, sizeof big);
   CHECK(g_reply.head.code == 500);
-  /* a long error is cut, still JSON; one of escapes at its longest fits */
+}
+
+static void test_json_too_long_is_a_500(void) {
+  static char big[SC_API_FIXED_MAX + 1];
+  memset(big, 'x', sizeof big - 1);
+  big[sizeof big - 1] = 0;
+  sc_api_reply_json(&g_reply, 200, "\"%s\"", big);
+  CHECK(g_reply.head.code == 500);
+}
+
+static void test_a_long_error_is_cut_and_stays_json(void) {
+  static char big[SC_API_FIXED_MAX + 1];
+  memset(big, 'x', sizeof big - 1);
   big[sizeof big - 1] = 0;
   sc_api_reply_error(&g_reply, 400, big);
   CHECK(g_reply.fixed_length < SC_API_FIXED_MAX);
@@ -79,22 +81,45 @@ static void test_fixed(void) {
   sc_api_reply_error(&g_reply, 400, big);
   CHECK(g_reply.head.code == 400 &&
         memcmp(g_reply.fixed + g_reply.fixed_length - 2, "\"}", 2) == 0);
+}
 
-  /* a redirect: Location, no body */
+static void test_a_redirect_too_long_is_a_400(void) {
+  static char far[SC_API_FIXED_MAX + 1];
+  memset(far, 'a', sizeof far - 1);
+  far[sizeof far - 1] = 0;
+  sc_api_reply_redirect(&g_reply, far);
+  CHECK(g_reply.head.code == 400);
+}
+
+static void test_an_etag_longer_than_the_reply_room_is_cut(void) {
+  static char long_etag[sizeof g_reply.etag + 10];
+  memset(long_etag, 'e', sizeof long_etag - 1);
+  long_etag[sizeof long_etag - 1] = 0;
+  sc_api_reply_not_modified(&g_reply, "no-cache", long_etag);
+  CHECK(strlen(g_reply.head.etag) == sizeof g_reply.etag - 1);
+}
+
+static void test_a_state_over_state_max_gets_no_room(void) {
+  CHECK(sc_api_reply_state(&g_reply, SC_API_STATE_MAX + 1) == NULL);
+  CHECK(sc_api_reply_state(&g_reply, SC_API_STATE_MAX) != NULL);
+}
+
+static void test_a_redirect_has_a_location_and_no_body(void) {
   g_reply.head.is_keep_alive = false;
   sc_api_reply_redirect(&g_reply, "https://sancho.local/a?b");
-  n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
+  int32_t n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
   g_out[n] = 0;
   CHECK(strstr(g_out, "HTTP/1.1 301 Moved Permanently\r\n") == g_out);
   CHECK(strstr(g_out, "Location: https://sancho.local/a?b\r\n") != NULL);
   CHECK(strstr(g_out, "Content-Length: 0\r\n") != NULL);
   CHECK(strcmp(g_out + n - 4, "\r\n\r\n") == 0);
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) == SC_API_PULL_DONE);
+}
 
-  /* 304: the ETag, no length, no body, the connection kept */
+static void test_not_modified_has_no_length_and_keeps_the_connection(void) {
   g_reply.head.is_keep_alive = true;
   sc_api_reply_not_modified(&g_reply, "no-cache", "\"1-2\"");
-  n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
+  int32_t n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
   g_out[n] = 0;
   CHECK(strstr(g_out, "HTTP/1.1 304 Not Modified\r\n") == g_out);
   CHECK(strstr(g_out, "ETag: \"1-2\"\r\n") != NULL);
@@ -104,25 +129,25 @@ static void test_fixed(void) {
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) == SC_API_PULL_DONE);
 }
 
-/* the pieces' generator: count pieces of 2000 bytes, piece k all k;
- * fail_at: -1 there; its end counted */
+#define PIECE_BYTES 2000
+
 typedef struct pieces {
-  int next, count, fail_at, ends;
+  int next, count, failing_piece, end_calls;
 } pieces;
 
 static int32_t next_piece(void* state, char* out, size_t capacity) {
   pieces* p = state;
   CHECK(capacity >= SC_API_PIECE_MAX);
-  if(p->next == p->fail_at) return -1;
+  if(p->next == p->failing_piece) return -1;
   if(p->next == p->count) return 0;
-  memset(out, '0' + p->next, 2000);
+  memset(out, '0' + p->next, PIECE_BYTES);
   p->next++;
-  return 2000;
+  return PIECE_BYTES;
 }
 
-static void end_pieces(void* state) { ((pieces*)state)->ends++; }
+static void end_pieces(void* state) { ((pieces*)state)->end_calls++; }
 
-static void test_pieces(void) {
+static void test_pieces_several_to_a_pull_while_a_whole_one_fits(void) {
   static char got[16384];
   int pulls;
   pieces p = {0, 3, -1, 0};
@@ -138,47 +163,52 @@ static void test_pieces(void) {
         body[0] == '0' &&
         body[2000] == '1' &&
         body[5999] == '2');
-  /* the head and the first piece, then one a pull (a second will not fit
-   * a whole SC_API_PIECE_MAX after the first), then the end */
   CHECK(pulls == 3);
-  /* ended once, at the end */
-  CHECK(p.ends == 1);
+  CHECK(p.end_calls == 1);
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) == SC_API_PULL_DONE);
-  CHECK(p.ends == 1);
+  CHECK(p.end_calls == 1);
+}
 
-  /* a piece that fails: the pull fails, the state ended */
+static void test_a_failing_piece_fails_the_pull_and_ends_the_state(void) {
   pieces r = {0, 3, 1, 0};
   sc_api_reply_pieces(&g_reply, 200, "text/plain", NULL, 6000, next_piece,
                       end_pieces, &r);
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) > 0);
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) == SC_API_PULL_FAILED);
-  CHECK(r.ends == 1);
-  /* short of its length, or past it: fails */
+  CHECK(r.end_calls == 1);
+}
+
+static void test_a_body_short_of_or_past_its_length_fails(void) {
+  static char got[16384];
+  int pulls;
   pieces s = {0, 2, -1, 0};
   sc_api_reply_pieces(&g_reply, 200, "text/plain", NULL, 6000, next_piece,
                       end_pieces, &s);
-  CHECK(pull_all(got, sizeof got, &pulls) == SC_API_PULL_FAILED && s.ends == 1);
+  CHECK(pull_all(got, sizeof got, &pulls) == SC_API_PULL_FAILED &&
+        s.end_calls == 1);
   pieces t = {0, 3, -1, 0};
   sc_api_reply_pieces(&g_reply, 200, "text/plain", NULL, 5000, next_piece,
                       end_pieces, &t);
-  CHECK(pull_all(got, sizeof got, &pulls) == SC_API_PULL_FAILED && t.ends == 1);
+  CHECK(pull_all(got, sizeof got, &pulls) == SC_API_PULL_FAILED &&
+        t.end_calls == 1);
+}
 
-  /* replaced before it was sent, or dropped: ended once */
+static void test_a_replaced_or_dropped_reply_ends_its_state_once(void) {
   pieces u = {0, 3, -1, 0};
   sc_api_reply_pieces(&g_reply, 200, "text/plain", NULL, 6000, next_piece,
                       end_pieces, &u);
   sc_api_reply_error(&g_reply, 500, "no");
-  CHECK(u.ends == 1);
+  CHECK(u.end_calls == 1);
   pieces v = {0, 3, -1, 0};
   sc_api_reply_pieces(&g_reply, 200, "text/plain", NULL, 6000, next_piece,
                       end_pieces, &v);
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) > 0);
   sc_api_reply_end(&g_reply);
   sc_api_reply_end(&g_reply);
-  CHECK(v.ends == 1);
+  CHECK(v.end_calls == 1);
 }
 
-static void test_chunked(void) {
+static void test_chunked_framing(void) {
   static char got[16384];
   int pulls;
   pieces p = {0, 2, -1, 0};
@@ -187,7 +217,6 @@ static void test_chunked(void) {
   sc_api_reply_pieces(&g_reply, 200, "application/json", "no-store",
                       SC_HTTP_NO_LENGTH, next_piece, end_pieces, &p);
   CHECK(pull_all(got, sizeof got, &pulls) == SC_API_PULL_DONE);
-  /* pinned framing: 2000 = 0x7d0 */
   const char* head =
     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
     "Cache-Control: no-store\r\nTransfer-Encoding: chunked\r\n"
@@ -198,8 +227,12 @@ static void test_chunked(void) {
   CHECK(strncmp(at + 2000, "\r\n7d0\r\n", 7) == 0);
   CHECK(at[2007] == '1' && at[4006] == '1');
   CHECK(strcmp(at + 4007, "\r\n0\r\n\r\n") == 0);
-  CHECK(p.ends == 1);
-  /* nothing at all: only the last chunk */
+  CHECK(p.end_calls == 1);
+}
+
+static void test_an_empty_chunked_body_is_only_the_last_chunk(void) {
+  static char got[16384];
+  int pulls;
   pieces q = {0, 0, -1, 0};
   sc_api_reply_pieces(&g_reply, 200, "text/plain", NULL, SC_HTTP_NO_LENGTH,
                       next_piece, end_pieces, &q);
@@ -213,7 +246,7 @@ static void release(void* bytes) {
   g_released++;
 }
 
-static void test_memory(void) {
+static void test_memory_released_once_sent(void) {
   static char got[16384];
   static char text[] = "held";
   int pulls;
@@ -223,13 +256,15 @@ static void test_memory(void) {
   CHECK(strcmp(strstr(got, "\r\n\r\n") + 4, "held") == 0);
   CHECK(strstr(got, "Content-Length: 4\r\n") != NULL);
   CHECK(g_released == 1);
-  /* replaced unsent: released all the same */
+}
+
+static void test_memory_replaced_unsent_is_released_all_the_same(void) {
+  static char text[] = "held";
   sc_api_reply_memory(&g_reply, 200, "text/plain", NULL, text, 4, release);
   sc_api_reply_json(&g_reply, 200, "{}");
   CHECK(g_released == 2);
 }
 
-/* the stream: what it gives next (0 nothing, -1 the end) */
 static int32_t g_stream_next;
 
 static int32_t next_bytes(void* state, char* out, size_t capacity) {
@@ -239,7 +274,7 @@ static int32_t next_bytes(void* state, char* out, size_t capacity) {
   return g_stream_next;
 }
 
-static void test_stream(void) {
+static void test_a_stream_sends_its_head_alone_and_closes(void) {
   pieces ended = {0, 0, -1, 0};
   memset(&g_reply, 0, sizeof g_reply);
   g_reply.head.is_keep_alive = true;
@@ -248,7 +283,6 @@ static void test_stream(void) {
   g_stream_next = 0;
   int32_t n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
   g_out[n] = 0;
-  /* its head first, alone; no length; it closes */
   CHECK(strstr(g_out, "Content-Type: text/event-stream\r\n") != NULL);
   CHECK(strstr(g_out, "Content-Length") == NULL);
   CHECK(strstr(g_out, "Transfer-Encoding") == NULL);
@@ -258,13 +292,12 @@ static void test_stream(void) {
         SC_API_PULL_NOTHING);
   g_stream_next = 10;
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) == 10);
-  CHECK(ended.ends == 0);
+  CHECK(ended.end_calls == 0);
   g_stream_next = -1;
   CHECK(sc_api_reply_pull(&g_reply, g_out, sizeof g_out) == SC_API_PULL_FAILED);
-  CHECK(ended.ends == 1);
+  CHECK(ended.end_calls == 1);
 }
 
-/* the chunked body of got, its chunks joined */
 static void unchunk(const char* got, char* out) {
   const char* at = strstr(got, "\r\n\r\n") + 4;
   size_t length = 0;
@@ -283,7 +316,7 @@ static void unchunk(const char* got, char* out) {
 static sc_task make_task(const char* name) {
   sc_task task;
   memset(&task, 0, sizeof task);
-  snprintf(task.strip, sizeof task.strip, "a");
+  snprintf(task.strip_label, sizeof task.strip_label, "a");
   snprintf(task.name, sizeof task.name, "%s", name);
   task.kind = SC_TASK_SHARE;
   task.window.x_um = 1200;
@@ -293,17 +326,17 @@ static sc_task make_task(const char* name) {
   task.window.ppi = 3200;
   task.window.bin = 1;
   task.focus.form = SC_FOCUS_OFFSET;
-  task.focus.offset = -1180;
+  task.focus.offset_from_curve_steps = -1180;
   snprintf(task.frames, sizeof task.frames, "3,4");
   return task;
 }
 
-static void test_snapshot(void) {
+static void test_snapshot_rendered_live_from_the_queue(void) {
   static sc_queue queue;
   static sc_ledger ledger;
   static char got[16384], body[16384];
   sc_queue_config config;
-  char reason[SC_REASON_MAX];
+  char reason[SC_REASON_TEXT_BYTES];
   uint32_t id;
   int pulls;
   memset(&config, 0, sizeof config);
@@ -313,7 +346,6 @@ static void test_snapshot(void) {
   sc_ledger_init(&ledger, 7);
   sc_queue_init(&queue, &config);
 
-  /* an empty queue */
   memset(&g_reply, 0, sizeof g_reply);
   sc_api_reply_snapshot(&g_reply, &queue, 3, 7);
   CHECK(pull_all(got, sizeof got, &pulls) == SC_API_PULL_DONE);
@@ -321,7 +353,6 @@ static void test_snapshot(void) {
   CHECK(strcmp(body,
                "{\"rev\":3,\"boot\":7,\"is_park_failed\":false,"
                "\"tasks\":[]}") == 0);
-  /* two tasks: in id order, a comma between */
   sc_task a = make_task("w01"), b = make_task("w02");
   CHECK(sc_queue_add(&queue, &a, &id, reason) == SC_ADD_QUEUED && id == 1);
   CHECK(sc_queue_add(&queue, &b, &id, reason) == SC_ADD_QUEUED && id == 2);
@@ -336,7 +367,6 @@ static void test_snapshot(void) {
   CHECK(strstr(body, "\"name\":\"w01\"") != NULL);
   CHECK(strstr(body, "},{\"id\":2,") != NULL);
   CHECK(strcmp(body + strlen(body) - 2, "]}") == 0);
-  /* live: a task deleted between pieces is not in the pieces after */
   sc_api_snapshot snapshot;
   char piece[SC_API_PIECE_MAX];
   sc_api_begin_snapshot(&snapshot, &queue, 6, 7);
@@ -347,14 +377,11 @@ static void test_snapshot(void) {
   CHECK(sc_api_next_snapshot(&snapshot, piece, sizeof piece) == 2 &&
         strcmp(piece, "]}") == 0);
   CHECK(sc_api_next_snapshot(&snapshot, piece, sizeof piece) == 0);
-  /* too small a buffer for a piece: it fails */
   sc_api_begin_snapshot(&snapshot, &queue, 6, 7);
   CHECK(sc_api_next_snapshot(&snapshot, piece, 100) == -1);
   sc_queue_destroy(&queue);
   sc_ledger_destroy(&ledger);
 }
-
-/* --- the routes, over a fake platform */
 
 static uint32_t g_now_ms;
 static char g_log[512];
@@ -402,7 +429,6 @@ static void fake_page(void* context, sc_api_reply* reply, const char* name,
   sc_api_reply_set_etag(reply, "\"1\"");
 }
 
-/* a file's text checked: "bad" is not one */
 static int32_t fake_check(void* context, const char* name, const char* text,
                           size_t n, char* reason) {
   (void)context;
@@ -436,12 +462,10 @@ static sc_ledger g_api_ledger;
 static sc_focusmap g_api_focusmap;
 static sc_events g_api_events;
 static char g_got[16384];
-/* the next request's Last-Event-ID ("" none) */
 static const char* g_last_event_id = "";
 
 static sc_data g_api_data;
 
-/* the API's config over the fake platform and the test's queue */
 static sc_api_config make_config(uint32_t alive_ms) {
   sc_api_config config;
   memset(&config, 0, sizeof config);
@@ -450,17 +474,15 @@ static sc_api_config make_config(uint32_t alive_ms) {
   config.focusmap = &g_api_focusmap;
   config.events = &g_api_events;
   config.platform = &FAKE;
-  config.alive_ms = alive_ms;
+  config.controller_alive_ms = alive_ms;
   config.version = "1.2.3";
   config.check_file = fake_check;
-  config.data = &g_api_data;
-  config.ping_ms = 1000;
-  config.gone = fake_gone;
+  config.data_ring = &g_api_data;
+  config.data_socket_ping_ms = 1000;
+  config.on_no_page_alive_or_null = fake_gone;
   return config;
 }
 
-/* method target (with its ?query) routed with token and body, the reply
- * pulled whole into g_got (its body de-chunked when chunked) */
 static sc_api_route_result route(const char* method, const char* target,
                                  const char* token, const char* body,
                                  bool is_websocket) {
@@ -488,7 +510,6 @@ static sc_api_route_result route(const char* method, const char* target,
   return result;
 }
 
-/* the reply's status */
 static int code(void) {
   int status = 0;
   sscanf(g_got, "HTTP/1.1 %d", &status);
@@ -497,7 +518,6 @@ static int code(void) {
 
 static const char* body(void) { return strstr(g_got, "\r\n\r\n") + 4; }
 
-/* the Python tests' window (tests/test_ftwebd.py WINDOW), its frames */
 static const char TASK_JSON[] =
   "{\"strip\":\"a\",\"kind\":\"share\",\"name\":\"w01\","
   "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,\"ppi\":1000,"
@@ -516,10 +536,8 @@ static void test_routes(void) {
   sc_api_config api = make_config(1000);
   g_now_ms = 5000;
   sc_api_init(&g_api, &api);
-  /* the first session event: no controller */
   CHECK(sc_events_top(&g_api_events) == 1);
 
-  /* the page's files, by name; its ETag; POST: 405; elsewhere: 404 */
   CHECK(route("GET", "/", "", "", false) == SC_API_REPLIED && code() == 200);
   CHECK(strcmp(body(), "index.html") == 0 &&
         strstr(g_got, "ETag: \"1\"\r\n") != NULL);
@@ -530,13 +548,11 @@ static void test_routes(void) {
   route("GET", "/nope/x", "", "", false);
   CHECK(code() == 404);
 
-  /* a viewer's: the version; a controller's route without a token: 401 */
   route("GET", "/api/status", "", "", false);
   CHECK(code() == 200 && strcmp(body(), "{\"version\":\"1.2.3\"}") == 0);
   route("POST", "/api/tasks", "", TASK_JSON, false);
   CHECK(code() == 401);
 
-  /* the claim: a token from the random bytes, epoch 1, a session event */
   route("POST", "/api/session", "", "", false);
   CHECK(code() == 200);
   CHECK(strcmp(body(),
@@ -544,13 +560,11 @@ static void test_routes(void) {
                "\"epoch\":1}") == 0);
   CHECK(sc_events_top(&g_api_events) == 2);
   const char* token = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
-  /* another device's claim: held; a wrong token: 403 */
   route("POST", "/api/session", "", "", false);
   CHECK(code() == 409 && strstr(body(), "held") != NULL);
   route("POST", "/api/tasks", "beef", TASK_JSON, false);
   CHECK(code() == 403);
 
-  /* a task: queued, in the snapshot */
   route("POST", "/api/tasks", token, TASK_JSON, false);
   CHECK(code() == 202 && strcmp(body(), "{\"id\":1}") == 0);
   route("GET", "/api/tasks", "", "", false);
@@ -565,13 +579,11 @@ static void test_routes(void) {
   route("DELETE", "/api/tasks", token, "", false);
   CHECK(code() == 422);
 
-  /* the streams: the transport's */
   CHECK(route("GET", "/api/tasks/events", "", "", false) == SC_API_EVENTS);
   CHECK(route("GET", "/api/data", "", "", true) == SC_API_DATA);
   CHECK(route("GET", "/api/data", "", "", false) == SC_API_REPLIED &&
         code() == 400);
 
-  /* the scanner's files: checked, then stored; GET from the platform */
   route("PUT", "/api/focus.txt", token, "bad", false);
   CHECK(code() == 422 && strstr(body(), "not a lens") != NULL);
   CHECK(g_stored_name[0] == 0);
@@ -585,7 +597,6 @@ static void test_routes(void) {
   route("POST", "/api/focus.txt", token, "", false);
   CHECK(code() == 404);
 
-  /* the focus map: its text chunked, its status, a bad line */
   route("GET", "/api/focusmap", token, "", false);
   CHECK(code() == 200 && strncmp(body(), "# focusmap 3\n", 13) == 0);
   route("GET", "/api/focusmap/status", token, "", false);
@@ -597,17 +608,14 @@ static void test_routes(void) {
   route("GET", "/api/ledger", "", "", false);
   CHECK(code() == 200 && strcmp(body(), "[]") == 0);
 
-  /* the release: refused during a job */
   route("DELETE", "/api/session", token, "", false);
   CHECK(code() == 409 && strstr(body(), "busy") != NULL);
 
-  /* the watchdog: the controller gone alive_ms during the job ends it,
-   * said once; with nobody alive, gone */
   g_now_ms += 500;
-  sc_api_tick(&g_api);
+  sc_api_run_watchdog(&g_api);
   CHECK(g_log[0] == 0 && g_gone == 0);
   g_now_ms += 1000;
-  sc_api_tick(&g_api);
+  sc_api_run_watchdog(&g_api);
   CHECK(strcmp(g_log, "sancho: the controller is gone: the job ends") == 0);
   CHECK(g_gone == 1);
   CHECK(sc_api_touch(&g_api, "") == SC_API_NO_TOKEN);
@@ -616,8 +624,35 @@ static void test_routes(void) {
   sc_focusmap_destroy(&g_api_focusmap);
 }
 
-/* an event stream opened by token after waited_ms into reply: true,
- * filled */
+static void test_a_request_with_the_controllers_token_keeps_it_alive(void) {
+  sc_queue_config config;
+  memset(&config, 0, sizeof config);
+  config.lens = &ft_lens_default;
+  config.lamp = 255;
+  config.ledger = &g_api_ledger;
+  sc_ledger_init(&g_api_ledger, 7);
+  sc_queue_init(&g_api_queue, &config);
+  sc_focusmap_init(&g_api_focusmap, keep_nothing, NULL);
+  sc_events_init(&g_api_events, 7);
+  sc_api_config api = make_config(1000);
+  g_now_ms = 5000;
+  sc_api_init(&g_api, &api);
+  route("POST", "/api/session", "", "", false);
+  const char* token = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
+  route("POST", "/api/tasks", token, TASK_JSON, false);
+  CHECK(code() == 202);
+  g_log[0] = 0;
+  g_now_ms += 900;
+  route("GET", "/api/status", token, "", false);
+  g_now_ms += 900;
+  sc_api_run_watchdog(&g_api);
+  CHECK(g_log[0] == 0);
+  CHECK(sc_api_touch(&g_api, token) == SC_API_CONTROLLER);
+  sc_queue_destroy(&g_api_queue);
+  sc_ledger_destroy(&g_api_ledger);
+  sc_focusmap_destroy(&g_api_focusmap);
+}
+
 static bool open_events(sc_api_reply* reply, const char* token,
                         uint32_t waited_ms) {
   sc_api_request request = {
@@ -643,8 +678,6 @@ static void test_event_stream(void) {
   sc_api_init(&g_api, &api);
   sc_events_queue(&g_api_events);
 
-  /* a viewer's: its head alone, then the latest session and queue
-   * events, the queue's snapshot rendered in its event */
   CHECK(open_events(&viewer, "", 0));
   int32_t n = sc_api_reply_pull(&viewer, out, sizeof out);
   out[n] = 0;
@@ -658,8 +691,6 @@ static void test_event_stream(void) {
                "id: 2\nevent: queue\ndata: {\"rev\":2,\"boot\":7,"
                "\"is_park_failed\":false,\"tasks\":[]}\n\n") != NULL);
   CHECK(strcmp(out + n - 2, "\n\n") == 0);
-  /* nothing now; a line comes; a heartbeat (alive_ms / 3) of nothing:
-   * the keep-alive comment */
   CHECK(sc_api_reply_pull(&viewer, out, sizeof out) == SC_API_PULL_NOTHING);
   sc_events_line(&g_api_events, 4, "hi");
   n = sc_api_reply_pull(&viewer, out, sizeof out);
@@ -673,19 +704,15 @@ static void test_event_stream(void) {
   n = sc_api_reply_pull(&viewer, out, sizeof out);
   CHECK(n == 13 && memcmp(out, ": keepalive\n\n", 13) == 0);
 
-  /* two viewers; a third asks until SC_CAPS_TAKE_WAIT_MS, then 503 */
   CHECK(open_events(&other, "", 0));
   CHECK(open_events(&third, "", 0) == false);
   CHECK(open_events(&third, "", SC_CAPS_TAKE_WAIT_MS - 1) == false);
   CHECK(open_events(&third, "", SC_CAPS_TAKE_WAIT_MS));
   CHECK(third.head.code == 503 && third.head.is_keep_alive == false);
-  /* one ended: its slot free at once */
   sc_api_reply_end(&other);
   CHECK(open_events(&third, "", 0) && third.body == SC_API_BODY_STREAM);
   sc_api_reply_end(&third);
 
-  /* the controller's: it keeps the controller alive; a newer one asks
-   * the older to let go, which ends at its next pull, then is granted */
   route("POST", "/api/session", "", "", false);
   const char* token = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
   CHECK(open_events(&controller, token, 0));
@@ -696,7 +723,6 @@ static void test_event_stream(void) {
   CHECK(g_api.session.open_streams == 0);
   CHECK(open_events(&newer, token, 50) && newer.body == SC_API_BODY_STREAM);
   CHECK(g_api.session.open_streams == 1);
-  /* the events stopped: every stream's pull fails */
   sc_events_stop(&g_api_events);
   CHECK(sc_api_reply_pull(&newer, out, sizeof out) > 0);
   CHECK(sc_api_reply_pull(&newer, out, sizeof out) == SC_API_PULL_FAILED);
@@ -707,7 +733,6 @@ static void test_event_stream(void) {
   sc_focusmap_destroy(&g_api_focusmap);
 }
 
-/* a client's frame (masked, as a page's are) of opcode and n bytes */
 static size_t client_frame(uint8_t opcode, const char* payload, size_t n,
                            uint8_t* out) {
   static const uint8_t mask[4] = {0x11, 0x22, 0x33, 0x44};
@@ -719,14 +744,12 @@ static size_t client_frame(uint8_t opcode, const char* payload, size_t n,
   return 6 + n;
 }
 
-/* text as the page sends it, into socket */
 static void say_text(sc_api_socket* socket, const char* text) {
   uint8_t frame[160];
   size_t n = client_frame(0x1, text, strlen(text), frame);
   sc_api_socket_received(socket, frame, n);
 }
 
-/* the close frame in out[0..n): its code */
 static int close_code_of(const uint8_t* out, int32_t n) {
   if(n < 4 || out[0] != 0x88) return -1;
   return out[2] << 8 | out[3];
@@ -746,13 +769,10 @@ static void test_data_socket(void) {
   sc_events_init(&g_api_events, 7);
   sc_data_init(&g_api_data);
   sc_api_config api = make_config(30000);
-  /* two pings (8 s) outlast the hello's 5 s */
-  api.ping_ms = 4000;
+  api.data_socket_ping_ms = 4000;
   g_now_ms = 5000;
   sc_api_init(&g_api, &api);
 
-  /* a bare hello: refused 4401 (a token not the controller's: 4403);
-   * the page's close then ends it */
   sc_api_socket* a = sc_api_socket_open(&g_api);
   CHECK(a != NULL);
   CHECK(sc_api_socket_pull(a, out, sizeof out) == 0);
@@ -766,7 +786,6 @@ static void test_data_socket(void) {
   CHECK(sc_api_socket_pull(a, out, sizeof out) == -1);
   sc_api_socket_end(a);
 
-  /* claimed, a task with one record of 40000 bytes in the ring */
   route("POST", "/api/session", "", "", false);
   const char* token = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
   route("POST", "/api/tasks", token, TASK_JSON, false);
@@ -776,8 +795,6 @@ static void test_data_socket(void) {
   CHECK(sc_data_push(&g_api_data, 1, SC_DATA_HEADER, record, sizeof record,
                      NULL) == 0);
 
-  /* greeted and opened: the record's frame a part a pull, its head
-   * first (126: a 16-bit length) */
   sc_api_socket* b = sc_api_socket_open(&g_api);
   char hello[64];
   snprintf(hello, sizeof hello, "hello %s", token);
@@ -790,7 +807,6 @@ static void test_data_socket(void) {
   size_t wire = (size_t)(out[2] << 8 | out[3]);
   CHECK(wire > sizeof record);
   total = (size_t)n - 4;
-  /* a ping from the page meanwhile: its pong waits for the frame */
   length = client_frame(0x9, "p", 1, frame);
   sc_api_socket_received(b, frame, length);
   while(total < wire) {
@@ -802,30 +818,24 @@ static void test_data_socket(void) {
   n = sc_api_socket_pull(b, out, sizeof out);
   CHECK(n == 3 && out[0] == 0x8a && out[1] == 1 && out[2] == 'p');
   CHECK(sc_api_socket_pull(b, out, sizeof out) == 0);
-  /* acked: freed */
   say_text(b, "ack 1 1");
   CHECK(sc_api_socket_pull(b, out, sizeof out) == 0);
-  /* a ping every ping_ms */
-  g_now_ms += api.ping_ms;
+  g_now_ms += api.data_socket_ping_ms;
   n = sc_api_socket_pull(b, out, sizeof out);
   CHECK(n == 2 && out[0] == 0x89 && out[1] == 0);
-  /* bad words: 4400 */
   say_text(b, "open x");
 
-  /* a newer socket's hello takes over: the older closed 4000 at once */
   sc_api_socket* c = sc_api_socket_open(&g_api);
   CHECK(c != NULL);
   sc_api_socket* d = sc_api_socket_open(&g_api);
   CHECK(d != NULL);
   sc_api_socket* e = sc_api_socket_open(&g_api);
-  /* two not yet greeted (c, d): a third refused */
   CHECK(e == NULL);
   n = sc_api_socket_pull(b, out, sizeof out);
   CHECK(close_code_of(out, n) == SC_API_CLOSE_BAD);
   say_text(c, hello);
   CHECK(c->has_hello);
-  /* b closed already; its linger runs out */
-  g_now_ms += SC_API_SOCKET_LINGER_MS;
+  g_now_ms += SC_API_SOCKET_CLOSE_HANDSHAKE_WAIT_MS;
   CHECK(sc_api_socket_pull(b, out, sizeof out) == -1);
   sc_api_socket_end(b);
   sc_api_socket* f = sc_api_socket_open(&g_api);
@@ -835,33 +845,64 @@ static void test_data_socket(void) {
   CHECK(close_code_of(out, n) == SC_API_CLOSE_REPLACED);
   CHECK(f->has_hello);
 
-  /* no hello within SC_API_SOCKET_HELLO_MS: 4401 */
   g_now_ms += SC_API_SOCKET_HELLO_MS;
   sc_api_socket_received(f, frame, 0);
   n = sc_api_socket_pull(d, out, sizeof out);
   CHECK(close_code_of(out, n) == SC_API_CLOSE_NO_TOKEN);
-  /* nothing heard for two pings: done, no close frame */
-  g_now_ms += 2 * api.ping_ms;
+  g_now_ms += 2 * api.data_socket_ping_ms;
   CHECK(sc_api_socket_pull(f, out, sizeof out) == -1);
   sc_api_socket_end(c);
   sc_api_socket_end(d);
   sc_api_socket_end(f);
-  CHECK(g_api.caps.held[SC_CAPS_DATA_SOCKET] == 0 &&
-        g_api.caps.held[SC_CAPS_DATA_PENDING] == 0);
+  CHECK(g_api.caps.slots_held[SC_CAPS_DATA_SOCKET] == 0 &&
+        g_api.caps.slots_held[SC_CAPS_DATA_PENDING] == 0);
   sc_data_destroy(&g_api_data);
   sc_queue_destroy(&g_api_queue);
   sc_ledger_destroy(&g_api_ledger);
   sc_focusmap_destroy(&g_api_focusmap);
 }
 
+static bool is_private_use_close_code(int code) {
+  return code >= SC_API_CLOSE_PRIVATE_USE_FIRST &&
+         code <= SC_API_CLOSE_PRIVATE_USE_LAST;
+}
+
+static void test_close_codes_are_rfc_6455_7_4_2_private_use_4000_to_4999(void) {
+  CHECK(SC_API_CLOSE_PRIVATE_USE_FIRST == 4000);
+  CHECK(SC_API_CLOSE_PRIVATE_USE_LAST == 4999);
+  CHECK(is_private_use_close_code(SC_API_CLOSE_REPLACED));
+  CHECK(is_private_use_close_code(SC_API_CLOSE_BAD));
+  CHECK(is_private_use_close_code(SC_API_CLOSE_NO_TOKEN));
+  CHECK(is_private_use_close_code(SC_API_CLOSE_NOT_CONTROLLER));
+  CHECK(is_private_use_close_code(SC_API_CLOSE_NO_TASK));
+  CHECK(is_private_use_close_code(SC_API_CLOSE_RECORDS_GONE));
+  CHECK(is_private_use_close_code(SC_API_CLOSE_BUSY));
+}
+
 int main(void) {
-  test_fixed();
-  test_pieces();
-  test_chunked();
-  test_memory();
-  test_stream();
-  test_snapshot();
+  test_close_codes_are_rfc_6455_7_4_2_private_use_4000_to_4999();
+  test_a_fixed_reply_goes_whole_with_its_head_in_one_pull();
+  test_an_error_is_escaped_and_a_closing_request_closes();
+  test_a_fixed_body_too_long_is_a_500();
+  test_json_too_long_is_a_500();
+  test_a_long_error_is_cut_and_stays_json();
+  test_a_redirect_too_long_is_a_400();
+  test_an_etag_longer_than_the_reply_room_is_cut();
+  test_a_state_over_state_max_gets_no_room();
+  test_a_redirect_has_a_location_and_no_body();
+  test_not_modified_has_no_length_and_keeps_the_connection();
+  test_pieces_several_to_a_pull_while_a_whole_one_fits();
+  test_a_failing_piece_fails_the_pull_and_ends_the_state();
+  test_a_body_short_of_or_past_its_length_fails();
+  test_a_replaced_or_dropped_reply_ends_its_state_once();
+  test_chunked_framing();
+  test_an_empty_chunked_body_is_only_the_last_chunk();
+  test_memory_released_once_sent();
+  test_memory_replaced_unsent_is_released_all_the_same();
+  test_a_stream_sends_its_head_alone_and_closes();
+  test_snapshot_rendered_live_from_the_queue();
   test_routes();
+  test_a_request_with_the_controllers_token_keeps_it_alive();
   test_event_stream();
   test_data_socket();
   return TEST_DONE();

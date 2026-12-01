@@ -1,20 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/*
- * io_scsi.h — ftio's SCSI seam: what Sancho needs from below to talk to
- * the scanner, so what a bare-metal port (the RP2350) implements. Find
- * and open the scanner, send one command, the flood's read queue, the
- * bus reset, and the clock that Sancho's waits and timeouts run on.
- *
- *   io_scsi_posix.c  Linux: SG_IO on /dev/sgN (Makefile)
- *   test/ftio_fake.c a scripted scanner for the tests (ft_fake)
- *
- * Everything that decides WHAT goes on the wire (CDBs, descriptors, the
- * loader-vs-microcode choice, the flood's line counting) stays above, in
- * Sancho (sancho/) and ft (ft/); this layer only moves the bytes and
- * reports how it went. It never prints and never exits: a failure comes
- * back as a code, and where there is more to say, the words go to the
- * caller's io_text_function. The host's own calls are in io_host.h.
- */
 #ifndef IO_SCSI_H
 #define IO_SCSI_H
 
@@ -24,100 +8,68 @@
 typedef int io_scanner_handle;
 #define IO_NO_SCANNER (-1)
 
-/* host -> device */
 #define IO_TO_DEVICE 0x80
-/* device -> host */
 #define IO_FROM_DEVICE 0x40
 
-/* How a command failed (io_send_command); io_error_text says more. */
-typedef enum io_result {
-  /* the OS refused it (SG_IO) */
-  IO_REJECTED = -1,
-  /* no answer in time */
+typedef enum io_command_failure {
+  IO_REJECTED_BY_OS = -1,
   IO_TIMED_OUT = -2,
-  /* it completed with an error (CHECK CONDITION, a host or driver
-   * failure) */
-  IO_COMPLETED_WITH_ERROR = -3,
-  /* the callers' own: a reply shorter than it must be */
-  IO_SHORT_REPLY = -4
-} io_result;
+  IO_COMPLETED_WITH_ERROR_STATUS = -3,
+  IO_SHORT_REPLY_FOUND_BY_CALLER = -4
+} io_command_failure;
 
-/* Takes what ftio has to say about a failure: one or more whole lines,
- * each ending in a newline. context is the caller's, passed on as it
- * came. The caller decides where it goes (ft prints it). */
-typedef void io_text_function(void* context, const char* text);
+typedef void io_failure_lines_function(void* caller_context,
+                                       const char* newline_ended_lines);
 
-/* The open scanner (IO_NO_SCANNER: none). */
-extern io_scanner_handle g_io_scanner;
+extern io_scanner_handle g_io_open_scanner_or_none;
 
-/* Once, before any command: 0, or -1 (what failed went to say). */
-int32_t io_scsi_init(io_text_function* say, void* context);
+int32_t io_scsi_init(io_failure_lines_function* say, void* context);
 
-/* How many candidates to probe: one with a --device path (io_host.h),
- * otherwise every one the transport knows. */
 uint32_t io_candidate_count(void);
 
-/* Opens candidate number index for the commands below. IO_NO_SCANNER
- * when it is absent, not the scanner's kind, or busy; a busy or
- * forbidden one, or one that is not what it should be, is told to
- * say. */
-io_scanner_handle io_open_candidate(uint32_t index, io_text_function* say,
-                                    void* context);
+io_scanner_handle io_open_candidate(
+  uint32_t candidate_index, io_failure_lines_function* say_busy_or_unusable,
+  void* context);
 void io_close_scanner(io_scanner_handle device);
 
-/* One command to g_io_scanner; dir IO_FROM_DEVICE / IO_TO_DEVICE, or 0
- * with data_length 0 (no data phase). Returns the bytes transferred, or
- * an io_result. */
-int32_t io_send_command(const uint8_t* cdb, int32_t cdb_length, uint8_t dir,
-                        uint8_t* data, uint32_t data_length,
-                        uint32_t timeout_ms);
-/* Same as io_send_command, but to device instead of g_io_scanner (used
- * while probing candidates, before one is known to be the scanner). */
-int32_t io_send_command_to(io_scanner_handle device, const uint8_t* cdb,
-                           int32_t cdb_length, uint8_t dir, uint8_t* data,
-                           uint32_t data_length, uint32_t timeout_ms);
-/* What a negative io_send_command code means, as ft prints it (the
- * last failure's details: errno, status, sense). */
-const char* io_error_text(int32_t code);
+typedef int32_t io_bytes_transferred_or_command_failure;
 
-/* The flood's queue: depth ReadExt-style data-in commands (cdb,
- * block_length bytes each) in flight at once, issued and reaped in
- * order by slot (seq % depth). Each slot owns its buffer. */
+io_bytes_transferred_or_command_failure io_send_command(
+  const uint8_t* cdb, int32_t cdb_length, uint8_t direction_or_zero_for_no_data,
+  uint8_t* data, uint32_t data_length_bytes, uint32_t timeout_ms);
+io_bytes_transferred_or_command_failure io_send_command_to_candidate(
+  io_scanner_handle candidate_device, const uint8_t* cdb, int32_t cdb_length,
+  uint8_t direction_or_zero_for_no_data, uint8_t* data,
+  uint32_t data_length_bytes, uint32_t timeout_ms);
+const char* io_describe_last_failure(int32_t negative_io_command_failure);
+
 typedef struct io_read_queue io_read_queue;
 typedef enum io_read_result {
-  /* a whole block */
   IO_READ_FULL = 0,
-  /* an underrun (normal: the host is ahead of the CCD) */
-  IO_READ_SHORT = 1,
+  IO_READ_UNDERRUN = 1,
   IO_READ_TIMEOUT = -2,
   IO_READ_ERROR = -3
 } io_read_result;
-/* NULL when it cannot open (why, if anything says, went to say). Every
- * later failure of the queue is told to the same say and context, as
- * lines that start with a newline ("\nflood read <seq>: ..."). */
-io_read_queue* io_read_queue_open(int32_t depth, const uint8_t cdb[10],
-                                  uint16_t block_length, uint32_t timeout_ms,
-                                  io_text_function* say, void* context);
-uint8_t* io_read_queue_buffer(io_read_queue* queue, int32_t slot);
-/* 0 queued, -1 refused ("flood issue <seq>: ..." went to say) */
-int32_t io_read_queue_issue(io_read_queue* queue, int32_t slot, long seq);
-/* Waits up to timeout_ms for the slot's command. IO_READ_SHORT: *got
- * bytes, maybe 0, never line data (Linux's empty read has 10).
- * IO_READ_TIMEOUT and IO_READ_ERROR may have told say why. */
-io_read_result io_read_queue_wait(io_read_queue* queue, int32_t slot, long seq,
-                                  uint32_t timeout_ms, uint32_t* got);
-/* Frees the queue; cancel: first cancel or drain what is still in
- * flight */
-void io_read_queue_close(io_read_queue* queue, int32_t cancel);
+io_read_queue* io_read_queue_open(int32_t commands_in_flight,
+                                  const uint8_t read_cdb[10],
+                                  uint16_t block_length_bytes,
+                                  uint32_t timeout_ms,
+                                  io_failure_lines_function* say_every_failure,
+                                  void* context);
+uint8_t* io_read_queue_buffer(io_read_queue* queue,
+                              int32_t sequence_modulo_depth);
+int32_t io_read_queue_issue(io_read_queue* queue, int32_t sequence_modulo_depth,
+                            long sequence_number);
+io_read_result io_read_queue_wait(io_read_queue* queue,
+                                  int32_t sequence_modulo_depth,
+                                  long sequence_number, uint32_t timeout_ms,
+                                  uint32_t* received_bytes_no_line_on_underrun);
+void io_read_queue_close(io_read_queue* queue, int32_t drain_in_flight_first);
 
-/* busreset: SCSI bus reset of the bus that hosts g_io_scanner (refused
- * when anything else is on it). Every step and the outcome go to say.
- * 0 issued, -1 not. */
-int32_t io_bus_reset(io_text_function* say, void* context);
+int32_t io_reset_bus_if_scanner_alone(io_failure_lines_function* say,
+                                      void* context);
 
-/* Monotonic milliseconds (wraps at 2^32) and a sleep: the clock of
- * every wait and timeout above the transport. */
-uint32_t io_now_ms(void);
+uint32_t io_monotonic_ms(void);
 void io_sleep_ms(uint32_t ms);
 
 #endif

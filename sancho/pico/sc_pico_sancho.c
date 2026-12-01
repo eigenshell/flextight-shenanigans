@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_pico_sancho.h. ftwebd.c's main and its helpers (check_file, the
- * pump, the tick) for the Pico; the routes as ftwebd's (/setup/microcode
- * its own, the rest Sancho's API). */
 #include "sc_pico_sancho.h"
 
 #include <inttypes.h>
@@ -44,26 +41,17 @@
 #include "sc_version.h"
 #include "sc_ws.h"
 
-/* the lamp every queue scan uses (ft's jobs) */
-#define QUEUE_LAMP 255
-/* a request body at its longest: the focus map's lines, focus.txt and
- * dmax.txt are a few KB (ftwebd's HTTP_BODY_MAX) */
-#define BODY_MAX (16 * 1024)
-/* the microcode image's route takes up to this (64 KiB) */
-#define UPLOAD_PATH "/setup/microcode"
-#define UPLOAD_BODY_MAX (64 * 1024)
-/* a kept connection with no request this long closes */
-#define IDLE_MS 30000
-/* the watchdog's checks per alive_ms, at least; at most a second apart */
-#define WATCHDOG_CHECKS_PER_ALIVE 10
-#define WATCHDOG_MS 1000
-/* the station's address looked at, and the status logged, this often */
-#define STATION_LOOK_MS 1000
-#define STATUS_LOG_MS 60000
-/* the mDNS name: sancho.local */
+#define QUEUE_SCAN_LAMP 255
+#define REQUEST_BODY_MAX_BYTES (16 * 1024)
+#define MICROCODE_UPLOAD_PATH "/setup/microcode"
+#define MICROCODE_UPLOAD_BODY_MAX_BYTES (64 * 1024)
+#define KEPT_CONNECTION_IDLE_CLOSE_MS 30000
+#define API_WATCHDOG_CHECKS_PER_ALIVE_MIN 10
+#define API_WATCHDOG_PERIOD_MAX_MS 1000
+#define STATION_LOOK_PERIOD_MS 1000
+#define STATUS_LOG_PERIOD_MS 60000
 #define MDNS_HOST "sancho"
-/* the redirect's Location at its longest */
-#define LOCATION_MAX 320
+#define REDIRECT_LOCATION_MAX_BYTES 320
 
 static ft_lens g_lens;
 static sc_ledger g_ledger;
@@ -82,12 +70,9 @@ static uint32_t queue_clock(void* context) {
   return now_ms();
 }
 
-/* --- the scanner's own files */
-
-/* focus.txt and dmax.txt checked by libft's parsers before a PUT is kept
- * (sc_api's check_file) */
-static int32_t check_file(void* context, const char* name, const char* text,
-                          size_t n, char* reason) {
+static int32_t check_scanner_file_text(void* context, const char* name,
+                                       const char* text, size_t n,
+                                       char* reason) {
   ft_err error;
   int32_t result;
   (void)context;
@@ -102,9 +87,7 @@ static int32_t check_file(void* context, const char* name, const char* text,
   return result != 0 ? -1 : 0;
 }
 
-/* focus.txt from the store (read once at start), else the built-in
- * curve */
-static void load_lens(void) {
+static void load_lens_or_default(void) {
   uint32_t length = 0;
   const uint8_t* text = sc_pico_store_find("focus.txt", &length);
   ft_err error;
@@ -121,18 +104,16 @@ static void load_lens(void) {
   sc_pico_log("sancho: focus.txt: this scanner's fit");
 }
 
-/* sc_focusmap_store: the whole text into the store (formatted on the
- * heap for the write: Sancho keeps no copy) */
 static int32_t store_focusmap(void* context, const ft_focusmap* map) {
   (void)context;
-  char* text = malloc(FT_FOCUSMAP_TEXT_MAX);
+  char* text = malloc(FT_FOCUSMAP_TEXT_BYTES);
   if(text == NULL) {
     sc_pico_log("sancho: the focus map is not stored (out of memory)");
     return -1;
   }
-  size_t length = ft_format_focusmap(map, text, FT_FOCUSMAP_TEXT_MAX);
+  size_t length = ft_format_focusmap(map, text, FT_FOCUSMAP_TEXT_BYTES);
   int32_t written =
-    length < FT_FOCUSMAP_TEXT_MAX
+    length < FT_FOCUSMAP_TEXT_BYTES
       ? sc_pico_store_write("focusmap", (const uint8_t*)text, length)
       : -1;
   free(text);
@@ -149,38 +130,30 @@ static void load_focusmap(void) {
     sc_focusmap_load(&g_focusmap, (const char*)text, length, reason);
   if(text == NULL) {
     sc_pico_log("sancho: no focus map yet");
-  } else if(origin == SC_FOCUSMAP_CORRUPT) {
+  } else if(origin == SC_FOCUSMAP_CORRUPT_STARTED_EMPTY) {
     sc_pico_log("sancho: the focus map is corrupt (%s): an empty one", reason);
   } else {
     sc_pico_log("sancho: the focus map loaded");
   }
 }
 
-/* --- the executor's helpers */
-
-/* the watchdog: no page alive, the ring's unsaved data goes */
-static void drop_data(void* context) {
+static void drop_unsaved_data_when_no_page_alive(void* context) {
   (void)context;
-  sc_data_drop(outputs_data());
+  sc_data_drop(outputs_data_ring());
 }
 
-/* sc_data: a push nobody read for SC_DATA_READER_TIMEOUT_MS; the task
- * stops as the page's Stop would */
-static void stop_unread(void* context, uint32_t task) {
+static void stop_task_with_no_reader(void* context, uint32_t task) {
   (void)context;
   sc_pico_log("sancho: task %" PRIu32 ": no reader: it stops", task);
   sc_queue_delete(&g_queue, task);
 }
 
-/* the initiator's idle hook: nothing (core 1 waits for the target; core
- * 0 feeds the watchdog on its own) */
-static void bus_idle(void* context) { (void)context; }
-
-/* --- the routes */
+static void ignore_bus_idle(void* context) { (void)context; }
 
 static int check_length(const char* path, uint64_t length) {
-  if(length > UPLOAD_BODY_MAX ||
-     (length > BODY_MAX && strcmp(path, UPLOAD_PATH) != 0)) {
+  if(length > MICROCODE_UPLOAD_BODY_MAX_BYTES ||
+     (length > REQUEST_BODY_MAX_BYTES &&
+      strcmp(path, MICROCODE_UPLOAD_PATH) != 0)) {
     return 413;
   }
   return 0;
@@ -196,7 +169,6 @@ static void body_give(void* context, char* body) {
   free(body);
 }
 
-/* /setup/microcode: GET a viewer's, POST the controller's */
 static void route_microcode(const sc_conn_request* request,
                             sc_api_reply* reply) {
   const sc_http_request* head = request->head;
@@ -219,38 +191,40 @@ static void route_microcode(const sc_conn_request* request,
       sc_api_reply_error(reply, 403, "not the controller");
       return;
   }
-  sc_pico_scanner_post_microcode(reply, request->body, request->body_length,
-                                 sc_queue_has_job(&g_queue));
+  sc_pico_scanner_store_and_upload_microcode(
+    reply, request->body, request->body_length, sc_queue_has_job(&g_queue));
 }
 
 static sc_api_route_result route(void* context, const sc_conn_request* request,
                                  sc_api_reply* reply) {
   (void)context;
   const sc_http_request* head = request->head;
-  if(strcmp(head->path, UPLOAD_PATH) == 0) {
+  if(strcmp(head->decoded_path, MICROCODE_UPLOAD_PATH) == 0) {
     route_microcode(request, reply);
     return SC_API_REPLIED;
   }
   sc_api_request api_request = {
-    head->method,       head->path,          head->query,
+    head->method,       head->decoded_path,  head->raw_query,
     head->token,        head->if_none_match, head->last_event_id,
     head->is_websocket, request->body,       request->body_length};
   return sc_api_route(&g_api, &api_request, reply);
 }
 
-/* --- port 80 on the station: a redirect to https */
+static void copy_host_without_port(char* host, size_t host_capacity,
+                                   const char* host_header) {
+  snprintf(host, host_capacity, "%s", host_header);
+  char* colon = strchr(host, ':');
+  if(colon != NULL) *colon = '\0';
+}
 
 static void answer_redirect(void* context, const sc_pico_http_request* request,
                             const uint8_t* body, sc_setup_reply* reply) {
-  static char location[LOCATION_MAX];
-  char host[LOCATION_MAX / 2];
+  static char location[REDIRECT_LOCATION_MAX_BYTES];
+  char host[REDIRECT_LOCATION_MAX_BYTES / 2];
   (void)context;
   (void)body;
-  /* the Host without its port; none: the station's address */
-  snprintf(host, sizeof host, "%s", request->host);
-  char* colon = strchr(host, ':');
-  if(colon != NULL) *colon = '\0';
-  struct netif* station = sc_pico_wifi_station();
+  copy_host_without_port(host, sizeof host, request->host_or_empty);
+  struct netif* station = sc_pico_wifi_addressed_station_or_null();
   if(host[0] == '\0' && station != NULL)
     snprintf(host, sizeof host, "%s", ip4addr_ntoa(netif_ip4_addr(station)));
   snprintf(location, sizeof location, "https://%s%s", host, request->path);
@@ -265,11 +239,7 @@ static void answer_redirect(void* context, const sc_pico_http_request* request,
 static const sc_pico_http_site redirect_site = {NULL, answer_redirect, NULL,
                                                 NULL};
 
-/* --- the loop's steps */
-
-/* every change of the queue as a "queue" event; the focus map stored at
- * each job's end (ftwebd.c's pump) */
-static void pump(void) {
+static void publish_queue_changes(void) {
   static uint64_t seen;
   static uint32_t newest_id;
   static bool has_pumped, had_job;
@@ -290,31 +260,34 @@ static void pump(void) {
   had_job = has_job;
 }
 
-/* the API's watchdog: every alive_ms / 10, at most a second apart */
-static void tick(uint32_t now) {
+static void tick_api_watchdog(uint32_t now) {
   static uint32_t last_ms;
   static bool has_ticked;
-  uint32_t period_ms = sc_api_alive_ms(&g_api) / WATCHDOG_CHECKS_PER_ALIVE;
-  if(period_ms > WATCHDOG_MS) period_ms = WATCHDOG_MS;
+  uint32_t period_ms =
+    sc_api_alive_ms(&g_api) / API_WATCHDOG_CHECKS_PER_ALIVE_MIN;
+  if(period_ms > API_WATCHDOG_PERIOD_MAX_MS) {
+    period_ms = API_WATCHDOG_PERIOD_MAX_MS;
+  }
   if(has_ticked && now - last_ms < period_ms) return;
   has_ticked = true;
   last_ms = now;
-  sc_api_tick(&g_api);
+  sc_api_run_watchdog(&g_api);
 }
 
-/* the station's address: the certificate names it, mDNS answers on it */
 static void look_at_station(uint32_t now) {
   static uint32_t looked_ms;
   static uint32_t address;
   static bool is_mdns_on;
-  if(now - looked_ms < STATION_LOOK_MS) return;
+  if(now - looked_ms < STATION_LOOK_PERIOD_MS) return;
   looked_ms = now;
-  struct netif* station = sc_pico_wifi_station();
+  struct netif* station = sc_pico_wifi_addressed_station_or_null();
   if(station == NULL) return;
   uint32_t current = ip4_addr_get_u32(netif_ip4_addr(station));
   if(current == 0 || current == address) return;
   address = current;
-  if(sc_pico_tls_cover(current)) sc_pico_server_drop_handshakes();
+  if(sc_pico_tls_recertify_for_station(current)) {
+    sc_pico_server_drop_handshakes();
+  }
   if(is_mdns_on == false) {
     is_mdns_on = mdns_resp_add_netif(station, MDNS_HOST) == ERR_OK;
     if(is_mdns_on == false) sc_pico_log("sancho: no mDNS name");
@@ -327,62 +300,61 @@ static void look_at_station(uint32_t now) {
 
 static void log_status(uint32_t now) {
   static uint32_t logged_ms;
-  if(now - logged_ms < STATUS_LOG_MS) return;
+  if(now - logged_ms < STATUS_LOG_PERIOD_MS) return;
   logged_ms = now;
   sc_pico_log(
     "status: heap free %u, stack core0 %u/%u core1 %u/%u, "
     "https %u in use %u waiting",
-    (unsigned)sc_pico_heap_free(), (unsigned)sc_pico_core0_stack_used(),
-    (unsigned)SC_PICO_CORE0_STACK_BYTES, (unsigned)sc_pico_core1_stack_used(),
-    (unsigned)SC_PICO_CORE1_STACK_BYTES, (unsigned)sc_pico_server_in_use(),
-    (unsigned)sc_pico_server_waiting());
+    (unsigned)sc_pico_heap_free_bytes(),
+    (unsigned)sc_pico_core0_stack_peak_bytes(),
+    (unsigned)SC_PICO_CORE0_STACK_BYTES,
+    (unsigned)sc_pico_core1_stack_peak_bytes(),
+    (unsigned)SC_PICO_CORE1_STACK_BYTES,
+    (unsigned)sc_pico_server_connections_in_use(),
+    (unsigned)sc_pico_server_connections_waiting());
 }
-
-/* --- the public functions */
 
 void sc_pico_sancho_setup(void) {
   if(sc_pico_store_open() != 0)
     sc_pico_log("sancho: flash below 4 MB: no store, nothing is kept");
-  if(sc_pico_flash_open(&g_data_flash) != 0)
+  if(sc_pico_flash_open_data_partition(&g_data_flash) != 0)
     sc_pico_log("sancho: flash below 4 MB: no microcode store");
   if(sc_pico_tls_init() != 0) {
     sc_pico_log("sancho: no HTTPS: the page is not served");
     return;
   }
-  load_lens();
+  load_lens_or_default();
 
-  /* the initiator on the board's pins (Part G: not on a real bus yet) */
-  const sc_pico_scsi_bus_ops* bus = sc_pico_scsi_bus_open(bus_idle);
+  const sc_pico_scsi_bus_ops* bus = sc_pico_scsi_bus_open(ignore_bus_idle);
   sc_pico_scsi_init(bus);
   io_scsi_pico_start(bus);
 
-  /* this run's id, random: the page tells a new run's events from an
-   * earlier run's by it */
-  uint32_t boot = get_rand_32();
-  sc_events_init(&g_events, boot);
+  uint32_t boot_run_id = get_rand_32();
+  sc_events_init(&g_events, boot_run_id);
   sc_events_set_wake(&g_events, sc_pico_runtime_wake, NULL);
   outputs_config outputs;
-  outputs.abort = &g_queue.abort;
-  outputs.events = &g_events;
+  outputs.running_scan_abort_flag = &g_queue.abort;
+  outputs.progress_line_events = &g_events;
   outputs_init(&outputs);
-  sc_data_set_wake(outputs_data(), sc_pico_runtime_wake, NULL);
-  sc_ledger_init(&g_ledger, boot);
+  sc_data_set_wake(outputs_data_ring(), sc_pico_runtime_wake, NULL);
+  sc_ledger_init(&g_ledger, boot_run_id);
   load_focusmap();
   sc_pico_scanner_init(&g_data_flash, outputs_message, &g_events);
 
   sc_queue_config config;
   memset(&config, 0, sizeof config);
   config.lens = &g_lens;
-  config.lamp = QUEUE_LAMP;
-  config.first_hold_ms = SC_PICO_SCANNER_FIRST_HOLD_MS;
+  config.lamp = QUEUE_SCAN_LAMP;
+  config.first_hold_ms = SC_PICO_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
   config.outputs = outputs_for_queue();
   config.scanner = sc_pico_scanner_for_queue();
   config.ledger = &g_ledger;
-  config.now_ms = queue_clock;
+  config.monotonic_ms_or_null = queue_clock;
   config.message = outputs_message;
   config.changed = sc_pico_runtime_wake;
   sc_queue_init(&g_queue, &config);
-  sc_data_watch(outputs_data(), queue_clock, stop_unread, NULL);
+  sc_data_watch(outputs_data_ring(), queue_clock, stop_task_with_no_reader,
+                NULL);
 
   sc_api_config api;
   memset(&api, 0, sizeof api);
@@ -391,24 +363,23 @@ void sc_pico_sancho_setup(void) {
   api.focusmap = &g_focusmap;
   api.events = &g_events;
   api.platform = sc_pico_platform();
-  api.alive_ms = SC_SESSION_ALIVE_MS;
+  api.controller_alive_ms = SC_SESSION_ALIVE_MS;
   api.version = SC_VERSION;
-  api.check_file = check_file;
-  api.data = outputs_data();
-  api.ping_ms = SC_API_SOCKET_PING_MS;
-  api.gone = drop_data;
+  api.check_file = check_scanner_file_text;
+  api.data_ring = outputs_data_ring();
+  api.data_socket_ping_ms = SC_API_SOCKET_PING_MS;
+  api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_alive;
   sc_api_init(&g_api, &api);
 
   memset(&g_conn, 0, sizeof g_conn);
   g_conn.api = &g_api;
   g_conn.route = route;
-  g_conn.check_length = check_length;
-  g_conn.body_take = body_take;
-  g_conn.body_give = body_give;
+  g_conn.body_refusal_status_or_0 = check_length;
+  g_conn.take_body_memory_or_null = body_take;
+  g_conn.give_body_memory = body_give;
   g_conn.websocket_reply = sc_ws_handshake_reply;
-  g_conn.idle_ms = IDLE_MS;
+  g_conn.idle_close_ms = KEPT_CONNECTION_IDLE_CLOSE_MS;
 
-  /* core 1: the executor; its first job opens the scanner */
   if(sc_queue_start(&g_queue) != 0) {
     sc_pico_log("sancho: the executor did not start");
     return;
@@ -426,12 +397,12 @@ void sc_pico_sancho_setup(void) {
               SC_STAMP, (unsigned)SC_PICO_SERVER_PORT);
 }
 
-bool sc_pico_sancho_poll(void) {
+bool sc_pico_sancho_poll_is_busy(void) {
   if(g_is_running == false) return false;
   uint32_t now = now_ms();
-  bool is_busy = sc_pico_server_poll(now);
-  tick(now);
-  pump();
+  bool is_busy = sc_pico_server_poll_is_busy(now);
+  tick_api_watchdog(now);
+  publish_queue_changes();
   look_at_station(now);
   log_status(now);
   return is_busy;

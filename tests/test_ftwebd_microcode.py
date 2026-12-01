@@ -1,29 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The microcode step's server side (setup spec Part C, plan seam S4) on
-ftwebd_fake: GET/POST /setup/microcode, the stored image in the state
-folder, its upload to a scanner in its loader (the fake's loader-up
-persona) and again at the next start. The image is synthetic, its hash
-on ftwebd_fake's test-only list (sancho/server/microcode.c); no
-MICROCOD file is ever used here."""
 import hashlib
 import json
 import urllib.error
 import urllib.request
 
-from test_ftwebd import Stream, binary, fake, sweep  # noqa: F401 (fixture)
+from test_ftwebd import EventStream, binary, fake, sweep  # noqa: F401
 
-# byte i = ((i * 7 + 3) XOR (i >> 8)) & 0xff, 64 KiB (libft's
-# test_microcode.c makes the same)
 SYNTHETIC = bytes((((i * 7 + 3) ^ (i >> 8)) & 0xff) for i in range(65536))
-# pinned: the hash on ftwebd_fake's test list
-SYNTHETIC_SHA256 = \
+SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST = \
     "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4"
-STORED = {"sha256": SYNTHETIC_SHA256, "version": "synthetic (tests only)",
+STORED = {"sha256": SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST, "version": "synthetic (tests only)",
           "models": "ftio's fake scanner"}
 
 
 def post(s, data, token=None):
-    """POST the bytes to /setup/microcode: (code, JSON)"""
     r = urllib.request.Request(
         "http://127.0.0.1:%d/setup/microcode" % s.port, data=data,
         method="POST",
@@ -44,15 +34,22 @@ def state(s):
     return body
 
 
-def test_loader_gets_the_stored_image(binary, tmp_path):
-    """a loader and nothing stored: the page's step; the file checked,
-    stored, uploaded; the next start uploads the stored image itself"""
-    assert hashlib.sha256(SYNTHETIC).hexdigest() == SYNTHETIC_SHA256
+def state_once_upload_ends_asked_on_each_changed_microcode_event(s, ev):
+    while True:
+        ev.until(lambda e: e[1:] == ("changed", "microcode"))
+        b = state(s)
+        if b["state"] != "uploading":
+            return b
+
+
+def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
+        binary, tmp_path):
+    assert hashlib.sha256(SYNTHETIC).hexdigest() == \
+        SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST
     s = fake(binary, tmp_path, devs="loader-up")
     try:
         assert state(s) == {"scanner": "loader", "stored": None,
                             "state": "idle", "error": None}
-        # the controller's: no token 401
         assert post(s, SYNTHETIC, token="")[0] == 401
         s.claim()
         assert post(s, SYNTHETIC[:-1]) == (400, {"error": "size",
@@ -63,32 +60,22 @@ def test_loader_gets_the_stored_image(binary, tmp_path):
             "error": "unknown",
             "sha256": hashlib.sha256(other).hexdigest()})
         assert not (tmp_path / "state" / "MICROCOD.3XX").exists()
-        # the page waits on the event stream, never on a clock: each
-        # change of the state is an event "changed", data "microcode"
-        ev = Stream(s)
+        ev = EventStream(s)
         code, body = post(s, SYNTHETIC)
         assert (code, body) == (202, {"stored": STORED, "uploading": True})
         assert (tmp_path / "state" / "MICROCOD.3XX").read_bytes() == SYNTHETIC
-        up = None
-        while up is None:
-            ev.until(lambda e: e[1:] == ("changed", "microcode"))
-            b = state(s)
-            if b["state"] != "uploading":
-                up = b
+        up = state_once_upload_ends_asked_on_each_changed_microcode_event(s, ev)
         ev.close()
         assert up == {"scanner": "microcode", "stored": STORED,
                       "state": "idle", "error": None}
         assert "microcode: the stored image" in s.output()
         assert "microcode running" in s.output()
-        # the microcode answers now: a replace only stores, nothing sent
-        sent = len(s.cdb())
+        cdbs_sent_before_the_replace = len(s.cdb())
         assert post(s, SYNTHETIC) == (202, {"stored": STORED,
                                             "uploading": False})
-        assert len(s.cdb()) == sent
+        assert len(s.cdb()) == cdbs_sent_before_the_replace
     finally:
         s.close()
-    # the next start (the fake back in its loader): the stored image goes
-    # up before the page asks
     s = fake(binary, tmp_path, devs="loader-up")
     try:
         assert "microcode: the stored image" in s.output()
@@ -99,9 +86,8 @@ def test_loader_gets_the_stored_image(binary, tmp_path):
         s.close()
 
 
-def test_refused_during_a_job(binary, tmp_path):
-    """a task waiting at the head of the queue: 409, nothing stored; a
-    bad stored file is not used at start"""
+def test_refused_during_a_job_and_a_bad_stored_file_unused_at_start(
+        binary, tmp_path):
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "MICROCOD.3XX").write_bytes(b"\x02" * 65536)
     s = fake(binary, tmp_path)
@@ -121,8 +107,8 @@ def test_refused_during_a_job(binary, tmp_path):
         s.close()
 
 
-def test_no_scanner_says_why(binary, tmp_path):
-    """nothing answers: the image is stored, the try fails and says why"""
+def test_no_scanner_stores_the_image_and_says_why_the_try_failed(
+        binary, tmp_path):
     s = fake(binary, tmp_path, devs="none")
     try:
         assert state(s)["scanner"] == "none"

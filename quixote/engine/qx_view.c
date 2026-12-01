@@ -1,75 +1,53 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_view: the review's large view, laid out (qx_view.h). */
 #include "qx_view.h"
 
 #include <math.h>
 
-/* JavaScript's Math.PI: the double nearest pi (C99 has no M_PI) */
-#define PI 3.141592653589793
-/* the view's margin around the frame: of its long side */
-#define MARGIN 0.12
-/* a phone's bed: of the window's height, and at most (CSS px) */
-#define PHONE_BED_SHARE 0.66
-#define PHONE_BED_MOST 640.0
-/* how near an edge the pointer grabs it; a crop's least side (CSS px) */
-#define GRAB_CSS 10.0
-#define LEAST_CSS 24.0
-/* a canvas's size as it keeps it: an HTML unsigned long's largest, and
- * its defaults (taken for a size out of range) */
-#define CANVAS_MOST 2147483647.0
-#define CANVAS_DEFAULT_WIDTH 300.0
-#define CANVAS_DEFAULT_HEIGHT 150.0
-/* 2 to the 32: WebIDL's unsigned long wraps at it */
-#define TWO_TO_32 4294967296.0
+#include "qx_plan.h"
 
-/* JavaScript's Math.round: the nearest whole number, halves up (-2.5 to
- * -2); NaN, the infinities and the zeros as they are, -0 for -0.5 to 0.
- * x - floor(x) is exact for a double (no bits are lost), so the halves
- * are found exactly. */
-static double js_round(double x) {
-  if(isnan(x) || isinf(x) || x == 0) return x;
-  double whole = floor(x);
-  double rounded = x - whole >= 0.5 ? whole + 1 : whole;
-  return rounded == 0 && x < 0 ? -0.0 : rounded;
-}
+#define JS_MATH_PI 3.141592653589793
+#define MARGIN_SHARE_OF_FRAME_LONG_SIDE 0.12
+#define PHONE_BED_SHARE_OF_WINDOW_HEIGHT 0.66
+#define PHONE_BED_MOST_CSS_PX 640.0
+#define GRAB_DISTANCE_CSS_PX 10.0
+#define LEAST_CROP_SIDE_CSS_PX 24.0
+#define HTML_CANVAS_LARGEST_SIZE_PX 2147483647.0
+#define HTML_CANVAS_DEFAULT_WIDTH_PX 300.0
+#define HTML_CANVAS_DEFAULT_HEIGHT_PX 150.0
+#define WEBIDL_UNSIGNED_LONG_WRAPS_AT 4294967296.0
 
-/* JavaScript's Math.min: NaN if either is, -0 below +0 */
-static double js_min(double a, double b) {
+static double js_math_min(double a, double b) {
   if(isnan(a) || isnan(b)) return NAN;
   if(a == b) return signbit(a) ? a : b;
   return a < b ? a : b;
 }
 
-/* JavaScript's Math.max: NaN if either is, +0 above -0 */
-static double js_max(double a, double b) {
+static double js_math_max(double a, double b) {
   if(isnan(a) || isnan(b)) return NAN;
   if(a == b) return signbit(a) ? b : a;
   return a > b ? a : b;
 }
 
-/* JavaScript's truthiness of a number: not 0, -0 or NaN */
-static bool js_truthy(double x) { return x != 0 && !isnan(x); }
-
-/* the size a canvas keeps when given x: WebIDL's unsigned long (the
- * whole part, wrapped at 2^32; NaN and the infinities: 0), then HTML's
- * reflection (above 2^31 - 1: the default) */
-static double canvas_size(double x, double default_size) {
-  if(isnan(x) || isinf(x)) return 0;
-  double wrapped = fmod(trunc(x), TWO_TO_32);
-  if(wrapped < 0) wrapped += TWO_TO_32;
-  /* fmod keeps -0 for -0: the size is +0 */
-  if(wrapped == 0) return 0;
-  return wrapped > CANVAS_MOST ? default_size : wrapped;
+static double js_remainder(double dividend, double divisor) {
+  return fmod(dividend, divisor);
 }
 
-/* the turn by degrees as the old page's rot made it: cos and sin of the
- * angle, each rounded to a whole number, into m (row by row) */
-static void turn_matrix(double degrees, double m[4]) {
-  double angle = (degrees * PI) / 180;
-  double cosine = js_round(cos(angle));
-  double sine = js_round(sin(angle));
-  /* rot's dx * c - dy * s is dx * c + dy * (-s) to the bit: negating is
-   * exact, and a - b is a + (-b) in IEEE arithmetic, zeros' signs too */
+static bool js_truthy(double x) { return x != 0 && !isnan(x); }
+
+static double without_minus_zero(double x) { return x == 0 ? 0 : x; }
+
+static double canvas_size_as_html_keeps_it(double x, double default_size) {
+  if(isnan(x) || isinf(x)) return 0;
+  double wrapped = fmod(trunc(x), WEBIDL_UNSIGNED_LONG_WRAPS_AT);
+  if(wrapped < 0) wrapped += WEBIDL_UNSIGNED_LONG_WRAPS_AT;
+  wrapped = without_minus_zero(wrapped);
+  return wrapped > HTML_CANVAS_LARGEST_SIZE_PX ? default_size : wrapped;
+}
+
+static void fill_turn_matrix_rounded_as_rot_did(double degrees, double m[4]) {
+  double angle = (degrees * JS_MATH_PI) / 180;
+  double cosine = qx_plan_js_math_round(cos(angle));
+  double sine = qx_plan_js_math_round(sin(angle));
   m[0] = cosine;
   m[1] = -sine;
   m[2] = sine;
@@ -78,88 +56,100 @@ static void turn_matrix(double degrees, double m[4]) {
 
 qx_view qx_view_make(const qx_view_input* input) {
   qx_view view;
-  double frame_long = js_max(input->frame_width, input->frame_height);
-  double margin = MARGIN * frame_long;
-  double frame_right = input->frame_x + input->frame_width + margin;
-  double frame_bottom = input->frame_y + input->frame_height + margin;
-  double image_width = input->has_image ? input->image_width : frame_right;
-  double image_height = input->has_image ? input->image_height : frame_bottom;
-  view.x = js_max(0, input->frame_x - margin);
-  view.y = js_max(0, input->frame_y - margin);
-  view.width = js_min(image_width, frame_right) - view.x;
-  view.height = js_min(image_height, frame_bottom) - view.y;
+  double frame_long =
+    js_math_max(input->frame_width_strip_px, input->frame_height_strip_px);
+  double margin = MARGIN_SHARE_OF_FRAME_LONG_SIDE * frame_long;
+  double frame_right =
+    input->frame_x_strip_px + input->frame_width_strip_px + margin;
+  double frame_bottom =
+    input->frame_y_strip_px + input->frame_height_strip_px + margin;
+  double image_width =
+    input->has_strip_image ? input->image_width_strip_px : frame_right;
+  double image_height =
+    input->has_strip_image ? input->image_height_strip_px : frame_bottom;
+  view.x_strip_px = js_math_max(0, input->frame_x_strip_px - margin);
+  view.y_strip_px = js_math_max(0, input->frame_y_strip_px - margin);
+  view.width_strip_px = js_math_min(image_width, frame_right) - view.x_strip_px;
+  view.height_strip_px =
+    js_math_min(image_height, frame_bottom) - view.y_strip_px;
 
-  /* JavaScript's r % 180 is C's fmod (the dividend's sign, NaN alike) */
-  bool is_turned = js_truthy(fmod(input->turn, 180));
-  view.turned_width = is_turned ? view.height : view.width;
-  view.turned_height = is_turned ? view.width : view.height;
+  bool is_turned = js_truthy(js_remainder(input->turn_degrees_clockwise, 180));
+  view.turned_width_strip_px =
+    is_turned ? view.height_strip_px : view.width_strip_px;
+  view.turned_height_strip_px =
+    is_turned ? view.width_strip_px : view.height_strip_px;
 
-  double ratio = input->pixel_ratio;
-  double bed_width = js_round(input->bed_width * ratio);
-  double bed_css_height =
-    input->is_wide
-      ? input->bed_height
-      : js_min(input->window_height * PHONE_BED_SHARE, PHONE_BED_MOST);
-  double bed_height = js_round(bed_css_height * ratio);
-  view.scale =
-    js_min(bed_width / view.turned_width, bed_height / view.turned_height);
+  double ratio = input->canvas_px_per_css_px;
+  double bed_width = qx_plan_js_math_round(input->bed_width_css_px * ratio);
+  double bed_css_height = input->is_wider_than_a_phone
+                            ? input->bed_height_css_px
+                            : js_math_min(input->window_height_css_px *
+                                            PHONE_BED_SHARE_OF_WINDOW_HEIGHT,
+                                          PHONE_BED_MOST_CSS_PX);
+  double bed_height = qx_plan_js_math_round(bed_css_height * ratio);
+  view.canvas_px_per_strip_px =
+    js_math_min(bed_width / view.turned_width_strip_px,
+                bed_height / view.turned_height_strip_px);
 
-  view.canvas_width =
-    canvas_size(js_round(view.turned_width * view.scale), CANVAS_DEFAULT_WIDTH);
-  view.canvas_height = canvas_size(js_round(view.turned_height * view.scale),
-                                   CANVAS_DEFAULT_HEIGHT);
-  view.edge = js_round(view.scale * frame_long);
-  view.grab = GRAB_CSS * ratio;
-  view.least = LEAST_CSS * ratio;
+  view.canvas_width_px = canvas_size_as_html_keeps_it(
+    qx_plan_js_math_round(view.turned_width_strip_px *
+                          view.canvas_px_per_strip_px),
+    HTML_CANVAS_DEFAULT_WIDTH_PX);
+  view.canvas_height_px = canvas_size_as_html_keeps_it(
+    qx_plan_js_math_round(view.turned_height_strip_px *
+                          view.canvas_px_per_strip_px),
+    HTML_CANVAS_DEFAULT_HEIGHT_PX);
+  view.print_edge_canvas_px =
+    qx_plan_js_math_round(view.canvas_px_per_strip_px * frame_long);
+  view.grab_distance_canvas_px = GRAB_DISTANCE_CSS_PX * ratio;
+  view.least_crop_side_canvas_px = LEAST_CROP_SIDE_CSS_PX * ratio;
 
-  /* the turn is about the view's centre, on the strip and the canvas */
-  double strip_x = view.x + view.width / 2;
-  double strip_y = view.y + view.height / 2;
-  double canvas_x = view.canvas_width / 2;
-  double canvas_y = view.canvas_height / 2;
+  double view_centre_strip_x = view.x_strip_px + view.width_strip_px / 2;
+  double view_centre_strip_y = view.y_strip_px + view.height_strip_px / 2;
+  double canvas_centre_x = view.canvas_width_px / 2;
+  double canvas_centre_y = view.canvas_height_px / 2;
 
-  /* toScreen: turned, then scaled, then onto the canvas's centre */
-  view.to_screen.from_x = strip_x;
-  view.to_screen.from_y = strip_y;
-  view.to_screen.by = 1;
-  turn_matrix(input->turn, view.to_screen.m);
-  view.to_screen.scale = view.scale;
-  view.to_screen.to_x = canvas_x;
-  view.to_screen.to_y = canvas_y;
+  view.strip_to_canvas.from_x = view_centre_strip_x;
+  view.strip_to_canvas.from_y = view_centre_strip_y;
+  view.strip_to_canvas.by = 1;
+  fill_turn_matrix_rounded_as_rot_did(input->turn_degrees_clockwise,
+                                      view.strip_to_canvas.m);
+  view.strip_to_canvas.scale = view.canvas_px_per_strip_px;
+  view.strip_to_canvas.to_x = canvas_centre_x;
+  view.strip_to_canvas.to_y = canvas_centre_y;
 
-  /* toStrip: scaled down first, turned back (rot by -r), then onto the
-   * view's centre */
-  view.to_strip.from_x = canvas_x;
-  view.to_strip.from_y = canvas_y;
-  view.to_strip.by = view.scale;
-  turn_matrix(-input->turn, view.to_strip.m);
-  view.to_strip.scale = 1;
-  view.to_strip.to_x = strip_x;
-  view.to_strip.to_y = strip_y;
+  view.canvas_to_strip.from_x = canvas_centre_x;
+  view.canvas_to_strip.from_y = canvas_centre_y;
+  view.canvas_to_strip.by = view.canvas_px_per_strip_px;
+  fill_turn_matrix_rounded_as_rot_did(-input->turn_degrees_clockwise,
+                                      view.canvas_to_strip.m);
+  view.canvas_to_strip.scale = 1;
+  view.canvas_to_strip.to_x = view_centre_strip_x;
+  view.canvas_to_strip.to_y = view_centre_strip_y;
   return view;
 }
 
 int qx_view_input_read(const double* numbers, size_t count,
                        qx_view_input* input) {
   if(count != QX_VIEW_INPUTS) return -1;
-  input->frame_x = numbers[0];
-  input->frame_y = numbers[1];
-  input->frame_width = numbers[2];
-  input->frame_height = numbers[3];
-  input->turn = numbers[4];
-  input->has_image = numbers[5] != 0;
-  input->image_width = numbers[6];
-  input->image_height = numbers[7];
-  input->bed_width = numbers[8];
-  input->bed_height = numbers[9];
-  input->window_height = numbers[10];
-  input->is_wide = numbers[11] != 0;
-  input->pixel_ratio = numbers[12];
+  input->frame_x_strip_px = numbers[0];
+  input->frame_y_strip_px = numbers[1];
+  input->frame_width_strip_px = numbers[2];
+  input->frame_height_strip_px = numbers[3];
+  input->turn_degrees_clockwise = numbers[4];
+  input->has_strip_image = numbers[5] != 0;
+  input->image_width_strip_px = numbers[6];
+  input->image_height_strip_px = numbers[7];
+  input->bed_width_css_px = numbers[8];
+  input->bed_height_css_px = numbers[9];
+  input->window_height_css_px = numbers[10];
+  input->is_wider_than_a_phone = numbers[11] != 0;
+  input->canvas_px_per_css_px = numbers[12];
   return 0;
 }
 
-/* a map's numbers in its fields' order; the next free place */
-static double* write_map(const qx_view_map* map, double* numbers) {
+static double* write_map_returning_next_free(const qx_view_map* map,
+                                             double* numbers) {
   const double fields[] = {map->from_x, map->from_y, map->by,   map->m[0],
                            map->m[1],   map->m[2],   map->m[3], map->scale,
                            map->to_x,   map->to_y};
@@ -169,21 +159,21 @@ static double* write_map(const qx_view_map* map, double* numbers) {
 }
 
 void qx_view_write(const qx_view* view, double numbers[QX_VIEW_NUMBERS]) {
-  const double fields[] = {view->x,
-                           view->y,
-                           view->width,
-                           view->height,
-                           view->turned_width,
-                           view->turned_height,
-                           view->scale,
-                           view->canvas_width,
-                           view->canvas_height,
-                           view->edge,
-                           view->grab,
-                           view->least};
+  const double fields[] = {view->x_strip_px,
+                           view->y_strip_px,
+                           view->width_strip_px,
+                           view->height_strip_px,
+                           view->turned_width_strip_px,
+                           view->turned_height_strip_px,
+                           view->canvas_px_per_strip_px,
+                           view->canvas_width_px,
+                           view->canvas_height_px,
+                           view->print_edge_canvas_px,
+                           view->grab_distance_canvas_px,
+                           view->least_crop_side_canvas_px};
   double* at = numbers;
   for(size_t i = 0; i < sizeof fields / sizeof fields[0]; i++)
     *at++ = fields[i];
-  at = write_map(&view->to_screen, at);
-  write_map(&view->to_strip, at);
+  at = write_map_returning_next_free(&view->strip_to_canvas, at);
+  write_map_returning_next_free(&view->canvas_to_strip, at);
 }

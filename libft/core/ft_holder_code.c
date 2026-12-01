@@ -11,74 +11,73 @@
 #include "ft_preview.h"
 #include "ft_text.h"
 
-/* mm in an inch: pixels = mm x ppi / MM_PER_INCH */
 #define MM_PER_INCH 25.4
-/* bright runs shorter than this are noise, not a slot (FlexColor's) */
-#define MIN_SLOT_PIXELS 3
-/* the start and stop slots' distance may be off nominal by this part
- * (the holder's print, the optics' scale: measured -1.75 %). A wrong
- * pair of open cells is an even number of cells off, 30 or 34 of 32
- * (6.25 %), so this stays well under that. */
-#define SPAN_TOLERANCE 0.04
-/* a cell holds open or closed when a run of cell/RUN_DIVIDER pixels in
- * it does (FlexColor's) */
-#define RUN_DIVIDER 7
-/* open slots looked at in one line; a line with more is not the code */
+#define FLEXCOLOR_MIN_SLOT_PIXELS 3
+#define SPAN_TOLERANCE_FRACTION 0.04
+#define FLEXCOLOR_CELL_PIXELS_PER_RUN_PIXEL 7
 #define MAX_SLOTS 64
+#define TOO_MANY_SLOTS (-1)
 
-/* What one pixel shows. */
-typedef enum pixel_kind {
-  /* light through a slot */
-  PIXEL_OPEN,
-  /* the holder */
-  PIXEL_CLOSED,
-  /* in between, or a pixel without calibration */
-  PIXEL_UNSURE
-} pixel_kind;
+typedef enum pixel_kind { PIXEL_OPEN, PIXEL_CLOSED, PIXEL_UNSURE } pixel_kind;
 
-/* One line and its calibration, as the decoder reads it. */
 typedef struct code_line {
-  /* the line's green counts and each pixel's dark and white level */
-  const uint16_t* green;
-  const uint16_t* dark;
-  const uint16_t* white;
-  /* pixels in the line */
+  const uint16_t* green_counts;
+  const uint16_t* dark_counts;
+  const uint16_t* white_counts;
   uint32_t pixel_count;
 } code_line;
 
-/* One run of open pixels: first and last pixel. */
 typedef struct slot {
   uint32_t first, last;
 } slot;
 
-static pixel_kind classify_pixel(const code_line* line, uint32_t pixel) {
-  int32_t dark = line->dark[pixel];
-  int32_t full = (int32_t)line->white[pixel] - dark;
-  int32_t level = (int32_t)line->green[pixel] - dark;
+static bool is_above_fraction(int32_t level, int32_t full, int32_t numerator,
+                              int32_t denominator) {
+  return denominator * level > numerator * full;
+}
+
+static bool is_below_fraction(int32_t level, int32_t full, int32_t numerator,
+                              int32_t denominator) {
+  return denominator * level < numerator * full;
+}
+
+static pixel_kind classify_pixel_at_flexcolor_levels(const code_line* line,
+                                                     uint32_t pixel) {
+  int32_t dark = line->dark_counts[pixel];
+  int32_t full = (int32_t)line->white_counts[pixel] - dark;
+  int32_t level = (int32_t)line->green_counts[pixel] - dark;
   if(full <= 0) return PIXEL_UNSURE;
-  /* open above 3/4 of full, closed below 3/8 (integers: x4 and x8) */
-  if(4 * level > 3 * full) return PIXEL_OPEN;
-  if(8 * level < 3 * full) return PIXEL_CLOSED;
+  if(is_above_fraction(level, full, 3, 4)) return PIXEL_OPEN;
+  if(is_below_fraction(level, full, 3, 8)) return PIXEL_CLOSED;
   return PIXEL_UNSURE;
 }
 
-/* The line's open runs of at least MIN_SLOT_PIXELS. Returns how many
- * went into slots, or -1 when there are more than MAX_SLOTS. */
+static void keep_flexcolor_inner_cell_pixels(uint32_t* first, uint32_t* last,
+                                             uint32_t pixel_count) {
+  (*first)++;
+  if(*last >= pixel_count) *last = pixel_count - 1;
+  if(*last > *first) (*last)--;
+}
+
+static uint16_t shift_in_lowest_bit(uint16_t value, bool bit) {
+  return (uint16_t)((value << 1) | (bit ? 1 : 0));
+}
+
 static int32_t find_slots(const code_line* line, slot slots[MAX_SLOTS]) {
   int32_t count = 0;
   uint32_t pixel = 0;
   while(pixel < line->pixel_count) {
-    if(classify_pixel(line, pixel) != PIXEL_OPEN) {
+    if(classify_pixel_at_flexcolor_levels(line, pixel) != PIXEL_OPEN) {
       pixel++;
       continue;
     }
     uint32_t first = pixel;
     while(pixel < line->pixel_count &&
-          classify_pixel(line, pixel) == PIXEL_OPEN) {
+          classify_pixel_at_flexcolor_levels(line, pixel) == PIXEL_OPEN) {
       pixel++;
     }
-    if(pixel - first < MIN_SLOT_PIXELS) continue;
-    if(count == MAX_SLOTS) return -1;
+    if(pixel - first < FLEXCOLOR_MIN_SLOT_PIXELS) continue;
+    if(count == MAX_SLOTS) return TOO_MANY_SLOTS;
     slots[count].first = first;
     slots[count].last = pixel - 1;
     count++;
@@ -86,15 +85,13 @@ static int32_t find_slots(const code_line* line, slot slots[MAX_SLOTS]) {
   return count;
 }
 
-/* Whether pixels first..last (inside the line) hold a run of at least
- * run_pixels pixels of kind. */
 static bool has_run(const code_line* line, uint32_t first, uint32_t last,
-                    pixel_kind kind, uint32_t run_pixels) {
+                    pixel_kind kind, uint32_t min_run_pixels) {
   uint32_t run = 0;
   for(uint32_t pixel = first; pixel <= last; pixel++) {
-    if(classify_pixel(line, pixel) == kind) {
+    if(classify_pixel_at_flexcolor_levels(line, pixel) == kind) {
       run++;
-      if(run >= run_pixels) return true;
+      if(run >= min_run_pixels) return true;
     } else {
       run = 0;
     }
@@ -102,31 +99,21 @@ static bool has_run(const code_line* line, uint32_t first, uint32_t last,
   return false;
 }
 
-/* Reads the 33 cells between the start slot's centre start_centre and
- * the stop slot's centre stop_centre (pixels). Returns true with *code
- * when every cell is clearly open or closed and the fixed cells are
- * right. */
 static bool read_cells(const code_line* line, double start_centre,
                        double stop_centre, uint16_t* code) {
-  /* the two centres are 32 cells apart; cell k starts half a cell
-   * before its centre */
-  double cell_pixels =
-    (stop_centre - start_centre) / (FT_HOLDER_CODE_CELLS - 1);
+  const uint32_t cells_between_centres = FT_HOLDER_CODE_CELLS - 1;
+  double cell_pixels = (stop_centre - start_centre) / cells_between_centres;
   double origin = start_centre - cell_pixels / 2;
   double end = origin + cell_pixels * FT_HOLDER_CODE_CELLS;
   if(origin < 0 || end > (double)line->pixel_count) return false;
-  uint32_t run_pixels = (uint32_t)(cell_pixels / RUN_DIVIDER);
+  uint32_t run_pixels =
+    (uint32_t)(cell_pixels / FLEXCOLOR_CELL_PIXELS_PER_RUN_PIXEL);
   if(run_pixels < 1) run_pixels = 1;
   uint16_t value = 0;
   for(uint32_t cell = 0; cell < FT_HOLDER_CODE_CELLS; cell++) {
-    /* safe: origin >= 0, so every cell start is too */
     uint32_t first = (uint32_t)(origin + cell_pixels * cell);
     uint32_t last = (uint32_t)(origin + cell_pixels * (cell + 1));
-    /* leave the cell's first and last pixel out: they may straddle the
-     * slot's edge (FlexColor's 1..u-1) */
-    first++;
-    if(last >= line->pixel_count) last = line->pixel_count - 1;
-    if(last > first) last--;
+    keep_flexcolor_inner_cell_pixels(&first, &last, line->pixel_count);
     bool is_open = has_run(line, first, last, PIXEL_OPEN, run_pixels);
     bool is_closed = has_run(line, first, last, PIXEL_CLOSED, run_pixels);
     if(is_open == is_closed) return false;
@@ -135,52 +122,53 @@ static bool read_cells(const code_line* line, double start_centre,
     if(is_fixed_open && is_open == false) return false;
     if(is_fixed_closed && is_open) return false;
     if(is_fixed_open || is_fixed_closed) continue;
-    /* data cell 2..30: cell 2 is bit 14, cell 30 is bit 0. Shift the
-     * value left one bit and put this cell in the lowest bit. */
-    value = (uint16_t)((value << 1) | (is_open ? 1 : 0));
+    value = shift_in_lowest_bit(value, is_open);
   }
-  /* no data slot at all is just two bright things the right distance
-   * apart (a frame gap reads so); no holder carries code 0 */
   if(value == 0) return false;
   *code = value;
   return true;
 }
 
-bool ft_read_holder_code_line(const uint16_t* green, const uint16_t* dark,
-                              const uint16_t* white, uint32_t pixel_count,
-                              double ppi, uint16_t* code) {
-  if(green == NULL || dark == NULL || white == NULL || ppi <= 0) return false;
+bool ft_read_holder_code_line(const uint16_t* green_counts,
+                              const uint16_t* dark_counts,
+                              const uint16_t* white_counts,
+                              uint32_t pixel_count, double ppi,
+                              uint16_t* code) {
+  if(green_counts == NULL ||
+     dark_counts == NULL ||
+     white_counts == NULL ||
+     ppi <= 0) {
+    return false;
+  }
   code_line line;
-  line.green = green;
-  line.dark = dark;
-  line.white = white;
+  line.green_counts = green_counts;
+  line.dark_counts = dark_counts;
+  line.white_counts = white_counts;
   line.pixel_count = pixel_count;
   slot slots[MAX_SLOTS];
   int32_t slot_count = find_slots(&line, slots);
   double span_pixels =
     FT_HOLDER_CODE_CELL_MM * ppi / MM_PER_INCH * (FT_HOLDER_CODE_CELLS - 1);
-  /* any open slot may be the start: try each with each later slot the
-   * right distance away as the stop, until the cells read */
   for(int32_t start = 0; start < slot_count; start++) {
     double start_centre = (slots[start].first + slots[start].last) / 2.0;
     for(int32_t stop = start + 1; stop < slot_count; stop++) {
       double stop_centre = (slots[stop].first + slots[stop].last) / 2.0;
       double distance = stop_centre - start_centre;
-      if(distance > span_pixels * (1 + SPAN_TOLERANCE)) break;
-      if(distance < span_pixels * (1 - SPAN_TOLERANCE)) continue;
+      if(distance > span_pixels * (1 + SPAN_TOLERANCE_FRACTION)) break;
+      if(distance < span_pixels * (1 - SPAN_TOLERANCE_FRACTION)) continue;
       if(read_cells(&line, start_centre, stop_centre, code)) return true;
     }
   }
   return false;
 }
 
-void ft_count_holder_code_line(ft_holder_code_votes* votes, bool found,
+void ft_count_holder_code_line(ft_holder_code_votes* votes, bool line_has_code,
                                uint16_t code) {
-  if(found == false) return;
+  if(line_has_code == false) return;
   if(votes->matching_lines == 0 && votes->other_lines == 0) {
-    votes->code = code;
+    votes->first_code = code;
   }
-  if(code == votes->code) {
+  if(code == votes->first_code) {
     votes->matching_lines++;
   } else {
     votes->other_lines++;
@@ -190,24 +178,19 @@ void ft_count_holder_code_line(ft_holder_code_votes* votes, bool found,
 ft_holder_code_outcome ft_get_holder_code_outcome(
   const ft_holder_code_votes* votes, uint16_t* code) {
   if(votes->other_lines > 0) return FT_HOLDER_CODE_CONFLICT;
-  if(votes->matching_lines < FT_HOLDER_CODE_MIN_LINES) {
-    return FT_HOLDER_CODE_NO_CODE;
+  if(votes->matching_lines < FT_HOLDER_CODE_MIN_AGREEING_LINES) {
+    return FT_HOLDER_CODE_TOO_FEW_LINES;
   }
-  *code = votes->code;
+  *code = votes->first_code;
   return FT_HOLDER_CODE_FOUND;
 }
 
-/* One entry of FlexColor's holder table (_kStdHolderTable). */
 typedef struct flexcolor_holder {
-  /* the code on the holder */
   uint16_t code;
-  /* FlexColor's name for it */
   const char* name;
 } flexcolor_holder;
 
-/* FlexColor 4.8's holder codes (static RE, 2026-11-18). The older
- * holders' codes come in pairs, each the other read backwards. */
-static const flexcolor_holder FLEXCOLOR_HOLDERS[] = {
+static const flexcolor_holder FLEXCOLOR_4_8_STD_HOLDER_TABLE[] = {
   {0x7601, "24x36 / 36x24"}, {0x7602, "4x5"},
   {0x7603, "60x70"},         {0x7604, "60x60x2"},
   {0x7605, "24x36 / 36x24"}, {0x7606, "60x70 / 60x45"},
@@ -234,64 +217,70 @@ static const flexcolor_holder FLEXCOLOR_HOLDERS[] = {
   {0x0837, "A4 reflective"},
 };
 
-/* entries in FLEXCOLOR_HOLDERS: the array's bytes over one entry's */
-#define FLEXCOLOR_HOLDER_COUNT \
-  (sizeof FLEXCOLOR_HOLDERS / sizeof FLEXCOLOR_HOLDERS[0])
+#define FLEXCOLOR_4_8_STD_HOLDER_COUNT     \
+  (sizeof FLEXCOLOR_4_8_STD_HOLDER_TABLE / \
+   sizeof FLEXCOLOR_4_8_STD_HOLDER_TABLE[0])
 
 const char* ft_find_flexcolor_holder_name(uint16_t code) {
-  for(uint32_t index = 0; index < FLEXCOLOR_HOLDER_COUNT; index++) {
-    if(FLEXCOLOR_HOLDERS[index].code == code) {
-      return FLEXCOLOR_HOLDERS[index].name;
+  for(uint32_t index = 0; index < FLEXCOLOR_4_8_STD_HOLDER_COUNT; index++) {
+    if(FLEXCOLOR_4_8_STD_HOLDER_TABLE[index].code == code) {
+      return FLEXCOLOR_4_8_STD_HOLDER_TABLE[index].name;
     }
   }
   return NULL;
 }
 
-int32_t ft_extend_preview_for_holder_code(uint8_t* scan, uint8_t* end) {
+int32_t ft_extend_preview_for_holder_code(uint8_t* scan_descriptor,
+                                          uint8_t* end_descriptor) {
   uint32_t scan_drum_steps =
-    ft_read_big_endian32(scan, FT_DESCRIPTOR_DRUM_OFFSET);
+    ft_read_big_endian32(scan_descriptor, FT_SET_WINDOW_DRUM_BE32_OFFSET);
   uint32_t end_drum_steps =
-    ft_read_big_endian32(end, FT_DESCRIPTOR_DRUM_OFFSET);
-  if(scan_drum_steps < FT_HOLDER_CODE_DRUM_STEPS ||
-     end_drum_steps < FT_HOLDER_CODE_DRUM_STEPS) {
+    ft_read_big_endian32(end_descriptor, FT_SET_WINDOW_DRUM_BE32_OFFSET);
+  if(scan_drum_steps < FT_HOLDER_CODE_PREVIEW_EARLIER_STEPS ||
+     end_drum_steps < FT_HOLDER_CODE_PREVIEW_EARLIER_STEPS) {
     return -1;
   }
-  uint32_t lines = ft_read_big_endian32(scan, FT_DESCRIPTOR_LINES_OFFSET);
-  ft_write_big_endian32(scan, FT_DESCRIPTOR_DRUM_OFFSET,
-                        scan_drum_steps - FT_HOLDER_CODE_DRUM_STEPS);
-  ft_write_big_endian32(scan, FT_DESCRIPTOR_LINES_OFFSET,
-                        lines + FT_HOLDER_CODE_LEAD_LINES);
-  ft_write_big_endian32(end, FT_DESCRIPTOR_DRUM_OFFSET,
-                        end_drum_steps - FT_HOLDER_CODE_DRUM_STEPS);
+  uint32_t lines =
+    ft_read_big_endian32(scan_descriptor, FT_SET_WINDOW_LINES_BE32_OFFSET);
+  ft_write_big_endian32(scan_descriptor, FT_SET_WINDOW_DRUM_BE32_OFFSET,
+                        scan_drum_steps - FT_HOLDER_CODE_PREVIEW_EARLIER_STEPS);
+  ft_write_big_endian32(scan_descriptor, FT_SET_WINDOW_LINES_BE32_OFFSET,
+                        lines + FT_HOLDER_CODE_PREVIEW_EXTRA_LINES);
+  ft_write_big_endian32(end_descriptor, FT_SET_WINDOW_DRUM_BE32_OFFSET,
+                        end_drum_steps - FT_HOLDER_CODE_PREVIEW_EARLIER_STEPS);
   return 0;
 }
 
-/* the code's text words for an outcome other than found */
 #define CODE_WORD_NONE "none"
 #define CODE_WORD_UNCLEAR "unclear"
-/* hex digits in a code's text, and the bits one digit holds */
 #define CODE_HEX_DIGITS 4
 #define HEX_DIGIT_BITS 4
 
+static uint32_t hex_digit_from_the_top(uint16_t code, uint32_t index) {
+  uint32_t shift = (CODE_HEX_DIGITS - 1 - index) * HEX_DIGIT_BITS;
+  return (code >> shift) & 0xF;
+}
+
+static uint16_t shift_in_hex_digit(uint16_t value, int32_t hex_digit) {
+  return (uint16_t)((value << HEX_DIGIT_BITS) | hex_digit);
+}
+
 void ft_format_holder_code(ft_holder_code_outcome outcome, uint16_t code,
-                           char text[FT_HOLDER_CODE_TEXT_MAX]) {
+                           char text[FT_HOLDER_CODE_TEXT_BYTES]) {
   static const char HEX[] = "0123456789ABCDEF";
   ft_text_buffer buffer = {
-    .text = text, .capacity = FT_HOLDER_CODE_TEXT_MAX, .length = 0};
+    .text = text, .capacity = FT_HOLDER_CODE_TEXT_BYTES, .length = 0};
   text[0] = 0;
   switch(outcome) {
-    case FT_HOLDER_CODE_NOT_READ:
+    case FT_HOLDER_CODE_NOT_TRIED:
       break;
     case FT_HOLDER_CODE_FOUND:
-      /* the highest digit first: shift its 4 bits down to the bottom
-       * and mask the rest off */
-      for(uint32_t digit = CODE_HEX_DIGITS; digit > 0; digit--) {
-        uint32_t shift = (digit - 1) * HEX_DIGIT_BITS;
-        text[CODE_HEX_DIGITS - digit] = HEX[(code >> shift) & 0xF];
+      for(uint32_t index = 0; index < CODE_HEX_DIGITS; index++) {
+        text[index] = HEX[hex_digit_from_the_top(code, index)];
       }
       text[CODE_HEX_DIGITS] = 0;
       break;
-    case FT_HOLDER_CODE_NO_CODE:
+    case FT_HOLDER_CODE_TOO_FEW_LINES:
       ft_append_format(&buffer, "%s", CODE_WORD_NONE);
       break;
     case FT_HOLDER_CODE_CONFLICT:
@@ -300,8 +289,6 @@ void ft_format_holder_code(ft_holder_code_outcome outcome, uint16_t code,
   }
 }
 
-/* A hex digit's value (upper case only, as ft_format_holder_code writes
- * them); -1 for any other character. */
 static int32_t read_hex_digit(char character) {
   if(character >= '0' && character <= '9') return character - '0';
   if(character >= 'A' && character <= 'F') return character - 'A' + 10;
@@ -311,7 +298,7 @@ static int32_t read_hex_digit(char character) {
 bool ft_parse_holder_code(const char* text, ft_holder_code_outcome* outcome,
                           uint16_t* code) {
   if(strcmp(text, CODE_WORD_NONE) == 0) {
-    *outcome = FT_HOLDER_CODE_NO_CODE;
+    *outcome = FT_HOLDER_CODE_TOO_FEW_LINES;
     *code = 0;
     return true;
   }
@@ -321,28 +308,23 @@ bool ft_parse_holder_code(const char* text, ft_holder_code_outcome* outcome,
     return true;
   }
   if(strlen(text) != CODE_HEX_DIGITS) return false;
-  uint32_t value = 0;
+  uint16_t value = 0;
   for(uint32_t index = 0; index < CODE_HEX_DIGITS; index++) {
-    int32_t digit = read_hex_digit(text[index]);
-    if(digit < 0) return false;
-    /* make room for the next digit's 4 bits, then put them in */
-    value = (value << HEX_DIGIT_BITS) | (uint32_t)digit;
+    int32_t hex_digit = read_hex_digit(text[index]);
+    if(hex_digit < 0) return false;
+    value = shift_in_hex_digit(value, hex_digit);
   }
   *outcome = FT_HOLDER_CODE_FOUND;
-  /* safe: four hex digits are 16 bits */
-  *code = (uint16_t)value;
+  *code = value;
   return true;
 }
 
-/* text into the fixed buffer target (capacity bytes), cut to fit */
-static void copy_cut(char* target, size_t capacity, const char* text) {
+static void copy_cut_to_fit(char* target, size_t capacity, const char* text) {
   ft_text_buffer buffer = {.text = target, .capacity = capacity, .length = 0};
   target[0] = 0;
   ft_append_format(&buffer, "%s", text);
 }
 
-/* The note for a code found (FT_HOLDER_CODE_FOUND), and the type when
- * the pick was auto and the code names one of our holders. */
 static void decide_found(const char* choice, bool is_auto, uint16_t code,
                          ft_holder_decision* decision) {
   ft_text_buffer note = {
@@ -350,12 +332,12 @@ static void decide_found(const char* choice, bool is_auto, uint16_t code,
   const ft_holder* ours = ft_find_holder_by_code(code);
   const char* flexcolor_name = ft_find_flexcolor_holder_name(code);
   if(ours != NULL && is_auto) {
-    copy_cut(decision->type, sizeof decision->type, ours->name);
-  } else if(ours != NULL && strcmp(ours->name, choice) != 0) {
+    copy_cut_to_fit(decision->type_or_empty_until_picked,
+                    sizeof decision->type_or_empty_until_picked, ours->type_id);
+  } else if(ours != NULL && strcmp(ours->type_id, choice) != 0) {
     ft_append_format(&note, "the barcode reads %s, not the %s picked",
-                     ours->name, choice);
+                     ours->type_id, choice);
   } else if(ours == NULL && flexcolor_name != NULL && is_auto) {
-    /* a holder type FlexColor knows: no geometry here yet */
     ft_append_format(&note, "barcode %s: FlexColor %s, not supported yet",
                      decision->code, flexcolor_name);
   } else if(ours == NULL && is_auto) {
@@ -372,27 +354,30 @@ static void decide_found(const char* choice, bool is_auto, uint16_t code,
 void ft_decide_holder(const char* choice, ft_holder_code_outcome outcome,
                       uint16_t code, ft_holder_decision* decision) {
   bool is_auto = strcmp(choice, FT_HOLDER_AUTO) == 0;
-  copy_cut(decision->type, sizeof decision->type, is_auto ? "" : choice);
+  copy_cut_to_fit(decision->type_or_empty_until_picked,
+                  sizeof decision->type_or_empty_until_picked,
+                  is_auto ? "" : choice);
   decision->note[0] = 0;
   ft_format_holder_code(outcome, code, decision->code);
   switch(outcome) {
-    case FT_HOLDER_CODE_NOT_READ:
+    case FT_HOLDER_CODE_NOT_TRIED:
       break;
     case FT_HOLDER_CODE_FOUND:
       decide_found(choice, is_auto, code, decision);
       break;
-    case FT_HOLDER_CODE_NO_CODE:
+    case FT_HOLDER_CODE_TOO_FEW_LINES:
       if(is_auto) {
-        copy_cut(decision->note, sizeof decision->note,
-                 "no barcode read off the holder: pick the holder and scan "
-                 "again");
+        copy_cut_to_fit(
+          decision->note, sizeof decision->note,
+          "no barcode read off the holder: pick the holder and scan "
+          "again");
       }
       break;
     case FT_HOLDER_CODE_CONFLICT:
       if(is_auto) {
-        copy_cut(decision->note, sizeof decision->note,
-                 "the barcode read differently on its lines: pick the "
-                 "holder and scan again");
+        copy_cut_to_fit(decision->note, sizeof decision->note,
+                        "the barcode read differently on its lines: pick the "
+                        "holder and scan again");
       }
       break;
   }

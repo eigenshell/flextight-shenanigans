@@ -1,20 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_update_psa.h: SHA-256 with psa_hash_*, the signature with the key
- * imported for one psa_verify_hash and destroyed after it. */
 #include "sc_update_psa.h"
 
 #include <psa/crypto.h>
 #include <stdbool.h>
 #include <stdint.h>
 
-/* the curve's size: secp256k1's 256 bits */
-#define CURVE_BITS 256
+#define SECP256K1_BITS 256
+
+static void drop_any_unfinished_hash(sc_update_psa* psa) {
+  psa_hash_abort(&psa->hash);
+  psa->hash = psa_hash_operation_init();
+}
 
 static int32_t start_hash(void* context) {
   sc_update_psa* psa = context;
-  /* abort resets an operation in any state, an unfinished one too */
-  psa_hash_abort(&psa->hash);
-  psa->hash = psa_hash_operation_init();
+  drop_any_unfinished_hash(psa);
   return psa_hash_setup(&psa->hash, PSA_ALG_SHA_256) == PSA_SUCCESS ? 0 : -1;
 }
 
@@ -49,7 +49,7 @@ bool sc_update_psa_verify(void* context,
   psa_key_attributes_t attributes = psa_key_attributes_init();
   psa_set_key_type(&attributes,
                    PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_K1));
-  psa_set_key_bits(&attributes, CURVE_BITS);
+  psa_set_key_bits(&attributes, SECP256K1_BITS);
   psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_HASH);
   psa_set_key_algorithm(&attributes, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
   psa_key_id_t key = 0;

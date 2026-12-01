@@ -1,8 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ft_jpeg's stream against libjpeg-turbo: with the same settings
- * (defaults, jpeg_set_quality(q, TRUE), the standard Huffman tables, 4:4:4,
- * the integer DCT) both write the same bytes, with and without EXIF.
- * libjpeg is the oracle here only; libft never links it. */
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,14 +14,19 @@
 #include "ft_jpeg.h"
 #include "test/ftest.h"
 
-/* the EXIF Orientation (0: none) for the next comparisons */
-static int ref_orientation;
+#define EXIF_ORIENTATION_VALUE_AT 25
+#define BIG_ICC_PROFILE_BYTES 150000
 
-/* libjpeg-turbo with the stream's settings */
-static unsigned char* ref_encode(const unsigned char* rgb, int w, int h,
-                                 int quality, double ppi,
-                                 const unsigned char* icc, size_t icc_n,
-                                 const char* comment, unsigned long* n) {
+static int ref_orientation_or_0;
+
+typedef enum { FILL_RAMPS, FILL_NOISE, FILL_EXTREMES, FILL_FLAT } fill_kind;
+
+static unsigned char* encode_with_libjpeg_turbo(const unsigned char* rgb, int w,
+                                                int h, int quality, double ppi,
+                                                const unsigned char* icc,
+                                                size_t icc_n,
+                                                const char* comment,
+                                                unsigned long* n) {
   struct jpeg_compress_struct c;
   struct jpeg_error_mgr em;
   unsigned char* out = NULL;
@@ -49,13 +50,14 @@ static unsigned char* ref_encode(const unsigned char* rgb, int w, int h,
     c.X_density = c.Y_density = (UINT16)(d < 1 ? 1 : d > 65535 ? 65535 : d);
   }
   jpeg_start_compress(&c, TRUE);
-  if(ref_orientation) {
-    /* Exif, MM TIFF header, IFD0: Orientation SHORT 1, no next IFD */
-    JOCTET exif[32] = {'E', 'x', 'i', 'f', 0, 0,    'M',  'M', 0, 42, 0,
-                       0,   0,   8,   0,   1, 0x01, 0x12, 0,   3, 0,  0,
-                       0,   1,   0,   0,   0, 0,    0,    0,   0, 0};
-    exif[25] = (JOCTET)ref_orientation;
-    jpeg_write_marker(&c, JPEG_APP0 + 1, exif, sizeof exif);
+  if(ref_orientation_or_0) {
+    JOCTET exif_orientation_only[32] = {
+      'E',  'x',  'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1,
+      0x01, 0x12, 0,   3,   0, 0, 0,   1,   0, 0,  0, 0, 0, 0, 0, 0};
+    exif_orientation_only[EXIF_ORIENTATION_VALUE_AT] =
+      (JOCTET)ref_orientation_or_0;
+    jpeg_write_marker(&c, JPEG_APP0 + 1, exif_orientation_only,
+                      sizeof exif_orientation_only);
   }
   if(icc && icc_n) jpeg_write_icc_profile(&c, icc, (unsigned int)icc_n);
   if(comment && *comment)
@@ -76,25 +78,23 @@ static int rnd(int n) {
   return (int)((lcg >> 16) % (unsigned long)n);
 }
 
-/* kinds: 0 ramps, 1 noise, 2 extremes (0/255 blocks), 3 flat */
-static void fill(unsigned char* rgb, int w, int h, int kind) {
+static void fill(unsigned char* rgb, int w, int h, fill_kind kind) {
   int x, y, c;
   for(y = 0; y < h; y++)
     for(x = 0; x < w; x++)
       for(c = 0; c < 3; c++) {
         unsigned char* p = rgb + ((size_t)y * w + x) * 3 + c;
-        if(kind == 0)
+        if(kind == FILL_RAMPS)
           *p = (unsigned char)((x * (c + 1) * 7 + y * 3) & 255);
-        else if(kind == 1)
+        else if(kind == FILL_NOISE)
           *p = (unsigned char)rnd(256);
-        else if(kind == 2)
+        else if(kind == FILL_EXTREMES)
           *p = (((x / 3 + y / 5 + c) & 1) ? 255 : 0);
         else
           *p = (unsigned char)(90 + 40 * c);
       }
 }
 
-/* the stream's pieces, end to end */
 typedef struct {
   unsigned char* bytes;
   size_t n;
@@ -109,10 +109,12 @@ static int32_t collect(void* context, const uint8_t* bytes, size_t length) {
   return 0;
 }
 
-static int same(const unsigned char* rgb, int w, int h, int q, double ppi,
-                const unsigned char* icc, size_t icc_n, const char* com) {
+static int is_same_as_libjpeg(const unsigned char* rgb, int w, int h, int q,
+                              double ppi, const unsigned char* icc,
+                              size_t icc_n, const char* com) {
   unsigned long rn;
-  unsigned char* ref = ref_encode(rgb, w, h, q, ppi, icc, icc_n, com, &rn);
+  unsigned char* ref =
+    encode_with_libjpeg_turbo(rgb, w, h, q, ppi, icc, icc_n, com, &rn);
   collected mine = {NULL, 0};
   ft_jpeg_stream* js;
   ft_err e;
@@ -124,18 +126,18 @@ static int same(const unsigned char* rgb, int w, int h, int q, double ppi,
   set.icc_profile = icc;
   set.icc_profile_length = icc_n;
   set.comment = com;
-  set.orientation = (uint32_t)ref_orientation;
+  set.orientation = (uint32_t)ref_orientation_or_0;
   if(ft_begin_jpeg_stream(w, h, &set, collect, &mine, &js, &e)) {
     fprintf(stderr, "ft_begin_jpeg_stream: %s\n", e.message);
     free(ref);
     return 0;
   }
-  /* rows in chunks of 1..20 */
   while(y < h) {
-    int k = 1 + rnd(20);
-    if(k > h - y) k = h - y;
-    CHECK(ft_push_jpeg_rows(js, rgb + (size_t)y * w * 3, k, &e) == 0);
-    y += k;
+    int chunk_rows_1_to_20 = 1 + rnd(20);
+    if(chunk_rows_1_to_20 > h - y) chunk_rows_1_to_20 = h - y;
+    CHECK(ft_push_jpeg_rows(js, rgb + (size_t)y * w * 3, chunk_rows_1_to_20,
+                            &e) == 0);
+    y += chunk_rows_1_to_20;
   }
   CHECK(ft_end_jpeg_stream(js, &e) == 0);
   ft_free_jpeg_stream(js);
@@ -151,44 +153,60 @@ static int same(const unsigned char* rgb, int w, int h, int q, double ppi,
   return ok;
 }
 
-int main(void) {
+static void test_every_size_kind_and_quality_with_and_without_exif(
+  unsigned char* rgb) {
   static const int SZ[][2] = {{1, 1},   {8, 8},   {7, 9},
                               {17, 33}, {64, 48}, {257, 131}};
   static const int Q[] = {1, 10, 50, 75, 90, 95, 100};
-  unsigned char icc[FT_ICC_MAX_BYTES], *big, *rgb;
-  size_t icc_n = ft_build_icc_profile(FT_SPACE_SRGB, icc, sizeof icc);
-  size_t s, q;
-  int kind;
-
-  CHECK(icc_n > 0);
-  rgb = malloc(320 * 200 * 3);
-  CHECK(rgb != NULL);
-  /* every size, kind and quality, with and without EXIF */
-  for(s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
-    for(kind = 0; kind < 4; kind++) {
-      fill(rgb, SZ[s][0], SZ[s][1], kind);
-      for(q = 0; q < sizeof Q / sizeof Q[0]; q++) {
-        ref_orientation = (int)((s + q + kind) % 9);
-        CHECK(same(rgb, SZ[s][0], SZ[s][1], Q[q], 0, NULL, 0, NULL));
+  for(size_t s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
+    for(int kind = FILL_RAMPS; kind <= FILL_FLAT; kind++) {
+      fill(rgb, SZ[s][0], SZ[s][1], (fill_kind)kind);
+      for(size_t q = 0; q < sizeof Q / sizeof Q[0]; q++) {
+        ref_orientation_or_0 = (int)((s + q + kind) % 9);
+        CHECK(
+          is_same_as_libjpeg(rgb, SZ[s][0], SZ[s][1], Q[q], 0, NULL, 0, NULL));
       }
     }
-  /* the share's settings: q90, density, ICC, comment, the turn */
-  ref_orientation = 5;
-  fill(rgb, 320, 200, 0);
-  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 1411.2, icc, icc_n,
-             "emulsion=portra400\ncmyd=0 2 0 -1\n"));
-  ref_orientation = 0;
-  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 70000, icc, icc_n, ""));
-  CHECK(same(rgb, 320, 200, FT_JPEG_QUALITY, 0.3, NULL, 0, "x"));
-  /* an ICC profile over one APP2 marker: chunked as libjpeg does */
-  big = malloc(150000);
+}
+
+static void test_share_settings_quality_density_icc_comment_and_turn(
+  unsigned char* rgb, const unsigned char* icc, size_t icc_n) {
+  ref_orientation_or_0 = 5;
+  fill(rgb, 320, 200, FILL_RAMPS);
+  CHECK(is_same_as_libjpeg(rgb, 320, 200, FT_JPEG_EXPORT_QUALITY, 1411.2, icc,
+                           icc_n, "emulsion=portra400\ncmyd=0 2 0 -1\n"));
+  ref_orientation_or_0 = 0;
+  CHECK(is_same_as_libjpeg(rgb, 320, 200, FT_JPEG_EXPORT_QUALITY, 70000, icc,
+                           icc_n, ""));
+  CHECK(is_same_as_libjpeg(rgb, 320, 200, FT_JPEG_EXPORT_QUALITY, 0.3, NULL, 0,
+                           "x"));
+}
+
+static void test_icc_profile_over_one_app2_is_chunked_as_libjpeg_does(
+  unsigned char* rgb) {
+  unsigned char* big = malloc(BIG_ICC_PROFILE_BYTES);
   CHECK(big != NULL);
-  for(s = 0; s < 150000; s++) big[s] = (unsigned char)rnd(256);
-  CHECK(same(rgb, 64, 48, 80, 300, big, 150000, NULL));
-  ref_orientation = 5;
-  CHECK(same(rgb, 64, 48, 80, 300, big, 150000, "x"));
-  ref_orientation = 0;
+  for(size_t s = 0; s < BIG_ICC_PROFILE_BYTES; s++) {
+    big[s] = (unsigned char)rnd(256);
+  }
+  CHECK(
+    is_same_as_libjpeg(rgb, 64, 48, 80, 300, big, BIG_ICC_PROFILE_BYTES, NULL));
+  ref_orientation_or_0 = 5;
+  CHECK(
+    is_same_as_libjpeg(rgb, 64, 48, 80, 300, big, BIG_ICC_PROFILE_BYTES, "x"));
+  ref_orientation_or_0 = 0;
   free(big);
+}
+
+int main(void) {
+  unsigned char icc[FT_ICC_MAX_BYTES];
+  size_t icc_n = ft_build_icc_profile(FT_SPACE_SRGB, icc, sizeof icc);
+  CHECK(icc_n > 0);
+  unsigned char* rgb = malloc(320 * 200 * 3);
+  CHECK(rgb != NULL);
+  test_every_size_kind_and_quality_with_and_without_exif(rgb);
+  test_share_settings_quality_density_icc_comment_and_turn(rgb, icc, icc_n);
+  test_icc_profile_over_one_app2_is_chunked_as_libjpeg_does(rgb);
   free(rgb);
   return TEST_DONE();
 }

@@ -8,10 +8,8 @@
 
 #include "ft_calib.h"
 
-/* the 0.25 DN^2 floor: at least the quantisation of a 1-DN step */
-#define OFFSET_FLOOR_DN2 0.25
+#define ONE_DN_STEP_QUANTISATION_FLOOR_DN2 0.25
 
-/* the mean of all values on one calibration line */
 static double get_line_mean(const uint16_t* calibration, size_t line,
                             size_t values_per_line) {
   double sum = 0;
@@ -21,41 +19,42 @@ static double get_line_mean(const uint16_t* calibration, size_t line,
   return sum / values_per_line;
 }
 
-void ft_classify_calibration_lines(const uint16_t* calibration, uint32_t lines,
-                                   uint32_t pixels, uint8_t* classes) {
+void ft_classify_calibration_lines(const uint16_t* calibration_raw,
+                                   uint32_t lines, uint32_t pixels,
+                                   uint8_t* line_classes_out) {
   size_t values_per_line = (size_t)pixels * 3;
   double darkest = 0;
   double brightest = 0;
   for(uint32_t line = 0; line < lines; line++) {
-    double mean = get_line_mean(calibration, line, values_per_line);
+    double mean = get_line_mean(calibration_raw, line, values_per_line);
     if(line == 0 || mean < darkest) darkest = mean;
     if(line == 0 || mean > brightest) brightest = mean;
   }
-  double band = FT_CALIBRATION_BAND * (brightest - darkest);
+  double band =
+    FT_CALIBRATION_LEVEL_TOLERANCE_SHARE_OF_RANGE * (brightest - darkest);
   for(uint32_t line = 0; line < lines; line++) {
-    double mean = get_line_mean(calibration, line, values_per_line);
-    /* checked first: a line that is both (no range at all) counts dark */
+    double mean = get_line_mean(calibration_raw, line, values_per_line);
     if(mean < darkest + band) {
-      classes[line] = FT_CALIBRATION_DARK;
+      line_classes_out[line] = FT_CALIBRATION_DARK;
     } else if(mean > brightest - band) {
-      classes[line] = FT_CALIBRATION_WHITE;
+      line_classes_out[line] = FT_CALIBRATION_WHITE;
     } else {
-      classes[line] = FT_CALIBRATION_NEITHER;
+      line_classes_out[line] = FT_CALIBRATION_NEITHER;
     }
   }
 }
 
-ft_noise_result ft_measure_noise_profile(const uint16_t* calibration,
+ft_noise_result ft_measure_noise_profile(const uint16_t* calibration_raw,
                                          uint32_t lines, uint32_t pixels,
-                                         double profile[6], ft_err* error) {
-  /* each line's class (ft_calibration_line: dark 0 and white 1 index the
-   * per-class sums), and its mean less its class's mean per channel */
-  uint8_t classes[FT_NOISE_MAX_LINES];
-  double offsets[FT_NOISE_MAX_LINES][3];
+                                         double variance_slope_offset_rgb[6],
+                                         ft_err* error) {
+  const uint16_t* calibration = calibration_raw;
+  uint8_t classes[FT_NOISE_MAX_CALIBRATION_LINES];
+  double offsets_from_class_mean[FT_NOISE_MAX_CALIBRATION_LINES][3];
   size_t values_per_line = (size_t)pixels * 3;
   bool was_clamped = false;
 
-  if(lines < 1 || pixels < 1 || lines > FT_NOISE_MAX_LINES) {
+  if(lines < 1 || pixels < 1 || lines > FT_NOISE_MAX_CALIBRATION_LINES) {
     ft_fail(error, "noise profile: %u calibration lines", (unsigned)lines);
     return FT_NOISE_NONE;
   }
@@ -66,42 +65,41 @@ ft_noise_result ft_measure_noise_profile(const uint16_t* calibration,
     if(classes[line] == FT_CALIBRATION_DARK) dark_count++;
     if(classes[line] == FT_CALIBRATION_WHITE) white_count++;
   }
-  if(dark_count < FT_NOISE_MIN_DARK || white_count < FT_NOISE_MIN_WHITE) {
+  if(dark_count < FT_NOISE_MIN_DARK_LINES ||
+     white_count < FT_NOISE_MIN_WHITE_LINES) {
     ft_fail(error, "noise profile: %u dark / %u white lines (need %d / %d)",
-            (unsigned)dark_count, (unsigned)white_count, FT_NOISE_MIN_DARK,
-            FT_NOISE_MIN_WHITE);
+            (unsigned)dark_count, (unsigned)white_count,
+            FT_NOISE_MIN_DARK_LINES, FT_NOISE_MIN_WHITE_LINES);
     return FT_NOISE_NONE;
   }
 
-  /* each line's offset from its class mean, per channel */
   for(uint32_t channel = 0; channel < 3; channel++) {
     double class_means[2] = {0, 0};
     for(uint32_t line = 0; line < lines; line++) {
-      offsets[line][channel] = 0;
+      offsets_from_class_mean[line][channel] = 0;
       if(classes[line] == FT_CALIBRATION_NEITHER) continue;
       for(size_t index = channel; index < values_per_line; index += 3) {
-        offsets[line][channel] += calibration[line * values_per_line + index];
+        offsets_from_class_mean[line][channel] +=
+          calibration[line * values_per_line + index];
       }
-      offsets[line][channel] /= pixels;
-      class_means[classes[line]] += offsets[line][channel];
+      offsets_from_class_mean[line][channel] /= pixels;
+      class_means[classes[line]] += offsets_from_class_mean[line][channel];
     }
     class_means[FT_CALIBRATION_DARK] /= dark_count;
     class_means[FT_CALIBRATION_WHITE] /= white_count;
     for(uint32_t line = 0; line < lines; line++) {
       if(classes[line] != FT_CALIBRATION_NEITHER) {
-        offsets[line][channel] -= class_means[classes[line]];
+        offsets_from_class_mean[line][channel] -= class_means[classes[line]];
       }
     }
   }
 
   for(uint32_t channel = 0; channel < 3; channel++) {
-    /* sums over the pixels: read noise squared, the white variance above
-     * it, the signal span, 1 / span and 1 / span^2 */
-    double read_noise2 = 0;
-    double shot_variance = 0;
-    double signal = 0;
-    double inverse_span = 0;
-    double inverse_span2 = 0;
+    double read_variance = 0;
+    double shot_variance_sum = 0;
+    double span_sum_dn = 0;
+    double mean_inverse_span = 0;
+    double mean_inverse_span_squared = 0;
     for(uint32_t pixel = 0; pixel < pixels; pixel++) {
       size_t at = (size_t)pixel * 3 + channel;
       double means[2] = {0, 0};
@@ -113,13 +111,11 @@ ft_noise_result ft_measure_noise_profile(const uint16_t* calibration,
       }
       means[FT_CALIBRATION_DARK] /= dark_count;
       means[FT_CALIBRATION_WHITE] /= white_count;
-      /* about each pixel's own mean (fixed pattern) and each line's own
-       * offset (lamp drift): neither is pixel noise */
       for(uint32_t line = 0; line < lines; line++) {
         if(classes[line] == FT_CALIBRATION_NEITHER) continue;
         double deviation = calibration[line * values_per_line + at] -
                            means[classes[line]] -
-                           offsets[line][channel];
+                           offsets_from_class_mean[line][channel];
         variances[classes[line]] += deviation * deviation;
       }
       variances[FT_CALIBRATION_DARK] /= dark_count - 1;
@@ -131,21 +127,22 @@ ft_noise_result ft_measure_noise_profile(const uint16_t* calibration,
                 (unsigned)channel, (unsigned)pixel);
         return FT_NOISE_NONE;
       }
-      read_noise2 += variances[FT_CALIBRATION_DARK];
-      shot_variance +=
+      read_variance += variances[FT_CALIBRATION_DARK];
+      shot_variance_sum +=
         variances[FT_CALIBRATION_WHITE] - variances[FT_CALIBRATION_DARK];
-      signal += span;
-      inverse_span += 1 / span;
-      inverse_span2 += 1 / (span * span);
+      span_sum_dn += span;
+      mean_inverse_span += 1 / span;
+      mean_inverse_span_squared += 1 / (span * span);
     }
-    read_noise2 /= pixels;
-    inverse_span /= pixels;
-    inverse_span2 /= pixels;
-    /* variance DN per DN of signal */
-    double gain = shot_variance / signal;
-    double slope = gain * inverse_span;
-    double offset = read_noise2 * (1 + 1.0 / dark_count) * inverse_span2;
-    double offset_floor = OFFSET_FLOOR_DN2 * inverse_span2;
+    read_variance /= pixels;
+    mean_inverse_span /= pixels;
+    mean_inverse_span_squared /= pixels;
+    double gain_variance_dn_per_dn = shot_variance_sum / span_sum_dn;
+    double slope = gain_variance_dn_per_dn * mean_inverse_span;
+    double offset =
+      read_variance * (1 + 1.0 / dark_count) * mean_inverse_span_squared;
+    double offset_floor =
+      ONE_DN_STEP_QUANTISATION_FLOOR_DN2 * mean_inverse_span_squared;
     if(isfinite(slope) == false || slope < 0) {
       slope = 0;
       was_clamped = true;
@@ -154,8 +151,8 @@ ft_noise_result ft_measure_noise_profile(const uint16_t* calibration,
       offset = offset_floor;
       was_clamped = true;
     }
-    profile[2 * channel] = slope;
-    profile[2 * channel + 1] = offset;
+    variance_slope_offset_rgb[2 * channel] = slope;
+    variance_slope_offset_rgb[2 * channel + 1] = offset;
   }
   if(was_clamped) {
     ft_fail(error,

@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Dmax measured from a fresh scan's calibration lines.
-// A part of the review screen: review.js lists the parts.
 "use strict";
 
-// Dmax from a fresh scan's calibration lines (ftw_dmax_measure), kept on
-// the box (dmax.txt) for the landing page. Never from a replayed scan: an
-// old lamp would be dated today. Why a burst could not be measured goes
-// to the landing page's Dmax (dmaxWhy), not over the scan's status.
-let dmaxWhy = "";
-async function dmaxFrom(cal, head) {
+let dmaxNotMeasuredWhy = "";
+async function dmaxFromFreshScan(cal, head) {
   if (!ctl()) return;
   try {
-    const t = await ft("dmaxMeasure", cal, metaOf(head), today());
+    const t = await ft("dmaxMeasure", cal, partHeaderOrStandard(head), today());
     await api("/api/dmax.txt", { method: "PUT", body: t });
-    dmaxWhy = "";
+    dmaxNotMeasuredWhy = "";
   } catch (e) {
-    dmaxWhy = e.message;
+    dmaxNotMeasuredWhy = e.message;
     console.warn("Dmax not measured: " + e.message);
   }
 }

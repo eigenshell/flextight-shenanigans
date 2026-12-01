@@ -1,16 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The initiator (sc_pico_scsi.c) on the host, against a simulated target;
-# and the microcode upload as the Pico runs it (libsancho's sc_firmware
-# over io_scsi_pico and the initiator) against a simulated scanner.
-#   make            build and run both
-#   make sanitize   the same with ASan + UBSan
 CC ?= cc
 CFLAGS ?= -std=c99 -O2 -g -Wall -Wextra -Wpedantic
 SANITIZE = -fsanitize=address,undefined -fno-sanitize-recover=all
 INC = -I.. -I../../../libft
 SOURCES = test_scsi.c ../sc_pico_scsi.c
 HEADERS = ../sc_pico_scsi.h ../../../libft/test/ftest.h
-# libsancho's upload path, unchanged, and the libft it calls
 UPLOAD_INC = $(INC) -I../../core -I../../../ftio -I../../../libft/core
 UPLOAD_SOURCES = test_upload.c ../io_scsi_pico.c ../sc_pico_scsi.c \
 	../../core/sc_firmware.c ../../core/sc_commands.c ../../core/sc_connect.c \

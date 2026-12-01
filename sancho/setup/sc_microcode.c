@@ -14,120 +14,94 @@
 #define JSON_TYPE "application/json"
 #define HTML_TYPE "text/html; charset=utf-8"
 #define UPLOAD_PATH "/setup/microcode"
-/* the most decimal digits a uint32_t has */
-#define DECIMAL_DIGITS_MAX 10
-/* why an upload a POST asked for did not happen: nothing answered */
+#define UINT32_DECIMAL_DIGITS_MAX 10
 #define NO_SCANNER_ERROR                                          \
   "no scanner answered: switch it on; Sancho uploads the stored " \
   "microcode when its loader answers"
 
-/* A request's path, sorted. */
-typedef enum route {
-  /* "/": the upload page */
-  ROUTE_PAGE,
-  /* "/setup/microcode" */
-  ROUTE_MICROCODE,
-  /* anything else */
-  ROUTE_UNKNOWN
-} route;
+typedef enum route { ROUTE_PAGE, ROUTE_MICROCODE, ROUTE_UNKNOWN } route;
 
-/* A request's method, sorted. */
 typedef enum request_method {
   METHOD_GET,
   METHOD_POST,
   METHOD_OTHER
 } request_method;
 
-/* JSON being written into a buffer; once full, nothing more goes in. */
 typedef struct writer {
-  /* the next byte to write */
-  char* at;
-  /* one past the buffer's last byte */
-  char* end;
-  /* true once something did not fit */
+  uint8_t* buffer;
+  uint32_t capacity;
+  uint32_t length;
   bool is_full;
 } writer;
 
-/* ---- JSON ------------------------------------------------------------ */
-
-static writer start_writer(char* buffer, uint32_t capacity) {
-  writer w = {buffer, buffer + capacity, false};
+static writer start_writer(uint8_t* buffer, uint32_t capacity) {
+  writer w = {buffer, capacity, 0, false};
   return w;
 }
 
 static void put_character(writer* w, char character) {
-  if(w->at >= w->end) {
+  if(w->length >= w->capacity) {
     w->is_full = true;
     return;
   }
-  *w->at = character;
-  w->at++;
+  w->buffer[w->length] = character;
+  w->length++;
 }
 
 static void put_text(writer* w, const char* text) {
   for(const char* at = text; *at != 0; at++) put_character(w, *at);
 }
 
-/* text as a JSON string with its quotes: '"' and '\\' escaped; control
- * bytes and anything outside printable ASCII become '?' (an error text
- * can carry a device's INQUIRY bytes, which need not be UTF-8) */
-static void put_string(writer* w, const char* text) {
+static void put_json_string(writer* w, const char* text) {
   put_character(w, '"');
   for(const char* at = text; *at != 0; at++) {
-    /* safe: the cast only reads the byte as 0..255 */
-    uint8_t byte = (uint8_t)*at;
+    uint8_t byte = *at;
     if(byte == '"' || byte == '\\') {
       put_character(w, '\\');
-      put_character(w, (char)byte);
+      put_character(w, *at);
     } else if(byte < 0x20 || byte > 0x7e) {
       put_character(w, '?');
     } else {
-      put_character(w, (char)byte);
+      put_character(w, *at);
     }
   }
   put_character(w, '"');
 }
 
 static void put_number(writer* w, uint32_t value) {
-  char digits[DECIMAL_DIGITS_MAX];
+  char digits_lowest_first[UINT32_DECIMAL_DIGITS_MAX];
   uint32_t count = 0;
-  /* the lowest digit first (value % 10), then the rest (value / 10) */
   do {
-    digits[count] = (char)('0' + value % 10);
+    digits_lowest_first[count] = (char)('0' + value % 10);
     count++;
     value = value / 10;
   } while(value > 0);
   while(count > 0) {
     count--;
-    put_character(w, digits[count]);
+    put_character(w, digits_lowest_first[count]);
   }
 }
 
-/* {"sha256":"..","version":"..","models":".."} */
 static void put_entry(writer* w, const ft_microcode_entry* entry) {
   put_text(w, "{\"sha256\":");
-  put_string(w, entry->sha256);
+  put_json_string(w, entry->file_sha256_lower_hex);
   put_text(w, ",\"version\":");
-  put_string(w, entry->version);
+  put_json_string(w, entry->version);
   put_text(w, ",\"models\":");
-  put_string(w, entry->models);
+  put_json_string(w, entry->models_tested_on);
   put_character(w, '}');
 }
-
-/* ---- replies ---------------------------------------------------------- */
 
 static void clear_reply(sc_setup_reply* reply) {
   memset(reply, 0, sizeof *reply);
 }
 
-/* {"error":"message"} */
 static void reply_error(sc_microcode* microcode, sc_setup_reply* reply,
                         uint16_t status, const char* message);
 
-/* reply as JSON: the writer's text in microcode's reply buffer (a
- * reply that did not fit becomes a 500) */
-static void reply_json(sc_microcode* microcode, sc_setup_reply* reply,
-                       uint16_t status, const writer* w) {
+static void reply_json_or_500_if_full(sc_microcode* microcode,
+                                      sc_setup_reply* reply, uint16_t status,
+                                      const writer* w) {
   if(w->is_full) {
     reply_error(microcode, reply, 500, "reply too long");
     return;
@@ -135,60 +109,55 @@ static void reply_json(sc_microcode* microcode, sc_setup_reply* reply,
   clear_reply(reply);
   reply->status = status;
   reply->content_type = JSON_TYPE;
-  /* safe: char to uint8_t keeps the bytes as they are */
-  reply->body = (const uint8_t*)microcode->reply_text;
-  /* safe: at is never before the buffer's start */
-  reply->body_length = (uint32_t)(w->at - microcode->reply_text);
+  reply->body = microcode->last_reply_json;
+  reply->body_length = w->length;
 }
 
 static void reply_error(sc_microcode* microcode, sc_setup_reply* reply,
                         uint16_t status, const char* message) {
-  writer w = start_writer(microcode->reply_text, sizeof microcode->reply_text);
+  writer w =
+    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
   put_text(&w, "{\"error\":");
-  put_string(&w, message);
+  put_json_string(&w, message);
   put_character(&w, '}');
-  /* a message too long for the buffer: its start is enough */
   if(w.is_full) {
-    w.at = microcode->reply_text;
+    w.length = 0;
     w.is_full = false;
     put_text(&w, "{\"error\":\"reply too long\"}");
   }
-  reply_json(microcode, reply, status, &w);
+  reply_json_or_500_if_full(microcode, reply, status, &w);
 }
 
 static void reply_page(sc_setup_reply* reply) {
   clear_reply(reply);
   reply->status = 200;
   reply->content_type = HTML_TYPE;
-  reply->body = sc_microcode_page;
-  reply->body_length = sc_microcode_page_bytes;
+  reply->body = sc_microcode_page_gzip;
+  reply->body_length = sc_microcode_page_gzip_bytes;
   reply->content_encoding = "gzip";
 }
 
-/* {"error":"size","size":N} */
 static void reply_size(sc_microcode* microcode, sc_setup_reply* reply,
                        uint32_t size) {
-  writer w = start_writer(microcode->reply_text, sizeof microcode->reply_text);
+  writer w =
+    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
   put_text(&w, "{\"error\":\"size\",\"size\":");
   put_number(&w, size);
   put_character(&w, '}');
-  reply_json(microcode, reply, 400, &w);
+  reply_json_or_500_if_full(microcode, reply, 400, &w);
 }
 
-/* {"error":"unknown","sha256":".."} */
 static void reply_unknown(sc_microcode* microcode, sc_setup_reply* reply,
                           const char* sha256) {
-  writer w = start_writer(microcode->reply_text, sizeof microcode->reply_text);
+  writer w =
+    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
   put_text(&w, "{\"error\":\"unknown\",\"sha256\":");
-  put_string(&w, sha256);
+  put_json_string(&w, sha256);
   put_character(&w, '}');
-  reply_json(microcode, reply, 422, &w);
+  reply_json_or_500_if_full(microcode, reply, 422, &w);
 }
 
-/* ---- requests --------------------------------------------------------- */
-
-/* true when path is name, or name followed by a "?query" */
-static bool is_path(const char* path, const char* name) {
+static bool is_path_with_optional_query(const char* path, const char* name) {
   size_t length = strlen(name);
   if(strncmp(path, name, length) != 0) return false;
   return path[length] == 0 || path[length] == '?';
@@ -196,8 +165,8 @@ static bool is_path(const char* path, const char* name) {
 
 static route classify_route(const char* path) {
   if(path == NULL) return ROUTE_UNKNOWN;
-  if(is_path(path, "/")) return ROUTE_PAGE;
-  if(is_path(path, UPLOAD_PATH)) return ROUTE_MICROCODE;
+  if(is_path_with_optional_query(path, "/")) return ROUTE_PAGE;
+  if(is_path_with_optional_query(path, UPLOAD_PATH)) return ROUTE_MICROCODE;
   return ROUTE_UNKNOWN;
 }
 
@@ -208,44 +177,43 @@ static request_method classify_method(const char* name) {
   return METHOD_OTHER;
 }
 
-/* The upload's state and reason (error only kept for FAILED). */
 static void set_upload(sc_microcode* microcode, sc_microcode_upload state,
                        const char* error) {
-  microcode->upload = state;
-  microcode->error[0] = 0;
+  microcode->last_upload = state;
+  microcode->last_upload_error[0] = 0;
   if(state != SC_MICROCODE_FAILED || error == NULL) return;
   size_t length = strlen(error);
-  if(length >= sizeof microcode->error) length = sizeof microcode->error - 1;
-  memcpy(microcode->error, error, length);
-  microcode->error[length] = 0;
+  if(length >= sizeof microcode->last_upload_error)
+    length = sizeof microcode->last_upload_error - 1;
+  memcpy(microcode->last_upload_error, error, length);
+  microcode->last_upload_error[length] = 0;
 }
 
-/* GET /setup/microcode */
 static void answer_status(sc_microcode* microcode, sc_setup_reply* reply) {
   static const char* const SCANNERS[] = {"none", "loader", "microcode"};
   static const char* const STATES[] = {"idle", "uploading", "failed"};
-  writer w = start_writer(microcode->reply_text, sizeof microcode->reply_text);
+  writer w =
+    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
   put_text(&w, "{\"scanner\":");
-  put_string(&w, SCANNERS[microcode->scanner]);
+  put_json_string(&w, SCANNERS[microcode->scanner_at_last_probe]);
   put_text(&w, ",\"stored\":");
   if(microcode->is_stored) {
-    put_entry(&w, microcode->stored);
+    put_entry(&w, microcode->stored_entry);
   } else {
     put_text(&w, "null");
   }
   put_text(&w, ",\"state\":");
-  put_string(&w, STATES[microcode->upload]);
+  put_json_string(&w, STATES[microcode->last_upload]);
   put_text(&w, ",\"error\":");
-  if(microcode->upload == SC_MICROCODE_FAILED) {
-    put_string(&w, microcode->error);
+  if(microcode->last_upload == SC_MICROCODE_FAILED) {
+    put_json_string(&w, microcode->last_upload_error);
   } else {
     put_text(&w, "null");
   }
   put_character(&w, '}');
-  reply_json(microcode, reply, 200, &w);
+  reply_json_or_500_if_full(microcode, reply, 200, &w);
 }
 
-/* POST /setup/microcode: body is the file */
 static void answer_upload(sc_microcode* microcode, const uint8_t* body,
                           uint32_t body_length, sc_setup_reply* reply) {
   ft_microcode_match match;
@@ -268,45 +236,43 @@ static void answer_upload(sc_microcode* microcode, const uint8_t* body,
   }
 
   microcode->is_stored = true;
-  microcode->stored = match.entry;
-  /* a new image: the failures were the old one's, and the next probe
-   * runs at once; the loader gets it there */
-  microcode->failed_attempts = 0;
-  microcode->is_probe_asked = true;
-  bool is_uploading = microcode->scanner == SC_MICROCODE_SCANNER_LOADER;
+  microcode->stored_entry = match.entry;
+  microcode->failed_uploads_to_this_loader = 0;
+  microcode->is_next_probe_at_once = true;
+  bool is_uploading =
+    microcode->scanner_at_last_probe == SC_MICROCODE_SCANNER_LOADER;
   if(is_uploading) {
     set_upload(microcode, SC_MICROCODE_UPLOADING, NULL);
   } else {
     set_upload(microcode, SC_MICROCODE_IDLE, NULL);
   }
-  writer w = start_writer(microcode->reply_text, sizeof microcode->reply_text);
+  writer w =
+    start_writer(microcode->last_reply_json, sizeof microcode->last_reply_json);
   put_text(&w, "{\"stored\":");
   put_entry(&w, match.entry);
   put_text(&w, ",\"uploading\":");
   put_text(&w, is_uploading ? "true" : "false");
   put_character(&w, '}');
-  reply_json(microcode, reply, 202, &w);
+  reply_json_or_500_if_full(microcode, reply, 202, &w);
 }
 
-/* ---- public ----------------------------------------------------------- */
-
-sc_microcode_loaded sc_microcode_init(sc_microcode* microcode,
-                                      const sc_flash* flash,
-                                      const ft_microcode_entry* known,
-                                      uint32_t known_count,
-                                      uint8_t image[FT_MICROCODE_BYTES],
-                                      ft_microcode_match* match) {
+sc_microcode_loaded sc_microcode_init(
+  sc_microcode* microcode, const sc_flash* flash_that_outlives_microcode,
+  const ft_microcode_entry* known_that_outlives_microcode, uint32_t known_count,
+  uint8_t scratch_image_out[FT_MICROCODE_BYTES],
+  ft_microcode_match* match_out) {
   memset(microcode, 0, sizeof *microcode);
-  microcode->flash = flash;
-  microcode->known = known;
+  microcode->flash = flash_that_outlives_microcode;
+  microcode->known = known_that_outlives_microcode;
   microcode->known_count = known_count;
-  microcode->scanner = SC_MICROCODE_SCANNER_NONE;
-  microcode->upload = SC_MICROCODE_IDLE;
-  sc_microcode_loaded loaded =
-    sc_microcode_store_load(flash, image, known, known_count, match);
+  microcode->scanner_at_last_probe = SC_MICROCODE_SCANNER_NONE;
+  microcode->last_upload = SC_MICROCODE_IDLE;
+  sc_microcode_loaded loaded = sc_microcode_store_load(
+    flash_that_outlives_microcode, scratch_image_out,
+    known_that_outlives_microcode, known_count, match_out);
   if(loaded == SC_MICROCODE_LOADED) {
     microcode->is_stored = true;
-    microcode->stored = match->entry;
+    microcode->stored_entry = match_out->entry;
   }
   return loaded;
 }
@@ -354,32 +320,32 @@ bool sc_microcode_refuse_size(sc_microcode* microcode, uint32_t content_length,
   return true;
 }
 
-void sc_microcode_refuse_busy(sc_microcode* microcode, const char* why,
+void sc_microcode_refuse_busy(sc_microcode* microcode,
+                              const char* platform_busy_reason,
                               sc_setup_reply* reply) {
-  reply_error(microcode, reply, 409, why);
+  reply_error(microcode, reply, 409, platform_busy_reason);
 }
 
 bool sc_microcode_is_probe_due(const sc_microcode* microcode, uint32_t now_ms) {
-  if(microcode->is_probed == false || microcode->is_probe_asked) return true;
-  /* unsigned subtraction: right across the clock's wrap */
-  return now_ms - microcode->probed_ms >= SC_MICROCODE_PROBE_MS;
+  if(microcode->has_probed == false || microcode->is_next_probe_at_once)
+    return true;
+  return now_ms - microcode->last_probe_end_ms >= SC_MICROCODE_PROBE_MS;
 }
 
 void sc_microcode_ask_probe(sc_microcode* microcode) {
-  microcode->is_probe_asked = true;
+  microcode->is_next_probe_at_once = true;
 }
 
 void sc_microcode_note_scanner(sc_microcode* microcode,
-                               sc_microcode_scanner seen, uint32_t now_ms) {
-  microcode->scanner = seen;
-  microcode->is_probed = true;
-  microcode->probed_ms = now_ms;
-  microcode->is_probe_asked = false;
+                               sc_microcode_scanner seen,
+                               uint32_t probe_end_ms) {
+  microcode->scanner_at_last_probe = seen;
+  microcode->has_probed = true;
+  microcode->last_probe_end_ms = probe_end_ms;
+  microcode->is_next_probe_at_once = false;
   if(seen == SC_MICROCODE_SCANNER_LOADER) return;
-  /* switched off, or its microcode runs: the next loader is a new
-   * power-up, with every try left */
-  microcode->failed_attempts = 0;
-  if(microcode->upload != SC_MICROCODE_UPLOADING) return;
+  microcode->failed_uploads_to_this_loader = 0;
+  if(microcode->last_upload != SC_MICROCODE_UPLOADING) return;
   switch(seen) {
     case SC_MICROCODE_SCANNER_RUNNING:
       set_upload(microcode, SC_MICROCODE_IDLE, NULL);
@@ -394,51 +360,54 @@ void sc_microcode_note_scanner(sc_microcode* microcode,
 
 bool sc_microcode_should_upload(const sc_microcode* microcode,
                                 uint32_t now_ms) {
-  if(microcode->scanner != SC_MICROCODE_SCANNER_LOADER) return false;
+  if(microcode->scanner_at_last_probe != SC_MICROCODE_SCANNER_LOADER)
+    return false;
   if(microcode->is_stored == false) return false;
-  if(microcode->failed_attempts >= SC_MICROCODE_ATTEMPTS) return false;
-  if(microcode->failed_attempts == 0) return true;
-  return now_ms - microcode->failed_ms >= SC_MICROCODE_RETRY_MS;
+  if(microcode->failed_uploads_to_this_loader >= SC_MICROCODE_ATTEMPTS)
+    return false;
+  if(microcode->failed_uploads_to_this_loader == 0) return true;
+  return now_ms - microcode->last_failure_end_ms >= SC_MICROCODE_RETRY_MS;
 }
 
 void sc_microcode_note_upload(sc_microcode* microcode,
-                              sc_microcode_upload state, const char* error,
-                              uint32_t now_ms) {
+                              sc_microcode_upload state,
+                              const char* error_or_null, uint32_t now_ms) {
   switch(state) {
     case SC_MICROCODE_UPLOADING:
       set_upload(microcode, SC_MICROCODE_UPLOADING, NULL);
       break;
     case SC_MICROCODE_IDLE:
       set_upload(microcode, SC_MICROCODE_IDLE, NULL);
-      microcode->scanner = SC_MICROCODE_SCANNER_RUNNING;
-      microcode->failed_attempts = 0;
+      microcode->scanner_at_last_probe = SC_MICROCODE_SCANNER_RUNNING;
+      microcode->failed_uploads_to_this_loader = 0;
       break;
     case SC_MICROCODE_FAILED:
-      set_upload(microcode, SC_MICROCODE_FAILED,
-                 error != NULL ? error : "the microcode upload failed");
-      microcode->failed_attempts++;
-      microcode->failed_ms = now_ms;
+      set_upload(
+        microcode, SC_MICROCODE_FAILED,
+        error_or_null != NULL ? error_or_null : "the microcode upload failed");
+      microcode->failed_uploads_to_this_loader++;
+      microcode->last_failure_end_ms = now_ms;
       break;
   }
 }
 
 sc_microcode_loaded sc_microcode_load(const sc_microcode* microcode,
-                                      uint8_t image[FT_MICROCODE_BYTES],
-                                      ft_microcode_match* match) {
-  return sc_microcode_store_load(microcode->flash, image, microcode->known,
-                                 microcode->known_count, match);
+                                      uint8_t image_out[FT_MICROCODE_BYTES],
+                                      ft_microcode_match* match_out) {
+  return sc_microcode_store_load(microcode->flash, image_out, microcode->known,
+                                 microcode->known_count, match_out);
 }
 
 sc_microcode_scanner sc_microcode_get_scanner(const sc_microcode* microcode) {
-  return microcode->scanner;
+  return microcode->scanner_at_last_probe;
 }
 
 sc_microcode_upload sc_microcode_get_upload(const sc_microcode* microcode) {
-  return microcode->upload;
+  return microcode->last_upload;
 }
 
 const ft_microcode_entry* sc_microcode_get_stored(
   const sc_microcode* microcode) {
   if(microcode->is_stored == false) return NULL;
-  return microcode->stored;
+  return microcode->stored_entry;
 }

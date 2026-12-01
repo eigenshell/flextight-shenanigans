@@ -1,20 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Invert: the whole strip printed over the bar.
-// A part of the review screen: review.js lists the parts.
 "use strict";
 
-// Invert: the strip printed (the engine's preview science over the
-// stream's rows: the print's emulsion, the whole strip's own balance,
-// measured over every row in so far); off: the bar as scanned. While the
-// preview streams it is printed again as rows come, at most every
-// INV_EVERY ms (a print takes the worker about a second). key: what img
-// was printed for (strip, emulsion, the rows or the end); at: when; a
-// toggle keeps both (printed again only when the key moves)
 let inv = { on: 0, img: null, key: "", busy: 0, shown: 0, at: 0 };
-// the printed strip's px along (the bar shows ~1000 css px of it; a
-// print of all ~4800 lines takes the worker seconds)
-const INV_EDGE = 1600,
-  INV_EVERY = 2000;
+const INV_PRINT_LONG_SIDE_PX = 1600,
+  INV_REPRINT_EVERY_MS = 2000;
 function invReset() {
   inv = { on: 0, img: null, key: "", busy: 0, shown: 0, at: 0 };
   const b = $("inv");
@@ -31,21 +20,20 @@ function invToggle() {
 }
 async function invRender() {
   const s = cur,
-    open = !!pvOpen(),
-    b = pvImg || lv.bar,
-    k = [s, emOf(), filmKey, open ? lv.line : "end"].join("|");
+    previewStreaming = !!pvOpen(),
+    b = pvImg || liveBar.scannedRows,
+    k = [s, scanStockId(), filmPaperKey, previewStreaming ? liveBar.line : "end"].join("|");
   if (!b || inv.busy || k === inv.key) return;
-  if (open && inv.img && Date.now() - inv.at < INV_EVERY) return;
+  if (previewStreaming && inv.img && Date.now() - inv.at < INV_REPRINT_EVERY_MS) return;
   inv.busy = 1;
   inv.at = Date.now();
   try {
-    const d = await ft("stripPrint", INV_EDGE);
+    const d = await ft("stripPrint", INV_PRINT_LONG_SIDE_PX);
     if (s !== cur) return;
     inv.img = barOf(d, b.width, d.rows, b.height);
     inv.key = k;
   } catch (e) {
-    // while the preview streams: tried again with its next rows
-    if (!open) {
+    if (!previewStreaming) {
       st("invert: " + e.message, 1);
       inv.on = 0;
       $("inv").setAttribute("aria-pressed", "false");

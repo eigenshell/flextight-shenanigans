@@ -1,15 +1,5 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
-<!-- Sancho's microcode page (setup spec Part C, plan S4). Served by the
-     Pico on the home network (plain http for now), gzipped
-     (sc_microcode_page.h): one file, no outside assets, plain fetch and
-     ES5. The user hands Sancho MICROCOD.3XX from their own FlexColor
-     install, once; Sancho keeps it and uploads it to the scanner by
-     itself at every power-up. Plain http has no browser crypto, so the
-     page checks only the size; Sancho checks the sha256 against its
-     known list and the page names what it refused. No "upload anyway":
-     a wrong image drives the drum. The texts from Sancho go in through
-     textContent, never innerHTML. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -88,11 +78,9 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
 <script>
 (function () {
   "use strict";
-  /* the only size a MICROCOD.3XX has */
-  var BYTES = 65536;
-  /* how often the page asks Sancho; faster while an upload runs */
-  var POLL_MS = 3000;
-  var UPLOAD_POLL_MS = 1000;
+  var MICROCODE_FILE_BYTES = 65536;
+  var POLL_INTERVAL_MS = 3000;
+  var POLL_INTERVAL_DURING_UPLOAD_MS = 1000;
   var SCANNERS = {
     none: "No scanner answers. Switch it on; Sancho finds it within" +
       " seconds.",
@@ -101,8 +89,7 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
   };
   var OFFLINE = "Sancho does not answer.";
   var timer = 0;
-  /* a POST is on its way: the file chooser waits */
-  var isSending = false;
+  var isPostOnItsWay = false;
 
   function $(id) { return document.getElementById(id); }
 
@@ -111,9 +98,7 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
     $("say").className = isError ? "err" : "dim";
   }
 
-  /* resolves to {status, data} (data {} when the answer is no JSON);
-   * rejects when Sancho does not answer at all */
-  function api(method, body) {
+  function askMicrocodeRoute(method, body) {
     var options = {method: method, cache: "no-store"};
     if (body !== undefined) {
       options.headers = {"Content-Type": "application/octet-stream"};
@@ -148,28 +133,26 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
     }
   }
 
-  /* asks Sancho now, then again later */
-  function poll() {
+  function askNowAndAgainLater() {
     clearTimeout(timer);
-    api("GET").then(function (answer) {
+    askMicrocodeRoute("GET").then(function (answer) {
       draw(answer.data);
-      timer = setTimeout(poll, answer.data.state === "uploading" ?
-        UPLOAD_POLL_MS : POLL_MS);
+      timer = setTimeout(askNowAndAgainLater, answer.data.state === "uploading" ?
+        POLL_INTERVAL_DURING_UPLOAD_MS : POLL_INTERVAL_MS);
     }, function () {
       $("scanner").textContent = OFFLINE;
       $("scanner").className = "err";
-      timer = setTimeout(poll, POLL_MS);
+      timer = setTimeout(askNowAndAgainLater, POLL_INTERVAL_MS);
     });
   }
 
-  /* why Sancho refused the file, in words; name is the file's */
-  function refusal(status, data, name) {
+  function refusalInWords(status, data, fileName) {
     switch (status) {
       case 400:
-        return "Sancho refused " + name + ": " + data.size + " bytes, not " +
-          BYTES + ". Please report it.";
+        return "Sancho refused " + fileName + ": " + data.size + " bytes, not " +
+          MICROCODE_FILE_BYTES + ". Please report it.";
       case 422:
-        return "Sancho refused " + name + ": sha256 " + data.sha256 +
+        return "Sancho refused " + fileName + ": sha256 " + data.sha256 +
           " is not on its known list; an untested microcode could drive" +
           " the scanner wrong. Please report the sha256 with your" +
           " FlexColor version and scanner model.";
@@ -181,13 +164,13 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
     }
   }
 
-  function send(name, bytes) {
-    isSending = true;
+  function send(fileName, bytes) {
+    isPostOnItsWay = true;
     say("sending it to Sancho…");
-    api("POST", bytes).then(function (answer) {
-      isSending = false;
+    askMicrocodeRoute("POST", bytes).then(function (answer) {
+      isPostOnItsWay = false;
       if (answer.status !== 202) {
-        say(refusal(answer.status, answer.data, name), true);
+        say(refusalInWords(answer.status, answer.data, fileName), true);
         return;
       }
       var stored = answer.data.stored;
@@ -197,19 +180,17 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
         say("stored: " + stored.version + ". Sancho uploads it whenever" +
           " the scanner starts and waits for it.");
       }
-      poll();
+      askNowAndAgainLater();
     }, function () {
-      isSending = false;
+      isPostOnItsWay = false;
       say(OFFLINE, true);
     });
   }
 
-  /* A file the user picked or dropped: the size checked here, the rest
-   * by Sancho. */
-  function take(file) {
-    if (!file || isSending) return;
-    if (file.size !== BYTES) {
-      say(file.name + " is " + file.size + " bytes, not " + BYTES +
+  function checkSizeThenSend(file) {
+    if (!file || isPostOnItsWay) return;
+    if (file.size !== MICROCODE_FILE_BYTES) {
+      say(file.name + " is " + file.size + " bytes, not " + MICROCODE_FILE_BYTES +
         ": not the scanner's microcode. Pick MICROCOD.3XX; if this is the" +
         " file from your FlexColor install, please report its size.", true);
       return;
@@ -226,9 +207,8 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
   $("file").onchange = function () {
     var file = $("file").files[0];
     $("file").value = "";
-    take(file);
+    checkSizeThenSend(file);
   };
-  /* a file dropped anywhere on the page (macOS: out of FlexColor.app) */
   document.addEventListener("dragover", function (event) {
     event.preventDefault();
     $("drop").className = "over";
@@ -240,9 +220,9 @@ th{width:6em;padding-right:12px;font-size:10px;text-align:left;
     event.preventDefault();
     $("drop").className = "";
     var files = event.dataTransfer && event.dataTransfer.files;
-    if (files && files.length) take(files[0]);
+    if (files && files.length) checkSizeThenSend(files[0]);
   });
-  poll();
+  askNowAndAgainLater();
 })();
 </script>
 </body>

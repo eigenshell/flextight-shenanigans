@@ -1,4 +1,3 @@
-# vendor binaries / installers (GB-scale, re-obtainable)
 fc403_eng/
 fc4891win/
 FlexColor-4.0.4-Installer/
@@ -7,32 +6,24 @@ extracted/
 *.cab
 *.pkg
 
-# tool build trees
 tools/*-src/
 tools/unshield-build/
 
-# node (quixote/lint's ESLint)
 node_modules/
 
-# python
 __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
 *.egg-info/
 
-# Ghidra recon artifacts
 tools/ghidra_proj/
 tools/ghidra_out/
 
-# scanner trace captures (tools/spti_logger output)
 traces/
 
-# local darktable styles (vendor-derived, never commit)
 styles/
 
-# never commit vendor-owned or personal data (public repo):
-# firmware, vendor binaries, profiles from an install, scans of your film
 MICROCOD*
 *.dll
 *.exe
@@ -46,13 +37,10 @@ MICROCOD*
 *.jsonl
 flextrace_bufs*.bin
 
-# private working notes / recon docs (kept local, not published)
 notes/
 docs/
 
-# libft build outputs
 libft/*/*.o
-# the compiler's header dependencies (-MMD), beside each object
 libft/*/*.d
 libft/*.a
 libft/test/test_*
@@ -64,29 +52,22 @@ libft/test/companding_gen
 libft/test/web/*.o
 libft/test/scanner/*.o
 
-# ssh credential helper (local-only credential, notes/ already ignored)
 notes/ssh-askpass.sh
 
-# Claude Code instructions (local)
 CLAUDE.md
 
-# ft (Linux) build output
 ft/ft
 ft/ft_fake
 ft/test/test_maint
 ft/ft.exe
 
-# ftwebd build output
 sancho/server/ftwebd
 sancho/server/ftwebd_fake
 sancho/server/test/test_body
 sancho/server/test/test_task
 sancho/server/test/test_tls
 sancho/server/ftwebd.exe
-# the old network target files (connections are gone): credentials,
-# never committed
 target.txt
-# ftwebd's https key and self-signed certificate (tls.c), never committed
 sancho.key
 sancho.crt
 connections.txt
@@ -99,7 +80,6 @@ quixote/engine/test/test_*
 !quixote/engine/test/test_*.c
 quixote/www/ftweb.wasm
 
-# sancho build output
 sancho/*/*.o
 sancho/*/*.d
 sancho/libsancho.a
@@ -108,15 +88,11 @@ sancho/*/test/test_*
 !sancho/*/test/test_*.c
 sancho/test/bad/*.o
 sancho/core/test/window.log
-# the setup portal's page as C bytes (sancho/setup/portal/embed.py)
 sancho/setup/portal/sc_portal_page.c
-# the station's microcode page as C bytes (the same script)
 sancho/setup/portal/sc_microcode_page.c
-# Sancho's version and build from git (tools/release/release.py stamp)
 sancho/server/sc_version.h
 ftio/test/test_sgio
 
-# ftwebd strips dir and stray logs at the repo root
 /strips/
 /*.log
 sancho/server/test/test_caps
@@ -124,5 +100,4 @@ sancho/server/test/test_http
 sancho/server/test/test_ws
 sancho/server/test/test_strip_holder
 
-# local secrets
 .env

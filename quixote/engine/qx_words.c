@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* qx_words: the update's and the microcode's words (qx_words.h). */
 #include "qx_words.h"
 
 #include <math.h>
@@ -10,13 +9,10 @@
 #include "ft_text.h"
 #include "qx_json.h"
 
-/* "…" in UTF-8 */
 #define ELLIPSIS "\xe2\x80\xa6"
+#define DOUBLE_ROUND_TRIP_DIGITS 17
+#define JS_PLAIN_MOST_INTEGER_DIGITS 21
 
-/* ------------------------------------------------- JS's view of values */
-
-/* length bytes of text onto buffer as the inside of a JSON string: the
- * quote, the backslash and control characters escaped */
 static void append_escaped(ft_text_buffer* buffer, const char* text,
                            size_t length) {
   for(size_t i = 0; i < length; i++) {
@@ -33,15 +29,11 @@ static void append_escaped(ft_text_buffer* buffer, const char* text,
   }
 }
 
-/* a NUL-terminated text, as append_escaped */
 static void add_text(ft_text_buffer* buffer, const char* text) {
   append_escaped(buffer, text, strlen(text));
 }
 
-/* number as JS's String(number) writes it: the fewest digits that read
- * back as number, plainly from 1e-6 up to below 1e21, else as
- * "1.5e+21" */
-static void append_js_number(ft_text_buffer* buffer, double number) {
+static void append_js_string_of_number(ft_text_buffer* buffer, double number) {
   if(isnan(number)) {
     ft_append_text(buffer, "NaN");
     return;
@@ -50,14 +42,12 @@ static void append_js_number(ft_text_buffer* buffer, double number) {
     ft_append_text(buffer, number > 0 ? "Infinity" : "-Infinity");
     return;
   }
-  /* -0 too: JS writes it "0" */
   if(number == 0) {
     ft_append_text(buffer, "0");
     return;
   }
-  /* "-d.ddde+x": the first digit count that reads back (17 always does) */
   char scientific[40];
-  for(int digits = 1; digits <= 17; digits++) {
+  for(int digits = 1; digits <= DOUBLE_ROUND_TRIP_DIGITS; digits++) {
     ft_text_buffer attempt = {scientific, sizeof scientific, 0};
     ft_append_format(&attempt, "%.*e", digits - 1, number);
     if(strtod(scientific, NULL) == number) break;
@@ -67,49 +57,54 @@ static void append_js_number(ft_text_buffer* buffer, double number) {
     ft_append_text(buffer, "-");
     at++;
   }
-  /* the digits without the point; the shortest has no 0 at its end */
   char digits[20];
   int count = 0;
   for(; *at != 'e'; at++) {
     if(*at != '.') digits[count++] = *at;
   }
   digits[count] = '\0';
-  /* where the point goes: 0.digits times 10^point (JS's n) */
-  int point = (int)strtol(at + 1, NULL, 10) + 1;
-  if(count <= point && point <= 21) {
+  int digits_before_point = (int)strtol(at + 1, NULL, 10) + 1;
+  if(count <= digits_before_point &&
+     digits_before_point <= JS_PLAIN_MOST_INTEGER_DIGITS) {
     ft_append_text(buffer, digits);
-    for(int i = count; i < point; i++) ft_append_text(buffer, "0");
-  } else if(0 < point && point <= 21) {
-    ft_append_format(buffer, "%.*s.%s", point, digits, digits + point);
-  } else if(-6 < point && point <= 0) {
+    for(int i = count; i < digits_before_point; i++)
+      ft_append_text(buffer, "0");
+  } else if(0 < digits_before_point &&
+            digits_before_point <= JS_PLAIN_MOST_INTEGER_DIGITS) {
+    ft_append_format(buffer, "%.*s.%s", digits_before_point, digits,
+                     digits + digits_before_point);
+  } else if(-6 < digits_before_point && digits_before_point <= 0) {
     ft_append_text(buffer, "0.");
-    for(int i = point; i < 0; i++) ft_append_text(buffer, "0");
+    for(int i = digits_before_point; i < 0; i++) ft_append_text(buffer, "0");
     ft_append_text(buffer, digits);
   } else {
     ft_append_format(buffer, "%c", digits[0]);
     if(count > 1) ft_append_format(buffer, ".%s", digits + 1);
-    ft_append_format(buffer, "e%c%d", point - 1 >= 0 ? '+' : '-',
-                     abs(point - 1));
+    ft_append_format(buffer, "e%c%d", digits_before_point - 1 >= 0 ? '+' : '-',
+                     abs(digits_before_point - 1));
   }
 }
 
-/* number as JS's number.toFixed(1) writes it */
-static void append_js_fixed1(ft_text_buffer* buffer, double number) {
-  /* JS's own: no fixed notation from 1e21 on */
-  const double FIXED_BELOW = 1e21;
-  if(isnan(number) || isinf(number) || fabs(number) >= FIXED_BELOW) {
-    append_js_number(buffer, number);
+static bool is_tie_js_rounds_up_but_printf_to_even(double quarters) {
+  return fmod(quarters, 2) == 1;
+}
+
+static uint64_t tenths_rounding_the_tie_up(
+  double odd_whole_quarters_below_2_to_53) {
+  return ((uint64_t)odd_whole_quarters_below_2_to_53 * 5 + 1) / 2;
+}
+
+static void append_js_to_fixed_1(ft_text_buffer* buffer, double number) {
+  const double JS_TO_FIXED_BELOW = 1e21;
+  if(isnan(number) || isinf(number) || fabs(number) >= JS_TO_FIXED_BELOW) {
+    append_js_string_of_number(buffer, number);
     return;
   }
   double magnitude = fabs(number);
   if(number < 0) ft_append_text(buffer, "-");
-  /* An odd count of quarters (x.25, x.75) lies exactly between two
-   * tenths: JS takes the larger, printf the even one. Every other
-   * number printf rounds as JS does. */
   double quarters = magnitude * 4;
-  if(fmod(quarters, 2) == 1) {
-    /* safe: a whole, odd count of quarters is below 2^53 */
-    uint64_t tenths = ((uint64_t)quarters * 5 + 1) / 2;
+  if(is_tie_js_rounds_up_but_printf_to_even(quarters)) {
+    uint64_t tenths = tenths_rounding_the_tie_up(quarters);
     ft_append_format(buffer, "%llu.%u", (unsigned long long)(tenths / 10),
                      (unsigned)(tenths % 10));
     return;
@@ -117,9 +112,8 @@ static void append_js_fixed1(ft_text_buffer* buffer, double number) {
   ft_append_format(buffer, "%.1f", magnitude);
 }
 
-/* String(value), escaped as append_escaped; NULL (no such member):
- * "undefined" */
-static void add_value(ft_text_buffer* buffer, const qx_json* value) {
+static void add_js_string_of_value(ft_text_buffer* buffer,
+                                   const qx_json* value) {
   if(value == NULL) {
     ft_append_text(buffer, "undefined");
     return;
@@ -132,16 +126,15 @@ static void add_value(ft_text_buffer* buffer, const qx_json* value) {
       ft_append_text(buffer, value->is_true ? "true" : "false");
       break;
     case QX_JSON_NUMBER:
-      append_js_number(buffer, value->number);
+      append_js_string_of_number(buffer, value->number);
       break;
     case QX_JSON_STRING:
       append_escaped(buffer, value->string, value->string_length);
       break;
     case QX_JSON_ARRAY:
-      /* join(","): a null member as nothing */
       for(const qx_json* m = value->first; m != NULL; m = m->next) {
         if(m != value->first) ft_append_text(buffer, ",");
-        if(m->type != QX_JSON_NULL) add_value(buffer, m);
+        if(m->type != QX_JSON_NULL) add_js_string_of_value(buffer, m);
       }
       break;
     case QX_JSON_OBJECT:
@@ -150,14 +143,11 @@ static void add_value(ft_text_buffer* buffer, const qx_json* value) {
   }
 }
 
-/* value as an element's textContent takes it: null and undefined as
- * nothing, else add_value */
-static void add_shown(ft_text_buffer* buffer, const qx_json* value) {
+static void add_as_text_content(ft_text_buffer* buffer, const qx_json* value) {
   if(value == NULL || value->type == QX_JSON_NULL) return;
-  add_value(buffer, value);
+  add_js_string_of_value(buffer, value);
 }
 
-/* JS's !!value; NULL (undefined) false */
 static bool is_truthy(const qx_json* value) {
   if(value == NULL) return false;
   switch(value->type) {
@@ -176,9 +166,7 @@ static bool is_truthy(const qx_json* value) {
   return false;
 }
 
-/* JS's Number(value) for what Sancho sends: a number, null 0, a boolean
- * 0 or 1; anything else (undefined, a text) NaN */
-static double number_of(const qx_json* value) {
+static double js_number_of(const qx_json* value) {
   if(value == NULL) return NAN;
   switch(value->type) {
     case QX_JSON_NULL:
@@ -195,16 +183,12 @@ static double number_of(const qx_json* value) {
   return NAN;
 }
 
-/* "true" or "false" */
 static void append_bool(ft_text_buffer* buffer, bool is_true) {
   ft_append_text(buffer, is_true ? "true" : "false");
 }
 
-/* writes the text from what context holds onto buffer */
 typedef void write_function(const void* context, ft_text_buffer* buffer);
 
-/* what write writes, counted first, then into a new text (malloc'd);
- * NULL when memory ran out */
 static char* text_from(write_function* write, const void* context) {
   ft_text_buffer count = {NULL, 0, 0};
   write(context, &count);
@@ -215,24 +199,14 @@ static char* text_from(write_function* write, const void* context) {
   return text;
 }
 
-/* ------------------------------------------------------------- update */
-
-/* what Sancho's update does now (its "state") */
 typedef enum update_state {
-  /* nothing under way */
   UPDATE_IDLE,
-  /* the channel being checked */
   UPDATE_CHECKING,
-  /* the offer coming down */
   UPDATE_DOWNLOADING,
-  /* the offer's digest checked */
   UPDATE_VERIFYING,
-  /* installed: Sancho restarts into it once the scanner is idle */
   UPDATE_READY,
-  /* the last step failed (error says why) */
   UPDATE_FAILED,
-  /* any other word */
-  UPDATE_OTHER
+  UPDATE_OTHER_WORD
 } update_state;
 
 static update_state read_update_state(const qx_json* state) {
@@ -250,82 +224,72 @@ static update_state read_update_state(const qx_json* state) {
   for(size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++) {
     if(qx_json_string_is(state, NAMES[i].name)) return NAMES[i].state;
   }
-  return UPDATE_OTHER;
+  return UPDATE_OTHER_WORD;
 }
 
-/* what qx_words_update_view reads */
 typedef struct update_view {
-  /* Sancho's answer; NULL: not JSON */
-  const qx_json* status;
-  /* the version Sancho runs, another than the page's; "" none */
-  const char* running;
+  const qx_json* status_or_null_if_not_json;
+  const char* running_version_if_other_or_empty;
 } update_view;
 
-/* the state in words, with its progress */
 static void add_state(ft_text_buffer* buffer, const qx_json* status,
                       update_state state) {
   const qx_json* offer = qx_json_get(status, "available");
   const qx_json* size = qx_json_get(offer, "size");
   const qx_json* version = qx_json_get(offer, "version");
-  /* in whole percent; 0 without an offer or its size */
-  double percent = 0;
+  double whole_percent = 0;
   if(is_truthy(offer) && is_truthy(size)) {
-    percent =
-      floor(100 * number_of(qx_json_get(status, "progress")) / number_of(size));
+    whole_percent = floor(
+      100 * js_number_of(qx_json_get(status, "progress")) / js_number_of(size));
   }
   switch(state) {
     case UPDATE_CHECKING:
       add_text(buffer, "checking the ");
-      add_value(buffer, qx_json_get(status, "channel"));
+      add_js_string_of_value(buffer, qx_json_get(status, "channel"));
       add_text(buffer, " channel");
       return;
     case UPDATE_DOWNLOADING:
     case UPDATE_VERIFYING:
       add_text(buffer,
                state == UPDATE_DOWNLOADING ? "downloading " : "verifying ");
-      add_value(buffer, version);
+      add_js_string_of_value(buffer, version);
       add_text(buffer, ": ");
-      append_js_number(buffer, percent);
+      append_js_string_of_number(buffer, whole_percent);
       add_text(buffer, " %");
       return;
     case UPDATE_READY:
-      add_value(buffer, version);
+      add_js_string_of_value(buffer, version);
       add_text(buffer, " installed: Sancho restarts once the scanner is idle");
       return;
     case UPDATE_FAILED:
       add_text(buffer, "failed: ");
-      add_value(buffer, qx_json_get(status, "error"));
+      add_js_string_of_value(buffer, qx_json_get(status, "error"));
       return;
     case UPDATE_IDLE:
-    case UPDATE_OTHER:
+    case UPDATE_OTHER_WORD:
       break;
   }
   if(is_truthy(offer) == false) {
     add_text(buffer, "up to date");
     return;
   }
-  /* an older build than the running one: offered after a channel
-   * switch */
-  bool is_downgrade = number_of(qx_json_get(offer, "build")) <
-                      number_of(qx_json_get(status, "current_build"));
+  bool is_downgrade = js_number_of(qx_json_get(offer, "build")) <
+                      js_number_of(qx_json_get(status, "current_build"));
   add_text(buffer, is_downgrade ? "downgrade to " : "update ");
-  add_value(buffer, version);
+  add_js_string_of_value(buffer, version);
   add_text(buffer, " available");
 }
 
-/* an offer's size: whole KB below a MB, else MB to a tenth */
 static void add_size(ft_text_buffer* buffer, double bytes) {
   if(bytes < 1e6) {
-    append_js_number(buffer, ceil(bytes / 1e3));
+    append_js_string_of_number(buffer, ceil(bytes / 1e3));
     add_text(buffer, " KB");
   } else {
-    append_js_fixed1(buffer, bytes / 1e6);
+    append_js_to_fixed_1(buffer, bytes / 1e6);
     add_text(buffer, " MB");
   }
 }
 
-/* the changelog's lines (split at "\n", the empty ones left out) as JSON
- * strings, a comma between */
 static void add_changelog(ft_text_buffer* buffer, const qx_json* changelog) {
   if(changelog == NULL || changelog->type != QX_JSON_STRING) return;
   bool is_first = true;
@@ -342,8 +306,7 @@ static void add_changelog(ft_text_buffer* buffer, const qx_json* changelog) {
   }
 }
 
-/* value as JSON; NULL (undefined) as null */
-static void append_json(ft_text_buffer* buffer, const qx_json* value) {
+static void append_json_or_null(ft_text_buffer* buffer, const qx_json* value) {
   if(value == NULL) {
     ft_append_text(buffer, "null");
     return;
@@ -353,7 +316,7 @@ static void append_json(ft_text_buffer* buffer, const qx_json* value) {
 
 static void write_update_view(const void* context, ft_text_buffer* buffer) {
   const update_view* view = context;
-  const qx_json* status = view->status;
+  const qx_json* status = view->status_or_null_if_not_json;
   const qx_json* offer = qx_json_get(status, "available");
   const qx_json* version = qx_json_get(offer, "version");
   bool has_offer = is_truthy(offer);
@@ -362,41 +325,41 @@ static void write_update_view(const void* context, ft_text_buffer* buffer) {
   bool is_active =
     state == UPDATE_CHECKING || is_moving || state == UPDATE_READY;
   ft_append_text(buffer, "{\"notice\":\"");
-  if(view->running[0] != '\0') {
+  if(view->running_version_if_other_or_empty[0] != '\0') {
     add_text(buffer, "Sancho runs ");
-    add_text(buffer, view->running);
+    add_text(buffer, view->running_version_if_other_or_empty);
     add_text(buffer, ": the page reloads after this scan");
   } else if(has_offer || is_active) {
     add_state(buffer, status, state);
   }
   ft_append_text(buffer, "\",\"running\":\"");
-  add_value(buffer, qx_json_get(status, "current"));
+  add_js_string_of_value(buffer, qx_json_get(status, "current"));
   add_text(buffer, " (build ");
-  add_value(buffer, qx_json_get(status, "current_build"));
+  add_js_string_of_value(buffer, qx_json_get(status, "current_build"));
   add_text(buffer, ")");
   ft_append_text(buffer, "\",\"channel\":\"");
-  add_value(buffer, qx_json_get(status, "channel"));
+  add_js_string_of_value(buffer, qx_json_get(status, "channel"));
   ft_append_text(buffer, "\",\"state\":\"");
   add_state(buffer, status, state);
   ft_append_text(buffer, "\",\"size\":\"");
   if(has_offer) {
     add_text(buffer, "build ");
-    add_value(buffer, qx_json_get(offer, "build"));
+    add_js_string_of_value(buffer, qx_json_get(offer, "build"));
     add_text(buffer, ", ");
-    add_size(buffer, number_of(qx_json_get(offer, "size")));
+    add_size(buffer, js_number_of(qx_json_get(offer, "size")));
   }
   ft_append_text(buffer, "\",\"changelog\":[");
   if(has_offer) add_changelog(buffer, qx_json_get(offer, "changelog"));
   ft_append_text(buffer, "],\"moving\":");
   append_bool(buffer, is_moving);
   ft_append_text(buffer, ",\"max\":");
-  append_json(buffer, qx_json_get(offer, "size"));
+  append_json_or_null(buffer, qx_json_get(offer, "size"));
   ft_append_text(buffer, ",\"value\":");
-  append_json(buffer, qx_json_get(status, "progress"));
+  append_json_or_null(buffer, qx_json_get(status, "progress"));
   ft_append_text(buffer, ",\"install\":\"Install");
   if(has_offer) {
     add_text(buffer, " ");
-    add_value(buffer, version);
+    add_js_string_of_value(buffer, version);
   }
   ft_append_text(buffer, "\",\"can_install\":");
   append_bool(buffer, state == UPDATE_IDLE && has_offer);
@@ -404,49 +367,45 @@ static void write_update_view(const void* context, ft_text_buffer* buffer) {
   append_bool(buffer, state == UPDATE_IDLE || state == UPDATE_FAILED);
   ft_append_text(buffer, ",\"active\":");
   append_bool(buffer, is_active);
-  /* Install is refused while a task is queued, running or waiting
-   * (Sancho refuses it then too) or another device controls the
-   * scanner */
-  const char* idle = "";
-  const char* busy = "";
+  const char* why_when_no_task_queued_running_or_waiting = "";
+  const char* why_when_a_task_is_queued_running_or_waiting = "";
   if(has_offer && state == UPDATE_FAILED) {
-    idle = "Check now, then Install again";
-    busy = idle;
+    why_when_no_task_queued_running_or_waiting =
+      "Check now, then Install again";
+    why_when_a_task_is_queued_running_or_waiting =
+      why_when_no_task_queued_running_or_waiting;
   } else if(has_offer && state == UPDATE_IDLE) {
-    busy = "a scan is queued or running: install when the scanner is idle";
+    why_when_a_task_is_queued_running_or_waiting =
+      "a scan is queued or running: install when the scanner is idle";
   }
   ft_append_text(buffer, ",\"why\":{\"away\":\"");
   add_text(buffer, "another device controls the scanner (Take over)");
   ft_append_text(buffer, "\",\"idle\":\"");
-  add_text(buffer, idle);
+  add_text(buffer, why_when_no_task_queued_running_or_waiting);
   ft_append_text(buffer, "\",\"busy\":\"");
-  add_text(buffer, busy);
+  add_text(buffer, why_when_a_task_is_queued_running_or_waiting);
   ft_append_text(buffer, "\"}}");
 }
 
 char* qx_words_update_view(const char* status, size_t length,
-                           const char* running) {
+                           const char* running_version_if_other_or_empty) {
   ft_err error;
   qx_json* parsed = qx_json_parse(status, length, &error);
-  update_view view = {parsed, running};
+  update_view view = {parsed, running_version_if_other_or_empty};
   char* text = text_from(write_update_view, &view);
   qx_json_free(parsed);
   return text;
 }
 
-/* ---------------------------------------------------------- microcode */
-
-/* the upload failed, in words (error or the reason the page knows) and
- * the way on (tail) */
 static void add_upload_failed(ft_text_buffer* buffer, const qx_json* error,
-                              const char* tail) {
+                              const char* way_on) {
   add_text(buffer, "the upload failed: ");
   if(is_truthy(error)) {
-    add_value(buffer, error);
+    add_js_string_of_value(buffer, error);
   } else {
     add_text(buffer, "the scanner did not start its microcode");
   }
-  add_text(buffer, tail);
+  add_text(buffer, way_on);
 }
 
 static void write_microcode_status(const void* context,
@@ -484,7 +443,7 @@ static void write_microcode_status(const void* context,
   } else if(is_failed) {
     ft_append_text(buffer, "{\"text\":\"");
     add_text(buffer, "the last upload failed: ");
-    add_value(buffer, error);
+    add_js_string_of_value(buffer, error);
     add_text(buffer, ". Pick the file again to retry.");
     ft_append_text(buffer, "\",\"is_error\":true}");
   } else {
@@ -492,7 +451,7 @@ static void write_microcode_status(const void* context,
   }
   ft_append_text(buffer, ",\"version\":\"");
   if(is_truthy(stored)) {
-    add_shown(buffer, qx_json_get(stored, "version"));
+    add_as_text_content(buffer, qx_json_get(stored, "version"));
   } else {
     add_text(buffer, "none stored");
   }
@@ -509,27 +468,25 @@ char* qx_words_microcode_status(const char* status, size_t length) {
   return text;
 }
 
-/* what qx_words_microcode_sent reads */
 typedef struct microcode_sent {
-  /* the POST's HTTP status */
   int32_t http_status;
-  /* its JSON answer; NULL: not JSON */
-  const qx_json* answer;
+  const qx_json* answer_or_null_if_not_json;
 } microcode_sent;
 
-/* why Sancho refused the POST, in words */
 static void add_refusal(ft_text_buffer* buffer, const microcode_sent* sent) {
-  const qx_json* error = qx_json_get(sent->answer, "error");
+  const qx_json* error = qx_json_get(sent->answer_or_null_if_not_json, "error");
   switch(sent->http_status) {
     case 400:
       add_text(buffer, "Sancho refused it: ");
-      add_value(buffer, qx_json_get(sent->answer, "size"));
+      add_js_string_of_value(
+        buffer, qx_json_get(sent->answer_or_null_if_not_json, "size"));
       ft_append_format(buffer, " bytes, not %lu. Please report it.",
                        (unsigned long)FT_MICROCODE_BYTES);
       return;
     case 422:
       add_text(buffer, "Sancho refused it: sha256 ");
-      add_value(buffer, qx_json_get(sent->answer, "sha256"));
+      add_js_string_of_value(
+        buffer, qx_json_get(sent->answer_or_null_if_not_json, "sha256"));
       add_text(buffer, " is not on its known list. Please report it.");
       return;
     case 401:
@@ -539,7 +496,7 @@ static void add_refusal(ft_text_buffer* buffer, const microcode_sent* sent) {
     case 409:
       add_text(buffer, "the scanner is busy (");
       if(is_truthy(error)) {
-        add_value(buffer, error);
+        add_js_string_of_value(buffer, error);
       } else {
         add_text(buffer, "a scan");
       }
@@ -549,29 +506,29 @@ static void add_refusal(ft_text_buffer* buffer, const microcode_sent* sent) {
   ft_append_format(buffer, "Sancho: %ld", (long)sent->http_status);
   if(is_truthy(error)) {
     add_text(buffer, " ");
-    add_value(buffer, error);
+    add_js_string_of_value(buffer, error);
   }
 }
 
 static void write_microcode_sent(const void* context, ft_text_buffer* buffer) {
   const microcode_sent* sent = context;
-  /* Sancho took the file: 202 Accepted */
   const int32_t HTTP_ACCEPTED = 202;
   bool is_accepted = sent->http_status == HTTP_ACCEPTED;
-  const qx_json* version =
-    qx_json_get(qx_json_get(sent->answer, "stored"), "version");
+  const qx_json* version = qx_json_get(
+    qx_json_get(sent->answer_or_null_if_not_json, "stored"), "version");
   ft_append_text(buffer, "{\"accepted\":");
   append_bool(buffer, is_accepted);
   ft_append_text(buffer, ",\"refusal\":\"");
   if(is_accepted == false) add_refusal(buffer, sent);
   ft_append_text(buffer, "\",\"uploading\":");
-  append_bool(buffer, is_truthy(qx_json_get(sent->answer, "uploading")));
+  append_bool(buffer, is_truthy(qx_json_get(sent->answer_or_null_if_not_json,
+                                            "uploading")));
   ft_append_text(buffer, ",\"stored\":\"");
   add_text(buffer, "stored: ");
-  add_value(buffer, version);
+  add_js_string_of_value(buffer, version);
   ft_append_text(buffer, "\",\"runs\":\"");
   add_text(buffer, "the microcode runs: ");
-  add_value(buffer, version);
+  add_js_string_of_value(buffer, version);
   ft_append_text(buffer, "\"}");
 }
 
@@ -585,14 +542,10 @@ char* qx_words_microcode_sent(int32_t http_status, const char* answer,
   return text;
 }
 
-/* what qx_words_microcode_picked reads */
 typedef struct microcode_picked {
-  /* the file's check */
   const ft_microcode_match* match;
-  /* its size in bytes */
-  size_t length;
-  /* its name */
-  const char* name;
+  size_t file_length_bytes;
+  const char* file_name;
 } microcode_picked;
 
 static void write_microcode_picked(const void* context,
@@ -614,9 +567,9 @@ static void write_microcode_picked(const void* context,
     case FT_MICROCODE_OK:
       break;
     case FT_MICROCODE_WRONG_SIZE:
-      add_text(buffer, picked->name);
+      add_text(buffer, picked->file_name);
       ft_append_format(buffer, " is %lu bytes, not %lu (sha256 %s)",
-                       (unsigned long)picked->length,
+                       (unsigned long)picked->file_length_bytes,
                        (unsigned long)FT_MICROCODE_BYTES,
                        picked->match->sha256);
       add_text(buffer,
@@ -625,7 +578,7 @@ static void write_microcode_picked(const void* context,
                "size and sha256.");
       break;
     case FT_MICROCODE_UNKNOWN:
-      add_text(buffer, picked->name);
+      add_text(buffer, picked->file_name);
       ft_append_format(buffer,
                        " is not a microcode this page knows (sha256 %s)",
                        picked->match->sha256);
@@ -638,8 +591,9 @@ static void write_microcode_picked(const void* context,
   ft_append_text(buffer, "\"}");
 }
 
-char* qx_words_microcode_picked(const ft_microcode_match* match, size_t length,
-                                const char* name) {
-  microcode_picked picked = {match, length, name};
+char* qx_words_microcode_picked(const ft_microcode_match* match,
+                                size_t file_length_bytes,
+                                const char* file_name) {
+  microcode_picked picked = {match, file_length_bytes, file_name};
   return text_from(write_microcode_picked, &picked);
 }

@@ -6,185 +6,208 @@
 #include <stdint.h>
 #include <string.h>
 
-/* header byte 0: the loader command "write" */
-#define COMMAND_WRITE 0x01
-/* header byte 9: flags */
+#define HEADER_COMMAND_INDEX 0
+#define HEADER_FLAGS_INDEX 9
+#define LOADER_COMMAND_WRITE 0x01
+#define FLAGS_MEMORY 0x00
 #define FLAG_IO_PORT 0x01
 #define FLAG_KEEP_PORT 0x04
-/* the only I/O ports a write may go to */
-#define PORT_A 0x342u
-#define PORT_B 0x344u
-/* a segment holds 64 KiB */
+#define ALLOWED_PORT_342 0x342u
+#define ALLOWED_PORT_344 0x344u
 #define SEGMENT_BYTES 0x10000u
 
-/* Fill the 10-byte packet header: command "write", W1 and W2 big
- * endian, flags. */
-static void build_header(uint8_t* packet, uint32_t word1, uint32_t word2,
-                         uint8_t flags) {
-  memset(packet, 0, MAINT_HEADER_BYTES);
-  packet[0] = COMMAND_WRITE;
-  packet[1] = (uint8_t)(word1 >> 8);
-  packet[2] = (uint8_t)word1;
-  packet[3] = (uint8_t)(word2 >> 8);
-  packet[4] = (uint8_t)word2;
-  packet[9] = flags;
+#define WRITE_BUFFER_OPCODE 0x3b
+#define WRITE_BUFFER_MODE_VENDOR_SPECIFIC 0x01
+#define READ_BUFFER_OPCODE 0x3c
+
+#define LIVE_DRUM_SEEK_MODE_THEN_DRUM_ENABLED 0x7557
+#define LIVE_DRUM_TARGET 0x8ed4
+#define LIVE_CCD_TARGET 0x8edc
+#define LIVE_LENS_TARGET 0x8ee4
+#define LIVE_STORED_BUT_NEVER_READ_TEST_TARGET 0x8eee
+
+#define COUNT_OF(array) (sizeof(array) / sizeof((array)[0]))
+
+typedef char packet_with_most_data_fits_int32
+  [MAINT_HEADER_BYTES + MAINT_MAX_DATA_BYTES <= INT32_MAX ? 1 : -1];
+typedef char packet_with_uint8_data_length_fits_int32
+  [MAINT_HEADER_BYTES + UINT8_MAX <= INT32_MAX ? 1 : -1];
+
+static void put_big_endian16(uint8_t* bytes, uint32_t value) {
+  bytes[0] = (uint8_t)(value >> 8);
+  bytes[1] = (uint8_t)value;
 }
 
-/* the transfer length in CDB bytes 6..8, big endian */
-static void put_length(uint8_t command[10], size_t length) {
+static void build_write_header(uint8_t* packet, uint32_t word1, uint32_t word2,
+                               uint8_t flags) {
+  memset(packet, 0, MAINT_HEADER_BYTES);
+  packet[HEADER_COMMAND_INDEX] = LOADER_COMMAND_WRITE;
+  put_big_endian16(packet + 1, word1);
+  put_big_endian16(packet + 3, word2);
+  packet[HEADER_FLAGS_INDEX] = flags;
+}
+
+static void put_transfer_length_in_bytes_6_to_8(uint8_t command[10],
+                                                size_t length) {
   command[6] = (uint8_t)(length >> 16);
   command[7] = (uint8_t)(length >> 8);
   command[8] = (uint8_t)length;
 }
 
-/* WRITE BUFFER (opcode 0x3b), mode 1 (vendor specific) */
 static void build_write_buffer_command(uint8_t command[10], size_t length) {
   memset(command, 0, 10);
-  command[0] = 0x3b;
-  command[1] = 0x01;
-  put_length(command, length);
+  command[0] = WRITE_BUFFER_OPCODE;
+  command[1] = WRITE_BUFFER_MODE_VENDOR_SPECIFIC;
+  put_transfer_length_in_bytes_6_to_8(command, length);
 }
 
-int32_t cli_build_port_write(uint32_t port, uint8_t value, uint8_t command[10],
-                             uint8_t* packet, size_t capacity, ft_err* error) {
-  if(port != PORT_A && port != PORT_B) {
+int32_t cli_build_port_write(uint32_t port, uint8_t value,
+                             uint8_t write_buffer_command[10], uint8_t* packet,
+                             size_t packet_capacity_bytes, ft_err* error) {
+  if(port != ALLOWED_PORT_342 && port != ALLOWED_PORT_344) {
     return ft_fail(error,
                    "maint: I/O port 0x%x not allowed (only 0x342, 0x344)",
                    (unsigned)port);
   }
-  if(capacity < MAINT_HEADER_BYTES + 1) {
+  if(packet_capacity_bytes < MAINT_HEADER_BYTES + 1) {
     return ft_fail(error, "maint: buffer too small");
   }
-  build_header(packet, port, 0, FLAG_IO_PORT | FLAG_KEEP_PORT);
+  build_write_header(packet, port, 0, FLAG_IO_PORT | FLAG_KEEP_PORT);
   packet[MAINT_HEADER_BYTES] = value;
-  build_write_buffer_command(command, MAINT_HEADER_BYTES + 1);
+  build_write_buffer_command(write_buffer_command, MAINT_HEADER_BYTES + 1);
   return MAINT_HEADER_BYTES + 1;
 }
 
 int32_t cli_build_memory_write(uint32_t segment, uint32_t offset,
-                               const uint8_t* data, size_t length,
-                               uint8_t command[10], uint8_t* packet,
-                               size_t capacity, ft_err* error) {
-  if(segment != MAINT_TABLE_SEGMENT) {
+                               const uint8_t* data, size_t data_length_bytes,
+                               uint8_t write_buffer_command[10],
+                               uint8_t* packet, size_t packet_capacity_bytes,
+                               ft_err* error) {
+  if(segment != MAINT_TIMING_TABLE_SEGMENT) {
     return ft_fail(error, "maint: segment 0x%x not allowed (only 4000)",
                    (unsigned)segment);
   }
-  if(length == 0 || length > MAINT_MAX_DATA_BYTES) {
-    return ft_fail(error, "maint: %u bytes (1..%u allowed)", (unsigned)length,
-                   (unsigned)MAINT_MAX_DATA_BYTES);
+  if(data_length_bytes == 0 || data_length_bytes > MAINT_MAX_DATA_BYTES) {
+    return ft_fail(error, "maint: %u bytes (1..%u allowed)",
+                   (unsigned)data_length_bytes, (unsigned)MAINT_MAX_DATA_BYTES);
   }
-  if(offset < MAINT_TABLE_START || offset + length > MAINT_TABLE_END) {
+  if(offset < MAINT_TIMING_TABLE_START ||
+     offset + data_length_bytes > MAINT_TIMING_TABLE_PAST_END) {
     return ft_fail(error,
                    "maint: 4000:%04x+%u outside the timing table "
                    "4000:7640..76bb",
-                   (unsigned)offset, (unsigned)length);
+                   (unsigned)offset, (unsigned)data_length_bytes);
   }
-  if(capacity < MAINT_HEADER_BYTES + length) {
+  if(packet_capacity_bytes < MAINT_HEADER_BYTES + data_length_bytes) {
     return ft_fail(error, "maint: buffer too small");
   }
-  build_header(packet, segment, offset, 0);
-  memcpy(packet + MAINT_HEADER_BYTES, data, length);
-  build_write_buffer_command(command, MAINT_HEADER_BYTES + length);
-  /* safe: length is at most MAINT_MAX_DATA_BYTES here */
-  return (int32_t)(MAINT_HEADER_BYTES + length);
+  build_write_header(packet, segment, offset, FLAGS_MEMORY);
+  memcpy(packet + MAINT_HEADER_BYTES, data, data_length_bytes);
+  build_write_buffer_command(write_buffer_command,
+                             MAINT_HEADER_BYTES + data_length_bytes);
+  size_t packet_length_with_at_most_max_data =
+    MAINT_HEADER_BYTES + data_length_bytes;
+  return (int32_t)packet_length_with_at_most_max_data;
 }
 
-/* One allowed live-mode write: an address and the lengths that may start
- * there. */
 typedef struct live_target {
-  /* offset inside segment 4000 */
-  uint16_t offset;
-  /* shortest and longest allowed write, in bytes */
-  uint8_t shortest_length;
-  uint8_t longest_length;
+  uint16_t offset_in_data_segment;
+  uint8_t shortest_length_bytes;
+  uint8_t longest_length_bytes;
 } live_target;
 
-/* The live-mode whitelist (see maint.h for what each address is). */
 static const live_target LIVE_TARGETS[] = {
-  {.offset = 0x7557, .shortest_length = 1, .longest_length = 2},
-  {.offset = 0x8ed4, .shortest_length = 4, .longest_length = 4},
-  {.offset = 0x8edc, .shortest_length = 4, .longest_length = 4},
-  {.offset = 0x8ee4, .shortest_length = 4, .longest_length = 4},
-  {.offset = 0x8eee, .shortest_length = 4, .longest_length = 4},
+  {.offset_in_data_segment = LIVE_DRUM_SEEK_MODE_THEN_DRUM_ENABLED,
+   .shortest_length_bytes = 1,
+   .longest_length_bytes = 2},
+  {.offset_in_data_segment = LIVE_DRUM_TARGET,
+   .shortest_length_bytes = 4,
+   .longest_length_bytes = 4},
+  {.offset_in_data_segment = LIVE_CCD_TARGET,
+   .shortest_length_bytes = 4,
+   .longest_length_bytes = 4},
+  {.offset_in_data_segment = LIVE_LENS_TARGET,
+   .shortest_length_bytes = 4,
+   .longest_length_bytes = 4},
+  {.offset_in_data_segment = LIVE_STORED_BUT_NEVER_READ_TEST_TARGET,
+   .shortest_length_bytes = 4,
+   .longest_length_bytes = 4},
 };
 
-/* true when offset/length is exactly one of LIVE_TARGETS. */
 static bool is_live_target(uint32_t offset, size_t length) {
-  /* sizeof the whole array / sizeof one entry = number of entries */
-  size_t target_count = sizeof LIVE_TARGETS / sizeof LIVE_TARGETS[0];
+  size_t target_count = COUNT_OF(LIVE_TARGETS);
   for(size_t index = 0; index < target_count; index++) {
     const live_target* target = &LIVE_TARGETS[index];
-    if(offset == target->offset &&
-       length >= target->shortest_length &&
-       length <= target->longest_length) {
+    if(offset == target->offset_in_data_segment &&
+       length >= target->shortest_length_bytes &&
+       length <= target->longest_length_bytes) {
       return true;
     }
   }
   return false;
 }
 
-int32_t cli_build_live_write(uint32_t offset, const uint8_t* data,
-                             size_t length, uint8_t command[10],
-                             uint8_t* packet, size_t capacity, ft_err* error) {
-  if(is_live_target(offset, length) == false) {
+int32_t cli_build_live_write(uint32_t offset_in_data_segment,
+                             const uint8_t* data_in_memory_order,
+                             size_t data_length_bytes,
+                             uint8_t write_buffer_command[10], uint8_t* packet,
+                             size_t packet_capacity_bytes, ft_err* error) {
+  if(is_live_target(offset_in_data_segment, data_length_bytes) == false) {
     return ft_fail(error,
                    "live: 4000:%04x+%u not allowed (only 7557+1/2, "
                    "8ed4+4, 8edc+4, 8ee4+4, 8eee+4)",
-                   (unsigned)offset, (unsigned)length);
+                   (unsigned)offset_in_data_segment,
+                   (unsigned)data_length_bytes);
   }
-  if(capacity < MAINT_HEADER_BYTES + length) {
+  if(packet_capacity_bytes < MAINT_HEADER_BYTES + data_length_bytes) {
     return ft_fail(error, "live: buffer too small");
   }
-  /* Same header as cli_build_memory_write: command 01, W1 = segment 4000,
-   * W2 = offset, flags 0 (memory, not an I/O port). */
-  build_header(packet, MAINT_TABLE_SEGMENT, offset, 0);
-  memcpy(packet + MAINT_HEADER_BYTES, data, length);
-  build_write_buffer_command(command, MAINT_HEADER_BYTES + length);
-  /* safe: length is at most 4 here, so the sum fits easily */
-  return (int32_t)(MAINT_HEADER_BYTES + length);
+  build_write_header(packet, MAINT_SEGMENT_DATA, offset_in_data_segment,
+                     FLAGS_MEMORY);
+  memcpy(packet + MAINT_HEADER_BYTES, data_in_memory_order, data_length_bytes);
+  build_write_buffer_command(write_buffer_command,
+                             MAINT_HEADER_BYTES + data_length_bytes);
+  size_t packet_length_with_uint8_data_length =
+    MAINT_HEADER_BYTES + data_length_bytes;
+  return (int32_t)packet_length_with_uint8_data_length;
 }
 
-/* The segments a memory read may look at. */
 static bool is_readable_segment(uint32_t segment) {
-  /* 3000 microcode, 4000 data, C000 loader ROM, E000 and F000 upper
-   * chip select (parameter flash, reset stub) */
-  return segment == 0x3000 ||
-         segment == 0x4000 ||
-         segment == 0xc000 ||
-         segment == 0xe000 ||
-         segment == 0xf000;
+  return segment == MAINT_SEGMENT_MICROCODE ||
+         segment == MAINT_SEGMENT_DATA ||
+         segment == MAINT_SEGMENT_LOADER_ROM ||
+         segment == MAINT_SEGMENT_PARAMETER_FLASH ||
+         segment == MAINT_SEGMENT_RESET_STUB_FLASH;
 }
 
-int32_t cli_build_memory_read(uint32_t segment, uint32_t offset, size_t length,
-                              uint8_t command[10], ft_err* error) {
+int32_t cli_build_memory_read(uint32_t segment, uint32_t offset,
+                              size_t length_bytes,
+                              uint8_t read_buffer_command[10], ft_err* error) {
   if(is_readable_segment(segment) == false) {
     return ft_fail(error,
                    "maint: peek segment 0x%x not allowed (3000, 4000, "
                    "c000, e000, f000)",
                    (unsigned)segment);
   }
-  if(length == 0 || length > MAINT_MAX_PEEK_BYTES) {
+  if(length_bytes == 0 || length_bytes > MAINT_MAX_PEEK_BYTES) {
     return ft_fail(error, "maint: peek %u bytes (1..%u allowed)",
-                   (unsigned)length, (unsigned)MAINT_MAX_PEEK_BYTES);
+                   (unsigned)length_bytes, (unsigned)MAINT_MAX_PEEK_BYTES);
   }
-  if(offset > 0xffffu || offset + length > SEGMENT_BYTES) {
+  if(offset > 0xffffu || offset + length_bytes > SEGMENT_BYTES) {
     return ft_fail(error, "maint: peek %04x:%04x+%u wraps the segment",
-                   (unsigned)segment, (unsigned)offset, (unsigned)length);
+                   (unsigned)segment, (unsigned)offset, (unsigned)length_bytes);
   }
-  if(segment == 0xc000 && offset + length > MAINT_LOADER_BYTES) {
+  if(segment == MAINT_SEGMENT_LOADER_ROM &&
+     offset + length_bytes > MAINT_LOADER_ROM_BYTES) {
     return ft_fail(error,
                    "maint: peek %04x:%04x+%u beyond the loader ROM "
                    "C000:0000..7FFF",
-                   (unsigned)segment, (unsigned)offset, (unsigned)length);
+                   (unsigned)segment, (unsigned)offset, (unsigned)length_bytes);
   }
-  /* READ BUFFER (opcode 0x3c): segment in bytes 2..3, offset in 4..5,
-   * both big endian */
-  memset(command, 0, 10);
-  command[0] = 0x3c;
-  command[2] = (uint8_t)(segment >> 8);
-  command[3] = (uint8_t)segment;
-  command[4] = (uint8_t)(offset >> 8);
-  command[5] = (uint8_t)offset;
-  put_length(command, length);
+  memset(read_buffer_command, 0, 10);
+  read_buffer_command[0] = READ_BUFFER_OPCODE;
+  put_big_endian16(read_buffer_command + 2, segment);
+  put_big_endian16(read_buffer_command + 4, offset);
+  put_transfer_length_in_bytes_6_to_8(read_buffer_command, length_bytes);
   return 0;
 }

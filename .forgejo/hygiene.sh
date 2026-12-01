@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Public repo hygiene: no vendor data, recon notes, traces or scans.
-# Usage: .forgejo/hygiene.sh [<rev-range>]
-#   Checks every file in HEAD, and with a range every path its commits
-#   added too: a file added and then deleted stays in the history.
 set -eu
 shopt -s nocasematch
 
@@ -15,19 +11,15 @@ fail() {
   bad=1
 }
 
-# our own trained models, published on purpose (exact paths): the
-# rules below keep out vendor firmware, profiles, scans and traces, not
-# our own weights. The size limit still holds for them
-OWN_MODELS="quixote/www/dust.bin"
-is_own_model() {
-  case " $OWN_MODELS " in
+OWN_TRAINED_MODELS_PUBLISHED_ON_PURPOSE="quixote/www/dust.bin"
+is_own_trained_model() {
+  case " $OWN_TRAINED_MODELS_PUBLISHED_ON_PURPOSE " in
     *" $1 "*) return 0 ;;
   esac
   return 1
 }
 
-# the reason a path may not be public, or nothing
-reason_of() {
+reason_path_may_not_be_public() {
   case "$1" in
     notes/* | docs/* | traces/* | extracted/* | styles/* | fc403_eng/* | \
       fc4891win/* | flexcolor-*/* | tools/ghidra_*/* | tools/*-src/* | \
@@ -43,7 +35,7 @@ reason_of() {
   esac
 }
 
-paths() {
+paths_in_head_and_added_in_range() {
   git ls-files
   if [ $# -gt 0 ]; then
     git log --format= --name-only --diff-filter=AR "$1"
@@ -52,14 +44,13 @@ paths() {
 
 while IFS= read -r path; do
   [ -n "$path" ] || continue
-  if is_own_model "$path"; then continue; fi
-  why=$(reason_of "$path")
+  if is_own_trained_model "$path"; then continue; fi
+  why=$(reason_path_may_not_be_public "$path")
   if [ -n "$why" ]; then fail "$path" "$why"; fi
-done < <(paths "$@" | sort -u)
+done < <(paths_in_head_and_added_in_range "$@" | sort -u)
 
-# git sees no text in it: firmware, scans and dumps all look like this
 while IFS=$'\t' read -r eol path; do
-  if is_own_model "$path"; then continue; fi
+  if is_own_trained_model "$path"; then continue; fi
   case "$eol" in
     i/-text*) fail "$path" "binary file" ;;
   esac

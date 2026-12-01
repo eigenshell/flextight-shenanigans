@@ -1,105 +1,151 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_window on ftio_fake. Each mode runs in a fresh process (sc_run's
- * first-scan hold and ftio_fake's virtual clock are per process), with
- * FTIO_FAKE_DEVS=micro-scan and FTIO_FAKE_LOG set by the Makefile:
- *   test_window pins             the um -> descriptor fields, refusals
- *   test_window refuse           a refused window sends nothing
- *   test_window share FIXTURE    ft's share job (scan --job share_pf.job)
- *   test_window detail FIXTURE   ft's detail job (scan --job detail.job)
- *   test_window preview FIXTURE  ft frames' standard preview
- *   test_window crop FIXTURE     ft crop 1000 5 5 5 5 -n 3 -h 0
- * A scan mode replays ft's run through sc_window with the windows in um
- * and then compares FTIO_FAKE_LOG with FIXTURE, the CDB log captured
- * from ft on the fake (the job runs before ft's job commands were
- * removed), byte for byte. The logs are not in the repository: a
- * FIXTURE that does not exist is skipped ("SKIP: no CDB fixture ..."),
- * the scan and its checks still run. */
 #include <errno.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_endian.h"
 #include "ft_focus.h"
 #include "ft_geom.h"
 #include "sancho.h"
+#include "sc_motion.h"
+#include "sc_run.h"
 #include "sc_safety.h"
 #include "sc_window.h"
 #include "test/ftest.h"
 
-/* ft's job lamp level (its job code, since removed, set it: "the lamp level
- * persists") */
 #define JOB_LAMP 255
-/* ft's crop and focus-crop hold (ft_crop_request.hold of a job) */
 #define JOB_HOLD_MS 3000
-/* ft's default first hold (main.c g_first_hold) */
 #define DEFAULT_FIRST_HOLD_MS 10000
 #define MESSAGE_MAX 4096
+#define STOCK_PREVIEW_LINES 4795
+#define PREVIEW_LINES_WITH_BARCODE_LEAD 5453
+#define EXACT_TIE_TOLERANCE 1e-6
 
-/* the last error message (refusals) */
 static char last_error[MESSAGE_MAX];
+static char last_hold_said[MESSAGE_MAX];
 
 static void keep_message(sc_message_stream stream, const char* text) {
   if(stream == SC_MESSAGE_ERROR) {
     snprintf(last_error, sizeof last_error, "%s", text);
   }
+  if(stream == SC_MESSAGE_OUT && strncmp(text, "holding ", 8) == 0) {
+    snprintf(last_hold_said, sizeof last_hold_said, "%s", text);
+  }
 }
 
-static void ignore_table(void* context, const uint8_t* table, uint32_t length) {
+static char g_sink_trace[512];
+static const char* g_last_sink;
+static uint32_t g_last_sink_count;
+
+static void flush_sink_trace(void) {
+  if(g_last_sink == NULL) return;
+  size_t length = strlen(g_sink_trace);
+  if(g_last_sink_count == 1) {
+    snprintf(g_sink_trace + length, sizeof g_sink_trace - length, "%s ",
+             g_last_sink);
+  } else {
+    snprintf(g_sink_trace + length, sizeof g_sink_trace - length, "%s*%u ",
+             g_last_sink, (unsigned)g_last_sink_count);
+  }
+  g_last_sink = NULL;
+  g_last_sink_count = 0;
+}
+
+static void note_sink(const char* name) {
+  if(g_last_sink != NULL && strcmp(g_last_sink, name) == 0) {
+    g_last_sink_count++;
+    return;
+  }
+  flush_sink_trace();
+  g_last_sink = name;
+  g_last_sink_count = 1;
+}
+
+static void note_table(void* context, const uint8_t* table, uint32_t length) {
   (void)context;
   (void)table;
   (void)length;
+  note_sink("faulty_pixels");
 }
 
-static int32_t go_on(void* context) {
+static int32_t note_calibration_begin(void* context) {
   (void)context;
+  note_sink("calibration_begin");
   return 0;
 }
 
-static int32_t ignore_line(void* context, const uint8_t* line,
-                           uint32_t length) {
+static int32_t note_calibration_line(void* context, const uint8_t* line,
+                                     uint32_t length) {
   (void)context;
   (void)line;
   (void)length;
+  note_sink("calibration_line");
   return 0;
 }
 
-static void ignore_close(void* context) { (void)context; }
+static void note_calibration_end(void* context) {
+  (void)context;
+  note_sink("calibration_end");
+}
 
-static int32_t ignore_image_begin(void* context, int64_t lines,
-                                  uint16_t block_length) {
+static int32_t note_image_begin(void* context, int64_t lines,
+                                uint16_t block_length) {
   (void)context;
   (void)lines;
   (void)block_length;
+  note_sink("image_begin");
   return 0;
 }
 
-static void ignore_image_end(void* context, int64_t kept, int64_t wanted,
-                             uint16_t block_length) {
+static int32_t note_image_line(void* context, const uint8_t* line,
+                               uint32_t length) {
+  (void)context;
+  (void)line;
+  (void)length;
+  note_sink("image_line");
+  return 0;
+}
+
+static void note_image_end(void* context, int64_t kept, int64_t wanted,
+                           uint16_t block_length) {
   (void)context;
   (void)kept;
   (void)wanted;
   (void)block_length;
+  note_sink("image_end");
+}
+
+static int32_t refuse_scan_begin(void* context, const uint8_t* descriptor,
+                                 const sc_scan_result* result) {
+  (void)context;
+  (void)descriptor;
+  (void)result;
+  return -1;
 }
 
 static sc_scan_sinks g_sinks;
 static volatile int g_abort;
 
-/* A context as ft's job code had it: lamp, holds, the default curve. */
 static sc_task_context make_context(int32_t lamp, uint32_t first_hold_ms) {
   sc_task_context context;
   memset(&g_sinks, 0, sizeof g_sinks);
-  g_sinks.faulty_pixels = ignore_table;
-  g_sinks.calibration_begin = go_on;
-  g_sinks.calibration_line = ignore_line;
-  g_sinks.calibration_end = ignore_close;
-  g_sinks.image_begin = ignore_image_begin;
-  g_sinks.image_line = ignore_line;
-  g_sinks.image_end = ignore_image_end;
+  g_sinks.faulty_pixels = note_table;
+  g_sinks.calibration_begin = note_calibration_begin;
+  g_sinks.calibration_line = note_calibration_line;
+  g_sinks.calibration_end = note_calibration_end;
+  g_sinks.image_begin = note_image_begin;
+  g_sinks.image_line = note_image_line;
+  g_sinks.image_end = note_image_end;
+  g_sink_trace[0] = 0;
+  g_last_sink = NULL;
+  g_last_sink_count = 0;
   memset(&context, 0, sizeof context);
-  context.abort = &g_abort;
-  context.lamp = lamp;
+  context.abort_flag_or_null = &g_abort;
+  context.lamp_level_or_keep = lamp;
   context.first_hold_ms = first_hold_ms;
   context.lens = &ft_lens_default;
   context.sinks = &g_sinks;
@@ -121,7 +167,6 @@ static sc_window make_window(int32_t x_um, int32_t y_um, int32_t w_um,
   return window;
 }
 
-/* sc_plan_window's fields for window, which must pass */
 static sc_window_fields plan(sc_window window) {
   sc_window_fields fields;
   memset(&fields, 0, sizeof fields);
@@ -129,8 +174,7 @@ static sc_window_fields plan(sc_window window) {
   return fields;
 }
 
-/* sc_plan_window refuses window with exactly this message */
-static void refuse(sc_window window, const char* want) {
+static void expect_plan_refusal(sc_window window, const char* want) {
   sc_window_fields fields;
   last_error[0] = 0;
   CHECK(sc_plan_window(&window, &ft_lens_default, &fields, keep_message) == -1);
@@ -140,18 +184,41 @@ static void refuse(sc_window window, const char* want) {
   CHECK(strcmp(last_error, want) == 0);
 }
 
-static void test_pins(void) {
-  /* libft's first CCD pixel is sc_window's integer one */
-  CHECK(FT_CCD_FIRST_PIXEL == 144.0);
+static void check_first_pixel_matches_libft_but_ties_round_up(void) {
+  static const int32_t BINS[] = {1, 2, 3, 4, 6, 12};
+  uint32_t compared = 0;
+  for(uint32_t b = 0; b < sizeof BINS / sizeof BINS[0]; b++) {
+    for(int32_t scale = 1500; scale <= 6300; scale += 37) {
+      if(scale % BINS[b] != 0) continue;
+      int32_t ppi = scale / BINS[b];
+      if(ppi < SC_WINDOW_PPI_MIN) continue;
+      for(int32_t x_um = 0; x_um <= 30000; x_um += 613) {
+        sc_window window = make_window(x_um, 0, 1000, 1000, ppi, BINS[b], 0);
+        sc_window_fields fields;
+        if(sc_plan_window(&window, &ft_lens_default, &fields, NULL) != 0) {
+          continue;
+        }
+        double cx = ft_get_ccd_pixel_from_mm(x_um / 1000.0, (double)scale);
+        double exact = (cx - FT_CCD_PIXEL_AT_WINDOW_X_0) / BINS[b];
+        if(fabs(exact - floor(exact) - 0.5) < EXACT_TIE_TOLERANCE) continue;
+        CHECK((int64_t)fields.first_pixel == (int64_t)(exact + 0.5));
+        compared++;
+      }
+    }
+  }
+  CHECK(compared > 1000);
+}
 
-  /* The window of ft's share job (fixture line 318: res 17290000
-   * x 2848 y 136 px 2177 lines 13070, CCD/lens 378336/619301). By hand:
-   * s = 1729 (1500..2000): effective 1729 x (1853875 + 7 x 1729) /
-   * 1875000 = 1720.68, axis (5137625 + 19 x 1729) / 1250 = 4136.38;
-   * ref = 10 x 30 / 127 + 144 = 146.362; cx = 4136.38 + (146.362 -
-   * 4136.38) x 1720.68 / 6000 = 2992.12 -> 2848.12 past pixel 144 ->
-   * 2848. Lines: 2000 x 1729 / 25400 = 136.14 -> 136; 31980 x 1729 /
-   * 25400 = 2176.9 -> 2177; 192000 x 1729 / 25400 = 13069.6 -> 13070. */
+static void check_refused_plan_leaves_fields_untouched(void) {
+  sc_window_fields fields;
+  memset(&fields, 0xAB, sizeof fields);
+  sc_window_fields before = fields;
+  sc_window window = make_window(0, 5000, 31900, 5000, 6300, 0, 0);
+  CHECK(sc_plan_window(&window, &ft_lens_default, &fields, NULL) == -1);
+  CHECK(memcmp(&fields, &before, sizeof fields) == 0);
+}
+
+static void pin_ft_share_window_of_share_cdb_line_318(void) {
   sc_window_fields fields =
     plan(make_window(10, 2000, 31980, 192000, 1729, 1, 0));
   CHECK(fields.resolution == 17290000);
@@ -162,12 +229,11 @@ static void test_pins(void) {
   CHECK(fields.lines == 13070);
   CHECK(fields.ccd == 378336);
   CHECK(fields.lens == 619301);
+}
 
-  /* its focus crops (fixture lines 8 and 163): x 1600 um -> ref
-   * 521.953, cx - 144 = 2955.83 -> 2956; 21500 -> 1463.5.. -> 1464;
-   * 59500 -> 4050.2 -> 4050; 24400 -> 1660.9 -> 1661; 1000 -> 68.07 ->
-   * 68; offset -4300 on both: 378336 - 4300, 619301 - 4300 */
-  fields = plan(make_window(1600, 21500, 24400, 1000, 1729, 1, -4300));
+static void pin_ft_share_focus_crops_of_share_cdb_lines_8_and_163(void) {
+  sc_window_fields fields =
+    plan(make_window(1600, 21500, 24400, 1000, 1729, 1, -4300));
   CHECK(fields.first_pixel == 2956);
   CHECK(fields.first_line == 1464);
   CHECK(fields.pixels == 1661);
@@ -178,12 +244,11 @@ static void test_pins(void) {
   CHECK(fields.first_line == 4050);
   CHECK(fields.ccd == 382636);
   CHECK(fields.lens == 623601);
+}
 
-  /* the pass of ft's detail job (fixture line 8): 3150 nominal,
-   * cx = 4118 + (146.362 - 4118) x 3150 / 6000 = 2032.89 -> 1888.89 ->
-   * 1889; 1000 -> 124.02 -> 124; 31980 -> 3966.02 -> 3966; 80000 ->
-   * 9921.26 -> 9921 */
-  fields = plan(make_window(10, 1000, 31980, 80000, 3150, 1, 0));
+static void pin_ft_detail_pass_of_detail_cdb_line_8(void) {
+  sc_window_fields fields =
+    plan(make_window(10, 1000, 31980, 80000, 3150, 1, 0));
   CHECK(fields.resolution == 31500000);
   CHECK(fields.first_pixel == 1889);
   CHECK(fields.first_line == 124);
@@ -191,10 +256,63 @@ static void test_pins(void) {
   CHECK(fields.lines == 9921);
   CHECK(fields.ccd == 462680);
   CHECK(fields.lens == 860813);
+}
 
-  /* ft crop 1000 5 5 5 5: bin 0 -> 6 (1000 x 6 =
-   * 6000, the reference scale): (5000 x 30 / 127) / 6 = 196.85 -> 197 */
-  fields = plan(make_window(5000, 5000, 5000, 5000, 1000, 0, 0));
+static uint32_t read_big_endian16(const uint8_t* buffer, uint32_t offset) {
+  return ((uint32_t)buffer[offset] << 8) | buffer[offset + 1];
+}
+
+static void check_every_flexcolor_template_calibrates_230_lines(void) {
+  static const sc_scan_template TEMPLATES[] = {
+    SC_TEMPLATE_PREVIEW, SC_TEMPLATE_2000, SC_TEMPLATE_1000, SC_TEMPLATE_3F};
+  for(uint32_t index = 0; index < sizeof TEMPLATES / sizeof TEMPLATES[0];
+      index++) {
+    uint8_t scan[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+    uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+    sc_copy_scan_template(TEMPLATES[index], scan, end);
+    CHECK(read_big_endian16(scan, SC_RUN_CALIBRATION_TOTAL_BE16_OFFSET) ==
+          SC_RUN_FLEXCOLOR_CALIBRATION_TOTAL);
+  }
+}
+
+static void check_every_flexcolor_template_has_bin_times_divider_12(void) {
+  static const sc_scan_template TEMPLATES[] = {
+    SC_TEMPLATE_PREVIEW, SC_TEMPLATE_2000, SC_TEMPLATE_1000, SC_TEMPLATE_3F};
+  for(uint32_t index = 0; index < sizeof TEMPLATES / sizeof TEMPLATES[0];
+      index++) {
+    uint8_t scan[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+    uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+    sc_copy_scan_template(TEMPLATES[index], scan, end);
+    CHECK(scan[SC_RUN_BIN_OFFSET] * scan[SC_RUN_BIN_DIVIDER_OFFSET] ==
+          SC_RUN_BIN_TIMES_BIN_DIVIDER);
+  }
+}
+
+static void check_idle_window_is_flexcolor_heartbeat_at_9000000(void) {
+  uint8_t idle[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  sc_copy_idle_window(idle);
+  CHECK(ft_read_big_endian32(idle, SC_RESOLUTION_FIELD_BE32_OFFSET) == 9000000);
+}
+
+static void check_cap_lines_never_reads_past_the_window(void) {
+  CHECK(sc_cap_lines(0, 100) == 100);
+  CHECK(sc_cap_lines(-5, 100) == 100);
+  CHECK(sc_cap_lines(101, 100) == 100);
+  CHECK(sc_cap_lines(99, 100) == 99);
+}
+
+static void test_pins(void) {
+  CHECK(FT_CCD_PIXEL_AT_WINDOW_X_0 == 144.0);
+  pin_ft_share_window_of_share_cdb_line_318();
+  pin_ft_share_focus_crops_of_share_cdb_lines_8_and_163();
+  pin_ft_detail_pass_of_detail_cdb_line_8();
+  check_every_flexcolor_template_calibrates_230_lines();
+  check_every_flexcolor_template_has_bin_times_divider_12();
+  check_idle_window_is_flexcolor_heartbeat_at_9000000();
+  check_cap_lines_never_reads_past_the_window();
+
+  sc_window_fields fields =
+    plan(make_window(5000, 5000, 5000, 5000, 1000, 0, 0));
   CHECK(fields.resolution == 10000000);
   CHECK(fields.bin == 6);
   CHECK(fields.first_pixel == 197);
@@ -204,77 +322,64 @@ static void test_pins(void) {
   CHECK(fields.ccd == 285187);
   CHECK(fields.lens == 998540);
 
-  /* the spec's example task window: 3200 nominal, ref = 1200 x 30 /
-   * 127 + 144 = 427.465, cx = 4118 + (427.465 - 4118) x 3200 / 6000 =
-   * 2149.71 -> 2005.71 -> 2006; 38500 -> 4850.39 -> 4850; 24600 ->
-   * 3099.21 -> 3099; 37000 -> 4661.42 -> 4661 */
   fields = plan(make_window(1200, 38500, 24600, 37000, 3200, 1, -1180));
   CHECK(fields.first_pixel == 2006);
   CHECK(fields.first_line == 4850);
   CHECK(fields.pixels == 3099);
   CHECK(fields.lines == 4661);
 
-  /* 2000..3150, the second correction: s = 2500, effective 2500 x
-   * 5737650 / 5750000 = 2494.63, axis 1900130 / 460 = 4130.72; ref =
-   * 5000 x 30 / 127 + 144 = 1325.10; cx = 4130.72 + (1325.10 - 4130.72)
-   * x 2494.63 / 6000 = 2964.22 -> 2820.22 -> 2820 */
   fields = plan(make_window(5000, 0, 1000, 1000, 2500, 1, 0));
   CHECK(fields.first_pixel == 2820);
 
-  /* exact ties round up: 25781 um = 6090 px at 6000 (25781 x 30 =
-   * 773430 = 127 x 6090), ref 6234, cx = 4118 + 2116 x 3750 / 6000 =
-   * 5440.5 -> 5296.5 -> 5297 (libft's double lands on 5296.4999...);
-   * 4095 um at 2540 ppi = 409.5 lines -> 410 */
   fields = plan(make_window(25781, 0, 1000, 1000, 3750, 1, 0));
   CHECK(fields.first_pixel == 5297);
   fields = plan(make_window(5000, 4095, 1000, 1000, 2540, 0, 0));
   CHECK(fields.bin == 2);
   CHECK(fields.first_line == 410);
 
-  /* refusals, with sc_check_crop's order and words */
-  refuse(make_window(5000, 5000, 5000, 5000, 524, 0, 0),
-         "window: ppi 525..6300\n");
-  refuse(make_window(0, 5000, 32001, 5000, 1000, 0, 0),
-         "window: outside the holder area FlexColor scanned "
-         "(x+w <= 32000 um, y+h <= 231000 um)\n");
-  refuse(make_window(5000, 230000, 5000, 1001, 1000, 0, 0),
-         "window: outside the holder area FlexColor scanned "
-         "(x+w <= 32000 um, y+h <= 231000 um)\n");
-  refuse(make_window(5000, 5000, 5000, 5000, 1000, 5, 0),
-         "window: bin 5 not usable at 1000 ppi (the optics ppi x bin "
-         "must be 1500..6300)\n");
-  refuse(make_window(1600, 21500, 24400, 1000, 1729, 1, 2000000),
-         "window: focus offset 2000000 out of range\n");
-  refuse(make_window(1600, 21500, 24400, 1000, 1729, 1, 100000),
-         "CCD/lens 478336/719301 outside the safe range (CCD "
-         "56674..466453, lens 217000..1010000, lens - CCD >= 150000)\n");
-  refuse(make_window(0, 5000, 31900, 5000, 6300, 0, 0),
-         "window: runs off the CCD at this scale\n");
+  check_first_pixel_matches_libft_but_ties_round_up();
+  check_refused_plan_leaves_fields_untouched();
 
-  /* ft's double mm path (sc_check_crop, before ft crop sends
-   * anything): fields that round to 0, as ft crop rounds them */
+  expect_plan_refusal(make_window(5000, 5000, 5000, 5000, 524, 0, 0),
+                      "window: ppi 525..6300\n");
+  expect_plan_refusal(make_window(0, 5000, 32001, 5000, 1000, 0, 0),
+                      "window: outside the holder area FlexColor scanned "
+                      "(x+w <= 32000 um, y+h <= 231000 um)\n");
+  expect_plan_refusal(make_window(5000, 230000, 5000, 1001, 1000, 0, 0),
+                      "window: outside the holder area FlexColor scanned "
+                      "(x+w <= 32000 um, y+h <= 231000 um)\n");
+  expect_plan_refusal(make_window(5000, 5000, 5000, 5000, 1000, 5, 0),
+                      "window: bin 5 not usable at 1000 ppi (the optics ppi x "
+                      "bin must be 1500..6300)\n");
+  expect_plan_refusal(make_window(1600, 21500, 24400, 1000, 1729, 1, 2000000),
+                      "window: focus offset 2000000 out of range\n");
+  expect_plan_refusal(make_window(1600, 21500, 24400, 1000, 1729, 1, 100000),
+                      "CCD/lens 478336/719301 outside the safe range (CCD "
+                      "56674..466453, lens 217000..1010000, lens - CCD >= "
+                      "150000)\n");
+  expect_plan_refusal(make_window(0, 5000, 31900, 5000, 6300, 0, 0),
+                      "window: runs off the CCD at this scale\n");
+
   sc_crop_window crop;
   memset(&crop, 0, sizeof crop);
-  crop.ppi = 1000;
-  crop.x = 5;
-  crop.y = 5;
-  crop.w = 5;
-  crop.h = 5;
-  crop.ccd = -1;
+  crop.output_ppi = 1000;
+  crop.x_across_mm = 5;
+  crop.y_along_mm = 5;
+  crop.w_mm = 5;
+  crop.h_mm = 5;
+  crop.ccd_steps_or_curve = -1;
   int64_t ccd = 0;
   int64_t lens = 0;
   CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, keep_message) == 0);
-  /* 0.001 mm at 1000 ppi: 0.039 pixels -> 0 */
-  crop.w = 0.001;
+  crop.w_mm = 0.001;
   last_error[0] = 0;
   CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, keep_message) ==
         -1);
   CHECK(strcmp(last_error,
                "crop: w 0.001 mm rounds to 0 pixels at 1000 "
                "ppi\n") == 0);
-  /* 0.012 mm at 1000 ppi: 0.47 lines -> 0 */
-  crop.w = 5;
-  crop.h = 0.012;
+  crop.w_mm = 5;
+  crop.h_mm = 0.012;
   last_error[0] = 0;
   CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, keep_message) ==
         -1);
@@ -283,11 +388,9 @@ static void test_pins(void) {
                "ppi\n") == 0);
 }
 
-/* the whole of path, or NULL; *length its bytes */
 static char* read_file(const char* path, long* length);
 
-/* FTIO_FAKE_LOG holds the INQUIRY only: one line, nothing sent since */
-static void check_nothing_sent(void) {
+static void check_only_the_inquiry_was_sent(void) {
   long length = 0;
   char* log = read_file(getenv("FTIO_FAKE_LOG"), &length);
   CHECK(log != NULL);
@@ -295,7 +398,6 @@ static void check_nothing_sent(void) {
   free(log);
 }
 
-/* last_error is exactly want */
 static void check_said(const char* want) {
   if(strcmp(last_error, want) != 0) {
     fprintf(stderr, "got: %swant: %s", last_error, want);
@@ -303,20 +405,19 @@ static void check_said(const char* want) {
   CHECK(strcmp(last_error, want) == 0);
 }
 
-/* sc_scan_window refuses window, says want and sends nothing */
-static void refuse_scan(sc_window window, const char* want) {
+static void expect_window_refused_unsent(sc_window window, const char* want) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
   last_error[0] = 0;
   CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_REFUSED);
-  CHECK(result.image_read == false);
+  CHECK(result.has_image_flood_run == false);
   check_said(want);
-  check_nothing_sent();
+  check_only_the_inquiry_was_sent();
 }
 
-/* sc_scan_fields refuses fields, says want and sends nothing */
-static void refuse_fields(sc_window_fields fields, const char* want) {
+static void expect_fields_refused_unsent(sc_window_fields fields,
+                                         const char* want) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
   sc_fields_scan scan;
@@ -327,9 +428,9 @@ static void refuse_fields(sc_window_fields fields, const char* want) {
   scan.hold_ms = JOB_HOLD_MS;
   last_error[0] = 0;
   CHECK(sc_scan_fields(&scan, &context, &result) == -1);
-  CHECK(result.image_read == false);
+  CHECK(result.has_image_flood_run == false);
   check_said(want);
-  check_nothing_sent();
+  check_only_the_inquiry_was_sent();
 }
 
 #define HOLDER_REFUSAL                                 \
@@ -339,79 +440,8 @@ static void refuse_fields(sc_window_fields fields, const char* want) {
   " outside the safe range (CCD 56674..466453, " \
   "lens 217000..1010000, lens - CCD >= 150000)\n"
 
-/* A refused window sends nothing: the log keeps only the INQUIRY. */
-static void test_refuse(void) {
-  refuse_scan(make_window(1600, 21500, 24400, 1000, 1729, 1, 100000),
-              "CCD/lens 478336/719301" SAFE_RANGE);
-  refuse_scan(make_window(0, 5000, 31900, 5000, 6300, 0, 0),
-              "window: runs off the CCD at this scale\n");
-
-  /* the um entry's input checks */
-  refuse_scan(make_window(-1, 5000, 5000, 5000, 1000, 0, 0), HOLDER_REFUSAL);
-  refuse_scan(make_window(5000, -1, 5000, 5000, 1000, 0, 0), HOLDER_REFUSAL);
-  refuse_scan(make_window(5000, 5000, 0, 5000, 1000, 0, 0), HOLDER_REFUSAL);
-  refuse_scan(make_window(5000, 5000, -5, 5000, 1000, 0, 0), HOLDER_REFUSAL);
-  refuse_scan(make_window(5000, 5000, 5000, 0, 1000, 0, 0), HOLDER_REFUSAL);
-  refuse_scan(make_window(5000, 5000, 5000, -5, 1000, 0, 0), HOLDER_REFUSAL);
-  /* 24 um at 525 ppi: 24 x 525 / 25400 = 0.496 lines -> 0 */
-  refuse_scan(make_window(5000, 5000, 5000, 24, 525, 0, 0),
-              "window: h 24 um rounds to 0 lines at 525 ppi\n");
-  /* 1 um at 1000 ppi: 0.039 pixels -> 0 (once sent as @22 = 0) */
-  refuse_scan(make_window(5000, 5000, 1, 5000, 1000, 0, 0),
-              "window: w 1 um rounds to 0 pixels at 1000 ppi\n");
-  refuse_scan(make_window(5000, 5000, 5000, 5000, 6301, 0, 0),
-              "window: ppi 525..6300\n");
-  refuse_scan(make_window(5000, 5000, 5000, 5000, 524, 0, 0),
-              "window: ppi 525..6300\n");
-  refuse_scan(make_window(5000, 5000, 5000, 5000, 1000, -1, 0),
-              "window: bin -1 not usable at 1000 ppi (the optics ppi x bin "
-              "must be 1500..6300)\n");
-  refuse_scan(make_window(5000, 5000, 5000, 5000, 1000, 5, 0),
-              "window: bin 5 not usable at 1000 ppi (the optics ppi x bin "
-              "must be 1500..6300)\n");
-  /* FOCUS_OFFSET_MAX = FT_LENS_MAX_STEPS = 1010000 (core/sc_window.c:49,
-   * libft/core/ft_focus.h:92): at the limit the offset passes and the
-   * pair (285187/998540 on the curve) is refused; one beyond, the offset */
-  refuse_scan(make_window(5000, 5000, 5000, 5000, 1000, 0, 1010000),
-              "CCD/lens 1295187/2008540" SAFE_RANGE);
-  refuse_scan(make_window(5000, 5000, 5000, 5000, 1000, 0, -1010000),
-              "CCD/lens -724813/-11460" SAFE_RANGE);
-  refuse_scan(make_window(5000, 5000, 5000, 5000, 1000, 0, 1010001),
-              "window: focus offset 1010001 out of range\n");
-  refuse_scan(make_window(5000, 5000, 5000, 5000, 1000, 0, -1010001),
-              "window: focus offset -1010001 out of range\n");
-
-  /* the fields entry checks what it sends (ft crop 1000 5 5 5 5's fields) */
-  sc_window_fields good = plan(make_window(5000, 5000, 5000, 5000, 1000, 0, 0));
-  sc_window_fields fields = good;
-  fields.bin = 0;
-  refuse_fields(fields, "crop: bin 0 is not one of 1, 2, 3, 4, 6, 12\n");
-  fields.bin = 5;
-  refuse_fields(fields, "crop: bin 5 is not one of 1, 2, 3, 4, 6, 12\n");
-  fields.bin = 24;
-  refuse_fields(fields, "crop: bin 24 is not one of 1, 2, 3, 4, 6, 12\n");
-  fields = good;
-  fields.pixels = 0;
-  refuse_fields(fields, "crop: 0 pixels per line\n");
-  fields = good;
-  fields.lines = 0;
-  refuse_fields(fields, "crop: 0 lines\n");
-  fields = good;
-  /* 10001 x 6 bytes > 60000, one ReadExt */
-  fields.pixels = 10001;
-  refuse_fields(fields, "crop: line too long for one ReadExt\n");
-  /* sc_safety.h:21: CCD past the lens, the calibration never came */
-  fields = good;
-  fields.ccd = 1020000;
-  fields.lens = 997296;
-  refuse_fields(fields, "CCD/lens 1020000/997296" SAFE_RANGE);
-  /* a negative CCD would be written wrapped: never "keep" here */
-  fields = good;
-  fields.ccd = -1;
-  refuse_fields(fields, "CCD/lens -1/998540" SAFE_RANGE);
-
-  /* a lamp above 255 (one byte; 0 there keeps the level) is refused at
-   * every entry that scans with a context */
+static void check_lamp_above_255_is_refused_at_every_entry(
+  const sc_window_fields* good) {
   sc_task_context context = make_context(256, 0);
   sc_scan_result result;
   sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
@@ -420,39 +450,141 @@ static void test_refuse(void) {
   CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_REFUSED);
   check_said(lamp_refusal);
-  check_nothing_sent();
+  check_only_the_inquiry_was_sent();
   last_error[0] = 0;
   CHECK(sc_scan_preview(0, 0, &context, &result) == SC_WINDOW_REFUSED);
   check_said(lamp_refusal);
-  check_nothing_sent();
+  check_only_the_inquiry_was_sent();
   sc_fields_scan scan;
   memset(&scan, 0, sizeof scan);
   scan.name = "crop";
   scan.what = "synthesized crop";
-  scan.fields = good;
+  scan.fields = *good;
   last_error[0] = 0;
   CHECK(sc_scan_fields(&scan, &context, &result) == -1);
   check_said(lamp_refusal);
-  check_nothing_sent();
-  uint8_t descriptor[SC_WINDOW_LENGTH];
-  uint8_t end[SC_WINDOW_LENGTH];
+  check_only_the_inquiry_was_sent();
+  uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   sc_copy_scan_template(SC_TEMPLATE_2000, descriptor, end);
   sc_scan_request request;
   memset(&request, 0, sizeof request);
   request.name = "crop";
   request.what = "synthesized crop";
-  request.scan = descriptor;
-  request.end = end;
-  request.ccd = -1;
-  request.start_line = -1;
+  request.scan_descriptor = descriptor;
+  request.end_descriptor = end;
+  request.ccd_steps_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
+  request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
   last_error[0] = 0;
-  CHECK(sc_scan_descriptor(&request, &context, &result) == -1);
+  CHECK(sc_scan_unchecked_descriptor(&request, &context, &result) == -1);
   check_said(lamp_refusal);
-  check_nothing_sent();
+  check_only_the_inquiry_was_sent();
 }
 
-/* ft's share job: two 5-crop brackets (1 mm bands at 21.5 and 59.5 mm,
- * offsets -4300..+4300 step 2150), then the window at offset 0 */
+static void check_aborted_task_starts_no_scan(void) {
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
+  g_abort = 1;
+  CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
+        SC_WINDOW_FAILED);
+  g_abort = 0;
+  check_only_the_inquiry_was_sent();
+}
+
+static void check_refusing_scan_begin_sends_nothing(void) {
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
+  g_sinks.scan_begin = refuse_scan_begin;
+  CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
+        SC_WINDOW_FAILED);
+  check_only_the_inquiry_was_sent();
+}
+
+static void test_refused_window_sends_nothing(void) {
+  expect_window_refused_unsent(
+    make_window(1600, 21500, 24400, 1000, 1729, 1, 100000),
+    "CCD/lens 478336/719301" SAFE_RANGE);
+  expect_window_refused_unsent(make_window(0, 5000, 31900, 5000, 6300, 0, 0),
+                               "window: runs off the CCD at this scale\n");
+
+  expect_window_refused_unsent(make_window(-1, 5000, 5000, 5000, 1000, 0, 0),
+                               HOLDER_REFUSAL);
+  expect_window_refused_unsent(make_window(5000, -1, 5000, 5000, 1000, 0, 0),
+                               HOLDER_REFUSAL);
+  expect_window_refused_unsent(make_window(5000, 5000, 0, 5000, 1000, 0, 0),
+                               HOLDER_REFUSAL);
+  expect_window_refused_unsent(make_window(5000, 5000, -5, 5000, 1000, 0, 0),
+                               HOLDER_REFUSAL);
+  expect_window_refused_unsent(make_window(5000, 5000, 5000, 0, 1000, 0, 0),
+                               HOLDER_REFUSAL);
+  expect_window_refused_unsent(make_window(5000, 5000, 5000, -5, 1000, 0, 0),
+                               HOLDER_REFUSAL);
+  expect_window_refused_unsent(
+    make_window(5000, 5000, 5000, 24, 525, 0, 0),
+    "window: h 24 um rounds to 0 lines at 525 ppi\n");
+  expect_window_refused_unsent(
+    make_window(5000, 5000, 1, 5000, 1000, 0, 0),
+    "window: w 1 um rounds to 0 pixels at 1000 ppi\n");
+  expect_window_refused_unsent(make_window(5000, 5000, 5000, 5000, 6301, 0, 0),
+                               "window: ppi 525..6300\n");
+  expect_window_refused_unsent(make_window(5000, 5000, 5000, 5000, 524, 0, 0),
+                               "window: ppi 525..6300\n");
+  expect_window_refused_unsent(
+    make_window(5000, 5000, 5000, 5000, 1000, -1, 0),
+    "window: bin -1 not usable at 1000 ppi (the optics ppi x bin "
+    "must be 1500..6300)\n");
+  expect_window_refused_unsent(
+    make_window(5000, 5000, 5000, 5000, 1000, 5, 0),
+    "window: bin 5 not usable at 1000 ppi (the optics ppi x bin "
+    "must be 1500..6300)\n");
+  expect_window_refused_unsent(
+    make_window(5000, 5000, 5000, 5000, 1000, 0, 1010000),
+    "CCD/lens 1295187/2008540" SAFE_RANGE);
+  expect_window_refused_unsent(
+    make_window(5000, 5000, 5000, 5000, 1000, 0, -1010000),
+    "CCD/lens -724813/-11460" SAFE_RANGE);
+  expect_window_refused_unsent(
+    make_window(5000, 5000, 5000, 5000, 1000, 0, 1010001),
+    "window: focus offset 1010001 out of range\n");
+  expect_window_refused_unsent(
+    make_window(5000, 5000, 5000, 5000, 1000, 0, -1010001),
+    "window: focus offset -1010001 out of range\n");
+
+  sc_window_fields good = plan(make_window(5000, 5000, 5000, 5000, 1000, 0, 0));
+  sc_window_fields fields = good;
+  fields.bin = 0;
+  expect_fields_refused_unsent(fields,
+                               "crop: bin 0 is not one of 1, 2, 3, 4, 6, 12\n");
+  fields.bin = 5;
+  expect_fields_refused_unsent(fields,
+                               "crop: bin 5 is not one of 1, 2, 3, 4, 6, 12\n");
+  fields.bin = 24;
+  expect_fields_refused_unsent(
+    fields, "crop: bin 24 is not one of 1, 2, 3, 4, 6, 12\n");
+  fields = good;
+  fields.pixels = 0;
+  expect_fields_refused_unsent(fields, "crop: 0 pixels per line\n");
+  fields = good;
+  fields.lines = 0;
+  expect_fields_refused_unsent(fields, "crop: 0 lines\n");
+  fields = good;
+  fields.pixels = 10001;
+  expect_fields_refused_unsent(fields, "crop: line too long for one ReadExt\n");
+  fields = good;
+  fields.ccd = 1020000;
+  fields.lens = 997296;
+  expect_fields_refused_unsent(fields, "CCD/lens 1020000/997296" SAFE_RANGE);
+  fields = good;
+  fields.ccd = -1;
+  expect_fields_refused_unsent(fields, "CCD/lens -1/998540" SAFE_RANGE);
+
+  check_lamp_above_255_is_refused_at_every_entry(&good);
+  check_aborted_task_starts_no_scan();
+  check_refusing_scan_begin_sends_nothing();
+}
+
 static void test_share(void) {
   static const int64_t OFFSETS[] = {-4300, -2150, 0, 2150, 4300};
   static const int32_t BANDS_UM[] = {21500, 59500};
@@ -472,7 +604,11 @@ static void test_share(void) {
   CHECK(result.kept_lines == 13070);
 }
 
-/* ft's detail job: one detailed pass at 3150 ppi, bin 1 */
+static void check_only_the_preview_tries_a_holder_code(
+  const sc_scan_result* window_scan) {
+  CHECK(window_scan->holder_code_outcome == FT_HOLDER_CODE_NOT_TRIED);
+}
+
 static void test_detail(void) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
@@ -480,9 +616,9 @@ static void test_detail(void) {
   CHECK(sc_scan_window(&window, 0, JOB_HOLD_MS, &context, &result) ==
         SC_WINDOW_SCANNED);
   CHECK(result.kept_lines == 9921);
+  check_only_the_preview_tries_a_holder_code(&result);
 }
 
-/* the progress events of one scan, in order */
 #define EVENTS_MAX 256
 static ft_progress g_events[EVENTS_MAX];
 static uint32_t g_event_count;
@@ -493,11 +629,9 @@ static void keep_progress(void* context, const ft_progress* event) {
   g_event_count++;
 }
 
-/* g_events is every calibration_events line count (step/total) tagged
- * FT_PROGRESS_CALIBRATION, then lines tagged FT_PROGRESS_LINES, ending at
- * image_total/image_total */
-static void check_progress(const int64_t (*calibration)[2],
-                           uint32_t calibration_count, int64_t image_total) {
+static void check_calibration_then_image_progress(
+  const int64_t (*calibration)[2], uint32_t calibration_count,
+  int64_t image_total) {
   CHECK(g_event_count > calibration_count && g_event_count <= EVENTS_MAX);
   for(uint32_t i = 0; i < calibration_count && i < g_event_count; i++) {
     CHECK(g_events[i].type == FT_PROGRESS_CALIBRATION);
@@ -514,41 +648,44 @@ static void check_progress(const int64_t (*calibration)[2],
   }
 }
 
-/* the calibration floods' events: every 50 lines of 200, then of 50 */
-static const int64_t CALIBRATION_EVENTS[][2] = {
+static const int64_t CALIBRATION_EVENTS_EVERY_50_OF_200_THEN_50[][2] = {
   {50, 200}, {100, 200}, {150, 200}, {200, 200}, {50, 50}};
-#define CALIBRATION_EVENT_COUNT \
-  (sizeof CALIBRATION_EVENTS / sizeof CALIBRATION_EVENTS[0])
+#define CALIBRATION_EVENT_COUNT                        \
+  (sizeof CALIBRATION_EVENTS_EVERY_50_OF_200_THEN_50 / \
+   sizeof CALIBRATION_EVENTS_EVERY_50_OF_200_THEN_50[0])
 
-/* ft frames' standard preview (frames -h 0: hold 0); its progress, the
- * calibration floods tagged apart from the image's */
 static void test_preview(void) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
   g_event_count = 0;
   context.progress = keep_progress;
   CHECK(sc_scan_preview(0, 0, &context, &result) == SC_WINDOW_SCANNED);
-  /* the result is the stock preview's; the progress counts the
-   * barcode's lead too (it takes the time): 50, .., 5450, then 5453 */
-  CHECK(result.kept_lines == 4795);
-  CHECK(result.window_lines == 4795);
-  CHECK(g_event_count == CALIBRATION_EVENT_COUNT + 5453 / 50 + 1);
-  check_progress(CALIBRATION_EVENTS, CALIBRATION_EVENT_COUNT, 5453);
+  CHECK(result.kept_lines == STOCK_PREVIEW_LINES);
+  CHECK(result.window_lines == STOCK_PREVIEW_LINES);
+  CHECK(g_event_count ==
+        CALIBRATION_EVENT_COUNT + PREVIEW_LINES_WITH_BARCODE_LEAD / 50 + 1);
+  check_calibration_then_image_progress(
+    CALIBRATION_EVENTS_EVERY_50_OF_200_THEN_50, CALIBRATION_EVENT_COUNT,
+    PREVIEW_LINES_WITH_BARCODE_LEAD);
 }
 
-/* ft crop 1000 5 5 5 5 -n 3 -h 0 (lamp kept, hold 0,
- * the default first hold) */
 static void test_crop(void) {
   sc_task_context context = make_context(-1, DEFAULT_FIRST_HOLD_MS);
   sc_scan_result result;
   sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
   g_event_count = 0;
+  last_hold_said[0] = 0;
   context.progress = keep_progress;
   CHECK(sc_scan_window(&window, 3, 0, &context, &result) == SC_WINDOW_SCANNED);
   CHECK(result.kept_lines == 3);
-  /* an image flood shorter than a calibration one is still lines */
   CHECK(g_event_count == CALIBRATION_EVENT_COUNT + 1);
-  check_progress(CALIBRATION_EVENTS, CALIBRATION_EVENT_COUNT, 3);
+  check_calibration_then_image_progress(
+    CALIBRATION_EVENTS_EVERY_50_OF_200_THEN_50, CALIBRATION_EVENT_COUNT, 3);
+  flush_sink_trace();
+  CHECK(strcmp(g_sink_trace,
+               "faulty_pixels calibration_begin calibration_line*250 "
+               "calibration_end image_begin image_line*3 image_end ") == 0);
+  CHECK(strcmp(last_hold_said, "holding 10000 ms before calibration\n") == 0);
 }
 
 static char* read_file(const char* path, long* length) {
@@ -571,9 +708,8 @@ static char* read_file(const char* path, long* length) {
   return text;
 }
 
-/* FTIO_FAKE_LOG equals fixture byte for byte; else the first line that
- * differs is named. A fixture that does not exist is skipped (said). */
-static void compare_log(const char* mode_word, const char* fixture) {
+static void compare_log_with_fixture_or_skip(const char* mode_word,
+                                             const char* fixture) {
   FILE* probe = fopen(fixture, "rb");
   if(probe == NULL && errno == ENOENT) {
     printf("SKIP: no CDB fixture %s\n", fixture);
@@ -605,7 +741,6 @@ static void compare_log(const char* mode_word, const char* fixture) {
   free(want);
 }
 
-/* What one run of this program tests. */
 typedef enum {
   MODE_PINS,
   MODE_REFUSE,
@@ -630,7 +765,6 @@ static test_mode classify_mode(const char* word) {
   return MODE_UNKNOWN;
 }
 
-/* the INQUIRY sc_find_and_open_scanner sends is every log's first line */
 static void open_scanner(void) {
   scanner_info scanner =
     sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, keep_message);
@@ -640,41 +774,40 @@ static void open_scanner(void) {
 int main(int argc, char** argv) {
   CHECK(argc >= 2);
   test_mode mode = classify_mode(argv[1]);
-  /* a scan mode names its fixture */
-  bool has_fixture = argc == 3;
+  bool has_fixture_path = argc == 3;
   switch(mode) {
     case MODE_PINS:
       test_pins();
       break;
     case MODE_REFUSE: {
       open_scanner();
-      check_nothing_sent();
-      test_refuse();
+      check_only_the_inquiry_was_sent();
+      test_refused_window_sends_nothing();
       break;
     }
     case MODE_SHARE:
-      CHECK(has_fixture);
+      CHECK(has_fixture_path);
       open_scanner();
       test_share();
-      compare_log(argv[1], argv[2]);
+      compare_log_with_fixture_or_skip(argv[1], argv[2]);
       break;
     case MODE_DETAIL:
-      CHECK(has_fixture);
+      CHECK(has_fixture_path);
       open_scanner();
       test_detail();
-      compare_log(argv[1], argv[2]);
+      compare_log_with_fixture_or_skip(argv[1], argv[2]);
       break;
     case MODE_PREVIEW:
-      CHECK(has_fixture);
+      CHECK(has_fixture_path);
       open_scanner();
       test_preview();
-      compare_log(argv[1], argv[2]);
+      compare_log_with_fixture_or_skip(argv[1], argv[2]);
       break;
     case MODE_CROP:
-      CHECK(has_fixture);
+      CHECK(has_fixture_path);
       open_scanner();
       test_crop();
-      compare_log(argv[1], argv[2]);
+      compare_log_with_fixture_or_skip(argv[1], argv[2]);
       break;
     case MODE_UNKNOWN:
       CHECK(mode != MODE_UNKNOWN);

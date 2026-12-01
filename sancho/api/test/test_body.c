@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* body.c: the task and focus bodies read strictly (every shape the page
- * sends, every refusal's text pinned), the canonical task line, the
- * snapshot, the session and the ledger written. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -11,12 +8,10 @@
 
 static char g_reason[SC_BODY_REASON_MAX];
 
-/* text parsed as a task: 0, or -1 with g_reason */
 static int32_t parse(const char* text, sc_task* task) {
   return sc_body_parse_task(text, strlen(text), task, g_reason);
 }
 
-/* text refused as a task, with exactly reason */
 static void expect_refused(const char* text, const char* reason) {
   sc_task task;
   CHECK(parse(text, &task) == -1);
@@ -26,24 +21,24 @@ static void expect_refused(const char* text, const char* reason) {
   CHECK(strcmp(g_reason, reason) == 0);
 }
 
-/* the spec's example (section 3) */
 static const char* const SHARE =
   "{\"strip\":\"webtest\",\"kind\":\"share\",\"name\":\"w03\",\n"
   " \"window\":{\"x\":1200,\"y\":38500,\"w\":24600,\"h\":37000,\"ppi\":3200,"
   "\"bin\":1},\n"
   " \"focus\":{\"offset\":-1180},\"frames\":[3,4],\"then\":\"wait\"}";
 
-static void test_share(void) {
+static void test_share_task_every_field(void) {
   sc_task task;
   CHECK(parse(SHARE, &task) == 0);
-  CHECK(strcmp(task.strip, "webtest") == 0);
+  CHECK(strcmp(task.strip_label, "webtest") == 0);
   CHECK(task.kind == SC_TASK_SHARE);
   CHECK(strcmp(task.name, "w03") == 0);
   CHECK(task.window.x_um == 1200 && task.window.y_um == 38500);
   CHECK(task.window.w_um == 24600 && task.window.h_um == 37000);
   CHECK(task.window.ppi == 3200 && task.window.bin == 1);
   CHECK(task.window.focus_offset == 0);
-  CHECK(task.focus.form == SC_FOCUS_OFFSET && task.focus.offset == -1180);
+  CHECK(task.focus.form == SC_FOCUS_OFFSET &&
+        task.focus.offset_from_curve_steps == -1180);
   CHECK(strcmp(task.frames, "3,4") == 0);
   CHECK(task.then == SC_THEN_WAIT);
 }
@@ -64,17 +59,18 @@ static void test_sweep_preview(void) {
               "\"then\":\"home\"}",
               &task) == 0);
   CHECK(task.kind == SC_TASK_PREVIEW && task.focus.form == SC_FOCUS_NONE);
+}
 
-  /* escapes in (sc_queue_add refuses the name later) */
+static void test_quote_and_backslash_escapes_are_read(void) {
+  sc_task task;
   CHECK(parse("{\"strip\":\"s\\\"q\",\"kind\":\"preview\",\"name\":\"a\\\\b\","
               "\"then\":\"home\"}",
               &task) == 0);
-  CHECK(strcmp(task.strip, "s\"q") == 0 && strcmp(task.name, "a\\b") == 0);
+  CHECK(strcmp(task.strip_label, "s\"q") == 0 &&
+        strcmp(task.name, "a\\b") == 0);
 }
 
-/* one window kind (one-scan-path): "archive" is no kind; dir, note and
- * out are no keys */
-static void test_one_window_kind(void) {
+static void test_archive_is_no_kind_and_dir_note_out_are_no_keys(void) {
   expect_refused(
     "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
     "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
@@ -85,7 +81,7 @@ static void test_one_window_kind(void) {
   expect_refused("{\"dir\":\"x\"}", "unknown key \"dir\"");
 }
 
-static void test_refusals(void) {
+static void test_every_refusal_text(void) {
   expect_refused("", "bad JSON at byte 0");
   expect_refused("[]", "bad JSON at byte 0");
   expect_refused("{\"strip\":\"s\"", "bad JSON at byte 12");
@@ -155,7 +151,8 @@ static void test_refusals(void) {
 static void test_focus(void) {
   sc_focus answer;
   CHECK(sc_body_parse_focus("{\"offset\":-620}", 15, &answer, g_reason) == 0);
-  CHECK(answer.form == SC_FOCUS_OFFSET && answer.offset == -620);
+  CHECK(answer.form == SC_FOCUS_OFFSET &&
+        answer.offset_from_curve_steps == -620);
   const char* sweep = " { \"sweep\" : [ -250 , 250 ] } ";
   CHECK(sc_body_parse_focus(sweep, strlen(sweep), &answer, g_reason) == 0);
   CHECK(answer.form == SC_FOCUS_SWEEP && answer.sweep_count == 2);
@@ -168,9 +165,7 @@ static void test_focus(void) {
   CHECK(sc_body_parse_focus("{}", 2, &answer, g_reason) == -1);
 }
 
-/* POST /api/update/channel's body: the name only (update.c checks it
- * is one) */
-static void test_channel(void) {
+static void test_a_channel_body_holds_the_name_only(void) {
   char channel[SC_BODY_CHANNEL_MAX];
   const char* text = " { \"channel\" : \"main\" } ";
   CHECK(sc_body_parse_channel(text, strlen(text), channel, g_reason) == 0);
@@ -190,14 +185,14 @@ static void test_writers(void) {
   static sc_task_status tasks[2];
   memset(tasks, 0, sizeof tasks);
   tasks[0].id = 7;
-  snprintf(tasks[0].strip, sizeof tasks[0].strip, "webtest");
+  snprintf(tasks[0].strip_label, sizeof tasks[0].strip_label, "webtest");
   snprintf(tasks[0].name, sizeof tasks[0].name, "w03");
   snprintf(tasks[0].frames, sizeof tasks[0].frames, "3,4");
   tasks[0].kind = SC_TASK_SHARE;
   tasks[0].state = SC_TASK_WAITING;
   tasks[0].crops_done = 5;
   tasks[1].id = 8;
-  snprintf(tasks[1].strip, sizeof tasks[1].strip, "webtest");
+  snprintf(tasks[1].strip_label, sizeof tasks[1].strip_label, "webtest");
   snprintf(tasks[1].name, sizeof tasks[1].name, "strip");
   tasks[1].kind = SC_TASK_PREVIEW;
   tasks[1].state = SC_TASK_FAILED;
@@ -207,7 +202,6 @@ static void test_writers(void) {
   char piece[SC_BODY_SNAPSHOT_PIECE_MAX];
   int32_t n;
   size_t length = 0;
-  /* the head, each task, the tail: one text */
   n = sc_body_write_snapshot_head(12, 99, status.is_park_failed, piece);
   memcpy(out + length, piece, (size_t)n);
   length += (size_t)n;
@@ -235,14 +229,18 @@ static void test_writers(void) {
           "{\"rev\":13,\"boot\":99,\"has_controller\":true,\"epoch\":2}") == 0);
   CHECK(sc_body_write_string("a\"b\\c\n", out, sizeof out) == 15);
   CHECK(strcmp(out, "\"a\\\"b\\\\c\\u000a\"") == 0);
-  /* every slot at its longest: each piece fits SC_BODY_SNAPSHOT_PIECE_MAX */
+}
+
+static void test_every_task_at_its_longest_fits_a_snapshot_piece(void) {
+  char piece[SC_BODY_SNAPSHOT_PIECE_MAX];
+  int32_t n;
   static sc_task_status full[SC_QUEUE_SLOTS];
   for(uint32_t index = 0; index < SC_QUEUE_SLOTS; index++) {
     full[index].id = UINT32_MAX;
-    memset(full[index].strip, '"', SC_TASK_NAME_MAX - 1);
+    memset(full[index].strip_label, '"', SC_TASK_NAME_MAX - 1);
     memset(full[index].name, '"', SC_TASK_NAME_MAX - 1);
-    memset(full[index].frames, '1', SC_TASK_FRAMES_MAX - 1);
-    memset(full[index].reason, '\n', SC_REASON_MAX - 1);
+    memset(full[index].frames, '1', SC_TASK_FRAMES_TEXT_BYTES - 1);
+    memset(full[index].reason, '\n', SC_REASON_TEXT_BYTES - 1);
     full[index].crops_done = UINT32_MAX;
   }
   CHECK(sc_body_write_snapshot_head(UINT64_MAX, UINT32_MAX, true, piece) > 0);
@@ -254,26 +252,24 @@ static void test_writers(void) {
   CHECK(fitted == SC_QUEUE_SLOTS);
 }
 
-/* the ledger: each record's numbers and words (the snapshot's), oldest
- * first (pinned); the longest record fits SC_BODY_LEDGER_MAX */
-static void test_ledger(void) {
+static void test_ledger_oldest_first_and_the_longest_fits(void) {
   sc_ledger_record records[SC_LEDGER_TASKS];
   memset(records, 0, sizeof records);
-  records[0].boot = 99;
-  records[0].scan_hash = 0xE40C292Cu;
-  records[0].id = 7;
-  records[0].frame = 3;
-  records[0].kind = SC_TASK_SHARE;
-  records[0].result = SC_TASK_DONE;
-  records[0].reason = SC_END_NONE;
-  records[0].flags = SC_LEDGER_WHOLE;
-  records[1].boot = 99;
-  records[1].scan_hash = 1;
-  records[1].id = 8;
-  records[1].frame = 0;
-  records[1].kind = SC_TASK_PREVIEW;
-  records[1].result = SC_TASK_STOPPED;
-  records[1].reason = SC_END_JOB_ENDED;
+  records[0].boot_id = 99;
+  records[0].strip_label_hash = 0xE40C292Cu;
+  records[0].task_id_low_16_bits = 7;
+  records[0].first_frame_or_0 = 3;
+  records[0].task_kind = SC_TASK_SHARE;
+  records[0].end_state = SC_TASK_DONE;
+  records[0].end_reason = SC_END_NONE;
+  records[0].flags = SC_LEDGER_FLAG_ENDED_WHOLE;
+  records[1].boot_id = 99;
+  records[1].strip_label_hash = 1;
+  records[1].task_id_low_16_bits = 8;
+  records[1].first_frame_or_0 = 0;
+  records[1].task_kind = SC_TASK_PREVIEW;
+  records[1].end_state = SC_TASK_STOPPED;
+  records[1].end_reason = SC_END_JOB_ENDED;
   static char out[SC_BODY_LEDGER_MAX];
   CHECK(sc_body_write_ledger(records, 0, out, sizeof out) == 2);
   CHECK(strcmp(out, "[]") == 0);
@@ -286,13 +282,13 @@ static void test_ledger(void) {
   CHECK(strcmp(out, want) == 0);
   CHECK(length == (int32_t)strlen(want));
   for(uint32_t index = 0; index < SC_LEDGER_TASKS; index++) {
-    records[index].boot = UINT32_MAX;
-    records[index].scan_hash = UINT32_MAX;
-    records[index].id = UINT16_MAX;
-    records[index].frame = UINT16_MAX;
-    records[index].kind = SC_TASK_PREVIEW;
-    records[index].result = SC_TASK_STOPPED;
-    records[index].reason = SC_END_QUEUE_STOPPED;
+    records[index].boot_id = UINT32_MAX;
+    records[index].strip_label_hash = UINT32_MAX;
+    records[index].task_id_low_16_bits = UINT16_MAX;
+    records[index].first_frame_or_0 = UINT16_MAX;
+    records[index].task_kind = SC_TASK_PREVIEW;
+    records[index].end_state = SC_TASK_STOPPED;
+    records[index].end_reason = SC_END_QUEUE_STOPPED;
     records[index].flags = 0;
   }
   CHECK(sc_body_write_ledger(records, SC_LEDGER_TASKS, out, sizeof out) > 0);
@@ -300,13 +296,15 @@ static void test_ledger(void) {
 }
 
 int main(void) {
-  test_share();
+  test_share_task_every_field();
   test_sweep_preview();
-  test_one_window_kind();
-  test_refusals();
+  test_quote_and_backslash_escapes_are_read();
+  test_archive_is_no_kind_and_dir_note_out_are_no_keys();
+  test_every_refusal_text();
   test_focus();
-  test_channel();
+  test_a_channel_body_holds_the_name_only();
   test_writers();
-  test_ledger();
+  test_every_task_at_its_longest_fits_a_snapshot_piece();
+  test_ledger_oldest_first_and_the_longest_fits();
   return TEST_DONE();
 }

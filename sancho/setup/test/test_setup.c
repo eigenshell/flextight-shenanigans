@@ -1,9 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_setup: every portal route of plan S3 with its answers pinned as
- * text, the captive redirect, the join body's strict reading, the
- * join's outcomes and timeout, nothing on flash before /setup/done,
- * the record it writes, the AP closing 10 s later. A scripted radio
- * and a RAM flash (flash_ram.h). */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -18,24 +13,21 @@
 #define AP "192.168.4.1"
 #define FINGERPRINT \
   "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+#define GZIP_MAGIC_FIRST 0x1f
+#define GZIP_MAGIC_SECOND 0x8b
+#define CONTROL_ESCAPED_TO_SIX_BYTES 0x01
 
-/* What the scripted radio does and saw. */
 typedef struct script {
-  /* the raw scan scan_results hands over */
-  sc_setup_network networks[SC_SETUP_SCAN_MAX];
-  uint32_t network_count;
-  /* scan_results' busy flag */
+  sc_setup_network raw_networks[SC_SETUP_SCAN_MAX];
+  uint32_t raw_network_count;
   bool is_scan_busy;
-  /* scan_start, scan_results, join_start, fill_random refuse */
   bool is_scan_refused;
   bool is_results_failing;
   bool is_join_refused;
   bool is_random_failing;
-  /* what join_poll answers */
-  sc_setup_join join;
-  sc_setup_reason reason;
-  uint8_t ipv4[4];
-  /* what it was asked */
+  sc_setup_join join_poll_answer;
+  sc_setup_reason join_poll_reason;
+  uint8_t join_poll_ipv4[4];
   uint32_t scan_starts;
   uint32_t join_starts;
   char joined_ssid[64];
@@ -49,7 +41,6 @@ static sc_flash g_flash;
 static sc_setup g_setup;
 static sc_setup_device g_device;
 static sc_setup_reply g_reply;
-/* the last reply's body as text (the page is the longest) */
 static char g_body[64 * 1024];
 
 static int32_t scan_start(void* ctx) {
@@ -63,9 +54,9 @@ static int32_t scan_results(void* ctx, sc_setup_network* out, uint32_t capacity,
                             bool* is_busy) {
   script* s = ctx;
   if(s->is_results_failing) return -1;
-  uint32_t count = s->network_count;
+  uint32_t count = s->raw_network_count;
   if(count > capacity) count = capacity;
-  memcpy(out, s->networks, count * sizeof *out);
+  memcpy(out, s->raw_networks, count * sizeof *out);
   *is_busy = s->is_scan_busy;
   return (int32_t)count;
 }
@@ -82,9 +73,9 @@ static int32_t join_start(void* ctx, const char* ssid, const char* psk) {
 static sc_setup_join join_poll(void* ctx, sc_setup_reason* reason,
                                uint8_t ipv4[4]) {
   script* s = ctx;
-  *reason = s->reason;
-  memcpy(ipv4, s->ipv4, 4);
-  return s->join;
+  *reason = s->join_poll_reason;
+  memcpy(ipv4, s->join_poll_ipv4, 4);
+  return s->join_poll_answer;
 }
 
 static void ap_close(void* ctx) {
@@ -92,41 +83,39 @@ static void ap_close(void* ctx) {
   s->ap_closes++;
 }
 
-/* 0x00, 0x01, ... : a pairing secret the test can pin */
-static int32_t fill_random(void* ctx, uint8_t* out, uint32_t length) {
+static int32_t fill_counting_bytes(void* ctx, uint8_t* out, uint32_t length) {
   script* s = ctx;
   if(s->is_random_failing) return -1;
   for(uint32_t i = 0; i < length; i++) out[i] = (uint8_t)i;
   return 0;
 }
 
-static const sc_setup_radio g_radio = {scan_start, scan_results, join_start,
-                                       join_poll,  ap_close,     fill_random,
-                                       &g_script};
+static const sc_setup_radio g_radio = {
+  scan_start, scan_results,        join_start, join_poll,
+  ap_close,   fill_counting_bytes, &g_script};
 
 static void add_network(const char* ssid, int16_t rssi, sc_setup_auth auth) {
-  sc_setup_network* network = &g_script.networks[g_script.network_count];
+  sc_setup_network* network =
+    &g_script.raw_networks[g_script.raw_network_count];
   memset(network, 0, sizeof *network);
   snprintf(network->ssid, sizeof network->ssid, "%s", ssid);
-  network->rssi = rssi;
+  network->rssi_dbm = rssi;
   network->auth = auth;
-  g_script.network_count++;
+  g_script.raw_network_count++;
 }
 
-/* A fresh unit: erased flash, idle radio, a self-flashed device. */
 static void fresh(void) {
   memset(&g_script, 0, sizeof g_script);
-  g_script.join = SC_SETUP_JOIN_BUSY;
+  g_script.join_poll_answer = SC_SETUP_JOIN_BUSY;
   flash_ram_init(&g_ram, &g_flash);
   memset(&g_device, 0, sizeof g_device);
-  memcpy(g_device.id, "1A2B", 5);
+  memcpy(g_device.unique_id_last_4_hex_upper, "1A2B", 5);
   memcpy(g_device.ap_ssid, "Sancho-1A2B", 12);
   g_device.kind = SC_SETUP_SELF_FLASHED;
-  memcpy(g_device.fingerprint, FINGERPRINT, 65);
+  memcpy(g_device.certificate_sha256_hex_or_empty, FINGERPRINT, 65);
   CHECK(sc_setup_init(&g_setup, &g_flash, &g_radio, &g_device) == 0);
 }
 
-/* One request to the AP; returns the status, g_body the body. */
 static uint16_t ask_host(const char* method, const char* host, const char* path,
                          const char* body) {
   uint32_t length = body == NULL ? 0 : (uint32_t)strlen(body);
@@ -146,7 +135,6 @@ static uint16_t ask(const char* method, const char* path, const char* body) {
   return ask_host(method, AP, path, body);
 }
 
-/* status and body both as expected */
 static bool answers(const char* method, const char* path, const char* body,
                     uint16_t status, const char* expected) {
   uint16_t got = ask(method, path, body);
@@ -163,7 +151,7 @@ static bool starts_with(const char* text, const char* start) {
 }
 
 static bool is_flash_untouched(void) {
-  return g_ram.programs == 0 && g_ram.erases == 0;
+  return g_ram.program_calls == 0 && g_ram.erase_calls == 0;
 }
 
 static void test_init(void) {
@@ -176,7 +164,7 @@ static void test_init(void) {
   CHECK(sc_setup_init(&other, &g_flash, NULL, &g_device) == -1);
   CHECK(sc_setup_init(&other, &g_flash, &g_radio, NULL) == -1);
   sc_flash tiny = g_flash;
-  tiny.size = 4096;
+  tiny.sector_multiple_region_bytes = 4096;
   CHECK(sc_setup_init(&other, &tiny, &g_radio, &g_device) == -1);
   sc_setup_radio half = g_radio;
   half.fill_random = NULL;
@@ -184,9 +172,16 @@ static void test_init(void) {
   CHECK(is_flash_untouched());
 }
 
-static void test_redirect(void) {
+static void check_redirected_any_path_and_method(const char* host) {
+  CHECK(ask_host("GET", host, "/hotspot-detect.html", NULL) == 302);
+  CHECK(strcmp(g_reply.location, "http://192.168.4.1/setup") == 0);
+  CHECK(g_reply.body_length == 0);
+  CHECK(g_reply.content_encoding == NULL);
+  CHECK(ask_host("POST", host, "/setup/done", NULL) == 302);
+}
+
+static void test_os_probes_typed_names_and_no_host_go_to_the_portal(void) {
   fresh();
-  /* iOS, Android, Windows probes, a name typed in, no Host at all */
   static const char* hosts[] = {"captive.apple.com",
                                 "connectivitycheck.gstatic.com",
                                 "www.msftconnecttest.com",
@@ -196,18 +191,17 @@ static void test_redirect(void) {
                                 "",
                                 NULL};
   for(uint32_t i = 0; i < sizeof hosts / sizeof hosts[0]; i++) {
-    CHECK(ask_host("GET", hosts[i], "/hotspot-detect.html", NULL) == 302);
-    CHECK(strcmp(g_reply.location, "http://192.168.4.1/setup") == 0);
-    CHECK(g_reply.body_length == 0);
-    CHECK(g_reply.content_encoding == NULL);
-    /* any path and method, the portal's own too */
-    CHECK(ask_host("POST", hosts[i], "/setup/done", NULL) == 302);
+    check_redirected_any_path_and_method(hosts[i]);
   }
-  /* the AP with the default port is the AP */
+}
+
+static void test_ap_with_the_default_port_is_the_ap(void) {
   CHECK(ask_host("GET", AP ":80", "/setup/status", NULL) == 200);
   CHECK(g_reply.location == NULL);
   CHECK(ask_host("GET", AP ":8080", "/setup/status", NULL) == 302);
-  /* "/" on the AP: the portal */
+}
+
+static void test_root_on_the_ap_goes_to_the_portal(void) {
   CHECK(ask("GET", "/", NULL) == 302);
   CHECK(strcmp(g_reply.location, "http://192.168.4.1/setup") == 0);
 }
@@ -218,18 +212,15 @@ static void test_page(void) {
   CHECK(strcmp(g_reply.content_type, "text/html; charset=utf-8") == 0);
   CHECK(strcmp(g_reply.content_encoding, "gzip") == 0);
   CHECK(g_reply.location == NULL);
-  CHECK(g_reply.body == sc_portal_page);
-  CHECK(g_reply.body_length == sc_portal_page_bytes);
-  CHECK(sc_portal_page_bytes > 1000);
-  /* gzip's magic */
-  CHECK(sc_portal_page[0] == 0x1f && sc_portal_page[1] == 0x8b);
+  CHECK(g_reply.body == sc_portal_page_gzip);
+  CHECK(g_reply.body_length == sc_portal_page_gzip_bytes);
+  CHECK(sc_portal_page_gzip_bytes > 1000);
+  CHECK(sc_portal_page_gzip[0] == GZIP_MAGIC_FIRST &&
+        sc_portal_page_gzip[1] == GZIP_MAGIC_SECOND);
   CHECK(ask("GET", "/setup?from=probe", NULL) == 200);
   CHECK(
     answers("POST", "/setup", NULL, 405, "{\"error\":\"method not allowed\"}"));
   CHECK(answers("GET", "/setup/", NULL, 404, "{\"error\":\"not found\"}"));
-  /* Part C's route is the main page's (plan S4), never the portal's */
-  CHECK(
-    answers("GET", "/setup/microcode", NULL, 404, "{\"error\":\"not found\"}"));
   CHECK(
     answers("GET", "/setup/statusx", NULL, 404, "{\"error\":\"not found\"}"));
   CHECK(answers("GET", "/setup/join", NULL, 405,
@@ -244,7 +235,13 @@ static void test_page(void) {
   CHECK(is_flash_untouched());
 }
 
-static void test_scan(void) {
+static void test_microcode_route_is_never_the_portals(void) {
+  fresh();
+  CHECK(
+    answers("GET", "/setup/microcode", NULL, 404, "{\"error\":\"not found\"}"));
+}
+
+static void test_scan_start_and_a_busy_radio(void) {
   fresh();
   CHECK(answers("GET", "/setup/scan", NULL, 200,
                 "{\"busy\":false,\"networks\":[]}"));
@@ -256,9 +253,9 @@ static void test_scan(void) {
   g_script.is_results_failing = true;
   CHECK(answers("GET", "/setup/scan", NULL, 503, "{\"error\":\"radio busy\"}"));
   g_script.is_results_failing = false;
+}
 
-  /* raw: duplicates, hidden, a quote and UTF-8 in names, one not
-   * UTF-8 */
+static void test_scan_list_strongest_per_ssid_without_hidden_or_non_utf8(void) {
   add_network("Weak", -88, SC_SETUP_AUTH_WPA);
   add_network("Home", -70, SC_SETUP_AUTH_WPA2);
   add_network("", -40, SC_SETUP_AUTH_WPA2);
@@ -278,21 +275,21 @@ static void test_scan(void) {
   g_script.is_scan_busy = false;
   CHECK(ask("GET", "/setup/scan", NULL) == 200);
   CHECK(starts_with(g_body, "{\"busy\":false,"));
+}
 
-  /* control characters escaped */
+static void test_scan_list_escapes_control_characters(void) {
   fresh();
   add_network("tab\there\x7f", -50, SC_SETUP_AUTH_WPA2);
   CHECK(answers("GET", "/setup/scan", NULL, 200,
                 "{\"busy\":false,\"networks\":[{\"ssid\":"
                 "\"tab\\u0009here\\u007f\",\"rssi\":-50,\"auth\":\"wpa2\"}]}"));
+}
 
-  /* a full scan of long, escape-heavy names: cut at a whole entry,
-   * still JSON-shaped, the strongest kept */
+static void test_full_scan_list_cut_at_a_whole_entry_keeps_the_strongest(void) {
   fresh();
   for(uint32_t i = 0; i < SC_SETUP_SCAN_MAX; i++) {
     char ssid[33];
-    /* each one becomes \u0001: six bytes */
-    memset(ssid, 0x01, 32);
+    memset(ssid, CONTROL_ESCAPED_TO_SIX_BYTES, 32);
     ssid[32] = 0;
     ssid[0] = (char)('A' + i);
     add_network(ssid, (int16_t)(-30 - (int16_t)i), SC_SETUP_AUTH_WPA2);
@@ -306,7 +303,6 @@ static void test_scan(void) {
   CHECK(is_flash_untouched());
 }
 
-/* a join body and the 400 it gets */
 static void refuse_join(const char* body, const char* error) {
   char expected[256];
   snprintf(expected, sizeof expected, "{\"error\":\"%s\"}", error);
@@ -344,11 +340,10 @@ static void test_join_refusals(void) {
   refuse_join("{\"ssid\":\"\",\"psk\":\"\"}", bad_ssid);
   refuse_join("{\"ssid\":\"123456789012345678901234567890123\",\"psk\":\"\"}",
               bad_ssid);
-  /* 11 three-byte characters: 33 bytes */
-  refuse_join(
+  static const char eleven_euro_signs_33_bytes[] =
     "{\"ssid\":\"\\u20ac\\u20ac\\u20ac\\u20ac\\u20ac\\u20ac\\u20ac"
-    "\\u20ac\\u20ac\\u20ac\\u20ac\",\"psk\":\"\"}",
-    bad_ssid);
+    "\\u20ac\\u20ac\\u20ac\\u20ac\",\"psk\":\"\"}";
+  refuse_join(eleven_euro_signs_33_bytes, bad_ssid);
   refuse_join("{\"ssid\":\"Home\",\"psk\":\"1234567\"}", bad_psk);
   refuse_join(
     "{\"ssid\":\"Home\",\"psk\":\"123456789012345678901234567890"
@@ -381,9 +376,19 @@ static void test_join_refusals(void) {
   CHECK(is_flash_untouched());
 }
 
-static void test_join_decoding(void) {
+static void test_join_refuses_overlong_surrogate_and_past_max_utf8(void) {
+  static const char bad_json[] =
+    "bad JSON: {\\\"ssid\\\":..,\\\"psk\\\":..[,\\\"name\\\":..]}";
   fresh();
-  /* escapes decoded to UTF-8, raw UTF-8 kept, space around tokens */
+  refuse_join("{\"ssid\":\"\xc0\xaf\",\"psk\":\"\"}", bad_json);
+  refuse_join("{\"ssid\":\"\xed\xa0\x80\",\"psk\":\"\"}", bad_json);
+  refuse_join("{\"ssid\":\"\xf4\x90\x80\x80\",\"psk\":\"\"}", bad_json);
+  refuse_join("{\"ssid\":\"\xe2\x82\",\"psk\":\"\"}", bad_json);
+  CHECK(g_script.join_starts == 0);
+}
+
+static void test_join_decodes_escapes_keeps_utf8_and_allows_spaces(void) {
+  fresh();
   CHECK(answers("POST", "/setup/join",
                 " { \"ssid\" : \"Caf\\u00e9 \\\"A\\\\B\\\"\\/\\ud83d\\ude00\" ,"
                 " \"psk\":\"correct horse\", \"name\":\"Dunkelkammer \xc3\xa4\""
@@ -393,7 +398,9 @@ static void test_join_decoding(void) {
         0);
   CHECK(strcmp(g_script.joined_psk, "correct horse") == 0);
   CHECK(strlen(g_script.joined_ssid) == 16);
-  /* an open network; 32 bytes exactly; name absent */
+}
+
+static void test_join_open_network_with_a_32_byte_ssid_and_no_name(void) {
   CHECK(answers("POST", "/setup/join",
                 "{\"psk\":\"\",\"ssid\":\"12345678901234567890123456789012\"}",
                 202, "{\"state\":\"joining\"}"));
@@ -405,7 +412,6 @@ static void test_join_decoding(void) {
   CHECK(is_flash_untouched());
 }
 
-/* the status as text, for the states that have an address */
 #define STATUS_CONNECTED(state)                           \
   "{\"state\":\"" state                                   \
   "\",\"reason\":null,\"ip\":\"192.168.1.77\","           \
@@ -422,17 +428,24 @@ static void connect_home(uint32_t now_ms) {
                 "{\"state\":\"joining\",\"reason\":null,\"ip\":null,"
                 "\"device\":\"Sancho-1A2B\",\"kind\":\"self-flashed\","
                 "\"url\":null,\"fingerprint\":\"" FINGERPRINT "\"}"));
-  g_script.join = SC_SETUP_JOIN_CONNECTED;
-  g_script.ipv4[0] = 192;
-  g_script.ipv4[1] = 168;
-  g_script.ipv4[2] = 1;
-  g_script.ipv4[3] = 77;
+  g_script.join_poll_answer = SC_SETUP_JOIN_CONNECTED;
+  g_script.join_poll_ipv4[0] = 192;
+  g_script.join_poll_ipv4[1] = 168;
+  g_script.join_poll_ipv4[2] = 1;
+  g_script.join_poll_ipv4[3] = 77;
   sc_setup_poll(&g_setup, now_ms + 1500);
   CHECK(
     answers("GET", "/setup/status", NULL, 200, STATUS_CONNECTED("connected")));
 }
 
-static void test_join_outcomes(void) {
+static void check_retry_starts_clean(void) {
+  g_script.join_poll_answer = SC_SETUP_JOIN_BUSY;
+  CHECK(ask("POST", "/setup/join", "{\"ssid\":\"Home\",\"psk\":\"\"}") == 202);
+  CHECK(ask("GET", "/setup/status", NULL) == 200);
+  CHECK(starts_with(g_body, "{\"state\":\"joining\",\"reason\":null,"));
+}
+
+static void test_join_failures_say_their_reason_and_refuse_done(void) {
   static const struct {
     sc_setup_reason reason;
     const char* word;
@@ -446,8 +459,8 @@ static void test_join_outcomes(void) {
     fresh();
     CHECK(ask("POST", "/setup/join", "{\"ssid\":\"Home\",\"psk\":\"\"}") ==
           202);
-    g_script.join = SC_SETUP_JOIN_FAILED;
-    g_script.reason = outcomes[i].reason;
+    g_script.join_poll_answer = SC_SETUP_JOIN_FAILED;
+    g_script.join_poll_reason = outcomes[i].reason;
     sc_setup_poll(&g_setup, 5);
     char expected[512];
     snprintf(expected, sizeof expected,
@@ -458,19 +471,15 @@ static void test_join_outcomes(void) {
     CHECK(answers("GET", "/setup/status", NULL, 200, expected));
     CHECK(answers("POST", "/setup/done", NULL, 409,
                   "{\"error\":\"not connected\"}"));
-    /* a retry starts clean */
-    g_script.join = SC_SETUP_JOIN_BUSY;
-    CHECK(ask("POST", "/setup/join", "{\"ssid\":\"Home\",\"psk\":\"\"}") ==
-          202);
-    CHECK(ask("GET", "/setup/status", NULL) == 200);
-    CHECK(starts_with(g_body, "{\"state\":\"joining\",\"reason\":null,"));
+    check_retry_starts_clean();
   }
+}
 
-  /* connected, then the link is lost before done */
+static void test_link_lost_before_done_fails_the_join(void) {
   fresh();
   connect_home(100);
-  g_script.join = SC_SETUP_JOIN_FAILED;
-  g_script.reason = SC_SETUP_REASON_NO_NETWORK;
+  g_script.join_poll_answer = SC_SETUP_JOIN_FAILED;
+  g_script.join_poll_reason = SC_SETUP_REASON_NO_NETWORK;
   sc_setup_poll(&g_setup, 2000);
   CHECK(ask("GET", "/setup/status", NULL) == 200);
   CHECK(starts_with(g_body,
@@ -479,8 +488,7 @@ static void test_join_outcomes(void) {
   CHECK(is_flash_untouched());
 }
 
-static void test_timeout(void) {
-  /* the clock near its wrap: the join's 30 s run across it */
+static void test_join_times_out_after_30_s_also_across_the_clock_wrap(void) {
   static const uint32_t starts[] = {1000, 0xFFFFF000u};
   for(uint32_t i = 0; i < 2; i++) {
     fresh();
@@ -495,7 +503,9 @@ static void test_timeout(void) {
     CHECK(ask("GET", "/setup/status", NULL) == 200);
     CHECK(starts_with(g_body, "{\"state\":\"failed\",\"reason\":\"timeout\""));
   }
-  /* a new join restarts the clock */
+}
+
+static void test_new_join_restarts_the_timeout_clock(void) {
   fresh();
   CHECK(ask("POST", "/setup/join", "{\"ssid\":\"Home\",\"psk\":\"\"}") == 202);
   sc_setup_poll(&g_setup, 0);
@@ -510,24 +520,26 @@ static void test_timeout(void) {
   CHECK(starts_with(g_body, "{\"state\":\"failed\""));
 }
 
-static void test_done(void) {
+static const char g_done_answer[] =
+  "{\"url\":\"https://192.168.1.77/\",\"fingerprint\":\"" FINGERPRINT
+  "\",\"pairing\":\"000102030405060708090a0b0c0d0e0f"
+  "101112131415161718191a1b1c1d1e1f\"}";
+static uint32_t g_programs_after_done;
+
+static void test_nothing_on_flash_until_done(void) {
   fresh();
   CHECK(
     answers("POST", "/setup/done", NULL, 409, "{\"error\":\"not connected\"}"));
   connect_home(100);
-  /* nothing on flash until done */
   CHECK(is_flash_untouched());
-  static const char done[] =
-    "{\"url\":\"https://192.168.1.77/\",\"fingerprint\":\"" FINGERPRINT
-    "\",\"pairing\":\"000102030405060708090a0b0c0d0e0f"
-    "101112131415161718191a1b1c1d1e1f\"}";
-  CHECK(answers("POST", "/setup/done", NULL, 200, done));
+}
+
+static void test_done_writes_network_name_and_pairing_secret(void) {
+  CHECK(answers("POST", "/setup/done", NULL, 200, g_done_answer));
   CHECK(strcmp(g_reply.content_type, "application/json") == 0);
   CHECK(g_ram.has_overprogram == false);
-  uint32_t programs = g_ram.programs;
-  CHECK(programs > 0);
-
-  /* the record on flash */
+  g_programs_after_done = g_ram.program_calls;
+  CHECK(g_programs_after_done > 0);
   sc_config saved;
   CHECK(sc_config_load(&g_flash, &saved) == SC_CONFIG_FOUND);
   CHECK(saved.network_count == 1);
@@ -535,19 +547,20 @@ static void test_done(void) {
   CHECK(strcmp(saved.networks[0].psk, "correct horse") == 0);
   CHECK(strcmp(saved.name, "Darkroom") == 0);
   for(uint32_t i = 0; i < SC_CONFIG_PAIRING_BYTES; i++)
-    CHECK(saved.pairing[i] == i);
+    CHECK(saved.pairing_secret[i] == i);
   CHECK(sc_setup_has_network(&g_setup));
   CHECK(strcmp(sc_setup_saved_config(&g_setup)->networks[0].ssid, "Home") == 0);
+}
 
-  /* done again: the same answer, no second write */
-  CHECK(answers("POST", "/setup/done", NULL, 200, done));
-  CHECK(g_ram.programs == programs);
+static void test_done_again_gives_the_same_answer_and_writes_nothing(void) {
+  CHECK(answers("POST", "/setup/done", NULL, 200, g_done_answer));
+  CHECK(g_ram.program_calls == g_programs_after_done);
   CHECK(answers("GET", "/setup/status", NULL, 200, STATUS_CONNECTED("done")));
   CHECK(answers("POST", "/setup/join", "{\"ssid\":\"Home\",\"psk\":\"\"}", 409,
                 "{\"error\":\"setup is done\"}"));
+}
 
-  /* the AP closes SC_SETUP_CLOSE_AFTER_MS after the first poll that
-   * saw done, once */
+static void test_ap_closes_once_close_after_ms_after_first_poll_saw_done(void) {
   sc_setup_poll(&g_setup, 5000);
   sc_setup_poll(&g_setup, 5000 + SC_SETUP_CLOSE_AFTER_MS - 1);
   CHECK(g_script.ap_closes == 0);
@@ -559,8 +572,7 @@ static void test_done(void) {
   CHECK(g_script.ap_closes == 1);
 }
 
-static void test_done_failures(void) {
-  /* no random numbers: nothing written, still connected */
+static void test_done_without_random_numbers_writes_nothing(void) {
   fresh();
   connect_home(0);
   g_script.is_random_failing = true;
@@ -569,9 +581,11 @@ static void test_done_failures(void) {
   CHECK(is_flash_untouched());
   CHECK(ask("GET", "/setup/status", NULL) == 200);
   CHECK(starts_with(g_body, "{\"state\":\"connected\""));
-  /* the flash fails: still connected, the retry works */
+}
+
+static void test_done_flash_failure_stays_connected_and_retry_works(void) {
   g_script.is_random_failing = false;
-  g_ram.programs_left = 0;
+  g_ram.programs_before_cut_or_no_cut = 0;
   CHECK(answers("POST", "/setup/done", NULL, 500,
                 "{\"error\":\"flash write failed\"}"));
   CHECK(ask("GET", "/setup/status", NULL) == 200);
@@ -584,9 +598,7 @@ static void test_done_failures(void) {
   CHECK(strcmp(saved.networks[0].ssid, "Home") == 0);
 }
 
-static void test_existing_config(void) {
-  /* a unit set up before (the AP reopened later): the saved networks
-   * stay behind the new one, the name stays when none is posted */
+static void test_saved_networks_stay_behind_the_new_one_and_name_stays(void) {
   fresh();
   sc_config before;
   memset(&before, 0, sizeof before);
@@ -603,9 +615,9 @@ static void test_existing_config(void) {
   CHECK(ask("POST", "/setup/join",
             "{\"ssid\":\"Studio\",\"psk\":\"studio-pass\",\"name\":\"\"}") ==
         202);
-  g_script.join = SC_SETUP_JOIN_CONNECTED;
-  g_script.ipv4[0] = 10;
-  g_script.ipv4[3] = 9;
+  g_script.join_poll_answer = SC_SETUP_JOIN_CONNECTED;
+  g_script.join_poll_ipv4[0] = 10;
+  g_script.join_poll_ipv4[3] = 9;
   sc_setup_poll(&g_setup, 0);
   CHECK(ask("POST", "/setup/done", NULL) == 200);
   CHECK(starts_with(g_body, "{\"url\":\"https://10.0.0.9/\","));
@@ -618,20 +630,21 @@ static void test_existing_config(void) {
   CHECK(strcmp(after.name, "Lab") == 0);
 }
 
-static void test_licensed(void) {
+static void test_device_read_at_every_request_licensed_has_no_fingerprint(
+  void) {
   fresh();
   g_device.kind = SC_SETUP_LICENSED;
-  g_device.fingerprint[0] = 0;
+  g_device.certificate_sha256_hex_or_empty[0] = 0;
   CHECK(answers("GET", "/setup/status", NULL, 200,
                 "{\"state\":\"idle\",\"reason\":null,\"ip\":null,"
                 "\"device\":\"Sancho-1A2B\",\"kind\":\"licensed\","
                 "\"url\":null,\"fingerprint\":null}"));
   CHECK(ask("POST", "/setup/join", "{\"ssid\":\"Home\",\"psk\":\"\"}") == 202);
-  g_script.join = SC_SETUP_JOIN_CONNECTED;
-  g_script.ipv4[0] = 192;
-  g_script.ipv4[1] = 168;
-  g_script.ipv4[2] = 1;
-  g_script.ipv4[3] = 77;
+  g_script.join_poll_answer = SC_SETUP_JOIN_CONNECTED;
+  g_script.join_poll_ipv4[0] = 192;
+  g_script.join_poll_ipv4[1] = 168;
+  g_script.join_poll_ipv4[2] = 1;
+  g_script.join_poll_ipv4[3] = 77;
   sc_setup_poll(&g_setup, 0);
   CHECK(answers("POST", "/setup/done", NULL, 200,
                 "{\"url\":\"https://192.168.1.77/\",\"fingerprint\":null,"
@@ -641,16 +654,30 @@ static void test_licensed(void) {
 
 int main(void) {
   test_init();
-  test_redirect();
+  test_os_probes_typed_names_and_no_host_go_to_the_portal();
+  test_ap_with_the_default_port_is_the_ap();
+  test_root_on_the_ap_goes_to_the_portal();
   test_page();
-  test_scan();
+  test_microcode_route_is_never_the_portals();
+  test_scan_start_and_a_busy_radio();
+  test_scan_list_strongest_per_ssid_without_hidden_or_non_utf8();
+  test_scan_list_escapes_control_characters();
+  test_full_scan_list_cut_at_a_whole_entry_keeps_the_strongest();
   test_join_refusals();
-  test_join_decoding();
-  test_join_outcomes();
-  test_timeout();
-  test_done();
-  test_done_failures();
-  test_existing_config();
-  test_licensed();
+  test_join_refuses_overlong_surrogate_and_past_max_utf8();
+  test_join_decodes_escapes_keeps_utf8_and_allows_spaces();
+  test_join_open_network_with_a_32_byte_ssid_and_no_name();
+  test_join_failures_say_their_reason_and_refuse_done();
+  test_link_lost_before_done_fails_the_join();
+  test_join_times_out_after_30_s_also_across_the_clock_wrap();
+  test_new_join_restarts_the_timeout_clock();
+  test_nothing_on_flash_until_done();
+  test_done_writes_network_name_and_pairing_secret();
+  test_done_again_gives_the_same_answer_and_writes_nothing();
+  test_ap_closes_once_close_after_ms_after_first_poll_saw_done();
+  test_done_without_random_numbers_writes_nothing();
+  test_done_flash_failure_stays_connected_and_retry_works();
+  test_saved_networks_stay_behind_the_new_one_and_name_stays();
+  test_device_read_at_every_request_licensed_has_no_fingerprint();
   return TEST_DONE();
 }

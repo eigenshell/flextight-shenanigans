@@ -5,31 +5,27 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Every holder we know. The grid values are FlexColor's 3f autoframe
- * converted from 630 ppi lines to mm (lines / 630 * 25.4):
- * 50 lines = 2.02 mm, 943 lines = 38.02 mm, 992 lines = 40.0 mm. */
+#define NO_BARCODE 0
+
 static const ft_holder HOLDERS[] = {
   {
-    .name = "24x217",
-    .scan_length_mm = 231.0,
-    .scan_width_mm = 32.0,
-    .grid_first_frame_mm = 2.02,
-    .grid_pitch_mm = 38.02,
-    .grid_frame_length_mm = 40.0,
-    .grid_frame_count = 6,
-    .label = "Filmchrome 24x36x6 (25.2 x 226.8 mm), "
-             "6 frames 35 mm with borders",
-    /* read off the holder, 2026-11-18 (FlexColor's "24x36x6") */
-    .code = 0x770C,
-    .band_start_mm = 5.5,
-    .band_end_mm = 25.5,
-    .image_start_mm = 1.5,
-    .image_end_mm = 29.5,
+    .type_id = "24x217",
+    .crop_along_max_mm = 231.0,
+    .crop_across_max_mm = 32.0,
+    .fallback_grid_first_frame_mm = 2.02,
+    .fallback_grid_pitch_mm = 38.02,
+    .fallback_grid_frame_length_mm = 40.0,
+    .fallback_grid_frame_count = 6,
+    .page_description = "Filmchrome 24x36x6 (25.2 x 226.8 mm), "
+                        "6 frames 35 mm with borders",
+    .barcode_or_0 = 0x770C,
+    .classify_band_across_start_mm = 5.5,
+    .classify_band_across_end_mm = 25.5,
+    .image_zone_across_start_mm = 1.5,
+    .image_zone_across_end_mm = 29.5,
   },
 };
 
-/* The number of holders in the list: the size of the whole array in
- * bytes divided by the size of one holder. */
 #define HOLDER_COUNT (sizeof HOLDERS / sizeof HOLDERS[0])
 
 const ft_holder* ft_get_holder_at(uint32_t index) {
@@ -38,10 +34,9 @@ const ft_holder* ft_get_holder_at(uint32_t index) {
 }
 
 const ft_holder* ft_find_holder_by_code(uint16_t code) {
-  /* 0 is "no barcode" in the list, never a code */
-  if(code == 0) return NULL;
+  if(code == NO_BARCODE) return NULL;
   for(uint32_t index = 0; index < HOLDER_COUNT; index++) {
-    if(HOLDERS[index].code == code) return &HOLDERS[index];
+    if(HOLDERS[index].barcode_or_0 == code) return &HOLDERS[index];
   }
   return NULL;
 }
@@ -49,8 +44,7 @@ const ft_holder* ft_find_holder_by_code(uint16_t code) {
 const ft_holder* ft_find_holder(const char* name) {
   if(name == NULL) return NULL;
   for(uint32_t index = 0; index < HOLDER_COUNT; index++) {
-    /* strcmp returns 0 when the two texts are the same */
-    if(strcmp(HOLDERS[index].name, name) == 0) return &HOLDERS[index];
+    if(strcmp(HOLDERS[index].type_id, name) == 0) return &HOLDERS[index];
   }
   return NULL;
 }

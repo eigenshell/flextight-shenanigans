@@ -1,10 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sc_http: a request head whole, byte by byte, with its body after it,
- * two on one connection; the headers ftwebd reads (names in any case,
- * the first of a repeat, blanks trimmed), the token's two ways, the
- * WebSocket upgrade, keep-alive and close; every refusal (a bad line, a
- * bad length or escape, a head too long); the query's values; a reply's
- * head (pinned bytes). */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -26,31 +20,30 @@ static const char BROWSER[] =
   "Accept: text/event-stream\r\n"
   "\r\n";
 
-/* text fed whole: the result, the bytes the head took */
 static sc_http_feed_result feed(const char* text, size_t* used) {
   sc_http_reset(&g_parser);
   return sc_http_feed(&g_parser, text, strlen(text), used, &g_request);
 }
 
-static void test_browser_head(void) {
+static void test_first_host_trimmed_any_case_and_the_query_token(void) {
   size_t used = 0;
   CHECK(feed(BROWSER, &used) == SC_HTTP_HEAD);
   CHECK(used == strlen(BROWSER));
   CHECK(strcmp(g_request.method, "GET") == 0);
-  CHECK(strcmp(g_request.target, "/api/tasks/events?since=5&token=ab%2Bc") ==
-        0);
-  CHECK(strcmp(g_request.path, "/api/tasks/events") == 0);
-  CHECK(strcmp(g_request.query, "since=5&token=ab%2Bc") == 0);
-  /* the first Host; blanks trimmed; names in any case */
+  CHECK(strcmp(g_request.raw_target,
+               "/api/tasks/events?since=5&token=ab%2Bc") == 0);
+  CHECK(strcmp(g_request.decoded_path, "/api/tasks/events") == 0);
+  CHECK(strcmp(g_request.raw_query, "since=5&token=ab%2Bc") == 0);
   CHECK(strcmp(g_request.host, "sancho.local:8443") == 0);
   CHECK(strcmp(g_request.last_event_id, "41") == 0);
   CHECK(strcmp(g_request.if_none_match, "\"1a-2b\"") == 0);
-  /* no X-Sancho-Token: the query's, decoded */
   CHECK(strcmp(g_request.token, "ab+c") == 0);
   CHECK(g_request.content_length == 0 && g_request.is_keep_alive);
   CHECK(!g_request.is_websocket && g_request.websocket_key[0] == 0);
+}
 
-  /* byte by byte: the same, the head whole at its last byte */
+static void test_a_head_fed_byte_by_byte_is_whole_at_its_last_byte(void) {
+  size_t used = 0;
   sc_http_reset(&g_parser);
   size_t n = strlen(BROWSER);
   for(size_t at = 0; at < n; at++) {
@@ -59,12 +52,11 @@ static void test_browser_head(void) {
     CHECK(used == 1);
     CHECK(result == (at + 1 < n ? SC_HTTP_MORE : SC_HTTP_HEAD));
   }
-  CHECK(strcmp(g_request.path, "/api/tasks/events") == 0);
+  CHECK(strcmp(g_request.decoded_path, "/api/tasks/events") == 0);
   CHECK(strcmp(g_request.last_event_id, "41") == 0);
 }
 
-/* the head and its body in one read; two requests on one connection */
-static void test_body_and_keep_alive(void) {
+static void test_a_body_after_its_head_and_two_requests_on_one_read(void) {
   static const char TWO[] =
     "PUT /api/focus.txt HTTP/1.1\r\nX-Sancho-Token: t1\r\n"
     "Content-Length: 5\r\n\r\nhello"
@@ -81,18 +73,33 @@ static void test_body_and_keep_alive(void) {
   CHECK(sc_http_feed(&g_parser, TWO + at, n - at, &used, &g_request) ==
         SC_HTTP_HEAD);
   CHECK(at + used == n);
-  CHECK(strcmp(g_request.path, "/api/status") == 0);
+  CHECK(strcmp(g_request.decoded_path, "/api/status") == 0);
   CHECK(strcmp(g_request.token, "t2") == 0);
   CHECK(!g_request.is_keep_alive);
-  /* the header's token wins over the query's */
+}
+
+static void test_an_event_source_sends_no_headers_so_the_query_holds_its_token(
+  void) {
+  size_t used;
+  CHECK(feed("GET /api/tasks/events?token=es HTTP/1.1\r\n"
+             "Accept: text/event-stream\r\n\r\n",
+             &used) == SC_HTTP_HEAD);
+  CHECK(strcmp(g_request.token, "es") == 0);
+}
+
+static void test_the_header_token_wins_over_the_query_token(void) {
+  size_t used;
   CHECK(feed("GET /a?token=q HTTP/1.1\r\nX-Sancho-Token: h\r\n\r\n", &used) ==
         SC_HTTP_HEAD);
   CHECK(strcmp(g_request.token, "h") == 0);
-  /* HTTP/1.0, or no version: the connection closes */
+}
+
+static void test_http_1_0_or_no_version_closes(void) {
+  size_t used;
   CHECK(feed("GET / HTTP/1.0\r\n\r\n", &used) == SC_HTTP_HEAD);
   CHECK(!g_request.is_keep_alive);
   CHECK(feed("GET /\r\n\r\n", &used) == SC_HTTP_HEAD);
-  CHECK(!g_request.is_keep_alive && strcmp(g_request.path, "/") == 0);
+  CHECK(!g_request.is_keep_alive && strcmp(g_request.decoded_path, "/") == 0);
 }
 
 static void test_websocket(void) {
@@ -103,7 +110,10 @@ static void test_websocket(void) {
              &used) == SC_HTTP_HEAD);
   CHECK(g_request.is_websocket);
   CHECK(strcmp(g_request.websocket_key, "dGhlIHNhbXBsZSBub25jZQ==") == 0);
-  /* another version, no key, a key too long: no upgrade */
+}
+
+static void test_no_upgrade_without_version_13_and_a_short_key(void) {
+  size_t used;
   CHECK(feed("GET /api/data HTTP/1.1\r\nUpgrade: websocket\r\n"
              "Connection: Upgrade\r\nSec-WebSocket-Version: 12\r\n"
              "Sec-WebSocket-Key: k\r\n\r\n",
@@ -141,14 +151,21 @@ static void test_refusals(void) {
   CHECK(feed("PUT / HTTP/1.1\r\nContent-Length: 2147483647\r\n\r\n", &used) ==
         SC_HTTP_HEAD);
   CHECK(g_request.content_length == 2147483647u);
-  /* a path over SC_HTTP_PATH_MAX: 400 */
+}
+
+static void test_a_path_over_path_max_is_a_400(void) {
+  size_t used;
   static char head[SC_HTTP_HEAD_MAX + 64];
   memset(head, 0, sizeof head);
   memcpy(head, "GET /", 5);
   memset(head + 5, 'p', SC_HTTP_PATH_MAX);
   strcat(head, " HTTP/1.1\r\n\r\n");
   CHECK(feed(head, &used) == SC_HTTP_BAD);
-  /* a head over SC_HTTP_HEAD_MAX: 431, whole or in pieces */
+}
+
+static void test_a_head_over_head_max_is_a_431_whole_or_in_pieces(void) {
+  size_t used;
+  static char head[SC_HTTP_HEAD_MAX + 64];
   memset(head, 0, sizeof head);
   memcpy(head, "GET / HTTP/1.1\r\nX: ", 19);
   memset(head + 19, 'x', SC_HTTP_HEAD_MAX);
@@ -159,7 +176,11 @@ static void test_refusals(void) {
     result = sc_http_feed(&g_parser, head + at, 100, &used, &g_request);
   }
   CHECK(result == SC_HTTP_TOO_LARGE);
-  /* one that fits SC_HTTP_HEAD_MAX to the byte: read */
+}
+
+static void test_a_head_of_exactly_head_max_is_read(void) {
+  size_t used;
+  static char head[SC_HTTP_HEAD_MAX + 64];
   memset(head, 0, sizeof head);
   memcpy(head, "GET / HTTP/1.1\r\nX: ", 19);
   memset(head + 19, 'x', SC_HTTP_HEAD_MAX - 19 - 4);
@@ -182,14 +203,16 @@ static void test_reply_head(void) {
   char out[320];
   sc_http_head json = {
     200, "application/json", 12, "no-store", NULL, NULL, NULL, true, false};
-  /* pinned */
   const char* want =
     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
     "Content-Length: 12\r\nCache-Control: no-store\r\n"
     "Connection: keep-alive\r\n\r\n";
   CHECK(sc_http_format_head(&json, out, sizeof out) == (int32_t)strlen(want));
   CHECK(strcmp(out, want) == 0);
-  /* an event stream: no length, it closes */
+}
+
+static void test_an_event_stream_head_has_no_length_and_closes(void) {
+  char out[320];
   sc_http_head stream = {200,
                          "text/event-stream",
                          SC_HTTP_NO_LENGTH,
@@ -203,7 +226,10 @@ static void test_reply_head(void) {
   CHECK(strcmp(out,
                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                "Cache-Control: no-store\r\nConnection: close\r\n\r\n") == 0);
-  /* a page file not modified; a redirect; gzip */
+}
+
+static void test_not_modified_redirect_and_gzip_heads(void) {
+  char out[320];
   sc_http_head same = {304,        NULL,      SC_HTTP_NO_LENGTH,
                        "no-cache", "\"1-2\"", NULL,
                        NULL,       true,      false};
@@ -217,7 +243,10 @@ static void test_reply_head(void) {
   CHECK(strstr(out, "Location: https://s/x?y\r\n") != NULL);
   CHECK(strstr(out, "Content-Length: 0\r\n") != NULL);
   CHECK(strstr(out, "Content-Encoding: gzip\r\n") != NULL);
-  /* chunked: no length, the connection kept (pinned) */
+}
+
+static void test_a_chunked_head_has_no_length_and_keeps_the_connection(void) {
+  char out[320];
   sc_http_head chunked = {200,
                           "application/json",
                           SC_HTTP_NO_LENGTH,
@@ -232,18 +261,35 @@ static void test_reply_head(void) {
                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                "Cache-Control: no-store\r\nTransfer-Encoding: chunked\r\n"
                "Connection: keep-alive\r\n\r\n") == 0);
-  /* too small: -1, empty */
+}
+
+static void test_a_head_that_does_not_fit_is_minus_1_and_empty(void) {
+  char out[320];
+  sc_http_head json = {
+    200, "application/json", 12, "no-store", NULL, NULL, NULL, true, false};
   CHECK(sc_http_format_head(&json, out, 40) == -1 && out[0] == 0);
   CHECK(strcmp(sc_http_reason(431), "Request Header Fields Too Large") == 0);
   CHECK(strcmp(sc_http_reason(299), "Error") == 0);
 }
 
 int main(void) {
-  test_browser_head();
-  test_body_and_keep_alive();
+  test_first_host_trimmed_any_case_and_the_query_token();
+  test_a_head_fed_byte_by_byte_is_whole_at_its_last_byte();
+  test_a_body_after_its_head_and_two_requests_on_one_read();
+  test_an_event_source_sends_no_headers_so_the_query_holds_its_token();
+  test_the_header_token_wins_over_the_query_token();
+  test_http_1_0_or_no_version_closes();
   test_websocket();
+  test_no_upgrade_without_version_13_and_a_short_key();
   test_refusals();
+  test_a_path_over_path_max_is_a_400();
+  test_a_head_over_head_max_is_a_431_whole_or_in_pieces();
+  test_a_head_of_exactly_head_max_is_read();
   test_param();
   test_reply_head();
+  test_an_event_stream_head_has_no_length_and_closes();
+  test_not_modified_redirect_and_gzip_heads();
+  test_a_chunked_head_has_no_length_and_keeps_the_connection();
+  test_a_head_that_does_not_fit_is_minus_1_and_empty();
   return TEST_DONE();
 }

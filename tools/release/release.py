@@ -1,73 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Sign a Sancho image and write its channel's manifest.
-
-The manifest format and what is signed: sancho/update/sc_update.h. In short, the
-manifest's lines up to the sig line (magic, version, build, channel,
-size, sha256, url, changelog lines) are signed with ECDSA on secp256k1
-over their SHA-256; sig is r then s as 128 hex digits.
-
-    SANCHO_UPDATE_KEY=/path/to/key.pem \\
-    tools/release/release.py --image build/sancho.bin \\
-        --channel release --url-base https://<update domain>/sancho/release \\
-        --out dist/release [--tag v1.0.0-alpha2 | --changelog FILE]
-
-Version and build: this checkout's, as the build stamped them into the
-image (see stamp below), so the firmware that installed the update
-reports the manifest's version and build and is not offered it again.
-They are `git describe --tags --always --dirty` without a tag's leading
-"v" (v1.0.0-alpha2 -> 1.0.0-alpha2; between tags
-1.0.0-alpha2-5-g1a2b3c4; no tag yet: the commit's short hash) and
-`git rev-list --count HEAD` (the commit count: it only grows along main,
-so a higher build is a newer one; sancho/update/sc_update.h offers only a
-higher build on the channel a Sancho runs, any build after the user
-switched channel). Refused unless the checkout is complete (not
-shallow: the count would be wrong), clean (no "-dirty"), and the image
-holds the stamp's text ("sancho <version> build <build>"): an image
-built from another commit is never published under this one's number.
---version V --build N (both) skip all that, for rehearsals with an
-image that is no build (ftwebd_fake --update-dir).
-
-writes into --out:
-    <channel>.manifest        the signed manifest
-    sancho-<version>.bin      the image, under the name the url ends in
-    update.pub                the public key, 130 hex digits (ftwebd_fake's
-                              --update-dir reads it; the firmware has it
-                              compiled in)
-
-    tools/release/release.py stamp FILE.h
-writes this checkout's version and build as C (SC_VERSION, SC_BUILD,
-SC_STAMP), rewriting FILE.h only when they changed: sancho/server's
-Makefile (ftwebd_fake) and sancho/pico's CMake run it at every build.
-Outside a git checkout: "unknown", build 0.
-
-    SANCHO_UPDATE_KEY=... tools/release/release.py public-key
-prints the public key as hex and as a C initializer (to compile in).
-
-The private key (PEM, secp256k1) is only ever named by the environment
-variable SANCHO_UPDATE_KEY and never lives in the repository. Make one,
-once, on a machine you trust:
-    openssl ecparam -name secp256k1 -genkey -noout -out sancho-update.pem
-Self-builders make their own and compile its public key in (spec D3).
-
-Changelog: --changelog FILE (one line each), else for --tag the tag's own
-notes (an annotated tag), else the commit subjects since the previous tag
-(merges and CI's "style: clang-format" left out); without --tag (main) the subjects since the last tag,
-or the last 20 when there is none. Lines are trimmed to fit the
-manifest's limits; what does not fit becomes "and N more".
-
-CI (not wired here; the key would be a Forgejo secret written to a 0600
-file for the one step, and the upload is the hosting's, spec D1). The
-checkout needs the whole history and the tags (fetch-depth: 0), the
-image built in it:
-    on a tag v*:        release.py --channel release --tag "$GITHUB_REF_NAME" ...
-    on green main:      release.py --channel main ...
-then upload --out to the update domain: the image first, the manifest
-last (a Sancho never sees a manifest whose image is not there yet).
-
-Only python3's standard library and the openssl command.
-"""
-
 import argparse
 import hashlib
 import os
@@ -80,36 +12,30 @@ import tempfile
 KEY_VARIABLE = "SANCHO_UPDATE_KEY"
 MAGIC_LINE = "sancho-update 1"
 CHANNELS = ("release", "main")
-# the limits of sancho/update/sc_update.h (NUL included there, hence the - 1)
+C_STRING_NUL_BYTES = 1
 MANIFEST_MAX = 4096
-VERSION_MAX = 48 - 1
+VERSION_MAX = 48 - C_STRING_NUL_BYTES
 BUILD_MAX = 0xFFFFFFFF
-URL_MAX = 256 - 1
-CHANGELOG_LINE_MAX = 200 - 1
-CHANGELOG_MAX = 3072 - 1
+URL_MAX = 256 - C_STRING_NUL_BYTES
+CHANGELOG_LINE_MAX = 200 - C_STRING_NUL_BYTES
+CHANGELOG_MAX = 3072 - C_STRING_NUL_BYTES
 VERSION_PATTERN = re.compile(r"[0-9A-Za-z.+_-]+")
 URL_PATTERN = re.compile(r"https://[0-9A-Za-z\-._~:/?#\[\]@!$&'()*+,;=%]+")
-# the commit CI's format job makes (.forgejo/workflows/ci.yml): no news
-FORMAT_COMMIT_SUBJECT = "style: clang-format"
-# the subjects a main build lists when no tag exists yet
+CI_FORMAT_COMMIT_SUBJECT = "style: clang-format"
 MAIN_SUBJECTS_WITHOUT_TAG = 20
-# secp256k1's object identifier (1.3.132.0.10) as DER
 SECP256K1_OID_DER = bytes.fromhex("06052b8104000a")
 PUBLIC_KEY_BYTES = 65
 SCALAR_BYTES = 32
-# this file's folder: git asks about the checkout it lives in, wherever
-# it is run from
-HERE = os.path.dirname(os.path.abspath(__file__))
-# what stamp writes when there is no git checkout (a source archive)
-UNKNOWN_VERSION = "unknown"
+SIG_LINE_BYTES = len("sig ") + 2 * 2 * SCALAR_BYTES + 1
+CHECKOUT_FOLDER_OF_THIS_FILE = os.path.dirname(os.path.abspath(__file__))
+STAMP_VERSION_OUTSIDE_GIT = "unknown"
 
 
 def fail(message):
     sys.exit("release: " + message)
 
 
-def run(arguments, input_bytes=None):
-    """The command's standard output; exits on a failure."""
+def output_or_exit(arguments, input_bytes=None):
     result = subprocess.run(arguments, input=input_bytes, capture_output=True)
     if result.returncode != 0:
         fail(" ".join(arguments[:2]) + ": " +
@@ -126,21 +52,22 @@ def key_path():
     return path
 
 
-def public_key(path):
-    """The key's public point, uncompressed (0x04, x, y): 65 bytes."""
-    der = run(["openssl", "ec", "-in", path, "-pubout", "-outform", "DER",
-               "-conv_form", "uncompressed"])
+def uncompressed_public_point(path):
+    der = output_or_exit(["openssl", "ec", "-in", path, "-pubout",
+                          "-outform", "DER", "-conv_form", "uncompressed"])
     if SECP256K1_OID_DER not in der:
         fail("the key is not on secp256k1")
-    # SubjectPublicKeyInfo ends with the BIT STRING of the point
-    point = der[-PUBLIC_KEY_BYTES:]
+    point = point_at_end_of_subject_public_key_info(der)
     if point[0] != 0x04:
         fail("the public key is not an uncompressed point")
     return point
 
 
-def der_length(data, at):
-    """A DER length at data[at]: (length, where its contents start)."""
+def point_at_end_of_subject_public_key_info(der):
+    return der[-PUBLIC_KEY_BYTES:]
+
+
+def der_length_and_contents_start(data, at):
     first = data[at]
     if first < 0x80:
         return first, at + 1
@@ -148,46 +75,42 @@ def der_length(data, at):
     return int.from_bytes(data[at + 1:at + 1 + count], "big"), at + 1 + count
 
 
-def raw_signature(der):
-    """openssl's DER ECDSA signature (SEQUENCE of r and s) as r then s,
-    32 bytes each, big-endian."""
+def der_signature_to_r_then_s(der):
     if der[0] != 0x30:
         fail("the signature is not a DER sequence")
-    _, at = der_length(der, 1)
+    _, at = der_length_and_contents_start(der, 1)
     numbers = []
     for _ in range(2):
         if der[at] != 0x02:
             fail("the signature's numbers are not DER integers")
-        length, at = der_length(der, at + 1)
+        length, at = der_length_and_contents_start(der, at + 1)
         value = int.from_bytes(der[at:at + length], "big")
         at += length
         numbers.append(value.to_bytes(SCALAR_BYTES, "big"))
     return numbers[0] + numbers[1]
 
 
-def sign(path, message):
-    """message signed with the key at path (ECDSA, SHA-256): r then s,
-    checked once with the public key before it is returned."""
+def sign_and_verify_r_then_s(path, message):
     with tempfile.TemporaryDirectory() as folder:
         message_path = os.path.join(folder, "signed")
         signature_path = os.path.join(folder, "signature.der")
         public_path = os.path.join(folder, "public.pem")
         with open(message_path, "wb") as f:
             f.write(message)
-        run(["openssl", "dgst", "-sha256", "-sign", path, "-out",
-             signature_path, message_path])
-        run(["openssl", "ec", "-in", path, "-pubout", "-out", public_path])
-        run(["openssl", "dgst", "-sha256", "-verify", public_path,
-             "-signature", signature_path, message_path])
+        output_or_exit(["openssl", "dgst", "-sha256", "-sign", path, "-out",
+                        signature_path, message_path])
+        output_or_exit(["openssl", "ec", "-in", path, "-pubout", "-out",
+                        public_path])
+        output_or_exit(["openssl", "dgst", "-sha256", "-verify", public_path,
+                        "-signature", signature_path, message_path])
         with open(signature_path, "rb") as f:
-            return raw_signature(f.read())
+            return der_signature_to_r_then_s(f.read())
 
 
-def git(*arguments):
-    """git's output about this file's checkout, or None when git refuses
-    (no such tag, no repo, no git)."""
+def git_output_or_none(*arguments):
     try:
-        result = subprocess.run(["git", *arguments], cwd=HERE,
+        result = subprocess.run(["git", *arguments],
+                                cwd=CHECKOUT_FOLDER_OF_THIS_FILE,
                                 capture_output=True, text=True,
                                 encoding="utf-8", errors="replace")
     except OSError:
@@ -195,11 +118,9 @@ def git(*arguments):
     return result.stdout if result.returncode == 0 else None
 
 
-def describe():
-    """This checkout's (version, build): git describe without a tag's
-    leading "v", and the commit count. None outside a git checkout."""
-    described = git("describe", "--tags", "--always", "--dirty")
-    count = git("rev-list", "--count", "HEAD")
+def checkout_version_and_build_or_none():
+    described = git_output_or_none("describe", "--tags", "--always", "--dirty")
+    count = git_output_or_none("rev-list", "--count", "HEAD")
     if described is None or count is None:
         return None
     version = described.strip()
@@ -209,16 +130,12 @@ def describe():
 
 
 def stamp_text(version, build):
-    """The stamp both the image and the manifest are held to: one text
-    release.py can find in an image."""
     return "sancho %s build %d" % (version, build)
 
 
-def write_stamp(path):
-    """This checkout's version and build as a C header at path; the file
-    is left alone when it says that already (make and ninja then rebuild
-    nothing)."""
-    version, build = describe() or (UNKNOWN_VERSION, 0)
+def write_stamp_header_if_changed(path):
+    version, build = (checkout_version_and_build_or_none()
+                      or (STAMP_VERSION_OUTSIDE_GIT, 0))
     text = (
         "/* SPDX-License-Identifier: GPL-2.0-or-later */\n"
         "/* Sancho's version and build, from git: written by\n"
@@ -246,14 +163,12 @@ def write_stamp(path):
     os.replace(path + ".tmp", path)
 
 
-def checkout_build(image):
-    """The (version, build) to publish image under: this checkout's,
-    refused unless the checkout is whole and clean and the image holds
-    its stamp."""
-    described = describe()
+def checkout_version_and_build_held_by(image):
+    described = checkout_version_and_build_or_none()
     if described is None:
         fail("not a git checkout: pass --version and --build")
-    if (git("rev-parse", "--is-shallow-repository") or "").strip() != "false":
+    is_shallow = git_output_or_none("rev-parse", "--is-shallow-repository")
+    if (is_shallow or "").strip() != "false":
         fail("a shallow checkout counts its commits wrong: fetch the whole "
              "history (fetch-depth: 0)")
     version, build = described
@@ -266,16 +181,14 @@ def checkout_build(image):
     return version, build
 
 
-def subjects(revision_range, limit=None):
-    """The subjects of the range's commits, newest first: merges and
-    CI's own format commits left out."""
+def commit_subjects_newest_first(revision_range, limit=None):
     command = ["log", "--no-merges", "--format=%s"]
     if limit is not None:
         command.append("-%d" % limit)
-    output = git(*command, revision_range)
+    output = git_output_or_none(*command, revision_range)
     if output is None:
         fail("git log " + revision_range + " failed")
-    return [x for x in output.splitlines() if x != FORMAT_COMMIT_SUBJECT]
+    return [x for x in output.splitlines() if x != CI_FORMAT_COMMIT_SUBJECT]
 
 
 def changelog_lines(tag, changelog_file):
@@ -283,30 +196,29 @@ def changelog_lines(tag, changelog_file):
         with open(changelog_file, encoding="utf-8") as f:
             return f.read().splitlines()
     if tag:
-        if git("rev-parse", "--verify", "--quiet",
-               "refs/tags/" + tag) is None:
+        if git_output_or_none("rev-parse", "--verify", "--quiet",
+                              "refs/tags/" + tag) is None:
             fail("no tag " + tag)
-        # an annotated tag's notes (a lightweight tag has none: its
-        # commit's message would come back, so the type is asked first)
-        if (git("cat-file", "-t", "refs/tags/" + tag) or "").strip() == "tag":
-            notes = git("tag", "-l", "--format=%(contents)", tag) or ""
+        contents_are_the_tag_s_own_not_its_commit_s = (git_output_or_none(
+            "cat-file", "-t", "refs/tags/" + tag) or "").strip() == "tag"
+        if contents_are_the_tag_s_own_not_its_commit_s:
+            notes = git_output_or_none("tag", "-l", "--format=%(contents)",
+                                       tag) or ""
             notes = notes.split("-----BEGIN PGP SIGNATURE-----")[0]
             if notes.strip():
                 return notes.splitlines()
-        previous = git("describe", "--tags", "--abbrev=0", tag + "^")
+        previous = git_output_or_none("describe", "--tags", "--abbrev=0",
+                                      tag + "^")
         if previous is None:
-            return subjects(tag)
-        return subjects(previous.strip() + ".." + tag)
-    last = git("describe", "--tags", "--abbrev=0", "HEAD")
+            return commit_subjects_newest_first(tag)
+        return commit_subjects_newest_first(previous.strip() + ".." + tag)
+    last = git_output_or_none("describe", "--tags", "--abbrev=0", "HEAD")
     if last is None:
-        return subjects("HEAD", MAIN_SUBJECTS_WITHOUT_TAG)
-    return subjects(last.strip() + "..HEAD")
+        return commit_subjects_newest_first("HEAD", MAIN_SUBJECTS_WITHOUT_TAG)
+    return commit_subjects_newest_first(last.strip() + "..HEAD")
 
 
-def clean_line(text):
-    """One changelog line as the manifest takes it: control characters
-    and tabs as spaces, spaces collapsed, cut to the line limit (a
-    character cut in half is dropped)."""
+def clean_changelog_line(text):
     text = "".join(" " if ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 else c
                    for c in text)
     text = " ".join(text.split())
@@ -325,29 +237,23 @@ def manifest_head(version, build, channel, image, url):
 
 
 def signed_text(head, lines):
-    """The manifest's signed part: every line before sig, each with its
-    newline."""
     return "".join(x + "\n" for x in head + ["changelog " + x for x in lines])
 
 
-def fits(head, lines):
-    """Whether a manifest of head and these changelog lines keeps both
-    limits: its whole length (with the sig line) and the changelog's."""
+def fits_manifest_and_changelog_limits(head, lines):
     manifest_bytes = len(signed_text(head, lines).encode("utf-8")) + \
-        len("sig ") + 2 * 2 * SCALAR_BYTES + 1
+        SIG_LINE_BYTES
     changelog_bytes = len("\n".join(lines).encode("utf-8"))
     return manifest_bytes <= MANIFEST_MAX and changelog_bytes <= CHANGELOG_MAX
 
 
 def fit_changelog(head, lines):
-    """As many of lines as fit, in order; the rest said as "and N more"
-    (the line before always left room for it)."""
-    lines = [x for x in (clean_line(x) for x in lines) if x]
+    lines = [x for x in (clean_changelog_line(x) for x in lines) if x]
     kept = []
     for index, text in enumerate(lines):
         left = len(lines) - index - 1
         tail = ["and %d more" % left] if left else []
-        if not fits(head, kept + [text] + tail):
+        if not fits_manifest_and_changelog_limits(head, kept + [text] + tail):
             return kept + ["and %d more" % (len(lines) - index)]
         kept.append(text)
     return kept
@@ -376,10 +282,10 @@ def publish(arguments):
     if (arguments.version is None) != (arguments.build is None):
         fail("--version and --build go together (neither: this checkout's)")
     if arguments.version is None:
-        version, build = checkout_build(image)
-        # a release is its tag's commit (v1.0.0-alpha2 -> 1.0.0-alpha2)
-        if arguments.tag and version != re.sub(r"^v(?=[0-9])", "",
-                                               arguments.tag):
+        version, build = checkout_version_and_build_held_by(image)
+        tag_version = (re.sub(r"^v(?=[0-9])", "", arguments.tag)
+                       if arguments.tag else None)
+        if arguments.tag and version != tag_version:
             fail("the checkout is " + version + ", not the tag " +
                  arguments.tag)
     else:
@@ -391,7 +297,7 @@ def publish(arguments):
     lines = fit_changelog(head, changelog_lines(arguments.tag,
                                                 arguments.changelog))
     signed = signed_text(head, lines)
-    signature = sign(path, signed.encode("utf-8"))
+    signature = sign_and_verify_r_then_s(path, signed.encode("utf-8"))
     manifest = signed + "sig " + signature.hex() + "\n"
     if len(manifest.encode("utf-8")) > MANIFEST_MAX:
         fail("the manifest is over %d bytes" % MANIFEST_MAX)
@@ -400,7 +306,7 @@ def publish(arguments):
     if os.path.abspath(arguments.image) != os.path.abspath(image_path):
         shutil.copyfile(arguments.image, image_path)
     with open(os.path.join(arguments.out, "update.pub"), "w") as f:
-        f.write(public_key(path).hex() + "\n")
+        f.write(uncompressed_public_point(path).hex() + "\n")
     # last: a reader of the folder never finds a manifest without its image
     manifest_path = os.path.join(arguments.out, arguments.channel + ".manifest")
     with open(manifest_path + ".tmp", "wb") as f:
@@ -412,7 +318,7 @@ def publish(arguments):
 
 
 def print_public_key():
-    point = public_key(key_path())
+    point = uncompressed_public_point(key_path())
     print(point.hex())
     rows = [", ".join("0x%02x" % b for b in point[i:i + 8])
             for i in range(0, len(point), 8)]
@@ -427,7 +333,7 @@ def main():
         print_public_key()
         return
     if len(sys.argv) == 3 and sys.argv[1] == "stamp":
-        write_stamp(sys.argv[2])
+        write_stamp_header_if_changed(sys.argv[2])
         return
     parser = argparse.ArgumentParser(
         description="sign a Sancho image, write its channel's manifest "

@@ -3,13 +3,7 @@
  * name, the page's worker runs it on the GPU (quixote/www/gpu.js) and the
  * engine waits for it (JSPI). ftweb.wasm has no CPU copy: libft's own
  * functions are renamed away when the engine is built for the page
- * (Makefile). Native builds and ftdev.wasm keep libft's.
- *
- * Here: ft_nr.h's sensor noise reduction (the engine works out every
- * number the GPU needs as ft_nr.c does: the thresholds and the floored
- * offsets; the GPU does the pixels), and its scratch: none, the GPU keeps
- * its own planes. The grain reduction has no GPU step: nothing in the
- * page calls it, so ftweb.wasm has none. */
+ * (Makefile). Native builds and ftdev.wasm keep libft's. */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,34 +13,26 @@
 #define QX_GPU_IMPORT(name) \
   __attribute__((import_module("qx_gpu"), import_name(name)))
 
-/* the smallest offset the transform takes (ft_nr.c MIN_OFFSET) */
-#define MIN_OFFSET 1e-30
+#define UNIT_NOISE_SIGMA_AFTER_TRANSFORM 1
 
-/* What gpu.js reads (readSettings): its byte offsets are these fields'. */
+enum { PLANE_Y, PLANE_C1, PLANE_C2, PLANE_COUNT };
+
 typedef struct qx_gpu_noise {
-  /* the profile's S and O per channel, O floored */
-  float slope[3];
-  float offset[3];
-  /* the shrink thresholds of Y, C1 and C2, scale by scale */
-  float thresholds[3][FT_ATROUS_SCALES];
+  float slope_per_channel[3];
+  float floored_offset_per_channel[3];
+  float shrink_thresholds[PLANE_COUNT][FT_ATROUS_SCALES];
 } qx_gpu_noise;
-/* (C99 has no static assert: a negative array size fails the build) */
-typedef char
-  qx_gpu_noise_layout_is_gpu_js[offsetof(qx_gpu_noise, offset) == 12 &&
-                                    offsetof(qx_gpu_noise, thresholds) == 24
-                                  ? 1
-                                  : -1];
+#define STATIC_ASSERT(condition, name) typedef char name[(condition) ? 1 : -1]
+STATIC_ASSERT(offsetof(qx_gpu_noise, floored_offset_per_channel) == 12 &&
+                offsetof(qx_gpu_noise, shrink_thresholds) == 24,
+              qx_gpu_noise_layout_is_gpu_js);
 
-/* the worker's noise reduction (gpu.js reduceNoise), in place on RGB
- * floats; throws without a GPU */
 QX_GPU_IMPORT("reduce_noise")
-void qx_gpu_reduce_noise(float* pixels, uint32_t width, uint32_t height,
-                         const qx_gpu_noise* noise);
+void qx_gpu_reduce_noise(float* rgb_pixels_in_place, uint32_t width,
+                         uint32_t height, const qx_gpu_noise* noise);
 
-/* the thresholds of one plane: k x sigma x F_j x the default weights,
- * as ft_atrous.c works them out */
-static void set_thresholds(float thresholds[FT_ATROUS_SCALES], double k,
-                           double sigma) {
+static void set_plane_thresholds(float thresholds[FT_ATROUS_SCALES], double k,
+                                 double sigma) {
   for(uint32_t scale = 0; scale < FT_ATROUS_SCALES; scale++) {
     thresholds[scale] = (float)(k *
                                 sigma *
@@ -70,12 +56,15 @@ void ft_reduce_sensor_noise(float* pixels, uint32_t width, uint32_t height,
   qx_gpu_noise noise;
   for(uint32_t channel = 0; channel < 3; channel++) {
     double offset = profile[2 * channel + 1];
-    noise.slope[channel] = (float)profile[2 * channel];
-    noise.offset[channel] = (float)(offset < MIN_OFFSET ? MIN_OFFSET : offset);
+    noise.slope_per_channel[channel] = (float)profile[2 * channel];
+    noise.floored_offset_per_channel[channel] =
+      (float)(offset < FT_NR_MIN_OFFSET ? FT_NR_MIN_OFFSET : offset);
   }
-  /* sigma 1: the transform made the noise unit */
-  set_thresholds(noise.thresholds[0], k, 1);
-  set_thresholds(noise.thresholds[1], k_chroma, 1);
-  set_thresholds(noise.thresholds[2], k_chroma, 1);
+  set_plane_thresholds(noise.shrink_thresholds[PLANE_Y], k,
+                       UNIT_NOISE_SIGMA_AFTER_TRANSFORM);
+  set_plane_thresholds(noise.shrink_thresholds[PLANE_C1], k_chroma,
+                       UNIT_NOISE_SIGMA_AFTER_TRANSFORM);
+  set_plane_thresholds(noise.shrink_thresholds[PLANE_C2], k_chroma,
+                       UNIT_NOISE_SIGMA_AFTER_TRANSFORM);
   qx_gpu_reduce_noise(pixels, width, height, &noise);
 }

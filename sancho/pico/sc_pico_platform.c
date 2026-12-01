@@ -1,8 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The Pico's platform under Sancho's API (sc_platform.h): the boot
- * clock, the TRNG (pico_rand), the log ring, the store's records
- * (sc_pico_store.h, read in place) and the page inside the image
- * (sc_pico_page.h: gzipped, revalidated by ETag). */
 #include "sc_pico_platform.h"
 
 #include <pico/rand.h>
@@ -37,11 +33,14 @@ static void log_line(void* context, const char* line) {
   sc_pico_log("%s", line);
 }
 
+static const uint8_t* bytes_of_text(const char* text) {
+  return (const uint8_t*)text;
+}
+
 static int32_t store_write(void* context, const char* name, const char* bytes,
                            size_t n) {
   (void)context;
-  /* safe: the bytes are a record's, char and uint8_t the same size */
-  return sc_pico_store_write(name, (const uint8_t*)bytes, n);
+  return sc_pico_store_write(name, bytes_of_text(bytes), n);
 }
 
 static void reply_record(void* context, sc_api_reply* reply, const char* name) {
@@ -72,15 +71,14 @@ static void reply_page(void* context, sc_api_reply* reply, const char* name,
     sc_api_reply_error(reply, 404, "no such file");
     return;
   }
-  if(if_none_match[0] != '\0' && strcmp(if_none_match, file->etag) == 0) {
-    sc_api_reply_not_modified(reply, "no-cache", file->etag);
+  if(if_none_match[0] != '\0' &&
+     strcmp(if_none_match, file->quoted_etag) == 0) {
+    sc_api_reply_not_modified(reply, "no-cache", file->quoted_etag);
     return;
   }
-  sc_api_reply_memory(reply, 200, file->type, "no-cache", file->bytes,
-                      file->length, NULL);
-  sc_api_reply_set_etag(reply, file->etag);
-  /* every file is stored gzipped; every browser the page runs on takes
-   * it */
+  sc_api_reply_memory(reply, 200, file->content_type, "no-cache",
+                      file->gzipped_bytes, file->gzipped_length, NULL);
+  sc_api_reply_set_etag(reply, file->quoted_etag);
   reply->head.encoding = "gzip";
 }
 
