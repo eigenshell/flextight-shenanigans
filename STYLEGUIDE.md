@@ -104,10 +104,10 @@ Name the outcomes first, then handle each one. It reads like SQL's
 
 ```c
 typedef enum {
-  ANSWER_NONE,        /* no reply (yet) */
-  ANSWER_NOT_IMACON,  /* some other device */
-  ANSWER_FIRMWARE,    /* Imacon, firmware running */
-  ANSWER_LOADER       /* Imacon, boot loader */
+  ANSWER_NONE,
+  ANSWER_NOT_IMACON,
+  ANSWER_FIRMWARE,
+  ANSWER_LOADER
 } inquiry_answer;
 
 switch(classify_answer(response, response_buffer)) {
@@ -150,61 +150,59 @@ response = io_send_command_to_candidate(candidate, inquiry_command, 6,
 ## 4. Numbers
 
 ### No unexplained numbers
-Give every number that means something a name:
+Give every number that means something a name, and let the name carry
+the reason:
 ```c
-#define INQUIRY_LENGTH 96       /* bytes the scanner answers */
-#define INQUIRY_ATTEMPTS 8      /* a fresh device can miss the first few */
-#define INQUIRY_TIMEOUT_MS 3000
+#define SC_INQUIRY_LENGTH 96
+#define SC_COMMAND_TIMEOUT_MS 5000
+#define INQUIRY_ATTEMPTS_A_FRESH_DEVICE_CAN_MISS 8
 ```
-Fixed scanner byte layouts (offsets in a reply or descriptor) get a comment
-saying what lives there: `response_buffer + 8 /* vendor name */`.
+Fixed scanner byte layouts (offsets in a reply or descriptor) get a named
+offset: `response_buffer + INQUIRY_VENDOR_NAME_OFFSET`.
 
 ### Let the compiler count for you
 `sizeof response_buffer` instead of repeating `96`; `sizeof inquiry_command`
 instead of `6`. Change the array and everything follows.
 
-### Casts get a reason
+### Casts get a reason the compiler checks
+Make the reason a check, not a remark. A compile-time size check names why a
+narrowing cast is safe (sancho/core/sc_connect.c):
 ```c
-/* safe: inside this branch response is never negative */
-result.inquiry_length = (uint32_t)response;
+typedef char
+  inquiry_capacity_fits_int32_t[SC_KEPT_INQUIRY_LENGTH <= INT32_MAX ? 1 : -1];
 ```
+A cast that only holds inside a branch sits in a function whose name says
+so (`length_of_positive_response`).
 
 
-## 5. Comments
+## 5. No comments
 
-### Comments go on their own line, above the code
-End-of-line notes don't fit in 80 columns, and the formatter can't rewrap
-them. Above the code, a comment can be as long as it needs.
+Code carries no comments. The only exceptions are the license line every
+file starts with (`/* SPDX-License-Identifier: GPL-2.0-or-later */`) and
+named tool directives (`clang-format off`, `NOLINT(check)`,
+`eslint-disable-next-line rule`, `noqa: E501`, `shellcheck disable=SC2086`).
+CI enforces this (`.forgejo/comments.py`, baseline empty): any other
+comment fails the hygiene job.
 
-### Explain why, and explain C tricks
-- **Why** something is done, especially when it isn't obvious: why we retry
-  INQUIRY 8 times, why the firmware wins over the loader.
-- **How**, for anything a beginner wouldn't recognise: bit shifts, masks,
-  pointer arithmetic, casts.
-  ```c
-  /* Shift the value left by 8 bits to make room for the new byte,
-   * then OR the new byte into the bottom 8 bits. */
-  value = (value << 8) | buffer[offset + i];
-  ```
-- Don't repeat the code in words (`i++; /* add one to i */`).
+Comments go stale, nothing checks them, and a comment that justifies a
+shortcut turns the shortcut into a pattern the next change copies. Put
+what a comment would have said where the compiler or a check sees it:
 
-### Every struct field gets a comment
-```c
-typedef struct scanner_info {
-  /* open file number for the scanner; IO_NO_SCANNER = none found */
-  io_scanner_handle device_handle;
-  /* the scanner's answer to "who are you?" */
-  uint8_t inquiry_response[96];
-  ...
-} scanner_info;
-```
+- **Why** goes into a name: a constant
+  (`INQUIRY_ATTEMPTS_A_FRESH_DEVICE_CAN_MISS`), a function
+  (`read_top_level_names_or_none_when_unparsable`), an enum value.
+- **A C trick** goes into a small helper whose name says what it does:
+  `append_byte_big_endian(value, byte)` instead of a remark above
+  `(value << 8) | byte`.
+- **A struct field** says what it holds in its name and type:
+  `io_scanner_handle device_handle`, `uint8_t inquiry_response[96]`.
+- **A rule** ("never X here") becomes a check: a compile-time assert, a
+  test, a lint rule or a script under the component's `test/` (section 7).
+- **A deliberate choice keeps its behaviour.** When removing a comment
+  that explains why something is done, move the reason into a name; never
+  drop the behaviour to get rid of the comment.
 
-### Every public function gets a comment in its header
-What it does, what its arguments are, what it returns, and what "failed"
-looks like.
-
-### `//` or `/* */`: either, but one style per file
-Every file starts with `/* SPDX-License-Identifier: GPL-2.0-or-later */`.
+Design notes, plans and specs live outside the code (notes/, not in git).
 
 
 ## 6. Functions and files
@@ -261,3 +259,27 @@ the SPDX line, an include guard named after the file (`SANCHO_H` for
 ### Include order
 Standard headers first (`<stdio.h>`, `<stdint.h>`), then our own
 (`"sancho.h"`, `"ft_upload.h"`). Each `.c` file includes its own header.
+
+
+## 7. Checks
+
+The rules above that a machine can see are enforced; follow the message
+of a failing check rather than working around it.
+
+| Check | What it keeps out | Where |
+|---|---|---|
+| clang-format | layout drift (fixed and committed back on branches) | `.clang-format`, CI `format` |
+| comment ratchet | any comment but SPDX and named directives | `.forgejo/comments.py`, CI `hygiene` |
+| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, CHANGELOG, FEATURES, STYLEGUIDE | `.forgejo/hygiene.sh` |
+| no bare timer in the page | `setTimeout` and friends outside `clock.js` / `retry.js` | `quixote/lint-timers.sh` |
+| ESLint | page scripts' errors, WebGPU fallback adapters | `quixote/lint/` |
+| warnings are errors | `-Wall -Wextra -Wpedantic` in every build | CI `build`, `pico` |
+| purity | heap, files, stdio, clock or exit in pure libft code | `libft/test/purity*.sh` |
+| layering | includes against a lower layer only | `libft/test/layering.sh`, `sancho/test/layering.sh` |
+| contracts | a Sancho component's seam calls | `sancho/test/contract.sh`, `check-core` |
+| RAM budget | the Pico's static RAM | `tools/ram_budget.py` |
+| sanitizers | memory and UB errors in every C suite | CI `sanitize` |
+
+A correction never becomes a new line of prose in this guide. Either the
+API changes so the mistake can't be written, or a check catches it and its
+message says the fix, and it gets a row in this table.
