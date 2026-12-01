@@ -1,0 +1,23 @@
+name: pr-message
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  message:
+    runs-on: docker
+    container:
+      image: node:26-trixie
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: One commit; short commit message, title and description; no attribution
+        env:
+          BASE: ${{ github.base_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          .forgejo/pr-message.sh

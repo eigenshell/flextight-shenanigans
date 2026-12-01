@@ -1,2 +1,6 @@
 #!/usr/bin/env bash
-exec "$(git rev-parse --show-toplevel)/.forgejo/attribution.sh" <"$1"
+set -eu
+top=$(git rev-parse --show-toplevel)
+message=$(git stripspace --strip-comments <"$1")
+printf '%s\n' "$message" | "$top/.forgejo/attribution.sh"
+printf '%s\n' "$message" | "$top/.forgejo/message-shape.sh" "commit message"

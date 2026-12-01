@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+
+API=https://git.fiordland-pirarucu.ts.net/api/v1/repos/eigenshell/flextight-shenanigans
+DRAFT_PREFIX="WIP: "
+PR_WORKFLOWS="ci pr-message"
+WATCH_INTERVAL_SECONDS=30
+WATCH_LIMIT_SECONDS=3600
+TOKEN_FILE="$HOME/.config/forgejo/token"
+
+usage() {
+  echo "usage: tools/pr.sh draft|watch|ready" >&2
+  echo "  draft  push the branch's one commit as a draft PR (opens or updates)" >&2
+  echo "  watch  wait for CI on that commit; exit 0 green, 1 red" >&2
+  echo "  ready  drop the draft mark, only when CI is green on that commit" >&2
+  exit 2
+}
+
+die() {
+  echo "pr.sh: $*" >&2
+  exit 1
+}
+
+branch=$(git symbolic-ref --short HEAD)
+[ "$branch" != main ] || die "on main: branch first"
+
+the_one_commit_over_main() {
+  git fetch -q origin main
+  local count
+  count=$(git rev-list --count --no-merges origin/main..HEAD)
+  [ "$count" -eq 1 ] || die "$count commits over origin/main, a PR is one: \
+git reset --soft origin/main && git commit, then tools/pr.sh draft"
+  git diff --quiet HEAD || die "uncommitted changes: amend them in first"
+}
+
+pr_number() {
+  git config "branch.$branch.forgejo-pr" || die "no PR for $branch yet: tools/pr.sh draft"
+}
+
+push_with_title() {
+  local title=$1 out
+  api_token >/dev/null
+  out=$(git push origin "HEAD:refs/for/main" \
+    -o "topic=$branch" -o force-push=true \
+    -o "title=$title" \
+    -o "description={base64}$(git log -1 --format=%b | base64 -w0)" 2>&1) || {
+    echo "$out" >&2
+    die "push refused"
+  }
+  local number
+  number=$(echo "$out" | grep -oE 'pulls/[0-9]+' | head -1 | cut -d/ -f2)
+  [ -n "$number" ] || number=$(pr_number)
+  git config "branch.$branch.forgejo-pr" "$number"
+  set_title_and_description "$number" "$title"
+  echo "PR #$number: $title"
+}
+
+api_token() {
+  [ -r "$TOKEN_FILE" ] || die "no Forgejo token in $TOKEN_FILE (scope write:repository): \
+pushes alone cannot change a PR's title or description"
+  cat "$TOKEN_FILE"
+}
+
+set_title_and_description() {
+  local number=$1 title=$2
+  jq -n --arg title "$title" --arg body "$(git log -1 --format=%b)" \
+    '{title: $title, body: $body}' |
+    curl -sf -m 20 -X PATCH -H "Authorization: token $(api_token)" \
+      -H "Content-Type: application/json" --data @- "$API/pulls/$number" \
+      >/dev/null || die "PR #$number: the server refused the title and description"
+}
+
+required_checks() {
+  local workflow
+  for workflow in $PR_WORKFLOWS; do
+    sed -n '/^jobs:/,$p' ".forgejo/workflows/$workflow.yml" |
+      sed -nE "s#^  ([a-z_-]+):\$#$workflow / \1 (pull_request)#p"
+  done
+}
+
+ci_verdict() {
+  local statuses check state
+  statuses=$(curl -sf -m 20 "$API/commits/$1/statuses?limit=50") || {
+    echo pending
+    return
+  }
+  while IFS= read -r check; do
+    state=$(echo "$statuses" | jq -r --arg c "$check" \
+      '[.[] | select(.context == $c)] | max_by(.id).status // "pending"')
+    case "$state" in
+      success) ;;
+      pending | running | waiting | "") echo pending; return ;;
+      *) echo "failed: $check"; return ;;
+    esac
+  done < <(required_checks)
+  echo green
+}
+
+remote_head() {
+  curl -sf -m 20 "$API/pulls/$1" | jq -r .head.sha
+}
+
+cmd_draft() {
+  the_one_commit_over_main
+  push_with_title "$DRAFT_PREFIX$(git log -1 --format=%s)"
+}
+
+cmd_watch() {
+  local number sha verdict waited=0
+  number=$(pr_number)
+  sha=$(git rev-parse HEAD)
+  while :; do
+    verdict=$(ci_verdict "$sha")
+    case "$verdict" in
+      green) echo "PR #$number: CI green on ${sha:0:9}"; return 0 ;;
+      failed*) echo "PR #$number: CI $verdict on ${sha:0:9}"; return 1 ;;
+    esac
+    [ "$waited" -lt "$WATCH_LIMIT_SECONDS" ] || die "CI still pending after ${WATCH_LIMIT_SECONDS}s"
+    sleep "$WATCH_INTERVAL_SECONDS"
+    waited=$((waited + WATCH_INTERVAL_SECONDS))
+  done
+}
+
+cmd_ready() {
+  the_one_commit_over_main
+  local number sha verdict
+  number=$(pr_number)
+  sha=$(git rev-parse HEAD)
+  [ "$(remote_head "$number")" = "$sha" ] || die "PR #$number is not at HEAD: tools/pr.sh draft first"
+  verdict=$(ci_verdict "$sha")
+  [ "$verdict" = green ] || die "CI is $verdict on ${sha:0:9}: ready only when green"
+  set_title_and_description "$number" "$(git log -1 --format=%s)"
+  echo "PR #$number ready for review"
+}
+
+case "${1:-}" in
+  draft) cmd_draft ;;
+  watch) cmd_watch ;;
+  ready) cmd_ready ;;
+  *) usage ;;
+esac
