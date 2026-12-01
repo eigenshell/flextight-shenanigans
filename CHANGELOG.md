@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+### The review screen in parts, no guessed waits
+
+- `quixote/www/review.js` (4,692 lines) is split into one file per part
+  of the review (`review_screen.js`, `review_queue.js`,
+  `review_writer.js`, ...; `review.js` lists them), plus `landing.js`
+  for the landing's deferred helpers. The code moved as it was; what
+  the review shows and does is the same.
+- Nothing in the review waits by guessing at time any more: scan.json
+  is written one write at a time, the next once the last is through
+  (no 200 ms timer); the neighbours' prints wait for the worker's last
+  answer (`ftIdle`, no 100 ms poll); a frame's JPEG waits for the
+  preview until the preview's own steps say it is held or never will be
+  (`pvHeld`, no 2-minute poll).
+- One retry policy for the page (`retry.js`): the data socket's pulls
+  and the queue's event stream take their waits from it. The event
+  stream, refused by Sancho, tries again after 1 s, 2 s, 5 s ... up to
+  4 min (was every 2 s), starting over once it opens.
+
+### The page waits on signals, never on a timer
+
+- ftwebd: a request that came with its connection waited up to 1 s for
+  its reply (the loop's idle look); it is answered at once now.
+- scanFlush waits for a scan.json write already on its way: review()
+  read the scan back before an undo's save landed.
+- The landing's own code moved from index.html to landing.js: the
+  first packet is 12.8 KB again (under 14 KB).
+- Sancho says when its microcode step or its update changes: an event
+  `changed` on its event stream (data `"microcode"` or `"update"`; an
+  update's download by whole percents). The page asks again
+  on it, and when the stream opens again (a restart), instead of every
+  second (the microcode upload, an install) or every minute (the
+  update's check). The Settings section is redrawn when the queue or
+  the session changes, not every second.
+- The library editor writes a frame's choices one write at a time, the
+  next once the last is through (no 250 ms timer), as the review does.
+- A spool has one owner in the browser: the Web Locks API holds each
+  spool file for the run that has it, across tabs. A reloaded page's
+  run takes the file as soon as the old one is gone (no 3 s of 100 ms
+  retries); a second tab on the same strip waits for the first and says
+  so. Only `stream.js` lists or removes spools.
+- The two kinds of timer left live in two modules: `retry.js` (the retry
+  policy's waits) and `clock.js` (times the user sees: the start
+  countdown, a retry's seconds on screen). `quixote/lint-timers.sh`
+  refuses a bare `setTimeout`, `setInterval`, `requestIdleCallback` or
+  `sleep()` anywhere else in the page and names the signal to use; CI's
+  hygiene job runs it, and `make test`.
+
 ### Each frame balanced on itself, the strip on the strip
 
 - A frame's print takes its own balance (exposure and tint measured

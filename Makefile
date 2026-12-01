@@ -22,17 +22,23 @@ all:
 	$(MAKE) -C quixote/engine
 
 # libft test: its suites, purity, purity-web, purity-scanner and layering;
-# sancho check-core: Sancho calls only libft's scanner tier;
-# sancho test: the window, queue, ledger and session tests;
+# sancho check-core: Sancho calls only libft's scanner tier; contract:
+# what each portable component's objects may import; layering: which
+# component includes which, what sits at the top; built: every source
+# built and every test run;
+# sancho test: each component's tests (core, api, setup, update);
 # sancho/server test: ftwebd's JSON reader and writer;
+# sancho/pico/test: the Pico's SCSI initiator and upload path, on the host;
 # ft test: the sg result mapping, the maintenance packets and the fake
-# scanner build;
+# scanner build; lint-timers: no bare timer in the page;
 # quixote/engine test: the engine's own modules (qx_*.c), the page's logic
 test:
+	quixote/lint-timers.sh
 	$(MAKE) -C libft test
-	$(MAKE) -C sancho check-core
+	$(MAKE) -C sancho check-core contract layering built
 	$(MAKE) -C sancho test
 	$(MAKE) -C sancho/server test
+	$(MAKE) -C sancho/pico/test
 	$(MAKE) -C ft test
 	$(MAKE) -C quixote/engine test
 

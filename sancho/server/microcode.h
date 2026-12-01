@@ -23,9 +23,10 @@
  * the last upload of an image (any: a POST's, at start, at a reopen).
  * The upload is never the loop's: a POST hands it to the executor as its
  * job (sc_queue_post_job: all SCSI is the executor's; bring_up, under
- * the scanner's lock) and answers at once; the page polls GET until
- * scanner is "microcode". When the scanner already
- * runs its microcode a POST only stores the file (uploading false): the
+ * the scanner's lock) and answers at once; every change of what GET
+ * answers is an event "changed" with data "microcode" (sc_events), on
+ * which the page asks GET again, until scanner is "microcode". When the scanner
+ * already runs its microcode a POST only stores the file (uploading false): the
  * loader is never sent anything then.
  *
  * Locks: microcode's own is a leaf (nothing is called while it is held);
@@ -38,6 +39,7 @@
 
 #include "ft_microcode.h"
 #include "http.h"
+#include "sc_events.h"
 #include "sc_queue.h"
 
 /* a failed upload's reason at its longest, NUL included */
@@ -71,10 +73,11 @@ typedef int32_t microcode_bring_up_function(char reason[MICROCODE_ERROR_MAX]);
 /* Loads <state_dir>/MICROCOD.3XX when it is there (the folder must
  * exist): kept when ft_check_microcode passes, else said on stderr and
  * not used (a POST replaces it). bring_up: what a POST's job calls on
- * queue's executor. 0, or -1 when the file is there but cannot be read
- * (said). */
+ * queue's executor; events: told of each change (SC_EVENTS_MICROCODE).
+ * 0, or -1 when the file is there but cannot be read (said). */
 int32_t microcode_init(const char* state_dir,
-                       microcode_bring_up_function* bring_up, sc_queue* queue);
+                       microcode_bring_up_function* bring_up, sc_queue* queue,
+                       sc_events* events);
 
 /* The stored image into image: true, or false when none is stored. */
 bool microcode_copy_stored(uint8_t image[FT_MICROCODE_BYTES]);

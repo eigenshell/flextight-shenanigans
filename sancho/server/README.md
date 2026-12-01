@@ -149,7 +149,7 @@ a write gets the old file or the new one, whole.
 ## Data stream
 
 Each preview and share task streams its scan data to the page
-from a fixed ring in RAM (`sancho/sc_data.h`, `SC_DATA_RING_BYTES` =
+from a fixed ring in RAM (`sancho/core/sc_data.h`, `SC_DATA_RING_BYTES` =
 256 KiB, no heap: 5 of the widest bin-1 lines, 32 mm at 6300 ppi =
 47622 B, or 11 of the widest bin-2 lines, 23814 B). When the ring is
 full the scan waits for the page's ack: Sancho stops reading and the
@@ -159,7 +159,7 @@ record's task excepted). The controller gone (no page for 30 s, the
 watchdog's bound) lets the ring go; a page back within it resumes.
 
 The data socket, `GET /api/data` upgraded to a WebSocket
-(`sancho/sc_api.h`, the data socket: libsancho's, the Pico's too),
+(`sancho/api/sc_api.h`, the data socket: libsancho's, the Pico's too),
 carries the records: one binary
 message per record, as below. The page says `hello <token>` first (no
 token 4401, another's 4403), then `open <task> <from>` (the records
@@ -236,7 +236,8 @@ written again.
 ## The page's files
 
 `index.html` (< 14 KB: the shell renders from the first packet),
-`review.js` (the review screen, deferred), `ftweb.js` (the worker) and
+`review.js` and its parts `review_*.js` (the review screen, deferred;
+`review.js` lists the parts), `ftweb.js` (the worker) and
 `ftweb.wasm` (~210 KB, ~90 KB gzip). They are sent with an ETag and
 `no-cache`: the browser keeps them and asks only whether they changed.
 
@@ -258,11 +259,11 @@ requests) until the peer closes, sends `Connection: close`, or idles 30
 s; the event stream and the data socket keep theirs to themselves. `GET
 /api/tasks` and `GET /api/focusmap` come chunked (rendered a task or a
 record at a time, never copied whole); the rest carry a
-`Content-Length`. The routes are libsancho's (`sancho/sc_api.c`, the
+`Content-Length`. The routes are libsancho's (`sancho/api/sc_api.c`, the
 Pico's too); ftwebd adds the microcode's and, in ftwebd_fake, the
 portal's and the update's. ftwebd serves every connection from one poll
 loop (`loop.c`: nothing waits on one page; TLS stepped without waiting);
-each connection's HTTP is libsancho's state machine (`sancho/sc_conn.c`,
+each connection's HTTP is libsancho's state machine (`sancho/api/sc_conn.c`,
 the Pico's server runs the same one); its other threads are the
 executor's (which also runs the microcode's upload after a POST) and
 the fake's update download.
@@ -290,7 +291,7 @@ the fake's update download.
 
 ### Sancho's own update (`ftwebd_fake --update-dir` only)
 
-The Pico's update (`sancho/sc_update.h`; manifest format and signed
+The Pico's update (`sancho/update/sc_update.h`; manifest format and signed
 bytes there), rehearsed for the page. `ftwebd` has none of these routes
 (404; the Debian box updates with `ft-update`), nor does `ftwebd_fake`
 without `--update-dir`. The folder stands in for the update domain:

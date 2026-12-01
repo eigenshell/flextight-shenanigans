@@ -15,7 +15,12 @@
 // each task's records to the review: per part (a HEADER starts one: crop=k
 // a focus crop, else the window or preview) its .txt, .cal, .faul and
 // image lines as they come.
-// The file is the spool (one-scan-path spec, "The spool"): a writer on
+// The file is the spool (one-scan-path spec, "The spool"), and this module
+// its one owner: no other code opens, lists or removes one (SD.list,
+// SD.wholes, SD.remove). In the browser a spool is owned by one run at a
+// time, across tabs (the Web Locks API, "spool:<strip>/<name>": a
+// reloaded page's old worker lets go as it dies; another tab's run once
+// it ends, said meanwhile: "held"). A writer on
 // the page (SD.feed) takes the window's image bytes in blocks of tab
 // memory, filled straight from the socket while it keeps up, else read
 // back from the file; its backlog (bytes spooled, not yet in the
@@ -25,10 +30,6 @@ const REC = { HEAD: 1, CAL: 2, FAUL: 3, IMAGE: 4, END: 5, ERROR: 6 },
   // the page's word for a strip whose data another browser holds
   SD_MISSING = "scan data is on another browser: rescan",
   SD_TORN = "scan data incomplete in this browser: rescan",
-  // a broken data socket tried again after these waits (about 9 min,
-  // under Sancho's SC_DATA_READER_TIMEOUT_MS of 11); records coming start
-  // them over. Closed 4410 (gone): final
-  SD_RETRY_MS = [1e3, 2e3, 5e3, 1e4, 2e4, 3e4, 6e4, 6e4, 12e4, 24e4],
   // the backlog's cap on disk: this, or half the free quota if less
   // (navigator.storage.estimate(), read at each task's start). At the
   // cap the acks wait: Sancho's ring fills, the scanner pauses
@@ -109,14 +110,36 @@ function lastEnd(b) {
 
 // ------------------------------------------------------------ the worker
 function sdWorker() {
+  // the retry policy's waits, the event loop's turn
+  importScripts("retry.js", "clock.js");
   const runs = new Map(),
     // closed before their run began (queued behind the file's last run)
     dead = new Set(),
-    locks = new Map(),
+    // the runs of this worker on each file, queued or running
+    mine = new Map(),
     // the tasks a writer on the page takes blocks of (SD.feed)
     feeds = new Set(),
-    sleep = (ms) => new Promise((y) => setTimeout(y, ms)),
     nm = (s) => encodeURIComponent(s);
+  // fn run while the spool file f is this run's alone: one owner in the
+  // browser (Web Locks: granted in the order asked, this tab's and the
+  // others'). Owned by another tab now: said to task k's page ("held"),
+  // then waited for. fn's end lets go
+  const own = async (f, k, fn) => {
+    const name = "spool:" + f,
+      n = mine.get(f) || 0;
+    mine.set(f, n + 1);
+    try {
+      if (!n && k) {
+        const q = await navigator.locks.query();
+        if (q.held.some((l) => l.name === name)) self.postMessage({ k, ev: "held" });
+      }
+      await navigator.locks.request(name, fn);
+    } finally {
+      const left = mine.get(f) - 1;
+      if (left) mine.set(f, left);
+      else mine.delete(f);
+    }
+  };
   // the data socket: one at a time in this tab (Sancho holds one per
   // controller, its ring one task's records): a pull waits its turn,
   // free() hands it on
@@ -134,9 +157,7 @@ function sdWorker() {
     const m = e.data;
     if (m.op === "open") {
       // one run a file at a time: the sync handle is exclusive
-      const f = m.strip + "/" + m.name,
-        p = (locks.get(f) || Promise.resolve()).then(() => run(m));
-      locks.set(f, p);
+      own(m.strip + "/" + m.name, m.k, () => run(m)).catch((e) => console.error(e));
     } else if (m.op === "close") {
       const o = runs.get(m.k);
       if (o) {
@@ -155,9 +176,7 @@ function sdWorker() {
       if (o) o.ret(m.n);
     } else if (m.op === "rm") {
       // a task's spool gone, once no run holds it
-      const f = m.strip + "/" + m.name,
-        p = (locks.get(f) || Promise.resolve()).then(() => rm(m)).catch(() => {});
-      locks.set(f, p);
+      own(m.strip + "/" + m.name, 0, () => rm(m)).catch(() => {});
     }
   };
   async function rm(m) {
@@ -329,15 +348,9 @@ function sdWorker() {
         else have = n;
       if (!want && !have) return say("missing");
       const fh = await dir.getFileHandle(want || have, { create: true });
-      // the handle is exclusive: a reloaded page's old worker may still
-      // hold it a moment
-      for (let i = 0; !h; i++)
-        try {
-          h = await fh.createSyncAccessHandle();
-        } catch (e) {
-          if (i >= 30 || o.stop) throw e;
-          await sleep(100);
-        }
+      // the handle is exclusive: this run owns the file (own), no other
+      // holds one
+      h = await fh.createSyncAccessHandle();
       // the file: its whole records replayed, a torn tail cut off
       const size = h.getSize();
       let good = 0,
@@ -421,14 +434,14 @@ function sdWorker() {
               got++;
               give(t, i, v.subarray(9), good - n, 1);
             }
-            if (!turnT) turnT = setTimeout(settle, 0);
+            if (!turnT) turnT = nextTurn(settle);
           };
           // its end, once: closed, or let go (the close handshake not
           // waited for: the file's handle is free at once, for the page
           // that took over)
           const end = (code, why) => {
             if (turnT) {
-              clearTimeout(turnT);
+              turnT();
               settle();
             }
             s.onmessage = s.onclose = null;
@@ -440,7 +453,10 @@ function sdWorker() {
           s.onclose = (e) => end(e.code, e.reason || "closed (" + e.code + ")");
         });
       if (!ended && m.live && m.id) {
-        const waits = m.retry || SD_RETRY_MS,
+        // a broken data socket tried again after the page's waits
+        // (retry.js, sent with the open); records coming start them
+        // over. Closed 4410 (gone): final
+        const waits = m.retry,
           free = await takeTurn();
         try {
           for (let tries = 0; !o.stop && !ended; ) {
@@ -471,12 +487,11 @@ function sdWorker() {
               });
               break;
             }
-            const ms = waits[tries++];
-            say("retry", { n: tries, of: waits.length, ms, why: r.why });
-            await new Promise((y) => {
-              o.wake = y;
-              setTimeout(y, ms);
-            });
+            const w = retryPause(tries, waits);
+            tries++;
+            say("retry", { n: tries, of: waits.length, ms: retryWaitMs(tries - 1, waits), why: r.why });
+            o.wake = w.wake;
+            await w.p;
             o.wake = null;
           }
         } finally {
@@ -661,6 +676,9 @@ function sdPage() {
       else if (d.ev === "gone")
         this.fin(0, Object.keys(this.parts).length ? SD_TORN : SD_MISSING);
       else if (d.ev === "err") this.fin(0, "scan data: " + d.m);
+      else if (d.ev === "held") {
+        if (SD.onheld) SD.onheld(this);
+      }
       else if (d.ev === "retry") {
         this.retry = { n: d.n, of: d.of, ms: d.ms, why: d.why, at: Date.now() };
         if (SD.onretry) SD.onretry(this);
@@ -809,7 +827,7 @@ function sdPage() {
       byName.set(key, td);
       byK.set(td.k, td);
       IO.postMessage({ op: "open", k: td.k, strip: o.strip, name: o.name, id, boot, live, tok,
-        retry: SD.retryMs, cap: SD.spoolCap });
+        retry: RETRY.waitsMs, cap: SD.spoolCap });
       return td;
     },
     // the part k of a task's data, whole (its file; with id the box's rest
@@ -845,9 +863,6 @@ function sdPage() {
     // onretry(td): a pull's retry state changed (td.retry, td.out,
     // td.cancelled); the page's to set
     onretry: null,
-    // the retry waits (ms) for pulls opened from now on; null:
-    // SD_RETRY_MS (the tests shorten them)
-    retryMs: null,
     // a writer takes the window's bytes in blocks (on), or no more
     feed: (td, on) => IO.postMessage({ op: "feed", k: td.k, on: on ? 1 : 0 }),
     // a block's n bytes in the folder's writables: its slot free
@@ -856,16 +871,16 @@ function sdPage() {
     remove: (strip, name) => IO.postMessage({ op: "rm", strip, name }),
     // onspool(td): td.spool changed; the page's to set
     onspool: null,
+    // onheld(td): td's spool is another tab's now, its run waits for it
+    // to let go; the page's to set
+    onheld: null,
     // the backlog's cap in bytes for pulls opened from now on; null:
     // the worker's (the tests make it small)
     spoolCap: null,
     get: (strip, name) => byName.get(strip + "/" + name) || null,
-    // a strip's spools whose task's data ended whole: their last record
-    // the END of crop 0 (the window, or the preview, scanned to its end:
-    // Sancho sends it for a whole scan only) -> [[name, task id, boot]];
-    // none (no folder): []. A spool the worker holds open is not read (its
-    // task's data still comes)
-    async wholes(strip) {
+    // a strip's spools -> [[name, task id, boot, handle]]; none (no
+    // folder): []
+    async list(strip) {
       const r = [];
       let dir;
       try {
@@ -876,13 +891,21 @@ function sdPage() {
       }
       for await (const [k, h] of dir.entries()) {
         const m = decodeURIComponent(k).match(SPOOL_NAME);
-        if (!m || h.kind !== "file") continue;
-        try {
-          if (await endsWhole(await h.getFile())) r.push([m[1], +m[3], +m[2]]);
-        } catch (e) {
-          // unreadable: not a spool to resume
-        }
+        if (m && h.kind === "file") r.push([m[1], +m[3], +m[2], h]);
       }
+      return r;
+    },
+    // a strip's spools whose task's data ended whole: their last record
+    // the END of crop 0 (the window, or the preview, scanned to its end:
+    // Sancho sends it for a whole scan only) -> [[name, task id, boot]];
+    // none (no folder): []. A spool the worker holds open is not read (its
+    // task's data still comes)
+    async wholes(strip) {
+      const r = [];
+      for (const [name, id, boot, h] of await SD.list(strip))
+        try {
+          if (await endsWhole(await h.getFile())) r.push([name, id, boot]);
+        } catch (e) {}
       return r;
     },
   };
@@ -891,11 +914,14 @@ function sdPage() {
 // a spool file whose last record is its task's END of crop 0, read from
 // its tail only: a record is [u8 type][u32 index][u32 length][bytes] and
 // an END is short text ("crop=0 kept=N wanted=M"), so the one that ends
-// the file starts in its last END_TAIL bytes. The page's half only (ft:
-// the engine judges the tail, qx_spool)
+// the file starts in its last END_TAIL bytes
 const END_TAIL = 128;
 async function endsWhole(f) {
-  const b = new Uint8Array(await f.slice(Math.max(0, f.size - END_TAIL)).arrayBuffer());
-  return ft("spoolEndsWhole", b);
+  const b = new Uint8Array(await f.slice(Math.max(0, f.size - END_TAIL)).arrayBuffer()),
+    v = new DataView(b.buffer);
+  for (let o = 0; o + 9 <= b.length; o++)
+    if (b[o] === REC.END && v.getUint32(o + 5, true) === b.length - o - 9)
+      return /^crop=0\b/.test(END_DEC.decode(b.subarray(o + 9)));
+  return false;
 }
 var SD = typeof document === "undefined" ? (sdWorker(), null) : sdPage();

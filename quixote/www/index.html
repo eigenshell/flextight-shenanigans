@@ -48,7 +48,18 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <section id="upd" hidden></section></main>
 <main id="lib" hidden></main>
 <main id="rv"></main></div>
-<script src="stream.js" defer></script><script src="review.js" defer></script>
+<script src="clock.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
+<!-- the review screen: review.js lists its parts, in this order -->
+<script src="landing.js" defer></script><script src="review_screen.js" defer></script><script src="review_state.js" defer></script><script src="review_scan.js" defer></script>
+<script src="review_print.js" defer></script><script src="review_preview.js" defer></script><script src="review_holder.js" defer></script><script src="review_proxy.js" defer></script>
+<script src="review_dmax.js" defer></script><script src="review_reopen.js" defer></script><script src="review_recover.js" defer></script><script src="review_job.js" defer></script>
+<script src="review_strip.js" defer></script><script src="review_invert.js" defer></script><script src="review_marks.js" defer></script><script src="review_big.js" defer></script>
+<script src="review_prints.js" defer></script><script src="review_dust.js" defer></script><script src="review_jpeg.js" defer></script><script src="review_panel.js" defer></script>
+<script src="review_decide.js" defer></script><script src="review_edit.js" defer></script><script src="review_undo.js" defer></script><script src="review_jobs.js" defer></script>
+<script src="review_queue.js" defer></script><script src="review_start.js" defer></script><script src="review_task.js" defer></script><script src="review_datastream.js" defer></script>
+<script src="review_session.js" defer></script><script src="review_wake.js" defer></script><script src="review_focusmap.js" defer></script><script src="review_focus.js" defer></script>
+<script src="review_focusplot.js" defer></script><script src="review_library.js" defer></script><script src="review_writer.js" defer></script><script src="review_keys.js" defer></script>
+<script src="review.js" defer></script>
 <script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script><script src="dust.js" defer></script><script src="viewer.js" defer></script><script src="editor.js" defer></script>
 <script src="update.js" defer></script>
 <script>
@@ -56,7 +67,11 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
 const W=new Worker("ftweb.js"),calls=new Map();let cid=0,eg=0;
-W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r)};
+// ftIdle(): a promise kept once no call is in flight or queued: when the
+// worker's last answer comes (at once when none is)
+const idleWaits=[],ftIdle=()=>calls.size?new Promise(y=>idleWaits.push(y)):Promise.resolve();
+W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r);
+ if(!calls.size)for(const y of idleWaits.splice(0))y()};
 // the engine, one worker (ftweb.js: calls in order, a quick one ahead of
 // queued heavy ones). eg: bumped when a call that changes what a print
 // reads is sent and when it ends (review.js's print cache)
@@ -79,8 +94,6 @@ async function claim(force){const r=await fetch("/api/session"+(force?"?force=1"
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
 let cur="",ems=[],res=[],choice={};
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
-// the landing page: choices from the engine, remembered per browser
-function pickRes(ppi){choice.ppi=ppi;ls("ppi",""+ppi);for(const b of $("res").children)b.setAttribute("aria-pressed",+b.dataset.ppi===ppi)}
 // the engine's lists and this scanner's focus fit, once
 let booted=null;
 // this scanner's lens (404: the built-in curve) and measured Dmax (404:
@@ -88,30 +101,6 @@ let booted=null;
 const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});
  if(r.ok)await ft("lens",await r.text()).catch(e=>st("focus.txt: "+e.message,1));else if(r.status!==404)st("focus.txt: "+r.status,1);
  const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st("dmax.txt: "+e.message,1))})();
-async function landing(){
- try{await boot();res=await ft("resolutions",PPI,typeof dmaxWhy=="string"?dmaxWhy:"");const hs=await ft("holders");
-  $("em").innerHTML="";for(const e of ems)$("em").append(new Option(e.name,e.id));
-  $("holder").innerHTML="";$("holder").append(new Option("Autodetect (the holder's barcode)","auto"));for(const h of hs)$("holder").append(new Option(h.label,h.name));
-  $("res").innerHTML="";for(const r of res){const b=document.createElement("button");b.className="res";b.dataset.ppi=r.ppi;
-   b.innerHTML=r.html;b.title=r.title;
-   b.onclick=()=>pickRes(r.ppi);$("res").append(b)}
-  pickRes(+ls("ppi")||1730);if(ls("em"))$("em").value=ls("em");if(ls("holder"))$("holder").value=ls("holder")}catch(e){st("engine: "+e.message,1)}
- try{await mapBoot();if(fm.warn)st(fm.warn,1)}catch(e){st("focus map: "+e.message,1)}
- // the library's scans (review.js); the scan scanning now, else this
- // browser's last if the library has it, else its newest
- let ids=[];try{ids=await recentShow()}catch(e){st("library: "+e.message,1)}
- let r="";try{r=((await api("/api/tasks")).tasks.find(x=>x.state==="running")||{}).strip}catch(e){}
- const last=r||(ids.includes(ls("last"))?ls("last"):ids[0]);$("cont").innerHTML=last?(r?"scanning":"continue")+' <a href="#s='+encodeURIComponent(last)+'">'+last+"</a>":""}
-$("em").onchange=()=>ls("em",$("em").value);$("holder").onchange=()=>ls("holder",$("holder").value);
-// SCAN: a new scan in the library (scans/<id>/ and its scan.json, the
-// choices), its preview, the review screen. Sancho gets the id as its
-// tasks' strip, a label: it stores nothing
-$("scan").onclick=async()=>{$("scan").disabled=true;try{if(!ctl())throw new Error("another device controls the scanner (Take over)");
- const t=(await api("/api/tasks")).tasks.find(x=>/running|waiting/.test(x.state));if(t)throw new Error("the scanner is busy: "+t.kind+" "+t.strip);
- const name=await scanName(today()),j=$("oq-jpeg").checked;
- await scanWrite(name,await scanNew(choice.ppi,$("holder").value,$("em").value,j),true);
- cur=name;await redo(name,"strip");await post("/api/tasks",{strip:name,kind:"preview",name:"strip",then:"wait"});location.hash="s="+encodeURIComponent(name)}
- catch(e){st(e.message,1)}finally{outGate()}};
 // screens by the hash: "" landing, #settings, #lib the library (viewer.js), #s=<scan> its review
 // (microcode.js: its step, while up, is the only screen)
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";

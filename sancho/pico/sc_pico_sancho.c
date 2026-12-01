@@ -13,11 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../ftio/io_scsi.h"
 #include "ft_dmax_text.h"
 #include "ft_focus.h"
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
+#include "io_scsi.h"
 #include "io_scsi_pico.h"
 #include "lwip/apps/mdns.h"
 #include "lwip/ip4_addr.h"
@@ -368,7 +368,7 @@ void sc_pico_sancho_setup(void) {
   sc_data_set_wake(outputs_data(), sc_pico_runtime_wake, NULL);
   sc_ledger_init(&g_ledger, boot);
   load_focusmap();
-  sc_pico_scanner_init(&g_data_flash, outputs_message);
+  sc_pico_scanner_init(&g_data_flash, outputs_message, &g_events);
 
   sc_queue_config config;
   memset(&config, 0, sizeof config);

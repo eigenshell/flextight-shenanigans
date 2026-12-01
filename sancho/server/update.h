@@ -33,13 +33,15 @@
 #include <stddef.h>
 
 #include "http.h"
+#include "sc_events.h"
 #include "sc_queue.h"
 #include "sc_update.h"
 
 /* Starts the update on folder dir (its update.pub read now), following
- * the release channel, which is checked once. queue is the idle gate.
- * 0, or -1 (said on stderr). */
-int update_init(const char* dir, sc_queue* queue);
+ * the release channel, which is checked once. queue is the idle gate;
+ * events told of each change (SC_EVENTS_UPDATE). 0, or -1 (said on
+ * stderr). */
+int update_init(const char* dir, sc_queue* queue, sc_events* events);
 
 /* true once update_init worked: the routes answer; else /api/update is
  * 404, as on ftwebd. */

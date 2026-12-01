@@ -238,7 +238,10 @@ static void* download(void* argument) {
   }
 }
 
-int update_init(const char* dir, sc_queue* queue) {
+/* what GET /api/update answers changed: the page told */
+static void tell(void* events) { sc_events_changed(events, SC_EVENTS_UPDATE); }
+
+int update_init(const char* dir, sc_queue* queue, sc_events* events) {
   if(read_public_key(dir) != 0) return -1;
   if(sc_update_psa_init(&g_psa) != 0) {
     fprintf(stderr, "ftwebd: update: PSA crypto does not start\n");
@@ -262,6 +265,8 @@ int update_init(const char* dir, sc_queue* queue) {
   g_config.slot = &g_slot;
   g_config.is_busy = is_queue_busy;
   g_config.busy_context = queue;
+  g_config.changed = tell;
+  g_config.changed_context = events;
   pthread_mutex_lock(&g_lock);
   g_dir = dir;
   sc_update_init(&g_update, &g_config, SC_UPDATE_CHANNEL_RELEASE);

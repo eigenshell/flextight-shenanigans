@@ -304,6 +304,12 @@ static void accept_all(uint32_t now) {
       c->phase = PHASE_FIRST;
     } else {
       begin_http(c, false, now);
+      /* a request that came with the connection is answered now: this
+       * turn's connections were stepped before the accept, and the next
+       * poll has nothing to wait for on it (no input taken while it
+       * replies, no output yet), so its reply would sit until the loop's
+       * idle look (IDLE_LOOK_MS) */
+      advance(c, now);
     }
   }
 }

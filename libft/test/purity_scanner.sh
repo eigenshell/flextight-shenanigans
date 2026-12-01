@@ -23,6 +23,10 @@
 # Usage: sh test/purity_scanner.sh file.o...
 libm='(exp|exp2|expm1|log|log2|log10|log1p|pow|sqrt|cbrt|ceil|floor|round|lround|trunc|rint|lrint|nearbyint|fabs|fmin|fmax|fmod|sin|cos|sincos|tan|atan|atan2)f?'
 allowed="mem(cpy|set|move|cmp|chr)|bcmp|strlen|strcmp|strncmp|$libm|__stack_chk_fail|__mem(cpy|set|move)_chk"
+# a caller's own extra imports, an ERE alternation in
+# PURITY_SCANNER_ALLOW: Sancho's components pass their contracts
+# (sancho/test/contract.sh). libft passes none.
+[ -n "$PURITY_SCANNER_ALLOW" ] && allowed="$allowed|$PURITY_SCANNER_ALLOW"
 defined="${TMPDIR:-/tmp}/purity_scanner.$$"
 nm --defined-only "$@" | awk 'NF == 3 { print $3 }' | LC_ALL=C sort -u > "$defined"
 bad=0

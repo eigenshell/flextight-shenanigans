@@ -11,13 +11,13 @@ INC = -I.. -I../../../libft
 SOURCES = test_scsi.c ../sc_pico_scsi.c
 HEADERS = ../sc_pico_scsi.h ../../../libft/test/ftest.h
 # libsancho's upload path, unchanged, and the libft it calls
-UPLOAD_INC = $(INC) -I../.. -I../../../libft/core
+UPLOAD_INC = $(INC) -I../../core -I../../../ftio -I../../../libft/core
 UPLOAD_SOURCES = test_upload.c ../io_scsi_pico.c ../sc_pico_scsi.c \
-	../../sc_firmware.c ../../sc_commands.c ../../sc_connect.c \
-	../../sc_message.c ../../../libft/core/ft_upload.c ../../../libft/core/ft.c
+	../../core/sc_firmware.c ../../core/sc_commands.c ../../core/sc_connect.c \
+	../../core/sc_message.c ../../../libft/core/ft_upload.c ../../../libft/core/ft.c
 UPLOAD_HEADERS = $(HEADERS) ../io_scsi_pico.h ../../../ftio/io_scsi.h \
-	../../sc_firmware.h ../../sc_commands.h ../../sc_internal.h \
-	../../sancho.h ../../../libft/core/ft_upload.h
+	../../core/sc_firmware.h ../../core/sc_commands.h ../../core/sc_internal.h \
+	../../core/sancho.h ../../../libft/core/ft_upload.h
 
 test: test_scsi test_upload
 	./test_scsi

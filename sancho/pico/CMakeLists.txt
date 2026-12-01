@@ -22,9 +22,9 @@
 #
 # (the build tree stays outside git: nothing ignores one in the repo)
 #
-# The portable units (libsancho, the setup core, the microcode step) and
-# the pages are sancho/'s and quixote/'s, libft's units libft/'s,
-# compiled from there.
+# The portable units (sancho/core/, api/, setup/: libsancho, the setup
+# core, the microcode step) and the pages are sancho/'s and quixote/'s,
+# libft's units libft/'s, compiled from there.
 cmake_minimum_required(VERSION 3.13)
 
 set(PICO_BOARD pico2_w CACHE STRING "the board: a Pico 2 W (RP2350 + CYW43439)")
@@ -46,7 +46,13 @@ if(NOT PICO_CYW43_SUPPORTED)
 endif()
 
 set(SANCHO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH
-  "sancho/ (sc_setup.c, sc_config.c, sc_record.c, portal/)")
+  "sancho/ (its components: core/, api/, setup/ with portal/)")
+# sancho's components the firmware builds on (sancho/test/layering.sh)
+set(SANCHO_INCLUDE_DIRS
+  ${SANCHO_DIR}/core
+  ${SANCHO_DIR}/api
+  ${SANCHO_DIR}/setup
+)
 
 set(LIBFT_CORE_DIR "${SANCHO_DIR}/../libft/core" CACHE PATH
   "libft/core/ (ft_sha256.c, ft_microcode.c, ft_upload.c)")
@@ -57,18 +63,20 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(PORTAL_PAGE_C "${CMAKE_CURRENT_BINARY_DIR}/sc_portal_page.c")
 add_custom_command(
   OUTPUT ${PORTAL_PAGE_C}
-  COMMAND ${Python3_EXECUTABLE} ${SANCHO_DIR}/portal/embed.py
-          ${SANCHO_DIR}/portal/setup.html ${PORTAL_PAGE_C}
-  DEPENDS ${SANCHO_DIR}/portal/embed.py ${SANCHO_DIR}/portal/setup.html
+  COMMAND ${Python3_EXECUTABLE} ${SANCHO_DIR}/setup/portal/embed.py
+          ${SANCHO_DIR}/setup/portal/setup.html ${PORTAL_PAGE_C}
+  DEPENDS ${SANCHO_DIR}/setup/portal/embed.py
+          ${SANCHO_DIR}/setup/portal/setup.html
   COMMENT "Gzipping the Wi-Fi setup portal page"
 )
 set(MICROCODE_PAGE_C "${CMAKE_CURRENT_BINARY_DIR}/sc_microcode_page.c")
 add_custom_command(
   OUTPUT ${MICROCODE_PAGE_C}
-  COMMAND ${Python3_EXECUTABLE} ${SANCHO_DIR}/portal/embed.py
-          ${SANCHO_DIR}/portal/microcode.html ${MICROCODE_PAGE_C}
+  COMMAND ${Python3_EXECUTABLE} ${SANCHO_DIR}/setup/portal/embed.py
+          ${SANCHO_DIR}/setup/portal/microcode.html ${MICROCODE_PAGE_C}
           sc_microcode_page sc_microcode_page.h
-  DEPENDS ${SANCHO_DIR}/portal/embed.py ${SANCHO_DIR}/portal/microcode.html
+  DEPENDS ${SANCHO_DIR}/setup/portal/embed.py
+          ${SANCHO_DIR}/setup/portal/microcode.html
   COMMENT "Gzipping the microcode page"
 )
 
@@ -106,18 +114,18 @@ set(SANCHO_PICO_SOURCES
   sc_pico_microcode.c
   io_scsi_pico.c
 )
-# sancho/'s portable units: the setup core, the microcode step, and
-# libsancho's upload path (sc_firmware and what it calls), unchanged
+# sancho/'s portable units: setup/ (the setup core, the microcode step)
+# and core/'s upload path (sc_firmware and what it calls), unchanged
 set(SANCHO_CORE_SOURCES
-  ${SANCHO_DIR}/sc_setup.c
-  ${SANCHO_DIR}/sc_config.c
-  ${SANCHO_DIR}/sc_record.c
-  ${SANCHO_DIR}/sc_microcode.c
-  ${SANCHO_DIR}/sc_microcode_store.c
-  ${SANCHO_DIR}/sc_firmware.c
-  ${SANCHO_DIR}/sc_commands.c
-  ${SANCHO_DIR}/sc_connect.c
-  ${SANCHO_DIR}/sc_message.c
+  ${SANCHO_DIR}/setup/sc_setup.c
+  ${SANCHO_DIR}/setup/sc_config.c
+  ${SANCHO_DIR}/setup/sc_record.c
+  ${SANCHO_DIR}/setup/sc_microcode.c
+  ${SANCHO_DIR}/setup/sc_microcode_store.c
+  ${SANCHO_DIR}/core/sc_firmware.c
+  ${SANCHO_DIR}/core/sc_commands.c
+  ${SANCHO_DIR}/core/sc_connect.c
+  ${SANCHO_DIR}/core/sc_message.c
 )
 # libft's core units those call: the microcode check and the upload's
 # packets
@@ -142,7 +150,8 @@ add_dependencies(sancho_pico_bridge sancho_version)
 target_include_directories(sancho_pico_bridge PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_BINARY_DIR}
-  ${SANCHO_DIR}
+  ${SANCHO_INCLUDE_DIRS}
+  ${SANCHO_DIR}/../ftio
   ${LIBFT_CORE_DIR}
 )
 target_compile_definitions(sancho_pico_bridge PRIVATE
@@ -223,40 +232,40 @@ set(SERVER_SOURCES
   sc_pico_scsi_bus.c
   io_scsi_pico.c
 )
-# libsancho whole (its pthreads seam is sc_thread_pico.c here), the
-# setup core, the scanner section; ftwebd's outputs (the data ring and
-# the progress lines: stdio only)
+# libsancho whole, core/ and api/ (posix/'s pthreads seam is
+# sc_thread_pico.c here), the setup core, the scanner section; ftwebd's
+# outputs (the data ring and the progress lines: stdio only)
 set(SERVER_SANCHO_SOURCES
-  ${SANCHO_DIR}/sc_connect.c
-  ${SANCHO_DIR}/sc_commands.c
-  ${SANCHO_DIR}/sc_firmware.c
-  ${SANCHO_DIR}/sc_message.c
-  ${SANCHO_DIR}/sc_motion.c
-  ${SANCHO_DIR}/sc_stream.c
-  ${SANCHO_DIR}/sc_scan.c
-  ${SANCHO_DIR}/sc_run.c
-  ${SANCHO_DIR}/sc_safety.c
-  ${SANCHO_DIR}/sc_window.c
-  ${SANCHO_DIR}/sc_holder_code.c
-  ${SANCHO_DIR}/sc_task.c
-  ${SANCHO_DIR}/sc_queue.c
-  ${SANCHO_DIR}/sc_ledger.c
-  ${SANCHO_DIR}/sc_session.c
-  ${SANCHO_DIR}/sc_focusmap.c
-  ${SANCHO_DIR}/sc_data.c
-  ${SANCHO_DIR}/sc_http.c
-  ${SANCHO_DIR}/sc_ws.c
-  ${SANCHO_DIR}/sc_body.c
-  ${SANCHO_DIR}/sc_api_reply.c
-  ${SANCHO_DIR}/sc_api.c
-  ${SANCHO_DIR}/sc_api_socket.c
-  ${SANCHO_DIR}/sc_events.c
-  ${SANCHO_DIR}/sc_caps.c
-  ${SANCHO_DIR}/sc_conn.c
-  ${SANCHO_DIR}/sc_setup.c
-  ${SANCHO_DIR}/sc_config.c
-  ${SANCHO_DIR}/sc_record.c
-  ${SANCHO_DIR}/sc_microcode_store.c
+  ${SANCHO_DIR}/core/sc_connect.c
+  ${SANCHO_DIR}/core/sc_commands.c
+  ${SANCHO_DIR}/core/sc_firmware.c
+  ${SANCHO_DIR}/core/sc_message.c
+  ${SANCHO_DIR}/core/sc_motion.c
+  ${SANCHO_DIR}/core/sc_stream.c
+  ${SANCHO_DIR}/core/sc_scan.c
+  ${SANCHO_DIR}/core/sc_run.c
+  ${SANCHO_DIR}/core/sc_safety.c
+  ${SANCHO_DIR}/core/sc_window.c
+  ${SANCHO_DIR}/core/sc_holder_code.c
+  ${SANCHO_DIR}/core/sc_task.c
+  ${SANCHO_DIR}/core/sc_queue.c
+  ${SANCHO_DIR}/core/sc_ledger.c
+  ${SANCHO_DIR}/core/sc_session.c
+  ${SANCHO_DIR}/core/sc_focusmap.c
+  ${SANCHO_DIR}/core/sc_data.c
+  ${SANCHO_DIR}/api/sc_http.c
+  ${SANCHO_DIR}/api/sc_ws.c
+  ${SANCHO_DIR}/api/sc_body.c
+  ${SANCHO_DIR}/api/sc_api_reply.c
+  ${SANCHO_DIR}/api/sc_api.c
+  ${SANCHO_DIR}/api/sc_api_socket.c
+  ${SANCHO_DIR}/api/sc_events.c
+  ${SANCHO_DIR}/api/sc_caps.c
+  ${SANCHO_DIR}/api/sc_conn.c
+  ${SANCHO_DIR}/setup/sc_setup.c
+  ${SANCHO_DIR}/setup/sc_config.c
+  ${SANCHO_DIR}/setup/sc_record.c
+  ${SANCHO_DIR}/setup/sc_microcode_store.c
   ${SANCHO_DIR}/server/outputs.c
 )
 # libft's scanner tier, and the lens and Dmax parsers check_file runs
@@ -297,7 +306,7 @@ add_dependencies(sancho_pico sancho_version)
 target_include_directories(sancho_pico PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_BINARY_DIR}
-  ${SANCHO_DIR}
+  ${SANCHO_INCLUDE_DIRS}
   ${SANCHO_DIR}/server
   ${SANCHO_DIR}/../ftio
   ${LIBFT_DIR}

@@ -24,6 +24,7 @@
 
 #include "sancho.h"
 #include "sc_api_reply.h"
+#include "sc_events.h"
 #include "sc_flash.h"
 #include "sc_queue.h"
 
@@ -32,10 +33,12 @@
 /* after a microcode upload the lamp is cold (ft's FIRST_HOLD_COLD) */
 #define SC_PICO_SCANNER_COLD_HOLD_MS 35000
 
-/* Keeps data (the data partition: the stored image) and message (what
- * the scanner says), looks for a stored image. Before the queue
- * starts. */
-void sc_pico_scanner_init(const sc_flash* data, sc_message_function* message);
+/* Keeps data (the data partition: the stored image), message (what
+ * the scanner says) and events (told of each change of the microcode's
+ * state: SC_EVENTS_MICROCODE), looks for a stored image. Before the
+ * queue starts. */
+void sc_pico_scanner_init(const sc_flash* data, sc_message_function* message,
+                          sc_events* events);
 
 /* The queue whose executor runs the jobs (after sc_queue_init); the
  * first open is posted as its first job (the queue started). */

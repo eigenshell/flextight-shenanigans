@@ -100,19 +100,18 @@ quixote/engine/test/test_*
 quixote/www/ftweb.wasm
 
 # sancho build output
-sancho/*.o
-sancho/*.d
+sancho/*/*.o
+sancho/*/*.d
 sancho/libsancho.a
 sancho/core.syms
-sancho/test/test_*
-!sancho/test/test_*.c
-sancho/pico/test/test_*
-!sancho/pico/test/test_*.c
-sancho/test/window.log
-# the setup portal's page as C bytes (sancho/portal/embed.py)
-sancho/portal/sc_portal_page.c
+sancho/*/test/test_*
+!sancho/*/test/test_*.c
+sancho/test/bad/*.o
+sancho/core/test/window.log
+# the setup portal's page as C bytes (sancho/setup/portal/embed.py)
+sancho/setup/portal/sc_portal_page.c
 # the station's microcode page as C bytes (the same script)
-sancho/portal/sc_microcode_page.c
+sancho/setup/portal/sc_microcode_page.c
 # Sancho's version and build from git (tools/release/release.py stamp)
 sancho/server/sc_version.h
 ftio/test/test_sgio

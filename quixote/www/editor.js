@@ -414,26 +414,32 @@ async function edNr(on) {
 }
 
 // the frame's choices into scan.json (read again and written whole, after
-// the writes queued on it), once 250 ms pass without another change ->
-// a promise of true once written (false: refused, said)
-let edDue = null;
+// the writes queued on it), one write at a time: a change made while one
+// is on its way goes in the next, started once the last is through (a
+// burst: at most two writes, at the library's pace) -> a promise of true
+// once written (false: refused, said)
+let edDue = null,
+  edWriting = null;
 function edSave() {
+  const want = { id: ed.id, n: ed.n, stock: ed.s.stock, look: ed.s.look, cmyd: ed.f.cmyd.slice(),
+                 rotate: ed.f.rotate, dust: ed.f.dust, detail: Object.assign({}, ed.f.detail) };
+  // another frame's waiting choices on their way first: never merged
+  if (edDue && (edDue.want.id !== want.id || edDue.want.n !== want.n)) edFlush();
   if (!edDue) {
     let y;
-    edDue = { p: new Promise((r) => (y = r)), y, t: 0, want: null };
+    const d = (edDue = { p: new Promise((r) => (y = r)), y, want });
+    (edWriting || Promise.resolve()).then(() => edDue === d && edFlush());
   }
-  const d = edDue;
-  d.want = { id: ed.id, n: ed.n, stock: ed.s.stock, look: ed.s.look, cmyd: ed.f.cmyd.slice(),
-             rotate: ed.f.rotate, dust: ed.f.dust, detail: Object.assign({}, ed.f.detail) };
-  clearTimeout(d.t);
-  d.t = setTimeout(edFlush, 250);
-  return d.p;
+  edDue.want = want;
+  return edDue.p;
 }
+// the waiting write on its way now (a frame switch, the editor closing)
 function edFlush() {
   const d = edDue;
   if (!d) return Promise.resolve(true);
-  clearTimeout(d.t);
   edDue = null;
+  edWriting = d.p;
+  d.p.then(() => edWriting === d.p && (edWriting = null));
   edWrite(d.want).then(() => d.y(true), (e) => {
     edSay("not kept: " + e.message, true);
     d.y(false);

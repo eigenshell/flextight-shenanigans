@@ -2120,13 +2120,13 @@ def test_page_library_viewer(libviewer):
     """the library's viewer (#lib; plan C2): scans newest first, each
     frame's state from its files and recipe (rendered, not rendered, out
     of date, raw missing, raw changed, not scanned), thumbs only, no raw
-    read to browse; Render: the raw once, in bands
-    of 64 rows into out/ and scan.json (one render at a time): the
-    picture ftdev --render makes; a raw edited at its size rendered as it
-    is (no SHA-256 pass), a v1 scan.json written back as v3; a deleted
-    JPEG not rendered, rendered again:
-    the scan-time JPEG by pixels; a newer scan.json read only, unchanged;
-    a phone's width"""
+    read to browse; Render: the raw twice, in bands of 64 rows (the
+    frame's own balance measured, then printed) into out/ and scan.json
+    (one render at a time): the picture ftdev --render makes; a raw
+    edited at its size rendered as it is (no SHA-256 pass), a v1
+    scan.json written back as v3; a deleted JPEG not rendered, rendered
+    again: ftdev --render's picture; a newer scan.json read only,
+    unchanged; a phone's width"""
     out, _, dl = libviewer
     made = dl.parent / "made"
     bw = out["browse"]
@@ -2202,14 +2202,16 @@ def test_page_library_viewer(libviewer):
     same_picture(jpg, ref)
     same_picture(thumb, (made / "ref" / "render_frame02.thumb.jpg")
                  .read_bytes())
-    same_picture(jpg, (made / "quick0" / "quick_frame02.jpg").read_bytes())
-    # what it read, once: the raw's header, then its rows in bands of 64
-    # from the first; the proxy
+    # (not the scan-time JPEG's pixels: its balance is its preview
+    # crop's, and the fixture's preview frames are other pictures)
+    # what it read: the raw's header, then its rows in bands of 64 from
+    # the first, twice (measured, then printed); the proxy
     def header_and_bands(b):
         w, h, rows = dng_pixels(b)
         data, rb = len(b) - len(rows), w * 6
-        return [(0, 262144)] + [(data + k, min(64 * rb, h * rb - k))
-                                for k in range(0, h * rb, 64 * rb)]
+        bands = [(data + k, min(64 * rb, h * rb - k))
+                 for k in range(0, h * rb, 64 * rb)]
+        return [(0, 262144)] + bands + bands
     reads = raw_reads(r2["reads"], "scans/2026-11-26_001/raw/02.dng")
     assert reads == header_and_bands(dng2.read_bytes())
     assert raw_reads(r2["reads"], "scans/2026-11-26_001/raw/strip.dng") == \
@@ -2219,7 +2221,7 @@ def test_page_library_viewer(libviewer):
         "lib/scans/2026-11-26_001/raw/strip.dng"}
 
     # a raw edited at its size (its scan.json v1): its bytes are not
-    # checked, it renders as it is now, read once; scan.json back as v3
+    # checked, it renders as it is now; scan.json back as v3
     ed = out["edited"]
     t = frames_of(ed["tiles"], "2026-11-26_002")[1]
     assert (t["state"], t["act"]) == ("rendered", "Render again"), t
@@ -2234,7 +2236,7 @@ def test_page_library_viewer(libviewer):
         "scans/2026-11-26_002/" + p
         for p in ("out/01.jpg", "out/thumbs/01.jpg", "scan.json")]
 
-    # out/01.jpg deleted: not rendered; Render: back, the scan-time JPEG
+    # out/01.jpg deleted: not rendered; Render: back, ftdev --render's
     bk = out["back"]
     g = frames_of(bk["gone"], "2026-11-26_001")[1]
     assert (g["state"], g["act"], g["img"]) == ("not rendered", "Render", "")
@@ -2244,8 +2246,13 @@ def test_page_library_viewer(libviewer):
         "file": "out/01.jpg", "thumb": "out/thumbs/01.jpg", "libft": LIBFT,
         "stock": "generic-neg", "look": "", "cmyd": [0, 0, 0, 0],
         "rotate": 0, "dust": False, "detail": NR_ON}
-    same_picture(base64.b64decode(bk["jpg"]),
-                 (made / "quick0" / "quick_frame01.jpg").read_bytes())
+    pr1 = made / "viewer1.print"
+    pr1.write_text("emulsion = generic-neg\n")
+    ref1, r = render_run(FTWEB / "ftdev", made / "d" / "dng" /
+                         "dng_frame01.dng", made / "strip.dng", pr1, 1,
+                         made / "ref1", "--job", made / "job.txt")
+    assert ref1 is not None, r.stderr
+    same_picture(base64.b64decode(bk["jpg"]), ref1)
 
     # the newer scan: unchanged; the run wrote 001's frame 1 and 2 and
     # 002's frame 1 (files and scan.json), nothing else
@@ -2666,10 +2673,10 @@ def test_page_recovers_per_record_then_per_frame(recover):
     only once the folder's permission is allowed again (U21).
     Then with the preview's spool gone and frame 3 confirmed but not
     queued, a reload scans the preview again for the screen, keeps the
-    frames and the scan's balance (its raw/strip.dng, not rewritten:
-    frame 3's JPEG prints with frame 1's balance), and queues frame 3
-    alone (U11, U13). Frame 4, its DNG failed last in scan.json, stays
-    on retry, not queued; frame 5, written in scan.json, is done"""
+    frames (raw/strip.dng not rewritten; frame 3's JPEG takes its own
+    balance from that preview), and queues frame 3 alone (U11, U13).
+    Frame 4, its DNG failed last in scan.json, stays on retry, not
+    queued; frame 5, written in scan.json, is done"""
     out, box, _ = recover
     s = out["strip"]
     w6 = [t for t in out["before"]["tasks"] if t[2] == [6]]
@@ -2701,13 +2708,8 @@ def test_page_recovers_per_record_then_per_frame(recover):
     assert a["files"] == scan_files(s, ["01", "03", "06"]), a["files"]
     # frame 3's files and scan.json; raw/strip.dng not written again
     assert a["calls"] == sorted(frame("03") + [at + "scan.json"]), a["calls"]
-    # the scan's balance: the strip's lines in frame 3's JPEG comment are
-    # frame 1's (the same proxy), only the frame's own differ
-    strip_lines = lambda j: [l for l in jpeg_comment(base64.b64decode(j))
-                             .splitlines() if not l.startswith("frame=")]
-    assert strip_lines(a["jpg3"]) == strip_lines(a["jpg1"]), \
-        (jpeg_comment(base64.b64decode(a["jpg1"])),
-         jpeg_comment(base64.b64decode(a["jpg3"])))
+    # frame 3's JPEG printed (its own balance, its frame line)
+    assert "\nframe=3\n" in "\n" + jpeg_comment(base64.b64decode(a["jpg3"]))
     assert sorted(a["landed"]) == [1, 3, 5, 6]
     shares = [t[2] for t in a["tasks"]]
     assert shares.count([1]) == 1 and shares.count([6]) == 1 and \

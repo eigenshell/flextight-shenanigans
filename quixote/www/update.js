@@ -11,26 +11,21 @@
 // (Sancho restarted into it) the page reloads, unless a scan is open
 // (its review screen): then as soon as it is closed. A Sancho without
 // its own update (the Debian box: ft-update) answers /api/update 404, and
-// none of this shows. index.html loads this deferred, after review.js
-// (lastQ, the queue's last snapshot). What it shows is the engine's
-// (qx_words, ft("updateView")): made once per answer from Sancho, read by
-// every render (once a second while Settings shows).
+// none of this shows. Sancho is asked when it says something changed,
+// never by time: its event stream's "changed" update (each step, the
+// progress by whole percents) and the stream's (re)opening (a restart),
+// review_queue.js's sancho:* events. index.html loads this deferred,
+// after review.js (lastQ, the queue's last snapshot).
 "use strict";
 
 // GET /api/update's last answer; null: none yet, or no own update
 let updNow = null;
-// the engine's view of updNow and updNew (updLook); null with updNow
-let updView = null;
 // the version this page was loaded with (/api/status), and a newer one
 let updBoot = "",
   updNew = "";
 // the last click's failure, shown until the next click
 let updSaid = "";
-// the next updTick
-let updTimer = 0;
-// how often Sancho is asked: an install under way, or else
-const UPD_FAST_MS = 1000,
-  UPD_SLOW_MS = 60000;
+const UPD_ACTIVE = /^(checking|downloading|verifying|ready)$/;
 
 // a task queued, running or waiting (review.js's last snapshot)
 function updBusy() {
@@ -42,21 +37,38 @@ function updBusy() {
 // a scan open on this page: its review screen
 const updScanOpen = () => location.hash.startsWith("#s=");
 // why Install cannot be used now, beyond what the state line says; ""
-// for nothing (the engine's words for this page's situation)
+// for nothing
 function updWhy() {
-  const why = updView.why;
-  if (!ctl()) return why.away;
-  // the queue only asked where it matters (an offer, nothing under way)
-  if (why.busy !== why.idle && updBusy()) return why.busy;
-  return why.idle;
+  const u = updNow;
+  if (!ctl()) return "another device controls the scanner (Take over)";
+  if (!u.available) return "";
+  if (u.state === "failed") return "Check now, then Install again";
+  if (u.state === "idle" && updBusy())
+    return "a scan is queued or running: install when the scanner is idle";
+  return "";
 }
-// updNow and updNew as the engine sees them, kept in updView; a newer
-// answer or version meanwhile keeps its own (its own look follows it)
-async function updLook() {
-  const u = updNow,
-    v = updNew;
-  const view = u ? await ft("updateView", JSON.stringify(u), String(v)) : null;
-  if (u === updNow && v === updNew) updView = view;
+// the offer is an older build than the running one (a channel switch)
+const updIsDown = (u) => u.available && u.available.build < u.current_build;
+const updSize = (bytes) =>
+  bytes < 1e6 ? Math.ceil(bytes / 1e3) + " KB" : (bytes / 1e6).toFixed(1) + " MB";
+// the state in words, with its progress
+function updState(u) {
+  const a = u.available,
+    pc = a && a.size ? Math.floor((100 * u.progress) / a.size) : 0;
+  switch (u.state) {
+    case "checking":
+      return "checking the " + u.channel + " channel";
+    case "downloading":
+      return "downloading " + a.version + ": " + pc + " %";
+    case "verifying":
+      return "verifying " + a.version + ": " + pc + " %";
+    case "ready":
+      return a.version + " installed: Sancho restarts once the scanner is idle";
+    case "failed":
+      return "failed: " + u.error;
+  }
+  if (!a) return "up to date";
+  return (updIsDown(u) ? "downgrade to " : "update ") + a.version + " available";
 }
 // the settings section, built once
 function updPanel() {
@@ -82,40 +94,48 @@ function updPanel() {
 }
 // the header's notice and the settings section, as Sancho said last
 function updRender() {
-  const v = updNow && updView,
+  const u = updNow,
     n = $("upn");
-  if (!v) {
+  if (!u) {
     n.hidden = true;
     $("upd").hidden = true;
     return;
   }
   updPanel();
   $("upd").hidden = false;
-  n.textContent = v.notice;
+  if (updNew)
+    n.textContent = "Sancho runs " + updNew + ": the page reloads after this scan";
+  else if (u.available || UPD_ACTIVE.test(u.state)) n.textContent = updState(u);
+  else n.textContent = "";
   n.hidden = !n.textContent;
-  $("upcur").textContent = v.running;
+  $("upcur").textContent = u.current + " (build " + u.current_build + ")";
   // a choice being sent stays as picked until Sancho answers
-  if (document.activeElement !== $("upch")) $("upch").value = v.channel;
-  $("upv").textContent = v.state;
-  $("upsz").textContent = v.size;
+  if (document.activeElement !== $("upch")) $("upch").value = u.channel;
+  $("upv").textContent = updState(u);
+  $("upsz").textContent = u.available
+    ? "build " + u.available.build + ", " + updSize(u.available.size)
+    : "";
   const cl = $("upcl");
   cl.textContent = "";
-  for (const line of v.changelog) {
+  for (const line of u.available ? u.available.changelog.split("\n") : []) {
+    if (!line) continue;
     const li = document.createElement("li");
     li.textContent = line;
     cl.append(li);
   }
-  const p = $("upp");
-  p.hidden = !v.moving;
-  if (v.moving) {
-    p.max = v.max;
-    p.value = v.value;
+  const p = $("upp"),
+    moving = /^(downloading|verifying)$/.test(u.state);
+  p.hidden = !moving;
+  if (moving) {
+    p.max = u.available.size;
+    p.value = u.progress;
   }
-  const why = updWhy();
-  $("upi").disabled = !!why || !v.can_install;
-  $("upi").textContent = v.install;
-  $("upk").disabled = !ctl() || !v.settled;
-  $("upch").disabled = !ctl() || !v.settled;
+  const why = updWhy(),
+    settled = u.state === "idle" || u.state === "failed";
+  $("upi").disabled = !!why || u.state !== "idle" || !u.available;
+  $("upi").textContent = "Install" + (u.available ? " " + u.available.version : "");
+  $("upk").disabled = !ctl() || !settled;
+  $("upch").disabled = !ctl() || !settled;
   $("upwhy").textContent = why;
   $("upst").textContent = updSaid;
 }
@@ -129,7 +149,8 @@ async function updFetch() {
     }
     if (r.ok) updNow = await r.json();
   } catch (e) {
-    // Sancho restarting: the last answer stays, asked again soon
+    // Sancho restarting: the last answer stays, asked again once its
+    // event stream opens again
   }
   return true;
 }
@@ -141,7 +162,7 @@ async function updVersion() {
     if (!updBoot) updBoot = v;
     else if (v !== updBoot) updNew = v;
   } catch (e) {
-    // Sancho restarting: asked again soon
+    // Sancho restarting: asked again once its event stream opens again
   }
   updReload();
 }
@@ -162,16 +183,11 @@ async function updSend(path, body) {
     updSaid = e.message;
     await updFetch();
   }
-  await updLook();
   updRender();
-  // what the click started is followed from now on, not at the next
-  // slow look
-  clearTimeout(updTimer);
-  updTimer = setTimeout(updTick, UPD_FAST_MS);
 }
 // Install: the user's click is the only start (no silent install)
 function updInstall() {
-  if (!updView || updWhy()) return;
+  if (updWhy()) return;
   updSend("/api/update/install");
 }
 // a channel picked (the same one again: a new check); Sancho answers
@@ -179,23 +195,37 @@ function updInstall() {
 function updChannel(channel) {
   updSend("/api/update/channel", { channel });
 }
-// Sancho asked again and again: often while an install runs (its
-// progress, the restart), else rarely; the section redrawn every second
-// while it is shown (the queue and the session change under it)
+// Sancho asked: its update, then its version (not when it has no own
+// update), drawn
 async function updTick() {
-  if (!(await updFetch())) {
-    updView = null;
-    return updRender();
-  }
+  if (!(await updFetch())) return updRender();
   await updVersion();
-  await updLook();
   updRender();
-  const fast = updNew || (updView && updView.active);
-  clearTimeout(updTimer);
-  updTimer = setTimeout(updTick, fast ? UPD_FAST_MS : UPD_SLOW_MS);
+}
+// updTick one at a time: asked while one is on its way, once more after
+// it (a burst of changes: at most two questions, at Sancho's pace)
+let updAsking = null,
+  updAgain = false;
+function updFollow() {
+  if (updAsking) {
+    updAgain = true;
+    return updAsking;
+  }
+  updAsking = (async () => {
+    do {
+      updAgain = false;
+      await updTick();
+    } while (updAgain);
+    updAsking = null;
+  })();
+  return updAsking;
 }
 addEventListener("hashchange", updReload);
-setInterval(() => {
-  if (updNow && !$("settings").hidden) updRender();
-}, 1000);
-updTick();
+addEventListener("sancho:open", updFollow);
+addEventListener("sancho:changed", (e) => e.detail === "update" && updFollow());
+// the section redrawn as the queue and the session change under it
+// (Install's gate), and when Settings opens
+const updRedraw = () => updNow && !$("settings").hidden && updRender();
+addEventListener("sancho:state", updRedraw);
+addEventListener("hashchange", updRedraw);
+updFollow();

@@ -6,6 +6,48 @@ line by line to whoever called it. **
 
 ** Sacho is lightweight, so it can run on a RP2350 **
 
+## Layout: one folder per component
+
+Where a file sits says what it is and where it runs. Only the Makefile,
+`sources.mk` and this README sit at the top.
+
+| Folder | What | Runs on |
+|--------|------|---------|
+| `core/` | the scanner core: the SCSI conversation, the queue, the data path; the platform seams' headers (`sc_thread.h`, `sc_flash.h`) | anywhere (Linux, the Pico) |
+| `posix/` | `sc_thread.h` on pthreads | Linux (ft, ftwebd) |
+| `api/` | the HTTP API core: routes, replies, events, WebSocket | anywhere (ftwebd, the Pico) |
+| `setup/` | the Wi-Fi setup and the microcode step, their pages (`portal/`) | the Pico, ftwebd_fake |
+| `update/` | Sancho's own update | the Pico, ftwebd_fake |
+| `server/` | ftwebd | Linux |
+| `pico/` | the Pico firmware | RP2350 |
+
+`libsancho.a` is core + posix + api. Each component's tests sit in its
+own `test/`; `test/` here holds the checks across components. `make`
+runs them, and fails on any break:
+
+- `layering` (`test/layering.sh`): only the Makefile, `sources.mk`,
+  this README and the folders above (and `test/`) at the top. Core
+  includes only core; posix, api, setup and update core; server and
+  pico those four, pico also server's `outputs.h`; of libft and ftio
+  each only the parts it may. No two headers share a name, nor one
+  with libft's or ftio's.
+- `built` (`test/built.sh`): every `.c` in a folder (and its `test/`)
+  is in that component's build lists (this Makefile, `sources.mk`,
+  `server/Makefile`, `pico/CMakeLists.txt`), every file listed is
+  there, and `make test` runs every test listed.
+- `contract` (`test/contract.sh`, `purity-core` its old name): what
+  each portable component's objects may import, by nm. All follow
+  libft's scanner tier rules (no heap, files, stdio streams, clock or
+  exit: the RP2350 is bare metal); past them core only its seams
+  (`io_scsi.h`, `sc_thread.h`) and `snprintf`; api those, `strchr`,
+  `strtoull` and mbedTLS; setup nothing; update `strchr` and mbedTLS's
+  PSA; posix pthreads and `clock_gettime`, and it defines only what
+  `sc_thread.h` declares. server and pico are platforms: layering only.
+- `check-core`: libsancho calls only libft's scanner tier.
+
+Each check also rejects a deliberately bad sample: `test/bad_tree/` (a
+tree for layering and built), `test/bad/` (objects for contract).
+
 ## One scan: `sc_run_scan` (sc_run.h)
 
 `sc_run_scan(request, sinks, result, message)` runs one whole scan the way
@@ -45,8 +87,8 @@ that the page acks; a full ring holds the scan, so the scanner pauses.
 
 ## Tests
 
-`make test` runs the queue's, the ledger's and the session's tests and
-`test/test_window` on ftio's scripted fake scanner. `test_window` also
+`make test` runs each component's tests (core, api, setup, update), among
+them `core/test/test_window` on ftio's scripted fake scanner. `test_window` also
 compares the fake's CDB log for four scans with logs captured from `ft`;
 those logs are not in the repository: it reads them from `SC_FIXTURES`
 and skips that comparison (`SKIP: no CDB fixture ...`) when one is

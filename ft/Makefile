@@ -9,14 +9,15 @@ include $(LIBFT)/libft.mk
 FTIO = ../ftio
 SANCHO = ../sancho
 LIBSANCHO = $(SANCHO)/libsancho.a
-SANCHO_H = $(wildcard $(SANCHO)/*.h)
+# ft uses Sancho's core only (sancho/core/)
+SANCHO_H = $(wildcard $(SANCHO)/core/*.h)
 # ft's own files (ft/); cli_internal.h is their shared header, maint.h
 # the maintenance packets' (maint.c, test/test_maint.c)
 FT_SRC = main.c load.c report.c cmd_maint.c cmd_scanner.c microcode.c \
 	run_scan.c live.c hooks.c maint.c
 FT_H = cli_internal.h maint.h
 SRC = $(FT_SRC) $(FTIO)/io_scsi_posix.c $(FTIO)/io_host_posix.c $(FTIO)/sgio.c
-INC = $(LIBFT_INC) -I$(FTIO) -I$(SANCHO)
+INC = $(LIBFT_INC) -I$(FTIO) -I$(SANCHO)/core
 LIBS = $(LIBSANCHO) $(LIBFT)/libft.a -lm -pthread
 
 ft: $(SRC) $(FT_H) $(FTIO)/*.h $(SANCHO_H) $(LIBFT_H) $(LIBSANCHO) \

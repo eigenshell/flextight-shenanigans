@@ -42,7 +42,7 @@ pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="needs make, a C compiler and POSIX")
 
 # pinned: the park's SetWindow (FlexColor's shutdown descriptor, EXIT_WIN
-# in sancho/sc_motion.c) as the fake logs it
+# in sancho/core/sc_motion.c) as the fake logs it
 PARK = ("0 80 84 24000000000000540000 "
         "000000000000004c00000225510000000000000000000000000000000000"
         "00000000000000000000000000000000000000000001000200010006b731"
@@ -1057,16 +1057,16 @@ def test_boot_id_across_a_restart(binary, tmp_path):
 
 def test_body_unit():
     """the JSON reader and writer's own tests (libsancho's sc_body:
-    sancho/test/test_body.c), and the server's (sancho/server/test)"""
+    sancho/api/test/test_body.c), and the server's (sancho/server/test)"""
     r = subprocess.run(["make", "-C", str(SRC), "test"], capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    r = subprocess.run(["make", "-C", str(SRC.parent), "test/test_body"],
+    r = subprocess.run(["make", "-C", str(SRC.parent), "api/test/test_body"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    r = subprocess.run([str(SRC.parent / "test" / "test_body")],
+    r = subprocess.run([str(SRC.parent / "api" / "test" / "test_body")],
                        capture_output=True, text=True)
-    assert r.returncode == 0 and "test/test_body.c: " in r.stdout, \
+    assert r.returncode == 0 and "api/test/test_body.c: " in r.stdout, \
         r.stdout + r.stderr
 
 
@@ -1169,8 +1169,12 @@ def test_viewer_gets_metadata_only(ctl):
     seen = st.until(lambda e: e[1] == "line" and
                     e[2]["text"].startswith("progress lines "))
     st.close()
-    assert {e[1] for e in seen} <= {"queue", "session", "line"}
-    for _, _, data in seen:
+    assert {e[1] for e in seen} <= {"queue", "session", "line", "changed"}
+    for _, kind, data in seen:
+        # a changed event names the part only (the page GETs its state)
+        if kind == "changed":
+            assert data in ("microcode", "update"), data
+            continue
         assert set(data) in ({"id", "text"},
                              {"rev", "boot", "has_controller", "epoch"},
                              {"rev", "boot", "is_park_failed", "tasks"})
@@ -1766,6 +1770,21 @@ def test_page_fits_the_first_packet(srv):
     code, page = srv.req("GET", "/", raw=True)
     assert code == 200 and page.startswith(b"<!doctype html>")
     assert len(page) < 14 * 1024
+
+
+
+def test_request_with_the_connection_answered_at_once(srv):
+    """a request already there when its connection is accepted is
+    answered in that turn, not at the loop's next idle look (1 s): each
+    of these fresh connections sends its request with the connect"""
+    for _ in range(10):
+        with socket.create_connection(("127.0.0.1", srv.port), 5) as c:
+            t0 = time.time()
+            c.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n"
+                      b"Connection: close\r\n\r\n")
+            first = c.recv(65536)
+            assert first.startswith(b"HTTP/1.1 200 ")
+            assert time.time() - t0 < 0.5
 
 
 def test_small_reply_in_one_recv(srv):

@@ -7,8 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../ftio/io_scsi.h"
 #include "ft_microcode.h"
+#include "io_scsi.h"
 #include "io_scsi_pico.h"
 #include "sancho.h"
 #include "sc_firmware.h"
