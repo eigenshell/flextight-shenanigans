@@ -105,3 +105,4 @@ sancho/server/test/test_ws
 sancho/server/test/test_strip_holder
 
 .env
+tests/tla/states/

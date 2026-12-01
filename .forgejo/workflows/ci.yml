@@ -91,6 +91,29 @@ jobs:
       - name: ESLint on quixote/www
         run: make -C quixote/lint
 
+  model:
+    runs-on: docker
+    container:
+      image: node:26-trixie
+    env:
+      TLA_VERSION: v1.7.4
+      TLA_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - name: Java for the TLA+ model checker
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends default-jre-headless
+      - name: The pinned tla2tools.jar
+        run: |
+          curl -sSL -o /tmp/tla2tools.jar \
+            "https://github.com/tlaplus/tlaplus/releases/download/$TLA_VERSION/tla2tools.jar"
+          echo "$TLA_SHA256  /tmp/tla2tools.jar" | sha256sum -c
+      - name: The page and Sancho never scan a frame twice or lose one
+        run: make -C tests/tla check TLA_JAR=/tmp/tla2tools.jar
+      - name: The model still catches the double scan without the page's guard
+        run: make -C tests/tla check-guard-matters TLA_JAR=/tmp/tla2tools.jar
+
   build:
     if: github.event_name != 'pull_request'
     runs-on: docker
