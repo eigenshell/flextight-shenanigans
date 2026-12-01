@@ -3,9 +3,7 @@
 # The one exception, by object name (the allow-list):
 #   ft.o may import vsnprintf (and __vsnprintf_chk, its _FORTIFY_SOURCE
 #   name): ft_fail formats its message into the caller's ft_err buffer.
-#   No heap and no stream, but stdio all the same. Follow-up: the
-#   bare-metal build needs a vsnprintf (its libc's, or a small one of its
-#   own) before Sancho runs there.
+#   No heap and no stream, but stdio all the same.
 libm='(exp|exp2|expm1|log|log2|log10|log1p|pow|sqrt|cbrt|ceil|floor|round|lround|trunc|rint|lrint|nearbyint|fabs|fmin|fmax|fmod|sin|cos|sincos|tan|atan|atan2)f?'
 memory='mem(cpy|set|move|cmp|chr)'
 clang_memcmp_equality='bcmp'

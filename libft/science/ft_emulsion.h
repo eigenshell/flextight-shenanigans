@@ -6,7 +6,6 @@
 
 #include "ft_print.h"
 
-/* bump when an emulsion, a module or a .cube changes */
 #define FT_EMULSION_REV 2
 
 const ft_emulsion* ft_find_emulsion(const char* id);

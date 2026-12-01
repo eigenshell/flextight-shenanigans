@@ -10,6 +10,8 @@
 #define FOCUS_STEP_ROUNDING 50
 #define USE_THE_FOCUS_CURVE (-1)
 
+static const uint32_t SHARE_CROP_HOLD_BEFORE_CALIBRATION_MS = 3000;
+
 int ft_make_share_request(const ft_job* j, const ft_holder* h, int g,
                           ft_crop_request* q) {
   const ft_job_frame* fr = NULL;
@@ -34,7 +36,7 @@ int ft_make_share_request(const ft_job* j, const ft_holder* h, int g,
   q->h_mm = len;
   q->ccd = q->optic = USE_THE_FOCUS_CURVE;
   q->focus_offset = j->shifted_focus_offset_steps;
-  q->hold = 3000; /* cmd_scan: >= g_first_hold first */
+  q->hold = SHARE_CROP_HOLD_BEFORE_CALIBRATION_MS;
   return 0;
 }
 

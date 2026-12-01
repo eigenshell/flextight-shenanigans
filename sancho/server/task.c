@@ -7,7 +7,6 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
-#include <string.h>
 #include <unistd.h>
 
 static pthread_mutex_t temp_file_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -54,18 +53,4 @@ int task_write_file(const char* path, const char* bytes, size_t length_bytes) {
 
 int task_sync_file(const char* path, const char* bytes, size_t length_bytes) {
   return write_whole_through_temp_file(path, bytes, length_bytes, 1);
-}
-
-static pthread_mutex_t time_mu = PTHREAD_MUTEX_INITIALIZER;
-
-int task_local_time(time_t when, struct tm* out) {
-  pthread_mutex_lock(&time_mu);
-  struct tm* local = localtime(&when);
-  if(local != NULL) *out = *local;
-  pthread_mutex_unlock(&time_mu);
-  if(local == NULL) {
-    memset(out, 0, sizeof *out);
-    return -1;
-  }
-  return 0;
 }

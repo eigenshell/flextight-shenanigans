@@ -1,6 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The focus curve file (focus.txt) from text in memory. Apart from
- * ft_focus.c, which the scanner links: parsing needs sscanf. */
 #include "ft_focus_text.h"
 
 #include <math.h>
