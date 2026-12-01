@@ -122,6 +122,8 @@ jobs:
           extra: cmake ninja-build python3 xz-utils
       - uses: ./.forgejo/actions/wasi-sdk
       - uses: ./.forgejo/actions/pico-sdk
+      - name: The Pico's static RAM stays within its budget
+        run: make -C sancho/server ram-budget
       - name: The page's ftweb.wasm the server image embeds, failing on any warning
         run: |
           set -o pipefail
