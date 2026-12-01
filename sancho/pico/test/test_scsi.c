@@ -411,7 +411,7 @@ static void start_bus(void) {
   g_ops.drive_control = fake_drive_control;
   g_ops.now_us = fake_now_us;
   g_ops.delay_ns = fake_delay_ns;
-  g_ops.idle = fake_idle;
+  g_ops.idle_that_never_touches_the_bus = fake_idle;
   sc_pico_scsi_init(&g_ops);
 }
 

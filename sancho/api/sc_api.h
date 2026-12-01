@@ -132,8 +132,7 @@ typedef struct sc_api {
   sc_api_config config;
   sc_session session;
   uint32_t epoch;
-  /* a task's body parsed (POST /api/tasks): here, not on the stack */
-  sc_task task;
+  sc_task posted_task_parsed_off_the_stack;
   sc_caps caps;
   sc_api_events streams[SC_API_EVENT_STREAMS];
   sc_api_socket sockets[SC_API_DATA_SOCKETS];

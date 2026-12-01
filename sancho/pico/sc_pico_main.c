@@ -18,24 +18,26 @@ _Static_assert(STUCK_MAIN_LOOP_REBOOT_MS <= RP2350_WATCHDOG_MAX_MS,
 
 bi_decl(bi_program_version_string(SC_STAMP));
 
+static void start_usb_before_the_radio_whose_start_holds_up_enumeration(void) {
+  tusb_init();
+}
+
 int main(void) {
   sc_pico_log_init();
   sc_pico_log("boot: %s", SC_STAMP);
   if(watchdog_enable_caused_reboot())
     sc_pico_log("boot: the watchdog rebooted the board (a stuck loop)");
   watchdog_enable(STUCK_MAIN_LOOP_REBOOT_MS, true);
-  /* USB first. The radio's start (its firmware load, well under a
-   * second) holds up enumeration a little; hosts wait seconds. */
-  tusb_init();
+  start_usb_before_the_radio_whose_start_holds_up_enumeration();
   sc_pico_bridge_setup_as_initiator();
   sc_pico_wifi_setup();
-  sc_pico_microcode_setup();
+  sc_pico_microcode_setup_after_the_bridge_and_wifi();
   for(;;) {
     watchdog_update();
     tud_task();
     sc_pico_wifi_poll_network();
     sc_pico_bridge_serve_next_request();
     sc_pico_wifi_poll_outside_commands();
-    sc_pico_microcode_poll();
+    sc_pico_microcode_poll_from_the_main_loop_never_a_command();
   }
 }

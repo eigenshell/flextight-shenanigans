@@ -516,7 +516,7 @@ static void start_bus_with_scanner(scanner_mode mode, int32_t target_id) {
   g_ops.drive_control = sim_drive_control;
   g_ops.now_us = sim_now_us;
   g_ops.delay_ns = sim_delay_ns;
-  g_ops.idle = sim_idle;
+  g_ops.idle_that_never_touches_the_bus = sim_idle;
   sc_pico_scsi_init(&g_ops);
   io_scsi_pico_start(&g_ops);
 }

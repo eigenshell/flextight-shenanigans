@@ -244,7 +244,7 @@ static void upload_stored_image_to_loader(void) {
   sc_pico_buffer_release(SC_PICO_BUFFER_MICROCODE_UPLOAD);
 }
 
-void sc_pico_microcode_setup(void) {
+void sc_pico_microcode_setup_after_the_bridge_and_wifi(void) {
   memset(&glue, 0, sizeof glue);
   glue.scanner = IO_NO_SCANNER;
   io_scsi_pico_start(sc_pico_bridge_get_bus_ops());
@@ -295,7 +295,7 @@ void sc_pico_microcode_setup(void) {
               (unsigned)(SC_MICROCODE_PROBE_MS / 1000u));
 }
 
-void sc_pico_microcode_poll(void) {
+void sc_pico_microcode_poll_from_the_main_loop_never_a_command(void) {
   if(glue.is_step_on == false) return;
   if(glue.is_post_waiting_for_the_loop_to_store) {
     store_post();

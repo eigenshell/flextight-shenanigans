@@ -232,9 +232,9 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   int64_t first_pixel = get_first_pixel(&position, bin);
   int64_t first_line = get_lines_from_um(window->y_um, ppi);
   int64_t lines = get_lines_from_um(window->h_um, ppi);
-  /* the fields as sent: every CCD pixel read must exist (an exact tie
-   * can round one pixel past what the check above measured) */
-  if(first_pixel < 0 || (first_pixel + pixels) * bin > FT_CCD_PIXELS_READ) {
+  bool do_the_rounded_fields_run_off_the_ccd =
+    first_pixel < 0 || (first_pixel + pixels) * bin > FT_CCD_PIXELS_READ;
+  if(do_the_rounded_fields_run_off_the_ccd) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: pixels %" PRId64 "..%" PRId64 " x bin %" PRId32
            " run off the CCD\n",
@@ -474,15 +474,14 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
            "preview standard: drum position below the barcode's lead\n");
     return SC_WINDOW_REFUSED;
   }
-  /* the filter reads the code from the lead lines and hands the sinks
-   * the stock preview; it is large, so static (one scan at a time) */
-  static sc_holder_code_filter filter;
+  static sc_holder_code_filter large_filter_for_the_one_scan_at_a_time;
   double ppi =
     ft_read_big_endian32(descriptor, SC_RESOLUTION_FIELD_BE32_OFFSET) /
     (double)RESOLUTION_PER_PPI;
-  sc_start_holder_code_filter(&filter, context->sinks, ppi);
+  sc_start_holder_code_filter(&large_filter_for_the_one_scan_at_a_time,
+                              context->sinks, ppi);
   sc_task_context filtered = *context;
-  filtered.sinks = &filter.sinks;
+  filtered.sinks = &large_filter_for_the_one_scan_at_a_time.sinks;
   sc_scan_request request;
   memset(&request, 0, sizeof request);
   request.name = "preview";
@@ -498,7 +497,8 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   request.hold_before_calibration_ms = hold_ms;
   int32_t scanned =
     sc_scan_unchecked_descriptor(scanner, &request, &filtered, result);
-  sc_finish_holder_code_filter(&filter, result);
+  sc_finish_holder_code_filter(&large_filter_for_the_one_scan_at_a_time,
+                               result);
   say_holder_code(result, context->message);
   if(scanned != 0) return SC_WINDOW_FAILED;
   return SC_WINDOW_SCANNED;

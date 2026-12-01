@@ -119,7 +119,7 @@ target_include_directories(sancho_pico_bridge PRIVATE
 target_compile_definitions(sancho_pico_bridge PRIVATE
   PICO_FLASH_ASSUME_CORE1_SAFE=1
   PICO_STACK_SIZE=0x1000
-  SC_MESSAGE_MAX=1024
+  SC_SAY_TEXT_ON_THE_STACK_BYTES_LONGER_IS_CUT=1024
 )
 target_link_libraries(sancho_pico_bridge PRIVATE
   pico_stdlib
@@ -268,7 +268,7 @@ target_compile_definitions(sancho_pico PRIVATE
   SC_CONN_OUT_BYTES=4096
   SC_DATA_RING_BYTES=98304
   SC_PICO_USB_PRODUCT="Sancho"
-  SC_MESSAGE_MAX=1024
+  SC_SAY_TEXT_ON_THE_STACK_BYTES_LONGER_IS_CUT=1024
   PICO_STACK_SIZE=0x800
   PICO_MALLOC_PANIC=0
 )

@@ -194,15 +194,10 @@ static void redirect_plain_http_to_https(http_req* r, sc_api_reply* reply) {
   sc_api_reply_redirect(reply, location);
 }
 
-/* The request's reply (the loop's route): plain http on the https port
- * redirected; ftwebd's own routes (the microcode's; the fake's portal
- * and update); else Sancho's API, which may hand a stream back to the
- * loop. The request's view is on the stack (5.5 KB: static, it would
- * count against the RAM budget). */
 static sc_api_route_result route(const sc_conn_request* request_in,
                                  sc_api_reply* reply) {
-  http_req req;
-  http_req* r = &req;
+  http_req request_on_the_stack_off_the_ram_budget;
+  http_req* r = &request_on_the_stack_off_the_ram_budget;
   char copy[512], *seg[8];
   http_fill_request(r, request_in->head);
   r->body = request_in->body;

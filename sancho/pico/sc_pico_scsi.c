@@ -175,10 +175,11 @@ static void start_deadline(command_progress* progress, uint32_t length_us) {
 static bool RUN_FROM_RAM(has_deadline_passed_calling_idle_when_due)(
   command_progress* progress) {
   uint32_t now = now_us();
-  if(bus_ops->idle != NULL && us_since_across_wrap(progress->last_idle_call_us,
-                                                   now) >= IDLE_INTERVAL_US) {
+  if(bus_ops->idle_that_never_touches_the_bus != NULL &&
+     us_since_across_wrap(progress->last_idle_call_us, now) >=
+       IDLE_INTERVAL_US) {
     progress->last_idle_call_us = now;
-    bus_ops->idle(bus_ops->context);
+    bus_ops->idle_that_never_touches_the_bus(bus_ops->context);
   }
   return us_since_across_wrap(progress->deadline_start_us, now) >=
          progress->deadline_length_us;
@@ -282,34 +283,36 @@ static bool RUN_FROM_RAM(move_data_in_bytes)(command_progress* progress,
     if(command->check_parity && is_parity_good(lines) == false) {
       progress->has_parity_error = true;
     }
-    /* receive_byte's handshake: ACK, the target releases REQ, ACK goes.
-     * A few quick looks for the release; the deadline-checked wait only
-     * when the target is slower than that. */
     drive_control_in_register(context_in_register, SC_PICO_SCSI_LINE_ACK);
-    bool is_taken = false;
-    for(uint32_t read = 0; is_taken == false && read < READS_PER_CLOCK_CHECK;
-        read++) {
-      is_taken = (read_lines_in_register(context_in_register) &
-                  SC_PICO_SCSI_LINE_REQ) == 0;
+    bool is_request_released = false;
+    for(uint32_t quick_look = 0;
+        is_request_released == false && quick_look < READS_PER_CLOCK_CHECK;
+        quick_look++) {
+      is_request_released = (read_lines_in_register(context_in_register) &
+                             SC_PICO_SCSI_LINE_REQ) == 0;
     }
-    if(is_taken == false) is_taken = wait_for_request_release(progress);
+    if(is_request_released == false)
+      is_request_released = wait_for_request_release(progress);
     drive_control_in_register(context_in_register, 0);
-    if(is_taken == false) return false;
+    if(is_request_released == false) return false;
     progress->next_data_index++;
 
-    /* the next REQ, read as read_request does */
     bool has_room = progress->next_data_index < command->data_length;
-    bool has_request = false;
-    for(uint32_t read = 0;
-        has_room && has_request == false && read < READS_PER_CLOCK_CHECK;
-        read++) {
+    bool has_next_request_read_twice_as_read_request_does = false;
+    for(uint32_t quick_look = 0;
+        has_room &&
+        has_next_request_read_twice_as_read_request_does == false &&
+        quick_look < READS_PER_CLOCK_CHECK;
+        quick_look++) {
       lines = read_lines_in_register(context_in_register);
       if((lines & SC_PICO_SCSI_LINE_REQ) != 0) {
         lines = read_lines_in_register(context_in_register);
-        has_request = (lines & SC_PICO_SCSI_LINE_REQ) != 0;
+        has_next_request_read_twice_as_read_request_does =
+          (lines & SC_PICO_SCSI_LINE_REQ) != 0;
       }
     }
-    is_next_ready = has_request && get_phase(lines) == PHASE_DATA_IN;
+    is_next_ready = has_next_request_read_twice_as_read_request_does &&
+                    get_phase(lines) == PHASE_DATA_IN;
   }
   return true;
 }
