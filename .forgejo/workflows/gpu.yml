@@ -1,0 +1,39 @@
+name: gpu
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+concurrency:
+  group: gpu-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  WASI_SDK_VERSION: "34"
+  WASI_SDK: /opt/wasi-sdk
+
+jobs:
+  page:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
+    runs-on: docker
+    container:
+      image: node:26-trixie
+    env:
+      FT_TEST_GPU: "1"
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - uses: ./.forgejo/actions/c-deps
+      - name: Chromium with its recommends (EGL for ANGLE) and Mesa's Vulkan for the iGPU
+        run: apt-get install -yq chromium mesa-vulkan-drivers
+      - uses: ./.forgejo/actions/wasi-sdk
+      - uses: https://github.com/astral-sh/setup-uv@v10.3.3
+      - run: uv sync --extra test
+      - name: The iGPU's WebGPU adapter, never SwiftShader, matches libft's C
+        run: uv run --extra test pytest -n 0 tests/test_gpu.py
+      - name: The page end to end on the iGPU, dust network included
+        run: |
+          limit=$(cat /sys/fs/cgroup/memory.max)
+          page_flows_at_once=3
+          if [ "$limit" != max ] && [ "$limit" -lt $((4 << 30)) ]; then page_flows_at_once=1; fi
+          FT_PAGE_JOBS=$page_flows_at_once uv run --extra test pytest -n 0 \
+            -m "not tools" tests/test_page.py
