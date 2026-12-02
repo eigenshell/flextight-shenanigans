@@ -563,10 +563,10 @@ int32_t sc_body_write_ledger(const sc_ledger_record* records, uint32_t count,
   for(uint32_t index = 0; index < count; index++) {
     const sc_ledger_record* record = &records[index];
     put(&w,
-        "%s{\"boot\":%" PRIu32 ",\"id\":%u,\"scan\":%" PRIu32
+        "%s{\"boot\":%" PRIu32 ",\"id\":%" PRIu32 ",\"scan\":%" PRIu32
         ",\"kind\":\"%s\",\"frame\":%u,\"result\":\"%s\",\"reason\":",
-        index == 0 ? "" : ",", record->boot_id,
-        (unsigned)record->task_id_low_16_bits, record->strip_label_hash,
+        index == 0 ? "" : ",", record->boot_id, record->task_id,
+        record->strip_label_hash,
         sc_task_kind_word((sc_task_kind)record->task_kind),
         (unsigned)record->first_frame_or_0,
         sc_task_state_word((sc_task_state)record->end_state));

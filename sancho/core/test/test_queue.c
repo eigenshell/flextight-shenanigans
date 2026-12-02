@@ -230,8 +230,7 @@ static const char* write_ledger_oldest_first(void) {
     size_t length = strlen(g_ledger_text);
     CHECK(record->boot_id == LEDGER_BOOT_ID);
     snprintf(g_ledger_text + length, sizeof g_ledger_text - length,
-             "%u %s %s frame=%u %s%s%s%s\n",
-             (unsigned)record->task_id_low_16_bits,
+             "%u %s %s frame=%u %s%s%s%s\n", (unsigned)record->task_id,
              find_scan_label_s0_to_s9(record->strip_label_hash),
              sc_task_kind_word((sc_task_kind)record->task_kind),
              (unsigned)record->first_frame_or_0,

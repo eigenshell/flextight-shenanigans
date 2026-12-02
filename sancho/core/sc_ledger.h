@@ -14,7 +14,7 @@
 typedef struct sc_ledger_record {
   uint32_t boot_id;
   uint32_t strip_label_hash;
-  uint16_t task_id_low_16_bits;
+  uint32_t task_id;
   uint16_t first_frame_or_0;
   uint8_t task_kind;
   uint8_t end_state;
