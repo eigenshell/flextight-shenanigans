@@ -1,0 +1,194 @@
+{
+  "features": [
+    {
+      "name": "scan-screen",
+      "user": "opens the page and sets up a strip: holder, emulsion, resolution; SCAN waits for a library",
+      "reach": [
+        {
+          "open": "#"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#landing"
+        },
+        {
+          "current": "scan"
+        },
+        {
+          "atLeast": [
+            "#holder option",
+            1
+          ]
+        },
+        {
+          "atLeast": [
+            "#em option",
+            1
+          ]
+        },
+        {
+          "atLeast": [
+            "#res button",
+            8
+          ]
+        },
+        {
+          "disabled": "#scan"
+        }
+      ]
+    },
+    {
+      "name": "pick-a-resolution",
+      "user": "taps a resolution; it becomes the strip's one ppi",
+      "reach": [
+        {
+          "open": "#"
+        },
+        {
+          "click": "2450ppi"
+        }
+      ],
+      "proves": [
+        {
+          "atLeast": [
+            "#res button[aria-pressed=true]",
+            1
+          ]
+        },
+        {
+          "text": "2450"
+        }
+      ]
+    },
+    {
+      "name": "library-screen",
+      "user": "goes to the library from the nav",
+      "reach": [
+        {
+          "open": "#"
+        },
+        {
+          "click": "Library"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#lib"
+        },
+        {
+          "hidden": "#landing"
+        },
+        {
+          "current": "library"
+        },
+        {
+          "text": "Read the folder again"
+        }
+      ]
+    },
+    {
+      "name": "setup-screen",
+      "user": "goes to setup: settings, maintenance, the microcode file",
+      "reach": [
+        {
+          "open": "#"
+        },
+        {
+          "click": "Setup"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#settings"
+        },
+        {
+          "current": "setup"
+        },
+        {
+          "text": "Settings & maintenance"
+        }
+      ]
+    },
+    {
+      "name": "back-to-scan",
+      "user": "comes back to the scan screen from another screen",
+      "reach": [
+        {
+          "open": "#lib"
+        },
+        {
+          "click": "Scan"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#landing"
+        },
+        {
+          "current": "scan"
+        }
+      ]
+    },
+    {
+      "name": "scan-screen-on-a-phone",
+      "user": "sets up a scan from a phone",
+      "reach": [
+        {
+          "viewport": "phone"
+        },
+        {
+          "open": "#"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#scan"
+        },
+        {
+          "fitsWidth": true
+        }
+      ]
+    },
+    {
+      "name": "library-on-a-phone",
+      "user": "browses the library from a phone",
+      "reach": [
+        {
+          "viewport": "phone"
+        },
+        {
+          "open": "#lib"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#lib"
+        },
+        {
+          "fitsWidth": true
+        }
+      ]
+    },
+    {
+      "name": "setup-on-a-phone",
+      "user": "opens setup from a phone",
+      "reach": [
+        {
+          "viewport": "phone"
+        },
+        {
+          "open": "#settings"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#settings"
+        },
+        {
+          "fitsWidth": true
+        }
+      ]
+    }
+  ]
+}

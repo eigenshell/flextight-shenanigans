@@ -1,0 +1,16 @@
+{
+  "features": [
+    {
+      "name": "a-proof-that-cannot-hold",
+      "user": "nobody: the checker must fail this one",
+      "reach": [{ "open": "#" }],
+      "proves": [{ "shown": "#no-such-element-on-any-screen" }]
+    },
+    {
+      "name": "a-step-that-cannot-run",
+      "user": "nobody: the checker must fail this one",
+      "reach": [{ "open": "#" }, { "click": "a button the page never shows" }],
+      "proves": [{ "shown": "#landing" }]
+    }
+  ]
+}

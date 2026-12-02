@@ -278,6 +278,7 @@ of a failing check rather than working around it.
 | layering | includes against a lower layer only | `libft/test/layering.sh`, `sancho/test/layering.sh` |
 | contracts | a Sancho component's seam calls | `sancho/test/contract.sh`, `check-core` |
 | RAM budget | the Pico's static RAM | `tools/ram_budget.py` |
+| page features | a screen or control in the feature map no longer reachable, or a JS error while using it, on desktop or phone | `tools/page/features.json`, CI `page` |
 | sanitizers | memory and UB errors in every C suite | CI `sanitize` |
 
 A correction never becomes a new line of prose in this guide. Either the
