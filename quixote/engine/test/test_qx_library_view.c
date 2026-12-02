@@ -104,11 +104,13 @@ static const char SCAN[] =
   "\"look\":\"\",\"ppi\":1730.5,\"proxy\":\"raw/strip.dng\",\"frames\":["
   "{\"n\":1,\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
   "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
-  "\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":100},"
+  "\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":100,\"columns\":4000,"
+  "\"rows\":3000},"
   "\"out\":{\"file\":\"out/01.jpg\",\"thumb\":\"out/thumbs/01.jpg\","
   "\"libft\":\"1.0\",\"stock\":\"generic-neg\",\"look\":\"\","
   "\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
-  "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}}},"
+  "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},"
+  "\"earlier\":[\"out/01-2.jpg\"]},"
   "{\"n\":2,\"name\":\"b\",\"cmyd\":[1,0,0,0],\"rotate\":90,\"dust\":true,"
   "\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},"
   "\"raw\":{\"file\":\"raw/02_2.dng\",\"bytes\":7},\"out\":null},"
@@ -121,6 +123,7 @@ static void test_look_sorts_unknown_by_utf16_units_surrogate_pair_first(void) {
   snprintf(input, sizeof input,
            "{\"scan\":%s,\"files\":[[\"scan.json\",null],"
            "[\"raw/01.dng\",100],[\"out/01.jpg\",null],"
+           "[\"out/01-2.jpg\",null],"
            "[\"out/thumbs/01.jpg\",null],[\"raw/02_2.dng\",8],"
            "[\"z\",null],[\"\xef\xbd\x81\",null],[\"\xf0\x9f\x98\x80\",null],"
            "[\"B\",null]]}",
@@ -135,8 +138,9 @@ static void test_look_sorts_unknown_by_utf16_units_surrogate_pair_first(void) {
     "\"\xef\xbd\x81\"]}"));
 }
 
-static void tiles_input(char* input, size_t capacity, const char* proxy,
-                        bool read_only) {
+static void tiles_input_of_libft(char* input, size_t capacity,
+                                 const char* proxy, bool read_only,
+                                 const char* libft) {
   snprintf(input, capacity,
            "{\"look\":{\"id\":\"x\",\"state\":\"ok\",\"why\":\"\","
            "\"scan\":%s,\"proxy\":\"%s\",\"frames\":["
@@ -144,18 +148,44 @@ static void tiles_input(char* input, size_t capacity, const char* proxy,
            "{\"n\":2,\"raw\":\"size changed\",\"out\":\"not rendered\"},"
            "{\"n\":3,\"raw\":\"none\",\"out\":\"not rendered\"}],"
            "\"unknown\":[\"a\",\"b\"]},\"read_only\":%s,"
-           "\"writable\":true,\"libft\":\"1.1\"}",
-           SCAN, proxy, read_only ? "true" : "false");
+           "\"writable\":true,\"libft\":\"%s\"}",
+           SCAN, proxy, read_only ? "true" : "false", libft);
 }
 
-static void test_tiles_note_names_when_film_paper_ppi_and_missing_balance(
-  void) {
+static void tiles_input(char* input, size_t capacity, const char* proxy,
+                        bool read_only) {
+  tiles_input_of_libft(input, capacity, proxy, read_only, "1.1");
+}
+
+static void test_tiles_say_each_scanned_frames_ppi_and_pixels(void) {
+  char input[4096];
+  tiles_input(input, sizeof input, "ok", false);
+  CHECK(view_output_contains(qx_library_view_tiles, input,
+                             "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
+                             "3000 px (12.0 MP)\""));
+  CHECK(view_output_contains(qx_library_view_tiles, input,
+                             "\"text\":\"raw changed\",\"size\":\"1730.5 "
+                             "ppi\""));
+  CHECK(view_output_contains(qx_library_view_tiles, input,
+                             "\"text\":\"not scanned\",\"size\":\"\""));
+}
+
+static void test_tiles_offer_no_render_when_rendered_with_todays_libft(void) {
+  char input[4096];
+  tiles_input_of_libft(input, sizeof input, "ok", false, "1.0");
+  CHECK(view_output_contains(qx_library_view_tiles, input,
+                             "\"text\":\"rendered\",\"size\":\"1730.5 ppi "
+                             "\xc2\xb7 4000 \xc3\x97 3000 px (12.0 MP)\","
+                             "\"render\":\"\",\"edit\":true"));
+}
+
+static void test_tiles_note_names_when_film_paper_and_missing_balance(void) {
   char input[4096];
   tiles_input(input, sizeof input, "missing", false);
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
     "\"note\":\"2026-11-26 10:00:00 \xc2\xb7 Generic colour "
-    "negative \xc2\xb7 the stock's own print \xc2\xb7 1730.5 ppi "
+    "negative \xc2\xb7 the stock's own print "
     "\xc2\xb7 raw/strip.dng (the strip's balance) is missing: "
     "no frame can be rendered\""));
 }
@@ -166,6 +196,8 @@ static void test_tiles_without_strip_balance_offer_no_render_or_edit(void) {
   CHECK(view_output_contains(qx_library_view_tiles, input,
                              "{\"n\":1,\"label\":\"01\",\"state\":\"rendered\","
                              "\"text\":\"rendered with libft 1.0 (today 1.1)\","
+                             "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
+                             "3000 px (12.0 MP)\","
                              "\"render\":\"\",\"edit\":false,"
                              "\"thumb\":\"out/thumbs/01.jpg\"}"));
   CHECK(view_output_contains(
@@ -185,7 +217,8 @@ static void test_tiles_with_strip_balance_offer_render_and_edit(void) {
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
     "{\"n\":3,\"label\":\"03\",\"state\":\"not scanned\","
-    "\"text\":\"not scanned\",\"render\":\"\",\"edit\":false"));
+    "\"text\":\"not scanned\",\"size\":\"\",\"render\":\"\","
+    "\"edit\":false"));
 }
 
 static void test_tiles_of_a_read_only_library_offer_no_render_or_edit(void) {
@@ -194,7 +227,9 @@ static void test_tiles_of_a_read_only_library_offer_no_render_or_edit(void) {
   CHECK(view_output_contains(qx_library_view_tiles, input,
                              "{\"n\":1,\"label\":\"01\",\"state\":"
                              "\"rendered\",\"text\":\"rendered with libft "
-                             "1.0 (today 1.1)\",\"render\":\"\","
+                             "1.0 (today 1.1)\",\"size\":"));
+  CHECK(view_output_contains(qx_library_view_tiles, input,
+                             "px (12.0 MP)\",\"render\":\"\","
                              "\"edit\":false"));
 }
 
@@ -232,6 +267,19 @@ static void test_frame(void) {
            SCAN);
   CHECK(view_gives_exactly(qx_library_view_frame, input,
                            "{\"why\":\"frame 3 has no raw in scan.json\"}"));
+  snprintf(input, sizeof input,
+           "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":%s},\"n\":1,"
+           "\"names\":[\"01.jpg\",\"01-2.jpg\",\"01-3.jpg\",\"thumbs\"]}",
+           SCAN);
+  CHECK(view_output_contains(qx_library_view_frame, input,
+                             "\"jpg_path\":\"out/01-4.jpg\","
+                             "\"thumb_path\":\"out/thumbs/01.jpg\","
+                             "\"jpg_name\":\"01-4.jpg\""));
+  snprintf(input, sizeof input,
+           "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":%s},\"n\":1}",
+           SCAN);
+  CHECK(view_output_contains(qx_library_view_frame, input,
+                             "\"jpg_path\":\"out/01.jpg\""));
   CHECK(view_gives_exactly(
     qx_library_view_frame,
     "{\"read\":{\"state\":\"broken\",\"why\":\"no scan.json\","
@@ -317,26 +365,28 @@ static void test_name(void) {
                            "\"2026-11-26_1e+21\""));
 }
 
-static void note_ppi_reads(const char* ppi, const char* want) {
+static void tile_ppi_reads(const char* ppi, const char* want) {
   char input[1024];
   snprintf(input, sizeof input,
-           "{\"look\":{\"state\":\"ok\",\"proxy\":\"ok\",\"frames\":[],"
+           "{\"look\":{\"state\":\"ok\",\"proxy\":\"ok\",\"frames\":["
+           "{\"n\":1,\"raw\":\"ok\"}],"
            "\"scan\":{\"created\":\"2026-11-26T10:00:00\",\"stock\":"
-           "\"generic-neg\",\"look\":\"\"%s%s}}}",
+           "\"generic-neg\",\"look\":\"\",\"frames\":[{\"n\":1,\"raw\":"
+           "{\"file\":\"raw/01.dng\"}}]%s%s}}}",
            ppi[0] != '\0' ? ",\"ppi\":" : "", ppi);
   CHECK(view_output_contains(qx_library_view_tiles, input, want));
 }
 
 static void test_numbers_read_as_js_string_of_number(void) {
-  note_ppi_reads("3200", " 3200 ppi\"");
-  note_ppi_reads("0.5", " 0.5 ppi\"");
-  note_ppi_reads("-0", " 0 ppi\"");
-  note_ppi_reads("1e20", " 100000000000000000000 ppi\"");
-  note_ppi_reads("1e21", " 1e+21 ppi\"");
-  note_ppi_reads("0.000001", " 0.000001 ppi\"");
-  note_ppi_reads("1.5e-7", " 1.5e-7 ppi\"");
-  note_ppi_reads("[1,null,2]", " 1,,2 ppi\"");
-  note_ppi_reads("", " undefined ppi\"");
+  tile_ppi_reads("3200", "\"size\":\"3200 ppi\"");
+  tile_ppi_reads("0.5", "\"size\":\"0.5 ppi\"");
+  tile_ppi_reads("-0", "\"size\":\"0 ppi\"");
+  tile_ppi_reads("1e20", "\"size\":\"100000000000000000000 ppi\"");
+  tile_ppi_reads("1e21", "\"size\":\"1e+21 ppi\"");
+  tile_ppi_reads("0.000001", "\"size\":\"0.000001 ppi\"");
+  tile_ppi_reads("1.5e-7", "\"size\":\"1.5e-7 ppi\"");
+  tile_ppi_reads("[1,null,2]", "\"size\":\"\"");
+  tile_ppi_reads("", "\"size\":\"\"");
 }
 
 static void test_note_names_an_unknown_stock_by_its_id(void) {
@@ -391,11 +441,13 @@ int main(void) {
   test_words_refuse_input_that_is_not_json();
   test_look_sorts_unknown_by_utf16_units_surrogate_pair_first();
   test_look_skips_listed_entries_whose_path_is_not_text();
-  test_tiles_note_names_when_film_paper_ppi_and_missing_balance();
+  test_tiles_note_names_when_film_paper_and_missing_balance();
   test_tiles_without_strip_balance_offer_no_render_or_edit();
   test_tiles_with_strip_balance_offer_render_and_edit();
   test_tiles_of_a_read_only_library_offer_no_render_or_edit();
   test_tiles_of_a_broken_scan_are_none();
+  test_tiles_say_each_scanned_frames_ppi_and_pixels();
+  test_tiles_offer_no_render_when_rendered_with_todays_libft();
   test_numbers_read_as_js_string_of_number();
   test_note_names_an_unknown_stock_by_its_id();
   test_frame();

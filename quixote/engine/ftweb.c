@@ -2733,8 +2733,11 @@ int ftw_dng_end(ftw* w, int handle) {
   } else {
     ft_sha256_end(&d->digest_of_bytes_out, digest);
     ft_sha256_hex(digest, hex);
-    rc = outf(w, "{\"sha256\":\"%s\",\"bytes\":%llu}", hex,
-              (unsigned long long)d->bytes_out);
+    rc = outf(w,
+              "{\"sha256\":\"%s\",\"bytes\":%llu,\"columns\":%ld,"
+              "\"rows\":%ld}",
+              hex, (unsigned long long)d->bytes_out, d->column_count,
+              d->row_count);
   }
   dng_free(d);
   w->frame_dngs[handle - 1] = NULL;
@@ -3025,9 +3028,10 @@ int ftw_look_rows(ftw* w, int cleaned, const unsigned char* rows, size_t n) {
   return (int)(l->dng_rows - l->copy[c].dng_rows_in);
 }
 
-int ftw_look_print(ftw* w, int cleaned, int long_edge, int* pw, int* ph) {
+static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
+                      int* pw, int* ph) {
   editor_look* l = w->look;
-  look_copy c = cleaned ? COPY_DUST_REMOVED : COPY_AS_SCANNED;
+  const ft_cmyd no_clicks = {0, 0, 0, 0};
   const ft_emulsion* em;
   if(!l) return fail(w, "look: none begun");
   if(l->copy[c].dng_rows_in < l->dng_rows)
@@ -3056,9 +3060,19 @@ int ftw_look_print(ftw* w, int cleaned, int long_edge, int* pw, int* ph) {
   snprintf(w->text, sizeof w->text, "orientation=%u\n",
            (unsigned)exif_orientation_for_turn(
              ft_get_print_clockwise_degrees(&w->print_file, l->frame)));
-  return out_print_rgba(w, em, &l->balance_roll, &l->balance_frame,
-                        ft_get_print_clicks(&w->print_file, l->frame),
-                        &l->resized[c], 0, pw, ph);
+  return out_print_rgba(
+    w, em, &l->balance_roll, &l->balance_frame,
+    base_clicks ? no_clicks : ft_get_print_clicks(&w->print_file, l->frame),
+    &l->resized[c], 0, pw, ph);
+}
+
+int ftw_look_print(ftw* w, int cleaned, int long_edge, int* pw, int* ph) {
+  return look_print(w, cleaned ? COPY_DUST_REMOVED : COPY_AS_SCANNED, false,
+                    long_edge, pw, ph);
+}
+
+int ftw_look_print_base(ftw* w, int long_edge, int* pw, int* ph) {
+  return look_print(w, COPY_AS_SCANNED, true, long_edge, pw, ph);
 }
 
 int ftw_look_end(ftw* w) {

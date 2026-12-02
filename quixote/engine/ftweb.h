@@ -120,6 +120,8 @@ int ftw_look_rows(ftw* w, int is_cleaned_copy,
                   const unsigned char* dng_rows_or_null, size_t rows_bytes);
 int ftw_look_print(ftw* w, int is_cleaned_copy, int long_edge_px, int* width_px,
                    int* height_px);
+int ftw_look_print_base(ftw* w, int long_edge_px, int* width_px,
+                        int* height_px);
 int ftw_look_end(ftw* w);
 int ftw_sha256_begin(ftw* w);
 int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n);

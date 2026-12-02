@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Library renders and the editor
+
+- A render never writes over a JPEG: the next one is out/<frame>-2.jpg,
+  -3.jpg and so on, and scan.json keeps the older ones under `earlier`
+  (scan schema 5). A frame already rendered with today's libft has no
+  Render button any more.
+- Each tile says its frame's ppi and, once known, its size in pixels
+  (recorded with each new raw; older scans get it at their next render).
+  The editor's title says the same.
+- Edit: Reset (the reset key too) puts C/M/Y/D to 0, dust removal off and
+  noise reduction back to a new scan's; rotation, film and paper stay.
+  Base / current shows the base (no clicks, no dust removal) beside the
+  frame as edited, in place of the dust before/after.
+
 ### One library button on Chrome for Android
 
 - No separate Open raws button: where the browser refuses .dng names,

@@ -19,12 +19,12 @@ const ED_CSS = `#ed .ed-work{display:grid;grid-template-columns:minmax(0,1fr) 34
 @media (max-width:700px){#ed .ed-work{display:block;height:auto}#ed .ed-top{flex-wrap:wrap}#ed-bed{height:60vh;margin:10px 0 20px}#ed aside{max-height:none}#ed .pan{overflow:visible}}`;
 const ED_HTML = `<div class="ed-work" id="ed-work">
 <div class="row ed-top"><b id="ed-title"></b><span class="note" id="ed-say" role="status"></span><button id="ed-close">Close<kbd></kbd></button></div>
-<div id="ed-bed"><figure id="ed-fb" hidden><canvas id="ed-b" width="0" height="0"></canvas><figcaption>as scanned</figcaption></figure><figure><canvas id="ed-a" width="0" height="0"></canvas><figcaption id="ed-ca"></figcaption></figure></div>
+<div id="ed-bed"><figure id="ed-fb" hidden><canvas id="ed-b" width="0" height="0"></canvas><figcaption>base</figcaption></figure><figure><canvas id="ed-a" width="0" height="0"></canvas><figcaption id="ed-ca"></figcaption></figure></div>
 <aside><h2><em id="ed-tab">—</em>Edit</h2><div class="pan">
 <div class="ed-n"><b id="ed-no">—</b><span id="ed-st" class="vw-st"></span></div>
 <div class="row"><select id="ed-film" aria-label="Film" title="the film stock the whole scan prints as"></select><select id="ed-paper" aria-label="Paper" title="the paper the whole scan prints on"></select></div>
 <div id="ed-keys"></div>
-<div class="row"><button id="ed-tl" title="turn left">↺<kbd></kbd></button><button id="ed-tr" title="turn right">↻<kbd></kbd></button><button id="ed-cmp" aria-pressed="false" title="the frame as scanned beside it with the dust off">Before / after</button></div>
+<div class="row"><button id="ed-tl" title="turn left">↺<kbd></kbd></button><button id="ed-tr" title="turn right">↻<kbd></kbd></button><button id="ed-cmp" aria-pressed="false" title="the base beside it: no C/M/Y/D clicks, no dust removal">Base / current</button><button id="ed-reset" title="back to base: C/M/Y/D to 0, dust removal off, noise reduction as a new scan has it">Reset<kbd></kbd></button></div>
 <div class="row"><label class="note"><input type="checkbox" id="ed-dust"> Dust removal</label><label class="note"><input type="checkbox" id="ed-nr"> Noise reduction</label></div>
 <div class="row acts"><button id="ed-prev" aria-label="previous frame">‹<kbd></kbd></button><button id="ed-render">Render</button><button id="ed-next" aria-label="next frame">›<kbd></kbd></button></div>
 <p class="note" id="ed-note"></p></div></aside></div>`;
@@ -53,6 +53,7 @@ function edBuild() {
     await edCtrls();
     edRedraw();
   };
+  $("ed-reset").onclick = () => edReset();
   $("ed-dust").onchange = () => edDust($("ed-dust").checked);
   $("ed-nr").onchange = () => edNr($("ed-nr").checked);
   $("ed-prev").onclick = () => edStep(-1);
@@ -86,7 +87,9 @@ async function edCtrls() {
   if (!ed) return;
   const e = ed,
     thisCall = ++edCtrlsLatestCall;
-  $("ed-title").textContent = ed.id + " · frame " + NN(ed.n) + (ed.frame && ed.frame.name ? " " + ed.frame.name : "");
+  $("ed-title").textContent = ed.id + " · frame " + NN(ed.n) + (ed.frame && ed.frame.name ? " " + ed.frame.name : "") +
+    (ed.frame && ed.scan ? " · " + (ed.frame.ppi || ed.scan.ppi) + " ppi" : "") +
+    (ed.layout ? " · " + ed.layout.columns + " × " + ed.layout.rows + " px" : "");
   $("ed-no").textContent = ed.n;
   $("ed-tab").textContent = NN(ed.n);
   if (!ed.frame) return;
@@ -118,16 +121,15 @@ async function edCtrls() {
     $("ed-keys").append(r);
   });
   for (const [id, a] of [["ed-tl", "left"], ["ed-tr", "right"], ["ed-prev", "prev"], ["ed-next", "next"],
-                         ["ed-close", "esc"]])
+                         ["ed-reset", "reset"], ["ed-close", "esc"]])
     $(id).querySelector("kbd").textContent = a === "esc" ? "Esc" : keyFor(a);
-  $("ed-tl").disabled = $("ed-tr").disabled = !on;
+  $("ed-tl").disabled = $("ed-tr").disabled = $("ed-reset").disabled = !on;
   $("ed-dust").checked = f.dust;
   $("ed-dust").disabled = !on || ed.dustState === "busy";
   $("ed-nr").checked = f.detail.nr_sensor > 0;
   $("ed-nr").disabled = !on;
-  const both = f.dust && ed.dustState === "ok";
-  $("ed-cmp").disabled = !both;
-  $("ed-cmp").setAttribute("aria-pressed", String(both && ed.compare));
+  $("ed-cmp").disabled = !ed.ready;
+  $("ed-cmp").setAttribute("aria-pressed", String(ed.ready && ed.compare));
   $("ed-note").textContent = "film and paper: the whole scan · noise reduction: in the JPEG (1:1)";
   edButtons();
 }
@@ -271,12 +273,12 @@ async function edDrawNow() {
     bed = $("ed-bed"),
     dpr = devicePixelRatio,
     clean = ed.frame.dust && ed.dustState === "ok",
-    cmp = clean && ed.compare,
+    cmp = ed.compare,
     fit = await ft("editorFit", { bed_width: bed.clientWidth, bed_height: bed.clientHeight, dpr, compare: cmp,
                                   rotate: ed.frame.rotate, width: ed.layout.width, height: ed.layout.height });
   if (!fit.edge || !ed || ed.openGeneration !== openGeneration) return;
   const a = await ft("lookPrint", clean ? 1 : 0, fit.edge),
-    b = cmp ? await ft("lookPrint", 0, fit.edge) : null;
+    b = cmp ? await ft("lookPrintBase", fit.edge) : null;
   if (!ed || ed.openGeneration !== openGeneration) return;
   const prints = [a, b].filter((d) => d),
     sizes = await ft("editorCanvas", { width: fit.width, height: fit.height, dpr,
@@ -298,7 +300,7 @@ async function edDrawNow() {
     bitmap.close();
   }
   $("ed-fb").hidden = !cmp;
-  $("ed-ca").textContent = cmp ? "dust removed" : "";
+  $("ed-ca").textContent = cmp ? "current" : "";
 }
 
 async function edChange(applyChange) {
@@ -318,6 +320,12 @@ async function edChange(applyChange) {
   edSave();
   edRedraw();
   await drawn;
+}
+async function edReset() {
+  if (!ed || !ed.ready) return;
+  ed.frame.detail = Object.assign({}, NR_ON);
+  await edChange(() => (ed.frame.cmyd = [0, 0, 0, 0]));
+  if (ed && ed.frame.dust) await edDust(false);
 }
 const edClick = (cmydIndex, clicks) => edChange(() => (ed.frame.cmyd[cmydIndex] += clicks));
 const edTurn = (degrees) => edChange(() => (ed.frame.rotate = (ed.frame.rotate + degrees + 360) % 360));
@@ -427,7 +435,7 @@ function edKey(e) {
     go = m ? () => edClick("cmyd".indexOf(m[1]), m[2] === "+" ? 1 : -1)
       : { left: () => edTurn(-90), right: () => edTurn(90), prev: () => edStep(-1),
           next: () => edStep(1), esc: () => edClose(),
-          reset: () => edChange(() => (ed.frame.cmyd = [0, 0, 0, 0])) }[a];
+          reset: () => edReset() }[a];
   if (!go) return;
   e.preventDefault();
   go();

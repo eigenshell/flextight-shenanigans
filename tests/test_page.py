@@ -1617,8 +1617,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 5, this page "
-        "knows 4)")
+        "made by a newer version of this page (scan schema 6, this page "
+        "knows 5)")
     assert out["calls"] == {}
     assert out["after"] == out["before"]
     assert out["after"]["scans/2026-11-26_001/out/06.jpg"] == "edited by hand"
@@ -1655,11 +1655,11 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
     plain = [[False, False if n in (1, 4, 5, 6) else None]
              for n in range(1, 8)]
-    assert json.loads(ck["fromV2"]) == [4, None, False, plain]
-    assert json.loads(ck["fromDustV2"]) == [4, None, False,
+    assert json.loads(ck["fromV2"]) == [5, None, False, plain]
+    assert json.loads(ck["fromDustV2"]) == [5, None, False,
                                             [[True, False]] + plain[1:]]
     off = {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0, "sharpen": 0}
-    assert json.loads(ck["fromV3"]) == [4, [off if n in (1, 4, 5, 6) else
+    assert json.loads(ck["fromV3"]) == [5, [off if n in (1, 4, 5, 6) else
                                             None for n in range(1, 8)]]
     assert ck["detail"] == "frames[0].out.detail.nr_chroma is missing"
     for k, v in {
@@ -1688,8 +1688,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 5, "
-                          "this page knows 4)")
+                          "by a newer version of this page (scan schema 6, "
+                          "this page knows 5)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -1793,12 +1793,13 @@ def viewer_library(tmp):
     changed[len(d1) // 2] ^= 0x01
     put[b + "scan.json"] = json.dumps(as_written_by_v1(scan([
         v3_frame(1, raw=v3_raw(1, d1),
-                 out=v3_out(1, LIBFT_VERSION_LITERAL))])), indent=2)
+                 out=v3_out(1, LIBFT_VERSION_LITERAL, cmyd=(1, 0, 0, 0)))])),
+        indent=2)
     put.update({b + "raw/strip.dng": proxy.read_bytes(),
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 5, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 6, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -1838,14 +1839,25 @@ def test_page_library_viewer_shows_each_frames_state_newest_scan_first(
         7: ("not scanned", "", False)}
     assert f1[1]["st"] == \
         "rendered with libft 0.9.0 (today %s)" % LIBFT_VERSION_LITERAL
+    assert {n: f["size"] for n, f in f1.items()} == {
+        1: "750 ppi", 2: "750 ppi", 4: "750 ppi", 5: "750 ppi",
+        6: "750 ppi", 7: ""}
+    w2, h2, _ = dng_pixels((libviewer[2].parent / "made" / "d" / "dng" /
+                            "dng_frame02.dng").read_bytes())
+    f2_size = tiles_by_frame(libviewer[0]["r2"]["tiles"],
+                             "2026-11-26_001")[2]["size"]
+    assert f2_size == "750 ppi \u00b7 %d \u00d7 %d px (%.1f MP)" % (
+        w2, h2, w2 * h2 / 1e6), f2_size
     one = next(t for t in bw["tiles"] if t["id"] == "2026-11-26_001")
     assert "notes.txt" in one["unknown"]
     f2 = tiles_by_frame(bw["tiles"], "2026-11-26_002")
-    assert (f2[1]["state"], f2[1]["act"]) == ("rendered", "Render again")
+    assert (f2[1]["state"], f2[1]["act"]) == ("out of date", "Render")
+    f2_done = tiles_by_frame(libviewer[0]["r2"]["tiles"], "2026-11-26_001")[2]
+    assert (f2_done["state"], f2_done["act"]) == ("rendered", "")
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 5, this page knows 4): "
+                             "page (scan schema 6, this page knows 5): "
                              "nothing is rendered or written here")
 
 
@@ -1888,7 +1900,7 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     r2 = out["r2"]
     assert r2["during"] == ["2026-11-26_001/2", True]
     t2 = tiles_by_frame(r2["tiles"], "2026-11-26_001")[2]
-    assert (t2["state"], t2["act"]) == ("rendered", "Render again")
+    assert (t2["state"], t2["act"]) == ("rendered", "")
     assert t2["say"] == \
         "rendered out/02.jpg with libft " + LIBFT_VERSION_LITERAL
     jpg = base64.b64decode(r2["jpg"])
@@ -1896,10 +1908,16 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
     want = json.loads((dl.parent / "lib" / "scans" / "2026-11-26_001" /
                        "scan.json").read_text())
-    want["schema"] = 4
+    want["schema"] = 5
     for f in want["frames"]:
+        f["earlier"] = []
+        if f["raw"] is not None:
+            f["raw"].update(columns=None, rows=None)
         if f["out"] is not None:
             f["out"]["detail"] = dict(f["detail"])
+    w2, h2, _ = dng_pixels((made / "d" / "dng" / "dng_frame02.dng")
+                           .read_bytes())
+    by_frame(want)[2]["raw"].update(columns=w2, rows=h2)
     by_frame(want)[2]["out"] = {"file": "out/02.jpg",
                                 "thumb": "out/thumbs/02.jpg",
                                 "libft": LIBFT_VERSION_LITERAL,
@@ -1937,20 +1955,22 @@ def test_page_library_viewer_renders_an_edited_raw_as_it_is(libviewer):
     made = dl.parent / "made"
     ed = out["edited"]
     t = tiles_by_frame(ed["tiles"], "2026-11-26_002")[1]
-    assert (t["state"], t["act"]) == ("rendered", "Render again"), t
+    assert (t["state"], t["act"]) == ("rendered", ""), t
     assert t["say"] == \
-        "rendered out/01.jpg with libft " + LIBFT_VERSION_LITERAL, t["say"]
+        "rendered out/01-2.jpg with libft " + LIBFT_VERSION_LITERAL, t["say"]
     assert offsets_and_sizes_read(
         ed["reads"], "scans/2026-11-26_002/raw/01.dng") == \
         header_then_bands_of_64_rows_twice(
             (made / "d" / "dng" / "dng_frame01.dng").read_bytes())
     sc2 = json.loads(ed["scan"])
-    assert sc2["schema"] == 4 and by_frame(sc2)[1]["dust"] is False
+    assert sc2["schema"] == 5 and by_frame(sc2)[1]["dust"] is False
+    assert by_frame(sc2)[1]["earlier"] == ["out/01.jpg"]
+    assert by_frame(sc2)[1]["out"]["file"] == "out/01-2.jpg"
     assert by_frame(sc2)[1]["out"]["dust"] is False
     assert by_frame(sc2)[1]["out"]["detail"] == SHARE_DETAIL_NOISE_REDUCTION_ON
     assert sorted(k for k in ed["calls"] if "2026-11-26_002" in k) == [
         "scans/2026-11-26_002/" + p
-        for p in ("out/01.jpg", "out/thumbs/01.jpg", "scan.json")]
+        for p in ("out/01-2.jpg", "out/thumbs/01.jpg", "scan.json")]
 
 
 @needs_chrome
@@ -1961,7 +1981,7 @@ def test_page_library_viewer_renders_a_deleted_jpeg_again(libviewer):
     g = tiles_by_frame(bk["gone"], "2026-11-26_001")[1]
     assert (g["state"], g["act"], g["img"]) == ("not rendered", "Render", "")
     t = tiles_by_frame(bk["tiles"], "2026-11-26_001")[1]
-    assert (t["state"], t["act"]) == ("rendered", "Render again") and t["img"]
+    assert (t["state"], t["act"]) == ("rendered", "") and t["img"]
     assert by_frame(json.loads(bk["scan"]))[1]["out"] == {
         "file": "out/01.jpg", "thumb": "out/thumbs/01.jpg",
         "libft": LIBFT_VERSION_LITERAL,
@@ -1983,7 +2003,24 @@ def test_page_library_viewer_leaves_a_newer_scan_and_the_rest_alone(libviewer):
     assert sorted(out["calls"]) == ["scans/2026-11-26_001/" + p for p in (
         "out/01.jpg", "out/02.jpg", "out/thumbs/01.jpg", "out/thumbs/02.jpg",
         "scan.json")] + ["scans/2026-11-26_002/" + p for p in (
-            "out/01.jpg", "out/thumbs/01.jpg", "scan.json")]
+            "out/01-2.jpg", "out/thumbs/01.jpg", "scan.json")]
+
+
+@needs_chrome
+def test_page_library_editor_shows_base_beside_current_and_resets_to_it(
+        libviewer):
+    out, _, dl = libviewer
+    e = out["editor"]
+    w2, h2, _ = dng_pixels((dl.parent / "made" / "d" / "dng" /
+                            "dng_frame02.dng").read_bytes())
+    assert e["title"].endswith(" \u00b7 750 ppi \u00b7 %d \u00d7 %d px" %
+                               (w2, h2)), e["title"]
+    assert e["compare"] == {"pressed": "true",
+                            "captions": ["base", "current"],
+                            "differ": True}, e["compare"]
+    r = e["reset"]
+    assert (r["cmyd"], r["dust"], r["rotate"]) == ([0, 0, 0, 0], False, 90)
+    assert r["detail"] == SHARE_DETAIL_NOISE_REDUCTION_ON
 
 
 @needs_chrome
@@ -2000,7 +2037,7 @@ def test_page_library_viewer_reads_raws_android_chrome_hides_via_the_older_picke
     assert a["picked"]["tiles"] == a["before"]
     assert "see the raws" not in a["picked"]["say"]
     f2 = tiles_by_frame(a["rendered"], "2026-11-26_001")[2]
-    assert (f2["state"], f2["act"]) == ("rendered", "Render again")
+    assert (f2["state"], f2["act"]) == ("rendered", "")
     assert f2["say"] == \
         "rendered out/02.jpg with libft " + LIBFT_VERSION_LITERAL
 
@@ -2084,7 +2121,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "stock", "look", "proxy", "detected", "job",
                         "focus", "frames"], list(sc)
-    assert sc["schema"] == 4
+    assert sc["schema"] == 5
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]
@@ -2103,7 +2140,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     for n, f in fr.items():
         assert list(f) == ["n", "decision", "ppi", "peek", "name",
                            "emulsion", "cmyd", "rotate", "dust", "detail",
-                           "focus", "raw", "failed", "out"], list(f)
+                           "focus", "raw", "failed", "out", "earlier"], list(f)
         assert f["dust"] is False, f
         assert (f["decision"], f["ppi"], f["peek"], f["name"],
                 f["emulsion"], f["cmyd"], f["rotate"], f["failed"]) == \
@@ -2120,7 +2157,10 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert re.match(r"sharp=", fo["stats"]), fo
     assert f1["raw"] == {"file": "raw/01.dng", "bytes": len(dng),
                          "sha256": hashlib.sha256(dng).hexdigest(),
-                         "task": win["id"], "boot": win["boot"]}, f1["raw"]
+                         "task": win["id"], "boot": win["boot"],
+                         "columns": f1["raw"]["columns"],
+                         "rows": f1["raw"]["rows"]}, f1["raw"]
+    assert (f1["raw"]["columns"], f1["raw"]["rows"]) == dng_pixels(dng)[:2]
     assert f1["out"] == {"file": "out/01.jpg", "thumb": "out/thumbs/01.jpg",
                          "libft": sc["versions"]["libft"],
                          "stock": "generic-neg", "look": "",

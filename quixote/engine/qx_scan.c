@@ -29,6 +29,7 @@ typedef enum field_kind {
   KIND_SHA256,
   KIND_RAW_FILE,
   KIND_OUT_FILE,
+  KIND_OUT_FILE_LIST,
   KIND_THUMB_FILE,
   KIND_CMYD_CLICKS,
   KIND_WHOLE_NUMBER_LIST,
@@ -68,6 +69,8 @@ static const field RAW_DNG[] = {
   {"sha256", KIND_SHA256, false, NULL},
   {"task", KIND_WHOLE_NUMBER, false, NULL},
   {"boot", KIND_WHOLE_NUMBER, false, NULL},
+  {"columns", KIND_WHOLE_NUMBER, true, NULL},
+  {"rows", KIND_WHOLE_NUMBER, true, NULL},
   END_OF_SHAPE,
 };
 
@@ -99,6 +102,7 @@ static const field FRAME[] = {
   {"raw", KIND_OBJECT, true, RAW_DNG},
   {"failed", KIND_STRING, true, NULL},
   {"out", KIND_OBJECT, true, OUT_JPEG_AND_RECIPE},
+  {"earlier", KIND_OUT_FILE_LIST, false, NULL},
   END_OF_SHAPE,
 };
 
@@ -275,6 +279,19 @@ static bool check_whole_number_list(const qx_json* value,
   return true;
 }
 
+static bool check_out_file_list(const qx_json* value, const value_path* at,
+                                ft_text_buffer* why) {
+  if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
+  size_t index = 0;
+  for(const qx_json* element = value->first; element != NULL;
+      element = element->next, index++) {
+    value_path element_at = {at, NULL, 0, index};
+    if(is_unhidden_file_right_in_folder(element, "out") == false)
+      return fail_saying_is_not(why, &element_at, "a file in out/");
+  }
+  return true;
+}
+
 static bool is_in_shape(const qx_json* member, const field* shape) {
   for(const field* rule = shape; rule->key_or_null_at_end != NULL; rule++) {
     if(strlen(rule->key_or_null_at_end) == member->key_length &&
@@ -408,6 +425,8 @@ static bool check_value(const qx_json* value, const field* rule,
     case KIND_OUT_FILE:
       return is_unhidden_file_right_in_folder(value, "out") ||
              fail_saying_is_not(why, at, "a file in out/");
+    case KIND_OUT_FILE_LIST:
+      return check_out_file_list(value, at, why);
     case KIND_THUMB_FILE:
       return is_unhidden_file_right_in_folder(value, "out/thumbs") ||
              fail_saying_is_not(why, at, "a file in out/thumbs/");
@@ -525,6 +544,26 @@ static int bring_up_v3_to_v4(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(4));
 }
 
+static int bring_up_v4_to_v5(qx_json* record) {
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    if(qx_json_is_object(frame) == false) continue;
+    qx_json* raw = qx_json_get(frame, "raw");
+    if(qx_json_is_object(raw) &&
+       qx_json_get(raw, "columns") == NULL &&
+       (qx_json_set(raw, "columns", qx_json_new_null()) != 0 ||
+        qx_json_set(raw, "rows", qx_json_new_null()) != 0))
+      return -1;
+    if(qx_json_get(frame, "earlier") != NULL) continue;
+    ft_err error;
+    qx_json* no_earlier_renders = qx_json_parse("[]", 2, &error);
+    if(no_earlier_renders == NULL ||
+       qx_json_set(frame, "earlier", no_earlier_renders) != 0)
+      return -1;
+  }
+  return qx_json_set(record, "schema", qx_json_new_number(5));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -607,6 +646,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(number == 1) rc = bring_up_v1_to_v2(record);
   if(rc == 0 && number <= 2) rc = bring_up_v2_to_v3(record);
   if(rc == 0 && number <= 3) rc = bring_up_v3_to_v4(record);
+  if(rc == 0 && number <= 4) rc = bring_up_v4_to_v5(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

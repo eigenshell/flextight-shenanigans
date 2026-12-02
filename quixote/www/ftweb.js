@@ -146,6 +146,19 @@ function lookOk(rc) {
 function lookEngineNeed() {
   if (!lookEngine) throw new Error("look: none begun");
 }
+function lookPrintOf(printInto) {
+  lookEngineNeed();
+  const p = X.ftw_alloc(8);
+  try {
+    lookOk(printInto(p));
+    const d = new Int32Array(M.buffer, p, 2), width = d[0], height = d[1],
+      { bytes: rgba, fields } = outAndFieldsOf(lookEngine),
+      o = fields.orientation;
+    return { w: width, h: height, orientation: o === undefined ? 1 : o, rgba };
+  } finally {
+    X.ftw_release(p);
+  }
+}
 function lookRecipe(recipe) {
   withPut([recipe.stock], p => lookOk(X.ftw_print_new(lookEngine, p)));
   withPut([recipe.look], p => lookOk(X.ftw_print_paper(lookEngine, p)));
@@ -377,19 +390,8 @@ const ops = {
   lookSet: recipe => (lookEngineNeed(), lookRecipe(recipe), null),
   lookRows: (intoCleanedCopy, rows) =>
     (lookEngineNeed(), withPut([rows], (p, n) => lookOk(X.ftw_look_rows(lookEngine, intoCleanedCopy ? 1 : 0, p, n)))),
-  lookPrint: (cleanedCopy, edgePx) => {
-    lookEngineNeed();
-    const p = X.ftw_alloc(8);
-    try {
-      lookOk(X.ftw_look_print(lookEngine, cleanedCopy ? 1 : 0, edgePx, p, p + 4));
-      const d = new Int32Array(M.buffer, p, 2), width = d[0], height = d[1],
-        { bytes: rgba, fields } = outAndFieldsOf(lookEngine),
-        o = fields.orientation;
-      return { w: width, h: height, orientation: o === undefined ? 1 : o, rgba };
-    } finally {
-      X.ftw_release(p);
-    }
-  },
+  lookPrint: (cleanedCopy, edgePx) => lookPrintOf((p) => X.ftw_look_print(lookEngine, cleanedCopy ? 1 : 0, edgePx, p, p + 4)),
+  lookPrintBase: (edgePx) => lookPrintOf((p) => X.ftw_look_print_base(lookEngine, edgePx, p, p + 4)),
   lookEnd: () => (lookEngineFree(), null),
   microcodeCheck: image =>
     withPut([image], p => (ok(X.ftw_microcode_check(w, p, image.length)), JSON.parse(text()))),
@@ -480,6 +482,7 @@ const ops = {
 
 const ANSWER_BYTES_TRANSFERRED_BY_OP = {
   previewPrint: r => [r.rgba], liveRows: r => [r.rgba], stripPrint: r => [r.rgba], lookPrint: r => [r.rgba],
+  lookPrintBase: r => [r.rgba],
   jpegBegin: r => [r.jpg], jpegLines: r => [r.jpg], jpegEnd: r => [r.jpg],
   renderBegin: r => [r.jpg], renderMeasure: r => [r.jpg], renderRows: r => [r.jpg], renderEnd: r => [r.jpg],
   dngBegin: r => [r.head],
@@ -490,7 +493,7 @@ const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "ren
                        "sha256Update", "lookRows"]);
 const QUICK_OPS = new Set(["queue", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
-                      "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint",
+                      "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint", "lookPrintBase",
                       "view", "libraryWords", "editorView", "editorFit", "editorCanvas", "detail"]);
 const waiting = [];
 let running = false;
