@@ -591,10 +591,20 @@ def sqrt1(sample, offset=0):
     return min(255, math.floor(255 * math.sqrt(above / 16383) + 0.5))
 
 
+DARK_BAND_SHARE_OF_LEVEL_RANGE = 0.02
+
+
+def dark_lines_by_level(cal):
+    lines = [struct.unpack("<%dH" % (len(line) // 2), line) for line in cal]
+    means = [sum(v) / len(v) for v in lines]
+    low, high = min(means), max(means)
+    band = low + (high - low) * DARK_BAND_SHARE_OF_LEVEL_RANGE
+    return [v for v, mean in zip(lines, means) if mean <= band]
+
+
 def dark_offsets(cal):
     lowest = [None] * 3
-    for line in cal[:100]:
-        v = struct.unpack("<%dH" % (len(line) // 2), line)
+    for v in dark_lines_by_level(cal):
         for c in range(3):
             m = min(v[c::3])
             lowest[c] = m if lowest[c] is None else min(lowest[c], m)

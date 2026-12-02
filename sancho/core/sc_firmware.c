@@ -26,7 +26,7 @@
 #define CHUNK_HEADER_BYTES 10
 #define CHUNK_FIRST_SEGMENT_HIGH_BYTE 0x30
 
-bool g_has_sent_scan_descriptor_since_the_microcode_started;
+bool sc_has_sent_scan_descriptor_since_the_microcode_started;
 static void reopen_where_the_microcode_answers(io_scanner_handle* scanner,
                                                const sc_message_target* message,
                                                sc_inquiry_report* report) {
@@ -39,18 +39,18 @@ static int32_t await_microcode_on_this_or_another_candidate(
   io_scanner_handle* scanner, const sc_message_target* message,
   sc_inquiry_report* report) {
   uint32_t start_ms = io_monotonic_ms();
-  memset(g_kept_inquiry, 0, sizeof g_kept_inquiry);
+  memset(sc_kept_inquiry, 0, sizeof sc_kept_inquiry);
   int32_t response = -1;
   if(*scanner != IO_NO_SCANNER)
-    response = sc_send_inquiry(*scanner, g_kept_inquiry);
-  g_kept_inquiry_length = response < 0 ? 0 : response;
+    response = sc_send_inquiry(*scanner, sc_kept_inquiry);
+  sc_kept_inquiry_length = response < 0 ? 0 : response;
 
   if(response >= 0 &&
-     memcmp(g_kept_inquiry + INQUIRY_VENDOR_OFFSET, "Imacon", 6) == 0 &&
-     ft_is_loader(g_kept_inquiry, (size_t)response) == false) {
+     memcmp(sc_kept_inquiry + INQUIRY_VENDOR_OFFSET, "Imacon", 6) == 0 &&
+     ft_is_loader(sc_kept_inquiry, (size_t)response) == false) {
     sc_say(message, SC_MESSAGE_OUT, "microcode: %.16s %.4s\n",
-           g_kept_inquiry + INQUIRY_PRODUCT_OFFSET,
-           g_kept_inquiry + INQUIRY_VERSION_OFFSET);
+           sc_kept_inquiry + INQUIRY_PRODUCT_OFFSET,
+           sc_kept_inquiry + INQUIRY_VERSION_OFFSET);
     return 0;
   }
   sc_say(message, SC_MESSAGE_OUT,
@@ -209,6 +209,6 @@ sc_upload_result sc_upload_microcode(io_scanner_handle* scanner,
     return SC_UPLOAD_NO_MICROCODE_ANSWER;
   sc_say(message, SC_MESSAGE_OUT,
          "upload complete. Don't upload again until a power cycle\n");
-  g_has_sent_scan_descriptor_since_the_microcode_started = false;
+  sc_has_sent_scan_descriptor_since_the_microcode_started = false;
   return SC_UPLOAD_DONE;
 }

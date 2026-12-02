@@ -70,7 +70,15 @@ $(TESTS:%=run-%): run-%: %
 layering:
 	@sh test/layering.sh
 
-test: check purity purity-web purity-scanner layering compiled-only-on-the-heap
+LIBFT_UNITS = $(CORE:.c=.o) $(CODEC:.c=.o) $(SCIENCE:.c=.o) $(PLAN:.c=.o)
+prefix: $(call checked,$(LIBFT_UNITS) test/prefix/prefix_bad.o)
+	@sh test/prefix.sh 'ft_|FT_' $(call checked,$(LIBFT_UNITS))
+	@out=$$(sh test/prefix.sh 'ft_|FT_' $(call checked,test/prefix/prefix_bad.o)); \
+	test $$? -eq 1 && echo "$$out" | grep -q unprefixed_counter && \
+	  ! echo "$$out" | grep -q ft_prefixed_counter || \
+	  { echo "prefix: the check did not reject unprefixed_counter alone"; exit 1; }
+
+test: check purity purity-web purity-scanner layering prefix compiled-only-on-the-heap
 
 clean:
 	rm -rf build
@@ -117,6 +125,6 @@ compiled-only-on-the-heap:
 	done; \
 	echo "$@: $(COMPILED_TYPES) come only from ft_new_*"
 
-.PHONY: all tests check $(TESTS:%=run-%) test layering clean purity purity-web purity-scanner companding compiled-only-on-the-heap
+.PHONY: prefix all tests check $(TESTS:%=run-%) test layering clean purity purity-web purity-scanner companding compiled-only-on-the-heap
 
 -include $(OBJ:.o=.d) $(call checked,$(OBJ:.o=.d))

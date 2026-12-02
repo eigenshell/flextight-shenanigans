@@ -31,7 +31,7 @@ SCANNER_A = $(LIBFT)/libft_scanner.a
 include sources.mk
 include ../mk/archive.mk
 
-all: libsancho.a check-core contract layering built
+all: libsancho.a check-core contract layering built prefix
 
 libsancho.a: $(OBJ)
 	$(archive_from_prerequisites)
@@ -72,6 +72,8 @@ UPDATE_OBJ_PLAIN = $(call checked,$(SANCHO_UPDATE_UNITS:.c=.o) \
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
 	$(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN)
 CONTRACT = sh test/contract.sh
+prefix: $(CONTRACT_OBJ_PLAIN)
+	@sh $(LIBFT)/test/prefix.sh 'sc_|SC_' $(CONTRACT_OBJ_PLAIN)
 CONTRACT_DEFINERS = $(SCANNER_A) $(CORE_OBJ_PLAIN) --
 CONTRACT_BAD = $(call checked,test/bad/core_bad.o test/bad/api_bad.o \
 	test/bad/setup_bad.o test/bad/update_bad.o test/bad/posix_bad.o)
@@ -357,7 +359,7 @@ clean:
 		$(MICROCODE_PAGE) $(UPDATE_TESTS) $(FUZZ)
 
 FORCE:
-.PHONY: all check-core contract purity-core layering built test test-setup \
+.PHONY: prefix all check-core contract purity-core layering built test test-setup \
 	fuzz fuzz-replay fuzz-keep \
 	test-update clean FORCE
 

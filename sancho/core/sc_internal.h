@@ -8,9 +8,9 @@
 #include "io_scsi.h"
 #include "sancho.h"
 
-extern uint8_t g_kept_inquiry[SC_KEPT_INQUIRY_LENGTH];
-extern int32_t g_kept_inquiry_length;
-extern bool g_has_sent_scan_descriptor_since_the_microcode_started;
+extern uint8_t sc_kept_inquiry[SC_KEPT_INQUIRY_LENGTH];
+extern int32_t sc_kept_inquiry_length;
+extern bool sc_has_sent_scan_descriptor_since_the_microcode_started;
 
 #define SC_LONGEST_HOST_PATH_FTIO_MAY_NAME 4096
 #define SC_WORDS_AROUND_A_PATH_BYTES 512

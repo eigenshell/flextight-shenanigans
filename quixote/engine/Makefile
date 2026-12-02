@@ -5,7 +5,7 @@ LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT)
 
-all: ftdev purity-web
+all: ftdev purity-web prefix
 
 QX_UNITS = qx_text qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
 	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view \
@@ -23,6 +23,9 @@ ftweb.o: ftweb.c
 
 qx_%.o: qx_%.c
 	$(CC) $(CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) $(LIBFT_INC) -c -o $@ $<
+
+prefix: ftweb.o $(QX_OBJ)
+	@sh $(LIBFT)/test/prefix.sh 'qx_|ftw_|QX_' ftweb.o $(QX_OBJ)
 
 purity-web: ftweb.o $(QX_OBJ)
 	@sh $(LIBFT)/test/purity_web.sh ftweb.o $(QX_OBJ)
@@ -137,7 +140,7 @@ clean:
 	    ../www/ftweb.wasm
 
 FORCE:
-.PHONY: all clean purity-web test wasm www FORCE
+.PHONY: prefix all clean purity-web test wasm www FORCE
 
 HEADER_DEPENDENCY_FILES = ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) \
 	$(NR_BACKEND_ON_THE_PAGES_GPU:.o=.d) $(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)
