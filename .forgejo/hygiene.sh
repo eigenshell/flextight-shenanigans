@@ -77,6 +77,13 @@ while IFS= read -r markdown; do
   fi
 done < <(git ls-files '*.md')
 
+calibration_sliced_at_a_fixed_line='\b[A-Za-z_]*cal[A-Za-z_]*[[:space:]]*\[[[:space:]]*(-?[0-9]+[[:space:]]*:[[:space:]]*-?[0-9]*|-?[0-9]*[[:space:]]*:[[:space:]]*-?[0-9]+)[[:space:]]*\]'
+while IFS= read -r script; do
+  if grep -qE "$calibration_sliced_at_a_fixed_line" "$script"; then
+    fail "$script" "calibration data sliced at a fixed line: the dark/white switch moves with the line period; classify lines by level (libft ft_split_cal)"
+  fi
+done < <(git ls-files '*.py')
+
 make_rule_line='^[^[:space:]#=:][^=:]*:([^=:]|$)'
 while IFS= read -r sources_list; do
   if grep -qE "$make_rule_line" "$sources_list"; then

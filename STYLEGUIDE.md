@@ -270,12 +270,13 @@ of a failing check rather than working around it.
 |---|---|---|
 | clang-format | layout drift (fixed and committed back on branches) | `.clang-format`, CI `format` |
 | comment ratchet | any comment but SPDX and named directives | `.forgejo/comments.py`, CI `hygiene` |
-| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, CHANGELOG, FEATURES, STYLEGUIDE | `.forgejo/hygiene.sh` |
+| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, CHANGELOG, FEATURES, STYLEGUIDE; Python slicing calibration data at a fixed line | `.forgejo/hygiene.sh` |
 | no bare timer in the page | `setTimeout` and friends outside `clock.js` / `retry.js` | `quixote/lint-timers.sh` |
 | ESLint | page scripts' errors, WebGPU fallback adapters | `quixote/lint/` |
 | warnings are errors | `-Wall -Wextra -Wpedantic` in every build | CI `build`, `pico` |
 | purity | heap, files, stdio, clock or exit in pure libft code | `libft/test/purity*.sh` |
 | layering | includes against a lower layer only | `libft/test/layering.sh`, `sancho/test/layering.sh` |
+| layer prefix | a public name without its layer's prefix (`ft_`, `io_`, `sc_`, `qx_`/`ftw_`) | `libft/test/prefix.sh`, run by each layer's make |
 | contracts | a Sancho component's seam calls | `sancho/test/contract.sh`, `check-core` |
 | RAM budget | the Pico's static RAM | `tools/ram_budget.py` |
 | sanitizers | memory and UB errors in every C suite | CI `sanitize` |

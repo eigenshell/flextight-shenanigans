@@ -409,7 +409,7 @@ static uint16_t line_bytes_for_the_16_bit_read_length(uint32_t pixels) {
 }
 
 void sc_run_reset_session(void) {
-  g_has_sent_scan_descriptor_since_the_microcode_started = false;
+  sc_has_sent_scan_descriptor_since_the_microcode_started = false;
 }
 
 int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
@@ -448,7 +448,7 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
   }
   int64_t wanted = sc_cap_lines(request->wanted_lines_or_0_for_window, lines);
   uint32_t hold_ms = request->hold_before_calibration_ms;
-  if(g_has_sent_scan_descriptor_since_the_microcode_started == false &&
+  if(sc_has_sent_scan_descriptor_since_the_microcode_started == false &&
      hold_ms < request->first_hold_ms) {
     hold_ms = request->first_hold_ms;
   }
@@ -486,7 +486,7 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
            io_describe_last_failure(response));
     return -1;
   }
-  g_has_sent_scan_descriptor_since_the_microcode_started = true;
+  sc_has_sent_scan_descriptor_since_the_microcode_started = true;
   memcpy(result->descriptor_after_set_window, descriptor,
          sizeof result->descriptor_after_set_window);
 

@@ -7,8 +7,8 @@
 #include "sancho.h"
 #include "sc_internal.h"
 
-uint8_t g_kept_inquiry[SC_KEPT_INQUIRY_LENGTH];
-int32_t g_kept_inquiry_length;
+uint8_t sc_kept_inquiry[SC_KEPT_INQUIRY_LENGTH];
+int32_t sc_kept_inquiry_length;
 
 typedef char
   inquiry_capacity_fits_int32_t[SC_KEPT_INQUIRY_LENGTH <= INT32_MAX ? 1 : -1];
@@ -40,9 +40,9 @@ static void say_open_failure(void* message_target_pointer, const char* text) {
 }
 
 static void keep_inquiry_of(const scanner_info* info) {
-  memcpy(g_kept_inquiry, info->inquiry_response, sizeof g_kept_inquiry);
+  memcpy(sc_kept_inquiry, info->inquiry_response, sizeof sc_kept_inquiry);
   uint32_t length_at_most_inquiry_capacity = info->inquiry_length;
-  g_kept_inquiry_length = (int32_t)length_at_most_inquiry_capacity;
+  sc_kept_inquiry_length = (int32_t)length_at_most_inquiry_capacity;
 }
 
 scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
@@ -130,6 +130,6 @@ void sc_close_scanner(scanner_info* info) {
 }
 
 int32_t sc_copy_kept_inquiry(uint8_t response[SC_KEPT_INQUIRY_LENGTH]) {
-  memcpy(response, g_kept_inquiry, sizeof g_kept_inquiry);
-  return g_kept_inquiry_length;
+  memcpy(response, sc_kept_inquiry, sizeof sc_kept_inquiry);
+  return sc_kept_inquiry_length;
 }
