@@ -91,6 +91,22 @@ jobs:
       - name: ESLint on quixote/www
         run: make -C quixote/lint
 
+  page:
+    if: github.event_name != 'push'
+    runs-on: docker
+    container:
+      image: node:26-trixie
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - uses: ./.forgejo/actions/c-deps
+        with:
+          extra: chromium
+      - uses: ./.forgejo/actions/wasi-sdk
+      - name: Every feature in the page's feature map works in a real browser
+        run: make -C tools/page check WASI_SDK="$WASI_SDK"
+      - name: A broken feature map still fails, so the check is not blind
+        run: make -C tools/page check-fails-on-a-broken-map WASI_SDK="$WASI_SDK"
+
   model:
     runs-on: docker
     container:

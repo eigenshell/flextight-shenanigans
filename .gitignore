@@ -106,3 +106,4 @@ sancho/server/test/test_strip_holder
 
 .env
 tests/tla/states/
+tools/page/.session/
