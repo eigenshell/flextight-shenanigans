@@ -1,4 +1,4 @@
-# Flextight SCSI Scanner Software
+# Virtual Drum Stack (vdstack/VDS)
 
 Some time ago I managed to get my hands on an old 1999 Flextight Precision II
 scanner that was sold as is without any guarantees for quite a reasonable price.
@@ -37,14 +37,7 @@ quality of life features one might expect from modern vuescan compatible scanner
 profiles for modern film stocks producted after the turn of the millenium, can't automatically
 adjust focus without a target, can't interpolate a stuck pixel on the CCD and a whole lot more 
 nitpicks I have, made me wonder how complicated the whole protocol is, and if something like
-this would be possible to reverse engineer, and build a custsom, more modern application around.
-
-
-
-
-Independent, interoperability-driven work to run an **Imacon / Hasselblad
-Flextight II (Precision II)** film scanner without the discontinued
-FlexColor software — first on Windows, then on Linux.
+this would be possible to reverse engineer and build a custsom, more modern application around.
 
 ## Build
 
@@ -61,51 +54,32 @@ The wasm engine needs the wasi-sdk: `make -C quixote/engine wasm`
 pytest pytest -q` (they build what they need, and run libft's and ft's C
 tests too).
 
-## Status
+## Components
 
-- `ft/` — `ft`, the command-line bench tool that drives the scanner on
-  Linux over SG_IO (identity, motion, previews, crops at any
-  resolution up to 6300 ppi, 3f strips, maintenance, the microcode
-  upload), a thin CLI over Sancho; see `ft/README.md`.
-- `sancho/` — Sancho, the scanner bridge: the scanner-facing side (SCSI
-  commands, microcode upload, motion, scan streaming, safety checks, and
-  the task queue with its ledger and session lock); `ft` links its scan
-  units, `ftwebd` all of it. `sancho/server/` is `ftwebd`, Sancho's web server (on the
-  scanner machine): it runs the page's scan tasks through Sancho's queue
-  in its own process, one controlling page at a time, and serves the
-  page; it stores no user data (the page writes every scan into its
-  library).
-- `quixote/` — Quixote, the browser side: the web page (`quixote/www/`)
-  and its engine (`quixote/engine/`), libft compiled to wasm, which does
-  all the image work in the browser. `ftdev` is the same engine on
-  files: a scan's preview, share JPEGs and archive DNGs on a PC
-  (`quixote/engine/ftdev.c`).
-- `tools/spti_logger/` — the DeviceIoControl tracer used to observe the
-  protocol.
+- `ft/` — `ft`, cli tool that drives the scanner on
+  Linux over SG_IO see `ft/README.md`.
+- `sancho/` - bridge that talks to the scanner. Holds SCSI commands, firmware upload,
+  motion, scan streaming, safety checks and the task queue with its ledger and session lock. `ft` links the scan units, `ftwebd` links it in full. `ftwebd`, its web server, runs the page's scan tasks in the queue, serves the website and writes scans into its library.
+- `quixote/` — the client side: the web page (`quixote/www/`), engine (`quixote/engine/`),
+  libft compiled to wasm, which does the image work in the browser.
+- `tools/spti_logger/` — the DeviceIoControl tracer used to observe the protocol.
 
-## What is NOT in this repository
+## Disclaimers
 
-No Hasselblad/Imacon software, firmware, film profiles, ICC profiles or
-disassembly is distributed here. Where the scanner needs vendor data —
-most importantly the `MICROCOD.3XX` firmware the host uploads after a cold
-power-up — the tools read it from a FlexColor installation you obtained
-yourself.[^firmware] Test fixtures are synthetic.
+This repository contains no Hasselblad/Imacon IP. Where the scanner needs vendor data,
+like its firmware binary, `MICROCOD.3XX`, you'll have to source and extract this 
+yourself.[^firmware] 
 
 The protocol was documented by observing the traffic between FlexColor
-and a scanner we own, and by limited analysis of the software for the
-sole purpose of interoperability with that hardware. Descriptions are our
-own.
+and Precision II scanner, and by limited analysis of the software for the
+sole purpose of interoperability. Descriptions are my own.
 
-## Legal
+This project is not in any way affiliated with, endorsed by or supported by 
+Hasselblad or Imacon. "Hasselblad", "Imacon", "Flextight" and "FlexColor" are 
+trademarks of their respective owners, used here only to identify the hardware and
+software this project interacts with.
 
-Not affiliated with, endorsed by, or supported by Hasselblad or Imacon.
-"Hasselblad", "Imacon", "Flextight" and "FlexColor" are trademarks of
-their respective owners, used here only to identify the hardware and
-software this project interoperates with.
-
-Use at your own risk: this talks to expensive, irreplaceable hardware.
-A malformed scan descriptor can leave the scanner busy until it is
-power-cycled.
+Use at your own risk: this talks to expensive, hard to replace hardware.
 
 [^firmware]: An eventual goal is an independent reimplementation of the
     scanner firmware, so that no vendor code is needed at all.

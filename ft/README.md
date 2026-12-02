@@ -1,18 +1,10 @@
 # ft
 
-`ft` is the command-line tool for the Flextight II (Precision II). It is
-a thin CLI over Sancho, the scanner bridge (`sancho/`): Sancho talks to
-the scanner, and `ft` parses arguments and writes the files. It is the
-bench tool: identity, motion, single scans and crops, maintenance and the
-microcode upload. Strip scanning (previews, focus, share and archive
-windows) is `ftwebd`'s (`sancho/server/`), which runs Sancho's task queue
-in its own process; `ft` has no job commands.
+`ft` is the CLI tool for VDS. Sancho communicates with the scanner and `ft` parses arguments and writes the files. It has no strip-scanning commands; those live in ftwebd.
 
-The bench-only commands send their own commands and keep them out of
-Sancho, which carries only what a scan needs: `maint` (`cmd_maint.c`,
-whitelisted packets in `maint.c`), `live poke` (`live.c`), `grab`,
-`getwin` and `scanstop` (`cmd_scanner.c`), and `--probe` / `--stall`
-(`hooks.c`, run as Sancho's flood hook).
+`ftwebd` does strip scanning (previews, focus, share and archive windows) through Sancho's queue.
+
+Bench-only commands in `ft` (maint, live poke, grab, getwin, scanstop, --probe, --stall) send their own packets and stay out of Sancho.
 
 ## Build
 
@@ -36,9 +28,8 @@ Global options: `--probe`, `--stall`, `--microcode PATH`, `--device
 PATH` (the usage text says which commands use them).
 `ft --version` prints the release and needs no scanner.
 
-Close FlexColor first: the scanner opens exclusively. After a power-up
-the scanner answers as its loader, and `ft` uploads the microcode
-(`MICROCOD.3XX` from your own FlexColor installation) before the command.
+Close FlexColor first, as the scanner opens exclusively. After restarting
+the scanner answers as its loader, and `ft` uploads the microcode before the command.
 
 ## Linux
 
