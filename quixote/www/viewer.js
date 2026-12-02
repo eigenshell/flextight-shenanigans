@@ -2,7 +2,7 @@
 "use strict";
 
 const VW_RAW_ROWS_PER_BAND = 64;
-const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "" };
+const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "", rawsOnlyThroughTheFileChooser: false };
 const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin:12px 0}
 #lib figure{margin:0;border:var(--b);background:var(--paper);display:flex;flex-direction:column;min-width:0}
 #lib figure img,#lib .vw-none{display:block;width:100%;aspect-ratio:1;object-fit:contain;background:var(--bed)}
@@ -21,22 +21,20 @@ async function libView() {
     m.innerHTML =
       '<section><h2><em>L</em>Library</h2><div class="row"><span id="vw-say" class="note"></span>' +
       '<button id="vw-allow" hidden>Allow access</button>' +
-      '<button id="vw-raws" hidden>Open raws</button>' +
       '<input id="vw-raws-picker" type="file" webkitdirectory multiple hidden>' +
       '<button id="vw-again">Read the folder again</button></div></section><div id="vw-scans"></div>';
     $("vw-allow").onclick = async () => {
       await libPermission(true);
       await vwShow();
     };
-    $("vw-again").onclick = () => vwShow();
-    $("vw-raws").onclick = () => $("vw-raws-picker").click();
+    $("vw-again").onclick = () => (vw.rawsOnlyThroughTheFileChooser ? $("vw-raws-picker").click() : vwShow());
     $("vw-raws-picker").onchange = async () => {
       const picker = $("vw-raws-picker"),
         kept = libKeepFilesPickedWithoutFolderAccess(picker.files);
       picker.value = "";
       await vwShow();
       if (!kept) {
-        $("vw-say").textContent = "Open raws: no scans folder in what was chosen: choose the library folder itself";
+        $("vw-say").textContent = "no scans folder in what was chosen: choose the library folder itself";
         $("vw-say").classList.add("err");
       }
     };
@@ -83,11 +81,11 @@ async function vwShow() {
   const readOnly = lib.state === "newer",
     someNamedFilesHidden = !libFilesPickedWithoutFolderAccess.size && listing.dngNamesRefused &&
       listing.scans.some((s) => s.namedFilesNotListed);
-  $("vw-raws").hidden = !someNamedFilesHidden;
+  vw.rawsOnlyThroughTheFileChooser = listing.dngNamesRefused;
+  $("vw-again").textContent = someNamedFilesHidden ? "Read the folder" : "Read the folder again";
   say.textContent = "library: " + lib.dir.name + " · " + listing.scans.length + " scans" +
     (someNamedFilesHidden
-      ? " · files the scans name are not in the folder as this browser shows it (Chrome on Android hides .dng" +
-        " files): Open raws, then choose the library folder, reads them"
+      ? " · Read the folder and choose this library folder to see the raws"
       : "") +
     (readOnly ? " · " + lib.why + ": read only, nothing is rendered or written" : "") +
     (listing.unknown.length ? " · not scans (left as they are): " + listing.unknown.join(", ") : "");

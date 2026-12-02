@@ -1991,14 +1991,14 @@ def test_page_library_viewer_reads_raws_android_chrome_hides_via_the_older_picke
         libviewer):
     a = libviewer[0]["android"]
     assert a["beforeRawsShown"] is False
-    assert "Chrome on Android" not in a["beforeSay"]
+    assert "see the raws" not in a["beforeSay"]
     hidden = tiles_by_frame(a["hidden"]["tiles"], "2026-11-26_001")
     assert {n: f["state"] for n, f in hidden.items()
             if f["state"] != "not scanned"} == {
         n: "raw missing" for n in (1, 2, 4, 5, 6)}
-    assert "Chrome on Android hides .dng" in a["hidden"]["say"]
+    assert "choose this library folder to see the raws" in a["hidden"]["say"]
     assert a["picked"]["tiles"] == a["before"]
-    assert "Chrome on Android" not in a["picked"]["say"]
+    assert "see the raws" not in a["picked"]["say"]
     f2 = tiles_by_frame(a["rendered"], "2026-11-26_001")[2]
     assert (f2["state"], f2["act"]) == ("rendered", "Render again")
     assert f2["say"] == \
