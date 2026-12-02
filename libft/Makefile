@@ -45,6 +45,42 @@ test/test_icc: test/test_icc.c test/ftest.h libft.a
 test/test_jpeg test/test_jpeg_ref: test/%: test/%.c test/ftest.h libft.a
 	$(CC) $(CFLAGS) $(INC) -o $@ $< libft.a $(TEST_ORACLE_JPEG_LIBS) -lm
 
+LIBFT_FUZZ = test/fuzz_dng test/fuzz_calib
+FUZZ_REPLAY = test/fuzz_replay.c
+FUZZ_REQUIRE = test/fuzz_require.h
+
+$(LIBFT_FUZZ): test/%: test/%.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) libft.a
+	$(CC) $(CFLAGS) $(INC) -Itest -o $@ $< $(FUZZ_REPLAY) libft.a -lm
+
+FUZZ_CC = clang
+FUZZ_CFLAGS = -std=c99 -O1 -g -fno-omit-frame-pointer \
+	-fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
+FUZZ_SECONDS ?= 60
+FUZZ_BUILD = build/fuzz
+
+$(LIBFT_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c $(FUZZ_REQUIRE) \
+	$(CORE) $(CODEC) $(SCIENCE) $(PLAN)
+	@mkdir -p $(@D)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(INC) -Itest -o $@ $< \
+	    $(CORE) $(CODEC) $(SCIENCE) $(PLAN) -lm
+
+FUZZ_ONLY ?= $(LIBFT_FUZZ)
+fuzz: $(FUZZ_ONLY:%=$(FUZZ_BUILD)/%)
+	@for f in $(FUZZ_ONLY); do \
+	  name=$$(basename $$f); corpus=$(FUZZ_BUILD)/corpus/$$name; \
+	  mkdir -p $$corpus; \
+	  for seed in $$(dirname $$f)/seeds/$$name/*.hex; do \
+	    xxd -r -p $$seed > $$corpus/$$(basename $$seed .hex); \
+	  done; \
+	  $(FUZZ_BUILD)/$$f -max_total_time=$(FUZZ_SECONDS) \
+	    -artifact_prefix=$(FUZZ_BUILD)/$$name- $$corpus || exit 1; \
+	done
+
+fuzz-replay: $(LIBFT_FUZZ)
+	@for f in $(LIBFT_FUZZ); do \
+	  ./$$f test/seeds/$$(basename $$f) || exit 1; \
+	done
+
 test/%: test/%.c test/ftest.h libft.a
 	$(CC) $(CFLAGS) $(INC) -o $@ $< libft.a -lm
 
@@ -78,7 +114,7 @@ prefix: $(call checked,$(LIBFT_UNITS) test/prefix/prefix_bad.o)
 	  ! echo "$$out" | grep -q ft_prefixed_counter || \
 	  { echo "prefix: the check did not reject unprefixed_counter alone"; exit 1; }
 
-test: check purity purity-web purity-scanner layering prefix compiled-only-on-the-heap
+test: check purity purity-web purity-scanner layering prefix compiled-only-on-the-heap fuzz-replay
 
 clean:
 	rm -rf build
@@ -125,6 +161,6 @@ compiled-only-on-the-heap:
 	done; \
 	echo "$@: $(COMPILED_TYPES) come only from ft_new_*"
 
-.PHONY: prefix all tests check $(TESTS:%=run-%) test layering clean purity purity-web purity-scanner companding compiled-only-on-the-heap
+.PHONY: prefix fuzz fuzz-replay all tests check $(TESTS:%=run-%) test layering clean purity purity-web purity-scanner companding compiled-only-on-the-heap
 
 -include $(OBJ:.o=.d) $(call checked,$(OBJ:.o=.d))

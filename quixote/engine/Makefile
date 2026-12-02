@@ -35,7 +35,41 @@ test/test_%: test/test_%.c %.o $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< $(QX_OBJ) \
 	    $(LIBFT)/libft.a -lm
 
-test: $(QX_TESTS)
+QX_FUZZ = test/fuzz_qx_json test/fuzz_qx_scan_record
+FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
+$(QX_FUZZ): test/%: test/%.c $(FUZZ_REPLAY) $(QX_OBJ) $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I$(LIBFT)/test -I. -o $@ $< \
+	    $(FUZZ_REPLAY) $(QX_OBJ) $(LIBFT)/libft.a -lm
+
+FUZZ_CC = clang
+FUZZ_CFLAGS = -std=c99 -O1 -g -fno-omit-frame-pointer \
+	-fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
+FUZZ_SECONDS ?= 60
+FUZZ_BUILD = build/fuzz
+include $(LIBFT)/sources.mk
+LIBFT_ALL_SOURCES = $(addprefix $(LIBFT)/,$(CORE) $(CODEC) $(SCIENCE) $(PLAN))
+
+$(QX_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c $(QX_SRC)
+	@mkdir -p $(@D)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I$(LIBFT)/test -I. \
+	    -o $@ $< $(QX_SRC) $(LIBFT_ALL_SOURCES) -lm
+
+FUZZ_ONLY ?= $(QX_FUZZ)
+fuzz: $(FUZZ_ONLY:%=$(FUZZ_BUILD)/%)
+	@for f in $(FUZZ_ONLY); do \
+	  name=$$(basename $$f); corpus=$(FUZZ_BUILD)/corpus/$$name; \
+	  mkdir -p $$corpus; \
+	  for seed in $$(dirname $$f)/seeds/$$name/*.hex; do \
+	    xxd -r -p $$seed > $$corpus/$$(basename $$seed .hex); \
+	  done; \
+	  $(FUZZ_BUILD)/$$f -max_total_time=$(FUZZ_SECONDS) \
+	    -artifact_prefix=$(FUZZ_BUILD)/$$name- $$corpus || exit 1; \
+	done
+
+fuzz-replay: $(QX_FUZZ)
+	@for f in $(QX_FUZZ); do ./$$f test/seeds/$$(basename $$f) || exit 1; done
+
+test: $(QX_TESTS) fuzz-replay
 	@for t in $(QX_TESTS); do ./$$t || exit 1; done
 
 ifndef LIBFT_BUILT
@@ -48,7 +82,6 @@ WCC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1
 WCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT) \
 	-Werror=frame-larger-than $(LIBFT_INC)
 WLDFLAGS = -Wl,-z,stack-size=1048576 -Wl,--gc-sections -Wl,--strip-all
-include $(LIBFT)/sources.mk
 WEB_UNIT_NAMES_WITHOUT_DIRECTORY = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNIT_NAMES_WITHOUT_DIRECTORY)))
 EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw_dng_head_bytes \
