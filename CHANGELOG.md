@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Noise reduction on the preview
+
+- The review's preview shows each frame's noise reduction: the same
+  reduction its JPEG takes, run on the GPU over the preview's 525 ppi
+  with the preview's own noise profile (from its calibration), so it is
+  best seen at 1:1. Ticking the box redraws the frame at once; the
+  reduced copy is kept until the setting, the dust removal or the crop
+  changes. A failed GPU step is said once and the frame shows without.
+
 ### The review screen in parts, no guessed waits
 
 - `quixote/www/review.js` (4,692 lines) is split into one file per part

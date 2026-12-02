@@ -28,7 +28,8 @@ function frameCtrls(n) {
   $("fnr").checked = nrOn(n);
   $("fnr").disabled = !f;
   $("fnr").title = "the sensor noise taken off this frame's JPEG (luma and colour; the DNG " +
-    "stays as scanned): seen at 1:1 in the JPEG";
+    "stays as scanned); the preview shows it on its own noise at 525 ppi (best at 1:1, " +
+    keyFor("zoom") + "), the JPEG at its own resolution";
   dustSay(n);
 }
 async function frameSet(n, ppi, peek) {

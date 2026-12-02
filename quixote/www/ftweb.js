@@ -39,7 +39,7 @@ function gpuImports(opened) {
       : () => { throw new Error("the GPU is needed: " + opened.error); },
   };
 }
-const EXPORTS_THAT_AWAIT_GPU = ["ftw_jpeg_lines", "ftw_render_rows"];
+const EXPORTS_THAT_AWAIT_GPU = ["ftw_jpeg_lines", "ftw_render_rows", "ftw_preview_print"];
 const ready = (async () => {
   const opened = await openGpu();
   const r = await WebAssembly.instantiateStreaming(fetch("ftweb.wasm"),
@@ -153,10 +153,10 @@ function lookRecipe(recipe) {
   lookOk(X.ftw_print_rotate(lookEngine, recipe.frame, recipe.rotate));
 }
 
-function rgbaOf(printExport, frame, edgePx) {
+async function rgbaOf(printExport, frame, edgePx) {
   const p = X.ftw_alloc(8);
   try {
-    ok(printExport(w, frame, edgePx, p, p + 4));
+    ok(await printExport(w, frame, edgePx, p, p + 4));
     const d = new Int32Array(M.buffer, p, 2);
     return { w: d[0], h: d[1], rgba: out() };
   } finally {
@@ -491,7 +491,7 @@ const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "ren
 const QUICK_OPS = new Set(["queue", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint",
-                      "view", "libraryWords", "editorView", "editorFit", "editorCanvas"]);
+                      "view", "libraryWords", "editorView", "editorFit", "editorCanvas", "detail"]);
 const waiting = [];
 let running = false;
 const yieldChannel = new MessageChannel();

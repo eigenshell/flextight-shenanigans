@@ -4,8 +4,9 @@
 const printCache = new Map(),
   PRINT_CACHE_MAX_ENTRIES = 8,
   PRINT_CACHE_MAX_BYTES = 64 << 20;
-const bcKey = (n, edge, src) =>
-  [n, edge, src, kOf(n).join(" "), turnOf(n), dustOf(n) ? "dust" : "", scanStockId(), printInputGeneration].join("|");
+const bcKey = (n, edge, src, nr) =>
+  [n, edge, src, kOf(n).join(" "), turnOf(n), dustOf(n) ? "dust" : "",
+   nr.nr_sensor + "/" + nr.nr_chroma, scanStockId(), printInputGeneration].join("|");
 function bcGet(key) {
   const e = printCache.get(key);
   if (!e) return null;
@@ -29,15 +30,27 @@ function bcClear() {
   for (const e of printCache.values()) if (e.bm !== bigPrint) e.bm.close();
   printCache.clear();
 }
+const pvNrErr = new Map(),
+  pvNrOf = (n) => (pvNrErr.has(n) ? NR_OFF : nrOf(n));
 async function printFor(n, edge, keepInCache = 1) {
   const src = pvOk ? "previewPrint" : "";
   if (!src) return null;
   await pvDust(n);
-  const keyOfTheStateAsked = bcKey(n, edge, src),
+  const nr = pvNrOf(n);
+  await ft("detail", n, nr);
+  const keyOfTheStateAsked = bcKey(n, edge, src, nr),
     hit = keepInCache && bcGet(keyOfTheStateAsked);
   if (hit) return hit;
-  const d = await ft(src, n, edge),
-    bm = await createImageBitmap(
+  let d;
+  try {
+    d = await ft(src, n, edge);
+  } catch (e) {
+    if (!(nr.nr_sensor > 0)) throw e;
+    pvNrErr.set(n, e.message);
+    st("frame " + n + ": noise reduction on the preview: " + e.message, 1);
+    return printFor(n, edge, keepInCache);
+  }
+  const bm = await createImageBitmap(
       new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h),
     );
   if (keepInCache) bcPut(keyOfTheStateAsked, bm);
