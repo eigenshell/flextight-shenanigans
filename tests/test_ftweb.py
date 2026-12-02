@@ -4335,48 +4335,89 @@ def test_engine_render_measures_every_row_before_it_prints_them(
     assert fresh == a_begin_lets_the_open_render_go
 
 
+def dng_at_ppi(dng_path, ppi, tmp_path):
+    b = bytearray(Path(dng_path).read_bytes())
+    struct.pack_into("<II", b, dng_tags(b)[TIFF_X_RESOLUTION][2], ppi, 1)
+    out = tmp_path / ("at_%d_ppi.dng" % ppi)
+    out.write_bytes(b)
+    return str(out)
+
+
+def every_kept_row(dng_path, tmp_path):
+    columns, rows, pixels = dng_pixels(Path(dng_path).read_bytes())
+    row_bytes = columns * 6
+    step = rows // round(rows * 1220 / 3000)
+    out = tmp_path / "kept_rows"
+    out.write_bytes(b"".join(pixels[r * row_bytes:(r + 1) * row_bytes]
+                             for r in range(0, rows, step)))
+    return str(out)
+
+
 @needs_cc
 @needs_wasm
-def test_engine_look_is_the_dng_boxed_to_long_edge_never_larger(
-        wasm, frame_1_dng):
-    small, large = engine_exports(wasm, OPEN_THE_DNG_JS + """
-        X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 300);
-        const small = fields();
+def test_engine_look_is_the_dng_at_full_res_when_it_fits(wasm, frame_1_dng):
+    large = engine_exports(wasm, OPEN_THE_DNG_JS + """
         X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 5000);
-        return [small, fields()];""", {"dng": frame_1_dng})
+        return fields();""", {"dng": frame_1_dng})
     columns, rows, _ = dng_pixels(Path(frame_1_dng).read_bytes())
-    assert (small["rows"], small["columns"], small["row_bytes"]) == \
+    assert (large["rows"], large["columns"], large["row_bytes"]) == \
         (rows, columns, columns * 6)
-    assert small["height"] == 300 and small["width"] < 300
-    assert (large["width"], large["height"]) == (columns, rows)
+    assert (large["width"], large["height"], large["row_step"]) == \
+        (columns, rows, 1)
+
+
+@needs_cc
+@needs_wasm
+def test_engine_look_bins_to_a_dust_measured_ppi_reading_one_row_in_a_step(
+        wasm, frame_1_dng, tmp_path):
+    dng = dng_at_ppi(frame_1_dng, 3000, tmp_path)
+    look = engine_exports(wasm, OPEN_THE_DNG_JS + """
+        X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 600);
+        return fields();""", {"dng": dng})
+    columns, rows, _ = dng_pixels(Path(dng).read_bytes())
+    assert look["look_ppi"] == 1220
+    assert look["height"] == round(rows * 1220 / 3000)
+    assert look["width"] == round(columns * 1220 / 3000)
+    assert look["row_step"] == rows // look["height"] == 2
 
 
 @needs_cc
 @needs_wasm
 def test_engine_look_rows_count_down_per_copy_and_no_rows_start_it_again(
-        wasm, frame_1_dng):
-    left, restarted, cleaned_missing, printed, said, cleaned = \
+        wasm, frame_1_dng, tmp_path):
+    dng = dng_at_ppi(frame_1_dng, 3000, tmp_path)
+    left, restarted, cleaned_missing, printed, said, scanned, cleaned = \
         engine_exports(wasm, OPEN_THE_DNG_JS + """
-        X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 300);
-        const f = fields(), first = dng + f.data;
-        const left = [X.ftw_look_rows(w, 0, first, f.row_bytes * 10)];
+        X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 600);
+        const f = fields();
+        const kept = Math.ceil(f.rows / f.row_step);
+        const [keptRows] = file(data.kept);
+        const left = [X.ftw_look_rows(w, 0, keptRows, f.row_bytes * 10)];
         const restarted = X.ftw_look_rows(w, 0, 0, 0);
-        left.push(X.ftw_look_rows(w, 0, first, f.row_bytes * f.rows));
+        left.push(X.ftw_look_rows(w, 0, keptRows, f.row_bytes * kept));
         const missing = [X.ftw_look_print(w, 1, 300, size, size + 4), err()];
         X.ftw_print_rotate(w, 1, 270);
         const printed = [X.ftw_look_print(w, 0, 300, size, size + 4),
                          ...printedSize(), out().length];
         const said = ftwText();
-        X.ftw_look_rows(w, 1, first, f.row_bytes * f.rows);
+        X.ftw_look_scanned_dng_rows(w);
+        const scanned = fields(), look = out();
+        const [lookAt] = u16(Array.from(new Uint16Array(look.buffer)));
+        X.ftw_look_rows(w, 1, lookAt, look.length);
         X.ftw_look_print(w, 1, 300, size, size + 4);
-        return [left, restarted, missing, printed, said, printedSize()];""",
-        {"dng": frame_1_dng})
-    rows = dng_pixels(Path(frame_1_dng).read_bytes())[1]
-    assert left == [rows - 10, 0] and restarted == rows
+        return [[left, kept], restarted, missing, printed, said,
+                [scanned, look.length, f.width, f.height], printedSize()];""",
+        {"dng": dng, "kept": every_kept_row(dng, tmp_path)})
+    (counts, kept) = left
+    assert counts == [kept - 10, 0] and restarted == kept
     assert cleaned_missing == [REFUSED, "look: the cleaned rows still to come"]
     rc, width, height, rgba_bytes = printed
     assert rc == 0 and height == 300 and rgba_bytes == width * height * 4
     assert said == "orientation=4\n"
+    fields_of_scanned, look_bytes, look_width, look_height = scanned
+    assert (fields_of_scanned["columns"], fields_of_scanned["rows"]) == \
+        (look_width, look_height)
+    assert look_bytes == look_width * look_height * 6
     assert cleaned == [width, height]
 
 

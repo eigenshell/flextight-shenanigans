@@ -155,7 +155,7 @@ typedef enum look_copy {
 
 typedef struct {
   int frame;
-  long dng_rows;
+  long dng_rows_read;
   int dng_columns, look_width, look_height;
   box_average copy[COPY_COUNT];
   box_average balance_boxes;
@@ -2956,13 +2956,18 @@ static void look_free(editor_look* l) {
   free(l);
 }
 
+static long count_rows_read_one_in(long dng_rows, long row_step) {
+  return (dng_rows + row_step - 1) / row_step;
+}
+
 int ftw_look_begin(ftw* w, int frame, const unsigned char* head, size_t head_n,
                    size_t file_n, int long_edge) {
   ft_dng_header h;
   editor_look* l;
   ft_err e;
   uint32_t dw, dh, pw, ph, big;
-  double scale;
+  double scale, look_ppi = 0;
+  long row_step;
   ftw_look_end(w);
   if(!choose_print_emulsion(w)) return -1;
   if(long_edge < 16) return fail(w, "look: too small");
@@ -2972,60 +2977,92 @@ int ftw_look_begin(ftw* w, int frame, const unsigned char* head, size_t head_n,
     return fail(w, "look: not 16-bit RGB rows");
   big = h.columns > h.rows ? h.columns : h.rows;
   scale = (double)long_edge / big;
-  ft_get_resized_size(h.columns, h.rows, scale > 1 ? 1 : scale, &dw, &dh);
+  if(scale < 1 && h.ppi > 0) {
+    look_ppi = qx_dust_measured_ppi_for_a_look(h.ppi, h.ppi * scale);
+    scale = look_ppi / h.ppi;
+  }
+  if(scale >= 1) {
+    scale = 1;
+    look_ppi = h.ppi;
+  }
+  ft_get_resized_size(h.columns, h.rows, scale, &dw, &dh);
   ft_get_print_proxy_size(h.columns, h.rows, &pw, &ph);
+  row_step = (long)h.rows / (long)dh;
+  if(row_step < 1) row_step = 1;
   l = calloc(1, sizeof *l);
   if(!l) return fail(w, "out of memory");
   l->frame = frame;
-  l->dng_rows = (long)h.rows;
+  l->dng_rows_read = count_rows_read_one_in((long)h.rows, row_step);
   l->dng_columns = (int)h.columns;
   l->look_width = (int)dw;
   l->look_height = (int)dh;
   ft_init_image(&l->resized[COPY_AS_SCANNED]);
   ft_init_image(&l->resized[COPY_DUST_REMOVED]);
-  if(box_begin(&l->copy[COPY_AS_SCANNED], l->dng_rows, l->dng_columns,
+  if(box_begin(&l->copy[COPY_AS_SCANNED], l->dng_rows_read, l->dng_columns,
                l->look_width, l->look_height) ||
-     box_begin(&l->copy[COPY_DUST_REMOVED], l->dng_rows, l->dng_columns,
+     box_begin(&l->copy[COPY_DUST_REMOVED], l->look_height, l->look_width,
                l->look_width, l->look_height) ||
-     box_begin(&l->balance_boxes, l->dng_rows, l->dng_columns, (int)pw,
+     box_begin(&l->balance_boxes, l->dng_rows_read, l->dng_columns, (int)pw,
                (int)ph)) {
     look_free(l);
     return fail(w, "out of memory");
   }
   w->look = l;
   snprintf(w->text, sizeof w->text,
-           "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u\nwidth=%d\n"
-           "height=%d\n",
+           "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u\nrow_step=%ld\n"
+           "width=%d\nheight=%d\nlook_ppi=%g\n",
            (unsigned)h.rows, (unsigned)h.columns,
-           (unsigned long long)h.data_offset, (unsigned)h.row_bytes,
-           l->look_width, l->look_height);
+           (unsigned long long)h.data_offset, (unsigned)h.row_bytes, row_step,
+           l->look_width, l->look_height, look_ppi);
   return 0;
 }
 
 int ftw_look_rows(ftw* w, int cleaned, const unsigned char* rows, size_t n) {
   editor_look* l = w->look;
   look_copy c = cleaned ? COPY_DUST_REMOVED : COPY_AS_SCANNED;
+  box_average* b;
   size_t row_bytes, count;
   if(!l) return fail(w, "look: none begun");
+  b = &l->copy[c];
   ft_free_image(&l->resized[c]);
   ft_init_image(&l->resized[c]);
   l->resized_long_edge[c] = 0;
   if(!rows && !n) {
-    box_reset(&l->copy[c]);
+    box_reset(b);
     if(c == COPY_AS_SCANNED) {
       box_reset(&l->balance_boxes);
       l->balance_measured_for = NO_BALANCE;
     }
-    return (int)l->dng_rows;
+    return (int)b->dng_rows;
   }
-  row_bytes = (size_t)l->dng_columns * FT_DNG_STREAM_PIXEL_BYTES;
+  row_bytes = (size_t)b->dng_columns * FT_DNG_STREAM_PIXEL_BYTES;
   if(n % row_bytes || !rows) return fail(w, "look: not whole rows");
   count = n / row_bytes;
-  if(add_dng_rows_to_boxes(&l->copy[c], rows, count) ||
+  if(add_dng_rows_to_boxes(b, rows, count) ||
      (c == COPY_AS_SCANNED &&
       add_dng_rows_to_boxes(&l->balance_boxes, rows, count)))
     return fail(w, "out of memory");
-  return (int)(l->dng_rows - l->copy[c].dng_rows_in);
+  return (int)(b->dng_rows - b->dng_rows_in);
+}
+
+int ftw_look_scanned_dng_rows(ftw* w) {
+  editor_look* l = w->look;
+  const ft_image* im;
+  size_t k, n;
+  if(!l) return fail(w, "look: none begun");
+  if(l->copy[COPY_AS_SCANNED].dng_rows_in < l->dng_rows_read)
+    return fail(w, "look: the rows still to come");
+  im = &l->copy[COPY_AS_SCANNED].image;
+  n = (size_t)im->width * im->height * 3;
+  out_reset(w);
+  if(out_room(w, 2 * n)) return fail(w, "out of memory");
+  for(k = 0; k < n; k++)
+    ft_write_little_endian16(w->out + 2 * k,
+                             ft_quantise_dng_sample(im->pixels[k]));
+  w->nout = 2 * n;
+  snprintf(w->text, sizeof w->text, "columns=%u\nrows=%u\n",
+           (unsigned)im->width, (unsigned)im->height);
+  return 0;
 }
 
 static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
@@ -3034,11 +3071,11 @@ static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
   const ft_cmyd no_clicks = {0, 0, 0, 0};
   const ft_emulsion* em;
   if(!l) return fail(w, "look: none begun");
-  if(l->copy[c].dng_rows_in < l->dng_rows)
+  if(l->copy[c].dng_rows_in < l->copy[c].dng_rows)
     return fail(w, c == COPY_DUST_REMOVED
                      ? "look: the cleaned rows still to come"
                      : "look: the rows still to come");
-  if(l->balance_boxes.dng_rows_in < l->dng_rows)
+  if(l->balance_boxes.dng_rows_in < l->balance_boxes.dng_rows)
     return fail(w, "look: the rows as scanned still to come (its balance)");
   if(long_edge < 16) return fail(w, "display: too small");
   if(!(em = choose_print_emulsion(w))) return -1;

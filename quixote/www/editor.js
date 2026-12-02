@@ -142,7 +142,8 @@ function edButtons() {
 async function edOpen(id, n) {
   edBuild();
   await edFlush();
-  const openGeneration = ++edLatestOpen;
+  const openGeneration = ++edLatestOpen,
+    openStartedAt = performance.now();
   await ft("lookEnd").catch(() => {});
   ed = { id, n, openGeneration, scan: null, frame: null, rawFile: null, layout: null, ready: false, dustState: "", compare: false };
   $("ed").hidden = false;
@@ -185,21 +186,21 @@ async function edOpen(id, n) {
     if (openGeneration !== edLatestOpen) return;
     ed.rawFile = raw;
     ed.layout = b;
-    let done;
-    if (f.dust) ed.dustState = "busy";
-    try {
-      done = await edRead(openGeneration, true, f.dust);
-      if (f.dust) ed.dustState = "ok";
-    } catch (e) {
-      if (!f.dust || openGeneration !== edLatestOpen) throw e;
-      ed.dustState = e.message;
-      await ft("lookRows", 0, null);
-      done = await edRead(openGeneration, true, false);
+    if (!(await edReadScanned(openGeneration)) || openGeneration !== edLatestOpen) return;
+    if (f.dust) {
+      ed.dustState = "busy";
+      try {
+        if (!(await edClean(openGeneration))) return;
+        ed.dustState = "ok";
+      } catch (e) {
+        if (openGeneration !== edLatestOpen) return;
+        ed.dustState = e.message;
+      }
     }
-    if (openGeneration !== edLatestOpen || !done) return;
     ed.ready = true;
-    edSay(ed.dustState === "ok" ? "dust removed" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "")
-      : f.dust ? "dust removal: " + ed.dustState : "", f.dust && ed.dustState !== "ok");
+    const openedIn = " (opened in " + ((performance.now() - openStartedAt) / 1000).toFixed(1) + " s" + (b.lookPpi ? " at " + b.lookPpi + " ppi" : "") + ")";
+    edSay((ed.dustState === "ok" ? "dust removed" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "")
+      : f.dust ? "dust removal: " + ed.dustState : "") + openedIn, f.dust && ed.dustState !== "ok");
   } catch (e) {
     if (openGeneration !== edLatestOpen) return;
     if (ed.dustState === "busy") ed.dustState = e.message;
@@ -212,34 +213,50 @@ function edRecipe() {
   return { frame: ed.n, stock: ed.scan.stock, look: ed.scan.look, cmyd: ed.frame.cmyd.slice(),
            rotate: ed.frame.rotate, job: ed.scan.job || ed.scan.detected, edge: ED_LOOK_LONG_SIDE_PX };
 }
-async function edRead(openGeneration, intoScannedLook, intoCleanedLook) {
+async function edReadRowsOneIn(rowStep, firstKeptRow, keptRowCount) {
   const layout = ed.layout,
-    rawFile = ed.rawFile,
-    frame = ed.frame;
-  let cleaner = null;
-  if (intoCleanedLook) {
-    if (layout.rowBytes !== layout.columns * 6)
-      throw new Error(frame.raw.file + ": rows of " + layout.rowBytes + " bytes; dust removal reads 16-bit RGB");
-    edSay("dust removal: starting the GPU");
-    cleaner = await dustCleaner(layout.columns, layout.rows, frame.ppi || ed.scan.ppi);
-    await ft("lookRows", 1, null);
+    at = (keptRow) => layout.data + keptRow * rowStep * layout.rowBytes;
+  if (rowStep === 1)
+    return new Uint8Array(await ed.rawFile.slice(at(firstKeptRow), at(firstKeptRow) + keptRowCount * layout.rowBytes).arrayBuffer());
+  const rows = [];
+  for (let k = firstKeptRow; k < firstKeptRow + keptRowCount; k++)
+    rows.push(ed.rawFile.slice(at(k), at(k) + layout.rowBytes).arrayBuffer());
+  const band = new Uint8Array(keptRowCount * layout.rowBytes);
+  (await Promise.all(rows)).forEach((r, k) => band.set(new Uint8Array(r), k * layout.rowBytes));
+  return band;
+}
+async function edReadScanned(openGeneration) {
+  const layout = ed.layout,
+    frame = ed.frame,
+    keptRows = Math.ceil(layout.rows / layout.rowStep);
+  for (let kept = 0; kept < keptRows; kept += ED_DNG_ROWS_PER_BAND) {
+    if (openGeneration !== edLatestOpen) return false;
+    const count = Math.min(ED_DNG_ROWS_PER_BAND, keptRows - kept),
+      band = await edReadRowsOneIn(layout.rowStep, kept, count);
+    if (band.length !== count * layout.rowBytes) throw new Error(frame.raw.file + " ended before its last row");
+    await ft.t("lookRows", [band.buffer], 0, band);
+    edSay("reading " + frame.raw.file + " " + Math.floor((100 * (kept + count)) / keptRows) + " %");
   }
+  return true;
+}
+async function edClean(openGeneration) {
+  const look = await ft("lookScannedRows"),
+    rowBytes = look.columns * 6;
+  edSay("dust removal: starting the GPU");
+  const cleaner = await dustCleaner(look.columns, look.count, ed.layout.lookPpi);
+  await ft("lookRows", 1, null);
   try {
-    for (let row = 0; row < layout.rows; row += ED_DNG_ROWS_PER_BAND) {
+    for (let row = 0; row < look.count; row += ED_DNG_ROWS_PER_BAND) {
       if (openGeneration !== edLatestOpen) return false;
-      const at = layout.data + row * layout.rowBytes,
-        want = Math.min(ED_DNG_ROWS_PER_BAND, layout.rows - row) * layout.rowBytes,
-        band = new Uint8Array(await rawFile.slice(at, at + want).arrayBuffer());
-      if (band.length !== want) throw new Error(frame.raw.file + " ended before its last row");
-      const rows = cleaner ? await cleaner.pushCopyOf(band) : null;
-      if (intoScannedLook) await ft.t("lookRows", [band.buffer], 0, band);
-      if (rows && rows.length) await ft.t("lookRows", [rows.buffer], 1, rows);
-      edSay((cleaner ? (dustGpuAdapterName ? "dust removal on " + dustGpuAdapterName + ", " : "dust removal, ") : "") + "reading " +
-            frame.raw.file + " " + Math.floor((100 * (row + want / layout.rowBytes)) / layout.rows) + " %");
+      const band = look.rows.slice(row * rowBytes, Math.min(look.count, row + ED_DNG_ROWS_PER_BAND) * rowBytes),
+        cleaned = await cleaner.pushCopyOf(band);
+      if (cleaned.length) await ft.t("lookRows", [cleaned.buffer], 1, cleaned);
+      edSay("dust removal" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "") + " " +
+            Math.floor((100 * Math.min(look.count, row + ED_DNG_ROWS_PER_BAND)) / look.count) + " %");
     }
-    if (cleaner) cleaner.end();
+    cleaner.end();
   } finally {
-    if (cleaner) cleaner.free();
+    cleaner.free();
   }
   return true;
 }
@@ -338,7 +355,7 @@ async function edDust(on) {
     ed.dustState = "busy";
     const drawn = edCtrls();
     try {
-      if (!(await edRead(openGeneration, false, true))) return;
+      if (!(await edClean(openGeneration))) return;
       ed.dustState = "ok";
       edSay("dust removed" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : ""));
     } catch (e) {

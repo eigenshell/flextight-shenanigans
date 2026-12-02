@@ -71,6 +71,18 @@ static void write_like_js_string_of_number(double number,
   }
 }
 
+double qx_dust_measured_ppi_for_a_look(double scan_ppi, double wanted_ppi) {
+  size_t count = sizeof MEASURED_PPIS / sizeof MEASURED_PPIS[0];
+  double chosen = 0;
+  for(size_t n = 0; n < count; n++) {
+    double measured = MEASURED_PPIS[n];
+    if(measured <= wanted_ppi && measured <= scan_ppi) chosen = measured;
+  }
+  if(chosen > 0) return chosen;
+  if(MEASURED_PPIS[0] <= scan_ppi) return MEASURED_PPIS[0];
+  return scan_ppi;
+}
+
 int qx_dust_plan_check(int32_t frame_columns, int32_t frame_rows,
                        double scan_ppi, ft_err* error) {
   if(frame_columns < QX_DUST_SMALLEST_FRAME_SIDE_PIXELS ||
