@@ -1986,6 +1986,25 @@ def test_page_library_viewer_leaves_a_newer_scan_and_the_rest_alone(libviewer):
             "out/01.jpg", "out/thumbs/01.jpg", "scan.json")]
 
 
+@needs_chrome
+def test_page_library_viewer_reads_raws_android_chrome_hides_via_the_older_picker(
+        libviewer):
+    a = libviewer[0]["android"]
+    assert a["beforeRawsShown"] is False
+    assert "Chrome on Android" not in a["beforeSay"]
+    hidden = tiles_by_frame(a["hidden"]["tiles"], "2026-11-26_001")
+    assert {n: f["state"] for n, f in hidden.items()
+            if f["state"] != "not scanned"} == {
+        n: "raw missing" for n in (1, 2, 4, 5, 6)}
+    assert "Chrome on Android hides .dng" in a["hidden"]["say"]
+    assert a["picked"]["tiles"] == a["before"]
+    assert "Chrome on Android" not in a["picked"]["say"]
+    f2 = tiles_by_frame(a["rendered"], "2026-11-26_001")[2]
+    assert (f2["state"], f2["act"]) == ("rendered", "Render again")
+    assert f2["say"] == \
+        "rendered out/02.jpg with libft " + LIBFT_VERSION_LITERAL
+
+
 def check_live_jpeg(jpg):
     assert jpg[:2] == b"\xff\xd8" and jpg[-2:] == b"\xff\xd9"
     assert exif_orientation(jpg) in (2, 4, 5, 7)

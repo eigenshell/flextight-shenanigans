@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Raws on Chrome for Android
+
+- Chrome on Android hides .dng files from the page's folder access, so
+  the library showed every frame as raw missing. Where the browser
+  refuses .dng names (only there: desktop browsers are unchanged), the
+  Library tab says so and offers Open raws: choose the library folder with it once
+  per visit and the raws are read from there (on the phone, nothing is
+  uploaded). Renders are written to out/ as before.
+
 ### Noise reduction on the preview
 
 - The review's preview shows each frame's noise reduction: the same

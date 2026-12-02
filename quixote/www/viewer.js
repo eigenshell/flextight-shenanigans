@@ -21,12 +21,25 @@ async function libView() {
     m.innerHTML =
       '<section><h2><em>L</em>Library</h2><div class="row"><span id="vw-say" class="note"></span>' +
       '<button id="vw-allow" hidden>Allow access</button>' +
+      '<button id="vw-raws" hidden>Open raws</button>' +
+      '<input id="vw-raws-picker" type="file" webkitdirectory multiple hidden>' +
       '<button id="vw-again">Read the folder again</button></div></section><div id="vw-scans"></div>';
     $("vw-allow").onclick = async () => {
       await libPermission(true);
       await vwShow();
     };
     $("vw-again").onclick = () => vwShow();
+    $("vw-raws").onclick = () => $("vw-raws-picker").click();
+    $("vw-raws-picker").onchange = async () => {
+      const picker = $("vw-raws-picker"),
+        kept = libKeepFilesPickedWithoutFolderAccess(picker.files);
+      picker.value = "";
+      await vwShow();
+      if (!kept) {
+        $("vw-say").textContent = "Open raws: no scans folder in what was chosen: choose the library folder itself";
+        $("vw-say").classList.add("err");
+      }
+    };
   }
   await vwShow();
 }
@@ -50,6 +63,7 @@ async function vwShow() {
     try {
       if (!vw.libftVersion) vw.libftVersion = await ft("version");
       listing = await libScans();
+      listing.dngNamesRefused = await libFolderAccessRefusesDngNames(lib.dir);
     } catch (e) {
       listing = null;
       say.textContent = "library: " + libErr(e);
@@ -66,8 +80,15 @@ async function vwShow() {
     }
     return;
   }
-  const readOnly = lib.state === "newer";
+  const readOnly = lib.state === "newer",
+    someNamedFilesHidden = !libFilesPickedWithoutFolderAccess.size && listing.dngNamesRefused &&
+      listing.scans.some((s) => s.namedFilesNotListed);
+  $("vw-raws").hidden = !someNamedFilesHidden;
   say.textContent = "library: " + lib.dir.name + " · " + listing.scans.length + " scans" +
+    (someNamedFilesHidden
+      ? " · files the scans name are not in the folder as this browser shows it (Chrome on Android hides .dng" +
+        " files): Open raws, then choose the library folder, reads them"
+      : "") +
     (readOnly ? " · " + lib.why + ": read only, nothing is rendered or written" : "") +
     (listing.unknown.length ? " · not scans (left as they are): " + listing.unknown.join(", ") : "");
   say.classList.toggle("err", readOnly);
@@ -214,7 +235,7 @@ async function vwRenderNow(id, n, tell) {
     const dir = await vwScanDir(id),
       file = async (path) => {
         try {
-          return await (await libFileAt(dir, path)).getFile();
+          return await libScanFile(id, dir, path);
         } catch (e) {
           throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)), { cause: e });
         }

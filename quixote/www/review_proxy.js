@@ -18,9 +18,9 @@ async function proxyWrite(s) {
 async function replaceTheEndedStreamsProxyWithTheScans(s) {
   if (!openScan.proxy) return proxyWrite(s);
   try {
-    const d = await scanDirs(s),
-      i = openScan.proxy.lastIndexOf("/"),
-      f = await (await d.raw.getFileHandle(openScan.proxy.slice(i + 1))).getFile();
+    await scanDirs(s);
+    const scanDir = await (await lib.dir.getDirectoryHandle("scans")).getDirectoryHandle(s),
+      f = await libScanFile(s, scanDir, openScan.proxy);
     await ft("proxyLoad", new Uint8Array(await f.arrayBuffer()));
   } catch (e) {
     st(openScan.proxy + ": " + libErr(e) + ": the balance is the new preview's", 1);

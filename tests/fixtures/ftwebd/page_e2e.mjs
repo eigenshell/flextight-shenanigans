@@ -1704,6 +1704,38 @@ async function libviewer(out) {
   out.back.scan = await ev(scanText("2026-11-26_001"));
   out.newer = await ev(scanText("2026-11-26_003"));
   out.calls = await ev("window.__calls");
+  await androidHidesDngs(out.android = {});
+}
+const HIDE_DNGS_AS_ANDROID_CHROME_DOES = `(()=>{const D=FileSystemDirectoryHandle.prototype,en=D.entries,gf=D.getFileHandle;
+  window.__entriesAsListed=en;D.entries=async function*(){for await(const e of en.call(this))if(!e[0].endsWith(".dng"))yield e};
+  D.getFileHandle=function(n,o){if(n.endsWith(".dng"))return Promise.reject(new TypeError("Name is not allowed."));
+    return gf.call(this,n,o)}})()`;
+const PICK_THE_LIBRARY_WITH_THE_OLDER_PICKER = `(async()=>{const files=[];
+  const walk=async(d,at)=>{for await(const [n,h] of __entriesAsListed.call(d)){
+    if(h.kind==="directory"){await walk(h,at+n+"/");continue}
+    const f=await h.getFile();Object.defineProperty(f,"webkitRelativePath",{value:at+n});files.push(f)}};
+  await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("lib"),"lib/");
+  const i=document.getElementById("vw-raws-picker");
+  Object.defineProperty(i,"files",{value:files,configurable:true});i.dispatchEvent(new Event("change"))})()`;
+const VW_FRAME_STATE_IS = (id, n, state) =>
+  `document.querySelector('#lib .vw-scan[data-id="${id}"] figure[data-n="${n}"]').dataset.state===${JSON.stringify(state)}`;
+const VW_RAWS_SHOWN = '!document.getElementById("vw-raws").hidden';
+async function androidHidesDngs(out) {
+  out.before = await ev(TILES);
+  out.beforeRawsShown = await ev(VW_RAWS_SHOWN);
+  out.beforeSay = await ev('document.getElementById("vw-say").textContent');
+  await ev(HIDE_DNGS_AS_ANDROID_CHROME_DOES);
+  await ev('document.getElementById("vw-again").click()');
+  await until(VW_DRAWN(3) + "&&" + VW_RAWS_SHOWN + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "raw missing"),
+              "the raws hidden", 30000);
+  out.hidden = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
+  await ev(PICK_THE_LIBRARY_WITH_THE_OLDER_PICKER);
+  await until(VW_DRAWN(3) + "&&!(" + VW_RAWS_SHOWN + ")&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "rendered"),
+              "the raws read from the older picker", 30000);
+  out.picked = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
+  await vwClick("2026-11-26_001", 2);
+  await until(VW_DRAWN(3), "drawn after the render from picked raws", 30000);
+  out.rendered = await ev(TILES);
 }
 
 async function dustpv(out) {
