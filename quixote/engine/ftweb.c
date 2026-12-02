@@ -31,6 +31,7 @@
 #include "ft_jpeg.h"
 #include "ft_microcode.h"
 #include "ft_noise_model.h"
+#include "ft_nr_backend.h"
 #include "ft_nr_stream.h"
 #include "ft_output.h"
 #include "ft_paper.h"
@@ -184,6 +185,8 @@ typedef struct {
   int frame;
   ft_image image;
   ft_image dust_removed;
+  ft_image noise_reduced;
+  ft_look_detail noise_reduced_for;
   ft_image stats_proxy;
   balance_key balance_measured_for;
   ft_print_roll balance_roll;
@@ -225,6 +228,8 @@ struct ftw {
   int detector_frames_taken;
   ft_axes stream_axes;
   flat_field stream_flat;
+  int stream_has_noise_profile;
+  double stream_noise_profile[6];
   float* last_two_flat_lines;
   long stream_raw_lines_in;
   float* stream_rows;
@@ -285,6 +290,9 @@ static void keep_only_the_base(ft_job* j);
 static int recut_edited(ftw* w, int frame, ft_err* e);
 static void drop_preview_frame(ftw* w, int frame);
 static int refuse_open_preview(ftw* w);
+static int has_cal_noise_profile(const unsigned short* cal, size_t lines,
+                                 long px, double profile[6]);
+static ft_look_detail frame_detail_or_share_default(const ftw* w, int frame);
 
 static int fail(ftw* w, const char* msg) {
   snprintf(w->err, sizeof w->err, "%s", msg);
@@ -358,13 +366,17 @@ ftw* ftw_new(void) {
   return w;
 }
 
+static void preview_frame_free(preview_frame* p) {
+  ft_free_image(&p->image);
+  ft_free_image(&p->dust_removed);
+  ft_free_image(&p->noise_reduced);
+  ft_free_image(&p->stats_proxy);
+}
+
 static void preview_free(ftw* w) {
   int i;
-  for(i = 0; i < w->preview_frame_count; i++) {
-    ft_free_image(&w->preview_frames[i].image);
-    ft_free_image(&w->preview_frames[i].dust_removed);
-    ft_free_image(&w->preview_frames[i].stats_proxy);
-  }
+  for(i = 0; i < w->preview_frame_count; i++)
+    preview_frame_free(&w->preview_frames[i]);
   w->preview_frame_count = 0;
 }
 
@@ -1686,6 +1698,7 @@ static cut_result cut_preview_frame(const float* aligned_rows, int line_count,
   co.crop_along_height_lines = (int)(l1 - l0);
   ft_init_image(&cut->image);
   ft_init_image(&cut->dust_removed);
+  ft_init_image(&cut->noise_reduced);
   ft_init_image(&cut->stats_proxy);
   if(ft_crop_and_orient(aligned_rows, line_count, pixels_per_line, &co,
                         &cut->image, e) ||
@@ -1745,8 +1758,41 @@ static int measure_preview_frame_balance_once(ftw* w, const ft_emulsion* em,
   return 0;
 }
 
+static const ft_image* choose_preview_pixels(ftw* w, preview_frame* p) {
+  const ft_image* src = p->dust_removed.pixels ? &p->dust_removed : &p->image;
+  ft_look_detail d = frame_detail_or_share_default(w, p->frame);
+  size_t count = (size_t)src->width * src->height * 3, scratch_bytes;
+  ft_image reduced;
+  void* scratch;
+  if(!w->stream_has_noise_profile || !(d.nr_sensor_sigmas > 0)) return src;
+  if(p->noise_reduced.pixels &&
+     p->noise_reduced_for.nr_sensor_sigmas == d.nr_sensor_sigmas &&
+     p->noise_reduced_for.nr_chroma_times_sensor == d.nr_chroma_times_sensor)
+    return &p->noise_reduced;
+  ft_free_image(&p->noise_reduced);
+  scratch_bytes = ft_get_noise_reduction_scratch_bytes(src->width, src->height);
+  scratch = scratch_bytes ? malloc(scratch_bytes) : NULL;
+  reduced = *src;
+  reduced.pixels = malloc(count * sizeof *reduced.pixels);
+  if(!reduced.pixels || (scratch_bytes && !scratch)) {
+    free(scratch);
+    ft_free_image(&reduced);
+    fail(w, "out of memory");
+    return NULL;
+  }
+  memcpy(reduced.pixels, src->pixels, count * sizeof *reduced.pixels);
+  ft_reduce_sensor_noise(
+    reduced.pixels, src->width, src->height, w->stream_noise_profile,
+    d.nr_sensor_sigmas, d.nr_sensor_sigmas * d.nr_chroma_times_sensor, scratch);
+  free(scratch);
+  p->noise_reduced = reduced;
+  p->noise_reduced_for = d;
+  return &p->noise_reduced;
+}
+
 int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
   const ft_emulsion* em;
+  const ft_image* src;
   ft_image d;
   int i, rc;
   for(i = 0; i < w->preview_frame_count && w->preview_frames[i].frame != frame;
@@ -1756,11 +1802,8 @@ int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
   if(long_edge < 16) return fail(w, "display: too small");
   if(!(em = choose_print_emulsion(w)) ||
      measure_preview_frame_balance_once(w, em, i) ||
-     resize_to_long_edge_never_up(w,
-                                  w->preview_frames[i].dust_removed.pixels
-                                    ? &w->preview_frames[i].dust_removed
-                                    : &w->preview_frames[i].image,
-                                  long_edge, &d))
+     !(src = choose_preview_pixels(w, &w->preview_frames[i])) ||
+     resize_to_long_edge_never_up(w, src, long_edge, &d))
     return -1;
   rc = out_print_rgba(w, em, &w->preview_frames[i].balance_roll,
                       &w->preview_frames[i].balance_frame,
@@ -1807,6 +1850,7 @@ int ftw_preview_dust(ftw* w, int frame, const unsigned char* rows, size_t n) {
   if(i < 0) return -1;
   p = &w->preview_frames[i];
   ft_free_image(&p->dust_removed);
+  ft_free_image(&p->noise_reduced);
   if(!rows) return 0;
   count = (size_t)p->image.width * p->image.height * 3;
   if(n != 2 * count) return fail(w, "dust: not the frame's rows");
@@ -3166,6 +3210,9 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
     stream_free(w);
     return -1;
   }
+  w->stream_has_noise_profile =
+    has_cal_noise_profile(cal, cal_n / ((size_t)px * RAW_BYTES_PER_PIXEL), px,
+                          w->stream_noise_profile);
   ft_get_preview_axes(pm, f->first_pixel, &w->stream_axes);
   if(ft_init_stream_detector(&w->stream_detector, &w->stream_axes, (int)px,
                              film, h, &e)) {
@@ -3338,9 +3385,7 @@ static int recut_stream_frame(ftw* w, int frame, ft_err* e) {
       k++);
   if(w->stream == NO_STREAM || i == (int)w->base_job.frame_count) return 0;
   if(k < w->preview_frame_count) {
-    ft_free_image(&w->preview_frames[k].image);
-    ft_free_image(&w->preview_frames[k].dust_removed);
-    ft_free_image(&w->preview_frames[k].stats_proxy);
+    preview_frame_free(&w->preview_frames[k]);
   } else if(w->preview_frame_count < FT_MAX_FRAMES_PER_STRIP) {
     k = w->preview_frame_count;
   } else {
@@ -3370,9 +3415,7 @@ static void drop_preview_frame(ftw* w, int frame) {
   for(k = 0; k < w->preview_frame_count && w->preview_frames[k].frame != frame;
       k++);
   if(k == w->preview_frame_count) return;
-  ft_free_image(&w->preview_frames[k].image);
-  ft_free_image(&w->preview_frames[k].dust_removed);
-  ft_free_image(&w->preview_frames[k].stats_proxy);
+  preview_frame_free(&w->preview_frames[k]);
   for(; k + 1 < w->preview_frame_count; k++)
     w->preview_frames[k] = w->preview_frames[k + 1];
   w->preview_frame_count--;

@@ -23,8 +23,10 @@ function nrSet(n, on) {
     return;
   }
   nrs[n] = Object.assign({}, on ? NR_ON : NR_OFF);
+  pvNrErr.delete(n);
   scanSave();
   frameCtrls(n);
+  redraw();
   const jpegMadeTheOtherWay = e && e.raw && e.out && !sameDetail(e.out.detail, nrs[n]);
   if (jpegMadeTheOtherWay) outRender(openScanId, n);
 }
