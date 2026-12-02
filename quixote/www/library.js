@@ -66,12 +66,43 @@ function pathsScanJsonNames(scan) {
   for (const f of scan.frames) if (f.out) paths.push(f.out.file, f.out.thumb);
   return paths.filter((p) => typeof p === "string" && p);
 }
-async function addNamedFilesAndroidChromeLeavesOutOfListings(dir, scan, files) {
+const libFilesPickedWithoutFolderAccess = new Map();
+function libKeepFilesPickedWithoutFolderAccess(fileList) {
+  libFilesPickedWithoutFolderAccess.clear();
+  for (const file of fileList) {
+    const parts = (file.webkitRelativePath || file.name).split("/"),
+      scansAt = parts.indexOf("scans");
+    if (scansAt >= 0) libFilesPickedWithoutFolderAccess.set(parts.slice(scansAt).join("/"), file);
+  }
+  return libFilesPickedWithoutFolderAccess.size;
+}
+async function libFolderAccessRefusesDngNames(dir) {
+  try {
+    await dir.getFileHandle("any.dng");
+    return false;
+  } catch (e) {
+    return e.name === "TypeError";
+  }
+}
+const libPickedFileAt = (id, path) => libFilesPickedWithoutFolderAccess.get("scans/" + id + "/" + path) || null;
+async function libScanFile(id, dir, path) {
+  try {
+    return await (await libFileAt(dir, path)).getFile();
+  } catch (e) {
+    const picked = libPickedFileAt(id, path);
+    if (picked) return picked;
+    throw e;
+  }
+}
+function addNamedFilesTheListingHidesFromThePickedOnes(id, scan, files) {
+  let hiddenAndNotPicked = false;
   for (const path of pathsScanJsonNames(scan))
     if (!files.has(path)) {
-      const handle = await libFileAt(dir, path).catch(() => null);
-      if (handle) files.set(path, handle);
+      const picked = libPickedFileAt(id, path);
+      if (picked) files.set(path, { kind: "file", getFile: async () => picked });
+      else hiddenAndNotPicked = true;
     }
+  return hiddenAndNotPicked;
 }
 const libText = async (fileHandle) => (await fileHandle.getFile()).text();
 async function libWrite(dir, name, text) {
@@ -150,6 +181,7 @@ async function libPick() {
   }
   libAskPersistentStorage();
   lib.dir = dir;
+  libFilesPickedWithoutFolderAccess.clear();
   return libRefresh();
 }
 async function libCreateOnClick() {
@@ -224,7 +256,7 @@ async function scanLook(id, dir) {
   look.why = engineState.why;
   if (engineState.state !== "ok") return look;
   look.scan = engineState.scan;
-  await addNamedFilesAndroidChromeLeavesOutOfListings(dir, engineState.scan, files);
+  look.namedFilesNotListed = addNamedFilesTheListingHidesFromThePickedOnes(id, engineState.scan, files);
   const sizes = new Map();
   for (const f of engineState.scan.frames)
     if (f.raw && files.has(f.raw.file) && !sizes.has(f.raw.file))
