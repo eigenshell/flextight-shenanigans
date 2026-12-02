@@ -118,6 +118,7 @@ int ftw_look_begin(ftw* w, int frame, const unsigned char* head,
                    size_t head_bytes, size_t file_bytes, int long_edge_px);
 int ftw_look_rows(ftw* w, int is_cleaned_copy,
                   const unsigned char* dng_rows_or_null, size_t rows_bytes);
+int ftw_look_scanned_dng_rows(ftw* w);
 int ftw_look_print(ftw* w, int is_cleaned_copy, int long_edge_px, int* width_px,
                    int* height_px);
 int ftw_look_print_base(ftw* w, int long_edge_px, int* width_px,

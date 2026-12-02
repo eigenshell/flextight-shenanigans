@@ -13,6 +13,8 @@
 #define QX_DUST_SUB_BAND_ROWS 128
 #define QX_DUST_SMALLEST_FRAME_SIDE_PIXELS 64
 
+double qx_dust_measured_ppi_for_a_look(double scan_ppi, double wanted_ppi);
+
 int qx_dust_plan_check(int32_t frame_columns, int32_t frame_rows,
                        double scan_ppi, ft_err* error);
 

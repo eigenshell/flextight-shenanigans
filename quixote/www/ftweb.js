@@ -386,8 +386,8 @@ const ops = {
       withPut([proxy], (p, n) => lookOk(X.ftw_proxy_load(lookEngine, p, n)));
       withPut([dngHead], (p, n) => lookOk(X.ftw_look_begin(lookEngine, recipe.frame, p, n, dngSizeBytes, recipe.edge)));
       const k = fieldsOf(lookEngine);
-      return { rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes,
-               width: k.width, height: k.height };
+      return { rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes, rowStep: k.row_step,
+               width: k.width, height: k.height, lookPpi: k.look_ppi };
     } catch (e) {
       lookEngineFree();
       throw e;
@@ -396,6 +396,12 @@ const ops = {
   lookSet: recipe => (lookEngineNeed(), lookRecipe(recipe), null),
   lookRows: (intoCleanedCopy, rows) =>
     (lookEngineNeed(), withPut([rows], (p, n) => lookOk(X.ftw_look_rows(lookEngine, intoCleanedCopy ? 1 : 0, p, n)))),
+  lookScannedRows: () => {
+    lookEngineNeed();
+    lookOk(X.ftw_look_scanned_dng_rows(lookEngine));
+    const { bytes: rows, fields: k } = outAndFieldsOf(lookEngine);
+    return { rows, columns: k.columns, count: k.rows };
+  },
   lookPrint: (cleanedCopy, edgePx) => lookPrintOf((p) => X.ftw_look_print(lookEngine, cleanedCopy ? 1 : 0, edgePx, p, p + 4)),
   lookPrintBase: (edgePx) => lookPrintOf((p) => X.ftw_look_print_base(lookEngine, edgePx, p, p + 4)),
   lookEnd: () => (lookEngineFree(), null),
@@ -488,7 +494,7 @@ const ops = {
 
 const ANSWER_BYTES_TRANSFERRED_BY_OP = {
   previewPrint: r => [r.rgba], liveRows: r => [r.rgba], stripPrint: r => [r.rgba], lookPrint: r => [r.rgba],
-  lookPrintBase: r => [r.rgba],
+  lookPrintBase: r => [r.rgba], lookScannedRows: r => [r.rows],
   jpegBegin: r => [r.jpg], jpegLines: r => [r.jpg], jpegEnd: r => [r.jpg],
   renderBegin: r => [r.jpg], renderMeasure: r => [r.jpg], renderRows: r => [r.jpg], renderEnd: r => [r.jpg],
   dngBegin: r => [r.head],
