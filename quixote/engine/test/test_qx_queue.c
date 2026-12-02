@@ -180,7 +180,21 @@ static void test_recover_says_what_ended_while_away_and_the_frames_left(void) {
     "\"keys\":[\"1.1\",\"1.1\",\"1.3\"],\"said\":[\"1.3\"],\"boot\":1,"
     "\"writing\":[[4]],\"led_failed\":[]}",
     "{\"said\":[0],\"text\":\"while away: frame 1 failed (lost)\",\"left\":"
-    "[1,3]}"));
+    "[3]}"));
+}
+
+static void
+test_recover_keeps_a_live_task_busy_past_an_old_record_sharing_its_low_16_id_bits(
+  void) {
+  CHECK(call_gives_exactly(
+    "recover",
+    "{\"frames\":[1],\"dec\":{\"1\":\"confirmed\"},\"landed\":[],"
+    "\"tasks\":[],\"strip\":\"s\",\"q\":{\"boot\":1,\"tasks\":[{\"id\":"
+    "65537,\"strip\":\"s\",\"state\":\"running\",\"frames\":[1]}]},"
+    "\"ring\":[{\"boot\":1,\"id\":1,\"kind\":\"share\",\"frame\":1,"
+    "\"result\":\"done\"}],\"keys\":[\"1.1\"],\"said\":[\"1.1\"],"
+    "\"boot\":1,\"writing\":[],\"led_failed\":[]}",
+    "{\"said\":[],\"text\":\"\",\"left\":[]}"));
 }
 
 static void test_win_files_keep_a_names_last_task_this_run_above_earlier(void) {
@@ -333,6 +347,7 @@ int main(void) {
   test_step_a_preview_ended_while_live_is_not_closed_unseen();
   test_step_stamps_a_wait_only_for_crops_not_seen_waiting();
   test_recover_says_what_ended_while_away_and_the_frames_left();
+  test_recover_keeps_a_live_task_busy_past_an_old_record_sharing_its_low_16_id_bits();
   test_win_files_keep_a_names_last_task_this_run_above_earlier();
   test_window_names_are_w_two_digit_frames_h_8_hex_optional_g();
   test_spool_sweep_keeps_working_and_unwritten_drops_the_rest();

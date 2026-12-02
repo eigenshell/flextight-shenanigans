@@ -257,7 +257,7 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
   memset(records, 0, sizeof records);
   records[0].boot_id = 99;
   records[0].strip_label_hash = 0xE40C292Cu;
-  records[0].task_id_low_16_bits = 7;
+  records[0].task_id = 7;
   records[0].first_frame_or_0 = 3;
   records[0].task_kind = SC_TASK_SHARE;
   records[0].end_state = SC_TASK_DONE;
@@ -265,7 +265,7 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
   records[0].flags = SC_LEDGER_FLAG_ENDED_WHOLE;
   records[1].boot_id = 99;
   records[1].strip_label_hash = 1;
-  records[1].task_id_low_16_bits = 8;
+  records[1].task_id = 8;
   records[1].first_frame_or_0 = 0;
   records[1].task_kind = SC_TASK_PREVIEW;
   records[1].end_state = SC_TASK_STOPPED;
@@ -284,7 +284,7 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
   for(uint32_t index = 0; index < SC_LEDGER_TASKS; index++) {
     records[index].boot_id = UINT32_MAX;
     records[index].strip_label_hash = UINT32_MAX;
-    records[index].task_id_low_16_bits = UINT16_MAX;
+    records[index].task_id = UINT32_MAX;
     records[index].first_frame_or_0 = UINT16_MAX;
     records[index].task_kind = SC_TASK_PREVIEW;
     records[index].end_state = SC_TASK_STOPPED;

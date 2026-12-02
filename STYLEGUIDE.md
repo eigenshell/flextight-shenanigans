@@ -279,6 +279,8 @@ of a failing check rather than working around it.
 | contracts | a Sancho component's seam calls | `sancho/test/contract.sh`, `check-core` |
 | RAM budget | the Pico's static RAM | `tools/ram_budget.py` |
 | sanitizers | memory and UB errors in every C suite | CI `sanitize` |
+| fuzz seeds | Sancho's HTTP, WebSocket, body and flash-record parsers breaking a promise on a known input | `sancho/*/test/fuzz_*.c`, `make -C sancho fuzz-replay` (in `test`) |
+| queue model | the page and Sancho scanning a frame twice or losing one across leave, return and reboot | `tests/tla`, CI `model` |
 
 A correction never becomes a new line of prose in this guide. Either the
 API changes so the mistake can't be written, or a check catches it and its

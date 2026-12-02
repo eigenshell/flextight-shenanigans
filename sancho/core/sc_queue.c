@@ -275,7 +275,7 @@ static void note_ledger_record_locked(const sc_queue* queue,
   memset(record, 0, sizeof *record);
   record->strip_label_hash =
     ft_hash_label(slot->task.strip_label, strlen(slot->task.strip_label));
-  record->task_id_low_16_bits = (uint16_t)(slot->id & UINT16_MAX);
+  record->task_id = slot->id;
   record->first_frame_or_0 = get_first_frame_or_0(slot->task.frames);
   record->task_kind = (uint8_t)slot->task.kind;
   record->end_state = (uint8_t)slot->state;

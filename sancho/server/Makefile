@@ -63,7 +63,7 @@ test/test_http: test/test_http.c http.c http.h $(CHECKED_THREAD) $(LIBSANCHO)
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c \
 		$(CHECKED_THREAD) $(LIBSANCHO) -pthread
 
-PICO_STATIC_RAM_BUDGET_BYTES = 216168
+PICO_STATIC_RAM_BUDGET_BYTES = 216184
 ram-budget: ftwebd
 	python3 ../../tools/ram_budget.py ftwebd \
 		--budget $(PICO_STATIC_RAM_BUDGET_BYTES)

@@ -79,8 +79,6 @@ static bool is_js_strictly_equal(const qx_json* a, const qx_json* b) {
   return false;
 }
 
-static int64_t js_to_int32(double value) { return qx_plan_js_to_int32(value); }
-
 static bool js_includes_number(const qx_json* list, double number) {
   FOR_EACH_MEMBER(m, list) {
     if(is_number(m) &&
@@ -722,18 +720,12 @@ static int32_t write_while_away_text(const void* null_ended_records,
   return 0;
 }
 
-static double low_16_bits_of_task_id(double task_id) {
-  return (double)(js_to_int32(task_id) & 0xffff);
-}
-
-static const qx_json* task_whose_low_16_id_bits_are_the_records_id(
-  const page_facts* page, const qx_json* r) {
+static const qx_json* task_whose_id_is_the_records_id(const page_facts* page,
+                                                      const qx_json* r) {
   const qx_json* r_id = get(r, "id");
   FOR_EACH_MEMBER(t, page->task_map) {
     const qx_json* id = get(t, "id");
-    if(is_number(id) &&
-       is_number(r_id) &&
-       low_16_bits_of_task_id(id->number) == r_id->number) {
+    if(is_number(id) && is_number(r_id) && id->number == r_id->number) {
       return t;
     }
   }
@@ -757,10 +749,9 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
   const qx_json* key = first_of(get(in, "keys"));
   size_t index = 0;
   FOR_EACH_MEMBER(r, ring) {
-    const qx_json* j =
-      is_js_strictly_equal(get(r, "boot"), get(in, "boot"))
-        ? task_whose_low_16_id_bits_are_the_records_id(&page, r)
-        : NULL;
+    const qx_json* j = is_js_strictly_equal(get(r, "boot"), get(in, "boot"))
+                         ? task_whose_id_is_the_records_id(&page, r)
+                         : NULL;
     const qx_json* frame = get(r, "frame");
     bool skip = !is(get(r, "kind"), "share") ||
                 (is_number(frame) &&
@@ -803,11 +794,10 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
       const qx_json* x_id = get(x, "id");
       bool over = false;
       FOR_EACH_MEMBER(r, ring) {
-        over = over ||
-               (is_js_strictly_equal(get(r, "boot"), get(q, "boot")) &&
-                is_number(x_id) &&
-                is_number(get(r, "id")) &&
-                get(r, "id")->number == low_16_bits_of_task_id(x_id->number));
+        over = over || (is_js_strictly_equal(get(r, "boot"), get(q, "boot")) &&
+                        is_number(x_id) &&
+                        is_number(get(r, "id")) &&
+                        get(r, "id")->number == x_id->number);
       }
       busy = busy || !over;
     }

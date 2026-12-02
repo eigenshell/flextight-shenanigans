@@ -1,11 +1,11 @@
 ---------------------------- MODULE QueueRecovery ----------------------------
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Frames, MaxBoots, MaxTasksPerBoot, TaskIdWrap, LedgerSize, MaxAways,
+CONSTANTS Frames, MaxBoots, MaxTasksPerBoot, LedgerIdWrap, LedgerSize, MaxAways,
           PageGuardsRequeueWithOpenJob
 
 Ended(state) == state \in {"done", "failed"}
-LowIdBits(id) == id % TaskIdWrap
+LedgerIdOf(id) == id % LedgerIdWrap
 
 VARIABLES boot, nextId, queue, ledger,
           isPagePresent, written, openJobs, retryable, aways, doneScans
@@ -62,7 +62,7 @@ Finish(task, end) ==
   /\ task \in queue
   /\ task.state = "running"
   /\ queue' = (queue \ {task}) \cup {[task EXCEPT !.state = end]}
-  /\ ledger' = LedgerAfterAdding([boot |-> boot, low |-> LowIdBits(task.id),
+  /\ ledger' = LedgerAfterAdding([boot |-> boot, low |-> LedgerIdOf(task.id),
                                   frame |-> task.frame, end |-> end])
   /\ doneScans' = IF end = "done"
                     THEN [doneScans EXCEPT ![task.frame] = @ + 1]
@@ -114,7 +114,7 @@ IsVanished(job) ==
 
 IsOverByLedger(task) ==
   \E i \in 1..Len(ledger) :
-    ledger[i].boot = boot /\ ledger[i].low = LowIdBits(task.id)
+    ledger[i].boot = boot /\ ledger[i].low = LedgerIdOf(task.id)
 
 IsBusy(f) ==
   \E task \in queue :
