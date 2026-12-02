@@ -1737,6 +1737,9 @@ const PICK_THE_LIBRARY_WITH_THE_OLDER_PICKER = `(async()=>{const files=[];
   await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("lib"),"lib/");
   const i=document.getElementById("vw-raws-picker");
   Object.defineProperty(i,"files",{value:files,configurable:true});i.dispatchEvent(new Event("change"))})()`;
+const PICK_FILES_WITHOUT_THEIR_FOLDERS = `(()=>{const i=document.getElementById("vw-raws-picker");
+  Object.defineProperty(i,"files",{value:[new File(["x"],"01.dng"),new File(["y"],"strip.dng")],configurable:true});
+  i.dispatchEvent(new Event("change"))})()`;
 const VW_FRAME_STATE_IS = (id, n, state) =>
   `document.querySelector('#lib .vw-scan[data-id="${id}"] figure[data-n="${n}"]').dataset.state===${JSON.stringify(state)}`;
 const VW_RAWS_SHOWN = 'document.getElementById("vw-again").textContent==="Read the folder"';
@@ -1756,6 +1759,10 @@ async function androidHidesDngs(out) {
   await until(VW_DRAWN(3) + "&&!(" + VW_RAWS_SHOWN + ")&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "rendered"),
               "the raws read from the older picker", 30000);
   out.picked = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
+  await ev(PICK_FILES_WITHOUT_THEIR_FOLDERS);
+  await until(VW_DRAWN(3) + '&&document.getElementById("vw-say").textContent.startsWith("nothing from this library")',
+              "the second pick refused", 30000);
+  out.repicked = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
   await vwClick("2026-11-26_001", 2);
   await until(VW_DRAWN(3), "drawn after the render from picked raws", 30000);
   out.rendered = await ev(TILES);

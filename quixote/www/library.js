@@ -68,14 +68,18 @@ function pathsScanJsonNames(scan) {
   return paths.filter((p) => typeof p === "string" && p);
 }
 const libFilesPickedWithoutFolderAccess = new Map();
-function libKeepFilesPickedWithoutFolderAccess(fileList) {
-  libFilesPickedWithoutFolderAccess.clear();
+function libKeepFilesPickedWithoutFolderAccess(fileList, scanIds) {
+  let kept = 0;
   for (const file of fileList) {
     const parts = (file.webkitRelativePath || file.name).split("/"),
-      scansAt = parts.indexOf("scans");
-    if (scansAt >= 0) libFilesPickedWithoutFolderAccess.set(parts.slice(scansAt).join("/"), file);
+      scansAt = parts.indexOf("scans"),
+      pickedOneScanFolder = scansAt < 0 && scanIds.includes(parts[0]),
+      path = scansAt >= 0 ? parts.slice(scansAt).join("/") : pickedOneScanFolder ? "scans/" + parts.join("/") : "";
+    if (!path) continue;
+    libFilesPickedWithoutFolderAccess.set(path, file);
+    kept++;
   }
-  return libFilesPickedWithoutFolderAccess.size;
+  return kept;
 }
 async function libFolderAccessRefusesDngNames(dir) {
   try {

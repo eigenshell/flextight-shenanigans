@@ -2036,6 +2036,10 @@ def test_page_library_viewer_reads_raws_android_chrome_hides_via_the_older_picke
     assert "choose this library folder to see the raws" in a["hidden"]["say"]
     assert a["picked"]["tiles"] == a["before"]
     assert "see the raws" not in a["picked"]["say"]
+    assert a["repicked"]["tiles"] == a["before"]
+    assert a["repicked"]["say"] == ("nothing from this library in what was "
+                                    "chosen (2 files): choose the library "
+                                    "folder itself")
     f2 = tiles_by_frame(a["rendered"], "2026-11-26_001")[2]
     assert (f2["state"], f2["act"]) == ("rendered", "")
     assert f2["say"] == \
