@@ -248,18 +248,6 @@ static bool is_js_strictly_equal(const qx_json* a, const qx_json* b) {
   return false;
 }
 
-static bool are_lists_equal_member_by_member(const qx_json* a,
-                                             const qx_json* b) {
-  if(a == NULL || b == NULL) return false;
-  if(a->type != QX_JSON_ARRAY || b->type != QX_JSON_ARRAY) return false;
-  if(a->count != b->count) return false;
-  for(const qx_json *x = a->first, *y = b->first; x != NULL;
-      x = x->next, y = y->next) {
-    if(is_js_strictly_equal(x, y) == false) return false;
-  }
-  return true;
-}
-
 static bool is_text(const qx_json* value, const char* words) {
   return qx_json_string_is(value, words);
 }
@@ -713,36 +701,15 @@ char* qx_library_view_look(const char* text, size_t length, ft_err* error) {
   return grow_take(&out, error);
 }
 
-static bool is_jpeg_recipe_out_of_date(const qx_json* stock,
-                                       const qx_json* look,
-                                       const qx_json* frame) {
-  const qx_json* out = member(frame, "out");
-  const qx_json* out_detail = member(out, "detail");
-  const qx_json* detail = member(frame, "detail");
-  return is_js_strictly_equal(member(out, "stock"), stock) == false ||
-         is_js_strictly_equal(member(out, "look"), look) == false ||
-         are_lists_equal_member_by_member(member(out, "cmyd"),
-                                          member(frame, "cmyd")) == false ||
-         is_js_strictly_equal(member(out, "rotate"), member(frame, "rotate")) ==
-           false ||
-         is_js_strictly_equal(member(out, "dust"), member(frame, "dust")) ==
-           false ||
-         is_js_strictly_equal(member(out_detail, "nr_sensor"),
-                              member(detail, "nr_sensor")) == false ||
-         is_js_strictly_equal(member(out_detail, "nr_chroma"),
-                              member(detail, "nr_chroma")) == false;
-}
-
 typedef enum frame_state {
   FRAME_NOT_SCANNED,
   FRAME_RAW_MISSING,
   FRAME_RAW_CHANGED,
   FRAME_NOT_RENDERED,
-  FRAME_OUT_OF_DATE,
   FRAME_RENDERED
 } frame_state;
 
-static frame_state classify_frame(const qx_json* scan, const qx_json* frame,
+static frame_state classify_frame(const qx_json* frame,
                                   const qx_json* frame_look) {
   if(is_js_truthy(member(frame, "raw")) == false) return FRAME_NOT_SCANNED;
   if(is_text(member(frame_look, "raw"), "missing")) return FRAME_RAW_MISSING;
@@ -750,9 +717,6 @@ static frame_state classify_frame(const qx_json* scan, const qx_json* frame,
     return FRAME_RAW_CHANGED;
   if(is_text(member(frame_look, "out"), "rendered") == false)
     return FRAME_NOT_RENDERED;
-  if(is_jpeg_recipe_out_of_date(member(scan, "stock"), member(scan, "look"),
-                                frame))
-    return FRAME_OUT_OF_DATE;
   return FRAME_RENDERED;
 }
 
@@ -798,54 +762,33 @@ static void grow_frame_size(heap_text* words, const qx_json* scan,
   }
 }
 
+static const char* frame_state_words(frame_state state) {
+  switch(state) {
+    case FRAME_NOT_SCANNED:
+      return "not scanned";
+    case FRAME_RAW_MISSING:
+      return "raw missing";
+    case FRAME_RAW_CHANGED:
+      return "raw changed";
+    case FRAME_NOT_RENDERED:
+      return "not rendered";
+    case FRAME_RENDERED:
+      return "rendered";
+  }
+  return "";
+}
+
 static void write_tile(heap_text* out, const qx_json* scan,
                        const qx_json* frame, const qx_json* look,
-                       const qx_json* libft, bool can_render) {
+                       bool can_edit) {
   const qx_json* out_record = member(frame, "out");
-  const char* state = "";
-  const char* act = "";
-  switch(classify_frame(scan, frame, look)) {
-    case FRAME_NOT_SCANNED:
-      state = "not scanned";
-      break;
-    case FRAME_RAW_MISSING:
-      state = "raw missing";
-      break;
-    case FRAME_RAW_CHANGED:
-      state = "raw changed";
-      break;
-    case FRAME_NOT_RENDERED:
-      state = "not rendered";
-      act = "Render";
-      break;
-    case FRAME_OUT_OF_DATE:
-      state = "out of date";
-      act = "Render";
-      break;
-    case FRAME_RENDERED:
-      state = "rendered";
-      act = is_js_strictly_equal(member(out_record, "libft"), libft)
-              ? ""
-              : "Update look";
-      break;
-  }
+  const char* state = frame_state_words(classify_frame(frame, look));
   heap_text label = {NULL, 0, 0, false};
   grow_padded_to_two_digits(&label, member(frame, "n"));
   const qx_json* name = member(frame, "name");
   if(is_js_truthy(name)) {
     grow_text(&label, " ");
     grow_js_string_of(&label, name);
-  }
-  heap_text words = {NULL, 0, 0, false};
-  grow_text(&words, state);
-  bool is_rendered = strcmp(state, "rendered") == 0;
-  if(is_rendered &&
-     is_js_strictly_equal(member(out_record, "libft"), libft) == false) {
-    grow_text(&words, " with libft ");
-    grow_js_string_of(&words, member(out_record, "libft"));
-    grow_text(&words, " (today ");
-    grow_js_string_of(&words, libft);
-    grow_text(&words, ")");
   }
   grow_text(out, "{\"n\":");
   const qx_json* n = member(frame, "n");
@@ -858,18 +801,15 @@ static void write_tile(heap_text* out, const qx_json* scan,
   grow_json_text(out, &label);
   grow_text(out, ",\"state\":\"");
   grow_text(out, state);
-  grow_text(out, "\",\"text\":");
-  grow_json_text(out, &words);
+  grow_text(out, "\"");
   heap_text size = {NULL, 0, 0, false};
   grow_frame_size(&size, scan, frame);
   grow_text(out, ",\"size\":");
   grow_json_text(out, &size);
   if(size.ran_out_of_memory) out->ran_out_of_memory = true;
   free(size.bytes);
-  grow_text(out, ",\"render\":\"");
-  grow_text(out, can_render ? act : "");
-  grow_text(out, "\",\"edit\":");
-  grow_json_bool(out, can_render && is_text(member(look, "raw"), "ok"));
+  grow_text(out, ",\"edit\":");
+  grow_json_bool(out, can_edit && is_text(member(look, "raw"), "ok"));
   grow_text(out, ",\"thumb\":");
   const qx_json* thumb = member(out_record, "thumb");
   if(is_text(member(look, "out"), "rendered") && thumb != NULL) {
@@ -878,10 +818,8 @@ static void write_tile(heap_text* out, const qx_json* scan,
     grow_text(out, "null");
   }
   grow_text(out, "}");
-  if(label.ran_out_of_memory || words.ran_out_of_memory)
-    out->ran_out_of_memory = true;
+  if(label.ran_out_of_memory) out->ran_out_of_memory = true;
   free(label.bytes);
-  free(words.bytes);
 }
 
 static void grow_stock_name(heap_text* text, const qx_json* stock) {
@@ -940,7 +878,6 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
   const qx_json* scan = member(look, "scan");
   const qx_json* state = member(look, "state");
   const qx_json* why = member(look, "why");
-  const qx_json* libft = member(in, "libft");
   heap_text note = {NULL, 0, 0, false};
   heap_text out = {NULL, 0, 0, false};
   if(is_text(state, "ok") == false) {
@@ -955,9 +892,9 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
     grow_json_bool(&out, is_text(state, "broken"));
     grow_text(&out, ",\"tiles\":null,\"unknown\":\"\"}");
   } else {
-    bool can_render = is_js_truthy(member(in, "read_only")) == false &&
-                      is_js_truthy(member(in, "writable")) &&
-                      is_text(member(look, "proxy"), "ok");
+    bool can_edit = is_js_truthy(member(in, "read_only")) == false &&
+                    is_js_truthy(member(in, "writable")) &&
+                    is_text(member(look, "proxy"), "ok");
     scan_note(&note, look, scan);
     grow_text(&out, "{\"note\":");
     grow_json_text(&out, &note);
@@ -971,7 +908,7 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
       if(frame == NULL) continue;
       if(first == false) grow_text(&out, ",");
       first = false;
-      write_tile(&out, scan, frame, f, libft, can_render);
+      write_tile(&out, scan, frame, f, can_edit);
     }
     grow_text(&out, "],\"unknown\":");
     const qx_json* unknown = member(look, "unknown");
@@ -1169,12 +1106,8 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
   const qx_json* look = member(in, "look");
   const qx_json* frame = member(in, "frame");
   heap_text out = {NULL, 0, 0, false};
-  const char* state = "rendered";
-  if(is_js_truthy(member(frame, "out")) == false) {
-    state = "not rendered";
-  } else if(is_jpeg_recipe_out_of_date(stock, look, frame)) {
-    state = "out of date";
-  }
+  const char* state =
+    is_js_truthy(member(frame, "out")) ? "rendered" : "not rendered";
   grow_text(&out, "{\"state\":\"");
   grow_text(&out, state);
   grow_text(&out, "\",\"films\":[");

@@ -17,6 +17,9 @@
 
 ### Library renders and the editor
 
+- Tiles have no Render button and no "out of date" or "rendered with
+  libft …" state: a tile says rendered or not rendered, and rendering is
+  done from Edit.
 - A render never writes over a JPEG: the next one is out/<frame>-2.jpg,
   -3.jpg and so on, and scan.json keeps the older ones under `earlier`
   (scan schema 5). A frame already rendered with today's libft has no
