@@ -205,7 +205,7 @@ async function wrDngClose(q, f) {
   f.dng.done = 1;
   if (!openScan || openScanId !== q.s) return;
   const ch = scanChange({ op: "raw", n: f.n, base: f.base, bytes: d.bytes, sha256: d.sha256,
-                          task: q.id, boot: q.boot });
+                          columns: d.columns, rows: d.rows, task: q.id, boot: q.boot });
   recordFrameWrittenByTask(taskKey(q.boot, q.id), f.n);
   deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, ch);
 }

@@ -12,7 +12,7 @@
   "\"name\":\"\",\"emulsion\":null,\"cmyd\":[0,0,0,0],\"rotate\":0," \
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2,"      \
   "\"nr_grain\":0,\"sharpen\":0},\"focus\":null,\"raw\":null," rest "}"
-#define NOT_FAILED_NO_JPEG "\"failed\":null,\"out\":null"
+#define NOT_FAILED_NO_JPEG "\"failed\":null,\"out\":null,\"earlier\":[]"
 
 static int is_and_free(char* got, const char* want) {
   int same = got != NULL && strcmp(got, want) == 0;
@@ -37,7 +37,7 @@ static void test_new_record_from_the_landings_choices(void) {
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_new(args, strlen(args), "1.2", &error),
-    "{\"schema\":4,\"created\":\"2026-01-05T09:07:03\","
+    "{\"schema\":5,\"created\":\"2026-01-05T09:07:03\","
     "\"versions\":{\"libft\":\"1.2\",\"sancho\":\"0.9\"},"
     "\"holder\":{\"choice\":\"auto\",\"type\":null,\"code\":null,"
     "\"note\":\"\"},\"ppi\":1730,\"jpeg\":true,\"stock\":\"portra400\","
@@ -61,24 +61,23 @@ static void test_missing_entry_is_made_in_order_of_number(void) {
   CHECK(is_and_free(
     changed_frames("[" NEW_ENTRY("3", NOT_FAILED_NO_JPEG) "]",
                    "{\"op\":\"failed\",\"n\":1,\"why\":\"gone\"}"),
-    "{\"frames\":[" NEW_ENTRY(
-      "1",
-      "\"failed\":\"gone\",\"out\":null") "," NEW_ENTRY("3",
-                                                        NOT_FAILED_NO_JPEG) "],"
-                                                                            "\""
-                                                                            "go"
-                                                                            "ne"
-                                                                            "\""
-                                                                            ":["
-                                                                            "],"
-                                                                            "\""
-                                                                            "fi"
-                                                                            "lm"
-                                                                            "\""
-                                                                            ":f"
-                                                                            "al"
-                                                                            "se"
-                                                                            "}"));
+    "{\"frames\":[" NEW_ENTRY("1",
+                              "\"failed\":\"gone\",\"out\":null,\"earlier\":["
+                              "]") "," NEW_ENTRY("3", NOT_FAILED_NO_JPEG) "],"
+                                                                          "\""
+                                                                          "go"
+                                                                          "ne"
+                                                                          "\""
+                                                                          ":["
+                                                                          "],"
+                                                                          "\""
+                                                                          "fi"
+                                                                          "lm"
+                                                                          "\""
+                                                                          ":f"
+                                                                          "al"
+                                                                          "se"
+                                                                          "}"));
 }
 
 static void test_entry_without_a_number_sorts_as_equal_to_its_neighbours(void) {
@@ -86,8 +85,10 @@ static void test_entry_without_a_number_sorts_as_equal_to_its_neighbours(void) {
     changed_frames("[{\"n\":3},{\"x\":1}]",
                    "{\"op\":\"failed\",\"n\":2,\"why\":\"w\"}"),
     "{\"frames\":[" NEW_ENTRY(
-      "2", "\"failed\":\"w\",\"out\":null") ",{\"n\":3},{\"x\":1}],"
-                                            "\"gone\":[],\"film\":false}"));
+      "2",
+      "\"failed\":\"w\",\"out\":null,\"earlier\":[]") ",{\"n\":3},{\"x\":1}],"
+                                                      "\"gone\":[],\"film\":"
+                                                      "false}"));
 }
 
 static void test_sync_defaults_as_js_or_print_once_read_and_film(void) {
@@ -112,12 +113,13 @@ static void test_prune_keeps_an_entry_that_failed(void) {
   CHECK(is_and_free(
     changed_frames(
       "[" NEW_ENTRY("1", NOT_FAILED_NO_JPEG) "," NEW_ENTRY(
-        "2",
-        NOT_FAILED_NO_JPEG) "," NEW_ENTRY("3",
-                                          "\"failed\":\"x\",\"out\":null") "]",
+        "2", NOT_FAILED_NO_JPEG) "," NEW_ENTRY("3",
+                                               "\"failed\":\"x\",\"out\":null,"
+                                               "\"earlier\":[]") "]",
       "{\"op\":\"prune\",\"keep\":[1]}"),
     "{\"frames\":[" NEW_ENTRY("1", NOT_FAILED_NO_JPEG) "," NEW_ENTRY(
-      "3", "\"failed\":\"x\",\"out\":null") "],\"gone\":[],\"film\":false}"));
+      "3", "\"failed\":\"x\",\"out\":null,\"earlier\":[]") "],\"gone\":[],"
+                                                           "\"film\":false}"));
 }
 
 static void test_prune_keeps_an_entry_with_a_dng_a_jpeg_or_no_failed(void) {
@@ -136,10 +138,12 @@ static void test_rescanned_dng_names_the_older_one_gone_failed_null(void) {
     "[{\"n\":1,\"raw\":{\"file\":\"raw/01.dng\"},"
     "\"failed\":\"x\"}]",
     "{\"op\":\"raw\",\"n\":1,\"base\":\"01_2\","
-    "\"bytes\":5,\"sha256\":\"s\",\"task\":7,\"boot\":0}");
+    "\"bytes\":5,\"sha256\":\"s\",\"task\":7,\"boot\":0,\"columns\":4,"
+    "\"rows\":3}");
   CHECK(is_and_free(text,
                     "{\"frames\":[{\"n\":1,\"raw\":{\"file\":\"raw/01_2.dng\","
-                    "\"bytes\":5,\"sha256\":\"s\",\"task\":7,\"boot\":0},"
+                    "\"bytes\":5,\"sha256\":\"s\",\"task\":7,\"boot\":0,"
+                    "\"columns\":4,\"rows\":3},"
                     "\"failed\":null}],\"gone\":[\"raw/01.dng\"],"
                     "\"film\":false}"));
 }
@@ -152,6 +156,31 @@ static void test_new_jpeg_names_the_older_one_and_thumb_gone(void) {
       "{\"op\":\"out\",\"n\":1,\"out\":{\"file\":\"out/01_2.jpg\"}}"),
     "{\"frames\":[{\"n\":1,\"out\":{\"file\":\"out/01_2.jpg\"}}],"
     "\"gone\":[\"out/01.jpg\",\"out/thumbs/01.jpg\"],\"film\":false}"));
+}
+
+static void test_library_render_keeps_the_older_jpeg_as_earlier(void) {
+  CHECK(is_and_free(
+    changed_frames("[{\"n\":1,\"out\":{\"file\":\"out/01.jpg\","
+                   "\"thumb\":\"out/thumbs/01.jpg\"}}]",
+                   "{\"op\":\"out\",\"n\":1,\"keeps_the_older_jpeg\":true,"
+                   "\"out\":{\"file\":\"out/01-2.jpg\"}}"),
+    "{\"frames\":[{\"n\":1,\"out\":{\"file\":\"out/01-2.jpg\"},"
+    "\"earlier\":[\"out/01.jpg\"]}],"
+    "\"gone\":[\"out/thumbs/01.jpg\"],\"film\":false}"));
+}
+
+static void test_new_jpeg_keeping_its_thumb_name_lists_the_older_once(void) {
+  CHECK(is_and_free(
+    changed_frames(
+      "[{\"n\":1,\"out\":{\"file\":\"out/01-2.jpg\","
+      "\"thumb\":\"out/thumbs/01.jpg\"},\"earlier\":[\"out/01.jpg\"]}]",
+      "{\"op\":\"out\",\"n\":1,\"keeps_the_older_jpeg\":true,"
+      "\"out\":{\"file\":\"out/01-3.jpg\","
+      "\"thumb\":\"out/thumbs/01.jpg\"}}"),
+    "{\"frames\":[{\"n\":1,\"out\":{\"file\":\"out/01-3.jpg\","
+    "\"thumb\":\"out/thumbs/01.jpg\"},"
+    "\"earlier\":[\"out/01.jpg\",\"out/01-2.jpg\"]}],"
+    "\"gone\":[],\"film\":false}"));
 }
 
 static void test_existing_jpeg_change_makes_no_entry(void) {
@@ -299,6 +328,8 @@ int main(void) {
   test_prune_keeps_an_entry_with_a_dng_a_jpeg_or_no_failed();
   test_rescanned_dng_names_the_older_one_gone_failed_null();
   test_new_jpeg_names_the_older_one_and_thumb_gone();
+  test_library_render_keeps_the_older_jpeg_as_earlier();
+  test_new_jpeg_keeping_its_thumb_name_lists_the_older_once();
   test_existing_jpeg_change_makes_no_entry();
   test_jpeg_record_never_takes_dust_off_that_needs_the_whole_dng();
   test_focus_record_with_empty_stats();

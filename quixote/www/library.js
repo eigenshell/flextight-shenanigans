@@ -64,6 +64,7 @@ function pathsScanJsonNames(scan) {
   const paths = [scan.proxy];
   for (const f of scan.frames) if (f.raw) paths.push(f.raw.file);
   for (const f of scan.frames) if (f.out) paths.push(f.out.file, f.out.thumb);
+  for (const f of scan.frames) for (const earlier of f.earlier || []) paths.push(earlier);
   return paths.filter((p) => typeof p === "string" && p);
 }
 const libFilesPickedWithoutFolderAccess = new Map();

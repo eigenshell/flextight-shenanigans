@@ -20,7 +20,7 @@ static const char NEW_FRAME_ENTRY[] =
   "\"name\":\"\",\"emulsion\":null,\"cmyd\":[0,0,0,0],\"rotate\":0,"
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2,"
   "\"nr_grain\":0,\"sharpen\":0},\"focus\":null,\"raw\":null,"
-  "\"failed\":null,\"out\":null}";
+  "\"failed\":null,\"out\":null,\"earlier\":[]}";
 
 static const char NEW_SCAN_RECORD[] =
   "{\"schema\":" MACRO_VALUE_AS_STRING_LITERAL(QX_SCAN_SCHEMA) ",\"created\":\"\","
@@ -236,6 +236,13 @@ static bool is_number_kept(const qx_json* keep, const qx_json* n) {
   return false;
 }
 
+static bool has_earlier_renders(const qx_json* entry) {
+  const qx_json* earlier = qx_json_get(entry, "earlier");
+  return earlier != NULL &&
+         earlier->type == QX_JSON_ARRAY &&
+         earlier->count > 0;
+}
+
 static void prune_frames(qx_json* frames, const qx_json* change) {
   const qx_json* keep = qx_json_get(change, "keep");
   qx_json** at = &frames->first;
@@ -246,6 +253,7 @@ static void prune_frames(qx_json* frames, const qx_json* change) {
     bool stays = is_number_kept(keep, qx_json_get(entry, "n")) ||
                  is_js_truthy(qx_json_get(entry, "raw")) ||
                  is_js_truthy(qx_json_get(entry, "out")) ||
+                 has_earlier_renders(entry) ||
                  failed == NULL ||
                  failed->type != QX_JSON_NULL;
     if(stays) {
@@ -312,6 +320,9 @@ static int raw_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   for(size_t i = 0; rc == 0 && i < sizeof KEYS / sizeof *KEYS; i++)
     rc = set_copy_or_remove_when_missing(raw, KEYS[i],
                                          qx_json_get(change, KEYS[i]));
+  rc =
+    rc ? rc : set_js_or(raw, "columns", qx_json_get(change, "columns"), "null");
+  rc = rc ? rc : set_js_or(raw, "rows", qx_json_get(change, "rows"), "null");
   if(rc != 0) {
     qx_json_free(raw);
     return -1;
@@ -325,6 +336,17 @@ static int raw_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   return rc | qx_json_set(entry, "failed", qx_json_new_null());
 }
 
+static int keep_as_earlier_render(qx_json* entry, const qx_json* file) {
+  qx_json* earlier = qx_json_get(entry, "earlier");
+  if(earlier == NULL || earlier->type != QX_JSON_ARRAY) {
+    if(qx_json_set(entry, "earlier", parse_own_json_text("[]")) != 0) return -1;
+    earlier = qx_json_get(entry, "earlier");
+  }
+  for(const qx_json* kept = earlier->first; kept != NULL; kept = kept->next)
+    if(is_same_string(kept, file)) return 0;
+  return append_copy_unless_missing(earlier, file);
+}
+
 static int out_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   const qx_json* n = qx_json_get(change, "n");
   const qx_json* out = qx_json_get(change, "out");
@@ -334,11 +356,16 @@ static int out_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   if(entry == NULL) return existing ? 0 : -1;
   const qx_json* old = qx_json_get(entry, "out");
   int rc = 0;
+  bool keeps_the_older_jpeg =
+    is_js_truthy(qx_json_get(change, "keeps_the_older_jpeg"));
   if(is_js_truthy(old) && is_same_string(qx_json_get(old, "file"),
-                                         qx_json_get(out, "file")) == false) {
-    rc |= append_copy_unless_missing(gone, qx_json_get(old, "file"));
+                                         qx_json_get(out, "file")) == false)
+    rc |= keeps_the_older_jpeg
+            ? keep_as_earlier_render(entry, qx_json_get(old, "file"))
+            : append_copy_unless_missing(gone, qx_json_get(old, "file"));
+  if(is_js_truthy(old) && is_same_string(qx_json_get(old, "thumb"),
+                                         qx_json_get(out, "thumb")) == false)
     rc |= append_copy_unless_missing(gone, qx_json_get(old, "thumb"));
-  }
   return rc | set_copy_or_remove_when_missing(entry, "out", out);
 }
 

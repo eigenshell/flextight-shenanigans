@@ -9,7 +9,7 @@ const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fil
 #lib .vw-none{display:grid;place-items:center;color:var(--paper);font-size:11px}
 #lib figcaption{padding:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 #lib figcaption button{flex:1 1 100%}#lib .vw-st{font-weight:700;text-transform:uppercase;font-size:11px}
-#lib .vw-say{flex:1 1 100%;font-size:11px;overflow-wrap:anywhere}#lib .vw-say.err{color:var(--red)}
+#lib .vw-size{flex:1 1 100%;font-size:11px}#lib .vw-say{flex:1 1 100%;font-size:11px;overflow-wrap:anywhere}#lib .vw-say.err{color:var(--red)}
 #lib .vw-st[data-state="rendered"]{color:#1a7f3c}#lib .vw-st[data-state^="raw"]{color:var(--red)}`;
 
 async function libView() {
@@ -164,6 +164,12 @@ async function vwFrame(id, tile, dir) {
     said.classList.toggle("err", lastWord[1]);
   }
   cap.append(b, stateSpan);
+  if (tile.size) {
+    const sizeSpan = document.createElement("span");
+    sizeSpan.className = "vw-size";
+    sizeSpan.textContent = tile.size;
+    cap.append(sizeSpan);
+  }
   if (tile.render) {
     const btn = document.createElement("button");
     btn.textContent = tile.render;
@@ -207,8 +213,8 @@ function vwRender(id, n, tell) {
   vwRenderQueue = vwRenderQueue.then(() => vwRenderNow(id, n, tell)).catch(() => {});
   return vwRenderQueue;
 }
-async function vwCheck(scanReadAnswer, n, rawSizeBytesOrNull) {
-  const v = await ft("libraryFrame", { read: scanReadAnswer, n, size: rawSizeBytesOrNull });
+async function vwCheck(scanReadAnswer, n, rawSizeBytesOrNull, outFolderNames) {
+  const v = await ft("libraryFrame", { read: scanReadAnswer, n, size: rawSizeBytesOrNull, names: outFolderNames || [] });
   if (v.why) throw new Error(v.why);
   return v;
 }
@@ -227,11 +233,12 @@ async function vwRenderNow(id, n, tell) {
   try {
     if (!libWritable()) throw new Error("no library open for writing (card C)");
     const r = await scanRead(id),
-      v = await vwCheck(r, n, null),
+      dir = await vwScanDir(id),
+      outDir = await dir.getDirectoryHandle("out", { create: true }),
+      v = await vwCheck(r, n, null, [...(await libList(outDir)).keys()]),
       s = r.scan,
       f = s.frames.find((answer) => answer.n === n);
-    const dir = await vwScanDir(id),
-      file = async (path) => {
+    const file = async (path) => {
         try {
           return await libScanFile(id, dir, path);
         } catch (e) {
@@ -248,7 +255,6 @@ async function vwRenderNow(id, n, tell) {
     const layout = await ft.t("renderBegin", [proxy.buffer, head.buffer], recipe, proxy, head, raw.size);
     const jpgPath = v.jpg_path,
       thumbPath = v.thumb_path,
-      outDir = await dir.getDirectoryHandle("out", { create: true }),
       jpg = await vwStagedFile(outDir, v.jpg_name),
       thumbs = await outDir.getDirectoryHandle("thumbs", { create: true });
     open.push(jpg);
@@ -297,7 +303,8 @@ async function vwRenderNow(id, n, tell) {
     written = jpgPath + " and its thumb written";
     await vwRecord(id, n, { file: jpgPath, thumb: thumbPath, libft: vw.libftVersion || (await ft("version")),
                            stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
-                           dust: f.dust, detail: Object.assign({}, f.detail) });
+                           dust: f.dust, detail: Object.assign({}, f.detail) },
+                   { columns: layout.columns, rows: layout.rows });
     say("rendered " + jpgPath + (f.dust ? " with dust removal" : "") +
         (f.detail.nr_sensor > 0 ? "" : " without noise reduction") + " with libft " + vw.libftVersion);
   } catch (e) {
@@ -333,14 +340,18 @@ async function vwStagedFile(dir, name) {
     },
   };
 }
-async function vwRecord(id, n, out) {
+async function vwRecord(id, n, out, rawColumnsAndRows) {
   await (scanWriteQueues.get(id) || Promise.resolve()).catch(() => {});
   const now = await scanRead(id);
   if (now.state !== "ok") throw new Error("scan.json " + now.state + ": " + now.why + ": " + out.file + " not recorded");
   const frameEntry = now.scan.frames.find((x) => x.n === n);
   if (!frameEntry) throw new Error("frame " + n + " is no longer in scan.json: " + out.file + " not recorded");
+  const earlierFile = frameEntry.out && frameEntry.out.file;
+  if (earlierFile && earlierFile !== out.file && !frameEntry.earlier.includes(earlierFile)) frameEntry.earlier.push(earlierFile);
   frameEntry.out = out;
   const reviewHoldsThisScan = typeof openScanId === "string" && openScanId === id && openScan;
-  if (reviewHoldsThisScan) scanChange({ op: "out", n, out, existing: true });
+  if (reviewHoldsThisScan) scanChange({ op: "out", n, out, existing: true, keeps_the_older_jpeg: true });
+  else if (frameEntry.raw && frameEntry.raw.columns == null)
+    Object.assign(frameEntry.raw, { columns: rawColumnsAndRows.columns, rows: rawColumnsAndRows.rows });
   await scanWrite(id, now.scan);
 }

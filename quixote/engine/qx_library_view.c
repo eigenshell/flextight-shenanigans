@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -642,6 +643,12 @@ static void write_look(heap_text* out, const qx_json* scan, listed_file* files,
         mark_named_if_listed(files, file_count, member(out_record, "thumb"));
       if(has_jpeg && has_thumb) rendered = "rendered";
     }
+    const qx_json* earlier = member(f, "earlier");
+    for(const qx_json* e = earlier != NULL && earlier->type == QX_JSON_ARRAY
+                             ? earlier->first
+                             : NULL;
+        e != NULL; e = e->next)
+      mark_named_if_listed(files, file_count, e);
     if(first == false) grow_text(out, ",");
     first = false;
     grow_text(out, "{\"n\":");
@@ -759,6 +766,38 @@ static void grow_padded_to_two_digits(heap_text* text, const qx_json* n) {
   free(ascii_number.bytes);
 }
 
+static const qx_json* frame_ppi_or_strip_ppi(const qx_json* scan,
+                                             const qx_json* frame) {
+  const qx_json* ppi = member(frame, "ppi");
+  return ppi != NULL && ppi->type == QX_JSON_NUMBER ? ppi : member(scan, "ppi");
+}
+
+static void grow_frame_size(heap_text* words, const qx_json* scan,
+                            const qx_json* frame) {
+  static const double PIXELS_PER_MEGAPIXEL = 1e6;
+  const qx_json* raw = member(frame, "raw");
+  if(is_js_truthy(raw) == false) return;
+  const qx_json* ppi = frame_ppi_or_strip_ppi(scan, frame);
+  if(ppi == NULL || ppi->type != QX_JSON_NUMBER) return;
+  grow_js_string_of(words, ppi);
+  grow_text(words, " ppi");
+  const qx_json* columns = member(raw, "columns");
+  const qx_json* rows = member(raw, "rows");
+  if(columns != NULL &&
+     rows != NULL &&
+     columns->type == QX_JSON_NUMBER &&
+     rows->type == QX_JSON_NUMBER) {
+    grow_text(words, " " MIDDLE_DOT " ");
+    grow_js_string_of(words, columns);
+    grow_text(words, " \xc3\x97 ");
+    grow_js_string_of(words, rows);
+    char megapixels[32];
+    snprintf(megapixels, sizeof megapixels, " px (%.1f MP)",
+             columns->number * rows->number / PIXELS_PER_MEGAPIXEL);
+    grow_text(words, megapixels);
+  }
+}
+
 static void write_tile(heap_text* out, const qx_json* scan,
                        const qx_json* frame, const qx_json* look,
                        const qx_json* libft, bool can_render) {
@@ -786,7 +825,7 @@ static void write_tile(heap_text* out, const qx_json* scan,
     case FRAME_RENDERED:
       state = "rendered";
       act = is_js_strictly_equal(member(out_record, "libft"), libft)
-              ? "Render again"
+              ? ""
               : "Update look";
       break;
   }
@@ -821,6 +860,12 @@ static void write_tile(heap_text* out, const qx_json* scan,
   grow_text(out, state);
   grow_text(out, "\",\"text\":");
   grow_json_text(out, &words);
+  heap_text size = {NULL, 0, 0, false};
+  grow_frame_size(&size, scan, frame);
+  grow_text(out, ",\"size\":");
+  grow_json_text(out, &size);
+  if(size.ran_out_of_memory) out->ran_out_of_memory = true;
+  free(size.bytes);
   grow_text(out, ",\"render\":\"");
   grow_text(out, can_render ? act : "");
   grow_text(out, "\",\"edit\":");
@@ -879,9 +924,6 @@ static void scan_note(heap_text* note, const qx_json* look,
   } else {
     grow_text(note, "the stock's own print");
   }
-  grow_text(note, " " MIDDLE_DOT " ");
-  grow_js_string_of(note, member(scan, "ppi"));
-  grow_text(note, " ppi");
   if(is_text(member(look, "proxy"), "missing")) {
     grow_text(note, " " MIDDLE_DOT " ");
     grow_js_string_of(note, member(scan, "proxy"));
@@ -993,6 +1035,54 @@ static void write_why_frame_cannot_open(heap_text* why, const qx_json* read,
   grow_text(why, ": it changed since the scan");
 }
 
+static bool is_heap_text(const qx_json* value, const heap_text* text) {
+  return value != NULL &&
+         value->type == QX_JSON_STRING &&
+         value->string_length == text->length &&
+         memcmp(value->string, text->bytes, text->length) == 0;
+}
+
+static bool is_jpeg_path_kept_or_in_the_folder(
+  const heap_text* path, const qx_json* frame,
+  const qx_json* out_folder_names) {
+  static const size_t OUT_FOLDER_PREFIX_BYTES = sizeof "out/" - 1;
+  const qx_json* earlier = member(frame, "earlier");
+  for(const qx_json* e = earlier != NULL && earlier->type == QX_JSON_ARRAY
+                           ? earlier->first
+                           : NULL;
+      e != NULL; e = e->next)
+    if(is_heap_text(e, path)) return true;
+  heap_text name = {path->bytes + OUT_FOLDER_PREFIX_BYTES,
+                    path->length - OUT_FOLDER_PREFIX_BYTES, 0, false};
+  for(const qx_json* listed =
+        out_folder_names != NULL && out_folder_names->type == QX_JSON_ARRAY
+          ? out_folder_names->first
+          : NULL;
+      listed != NULL; listed = listed->next)
+    if(is_heap_text(listed, &name)) return true;
+  return false;
+}
+
+static void grow_first_free_jpeg_path(heap_text* jpg, const heap_text* base,
+                                      const qx_json* frame,
+                                      const qx_json* out_folder_names) {
+  static const int FIRST_RENDER_NUMBER_AFTER_THE_PLAIN_NAME = 2;
+  for(int number = FIRST_RENDER_NUMBER_AFTER_THE_PLAIN_NAME - 1;; number++) {
+    jpg->length = 0;
+    grow_text(jpg, "out/");
+    grow_bytes(jpg, base->bytes, base->length);
+    if(number >= FIRST_RENDER_NUMBER_AFTER_THE_PLAIN_NAME) {
+      char suffix[24];
+      snprintf(suffix, sizeof suffix, "-%d", number);
+      grow_text(jpg, suffix);
+    }
+    grow_text(jpg, ".jpg");
+    if(jpg->ran_out_of_memory || is_jpeg_path_kept_or_in_the_folder(
+                                   jpg, frame, out_folder_names) == false)
+      return;
+  }
+}
+
 char* qx_library_view_frame(const char* text, size_t length, ft_err* error) {
   qx_json* in = qx_json_parse(text, length, error);
   if(in == NULL) return NULL;
@@ -1019,13 +1109,10 @@ char* qx_library_view_frame(const char* text, size_t length, ft_err* error) {
     }
     heap_text jpg = {NULL, 0, 0, false};
     heap_text thumb = {NULL, 0, 0, false};
+    grow_first_free_jpeg_path(&jpg, &base, frame, member(in, "names"));
     if(is_js_truthy(out_record)) {
-      grow_js_string_of(&jpg, member(out_record, "file"));
       grow_js_string_of(&thumb, member(out_record, "thumb"));
     } else {
-      grow_text(&jpg, "out/");
-      grow_bytes(&jpg, base.bytes, base.length);
-      grow_text(&jpg, ".jpg");
       grow_text(&thumb, "out/thumbs/");
       grow_bytes(&thumb, base.bytes, base.length);
       grow_text(&thumb, ".jpg");

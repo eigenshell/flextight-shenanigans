@@ -614,6 +614,11 @@ def dng_tags(b):
     return tags
 
 
+def dng_columns_and_rows(b):
+    columns, rows, _ = dng_pixels(b)
+    return {"columns": columns, "rows": rows}
+
+
 def dng_pixels(b):
     t = dng_tags(b)
     w, h = t[TIFF_IMAGE_WIDTH][2], t[TIFF_IMAGE_LENGTH][2]
@@ -653,7 +658,8 @@ def test_engine_dng_window_is_the_archive_dng_whatever_the_chunking(
     assert hashlib.sha256(got).hexdigest() == REF_ARCHIVE_DNG_SHA256_BY_BIN[b]
     assert boxes[0][:2] == (0, 0)
     assert dng_digests(r)[0] == {"sha256": REF_ARCHIVE_DNG_SHA256_BY_BIN[b],
-                                 "bytes": len(got)}
+                                 "bytes": len(got),
+                                 **dng_columns_and_rows(got)}
 
 
 @needs_cc
@@ -717,7 +723,7 @@ def test_engine_dng_digest_is_the_files_whatever_the_chunking(
     for n, d in digests.items():
         b = (out / ("dng_frame%02d.dng" % n)).read_bytes()
         assert d == {"sha256": hashlib.sha256(b).hexdigest(),
-                     "bytes": len(b)}
+                     "bytes": len(b), **dng_columns_and_rows(b)}
 
 
 @needs_cc
@@ -880,7 +886,9 @@ def test_engine_sha256_in_pieces_is_hashlibs(
     assert json.loads(cli_out(tools, "--sha256", tmp_path / "abc")) == {
         "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61"
                   "f20015ad", "bytes": 3}
-    assert dng_digests(r)[1] == json.loads(cli_out(tools, "--sha256", dng))
+    assert dng_digests(r)[1] == {
+        **json.loads(cli_out(tools, "--sha256", dng)),
+        **dng_columns_and_rows(dng.read_bytes())}
 
 
 DOF95_K, LENS_P = 980.0, 3.4799e-4
@@ -1228,7 +1236,7 @@ def test_wasm_worker_ops_are_ftdevs(
     b = (out / "frame01.dng").read_bytes()
     assert b == (dngs / "dng_frame01.dng").read_bytes()
     assert said["digest"] == {"sha256": hashlib.sha256(b).hexdigest(),
-                              "bytes": len(b)}
+                              "bytes": len(b), **dng_columns_and_rows(b)}
 
 
 VIEWER_RENDER_OPS_IN_NODE_JS = r"""
@@ -2396,23 +2404,23 @@ def test_wasm_scan_record_ops(wasm):
                                  "nr_grain": 0, "sharpen": 0},
                       "focus": None, "raw": None, "failed": None,
                       "out": None}]}
-    want = dict(v2, schema=4, focus=None,
-                frames=[dict(v2["frames"][0], dust=False)])
+    want = dict(v2, schema=5, focus=None,
+                frames=[dict(v2["frames"][0], dust=False, earlier=[])])
     del want["focus_checked"]
     ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
         ["scanState", [json.dumps(v2)]],
         ["scanState", [json.dumps(dict(v2, ppi="x"))]],
-        ["scanState", ['{"schema": 5}']],
+        ["scanState", ['{"schema": 6}']],
         ["scanState", ["{"]],
         ["scanCheck", [as_scan_write_writes_it(want)]],
-        ["scanCheck", ['{"schema": 4}']]])
+        ["scanCheck", ['{"schema": 5}']]])
     assert ok == {"state": "ok", "why": "", "scan": want}
-    assert list(ok["scan"])[-1] == "focus", "v2 to v4 appends what it adds"
+    assert list(ok["scan"])[-1] == "focus", "v2 to v5 appends what it adds"
     assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
                      "number", "scan": None}
     assert newer["state"] == "read-only" and newer["why"] == (
-        "made by a newer version of this page (scan schema 5, this page "
-        "knows 4)")
+        "made by a newer version of this page (scan schema 6, this page "
+        "knows 5)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
 
@@ -2756,7 +2764,8 @@ def test_wasm_scan_change_ops(wasm):
         ["scanChange", [[{"n": 2, "raw": {"file": "raw/02.dng"},
                           "failed": "x"}],
                         {"op": "raw", "n": 2, "base": "02_2", "bytes": 9,
-                         "sha256": "s", "task": 7, "boot": 1}]],
+                         "sha256": "s", "task": 7, "boot": 1, "columns": 4,
+                         "rows": 3}]],
         ["scanDecode", [[{"n": 2, "decision": "confirmed", "ppi": None,
                           "peek": 1, "dust": True, "detail": {},
                           "raw": {"boot": 1, "task": 7},
@@ -2772,10 +2781,11 @@ def test_wasm_scan_change_ops(wasm):
                          "jpeg", "stock", "look", "proxy", "detected",
                          "job", "focus", "frames"]
     assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
-        (4, "2026-12-01T09:05:00", "0.9")
+        (5, "2026-12-01T09:05:00", "0.9")
     assert raw == {"frames": [{"n": 2, "raw": {
         "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
-        "boot": 1}, "failed": None}], "gone": ["raw/02.dng"],
+        "boot": 1, "columns": 4, "rows": 3}, "failed": None}],
+        "gone": ["raw/02.dng"],
         "film": False}
     assert (read["dec"], read["peek"], read["ledger"], read["landed"]) == \
         ({"2": "confirmed"}, {"2": 1}, [[1, 7, 2]], [2])

@@ -1376,18 +1376,18 @@ async function recover(out) {
 
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
 const NN2 = (n) => String(n).padStart(2, "0");
-const V4_FRAME = (n, o = {}) => Object.assign({
+const V5_FRAME = (n, o = {}) => Object.assign({
   n, decision: "confirmed", ppi: null, peek: null, name: "", emulsion: null, cmyd: [0, 0, 0, 0],
   rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
-  raw: null, failed: null, out: null }, o);
-const V4_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
-                                task: 7, boot: 1 });
-const V4_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+  raw: null, failed: null, out: null, earlier: [] }, o);
+const V5_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+                                task: 7, boot: 1, columns: null, rows: null });
+const V5_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
                          libft: "1.0.0-alpha1", stock: "portra400", look: "", cmyd: [0, 0, 0, 0],
                          rotate: 0, dust: false,
                          detail: { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 } });
-const V4_SCAN = (frames, o = {}) => Object.assign({
-  schema: 4, created: "2026-11-26T10:00:00",
+const V5_SCAN = (frames, o = {}) => Object.assign({
+  schema: 5, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   stock: "portra400", look: "", proxy: null, detected: null, job: null, focus: null,
@@ -1407,16 +1407,16 @@ async function library(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
   await ev(KIT);
-  const s1 = V4_SCAN([
-    V4_FRAME(1, { raw: V4_RAW(1, 10), out: V4_OUT(1) }),
-    V4_FRAME(2, { raw: V4_RAW(2, 10) }),
-    V4_FRAME(3, { raw: V4_RAW(3, 10) }),
-    V4_FRAME(4, { raw: V4_RAW(4, 10), out: V4_OUT(4) }),
-    V4_FRAME(5, { raw: V4_RAW(5, 10), out: V4_OUT(5) }),
-    V4_FRAME(6, { raw: V4_RAW(6, 10), out: V4_OUT(6) }),
-    V4_FRAME(7, { decision: "pending" }),
+  const s1 = V5_SCAN([
+    V5_FRAME(1, { raw: V5_RAW(1, 10), out: V5_OUT(1) }),
+    V5_FRAME(2, { raw: V5_RAW(2, 10) }),
+    V5_FRAME(3, { raw: V5_RAW(3, 10) }),
+    V5_FRAME(4, { raw: V5_RAW(4, 10), out: V5_OUT(4) }),
+    V5_FRAME(5, { raw: V5_RAW(5, 10), out: V5_OUT(5) }),
+    V5_FRAME(6, { raw: V5_RAW(6, 10), out: V5_OUT(6) }),
+    V5_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V4_SCAN([V4_FRAME(1, { raw: V4_RAW(1, 4) })]);
+  const one = V5_SCAN([V5_FRAME(1, { raw: V5_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   await inPage(async (s1, one, lib1) => {
     const P = __kit.put, J = (o) => JSON.stringify(o, null, 2);
@@ -1451,7 +1451,7 @@ async function library(out) {
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 5, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 6, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -1649,14 +1649,14 @@ const RECORD_FILE_READS = `(()=>{if(window.__reads)return;window.__reads=[];
     if(b&&b.__path)__reads.push(["url",b.__path,0,b.size]);return cu.call(URL,b)}})()`;
 const TILES = `[...document.querySelectorAll("#lib .vw-scan")].map(s=>({id:s.dataset.id,state:s.dataset.state,
   note:s.querySelector("p.note").textContent,unknown:(s.querySelector(".vw-unknown")||{}).textContent||"",
-  frames:[...s.querySelectorAll("figure")].map(f=>{const i=f.querySelector("img"),b=f.querySelector("button");
+  frames:[...s.querySelectorAll("figure")].map(f=>{const i=f.querySelector("img"),b=f.querySelector('button[data-act="render"]'),z=f.querySelector(".vw-size");
     return {n:+f.dataset.n,state:f.dataset.state,img:i?i.naturalWidth+"x"+i.naturalHeight:"",
-      act:b?b.textContent:"",st:f.querySelector(".vw-st").textContent,say:f.querySelector(".vw-say").textContent}})}))`;
+      act:b?b.textContent:"",st:f.querySelector(".vw-st").textContent,size:z?z.textContent:"",say:f.querySelector(".vw-say").textContent}})}))`;
 const VW_DRAWN = (n) => `vw.renderingFrameKey===""&&document.querySelectorAll("#lib .vw-scan").length===${n}` +
   `&&[...document.querySelectorAll("#lib img")].every(i=>i.complete&&i.naturalWidth>0)`;
 async function vwClick(id, n) {
   const during = await ev(`(()=>{const s=[...document.querySelectorAll("#lib .vw-scan")].find(x=>x.dataset.id===${JSON.stringify(id)});
-    s.querySelector('figure[data-n="${n}"] button').click();
+    s.querySelector('figure[data-n="${n}"] button[data-act="render"]').click();
     return [vw.renderingFrameKey,[...document.querySelectorAll('#lib [data-act="render"]')].every(b=>b.disabled)]})()`);
   await until('vw.renderingFrameKey===""', "render " + id + "/" + n, 120000);
   return during;
@@ -1704,7 +1704,27 @@ async function libviewer(out) {
   out.back.scan = await ev(scanText("2026-11-26_001"));
   out.newer = await ev(scanText("2026-11-26_003"));
   out.calls = await ev("window.__calls");
+  await editorBaseAndReset(out.editor = {});
   await androidHidesDngs(out.android = {});
+}
+const FRAME_2_OF_001 = `__kit.texts("lib/scans/2026-11-26_001").then(t=>JSON.parse(t["scan.json"]).frames.find(f=>f.n===2))`;
+async function editorBaseAndReset(out) {
+  await ev('edOpen("2026-11-26_001", 2)');
+  await until("ed&&ed.ready", "the editor ready", 60000);
+  out.title = await ev('document.getElementById("ed-title").textContent');
+  await ev(`document.querySelector('#ed-keys button[aria-label="C plus"]').click()`);
+  await until(`${FRAME_2_OF_001}.then(f=>f.cmyd[0]===4)`, "C+ kept", 30000);
+  await ev('document.getElementById("ed-cmp").click()');
+  await until('!document.getElementById("ed-fb").hidden&&document.getElementById("ed-b").width>0', "base beside current", 30000);
+  out.compare = await ev(`({pressed:document.getElementById("ed-cmp").getAttribute("aria-pressed"),
+    captions:[...document.querySelectorAll("#ed-bed figcaption")].map(c=>c.textContent),
+    differ:(()=>{const p=(id)=>{const c=document.getElementById(id);return [...c.getContext("2d").getImageData(0,0,c.width,c.height).data]};
+      const a=p("ed-a"),b=p("ed-b");return a.length===b.length&&a.some((v,i)=>v!==b[i])})()})`);
+  await ev('document.getElementById("ed-reset").click()');
+  await until(`${FRAME_2_OF_001}.then(f=>f.cmyd.every(c=>c===0))`, "reset kept", 30000);
+  out.reset = await ev(FRAME_2_OF_001);
+  await ev("edClose()");
+  await until(VW_DRAWN(3), "the viewer after the editor", 30000);
 }
 const HIDE_DNGS_AS_ANDROID_CHROME_DOES = `(()=>{const D=FileSystemDirectoryHandle.prototype,en=D.entries,gf=D.getFileHandle;
   window.__entriesAsListed=en;D.entries=async function*(){for await(const e of en.call(this))if(!e[0].endsWith(".dng"))yield e};
@@ -1721,6 +1741,9 @@ const VW_FRAME_STATE_IS = (id, n, state) =>
   `document.querySelector('#lib .vw-scan[data-id="${id}"] figure[data-n="${n}"]').dataset.state===${JSON.stringify(state)}`;
 const VW_RAWS_SHOWN = 'document.getElementById("vw-again").textContent==="Read the folder"';
 async function androidHidesDngs(out) {
+  await ev('__kit.rm("lib/scans/2026-11-26_001/out/02.jpg")');
+  await ev('document.getElementById("vw-again").click()');
+  await until(VW_DRAWN(3) + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 2, "not rendered"), "frame 2 not rendered", 30000);
   out.before = await ev(TILES);
   out.beforeRawsShown = await ev(VW_RAWS_SHOWN);
   out.beforeSay = await ev('document.getElementById("vw-say").textContent');
