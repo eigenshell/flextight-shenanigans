@@ -44,6 +44,7 @@ libft/*/*.o
 libft/*/*.d
 libft/*.a
 libft/build/
+quixote/engine/build/
 libft/test/test_*
 !libft/test/test_*.c
 libft/test/window_dump
@@ -87,6 +88,11 @@ sancho/libsancho.a
 sancho/build/
 sancho/*/test/fuzz_*
 !sancho/*/test/fuzz_*.c
+libft/test/fuzz_*
+!libft/test/fuzz_*.c
+!libft/test/fuzz_*.h
+quixote/engine/test/fuzz_*
+!quixote/engine/test/fuzz_*.c
 sancho/core.syms
 sancho/*/test/test_*
 !sancho/*/test/test_*.c

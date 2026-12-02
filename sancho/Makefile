@@ -201,10 +201,11 @@ API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 TESTS = $(CORE_TESTS) $(API_TESTS)
 
-FUZZ_REPLAY = test/fuzz_replay.c
-FUZZ_REQUIRE = test/fuzz_require.h
-FUZZ_INC = -Itest
-API_FUZZ = api/test/fuzz_http api/test/fuzz_ws api/test/fuzz_body
+FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
+FUZZ_REQUIRE = $(LIBFT)/test/fuzz_require.h
+FUZZ_INC = -I$(LIBFT)/test
+API_FUZZ = api/test/fuzz_http api/test/fuzz_ws api/test/fuzz_body \
+	api/test/fuzz_api_socket
 SETUP_FUZZ = setup/test/fuzz_record
 FUZZ = $(API_FUZZ) $(SETUP_FUZZ)
 FUZZ_CC = clang
