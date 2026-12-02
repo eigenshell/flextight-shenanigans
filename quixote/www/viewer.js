@@ -60,7 +60,6 @@ async function vwShow() {
   let listing = null;
   if (!words)
     try {
-      if (!vw.libftVersion) vw.libftVersion = await ft("version");
       listing = await libScans();
       listing.dngNamesRefused = await libFolderAccessRefusesDngNames(lib.dir);
     } catch (e) {
@@ -110,7 +109,7 @@ async function vwScan(s, readOnly) {
   h.append(s.id);
   note.className = "note";
   sec.append(h, note);
-  const v = await ft("libraryTiles", { look: s, read_only: readOnly, writable: libWritable(), libft: vw.libftVersion });
+  const v = await ft("libraryTiles", { look: s, read_only: readOnly, writable: libWritable() });
   note.textContent = v.note;
   note.classList.toggle("err", v.bad);
   if (!v.tiles) return sec;
@@ -159,7 +158,7 @@ async function vwFrame(id, tile, dir) {
   b.textContent = label;
   stateSpan.className = "vw-st";
   stateSpan.dataset.state = state;
-  stateSpan.textContent = tile.text;
+  stateSpan.textContent = tile.state;
   said.className = "vw-say";
   if (lastWord) {
     said.textContent = lastWord[0];
@@ -172,18 +171,9 @@ async function vwFrame(id, tile, dir) {
     sizeSpan.textContent = tile.size;
     cap.append(sizeSpan);
   }
-  if (tile.render) {
-    const btn = document.createElement("button");
-    btn.textContent = tile.render;
-    btn.dataset.act = "render";
-    btn.disabled = !!vw.renderingFrameKey;
-    btn.onclick = () => vwRender(id, tile.n);
-    cap.append(btn);
-  }
   if (tile.edit) {
     const editButton = document.createElement("button");
     editButton.textContent = "Edit";
-    editButton.dataset.act = "edit";
     editButton.onclick = () => edOpen(id, tile.n);
     cap.append(editButton);
   }
@@ -202,7 +192,6 @@ function vwSay(key, text, bad) {
   wordElement.classList.toggle("err", !!bad);
 }
 function vwButtons() {
-  for (const b of document.querySelectorAll('#lib [data-act="render"]')) b.disabled = !!vw.renderingFrameKey;
   if (typeof edButtons === "function") edButtons();
 }
 
@@ -303,7 +292,8 @@ async function vwRenderNow(id, n, tell) {
     await thumb.close();
     open.length = 0;
     written = jpgPath + " and its thumb written";
-    await vwRecord(id, n, { file: jpgPath, thumb: thumbPath, libft: vw.libftVersion || (await ft("version")),
+    if (!vw.libftVersion) vw.libftVersion = await ft("version");
+    await vwRecord(id, n, { file: jpgPath, thumb: thumbPath, libft: vw.libftVersion,
                            stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
                            dust: f.dust, detail: Object.assign({}, f.detail) },
                    { columns: layout.columns, rows: layout.rows });
@@ -317,10 +307,10 @@ async function vwRenderNow(id, n, tell) {
                 : "not rendered: " + why + "; out/ and scan.json left as they were", true);
   } finally {
     if (cleaner) cleaner.free();
-    await vwRedrawWithRenderButtonsHeldThenFreeThem();
+    await vwRedrawThenEndTheRender();
   }
 }
-async function vwRedrawWithRenderButtonsHeldThenFreeThem() {
+async function vwRedrawThenEndTheRender() {
   if ($("vw-say")) await vwShow();
   vw.renderingFrameKey = "";
   vwButtons();

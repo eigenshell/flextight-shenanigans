@@ -1649,15 +1649,13 @@ const RECORD_FILE_READS = `(()=>{if(window.__reads)return;window.__reads=[];
     if(b&&b.__path)__reads.push(["url",b.__path,0,b.size]);return cu.call(URL,b)}})()`;
 const TILES = `[...document.querySelectorAll("#lib .vw-scan")].map(s=>({id:s.dataset.id,state:s.dataset.state,
   note:s.querySelector("p.note").textContent,unknown:(s.querySelector(".vw-unknown")||{}).textContent||"",
-  frames:[...s.querySelectorAll("figure")].map(f=>{const i=f.querySelector("img"),b=f.querySelector('button[data-act="render"]'),z=f.querySelector(".vw-size");
+  frames:[...s.querySelectorAll("figure")].map(f=>{const i=f.querySelector("img"),z=f.querySelector(".vw-size");
     return {n:+f.dataset.n,state:f.dataset.state,img:i?i.naturalWidth+"x"+i.naturalHeight:"",
-      act:b?b.textContent:"",st:f.querySelector(".vw-st").textContent,size:z?z.textContent:"",say:f.querySelector(".vw-say").textContent}})}))`;
+      buttons:[...f.querySelectorAll("button")].map(b=>b.textContent),st:f.querySelector(".vw-st").textContent,size:z?z.textContent:"",say:f.querySelector(".vw-say").textContent}})}))`;
 const VW_DRAWN = (n) => `vw.renderingFrameKey===""&&document.querySelectorAll("#lib .vw-scan").length===${n}` +
   `&&[...document.querySelectorAll("#lib img")].every(i=>i.complete&&i.naturalWidth>0)`;
-async function vwClick(id, n) {
-  const during = await ev(`(()=>{const s=[...document.querySelectorAll("#lib .vw-scan")].find(x=>x.dataset.id===${JSON.stringify(id)});
-    s.querySelector('figure[data-n="${n}"] button[data-act="render"]').click();
-    return [vw.renderingFrameKey,[...document.querySelectorAll('#lib [data-act="render"]')].every(b=>b.disabled)]})()`);
+async function vwRenderFrame(id, n) {
+  const during = await ev(`(()=>{vwRender(${JSON.stringify(id)},${n});return vw.renderingFrameKey})()`);
   await until('vw.renderingFrameKey===""', "render " + id + "/" + n, 120000);
   return during;
 }
@@ -1679,14 +1677,14 @@ async function libviewer(out) {
   out.look = { phone: await look1("library-390", 390, 844), wide: await look1("library-1280", 1280, 800) };
   await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
   await ev("__reads.length=0");
-  const during = await vwClick("2026-11-26_001", 2);
+  const during = await vwRenderFrame("2026-11-26_001", 2);
   await until(VW_DRAWN(3), "drawn after render", 30000);
   out.r2 = { during, tiles: await ev(TILES), reads: await ev("__reads"),
              scan: await ev(scanText("2026-11-26_001")) };
   out.r2.jpg = await fileB64("scans/2026-11-26_001/out/02.jpg");
   out.r2.thumb = await fileB64("scans/2026-11-26_001/out/thumbs/02.jpg");
   await ev("__reads.length=0");
-  await vwClick("2026-11-26_002", 1);
+  await vwRenderFrame("2026-11-26_002", 1);
   await until(VW_DRAWN(3), "drawn after the edited raw's render", 30000);
   out.edited = { tiles: await ev(TILES), calls: await ev("window.__calls"), reads: await ev("__reads"),
                  scan: await ev(scanText("2026-11-26_002")) };
@@ -1696,7 +1694,7 @@ async function libviewer(out) {
               "not rendered", 30000);
   out.back = { gone: await ev(TILES) };
   await ev("__reads.length=0");
-  await vwClick("2026-11-26_001", 1);
+  await vwRenderFrame("2026-11-26_001", 1);
   await until(VW_DRAWN(3), "drawn after the render", 30000);
   out.back.tiles = await ev(TILES);
   out.back.reads = await ev("__reads");
@@ -1723,6 +1721,9 @@ async function editorBaseAndReset(out) {
   await ev('document.getElementById("ed-reset").click()');
   await until(`${FRAME_2_OF_001}.then(f=>f.cmyd.every(c=>c===0))`, "reset kept", 30000);
   out.reset = await ev(FRAME_2_OF_001);
+  await ev('document.getElementById("ed-render").click()');
+  await until(`vw.renderingFrameKey===""&&document.getElementById("ed-render").textContent==="Render"`, "the editor's render", 120000);
+  out.rendered = { frame: await ev(FRAME_2_OF_001), said: await ev('document.getElementById("ed-say").textContent') };
   await ev("edClose()");
   await until(VW_DRAWN(3), "the viewer after the editor", 30000);
 }
@@ -1744,7 +1745,7 @@ const VW_FRAME_STATE_IS = (id, n, state) =>
   `document.querySelector('#lib .vw-scan[data-id="${id}"] figure[data-n="${n}"]').dataset.state===${JSON.stringify(state)}`;
 const VW_RAWS_SHOWN = 'document.getElementById("vw-again").textContent==="Read the folder"';
 async function androidHidesDngs(out) {
-  await ev('__kit.rm("lib/scans/2026-11-26_001/out/02.jpg")');
+  await ev('__kit.rm("lib/scans/2026-11-26_001/out/02-2.jpg")');
   await ev('document.getElementById("vw-again").click()');
   await until(VW_DRAWN(3) + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 2, "not rendered"), "frame 2 not rendered", 30000);
   out.before = await ev(TILES);
@@ -1763,7 +1764,7 @@ async function androidHidesDngs(out) {
   await until(VW_DRAWN(3) + '&&document.getElementById("vw-say").textContent.startsWith("nothing from this library")',
               "the second pick refused", 30000);
   out.repicked = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
-  await vwClick("2026-11-26_001", 2);
+  await vwRenderFrame("2026-11-26_001", 2);
   await until(VW_DRAWN(3), "drawn after the render from picked raws", 30000);
   out.rendered = await ev(TILES);
 }

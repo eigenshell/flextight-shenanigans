@@ -138,9 +138,8 @@ static void test_look_sorts_unknown_by_utf16_units_surrogate_pair_first(void) {
     "\"\xef\xbd\x81\"]}"));
 }
 
-static void tiles_input_of_libft(char* input, size_t capacity,
-                                 const char* proxy, bool read_only,
-                                 const char* libft) {
+static void tiles_input(char* input, size_t capacity, const char* proxy,
+                        bool read_only) {
   snprintf(input, capacity,
            "{\"look\":{\"id\":\"x\",\"state\":\"ok\",\"why\":\"\","
            "\"scan\":%s,\"proxy\":\"%s\",\"frames\":["
@@ -148,13 +147,8 @@ static void tiles_input_of_libft(char* input, size_t capacity,
            "{\"n\":2,\"raw\":\"size changed\",\"out\":\"not rendered\"},"
            "{\"n\":3,\"raw\":\"none\",\"out\":\"not rendered\"}],"
            "\"unknown\":[\"a\",\"b\"]},\"read_only\":%s,"
-           "\"writable\":true,\"libft\":\"%s\"}",
-           SCAN, proxy, read_only ? "true" : "false", libft);
-}
-
-static void tiles_input(char* input, size_t capacity, const char* proxy,
-                        bool read_only) {
-  tiles_input_of_libft(input, capacity, proxy, read_only, "1.1");
+           "\"writable\":true}",
+           SCAN, proxy, read_only ? "true" : "false");
 }
 
 static void test_tiles_say_each_scanned_frames_ppi_and_pixels(void) {
@@ -164,19 +158,10 @@ static void test_tiles_say_each_scanned_frames_ppi_and_pixels(void) {
                              "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
                              "3000 px (12.0 MP)\""));
   CHECK(view_output_contains(qx_library_view_tiles, input,
-                             "\"text\":\"raw changed\",\"size\":\"1730.5 "
+                             "\"state\":\"raw changed\",\"size\":\"1730.5 "
                              "ppi\""));
   CHECK(view_output_contains(qx_library_view_tiles, input,
-                             "\"text\":\"not scanned\",\"size\":\"\""));
-}
-
-static void test_tiles_offer_no_render_when_rendered_with_todays_libft(void) {
-  char input[4096];
-  tiles_input_of_libft(input, sizeof input, "ok", false, "1.0");
-  CHECK(view_output_contains(qx_library_view_tiles, input,
-                             "\"text\":\"rendered\",\"size\":\"1730.5 ppi "
-                             "\xc2\xb7 4000 \xc3\x97 3000 px (12.0 MP)\","
-                             "\"render\":\"\",\"edit\":true"));
+                             "\"state\":\"not scanned\",\"size\":\"\""));
 }
 
 static void test_tiles_note_names_when_film_paper_and_missing_balance(void) {
@@ -190,15 +175,13 @@ static void test_tiles_note_names_when_film_paper_and_missing_balance(void) {
     "no frame can be rendered\""));
 }
 
-static void test_tiles_without_strip_balance_offer_no_render_or_edit(void) {
+static void test_tiles_without_strip_balance_offer_no_edit(void) {
   char input[4096];
   tiles_input(input, sizeof input, "missing", false);
   CHECK(view_output_contains(qx_library_view_tiles, input,
                              "{\"n\":1,\"label\":\"01\",\"state\":\"rendered\","
-                             "\"text\":\"rendered with libft 1.0 (today 1.1)\","
                              "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
-                             "3000 px (12.0 MP)\","
-                             "\"render\":\"\",\"edit\":false,"
+                             "3000 px (12.0 MP)\",\"edit\":false,"
                              "\"thumb\":\"out/thumbs/01.jpg\"}"));
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
@@ -209,28 +192,24 @@ static void test_tiles_without_strip_balance_offer_no_render_or_edit(void) {
     "are, never used): a, b\""));
 }
 
-static void test_tiles_with_strip_balance_offer_render_and_edit(void) {
+static void test_tiles_with_strip_balance_offer_edit_on_a_whole_raw(void) {
   char input[4096];
   tiles_input(input, sizeof input, "ok", false);
   CHECK(view_output_contains(qx_library_view_tiles, input,
-                             "\"render\":\"Update look\",\"edit\":true"));
-  CHECK(view_output_contains(
-    qx_library_view_tiles, input,
-    "{\"n\":3,\"label\":\"03\",\"state\":\"not scanned\","
-    "\"text\":\"not scanned\",\"size\":\"\",\"render\":\"\","
-    "\"edit\":false"));
+                             "\"state\":\"rendered\",\"size\":\"1730.5 ppi "
+                             "\xc2\xb7 4000 \xc3\x97 3000 px (12.0 MP)\","
+                             "\"edit\":true"));
+  CHECK(
+    view_output_contains(qx_library_view_tiles, input,
+                         "{\"n\":3,\"label\":\"03\",\"state\":\"not scanned\","
+                         "\"size\":\"\",\"edit\":false"));
 }
 
-static void test_tiles_of_a_read_only_library_offer_no_render_or_edit(void) {
+static void test_tiles_of_a_read_only_library_offer_no_edit(void) {
   char input[4096];
   tiles_input(input, sizeof input, "ok", true);
   CHECK(view_output_contains(qx_library_view_tiles, input,
-                             "{\"n\":1,\"label\":\"01\",\"state\":"
-                             "\"rendered\",\"text\":\"rendered with libft "
-                             "1.0 (today 1.1)\",\"size\":"));
-  CHECK(view_output_contains(qx_library_view_tiles, input,
-                             "px (12.0 MP)\",\"render\":\"\","
-                             "\"edit\":false"));
+                             "px (12.0 MP)\",\"edit\":false"));
 }
 
 static void test_tiles_of_a_broken_scan_are_none(void) {
@@ -406,18 +385,12 @@ static void test_look_skips_listed_entries_whose_path_is_not_text(void) {
                            "\"unknown\":[\"a\"]}"));
 }
 
-static void test_editor_frame_rendered_with_another_turn_is_out_of_date(void) {
+static void test_editor_frame_with_a_jpeg_is_rendered_whatever_its_recipe(
+  void) {
   CHECK(view_output_contains(
     qx_library_view_editor,
     "{\"stock\":\"generic-neg\",\"look\":\"\",\"frame\":{\"cmyd\":"
     "[0,0,0,0],\"rotate\":90,\"dust\":false,\"out\":{\"stock\":"
-    "\"generic-neg\",\"look\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
-    "\"dust\":false}}}",
-    "{\"state\":\"out of date\""));
-  CHECK(view_output_contains(
-    qx_library_view_editor,
-    "{\"stock\":\"generic-neg\",\"look\":\"\",\"frame\":{\"cmyd\":"
-    "[0,0,0,0],\"rotate\":0,\"dust\":false,\"out\":{\"stock\":"
     "\"generic-neg\",\"look\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
     "\"dust\":false}}}",
     "{\"state\":\"rendered\""));
@@ -442,17 +415,16 @@ int main(void) {
   test_look_sorts_unknown_by_utf16_units_surrogate_pair_first();
   test_look_skips_listed_entries_whose_path_is_not_text();
   test_tiles_note_names_when_film_paper_and_missing_balance();
-  test_tiles_without_strip_balance_offer_no_render_or_edit();
-  test_tiles_with_strip_balance_offer_render_and_edit();
-  test_tiles_of_a_read_only_library_offer_no_render_or_edit();
+  test_tiles_without_strip_balance_offer_no_edit();
+  test_tiles_with_strip_balance_offer_edit_on_a_whole_raw();
+  test_tiles_of_a_read_only_library_offer_no_edit();
   test_tiles_of_a_broken_scan_are_none();
   test_tiles_say_each_scanned_frames_ppi_and_pixels();
-  test_tiles_offer_no_render_when_rendered_with_todays_libft();
   test_numbers_read_as_js_string_of_number();
   test_note_names_an_unknown_stock_by_its_id();
   test_frame();
   test_editor();
-  test_editor_frame_rendered_with_another_turn_is_out_of_date();
+  test_editor_frame_with_a_jpeg_is_rendered_whatever_its_recipe();
   test_fit_turn_0_swaps_the_sides_at_2_px_per_css_px();
   test_fit_without_room_asks_for_edge_0();
   test_canvas_of_exif_orientation_6_swaps_the_sides();
