@@ -1,0 +1,9 @@
+[Unit]
+Description=forgejo-runner: two 4 GB jobs by day, one 2 GB job in the homelab's task hours
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/forgejo-runner/runner-mode
+TimeoutStartSec=35min

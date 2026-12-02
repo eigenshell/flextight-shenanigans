@@ -32,9 +32,27 @@ def yaml_value(text, key):
     return found.group(1) if found else None
 
 
+RUNNER_MODES = ("day", "task-hours")
+
+
 def test_the_runner_and_its_jobs_use_host_networking_for_tailnet_names():
     assert yaml_value(runner_file("compose.yml"), "network_mode") == "host"
-    assert yaml_value(runner_file("config.yml"), "network") == "host"
+    for mode in RUNNER_MODES:
+        assert yaml_value(runner_file(f"config.{mode}.yml"), "network") == \
+            "host", mode
+
+
+def test_the_homelab_s_task_hours_get_one_job_of_2_gb_at_most():
+    config = runner_file("config.task-hours.yml")
+    assert yaml_value(config, "capacity") == "1"
+    assert "--memory=2g --memory-swap=2g " in yaml_value(config, "options")
+
+
+def test_every_mode_gives_its_jobs_the_igpu_and_lets_running_jobs_finish():
+    for mode in RUNNER_MODES:
+        config = runner_file(f"config.{mode}.yml")
+        assert "--device=/dev/dri/renderD128" in yaml_value(config, "options")
+        assert yaml_value(config, "shutdown_timeout") == "30m", mode
 
 
 def test_the_runner_runs_as_root_for_the_docker_socket():

@@ -31,6 +31,8 @@ SWIFTSHADER_SAME_EVERYWHERE_WEBGPU_FLAGS = ["--disable-gpu",
                                             "--enable-unsafe-webgpu"]
 WEBGPU_FLAGS = (MACHINE_GPU_WEBGPU_FLAGS if ON_GPU
                 else SWIFTSHADER_SAME_EVERYWHERE_WEBGPU_FLAGS)
+SANDBOX_OFF_AS_CHROMIUM_REFUSES_IT_TO_ROOT_IN_CI_CONTAINERS = (
+    ["--no-sandbox"] if os.getuid() == 0 else [])
 RELATIVE_TOLERANCE_F32_ON_GPU_AGAINST_DOUBLE_IN_C = 1e-4
 FT_NR_CPU_FUNCTIONS_THE_REFERENCE_RENAMES = (
     "ft_reduce_sensor_noise", "ft_get_noise_reduction_scratch_bytes",
@@ -109,6 +111,7 @@ def test_gpu_noise_reduction_is_libft_c(tmp_path):
     profile = tempfile.mkdtemp(dir=tmp_path)
     chrome = subprocess.Popen(
         [CHROME, "--headless=new", *WEBGPU_FLAGS,
+         *SANDBOX_OFF_AS_CHROMIUM_REFUSES_IT_TO_ROOT_IN_CI_CONTAINERS,
          "--no-first-run", "--user-data-dir=" + profile,
          "http://127.0.0.1:%d/check.html" % server.server_address[1]],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
