@@ -6,8 +6,9 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_jpeg_blocks.h"
 
-#define FT_JPEG_EXPORT_QUALITY 90
+#define FT_JPEG_EXPORT_QUALITY 95
 #define FT_JPEG_COMMENT_MAX_BYTES 65533
 
 typedef struct ft_jpeg_settings {
@@ -20,6 +21,7 @@ typedef struct ft_jpeg_settings {
 } ft_jpeg_settings;
 
 void ft_init_jpeg_settings(ft_jpeg_settings* settings);
+void ft_build_jpeg_block_tables(int32_t quality, ft_jpeg_block_tables* tables);
 
 typedef struct ft_jpeg_stream ft_jpeg_stream;
 typedef int32_t (*ft_jpeg_sink)(void* context, const uint8_t* bytes,

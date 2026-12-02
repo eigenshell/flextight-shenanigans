@@ -211,8 +211,8 @@ static void test_failing_sink_fails_the_stream_for_good(unsigned char* rgb) {
   memset(&out, 0, sizeof out);
   set.orientation = 1;
   out.fail_at_piece_or_0 = 2;
-  CHECK(ft_begin_jpeg_stream(64, 64, &set, collect, &out, &js, &e) == 0);
-  CHECK(ft_push_jpeg_rows(js, rgb, 64, &e) == -1);
+  CHECK(ft_begin_jpeg_stream(64, 160, &set, collect, &out, &js, &e) == 0);
+  CHECK(ft_push_jpeg_rows(js, rgb, 160, &e) == -1);
   CHECK(strcmp(e.message, "jpeg: the sink failed") == 0);
   CHECK(ft_end_jpeg_stream(js, &e) == -1);
   ft_free_jpeg_stream(js);

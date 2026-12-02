@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <math.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,10 +13,18 @@
 
 #define EXIF_ORIENTATION_VALUE_AT 25
 #define BIG_ICC_PROFILE_BYTES 150000
+#define MARKER_DQT 0xDB
 
 static int ref_orientation_or_0;
 
-typedef enum { FILL_RAMPS, FILL_NOISE, FILL_EXTREMES, FILL_FLAT } fill_kind;
+typedef enum {
+  FILL_RAMPS,
+  FILL_NOISE,
+  FILL_EXTREMES,
+  FILL_FLAT,
+  FILL_GRAINY_RAMPS,
+  FILL_CLIPPED_SQUARES_ON_A_RAMP
+} fill_kind;
 
 static unsigned char* encode_with_libjpeg_turbo(const unsigned char* rgb, int w,
                                                 int h, int quality, double ppi,
@@ -86,8 +95,16 @@ static void fill(unsigned char* rgb, int w, int h, fill_kind kind) {
           *p = (unsigned char)rnd(256);
         else if(kind == FILL_EXTREMES)
           *p = (((x / 3 + y / 5 + c) & 1) ? 255 : 0);
-        else
+        else if(kind == FILL_FLAT)
           *p = (unsigned char)(90 + 40 * c);
+        else if(kind == FILL_GRAINY_RAMPS)
+          *p = (unsigned char)(40 + (x + y) * 160 / (w + h) + rnd(13));
+        else if(x > w / 3 && x < w * 2 / 3 && y > h / 3 && y < h * 2 / 3)
+          *p = 0;
+        else if(x > w / 5 && x < w * 4 / 5 && y > h / 5 && y < h * 4 / 5)
+          *p = 255;
+        else
+          *p = (unsigned char)(x * 255 / w);
       }
 }
 
@@ -105,16 +122,14 @@ static int32_t collect(void* context, const uint8_t* bytes, size_t length) {
   return 0;
 }
 
-static int is_same_as_libjpeg(const unsigned char* rgb, int w, int h, int q,
-                              double ppi, const unsigned char* icc,
-                              size_t icc_n, const char* com) {
-  unsigned long rn;
-  unsigned char* ref =
-    encode_with_libjpeg_turbo(rgb, w, h, q, ppi, icc, icc_n, com, &rn);
+static collected encode_mine_in_random_pushes(const unsigned char* rgb, int w,
+                                              int h, int q, double ppi,
+                                              const unsigned char* icc,
+                                              size_t icc_n, const char* com) {
   collected mine = {NULL, 0};
   ft_jpeg_stream* js;
   ft_err e;
-  int ok, y = 0;
+  int y = 0;
   ft_jpeg_settings set;
   ft_init_jpeg_settings(&set);
   set.quality = q;
@@ -123,11 +138,7 @@ static int is_same_as_libjpeg(const unsigned char* rgb, int w, int h, int q,
   set.icc_profile_length = icc_n;
   set.comment = com;
   set.orientation = (uint32_t)ref_orientation_or_0;
-  if(ft_begin_jpeg_stream(w, h, &set, collect, &mine, &js, &e)) {
-    fprintf(stderr, "ft_begin_jpeg_stream: %s\n", e.message);
-    free(ref);
-    return 0;
-  }
+  CHECK(ft_begin_jpeg_stream(w, h, &set, collect, &mine, &js, &e) == 0);
   while(y < h) {
     int chunk_rows_1_to_20 = 1 + rnd(20);
     if(chunk_rows_1_to_20 > h - y) chunk_rows_1_to_20 = h - y;
@@ -137,45 +148,191 @@ static int is_same_as_libjpeg(const unsigned char* rgb, int w, int h, int q,
   }
   CHECK(ft_end_jpeg_stream(js, &e) == 0);
   ft_free_jpeg_stream(js);
-  ok = mine.n == rn && memcmp(mine.bytes, ref, rn) == 0;
-  if(!ok) {
-    size_t i = 0;
-    while(i < mine.n && i < rn && mine.bytes[i] == ref[i]) i++;
-    fprintf(stderr, "%dx%d q%d: %zu vs %lu bytes, first diff at %zu\n", w, h, q,
-            mine.n, rn, i);
+  return mine;
+}
+
+typedef struct {
+  struct jpeg_error_mgr manager;
+  jmp_buf on_error;
+} decode_errors;
+
+static void jump_out_on_error(j_common_ptr c) {
+  longjmp(((decode_errors*)c->err)->on_error, 1);
+}
+
+static unsigned char* decode_with_libjpeg_turbo_warning_free(
+  const unsigned char* bytes, size_t n, int w, int h) {
+  struct jpeg_decompress_struct d;
+  decode_errors errors;
+  unsigned char* volatile rgb = malloc((size_t)w * h * 3);
+  CHECK(rgb != NULL);
+  d.err = jpeg_std_error(&errors.manager);
+  errors.manager.error_exit = jump_out_on_error;
+  if(setjmp(errors.on_error)) {
+    jpeg_destroy_decompress(&d);
+    free(rgb);
+    return NULL;
+  }
+  jpeg_create_decompress(&d);
+  jpeg_mem_src(&d, bytes, (unsigned long)n);
+  jpeg_read_header(&d, TRUE);
+  d.out_color_space = JCS_RGB;
+  d.dct_method = JDCT_ISLOW;
+  jpeg_start_decompress(&d);
+  CHECK((int)d.output_width == w && (int)d.output_height == h);
+  while(d.output_scanline < d.output_height) {
+    JSAMPROW row = rgb + (size_t)d.output_scanline * w * 3;
+    jpeg_read_scanlines(&d, &row, 1);
+  }
+  jpeg_finish_decompress(&d);
+  CHECK(errors.manager.num_warnings == 0);
+  jpeg_destroy_decompress(&d);
+  return rgb;
+}
+
+static size_t find_first_dqt(const unsigned char* bytes, size_t n) {
+  for(size_t i = 0; i + 1 < n; i++) {
+    if(bytes[i] == 0xFF && bytes[i + 1] == MARKER_DQT) return i;
+  }
+  return n;
+}
+
+static double get_psnr(const unsigned char* a, const unsigned char* b,
+                       size_t count, const unsigned char* only_where_source_is,
+                       int value) {
+  double squared = 0;
+  size_t used = 0;
+  for(size_t i = 0; i < count; i++) {
+    if(only_where_source_is && only_where_source_is[i] != value) continue;
+    double d = (double)a[i] - b[i];
+    squared += d * d;
+    used++;
+  }
+  if(used == 0 || squared == 0) return 99;
+  return 10 * log10(255.0 * 255.0 * used / squared);
+}
+
+typedef struct {
+  size_t bytes;
+  unsigned char* decoded;
+} encoded_and_decoded;
+
+static encoded_and_decoded check_headers_as_libjpeg_and_decode(
+  const unsigned char* rgb, int w, int h, int q, double ppi,
+  const unsigned char* icc, size_t icc_n, const char* com,
+  encoded_and_decoded* reference_or_null) {
+  unsigned long rn;
+  unsigned char* ref =
+    encode_with_libjpeg_turbo(rgb, w, h, q, ppi, icc, icc_n, com, &rn);
+  collected mine =
+    encode_mine_in_random_pushes(rgb, w, h, q, ppi, icc, icc_n, com);
+  size_t header = find_first_dqt(ref, rn);
+  CHECK(header < rn);
+  CHECK(find_first_dqt(mine.bytes, mine.n) == header);
+  CHECK(memcmp(mine.bytes, ref, header) == 0);
+  encoded_and_decoded result = {
+    mine.n, decode_with_libjpeg_turbo_warning_free(mine.bytes, mine.n, w, h)};
+  CHECK(result.decoded != NULL);
+  if(reference_or_null) {
+    reference_or_null->bytes = rn;
+    reference_or_null->decoded =
+      decode_with_libjpeg_turbo_warning_free(ref, rn, w, h);
   }
   free(ref);
   free(mine.bytes);
-  return ok;
+  return result;
 }
 
-static void test_every_size_kind_and_quality_with_and_without_exif(
+static void test_every_size_kind_and_quality_decodes_with_libjpeg_headers(
   unsigned char* rgb) {
   static const int SZ[][2] = {{1, 1},   {8, 8},   {7, 9},
                               {17, 33}, {64, 48}, {257, 131}};
   static const int Q[] = {1, 10, 50, 75, 90, 95, 100};
   for(size_t s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
-    for(int kind = FILL_RAMPS; kind <= FILL_FLAT; kind++) {
+    for(int kind = FILL_RAMPS; kind <= FILL_CLIPPED_SQUARES_ON_A_RAMP; kind++) {
       fill(rgb, SZ[s][0], SZ[s][1], (fill_kind)kind);
       for(size_t q = 0; q < sizeof Q / sizeof Q[0]; q++) {
         ref_orientation_or_0 = (int)((s + q + kind) % 9);
-        CHECK(
-          is_same_as_libjpeg(rgb, SZ[s][0], SZ[s][1], Q[q], 0, NULL, 0, NULL));
+        encoded_and_decoded mine = check_headers_as_libjpeg_and_decode(
+          rgb, SZ[s][0], SZ[s][1], Q[q], 0, NULL, 0, NULL, NULL);
+        free(mine.decoded);
       }
     }
+  ref_orientation_or_0 = 0;
+}
+
+static void test_libjpeg_needs_more_bytes_than_mine_for_grain_as_sharp(
+  unsigned char* rgb) {
+  static const int Q[] = {75, 90, FT_JPEG_EXPORT_QUALITY};
+  const int w = 320, h = 200;
+  size_t count = (size_t)w * h * 3;
+  fill(rgb, w, h, FILL_GRAINY_RAMPS);
+  for(size_t q = 0; q < sizeof Q / sizeof Q[0]; q++) {
+    encoded_and_decoded mine = check_headers_as_libjpeg_and_decode(
+      rgb, w, h, Q[q], 0, NULL, 0, NULL, NULL);
+    double mine_psnr = get_psnr(rgb, mine.decoded, count, NULL, 0);
+    encoded_and_decoded ref = {0, NULL};
+    int ref_q = 0;
+    while(ref.bytes < mine.bytes && ref_q < 100) {
+      free(ref.decoded);
+      ref_q++;
+      encoded_and_decoded discarded = check_headers_as_libjpeg_and_decode(
+        rgb, w, h, ref_q, 0, NULL, 0, NULL, &ref);
+      free(discarded.decoded);
+    }
+    double ref_psnr = get_psnr(rgb, ref.decoded, count, NULL, 0);
+    if(!(ref_psnr < mine_psnr))
+      fprintf(stderr, "q%d: %zu bytes %.2f dB; libjpeg q%d %zu bytes %.2f dB\n",
+              Q[q], mine.bytes, mine_psnr, ref_q, ref.bytes, ref_psnr);
+    CHECK(ref_psnr < mine_psnr);
+    free(mine.decoded);
+    free(ref.decoded);
+  }
+}
+
+static void test_clipped_black_and_white_ring_less_than_libjpeg(
+  unsigned char* rgb) {
+  static const int Q[] = {75, 90, FT_JPEG_EXPORT_QUALITY};
+  const int w = 257, h = 131;
+  size_t count = (size_t)w * h * 3;
+  fill(rgb, w, h, FILL_CLIPPED_SQUARES_ON_A_RAMP);
+  for(size_t q = 0; q < sizeof Q / sizeof Q[0]; q++) {
+    encoded_and_decoded ref;
+    encoded_and_decoded mine = check_headers_as_libjpeg_and_decode(
+      rgb, w, h, Q[q], 0, NULL, 0, NULL, &ref);
+    for(int extreme = 0; extreme <= 255; extreme += 255) {
+      double mine_psnr = get_psnr(rgb, mine.decoded, count, rgb, extreme);
+      double ref_psnr = get_psnr(rgb, ref.decoded, count, rgb, extreme);
+      if(!(mine_psnr > ref_psnr))
+        fprintf(stderr, "q%d at %d: %.2f vs %.2f dB\n", Q[q], extreme,
+                mine_psnr, ref_psnr);
+      CHECK(mine_psnr > ref_psnr);
+    }
+    free(mine.decoded);
+    free(ref.decoded);
+  }
 }
 
 static void test_share_settings_quality_density_icc_comment_and_turn(
   unsigned char* rgb, const unsigned char* icc, size_t icc_n) {
-  ref_orientation_or_0 = 5;
+  static const struct {
+    int orientation;
+    double ppi;
+    int has_icc;
+    const char* comment;
+  } CASES[] = {{5, 1411.2, 1, "emulsion=portra400\ncmyd=0 2 0 -1\n"},
+               {0, 70000, 1, ""},
+               {0, 0.3, 0, "x"}};
   fill(rgb, 320, 200, FILL_RAMPS);
-  CHECK(is_same_as_libjpeg(rgb, 320, 200, FT_JPEG_EXPORT_QUALITY, 1411.2, icc,
-                           icc_n, "emulsion=portra400\ncmyd=0 2 0 -1\n"));
+  for(size_t c = 0; c < sizeof CASES / sizeof CASES[0]; c++) {
+    ref_orientation_or_0 = CASES[c].orientation;
+    encoded_and_decoded mine = check_headers_as_libjpeg_and_decode(
+      rgb, 320, 200, FT_JPEG_EXPORT_QUALITY, CASES[c].ppi,
+      CASES[c].has_icc ? icc : NULL, CASES[c].has_icc ? icc_n : 0,
+      CASES[c].comment, NULL);
+    free(mine.decoded);
+  }
   ref_orientation_or_0 = 0;
-  CHECK(is_same_as_libjpeg(rgb, 320, 200, FT_JPEG_EXPORT_QUALITY, 70000, icc,
-                           icc_n, ""));
-  CHECK(is_same_as_libjpeg(rgb, 320, 200, FT_JPEG_EXPORT_QUALITY, 0.3, NULL, 0,
-                           "x"));
 }
 
 static void test_icc_profile_over_one_app2_is_chunked_as_libjpeg_does(
@@ -185,11 +342,13 @@ static void test_icc_profile_over_one_app2_is_chunked_as_libjpeg_does(
   for(size_t s = 0; s < BIG_ICC_PROFILE_BYTES; s++) {
     big[s] = (unsigned char)rnd(256);
   }
-  CHECK(
-    is_same_as_libjpeg(rgb, 64, 48, 80, 300, big, BIG_ICC_PROFILE_BYTES, NULL));
-  ref_orientation_or_0 = 5;
-  CHECK(
-    is_same_as_libjpeg(rgb, 64, 48, 80, 300, big, BIG_ICC_PROFILE_BYTES, "x"));
+  for(int orientation = 0; orientation <= 5; orientation += 5) {
+    ref_orientation_or_0 = orientation;
+    encoded_and_decoded mine = check_headers_as_libjpeg_and_decode(
+      rgb, 64, 48, 80, 300, big, BIG_ICC_PROFILE_BYTES,
+      orientation ? "x" : NULL, NULL);
+    free(mine.decoded);
+  }
   ref_orientation_or_0 = 0;
   free(big);
 }
@@ -200,7 +359,9 @@ int main(void) {
   CHECK(icc_n > 0);
   unsigned char* rgb = malloc(320 * 200 * 3);
   CHECK(rgb != NULL);
-  test_every_size_kind_and_quality_with_and_without_exif(rgb);
+  test_every_size_kind_and_quality_decodes_with_libjpeg_headers(rgb);
+  test_libjpeg_needs_more_bytes_than_mine_for_grain_as_sharp(rgb);
+  test_clipped_black_and_white_ring_less_than_libjpeg(rgb);
   test_share_settings_quality_density_icc_comment_and_turn(rgb, icc, icc_n);
   test_icc_profile_over_one_app2_is_chunked_as_libjpeg_does(rgb);
   free(rgb);

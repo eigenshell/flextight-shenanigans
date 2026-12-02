@@ -1,0 +1,67 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<script src="gpu.js"></script>
+<script>
+"use strict";
+(async () => {
+  const lines = [];
+  try {
+    const opened = await QxGpu.open();
+    if (!opened.gpu) throw new Error(opened.error);
+    const adapterInfo = opened.gpu.device.adapterInfo;
+    lines.push("adapter " + JSON.stringify({ vendor: adapterInfo.vendor, architecture: adapterInfo.architecture,
+                                             fallback: adapterInfo.isFallbackAdapter }));
+    let M = null;
+    const quantise = new WebAssembly.Suspending((rows, width, blockRows, tables, coefficients) =>
+      QxGpu.quantiseJpegBlocks(opened.gpu, M, rows, width, blockRows, tables, coefficients));
+    const { instance } = await WebAssembly.instantiateStreaming(fetch("ref.wasm"), {
+      wasi_snapshot_preview1: new Proxy({}, { get: () => () => 0 }),
+      qx_gpu: { quantise_jpeg_blocks: quantise, reduce_noise: () => { throw new Error("not here"); } } });
+    const X = instance.exports;
+    M = X.memory;
+    const quantiseOnGpu = WebAssembly.promising(X.ft_quantise_jpeg_blocks);
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+    const grainyRamps = (x, y, c, w, h) => 40 + (x + y) * 160 / (w + h) + 12 * random() + 6 * c;
+    const clippedSquares = (x, y, c, w, h) =>
+      x > w / 3 && x < 2 * w / 3 && y > h / 3 && y < 2 * h / 3 ? 0 :
+      x > w / 5 && x < 4 * w / 5 && y > h / 5 && y < 4 * h / 5 ? 255 : x * 255 / w;
+    const noise = () => 256 * random();
+    const checker = (x, y, c) => (((x / 3 | 0) + (y / 5 | 0) + c) & 1) ? 255 : 0;
+    const cases = [
+      ["grain q95", 263, 4, grainyRamps, 95], ["grain q50", 263, 4, grainyRamps, 50],
+      ["clipped q95", 257, 16, clippedSquares, 95], ["clipped q75", 257, 16, clippedSquares, 75],
+      ["noise q100", 64, 3, noise, 100], ["noise q10", 64, 3, noise, 10],
+      ["checker q90", 41, 5, checker, 90]];
+    for (const [name, width, blockRows, pixel, quality] of cases) {
+      const height = blockRows * 8, blocks = Math.ceil(width / 8) * blockRows * 3;
+      const rows = X.ref_alloc(width * height * 3), tables = X.ref_alloc(2560);
+      const cpu = X.ref_alloc(blocks * 128), gpu = X.ref_alloc(blocks * 128);
+      const rgb = new Uint8Array(M.buffer, rows, width * height * 3);
+      for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++)
+          for (let c = 0; c < 3; c++)
+            rgb[(y * width + x) * 3 + c] = Math.max(0, Math.min(255, Math.round(pixel(x, y, c, width, height))));
+      X.ft_build_jpeg_block_tables(quality, tables);
+      X.ft_quantise_jpeg_blocks_on_cpu(rows, width, blockRows, tables, cpu);
+      await quantiseOnGpu(rows, width, blockRows, tables, gpu);
+      const a = new Int16Array(M.buffer, cpu, blocks * 64), b = new Int16Array(M.buffer, gpu, blocks * 64);
+      let blocksDiffering = 0, largestDifference = 0, nonzero = 0;
+      for (let block = 0; block < blocks; block++) {
+        let differs = false;
+        for (let i = block * 64; i < block * 64 + 64; i++) {
+          if (a[i] !== 0) nonzero++;
+          const difference = Math.abs(a[i] - b[i]);
+          if (difference) differs = true;
+          largestDifference = Math.max(largestDifference, difference);
+        }
+        if (differs) blocksDiffering++;
+      }
+      lines.push(name + " " + blocks + " " + blocksDiffering + " " + largestDifference + " " + nonzero);
+    }
+  } catch (e) {
+    lines.push("error " + (e && e.stack || e));
+  }
+  fetch("/result", { method: "POST", body: lines.join("\n") });
+})();
+</script>

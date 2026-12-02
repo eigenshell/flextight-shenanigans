@@ -128,7 +128,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
 	ftw_queue
 
-wasm: ftweb.wasm ftdev.wasm ftweb_nr_on_cpu_for_node_without_webgpu.wasm
+wasm: ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm
 
 www: ../www/ftweb.wasm
 
@@ -149,10 +149,10 @@ $(WASM_QX_OBJ): wasm/%.o: %.c
 	@mkdir -p wasm
 	$(WCC) $(WCFLAGS) -Oz $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
 
-NR_BACKEND_ON_CPU = wasm/ft_nr_cpu.o
-NR_BACKEND_ON_THE_PAGES_GPU = wasm/qx_gpu.o
-PAGE_OBJ = $(filter-out $(NR_BACKEND_ON_CPU),$(WEB_OBJ)) \
-	$(NR_BACKEND_ON_THE_PAGES_GPU)
+BACKENDS_ON_CPU = wasm/ft_nr_cpu.o wasm/ft_jpeg_blocks_cpu.o
+BACKENDS_ON_THE_PAGES_GPU = wasm/qx_gpu.o
+PAGE_OBJ = $(filter-out $(BACKENDS_ON_CPU),$(WEB_OBJ)) \
+	$(BACKENDS_ON_THE_PAGES_GPU)
 
 ftweb.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(PAGE_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
@@ -161,7 +161,7 @@ ftweb.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(PAGE_OBJ)
 ftdev.wasm: ftdev.c wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
 	$(WCC) $(WCFLAGS) $(WLDFLAGS) -o $@ $^ -lm
 
-ftweb_nr_on_cpu_for_node_without_webgpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
+ftweb_on_cpu_for_node_without_webgpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
 	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
 
@@ -169,12 +169,12 @@ comma = ,
 
 clean:
 	rm -rf ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) wasm \
-	    ftweb.wasm ftdev.wasm ftweb_nr_on_cpu_for_node_without_webgpu.wasm \
+	    ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm \
 	    ../www/ftweb.wasm
 
 FORCE:
 .PHONY: prefix all clean purity-web test wasm www FORCE
 
 HEADER_DEPENDENCY_FILES = ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) \
-	$(NR_BACKEND_ON_THE_PAGES_GPU:.o=.d) $(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)
+	$(BACKENDS_ON_THE_PAGES_GPU:.o=.d) $(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)
 -include $(HEADER_DEPENDENCY_FILES)
