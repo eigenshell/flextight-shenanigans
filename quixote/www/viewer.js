@@ -31,11 +31,6 @@ async function libView() {
   await vwShow();
 }
 
-async function vwHandle(directory, relativePath) {
-  const parts = relativePath.split("/");
-  for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
-  return directory.getFileHandle(parts[parts.length - 1]);
-}
 async function vwScanDir(id) {
   return (await lib.dir.getDirectoryHandle("scans")).getDirectoryHandle(id);
 }
@@ -123,7 +118,7 @@ async function vwFrame(id, tile, dir) {
   let pic = null;
   if (tile.thumb && dir)
     try {
-      const u = URL.createObjectURL(await (await vwHandle(dir, tile.thumb)).getFile());
+      const u = URL.createObjectURL(await (await libFileAt(dir, tile.thumb)).getFile());
       vw.thumbObjectUrls.push(u);
       pic = document.createElement("img");
       pic.src = u;
@@ -219,7 +214,7 @@ async function vwRenderNow(id, n, tell) {
     const dir = await vwScanDir(id),
       file = async (path) => {
         try {
-          return await (await vwHandle(dir, path)).getFile();
+          return await (await libFileAt(dir, path)).getFile();
         } catch (e) {
           throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)), { cause: e });
         }

@@ -55,6 +55,24 @@ async function libTree(dir, pathPrefix = "", filesByPath = new Map()) {
     else filesByPath.set(pathPrefix + name, handle);
   return filesByPath;
 }
+async function libFileAt(directory, relativePath) {
+  const parts = relativePath.split("/");
+  for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
+  return directory.getFileHandle(parts[parts.length - 1]);
+}
+function pathsScanJsonNames(scan) {
+  const paths = [scan.proxy];
+  for (const f of scan.frames) if (f.raw) paths.push(f.raw.file);
+  for (const f of scan.frames) if (f.out) paths.push(f.out.file, f.out.thumb);
+  return paths.filter((p) => typeof p === "string" && p);
+}
+async function addNamedFilesAndroidChromeLeavesOutOfListings(dir, scan, files) {
+  for (const path of pathsScanJsonNames(scan))
+    if (!files.has(path)) {
+      const handle = await libFileAt(dir, path).catch(() => null);
+      if (handle) files.set(path, handle);
+    }
+}
 const libText = async (fileHandle) => (await fileHandle.getFile()).text();
 async function libWrite(dir, name, text) {
   const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
@@ -206,6 +224,7 @@ async function scanLook(id, dir) {
   look.why = engineState.why;
   if (engineState.state !== "ok") return look;
   look.scan = engineState.scan;
+  await addNamedFilesAndroidChromeLeavesOutOfListings(dir, engineState.scan, files);
   const sizes = new Map();
   for (const f of engineState.scan.frames)
     if (f.raw && files.has(f.raw.file) && !sizes.has(f.raw.file))

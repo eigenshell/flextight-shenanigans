@@ -170,7 +170,7 @@ async function edOpen(id, n) {
     const dir = await vwScanDir(id),
       file = async (path) => {
         try {
-          return await (await vwHandle(dir, path)).getFile();
+          return await (await libFileAt(dir, path)).getFile();
         } catch (e) {
           throw new Error(path + (e.name === "NotFoundError" ? " is not in the scan's folder" : ": " + libErr(e)), { cause: e });
         }
