@@ -32,14 +32,20 @@ async function openGpu() {
   }
 }
 function gpuImports(opened) {
+  const needed = () => { throw new Error("the GPU is needed: " + opened.error); };
   return {
+    quantise_jpeg_blocks: opened.gpu
+      ? new WebAssembly.Suspending((rows, width, blockRows, tables, coefficients) =>
+          self.QxGpu.quantiseJpegBlocks(opened.gpu, M, rows, width, blockRows, tables, coefficients))
+      : needed,
     reduce_noise: opened.gpu
       ? new WebAssembly.Suspending((pixels, width, height, settings) =>
           self.QxGpu.reduceNoise(opened.gpu, M, pixels, width, height, settings))
-      : () => { throw new Error("the GPU is needed: " + opened.error); },
+      : needed,
   };
 }
-const EXPORTS_THAT_AWAIT_GPU = ["ftw_jpeg_lines", "ftw_render_rows", "ftw_preview_print"];
+const EXPORTS_THAT_AWAIT_GPU = ["ftw_jpeg_lines", "ftw_jpeg_end", "ftw_render_rows",
+                                "ftw_render_end", "ftw_preview_print"];
 const ready = (async () => {
   const opened = await openGpu();
   const r = await WebAssembly.instantiateStreaming(fetch("ftweb.wasm"),
@@ -324,8 +330,8 @@ const ops = {
     }),
   dngEnd: handle => (ok(X.ftw_dng_end(w, handle)), JSON.parse(text())),
   dngAbort: handle => (ok(X.ftw_dng_abort(w, handle)), null),
-  jpegEnd: handle => {
-    const k = ok(X.ftw_jpeg_end(w, handle)), o = out();
+  jpegEnd: async handle => {
+    const k = ok(await X.ftw_jpeg_end(w, handle)), o = out();
     return { jpg: o.slice(0, k), thumb: o.length > k ? o.slice(k) : null, text: cstr(X.ftw_text(w)) };
   },
   jpegAbort: handle => (ok(X.ftw_jpeg_abort(w, handle)), null),
@@ -361,10 +367,10 @@ const ops = {
     return withPutWaiting([rows], async (p, n) =>
       ({ left: renderOk(await X.ftw_render_rows(renderEngine, p, n)), jpg: renderOut() }));
   },
-  renderEnd: () => {
+  renderEnd: async () => {
     renderEngineNeed();
     try {
-      const k = renderOk(X.ftw_render_end(renderEngine)), o = renderOut();
+      const k = renderOk(await X.ftw_render_end(renderEngine)), o = renderOut();
       return { jpg: o.slice(0, k), thumb: o.length > k ? o.slice(k) : null, text: cstr(X.ftw_text(renderEngine)) };
     } finally {
       renderEngineFree();

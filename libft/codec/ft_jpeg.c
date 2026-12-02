@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_jpeg_blocks.h"
+
 #define MAX_SIDE_PIXELS 65500
 #define ICC_CHUNK_BYTES 65519
 #define ICC_MAX_CHUNKS 255
@@ -41,7 +43,6 @@
 #define JFIF_SEGMENT_LENGTH 16
 
 #define SAMPLE_PRECISION_BITS 8
-#define COMPONENT_COUNT 3
 #define SAMPLING_ONE_BY_ONE 0x11
 #define DQT_SEGMENT_LENGTH 67
 #define SOF0_SEGMENT_LENGTH 17
@@ -67,18 +68,8 @@ enum {
   MARKER_SOS = 0xDA
 };
 
-enum { COMPONENT_Y, COMPONENT_CB, COMPONENT_CR };
 enum { TABLE_DC, TABLE_AC };
-enum { TABLE_LUMINANCE, TABLE_CHROMINANCE };
-#define SYMBOL_SIXTEEN_ZEROS 0xF0
-#define SYMBOL_END_OF_BLOCK 0x00
 #define LONGEST_ZERO_RUN_IN_ONE_SYMBOL 15
-
-static const uint8_t NATURAL_INDEX_OF_ZIGZAG[64] = {
-  0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,
-  12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6,  7,  14, 21, 28,
-  35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
-  58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
 
 static const uint8_t ANNEX_K_QUANTISATION_NATURAL_ORDER[2][64] = {
   {16, 11, 10, 16, 24,  40,  51,  61,  12, 12, 14, 19, 26,  58,  60,  55,
@@ -146,6 +137,7 @@ typedef struct huffman_table {
 typedef struct encoder {
   int32_t quantisation_natural_order[2][64];
   huffman_table huffman_tables[2][2];
+  ft_jpeg_block_tables block_tables;
 } encoder;
 
 static void flush_output(output_buffer* out) {
@@ -188,13 +180,17 @@ static void append_big_endian32(output_buffer* out, uint32_t value) {
   append_big_endian16(out, value & 0xFFFF);
 }
 
-static void append_data_byte_stuffing_ff(output_buffer* out, uint32_t byte) {
-  append_byte(out, byte);
-  if(byte == 255) append_byte(out, 0);
-}
-
 static uint32_t get_low_bits(uint32_t value, uint32_t bit_count) {
   return value & ((1u << bit_count) - 1);
+}
+
+#define LONGEST_STUFFED_BURST_BYTES 6
+
+static void make_room_for_a_burst(output_buffer* out) {
+  if(out->capacity - out->length >= LONGEST_STUFFED_BURST_BYTES) return;
+  flush_output(out);
+  bool buffer_kept_by_a_failed_sink = out->has_sink_failed;
+  if(buffer_kept_by_a_failed_sink) out->length = 0;
 }
 
 static void append_bits_most_significant_first(output_buffer* out,
@@ -203,11 +199,17 @@ static void append_bits_most_significant_first(output_buffer* out,
   out->pending_bits =
     (out->pending_bits << bit_count) | get_low_bits(value, bit_count);
   out->pending_bit_count += bit_count;
+  if(out->pending_bit_count < 8) return;
+  make_room_for_a_burst(out);
+  uint8_t* bytes = out->bytes;
+  size_t length = out->length;
   while(out->pending_bit_count >= 8) {
-    uint32_t byte = (out->pending_bits >> (out->pending_bit_count - 8)) & 255;
     out->pending_bit_count -= 8;
-    append_data_byte_stuffing_ff(out, byte);
+    uint8_t byte = (uint8_t)(out->pending_bits >> out->pending_bit_count);
+    bytes[length++] = byte;
+    if(byte == 0xFF) bytes[length++] = 0;
   }
+  out->length = length;
   out->pending_bits &= (1u << out->pending_bit_count) - 1;
 }
 
@@ -227,175 +229,8 @@ static void build_quantisation_tables_as_jpeg_set_quality(encoder* state,
   }
 }
 
-#define CONSTANT_FRACTION_BITS 13
-#define PASS1_EXTRA_BITS 2
-#define FIX_0_298631336 2446
-#define FIX_0_390180644 3196
-#define FIX_0_541196100 4433
-#define FIX_0_765366865 6270
-#define FIX_0_899976223 7373
-#define FIX_1_175875602 9633
-#define FIX_1_501321110 12299
-#define FIX_1_847759065 15137
-#define FIX_1_961570560 16069
-#define FIX_2_053119869 16819
-#define FIX_2_562915447 20995
-#define FIX_3_072711026 25172
-#define ROUNDED_SHIFT_RIGHT(value, bits) \
-  (((value) + (INT64_C(1) << ((bits) - 1))) >> (bits))
-enum { PASS_ROWS, PASS_COLUMNS };
-
-static void transform_block_as_jfdctint(int64_t* level_shifted_samples) {
-  int64_t* data = level_shifted_samples;
-  for(uint32_t pass = PASS_ROWS; pass <= PASS_COLUMNS; pass++) {
-    for(uint32_t line = 0; line < 8; line++) {
-      int64_t* p = pass == PASS_COLUMNS ? data + line : data + line * 8;
-      uint32_t neighbour_distance = pass == PASS_COLUMNS ? 8 : 1;
-      uint32_t stride = neighbour_distance;
-      uint32_t shift = pass == PASS_COLUMNS
-                         ? CONSTANT_FRACTION_BITS + PASS1_EXTRA_BITS
-                         : CONSTANT_FRACTION_BITS - PASS1_EXTRA_BITS;
-      int64_t t0 = p[0] + p[7 * stride];
-      int64_t t7 = p[0] - p[7 * stride];
-      int64_t t1 = p[stride] + p[6 * stride];
-      int64_t t6 = p[stride] - p[6 * stride];
-      int64_t t2 = p[2 * stride] + p[5 * stride];
-      int64_t t5 = p[2 * stride] - p[5 * stride];
-      int64_t t3 = p[3 * stride] + p[4 * stride];
-      int64_t t4 = p[3 * stride] - p[4 * stride];
-      int64_t t10 = t0 + t3;
-      int64_t t13 = t0 - t3;
-      int64_t t11 = t1 + t2;
-      int64_t t12 = t1 - t2;
-      if(pass == PASS_COLUMNS) {
-        p[0] = ROUNDED_SHIFT_RIGHT(t10 + t11, PASS1_EXTRA_BITS);
-        p[4 * stride] = ROUNDED_SHIFT_RIGHT(t10 - t11, PASS1_EXTRA_BITS);
-      } else {
-        p[0] = (t10 + t11) * (1 << PASS1_EXTRA_BITS);
-        p[4 * stride] = (t10 - t11) * (1 << PASS1_EXTRA_BITS);
-      }
-      int64_t z1 = (t12 + t13) * FIX_0_541196100;
-      p[2 * stride] = ROUNDED_SHIFT_RIGHT(z1 + t13 * FIX_0_765366865, shift);
-      p[6 * stride] = ROUNDED_SHIFT_RIGHT(z1 - t12 * FIX_1_847759065, shift);
-      z1 = t4 + t7;
-      int64_t z2 = t5 + t6;
-      int64_t z3 = t4 + t6;
-      int64_t z4 = t5 + t7;
-      int64_t z5 = (z3 + z4) * FIX_1_175875602;
-      t4 *= FIX_0_298631336;
-      t5 *= FIX_2_053119869;
-      t6 *= FIX_3_072711026;
-      t7 *= FIX_1_501321110;
-      z1 *= -FIX_0_899976223;
-      z2 *= -FIX_2_562915447;
-      z3 *= -FIX_1_961570560;
-      z4 *= -FIX_0_390180644;
-      z3 += z5;
-      z4 += z5;
-      p[7 * stride] = ROUNDED_SHIFT_RIGHT(t4 + z1 + z3, shift);
-      p[5 * stride] = ROUNDED_SHIFT_RIGHT(t5 + z2 + z4, shift);
-      p[3 * stride] = ROUNDED_SHIFT_RIGHT(t6 + z2 + z3, shift);
-      p[stride] = ROUNDED_SHIFT_RIGHT(t7 + z1 + z4, shift);
-    }
-  }
-}
-
-#define Y_FROM_RED 19595
-#define Y_FROM_GREEN 38470
-#define Y_FROM_BLUE 7471
-#define CB_FROM_RED 11059
-#define CB_FROM_GREEN 21709
-#define CB_FROM_BLUE 32768
-#define CR_FROM_RED 32768
-#define CR_FROM_GREEN 27439
-#define CR_FROM_BLUE 5329
-#define COLOUR_FRACTION_BITS 16
-#define ROUND_HALF 32768
-#define ROUND_HALF_MINUS_EPSILON_SO_255_STAYS_255 32767
-#define CHROMA_OFFSET (128 << 16)
-#define LEVEL_SHIFT 128
-#define DCT_OUTPUT_SCALE 8
-
-static uint32_t get_column_repeating_last(uint32_t column, uint32_t width) {
-  if(column >= width) return width - 1;
-  return column;
-}
-
-static int32_t convert_to_ycbcr_component(uint32_t component, int32_t red,
-                                          int32_t green, int32_t blue) {
-  switch(component) {
-    case COMPONENT_Y:
-      return (Y_FROM_RED * red +
-              Y_FROM_GREEN * green +
-              Y_FROM_BLUE * blue +
-              ROUND_HALF) >>
-             COLOUR_FRACTION_BITS;
-    case COMPONENT_CB:
-      return (-CB_FROM_RED * red -
-              CB_FROM_GREEN * green +
-              CB_FROM_BLUE * blue +
-              CHROMA_OFFSET +
-              ROUND_HALF_MINUS_EPSILON_SO_255_STAYS_255) >>
-             COLOUR_FRACTION_BITS;
-    default:
-      return (CR_FROM_RED * red -
-              CR_FROM_GREEN * green -
-              CR_FROM_BLUE * blue +
-              CHROMA_OFFSET +
-              ROUND_HALF_MINUS_EPSILON_SO_255_STAYS_255) >>
-             COLOUR_FRACTION_BITS;
-  }
-}
-
-static int32_t divide_rounding_half_away_from_zero(int64_t value,
-                                                   int64_t divisor) {
-  if(value < 0) return (int32_t)(-((-value + divisor / 2) / divisor));
-  return (int32_t)((value + divisor / 2) / divisor);
-}
-
-static void encode_block(const encoder* state,
-                         const uint8_t* const rows_edge_repeated[8],
-                         uint32_t width, uint32_t block_x, uint32_t component,
-                         int32_t coefficients_natural_order[64]) {
-  int64_t data[64];
-  const int32_t* quantisation =
-    state->quantisation_natural_order[component == COMPONENT_Y
-                                        ? TABLE_LUMINANCE
-                                        : TABLE_CHROMINANCE];
-  for(uint32_t y = 0; y < 8; y++) {
-    for(uint32_t x = 0; x < 8; x++) {
-      uint32_t column = get_column_repeating_last(block_x * 8 + x, width);
-      const uint8_t* pixel = rows_edge_repeated[y] + column * 3;
-      int32_t value =
-        convert_to_ycbcr_component(component, pixel[0], pixel[1], pixel[2]);
-      data[y * 8 + x] = value - LEVEL_SHIFT;
-    }
-  }
-  transform_block_as_jfdctint(data);
-  for(uint32_t index = 0; index < 64; index++) {
-    int64_t divisor = (int64_t)quantisation[index] * DCT_OUTPUT_SCALE;
-    coefficients_natural_order[index] =
-      divide_rounding_half_away_from_zero(data[index], divisor);
-  }
-}
-
-static uint32_t count_magnitude_bits(int32_t value) {
-  uint32_t bit_count = 0;
-  if(value < 0) value = -value;
-  while(value != 0) {
-    bit_count++;
-    value >>= 1;
-  }
-  return bit_count;
-}
-
 static uint32_t get_additional_bits_ones_complement_if_negative(int32_t value) {
   return (uint32_t)(value < 0 ? value - 1 : value);
-}
-
-static uint32_t make_ac_symbol(uint32_t zero_run_in_high_nibble,
-                               uint32_t bit_count_in_low_nibble) {
-  return (zero_run_in_high_nibble << 4) + bit_count_in_low_nibble;
 }
 
 static void append_symbol(output_buffer* out, const huffman_table* table,
@@ -405,7 +240,7 @@ static void append_symbol(output_buffer* out, const huffman_table* table,
 }
 
 static void code_block(const encoder* state, output_buffer* out,
-                       const int32_t coefficients_natural_order[64],
+                       const int16_t coefficients_natural_order[64],
                        uint32_t table, int32_t* component_previous_dc) {
   const huffman_table* dc_table = &state->huffman_tables[TABLE_DC][table];
   const huffman_table* ac_table = &state->huffman_tables[TABLE_AC][table];
@@ -413,7 +248,7 @@ static void code_block(const encoder* state, output_buffer* out,
   int32_t dc_difference =
     coefficients_natural_order[0] - *component_previous_dc;
   *component_previous_dc = coefficients_natural_order[0];
-  uint32_t bit_count = count_magnitude_bits(dc_difference);
+  uint32_t bit_count = ft_count_jpeg_magnitude_bits(dc_difference);
   append_symbol(out, dc_table, bit_count);
   if(bit_count > 0) {
     append_bits_most_significant_first(
@@ -424,23 +259,23 @@ static void code_block(const encoder* state, output_buffer* out,
   uint32_t zero_run = 0;
   for(uint32_t position = 1; position < 64; position++) {
     int32_t value =
-      coefficients_natural_order[NATURAL_INDEX_OF_ZIGZAG[position]];
+      coefficients_natural_order[FT_JPEG_NATURAL_INDEX_OF_ZIGZAG[position]];
     if(value == 0) {
       zero_run++;
       continue;
     }
     while(zero_run > LONGEST_ZERO_RUN_IN_ONE_SYMBOL) {
-      append_symbol(out, ac_table, SYMBOL_SIXTEEN_ZEROS);
+      append_symbol(out, ac_table, FT_JPEG_SYMBOL_SIXTEEN_ZEROS);
       zero_run -= 16;
     }
-    bit_count = count_magnitude_bits(value);
-    uint32_t symbol = make_ac_symbol(zero_run, bit_count);
+    bit_count = ft_count_jpeg_magnitude_bits(value);
+    uint32_t symbol = ft_make_jpeg_ac_symbol(zero_run, bit_count);
     append_symbol(out, ac_table, symbol);
     append_bits_most_significant_first(
       out, get_additional_bits_ones_complement_if_negative(value), bit_count);
     zero_run = 0;
   }
-  if(zero_run > 0) append_symbol(out, ac_table, SYMBOL_END_OF_BLOCK);
+  if(zero_run > 0) append_symbol(out, ac_table, FT_JPEG_SYMBOL_END_OF_BLOCK);
 }
 
 static void assign_canonical_codes(huffman_table* table) {
@@ -568,16 +403,10 @@ static void append_quantisation_tables_in_zigzag_order(const encoder* state,
     append_marker_and_length(out, MARKER_DQT, DQT_SEGMENT_LENGTH);
     append_byte(out, table);
     for(uint32_t index = 0; index < 64; index++) {
-      append_byte(
-        out,
-        (uint32_t)state
-          ->quantisation_natural_order[table][NATURAL_INDEX_OF_ZIGZAG[index]]);
+      append_byte(out, (uint32_t)state->quantisation_natural_order
+                         [table][FT_JPEG_NATURAL_INDEX_OF_ZIGZAG[index]]);
     }
   }
-}
-
-static uint32_t get_quantisation_table(uint32_t component) {
-  return component == COMPONENT_Y ? TABLE_LUMINANCE : TABLE_CHROMINANCE;
 }
 
 static void append_frame_header_444(output_buffer* out, uint32_t width,
@@ -586,12 +415,12 @@ static void append_frame_header_444(output_buffer* out, uint32_t width,
   append_byte(out, SAMPLE_PRECISION_BITS);
   append_big_endian16(out, height);
   append_big_endian16(out, width);
-  append_byte(out, COMPONENT_COUNT);
-  for(uint32_t component = 0; component < COMPONENT_COUNT; component++) {
+  append_byte(out, FT_JPEG_COMPONENTS);
+  for(uint32_t component = 0; component < FT_JPEG_COMPONENTS; component++) {
     uint32_t component_id = component + 1;
     append_byte(out, component_id);
     append_byte(out, SAMPLING_ONE_BY_ONE);
-    append_byte(out, get_quantisation_table(component));
+    append_byte(out, ft_get_jpeg_table_of_component(component));
   }
 }
 
@@ -616,12 +445,13 @@ static void append_huffman_tables_dc0_ac0_dc1_ac1(const encoder* state,
 
 static void append_scan_header(output_buffer* out) {
   append_marker_and_length(out, MARKER_SOS, SOS_SEGMENT_LENGTH);
-  append_byte(out, COMPONENT_COUNT);
-  for(uint32_t component = 0; component < COMPONENT_COUNT; component++) {
+  append_byte(out, FT_JPEG_COMPONENTS);
+  for(uint32_t component = 0; component < FT_JPEG_COMPONENTS; component++) {
     uint32_t component_id = component + 1;
     append_byte(out, component_id);
-    append_byte(out, component == COMPONENT_Y ? SCAN_LUMINANCE_TABLES
-                                              : SCAN_CHROMINANCE_TABLES);
+    append_byte(out, component == FT_JPEG_COMPONENT_Y
+                       ? SCAN_LUMINANCE_TABLES
+                       : SCAN_CHROMINANCE_TABLES);
   }
   append_byte(out, SPECTRAL_SELECTION_START);
   append_byte(out, SPECTRAL_SELECTION_END);
@@ -649,18 +479,15 @@ static void append_headers(const encoder* state, output_buffer* out,
   append_scan_header(out);
 }
 
-static void encode_block_row(const encoder* state, output_buffer* out,
-                             const uint8_t* const rows_edge_repeated[8],
-                             uint32_t width,
-                             int32_t previous_dc_by_component[3]) {
-  uint32_t blocks_across = (width + 7) / 8;
-  int32_t coefficients[64];
-  for(uint32_t block_x = 0; block_x < blocks_across; block_x++) {
-    for(uint32_t component = 0; component < COMPONENT_COUNT; component++) {
-      encode_block(state, rows_edge_repeated, width, block_x, component,
-                   coefficients);
-      code_block(state, out, coefficients, get_quantisation_table(component),
+static void code_blocks(const encoder* state, output_buffer* out,
+                        const int16_t* coefficients, uint32_t block_count,
+                        int32_t previous_dc_by_component[3]) {
+  for(uint32_t block = 0; block < block_count; block++) {
+    for(uint32_t component = 0; component < FT_JPEG_COMPONENTS; component++) {
+      code_block(state, out, coefficients,
+                 ft_get_jpeg_table_of_component(component),
                  &previous_dc_by_component[component]);
+      coefficients += FT_JPEG_BLOCK_COEFFICIENTS;
     }
   }
 }
@@ -706,6 +533,33 @@ void ft_init_jpeg_settings(ft_jpeg_settings* settings) {
   settings->quality = FT_JPEG_EXPORT_QUALITY;
 }
 
+#define BAND_ROWS (FT_JPEG_BAND_BLOCK_ROWS * FT_JPEG_BLOCK_SIDE)
+
+static uint32_t get_blocks_across(uint32_t width) {
+  return (width + FT_JPEG_BLOCK_SIDE - 1) / FT_JPEG_BLOCK_SIDE;
+}
+
+static void fill_block_tables(encoder* state) {
+  ft_jpeg_block_tables* tables = &state->block_tables;
+  memcpy(tables->quantisation_natural_order, state->quantisation_natural_order,
+         sizeof tables->quantisation_natural_order);
+  for(uint32_t table = 0; table < FT_JPEG_TABLE_COUNT; table++) {
+    for(uint32_t symbol = 0; symbol < FT_JPEG_SYMBOLS; symbol++) {
+      tables->ac_code_bits_by_symbol[table][symbol] =
+        state->huffman_tables[TABLE_AC][table]
+          .code_bit_length_of_symbol[symbol];
+    }
+  }
+}
+
+void ft_build_jpeg_block_tables(int32_t quality, ft_jpeg_block_tables* tables) {
+  encoder state;
+  build_quantisation_tables_as_jpeg_set_quality(&state, quality);
+  build_annex_k3_huffman_tables(&state);
+  fill_block_tables(&state);
+  *tables = state.block_tables;
+}
+
 struct ft_jpeg_stream {
   encoder state;
   output_buffer out;
@@ -713,7 +567,8 @@ struct ft_jpeg_stream {
   uint32_t height;
   uint32_t rows_pushed;
   uint32_t rows_in_band;
-  uint8_t* block_row_band;
+  uint8_t* band;
+  int16_t* band_coefficients;
   int32_t previous_dc_by_component[3];
   bool is_failed;
   bool is_ended;
@@ -721,7 +576,8 @@ struct ft_jpeg_stream {
 
 void ft_free_jpeg_stream(ft_jpeg_stream* stream) {
   if(stream == NULL) return;
-  free(stream->block_row_band);
+  free(stream->band);
+  free(stream->band_coefficients);
   free(stream->out.bytes);
   free(stream);
 }
@@ -735,9 +591,18 @@ int32_t ft_begin_jpeg_stream(uint32_t width, uint32_t height,
   if(sink == NULL) return ft_fail(error, "jpeg: a stream needs a sink");
   ft_jpeg_stream* made = calloc(1, sizeof *made);
   if(made == NULL) return ft_fail(error, "jpeg: out of memory");
-  made->block_row_band = malloc((size_t)width * 8 * 3);
+  size_t band_pixels = (size_t)width * BAND_ROWS;
+  size_t band_blocks =
+    (size_t)get_blocks_across(width) * FT_JPEG_BAND_BLOCK_ROWS;
+  made->band = malloc(band_pixels * 3);
+  made->band_coefficients = malloc(band_blocks *
+                                   FT_JPEG_COMPONENTS *
+                                   FT_JPEG_BLOCK_COEFFICIENTS *
+                                   sizeof *made->band_coefficients);
   made->out.bytes = malloc(OUTPUT_BUFFER_BYTES);
-  if(made->block_row_band == NULL || made->out.bytes == NULL) {
+  if(made->band == NULL ||
+     made->band_coefficients == NULL ||
+     made->out.bytes == NULL) {
     ft_free_jpeg_stream(made);
     return ft_fail(error, "jpeg: out of memory");
   }
@@ -749,6 +614,7 @@ int32_t ft_begin_jpeg_stream(uint32_t width, uint32_t height,
   build_quantisation_tables_as_jpeg_set_quality(&made->state,
                                                 settings->quality);
   build_annex_k3_huffman_tables(&made->state);
+  fill_block_tables(&made->state);
   append_headers(&made->state, &made->out, width, height, settings);
   flush_output(&made->out);
   if(made->out.has_sink_failed) {
@@ -760,13 +626,21 @@ int32_t ft_begin_jpeg_stream(uint32_t width, uint32_t height,
 }
 
 static void encode_band_repeating_its_last_row(ft_jpeg_stream* stream) {
-  const uint8_t* rows[8];
-  for(uint32_t y = 0; y < 8; y++) {
-    uint32_t row = y < stream->rows_in_band ? y : stream->rows_in_band - 1;
-    rows[y] = stream->block_row_band + (size_t)row * stream->width * 3;
+  size_t row_bytes = (size_t)stream->width * 3;
+  uint32_t block_rows =
+    (stream->rows_in_band + FT_JPEG_BLOCK_SIDE - 1) / FT_JPEG_BLOCK_SIDE;
+  const uint8_t* last_row =
+    stream->band + (size_t)(stream->rows_in_band - 1) * row_bytes;
+  for(uint32_t row = stream->rows_in_band;
+      row < block_rows * FT_JPEG_BLOCK_SIDE; row++) {
+    memcpy(stream->band + (size_t)row * row_bytes, last_row, row_bytes);
   }
-  encode_block_row(&stream->state, &stream->out, rows, stream->width,
-                   stream->previous_dc_by_component);
+  ft_quantise_jpeg_blocks(stream->band, stream->width, block_rows,
+                          &stream->state.block_tables,
+                          stream->band_coefficients);
+  code_blocks(&stream->state, &stream->out, stream->band_coefficients,
+              block_rows * get_blocks_across(stream->width),
+              stream->previous_dc_by_component);
   stream->rows_in_band = 0;
 }
 
@@ -782,11 +656,13 @@ int32_t ft_push_jpeg_rows(ft_jpeg_stream* stream, const uint8_t* rows,
                    (unsigned)stream->height);
   }
   for(uint32_t index = 0; index < row_count; index++) {
-    memcpy(stream->block_row_band + stream->rows_in_band * row_bytes,
+    memcpy(stream->band + stream->rows_in_band * row_bytes,
            rows + index * row_bytes, row_bytes);
     stream->rows_in_band++;
     stream->rows_pushed++;
-    if(stream->rows_in_band == 8) encode_band_repeating_its_last_row(stream);
+    if(stream->rows_in_band == BAND_ROWS) {
+      encode_band_repeating_its_last_row(stream);
+    }
   }
   flush_output(&stream->out);
   if(stream->out.has_sink_failed) {

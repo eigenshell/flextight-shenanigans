@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Sharper JPEGs at quality 95
+
+- Exported JPEGs are written at quality 95 (was 90).
+- The encoder picks each block's coefficients by rate and distortion
+  (trellis quantisation): film scans need 7-10% fewer bytes for the
+  same quality.
+- White and black areas no longer ring at their edges: clipped runs are
+  raised past the limit before the transform, so the decoder clips the
+  ringing away.
+- The block work runs on the GPU, like noise reduction: a 14 Mpix
+  frame encodes in about 0.55 s in Chrome (the old encoder took 1.3-1.6
+  s). JPEG export now needs WebGPU.
+
 ### Library renders and the editor
 
 - A render never writes over a JPEG: the next one is out/<frame>-2.jpg,

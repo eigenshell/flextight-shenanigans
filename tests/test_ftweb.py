@@ -1011,7 +1011,7 @@ needs_wasm = pytest.mark.skipif(
 
 WASI_IMPORTS_THE_PAGE_STUBS = {"clock_time_get", "fd_close", "fd_seek",
                                "fd_write"}
-GPU_IMPORTS = {"reduce_noise"}
+GPU_IMPORTS = {"reduce_noise", "quantise_jpeg_blocks"}
 
 
 WasmBuilds = collections.namedtuple(
@@ -1022,20 +1022,21 @@ WasmBuilds = collections.namedtuple(
 def wasm(tools):
     make("-C", FTWEB, "wasm", "WASI_SDK=%s" % WASI_SDK)
     return WasmBuilds(FTWEB / "ftweb.wasm", FTWEB / "ftdev.wasm",
-                      FTWEB / "ftweb_nr_on_cpu_for_node_without_webgpu.wasm")
+                      FTWEB / "ftweb_on_cpu_for_node_without_webgpu.wasm")
 
 
-def test_page_links_the_gpu_nr_backend_and_never_libfts_cpu_one():
+def test_page_links_the_gpu_backends_and_never_libfts_cpu_ones():
     r = run_make("-n", "-B", "-C", FTWEB, "WASI_SDK=%s" % WASI_SDK,
-                 "ftweb.wasm", "ftweb_nr_on_cpu_for_node_without_webgpu.wasm")
+                 "ftweb.wasm", "ftweb_on_cpu_for_node_without_webgpu.wasm")
     assert r.returncode == 0, r.stdout + r.stderr
     commands = r.stdout.replace("\\\n", " ").splitlines()
     links = {line.split(" -o ")[1].split()[0]: line.split()
              for line in commands if "-mexec-model=reactor" in line}
     page = links["ftweb.wasm"]
-    node = links["ftweb_nr_on_cpu_for_node_without_webgpu.wasm"]
-    assert "wasm/qx_gpu.o" in page and "wasm/ft_nr_cpu.o" not in page
-    assert "wasm/ft_nr_cpu.o" in node and "wasm/qx_gpu.o" not in node
+    node = links["ftweb_on_cpu_for_node_without_webgpu.wasm"]
+    for backend_on_cpu in ("wasm/ft_nr_cpu.o", "wasm/ft_jpeg_blocks_cpu.o"):
+        assert backend_on_cpu not in page and backend_on_cpu in node
+    assert "wasm/qx_gpu.o" in page and "wasm/qx_gpu.o" not in node
     assert "-Dft_" not in r.stdout
 
 
@@ -2151,7 +2152,7 @@ const wasi = {
 };
 (async () => {
   // the GPU step (qx_gpu) is not reached by these calls: it throws
-  const gpu = { reduce_noise: () => { throw new Error("no GPU here"); } };
+  const gpu = new Proxy({}, { get: () => () => { throw new Error("no GPU here"); } });
   const r = await WebAssembly.instantiate(fs.readFileSync(wasmPath),
                                           { wasi_snapshot_preview1: wasi, qx_gpu: gpu });
   const X = r.instance.exports;

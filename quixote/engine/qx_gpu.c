@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "ft_atrous.h"
+#include "ft_jpeg_blocks.h"
 #include "ft_nr.h"
 #include "ft_nr_backend.h"
 
@@ -22,6 +23,24 @@ typedef struct qx_gpu_noise {
 STATIC_ASSERT(offsetof(qx_gpu_noise, floored_offset_per_channel) == 12 &&
                 offsetof(qx_gpu_noise, shrink_thresholds) == 24,
               qx_gpu_noise_layout_is_gpu_js);
+
+STATIC_ASSERT(offsetof(ft_jpeg_block_tables, ac_code_bits_by_symbol) == 512 &&
+                sizeof(ft_jpeg_block_tables) == 2560,
+              ft_jpeg_block_tables_layout_is_gpu_js);
+
+QX_GPU_IMPORT("quantise_jpeg_blocks")
+void qx_gpu_quantise_jpeg_blocks(const uint8_t* rgb_rows, uint32_t width,
+                                 uint32_t block_rows,
+                                 const ft_jpeg_block_tables* tables,
+                                 int16_t* coefficients);
+
+void ft_quantise_jpeg_blocks(const uint8_t* rgb_rows_bottom_row_repeated,
+                             uint32_t width, uint32_t block_rows,
+                             const ft_jpeg_block_tables* tables,
+                             int16_t* coefficients_by_block_then_component) {
+  qx_gpu_quantise_jpeg_blocks(rgb_rows_bottom_row_repeated, width, block_rows,
+                              tables, coefficients_by_block_then_component);
+}
 
 QX_GPU_IMPORT("reduce_noise")
 void qx_gpu_reduce_noise(float* rgb_pixels_in_place, uint32_t width,

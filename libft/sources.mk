@@ -6,7 +6,7 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_focusmap.c core/ft_edgeband.c core/ft_companding.c \
   core/ft_holder_code.c core/ft_sha256.c core/ft_microcode.c \
   core/ft_label.c core/ft_format.c core/ft_decimal.c core/ft_stream_io.c
-CODEC = codec/ft_dng.c codec/ft_dng_stream.c codec/ft_jpeg.c codec/ft_icc.c \
+CODEC = codec/ft_dng.c codec/ft_dng_stream.c codec/ft_jpeg.c codec/ft_jpeg_blocks_cpu.c codec/ft_icc.c \
   codec/ft_output.c codec/ft_output_heap.c
 SCIENCE = science/ft_calib.c science/ft_stream.c \
   science/ft_stream_detect.c science/ft_develop.c \
@@ -23,7 +23,7 @@ PLAN = plan/ft_dmax.c plan/ft_share.c plan/ft_share_cut.c \
 PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
        science/ft_render.o science/ft_render_auto.o \
        core/ft_plan.o plan/ft_dmax.o \
-       core/ft_geom.o plan/ft_share.o codec/ft_output.o codec/ft_icc.o \
+       core/ft_geom.o plan/ft_share.o codec/ft_output.o codec/ft_icc.o codec/ft_jpeg_blocks_cpu.o \
        science/ft_resize.o science/ft_atrous.o science/ft_noise_model.o \
        science/ft_nr.o science/ft_nr_cpu.o science/ft_nr_stream.o science/ft_sharpen.o \
        science/ft_print.o science/ft_pm_classic.o science/ft_pm_stock.o \
