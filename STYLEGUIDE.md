@@ -279,7 +279,8 @@ of a failing check rather than working around it.
 | layer prefix | a public name without its layer's prefix (`ft_`, `io_`, `sc_`, `qx_`/`ftw_`) | `libft/test/prefix.sh`, run by each layer's make |
 | contracts | a Sancho component's seam calls | `sancho/test/contract.sh`, `check-core` |
 | RAM budget | the Pico's static RAM | `tools/ram_budget.py` |
-| page features | a screen or control in the feature map no longer reachable, or a JS error while using it, on desktop or phone | `tools/page/features.json`, CI `page` |
+| page features | a screen or control in the feature map no longer reachable, slower than its budget, or a JS error while using it, on desktop or phone | `tools/page/features.json`, CI `page` |
+| first packet | `index.html` outgrowing the first TCP packet (14 KB) | `make -C quixote/lint first-packet`, CI `lint` |
 | sanitizers | memory and UB errors in every C suite | CI `sanitize` |
 | fuzz seeds | Sancho's HTTP, WebSocket, body and flash-record parsers breaking a promise on a known input | `sancho/*/test/fuzz_*.c`, `make -C sancho fuzz-replay` (in `test`) |
 | queue model | the page and Sancho scanning a frame twice or losing one across leave, return and reboot | `tests/tla`, CI `model` |

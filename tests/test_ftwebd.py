@@ -1650,13 +1650,6 @@ def test_wasm_type(binary, tmp_path):
         s.close()
 
 
-def test_page_fits_the_first_packet(srv):
-    code, page = srv.req("GET", "/", raw=True)
-    assert code == 200 and page.startswith(b"<!doctype html>")
-    assert len(page) < 14 * 1024
-
-
-
 def test_request_sent_with_the_connect_answered_in_the_accept_turn_not_the_idle_look(srv):
     for _ in range(10):
         with socket.create_connection(("127.0.0.1", srv.port), 5) as c:

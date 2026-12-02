@@ -36,7 +36,8 @@
         {
           "disabled": "#scan"
         }
-      ]
+      ],
+      "withinMs": 2000
     },
     {
       "name": "pick-a-resolution",
@@ -59,7 +60,8 @@
         {
           "text": "2450"
         }
-      ]
+      ],
+      "withinMs": 2500
     },
     {
       "name": "library-screen",
@@ -85,7 +87,8 @@
         {
           "text": "Read the folder again"
         }
-      ]
+      ],
+      "withinMs": 2500
     },
     {
       "name": "setup-screen",
@@ -108,7 +111,8 @@
         {
           "text": "Settings & maintenance"
         }
-      ]
+      ],
+      "withinMs": 2500
     },
     {
       "name": "back-to-scan",
@@ -128,7 +132,8 @@
         {
           "current": "scan"
         }
-      ]
+      ],
+      "withinMs": 2500
     },
     {
       "name": "scan-screen-on-a-phone",
@@ -148,7 +153,8 @@
         {
           "fitsWidth": true
         }
-      ]
+      ],
+      "withinMs": 2000
     },
     {
       "name": "library-on-a-phone",
@@ -168,7 +174,8 @@
         {
           "fitsWidth": true
         }
-      ]
+      ],
+      "withinMs": 2000
     },
     {
       "name": "setup-on-a-phone",
@@ -188,7 +195,8 @@
         {
           "fitsWidth": true
         }
-      ]
+      ],
+      "withinMs": 2000
     }
   ]
 }

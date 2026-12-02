@@ -250,10 +250,12 @@ async function runStep(session, step) {
 
 async function checkFeature(session, feature, shots) {
   const failures = [];
+  let readyMs = null;
   await session.send("Page.navigate", { url: "about:blank" });
   await session.send("Storage.clearDataForOrigin", { origin: new URL(session.url).origin, storageTypes: "all" });
   session.takeProblems();
   await session.viewport("desktop");
+  const started = Date.now();
   try {
     for (const step of feature.reach) await runStep(session, step);
     for (const proof of feature.proves) {
@@ -261,6 +263,10 @@ async function checkFeature(session, feature, shots) {
       if (!PROOF_KINDS[kind]) throw new Error("unknown proof " + kind);
       const holds = await session.until(PROOF_KINDS[kind](value), kind + " " + JSON.stringify(value)).then(() => true, () => false);
       if (!holds) failures.push(kind + " " + JSON.stringify(value));
+    }
+    readyMs = Date.now() - started;
+    if (feature.withinMs && readyMs > feature.withinMs) {
+      failures.push("ready in " + readyMs + " ms, budget " + feature.withinMs + " ms");
     }
   } catch (error) {
     failures.push(error.message);
@@ -270,7 +276,7 @@ async function checkFeature(session, feature, shots) {
   failures.push(...problems.filter((p) => !p.startsWith(NETWORK_FAILURE)));
   const shot = join(shots, feature.name + ".png");
   await session.screenshot(shot);
-  return { feature: feature.name, ok: failures.length === 0, failures, network, screenshot: shot };
+  return { feature: feature.name, ok: failures.length === 0, readyMs, failures, network, screenshot: shot };
 }
 
 async function check(session, [mapFile, ...names], shots) {

@@ -90,6 +90,8 @@ jobs:
       - uses: https://github.com/actions/checkout@v7
       - name: ESLint on quixote/www
         run: make -C quixote/lint
+      - name: The page's shell renders from the first packet
+        run: make -C quixote/lint first-packet
 
   page:
     if: github.event_name != 'push'
