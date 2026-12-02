@@ -4,6 +4,11 @@
 
 ### One library button on Chrome for Android
 
+- Choosing again adds to what was chosen before: a choice without the
+  library's files (a sub-folder, or names without their folders) keeps
+  the raws already read and says what it got. Choosing one scan's own
+  folder reads that scan.
+
 - No separate Open raws button: where the browser refuses .dng names,
   Read the folder opens the chooser that shows them, so one tap per
   visit reads the whole library.

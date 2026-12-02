@@ -2,7 +2,7 @@
 "use strict";
 
 const VW_RAW_ROWS_PER_BAND = 64;
-const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "", rawsOnlyThroughTheFileChooser: false };
+const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "", rawsOnlyThroughTheFileChooser: false, scanIds: [] };
 const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin:12px 0}
 #lib figure{margin:0;border:var(--b);background:var(--paper);display:flex;flex-direction:column;min-width:0}
 #lib figure img,#lib .vw-none{display:block;width:100%;aspect-ratio:1;object-fit:contain;background:var(--bed)}
@@ -30,11 +30,12 @@ async function libView() {
     $("vw-again").onclick = () => (vw.rawsOnlyThroughTheFileChooser ? $("vw-raws-picker").click() : vwShow());
     $("vw-raws-picker").onchange = async () => {
       const picker = $("vw-raws-picker"),
-        kept = libKeepFilesPickedWithoutFolderAccess(picker.files);
+        chosen = picker.files.length,
+        kept = libKeepFilesPickedWithoutFolderAccess(picker.files, vw.scanIds);
       picker.value = "";
       await vwShow();
       if (!kept) {
-        $("vw-say").textContent = "no scans folder in what was chosen: choose the library folder itself";
+        $("vw-say").textContent = "nothing from this library in what was chosen (" + chosen + " files): choose the library folder itself";
         $("vw-say").classList.add("err");
       }
     };
@@ -82,6 +83,7 @@ async function vwShow() {
     someNamedFilesHidden = !libFilesPickedWithoutFolderAccess.size && listing.dngNamesRefused &&
       listing.scans.some((s) => s.namedFilesNotListed);
   vw.rawsOnlyThroughTheFileChooser = listing.dngNamesRefused;
+  vw.scanIds = listing.scans.map((s) => s.id);
   $("vw-again").textContent = someNamedFilesHidden ? "Read the folder" : "Read the folder again";
   say.textContent = "library: " + lib.dir.name + " · " + listing.scans.length + " scans" +
     (someNamedFilesHidden
