@@ -1719,7 +1719,7 @@ const PICK_THE_LIBRARY_WITH_THE_OLDER_PICKER = `(async()=>{const files=[];
   Object.defineProperty(i,"files",{value:files,configurable:true});i.dispatchEvent(new Event("change"))})()`;
 const VW_FRAME_STATE_IS = (id, n, state) =>
   `document.querySelector('#lib .vw-scan[data-id="${id}"] figure[data-n="${n}"]').dataset.state===${JSON.stringify(state)}`;
-const VW_RAWS_SHOWN = '!document.getElementById("vw-raws").hidden';
+const VW_RAWS_SHOWN = 'document.getElementById("vw-again").textContent==="Read the folder"';
 async function androidHidesDngs(out) {
   out.before = await ev(TILES);
   out.beforeRawsShown = await ev(VW_RAWS_SHOWN);

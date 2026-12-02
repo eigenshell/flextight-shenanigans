@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### One library button on Chrome for Android
+
+- No separate Open raws button: where the browser refuses .dng names,
+  Read the folder opens the chooser that shows them, so one tap per
+  visit reads the whole library.
+
 ### Raws on Chrome for Android
 
 - Chrome on Android hides .dng files from the page's folder access, so
