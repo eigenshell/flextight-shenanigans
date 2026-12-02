@@ -202,3 +202,22 @@ jobs:
         run: make -C sancho/pico/test sanitize
       - name: the engine's modules (the page's logic in C)
         run: make -C quixote/engine test
+
+  pytest:
+    if: github.event_name != 'push'
+    runs-on: docker
+    container:
+      image: node:26-trixie
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - uses: ./.forgejo/actions/c-deps
+      - uses: ./.forgejo/actions/wasi-sdk
+      - uses: https://github.com/astral-sh/setup-uv@v10.3.3
+      - run: uv sync --extra test
+      - name: Everything but the page and the GPU (the merge tier's), in the commit tier's 3 minutes
+        run: |
+          limit=$(cat /sys/fs/cgroup/memory.max)
+          workers=2
+          if [ "$limit" != max ] && [ "$limit" -lt $((4 << 30)) ]; then workers=1; fi
+          timeout 180 uv run --extra test pytest -n "$workers" \
+            --ignore=tests/test_page.py --ignore=tests/test_gpu.py

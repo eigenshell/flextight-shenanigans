@@ -5,6 +5,7 @@ set -eu
 API=https://git.fiordland-pirarucu.ts.net/api/v1/repos/eigenshell/flextight-shenanigans
 DRAFT_PREFIX="WIP: "
 PR_WORKFLOWS="ci pr-message"
+READY_PR_WORKFLOWS="gpu"
 WATCH_INTERVAL_SECONDS=30
 WATCH_LIMIT_SECONDS=3600
 TOKEN_FILE="$HOME/.config/forgejo/token"
@@ -12,7 +13,7 @@ TOKEN_FILE="$HOME/.config/forgejo/token"
 usage() {
   echo "usage: tools/pr.sh draft|watch|ready" >&2
   echo "  draft  push the branch's one commit as a draft PR (opens or updates)" >&2
-  echo "  watch  wait for CI on that commit; exit 0 green, 1 red" >&2
+  echo "  watch  wait for CI on that commit (once ready, the GPU tier too); exit 0 green, 1 red" >&2
   echo "  ready  drop the draft mark, only when CI is green on that commit" >&2
   exit 2
 }
@@ -73,7 +74,7 @@ set_title_and_description() {
 
 required_checks() {
   local workflow
-  for workflow in $PR_WORKFLOWS; do
+  for workflow in $1; do
     sed -n '/^jobs:/,$p' ".forgejo/workflows/$workflow.yml" |
       sed -nE "s#^  ([a-z_-]+):\$#$workflow / \1 (pull_request)#p"
   done
@@ -93,12 +94,21 @@ ci_verdict() {
       pending | running | waiting | "") echo pending; return ;;
       *) echo "failed: $check"; return ;;
     esac
-  done < <(required_checks)
+  done < <(required_checks "$2")
   echo green
 }
 
 remote_head() {
   curl -sf -m 20 "$API/pulls/$1" | jq -r .head.sha
+}
+
+workflows_for() {
+  local title
+  title=$(curl -sf -m 20 "$API/pulls/$1" | jq -r .title)
+  case "$title" in
+    "$DRAFT_PREFIX"*) echo "$PR_WORKFLOWS" ;;
+    *) echo "$PR_WORKFLOWS $READY_PR_WORKFLOWS" ;;
+  esac
 }
 
 cmd_draft() {
@@ -107,11 +117,12 @@ cmd_draft() {
 }
 
 cmd_watch() {
-  local number sha verdict waited=0
+  local number sha verdict workflows waited=0
   number=$(pr_number)
   sha=$(git rev-parse HEAD)
+  workflows=$(workflows_for "$number")
   while :; do
-    verdict=$(ci_verdict "$sha")
+    verdict=$(ci_verdict "$sha" "$workflows")
     case "$verdict" in
       green) echo "PR #$number: CI green on ${sha:0:9}"; return 0 ;;
       failed*) echo "PR #$number: CI $verdict on ${sha:0:9}"; return 1 ;;
@@ -128,10 +139,10 @@ cmd_ready() {
   number=$(pr_number)
   sha=$(git rev-parse HEAD)
   [ "$(remote_head "$number")" = "$sha" ] || die "PR #$number is not at HEAD: tools/pr.sh draft first"
-  verdict=$(ci_verdict "$sha")
+  verdict=$(ci_verdict "$sha" "$PR_WORKFLOWS")
   [ "$verdict" = green ] || die "CI is $verdict on ${sha:0:9}: ready only when green"
   set_title_and_description "$number" "$(git log -1 --format=%s)"
-  echo "PR #$number ready for review"
+  echo "PR #$number ready: tools/pr.sh watch waits for the GPU tier, then the user merges"
 }
 
 case "${1:-}" in

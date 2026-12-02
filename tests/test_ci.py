@@ -2,6 +2,8 @@
 import re
 import subprocess
 
+import pytest
+
 from tests.conftest import ROOT, needs_cc
 
 JOBS_BRANCH_PROTECTION_REQUIRES = {"format", "hygiene", "lint", "sanitize"}
@@ -97,3 +99,22 @@ def test_the_top_level_make_builds_libft_once_and_no_directory_again():
     commands = r.stdout.splitlines()
     assert commands.count("make -C libft") == 1
     assert [c for c in commands if re.search(r"-C (\.\./)+libft\b", c)] == []
+
+
+@pytest.mark.parametrize("command, refused", [
+    ("uv run --extra test pytest -n 2", True),
+    ("python3 -m pytest", True),
+    ("pytest tests/test_page.py -k end_to_end", True),
+    ("uv run --extra test pytest tests/test_gpu.py", True),
+    ("make -s test", True),
+    ("cd sancho && make check", True),
+    ("uv run --extra test pytest -q tests/test_ci.py", False),
+    ("make -C libft test", False),
+    ("grep -n pytest pyproject.toml", False),
+])
+def test_agents_leave_the_suites_to_ci(command, refused):
+    guard = subprocess.run([str(ROOT / ".forgejo" / "suite-guard.sh")],
+                           input=command, capture_output=True, text=True)
+    assert (guard.returncode != 0) == refused, guard.stderr
+    if refused:
+        assert "tools/pr.sh watch" in guard.stderr
