@@ -18,14 +18,14 @@ function frameCtrls(n) {
   s.value = String(ppiOf(n));
   s.disabled = locked;
   s.title = "resolution of this frame (" + keyFor("res-") + " / " + keyFor("res+") + ")";
-  $("fpk").checked = !!peekOf(n);
+  toggleSet($("fpk"), !!peekOf(n));
   $("fpk").disabled = locked;
   $("fpk").title = "a focus peek before its window (" + keyFor("peek") + ")";
-  $("fdust").checked = dustOf(n);
+  toggleSet($("fdust"), dustOf(n));
   $("fdust").disabled = !f;
   $("fdust").title = "the dust taken off this frame's JPEG, on the GPU, from its DNG once written " +
     "(the DNG stays as scanned); the library's editor shows it before and after";
-  $("fnr").checked = nrOn(n);
+  toggleSet($("fnr"), nrOn(n));
   $("fnr").disabled = !f;
   $("fnr").title = "the sensor noise taken off this frame's JPEG (luma and colour; the DNG " +
     "stays as scanned); the preview shows it on its own noise at 525 ppi (best at 1:1, " +

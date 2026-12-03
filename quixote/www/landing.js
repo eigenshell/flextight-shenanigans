@@ -11,7 +11,7 @@ async function scanNew(ppi, holder, stock, jpeg) {
     created = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
   return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, stock });
 }
-const RECENT_SCANS_MAX = 12;
+const RECENT_SCANS_MAX = 8;
 function sortScanIdsNewestFirst(scanIdsStartingWithDate) {
   return scanIdsStartingWithDate.sort().reverse();
 }
@@ -24,7 +24,7 @@ async function recentShow() {
     };
   await libBooted;
   if (!libWritable()) {
-    tb.innerHTML = '<tr><td colspan="3" class="note">no library open (card C)</td></tr>';
+    tb.innerHTML = '<tr><td colspan="3" class="note">no library open (the Library card)</td></tr>';
     return [];
   }
   const s = (await libList(lib.dir)).get("scans"),
@@ -49,16 +49,12 @@ async function recentShow() {
   }
   return ids;
 }
-const peekOn = () => ls("peek") === "1";
-{
-  const peekLabel = document.createElement("label");
-  peekLabel.className = "note";
-  peekLabel.innerHTML =
-    '<input type="checkbox" id="peek"> Focus peek before scan <small>(recommended at higher ppi)</small>';
-  $("res").after(peekLabel);
-  $("peek").checked = peekOn();
-  $("peek").onchange = () => ls("peek", $("peek").checked ? "1" : "0");
-}
+const peekOn = () => ls("peekBeforeScan") === "1",
+  skipDevelopment = () => ls("skipDevelopment") === "1";
+toggleSet($("peek"), peekOn());
+toggleWire($("peek"), (on) => ls("peekBeforeScan", on ? "1" : "0"));
+toggleSet($("skipdev"), skipDevelopment());
+toggleWire($("skipdev"), (on) => ls("skipDevelopment", on ? "1" : "0"));
 function pickRes(ppi) {
   choice.ppi = ppi;
   ls("ppi", "" + ppi);
@@ -73,7 +69,7 @@ async function landing() {
     $("em").innerHTML = "";
     for (const e of ems) $("em").append(new Option(e.name, e.id));
     $("holder").innerHTML = "";
-    $("holder").append(new Option("Autodetect (the holder's barcode)", "auto"));
+    $("holder").append(new Option("Autodetect", "auto"));
     for (const h of hs) $("holder").append(new Option(h.label, h.name));
     $("res").innerHTML = "";
     for (const r of res) {
@@ -124,7 +120,7 @@ $("scan").onclick = async () => {
     const busyTask = (await api("/api/tasks")).tasks.find((x) => /running|waiting/.test(x.state));
     if (busyTask) throw new Error("the scanner is busy: " + busyTask.kind + " " + busyTask.strip);
     const name = await scanName(today()),
-      wantsJpeg = $("oq-jpeg").checked;
+      wantsJpeg = !skipDevelopment();
     await scanWrite(name, await scanNew(choice.ppi, $("holder").value, $("em").value, wantsJpeg), true);
     cur = name;
     await redo(name, "strip");

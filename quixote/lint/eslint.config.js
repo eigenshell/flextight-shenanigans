@@ -69,6 +69,10 @@ function environment_globals_less_page_names(file) {
   return own;
 }
 
+const NATIVE_TICK_BOX =
+  "no native checkbox or radio: use <button class=\"tog\" aria-pressed=\"false\"> " +
+  "and toggleWire / toggleSet from toggle.js, so it looks like the page's other buttons";
+
 const UNUSED_VARS_EXCEPT_SHARED_TOP_LEVEL = ["error", {
   vars: "local", args: "after-used", caughtErrors: "none" }];
 
@@ -86,6 +90,15 @@ export default [
       }, {
         selector: "Property[key.value='forceFallbackAdapter']",
         message: "no WebGPU fallback adapter: a GPU step runs on the GPU or not at all",
+      }, {
+        selector: "Literal[value=/type=.?(checkbox|radio)/i]",
+        message: NATIVE_TICK_BOX,
+      }, {
+        selector: "TemplateElement[value.raw=/type=.?(checkbox|radio)/i]",
+        message: NATIVE_TICK_BOX,
+      }, {
+        selector: "AssignmentExpression[left.property.name='type'][right.value=/^(checkbox|radio)$/i]",
+        message: NATIVE_TICK_BOX,
       }],
     },
   },

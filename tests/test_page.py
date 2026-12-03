@@ -992,7 +992,7 @@ def test_page_one_task_per_window_queue(batchq):
     assert out["bodyQueued"]["then"] == "wait"
     assert out["badges"] == ["queued"] * 4
     assert out["labelsQueued"] == ["1 queued", "2 queued", "3 pending",
-                                   "4 queued", "5 queued", "6"]
+                                   "4 queued", "5 queued", "6 pending"]
     after = [t for t in out["afterOut"] if t[1] == "queued"]
     assert [t[2] for t in after] == [[1], [2], [4]]
     assert after[2][3] != q[-1][3] and after[2][3].startswith("w04_h")
@@ -1002,7 +1002,7 @@ def test_page_one_task_per_window_queue(batchq):
     assert out["bat"] == "Scanning · 3 frames left"
     assert out["cleared"] == ["retry", "retry", "retry"]
     assert out["labelsCleared"] == ["1 retry", "2 retry", "3 pending",
-                                    "4 retry", "5 pending", "6"]
+                                    "4 retry", "5 pending", "6 pending"]
     assert out["landed"] == [2]
     files = set(out["opfs"])
     assert any(re.fullmatch(r"w02_h[0-9a-f]{8}@\d+\.\d+\.rec", f)
@@ -1069,6 +1069,7 @@ def test_page_live_bar(livebar):
             WS_OPEN_TASK_FROM.match(h).group(1) == str(out["pvId"])]
     assert len(gets) >= 2 and \
         WS_OPEN_TASK_FROM.match(gets[1]).group(2) == "0", gets
+    assert out["invDefault"] == 1
     d = out["during"]
     assert d["open"] and d["n"] > 0, d
     assert d["lit"] > 0.9 * d["px"], d
@@ -1302,7 +1303,7 @@ def check_end_to_end(tmp_path, out, box):
     assert out["statesEnd"] == ["confirmed", "confirmed", "pending",
                                 "pending", "pending", "pending"]
     assert out["labelsEnd"] == ["1 confirmed", "2 confirmed", "3 pending",
-                                "4 pending", "5 pending", "6"]
+                                "4 pending", "5 pending", "6 pending"]
     assert re.findall(r"^\[frame (\d+)\]", out["previewJob"], re.M) == \
         [str(n) for n in range(1, 7)]
     last = by_frame(out["scanLast"])
@@ -1551,7 +1552,7 @@ def test_page_library_card_choose_create_and_refusals(landing):
                               "allowed)")
     assert out["refused"] == dict(off, allow=True, err=True, path="lib",
                                   say="the browser refused access: Allow "
-                                  "access, or Choose another… folder")
+                                  "access, or Choose other location…")
     al = out["allowed"]
     assert al["say"] == "library open: read and write allowed", al
     assert al["path"] == "lib" and al["off"] is False, al
@@ -1706,7 +1707,7 @@ def test_page_library_table_reports_altered_folders_never_repairs(
                                       "broken: scan.json is not JSON (")
     assert w["brokenText"] == "{oops"
     assert w["closed"] == ("scan 2026-11-26_001: not written: no library "
-                           "open for writing (card C)")
+                           "open for writing (the Library card)")
 
 
 def as_written_by_v1(scan):

@@ -21,6 +21,8 @@ const NETWORK_FAILURE = "log: Failed to load resource";
 const VIEWPORTS = {
   desktop: { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false },
   phone: { width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
+  laptop125: { width: 1536, height: 850, deviceScaleFactor: 1.25, mobile: false },
+  laptop150: { width: 1280, height: 690, deviceScaleFactor: 1.5, mobile: false },
 };
 const CHROME_CANDIDATES = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"];
 
@@ -157,7 +159,7 @@ class Session {
 
   async viewport(kind) {
     const metrics = VIEWPORTS[kind];
-    if (!metrics) throw new Error("viewport: desktop or phone");
+    if (!metrics) throw new Error("viewport: one of " + Object.keys(VIEWPORTS).join(", "));
     await this.send("Emulation.setDeviceMetricsOverride", metrics);
     await this.send("Emulation.setTouchEmulationEnabled", { enabled: metrics.mobile });
     return { viewport: kind };
@@ -235,7 +237,15 @@ const PROOF_KINDS = {
   disabled: (s) => "(() => { const e = document.querySelector(" + JSON.stringify(s) + "); return !!e && e.disabled; })()",
   current: (t) => "(document.querySelector('nav [aria-current=page]') || {textContent: ''}).textContent.toLowerCase().includes(" + JSON.stringify(t.toLowerCase()) + ")",
   fitsWidth: () => "document.scrollingElement.scrollWidth <= innerWidth + 1",
+  fitsScreen: () => "document.scrollingElement.scrollWidth <= innerWidth + 1 && document.scrollingElement.scrollHeight <= innerHeight + 1",
 };
+
+const SCROLLING_PARTS = `() => [...document.querySelectorAll("body *")].filter((el) => {
+  if (!el.getClientRects().length) return false;
+  const style = getComputedStyle(el), scrolls = (o) => o === "auto" || o === "scroll";
+  return (scrolls(style.overflowY) && el.scrollHeight > el.clientHeight + 1) ||
+    (scrolls(style.overflowX) && el.scrollWidth > el.clientWidth + 1);
+}).map((el) => el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (el.classList.length ? "." + [...el.classList].join(".") : ""))`;
 
 async function runStep(session, step) {
   const [kind, value] = Object.entries(step)[0];
@@ -263,6 +273,11 @@ async function checkFeature(session, feature, shots) {
       if (!PROOF_KINDS[kind]) throw new Error("unknown proof " + kind);
       const holds = await session.until(PROOF_KINDS[kind](value), kind + " " + JSON.stringify(value)).then(() => true, () => false);
       if (!holds) failures.push(kind + " " + JSON.stringify(value));
+    }
+    const nested = await session.evaluate("(" + SCROLLING_PARTS + ")()");
+    if (nested.length) {
+      failures.push("a scrollbar inside the page: " + nested.join(", ") +
+                    ": make the part fit its box (no overflow auto or scroll on a part); only the page scrolls");
     }
     readyMs = Date.now() - started;
     if (feature.withinMs && readyMs > feature.withinMs) {
@@ -371,7 +386,7 @@ const USAGE = `usage: node tools/page/page.mjs <command>
   open [#hash|feature url]  load the page (default: the scan screen)
   click <name>              click the visible control with that name
   type <name> <text>        click a field, then type into it
-  viewport desktop|phone    1280x900 or a 390x844 phone
+  viewport <kind>           desktop 1280x900, phone 390x844, laptop125 1536x850, laptop150 1280x690
   snapshot                  what is on screen: screen, headings, controls, status
   screenshot [file.png]     a PNG of the viewport
   console                   errors and exceptions since the last ask

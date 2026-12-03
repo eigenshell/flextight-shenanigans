@@ -92,18 +92,14 @@ async function liveFeed(p, chunkThatStreamGrowMovesLast) {
       liveBar.engineRefused = 1;
     }
   await streamGrow(p, chunkThatStreamGrowMovesLast);
-  if (inv.on) invRender();
+  if (invOn() && invAvailable()) invRender();
 }
 let stripShown = null;
 function drawStrip() {
   const c = $("live");
-  $("inv").disabled = !(pvOk && (pvImg || (liveBar.scannedRows && liveBar.line)));
-  if ($("inv").disabled && inv.on) {
-    inv.on = 0;
-    $("inv").setAttribute("aria-pressed", "false");
-  }
-  if (inv.on) invRender();
-  const i = inv.on && inv.img ? inv.img : pvImg || liveBar.scannedRows;
+  const printed = invOn() && invAvailable();
+  if (printed) invRender();
+  const i = printed && inv.img ? inv.img : pvImg || liveBar.scannedRows;
   inv.shown = !!i && i === inv.img;
   if (i) {
     const w = i.naturalWidth || i.width,

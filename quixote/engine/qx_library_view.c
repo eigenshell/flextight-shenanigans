@@ -339,7 +339,7 @@ static void write_card_c_words(const qx_json* in, library_case where,
       *shows_allow_access = true;
       grow_text(words,
                 "the browser refused access: Allow access, or Choose "
-                "another" ELLIPSIS " folder");
+                "other location" ELLIPSIS);
       *is_error = true;
       break;
     case LIBRARY_NOT_OPENED:
@@ -384,7 +384,7 @@ static bool write_viewer_words_unless_listable(const qx_json* in,
     case LIBRARY_NO_FOLDER_CHOSEN:
       grow_why_or(words, why,
                   "no library chosen: choose its folder on the scan screen "
-                  "(card C)");
+                  "(the Library card)");
       *is_error = is_js_truthy(why);
       return true;
     case LIBRARY_REMEMBERED_ASKS_AGAIN:
@@ -400,7 +400,7 @@ static bool write_viewer_words_unless_listable(const qx_json* in,
       grow_js_string_of(words, dir);
       grow_text(words, " is not a library (");
       grow_js_string_of(words, why);
-      grow_text(words, "): card C makes one");
+      grow_text(words, "): the Library card makes one");
       return true;
     case LIBRARY_JSON_BROKEN:
       grow_js_string_of(words, dir);
@@ -454,10 +454,12 @@ char* qx_library_view_words(const char* text, size_t length, ft_err* error) {
   }
   grow_text(&out, ",\"path_none\":");
   grow_json_bool(&out, has_dir == false);
+  grow_text(&out, ",\"path_ok\":");
+  grow_json_bool(&out, where == LIBRARY_OPEN);
   grow_text(&out, ",\"pick_hidden\":");
   grow_json_bool(&out, where == LIBRARY_BROWSER_HAS_NO_DIRECTORY_PICKER);
   grow_text(&out, ",\"pick_label\":");
-  grow_text(&out, has_dir ? "\"Choose another" ELLIPSIS "\""
+  grow_text(&out, has_dir ? "\"Choose other location" ELLIPSIS "\""
                           : "\"Choose" ELLIPSIS "\"");
   grow_text(&out, ",\"make_hidden\":");
   grow_json_bool(&out, make == false);

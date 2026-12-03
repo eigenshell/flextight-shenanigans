@@ -234,8 +234,8 @@ async function scan(out) {
   out.picked = await ev('[choice.ppi, document.querySelector("#res [aria-pressed=true]").dataset.ppi]');
   await ev("pickRes(525)");
   await ev('(()=>{const h=document.getElementById("holder");h.value="24x217";h.dispatchEvent(new Event("change"))})()');
-  if (!MODES_WITHOUT_PEEK.includes(R().mode)) await ev('ls("peek","1");document.getElementById("peek").checked=true');
-  await ev('(()=>{const j=document.getElementById("oq-jpeg");j.checked=' + (R().mode !== "slowfolder") + ';j.dispatchEvent(new Event("change"))})()');
+  if (!MODES_WITHOUT_PEEK.includes(R().mode)) await ev('ls("peekBeforeScan","1");toggleSet(document.getElementById("peek"),true)');
+  await ev('(()=>{const s=document.getElementById("skipdev");if(toggleOn(s)!==' + (R().mode === "slowfolder") + ')s.click()})()');
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
@@ -284,7 +284,7 @@ async function full(out) {
   await pick(5);
   await key("m");
   await until(scanHas('F(5).decision==="pending"&&F(5).ppi===525&&F(5).peek===0'), "5 no peek");
-  out.panel5 = await ev('({ppi: document.getElementById("fppi").value, peek: document.getElementById("fpk").checked, off: document.getElementById("fppi").disabled})');
+  out.panel5 = await ev('({ppi: document.getElementById("fppi").value, peek: toggleOn(document.getElementById("fpk")), off: document.getElementById("fppi").disabled})');
   await pick(6);
   await key("m");
   await until(scanHas('F(6).decision==="pending"&&F(6).ppi===525&&F(6).peek===0'), "6 no peek");
@@ -572,7 +572,7 @@ async function viewer(out) {
 
 const barNow = `(()=>{const c=document.getElementById("live"),x=c.getContext("2d"),
   n=Math.min(liveBar.line||c.width,c.width),r={open:!!pvOpen(),n,w:c.width,h:c.height,
-  pressed:(document.getElementById("inv")||{ariaPressed:null}).getAttribute?.("aria-pressed")};
+  pressed:invOn()?"true":"false"};
   if(!n)return r;const d=x.getImageData(0,0,n,c.height).data;let lit=0,sum=0;
   for(let i=0;i<d.length;i+=4){const v=d[i]+d[i+1]+d[i+2];sum+=v;if(v>30)lit++}
   Object.assign(r,{lit,px:n*c.height,sum});const f=frame(1);
@@ -581,40 +581,45 @@ const barNow = `(()=>{const c=document.getElementById("live"),x=c.getContext("2d
     for(let i=0;i<a.length;i+=4)s+=a[i]+a[i+1]+a[i+2];return s/(a.length/4)};
     r.dense=m(f.x+q/2,q/2);r.thin=m(f.x+f.w-q,q/2)}return r})()`;
 
-const invOn = 'document.getElementById("inv").getAttribute("aria-pressed")==="true" && invShown()',
-  invOff = 'document.getElementById("inv").getAttribute("aria-pressed")==="false" && !invShown()';
+const invOn = 'invOn()===1 && invShown()',
+  invOff = 'invOn()===0 && !invShown()';
 async function live(out) {
+  out.invDefault = await ev("invOn()");
+  await ev("invToggle()");
+  await until(invOff, "plain before the first look");
   out.during = await ev(barNow);
-  out.invDuring = await ev('(document.getElementById("inv")||{}).disabled');
+  out.invDuring = await ev('!invAvailable()');
   await ev(COUNT_WORKER_CALLS);
-  await ev('document.getElementById("inv").click()');
-  await until(invOn, "inverted while streaming", 30000);
+  const lineAtFlip = await ev("liveBar.line");
+  await ev("invToggle()");
+  await until(invOn + ' && !inv.busy && (inv.key.endsWith("|end") || +inv.key.split("|").pop() >= ' + lineAtFlip + ')',
+              "inverted from the flip on while streaming", 30000);
   out.invLive = await ev(barNow);
   out.liveRows = await ev("inv.key");
-  await ev('document.getElementById("inv").click()');
+  await ev('invToggle()');
   await until(invOff, "plain while streaming");
   out.plainLive = await ev(barNow);
-  await ev('document.getElementById("inv").click()');
+  await ev('invToggle()');
   releaseGatedStream();
   await previewEnd();
   out.feeds = await ev("[__ops.feeds||0,__ops.moved||0]");
   out.pvId = await ev('[...stripTasksById.values()].find(j=>j.kind==="preview").id');
   out.lines = await ev("streamedPreview.p ? +streamedPreview.p.kv.lines : 0");
-  out.invAfter = await ev('document.getElementById("inv").disabled');
+  out.invAfter = await ev('!invAvailable()');
   await until(invOn + ' && inv.key.endsWith("|end")', "inverted at the end", 30000);
   out.stripPrints = await ev("__ops.stripPrint||0");
   out.inverted = await ev(barNow);
-  await ev('document.getElementById("inv").click()');
+  await ev('invToggle()');
   await until(invOff, "plain again");
   out.plain = await ev(barNow);
-  await ev('document.getElementById("inv").click()');
+  await ev('invToggle()');
   await until(invOn, "inverted again", 30000);
-  await ev('document.getElementById("inv").click()');
+  await ev('invToggle()');
   await until(invOff, "plain once more");
   out.back = await ev(barNow);
   out.togglePrints = (await ev("__ops.stripPrint||0")) - out.stripPrints;
   await ev('(async()=>{openScan.stock="generic-bw";await ft("printEmulsion","generic-bw")})()');
-  await ev('document.getElementById("inv").click()');
+  await ev('invToggle()');
   await until(invOn + ' && inv.key.includes("|generic-bw|")', "inverted, generic-bw", 30000);
   out.emulsionPrints = (await ev("__ops.stripPrint||0")) - out.stripPrints;
   await ev("filmCtrls()");
@@ -1053,7 +1058,7 @@ async function mapCheck(out, near = 0) {
   out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",focusMapHolderType);' +
     'const t=(await ft("tasks",cur))[0];' +
     'await api("/api/focusmap",{method:"PUT",body:focusMapHolderType+" "+(t.bucket+' + near + ')+" peaks 0/20261101/3/0/0/' + SEED_IN_FOCUS_SCORE_MILLIONTHS + '\\n"});' +
-    'ls("peek","1");document.getElementById("peek").checked=true;' +
+    'ls("peekBeforeScan","1");toggleSet(document.getElementById("peek"),true);' +
     'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step}})()');
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent+" |band "+(focusTakenWithHalfDof&&focusTakenWithHalfDof[2]))).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})');
   await ev("window.plotted=0;{const p0=plot;plot=()=>{plotted=!document.getElementById(\"fz\").hidden||1;p0()}}");
@@ -1778,14 +1783,14 @@ async function dustpv(out) {
   await ev('document.getElementById("fdust").click()');
   await until('(async()=>dustOf(1)&&!pvDusting.size&&(await ft("previewDusted",1))===1)()', "frame 1 cleaned", 240000)
     .catch(async (e) => { throw new Error(e.message + " err: " + (await ev('pvDustErr.get(1)||""'))); });
-  out.on = { box: await ev('document.getElementById("fdust").checked'), err: await ev('pvDustErr.get(1)||""'),
+  out.on = { box: await ev('toggleOn(document.getElementById("fdust"))'), err: await ev('pvDustErr.get(1)||""'),
              said: await ev('document.getElementById("fds").textContent'), gpu: await ev("dustGpuAdapterName"),
              ms: await ev("performance.now()") };
   await until(scanHas("F(1).dust===true"), "dust saved");
   await ev('document.getElementById("fdust").click()');
   await until('(async()=>!dustOf(1)&&!pvDusting.size&&(await ft("previewDusted",1))===0)()', "frame 1 as scanned", 60000);
   await until(scanHas("F(1).dust===false"), "dust off saved");
-  out.off = { box: await ev('document.getElementById("fdust").checked'), said: await ev('document.getElementById("fds").textContent') };
+  out.off = { box: await ev('toggleOn(document.getElementById("fdust"))'), said: await ev('document.getElementById("fds").textContent') };
 }
 async function landing(out) {
   await outrows(out.outrows = {});

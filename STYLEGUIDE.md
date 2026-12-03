@@ -273,13 +273,14 @@ of a failing check rather than working around it.
 | hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, CHANGELOG, FEATURES, STYLEGUIDE; Python slicing calibration data at a fixed line | `.forgejo/hygiene.sh` |
 | no bare timer in the page | `setTimeout` and friends outside `clock.js` / `retry.js` | `quixote/lint-timers.sh` |
 | ESLint | page scripts' errors, WebGPU fallback adapters | `quixote/lint/` |
+| no tick box | a native checkbox or radio in the page instead of a `tog` button | `quixote/lint/` (ESLint + `no-tick-box-in-the-shell`) |
 | warnings are errors | `-Wall -Wextra -Wpedantic` in every build | CI `build`, `pico` |
 | purity | heap, files, stdio, clock or exit in pure libft code | `libft/test/purity*.sh` |
 | layering | includes against a lower layer only | `libft/test/layering.sh`, `sancho/test/layering.sh` |
 | layer prefix | a public name without its layer's prefix (`ft_`, `io_`, `sc_`, `qx_`/`ftw_`) | `libft/test/prefix.sh`, run by each layer's make |
 | contracts | a Sancho component's seam calls | `sancho/test/contract.sh`, `check-core` |
 | RAM budget | the Pico's static RAM | `tools/ram_budget.py` |
-| page features | a screen or control in the feature map no longer reachable, slower than its budget, or a JS error while using it, on desktop or phone | `tools/page/features.json`, CI `page` |
+| page features | a screen or control in the feature map no longer reachable, slower than its budget, or a JS error while using it, on desktop or phone; a scrollbar inside the page; the scan screen not fitting a 16:10 laptop at 125 % and 150 % | `tools/page/features.json`, CI `page` |
 | first packet | `index.html` outgrowing the first TCP packet (14 KB) | `make -C quixote/lint first-packet`, CI `lint` |
 | sanitizers | memory and UB errors in every C suite | CI `sanitize` |
 | fuzz seeds | Sancho's HTTP, WebSocket, body and flash-record parsers breaking a promise on a known input | `sancho/*/test/fuzz_*.c`, `make -C sancho fuzz-replay` (in `test`) |

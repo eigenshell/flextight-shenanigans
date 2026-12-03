@@ -2,7 +2,6 @@
 "use strict";
 
 let drawnFrameMarks = [];
-const LABEL_INK_COLOUR = "#111";
 function hatchSkippedFrame(x, f, k) {
   x.save();
   x.beginPath();
@@ -18,8 +17,6 @@ function hatchSkippedFrame(x, f, k) {
   x.stroke();
   x.restore();
 }
-const MONO =
-  'ui-monospace,"SF Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,Menlo,monospace';
 function drawMarks() {
   qLate(STALE_MARKS);
   const f0 = frame(sel);
@@ -37,11 +34,7 @@ function drawMarks() {
   drawnFrameMarks = [];
   const cw = Math.min(c.clientWidth, (c.clientHeight * w) / h),
     k = cw > 0 && w > 1 ? w / cw : 1,
-    x = o.getContext("2d"),
-    pad = 3 * k,
-    big = 13 * k,
-    small = 11 * k;
-  x.textBaseline = "top";
+    x = o.getContext("2d");
   for (const f of frames) {
     const s = stateOf(f),
       on = f.n === sel,
@@ -69,36 +62,7 @@ function drawMarks() {
       x.stroke();
       x.restore();
     }
-    const room = f.w - 2 * lw - 4 * pad,
-      labelLines = [[String(f.n), "bold " + big + "px " + MONO, LABEL_INK_COLOUR, big]];
-    x.font = "bold " + big + "px " + MONO;
-    if (x.measureText(labelLines[0][0]).width <= room) {
-      x.font = small + "px " + MONO;
-      const ws = x.measureText(s).width <= room ? [s] : s.split(" ");
-      if (ws.every((t) => x.measureText(t).width <= room))
-        for (const t of ws) labelLines.push([t, x.font, LABEL_INK_COLOUR, small]);
-    }
-    const tall = () => labelLines.reduce((a, l) => a + l[3] * 1.15, 2 * pad);
-    while (labelLines.length > 1 && tall() > f.h - 2 * lw - 2 * pad) labelLines.pop();
-    if (labelLines.length === 2 && labelLines[1][0] !== s) labelLines.pop();
-    let tw = 0;
-    const th = tall() - pad;
-    for (const [t, fo] of labelLines) {
-      x.font = fo;
-      tw = Math.max(tw, x.measureText(t).width);
-    }
-    const x0 = f.x + lw + (on ? 3 * k : 0) + pad,
-      y0 = f.y + lw + (on ? 3 * k : 0) + pad;
-    x.fillStyle = FRAME_STATE_COLOURS[s];
-    x.fillRect(x0, y0, tw + 2 * pad, th + pad);
-    let y = y0 + pad;
-    for (const [t, fo, col, sz] of labelLines) {
-      x.font = fo;
-      x.fillStyle = col;
-      x.fillText(t, x0 + pad, y);
-      y += sz * 1.15;
-    }
-    drawnFrameMarks.push({ n: f.n, state: s, on, text: labelLines.map((l) => l[0]).join(" ") });
+    drawnFrameMarks.push({ n: f.n, state: s, on, text: f.n + " " + s });
   }
   x.fillStyle = "rgba(220, 40, 40, 0.35)";
   for (const [a, z] of edgeMarks) x.fillRect(a, 0, z - a, h);
@@ -117,5 +81,28 @@ function drawMarks() {
     );
     x.restore();
   }
+  drawFrameLabels();
   editButtons();
+}
+function drawFrameLabels() {
+  const band = $("flab"),
+    c = $("live");
+  if (!band) return;
+  const r = c.getBoundingClientRect(),
+    b = band.getBoundingClientRect(),
+    scale = c.width > 1 && c.height > 0 ? Math.min(r.width / c.width, r.height / c.height) : 0,
+    x0 = r.left - b.left + (r.width - c.width * scale) / 2;
+  band.replaceChildren(
+    ...drawnFrameMarks.map((m) => {
+      const f = frame(m.n),
+        t = document.createElement("span");
+      t.className = m.on ? "fl on" : "fl";
+      t.style.setProperty("--c", FRAME_STATE_COLOURS[m.state]);
+      t.style.left = x0 + (f.x + f.w / 2) * scale + "px";
+      t.textContent = m.n;
+      t.title = m.state;
+      t.onclick = () => pick(m.n);
+      return t;
+    }),
+  );
 }

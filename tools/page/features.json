@@ -197,6 +197,60 @@
         }
       ],
       "withinMs": 2000
+    },
+    {
+      "name": "scan-screen-fits-a-laptop-at-125",
+      "user": "a 1920x1200 laptop at 125 % scaling: the whole scan screen without scrolling",
+      "reach": [
+        {
+          "viewport": "laptop125"
+        },
+        {
+          "open": "#"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#landing"
+        },
+        {
+          "atLeast": [
+            "#res button",
+            8
+          ]
+        },
+        {
+          "fitsScreen": true
+        }
+      ],
+      "withinMs": 2500
+    },
+    {
+      "name": "scan-screen-fits-a-laptop-at-150",
+      "user": "a 1920x1200 laptop at 150 % scaling: the whole scan screen without scrolling",
+      "reach": [
+        {
+          "viewport": "laptop150"
+        },
+        {
+          "open": "#"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#landing"
+        },
+        {
+          "atLeast": [
+            "#res button",
+            8
+          ]
+        },
+        {
+          "fitsScreen": true
+        }
+      ],
+      "withinMs": 2500
     }
   ]
 }

@@ -20,6 +20,7 @@ async function outShow() {
   const c = (await outWords()).card,
     say = document.getElementById("oq-say"),
     path = document.getElementById("oq-path"),
+    pathOk = document.getElementById("oq-ok"),
     pick = document.getElementById("oq-choose");
   pick.hidden = c.pick_hidden;
   pick.textContent = c.pick_label;
@@ -27,7 +28,9 @@ async function outShow() {
   document.getElementById("oq-allow").hidden = c.allow_hidden;
   path.textContent = c.path;
   path.classList.toggle("none", c.path_none);
+  pathOk.hidden = !c.path_ok;
   say.textContent = c.text;
+  say.hidden = c.path_ok && !c.bad && !lastClickOutcomeSaid;
   say.classList.toggle("err", c.bad);
 }
 async function outRefresh() {
@@ -57,20 +60,16 @@ function outPanel() {
   const s = document.createElement("div");
   s.id = "outrows";
   s.innerHTML =
-    '<div id="oq-path" title="the browser tells a page the folder\'s name only, never where it is"></div>' +
+    '<div class="row"><div id="oq-path" title="the browser tells a page the folder\'s name only, never where it is"></div>' +
+    '<span id="oq-ok" class="okp" role="img" aria-label="library open" hidden>\u2705</span></div>' +
     '<p class="note" id="oq-say"></p>' +
     '<div class="row"><button id="oq-allow" hidden>Allow access</button>' +
     '<button id="oq-choose">Choose\u2026</button>' +
-    '<button id="oq-create" hidden>Create library here</button></div>' +
-    '<label class="note"><input type="checkbox" id="oq-jpeg"> Also write a JPEG' +
-    ' <small>same size as the DNG</small></label>';
+    '<button id="oq-create" hidden>Create library here</button></div>';
   host.append(s);
   document.getElementById("oq-choose").onclick = () => outClick(libPick);
   document.getElementById("oq-create").onclick = () => outClick(libCreateOnClick);
   document.getElementById("oq-allow").onclick = () => outClick(() => libPermission(true));
-  const jpegBox = document.getElementById("oq-jpeg");
-  jpegBox.checked = ls("jpeg") === "1";
-  jpegBox.onchange = () => ls("jpeg", jpegBox.checked ? "1" : "0");
 }
 
 outPanel();

@@ -49,7 +49,7 @@ static void test_a_dvorak_keys_shifted_symbol_does_what_the_key_does(void) {
 static void test_common_keys_are_in_both_presets_lower_cased(void) {
   CHECK(qx_json_string_is(entry_of("keys", "dvorak", "arrowleft"), "prev"));
   CHECK(qx_json_string_is(entry_of("keys", "qwerty", "0"), "reset"));
-  CHECK(map_of("keys", "qwerty")->count == 28);
+  CHECK(map_of("keys", "qwerty")->count == 29);
   CHECK(entry_of("keys", "qwerty", "ctrl") == NULL);
 }
 
@@ -84,7 +84,7 @@ static void test_dialog_rows_are_in_dialog_order_with_every_spelling(void) {
   CHECK(strstr(rows, "[[\"Ctrl+Z\"],\"undo last edit\"]") != NULL);
   CHECK(strstr(rows, "[[\"0\"],\"reset C/M/Y/D\"]") != NULL);
   free(rows);
-  CHECK(map_of("rows", "qwerty")->count == 29);
+  CHECK(map_of("rows", "qwerty")->count == 30);
 }
 
 int main(void) {

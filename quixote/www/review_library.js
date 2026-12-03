@@ -13,7 +13,7 @@ async function folderHas(dir, name) {
 async function scanDirs(s) {
   if (typeof showDirectoryPicker !== "function") throw new Error(LIB_NO_API);
   await libReady();
-  if (!outReady()) throw new Error("no library open for writing (card C)");
+  if (!outReady()) throw new Error("no library open for writing (the Library card)");
   await scanOpened;
   if (!openScan || openScanId !== s) throw new Error("scan " + s + " is not open on this page");
   try {

@@ -112,7 +112,7 @@ function mcBuild() {
   m.id = "mc";
   m.hidden = true;
   m.innerHTML =
-    '<section><h2><em>M</em>Scanner microcode</h2>' +
+    '<section><h2>Scanner microcode</h2>' +
     "<p>The scanner waits for its microcode, as after every power-up. Scanner keeps a copy " +
     "once you hand it over and loads it by itself from then on.</p>" +
     "<p><b>Pick MICROCOD.3XX from your FlexColor install</b></p>" +

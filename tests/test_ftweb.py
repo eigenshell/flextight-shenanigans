@@ -2690,7 +2690,7 @@ def test_wasm_library_view_ops(wasm):
         ["libraryName", [{"date": "2026-11-26",
                           "names": ["2026-11-26_009", "2026-11-25_100"]}]]])
     assert words["card"]["text"] == ("the browser refused access: Allow "
-                                     "access, or Choose another… folder")
+                                     "access, or Choose other location…")
     assert words["card"]["allow_hidden"] is False
     assert words["viewer"] == {"words": {"text": "lib: the browser refused "
                                          "access: Allow access",

@@ -7,10 +7,6 @@ const standardPreviewHeader = () => "px=" + (liveBar.px || 666) + "\nx=2\nbin=12
     partHeader && /^px=/m.test(partHeader) && /^x=/m.test(partHeader) && /^bin=/m.test(partHeader)
       ? partHeader
       : standardPreviewHeader() + (partHeader || "");
-const gridNote = () =>
-  ($("gridn").textContent = streamedPreview.grid
-    ? "frames from the holder grid (no gap seen between some frames): check their boxes"
-    : "");
 async function streamStart(screenOnlyKeepJob) {
   streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: screenOnlyKeepJob || "" };
   if (!screenOnlyKeepJob) {
@@ -25,7 +21,6 @@ async function streamStart(screenOnlyKeepJob) {
   if (alreadyPulledPreview && alreadyPulledPreview.td) pvFollow(alreadyPulledPreview.td);
   await edits();
   jobs();
-  gridNote();
   drawBig();
 }
 async function streamGrow(p, b) {
@@ -51,10 +46,7 @@ async function streamGrow(p, b) {
 }
 async function sealed(r) {
   if (!r || streamedPreview.keep) return;
-  if (r.grid && !streamedPreview.grid) {
-    streamedPreview.grid = 1;
-    gridNote();
-  }
+  if (r.grid) streamedPreview.grid = 1;
   if (!r.frames.length) return;
   for (const f of r.frames) frames.push(f);
   drawMarks();

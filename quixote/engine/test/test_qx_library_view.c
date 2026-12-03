@@ -35,7 +35,8 @@ static void test_words_open_library(void) {
     "\"state\":\"library\",\"why\":\"\",\"said\":\"\","
     "\"said_bad\":false}",
     "{\"card\":{\"path\":\"lib\",\"path_none\":false,"
-    "\"pick_hidden\":false,\"pick_label\":\"Choose another"
+    "\"path_ok\":true,\"pick_hidden\":false,"
+    "\"pick_label\":\"Choose other location"
     "\xe2\x80\xa6\",\"make_hidden\":true,\"allow_hidden\":true,"
     "\"text\":\"library open: read and write allowed\","
     "\"bad\":false},\"viewer\":{\"words\":null,"
@@ -81,8 +82,8 @@ static void test_words_not_a_library_offer_create_library_here(void) {
     qx_library_view_words,
     "{\"api\":true,\"dir\":\"e\",\"perm\":\"granted\","
     "\"state\":\"not-a-library\",\"why\":\"x\"}",
-    "\"words\":{\"text\":\"e is not a library (x): card C makes "
-    "one\",\"bad\":true}"));
+    "\"words\":{\"text\":\"e is not a library (x): the Library card "
+    "makes one\",\"bad\":true}"));
 }
 
 static void test_words_unknown_state_leave_card_c_blank(void) {

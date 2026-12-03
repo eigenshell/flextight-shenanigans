@@ -94,7 +94,8 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
       q.ended = 1;
       kick();
     } else if (e.ev === "fail") {
-      const m = e.m;
+      const stopPressedForThisTask = !!(stripTasksById.get(id) || {}).stopPressed,
+        m = stopPressedForThisTask ? "closed" : e.m;
       q.short = m !== "closed";
       q.halt = 1;
       q.blks = [];

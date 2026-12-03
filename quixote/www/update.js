@@ -31,7 +31,7 @@ function updPanelBuildOnce() {
   const s = $("upd");
   if (!s || $("upi")) return;
   s.innerHTML =
-    "<h2><em>U</em>Scanner update</h2>" +
+    "<h2>Scanner update</h2>" +
     '<div class="row"><b>Running</b><span id="upcur"></span></div>' +
     '<label>Channel <select id="upch" aria-label="Update channel">' +
     '<option value="release">release: tagged versions</option>' +
