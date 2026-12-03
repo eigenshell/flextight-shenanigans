@@ -57,19 +57,33 @@ async function libTree(dir, pathPrefix = "", filesByPath = new Map()) {
     else filesByPath.set(pathPrefix + name, handle);
   return filesByPath;
 }
-async function libRemoveEntriesOneByOne(parent, name) {
-  const dir = await parent.getDirectoryHandle(name);
-  for (const [child, handle] of await libList(dir))
-    if (handle.kind === "directory") await libRemoveEntriesOneByOne(dir, child);
-    else await dir.removeEntry(child);
-  await parent.removeEntry(name);
+const LIB_SCAN_INDEX_NAME = "scan.json";
+async function libRemoveNamedEntry(dir, name, path, isFolder) {
+  try {
+    await dir.removeEntry(name);
+  } catch (e) {
+    const browserCannotRemoveFolders = isFolder && e.name === "TypeMismatchError";
+    throw new Error(path + ": " + (browserCannotRemoveFolders
+      ? "this browser deletes files but not folders (Chrome on Android): delete the folder in a file manager"
+      : libErr(e)), { cause: e });
+  }
+}
+async function libRemoveEntriesOneByOne(parent, name, path) {
+  const dir = await parent.getDirectoryHandle(name),
+    entries = [...(await libList(dir))],
+    removalOrder = (entry) => (entry[1].kind === "directory" ? 0 : entry[0] === LIB_SCAN_INDEX_NAME ? 2 : 1);
+  entries.sort((a, b) => removalOrder(a) - removalOrder(b));
+  for (const [child, handle] of entries)
+    if (handle.kind === "directory") await libRemoveEntriesOneByOne(dir, child, path + "/" + child);
+    else await libRemoveNamedEntry(dir, child, path + "/" + child, false);
+  await libRemoveNamedEntry(parent, name, path, true);
 }
 async function libRemoveFolder(parent, name) {
   try {
     await parent.removeEntry(name, { recursive: true });
   } catch (e) {
     if (e.name !== "TypeMismatchError") throw e;
-    await libRemoveEntriesOneByOne(parent, name);
+    await libRemoveEntriesOneByOne(parent, name, parent.name + "/" + name);
   }
 }
 async function libFileAt(directory, relativePath) {
