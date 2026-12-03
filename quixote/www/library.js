@@ -42,6 +42,8 @@ function libErr(e) {
   if (e && e.name === "NotFoundError")
     return "the folder is gone (moved, renamed or deleted outside this page): choose it again";
   if (e && e.name === "NotAllowedError") return "the browser refused access to the folder";
+  if (e && e.name === "InvalidModificationError")
+    return "the folder still holds files this browser does not list (raws on Android): delete it in a file manager";
   return (e && (e.message || e.name)) || String(e);
 }
 async function libList(dir) {
@@ -54,6 +56,21 @@ async function libTree(dir, pathPrefix = "", filesByPath = new Map()) {
     if (handle.kind === "directory") await libTree(handle, pathPrefix + name + "/", filesByPath);
     else filesByPath.set(pathPrefix + name, handle);
   return filesByPath;
+}
+async function libRemoveEntriesOneByOne(parent, name) {
+  const dir = await parent.getDirectoryHandle(name);
+  for (const [child, handle] of await libList(dir))
+    if (handle.kind === "directory") await libRemoveEntriesOneByOne(dir, child);
+    else await dir.removeEntry(child);
+  await parent.removeEntry(name);
+}
+async function libRemoveFolder(parent, name) {
+  try {
+    await parent.removeEntry(name, { recursive: true });
+  } catch (e) {
+    if (e.name !== "TypeMismatchError") throw e;
+    await libRemoveEntriesOneByOne(parent, name);
+  }
 }
 async function libFileAt(directory, relativePath) {
   const parts = relativePath.split("/");
