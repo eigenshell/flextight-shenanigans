@@ -3,18 +3,15 @@ import hashlib
 import random
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-from tests.conftest import ROOT
+from tests.conftest import FC403_MICROCOD, ROOT
 
 pytestmark = pytest.mark.tools
 
 TOOL = ROOT / "tools" / "xc4k_extract.py"
-REAL_3XX = Path(
-    "/home/hugo/Projects/flexcolor_decomp/extracted/fc403_data/"
-    "Program_Executable_Files/Firmware/MICROCOD.3XX")
+REAL_3XX = FC403_MICROCOD
 REAL_3XX_SHA256 = "d8d7188574c52b255cf7940bef7cc9192f744693aabc1f735758b7fecdec65f3"
 REAL_IMAGE_OFFSET_AND_SHA256 = [
     (0x68D4, "8cbf5681e9541ecc9a1fe42d75f0ca7f003940040c6e382371a47e1155805360"),

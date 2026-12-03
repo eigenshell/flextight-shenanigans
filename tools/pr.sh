@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 
-API=https://git.fiordland-pirarucu.ts.net/api/v1/repos/eigenshell/flextight-shenanigans
 DRAFT_PREFIX="WIP: "
 PR_WORKFLOWS="ci pr-message"
 READY_PR_WORKFLOWS="gpu"
 WATCH_INTERVAL_SECONDS=30
 WATCH_LIMIT_SECONDS=3600
 TOKEN_FILE="$HOME/.config/forgejo/token"
+URL_FILE="$HOME/.config/forgejo/url"
 
 usage() {
   echo "usage: tools/pr.sh draft|watch|ready" >&2
@@ -22,6 +22,11 @@ die() {
   echo "pr.sh: $*" >&2
   exit 1
 }
+
+[ -r "$URL_FILE" ] || die "no Forgejo address in $URL_FILE: \
+echo https://git.<tailnet>.ts.net > $URL_FILE"
+repo_path=$(git remote get-url origin | sed -E 's#^[a-z+]+://[^/]+/##; s#^[^@]+@[^:]+:##; s#\.git$##')
+API="$(cat "$URL_FILE")/api/v1/repos/$repo_path"
 
 branch=$(git symbolic-ref --short HEAD)
 [ "$branch" != main ] || die "on main: branch first"

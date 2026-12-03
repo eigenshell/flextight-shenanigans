@@ -5,7 +5,7 @@ services:
     user: &root_for_the_docker_socket "0:0"
     network_mode: &forgejo_tailnet_name_resolves_through_the_host_only host
     environment:
-      FORGEJO_URL: https://git.fiordland-pirarucu.ts.net
+      FORGEJO_URL: ${FORGEJO_URL:-}
       FORGEJO_RUNNER_TOKEN: ${FORGEJO_RUNNER_TOKEN:-}
       RUNNER_NAME: ${RUNNER_NAME:-flextight-ci}
     volumes:
@@ -19,8 +19,8 @@ services:
       - |
         set -e
         if [ ! -f .runner ]; then
-          [ -n "$$FORGEJO_RUNNER_TOKEN" ] || {
-            echo "set FORGEJO_RUNNER_TOKEN for the first start" >&2
+          [ -n "$$FORGEJO_RUNNER_TOKEN" ] && [ -n "$$FORGEJO_URL" ] || {
+            echo "set FORGEJO_RUNNER_TOKEN and FORGEJO_URL for the first start" >&2
             exit 1
           }
           forgejo-runner register --no-interactive \
