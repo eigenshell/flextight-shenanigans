@@ -254,13 +254,15 @@ async function scanLook(id, dir) {
   const files = await libTree(dir),
     scanJson = files.get("scan.json"),
     look = { id, state: "broken", why: "no scan.json", scan: null, frames: [], proxy: "none",
-          unknown: [] };
+          unknown: [], frameFilesOnDisk: files.size };
   if (!scanJson) return look;
   const engineState = await scanState(await libText(scanJson));
   look.state = engineState.state;
   look.why = engineState.why;
+  look.frameFilesOnDisk = files.size - 1;
   if (engineState.state !== "ok") return look;
   look.scan = engineState.scan;
+  look.frameFilesOnDisk = pathsScanJsonNames(engineState.scan).filter((p) => p !== engineState.scan.proxy && files.has(p)).length;
   look.namedFilesNotListed = addNamedFilesTheListingHidesFromThePickedOnes(id, engineState.scan, files);
   const sizes = new Map();
   for (const f of engineState.scan.frames)
@@ -309,7 +311,7 @@ function scanWrite(id, scan, isNewScan) {
 }
 async function scanPut(dir, id, text, isNewScan) {
   const refusal = (why) => new Error("scan " + id + ": not written: " + why);
-  if (!libWritable() || lib.dir !== dir) throw refusal("no library open for writing (card C)");
+  if (!libWritable() || lib.dir !== dir) throw refusal("no library open for writing (the Library card)");
   const scans = await dir.getDirectoryHandle("scans", { create: !!isNewScan });
   if (isNewScan) {
     if ((await libList(scans)).has(id)) throw refusal("the name is taken");

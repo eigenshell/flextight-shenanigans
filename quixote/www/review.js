@@ -50,7 +50,6 @@ async function review(s) {
   pickNextSealedFrame = 0;
   scanHasPageJob = 0;
   jobWaitsForPreviewEnd = 0;
-  gridNote();
   drawMarks();
   $("jobs").innerHTML = "";
   $("fmw").textContent = "";
@@ -118,9 +117,9 @@ function wire() {
   };
   $("name").onchange = setName;
   $("fppi").onchange = () => frameSet(sel, +$("fppi").value, peekOf(sel));
-  $("fpk").onchange = () => frameSet(sel, ppiOf(sel), $("fpk").checked ? 1 : 0);
-  $("fdust").onchange = () => dustSet(sel, $("fdust").checked);
-  $("fnr").onchange = () => nrSet(sel, $("fnr").checked);
+  toggleWire($("fpk"), (on) => frameSet(sel, ppiOf(sel), on ? 1 : 0));
+  toggleWire($("fdust"), (on) => dustSet(sel, on));
+  toggleWire($("fnr"), (on) => nrSet(sel, on));
   $("pfilm").onchange = () => setFilm("printEmulsion", $("pfilm").value);
   $("ppaper").onchange = () => setFilm("printPaper", $("ppaper").value);
   $("tl").onclick = () => turn(-90);
@@ -136,13 +135,13 @@ function wire() {
   $("rd").onclick = () => undoEdit(1);
   $("tc").onclick = cancelStart;
   $("clr").onclick = clearQ;
-  $("inv").onclick = invToggle;
   $("kh").onclick = (e) => {
     e.preventDefault();
     keymap();
   };
   $("stop").onclick = async () => {
     qTouch++;
+    if (task) task.stopPressed = 1;
     try {
       await api("/api/tasks/" + task.id, { method: "DELETE" });
       cancelStart();

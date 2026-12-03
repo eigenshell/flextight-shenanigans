@@ -16,8 +16,7 @@ static const ft_holder HOLDERS[] = {
     .fallback_grid_pitch_mm = 38.02,
     .fallback_grid_frame_length_mm = 40.0,
     .fallback_grid_frame_count = 6,
-    .page_description = "Filmchrome 24x36x6 (25.2 x 226.8 mm), "
-                        "6 frames 35 mm with borders",
+    .page_description = "24x36x6 with borders - 25.2 x 226.8 mm",
     .barcode_or_0 = 0x770C,
     .classify_band_across_start_mm = 5.5,
     .classify_band_across_end_mm = 25.5,

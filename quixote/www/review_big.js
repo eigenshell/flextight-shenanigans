@@ -5,7 +5,7 @@ let bigView = null,
   drag = null,
   bigPrint = null;
 const stripImg = () =>
-  (inv.on && inv.img) ||
+  (invOn() && invAvailable() && inv.img) ||
   pvImg ||
   (liveBar.line && $("live").width > 1 ? $("live") : null);
 const viewsByInputKey = new Map(),

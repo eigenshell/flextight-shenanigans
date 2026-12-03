@@ -26,7 +26,7 @@ static const binding QWERTY[] = {
   {"e", "m+"},         {"d", "m-"},         {"r", "y+"},   {"f", "y-"},
   {"t", "left"},       {"g", "right"},      {"n", "name"}, {"z", "zoom"},
   {"c", "split-here"}, {"v", "merge-next"}, {"u", "res+"}, {"j", "res-"},
-  {"m", "peek"},       {NULL, NULL},
+  {"m", "peek"},       {"i", "invert"},     {NULL, NULL},
 };
 
 static const binding DVORAK[] = {
@@ -35,7 +35,7 @@ static const binding DVORAK[] = {
   {"e", "m-"},         {"p", "y+"},   {"u", "y-"},   {"y", "left"},
   {"i", "right"},      {"b", "name"}, {"f", "zoom"}, {"j", "split-here"},
   {"k", "merge-next"}, {"g", "res+"}, {"h", "res-"}, {"m", "peek"},
-  {NULL, NULL},
+  {"c", "invert"},     {NULL, NULL},
 };
 
 static const binding WITH_CTRL_HELD_IN_EVERY_PRESET[] = {
@@ -83,6 +83,7 @@ static const binding ACTIONS_IN_DIALOG_ORDER[] = {
   {"res+", "resolution up"},
   {"res-", "resolution down"},
   {"peek", "focus peek on / off"},
+  {"invert", "strip printed / as scanned"},
   {NULL, NULL},
 };
 

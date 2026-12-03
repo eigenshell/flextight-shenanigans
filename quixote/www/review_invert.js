@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-let inv = { on: 0, img: null, key: "", busy: 0, shown: 0, at: 0 };
+let inv = { flipped: 0, refused: 0, img: null, key: "", busy: 0, shown: 0, at: 0, trailing: null };
 const INV_PRINT_LONG_SIDE_PX = 1600,
   INV_REPRINT_EVERY_MS = 2000;
 function invReset() {
-  inv = { on: 0, img: null, key: "", busy: 0, shown: 0, at: 0 };
-  const b = $("inv");
-  if (b) {
-    b.setAttribute("aria-pressed", "false");
-    b.disabled = true;
-  }
+  inv = { flipped: 0, refused: 0, img: null, key: "", busy: 0, shown: 0, at: 0, trailing: null };
 }
-const invShown = () => !!(inv.on && inv.shown);
+const negativesPrintedSlidesAsScanned = () => (slideOf() ? 0 : 1),
+  invOn = () => (inv.refused ? 0 : negativesPrintedSlidesAsScanned() ^ inv.flipped),
+  invAvailable = () => !!(pvOk && (pvImg || (liveBar.scannedRows && liveBar.line))),
+  invShown = () => !!(invOn() && inv.shown);
 function invToggle() {
-  inv.on = inv.on ? 0 : 1;
-  $("inv").setAttribute("aria-pressed", inv.on ? "true" : "false");
+  inv.flipped ^= 1;
+  inv.refused = 0;
+  inv.at = 0;
   drawStrip();
 }
 async function invRender() {
@@ -24,7 +23,14 @@ async function invRender() {
     b = pvImg || liveBar.scannedRows,
     k = [s, scanStockId(), filmPaperKey, previewStreaming ? liveBar.line : "end"].join("|");
   if (!b || inv.busy || k === inv.key) return;
-  if (previewStreaming && inv.img && Date.now() - inv.at < INV_REPRINT_EVERY_MS) return;
+  if (previewStreaming && inv.img && Date.now() - inv.at < INV_REPRINT_EVERY_MS) {
+    if (!inv.trailing)
+      inv.trailing = clockAfter(INV_REPRINT_EVERY_MS, () => {
+        inv.trailing = null;
+        if (s === cur) drawStrip();
+      });
+    return;
+  }
   inv.busy = 1;
   inv.at = Date.now();
   try {
@@ -35,8 +41,7 @@ async function invRender() {
   } catch (e) {
     if (!previewStreaming) {
       st("invert: " + e.message, 1);
-      inv.on = 0;
-      $("inv").setAttribute("aria-pressed", "false");
+      inv.refused = 1;
     }
   } finally {
     inv.busy = 0;

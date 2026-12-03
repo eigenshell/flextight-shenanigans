@@ -25,7 +25,7 @@ const ED_HTML = `<div class="ed-work" id="ed-work">
 <div class="row"><select id="ed-film" aria-label="Film" title="the film stock the whole scan prints as"></select><select id="ed-paper" aria-label="Paper" title="the paper the whole scan prints on"></select></div>
 <div id="ed-keys"></div>
 <div class="row"><button id="ed-tl" title="turn left">↺<kbd></kbd></button><button id="ed-tr" title="turn right">↻<kbd></kbd></button><button id="ed-cmp" aria-pressed="false" title="the base beside it: no C/M/Y/D clicks, no dust removal">Base / current</button><button id="ed-reset" title="back to base: C/M/Y/D to 0, dust removal off, noise reduction as a new scan has it">Reset<kbd></kbd></button></div>
-<div class="row"><label class="note"><input type="checkbox" id="ed-dust"> Dust removal</label><label class="note"><input type="checkbox" id="ed-nr"> Noise reduction</label></div>
+<div class="row"><button class="tog" id="ed-dust" aria-pressed="false">Dust removal</button><button class="tog" id="ed-nr" aria-pressed="false">Noise reduction</button></div>
 <div class="row acts"><button id="ed-prev" aria-label="previous frame">‹<kbd></kbd></button><button id="ed-render">Render</button><button id="ed-next" aria-label="next frame">›<kbd></kbd></button></div>
 <p class="note" id="ed-note"></p></div></aside></div>`;
 
@@ -54,8 +54,8 @@ function edBuild() {
     edRedraw();
   };
   $("ed-reset").onclick = () => edReset();
-  $("ed-dust").onchange = () => edDust($("ed-dust").checked);
-  $("ed-nr").onchange = () => edNr($("ed-nr").checked);
+  toggleWire($("ed-dust"), edDust);
+  toggleWire($("ed-nr"), edNr);
   $("ed-prev").onclick = () => edStep(-1);
   $("ed-next").onclick = () => edStep(1);
   $("ed-render").onclick = () => edRender();
@@ -124,9 +124,9 @@ async function edCtrls() {
                          ["ed-reset", "reset"], ["ed-close", "esc"]])
     $(id).querySelector("kbd").textContent = a === "esc" ? "Esc" : keyFor(a);
   $("ed-tl").disabled = $("ed-tr").disabled = $("ed-reset").disabled = !on;
-  $("ed-dust").checked = f.dust;
+  toggleSet($("ed-dust"), f.dust);
   $("ed-dust").disabled = !on || ed.dustState === "busy";
-  $("ed-nr").checked = f.detail.nr_sensor > 0;
+  toggleSet($("ed-nr"), f.detail.nr_sensor > 0);
   $("ed-nr").disabled = !on;
   $("ed-cmp").disabled = !ed.ready;
   $("ed-cmp").setAttribute("aria-pressed", String(ed.ready && ed.compare));
@@ -154,7 +154,7 @@ async function edOpen(id, n) {
   await edCtrls();
   edSay("reading scans/" + id + "/scan.json");
   try {
-    if (!libWritable()) throw new Error("no library open for writing (card C)");
+    if (!libWritable()) throw new Error("no library open for writing (the Library card)");
     const reviewHoldsThisScan = typeof openScanId === "string" && openScanId === id;
     if (reviewHoldsThisScan) {
       await scanFlush();

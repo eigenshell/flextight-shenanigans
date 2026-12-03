@@ -10,7 +10,9 @@ const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fil
 #lib figcaption{padding:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 #lib figcaption button{flex:1 1 100%}#lib .vw-st{font-weight:700;text-transform:uppercase;font-size:11px}
 #lib .vw-size{flex:1 1 100%;font-size:11px}#lib .vw-say{flex:1 1 100%;font-size:11px;overflow-wrap:anywhere}#lib .vw-say.err{color:var(--red)}
-#lib .vw-st[data-state="rendered"]{color:#1a7f3c}#lib .vw-st[data-state^="raw"]{color:var(--red)}`;
+#lib .vw-st[data-state="rendered"]{color:#1a7f3c}#lib .vw-st[data-state^="raw"]{color:var(--red)}
+#lib .vw-head{justify-content:space-between}#lib .vw-path{overflow-wrap:anywhere}#lib .vw-del{background:var(--red);color:#fff}
+#lib dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 12px 0 var(--ink);padding:18px;max-width:min(92vw,460px)}#lib dialog::backdrop{background:#0006}`;
 
 async function libView() {
   const m = $("lib");
@@ -19,10 +21,12 @@ async function libView() {
     s.textContent = VW_CSS;
     document.head.append(s);
     m.innerHTML =
-      '<section><h2><em>L</em>Library</h2><div class="row"><span id="vw-say" class="note"></span>' +
+      '<section><h2>Library</h2><div class="row"><span id="vw-say" class="note"></span>' +
       '<button id="vw-allow" hidden>Allow access</button>' +
       '<input id="vw-raws-picker" type="file" webkitdirectory multiple hidden>' +
-      '<button id="vw-again">Read the folder again</button></div></section><div id="vw-scans"></div>';
+      '<button id="vw-again">Read the folder again</button></div></section><div id="vw-scans"></div>' +
+      '<dialog id="vw-dlg"><p id="vw-dq"></p><div class="row"><button id="vw-dy" class="vw-del">Delete</button>' +
+      '<button id="vw-dn">Keep</button></div></dialog>';
     $("vw-allow").onclick = async () => {
       await libPermission(true);
       await vwShow();
@@ -105,10 +109,20 @@ async function vwScan(s, readOnly) {
   sec.className = "vw-scan";
   sec.dataset.id = s.id;
   sec.dataset.state = s.state;
-  h.innerHTML = "<em>S</em>";
-  h.append(s.id);
+  h.textContent = s.id;
   note.className = "note";
-  sec.append(h, note);
+  const head = document.createElement("div"),
+    path = document.createElement("span"),
+    del = document.createElement("button");
+  head.className = "row vw-head";
+  path.className = "note vw-path";
+  path.textContent = lib.dir.name + "/scans/" + s.id;
+  del.className = "vw-del";
+  del.textContent = "Delete scan";
+  del.disabled = readOnly || !libWritable();
+  del.onclick = () => vwDelete(s);
+  head.append(path, del);
+  sec.append(h, head, note);
   const v = await ft("libraryTiles", { look: s, read_only: readOnly, writable: libWritable() });
   note.textContent = v.note;
   note.classList.toggle("err", v.bad);
@@ -127,6 +141,41 @@ async function vwScan(s, readOnly) {
   return sec;
 }
 
+function vwAsk(question) {
+  const d = $("vw-dlg");
+  $("vw-dq").textContent = question;
+  return new Promise((answer) => {
+    $("vw-dy").onclick = () => {
+      d.close();
+      answer(true);
+    };
+    $("vw-dn").onclick = () => {
+      d.close();
+      answer(false);
+    };
+    d.oncancel = () => answer(false);
+    d.showModal();
+  });
+}
+async function vwDelete(s) {
+  const say = $("vw-say");
+  try {
+    const tasks = (await api("/api/tasks")).tasks,
+      live = tasks.find((t) => t.strip === s.id && !/^(done|failed|stopped)$/.test(t.state));
+    if (live) throw new Error(s.id + " has a " + live.kind + " " + live.state + ": stop it first");
+    const files = s.frameFilesOnDisk;
+    if (files && !(await vwAsk("Delete " + s.id + " and its " + files + (files === 1 ? " file" : " files") +
+                                " from the disk? This cannot be undone.")))
+      return;
+    await (await lib.dir.getDirectoryHandle("scans")).removeEntry(s.id, { recursive: true });
+    if (ls("last") === s.id) ls("last", "");
+    await vwShow();
+    say.textContent += " · deleted " + s.id;
+  } catch (e) {
+    say.textContent = "delete " + s.id + ": " + libErr(e);
+    say.classList.add("err");
+  }
+}
 async function vwFrame(id, tile, dir) {
   const fig = document.createElement("figure"),
     cap = document.createElement("figcaption"),
@@ -222,7 +271,7 @@ async function vwRenderNow(id, n, tell) {
   vw.renderingFrameKey = key;
   vwButtons();
   try {
-    if (!libWritable()) throw new Error("no library open for writing (card C)");
+    if (!libWritable()) throw new Error("no library open for writing (the Library card)");
     const r = await scanRead(id),
       dir = await vwScanDir(id),
       outDir = await dir.getDirectoryHandle("out", { create: true }),

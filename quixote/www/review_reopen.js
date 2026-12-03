@@ -44,7 +44,6 @@ async function load() {
   await ownJob();
   if (s !== cur) return;
   frames = (await ft("jobJson", meta)).frames;
-  gridNote();
   pvImg = await bar(raw, cal);
   SD.drop(storedPreview.td);
   const ws = await winFiles(s);

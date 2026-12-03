@@ -29,6 +29,7 @@ function act(a) {
     "res+": () => resStep(1),
     "res-": () => resStep(-1),
     peek: () => sel && frameSet(sel, ppiOf(sel), peekOf(sel) ? 0 : 1),
+    invert: invToggle,
     "undo-edit": () => undoEdit(-1),
     "redo-edit": () => undoEdit(1),
     keys: keymap,

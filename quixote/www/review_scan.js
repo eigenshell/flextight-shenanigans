@@ -104,7 +104,7 @@ async function scanOpen(s) {
   if (s !== cur) return false;
   let r;
   try {
-    if (!libWritable()) throw new Error("no library open for writing (card C)");
+    if (!libWritable()) throw new Error("no library open for writing (the Library card)");
     if (!libftVersion) libftVersion = await ft("version");
     r = await scanRead(s);
   } catch (e) {
