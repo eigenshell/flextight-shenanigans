@@ -1,11 +1,9 @@
 # Feature map
 
-What a user can do with Quixote (the page) and Sancho's setup portal, how
-they get there, and what they see when it works. Names here are the shared
-words for "the thing in the review": use them in requests, plans and tests.
+A map of features. Kinda self explanatory. 
 Element ids (`#scan`) are where a page driver clicks.
 
-The page has four screens on the left rail, chosen by the URL hash:
+The client has four screens on the left rail, chosen by the URL hash:
 Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 
 ## Before any screen

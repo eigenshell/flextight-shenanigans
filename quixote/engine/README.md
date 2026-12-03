@@ -1,27 +1,13 @@
 # ftweb — the web page's engine
 
-Everything the page does with files and pixels, in C on libft's browser
-tier (heap and `snprintf`, no files, threads or clocks), compiled to
-wasm32 for the browser. The page's JS only moves bytes between the box
-(`ftwebd`), this engine and the DOM. The box scans and serves files; it
-does no image work.
+The browser engine is C compiled to wasm. It does all the image
+work. The page's JS only passes bytes between `ftwebd`, the engine 
+and the DOM. The box never touches pixels.
 
-`ftweb.h` is the API (`ftw_*`): the box's focus fit, `strip.job` (the
-preview's job as the base, the box's plan, re-plan a size per frame from
-the base, describe with the frame boxes in `strip.png` pixels, write),
-`strip.print` (load, emulsion, read and set clicks, write), the streamed
-preview (live bar, frames found as it arrives, the strip's print),
-each frame's JPEG and DNG written while its window scans, and the
-library viewer's re-apply (a frame's JPEG made again from its DNG, a band
-of rows at a time, after its SHA-256 is checked).
-
-The page (`quixote/www`) runs it in a worker: `ftweb.js` turns one
-message into one call, `make www` puts `ftweb.wasm` beside it.
-`ftdev` (`ftdev.c`) is the same engine on files: the page's streamed
-preview, JPEGs and DNGs from a scan's `.raw`, `.cal` and `.txt` on a PC,
-and the Dmax measured from them (usage in `ftdev.c`).
-`tests/test_ftweb.py` drives it and checks the wasm build against
-native.
+- quixote/engine/ftweb.h: the API (ftw_*).
+- quixote/www: runs the engine in a worker. make www builds ftweb.wasm.
+- ftdev.c: the same engine on files, for a PC.
+- tests/test_ftweb.py: tests the engine and checks the wasm build against native.
 
 ## Build
 
