@@ -55,7 +55,29 @@ async function waitForLine(child, pattern, what) {
   });
 }
 
+const SITE_TYPES = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
+  ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm",
+  ".png": "image/png", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8",
+};
+
+function serveSiteFolder(folder) {
+  const site = createServer((request, reply) => {
+    const path = decodeURIComponent(new URL(request.url, "http://site").pathname);
+    const file = resolve(folder, "." + (path.endsWith("/") ? path + "index.html" : path));
+    if (!file.startsWith(resolve(folder)) || !existsSync(file)) {
+      reply.writeHead(404).end();
+      return;
+    }
+    const type = SITE_TYPES[file.slice(file.lastIndexOf("."))] || "application/octet-stream";
+    reply.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store" }).end(readFileSync(file));
+  });
+  const port = new Promise((done) => site.listen(0, "127.0.0.1", () => done(site.address().port)));
+  return { server: { kill: () => site.close() }, port };
+}
+
 function startServer(box) {
+  if (process.env.PAGE_SITE_DIR) return serveSiteFolder(resolve(process.env.PAGE_SITE_DIR));
   if (!existsSync(SERVER)) throw new Error("build it first: make -C sancho/server ftwebd_fake");
   if (!existsSync(join(WWW, "ftweb.wasm"))) throw new Error("build it first: make -C quixote/engine www");
   const server = spawn(SERVER, ["--port", "0", "--www", WWW], {

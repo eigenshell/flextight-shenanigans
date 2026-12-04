@@ -6,8 +6,8 @@ LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c outputs.c scanner.c control.c focusmap.c platform.c loop.c \
-	tls.c microcode.c
+SRC = ftwebd.c ftwebd_core.c http.c task.c outputs.c scanner.c control.c \
+	focusmap.c platform.c loop.c tls.c microcode.c
 TLS_PKG = mbedtls mbedx509 mbedcrypto
 TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
 TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
@@ -78,7 +78,63 @@ test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
 
 units:
 	@echo $(addprefix server/,$(filter-out $(SANCHO)/%,$(SRC) $(SETUP_FAKE) \
-		$(UPDATE_FAKE)) $(TESTS:=.c))
+		$(UPDATE_FAKE) $(BROWSER_MAIN)) $(TESTS:=.c))
+
+WASI_SDK ?= $(HOME)/.local/opt/wasi-sdk-34.0-x86_64-linux
+MBEDTLS_WASM ?= $(WASI_SDK)/../mbedtls-wasm
+SANCHO_BROWSER ?= $(SANCHO)/browser
+WCC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1
+WAR = $(WASI_SDK)/bin/llvm-ar
+WASM_BUILD = build/wasm
+WCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic -DFTWEBD_FAKE \
+	-DSC_THREAD_BROWSER -D_WASI_EMULATED_SIGNAL
+WASM_INC = $(INC) -I$(SANCHO_BROWSER) -I$(MBEDTLS_WASM)/include
+WASM_LDFLAGS = -mexec-model=reactor -Wl,-z,stack-size=1048576 \
+	-Wl,--gc-sections
+FIBER_EXPORTS = sc_fiber_enter
+comma = ,
+BROWSER_MAIN = ftwebd_browser.c
+BROWSER_SERVER = $(BROWSER_MAIN) $(filter-out ftwebd.c loop.c tls.c,$(SRC))
+SANCHO_PORTABLE = $(wildcard $(SANCHO)/core/*.c $(SANCHO)/api/*.c)
+BROWSER_FIBERS = $(wildcard $(SANCHO_BROWSER)/*.c $(SANCHO_BROWSER)/*.S)
+WASM_SRC = $(BROWSER_SERVER) $(SETUP_FAKE) $(UPDATE_FAKE) $(FTIO_FAKE) \
+	$(SANCHO_PORTABLE) $(BROWSER_FIBERS)
+WASM_OBJ = $(addprefix $(WASM_BUILD)/,$(addsuffix .o,$(notdir \
+	$(basename $(WASM_SRC)))))
+include $(LIBFT)/sources.mk
+LIBFT_WASM_OBJ = $(addprefix $(WASM_BUILD)/libft/,$(CORE:.c=.o) \
+	$(CODEC:.c=.o) $(SCIENCE:.c=.o) $(PLAN:.c=.o))
+LIBFT_WASM = $(WASM_BUILD)/libft.a
+vpath %.c $(sort $(dir $(WASM_SRC)))
+vpath %.S $(SANCHO_BROWSER)
+
+$(WASM_BUILD)/%.o: %.c
+	@mkdir -p $(@D)
+	$(WCC) $(WCFLAGS) -MMD -MP $(WASM_INC) -c -o $@ $<
+
+$(WASM_BUILD)/%.o: %.S
+	@mkdir -p $(@D)
+	$(WCC) $(WCFLAGS) -MMD -MP $(WASM_INC) -c -o $@ $<
+
+$(WASM_BUILD)/libft/%.o: $(LIBFT)/%.c
+	@mkdir -p $(@D)
+	$(WCC) $(WCFLAGS) -MMD -MP $(LIBFT_INC) -c -o $@ $<
+
+$(WASM_BUILD)/update.o: sc_version.h
+
+$(WASM_BUILD)/sc_portal_page.o: $(PORTAL_PAGE)
+	@mkdir -p $(@D)
+	$(WCC) $(WCFLAGS) -MMD -MP $(WASM_INC) -c -o $@ $(PORTAL_PAGE)
+
+$(LIBFT_WASM): $(LIBFT_WASM_OBJ)
+	rm -f $@
+	$(WAR) rcs $@ $^
+
+ftwebd_browser.wasm: $(WASM_OBJ) $(LIBFT_WASM)
+	$(WCC) $(WASM_LDFLAGS) \
+		$(addprefix -Wl$(comma)--export=,$(FIBER_EXPORTS)) -o $@ \
+		$(WASM_OBJ) $(LIBFT_WASM) $(MBEDTLS_WASM)/lib/libmbedcrypto.a \
+		-lwasi-emulated-signal -lm
 
 $(LIBSANCHO): FORCE
 	$(MAKE) -C $(SANCHO) libsancho.a
@@ -92,7 +148,10 @@ $(LIBFT)/libft.a: FORCE
 endif
 
 clean:
-	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS)
+	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS) ftwebd_browser.wasm
+	rm -rf build
 
 FORCE:
 .PHONY: all test clean ram-budget units FORCE
+
+-include $(WASM_OBJ:.o=.d) $(LIBFT_WASM_OBJ:.o=.d)

@@ -65,6 +65,8 @@ ft/ft.exe
 
 sancho/server/ftwebd
 sancho/server/ftwebd_fake
+sancho/server/*.wasm
+sancho/server/build/
 sancho/server/test/test_body
 sancho/server/test/test_task
 sancho/server/test/test_tls
