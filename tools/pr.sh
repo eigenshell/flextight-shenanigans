@@ -123,8 +123,51 @@ workflows_for() {
   esac
 }
 
+pr_files() {
+  local page=1 batch
+  while :; do
+    batch=$(curl -sf -m 20 "$API/pulls/$1/files?limit=50&page=$page" | jq -r '.[].filename') ||
+      die "PR #$1: cannot list its files"
+    [ -n "$batch" ] || return 0
+    echo "$batch"
+    page=$((page + 1))
+  done
+}
+
+local_branch_of() {
+  git config --get-regexp '^branch\..*\.forgejo-pr$' |
+    awk -v n="$1" '$2 == n { sub(/^branch\./, "", $1); sub(/\.forgejo-pr$/, "", $1); print $1 }'
+}
+
+refuse_a_new_pr_overlapping_an_open_one() {
+  git config "branch.$branch.forgejo-pr" >/dev/null && return 0
+  local mine open_prs number title shared home
+  mine=$(git diff --name-only origin/main...HEAD | sort)
+  open_prs=$(curl -sf -m 20 "$API/pulls?state=open&limit=50" |
+    jq -r '.[] | "\(.number)\t\(.title)"') || die "cannot list the open PRs"
+  while IFS=$'\t' read -r number title; do
+    [ -n "$number" ] || continue
+    shared=$(comm -12 <(echo "$mine") <(pr_files "$number" | sort))
+    [ -z "$shared" ] && continue
+    home=$(local_branch_of "$number")
+    die "this work belongs to PR #$number ($title): it changes the same files:
+$shared
+one topic, one branch, one PR: git checkout ${home:-the branch of PR $number}, amend this change in, tools/pr.sh draft"
+  done <<<"$open_prs"
+}
+
+refuse_a_tree_ci_local_has_not_passed() {
+  local stamps tree
+  stamps="$(git rev-parse --path-format=absolute --git-common-dir)/ci-local-green"
+  tree=$(git rev-parse "HEAD^{tree}")
+  grep -qx "$tree" "$stamps" 2>/dev/null ||
+    die "CI has not passed locally on this commit's tree: tools/ci-local.sh, then tools/pr.sh draft"
+}
+
 cmd_draft() {
   the_one_commit_over_main
+  refuse_a_new_pr_overlapping_an_open_one
+  refuse_a_tree_ci_local_has_not_passed
   push_with_title "$DRAFT_PREFIX$(git log -1 --format=%s)"
 }
 
