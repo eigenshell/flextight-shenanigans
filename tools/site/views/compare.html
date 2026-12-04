@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VDS comparison</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="view.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>FlexColor against VDS, and where VDS runs</h1>
+    <p class="muted">Facts from the repo and from measurements on our own scanner, each with its source. A cell that says "not measured yet" or "not compared yet" is an open question, not a loss.</p>
+  </header>
+  <section>
+    <h2>FlexColor and VDS</h2>
+    <div class="scroll"><table class="stack" id="flexcolor"><thead><tr><th>Topic</th><th>FlexColor</th><th>VDS</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+  </section>
+  <section>
+    <h2>Linux, Windows and the RP2350</h2>
+    <div class="scroll"><table class="stack" id="platforms"><thead></thead><tbody></tbody></table></div>
+    <p class="src" id="platforms-source"></p>
+  </section>
+  <section>
+    <h2>Measured</h2>
+    <div class="scroll"><table class="stack" id="measured"><thead><tr><th>Measurement</th><th>Platform</th><th style="text-align:right">Result</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+    <p class="muted small">No FlexColor timings and no Linux timings since the focus search are recorded yet. Results live in tools/site/compare.json; the site picks them up on the next build.</p>
+  </section>
+</main>
+<script id="compare-data" type="application/json">{{COMPARE_JSON}}</script>
+<script>
+{
+  const data = JSON.parse(document.getElementById("compare-data").textContent);
+  const escape_text = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const cell = (label, text) => {
+    const is_open = /^not (measured|compared) yet\.?$/i.test(text);
+    return `<td data-l="${escape_text(label)}"${is_open ? ' class="pending"' : ""}>${escape_text(text)}</td>`;
+  };
+  document.querySelector("#flexcolor tbody").innerHTML = data.against_flexcolor.map((row) =>
+    `<tr><th scope="row">${escape_text(row.topic)}</th>${cell("FlexColor", row.flexcolor)}${cell("VDS", row.vds)}<td data-l="Source" class="src">${escape_text(row.source)}</td></tr>`).join("");
+  const columns = data.platforms.columns;
+  document.querySelector("#platforms thead").innerHTML = "<tr><th></th>" + columns.map((c) => `<th>${escape_text(c)}</th>`).join("") + "</tr>";
+  document.querySelector("#platforms tbody").innerHTML = data.platforms.rows.map((row) =>
+    `<tr><th scope="row">${escape_text(row.topic)}</th>${row.cells.map((text, i) => cell(columns[i], text)).join("")}</tr>`).join("");
+  document.getElementById("platforms-source").textContent = "Sources: " + data.platforms.source;
+  document.querySelector("#measured tbody").innerHTML = data.measured.map((row) =>
+    `<tr><th scope="row">${escape_text(row.what)}</th><td data-l="Platform">${escape_text(row.where)}</td><td data-l="Result" class="num">${escape_text(row.value)}</td><td data-l="Source" class="src">${escape_text(row.source)}</td></tr>`).join("");
+}
+</script>
+</body>
+</html>

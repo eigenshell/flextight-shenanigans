@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VDS scan client</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="view.css">
+<style>
+.summary{display:flex;flex-wrap:wrap;gap:6px 20px;font:500 13px var(--f-mono);color:var(--muted)}
+.summary b{color:var(--fg)}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.shot{background:var(--surface);border:1px solid var(--line);border-radius:6px;overflow:hidden;display:flex;flex-direction:column}
+.shot button{all:unset;cursor:zoom-in;display:block;background:var(--bg);border-bottom:1px solid var(--line)}
+.shot button:focus-visible{outline:2px solid var(--cyan);outline-offset:-2px}
+.shot img{display:block;width:100%;height:220px;object-fit:cover;object-position:top left}
+.shot.phone img{object-fit:contain;object-position:top center}
+.shot .body{padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.shot .row{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.shot .name{font:500 12px var(--f-mono);color:var(--muted)}
+.verdict{font:600 12px var(--f-mono);white-space:nowrap}
+.verdict.ok{color:var(--ok)}.verdict.bad{color:var(--bad)}
+.fail{font-size:13px;color:var(--bad);margin:0;padding-left:1.1em}
+.big[hidden]{display:none}
+.big{position:fixed;inset:0;background:rgba(10,12,14,.88);display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
+.big img{max-width:100%;max-height:100%;border-radius:4px;background:#fff}
+.big button{position:absolute;top:12px;right:12px;min-width:44px;min-height:44px;border-radius:4px;border:0;background:#fff;color:#111;font-weight:600;cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+  <header style="display:flex;flex-direction:column;gap:10px">
+    <h1>The scan client, on a fake scanner</h1>
+    <p class="muted">Every screen here is the real scan client from main, talking to the real scan server built against ftio's scripted fake scanner. Each card is one entry of the feature map (FEATURES.md, tools/page/features.json): what a user does, the screen it reaches, and whether the page proved it within its time budget on this build.</p>
+    <div class="summary" id="summary"></div>
+  </header>
+  <div class="shots" id="shots"></div>
+</main>
+<div class="big" id="big" hidden><img id="big-img" alt=""><button type="button" id="big-close">Close</button></div>
+<script id="tour-data" type="application/json">{{TOUR_JSON}}</script>
+<script>
+{
+  const tour = JSON.parse(document.getElementById("tour-data").textContent);
+  const escape_text = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const passed = tour.features.filter((f) => f.ok).length;
+  document.getElementById("summary").innerHTML = `<span><b>${passed}</b> of <b>${tour.features.length}</b> screens pass</span><span>main <b>${escape_text(tour.commit_short)}</b></span><span>checked ${escape_text(tour.checked_at)}</span>`;
+  document.getElementById("shots").innerHTML = tour.features.map((f, index) => `
+    <article class="shot${/phone/.test(f.name) ? " phone" : ""}">
+      <button type="button" data-index="${index}" aria-label="Enlarge ${escape_text(f.name)}"><img src="${escape_text(f.image)}" alt="The scan client: ${escape_text(f.user)}" loading="lazy"></button>
+      <div class="body">
+        <div class="row"><span class="name">${escape_text(f.name)}</span><span class="verdict ${f.ok ? "ok" : "bad"}">${f.ok ? "passes" : "fails"} · ${f.ready_ms == null ? "—" : escape_text(f.ready_ms) + " ms"}${f.within_ms ? " of " + escape_text(f.within_ms) : ""}</span></div>
+        <div>${escape_text(f.user)}</div>
+        ${f.failures.length ? `<ul class="fail">${f.failures.map((x) => `<li>${escape_text(x)}</li>`).join("")}</ul>` : ""}
+      </div>
+    </article>`).join("");
+  const big = document.getElementById("big");
+  document.getElementById("shots").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-index]");
+    if (!button) return;
+    const feature = tour.features[Number(button.dataset.index)];
+    document.getElementById("big-img").src = feature.image;
+    document.getElementById("big-img").alt = "The scan client: " + feature.user;
+    big.hidden = false;
+    document.getElementById("big-close").focus();
+  });
+  const close_big = () => { big.hidden = true; };
+  document.getElementById("big-close").addEventListener("click", close_big);
+  big.addEventListener("click", (event) => { if (event.target === big) close_big(); });
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") close_big(); });
+}
+</script>
+</body>
+</html>
