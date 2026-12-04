@@ -2,6 +2,7 @@
 #include "sc_pico_sancho.h"
 
 #include <inttypes.h>
+#include <pico/cyw43_arch.h>
 #include <pico/rand.h>
 #include <pico/time.h>
 #include <stdbool.h>
@@ -298,20 +299,28 @@ static void look_at_station(uint32_t now) {
               ip4addr_ntoa(netif_ip4_addr(station)));
 }
 
+static int32_t get_signal_dbm_or_0_without_a_station(void) {
+  int32_t rssi_dbm = 0;
+  if(sc_pico_wifi_addressed_station_or_null() == NULL) return 0;
+  if(cyw43_wifi_get_rssi(&cyw43_state, &rssi_dbm) != 0) return 0;
+  return rssi_dbm;
+}
+
 static void log_status(uint32_t now) {
   static uint32_t logged_ms;
   if(now - logged_ms < STATUS_LOG_PERIOD_MS) return;
   logged_ms = now;
   sc_pico_log(
     "status: heap free %u, stack core0 %u/%u core1 %u/%u, "
-    "https %u in use %u waiting",
+    "https %u in use %u waiting, signal %ld dBm",
     (unsigned)sc_pico_heap_free_bytes(),
     (unsigned)sc_pico_core0_stack_peak_bytes(),
     (unsigned)SC_PICO_CORE0_STACK_BYTES,
     (unsigned)sc_pico_core1_stack_peak_bytes(),
     (unsigned)SC_PICO_CORE1_STACK_BYTES,
     (unsigned)sc_pico_server_connections_in_use(),
-    (unsigned)sc_pico_server_connections_waiting());
+    (unsigned)sc_pico_server_connections_waiting(),
+    (long)get_signal_dbm_or_0_without_a_station());
 }
 
 void sc_pico_sancho_setup(void) {
