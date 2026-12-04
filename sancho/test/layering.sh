@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 root=${1:-.}
-components="core posix api setup update server pico"
+components="core posix browser api setup update server pico"
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
 server_header_pico_may_include=server/outputs.h
@@ -21,7 +21,9 @@ components_includable_by() {
   case $1 in
     core) echo core ;;
     posix | api | setup | update) echo "$1 core" ;;
-    server | pico) echo "$1 core api setup update" ;;
+    browser) echo "browser core" ;;
+    server) echo "server core api setup update browser" ;;
+    pico) echo "pico core api setup update" ;;
   esac
 }
 runs_on_pico_unchanged() { case $1 in server | pico) return 1 ;; *) return 0 ;; esac; }

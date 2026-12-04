@@ -5,6 +5,8 @@ set -eu
 WASI_SDK_VERSION=34
 MBEDTLS_VERSION=3.6.5
 MBEDTLS_SHA256=4a11f1777bb95bf4ad96721cac945a26e04bf19f57d905f241fe77ebeddf46d8
+BINARYEN_VERSION=132.0.0
+BINARYEN_SHA256=6543555fb29bb92548f325c7dc18e9ab7dbb1215edda25993d1e3f71d85b8618
 DEPS=${VDS_SITE_DEPS:-${TMPDIR:-/tmp}/vds-site-deps}
 
 mkdir -p "$DEPS"
@@ -39,11 +41,24 @@ install_mbedtls_3_because_distributions_ship_2() {
   rm -rf "$source" "$source.tar.bz2"
 }
 
+install_binaryen_for_wasm_opt_on_node() {
+  local folder="$DEPS/binaryen-$BINARYEN_VERSION"
+  [ -x "$folder/bin/wasm-opt" ] && return 0
+  rm -rf "$folder" && mkdir -p "$folder"
+  curl -sSfL -o "$folder.tgz" \
+    "https://registry.npmjs.org/binaryen/-/binaryen-$BINARYEN_VERSION.tgz"
+  echo "$BINARYEN_SHA256  $folder.tgz" | sha256sum -c - >/dev/null
+  tar -xzf "$folder.tgz" -C "$folder" --strip-components=1
+  rm -f "$folder.tgz"
+}
+
 if [ "${1:-}" = "--with-apt" ]; then install_debian_packages_the_c_build_links; fi
 install_wasi_sdk
 install_mbedtls_3_because_distributions_ship_2
+install_binaryen_for_wasm_opt_on_node
 
 mbedtls_lib_dir=$(dirname "$(find "$DEPS/mbedtls" -name mbedtls.pc | head -1)")
 echo "export WASI_SDK=$DEPS/wasi-sdk"
+echo "export WASM_OPT=$DEPS/binaryen-$BINARYEN_VERSION/bin/wasm-opt"
 echo "export PKG_CONFIG_PATH=$mbedtls_lib_dir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "export LD_LIBRARY_PATH=$(dirname "$mbedtls_lib_dir")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

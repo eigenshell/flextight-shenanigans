@@ -14,6 +14,7 @@ CORE = $(addprefix core/,sc_connect.c sc_commands.c sc_firmware.c \
 	sc_window.c sc_holder_code.c sc_task.c sc_queue.c sc_ledger.c \
 	sc_session.c sc_focusmap.c sc_data.c)
 POSIX = posix/sc_thread.c
+BROWSER_THREAD = browser/sc_thread_browser.c
 LOCK_CHECKS_CFLAGS = -DSC_LOCK_CHECKS
 IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
 CHECKED_THREAD = posix/sc_thread_checked.o
@@ -29,6 +30,7 @@ TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
 SCANNER_A = $(LIBFT)/libft_scanner.a
 
 include sources.mk
+include browser/browser.mk
 include ../mk/archive.mk
 
 all: libsancho.a check-core contract layering built prefix
@@ -64,12 +66,14 @@ checked = $(addprefix $(CHECK)/,$(1))
 CORE_OBJ_PLAIN = $(call checked,$(CORE_OBJ))
 API_OBJ_PLAIN = $(call checked,$(API:.c=.o))
 POSIX_OBJ_PLAIN = $(call checked,$(POSIX:.c=.o))
+BROWSER_OBJ_PLAIN = $(call checked,$(BROWSER_THREAD:.c=.o))
 SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
 	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o \
 	setup/sc_microcode_page.o)
 UPDATE_OBJ_PLAIN = $(call checked,$(SANCHO_UPDATE_UNITS:.c=.o) \
 	$(SANCHO_UPDATE_PSA_UNITS:.c=.o))
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
+	$(BROWSER_OBJ_PLAIN) \
 	$(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN)
 CONTRACT = sh test/contract.sh
 prefix: $(CONTRACT_OBJ_PLAIN)
@@ -83,12 +87,15 @@ API_BAD = malloc fopen pthread_mutex_lock
 SETUP_BAD = malloc snprintf
 UPDATE_BAD = malloc mbedtls_base64_encode
 POSIX_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count"
+BROWSER_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count" \
+	"$(CHECK)/test/bad/posix_bad.o: pthread_mutex_lock"
 contract: $(SCANNER_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
 	@$(CONTRACT) core $(CONTRACT_DEFINERS) $(CORE_OBJ_PLAIN)
 	@$(CONTRACT) api $(CONTRACT_DEFINERS) $(API_OBJ_PLAIN)
 	@$(CONTRACT) setup $(CONTRACT_DEFINERS) $(SETUP_OBJ_PLAIN)
 	@$(CONTRACT) update $(CONTRACT_DEFINERS) $(UPDATE_OBJ_PLAIN)
 	@$(CONTRACT) posix $(CONTRACT_DEFINERS) $(POSIX_OBJ_PLAIN)
+	@$(CONTRACT) browser $(CONTRACT_DEFINERS) $(BROWSER_OBJ_PLAIN)
 	@$(call fails_importing_each_symbol,contract (core),\
 	    $(CONTRACT) core $(CONTRACT_DEFINERS) \
 	    $(CHECK)/test/bad/core_bad.o,$(CORE_BAD))
@@ -104,6 +111,9 @@ contract: $(SCANNER_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
 	@$(call fails_saying_each_line,contract (posix),\
 	    $(CONTRACT) posix $(CONTRACT_DEFINERS) \
 	    $(CHECK)/test/bad/posix_bad.o,$(POSIX_BAD))
+	@$(call fails_saying_each_line,contract (browser),\
+	    $(CONTRACT) browser $(CONTRACT_DEFINERS) \
+	    $(CHECK)/test/bad/posix_bad.o,$(BROWSER_BAD))
 
 purity-core: contract
 
@@ -128,6 +138,7 @@ PICO_UNITS_IN_CMAKE_SOURCES_LISTS = sed -n -E \
 TESTS_RUN_BY_RECIPE = tr ' ;' '\n\n' | sed -n 's|^\./||p'
 DRY_RUN = $(MAKE) -n -s --no-print-directory
 BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
+	browser: $$($(MAKE) -s --no-print-directory -C browser units) \
 	api: $(API) $(API_TESTS:=.c) $(API_FUZZ:=.c) \
 	setup: $(SANCHO_SETUP_UNITS) $(SANCHO_MICROCODE_UNITS) \
 	$(SETUP_TESTS:=.c) $(MICROCODE_TESTS:=.c) $(SETUP_FUZZ:=.c) \
@@ -136,7 +147,9 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	server: $$($(MAKE) -s --no-print-directory -C server units) \
 	pico: $$($(PICO_UNITS_IN_CMAKE_SOURCES_LISTS)) \
 	run: $$($(DRY_RUN) test | $(TESTS_RUN_BY_RECIPE)) \
-	$$($(DRY_RUN) -C server test | $(TESTS_RUN_BY_RECIPE) | sed 's|^|server/|')
+	$$($(DRY_RUN) -C server test | $(TESTS_RUN_BY_RECIPE) | sed 's|^|server/|') \
+	$$($(DRY_RUN) -C browser test | $(TESTS_RUN_BY_RECIPE) | \
+	sed 's|\.wasm$$||; s|^|browser/|')
 BUILT_BAD = "core/sc_gone.c is listed but missing" \
 	"api lists core/sc_layering_bad.c, which sits in core/" \
 	"core/sc_layering_bad.c is in none of core's build lists" \
@@ -174,6 +187,8 @@ api/sc_ws.o: api/sc_ws.c
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(DEPFLAGS) $(API_INC) -c -o $@ $<
 
 $(CHECK)/core/%.o $(CHECK)/posix/%.o: UNIT_INC = $(CORE_INC)
+$(CHECK)/browser/%.o: UNIT_INC = -DSC_THREAD_BROWSER -DSC_LOCK_CHECKS \
+	$(CORE_INC) -Ibrowser
 $(CHECK)/api/%.o: UNIT_INC = $(API_INC)
 $(CHECK)/api/sc_ws.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC)
 $(CHECK)/setup/%.o: UNIT_INC = -Icore -Isetup -I$(LIBFT)/core

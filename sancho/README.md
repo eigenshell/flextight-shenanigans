@@ -8,6 +8,7 @@ Sancho runs the scanner. It sends the commands and streams the image back line b
 |---|---|---|
 | `core/` | SCSI conversation, queue, data path | anywhere |
 | `posix/` | threads on pthreads | Linux |
+| `browser/` | threads as fibers, worker runtime | browser (wasm) |
 | `api/` | HTTP routes, events, WebSocket | anywhere |
 | `setup/` | Wi-Fi setup, microcode step | Pico, fake server |
 | `update/` | Sancho's own update | Pico, fake server |
