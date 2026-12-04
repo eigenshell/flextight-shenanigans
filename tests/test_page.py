@@ -2444,7 +2444,7 @@ vm.runInThisContext(fs.readFileSync(path.join(www, "ftweb.js"), "utf8"), { filen
                 jpg: r && typeof r.jpg, jpg_path: r && typeof r.jpg_path });
   }
   console.log(JSON.stringify(said));
-})().then(() => process.exit(0), (e) => {
+})().then(() => process.stdout.write("", () => process.exit(0)), (e) => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
