@@ -1196,7 +1196,7 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
                    Buffer.concat([j.jpg, f.jpeg[0].jpg, end.jpg]));
   fs.writeFileSync(dir + "/frame01.thumb.jpg", end.thumb);
   console.log(JSON.stringify({ version, digest, text: end.text, dust }));
-})().then(() => process.exit(0), e => {
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -1305,7 +1305,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     bad: await said(ft("renderBegin", { frame: 1, stock: "generic-neg",
       look: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null, thumb: 0 },
       new TextEncoder().encode("not a dng"), head, b.length)) }));
-})().then(() => process.exit(0), e => {
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -1391,7 +1391,7 @@ HOLDER_DECIDE_OP_IN_NODE_JS = r"""
   for (const [choice, code] of JSON.parse(cases))
     out.push(await ft("holderDecide", choice, code).catch(e => e.message));
   console.log(JSON.stringify(out));
-})().then(() => process.exit(0), e => {
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -2367,7 +2367,7 @@ PAGE_WORKER_CALLS_IN_NODE_JS = r"""
   for (const [op, args] of JSON.parse(calls))
     said.push(await ft(op, ...args).catch(e => ({ error: e.message })));
   console.log(JSON.stringify(said));
-})().then(() => process.exit(0), e => {
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });
@@ -2894,7 +2894,7 @@ ENGINE_EXPORTS_IN_NODE_JS = r"""
   console.log(JSON.stringify(run(X, w, s, f64, i32, u16, err, text, json,
                                  u16Out, JSON.parse(data), out, file,
                                  ftwText, fieldsJson)));
-})().then(() => process.exit(0), e => {
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
   process.exit(1);
 });

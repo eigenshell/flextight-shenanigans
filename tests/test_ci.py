@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -118,3 +119,19 @@ def test_agents_leave_the_suites_to_ci(command, refused):
     assert (guard.returncode != 0) == refused, guard.stderr
     if refused:
         assert "tools/pr.sh watch" in guard.stderr
+
+
+EXIT_ONCE_STDOUT_DRAINS = 'process.stdout.write("", () => process.exit(0))'
+
+
+def test_node_scripts_in_tests_exit_only_once_stdout_drains():
+    cut_short = []
+    for test_file in sorted((ROOT / "tests").glob("test_*.py")):
+        if test_file.name == Path(__file__).name:
+            continue
+        text = test_file.read_text().replace(EXIT_ONCE_STDOUT_DRAINS, "")
+        if "process.exit(0)" in text:
+            cut_short.append(test_file.name)
+    assert not cut_short, (
+        f"process.exit(0) can cut piped stdout short: use "
+        f"{EXIT_ONCE_STDOUT_DRAINS} in {cut_short}")
