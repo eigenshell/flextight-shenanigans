@@ -561,7 +561,8 @@ io_read_result io_read_queue_wait(io_read_queue* q, int32_t slot,
 void io_read_queue_close(io_read_queue* q, int32_t drain_in_flight_first) {
   (void)drain_in_flight_first;
   if(!q) return;
-  g_next_poll_is_busy = 1;
+  g_next_poll_is_busy =
+    getenv("FTIO_FAKE_MOVE_ENDS_BEFORE_THE_FIRST_POLL") == NULL;
   free(q->buf);
   free(q);
 }
