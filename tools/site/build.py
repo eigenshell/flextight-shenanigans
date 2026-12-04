@@ -187,6 +187,47 @@ def write_playground(out):
     return True
 
 
+SCAN_CLIENT_FOLDER = os.path.join(ROOT, "quixote", "www")
+BROWSER_SERVER_FOLDER = os.path.join(ROOT, "sancho", "browser", "www")
+SERVER_FOR_THE_BROWSER = os.path.join(ROOT, "sancho", "server", "ftwebd_browser.asyncified.wasm")
+SERVER_FOR_THE_BROWSER_TARGET = "ftwebd_browser.asyncified.wasm"
+SCRIPTS_BEFORE_THE_SCAN_CLIENTS_OWN = ["model.js", "library_in_browser.js", "http_client.js", "event_source.js",
+                                       "web_socket.js", "page_bridge.js", "scan_server_start.js"]
+SCAN_CLIENT_HEAD = '<html lang="en"><head><meta charset="utf-8">'
+
+
+def build_server_for_the_browser(env):
+    run(["make", "-C", "sancho/server", SERVER_FOR_THE_BROWSER_TARGET, "-j", str(os.cpu_count() or 2)], env=env)
+
+
+def write_scan_client_on_the_server_in_the_browser(out):
+    scanner = os.path.join(out, "scanner")
+    os.makedirs(scanner, exist_ok=True)
+    for name in sorted(os.listdir(SCAN_CLIENT_FOLDER)):
+        source = os.path.join(SCAN_CLIENT_FOLDER, name)
+        if name == DUST_MODEL or name.startswith(".") or not os.path.isfile(source):
+            continue
+        shutil.copyfile(source, os.path.join(scanner, name))
+    with open(os.path.join(SCAN_CLIENT_FOLDER, DUST_MODEL), "rb") as model:
+        encoded = base64.encodebytes(model.read()).decode("ascii")
+    with open(os.path.join(scanner, DUST_MODEL_AS_BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN), "w", encoding="ascii") as text:
+        text.write(encoded)
+    shutil.copyfile(os.path.join(SITE, "playground", "model.js"), os.path.join(scanner, "model.js"))
+    for name in sorted(os.listdir(BROWSER_SERVER_FOLDER)):
+        if name.endswith(".js"):
+            shutil.copyfile(os.path.join(BROWSER_SERVER_FOLDER, name), os.path.join(scanner, name))
+    shutil.copyfile(SERVER_FOR_THE_BROWSER, os.path.join(scanner, "ftwebd_browser.wasm"))
+    page_path = os.path.join(scanner, "index.html")
+    with open(page_path, encoding="utf-8") as page:
+        text = page.read()
+    if text.count(SCAN_CLIENT_HEAD) != 1:
+        sys.exit("build: the scan client's index.html no longer starts with " + SCAN_CLIENT_HEAD)
+    scripts = "".join(f'<script src="{name}"></script>' for name in SCRIPTS_BEFORE_THE_SCAN_CLIENTS_OWN)
+    with open(page_path, "w", encoding="utf-8") as page:
+        page.write(text.replace(SCAN_CLIENT_HEAD, SCAN_CLIENT_HEAD + scripts))
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build the VDS site into a folder")
     parser.add_argument("--out", default=os.path.join(SITE, "out"))
@@ -204,6 +245,7 @@ def main():
     commit_short = commit[:7]
     env = environment_with_chromium()
     build_engine_and_fake_server(env)
+    build_server_for_the_browser(env)
 
     tour = None
     if not arguments.skip_feature_map:
@@ -211,10 +253,11 @@ def main():
     write_comparison(out)
     write_atlas(out, scratch)
     has_playground = write_playground(out)
+    has_live_scan_client = write_scan_client_on_the_server_in_the_browser(out)
 
     site = {"commit": commit, "commit_short": commit_short, "commit_date": git("log", "-1", "--format=%cs", commit),
             "merges": read_merges(arguments.ref), "tour": tour, "film_stocks": count_fitted_film_stocks(),
-            "has_playground": has_playground}
+            "has_playground": has_playground, "has_live_scan_client": has_live_scan_client}
     render(os.path.join(SITE, "hub.html"), os.path.join(out, "index.html"),
            {"COMMIT": commit, "SITE_JSON": json_for_a_script_tag(site)})
     for name in ("roadmap.js", "hub.js"):
