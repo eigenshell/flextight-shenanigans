@@ -9,14 +9,17 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 COMPS = [
  ("Q1",   "browser", "Page UI",            ["quixote/www"],     "one .js file: a control, the review screen, a destination"),
  ("Q2",   "browser", "Page engine (wasm)", ["quixote/engine"],  "one ftweb.c section: expose a libft step to the page"),
- ("S3",   "sancho",  "Web server (ftwebd)",["sancho/server"],   "one server file: an endpoint, an event, a TLS setting"),
- ("S2",   "sancho",  "libsancho",          ["sancho"],          "one sc_*.c: queue rule, motion limit, WebDAV retry"),
+ ("S3",   "sancho",  "Web server (ftwebd)",["sancho/server"],   "one server file: the loop, TLS, a Linux-only output"),
+ ("Sapi", "sancho",  "HTTP API",           ["sancho/api"],      "one sc_api*.c: a route, an event, the data socket"),
+ ("Sset", "sancho",  "Setup and update",   ["sancho/setup", "sancho/update"], "one step: Wi-Fi setup, microcode upload, own update"),
+ ("S2",   "sancho",  "Sancho core",        ["sancho/core", "sancho/posix"], "one sc_*.c: queue rule, motion limit, scan step"),
  ("S1",   "sancho",  "SCSI I/O (ftio)",    ["ftio"],            "io_scsi_posix.c: timeouts, sense handling"),
  ("Lplan","libft",   "Planning",           ["libft/plan"],      "one planner: share cut rule, Dmax"),
  ("Lsci", "libft",   "Image science",      ["libft/science"],   "one algorithm: detection, NR, print module"),
  ("Lcodec","libft",  "Codecs",             ["libft/codec"],     "one encoder: JPEG option, TIFF tag"),
  ("Lcore","libft",   "Core types & formats",["libft/core"],     "one ft_*.c: job key, focus text field"),
  ("ft",   "cli",     "ft (scanner console)",["ft"],             "one cmd file: a new flag"),
+ ("Spico","sancho",  "Pico firmware",      ["sancho/pico"],     "one sc_pico_*.c: RP2350 SCSI, flash, Wi-Fi"),
 ]
 LAYERS = {
  "browser": "Quixote · browser page",
@@ -211,8 +214,8 @@ def main():
         wasm_op_to_ftw_functions[m.group(1)] = sorted(set(re.findall(r"X\.(ftw_\w+)", m.group(2))))
     http_route_to_handler_ids = defaultdict(set)
     for fn in funcs:
-        if fn["comp"] != "S3": continue
-        for r in re.findall(r'strcmp\(seg\[1\],\s*"([a-z_-]+)"\)', fn["body"]):
+        if fn["comp"] not in ("S3", "Sapi"): continue
+        for r in re.findall(r'strcmp\((?:seg\[1\]|name),\s*"([a-z_.-]+)"\)', fn["body"]):
             http_route_to_handler_ids[r].add(fn["id"])
 
     count_by_from_to_kind = defaultdict(int)
@@ -232,7 +235,7 @@ def main():
                 for cfn in wasm_op_to_ftw_functions.get(op, []):
                     for t in by_name.get(cfn, []):
                         count_by_from_to_kind[(fn["id"], t["id"], "wasm")] += 1
-            for r in re.findall(r'fetch\(\s*[`"\']/api/([a-z_-]+)', keep):
+            for r in re.findall(r'\b(?:fetch|api)\(\s*[`"\']/api/([a-z_.-]+)', keep):
                 for h in http_route_to_handler_ids.get(r, []):
                     count_by_from_to_kind[(fn["id"], h, "http")] += 1
         if fn["file"].endswith("ftweb.js"):
