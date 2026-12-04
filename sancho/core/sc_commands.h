@@ -26,6 +26,11 @@ int32_t sc_write_and_let_the_main_loop_run_it(
   const uint8_t* packet, uint32_t packet_length_bytes, uint32_t timeout_ms,
   uint32_t settle_ms);
 
+#define SC_LINE_PERIOD_BYTE_STOCK 2
+
+int32_t sc_write_line_period_byte(io_scanner_handle scanner,
+                                  uint8_t line_period_byte);
+
 typedef struct sc_read_buffer_page {
   uint8_t segment_high_byte;
   uint32_t offset;

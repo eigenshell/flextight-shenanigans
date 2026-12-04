@@ -55,6 +55,7 @@ typedef struct sc_fields_scan {
   const char* what;
   sc_window_fields fields;
   int64_t keep_lines;
+  uint8_t line_period_byte_or_0_to_leave_it;
   uint32_t hold_ms;
 } sc_fields_scan;
 

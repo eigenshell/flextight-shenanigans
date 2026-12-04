@@ -325,12 +325,6 @@ static void say_descriptor(const char* name, const uint8_t* descriptor,
   sc_say(message, SC_MESSAGE_OUT, "%s", text);
 }
 
-static bool is_bin_dividing_12(uint32_t bin) {
-  return bin >= 1 &&
-         bin <= SC_RUN_BIN_TIMES_BIN_DIVIDER &&
-         SC_RUN_BIN_TIMES_BIN_DIVIDER % bin == 0;
-}
-
 static uint64_t get_line_bytes_widened(uint32_t pixels) {
   return (uint64_t)pixels * BYTES_PER_PIXEL;
 }
@@ -345,7 +339,7 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
 
   memset(result, 0, sizeof *result);
   if(is_lamp_ok(context) == false) return -1;
-  if(is_bin_dividing_12(fields->bin) == false) {
+  if(sc_is_bin_dividing_12(fields->bin) == false) {
     sc_say(message, SC_MESSAGE_ERROR,
            "%s: bin %" PRIu32 " is not one of 1, 2, 3, 4, 6, 12\n", scan->name,
            fields->bin);
@@ -399,6 +393,8 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
   request.lens_steps = fields->lens;
   request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
   request.wanted_lines_or_0_for_window = scan->keep_lines;
+  request.line_period_byte_or_0_to_leave_it =
+    scan->line_period_byte_or_0_to_leave_it;
   request.hold_before_calibration_ms = scan->hold_ms;
   return sc_scan_unchecked_descriptor(scanner, &request, context, result);
 }
@@ -491,6 +487,8 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   request.ccd_steps_or_keep = ccd;
   request.lens_steps = lens_position;
   request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
+  request.lines_the_drum_starts_before_line_0 =
+    FT_HOLDER_CODE_PREVIEW_EXTRA_LINES;
   request.wanted_lines_or_0_for_window =
     keep_lines > 0 ? keep_lines + FT_HOLDER_CODE_PREVIEW_EXTRA_LINES
                    : keep_lines;

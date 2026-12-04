@@ -19,6 +19,7 @@ the full usage text.
 
     inquiry  poll  win  getwin  park  goto  move  stop  pages  grab
     scan [preset] [-n lines] [-y line] [-f frame] [-h hold_s] [-o file]
+         [--line-period-byte v]
     crop <ppi> <x> <y> <w> <h> [-b bin] [-n lines] [-h s] [-p ccd,lens]
     maint io | mem | peek | dump-flash
     live poke <hexoff> <hexbytes> [settle_ms]

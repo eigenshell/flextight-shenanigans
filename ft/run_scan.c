@@ -203,8 +203,8 @@ static int prepare_scan(scan_run* run, const char* out) {
 }
 
 static int cmd_scan(const struct preset* p, long start_line_or_negative,
-                    long stop_after_lines_or_zero, uint32_t hold_ms,
-                    const char* out) {
+                    long stop_after_lines_or_zero, uint8_t line_period_byte,
+                    uint32_t hold_ms, const char* out) {
   scan_run run;
   sc_scan_request request;
   sc_scan_result result;
@@ -225,6 +225,7 @@ static int cmd_scan(const struct preset* p, long start_line_or_negative,
   request.lens_steps = g_optic;
   request.start_line_or_keep = start_line_or_negative;
   request.wanted_lines_or_0_for_window = stop_after_lines_or_zero;
+  request.line_period_byte_or_0_to_leave_it = line_period_byte;
   request.hold_before_calibration_ms = hold_ms;
 
   rc = sc_scan_unchecked_descriptor(g_cli_scanner, &request, &run.context,
@@ -234,7 +235,8 @@ static int cmd_scan(const struct preset* p, long start_line_or_negative,
 }
 
 static int scan_preset(const struct preset_template* t, long y, long keep,
-                       uint32_t hold_ms, const char* out) {
+                       uint8_t line_period_byte, uint32_t hold_ms,
+                       const char* out) {
   uint8_t scan[84], end[84];
   struct preset p;
   sc_copy_scan_template(t->template_id, scan, end);
@@ -242,7 +244,7 @@ static int scan_preset(const struct preset_template* t, long y, long keep,
   p.what = t->what;
   p.scan = scan;
   p.end = end;
-  return cmd_scan(&p, y, keep, hold_ms, out);
+  return cmd_scan(&p, y, keep, line_period_byte, hold_ms, out);
 }
 
 static sc_crop_window crop_window(const ft_crop_request* r) {
@@ -278,7 +280,8 @@ static int check_crop(const ft_crop_request* r, long* ccd_out,
 
 static int synth_scan(const char* name, const char* what, double ppi, long bin,
                       long x_out, long y_line, long px, long lines, long ccd,
-                      long optic, long keep, uint32_t hold, const char* out) {
+                      long optic, long keep, uint8_t line_period_byte,
+                      uint32_t hold, const char* out) {
   scan_run run;
   sc_fields_scan scan;
   sc_scan_result result;
@@ -297,6 +300,7 @@ static int synth_scan(const char* name, const char* what, double ppi, long bin,
   scan.fields.ccd = ccd;
   scan.fields.lens = optic;
   scan.keep_lines = keep;
+  scan.line_period_byte_or_0_to_leave_it = line_period_byte;
   scan.hold_ms = hold;
   rc = sc_scan_fields(g_cli_scanner, &scan, &run.context, &result);
   if(result.has_image_flood_run) write_metadata(name, &result, &run.files);
@@ -316,10 +320,11 @@ static int crop_scan(const ft_crop_request* r) {
                     (long)ft_get_output_pixels_from_mm(r->y_mm, r->ppi),
                     (long)ft_get_output_pixels_from_mm(r->w_mm, r->ppi),
                     (long)ft_get_output_pixels_from_mm(r->h_mm, r->ppi), ccd,
-                    optic, r->keep, r->hold, r->out);
+                    optic, r->keep, 0, r->hold, r->out);
 }
 
-static int preview_scan(const ft_preview* m, long keep, uint32_t hold,
+static int preview_scan(const ft_preview* m, long keep,
+                        uint8_t line_period_byte, uint32_t hold,
                         const char* out) {
   static char what[80];
   double x0, w, len, scale = m->ppi_along_and_across * m->bin;
@@ -349,8 +354,8 @@ static int preview_scan(const ft_preview* m, long keep, uint32_t hold,
            "bin %d)",
            m->ppi_along_and_across, scale, m->bin);
   return synth_scan(m->name, what, m->ppi_along_and_across, m->bin, x_out, 0,
-                    px, ft_get_preview_line_count(m), ccd, optic, keep, hold,
-                    out);
+                    px, ft_get_preview_line_count(m), ccd, optic, keep,
+                    line_period_byte, hold, out);
 }
 
 int cli_cmd_crop(int argc, char** argv) {
@@ -399,10 +404,25 @@ int cli_cmd_crop(int argc, char** argv) {
   return crop_scan(&r) ? 1 : 0;
 }
 
+static int parse_line_period_byte(const char* text, uint8_t* byte) {
+  char* end = NULL;
+  long value = strtol(text, &end, 0);
+  if(end == text || *end != '\0' || value < 1 || value > UINT8_MAX) {
+    fprintf(stderr,
+            "scan: --line-period-byte 1..255 (stock %d); it is written to "
+            "0x342 for this scan only\n",
+            SC_LINE_PERIOD_BYTE_STOCK);
+    return 1;
+  }
+  *byte = (uint8_t)value;
+  return 0;
+}
+
 int cli_scan_args(int argc, char** argv) {
   const struct preset_template* p = &PRESETS[0];
   const ft_preview* pm = NULL;
   long keep = 0, y = -1;
+  uint8_t line_period_byte = 0;
   int frame = -1, i, rc = 0;
   uint32_t hold = 10000;
   const char* out = "scan.raw";
@@ -410,7 +430,9 @@ int cli_scan_args(int argc, char** argv) {
 
   for(i = 0; i < argc; i++) {
     const char* a = argv[i];
-    if(a[0] == '-' && a[1] && !a[2] && i + 1 < argc) {
+    if(strcmp(a, "--line-period-byte") == 0 && i + 1 < argc) {
+      if(parse_line_period_byte(argv[++i], &line_period_byte)) return 2;
+    } else if(a[0] == '-' && a[1] && !a[2] && i + 1 < argc) {
       const char* v = argv[++i];
       switch(a[1]) {
         case 'n':
@@ -461,7 +483,7 @@ int cli_scan_args(int argc, char** argv) {
               pm->name);
       return 2;
     }
-    return preview_scan(pm, keep, hold, out) ? 1 : 0;
+    return preview_scan(pm, keep, line_period_byte, hold, out) ? 1 : 0;
   }
   if(frame >= 0 && strcmp(p->name, "3f") != 0) {
     fprintf(stderr, "scan: -f only applies to the 3f preset\n");
@@ -473,16 +495,16 @@ int cli_scan_args(int argc, char** argv) {
   }
   if(frame > 0)
     return scan_preset(p, THREE_F_FRAME_START_LINES_24X36X6[frame - 1], keep,
-                       hold, out);
+                       line_period_byte, hold, out);
   if(frame == 0) {
     for(i = 0; i < 6 && rc == 0; i++) {
       sprintf(name, "frame%d.raw", i + 1);
       printf("\n=== frame %d/6\n", i + 1);
-      rc =
-        scan_preset(p, THREE_F_FRAME_START_LINES_24X36X6[i], keep, hold, name);
+      rc = scan_preset(p, THREE_F_FRAME_START_LINES_24X36X6[i], keep,
+                       line_period_byte, hold, name);
       hold = HOLD_WITH_WARM_LAMP_MS;
     }
     return rc;
   }
-  return scan_preset(p, y, keep, hold, out);
+  return scan_preset(p, y, keep, line_period_byte, hold, out);
 }

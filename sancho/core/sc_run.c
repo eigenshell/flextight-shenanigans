@@ -408,8 +408,90 @@ static uint16_t line_bytes_for_the_16_bit_read_length(uint32_t pixels) {
   return (uint16_t)(pixels * BYTES_PER_PIXEL);
 }
 
+static uint8_t line_period_byte_on_the_scanner = SC_LINE_PERIOD_BYTE_STOCK;
+
 void sc_run_reset_session(void) {
   sc_has_sent_scan_descriptor_since_the_microcode_started = false;
+  line_period_byte_on_the_scanner = SC_LINE_PERIOD_BYTE_STOCK;
+}
+
+static uint8_t longer_line_period_byte(uint8_t a, uint8_t b) {
+  return a > b ? a : b;
+}
+
+static uint8_t line_period_byte_for(const sc_scan_request* request) {
+  if(request->line_period_byte_or_0_to_leave_it == 0)
+    return line_period_byte_on_the_scanner;
+  return longer_line_period_byte(request->line_period_byte_or_0_to_leave_it,
+                                 line_period_byte_on_the_scanner);
+}
+
+static int32_t set_line_period_byte(io_scanner_handle scanner, uint8_t value,
+                                    const sc_message_target* message) {
+  sc_say(message, SC_MESSAGE_OUT, "line-period byte %u\n", (unsigned)value);
+  if(sc_wait_settled(scanner, SETTLE_TIMEOUT_MS, message) != 0) {
+    sc_say(message, SC_MESSAGE_ERROR,
+           "line-period byte %u: scanner never settled, not written\n",
+           (unsigned)value);
+    return -1;
+  }
+  line_period_byte_on_the_scanner =
+    longer_line_period_byte(line_period_byte_on_the_scanner, value);
+  int32_t response = sc_write_line_period_byte(scanner, value);
+  if(response < 0 ||
+     sc_wait_settled(scanner, SETTLE_TIMEOUT_MS, message) != 0) {
+    sc_say(message, SC_MESSAGE_ERROR,
+           "line-period byte %u: write not confirmed (%s); scans stay capped "
+           "for byte %u until the microcode restarts\n",
+           (unsigned)value,
+           response < 0 ? io_describe_last_failure(response) : "not idle",
+           (unsigned)line_period_byte_on_the_scanner);
+    return -1;
+  }
+  line_period_byte_on_the_scanner = value;
+  return 0;
+}
+
+static bool is_bin_byte_dividing_12(const uint8_t* descriptor,
+                                    const sc_scan_request* request,
+                                    const sc_message_target* message) {
+  uint8_t bin = descriptor[SC_RUN_BIN_OFFSET];
+  if(sc_is_bin_dividing_12(bin)) return true;
+  sc_say(message, SC_MESSAGE_ERROR,
+         "%s: bin byte %u is not one of 1, 2, 3, 4, 6, 12\n", request->name,
+         (unsigned)bin);
+  return false;
+}
+
+static int32_t send_window_and_run(io_scanner_handle scanner,
+                                   const uint8_t* descriptor,
+                                   const uint8_t* end, uint32_t hold_ms,
+                                   int64_t lead, const sc_scan_request* request,
+                                   const sc_scan_sinks* sinks,
+                                   sc_scan_result* result,
+                                   const sc_message_target* message) {
+  sc_say(message, SC_MESSAGE_OUT, "page burst\n");
+  read_page_burst(scanner, message);
+  read_faulty_pixels(scanner, sinks, message);
+  sc_say(message, SC_MESSAGE_OUT, "scan descriptor\n");
+  int32_t response = sc_send_window(scanner, descriptor);
+  if(response < 0) {
+    sc_say(message, SC_MESSAGE_OUT, "SetWindow (scan): %s\n",
+           io_describe_last_failure(response));
+    return -1;
+  }
+  sc_has_sent_scan_descriptor_since_the_microcode_started = true;
+  memcpy(result->descriptor_after_set_window, descriptor,
+         sizeof result->descriptor_after_set_window);
+
+  uint32_t start_ms = io_monotonic_ms();
+  int32_t ran =
+    request->is_calibration_reused
+      ? run_reusing_calibration(scanner, lead, request, sinks, result, message)
+      : run_after_descriptor(scanner, start_ms, hold_ms, lead, request, sinks,
+                             result, message);
+  send_end_twice_as_flexcolor_does(scanner, request->name, end, message);
+  return ran;
 }
 
 int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
@@ -434,10 +516,20 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
     ft_read_big_endian32(descriptor, SC_RESOLUTION_FIELD_BE32_OFFSET);
   uint32_t pixels = ft_read_big_endian32(descriptor, PIXELS_BE32_OFFSET);
   uint32_t lines = ft_read_big_endian32(descriptor, LINES_BE32_OFFSET);
+  if(is_bin_byte_dividing_12(descriptor, request, message) == false) return -1;
+  sc_drum_travel travel;
+  travel.first_line =
+    request->start_line_or_keep >= 0
+      ? request->start_line_or_keep
+      : ft_read_big_endian32(descriptor, FIRST_LINE_BE32_OFFSET);
+  travel.lines_the_drum_starts_before_line_0 =
+    request->lines_the_drum_starts_before_line_0;
+  travel.window_lines = lines;
+  travel.resolution_field_ppi_x10000 = resolution;
+  travel.line_period_byte = line_period_byte_for(request);
+  if(sc_fit_window_in_holder(&travel, &lines, message) != 0) return -1;
+  ft_write_big_endian32(descriptor, LINES_BE32_OFFSET, lines);
   if(request->start_line_or_keep >= 0) {
-    int32_t holder_check = sc_check_holder_end(request->start_line_or_keep,
-                                               lines, resolution, message);
-    if(holder_check != 0) return -1;
     uint32_t start_line_inside_holder = (uint32_t)request->start_line_or_keep;
     ft_write_big_endian32(descriptor, FIRST_LINE_BE32_OFFSET,
                           start_line_inside_holder);
@@ -476,28 +568,19 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
      sinks->scan_begin(sinks->context, descriptor, result) != 0) {
     return -1;
   }
-  sc_say(message, SC_MESSAGE_OUT, "page burst\n");
-  read_page_burst(scanner, message);
-  read_faulty_pixels(scanner, sinks, message);
-  sc_say(message, SC_MESSAGE_OUT, "scan descriptor\n");
-  int32_t response = sc_send_window(scanner, descriptor);
-  if(response < 0) {
-    sc_say(message, SC_MESSAGE_OUT, "SetWindow (scan): %s\n",
-           io_describe_last_failure(response));
+  uint8_t line_period_byte = request->line_period_byte_or_0_to_leave_it;
+  bool is_line_period_set_for_this_scan = line_period_byte != 0;
+  if(is_line_period_set_for_this_scan &&
+     set_line_period_byte(scanner, line_period_byte, message) != 0) {
+    set_line_period_byte(scanner, SC_LINE_PERIOD_BYTE_STOCK, message);
     return -1;
   }
-  sc_has_sent_scan_descriptor_since_the_microcode_started = true;
-  memcpy(result->descriptor_after_set_window, descriptor,
-         sizeof result->descriptor_after_set_window);
-
-  uint32_t start_ms = io_monotonic_ms();
-  int32_t ran =
-    request->is_calibration_reused
-      ? run_reusing_calibration(scanner, lead, request, sinks, result, message)
-      : run_after_descriptor(scanner, start_ms, hold_ms, lead, request, sinks,
-                             result, message);
-  send_end_twice_as_flexcolor_does(scanner, request->name, end, message);
-  if(ran != 0) return -1;
+  int32_t ran = send_window_and_run(scanner, descriptor, end, hold_ms, lead,
+                                    request, sinks, result, message);
+  bool is_line_period_stock_again =
+    is_line_period_set_for_this_scan == false ||
+    set_line_period_byte(scanner, SC_LINE_PERIOD_BYTE_STOCK, message) == 0;
+  if(ran != 0 || is_line_period_stock_again == false) return -1;
   if(result->kept_lines != wanted) return -1;
   return 0;
 }

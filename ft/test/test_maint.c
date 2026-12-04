@@ -20,12 +20,12 @@ static void test_port_write_to_0x344_wire_bytes(void) {
   CHECK(cli_build_port_write(0x344, 0x7f, cdb, buf, sizeof buf, &e) == 11);
   CHECK(memcmp(cdb, want_io_cdb, 10) == 0);
   CHECK(memcmp(buf, want_io_buf, 11) == 0);
-  CHECK(cli_build_port_write(0x342, 0x02, cdb, buf, sizeof buf, &e) == 11);
 }
 
-static void test_ports_other_than_0x342_and_0x344_are_refused(void) {
+static void test_ports_other_than_0x344_are_refused(void) {
   unsigned char cdb[10], buf[PACKET_CAPACITY];
   ft_err e;
+  CHECK(cli_build_port_write(0x342, 0x02, cdb, buf, sizeof buf, &e) == -1);
   CHECK(cli_build_port_write(0x340, 0, cdb, buf, sizeof buf, &e) == -1);
   CHECK(cli_build_port_write(0x300, 0, cdb, buf, sizeof buf, &e) == -1);
   CHECK(cli_build_port_write(0x323, 0, cdb, buf, sizeof buf, &e) == -1);
@@ -232,7 +232,7 @@ static void test_timing_table_writer_is_not_widened_to_live_addresses(void) {
 
 int main(void) {
   test_port_write_to_0x344_wire_bytes();
-  test_ports_other_than_0x342_and_0x344_are_refused();
+  test_ports_other_than_0x344_are_refused();
   test_timing_table_write_wire_bytes();
   test_timing_table_runs_from_7640_to_76bb();
   test_memory_write_outside_segment_size_or_buffer_is_refused();
