@@ -116,7 +116,7 @@ scan: the link means the next start runs the new binary.
 The page needs a secure context (OPFS for the data stream, the File
 System Access API for the share folder), and plain http on a LAN IP is
 not one, so ftwebd serves https on `--port` (8080): open
-`https://192.168.1.145:8080/`. A plain `http://` request on that port
+`https://<box address>:8080/`. A plain `http://` request on that port
 gets a 301 to the same URL as https. The certificate is self-signed:
 each browser warns once per device (Advanced, then proceed), and warns
 again after the certificate is remade. Vendor-domain certificates come
