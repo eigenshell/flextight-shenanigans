@@ -4,7 +4,8 @@ import { create_wasi } from "./wasi_memory.js";
 
 const SERVER_MODULE_URL = new URL("ftwebd_browser.wasm", import.meta.url);
 const NO_CONNECTION = -1;
-const SERVER_ENVIRONMENT = { FTIO_FAKE_DEVS: "micro-scan", FTIO_FAKE_FILM: "strip" };
+const FAKE_IMAGE_PATH = "/fake_image.raw";
+const FAKE_IMAGE_PARAMETER = "image";
 
 const waiting_messages = [];
 const connections_by_server_id = new Map();
@@ -101,7 +102,15 @@ const report_failure = (error) => {
 
 const start_server = async () => {
   const scheduler = create_fiber_scheduler({ on_error: report_failure });
-  const wasi = create_wasi({ args: ["ftwebd_browser"], environment: SERVER_ENVIRONMENT, on_output: log_line });
+  const environment = { FTIO_FAKE_DEVS: "micro-scan", FTIO_FAKE_FILM: "strip" };
+  const image_name = new URL(self.location.href).searchParams.get(FAKE_IMAGE_PARAMETER);
+  const image = image_name ? new Uint8Array(await (await fetch(new URL(image_name, self.location.href))).arrayBuffer()) : null;
+  if (image !== null) {
+    delete environment.FTIO_FAKE_FILM;
+    environment.FTIO_FAKE_IMAGE = FAKE_IMAGE_PATH;
+  }
+  const wasi = create_wasi({ args: ["ftwebd_browser"], environment, on_output: log_line });
+  if (image !== null) wasi.files.write_file(FAKE_IMAGE_PATH, image);
   const host = {
     output: (server_id, pointer, length_bytes) => send_output(server_id, pointer, length_bytes),
     closed: (server_id) => forget_connection(server_id),

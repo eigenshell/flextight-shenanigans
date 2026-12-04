@@ -66,8 +66,18 @@
     document.body.append(panel);
   };
 
+  const is_in_a_frame_from_another_site = () => {
+    if (window.top === window) return false;
+    try {
+      return window.top.location.href === undefined;
+    } catch (error) {
+      return true;
+    }
+  };
+
   const install_library_in_browser = () => {
     if (!navigator.storage || typeof navigator.storage.getDirectory !== "function") return false;
+    if (typeof window.showDirectoryPicker === "function" && is_in_a_frame_from_another_site() === false) return false;
     Object.defineProperty(window, "showDirectoryPicker", {
       value: async () => open_library_folder(), writable: true, configurable: true,
     });

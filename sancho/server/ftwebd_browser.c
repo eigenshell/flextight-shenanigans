@@ -52,6 +52,7 @@ static browser_connection* g_connections[LOOP_CONNECTIONS_MAX];
 static sc_conn_config g_http;
 static bool g_has_tried_to_start;
 static bool g_is_serving;
+static bool g_has_sent_this_turn;
 
 static uint32_t input_waiting_bytes(const browser_connection* connection) {
   return connection->input_end - connection->input_start;
@@ -78,6 +79,7 @@ static int32_t connection_write(void* context, const char* bytes, size_t n) {
   if(connection->is_closed_by_page) return SC_CONN_BROKEN;
   uint32_t sent = n < INT32_MAX ? (uint32_t)n : INT32_MAX;
   browser_output(connection->id, (const uint8_t*)bytes, sent);
+  g_has_sent_this_turn = g_has_sent_this_turn || sent > 0;
   return (int32_t)sent;
 }
 
@@ -144,6 +146,7 @@ static void step(int32_t id, uint32_t now) {
 }
 
 static uint32_t ms_until_next_step(uint32_t ms_until_tick_due) {
+  if(g_has_sent_this_turn) return 0;
   bool has_stream = false;
   for(int32_t id = 0; id < LOOP_CONNECTIONS_MAX; id++) {
     const browser_connection* connection = g_connections[id];
@@ -169,6 +172,7 @@ static void run_network_loop(void* unused_argument) {
   g_http.idle_close_ms = LOOP_KEPT_CONNECTION_IDLE_MS;
   for(;;) {
     uint32_t now = control_now_ms();
+    g_has_sent_this_turn = false;
     for(int32_t id = 0; id < LOOP_CONNECTIONS_MAX; id++) {
       if(g_connections[id] != NULL) step(id, now);
     }

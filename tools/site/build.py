@@ -189,8 +189,8 @@ def write_playground(out):
 
 SCAN_CLIENT_FOLDER = os.path.join(ROOT, "quixote", "www")
 BROWSER_SERVER_FOLDER = os.path.join(ROOT, "sancho", "browser", "www")
-SERVER_FOR_THE_BROWSER = os.path.join(ROOT, "sancho", "server", "ftwebd_browser_fibers.wasm")
-SERVER_FOR_THE_BROWSER_TARGET = "ftwebd_browser_fibers.wasm"
+SERVER_FOR_THE_BROWSER = os.path.join(ROOT, "sancho", "server", "ftwebd_browser.asyncified.wasm")
+SERVER_FOR_THE_BROWSER_TARGET = "ftwebd_browser.asyncified.wasm"
 SCRIPTS_BEFORE_THE_SCAN_CLIENTS_OWN = ["model.js", "library_in_browser.js", "http_client.js", "event_source.js",
                                        "web_socket.js", "page_bridge.js", "scan_server_start.js"]
 SCAN_CLIENT_HEAD = '<html lang="en"><head><meta charset="utf-8">'
