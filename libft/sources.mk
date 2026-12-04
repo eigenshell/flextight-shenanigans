@@ -5,6 +5,7 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_image.c core/ft_job.c core/ft_text.c core/ft_stats.c \
   core/ft_focusmap.c core/ft_edgeband.c core/ft_companding.c \
   core/ft_holder_code.c core/ft_sha256.c core/ft_microcode.c \
+  core/ft_bus_watchdog.c \
   core/ft_label.c core/ft_format.c core/ft_decimal.c core/ft_stream_io.c
 CODEC = codec/ft_dng.c codec/ft_dng_stream.c codec/ft_jpeg.c codec/ft_jpeg_blocks_cpu.c codec/ft_icc.c \
   codec/ft_output.c codec/ft_output_heap.c
@@ -30,12 +31,14 @@ PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
        science/ft_pm_frontier.o science/ft_pm_finish.o science/ft_paper.o science/ft_emulsion.o \
        science/ft_print_file.o core/ft_endian.o core/ft_text.o core/ft_stats.o \
        science/ft_dmax_cal.o core/ft_companding.o core/ft_sha256.o \
-       core/ft_microcode.o plan/ft_focus_search.o core/ft_label.o
+       core/ft_microcode.o plan/ft_focus_search.o core/ft_label.o \
+       core/ft_bus_watchdog.o
 
 SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
           core/ft_plan.o core/ft_preview.o core/ft_upload.o \
           core/ft_focusmap.o core/ft_companding.o core/ft_holder_code.o \
           core/ft_holder.o core/ft_sha256.o core/ft_microcode.o \
+          core/ft_bus_watchdog.o \
           core/ft_label.o core/ft_format.o core/ft_decimal.o
 
 WEB = $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \

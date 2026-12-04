@@ -27,7 +27,7 @@ set(SANCHO_INCLUDE_DIRS
 )
 
 set(LIBFT_CORE_DIR "${SANCHO_DIR}/../libft/core" CACHE PATH
-  "libft/core/ (ft_sha256.c, ft_microcode.c, ft_upload.c)")
+  "libft/core/ (ft_sha256.c, ft_microcode.c, ft_upload.c, ft_bus_watchdog.c)")
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(PORTAL_PAGE_C "${CMAKE_CURRENT_BINARY_DIR}/sc_portal_page.c")
@@ -99,6 +99,7 @@ set(LIBFT_SOURCES
   ${LIBFT_CORE_DIR}/ft_sha256.c
   ${LIBFT_CORE_DIR}/ft_microcode.c
   ${LIBFT_CORE_DIR}/ft_upload.c
+  ${LIBFT_CORE_DIR}/ft_bus_watchdog.c
 )
 
 add_executable(sancho_pico_bridge
@@ -223,6 +224,7 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/core/ft_plan.c
   ${LIBFT_DIR}/core/ft_preview.c
   ${LIBFT_DIR}/core/ft_upload.c
+  ${LIBFT_DIR}/core/ft_bus_watchdog.c
   ${LIBFT_DIR}/core/ft_focusmap.c
   ${LIBFT_DIR}/core/ft_companding.c
   ${LIBFT_DIR}/core/ft_holder_code.c
