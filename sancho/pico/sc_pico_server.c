@@ -39,8 +39,13 @@ typedef struct waiter {
   bool is_peer_closed;
 } waiter;
 
-_Static_assert(SC_PICO_SERVER_CONNECTIONS* TCP_SND_BUF <= MEM_SIZE,
-               "lwIP's heap holds every connection's copied send buffer");
+_Static_assert(SC_PICO_FULL_SEND_WINDOWS_AT_ONCE* TCP_SND_BUF +
+                   SC_PICO_HEAP_LEFT_FOR_ACKS_AND_CONTROL <=
+                 MEM_SIZE,
+               "lwIP's heap holds two full send windows and the control "
+               "packets; a third bulk sender waits on ERR_MEM in bio_send");
+_Static_assert(SC_PICO_FULL_SEND_WINDOWS_AT_ONCE <= SC_PICO_SERVER_CONNECTIONS,
+               "no more full windows than connections");
 
 static slot slots[SC_PICO_SERVER_CONNECTIONS];
 static waiter waiting_oldest_first[SC_PICO_SERVER_WAITING];
