@@ -84,6 +84,18 @@ while IFS= read -r script; do
   fi
 done < <(git ls-files '*.py')
 
+SANCHO_ACCESS_POINT_SUBNET='192\.168\.4\.[0-9]{1,3}'
+octet='(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])'
+private_or_tailnet_ip="(^|[^0-9.])(10(\\.$octet){3}|(192\\.168|172\\.(1[6-9]|2[0-9]|3[01])|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\\.$octet){2})($|[^0-9.])"
+tailnet_host='\b[a-z0-9-]+\.ts\.net\b'
+home_directory='/(home|Users)/[A-Za-z0-9_]'
+while IFS= read -r hit; do
+  path=${hit%%:*}
+  rest=${hit#*:}
+  fail "$path" "private address or home path on line ${rest%%:*}: read it from config or the environment like tools/pr.sh does with ~/.config/forgejo/url; tests use 192.0.2.x, 198.51.100.x or 203.0.113.x"
+done < <(git grep -nIE "$private_or_tailnet_ip|$tailnet_host|$home_directory" |
+  grep -vE "^[^:]+:[0-9]+:.*$SANCHO_ACCESS_POINT_SUBNET" || true)
+
 make_rule_line='^[^[:space:]#=:][^=:]*:([^=:]|$)'
 while IFS= read -r sources_list; do
   if grep -qE "$make_rule_line" "$sources_list"; then

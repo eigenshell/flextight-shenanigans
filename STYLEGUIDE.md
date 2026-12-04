@@ -270,7 +270,7 @@ of a failing check rather than working around it.
 |---|---|---|
 | clang-format | layout drift (fixed and committed back on branches) | `.clang-format`, CI `format` |
 | comment ratchet | any comment but SPDX and named directives | `.forgejo/comments.py`, CI `hygiene` |
-| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, CHANGELOG, FEATURES, STYLEGUIDE; Python slicing calibration data at a fixed line | `.forgejo/hygiene.sh` |
+| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, CHANGELOG, FEATURES, STYLEGUIDE; Python slicing calibration data at a fixed line; private IPs, tailnet names, home paths | `.forgejo/hygiene.sh` |
 | no bare timer in the page | `setTimeout` and friends outside `clock.js` / `retry.js` | `quixote/lint-timers.sh` |
 | ESLint | page scripts' errors, WebGPU fallback adapters | `quixote/lint/` |
 | no tick box | a native checkbox or radio in the page instead of a `tog` button | `quixote/lint/` (ESLint + `no-tick-box-in-the-shell`) |

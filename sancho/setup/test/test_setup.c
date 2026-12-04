@@ -414,9 +414,9 @@ static void test_join_open_network_with_a_32_byte_ssid_and_no_name(void) {
 
 #define STATUS_CONNECTED(state)                            \
   "{\"state\":\"" state                                    \
-  "\",\"reason\":null,\"ip\":\"192.168.1.77\","            \
+  "\",\"reason\":null,\"ip\":\"198.51.100.77\","           \
   "\"device\":\"Scanner-1A2B\",\"kind\":\"self-flashed\"," \
-  "\"url\":\"https://192.168.1.77/\",\"fingerprint\":\"" FINGERPRINT "\"}"
+  "\"url\":\"https://198.51.100.77/\",\"fingerprint\":\"" FINGERPRINT "\"}"
 
 static void connect_home(uint32_t now_ms) {
   CHECK(answers("POST", "/setup/join",
@@ -429,9 +429,9 @@ static void connect_home(uint32_t now_ms) {
                 "\"device\":\"Scanner-1A2B\",\"kind\":\"self-flashed\","
                 "\"url\":null,\"fingerprint\":\"" FINGERPRINT "\"}"));
   g_script.join_poll_answer = SC_SETUP_JOIN_CONNECTED;
-  g_script.join_poll_ipv4[0] = 192;
-  g_script.join_poll_ipv4[1] = 168;
-  g_script.join_poll_ipv4[2] = 1;
+  g_script.join_poll_ipv4[0] = 198;
+  g_script.join_poll_ipv4[1] = 51;
+  g_script.join_poll_ipv4[2] = 100;
   g_script.join_poll_ipv4[3] = 77;
   sc_setup_poll(&g_setup, now_ms + 1500);
   CHECK(
@@ -521,7 +521,7 @@ static void test_new_join_restarts_the_timeout_clock(void) {
 }
 
 static const char g_done_answer[] =
-  "{\"url\":\"https://192.168.1.77/\",\"fingerprint\":\"" FINGERPRINT
+  "{\"url\":\"https://198.51.100.77/\",\"fingerprint\":\"" FINGERPRINT
   "\",\"pairing\":\"000102030405060708090a0b0c0d0e0f"
   "101112131415161718191a1b1c1d1e1f\"}";
 static uint32_t g_programs_after_done;
@@ -616,11 +616,13 @@ static void test_saved_networks_stay_behind_the_new_one_and_name_stays(void) {
             "{\"ssid\":\"Studio\",\"psk\":\"studio-pass\",\"name\":\"\"}") ==
         202);
   g_script.join_poll_answer = SC_SETUP_JOIN_CONNECTED;
-  g_script.join_poll_ipv4[0] = 10;
+  g_script.join_poll_ipv4[0] = 203;
+  g_script.join_poll_ipv4[1] = 0;
+  g_script.join_poll_ipv4[2] = 113;
   g_script.join_poll_ipv4[3] = 9;
   sc_setup_poll(&g_setup, 0);
   CHECK(ask("POST", "/setup/done", NULL) == 200);
-  CHECK(starts_with(g_body, "{\"url\":\"https://10.0.0.9/\","));
+  CHECK(starts_with(g_body, "{\"url\":\"https://203.0.113.9/\","));
   sc_config after;
   CHECK(sc_config_load(&g_flash, &after) == SC_CONFIG_FOUND);
   CHECK(after.network_count == 3);
@@ -641,13 +643,13 @@ static void test_device_read_at_every_request_licensed_has_no_fingerprint(
                 "\"url\":null,\"fingerprint\":null}"));
   CHECK(ask("POST", "/setup/join", "{\"ssid\":\"Home\",\"psk\":\"\"}") == 202);
   g_script.join_poll_answer = SC_SETUP_JOIN_CONNECTED;
-  g_script.join_poll_ipv4[0] = 192;
-  g_script.join_poll_ipv4[1] = 168;
-  g_script.join_poll_ipv4[2] = 1;
+  g_script.join_poll_ipv4[0] = 198;
+  g_script.join_poll_ipv4[1] = 51;
+  g_script.join_poll_ipv4[2] = 100;
   g_script.join_poll_ipv4[3] = 77;
   sc_setup_poll(&g_setup, 0);
   CHECK(answers("POST", "/setup/done", NULL, 200,
-                "{\"url\":\"https://192.168.1.77/\",\"fingerprint\":null,"
+                "{\"url\":\"https://198.51.100.77/\",\"fingerprint\":null,"
                 "\"pairing\":\"000102030405060708090a0b0c0d0e0f"
                 "101112131415161718191a1b1c1d1e1f\"}"));
 }

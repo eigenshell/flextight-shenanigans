@@ -708,7 +708,10 @@ def cmd_report(a, out):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=DESCRIPTION)
-    ap.add_argument("--box", default="https://192.168.1.145:8080")
+    box_from_environment = os.environ.get("SANCHO_URL")
+    ap.add_argument("--box", default=box_from_environment,
+                    required=box_from_environment is None,
+                    help="https://<box address>:8080, or set SANCHO_URL")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--out", default=str(ROOT / "notes" / "hw" /
                                          "focus-search"))
