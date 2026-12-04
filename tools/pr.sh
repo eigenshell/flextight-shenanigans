@@ -9,12 +9,19 @@ WATCH_INTERVAL_SECONDS=30
 WATCH_LIMIT_SECONDS=3600
 TOKEN_FILE="$HOME/.config/forgejo/token"
 URL_FILE="$HOME/.config/forgejo/url"
+SCANNER_BOX_FILE="$HOME/.config/sancho/box"
+SCANNER_BOX_TASKS_URL=https://localhost:8080/api/tasks
+SCANNER_BOX_ASKPASS=notes/ssh-askpass.sh
+TEST_BRANCH_PREFIX=test/
+TRUNK=main
 
 usage() {
-  echo "usage: tools/pr.sh draft|watch|ready" >&2
+  echo "usage: tools/pr.sh draft|watch|ready|test|untest" >&2
   echo "  draft  push the branch's one commit as a draft PR (opens or updates)" >&2
   echo "  watch  wait for CI on that commit (once ready, the GPU tier too); exit 0 green, 1 red" >&2
   echo "  ready  drop the draft mark, only when CI is green on that commit" >&2
+  echo "  test   push HEAD as $TEST_BRANCH_PREFIX<branch> and deploy it to the scanner box (idle only)" >&2
+  echo "  untest deploy $TRUNK to the scanner box again and delete $TEST_BRANCH_PREFIX<branch>" >&2
   exit 2
 }
 
@@ -150,9 +157,53 @@ cmd_ready() {
   echo "PR #$number ready: tools/pr.sh watch waits for the GPU tier, then the user merges"
 }
 
+scanner_box() {
+  [ -r "$SCANNER_BOX_FILE" ] || die "no scanner box in $SCANNER_BOX_FILE: \
+echo root@<box address> > $SCANNER_BOX_FILE"
+  cat "$SCANNER_BOX_FILE"
+}
+
+on_box() {
+  local root box
+  box=$(scanner_box) || exit 1
+  root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+  if [ -x "$root/$SCANNER_BOX_ASKPASS" ]; then
+    SSH_ASKPASS="$root/$SCANNER_BOX_ASKPASS" SSH_ASKPASS_REQUIRE=force DISPLAY="${DISPLAY:-:0}" \
+      ssh -o ConnectTimeout=10 "$box" "$@"
+  else
+    ssh -o ConnectTimeout=10 "$box" "$@"
+  fi
+}
+
+box_idle_or_die() {
+  local tasks
+  tasks=$(on_box "curl -sk -m 10 $SCANNER_BOX_TASKS_URL") || die "scanner box $(scanner_box) unreachable"
+  [ "$(echo "$tasks" | jq '.tasks | length')" = 0 ] ||
+    die "scanner box busy (tasks running, maybe a user mid-review): try again when /api/tasks is empty"
+}
+
+cmd_test() {
+  git diff --quiet HEAD || die "uncommitted changes: commit them first"
+  local ref="$TEST_BRANCH_PREFIX$branch"
+  box_idle_or_die
+  git push -q -f origin "HEAD:refs/heads/$ref" || die "push of $ref refused"
+  on_box "ft-update $ref" | tail -1
+  echo "$ref live on $(scanner_box); autodeploy paused until tools/pr.sh untest"
+}
+
+cmd_untest() {
+  local ref="$TEST_BRANCH_PREFIX$branch"
+  box_idle_or_die
+  on_box "ft-update $TRUNK" | tail -1
+  git push -q origin --delete "$ref" 2>/dev/null || true
+  echo "$TRUNK live on $(scanner_box); $ref deleted"
+}
+
 case "${1:-}" in
   draft) cmd_draft ;;
   watch) cmd_watch ;;
   ready) cmd_ready ;;
+  test) cmd_test ;;
+  untest) cmd_untest ;;
   *) usage ;;
 esac
