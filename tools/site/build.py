@@ -166,15 +166,17 @@ def write_comparison(out):
            {"COMPARE_JSON": json_for_a_script_tag(comparison)})
 
 
-def write_playground(out, env):
-    playground = os.path.join(SITE, "playground")
-    if not os.path.isdir(playground):
-        return False
-    builder = os.path.join(playground, "build.py")
-    if os.path.exists(builder):
-        run([sys.executable, builder, "--out", os.path.join(out, "playground")], env=env)
-    else:
-        shutil.copytree(playground, os.path.join(out, "playground"), dirs_exist_ok=True)
+PLAYGROUND_OWN_FILES = ["index.html", "negative.js", "playground.js"]
+PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT = ["ftweb.js", "gpu.js", "dust.js", "dust.bin", "ftweb.wasm"]
+
+
+def write_playground(out):
+    playground = os.path.join(out, "playground")
+    os.makedirs(playground, exist_ok=True)
+    for name in PLAYGROUND_OWN_FILES:
+        shutil.copyfile(os.path.join(SITE, "playground", name), os.path.join(playground, name))
+    for name in PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT:
+        shutil.copyfile(os.path.join(ROOT, "quixote", "www", name), os.path.join(playground, name))
     return True
 
 
@@ -201,7 +203,7 @@ def main():
         tour = write_tour(out, run_feature_map_with_screenshots(env, scratch), commit_short)
     write_comparison(out)
     write_atlas(out, scratch)
-    has_playground = write_playground(out, env)
+    has_playground = write_playground(out)
 
     site = {"commit": commit, "commit_short": commit_short, "commit_date": git("log", "-1", "--format=%cs", commit),
             "merges": read_merges(arguments.ref), "tour": tour, "film_stocks": count_fitted_film_stocks(),

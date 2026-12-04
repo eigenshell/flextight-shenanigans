@@ -18,10 +18,12 @@ const NEGATIVE_GAMMA = 0.78;
 const BW_FILM_BASE_DENSITY = 0.25;
 const SLIDE_MIN_DENSITY = 0.15;
 const SLIDE_MAX_DENSITY = 3.1;
-const SLIDE_GAMMA = 1.55;
+const SLIDE_GAMMA = 1.2;
 const GRAIN_DENSITY_SIGMA = 0.012;
-const DUST_DENSITY = 1.6;
+const DUST_DENSITY = 1.1;
+const LENS_BLUR_PASSES = 2;
 const SCENE_FRAME_WITH_DUST = 3;
+const CCD_ROW_SPACING_LINES_AT_THIS_BIN = 1;
 const DENSITY_TABLE_STEPS_PER_UNIT = 4096;
 const DENSITY_TABLE_MAX = 6;
 const GRAIN_TABLE_SIZE = 65536;
@@ -136,12 +138,25 @@ function make_dust_mask(lines, columns, random) {
   return mask;
 }
 
+function soften_like_the_scanner_lens(density_by_sample) {
+  const row = STRIP_COLUMNS * 3;
+  const copy = density_by_sample.slice();
+  for (let line = 1; line < STRIP_LINES - 1; line++)
+    for (let column = 1; column < STRIP_COLUMNS - 1; column++)
+      for (let channel = 0; channel < 3; channel++) {
+        const at = line * row + column * 3 + channel;
+        density_by_sample[at] = 0.25 * copy[at] +
+          0.125 * (copy[at - 3] + copy[at + 3] + copy[at - row] + copy[at + row]) +
+          0.0625 * (copy[at - row - 3] + copy[at - row + 3] + copy[at + row - 3] + copy[at + row + 3]);
+      }
+}
+
 function make_test_strip(mode) {
   const random = make_random_numbers(20261204);
   const lines_per_frame = Math.round(FRAME_LENGTH_MM * STRIP_LINES_PER_MM);
   const frame_columns = FRAME_LAST_COLUMN - FRAME_FIRST_COLUMN;
   const dust = make_dust_mask(lines_per_frame, frame_columns, random);
-  const raw = new Uint16Array(STRIP_LINES * STRIP_COLUMNS * 3);
+  const density_by_sample = new Float32Array(STRIP_LINES * STRIP_COLUMNS * 3);
   const unexposed = unexposed_film_density(mode);
   const level_by_density_step = new Uint16Array(DENSITY_TABLE_MAX * DENSITY_TABLE_STEPS_PER_UNIT + 1);
   for (let step = 0; step < level_by_density_step.length; step++)
@@ -167,15 +182,33 @@ function make_test_strip(mode) {
           : outdoor_scene_reflectance(along, across, Math.sin(line * 0.21) * Math.cos(column * 0.17));
         density = film_density_from_reflectance(mode, reflectance);
       }
-      grain_at = (grain_at + 1 + ((line * 7919 + column * 104729) & 1023)) & (GRAIN_TABLE_SIZE - 1);
-      const grain = grain_table[grain_at];
-      const dust_cover = is_in_picture && frame_index + 1 === SCENE_FRAME_WITH_DUST
-        ? dust[line_in_frame * frame_columns + column - FRAME_FIRST_COLUMN] : 0;
       const at = (line * STRIP_COLUMNS + column) * 3;
-      for (let channel = 0; channel < 3; channel++)
-        raw[at + channel] = transmission_level(density[channel] + grain + dust_cover * DUST_DENSITY);
+      for (let channel = 0; channel < 3; channel++) density_by_sample[at + channel] = density[channel];
     }
   }
+  for (let pass = 0; pass < LENS_BLUR_PASSES; pass++) soften_like_the_scanner_lens(density_by_sample);
+  for (let line = 0; line < STRIP_LINES; line++) {
+    const frame_index = frame_first_lines.findIndex((first) => line >= first && line < first + lines_per_frame);
+    const has_dust = frame_index + 1 === SCENE_FRAME_WITH_DUST;
+    const line_in_frame = has_dust ? line - frame_first_lines[frame_index] : 0;
+    for (let column = 0; column < STRIP_COLUMNS; column++) {
+      grain_at = (grain_at + 1 + ((line * 7919 + column * 104729) & 1023)) & (GRAIN_TABLE_SIZE - 1);
+      const grain = grain_table[grain_at];
+      const is_in_picture = column >= FRAME_FIRST_COLUMN && column < FRAME_LAST_COLUMN;
+      const dust_cover = has_dust && is_in_picture ? dust[line_in_frame * frame_columns + column - FRAME_FIRST_COLUMN] : 0;
+      const at = (line * STRIP_COLUMNS + column) * 3;
+      for (let channel = 0; channel < 3; channel++) density_by_sample[at + channel] += grain + dust_cover * DUST_DENSITY;
+    }
+  }
+  const raw = new Uint16Array(STRIP_LINES * STRIP_COLUMNS * 3);
+  for (let line = 0; line < STRIP_LINES; line++)
+    for (let channel = 0; channel < 3; channel++) {
+      const lines_read_early = (2 - channel) * CCD_ROW_SPACING_LINES_AT_THIS_BIN;
+      const scene_line = Math.max(0, line - lines_read_early);
+      for (let column = 0; column < STRIP_COLUMNS; column++)
+        raw[(line * STRIP_COLUMNS + column) * 3 + channel] =
+          transmission_level(density_by_sample[(scene_line * STRIP_COLUMNS + column) * 3 + channel]);
+    }
   const calibration = new Uint16Array((STRIP_CALIBRATION_DARK_LINES + STRIP_CALIBRATION_WHITE_LINES) * STRIP_COLUMNS * 3);
   calibration.fill(STRIP_DARK_LEVEL, 0, STRIP_CALIBRATION_DARK_LINES * STRIP_COLUMNS * 3);
   calibration.fill(STRIP_WHITE_LEVEL, STRIP_CALIBRATION_DARK_LINES * STRIP_COLUMNS * 3);

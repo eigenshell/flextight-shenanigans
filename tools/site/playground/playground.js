@@ -321,7 +321,7 @@ async function remove_dust() {
     if (state.source === "own") await remove_dust_from_own_frame();
     else await remove_dust_from_test_frame();
     say_dust("Dust removed" + (typeof dustGpuAdapterName === "string" && dustGpuAdapterName ? " on " + dustGpuAdapterName : "") + ".");
-    await redraw();
+    await draw_everything();
   } catch (e) {
     say_dust(explain_dust_failure(e), true);
   } finally {
