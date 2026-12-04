@@ -137,7 +137,7 @@ ftwebd_browser.wasm: $(WASM_OBJ) $(LIBFT_WASM)
 		-lwasi-emulated-signal -lm
 
 include $(SANCHO_BROWSER)/browser.mk
-ftwebd_browser_fibers.wasm: ftwebd_browser.wasm
+ftwebd_browser.asyncified.wasm: ftwebd_browser.wasm
 	$(sc_browser_asyncify_first_prerequisite)
 
 $(LIBSANCHO): FORCE
@@ -153,7 +153,7 @@ endif
 
 clean:
 	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS) ftwebd_browser.wasm \
-		ftwebd_browser_fibers.wasm
+		ftwebd_browser.asyncified.wasm
 	rm -rf build
 
 FORCE:
