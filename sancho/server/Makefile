@@ -87,7 +87,7 @@ WCC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1
 WAR = $(WASI_SDK)/bin/llvm-ar
 WASM_BUILD = build/wasm
 WCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic -DFTWEBD_FAKE \
-	-DSC_THREAD_BROWSER -D_WASI_EMULATED_SIGNAL
+	-DSC_THREAD_BROWSER -DSC_LOCK_CHECKS -D_WASI_EMULATED_SIGNAL
 WASM_INC = $(INC) -I$(SANCHO_BROWSER) -I$(MBEDTLS_WASM)/include
 WASM_LDFLAGS = -mexec-model=reactor -Wl,-z,stack-size=1048576 \
 	-Wl,--gc-sections
