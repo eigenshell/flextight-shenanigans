@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 import argparse
+import base64
 import datetime
 import hashlib
 import json
@@ -166,8 +167,10 @@ def write_comparison(out):
            {"COMPARE_JSON": json_for_a_script_tag(comparison)})
 
 
-PLAYGROUND_OWN_FILES = ["index.html", "negative.js", "playground.js"]
-PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT = ["ftweb.js", "gpu.js", "dust.js", "dust.bin", "ftweb.wasm"]
+PLAYGROUND_OWN_FILES = ["index.html", "model.js", "negative.js", "playground.js"]
+PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT = ["ftweb.js", "gpu.js", "dust.js", "ftweb.wasm"]
+DUST_MODEL = "dust.bin"
+DUST_MODEL_AS_BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN = "dust.bin.txt"
 
 
 def write_playground(out):
@@ -177,12 +180,16 @@ def write_playground(out):
         shutil.copyfile(os.path.join(SITE, "playground", name), os.path.join(playground, name))
     for name in PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT:
         shutil.copyfile(os.path.join(ROOT, "quixote", "www", name), os.path.join(playground, name))
+    with open(os.path.join(ROOT, "quixote", "www", DUST_MODEL), "rb") as model:
+        encoded = base64.encodebytes(model.read()).decode("ascii")
+    with open(os.path.join(playground, DUST_MODEL_AS_BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN), "w", encoding="ascii") as text:
+        text.write(encoded)
     return True
 
 
 def main():
     parser = argparse.ArgumentParser(description="Build the VDS site into a folder")
-    parser.add_argument("--out", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "vds-site"))
+    parser.add_argument("--out", default=os.path.join(SITE, "out"))
     parser.add_argument("--ref", default="HEAD")
     parser.add_argument("--skip-feature-map", action="store_true")
     arguments = parser.parse_args()

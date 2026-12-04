@@ -5,15 +5,15 @@ Builds the project site into one folder, published as a Claude artifact
 database, not in the repo).
 
     tools/site/deps.sh --with-apt > deps.env && . ./deps.env
-    python3 tools/site/build.py --out "$TMPDIR/vds-site"
+    python3 tools/site/build.py --ref origin/main
 
 `deps.sh` installs what the C build links (Debian packages with
 `--with-apt`), the wasi-sdk and Mbed TLS 3 (distributions ship 2.x, which
 the scan server's TLS code no longer builds against) under
 `$VDS_SITE_DEPS`, and prints the environment to source.
 
-`build.py` prints one JSON line: the output folder, the commit and every
-file in it.
+`build.py` writes the site into `tools/site/out/` (ignored by git) and
+prints one JSON line: the output folder, the commit and every file in it.
 
 ## What it builds
 
