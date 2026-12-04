@@ -43,6 +43,16 @@
   document.getElementById("ov-merges").innerHTML = site.merges.slice(0, 14).map((merge) =>
     `<li><span class="n">#${escape_text(merge.number)}</span><span>${escape_text(merge.title)}</span><span class="d">${escape_text(merge.date)}</span></li>`).join("");
   render_tiles();
+  const scan_client_frame = document.getElementById("scan-client-frame");
+  for (const button of document.querySelectorAll("#scan-client-tabs button")) {
+    button.addEventListener("click", () => {
+      for (const other of document.querySelectorAll("#scan-client-tabs button")) {
+        other.setAttribute("aria-pressed", String(other === button));
+      }
+      scan_client_frame.dataset.src = button.dataset.frameSrc;
+      scan_client_frame.setAttribute("src", button.dataset.frameSrc);
+    });
+  }
   window.addEventListener("hashchange", show_view_named_in_hash);
   show_view_named_in_hash();
 }
