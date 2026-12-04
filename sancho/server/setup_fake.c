@@ -7,11 +7,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
 
 #include "control.h"
 #include "flash_file.h"
 #include "http.h"
+#include "platform.h"
 #include "sc_config.h"
 #include "sc_setup.h"
 
@@ -122,13 +122,7 @@ static void fake_ap_close(void* ctx) {
 
 static int32_t fake_fill_random(void* ctx, uint8_t* out, uint32_t length) {
   (void)ctx;
-  uint32_t done = 0;
-  while(done < length) {
-    ssize_t got = getrandom(out + done, length - done, 0);
-    if(got <= 0) return -1;
-    done += (uint32_t)got;
-  }
-  return 0;
+  return platform_read_random(out, length);
 }
 
 static const sc_setup_radio g_radio = {

@@ -100,10 +100,14 @@ static int32_t file_program(void* ctx, uint32_t offset, const void* data,
 }
 
 static int open_temporary_file_unlinked_while_open(void) {
+#ifdef __wasi__
+  return -1;
+#else
   char temporary[] = "/tmp/ftwebd_flash.XXXXXX";
   int descriptor = mkstemp(temporary);
   if(descriptor >= 0) unlink(temporary);
   return descriptor;
+#endif
 }
 
 static int32_t erase_from_old_end_to_size(flash_file* file,
