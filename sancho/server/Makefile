@@ -136,6 +136,10 @@ ftwebd_browser.wasm: $(WASM_OBJ) $(LIBFT_WASM)
 		$(WASM_OBJ) $(LIBFT_WASM) $(MBEDTLS_WASM)/lib/libmbedcrypto.a \
 		-lwasi-emulated-signal -lm
 
+include $(SANCHO_BROWSER)/browser.mk
+ftwebd_browser_fibers.wasm: ftwebd_browser.wasm
+	$(sc_browser_asyncify_first_prerequisite)
+
 $(LIBSANCHO): FORCE
 	$(MAKE) -C $(SANCHO) libsancho.a
 
@@ -148,7 +152,8 @@ $(LIBFT)/libft.a: FORCE
 endif
 
 clean:
-	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS) ftwebd_browser.wasm
+	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS) ftwebd_browser.wasm \
+		ftwebd_browser_fibers.wasm
 	rm -rf build
 
 FORCE:
