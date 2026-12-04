@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <hardware/sync.h>
+#include <hardware/timer.h>
 #include <pico/flash.h>
 #include <pico/multicore.h>
 #include <pico/mutex.h>
+#include <pico/platform.h>
 #include <pico/time.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,8 +13,11 @@
 #include "sc_pico_runtime.h"
 #include "sc_thread.h"
 
+#define NO_ALARM_CLAIMED_YET (-1)
+
 static bool is_core1_started;
 static sc_thread* core1_thread;
+static int core1s_own_alarm = NO_ALARM_CLAIMED_YET;
 
 void sc_lock_init(sc_lock* lock, const char* name, sc_lock_nesting nesting) {
   (void)name;
@@ -27,6 +32,45 @@ void sc_lock_take(sc_lock* lock) { mutex_enter_blocking(&lock->mutex); }
 
 void sc_lock_give(sc_lock* lock) { mutex_exit(&lock->mutex); }
 
+static bool is_on_core1(void) { return get_core_num() == 1; }
+
+static void wake_core1_from_its_own_alarm(unsigned int alarm) {
+  (void)alarm;
+  __sev();
+}
+
+static void claim_on_core1_an_alarm_whose_irq_runs_on_core1(void) {
+  if(core1s_own_alarm != NO_ALARM_CLAIMED_YET) return;
+  core1s_own_alarm = hardware_alarm_claim_unused(true);
+  hardware_alarm_set_callback((unsigned int)core1s_own_alarm,
+                              wake_core1_from_its_own_alarm);
+}
+
+static bool wait_on_core1_without_core0s_default_alarm_pool(
+  absolute_time_t deadline) {
+  claim_on_core1_an_alarm_whose_irq_runs_on_core1();
+  if(hardware_alarm_set_target((unsigned int)core1s_own_alarm, deadline))
+    return true;
+  __wfe();
+  return time_reached(deadline);
+}
+
+static bool wait_on_core0_with_the_default_alarm_pool_it_owns(
+  absolute_time_t deadline) {
+  return best_effort_wfe_or_timeout(deadline);
+}
+
+static bool wait_for_an_event_or_the_deadline(absolute_time_t deadline) {
+  if(is_on_core1())
+    return wait_on_core1_without_core0s_default_alarm_pool(deadline);
+  return wait_on_core0_with_the_default_alarm_pool_it_owns(deadline);
+}
+
+static void stop_core1s_own_alarm(void) {
+  if(is_on_core1() && core1s_own_alarm != NO_ALARM_CLAIMED_YET)
+    hardware_alarm_cancel((unsigned int)core1s_own_alarm);
+}
+
 static uint32_t read_wake_count(const sc_lock* lock) {
   return __atomic_load_n(&lock->wake_count, __ATOMIC_SEQ_CST);
 }
@@ -37,8 +81,9 @@ void sc_lock_wait(sc_lock* lock, uint32_t timeout_ms) {
   mutex_exit(&lock->mutex);
   bool is_timed_out = false;
   while(read_wake_count(lock) == seen_wake_count && is_timed_out == false) {
-    is_timed_out = best_effort_wfe_or_timeout(deadline);
+    is_timed_out = wait_for_an_event_or_the_deadline(deadline);
   }
+  stop_core1s_own_alarm();
   mutex_enter_blocking(&lock->mutex);
 }
 

@@ -11,6 +11,8 @@ absolute_time_t make_timeout_time_ms(uint32_t ms);
 
 bool best_effort_wfe_or_timeout(absolute_time_t deadline);
 
+bool time_reached(absolute_time_t t);
+
 void tight_loop_contents(void);
 
 #endif
