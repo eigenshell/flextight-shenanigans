@@ -98,6 +98,7 @@ quixote/engine/test/fuzz_*
 sancho/core.syms
 sancho/*/test/test_*
 !sancho/*/test/test_*.c
+!sancho/*/test/test_*.mjs
 sancho/test/bad/*.o
 sancho/core/test/window.log
 sancho/setup/portal/sc_portal_page.c
