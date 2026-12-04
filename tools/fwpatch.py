@@ -4,10 +4,11 @@ import hashlib
 import os
 import sys
 
-DEFAULT_STOCK = (
-    "/home/hugo/Projects/flexcolor_decomp/extracted/fc403_data/"
-    "Program_Executable_Files/Firmware/MICROCOD.3XX"
-)
+FC403_DATA = os.environ.get(
+    "FC403_DATA",
+    os.path.expanduser("~/Projects/flexcolor_decomp/extracted/fc403_data"))
+DEFAULT_STOCK = os.path.join(
+    FC403_DATA, "Program_Executable_Files/Firmware/MICROCOD.3XX")
 IMAGE_SIZE = 65536
 STOCK_SHA256 = "d8d7188574c52b255cf7940bef7cc9192f744693aabc1f735758b7fecdec65f3"
 

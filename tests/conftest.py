@@ -10,6 +10,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 WASI_SDK = Path(os.environ.get(
     "WASI_SDK", Path.home() / ".local/opt/wasi-sdk-34.0-x86_64-linux"))
+FC403_MICROCOD = Path(os.environ.get(
+    "FC403_DATA", Path.home() / "Projects/flexcolor_decomp/extracted/fc403_data")
+) / "Program_Executable_Files/Firmware/MICROCOD.3XX"
 ONE_MAKE_AT_A_TIME_LOCK = ROOT / "Makefile"
 needs_cc = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None,

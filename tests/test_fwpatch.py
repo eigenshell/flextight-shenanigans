@@ -2,18 +2,15 @@
 import hashlib
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-from tests.conftest import ROOT
+from tests.conftest import FC403_MICROCOD, ROOT
 
 pytestmark = pytest.mark.tools
 
 TOOL = ROOT / "tools" / "fwpatch.py"
-REAL_STOCK = Path(
-    "/home/hugo/Projects/flexcolor_decomp/extracted/fc403_data/"
-    "Program_Executable_Files/Firmware/MICROCOD.3XX")
+REAL_STOCK = FC403_MICROCOD
 STOCK_SHA256 = "d8d7188574c52b255cf7940bef7cc9192f744693aabc1f735758b7fecdec65f3"
 
 BIN_OFFSET_AND_STOCK_CODE_SITES = [
