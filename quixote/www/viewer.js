@@ -167,7 +167,7 @@ async function vwDelete(s) {
     if (files && !(await vwAsk("Delete " + s.id + " and its " + files + (files === 1 ? " file" : " files") +
                                 " from the disk? This cannot be undone.")))
       return;
-    await libRemoveFolder(await lib.dir.getDirectoryHandle("scans"), s.id);
+    await libRemoveFolder(await lib.dir.getDirectoryHandle("scans"), s.id, s.scan ? pathsScanJsonNames(s.scan) : []);
     if (ls("last") === s.id) ls("last", "");
     await vwShow();
     say.textContent += " · deleted " + s.id;

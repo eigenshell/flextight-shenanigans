@@ -78,11 +78,24 @@ async function libRemoveEntriesOneByOne(parent, name, path) {
     else await libRemoveNamedEntry(dir, child, path + "/" + child, false);
   await libRemoveNamedEntry(parent, name, path, true);
 }
-async function libRemoveFolder(parent, name) {
+async function libRemoveFilesTheListingMayHide(folder, relativePaths) {
+  for (const relativePath of relativePaths) {
+    const parts = relativePath.split("/");
+    let dir = folder;
+    try {
+      for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
+      await dir.removeEntry(parts[parts.length - 1]);
+    } catch {
+      continue;
+    }
+  }
+}
+async function libRemoveFolder(parent, name, relativePathsTheListingMayHide) {
   try {
     await parent.removeEntry(name, { recursive: true });
   } catch (e) {
     if (e.name !== "TypeMismatchError") throw e;
+    await libRemoveFilesTheListingMayHide(await parent.getDirectoryHandle(name), relativePathsTheListingMayHide);
     await libRemoveEntriesOneByOne(parent, name, parent.name + "/" + name);
   }
 }
