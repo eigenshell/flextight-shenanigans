@@ -31,7 +31,8 @@ sha=$(git rev-parse HEAD)
 tree=$(git rev-parse "HEAD^{tree}")
 jobs=${*:-$JOBS_CHEAPEST_FIRST}
 
-work=$(mktemp -d /tmp/ci-local.XXXXXX)
+work=$(mktemp -d -t ci-local.XXXXXX)
+failure_logs=${TMPDIR:-/tmp}
 trap 'rm -rf "$work"' EXIT
 git clone -q "$repo" "$work/repo"
 git -C "$work/repo" fetch -q "$repo" "+refs/remotes/origin/main:refs/remotes/origin/main"
@@ -43,8 +44,8 @@ for job in $jobs; do
   nice "$RUNNER" exec -C "$work/repo" -W .forgejo/workflows/ci.yml \
     -E pull_request -j "$job" --container-opts "$CONTAINER_CAP" >"$work/$job.log" 2>&1 || {
     tail -60 "$work/$job.log"
-    cp "$work/$job.log" "/tmp/ci-local-$job.log"
-    die "$job failed on ${sha:0:9}; whole log /tmp/ci-local-$job.log"
+    cp "$work/$job.log" "$failure_logs/ci-local-$job.log"
+    die "$job failed on ${sha:0:9}; whole log $failure_logs/ci-local-$job.log"
   }
   echo "   green in $((SECONDS - start)) s"
 done

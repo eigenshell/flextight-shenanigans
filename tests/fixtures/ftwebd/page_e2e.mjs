@@ -1151,6 +1151,7 @@ async function folder(out) {
   releaseGatedStream();
   await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].every(j=>j.closed)', "landed", 120000);
   await ev(WR_IDLE);
+  await quiet();
   out.scan = await scanNow();
   out.live = { said: await ev(QSW), files: await ev(LIB_LS()),
                calls: await ev("window.__calls"), closed: await ev("window.__closed"),
