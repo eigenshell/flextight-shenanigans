@@ -147,7 +147,8 @@ static uint32_t ms_until_next_step(uint32_t ms_until_tick_due) {
   bool has_stream = false;
   for(int32_t id = 0; id < LOOP_CONNECTIONS_MAX; id++) {
     const browser_connection* connection = g_connections[id];
-    if(connection == NULL || connection->is_begun == false) return 0;
+    if(connection == NULL) continue;
+    if(connection->is_begun == false) return 0;
     if(connection->is_closed_by_page) return 0;
     if(is_ready_for_input(connection)) return 0;
     has_stream = has_stream || sc_conn_is_stream(&connection->http);
