@@ -809,6 +809,17 @@ static void test_every_window_case_in_one_process(const char* fixture_dir) {
   }
 }
 
+static void test_preview_when_the_move_ends_before_the_first_poll(void) {
+  setenv("FTIO_FAKE_MOVE_ENDS_BEFORE_THE_FIRST_POLL", "1", 1);
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  CHECK(sc_scan_preview(g_scanner, 0, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
+  CHECK(result.kept_lines == STOCK_PREVIEW_LINES);
+  unsetenv("FTIO_FAKE_MOVE_ENDS_BEFORE_THE_FIRST_POLL");
+}
+
 static void test_set_window_sends_a_read_only_template_as_it_stands(void) {
   static const uint8_t READ_ONLY_END_TEMPLATE[SC_SET_WINDOW_DESCRIPTOR_BYTES] =
     {[SC_SET_WINDOW_DESCRIPTOR_BYTES - 1] = 0xb4};
@@ -876,6 +887,7 @@ int main(int argc, char** argv) {
       test_every_window_case_in_one_process(argv[2]);
       test_set_window_sends_a_read_only_template_as_it_stands();
       test_first_scan_after_a_microcode_upload_holds_the_first_hold_again();
+      test_preview_when_the_move_ends_before_the_first_poll();
       break;
     case MODE_UNKNOWN:
       CHECK(mode != MODE_UNKNOWN);

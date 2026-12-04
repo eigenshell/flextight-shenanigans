@@ -15,6 +15,7 @@
 #define HOLD_POLL_MS 265
 #define START_LINE_POLL_MS 150
 #define START_LINE_TIMEOUT_MS 90000
+#define IDLE_WITHOUT_A_MOVE_MEANS_IT_ENDED_BEFORE_THE_FIRST_LOOK_MS 2000
 #define STATUS_DATA_READY 0x1060
 
 void sc_apply_scan_overrides(const uint8_t* scan, int64_t ccd, int64_t lens,
@@ -71,6 +72,14 @@ int32_t sc_wait_start_line(io_scanner_handle scanner,
     last = status;
     if(status == STATUS_DATA_READY || (status == 0x0000 && seen_busy)) break;
     if(status != 0x0000) seen_busy = true;
+    if(seen_busy == false &&
+       io_monotonic_ms() - start_ms >=
+         IDLE_WITHOUT_A_MOVE_MEANS_IT_ENDED_BEFORE_THE_FIRST_LOOK_MS) {
+      sc_say(message, SC_MESSAGE_OUT,
+             "  idle from the first look: the carriage reached the start "
+             "line while the last calibration line was handed on\n");
+      break;
+    }
     if(io_monotonic_ms() - start_ms > START_LINE_TIMEOUT_MS) {
       status = SC_START_LINE_TIMED_OUT;
       break;
