@@ -1618,8 +1618,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 6, this page "
-        "knows 5)")
+        "made by a newer version of this page (scan schema 7, this page "
+        "knows 6)")
     assert out["calls"] == {}
     assert out["after"] == out["before"]
     assert out["after"]["scans/2026-11-26_001/out/06.jpg"] == "edited by hand"
@@ -1656,11 +1656,11 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
     plain = [[False, False if n in (1, 4, 5, 6) else None]
              for n in range(1, 8)]
-    assert json.loads(ck["fromV2"]) == [5, None, False, plain]
-    assert json.loads(ck["fromDustV2"]) == [5, None, False,
+    assert json.loads(ck["fromV2"]) == [6, None, False, plain]
+    assert json.loads(ck["fromDustV2"]) == [6, None, False,
                                             [[True, False]] + plain[1:]]
     off = {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0, "sharpen": 0}
-    assert json.loads(ck["fromV3"]) == [5, [off if n in (1, 4, 5, 6) else
+    assert json.loads(ck["fromV3"]) == [6, [off if n in (1, 4, 5, 6) else
                                             None for n in range(1, 8)]]
     assert ck["detail"] == "frames[0].out.detail.nr_chroma is missing"
     for k, v in {
@@ -1689,8 +1689,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 6, "
-                          "this page knows 5)")
+                          "by a newer version of this page (scan schema 7, "
+                          "this page knows 6)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -1800,7 +1800,7 @@ def viewer_library(tmp):
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 6, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 7, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -1855,7 +1855,7 @@ def test_page_library_viewer_shows_each_frames_state_newest_scan_first(
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 6, this page knows 5): "
+                             "page (scan schema 7, this page knows 6): "
                              "nothing is rendered or written here")
 
 
@@ -1906,9 +1906,10 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
     want = json.loads((dl.parent / "lib" / "scans" / "2026-11-26_001" /
                        "scan.json").read_text())
-    want["schema"] = 5
+    want["schema"] = 6
     for f in want["frames"]:
         f["earlier"] = []
+        f["fastest"] = False
         if f["raw"] is not None:
             f["raw"].update(columns=None, rows=None)
         if f["out"] is not None:
@@ -1961,7 +1962,7 @@ def test_page_library_viewer_renders_an_edited_raw_as_it_is(libviewer):
         header_then_bands_of_64_rows_twice(
             (made / "d" / "dng" / "dng_frame01.dng").read_bytes())
     sc2 = json.loads(ed["scan"])
-    assert sc2["schema"] == 5 and by_frame(sc2)[1]["dust"] is False
+    assert sc2["schema"] == 6 and by_frame(sc2)[1]["dust"] is False
     assert by_frame(sc2)[1]["earlier"] == ["out/01.jpg"]
     assert by_frame(sc2)[1]["out"]["file"] == "out/01-2.jpg"
     assert by_frame(sc2)[1]["out"]["dust"] is False
@@ -2128,7 +2129,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "stock", "look", "proxy", "detected", "job",
                         "focus", "frames"], list(sc)
-    assert sc["schema"] == 5
+    assert sc["schema"] == 6
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]
@@ -2145,7 +2146,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert sorted(fr) == [1, 2, 3, 4, 5, 6]
     win = out["task"]
     for n, f in fr.items():
-        assert list(f) == ["n", "decision", "ppi", "peek", "name",
+        assert list(f) == ["n", "decision", "ppi", "peek", "fastest", "name",
                            "emulsion", "cmyd", "rotate", "dust", "detail",
                            "focus", "raw", "failed", "out", "earlier"], list(f)
         assert f["dust"] is False, f

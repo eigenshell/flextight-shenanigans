@@ -228,6 +228,22 @@ uint32_t ft_pick_most_light(const ft_share_estimate* candidates,
   return best;
 }
 
+uint32_t ft_pick_fastest(const ft_share_estimate* candidates,
+                         uint32_t candidate_count) {
+  uint32_t best = 0;
+  for(uint32_t index = 1; index < candidate_count; index++) {
+    const ft_share_estimate* candidate = &candidates[index];
+    double best_seconds = candidates[best].total_seconds;
+    bool is_faster =
+      candidate->total_seconds < best_seconds - COMPARE_TOLERANCE;
+    bool is_tie_but_more_light =
+      fabs(candidate->total_seconds - best_seconds) <= COMPARE_TOLERANCE &&
+      candidate->relative_light > candidates[best].relative_light;
+    if(is_faster || is_tie_but_more_light) best = index;
+  }
+  return best;
+}
+
 static ft_share_frame make_share_frame_from_job_frame(
   const ft_job_frame* frame) {
   ft_share_frame share = {.job_frame_number = frame->number,
@@ -256,6 +272,7 @@ int32_t ft_plan_share_sizes(ft_job* job,
   ft_share_frame selected_in_strip_order[FT_MAX_FRAMES_PER_STRIP];
   double targets[FT_MAX_FRAMES_PER_STRIP];
   bool peeks[FT_MAX_FRAMES_PER_STRIP];
+  bool speeds_over_dmax[FT_MAX_FRAMES_PER_STRIP];
   double smallest_target = 0;
   uint32_t selected_count = 0;
   for(uint32_t index = 0; index < job->frame_count; index++) {
@@ -274,11 +291,13 @@ int32_t ft_plan_share_sizes(ft_job* job,
       selected_in_strip_order[position] = selected_in_strip_order[position - 1];
       targets[position] = targets[position - 1];
       peeks[position] = peeks[position - 1];
+      speeds_over_dmax[position] = speeds_over_dmax[position - 1];
       position--;
     }
     selected_in_strip_order[position] = share;
     targets[position] = target;
     peeks[position] = frame->has_focus_peek_before_window;
+    speeds_over_dmax[position] = frame->prefers_speed_over_dmax;
     selected_count++;
     if(smallest_target == 0 || target < smallest_target) {
       smallest_target = target;
@@ -301,7 +320,8 @@ int32_t ft_plan_share_sizes(ft_job* job,
     while(is_peek_run_of_its_own == false &&
           run_end + 1 < selected_count &&
           targets[run_end + 1] == targets[run_start] &&
-          peeks[run_end + 1] == peeks[run_start]) {
+          peeks[run_end + 1] == peeks[run_start] &&
+          speeds_over_dmax[run_end + 1] == speeds_over_dmax[run_start]) {
       run_end++;
     }
     ft_share_options options;
@@ -312,8 +332,11 @@ int32_t ft_plan_share_sizes(ft_job* job,
       selected_in_strip_order + run_start, run_end - run_start + 1, &options,
       lens, candidates, error);
     if(candidate_count < 1) return -1;
-    const ft_share_estimate* estimate =
-      &candidates[ft_pick_most_light(candidates, (uint32_t)candidate_count)];
+    uint32_t picked =
+      speeds_over_dmax[run_start]
+        ? ft_pick_fastest(candidates, (uint32_t)candidate_count)
+        : ft_pick_most_light(candidates, (uint32_t)candidate_count);
+    const ft_share_estimate* estimate = &candidates[picked];
     for(uint32_t chosen = run_start; chosen <= run_end; chosen++) {
       uint32_t window = find_window_index_holding(estimate, chosen - run_start);
       for(uint32_t index = 0; index < job->frame_count; index++) {

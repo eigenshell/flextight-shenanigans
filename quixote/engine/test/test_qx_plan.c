@@ -35,7 +35,7 @@ static const char SIZES_SPEC[] =
   "{\"planned\":[1,3],\"some\":1,"
   "\"ppi\":{\"3\":3200},\"scan_ppi\":1730,"
   "\"px\":[[1730,2450],[3200,4500]],\"peek\":{\"2\":1,\"3\":null},"
-  "\"peek_on\":0}";
+  "\"peek_on\":0,\"fastest\":{\"3\":1,\"2\":0}}";
 
 static void test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans(void) {
   qx_plan_sizes sizes;
@@ -55,6 +55,16 @@ static void test_a_frames_peek_is_its_own_else_peek_on(void) {
   CHECK(sizes.focus_peek_before_window[0] == 0 &&
         sizes.focus_peek_before_window[1] == 1 &&
         sizes.focus_peek_before_window[2] == 0);
+  qx_plan_sizes_free(&sizes);
+}
+
+static void test_a_frame_is_fastest_only_when_its_own_says_so(void) {
+  qx_plan_sizes sizes;
+  CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), JOB_FRAMES, 3,
+                           &sizes, NULL) == 0);
+  CHECK(sizes.speed_over_dmax[0] == 0 &&
+        sizes.speed_over_dmax[1] == 0 &&
+        sizes.speed_over_dmax[2] == 1);
   qx_plan_sizes_free(&sizes);
 }
 
@@ -351,6 +361,7 @@ int main(void) {
   test_to_int32_is_js_toint32_truncating_wrapping_nan_to_0();
   test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans();
   test_a_frames_peek_is_its_own_else_peek_on();
+  test_a_frame_is_fastest_only_when_its_own_says_so();
   test_sizes_follow_the_jobs_frame_numbers_in_any_order();
   test_some_asked_and_no_px_above_0_is_nothing_to_plan();
   test_dofs_list_each_frame_in_a_window_group_not_0();

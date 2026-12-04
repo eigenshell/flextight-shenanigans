@@ -57,7 +57,7 @@ const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab">
 <div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper the strip prints on"></select></div>
 <div id="keys"></div>
 <div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button><select id="fppi" aria-label="Frame resolution"></select></div>
-<div class="row"><button class="tog" id="fpk" aria-pressed="false">Focus peek</button><button class="tog" id="fdust" aria-pressed="false">Dust removal</button><button class="tog" id="fnr" aria-pressed="false">Noise reduction</button></div>
+<div class="row"><button class="tog" id="fpk" aria-pressed="false">Focus peek</button><button class="tog" id="ffast" aria-pressed="false">Fastest</button><button class="tog" id="fdust" aria-pressed="false">Dust removal</button><button class="tog" id="fnr" aria-pressed="false">Noise reduction</button></div>
 <p class="note" id="fds" role="status"></p>
 <div class="row acts"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
 <div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>

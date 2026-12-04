@@ -29,6 +29,7 @@ typedef struct ft_job_frame {
   int32_t share_group_or_0;
   double share_long_side_pixels_or_0;
   bool has_focus_peek_before_window;
+  bool prefers_speed_over_dmax;
 } ft_job_frame;
 
 typedef struct ft_job {

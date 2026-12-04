@@ -45,6 +45,7 @@ function scanSync() {
       decision: dec[f.n],
       ppi: ppiOf(f.n),
       peek: peekOf(f.n),
+      fastest: fastestOf(f.n),
       dust: dustOf(f.n),
       detail: nrOf(f.n),
       print: printEditGenerations.isPrintRead ? { name: nm[f.n], cmyd: kOf(f.n), rotate: turnOf(f.n) } : undefined,
@@ -129,6 +130,7 @@ async function edits() {
   dec = r.dec;
   framePpiOverride = r.ppi;
   framePeekOverride = r.peek;
+  frameFastestOverride = r.fastest;
   dusts = r.dust;
   nrs = r.detail;
   try {

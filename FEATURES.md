@@ -34,6 +34,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Colour | C/M/Y/D up and down per frame (keymap), reset (0) | the frame's print changes; each frame is balanced on itself |
 | Film and paper | "Film" and "Paper" selects in the review | every frame reprints with that film/paper (strip-wide) |
 | Per-frame resolution | resolution up/down per frame (keymap), focus peek (m) | the frame shows its own ppi; the peek shows a focus crop before its window |
+| Fastest or Dmax | "Fastest" (`#ffast`) per frame; off by default | on: the frame scans binned on the sensor (fastest, less Dmax) in a window of its own; off: on the fewest pixels the optics allow (most Dmax) |
 | Dust removal | Automatic on the preview and every full scan | dust gone from the preview; before/after in the library editor |
 | Jobs | J Jobs card: Stop (`#stop`), Clear queue (`#clr`), retry of failed frames | each confirmed frame scans, its files land in the library folder |
 | Rescan on crop change | Changing the crop of a scanned frame asks: Rescan (R) / Keep old crop (K) / Cancel (Esc) | the frame scans again, or keeps its file |

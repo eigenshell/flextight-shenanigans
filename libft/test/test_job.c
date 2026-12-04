@@ -319,6 +319,10 @@ static void test_share_rules_group_ppi_bin_peek_order_and_no_split(void) {
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message, "differ in peek") != NULL);
   b->frames[2].has_focus_peek_before_window = false;
+  b->frames[2].prefers_speed_over_dmax = true;
+  CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
+  CHECK(strstr(e.message, "differ in fastest") != NULL);
+  b->frames[2].prefers_speed_over_dmax = false;
   b->frames[1].is_included = 1;
   b->frames[1].share_group_or_0 = 2;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
@@ -729,6 +733,39 @@ static void test_peek_is_written_only_when_set_and_read_back(void) {
   CHECK(ft_parse_job(&back, peek_text, length, &e) == -1);
 }
 
+static void test_fastest_is_written_only_when_set_and_read_back(void) {
+  static ft_job fast_job, back;
+  static char fast_text[8192];
+  memset(&fast_job, 0, sizeof fast_job);
+  snprintf(fast_job.holder_type, sizeof fast_job.holder_type, "24x217");
+  fast_job.film = FT_FILM_NEGATIVE;
+  fast_job.next_frame_number = 3;
+  fast_job.frame_count = 2;
+  for(uint32_t i = 0; i < 2; i++) {
+    ft_job_frame* f = &fast_job.frames[i];
+    f->number = i + 1;
+    f->type = FT_FRAME_FULL;
+    f->is_included = true;
+    f->output_ppi = 2000;
+    f->along_start_mm = 4 + 38.0 * i;
+    f->across_start_mm = 4;
+    f->along_length_mm = 36;
+    f->across_width_mm = 24;
+  }
+  fast_job.frames[1].prefers_speed_over_dmax = true;
+  size_t length = ft_format_job(&fast_job, fast_text, sizeof fast_text);
+  CHECK(length < sizeof fast_text);
+  const char* second = strstr(fast_text, "[frame 2]");
+  CHECK(second != NULL);
+  const char* fast_yes = strstr(fast_text, "\nfastest = yes");
+  CHECK(fast_yes > second);
+  CHECK(strstr(fast_text, "\nfastest = ") == fast_yes);
+  ft_err e;
+  CHECK(ft_parse_job(&back, fast_text, length, &e) == 0);
+  CHECK(back.frames[0].prefers_speed_over_dmax == false &&
+        back.frames[1].prefers_speed_over_dmax == true);
+}
+
 int main(void) {
   test_job_round_trips_through_a_stream();
   test_bin_0_scans_with_the_fastest_bin();
@@ -763,5 +800,6 @@ int main(void) {
   test_line_of_255_characters_is_too_long_254_is_fine();
   test_a_nul_inside_the_text_is_refused();
   test_peek_is_written_only_when_set_and_read_back();
+  test_fastest_is_written_only_when_set_and_read_back();
   return TEST_DONE();
 }
