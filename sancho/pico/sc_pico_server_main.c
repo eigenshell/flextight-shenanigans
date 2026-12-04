@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <hardware/watchdog.h>
 #include <pico/binary_info.h>
+#include <pico/bootrom.h>
 #include <pico/cyw43_arch.h>
 #include <pico/time.h>
 #include <stdbool.h>
@@ -20,8 +21,25 @@ _Static_assert(STUCK_MAIN_LOOP_REBOOT_MS <= RP2350_WATCHDOG_MAX_MS,
 #define LOOP_MAX_SLEEP_WHILE_BUSY_MS 5
 #define LOOP_MAX_SLEEP_WHILE_IDLE_MS 50
 #define LOG_BYTES_PER_TURN_MAX 256
+#define BOOTSEL_TOUCH_BAUD 1200
+#define BOOTSEL_ACTIVITY_LED_OFF 0
+#define BOOTSEL_ALL_INTERFACES_ON 0
 
 bi_decl(bi_program_version_string(SC_STAMP));
+
+static volatile bool is_bootsel_touched;
+
+void tud_cdc_line_coding_cb(uint8_t interface,
+                            const cdc_line_coding_t* coding) {
+  (void)interface;
+  if(coding->bit_rate == BOOTSEL_TOUCH_BAUD) is_bootsel_touched = true;
+}
+
+static void reboot_to_bootsel_when_touched_at_1200_baud(void) {
+  if(is_bootsel_touched == false) return;
+  sc_pico_log("usb: 1200-baud touch, rebooting into the USB bootloader");
+  reset_usb_boot(BOOTSEL_ACTIVITY_LED_OFF, BOOTSEL_ALL_INTERFACES_ON);
+}
 
 static void send_log_while_terminal_open(void) {
   uint8_t chunk[LOG_BYTES_PER_TURN_MAX];
@@ -46,6 +64,7 @@ static void run(void) {
   for(;;) {
     watchdog_update();
     tud_task();
+    reboot_to_bootsel_when_touched_at_1200_baud();
     send_log_while_terminal_open();
     sc_pico_wifi_poll_network();
     sc_pico_wifi_poll_outside_commands();
