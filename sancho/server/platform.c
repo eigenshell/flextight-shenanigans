@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/random.h>
 
 #include "control.h"
 #include "http.h"
@@ -12,6 +13,7 @@
 #include "task.h"
 
 #define PAGE_PATH_MAX_BYTES 600
+#define GETENTROPY_MAX_BYTES 256
 
 static const char* www_directory;
 
@@ -20,13 +22,18 @@ static uint32_t now_ms(void* context) {
   return control_now_ms();
 }
 
+int32_t platform_read_random(uint8_t* bytes, size_t length_bytes) {
+  for(size_t done = 0; done < length_bytes; done += GETENTROPY_MAX_BYTES) {
+    size_t piece = length_bytes - done;
+    if(piece > GETENTROPY_MAX_BYTES) piece = GETENTROPY_MAX_BYTES;
+    if(getentropy(bytes + done, piece) != 0) return -1;
+  }
+  return 0;
+}
+
 static int32_t read_random(void* context, uint8_t* bytes, size_t n) {
   (void)context;
-  FILE* file = fopen("/dev/urandom", "rb");
-  if(file == NULL) return -1;
-  size_t got = fread(bytes, 1, n, file);
-  fclose(file);
-  return got == n ? 0 : -1;
+  return platform_read_random(bytes, n);
 }
 
 static void log_line(void* context, const char* line) {

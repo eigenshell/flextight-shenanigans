@@ -122,7 +122,7 @@ static int read_public_key(const char* dir) {
     length--;
   bool is_good = length == PUBLIC_KEY_HEX_DIGITS;
   for(size_t i = 0; is_good && i < SC_UPDATE_PUBLIC_KEY_BYTES; i++) {
-    unsigned int value_of_two_hex_digits;
+    unsigned int value_of_two_hex_digits = 0;
     char pair[3] = {text[2 * i], text[2 * i + 1], 0};
     is_good = strspn(pair, "0123456789abcdef") == 2 &&
               sscanf(pair, "%2x", &value_of_two_hex_digits) == 1;
