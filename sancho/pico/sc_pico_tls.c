@@ -19,6 +19,7 @@
 #include "sc_pico_build_day.h"
 #include "sc_pico_log.h"
 #include "sc_pico_store.h"
+#include "sc_pico_usb_net.h"
 
 #define RECORD_NAME "tls"
 #define KEY_DER_MAX_BYTES 256
@@ -30,6 +31,7 @@
   (HEAD_BYTES + 2 + KEY_DER_MAX_BYTES + 2 + CERT_DER_MAX_BYTES)
 static const uint8_t SETUP_AP_ADDRESS[4] = {192, 168, 4, 1};
 #define MDNS_NAME "scanner.local"
+#define SUBJECT_ALT_NAMES_MDNS_AP_STATION_USB 4
 #define CERTIFICATE_VALID_DAYS 820
 #define APPLE_MAX_VALID_DAYS 825
 _Static_assert(CERTIFICATE_VALID_DAYS <= APPLE_MAX_VALID_DAYS,
@@ -108,7 +110,7 @@ static void make_serial_positive_without_leading_zero(uint8_t* serial) {
 static int32_t make_certificate_der_at_end(uint32_t address, uint8_t* out,
                                            size_t capacity) {
   mbedtls_x509write_cert crt;
-  mbedtls_x509_san_list san[3];
+  mbedtls_x509_san_list san[SUBJECT_ALT_NAMES_MDNS_AP_STATION_USB];
   char from[DAY_BYTES + 7], to[DAY_BYTES + 7], last_day[DAY_BYTES + 1];
   snprintf(from, sizeof from, "%s000000", T.build_day_yyyymmdd);
   format_day_yyyymmdd(build_day_since_1970() + CERTIFICATE_VALID_DAYS,
@@ -119,11 +121,14 @@ static int32_t make_certificate_der_at_end(uint32_t address, uint8_t* out,
   server_auth.buf.tag = MBEDTLS_ASN1_OID;
   server_auth.buf.len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH);
   server_auth.buf.p = (unsigned char*)MBEDTLS_OID_SERVER_AUTH;
-  uint8_t station[4];
-  uint8_t ap[4];
+  uint8_t station[ADDRESS_BYTES];
+  uint8_t ap[ADDRESS_BYTES];
+  uint8_t usb[ADDRESS_BYTES];
   uint8_t serial[16];
   memcpy(ap, SETUP_AP_ADDRESS, sizeof ap);
   memcpy(station, &address, sizeof station);
+  uint32_t usb_address = sc_pico_usb_net_address_network_order();
+  memcpy(usb, &usb_address, sizeof usb);
   size_t count = 0;
   san[count].node.type = MBEDTLS_X509_SAN_DNS_NAME;
   san[count].node.san.unstructured_name.p = (unsigned char*)MDNS_NAME;
@@ -136,6 +141,9 @@ static int32_t make_certificate_der_at_end(uint32_t address, uint8_t* out,
     san[count].node.san.unstructured_name.p = station;
     san[count++].node.san.unstructured_name.len = sizeof station;
   }
+  san[count].node.type = MBEDTLS_X509_SAN_IP_ADDRESS;
+  san[count].node.san.unstructured_name.p = usb;
+  san[count++].node.san.unstructured_name.len = sizeof usb;
   for(size_t i = 0; i < count; i++)
     san[i].next = i + 1 < count ? &san[i + 1] : NULL;
   int code = mbedtls_ctr_drbg_random(&T.drbg, serial, sizeof serial);
@@ -220,6 +228,22 @@ static int32_t store_key_and_load_new_certificate(uint32_t address) {
   return 0;
 }
 
+static bool does_certificate_name_address(const mbedtls_x509_crt* certificate,
+                                          uint32_t address_network_order) {
+  for(const mbedtls_x509_sequence* name = &certificate->subject_alt_names;
+      name != NULL; name = name->next) {
+    mbedtls_x509_subject_alternative_name parsed;
+    if(mbedtls_x509_parse_subject_alt_name(&name->buf, &parsed) != 0) continue;
+    bool is_that_address = parsed.type == MBEDTLS_X509_SAN_IP_ADDRESS &&
+                           parsed.san.unstructured_name.len == ADDRESS_BYTES &&
+                           memcmp(parsed.san.unstructured_name.p,
+                                  &address_network_order, ADDRESS_BYTES) == 0;
+    mbedtls_x509_free_subject_alt_name(&parsed);
+    if(is_that_address) return true;
+  }
+  return false;
+}
+
 typedef enum {
   STORED_KEY_AND_BUILD_DAY_CERTIFICATE,
   STORED_KEY_ONLY,
@@ -248,6 +272,10 @@ static stored load_stored(void) {
     return STORED_KEY_ONLY;
   }
   if(replace_certificate_keeping_old_on_failure(cert, cert_length) != 0) {
+    return STORED_KEY_ONLY;
+  }
+  if(does_certificate_name_address(
+       &T.certificate, sc_pico_usb_net_address_network_order()) == false) {
     return STORED_KEY_ONLY;
   }
   return STORED_KEY_AND_BUILD_DAY_CERTIFICATE;

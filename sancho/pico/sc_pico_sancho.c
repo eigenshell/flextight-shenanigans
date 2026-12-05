@@ -39,6 +39,7 @@
 #include "sc_pico_server.h"
 #include "sc_pico_store.h"
 #include "sc_pico_tls.h"
+#include "sc_pico_usb_net.h"
 #include "sc_pico_wifi.h"
 #include "sc_queue.h"
 #include "sc_scanner.h"
@@ -303,6 +304,24 @@ static void look_at_station(uint32_t now) {
               ip4addr_ntoa(netif_ip4_addr(station)));
 }
 
+static void look_at_usb_link(void) {
+  static bool was_up;
+  static bool is_mdns_on;
+  bool is_up = sc_pico_usb_net_is_up();
+  if(is_up == was_up) return;
+  was_up = is_up;
+  if(is_up == false) return;
+  struct netif* usb = sc_pico_usb_net_netif();
+  if(is_mdns_on == false) {
+    is_mdns_on = mdns_resp_add_netif(usb, MDNS_HOST) == ERR_OK;
+    if(is_mdns_on == false) sc_pico_log("usb: no mDNS name over the cable");
+  } else {
+    mdns_resp_restart(usb);
+  }
+  sc_pico_log("usb: https://%s/ over the cable",
+              ip4addr_ntoa(netif_ip4_addr(usb)));
+}
+
 static int32_t get_signal_dbm_or_0_without_a_station(void) {
   int32_t rssi_dbm = 0;
   if(sc_pico_wifi_addressed_station_or_null() == NULL) return 0;
@@ -316,7 +335,7 @@ static void log_status(uint32_t now) {
   logged_ms = now;
   sc_pico_log(
     "status: heap free %u, stack core0 %u/%u core1 %u/%u, "
-    "https %u in use %u waiting, signal %ld dBm",
+    "https %u in use %u waiting, signal %ld dBm, usb %s",
     (unsigned)sc_pico_heap_free_bytes(),
     (unsigned)sc_pico_core0_stack_peak_bytes(),
     (unsigned)SC_PICO_CORE0_STACK_BYTES,
@@ -324,10 +343,13 @@ static void log_status(uint32_t now) {
     (unsigned)SC_PICO_CORE1_STACK_BYTES,
     (unsigned)sc_pico_server_connections_in_use(),
     (unsigned)sc_pico_server_connections_waiting(),
-    (long)get_signal_dbm_or_0_without_a_station());
+    (long)get_signal_dbm_or_0_without_a_station(),
+    sc_pico_usb_net_is_up() ? "up" : "down");
 }
 
 void sc_pico_sancho_setup(void) {
+  if(sc_pico_usb_net_start() != 0)
+    sc_pico_log("usb: the network over the cable did not fully start");
   if(sc_pico_store_open() != 0)
     sc_pico_log("flash below 4 MB: no store, nothing is kept");
   if(sc_pico_flash_open_data_partition(&g_data_flash) != 0)
@@ -426,6 +448,7 @@ bool sc_pico_sancho_poll_is_busy(void) {
   tick_api_watchdog(now);
   publish_queue_changes();
   look_at_station(now);
+  look_at_usb_link();
   log_status(now);
   return is_busy;
 }

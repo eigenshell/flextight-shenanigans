@@ -23,12 +23,24 @@
 #define PACKET_BYTES (IP_HEADER_BYTES + UDP_HEADER_BYTES + BOOTP_BYTES)
 #define DHCP_CLIENT_PORT 68
 #define DHCP_SERVER_PORT 67
+#define OPTION_PAD 0
+#define OPTION_SUBNET_MASK 1
+#define OPTION_ROUTER 3
+#define OPTION_DNS_SERVER 6
+#define OPTION_REQUESTED_ADDRESS 50
 #define OPTION_MESSAGE_TYPE 53
+#define OPTION_SERVER_ID 54
 #define OPTION_END 255
 #define TYPE_DISCOVER 1
 #define TYPE_OFFER 2
+#define TYPE_REQUEST 3
+#define TYPE_ACK 5
+#define ADDRESS_BYTES 4
 #define OP_REPLY 2
 #define IP_PROTOCOL_UDP 17
+#define STATION_NETWORK_BYTE 1
+#define AP_NETWORK_BYTE 4
+#define USB_NETWORK_BYTE 7
 
 typedef struct sent_packets {
   uint32_t count;
@@ -37,15 +49,69 @@ typedef struct sent_packets {
 
 static struct netif ap;
 static struct netif station;
+static struct netif usb;
 static sent_packets sent_on_ap;
 static sent_packets sent_on_station;
+static sent_packets sent_on_usb;
+static sc_pico_dhcp_server ap_server;
+static sc_pico_dhcp_server usb_server;
 
 u32_t sys_now(void) { return 1000; }
+
+static sent_packets* get_sent_on(const struct netif* netif) {
+  if(netif == &ap) return &sent_on_ap;
+  if(netif == &usb) return &sent_on_usb;
+  return &sent_on_station;
+}
+
+static void forget_sent_packets(void) {
+  memset(&sent_on_ap, 0, sizeof sent_on_ap);
+  memset(&sent_on_station, 0, sizeof sent_on_station);
+  memset(&sent_on_usb, 0, sizeof sent_on_usb);
+}
+
+static const uint8_t* get_bootp(const sent_packets* sent) {
+  return sent->last + IP_HEADER_BYTES + UDP_HEADER_BYTES;
+}
+
+static const uint8_t* find_option_or_null(const uint8_t* bootp, uint8_t code) {
+  uint32_t at = BOOTP_OPTIONS;
+  while(at + 1 < BOOTP_BYTES && bootp[at] != OPTION_END) {
+    if(bootp[at] == OPTION_PAD) {
+      at++;
+      continue;
+    }
+    if(bootp[at] == code) return bootp + at;
+    at += 2 + bootp[at + 1];
+  }
+  return NULL;
+}
+
+static bool is_option_address(const uint8_t* option_or_null, uint8_t first,
+                              uint8_t second, uint8_t third, uint8_t fourth) {
+  if(option_or_null == NULL || option_or_null[1] != 4) return false;
+  const uint8_t* value = option_or_null + 2;
+  return value[0] == first &&
+         value[1] == second &&
+         value[2] == third &&
+         value[3] == fourth;
+}
+
+static bool is_offer_in_pool_of(const uint8_t* bootp, uint8_t network_byte) {
+  return bootp[BOOTP_OP] == OP_REPLY &&
+         bootp[BOOTP_OPTIONS] == OPTION_MESSAGE_TYPE &&
+         bootp[BOOTP_OPTIONS + 2] == TYPE_OFFER &&
+         bootp[BOOTP_YIADDR + 0] == 192 &&
+         bootp[BOOTP_YIADDR + 1] == 168 &&
+         bootp[BOOTP_YIADDR + 2] == network_byte &&
+         bootp[BOOTP_YIADDR + 3] >= SC_PICO_DHCP_FIRST_HOST &&
+         bootp[BOOTP_YIADDR + 3] <= SC_PICO_DHCP_LAST_HOST;
+}
 
 static err_t keep_sent_packet(struct netif* netif, struct pbuf* packet,
                               const ip4_addr_t* destination) {
   (void)destination;
-  sent_packets* sent = netif == &ap ? &sent_on_ap : &sent_on_station;
+  sent_packets* sent = get_sent_on(netif);
   sent->count++;
   memset(sent->last, 0, sizeof sent->last);
   pbuf_copy_partial(packet, sent->last, sizeof sent->last, 0);
@@ -74,7 +140,8 @@ static void put_big_endian16(uint8_t* at, uint32_t value) {
   at[1] = (uint8_t)value;
 }
 
-static struct pbuf* make_discover(void) {
+static struct pbuf* make_client_message(const uint8_t* options,
+                                        uint32_t options_length) {
   struct pbuf* packet = pbuf_alloc(PBUF_RAW, PACKET_BYTES, PBUF_RAM);
   CHECK(packet != NULL);
   uint8_t* bytes = packet->payload;
@@ -96,45 +163,119 @@ static struct pbuf* make_discover(void) {
   memcpy(bootp + BOOTP_CHADDR, mac, sizeof mac);
   static const uint8_t cookie[4] = {99, 130, 83, 99};
   memcpy(bootp + BOOTP_COOKIE, cookie, sizeof cookie);
-  bootp[BOOTP_OPTIONS + 0] = OPTION_MESSAGE_TYPE;
-  bootp[BOOTP_OPTIONS + 1] = 1;
-  bootp[BOOTP_OPTIONS + 2] = TYPE_DISCOVER;
-  bootp[BOOTP_OPTIONS + 3] = OPTION_END;
+  memcpy(bootp + BOOTP_OPTIONS, options, options_length);
   return packet;
 }
 
+static struct pbuf* make_discover(void) {
+  static const uint8_t options[] = {OPTION_MESSAGE_TYPE, 1, TYPE_DISCOVER,
+                                    OPTION_END};
+  return make_client_message(options, sizeof options);
+}
+
+static struct pbuf* make_request(const uint8_t requested[ADDRESS_BYTES],
+                                 const uint8_t server[ADDRESS_BYTES]) {
+  uint8_t options[] = {OPTION_MESSAGE_TYPE, 1,
+                       TYPE_REQUEST,        OPTION_REQUESTED_ADDRESS,
+                       ADDRESS_BYTES,       requested[0],
+                       requested[1],        requested[2],
+                       requested[3],        OPTION_SERVER_ID,
+                       ADDRESS_BYTES,       server[0],
+                       server[1],           server[2],
+                       server[3],           OPTION_END};
+  return make_client_message(options, sizeof options);
+}
+
+static void test_ap_and_usb_servers_run_at_once(void) {
+  const bool ap_offers_router_and_dns = true;
+  const bool usb_offers_router_and_dns = false;
+  CHECK(sc_pico_dhcp_start(&ap_server, &ap, ap_offers_router_and_dns) == 0);
+  CHECK(sc_pico_dhcp_start(&usb_server, &usb, usb_offers_router_and_dns) == 0);
+
+  forget_sent_packets();
+  ip4_input(make_discover(), &ap);
+  CHECK(sent_on_ap.count == 1);
+  CHECK(sent_on_usb.count == 0);
+  CHECK(sent_on_station.count == 0);
+  const uint8_t* ap_offer = get_bootp(&sent_on_ap);
+  CHECK(is_offer_in_pool_of(ap_offer, AP_NETWORK_BYTE));
+  CHECK(is_option_address(find_option_or_null(ap_offer, OPTION_ROUTER), 192,
+                          168, AP_NETWORK_BYTE, 1));
+  CHECK(is_option_address(find_option_or_null(ap_offer, OPTION_DNS_SERVER), 192,
+                          168, AP_NETWORK_BYTE, 1));
+
+  forget_sent_packets();
+  ip4_input(make_discover(), &usb);
+  CHECK(sent_on_usb.count == 1);
+  CHECK(sent_on_ap.count == 0);
+  CHECK(sent_on_station.count == 0);
+  CHECK(is_offer_in_pool_of(get_bootp(&sent_on_usb), USB_NETWORK_BYTE));
+}
+
 static void test_a_discover_from_the_station_side_is_dropped_by_the_bind(void) {
-  memset(&sent_on_ap, 0, sizeof sent_on_ap);
-  memset(&sent_on_station, 0, sizeof sent_on_station);
+  forget_sent_packets();
   ip4_input(make_discover(), &station);
   CHECK(sent_on_ap.count == 0);
   CHECK(sent_on_station.count == 0);
+  CHECK(sent_on_usb.count == 0);
 }
 
 static void test_a_discover_on_the_ap_gets_an_offer_on_the_ap(void) {
-  memset(&sent_on_ap, 0, sizeof sent_on_ap);
-  memset(&sent_on_station, 0, sizeof sent_on_station);
+  forget_sent_packets();
   ip4_input(make_discover(), &ap);
   CHECK(sent_on_ap.count == 1);
   CHECK(sent_on_station.count == 0);
-  const uint8_t* bootp = sent_on_ap.last + IP_HEADER_BYTES + UDP_HEADER_BYTES;
-  CHECK(bootp[BOOTP_OP] == OP_REPLY);
-  CHECK(bootp[BOOTP_OPTIONS] == OPTION_MESSAGE_TYPE);
-  CHECK(bootp[BOOTP_OPTIONS + 2] == TYPE_OFFER);
-  CHECK(bootp[BOOTP_YIADDR + 0] == 192);
-  CHECK(bootp[BOOTP_YIADDR + 1] == 168);
-  CHECK(bootp[BOOTP_YIADDR + 2] == 4);
-  CHECK(bootp[BOOTP_YIADDR + 3] >= SC_PICO_DHCP_FIRST_HOST);
-  CHECK(bootp[BOOTP_YIADDR + 3] <= SC_PICO_DHCP_LAST_HOST);
+  CHECK(sent_on_usb.count == 0);
+  CHECK(is_offer_in_pool_of(get_bootp(&sent_on_ap), AP_NETWORK_BYTE));
+}
+
+static void test_usb_offer_has_no_router_and_no_dns(void) {
+  forget_sent_packets();
+  ip4_input(make_discover(), &usb);
+  CHECK(sent_on_usb.count == 1);
+  const uint8_t* offer = get_bootp(&sent_on_usb);
+  CHECK(is_offer_in_pool_of(offer, USB_NETWORK_BYTE));
+  CHECK(find_option_or_null(offer, OPTION_ROUTER) == NULL);
+  CHECK(find_option_or_null(offer, OPTION_DNS_SERVER) == NULL);
+  CHECK(is_option_address(find_option_or_null(offer, OPTION_SUBNET_MASK), 255,
+                          255, 255, 0));
+}
+
+static void test_usb_ack_has_no_router_and_no_dns(void) {
+  forget_sent_packets();
+  ip4_input(make_discover(), &usb);
+  CHECK(sent_on_usb.count == 1);
+  uint8_t offered[ADDRESS_BYTES];
+  memcpy(offered, get_bootp(&sent_on_usb) + BOOTP_YIADDR, sizeof offered);
+  const uint8_t usb_server[ADDRESS_BYTES] = {192, 168, USB_NETWORK_BYTE, 1};
+
+  forget_sent_packets();
+  ip4_input(make_request(offered, usb_server), &usb);
+  CHECK(sent_on_usb.count == 1);
+  CHECK(sent_on_ap.count == 0);
+  CHECK(sent_on_station.count == 0);
+  const uint8_t* ack = get_bootp(&sent_on_usb);
+  CHECK(ack[BOOTP_OP] == OP_REPLY);
+  const uint8_t* type = find_option_or_null(ack, OPTION_MESSAGE_TYPE);
+  CHECK(type != NULL && type[2] == TYPE_ACK);
+  CHECK(memcmp(ack + BOOTP_YIADDR, offered, sizeof offered) == 0);
+  CHECK(find_option_or_null(ack, OPTION_ROUTER) == NULL);
+  CHECK(find_option_or_null(ack, OPTION_DNS_SERVER) == NULL);
+  CHECK(is_option_address(find_option_or_null(ack, OPTION_SUBNET_MASK), 255,
+                          255, 255, 0));
 }
 
 int main(void) {
   lwip_init();
-  add_netif(&station, 1);
-  add_netif(&ap, 4);
-  CHECK(sc_pico_dhcp_start(&ap) == 0);
+  add_netif(&station, STATION_NETWORK_BYTE);
+  add_netif(&ap, AP_NETWORK_BYTE);
+  add_netif(&usb, USB_NETWORK_BYTE);
+  test_ap_and_usb_servers_run_at_once();
   test_a_discover_from_the_station_side_is_dropped_by_the_bind();
   test_a_discover_on_the_ap_gets_an_offer_on_the_ap();
-  sc_pico_dhcp_stop();
+  test_usb_offer_has_no_router_and_no_dns();
+  test_usb_ack_has_no_router_and_no_dns();
+  sc_pico_dhcp_stop(&usb_server);
+  sc_pico_dhcp_stop(&ap_server);
   return TEST_DONE();
 }

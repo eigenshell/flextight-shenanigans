@@ -85,6 +85,7 @@ set(SERVER_SOURCES
   sc_pico_platform.c
   sc_pico_scanner.c
   sc_pico_usb.c
+  sc_pico_usb_net.c
   sc_pico_log.c
   sc_pico_flash.c
   sc_pico_wifi.c
