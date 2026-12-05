@@ -13,7 +13,6 @@
 #include "http.h"
 #include "sc_body.h"
 #include "sc_flash.h"
-#include "sc_queue.h"
 #include "sc_update.h"
 #include "sc_update_psa.h"
 #include "sc_version.h"
@@ -100,10 +99,6 @@ static int32_t slot_program(void* ctx, uint32_t offset, const void* data,
   }
   program_like_flash_by_clearing_bits_only(offset, bytes, length);
   return 0;
-}
-
-static bool is_queue_busy(void* queue_context) {
-  return sc_queue_has_job(queue_context);
 }
 
 static int read_public_key(const char* dir) {
@@ -264,7 +259,7 @@ static void tell_page_update_changed(void* events) {
 }
 
 int update_init(const char* update_folder_outliving_the_run,
-                sc_queue* idle_gate_queue,
+                sc_update_is_busy* is_scanner_busy, void* busy_context,
                 sc_events* events_told_of_each_change) {
   if(read_public_key(update_folder_outliving_the_run) != 0) return -1;
   if(sc_update_psa_init(&g_psa) != 0) {
@@ -287,8 +282,8 @@ int update_init(const char* update_folder_outliving_the_run,
   g_config.verify = sc_update_psa_verify;
   g_config.verify_context = NULL;
   g_config.slot = &g_slot;
-  g_config.is_busy = is_queue_busy;
-  g_config.busy_context = idle_gate_queue;
+  g_config.is_busy = is_scanner_busy;
+  g_config.busy_context = busy_context;
   g_config.on_status_changed_or_null = tell_page_update_changed;
   g_config.status_changed_context = events_told_of_each_change;
   g_update_folder = update_folder_outliving_the_run;

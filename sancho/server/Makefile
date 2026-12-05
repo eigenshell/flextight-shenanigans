@@ -7,7 +7,7 @@ include $(LIBFT)/libft.mk
 SANCHO = ..
 include $(SANCHO)/sources.mk
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c control.c focusmap.c platform.c loop.c tls.c \
+SRC = ftwebd.c http.c task.c control.c platform.c loop.c tls.c \
 	flash_file.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
 	$(SANCHO_APP_SETUP_UNITS))
 TLS_PKG = mbedtls mbedx509 mbedcrypto

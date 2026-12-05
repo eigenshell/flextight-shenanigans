@@ -8,13 +8,12 @@
 
 #include "http.h"
 #include "sc_events.h"
-#include "sc_queue.h"
 #include "sc_update.h"
 
 #define UPDATE_NO_STEP_DUE UINT32_MAX
 
 int update_init(const char* update_folder_outliving_the_run,
-                sc_queue* idle_gate_queue,
+                sc_update_is_busy* is_scanner_busy, void* busy_context,
                 sc_events* events_told_of_each_change);
 
 bool update_is_on(void);

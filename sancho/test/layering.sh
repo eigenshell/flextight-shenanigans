@@ -4,6 +4,7 @@ root=${1:-.}
 components="core posix api setup update app server pico"
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
+headers_of_scan_behaviour="sc_queue.h sc_scan.h sc_window.h"
 component_holding_header() {
   for holding_component in $components; do
     [ -f "$holding_component/$1" ] && { echo $holding_component; return; }
@@ -24,6 +25,7 @@ components_includable_by() {
     server | pico) echo "$1 core api setup update app" ;;
   esac
 }
+is_platform() { case $1 in server | pico) return 0 ;; *) return 1 ;; esac; }
 may_include_libft_science() { case $1 in app | server | pico) return 0 ;; *) return 1 ;; esac; }
 may_include_ftio_beyond_io_scsi() { case $1 in server | pico) return 0 ;; *) return 1 ;; esac; }
 names_sancho_libft_or_ftio_file() {
@@ -124,6 +126,13 @@ for c in $components; do
           echo "layering: $name includes $h (by path)"; bad=1; continue ;;
       esac
       [ "$h" = "$header_made_by_each_build" ] && continue
+      if is_platform $c; then
+        case " $headers_of_scan_behaviour " in
+          *" $h "*)
+            echo "layering: $name includes $h: scan behaviour lives in app/"
+            bad=1; continue ;;
+        esac
+      fi
       hc=$(component_holding_header "$h")
       if [ "$hc" != none ]; then
         case " $(components_includable_by $c) " in

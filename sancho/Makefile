@@ -127,7 +127,14 @@ LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"core/sc_layering_bad.c includes science/ft_dmax_text.h" \
 	"core/sc_layering_bad.c includes io_host.h" \
 	"core/sc_layering_bad.c includes ../api/sc_conn.h (by path)" \
-	"api/sc_layering_bad.c includes setup/sc_setup.h"
+	"api/sc_layering_bad.c includes setup/sc_setup.h" \
+	"app/sc_layering_bad.c includes io_host.h (app: of ftio, io_scsi.h only)" \
+	"app/sc_layering_bad.c includes server/loop.h (app: app core api setup update only)" \
+	"app/sc_layering_bad.c includes pico/sc_pico_store.h (app: app core api setup update only)" \
+	"server/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
+	"server/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
+	"server/sc_layering_bad.c includes sc_window.h: scan behaviour lives in app/" \
+	"pico/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/"
 layering:
 	@sh test/layering.sh
 	@$(call fails_saying_each_line,layering,sh test/layering.sh test/bad_tree,$(LAYERING_BAD))
@@ -217,9 +224,11 @@ CORE_TESTS = core/test/test_window core/test/test_ledger \
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
-	app/test/test_app_microcode
+	app/test/test_app_microcode app/test/test_app
 SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
 SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
+APP_COMMAND_LOG = app/test/test_app_commands.log
+APP_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_LOG=$(APP_COMMAND_LOG)
 TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS)
 
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
@@ -359,6 +368,9 @@ test: $(TESTS) test-setup test-update contract fuzz-replay
 	$(SCANNER_TEST_ENV) ./app/test/test_scanner
 	rm -f $(SCANNER_HANDLE_LOG)
 	$(FAKE_ENV) ./app/test/test_app_microcode
+	rm -f $(APP_COMMAND_LOG)
+	$(APP_TEST_ENV) ./app/test/test_app
+	rm -f $(APP_COMMAND_LOG)
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse
@@ -370,7 +382,7 @@ clean:
 	rm -rf build
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
-		$(SCANNER_HANDLE_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) \
+		$(SCANNER_HANDLE_LOG) $(APP_COMMAND_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) \
 		$(UPDATE_TESTS) $(APP_TESTS) $(FUZZ)
 
 FORCE:

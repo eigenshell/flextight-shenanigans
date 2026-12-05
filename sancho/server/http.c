@@ -30,15 +30,6 @@ void http_fill_request(http_req* filled, const sc_http_request* parsed) {
   filled->body_length_bytes = 0;
 }
 
-int http_check_length(const char* path, uint64_t body_length_bytes) {
-  if(body_length_bytes > HTTP_UPLOAD_BODY_MAX ||
-     (body_length_bytes > HTTP_BODY_MAX_BYTES &&
-      strcmp(path, HTTP_UPLOAD_PATH) != 0)) {
-    return 413;
-  }
-  return 0;
-}
-
 static const char* mime(const char* path) {
   static const char* const map[][2] = {
     {".html", "text/html; charset=utf-8"},

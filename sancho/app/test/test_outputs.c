@@ -1,18 +1,37 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#define _POSIX_C_SOURCE 200809L
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "sc_outputs.h"
+#include "sc_thread.h"
 #include "test/ftest.h"
 
 #define FAKE_LOG_LINES_MAX 8
 #define FAKE_LOG_LINE_BYTES 256
+#define TASK_ID 1
+#define CROP 1
+#define LINE_BYTES 60000
+#define LINES_THAT_FIT_THE_EMPTY_RING 2
+#define CLOCK_READS_WHILE_A_PUSH_BEGINS_TO_WAIT 3
+#define CLOCK_READS_OF_ONE_MORE_WAIT 2
+#define REAL_MS_TO_SEE_THE_PUSH_MOVE_AT_MOST 5000
+#define REAL_MS_PER_LOOK 1
+#define NS_PER_MS 1000000L
+#define IMAGE_WAIT_THE_SCANNER_STILL_TAKES_MS 999
+#define IMAGE_WAIT_THAT_FAILS_THE_SCAN_MS 1001
+#define CALIBRATION_WAIT_THE_SCANNER_STILL_TAKES_MS 1999
+#define CALIBRATION_WAIT_THAT_FAILS_THE_SCAN_MS 2001
 
 static char g_fake_log[FAKE_LOG_LINES_MAX][FAKE_LOG_LINE_BYTES];
 static int g_fake_log_count;
 static sc_events g_events;
 static sc_atomic_flag g_abort;
+static uint32_t g_fake_now_ms;
+static uint32_t g_clock_reads;
 
 static void fake_log(void* context, const char* line_without_newline) {
   (void)context;
@@ -23,13 +42,13 @@ static void fake_log(void* context, const char* line_without_newline) {
   g_fake_log_count++;
 }
 
-static const sc_platform g_fake_platform = {NULL, NULL, NULL, fake_log,
-                                            NULL, NULL, NULL};
+static const sc_platform g_fake_platform = {.log = fake_log};
 
 static void start_outputs(void) {
   sc_outputs_config config;
   memset(&config, 0, sizeof config);
   sc_events_init(&g_events, 1);
+  sc_atomic_flag_clear(&g_abort);
   config.running_scan_abort_flag = &g_abort;
   config.progress_line_events = &g_events;
   config.platform = &g_fake_platform;
@@ -54,8 +73,132 @@ static void test_a_message_of_several_lines_logs_each_line(void) {
   CHECK(strcmp(g_fake_log[1], "two") == 0);
 }
 
+static uint32_t read_fake_clock(void* context) {
+  (void)context;
+  __atomic_add_fetch(&g_clock_reads, 1, __ATOMIC_SEQ_CST);
+  return __atomic_load_n(&g_fake_now_ms, __ATOMIC_SEQ_CST);
+}
+
+static void set_fake_clock(uint32_t now_ms) {
+  __atomic_store_n(&g_fake_now_ms, now_ms, __ATOMIC_SEQ_CST);
+}
+
+static uint32_t count_clock_reads(void) {
+  return __atomic_load_n(&g_clock_reads, __ATOMIC_SEQ_CST);
+}
+
+static void sleep_one_look(void) {
+  struct timespec pause = {0, REAL_MS_PER_LOOK * NS_PER_MS};
+  nanosleep(&pause, NULL);
+}
+
+typedef struct line_pusher {
+  sc_scan_sinks sinks;
+  bool is_calibration;
+  sc_atomic_flag has_returned;
+  uint8_t line[LINE_BYTES];
+} line_pusher;
+
+static void push_one_line(line_pusher* pusher) {
+  sc_line_sink* sink = pusher->is_calibration ? pusher->sinks.calibration_line
+                                              : pusher->sinks.image_line;
+  sink(pusher->sinks.context, pusher->line, sizeof pusher->line);
+}
+
+static void push_one_line_then_say_so(void* argument) {
+  line_pusher* pusher = argument;
+  push_one_line(pusher);
+  sc_atomic_flag_set(&pusher->has_returned);
+}
+
+static bool has_returned_within_the_wait(line_pusher* pusher) {
+  for(uint32_t waited_ms = 0; waited_ms < REAL_MS_TO_SEE_THE_PUSH_MOVE_AT_MOST;
+      waited_ms += REAL_MS_PER_LOOK) {
+    if(sc_atomic_flag_is_set(&pusher->has_returned)) return true;
+    sleep_one_look();
+  }
+  return sc_atomic_flag_is_set(&pusher->has_returned);
+}
+
+static bool is_clock_read(uint32_t reads) {
+  for(uint32_t waited_ms = 0; waited_ms < REAL_MS_TO_SEE_THE_PUSH_MOVE_AT_MOST;
+      waited_ms += REAL_MS_PER_LOOK) {
+    if(count_clock_reads() >= reads) return true;
+    sleep_one_look();
+  }
+  return false;
+}
+
+static bool is_logged_starting(const char* text) {
+  int kept = g_fake_log_count < FAKE_LOG_LINES_MAX ? g_fake_log_count
+                                                   : FAKE_LOG_LINES_MAX;
+  for(int index = 0; index < kept; index++) {
+    if(strncmp(g_fake_log[index], text, strlen(text)) == 0) return true;
+  }
+  return false;
+}
+
+static void open_a_crop_scan(line_pusher* pusher) {
+  sc_task task;
+  memset(&task, 0, sizeof task);
+  task.kind = SC_TASK_SHARE;
+  sc_queue_outputs outputs = sc_outputs_for_queue();
+  CHECK(outputs.open(outputs.context, TASK_ID, &task, CROP, &pusher->sinks) ==
+        0);
+}
+
+static void close_the_crop_scan(void) {
+  sc_queue_outputs outputs = sc_outputs_for_queue();
+  sc_scan_result result;
+  memset(&result, 0, sizeof result);
+  outputs.close(outputs.context, TASK_ID, NULL, CROP, &result, false);
+}
+
+static void fail_after_the_page_lets_the_scanner_wait(
+  bool is_calibration, uint32_t wait_the_scanner_still_takes_ms,
+  uint32_t wait_that_fails_the_scan_ms, const char* failure_logged) {
+  static line_pusher pusher;
+  start_outputs();
+  memset(&pusher, 0, sizeof pusher);
+  pusher.is_calibration = is_calibration;
+  set_fake_clock(0);
+  sc_data_watch(sc_outputs_data_ring(), read_fake_clock, NULL, NULL);
+  open_a_crop_scan(&pusher);
+  for(int line = 0; line < LINES_THAT_FIT_THE_EMPTY_RING; line++) {
+    push_one_line(&pusher);
+  }
+  uint32_t reads_before = count_clock_reads();
+  sc_thread scanner;
+  CHECK(sc_thread_start(&scanner, push_one_line_then_say_so, &pusher) == 0);
+  CHECK(is_clock_read(reads_before + CLOCK_READS_WHILE_A_PUSH_BEGINS_TO_WAIT));
+  set_fake_clock(wait_the_scanner_still_takes_ms);
+  CHECK(is_clock_read(count_clock_reads() + CLOCK_READS_OF_ONE_MORE_WAIT));
+  CHECK(sc_atomic_flag_is_set(&pusher.has_returned) == false);
+  set_fake_clock(wait_that_fails_the_scan_ms);
+  bool has_failed_the_scan = has_returned_within_the_wait(&pusher);
+  CHECK(has_failed_the_scan);
+  if(has_failed_the_scan == false) sc_atomic_flag_set(&g_abort);
+  sc_thread_join(&scanner);
+  CHECK(is_logged_starting(failure_logged));
+  CHECK(sc_data_get_stalls(sc_outputs_data_ring()).longest_ms ==
+        wait_that_fails_the_scan_ms);
+  close_the_crop_scan();
+}
+
+static void test_a_page_that_falls_behind_fails_the_scan_everywhere(void) {
+  fail_after_the_page_lets_the_scanner_wait(
+    false, IMAGE_WAIT_THE_SCANNER_STILL_TAKES_MS,
+    IMAGE_WAIT_THAT_FAILS_THE_SCAN_MS,
+    "data: the page let the scanner wait 1000 ms at record 2: failing");
+  fail_after_the_page_lets_the_scanner_wait(
+    true, CALIBRATION_WAIT_THE_SCANNER_STILL_TAKES_MS,
+    CALIBRATION_WAIT_THAT_FAILS_THE_SCAN_MS,
+    "data: the page let the scanner wait 2000 ms at record 2: failing");
+}
+
 int main(void) {
   test_scanner_message_goes_to_the_platform_log();
   test_a_message_of_several_lines_logs_each_line();
+  test_a_page_that_falls_behind_fails_the_scan_everywhere();
   return TEST_DONE();
 }

@@ -85,7 +85,13 @@ static int32_t keep_nothing(void* context, const char* text, size_t length) {
 }
 
 static const sc_platform FAKE_PLATFORM = {
-  NULL, fake_now, fake_random, fake_log, fake_store, fake_record, fake_page};
+  .now_ms = fake_now,
+  .random = fake_random,
+  .log = fake_log,
+  .store_write_atomically = fake_store,
+  .reply_record_no_store_or_404 = fake_record,
+  .reply_page_or_404 = fake_page,
+};
 
 static void drain_reply(void) {
   while(sc_api_reply_pull(&g_reply, g_reply_bytes, sizeof g_reply_bytes) > 0) {

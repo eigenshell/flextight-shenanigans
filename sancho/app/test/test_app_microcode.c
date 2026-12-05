@@ -58,8 +58,7 @@ static void keep_log_line(void* context, const char* line_without_newline) {
   snprintf(g_log + length, sizeof g_log - length, "%s\n", line_without_newline);
 }
 
-static const sc_platform g_platform = {NULL, NULL, NULL, keep_log_line,
-                                       NULL, NULL, NULL};
+static const sc_platform g_platform = {.log = keep_log_line};
 
 static bool is_logged(const char* line) { return strstr(g_log, line) != NULL; }
 

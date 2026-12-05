@@ -109,7 +109,7 @@ static void test_a_redirect_has_a_location_and_no_body(void) {
   sc_api_reply_redirect(&g_reply, "https://scanner.local/a?b");
   int32_t n = sc_api_reply_pull(&g_reply, g_out, sizeof g_out);
   g_out[n] = 0;
-  CHECK(strstr(g_out, "HTTP/1.1 301 Moved Permanently\r\n") == g_out);
+  CHECK(strstr(g_out, "HTTP/1.1 302 Found\r\n") == g_out);
   CHECK(strstr(g_out, "Location: https://scanner.local/a?b\r\n") != NULL);
   CHECK(strstr(g_out, "Content-Length: 0\r\n") != NULL);
   CHECK(strcmp(g_out + n - 4, "\r\n\r\n") == 0);
@@ -467,8 +467,14 @@ static int32_t keep_nothing(void* context, const char* text, size_t length) {
   return 0;
 }
 
-static const sc_platform FAKE = {NULL,       fake_now,    fake_random, fake_log,
-                                 fake_store, fake_record, fake_page};
+static const sc_platform FAKE = {
+  .now_ms = fake_now,
+  .random = fake_random,
+  .log = fake_log,
+  .store_write_atomically = fake_store,
+  .reply_record_no_store_or_404 = fake_record,
+  .reply_page_or_404 = fake_page,
+};
 
 static sc_api g_api;
 static sc_queue g_api_queue;

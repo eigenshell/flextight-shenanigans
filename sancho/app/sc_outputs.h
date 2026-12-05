@@ -2,6 +2,7 @@
 #ifndef SC_OUTPUTS_H
 #define SC_OUTPUTS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -20,7 +21,6 @@ typedef struct sc_outputs_test_knobs {
 typedef struct sc_outputs_config {
   sc_atomic_flag* running_scan_abort_flag;
   sc_events* progress_line_events;
-  bool is_scan_failed_once_the_page_keeps_the_scanner_waiting;
   const sc_platform* platform;
   sc_outputs_test_knobs test_knobs;
 } sc_outputs_config;
