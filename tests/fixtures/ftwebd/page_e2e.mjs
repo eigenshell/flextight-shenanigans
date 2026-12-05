@@ -216,7 +216,7 @@ async function quiet(quietPastDebouncedSavesMs = 700, max = 60000) {
 
 const STUB_WAKE_LOCK = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
 const COUNTDOWN_NEVER_ENDS = "countdownMs=1e9";
-const MODES_WITHOUT_PEEK = ["peekoff", "slowfolder", "short", "recover"];
+const MODES_WITHOUT_PEEK = ["peekoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff"];
 async function scan(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await cdp("Page.navigate", { url: R().url }, R().sid);
@@ -1352,7 +1352,59 @@ async function broken(out) {
   out.landed = await ev("framesWithDngInLibrary.slice()");
   out.tasks = await ev(tasksNow);
 }
+const KEEP_WHEN_EACH_TASK_RAN = '(()=>{window.ranAtMs={};const apply=qApply;qApply=(q,acts)=>{' +
+  'for(const t of q.tasks||[])if(t.state==="running"&&!(t.id in ranAtMs))ranAtMs[t.id]=Date.now();return apply(q,acts)}})()';
+async function scanFrames1And6() {
+  await ev(COUNTDOWN_NEVER_ENDS);
+  for (const n of [1, 6]) {
+    await pick(n);
+    await key("Enter");
+    await until(decIs(n, "confirmed"), "frame " + n + " confirmed");
+  }
+  for (const n of [2, 3, 4, 5]) {
+    await pick(n);
+    await key("x");
+  }
+  await ev("countdownMs=300");
+  await ev("maybeStart()");
+}
+async function cutnext(out) {
+  await previewEnd();
+  await ev(KEEP_WHEN_EACH_TASK_RAN);
+  await scanFrames1And6();
+  await until('[1,6].every(n=>framesWithDngInLibrary.includes(n)) && [...stripTasksById.values()].filter(j=>j.kind==="share").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "frames 1 and 6 written", 120000);
+  await ev(WR_IDLE);
+  out.ranAtMs = await ev("ranAtMs");
+  out.tasks = await ev(tasksNow);
+  out.landed = await ev("framesWithDngInLibrary.slice()");
+  out.said = await ev(QSW);
+}
+const RETRIES_THAT_MEET_THE_NEXT_TASK_BEFORE_ITS_SCANNER_GIVES_UP = "RETRY.waitsMs=Array(40).fill(250)";
+async function goneunseen(out) {
+  await previewEnd();
+  await ev(RETRIES_THAT_MEET_THE_NEXT_TASK_BEFORE_ITS_SCANNER_GIVES_UP);
+  await scanFrames1And6();
+  await until('[...stripTasksById.values()].filter(j=>j.kind==="share").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "both windows ended", 120000);
+  await ev(WR_IDLE);
+  await until('/frame 1: /.test(' + QSW + ')', "frame 1 said", 30000);
+  out.said = await ev(QSW);
+  out.tasks = await ev(tasksNow);
+}
+const EVENT_STREAM_BACKS_OFF_PAST_THE_30_S_BOUND =
+  'RETRY.waitsMs=Array(40).fill(60000);eventStream.close();eventStream.onerror();fetch("/_proxy/events-backing-off")';
+const THE_PAGE_SAYS_WHY_BEFORE_ITS_30_S_BOUND_MS = 25000;
+async function gonebackoff(out) {
+  await previewEnd();
+  await ev(RETRIES_THAT_MEET_THE_NEXT_TASK_BEFORE_ITS_SCANNER_GIVES_UP);
+  await scanFrames1And6();
+  await until('[...stripTasksById.values()].some(j=>j.kind==="share"&&j.td&&j.td.retry)', "frame 1 retries its data", 120000);
+  await ev(EVENT_STREAM_BACKS_OFF_PAST_THE_30_S_BOUND);
+  await until('/frame 1: /.test(' + QSW + ')', "frame 1 said", THE_PAGE_SAYS_WHY_BEFORE_ITS_30_S_BOUND_MS);
+  out.said = await ev(QSW);
+  out.tasks = await ev(tasksNow);
+}
 const KEEP_EACH_WRITER_STATUS = 'window.qswSeen=[];setInterval(()=>{const q=document.getElementById("qsw"),t=q&&q.textContent;if(t&&qswSeen[qswSeen.length-1]!==t)qswSeen.push(t)},20)';
+const KEEP_EACH_STATUS = '(()=>{window.stSeen=[];const said=st;st=(m,err)=>(stSeen.push(m),said(m,err))})()';
 const writing = (n) => '/writing \\S+\\/' + String(n).padStart(2, "0") + '\\.dng [1-9]\\d* %/.test(' + QSW + ')';
 async function recover(out) {
   await previewEnd();
@@ -1367,6 +1419,7 @@ async function recover(out) {
   out.before = { tasks: await ev(tasksNow), job: await ev("openScan.job") };
   await reload(R().sid, "prompt");
   await ev(KEEP_EACH_WRITER_STATUS);
+  await ev(KEEP_EACH_STATUS);
   releaseGatedStream();
   await until('!document.getElementById("alw").hidden', "the folder asked", 30000);
   await sleep(1500);
@@ -1376,7 +1429,9 @@ async function recover(out) {
   await until('typeof framesWithDngInLibrary === "object" && framesWithDngInLibrary.includes(6) && [...stripTasksById.values()].some(j=>j.kind==="share") && [...stripTasksById.values()].every(j=>j.closed)', "frame 6 written after the reload", 120000);
   await ev(WR_IDLE);
   await scanNow();
+  await until("qswSeen[qswSeen.length - 1] === " + QSW, "the writer status sampled", 5000);
   out.qswSeen = await ev("qswSeen");
+  out.stSeen = await ev("stSeen");
   out.after = { tasks: await ev(tasksNow), files: await ev(LIB_NAMES),
                 ledger: await ev('api("/api/ledger")'),
                 calls: await ev("Object.keys(window.__calls).sort()"),
@@ -1837,7 +1892,7 @@ async function landing(out) {
   await look(out.look = {});
 }
 
-const MODES = { dustpv, full, replay, reopen, batch, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken };
+const MODES = { dustpv, full, replay, reopen, batch, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
   if (!["landing", "library", "libviewer"].includes(R().mode))
     await scan(out);

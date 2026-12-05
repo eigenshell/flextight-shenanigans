@@ -38,6 +38,36 @@ SD.onRetryStateChange = async (td) => {
     st(what(j) + ": " + why + "; stopping it failed: " + e.message, 1);
   }
 };
+const A_TASKS_END_REACHES_THE_PAGE_WITHIN_MS = 30000;
+const streamsTaskInTheLastSnapshot = (o) =>
+  (lastQ.boot || 0) === o.boot && lastQ.tasks.find((x) => x.id === o.id);
+SD.whyTheServerFailedTask = (o) => {
+  const t = streamsTaskInTheLastSnapshot(o);
+  return t && t.state === "failed" ? t.reason || "failed" : "";
+};
+const reconnectTheEventStreamWaitingOutItsBackoffNowTheBoxAnswered = () => {
+  if (eventStream && eventSourceGaveUpReconnecting(eventStream)) watchQ();
+};
+SD.whenTheServerSaysTheTaskEnded = (o) =>
+  new Promise((y) => {
+    const said = () => {
+      const t = streamsTaskInTheLastSnapshot(o);
+      return !t || ended(t.state);
+    };
+    if (said()) return y();
+    reconnectTheEventStreamWaitingOutItsBackoffNowTheBoxAnswered();
+    let stopWaiting = null;
+    const over = () => {
+        removeEventListener(SANCHO_STATE_HANDLED, check);
+        stopWaiting();
+        y();
+      },
+      check = () => {
+        if (said()) over();
+      };
+    addEventListener(SANCHO_STATE_HANDLED, check);
+    stopWaiting = clockAfter(A_TASKS_END_REACHES_THE_PAGE_WITHIN_MS, over);
+  });
 SD.onSpoolHeldByOtherTab = (td) => {
   const j = dsTask(td);
   st((j ? what(j) + ": " : "") + "its scan data is open in another tab of this browser: " +

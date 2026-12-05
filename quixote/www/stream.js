@@ -93,13 +93,37 @@ function sdWorker() {
       else runsPerSpool.delete(spoolPath);
     }
   };
-  let turn = Promise.resolve();
-  const takeSocketTurn = () => {
-      let free;
-      const mine = new Promise((y) => (free = y)),
-        before = turn;
-      turn = before.then(() => mine);
-      return before.then(() => free);
+  const waitingForTheSocket = [];
+  let socketHolder = null,
+    socketRequests = 0;
+  const handTheSocketToTheOldestWaiting = () => {
+      if (socketHolder || !waitingForTheSocket.length) return;
+      waitingForTheSocket.sort((a, b) => a.o.socketOrder - b.o.socketOrder);
+      const next = waitingForTheSocket.shift();
+      socketHolder = next.o;
+      socketHolder.gotOnThisSocket = 0;
+      next.y();
+    },
+    yieldTheSocketOf = (h) => {
+      try {
+        h.yieldSocket();
+      } catch (e) {
+        console.error(e);
+      }
+    },
+    takeSocketTurn = (o) =>
+      new Promise((y) => {
+        if (!o.socketOrder) o.socketOrder = ++socketRequests;
+        const h = socketHolder,
+          newerSocketTheScannerCannotFeedBeforeThisTasksRest =
+            h && h.socketOrder > o.socketOrder && !h.gotOnThisSocket;
+        if (newerSocketTheScannerCannotFeedBeforeThisTasksRest) yieldTheSocketOf(h);
+        waitingForTheSocket.push({ o, y });
+        handTheSocketToTheOldestWaiting();
+      }),
+    freeSocketTurn = () => {
+      socketHolder = null;
+      handTheSocketToTheOldestWaiting();
     },
     sockUrl = () =>
       (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/data";
@@ -123,6 +147,11 @@ function sdWorker() {
     } else if (m.op === "ret") {
       const o = runs.get(m.k);
       if (o) o.ret(m.n);
+    } else if (m.op === "now") {
+      const o = runs.get(m.k);
+      if (!o) return;
+      o.skipTheNextRetryWait = 1;
+      if (o.wake) o.wake();
     } else if (m.op === "rm") {
       runOwningSpool(m.strip + "/" + m.name, 0, () => rm(m)).catch(() => {});
     }
@@ -138,7 +167,8 @@ function sdWorker() {
   }
   async function run(m) {
     if (closedBeforeRun.delete(m.k)) return;
-    const o = { stop: 0, ab: null, wake: null, feed: null, ret: null, ack: null, drained: null },
+    const o = { stop: 0, ab: null, wake: null, feed: null, ret: null, ack: null, drained: null,
+                socketOrder: 0, gotOnThisSocket: 0, yielded: 0, yieldSocket: null, skipTheNextRetryWait: 0 },
       k = m.k;
     runs.set(k, o);
     let syncHandle = null,
@@ -310,8 +340,7 @@ function sdWorker() {
       const pull = () =>
         new Promise((done) => {
           const s = new WebSocket(sockUrl());
-          let got = 0,
-            turnT = 0;
+          let turnT = 0;
           s.binaryType = "arraybuffer";
           const settle = () => {
             turnT = 0;
@@ -345,12 +374,13 @@ function sdWorker() {
               i = dv.getUint32(1, true),
               n = dv.getUint32(5, true);
             if (i < next || v.length !== REC_HEADER_BYTES + n) return;
-            if (i > next) gap = 1;
+            const theServersReasonFollowsTheRecordsItDropped = t === REC.ERROR;
+            if (i > next && !theServersReasonFollowsTheRecordsItDropped) gap = 1;
             else {
               syncHandle.write(v, { at: good });
               good += v.length;
               next = i + 1;
-              got++;
+              o.gotOnThisSocket++;
               give(t, i, v.subarray(REC_HEADER_BYTES), good - n, 1);
             }
             if (!turnT) turnT = nextTurn(settle);
@@ -363,47 +393,60 @@ function sdWorker() {
             s.onmessage = s.onclose = null;
             o.ab = null;
             o.ack = null;
-            done({ code, why, got });
+            done({ code, why, got: o.gotOnThisSocket });
           };
           o.ab = { abort: () => (s.close(1000), endOnceAndFreeTheFileWithoutTheCloseHandshake(1000, "closed")) };
           s.onclose = (e) => endOnceAndFreeTheFileWithoutTheCloseHandshake(e.code, e.reason || "closed (" + e.code + ")");
         });
       if (!ended && m.live && m.id) {
-        const waits = m.retry,
-          free = await takeSocketTurn();
-        try {
-          for (let tries = 0; !o.stop && !ended; ) {
-            const r = await pull();
-            if (o.stop || ended) break;
-            if (gap) {
-              say("gone", { gap: next });
-              break;
-            }
-            if (r.code === SOCKET_CLOSE_RECORDS_GONE) {
-              say("gone", { status: r.code - 4000 });
-              break;
-            }
-            if (r.got) {
-              if (tries) say("resumed");
-              tries = 0;
-            }
-            if (tries >= waits.length) {
-              say("lost", {
-                out: 1,
-                m: "data stream lost at " + (good / 1048576).toFixed(0) + " MB after " +
-                  tries + " retries: " + r.why,
-              });
-              break;
-            }
-            const w = retryPause(tries, waits);
-            tries++;
-            say("retry", { n: tries, of: waits.length, ms: retryWaitMs(tries - 1, waits), why: r.why });
-            o.wake = w.wake;
-            await w.p;
-            o.wake = null;
+        const waits = m.retry;
+        o.yieldSocket = () => {
+          o.yielded = 1;
+          if (o.ab) o.ab.abort();
+        };
+        for (let tries = 0; !o.stop && !ended; ) {
+          await takeSocketTurn(o);
+          let r = null;
+          try {
+            if (!o.stop && !ended && !o.yielded) r = await pull();
+          } finally {
+            freeSocketTurn();
           }
-        } finally {
-          free();
+          if (o.stop || ended) break;
+          if (gap) {
+            say("gone", { gap: next });
+            break;
+          }
+          if (o.yielded) {
+            o.yielded = 0;
+            continue;
+          }
+          if (r.code === SOCKET_CLOSE_RECORDS_GONE) {
+            say("gone", { status: r.code - 4000 });
+            break;
+          }
+          if (r.got) {
+            if (tries) say("resumed");
+            tries = 0;
+          }
+          if (tries >= waits.length) {
+            say("lost", {
+              out: 1,
+              m: "data stream lost at " + (good / 1048576).toFixed(0) + " MB after " +
+                tries + " retries: " + r.why,
+            });
+            break;
+          }
+          const w = retryPause(tries, waits);
+          tries++;
+          say("retry", { n: tries, of: waits.length, ms: retryWaitMs(tries - 1, waits), why: r.why });
+          o.wake = () => {
+            o.skipTheNextRetryWait = 0;
+            w.wake();
+          };
+          if (o.skipTheNextRetryWait) o.wake();
+          await w.p;
+          o.wake = null;
         }
       }
       if (!o.stop) say("close", { ended });
@@ -489,6 +532,7 @@ function sdPage() {
       this.cancelled = 0;
       this.done = new Promise((y) => (this.y = y));
       this.heldUntilOffsets = null;
+      this.waitsForTheServersWord = 0;
     }
     emit(ev) {
       for (const f of this.ls) this.q = this.q.then(() => f(ev)).catch((e) =>
@@ -524,7 +568,7 @@ function sdPage() {
     }
     msg(d) {
       const goesOnPastEnd = d.blk || d.last || d.ev === "spool";
-      if (this.state === "done" && !goesOnPastEnd) return;
+      if ((this.state === "done" || this.waitsForTheServersWord) && !goesOnPastEnd) return;
       if (this.heldUntilOffsets) return void this.heldUntilOffsets.push(d);
       if (d.blk) this.emit({ ev: "blk", b: new Uint8Array(d.blk) });
       else if (d.last) this.emit({ ev: "blkEnd" });
@@ -545,7 +589,7 @@ function sdPage() {
         }
       } else if (d.ev === "missing") this.fin(0, SD_MISSING);
       else if (d.ev === "gone")
-        this.fin(0, Object.keys(this.parts).length ? SD_TORN : SD_MISSING);
+        this.failOnceTheServerSaysItsTaskEnded(Object.keys(this.parts).length ? SD_TORN : SD_MISSING);
       else if (d.ev === "err") this.fin(0, "scan data: " + d.m);
       else if (d.ev === "held") {
         if (SD.onSpoolHeldByOtherTab) SD.onSpoolHeldByOtherTab(this);
@@ -562,7 +606,17 @@ function sdPage() {
         this.fin(0, d.m);
         if (SD.onRetryStateChange) SD.onRetryStateChange(this);
       }
-      else if (d.ev === "close") this.fin(0, SD_TORN);
+      else if (d.ev === "close") this.fin(0, this.whyTheServerFailedItOr(SD_TORN));
+    }
+    whyTheServerFailedItOr(whyThisBrowserSees) {
+      return (SD.whyTheServerFailedTask && SD.whyTheServerFailedTask(this.options)) || whyThisBrowserSees;
+    }
+    failOnceTheServerSaysItsTaskEnded(whyThisBrowserSees) {
+      this.waitsForTheServersWord = 1;
+      const said = SD.whenTheServerSaysTheTaskEnded
+        ? SD.whenTheServerSaysTheTaskEnded(this.options)
+        : Promise.resolve();
+      said.then(() => this.fin(0, this.whyTheServerFailedItOr(whyThisBrowserSees)));
     }
     rec(r) {
       const b = new Uint8Array(r.b);
@@ -688,10 +742,10 @@ function sdPage() {
       const p = td.parts[k];
       return td.ok && p && p.raw ? { p, td } : { m: td.why || SD_TORN, td };
     },
-    drop(td) {
+    drop(td, why = "closed") {
       const was = td.retry;
       td.retry = null;
-      td.fin(0, "closed");
+      td.fin(0, why);
       const key = td.options.strip + "/" + td.options.name;
       if (byName.get(key) === td) byName.delete(key);
       byK.delete(td.k);
@@ -700,15 +754,22 @@ function sdPage() {
       IO.postMessage({ op: "close", k: td.k });
       if (was && SD.onRetryStateChange) SD.onRetryStateChange(td);
     },
+    stop(td, why) {
+      if (td.state === "done") return;
+      td.retry = null;
+      IO.postMessage({ op: "close", k: td.k });
+      td.fin(0, why);
+      if (SD.onRetryStateChange) SD.onRetryStateChange(td);
+    },
     cancel(td) {
       if (td.state === "done") return;
       td.cancelled = 1;
-      td.retry = null;
-      IO.postMessage({ op: "close", k: td.k });
-      td.fin(0, "data stream cancelled");
-      if (SD.onRetryStateChange) SD.onRetryStateChange(td);
+      SD.stop(td, "data stream cancelled");
     },
+    pullTheRestNow: (td) => IO.postMessage({ op: "now", k: td.k }),
     onRetryStateChange: null,
+    whyTheServerFailedTask: null,
+    whenTheServerSaysTheTaskEnded: null,
     feed: (td, isFeeding) => IO.postMessage({ op: "feed", k: td.k, on: isFeeding ? 1 : 0 }),
     ret: (td, bytesInFolder) => IO.postMessage({ op: "ret", k: td.k, n: bytesInFolder }),
     remove: (strip, name) => IO.postMessage({ op: "rm", strip, name }),
