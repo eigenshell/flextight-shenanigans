@@ -65,8 +65,7 @@ CORE_OBJ_PLAIN = $(call checked,$(CORE_OBJ))
 API_OBJ_PLAIN = $(call checked,$(API:.c=.o))
 POSIX_OBJ_PLAIN = $(call checked,$(POSIX:.c=.o))
 SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
-	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o \
-	setup/sc_microcode_page.o)
+	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o)
 UPDATE_OBJ_PLAIN = $(call checked,$(SANCHO_UPDATE_UNITS:.c=.o) \
 	$(SANCHO_UPDATE_PSA_UNITS:.c=.o))
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
@@ -130,7 +129,7 @@ DRY_RUN = $(MAKE) -n -s --no-print-directory
 BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	api: $(API) $(API_TESTS:=.c) $(API_FUZZ:=.c) \
 	setup: $(SANCHO_SETUP_UNITS) $(SANCHO_MICROCODE_UNITS) \
-	$(SETUP_TESTS:=.c) $(MICROCODE_TESTS:=.c) $(SETUP_FUZZ:=.c) \
+	$(SETUP_TESTS:=.c) $(SETUP_FUZZ:=.c) \
 	update: $(SANCHO_UPDATE_UNITS) $(SANCHO_UPDATE_PSA_UNITS) \
 	$(UPDATE_TESTS:=.c) \
 	server: $$($(MAKE) -s --no-print-directory -C server units) \
@@ -239,31 +238,10 @@ $(PORTAL_PAGE): setup/portal/setup.html setup/portal/embed.py
 $(SETUP_TESTS): %: %.c $(SANCHO_SETUP_UNITS) $(SETUP_HEADERS) $(PORTAL_PAGE)
 	$(CC) $(CFLAGS) $(SETUP_INC) -o $@ $< $(SANCHO_SETUP_UNITS) $(PORTAL_PAGE)
 
-MICROCODE_PAGE = setup/portal/sc_microcode_page.c
-MICROCODE_LIBFT = $(LIBFT)/core/ft_sha256.c $(LIBFT)/core/ft_microcode.c
-MICROCODE_HEADERS = core/sc_flash.h setup/sc_record.h setup/sc_setup.h \
-	setup/sc_microcode.h setup/sc_microcode_store.h \
-	setup/sc_microcode_page.h setup/test/flash_ram.h \
-	$(LIBFT)/core/ft_microcode.h $(LIBFT)/core/ft_sha256.h \
-	$(LIBFT)/test/ftest.h
-
-$(MICROCODE_PAGE): setup/portal/microcode.html setup/portal/embed.py
-	python3 setup/portal/embed.py setup/portal/microcode.html $@ \
-		sc_microcode_page_gzip sc_microcode_page.h
-
-MICROCODE_TESTS = setup/test/test_microcode
-$(MICROCODE_TESTS): %: %.c \
-		$(SANCHO_MICROCODE_UNITS) setup/sc_record.c $(MICROCODE_LIBFT) \
-		$(MICROCODE_HEADERS) $(MICROCODE_PAGE)
-	$(CC) $(CFLAGS) $(SETUP_INC) -I$(LIBFT)/core -o $@ $< \
-		$(SANCHO_MICROCODE_UNITS) setup/sc_record.c $(MICROCODE_LIBFT) \
-		$(MICROCODE_PAGE)
-
-test-setup: $(SETUP_TESTS) $(MICROCODE_TESTS)
+test-setup: $(SETUP_TESTS)
 	./setup/test/test_record
 	./setup/test/test_config
 	./setup/test/test_setup
-	./setup/test/test_microcode
 
 PSA_CFLAGS = $(shell pkg-config --cflags mbedcrypto 2>/dev/null)
 PSA_LIBS = $(shell pkg-config --libs mbedcrypto 2>/dev/null || \
@@ -356,8 +334,8 @@ clean:
 	rm -rf build
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
-		$(SETUP_TESTS) $(PORTAL_PAGE) $(MICROCODE_TESTS) \
-		$(MICROCODE_PAGE) $(UPDATE_TESTS) $(FUZZ)
+		$(SETUP_TESTS) $(PORTAL_PAGE) \
+		$(UPDATE_TESTS) $(FUZZ)
 
 FORCE:
 .PHONY: prefix all check-core contract purity-core layering built test test-setup \

@@ -26,9 +26,6 @@ set(SANCHO_INCLUDE_DIRS
   ${SANCHO_DIR}/setup
 )
 
-set(LIBFT_CORE_DIR "${SANCHO_DIR}/../libft/core" CACHE PATH
-  "libft/core/ (ft_sha256.c, ft_microcode.c, ft_upload.c, ft_bus_watchdog.c)")
-
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(PORTAL_PAGE_C "${CMAKE_CURRENT_BINARY_DIR}/sc_portal_page.c")
 add_custom_command(
@@ -38,16 +35,6 @@ add_custom_command(
   DEPENDS ${SANCHO_DIR}/setup/portal/embed.py
           ${SANCHO_DIR}/setup/portal/setup.html
   COMMENT "Gzipping the Wi-Fi setup portal page"
-)
-set(MICROCODE_PAGE_C "${CMAKE_CURRENT_BINARY_DIR}/sc_microcode_page.c")
-add_custom_command(
-  OUTPUT ${MICROCODE_PAGE_C}
-  COMMAND ${Python3_EXECUTABLE} ${SANCHO_DIR}/setup/portal/embed.py
-          ${SANCHO_DIR}/setup/portal/microcode.html ${MICROCODE_PAGE_C}
-          sc_microcode_page_gzip sc_microcode_page.h
-  DEPENDS ${SANCHO_DIR}/setup/portal/embed.py
-          ${SANCHO_DIR}/setup/portal/microcode.html
-  COMMENT "Gzipping the microcode page"
 )
 
 set(SC_VERSION_H "${CMAKE_CURRENT_BINARY_DIR}/sc_version.h")
@@ -64,78 +51,6 @@ add_custom_target(sancho_build_day
   BYPRODUCTS ${SC_BUILD_DAY_H}
   COMMENT "Stamping the build day from git"
 )
-
-set(SANCHO_PICO_SOURCES
-  sc_pico_main.c
-  sc_pico_bridge.c
-  sc_pico_buffer.c
-  sc_pico_usb.c
-  sc_pico_log.c
-  sc_pico_flash.c
-  sc_pico_wifi.c
-  sc_pico_dhcp.c
-  sc_pico_dns.c
-  sc_pico_http.c
-  sc_pico_scsi.c
-  sc_pico_scsi_bus.c
-  sc_pico_microcode.c
-  io_scsi_pico.c
-)
-set(SANCHO_CORE_SOURCES
-  ${SANCHO_DIR}/setup/sc_setup.c
-  ${SANCHO_DIR}/setup/sc_config.c
-  ${SANCHO_DIR}/setup/sc_record.c
-  ${SANCHO_DIR}/setup/sc_microcode.c
-  ${SANCHO_DIR}/setup/sc_microcode_store.c
-  ${SANCHO_DIR}/core/sc_firmware.c
-  ${SANCHO_DIR}/core/sc_commands.c
-  ${SANCHO_DIR}/core/sc_connect.c
-  ${SANCHO_DIR}/core/sc_message.c
-)
-set(LIBFT_SOURCES
-  ${LIBFT_CORE_DIR}/ft.c
-  ${LIBFT_CORE_DIR}/ft_format.c
-  ${LIBFT_CORE_DIR}/ft_decimal.c
-  ${LIBFT_CORE_DIR}/ft_sha256.c
-  ${LIBFT_CORE_DIR}/ft_microcode.c
-  ${LIBFT_CORE_DIR}/ft_upload.c
-  ${LIBFT_CORE_DIR}/ft_bus_watchdog.c
-)
-
-add_executable(sancho_pico_bridge
-  ${SANCHO_PICO_SOURCES}
-  ${SANCHO_CORE_SOURCES}
-  ${LIBFT_SOURCES}
-  ${PORTAL_PAGE_C}
-  ${MICROCODE_PAGE_C}
-)
-add_dependencies(sancho_pico_bridge sancho_version)
-target_include_directories(sancho_pico_bridge PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_CURRENT_BINARY_DIR}
-  ${SANCHO_INCLUDE_DIRS}
-  ${SANCHO_DIR}/../ftio
-  ${LIBFT_CORE_DIR}
-)
-target_compile_definitions(sancho_pico_bridge PRIVATE
-  PICO_FLASH_ASSUME_CORE1_SAFE=1
-  PICO_STACK_SIZE=0x1000
-  SC_SAY_TEXT_ON_THE_STACK_BYTES_LONGER_IS_CUT=1024
-)
-target_link_libraries(sancho_pico_bridge PRIVATE
-  pico_stdlib
-  pico_cyw43_arch_lwip_poll
-  pico_sha256
-  pico_rand
-  pico_unique_id
-  pico_flash
-  hardware_flash
-  hardware_watchdog
-  tinyusb_device
-)
-pico_enable_stdio_uart(sancho_pico_bridge 0)
-pico_enable_stdio_usb(sancho_pico_bridge 0)
-pico_add_extra_outputs(sancho_pico_bridge)
 
 set(PAGE_DIR "${SANCHO_DIR}/../quixote/www" CACHE PATH
   "the page's files, embedded gzipped into the server firmware")
@@ -264,7 +179,6 @@ target_include_directories(sancho_pico PRIVATE
   ${LIBFT_DIR}/science
 )
 target_compile_definitions(sancho_pico PRIVATE
-  SC_PICO_SERVER=1
   SC_THREAD_PICO=1
   SC_CONN_IN_BYTES=1024
   SC_CONN_OUT_BYTES=4096
@@ -298,8 +212,7 @@ add_custom_command(TARGET sancho_pico POST_BUILD
   VERBATIM
 )
 
-set_source_files_properties(${SANCHO_PICO_SOURCES} ${SANCHO_CORE_SOURCES}
-  ${LIBFT_SOURCES} ${SERVER_SOURCES} ${SERVER_SANCHO_SOURCES}
+set_source_files_properties(${SERVER_SOURCES} ${SERVER_SANCHO_SOURCES}
   ${SERVER_LIBFT_SOURCES}
   PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )

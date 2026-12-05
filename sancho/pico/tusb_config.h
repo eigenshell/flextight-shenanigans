@@ -16,13 +16,8 @@
 #define CFG_TUD_MIDI 0
 #define CFG_TUD_VENDOR 0
 
-#ifdef SC_PICO_SERVER
 #define CFG_TUD_CDC_RX_BUFSIZE 64
 #define CFG_TUD_CDC_TX_BUFSIZE 512
-#else
-#define CFG_TUD_CDC_RX_BUFSIZE 4096
-#define CFG_TUD_CDC_TX_BUFSIZE 4096
-#endif
 #define CFG_TUD_CDC_EP_BUFSIZE 64
 
 #endif
