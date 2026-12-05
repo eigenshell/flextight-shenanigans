@@ -233,6 +233,45 @@ static void test_full_ring_holds_the_pusher_until_an_ack_or_abort(void) {
   sc_data_destroy(&g_data);
 }
 
+static uint32_t g_ticking_now_ms;
+
+static uint32_t clock_moving_ten_ms_per_look(void* context) {
+  (void)context;
+  g_ticking_now_ms += 10;
+  return g_ticking_now_ms;
+}
+
+static void test_full_ring_gives_up_after_the_wait_limit_and_counts_it(void) {
+  enum { GIVE_UP_AFTER_MS = 40, IN_THE_RING = 2 };
+  sc_data_init(&g_data);
+  sc_data_watch(&g_data, clock_moving_ten_ms_per_look, NULL, NULL);
+  CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
+  memset(g_record, 0, sizeof g_record);
+  int64_t pushed = 0;
+  while(SC_DATA_RING_BYTES -
+          (size_t)pushed * (SC_DATA_HEAD_BYTES + WIDEST_LINE_BYTES) >=
+        SC_DATA_HEAD_BYTES + WIDEST_LINE_BYTES) {
+    CHECK(sc_data_push_or_give_up(&g_data, 1, SC_DATA_IMAGE, g_record,
+                                  WIDEST_LINE_BYTES, NULL,
+                                  GIVE_UP_AFTER_MS) == pushed);
+    pushed++;
+  }
+  CHECK(pushed == IN_THE_RING);
+  uint32_t stalls_before = sc_data_get_stalls(&g_data).count;
+  CHECK(sc_data_push_or_give_up(&g_data, 1, SC_DATA_IMAGE, g_record,
+                                WIDEST_LINE_BYTES, NULL,
+                                GIVE_UP_AFTER_MS) == SC_DATA_PUSH_GAVE_UP);
+  sc_data_stalls stalls = sc_data_get_stalls(&g_data);
+  CHECK(stalls.count == stalls_before + 1);
+  CHECK(stalls.longest_ms >= GIVE_UP_AFTER_MS);
+  CHECK(sc_data_ack(&g_data, 1, 1));
+  CHECK(sc_data_push_or_give_up(&g_data, 1, SC_DATA_IMAGE, g_record,
+                                WIDEST_LINE_BYTES, NULL,
+                                GIVE_UP_AFTER_MS) == pushed);
+  sc_data_close(&g_data, 1);
+  sc_data_destroy(&g_data);
+}
+
 static void check_failed_task_leaves_only_its_error(void) {
   uint32_t reader = sc_data_attach(&g_data, 1, 0);
   uint32_t cursor = 0, index, length;
@@ -519,6 +558,7 @@ int main(void) {
   test_reconnect_after_ack_resumes_without_loss_or_duplicate();
   test_widest_lines_wrap_the_ring_whole_two_at_a_time();
   test_full_ring_holds_the_pusher_until_an_ack_or_abort();
+  test_full_ring_gives_up_after_the_wait_limit_and_counts_it();
   test_failed_task_and_the_next_one();
   test_begin_hands_back_the_index_the_tasks_next_record_takes();
   test_two_pushers_each_get_their_own_records_index();
