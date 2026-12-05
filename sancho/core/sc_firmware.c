@@ -7,7 +7,6 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ft_bus_watchdog.h"
 #include "ft_upload.h"
 #include "io_scsi.h"
 #include "sc_commands.h"
@@ -118,25 +117,9 @@ static void read_loader_page_d800_before_chunks_as_flexcolor_does(
          response < 0 ? io_describe_last_failure(response) : "ok");
 }
 
-static void say_whether_the_bus_watchdog_rides_along(
-  bool is_bus_watchdog_added, const sc_message_target* message) {
-  if(is_bus_watchdog_added) {
-    sc_say(message, SC_MESSAGE_OUT,
-           "bus watchdog: added (back to the loader after %u ticks holding "
-           "the bus without a SCSI interrupt)\n",
-           FT_BUS_WATCHDOG_TICKS_HOLDING_THE_BUS_WITHOUT_A_SCSI_INTERRUPT);
-  } else {
-    sc_say(message, SC_MESSAGE_OUT,
-           "bus watchdog: not added (image differs from M333 where it "
-           "hooks in)\n");
-  }
-}
-
 static int32_t send_chunks_or_fail_before_any_trailer(
   io_scanner_handle loader, const uint8_t* image, uint8_t* packet,
   size_t packet_size, const sc_message_target* message) {
-  bool is_bus_watchdog_added = ft_can_add_bus_watchdog(image);
-  say_whether_the_bus_watchdog_rides_along(is_bus_watchdog_added, message);
   for(uint32_t i = 0; i < FT_UPLOAD_CHUNK_COUNT; i++) {
     const uint8_t* code = image + (size_t)i * FT_UPLOAD_CHUNK_BYTES;
     uint8_t command[10];
@@ -146,9 +129,6 @@ static int32_t send_chunks_or_fail_before_any_trailer(
     if(length < 0) {
       sc_say(message, SC_MESSAGE_ERROR, "%s\n", error.message);
       return -1;
-    }
-    if(is_bus_watchdog_added) {
-      ft_add_bus_watchdog_to_chunk(image, i, packet + CHUNK_HEADER_BYTES);
     }
     int32_t response =
       io_send_command(loader, command, 10, IO_TO_DEVICE, packet,
