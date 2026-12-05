@@ -1,6 +1,7 @@
 {
   "comparisons": [
-    {"feature": "Dust removal", "title": "Frame 6", "left": {"label": "Dust removal off", "image": "/_blob/566bc565ec61e64574b183481ced42a3"}, "right": {"label": "Dust removal on", "image": "/_blob/0c11067379432192e908f3e92eabd9aa"}, "what": ""},
+    {"feature": "Dust removal", "title": "Footbridge", "left": {"label": "Dust removal off", "image": "/_blob/0472b5df3f08b03f2af8d565a1c152ad"}, "right": {"label": "Dust removal on", "image": "/_blob/2eacf5b7df0e0ba3e05bbae35dfde461"}, "what": ""},
+    {"feature": "Dust removal", "title": "River bend", "left": {"label": "Dust removal off", "image": "/_blob/67c4460ffb664b02cd5d48eb1317a021"}, "right": {"label": "Dust removal on", "image": "/_blob/935544d68f52b34dc344a7748b84bbb9"}, "what": ""},
     {"feature": "Noise reduction", "title": "Example frame", "left": {"label": "Noise reduction off", "image": null}, "right": {"label": "Noise reduction on", "image": null}, "what": ""}
   ]
 }
