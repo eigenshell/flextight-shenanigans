@@ -161,10 +161,11 @@ static int32_t open_output(void* context, uint32_t id, const sc_task* task,
 }
 
 static void (*g_run_once_during_next_close)(void);
+static uint32_t g_closes_left_that_drop_the_page_fell_behind;
 
-static void close_output(void* context, uint32_t id, const sc_task* task,
-                         uint32_t crop, const sc_scan_result* result,
-                         bool keep) {
+static sc_output_kept close_output(void* context, uint32_t id,
+                                   const sc_task* task, uint32_t crop,
+                                   const sc_scan_result* result, bool keep) {
   (void)context;
   (void)task;
   (void)result;
@@ -173,6 +174,9 @@ static void close_output(void* context, uint32_t id, const sc_task* task,
   void (*hook)(void) = g_run_once_during_next_close;
   g_run_once_during_next_close = NULL;
   if(hook != NULL) hook();
+  if(g_closes_left_that_drop_the_page_fell_behind == 0) return SC_OUTPUT_KEPT;
+  g_closes_left_that_drop_the_page_fell_behind--;
+  return SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND;
 }
 
 static bool g_does_discard_call_back;
@@ -265,6 +269,7 @@ static void start_queue(void) {
   g_parks_left_to_fail = 0;
   g_opens_left_to_fail = 0;
   g_run_once_during_next_close = NULL;
+  g_closes_left_that_drop_the_page_fell_behind = 0;
 }
 
 static void finish_queue(void) {
@@ -618,6 +623,69 @@ static void test_refused_scan_fails_the_task_refused(void) {
   g_next_window_outcome = SC_WINDOW_REFUSED;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_state(1, SC_TASK_FAILED, "refused");
+  finish_queue();
+}
+
+static void test_a_dropped_output_fails_the_task_page_fell_behind(void) {
+  start_queue();
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  add(&task);
+  task = make_offset_task("s1", "w02", SC_THEN_WAIT);
+  add(&task);
+  g_closes_left_that_drop_the_page_fell_behind = 1;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_trace_then_clear("open 1 crop 0\n" OFFSET_SCAN
+                          "close 1 crop 0 keep\n"
+                          "open 2 crop 0\n" OFFSET_SCAN
+                          "close 2 crop 0 keep\n");
+  expect_state(1, SC_TASK_FAILED, "page fell behind");
+  expect_state(2, SC_TASK_DONE, "");
+  CHECK(strcmp(write_ledger_oldest_first(),
+               "1 s1 share frame=3 failed page fell behind\n"
+               "2 s1 share frame=3 done whole\n") == 0);
+  finish_queue();
+
+  start_queue();
+  static const int64_t SWEEP[] = {-500, 0, 500};
+  task = make_sweep_task("w01", SWEEP, 3);
+  uint32_t id = add(&task);
+  g_closes_left_that_drop_the_page_fell_behind = 1;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_trace_then_clear(
+    "focus 1 crop 1 at -500\n"
+    "open 1 crop 1\n" CROP_SCAN("-500") "close 1 crop 1 keep\n");
+  expect_state(id, SC_TASK_FAILED, "page fell behind");
+  CHECK(strcmp(write_ledger_oldest_first(),
+               "1 s1 share frame=3 failed page fell behind\n") == 0);
+  finish_queue();
+}
+
+static void test_a_scan_failing_after_its_output_dropped_fails_page_fell_behind(
+  void) {
+  start_queue();
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  add(&task);
+  g_next_window_outcome = SC_WINDOW_FAILED;
+  g_closes_left_that_drop_the_page_fell_behind = 1;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_trace_then_clear("open 1 crop 0\n" OFFSET_SCAN
+                          "close 1 crop 0 drop\n");
+  expect_state(1, SC_TASK_FAILED, "page fell behind");
+  CHECK(strcmp(write_ledger_oldest_first(),
+               "1 s1 share frame=3 failed page fell behind\n") == 0);
+  finish_queue();
+}
+
+static void test_a_dropped_output_of_a_deleted_task_still_stops_it(void) {
+  start_queue();
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  g_target_id = add(&task);
+  g_run_once_during_next_scan = delete_target;
+  g_closes_left_that_drop_the_page_fell_behind = 1;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_PARKED);
+  expect_state(g_target_id, SC_TASK_STOPPED, "deleted");
   finish_queue();
 }
 
@@ -1413,7 +1481,7 @@ static void test_checks_from_two_threads_are_all_counted(void) {
 static void test_kind_state_and_reason_fit_a_ledger_byte(void) {
   CHECK(SC_TASK_SHARE <= UINT8_MAX);
   CHECK(SC_TASK_STOPPED <= UINT8_MAX);
-  CHECK(SC_END_OUTPUT <= UINT8_MAX);
+  CHECK(SC_END_PAGE_FELL_BEHIND <= UINT8_MAX);
 }
 
 int main(void) {
@@ -1432,6 +1500,9 @@ int main(void) {
   test_failed_task_frees_its_name();
   test_output_that_does_not_open_fails_the_task();
   test_refused_scan_fails_the_task_refused();
+  test_a_dropped_output_fails_the_task_page_fell_behind();
+  test_a_scan_failing_after_its_output_dropped_fails_page_fell_behind();
+  test_a_dropped_output_of_a_deleted_task_still_stops_it();
   test_outputs_without_progress_or_discard_still_run();
   test_stop_without_a_thread_answers_0();
   test_full_queue_reuses_the_oldest_ended_slot();

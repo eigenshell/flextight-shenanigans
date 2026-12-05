@@ -166,6 +166,29 @@ static void test_step_followed_task_ends_once_and_preview_stays_running(void) {
     "[[\"reason\"],[\"crops\"]]],[\"show\"]]}"));
 }
 
+static void
+test_step_a_task_failed_page_fell_behind_carries_its_reason_and_fails_unseen(
+  void) {
+  CHECK(call_gives_exactly(
+    "step",
+    "{\"q\":{\"boot\":1,\"rev\":5,\"tasks\":[{\"id\":1,\"strip\":\"s\","
+    "\"kind\":\"share\",\"name\":\"w01_h0000000a\",\"state\":\"failed\","
+    "\"reason\":\"page fell behind\",\"frames\":[1],\"crops\":0},{\"id\":2,"
+    "\"strip\":\"s\",\"kind\":\"share\",\"name\":\"w06_h0000000b\","
+    "\"state\":\"failed\",\"reason\":\"page fell behind\",\"frames\":[6]}]},"
+    "\"last\":{\"boot\":1,\"rev\":4},\"strip\":\"s\",\"review\":true,"
+    "\"control\":true,\"reviewed\":\"s\",\"dec\":{\"1\":\"confirmed\","
+    "\"6\":\"confirmed\"},\"tasks\":[{\"id\":1,\"kind\":\"share\","
+    "\"state\":\"running\"}],\"kept\":[null,null]}",
+    "{\"do\":[[\"seen\",[]],[\"warn\"],[\"set\",1,{\"srv\":\"failed\","
+    "\"reason\":\"page fell behind\",\"crops\":0,\"state\":\"failed\"},[]],"
+    "[\"pull\",1],[\"set\",1,{\"ending\":1},[]],[\"done\",1],[\"new\",{"
+    "\"id\":2,\"kind\":\"share\",\"op\":\"scan\",\"name\":"
+    "\"w06_h0000000b\",\"state\":\"failed\",\"srv\":\"failed\",\"frames\":"
+    "[6],\"sharp\":[],\"more\":[],\"closed\":1,\"seenEnded\":1},[[\"body\"],"
+    "[\"keys\"],[\"wait\"]]],[\"fail\",6],[\"show\"]]}"));
+}
+
 static void test_recover_says_what_ended_while_away_and_the_frames_left(void) {
   CHECK(call_gives_exactly(
     "recover",
@@ -346,6 +369,7 @@ int main(void) {
   test_step_keeps_a_queued_task_newer_than_the_snapshot();
   test_step_a_preview_ended_while_live_is_not_closed_unseen();
   test_step_stamps_a_wait_only_for_crops_not_seen_waiting();
+  test_step_a_task_failed_page_fell_behind_carries_its_reason_and_fails_unseen();
   test_recover_says_what_ended_while_away_and_the_frames_left();
   test_recover_keeps_a_live_task_busy_past_an_old_record_sharing_its_low_16_id_bits();
   test_win_files_keep_a_names_last_task_this_run_above_earlier();

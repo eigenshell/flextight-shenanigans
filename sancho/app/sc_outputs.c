@@ -378,21 +378,24 @@ static void write_end_or_failure(uint32_t id, uint32_t crop,
   }
 }
 
-static void close_stream(uint32_t id, uint32_t crop,
-                         const sc_scan_result* result, bool keep) {
+static sc_output_kept close_stream(uint32_t id, uint32_t crop,
+                                   const sc_scan_result* result, bool keep) {
   if(g_stream.is_dropping_lines_the_page_fell_behind_on == false) {
     write_end_or_failure(id, crop, result, keep);
   }
+  bool is_dropped = g_stream.is_dropping_lines_the_page_fell_behind_on;
   sc_data_close(&g_data, id);
   g_stream.id = 0;
+  if(is_dropped) return SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND;
+  return SC_OUTPUT_KEPT;
 }
 
-static void close_output(void* context, uint32_t id, const sc_task* task,
-                         uint32_t crop, const sc_scan_result* result,
-                         bool keep) {
+static sc_output_kept close_output(void* context, uint32_t id,
+                                   const sc_task* task, uint32_t crop,
+                                   const sc_scan_result* result, bool keep) {
   (void)context;
   (void)task;
-  close_stream(id, crop, result, keep);
+  return close_stream(id, crop, result, keep);
 }
 
 static void discard_output(void* context, uint32_t id) {

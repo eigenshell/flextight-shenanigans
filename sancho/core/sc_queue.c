@@ -566,8 +566,25 @@ typedef enum {
   SCAN_DONE,
   SCAN_FAILED,
   SCAN_REFUSED,
-  SCAN_NO_OUTPUT
+  SCAN_NO_OUTPUT,
+  SCAN_DROPPED_THE_PAGE_FELL_BEHIND
 } scan_outcome;
+
+static scan_outcome classify_scan(sc_window_outcome outcome,
+                                  sc_output_kept kept) {
+  if(kept == SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND) {
+    return SCAN_DROPPED_THE_PAGE_FELL_BEHIND;
+  }
+  switch(outcome) {
+    case SC_WINDOW_SCANNED:
+      return SCAN_DONE;
+    case SC_WINDOW_FAILED:
+      return SCAN_FAILED;
+    case SC_WINDOW_REFUSED:
+      return SCAN_REFUSED;
+  }
+  return SCAN_FAILED;
+}
 
 static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
                               uint32_t crop, const sc_window* window,
@@ -608,17 +625,9 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
       scanner->scan_window(scanner->context, window, SC_WINDOW_ALL_LINES,
                            SC_QUEUE_SCAN_HOLD_MS, &context, result);
   }
-  outputs->close(outputs->context, id, task, crop, result,
-                 outcome == SC_WINDOW_SCANNED);
-  switch(outcome) {
-    case SC_WINDOW_SCANNED:
-      return SCAN_DONE;
-    case SC_WINDOW_FAILED:
-      return SCAN_FAILED;
-    case SC_WINDOW_REFUSED:
-      return SCAN_REFUSED;
-  }
-  return SCAN_FAILED;
+  sc_output_kept kept = outputs->close(outputs->context, id, task, crop, result,
+                                       outcome == SC_WINDOW_SCANNED);
+  return classify_scan(outcome, kept);
 }
 
 static sc_end_reason failure_reason(scan_outcome outcome) {
@@ -630,6 +639,8 @@ static sc_end_reason failure_reason(scan_outcome outcome) {
       return SC_END_REFUSED;
     case SCAN_NO_OUTPUT:
       return SC_END_OUTPUT;
+    case SCAN_DROPPED_THE_PAGE_FELL_BEHIND:
+      return SC_END_PAGE_FELL_BEHIND;
   }
   return SC_END_SCAN_FAILED;
 }

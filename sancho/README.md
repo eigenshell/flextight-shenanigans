@@ -35,7 +35,7 @@ Both platforms run the same `app/`: each starts it with `sc_app_start`, calls `s
 
 `ftwebd` runs each scan as a task on Sancho's queue. A task is checked when added. A task waiting for an answer blocks the queue until answered, timed out, or deleted.
 
-The page reads the scan lines from a fixed ring (128 KiB on Linux, 96 KiB on the Pico). If the page doesn't ack fast enough, the ring fills and the scanner pauses. A page that keeps it waiting more than 1 s (2 s during calibration) fails the scan, on every platform: the scanner finishes its pass with the lines dropped, then takes the next task.
+The page reads the scan lines from a fixed ring (128 KiB on Linux, 96 KiB on the Pico). If the page doesn't ack fast enough, the ring fills and the scanner pauses. A page that keeps it waiting more than 1 s (2 s during calibration) fails the scan, on every platform: the scanner finishes its pass with the lines dropped, the task ends `failed` with the reason `page fell behind`, and the scanner takes the next task.
 
 ## Tests
 

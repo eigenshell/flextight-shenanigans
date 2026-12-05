@@ -119,9 +119,13 @@ typedef struct sc_queue_scanner {
 
 typedef int32_t sc_output_open(void* context, uint32_t id, const sc_task* task,
                                uint32_t crop, sc_scan_sinks* sinks);
-typedef void sc_output_close(void* context, uint32_t id, const sc_task* task,
-                             uint32_t crop, const sc_scan_result* result,
-                             bool keep);
+typedef enum {
+  SC_OUTPUT_KEPT,
+  SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND
+} sc_output_kept;
+typedef sc_output_kept sc_output_close(void* context, uint32_t id,
+                                       const sc_task* task, uint32_t crop,
+                                       const sc_scan_result* result, bool keep);
 typedef void sc_output_discard(void* context, uint32_t id);
 typedef void sc_task_progress(void* context, uint32_t id,
                               const ft_progress* event);
