@@ -12,9 +12,6 @@
 #include "sc_flash.h"
 #include "sc_queue.h"
 
-#define SC_PICO_SCANNER_WARM_LAMP_FIRST_HOLD_MS 10000
-#define SC_PICO_SCANNER_COLD_LAMP_HOLD_AFTER_UPLOAD_MS 35000
-
 int32_t sc_pico_scanner_start(const sc_flash* data, sc_message_target message,
                               sc_events* events, sc_queue* queue,
                               const sc_queue_config* queue_config);

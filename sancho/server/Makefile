@@ -6,8 +6,8 @@ LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c ../app/sc_outputs.c scanner.c control.c focusmap.c platform.c loop.c \
-	tls.c microcode.c
+SRC = ftwebd.c http.c task.c ../app/sc_outputs.c ../app/sc_scanner.c \
+	control.c focusmap.c platform.c loop.c tls.c microcode.c
 TLS_PKG = mbedtls mbedx509 mbedcrypto
 TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
 TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
@@ -24,7 +24,7 @@ HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP = \
 	$(filter-out sc_version.h,$(wildcard *.h))
 DEPS = $(SRC) $(HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP) $(FTIO)/*.h \
 	$(SANCHO)/core/*.h $(SANCHO)/api/*.h $(SANCHO)/setup/*.h \
-	$(SANCHO)/update/*.h $(LIBSANCHO) $(LIBFT)/libft.a
+	$(SANCHO)/update/*.h $(SANCHO)/app/*.h $(LIBSANCHO) $(LIBFT)/libft.a
 
 all: ftwebd
 

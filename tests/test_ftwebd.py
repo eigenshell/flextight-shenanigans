@@ -201,9 +201,14 @@ def sweep(name="w01", strip="a", offsets=(-500, 0, 500), then="home"):
             "frames": [2], "then": then}
 
 
+def has_the_first_open_sent_its_inquiry(s):
+    return len(s.cdb()) > 0
+
+
 @pytest.fixture
 def srv(binary, tmp_path):
     s = fake(binary, tmp_path)
+    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
     yield s
     s.close()
 
@@ -1438,7 +1443,7 @@ def test_session_events(ctl):
 def test_no_scanner_and_park_failed(binary, tmp_path):
     s = fake(binary, tmp_path, devs="none")
     try:
-        assert "no scanner yet" in s.output()
+        s.wait_for(lambda: "no scanner yet" in s.output())
         s.claim()
         tid = s.add(preview())
         assert s.wait(tid) == dict(s.task(tid), state="failed",
@@ -1452,16 +1457,20 @@ def test_no_scanner_and_park_failed(binary, tmp_path):
         s.close()
 
 
-def test_microcode_at_start(binary, tmp_path):
+def test_microcode_at_start_leaves_only_the_next_scan_holding_cold(
+        binary, tmp_path):
     (tmp_path / "MICROCOD.3XX").write_bytes(b"\x01" * 65536)
     s = fake(binary, tmp_path, devs="loader-up",
                args=["--microcode", tmp_path / "MICROCOD.3XX"])
     try:
+        s.wait_for(lambda: "microcode running" in s.output())
         assert "uploading its microcode" in s.output()
-        assert "microcode running" in s.output()
         s.claim()
         s.wait(s.add(preview()))
-        assert "holding 35000 ms before calibration" in s.output()
+        assert s.output().count("holding 35000 ms before calibration") == 1
+        s.wait(s.add(preview(name="pv2")))
+        assert s.output().count("holding 35000 ms before calibration") == 1
+        assert "holding 3000 ms before calibration" in s.output()
     finally:
         s.close()
 

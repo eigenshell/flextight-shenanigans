@@ -39,6 +39,7 @@
 #include "sc_pico_tls.h"
 #include "sc_pico_wifi.h"
 #include "sc_queue.h"
+#include "sc_scanner.h"
 #include "sc_version.h"
 #include "sc_ws.h"
 
@@ -356,7 +357,7 @@ void sc_pico_sancho_setup(void) {
   memset(&config, 0, sizeof config);
   config.lens = &g_lens;
   config.lamp = QUEUE_SCAN_LAMP;
-  config.first_hold_ms = SC_PICO_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
+  config.first_hold_ms = SC_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
   config.outputs = sc_outputs_for_queue();
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = queue_clock;
