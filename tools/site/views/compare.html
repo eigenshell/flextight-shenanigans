@@ -29,16 +29,14 @@ main{max-width:1400px}
 .tag{position:sticky;top:0;left:0;z-index:2;display:inline-block;font:500 11px var(--f-mono);letter-spacing:.06em;text-transform:uppercase;background:rgba(0,0,0,.65);color:#fff;padding:3px 8px}
 .tag.right{float:right}
 .missing{color:#bbb;padding:40px 20px;font-size:14px;text-align:center}
-.facts{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:12px;font-size:14px}
-.facts b{display:block;font-size:12px;color:var(--muted);font-weight:600}
 .empty{padding:40px 20px;border:1px dashed var(--line);border-radius:6px;color:var(--muted);text-align:center}
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1>FlexColor and VDS, frame for frame</h1>
-    <p class="muted">The same frame from the same scanner, through FlexColor and through VDS. Drag the slider to swipe between them, or put them side by side, and zoom to 1:1 to see the detail.</p>
+    <h1>Comparison</h1>
+    <p class="muted">The same frame with and without a feature. Drag the slider to swipe between them, or put them side by side, and zoom to 1:1 to see the detail.</p>
   </header>
   <div class="layout">
     <nav class="picker" id="picker" aria-label="Comparisons"></nav>
@@ -54,10 +52,49 @@ main{max-width:1400px}
   const state = { index: 0, mode: "swipe", is_fit: true, split: 50 };
   const picker = document.getElementById("picker");
   const shown = document.getElementById("shown");
+  const CELLS_PER_ROW = 3;
+  const CELL_GAP = 6;
+  const pictures = new Map();
 
-  const image_or_missing = (side, label, extra_class) => side && side.image
-    ? `<img class="${extra_class || ""}" src="${escape_text(side.image)}" alt="${escape_text(label)} output">`
-    : `<div class="missing">${escape_text(label)} output not added yet</div>`;
+  const load_image = (url) => new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("could not load " + url));
+    image.src = url;
+  });
+
+  const picture_of = (side) => {
+    const key = JSON.stringify([side.image, side.cells || null]);
+    if (!pictures.has(key)) {
+      pictures.set(key, (async () => {
+        if (!side.cells || !side.cells.length) return side.image;
+        const image = await load_image(side.image);
+        const width = Math.max(...side.cells.map((cell) => cell[2]));
+        const height = Math.max(...side.cells.map((cell) => cell[3]));
+        const columns = Math.min(CELLS_PER_ROW, side.cells.length);
+        const rows = Math.ceil(side.cells.length / columns);
+        const canvas = document.createElement("canvas");
+        canvas.width = columns * width + (columns - 1) * CELL_GAP;
+        canvas.height = rows * height + (rows - 1) * CELL_GAP;
+        const context = canvas.getContext("2d");
+        context.fillStyle = "#000";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        side.cells.forEach(([x, y, w, h], i) => {
+          context.drawImage(image, x, y, w, h, (i % columns) * (width + CELL_GAP), Math.floor(i / columns) * (height + CELL_GAP), w, h);
+        });
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        return URL.createObjectURL(blob);
+      })());
+    }
+    return pictures.get(key);
+  };
+
+  const has_image = (side) => !!(side && side.image);
+  const label_of = (side, fallback) => (side && side.label) || fallback;
+
+  const image_or_missing = (side, fallback, extra_class) => has_image(side)
+    ? `<img class="${extra_class || ""}" data-side="${extra_class === "top" ? "right" : "left"}" alt="${escape_text(label_of(side, fallback))}">`
+    : `<div class="missing">${escape_text(label_of(side, fallback))}: not added yet</div>`;
 
   const draw_picker = () => {
     const features = [...new Set(comparisons.map((c) => c.feature))];
@@ -70,11 +107,13 @@ main{max-width:1400px}
     }
   };
 
-  const swipe_view = (c) => `<div class="view${state.is_fit ? " fit" : ""}" id="swipe"><span class="tag">FlexColor</span><span class="tag right">VDS</span>` +
-      `<div class="stack">${image_or_missing(c.flexcolor, "FlexColor")}${image_or_missing(c.vds, "VDS", "top")}</div></div>`;
+  const swipe_view = (c) => `<div class="view${state.is_fit ? " fit" : ""}" id="swipe">` +
+    `<span class="tag">${escape_text(label_of(c.left, "Before"))}</span><span class="tag right">${escape_text(label_of(c.right, "After"))}</span>` +
+    `<div class="stack">${image_or_missing(c.left, "Before")}${image_or_missing(c.right, "After", "top")}</div></div>`;
 
-  const pair_side = (side, label) => `<div class="view${state.is_fit ? " fit" : ""}" data-pair><span class="tag">${label}</span>` +
-    `<div class="stack">${image_or_missing(side, label)}</div></div>`;
+  const pair_side = (side, fallback, name) => `<div class="view${state.is_fit ? " fit" : ""}" data-pair>` +
+    `<span class="tag">${escape_text(label_of(side, fallback))}</span>` +
+    `<div class="stack">${has_image(side) ? `<img data-side="${name}" alt="${escape_text(label_of(side, fallback))}">` : image_or_missing(side, fallback)}</div></div>`;
 
   const apply_split = () => {
     const top = shown.querySelector("#swipe img.top");
@@ -94,6 +133,15 @@ main{max-width:1400px}
     }
   };
 
+  const fill_pictures = (c) => {
+    for (const img of shown.querySelectorAll("img[data-side]")) {
+      const side = c[img.dataset.side];
+      picture_of(side).then((url) => { img.src = url; }).catch(() => {
+        img.replaceWith(Object.assign(document.createElement("div"), { className: "missing", textContent: label_of(side, "") + ": could not load" }));
+      });
+    }
+  };
+
   const draw = () => {
     draw_picker();
     if (!comparisons.length) {
@@ -101,18 +149,18 @@ main{max-width:1400px}
       return;
     }
     const c = comparisons[state.index];
-    const has_both = !!(c.flexcolor && c.flexcolor.image && c.vds && c.vds.image);
+    const left = label_of(c.left, "Before");
+    const right = label_of(c.right, "After");
+    const has_both = has_image(c.left) && has_image(c.right);
     const is_swipe = state.mode === "swipe" && has_both;
     shown.innerHTML =
       `<div class="controls">` +
       (has_both ? `<button type="button" data-mode="swipe" aria-pressed="${is_swipe}">Swipe</button>` : "") +
       `<button type="button" data-mode="pair" aria-pressed="${!is_swipe}">Side by side</button>` +
       `<button type="button" data-zoom aria-pressed="${!state.is_fit}">1:1</button>` +
-      (is_swipe ? `<label>FlexColor<input type="range" min="0" max="100" value="${state.split}" id="split" aria-label="Swipe between FlexColor and VDS">VDS</label>` : "") +
+      (is_swipe ? `<label>${escape_text(left)}<input type="range" min="0" max="100" value="${state.split}" id="split" aria-label="Swipe between ${escape_text(left)} and ${escape_text(right)}">${escape_text(right)}</label>` : "") +
       `</div>` +
-      (is_swipe ? swipe_view(c) : `<div class="pair">${pair_side(c.flexcolor, "FlexColor")}${pair_side(c.vds, "VDS")}</div>`) +
-      `<div class="facts"><div><b>FlexColor</b>${escape_text(c.flexcolor && c.flexcolor.settings || "—")}</div>` +
-      `<div><b>VDS</b>${escape_text(c.vds && c.vds.settings || "—")}</div></div>` +
+      (is_swipe ? swipe_view(c) : `<div class="pair">${pair_side(c.left, "Before", "left")}${pair_side(c.right, "After", "right")}</div>`) +
       (c.what ? `<p class="muted small" style="margin-top:10px">${escape_text(c.what)}</p>` : "");
     for (const button of shown.querySelectorAll("[data-mode]")) {
       button.onclick = () => { state.mode = button.dataset.mode; draw(); };
@@ -120,6 +168,7 @@ main{max-width:1400px}
     shown.querySelector("[data-zoom]").onclick = () => { state.is_fit = !state.is_fit; draw(); };
     const split = shown.querySelector("#split");
     if (split) split.oninput = () => { state.split = Number(split.value); apply_split(); };
+    fill_pictures(c);
     apply_split();
     keep_side_by_side_in_step();
   };
