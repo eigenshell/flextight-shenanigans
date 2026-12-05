@@ -193,7 +193,7 @@ int cli_cmd_maint(int argc, char** argv) {
     len = cli_build_memory_write(seg, off, data, n, cdb, buf, sizeof buf, &e);
   } else {
     fprintf(stderr,
-            "maint io <0x342|0x344> <byte> --confirm\n"
+            "maint io 0x344 <byte> --confirm\n"
             "maint mem 4000:<off> <hexbytes> --confirm\n"
             "maint peek <3000|4000|c000|e000|f000>:<off> <len>\n"
             "maint dump-flash <file>\n");

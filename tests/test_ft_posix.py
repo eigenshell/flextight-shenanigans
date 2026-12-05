@@ -109,7 +109,7 @@ def test_without_a_command_ft_prints_its_usage_one_line_at_a_time(
     assert lines[-2:] == [
         "until then); move stops before its next step. Nothing new starts.",
         ""]
-    assert len(lines) == 63
+    assert len(lines) == 67
 
 
 def test_no_scanner(fake, tmp_path):

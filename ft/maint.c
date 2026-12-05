@@ -12,7 +12,6 @@
 #define FLAGS_MEMORY 0x00
 #define FLAG_IO_PORT 0x01
 #define FLAG_KEEP_PORT 0x04
-#define ALLOWED_PORT_342 0x342u
 #define ALLOWED_PORT_344 0x344u
 #define SEGMENT_BYTES 0x10000u
 
@@ -64,9 +63,10 @@ static void build_write_buffer_command(uint8_t command[10], size_t length) {
 int32_t cli_build_port_write(uint32_t port, uint8_t value,
                              uint8_t write_buffer_command[10], uint8_t* packet,
                              size_t packet_capacity_bytes, ft_err* error) {
-  if(port != ALLOWED_PORT_342 && port != ALLOWED_PORT_344) {
+  if(port != ALLOWED_PORT_344) {
     return ft_fail(error,
-                   "maint: I/O port 0x%x not allowed (only 0x342, 0x344)",
+                   "maint: I/O port 0x%x not allowed (only 0x344; the line "
+                   "period 0x342 is scan --line-period-byte)",
                    (unsigned)port);
   }
   if(packet_capacity_bytes < MAINT_HEADER_BYTES + 1) {
