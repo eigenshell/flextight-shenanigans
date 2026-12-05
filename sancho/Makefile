@@ -216,7 +216,8 @@ CORE_TESTS = core/test/test_window core/test/test_ledger \
 	core/test/test_data core/test/test_lock
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
-APP_TESTS = app/test/test_outputs app/test/test_scanner
+APP_TESTS = app/test/test_outputs app/test/test_scanner \
+	app/test/test_app_microcode
 SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
 SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
 TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS)
@@ -246,11 +247,13 @@ $(API_TESTS): %: %.c $(TEST_PREREQUISITES)
 		$(FAKE) $(TEST_LIBS)
 
 APP_INC = $(API_INC) -Isetup -Iapp -I$(LIBFT)/science
+APP_TEST_INC = $(APP_INC) -Isetup/test
 APP_TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(LIBFT_A) $(TLS_LIBS) -lm \
 	-pthread
-$(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(TEST_PREREQUISITES) $(LIBFT_A)
-	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_INC) -I$(LIBFT) -o $@ $< \
-		$(SANCHO_APP_UNITS) $(FAKE) $(APP_TEST_LIBS)
+$(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
+		setup/test/flash_ram.h $(TEST_PREREQUISITES) $(LIBFT_A)
+	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
+		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(FAKE) $(APP_TEST_LIBS)
 
 SETUP_INC = -Icore -Isetup -I$(LIBFT)
 PORTAL_PAGE = setup/portal/sc_portal_page.c
@@ -355,6 +358,7 @@ test: $(TESTS) test-setup test-update contract fuzz-replay
 	rm -f $(SCANNER_HANDLE_LOG)
 	$(SCANNER_TEST_ENV) ./app/test/test_scanner
 	rm -f $(SCANNER_HANDLE_LOG)
+	$(FAKE_ENV) ./app/test/test_app_microcode
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse

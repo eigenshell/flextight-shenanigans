@@ -91,12 +91,12 @@ static int32_t upload_microcode(void) {
     "the scanner is in its loader (after a power-up): uploading "
     "its microcode\n");
   const sc_scanner_image* source = &g_executor.config->image;
-  char reason_when_none[SC_SCANNER_REASON_BYTES] = "";
+  g_executor.reason[0] = '\0';
   const uint8_t* image =
-    source->borrow_or_null(source->context, reason_when_none);
+    source->borrow_or_null(source->context, g_executor.reason);
   if(image == NULL) {
-    bool has_reason = reason_when_none[0] != '\0';
-    fail_upload(has_reason ? reason_when_none : NO_STORED_IMAGE_REASON);
+    if(g_executor.reason[0] == '\0') keep_reason(NO_STORED_IMAGE_REASON);
+    note_upload(SC_SCANNER_UPLOAD_FAILED, g_executor.reason);
     return -1;
   }
   note_upload(SC_SCANNER_UPLOAD_RUNNING, NULL);

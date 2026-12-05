@@ -16,6 +16,8 @@ int32_t flash_file_open(flash_file* file,
                         uint32_t size_bytes, uint32_t sector_bytes,
                         uint32_t page_bytes, sc_flash* flash);
 
+int32_t flash_file_sync(flash_file* file);
+
 void flash_file_close(flash_file* file);
 
 #endif

@@ -20,25 +20,30 @@
 #include <unistd.h>
 
 #include "control.h"
+#include "flash_file.h"
 #include "focusmap.h"
 #include "ft_dmax_text.h"
 #include "ft_focus.h"
 #include "ft_focus_io.h"
 #include "ft_focus_text.h"
+#include "ft_microcode.h"
 #include "ft_version.h"
 #include "http.h"
 #include "io_host.h"
 #include "io_scsi.h"
 #include "loop.h"
-#include "microcode.h"
 #include "platform.h"
 #include "sc_api.h"
 #include "sc_body.h"
 #include "sc_events.h"
+#include "sc_flash.h"
 #include "sc_focusmap.h"
 #include "sc_http.h"
 #include "sc_ledger.h"
+#include "sc_microcode.h"
+#include "sc_microcode_store.h"
 #include "sc_outputs.h"
+#include "sc_platform.h"
 #include "sc_queue.h"
 #include "sc_scanner.h"
 #include "sc_ws.h"
@@ -50,6 +55,22 @@
 #endif
 
 #define QUEUE_SCAN_LAMP_LEVEL 255
+#define MICROCODE_FLASH_NAME "microcode.flash"
+#define OLD_STORED_MICROCODE_NAME FT_MICROCODE_FILE
+#define STATE_PATH_CAPACITY_BYTES 600
+#define FLASH_SECTOR_BYTES_AS_ON_THE_PICO 4096u
+#define FLASH_PAGE_BYTES_AS_ON_THE_PICO 256u
+#define MICROCODE_RECORD_COPIES 2u
+#define MICROCODE_RECORD_END_BYTES \
+  (SC_MICROCODE_STORE_OFFSET +     \
+   MICROCODE_RECORD_COPIES * SC_MICROCODE_STORE_COPY_BYTES)
+#define MICROCODE_FLASH_BYTES                                              \
+  ((MICROCODE_RECORD_END_BYTES + FLASH_SECTOR_BYTES_AS_ON_THE_PICO - 1u) / \
+   FLASH_SECTOR_BYTES_AS_ON_THE_PICO *                                     \
+   FLASH_SECTOR_BYTES_AS_ON_THE_PICO)
+#define READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE (FT_MICROCODE_BYTES + 1)
+#define IMPORT_LINE_BYTES (IO_PATH_MAX + SC_MICROCODE_REASON_BYTES + 32)
+#define MICROCODE_POST_STORED_STATUS 202
 
 static const char* g_www = "www";
 #ifdef FTWEBD_FAKE
@@ -63,6 +84,9 @@ static sc_focusmap g_focusmap;
 static sc_queue g_queue;
 static sc_events g_events;
 static sc_api g_api;
+static flash_file g_microcode_flash_file;
+static sc_flash g_microcode_flash;
+static sc_microcode_config g_microcode;
 #ifndef FTWEBD_FAKE
 static bool g_is_tls = true;
 #else
@@ -116,6 +140,23 @@ static void fill_outputs_test_knobs_from_the_environment(
 }
 #endif
 
+#ifdef FTWEBD_FAKE
+static const ft_microcode_entry SYNTHETIC_TEST_IMAGE = {
+  "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4",
+  "synthetic (tests only)", "ftio's fake scanner"};
+
+static void know_the_tested_images_and_the_synthetic_one(
+  sc_microcode_config* config) {
+  uint32_t count = ft_microcode_tested_count + 1;
+  ft_microcode_entry* known = malloc(count * sizeof *known);
+  if(known == NULL) return;
+  memcpy(known, ft_microcode_tested, ft_microcode_tested_count * sizeof *known);
+  known[count - 1] = SYNTHETIC_TEST_IMAGE;
+  config->known = known;
+  config->known_count = count;
+}
+#endif
+
 static void drop_unsaved_data_when_no_page_is_alive(void* context) {
   (void)context;
   sc_data_drop(sc_outputs_data_ring());
@@ -144,11 +185,17 @@ static void stop_task_nobody_reads(void* context, uint32_t task) {
   sc_queue_delete(&g_queue, task);
 }
 
+static void sync_the_microcode_flash(void) {
+  if(flash_file_sync(&g_microcode_flash_file) == 0) return;
+  fprintf(stderr, "ftwebd: cannot sync %s/%s\n", g_state_dir,
+          MICROCODE_FLASH_NAME);
+}
+
 static void route_microcode(sc_api_reply* reply, http_req* r, int get,
                             int post) {
   control_check check = control_touch(r->token);
   if(get) {
-    microcode_get(reply);
+    sc_microcode_get(reply);
     return;
   }
   if(post == false) {
@@ -165,8 +212,10 @@ static void route_microcode(sc_api_reply* reply, http_req* r, int get,
       sc_api_reply_error(reply, 403, "not the controller");
       return;
   }
-  microcode_post(reply, r->body, r->body_length_bytes,
-                 sc_queue_has_job(&g_queue));
+  sc_microcode_post(reply, r->body, r->body_length_bytes,
+                    sc_queue_has_job(&g_queue));
+  if(reply->head.code == MICROCODE_POST_STORED_STATUS)
+    sync_the_microcode_flash();
 }
 
 #ifdef FTWEBD_FAKE
@@ -316,6 +365,96 @@ static uint32_t tick(void) {
 #endif
 }
 
+static void open_the_microcode_flash(void) {
+  char path[STATE_PATH_CAPACITY_BYTES];
+  int written =
+    snprintf(path, sizeof path, "%s/%s", g_state_dir, MICROCODE_FLASH_NAME);
+  bool is_path_whole = written >= 0 && (size_t)written < sizeof path;
+  if(is_path_whole &&
+     flash_file_open(&g_microcode_flash_file, path, MICROCODE_FLASH_BYTES,
+                     FLASH_SECTOR_BYTES_AS_ON_THE_PICO,
+                     FLASH_PAGE_BYTES_AS_ON_THE_PICO, &g_microcode_flash) == 0)
+    return;
+  memset(&g_microcode_flash, 0, sizeof g_microcode_flash);
+  g_microcode_flash_file.descriptor_or_minus_one_when_closed = -1;
+  fprintf(stderr, "ftwebd: cannot open %s/%s: no microcode store\n",
+          g_state_dir, MICROCODE_FLASH_NAME);
+}
+
+static void log_import(const char* path, const char* reason_or_null) {
+  const sc_platform* platform = platform_posix(g_www);
+  char line[IMPORT_LINE_BYTES];
+  if(reason_or_null == NULL) {
+    snprintf(line, sizeof line, "microcode: imported %s", path);
+  } else {
+    snprintf(line, sizeof line, "%s: not imported: %s", path, reason_or_null);
+  }
+  platform->log(platform->context, line);
+}
+
+static void import_read_image(const char* path, const uint8_t* image,
+                              size_t length_bytes) {
+  char reason[SC_MICROCODE_REASON_BYTES];
+  if(sc_microcode_import_if_none_stored(image, length_bytes, reason) != 0) {
+    log_import(path, reason);
+    return;
+  }
+  sync_the_microcode_flash();
+  log_import(path, NULL);
+}
+
+static void import_microcode_file_if_none_stored(const char* path) {
+  if(sc_microcode_is_stored()) return;
+  FILE* file = fopen(path, "rb");
+  if(file == NULL) {
+    if(errno != ENOENT) log_import(path, strerror(errno));
+    return;
+  }
+  uint8_t* image = malloc(READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE);
+  if(image == NULL) {
+    fclose(file);
+    log_import(path, "out of memory");
+    return;
+  }
+  size_t length = fread(image, 1, READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE, file);
+  bool is_read = ferror(file) == 0;
+  fclose(file);
+  if(is_read) {
+    import_read_image(path, image, length);
+  } else {
+    log_import(path, "a read error");
+  }
+  free(image);
+}
+
+static void import_the_old_stored_file_then_the_given_one(
+  const char* microcode_or_null) {
+  char old_stored[STATE_PATH_CAPACITY_BYTES];
+  int written = snprintf(old_stored, sizeof old_stored, "%s/%s", g_state_dir,
+                         OLD_STORED_MICROCODE_NAME);
+  if(written >= 0 && (size_t)written < sizeof old_stored)
+    import_microcode_file_if_none_stored(old_stored);
+  if(microcode_or_null != NULL)
+    import_microcode_file_if_none_stored(microcode_or_null);
+}
+
+static void start_microcode(const char* microcode_or_null) {
+  open_the_microcode_flash();
+  memset(&g_microcode, 0, sizeof g_microcode);
+  g_microcode.data = &g_microcode_flash;
+  g_microcode.data_mapped_or_null = NULL;
+  g_microcode.known = ft_microcode_tested;
+  g_microcode.known_count = ft_microcode_tested_count;
+#ifdef FTWEBD_FAKE
+  know_the_tested_images_and_the_synthetic_one(&g_microcode);
+#endif
+  g_microcode.queue = &g_queue;
+  g_microcode.events = &g_events;
+  g_microcode.platform = platform_posix(g_www);
+  sc_microcode_init(&g_microcode);
+  import_the_old_stored_file_then_the_given_one(microcode_or_null);
+}
+
 typedef struct stop_signals {
   sigset_t blocked;
 } stop_signals;
@@ -421,14 +560,13 @@ static int32_t start_modules(const ftwebd_options* options) {
     fprintf(stderr, "ftwebd: cannot create %s (--state-dir)\n", g_state_dir);
     return -1;
   }
-  if(microcode_init(g_state_dir, &g_queue, &g_events) != 0) return -1;
+  start_microcode(options->microcode_or_null);
 
   static sc_scanner_config scanner;
   memset(&scanner, 0, sizeof scanner);
   scanner.message = sc_outputs_message_target();
-  scanner.image =
-    microcode_image(options->microcode_or_null, sc_outputs_message_target());
-  scanner.watcher = microcode_watcher();
+  scanner.image = sc_microcode_image();
+  scanner.watcher = sc_microcode_watcher();
   sc_scanner_init(&scanner);
 
   sc_queue_config config;

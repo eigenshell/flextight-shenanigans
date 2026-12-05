@@ -155,6 +155,15 @@ int32_t flash_file_open(flash_file* file,
   return 0;
 }
 
+int32_t flash_file_sync(flash_file* file) {
+  if(file->descriptor_or_minus_one_when_closed < 0) return -1;
+  int answer;
+  do {
+    answer = fsync(file->descriptor_or_minus_one_when_closed);
+  } while(answer != 0 && errno == EINTR);
+  return answer == 0 ? 0 : -1;
+}
+
 void flash_file_close(flash_file* file) {
   if(file->descriptor_or_minus_one_when_closed >= 0) {
     close(file->descriptor_or_minus_one_when_closed);

@@ -5,9 +5,11 @@ CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
+include $(SANCHO)/sources.mk
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c ../app/sc_outputs.c ../app/sc_scanner.c \
-	control.c focusmap.c platform.c loop.c tls.c microcode.c
+SRC = ftwebd.c http.c task.c control.c focusmap.c platform.c loop.c tls.c \
+	flash_file.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
+	$(SANCHO_APP_SETUP_UNITS))
 TLS_PKG = mbedtls mbedx509 mbedcrypto
 TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
 TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
@@ -31,10 +33,9 @@ all: ftwebd
 ftwebd: $(DEPS) $(FTIO_POSIX)
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ $(SRC) $(FTIO_POSIX) $(LIBS)
 
-include $(SANCHO)/sources.mk
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
-SETUP_FAKE = setup_fake.c flash_file.c \
-	$(addprefix $(SANCHO)/,$(SANCHO_SETUP_UNITS)) $(PORTAL_PAGE)
+SETUP_FAKE = setup_fake.c $(addprefix $(SANCHO)/,$(filter-out \
+	$(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS))) $(PORTAL_PAGE)
 
 UPDATE_FAKE = update.c $(addprefix $(SANCHO)/,$(SANCHO_UPDATE_UNITS) \
 	$(SANCHO_UPDATE_PSA_UNITS))
