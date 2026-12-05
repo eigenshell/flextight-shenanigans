@@ -1,10 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 root=${1:-.}
-components="core posix api setup update server pico"
+components="core posix api setup update app server pico"
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
-server_header_pico_may_include=server/outputs.h
 component_holding_header() {
   for holding_component in $components; do
     [ -f "$holding_component/$1" ] && { echo $holding_component; return; }
@@ -21,10 +20,12 @@ components_includable_by() {
   case $1 in
     core) echo core ;;
     posix | api | setup | update) echo "$1 core" ;;
-    server | pico) echo "$1 core api setup update" ;;
+    app) echo "app core api setup update" ;;
+    server | pico) echo "$1 core api setup update app" ;;
   esac
 }
-runs_on_pico_unchanged() { case $1 in server | pico) return 1 ;; *) return 0 ;; esac; }
+may_include_libft_science() { case $1 in app | server | pico) return 0 ;; *) return 1 ;; esac; }
+may_include_ftio_beyond_io_scsi() { case $1 in server | pico) return 0 ;; *) return 1 ;; esac; }
 names_sancho_libft_or_ftio_file() {
   [ -f "$1" ] || [ -f "../$1" ] || [ -f "../libft/$1" ] || [ -f "../ftio/$1" ] \
     && return 0
@@ -38,6 +39,24 @@ names_sancho_libft_or_ftio_file() {
 }
 included_header_names() {
   sed -n -E 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"]([^">]*)[">].*/\1/p' "$1"
+}
+is_one_code_for_every_platform() { [ "$1" = app ]; }
+conditional_lines_beyond_the_include_guard() {
+  awk -v is_header="$2" '
+    FNR == line_after_the_first_conditional { define_after_it = $0 }
+    /^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif|else|endif)([^[:alnum:]_]|$)/ {
+      count++; line[count] = FNR; text[count] = $0
+      if (count == 1) line_after_the_first_conditional = FNR + 1
+    }
+    END {
+      first = 1; last = count
+      guard = text[1]; sub(/^#ifndef /, "", guard)
+      if (is_header == "yes" && count >= 2 && text[1] ~ /^#ifndef [A-Z0-9_]+_H$/ &&
+          define_after_it == "#define " guard && text[count] ~ /^#endif/) {
+        first = 2; last = count - 1
+      }
+      for (i = first; i <= last; i++) print line[i]
+    }' "$1"
 }
 bad=0
 for t in "$root"/*; do
@@ -87,6 +106,13 @@ for c in $components; do
   for f in "$root/$c"/*.[ch] "$root/$c"/test/*.[ch]; do
     [ -f "$f" ] || continue
     name=${f#"$root"/}
+    if is_one_code_for_every_platform $c; then
+      case $f in *.h) is_header=yes ;; *) is_header=no ;; esac
+      for at in $(conditional_lines_beyond_the_include_guard "$f" $is_header); do
+        echo "layering: $name:$at has a preprocessor conditional: $c/ is one code for every platform (a platform difference goes through sc_platform or the config; only a header's include guard may be an #ifndef)"
+        bad=1
+      done
+    fi
     for h in $(included_header_names "$f"); do
       case $h in
         test/*) continue ;;
@@ -103,9 +129,7 @@ for c in $components; do
         case " $(components_includable_by $c) " in
           *" $hc "*) ;;
           *)
-            if [ $c != pico ] || [ "$hc/$h" != "$server_header_pico_may_include" ]; then
-              echo "layering: $name includes $hc/$h ($c: $(components_includable_by $c) only)"; bad=1
-            fi ;;
+            echo "layering: $name includes $hc/$h ($c: $(components_includable_by $c) only)"; bad=1 ;;
         esac
         continue
       fi
@@ -114,7 +138,7 @@ for c in $components; do
         case $hl in
           core) ;;
           science)
-            if runs_on_pico_unchanged $c; then
+            if ! may_include_libft_science $c; then
               echo "layering: $name includes $hl/$h ($c: libft's core only)"
               bad=1
             fi ;;
@@ -122,7 +146,7 @@ for c in $components; do
         esac
         continue
       fi
-      if [ -f "../ftio/$h" ] && [ "$h" != io_scsi.h ] && runs_on_pico_unchanged $c; then
+      if [ -f "../ftio/$h" ] && [ "$h" != io_scsi.h ] && ! may_include_ftio_beyond_io_scsi $c; then
         echo "layering: $name includes $h ($c: of ftio, io_scsi.h only)"; bad=1
       fi
     done

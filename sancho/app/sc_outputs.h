@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef SC_OUTPUTS_H
+#define SC_OUTPUTS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "sancho.h"
+#include "sc_data.h"
+#include "sc_events.h"
+#include "sc_platform.h"
+#include "sc_queue.h"
+
+typedef struct sc_outputs_test_knobs {
+  bool is_every_record_acked_at_once;
+  uint32_t scan_number_to_cut_short_or_zero;
+  uint64_t image_lines_kept_in_the_cut_scan;
+} sc_outputs_test_knobs;
+
+typedef struct sc_outputs_config {
+  sc_atomic_flag* running_scan_abort_flag;
+  sc_events* progress_line_events;
+  bool is_scan_failed_once_the_page_keeps_the_scanner_waiting;
+  const sc_platform* platform;
+  sc_outputs_test_knobs test_knobs;
+} sc_outputs_config;
+
+void sc_outputs_init(const sc_outputs_config* config);
+
+sc_data* sc_outputs_data_ring(void);
+
+sc_queue_outputs sc_outputs_for_queue(void);
+
+sc_message_target sc_outputs_message_target(void);
+
+#endif

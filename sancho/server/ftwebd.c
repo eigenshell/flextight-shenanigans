@@ -31,7 +31,6 @@
 #include "io_scsi.h"
 #include "loop.h"
 #include "microcode.h"
-#include "outputs.h"
 #include "platform.h"
 #include "sc_api.h"
 #include "sc_body.h"
@@ -39,6 +38,7 @@
 #include "sc_focusmap.h"
 #include "sc_http.h"
 #include "sc_ledger.h"
+#include "sc_outputs.h"
 #include "sc_queue.h"
 #include "sc_ws.h"
 #include "scanner.h"
@@ -99,9 +99,26 @@ static int split_path_skipping_empty_segments(const char* path, char* copy,
   return n;
 }
 
+#ifdef FTWEBD_FAKE
+static void fill_outputs_test_knobs_from_the_environment(
+  sc_outputs_test_knobs* knobs) {
+  const char* auto_ack = getenv("FTWEBD_FAKE_AUTO_ACK");
+  knobs->is_every_record_acked_at_once =
+    auto_ack != NULL && strcmp(auto_ack, "1") == 0;
+  const char* short_scan = getenv("FTWEBD_FAKE_SHORT_SCAN");
+  unsigned long scan_number = 0;
+  unsigned long long image_lines = 0;
+  if(short_scan != NULL &&
+     sscanf(short_scan, "%lu:%llu", &scan_number, &image_lines) == 2) {
+    knobs->scan_number_to_cut_short_or_zero = (uint32_t)scan_number;
+    knobs->image_lines_kept_in_the_cut_scan = image_lines;
+  }
+}
+#endif
+
 static void drop_unsaved_data_when_no_page_is_alive(void* context) {
   (void)context;
-  sc_data_drop(outputs_data_ring());
+  sc_data_drop(sc_outputs_data_ring());
 }
 
 static int32_t check_focus_or_dmax_text(void* context, const char* name,
@@ -387,12 +404,17 @@ static int32_t start_modules(const ftwebd_options* options) {
   }
   sc_events_set_wake(&g_events, loop_wake_hook, NULL);
 
-  outputs_config outputs;
+  sc_outputs_config outputs;
   outputs.running_scan_abort_flag = &g_queue.abort;
   outputs.progress_line_events = &g_events;
   outputs.is_scan_failed_once_the_page_keeps_the_scanner_waiting = false;
-  outputs_init(&outputs);
-  sc_data_set_wake(outputs_data_ring(), loop_wake_hook, NULL);
+  outputs.platform = platform_posix(g_www);
+  memset(&outputs.test_knobs, 0, sizeof outputs.test_knobs);
+#ifdef FTWEBD_FAKE
+  fill_outputs_test_knobs_from_the_environment(&outputs.test_knobs);
+#endif
+  sc_outputs_init(&outputs);
+  sc_data_set_wake(sc_outputs_data_ring(), loop_wake_hook, NULL);
   sc_ledger_init(&g_ledger, random_run_id_for_the_page);
   if(focusmap_init(&g_focusmap, "focusmap.txt") != 0) return -1;
   if(make_dir(g_state_dir) != 0) {
@@ -404,7 +426,7 @@ static int32_t start_modules(const ftwebd_options* options) {
 
   scanner_config scanner;
   scanner.microcode_path_or_null = options->microcode_or_null;
-  scanner.message = outputs_message_target();
+  scanner.message = sc_outputs_message_target();
   scanner_init(&scanner);
   if(scanner_open() != 0)
     fprintf(stderr, "ftwebd: no scanner yet; each task tries again\n");
@@ -414,14 +436,14 @@ static int32_t start_modules(const ftwebd_options* options) {
   config.lens = &g_lens;
   config.lamp = QUEUE_SCAN_LAMP_LEVEL;
   config.first_hold_ms = scanner_first_hold_ms();
-  config.outputs = outputs_for_queue();
+  config.outputs = sc_outputs_for_queue();
   config.scanner = scanner_for_queue();
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = control_clock;
-  config.message = outputs_message_target();
+  config.message = sc_outputs_message_target();
   config.changed = loop_wake_hook;
   sc_queue_init(&g_queue, &config);
-  sc_data_watch(outputs_data_ring(), control_clock, stop_task_nobody_reads,
+  sc_data_watch(sc_outputs_data_ring(), control_clock, stop_task_nobody_reads,
                 NULL);
 #ifdef FTWEBD_FAKE
   if(options->update_dir_or_null != NULL &&
@@ -438,7 +460,7 @@ static int32_t start_modules(const ftwebd_options* options) {
   api.controller_alive_ms = options->alive_ms;
   api.version = FT_VERSION;
   api.check_file = check_focus_or_dmax_text;
-  api.data_ring = outputs_data_ring();
+  api.data_ring = sc_outputs_data_ring();
   api.data_socket_ping_ms = options->ping_ms;
   api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_is_alive;
   sc_api_init(&g_api, &api);

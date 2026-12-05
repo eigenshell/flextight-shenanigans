@@ -1,6 +1,6 @@
 # Sancho
 
-Sancho runs the scanner. It sends the commands and streams the image back line by line to whoever asked. It runs on Linux and should be small enough to run on an RP2350.
+Sancho runs the scanner. It sends the commands and streams the image back line by line to whoever asked. It runs on Linux and on an RP2350 (the Pico 2 W).
 
 ## Folders
 
@@ -9,8 +9,9 @@ Sancho runs the scanner. It sends the commands and streams the image back line b
 | `core/` | SCSI conversation, queue, data path | anywhere |
 | `posix/` | threads on pthreads | Linux |
 | `api/` | HTTP routes, events, WebSocket | anywhere |
-| `setup/` | Wi-Fi setup, microcode step | Pico, fake server |
+| `setup/` | Wi-Fi setup, microcode store | Pico, fake server |
 | `update/` | Sancho's own update | Pico, fake server |
+| `app/` | what the scanner does for both servers | anywhere |
 | `server/` | ftwebd | Linux |
 | `pico/` | Pico firmware | RP2350 |
 
@@ -18,7 +19,7 @@ Sancho runs the scanner. It sends the commands and streams the image back line b
 
 `make test` runs the checks, and any failure fails the build:
 
-- **layering**: each folder includes only what it may.
+- **layering**: each folder includes only what it may. `app/` is one code for every platform: no preprocessor conditional but its headers' include guards.
 - **built**: every source file is in its build list, and every listed test runs.
 - **contract**: each portable component imports only allowed symbols.
 - **check-core**: the core calls only libft's scanner tier.

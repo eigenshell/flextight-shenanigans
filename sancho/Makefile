@@ -27,6 +27,7 @@ TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
 TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
 	echo -lmbedtls -lmbedx509 -lmbedcrypto)
 SCANNER_A = $(LIBFT)/libft_scanner.a
+LIBFT_A = $(LIBFT)/libft.a
 
 include sources.mk
 include ../mk/archive.mk
@@ -68,26 +69,32 @@ SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
 	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o)
 UPDATE_OBJ_PLAIN = $(call checked,$(SANCHO_UPDATE_UNITS:.c=.o) \
 	$(SANCHO_UPDATE_PSA_UNITS:.c=.o))
+APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o))
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
-	$(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN)
+	$(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN) $(APP_OBJ_PLAIN)
 CONTRACT = sh test/contract.sh
 prefix: $(CONTRACT_OBJ_PLAIN)
 	@sh $(LIBFT)/test/prefix.sh 'sc_|SC_' $(CONTRACT_OBJ_PLAIN)
 CONTRACT_DEFINERS = $(SCANNER_A) $(CORE_OBJ_PLAIN) --
+APP_CONTRACT_DEFINERS = $(LIBFT_A) $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) \
+	$(SETUP_OBJ_PLAIN) --
 CONTRACT_BAD = $(call checked,test/bad/core_bad.o test/bad/api_bad.o \
-	test/bad/setup_bad.o test/bad/update_bad.o test/bad/posix_bad.o)
+	test/bad/setup_bad.o test/bad/update_bad.o test/bad/posix_bad.o \
+	test/bad/app_bad.o)
 CORE_BAD = malloc free fopen fprintf time exit pthread_mutex_lock \
 	io_host_init
 API_BAD = malloc fopen pthread_mutex_lock
 SETUP_BAD = malloc snprintf
 UPDATE_BAD = malloc mbedtls_base64_encode
+APP_BAD = fopen fprintf pthread_mutex_lock io_host_init
 POSIX_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count"
-contract: $(SCANNER_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
+contract: $(SCANNER_A) $(LIBFT_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
 	@$(CONTRACT) core $(CONTRACT_DEFINERS) $(CORE_OBJ_PLAIN)
 	@$(CONTRACT) api $(CONTRACT_DEFINERS) $(API_OBJ_PLAIN)
 	@$(CONTRACT) setup $(CONTRACT_DEFINERS) $(SETUP_OBJ_PLAIN)
 	@$(CONTRACT) update $(CONTRACT_DEFINERS) $(UPDATE_OBJ_PLAIN)
 	@$(CONTRACT) posix $(CONTRACT_DEFINERS) $(POSIX_OBJ_PLAIN)
+	@$(CONTRACT) app $(APP_CONTRACT_DEFINERS) $(APP_OBJ_PLAIN)
 	@$(call fails_importing_each_symbol,contract (core),\
 	    $(CONTRACT) core $(CONTRACT_DEFINERS) \
 	    $(CHECK)/test/bad/core_bad.o,$(CORE_BAD))
@@ -100,6 +107,9 @@ contract: $(SCANNER_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
 	@$(call fails_importing_each_symbol,contract (update),\
 	    $(CONTRACT) update $(CONTRACT_DEFINERS) \
 	    $(CHECK)/test/bad/update_bad.o,$(UPDATE_BAD))
+	@$(call fails_importing_each_symbol,contract (app),\
+	    $(CONTRACT) app $(APP_CONTRACT_DEFINERS) \
+	    $(CHECK)/test/bad/app_bad.o,$(APP_BAD))
 	@$(call fails_saying_each_line,contract (posix),\
 	    $(CONTRACT) posix $(CONTRACT_DEFINERS) \
 	    $(CHECK)/test/bad/posix_bad.o,$(POSIX_BAD))
@@ -110,8 +120,10 @@ LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"two headers named sc_twice.h: core/sc_twice.h api/sc_twice.h" \
 	"two headers named test/helper.h: core/test/helper.h api/test/helper.h" \
 	"setup/ft.h has the name of libft's core/ft.h" \
+	"app/sc_conditional_bad.c:2 has a preprocessor conditional" \
+	"app/sc_conditional_bad.h:4 has a preprocessor conditional" \
 	"core/sc_layering_bad.c includes api/sc_api.h" \
-	"core/sc_layering_bad.c includes server/outputs.h" \
+	"core/sc_layering_bad.c includes app/sc_outputs.h (core: core only)" \
 	"core/sc_layering_bad.c includes science/ft_dmax_text.h" \
 	"core/sc_layering_bad.c includes io_host.h" \
 	"core/sc_layering_bad.c includes ../api/sc_conn.h (by path)" \
@@ -132,6 +144,7 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	$(SETUP_TESTS:=.c) $(SETUP_FUZZ:=.c) \
 	update: $(SANCHO_UPDATE_UNITS) $(SANCHO_UPDATE_PSA_UNITS) \
 	$(UPDATE_TESTS:=.c) \
+	app: $(SANCHO_APP_UNITS) $(APP_TESTS:=.c) \
 	server: $$($(MAKE) -s --no-print-directory -C server units) \
 	pico: $$($(PICO_UNITS_IN_CMAKE_SOURCES_LISTS)) \
 	run: $$($(DRY_RUN) test | $(TESTS_RUN_BY_RECIPE)) \
@@ -150,6 +163,9 @@ built:
 ifndef LIBFT_BUILT
 $(LIBFT)/libft_scanner.a: FORCE
 	$(MAKE) -C $(LIBFT) libft_scanner.a
+
+$(LIBFT_A): FORCE
+	$(MAKE) -C $(LIBFT) libft.a
 endif
 
 WRITE_HEADER_DEPENDENCIES_AS_RULES = -MMD
@@ -176,6 +192,8 @@ $(CHECK)/core/%.o $(CHECK)/posix/%.o: UNIT_INC = $(CORE_INC)
 $(CHECK)/api/%.o: UNIT_INC = $(API_INC)
 $(CHECK)/api/sc_ws.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC)
 $(CHECK)/setup/%.o: UNIT_INC = -Icore -Isetup -I$(LIBFT)/core
+$(CHECK)/app/%.o: UNIT_INC = $(API_INC) -Isetup -Iapp -I$(LIBFT)/core \
+	-I$(LIBFT)/science
 $(CHECK)/update/%.o: UNIT_INC = -Icore -Iupdate -I$(LIBFT)/core
 $(CHECK)/update/sc_update_psa.o: UNIT_INC = $(PSA_CFLAGS) -Icore -Iupdate \
 	-I$(LIBFT)/core
@@ -198,7 +216,8 @@ CORE_TESTS = core/test/test_window core/test/test_ledger \
 	core/test/test_data core/test/test_lock
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
-TESTS = $(CORE_TESTS) $(API_TESTS)
+APP_TESTS = app/test/test_outputs
+TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS)
 
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
 FUZZ_REQUIRE = $(LIBFT)/test/fuzz_require.h
@@ -223,6 +242,13 @@ $(CORE_TESTS): %: %.c $(TEST_PREREQUISITES)
 $(API_TESTS): %: %.c $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) -I$(LIBFT) -o $@ $< \
 		$(FAKE) $(TEST_LIBS)
+
+APP_INC = $(API_INC) -Isetup -Iapp -I$(LIBFT)/science
+APP_TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(LIBFT_A) $(TLS_LIBS) -lm \
+	-pthread
+$(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(TEST_PREREQUISITES) $(LIBFT_A)
+	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_INC) -I$(LIBFT) -o $@ $< \
+		$(SANCHO_APP_UNITS) $(FAKE) $(APP_TEST_LIBS)
 
 SETUP_INC = -Icore -Isetup -I$(LIBFT)
 PORTAL_PAGE = setup/portal/sc_portal_page.c
@@ -323,6 +349,7 @@ test: $(TESTS) test-setup test-update contract fuzz-replay
 	./api/test/test_api
 	./api/test/test_events
 	./api/test/test_caps
+	./app/test/test_outputs
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse
@@ -335,7 +362,7 @@ clean:
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
 		$(SETUP_TESTS) $(PORTAL_PAGE) \
-		$(UPDATE_TESTS) $(FUZZ)
+		$(UPDATE_TESTS) $(APP_TESTS) $(FUZZ)
 
 FORCE:
 .PHONY: prefix all check-core contract purity-core layering built test test-setup \

@@ -12,6 +12,7 @@ COMPS = [
  ("S3",   "sancho",  "Web server (ftwebd)",["sancho/server"],   "one server file: the loop, TLS, a Linux-only output"),
  ("Sapi", "sancho",  "HTTP API",           ["sancho/api"],      "one sc_api*.c: a route, an event, the data socket"),
  ("Sset", "sancho",  "Setup and update",   ["sancho/setup", "sancho/update"], "one step: Wi-Fi setup, microcode upload, own update"),
+ ("Sapp", "sancho",  "Sancho app",         ["sancho/app"],      "one sc_*.c: a rule both platforms run, written once"),
  ("S2",   "sancho",  "Sancho core",        ["sancho/core", "sancho/posix"], "one sc_*.c: queue rule, motion limit, scan step"),
  ("S1",   "sancho",  "SCSI I/O (ftio)",    ["ftio"],            "io_scsi_posix.c: timeouts, sense handling"),
  ("Lplan","libft",   "Planning",           ["libft/plan"],      "one planner: share cut rule, Dmax"),
