@@ -155,6 +155,8 @@ typedef enum look_copy {
 
 typedef struct {
   int frame;
+  bool is_a_lone_dng;
+  uint16_t dng_orientation;
   long dng_rows_read;
   int dng_columns, look_width, look_height;
   box_average copy[COPY_COUNT];
@@ -1712,22 +1714,24 @@ static cut_result cut_preview_frame(const float* aligned_rows, int line_count,
   return CUT_MADE;
 }
 
-static int measure_frame_balance(ftw* w, const ft_emulsion* em,
-                                 const ft_image* proxy, ft_print_roll* roll,
-                                 ft_print_frame* pf) {
-  const ft_job* j = &w->base_job;
+static int measure_frame_balance(ftw* w, const ft_job* j_or_null,
+                                 const ft_emulsion* em, const ft_image* proxy,
+                                 ft_print_roll* roll, ft_print_frame* pf) {
   const ft_image* one[1];
   float base[3];
   ft_err e;
-  if((j->film == FT_FILM_SLIDE) != (em->mode == FT_RENDER_SLIDE))
-    return fail(w, j->film == FT_FILM_SLIDE
+  if(j_or_null &&
+     (j_or_null->film == FT_FILM_SLIDE) != (em->mode == FT_RENDER_SLIDE))
+    return fail(w, j_or_null->film == FT_FILM_SLIDE
                      ? "the strip is slide film; the emulsion prints "
                        "negatives"
                      : "the strip is negative film; the emulsion prints "
                        "slides");
   one[0] = proxy;
-  if(ft_choose_share_base(j->base_or_slide_black_density, j->has_film_base, one,
-                          1, em->mode, base, NULL, &e) ||
+  if(ft_choose_share_base(
+       j_or_null ? j_or_null->base_or_slide_black_density : NULL,
+       j_or_null ? j_or_null->has_film_base : 0, one, 1, em->mode, base, NULL,
+       &e) ||
      ft_measure_share_balance(em, base, proxy, roll, pf, &e))
     return fail_e(w, &e);
   return 0;
@@ -1751,8 +1755,8 @@ static int measure_preview_frame_balance_once(ftw* w, const ft_emulsion* em,
   balance_key key = find_balance_key(w);
   if(is_same_balance(p->balance_measured_for, key)) return 0;
   p->balance_measured_for = NO_BALANCE;
-  if(measure_frame_balance(w, em, &p->stats_proxy, &p->balance_roll,
-                           &p->balance_frame))
+  if(measure_frame_balance(w, &w->base_job, em, &p->stats_proxy,
+                           &p->balance_roll, &p->balance_frame))
     return -1;
   p->balance_measured_for = key;
   return 0;
@@ -2193,17 +2197,29 @@ static int thumb_add(ftw* w, frame_jpeg* j, long frame_row) {
   return 0;
 }
 
+static const int EXIF_ORIENTATION_MATRICES[9][4] = {
+  {1, 0, 0, 1}, {1, 0, 0, 1},  {-1, 0, 0, 1},  {-1, 0, 0, -1}, {1, 0, 0, -1},
+  {0, 1, 1, 0}, {0, -1, 1, 0}, {0, -1, -1, 0}, {0, 1, -1, 0}};
+
+static uint32_t exif_orientation_after_turn(uint16_t stored, int degrees) {
+  static const int TURNS_CLOCKWISE[4][4] = {
+    {1, 0, 0, 1}, {0, -1, 1, 0}, {-1, 0, 0, -1}, {0, 1, -1, 0}};
+  const int* t = TURNS_CLOCKWISE[((degrees / 90) % 4 + 4) % 4];
+  const int* s =
+    EXIF_ORIENTATION_MATRICES[stored >= 1 && stored <= 8 ? stored : 1];
+  int turned[4] = {t[0] * s[0] + t[1] * s[2], t[0] * s[1] + t[1] * s[3],
+                   t[2] * s[0] + t[3] * s[2], t[2] * s[1] + t[3] * s[3]};
+  uint32_t orientation;
+  for(orientation = 1; orientation <= 8; orientation++)
+    if(memcmp(EXIF_ORIENTATION_MATRICES[orientation], turned, sizeof turned) ==
+       0)
+      return orientation;
+  return 1;
+}
+
 static uint32_t exif_orientation_for_turn(int degrees) {
-  switch(degrees) {
-    case 90:
-      return 2;
-    case 180:
-      return 7;
-    case 270:
-      return 4;
-    default:
-      return 5;
-  }
+  return exif_orientation_after_turn(
+    FT_DNG_STREAM_ORIENTATION_ROWS_ARE_SCAN_LINES, degrees);
 }
 
 static int add_defects_to_faulty_pixels(flat_field* f, const ft_defects* d) {
@@ -2900,7 +2916,8 @@ int ftw_render_measure(ftw* w, const unsigned char* rows, size_t n) {
   if(j->balance_boxes->dng_rows_in < j->row_count)
     return (int)(j->row_count - j->balance_boxes->dng_rows_in);
   if(!(em = choose_print_emulsion(w)) ||
-     measure_frame_balance(w, em, &j->balance_boxes->image, &roll, &pf))
+     measure_frame_balance(w, &w->base_job, em, &j->balance_boxes->image, &roll,
+                           &pf))
     return -1;
   box_free(j->balance_boxes);
   free(j->balance_boxes);
@@ -2960,40 +2977,45 @@ static long count_rows_read_one_in(long dng_rows, long row_step) {
   return (dng_rows + row_step - 1) / row_step;
 }
 
-int ftw_look_begin(ftw* w, int frame, const unsigned char* head, size_t head_n,
-                   size_t file_n, int long_edge) {
-  ft_dng_header h;
-  editor_look* l;
+static int read_look_dng_header(ftw* w, const unsigned char* head,
+                                size_t head_n, size_t file_n, int long_edge,
+                                ft_dng_header* h) {
   ft_err e;
+  if(long_edge < 16) return fail(w, "look: too small");
+  if(!head) return fail(w, "look: no DNG header");
+  if(ft_parse_dng_header(head, head_n, file_n, h, &e)) return fail_e(w, &e);
+  if(h->row_bytes != h->columns * FT_DNG_STREAM_PIXEL_BYTES)
+    return fail(w, "look: not 16-bit RGB rows");
+  return 0;
+}
+
+static int begin_look(ftw* w, int frame, const ft_dng_header* h, int long_edge,
+                      bool is_at_a_dust_ppi_even_when_it_fits) {
+  editor_look* l;
   uint32_t dw, dh, pw, ph, big;
   double scale, look_ppi = 0;
   long row_step;
-  ftw_look_end(w);
-  if(!choose_print_emulsion(w)) return -1;
-  if(long_edge < 16) return fail(w, "look: too small");
-  if(!head) return fail(w, "look: no DNG header");
-  if(ft_parse_dng_header(head, head_n, file_n, &h, &e)) return fail_e(w, &e);
-  if(h.row_bytes != h.columns * FT_DNG_STREAM_PIXEL_BYTES)
-    return fail(w, "look: not 16-bit RGB rows");
-  big = h.columns > h.rows ? h.columns : h.rows;
+  big = h->columns > h->rows ? h->columns : h->rows;
   scale = (double)long_edge / big;
-  if(scale < 1 && h.ppi > 0) {
-    look_ppi = qx_dust_measured_ppi_for_a_look(h.ppi, h.ppi * scale);
-    scale = look_ppi / h.ppi;
+  if((scale < 1 || is_at_a_dust_ppi_even_when_it_fits) && h->ppi > 0) {
+    look_ppi =
+      qx_dust_measured_ppi_for_a_look(h->ppi, h->ppi * (scale < 1 ? scale : 1));
+    scale = look_ppi / h->ppi;
   }
   if(scale >= 1) {
     scale = 1;
-    look_ppi = h.ppi;
+    look_ppi = h->ppi;
   }
-  ft_get_resized_size(h.columns, h.rows, scale, &dw, &dh);
-  ft_get_print_proxy_size(h.columns, h.rows, &pw, &ph);
-  row_step = (long)h.rows / (long)dh;
+  ft_get_resized_size(h->columns, h->rows, scale, &dw, &dh);
+  ft_get_print_proxy_size(h->columns, h->rows, &pw, &ph);
+  row_step = (long)h->rows / (long)dh;
   if(row_step < 1) row_step = 1;
   l = calloc(1, sizeof *l);
   if(!l) return fail(w, "out of memory");
   l->frame = frame;
-  l->dng_rows_read = count_rows_read_one_in((long)h.rows, row_step);
-  l->dng_columns = (int)h.columns;
+  l->dng_orientation = FT_DNG_STREAM_ORIENTATION_ROWS_ARE_SCAN_LINES;
+  l->dng_rows_read = count_rows_read_one_in((long)h->rows, row_step);
+  l->dng_columns = (int)h->columns;
   l->look_width = (int)dw;
   l->look_height = (int)dh;
   ft_init_image(&l->resized[COPY_AS_SCANNED]);
@@ -3011,9 +3033,75 @@ int ftw_look_begin(ftw* w, int frame, const unsigned char* head, size_t head_n,
   snprintf(w->text, sizeof w->text,
            "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u\nrow_step=%ld\n"
            "width=%d\nheight=%d\nlook_ppi=%g\n",
-           (unsigned)h.rows, (unsigned)h.columns,
-           (unsigned long long)h.data_offset, (unsigned)h.row_bytes, row_step,
+           (unsigned)h->rows, (unsigned)h->columns,
+           (unsigned long long)h->data_offset, (unsigned)h->row_bytes, row_step,
            l->look_width, l->look_height, look_ppi);
+  return 0;
+}
+
+int ftw_look_begin(ftw* w, int frame, const unsigned char* head, size_t head_n,
+                   size_t file_n, int long_edge) {
+  ft_dng_header h;
+  ftw_look_end(w);
+  if(!choose_print_emulsion(w) ||
+     read_look_dng_header(w, head, head_n, file_n, long_edge, &h))
+    return -1;
+  return begin_look(w, frame, &h, long_edge, false);
+}
+
+static bool find_dng_word(const char* description, const char* key, char* value,
+                          size_t value_bytes) {
+  size_t key_length = strlen(key);
+  const char* at = description;
+  while(*at) {
+    size_t length = strcspn(at, " ");
+    if(length > key_length &&
+       at[key_length] == '=' &&
+       strncmp(at, key, key_length) == 0 &&
+       length - key_length - 1 < value_bytes) {
+      memcpy(value, at + key_length + 1, length - key_length - 1);
+      value[length - key_length - 1] = 0;
+      return true;
+    }
+    at += length;
+    at += strspn(at, " ");
+  }
+  return false;
+}
+
+static int out_dng_word_or_null(ftw* w, const char* key, const char* value,
+                                bool is_there) {
+  int rc = outf(w, ",\"%s\":", key);
+  if(rc) return rc;
+  return is_there ? out_json_string(w, value) : outf(w, "null");
+}
+
+int ftw_look_lone_dng(ftw* w, const unsigned char* head, size_t head_n,
+                      size_t file_n, int long_edge) {
+  ft_dng_header h;
+  char frame_word[16], stock[FT_DNG_DESCRIPTION_BYTES],
+    scan[FT_DNG_DESCRIPTION_BYTES];
+  long frame = 0;
+  bool has_stock, has_scan;
+  ftw_look_end(w);
+  if(read_look_dng_header(w, head, head_n, file_n, long_edge, &h)) return -1;
+  if(find_dng_word(h.description, "frame", frame_word, sizeof frame_word))
+    frame = strtol(frame_word, NULL, 10);
+  if(frame < 1 || frame > INT32_MAX) frame = 1;
+  has_stock = find_dng_word(h.description, "emulsion", stock, sizeof stock) &&
+              ft_find_emulsion(stock) != NULL;
+  has_scan = find_dng_word(h.description, "scan", scan, sizeof scan);
+  if(begin_look(w, (int)frame, &h, long_edge, true)) return -1;
+  w->look->is_a_lone_dng = true;
+  w->look->dng_orientation = h.orientation;
+  out_reset(w);
+  if(outf(w, "{\"frame\":%ld", frame) ||
+     out_dng_word_or_null(w, "stock", stock, has_stock) ||
+     out_dng_word_or_null(w, "scan", scan, has_scan) ||
+     outf(w, "}")) {
+    ftw_look_end(w);
+    return -1;
+  }
   return 0;
 }
 
@@ -3081,7 +3169,8 @@ static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
   if(!(em = choose_print_emulsion(w))) return -1;
   if(is_same_balance(l->balance_measured_for, find_balance_key(w)) == false) {
     l->balance_measured_for = NO_BALANCE;
-    if(measure_frame_balance(w, em, &l->balance_boxes.image, &l->balance_roll,
+    if(measure_frame_balance(w, l->is_a_lone_dng ? NULL : &w->base_job, em,
+                             &l->balance_boxes.image, &l->balance_roll,
                              &l->balance_frame))
       return -1;
     l->balance_measured_for = find_balance_key(w);
@@ -3095,7 +3184,8 @@ static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
     l->resized_long_edge[c] = long_edge;
   }
   snprintf(w->text, sizeof w->text, "orientation=%u\n",
-           (unsigned)exif_orientation_for_turn(
+           (unsigned)exif_orientation_after_turn(
+             l->dng_orientation,
              ft_get_print_clockwise_degrees(&w->print_file, l->frame)));
   return out_print_rgba(
     w, em, &l->balance_roll, &l->balance_frame,

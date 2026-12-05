@@ -147,10 +147,7 @@ function select_frame(frame) {
   state.frame = frame;
   fill_frame_buttons();
   fill_click_controls();
-  drawing = drawing
-    .then(() => (state.source === "own" && state.own.open_frame !== frame ? open_own_frame(frame) : null))
-    .then(draw_everything)
-    .catch((e) => say(e.message, true));
+  redraw();
 }
 
 function fill_click_controls() {
@@ -185,10 +182,28 @@ function fill_click_controls() {
   });
 }
 
+const EXIF_ORIENTATION_TRANSFORMS = { 2: [-1, 0, 0, 1, 1, 0], 3: [-1, 0, 0, -1, 1, 1], 4: [1, 0, 0, -1, 0, 1],
+  5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, 1, 0], 7: [0, -1, -1, 0, 1, 1], 8: [0, -1, 1, 0, 0, 1] };
+
 function draw_rgba(canvas, print) {
-  canvas.width = print.w;
-  canvas.height = print.h;
-  canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(print.rgba.buffer, print.rgba.byteOffset, print.rgba.length), print.w, print.h), 0, 0);
+  const pixels = new ImageData(new Uint8ClampedArray(print.rgba.buffer, print.rgba.byteOffset, print.rgba.length), print.w, print.h);
+  const turn = EXIF_ORIENTATION_TRANSFORMS[print.orientation];
+  if (!turn) {
+    canvas.width = print.w;
+    canvas.height = print.h;
+    canvas.getContext("2d").putImageData(pixels, 0, 0);
+    return;
+  }
+  const sideways = print.orientation >= 5;
+  canvas.width = sideways ? print.h : print.w;
+  canvas.height = sideways ? print.w : print.h;
+  const stored = new OffscreenCanvas(print.w, print.h);
+  stored.getContext("2d").putImageData(pixels, 0, 0);
+  const context = canvas.getContext("2d");
+  const [a, b, c, d, right, down] = turn;
+  context.setTransform(a, b, c, d, right * canvas.width, down * canvas.height);
+  context.drawImage(stored, 0, 0);
+  context.setTransform(1, 0, 0, 1, 0, 0);
 }
 
 function long_edge_for(canvas_holder) {
@@ -229,7 +244,7 @@ function draw_negative() {
 
 function recipe_for_own(frame) {
   return { frame, stock: state.emulsion, look: state.paper, cmyd: clicks_of(frame).slice(), rotate: 0,
-           job: state.own.scan.job || state.own.scan.detected, edge: OWN_LOOK_LONG_SIDE_PX };
+           edge: OWN_LOOK_LONG_SIDE_PX };
 }
 
 async function print_frame(frame, long_edge, with_dust_removed) {
@@ -251,7 +266,7 @@ async function draw_everything() {
     const dust_frame = state.source === "own" ? state.frame : state.dust_frame;
     const pair_edge = long_edge_for($("before-stage"));
     draw_rgba($("before"), await print_frame(dust_frame, pair_edge, false));
-    if (state.cleaned_rows_by_frame.has(dust_frame) || (state.source === "own" && state.own.cleaned)) {
+    if (state.source === "own" ? state.own.cleaned : state.cleaned_rows_by_frame.has(dust_frame)) {
       draw_rgba($("after"), await print_frame(dust_frame, pair_edge, true));
       $("after").hidden = false;
       $("after-empty").hidden = true;
@@ -267,7 +282,7 @@ async function draw_everything() {
 
 function describe_source() {
   const film = emulsion_by_id(state.emulsion), paper = state.papers.find((p) => p.id === state.paper);
-  const where = state.source === "own" ? "Your scan " + state.own.id + ", frame " + state.frame : "The test strip";
+  const where = state.source === "own" ? "Your DNG " + state.own.name : "The test strip";
   return where + " on " + (film ? film.name : state.emulsion) + (paper ? ", printed on " + paper.name : "") + ".";
 }
 
@@ -371,69 +386,61 @@ async function remove_dust_from_own_frame() {
   }
 }
 
-function files_by_path_inside_the_scan_folder(file_list) {
-  const by_path = new Map();
-  let folder = "";
-  for (const file of file_list) {
-    const parts = (file.webkitRelativePath || file.name).split("/");
-    if (parts.length > 1) folder = parts[0];
-    by_path.set(parts.length > 1 ? parts.slice(1).join("/") : parts[0], file);
-  }
-  return { folder, by_path };
+function explain_dng_refusal(error) {
+  const reason = (error && error.message) || String(error);
+  if (/^(dng|look):/.test(reason))
+    return "Only DNGs from the VDS scan client open for now (" + reason + ")";
+  return "The DNG did not open: " + reason;
 }
 
-async function open_own_scan(file_list) {
-  const { folder, by_path } = files_by_path_inside_the_scan_folder(file_list);
-  const scan_json = by_path.get("scan.json");
-  if (!scan_json) throw new Error("this folder has no scan.json: choose one scan's folder inside scans/");
-  const read = await ft("scanState", await scan_json.text());
-  if (!read.scan) throw new Error("scan.json: " + (read.why || read.state));
-  const frames = (read.scan.frames || []).map((f) => f.n);
-  if (!frames.length) throw new Error("scan.json lists no frames");
-  state.own = { id: folder || "(folder)", read, scan: read.scan, by_path, cleaned: false, layout: null };
-  state.source = "own";
-  state.frames = frames;
-  state.frame = frames[0];
-  if (read.scan.stock && emulsion_by_id(read.scan.stock)) state.emulsion = read.scan.stock;
-  state.paper = read.scan.look || "";
-  for (const f of read.scan.frames) state.clicks_by_frame.set(f.n, (f.cmyd || [0, 0, 0, 0]).slice());
-  $("film").value = state.emulsion;
-  fill_paper_picker();
-  await open_own_frame(state.frame);
-  fill_frame_buttons();
-  fill_click_controls();
-  $("own-back").hidden = false;
-  say_own("Opened " + state.own.id + ": " + frames.length + " frame" + (frames.length === 1 ? "" : "s") + ".");
-}
-
-async function open_own_frame(frame) {
-  const own = state.own;
-  const where = await ft("libraryFrame", { read: own.read, n: frame, size: null, names: [] });
-  if (where.why) throw new Error(where.why);
-  const file_at = (path) => {
-    const file = own.by_path.get(path);
-    if (!file) throw new Error(path + " is not in the folder you chose");
-    return file;
-  };
-  const raw = file_at(where.raw);
-  const proxy = new Uint8Array(await file_at(where.proxy).arrayBuffer());
-  const head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer());
-  say_own("Reading frame " + frame + "…");
-  const layout = await ft("lookBegin", recipe_for_own(frame), proxy, head, raw.size);
+async function read_dng_rows(file, layout) {
   const kept_rows = Math.ceil(layout.rows / layout.rowStep);
   const row_start = (kept) => layout.data + kept * layout.rowStep * layout.rowBytes;
   for (let kept = 0; kept < kept_rows; kept += OWN_ROWS_PER_BAND) {
     const count = Math.min(OWN_ROWS_PER_BAND, kept_rows - kept);
     const band = new Uint8Array(count * layout.rowBytes);
-    for (let k = 0; k < count; k++) {
-      const bytes = await raw.slice(row_start(kept + k), row_start(kept + k) + layout.rowBytes).arrayBuffer();
-      band.set(new Uint8Array(bytes), k * layout.rowBytes);
+    if (layout.rowStep === 1) {
+      band.set(new Uint8Array(await file.slice(row_start(kept), row_start(kept) + band.length).arrayBuffer()));
+    } else {
+      for (let k = 0; k < count; k++) {
+        const bytes = await file.slice(row_start(kept + k), row_start(kept + k) + layout.rowBytes).arrayBuffer();
+        band.set(new Uint8Array(bytes), k * layout.rowBytes);
+      }
     }
     await ft("lookRows", 0, band);
   }
-  own.layout = layout;
-  own.cleaned = false;
-  own.open_frame = frame;
+}
+
+async function open_own_dng(file) {
+  say_own("Reading " + file.name + "…");
+  const head = new Uint8Array(await file.slice(0, await ft("dngHeadBytes")).arrayBuffer());
+  const clicks = clicks_of(state.frame).slice();
+  let layout;
+  try {
+    layout = await ft("look_lone_dng", recipe_for_own(state.frame), head, file.size);
+    await read_dng_rows(file, layout);
+  } catch (e) {
+    await ft("lookEnd");
+    if (state.source === "own") {
+      await back_to_test_strip();
+      await draw_everything();
+    }
+    throw new Error(explain_dng_refusal(e));
+  }
+  const name = layout.scan ? "from scan " + layout.scan + ", frame " + layout.frame : file.name;
+  state.own = { name, layout, cleaned: false };
+  state.source = "own";
+  state.frames = [layout.frame];
+  state.frame = layout.frame;
+  state.clicks_by_frame.clear();
+  state.clicks_by_frame.set(layout.frame, clicks);
+  state.emulsion = layout.stock;
+  $("film").value = state.emulsion;
+  fill_paper_picker();
+  fill_frame_buttons();
+  fill_click_controls();
+  $("own-back").hidden = false;
+  say_own("Opened " + file.name + ".");
 }
 
 async function back_to_test_strip() {
@@ -473,9 +480,9 @@ function bind_controls() {
     drawing = drawing.then(remove_dust);
   };
   $("own").onchange = () => {
-    const files = [...$("own").files];
-    if (!files.length) return;
-    drawing = drawing.then(() => open_own_scan(files)).then(draw_everything)
+    const file = $("own").files[0];
+    if (!file) return;
+    drawing = drawing.then(() => open_own_dng(file)).then(draw_everything)
       .catch((e) => say_own(e.message, true));
   };
   $("own-back").onclick = () => {

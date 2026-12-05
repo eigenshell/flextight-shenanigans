@@ -116,6 +116,8 @@ int ftw_render_abort(ftw* w);
 int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma);
 int ftw_look_begin(ftw* w, int frame, const unsigned char* head,
                    size_t head_bytes, size_t file_bytes, int long_edge_px);
+int ftw_look_lone_dng(ftw* w, const unsigned char* head, size_t head_bytes,
+                      size_t file_bytes, int long_edge_px);
 int ftw_look_rows(ftw* w, int is_cleaned_copy,
                   const unsigned char* dng_rows_or_null, size_t rows_bytes);
 int ftw_look_scanned_dng_rows(ftw* w);

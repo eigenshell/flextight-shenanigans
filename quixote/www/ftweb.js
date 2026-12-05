@@ -393,6 +393,22 @@ const ops = {
       throw e;
     }
   },
+  look_lone_dng: (recipe, dng_head, dng_size_bytes) => {
+    lookEngineFree();
+    lookEngine = X.ftw_new();
+    try {
+      withPut([dng_head], (p, n) => lookOk(X.ftw_look_lone_dng(lookEngine, p, n, dng_size_bytes, recipe.edge)));
+      const said = JSON.parse(dec.decode(outOf(lookEngine))), fields = fieldsOf(lookEngine),
+        stock = said.stock || recipe.stock;
+      lookRecipe({ ...recipe, frame: said.frame, stock });
+      return { rows: fields.rows, columns: fields.columns, data: fields.data, rowBytes: fields.row_bytes,
+               rowStep: fields.row_step, width: fields.width, height: fields.height, lookPpi: fields.look_ppi,
+               frame: said.frame, stock, scan: said.scan };
+    } catch (e) {
+      lookEngineFree();
+      throw e;
+    }
+  },
   lookSet: recipe => (lookEngineNeed(), lookRecipe(recipe), null),
   lookRows: (intoCleanedCopy, rows) =>
     (lookEngineNeed(), withPut([rows], (p, n) => lookOk(X.ftw_look_rows(lookEngine, intoCleanedCopy ? 1 : 0, p, n)))),

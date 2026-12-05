@@ -4,11 +4,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Film, paper and dust</title>
+<title>Demo</title>
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#ececea,#1d1d1d);--panel:light-dark(#f7f7f5,#262626);--ink:light-dark(#1b1b1b,#e8e8e6);--muted:light-dark(#5e5e5a,#a3a39e);--line:light-dark(#d2d2ce,#3a3a3a);--accent:light-dark(#b8641a,#e6a04f);--bad:light-dark(#a3332a,#ee8a7f);--bench:light-dark(#8a8a87,#3c3c3c)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
 main{max-width:1240px;margin:0 auto;padding:clamp(16px,3vw,32px) max(4vw,14px) 48px;display:grid;gap:28px}
 h1{font-size:clamp(26px,4vw,36px);line-height:1.1;margin:0;text-wrap:balance}
@@ -56,13 +57,13 @@ input[type=file]::file-selector-button{font:inherit;font-weight:600;min-height:4
 <body>
 <main>
   <header style="display:grid;gap:8px">
-    <h1>Film, paper and dust</h1>
-    <p class="lede">The scan client's own engine, running here in your browser. It reads a test strip made on the spot: a colour chart, an outdoor scene, and the same scene with dust and hairs on the film. No real scans are used.</p>
-    <p class="status" id="status" role="status">Starting the engine…</p>
+    <h1>Demo</h1>
+    <p class="lede">Scan client demo that allows you to run the web engine.</p>
+    <p class="status" id="status" role="status">Compiling</p>
   </header>
 
   <section aria-labelledby="print-h">
-    <h2 id="print-h">Print it on any film and paper</h2>
+    <h2 id="print-h">Output</h2>
     <div class="bench">
       <div class="stage" id="print-stage"><canvas id="print" width="0" height="0" aria-label="The print"></canvas></div>
       <div class="side">
@@ -72,12 +73,12 @@ input[type=file]::file-selector-button{font:inherit;font-weight:600;min-height:4
           <div><div class="note" style="margin-bottom:6px">Frame</div><div class="frames" id="frames" role="group" aria-label="Frame"></div></div>
         </div>
         <div class="card">
-          <div class="note">Colour, in printer's clicks</div>
+          <div class="note">Adjustments</div>
           <div class="clicks" id="clicks"></div>
-          <button type="button" id="reset">Reset colour</button>
+          <button type="button" id="reset">Reset adjustments</button>
         </div>
         <div class="card negative">
-          <div class="note">The negative, as the scanner sees it</div>
+          <div class="note">Raw scan</div>
           <canvas id="negative" width="0" height="0" aria-label="The negative"></canvas>
         </div>
       </div>
@@ -86,18 +87,18 @@ input[type=file]::file-selector-button{font:inherit;font-weight:600;min-height:4
 
   <section aria-labelledby="dust-h">
     <h2 id="dust-h">Dust removal</h2>
-    <p class="note">The third frame has dust specks and three hairs on it. The scan client finds them with a small trained network and paints them out. It runs on the graphics card through WebGPU.</p>
-    <div class="row"><button type="button" id="dust-run" disabled>Remove the dust</button><span class="status" id="dust-status" role="status"></span></div>
+    <p class="note">Dust removal demo</p>
+    <div class="row"><button type="button" id="dust-run" disabled>DR</button><span class="status" id="dust-status" role="status"></span></div>
     <div class="pair">
       <figure><div class="stage" id="before-stage"><canvas id="before" width="0" height="0" aria-label="As scanned"></canvas></div><figcaption>As scanned</figcaption></figure>
-      <figure><div class="stage" id="after-stage"><p class="empty" id="after-empty">Press “Remove the dust” to see the cleaned frame here.</p><canvas id="after" width="0" height="0" aria-label="Dust removed" hidden></canvas></div><figcaption>Dust removed</figcaption></figure>
+      <figure><div class="stage" id="after-stage"><p class="empty" id="after-empty">click DR to remove dust.</p><canvas id="after" width="0" height="0" aria-label="Dust removed" hidden></canvas></div><figcaption>Dust removed</figcaption></figure>
     </div>
   </section>
 
   <section aria-labelledby="own-h">
-    <h2 id="own-h">Try one of your own scans</h2>
-    <p class="note">Choose a scan's folder from your library (<code>scans/</code> and the scan's name). Nothing leaves your browser. The prints above then show that scan's frames.</p>
-    <div class="row"><input type="file" id="own" webkitdirectory multiple aria-label="A scan folder from your library"><button type="button" id="own-back" hidden>Back to the test strip</button></div>
+    <h2 id="own-h">Try on your own negatives</h2>
+    <p class="note">Runs locally in your browser, no image data is sent.</p>
+    <div class="row"><input type="file" id="own" accept=".dng,image/x-adobe-dng" aria-label="A DNG"><button type="button" id="own-back" hidden>Back to the test strip</button></div>
     <p class="status" id="own-status" role="status"></p>
   </section>
 </main>
