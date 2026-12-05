@@ -21,6 +21,10 @@ function frameCtrls(n) {
   toggleSet($("fpk"), !!peekOf(n));
   $("fpk").disabled = locked;
   $("fpk").title = "a focus peek before its window (" + keyFor("peek") + ")";
+  toggleSet($("ffast"), fastestOf(n));
+  $("ffast").disabled = locked;
+  $("ffast").title = "scan this frame binned on the sensor: fastest, less Dmax; " +
+    "off, the optics concentrate the light on fewer pixels: most Dmax, slower";
   toggleSet($("fdust"), dustOf(n));
   $("fdust").disabled = !f;
   $("fdust").title = "the dust taken off this frame's JPEG, on the GPU, from its DNG once written " +
@@ -38,6 +42,16 @@ async function frameSet(n, ppi, peek) {
   if (!f || started(f)) return;
   framePpiOverride[n] = ppi;
   framePeekOverride[n] = peek ? 1 : 0;
+  scanSave();
+  frameCtrls(n);
+  await putJob();
+}
+async function fastestSet(n, on) {
+  while (qStale()) await qSync();
+  const f = frame(n);
+  if (!f || started(f)) return;
+  if (on) frameFastestOverride[n] = 1;
+  else delete frameFastestOverride[n];
   scanSave();
   frameCtrls(n);
   await putJob();

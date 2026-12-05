@@ -9,9 +9,11 @@ let frames = [],
   meta = "";
 let framePpiOverride = {},
   framePeekOverride = {},
+  frameFastestOverride = {},
   longSidePxByPpi = new Map();
 const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
   peekOf = (n) => (framePeekOverride[n] != null ? framePeekOverride[n] : peekOn() ? 1 : 0),
+  fastestOf = (n) => !!frameFastestOverride[n],
   pxOf = (n) => longSidePxByPpi.get(ppiOf(n)) || 0,
   planSpec = (planned, emptyPlanIsNothing) => ({
     planned,
@@ -21,6 +23,7 @@ const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
     px: [...longSidePxByPpi],
     peek: framePeekOverride,
     peek_on: peekOn() ? 1 : 0,
+    fastest: frameFastestOverride,
   });
 let dusts = {};
 const dustOf = (n) => !!dusts[n];

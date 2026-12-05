@@ -2405,23 +2405,24 @@ def test_wasm_scan_record_ops(wasm):
                                  "nr_grain": 0, "sharpen": 0},
                       "focus": None, "raw": None, "failed": None,
                       "out": None}]}
-    want = dict(v2, schema=5, focus=None,
-                frames=[dict(v2["frames"][0], dust=False, earlier=[])])
+    want = dict(v2, schema=6, focus=None,
+                frames=[dict(v2["frames"][0], dust=False, earlier=[],
+                             fastest=False)])
     del want["focus_checked"]
     ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
         ["scanState", [json.dumps(v2)]],
         ["scanState", [json.dumps(dict(v2, ppi="x"))]],
-        ["scanState", ['{"schema": 6}']],
+        ["scanState", ['{"schema": 7}']],
         ["scanState", ["{"]],
         ["scanCheck", [as_scan_write_writes_it(want)]],
-        ["scanCheck", ['{"schema": 5}']]])
+        ["scanCheck", ['{"schema": 6}']]])
     assert ok == {"state": "ok", "why": "", "scan": want}
-    assert list(ok["scan"])[-1] == "focus", "v2 to v5 appends what it adds"
+    assert list(ok["scan"])[-1] == "focus", "v2 to v6 appends what it adds"
     assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
                      "number", "scan": None}
     assert newer["state"] == "read-only" and newer["why"] == (
-        "made by a newer version of this page (scan schema 6, this page "
-        "knows 5)")
+        "made by a newer version of this page (scan schema 7, this page "
+        "knows 6)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
 
@@ -2717,11 +2718,12 @@ def test_wasm_plan_ops(wasm):
     spec = {"planned": [2, 1], "some": 1,
             "ppi": {}, "scan_ppi": 1000, "px": [[1000, 1500]],
             "peek": {"2": 1}, "peek_on": 0}
-    (_, plan, frames, none, dofs, band, replay, twice, names,
+    (_, plan, frames, fast, none, dofs, band, replay, twice, names,
      cut) = worker_ops(wasm, [
         ["job", [job]],
         ["plan", [[1500, 1500, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0]]],
         ["planFrames", [spec]],
+        ["planFrames", [dict(spec, fastest={"1": 1})]],
         ["planFrames", [dict(spec, planned=[])]],
         ["planDofs", [None]],
         ["searchBand", [1730, 2, 0, 0, 1000, 2000, 3000, 4000]],
@@ -2730,6 +2732,15 @@ def test_wasm_plan_ops(wasm):
         ["frameNames", [7]],
         ["splitCut", [10, 20, 0, 1, 12, 1]]])
     assert frames == plan and "text" in plan and none is None
+
+    def frame_1(text):
+        return text.split("[frame 1]")[1].split("[frame")[0]
+
+    def bin_of(text):
+        return int(re.search(r"\nbin = (\d+)", frame_1(text))[1])
+    assert "fastest = yes" in frame_1(fast["text"])
+    assert "fastest = " not in frame_1(plan["text"])
+    assert bin_of(fast["text"]) > bin_of(plan["text"])
     assert band == {"y0": 129, "ny": 287, "x0": 68, "nx": 204}
     assert replay is None and twice == {"error": "sweep: an offset twice"}
     assert names["names"][:2] == ["07", "07_2"] and len(names["names"]) == 999
@@ -2782,7 +2793,7 @@ def test_wasm_scan_change_ops(wasm):
                          "jpeg", "stock", "look", "proxy", "detected",
                          "job", "focus", "frames"]
     assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
-        (5, "2026-12-01T09:05:00", "0.9")
+        (6, "2026-12-01T09:05:00", "0.9")
     assert raw == {"frames": [{"n": 2, "raw": {
         "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
         "boot": 1, "columns": 4, "rows": 3}, "failed": None}],

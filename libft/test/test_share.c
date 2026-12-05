@@ -286,6 +286,8 @@ static void test_full_frame_candidates_and_most_light(void) {
   CHECK(is_larger_bin_faster);
   int k = ft_pick_most_light(c, n);
   CHECK(c[k].bin == 1 && c[k].ppi == 1500);
+  k = ft_pick_fastest(c, n);
+  CHECK(c[k].bin == 4 && c[k].ppi == 1412);
 }
 
 static void test_half_frames_at_strip_ppi_get_the_full_frames_optics(void) {
@@ -319,6 +321,32 @@ static void test_ties_in_light_go_to_the_faster_candidate(void) {
   c[0].total_seconds = 100;
   c[1].total_seconds = 90;
   CHECK(ft_pick_most_light(c, 2) == 1);
+}
+
+static void test_ties_in_time_go_to_the_brighter_candidate(void) {
+  memset(c, 0, 2 * sizeof c[0]);
+  c[0].total_seconds = c[1].total_seconds = 90;
+  c[0].relative_light = 1;
+  c[1].relative_light = 4.4;
+  CHECK(ft_pick_fastest(c, 2) == 1);
+}
+
+static void test_a_fastest_frame_runs_alone_on_the_largest_bin(void) {
+  ft_job j;
+  double px[2] = {2000, 2000};
+  memset(&j, 0, sizeof j);
+  snprintf(j.holder_type, sizeof j.holder_type, "24x217");
+  j.film = FT_FILM_NEGATIVE;
+  j.frame_count = 2;
+  for(int i = 0; i < 2; i++)
+    setup_job_frame(&j, i, FT_FRAME_FULL, 4 + 38.0 * i, 36);
+  j.frames[1].prefers_speed_over_dmax = true;
+  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
+  CHECK(j.frames[0].share_group_or_0 != j.frames[1].share_group_or_0);
+  CHECK(j.frames[0].bin_or_0_fastest == 1);
+  CHECK(j.frames[1].bin_or_0_fastest == 4);
+  CHECK(j.frames[1].prefers_speed_over_dmax == true);
+  CHECK(ft_validate_job(&j, &ft_lens_default, &e) == 0);
 }
 
 static void make_twelve_half_frame_job(ft_job* j) {
@@ -515,6 +543,8 @@ int main(void) {
   test_half_frames_at_strip_ppi_get_the_full_frames_optics();
   test_mixed_full_and_half_frames_half_frames_set_the_ppi();
   test_ties_in_light_go_to_the_faster_candidate();
+  test_ties_in_time_go_to_the_brighter_candidate();
+  test_a_fastest_frame_runs_alone_on_the_largest_bin();
   test_plan_on_a_job_and_the_groups_windows();
   test_sizes_per_frame_runs_never_share_a_window();
   test_4mp_and_6mp_are_3_by_2_long_sides();

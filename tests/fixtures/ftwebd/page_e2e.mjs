@@ -1382,18 +1382,19 @@ async function recover(out) {
 
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
 const NN2 = (n) => String(n).padStart(2, "0");
-const V5_FRAME = (n, o = {}) => Object.assign({
-  n, decision: "confirmed", ppi: null, peek: null, name: "", emulsion: null, cmyd: [0, 0, 0, 0],
+const V6_FRAME = (n, o = {}) => Object.assign({
+  n, decision: "confirmed", ppi: null, peek: null, fastest: false, name: "", emulsion: null,
+  cmyd: [0, 0, 0, 0],
   rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
   raw: null, failed: null, out: null, earlier: [] }, o);
-const V5_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+const V6_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
                                 task: 7, boot: 1, columns: null, rows: null });
-const V5_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+const V6_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
                          libft: "1.0.0-alpha1", stock: "portra400", look: "", cmyd: [0, 0, 0, 0],
                          rotate: 0, dust: false,
                          detail: { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 } });
-const V5_SCAN = (frames, o = {}) => Object.assign({
-  schema: 5, created: "2026-11-26T10:00:00",
+const V6_SCAN = (frames, o = {}) => Object.assign({
+  schema: 6, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   stock: "portra400", look: "", proxy: null, detected: null, job: null, focus: null,
@@ -1413,16 +1414,16 @@ async function library(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
   await ev(KIT);
-  const s1 = V5_SCAN([
-    V5_FRAME(1, { raw: V5_RAW(1, 10), out: V5_OUT(1) }),
-    V5_FRAME(2, { raw: V5_RAW(2, 10) }),
-    V5_FRAME(3, { raw: V5_RAW(3, 10) }),
-    V5_FRAME(4, { raw: V5_RAW(4, 10), out: V5_OUT(4) }),
-    V5_FRAME(5, { raw: V5_RAW(5, 10), out: V5_OUT(5) }),
-    V5_FRAME(6, { raw: V5_RAW(6, 10), out: V5_OUT(6) }),
-    V5_FRAME(7, { decision: "pending" }),
+  const s1 = V6_SCAN([
+    V6_FRAME(1, { raw: V6_RAW(1, 10), out: V6_OUT(1) }),
+    V6_FRAME(2, { raw: V6_RAW(2, 10) }),
+    V6_FRAME(3, { raw: V6_RAW(3, 10) }),
+    V6_FRAME(4, { raw: V6_RAW(4, 10), out: V6_OUT(4) }),
+    V6_FRAME(5, { raw: V6_RAW(5, 10), out: V6_OUT(5) }),
+    V6_FRAME(6, { raw: V6_RAW(6, 10), out: V6_OUT(6) }),
+    V6_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V5_SCAN([V5_FRAME(1, { raw: V5_RAW(1, 4) })]);
+  const one = V6_SCAN([V6_FRAME(1, { raw: V6_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   await inPage(async (s1, one, lib1) => {
     const P = __kit.put, J = (o) => JSON.stringify(o, null, 2);
@@ -1457,7 +1458,7 @@ async function library(out) {
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 6, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 7, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -1560,8 +1561,13 @@ async function library(out) {
                                               sweep: [-20, 0, 20], stats: "" }));
     r.source = await c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
                                                sweep: [], stats: "" }));
-    const read = async (f) => {
+    const s1BeforeFastest = () => {
       const o = JSON.parse(JSON.stringify(s1));
+      for (const x of o.frames) delete x.fastest;
+      return o;
+    };
+    const read = async (f) => {
+      const o = s1BeforeFastest();
       f(o);
       const st = await scanState(JSON.stringify(o));
       return st.state !== "ok" ? st.why
@@ -1576,7 +1582,7 @@ async function library(out) {
       }
     });
     r.fromV3 = await (async () => {
-      const o = JSON.parse(JSON.stringify(s1));
+      const o = s1BeforeFastest();
       o.schema = 3;
       for (const x of o.frames) if (x.out) delete x.out.detail;
       const st = await scanState(JSON.stringify(o));

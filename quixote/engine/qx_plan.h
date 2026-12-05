@@ -15,6 +15,7 @@ double qx_plan_js_math_round(double number);
 typedef struct qx_plan_sizes {
   double* share_long_side_px_or_0_unplanned;
   int32_t* focus_peek_before_window;
+  int32_t* speed_over_dmax;
   size_t count;
   bool is_empty;
 } qx_plan_sizes;

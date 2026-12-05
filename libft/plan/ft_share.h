@@ -77,6 +77,9 @@ int32_t ft_find_share_candidates(const ft_share_frame* frames,
 uint32_t ft_pick_most_light(const ft_share_estimate* candidates,
                             uint32_t candidate_count);
 
+uint32_t ft_pick_fastest(const ft_share_estimate* candidates,
+                         uint32_t candidate_count);
+
 #define FT_SHARE_4MP_PIXELS 2450.0
 #define FT_SHARE_6MP_PIXELS 3000.0
 

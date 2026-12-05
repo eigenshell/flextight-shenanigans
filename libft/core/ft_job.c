@@ -58,12 +58,13 @@ typedef enum frame_key {
   FRAME_BIN,
   FRAME_GROUP,
   FRAME_SHARE_PIXELS,
-  FRAME_PEEK
+  FRAME_PEEK,
+  FRAME_FASTEST
 } frame_key;
 static const char* const FRAME_KEYS[] = {
   "type",      "include",    "ppi",        "window",       "tilt",
   "sprockets", "straighten", "confidence", "focus_offset", "done",
-  "bin",       "group",      "share_px",   "peek"};
+  "bin",       "group",      "share_px",   "peek",         "fastest"};
 
 static const char* yes_or_no(bool value) { return value ? "yes" : "no"; }
 
@@ -134,6 +135,10 @@ static void append_frame(ft_text_buffer* out, const ft_job* job,
   }
   if(frame->has_focus_peek_before_window) {
     ft_append_format(out, "peek = yes   # a focus peek before its window\n");
+  }
+  if(frame->prefers_speed_over_dmax) {
+    ft_append_format(
+      out, "fastest = yes   # planned for speed, not the most light\n");
   }
 }
 
@@ -343,6 +348,8 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
              is_share_in_range(frame->share_long_side_pixels_or_0);
     case FRAME_PEEK:
       return parse_yes_no(value, &frame->has_focus_peek_before_window);
+    case FRAME_FASTEST:
+      return parse_yes_no(value, &frame->prefers_speed_over_dmax);
   }
   return false;
 }
@@ -598,6 +605,11 @@ static int32_t check_share_groups(const ft_job* job, ft_err* error) {
     if(frame->has_focus_peek_before_window !=
        previous_included->has_focus_peek_before_window) {
       return ft_fail(error, "%s: frames of group %d differ in peek", where,
+                     (int)frame->share_group_or_0);
+    }
+    if(frame->prefers_speed_over_dmax !=
+       previous_included->prefers_speed_over_dmax) {
+      return ft_fail(error, "%s: frames of group %d differ in fastest", where,
                      (int)frame->share_group_or_0);
     }
     previous_included = frame;

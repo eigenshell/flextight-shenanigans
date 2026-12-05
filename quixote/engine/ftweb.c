@@ -1317,7 +1317,9 @@ int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
   return out_edit_result(w, numbers, user_count, shift);
 }
 
-int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
+static int plan_with_speed_or_dmax(ftw* w, const double* px, const int* peek,
+                                   const int32_t* speed_over_dmax_or_null,
+                                   int n) {
   static ft_job j;
   const ft_holder* h;
   ft_err e;
@@ -1326,8 +1328,11 @@ int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
   if(n != (int)w->base_job.frame_count)
     return fail(w, "plan: one size per frame of the job");
   j = w->base_job;
-  for(i = 0; i < n; i++)
+  for(i = 0; i < n; i++) {
     j.frames[i].has_focus_peek_before_window = peek && peek[i] != 0;
+    j.frames[i].prefers_speed_over_dmax =
+      speed_over_dmax_or_null && speed_over_dmax_or_null[i] != 0;
+  }
   h = ft_find_holder(j.holder_type);
   if(!h) return fail(w, "plan: unknown holder");
   ng = ft_plan_share_sizes(&j, px, j.every_frame_at_strip_ppi, &w->lens,
@@ -1338,9 +1343,14 @@ int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
   return ng;
 }
 
+int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
+  return plan_with_speed_or_dmax(w, px, peek, NULL, n);
+}
+
 static void replan_with_the_plans_sizes(ftw* w) {
   static double px[FT_MAX_FRAMES_PER_STRIP];
   static int peek[FT_MAX_FRAMES_PER_STRIP];
+  static int32_t speed_over_dmax[FT_MAX_FRAMES_PER_STRIP];
   char error_before[sizeof w->err];
   const ft_job* plan = &w->planned_job;
   bool is_any_planned = false;
@@ -1357,11 +1367,13 @@ static void replan_with_the_plans_sizes(ftw* w) {
               ? ft_get_frame_share_pixels(plan, f)
               : 0;
     peek[i] = f != NULL && f->has_focus_peek_before_window;
+    speed_over_dmax[i] = f != NULL && f->prefers_speed_over_dmax;
     is_any_planned = is_any_planned || px[i] > 0;
   }
   memcpy(error_before, w->err, sizeof error_before);
   if(!is_any_planned ||
-     ftw_plan(w, px, peek, (int)w->base_job.frame_count) < 0) {
+     plan_with_speed_or_dmax(w, px, peek, speed_over_dmax,
+                             (int)w->base_job.frame_count) < 0) {
     w->has_planned_job = 0;
   }
   memcpy(w->err, error_before, sizeof error_before);
@@ -4756,10 +4768,10 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
   int rc = 0;
   out_reset(w);
   if(sizes.is_empty == false) {
-    rc =
-      ftw_plan(w, sizes.share_long_side_px_or_0_unplanned,
-               sizes.count ? (const int*)sizes.focus_peek_before_window : NULL,
-               (int)sizes.count);
+    rc = plan_with_speed_or_dmax(
+      w, sizes.share_long_side_px_or_0_unplanned,
+      sizes.count ? (const int*)sizes.focus_peek_before_window : NULL,
+      sizes.count ? sizes.speed_over_dmax : NULL, (int)sizes.count);
     if(rc >= 0 && ftw_job_text(w) != 0) rc = -1;
   } else {
     w->has_planned_job = 0;
