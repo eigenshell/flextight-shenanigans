@@ -22,7 +22,7 @@ prints one JSON line: the output folder, the commit and every file in it.
 |---|---|
 | Scan client | `scanner/`: `quixote/www` with the scan server and ftio's fake scanner compiled to WebAssembly (`sancho/server` target `ftwebd_browser.asyncified.wasm`, fibers from `sancho/browser`). The hub page runs the server in a worker, so it outlives a reload of the scan client frame; the library lives in the browser's private storage |
 | Comparison | `compare.json`: FlexColor and VDS output of the same frame, per feature. Images are the artifact's assets, referenced by url, never committed |
-| Film, paper and dust | `playground/`, the scan client's engine (`ftweb.wasm`) in the browser |
+| Demo | `playground/`, the scan client's engine (`ftweb.wasm`) in the browser, on a generated test strip or one of your own DNGs |
 | Roadmap | `roadmap.js`, reading and writing the artifact's database (items, decisions, areas) |
 | Code atlas | `tools/archmap/build.py`, with dagre from npm checked against the atlas workflow's sha256 |
 

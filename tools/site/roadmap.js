@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 const STATES={
-  done:["Done","--done"],flight:["In flight","--flight"],spec:["Specced","--spec"],idea:["Idea","--idea"],
-  parked:["Parked","--parked"],blocked:["Blocked","--blocked"],retired:["Retired","--retired"],cancelled:["Cancelled","--cancelled"]};
+  flight:["In progress","--flight"],spec:["Up next","--spec"],blocked:["Blocked","--blocked"],idea:["Idea","--idea"],
+  parked:["Future enhancement","--parked"],done:["Complete","--done"],cancelled:["Cancelled","--cancelled"]};
+const STATE_MERGED_INTO={retired:"cancelled"};
+const stateOf=i=>STATE_MERGED_INTO[i.state]||i.state;
 const CLOSED=new Set(["done","retired","cancelled"]);
 const ORDER=["flight","spec","blocked","idea","parked","done","closed"];
 const BAND={
-  flight:{t:"In flight",p:"Being worked on now.",states:["flight"],v:"--flight"},
-  spec:{t:"Specced",p:"Up next: worked out and ready to start.",states:["spec"],v:"--spec"},
+  flight:{t:"In progress",p:"Being worked on now.",states:["flight"],v:"--flight"},
+  spec:{t:"Up next",p:"Worked out and ready to start.",states:["spec"],v:"--spec"},
   blocked:{t:"Blocked",p:"Waiting on something else to land first.",states:["blocked"],v:"--blocked"},
   idea:{t:"Ideas",p:"Not worked out yet.",states:["idea"],v:"--idea"},
-  parked:{t:"Parked",p:"On hold on purpose.",states:["parked"],v:"--parked"},
-  done:{t:"Done",p:"Finished. Kept for reference and dependencies.",states:["done"],v:"--done"},
-  closed:{t:"Retired or cancelled",p:"Dropped or replaced by something else.",states:["retired","cancelled"],v:"--retired"}};
+  parked:{t:"Future enhancement",p:"Not planned yet.",states:["parked"],v:"--parked"},
+  done:{t:"Complete",p:"Finished. Kept for reference and dependencies.",states:["done"],v:"--done"},
+  closed:{t:"Cancelled",p:"Dropped or replaced by something else.",states:["cancelled","retired"],v:"--cancelled"}};
 const AREAS=[
   {id:"app",t:"Scan client",p:"The scan client, its engine and libft: everything you use to scan, in the browser.",prefix:"2",ms:["0","1","2"],v:"--a-app"},
   {id:"sancho",t:"Scan server",p:"Retire the Debian box: a Pico 2 W does what ftwebd does.",prefix:"3",ms:["3"],v:"--a-sancho"},
@@ -65,11 +67,11 @@ function renderFilters(){
 function renderStats(){
   const all=[...items.values()],open=all.filter(i=>!CLOSED.has(i.state));
   const n=s=>all.filter(i=>i.state===s).length;
-  $("stats").innerHTML=all.length?`<span><b>${open.length}</b> open</span><span><b>${n("flight")}</b> in flight</span><span><b>${n("blocked")}</b> blocked</span><span><b>${open.filter(i=>i.type==="issue").length}</b> open issues</span><span><b>${n("done")}</b> done</span><span><b>${n("retired")+n("cancelled")}</b> retired or cancelled</span>`:"";
+  $("stats").innerHTML=all.length?`<span><b>${open.length}</b> open</span><span><b>${n("flight")}</b> in progress</span><span><b>${n("blocked")}</b> blocked</span><span><b>${open.filter(i=>i.type==="issue").length}</b> open issues</span><span><b>${n("done")}</b> complete</span><span><b>${n("retired")+n("cancelled")}</b> cancelled</span>`:"";
   document.dispatchEvent(new CustomEvent("roadmap-counts",{detail:{open:open.length,flight:n("flight"),done:n("done"),issues:open.filter(i=>i.type==="issue").length}}));
 }
 function cardHTML(i){
-  const a=areaById(areaOf(i));const [label]=STATES[i.state]||STATES.idea;
+  const a=areaById(areaOf(i));const [label]=STATES[stateOf(i)]||STATES.idea;
   const deps=(i.deps||[]).filter(Boolean);const gone=i.state==="retired"||i.state==="cancelled";
   return `<button type="button" class="card${i.active?" now":""}${gone?" closed":""}" id="c-${esc(i.code)}" data-id="${esc(i.code)}" style="--c:var(${a.v})">
     <span class="row"><span class="id">${esc(i.code)}${i.branch?" · "+esc(i.branch):""}</span><span class="st">${i.active?"active · ":""}${esc(a.t)}${gone?" · "+label:""}</span></span>
@@ -109,7 +111,7 @@ function highlight(){
 function renderChains(){
   $("chains").innerHTML=CHAINS.map(ch=>`<div class="chain">${ch.map(id=>{const i=items.get(id);
     if(!i)return `<span class="n off">${esc(id)}</span>`;
-    return `<span class="n${CLOSED.has(i.state)?" off":""}" tabindex="0" role="button" data-id="${esc(id)}"><b style="font:500 11px var(--f-mono);color:var(${(STATES[i.state]||STATES.idea)[1]})">${esc(id)}</b> ${esc(i.title)}</span>`}).join('<span class="arr" aria-hidden="true">→</span>')}</div>`).join("");
+    return `<span class="n${CLOSED.has(i.state)?" off":""}" tabindex="0" role="button" data-id="${esc(id)}"><b style="font:500 11px var(--f-mono);color:var(${(STATES[stateOf(i)]||STATES.idea)[1]})">${esc(id)}</b> ${esc(i.title)}</span>`}).join('<span class="arr" aria-hidden="true">→</span>')}</div>`).join("");
   document.querySelectorAll(".chain .n[data-id]").forEach(n=>{
     const go=()=>{const i=items.get(n.dataset.id);if(!i)return;
       let changed=false;const b=bandOf(i),a=areaOf(i);
@@ -160,7 +162,7 @@ function fillEditor(){
   const i=editing;editorHeading();
   $("ed-states").replaceChildren(...Object.entries(STATES).map(([k,[label,v]])=>{
     const b=document.createElement("button");b.type="button";b.style.setProperty("--c",`var(${v})`);
-    b.setAttribute("aria-pressed",i.state===k);b.innerHTML=`<span class="dot" style="background:var(${v})"></span>${label}`;
+    b.setAttribute("aria-pressed",stateOf(i)===k);b.innerHTML=`<span class="dot" style="background:var(${v})"></span>${label}`;
     b.onclick=()=>{editing.state=k;[...$("ed-states").children].forEach(x=>x.setAttribute("aria-pressed",x===b))};return b}));
   $("ed-area").replaceChildren(...areas().map(a=>{const o=document.createElement("option");o.value=a.id;o.textContent=a.t;o.selected=a.id===i.area;return o}));
   $("ed-active").checked=!!i.active;$("ed-type").value=i.type||"enhancement";

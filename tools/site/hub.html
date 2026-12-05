@@ -54,6 +54,7 @@ a{color:var(--cyan)}
 .view{display:flex;flex-direction:column;gap:24px}
 .frame{width:100%;height:calc(100vh - 150px);min-height:520px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
 .frame.tall{height:calc(100vh - 200px);min-height:760px}
+.caption{margin:0;font-size:13px;color:var(--muted)}
 .foot{font-size:12.5px;color:var(--muted);max-width:80ch}
 .wrap{display:flex;flex-direction:column;gap:24px}
 header.rm{display:flex;flex-direction:column;gap:8px}
@@ -150,43 +151,44 @@ h2{font:700 22px/1.2 var(--f-display);margin:0;text-wrap:balance}
   <nav class="tabs" id="tabs" aria-label="Sections">
     <a href="#scan-client">Scan client</a>
     <a href="#compare">Comparison</a>
-    <a href="#playground">Film, paper and dust</a>
+    <a href="#playground">Demo</a>
     <a href="#roadmap">Roadmap</a>
     <a href="#atlas">Code atlas</a>
   </nav>
 
   <section class="view" id="v-scan-client" data-view="scan-client">
+    <p class="caption">demo of the client attached to a fake scanner</p>
     <iframe class="frame tall" title="Scan client" data-src="scanner/index.html"></iframe>
   </section>
   <section class="view" id="v-compare" data-view="compare" hidden><iframe class="frame" title="Comparison" data-src="views/compare.html"></iframe></section>
-  <section class="view" id="v-playground" data-view="playground" hidden><iframe class="frame" title="Film, paper and dust" data-src="playground/index.html"></iframe></section>
+  <section class="view" id="v-playground" data-view="playground" hidden><iframe class="frame" title="Demo" data-src="playground/index.html"></iframe></section>
   <section class="view wrap" id="v-roadmap" data-view="roadmap" hidden>
     <header class="rm">
       <h2 style="font-size:30px">Roadmap</h2>
-      <p class="lede">The north star is a scan server you plug into any Flextight: it talks to the scanner over Wi-Fi, the scan client in your browser does all the image work, and every frame comes out looking like a Frontier print. Cards are grouped by where they stand, and the coloured edge shows which area they belong to. Click a card to change its state, area, notes or dependencies: it moves on its own. Changes save for everyone with edit access.</p>
+      <p class="lede">The north star would be a small dedicated server that you can plug into any Flextight, with a client reachable from your browser that does all the image work, with a workflow that's closer to that of a fuji frontier than flexcolor's workflow.</p>
       <div class="stats" id="stats"></div>
-      <div class="status" id="status" role="status">Loading the roadmap…</div>
+      <div class="status" id="status" role="status">Loading</div>
     </header>
     <div class="top">
       <section class="panel" aria-labelledby="cp">
-        <span class="eyebrow">What blocks the most</span>
-        <h2 id="cp">Critical path</h2>
+        <span class="eyebrow">Current blockers</span>
+        <h2 id="cp">Blocking dependency paths</h2>
         <div id="chains" style="display:flex;flex-direction:column;gap:10px"></div>
       </section>
       <section class="panel" aria-labelledby="dw">
-        <span class="eyebrow">Your call</span>
-        <h2 id="dw">Decisions waiting on you</h2>
+        <span class="eyebrow">Pending</span>
+        <h2 id="dw">Pending decisions</h2>
         <ul class="decisions" id="decisions"></ul>
         <form class="adddec" id="adddec"><input id="newdec" type="text" placeholder="Add a decision" aria-label="New decision"><button class="btn" type="submit">Add</button></form>
       </section>
     </div>
     <div class="filters" id="filters" role="group" aria-label="Filter by area and type"></div>
-    <p class="legend-note">A blue ring marks work active right now. When you open a card, the cards it waits on turn blue and the cards it unblocks turn pink. Click a state's name to fold it away or open it again.</p>
+    <p class="legend-note">A blue ring means active development. When you open a card, the cards it waits on turn blue and the cards it unblocks turn pink. Click a state's name to fold it away or open it again.</p>
     <main id="bands" style="display:flex;flex-direction:column;gap:22px"></main>
   </section>
 
   <section class="view" id="v-atlas" data-view="atlas" hidden><iframe class="frame" title="Code atlas" data-src="views/atlas.html"></iframe></section>
-  <p class="foot">Not affiliated with, endorsed by or supported by Hasselblad or Imacon. "Hasselblad", "Imacon", "Flextight" and "FlexColor" are trademarks of their owners, used only to name the hardware and software VDS works with.</p>
+  <p class="foot">Not affiliated with Hasselblad or Imacon. "Hasselblad", "Imacon", "Flextight" and "FlexColor" are trademarks of their respective brands, used only to name the hardware and software VDS works with.</p>
 </div>
 
 <div class="shade" id="shade" hidden></div>
