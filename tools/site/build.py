@@ -6,7 +6,6 @@ import datetime
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -14,21 +13,8 @@ import tarfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SITE = os.path.join(ROOT, "tools", "site")
-PAGE_DRIVER = os.path.join(ROOT, "tools", "page", "page.mjs")
-FEATURE_MAP = os.path.join(ROOT, "tools", "page", "features.json")
-EMULSIONS_SOURCE = os.path.join(ROOT, "libft", "science", "ft_emulsion.c")
-CHROMIUM_DIRS_TRIED = ["/opt/pw-browsers"]
-MERGES_SHOWN = 40
 DAGRE_PACKAGE = "dagre@0.8.5"
 DAGRE_SHA256_AS_PINNED_IN_ATLAS_WORKFLOW = "62eb9787ccfdbdf4148d4d99d31dbf9ee4770eafee81e637d759b52aac22cd51"
-MERGE_SUBJECT = re.compile(r"^Merge pull request '(?P<title>.*)' \(#(?P<number>\d+)\) from (?:[^/ ]+/)?(?P<branch>\S+) into \S+$")
-CODENAME_PREFIXES_SHOWN_AS = {"sancho": "scan server", "quixote": "scan client"}
-CODENAME_WORDS_SHOWN_AS = [
-    (re.compile(r"\bSancho's\b"), "the scan server's"),
-    (re.compile(r"\bSancho\b"), "the scan server"),
-    (re.compile(r"\bQuixote's\b"), "the scan client's"),
-    (re.compile(r"\bQuixote\b"), "the scan client"),
-]
 
 
 def run(command, cwd=ROOT, env=None, capture=False):
@@ -39,37 +25,6 @@ def run(command, cwd=ROOT, env=None, capture=False):
 
 def git(*arguments):
     return run(["git", *arguments], capture=True).strip()
-
-
-def title_without_codenames(title):
-    prefix, separator, rest = title.partition(": ")
-    if separator:
-        parts = [part.strip() for part in prefix.split(",")]
-        if any(part.lower() in CODENAME_PREFIXES_SHOWN_AS for part in parts):
-            shown = [CODENAME_PREFIXES_SHOWN_AS.get(part.lower(), part) for part in parts]
-            title = ", ".join(shown) + ": " + rest
-    for pattern, shown in CODENAME_WORDS_SHOWN_AS:
-        title = pattern.sub(shown, title)
-    return title
-
-
-def read_merges(ref):
-    log = git("log", "--merges", "--format=%cs%x09%s", "-n", str(MERGES_SHOWN * 2), ref)
-    merges = []
-    for line in log.splitlines():
-        date, _, subject = line.partition("\t")
-        match = MERGE_SUBJECT.match(subject)
-        if not match:
-            continue
-        merges.append({"number": int(match["number"]), "title": title_without_codenames(match["title"]),
-                       "branch": match["branch"], "date": date})
-    return merges[:MERGES_SHOWN]
-
-
-def count_fitted_film_stocks():
-    with open(EMULSIONS_SOURCE, encoding="utf-8") as source:
-        ids = re.findall(r'\.id = "([^"]+)"', source.read())
-    return sum(1 for emulsion_id in ids if not emulsion_id.startswith("generic-"))
 
 
 def json_for_a_script_tag(value):
@@ -89,54 +44,9 @@ def render(template_path, out_path, replacements):
         out.write(text)
 
 
-def environment_with_chromium():
-    env = dict(os.environ)
-    for directory in CHROMIUM_DIRS_TRIED:
-        if os.path.exists(os.path.join(directory, "chromium")):
-            env["PATH"] = directory + os.pathsep + env.get("PATH", "")
-    return env
-
-
-def build_engine_and_fake_server(env):
+def build_engine(env):
     run(["make", "-C", "libft", "-j", str(os.cpu_count() or 2)], env=env)
     run(["make", "-C", "quixote/engine", "www", "-j", str(os.cpu_count() or 2)], env=env)
-    run(["make", "-C", "sancho/server", "ftwebd_fake", "-j", str(os.cpu_count() or 2)], env=env)
-
-
-def run_feature_map_with_screenshots(env, scratch, scan_client_folder):
-    session = os.path.join(scratch, "page-session")
-    shutil.rmtree(session, ignore_errors=True)
-    env = dict(env, PAGE_SESSION_DIR=session, PAGE_SITE_DIR=scan_client_folder)
-    run(["node", PAGE_DRIVER, "start"], env=env, capture=True)
-    try:
-        answer = json.loads(run(["node", PAGE_DRIVER, "check"], env=env, capture=True))
-    finally:
-        run(["node", PAGE_DRIVER, "stop"], env=env, capture=True)
-    if "results" not in answer:
-        sys.exit("build: the feature map did not run: " + json.dumps(answer))
-    return answer["results"]
-
-
-def write_tour(out, results, commit_short):
-    with open(FEATURE_MAP, encoding="utf-8") as feature_map:
-        features = {feature["name"]: feature for feature in json.load(feature_map)["features"]}
-    shots = os.path.join(out, "views", "tour")
-    os.makedirs(shots, exist_ok=True)
-    shown = []
-    for result in results:
-        name = result["feature"]
-        image = name + ".png"
-        shutil.copyfile(result["screenshot"], os.path.join(shots, image))
-        feature = features.get(name, {})
-        shown.append({"name": name, "user": feature.get("user", name), "ok": result["ok"],
-                      "ready_ms": result["readyMs"], "within_ms": feature.get("withinMs"),
-                      "failures": [title_without_codenames(f) for f in result["failures"]],
-                      "image": "tour/" + image})
-    tour = {"commit_short": commit_short, "features": shown,
-            "checked_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
-    render(os.path.join(SITE, "views", "tour.html"), os.path.join(out, "views", "tour.html"),
-           {"TOUR_JSON": json_for_a_script_tag(tour)})
-    return {"passed": sum(1 for f in shown if f["ok"]), "total": len(shown)}
 
 
 def fetch_dagre_from_npm(scratch):
@@ -232,7 +142,6 @@ def main():
     parser = argparse.ArgumentParser(description="Build the VDS site into a folder")
     parser.add_argument("--out", default=os.path.join(SITE, "out"))
     parser.add_argument("--ref", default="HEAD")
-    parser.add_argument("--skip-feature-map", action="store_true")
     arguments = parser.parse_args()
 
     out = os.path.abspath(arguments.out)
@@ -242,22 +151,16 @@ def main():
     os.makedirs(scratch, exist_ok=True)
 
     commit = git("rev-parse", arguments.ref)
-    commit_short = commit[:7]
-    env = environment_with_chromium()
-    build_engine_and_fake_server(env)
+    env = dict(os.environ)
+    build_engine(env)
     build_server_for_the_browser(env)
 
     has_live_scan_client = write_scan_client_on_the_server_in_the_browser(out)
-    tour = None
-    if not arguments.skip_feature_map:
-        scan_client_folder = os.path.join(out, "scanner")
-        tour = write_tour(out, run_feature_map_with_screenshots(env, scratch, scan_client_folder), commit_short)
     write_comparison(out)
     write_atlas(out, scratch)
     has_playground = write_playground(out)
 
-    site = {"commit": commit, "commit_short": commit_short, "commit_date": git("log", "-1", "--format=%cs", commit),
-            "merges": read_merges(arguments.ref), "tour": tour, "film_stocks": count_fitted_film_stocks(),
+    site = {"commit": commit, "commit_short": commit[:7], "commit_date": git("log", "-1", "--format=%cs", commit),
             "has_playground": has_playground, "has_live_scan_client": has_live_scan_client}
     render(os.path.join(SITE, "hub.html"), os.path.join(out, "index.html"),
            {"COMMIT": commit, "SITE_JSON": json_for_a_script_tag(site)})

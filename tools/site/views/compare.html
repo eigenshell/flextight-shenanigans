@@ -6,46 +6,125 @@
 <title>VDS comparison</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
 <link rel="stylesheet" href="view.css">
+<style>
+main{max-width:1400px}
+.layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:20px;align-items:start}
+@media(max-width:820px){.layout{grid-template-columns:1fr}}
+.picker{display:flex;flex-direction:column;gap:14px}
+.picker h3{font:500 11px var(--f-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 6px}
+.picker button{display:block;width:100%;text-align:left;font:inherit;font-size:14px;padding:8px 10px;margin-bottom:4px;border:1px solid var(--line);border-radius:4px;background:var(--surface);color:inherit;cursor:pointer}
+.picker button[aria-pressed=true]{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.controls button{font:inherit;font-size:13px;padding:5px 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:inherit;cursor:pointer}
+.controls button[aria-pressed=true]{border-color:currentColor;font-weight:600}
+.controls label{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.controls input[type=range]{width:min(320px,50vw)}
+.view{border:1px solid var(--line);background:#000;height:min(72vh,820px);overflow:auto;position:relative}
+.stack{position:relative;display:inline-block;min-width:100%;min-height:100%}
+.stack img{display:block;max-width:none}
+.stack img.top{position:absolute;inset:0 auto auto 0}
+.fit .stack img{width:100%;height:auto}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.pair .view{height:min(64vh,760px)}
+.tag{position:sticky;top:0;left:0;z-index:2;display:inline-block;font:500 11px var(--f-mono);letter-spacing:.06em;text-transform:uppercase;background:rgba(0,0,0,.65);color:#fff;padding:3px 8px}
+.tag.right{float:right}
+.missing{color:#bbb;padding:40px 20px;font-size:14px;text-align:center}
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:12px;font-size:14px}
+.facts b{display:block;font-size:12px;color:var(--muted);font-weight:600}
+.empty{padding:40px 20px;border:1px dashed var(--line);border-radius:6px;color:var(--muted);text-align:center}
+</style>
 </head>
 <body>
 <main>
   <header>
-    <h1>FlexColor against VDS, and where VDS runs</h1>
-    <p class="muted">Facts from the repo and from measurements on our own scanner, each with its source. A cell that says "not measured yet" or "not compared yet" is an open question, not a loss.</p>
+    <h1>FlexColor and VDS, frame for frame</h1>
+    <p class="muted">The same frame from the same scanner, through FlexColor and through VDS. Drag the slider to swipe between them, or put them side by side, and zoom to 1:1 to see the detail.</p>
   </header>
-  <section>
-    <h2>FlexColor and VDS</h2>
-    <div class="scroll"><table class="stack" id="flexcolor"><thead><tr><th>Topic</th><th>FlexColor</th><th>VDS</th><th>Source</th></tr></thead><tbody></tbody></table></div>
-  </section>
-  <section>
-    <h2>Linux, Windows and the RP2350</h2>
-    <div class="scroll"><table class="stack" id="platforms"><thead></thead><tbody></tbody></table></div>
-    <p class="src" id="platforms-source"></p>
-  </section>
-  <section>
-    <h2>Measured</h2>
-    <div class="scroll"><table class="stack" id="measured"><thead><tr><th>Measurement</th><th>Platform</th><th style="text-align:right">Result</th><th>Source</th></tr></thead><tbody></tbody></table></div>
-    <p class="muted small">No FlexColor timings and no Linux timings since the focus search are recorded yet. Results live in tools/site/compare.json; the site picks them up on the next build.</p>
-  </section>
+  <div class="layout">
+    <nav class="picker" id="picker" aria-label="Comparisons"></nav>
+    <section id="shown" aria-live="polite"></section>
+  </div>
 </main>
 <script id="compare-data" type="application/json">{{COMPARE_JSON}}</script>
 <script>
 {
   const data = JSON.parse(document.getElementById("compare-data").textContent);
+  const comparisons = data.comparisons || [];
   const escape_text = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const cell = (label, text) => {
-    const is_open = /^not (measured|compared) yet\.?$/i.test(text);
-    return `<td data-l="${escape_text(label)}"${is_open ? ' class="pending"' : ""}>${escape_text(text)}</td>`;
+  const state = { index: 0, mode: "swipe", is_fit: true, split: 50 };
+  const picker = document.getElementById("picker");
+  const shown = document.getElementById("shown");
+
+  const image_or_missing = (side, label, extra_class) => side && side.image
+    ? `<img class="${extra_class || ""}" src="${escape_text(side.image)}" alt="${escape_text(label)} output">`
+    : `<div class="missing">${escape_text(label)} output not added yet</div>`;
+
+  const draw_picker = () => {
+    const features = [...new Set(comparisons.map((c) => c.feature))];
+    picker.innerHTML = features.map((feature) => `<div><h3>${escape_text(feature)}</h3>` +
+      comparisons.map((c, i) => c.feature === feature
+        ? `<button type="button" data-i="${i}" aria-pressed="${i === state.index}">${escape_text(c.title)}</button>` : "").join("") +
+      "</div>").join("");
+    for (const button of picker.querySelectorAll("button")) {
+      button.onclick = () => { state.index = Number(button.dataset.i); draw(); };
+    }
   };
-  document.querySelector("#flexcolor tbody").innerHTML = data.against_flexcolor.map((row) =>
-    `<tr><th scope="row">${escape_text(row.topic)}</th>${cell("FlexColor", row.flexcolor)}${cell("VDS", row.vds)}<td data-l="Source" class="src">${escape_text(row.source)}</td></tr>`).join("");
-  const columns = data.platforms.columns;
-  document.querySelector("#platforms thead").innerHTML = "<tr><th></th>" + columns.map((c) => `<th>${escape_text(c)}</th>`).join("") + "</tr>";
-  document.querySelector("#platforms tbody").innerHTML = data.platforms.rows.map((row) =>
-    `<tr><th scope="row">${escape_text(row.topic)}</th>${row.cells.map((text, i) => cell(columns[i], text)).join("")}</tr>`).join("");
-  document.getElementById("platforms-source").textContent = "Sources: " + data.platforms.source;
-  document.querySelector("#measured tbody").innerHTML = data.measured.map((row) =>
-    `<tr><th scope="row">${escape_text(row.what)}</th><td data-l="Platform">${escape_text(row.where)}</td><td data-l="Result" class="num">${escape_text(row.value)}</td><td data-l="Source" class="src">${escape_text(row.source)}</td></tr>`).join("");
+
+  const swipe_view = (c) => `<div class="view${state.is_fit ? " fit" : ""}" id="swipe"><span class="tag">FlexColor</span><span class="tag right">VDS</span>` +
+      `<div class="stack">${image_or_missing(c.flexcolor, "FlexColor")}${image_or_missing(c.vds, "VDS", "top")}</div></div>`;
+
+  const pair_side = (side, label) => `<div class="view${state.is_fit ? " fit" : ""}" data-pair><span class="tag">${label}</span>` +
+    `<div class="stack">${image_or_missing(side, label)}</div></div>`;
+
+  const apply_split = () => {
+    const top = shown.querySelector("#swipe img.top");
+    if (top) top.style.clipPath = `inset(0 0 0 ${state.split}%)`;
+  };
+
+  const keep_side_by_side_in_step = () => {
+    const views = [...shown.querySelectorAll("[data-pair]")];
+    for (const view of views) {
+      view.onscroll = () => {
+        for (const other of views) {
+          if (other === view) continue;
+          if (other.scrollLeft !== view.scrollLeft) other.scrollLeft = view.scrollLeft;
+          if (other.scrollTop !== view.scrollTop) other.scrollTop = view.scrollTop;
+        }
+      };
+    }
+  };
+
+  const draw = () => {
+    draw_picker();
+    if (!comparisons.length) {
+      shown.innerHTML = '<div class="empty">No comparisons yet.</div>';
+      return;
+    }
+    const c = comparisons[state.index];
+    const has_both = !!(c.flexcolor && c.flexcolor.image && c.vds && c.vds.image);
+    const is_swipe = state.mode === "swipe" && has_both;
+    shown.innerHTML =
+      `<div class="controls">` +
+      (has_both ? `<button type="button" data-mode="swipe" aria-pressed="${is_swipe}">Swipe</button>` : "") +
+      `<button type="button" data-mode="pair" aria-pressed="${!is_swipe}">Side by side</button>` +
+      `<button type="button" data-zoom aria-pressed="${!state.is_fit}">1:1</button>` +
+      (is_swipe ? `<label>FlexColor<input type="range" min="0" max="100" value="${state.split}" id="split" aria-label="Swipe between FlexColor and VDS">VDS</label>` : "") +
+      `</div>` +
+      (is_swipe ? swipe_view(c) : `<div class="pair">${pair_side(c.flexcolor, "FlexColor")}${pair_side(c.vds, "VDS")}</div>`) +
+      `<div class="facts"><div><b>FlexColor</b>${escape_text(c.flexcolor && c.flexcolor.settings || "—")}</div>` +
+      `<div><b>VDS</b>${escape_text(c.vds && c.vds.settings || "—")}</div></div>` +
+      (c.what ? `<p class="muted small" style="margin-top:10px">${escape_text(c.what)}</p>` : "");
+    for (const button of shown.querySelectorAll("[data-mode]")) {
+      button.onclick = () => { state.mode = button.dataset.mode; draw(); };
+    }
+    shown.querySelector("[data-zoom]").onclick = () => { state.is_fit = !state.is_fit; draw(); };
+    const split = shown.querySelector("#split");
+    if (split) split.oninput = () => { state.split = Number(split.value); apply_split(); };
+    apply_split();
+    keep_side_by_side_in_step();
+  };
+
+  draw();
 }
 </script>
 </body>

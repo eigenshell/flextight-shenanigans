@@ -54,26 +54,6 @@ a{color:var(--cyan)}
 .view{display:flex;flex-direction:column;gap:24px}
 .frame{width:100%;height:calc(100vh - 150px);min-height:520px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
 .frame.tall{height:calc(100vh - 200px);min-height:760px}
-.subtabs{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.subtabs button{font:inherit;font-size:13px;padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:inherit;cursor:pointer}
-.subtabs button[aria-pressed=true]{border-color:currentColor;font-weight:600}
-.subtabs span{flex:1 1 320px;font-size:13px;color:var(--muted, #666)}
-.ov-lede{font-size:17px;max-width:68ch;margin:0}
-.ov-grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px}
-@media (max-width:820px){.ov-grid{grid-template-columns:1fr}}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
-.tile{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:2px}
-.tile b{font:700 28px/1.1 var(--f-display);font-variant-numeric:tabular-nums}
-.tile span{font-size:13px;color:var(--muted)}
-.merges{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
-.merges li{display:grid;grid-template-columns:4.2em minmax(0,1fr) auto;gap:10px;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px;align-items:baseline}
-.merges .n{font:500 12px var(--f-mono);color:var(--muted)}
-.merges .d{font:500 12px var(--f-mono);color:var(--muted);white-space:nowrap}
-@media (max-width:600px){.merges li{grid-template-columns:3.6em minmax(0,1fr)}.merges .d{grid-column:2}}
-.goto{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
-.goto a{display:flex;flex-direction:column;gap:4px;padding:14px;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:4px;text-decoration:none;color:var(--fg)}
-.goto a span{font-size:13px;color:var(--muted)}
-.goto a:hover{border-color:var(--cyan);border-left-color:var(--c)}
 .foot{font-size:12.5px;color:var(--muted);max-width:80ch}
 .wrap{display:flex;flex-direction:column;gap:24px}
 header.rm{display:flex;flex-direction:column;gap:8px}
@@ -168,41 +148,18 @@ h2{font:700 22px/1.2 var(--f-display);margin:0;text-wrap:balance}
     <div class="stamp" id="stamp"></div>
   </div>
   <nav class="tabs" id="tabs" aria-label="Sections">
-    <a href="#overview">Overview</a>
-    <a href="#roadmap">Roadmap</a>
     <a href="#scan-client">Scan client</a>
     <a href="#compare">Comparison</a>
     <a href="#playground">Film, paper and dust</a>
+    <a href="#roadmap">Roadmap</a>
     <a href="#atlas">Code atlas</a>
   </nav>
 
-  <section class="view" id="v-overview" data-view="overview">
-    <p class="ov-lede">Virtual Drum Stack (VDS) is a modern scanning stack for Flextight scanners. A scan server drives the scanner: a Linux box today, a Pico 2 W over Wi-Fi next. The scan client runs in your browser and does all the image work, from preview to film and paper to dust removal.</p>
-    <div class="tiles" id="ov-tiles"></div>
-    <div class="ov-grid">
-      <section class="panel" aria-labelledby="ov-m">
-        <h2 id="ov-m">Recently merged</h2>
-        <ul class="merges" id="ov-merges"></ul>
-      </section>
-      <section class="panel" aria-labelledby="ov-g">
-        <h2 id="ov-g">On this site</h2>
-        <div class="goto">
-          <a href="#roadmap" style="--c:var(--cyan)"><b>Roadmap</b><span>Every idea and where it stands. Editable, and kept in step with merges to main.</span></a>
-          <a href="#scan-client" style="--c:var(--magenta)"><b>Scan client</b><span>The real scan client and scan server, compiled to WebAssembly and running in your browser on a fake scanner: preview, scan, review, export.</span></a>
-          <a href="#compare" style="--c:var(--yellow)"><b>Comparison</b><span>FlexColor against VDS, and Linux, Windows and the Pico side by side, with what has been measured.</span></a>
-          <a href="#playground" style="--c:var(--done)"><b>Film, paper and dust</b><span>The scan client's engine in your browser: print a negative through every film and paper, remove dust.</span></a>
-          <a href="#atlas" style="--c:var(--density)"><b>Code atlas</b><span>Every file and function, how they call each other, and the routes between client and server.</span></a>
-        </div>
-        <h2>Trials</h2>
-        <div class="goto">
-          <a href="https://claude.ai/artifact/UyzCoLsumCNZY6hgJx6GPX" style="--c:var(--parked)"><b>Dust removal trial</b><span>Hand-published from real scans; not rebuilt from the repo.</span></a>
-          <a href="https://claude.ai/artifact/X75sLPahiJkW6snKFKbEzA" style="--c:var(--parked)"><b>Film looks</b><span>Hand-published from real scans; not rebuilt from the repo.</span></a>
-        </div>
-      </section>
-    </div>
-    <p class="foot">Not affiliated with, endorsed by or supported by Hasselblad or Imacon. "Hasselblad", "Imacon", "Flextight" and "FlexColor" are trademarks of their owners, used only to name the hardware and software VDS works with.</p>
+  <section class="view" id="v-scan-client" data-view="scan-client">
+    <iframe class="frame tall" title="Scan client" data-src="scanner/index.html"></iframe>
   </section>
-
+  <section class="view" id="v-compare" data-view="compare" hidden><iframe class="frame" title="Comparison" data-src="views/compare.html"></iframe></section>
+  <section class="view" id="v-playground" data-view="playground" hidden><iframe class="frame" title="Film, paper and dust" data-src="playground/index.html"></iframe></section>
   <section class="view wrap" id="v-roadmap" data-view="roadmap" hidden>
     <header class="rm">
       <h2 style="font-size:30px">Roadmap</h2>
@@ -228,17 +185,8 @@ h2{font:700 22px/1.2 var(--f-display);margin:0;text-wrap:balance}
     <main id="bands" style="display:flex;flex-direction:column;gap:22px"></main>
   </section>
 
-  <section class="view" id="v-scan-client" data-view="scan-client" hidden>
-    <div class="subtabs" id="scan-client-tabs">
-      <button type="button" data-frame-src="scanner/index.html" aria-pressed="true">Live, on a fake scanner</button>
-      <button type="button" data-frame-src="views/tour.html" aria-pressed="false">Screen checks on this build</button>
-      <span>The real scan client and the real scan server with its fake scanner, compiled to WebAssembly and running in your browser. Nothing leaves this page; scans are kept in your browser's storage.</span>
-    </div>
-    <iframe class="frame tall" id="scan-client-frame" title="Scan client" data-src="scanner/index.html"></iframe>
-  </section>
-  <section class="view" id="v-compare" data-view="compare" hidden><iframe class="frame" title="Comparison" data-src="views/compare.html"></iframe></section>
-  <section class="view" id="v-playground" data-view="playground" hidden><iframe class="frame" title="Film, paper and dust" data-src="playground/index.html"></iframe></section>
   <section class="view" id="v-atlas" data-view="atlas" hidden><iframe class="frame" title="Code atlas" data-src="views/atlas.html"></iframe></section>
+  <p class="foot">Not affiliated with, endorsed by or supported by Hasselblad or Imacon. "Hasselblad", "Imacon", "Flextight" and "FlexColor" are trademarks of their owners, used only to name the hardware and software VDS works with.</p>
 </div>
 
 <div class="shade" id="shade" hidden></div>

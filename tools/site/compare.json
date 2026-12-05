@@ -1,34 +1,18 @@
 {
-  "against_flexcolor": [
-    {"topic": "Where it runs", "flexcolor": "A PC with a PCI SCSI card; on 64-bit Windows only with a modified SCSI driver and a scanner driver FlexColor's last release doesn't ship.", "vds": "A scan server next to the scanner (a Linux box over SG_IO today, a Pico 2 W next); the scan client in any modern browser.", "source": "README.md; ftio/io_scsi_posix.c"},
-    {"topic": "How you reach it", "flexcolor": "At the PC the SCSI card sits in.", "vds": "Over the network, from a laptop or a phone, over HTTPS. One page controls the scanner, others watch and can take over.", "source": "FEATURES.md (One controller)"},
-    {"topic": "Film profiles", "flexcolor": "None for film stocks made after about 2000.", "vds": "10 fitted film stocks and 3 generic ones, each printed through a chosen darkroom paper.", "source": "README.md; libft/science/ft_emulsion.c (#42, #43)"},
-    {"topic": "Focus", "flexcolor": "Autofocus needs a focus target.", "vds": "Each frame is focused on the film itself by a through-focus search; a focus map per holder type is kept and reused.", "source": "README.md; libft/plan/ft_focus_search.c (#52)"},
-    {"topic": "Stuck CCD pixels", "flexcolor": "Can't fill in a stuck pixel.", "vds": "A defect map in development marks bad sensor pixels per channel.", "source": "README.md; libft/science/ft_develop.h"},
-    {"topic": "Dust", "flexcolor": "Not compared yet.", "vds": "Automatic dust removal on the preview and every full scan: candidates plus a learned verifier, on the GPU where there is one.", "source": "FEATURES.md (Dust removal); #53, #54, #116"},
-    {"topic": "Noise and output", "flexcolor": "Not compared yet.", "vds": "GPU noise reduction, JPEG prints with trellis quantisation, a linear DNG per frame and a scan record that restores every decision.", "source": "#57, #106, #112; FEATURES.md (Outputs)"},
-    {"topic": "Dmax", "flexcolor": "Not compared yet.", "vds": "Measured per resolution from the preview and shown on each resolution tile.", "source": "FEATURES.md (D Resolution)"},
-    {"topic": "Scan speed on the same scanner", "flexcolor": "Not measured yet.", "vds": "Not measured yet.", "source": ""}
-  ],
-  "platforms": {
-    "columns": ["Linux", "Windows", "RP2350 (Pico 2 W)"],
-    "rows": [
-      {"topic": "Role", "cells": ["Runs the scan server today (ftwebd on a Debian box) and the ft command line.", "Runs FlexColor. No VDS scan server; the scan client runs in any browser here.", "The scan server's next home: the server firmware runs on the Pico 2 W."]},
-      {"topic": "Reaches the scanner by", "cells": ["A SCSI card, through Linux's SG_IO.", "A SCSI card and the vendor driver (FlexColor).", "Driving the SCSI bus itself, with the stock BlueSCSI as reference."]},
-      {"topic": "Network", "cells": ["HTTPS with a self-signed certificate.", "—", "Wi-Fi, its own access point and setup portal for first use; HTTPS with ChaCha20-Poly1305 first."]},
-      {"topic": "Updates", "cells": ["ft-update deploys from a green main.", "—", "A/B slots, signed, asks first with a changelog; the release half (Part H) is still open."]},
-      {"topic": "Status", "cells": ["In daily use.", "Used to trace FlexColor's SCSI traffic (tools/spti_logger), how the protocol was learned.", "Scans over Wi-Fi; not yet on the rev A board."]}
-    ],
-    "source": "README.md; sancho/pico; sancho/update; tools/spti_logger; roadmap 3.1-3.9"
-  },
-  "measured": [
-    {"what": "Preview of a strip, Pico 2 W over Wi-Fi", "value": "37.9 s", "where": "RP2350", "source": "notes, 2026-12-04"},
-    {"what": "One frame at 2000 ppi, Pico 2 W over Wi-Fi", "value": "90.2 s", "where": "RP2350", "source": "notes, 2026-12-04"},
-    {"what": "TLS download, AES-128-GCM, best", "value": "485 KB/s", "where": "RP2350", "source": "#131"},
-    {"what": "TLS download, ChaCha20-Poly1305, best", "value": "1.1 MB/s", "where": "RP2350", "source": "#131"},
-    {"what": "Rate a full scan needs", "value": "508 KB/s", "where": "RP2350", "source": "#131"},
-    {"what": "Wi-Fi signal on the board", "value": "-68 to -71 dBm", "where": "RP2350", "source": "#131"},
-    {"what": "Dust removal stage 1, against the input", "value": "41.8 dB vs 40.2 dB", "where": "Scan client", "source": "roadmap 1.3"},
-    {"what": "12-frame strip at 6300 ppi, before the focus search", "value": "about 25 min", "where": "Linux", "source": "roadmap 2.7; not re-measured since #52"}
+  "comparisons": [
+    {
+      "feature": "Dust removal",
+      "title": "Example frame",
+      "flexcolor": {"image": null, "settings": ""},
+      "vds": {"image": null, "settings": ""},
+      "what": ""
+    },
+    {
+      "feature": "Noise reduction",
+      "title": "Example frame",
+      "flexcolor": {"image": null, "settings": ""},
+      "vds": {"image": null, "settings": ""},
+      "what": ""
+    }
   ]
 }
