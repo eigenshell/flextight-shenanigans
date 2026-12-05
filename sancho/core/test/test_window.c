@@ -173,6 +173,12 @@ static sc_window make_window(int32_t x_um, int32_t y_um, int32_t w_um,
   window.ppi = ppi;
   window.bin = bin;
   window.focus_offset = focus_offset;
+  window.exposure_x100_or_0_for_stock = 0;
+  return window;
+}
+
+static sc_window with_exposure(sc_window window, int32_t exposure_x100) {
+  window.exposure_x100_or_0_for_stock = exposure_x100;
   return window;
 }
 
@@ -311,11 +317,59 @@ static void check_cap_lines_never_reads_past_the_window(void) {
   CHECK(sc_cap_lines(99, 100) == 99);
 }
 
-static void check_line_period_stretch_bounds_the_measured_drum_travel(void) {
-  CHECK(sc_get_line_period_stretch_x10000(0) == 10000);
-  CHECK(sc_get_line_period_stretch_x10000(2) == 10000);
-  CHECK(sc_get_line_period_stretch_x10000(3) == 10051);
-  CHECK(sc_get_line_period_stretch_x10000(255) >= 22700);
+#define PREVIEW_PIXELS 666
+#define CROP_2000_PIXELS 630
+#define PRESET_2000_PIXELS 1818
+
+static bool is_within(uint32_t got, uint32_t want, uint32_t tolerance) {
+  return got + tolerance >= want && got <= want + tolerance;
+}
+
+static void check_line_period_stretch_follows_the_measured_line_time(void) {
+  CHECK(sc_get_line_period_stretch_x10000(0, PREVIEW_PIXELS) == 10000);
+  CHECK(sc_get_line_period_stretch_x10000(2, PREVIEW_PIXELS) == 10000);
+  CHECK(is_within(sc_get_line_period_stretch_x10000(64, PREVIEW_PIXELS), 13057,
+                  30));
+  CHECK(is_within(sc_get_line_period_stretch_x10000(128, PREVIEW_PIXELS), 16250,
+                  30));
+  CHECK(is_within(sc_get_line_period_stretch_x10000(255, PREVIEW_PIXELS), 22463,
+                  70));
+  CHECK(is_within(sc_get_line_period_stretch_x10000(7, CROP_2000_PIXELS), 10240,
+                  10));
+}
+
+static void check_line_period_stretch_bound_covers_the_model(void) {
+  CHECK(sc_get_line_period_stretch_bound_x10000(2, PRESET_2000_PIXELS) ==
+        10000);
+  CHECK(sc_get_line_period_stretch_bound_x10000(3, 1) == 10051);
+  for(uint32_t pixels = 1; pixels <= 10000; pixels += 37) {
+    for(uint32_t byte = 3; byte <= 255; byte++) {
+      uint32_t bound =
+        sc_get_line_period_stretch_bound_x10000((uint8_t)byte, pixels);
+      CHECK(bound >= sc_get_line_period_stretch_x10000((uint8_t)byte, pixels));
+      CHECK(bound >= 10000 + (byte - 2) * 51);
+    }
+  }
+  CHECK(sc_get_line_period_stretch_bound_x10000(255, PREVIEW_PIXELS) >= 22700);
+  CHECK(sc_get_line_period_stretch_x10000(255, PRESET_2000_PIXELS) > 40000);
+}
+
+static void check_exposure_finds_the_line_period_byte_for_the_width(void) {
+  uint8_t byte = 0;
+  CHECK(sc_find_line_period_byte_for_exposure(0, PREVIEW_PIXELS, &byte) == 0);
+  CHECK(byte == 2);
+  CHECK(sc_find_line_period_byte_for_exposure(100, PREVIEW_PIXELS, &byte) == 0);
+  CHECK(byte == 2);
+  CHECK(sc_find_line_period_byte_for_exposure(200, PRESET_2000_PIXELS, &byte) ==
+        0);
+  CHECK(is_within(sc_get_line_period_stretch_x10000(byte, PRESET_2000_PIXELS),
+                  20000, 70));
+  CHECK(sc_find_line_period_byte_for_exposure(225, PREVIEW_PIXELS, &byte) == 0);
+  CHECK(is_within(sc_get_line_period_stretch_x10000(byte, PREVIEW_PIXELS),
+                  22500, 70));
+  CHECK(sc_find_line_period_byte_for_exposure(226, PRESET_2000_PIXELS, &byte) ==
+        -1);
+  CHECK(sc_find_line_period_byte_for_exposure(225, 100, &byte) == -1);
 }
 
 static sc_drum_travel preview_travel(uint8_t line_period_byte) {
@@ -323,6 +377,7 @@ static sc_drum_travel preview_travel(uint8_t line_period_byte) {
   travel.first_line = 0;
   travel.lines_the_drum_starts_before_line_0 = 658;
   travel.window_lines = PREVIEW_LINES_WITH_BARCODE_LEAD;
+  travel.pixels_per_line = PREVIEW_PIXELS;
   travel.resolution_field_ppi_x10000 = 5250000;
   travel.line_period_byte = line_period_byte;
   return travel;
@@ -335,7 +390,12 @@ static void check_holder_fit_caps_a_stretched_window(void) {
   CHECK(lines == PREVIEW_LINES_WITH_BARCODE_LEAD);
   travel = preview_travel(255);
   CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
-  CHECK(lines == 2380);
+  uint32_t bound = sc_get_line_period_stretch_bound_x10000(255, PREVIEW_PIXELS);
+  CHECK(lines == PREVIEW_LINES_WITH_BARCODE_LEAD * 10000ull / bound);
+  CHECK(lines < 2380);
+  travel.pixels_per_line = PRESET_2000_PIXELS;
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
+  CHECK(lines < 1300);
   travel = preview_travel(2);
   travel.first_line = 1;
   CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == -1);
@@ -352,6 +412,33 @@ static void check_bin_rule_takes_only_divisors_of_12(void) {
   CHECK(sc_is_bin_dividing_12(0) == false);
 }
 
+static void check_exposure_plans_a_slower_drum(void) {
+  sc_window stock = make_window(5000, 60000, 24000, 36000, 2000, 0, 0);
+  sc_window_fields at_stock = plan(stock);
+  CHECK(at_stock.line_period_byte_or_0_to_leave_it == 0);
+  CHECK(at_stock.is_drum_slowed_to_the_line_period == false);
+  sc_window_fields at_100 = plan(with_exposure(stock, 100));
+  CHECK(at_100.is_drum_slowed_to_the_line_period == false);
+  sc_window_fields longer = plan(with_exposure(stock, 200));
+  CHECK(longer.is_drum_slowed_to_the_line_period);
+  CHECK(longer.line_period_byte_or_0_to_leave_it > 2);
+  CHECK(longer.resolution == at_stock.resolution);
+  CHECK(longer.first_line == at_stock.first_line);
+  CHECK(longer.lines == at_stock.lines);
+  CHECK(longer.pixels == at_stock.pixels);
+  expect_plan_refusal(with_exposure(stock, 99),
+                      "window: exposure x0.99: x1.00..x2.25, as far as the "
+                      "line period reaches at 1890 px\n");
+  expect_plan_refusal(with_exposure(stock, 226),
+                      "window: exposure x2.26: x1.00..x2.25, as far as the "
+                      "line period reaches at 1890 px\n");
+  sc_window fine = make_window(5000, 60000, 24000, 36000, 3150, 0, 0);
+  expect_plan_refusal(with_exposure(fine, 225),
+                      "window: a x2.2395 slower drum needs 7054 ppi in the "
+                      "resolution field, past the 6300 ppi the firmware was "
+                      "ever given\n");
+}
+
 static void test_pins(void) {
   CHECK(FT_CCD_PIXEL_AT_WINDOW_X_0 == 144.0);
   pin_ft_share_window_of_share_cdb_line_318();
@@ -361,7 +448,10 @@ static void test_pins(void) {
   check_every_flexcolor_template_has_bin_times_divider_12();
   check_idle_window_is_flexcolor_heartbeat_at_9000000();
   check_cap_lines_never_reads_past_the_window();
-  check_line_period_stretch_bounds_the_measured_drum_travel();
+  check_line_period_stretch_follows_the_measured_line_time();
+  check_line_period_stretch_bound_covers_the_model();
+  check_exposure_finds_the_line_period_byte_for_the_width();
+  check_exposure_plans_a_slower_drum();
   check_holder_fit_caps_a_stretched_window();
   check_bin_rule_takes_only_divisors_of_12();
 
@@ -962,7 +1052,7 @@ static void test_line_period_byte_is_set_capped_and_restored_in_one_scan(void) {
   scan.what = "stretched crop";
   scan.fields = plan(make_window(5000, 5000, 5000, 200000, 1000, 0, 0));
   scan.keep_lines = 3;
-  scan.line_period_byte_or_0_to_leave_it = 255;
+  scan.fields.line_period_byte_or_0_to_leave_it = 255;
   scan.hold_ms = JOB_HOLD_MS;
   uint32_t lines_left = 9133 - scan.fields.first_line;
   CHECK(scan.fields.lines > lines_left * 10000 / 22903);
@@ -974,6 +1064,49 @@ static void test_line_period_byte_is_set_capped_and_restored_in_one_scan(void) {
   const char* after_write = after_line(log, WRITE_255);
   const char* after_scan = after_line(after_write, "24000000000000540000");
   after_line(after_scan, WRITE_STOCK);
+  free(log);
+}
+
+static uint32_t descriptor_field(const char* set_window_line, uint32_t at) {
+  const char* hex = strstr(set_window_line, "24000000000000540000 ");
+  CHECK(hex != NULL);
+  hex += strlen("24000000000000540000 ");
+  char word[9];
+  memcpy(word, hex + 2 * at, 8);
+  word[8] = 0;
+  return (uint32_t)strtoul(word, NULL, 16);
+}
+
+static void test_exposure_slows_the_drum_in_the_descriptor(void) {
+  const char* log_path = getenv("FTIO_FAKE_LOG");
+  CHECK(log_path != NULL);
+  open_scanner_in_a_fresh_session();
+  sc_window window =
+    with_exposure(make_window(5000, 60000, 24000, 3000, 2000, 0, 0), 200);
+  sc_window_fields fields = plan(window);
+  uint32_t stretch = sc_get_line_period_stretch_x10000(
+    fields.line_period_byte_or_0_to_leave_it, fields.pixels);
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  CHECK(sc_scan_window(g_scanner, &window, 3, JOB_HOLD_MS, &context, &result) ==
+        SC_WINDOW_SCANNED);
+  CHECK(result.resolution_ppi_x10000 == 20000000);
+  long length = 0;
+  char* log = read_file(log_path, &length);
+  CHECK(log != NULL);
+  const char* set_window = strstr(log, "0 80 84 24000000000000540000 ");
+  CHECK(set_window != NULL);
+  CHECK(descriptor_field(set_window, 10) ==
+        (uint32_t)((20000000ull * stretch + 5000) / 10000));
+  CHECK(descriptor_field(set_window, 18) ==
+        (uint32_t)(((uint64_t)fields.first_line * stretch + 5000) / 10000));
+  CHECK(descriptor_field(set_window, 26) == fields.lines);
+  char write_byte[64];
+  snprintf(write_byte, sizeof write_byte,
+           "3b010000000000000b00 01034200000000000005%02x\n",
+           (unsigned)fields.line_period_byte_or_0_to_leave_it);
+  const char* after_write = after_line(log, write_byte);
+  after_line(after_write, "3b010000000000000b00 0103420000000000000502\n");
   free(log);
 }
 
@@ -998,6 +1131,7 @@ int main(int argc, char** argv) {
       test_first_scan_after_a_microcode_upload_holds_the_first_hold_again();
       test_preview_when_the_move_ends_before_the_first_poll();
       test_line_period_byte_is_set_capped_and_restored_in_one_scan();
+      test_exposure_slows_the_drum_in_the_descriptor();
       break;
     case MODE_UNKNOWN:
       CHECK(mode != MODE_UNKNOWN);

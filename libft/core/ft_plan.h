@@ -10,6 +10,8 @@
 #define FT_FIRMWARE_FULL_LINE_PIXELS_PER_SECOND 84000.0
 #define FT_SCAN_HOLD_SETTLE_MOVE_SECONDS 10.0
 #define FT_CALIBRATION_LINES 250
+#define FT_EXPOSURE_STOCK_X100 100
+#define FT_EXPOSURE_MAX_MEASURED_LINEAR_X100 225
 
 uint32_t ft_find_bins_for_ppi(double ppi, uint32_t bins_largest_first[6]);
 

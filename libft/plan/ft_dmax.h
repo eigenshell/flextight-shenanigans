@@ -14,6 +14,9 @@ typedef struct ft_optics_limits {
   const ft_dmax_table* measurements;
 } ft_optics_limits;
 
+const ft_dmax_measure* ft_find_nearest_dmax_measure(
+  const ft_dmax_table* oldest_first_with_rows, double scale_ppi);
+
 bool ft_estimate_dmax(const ft_optics_limits* limits, double ppi,
                       double* red_dmax,
                       const ft_dmax_measure** measurement_used_or_null);

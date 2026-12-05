@@ -2,6 +2,7 @@
 #ifndef SC_WINDOW_H
 #define SC_WINDOW_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "ft_focus.h"
@@ -40,6 +41,7 @@ typedef struct sc_window {
   int32_t ppi;
   int32_t bin;
   int64_t focus_offset;
+  int32_t exposure_x100_or_0_for_stock;
 } sc_window;
 
 typedef struct sc_window_fields {
@@ -48,6 +50,8 @@ typedef struct sc_window_fields {
   uint32_t first_pixel, first_line;
   uint32_t pixels, lines;
   int64_t ccd, lens;
+  uint8_t line_period_byte_or_0_to_leave_it;
+  bool is_drum_slowed_to_the_line_period;
 } sc_window_fields;
 
 typedef struct sc_fields_scan {
@@ -55,7 +59,6 @@ typedef struct sc_fields_scan {
   const char* what;
   sc_window_fields fields;
   int64_t keep_lines;
-  uint8_t line_period_byte_or_0_to_leave_it;
   uint32_t hold_ms;
 } sc_fields_scan;
 

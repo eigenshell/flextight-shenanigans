@@ -12,7 +12,7 @@
 
 static const uint32_t BINS_MOST_LIGHT_FIRST[] = {1, 2, 3, 4, 6, 12};
 
-static const ft_dmax_measure* find_nearest_by_ratio_newest_of_equals(
+const ft_dmax_measure* ft_find_nearest_dmax_measure(
   const ft_dmax_table* oldest_first_with_rows, double scale_ppi) {
   const ft_dmax_table* table = oldest_first_with_rows;
   const ft_dmax_measure* nearest = NULL;
@@ -48,7 +48,7 @@ bool ft_estimate_dmax(const ft_optics_limits* limits, double ppi,
     if(is_too_low || is_too_high) continue;
 
     const ft_dmax_measure* row =
-      find_nearest_by_ratio_newest_of_equals(limits->measurements, scale_ppi);
+      ft_find_nearest_dmax_measure(limits->measurements, scale_ppi);
     double light_relative_to_measured_scale =
       ft_estimate_relative_light(limits->lens, scale_ppi) /
       ft_estimate_relative_light(limits->lens, row->optical_scale_ppi);

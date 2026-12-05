@@ -7,8 +7,10 @@
 
 #include "ft.h"
 #include "ft_companding.h"
+#include "ft_develop.h"
 #include "ft_dmax.h"
 #include "ft_dmax_text.h"
+#include "ft_exposure.h"
 #include "ft_version.h"
 #include "ftweb.h"
 
@@ -936,6 +938,96 @@ static int region(ftw* w, int argc, char** argv) {
   return rc < 0 ? report_engine_error(w) : 0;
 }
 
+static long meta_number_or_minus1(const char* meta, size_t n, const char* key) {
+  size_t key_length = strlen(key);
+  for(size_t at = 0; at + key_length + 1 < n; at++) {
+    bool is_line_start = at == 0 || meta[at - 1] == '\n';
+    if(is_line_start &&
+       strncmp(meta + at, key, key_length) == 0 &&
+       meta[at + key_length] == '=') {
+      return strtol(meta + at + key_length + 1, NULL, 10);
+    }
+  }
+  return -1;
+}
+
+static int print_exposure_advice(const ft_exposure_advice* a) {
+  printf("floor_density=%.3f %.3f %.3f\n", a->floor_density[0],
+         a->floor_density[1], a->floor_density[2]);
+  printf("share_below_snr_%.0f=%.4f %.4f %.4f\n", FT_EXPOSURE_SNR_WANTED,
+         a->share_below_wanted_snr[0], a->share_below_wanted_snr[1],
+         a->share_below_wanted_snr[2]);
+  printf("thinnest_transmittance=%.4f %.4f %.4f\n",
+         a->thinnest_transmittance[0], a->thinnest_transmittance[1],
+         a->thinnest_transmittance[2]);
+  printf("clip_safe_exposure=%u\nexposure=%u\n", a->clip_safe_exposure_x100,
+         a->exposure_x100);
+  return 0;
+}
+
+static int exposure_advice(int argc, char** argv) {
+  static ft_dmax_table table;
+  char path[1024];
+  size_t n_table = 0, n_raw = 0, n_cal = 0, n_meta = 0;
+  ft_err e;
+  int rc = EXIT_FAILED;
+  if(argc != 3 && argc != 7) return EXIT_BAD_COMMAND_LINE;
+  char* text = read_whole_file_or_null(argv[0], &n_table);
+  uint16_t* raw = read_whole_file_or_null(argv[2], &n_raw);
+  snprintf(path, sizeof path, "%s.cal", argv[2]);
+  uint16_t* cal = read_whole_file_or_null(path, &n_cal);
+  snprintf(path, sizeof path, "%s.txt", argv[2]);
+  char* meta = read_whole_file_or_null(path, &n_meta);
+  float* transmittance = NULL;
+  long px = meta ? meta_number_or_minus1(meta, n_meta, "px") : -1;
+  long first_pixel = meta ? meta_number_or_minus1(meta, n_meta, "x") : -1;
+  long bin = meta ? meta_number_or_minus1(meta, n_meta, "bin") : -1;
+  if(!text || !raw || !cal || !meta || px < 1 || first_pixel < 0 || bin < 1) {
+    fprintf(stderr, "ftdev: %s: cannot read it, its .cal or its .txt\n",
+            argv[2]);
+    goto done;
+  }
+  if(ft_parse_dmax_table(&table, text, n_table, &e)) {
+    fprintf(stderr, "ftdev: %s: %s\n", argv[0], e.message);
+    goto done;
+  }
+  size_t line_bytes = (size_t)px * 3 * sizeof(uint16_t);
+  ft_develop_options options;
+  memset(&options, 0, sizeof options);
+  options.window_first_pixel = (int32_t)first_pixel;
+  options.bin = (int32_t)bin;
+  uint32_t lines = 0;
+  transmittance = ft_develop_transmittance_before_crop(
+    raw, (uint32_t)(n_raw / line_bytes), (uint32_t)px, cal,
+    (uint32_t)(n_cal / line_bytes), NULL, 0, &options, &lines, &e);
+  if(!transmittance) {
+    fprintf(stderr, "ftdev: %s: %s\n", argv[2], e.message);
+    goto done;
+  }
+  ft_preview_frame frame = {transmittance, (uint32_t)px, lines, 0, 0,
+                            (uint32_t)px,  lines};
+  if(argc == 7) {
+    frame.x = (uint32_t)strtoul(argv[3], NULL, 10);
+    frame.y = (uint32_t)strtoul(argv[4], NULL, 10);
+    frame.width = (uint32_t)strtoul(argv[5], NULL, 10);
+    frame.height = (uint32_t)strtoul(argv[6], NULL, 10);
+  }
+  ft_exposure_advice advice;
+  if(ft_advise_exposure(&frame, &table, &ft_lens_default, atof(argv[1]),
+                        &advice, &e)) {
+    fprintf(stderr, "ftdev: %s\n", e.message);
+    goto done;
+  }
+  rc = print_exposure_advice(&advice);
+done:
+  free(text);
+  free(raw);
+  free(cal);
+  free(meta);
+  free(transmittance);
+  return rc;
+}
+
 static void usage(void) {
   fprintf(stderr,
           "usage: ftdev --stream <base> [--chunk N] [--slide] [--sqrt1]"
@@ -953,6 +1045,8 @@ static void usage(void) {
           "       ftdev --resolutions [--lens focus.txt]"
           " [--dmax dmax.txt] ppi...\n"
           "       ftdev --dmax dmax.txt ppi\n"
+          "       ftdev --exposure-advice dmax.txt optical_scale_ppi"
+          " preview.raw [x y w h]\n"
           "       ftdev --dmax-measure scan.raw taken|- [dmax.txt]"
           "\n             (more scans: a call each, its stdout the next"
           " one's dmax.txt)\n"
@@ -1139,13 +1233,16 @@ int main(int argc, char** argv) {
                   strcmp(argv[1], "--after") == 0 ||
                   strcmp(argv[1], "--focusmap") == 0 ||
                   strcmp(argv[1], "--edge") == 0 ||
+                  strcmp(argv[1], "--exposure-advice") == 0 ||
                   strcmp(argv[1], "--region") == 0)) {
     rc = strcmp(argv[1], "--tasks") == 0      ? tasks(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--keys") == 0     ? keys(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--focusmap") == 0 ? focusmap(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--edge") == 0     ? edge(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--region") == 0   ? region(w, argc - 2, argv + 2)
-         : strcmp(argv[1], "--search") == 0   ? search(w, argc - 2, argv + 2)
+         : strcmp(argv[1], "--exposure-advice") == 0
+           ? exposure_advice(argc - 2, argv + 2)
+         : strcmp(argv[1], "--search") == 0 ? search(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--after") == 0 ? after(w, argc - 2, argv + 2)
                                            : strip_focus(w, argc - 2, argv + 2);
     if(rc == EXIT_BAD_COMMAND_LINE) usage();

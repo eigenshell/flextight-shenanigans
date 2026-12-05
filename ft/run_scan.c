@@ -300,7 +300,7 @@ static int synth_scan(const char* name, const char* what, double ppi, long bin,
   scan.fields.ccd = ccd;
   scan.fields.lens = optic;
   scan.keep_lines = keep;
-  scan.line_period_byte_or_0_to_leave_it = line_period_byte;
+  scan.fields.line_period_byte_or_0_to_leave_it = line_period_byte;
   scan.hold_ms = hold;
   rc = sc_scan_fields(g_cli_scanner, &scan, &run.context, &result);
   if(result.has_image_flood_run) write_metadata(name, &result, &run.files);

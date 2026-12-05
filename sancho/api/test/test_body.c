@@ -43,6 +43,19 @@ static void test_share_task_every_field(void) {
   CHECK(task.then == SC_THEN_WAIT);
 }
 
+static void test_exposure_reaches_the_window(void) {
+  sc_task task;
+  CHECK(parse(SHARE, &task) == 0);
+  CHECK(task.window.exposure_x100_or_0_for_stock == 0);
+  CHECK(parse("{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\","
+              "\"then\":\"home\",\"exposure\":200,\"window\":{\"x\":0,"
+              "\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
+              "\"focus\":{\"offset\":0}}",
+              &task) == 0);
+  CHECK(task.window.exposure_x100_or_0_for_stock == 200);
+  CHECK(task.window.ppi == 1000);
+}
+
 static void test_sweep_preview(void) {
   sc_task task;
   CHECK(parse("{\"then\":\"home\",\"focus\":{\"crop\":{\"h\":1000,\"w\":2000,"
@@ -116,7 +129,11 @@ static void test_every_refusal_text(void) {
   expect_refused(
     "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
     "\"then\":\"home\",\"focus\":{\"offset\":0}}",
-    "preview: no window and no focus");
+    "preview: no window, focus or exposure");
+  expect_refused(
+    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
+    "\"then\":\"home\",\"exposure\":200}",
+    "preview: no window, focus or exposure");
   expect_refused("{\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1}}",
                  "window: needs bin");
   expect_refused("{\"window\":{\"x\":1.5}}", "x: a whole number");
@@ -297,6 +314,7 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
 
 int main(void) {
   test_share_task_every_field();
+  test_exposure_reaches_the_window();
   test_sweep_preview();
   test_quote_and_backslash_escapes_are_read();
   test_archive_is_no_kind_and_dir_note_out_are_no_keys();

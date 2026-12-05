@@ -16,14 +16,23 @@ bool sc_are_positions_ok(int64_t ccd, int64_t lens,
                          const sc_message_target* message);
 
 #define SC_LINE_PERIOD_STRETCH_ONE_X10000 10000
-#define SC_LINE_PERIOD_STRETCH_PER_UNIT_X10000 51
+#define SC_LINE_PERIOD_STRETCH_FLOOR_PER_UNIT_X10000 51
 
-uint32_t sc_get_line_period_stretch_x10000(uint8_t line_period_byte);
+uint32_t sc_get_line_period_stretch_x10000(uint8_t line_period_byte,
+                                           uint32_t pixels_per_line);
+
+uint32_t sc_get_line_period_stretch_bound_x10000(uint8_t line_period_byte,
+                                                 uint32_t pixels_per_line);
+
+int32_t sc_find_line_period_byte_for_exposure(uint32_t exposure_x100,
+                                              uint32_t pixels_per_line,
+                                              uint8_t* line_period_byte);
 
 typedef struct sc_drum_travel {
   int64_t first_line;
   int64_t lines_the_drum_starts_before_line_0;
   uint32_t window_lines;
+  uint32_t pixels_per_line;
   uint32_t resolution_field_ppi_x10000;
   uint8_t line_period_byte;
 } sc_drum_travel;
