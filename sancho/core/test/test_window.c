@@ -311,6 +311,47 @@ static void check_cap_lines_never_reads_past_the_window(void) {
   CHECK(sc_cap_lines(99, 100) == 99);
 }
 
+static void check_line_period_stretch_bounds_the_measured_drum_travel(void) {
+  CHECK(sc_get_line_period_stretch_x10000(0) == 10000);
+  CHECK(sc_get_line_period_stretch_x10000(2) == 10000);
+  CHECK(sc_get_line_period_stretch_x10000(3) == 10051);
+  CHECK(sc_get_line_period_stretch_x10000(255) >= 22700);
+}
+
+static sc_drum_travel preview_travel(uint8_t line_period_byte) {
+  sc_drum_travel travel;
+  travel.first_line = 0;
+  travel.lines_the_drum_starts_before_line_0 = 658;
+  travel.window_lines = PREVIEW_LINES_WITH_BARCODE_LEAD;
+  travel.resolution_field_ppi_x10000 = 5250000;
+  travel.line_period_byte = line_period_byte;
+  return travel;
+}
+
+static void check_holder_fit_caps_a_stretched_window(void) {
+  uint32_t lines = 0;
+  sc_drum_travel travel = preview_travel(2);
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
+  CHECK(lines == PREVIEW_LINES_WITH_BARCODE_LEAD);
+  travel = preview_travel(255);
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
+  CHECK(lines == 2380);
+  travel = preview_travel(2);
+  travel.first_line = 1;
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == -1);
+  travel = preview_travel(2);
+  travel.lines_the_drum_starts_before_line_0 = 0;
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == -1);
+}
+
+static void check_bin_rule_takes_only_divisors_of_12(void) {
+  CHECK(sc_is_bin_dividing_12(12));
+  CHECK(sc_is_bin_dividing_12(6));
+  CHECK(sc_is_bin_dividing_12(5) == false);
+  CHECK(sc_is_bin_dividing_12(8) == false);
+  CHECK(sc_is_bin_dividing_12(0) == false);
+}
+
 static void test_pins(void) {
   CHECK(FT_CCD_PIXEL_AT_WINDOW_X_0 == 144.0);
   pin_ft_share_window_of_share_cdb_line_318();
@@ -320,6 +361,9 @@ static void test_pins(void) {
   check_every_flexcolor_template_has_bin_times_divider_12();
   check_idle_window_is_flexcolor_heartbeat_at_9000000();
   check_cap_lines_never_reads_past_the_window();
+  check_line_period_stretch_bounds_the_measured_drum_travel();
+  check_holder_fit_caps_a_stretched_window();
+  check_bin_rule_takes_only_divisors_of_12();
 
   sc_window_fields fields =
     plan(make_window(5000, 5000, 5000, 5000, 1000, 0, 0));
@@ -515,6 +559,29 @@ static void check_refusing_scan_begin_sends_nothing(void) {
   check_only_the_inquiry_was_sent();
 }
 
+static void expect_raw_bin_byte_refused_unsent(uint8_t bin, const char* want) {
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  uint8_t scan[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  sc_copy_scan_template(SC_TEMPLATE_2000, scan, end);
+  scan[SC_RUN_BIN_OFFSET] = bin;
+  sc_scan_request request;
+  memset(&request, 0, sizeof request);
+  request.name = "raw";
+  request.what = "patched bin byte";
+  request.scan_descriptor = scan;
+  request.end_descriptor = end;
+  request.ccd_steps_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
+  request.lamp_level_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
+  request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
+  last_error[0] = 0;
+  CHECK(sc_scan_unchecked_descriptor(g_scanner, &request, &context, &result) ==
+        -1);
+  check_said(want);
+  check_only_the_inquiry_was_sent();
+}
+
 static void test_refused_window_sends_nothing(void) {
   expect_window_refused_unsent(
     make_window(1600, 21500, 24400, 1000, 1729, 1, 100000),
@@ -596,6 +663,10 @@ static void test_refused_window_sends_nothing(void) {
   check_lamp_above_255_is_refused_at_every_entry(&good);
   check_aborted_task_starts_no_scan();
   check_refusing_scan_begin_sends_nothing();
+  expect_raw_bin_byte_refused_unsent(
+    8, "raw: bin byte 8 is not one of 1, 2, 3, 4, 6, 12\n");
+  expect_raw_bin_byte_refused_unsent(
+    5, "raw: bin byte 5 is not one of 1, 2, 3, 4, 6, 12\n");
 }
 
 static void test_share(void) {
@@ -868,6 +939,44 @@ static void test_first_scan_after_a_microcode_upload_holds_the_first_hold_again(
   CHECK(strcmp(crop_and_tell_the_hold(), FIRST_HOLD) == 0);
 }
 
+static const char* after_line(const char* from, const char* needle) {
+  const char* found = strstr(from, needle);
+  CHECK(found != NULL);
+  return found != NULL ? found + strlen(needle) : from;
+}
+
+static void test_line_period_byte_is_set_capped_and_restored_in_one_scan(void) {
+  static const char WRITE_255[] =
+    "3b010000000000000b00 01034200000000000005ff\n";
+  static const char WRITE_STOCK[] =
+    "3b010000000000000b00 0103420000000000000502\n";
+  const char* log_path = getenv("FTIO_FAKE_LOG");
+  CHECK(log_path != NULL);
+  open_scanner_in_a_fresh_session();
+  remove(log_path);
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  sc_fields_scan scan;
+  memset(&scan, 0, sizeof scan);
+  scan.name = "crop";
+  scan.what = "stretched crop";
+  scan.fields = plan(make_window(5000, 5000, 5000, 200000, 1000, 0, 0));
+  scan.keep_lines = 3;
+  scan.line_period_byte_or_0_to_leave_it = 255;
+  scan.hold_ms = JOB_HOLD_MS;
+  uint32_t lines_left = 9133 - scan.fields.first_line;
+  CHECK(scan.fields.lines > lines_left * 10000 / 22903);
+  CHECK(sc_scan_fields(g_scanner, &scan, &context, &result) == 0);
+  CHECK(result.window_lines == lines_left * 10000 / 22903);
+  long length = 0;
+  char* log = read_file(log_path, &length);
+  CHECK(log != NULL);
+  const char* after_write = after_line(log, WRITE_255);
+  const char* after_scan = after_line(after_write, "24000000000000540000");
+  after_line(after_scan, WRITE_STOCK);
+  free(log);
+}
+
 int main(int argc, char** argv) {
   CHECK(argc >= 2);
   test_mode mode = classify_mode(argv[1]);
@@ -888,6 +997,7 @@ int main(int argc, char** argv) {
       test_set_window_sends_a_read_only_template_as_it_stands();
       test_first_scan_after_a_microcode_upload_holds_the_first_hold_again();
       test_preview_when_the_move_ends_before_the_first_poll();
+      test_line_period_byte_is_set_capped_and_restored_in_one_scan();
       break;
     case MODE_UNKNOWN:
       CHECK(mode != MODE_UNKNOWN);

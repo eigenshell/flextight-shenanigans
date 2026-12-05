@@ -27,6 +27,11 @@
 #define RGB_CHANNELS 3
 #define COMPANDED_LINE_MAX_BYTES (FT_PREVIEW_PIXEL_COUNT * RGB_CHANNELS)
 #define ENCODING_LINEAR "linear"
+#define SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_CALIBRATION_BURST 2000u
+#define SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_IMAGE 1000u
+#define PAGE_FELL_BEHIND_TEXT                                        \
+  "the page fell behind the scanner: this scan failed. The scanner " \
+  "finishes its pass with the lines dropped, then takes the next task"
 
 static outputs_config g_config;
 
@@ -36,6 +41,7 @@ typedef struct scan_stream {
   uint32_t id, focus_crop_or_zero_for_the_window;
   const char* preset;
   bool is_broken;
+  bool is_dropping_lines_the_page_fell_behind_on;
   int64_t next_record_index;
   int64_t first_image_record_index;
   bool is_companded;
@@ -120,12 +126,43 @@ static void fake_count_scan(void) {}
 static bool fake_is_cut_short(void) { return false; }
 #endif
 
+static uint32_t get_longest_wait_ms(sc_data_type type) {
+  if(g_config.is_scan_failed_once_the_page_keeps_the_scanner_waiting == false) {
+    return UINT32_MAX;
+  }
+  if(type == SC_DATA_IMAGE) {
+    return SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_IMAGE;
+  }
+  return SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_CALIBRATION_BURST;
+}
+
+static void say_page_fell_behind(const scan_stream* stream, sc_data_type type) {
+  char text[256];
+  snprintf(text, sizeof text,
+           "data: the page let the scanner wait %" PRIu32
+           " ms at record %" PRId64
+           ": failing this scan now, dropping its remaining lines\n",
+           get_longest_wait_ms(type), stream->next_record_index);
+  say_for_stream(stream, SC_MESSAGE_OUT, text);
+}
+
 static int32_t push_waiting_while_full(scan_stream* stream, sc_data_type type,
                                        const uint8_t* bytes, uint32_t length) {
   if(stream->is_broken) return -1;
-  if(sc_data_push(&g_data, stream->id, type, bytes, length,
-                  g_config.running_scan_abort_flag) !=
-     stream->next_record_index) {
+  if(stream->is_dropping_lines_the_page_fell_behind_on) return 0;
+  int64_t pushed = sc_data_push_or_give_up(
+    &g_data, stream->id, type, bytes, length, g_config.running_scan_abort_flag,
+    get_longest_wait_ms(type));
+  if(pushed == SC_DATA_PUSH_GAVE_UP) {
+    stream->is_dropping_lines_the_page_fell_behind_on = true;
+    say_page_fell_behind(stream, type);
+    char text[RECORD_TEXT_CAPACITY_BYTES];
+    snprintf(text, sizeof text, "crop %" PRIu32 ": %s",
+             stream->focus_crop_or_zero_for_the_window, PAGE_FELL_BEHIND_TEXT);
+    sc_data_fail(&g_data, stream->id, text);
+    return 0;
+  }
+  if(pushed != stream->next_record_index) {
     stream->is_broken = true;
     return -1;
   }
@@ -316,8 +353,8 @@ static int32_t open_output(void* context, uint32_t id, const sc_task* task,
   return open_stream(id, task, crop, sinks);
 }
 
-static void close_stream(uint32_t id, uint32_t crop,
-                         const sc_scan_result* result, bool keep) {
+static void write_end_or_failure(uint32_t id, uint32_t crop,
+                                 const sc_scan_result* result, bool keep) {
   char text[RECORD_TEXT_CAPACITY_BYTES];
   if(keep && g_stream.is_broken == false) {
     char code[FT_HOLDER_CODE_TEXT_BYTES];
@@ -331,6 +368,13 @@ static void close_stream(uint32_t id, uint32_t crop,
   } else {
     snprintf(text, sizeof text, "crop %" PRIu32 ": the scan failed", crop);
     sc_data_fail(&g_data, id, text);
+  }
+}
+
+static void close_stream(uint32_t id, uint32_t crop,
+                         const sc_scan_result* result, bool keep) {
+  if(g_stream.is_dropping_lines_the_page_fell_behind_on == false) {
+    write_end_or_failure(id, crop, result, keep);
   }
   sc_data_close(&g_data, id);
   g_stream.id = 0;

@@ -16,6 +16,16 @@ static const uint8_t CDB_READ_BUFFER[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 #define READ_BUFFER_LENGTH_BE16_AT 7
 #define FAULTY_PIXELS_SEGMENT_HIGH_BYTE 0xe0
 #define FAULTY_PIXELS_OFFSET 0x000400
+#define LOADER_COMMAND_WRITE 0x01
+#define WRITE_HEADER_PORT_BE16_AT 1
+#define WRITE_HEADER_FLAGS_AT 9
+#define WRITE_FLAGS_IO_PORT_KEPT 0x05
+#define WRITE_HEADER_BYTES 10
+#define LINE_PERIOD_PORT 0x342
+#define LINE_PERIOD_WRITE_SETTLE_MS_AS_MAINT_IO 3000
+#define WRITE_BUFFER_OPCODE 0x3b
+#define WRITE_BUFFER_MODE_VENDOR_SPECIFIC 0x01
+#define WRITE_BUFFER_LENGTH_LOW_BYTE_AT 8
 
 static int32_t read_big_endian16(const uint8_t bytes[2]) {
   return (bytes[0] << 8) | bytes[1];
@@ -111,6 +121,24 @@ int32_t sc_write_and_let_the_main_loop_run_it(
   if(response < 0) return response;
   io_sleep_ms(settle_ms);
   return response;
+}
+
+int32_t sc_write_line_period_byte(io_scanner_handle scanner,
+                                  uint8_t line_period_byte) {
+  uint8_t packet[WRITE_HEADER_BYTES + 1];
+  memset(packet, 0, sizeof packet);
+  packet[0] = LOADER_COMMAND_WRITE;
+  write_big_endian16(packet + WRITE_HEADER_PORT_BE16_AT, LINE_PERIOD_PORT);
+  packet[WRITE_HEADER_FLAGS_AT] = WRITE_FLAGS_IO_PORT_KEPT;
+  packet[WRITE_HEADER_BYTES] = line_period_byte;
+  uint8_t command[10];
+  memset(command, 0, sizeof command);
+  command[0] = WRITE_BUFFER_OPCODE;
+  command[1] = WRITE_BUFFER_MODE_VENDOR_SPECIFIC;
+  command[WRITE_BUFFER_LENGTH_LOW_BYTE_AT] = sizeof packet;
+  return sc_write_and_let_the_main_loop_run_it(
+    scanner, command, packet, sizeof packet, SC_COMMAND_TIMEOUT_MS,
+    LINE_PERIOD_WRITE_SETTLE_MS_AS_MAINT_IO);
 }
 
 int32_t sc_read_page(io_scanner_handle scanner, const sc_read_buffer_page* page,

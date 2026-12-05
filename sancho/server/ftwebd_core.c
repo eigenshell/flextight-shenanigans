@@ -299,6 +299,7 @@ int32_t ftwebd_start_modules(const ftwebd_options* options) {
   outputs_config outputs;
   outputs.running_scan_abort_flag = &g_queue.abort;
   outputs.progress_line_events = &g_events;
+  outputs.is_scan_failed_once_the_page_keeps_the_scanner_waiting = false;
   outputs_init(&outputs);
   sc_data_set_wake(outputs_data_ring(), options->wake, NULL);
   sc_ledger_init(&g_ledger, random_run_id_for_the_page);

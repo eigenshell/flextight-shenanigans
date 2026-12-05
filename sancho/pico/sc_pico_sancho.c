@@ -344,6 +344,7 @@ void sc_pico_sancho_setup(void) {
   outputs_config outputs;
   outputs.running_scan_abort_flag = &g_queue.abort;
   outputs.progress_line_events = &g_events;
+  outputs.is_scan_failed_once_the_page_keeps_the_scanner_waiting = true;
   outputs_init(&outputs);
   sc_data_set_wake(outputs_data_ring(), sc_pico_runtime_wake, NULL);
   sc_ledger_init(&g_ledger, boot_run_id);

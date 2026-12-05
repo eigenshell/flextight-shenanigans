@@ -10,6 +10,7 @@
 #include "ft_geom.h"
 #include "ft_plan.h"
 #include "ft_preview.h"
+#include "sc_commands.h"
 #include "sc_internal.h"
 #include "sc_run.h"
 
@@ -31,20 +32,58 @@ bool sc_are_positions_ok(int64_t ccd, int64_t lens,
   return false;
 }
 
-int32_t sc_check_holder_end(int64_t start_line, uint32_t lines,
-                            uint32_t resolution,
-                            const sc_message_target* message) {
-  int64_t holder_lines = ft_get_holder_end_line(resolution);
-  if(start_line < 0) return 0;
-  if(start_line + (int64_t)lines > holder_lines) {
+uint32_t sc_get_line_period_stretch_x10000(uint8_t line_period_byte) {
+  if(line_period_byte <= SC_LINE_PERIOD_BYTE_STOCK)
+    return SC_LINE_PERIOD_STRETCH_ONE_X10000;
+  uint32_t units_above_stock =
+    (uint32_t)line_period_byte - SC_LINE_PERIOD_BYTE_STOCK;
+  return SC_LINE_PERIOD_STRETCH_ONE_X10000 +
+         units_above_stock * SC_LINE_PERIOD_STRETCH_PER_UNIT_X10000;
+}
+
+int32_t sc_fit_window_in_holder(const sc_drum_travel* travel,
+                                uint32_t* lines_out,
+                                const sc_message_target* message) {
+  int64_t holder_lines =
+    ft_get_holder_end_line(travel->resolution_field_ppi_x10000);
+  int64_t first_drum_line =
+    travel->first_line - travel->lines_the_drum_starts_before_line_0;
+  int64_t lines_left = holder_lines - first_drum_line;
+  if(travel->first_line < 0 || (int64_t)travel->window_lines > lines_left) {
     sc_say(message, SC_MESSAGE_ERROR,
            "start line %" PRId64 " + %" PRIu32
            " lines is past the holder end "
-           "(%" PRId64 "lines at %" PRIu32 " ppi)\n",
-           start_line, lines, holder_lines, resolution / 10000);
+           "(%" PRId64 " lines at %" PRIu32 " ppi)\n",
+           travel->first_line, travel->window_lines, holder_lines,
+           travel->resolution_field_ppi_x10000 / 10000);
     return -1;
   }
+  uint32_t stretch =
+    sc_get_line_period_stretch_x10000(travel->line_period_byte);
+  int64_t lines_the_stretch_allows =
+    lines_left * SC_LINE_PERIOD_STRETCH_ONE_X10000 / stretch;
+  if(lines_the_stretch_allows <= 0) {
+    sc_say(message, SC_MESSAGE_ERROR,
+           "line-period byte %u: no line fits before the holder end\n",
+           (unsigned)travel->line_period_byte);
+    return -1;
+  }
+  *lines_out = travel->window_lines;
+  if((int64_t)travel->window_lines > lines_the_stretch_allows) {
+    *lines_out = (uint32_t)lines_the_stretch_allows;
+    sc_say(message, SC_MESSAGE_OUT,
+           "line-period byte %u stretches drum travel up to x%.4f: window "
+           "capped to %" PRIu32 " lines\n",
+           (unsigned)travel->line_period_byte,
+           stretch / (double)SC_LINE_PERIOD_STRETCH_ONE_X10000, *lines_out);
+  }
   return 0;
+}
+
+bool sc_is_bin_dividing_12(uint32_t bin) {
+  return bin >= 1 &&
+         bin <= SC_RUN_BIN_TIMES_BIN_DIVIDER &&
+         SC_RUN_BIN_TIMES_BIN_DIVIDER % bin == 0;
 }
 
 int64_t sc_cap_lines(int64_t wanted, uint32_t window_lines) {

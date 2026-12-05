@@ -35,7 +35,9 @@ typedef struct sc_scan_request {
   int64_t ccd_steps_or_keep, lens_steps;
   int32_t lamp_level_or_keep;
   int64_t start_line_or_keep;
+  int64_t lines_the_drum_starts_before_line_0;
   int64_t wanted_lines_or_0_for_window;
+  uint8_t line_period_byte_or_0_to_leave_it;
   uint32_t hold_before_calibration_ms;
   uint32_t first_hold_ms;
   bool is_calibration_reused;

@@ -17,6 +17,7 @@
 #define SC_DATA_ABORT_POLL_MS 250
 #define SC_DATA_READER_TIMEOUT_MS ((uint32_t)11 * 60 * 1000)
 #define SC_DATA_NO_READER "no reader"
+#define SC_DATA_PUSH_GAVE_UP (-2)
 #define SC_DATA_NO_TASK 0
 
 typedef enum {
@@ -104,6 +105,11 @@ void sc_data_close(sc_data* data, uint32_t task);
 int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
                      const uint8_t* bytes, uint32_t length,
                      sc_atomic_flag* abort);
+
+int64_t sc_data_push_or_give_up(sc_data* data, uint32_t task, sc_data_type type,
+                                const uint8_t* bytes, uint32_t length,
+                                sc_atomic_flag* abort,
+                                uint32_t give_up_after_waiting_ms);
 
 void sc_data_fail(sc_data* data, uint32_t task, const char* text);
 

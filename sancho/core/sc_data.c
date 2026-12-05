@@ -202,6 +202,14 @@ static uint32_t append_locked(sc_data* data, sc_data_type type,
 int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
                      const uint8_t* bytes, uint32_t length,
                      sc_atomic_flag* abort) {
+  return sc_data_push_or_give_up(data, task, type, bytes, length, abort,
+                                 UINT32_MAX);
+}
+
+int64_t sc_data_push_or_give_up(sc_data* data, uint32_t task, sc_data_type type,
+                                const uint8_t* bytes, uint32_t length,
+                                sc_atomic_flag* abort,
+                                uint32_t give_up_after_waiting_ms) {
   if(length > SC_DATA_PAYLOAD_MAX) return -1;
   size_t needed = SC_DATA_HEAD_BYTES + (size_t)length;
   sc_lock_take(&data->lock);
@@ -226,7 +234,17 @@ int64_t sc_data_push(sc_data* data, uint32_t task, sc_data_type type,
       is_waiting = true;
       waited_from = read_clock_locked(data);
     }
-    sc_lock_wait(&data->lock, SC_DATA_ABORT_POLL_MS);
+    uint32_t waited_ms =
+      ms_elapsed_across_clock_wrap(read_clock_locked(data), waited_from);
+    if(waited_ms >= give_up_after_waiting_ms) {
+      count_stall_locked(data, data->next_index, waited_ms);
+      give_lock_then_wake(data);
+      return SC_DATA_PUSH_GAVE_UP;
+    }
+    uint32_t left_ms = give_up_after_waiting_ms - waited_ms;
+    sc_lock_wait(&data->lock, left_ms < SC_DATA_ABORT_POLL_MS
+                                ? left_ms
+                                : SC_DATA_ABORT_POLL_MS);
   }
   if(is_waiting) {
     count_stall_locked(
