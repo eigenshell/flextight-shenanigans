@@ -3,18 +3,14 @@
 import argparse
 import base64
 import datetime
-import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SITE = os.path.join(ROOT, "tools", "site")
-DAGRE_PACKAGE = "dagre@0.8.5"
-DAGRE_SHA256_AS_PINNED_IN_ATLAS_WORKFLOW = "62eb9787ccfdbdf4148d4d99d31dbf9ee4770eafee81e637d759b52aac22cd51"
 
 
 def run(command, cwd=ROOT, env=None, capture=False):
@@ -47,27 +43,6 @@ def render(template_path, out_path, replacements):
 def build_engine(env):
     run(["make", "-C", "libft", "-j", str(os.cpu_count() or 2)], env=env)
     run(["make", "-C", "quixote/engine", "www", "-j", str(os.cpu_count() or 2)], env=env)
-
-
-def fetch_dagre_from_npm(scratch):
-    directory = os.path.join(scratch, "dagre")
-    script = os.path.join(directory, "dagre.min.js")
-    if not os.path.exists(script):
-        os.makedirs(directory, exist_ok=True)
-        archive = run(["npm", "pack", DAGRE_PACKAGE, "--silent"], cwd=directory, capture=True).strip().splitlines()[-1]
-        with tarfile.open(os.path.join(directory, archive)) as package:
-            member = package.extractfile("package/dist/dagre.min.js")
-            with open(script, "wb") as out:
-                out.write(member.read())
-    with open(script, "rb") as downloaded:
-        if hashlib.sha256(downloaded.read()).hexdigest() != DAGRE_SHA256_AS_PINNED_IN_ATLAS_WORKFLOW:
-            sys.exit("build: dagre.min.js does not match the atlas workflow's pinned sha256")
-    return script
-
-
-def write_atlas(out, scratch):
-    run([sys.executable, os.path.join(ROOT, "tools", "archmap", "build.py"),
-         "--out", os.path.join(out, "views", "atlas.html"), "--dagre", fetch_dagre_from_npm(scratch)], capture=True)
 
 
 def write_comparison(out):
@@ -104,6 +79,15 @@ SERVER_FOR_THE_BROWSER_TARGET = "ftwebd_browser.asyncified.wasm"
 SCRIPTS_BEFORE_THE_SCAN_CLIENTS_OWN = ["model.js", "library_in_browser.js", "http_client.js", "event_source.js",
                                        "web_socket.js", "page_bridge.js", "scan_server_start.js"]
 SCAN_CLIENT_HEAD = '<html lang="en"><head><meta charset="utf-8">'
+FILM = os.path.join(SITE, "film.json")
+
+
+def write_film(out):
+    with open(FILM, encoding="utf-8") as data:
+        film = json.load(data)
+    with open(os.path.join(out, "scanner", "film.json"), "w", encoding="utf-8") as written:
+        json.dump(film, written)
+    return bool(film.get("frames"))
 
 
 def build_server_for_the_browser(env):
@@ -147,8 +131,6 @@ def main():
     out = os.path.abspath(arguments.out)
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(os.path.join(out, "views"))
-    scratch = os.path.join(os.environ.get("TMPDIR", "/tmp"), "vds-site-work")
-    os.makedirs(scratch, exist_ok=True)
 
     commit = git("rev-parse", arguments.ref)
     env = dict(os.environ)
@@ -156,16 +138,15 @@ def main():
     build_server_for_the_browser(env)
 
     has_live_scan_client = write_scan_client_on_the_server_in_the_browser(out)
+    has_film = write_film(out)
     write_comparison(out)
-    write_atlas(out, scratch)
     has_playground = write_playground(out)
 
     site = {"commit": commit, "commit_short": commit[:7], "commit_date": git("log", "-1", "--format=%cs", commit),
-            "has_playground": has_playground, "has_live_scan_client": has_live_scan_client}
+            "has_playground": has_playground, "has_live_scan_client": has_live_scan_client, "has_film": has_film}
     render(os.path.join(SITE, "hub.html"), os.path.join(out, "index.html"),
            {"COMMIT": commit, "SITE_JSON": json_for_a_script_tag(site)})
-    for name in ("roadmap.js", "hub.js"):
-        shutil.copyfile(os.path.join(SITE, name), os.path.join(out, name))
+    shutil.copyfile(os.path.join(SITE, "hub.js"), os.path.join(out, "hub.js"))
     shutil.copyfile(os.path.join(SITE, "views", "view.css"), os.path.join(out, "views", "view.css"))
     with open(os.path.join(out, "build.json"), "w", encoding="utf-8") as stamp:
         json.dump({"commit": commit, "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}, stamp)

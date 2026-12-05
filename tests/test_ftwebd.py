@@ -645,6 +645,51 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
         s.close()
 
 
+PHOTO_FRAME_COLOURS = [(230, 120, 60), (40, 90, 200)]
+PHOTO_WIDTH, PHOTO_HEIGHT = 36, 24
+PREVIEW_PIXELS_PER_FRAME = 744 * 496
+
+
+def srgb_to_linear(value):
+    encoded = value / 255
+    if encoded <= 0.04045:
+        return encoded / 12.92
+    return ((encoded + 0.055) / 1.055) ** 2.4
+
+
+def photo_frames_file(colours):
+    out = b"VDF1" + struct.pack("<I", len(colours))
+    out += struct.pack("<II", PHOTO_WIDTH, PHOTO_HEIGHT) * len(colours)
+    for colour in colours:
+        out += bytes(colour) * (PHOTO_WIDTH * PHOTO_HEIGHT)
+    return out
+
+
+def test_preview_of_photo_frames_shows_each_photo_in_its_frame(binary, tmp_path):
+    frames = tmp_path / "frames.vdf"
+    frames.write_bytes(photo_frames_file(PHOTO_FRAME_COLOURS))
+    s = server_keeping_data_until_acked(binary, tmp_path, env={
+        "FTIO_FAKE_FILM": "strip", "FTIO_FAKE_FILM_FRAMES": str(frames)})
+    try:
+        pv = s.add(preview(then="wait"))
+        sc = records_per_scan(sock_all(s, pv))[0]
+        assert s.wait(pv)["state"] == "done"
+        offsets = dark_offsets(sc["cal"])
+        counts = {}
+        for line in sc["image"]:
+            for at in range(0, len(line) - 2, 3):
+                pixel = line[at:at + 3]
+                counts[pixel] = counts.get(pixel, 0) + 1
+        for colour in PHOTO_FRAME_COLOURS:
+            want = [sqrt1(round(300 + srgb_to_linear(v) * 4700), offsets[c])
+                    for c, v in enumerate(colour)]
+            seen = sum(n for pixel, n in counts.items()
+                       if all(abs(pixel[c] - want[c]) <= 1 for c in range(3)))
+            assert seen > 0.9 * PREVIEW_PIXELS_PER_FRAME, (colour, want, seen)
+    finally:
+        s.close()
+
+
 def test_data_search_calibrates_once(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:

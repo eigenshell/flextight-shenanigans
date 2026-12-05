@@ -6,6 +6,12 @@ const SERVER_MODULE_URL = new URL("ftwebd_browser.wasm", import.meta.url);
 const NO_CONNECTION = -1;
 const FAKE_IMAGE_PATH = "/fake_image.raw";
 const FAKE_IMAGE_PARAMETER = "image";
+const FILM_PARAMETER = "film";
+const FILM_FRAMES_PATH = "/fake_film_frames.vdf";
+const FILM_FRAMES_MAGIC = "VDF1";
+const FILM_HEADER_WORD_BYTES = 4;
+const RGB_CHANNELS = 3;
+const RGBA_CHANNELS = 4;
 
 const waiting_messages = [];
 const connections_by_server_id = new Map();
@@ -105,6 +111,51 @@ const report_failure = (error) => {
   connections_by_server_id.clear();
 };
 
+const read_rgb_of_image = async (url) => {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(url + ": " + response.status);
+  const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.drawImage(bitmap, 0, 0);
+  const rgba = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+  const rgb = new Uint8Array(bitmap.width * bitmap.height * RGB_CHANNELS);
+  for (let from = 0, to = 0; from < rgba.length; from += RGBA_CHANNELS, to += RGB_CHANNELS) {
+    rgb[to] = rgba[from];
+    rgb[to + 1] = rgba[from + 1];
+    rgb[to + 2] = rgba[from + 2];
+  }
+  bitmap.close();
+  return { width: canvas.width, height: canvas.height, rgb };
+};
+
+const read_film_frames = async (film_name) => {
+  const film_url = new URL(film_name, self.location.href);
+  const response = await fetch(film_url);
+  if (!response.ok) throw new Error(film_url + ": " + response.status);
+  const film = await response.json();
+  const frames = await Promise.all(film.frames.map((frame) => read_rgb_of_image(new URL(frame, film_url))));
+  if (frames.length === 0) return null;
+  const header_bytes = FILM_FRAMES_MAGIC.length + FILM_HEADER_WORD_BYTES * (1 + 2 * frames.length);
+  const pixel_bytes = frames.reduce((sum, frame) => sum + frame.rgb.length, 0);
+  const file = new Uint8Array(header_bytes + pixel_bytes);
+  const words = new DataView(file.buffer);
+  file.set(new TextEncoder().encode(FILM_FRAMES_MAGIC), 0);
+  let at = FILM_FRAMES_MAGIC.length;
+  words.setUint32(at, frames.length, true);
+  at += FILM_HEADER_WORD_BYTES;
+  for (const frame of frames) {
+    words.setUint32(at, frame.width, true);
+    words.setUint32(at + FILM_HEADER_WORD_BYTES, frame.height, true);
+    at += 2 * FILM_HEADER_WORD_BYTES;
+  }
+  for (const frame of frames) {
+    file.set(frame.rgb, at);
+    at += frame.rgb.length;
+  }
+  return file;
+};
+
 const start_server = async () => {
   const scheduler = create_fiber_scheduler({ on_error: report_failure });
   const environment = { FTIO_FAKE_DEVS: "micro-scan", FTIO_FAKE_FILM: "strip" };
@@ -114,8 +165,15 @@ const start_server = async () => {
     delete environment.FTIO_FAKE_FILM;
     environment.FTIO_FAKE_IMAGE = FAKE_IMAGE_PATH;
   }
+  const film_name = new URL(self.location.href).searchParams.get(FILM_PARAMETER);
+  const film_frames = image === null && film_name ? await read_film_frames(film_name).catch((error) => {
+    log_line("stderr", "the film's frames did not load, so the scanner shows its drawn test strip: " + error.message);
+    return null;
+  }) : null;
+  if (film_frames !== null) environment.FTIO_FAKE_FILM_FRAMES = FILM_FRAMES_PATH;
   const wasi = create_wasi({ args: ["ftwebd_browser"], environment, on_output: log_line });
   if (image !== null) wasi.files.write_file(FAKE_IMAGE_PATH, image);
+  if (film_frames !== null) wasi.files.write_file(FILM_FRAMES_PATH, film_frames);
   const host = {
     output: (server_id, pointer, length_bytes) => send_output(server_id, pointer, length_bytes),
     closed: (server_id) => forget_connection(server_id),

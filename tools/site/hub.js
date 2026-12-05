@@ -23,7 +23,8 @@
   let scan_server_worker = null;
   window.scan_server_host = () => {
     if (scan_server_worker === null) {
-      scan_server_worker = new Worker("scanner/server_worker.js", { type: "module" });
+      const film = site.has_film ? "?film=film.json" : "";
+      scan_server_worker = new Worker("scanner/server_worker.js" + film, { type: "module" });
     }
     const channel = new MessageChannel();
     scan_server_worker.postMessage({ connect_port: channel.port1 }, [channel.port1]);
