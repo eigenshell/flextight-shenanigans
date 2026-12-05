@@ -43,6 +43,16 @@
   document.getElementById("ov-merges").innerHTML = site.merges.slice(0, 14).map((merge) =>
     `<li><span class="n">#${escape_text(merge.number)}</span><span>${escape_text(merge.title)}</span><span class="d">${escape_text(merge.date)}</span></li>`).join("");
   render_tiles();
+  let scan_server_worker = null;
+  window.scan_server_host = () => {
+    if (scan_server_worker === null) {
+      scan_server_worker = new Worker("scanner/server_worker.js", { type: "module" });
+    }
+    const channel = new MessageChannel();
+    scan_server_worker.postMessage({ connect_port: channel.port1 }, [channel.port1]);
+    return channel.port2;
+  };
+
   const scan_client_frame = document.getElementById("scan-client-frame");
   for (const button of document.querySelectorAll("#scan-client-tabs button")) {
     button.addEventListener("click", () => {

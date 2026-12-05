@@ -72,6 +72,10 @@ const close_from_page = (port, page_id) => {
   server.exports.ftwebd_browser_connection_close(server_id);
 };
 
+const close_every_connection_from = (port) => {
+  for (const page_id of [...server_ids_of(port).keys()]) close_from_page(port, page_id);
+};
+
 const handle_message = (port, message) => {
   if (message === null || typeof message !== "object") return;
   if (message.connect_port !== undefined) {
@@ -82,7 +86,8 @@ const handle_message = (port, message) => {
     waiting_messages.push([port, message]);
     return;
   }
-  if (message.open !== undefined) open_connection(port, message.open);
+  if (message.close_all === true) close_every_connection_from(port);
+  else if (message.open !== undefined) open_connection(port, message.open);
   else if (message.data !== undefined) pass_bytes_in(port, message.data, message.bytes);
   else if (message.close !== undefined) close_from_page(port, message.close);
 };

@@ -103,10 +103,10 @@ def build_engine_and_fake_server(env):
     run(["make", "-C", "sancho/server", "ftwebd_fake", "-j", str(os.cpu_count() or 2)], env=env)
 
 
-def run_feature_map_with_screenshots(env, scratch):
+def run_feature_map_with_screenshots(env, scratch, scan_client_folder):
     session = os.path.join(scratch, "page-session")
     shutil.rmtree(session, ignore_errors=True)
-    env = dict(env, PAGE_SESSION_DIR=session)
+    env = dict(env, PAGE_SESSION_DIR=session, PAGE_SITE_DIR=scan_client_folder)
     run(["node", PAGE_DRIVER, "start"], env=env, capture=True)
     try:
         answer = json.loads(run(["node", PAGE_DRIVER, "check"], env=env, capture=True))
@@ -247,13 +247,14 @@ def main():
     build_engine_and_fake_server(env)
     build_server_for_the_browser(env)
 
+    has_live_scan_client = write_scan_client_on_the_server_in_the_browser(out)
     tour = None
     if not arguments.skip_feature_map:
-        tour = write_tour(out, run_feature_map_with_screenshots(env, scratch), commit_short)
+        scan_client_folder = os.path.join(out, "scanner")
+        tour = write_tour(out, run_feature_map_with_screenshots(env, scratch, scan_client_folder), commit_short)
     write_comparison(out)
     write_atlas(out, scratch)
     has_playground = write_playground(out)
-    has_live_scan_client = write_scan_client_on_the_server_in_the_browser(out)
 
     site = {"commit": commit, "commit_short": commit_short, "commit_date": git("log", "-1", "--format=%cs", commit),
             "merges": read_merges(arguments.ref), "tour": tour, "film_stocks": count_fitted_film_stocks(),
