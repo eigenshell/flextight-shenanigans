@@ -1,7 +1,6 @@
 {
   "comparisons": [
-    {"feature": "Dust removal", "title": "Fibres on a wall", "left": {"label": "Dust removal off", "image": "/_blob/585a4965733ae3fa6ac8073b57341c77", "cells": [[0, 0, 360, 360], [0, 369, 360, 360], [0, 737, 360, 360], [0, 1107, 360, 360], [0, 1476, 360, 360], [0, 1845, 360, 360]]}, "right": {"label": "Dust removal on", "image": "/_blob/585a4965733ae3fa6ac8073b57341c77", "cells": [[737, 0, 360, 360], [737, 369, 360, 360], [737, 737, 360, 360], [737, 1107, 360, 360], [737, 1476, 360, 360], [737, 1845, 360, 360]]}, "what": "Six spots from one frame, cleaned by a dust model trained without it."},
-    {"feature": "Dust removal", "title": "Foliage next to a wall", "left": {"label": "Dust removal off", "image": "/_blob/4e06769fd35518c5bea53dcbaca94fac", "cells": [[0, 0, 360, 360], [0, 368, 360, 360], [0, 737, 360, 360], [0, 1106, 360, 360], [0, 1475, 360, 360], [0, 1844, 360, 360]]}, "right": {"label": "Dust removal on", "image": "/_blob/4e06769fd35518c5bea53dcbaca94fac", "cells": [[737, 0, 360, 360], [737, 368, 360, 360], [737, 737, 360, 360], [737, 1106, 360, 360], [737, 1475, 360, 360], [737, 1844, 360, 360]]}, "what": "Six spots from one frame, cleaned by a dust model trained without it."},
+    {"feature": "Dust removal", "title": "Frame 6", "left": {"label": "Dust removal off", "image": "/_blob/566bc565ec61e64574b183481ced42a3"}, "right": {"label": "Dust removal on", "image": "/_blob/0c11067379432192e908f3e92eabd9aa"}, "what": ""},
     {"feature": "Noise reduction", "title": "Example frame", "left": {"label": "Noise reduction off", "image": null}, "right": {"label": "Noise reduction on", "image": null}, "what": ""}
   ]
 }
