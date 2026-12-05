@@ -17,17 +17,15 @@ main{max-width:1400px}
 .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
 .controls button{font:inherit;font-size:13px;padding:5px 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:inherit;cursor:pointer}
 .controls button[aria-pressed=true]{border-color:currentColor;font-weight:600}
-.controls label{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
-.controls input[type=range]{width:min(320px,50vw)}
-.view{border:1px solid var(--line);background:#000;height:min(72vh,820px);overflow:auto;position:relative}
+.view{border:1px solid var(--line);background:#000;overflow:auto;position:relative}
 .stack{position:relative;display:inline-block;min-width:100%;min-height:100%}
 .stack img{display:block;max-width:none}
-.stack img.top{position:absolute;inset:0 auto auto 0}
-.fit .stack img{width:100%;height:auto}
+.fit .stack{display:block;height:100%}
+.fit .tag{position:absolute}
+.fit .stack img{width:100%;height:100%;object-fit:contain}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .pair .view{height:min(64vh,760px)}
 .tag{position:sticky;top:0;left:0;z-index:2;display:inline-block;font:500 11px var(--f-mono);letter-spacing:.06em;text-transform:uppercase;background:rgba(0,0,0,.65);color:#fff;padding:3px 8px}
-.tag.right{float:right}
 .missing{color:#bbb;padding:40px 20px;font-size:14px;text-align:center}
 .empty{padding:40px 20px;border:1px dashed var(--line);border-radius:6px;color:var(--muted);text-align:center}
 </style>
@@ -36,7 +34,7 @@ main{max-width:1400px}
 <main>
   <header>
     <h1>Comparison</h1>
-    <p class="muted">The same frame with and without a feature. Drag the slider to swipe between them, or put them side by side, and zoom to 1:1 to see the detail.</p>
+    <p class="muted">The same frame with a feature off and on. Zoom to 1:1 to see the detail.</p>
   </header>
   <div class="layout">
     <nav class="picker" id="picker" aria-label="Comparisons"></nav>
@@ -49,7 +47,7 @@ main{max-width:1400px}
   const data = JSON.parse(document.getElementById("compare-data").textContent);
   const comparisons = data.comparisons || [];
   const escape_text = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const state = { index: 0, mode: "swipe", is_fit: true, split: 50 };
+  const state = { index: 0, is_fit: true };
   const picker = document.getElementById("picker");
   const shown = document.getElementById("shown");
   const CELLS_PER_ROW = 3;
@@ -92,10 +90,6 @@ main{max-width:1400px}
   const has_image = (side) => !!(side && side.image);
   const label_of = (side, fallback) => (side && side.label) || fallback;
 
-  const image_or_missing = (side, fallback, extra_class) => has_image(side)
-    ? `<img class="${extra_class || ""}" data-side="${extra_class === "top" ? "right" : "left"}" alt="${escape_text(label_of(side, fallback))}">`
-    : `<div class="missing">${escape_text(label_of(side, fallback))}: not added yet</div>`;
-
   const draw_picker = () => {
     const features = [...new Set(comparisons.map((c) => c.feature))];
     picker.innerHTML = features.map((feature) => `<div><h3>${escape_text(feature)}</h3>` +
@@ -107,18 +101,10 @@ main{max-width:1400px}
     }
   };
 
-  const swipe_view = (c) => `<div class="view${state.is_fit ? " fit" : ""}" id="swipe">` +
-    `<span class="tag">${escape_text(label_of(c.left, "Before"))}</span><span class="tag right">${escape_text(label_of(c.right, "After"))}</span>` +
-    `<div class="stack">${image_or_missing(c.left, "Before")}${image_or_missing(c.right, "After", "top")}</div></div>`;
-
   const pair_side = (side, fallback, name) => `<div class="view${state.is_fit ? " fit" : ""}" data-pair>` +
     `<span class="tag">${escape_text(label_of(side, fallback))}</span>` +
-    `<div class="stack">${has_image(side) ? `<img data-side="${name}" alt="${escape_text(label_of(side, fallback))}">` : image_or_missing(side, fallback)}</div></div>`;
-
-  const apply_split = () => {
-    const top = shown.querySelector("#swipe img.top");
-    if (top) top.style.clipPath = `inset(0 0 0 ${state.split}%)`;
-  };
+    `<div class="stack">${has_image(side) ? `<img data-side="${name}" alt="${escape_text(label_of(side, fallback))}">`
+      : `<div class="missing">${escape_text(label_of(side, fallback))}: not added yet</div>`}</div></div>`;
 
   const keep_side_by_side_in_step = () => {
     const views = [...shown.querySelectorAll("[data-pair]")];
@@ -149,27 +135,12 @@ main{max-width:1400px}
       return;
     }
     const c = comparisons[state.index];
-    const left = label_of(c.left, "Before");
-    const right = label_of(c.right, "After");
-    const has_both = has_image(c.left) && has_image(c.right);
-    const is_swipe = state.mode === "swipe" && has_both;
     shown.innerHTML =
-      `<div class="controls">` +
-      (has_both ? `<button type="button" data-mode="swipe" aria-pressed="${is_swipe}">Swipe</button>` : "") +
-      `<button type="button" data-mode="pair" aria-pressed="${!is_swipe}">Side by side</button>` +
-      `<button type="button" data-zoom aria-pressed="${!state.is_fit}">1:1</button>` +
-      (is_swipe ? `<label>${escape_text(left)}<input type="range" min="0" max="100" value="${state.split}" id="split" aria-label="Swipe between ${escape_text(left)} and ${escape_text(right)}">${escape_text(right)}</label>` : "") +
-      `</div>` +
-      (is_swipe ? swipe_view(c) : `<div class="pair">${pair_side(c.left, "Before", "left")}${pair_side(c.right, "After", "right")}</div>`) +
+      `<div class="controls"><button type="button" data-zoom aria-pressed="${!state.is_fit}">1:1</button></div>` +
+      `<div class="pair">${pair_side(c.left, "Off", "left")}${pair_side(c.right, "On", "right")}</div>` +
       (c.what ? `<p class="muted small" style="margin-top:10px">${escape_text(c.what)}</p>` : "");
-    for (const button of shown.querySelectorAll("[data-mode]")) {
-      button.onclick = () => { state.mode = button.dataset.mode; draw(); };
-    }
     shown.querySelector("[data-zoom]").onclick = () => { state.is_fit = !state.is_fit; draw(); };
-    const split = shown.querySelector("#split");
-    if (split) split.oninput = () => { state.split = Number(split.value); apply_split(); };
     fill_pictures(c);
-    apply_split();
     keep_side_by_side_in_step();
   };
 

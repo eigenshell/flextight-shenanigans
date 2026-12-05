@@ -70,6 +70,7 @@ const state = {
   own: null,
   cleaned_rows_by_frame: new Map(),
   dust_frame: 3,
+  dust_tried_for: null,
 };
 let drawing = Promise.resolve();
 
@@ -273,6 +274,11 @@ async function draw_everything() {
     } else {
       $("after").hidden = true;
       $("after-empty").hidden = false;
+      const target = state.source === "own" ? state.own : state.strip;
+      if (state.dust_tried_for !== target) {
+        state.dust_tried_for = target;
+        drawing = drawing.then(remove_dust);
+      }
     }
     say(describe_source());
   } finally {
@@ -331,7 +337,6 @@ async function choose_film(id) {
 }
 
 async function remove_dust() {
-  $("dust-run").disabled = true;
   try {
     if (state.source === "own") await remove_dust_from_own_frame();
     else await remove_dust_from_test_frame();
@@ -339,8 +344,6 @@ async function remove_dust() {
     await draw_everything();
   } catch (e) {
     say_dust(explain_dust_failure(e), true);
-  } finally {
-    $("dust-run").disabled = false;
   }
 }
 
@@ -476,9 +479,6 @@ function bind_controls() {
     fill_click_controls();
     redraw();
   };
-  $("dust-run").onclick = () => {
-    drawing = drawing.then(remove_dust);
-  };
   $("own").onchange = () => {
     const file = $("own").files[0];
     if (!file) return;
@@ -511,7 +511,6 @@ async function start() {
     fill_click_controls();
     bind_controls();
     $("film").disabled = false;
-    $("dust-run").disabled = false;
     await redraw();
   } catch (e) {
     say("The engine could not start here: " + ((e && e.message) || e), true);
