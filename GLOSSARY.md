@@ -23,6 +23,10 @@ _Avoid_: UI, frontend
 The shared C library that holds the image, print, and job logic used by Sancho and Quixote.
 _Avoid_: core, common library
 
+**Output buffer**:
+The bytes one Quixote engine call hands back to the page: a reply text, JPEG or DNG bytes, or pixels. Owned by one `qx_out`.
+_Avoid_: out, scratch, reply buffer
+
 ## Film and holder
 
 **Holder**:
