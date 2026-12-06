@@ -21,6 +21,7 @@ is_own_trained_model() {
 
 reason_path_may_not_be_public() {
   case "$1" in
+    docs/agents/*.md | docs/adr/*.md) ;;
     notes/* | docs/* | traces/* | extracted/* | styles/* | fc403_eng/* | \
       fc4891win/* | flexcolor-*/* | tools/ghidra_*/* | tools/*-src/* | \
       tools/unshield-build/*)
@@ -67,13 +68,15 @@ is_markdown_people_read() {
   case "$1" in
     README.md | */README.md | CHANGELOG.md | FEATURES.md | STYLEGUIDE.md)
       return 0 ;;
+    GLOSSARY.md | docs/agents/*.md | docs/adr/*.md)
+      return 0 ;;
   esac
   return 1
 }
 
 while IFS= read -r markdown; do
   if ! is_markdown_people_read "$markdown"; then
-    fail "$markdown" "markdown outside READMEs, CHANGELOG, FEATURES and STYLEGUIDE; a rule becomes a check, a plan goes in notes/"
+    fail "$markdown" "markdown outside READMEs, CHANGELOG, FEATURES, STYLEGUIDE, GLOSSARY, docs/agents and docs/adr; a rule becomes a check, a plan goes in notes/"
   fi
 done < <(git ls-files '*.md')
 
