@@ -38,6 +38,10 @@ case $component in
   update)
     extra="$manifest_lines|$mbedtls_psa_for_update_signature"
     says="past libft's rules only strchr and mbedTLS's PSA" ;;
+  app)
+    extra="$core_seams|$snprintf_or_its_fortify_name|$request_head_and_numbers|malloc|free"
+    says="past libft's rules only the seams, snprintf, strchr,"
+    says="$says strtoull, malloc and free" ;;
   posix)
     extra="$pthreads_and_clock"
     says="past libft's rules only pthreads and clock_gettime, and"

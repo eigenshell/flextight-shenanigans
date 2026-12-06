@@ -19,7 +19,7 @@ if(NOT PICO_CYW43_SUPPORTED)
 endif()
 
 set(SANCHO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH
-  "sancho/ (its components: core/, api/, setup/ with portal/)")
+  "sancho/ (its components: core/, api/, setup/ with portal/, app/)")
 set(SANCHO_INCLUDE_DIRS
   ${SANCHO_DIR}/core
   ${SANCHO_DIR}/api
@@ -126,7 +126,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/setup/sc_config.c
   ${SANCHO_DIR}/setup/sc_record.c
   ${SANCHO_DIR}/setup/sc_microcode_store.c
-  ${SANCHO_DIR}/server/outputs.c
+  ${SANCHO_DIR}/app/sc_outputs.c
 )
 set(LIBFT_DIR "${SANCHO_DIR}/../libft")
 set(SERVER_LIBFT_SOURCES
@@ -172,7 +172,7 @@ target_include_directories(sancho_pico PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_BINARY_DIR}
   ${SANCHO_INCLUDE_DIRS}
-  ${SANCHO_DIR}/server
+  ${SANCHO_DIR}/app
   ${SANCHO_DIR}/../ftio
   ${LIBFT_DIR}
   ${LIBFT_DIR}/core

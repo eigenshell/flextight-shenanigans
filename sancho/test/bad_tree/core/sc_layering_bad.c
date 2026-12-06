@@ -2,5 +2,5 @@
 #include "../api/sc_conn.h"
 #include "ft_dmax_text.h"
 #include "io_host.h"
-#include "outputs.h"
 #include "sc_api.h"
+#include "sc_outputs.h"

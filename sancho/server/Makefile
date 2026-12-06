@@ -6,7 +6,7 @@ LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c outputs.c scanner.c control.c focusmap.c platform.c loop.c \
+SRC = ftwebd.c http.c task.c ../app/sc_outputs.c scanner.c control.c focusmap.c platform.c loop.c \
 	tls.c microcode.c
 TLS_PKG = mbedtls mbedx509 mbedcrypto
 TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
@@ -17,7 +17,7 @@ FTIO_FAKE = $(FTIO)/test/ftio_fake.c
 LIBSANCHO = $(SANCHO)/libsancho.a
 CHECKED_THREAD = $(SANCHO)/posix/sc_thread_checked.o
 SANCHO_INC = -I$(SANCHO)/core -I$(SANCHO)/api -I$(SANCHO)/setup \
-	-I$(SANCHO)/update
+	-I$(SANCHO)/update -I$(SANCHO)/app
 INC = $(LIBFT_INC) -I$(FTIO) $(SANCHO_INC)
 LIBS = $(LIBSANCHO) $(LIBFT)/libft.a $(TLS_LIBS) -lm -pthread
 HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP = \

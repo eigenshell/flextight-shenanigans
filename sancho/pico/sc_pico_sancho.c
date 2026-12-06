@@ -20,13 +20,13 @@
 #include "lwip/apps/mdns.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
-#include "outputs.h"
 #include "sc_api.h"
 #include "sc_conn.h"
 #include "sc_events.h"
 #include "sc_flash.h"
 #include "sc_focusmap.h"
 #include "sc_ledger.h"
+#include "sc_outputs.h"
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
 #include "sc_pico_net.h"
@@ -140,7 +140,7 @@ static void load_focusmap(void) {
 
 static void drop_unsaved_data_when_no_page_alive(void* context) {
   (void)context;
-  sc_data_drop(outputs_data_ring());
+  sc_data_drop(sc_outputs_data_ring());
 }
 
 static void stop_task_with_no_reader(void* context, uint32_t task) {
@@ -341,12 +341,14 @@ void sc_pico_sancho_setup(void) {
   uint32_t boot_run_id = get_rand_32();
   sc_events_init(&g_events, boot_run_id);
   sc_events_set_wake(&g_events, sc_pico_runtime_wake, NULL);
-  outputs_config outputs;
+  sc_outputs_config outputs;
   outputs.running_scan_abort_flag = &g_queue.abort;
   outputs.progress_line_events = &g_events;
   outputs.is_scan_failed_once_the_page_keeps_the_scanner_waiting = true;
-  outputs_init(&outputs);
-  sc_data_set_wake(outputs_data_ring(), sc_pico_runtime_wake, NULL);
+  outputs.platform = sc_pico_platform();
+  memset(&outputs.test_knobs, 0, sizeof outputs.test_knobs);
+  sc_outputs_init(&outputs);
+  sc_data_set_wake(sc_outputs_data_ring(), sc_pico_runtime_wake, NULL);
   sc_ledger_init(&g_ledger, boot_run_id);
   load_focusmap();
 
@@ -355,12 +357,12 @@ void sc_pico_sancho_setup(void) {
   config.lens = &g_lens;
   config.lamp = QUEUE_SCAN_LAMP;
   config.first_hold_ms = SC_PICO_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
-  config.outputs = outputs_for_queue();
+  config.outputs = sc_outputs_for_queue();
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = queue_clock;
-  config.message = outputs_message_target();
+  config.message = sc_outputs_message_target();
   config.changed = sc_pico_runtime_wake;
-  sc_data_watch(outputs_data_ring(), queue_clock, stop_task_with_no_reader,
+  sc_data_watch(sc_outputs_data_ring(), queue_clock, stop_task_with_no_reader,
                 NULL);
 
   sc_api_config api;
@@ -373,7 +375,7 @@ void sc_pico_sancho_setup(void) {
   api.controller_alive_ms = SC_SESSION_ALIVE_MS;
   api.version = SC_VERSION;
   api.check_file = check_scanner_file_text;
-  api.data_ring = outputs_data_ring();
+  api.data_ring = sc_outputs_data_ring();
   api.data_socket_ping_ms = SC_API_SOCKET_PING_MS;
   api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_alive;
   sc_api_init(&g_api, &api);
@@ -387,8 +389,8 @@ void sc_pico_sancho_setup(void) {
   g_conn.websocket_reply = sc_ws_handshake_reply;
   g_conn.idle_close_ms = KEPT_CONNECTION_IDLE_CLOSE_MS;
 
-  if(sc_pico_scanner_start(&g_data_flash, outputs_message_target(), &g_events,
-                           &g_queue, &config) != 0) {
+  if(sc_pico_scanner_start(&g_data_flash, sc_outputs_message_target(),
+                           &g_events, &g_queue, &config) != 0) {
     sc_pico_log("the executor did not start");
     return;
   }

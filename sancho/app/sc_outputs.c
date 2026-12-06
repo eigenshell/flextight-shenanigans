@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "outputs.h"
+#include "sc_outputs.h"
 
 #include <inttypes.h>
 #include <stdbool.h>
@@ -14,7 +14,6 @@
 #include "ft_preview.h"
 #include "ft_progress.h"
 #include "sc_window.h"
-#include "task.h"
 
 #define DESCRIPTOR_X_OFFSET 14
 #define DESCRIPTOR_Y_OFFSET 18
@@ -33,7 +32,7 @@
   "the page fell behind the scanner: this scan failed. The scanner " \
   "finishes its pass with the lines dropped, then takes the next task"
 
-static outputs_config g_config;
+static sc_outputs_config g_config;
 
 static sc_data g_data;
 
@@ -53,10 +52,16 @@ typedef struct scan_stream {
 static scan_stream g_stream;
 static uint8_t g_companded_line[COMPANDED_LINE_MAX_BYTES];
 
+static size_t get_line_length(const char* text) {
+  size_t length = 0;
+  while(text[length] != 0 && text[length] != '\n') length++;
+  return length;
+}
+
 static void send_each_nonempty_line_as_an_event(uint32_t id, const char* text) {
   const char* at = text;
   while(*at != 0) {
-    size_t length = strcspn(at, "\n");
+    size_t length = get_line_length(at);
     if(length > 0) {
       char line[MESSAGE_LINE_CAPACITY_BYTES];
       snprintf(line, sizeof line, "%.*s", (int)length, at);
@@ -67,11 +72,24 @@ static void send_each_nonempty_line_as_an_event(uint32_t id, const char* text) {
   }
 }
 
+static void log_each_nonempty_line(const char* text) {
+  const char* at = text;
+  while(*at != 0) {
+    size_t length = get_line_length(at);
+    if(length > 0) {
+      char line[MESSAGE_LINE_CAPACITY_BYTES];
+      snprintf(line, sizeof line, "%.*s", (int)length, at);
+      g_config.platform->log(g_config.platform->context, line);
+    }
+    at += length;
+    if(*at == '\n') at++;
+  }
+}
+
 static void say_for_stream(const scan_stream* scanning,
                            sc_message_stream stream, const char* text) {
-  FILE* log = stream == SC_MESSAGE_ERROR ? stderr : stdout;
-  fputs(text, log);
-  fflush(log);
+  (void)stream;
+  log_each_nonempty_line(text);
   send_each_nonempty_line_as_an_event(scanning->id, text);
 }
 
@@ -80,51 +98,39 @@ static void say_for_the_open_stream(void* scanning, sc_message_stream stream,
   say_for_stream(scanning, stream, text);
 }
 
-sc_message_target outputs_message_target(void) {
+sc_message_target sc_outputs_message_target(void) {
   sc_message_target target = {say_for_the_open_stream, &g_stream};
   return target;
 }
 
-void outputs_init(const outputs_config* config) {
+void sc_outputs_init(const sc_outputs_config* config) {
   g_config = *config;
   sc_data_init(&g_data);
 }
 
-sc_data* outputs_data_ring(void) { return &g_data; }
+sc_data* sc_outputs_data_ring(void) { return &g_data; }
 
-#ifdef FTWEBD_FAKE
 static void fake_auto_ack(uint32_t id) {
-  const char* auto_ack = getenv("FTWEBD_FAKE_AUTO_ACK");
-  if(auto_ack != NULL && strcmp(auto_ack, "1") == 0) {
+  if(g_config.test_knobs.is_every_record_acked_at_once) {
     sc_data_ack(&g_data, id, UINT32_MAX);
   }
 }
 
-static uint32_t g_fake_scan_count;
-static uint64_t g_fake_image_lines;
+static uint32_t g_scan_count;
+static uint64_t g_image_lines;
 
-static void fake_count_scan(void) {
-  g_fake_scan_count++;
-  g_fake_image_lines = 0;
+static void count_scan(void) {
+  g_scan_count++;
+  g_image_lines = 0;
 }
 
-static bool fake_is_cut_short(void) {
-  const char* text = getenv("FTWEBD_FAKE_SHORT_SCAN");
-  unsigned long scan_number_to_cut = 0;
-  unsigned long long image_lines_before_the_cut = 0;
-  if(text == NULL || sscanf(text, "%lu:%llu", &scan_number_to_cut,
-                            &image_lines_before_the_cut) != 2) {
-    return false;
-  }
-  g_fake_image_lines++;
-  return scan_number_to_cut == g_fake_scan_count &&
-         g_fake_image_lines > image_lines_before_the_cut;
+static bool is_cut_short(void) {
+  const sc_outputs_test_knobs* knobs = &g_config.test_knobs;
+  if(knobs->scan_number_to_cut_short_or_zero == 0) return false;
+  g_image_lines++;
+  return knobs->scan_number_to_cut_short_or_zero == g_scan_count &&
+         g_image_lines > knobs->image_lines_kept_in_the_cut_scan;
 }
-#else
-static void fake_auto_ack(uint32_t id) { (void)id; }
-static void fake_count_scan(void) {}
-static bool fake_is_cut_short(void) { return false; }
-#endif
 
 static uint32_t get_longest_wait_ms(sc_data_type type) {
   if(g_config.is_scan_failed_once_the_page_keeps_the_scanner_waiting == false) {
@@ -260,7 +266,7 @@ static void settle_dark_offsets_after_the_last_calibration_line(
 static int32_t take_image_line(void* context, const uint8_t* line,
                                uint32_t length) {
   scan_stream* stream = context;
-  if(fake_is_cut_short()) return 1;
+  if(is_cut_short()) return 1;
   if(stream->is_companded == false) {
     return push_waiting_while_full(stream, SC_DATA_IMAGE, line, length) != 0
              ? 1
@@ -268,10 +274,12 @@ static int32_t take_image_line(void* context, const uint8_t* line,
   }
   uint32_t sample_count = length / 2;
   if(length % 2 != 0 || sample_count > sizeof g_companded_line) {
-    fprintf(stderr,
-            "ftwebd: task %" PRIu32 ": a %" PRIu32
-            " B preview line does not fit the encoder\n",
-            stream->id, length);
+    char text[128];
+    snprintf(text, sizeof text,
+             "task %" PRIu32 ": a %" PRIu32
+             " B preview line does not fit the encoder\n",
+             stream->id, length);
+    log_each_nonempty_line(text);
     stream->is_broken = true;
     return 1;
   }
@@ -322,7 +330,7 @@ static const char* preset_name(const sc_task* task) {
 static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
                            sc_scan_sinks* sinks) {
   memset(&g_stream, 0, sizeof g_stream);
-  fake_count_scan();
+  count_scan();
   g_stream.id = id;
   g_stream.focus_crop_or_zero_for_the_window = crop;
   g_stream.preset = preset_name(task);
@@ -332,7 +340,10 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
     sc_data_begin(&g_data, id, g_config.running_scan_abort_flag);
   if(g_stream.next_record_index < 0) {
     g_stream.id = 0;
-    fprintf(stderr, "ftwebd: task %" PRIu32 ": stopped before its scan\n", id);
+    char text[64];
+    snprintf(text, sizeof text, "task %" PRIu32 ": stopped before its scan\n",
+             id);
+    log_each_nonempty_line(text);
     return -1;
   }
   sinks->context = &g_stream;
@@ -398,11 +409,11 @@ static void report_progress(void* context, uint32_t id,
   (void)context;
   char line[SC_EVENTS_LINE_MAX];
   if(ft_format_progress(event, line, sizeof line) >= sizeof line) return;
-  line[strcspn(line, "\n")] = 0;
+  line[get_line_length(line)] = 0;
   sc_events_line(g_config.progress_line_events, id, line);
 }
 
-sc_queue_outputs outputs_for_queue(void) {
+sc_queue_outputs sc_outputs_for_queue(void) {
   sc_queue_outputs outputs;
   memset(&outputs, 0, sizeof outputs);
   outputs.open = open_output;
