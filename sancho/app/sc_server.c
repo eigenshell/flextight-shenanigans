@@ -99,6 +99,11 @@ static void set_unacknowledged_data_timeout(void* context, uint32_t ms) {
                                              ms);
 }
 
+static uint32_t local_ipv4_network_order(void* context) {
+  sc_server_slot* slot = context;
+  return slot->net->local_ipv4_network_order(slot->net->context, slot->handle);
+}
+
 static void forget_the_slot(sc_server_slot* slot) {
   slot->phase = SC_SERVER_SLOT_FREE;
   slot->net = NULL;
@@ -130,14 +135,32 @@ static void close_if_too_slow_to_start(sc_server_slot* slot, uint32_t now) {
     close_slot(slot, false);
 }
 
+static uint32_t index_of_a_slot_in_the_table(const sc_server_config* config,
+                                             const sc_server_slot* slot) {
+  return (uint32_t)(slot - config->slots);
+}
+
+static sc_conn_buffers buffers_of(const sc_server_config* config,
+                                  const sc_server_slot* slot) {
+  size_t index = index_of_a_slot_in_the_table(config, slot);
+  sc_conn_buffers buffers = {
+    config->in_buffers + index * config->in_bytes_per_slot,
+    config->in_bytes_per_slot,
+    config->out_buffers + index * config->out_bytes_per_slot,
+    config->out_bytes_per_slot};
+  return buffers;
+}
+
 static void begin_http(const sc_server* server, sc_server_slot* slot,
                        bool is_plain_http_on_https_port, uint32_t now) {
   sc_conn_io io = {read_http_bytes, write_http_bytes,
-                   set_unacknowledged_data_timeout, slot};
+                   set_unacknowledged_data_timeout, local_ipv4_network_order,
+                   slot};
+  sc_conn_buffers buffers = buffers_of(server->config, slot);
   slot->phase = SC_SERVER_SLOT_HTTP;
   slot->http_began_ms = now;
   slot->is_tls_waiting_for_room_to_write = false;
-  sc_conn_begin(&slot->http, server->config->connection, &io,
+  sc_conn_begin(&slot->http, server->config->connection, &io, &buffers,
                 is_plain_http_on_https_port, now);
 }
 
@@ -337,6 +360,12 @@ static uint32_t index_of_a_waiter_with_a_byte_or_none(const sc_server* server) {
   return NO_WAITER;
 }
 
+static uint32_t index_of_the_waiter_to_admit(const sc_server* server) {
+  if(server->config->is_tls) return OLDEST_WAITER;
+  uint32_t waiter = index_of_a_waiter_with_a_byte_or_none(server);
+  return waiter == NO_WAITER ? OLDEST_WAITER : waiter;
+}
+
 static bool take_a_waiter_into(sc_server* server, sc_server_slot* slot,
                                uint32_t waiter, uint32_t now) {
   const sc_server_config* config = server->config;
@@ -363,7 +392,7 @@ static bool take_a_waiter_into(sc_server* server, sc_server_slot* slot,
 
 static void admit_the_waiters(sc_server* server, uint32_t now) {
   while(server->waiting_count > 0) {
-    uint32_t waiter = OLDEST_WAITER;
+    uint32_t waiter = index_of_the_waiter_to_admit(server);
     sc_server_slot* slot = find_free_slot_or_null(server);
     if(slot == NULL) slot = find_idle_slot_or_null(server);
     if(slot == NULL) {

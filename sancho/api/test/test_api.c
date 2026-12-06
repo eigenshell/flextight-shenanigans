@@ -278,6 +278,40 @@ static void test_borrowed_memory_is_sent_and_never_released(void) {
   CHECK(g_released == released_before);
 }
 
+#define SMALL_OUT_BYTES 256
+#define BORROWED_BODY_BYTES 4568
+
+static void test_a_borrowed_body_goes_out_through_a_small_buffer(void) {
+  static char body[BORROWED_BODY_BYTES];
+  static char got[BORROWED_BODY_BYTES + SMALL_OUT_BYTES];
+  char small_out[SMALL_OUT_BYTES];
+  for(size_t at = 0; at < sizeof body; at++) body[at] = (char)('a' + at % 26);
+  sc_api_reply_borrowed(&g_reply, 200, "text/html", "no-store", body,
+                        sizeof body);
+  g_reply.head.encoding = "gzip";
+  size_t length = 0;
+  int pulls = 0;
+  int32_t n;
+  while((n = sc_api_reply_pull(&g_reply, small_out, sizeof small_out)) > 0) {
+    CHECK((size_t)n <= sizeof small_out);
+    CHECK(length + (size_t)n <= sizeof got);
+    memcpy(got + length, small_out, (size_t)n);
+    length += (size_t)n;
+    pulls++;
+  }
+  CHECK(n == SC_API_PULL_DONE);
+  CHECK(pulls > (int)(sizeof body / sizeof small_out));
+  const char* end_of_head = strstr(got, "\r\n\r\n");
+  CHECK(end_of_head != NULL);
+  const char* length_line = strstr(got, "Content-Length: 4568\r\n");
+  CHECK(length_line != NULL && length_line < end_of_head);
+  const char* encoding_line = strstr(got, "Content-Encoding: gzip\r\n");
+  CHECK(encoding_line != NULL && encoding_line < end_of_head);
+  const char* sent_body = end_of_head + strlen("\r\n\r\n");
+  CHECK((size_t)(got + length - sent_body) == sizeof body);
+  CHECK(memcmp(sent_body, body, sizeof body) == 0);
+}
+
 static int32_t g_stream_next;
 
 static int32_t next_bytes(void* state, char* out, size_t capacity) {
@@ -920,6 +954,7 @@ int main(void) {
   test_owned_memory_released_once_sent();
   test_owned_memory_replaced_unsent_is_released_all_the_same();
   test_borrowed_memory_is_sent_and_never_released();
+  test_a_borrowed_body_goes_out_through_a_small_buffer();
   test_a_stream_sends_its_head_alone_and_closes();
   test_snapshot_rendered_live_from_the_queue();
   test_routes();

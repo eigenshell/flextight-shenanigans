@@ -34,7 +34,8 @@ ftwebd: $(DEPS) $(FTIO_POSIX) | mbedtls-3.6
 
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
 SETUP_FAKE = setup_fake.c $(addprefix $(SANCHO)/,$(filter-out \
-	$(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS))) $(PORTAL_PAGE)
+	$(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS)) \
+	$(SANCHO_APP_PORTAL_UNITS)) $(PORTAL_PAGE)
 
 UPDATE_FAKE = update.c $(addprefix $(SANCHO)/,$(SANCHO_UPDATE_UNITS) \
 	$(SANCHO_UPDATE_PSA_UNITS))

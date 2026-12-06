@@ -89,7 +89,6 @@ set(SERVER_SOURCES
   sc_pico_wifi.c
   sc_pico_dhcp.c
   sc_pico_dns.c
-  sc_pico_http.c
   sc_pico_scsi.c
   sc_pico_scsi_bus.c
   io_scsi_pico.c
@@ -131,6 +130,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/app/sc_app.c
   ${SANCHO_DIR}/app/sc_tls.c
   ${SANCHO_DIR}/app/sc_server.c
+  ${SANCHO_DIR}/app/sc_portal.c
 )
 set(LIBFT_DIR "${SANCHO_DIR}/../libft")
 set(SERVER_LIBFT_SOURCES
@@ -184,8 +184,6 @@ target_include_directories(sancho_pico PRIVATE
 )
 target_compile_definitions(sancho_pico PRIVATE
   SC_THREAD_PICO=1
-  SC_CONN_IN_BYTES=1024
-  SC_CONN_OUT_BYTES=4096
   SC_DATA_RING_BYTES=98304
   SC_PICO_USB_PRODUCT="Sancho"
   SC_SAY_TEXT_ON_THE_STACK_BYTES_LONGER_IS_CUT=1024

@@ -86,6 +86,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         break;
       case SC_HTTP_BAD:
       case SC_HTTP_TOO_LARGE:
+      case SC_HTTP_CHUNKED_BODY:
         return 0;
     }
   }

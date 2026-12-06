@@ -6,7 +6,7 @@ import sys
 
 BYTES_PER_LINE = 12
 DEFAULT_PORTAL_PAGE_SYMBOL = "sc_portal_page_gzip"
-DEFAULT_PORTAL_PAGE_HEADER = "sc_portal.h"
+DEFAULT_PORTAL_PAGE_HEADER = "sc_portal_page.h"
 USAGE = "usage: embed.py PAGE OUT.c [SYMBOL HEADER]\n"
 
 

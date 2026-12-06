@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef SC_PORTAL_H
-#define SC_PORTAL_H
+#ifndef SC_PORTAL_PAGE_H
+#define SC_PORTAL_PAGE_H
 
 #include <stdint.h>
 

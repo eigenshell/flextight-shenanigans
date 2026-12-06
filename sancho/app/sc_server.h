@@ -51,6 +51,10 @@ typedef struct sc_server_config {
   sc_net_handle* waiting;
   uint32_t waiting_capacity;
   const sc_platform* platform;
+  char* in_buffers;
+  uint32_t in_bytes_per_slot;
+  char* out_buffers;
+  uint32_t out_bytes_per_slot;
   uint32_t silent_slot_yields_after_ms;
 } sc_server_config;
 

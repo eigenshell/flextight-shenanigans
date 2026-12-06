@@ -519,11 +519,16 @@ static size_t get_length_without_the_port(const char* host) {
   return port_colon_or_length;
 }
 
+static const char* fallback_host_or_null_before_the_start(void) {
+  if(g_config == NULL) return NULL;
+  return g_config->redirect_fallback_host;
+}
+
 int32_t sc_app_redirect_location(char* out, size_t capacity,
                                  const char* host_or_empty, const char* target,
                                  bool is_port_kept, ft_err* error) {
   const char* host = host_or_empty;
-  if(host[0] == '\0') host = g_config->redirect_fallback_host;
+  if(host[0] == '\0') host = fallback_host_or_null_before_the_start();
   if(host == NULL || host[0] == '\0' || is_host_usable(host) == false)
     return ft_fail(error, SC_APP_NO_HOST_ERROR);
   if(target[0] != '/') return ft_fail(error, SC_APP_NOT_A_PATH_ERROR);

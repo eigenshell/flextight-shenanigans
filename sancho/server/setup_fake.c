@@ -5,7 +5,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
 
@@ -13,6 +12,7 @@
 #include "flash_file.h"
 #include "http.h"
 #include "sc_config.h"
+#include "sc_portal.h"
 #include "sc_setup.h"
 
 #define DATA_PARTITION_BYTES (256 * 1024)
@@ -168,28 +168,6 @@ static bool is_portal_path(const char* path) {
   return false;
 }
 
-static void copy_answer_into_reply_closing_the_connection(
-  const sc_setup_reply* answer, sc_api_reply* reply) {
-  size_t location_length =
-    answer->location != NULL ? strlen(answer->location) + 1 : 0;
-  char* bytes = malloc((size_t)answer->body_length + location_length + 1);
-  if(bytes == NULL) {
-    sc_api_reply_error(reply, 500, "out of memory");
-    reply->head.is_keep_alive = false;
-    return;
-  }
-  memcpy(bytes, answer->body, answer->body_length);
-  char* location = bytes + answer->body_length;
-  if(answer->location != NULL)
-    memcpy(location, answer->location, location_length);
-  sc_api_reply_owned(reply, answer->status, answer->content_type,
-                     SC_SETUP_REPLY_CACHE_CONTROL, bytes, answer->body_length,
-                     free);
-  reply->head.encoding = answer->content_encoding;
-  reply->head.location = answer->location != NULL ? location : NULL;
-  reply->head.is_keep_alive = false;
-}
-
 static const char* const
   HOST_THE_FAKE_ANSWERS_AS_SO_NO_REQUEST_IS_A_CAPTIVE_PROBE =
     SC_SETUP_AP_ADDRESS;
@@ -202,6 +180,6 @@ bool setup_fake_route(http_req* r, sc_api_reply* reply) {
   sc_setup_handle(&g_setup, r->method,
                   HOST_THE_FAKE_ANSWERS_AS_SO_NO_REQUEST_IS_A_CAPTIVE_PROBE,
                   r->path, r->body, body_length_under_upload_max, &answer);
-  copy_answer_into_reply_closing_the_connection(&answer, reply);
+  sc_portal_reply_from_setup(reply, &answer);
   return true;
 }

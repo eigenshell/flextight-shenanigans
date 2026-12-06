@@ -14,18 +14,12 @@
 #define SC_CONN_PEER_CLOSED 0
 #define SC_CONN_BROKEN (-1)
 
-#ifndef SC_CONN_IN_BYTES
-#define SC_CONN_IN_BYTES 2048
-#endif
-#ifndef SC_CONN_OUT_BYTES
-#define SC_CONN_OUT_BYTES 16384
-#endif
-
 typedef struct sc_conn_request {
   const sc_http_request* head;
   const char* body;
   size_t body_length;
   bool is_plain_http_on_https_port;
+  uint32_t local_ipv4_network_order;
 } sc_conn_request;
 
 typedef sc_api_route_result sc_conn_route_function(
@@ -36,19 +30,29 @@ typedef struct sc_conn_config {
   sc_conn_route_function* route;
   void* route_context;
   int (*body_refusal_status_or_0)(const char* path, uint64_t length);
+  const char* body_refusal_message_or_null;
   char* (*take_body_memory_or_null)(void* context, size_t length_without_nul);
   void (*give_body_memory)(void* context, char* body);
   void* body_context;
   int32_t (*websocket_reply)(const char* key, char* out, size_t capacity);
   uint32_t idle_close_ms;
+  uint32_t exchange_max_ms_or_0;
 } sc_conn_config;
 
 typedef struct sc_conn_io {
   int32_t (*read)(void* context, char* b, size_t n);
   int32_t (*write)(void* context, const char* b, size_t n);
   void (*set_unacknowledged_data_timeout_or_null)(void* context, uint32_t ms);
+  uint32_t (*local_ipv4_network_order)(void* context);
   void* context;
 } sc_conn_io;
+
+typedef struct sc_conn_buffers {
+  char* in;
+  size_t in_bytes;
+  char* out;
+  size_t out_bytes;
+} sc_conn_buffers;
 
 typedef enum sc_conn_state {
   SC_CONN_HEAD,
@@ -68,7 +72,8 @@ typedef struct sc_conn {
   uint32_t state_since_ms;
   uint32_t last_active_ms;
   bool has_asked_events;
-  char in[SC_CONN_IN_BYTES];
+  char* in;
+  size_t in_bytes;
   size_t in_at, in_n;
   sc_http_parser parser;
   sc_http_request request;
@@ -76,13 +81,15 @@ typedef struct sc_conn {
   size_t body_length, body_want;
   sc_api_reply reply;
   sc_api_socket* socket;
-  char out[SC_CONN_OUT_BYTES];
+  char* out;
+  size_t out_bytes;
   size_t out_at, out_n;
 } sc_conn;
 
 void sc_conn_begin(sc_conn* conn, const sc_conn_config* config,
-                   const sc_conn_io* io, bool is_plain_http_on_https_port,
-                   uint32_t now);
+                   const sc_conn_io* io,
+                   const sc_conn_buffers* buffers_outliving_the_connection,
+                   bool is_plain_http_on_https_port, uint32_t now);
 
 void sc_conn_input(sc_conn* conn, uint32_t now);
 

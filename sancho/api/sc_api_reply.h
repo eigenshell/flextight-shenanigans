@@ -22,6 +22,7 @@ typedef void sc_api_end_function(void* state);
 
 typedef enum sc_api_body {
   SC_API_BODY_FIXED,
+  SC_API_BODY_BORROWED,
   SC_API_BODY_PIECES,
   SC_API_BODY_STREAM
 } sc_api_body;
@@ -32,6 +33,7 @@ typedef struct sc_api_reply {
   sc_api_body body;
   char fixed[SC_API_FIXED_MAX];
   uint32_t fixed_length;
+  const char* borrowed;
   sc_api_pieces_function* pieces;
   sc_api_stream_function* stream;
   sc_api_end_function* end;

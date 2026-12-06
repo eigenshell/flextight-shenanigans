@@ -23,6 +23,7 @@
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
 #include "sc_pico_net.h"
+#include "sc_portal.h"
 #include "sc_setup.h"
 
 #define SETUP_POLL_PERIOD_MS 100
@@ -199,6 +200,16 @@ static void turn_interface_off_and_out_of_lwip(int interface) {
   cyw43_cb_tcpip_deinit(&cyw43_state, interface);
 }
 
+static void serve_the_portal_on(struct netif* ap) {
+  sc_portal_config portal = {&wifi.setup, ip4_addr_get_u32(netif_ip4_addr(ap))};
+  sc_portal_set(&portal);
+}
+
+static void stop_serving_the_portal(void) {
+  sc_portal_config nothing_served = {NULL, 0};
+  sc_portal_set(&nothing_served);
+}
+
 static void restart_station_without_address(void) {
   turn_interface_off_and_out_of_lwip(CYW43_ITF_STA);
   cyw43_arch_enable_sta_mode();
@@ -221,9 +232,8 @@ static void open_setup_ap(bool is_recovery) {
   struct netif* ap = get_ap_interface();
   bool is_dhcp_serving =
     sc_pico_dhcp_start(&ap_dhcp, ap, THE_AP_IS_THE_PHONES_ROUTER_AND_DNS) == 0;
-  bool is_serving = is_dhcp_serving &&
-                    sc_pico_dns_start(ap) == 0 &&
-                    sc_pico_http_start_portal(ap, &wifi.setup) == 0;
+  bool is_serving = is_dhcp_serving && sc_pico_dns_start(ap) == 0;
+  serve_the_portal_on(ap);
   wifi.is_ap_open = true;
   wifi.is_ap_opened_for_recovery = is_recovery;
   wifi.is_portal_driving = false;
@@ -271,7 +281,7 @@ static void close_setup_ap(void) {
     uint32_t until_ms = sys_now() + DEAUTH_FRAMES_DRAIN_MS;
     while((int32_t)(until_ms - sys_now()) > 0) cyw43_arch_poll();
   }
-  sc_pico_http_stop_portal();
+  stop_serving_the_portal();
   sc_pico_dns_stop();
   sc_pico_dhcp_stop(&ap_dhcp);
   turn_interface_off_and_out_of_lwip(CYW43_ITF_AP);

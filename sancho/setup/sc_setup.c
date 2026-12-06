@@ -7,7 +7,7 @@
 #include <string.h>
 
 #include "sc_config.h"
-#include "sc_portal.h"
+#include "sc_portal_page.h"
 #include "sc_record.h"
 
 #define PORTAL_URL "http://" SC_SETUP_AP_ADDRESS "/setup"
@@ -666,7 +666,7 @@ static void answer_join(sc_setup* setup, const char* body, uint32_t length,
     return;
   }
   if(length > SC_SETUP_BODY_MAX) {
-    reply_error(setup, reply, 400, "body: at most 1024 bytes");
+    reply_error(setup, reply, 400, SC_SETUP_BODY_TOO_LONG_MESSAGE);
     return;
   }
   sc_config_network network;
