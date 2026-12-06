@@ -699,27 +699,6 @@ end:
   return rc;
 }
 
-static int32_t write_while_away_text(const void* null_ended_records,
-                                     ft_text_buffer* out, ft_err* error) {
-  (void)error;
-  const qx_json* const* said = null_ended_records;
-  ft_append_text(out, "while away: ");
-  for(size_t i = 0; said[i] != NULL; i++) {
-    const qx_json* r = said[i];
-    if(i > 0) ft_append_text(out, ", ");
-    ft_append_text(out, "frame ");
-    write_js_string_of(get(r, "frame"), out);
-    ft_append_text(out, " ");
-    write_js_string_of(get(r, "result"), out);
-    if(is_js_truthy(get(r, "reason"))) {
-      ft_append_text(out, " (");
-      write_js_string_of(get(r, "reason"), out);
-      ft_append_text(out, ")");
-    }
-  }
-  return 0;
-}
-
 static const qx_json* task_whose_id_is_the_records_id(const page_facts* page,
                                                       const qx_json* r) {
   const qx_json* r_id = get(r, "id");
@@ -732,84 +711,280 @@ static const qx_json* task_whose_id_is_the_records_id(const page_facts* page,
   return NULL;
 }
 
+static const qx_json* page_task_of_the_record_this_boot(const page_facts* page,
+                                                        const qx_json* in,
+                                                        const qx_json* r) {
+  if(!is_js_strictly_equal(get(r, "boot"), get(in, "boot"))) return NULL;
+  return task_whose_id_is_the_records_id(page, r);
+}
+
+static const qx_json* frames_of_the_records_task_or_null(const page_facts* page,
+                                                         const qx_json* in,
+                                                         const qx_json* r) {
+  const qx_json* frames =
+    get(page_task_of_the_record_this_boot(page, in, r), "frames");
+  return frames != NULL && frames->type == QX_JSON_ARRAY ? frames : NULL;
+}
+
+static bool record_covers_frame(const qx_json* r,
+                                const qx_json* task_frames_or_null,
+                                double number) {
+  if(task_frames_or_null != NULL)
+    return js_includes_number(task_frames_or_null, number);
+  const qx_json* frame = get(r, "frame");
+  return is_number(frame) && frame->number == number;
+}
+
+static bool is_written(const page_facts* page, const qx_json* frame) {
+  return is_number(frame) &&
+         js_includes_number(page->written_frames, frame->number);
+}
+
+static bool has_an_unwritten_frame(const page_facts* page, const qx_json* r,
+                                   const qx_json* task_frames_or_null) {
+  if(task_frames_or_null == NULL) return !is_written(page, get(r, "frame"));
+  FOR_EACH_MEMBER(n, task_frames_or_null) {
+    if(!is_written(page, n)) return true;
+  }
+  return false;
+}
+
+static bool is_frame_left_to_scan(const page_facts* page, const qx_json* in,
+                                  double n) {
+  const qx_json* q = get(in, "q");
+  bool busy = false;
+  FOR_EACH_MEMBER(x, get(q, "tasks")) {
+    if(!is_js_strictly_equal(get(x, "strip"), get(in, "strip")) ||
+       ended(get(x, "state")) ||
+       !js_includes_number(get(x, "frames"), n)) {
+      continue;
+    }
+    const qx_json* x_id = get(x, "id");
+    bool over = false;
+    FOR_EACH_MEMBER(r, get(in, "ring")) {
+      over = over || (is_js_strictly_equal(get(r, "boot"), get(q, "boot")) &&
+                      is_number(x_id) &&
+                      is_number(get(r, "id")) &&
+                      get(r, "id")->number == x_id->number);
+    }
+    busy = busy || !over;
+  }
+  FOR_EACH_MEMBER(w, get(in, "writing"))
+  busy = busy || js_includes_number(w, n);
+  return is(decision_of_frame(page, n), "confirmed") &&
+         !js_includes_number(page->written_frames, n) &&
+         first_open_window_task_of_frame(page, n) == NULL &&
+         !busy &&
+         !js_includes_number(get(in, "led_failed"), n);
+}
+
+typedef struct said_record {
+  size_t ring_index;
+  const qx_json* record;
+  const qx_json* task_frames_or_null;
+  bool is_scanned_again;
+} said_record;
+
+typedef struct recover_facts {
+  const page_facts* page;
+  const qx_json* in;
+  const said_record* said;
+  size_t said_count;
+} recover_facts;
+
+static bool is_named_while_away(const recover_facts* facts, double number) {
+  for(size_t i = 0; i < facts->said_count; i++) {
+    const said_record* s = &facts->said[i];
+    if(!s->is_scanned_again &&
+       record_covers_frame(s->record, s->task_frames_or_null, number) &&
+       !js_includes_number(facts->page->written_frames, number))
+      return true;
+  }
+  return false;
+}
+
+static const qx_json* latest_frame_record_covering(const recover_facts* facts,
+                                                   double number) {
+  const qx_json* latest = NULL;
+  FOR_EACH_MEMBER(r, get(facts->in, "ring")) {
+    if(is(get(r, "kind"), "share") &&
+       record_covers_frame(
+         r, frames_of_the_records_task_or_null(facts->page, facts->in, r),
+         number)) {
+      latest = r;
+    }
+  }
+  return latest;
+}
+
+static bool is_scanned_again_after_this_failed_record(
+  const recover_facts* facts, const qx_json* r, double number) {
+  return is_frame_left_to_scan(facts->page, facts->in, number) &&
+         !is_named_while_away(facts, number) &&
+         latest_frame_record_covering(facts, number) == r;
+}
+
+static bool is_said_scanned_again(const recover_facts* facts,
+                                  const qx_json* r) {
+  if(!is(get(r, "kind"), "share") || !is(get(r, "result"), "failed"))
+    return false;
+  FOR_EACH_MEMBER(f, facts->page->frame_numbers_in_strip_order) {
+    if(is_number(f) &&
+       is_scanned_again_after_this_failed_record(facts, r, f->number))
+      return true;
+  }
+  return false;
+}
+
+static const qx_json* frames_to_name_from(const recover_facts* facts,
+                                          const said_record* s) {
+  return s->is_scanned_again ? facts->page->frame_numbers_in_strip_order
+                             : s->task_frames_or_null;
+}
+
+static bool is_frame_named(const recover_facts* facts, const said_record* s,
+                           const qx_json* frame) {
+  if(s->is_scanned_again) {
+    return is_number(frame) && is_scanned_again_after_this_failed_record(
+                                 facts, s->record, frame->number);
+  }
+  return !is_written(facts->page, frame);
+}
+
+static void write_frames_named(const recover_facts* facts, const said_record* s,
+                               ft_text_buffer* out) {
+  const qx_json* candidates = frames_to_name_from(facts, s);
+  if(candidates == NULL) {
+    ft_append_text(out, "frame ");
+    write_js_string_of(get(s->record, "frame"), out);
+    return;
+  }
+  size_t count = 0;
+  FOR_EACH_MEMBER(n, candidates) {
+    if(is_frame_named(facts, s, n)) count++;
+  }
+  ft_append_text(out, count > 1 ? "frames " : "frame ");
+  bool first = true;
+  FOR_EACH_MEMBER(n, candidates) {
+    if(!is_frame_named(facts, s, n)) continue;
+    if(!first) ft_append_text(out, ", ");
+    write_js_string_of(n, out);
+    first = false;
+  }
+}
+
+static void write_said_record(const recover_facts* facts, const said_record* s,
+                              ft_text_buffer* out) {
+  write_frames_named(facts, s, out);
+  ft_append_text(out, " ");
+  write_js_string_of(get(s->record, "result"), out);
+  if(is_js_truthy(get(s->record, "reason"))) {
+    ft_append_text(out, " (");
+    write_js_string_of(get(s->record, "reason"), out);
+    ft_append_text(out, ")");
+  }
+}
+
+static int32_t write_recover_text(const void* recover_facts_context,
+                                  ft_text_buffer* out, ft_err* error) {
+  (void)error;
+  const recover_facts* facts = recover_facts_context;
+  bool is_away_said = false;
+  bool is_again_said = false;
+  for(size_t i = 0; i < facts->said_count; i++) {
+    const said_record* s = &facts->said[i];
+    if(s->is_scanned_again) continue;
+    ft_append_text(out, is_away_said ? ", " : "while away: ");
+    is_away_said = true;
+    write_said_record(facts, s, out);
+  }
+  for(size_t i = 0; i < facts->said_count; i++) {
+    const said_record* s = &facts->said[i];
+    if(!s->is_scanned_again) continue;
+    if(is_again_said) {
+      ft_append_text(out, ", ");
+    } else {
+      ft_append_text(
+        out, is_away_said ? " \xc2\xb7 scanning again: " : "scanning again: ");
+    }
+    is_again_said = true;
+    write_said_record(facts, s, out);
+  }
+  return 0;
+}
+
 static int call_recover(const qx_json* in, ft_text_buffer* out) {
   page_facts page;
   facts_read(in, &page);
   const qx_json* ring = get(in, "ring");
   size_t ring_count = count_of(ring);
-  const qx_json** said = calloc(ring_count + 1, sizeof *said);
+  said_record* said = calloc(ring_count + 1, sizeof *said);
   const qx_json** said_keys = calloc(ring_count + 1, sizeof *said_keys);
   if(said == NULL || said_keys == NULL) {
     free(said);
     free(said_keys);
     return -1;
   }
-  ft_append_text(out, "{\"said\":[");
   size_t said_count = 0;
   const qx_json* key = first_of(get(in, "keys"));
   size_t index = 0;
   FOR_EACH_MEMBER(r, ring) {
-    const qx_json* j = is_js_strictly_equal(get(r, "boot"), get(in, "boot"))
-                         ? task_whose_id_is_the_records_id(&page, r)
-                         : NULL;
-    const qx_json* frame = get(r, "frame");
+    const qx_json* j = page_task_of_the_record_this_boot(&page, in, r);
+    const qx_json* task_frames =
+      frames_of_the_records_task_or_null(&page, in, r);
     bool skip = !is(get(r, "kind"), "share") ||
-                (is_number(frame) &&
-                 js_includes_number(page.written_frames, frame->number)) ||
+                !has_an_unwritten_frame(&page, r, task_frames) ||
                 (j != NULL && !is_js_truthy(get(j, "seenEnded")));
     FOR_EACH_MEMBER(k, get(in, "said"))
     skip = skip || is_js_strictly_equal(k, key);
     for(size_t i = 0; i < said_count; i++)
       skip = skip || is_js_strictly_equal(said_keys[i], key);
     if(!skip) {
-      if(said_count > 0) ft_append_text(out, ",");
-      ft_append_format(out, "%lu", (unsigned long)index);
       said_keys[said_count] = key;
-      said[said_count++] = r;
+      said[said_count++] = (said_record){index, r, task_frames, false};
     }
     index++;
     key = key != NULL ? key->next : NULL;
   }
   free(said_keys);
+  size_t said_while_away_count = said_count;
+  recover_facts facts = {&page, in, said, said_while_away_count};
+  index = 0;
+  FOR_EACH_MEMBER(r, ring) {
+    bool is_said_away = false;
+    for(size_t i = 0; i < said_while_away_count; i++)
+      is_said_away = is_said_away || said[i].ring_index == index;
+    if(!is_said_away && is_said_scanned_again(&facts, r)) {
+      said[said_count++] = (said_record){
+        index, r, frames_of_the_records_task_or_null(&page, in, r), true};
+    }
+    index++;
+  }
+  facts.said_count = said_count;
+  ft_append_text(out, "{\"said\":[");
+  bool first = true;
+  for(index = 0; index < ring_count; index++) {
+    for(size_t i = 0; i < said_count; i++) {
+      if(said[i].ring_index != index) continue;
+      if(!first) ft_append_text(out, ",");
+      ft_append_format(out, "%lu", (unsigned long)index);
+      first = false;
+    }
+  }
   ft_append_text(out, "],\"text\":");
   int rc = 0;
   if(said_count > 0) {
-    rc = write_as_json_string(out, write_while_away_text, said);
+    rc = write_as_json_string(out, write_recover_text, &facts);
   } else {
     ft_append_text(out, "\"\"");
   }
   free(said);
-  const qx_json* q = get(in, "q");
   ft_append_text(out, ",\"left\":[");
-  bool first = true;
+  first = true;
   FOR_EACH_MEMBER(f, page.frame_numbers_in_strip_order) {
-    double n = f->number;
-    bool busy = false;
-    FOR_EACH_MEMBER(x, get(q, "tasks")) {
-      if(!is_js_strictly_equal(get(x, "strip"), get(in, "strip")) ||
-         ended(get(x, "state")) ||
-         !js_includes_number(get(x, "frames"), n)) {
-        continue;
-      }
-      const qx_json* x_id = get(x, "id");
-      bool over = false;
-      FOR_EACH_MEMBER(r, ring) {
-        over = over || (is_js_strictly_equal(get(r, "boot"), get(q, "boot")) &&
-                        is_number(x_id) &&
-                        is_number(get(r, "id")) &&
-                        get(r, "id")->number == x_id->number);
-      }
-      busy = busy || !over;
-    }
-    FOR_EACH_MEMBER(w, get(in, "writing"))
-    busy = busy || js_includes_number(w, n);
-    if(is(decision_of_frame(&page, n), "confirmed") &&
-       !js_includes_number(page.written_frames, n) &&
-       first_open_window_task_of_frame(&page, n) == NULL &&
-       !busy &&
-       !js_includes_number(get(in, "led_failed"), n)) {
+    if(is_frame_left_to_scan(&page, in, f->number)) {
       if(!first) ft_append_text(out, ",");
-      write_json_number(n, out);
+      write_json_number(f->number, out);
       first = false;
     }
   }

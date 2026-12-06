@@ -68,19 +68,28 @@ function onLine(t, id) {
     );
   }
 }
+const whyTheServerFailed = (j) => (j.srv === "failed" ? j.reason || "failed" : "");
+function endTheDataStreamAsTheServerEndedItsTask(j) {
+  const td = j.td,
+    why = whyTheServerFailed(j);
+  if (!td) return;
+  if (j.kind === "preview") {
+    if (why) SD.stop(td, why);
+    else SD.pullTheRestNow(td);
+  } else if (j.srv === "done") SD.pullTheRestNow(td);
+  else if (td.state !== "done") SD.drop(td, why || "closed");
+}
 async function done(j) {
   const s = cur,
     mine = task === j;
   if (mine) busy(false);
   if (j.srv === "done") $("pb").style.width = "100%";
   if (mine && j.srv === "failed")
-    st(what(j) + ": " + (j.reason || "failed") + "; see the log", 1);
+    st(what(j) + ": " + whyTheServerFailed(j) + "; see the log", 1);
   else if (mine && j.srv === "done" && j.kind !== "preview")
     st(what(j) + ": scanned");
-  if (j.td && j.kind !== "preview") {
-    if (j.srv === "done") await j.td.done;
-    else if (j.td.state !== "done") SD.drop(j.td);
-  }
+  endTheDataStreamAsTheServerEndedItsTask(j);
+  if (j.td && j.kind !== "preview" && j.srv === "done") await j.td.done;
   const wk = wrKey(j.name, lastQ.boot, j.id);
   if (writerFinishedByKey.has(wk)) await writerFinishedByKey.get(wk);
   if (j.td && j.kind !== "preview" && j.srv !== "done" && !keepSpoolsForTests)

@@ -206,6 +206,65 @@ static void test_recover_says_what_ended_while_away_and_the_frames_left(void) {
     "[3]}"));
 }
 
+#define WINDOW_5_6_FAILED_WHILE_AWAY                                       \
+  "\"frames\":[5,6],\"dec\":{\"5\":\"confirmed\",\"6\":\"confirmed\"},"    \
+  "\"tasks\":[{\"id\":4,\"kind\":\"share\",\"state\":\"failed\","          \
+  "\"closed\":true,\"frames\":[5,6],\"seenEnded\":true}],\"strip\":\"s\"," \
+  "\"q\":{\"boot\":1,\"tasks\":[{\"id\":4,\"strip\":\"s\",\"state\":"      \
+  "\"failed\",\"frames\":[5,6]}]},\"ring\":[{\"boot\":1,\"id\":4,"         \
+  "\"kind\":\"share\",\"frame\":5,\"result\":\"failed\",\"reason\":"       \
+  "\"page fell behind\"}],\"keys\":[\"1.4\"],\"said\":[],\"boot\":1,"      \
+  "\"writing\":[],\"led_failed\":[]"
+
+static void test_recover_names_each_unwritten_frame_of_a_failed_window(void) {
+  CHECK(call_gives_exactly(
+    "recover", "{\"landed\":[]," WINDOW_5_6_FAILED_WHILE_AWAY "}",
+    "{\"said\":[0],\"text\":\"while away: frames 5, 6 failed (page fell "
+    "behind)\",\"left\":[5,6]}"));
+  CHECK(call_gives_exactly(
+    "recover", "{\"landed\":[5]," WINDOW_5_6_FAILED_WHILE_AWAY "}",
+    "{\"said\":[0],\"text\":\"while away: frame 6 failed (page fell "
+    "behind)\",\"left\":[6]}"));
+}
+
+static void test_recover_never_scans_a_failed_frame_again_unsaid(void) {
+  CHECK(call_gives_exactly(
+    "recover",
+    "{\"frames\":[6],\"dec\":{\"6\":\"confirmed\"},\"landed\":[],"
+    "\"tasks\":[{\"id\":2,\"kind\":\"share\",\"state\":\"failed\","
+    "\"closed\":true,\"frames\":[6]}],\"strip\":\"s\",\"q\":{\"boot\":1,"
+    "\"tasks\":[]},\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"share\","
+    "\"frame\":6,\"result\":\"failed\",\"reason\":\"page fell behind\"}],"
+    "\"keys\":[\"1.2\"],\"said\":[],\"boot\":1,\"writing\":[],"
+    "\"led_failed\":[]}",
+    "{\"said\":[0],\"text\":\"scanning again: frame 6 failed (page fell "
+    "behind)\",\"left\":[6]}"));
+  CHECK(call_gives_exactly(
+    "recover",
+    "{\"frames\":[3,6],\"dec\":{\"3\":\"confirmed\",\"6\":\"confirmed\"},"
+    "\"landed\":[],\"tasks\":[],\"strip\":\"s\",\"q\":{\"boot\":1,"
+    "\"tasks\":[]},\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"share\","
+    "\"frame\":6,\"result\":\"failed\",\"reason\":\"scan failed\"},"
+    "{\"boot\":1,\"id\":3,\"kind\":\"share\",\"frame\":3,\"result\":"
+    "\"failed\",\"reason\":\"page fell behind\"},{\"boot\":1,\"id\":5,"
+    "\"kind\":\"share\",\"frame\":6,\"result\":\"failed\",\"reason\":"
+    "\"page fell behind\"}],\"keys\":[\"1.2\",\"1.3\",\"1.5\"],\"said\":"
+    "[\"1.2\",\"1.5\"],\"boot\":1,\"writing\":[],\"led_failed\":[]}",
+    "{\"said\":[1,2],\"text\":\"while away: frame 3 failed (page fell "
+    "behind) \xc2\xb7 scanning again: frame 6 failed (page fell behind)\","
+    "\"left\":[3,6]}"));
+  CHECK(call_gives_exactly(
+    "recover",
+    "{\"frames\":[6],\"dec\":{\"6\":\"confirmed\"},\"landed\":[],"
+    "\"tasks\":[],\"strip\":\"s\",\"q\":{\"boot\":1,\"tasks\":[]},"
+    "\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"share\",\"frame\":6,"
+    "\"result\":\"failed\",\"reason\":\"page fell behind\"},{\"boot\":1,"
+    "\"id\":5,\"kind\":\"share\",\"frame\":6,\"result\":\"done\"}],"
+    "\"keys\":[\"1.2\",\"1.5\"],\"said\":[\"1.2\",\"1.5\"],\"boot\":1,"
+    "\"writing\":[],\"led_failed\":[]}",
+    "{\"said\":[],\"text\":\"\",\"left\":[6]}"));
+}
+
 static void
 test_recover_keeps_a_live_task_busy_past_an_old_record_sharing_its_low_16_id_bits(
   void) {
@@ -371,6 +430,8 @@ int main(void) {
   test_step_stamps_a_wait_only_for_crops_not_seen_waiting();
   test_step_a_task_failed_page_fell_behind_carries_its_reason_and_fails_unseen();
   test_recover_says_what_ended_while_away_and_the_frames_left();
+  test_recover_names_each_unwritten_frame_of_a_failed_window();
+  test_recover_never_scans_a_failed_frame_again_unsaid();
   test_recover_keeps_a_live_task_busy_past_an_old_record_sharing_its_low_16_id_bits();
   test_win_files_keep_a_names_last_task_this_run_above_earlier();
   test_window_names_are_w_two_digit_frames_h_8_hex_optional_g();

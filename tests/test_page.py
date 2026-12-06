@@ -111,6 +111,9 @@ class Proxy:
     def __init__(self, port, rule):
         self.up, self.rule, self.open, self.cut = port, rule, False, []
         self.heads = []
+        self.data_opened_at = []
+        self.data_closed_with = []
+        self.events_held = None
         self.tasks = {}
         self.crops = []
         self.ls = socket.create_server(("127.0.0.1", 0))
@@ -186,6 +189,9 @@ class Proxy:
                 if amp is not None:
                     whole += d
                     continue
+                while head.startswith("GET /api/tasks/events") and \
+                        self.events_held and self.events_held():
+                    time.sleep(0.02)
                 if n is not None and sent + len(d) >= n:
                     c.sendall(d[:n - sent])
                     break
@@ -204,7 +210,7 @@ class Proxy:
             x.close()
 
     def ws_open(self, c, line):
-        n, recs = None, {}
+        n, recs, cut_at_its_end = None, {}, False
         for what, v in self.rule(self, line) or []:
             if what == "hold":
                 t0 = time.time()
@@ -216,12 +222,17 @@ class Proxy:
             elif what == "cut":
                 n = v
                 self.cut.append((line, n))
+            elif what == "cut_at_its_end":
+                cut_at_its_end = True
+                self.cut.append((line, "end"))
             elif what == "status":
                 n = 0
             elif what == "recs":
                 recs = v
         if n == 0:
             return None
+        if cut_at_its_end:
+            recs = dict(recs, cut_at_its_end=True)
         box = {"sent": 0}
 
         def emit(rec):
@@ -263,6 +274,7 @@ class Proxy:
                             if op == WS_TEXT else ""
                         if line.startswith("WS open "):
                             self.heads.append(line)
+                            self.data_opened_at.append((time.time(), line))
                             shaper = self.ws_open(c, line)
                             if shaper is None:
                                 return drop()
@@ -294,6 +306,9 @@ class Proxy:
                     buf += d
                     continue
                 op, payload, raw = f
+                if op == WS_CLOSE and len(payload) >= 2:
+                    self.data_closed_with.append(
+                        (time.time(), struct.unpack_from(">H", payload)[0]))
                 with lock:
                     shaper = cur["shaper"]
                 if op == WS_BINARY and shaper is not None:
@@ -307,6 +322,11 @@ class Proxy:
         drop()
         u.close()
         c.close()
+
+    def tasks_now(self):
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/api/tasks" % self.up, timeout=5) as r:
+            return {t["id"]: t for t in json.load(r)["tasks"]}
 
     def task_snapshot(self, tid):
         if tid not in self.tasks:
@@ -328,7 +348,7 @@ class Cut(Exception):
     pass
 
 
-WS_FIN, WS_TEXT, WS_BINARY = 0x80, 1, 2
+WS_FIN, WS_TEXT, WS_BINARY, WS_CLOSE = 0x80, 1, 2, 8
 
 
 def take_websocket_frame(buf):
@@ -391,6 +411,8 @@ class Shaper:
 
     def rec(self, t, i, body):
         r = self.r
+        if t == REC_END and r.get("cut_at_its_end") and ends_task_data(body):
+            raise Cut
         if t == REC_HEADER:
             m = re.search(rb"(?m)^crop=(\d+)", body)
             crop = int(m.group(1)) if m else 0
@@ -426,6 +448,11 @@ class Shaper:
             self.out(self.image_line_held_until_the_next_record)
             self.image_line_held_until_the_next_record = None
         self.out(rec)
+
+
+def ends_task_data(end_body):
+    m = re.match(rb"crop=(\d+)", end_body)
+    return not m or int(m.group(1)) == 0
 
 
 def records_without_a_torn_tail(data):
@@ -737,6 +764,8 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     out = r["out"]
     out["cut"] = px.cut
     out["heads"] = px.heads
+    out["dataOpenedAt"] = px.data_opened_at
+    out["dataClosedWith"] = px.data_closed_with
     out["crops"] = px.crops
     return out, box, dl
 
@@ -875,8 +904,141 @@ def test_page_a_transfer_broken_past_a_second_stops_the_scan_and_says_so(
     assert page_lag_failures(box) == [1000], page_lag_failures(box)
     assert out["status"] == "frame 1: page fell behind; see the log", \
         out["status"]
-    assert out["said"] == "frame 1: stopped: nothing kept", out["said"]
+    assert out["said"] == "frame 1: page fell behind: nothing kept", \
+        out["said"]
     assert out["landed"] == [] and out["retry"] == [1], out
+
+
+def cut_the_first_windows_end_then_drop_its_first_resume(px, head):
+    if not is_window(px, head):
+        return None
+    task = int(WS_OPEN_TASK_FROM.match(head).group(1))
+    px.first_window = getattr(px, "first_window", task)
+    if task != px.first_window:
+        return None
+    px.n = getattr(px, "n", 0) + 1
+    return {1: [("cut_at_its_end", True)], 2: [("cut", 0)]}.get(px.n)
+
+
+cutnext = run_fixture(
+    "cutnext", "cutnext", alone=True,
+    rule=cut_the_first_windows_end_then_drop_its_first_resume)
+A_RUNNING_TASKS_DATA_SOCKET_OPENS_WITHIN_S = 1.0
+
+
+def data_opens_of(out, task):
+    return [(at, int(m.group(2))) for at, m in
+            ((at, WS_OPEN_TASK_FROM.match(line))
+             for at, line in out["dataOpenedAt"])
+            if m and int(m.group(1)) == task]
+
+
+@needs_chrome
+def test_page_a_cut_transfer_never_holds_up_the_next_tasks_data(cutnext):
+    out, _, _ = cutnext
+    [(first, *one), (second, *six)] = out["tasks"]
+    assert (one[:2], six[:2]) == (["done", [1]], ["done", [6]]), out["tasks"]
+    assert sorted(out["landed"]) == [1, 6], out
+    assert [n for _, n in out["cut"]] == ["end", 0], out["cut"]
+    firsts = [o for _, o in data_opens_of(out, first)]
+    assert len(firsts) >= 3 and firsts[0] == 0 and \
+        all(o > 0 for o in firsts[1:]), firsts
+    second_ran_at_s = out["ranAtMs"][str(second)] / 1000
+    second_opened_at_s = data_opens_of(out, second)[0][0]
+    assert second_opened_at_s - second_ran_at_s < \
+        A_RUNNING_TASKS_DATA_SOCKET_OPENS_WITHIN_S, \
+        (second_opened_at_s - second_ran_at_s, out["dataOpenedAt"])
+    assert second_opened_at_s < data_opens_of(out, first)[-1][0], \
+        out["dataOpenedAt"]
+    assert "nothing kept" not in out["said"], out["said"]
+
+
+RECORDS_GONE = 4410
+WINDOW_CUT_WELL_BEFORE_ITS_END_BYTES = 1 << 20
+EVENTS_HELD_PAST_THE_RECORDS_GONE_CLOSE_S = 0.3
+NEXT_TASK_BEGUN_AFTER_IT_RUNS_S = 0.3
+
+
+def records_gone_closed_for(px, s):
+    return any(code == RECORDS_GONE and time.time() - at >= s
+               for at, code in px.data_closed_with)
+
+
+def cut_the_first_window_then_meet_its_failure_on_the_data_socket_first(
+        px, head, is_the_page_ready_for_the_failure=lambda px: True):
+    if not is_window(px, head):
+        return None
+    task = int(WS_OPEN_TASK_FROM.match(head).group(1))
+    px.first_window = getattr(px, "first_window", task)
+    if task != px.first_window:
+        return None
+    px.n = getattr(px, "n", 0) + 1
+    if px.n == 1:
+        return [("cut", WINDOW_CUT_WELL_BEFORE_ITS_END_BYTES)]
+    px.events_held = lambda: not records_gone_closed_for(
+        px, EVENTS_HELD_PAST_THE_RECORDS_GONE_CLOSE_S)
+    try:
+        tasks = px.tasks_now()
+    except OSError:
+        return [("cut", 0)]
+    next_runs = any(t["state"] == "running" and t["id"] > task
+                    for t in tasks.values())
+    if tasks.get(task, {}).get("state") == "failed" and next_runs and \
+            is_the_page_ready_for_the_failure(px):
+        return [("delay", NEXT_TASK_BEGUN_AFTER_IT_RUNS_S)]
+    return [("cut", 0)]
+
+
+goneunseen = run_fixture(
+    "goneunseen", "goneunseen", alone=True,
+    rule=cut_the_first_window_then_meet_its_failure_on_the_data_socket_first)
+
+
+@needs_chrome
+def test_page_a_failed_tasks_records_gone_before_its_snapshot_still_say_why(
+        goneunseen):
+    out, box, _ = goneunseen
+    assert RECORDS_GONE in [code for _, code in out["dataClosedWith"]], \
+        out["dataClosedWith"]
+    first = out["tasks"][0]
+    assert (first[1], first[2]) == ("failed", [1]), out["tasks"]
+    [said] = [line for line in out["said"].split(" \u00b7 ")
+              if line.startswith("frame 1: ")]
+    assert said in ("frame 1: not written: page fell behind",
+                    "frame 1: page fell behind: nothing kept"), out["said"]
+    assert page_lag_failures(box) == [2000], page_lag_failures(box)
+
+
+EVENT_STREAM_BACKS_OFF_MARK = "GET /_proxy/events-backing-off HTTP/1.1"
+
+
+def cut_the_first_window_then_meet_its_failure_while_the_events_back_off(
+        px, head):
+    return cut_the_first_window_then_meet_its_failure_on_the_data_socket_first(
+        px, head, lambda px: EVENT_STREAM_BACKS_OFF_MARK in px.heads)
+
+
+gonebackoff = run_fixture(
+    "gonebackoff", "gonebackoff", alone=True,
+    rule=cut_the_first_window_then_meet_its_failure_while_the_events_back_off)
+
+
+@needs_chrome
+def test_page_records_gone_while_the_event_stream_backs_off_ask_it_at_once(
+        gonebackoff):
+    out, box, _ = gonebackoff
+    assert RECORDS_GONE in [code for _, code in out["dataClosedWith"]], \
+        out["dataClosedWith"]
+    heads = out["heads"]
+    backing_off = heads.index(EVENT_STREAM_BACKS_OFF_MARK)
+    assert any(h.startswith("GET /api/tasks/events")
+               for h in heads[backing_off:]), heads[backing_off:]
+    first = out["tasks"][0]
+    assert (first[1], first[2]) == ("failed", [1]), out["tasks"]
+    [said] = [line for line in out["said"].split(" \u00b7 ")
+              if line.startswith("frame 1: ")]
+    assert said in ("frame 1: not written: page fell behind",
+                    "frame 1: page fell behind: nothing kept"), out["said"]
 
 
 def page_lag_failures(box):
@@ -2425,6 +2587,8 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
     assert [[r["id"], r["result"], r["reason"]]
             for r in out["after"]["ledger"] if r["id"] == stopped_id] == \
         [[stopped_id, "failed", "page fell behind"]], out["after"]["ledger"]
+    assert "while away: frame 6 failed (page fell behind)" in out["stSeen"], \
+        out["stSeen"]
     assert page_lag_failures(box) == [1000], page_lag_failures(box)
     opens = [int(m.group(2)) for m in map(WS_OPEN_TASK_FROM.match,
                                           out["heads"])
