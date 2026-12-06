@@ -1,6 +1,6 @@
 # Sancho
 
-Sancho runs the scanner. It sends the commands and streams the image back line by line to whoever asked. It runs on Linux and on an RP2350 (the Pico 2 W).
+Sancho runs the scanner. It sends the commands and streams the image back line by line to whoever asked. It runs on Linux, on an RP2350 (the Pico 2 W) and in a browser (WebAssembly, on ftio's fake scanner).
 
 ## Folders
 
@@ -10,17 +10,18 @@ Sancho runs the scanner. It sends the commands and streams the image back line b
 | `api/` | HTTP routes, events, WebSocket | anywhere |
 | `setup/` | Wi-Fi setup, microcode store | Pico, fake server |
 | `update/` | Sancho's own update | Pico, fake server |
-| `app/` | Sancho itself: start-up, the tick, routing, stop, the scanner, microcode, outputs, TLS, the connection table, the port-80 portal | anywhere |
+| `app/` | Sancho itself: start-up, the tick, routing, stop, the scanner, microcode, outputs, TLS, the connection table, the port-80 portal; the setup portal on a scripted radio for the platforms without Wi-Fi (`ftwebd_fake`, the browser) | anywhere |
 | `posix/` | the Linux platform: main (`ftwebd`), sockets, files, threads; a Mac later | Linux |
 | `pico/` | the Pico platform (Wi-Fi, USB, flash, the SCSI bus) | RP2350 |
+| `browser/` | the browser platform: a worker's scan server (`ftwebd_browser.wasm`), its connections carried over the page bridge, records in memory, threads as fibers, the WASI runtime | browser (wasm) |
 
-Both platforms run the same `app/`: each starts it with `sc_app_start`, calls `sc_app_poll` from its loop and serves its connections through `sc_server` with `sc_app_conn_config()`. A platform supplies only `sc_platform` (clock, log, records, wake, status numbers), `sc_net` (its sockets), the names its TLS certificate carries, and its flash and threads.
+Every platform runs the same `app/`: each starts it with `sc_app_start`, calls `sc_app_poll` from its loop and serves its connections through `sc_server` with `sc_app_conn_config()`. A platform supplies only `sc_platform` (clock, log, records, wake, status numbers), `sc_net` (its sockets, or the browser's page-bridge connections), the names its TLS certificate carries, and its flash and threads.
 
 ## Checks
 
 `make test` runs the checks, and any failure fails the build:
 
-- **layering**: each folder includes only what it may. `app/` is one code for every platform: no preprocessor conditional but its headers' include guards. `posix/` and `pico/` never include `sc_queue.h`, `sc_scan.h` or `sc_window.h`: scan behaviour lives in `app/`.
+- **layering**: each folder includes only what it may. `app/` is one code for every platform: no preprocessor conditional but its headers' include guards. `posix/`, `pico/` and `browser/` never include `sc_queue.h`, `sc_scan.h` or `sc_window.h`: scan behaviour lives in `app/`.
 - **built**: every source file is in its build list, and every listed test runs.
 - **contract**: each portable component imports only allowed symbols.
 - **check-core**: the core calls only libft's scanner tier.
@@ -39,3 +40,5 @@ The page reads the scan lines from a fixed ring (128 KiB on Linux, 96 KiB on the
 ## Tests
 
 `make test` runs each component's tests. The window test compares against captured CDB logs, which aren't in the repo. Without them, it skips that comparison.
+
+`make test` also runs the browser's connections (`browser/net_browser.c`) on the host. `make -C browser test` runs the fiber and WASI runtime tests and `make -C browser` builds the browser's scan server; both need the wasi-sdk and binaryen's `wasm-opt`, and the server an mbedTLS 3.6 source tree (`MBEDTLS_36_DIR`, e.g. the pico-sdk's `lib/mbedtls`), which it compiles to wasm without a clock (`tools/site/deps.sh` installs all three). `node browser/test/test_page_bridge.mjs` checks the page bridge against `posix/ftwebd_fake`; with `wasm` against the browser's scan server (CI's `browser` job).

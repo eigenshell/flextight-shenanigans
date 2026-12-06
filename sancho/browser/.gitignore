@@ -1,0 +1,3 @@
+*.wasm
+build/
+!test/test_*.mjs

@@ -14,6 +14,7 @@ CORE = $(addprefix core/,sc_connect.c sc_commands.c sc_firmware.c \
 	sc_window.c sc_holder_code.c sc_task.c sc_queue.c sc_ledger.c \
 	sc_session.c sc_focusmap.c sc_data.c)
 POSIX = posix/sc_thread.c
+BROWSER_THREAD = browser/sc_thread_browser.c
 LOCK_CHECKS_CFLAGS = -DSC_LOCK_CHECKS
 IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
 CHECKED_THREAD = posix/sc_thread_checked.o
@@ -62,14 +63,16 @@ checked = $(addprefix $(CHECK)/,$(1))
 CORE_OBJ_PLAIN = $(call checked,$(CORE_OBJ))
 API_OBJ_PLAIN = $(call checked,$(API:.c=.o))
 POSIX_OBJ_PLAIN = $(call checked,$(POSIX:.c=.o))
+BROWSER_OBJ_PLAIN = $(call checked,$(BROWSER_THREAD:.c=.o))
 SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
 	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o)
 UPDATE_OBJ_PLAIN = $(call checked,$(SANCHO_UPDATE_UNITS:.c=.o) \
 	$(SANCHO_UPDATE_PSA_UNITS:.c=.o))
 APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o) \
-	$(SANCHO_APP_PORTAL_UNITS:.c=.o))
+	$(SANCHO_APP_PORTAL_UNITS:.c=.o) $(SANCHO_APP_FAKE_PORTAL_UNITS:.c=.o))
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
-	$(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN) $(APP_OBJ_PLAIN)
+	$(BROWSER_OBJ_PLAIN) $(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN) \
+	$(APP_OBJ_PLAIN)
 CONTRACT = sh test/contract.sh
 prefix: $(CONTRACT_OBJ_PLAIN)
 	@sh $(LIBFT)/test/prefix.sh 'sc_|SC_' $(CONTRACT_OBJ_PLAIN)
@@ -86,12 +89,15 @@ SETUP_BAD = malloc snprintf
 UPDATE_BAD = malloc mbedtls_base64_encode
 APP_BAD = fopen fprintf pthread_mutex_lock io_host_init
 POSIX_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count"
+BROWSER_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count" \
+	"$(CHECK)/test/bad/posix_bad.o: pthread_mutex_lock"
 contract: $(SCANNER_A) $(LIBFT_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
 	@$(CONTRACT) core $(CONTRACT_DEFINERS) $(CORE_OBJ_PLAIN)
 	@$(CONTRACT) api $(CONTRACT_DEFINERS) $(API_OBJ_PLAIN)
 	@$(CONTRACT) setup $(CONTRACT_DEFINERS) $(SETUP_OBJ_PLAIN)
 	@$(CONTRACT) update $(CONTRACT_DEFINERS) $(UPDATE_OBJ_PLAIN)
 	@$(CONTRACT) posix $(CONTRACT_DEFINERS) $(POSIX_OBJ_PLAIN)
+	@$(CONTRACT) browser $(CONTRACT_DEFINERS) $(BROWSER_OBJ_PLAIN)
 	@$(CONTRACT) app $(APP_CONTRACT_DEFINERS) $(APP_OBJ_PLAIN)
 	@$(call fails_importing_each_symbol,contract (core),\
 	    $(CONTRACT) core $(CONTRACT_DEFINERS) \
@@ -111,6 +117,9 @@ contract: $(SCANNER_A) $(LIBFT_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
 	@$(call fails_saying_each_line,contract (posix),\
 	    $(CONTRACT) posix $(CONTRACT_DEFINERS) \
 	    $(CHECK)/test/bad/posix_bad.o,$(POSIX_BAD))
+	@$(call fails_saying_each_line,contract (browser),\
+	    $(CONTRACT) browser $(CONTRACT_DEFINERS) \
+	    $(CHECK)/test/bad/posix_bad.o,$(BROWSER_BAD))
 
 purity-core: contract
 
@@ -132,7 +141,9 @@ LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"posix/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
 	"posix/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
 	"posix/sc_layering_bad.c includes sc_window.h: scan behaviour lives in app/" \
-	"pico/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/"
+	"pico/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
+	"browser/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
+	"browser/sc_layering_bad.c includes posix/net_posix.h (browser: browser core api setup update app only)"
 layering:
 	@sh test/layering.sh
 	@$(call fails_saying_each_line,layering,sh test/layering.sh test/bad_tree,$(LAYERING_BAD))
@@ -149,12 +160,17 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	$(SETUP_TESTS:=.c) $(SETUP_FUZZ:=.c) \
 	update: $(SANCHO_UPDATE_UNITS) $(SANCHO_UPDATE_PSA_UNITS) \
 	$(UPDATE_TESTS:=.c) \
-	app: $(SANCHO_APP_UNITS) $(SANCHO_APP_PORTAL_UNITS) $(APP_TESTS:=.c) \
+	app: $(SANCHO_APP_UNITS) $(SANCHO_APP_PORTAL_UNITS) \
+	$(SANCHO_APP_FAKE_PORTAL_UNITS) $(APP_TESTS:=.c) \
 	$(APP_PORTAL_TESTS:=.c) \
 	posix: $$($(MAKE) -s --no-print-directory -C posix units) \
+	browser: $$($(MAKE) -s --no-print-directory -C browser units) \
+	$(BROWSER_TESTS:=.c) \
 	pico: $$($(PICO_UNITS_IN_CMAKE_SOURCES_LISTS)) \
 	run: $$($(DRY_RUN) test | $(TESTS_RUN_BY_RECIPE)) \
-	$$($(DRY_RUN) -C posix test | $(TESTS_RUN_BY_RECIPE) | sed 's|^|posix/|')
+	$$($(DRY_RUN) -C posix test | $(TESTS_RUN_BY_RECIPE) | sed 's|^|posix/|') \
+	$$($(DRY_RUN) -C browser test | $(TESTS_RUN_BY_RECIPE) | \
+	sed 's|\.wasm$$||; s|^|browser/|')
 BUILT_BAD = "core/sc_gone.c is listed but missing" \
 	"api lists core/sc_layering_bad.c, which sits in core/" \
 	"core/sc_layering_bad.c is in none of core's build lists" \
@@ -195,6 +211,8 @@ api/sc_ws.o: api/sc_ws.c | mbedtls-3.6
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(DEPFLAGS) $(API_INC) -c -o $@ $<
 
 $(CHECK)/core/%.o $(CHECK)/posix/%.o: UNIT_INC = $(CORE_INC)
+$(CHECK)/browser/%.o: UNIT_INC = -DSC_THREAD_BROWSER -DSC_LOCK_CHECKS \
+	$(CORE_INC) -Ibrowser
 $(CHECK)/api/%.o: UNIT_INC = $(API_INC)
 $(CHECK)/api/sc_ws.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC)
 $(CHECK)/setup/%.o: UNIT_INC = -Icore -Isetup -I$(LIBFT)/core
@@ -227,12 +245,15 @@ API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
 	app/test/test_app_microcode app/test/test_app app/test/test_tls \
 	app/test/test_server
-APP_PORTAL_TESTS = app/test/test_portal
+APP_PORTAL_TESTS = app/test/test_portal app/test/test_fake_portal
 SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
 SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
 APP_COMMAND_LOG = app/test/test_app_commands.log
 APP_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_LOG=$(APP_COMMAND_LOG)
-TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS) $(APP_PORTAL_TESTS)
+BROWSER_TESTS = browser/test/test_net_browser
+WASM_IMPORTS_AND_EXPORTS_THE_HOST_IGNORES = -Wno-attributes
+TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS) $(APP_PORTAL_TESTS) \
+	$(BROWSER_TESTS)
 
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
 FUZZ_REQUIRE = $(LIBFT)/test/fuzz_require.h
@@ -267,6 +288,11 @@ $(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
 		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(FAKE) $(APP_TEST_LIBS)
 
+$(BROWSER_TESTS): %: %.c browser/net_browser.c browser/net_browser.h \
+		browser/sc_fiber.h app/sc_net.h $(LIBFT)/test/ftest.h
+	$(CC) $(CFLAGS) $(WASM_IMPORTS_AND_EXPORTS_THE_HOST_IGNORES) -Ibrowser \
+		-Iapp -I$(LIBFT) -o $@ $< browser/net_browser.c
+
 SETUP_INC = -Icore -Isetup -I$(LIBFT)
 PORTAL_PAGE = setup/portal/sc_portal_page.c
 SETUP_TESTS = setup/test/test_record setup/test/test_config \
@@ -279,6 +305,7 @@ $(PORTAL_PAGE): setup/portal/setup.html setup/portal/embed.py
 	python3 setup/portal/embed.py setup/portal/setup.html $@
 
 APP_PORTAL_TEST_UNITS = $(SANCHO_APP_PORTAL_UNITS) \
+	$(SANCHO_APP_FAKE_PORTAL_UNITS) \
 	$(filter-out $(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS)) $(PORTAL_PAGE)
 $(APP_PORTAL_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
 		$(APP_PORTAL_TEST_UNITS) $(SETUP_HEADERS) $(TEST_PREREQUISITES) \
@@ -383,6 +410,8 @@ test: $(TESTS) test-setup test-update contract fuzz-replay
 	./app/test/test_tls
 	./app/test/test_server
 	./app/test/test_portal
+	./app/test/test_fake_portal
+	./browser/test/test_net_browser
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse

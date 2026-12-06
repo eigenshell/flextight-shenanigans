@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VDS comparison</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="view.css">
+<style>
+main{max-width:1400px}
+.layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:20px;align-items:start}
+@media(max-width:820px){.layout{grid-template-columns:1fr}}
+.picker{display:flex;flex-direction:column;gap:14px}
+.picker h3{font:500 11px var(--f-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 6px}
+.picker button{display:block;width:100%;text-align:left;font:inherit;font-size:14px;padding:8px 10px;margin-bottom:4px;border:1px solid var(--line);border-radius:4px;background:var(--surface);color:inherit;cursor:pointer}
+.picker button[aria-pressed=true]{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.controls button{font:inherit;font-size:13px;padding:5px 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:inherit;cursor:pointer}
+.controls button[aria-pressed=true]{border-color:currentColor;font-weight:600}
+.view{border:1px solid var(--line);background:#000;overflow:auto;position:relative}
+.stack{position:relative;display:inline-block;min-width:100%;min-height:100%}
+.stack img{display:block;max-width:none}
+.fit .stack{display:block;height:100%}
+.fit .tag{position:absolute}
+.fit .stack img{width:100%;height:100%;object-fit:contain}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.pair .view{height:min(64vh,760px)}
+.tag{position:sticky;top:0;left:0;z-index:2;display:inline-block;font:500 11px var(--f-mono);letter-spacing:.06em;text-transform:uppercase;background:rgba(0,0,0,.65);color:#fff;padding:3px 8px}
+.missing{color:#bbb;padding:40px 20px;font-size:14px;text-align:center}
+.empty{padding:40px 20px;border:1px dashed var(--line);border-radius:6px;color:var(--muted);text-align:center}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Comparison</h1>
+    <p class="muted">The same frame with a feature off and on. Zoom to 1:1 to see the detail.</p>
+  </header>
+  <div class="layout">
+    <nav class="picker" id="picker" aria-label="Comparisons"></nav>
+    <section id="shown" aria-live="polite"></section>
+  </div>
+</main>
+<script id="compare-data" type="application/json">{{COMPARE_JSON}}</script>
+<script>
+{
+  const data = JSON.parse(document.getElementById("compare-data").textContent);
+  const comparisons = data.comparisons || [];
+  const escape_text = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const state = { index: 0, is_fit: true };
+  const picker = document.getElementById("picker");
+  const shown = document.getElementById("shown");
+  const CELLS_PER_ROW = 3;
+  const CELL_GAP = 6;
+  const pictures = new Map();
+
+  const load_image = (url) => new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("could not load " + url));
+    image.src = url;
+  });
+
+  const picture_of = (side) => {
+    const key = JSON.stringify([side.image, side.cells || null]);
+    if (!pictures.has(key)) {
+      pictures.set(key, (async () => {
+        if (!side.cells || !side.cells.length) return side.image;
+        const image = await load_image(side.image);
+        const width = Math.max(...side.cells.map((cell) => cell[2]));
+        const height = Math.max(...side.cells.map((cell) => cell[3]));
+        const columns = Math.min(CELLS_PER_ROW, side.cells.length);
+        const rows = Math.ceil(side.cells.length / columns);
+        const canvas = document.createElement("canvas");
+        canvas.width = columns * width + (columns - 1) * CELL_GAP;
+        canvas.height = rows * height + (rows - 1) * CELL_GAP;
+        const context = canvas.getContext("2d");
+        context.fillStyle = "#000";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        side.cells.forEach(([x, y, w, h], i) => {
+          context.drawImage(image, x, y, w, h, (i % columns) * (width + CELL_GAP), Math.floor(i / columns) * (height + CELL_GAP), w, h);
+        });
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        return URL.createObjectURL(blob);
+      })());
+    }
+    return pictures.get(key);
+  };
+
+  const has_image = (side) => !!(side && side.image);
+  const label_of = (side, fallback) => (side && side.label) || fallback;
+
+  const draw_picker = () => {
+    const features = [...new Set(comparisons.map((c) => c.feature))];
+    picker.innerHTML = features.map((feature) => `<div><h3>${escape_text(feature)}</h3>` +
+      comparisons.map((c, i) => c.feature === feature
+        ? `<button type="button" data-i="${i}" aria-pressed="${i === state.index}">${escape_text(c.title)}</button>` : "").join("") +
+      "</div>").join("");
+    for (const button of picker.querySelectorAll("button")) {
+      button.onclick = () => { state.index = Number(button.dataset.i); draw(); };
+    }
+  };
+
+  const pair_side = (side, fallback, name) => `<div class="view${state.is_fit ? " fit" : ""}" data-pair>` +
+    `<span class="tag">${escape_text(label_of(side, fallback))}</span>` +
+    `<div class="stack">${has_image(side) ? `<img data-side="${name}" alt="${escape_text(label_of(side, fallback))}">`
+      : `<div class="missing">${escape_text(label_of(side, fallback))}: not added yet</div>`}</div></div>`;
+
+  const keep_side_by_side_in_step = () => {
+    const views = [...shown.querySelectorAll("[data-pair]")];
+    for (const view of views) {
+      view.onscroll = () => {
+        for (const other of views) {
+          if (other === view) continue;
+          if (other.scrollLeft !== view.scrollLeft) other.scrollLeft = view.scrollLeft;
+          if (other.scrollTop !== view.scrollTop) other.scrollTop = view.scrollTop;
+        }
+      };
+    }
+  };
+
+  const fill_pictures = (c) => {
+    for (const img of shown.querySelectorAll("img[data-side]")) {
+      const side = c[img.dataset.side];
+      picture_of(side).then((url) => { img.src = url; }).catch(() => {
+        img.replaceWith(Object.assign(document.createElement("div"), { className: "missing", textContent: label_of(side, "") + ": could not load" }));
+      });
+    }
+  };
+
+  const draw = () => {
+    draw_picker();
+    if (!comparisons.length) {
+      shown.innerHTML = '<div class="empty">No comparisons yet.</div>';
+      return;
+    }
+    const c = comparisons[state.index];
+    shown.innerHTML =
+      `<div class="controls"><button type="button" data-zoom aria-pressed="${!state.is_fit}">1:1</button></div>` +
+      `<div class="pair">${pair_side(c.left, "Off", "left")}${pair_side(c.right, "On", "right")}</div>` +
+      (c.what ? `<p class="muted small" style="margin-top:10px">${escape_text(c.what)}</p>` : "");
+    shown.querySelector("[data-zoom]").onclick = () => { state.is_fit = !state.is_fit; draw(); };
+    fill_pictures(c);
+    keep_side_by_side_in_step();
+  };
+
+  draw();
+}
+</script>
+</body>
+</html>

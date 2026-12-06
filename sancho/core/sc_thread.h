@@ -5,6 +5,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+typedef enum sc_lock_nesting {
+  SC_LOCK_HELD_ALONE,
+  SC_LOCK_MAY_NEST_UNDER_SCANNER,
+  SC_LOCK_SCANNER
+} sc_lock_nesting;
+
 #ifdef SC_THREAD_PICO
 #include <pico/mutex.h>
 
@@ -16,6 +22,22 @@ typedef struct sc_lock {
 typedef struct sc_thread {
   void (*function)(void* argument);
   void* argument;
+} sc_thread;
+#elif defined(SC_THREAD_BROWSER)
+typedef struct sc_lock {
+  const char* name;
+  sc_lock_nesting nesting;
+  bool is_held;
+  int32_t holder_fiber;
+  uint32_t waiting_count;
+  uint32_t wake_count;
+} sc_lock;
+
+typedef struct sc_thread {
+  void (*function)(void* argument);
+  void* argument;
+  int32_t fiber;
+  bool is_finished;
 } sc_thread;
 #else
 #include <pthread.h>
@@ -47,12 +69,6 @@ static inline void sc_atomic_flag_clear(sc_atomic_flag* flag) {
 static inline bool sc_atomic_flag_is_set(const sc_atomic_flag* flag) {
   return __atomic_load_n(&flag->value, __ATOMIC_SEQ_CST) != 0;
 }
-
-typedef enum sc_lock_nesting {
-  SC_LOCK_HELD_ALONE,
-  SC_LOCK_MAY_NEST_UNDER_SCANNER,
-  SC_LOCK_SCANNER
-} sc_lock_nesting;
 
 void sc_lock_init(sc_lock* lock, const char* name, sc_lock_nesting nesting);
 

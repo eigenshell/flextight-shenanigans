@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="vds-commit" content="{{COMMIT}}">
+<title>Virtual Drum Stack</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+:root{
+  --bg:#f6f7f8; --surface:#ffffff; --fg:#1b1f24; --muted:#5d6670; --line:#dde1e5;
+  --cyan:#0a8fb0; --magenta:#b8337a; --yellow:#b48a00; --density:#3b4350;
+  --f-display:"Archivo Narrow","Arial Narrow",system-ui,sans-serif;
+  --f-body:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#121518; --surface:#1b1f24; --fg:#e6e9ec; --muted:#9aa3ad; --line:#2c3238;
+  --cyan:#3cc0e0; --magenta:#e06aa8; --yellow:#e3b93a; --density:#aab3bf; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#121518; --surface:#1b1f24; --fg:#e6e9ec; --muted:#9aa3ad; --line:#2c3238;
+  --cyan:#3cc0e0; --magenta:#e06aa8; --yellow:#e3b93a; --density:#aab3bf; color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{scroll-padding-top:calc(env(safe-area-inset-top,0px) + 72px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--f-body);overflow-x:clip;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-bottom:calc(env(safe-area-inset-bottom,0px) + 56px)}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--cyan)}
+.site{max-width:1180px;margin:0 auto}
+.masthead{padding-top:calc(env(safe-area-inset-top,0px) + 24px);display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:8px 24px}
+.brand{display:flex;flex-direction:column;gap:8px}
+.cmyd{display:flex;gap:4px}.cmyd i{display:block;width:22px;height:6px;border-radius:1px}
+.brand h1{font:700 clamp(30px,5vw,46px)/1.05 var(--f-display);margin:0;letter-spacing:-.01em;text-wrap:balance}
+.stamp{font:500 12px var(--f-mono);color:var(--muted)}
+.tabs{position:sticky;top:0;z-index:10;background:var(--bg);display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;
+  margin:16px 0 24px;padding-top:env(safe-area-inset-top,0px);border-bottom:1px solid var(--line)}
+.tabs a{flex:none;display:flex;align-items:center;min-height:44px;padding:0 14px;text-decoration:none;color:var(--muted);font-weight:600;font-size:14px;border-bottom:3px solid transparent;margin-bottom:-1px}
+.tabs a[aria-current="page"]{color:var(--fg);border-bottom-color:var(--cyan)}
+.tabs a:focus-visible{outline:2px solid var(--cyan);outline-offset:-2px}
+.view{display:flex;flex-direction:column;gap:24px}
+.frame{width:100%;height:calc(100vh - 150px);min-height:520px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+.frame.tall{height:calc(100vh - 200px);min-height:760px}
+.caption{margin:0;font-size:13px;color:var(--muted)}
+.foot{font-size:12.5px;color:var(--muted);max-width:80ch}
+</style>
+</head>
+<body>
+<div class="site">
+  <div class="masthead">
+    <div class="brand">
+      <div class="cmyd" aria-hidden="true"><i style="background:var(--cyan)"></i><i style="background:var(--magenta)"></i><i style="background:var(--yellow)"></i><i style="background:var(--density)"></i></div>
+      <h1>Virtual Drum Stack</h1>
+    </div>
+    <div class="stamp" id="stamp"></div>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Sections">
+    <a href="#scan-client">Scan client</a>
+    <a href="#compare">Comparison</a>
+    <a href="#playground">Demo</a>
+  </nav>
+
+  <section class="view" id="v-scan-client" data-view="scan-client">
+    <p class="caption">demo of the client attached to a fake scanner</p>
+    <iframe class="frame tall" title="Scan client" data-src="scanner/index.html"></iframe>
+  </section>
+  <section class="view" id="v-compare" data-view="compare" hidden><iframe class="frame" title="Comparison" data-src="views/compare.html"></iframe></section>
+  <section class="view" id="v-playground" data-view="playground" hidden><iframe class="frame" title="Demo" data-src="playground/index.html"></iframe></section>
+  <p class="foot">Not affiliated with Hasselblad or Imacon. "Hasselblad", "Imacon", "Flextight" and "FlexColor" are trademarks of their respective brands, used only to name the hardware and software VDS works with.</p>
+</div>
+
+<script id="site-data" type="application/json">{{SITE_JSON}}</script>
+<script src="hub.js"></script>
+</body>
+</html>

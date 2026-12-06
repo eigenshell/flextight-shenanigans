@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 
-JOBS_CHEAPEST_FIRST="format hygiene lint model sanitize pytest page pico"
+JOBS_CHEAPEST_FIRST="format hygiene lint model sanitize pytest browser page pico"
 CONTAINER_CAP="--memory=4g --memory-swap=4g --cpus=4"
 RUNNER=$(command -v forgejo-runner || echo "$HOME/.local/bin/forgejo-runner")
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 root=${1:-.}
-components="core posix api setup update app pico"
+components="core posix api setup update app pico browser"
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
 headers_of_scan_behaviour="sc_queue.h sc_scan.h sc_window.h"
@@ -22,12 +22,12 @@ components_includable_by() {
     core) echo core ;;
     api | setup | update) echo "$1 core" ;;
     app) echo "app core api setup update" ;;
-    posix | pico) echo "$1 core api setup update app" ;;
+    posix | pico | browser) echo "$1 core api setup update app" ;;
   esac
 }
-is_platform() { case $1 in posix | pico) return 0 ;; *) return 1 ;; esac; }
+is_platform() { case $1 in posix | pico | browser) return 0 ;; *) return 1 ;; esac; }
 may_include_libft_science() { case $1 in app | posix | pico) return 0 ;; *) return 1 ;; esac; }
-may_include_ftio_beyond_io_scsi() { case $1 in posix | pico) return 0 ;; *) return 1 ;; esac; }
+may_include_ftio_beyond_io_scsi() { case $1 in posix | pico | browser) return 0 ;; *) return 1 ;; esac; }
 names_sancho_libft_or_ftio_file() {
   [ -f "$1" ] || [ -f "../$1" ] || [ -f "../libft/$1" ] || [ -f "../ftio/$1" ] \
     && return 0
