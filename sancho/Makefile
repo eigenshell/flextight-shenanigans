@@ -216,7 +216,9 @@ CORE_TESTS = core/test/test_window core/test/test_ledger \
 	core/test/test_data core/test/test_lock
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
-APP_TESTS = app/test/test_outputs
+APP_TESTS = app/test/test_outputs app/test/test_scanner
+SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
+SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
 TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS)
 
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
@@ -350,6 +352,9 @@ test: $(TESTS) test-setup test-update contract fuzz-replay
 	./api/test/test_events
 	./api/test/test_caps
 	./app/test/test_outputs
+	rm -f $(SCANNER_HANDLE_LOG)
+	$(SCANNER_TEST_ENV) ./app/test/test_scanner
+	rm -f $(SCANNER_HANDLE_LOG)
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse
@@ -361,7 +366,7 @@ clean:
 	rm -rf build
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
-		$(SETUP_TESTS) $(PORTAL_PAGE) \
+		$(SCANNER_HANDLE_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) \
 		$(UPDATE_TESTS) $(APP_TESTS) $(FUZZ)
 
 FORCE:

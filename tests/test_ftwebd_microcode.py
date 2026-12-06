@@ -9,6 +9,8 @@ from test_ftwebd import (EventStream, binary,  # noqa: F401
                          sweep)
 
 SYNTHETIC = bytes((((i * 7 + 3) ^ (i >> 8)) & 0xff) for i in range(65536))
+NO_IMAGE_TO_UPLOAD = \
+    "no microcode to upload: none stored, no MICROCOD.3XX file"
 SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST = \
     "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4"
 STORED = {"sha256": SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST, "version": "synthetic (tests only)",
@@ -36,6 +38,10 @@ def state(s):
     return body
 
 
+def state_once(s, ok):
+    return s.wait_for(lambda: (lambda b: ok(b) and b)(state(s)))
+
+
 def state_once_upload_ends_asked_on_each_changed_microcode_event(s, ev):
     while True:
         ev.until(lambda e: e[1:] == ("changed", "microcode"))
@@ -50,8 +56,9 @@ def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
         SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST
     s = fake(binary, tmp_path, devs="loader-up")
     try:
-        assert state(s) == {"scanner": "loader", "stored": None,
-                            "state": "idle", "error": None}
+        assert state_once(s, lambda b: b["state"] == "failed") == {
+            "scanner": "loader", "stored": None, "state": "failed",
+            "error": NO_IMAGE_TO_UPLOAD}
         assert post(s, SYNTHETIC, token="")[0] == 401
         s.claim()
         assert post(s, SYNTHETIC[:-1]) == (400, {"error": "size",
@@ -80,10 +87,11 @@ def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
         s.close()
     s = fake(binary, tmp_path, devs="loader-up")
     try:
+        assert state_once(s, lambda b: b["scanner"] == "microcode") == {
+            "scanner": "microcode", "stored": STORED, "state": "idle",
+            "error": None}
         assert "microcode: the stored image" in s.output()
         assert "microcode running" in s.output()
-        assert state(s) == {"scanner": "microcode", "stored": STORED,
-                            "state": "idle", "error": None}
     finally:
         s.close()
 
@@ -95,8 +103,9 @@ def test_refused_during_a_job_and_a_bad_stored_file_unused_at_start(
     s = fake(binary, tmp_path)
     try:
         assert "is not on the known list: not used" in s.output()
-        assert state(s) == {"scanner": "microcode", "stored": None,
-                            "state": "idle", "error": None}
+        assert state_once(s, lambda b: b["scanner"] == "microcode") == {
+            "scanner": "microcode", "stored": None, "state": "idle",
+            "error": None}
         s.claim()
         page = controller_stream_keeping_the_session_alive(s)
         tid = s.add(sweep())
@@ -115,6 +124,7 @@ def test_no_scanner_stores_the_image_and_says_why_the_try_failed(
         binary, tmp_path):
     s = fake(binary, tmp_path, devs="none")
     try:
+        s.wait_for(lambda: "no scanner yet" in s.output())
         assert state(s)["scanner"] == "none"
         s.claim()
         assert post(s, SYNTHETIC) == (202, {"stored": STORED,

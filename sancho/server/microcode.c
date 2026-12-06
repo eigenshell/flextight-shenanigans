@@ -2,6 +2,7 @@
 #include "microcode.h"
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -11,8 +12,11 @@
 #include <sys/stat.h>
 
 #include "ft_microcode.h"
+#include "ft_upload.h"
 #include "http.h"
+#include "io_host.h"
 #include "sc_body.h"
+#include "sc_scanner.h"
 #include "sc_thread.h"
 #include "task.h"
 
@@ -30,18 +34,27 @@
    2 * FIELD_JSON_CAPACITY_BYTES + \
    STORED_JSON_NAMES_AND_PUNCTUATION_BYTES)
 #define READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE (FT_MICROCODE_BYTES + 1)
+#define MESSAGE_CAPACITY_BYTES (IO_PATH_MAX + 512)
 
 static sc_lock g_state_lock;
 static char g_stored_path[STORED_PATH_CAPACITY_BYTES];
-static microcode_bring_up_function* g_bring_up_on_executor;
 static sc_queue* g_executor_queue;
 static sc_events* g_events_told_outside_state_lock;
 static bool g_is_stored;
 static const ft_microcode_entry* g_stored_entry;
-static microcode_scanner g_scanner_seen_at_last_open = MICROCODE_SCANNER_NONE;
-static microcode_upload g_last_upload = MICROCODE_IDLE;
-static char g_last_upload_error[MICROCODE_ERROR_CAPACITY_BYTES];
+static sc_scanner_seen g_scanner_seen_at_last_open = SC_SCANNER_SEEN_NONE;
+static sc_scanner_upload g_last_upload = SC_SCANNER_UPLOAD_IDLE;
+static char g_last_upload_error[SC_SCANNER_REASON_BYTES];
 static bool g_is_a_post_storing_its_file;
+
+typedef struct image_source {
+  const char* microcode_path_or_null;
+  sc_message_target message;
+  uint8_t* lent_image_or_null;
+  bool is_refusal_said_already;
+} image_source;
+
+static image_source g_image_source;
 
 #ifdef FTWEBD_FAKE
 static const ft_microcode_entry SYNTHETIC_TEST_IMAGE_LIST[] = {
@@ -64,12 +77,9 @@ static ft_microcode_match check_against_known_lists(const uint8_t* image,
   return match;
 }
 
-int32_t microcode_init(const char* state_dir,
-                       microcode_bring_up_function* bring_up_on_executor,
-                       sc_queue* queue, sc_events* events_told_of_each_change) {
-  sc_lock_init(&g_state_lock, "microcode state",
-               SC_LOCK_MAY_NEST_UNDER_SCANNER);
-  g_bring_up_on_executor = bring_up_on_executor;
+int32_t microcode_init(const char* state_dir, sc_queue* queue,
+                       sc_events* events_told_of_each_change) {
+  sc_lock_init(&g_state_lock, "microcode state", SC_LOCK_HELD_ALONE);
   g_executor_queue = queue;
   g_events_told_outside_state_lock = events_told_of_each_change;
   int written = snprintf(g_stored_path, sizeof g_stored_path, "%s/%s",
@@ -125,7 +135,7 @@ int32_t microcode_init(const char* state_dir,
   return 0;
 }
 
-bool microcode_copy_stored(uint8_t image[FT_MICROCODE_BYTES]) {
+static bool copy_stored_image(uint8_t image[FT_MICROCODE_BYTES]) {
   sc_lock_take(&g_state_lock);
   bool is_stored = g_is_stored;
   sc_lock_give(&g_state_lock);
@@ -147,7 +157,8 @@ static void tell_page_microcode_changed(void) {
   }
 }
 
-void microcode_note_scanner(microcode_scanner seen_at_open) {
+static void note_seen(void* context, sc_scanner_seen seen_at_open) {
+  (void)context;
   sc_lock_take(&g_state_lock);
   bool is_new = g_scanner_seen_at_last_open != seen_at_open;
   g_scanner_seen_at_last_open = seen_at_open;
@@ -155,22 +166,138 @@ void microcode_note_scanner(microcode_scanner seen_at_open) {
   if(is_new) tell_page_microcode_changed();
 }
 
-static void set_upload_under_state_lock(microcode_upload state,
+static void set_upload_under_state_lock(sc_scanner_upload state,
                                         const char* error_when_failed_or_null) {
   g_last_upload = state;
   g_last_upload_error[0] = '\0';
-  if(state == MICROCODE_FAILED && error_when_failed_or_null != NULL) {
+  if(state == SC_SCANNER_UPLOAD_FAILED && error_when_failed_or_null != NULL) {
     snprintf(g_last_upload_error, sizeof g_last_upload_error, "%s",
              error_when_failed_or_null);
   }
 }
 
-void microcode_note_upload(microcode_upload state,
-                           const char* error_when_failed_or_null) {
+static void note_upload(void* context, sc_scanner_upload state,
+                        const char* error_when_failed_or_null) {
+  (void)context;
   sc_lock_take(&g_state_lock);
   set_upload_under_state_lock(state, error_when_failed_or_null);
   sc_lock_give(&g_state_lock);
   tell_page_microcode_changed();
+}
+
+static void say_arguments(const char* format, va_list arguments) {
+  const sc_message_target* message = &g_image_source.message;
+  if(message->function == NULL) return;
+  char text[MESSAGE_CAPACITY_BYTES];
+  vsnprintf(text, sizeof text, format, arguments);
+  message->function(message->context, SC_MESSAGE_ERROR, text);
+}
+
+static void say(const char* format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  say_arguments(format, arguments);
+  va_end(arguments);
+}
+
+static void say_refusal_once_in_a_row(const char* format, ...) {
+  if(g_image_source.is_refusal_said_already) return;
+  va_list arguments;
+  va_start(arguments, format);
+  say_arguments(format, arguments);
+  va_end(arguments);
+}
+
+static int32_t find_first_openable_microcode_path(
+  char path[FT_UPLOAD_PATH_BYTES]) {
+  static char candidates[2][FT_UPLOAD_PATH_BYTES];
+  char exe[IO_PATH_MAX + 1];
+  io_own_exe_path(exe);
+  uint32_t count = ft_find_microcode_paths(
+    g_image_source.microcode_path_or_null, exe, candidates);
+  for(uint32_t index = 0; index < count; index++) {
+    FILE* file = fopen(candidates[index], "rb");
+    if(file == NULL) continue;
+    fclose(file);
+    memcpy(path, candidates[index], FT_UPLOAD_PATH_BYTES);
+    return 0;
+  }
+  say_refusal_once_in_a_row("ftwebd: no microcode file. Tried:\n");
+  for(uint32_t index = 0; index < count; index++) {
+    say_refusal_once_in_a_row("  %s\n", candidates[index]);
+  }
+  say_refusal_once_in_a_row(
+    "Pick %s on the page, put it beside ftwebd or give --microcode PATH.\n",
+    FT_MICROCODE_FILE);
+  return -1;
+}
+
+static int32_t read_microcode_file_checking_size_only(
+  uint8_t image[FT_MICROCODE_BYTES]) {
+  char path[FT_UPLOAD_PATH_BYTES];
+  if(find_first_openable_microcode_path(path) != 0) return -1;
+  FILE* file = fopen(path, "rb");
+  if(file == NULL) {
+    say_refusal_once_in_a_row("%s: %s\n", path, strerror(errno));
+    return -1;
+  }
+  size_t length = fread(image, 1, FT_MICROCODE_BYTES, file);
+  int byte_past_the_image = fgetc(file);
+  fclose(file);
+  if(length != FT_MICROCODE_BYTES || byte_past_the_image != EOF) {
+    say_refusal_once_in_a_row("%s is not %d bytes (MICROCOD.3XX)\n", path,
+                              FT_MICROCODE_BYTES);
+    return -1;
+  }
+  say("ftwebd: microcode %s\n", path);
+  return 0;
+}
+
+static const uint8_t* borrow_stored_image_else_file(
+  void* context, char reason[SC_SCANNER_REASON_BYTES]) {
+  (void)context;
+  uint8_t* image = malloc(FT_MICROCODE_BYTES);
+  if(image == NULL) {
+    snprintf(reason, SC_SCANNER_REASON_BYTES,
+             "no microcode to upload: out of memory");
+    return NULL;
+  }
+  if(copy_stored_image(image)) {
+    say("ftwebd: microcode: the stored image\n");
+  } else if(read_microcode_file_checking_size_only(image) != 0) {
+    free(image);
+    g_image_source.is_refusal_said_already = true;
+    snprintf(reason, SC_SCANNER_REASON_BYTES,
+             "no microcode to upload: none stored, no MICROCOD.3XX file");
+    return NULL;
+  }
+  g_image_source.is_refusal_said_already = false;
+  g_image_source.lent_image_or_null = image;
+  return image;
+}
+
+static void give_back_image(void* context, const uint8_t* image) {
+  (void)context;
+  (void)image;
+  free(g_image_source.lent_image_or_null);
+  g_image_source.lent_image_or_null = NULL;
+}
+
+sc_scanner_image microcode_image(
+  const char* microcode_path_or_null_outliving_the_run,
+  sc_message_target message) {
+  memset(&g_image_source, 0, sizeof g_image_source);
+  g_image_source.microcode_path_or_null =
+    microcode_path_or_null_outliving_the_run;
+  g_image_source.message = message;
+  sc_scanner_image image = {NULL, borrow_stored_image_else_file,
+                            give_back_image};
+  return image;
+}
+
+sc_scanner_watcher microcode_watcher(void) {
+  sc_scanner_watcher watcher = {NULL, note_seen, note_upload};
+  return watcher;
 }
 
 static void write_stored_object_json(const ft_microcode_entry* entry, char* out,
@@ -186,20 +313,20 @@ void microcode_get(sc_api_reply* reply) {
   static const char* SCANNERS[] = {"none", "loader", "microcode"};
   static const char* STATES[] = {"idle", "uploading", "failed"};
   char stored[STORED_JSON_CAPACITY_BYTES];
-  char error[JSON_ESCAPED_CAPACITY_BYTES(MICROCODE_ERROR_CAPACITY_BYTES)];
+  char error[JSON_ESCAPED_CAPACITY_BYTES(SC_SCANNER_REASON_BYTES)];
   sc_lock_take(&g_state_lock);
   if(g_is_stored) {
     write_stored_object_json(g_stored_entry, stored, sizeof stored);
   } else {
     snprintf(stored, sizeof stored, "null");
   }
-  if(g_last_upload == MICROCODE_FAILED) {
+  if(g_last_upload == SC_SCANNER_UPLOAD_FAILED) {
     sc_body_write_string(g_last_upload_error, error, sizeof error);
   } else {
     snprintf(error, sizeof error, "null");
   }
-  microcode_scanner scanner = g_scanner_seen_at_last_open;
-  microcode_upload upload = g_last_upload;
+  sc_scanner_seen scanner = g_scanner_seen_at_last_open;
+  sc_scanner_upload upload = g_last_upload;
   sc_lock_give(&g_state_lock);
   sc_api_reply_json(reply, 200,
                     "{\"scanner\":\"%s\",\"stored\":%s,\"state\":\"%s\","
@@ -209,14 +336,13 @@ void microcode_get(sc_api_reply* reply) {
 
 static void bring_up_job_on_executor(void* context) {
   (void)context;
-  char reason[MICROCODE_ERROR_CAPACITY_BYTES] = "";
-  int32_t answer = -1;
-  if(g_bring_up_on_executor != NULL) answer = g_bring_up_on_executor(reason);
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  int32_t answer = sc_scanner_bring_up(reason);
   sc_lock_take(&g_state_lock);
   if(answer == 0) {
-    set_upload_under_state_lock(MICROCODE_IDLE, NULL);
+    set_upload_under_state_lock(SC_SCANNER_UPLOAD_IDLE, NULL);
   } else {
-    set_upload_under_state_lock(MICROCODE_FAILED,
+    set_upload_under_state_lock(SC_SCANNER_UPLOAD_FAILED,
                                 reason[0] != '\0' ? reason : "not uploaded");
   }
   sc_lock_give(&g_state_lock);
@@ -241,7 +367,7 @@ void microcode_post(sc_api_reply* reply, const char* body, size_t length_bytes,
   }
 
   sc_lock_take(&g_state_lock);
-  bool is_uploading = g_last_upload == MICROCODE_UPLOADING;
+  bool is_uploading = g_last_upload == SC_SCANNER_UPLOAD_RUNNING;
   bool is_busy = has_job_read_before_the_call ||
                  is_uploading ||
                  g_is_a_post_storing_its_file;
@@ -267,9 +393,9 @@ void microcode_post(sc_api_reply* reply, const char* body, size_t length_bytes,
   sc_lock_take(&g_state_lock);
   g_stored_entry = match.entry;
   g_is_stored = true;
-  bool is_upload_asked =
-    g_scanner_seen_at_last_open != MICROCODE_SCANNER_RUNNING;
-  if(is_upload_asked) set_upload_under_state_lock(MICROCODE_UPLOADING, NULL);
+  bool is_upload_asked = g_scanner_seen_at_last_open != SC_SCANNER_SEEN_RUNNING;
+  if(is_upload_asked)
+    set_upload_under_state_lock(SC_SCANNER_UPLOAD_RUNNING, NULL);
   g_is_a_post_storing_its_file = false;
   sc_lock_give(&g_state_lock);
   tell_page_microcode_changed();
@@ -278,7 +404,7 @@ void microcode_post(sc_api_reply* reply, const char* body, size_t length_bytes,
   if(is_upload_asked &&
      sc_queue_post_job(g_executor_queue, bring_up_job_on_executor, NULL) ==
        false)
-    microcode_note_upload(MICROCODE_FAILED, "cannot start the upload");
+    note_upload(NULL, SC_SCANNER_UPLOAD_FAILED, "cannot start the upload");
   char stored[STORED_JSON_CAPACITY_BYTES];
   write_stored_object_json(match.entry, stored, sizeof stored);
   sc_api_reply_json(reply, 202, "{\"stored\":%s,\"uploading\":%s}", stored,

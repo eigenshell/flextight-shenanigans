@@ -7,20 +7,17 @@
 #include <string.h>
 
 #include "ft_microcode.h"
-#include "io_scsi.h"
 #include "sancho.h"
 #include "sc_api_reply.h"
 #include "sc_body.h"
 #include "sc_events.h"
-#include "sc_firmware.h"
 #include "sc_microcode_store.h"
-#include "sc_motion.h"
 #include "sc_pico_flash.h"
 #include "sc_pico_scanner.h"
 #include "sc_queue.h"
 #include "sc_record.h"
+#include "sc_scanner.h"
 #include "sc_thread.h"
-#include "sc_window.h"
 #include "test/ftest.h"
 
 #define STEPS_MAX 8
@@ -28,8 +25,9 @@
 
 typedef enum {
   STEP_RECORD_LOCATED,
+  STEP_SCANNER_MADE,
   STEP_QUEUE_MADE,
-  STEP_JOB_POSTED,
+  STEP_FIRST_OPEN_POSTED,
   STEP_QUEUE_STARTED
 } start_step;
 
@@ -37,7 +35,8 @@ static start_step steps[STEPS_MAX];
 static uint32_t step_count;
 static bool is_image_stored;
 static bool is_scanner_in_queue_config;
-static sc_queue_job_function* posted_job;
+static bool is_first_open_posted;
+static sc_scanner_config scanner_config;
 static char reply_text[REPLY_TEXT_BYTES];
 static uint8_t stored_image[FT_MICROCODE_BYTES];
 
@@ -93,9 +92,8 @@ void sc_queue_init(sc_queue* queue, const sc_queue_config* config) {
 bool sc_queue_post_job(sc_queue* queue, sc_queue_job_function* function,
                        void* context) {
   (void)queue;
+  (void)function;
   (void)context;
-  posted_job = function;
-  note_step(STEP_JOB_POSTED);
   return true;
 }
 
@@ -142,44 +140,6 @@ uint64_t sc_events_changed(sc_events* events, sc_events_part part) {
   return 0;
 }
 
-bool ft_is_loader(const uint8_t* inquiry_data, size_t inquiry_length_bytes) {
-  (void)inquiry_data;
-  (void)inquiry_length_bytes;
-  return false;
-}
-
-void io_close_scanner(io_scanner_handle device) { (void)device; }
-
-scanner_info sc_find_and_open_scanner(
-  sc_connect_mode mode, sc_inquiry_report* report_or_null,
-  const sc_message_target* told_unopenable_candidates_or_null) {
-  (void)mode;
-  (void)report_or_null;
-  (void)told_unopenable_candidates_or_null;
-  scanner_info info;
-  memset(&info, 0, sizeof info);
-  info.device_handle = IO_NO_SCANNER;
-  return info;
-}
-
-int32_t sc_copy_kept_inquiry(uint8_t response_out[SC_KEPT_INQUIRY_LENGTH]) {
-  (void)response_out;
-  return 0;
-}
-
-sc_upload_result sc_upload_microcode(io_scanner_handle* scanner_reopened,
-                                     const uint8_t* image_or_null,
-                                     size_t length,
-                                     const sc_message_target* message_or_null,
-                                     sc_inquiry_report* report) {
-  (void)scanner_reopened;
-  (void)image_or_null;
-  (void)length;
-  (void)message_or_null;
-  (void)report;
-  return SC_UPLOAD_FAILED;
-}
-
 sc_microcode_saved sc_microcode_store_save(const sc_flash* flash,
                                            const uint8_t* image,
                                            uint32_t length,
@@ -195,36 +155,61 @@ sc_microcode_saved sc_microcode_store_save(const sc_flash* flash,
   return SC_MICROCODE_SAVE_FAILED;
 }
 
-int32_t sc_park(io_scanner_handle scanner, const sc_message_target* message) {
-  (void)scanner;
+static sc_window_outcome scan_window(void* context, const sc_window* window,
+                                     int64_t keep_lines, uint32_t hold_ms,
+                                     const sc_task_context* task,
+                                     sc_scan_result* result) {
+  (void)context;
+  (void)window;
+  (void)keep_lines;
+  (void)hold_ms;
+  (void)task;
+  (void)result;
+  return SC_WINDOW_FAILED;
+}
+
+static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
+                                      uint32_t hold_ms,
+                                      const sc_task_context* task,
+                                      sc_scan_result* result) {
+  (void)context;
+  (void)keep_lines;
+  (void)hold_ms;
+  (void)task;
+  (void)result;
+  return SC_WINDOW_FAILED;
+}
+
+static int32_t park(void* context, const sc_message_target* message) {
+  (void)context;
   (void)message;
   return 0;
 }
 
-sc_window_outcome sc_scan_window(io_scanner_handle scanner,
-                                 const sc_window* window, int64_t keep_lines,
-                                 uint32_t hold_ms,
-                                 const sc_task_context* context,
-                                 sc_scan_result* result) {
-  (void)scanner;
-  (void)window;
-  (void)keep_lines;
-  (void)hold_ms;
-  (void)context;
-  (void)result;
-  return SC_WINDOW_FAILED;
+void sc_scanner_init(const sc_scanner_config* config_outliving_the_run) {
+  scanner_config = *config_outliving_the_run;
+  note_step(STEP_SCANNER_MADE);
 }
 
-sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
-                                  uint32_t hold_ms,
-                                  const sc_task_context* context,
-                                  sc_scan_result* result) {
-  (void)scanner;
-  (void)keep_lines;
-  (void)hold_ms;
-  (void)context;
-  (void)result;
-  return SC_WINDOW_FAILED;
+sc_queue_scanner sc_scanner_for_queue(void) {
+  sc_queue_scanner scanner;
+  memset(&scanner, 0, sizeof scanner);
+  scanner.scan_window = scan_window;
+  scanner.scan_preview = scan_preview;
+  scanner.park = park;
+  return scanner;
+}
+
+bool sc_scanner_post_first_open(sc_queue* queue) {
+  (void)queue;
+  is_first_open_posted = true;
+  note_step(STEP_FIRST_OPEN_POSTED);
+  return true;
+}
+
+int32_t sc_scanner_bring_up(char reason[SC_SCANNER_REASON_BYTES]) {
+  (void)reason;
+  return 0;
 }
 
 static void start_once(bool is_stored) {
@@ -234,7 +219,8 @@ static void start_once(bool is_stored) {
   data_partition.sector_multiple_region_bytes = 1u << 20;
   is_image_stored = is_stored;
   step_count = 0;
-  posted_job = NULL;
+  is_first_open_posted = false;
+  memset(&scanner_config, 0, sizeof scanner_config);
   sc_message_target message;
   memset(&message, 0, sizeof message);
   sc_queue_config config;
@@ -250,15 +236,25 @@ static void get_microcode_state(void) {
   sc_pico_scanner_get_microcode(&reply);
 }
 
+static const uint8_t* borrow_the_image(void) {
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  const sc_scanner_image* image = &scanner_config.image;
+  const uint8_t* lent = image->borrow_or_null(image->context, reason);
+  CHECK(reason[0] == '\0');
+  if(lent != NULL) image->give_back(image->context, lent);
+  return lent;
+}
+
 static void test_the_first_open_is_posted_after_the_stored_image_is_found(
   void) {
   start_once(true);
-  CHECK(step_count == 4);
+  CHECK(step_count == 5);
   CHECK(steps[0] == STEP_RECORD_LOCATED);
-  CHECK(steps[1] == STEP_QUEUE_MADE);
-  CHECK(steps[2] == STEP_JOB_POSTED);
-  CHECK(steps[3] == STEP_QUEUE_STARTED);
-  CHECK(posted_job != NULL);
+  CHECK(steps[1] == STEP_SCANNER_MADE);
+  CHECK(steps[2] == STEP_QUEUE_MADE);
+  CHECK(steps[3] == STEP_FIRST_OPEN_POSTED);
+  CHECK(steps[4] == STEP_QUEUE_STARTED);
+  CHECK(is_first_open_posted);
   CHECK(is_scanner_in_queue_config);
   get_microcode_state();
   CHECK(strstr(reply_text, "\"version\":\"3.0.test\"") != NULL);
@@ -266,16 +262,42 @@ static void test_the_first_open_is_posted_after_the_stored_image_is_found(
 
 static void test_with_no_stored_image_the_first_open_is_still_posted(void) {
   start_once(false);
-  CHECK(step_count == 4);
+  CHECK(step_count == 5);
   CHECK(steps[0] == STEP_RECORD_LOCATED);
-  CHECK(steps[2] == STEP_JOB_POSTED);
-  CHECK(posted_job != NULL);
+  CHECK(steps[3] == STEP_FIRST_OPEN_POSTED);
+  CHECK(is_first_open_posted);
   get_microcode_state();
   CHECK(strstr(reply_text, "\"stored\":null") != NULL);
+}
+
+static void test_the_scanner_borrows_the_checked_stored_image_in_flash(void) {
+  start_once(true);
+  CHECK(borrow_the_image() == stored_image);
+  start_once(false);
+  CHECK(borrow_the_image() == NULL);
+}
+
+static void test_what_the_scanner_notes_is_what_the_page_reads(void) {
+  start_once(false);
+  const sc_scanner_watcher* watcher = &scanner_config.watcher;
+  watcher->note_seen(watcher->context, SC_SCANNER_SEEN_LOADER);
+  watcher->note_upload(watcher->context, SC_SCANNER_UPLOAD_FAILED,
+                       "no scanner answered");
+  get_microcode_state();
+  CHECK(strstr(reply_text, "\"scanner\":\"loader\"") != NULL);
+  CHECK(strstr(reply_text, "\"state\":\"failed\"") != NULL);
+  CHECK(strstr(reply_text, "\"error\":\"no scanner answered\"") != NULL);
+  watcher->note_seen(watcher->context, SC_SCANNER_SEEN_RUNNING);
+  watcher->note_upload(watcher->context, SC_SCANNER_UPLOAD_IDLE, NULL);
+  get_microcode_state();
+  CHECK(strstr(reply_text, "\"scanner\":\"microcode\"") != NULL);
+  CHECK(strstr(reply_text, "\"state\":\"idle\",\"error\":null") != NULL);
 }
 
 int main(void) {
   test_the_first_open_is_posted_after_the_stored_image_is_found();
   test_with_no_stored_image_the_first_open_is_still_posted();
+  test_the_scanner_borrows_the_checked_stored_image_in_flash();
+  test_what_the_scanner_notes_is_what_the_page_reads();
   return TEST_DONE();
 }

@@ -20,10 +20,12 @@ THREAD_SOURCES = test_thread_pico.c ../sc_thread_pico.c
 THREAD_HEADERS = ../../core/sc_thread.h ../sc_pico_flash.h ../sc_pico_runtime.h \
 	../../../libft/test/ftest.h $(wildcard sdk/*/*.h)
 SCANNER_INC = -DSC_THREAD_PICO -Isdk -I.. -I../../core -I../../api \
-	-I../../setup -I../../../ftio -I../../../libft -I../../../libft/core
+	-I../../setup -I../../app -I../../../ftio -I../../../libft \
+	-I../../../libft/core
 SCANNER_SOURCES = test_scanner_start.c ../sc_pico_scanner.c
 SCANNER_HEADERS = ../sc_pico_scanner.h ../sc_pico_flash.h \
-	../../core/sc_queue.h ../../../libft/test/ftest.h $(wildcard sdk/*/*.h)
+	../../core/sc_queue.h ../../app/sc_scanner.h \
+	../../../libft/test/ftest.h $(wildcard sdk/*/*.h)
 LWIP = $(PICO_SDK_PATH)/lib/lwip/src
 DHCP_INC = -Ilwip -I$(LWIP)/include -I.. -I../../setup -I../../core \
 	-I../../../libft

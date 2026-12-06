@@ -40,8 +40,8 @@
 #include "sc_ledger.h"
 #include "sc_outputs.h"
 #include "sc_queue.h"
+#include "sc_scanner.h"
 #include "sc_ws.h"
-#include "scanner.h"
 #include "task.h"
 #include "tls.h"
 #ifdef FTWEBD_FAKE
@@ -341,7 +341,7 @@ static void stop_and_exit(const running_ftwebd* running) {
   int32_t parked = sc_queue_stop(running->queue);
   focusmap_flush(running->focusmap);
   sc_events_stop(running->events);
-  scanner_close();
+  sc_scanner_close();
   fprintf(stderr, "ftwebd: stopped%s\n",
           parked == 0 ? "" : " (the park failed)");
   fflush(stdout);
@@ -421,28 +421,30 @@ static int32_t start_modules(const ftwebd_options* options) {
     fprintf(stderr, "ftwebd: cannot create %s (--state-dir)\n", g_state_dir);
     return -1;
   }
-  if(microcode_init(g_state_dir, scanner_bring_up, &g_queue, &g_events) != 0)
-    return -1;
+  if(microcode_init(g_state_dir, &g_queue, &g_events) != 0) return -1;
 
-  scanner_config scanner;
-  scanner.microcode_path_or_null = options->microcode_or_null;
+  static sc_scanner_config scanner;
+  memset(&scanner, 0, sizeof scanner);
   scanner.message = sc_outputs_message_target();
-  scanner_init(&scanner);
-  if(scanner_open() != 0)
-    fprintf(stderr, "ftwebd: no scanner yet; each task tries again\n");
+  scanner.image =
+    microcode_image(options->microcode_or_null, sc_outputs_message_target());
+  scanner.watcher = microcode_watcher();
+  sc_scanner_init(&scanner);
 
   sc_queue_config config;
   memset(&config, 0, sizeof config);
   config.lens = &g_lens;
   config.lamp = QUEUE_SCAN_LAMP_LEVEL;
-  config.first_hold_ms = scanner_first_hold_ms();
+  config.first_hold_ms = SC_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
   config.outputs = sc_outputs_for_queue();
-  config.scanner = scanner_for_queue();
+  config.scanner = sc_scanner_for_queue();
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = control_clock;
   config.message = sc_outputs_message_target();
   config.changed = loop_wake_hook;
   sc_queue_init(&g_queue, &config);
+  if(sc_scanner_post_first_open(&g_queue) == false)
+    fprintf(stderr, "ftwebd: cannot post the scanner's first open\n");
   sc_data_watch(sc_outputs_data_ring(), control_clock, stop_task_nobody_reads,
                 NULL);
 #ifdef FTWEBD_FAKE

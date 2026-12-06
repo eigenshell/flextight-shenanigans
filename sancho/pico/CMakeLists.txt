@@ -127,6 +127,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/setup/sc_record.c
   ${SANCHO_DIR}/setup/sc_microcode_store.c
   ${SANCHO_DIR}/app/sc_outputs.c
+  ${SANCHO_DIR}/app/sc_scanner.c
 )
 set(LIBFT_DIR "${SANCHO_DIR}/../libft")
 set(SERVER_LIBFT_SOURCES

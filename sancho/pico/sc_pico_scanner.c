@@ -1,30 +1,24 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "sc_pico_scanner.h"
 
-#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "ft_microcode.h"
-#include "ft_upload.h"
-#include "io_scsi.h"
 #include "sancho.h"
 #include "sc_api_reply.h"
 #include "sc_body.h"
-#include "sc_firmware.h"
 #include "sc_flash.h"
 #include "sc_microcode_store.h"
-#include "sc_motion.h"
 #include "sc_pico_flash.h"
 #include "sc_queue.h"
 #include "sc_record.h"
+#include "sc_scanner.h"
 #include "sc_thread.h"
-#include "sc_window.h"
 
-#define MESSAGE_CAPACITY 512
-#define ERROR_MAX 200
+#define ERROR_MAX SC_SCANNER_REASON_BYTES
 #define JSON_ESCAPED_BYTES_PER_BYTE 6
 #define JSON_QUOTES_AND_NUL_BYTES 3
 #define ESCAPED_MAX(bytes) \
@@ -32,37 +26,21 @@
 #define FIELD_JSON_MAX ESCAPED_MAX(100)
 #define STORED_JSON_MAX (FT_SHA256_HEX_BYTES + 2 * FIELD_JSON_MAX + 64)
 
-typedef enum { SCANNER_NONE, SCANNER_LOADER, SCANNER_RUNNING } seen_scanner;
-
-typedef enum { UPLOAD_IDLE, UPLOAD_UPLOADING, UPLOAD_FAILED } upload_state;
-
-typedef enum { OPENED, NOT_ANSWERED, UPLOAD_REFUSED } open_state;
-
-typedef struct executor_only_state {
-  io_scanner_handle scanner;
-  bool is_lost;
-  bool is_cold;
-  bool is_quiet;
-  open_state last_open;
-  char reason[ERROR_MAX];
-} executor_only_state;
-
 typedef struct shared_under_lock_state {
   sc_lock lock;
   const ft_microcode_entry* entry;
   bool is_stored;
   bool is_posting;
-  seen_scanner scanner;
-  upload_state upload;
+  sc_scanner_seen scanner;
+  sc_scanner_upload upload;
   char error[ERROR_MAX];
 } shared_under_lock_state;
 
 static struct {
   const sc_flash* data;
-  sc_message_target message;
   sc_queue* queue;
   sc_events* events_told_outside_lock;
-  executor_only_state executor;
+  sc_scanner_config scanner_config;
   shared_under_lock_state shared;
 } S;
 
@@ -93,7 +71,8 @@ static void tell_page_microcode_changed(void) {
   }
 }
 
-static void note_scanner(seen_scanner seen) {
+static void note_scanner(void* context, sc_scanner_seen seen) {
+  (void)context;
   sc_lock_take(&S.shared.lock);
   bool is_new = S.shared.scanner != seen;
   S.shared.scanner = seen;
@@ -101,228 +80,66 @@ static void note_scanner(seen_scanner seen) {
   if(is_new) tell_page_microcode_changed();
 }
 
-static void set_upload_with_lock_held(upload_state state, const char* error) {
+static void set_upload_with_lock_held(sc_scanner_upload state,
+                                      const char* error) {
   S.shared.upload = state;
   S.shared.error[0] = '\0';
-  if(state == UPLOAD_FAILED && error != NULL)
+  if(state == SC_SCANNER_UPLOAD_FAILED && error != NULL)
     snprintf(S.shared.error, sizeof S.shared.error, "%s", error);
 }
 
-static void note_upload(upload_state state, const char* error) {
+static void note_upload(void* context, sc_scanner_upload state,
+                        const char* error) {
+  (void)context;
   sc_lock_take(&S.shared.lock);
   set_upload_with_lock_held(state, error);
   sc_lock_give(&S.shared.lock);
   tell_page_microcode_changed();
 }
 
-static const sc_message_target* words(void) {
-  return S.executor.is_quiet ? NULL : &S.message;
-}
-
-static void say(const char* format, ...) {
-  if(S.message.function == NULL || S.executor.is_quiet) return;
-  char text[MESSAGE_CAPACITY];
-  va_list arguments;
-  va_start(arguments, format);
-  vsnprintf(text, sizeof text, format, arguments);
-  va_end(arguments);
-  S.message.function(S.message.context, SC_MESSAGE_ERROR, text);
-}
-
-static void keep_reason(const char* reason) {
-  snprintf(S.executor.reason, sizeof S.executor.reason, "%s", reason);
-}
-
-static void fail_upload(const char* reason) {
-  keep_reason(reason);
-  note_upload(UPLOAD_FAILED, reason);
-}
-
-static int32_t upload_microcode(void) {
-  say(
-    "the scanner is in its loader (after a power-up): uploading "
-    "its microcode\n");
-  const uint8_t* image = find_checked_stored_image(NULL);
-  if(image == NULL) {
-    keep_reason(
-      "no microcode to upload: none stored (pick MICROCOD.3XX on "
-      "the page)");
-    note_upload(UPLOAD_FAILED, S.executor.reason);
-    return -1;
-  }
-  note_upload(UPLOAD_UPLOADING, NULL);
-  sc_upload_result result = sc_upload_microcode(
-    &S.executor.scanner, image, FT_MICROCODE_BYTES, words(), NULL);
-  switch(result) {
-    case SC_UPLOAD_DONE:
-      say("microcode running\n");
-      note_upload(UPLOAD_IDLE, NULL);
-      return 0;
-    case SC_UPLOAD_FAILED:
-    case SC_UPLOAD_BAD_IMAGE_NOTHING_SENT:
-      say("the microcode upload failed\n");
-      fail_upload("the microcode upload failed");
-      return -1;
-    case SC_UPLOAD_NO_MICROCODE_ANSWER:
-      say(
-        "the microcode did not answer within 30 s of the upload. "
-        "Power the scanner off (>= 10 s) and on.\n");
-      fail_upload(
-        "the microcode did not answer within 30 s of the upload: "
-        "power the scanner off (10 s or more) and on");
-      return -1;
-  }
-  fail_upload("the microcode upload failed");
-  return -1;
-}
-
-static void close_scanner(void) {
-  if(S.executor.scanner != IO_NO_SCANNER) io_close_scanner(S.executor.scanner);
-  S.executor.scanner = IO_NO_SCANNER;
-}
-
-static int32_t reopen_uploading_to_a_loader(void) {
-  close_scanner();
-  S.executor.is_quiet = S.executor.last_open == NOT_ANSWERED;
-  S.executor.scanner =
-    sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, words()).device_handle;
-  if(S.executor.scanner == IO_NO_SCANNER) {
-    say("no scanner answered\n");
-    S.executor.is_quiet = false;
-    S.executor.last_open = NOT_ANSWERED;
-    keep_reason("no scanner answered");
-    note_scanner(SCANNER_NONE);
-    return -1;
-  }
-  S.executor.is_quiet = false;
-  if(S.executor.last_open == NOT_ANSWERED) {
-    say("a scanner answers again\n");
-  }
-  uint8_t inquiry[SC_KEPT_INQUIRY_LENGTH];
-  int32_t never_negative_inquiry_length = sc_copy_kept_inquiry(inquiry);
-  if(ft_is_loader(inquiry, (size_t)never_negative_inquiry_length)) {
-    note_scanner(SCANNER_LOADER);
-    S.executor.is_quiet = S.executor.last_open == UPLOAD_REFUSED;
-    int32_t uploaded = upload_microcode();
-    S.executor.is_quiet = false;
-    if(uploaded != 0) {
-      S.executor.last_open = UPLOAD_REFUSED;
-      return -1;
-    }
-    S.executor.is_cold = true;
-  }
-  note_scanner(SCANNER_RUNNING);
-  S.executor.last_open = OPENED;
-  S.executor.is_lost = false;
-  return 0;
-}
-
-static bool is_ready(void) {
-  if(S.executor.is_lost && reopen_uploading_to_a_loader() != 0) return false;
-  return true;
-}
-
-static uint32_t next_hold(uint32_t hold_ms) {
-  bool is_cold = S.executor.is_cold;
-  S.executor.is_cold = false;
-  if(is_cold && hold_ms < SC_PICO_SCANNER_COLD_LAMP_HOLD_AFTER_UPLOAD_MS)
-    return SC_PICO_SCANNER_COLD_LAMP_HOLD_AFTER_UPLOAD_MS;
-  return hold_ms;
-}
-
-static void note_outcome(sc_window_outcome outcome,
-                         const sc_task_context* task) {
-  bool is_aborted = task->abort_flag_or_null != NULL &&
-                    sc_atomic_flag_is_set(task->abort_flag_or_null);
-  if(outcome == SC_WINDOW_FAILED && is_aborted == false) {
-    S.executor.is_lost = true;
-  }
-}
-
-static sc_window_outcome scan_window(void* context, const sc_window* window,
-                                     int64_t keep_lines, uint32_t hold_ms,
-                                     const sc_task_context* task,
-                                     sc_scan_result* result) {
+static const uint8_t* borrow_checked_stored_image_or_null(
+  void* context, char reason[SC_SCANNER_REASON_BYTES]) {
   (void)context;
-  if(is_ready() == false) {
-    memset(result, 0, sizeof *result);
-    return SC_WINDOW_FAILED;
-  }
-  sc_window_outcome outcome = sc_scan_window(
-    S.executor.scanner, window, keep_lines, next_hold(hold_ms), task, result);
-  note_outcome(outcome, task);
-  return outcome;
+  (void)reason;
+  return find_checked_stored_image(NULL);
 }
 
-static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
-                                      uint32_t hold_ms,
-                                      const sc_task_context* task,
-                                      sc_scan_result* result) {
+static void leave_the_image_in_flash(void* context, const uint8_t* image) {
   (void)context;
-  if(is_ready() == false) {
-    memset(result, 0, sizeof *result);
-    return SC_WINDOW_FAILED;
-  }
-  sc_window_outcome outcome = sc_scan_preview(S.executor.scanner, keep_lines,
-                                              next_hold(hold_ms), task, result);
-  note_outcome(outcome, task);
-  return outcome;
+  (void)image;
 }
-
-static int32_t park(void* context, const sc_message_target* message) {
-  (void)context;
-  if(is_ready() == false) return -1;
-  int32_t answer = sc_park(S.executor.scanner, message);
-  if(answer != 0) S.executor.is_lost = true;
-  return answer;
-}
-
-static void first_open_job(void* context) {
-  (void)context;
-  if(reopen_uploading_to_a_loader() != 0) {
-    say("no scanner yet; each task tries again\n");
-  }
-}
-
-static void unmute_next_open_messages(void) { S.executor.last_open = OPENED; }
 
 static void bring_up_after_post_job(void* context) {
   (void)context;
-  int32_t answer = 0;
-  if(S.executor.is_lost) {
-    unmute_next_open_messages();
-    answer = reopen_uploading_to_a_loader();
-  }
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  int32_t answer = sc_scanner_bring_up(reason);
   sc_lock_take(&S.shared.lock);
   if(answer == 0) {
-    set_upload_with_lock_held(UPLOAD_IDLE, NULL);
+    set_upload_with_lock_held(SC_SCANNER_UPLOAD_IDLE, NULL);
   } else {
-    set_upload_with_lock_held(UPLOAD_FAILED, S.executor.reason[0] != '\0'
-                                               ? S.executor.reason
-                                               : "not uploaded");
+    set_upload_with_lock_held(SC_SCANNER_UPLOAD_FAILED,
+                              reason[0] != '\0' ? reason : "not uploaded");
   }
   sc_lock_give(&S.shared.lock);
   tell_page_microcode_changed();
 }
 
-static sc_queue_scanner get_scanner_for_queue(void) {
-  sc_queue_scanner scanner;
-  memset(&scanner, 0, sizeof scanner);
-  scanner.scan_window = scan_window;
-  scanner.scan_preview = scan_preview;
-  scanner.park = park;
-  return scanner;
+static sc_scanner_config make_scanner_config(sc_message_target message) {
+  sc_scanner_config config;
+  memset(&config, 0, sizeof config);
+  config.message = message;
+  config.image.borrow_or_null = borrow_checked_stored_image_or_null;
+  config.image.give_back = leave_the_image_in_flash;
+  config.watcher.note_seen = note_scanner;
+  config.watcher.note_upload = note_upload;
+  return config;
 }
 
-static void find_stored_image(const sc_flash* data, sc_message_target message,
+static void find_stored_image(const sc_flash* data,
                               sc_events* events_told_outside_lock) {
   memset(&S, 0, sizeof S);
   S.data = data;
-  S.message = message;
   S.events_told_outside_lock = events_told_outside_lock;
-  S.executor.scanner = IO_NO_SCANNER;
-  S.executor.is_lost = true;
-  S.executor.last_open = OPENED;
   sc_lock_init(&S.shared.lock, "microcode state", SC_LOCK_HELD_ALONE);
   const ft_microcode_entry* entry = NULL;
   if(find_checked_stored_image(&entry) != NULL) {
@@ -337,12 +154,14 @@ static void find_stored_image(const sc_flash* data, sc_message_target message,
 int32_t sc_pico_scanner_start(const sc_flash* data, sc_message_target message,
                               sc_events* events, sc_queue* queue,
                               const sc_queue_config* queue_config) {
-  find_stored_image(data, message, events);
+  find_stored_image(data, events);
+  S.scanner_config = make_scanner_config(message);
+  sc_scanner_init(&S.scanner_config);
   sc_queue_config config_with_scanner = *queue_config;
-  config_with_scanner.scanner = get_scanner_for_queue();
+  config_with_scanner.scanner = sc_scanner_for_queue();
   sc_queue_init(queue, &config_with_scanner);
   S.queue = queue;
-  if(sc_queue_post_job(queue, first_open_job, NULL) == false)
+  if(sc_scanner_post_first_open(queue) == false)
     printf("cannot post the scanner's first open\n");
   return sc_queue_start(queue);
 }
@@ -367,13 +186,13 @@ void sc_pico_scanner_get_microcode(sc_api_reply* reply) {
   } else {
     snprintf(stored, sizeof stored, "null");
   }
-  if(S.shared.upload == UPLOAD_FAILED) {
+  if(S.shared.upload == SC_SCANNER_UPLOAD_FAILED) {
     sc_body_write_string(S.shared.error, error, sizeof error);
   } else {
     snprintf(error, sizeof error, "null");
   }
-  seen_scanner scanner = S.shared.scanner;
-  upload_state upload = S.shared.upload;
+  sc_scanner_seen scanner = S.shared.scanner;
+  sc_scanner_upload upload = S.shared.upload;
   sc_lock_give(&S.shared.lock);
   sc_api_reply_json(reply, 200,
                     "{\"scanner\":\"%s\",\"stored\":%s,\"state\":\"%s\","
@@ -413,8 +232,9 @@ void sc_pico_scanner_store_pausing_core1_and_upload_microcode(
       return;
   }
   sc_lock_take(&S.shared.lock);
-  bool is_busy =
-    has_queue_job || S.shared.upload == UPLOAD_UPLOADING || S.shared.is_posting;
+  bool is_busy = has_queue_job ||
+                 S.shared.upload == SC_SCANNER_UPLOAD_RUNNING ||
+                 S.shared.is_posting;
   if(is_busy == false) S.shared.is_posting = true;
   sc_lock_give(&S.shared.lock);
   if(has_queue_job) {
@@ -436,15 +256,16 @@ void sc_pico_scanner_store_pausing_core1_and_upload_microcode(
   sc_lock_take(&S.shared.lock);
   S.shared.entry = match.entry;
   S.shared.is_stored = true;
-  bool is_upload_asked = S.shared.scanner != SCANNER_RUNNING;
-  if(is_upload_asked) set_upload_with_lock_held(UPLOAD_UPLOADING, NULL);
+  bool is_upload_asked = S.shared.scanner != SC_SCANNER_SEEN_RUNNING;
+  if(is_upload_asked)
+    set_upload_with_lock_held(SC_SCANNER_UPLOAD_RUNNING, NULL);
   S.shared.is_posting = false;
   sc_lock_give(&S.shared.lock);
   tell_page_microcode_changed();
   printf("microcode stored, %s\n", match.entry->version);
   if(is_upload_asked &&
      sc_queue_post_job(S.queue, bring_up_after_post_job, NULL) == false) {
-    note_upload(UPLOAD_FAILED, "cannot start the upload");
+    note_upload(NULL, SC_SCANNER_UPLOAD_FAILED, "cannot start the upload");
   }
   char stored[STORED_JSON_MAX];
   write_entry(match.entry, stored, sizeof stored);
