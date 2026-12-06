@@ -70,6 +70,13 @@ def test_the_format_job_pushes_its_fix_with_ci_push_token():
     assert 'push origin "HEAD:${GITHUB_REF#refs/heads/}"' in format_job
 
 
+def test_a_required_job_runs_every_pico_host_test_over_the_sdk():
+    assert "sanitize" in JOBS_BRANCH_PROTECTION_REQUIRES
+    sanitize_job = ci_job("sanitize")
+    sdk = sanitize_job.index("uses: ./.forgejo/actions/pico-sdk")
+    assert sdk < sanitize_job.index("run: make -C sancho/pico/test sanitize")
+
+
 def test_sanitize_spells_out_fortify_beside_asan_and_ubsan():
     sanitize_job = ci_job("sanitize")
     assert "-D_FORTIFY_SOURCE=3" in sanitize_job

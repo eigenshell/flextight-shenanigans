@@ -163,6 +163,8 @@ jobs:
           extra: cmake ninja-build python3 xz-utils
       - uses: ./.forgejo/actions/wasi-sdk
       - uses: ./.forgejo/actions/pico-sdk
+      - name: Pico host tests over the SDK's lwIP, plain (the required sanitize job runs them sanitized)
+        run: make -C sancho/pico/test test
       - name: The Pico's static RAM stays within its budget
         run: make -C sancho/server ram-budget
       - name: The page's ftweb.wasm the server image embeds, failing on any warning
@@ -208,6 +210,8 @@ jobs:
     steps:
       - uses: https://github.com/actions/checkout@v7
       - uses: ./.forgejo/actions/c-deps
+        with:
+          extra: cmake ninja-build python3 xz-utils
       - name: libft tests
         run: make -C libft test
       - name: ftio and ft tests
@@ -216,7 +220,11 @@ jobs:
         run: make -C sancho test
       - name: ftwebd's JSON tests
         run: make -C sancho/server test
-      - name: Pico host tests
+      - name: The pico-sdk for the Pico host tests, its tools built without the sanitizer flags
+        uses: ./.forgejo/actions/pico-sdk
+        env:
+          CFLAGS: ""
+      - name: Every Pico host test, the SDK's lwIP ones included, in a job branch protection requires
         run: make -C sancho/pico/test sanitize
       - name: the engine's modules (the page's logic in C)
         run: make -C quixote/engine test

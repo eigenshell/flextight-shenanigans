@@ -14,9 +14,10 @@
 
 #include "control.h"
 #include "http.h"
-#include "loop.h"
+#include "net_posix.h"
 #include "sc_api_reply.h"
 #include "sc_platform.h"
+#include "sc_server.h"
 #include "sc_tls.h"
 #include "task.h"
 
@@ -48,6 +49,7 @@ static record_file g_record_files[] = {
 
 static const char* www_directory;
 static char* g_lent_copy_or_null;
+static const sc_server* g_server_or_null;
 
 static uint32_t now_ms(void* context) {
   (void)context;
@@ -222,8 +224,13 @@ static void give_back_record(void* context, const char* bytes) {
 
 static void append_status(void* context, char* out, size_t capacity) {
   (void)context;
-  snprintf(out, capacity, "connections %u in use",
-           (unsigned)loop_connections_in_use());
+  if(g_server_or_null == NULL) {
+    snprintf(out, capacity, "no connections yet");
+    return;
+  }
+  snprintf(out, capacity, "connections %u in use %u waiting",
+           (unsigned)sc_server_connections_in_use(g_server_or_null),
+           (unsigned)sc_server_connections_waiting(g_server_or_null));
 }
 
 static const sc_platform PLATFORM = {
@@ -236,9 +243,14 @@ static const sc_platform PLATFORM = {
   .borrow_record_or_null = borrow_record,
   .give_back_record = give_back_record,
   .set_aside_record_or_null = set_record_aside,
-  .wake = loop_wake_hook,
+  .wake = net_posix_wake_hook,
   .append_status = append_status,
 };
+
+void platform_posix_count_the_connections_of(
+  const sc_server* server_outliving_the_platform) {
+  g_server_or_null = server_outliving_the_platform;
+}
 
 int32_t platform_posix_keep_the_tls_record_in(const char* directory) {
   record_file* record = record_named_or_null(SC_TLS_RECORD_NAME);

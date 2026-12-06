@@ -21,12 +21,13 @@
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
 #include "sc_pico_net.h"
+#include "sc_pico_net_tcp.h"
 #include "sc_pico_platform.h"
 #include "sc_pico_scsi.h"
-#include "sc_pico_server.h"
 #include "sc_pico_store.h"
 #include "sc_pico_usb_net.h"
 #include "sc_pico_wifi.h"
+#include "sc_server.h"
 #include "sc_tls.h"
 #include "sc_version.h"
 
@@ -42,6 +43,16 @@
 #define REFUSAL_QUOTED_WHEN_THE_REASON_CANNOT_BE "\"refused\""
 _Static_assert(REDIRECT_REFUSAL_JSON_MAX_BYTES <= REDIRECT_LOCATION_MAX_BYTES,
                "a redirect reply holds a Location or a refusal, in one buffer");
+#define HTTPS_PORT 443
+#define HTTPS_SLOTS 4
+#define HTTPS_WAITING 8
+#define HTTPS_CONNECTIONS (HTTPS_SLOTS + HTTPS_WAITING)
+#define BROWSER_CONNECTIONS_PER_HOST 6
+_Static_assert(HTTPS_SLOTS + HTTPS_WAITING >= BROWSER_CONNECTIONS_PER_HOST,
+               "a browser's whole pool is served or waits, never refused");
+_Static_assert(SC_PICO_FULL_SEND_WINDOWS_AT_ONCE <= HTTPS_SLOTS,
+               "no more full windows than connections");
+_Static_assert(HTTPS_WAITING <= UINT8_MAX, "lwIP's listen backlog is a u8_t");
 
 static const uint8_t SETUP_AP_ADDRESS[4] = {192, 168, 4, 1};
 
@@ -49,6 +60,13 @@ static sc_flash g_data_flash;
 static sc_app_config g_app;
 static char g_station_address_or_empty[IP4ADDR_STRLEN_MAX];
 static bool g_is_running;
+static sc_pico_net_tcp_connection g_https_connections[HTTPS_CONNECTIONS];
+static sc_pico_net_tcp g_https_tcp;
+static sc_net g_https_net;
+static sc_server_slot g_https_slots[HTTPS_SLOTS];
+static sc_net_handle g_https_waiting[HTTPS_WAITING];
+static sc_server_config g_https_config;
+static sc_server g_https;
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
@@ -182,6 +200,10 @@ static void open_the_scsi_bus(void) {
   io_scsi_pico_start(bus);
 }
 
+static void drop_the_handshakes_for_the_new_certificate(void) {
+  sc_server_drop_handshakes(&g_https);
+}
+
 static void make_the_app_config(void) {
   memset(&g_app, 0, sizeof g_app);
   g_app.platform = sc_pico_platform();
@@ -196,7 +218,26 @@ static void make_the_app_config(void) {
   g_app.data_socket_ping_ms = SC_API_SOCKET_PING_MS;
   g_app.redirect_fallback_host = g_station_address_or_empty;
   g_app.name_this_machine = name_the_scanner_now;
-  g_app.after_a_new_certificate = sc_pico_server_drop_handshakes;
+  g_app.after_a_new_certificate = drop_the_handshakes_for_the_new_certificate;
+}
+
+static int32_t start_the_https_server(void) {
+  if(sc_tls_ssl_config_or_null() == NULL) return -1;
+  g_https_net = sc_pico_net_tcp_interface(&g_https_tcp);
+  memset(&g_https_config, 0, sizeof g_https_config);
+  g_https_config.net = &g_https_net;
+  g_https_config.connection = sc_app_conn_config();
+  g_https_config.is_tls = true;
+  g_https_config.slots = g_https_slots;
+  g_https_config.slot_count = HTTPS_SLOTS;
+  g_https_config.waiting = g_https_waiting;
+  g_https_config.waiting_capacity = HTTPS_WAITING;
+  g_https_config.platform = sc_pico_platform();
+  g_https_config.silent_slot_yields_after_ms =
+    SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
+  sc_server_init(&g_https, &g_https_config);
+  return sc_pico_net_tcp_listen(&g_https_tcp, HTTPS_PORT, HTTPS_WAITING,
+                                g_https_connections, HTTPS_CONNECTIONS);
 }
 
 void sc_pico_sancho_setup(void) {
@@ -210,7 +251,7 @@ void sc_pico_sancho_setup(void) {
   open_the_scsi_bus();
   make_the_app_config();
   if(sc_app_start(&g_app) != 0) return;
-  if(sc_pico_server_start(sc_app_conn_config()) != 0) {
+  if(start_the_https_server() != 0) {
     sc_pico_log("no HTTPS listener (lwIP out of PCBs)");
     return;
   }
@@ -219,15 +260,17 @@ void sc_pico_sancho_setup(void) {
   mdns_resp_init();
   g_is_running = true;
   sc_pico_log("%s up: the executor on core 1, https on port %u", SC_STAMP,
-              (unsigned)SC_PICO_SERVER_PORT);
+              (unsigned)HTTPS_PORT);
 }
 
 bool sc_pico_sancho_poll_is_busy(void) {
   if(g_is_running == false) return false;
   uint32_t now = now_ms();
-  bool is_busy = sc_pico_server_poll_is_busy(now);
+  bool is_busy = sc_server_poll_is_busy(&g_https, now);
   sc_app_poll(now);
   look_at_station(now);
   look_at_usb_link();
   return is_busy;
 }
+
+const sc_server* sc_pico_sancho_https_server(void) { return &g_https; }
