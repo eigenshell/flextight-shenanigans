@@ -45,6 +45,10 @@ _Avoid_: exposure, picture
 The per-holder record of focus positions across a strip.
 _Avoid_: focus table
 
+**Focus verdict**:
+What the focus module concludes from a sweep, a scanned window or the focus map: next crop, peak found or no focus (with why), soft or sharp, trusted or not. Focus only judges; the caller decides what to scan next.
+_Avoid_: focus decision, focus result
+
 **Dmax**:
 The maximum density the film reaches, measured to set the scan's exposure range.
 
