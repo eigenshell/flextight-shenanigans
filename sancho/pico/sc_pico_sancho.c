@@ -15,6 +15,7 @@
 #include "ft_focus.h"
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
+#include "ft_microcode.h"
 #include "io_scsi.h"
 #include "io_scsi_pico.h"
 #include "lwip/apps/mdns.h"
@@ -26,6 +27,7 @@
 #include "sc_flash.h"
 #include "sc_focusmap.h"
 #include "sc_ledger.h"
+#include "sc_microcode.h"
 #include "sc_outputs.h"
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
@@ -63,6 +65,7 @@ static sc_events g_events;
 static sc_api g_api;
 static sc_conn_config g_conn;
 static sc_flash g_data_flash;
+static sc_microcode_config g_microcode;
 static bool g_is_running;
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
@@ -176,7 +179,7 @@ static void route_microcode(const sc_conn_request* request,
   const sc_http_request* head = request->head;
   sc_api_check check = sc_api_touch(&g_api, head->token);
   if(strcmp(head->method, "GET") == 0) {
-    sc_pico_scanner_get_microcode(reply);
+    sc_microcode_get(reply);
     return;
   }
   if(strcmp(head->method, "POST") != 0) {
@@ -193,8 +196,8 @@ static void route_microcode(const sc_conn_request* request,
       sc_api_reply_error(reply, 403, "not the controller");
       return;
   }
-  sc_pico_scanner_store_pausing_core1_and_upload_microcode(
-    reply, request->body, request->body_length, sc_queue_has_job(&g_queue));
+  sc_microcode_post(reply, request->body, request->body_length,
+                    sc_queue_has_job(&g_queue));
 }
 
 static sc_api_route_result route(void* context, const sc_conn_request* request,
@@ -390,8 +393,17 @@ void sc_pico_sancho_setup(void) {
   g_conn.websocket_reply = sc_ws_handshake_reply;
   g_conn.idle_close_ms = KEPT_CONNECTION_IDLE_CLOSE_MS;
 
-  if(sc_pico_scanner_start(&g_data_flash, sc_outputs_message_target(),
-                           &g_events, &g_queue, &config) != 0) {
+  memset(&g_microcode, 0, sizeof g_microcode);
+  g_microcode.data = &g_data_flash;
+  g_microcode.data_mapped_or_null =
+    sc_pico_flash_mapped_address(&g_data_flash, 0);
+  g_microcode.known = ft_microcode_tested;
+  g_microcode.known_count = ft_microcode_tested_count;
+  g_microcode.queue = &g_queue;
+  g_microcode.events = &g_events;
+  g_microcode.platform = sc_pico_platform();
+  if(sc_pico_scanner_start(&g_microcode, sc_outputs_message_target(), &g_queue,
+                           &config) != 0) {
     sc_pico_log("the executor did not start");
     return;
   }

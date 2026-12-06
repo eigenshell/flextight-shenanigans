@@ -46,6 +46,8 @@ SET_WINDOW_LINES_AT = 26
 SET_WINDOW_DRUM_POSITION_AT = 64
 CALIBRATION_TOTAL_HEX_THAT_SKIPS_CALIBRATION = "000a"
 CROP = {"x": 5000, "y": 5000, "w": 2000, "h": 500}
+SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST = bytes(
+    (((i * 7 + 3) ^ (i >> 8)) & 0xff) for i in range(65536))
 
 
 @pytest.fixture(scope="module")
@@ -1459,11 +1461,14 @@ def test_no_scanner_and_park_failed(binary, tmp_path):
 
 def test_microcode_at_start_leaves_only_the_next_scan_holding_cold(
         binary, tmp_path):
-    (tmp_path / "MICROCOD.3XX").write_bytes(b"\x01" * 65536)
+    (tmp_path / "MICROCOD.3XX").write_bytes(
+        SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST)
     s = fake(binary, tmp_path, devs="loader-up",
                args=["--microcode", tmp_path / "MICROCOD.3XX"])
     try:
         s.wait_for(lambda: "microcode running" in s.output())
+        assert "microcode: imported %s\n" % (tmp_path / "MICROCOD.3XX") in \
+            s.output()
         assert "uploading its microcode" in s.output()
         s.claim()
         s.wait(s.add(preview()))

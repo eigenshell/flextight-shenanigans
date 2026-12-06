@@ -4,13 +4,16 @@ import json
 import urllib.error
 import urllib.request
 
-from test_ftwebd import (EventStream, binary,  # noqa: F401
+from test_ftwebd import (SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST,  # noqa: F401
+                         EventStream, binary,
                          controller_stream_keeping_the_session_alive, fake,
-                         sweep)
+                         preview, server_keeping_data_until_acked, share,
+                         sock_all, sweep)
 
-SYNTHETIC = bytes((((i * 7 + 3) ^ (i >> 8)) & 0xff) for i in range(65536))
+SYNTHETIC = SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST
 NO_IMAGE_TO_UPLOAD = \
-    "no microcode to upload: none stored, no MICROCOD.3XX file"
+    "no microcode to upload: none stored (pick MICROCOD.3XX on the page)"
+LOCK_CHECKER_SAYS = "sc_lock:"
 SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST = \
     "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4"
 STORED = {"sha256": SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST, "version": "synthetic (tests only)",
@@ -59,6 +62,7 @@ def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
         assert state_once(s, lambda b: b["state"] == "failed") == {
             "scanner": "loader", "stored": None, "state": "failed",
             "error": NO_IMAGE_TO_UPLOAD}
+        assert "not imported" not in s.output()
         assert post(s, SYNTHETIC, token="")[0] == 401
         s.claim()
         assert post(s, SYNTHETIC[:-1]) == (400, {"error": "size",
@@ -68,16 +72,17 @@ def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
         assert post(s, other) == (422, {
             "error": "unknown",
             "sha256": hashlib.sha256(other).hexdigest()})
-        assert not (tmp_path / "state" / "MICROCOD.3XX").exists()
+        assert state(s)["stored"] is None
         ev = EventStream(s)
         code, body = post(s, SYNTHETIC)
         assert (code, body) == (202, {"stored": STORED, "uploading": True})
-        assert (tmp_path / "state" / "MICROCOD.3XX").read_bytes() == SYNTHETIC
+        assert state(s)["stored"]["sha256"] == \
+            SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST
         up = state_once_upload_ends_asked_on_each_changed_microcode_event(s, ev)
         ev.close()
         assert up == {"scanner": "microcode", "stored": STORED,
                       "state": "idle", "error": None}
-        assert "microcode: the stored image" in s.output()
+        assert "microcode stored, synthetic (tests only)" in s.output()
         assert "microcode running" in s.output()
         cdbs_sent_before_the_replace = len(s.cdb())
         assert post(s, SYNTHETIC) == (202, {"stored": STORED,
@@ -90,7 +95,7 @@ def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
         assert state_once(s, lambda b: b["scanner"] == "microcode") == {
             "scanner": "microcode", "stored": STORED, "state": "idle",
             "error": None}
-        assert "microcode: the stored image" in s.output()
+        assert "microcode stored: synthetic (tests only)" in s.output()
         assert "microcode running" in s.output()
     finally:
         s.close()
@@ -102,7 +107,9 @@ def test_refused_during_a_job_and_a_bad_stored_file_unused_at_start(
     (tmp_path / "state" / "MICROCOD.3XX").write_bytes(b"\x02" * 65536)
     s = fake(binary, tmp_path)
     try:
-        assert "is not on the known list: not used" in s.output()
+        assert ("state/MICROCOD.3XX: not imported: sha256 %s is not on the "
+                "known list\n" % hashlib.sha256(b"\x02" * 65536).hexdigest()) \
+            in s.output()
         assert state_once(s, lambda b: b["scanner"] == "microcode") == {
             "scanner": "microcode", "stored": None, "state": "idle",
             "error": None}
@@ -133,5 +140,63 @@ def test_no_scanner_stores_the_image_and_says_why_the_try_failed(
             state(s)))
         assert done == {"scanner": "none", "stored": STORED,
                         "state": "failed", "error": "no scanner answered"}
+    finally:
+        s.close()
+
+
+def test_old_stored_file_is_imported_once(binary, tmp_path):
+    old = tmp_path / "state" / "MICROCOD.3XX"
+    old.parent.mkdir()
+    old.write_bytes(SYNTHETIC)
+    s = fake(binary, tmp_path, devs="loader-up")
+    try:
+        assert "no microcode stored" in s.output()
+        assert "microcode: imported state/MICROCOD.3XX\n" in s.output()
+        assert state_once(s, lambda b: b["scanner"] == "microcode") == {
+            "scanner": "microcode", "stored": STORED, "state": "idle",
+            "error": None}
+        assert "microcode running" in s.output()
+    finally:
+        s.close()
+    given = tmp_path / "given.3XX"
+    given.write_bytes(SYNTHETIC)
+    s = fake(binary, tmp_path, args=["--microcode", given])
+    try:
+        assert "microcode stored: synthetic (tests only)" in s.output()
+        assert "microcode: imported" not in s.output()
+        assert state(s)["stored"] == STORED
+        assert old.read_bytes() == SYNTHETIC
+    finally:
+        s.close()
+
+
+def test_an_unreadable_old_file_is_named_and_startup_goes_on(
+        binary, tmp_path):
+    (tmp_path / "state" / "MICROCOD.3XX").mkdir(parents=True)
+    s = fake(binary, tmp_path)
+    try:
+        assert "state/MICROCOD.3XX: not imported: a read error\n" in \
+            s.output()
+        assert state(s)["stored"] is None
+    finally:
+        s.close()
+
+
+def test_post_during_a_scan_is_409_without_a_lock_failure(binary, tmp_path):
+    s = server_keeping_data_until_acked(
+        binary, tmp_path, env={"FTWEBD_FAKE_SHORT_SCAN": "2:10"})
+    try:
+        busy = (409, {"error": "busy: a task is queued or running"})
+        pv = s.add(preview(then="wait"))
+        assert post(s, SYNTHETIC) == busy
+        sock_all(s, pv)
+        assert s.wait(pv)["state"] == "done"
+        sh = s.add(share())
+        assert post(s, SYNTHETIC) == busy
+        sock_all(s, sh)
+        assert s.wait(sh)["state"] == "failed"
+        assert s.p.poll() is None
+        assert LOCK_CHECKER_SAYS not in s.output()
+        assert state(s)["stored"] is None
     finally:
         s.close()

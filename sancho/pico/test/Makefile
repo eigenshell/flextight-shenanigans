@@ -23,7 +23,7 @@ SCANNER_INC = -DSC_THREAD_PICO -Isdk -I.. -I../../core -I../../api \
 	-I../../setup -I../../app -I../../../ftio -I../../../libft \
 	-I../../../libft/core
 SCANNER_SOURCES = test_scanner_start.c ../sc_pico_scanner.c
-SCANNER_HEADERS = ../sc_pico_scanner.h ../sc_pico_flash.h \
+SCANNER_HEADERS = ../sc_pico_scanner.h ../../app/sc_microcode.h \
 	../../core/sc_queue.h ../../app/sc_scanner.h \
 	../../../libft/test/ftest.h $(wildcard sdk/*/*.h)
 LWIP = $(PICO_SDK_PATH)/lib/lwip/src
