@@ -54,6 +54,7 @@ static void begin(sc_api_reply* reply, int code, const char* type,
   reply->etag[0] = 0;
   reply->body = body;
   reply->fixed_length = 0;
+  reply->borrowed = NULL;
   reply->pieces = NULL;
   reply->stream = NULL;
   reply->state = NULL;
@@ -156,10 +157,9 @@ static void release_owned_memory(void* state) {
 
 void sc_api_reply_borrowed(sc_api_reply* reply, int code, const char* type,
                            const char* cache, const void* bytes, size_t n) {
-  memory* m = sc_api_reply_state(reply, sizeof *m);
-  m->bytes = bytes;
-  m->length = n;
-  sc_api_reply_pieces(reply, code, type, cache, n, next_memory, NULL, m);
+  begin(reply, code, type, cache, SC_API_BODY_BORROWED);
+  reply->borrowed = bytes;
+  reply->head.length = n;
 }
 
 void sc_api_reply_owned(sc_api_reply* reply, int code, const char* type,
@@ -190,15 +190,16 @@ void sc_api_reply_set_etag(sc_api_reply* reply, const char* etag) {
   reply->head.etag = reply->etag;
 }
 
-static void pull_fixed(sc_api_reply* reply, char* out, size_t capacity,
-                       size_t* length) {
-  uint64_t left = reply->fixed_length - reply->body_bytes_sent;
+static void pull_as_much_as_fits(sc_api_reply* reply, const char* body,
+                                 uint64_t body_length, char* out,
+                                 size_t capacity, size_t* length) {
+  uint64_t left = body_length - reply->body_bytes_sent;
   size_t room = capacity - *length;
   size_t n = left < room ? (size_t)left : room;
-  memcpy(out + *length, reply->fixed + reply->body_bytes_sent, n);
+  memcpy(out + *length, body + reply->body_bytes_sent, n);
   *length += n;
   reply->body_bytes_sent += n;
-  if(reply->body_bytes_sent == reply->fixed_length) reply->stage = STAGE_DONE;
+  if(reply->body_bytes_sent == body_length) reply->stage = STAGE_DONE;
 }
 
 static int32_t pull_piece_as_chunk(sc_api_reply* reply, char* out, size_t room,
@@ -266,7 +267,12 @@ int32_t sc_api_reply_pull(sc_api_reply* reply, char* out, size_t capacity) {
   int32_t failed = 0;
   switch(reply->body) {
     case SC_API_BODY_FIXED:
-      pull_fixed(reply, out, capacity, &length);
+      pull_as_much_as_fits(reply, reply->fixed, reply->fixed_length, out,
+                           capacity, &length);
+      break;
+    case SC_API_BODY_BORROWED:
+      pull_as_much_as_fits(reply, reply->borrowed, reply->head.length, out,
+                           capacity, &length);
       break;
     case SC_API_BODY_PIECES:
       failed = pull_pieces(reply, out, capacity, &length);

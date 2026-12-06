@@ -11,13 +11,21 @@
 #define SC_HTTP_TOKEN_MAX 72
 #define SC_HTTP_LENGTH_MAX 0x7fffffffu
 #define SC_HTTP_NO_LENGTH UINT64_MAX
+#define SC_HTTP_BAD_REQUEST_MESSAGE "bad request"
+#define SC_HTTP_CHUNKED_BODY_MESSAGE "chunked bodies are not supported"
 
 typedef enum sc_http_feed_result {
-  SC_HTTP_MORE = 0,
-  SC_HTTP_HEAD = 1,
-  SC_HTTP_BAD = 400,
-  SC_HTTP_TOO_LARGE = 431
+  SC_HTTP_MORE,
+  SC_HTTP_HEAD,
+  SC_HTTP_BAD,
+  SC_HTTP_TOO_LARGE,
+  SC_HTTP_CHUNKED_BODY
 } sc_http_feed_result;
+
+typedef struct sc_http_refusal {
+  int code;
+  const char* message;
+} sc_http_refusal;
 
 typedef struct sc_http_request {
   const char* method;
@@ -44,6 +52,8 @@ void sc_http_reset(sc_http_parser* parser);
 sc_http_feed_result sc_http_feed(sc_http_parser* parser, const char* bytes,
                                  size_t n, size_t* used,
                                  sc_http_request* request);
+
+sc_http_refusal sc_http_refusal_of(sc_http_feed_result refused);
 
 int sc_http_param(const char* query, const char* key, char* value_out,
                   size_t value_capacity);

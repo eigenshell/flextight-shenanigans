@@ -48,8 +48,11 @@
 #define BROWSER_CONNECTIONS_AT_ONCE 6
 #define REQUEST_PATH_BYTES 32
 #define EVENTS_PATH "/api/tasks/events"
-#define PLAINTEXT_BEYOND_ONE_CONNECTION_READ (SC_CONN_IN_BYTES + 1000)
+#define CONNECTION_IN_BYTES 2048
+#define CONNECTION_OUT_BYTES 16384
+#define PLAINTEXT_BEYOND_ONE_CONNECTION_READ (CONNECTION_IN_BYTES + 1000)
 #define PIPELINED_FILLER 'x'
+#define BYTES_SENT_BEFORE_THE_PEER_STALLS 16
 #define TEST_NAMES_DNS "scanner.local"
 #define SILENT_SLOTS_YIELD_AT_ONCE_MS 0
 #define HANDSHAKE_DONE_AFTER_ADMISSION_MS 1500
@@ -79,6 +82,7 @@ typedef struct fake_connection {
   uint32_t first_send;
   uint32_t unacknowledged_timeout_ms;
   uint32_t flushes;
+  uint32_t local_ipv4_network_order;
   byte_pipe to_server;
   byte_pipe to_client;
 } fake_connection;
@@ -125,9 +129,12 @@ static sc_events g_events;
 static sc_data g_data;
 
 static sc_server_slot g_slots[SLOTS];
+static char g_in_buffers[SLOTS][CONNECTION_IN_BYTES];
+static char g_out_buffers[SLOTS][CONNECTION_OUT_BYTES];
 static sc_net_handle g_waiting[WAITING];
 static sc_server_config g_server_config;
 static sc_server g_server;
+static uint32_t g_local_address_the_route_saw;
 
 static void push(byte_pipe* pipe, const void* bytes, size_t n) {
   CHECK(pipe->written + n <= sizeof pipe->bytes);
@@ -210,10 +217,9 @@ static void set_unacknowledged_data_timeout(void* context, sc_net_handle handle,
   open_connection_of(handle)->unacknowledged_timeout_ms = ms;
 }
 
-static uint32_t no_local_address(void* context, sc_net_handle handle) {
+static uint32_t local_address(void* context, sc_net_handle handle) {
   (void)context;
-  (void)handle;
-  return 0;
+  return open_connection_of(handle)->local_ipv4_network_order;
 }
 
 static void flush(void* context, sc_net_handle handle) {
@@ -236,7 +242,7 @@ static const sc_net g_fake_net = {
   .receive = receive,
   .send = send_to_the_client,
   .set_unacknowledged_data_timeout = set_unacknowledged_data_timeout,
-  .local_ipv4_network_order = no_local_address,
+  .local_ipv4_network_order = local_address,
   .flush = flush,
   .close = close_connection,
 };
@@ -324,6 +330,7 @@ static sc_api_route_result route_for_the_test(void* context,
                                               sc_api_reply* reply) {
   (void)context;
   const sc_http_request* head = request->head;
+  g_local_address_the_route_saw = request->local_ipv4_network_order;
   if(request->is_plain_http_on_https_port) {
     redirect_to_https_as_the_app_does(request, reply);
     return SC_API_REPLIED;
@@ -465,22 +472,31 @@ static void configure_the_tls_clients(void) {
                                    MBEDTLS_SSL_VERSION_TLS1_2);
 }
 
-static void start_a_server(bool is_tls) {
+static void start_a_server_with_slots(bool is_tls, uint32_t slot_count) {
+  CHECK(slot_count <= SLOTS);
   memset(&g_net, 0, sizeof g_net);
   memset(&g_server_config, 0, sizeof g_server_config);
   g_server_config.net = &g_fake_net;
   g_server_config.connection = &g_connection;
   g_server_config.is_tls = is_tls;
   g_server_config.slots = g_slots;
-  g_server_config.slot_count = SLOTS;
+  g_server_config.slot_count = slot_count;
   g_server_config.waiting = g_waiting;
   g_server_config.waiting_capacity = WAITING;
   g_server_config.platform = &g_platform;
+  g_server_config.in_buffers = &g_in_buffers[0][0];
+  g_server_config.in_bytes_per_slot = CONNECTION_IN_BYTES;
+  g_server_config.out_buffers = &g_out_buffers[0][0];
+  g_server_config.out_bytes_per_slot = CONNECTION_OUT_BYTES;
   g_server_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_server, &g_server_config);
   g_store.log[0] = '\0';
   g_now_ms = START_MS;
+}
+
+static void start_a_server(bool is_tls) {
+  start_a_server_with_slots(is_tls, SLOTS);
 }
 
 static void let_silent_slots_yield_after(uint32_t ms) {
@@ -658,6 +674,101 @@ static void test_a_plain_request_is_answered_and_kept_alive(void) {
   CHECK(connection(client)->is_closed);
   CHECK(connection(client)->is_closed_gracefully);
   CHECK(in_use() == 0);
+  end_the_server();
+}
+
+static void test_each_requests_local_address_reaches_the_route(void) {
+  start_a_server(false);
+  uint32_t on_the_ap = connect_a_client();
+  uint32_t on_the_station = connect_a_client();
+  connection(on_the_ap)->local_ipv4_network_order =
+    network_order(192, 168, 4, 1);
+  connection(on_the_station)->local_ipv4_network_order =
+    network_order(192, 0, 2, 7);
+  client_sends(on_the_station, "GET /station HTTP/1.1\r\nHost: x\r\n\r\n");
+  poll_the_server();
+  CHECK(has(what_the_client_got(on_the_station), "served /station"));
+  CHECK(g_local_address_the_route_saw == network_order(192, 0, 2, 7));
+  client_sends(on_the_ap, "GET /ap HTTP/1.1\r\nHost: x\r\n\r\n");
+  poll_the_server();
+  CHECK(has(what_the_client_got(on_the_ap), "served /ap"));
+  CHECK(g_local_address_the_route_saw == network_order(192, 168, 4, 1));
+  end_the_server();
+}
+
+static void test_each_slot_keeps_its_own_buffers_across_polls(void) {
+  start_a_server(false);
+  uint32_t first = connect_a_client();
+  uint32_t second = connect_a_client();
+  connection(first)->send_room = BYTES_SENT_BEFORE_THE_PEER_STALLS;
+  connection(second)->send_room = BYTES_SENT_BEFORE_THE_PEER_STALLS;
+  client_sends(first,
+               "GET /first HTTP/1.1\r\nHost: x\r\n\r\n"
+               "GET /first-again HTTP/1.1\r\nHost: x\r\n\r\n");
+  client_sends(second,
+               "GET /second HTTP/1.1\r\nHost: x\r\n\r\n"
+               "GET /second-again HTTP/1.1\r\nHost: x\r\n\r\n");
+  poll_the_server();
+  CHECK(sc_conn_has_output(&g_slots[0].http));
+  CHECK(sc_conn_has_output(&g_slots[1].http));
+  connection(first)->send_room = SEND_ROOM_UNLIMITED;
+  connection(second)->send_room = SEND_ROOM_UNLIMITED;
+  poll_the_server();
+  poll_the_server();
+  char got_first[ANSWER_BYTES];
+  snprintf(got_first, sizeof got_first, "%s", what_the_client_got(first));
+  const char* got_second = what_the_client_got(second);
+  CHECK(has(got_first, "\r\n\r\nserved /firstHTTP/1.1 200 "));
+  CHECK(has(got_first, "\r\n\r\nserved /first-again"));
+  CHECK(has(got_first, "second") == false);
+  CHECK(has(got_second, "\r\n\r\nserved /secondHTTP/1.1 200 "));
+  CHECK(has(got_second, "\r\n\r\nserved /second-again"));
+  CHECK(has(got_second, "first") == false);
+  end_the_server();
+}
+
+static void test_a_silent_preconnect_does_not_hold_up_a_waiting_request(void) {
+  start_a_server_with_slots(false, 1);
+  uint32_t busy = connect_a_client();
+  client_sends(busy, "GET /busy HTTP/1.1\r\n");
+  poll_the_server();
+  CHECK(in_use() == 1);
+  uint32_t silent = connect_a_client();
+  uint32_t asking = connect_a_client();
+  client_sends(asking,
+               "GET /asking HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+  poll_the_server();
+  CHECK(waiting() == 2);
+  client_sends(busy, "Host: x\r\nConnection: close\r\n\r\n");
+  poll_the_server();
+  CHECK(has(what_the_client_got(busy), "served /busy"));
+  CHECK(connection(busy)->is_closed);
+  poll_the_server();
+  CHECK(has(what_the_client_got(asking), "served /asking"));
+  CHECK(connection(asking)->is_closed);
+  CHECK(connection(silent)->is_closed == false);
+  CHECK(waiting() == 1);
+  client_sends(silent,
+               "GET /late HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+  poll_the_server();
+  CHECK(has(what_the_client_got(silent), "served /late"));
+  end_the_server();
+}
+
+static void test_a_silent_preconnect_in_the_only_slot_yields_it_to_a_request(
+  void) {
+  start_a_server_with_slots(false, 1);
+  let_silent_slots_yield_after(SILENT_SLOTS_YIELD_AT_ONCE_MS);
+  uint32_t preconnect = connect_a_client();
+  poll_the_server();
+  CHECK(in_use() == 1);
+  uint32_t asking = connect_a_client();
+  client_sends(asking, "GET /asking HTTP/1.1\r\nHost: x\r\n\r\n");
+  poll_the_server();
+  CHECK(connection(preconnect)->is_closed);
+  CHECK(connection(preconnect)->is_closed_gracefully);
+  CHECK(has(what_the_client_got(asking), "served /asking"));
+  CHECK(waiting() == 0);
   end_the_server();
 }
 
@@ -1148,6 +1259,10 @@ int main(void) {
   start_the_api();
   test_no_memory_for_a_session_keeps_the_waiter_queued();
   test_a_plain_request_is_answered_and_kept_alive();
+  test_each_requests_local_address_reaches_the_route();
+  test_each_slot_keeps_its_own_buffers_across_polls();
+  test_a_silent_preconnect_does_not_hold_up_a_waiting_request();
+  test_a_silent_preconnect_in_the_only_slot_yields_it_to_a_request();
   test_a_tls_request_is_answered_after_the_handshake();
   test_plain_http_on_a_tls_listener_gets_a_302_to_https_same_host_and_port();
   test_six_connections_at_once_on_four_slots_are_all_served_in_order();

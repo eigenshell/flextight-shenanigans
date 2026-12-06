@@ -151,6 +151,34 @@ static void test_refusals(void) {
   CHECK(feed("PUT / HTTP/1.1\r\nContent-Length: 2147483647\r\n\r\n", &used) ==
         SC_HTTP_HEAD);
   CHECK(g_request.content_length == 2147483647u);
+  sc_http_refusal refusal = sc_http_refusal_of(SC_HTTP_BAD);
+  CHECK(refusal.code == 400);
+  CHECK(strcmp(refusal.message, "bad request") == 0);
+}
+
+static void check_refused_as_chunked(const char* head) {
+  size_t used = 0;
+  CHECK(feed(head, &used) == SC_HTTP_CHUNKED_BODY);
+  CHECK(used == strlen(head));
+  sc_http_refusal refusal = sc_http_refusal_of(SC_HTTP_CHUNKED_BODY);
+  CHECK(refusal.code == 400);
+  CHECK(strcmp(refusal.message, "chunked bodies are not supported") == 0);
+}
+
+static void test_transfer_encoding_is_refused(void) {
+  check_refused_as_chunked(
+    "POST /setup/join HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+    "Transfer-Encoding: chunked\r\n\r\n");
+  check_refused_as_chunked(
+    "PUT /a HTTP/1.1\r\ntransfer-encoding: gzip, "
+    "chunked\r\nContent-Length: 5\r\n\r\n");
+  check_refused_as_chunked(
+    "GET / HTTP/1.1\r\nTRANSFER-ENCODING:identity\r\n"
+    "\r\n");
+  size_t used = 0;
+  CHECK(feed("POST /a HTTP/1.1\r\nX-Transfer-Encoding: chunked\r\n"
+             "Content-Length: 0\r\n\r\n",
+             &used) == SC_HTTP_HEAD);
 }
 
 static void test_a_path_over_path_max_is_a_400(void) {
@@ -176,6 +204,7 @@ static void test_a_head_over_head_max_is_a_431_whole_or_in_pieces(void) {
     result = sc_http_feed(&g_parser, head + at, 100, &used, &g_request);
   }
   CHECK(result == SC_HTTP_TOO_LARGE);
+  CHECK(sc_http_refusal_of(SC_HTTP_TOO_LARGE).code == 431);
 }
 
 static void test_a_head_of_exactly_head_max_is_read(void) {
@@ -282,6 +311,7 @@ int main(void) {
   test_websocket();
   test_no_upgrade_without_version_13_and_a_short_key();
   test_refusals();
+  test_transfer_encoding_is_refused();
   test_a_path_over_path_max_is_a_400();
   test_a_head_over_head_max_is_a_431_whole_or_in_pieces();
   test_a_head_of_exactly_head_max_is_read();

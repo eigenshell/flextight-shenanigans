@@ -13,6 +13,10 @@
 #define SC_SETUP_CLOSE_AFTER_MS 10000
 #define SC_SETUP_SCAN_MAX 24
 #define SC_SETUP_BODY_MAX 1024
+#define SC_SETUP_TEXT_OF_A_NUMBER(number) #number
+#define SC_SETUP_TEXT_OF_THE_VALUE(macro) SC_SETUP_TEXT_OF_A_NUMBER(macro)
+#define SC_SETUP_BODY_TOO_LONG_MESSAGE \
+  "body: at most " SC_SETUP_TEXT_OF_THE_VALUE(SC_SETUP_BODY_MAX) " bytes"
 #define SC_SETUP_REPLY_MAX 4096
 
 typedef enum sc_setup_auth {

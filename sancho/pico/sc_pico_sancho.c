@@ -15,18 +15,17 @@
 #include "lwip/netif.h"
 #include "sc_api.h"
 #include "sc_app.h"
-#include "sc_body.h"
 #include "sc_flash.h"
 #include "sc_pico_build_day.h"
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
-#include "sc_pico_net.h"
 #include "sc_pico_net_tcp.h"
 #include "sc_pico_platform.h"
 #include "sc_pico_scsi.h"
 #include "sc_pico_store.h"
 #include "sc_pico_usb_net.h"
 #include "sc_pico_wifi.h"
+#include "sc_portal.h"
 #include "sc_server.h"
 #include "sc_tls.h"
 #include "sc_version.h"
@@ -34,25 +33,32 @@
 #define STATION_LOOK_PERIOD_MS 1000
 #define MDNS_HOST "scanner"
 #define NO_STATION_ADDRESS 0u
-#define REDIRECT_LOCATION_MAX_BYTES 320
-#define REDIRECT_REFUSAL_QUOTED_MAX_BYTES 256
-#define REDIRECT_REFUSAL_AROUND_THE_QUOTED "{\"error\":}"
-#define REDIRECT_REFUSAL_JSON_MAX_BYTES \
-  (REDIRECT_REFUSAL_QUOTED_MAX_BYTES +  \
-   sizeof REDIRECT_REFUSAL_AROUND_THE_QUOTED)
-#define REFUSAL_QUOTED_WHEN_THE_REASON_CANNOT_BE "\"refused\""
-_Static_assert(REDIRECT_REFUSAL_JSON_MAX_BYTES <= REDIRECT_LOCATION_MAX_BYTES,
-               "a redirect reply holds a Location or a refusal, in one buffer");
 #define HTTPS_PORT 443
 #define HTTPS_SLOTS 4
 #define HTTPS_WAITING 8
 #define HTTPS_CONNECTIONS (HTTPS_SLOTS + HTTPS_WAITING)
+#define HTTPS_IN_BYTES 1024
+#define HTTPS_OUT_BYTES 4096
+_Static_assert(HTTPS_OUT_BYTES >= SC_APP_CONNECTION_OUT_BYTES_MIN,
+               "an https connection holds a whole pull of the app's reply");
 #define BROWSER_CONNECTIONS_PER_HOST 6
 _Static_assert(HTTPS_SLOTS + HTTPS_WAITING >= BROWSER_CONNECTIONS_PER_HOST,
                "a browser's whole pool is served or waits, never refused");
 _Static_assert(SC_PICO_FULL_SEND_WINDOWS_AT_ONCE <= HTTPS_SLOTS,
                "no more full windows than connections");
 _Static_assert(HTTPS_WAITING <= UINT8_MAX, "lwIP's listen backlog is a u8_t");
+#define HTTP_PORT 80
+#define HTTP_SLOTS 1
+#define HTTP_WAITING 4
+#define HTTP_CONNECTIONS (HTTP_SLOTS + HTTP_WAITING)
+#define HTTP_IN_BYTES 1024
+#define HTTP_OUT_BYTES 1024
+_Static_assert(HTTP_OUT_BYTES >= SC_PORTAL_CONNECTION_OUT_BYTES_MIN,
+               "a port 80 connection holds the head of any portal reply");
+_Static_assert(HTTP_SLOTS == 1,
+               "the setup portal's reply is borrowed until the next request: "
+               "one exchange at a time on port 80");
+_Static_assert(HTTP_WAITING <= UINT8_MAX, "lwIP's listen backlog is a u8_t");
 
 static const uint8_t SETUP_AP_ADDRESS[4] = {192, 168, 4, 1};
 
@@ -60,56 +66,29 @@ static sc_flash g_data_flash;
 static sc_app_config g_app;
 static char g_station_address_or_empty[IP4ADDR_STRLEN_MAX];
 static bool g_is_running;
+static bool g_is_port_80_serving;
 static sc_pico_net_tcp_connection g_https_connections[HTTPS_CONNECTIONS];
 static sc_pico_net_tcp g_https_tcp;
 static sc_net g_https_net;
 static sc_server_slot g_https_slots[HTTPS_SLOTS];
+static char g_https_in[HTTPS_SLOTS][HTTPS_IN_BYTES];
+static char g_https_out[HTTPS_SLOTS][HTTPS_OUT_BYTES];
 static sc_net_handle g_https_waiting[HTTPS_WAITING];
 static sc_server_config g_https_config;
 static sc_server g_https;
+static sc_pico_net_tcp_connection g_http_connections[HTTP_CONNECTIONS];
+static sc_pico_net_tcp g_http_tcp;
+static sc_net g_http_net;
+static sc_server_slot g_http_slots[HTTP_SLOTS];
+static char g_http_in[HTTP_SLOTS][HTTP_IN_BYTES];
+static char g_http_out[HTTP_SLOTS][HTTP_OUT_BYTES];
+static sc_net_handle g_http_waiting[HTTP_WAITING];
+static sc_server_config g_http_config;
+static sc_server g_http;
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
 static void ignore_bus_idle(void* context) { (void)context; }
-
-static const uint8_t* bytes_of_text(const char* text) {
-  return (const uint8_t*)text;
-}
-
-static uint32_t write_refusal_json(char out[REDIRECT_LOCATION_MAX_BYTES],
-                                   const ft_err* error) {
-  char quoted[REDIRECT_REFUSAL_QUOTED_MAX_BYTES];
-  if(sc_body_write_string(error->message, quoted, sizeof quoted) < 0)
-    snprintf(quoted, sizeof quoted, REFUSAL_QUOTED_WHEN_THE_REASON_CANNOT_BE);
-  snprintf(out, REDIRECT_REFUSAL_JSON_MAX_BYTES, "{\"error\":%s}", quoted);
-  return (uint32_t)strlen(out);
-}
-
-static void answer_redirect(void* context, const sc_pico_http_request* request,
-                            const uint8_t* body, sc_setup_reply* reply) {
-  static char location_or_refusal[REDIRECT_LOCATION_MAX_BYTES];
-  (void)context;
-  (void)body;
-  memset(reply, 0, sizeof *reply);
-  ft_err error;
-  if(sc_app_redirect_location(location_or_refusal, sizeof location_or_refusal,
-                              request->host_or_empty, request->path, false,
-                              &error) != 0) {
-    reply->status = 400;
-    reply->content_type = "application/json";
-    reply->body_length = write_refusal_json(location_or_refusal, &error);
-    reply->body = bytes_of_text(location_or_refusal);
-    return;
-  }
-  reply->status = 302;
-  reply->content_type = "text/plain; charset=utf-8";
-  reply->body = bytes_of_text("");
-  reply->body_length = 0;
-  reply->location = location_or_refusal;
-}
-
-static const sc_pico_http_site_inside_lwip_callbacks redirect_site = {
-  NULL, answer_redirect, NULL, NULL};
 
 static void name_the_scanner(sc_tls_names* names,
                              uint32_t station_address_or_zero) {
@@ -233,6 +212,10 @@ static int32_t start_the_https_server(void) {
   g_https_config.waiting = g_https_waiting;
   g_https_config.waiting_capacity = HTTPS_WAITING;
   g_https_config.platform = sc_pico_platform();
+  g_https_config.in_buffers = &g_https_in[0][0];
+  g_https_config.in_bytes_per_slot = HTTPS_IN_BYTES;
+  g_https_config.out_buffers = &g_https_out[0][0];
+  g_https_config.out_bytes_per_slot = HTTPS_OUT_BYTES;
   g_https_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_https, &g_https_config);
@@ -240,9 +223,34 @@ static int32_t start_the_https_server(void) {
                                 g_https_connections, HTTPS_CONNECTIONS);
 }
 
+static int32_t start_the_http_server(void) {
+  g_http_net = sc_pico_net_tcp_interface(&g_http_tcp);
+  memset(&g_http_config, 0, sizeof g_http_config);
+  g_http_config.net = &g_http_net;
+  g_http_config.connection = sc_portal_conn_config();
+  g_http_config.is_tls = false;
+  g_http_config.slots = g_http_slots;
+  g_http_config.slot_count = HTTP_SLOTS;
+  g_http_config.waiting = g_http_waiting;
+  g_http_config.waiting_capacity = HTTP_WAITING;
+  g_http_config.platform = sc_pico_platform();
+  g_http_config.in_buffers = &g_http_in[0][0];
+  g_http_config.in_bytes_per_slot = HTTP_IN_BYTES;
+  g_http_config.out_buffers = &g_http_out[0][0];
+  g_http_config.out_bytes_per_slot = HTTP_OUT_BYTES;
+  g_http_config.silent_slot_yields_after_ms =
+    SC_PORTAL_SILENT_CONNECTION_YIELDS_AFTER_MS;
+  sc_server_init(&g_http, &g_http_config);
+  return sc_pico_net_tcp_listen(&g_http_tcp, HTTP_PORT, HTTP_WAITING,
+                                g_http_connections, HTTP_CONNECTIONS);
+}
+
 void sc_pico_sancho_setup(void) {
   if(sc_pico_usb_net_start() != 0)
     sc_pico_log("usb: the network over the cable did not fully start");
+  g_is_port_80_serving = start_the_http_server() == 0;
+  if(g_is_port_80_serving == false)
+    sc_pico_log("no port 80: no redirect and no setup portal");
   open_the_store();
   if(start_tls() != 0) {
     sc_pico_log("no HTTPS: the page is not served");
@@ -255,18 +263,22 @@ void sc_pico_sancho_setup(void) {
     sc_pico_log("no HTTPS listener (lwIP out of PCBs)");
     return;
   }
-  if(sc_pico_http_serve_station(&redirect_site) != 0)
-    sc_pico_log("no redirect on port 80");
   mdns_resp_init();
   g_is_running = true;
   sc_pico_log("%s up: the executor on core 1, https on port %u", SC_STAMP,
               (unsigned)HTTPS_PORT);
 }
 
+static bool poll_port_80_is_busy(uint32_t now) {
+  if(g_is_port_80_serving == false) return false;
+  return sc_server_poll_is_busy(&g_http, now);
+}
+
 bool sc_pico_sancho_poll_is_busy(void) {
-  if(g_is_running == false) return false;
   uint32_t now = now_ms();
-  bool is_busy = sc_server_poll_is_busy(&g_https, now);
+  bool is_port_80_busy = poll_port_80_is_busy(now);
+  if(g_is_running == false) return is_port_80_busy;
+  bool is_busy = sc_server_poll_is_busy(&g_https, now) || is_port_80_busy;
   sc_app_poll(now);
   look_at_station(now);
   look_at_usb_link();

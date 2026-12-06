@@ -11,8 +11,6 @@
 #include "sc_http.h"
 #include "sc_ws.h"
 
-typedef char out_fits_a_pull[SC_CONN_OUT_BYTES >= SC_API_PULL_MIN ? 1 : -1];
-
 static void give_body(sc_conn* conn) {
   if(conn->body != NULL)
     conn->config->give_body_memory(conn->config->body_context, conn->body);
@@ -77,7 +75,7 @@ static sc_api_request api_request(const sc_conn* conn) {
 
 static void upgrade(sc_conn* conn) {
   int32_t length = conn->config->websocket_reply(conn->request.websocket_key,
-                                                 conn->out, sizeof conn->out);
+                                                 conn->out, conn->out_bytes);
   if(length < 0) {
     refuse(conn, 400, "a bad Sec-WebSocket-Key");
     return;
@@ -99,7 +97,8 @@ static void dispatch(sc_conn* conn) {
     conn->request.is_keep_alive && !conn->is_plain_http_on_https_port;
   sc_conn_request request = {
     &conn->request, conn->body != NULL ? conn->body : "", conn->body_length,
-    conn->is_plain_http_on_https_port};
+    conn->is_plain_http_on_https_port,
+    conn->io.local_ipv4_network_order(conn->io.context)};
   switch(
     conn->config->route(conn->config->route_context, &request, &conn->reply)) {
     case SC_API_REPLIED:
@@ -115,6 +114,12 @@ static void dispatch(sc_conn* conn) {
   }
 }
 
+static const char* body_refusal_message(const sc_conn_config* config) {
+  if(config->body_refusal_message_or_null == NULL)
+    return SC_HTTP_BAD_REQUEST_MESSAGE;
+  return config->body_refusal_message_or_null;
+}
+
 static void feed_head(sc_conn* conn) {
   size_t used = 0;
   sc_http_feed_result result =
@@ -123,13 +128,14 @@ static void feed_head(sc_conn* conn) {
   conn->in_at += used;
   if(result == SC_HTTP_MORE) return;
   if(result != SC_HTTP_HEAD) {
-    refuse(conn, (int)result, "bad request");
+    sc_http_refusal refusal = sc_http_refusal_of(result);
+    refuse(conn, refusal.code, refusal.message);
     return;
   }
   int code = conn->config->body_refusal_status_or_0(
     conn->request.decoded_path, conn->request.content_length);
   if(code != 0) {
-    refuse(conn, code, "bad request");
+    refuse(conn, code, body_refusal_message(conn->config));
     return;
   }
   conn->body_want = conn->request.content_length;
@@ -164,7 +170,7 @@ static void feed_body(sc_conn* conn) {
 static void take_request(sc_conn* conn, uint32_t now) {
   while(conn->state == SC_CONN_HEAD || conn->state == SC_CONN_BODY) {
     if(conn->in_at == conn->in_n) {
-      int32_t got = conn->io.read(conn->io.context, conn->in, sizeof conn->in);
+      int32_t got = conn->io.read(conn->io.context, conn->in, conn->in_bytes);
       if(got == SC_CONN_AGAIN) return;
       if(got <= 0) {
         sc_conn_close(conn);
@@ -209,10 +215,15 @@ static void take_stream(sc_conn* conn, uint32_t now) {
 }
 
 void sc_conn_begin(sc_conn* conn, const sc_conn_config* config,
-                   const sc_conn_io* io, bool is_plain_on_tls, uint32_t now) {
+                   const sc_conn_io* io, const sc_conn_buffers* buffers,
+                   bool is_plain_on_tls, uint32_t now) {
   conn->config = config;
   conn->io = *io;
   conn->is_plain_http_on_https_port = is_plain_on_tls;
+  conn->in = buffers->in;
+  conn->in_bytes = buffers->in_bytes;
+  conn->out = buffers->out;
+  conn->out_bytes = buffers->out_bytes;
   conn->in_at = 0;
   conn->in_n = 0;
   conn->body = NULL;
@@ -273,7 +284,7 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
     int32_t n = 0;
     switch(conn->state) {
       case SC_CONN_REPLY:
-        n = sc_api_reply_pull(&conn->reply, conn->out, sizeof conn->out);
+        n = sc_api_reply_pull(&conn->reply, conn->out, conn->out_bytes);
         if(n == SC_API_PULL_DONE) {
           finish_request(conn, now);
           if(conn->state == SC_CONN_REPLY ||
@@ -292,7 +303,7 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
         if(open_events(conn, now) == false) return;
         continue;
       case SC_CONN_EVENTS:
-        n = sc_api_reply_pull(&conn->reply, conn->out, sizeof conn->out);
+        n = sc_api_reply_pull(&conn->reply, conn->out, conn->out_bytes);
         if(n == SC_API_PULL_NOTHING) return;
         if(n < 0) {
           sc_conn_close(conn);
@@ -301,7 +312,7 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
         break;
       case SC_CONN_SOCKET:
         n = sc_api_socket_pull(conn->socket, (uint8_t*)conn->out,
-                               sizeof conn->out);
+                               conn->out_bytes);
         if(n == 0) return;
         if(n < 0) {
           sc_conn_close(conn);
@@ -318,12 +329,18 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
   }
 }
 
+static bool is_the_exchange_over_its_limit(const sc_conn* conn, uint32_t now) {
+  uint32_t limit_ms = conn->config->exchange_max_ms_or_0;
+  return limit_ms != 0 && now - conn->state_since_ms >= limit_ms;
+}
+
 void sc_conn_close_if_stalled(sc_conn* conn, uint32_t now) {
   switch(conn->state) {
     case SC_CONN_HEAD:
     case SC_CONN_BODY:
     case SC_CONN_REPLY:
-      if(now - conn->last_active_ms >= conn->config->idle_close_ms)
+      if(now - conn->last_active_ms >= conn->config->idle_close_ms ||
+         is_the_exchange_over_its_limit(conn, now))
         sc_conn_close(conn);
       break;
     case SC_CONN_EVENTS_OPEN:

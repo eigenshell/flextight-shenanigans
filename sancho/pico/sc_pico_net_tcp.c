@@ -211,6 +211,14 @@ static bool is_the_peer_gone(const sc_pico_net_tcp_connection* connection) {
            SC_PICO_NET_TCP_NO_ACK_MS_MEANS_THE_PEER_IS_GONE;
 }
 
+static void drop_the_unread_bytes_so_lwip_closes_without_a_reset(
+  sc_pico_net_tcp_connection* connection) {
+  if(connection->received_unread == NULL) return;
+  tcp_recved(connection->pcb, connection->received_unread->tot_len);
+  pbuf_free(connection->received_unread);
+  connection->received_unread = NULL;
+}
+
 static void close_connection(void* context, sc_net_handle handle,
                              bool is_graceful) {
   (void)context;
@@ -219,6 +227,8 @@ static void close_connection(void* context, sc_net_handle handle,
   if(pcb != NULL) {
     bool is_aborted = is_graceful == false || is_the_peer_gone(connection);
     detach_from_lwip(pcb);
+    if(is_aborted == false)
+      drop_the_unread_bytes_so_lwip_closes_without_a_reset(connection);
     if(is_aborted || tcp_close(pcb) != ERR_OK) tcp_abort(pcb);
   }
   forget(connection);

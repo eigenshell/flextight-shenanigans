@@ -100,6 +100,7 @@ typedef struct headers {
   const char* connection;
   const char* websocket_version;
   const char* websocket_key;
+  const char* transfer_encoding;
 } headers;
 
 static void take_first_header_value(const char** slot, char* line,
@@ -128,6 +129,7 @@ static void read_header(headers* h, char* line) {
     {"Connection", offsetof(headers, connection)},
     {"Sec-WebSocket-Version", offsetof(headers, websocket_version)},
     {"Sec-WebSocket-Key", offsetof(headers, websocket_key)},
+    {"Transfer-Encoding", offsetof(headers, transfer_encoding)},
   };
   for(size_t i = 0; i < sizeof WANTED / sizeof WANTED[0]; i++) {
     if(is_header(line, WANTED[i].name)) {
@@ -152,7 +154,7 @@ static bool read_content_length(const char* text, uint32_t* length) {
 
 static sc_http_feed_result parse_whole_head(char* head, size_t length,
                                             sc_http_request* request) {
-  headers h = {NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE};
+  headers h = {NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE};
   char* request_line = NULL;
   char* line = head;
   for(size_t at = 0; at + 1 < length; at++) {
@@ -177,6 +179,7 @@ static sc_http_feed_result parse_whole_head(char* head, size_t length,
   char* version = strchr(target, ' ');
   if(version != NULL) *version++ = 0;
   if(strlen(method) >= METHOD_MAX || *target == 0) return SC_HTTP_BAD;
+  if(h.transfer_encoding != NONE) return SC_HTTP_CHUNKED_BODY;
 
   memset(request, 0, sizeof *request);
   request->method = method;
@@ -233,6 +236,23 @@ sc_http_feed_result sc_http_feed(sc_http_parser* parser, const char* bytes,
   *used = copied;
   return copied < n || parser->length == SC_HTTP_HEAD_MAX ? SC_HTTP_TOO_LARGE
                                                           : SC_HTTP_MORE;
+}
+
+sc_http_refusal sc_http_refusal_of(sc_http_feed_result refused) {
+  sc_http_refusal refusal = {400, SC_HTTP_BAD_REQUEST_MESSAGE};
+  switch(refused) {
+    case SC_HTTP_TOO_LARGE:
+      refusal.code = 431;
+      break;
+    case SC_HTTP_CHUNKED_BODY:
+      refusal.message = SC_HTTP_CHUNKED_BODY_MESSAGE;
+      break;
+    case SC_HTTP_MORE:
+    case SC_HTTP_HEAD:
+    case SC_HTTP_BAD:
+      break;
+  }
+  return refusal;
 }
 
 const char* sc_http_reason(int code) {

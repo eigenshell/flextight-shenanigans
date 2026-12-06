@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "sc_config.h"
-#include "sc_portal.h"
+#include "sc_portal_page.h"
 #include "sc_setup.h"
 #include "test/flash_ram.h"
 #include "test/ftest.h"

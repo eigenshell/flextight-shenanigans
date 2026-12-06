@@ -30,6 +30,7 @@
 #define TOKEN_TEXT_BYTES 64
 #define FAKE_STATUS_TEXT "the fake's numbers"
 #define FALLBACK_HOST "192.168.4.1"
+#define LOCAL_ADDRESS_THE_APP_DOES_NOT_LOOK_AT 0
 #define ERROR_JSON(text) "{\"error\":\"" text "\"}"
 #define CONTROLLER_ALIVE_MS 30000
 #define DATA_SOCKET_PING_MS 15000
@@ -362,7 +363,8 @@ static answer route_as_sent(const char* method, const char* target,
   head.content_length = (uint32_t)strlen(body);
   head.is_keep_alive = true;
   sc_conn_request request = {&head, body, strlen(body),
-                             is_plain_http_on_https_port};
+                             is_plain_http_on_https_port,
+                             LOCAL_ADDRESS_THE_APP_DOES_NOT_LOOK_AT};
   reply.head.is_keep_alive = !is_plain_http_on_https_port;
   const sc_conn_config* conn = sc_app_conn_config();
   got.result = conn->route(conn->route_context, &request, &reply);

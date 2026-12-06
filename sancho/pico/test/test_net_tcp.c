@@ -318,6 +318,34 @@ static void test_a_graceful_close_sends_a_fin_and_an_abortive_one_a_reset(
   stop_listening();
 }
 
+static void test_a_graceful_close_with_unread_bytes_still_sends_the_reply(
+  void) {
+  static const char head[] = "POST /setup/join HTTP/1.1\r\n\r\n";
+  listen_with(1);
+  client refused;
+  connect_a_client(&refused);
+  deliver();
+  sc_net_handle handle = take_one();
+  client_sends(&refused, head);
+  client_sends(&refused, "a body the server never reads");
+  deliver();
+  uint8_t bytes[sizeof head - 1];
+  CHECK(receive(handle, bytes, sizeof bytes) == (int32_t)sizeof bytes);
+  CHECK(record_of(handle)->received_unread != NULL);
+  static uint8_t reply[REPLY_BYTES];
+  memset(reply, 'r', sizeof reply);
+  CHECK(g_net.send(g_net.context, handle, reply, sizeof reply) ==
+        (int32_t)sizeof reply);
+  close_the_server_side(handle, true);
+  deliver();
+  CHECK(refused.got_length == REPLY_BYTES);
+  CHECK(refused.has_the_server_closed);
+  CHECK(refused.is_reset == false);
+  CHECK(is_every_record_free(1));
+  client_leaves(&refused);
+  stop_listening();
+}
+
 static void test_a_graceful_close_to_a_peer_gone_quiet_is_a_reset(void) {
   listen_with(RECORDS_MAX);
   client recent, quiet;
@@ -422,6 +450,7 @@ int main(void) {
   test_a_reset_before_the_take_frees_the_record();
   test_a_reset_after_the_take_is_reported_before_queued_bytes();
   test_a_graceful_close_sends_a_fin_and_an_abortive_one_a_reset();
+  test_a_graceful_close_with_unread_bytes_still_sends_the_reply();
   test_a_graceful_close_to_a_peer_gone_quiet_is_a_reset();
   test_an_ack_keeps_a_late_graceful_close_graceful();
   test_unacknowledged_data_past_its_timeout_breaks_the_connection();

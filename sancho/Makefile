@@ -66,7 +66,8 @@ SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
 	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o)
 UPDATE_OBJ_PLAIN = $(call checked,$(SANCHO_UPDATE_UNITS:.c=.o) \
 	$(SANCHO_UPDATE_PSA_UNITS:.c=.o))
-APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o))
+APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o) \
+	$(SANCHO_APP_PORTAL_UNITS:.c=.o))
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
 	$(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN) $(APP_OBJ_PLAIN)
 CONTRACT = sh test/contract.sh
@@ -148,7 +149,8 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	$(SETUP_TESTS:=.c) $(SETUP_FUZZ:=.c) \
 	update: $(SANCHO_UPDATE_UNITS) $(SANCHO_UPDATE_PSA_UNITS) \
 	$(UPDATE_TESTS:=.c) \
-	app: $(SANCHO_APP_UNITS) $(APP_TESTS:=.c) \
+	app: $(SANCHO_APP_UNITS) $(SANCHO_APP_PORTAL_UNITS) $(APP_TESTS:=.c) \
+	$(APP_PORTAL_TESTS:=.c) \
 	server: $$($(MAKE) -s --no-print-directory -C server units) \
 	pico: $$($(PICO_UNITS_IN_CMAKE_SOURCES_LISTS)) \
 	run: $$($(DRY_RUN) test | $(TESTS_RUN_BY_RECIPE)) \
@@ -225,11 +227,12 @@ API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
 	app/test/test_app_microcode app/test/test_app app/test/test_tls \
 	app/test/test_server
+APP_PORTAL_TESTS = app/test/test_portal
 SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
 SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
 APP_COMMAND_LOG = app/test/test_app_commands.log
 APP_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_LOG=$(APP_COMMAND_LOG)
-TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS)
+TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS) $(APP_PORTAL_TESTS)
 
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
 FUZZ_REQUIRE = $(LIBFT)/test/fuzz_require.h
@@ -269,11 +272,20 @@ PORTAL_PAGE = setup/portal/sc_portal_page.c
 SETUP_TESTS = setup/test/test_record setup/test/test_config \
 	setup/test/test_setup
 SETUP_HEADERS = core/sc_flash.h setup/sc_record.h setup/sc_config.h \
-	setup/sc_setup.h setup/sc_portal.h setup/test/flash_ram.h \
+	setup/sc_setup.h setup/sc_portal_page.h setup/test/flash_ram.h \
 	$(LIBFT)/test/ftest.h
 
 $(PORTAL_PAGE): setup/portal/setup.html setup/portal/embed.py
 	python3 setup/portal/embed.py setup/portal/setup.html $@
+
+APP_PORTAL_TEST_UNITS = $(SANCHO_APP_PORTAL_UNITS) \
+	$(filter-out $(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS)) $(PORTAL_PAGE)
+$(APP_PORTAL_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
+		$(APP_PORTAL_TEST_UNITS) $(SETUP_HEADERS) $(TEST_PREREQUISITES) \
+		$(LIBFT_A) | mbedtls-3.6
+	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
+		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(APP_PORTAL_TEST_UNITS) \
+		$(FAKE) $(APP_TEST_LIBS)
 
 $(SETUP_TESTS): %: %.c $(SANCHO_SETUP_UNITS) $(SETUP_HEADERS) $(PORTAL_PAGE)
 	$(CC) $(CFLAGS) $(SETUP_INC) -o $@ $< $(SANCHO_SETUP_UNITS) $(PORTAL_PAGE)
@@ -370,6 +382,7 @@ test: $(TESTS) test-setup test-update contract fuzz-replay
 	rm -f $(APP_COMMAND_LOG)
 	./app/test/test_tls
 	./app/test/test_server
+	./app/test/test_portal
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse
@@ -382,7 +395,7 @@ clean:
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
 		$(SCANNER_HANDLE_LOG) $(APP_COMMAND_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) \
-		$(UPDATE_TESTS) $(APP_TESTS) $(FUZZ)
+		$(UPDATE_TESTS) $(APP_TESTS) $(APP_PORTAL_TESTS) $(FUZZ)
 
 FORCE:
 .PHONY: prefix all check-core contract purity-core layering built test test-setup \

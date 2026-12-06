@@ -40,6 +40,7 @@
 #include "sc_ws.h"
 #ifdef FTWEBD_FAKE
 #include "http.h"
+#include "sc_setup.h"
 #include "setup_fake.h"
 #include "update.h"
 #endif
@@ -66,11 +67,22 @@
 #define SECONDS_PER_DAY 86400
 #define CONNECTION_SLOTS 64
 #define CONNECTIONS_WAITING_MAX 64
+#define CONNECTION_IN_BYTES 2048
+#define CONNECTION_OUT_BYTES 16384
 #define LISTEN_AND_WAKE_FDS 2
 #define WAKE_FD_INDEX 1
 #define NO_TICK_DUE UINT32_MAX
 #ifdef FTWEBD_FAKE
 #define NAMES_FILE_LINE_BYTES 128
+#endif
+
+typedef char a_connection_holds_a_whole_pull_of_the_app
+  [CONNECTION_OUT_BYTES >= SC_APP_CONNECTION_OUT_BYTES_MIN ? 1 : -1];
+#ifdef FTWEBD_FAKE
+typedef char the_fake_portals_lent_reply_leaves_whole_before_the_next_request
+  [CONNECTION_OUT_BYTES >= SC_API_HEAD_AND_CHUNK_FRAME_MAX + SC_SETUP_REPLY_MAX
+     ? 1
+     : -1];
 #endif
 
 static const char* g_www = "www";
@@ -348,9 +360,16 @@ static int poll_timeout_of(uint32_t ms_at_most_a_look) {
 static int32_t start_the_connection_table(int listening_nonblocking_fd) {
   sc_server_slot* slots = calloc(CONNECTION_SLOTS, sc_server_slot_bytes());
   sc_net_handle* waiting = calloc(CONNECTIONS_WAITING_MAX, sizeof *waiting);
-  if(slots == NULL || waiting == NULL) {
+  char* in_buffers = calloc(CONNECTION_SLOTS, CONNECTION_IN_BYTES);
+  char* out_buffers = calloc(CONNECTION_SLOTS, CONNECTION_OUT_BYTES);
+  if(slots == NULL ||
+     waiting == NULL ||
+     in_buffers == NULL ||
+     out_buffers == NULL) {
     free(slots);
     free(waiting);
+    free(in_buffers);
+    free(out_buffers);
     return -1;
   }
   g_net_posix.listening_nonblocking_fd = listening_nonblocking_fd;
@@ -364,6 +383,10 @@ static int32_t start_the_connection_table(int listening_nonblocking_fd) {
   g_server_config.waiting = waiting;
   g_server_config.waiting_capacity = CONNECTIONS_WAITING_MAX;
   g_server_config.platform = platform_posix(g_www);
+  g_server_config.in_buffers = in_buffers;
+  g_server_config.in_bytes_per_slot = CONNECTION_IN_BYTES;
+  g_server_config.out_buffers = out_buffers;
+  g_server_config.out_bytes_per_slot = CONNECTION_OUT_BYTES;
   g_server_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_server, &g_server_config);
