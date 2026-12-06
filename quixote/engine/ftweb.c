@@ -56,6 +56,7 @@
 #include "qx_keymap.h"
 #include "qx_library.h"
 #include "qx_library_view.h"
+#include "qx_out.h"
 #include "qx_plan.h"
 #include "qx_queue.h"
 #include "qx_scan.h"
@@ -272,8 +273,7 @@ struct ftw {
   ft_sha256_state file_digest;
   uint64_t file_digest_bytes;
   int is_digesting;
-  unsigned char* out;
-  size_t nout, cap;
+  qx_out out;
   char* fields_json;
   char text[FT_SHARE_TEXT_BYTES];
   char err[sizeof(((ft_err*)0)->message)];
@@ -303,47 +303,30 @@ static int fail(ftw* w, const char* msg) {
 
 static int fail_e(ftw* w, const ft_err* e) { return fail(w, e->message); }
 
-static void out_reset(ftw* w) {
-  w->nout = 0;
-  if(w->out) w->out[0] = 0;
-}
-
 static int out_room(ftw* w, size_t more) {
-  size_t need = w->nout + more + 1, c = w->cap ? w->cap : 1024;
-  unsigned char* nb;
-  if(need <= w->cap) return 0;
-  while(c < need) c *= 2;
-  nb = realloc(w->out, c);
-  if(!nb) return -1;
-  w->out = nb;
-  w->cap = c;
-  return 0;
+  return qx_out_reserve_more(&w->out, more, NULL);
 }
 
 #ifdef __GNUC__
 __attribute__((format(printf, 2, 3)))
 #endif
 static int outf(ftw* w, const char* fmt, ...) {
+  ft_err error = {""};
   va_list ap;
-  int k;
+  int32_t status;
   va_start(ap, fmt);
-  k = vsnprintf(NULL, 0, fmt, ap);
+  status = qx_out_append_vprintf(&w->out, fmt, ap, &error);
   va_end(ap);
-  if(k < 0 || out_room(w, (size_t)k)) return fail(w, "out of memory");
-  va_start(ap, fmt);
-  vsnprintf((char*)w->out + w->nout, (size_t)k + 1, fmt, ap);
-  va_end(ap);
-  w->nout += (size_t)k;
-  return 0;
+  return status == 0 ? 0 : fail_e(w, &error);
 }
 
 static int out_copy_little_endian_host_bytes(ftw* w, const void* bytes,
                                              size_t length) {
-  out_reset(w);
-  if(out_room(w, length) != 0) return fail(w, "out of memory");
-  memcpy(w->out, bytes, length);
-  w->nout = length;
-  return 0;
+  ft_err error = {""};
+  qx_out_clear(&w->out);
+  return qx_out_append_bytes(&w->out, bytes, length, &error) == 0
+           ? 0
+           : fail_e(w, &error);
 }
 
 static const uint16_t* u16_samples_of_little_endian_bytes(
@@ -354,12 +337,9 @@ static const uint16_t* u16_samples_of_little_endian_bytes(
 static size_t count_or_zero(int count) { return count > 0 ? (size_t)count : 0; }
 
 static int out_json_string(ftw* w, const char* s) {
-  int rc = outf(w, "\"");
-  for(; *s && !rc; s++)
-    rc = *s == '"' || *s == '\\'  ? outf(w, "\\%c", *s)
-         : (unsigned char)*s < 32 ? outf(w, "\\u%04x", *s)
-                                  : outf(w, "%c", *s);
-  return rc ? rc : outf(w, "\"");
+  ft_err error = {""};
+  return qx_out_append_json_string(&w->out, s, &error) == 0 ? 0
+                                                            : fail_e(w, &error);
 }
 
 ftw* ftw_new(void) {
@@ -396,16 +376,16 @@ void ftw_free(ftw* w) {
   look_free(w->look);
   proxy_free(&w->proxy);
   ft_free_output(w->jpeg_output);
-  free(w->out);
+  qx_out_free(&w->out);
   free(w->fields_json);
   free(w);
 }
 
 const char* ftw_error(const ftw* w) { return w->err; }
 
-const unsigned char* ftw_out(const ftw* w) { return w->out; }
+const unsigned char* ftw_out(const ftw* w) { return w->out.bytes; }
 
-size_t ftw_out_len(const ftw* w) { return w->nout; }
+size_t ftw_out_len(const ftw* w) { return w->out.length; }
 
 const char* ftw_text(const ftw* w) { return w->text; }
 
@@ -414,7 +394,7 @@ void* ftw_alloc(size_t n) { return malloc(n ? n : 1); }
 void ftw_release(void* p) { free(p); }
 
 int ftw_version(ftw* w) {
-  out_reset(w);
+  qx_out_clear(&w->out);
   return outf(w, "%s", FT_VERSION);
 }
 
@@ -422,7 +402,7 @@ int ftw_emulsions(ftw* w) {
   static const char* MODE[3] = {"negative", "slide", "bw"};
   const ft_emulsion* em;
   int i, rc;
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(i = 0; !rc && (em = ft_get_emulsion_at(i)) != NULL; i++) {
     rc = outf(w, "%s{\"id\":", i ? "," : "");
@@ -440,7 +420,7 @@ int ftw_papers(ftw* w) {
   static const char* MODE[3] = {"negative", "slide", "bw"};
   const ft_paper* paper;
   int i, mode, rc, first;
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(i = 0; !rc && (paper = ft_get_paper_at(i)) != NULL; i++) {
     rc = outf(w, "%s{\"id\":", i ? "," : "");
@@ -470,7 +450,7 @@ int ftw_resolutions(ftw* w, const double* ppi, int n) {
                ppi[i]);
       return -1;
     }
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(i = 0; i < n && !rc; i++) {
     double in = FT_SHARE_FULL_FRAME_LONG_MM / 25.4,
@@ -502,7 +482,7 @@ int ftw_resolutions(ftw* w, const double* ppi, int n) {
 int ftw_holders(ftw* w) {
   const ft_holder* h;
   int i, rc;
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(i = 0; !rc && (h = ft_get_holder_at(i)) != NULL; i++) {
     rc = outf(w, "%s{\"name\":", i ? "," : "");
@@ -522,7 +502,7 @@ int ftw_holder_decide(ftw* w, const char* choice, const char* code) {
   if(code[0] && !ft_parse_holder_code(code, &outcome, &value))
     return fail(w, "holder_code: 4 hex digits, none or unclear");
   ft_decide_holder(choice, outcome, value, &d);
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "{\"type\":");
   rc = rc ? rc
        : d.type_or_empty_until_picked[0]
@@ -577,7 +557,7 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   ft_put_dmax_measure(&w->measured_dmax, &m);
   len = ft_format_dmax_table(&w->measured_dmax, text, sizeof text);
   if(len >= sizeof text) return fail(w, "dmax: the table does not fit");
-  out_reset(w);
+  qx_out_clear(&w->out);
   return outf(w, "%s", text);
 }
 
@@ -856,7 +836,7 @@ static int out_edit_result(ftw* w, const int* numbers, int count,
   text = malloc(length + 1);
   if(!text) return fail(w, "out of memory");
   ft_format_job(&w->base_job, text, length + 1);
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "{\"n\":[");
   for(i = 0; !rc && i < count; i++) {
     rc = outf(w, "%s%d", i ? "," : "", numbers[i]);
@@ -923,7 +903,7 @@ int ftw_job_json(ftw* w, const char* preview_txt, size_t n) {
     for(g = 0; g < ng && groups[g] != p->frames[i].share_group_or_0; g++);
     if(g == ng) groups[ng++] = p->frames[i].share_group_or_0;
   }
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "{\"film\":\"%s\",\"holder\":",
             j->film == FT_FILM_SLIDE ? "slide" : "neg");
   rc = rc ? rc : out_json_string(w, j->holder_type);
@@ -966,10 +946,10 @@ int ftw_frame_box(ftw* w, int frame, const double* box, const char* preview_txt,
   replan_with_the_plans_sizes(w);
   if(recut_stream_frame(w, frame, &e)) return fail_e(w, &e);
   len = ft_format_job(&j, NULL, 0);
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(out_room(w, len)) return fail(w, "out of memory");
-  ft_format_job(&j, (char*)w->out, len + 1);
-  w->nout = len;
+  ft_format_job(&j, (char*)w->out.bytes, len + 1);
+  qx_out_set_length(&w->out, len);
   return 0;
 }
 
@@ -1386,10 +1366,10 @@ int ftw_job_text(ftw* w) {
   size_t n;
   if(!j) return fail(w, "no strip.job");
   n = ft_format_job(j, NULL, 0);
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(out_room(w, n)) return fail(w, "out of memory");
-  ft_format_job(j, (char*)w->out, n + 1);
-  w->nout = n;
+  ft_format_job(j, (char*)w->out.bytes, n + 1);
+  qx_out_set_length(&w->out, n);
   return 0;
 }
 
@@ -1435,7 +1415,7 @@ int ftw_print_emulsion(ftw* w, const char* emulsion) {
   }
   keep_paper_if_it_prints(&pf, w->print_file.paper_id_or_empty, &e);
   w->print_file = pf;
-  out_reset(w);
+  qx_out_clear(&w->out);
   return outf(w, "%s", em->id) ? -1 : dropped;
 }
 
@@ -1443,14 +1423,14 @@ int ftw_print_paper(ftw* w, const char* paper) {
   ft_err e;
   if(!w->has_print) return fail(w, "no strip.print");
   if(ft_set_print_paper(&w->print_file, paper, &e)) return fail_e(w, &e);
-  out_reset(w);
+  qx_out_clear(&w->out);
   return outf(w, "%s", w->print_file.paper_id_or_empty) ? -1 : 0;
 }
 
 int ftw_print_film(ftw* w) {
   int rc;
   if(!w->has_print) return fail(w, "no strip.print");
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "{\"emulsion\":");
   rc = rc ? rc : out_json_string(w, w->print_file.emulsion);
   rc = rc ? rc : outf(w, ",\"paper\":");
@@ -1507,17 +1487,17 @@ int ftw_print_text(ftw* w) {
   size_t n;
   if(!w->has_print) return fail(w, "no strip.print");
   n = ft_format_print_file(&w->print_file, NULL, 0);
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(out_room(w, n)) return fail(w, "out of memory");
-  ft_format_print_file(&w->print_file, (char*)w->out, n + 1);
-  w->nout = n;
+  ft_format_print_file(&w->print_file, (char*)w->out.bytes, n + 1);
+  qx_out_set_length(&w->out, n);
   return 0;
 }
 
 int ftw_print_state(ftw* w) {
   int index, rc;
   if(!w->has_print) return fail(w, "no strip.print");
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(index = 0; rc == 0 && index < (int)w->print_file.frame_count; index++) {
     const ft_print_file_frame* frame = &w->print_file.frames[index];
@@ -1608,7 +1588,7 @@ static int out_print_rgba(ftw* w, const ft_emulsion* em,
   }
   npx = (size_t)transmittance->width * transmittance->height;
   px = malloc(npx * 3 * sizeof *px);
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(!px || out_room(w, npx * 4)) {
     ft_free_print_render(pr);
     free(px);
@@ -1636,14 +1616,14 @@ static int out_print_rgba(ftw* w, const ft_emulsion* em,
   }
   for(y = 0; y < rh; y++) {
     float* row = px + (size_t)y * rw * 3;
-    unsigned char* o = w->out + (size_t)y * rw * 4;
+    unsigned char* o = w->out.bytes + (size_t)y * rw * 4;
     ft_apply_output(w->jpeg_output, row, row, (size_t)rw);
     unsigned char* rgb_at_row_end = o + (size_t)rw;
     ft_quantise_output8(row, rgb_at_row_end, (size_t)rw, (size_t)y * rw);
     spread_rgb_at_row_end_to_rgba(o, (size_t)rw);
   }
   free(px);
-  w->nout = npx * 4;
+  qx_out_set_length(&w->out, npx * 4);
   *width_out = rw;
   *height_out = rh;
   return 0;
@@ -1848,12 +1828,12 @@ int ftw_preview_frame(ftw* w, int frame) {
   if(i < 0) return -1;
   im = &w->preview_frames[i].image;
   n = (size_t)im->width * im->height * 3;
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(out_room(w, 2 * n)) return fail(w, "out of memory");
   for(k = 0; k < n; k++)
-    ft_write_little_endian16(w->out + 2 * k,
+    ft_write_little_endian16(w->out.bytes + 2 * k,
                              ft_quantise_dng_sample(im->pixels[k]));
-  w->nout = 2 * n;
+  qx_out_set_length(&w->out, 2 * n);
   snprintf(w->text, sizeof w->text, "columns=%u\nrows=%u\n",
            (unsigned)im->width, (unsigned)im->height);
   return 0;
@@ -1957,19 +1937,19 @@ int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px) {
   if(!w->live_bar_flat.dark_line || w->live_bar_flat.pixels_per_line != px)
     return fail(w, "live: no calibration for these lines");
   t = malloc(n * sizeof *t);
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(!t || out_room(w, lines * (size_t)px * 4)) {
     free(t);
     return fail(w, "out of memory");
   }
   flatten_lines(&w->live_bar_flat, raw, lines, t);
-  o = w->out;
+  o = w->out.bytes;
   for(i = 0; i < n; i++) {
     *o++ = (unsigned char)(pow(t[i], 1 / 2.2) * 255 + 0.5);
     if(i % 3 == 2) *o++ = 255;
   }
   free(t);
-  w->nout = lines * (size_t)px * 4;
+  qx_out_set_length(&w->out, lines * (size_t)px * 4);
   return (int)lines;
 }
 
@@ -2118,8 +2098,8 @@ static int32_t jpeg_sink_to_out(void* context, const uint8_t* bytes,
                                 size_t length) {
   ftw* w = context;
   if(out_room(w, length)) return -1;
-  memcpy(w->out + w->nout, bytes, length);
-  w->nout += length;
+  memcpy(w->out.bytes + w->out.length, bytes, length);
+  qx_out_set_length(&w->out, w->out.length + length);
   return 0;
 }
 
@@ -2328,7 +2308,7 @@ static int open_frame_jpeg(ftw* w, frame_jpeg* j, const ft_emulsion* em,
       ft_build_icc_profile(FT_SPACE_SRGB, icc, FT_ICC_MAX_BYTES);
     set.comment = j->text;
     set.orientation = exif_orientation_for_turn(rot);
-    out_reset(w);
+    qx_out_clear(&w->out);
     if(ft_begin_jpeg_stream((uint32_t)j->column_count, (uint32_t)j->row_count,
                             &set, jpeg_sink_to_out, w, &j->jpeg_stream, &e))
       rc = fail_e(w, &e);
@@ -2507,7 +2487,7 @@ int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
   row = (size_t)j->flat.pixels_per_line * 3;
   if(n % (row * 2)) return fail(w, "jpeg: not whole lines");
   lines = n / (row * 2);
-  out_reset(w);
+  qx_out_clear(&w->out);
   for(i = 0; i < lines && j->rows_printed < j->row_count; i++) {
     long l = j->raw_lines_seen++, a = l - 2 * j->rgb_row_offset_lines;
     if(l < j->first_row) continue;
@@ -2527,19 +2507,19 @@ static int finish_jpeg_and_thumb(ftw* w, frame_jpeg* j) {
   ft_err e;
   size_t jpeg_bytes = 0;
   int rc = 0;
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(ft_end_jpeg_stream(j->jpeg_stream, &e)) {
     rc = fail_e(w, &e);
   } else if(j->thumb_jpeg_stream &&
             ft_end_jpeg_stream(j->thumb_jpeg_stream, &e)) {
     rc = fail_e(w, &e);
   } else {
-    jpeg_bytes = w->nout;
+    jpeg_bytes = w->out.length;
     if(j->thumb_file_length && out_room(w, j->thumb_file_length)) {
       rc = fail(w, "out of memory");
     } else if(j->thumb_file_length) {
-      memcpy(w->out + w->nout, j->thumb_file, j->thumb_file_length);
-      w->nout += j->thumb_file_length;
+      memcpy(w->out.bytes + w->out.length, j->thumb_file, j->thumb_file_length);
+      qx_out_set_length(&w->out, w->out.length + j->thumb_file_length);
     }
     snprintf(w->text, sizeof w->text, "%s", j->text);
   }
@@ -2685,14 +2665,14 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   }
   if(!rc) {
     hl = ft_dng_stream_header_length(&d->dng);
-    out_reset(w);
+    qx_out_clear(&w->out);
     if(out_room(w, hl)) {
       rc = fail(w, "out of memory");
     } else {
-      ft_dng_stream_read_header(&d->dng, 0, w->out, (uint32_t)hl);
-      w->nout = hl;
+      ft_dng_stream_read_header(&d->dng, 0, w->out.bytes, (uint32_t)hl);
+      qx_out_set_length(&w->out, hl);
       ft_sha256_begin(&d->digest_of_bytes_out);
-      ft_sha256_add(&d->digest_of_bytes_out, w->out, hl);
+      ft_sha256_add(&d->digest_of_bytes_out, w->out.bytes, hl);
       d->bytes_out = hl;
     }
   }
@@ -2726,7 +2706,7 @@ int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
   if(n % row) return fail(w, "dng: not whole lines");
   lines = n / row;
   bytes = (size_t)d->column_count * FT_DNG_STREAM_PIXEL_BYTES;
-  out_reset(w);
+  qx_out_clear(&w->out);
   for(i = 0; i < lines && d->rows_out < d->row_count; i++) {
     int32_t rows_ready =
       ft_flatfield_image_line(&d->flatfield, rb + i * row, (uint32_t)row, &e);
@@ -2738,10 +2718,10 @@ int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
     if(out_room(w, bytes)) return fail(w, "out of memory");
     ft_dng_stream_read_row(
       d->flatfield.corrected_line + (size_t)d->first_column * 3, 0,
-      w->out + w->nout, (uint32_t)bytes);
-    ft_sha256_add(&d->digest_of_bytes_out, w->out + w->nout, bytes);
+      w->out.bytes + w->out.length, (uint32_t)bytes);
+    ft_sha256_add(&d->digest_of_bytes_out, w->out.bytes + w->out.length, bytes);
     d->bytes_out += bytes;
-    w->nout += bytes;
+    qx_out_set_length(&w->out, w->out.length + bytes);
     d->rows_out++;
   }
   return (int)(d->row_count - d->rows_out);
@@ -2753,7 +2733,7 @@ int ftw_dng_end(ftw* w, int handle) {
   char hex[FT_SHA256_HEX_BYTES];
   int rc = 0;
   if(!d) return -1;
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(d->rows_out < d->row_count) {
     snprintf(w->err, sizeof w->err, "dng: %ld of %ld rows", d->rows_out,
              d->row_count);
@@ -2904,7 +2884,7 @@ int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
     return fail(w, "out of memory");
   }
   w->render = j;
-  out_reset(w);
+  qx_out_clear(&w->out);
   snprintf(w->text, sizeof w->text,
            "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u\n", (unsigned)h.rows,
            (unsigned)h.columns, (unsigned long long)h.data_offset,
@@ -2922,7 +2902,7 @@ int ftw_render_measure(ftw* w, const unsigned char* rows, size_t n) {
   if(!j->balance_boxes) return fail(w, "render: measured already");
   row_bytes = (size_t)j->column_count * FT_DNG_STREAM_PIXEL_BYTES;
   if(n % row_bytes || (n && !rows)) return fail(w, "render: not whole rows");
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(add_dng_rows_to_boxes(j->balance_boxes, rows, n / row_bytes))
     return fail(w, "out of memory");
   if(j->balance_boxes->dng_rows_in < j->row_count)
@@ -2946,7 +2926,7 @@ int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n) {
   row_bytes = (size_t)j->column_count * FT_DNG_STREAM_PIXEL_BYTES;
   if(n % row_bytes || (n && !rows)) return fail(w, "render: not whole rows");
   count = n / row_bytes;
-  out_reset(w);
+  qx_out_clear(&w->out);
   for(i = 0; i < count && j->rows_printed < j->row_count; i++) {
     const unsigned char* row = rows + i * row_bytes;
     for(c = 0; c < (size_t)j->column_count * 3; c++)
@@ -3106,7 +3086,7 @@ int ftw_look_lone_dng(ftw* w, const unsigned char* head, size_t head_n,
   if(begin_look(w, (int)frame, &h, long_edge, true)) return -1;
   w->look->is_a_lone_dng = true;
   w->look->dng_orientation = h.orientation;
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(outf(w, "{\"frame\":%ld", frame) ||
      out_dng_word_or_null(w, "stock", stock, has_stock) ||
      out_dng_word_or_null(w, "scan", scan, has_scan) ||
@@ -3154,12 +3134,12 @@ int ftw_look_scanned_dng_rows(ftw* w) {
     return fail(w, "look: the rows still to come");
   im = &l->copy[COPY_AS_SCANNED].image;
   n = (size_t)im->width * im->height * 3;
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(out_room(w, 2 * n)) return fail(w, "out of memory");
   for(k = 0; k < n; k++)
-    ft_write_little_endian16(w->out + 2 * k,
+    ft_write_little_endian16(w->out.bytes + 2 * k,
                              ft_quantise_dng_sample(im->pixels[k]));
-  w->nout = 2 * n;
+  qx_out_set_length(&w->out, 2 * n);
   snprintf(w->text, sizeof w->text, "columns=%u\nrows=%u\n",
            (unsigned)im->width, (unsigned)im->height);
   return 0;
@@ -3242,7 +3222,7 @@ int ftw_sha256_end(ftw* w) {
   w->is_digesting = 0;
   ft_sha256_end(&w->file_digest, digest);
   ft_sha256_hex(digest, hex);
-  out_reset(w);
+  qx_out_clear(&w->out);
   return outf(w, "{\"sha256\":\"%s\",\"bytes\":%llu}", hex,
               (unsigned long long)w->file_digest_bytes);
 }
@@ -3271,14 +3251,14 @@ int ftw_strip_proxy(ftw* w, const char* description, size_t description_n,
   header = ft_dng_stream_header_length(&dng);
   row = (size_t)p->balance_image.width * FT_DNG_STREAM_PIXEL_BYTES;
   total = header + row * p->balance_image.height;
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(out_room(w, total)) return fail(w, "out of memory");
-  ft_dng_stream_read_header(&dng, 0, w->out, (uint32_t)header);
+  ft_dng_stream_read_header(&dng, 0, w->out.bytes, (uint32_t)header);
   for(y = 0; y < p->balance_image.height; y++)
     ft_dng_stream_read_row(
       p->dng_samples + (size_t)y * p->balance_image.width * 3, 0,
-      w->out + header + (size_t)y * row, (uint32_t)row);
-  w->nout = total;
+      w->out.bytes + header + (size_t)y * row, (uint32_t)row);
+  qx_out_set_length(&w->out, total);
   snprintf(w->text, sizeof w->text, "proxy=%u %u\nppi=%u\n",
            (unsigned)p->balance_image.width, (unsigned)p->balance_image.height,
            (unsigned)p->dng_ppi);
@@ -3434,7 +3414,7 @@ static int seal_detector_frame(ftw* w, const ft_stream_frame* f, ft_err* e) {
 
 static int out_frames_sealed_since(ftw* w, int from) {
   int i, rc = 0;
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "{\"lines\":%ld,\"grid\":%s,\"frames\":[", w->stream_row_count,
             w->has_grid_frame ? "true" : "false");
   for(i = from; !rc && i < (int)w->base_job.frame_count; i++)
@@ -3930,7 +3910,7 @@ int ftw_tasks(ftw* w, const char* strip) {
       groups = j->frames[i].share_group_or_0;
     }
   }
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(g = 1; g <= groups && rc == 0; g++) {
     if(ft_get_group_todo(j, g) == 0) continue;
@@ -3949,7 +3929,7 @@ int ftw_share_keys(ftw* w, const int* frames, int n, double px) {
   if(n < 1 || !(px > 0)) return fail(w, "keys: frames and a px");
   length = share_keys_text(j, 0, frames, n, px, keys, sizeof keys);
   if(length < 0) return fail(w, "keys: too long");
-  out_reset(w);
+  qx_out_clear(&w->out);
   return outf(w, "%s", keys);
 }
 
@@ -3977,7 +3957,7 @@ int ftw_sweep_point(ftw* w, double offset, double sharpness) {
   w->sweep_offsets_ascending[k] = o;
   w->sweep_sharpness[k] = sharpness;
   w->sweep_count++;
-  out_reset(w);
+  qx_out_clear(&w->out);
   return isfinite(sharpness) ? outf(w, "{\"sharp\":%.6f}", sharpness)
                              : outf(w, "{\"sharp\":null}");
 }
@@ -4124,7 +4104,7 @@ int ftw_search_decide(ftw* w, double ppi, int bin, double centre, double width,
   ft_search_decision d = ft_decide_focus_search(&search);
   double model = ft_get_focus_width_k(search.dof95_steps);
   format_ledger_stats(w, stats);
-  out_reset(w);
+  qx_out_clear(&w->out);
   switch(d.outcome) {
     case FT_SEARCH_NEXT:
       rc = outf(w, "{\"next\":%lld,", (long long)d.next_crop_offset_steps);
@@ -4160,7 +4140,7 @@ int ftw_search_after(ftw* w, double ppi, int bin, double window_offset,
     return fail(w, "after: ppi, bin and the window's offset");
   }
   replay_sweep_into_search(w, ppi, bin, window_offset, 0, 0, 1, &search);
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(!ft_check_focus_after_scan(&search,
                                 round_offset_half_away_from_zero(window_offset),
                                 window_score, &peak, &k, &top)) {
@@ -4239,7 +4219,7 @@ int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
   r->scale_bucket = bucket;
   r->focus_offset_steps = round_offset_half_away_from_zero(offset);
   r->in_focus_score = top;
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w,
             "# focus per frame (spec 2026-11-25): band_mm bucket offset "
             "top\n");
@@ -4270,7 +4250,7 @@ int ftw_focusmap_unknown(ftw* w) {
   const ft_focusmap* m = &w->focus_map;
   const char* previous_holder_in_sorted_records = NULL;
   int rc, count = 0;
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(uint32_t at = 0; rc == 0 && at < m->trust_count; at++) {
     const char* id = m->trusts[at].holder;
@@ -4318,7 +4298,7 @@ int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
                                  &trust)) {
     case FT_FOCUSMAP_OK:
       ft_format_focusmap_peaks(&trust, line);
-      out_reset(w);
+      qx_out_clear(&w->out);
       return outf(w, "%s", line);
     case FT_FOCUSMAP_FULL:
       return fail(w, "focus map: full");
@@ -4339,7 +4319,7 @@ int ftw_focus_calibration(ftw* w, double ppi, int bin) {
   dof = ft_estimate_depth_of_field95_steps(&w->lens, bucket, 1);
   is_warned = ft_needs_focus_calibration(&w->focus_map, bucket, dof, &median);
   results = ft_get_focusmap_median(&w->focus_map, bucket, &median);
-  out_reset(w);
+  qx_out_clear(&w->out);
   return outf(w,
               "{\"bucket\":%ld,\"results\":%u,\"median\":%lld,"
               "\"dof95\":%.1f,\"warn\":%d}",
@@ -4397,7 +4377,7 @@ static int edge_out(ftw* w) {
   const ft_edgeband_history* h = &w->edge_scan.history_copy_at_start;
   double low, high;
   int rc, n = 0;
-  out_reset(w);
+  qx_out_clear(&w->out);
   rc = outf(w, "{\"blocks\":[");
   for(; rc == 0 && w->edge_blocks_told < w->edge_scan.count;
       w->edge_blocks_told++, n++) {
@@ -4469,7 +4449,7 @@ int ftw_edge_join(ftw* w, int is_new_strip) {
     memset(&history, 0, sizeof history);
   }
   joined = ft_join_edge_scan(&w->edge_scan, &history, is_new_strip != 0);
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(joined > 0) {
     if(ft_record_focusmap_edges(&w->focus_map, w->edge_holder, w->edge_bucket,
                                 &history, &written) != FT_FOCUSMAP_OK) {
@@ -4495,7 +4475,7 @@ int ftw_region_sharpness(ftw* w, const unsigned short* band_lines_raw,
                    &sharpness) != 0) {
     return -1;
   }
-  out_reset(w);
+  qx_out_clear(&w->out);
   return isfinite(sharpness) ? outf(w, "{\"sharp\":%.6f}", sharpness)
                              : outf(w, "{\"sharp\":null}");
 }
@@ -4504,12 +4484,12 @@ int ftw_decode_table(ftw* w, const char* encoding) {
   const uint16_t* table = ft_find_decode_table(encoding);
   int code;
   if(!table) return fail(w, "decode table: unknown encoding");
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(out_room(w, FT_COMPANDING_CODES * 2)) return fail(w, "out of memory");
   for(code = 0; code < FT_COMPANDING_CODES; code++) {
-    ft_write_little_endian16(w->out + 2 * code, table[code]);
+    ft_write_little_endian16(w->out.bytes + 2 * code, table[code]);
   }
-  w->nout = FT_COMPANDING_CODES * 2;
+  qx_out_set_length(&w->out, FT_COMPANDING_CODES * 2);
   return 0;
 }
 
@@ -4526,13 +4506,13 @@ int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
   for(at = 0; cal && at + line <= n; at += line)
     ft_companding_dark_take_line(&dark, cal + at, (uint32_t)samples_per_line);
   ft_companding_dark_offsets(&dark, offsets);
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(out_room(w, FT_COMPANDING_RGB_CHANNELS * 2))
     return fail(w, "out of memory");
   for(c = 0; c < FT_COMPANDING_RGB_CHANNELS; c++) {
-    ft_write_little_endian16(w->out + 2 * c, offsets[c]);
+    ft_write_little_endian16(w->out.bytes + 2 * c, offsets[c]);
   }
-  w->nout = FT_COMPANDING_RGB_CHANNELS * 2;
+  qx_out_set_length(&w->out, FT_COMPANDING_RGB_CHANNELS * 2);
   return 0;
 }
 
@@ -4540,7 +4520,7 @@ int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n) {
   static const char* RESULTS[] = {"ok", "size", "unknown"};
   ft_microcode_match match = ft_check_microcode(image, n, ft_microcode_tested,
                                                 ft_microcode_tested_count);
-  out_reset(w);
+  qx_out_clear(&w->out);
   int rc = outf(w,
                 "{\"result\":\"%s\",\"size\":%lu,\"sha256\":\"%s\","
                 "\"entry\":",
@@ -4559,14 +4539,14 @@ int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n) {
 
 static int out_take_owned_text(ftw* w, char* text) {
   if(text == NULL) return fail(w, "out of memory");
-  out_reset(w);
+  qx_out_clear(&w->out);
   size_t length = strlen(text);
   if(out_room(w, length) != 0) {
     free(text);
     return fail(w, "out of memory");
   }
-  memcpy(w->out, text, length + 1);
-  w->nout = length;
+  memcpy(w->out.bytes, text, length + 1);
+  qx_out_set_length(&w->out, length);
   free(text);
   return 0;
 }
@@ -4637,10 +4617,10 @@ int ftw_view(ftw* w, const double* numbers, int count) {
 }
 
 static char* copy_out_as_text(ftw* w) {
-  char* text = malloc(w->nout + 1);
+  char* text = malloc(w->out.length + 1);
   if(text == NULL) return NULL;
-  if(w->nout > 0) memcpy(text, w->out, w->nout);
-  text[w->nout] = 0;
+  if(w->out.length > 0) memcpy(text, w->out.bytes, w->out.length);
+  text[w->out.length] = 0;
   return text;
 }
 
@@ -4715,7 +4695,7 @@ int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
   size_t length = 0;
   (void)choice_n;
   if(qx_texts_find_holder_code(end, n, &start, &length) == false) {
-    out_reset(w);
+    qx_out_clear(&w->out);
     return outf(w, "null");
   }
   char* code = malloc(length + 1);
@@ -4746,7 +4726,7 @@ int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
   if(count == 0) {
     if(qx_dust_plan_check(columns, rows, ppi, &error) != 0)
       return fail_e(w, &error);
-    out_reset(w);
+    qx_out_clear(&w->out);
     return 0;
   }
   if(count != QX_DUST_LEVELS) return fail(w, "dust: not the network's widths");
@@ -4856,7 +4836,7 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
                         &error) != 0)
     return fail_e(w, &error);
   int rc = 0;
-  out_reset(w);
+  qx_out_clear(&w->out);
   if(sizes.is_empty == false) {
     rc = plan_with_speed_or_dmax(
       w, sizes.share_long_side_px_or_0_unplanned,
@@ -4873,8 +4853,8 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
 int ftw_plan_dofs(ftw* w, const char* preview_txt, size_t n) {
   ft_err error;
   if(ftw_job_json(w, preview_txt, n) != 0) return -1;
-  return plan_out(w, qx_plan_dofs((const char*)w->out, w->nout, &error),
-                  &error);
+  return plan_out(
+    w, qx_plan_dofs((const char*)w->out.bytes, w->out.length, &error), &error);
 }
 
 int ftw_plan_task(ftw* w, const char* text, size_t n) {
@@ -4931,8 +4911,8 @@ int ftw_search_check(ftw* w, double ppi, double bin, double score,
     if(ftw_search_after(w, ppi, qx_plan_js_to_int32(bin),
                         qx_plan_found_offset(found, found_n), score) != 0)
       return -1;
-    after = (const char*)w->out;
-    after_n = w->nout;
+    after = (const char*)w->out.bytes;
+    after_n = w->out.length;
   }
   return plan_out(w,
                   qx_plan_after(after, after_n, score, best, found, found_n,
@@ -4949,8 +4929,8 @@ int ftw_search_answer(ftw* w, double ppi, double bin, double centre,
                        reference, typical, lean) != 0)
     return -1;
   return plan_out(w,
-                  qx_plan_answer((const char*)w->out, w->nout, dof, ppi, bin,
-                                 what ? what : "", &error),
+                  qx_plan_answer((const char*)w->out.bytes, w->out.length, dof,
+                                 ppi, bin, what ? what : "", &error),
                   &error);
 }
 
@@ -4960,7 +4940,7 @@ int ftw_frame_names(ftw* w, double frame) {
 
 int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
                   double tap_x, double frame) {
-  out_reset(w);
+  qx_out_clear(&w->out);
   return outf(w, "%.17g",
               qx_plan_split_cut(x, width, cut, tap_frame, tap_x, frame));
 }
