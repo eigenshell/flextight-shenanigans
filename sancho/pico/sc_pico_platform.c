@@ -13,11 +13,12 @@
 #include "sc_pico_log.h"
 #include "sc_pico_page.h"
 #include "sc_pico_runtime.h"
-#include "sc_pico_server.h"
+#include "sc_pico_sancho.h"
 #include "sc_pico_store.h"
 #include "sc_pico_usb_net.h"
 #include "sc_pico_wifi.h"
 #include "sc_platform.h"
+#include "sc_server.h"
 
 static uint32_t now_ms(void* context) {
   (void)context;
@@ -118,18 +119,19 @@ static int32_t get_signal_dbm_or_0_without_a_station(void) {
 
 static void append_status(void* context, char* out, size_t capacity) {
   (void)context;
-  snprintf(out, capacity,
-           "heap free %u, stack core0 %u/%u core1 %u/%u, "
-           "https %u in use %u waiting, signal %ld dBm, usb %s",
-           (unsigned)sc_pico_heap_free_bytes(),
-           (unsigned)sc_pico_core0_stack_peak_bytes(),
-           (unsigned)SC_PICO_CORE0_STACK_BYTES,
-           (unsigned)sc_pico_core1_stack_peak_bytes(),
-           (unsigned)SC_PICO_CORE1_STACK_BYTES,
-           (unsigned)sc_pico_server_connections_in_use(),
-           (unsigned)sc_pico_server_connections_waiting(),
-           (long)get_signal_dbm_or_0_without_a_station(),
-           sc_pico_usb_net_is_up() ? "up" : "down");
+  snprintf(
+    out, capacity,
+    "heap free %u, stack core0 %u/%u core1 %u/%u, "
+    "https %u in use %u waiting, signal %ld dBm, usb %s",
+    (unsigned)sc_pico_heap_free_bytes(),
+    (unsigned)sc_pico_core0_stack_peak_bytes(),
+    (unsigned)SC_PICO_CORE0_STACK_BYTES,
+    (unsigned)sc_pico_core1_stack_peak_bytes(),
+    (unsigned)SC_PICO_CORE1_STACK_BYTES,
+    (unsigned)sc_server_connections_in_use(sc_pico_sancho_https_server()),
+    (unsigned)sc_server_connections_waiting(sc_pico_sancho_https_server()),
+    (long)get_signal_dbm_or_0_without_a_station(),
+    sc_pico_usb_net_is_up() ? "up" : "down");
 }
 
 static const sc_platform PLATFORM = {

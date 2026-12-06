@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <mbedtls/platform_util.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <psa/crypto.h>
 #include <pthread.h>
 #include <signal.h>
@@ -27,13 +28,14 @@
 #include "ft_version.h"
 #include "io_host.h"
 #include "io_scsi.h"
-#include "loop.h"
+#include "net_posix.h"
 #include "platform.h"
 #include "sc_api.h"
 #include "sc_app.h"
 #include "sc_flash.h"
 #include "sc_microcode.h"
 #include "sc_microcode_store.h"
+#include "sc_server.h"
 #include "sc_tls.h"
 #include "sc_ws.h"
 #ifdef FTWEBD_FAKE
@@ -62,6 +64,11 @@
 #define OLD_CERTIFICATE_FILE "sancho.crt"
 #define OLD_PEM_BYTES_AT_MOST 65536
 #define SECONDS_PER_DAY 86400
+#define CONNECTION_SLOTS 64
+#define CONNECTIONS_WAITING_MAX 64
+#define LISTEN_AND_WAKE_FDS 2
+#define WAKE_FD_INDEX 1
+#define NO_TICK_DUE UINT32_MAX
 #ifdef FTWEBD_FAKE
 #define NAMES_FILE_LINE_BYTES 128
 #endif
@@ -82,6 +89,18 @@ static bool g_is_tls = true;
 #else
 static bool g_is_tls = false;
 #endif
+static net_posix g_net_posix;
+static sc_net g_net;
+static sc_server_config g_server_config;
+static sc_server g_server;
+
+typedef char
+  a_look_fits_a_poll_timeout[SC_SERVER_IDLE_LOOK_MS <= INT32_MAX ? 1 : -1];
+
+typedef struct polled_fds {
+  struct pollfd fds[LISTEN_AND_WAKE_FDS + CONNECTION_SLOTS];
+  nfds_t count;
+} polled_fds;
 
 static void keep_socket_from_child_processes(int s) {
   int fl = fcntl(s, F_GETFD);
@@ -306,6 +325,71 @@ static uint32_t tick(void) {
   return ms_until_next;
 }
 
+static void poll_for(polled_fds* polled, int fd, short events) {
+  if(polled->count == sizeof polled->fds / sizeof polled->fds[0]) return;
+  struct pollfd* entry = &polled->fds[polled->count++];
+  entry->fd = fd;
+  entry->events = events;
+  entry->revents = 0;
+}
+
+static void poll_for_the_connection(void* context, sc_net_handle handle,
+                                    bool wants_read, bool wants_write) {
+  short events = 0;
+  if(wants_read) events |= POLLIN;
+  if(wants_write) events |= POLLOUT;
+  poll_for(context, net_posix_fd_of(handle), events);
+}
+
+static int poll_timeout_of(uint32_t ms_at_most_a_look) {
+  return (int)ms_at_most_a_look;
+}
+
+static int32_t start_the_connection_table(int listening_nonblocking_fd) {
+  sc_server_slot* slots = calloc(CONNECTION_SLOTS, sc_server_slot_bytes());
+  sc_net_handle* waiting = calloc(CONNECTIONS_WAITING_MAX, sizeof *waiting);
+  if(slots == NULL || waiting == NULL) {
+    free(slots);
+    free(waiting);
+    return -1;
+  }
+  g_net_posix.listening_nonblocking_fd = listening_nonblocking_fd;
+  g_net = net_posix_interface(&g_net_posix);
+  memset(&g_server_config, 0, sizeof g_server_config);
+  g_server_config.net = &g_net;
+  g_server_config.connection = sc_app_conn_config();
+  g_server_config.is_tls = g_is_tls;
+  g_server_config.slots = slots;
+  g_server_config.slot_count = CONNECTION_SLOTS;
+  g_server_config.waiting = waiting;
+  g_server_config.waiting_capacity = CONNECTIONS_WAITING_MAX;
+  g_server_config.platform = platform_posix(g_www);
+  g_server_config.silent_slot_yields_after_ms =
+    SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
+  sc_server_init(&g_server, &g_server_config);
+  platform_posix_count_the_connections_of(&g_server);
+  return 0;
+}
+
+static void serve_until_stopped(void) {
+  uint32_t ms_until_tick_due = NO_TICK_DUE;
+  for(;;) {
+    polled_fds polled;
+    polled.count = 0;
+    poll_for(&polled, g_net_posix.listening_nonblocking_fd, POLLIN);
+    poll_for(&polled, net_posix_wake_fd(), POLLIN);
+    sc_server_for_each_interest(&g_server, poll_for_the_connection, &polled);
+    uint32_t timeout_ms = sc_server_ms_until_next_look(&g_server);
+    if(ms_until_tick_due < timeout_ms) timeout_ms = ms_until_tick_due;
+    int ready = poll(polled.fds, polled.count, poll_timeout_of(timeout_ms));
+    if(ready < 0 && errno != EINTR) continue;
+    if((polled.fds[WAKE_FD_INDEX].revents & POLLIN) != 0)
+      net_posix_drain_wake();
+    sc_server_poll_is_busy(&g_server, control_now_ms());
+    ms_until_tick_due = tick();
+  }
+}
+
 static void usage(void) {
   fprintf(stderr,
           "usage: ftwebd [--port 8080] [--www www]\n"
@@ -448,7 +532,7 @@ static int32_t start_the_platform(const ftwebd_options* options) {
   }
   io_host_init();
   if(io_scsi_init(say_scsi_start_message, NULL) != 0) return -1;
-  if(loop_init() != 0) {
+  if(net_posix_open_wake_pipe() != 0) {
     fprintf(stderr, "ftwebd: no wake pipe\n");
     return -1;
   }
@@ -458,6 +542,10 @@ static int32_t start_the_platform(const ftwebd_options* options) {
   }
   open_the_microcode_flash();
   return 0;
+}
+
+static void drop_the_handshakes_for_the_new_certificate(void) {
+  sc_server_drop_handshakes(&g_server);
 }
 
 static int32_t make_the_app_config(const ftwebd_options* options) {
@@ -483,7 +571,7 @@ static int32_t make_the_app_config(const ftwebd_options* options) {
   g_app.before_the_first_open_or_null =
     import_the_old_stored_file_then_the_given_one;
   g_app.name_this_machine = name_this_machine;
-  g_app.after_a_new_certificate = loop_drop_handshakes;
+  g_app.after_a_new_certificate = drop_the_handshakes_for_the_new_certificate;
 #ifdef FTWEBD_FAKE
   know_the_tested_images_and_the_synthetic_one(&g_app);
   fill_outputs_test_knobs_from_the_environment(&g_app.outputs_test_knobs);
@@ -624,10 +712,14 @@ int main(int argc, char** argv) {
     return 1;
   }
   fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK);
+  if(start_the_connection_table(ls) != 0) {
+    fprintf(stderr, "ftwebd: no memory for the connection table\n");
+    sc_app_stop();
+    return 1;
+  }
   printf("ftwebd: %s://<this machine>:%d/\n", g_is_tls ? "https" : "http",
          ntohs(a.sin_port));
   fflush(stdout);
-  loop_config loop = {ls, g_is_tls, sc_app_conn_config(), tick};
-  loop_run(&loop);
+  serve_until_stopped();
   return 0;
 }

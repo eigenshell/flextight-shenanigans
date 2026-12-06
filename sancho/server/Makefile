@@ -9,7 +9,7 @@ include $(SANCHO)/sources.mk
 include $(SANCHO)/mbedtls.mk
 include ../../mk/archive.mk
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c control.c platform.c loop.c addresses.c \
+SRC = ftwebd.c http.c task.c control.c platform.c net_posix.c addresses.c \
 	flash_file.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
 	$(SANCHO_APP_SETUP_UNITS))
 FTIO_POSIX = $(FTIO)/io_scsi_posix.c $(FTIO)/io_host_posix.c $(FTIO)/sgio.c

@@ -126,7 +126,7 @@ LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"core/sc_layering_bad.c includes ../api/sc_conn.h (by path)" \
 	"api/sc_layering_bad.c includes setup/sc_setup.h" \
 	"app/sc_layering_bad.c includes io_host.h (app: of ftio, io_scsi.h only)" \
-	"app/sc_layering_bad.c includes server/loop.h (app: app core api setup update only)" \
+	"app/sc_layering_bad.c includes server/net_posix.h (app: app core api setup update only)" \
 	"app/sc_layering_bad.c includes pico/sc_pico_store.h (app: app core api setup update only)" \
 	"server/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
 	"server/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
@@ -223,7 +223,8 @@ CORE_TESTS = core/test/test_window core/test/test_ledger \
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
-	app/test/test_app_microcode app/test/test_app app/test/test_tls
+	app/test/test_app_microcode app/test/test_app app/test/test_tls \
+	app/test/test_server
 SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
 SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
 APP_COMMAND_LOG = app/test/test_app_commands.log
@@ -368,6 +369,7 @@ test: $(TESTS) test-setup test-update contract fuzz-replay
 	$(APP_TEST_ENV) ./app/test/test_app
 	rm -f $(APP_COMMAND_LOG)
 	./app/test/test_tls
+	./app/test/test_server
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse

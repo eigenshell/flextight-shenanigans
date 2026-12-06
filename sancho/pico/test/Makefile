@@ -37,6 +37,21 @@ USB_NET_SOURCES = test_usb_net.c ../sc_pico_usb_net.c ../sc_pico_dhcp.c \
 USB_NET_HEADERS = ../sc_pico_usb_net.h ../sc_pico_net.h ../sc_pico_log.h \
 	lwip_usb_net/lwipopts.h lwip/arch/cc.h sdk/tusb.h sdk/pico/unique_id.h \
 	../../../libft/test/ftest.h
+NET_TCP_INC = -Ilwip_tcp -Ilwip -Isdk -I$(LWIP)/include -I.. -I../../app \
+	-I../../../libft
+NET_TCP_SOURCES = test_net_tcp.c ../sc_pico_net_tcp.c \
+	$(addprefix $(LWIP)/core/,init.c def.c mem.c memp.c netif.c pbuf.c ip.c \
+		inet_chksum.c timeouts.c tcp.c tcp_in.c tcp_out.c ipv4/ip4.c \
+		ipv4/ip4_addr.c)
+NET_TCP_HEADERS = ../sc_pico_net_tcp.h ../../app/sc_net.h lwip_tcp/lwipopts.h \
+	lwip/arch/cc.h sdk/pico/time.h ../../../libft/test/ftest.h
+NO_LWIP = PICO_SDK_PATH holds no lib/lwip
+ifeq ($(CI),)
+say_not_run = @echo "$(1): not run, $(NO_LWIP)"
+else
+say_not_run = @echo "$(1): not run, $(NO_LWIP): CI is set, so this fails:" \
+	"run it in a job with the pico-sdk action" >&2; exit 1
+endif
 ifneq ($(wildcard $(LWIP)/core/udp.c),)
 DHCP_TEST = test_dhcp
 DHCP_RUN = ./test_dhcp
@@ -46,25 +61,33 @@ USB_NET_AFTER_WIFI = after-a-wifi-start-that-ran-lwip-init
 USB_NET_RUN = ./test_usb_net && ./test_usb_net $(USB_NET_AFTER_WIFI)
 USB_NET_RUN_SANITIZED = ./test_usb_net_sanitized && \
 	./test_usb_net_sanitized $(USB_NET_AFTER_WIFI)
+NET_TCP_TEST = test_net_tcp
+NET_TCP_RUN = ./test_net_tcp
+NET_TCP_RUN_SANITIZED = ./test_net_tcp_sanitized
 else
 DHCP_TEST = no_lwip_for_test_dhcp
 USB_NET_TEST = no_lwip_for_test_usb_net
+NET_TCP_TEST = no_lwip_for_test_net_tcp
 endif
 
-test: test_scsi test_upload test_thread_pico $(DHCP_TEST) $(USB_NET_TEST)
+test: test_scsi test_upload test_thread_pico $(DHCP_TEST) $(USB_NET_TEST) \
+		$(NET_TCP_TEST)
 	./test_scsi
 	./test_upload
 	./test_thread_pico
 	$(DHCP_RUN)
 	$(USB_NET_RUN)
+	$(NET_TCP_RUN)
 
 sanitize: test_scsi_sanitized test_upload_sanitized test_thread_pico_sanitized \
-		$(DHCP_TEST:%=%_sanitized) $(USB_NET_TEST:%=%_sanitized)
+		$(DHCP_TEST:%=%_sanitized) $(USB_NET_TEST:%=%_sanitized) \
+		$(NET_TCP_TEST:%=%_sanitized)
 	./test_scsi_sanitized
 	./test_upload_sanitized
 	./test_thread_pico_sanitized
 	$(DHCP_RUN_SANITIZED)
 	$(USB_NET_RUN_SANITIZED)
+	$(NET_TCP_RUN_SANITIZED)
 
 test_scsi: $(SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) $(INC) -o $@ $(SOURCES)
@@ -96,16 +119,27 @@ test_usb_net: $(USB_NET_SOURCES) $(USB_NET_HEADERS)
 test_usb_net_sanitized: $(USB_NET_SOURCES) $(USB_NET_HEADERS)
 	$(CC) $(CFLAGS) $(SANITIZE) $(USB_NET_INC) -o $@ $(USB_NET_SOURCES)
 
+test_net_tcp: $(NET_TCP_SOURCES) $(NET_TCP_HEADERS)
+	$(CC) $(CFLAGS) $(NET_TCP_INC) -o $@ $(NET_TCP_SOURCES)
+
+test_net_tcp_sanitized: $(NET_TCP_SOURCES) $(NET_TCP_HEADERS)
+	$(CC) $(CFLAGS) $(SANITIZE) $(NET_TCP_INC) -o $@ $(NET_TCP_SOURCES)
+
 no_lwip_for_test_dhcp no_lwip_for_test_dhcp_sanitized:
-	@echo "test_dhcp: not run, PICO_SDK_PATH holds no lib/lwip"
+	$(call say_not_run,test_dhcp)
 
 no_lwip_for_test_usb_net no_lwip_for_test_usb_net_sanitized:
-	@echo "test_usb_net: not run, PICO_SDK_PATH holds no lib/lwip"
+	$(call say_not_run,test_usb_net)
+
+no_lwip_for_test_net_tcp no_lwip_for_test_net_tcp_sanitized:
+	$(call say_not_run,test_net_tcp)
 
 clean:
 	rm -f test_scsi test_scsi_sanitized test_upload test_upload_sanitized \
 		test_thread_pico test_thread_pico_sanitized \
-		test_dhcp test_dhcp_sanitized test_usb_net test_usb_net_sanitized
+		test_dhcp test_dhcp_sanitized test_usb_net test_usb_net_sanitized \
+		test_net_tcp test_net_tcp_sanitized
 
 .PHONY: test sanitize clean no_lwip_for_test_dhcp no_lwip_for_test_dhcp_sanitized \
-	no_lwip_for_test_usb_net no_lwip_for_test_usb_net_sanitized
+	no_lwip_for_test_usb_net no_lwip_for_test_usb_net_sanitized \
+	no_lwip_for_test_net_tcp no_lwip_for_test_net_tcp_sanitized
