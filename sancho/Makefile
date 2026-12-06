@@ -22,14 +22,11 @@ API = $(addprefix api/,sc_http.c sc_ws.c sc_body.c sc_api_reply.c sc_api.c \
 SRC = $(CORE) $(POSIX) $(API)
 OBJ = $(SRC:.c=.o)
 CORE_OBJ = $(CORE:.c=.o)
-TLS_PKG = mbedtls mbedx509 mbedcrypto
-TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
-TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
-	echo -lmbedtls -lmbedx509 -lmbedcrypto)
 SCANNER_A = $(LIBFT)/libft_scanner.a
 LIBFT_A = $(LIBFT)/libft.a
 
 include sources.mk
+include mbedtls.mk
 include ../mk/archive.mk
 
 all: libsancho.a check-core contract layering built prefix
@@ -192,18 +189,20 @@ $(CHECKED_THREAD): posix/sc_thread.c
 api/%.o: api/%.c
 	$(CC) $(CFLAGS) $(DEPFLAGS) $(API_INC) -c -o $@ $<
 
-api/sc_ws.o: api/sc_ws.c
+api/sc_ws.o: api/sc_ws.c | mbedtls-3.6
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(DEPFLAGS) $(API_INC) -c -o $@ $<
 
 $(CHECK)/core/%.o $(CHECK)/posix/%.o: UNIT_INC = $(CORE_INC)
 $(CHECK)/api/%.o: UNIT_INC = $(API_INC)
 $(CHECK)/api/sc_ws.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC)
 $(CHECK)/setup/%.o: UNIT_INC = -Icore -Isetup -I$(LIBFT)/core
-$(CHECK)/app/%.o: UNIT_INC = $(API_INC) -Isetup -Iapp -I$(LIBFT)/core \
-	-I$(LIBFT)/science
+$(CHECK)/app/%.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp \
+	-I$(LIBFT)/core -I$(LIBFT)/science
 $(CHECK)/update/%.o: UNIT_INC = -Icore -Iupdate -I$(LIBFT)/core
 $(CHECK)/update/sc_update_psa.o: UNIT_INC = $(PSA_CFLAGS) -Icore -Iupdate \
 	-I$(LIBFT)/core
+$(CHECK)/api/sc_ws.o $(CHECK)/update/sc_update_psa.o $(CHECK)/app/sc_tls.o: \
+	| mbedtls-3.6
 $(CHECK)/%.o: %.c
 	@mkdir -p $(@D)
 	$(CC) $(PLAIN_CFLAGS) $(DEPFLAGS) $(UNIT_INC) -c -o $@ $<
@@ -224,7 +223,7 @@ CORE_TESTS = core/test/test_window core/test/test_ledger \
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
-	app/test/test_app_microcode app/test/test_app
+	app/test/test_app_microcode app/test/test_app app/test/test_tls
 SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
 SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
 APP_COMMAND_LOG = app/test/test_app_commands.log
@@ -246,7 +245,7 @@ FUZZ_SECONDS ?= 60
 FUZZ_BUILD = build/fuzz
 
 TEST_PREREQUISITES = $(FAKE) $(CHECKED_THREAD) libsancho.a $(SCANNER_A) \
-	$(LIBFT)/test/ftest.h
+	$(LIBFT)/test/ftest.h $(MBEDTLS_ARCHIVES)
 $(CORE_TESTS): %: %.c $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(CORE_INC) -I$(LIBFT) -o $@ $< \
 		$(FAKE) $(TEST_LIBS)
@@ -255,12 +254,12 @@ $(API_TESTS): %: %.c $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) -I$(LIBFT) -o $@ $< \
 		$(FAKE) $(TEST_LIBS)
 
-APP_INC = $(API_INC) -Isetup -Iapp -I$(LIBFT)/science
+APP_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -I$(LIBFT)/science
 APP_TEST_INC = $(APP_INC) -Isetup/test
 APP_TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(LIBFT_A) $(TLS_LIBS) -lm \
 	-pthread
 $(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
-		setup/test/flash_ram.h $(TEST_PREREQUISITES) $(LIBFT_A)
+		setup/test/flash_ram.h $(TEST_PREREQUISITES) $(LIBFT_A) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
 		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(FAKE) $(APP_TEST_LIBS)
 
@@ -283,9 +282,6 @@ test-setup: $(SETUP_TESTS)
 	./setup/test/test_config
 	./setup/test/test_setup
 
-PSA_CFLAGS = $(shell pkg-config --cflags mbedcrypto 2>/dev/null)
-PSA_LIBS = $(shell pkg-config --libs mbedcrypto 2>/dev/null || \
-	echo -lmbedcrypto)
 UPDATE_HEADERS = core/sc_flash.h update/sc_slot.h update/sc_update.h \
 	update/sc_update_psa.h $(LIBFT)/core/ft.h $(LIBFT)/test/ftest.h
 
@@ -293,7 +289,7 @@ UPDATE_TESTS = update/test/test_update
 $(UPDATE_TESTS): %: %.c $(SANCHO_UPDATE_UNITS) \
 		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c \
 		$(LIBFT)/core/ft_format.c $(LIBFT)/core/ft_decimal.c \
-		$(UPDATE_HEADERS)
+		$(UPDATE_HEADERS) $(MBEDTLS_ARCHIVES) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(PSA_CFLAGS) -Icore -Iupdate -I$(LIBFT) \
 		-I$(LIBFT)/core -o $@ $< $(SANCHO_UPDATE_UNITS) \
 		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c \
@@ -317,7 +313,7 @@ fuzz-replay: $(FUZZ)
 	done
 
 $(API_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c $(SRC) $(FUZZ_REQUIRE) \
-	$(SCANNER_A)
+	$(SCANNER_A) $(MBEDTLS_ARCHIVES) | mbedtls-3.6
 	@mkdir -p $(@D)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(TLS_CFLAGS) $(API_INC) $(FUZZ_INC) \
 		-I$(LIBFT) -o $@ $< $(SRC) $(FAKE) $(SCANNER_A) $(TLS_LIBS) -lm \
@@ -371,6 +367,7 @@ test: $(TESTS) test-setup test-update contract fuzz-replay
 	rm -f $(APP_COMMAND_LOG)
 	$(APP_TEST_ENV) ./app/test/test_app
 	rm -f $(APP_COMMAND_LOG)
+	./app/test/test_tls
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse

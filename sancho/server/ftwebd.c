@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mbedtls/platform_util.h>
 #include <netinet/in.h>
 #include <psa/crypto.h>
 #include <pthread.h>
@@ -16,8 +17,10 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
+#include "addresses.h"
 #include "control.h"
 #include "flash_file.h"
 #include "ft_microcode.h"
@@ -31,8 +34,8 @@
 #include "sc_flash.h"
 #include "sc_microcode.h"
 #include "sc_microcode_store.h"
+#include "sc_tls.h"
 #include "sc_ws.h"
-#include "tls.h"
 #ifdef FTWEBD_FAKE
 #include "http.h"
 #include "setup_fake.h"
@@ -55,6 +58,13 @@
 #define READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE (FT_MICROCODE_BYTES + 1)
 #define IMPORT_LINE_BYTES (IO_PATH_MAX + SC_MICROCODE_REASON_BYTES + 32)
 #define NO_FALLBACK_HOST_ON_A_MACHINE_OF_MANY_ADDRESSES ""
+#define OLD_KEY_FILE "sancho.key"
+#define OLD_CERTIFICATE_FILE "sancho.crt"
+#define OLD_PEM_BYTES_AT_MOST 65536
+#define SECONDS_PER_DAY 86400
+#ifdef FTWEBD_FAKE
+#define NAMES_FILE_LINE_BYTES 128
+#endif
 
 static const char* g_www = "www";
 #ifdef FTWEBD_FAKE
@@ -186,7 +196,94 @@ static bool is_the_app_busy(void* context) {
   (void)context;
   return sc_app_has_job();
 }
+
+static void trim_the_line_end(char* line) {
+  line[strcspn(line, "\r\n")] = '\0';
+}
+
+static bool read_names_a_test_gives(sc_tls_names* names) {
+  const char* path = getenv("FTWEBD_FAKE_TLS_NAMES");
+  if(path == NULL) return false;
+  FILE* file = fopen(path, "r");
+  if(file == NULL) return false;
+  char line[NAMES_FILE_LINE_BYTES];
+  memset(names, 0, sizeof *names);
+  while(fgets(line, sizeof line, file) != NULL) {
+    struct in_addr address;
+    trim_the_line_end(line);
+    if(inet_pton(AF_INET, line, &address) == 1) {
+      addresses_add_ipv4(names, address.s_addr);
+    } else {
+      addresses_add_dns_name(names, line);
+    }
+  }
+  fclose(file);
+  return true;
+}
 #endif
+
+static void name_this_machine(sc_tls_names* names) {
+#ifdef FTWEBD_FAKE
+  if(read_names_a_test_gives(names)) return;
+#endif
+  addresses_name_this_machine(names);
+}
+
+static uint32_t certificate_day_today(void) {
+  time_t now = time(NULL);
+  return now > 0 ? (uint32_t)(now / SECONDS_PER_DAY) : 0;
+}
+
+static void forget_the_pem(uint8_t* pem_or_null) {
+  if(pem_or_null == NULL) return;
+  mbedtls_platform_zeroize(pem_or_null, OLD_PEM_BYTES_AT_MOST);
+  free(pem_or_null);
+}
+
+static uint8_t* read_old_pem_or_null(const char* directory, const char* name,
+                                     size_t* length_bytes) {
+  char path[STATE_PATH_CAPACITY_BYTES];
+  int written = snprintf(path, sizeof path, "%s/%s", directory, name);
+  if(written < 0 || (size_t)written >= sizeof path) return NULL;
+  FILE* file = fopen(path, "rb");
+  if(file == NULL) return NULL;
+  uint8_t* pem = malloc(OLD_PEM_BYTES_AT_MOST);
+  size_t length = pem != NULL ? fread(pem, 1, OLD_PEM_BYTES_AT_MOST, file) : 0;
+  bool is_whole = pem != NULL &&
+                  ferror(file) == 0 &&
+                  length > 0 &&
+                  length < OLD_PEM_BYTES_AT_MOST;
+  fclose(file);
+  if(is_whole == false) {
+    forget_the_pem(pem);
+    return NULL;
+  }
+  *length_bytes = length;
+  return pem;
+}
+
+static int32_t start_tls(const char* tls_dir) {
+  if(make_dir(tls_dir) != 0 ||
+     platform_posix_keep_the_tls_record_in(tls_dir) != 0)
+    return -1;
+  sc_tls_config config;
+  memset(&config, 0, sizeof config);
+  config.platform = platform_posix(g_www);
+  config.certificate_day_since_1970 = certificate_day_today();
+  config.is_remade_when_the_certificate_day_changes = false;
+  uint8_t* old_key_pem_or_null =
+    read_old_pem_or_null(tls_dir, OLD_KEY_FILE, &config.old_key_pem_length);
+  uint8_t* old_certificate_pem_or_null = read_old_pem_or_null(
+    tls_dir, OLD_CERTIFICATE_FILE, &config.old_certificate_pem_length);
+  config.old_key_pem_or_null = old_key_pem_or_null;
+  config.old_certificate_pem_or_null = old_certificate_pem_or_null;
+  sc_tls_names names;
+  name_this_machine(&names);
+  int32_t started = sc_tls_init(&config, &names);
+  forget_the_pem(old_key_pem_or_null);
+  forget_the_pem(old_certificate_pem_or_null);
+  return started;
+}
 
 static void say_scsi_start_message(void* context, const char* text) {
   (void)context;
@@ -203,6 +300,7 @@ static void sync_the_microcode_flash_when_written(void) {
 }
 
 static uint32_t tick(void) {
+  sc_tls_set_certificate_day(certificate_day_today());
   uint32_t ms_until_next = sc_app_poll(control_now_ms());
   sync_the_microcode_flash_when_written();
   return ms_until_next;
@@ -340,8 +438,7 @@ static int32_t start_the_platform(const ftwebd_options* options) {
     return -1;
   }
 #endif
-  if(g_is_tls && (make_dir(options->tls_dir) != 0 ||
-                  tls_init_key_and_certificate(options->tls_dir) != 0)) {
+  if(g_is_tls && start_tls(options->tls_dir) != 0) {
     fprintf(stderr, "ftwebd: no https (--no-tls for plain http)\n");
     return -1;
   }
@@ -385,6 +482,8 @@ static int32_t make_the_app_config(const ftwebd_options* options) {
   g_microcode_to_import_or_null = options->microcode_or_null;
   g_app.before_the_first_open_or_null =
     import_the_old_stored_file_then_the_given_one;
+  g_app.name_this_machine = name_this_machine;
+  g_app.after_a_new_certificate = loop_drop_handshakes;
 #ifdef FTWEBD_FAKE
   know_the_tested_images_and_the_synthetic_one(&g_app);
   fill_outputs_test_knobs_from_the_environment(&g_app.outputs_test_knobs);

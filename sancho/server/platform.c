@@ -17,6 +17,7 @@
 #include "loop.h"
 #include "sc_api_reply.h"
 #include "sc_platform.h"
+#include "sc_tls.h"
 #include "task.h"
 
 #define PAGE_PATH_MAX_BYTES 600
@@ -26,6 +27,7 @@
 #define RECORD_FILE_BYTES_AT_MOST ((off_t)64 * 1024 * 1024)
 #define RECORD_FILE_TOO_LARGE "larger than 64 MiB"
 #define LOG_LINE_START "ftwebd: "
+#define TLS_RECORD_FILE "sancho.tls"
 
 typedef char
   record_file_cap_fits_size_t[RECORD_FILE_BYTES_AT_MOST < SIZE_MAX ? 1 : -1];
@@ -34,12 +36,14 @@ typedef struct record_file {
   const char* record;
   const char* file;
   bool could_not_be_read_at_start;
+  bool is_only_for_the_owner;
 } record_file;
 
 static record_file g_record_files[] = {
-  {"focus.txt", "focus.txt", false},
-  {"dmax.txt", "dmax.txt", false},
-  {"focusmap", "focusmap.txt", false},
+  {"focus.txt", "focus.txt", false, false},
+  {"dmax.txt", "dmax.txt", false, false},
+  {"focusmap", "focusmap.txt", false, false},
+  {SC_TLS_RECORD_NAME, NULL, false, true},
 };
 
 static const char* www_directory;
@@ -65,13 +69,18 @@ static void log_line(void* context, const char* line) {
   fflush(stderr);
 }
 
-static record_file* find_record_file_or_null(const char* name) {
+static record_file* record_named_or_null(const char* name) {
   for(size_t index = 0;
       index < sizeof g_record_files / sizeof g_record_files[0]; index++) {
     if(strcmp(g_record_files[index].record, name) == 0)
       return &g_record_files[index];
   }
   return NULL;
+}
+
+static record_file* find_record_file_or_null(const char* name) {
+  record_file* record = record_named_or_null(name);
+  return record != NULL && record->file != NULL ? record : NULL;
 }
 
 static const char* file_of_record_or_null(const char* name) {
@@ -90,7 +99,10 @@ static int32_t store_write(void* context, const char* name, const char* bytes,
     log_line(context, line);
     return -1;
   }
-  if(task_sync_file(record->file, bytes, n) == 0) return 0;
+  int written = record->is_only_for_the_owner
+                  ? task_sync_file_only_the_owner_reads(record->file, bytes, n)
+                  : task_sync_file(record->file, bytes, n);
+  if(written == 0) return 0;
   snprintf(line, sizeof line, "cannot write %s", record->file);
   log_line(context, line);
   return -1;
@@ -227,6 +239,16 @@ static const sc_platform PLATFORM = {
   .wake = loop_wake_hook,
   .append_status = append_status,
 };
+
+int32_t platform_posix_keep_the_tls_record_in(const char* directory) {
+  record_file* record = record_named_or_null(SC_TLS_RECORD_NAME);
+  size_t bytes = strlen(directory) + sizeof "/" TLS_RECORD_FILE;
+  char* path = malloc(bytes);
+  if(path == NULL) return -1;
+  snprintf(path, bytes, "%s/" TLS_RECORD_FILE, directory);
+  record->file = path;
+  return 0;
+}
 
 const sc_platform* platform_posix(
   const char* www_directory_outliving_platform) {

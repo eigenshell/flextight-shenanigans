@@ -13,10 +13,10 @@ NOT_SHIPPED = re.compile(r"(^|/)test/|^sancho/pico/.*\.py$")
 
 STORED_OR_WIRE_FORMAT_KEPT = {
     ("sancho/pico/sc_pico_wifi.c", '"sancho-ap:"'),
-    ("sancho/pico/sc_pico_tls.c", '"sancho-tls"'),
     ("sancho/update/sc_update.c", '"sancho-update 1"'),
-    ("sancho/server/tls.c", '"sancho.key"'),
-    ("sancho/server/tls.c", '"sancho.crt"'),
+    ("sancho/server/ftwebd.c", '"sancho.key"'),
+    ("sancho/server/ftwebd.c", '"sancho.crt"'),
+    ("sancho/server/platform.c", '"sancho.tls"'),
     ("quixote/engine/qx_scan.c", '"sancho"'),
     ("quixote/engine/qx_scan_record.c", '"sancho"'),
 }

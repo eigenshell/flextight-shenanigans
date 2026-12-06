@@ -6,14 +6,12 @@ LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
 include $(SANCHO)/sources.mk
+include $(SANCHO)/mbedtls.mk
+include ../../mk/archive.mk
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c control.c platform.c loop.c tls.c \
+SRC = ftwebd.c http.c task.c control.c platform.c loop.c addresses.c \
 	flash_file.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
 	$(SANCHO_APP_SETUP_UNITS))
-TLS_PKG = mbedtls mbedx509 mbedcrypto
-TLS_CFLAGS = $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
-TLS_LIBS = $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
-	echo -lmbedtls -lmbedx509 -lmbedcrypto)
 FTIO_POSIX = $(FTIO)/io_scsi_posix.c $(FTIO)/io_host_posix.c $(FTIO)/sgio.c
 FTIO_FAKE = $(FTIO)/test/ftio_fake.c
 LIBSANCHO = $(SANCHO)/libsancho.a
@@ -26,11 +24,12 @@ HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP = \
 	$(filter-out sc_version.h,$(wildcard *.h))
 DEPS = $(SRC) $(HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP) $(FTIO)/*.h \
 	$(SANCHO)/core/*.h $(SANCHO)/api/*.h $(SANCHO)/setup/*.h \
-	$(SANCHO)/update/*.h $(SANCHO)/app/*.h $(LIBSANCHO) $(LIBFT)/libft.a
+	$(SANCHO)/update/*.h $(SANCHO)/app/*.h $(LIBSANCHO) $(LIBFT)/libft.a \
+	$(MBEDTLS_ARCHIVES)
 
 all: ftwebd
 
-ftwebd: $(DEPS) $(FTIO_POSIX)
+ftwebd: $(DEPS) $(FTIO_POSIX) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ $(SRC) $(FTIO_POSIX) $(LIBS)
 
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
@@ -40,7 +39,7 @@ SETUP_FAKE = setup_fake.c $(addprefix $(SANCHO)/,$(filter-out \
 UPDATE_FAKE = update.c $(addprefix $(SANCHO)/,$(SANCHO_UPDATE_UNITS) \
 	$(SANCHO_UPDATE_PSA_UNITS))
 ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE) $(UPDATE_FAKE) sc_version.h \
-		$(CHECKED_THREAD)
+		$(CHECKED_THREAD) | mbedtls-3.6
 	$(CC) $(CFLAGS) -DFTWEBD_FAKE $(TLS_CFLAGS) $(INC) -o $@ $(SRC) \
 		$(SETUP_FAKE) $(UPDATE_FAKE) $(FTIO_FAKE) $(CHECKED_THREAD) $(LIBS)
 
@@ -50,13 +49,8 @@ $(PORTAL_PAGE): FORCE
 sc_version.h: FORCE
 	python3 ../../tools/release/release.py stamp $@
 
-test/test_tls: test/test_tls.c tls.c tls.h http.c http.h $(CHECKED_THREAD) \
-		$(LIBSANCHO)
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_tls.c \
-		tls.c http.c $(CHECKED_THREAD) $(LIBSANCHO) $(TLS_LIBS) -pthread
-
 test/test_task: test/test_task.c task.c task.h $(CHECKED_THREAD) \
-		$(LIBSANCHO) $(LIBFT)/libft.a
+		$(LIBSANCHO) $(LIBFT)/libft.a $(MBEDTLS_ARCHIVES)
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_task.c task.c \
 		$(CHECKED_THREAD) $(LIBS)
 
@@ -67,14 +61,14 @@ test/test_http: test/test_http.c http.c http.h $(CHECKED_THREAD) $(LIBSANCHO)
 PICO_STATIC_RAM_BUDGET_BYTES = 216184
 ram-budget: ftwebd
 	python3 ../../tools/ram_budget.py ftwebd \
-		--budget $(PICO_STATIC_RAM_BUDGET_BYTES)
+		--budget $(PICO_STATIC_RAM_BUDGET_BYTES) \
+		$(addprefix --leave-out ,$(MBEDTLS_ARCHIVES))
 
-TESTS = test/test_task test/test_tls test/test_http
+TESTS = test/test_task test/test_http
 IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
 
 test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
 	./test/test_task
-	./test/test_tls
 	./test/test_http
 
 units:

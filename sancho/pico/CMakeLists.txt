@@ -80,7 +80,6 @@ set(SERVER_SOURCES
   sc_thread_pico.c
   sc_pico_sancho.c
   sc_pico_server.c
-  sc_pico_tls.c
   sc_pico_store.c
   sc_pico_platform.c
   sc_pico_usb.c
@@ -130,6 +129,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/app/sc_scanner.c
   ${SANCHO_DIR}/app/sc_microcode.c
   ${SANCHO_DIR}/app/sc_app.c
+  ${SANCHO_DIR}/app/sc_tls.c
 )
 set(LIBFT_DIR "${SANCHO_DIR}/../libft")
 set(SERVER_LIBFT_SOURCES

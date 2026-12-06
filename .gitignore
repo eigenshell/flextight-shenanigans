@@ -67,11 +67,11 @@ sancho/server/ftwebd
 sancho/server/ftwebd_fake
 sancho/server/test/test_body
 sancho/server/test/test_task
-sancho/server/test/test_tls
 sancho/server/ftwebd.exe
 target.txt
 sancho.key
 sancho.crt
+sancho.tls
 connections.txt
 quixote/engine/ftdev
 quixote/engine/*.o

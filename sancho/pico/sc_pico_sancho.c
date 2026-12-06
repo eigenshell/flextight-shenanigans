@@ -17,6 +17,7 @@
 #include "sc_app.h"
 #include "sc_body.h"
 #include "sc_flash.h"
+#include "sc_pico_build_day.h"
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
 #include "sc_pico_net.h"
@@ -24,13 +25,14 @@
 #include "sc_pico_scsi.h"
 #include "sc_pico_server.h"
 #include "sc_pico_store.h"
-#include "sc_pico_tls.h"
 #include "sc_pico_usb_net.h"
 #include "sc_pico_wifi.h"
+#include "sc_tls.h"
 #include "sc_version.h"
 
 #define STATION_LOOK_PERIOD_MS 1000
 #define MDNS_HOST "scanner"
+#define NO_STATION_ADDRESS 0u
 #define REDIRECT_LOCATION_MAX_BYTES 320
 #define REDIRECT_REFUSAL_QUOTED_MAX_BYTES 256
 #define REDIRECT_REFUSAL_AROUND_THE_QUOTED "{\"error\":}"
@@ -40,6 +42,8 @@
 #define REFUSAL_QUOTED_WHEN_THE_REASON_CANNOT_BE "\"refused\""
 _Static_assert(REDIRECT_REFUSAL_JSON_MAX_BYTES <= REDIRECT_LOCATION_MAX_BYTES,
                "a redirect reply holds a Location or a refusal, in one buffer");
+
+static const uint8_t SETUP_AP_ADDRESS[4] = {192, 168, 4, 1};
 
 static sc_flash g_data_flash;
 static sc_app_config g_app;
@@ -89,6 +93,41 @@ static void answer_redirect(void* context, const sc_pico_http_request* request,
 static const sc_pico_http_site_inside_lwip_callbacks redirect_site = {
   NULL, answer_redirect, NULL, NULL};
 
+static void name_the_scanner(sc_tls_names* names,
+                             uint32_t station_address_or_zero) {
+  uint32_t setup_ap_address;
+  memcpy(&setup_ap_address, SETUP_AP_ADDRESS, sizeof setup_ap_address);
+  memset(names, 0, sizeof *names);
+  snprintf(names->dns[names->dns_count++], SC_TLS_DNS_NAME_BYTES, "%s",
+           MDNS_HOST ".local");
+  names->ipv4_network_order[names->ipv4_count++] = setup_ap_address;
+  if(station_address_or_zero != NO_STATION_ADDRESS)
+    names->ipv4_network_order[names->ipv4_count++] = station_address_or_zero;
+  names->ipv4_network_order[names->ipv4_count++] =
+    sc_pico_usb_net_address_network_order();
+}
+
+static int32_t start_tls(void) {
+  sc_tls_config config;
+  memset(&config, 0, sizeof config);
+  config.platform = sc_pico_platform();
+  config.certificate_day_since_1970 = SC_BUILD_DAY_SINCE_1970;
+  config.is_remade_when_the_certificate_day_changes = true;
+  sc_tls_names names;
+  name_the_scanner(&names, NO_STATION_ADDRESS);
+  return sc_tls_init(&config, &names);
+}
+
+static uint32_t station_address_or_zero(void) {
+  struct netif* station = sc_pico_wifi_addressed_station_or_null();
+  if(station == NULL) return NO_STATION_ADDRESS;
+  return ip4_addr_get_u32(netif_ip4_addr(station));
+}
+
+static void name_the_scanner_now(sc_tls_names* names) {
+  name_the_scanner(names, station_address_or_zero());
+}
+
 static void look_at_station(uint32_t now) {
   static uint32_t looked_ms;
   static uint32_t address;
@@ -98,13 +137,10 @@ static void look_at_station(uint32_t now) {
   struct netif* station = sc_pico_wifi_addressed_station_or_null();
   if(station == NULL) return;
   uint32_t current = ip4_addr_get_u32(netif_ip4_addr(station));
-  if(current == 0 || current == address) return;
+  if(current == NO_STATION_ADDRESS || current == address) return;
   address = current;
   snprintf(g_station_address_or_empty, sizeof g_station_address_or_empty, "%s",
            ip4addr_ntoa(netif_ip4_addr(station)));
-  if(sc_pico_tls_recertify_for_station(current)) {
-    sc_pico_server_drop_handshakes();
-  }
   if(is_mdns_on == false) {
     is_mdns_on = mdns_resp_add_netif(station, MDNS_HOST) == ERR_OK;
     if(is_mdns_on == false) sc_pico_log("no mDNS name");
@@ -159,13 +195,15 @@ static void make_the_app_config(void) {
   g_app.controller_alive_ms = SC_SESSION_ALIVE_MS;
   g_app.data_socket_ping_ms = SC_API_SOCKET_PING_MS;
   g_app.redirect_fallback_host = g_station_address_or_empty;
+  g_app.name_this_machine = name_the_scanner_now;
+  g_app.after_a_new_certificate = sc_pico_server_drop_handshakes;
 }
 
 void sc_pico_sancho_setup(void) {
   if(sc_pico_usb_net_start() != 0)
     sc_pico_log("usb: the network over the cable did not fully start");
   open_the_store();
-  if(sc_pico_tls_init() != 0) {
+  if(start_tls() != 0) {
     sc_pico_log("no HTTPS: the page is not served");
     return;
   }
