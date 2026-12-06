@@ -115,7 +115,7 @@ void sc_api_reply_redirect(sc_api_reply* reply, const char* location) {
     sc_api_reply_error(reply, 400, "the address is too long to redirect");
     return;
   }
-  begin(reply, 301, NULL, NULL, SC_API_BODY_FIXED);
+  begin(reply, 302, NULL, NULL, SC_API_BODY_FIXED);
   memcpy(reply->fixed, location, n + 1);
   reply->head.location = reply->fixed;
   reply->head.length = 0;

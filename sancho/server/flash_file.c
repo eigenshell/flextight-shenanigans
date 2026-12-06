@@ -65,6 +65,7 @@ static int32_t file_erase(void* ctx, uint32_t offset, uint32_t length) {
   flash_file* file = ctx;
   uint8_t erased[CHUNK_BYTES];
   if(is_inside(file, offset, length) == false) return -1;
+  file->has_writes_not_yet_on_the_disk = true;
   memset(erased, ERASED_BYTE, sizeof erased);
   for(uint32_t done = 0; done < length; done += CHUNK_BYTES) {
     uint32_t piece = length - done;
@@ -83,6 +84,7 @@ static int32_t file_program(void* ctx, uint32_t offset, const void* data,
   const uint8_t* bytes = data;
   uint8_t merged[CHUNK_BYTES];
   if(is_inside(file, offset, length) == false) return -1;
+  file->has_writes_not_yet_on_the_disk = true;
   for(uint32_t done = 0; done < length; done += CHUNK_BYTES) {
     uint32_t piece = length - done;
     if(piece > CHUNK_BYTES) piece = CHUNK_BYTES;
@@ -128,6 +130,7 @@ int32_t flash_file_open(flash_file* file,
                         uint32_t size_bytes, uint32_t sector_bytes,
                         uint32_t page_bytes, sc_flash* flash) {
   file->size_bytes = size_bytes;
+  file->has_writes_not_yet_on_the_disk = false;
   if(path_or_null_for_a_temporary_file == NULL) {
     file->descriptor_or_minus_one_when_closed =
       open_temporary_file_unlinked_while_open();
@@ -155,13 +158,16 @@ int32_t flash_file_open(flash_file* file,
   return 0;
 }
 
-int32_t flash_file_sync(flash_file* file) {
+int32_t flash_file_sync_when_written(flash_file* file) {
+  if(file->has_writes_not_yet_on_the_disk == false) return 0;
   if(file->descriptor_or_minus_one_when_closed < 0) return -1;
   int answer;
   do {
     answer = fsync(file->descriptor_or_minus_one_when_closed);
   } while(answer != 0 && errno == EINTR);
-  return answer == 0 ? 0 : -1;
+  if(answer != 0) return -1;
+  file->has_writes_not_yet_on_the_disk = false;
+  return 0;
 }
 
 void flash_file_close(flash_file* file) {

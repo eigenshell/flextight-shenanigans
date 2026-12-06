@@ -5,7 +5,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "ft_companding.h"
@@ -133,9 +132,6 @@ static bool is_cut_short(void) {
 }
 
 static uint32_t get_longest_wait_ms(sc_data_type type) {
-  if(g_config.is_scan_failed_once_the_page_keeps_the_scanner_waiting == false) {
-    return UINT32_MAX;
-  }
   if(type == SC_DATA_IMAGE) {
     return SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_IMAGE;
   }

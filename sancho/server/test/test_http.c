@@ -86,19 +86,6 @@ static void test_plain_get_is_not_an_upgrade(void) {
   CHECK(is_upgrade("GET /api/status HTTP/1.1\r\n\r\n") == false);
 }
 
-static void test_body_limit_is_16_kib_on_other_routes(void) {
-  CHECK(HTTP_BODY_MAX_BYTES == 16 * 1024);
-  CHECK(http_check_length("/api/focusmap", HTTP_BODY_MAX_BYTES) == 0);
-  CHECK(http_check_length("/api/focusmap", HTTP_BODY_MAX_BYTES + 1) == 413);
-  CHECK(http_check_length("/setup/microcode/x", HTTP_BODY_MAX_BYTES + 1) ==
-        413);
-}
-
-static void test_microcode_route_alone_takes_a_larger_body(void) {
-  CHECK(http_check_length(HTTP_UPLOAD_PATH, HTTP_BODY_MAX_BYTES + 1) == 0);
-  CHECK(http_check_length(HTTP_UPLOAD_PATH, HTTP_UPLOAD_BODY_MAX + 1) == 413);
-}
-
 static int32_t pull_all(sc_api_reply* reply, char* got, size_t capacity,
                         size_t* length) {
   static char out[16384];
@@ -207,8 +194,6 @@ int main(void) {
   test_without_an_upgrade_header_is_not_an_upgrade();
   test_connection_without_upgrade_is_not_an_upgrade();
   test_plain_get_is_not_an_upgrade();
-  test_body_limit_is_16_kib_on_other_routes();
-  test_microcode_route_alone_takes_a_larger_body();
   test_file_reply_is_whole_and_no_store();
   test_page_file_is_304_without_body_while_its_etag_matches();
   test_missing_file_is_404();

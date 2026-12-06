@@ -1,0 +1,505 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sc_app.h"
+
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ft.h"
+#include "ft_dmax_text.h"
+#include "ft_focus.h"
+#include "ft_focus_text.h"
+#include "ft_focusmap.h"
+#include "sc_api.h"
+#include "sc_conn.h"
+#include "sc_events.h"
+#include "sc_focusmap.h"
+#include "sc_ledger.h"
+#include "sc_microcode.h"
+#include "sc_outputs.h"
+#include "sc_queue.h"
+#include "sc_scanner.h"
+#include "sc_ws.h"
+
+#define QUEUE_SCAN_LAMP_LEVEL 255
+#define API_WATCHDOG_CHECKS_PER_ALIVE_MIN 10
+#define API_WATCHDOG_PERIOD_MAX_MS 1000
+#define LOG_LINE_BYTES 256
+#define STATUS_LINE_START "status: "
+#define LENS_RECORD "focus.txt"
+#define FOCUSMAP_RECORD "focusmap"
+#define HTTPS_SCHEME "https://"
+#define NOTHING_DUE_MS UINT32_MAX
+
+typedef struct poll_state {
+  bool has_published_the_queue;
+  uint64_t published_revision;
+  uint32_t newest_task_id;
+  bool had_job;
+  bool has_run_the_watchdog;
+  uint32_t watchdog_ran_ms;
+  bool has_status_clock;
+  uint32_t status_logged_ms;
+} poll_state;
+
+static const sc_app_config* g_config;
+static ft_lens g_lens;
+static sc_ledger g_ledger;
+static sc_focusmap g_focusmap;
+static sc_queue g_queue;
+static sc_events g_events;
+static sc_api g_api;
+static sc_conn_config g_conn;
+static sc_microcode_config g_microcode;
+static sc_scanner_config g_scanner;
+static poll_state g_poll;
+
+static void log_line(const char* format, ...) {
+  const sc_platform* platform = g_config->platform;
+  char line[LOG_LINE_BYTES];
+  va_list arguments;
+  va_start(arguments, format);
+  vsnprintf(line, sizeof line, format, arguments);
+  va_end(arguments);
+  platform->log(platform->context, line);
+}
+
+static const char* borrow_record_or_null(const char* name,
+                                         size_t* length_bytes) {
+  const sc_platform* platform = g_config->platform;
+  *length_bytes = 0;
+  return platform->borrow_record_or_null(platform->context, name, length_bytes);
+}
+
+static void give_back_record(const char* bytes_or_null) {
+  const sc_platform* platform = g_config->platform;
+  if(bytes_or_null == NULL) return;
+  platform->give_back_record(platform->context, bytes_or_null);
+}
+
+static void load_the_lens_or_the_built_in_curve(void) {
+  size_t length = 0;
+  const char* text = borrow_record_or_null(LENS_RECORD, &length);
+  g_lens = ft_lens_default;
+  if(text == NULL) {
+    log_line("focus.txt: none; the built-in curve");
+    return;
+  }
+  ft_err error;
+  int32_t parsed = ft_parse_lens(&g_lens, text, length, &error);
+  give_back_record(text);
+  if(parsed != 0) {
+    g_lens = ft_lens_default;
+    log_line("focus.txt: %s; the built-in curve", error.message);
+    return;
+  }
+  log_line("focus.txt: this scanner's fit");
+}
+
+static int32_t store_the_focus_map(void* context, const char* text,
+                                   size_t length) {
+  (void)context;
+  const sc_platform* platform = g_config->platform;
+  int32_t written = platform->store_write_atomically(
+    platform->context, FOCUSMAP_RECORD, text, length);
+  if(written != 0) log_line("the focus map is not stored (the store failed)");
+  return written;
+}
+
+static void flush_the_focus_map(void) {
+  char* text = malloc(FT_FOCUSMAP_TEXT_BYTES);
+  if(text == NULL) log_line("the focus map is not stored (out of memory)");
+  sc_focusmap_flush(&g_focusmap, text, FT_FOCUSMAP_TEXT_BYTES);
+  free(text);
+}
+
+static void set_the_record_aside(const char* name) {
+  const sc_platform* platform = g_config->platform;
+  if(platform->set_aside_record_or_null == NULL) return;
+  platform->set_aside_record_or_null(platform->context, name);
+}
+
+static void load_the_focus_map_or_an_empty_one(void) {
+  char reason[SC_FOCUSMAP_REASON_MAX];
+  size_t length = 0;
+  sc_focusmap_init(&g_focusmap, store_the_focus_map, NULL);
+  const char* text = borrow_record_or_null(FOCUSMAP_RECORD, &length);
+  sc_focusmap_origin origin =
+    sc_focusmap_load(&g_focusmap, text, length, reason);
+  give_back_record(text);
+  switch(origin) {
+    case SC_FOCUSMAP_MISSING:
+      log_line("no focus map yet");
+      break;
+    case SC_FOCUSMAP_CORRUPT_STARTED_EMPTY:
+      set_the_record_aside(FOCUSMAP_RECORD);
+      log_line("the focus map is corrupt (%s): an empty one", reason);
+      break;
+    case SC_FOCUSMAP_LOADED:
+      log_line("the focus map loaded");
+      break;
+  }
+}
+
+static int32_t check_focus_or_dmax_text(void* context, const char* name,
+                                        const char* text, size_t length,
+                                        char reason[SC_API_REASON_MAX]) {
+  ft_err error;
+  int32_t result;
+  (void)context;
+  if(strcmp(name, LENS_RECORD) == 0) {
+    ft_lens lens;
+    result = ft_parse_lens(&lens, text, length, &error);
+  } else {
+    ft_dmax_table table;
+    result = ft_parse_dmax_table(&table, text, length, &error);
+  }
+  if(result != 0) snprintf(reason, SC_API_REASON_MAX, "%s", error.message);
+  return result != 0 ? -1 : 0;
+}
+
+static void drop_unsaved_data_when_no_page_is_alive(void* context) {
+  (void)context;
+  sc_data_drop(sc_outputs_data_ring());
+}
+
+static void stop_task_nobody_reads(void* context, uint32_t task) {
+  (void)context;
+  log_line("task %" PRIu32 ": no reader: it stops", task);
+  sc_queue_delete(&g_queue, task);
+}
+
+static void start_events_outputs_and_ledger(void) {
+  const sc_platform* platform = g_config->platform;
+  sc_events_init(&g_events, g_config->run_id);
+  sc_events_set_wake(&g_events, platform->wake, platform->context);
+  sc_outputs_config outputs;
+  memset(&outputs, 0, sizeof outputs);
+  outputs.running_scan_abort_flag = &g_queue.abort;
+  outputs.progress_line_events = &g_events;
+  outputs.platform = platform;
+  outputs.test_knobs = g_config->outputs_test_knobs;
+  sc_outputs_init(&outputs);
+  sc_data_set_wake(sc_outputs_data_ring(), platform->wake, platform->context);
+  sc_ledger_init(&g_ledger, g_config->run_id);
+}
+
+static void start_microcode_and_scanner(void) {
+  memset(&g_microcode, 0, sizeof g_microcode);
+  g_microcode.data = g_config->microcode_data;
+  g_microcode.data_mapped_or_null = g_config->microcode_data_mapped_or_null;
+  g_microcode.known = g_config->known_microcode;
+  g_microcode.known_count = g_config->known_microcode_count;
+  g_microcode.queue = &g_queue;
+  g_microcode.events = &g_events;
+  g_microcode.platform = g_config->platform;
+  sc_microcode_init(&g_microcode);
+  if(g_config->before_the_first_open_or_null != NULL)
+    g_config->before_the_first_open_or_null();
+  memset(&g_scanner, 0, sizeof g_scanner);
+  g_scanner.message = sc_outputs_message_target();
+  g_scanner.image = sc_microcode_image();
+  g_scanner.watcher = sc_microcode_watcher();
+  sc_scanner_init(&g_scanner);
+}
+
+static void start_queue_and_api(void) {
+  const sc_platform* platform = g_config->platform;
+  sc_queue_config queue;
+  memset(&queue, 0, sizeof queue);
+  queue.changed = platform->wake;
+  queue.changed_context = platform->context;
+  queue.lens = &g_lens;
+  queue.lamp = QUEUE_SCAN_LAMP_LEVEL;
+  queue.first_hold_ms = SC_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
+  queue.outputs = sc_outputs_for_queue();
+  queue.scanner = sc_scanner_for_queue();
+  queue.ledger = &g_ledger;
+  queue.monotonic_ms_or_null = platform->now_ms;
+  queue.clock_context = platform->context;
+  queue.message = sc_outputs_message_target();
+  sc_queue_init(&g_queue, &queue);
+  sc_data_watch(sc_outputs_data_ring(), platform->now_ms,
+                stop_task_nobody_reads, platform->context);
+  sc_api_config api;
+  memset(&api, 0, sizeof api);
+  api.queue = &g_queue;
+  api.ledger = &g_ledger;
+  api.focusmap = &g_focusmap;
+  api.events = &g_events;
+  api.platform = platform;
+  api.controller_alive_ms = g_config->controller_alive_ms;
+  api.version = g_config->version;
+  api.check_file = check_focus_or_dmax_text;
+  api.data_ring = sc_outputs_data_ring();
+  api.data_socket_ping_ms = g_config->data_socket_ping_ms;
+  api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_is_alive;
+  sc_api_init(&g_api, &api);
+}
+
+static int refuse_a_body_too_long_for_its_path(const char* path,
+                                               uint64_t length_bytes) {
+  bool is_microcode = strcmp(path, SC_APP_MICROCODE_PATH) == 0;
+  uint64_t most_bytes = is_microcode ? SC_APP_MICROCODE_BODY_MAX_BYTES
+                                     : SC_APP_REQUEST_BODY_MAX_BYTES;
+  return length_bytes > most_bytes ? 413 : 0;
+}
+
+static char* take_body_memory(void* context, size_t length_without_nul) {
+  (void)context;
+  return malloc(length_without_nul + 1);
+}
+
+static void give_body_memory(void* context, char* body) {
+  (void)context;
+  free(body);
+}
+
+static int32_t reply_to_a_websocket_upgrade_without_a_got_entry(
+  const char* key, char* out, size_t capacity) {
+  return sc_ws_handshake_reply(key, out, capacity);
+}
+
+static void route_microcode(const sc_conn_request* request,
+                            sc_api_reply* reply) {
+  const sc_http_request* head = request->head;
+  sc_api_check check = sc_api_touch(&g_api, head->token);
+  if(strcmp(head->method, "GET") == 0) {
+    sc_microcode_get(reply);
+    return;
+  }
+  if(strcmp(head->method, "POST") != 0) {
+    sc_api_reply_error(reply, 405, "GET or POST only");
+    return;
+  }
+  switch(check) {
+    case SC_API_CONTROLLER:
+      break;
+    case SC_API_NO_TOKEN:
+      sc_api_reply_error(reply, 401, "no token: claim the session first");
+      return;
+    case SC_API_WRONG_TOKEN:
+      sc_api_reply_error(reply, 403, "not the controller");
+      return;
+  }
+  sc_microcode_post(reply, request->body, request->body_length,
+                    sc_queue_has_job(&g_queue));
+}
+
+static void redirect_to_https_on_the_same_host(const sc_conn_request* request,
+                                               sc_api_reply* reply) {
+  char location[SC_API_FIXED_MAX];
+  const sc_http_request* head = request->head;
+  const char* host = head->host != NULL ? head->host : "";
+  ft_err error;
+  if(sc_app_redirect_location(location, sizeof location, host, head->raw_target,
+                              true, &error) != 0) {
+    sc_api_reply_error(reply, 400, error.message);
+    return;
+  }
+  sc_api_reply_redirect(reply, location);
+}
+
+static bool is_answered_by_the_extra_route(const sc_conn_request* request,
+                                           sc_api_reply* reply,
+                                           sc_api_route_result* result) {
+  if(g_config->extra_route_or_null == NULL) return false;
+  reply->head.code = SC_APP_UNANSWERED_REPLY_CODE;
+  *result = g_config->extra_route_or_null(g_config->extra_route_context,
+                                          request, reply);
+  return reply->head.code != SC_APP_UNANSWERED_REPLY_CODE;
+}
+
+static sc_api_route_result route(void* context, const sc_conn_request* request,
+                                 sc_api_reply* reply) {
+  (void)context;
+  const sc_http_request* head = request->head;
+  if(request->is_plain_http_on_https_port) {
+    redirect_to_https_on_the_same_host(request, reply);
+    return SC_API_REPLIED;
+  }
+  if(strcmp(head->decoded_path, SC_APP_MICROCODE_PATH) == 0) {
+    route_microcode(request, reply);
+    return SC_API_REPLIED;
+  }
+  sc_api_route_result result = SC_API_REPLIED;
+  if(is_answered_by_the_extra_route(request, reply, &result)) return result;
+  sc_api_request api_request = {
+    head->method,       head->decoded_path,  head->raw_query,
+    head->token,        head->if_none_match, head->last_event_id,
+    head->is_websocket, request->body,       request->body_length};
+  return sc_api_route(&g_api, &api_request, reply);
+}
+
+static void make_the_connection_config(void) {
+  memset(&g_conn, 0, sizeof g_conn);
+  g_conn.api = &g_api;
+  g_conn.route = route;
+  g_conn.body_refusal_status_or_0 = refuse_a_body_too_long_for_its_path;
+  g_conn.take_body_memory_or_null = take_body_memory;
+  g_conn.give_body_memory = give_body_memory;
+  g_conn.websocket_reply = reply_to_a_websocket_upgrade_without_a_got_entry;
+  g_conn.idle_close_ms = SC_APP_KEPT_CONNECTION_IDLE_MS;
+}
+
+int32_t sc_app_start(const sc_app_config* config_outliving_the_run) {
+  g_config = config_outliving_the_run;
+  memset(&g_poll, 0, sizeof g_poll);
+  load_the_lens_or_the_built_in_curve();
+  load_the_focus_map_or_an_empty_one();
+  start_events_outputs_and_ledger();
+  start_microcode_and_scanner();
+  start_queue_and_api();
+  make_the_connection_config();
+  if(sc_scanner_post_first_open(&g_queue) == false)
+    log_line("cannot post the scanner's first open");
+  if(sc_queue_start(&g_queue) != 0) {
+    log_line("the executor did not start");
+    return -1;
+  }
+  return 0;
+}
+
+const sc_conn_config* sc_app_conn_config(void) { return &g_conn; }
+
+static uint32_t run_the_api_watchdog_when_due(uint32_t now_ms) {
+  uint32_t period_ms =
+    sc_api_alive_ms(&g_api) / API_WATCHDOG_CHECKS_PER_ALIVE_MIN;
+  if(period_ms > API_WATCHDOG_PERIOD_MAX_MS) {
+    period_ms = API_WATCHDOG_PERIOD_MAX_MS;
+  }
+  uint32_t since_ms = now_ms - g_poll.watchdog_ran_ms;
+  if(g_poll.has_run_the_watchdog && since_ms < period_ms) {
+    return period_ms - since_ms;
+  }
+  g_poll.has_run_the_watchdog = true;
+  g_poll.watchdog_ran_ms = now_ms;
+  sc_api_run_watchdog(&g_api);
+  return period_ms;
+}
+
+static bool has_a_task_newer_than_the_newest_seen(void) {
+  sc_task_status task;
+  bool has_newer = false;
+  while(sc_queue_status_after(&g_queue, g_poll.newest_task_id, &task, NULL)) {
+    g_poll.newest_task_id = task.id;
+    has_newer = true;
+  }
+  return has_newer;
+}
+
+static void publish_the_queue_and_flush_the_focus_map_at_job_end(void) {
+  sc_queue_status status;
+  sc_queue_status_after(&g_queue, UINT32_MAX, NULL, &status);
+  if(g_poll.has_published_the_queue == false ||
+     status.revision != g_poll.published_revision) {
+    sc_events_queue(&g_events);
+    g_poll.published_revision = status.revision;
+    g_poll.has_published_the_queue = true;
+  }
+  if(has_a_task_newer_than_the_newest_seen()) g_poll.had_job = true;
+  bool has_job = sc_queue_has_job(&g_queue);
+  bool is_job_end = g_poll.had_job && has_job == false;
+  if(is_job_end) flush_the_focus_map();
+  g_poll.had_job = has_job;
+}
+
+static uint32_t log_the_status_when_due(uint32_t now_ms) {
+  if(g_poll.has_status_clock == false) {
+    g_poll.has_status_clock = true;
+    g_poll.status_logged_ms = now_ms;
+  }
+  uint32_t since_ms = now_ms - g_poll.status_logged_ms;
+  if(since_ms < SC_APP_STATUS_LOG_PERIOD_MS) {
+    return SC_APP_STATUS_LOG_PERIOD_MS - since_ms;
+  }
+  g_poll.status_logged_ms = now_ms;
+  const sc_platform* platform = g_config->platform;
+  char line[LOG_LINE_BYTES] = STATUS_LINE_START;
+  size_t start_length = strlen(line);
+  platform->append_status(platform->context, line + start_length,
+                          sizeof line - start_length);
+  platform->log(platform->context, line);
+  return SC_APP_STATUS_LOG_PERIOD_MS;
+}
+
+static uint32_t sooner_ms(uint32_t first_ms, uint32_t second_ms) {
+  return first_ms < second_ms ? first_ms : second_ms;
+}
+
+uint32_t sc_app_poll(uint32_t now_ms) {
+  uint32_t due_ms = run_the_api_watchdog_when_due(now_ms);
+  publish_the_queue_and_flush_the_focus_map_at_job_end();
+  uint32_t extra_due_ms = NOTHING_DUE_MS;
+  if(g_config->extra_tick_or_null != NULL)
+    extra_due_ms = g_config->extra_tick_or_null(now_ms);
+  due_ms = sooner_ms(due_ms, extra_due_ms);
+  return sooner_ms(due_ms, log_the_status_when_due(now_ms));
+}
+
+int32_t sc_app_stop(void) {
+  log_line("stopping");
+  int32_t parked = sc_queue_stop(&g_queue);
+  flush_the_focus_map();
+  sc_events_stop(&g_events);
+  sc_scanner_close();
+  log_line(parked == 0 ? "stopped" : "stopped (the park failed)");
+  return parked == 0 ? 0 : -1;
+}
+
+static bool is_host_character(char character) {
+  bool is_letter = (character >= 'a' && character <= 'z') ||
+                   (character >= 'A' && character <= 'Z');
+  bool is_digit = character >= '0' && character <= '9';
+  return is_letter || is_digit || strchr("-._:[]", character) != NULL;
+}
+
+static bool is_host_usable(const char* host) {
+  for(const char* at = host; *at != '\0'; at++) {
+    if(is_host_character(*at) == false) return false;
+  }
+  return true;
+}
+
+static size_t get_length_without_the_port(const char* host) {
+  size_t length = strlen(host);
+  size_t port_colon_or_length = length;
+  for(size_t index = 0; index < length; index++) {
+    if(host[index] == ':') port_colon_or_length = index;
+    if(host[index] == ']') port_colon_or_length = length;
+  }
+  return port_colon_or_length;
+}
+
+int32_t sc_app_redirect_location(char* out, size_t capacity,
+                                 const char* host_or_empty, const char* target,
+                                 bool is_port_kept, ft_err* error) {
+  const char* host = host_or_empty;
+  if(host[0] == '\0') host = g_config->redirect_fallback_host;
+  if(host == NULL || host[0] == '\0' || is_host_usable(host) == false)
+    return ft_fail(error, SC_APP_NO_HOST_ERROR);
+  if(target[0] != '/') return ft_fail(error, SC_APP_NOT_A_PATH_ERROR);
+  size_t scheme_length = strlen(HTTPS_SCHEME);
+  size_t host_length =
+    is_port_kept ? strlen(host) : get_length_without_the_port(host);
+  size_t target_length = strlen(target);
+  if(scheme_length + host_length + target_length >= capacity)
+    return ft_fail(error, SC_APP_TOO_LONG_TO_REDIRECT_ERROR);
+  memcpy(out, HTTPS_SCHEME, scheme_length);
+  memcpy(out + scheme_length, host, host_length);
+  memcpy(out + scheme_length + host_length, target, target_length + 1);
+  return 0;
+}
+
+sc_events* sc_app_events(void) { return &g_events; }
+
+bool sc_app_has_job(void) { return sc_queue_has_job(&g_queue); }
+
+sc_api_check sc_app_touch(const char* token_or_empty) {
+  return sc_api_touch(&g_api, token_or_empty);
+}

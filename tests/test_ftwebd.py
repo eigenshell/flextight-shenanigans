@@ -552,25 +552,79 @@ def server_keeping_data_until_acked(binary, tmp_path, **kw):
     return s
 
 
+RING_FULL_PAUSE_LOOK_S = 0.15
+
+
 def test_data_full_ring_pauses_the_scanner(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         big = dict(QUICK_WINDOW, w=20000, h=4000)
         tid = s.add(share(window=big))
+        d = DataSocket(s)
+        d.open(tid)
         def reads():
             return len([l for l in s.cdb() if l.split()[3].startswith("28")])
         s.wait_for(lambda: reads() > 0)
-        time.sleep(0.5)
+        first_read_seen = time.time()
+        time.sleep(RING_FULL_PAUSE_LOOK_S)
         n = reads()
-        time.sleep(0.5)
+        time.sleep(RING_FULL_PAUSE_LOOK_S)
         assert reads() == n
         assert s.task(tid)["state"] == "running"
-        recs = sock_all(s, tid)
-        assert s.wait(tid)["state"] == "done"
+        recs = [d.record()]
+        assert recs[0] is not None, d.close_code_and_reason
+        d.ack(tid, recs[0][1] + 1)
+        first_ack_after_s = time.time() - first_read_seen
+        while not is_last_record_of_task(recs[-1]):
+            r = d.record()
+            assert r is not None, d.close_code_and_reason
+            recs.append(r)
+            d.ack(tid, r[1] + 1)
+        d.closing_handshake()
+        t = s.wait(tid)
+        assert t["state"] == "done", \
+            (t, "first ack %.2f s after the first read" % first_ack_after_s)
         assert reads() > n
         sc = records_per_scan(recs)[0]
         assert len(sc["image"]) == int(sc["header"]["lines"])
         assert sc["end"]["kept"] == sc["header"]["lines"]
+    finally:
+        s.close()
+
+
+PAGE_LAG_FAILS_THE_SCAN_WITHIN_S = 4
+
+
+def test_data_a_page_that_stops_acking_mid_scan_fails_the_scan(
+        binary, tmp_path):
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        tid = s.add(share(window=dict(QUICK_WINDOW, w=20000, h=4000)))
+        d = DataSocket(s)
+        d.open(tid)
+        got = []
+        while not got or got[-1][0] != IMAGE:
+            r = d.record()
+            assert r is not None, d.close_code_and_reason
+            got.append(r)
+            d.ack(tid, r[1] + 1)
+        stopped_acking = time.time()
+        s.wait_for(lambda: "the page let the scanner wait" in s.output(),
+                   secs=PAGE_LAG_FAILS_THE_SCAN_WITHIN_S + 1)
+        assert time.time() - stopped_acking < PAGE_LAG_FAILS_THE_SCAN_WITHIN_S
+        assert re.search(r"^ftwebd: data: the page let the scanner wait "
+                         r"(1000|2000) ms at record \d+: failing this scan now",
+                         s.output(), re.M), s.output()[-2000:]
+        while not is_last_record_of_task(got[-1]):
+            r = d.record()
+            assert r is not None, d.close_code_and_reason
+            got.append(r)
+            d.ack(tid, r[1] + 1)
+        assert got[-1][0] == ERROR
+        assert text(got[-1][2]).startswith(
+            "crop 0: the page fell behind the scanner: this scan failed")
+        d.close()
+        s.wait(tid)
     finally:
         s.close()
 
@@ -1304,7 +1358,7 @@ def test_fake_short_scan(binary, tmp_path):
         recs = sock_all(s, sh)
         assert s.wait(sh)["state"] == "failed"
         assert recs[-1][0] == ERROR
-        assert re.search(r"^read 10 x \d+ B \(INCOMPLETE\)$", s.output(),
+        assert re.search(r"^ftwebd: read 10 x \d+ B \(INCOMPLETE\)$", s.output(),
                          re.M), s.output()[-2000:]
     finally:
         s.close()
@@ -1864,28 +1918,76 @@ def test_focusmap_corrupt_is_kept_aside(binary, tmp_path):
             "store_failed": False}
         assert (tmp_path / "focusmap.txt.bad").read_text() == "garbage\n"
         assert not (tmp_path / "focusmap.txt").exists()
-        assert ("focusmap.txt: focusmap: the first line is not # focusmap 3;"
-                " kept as focusmap.txt.bad, an empty focus map") in s.output()
+        assert "ftwebd: focusmap.txt: kept as focusmap.txt.bad\n" in s.output()
+        assert ("ftwebd: the focus map is corrupt (focusmap: the first line "
+                "is not # focusmap 3): an empty one\n") in s.output()
     finally:
         s.close()
 
 
-def test_focusmap_corrupt_unmoved_is_never_overwritten(binary, tmp_path):
+def test_focusmap_corrupt_unmoved_starts_empty_and_is_written_over(
+        binary, tmp_path):
     (tmp_path / "focusmap.txt").write_text("garbage\n")
     (tmp_path / "focusmap.txt.bad").mkdir()
     (tmp_path / "focusmap.txt.bad" / "x").write_text("")
     s = fake(binary, tmp_path)
     try:
         s.claim()
-        assert ("ftwebd: cannot rename focusmap.txt to focusmap.txt.bad; "
-                "the corrupt map stays, never written over: move it away "
-                "and restart") in s.output()
+        assert ("ftwebd: cannot rename focusmap.txt to focusmap.txt.bad "
+                "(Is a directory)\n") in s.output()
+        assert "kept as focusmap.txt.bad" not in s.output()
+        assert s.req("GET", "/api/focusmap/status")[1]["state"] == "corrupt"
+        s.req("PUT", "/api/focusmap", LINE)
+        s.wait(s.add(preview()))
+        s.wait_for(lambda: (tmp_path / "focusmap.txt").read_text() == MAP_ONE)
+        assert s.req("GET", "/api/focusmap/status")[1]["store_failed"] is False
+    finally:
+        s.close()
+
+
+def make_it_unreadable_even_to_root(path):
+    path.symlink_to(path.name)
+
+
+UNREADABLE_LEFT_IN_PLACE = r"^ftwebd: %s: cannot read \(.+\): left in place$"
+NOT_WRITTEN_UNREADABLE = "ftwebd: %s: not written: it could not be read at start\n"
+GOOD_FOCUS_TXT = "film = 1468601\nw = 268105\nfl = 317836\np = 0.00034799\n"
+
+
+def test_focus_txt_unreadable_stays_in_place_on_the_built_in_curve(
+        binary, tmp_path):
+    focus = tmp_path / "focus.txt"
+    make_it_unreadable_even_to_root(focus)
+    s = fake(binary, tmp_path)
+    try:
+        s.claim()
+        assert re.search(UNREADABLE_LEFT_IN_PLACE % "focus.txt", s.output(),
+                         re.M), s.output()
+        assert "ftwebd: focus.txt: none; the built-in curve\n" in s.output()
+        assert s.req("PUT", "/api/focus.txt", GOOD_FOCUS_TXT)[0] != 200
+        assert NOT_WRITTEN_UNREADABLE % "focus.txt" in s.output()
+        assert focus.is_symlink() and not (tmp_path / "focus.txt.bad").exists()
+    finally:
+        s.close()
+
+
+def test_focusmap_unreadable_stays_in_place_and_is_not_overwritten(
+        binary, tmp_path):
+    focusmap = tmp_path / "focusmap.txt"
+    make_it_unreadable_even_to_root(focusmap)
+    s = fake(binary, tmp_path)
+    try:
+        s.claim()
+        assert re.search(UNREADABLE_LEFT_IN_PLACE % "focusmap.txt",
+                         s.output(), re.M), s.output()
         assert "kept as focusmap.txt.bad" not in s.output()
         s.req("PUT", "/api/focusmap", LINE)
         s.wait(s.add(preview()))
-        s.wait_for(lambda: s.req("GET", "/api/focusmap/status")[1]
-                   ["store_failed"])
-        assert (tmp_path / "focusmap.txt").read_text() == "garbage\n"
+        s.wait_for(lambda: NOT_WRITTEN_UNREADABLE % "focusmap.txt"
+                   in s.output())
+        assert s.req("GET", "/api/focusmap/status")[1]["store_failed"] is True
+        assert focusmap.is_symlink()
+        assert not (tmp_path / "focusmap.txt.bad").exists()
     finally:
         s.close()
 

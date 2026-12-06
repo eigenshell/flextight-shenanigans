@@ -17,10 +17,7 @@
 #include <unistd.h>
 
 #include "control.h"
-#include "http.h"
-#include "sc_api.h"
 #include "sc_conn.h"
-#include "sc_ws.h"
 #include "tls.h"
 
 #define SEND_FLAGS (MSG_NOSIGNAL | MSG_DONTWAIT)
@@ -50,7 +47,6 @@ typedef struct conn {
 static int g_wake[2] = {-1, -1};
 static conn* g_conns[LOOP_CONNECTIONS_MAX];
 static const loop_config* g_config;
-static sc_conn_config g_http;
 
 int loop_init(void) {
   if(pipe(g_wake) != 0) return -1;
@@ -130,22 +126,6 @@ static void break_connection_after_unacknowledged_ms(void* context,
 #endif
 }
 
-static char* body_take(void* context, size_t length) {
-  (void)context;
-  return malloc(length + 1);
-}
-
-static void body_give(void* context, char* body) {
-  (void)context;
-  free(body);
-}
-
-static sc_api_route_result route(void* context, const sc_conn_request* request,
-                                 sc_api_reply* reply) {
-  (void)context;
-  return g_config->route(request, reply);
-}
-
 static void conn_close(conn* c) {
   if(c->phase == PHASE_HTTP) sc_conn_close(&c->http);
   tls_end(c->tls_or_null);
@@ -164,7 +144,7 @@ static void begin_http(conn* c, bool is_plain_on_tls, uint32_t now) {
   sc_conn_io io = {conn_read, conn_write,
                    break_connection_after_unacknowledged_ms, c};
   c->phase = PHASE_HTTP;
-  sc_conn_begin(&c->http, &g_http, &io, is_plain_on_tls, now);
+  sc_conn_begin(&c->http, g_config->connection, &io, is_plain_on_tls, now);
 }
 
 static void take_first_byte_then_handshake(conn* c, uint32_t now) {
@@ -298,18 +278,18 @@ static void step(conn* c, uint32_t now) {
   if(is_closed(c) == false) close_if_timed_out(c, now);
 }
 
+uint32_t loop_connections_in_use(void) {
+  uint32_t in_use = 0;
+  for(int index = 0; index < LOOP_CONNECTIONS_MAX; index++) {
+    if(g_conns[index] != NULL) in_use++;
+  }
+  return in_use;
+}
+
 void loop_run(const loop_config* config) {
   struct pollfd fds[LISTEN_AND_WAKE_FDS + LOOP_CONNECTIONS_MAX];
   conn* polled[LISTEN_AND_WAKE_FDS + LOOP_CONNECTIONS_MAX];
   g_config = config;
-  memset(&g_http, 0, sizeof g_http);
-  g_http.api = config->api;
-  g_http.route = route;
-  g_http.body_refusal_status_or_0 = http_check_length;
-  g_http.take_body_memory_or_null = body_take;
-  g_http.give_body_memory = body_give;
-  g_http.websocket_reply = sc_ws_handshake_reply;
-  g_http.idle_close_ms = LOOP_KEPT_CONNECTION_IDLE_MS;
   uint32_t ms_until_tick_due = LOOP_NO_TICK_DUE;
   for(;;) {
     int count = 0;

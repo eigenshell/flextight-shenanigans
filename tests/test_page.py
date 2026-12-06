@@ -402,10 +402,6 @@ class Shaper:
                 if r.get("seen") is not None:
                     r["seen"].append(crop)
                 time.sleep((r.get("late") or {}).get(crop, 0))
-                t0 = time.time()
-                while r.get("hold") and Path(r["hold"]).exists() \
-                        and time.time() - t0 < HOLD_UNDER_THE_SWEEP_TIMEOUT_S:
-                    time.sleep(0.05)
                 if r.get("amp"):
                     self.amp = r["amp"][crop]
         elif t == REC_END and r.get("end_gate"):
@@ -495,6 +491,7 @@ def bracketed_peak_of_crops_1_2_3(step):
 
 WS_OPEN_TASK_FROM = re.compile(r"WS open (\d+) (\d+)$")
 WS_ACK_TASK_COUNT = re.compile(r"WS ack (\d+) (\d+)$")
+FOCUS_ANSWER_PUT = re.compile(r"PUT /api/tasks/\d+/focus ")
 WINDOW_TASK_NAME = re.compile(r"w[\d.]+_h[0-9a-f]{8}(_g\d+)?$")
 
 
@@ -519,9 +516,10 @@ def page_rule(rule, hold, crops, gate):
         a = rule(px, head) if rule else None
         if a is not None and any(w == "status" for w, _ in a):
             return a
+        if FOCUS_ANSWER_PUT.match(head):
+            return (a or []) + [("hold", hold)]
         if WS_OPEN_TASK_FROM.match(head):
-            r0 = {"hold": hold,
-                  "amp": FOCUS_CROP_AMPLITUDE_BY_NUMBER if crops else None,
+            r0 = {"amp": FOCUS_CROP_AMPLITUDE_BY_NUMBER if crops else None,
                   "seen": px.crops}
             if gate:
                 gate_file, gated_stream, gate_at, at_the_end = gate
@@ -802,9 +800,7 @@ def cut_the_first_window_then_drop_its_resume(px, head):
     return None if n is None else [("cut", n)]
 
 
-RUN_PAGE_KEYWORDS_BY_FIXTURE["full"] = dict(
-    mode="full", rule=cut_the_first_window_then_drop_its_resume,
-    gate="preview")
+RUN_PAGE_KEYWORDS_BY_FIXTURE["full"] = dict(mode="full", gate="preview")
 
 
 @pytest.fixture(scope="module")
@@ -858,15 +854,33 @@ def test_page_each_peeking_frame_searches_from_the_last_result(full):
     assert m and m.group(1).count("/3/") >= 1, out["map"]
 
 
+broken = run_fixture("broken", "broken",
+                     rule=cut_the_first_window_then_drop_its_resume)
+
+
 @needs_chrome
-def test_page_resumes_a_broken_transfer(full):
-    _, out, _, _ = full
+def test_page_a_transfer_broken_past_a_second_stops_the_scan_and_says_so(
+        broken):
+    out, box, _ = broken
     assert [n for _, n in out["cut"]] == [FIRST_WINDOW_CUT_BYTES, 0]
-    wid = str(sorted(t["id"] for t in out["tasks"])[0])
-    gets = [h for h in out["heads"] if WS_OPEN_TASK_FROM.match(h) and
-            WS_OPEN_TASK_FROM.match(h).group(1) == wid]
-    assert len(gets) >= 3 and WS_OPEN_TASK_FROM.match(gets[0]).group(2) == "0"
-    assert int(WS_OPEN_TASK_FROM.match(gets[-1]).group(2)) > 0
+    [(wid, _, frames, _)] = out["tasks"]
+    assert frames == [1], out["tasks"]
+    opens = [int(m.group(2)) for m in map(WS_OPEN_TASK_FROM.match,
+                                          out["heads"])
+             if m and m.group(1) == str(wid)]
+    assert len(opens) >= 3 and opens[0] == 0 and opens[-1] > 0, opens
+    assert page_lag_failures(box) == [1000], page_lag_failures(box)
+    assert out["said"] == \
+        "frame 1: scan data incomplete in this browser: rescan: nothing kept", \
+        out["said"]
+    assert out["landed"] == [] and out["retry"] == [1], out
+
+
+def page_lag_failures(box):
+    log = (box / "ftwebd.out").read_text(errors="replace")
+    return [int(ms) for ms in re.findall(
+        r"data: the page let the scanner wait (\d+) ms at record \d+: "
+        r"failing this scan now", log)]
 
 
 def page_retry_waits_ms():
@@ -958,8 +972,9 @@ def test_page_socket_keeps_the_scanner_going(reopened):
     out, box, _ = reopened
     check_every_record_once_in_order_and_acked(out, "pvRecs", out["pvId"])
     log = (box / "ftwebd.out").read_text(errors="replace")
-    m = re.search(r"read 4795 x \d+ B\n(?:.*\n)*?data: scanner waited for "
-                  r"the page (\d+)x, (\d+) ms in all, longest (\d+) ms", log)
+    m = re.search(r"read 4795 x \d+ B\n(?:.*\n)*?ftwebd: data: scanner waited "
+                  r"for the page (\d+)x, (\d+) ms in all, longest (\d+) ms",
+                  log)
     assert m, log[-2000:]
     longest_wait_ms_allowed = 250
     assert int(m.group(3)) < longest_wait_ms_allowed, m.group(0)
@@ -984,6 +999,7 @@ batchq = run_fixture("batchq", "batch")
 def test_page_one_task_per_window_queue(batchq):
     out, box, dl = batchq
     s = out["strip"]
+    assert out["blockerBeforeDelete"] == "waiting", out["blockerBeforeDelete"]
     assert out["stopOn"] == [False, "scanning"]
     assert out["stopped"] == [["stopped", "deleted"]]
     q = out["queued"]
@@ -1027,15 +1043,16 @@ lostwin = run_fixture("lostwin", "fail",
 
 
 @needs_chrome
-def test_page_lost_window_does_not_wedge(lostwin):
+def test_page_lost_window_data_stops_the_scan_and_the_page_says_so(lostwin):
     out, box, dl = lostwin
     assert out["cut"] and all(n == 0 for _, n in out["cut"])
     assert re.match(r"frame 1: not written: data stream lost at 0 MB after 10 "
                     r"retries: ", out["bad"]), out["bad"]
     assert out["landedFail"] == [] and out["landed"] == []
     assert not out["restarted"]
-    assert out["said"].endswith(": reload to go on"), out["said"]
-    assert [st for st, _ in out["state"]] in (["running"], ["waiting"])
+    assert out["said"] == "frame 1: scan failed; see the log", out["said"]
+    assert out["state"] == [["failed", "scan failed"]], out["state"]
+    assert page_lag_failures(box) == [2000], page_lag_failures(box)
     assert not any(h.startswith("DELETE /api/tasks/%d " % out["tid"])
                    for h in out["heads"])
 
@@ -1108,6 +1125,7 @@ edits = run_fixture("edits", "edits")
 @needs_chrome
 def test_page_frame_edits_end_to_end(built, edits):
     out, _, _ = edits
+    assert out["blockerBeforeDelete"] == "waiting", out["blockerBeforeDelete"]
     assert out["draw"]["n"] == 7 and out["draw"]["type"] == "user"
     assert "under the minimum" in out["draw"]["small"]
     assert out["split"]["n"] == 8 and out["split"]["type"] == "user"
@@ -1218,8 +1236,8 @@ def test_page_viewer_gets_no_image_data(two):
     assert out["viewerSt"].startswith("another device controls the scanner")
     rows = out["viewerJobs"]
     assert rows[0] == ["Task", "Frames", "State"]
-    assert any(r[1] == "1, 2" and r[2] == "running" for r in rows[1:]) or \
-        any(r[1] == "1" and r[2] == "running" for r in rows[1:])
+    assert any(r[1] == "1, 2" and r[2] == "waiting" for r in rows[1:]) or \
+        any(r[1] == "1" and r[2] == "waiting" for r in rows[1:]), rows
     urls = out["viewerUrls"]
     assert "POST /api/session" in urls and "GET /api/tasks" in urls
     assert not [u for u in urls if "/api/strips/" in u or "focus.txt" in u
@@ -2298,6 +2316,7 @@ def edits2(pages):
 @needs_chrome
 def test_page_frame_edits_refusals_and_undo_guards(edits2):
     out = edits2
+    assert out["blockerBeforeDelete"] == "waiting", out["blockerBeforeDelete"]
     o = out["open"]
     for op in ("split", "merge", "add", "set"):
         assert o[op] == "the preview is still coming", (op, o)
@@ -2340,20 +2359,29 @@ def scanner_waits_per_scan(box):
 slowfolder = run_fixture("slowfolder", "slowfolder", alone=True)
 
 
+PAGE_FELL_BEHIND = ("crop 0: the page fell behind the scanner: this scan "
+                    "failed. The scanner finishes its pass with the lines "
+                    "dropped, then takes the next task")
+
+
 @needs_chrome
-def test_page_spool_absorbs_a_slow_folder(slowfolder):
+def test_page_a_folder_slower_than_its_spool_stops_the_scan_and_says_why(
+        slowfolder):
     out, box, _ = slowfolder
     s = out["strip"]
     assert out["files"] == \
-        library_files_after_scan(s, ["01", "06"], jpeg=False), \
-        out["files"]
+        library_files_after_scan(s, ["01"], jpeg=False), out["files"]
     assert all(out["sizes"][f] > 0 for f in out["files"])
+    assert out["landed"] == [1], out["landed"]
+    assert out["said"].endswith(
+        "frame 6: " + PAGE_FELL_BEHIND + ": nothing kept"), out["said"]
+    assert out["retry"] == [6], out["retry"]
+    assert page_lag_failures(box) == [1000], page_lag_failures(box)
     waits = scanner_waits_per_scan(box)
     assert len(waits) == 3, waits
     _, window1, window6 = waits
     assert window1.longest_ms < 500, waits
-    assert window6.longest_ms >= 500 and \
-        window6.total_ms > 5 * window1.total_ms, waits
+    assert window6.longest_ms >= 1000, waits
     assert not any(full for _, full in out["spool1"]), out["spool1"]
     assert any(full for _, full in out["spool6"]), out["spool6"]
 
@@ -2380,17 +2408,26 @@ recover = run_fixture("recover", "recover", gate="window", gate_at=0.25)
 
 
 @needs_chrome
-def test_page_recovers_per_record_then_per_frame(recover):
+def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
+        recover):
     out, box, _ = recover
     s = out["strip"]
     w6 = [t for t in out["before"]["tasks"] if t[2] == [6]]
     assert len(w6) == 1 and w6[0][1] == "running", out["before"]
+    stopped_id, _, _, name = w6[0]
     after = [t for t in out["after"]["tasks"] if t[2] == [6]]
-    assert after == [[w6[0][0], "done", [6], w6[0][3]]], out["after"]
+    assert after == [[stopped_id, "done", [6], name],
+                     [stopped_id + 1, "done", [6], name]], out["after"]
+    assert page_lag_failures(box) == [1000], page_lag_failures(box)
     opens = [int(m.group(2)) for m in map(WS_OPEN_TASK_FROM.match,
                                           out["heads"])
-             if m and m.group(1) == str(w6[0][0])]
-    assert len(opens) >= 2 and opens[0] == 0 and opens[-1] > 0, opens
+             if m and int(m.group(1)) in (stopped_id, stopped_id + 1)]
+    assert opens == [0, 0], opens
+    shown = out["qswSeen"]
+    first_writing = r"writing %s/raw/06\.dng \d+ %%" % re.escape(s)
+    assert re.fullmatch(first_writing, shown[0]), shown
+    assert shown[-1] == "wrote %s/raw/06.dng, out/06.jpg and its thumb" % s, \
+        shown
     assert out["asked"] == [0, 0, 0], out["asked"]
     assert out["after"]["requested"] == 1 and out["after"]["alw"] is True
     at = "scans/%s/" % s
