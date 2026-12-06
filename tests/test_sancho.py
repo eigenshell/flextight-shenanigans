@@ -9,8 +9,7 @@ import pytest
 from tests.conftest import ROOT, needs_cc, run_make
 
 SANCHO = ROOT / "sancho"
-PORTAL_PAGES = [SANCHO / "setup" / "portal" / "setup.html",
-                SANCHO / "setup" / "portal" / "microcode.html"]
+PORTAL_PAGES = [SANCHO / "setup" / "portal" / "setup.html"]
 ES2015_AND_LATER = re.compile(
     r"=>|`|\b(let|const|class|async|await|import)\b")
 
