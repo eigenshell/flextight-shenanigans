@@ -38,7 +38,9 @@ MICROCOD*
 flextrace_bufs*.bin
 
 notes/
-docs/
+docs/*
+!docs/agents/
+!docs/adr/
 
 libft/*/*.o
 libft/*/*.d
