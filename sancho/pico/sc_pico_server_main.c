@@ -10,6 +10,7 @@
 #include "sc_pico_log.h"
 #include "sc_pico_runtime.h"
 #include "sc_pico_sancho.h"
+#include "sc_pico_usb_net.h"
 #include "sc_pico_wifi.h"
 #include "sc_version.h"
 #include "tusb.h"
@@ -28,6 +29,34 @@ _Static_assert(STUCK_MAIN_LOOP_REBOOT_MS <= RP2350_WATCHDOG_MAX_MS,
 bi_decl(bi_program_version_string(SC_STAMP));
 
 static volatile bool is_bootsel_touched;
+
+static void do_nothing_the_wake_alone_ends_the_radio_wait(
+  async_context_t* context, async_when_pending_worker_t* worker) {
+  (void)context;
+  (void)worker;
+}
+
+static async_when_pending_worker_t usb_event_ends_the_radio_wait = {
+  .do_work = do_nothing_the_wake_alone_ends_the_radio_wait,
+};
+
+void tud_event_hook_cb(uint8_t rhport, uint32_t event_id, bool in_isr) {
+  (void)rhport;
+  (void)event_id;
+  (void)in_isr;
+  if(sc_pico_wifi_is_on()) {
+    async_context_set_work_pending(cyw43_arch_async_context(),
+                                   &usb_event_ends_the_radio_wait);
+  } else {
+    sc_pico_runtime_wake(NULL);
+  }
+}
+
+static void wake_on_usb_events_while_the_radio_sleeps_the_loop(void) {
+  if(sc_pico_wifi_is_on() == false) return;
+  async_context_add_when_pending_worker(cyw43_arch_async_context(),
+                                        &usb_event_ends_the_radio_wait);
+}
 
 void tud_cdc_line_coding_cb(uint8_t interface,
                             const cdc_line_coding_t* coding) {
@@ -60,16 +89,22 @@ static void start_usb_before_the_radio_whose_start_holds_up_enumeration(void) {
 static void run(void) {
   start_usb_before_the_radio_whose_start_holds_up_enumeration();
   sc_pico_wifi_setup();
+  wake_on_usb_events_while_the_radio_sleeps_the_loop();
   sc_pico_sancho_setup();
   for(;;) {
     watchdog_update();
     tud_task();
+    sc_pico_usb_net_poll(sc_pico_wifi_is_on());
     reboot_to_bootsel_when_touched_at_1200_baud();
     send_log_while_terminal_open();
     sc_pico_wifi_poll_network();
     sc_pico_wifi_poll_outside_commands();
     bool is_busy = sc_pico_sancho_poll_is_busy();
-    if(sc_pico_runtime_take_wake() || tud_task_event_ready()) continue;
+    if(sc_pico_runtime_take_wake() ||
+       tud_task_event_ready() ||
+       sc_pico_usb_net_is_frame_left_for_the_next_poll()) {
+      continue;
+    }
     uint32_t sleep_ms =
       is_busy ? LOOP_MAX_SLEEP_WHILE_BUSY_MS : LOOP_MAX_SLEEP_WHILE_IDLE_MS;
     if(sc_pico_wifi_is_on()) {

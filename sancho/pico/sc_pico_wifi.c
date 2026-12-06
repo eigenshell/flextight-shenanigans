@@ -51,6 +51,7 @@ _Static_assert(SCAN_MAX <= INT32_MAX, "a scan count fits an int32_t");
 #define CYW43_SCAN_AUTH_WPA 2u
 #define CYW43_SCAN_AUTH_RSN 4u
 #define BOOTSEL_SETTLE_LOOPS 1000
+#define THE_AP_IS_THE_PHONES_ROUTER_AND_DNS true
 
 typedef enum station_phase {
   STATION_IDLE,
@@ -104,6 +105,7 @@ typedef struct wifi_state {
 } wifi_state;
 
 static wifi_state wifi;
+static sc_pico_dhcp_server ap_dhcp;
 
 #if defined(CYW43_USE_OTP_MAC) && CYW43_USE_OTP_MAC == 0
 #error "CYW43_USE_OTP_MAC=0 gives an all-zero MAC: a BSSID no phone lists"
@@ -217,7 +219,9 @@ static void open_setup_ap(bool is_recovery) {
     configure_station_after_enable();
   }
   struct netif* ap = get_ap_interface();
-  bool is_serving = sc_pico_dhcp_start(ap) == 0 &&
+  bool is_dhcp_serving =
+    sc_pico_dhcp_start(&ap_dhcp, ap, THE_AP_IS_THE_PHONES_ROUTER_AND_DNS) == 0;
+  bool is_serving = is_dhcp_serving &&
                     sc_pico_dns_start(ap) == 0 &&
                     sc_pico_http_start_portal(ap, &wifi.setup) == 0;
   wifi.is_ap_open = true;
@@ -269,7 +273,7 @@ static void close_setup_ap(void) {
   }
   sc_pico_http_stop_portal();
   sc_pico_dns_stop();
-  sc_pico_dhcp_stop();
+  sc_pico_dhcp_stop(&ap_dhcp);
   turn_interface_off_and_out_of_lwip(CYW43_ITF_AP);
   if(cyw43_state.itf_state & (1u << CYW43_ITF_STA))
     netif_set_default(get_station_interface());
