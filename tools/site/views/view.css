@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+:root{--bg:#f6f7f8;--surface:#fff;--fg:#1b1f24;--muted:#5d6670;--line:#dde1e5;--cyan:#0a8fb0;--magenta:#b8337a;--yellow:#b48a00;--ok:#2f8a4f;--bad:#a5443b;
+  --f-display:"Archivo Narrow","Arial Narrow",system-ui,sans-serif;--f-body:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;--f-mono:"JetBrains Mono",ui-monospace,Menlo,monospace;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121518;--surface:#1b1f24;--fg:#e6e9ec;--muted:#9aa3ad;--line:#2c3238;--cyan:#3cc0e0;--magenta:#e06aa8;--yellow:#e3b93a;--ok:#58c07a;--bad:#e07a70;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121518;--surface:#1b1f24;--fg:#e6e9ec;--muted:#9aa3ad;--line:#2c3238;--cyan:#3cc0e0;--magenta:#e06aa8;--yellow:#e3b93a;--ok:#58c07a;--bad:#e07a70;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 var(--f-body);padding:20px max(16px,3vw) 48px;overflow-x:clip}
+main{max-width:1120px;margin:0 auto;display:flex;flex-direction:column;gap:28px}
+h1{font:700 clamp(26px,4vw,36px)/1.1 var(--f-display);margin:0;text-wrap:balance}
+h2{font:700 21px/1.2 var(--f-display);margin:0 0 10px;text-wrap:balance}
+p{margin:0;max-width:72ch}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+a{color:var(--cyan)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:var(--surface);border:1px solid var(--line);font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{font-weight:600;font-size:13px;color:var(--muted)}
+td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600}
+.src{font:500 11.5px var(--f-mono);color:var(--muted)}
+.pending{color:var(--muted);font-style:italic}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 10px;padding-inline-start:8.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted);font-size:12px}.stack td:empty{display:none}}

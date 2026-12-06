@@ -152,6 +152,26 @@ jobs:
             exit 1
           fi
 
+  browser:
+    if: github.event_name != 'push'
+    runs-on: docker
+    container:
+      image: node:26-trixie
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - uses: ./.forgejo/actions/wasi-sdk
+      - name: Sancho's browser platform builds to wasm without warnings; its fibers, its WASI runtime and the page bridge on the wasm scan server pass
+        run: |
+          set -o pipefail
+          eval "$(VDS_SITE_DEPS="$(dirname "$WASI_SDK")" tools/site/deps.sh)"
+          make -C sancho/browser -j 2 2>&1 | tee browser.log
+          if grep -n "warning:" browser.log; then
+            echo "::error::the browser build printed warnings"
+            exit 1
+          fi
+          make -C sancho/browser test
+          node sancho/browser/test/test_page_bridge.mjs wasm
+
   pico:
     runs-on: docker
     container:

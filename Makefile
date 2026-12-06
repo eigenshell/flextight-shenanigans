@@ -31,6 +31,7 @@ clean:
 	$(MAKE) -C sancho clean
 	$(MAKE) -C ft clean
 	$(MAKE) -C sancho/posix clean
+	$(MAKE) -C sancho/browser clean
 	$(MAKE) -C quixote/engine clean
 
 .PHONY: all test lint check-comments clean libft $(DIRECTORIES_ON_LIBFT)

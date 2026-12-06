@@ -4432,6 +4432,115 @@ def test_engine_look_rows_count_down_per_copy_and_no_rows_start_it_again(
     assert cleaned == [width, height]
 
 
+LONE_DNG_DESCRIPTION = ("holder=24x217 ppi=750 bin=2 scan=2026-12-05_001 "
+                        "emulsion=fujichrome-velvia-100 frame=4")
+
+
+@pytest.fixture(scope="module")
+def lone_frame_dng(tools, synthetic_share_window_scan, tmp_path_factory):
+    d = tmp_path_factory.mktemp("lone_dng")
+    window = Path(str(synthetic_share_window_scan) + ".raw")
+    for sibling in window.parent.iterdir():
+        if sibling.name.startswith(window.name):
+            shutil.copyfile(sibling, d / sibling.name)
+    (d / (window.name + ".desc")).write_text(
+        LONE_DNG_DESCRIPTION + "\n2026:12:05 12:00:00\n")
+    out, _, r = dng_run(tools, d, [d / window.name])
+    assert r.returncode == 0, r.stderr
+    return str(out / "dng_frame01.dng")
+
+
+LOOK_A_LONE_DNG_JS = """
+    const [dng, dngBytes] = file(data.dng);
+    const headBytes = Math.min(256 * 1024, dngBytes);
+    const fields = () => Object.fromEntries(
+        ftwText().trim().split("\\n").map(l => l.split("=")).map(
+            ([k, v]) => [k, Number(v)]));
+    const [size] = i32([0, 0]);
+    const lone = () => {
+        const rc = X.ftw_look_lone_dng(w, dng, headBytes, dngBytes, 5000);
+        if (rc < 0) return [rc, err()];
+        const said = json(), f = fields();
+        X.ftw_look_rows(w, 0, dng + f.data, f.row_bytes * f.rows);
+        return [rc, said, f.look_ppi, f.row_step];
+    };
+    const printWith = (stock, turn) => {
+        X.ftw_print_new(w, s(stock)[0]);
+        X.ftw_print_rotate(w, data.frame, turn || 0);
+        const rc = X.ftw_look_print(w, 0, 300, size, size + 4);
+        return rc < 0 ? [rc, err()] : [rc, ftwText()];
+    };
+"""
+
+
+@needs_cc
+@needs_wasm
+def test_engine_look_of_a_lone_dng_takes_frame_and_film_from_its_words_at_a_dust_ppi(
+        wasm, lone_frame_dng):
+    assert dng_ascii_tag(Path(lone_frame_dng).read_bytes(),
+                         TIFF_IMAGE_DESCRIPTION) == LONE_DNG_DESCRIPTION
+    opened, slide, negative, turned, with_a_job = engine_exports(
+        wasm, LOOK_A_LONE_DNG_JS + """
+        const opened = lone();
+        const slide = printWith("fujichrome-velvia-100");
+        const negative = printWith("generic-neg");
+        const turned = printWith("generic-neg", 90);
+        X.ftw_print_new(w, s("fujichrome-velvia-100")[0]);
+        X.ftw_look_begin(w, 4, dng, headBytes, dngBytes, 5000);
+        const f = fields();
+        X.ftw_look_rows(w, 0, dng + f.data, f.row_bytes * f.rows);
+        X.ftw_print_rotate(w, 4, 0);
+        return [opened, slide, negative, turned,
+                [X.ftw_look_print(w, 0, 300, size, size + 4), err()]];""",
+        {"dng": lone_frame_dng, "frame": 4})
+    assert opened == [0, {"frame": 4, "stock": "fujichrome-velvia-100",
+                          "scan": "2026-12-05_001"}, 525, 1]
+    assert slide == [0, "orientation=5\n"]
+    assert negative == [0, "orientation=5\n"]
+    assert turned == [0, "orientation=2\n"]
+    assert with_a_job == [REFUSED,
+                          "the strip is negative film; the emulsion prints "
+                          "slides"]
+
+
+def dng_with_short_tag(dng_path, tag, value, tmp_path):
+    b = bytearray(Path(dng_path).read_bytes())
+    ifd = struct.unpack_from("<I", b, 4)[0]
+    for i in range(struct.unpack_from("<H", b, ifd)[0]):
+        at = ifd + 2 + 12 * i
+        if struct.unpack_from("<H", b, at)[0] == tag:
+            struct.pack_into("<H", b, at + 8, value)
+    out = tmp_path / ("tag_%d_is_%d.dng" % (tag, value))
+    out.write_bytes(b)
+    return str(out)
+
+
+@needs_cc
+@needs_wasm
+def test_engine_look_of_a_lone_dng_without_words_turns_from_its_orientation(
+        wasm, frame_1_dng, tmp_path):
+    upright = dng_with_short_tag(frame_1_dng, TIFF_ORIENTATION, 1, tmp_path)
+    not_linear = dng_with_short_tag(frame_1_dng, TIFF_PHOTOMETRIC, 2,
+                                    tmp_path)
+    opened, printed, turned, refused, refused_again = engine_exports(
+        wasm, LOOK_A_LONE_DNG_JS + """
+        const opened = lone();
+        const printed = printWith("generic-neg");
+        const turned = printWith("generic-neg", 90);
+        const [junk, junkBytes] = file(data.not_linear);
+        return [opened, printed, turned,
+                [X.ftw_look_lone_dng(w, junk, junkBytes, junkBytes, 5000),
+                 err()],
+                [X.ftw_look_print(w, 0, 300, size, size + 4), err()]];""",
+        {"dng": upright, "not_linear": not_linear, "frame": 1})
+    assert opened == [0, {"frame": 1, "stock": None, "scan": None}, 525, 1]
+    assert printed == [0, "orientation=1\n"]
+    assert turned == [0, "orientation=6\n"]
+    assert refused == [REFUSED,
+                       "dng: not LinearRaw (only this writer's DNGs)"]
+    assert refused_again == [REFUSED, "look: none begun"]
+
+
 @needs_cc
 @needs_wasm
 def test_engine_edge_answers_preview_lines_with_a_preview_and_join_ends_it(

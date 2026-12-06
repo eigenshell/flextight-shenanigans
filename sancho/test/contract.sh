@@ -26,6 +26,8 @@ got_of_mbedtls_callbacks_taken_by_address='_GLOBAL_OFFSET_TABLE_'
 manifest_lines='strchr'
 mbedtls_psa_for_update_signature='psa_[a-z0-9_]+'
 pthreads_and_clock='pthread_[a-z0-9_]+|clock_gettime'
+fprintf_or_the_fwrite_it_becomes='(__)?fprintf(_chk)?|fwrite'
+fibers_and_a_loud_abort="sc_fiber_[a-z0-9_]+|$fprintf_or_the_fwrite_it_becomes|stderr|abort"
 case $component in
   core)
     extra="$core_seams|$snprintf_or_its_fortify_name"
@@ -48,6 +50,10 @@ case $component in
     extra="$pthreads_and_clock"
     says="past libft's rules only pthreads and clock_gettime, and"
     says="$says defines only sc_thread.h's names" ;;
+  browser)
+    extra="$fibers_and_a_loud_abort"
+    says="past libft's rules only sc_fiber.h, fprintf to stderr and abort,"
+    says="$says and defines only sc_thread.h's names" ;;
   *) echo "contract: $component has none"; exit 2 ;;
 esac
 importable_names=$(nm -g --defined-only $definers | awk 'NF == 3 { print $3 }' |
@@ -58,12 +64,12 @@ status=$?
 if [ $status != 0 ]; then
   echo "$out" | sed "s/^purity-scanner:/contract ($component):/"
 fi
-if [ "$component" = posix ]; then
+if [ "$component" = posix ] || [ "$component" = browser ]; then
   for object in "$@"; do
     more=$(nm -g --defined-only "$object" | awk 'NF == 3 { print $3 }' |
            grep -Ev "^($thread_seams)$")
     if [ -n "$more" ]; then
-      echo "contract (posix): $object defines" $more \
+      echo "contract ($component): $object defines" $more \
         "(sc_thread.h's names only)"
       status=1
     fi

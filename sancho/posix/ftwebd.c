@@ -39,10 +39,9 @@
 #include "sc_tls.h"
 #include "sc_ws.h"
 #ifdef FTWEBD_FAKE
-#include "fake_portal_radio.h"
 #include "fake_update.h"
 #include "http.h"
-#include "sc_setup.h"
+#include "sc_fake_portal.h"
 #endif
 
 #define MICROCODE_FLASH_NAME "microcode.flash"
@@ -80,9 +79,7 @@ typedef char a_connection_holds_a_whole_pull_of_the_app
   [CONNECTION_OUT_BYTES >= SC_APP_CONNECTION_OUT_BYTES_MIN ? 1 : -1];
 #ifdef FTWEBD_FAKE
 typedef char the_fake_portals_lent_reply_leaves_whole_before_the_next_request
-  [CONNECTION_OUT_BYTES >= SC_API_HEAD_AND_CHUNK_FRAME_MAX + SC_SETUP_REPLY_MAX
-     ? 1
-     : -1];
+  [CONNECTION_OUT_BYTES >= SC_FAKE_PORTAL_CONNECTION_OUT_BYTES_MIN ? 1 : -1];
 #endif
 
 static const char* g_www = "www";
@@ -205,16 +202,36 @@ static bool is_answered_as_an_update_route(http_req* r, sc_api_reply* reply,
   return true;
 }
 
+static flash_file g_setup_flash_file;
+static sc_flash g_setup_flash;
+static sc_fake_portal_config g_fake_portal;
+
+static int32_t start_the_fake_portal(
+  const char* flash_path_or_null_for_a_temporary_file) {
+  if(flash_file_open(
+       &g_setup_flash_file, flash_path_or_null_for_a_temporary_file,
+       SC_FAKE_PORTAL_FLASH_BYTES, SC_FAKE_PORTAL_FLASH_SECTOR_BYTES,
+       SC_FAKE_PORTAL_FLASH_PAGE_BYTES, &g_setup_flash) != 0)
+    return -1;
+  g_fake_portal.platform = platform_posix(g_www);
+  g_fake_portal.flash = &g_setup_flash;
+  if(sc_fake_portal_start(&g_fake_portal) != 0) {
+    flash_file_close(&g_setup_flash_file);
+    return -1;
+  }
+  return 0;
+}
+
 static sc_api_route_result route_the_fakes_own_paths(
   void* context, const sc_conn_request* request_in, sc_api_reply* reply) {
   http_req request_on_the_stack_off_the_ram_budget;
   http_req* r = &request_on_the_stack_off_the_ram_budget;
   char copy[512], *seg[8];
   (void)context;
+  if(sc_fake_portal_route(request_in, reply)) return SC_API_REPLIED;
   http_fill_request(r, request_in->head);
   r->body = request_in->body;
   r->body_length_bytes = request_in->body_length;
-  if(fake_portal_radio_route(r, reply)) return SC_API_REPLIED;
   int n =
     split_path_skipping_empty_segments(r->path, copy, sizeof copy, seg, 8);
   bool get = strcmp(r->method, "GET") == 0;
@@ -540,7 +557,7 @@ static int32_t catch_stop(stop_signals* signals) {
 
 static int32_t start_the_platform(const ftwebd_options* options) {
 #ifdef FTWEBD_FAKE
-  if(fake_portal_radio_init(options->setup_flash_or_null) != 0) {
+  if(start_the_fake_portal(options->setup_flash_or_null) != 0) {
     fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
     return -1;
   }
