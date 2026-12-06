@@ -2,7 +2,7 @@ PAGE = node page.mjs
 WASI_SDK ?= $(firstword $(wildcard $(HOME)/.local/opt/wasi-sdk*) /opt/wasi-sdk)
 
 built:
-	$(MAKE) -C ../../sancho/server ftwebd_fake
+	$(MAKE) -C ../../sancho/posix ftwebd_fake
 	$(MAKE) -C ../../quixote/engine www WASI_SDK=$(WASI_SDK)
 
 check: built

@@ -13,13 +13,13 @@
 #include <sys/types.h>
 
 #include "control.h"
+#include "file_write.h"
 #include "http.h"
 #include "net_posix.h"
 #include "sc_api_reply.h"
 #include "sc_platform.h"
 #include "sc_server.h"
 #include "sc_tls.h"
-#include "task.h"
 
 #define PAGE_PATH_MAX_BYTES 600
 #define FILE_LINE_BYTES 600
@@ -101,9 +101,10 @@ static int32_t store_write(void* context, const char* name, const char* bytes,
     log_line(context, line);
     return -1;
   }
-  int written = record->is_only_for_the_owner
-                  ? task_sync_file_only_the_owner_reads(record->file, bytes, n)
-                  : task_sync_file(record->file, bytes, n);
+  int written =
+    record->is_only_for_the_owner
+      ? file_write_whole_and_sync_only_the_owner_reads(record->file, bytes, n)
+      : file_write_whole_and_sync(record->file, bytes, n);
   if(written == 0) return 0;
   snprintf(line, sizeof line, "cannot write %s", record->file);
   log_line(context, line);

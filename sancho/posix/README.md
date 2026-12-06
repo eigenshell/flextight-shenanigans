@@ -84,12 +84,14 @@ The Linux scanner box (Debian 13, Adaptec 2940AU; the scanner is
 apt install build-essential pkg-config git libjpeg-dev liblcms2-dev \
     libmbedtls-dev                 # TLS for https targets (trixie: 3.6)
 git clone <this repo> /root/flexcolor && cd /root/flexcolor
-make -C sancho/server            # ./ftwebd (SG_IO)
+make -C sancho/posix            # ./ftwebd (SG_IO)
 # ftweb.wasm needs the wasi-sdk, which the box lacks: on a PC
 #   make -C quixote/engine www
 #   scp quixote/www/ftweb.wasm root@<box>:/root/flexcolor/quixote/www/
 mkdir -p /root/run && cd /root/run
-ln -s /root/flexcolor/sancho/server/ftwebd .
+ln -s /root/flexcolor/sancho/posix/ftwebd .
+# an older box re-points its link once, to the new path:
+#   ln -sf /root/flexcolor/sancho/posix/ftwebd /root/run/ftwebd
 ln -s /root/flexcolor/quixote/www www
 cp <MICROCOD.3XX> .              # vendor file, never in the repo
 setsid nohup ./ftwebd --microcode /root/run/MICROCOD.3XX \
@@ -103,10 +105,11 @@ Run as root: the scanner's sg node is root-only (`/dev/sg1` root:root
 read once at start) is optional (without it the built-in curve, and
 `/api/focus.txt` answers 404). After a power-up ftwebd uploads the
 scanner's microcode by itself (at start, or before the next scan when
-the scanner comes back later): the image the page handed over (stored
-in `--state-dir`, default `/var/lib/ftwebd`, as `MICROCOD.3XX`), else
-`MICROCOD.3XX` from `--microcode`, else beside ftwebd, else the current
-directory.
+the scanner comes back later): the stored image, kept in
+`microcode.flash` in `--state-dir` (default `/var/lib/ftwebd`) as the
+Pico keeps it in flash. The page hands it over; while none is stored,
+ftwebd imports `MICROCOD.3XX` from `--state-dir` at start, else the
+`--microcode` file. Only an image on libft's known list is stored.
 Stop: `pkill -x ftwebd` (SIGTERM: the running scan is aborted, the
 scanner parked), then the `setsid` line again. Don't rebuild during a
 scan: the link means the next start runs the new binary.
@@ -117,24 +120,36 @@ The page needs a secure context (OPFS for the data stream, the File
 System Access API for the share folder), and plain http on a LAN IP is
 not one, so ftwebd serves https on `--port` (8080): open
 `https://<box address>:8080/`. A plain `http://` request on that port
-gets a 301 to the same URL as https. The certificate is self-signed:
+gets a 302 to the same URL as https. The certificate is self-signed:
 each browser warns once per device (Advanced, then proceed), and warns
 again after the certificate is remade. Vendor-domain certificates come
 before release.
 
-At start ftwebd makes `sancho.key` (ECDSA P-256, 0600) and
-`sancho.crt` (CN Sancho, 10 years; subjectAltName: every non-loopback
-IPv4 address of the machine, 127.0.0.1, localhost, the host name and
-`<host>.local`) in `--tls-dir` (default: the working directory) when
-they are missing or not a pair, and remakes them when
-one of the machine's current addresses is not in the certificate (a new
-DHCP lease: restart ftwebd). `--no-tls` serves plain http as before
-(and needs no key). `ftwebd_fake` is plain unless given `--tls` (the
-tests speak `http://127.0.0.1`).
+ftwebd keeps its key and certificate in one record, `sancho.tls` (0600)
+in `--tls-dir` (default: the working directory), as the Pico keeps them
+in flash: an ECDSA P-256 key and a certificate (CN Scanner, 820 days
+from the day it is made; subjectAltName: 127.0.0.1, every up
+non-loopback IPv4 address of the machine, localhost, the host name and
+`<host>.local`). Every second it looks at the addresses and remakes the
+certificate, with the same key, when one is not in it (a new DHCP
+lease); handshakes in flight are dropped, open connections carry on. A
+remake that fails is tried again later and later, up to once a minute. It
+is also remade within 30 days of its end. Without `sancho.tls`, an
+older `sancho.key` and `sancho.crt` in `--tls-dir` are taken over when
+they are a pair naming every current address, so a browser that
+trusted them does not warn again; they are left in place. TLS 1.2 only
+(ChaCha20-Poly1305 first, then AES-128-GCM) with session tickets, as on
+the Pico. `--no-tls` serves plain http as before (and needs no key).
+`ftwebd_fake` is plain unless given `--tls` (the tests speak
+`http://127.0.0.1`).
+
+The build needs mbedTLS 3.6: the system's when it is 3.6 or a later 3.x
+(Debian trixie), else a 3.6 source tree built into `sancho/build/`:
+`make -C sancho/posix MBEDTLS_36_DIR=$PICO_SDK_PATH/lib/mbedtls`.
 
 `ftwebd.service` runs the same from systemd (`systemd-analyze verify`
 accepts it; not yet enabled on the box):
-`cp sancho/server/ftwebd.service /etc/systemd/system/ && systemctl
+`cp sancho/posix/ftwebd.service /etc/systemd/system/ && systemctl
 daemon-reload && systemctl enable --now ftwebd` (stop the `setsid` one
 first: both want port 8080).
 
@@ -149,14 +164,19 @@ a write gets the old file or the new one, whole.
 ## Data stream
 
 Each preview and share task streams its scan data to the page
-from a fixed ring in RAM (`sancho/core/sc_data.h`, `SC_DATA_RING_BYTES` =
-256 KiB, no heap: 5 of the widest bin-1 lines, 32 mm at 6300 ppi =
-47622 B, or 11 of the widest bin-2 lines, 23814 B). When the ring is
-full the scan waits for the page's ack: Sancho stops reading and the
-scanner pauses. One task owns the ring at a time: the next task's scan
-waits until the page has acked the last task's records (an ERROR
+from a fixed ring in RAM (`sancho/core/sc_data.h`, `SC_DATA_RING_BYTES`:
+128 KiB on Linux, 96 KiB on the Pico, no heap: 2 of the widest bin-1
+lines, 32 mm at 6300 ppi = 47622 B, or 5 (the Pico: 4) of the widest
+bin-2 lines, 23814 B). When the ring is full the scan waits for the
+page's ack: Sancho stops reading and the scanner pauses. A wait over
+1 s (2 s during calibration) fails the scan, on both platforms: its
+remaining lines are dropped while the scanner finishes its pass, the
+stream ends with an ERROR record and the task ends `failed`, reason
+`page fell behind`. One task owns the ring at a time: the next task's
+scan waits until the page has acked the last task's records (an ERROR
 record's task excepted). The controller gone (no page for 30 s, the
-watchdog's bound) lets the ring go; a page back within it resumes.
+watchdog's bound) lets those records go; a page back within it still
+reads them.
 
 The data socket, `GET /api/data` upgraded to a WebSocket
 (`sancho/api/sc_api.h`, the data socket: libsancho's, the Pico's too),
@@ -254,26 +274,31 @@ carries the controller's token as the header `X-Sancho-Token` or the
 query's `token=` (an EventSource cannot send headers); routes marked
 *viewer* answer without one, the rest say 401 (no token) or 403 (another
 token). Bodies are JSON or text, at most 16 KiB (413), the microcode's
-64 KiB. HTTP/1.1 connections are kept (one TLS handshake for many
-requests) until the peer closes, sends `Connection: close`, or idles 30
-s; the event stream and the data socket keep theirs to themselves. `GET
-/api/tasks` and `GET /api/focusmap` come chunked (rendered a task or a
-record at a time, never copied whole); the rest carry a
+64 KiB, and never chunked (400). HTTP/1.1 connections are kept (one TLS
+handshake for many requests) until the peer closes, sends `Connection:
+close`, or idles 30 s; the event stream and the data socket keep theirs
+to themselves. `GET /api/tasks` and `GET /api/focusmap` come chunked
+(rendered a task or a record at a time, never copied whole); the rest carry a
 `Content-Length`. The routes are libsancho's (`sancho/api/sc_api.c`, the
 Pico's too); ftwebd adds the microcode's and, in ftwebd_fake, the
 portal's and the update's. ftwebd serves every connection from one poll
-loop (`loop.c`: nothing waits on one page; TLS stepped without waiting);
-each connection's HTTP is libsancho's state machine (`sancho/api/sc_conn.c`,
-the Pico's server runs the same one); its other threads are the
-executor's (which also runs the microcode's upload after a POST) and
-the stop signal's. TLS, PSA and the fake's update download (a chunk a
-loop turn) run on the loop only.
+loop in `ftwebd.c` over the app's connection table
+(`sancho/app/sc_server.c`, the Pico's too: 64 slots and 64 waiting here,
+the first byte deciding TLS or plain, 10 s for it and the handshake, an
+idle kept connection given up for a waiting one, and one that sent
+nothing 2 s after its handshake for a waiting one that has; nothing
+waits on one page; TLS stepped without waiting); `net_posix.c` is its
+sockets. Each connection's HTTP is libsancho's state machine
+(`sancho/api/sc_conn.c`); its other threads are the executor's (which
+also runs the microcode's upload after a POST) and the stop signal's.
+TLS, PSA and the fake's update download (a chunk a loop turn) run on the
+loop only.
 
 | | |
 |---|---|
 | `GET /`, `/index.html`, `/<file>` | *viewer*; the page's files (from `--www`; ETag, 304 while unchanged) |
 | `GET /setup/microcode` | *viewer*; `{"scanner":"loader\|microcode\|none","stored":null\|{"sha256","version","models"},"state":"idle\|uploading\|failed","error":null\|".."}` (scanner: what answered at the last open; state: the last upload of an image) |
-| `POST /setup/microcode` | the MICROCOD.3XX's bytes (`application/octet-stream`): 400 `{"error":"size","size":N}` unless 65536 bytes; 422 `{"error":"unknown","sha256":".."}` unless on libft's known list (`libft/core/ft_microcode.c`); 409 during a job or an upload; else stored in `--state-dir` (tmp, fsync, rename) and 202 `{"stored":{..},"uploading":bool}`: a scanner not running its microcode gets it as the executor's next job (all SCSI is the executor's; poll `GET` until `scanner` is `microcode`); a running one is sent nothing |
+| `POST /setup/microcode` | the MICROCOD.3XX's bytes (`application/octet-stream`): 400 `{"error":"size","size":N}` unless 65536 bytes; 422 `{"error":"unknown","sha256":".."}` unless on libft's known list (`libft/core/ft_microcode.c`); 409 during a job or an upload; else stored in `--state-dir`'s `microcode.flash` (two copies) and 202 `{"stored":{..},"uploading":bool}`: a scanner not running its microcode gets it as the executor's next job (all SCSI is the executor's; poll `GET` until `scanner` is `microcode`); a running one is sent nothing |
 | `GET /api/status` | *viewer*; `{"version"}` |
 | `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
 | `DELETE /api/session` | release; 409 `busy` during a job |
@@ -317,7 +342,7 @@ SANCHO_UPDATE_KEY=/tmp/test-update.pem tools/release/release.py \
     --image /tmp/sancho.bin --version 1.0.0-alpha2 --build 99999 \
     --channel release --url-base https://update.example/sancho/release \
     --out /tmp/update
-sancho/server/ftwebd_fake --www quixote/www --update-dir /tmp/update
+sancho/posix/ftwebd_fake --www quixote/www --update-dir /tmp/update
 ```
 
 ## Linux
@@ -328,9 +353,9 @@ scripted fake scanner (`ftio/test/ftio_fake.c`), which
 tests. A local run without a scanner:
 
 ```
-make -C quixote/engine www && make -C sancho/server ftwebd_fake
+make -C quixote/engine www && make -C sancho/posix ftwebd_fake
 mkdir -p /tmp/run && cd /tmp/run
-FTIO_FAKE_DEVS=micro-scan <repo>/sancho/server/ftwebd_fake --www <repo>/quixote/www
+FTIO_FAKE_DEVS=micro-scan <repo>/sancho/posix/ftwebd_fake --www <repo>/quixote/www
 ```
 
 `http://127.0.0.1:8080/` then (the fake is plain; `--tls` for https).

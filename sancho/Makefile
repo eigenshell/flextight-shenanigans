@@ -127,11 +127,11 @@ LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"core/sc_layering_bad.c includes ../api/sc_conn.h (by path)" \
 	"api/sc_layering_bad.c includes setup/sc_setup.h" \
 	"app/sc_layering_bad.c includes io_host.h (app: of ftio, io_scsi.h only)" \
-	"app/sc_layering_bad.c includes server/net_posix.h (app: app core api setup update only)" \
+	"app/sc_layering_bad.c includes posix/net_posix.h (app: app core api setup update only)" \
 	"app/sc_layering_bad.c includes pico/sc_pico_store.h (app: app core api setup update only)" \
-	"server/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
-	"server/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
-	"server/sc_layering_bad.c includes sc_window.h: scan behaviour lives in app/" \
+	"posix/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
+	"posix/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
+	"posix/sc_layering_bad.c includes sc_window.h: scan behaviour lives in app/" \
 	"pico/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/"
 layering:
 	@sh test/layering.sh
@@ -151,10 +151,10 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	$(UPDATE_TESTS:=.c) \
 	app: $(SANCHO_APP_UNITS) $(SANCHO_APP_PORTAL_UNITS) $(APP_TESTS:=.c) \
 	$(APP_PORTAL_TESTS:=.c) \
-	server: $$($(MAKE) -s --no-print-directory -C server units) \
+	posix: $$($(MAKE) -s --no-print-directory -C posix units) \
 	pico: $$($(PICO_UNITS_IN_CMAKE_SOURCES_LISTS)) \
 	run: $$($(DRY_RUN) test | $(TESTS_RUN_BY_RECIPE)) \
-	$$($(DRY_RUN) -C server test | $(TESTS_RUN_BY_RECIPE) | sed 's|^|server/|')
+	$$($(DRY_RUN) -C posix test | $(TESTS_RUN_BY_RECIPE) | sed 's|^|posix/|')
 BUILT_BAD = "core/sc_gone.c is listed but missing" \
 	"api lists core/sc_layering_bad.c, which sits in core/" \
 	"core/sc_layering_bad.c is in none of core's build lists" \

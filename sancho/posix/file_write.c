@@ -2,7 +2,7 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "task.h"
+#include "file_write.h"
 
 #include <fcntl.h>
 #include <inttypes.h>
@@ -56,15 +56,17 @@ static int write_whole_through_temp_file(const char* path, const char* bytes,
   return rename_over_or_remove(temp_path, path, rc);
 }
 
-int task_write_file(const char* path, const char* bytes, size_t length_bytes) {
+int file_write_whole(const char* path, const char* bytes, size_t length_bytes) {
   return write_whole_through_temp_file(path, bytes, length_bytes, 0, false);
 }
 
-int task_sync_file(const char* path, const char* bytes, size_t length_bytes) {
+int file_write_whole_and_sync(const char* path, const char* bytes,
+                              size_t length_bytes) {
   return write_whole_through_temp_file(path, bytes, length_bytes, 1, false);
 }
 
-int task_sync_file_only_the_owner_reads(const char* path, const char* bytes,
-                                        size_t length_bytes) {
+int file_write_whole_and_sync_only_the_owner_reads(const char* path,
+                                                   const char* bytes,
+                                                   size_t length_bytes) {
   return write_whole_through_temp_file(path, bytes, length_bytes, 1, true);
 }

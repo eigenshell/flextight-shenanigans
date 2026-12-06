@@ -2,7 +2,7 @@
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "update.h"
+#include "fake_update.h"
 
 #include <stdint.h>
 #include <stdio.h>
