@@ -711,15 +711,18 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
 
 
 PHOTO_FRAME_COLOURS = [(230, 120, 60), (40, 90, 200)]
+PHOTO_WITHOUT_BLUE = (250, 140, 0)
+PHOTO_DENSEST_TRANSMISSION = 10 ** -3.0
 PHOTO_WIDTH, PHOTO_HEIGHT = 36, 24
 PREVIEW_PIXELS_PER_FRAME = 744 * 496
 
 
-def srgb_to_linear(value):
+def film_transmission_of_a_photo_value(value):
     encoded = value / 255
-    if encoded <= 0.04045:
-        return encoded / 12.92
-    return ((encoded + 0.055) / 1.055) ** 2.4
+    linear = encoded / 12.92 if encoded <= 0.04045 else \
+        ((encoded + 0.055) / 1.055) ** 2.4
+    return PHOTO_DENSEST_TRANSMISSION + \
+        linear * (1 - PHOTO_DENSEST_TRANSMISSION)
 
 
 def photo_frames_file(colours):
@@ -746,11 +749,37 @@ def test_preview_of_photo_frames_shows_each_photo_in_its_frame(binary, tmp_path)
                 pixel = line[at:at + 3]
                 counts[pixel] = counts.get(pixel, 0) + 1
         for colour in PHOTO_FRAME_COLOURS:
-            want = [sqrt1(round(300 + srgb_to_linear(v) * 4700), offsets[c])
+            want = [sqrt1(round(300 +
+                              film_transmission_of_a_photo_value(v) * 4700),
+                          offsets[c])
                     for c, v in enumerate(colour)]
             seen = sum(n for pixel, n in counts.items()
                        if all(abs(pixel[c] - want[c]) <= 1 for c in range(3)))
             assert seen > 0.9 * PREVIEW_PIXELS_PER_FRAME, (colour, want, seen)
+    finally:
+        s.close()
+
+
+def test_scan_of_a_photo_value_of_zero_stays_above_the_dark_counts(
+        binary, tmp_path):
+    frames = tmp_path / "frames.vdf"
+    frames.write_bytes(photo_frames_file([PHOTO_WITHOUT_BLUE] * 6))
+    s = server_keeping_data_until_acked(binary, tmp_path, env={
+        "FTIO_FAKE_FILM": "strip", "FTIO_FAKE_FILM_FRAMES": str(frames)})
+    try:
+        sh = s.add(share())
+        sc = records_per_scan(sock_all(s, sh))[0]
+        assert s.wait(sh)["state"] == "done"
+        assert (sc["header"]["bits"], sc["header"]["encoding"]) == \
+            ("16", "linear")
+        want = [round(300 + film_transmission_of_a_photo_value(v) * 4700)
+                for v in PHOTO_WITHOUT_BLUE]
+        assert want[2] > 300
+        pixels = [struct.unpack_from("<3H", line, at) for line in sc["image"]
+                  for at in range(0, len(line) - 5, 6)]
+        seen = sum(all(abs(p[c] - want[c]) <= 1 for c in range(3))
+                   for p in pixels)
+        assert seen > 0.9 * len(pixels), (want, pixels[:4], seen)
     finally:
         s.close()
 
