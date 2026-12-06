@@ -624,7 +624,11 @@ def test_data_a_page_that_stops_acking_mid_scan_fails_the_scan(
         assert text(got[-1][2]).startswith(
             "crop 0: the page fell behind the scanner: this scan failed")
         d.close()
-        s.wait(tid)
+        t = s.wait(tid)
+        assert (t["state"], t["reason"]) == ("failed", "page fell behind"), t
+        assert [(r["id"], r["result"], r["reason"], r["whole"])
+                for r in ledger_as_viewer(s)] == [
+            (tid, "failed", "page fell behind", False)]
     finally:
         s.close()
 

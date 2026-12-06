@@ -862,17 +862,20 @@ broken = run_fixture("broken", "broken",
 def test_page_a_transfer_broken_past_a_second_stops_the_scan_and_says_so(
         broken):
     out, box, _ = broken
-    assert [n for _, n in out["cut"]] == [FIRST_WINDOW_CUT_BYTES, 0]
-    [(wid, _, frames, _)] = out["tasks"]
-    assert frames == [1], out["tasks"]
+    cuts = [n for _, n in out["cut"]]
+    assert cuts in ([FIRST_WINDOW_CUT_BYTES], [FIRST_WINDOW_CUT_BYTES, 0]), \
+        cuts
+    [(wid, state, frames, _)] = out["tasks"]
+    assert (state, frames) == ("failed", [1]), out["tasks"]
     opens = [int(m.group(2)) for m in map(WS_OPEN_TASK_FROM.match,
                                           out["heads"])
              if m and m.group(1) == str(wid)]
-    assert len(opens) >= 3 and opens[0] == 0 and opens[-1] > 0, opens
+    assert opens[0] == 0 and all(o > 0 for o in opens[1:]) and \
+        len(opens) == len(cuts), (opens, cuts)
     assert page_lag_failures(box) == [1000], page_lag_failures(box)
-    assert out["said"] == \
-        "frame 1: scan data incomplete in this browser: rescan: nothing kept", \
-        out["said"]
+    assert out["status"] == "frame 1: page fell behind; see the log", \
+        out["status"]
+    assert out["said"] == "frame 1: stopped: nothing kept", out["said"]
     assert out["landed"] == [] and out["retry"] == [1], out
 
 
@@ -1050,8 +1053,9 @@ def test_page_lost_window_data_stops_the_scan_and_the_page_says_so(lostwin):
                     r"retries: ", out["bad"]), out["bad"]
     assert out["landedFail"] == [] and out["landed"] == []
     assert not out["restarted"]
-    assert out["said"] == "frame 1: scan failed; see the log", out["said"]
-    assert out["state"] == [["failed", "scan failed"]], out["state"]
+    assert out["said"] == "frame 1: page fell behind; see the log", \
+        out["said"]
+    assert out["state"] == [["failed", "page fell behind"]], out["state"]
     assert page_lag_failures(box) == [2000], page_lag_failures(box)
     assert not any(h.startswith("DELETE /api/tasks/%d " % out["tid"])
                    for h in out["heads"])
@@ -2416,8 +2420,11 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
     assert len(w6) == 1 and w6[0][1] == "running", out["before"]
     stopped_id, _, _, name = w6[0]
     after = [t for t in out["after"]["tasks"] if t[2] == [6]]
-    assert after == [[stopped_id, "done", [6], name],
+    assert after == [[stopped_id, "failed", [6], name],
                      [stopped_id + 1, "done", [6], name]], out["after"]
+    assert [[r["id"], r["result"], r["reason"]]
+            for r in out["after"]["ledger"] if r["id"] == stopped_id] == \
+        [[stopped_id, "failed", "page fell behind"]], out["after"]["ledger"]
     assert page_lag_failures(box) == [1000], page_lag_failures(box)
     opens = [int(m.group(2)) for m in map(WS_OPEN_TASK_FROM.match,
                                           out["heads"])

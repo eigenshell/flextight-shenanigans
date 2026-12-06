@@ -82,6 +82,8 @@ const char* sc_end_reason_word(sc_end_reason reason) {
       return "refused";
     case SC_END_OUTPUT:
       return "output: cannot open";
+    case SC_END_PAGE_FELL_BEHIND:
+      return "page fell behind";
   }
   return "?";
 }

@@ -31,7 +31,7 @@ static void
 test_record_is_20_bytes_with_the_whole_task_id_and_its_enums_fit_a_byte(void) {
   CHECK(sizeof(sc_ledger_record) == 20);
   CHECK(SC_LEDGER_TASKS == 4);
-  CHECK(SC_END_OUTPUT < 256 && SC_TASK_STOPPED < 256);
+  CHECK(SC_END_PAGE_FELL_BEHIND < 256 && SC_TASK_STOPPED < 256);
 }
 
 static void test_ring_reads_oldest_first_each_with_the_run_boot_id(void) {
@@ -99,6 +99,8 @@ static void test_end_reason_words_the_json_spells(void) {
   CHECK(strcmp(sc_end_reason_word(SC_END_SCAN_FAILED), "scan failed") == 0);
   CHECK(strcmp(sc_end_reason_word(SC_END_REFUSED), "refused") == 0);
   CHECK(strcmp(sc_end_reason_word(SC_END_OUTPUT), "output: cannot open") == 0);
+  CHECK(strcmp(sc_end_reason_word(SC_END_PAGE_FELL_BEHIND),
+               "page fell behind") == 0);
 }
 
 int main(void) {

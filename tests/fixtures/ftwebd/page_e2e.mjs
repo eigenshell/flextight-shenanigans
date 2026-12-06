@@ -514,7 +514,7 @@ async function fail(out) {
   out.restarted = await ev('!document.getElementById("toast").hidden || !!cancelCountdown || [...stripTasksById.values()].filter(j=>j.kind==="share").length > 1');
   out.name = await ev('[...stripTasksById.values()].find(j=>j.kind==="share").name');
   out.tid = await ev('[...stripTasksById.values()].find(j=>j.kind==="share").id');
-  await until('/scan failed/.test(document.getElementById("rst").textContent)', "the stopped scan said", 30000);
+  await until('/page fell behind/.test(document.getElementById("rst").textContent)', "the stopped scan said", 30000);
   await sleep(500);
   out.said = await ev('document.getElementById("rst").textContent');
   out.state = await ev('(async()=>(await api("/api/tasks")).tasks.filter(t=>t.kind==="share").map(t=>[t.state,t.reason]))()');
@@ -1378,6 +1378,7 @@ async function recover(out) {
   await scanNow();
   out.qswSeen = await ev("qswSeen");
   out.after = { tasks: await ev(tasksNow), files: await ev(LIB_NAMES),
+                ledger: await ev('api("/api/ledger")'),
                 calls: await ev("Object.keys(window.__calls).sort()"),
                 landed: await ev("framesWithDngInLibrary.slice()"), requested: await ev("window.__requested"),
                 alw: await ev('document.getElementById("alw").hidden') };

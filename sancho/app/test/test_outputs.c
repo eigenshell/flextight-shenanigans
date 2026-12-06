@@ -25,6 +25,12 @@
 #define IMAGE_WAIT_THAT_FAILS_THE_SCAN_MS 1001
 #define CALIBRATION_WAIT_THE_SCANNER_STILL_TAKES_MS 1999
 #define CALIBRATION_WAIT_THAT_FAILS_THE_SCAN_MS 2001
+#define END_RECORD_WAIT_THE_SCANNER_STILL_TAKES_MS 1999
+#define END_RECORD_WAIT_THAT_FAILS_THE_SCAN_MS 2001
+#define FAUL_BYTES_THAT_FILL_THE_RING_AFTER_THE_LINES                  \
+  (SC_DATA_RING_BYTES -                                                \
+   LINES_THAT_FIT_THE_EMPTY_RING * (SC_DATA_HEAD_BYTES + LINE_BYTES) - \
+   SC_DATA_HEAD_BYTES)
 
 static char g_fake_log[FAKE_LOG_LINES_MAX][FAKE_LOG_LINE_BYTES];
 static int g_fake_log_count;
@@ -111,13 +117,13 @@ static void push_one_line_then_say_so(void* argument) {
   sc_atomic_flag_set(&pusher->has_returned);
 }
 
-static bool has_returned_within_the_wait(line_pusher* pusher) {
+static bool has_returned_within_the_wait(sc_atomic_flag* has_returned) {
   for(uint32_t waited_ms = 0; waited_ms < REAL_MS_TO_SEE_THE_PUSH_MOVE_AT_MOST;
       waited_ms += REAL_MS_PER_LOOK) {
-    if(sc_atomic_flag_is_set(&pusher->has_returned)) return true;
+    if(sc_atomic_flag_is_set(has_returned)) return true;
     sleep_one_look();
   }
-  return sc_atomic_flag_is_set(&pusher->has_returned);
+  return sc_atomic_flag_is_set(has_returned);
 }
 
 static bool is_clock_read(uint32_t reads) {
@@ -147,11 +153,12 @@ static void open_a_crop_scan(line_pusher* pusher) {
         0);
 }
 
-static void close_the_crop_scan(void) {
+static sc_output_kept close_the_crop_scan(bool is_scanned) {
   sc_queue_outputs outputs = sc_outputs_for_queue();
   sc_scan_result result;
   memset(&result, 0, sizeof result);
-  outputs.close(outputs.context, TASK_ID, NULL, CROP, &result, false);
+  return outputs.close(outputs.context, TASK_ID, NULL, CROP, &result,
+                       is_scanned);
 }
 
 static void fail_after_the_page_lets_the_scanner_wait(
@@ -175,14 +182,14 @@ static void fail_after_the_page_lets_the_scanner_wait(
   CHECK(is_clock_read(count_clock_reads() + CLOCK_READS_OF_ONE_MORE_WAIT));
   CHECK(sc_atomic_flag_is_set(&pusher.has_returned) == false);
   set_fake_clock(wait_that_fails_the_scan_ms);
-  bool has_failed_the_scan = has_returned_within_the_wait(&pusher);
+  bool has_failed_the_scan = has_returned_within_the_wait(&pusher.has_returned);
   CHECK(has_failed_the_scan);
   if(has_failed_the_scan == false) sc_atomic_flag_set(&g_abort);
   sc_thread_join(&scanner);
   CHECK(is_logged_starting(failure_logged));
   CHECK(sc_data_get_stalls(sc_outputs_data_ring()).longest_ms ==
         wait_that_fails_the_scan_ms);
-  close_the_crop_scan();
+  CHECK(close_the_crop_scan(true) == SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND);
 }
 
 static void test_a_page_that_falls_behind_fails_the_scan_everywhere(void) {
@@ -196,9 +203,70 @@ static void test_a_page_that_falls_behind_fails_the_scan_everywhere(void) {
     "data: the page let the scanner wait 2000 ms at record 2: failing");
 }
 
+typedef struct scan_closer {
+  sc_atomic_flag has_returned;
+  sc_output_kept kept;
+} scan_closer;
+
+static void close_the_scanned_crop_then_say_so(void* argument) {
+  scan_closer* closer = argument;
+  closer->kept = close_the_crop_scan(true);
+  sc_atomic_flag_set(&closer->has_returned);
+}
+
+static void test_a_page_that_falls_behind_on_the_end_record_drops_the_output(
+  void) {
+  static line_pusher pusher;
+  static uint8_t faulty_pixels[FAUL_BYTES_THAT_FILL_THE_RING_AFTER_THE_LINES];
+  static scan_closer closer;
+  start_outputs();
+  memset(&pusher, 0, sizeof pusher);
+  memset(&closer, 0, sizeof closer);
+  set_fake_clock(0);
+  sc_data_watch(sc_outputs_data_ring(), read_fake_clock, NULL, NULL);
+  open_a_crop_scan(&pusher);
+  for(int line = 0; line < LINES_THAT_FIT_THE_EMPTY_RING; line++) {
+    push_one_line(&pusher);
+  }
+  pusher.sinks.faulty_pixels(pusher.sinks.context, faulty_pixels,
+                             sizeof faulty_pixels);
+  uint32_t reads_before = count_clock_reads();
+  sc_thread scanner;
+  CHECK(sc_thread_start(&scanner, close_the_scanned_crop_then_say_so,
+                        &closer) == 0);
+  CHECK(is_clock_read(reads_before + CLOCK_READS_WHILE_A_PUSH_BEGINS_TO_WAIT));
+  set_fake_clock(END_RECORD_WAIT_THE_SCANNER_STILL_TAKES_MS);
+  CHECK(is_clock_read(count_clock_reads() + CLOCK_READS_OF_ONE_MORE_WAIT));
+  CHECK(sc_atomic_flag_is_set(&closer.has_returned) == false);
+  set_fake_clock(END_RECORD_WAIT_THAT_FAILS_THE_SCAN_MS);
+  bool has_failed_the_scan = has_returned_within_the_wait(&closer.has_returned);
+  CHECK(has_failed_the_scan);
+  if(has_failed_the_scan == false) sc_atomic_flag_set(&g_abort);
+  sc_thread_join(&scanner);
+  CHECK(is_logged_starting(
+    "data: the page let the scanner wait 2000 ms at record 3: failing"));
+  CHECK(closer.kept == SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND);
+}
+
+static sc_output_kept close_after_a_line_that_fits_the_ring(bool is_scanned) {
+  static line_pusher pusher;
+  start_outputs();
+  memset(&pusher, 0, sizeof pusher);
+  open_a_crop_scan(&pusher);
+  push_one_line(&pusher);
+  return close_the_crop_scan(is_scanned);
+}
+
+static void test_close_keeps_the_output_while_the_page_keeps_up(void) {
+  CHECK(close_after_a_line_that_fits_the_ring(true) == SC_OUTPUT_KEPT);
+  CHECK(close_after_a_line_that_fits_the_ring(false) == SC_OUTPUT_KEPT);
+}
+
 int main(void) {
   test_scanner_message_goes_to_the_platform_log();
   test_a_message_of_several_lines_logs_each_line();
   test_a_page_that_falls_behind_fails_the_scan_everywhere();
+  test_a_page_that_falls_behind_on_the_end_record_drops_the_output();
+  test_close_keeps_the_output_while_the_page_keeps_up();
   return TEST_DONE();
 }
