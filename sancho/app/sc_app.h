@@ -15,11 +15,14 @@
 #include "sc_flash.h"
 #include "sc_outputs.h"
 #include "sc_platform.h"
+#include "sc_tls.h"
 
 #define SC_APP_STATUS_LOG_PERIOD_MS 60000
 #define SC_APP_REQUEST_BODY_MAX_BYTES (16 * 1024)
 #define SC_APP_MICROCODE_BODY_MAX_BYTES (64 * 1024)
 #define SC_APP_KEPT_CONNECTION_IDLE_MS 30000
+#define SC_APP_NAMES_LOOK_PERIOD_MS 1000
+#define SC_APP_NAMES_LOOK_PERIOD_AFTER_FAILED_REMAKES_MAX_MS 60000
 #define SC_APP_MICROCODE_PATH "/setup/microcode"
 #define SC_APP_NO_HOST_ERROR "no Host: use https://"
 #define SC_APP_NOT_A_PATH_ERROR "the address is not a path"
@@ -46,6 +49,8 @@ typedef struct sc_app_config {
   void* extra_route_context;
   uint32_t (*extra_tick_or_null)(uint32_t now_ms);
   void (*before_the_first_open_or_null)(void);
+  void (*name_this_machine)(sc_tls_names* names);
+  void (*after_a_new_certificate)(void);
 } sc_app_config;
 
 int32_t sc_app_start(const sc_app_config* config_outliving_the_run);

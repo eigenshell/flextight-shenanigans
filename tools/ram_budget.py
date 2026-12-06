@@ -13,6 +13,8 @@ EXCLUDED_WITH_REASON = {
 }
 NM_BSS_AND_DATA_TYPES = {"b", "B", "d", "D"}
 SHOWN_MIN = 1024
+LEFT_OUT_REASON = ("linked statically from MBEDTLS_36_DIR; CI links it as a "
+                   "shared library, outside the count")
 
 
 def bss_and_data_symbols(binary):
@@ -26,20 +28,34 @@ def bss_and_data_symbols(binary):
     return symbols
 
 
+def names_defined_in(archives):
+    if not archives:
+        return set()
+    out = subprocess.run(["nm", "--defined-only", *archives],
+                         capture_output=True, text=True, check=True).stdout
+    return {parts[2] for parts in map(str.split, out.splitlines())
+            if len(parts) == 3}
+
+
 def main():
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument("binary")
     parser.add_argument("--budget", type=int)
+    parser.add_argument("--leave-out", action="append", default=[],
+                        metavar="ARCHIVE", help=LEFT_OUT_REASON)
     args = parser.parse_args()
     symbols = bss_and_data_symbols(args.binary)
+    left_out = names_defined_in(args.leave_out)
     counted = [(size, name) for size, name in symbols
-               if name not in EXCLUDED_WITH_REASON]
+               if name not in EXCLUDED_WITH_REASON and name not in left_out]
     total = sum(size for size, _ in counted)
     for size, name in sorted(counted, reverse=True):
         if size >= SHOWN_MIN:
             print("%9d  %s" % (size, name))
     for name, why in EXCLUDED_WITH_REASON.items():
         print("excluded: %s (%s)" % (name, why))
+    for archive in args.leave_out:
+        print("left out: %s's symbols (%s)" % (archive, LEFT_OUT_REASON))
     print("%9d  total, .bss + .data" % total)
     if args.budget is not None and total > args.budget:
         print("ram_budget: %d B over the budget of %d B" %

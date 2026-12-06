@@ -24,6 +24,7 @@
 #include "sc_outputs.h"
 #include "sc_queue.h"
 #include "sc_scanner.h"
+#include "sc_tls.h"
 #include "sc_ws.h"
 
 #define QUEUE_SCAN_LAMP_LEVEL 255
@@ -45,6 +46,9 @@ typedef struct poll_state {
   uint32_t watchdog_ran_ms;
   bool has_status_clock;
   uint32_t status_logged_ms;
+  bool has_names_clock;
+  uint32_t names_looked_ms;
+  uint32_t names_look_period_ms;
 } poll_state;
 
 static const sc_app_config* g_config;
@@ -428,6 +432,44 @@ static uint32_t log_the_status_when_due(uint32_t now_ms) {
   return SC_APP_STATUS_LOG_PERIOD_MS;
 }
 
+static uint32_t twice_up_to_the_most_after_failed_remakes(uint32_t period_ms) {
+  if(period_ms >= SC_APP_NAMES_LOOK_PERIOD_AFTER_FAILED_REMAKES_MAX_MS / 2)
+    return SC_APP_NAMES_LOOK_PERIOD_AFTER_FAILED_REMAKES_MAX_MS;
+  return period_ms * 2;
+}
+
+static uint32_t names_look_period_after(sc_tls_recertified outcome) {
+  switch(outcome) {
+    case SC_TLS_CERTIFICATE_KEPT:
+    case SC_TLS_CERTIFICATE_REMADE:
+      return SC_APP_NAMES_LOOK_PERIOD_MS;
+    case SC_TLS_CERTIFICATE_NOT_REMADE_YET:
+      return twice_up_to_the_most_after_failed_remakes(
+        g_poll.names_look_period_ms);
+  }
+  return SC_APP_NAMES_LOOK_PERIOD_MS;
+}
+
+static uint32_t look_at_the_names_when_due(uint32_t now_ms) {
+  if(sc_tls_ssl_config_or_null() == NULL) return NOTHING_DUE_MS;
+  if(g_poll.has_names_clock == false) {
+    g_poll.has_names_clock = true;
+    g_poll.names_looked_ms = now_ms;
+    g_poll.names_look_period_ms = SC_APP_NAMES_LOOK_PERIOD_MS;
+  }
+  uint32_t since_ms = now_ms - g_poll.names_looked_ms;
+  if(since_ms < g_poll.names_look_period_ms)
+    return g_poll.names_look_period_ms - since_ms;
+  g_poll.names_looked_ms = now_ms;
+  sc_tls_names names;
+  memset(&names, 0, sizeof names);
+  g_config->name_this_machine(&names);
+  sc_tls_recertified outcome = sc_tls_recertify_if_the_names_changed(&names);
+  if(outcome == SC_TLS_CERTIFICATE_REMADE) g_config->after_a_new_certificate();
+  g_poll.names_look_period_ms = names_look_period_after(outcome);
+  return g_poll.names_look_period_ms;
+}
+
 static uint32_t sooner_ms(uint32_t first_ms, uint32_t second_ms) {
   return first_ms < second_ms ? first_ms : second_ms;
 }
@@ -439,6 +481,7 @@ uint32_t sc_app_poll(uint32_t now_ms) {
   if(g_config->extra_tick_or_null != NULL)
     extra_due_ms = g_config->extra_tick_or_null(now_ms);
   due_ms = sooner_ms(due_ms, extra_due_ms);
+  due_ms = sooner_ms(due_ms, look_at_the_names_when_due(now_ms));
   return sooner_ms(due_ms, log_the_status_when_due(now_ms));
 }
 

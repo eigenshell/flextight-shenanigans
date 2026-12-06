@@ -9,11 +9,9 @@
 #include "lwip/err.h"
 #include "lwip/pbuf.h"
 #include "lwip/tcp.h"
-#include "mbedtls/error.h"
-#include "mbedtls/ssl.h"
 #include "sc_conn.h"
 #include "sc_pico_log.h"
-#include "sc_pico_tls.h"
+#include "sc_tls.h"
 
 #define LWIP_U16_COUNT_MAX 0xffffu
 
@@ -29,7 +27,7 @@ typedef struct slot {
   uint32_t polled_ms;
   uint32_t last_ack_ms;
   uint32_t unacked_timeout_ms_or_zero;
-  mbedtls_ssl_context ssl;
+  sc_tls_session tls;
   sc_conn http;
 } slot;
 
@@ -160,27 +158,27 @@ static void on_error(void* arg, err_t err) {
   s->is_broken = true;
 }
 
-static int bio_send(void* context, const unsigned char* bytes, size_t length) {
+static int32_t bio_send(void* context, const uint8_t* bytes, size_t length) {
   slot* s = context;
-  if(s->pcb == NULL) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+  if(s->pcb == NULL) return -1;
   size_t room_within_sndbuf = tcp_sndbuf(s->pcb);
   if(room_within_sndbuf > length) room_within_sndbuf = length;
-  if(room_within_sndbuf == 0) return MBEDTLS_ERR_SSL_WANT_WRITE;
+  if(room_within_sndbuf == 0) return SC_TLS_AGAIN;
   bool was_idle = s->pcb->snd_queuelen == 0;
   err_t err =
     tcp_write(s->pcb, bytes, (u16_t)room_within_sndbuf, TCP_WRITE_FLAG_COPY);
-  if(err == ERR_MEM) return MBEDTLS_ERR_SSL_WANT_WRITE;
-  if(err != ERR_OK) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+  if(err == ERR_MEM) return SC_TLS_AGAIN;
+  if(err != ERR_OK) return -1;
   if(was_idle) s->last_ack_ms = s->polled_ms;
-  return (int)room_within_sndbuf;
+  return (int32_t)room_within_sndbuf;
 }
 
-static int bio_receive(void* context, unsigned char* bytes, size_t length) {
+static int32_t bio_receive(void* context, uint8_t* bytes, size_t length) {
   slot* s = context;
   if(s->received_unread == NULL) {
-    if(s->is_peer_closed) return 0;
-    if(s->is_broken || s->pcb == NULL) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
-    return MBEDTLS_ERR_SSL_WANT_READ;
+    if(s->is_peer_closed) return SC_TLS_PEER_CLOSED;
+    if(s->is_broken || s->pcb == NULL) return -1;
+    return SC_TLS_AGAIN;
   }
   if(length > LWIP_U16_COUNT_MAX) length = LWIP_U16_COUNT_MAX;
   u16_t taken = pbuf_copy_partial(s->received_unread, bytes, (u16_t)length, 0);
@@ -191,28 +189,16 @@ static int bio_receive(void* context, unsigned char* bytes, size_t length) {
 
 static int32_t conn_read(void* context, char* b, size_t n) {
   slot* s = context;
-  int got = mbedtls_ssl_read(&s->ssl, (unsigned char*)b, n);
-  if(got > 0) return got;
-  switch(got) {
-    case MBEDTLS_ERR_SSL_WANT_READ:
-    case MBEDTLS_ERR_SSL_WANT_WRITE:
-      return SC_CONN_AGAIN;
-    case 0:
-    case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY:
-    case MBEDTLS_ERR_SSL_CONN_EOF:
-      return 0;
-    default:
-      return -1;
-  }
+  bool wants_write = false;
+  int32_t got = sc_tls_session_read(&s->tls, b, n, &wants_write);
+  return got == SC_TLS_AGAIN ? SC_CONN_AGAIN : got;
 }
 
 static int32_t conn_write(void* context, const char* b, size_t n) {
   slot* s = context;
-  int sent = mbedtls_ssl_write(&s->ssl, (const unsigned char*)b, n);
-  if(sent >= 0) return sent;
-  if(sent == MBEDTLS_ERR_SSL_WANT_READ || sent == MBEDTLS_ERR_SSL_WANT_WRITE)
-    return SC_CONN_AGAIN;
-  return -1;
+  bool wants_write = false;
+  int32_t sent = sc_tls_session_write(&s->tls, b, n, &wants_write);
+  return sent == SC_TLS_AGAIN ? SC_CONN_AGAIN : sent;
 }
 
 static void set_timeout(void* context, uint32_t ms) {
@@ -222,10 +208,10 @@ static void set_timeout(void* context, uint32_t ms) {
 
 static void free_slot(slot* s, bool is_graceful) {
   if(s->phase == SLOT_HTTP) sc_conn_close(&s->http);
+  bool is_close_notify_sent =
+    is_graceful && s->phase == SLOT_HTTP && s->pcb != NULL;
+  sc_tls_session_end(&s->tls, is_close_notify_sent);
   if(s->pcb != NULL) {
-    if(is_graceful && s->phase == SLOT_HTTP) {
-      mbedtls_ssl_close_notify(&s->ssl);
-    }
     tcp_arg(s->pcb, NULL);
     tcp_recv(s->pcb, NULL);
     tcp_sent(s->pcb, NULL);
@@ -233,21 +219,19 @@ static void free_slot(slot* s, bool is_graceful) {
     if(is_graceful == false || tcp_close(s->pcb) != ERR_OK) tcp_abort(s->pcb);
   }
   if(s->received_unread != NULL) pbuf_free(s->received_unread);
-  mbedtls_ssl_free(&s->ssl);
   memset(s, 0, sizeof *s);
   s->phase = SLOT_FREE;
 }
 
 static bool take_oldest_waiting(slot* s, uint32_t now) {
   waiter w = waiting_oldest_first[0];
+  sc_tls_bio bio = {bio_send, bio_receive, s};
   memset(s, 0, sizeof *s);
-  mbedtls_ssl_init(&s->ssl);
-  if(mbedtls_ssl_setup(&s->ssl, sc_pico_tls_config_or_null()) != 0) {
+  if(sc_tls_session_start(&s->tls, &bio) != 0) {
     if(is_heap_shortage_logged == false) {
       sc_pico_log("https: no memory for a TLS session: a connection waits");
       is_heap_shortage_logged = true;
     }
-    mbedtls_ssl_free(&s->ssl);
     memset(s, 0, sizeof *s);
     s->phase = SLOT_FREE;
     return false;
@@ -262,7 +246,6 @@ static bool take_oldest_waiting(slot* s, uint32_t now) {
   s->taken_ms = now;
   s->polled_ms = now;
   s->last_ack_ms = now;
-  mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_receive, NULL);
   tcp_arg(pcb, s);
   tcp_recv(pcb, on_receive);
   tcp_sent(pcb, on_sent);
@@ -278,13 +261,13 @@ static void begin_http(slot* s, uint32_t now) {
 }
 
 static void step_handshake(slot* s, uint32_t now) {
-  int code = mbedtls_ssl_handshake(&s->ssl);
+  bool wants_write = false;
+  int32_t code = sc_tls_session_handshake(&s->tls, &wants_write);
   if(code == 0) {
     begin_http(s, now);
     return;
   }
-  bool is_waiting =
-    code == MBEDTLS_ERR_SSL_WANT_READ || code == MBEDTLS_ERR_SSL_WANT_WRITE;
+  bool is_waiting = code == SC_TLS_AGAIN;
   if(is_waiting && now - s->taken_ms < SC_PICO_SERVER_HANDSHAKE_TIMEOUT_MS) {
     return;
   }
@@ -294,7 +277,7 @@ static void step_handshake(slot* s, uint32_t now) {
 static void step_http(slot* s, uint32_t now) {
   bool has_input = s->received_unread != NULL ||
                    s->is_peer_closed ||
-                   mbedtls_ssl_get_bytes_avail(&s->ssl) > 0;
+                   sc_tls_session_has_pending(&s->tls);
   if(has_input) sc_conn_input(&s->http, now);
   sc_conn_output(&s->http, now);
   bool is_unacked = s->pcb != NULL && s->pcb->snd_queuelen != 0;
@@ -317,7 +300,7 @@ static bool is_idle_between_requests(slot* s) {
          sc_conn_is_idle(&s->http) &&
          s->received_unread == NULL &&
          s->is_peer_closed == false &&
-         mbedtls_ssl_get_bytes_avail(&s->ssl) == 0;
+         sc_tls_session_has_pending(&s->tls) == false;
 }
 
 static slot* find_free_or_idle_slot(void) {
@@ -335,7 +318,7 @@ static slot* find_free_or_idle_slot(void) {
 }
 
 int32_t sc_pico_server_start(const sc_conn_config* config) {
-  if(sc_pico_tls_config_or_null() == NULL) return -1;
+  if(sc_tls_ssl_config_or_null() == NULL) return -1;
   conn_config = config;
   for(size_t index = 0; index < SC_PICO_SERVER_CONNECTIONS; index++) {
     memset(&slots[index], 0, sizeof slots[index]);

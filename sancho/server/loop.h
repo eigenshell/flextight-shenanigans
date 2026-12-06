@@ -25,6 +25,8 @@ void loop_wake_hook(void* unused_context);
 
 void loop_run(const loop_config* config);
 
+void loop_drop_handshakes(void);
+
 uint32_t loop_connections_in_use(void);
 
 #endif

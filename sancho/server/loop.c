@@ -18,9 +18,11 @@
 
 #include "control.h"
 #include "sc_conn.h"
-#include "tls.h"
+#include "sc_tls.h"
 
 #define SEND_FLAGS (MSG_NOSIGNAL | MSG_DONTWAIT)
+#define FIRST_BYTE_AND_HANDSHAKE_MAX_MS 10000
+#define TLS_RECORD_TYPE_HANDSHAKE 0x16
 
 #define STREAM_POLL_TIMEOUT_MS 50
 #define IDLE_POLL_TIMEOUT_MS 1000
@@ -34,10 +36,18 @@ typedef enum {
   PHASE_HTTP
 } phase;
 
+typedef enum {
+  FIRST_BYTE_NOT_YET,
+  FIRST_BYTE_OF_TLS,
+  FIRST_BYTE_OF_PLAIN_HTTP,
+  FIRST_BYTE_NEVER_THE_PEER_LEFT
+} first_byte;
+
 typedef struct conn {
   int fd;
   phase phase;
-  tls_session* tls_or_null;
+  bool is_tls;
+  sc_tls_session tls;
   bool is_tls_waiting_for_room_to_write;
   uint32_t began_ms;
   short revents;
@@ -81,13 +91,33 @@ static int32_t count_or_broken(ssize_t count) {
   return (int32_t)count;
 }
 
+static int32_t send_tls_bytes(void* context, const uint8_t* bytes, size_t n) {
+  conn* c = context;
+  ssize_t sent;
+  do {
+    sent = send(c->fd, bytes, n, SEND_FLAGS);
+  } while(sent < 0 && errno == EINTR);
+  if(sent >= 0) return count_or_broken(sent);
+  return errno == EAGAIN || errno == EWOULDBLOCK ? SC_TLS_AGAIN : -1;
+}
+
+static int32_t receive_tls_bytes(void* context, uint8_t* bytes, size_t n) {
+  conn* c = context;
+  ssize_t got;
+  do {
+    got = recv(c->fd, bytes, n, MSG_DONTWAIT);
+  } while(got < 0 && errno == EINTR);
+  if(got >= 0) return count_or_broken(got);
+  return errno == EAGAIN || errno == EWOULDBLOCK ? SC_TLS_AGAIN : -1;
+}
+
 static int32_t conn_read(void* context, char* b, size_t n) {
   conn* c = context;
-  if(c->tls_or_null != NULL) {
+  if(c->is_tls) {
     bool wants_write = false;
-    int got = tls_read(c->tls_or_null, b, n, &wants_write);
-    c->is_tls_waiting_for_room_to_write = got == TLS_AGAIN && wants_write;
-    return got == TLS_AGAIN ? SC_CONN_AGAIN : got;
+    int32_t got = sc_tls_session_read(&c->tls, b, n, &wants_write);
+    c->is_tls_waiting_for_room_to_write = got == SC_TLS_AGAIN && wants_write;
+    return got == SC_TLS_AGAIN ? SC_CONN_AGAIN : got;
   }
   ssize_t got;
   do {
@@ -100,10 +130,10 @@ static int32_t conn_read(void* context, char* b, size_t n) {
 
 static int32_t conn_write(void* context, const char* b, size_t n) {
   conn* c = context;
-  if(c->tls_or_null != NULL) {
+  if(c->is_tls) {
     bool wants_write = false;
-    int sent = tls_write(c->tls_or_null, b, n, &wants_write);
-    return sent == TLS_AGAIN ? SC_CONN_AGAIN : sent;
+    int32_t sent = sc_tls_session_write(&c->tls, b, n, &wants_write);
+    return sent == SC_TLS_AGAIN ? SC_CONN_AGAIN : sent;
   }
   ssize_t sent;
   do {
@@ -128,8 +158,8 @@ static void break_connection_after_unacknowledged_ms(void* context,
 
 static void conn_close(conn* c) {
   if(c->phase == PHASE_HTTP) sc_conn_close(&c->http);
-  tls_end(c->tls_or_null);
-  c->tls_or_null = NULL;
+  sc_tls_session_end(&c->tls, true);
+  c->is_tls = false;
   if(c->fd >= 0) close(c->fd);
   c->fd = -1;
   c->phase = PHASE_HTTP;
@@ -147,31 +177,52 @@ static void begin_http(conn* c, bool is_plain_on_tls, uint32_t now) {
   sc_conn_begin(&c->http, g_config->connection, &io, is_plain_on_tls, now);
 }
 
+static first_byte peek_the_first_byte(int fd) {
+  unsigned char first;
+  ssize_t got;
+  do {
+    got = recv(fd, &first, 1, MSG_PEEK | MSG_DONTWAIT);
+  } while(got < 0 && errno == EINTR);
+  if(got == 1) {
+    return first == TLS_RECORD_TYPE_HANDSHAKE ? FIRST_BYTE_OF_TLS
+                                              : FIRST_BYTE_OF_PLAIN_HTTP;
+  }
+  if(got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+    return FIRST_BYTE_NOT_YET;
+  return FIRST_BYTE_NEVER_THE_PEER_LEFT;
+}
+
+static void start_tls(conn* c) {
+  sc_tls_bio bio = {send_tls_bytes, receive_tls_bytes, c};
+  if(sc_tls_session_start(&c->tls, &bio) != 0) {
+    conn_close(c);
+    return;
+  }
+  c->is_tls = true;
+  c->phase = PHASE_HANDSHAKE;
+}
+
 static void take_first_byte_then_handshake(conn* c, uint32_t now) {
   if(c->phase == PHASE_FIRST_BYTE_DECIDES_TLS_OR_PLAIN) {
-    switch(tls_peek_first(c->fd)) {
-      case TLS_FIRST_WAIT:
+    switch(peek_the_first_byte(c->fd)) {
+      case FIRST_BYTE_NOT_YET:
         return;
-      case TLS_FIRST_GONE:
+      case FIRST_BYTE_NEVER_THE_PEER_LEFT:
         conn_close(c);
         return;
-      case TLS_FIRST_PLAIN:
+      case FIRST_BYTE_OF_PLAIN_HTTP:
         begin_http(c, true, now);
         return;
-      case TLS_FIRST_TLS:
-        c->tls_or_null = tls_start(c->fd);
-        if(c->tls_or_null == NULL) {
-          conn_close(c);
-          return;
-        }
-        c->phase = PHASE_HANDSHAKE;
+      case FIRST_BYTE_OF_TLS:
+        start_tls(c);
+        if(c->is_tls == false) return;
         break;
     }
   }
   bool wants_write = false;
-  int code = tls_handshake(c->tls_or_null, &wants_write);
-  c->is_tls_waiting_for_room_to_write = code == TLS_AGAIN && wants_write;
-  if(code == TLS_AGAIN) return;
+  int32_t code = sc_tls_session_handshake(&c->tls, &wants_write);
+  c->is_tls_waiting_for_room_to_write = code == SC_TLS_AGAIN && wants_write;
+  if(code == SC_TLS_AGAIN) return;
   if(code != 0) {
     conn_close(c);
     return;
@@ -195,7 +246,7 @@ static void advance(conn* c, uint32_t now) {
 
 static void close_if_timed_out(conn* c, uint32_t now) {
   if(c->phase != PHASE_HTTP) {
-    if(now - c->began_ms >= TLS_FIRST_BYTE_AND_HANDSHAKE_MAX_MS) conn_close(c);
+    if(now - c->began_ms >= FIRST_BYTE_AND_HANDSHAKE_MAX_MS) conn_close(c);
     return;
   }
   sc_conn_close_if_stalled(&c->http, now);
@@ -215,9 +266,7 @@ static bool has_output(const conn* c) {
 }
 
 static bool has_decrypted_input_poll_cannot_see(const conn* c) {
-  return c->tls_or_null != NULL &&
-         is_taking_input(c) &&
-         tls_has_pending(c->tls_or_null);
+  return c->is_tls && is_taking_input(c) && sc_tls_session_has_pending(&c->tls);
 }
 
 static void send_replies_without_nagle_delay(int fd) {
@@ -276,6 +325,13 @@ static void step(conn* c, uint32_t now) {
     conn_close(c);
   }
   if(is_closed(c) == false) close_if_timed_out(c, now);
+}
+
+void loop_drop_handshakes(void) {
+  for(int index = 0; index < LOOP_CONNECTIONS_MAX; index++) {
+    conn* c = g_conns[index];
+    if(c != NULL && c->phase == PHASE_HANDSHAKE) conn_close(c);
+  }
 }
 
 uint32_t loop_connections_in_use(void) {

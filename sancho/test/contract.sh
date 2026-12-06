@@ -21,6 +21,8 @@ thread_seams=$(seam_names_declared_in core/sc_thread.h)
 snprintf_or_its_fortify_name='(__)?v?snprintf(_chk)?'
 request_head_and_numbers='strchr|strtoull'
 mbedtls_for_websocket_accept_key='(mbedtls|psa)_[a-z0-9_]+'
+mbedtls_for_tls='(mbedtls|psa)_[a-z0-9_]+'
+got_of_mbedtls_callbacks_taken_by_address='_GLOBAL_OFFSET_TABLE_'
 manifest_lines='strchr'
 mbedtls_psa_for_update_signature='psa_[a-z0-9_]+'
 pthreads_and_clock='pthread_[a-z0-9_]+|clock_gettime'
@@ -39,9 +41,9 @@ case $component in
     extra="$manifest_lines|$mbedtls_psa_for_update_signature"
     says="past libft's rules only strchr and mbedTLS's PSA" ;;
   app)
-    extra="$core_seams|$snprintf_or_its_fortify_name|$request_head_and_numbers|malloc|free"
+    extra="$core_seams|$snprintf_or_its_fortify_name|$request_head_and_numbers|malloc|free|$mbedtls_for_tls|$got_of_mbedtls_callbacks_taken_by_address"
     says="past libft's rules only the seams, snprintf, strchr,"
-    says="$says strtoull, malloc and free" ;;
+    says="$says strtoull, malloc, free and mbedTLS" ;;
   posix)
     extra="$pthreads_and_clock"
     says="past libft's rules only pthreads and clock_gettime, and"

@@ -967,19 +967,133 @@ def start_tls_and_stop(binary, cwd):
         s.close()
 
 
+TLS_RECORD = "sancho.tls"
+TLS_RECORD_MAGIC = b"SCT2"
+TLS_RECORD_KEY_LENGTH_AT = 4 + 8 + 32
+TLS_LENGTH_BYTES = 2
+OWNER_READ_AND_WRITE_ONLY = 0o600
+NEW_CERTIFICATE = "a new TLS certificate"
+NAMES_FILE_ENV = "FTWEBD_FAKE_TLS_NAMES"
+TEST_NET_ADDRESS = "203.0.113.5"
+REAL_SECONDS_FOR_THE_NEXT_NAMES_LOOK_AT_MOST = 10
+
+
+def tls_record_key_and_certificate(record):
+    at = TLS_RECORD_KEY_LENGTH_AT
+    key_length = int.from_bytes(record[at:at + TLS_LENGTH_BYTES], "little")
+    at += TLS_LENGTH_BYTES
+    key = record[at:at + key_length]
+    at += key_length
+    certificate_length = int.from_bytes(record[at:at + TLS_LENGTH_BYTES],
+                                        "little")
+    at += TLS_LENGTH_BYTES
+    return key, record[at:at + certificate_length]
+
+
+def tls_record_with_the_key_of(record, other):
+    _, certificate = tls_record_key_and_certificate(record)
+    other_key, _ = tls_record_key_and_certificate(other)
+    return (record[:TLS_RECORD_KEY_LENGTH_AT]
+            + len(other_key).to_bytes(TLS_LENGTH_BYTES, "little") + other_key
+            + len(certificate).to_bytes(TLS_LENGTH_BYTES, "little")
+            + certificate)
+
+
 def test_a_tls_pair_left_half_written_is_remade_at_start(binary, tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()
     b.mkdir()
-    assert "a new TLS certificate" in start_tls_and_stop(binary, a)
-    assert "a new TLS certificate" not in start_tls_and_stop(binary, a)
+    record = a / TLS_RECORD
+    assert NEW_CERTIFICATE in start_tls_and_stop(binary, a)
+    assert record.stat().st_mode & 0o777 == OWNER_READ_AND_WRITE_ONLY
+    kept = record.read_bytes()
+    assert kept.startswith(TLS_RECORD_MAGIC)
+    assert NEW_CERTIFICATE not in start_tls_and_stop(binary, a)
+    assert record.read_bytes() == kept
+    record.write_bytes(kept[:len(kept) // 2])
+    assert NEW_CERTIFICATE in start_tls_and_stop(binary, a)
     start_tls_and_stop(binary, b)
-    (a / "sancho.key").write_bytes((b / "sancho.key").read_bytes())
-    certificate_before = (a / "sancho.crt").read_bytes()
-    assert "a new TLS certificate" in start_tls_and_stop(binary, a)
-    assert (a / "sancho.crt").read_bytes() != certificate_before
-    (a / "sancho.crt").unlink()
-    assert "a new TLS certificate" in start_tls_and_stop(binary, a)
+    other = (b / TLS_RECORD).read_bytes()
+    record.write_bytes(tls_record_with_the_key_of(record.read_bytes(), other))
+    assert NEW_CERTIFICATE in start_tls_and_stop(binary, a)
+    assert (tls_record_key_and_certificate(record.read_bytes())[0]
+            == tls_record_key_and_certificate(other)[0])
+    record.unlink()
+    assert NEW_CERTIFICATE in start_tls_and_stop(binary, a)
+
+
+def give_the_names(path, names):
+    written = path.with_suffix(".writing")
+    written.write_text("".join(name + "\n" for name in names))
+    written.replace(path)
+
+
+def make_a_pem_pair_with_openssl(directory, names):
+    alt_names = ",".join(
+        ("IP:" if re.fullmatch(r"[0-9.]+", name) else "DNS:") + name
+        for name in names)
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec",
+         "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+         "-keyout", str(directory / "sancho.key"),
+         "-out", str(directory / "sancho.crt"), "-days", "3650",
+         "-subj", "/CN=Scanner", "-addext", "subjectAltName=" + alt_names,
+         "-addext", "keyUsage=digitalSignature",
+         "-addext", "extendedKeyUsage=serverAuth"],
+        check=True, capture_output=True)
+
+
+def served_certificate(s):
+    with socket.create_connection(("127.0.0.1", s.port), 5) as raw:
+        with tls_context_taking_self_signed_certificate().wrap_socket(
+                raw) as c:
+            return c.getpeercert(binary_form=True)
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_an_old_pem_pair_is_imported_and_kept(binary, tmp_path):
+    names = ["localhost", "127.0.0.1"]
+    names_file = tmp_path / "names.txt"
+    give_the_names(names_file, names)
+    make_a_pem_pair_with_openssl(tmp_path, names)
+    pem = (tmp_path / "sancho.crt").read_text()
+    for _ in range(2):
+        s = Server(binary, tmp_path, args=("--tls",),
+                   env={NAMES_FILE_ENV: str(names_file)})
+        try:
+            assert served_certificate(s) == ssl.PEM_cert_to_DER_cert(pem)
+            assert NEW_CERTIFICATE not in s.output(), s.output()
+        finally:
+            s.close()
+    assert (tmp_path / TLS_RECORD).exists()
+    assert (tmp_path / "sancho.key").exists()
+    assert (tmp_path / "sancho.crt").read_text() == pem
+
+
+def test_a_new_address_remakes_the_certificate_at_the_next_look(binary,
+                                                                 tmp_path):
+    names = ["localhost", "127.0.0.1"]
+    names_file = tmp_path / "names.txt"
+    give_the_names(names_file, names)
+    s = Server(binary, tmp_path, args=("--tls",),
+               env={NAMES_FILE_ENV: str(names_file)})
+    try:
+        before = served_certificate(s)
+        give_the_names(names_file, names + [TEST_NET_ADDRESS])
+        remade = "%s for %s" % (NEW_CERTIFICATE,
+                                ", ".join(names + [TEST_NET_ADDRESS]))
+        t0 = time.time()
+        while remade not in s.output() and \
+                time.time() - t0 < REAL_SECONDS_FOR_THE_NEXT_NAMES_LOOK_AT_MOST:
+            time.sleep(0.05)
+        assert remade in s.output(), s.output()
+        after = served_certificate(s)
+        address = socket.inet_aton(TEST_NET_ADDRESS)
+        assert address not in before
+        assert address in after
+        assert s.req("GET", "/api/status", token="")[0] == 200
+    finally:
+        s.close()
 
 
 def test_socket_hello_deadline_and_pending_cap(ctl):

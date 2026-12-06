@@ -45,6 +45,18 @@ static void test_failed_write_leaves_the_old_file_as_it_was(void) {
   rmdir(g_temp_path);
 }
 
+static void test_a_private_file_is_readable_by_its_owner_only(void) {
+  FILE* stale = fopen(g_temp_path, "wb");
+  CHECK(stale != NULL);
+  fclose(stale);
+  CHECK(chmod(g_temp_path, 0644) == 0);
+  CHECK(task_sync_file_only_the_owner_reads(g_path, "e\n", 2) == 0);
+  struct stat status;
+  CHECK(stat(g_path, &status) == 0);
+  CHECK((status.st_mode & 0777) == 0600);
+  CHECK(has_text(g_path, "e\n"));
+}
+
 static void test_write_into_a_missing_folder_fails(void) {
   CHECK(task_sync_file("/nonexistent/x/focusmap.txt", "d", 1) == -1);
 }
@@ -56,6 +68,7 @@ int main(void) {
   test_synced_file_has_the_bytes();
   test_write_replaces_the_old_file_and_a_stale_temp_file();
   test_failed_write_leaves_the_old_file_as_it_was();
+  test_a_private_file_is_readable_by_its_owner_only();
   test_write_into_a_missing_folder_fails();
   remove(g_path);
   rmdir(g_dir);

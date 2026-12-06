@@ -71,9 +71,9 @@ for t in "$root"/*; do
     esac
   else
     case $top in
-      Makefile | sources.mk | README.md) ;;
+      Makefile | sources.mk | mbedtls.mk | README.md) ;;
       libsancho.a | scanner.syms | *.o | *.d) ;;
-      *) echo "layering: $top sits at the top (Makefile, sources.mk, README.md)"
+      *) echo "layering: $top sits at the top (Makefile, sources.mk, mbedtls.mk, README.md)"
          bad=1 ;;
     esac
   fi
