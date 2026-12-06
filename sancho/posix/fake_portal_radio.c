@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "setup_fake.h"
+#include "fake_portal_radio.h"
 
 #include <inttypes.h>
 #include <stdbool.h>
@@ -143,7 +143,8 @@ static const sc_setup_device g_self_flashed_device = {
   MADE_UP_FINGERPRINT,
 };
 
-int32_t setup_fake_init(const char* flash_path_or_null_for_a_temporary_file) {
+int32_t fake_portal_radio_init(
+  const char* flash_path_or_null_for_a_temporary_file) {
   if(flash_file_open(&g_flash_file, flash_path_or_null_for_a_temporary_file,
                      DATA_PARTITION_BYTES, SECTOR_BYTES, PAGE_BYTES,
                      &g_flash) != 0)
@@ -172,7 +173,7 @@ static const char* const
   HOST_THE_FAKE_ANSWERS_AS_SO_NO_REQUEST_IS_A_CAPTIVE_PROBE =
     SC_SETUP_AP_ADDRESS;
 
-bool setup_fake_route(http_req* r, sc_api_reply* reply) {
+bool fake_portal_radio_route(http_req* r, sc_api_reply* reply) {
   if(is_portal_path(r->path) == false) return false;
   sc_setup_poll(&g_setup, control_now_ms());
   sc_setup_reply answer;

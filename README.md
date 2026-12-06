@@ -44,7 +44,7 @@ this would be possible to reverse engineer and build a custsom, more modern appl
 From the top (GNU make; each directory also builds on its own, e.g.
 `make -C libft test`, `make -C ft ft ft_fake test`):
 
-    make            # libft, sancho, ft, sancho/server, quixote/engine (ftdev)
+    make            # libft, sancho, ft, sancho/posix, quixote/engine (ftdev)
     make test       # the C tests: libft (suites, purity, layering), sancho, ft
     make clean
     make CC=clang   # any of the above with clang

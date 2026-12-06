@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef FTWEBD_UPDATE_H
-#define FTWEBD_UPDATE_H
+#ifndef FTWEBD_FAKE_UPDATE_H
+#define FTWEBD_FAKE_UPDATE_H
 
 #include <stdbool.h>
 #include <stddef.h>

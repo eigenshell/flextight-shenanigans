@@ -9,11 +9,11 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 COMPS = [
  ("Q1",   "browser", "Page UI",            ["quixote/www"],     "one .js file: a control, the review screen, a destination"),
  ("Q2",   "browser", "Page engine (wasm)", ["quixote/engine"],  "one ftweb.c section: expose a libft step to the page"),
- ("S3",   "sancho",  "Web server (ftwebd)",["sancho/server"],   "one server file: the loop, TLS, a Linux-only output"),
+ ("S3",   "sancho",  "Web server (ftwebd)",["sancho/posix"],   "one Linux file: main, the sockets, files, threads"),
  ("Sapi", "sancho",  "HTTP API",           ["sancho/api"],      "one sc_api*.c: a route, an event, the data socket"),
  ("Sset", "sancho",  "Setup and update",   ["sancho/setup", "sancho/update"], "one step: Wi-Fi setup, microcode upload, own update"),
  ("Sapp", "sancho",  "Sancho app",         ["sancho/app"],      "one sc_*.c: a rule both platforms run, written once"),
- ("S2",   "sancho",  "Sancho core",        ["sancho/core", "sancho/posix"], "one sc_*.c: queue rule, motion limit, scan step"),
+ ("S2",   "sancho",  "Sancho core",        ["sancho/core"], "one sc_*.c: queue rule, motion limit, scan step"),
  ("S1",   "sancho",  "SCSI I/O (ftio)",    ["ftio"],            "io_scsi_posix.c: timeouts, sense handling"),
  ("Lplan","libft",   "Planning",           ["libft/plan"],      "one planner: share cut rule, Dmax"),
  ("Lsci", "libft",   "Image science",      ["libft/science"],   "one algorithm: detection, NR, print module"),
@@ -30,7 +30,7 @@ LAYERS = {
 }
 
 ENTRIES = [
- ("Scanner bridge", "sancho/server/ftwebd.c", "main", "ftwebd: serves the page and /api, owns the scanner"),
+ ("Scanner bridge", "sancho/posix/ftwebd.c", "main", "ftwebd: serves the page and /api, owns the scanner"),
  ("Console tool", "ft/main.c", "main", "ft: scanner commands from a terminal"),
  ("Engine on files", "quixote/engine/ftdev.c", "main", "ftdev: the page's engine on files (preview, share JPEG, DNG, Dmax)"),
  ("Page engine boot", "quixote/www/ftweb.js", "ready", "loads ftweb.wasm; every ft(...) call goes through here"),

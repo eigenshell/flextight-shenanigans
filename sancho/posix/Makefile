@@ -9,7 +9,7 @@ include $(SANCHO)/sources.mk
 include $(SANCHO)/mbedtls.mk
 include ../../mk/archive.mk
 FTIO = ../../ftio
-SRC = ftwebd.c http.c task.c control.c platform.c net_posix.c addresses.c \
+SRC = ftwebd.c http.c file_write.c control.c platform.c net_posix.c addresses.c \
 	flash_file.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
 	$(SANCHO_APP_SETUP_UNITS))
 FTIO_POSIX = $(FTIO)/io_scsi_posix.c $(FTIO)/io_host_posix.c $(FTIO)/sgio.c
@@ -33,11 +33,11 @@ ftwebd: $(DEPS) $(FTIO_POSIX) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ $(SRC) $(FTIO_POSIX) $(LIBS)
 
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
-SETUP_FAKE = setup_fake.c $(addprefix $(SANCHO)/,$(filter-out \
+SETUP_FAKE = fake_portal_radio.c $(addprefix $(SANCHO)/,$(filter-out \
 	$(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS)) \
 	$(SANCHO_APP_PORTAL_UNITS)) $(PORTAL_PAGE)
 
-UPDATE_FAKE = update.c $(addprefix $(SANCHO)/,$(SANCHO_UPDATE_UNITS) \
+UPDATE_FAKE = fake_update.c $(addprefix $(SANCHO)/,$(SANCHO_UPDATE_UNITS) \
 	$(SANCHO_UPDATE_PSA_UNITS))
 ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE) $(UPDATE_FAKE) sc_version.h \
 		$(CHECKED_THREAD) | mbedtls-3.6
@@ -50,9 +50,9 @@ $(PORTAL_PAGE): FORCE
 sc_version.h: FORCE
 	python3 ../../tools/release/release.py stamp $@
 
-test/test_task: test/test_task.c task.c task.h $(CHECKED_THREAD) \
+test/test_file_write: test/test_file_write.c file_write.c file_write.h $(CHECKED_THREAD) \
 		$(LIBSANCHO) $(LIBFT)/libft.a $(MBEDTLS_ARCHIVES)
-	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_task.c task.c \
+	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_file_write.c file_write.c \
 		$(CHECKED_THREAD) $(LIBS)
 
 test/test_http: test/test_http.c http.c http.h $(CHECKED_THREAD) $(LIBSANCHO)
@@ -65,15 +65,15 @@ ram-budget: ftwebd
 		--budget $(PICO_STATIC_RAM_BUDGET_BYTES) \
 		$(addprefix --leave-out ,$(MBEDTLS_ARCHIVES))
 
-TESTS = test/test_task test/test_http
+TESTS = test/test_file_write test/test_http
 IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
 
 test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
-	./test/test_task
+	./test/test_file_write
 	./test/test_http
 
 units:
-	@echo $(addprefix server/,$(filter-out $(SANCHO)/%,$(SRC) $(SETUP_FAKE) \
+	@echo $(addprefix posix/,$(filter-out $(SANCHO)/%,$(SRC) $(SETUP_FAKE) \
 		$(UPDATE_FAKE)) $(TESTS:=.c))
 
 $(LIBSANCHO): FORCE

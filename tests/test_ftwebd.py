@@ -25,7 +25,7 @@ import pytest
 from tests.conftest import run_make
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "sancho" / "server"
+SRC = ROOT / "sancho" / "posix"
 FIX = ROOT / "tests" / "fixtures" / "ftwebd"
 pytestmark = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or

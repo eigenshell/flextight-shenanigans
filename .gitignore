@@ -63,11 +63,10 @@ ft/ft_fake
 ft/test/test_maint
 ft/ft.exe
 
-sancho/server/ftwebd
-sancho/server/ftwebd_fake
-sancho/server/test/test_body
-sancho/server/test/test_task
-sancho/server/ftwebd.exe
+sancho/posix/ftwebd
+sancho/posix/ftwebd_fake
+sancho/posix/test/test_file_write
+sancho/posix/ftwebd.exe
 target.txt
 sancho.key
 sancho.crt
@@ -99,15 +98,12 @@ sancho/*/test/test_*
 sancho/test/bad/*.o
 sancho/core/test/window.log
 sancho/setup/portal/sc_portal_page.c
-sancho/server/sc_version.h
+sancho/posix/sc_version.h
 ftio/test/test_sgio
 
 /strips/
 /*.log
-sancho/server/test/test_caps
-sancho/server/test/test_http
-sancho/server/test/test_ws
-sancho/server/test/test_strip_holder
+sancho/posix/test/test_http
 
 .env
 tests/tla/states/

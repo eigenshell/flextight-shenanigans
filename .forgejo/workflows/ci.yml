@@ -166,7 +166,7 @@ jobs:
       - name: Pico host tests over the SDK's lwIP, plain (the required sanitize job runs them sanitized)
         run: make -C sancho/pico/test test
       - name: The Pico's static RAM stays within its budget
-        run: make -C sancho/server ram-budget
+        run: make -C sancho/posix ram-budget
       - name: The page's ftweb.wasm the server image embeds, failing on any warning
         run: |
           set -o pipefail
@@ -219,7 +219,7 @@ jobs:
       - name: Sancho tests
         run: make -C sancho test
       - name: ftwebd's JSON tests
-        run: make -C sancho/server test
+        run: make -C sancho/posix test
       - name: The pico-sdk for the Pico host tests, its tools built without the sanitizer flags
         uses: ./.forgejo/actions/pico-sdk
         env:

@@ -39,10 +39,10 @@
 #include "sc_tls.h"
 #include "sc_ws.h"
 #ifdef FTWEBD_FAKE
+#include "fake_portal_radio.h"
+#include "fake_update.h"
 #include "http.h"
 #include "sc_setup.h"
-#include "setup_fake.h"
-#include "update.h"
 #endif
 
 #define MICROCODE_FLASH_NAME "microcode.flash"
@@ -214,7 +214,7 @@ static sc_api_route_result route_the_fakes_own_paths(
   http_fill_request(r, request_in->head);
   r->body = request_in->body;
   r->body_length_bytes = request_in->body_length;
-  if(setup_fake_route(r, reply)) return SC_API_REPLIED;
+  if(fake_portal_radio_route(r, reply)) return SC_API_REPLIED;
   int n =
     split_path_skipping_empty_segments(r->path, copy, sizeof copy, seg, 8);
   bool get = strcmp(r->method, "GET") == 0;
@@ -540,7 +540,7 @@ static int32_t catch_stop(stop_signals* signals) {
 
 static int32_t start_the_platform(const ftwebd_options* options) {
 #ifdef FTWEBD_FAKE
-  if(setup_fake_init(options->setup_flash_or_null) != 0) {
+  if(fake_portal_radio_init(options->setup_flash_or_null) != 0) {
     fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
     return -1;
   }

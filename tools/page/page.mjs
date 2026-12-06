@@ -11,7 +11,7 @@ const ROOT = resolve(HERE, "..", "..");
 const SESSION_DIR = process.env.PAGE_SESSION_DIR || join(HERE, ".session");
 const STATE_FILE = join(SESSION_DIR, "state.json");
 const FEATURES_FILE = join(HERE, "features.json");
-const SERVER = join(ROOT, "sancho", "server", "ftwebd_fake");
+const SERVER = join(ROOT, "sancho", "posix", "ftwebd_fake");
 const WWW = join(ROOT, "quixote", "www");
 const START_WAIT_MS = 20000;
 const STEP_WAIT_MS = 10000;
@@ -56,7 +56,7 @@ async function waitForLine(child, pattern, what) {
 }
 
 function startServer(box) {
-  if (!existsSync(SERVER)) throw new Error("build it first: make -C sancho/server ftwebd_fake");
+  if (!existsSync(SERVER)) throw new Error("build it first: make -C sancho/posix ftwebd_fake");
   if (!existsSync(join(WWW, "ftweb.wasm"))) throw new Error("build it first: make -C quixote/engine www");
   const server = spawn(SERVER, ["--port", "0", "--www", WWW], {
     cwd: box,
