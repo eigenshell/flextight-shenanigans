@@ -8,10 +8,10 @@ REST API with curl and jq, the same way `tools/pr.sh` does.
 
 ```sh
 API="$(cat ~/.config/forgejo/url)/api/v1/repos/eigenshell/flextight-shenanigans"
-AUTH="Authorization: token $(cat ~/.config/forgejo/token)"
+AUTH="Authorization: token $(cat ~/.config/forgejo/issuetoken)"
 ```
 
-The token needs scope `write:issue` (besides `write:repository` for tools/pr.sh).
+The issue token (`~/.config/forgejo/issuetoken`) has issue read and write; tools/pr.sh uses `~/.config/forgejo/token`.
 Send bodies as JSON built with `jq -n --arg`, never by string pasting.
 
 ## Conventions
