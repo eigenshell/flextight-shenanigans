@@ -63,6 +63,12 @@ static void test_record_is_type_index_length_little_endian_then_bytes(void) {
   sc_data_destroy(&g_data);
 }
 
+static void test_image_and_end_records_are_types_4_and_5_on_the_wire(void) {
+  CHECK(SC_DATA_HEAD_BYTES == 9);
+  CHECK(SC_DATA_IMAGE == 4);
+  CHECK(SC_DATA_END == 5);
+}
+
 static void test_long_record_is_read_by_parts_until_dropped_or_replaced(void) {
   enum { PART = 8192 };
   static uint8_t line[WIDEST_LINE_BYTES];
@@ -554,6 +560,7 @@ int main(void) {
   test_wake_is_told_of_push_ack_and_drop();
   test_wake_may_call_back_into_the_ring();
   test_record_is_type_index_length_little_endian_then_bytes();
+  test_image_and_end_records_are_types_4_and_5_on_the_wire();
   test_long_record_is_read_by_parts_until_dropped_or_replaced();
   test_reconnect_after_ack_resumes_without_loss_or_duplicate();
   test_widest_lines_wrap_the_ring_whole_two_at_a_time();
