@@ -23,6 +23,18 @@ never decides anything about scans or the page; Sancho behaves the same on
 every platform.
 _Avoid_: server, port, target
 
+**Pico image**:
+Sancho built for the Pico: the one file flashed to the board. A new build
+replaces the old one; there are no variants per link.
+_Avoid_: firmware, Wi-Fi firmware, USB firmware
+
+**Link**:
+How a browser reaches Sancho: Wi-Fi, a USB cable, Ethernet. Sancho serves the
+same Quixote over each and behaves the same whichever one is used; each works
+on its own, and a page stays on the link it was opened on. Anything that
+forwards it further (a proxy, a VPN) is outside Sancho.
+_Avoid_: USB mode, Wi-Fi mode, USB firmware
+
 **SCSI adapter**:
 The board or card that joins a platform to the scanner's SCSI bus: the
 Adaptec card on Linux, the adapter board on the Pico.
