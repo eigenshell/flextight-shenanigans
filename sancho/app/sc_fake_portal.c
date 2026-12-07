@@ -208,3 +208,11 @@ bool sc_fake_portal_route(const sc_conn_request* request, sc_api_reply* reply) {
   sc_portal_reply_from_setup(reply, &answer);
   return true;
 }
+
+sc_api_route_result sc_fake_portal_extra_route(void* unused_context,
+                                               const sc_conn_request* request,
+                                               sc_api_reply* reply) {
+  (void)unused_context;
+  sc_fake_portal_route(request, reply);
+  return SC_API_REPLIED;
+}

@@ -13,8 +13,10 @@
 #include "sc_conn.h"
 #include "sc_events.h"
 #include "sc_flash.h"
+#include "sc_machine_names.h"
 #include "sc_outputs.h"
 #include "sc_platform.h"
+#include "sc_server.h"
 #include "sc_tls.h"
 
 #define SC_APP_STATUS_LOG_PERIOD_MS 60000
@@ -50,8 +52,7 @@ typedef struct sc_app_config {
   sc_app_extra_route* extra_route_or_null;
   void* extra_route_context;
   void (*before_the_first_open_or_null)(void);
-  void (*name_this_machine)(sc_tls_names* names);
-  void (*after_a_new_certificate)(void);
+  void (*list_the_addresses)(sc_machine_addresses* addresses);
 } sc_app_config;
 
 int32_t sc_app_start(const sc_app_config* config_outliving_the_run);
@@ -67,6 +68,12 @@ int32_t sc_app_redirect_location(char* out, size_t capacity,
                                  bool is_port_kept, ft_err* error);
 
 sc_events* sc_app_events(void);
+
+void sc_app_renew_the_handshakes_of(sc_server* tls_server);
+
+int32_t sc_app_import_microcode_if_none_stored(
+  const char* source, const uint8_t* image_or_null, size_t length_bytes,
+  const char* unread_reason_or_null);
 
 bool sc_app_has_job(void);
 

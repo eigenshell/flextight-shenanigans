@@ -55,7 +55,6 @@
    FLASH_SECTOR_BYTES_AS_ON_THE_PICO *                                     \
    FLASH_SECTOR_BYTES_AS_ON_THE_PICO)
 #define READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE (FT_MICROCODE_BYTES + 1)
-#define IMPORT_LINE_BYTES (IO_PATH_MAX + SC_MICROCODE_REASON_BYTES + 32)
 #define NO_FALLBACK_HOST_ON_A_MACHINE_OF_MANY_ADDRESSES ""
 #define OLD_KEY_FILE "sancho.key"
 #define OLD_CERTIFICATE_FILE "sancho.crt"
@@ -102,11 +101,11 @@ static int make_dir(const char* p) {
   return mkdir(p, 0777) && errno != EEXIST ? -1 : 0;
 }
 
-static void name_this_machine(sc_tls_names* names) {
-  if(g_variant->names_this_machine_instead_or_null != NULL &&
-     g_variant->names_this_machine_instead_or_null(names))
+static void list_the_addresses(sc_machine_addresses* addresses) {
+  if(g_variant->lists_the_addresses_instead_or_null != NULL &&
+     g_variant->lists_the_addresses_instead_or_null(addresses))
     return;
-  addresses_name_this_machine(names);
+  addresses_of_this_machine(addresses);
 }
 
 static uint32_t certificate_day_today(void) {
@@ -157,8 +156,10 @@ static int32_t start_tls(const char* tls_dir) {
     tls_dir, OLD_CERTIFICATE_FILE, &config.old_certificate_pem_length);
   config.old_key_pem_or_null = old_key_pem_or_null;
   config.old_certificate_pem_or_null = old_certificate_pem_or_null;
+  sc_machine_addresses addresses;
+  list_the_addresses(&addresses);
   sc_tls_names names;
-  name_this_machine(&names);
+  sc_machine_names_of(&addresses, &names);
   int32_t started = sc_tls_init(&config, &names);
   forget_the_pem(old_key_pem_or_null);
   forget_the_pem(old_certificate_pem_or_null);
@@ -239,6 +240,7 @@ static int32_t start_the_connection_table(int listening_nonblocking_fd) {
   g_server_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_server, &g_server_config);
+  if(g_is_tls) sc_app_renew_the_handshakes_of(&g_server);
   platform_posix_count_the_connections_of(&g_server);
   return 0;
 }
@@ -289,49 +291,26 @@ static void open_the_microcode_flash(void) {
           g_state_dir, MICROCODE_FLASH_NAME);
 }
 
-static void log_import(const char* path, const char* reason_or_null) {
-  const sc_platform* platform = platform_posix(g_www);
-  char line[IMPORT_LINE_BYTES];
-  if(reason_or_null == NULL) {
-    snprintf(line, sizeof line, "microcode: imported %s", path);
-  } else {
-    snprintf(line, sizeof line, "%s: not imported: %s", path, reason_or_null);
-  }
-  platform->log(platform->context, line);
-}
-
-static void import_read_image(const char* path, const uint8_t* image,
-                              size_t length_bytes) {
-  char reason[SC_MICROCODE_REASON_BYTES];
-  if(sc_microcode_import_if_none_stored(image, length_bytes, reason) != 0) {
-    log_import(path, reason);
-    return;
-  }
-  sync_the_microcode_flash_when_written();
-  log_import(path, NULL);
-}
-
 static void import_microcode_file_if_none_stored(const char* path) {
   if(sc_microcode_is_stored()) return;
   FILE* file = fopen(path, "rb");
   if(file == NULL) {
-    if(errno != ENOENT) log_import(path, strerror(errno));
+    if(errno != ENOENT)
+      sc_app_import_microcode_if_none_stored(path, NULL, 0, strerror(errno));
     return;
   }
   uint8_t* image = malloc(READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE);
   if(image == NULL) {
     fclose(file);
-    log_import(path, "out of memory");
+    sc_app_import_microcode_if_none_stored(path, NULL, 0, "out of memory");
     return;
   }
   size_t length = fread(image, 1, READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE, file);
   bool is_read = ferror(file) == 0;
   fclose(file);
-  if(is_read) {
-    import_read_image(path, image, length);
-  } else {
-    log_import(path, "a read error");
-  }
+  if(sc_app_import_microcode_if_none_stored(path, is_read ? image : NULL,
+                                            length, "a read error") == 0)
+    sync_the_microcode_flash_when_written();
   free(image);
 }
 
@@ -412,10 +391,6 @@ static int32_t start_the_platform(const ftwebd_options* options) {
   return 0;
 }
 
-static void drop_the_handshakes_for_the_new_certificate(void) {
-  sc_server_drop_handshakes(&g_server);
-}
-
 static int32_t make_the_app_config(const ftwebd_options* options) {
   uint32_t random_run_id_for_the_page = 0;
   if(psa_generate_random((uint8_t*)&random_run_id_for_the_page,
@@ -438,8 +413,7 @@ static int32_t make_the_app_config(const ftwebd_options* options) {
   g_microcode_to_import_or_null = options->microcode_or_null;
   g_app.before_the_first_open_or_null =
     import_the_old_stored_file_then_the_given_one;
-  g_app.name_this_machine = name_this_machine;
-  g_app.after_a_new_certificate = drop_the_handshakes_for_the_new_certificate;
+  g_app.list_the_addresses = list_the_addresses;
   if(g_variant->adds_to_the_app_config_or_null != NULL)
     g_variant->adds_to_the_app_config_or_null(&g_app);
   return 0;

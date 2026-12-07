@@ -281,7 +281,7 @@ to themselves. `GET /api/tasks` and `GET /api/focusmap` come chunked
 (rendered a task or a record at a time, never copied whole); the rest carry a
 `Content-Length`. The routes are libsancho's (`sancho/api/sc_api.c`, the
 Pico's too); ftwebd adds the microcode's and, in ftwebd_fake, the
-portal's. ftwebd serves every connection from one poll
+portal's (`sc_fake_portal_extra_route`, the browser's too). ftwebd serves every connection from one poll
 loop in `ftwebd.c` over the app's connection table
 (`sancho/app/sc_server.c`, the Pico's too: 64 slots and 64 waiting here,
 the first byte deciding TLS or plain, 10 s for it and the handshake, an

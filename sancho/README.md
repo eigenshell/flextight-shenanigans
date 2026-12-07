@@ -14,7 +14,7 @@ Sancho runs the scanner. It sends the commands and streams the image back line b
 | `pico/` | the Pico platform (Wi-Fi, USB, flash, the SCSI bus) | RP2350 |
 | `browser/` | the browser platform: a worker's scan server (`ftwebd_browser.wasm`), its connections carried over the page bridge, records in memory, threads as fibers, the WASI runtime | browser (wasm) |
 
-Every platform runs the same `app/`: each starts it with `sc_app_start`, calls `sc_app_poll` from its loop and serves its connections through `sc_server` with `sc_app_conn_config()`. A platform supplies only `sc_platform` (clock, log, records, wake, status numbers), `sc_net` (its sockets, or the browser's page-bridge connections), the names its TLS certificate carries, and its flash and threads.
+Every platform runs the same `app/`: each starts it with `sc_app_start`, calls `sc_app_poll` from its loop and serves its connections through `sc_server` with `sc_app_conn_config()`. A platform supplies only `sc_platform` (clock, log, records, wake, status numbers), `sc_net` (its sockets, or the browser's page-bridge connections), its addresses (`sc_machine_addresses`: a host name and IPv4 addresses; `app/sc_machine_names.c` makes the certificate's names from them), and its flash and threads. It hands the app its TLS server (`sc_app_renew_the_handshakes_of`) and, on Linux, the bytes of a microcode file (`sc_app_import_microcode_if_none_stored`).
 
 ## Checks
 

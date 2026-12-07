@@ -86,18 +86,10 @@ static int32_t start_the_fake_portal(void) {
   return sc_fake_portal_start(&g_fake_portal);
 }
 
-static sc_api_route_result route_the_fake_portals_paths(
-  void* unused_context, const sc_conn_request* request, sc_api_reply* reply) {
-  (void)unused_context;
-  sc_fake_portal_route(request, reply);
-  return SC_API_REPLIED;
+static void list_no_address_a_browser_serves_no_tls(
+  sc_machine_addresses* addresses) {
+  (void)addresses;
 }
-
-static void name_nothing_a_browser_serves_no_tls(sc_tls_names* names) {
-  (void)names;
-}
-
-static void drop_nothing_a_browser_serves_no_tls(void) {}
 
 static int32_t start_the_platform(void) {
   setenv("FTIO_FAKE_DEVS", SCANNER_THE_FAKE_PLAYS,
@@ -134,9 +126,8 @@ static int32_t make_the_app_config(void) {
   g_app.controller_alive_ms = SC_SESSION_ALIVE_MS;
   g_app.data_socket_ping_ms = SC_API_SOCKET_PING_MS;
   g_app.redirect_fallback_host = NO_FALLBACK_HOST_IN_A_BROWSER;
-  g_app.extra_route_or_null = route_the_fake_portals_paths;
-  g_app.name_this_machine = name_nothing_a_browser_serves_no_tls;
-  g_app.after_a_new_certificate = drop_nothing_a_browser_serves_no_tls;
+  g_app.extra_route_or_null = sc_fake_portal_extra_route;
+  g_app.list_the_addresses = list_no_address_a_browser_serves_no_tls;
   return 0;
 }
 

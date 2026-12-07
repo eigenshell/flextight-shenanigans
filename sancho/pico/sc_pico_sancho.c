@@ -16,6 +16,7 @@
 #include "sc_api.h"
 #include "sc_app.h"
 #include "sc_flash.h"
+#include "sc_machine_names.h"
 #include "sc_pico_build_day.h"
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
@@ -91,18 +92,18 @@ static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
 static void ignore_bus_idle(void* context) { (void)context; }
 
-static void name_the_scanner(sc_tls_names* names,
-                             uint32_t station_address_or_zero) {
+static void list_the_scanners_addresses(sc_machine_addresses* addresses,
+                                        uint32_t station_address_or_zero) {
   uint32_t setup_ap_address;
   memcpy(&setup_ap_address, SETUP_AP_ADDRESS, sizeof setup_ap_address);
-  memset(names, 0, sizeof *names);
-  snprintf(names->dns[names->dns_count++], SC_TLS_DNS_NAME_BYTES, "%s",
-           MDNS_HOST ".local");
-  names->ipv4_network_order[names->ipv4_count++] = setup_ap_address;
+  memset(addresses, 0, sizeof *addresses);
+  sc_machine_addresses_set_host_name(addresses,
+                                     MDNS_HOST SC_MACHINE_NAMES_MDNS_SUFFIX);
+  sc_machine_addresses_add_ipv4(addresses, setup_ap_address);
   if(station_address_or_zero != NO_STATION_ADDRESS)
-    names->ipv4_network_order[names->ipv4_count++] = station_address_or_zero;
-  names->ipv4_network_order[names->ipv4_count++] =
-    sc_pico_usb_net_address_network_order();
+    sc_machine_addresses_add_ipv4(addresses, station_address_or_zero);
+  sc_machine_addresses_add_ipv4(addresses,
+                                sc_pico_usb_net_address_network_order());
 }
 
 static int32_t start_tls(void) {
@@ -111,8 +112,10 @@ static int32_t start_tls(void) {
   config.platform = sc_pico_platform();
   config.certificate_day_since_1970 = SC_BUILD_DAY_SINCE_1970;
   config.is_remade_when_the_certificate_day_changes = true;
+  sc_machine_addresses addresses;
+  list_the_scanners_addresses(&addresses, NO_STATION_ADDRESS);
   sc_tls_names names;
-  name_the_scanner(&names, NO_STATION_ADDRESS);
+  sc_machine_names_of(&addresses, &names);
   return sc_tls_init(&config, &names);
 }
 
@@ -122,8 +125,8 @@ static uint32_t station_address_or_zero(void) {
   return ip4_addr_get_u32(netif_ip4_addr(station));
 }
 
-static void name_the_scanner_now(sc_tls_names* names) {
-  name_the_scanner(names, station_address_or_zero());
+static void list_the_scanners_addresses_now(sc_machine_addresses* addresses) {
+  list_the_scanners_addresses(addresses, station_address_or_zero());
 }
 
 static void look_at_station(uint32_t now) {
@@ -214,10 +217,6 @@ static void open_the_scsi_bus(void) {
   io_scsi_pico_start(bus);
 }
 
-static void drop_the_handshakes_for_the_new_certificate(void) {
-  sc_server_drop_handshakes(&g_https);
-}
-
 static void make_the_app_config(void) {
   memset(&g_app, 0, sizeof g_app);
   g_app.platform = sc_pico_platform();
@@ -231,8 +230,7 @@ static void make_the_app_config(void) {
   g_app.controller_alive_ms = SC_SESSION_ALIVE_MS;
   g_app.data_socket_ping_ms = SC_API_SOCKET_PING_MS;
   g_app.redirect_fallback_host = g_station_address_or_empty;
-  g_app.name_this_machine = name_the_scanner_now;
-  g_app.after_a_new_certificate = drop_the_handshakes_for_the_new_certificate;
+  g_app.list_the_addresses = list_the_scanners_addresses_now;
 }
 
 static int32_t start_the_https_server(void) {
@@ -254,6 +252,7 @@ static int32_t start_the_https_server(void) {
   g_https_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_https, &g_https_config);
+  sc_app_renew_the_handshakes_of(&g_https);
   return sc_pico_net_tcp_listen(&g_https_tcp, HTTPS_PORT, HTTPS_WAITING,
                                 g_https_connections, HTTPS_CONNECTIONS);
 }

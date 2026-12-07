@@ -232,7 +232,7 @@ API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
 	app/test/test_app_microcode app/test/test_app app/test/test_tls \
-	app/test/test_server
+	app/test/test_server app/test/test_machine_names
 APP_PORTAL_TESTS = app/test/test_portal app/test/test_fake_portal
 SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
 SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
@@ -381,6 +381,7 @@ test: $(TESTS) test-setup contract fuzz-replay
 	rm -f $(APP_COMMAND_LOG)
 	./app/test/test_tls
 	./app/test/test_server
+	./app/test/test_machine_names
 	./app/test/test_portal
 	./app/test/test_fake_portal
 	./browser/test/test_net_browser

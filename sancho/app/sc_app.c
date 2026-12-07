@@ -62,6 +62,7 @@ static sc_conn_config g_conn;
 static sc_microcode_config g_microcode;
 static sc_scanner_config g_scanner;
 static poll_state g_poll;
+static sc_server* g_tls_server_or_null;
 
 static void log_line(const char* format, ...) {
   const sc_platform* platform = g_config->platform;
@@ -461,13 +462,40 @@ static uint32_t look_at_the_names_when_due(uint32_t now_ms) {
   if(since_ms < g_poll.names_look_period_ms)
     return g_poll.names_look_period_ms - since_ms;
   g_poll.names_looked_ms = now_ms;
+  sc_machine_addresses addresses;
+  memset(&addresses, 0, sizeof addresses);
+  g_config->list_the_addresses(&addresses);
   sc_tls_names names;
-  memset(&names, 0, sizeof names);
-  g_config->name_this_machine(&names);
+  sc_machine_names_of(&addresses, &names);
   sc_tls_recertified outcome = sc_tls_recertify_if_the_names_changed(&names);
-  if(outcome == SC_TLS_CERTIFICATE_REMADE) g_config->after_a_new_certificate();
+  if(outcome == SC_TLS_CERTIFICATE_REMADE && g_tls_server_or_null != NULL)
+    sc_server_drop_handshakes(g_tls_server_or_null);
   g_poll.names_look_period_ms = names_look_period_after(outcome);
   return g_poll.names_look_period_ms;
+}
+
+void sc_app_renew_the_handshakes_of(sc_server* tls_server) {
+  g_tls_server_or_null = tls_server;
+}
+
+int32_t sc_app_import_microcode_if_none_stored(
+  const char* source, const uint8_t* image_or_null, size_t length_bytes,
+  const char* unread_reason_or_null) {
+  if(sc_microcode_is_stored()) return 0;
+  if(image_or_null == NULL) {
+    log_line(
+      "%s: not imported: %s", source,
+      unread_reason_or_null != NULL ? unread_reason_or_null : "not read");
+    return -1;
+  }
+  char reason[SC_MICROCODE_REASON_BYTES];
+  if(sc_microcode_import_if_none_stored(image_or_null, length_bytes, reason) !=
+     0) {
+    log_line("%s: not imported: %s", source, reason);
+    return -1;
+  }
+  log_line("microcode: imported %s", source);
+  return 0;
 }
 
 static uint32_t sooner_ms(uint32_t first_ms, uint32_t second_ms) {

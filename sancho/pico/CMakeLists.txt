@@ -131,6 +131,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/app/sc_app.c
   ${SANCHO_DIR}/app/sc_tls.c
   ${SANCHO_DIR}/app/sc_server.c
+  ${SANCHO_DIR}/app/sc_machine_names.c
   ${SANCHO_DIR}/app/sc_portal.c
 )
 set(LIBFT_DIR "${SANCHO_DIR}/../libft")
