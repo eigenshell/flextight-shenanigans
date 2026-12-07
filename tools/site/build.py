@@ -85,8 +85,10 @@ FILM = os.path.join(SITE, "film.json")
 def write_film(out):
     with open(FILM, encoding="utf-8") as data:
         film = json.load(data)
-    with open(os.path.join(out, "scanner", "film.json"), "w", encoding="utf-8") as written:
-        json.dump(film, written)
+    for folder in ("scanner", "playground"):
+        os.makedirs(os.path.join(out, folder), exist_ok=True)
+        with open(os.path.join(out, folder, "film.json"), "w", encoding="utf-8") as written:
+            json.dump(film, written)
     return bool(film.get("frames"))
 
 
