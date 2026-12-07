@@ -2,6 +2,7 @@
 #ifndef QX_FLAT_H
 #define QX_FLAT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -31,5 +32,10 @@ int32_t qx_flat_add_defects(qx_flat* flat, const ft_defects* defects_or_null,
                             ft_err* error_or_null);
 
 void qx_flat_free(qx_flat* flat);
+
+bool qx_flat_has_noise_profile(const uint16_t* calibration,
+                               size_t calibration_lines,
+                               int64_t pixels_per_line,
+                               double variance_slope_offset_rgb[6]);
 
 #endif

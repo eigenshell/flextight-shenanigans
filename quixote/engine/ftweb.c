@@ -49,17 +49,20 @@
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
 #include "ft_version.h"
+#include "qx_box_average.h"
 #include "qx_dust_model.h"
 #include "qx_dust_plan.h"
 #include "qx_fields.h"
 #include "qx_flat.h"
 #include "qx_focus.h"
+#include "qx_frame_print.h"
 #include "qx_job_text.h"
 #include "qx_keymap.h"
 #include "qx_library.h"
 #include "qx_library_view.h"
 #include "qx_meta.h"
 #include "qx_out.h"
+#include "qx_output.h"
 #include "qx_plan.h"
 #include "qx_queue.h"
 #include "qx_scan.h"
@@ -79,7 +82,6 @@
 
 #define MM_PER_INCH 25.4
 #define DNG_SAMPLE_FULL_SCALE 65535.0f
-#define DNG_DATE_TIME_BYTES sizeof "YYYY:MM:DD HH:MM:SS"
 #define RAW_BYTES_PER_PIXEL 6
 #define PLANNER_DEFAULT_PPI 2000
 #define PAGE_PLANS_EVERY_FRAME_AT_STRIP_PPI true
@@ -88,53 +90,6 @@
 #define MATCH_MIN_AREA_FRACTION 0.5
 #define MIN_CUT_SIDE_PIXELS 8
 #define SAME_WINDOW_MM 6e-4
-
-typedef struct {
-  long dng_rows;
-  int dng_columns, box_columns, add_dng_rows_to_boxes;
-  int* box_column_of;
-  int* dng_columns_per_box;
-  ft_image image;
-  double* row_sums;
-  int box_row;
-  long dng_rows_summed, dng_rows_in;
-} box_average;
-
-typedef struct {
-  int frame;
-  int rgb_row_offset_lines;
-  qx_flat flat;
-  long first_row, row_count;
-  int first_column, column_count;
-  long raw_lines_seen;
-  long rows_printed;
-  float *flat_line, *line_ring, *row;
-  unsigned char* row_bytes;
-  ft_emulsion emulsion_as_begun;
-  ft_finish_parameters finish_as_begun;
-  const ft_emulsion* emulsion;
-  ft_recipe recipe;
-  ft_print_render* print_render;
-  ft_jpeg_stream* jpeg_stream;
-  char text[FT_SHARE_TEXT_BYTES];
-  int thumb_width, thumb_height;
-  double* thumb_row_sums;
-  long thumb_frame_rows_summed;
-  int* frame_columns_per_thumb_column;
-  float* thumb_row_average;
-  unsigned char* thumb_row_bytes;
-  ft_jpeg_stream* thumb_jpeg_stream;
-  unsigned char* thumb_file;
-  size_t thumb_file_length, thumb_file_capacity;
-  int has_noise_profile;
-  double noise_profile[6];
-  ft_look_detail noise_reduction;
-  ft_nr_stream noise_stream;
-  void* noise_stream_memory;
-  box_average* balance_boxes;
-  double render_ppi;
-  int render_thumb_long_edge;
-} frame_jpeg;
 
 typedef struct balance_key {
   const ft_emulsion* emulsion;
@@ -155,8 +110,8 @@ typedef struct {
   uint16_t dng_orientation;
   long dng_rows_read;
   int dng_columns, look_width, look_height;
-  box_average copy[COPY_COUNT];
-  box_average balance_boxes;
+  qx_box_average copy[COPY_COUNT];
+  qx_box_average balance_boxes;
   balance_key balance_measured_for;
   ft_print_roll balance_roll;
   ft_print_frame balance_frame;
@@ -164,19 +119,6 @@ typedef struct {
   int resized_long_edge[COPY_COUNT];
 } editor_look;
 
-typedef struct {
-  int frame;
-  ft_flatfield flatfield;
-  void* flatfield_core;
-  void* flatfield_ring;
-  ft_dng_stream dng;
-  long first_row, first_column, row_count, column_count;
-  long aligned_rows_out, rows_out;
-  ft_sha256_state digest_of_bytes_out;
-  uint64_t bytes_out;
-} frame_dng;
-
-static void dng_free(frame_dng* d);
 static void look_free(editor_look* l);
 
 typedef struct {
@@ -233,19 +175,14 @@ struct ftw {
   ft_print_frame strip_frame;
   strip_proxy proxy;
   qx_focus focus;
-  frame_jpeg* frame_jpegs[FT_MAX_FRAMES_PER_STRIP];
   ft_output* jpeg_output;
-  frame_dng* frame_dngs[FT_MAX_FRAMES_PER_STRIP];
-  frame_jpeg* render;
+  qx_output output;
   struct {
     int frame;
     ft_look_detail detail;
   } frame_details[FT_MAX_FRAMES_PER_STRIP];
   int frame_detail_count;
   editor_look* look;
-  ft_sha256_state file_digest;
-  uint64_t file_digest_bytes;
-  int is_digesting;
   qx_out out;
   char* fields_json;
   char text[FT_SHARE_TEXT_BYTES];
@@ -256,16 +193,13 @@ static const char* const* const TYPES = ft_frame_type_words;
 
 static void stream_free(ftw* w);
 static void proxy_free(strip_proxy* p);
-static void jpeg_free(frame_jpeg* j);
-static void box_free(box_average* b);
+static int status_or_fail(ftw* w, int32_t status, const ft_err* error);
 static int recut_stream_frame(ftw* w, int frame, ft_err* e);
 static void replan_with_the_plans_sizes(ftw* w);
 static void keep_only_the_base(ft_job* j);
 static int recut_edited(ftw* w, int frame, ft_err* e);
 static void drop_preview_frame(ftw* w, int frame);
 static int refuse_open_preview(ftw* w);
-static int has_cal_noise_profile(const unsigned short* cal, size_t lines,
-                                 long px, double profile[6]);
 static ft_look_detail frame_detail_or_share_default(const ftw* w, int frame);
 
 static int fail(ftw* w, const char* msg) {
@@ -335,15 +269,12 @@ static void preview_free(ftw* w) {
 }
 
 void ftw_free(ftw* w) {
-  int i;
   if(!w) return;
   preview_free(w);
   stream_free(w);
   qx_focus_free(&w->focus);
   qx_flat_free(&w->live_bar_flat);
-  for(i = 0; i < FT_MAX_FRAMES_PER_STRIP; i++) jpeg_free(w->frame_jpegs[i]);
-  for(i = 0; i < FT_MAX_FRAMES_PER_STRIP; i++) dng_free(w->frame_dngs[i]);
-  jpeg_free(w->render);
+  qx_output_free(&w->output);
   look_free(w->look);
   proxy_free(&w->proxy);
   ft_free_output(w->jpeg_output);
@@ -1507,11 +1438,34 @@ static int compile_jpeg_output_once(ftw* w) {
   return 0;
 }
 
-static int out_print_rgba(ftw* w, const ft_emulsion* em,
-                          const ft_print_roll* roll,
-                          const ft_print_frame* frame, ft_cmyd clicks,
+static int32_t clockwise_degrees_of(const ftw* w, int frame) {
+  if(frame == WHOLE_WINDOW_FRAME || !w->has_print) return 0;
+  return ft_get_print_clockwise_degrees(&w->print_file, frame);
+}
+
+static int frame_print_of(ftw* w, int frame, qx_frame_print* print) {
+  const ft_emulsion* em = choose_print_emulsion(w);
+  if(!em) return -1;
+  qx_frame_print_init(
+    print, em,
+    em->print_parameters == &w->print_finish ? &w->print_finish : NULL,
+    ft_get_print_clicks(&w->print_file, frame), clockwise_degrees_of(w, frame),
+    frame_detail_or_share_default(w, frame));
+  return 0;
+}
+
+static int whole_strip_print_of(ftw* w, qx_frame_print* print) {
+  static const ft_cmyd no_clicks;
+  if(frame_print_of(w, WHOLE_WINDOW_FRAME, print)) return -1;
+  print->clicks = no_clicks;
+  print->clockwise_degrees = 0;
+  return 0;
+}
+
+static int out_print_rgba(ftw* w, qx_frame_print* print,
                           const ft_image* transmittance, int turn_degrees,
                           int* width_out, int* height_out) {
+  const ft_emulsion* em = qx_frame_print_emulsion(print);
   ft_print_render* pr;
   ft_print_auto a;
   ft_recipe r;
@@ -1520,7 +1474,8 @@ static int out_print_rgba(ftw* w, const ft_emulsion* em,
   size_t npx;
   int y, rw, rh;
   if(compile_jpeg_output_once(w)) return -1;
-  if(ft_make_print_recipe(em, roll, frame, clicks, &r, &a, NULL, &e))
+  if(ft_make_print_recipe(em, &print->balance_roll, &print->balance_frame,
+                          print->clicks, &r, &a, NULL, &e))
     return fail_e(w, &e);
   pr = ft_new_print_render();
   if(!pr) return fail(w, "out of memory");
@@ -1696,9 +1651,10 @@ static int measure_preview_frame_balance_once(ftw* w, const ft_emulsion* em,
   return 0;
 }
 
-static const ft_image* choose_preview_pixels(ftw* w, preview_frame* p) {
+static const ft_image* choose_preview_pixels(ftw* w, preview_frame* p,
+                                             const ft_look_detail* detail) {
   const ft_image* src = p->dust_removed.pixels ? &p->dust_removed : &p->image;
-  ft_look_detail d = frame_detail_or_share_default(w, p->frame);
+  ft_look_detail d = *detail;
   size_t count = (size_t)src->width * src->height * 3, scratch_bytes;
   ft_image reduced;
   void* scratch;
@@ -1729,7 +1685,7 @@ static const ft_image* choose_preview_pixels(ftw* w, preview_frame* p) {
 }
 
 int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
-  const ft_emulsion* em;
+  qx_frame_print print;
   const ft_image* src;
   ft_image d;
   int i, rc;
@@ -1738,16 +1694,15 @@ int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
   if(i == w->preview_frame_count)
     return fail(w, "no such frame in the preview");
   if(long_edge < 16) return fail(w, "display: too small");
-  if(!(em = choose_print_emulsion(w)) ||
-     measure_preview_frame_balance_once(w, em, i) ||
-     !(src = choose_preview_pixels(w, &w->preview_frames[i])) ||
+  if(frame_print_of(w, frame, &print) ||
+     measure_preview_frame_balance_once(w, qx_frame_print_emulsion(&print),
+                                        i) ||
+     !(src = choose_preview_pixels(w, &w->preview_frames[i], &print.detail)) ||
      resize_to_long_edge_never_up(w, src, long_edge, &d))
     return -1;
-  rc = out_print_rgba(w, em, &w->preview_frames[i].balance_roll,
-                      &w->preview_frames[i].balance_frame,
-                      ft_get_print_clicks(&w->print_file, frame), &d,
-                      ft_get_print_clockwise_degrees(&w->print_file, frame), pw,
-                      ph);
+  qx_frame_print_set_balance(&print, &w->preview_frames[i].balance_roll,
+                             &w->preview_frames[i].balance_frame);
+  rc = out_print_rgba(w, &print, &d, print.clockwise_degrees, pw, ph);
   ft_free_image(&d);
   return rc;
 }
@@ -1947,172 +1902,24 @@ static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
 }
 
 int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
-  static const ft_cmyd none;
-  const ft_emulsion* em;
+  qx_frame_print print;
   ft_image strip, d;
   int rc;
   if(w->stream == NO_STREAM || w->stream_row_count < 1)
     return fail(w, "strip: no preview rows");
   if(long_edge < 16) return fail(w, "display: too small");
-  if(!(em = choose_print_emulsion(w)) || measure_strip_balance(w, em))
+  if(whole_strip_print_of(w, &print) ||
+     measure_strip_balance(w, qx_frame_print_emulsion(&print)))
     return -1;
   ft_init_image(&strip);
   strip.width = (uint32_t)w->stream_pixels_per_line;
   strip.height = (uint32_t)w->stream_row_count;
   strip.pixels = w->stream_rows;
   if(resize_to_long_edge_never_up(w, &strip, long_edge, &d)) return -1;
-  rc =
-    out_print_rgba(w, em, &w->strip_roll, &w->strip_frame, none, &d, 0, pw, ph);
+  qx_frame_print_set_balance(&print, &w->strip_roll, &w->strip_frame);
+  rc = out_print_rgba(w, &print, &d, 0, pw, ph);
   ft_free_image(&d);
   return rc ? rc : (int)w->stream_row_count;
-}
-
-static void jpeg_free(frame_jpeg* j) {
-  if(!j) return;
-  qx_flat_free(&j->flat);
-  free(j->flat_line);
-  free(j->line_ring);
-  free(j->row);
-  free(j->row_bytes);
-  ft_free_print_render(j->print_render);
-  ft_free_jpeg_stream(j->jpeg_stream);
-  free(j->thumb_row_sums);
-  free(j->frame_columns_per_thumb_column);
-  free(j->thumb_row_average);
-  free(j->thumb_row_bytes);
-  ft_free_jpeg_stream(j->thumb_jpeg_stream);
-  free(j->thumb_file);
-  free(j->noise_stream_memory);
-  if(j->balance_boxes) box_free(j->balance_boxes);
-  free(j->balance_boxes);
-  free(j);
-}
-
-static int has_cal_noise_profile(const unsigned short* cal, size_t lines,
-                                 long px, double profile[6]) {
-  ft_err e;
-  return ft_measure_noise_profile((const uint16_t*)cal, (uint32_t)lines,
-                                  (uint32_t)px, profile, &e) != FT_NOISE_NONE;
-}
-
-static int32_t jpeg_sink_to_out(void* context, const uint8_t* bytes,
-                                size_t length) {
-  ftw* w = context;
-  if(out_room(w, length)) return -1;
-  memcpy(w->out.bytes + w->out.length, bytes, length);
-  qx_out_set_length(&w->out, w->out.length + length);
-  return 0;
-}
-
-static int32_t thumb_sink_to_file(void* context, const uint8_t* bytes,
-                                  size_t length) {
-  frame_jpeg* j = context;
-  if(j->thumb_file_length + length > j->thumb_file_capacity) {
-    size_t capacity = j->thumb_file_capacity ? j->thumb_file_capacity : 16384;
-    unsigned char* grown;
-    while(capacity < j->thumb_file_length + length) capacity *= 2;
-    grown = realloc(j->thumb_file, capacity);
-    if(!grown) return -1;
-    j->thumb_file = grown;
-    j->thumb_file_capacity = capacity;
-  }
-  memcpy(j->thumb_file + j->thumb_file_length, bytes, length);
-  j->thumb_file_length += length;
-  return 0;
-}
-
-static int64_t thumb_column_of(const frame_jpeg* j, int64_t frame_column) {
-  return frame_column * j->thumb_width / j->column_count;
-}
-
-static int thumb_begin(ftw* w, frame_jpeg* j, int long_edge,
-                       const ft_jpeg_settings* frame_settings) {
-  ft_jpeg_settings set = *frame_settings;
-  uint32_t width = (uint32_t)j->column_count, height = (uint32_t)j->row_count;
-  long long_side =
-    j->column_count > j->row_count ? (long)j->column_count : j->row_count;
-  ft_err e;
-  int c;
-  if(long_edge < long_side)
-    ft_get_resized_size((uint32_t)j->column_count, (uint32_t)j->row_count,
-                        (double)long_edge / long_side, &width, &height);
-  j->thumb_width = (int)width;
-  j->thumb_height = (int)height;
-  j->thumb_row_sums = calloc((size_t)width * 3, sizeof *j->thumb_row_sums);
-  j->frame_columns_per_thumb_column =
-    calloc(width, sizeof *j->frame_columns_per_thumb_column);
-  j->thumb_row_average =
-    malloc((size_t)width * 3 * sizeof *j->thumb_row_average);
-  j->thumb_row_bytes = malloc((size_t)width * 3);
-  if(!j->thumb_row_sums ||
-     !j->frame_columns_per_thumb_column ||
-     !j->thumb_row_average ||
-     !j->thumb_row_bytes)
-    return fail(w, "out of memory");
-  for(c = 0; c < j->column_count; c++)
-    j->frame_columns_per_thumb_column[thumb_column_of(j, c)]++;
-  set.comment = NULL;
-  set.ppi = frame_settings->ppi * j->thumb_width / j->column_count;
-  if(ft_begin_jpeg_stream(width, height, &set, thumb_sink_to_file, j,
-                          &j->thumb_jpeg_stream, &e))
-    return fail_e(w, &e);
-  return 0;
-}
-
-static int thumb_add(ftw* w, frame_jpeg* j, long frame_row) {
-  long thumb_row = (long)((int64_t)frame_row * j->thumb_height / j->row_count);
-  long next_frame_row_thumb_row =
-    (long)((int64_t)(frame_row + 1) * j->thumb_height / j->row_count);
-  size_t n = (size_t)j->thumb_width * 3, c, k;
-  ft_err e;
-  for(c = 0; c < (size_t)j->column_count; c++) {
-    size_t column = (size_t)thumb_column_of(j, (int64_t)c);
-    for(k = 0; k < 3; k++)
-      j->thumb_row_sums[column * 3 + k] += j->row[c * 3 + k];
-  }
-  j->thumb_frame_rows_summed++;
-  if(frame_row + 1 < j->row_count && next_frame_row_thumb_row == thumb_row)
-    return 0;
-  for(c = 0; c < n; c++) {
-    double count = (double)j->thumb_frame_rows_summed *
-                   j->frame_columns_per_thumb_column[c / 3];
-    j->thumb_row_average[c] = (float)(j->thumb_row_sums[c] / count);
-    j->thumb_row_sums[c] = 0;
-  }
-  j->thumb_frame_rows_summed = 0;
-  ft_apply_output(w->jpeg_output, j->thumb_row_average, j->thumb_row_average,
-                  (size_t)j->thumb_width);
-  ft_quantise_output8(j->thumb_row_average, j->thumb_row_bytes,
-                      (size_t)j->thumb_width,
-                      (size_t)thumb_row * (size_t)j->thumb_width);
-  if(ft_push_jpeg_rows(j->thumb_jpeg_stream, j->thumb_row_bytes, 1, &e))
-    return fail_e(w, &e);
-  return 0;
-}
-
-static const int EXIF_ORIENTATION_MATRICES[9][4] = {
-  {1, 0, 0, 1}, {1, 0, 0, 1},  {-1, 0, 0, 1},  {-1, 0, 0, -1}, {1, 0, 0, -1},
-  {0, 1, 1, 0}, {0, -1, 1, 0}, {0, -1, -1, 0}, {0, 1, -1, 0}};
-
-static uint32_t exif_orientation_after_turn(uint16_t stored, int degrees) {
-  static const int TURNS_CLOCKWISE[4][4] = {
-    {1, 0, 0, 1}, {0, -1, 1, 0}, {-1, 0, 0, -1}, {0, 1, -1, 0}};
-  const int* t = TURNS_CLOCKWISE[((degrees / 90) % 4 + 4) % 4];
-  const int* s =
-    EXIF_ORIENTATION_MATRICES[stored >= 1 && stored <= 8 ? stored : 1];
-  int turned[4] = {t[0] * s[0] + t[1] * s[2], t[0] * s[1] + t[1] * s[3],
-                   t[2] * s[0] + t[3] * s[2], t[2] * s[1] + t[3] * s[3]};
-  uint32_t orientation;
-  for(orientation = 1; orientation <= 8; orientation++)
-    if(memcmp(EXIF_ORIENTATION_MATRICES[orientation], turned, sizeof turned) ==
-       0)
-      return orientation;
-  return 1;
-}
-
-static uint32_t exif_orientation_for_turn(int degrees) {
-  return exif_orientation_after_turn(
-    FT_DNG_STREAM_ORIENTATION_ROWS_ARE_SCAN_LINES, degrees);
 }
 
 static ft_look_detail frame_detail_or_share_default(const ftw* w, int frame) {
@@ -2120,10 +1927,6 @@ static ft_look_detail frame_detail_or_share_default(const ftw* w, int frame) {
   for(i = 0; i < w->frame_detail_count; i++)
     if(w->frame_details[i].frame == frame) return w->frame_details[i].detail;
   return ft_share_detail;
-}
-
-static int is_noise_reduction_on(const frame_jpeg* j) {
-  return j->has_noise_profile && j->noise_reduction.nr_sensor_sigmas > 0;
 }
 
 int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma) {
@@ -2148,696 +1951,132 @@ int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma) {
   return 0;
 }
 
-static int open_frame_jpeg(ftw* w, frame_jpeg* j, const ft_emulsion* em,
-                           const ft_print_roll* roll, const ft_print_frame* fr,
-                           double ppi, int thumb_long_edge) {
-  static const ft_look_detail no_detail;
-  ft_jpeg_settings set;
-  ft_print_auto automatic;
-  ft_cmyd clicks;
-  unsigned char* icc;
-  ft_err e;
-  int rot, len, rc = 0;
-  j->emulsion_as_begun = *em;
-  if(em->print_parameters == &w->print_finish) {
-    j->finish_as_begun = w->print_finish;
-    j->emulsion_as_begun.print_parameters = &j->finish_as_begun;
-  }
-  j->emulsion = &j->emulsion_as_begun;
-  j->noise_reduction = frame_detail_or_share_default(w, j->frame);
-  j->row = malloc((size_t)j->column_count * 3 * sizeof *j->row);
-  j->row_bytes = malloc((size_t)j->column_count * 3);
-  icc = malloc(FT_ICC_MAX_BYTES);
-  if(!j->row || !j->row_bytes || !icc) {
-    free(icc);
-    return fail(w, "out of memory");
-  }
-  clicks = ft_get_print_clicks(&w->print_file, j->frame);
-  rot = ft_get_print_clockwise_degrees(&w->print_file, j->frame);
-  if(ft_make_print_recipe(em, roll, fr, clicks, &j->recipe, &automatic, NULL,
-                          &e))
-    rc = fail_e(w, &e);
-  if(!rc) {
-    len = ft_format_share_print_text(
-      j->text, sizeof j->text, em, j->frame, clicks, &automatic, &j->recipe,
-      is_noise_reduction_on(j) ? &j->noise_reduction : &no_detail);
-    if(rot && len >= 0 && len < (int)sizeof j->text)
-      len += snprintf(j->text + len, sizeof j->text - (size_t)len,
-                      "rotate=%d\n", rot);
-    if(len < 0 || len >= (int)sizeof j->text)
-      rc = fail(w, "print text too long");
-  }
-  if(!rc) {
-    ft_init_jpeg_settings(&set);
-    set.ppi = ppi;
-    set.icc_profile = icc;
-    set.icc_profile_length =
-      ft_build_icc_profile(FT_SPACE_SRGB, icc, FT_ICC_MAX_BYTES);
-    set.comment = j->text;
-    set.orientation = exif_orientation_for_turn(rot);
-    qx_out_clear(&w->out);
-    if(ft_begin_jpeg_stream((uint32_t)j->column_count, (uint32_t)j->row_count,
-                            &set, jpeg_sink_to_out, w, &j->jpeg_stream, &e))
-      rc = fail_e(w, &e);
-  }
-  if(!rc && thumb_long_edge > 0) rc = thumb_begin(w, j, thumb_long_edge, &set);
-  free(icc);
-  return rc;
-}
-
 int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                    const char* faul, size_t faul_n, const char* meta,
                    size_t meta_n, const char* defects, size_t defects_n,
                    int thumb_long_edge) {
-  static ft_share_metadata m;
-  static ft_defects dfx;
-  const ft_emulsion* em;
-  int64_t box[FT_SHARE_BOX_COUNT];
-  frame_jpeg* j;
-  ft_err e;
-  int slot, pv, rc;
-  size_t row;
-
-  if(!(em = choose_print_emulsion(w))) return -1;
-  if(thumb_long_edge < 0) return fail(w, "jpeg: a thumb's long edge is >= 0");
+  qx_output_window window = {cal, cal_n, faul, faul_n, meta, meta_n};
+  qx_frame_print print;
+  ft_err error = {""};
+  int pv;
+  if(frame_print_of(w, frame, &print)) return -1;
   for(pv = 0;
       pv < w->preview_frame_count && w->preview_frames[pv].frame != frame;
       pv++);
   if(pv == w->preview_frame_count)
     return fail(w, "jpeg: the frame is not in the preview (its balance)");
-  if(measure_preview_frame_balance_once(w, em, pv)) return -1;
-  if(ft_parse_share_metadata(meta, meta_n, &m, &e)) return fail_e(w, &e);
-  if(defects && ft_parse_defects(defects, defects_n, &dfx, &e))
-    return fail_e(w, &e);
-  if(ft_locate_share_frame(&m, (uint32_t)frame, box, &e)) return fail_e(w, &e);
-  row = (size_t)m.pixels_per_line * RAW_BYTES_PER_PIXEL;
-  if(!cal || cal_n % row || !(cal_n / row))
-    return fail(w, "jpeg: no calibration of whole lines");
-  for(slot = 0; slot < FT_MAX_FRAMES_PER_STRIP; slot++) {
-    if(w->frame_jpegs[slot] && w->frame_jpegs[slot]->frame == frame)
-      return fail(w, "jpeg: that frame is open already");
-  }
-  for(slot = 0; slot < FT_MAX_FRAMES_PER_STRIP && w->frame_jpegs[slot]; slot++);
-  if(slot == FT_MAX_FRAMES_PER_STRIP)
-    return fail(w, "jpeg: too many frames open");
-  if(compile_jpeg_output_once(w)) return -1;
-  j = calloc(1, sizeof *j);
-  if(!j) return fail(w, "out of memory");
-  j->frame = frame;
-  j->flat.pixels_per_line = m.pixels_per_line;
-  j->flat.first_pixel = (long)m.first_output_pixel_across;
-  j->flat.bin = m.bin;
-  j->rgb_row_offset_lines = FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / m.bin;
-  j->first_row = (long)box[FT_SHARE_BOX_FIRST_ALIGNED_ROW];
-  j->row_count = (long)box[FT_SHARE_BOX_ROWS];
-  j->first_column = (int)box[FT_SHARE_BOX_FIRST_COLUMN];
-  j->column_count = (int)box[FT_SHARE_BOX_COLUMNS];
-  j->flat_line =
-    malloc((size_t)j->flat.pixels_per_line * 3 * sizeof *j->flat_line);
-  j->line_ring = malloc((size_t)(2 * j->rgb_row_offset_lines + 1) *
-                        j->column_count *
-                        3 *
-                        sizeof *j->line_ring);
-  if(!j->flat_line || !j->line_ring) {
-    jpeg_free(j);
-    return fail(w, "out of memory");
-  }
-  rc = flat_begin(w, &j->flat, cal, cal_n / row, faul, faul ? faul_n : 0);
-  if(!rc && qx_flat_add_defects(&j->flat, defects ? &dfx : NULL, NULL))
-    rc = fail(w, "jpeg: too many faulty pixels in a channel");
-  j->has_noise_profile = has_cal_noise_profile(
-    cal, cal_n / row, (long)m.pixels_per_line, j->noise_profile);
-  if(!rc)
-    rc = open_frame_jpeg(w, j, em, &w->preview_frames[pv].balance_roll,
-                         &w->preview_frames[pv].balance_frame, m.ppi,
-                         thumb_long_edge);
-  if(rc) {
-    jpeg_free(j);
+  if(measure_preview_frame_balance_once(w, qx_frame_print_emulsion(&print), pv))
     return -1;
-  }
-  w->frame_jpegs[slot] = j;
-  return slot + 1;
-}
-
-static frame_jpeg* jpeg_at(ftw* w, int handle) {
-  if(handle < 1 ||
-     handle > FT_MAX_FRAMES_PER_STRIP ||
-     !w->frame_jpegs[handle - 1]) {
-    fail(w, "jpeg: no such handle");
-    return NULL;
-  }
-  return w->frame_jpegs[handle - 1];
-}
-
-static int print_row_into_jpeg(ftw* w, frame_jpeg* j) {
-  ft_err e;
-  if(!j->print_render) {
-    j->print_render = ft_new_print_render();
-    if(!j->print_render) return fail(w, "out of memory");
-    if(ft_compile_print(j->emulsion, &j->recipe, j->print_render, &e))
-      return fail_e(w, &e);
-  }
-  ft_apply_print(j->print_render, j->row, j->row, (size_t)j->column_count);
-  if(j->thumb_jpeg_stream && thumb_add(w, j, j->rows_printed)) return -1;
-  ft_apply_output(w->jpeg_output, j->row, j->row, (size_t)j->column_count);
-  ft_quantise_output8(j->row, j->row_bytes, (size_t)j->column_count,
-                      (size_t)j->rows_printed * (size_t)j->column_count);
-  if(ft_push_jpeg_rows(j->jpeg_stream, j->row_bytes, 1, &e))
-    return fail_e(w, &e);
-  j->rows_printed++;
-  if(j->rows_printed == j->row_count) {
-    ft_free_print_render(j->print_render);
-    j->print_render = NULL;
-  }
-  return 0;
-}
-
-typedef struct noise_reduced_row_target {
-  ftw* w;
-  frame_jpeg* j;
-  int is_failed;
-} noise_reduced_row_target;
-
-static int32_t print_reduced(void* context, const float* row) {
-  noise_reduced_row_target* t = context;
-  memcpy(t->j->row, row, (size_t)t->j->column_count * 3 * sizeof *t->j->row);
-  if(print_row_into_jpeg(t->w, t->j) == 0) return 0;
-  t->is_failed = 1;
-  return -1;
-}
-
-static int reduce_then_print_row(ftw* w, frame_jpeg* j) {
-  noise_reduced_row_target t = {w, j, 0};
-  if(!is_noise_reduction_on(j)) return print_row_into_jpeg(w, j);
-  if(!j->noise_stream_memory) {
-    j->noise_stream_memory =
-      malloc(ft_get_nr_stream_bytes((uint32_t)j->column_count));
-    if(!j->noise_stream_memory) return fail(w, "out of memory");
-    ft_begin_nr_stream(&j->noise_stream, (uint32_t)j->column_count,
-                       (uint32_t)j->row_count, j->noise_profile,
-                       j->noise_reduction.nr_sensor_sigmas,
-                       j->noise_reduction.nr_sensor_sigmas *
-                         j->noise_reduction.nr_chroma_times_sensor,
-                       j->noise_stream_memory);
-  }
-  if(ft_push_nr_stream_row(&j->noise_stream, j->row, print_reduced, &t))
-    return t.is_failed ? -1 : fail(w, "noise reduction: a row past the frame");
-  if(j->rows_printed == j->row_count) {
-    free(j->noise_stream_memory);
-    j->noise_stream_memory = NULL;
-  }
-  return 0;
-}
-
-static int print_aligned_row(ftw* w, frame_jpeg* j, long aligned_row) {
-  size_t s = (size_t)(2 * j->rgb_row_offset_lines + 1),
-         n = (size_t)j->column_count * 3, c;
-  const float* red =
-    j->line_ring +
-    (size_t)((aligned_row + 2 * j->rgb_row_offset_lines) % (long)s) * n;
-  const float* green =
-    j->line_ring +
-    (size_t)((aligned_row + j->rgb_row_offset_lines) % (long)s) * n;
-  const float* blue = j->line_ring + (size_t)(aligned_row % (long)s) * n;
-  for(c = 0; c < n; c += 3) {
-    j->row[c] = red[c];
-    j->row[c + 1] = green[c + 1];
-    j->row[c + 2] = blue[c + 2];
-  }
-  return reduce_then_print_row(w, j);
+  qx_frame_print_set_balance(&print, &w->preview_frames[pv].balance_roll,
+                             &w->preview_frames[pv].balance_frame);
+  if(compile_jpeg_output_once(w)) return -1;
+  return status_or_fail(
+    w,
+    qx_output_jpeg_begin(&w->output, frame, &window, defects, defects_n, &print,
+                         w->jpeg_output, thumb_long_edge, &w->out, &error),
+    &error);
 }
 
 int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
-  frame_jpeg* j = jpeg_at(w, handle);
-  size_t row, lines, i;
-  if(!j) return -1;
-  row = (size_t)j->flat.pixels_per_line * 3;
-  if(n % (row * 2)) return fail(w, "jpeg: not whole lines");
-  lines = n / (row * 2);
-  qx_out_clear(&w->out);
-  for(i = 0; i < lines && j->rows_printed < j->row_count; i++) {
-    long l = j->raw_lines_seen++, a = l - 2 * j->rgb_row_offset_lines;
-    if(l < j->first_row) continue;
-    if(qx_flat_flatten_lines(&j->flat, raw + i * row, 1, j->flat_line))
-      return fail(w, "out of memory");
-    memcpy(j->line_ring + (size_t)(l % (2 * j->rgb_row_offset_lines + 1)) *
-                            j->column_count *
-                            3,
-           j->flat_line + (size_t)j->first_column * 3,
-           (size_t)j->column_count * 3 * sizeof *j->flat_line);
-    if(a >= j->first_row && print_aligned_row(w, j, a)) return -1;
-  }
-  return (int)(j->row_count - j->rows_printed);
-}
-
-static int finish_jpeg_and_thumb(ftw* w, frame_jpeg* j) {
-  ft_err e;
-  size_t jpeg_bytes = 0;
-  int rc = 0;
-  qx_out_clear(&w->out);
-  if(ft_end_jpeg_stream(j->jpeg_stream, &e)) {
-    rc = fail_e(w, &e);
-  } else if(j->thumb_jpeg_stream &&
-            ft_end_jpeg_stream(j->thumb_jpeg_stream, &e)) {
-    rc = fail_e(w, &e);
-  } else {
-    jpeg_bytes = w->out.length;
-    if(j->thumb_file_length && out_room(w, j->thumb_file_length)) {
-      rc = fail(w, "out of memory");
-    } else if(j->thumb_file_length) {
-      memcpy(w->out.bytes + w->out.length, j->thumb_file, j->thumb_file_length);
-      qx_out_set_length(&w->out, w->out.length + j->thumb_file_length);
-    }
-    snprintf(w->text, sizeof w->text, "%s", j->text);
-  }
-  return rc ? rc : (int)jpeg_bytes;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_output_jpeg_lines(&w->output, handle, raw, n, &w->out, &error),
+    &error);
 }
 
 int ftw_jpeg_end(ftw* w, int handle) {
-  frame_jpeg* j = jpeg_at(w, handle);
-  int rc;
-  if(!j) return -1;
-  rc = finish_jpeg_and_thumb(w, j);
-  jpeg_free(j);
-  w->frame_jpegs[handle - 1] = NULL;
-  return rc;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_output_jpeg_end(&w->output, handle, w->text, &w->out, &error),
+    &error);
 }
 
 int ftw_jpeg_abort(ftw* w, int handle) {
-  frame_jpeg* j = jpeg_at(w, handle);
-  if(!j) return -1;
-  jpeg_free(j);
-  w->frame_jpegs[handle - 1] = NULL;
-  return 0;
-}
-
-static void dng_free(frame_dng* d) {
-  if(!d) return;
-  free(d->flatfield_core);
-  free(d->flatfield_ring);
-  free(d);
-}
-
-static int copy_dng_description_and_date(
-  ftw* w, const char* description, size_t description_n, const char* date_time,
-  size_t date_time_n, char text[FT_DNG_STREAM_DESCRIPTION_MAX],
-  char stamp[DNG_DATE_TIME_BYTES]) {
-  if(description_n >= FT_DNG_STREAM_DESCRIPTION_MAX)
-    return fail(w, "dng: description too long");
-  if(date_time_n != 0 && date_time_n != DNG_DATE_TIME_BYTES - 1)
-    return fail(w, "dng: the date is YYYY:MM:DD HH:MM:SS");
-  if(description_n) memcpy(text, description, description_n);
-  text[description_n] = 0;
-  if(date_time_n) memcpy(stamp, date_time, date_time_n);
-  stamp[date_time_n] = 0;
-  return 0;
-}
-
-static uint16_t dng_orientation_as_print(ftw* w, int frame) {
-  if(frame == WHOLE_WINDOW_FRAME || !w->has_print)
-    return FT_DNG_STREAM_ORIENTATION_ROWS_ARE_SCAN_LINES;
-  return (uint16_t)exif_orientation_for_turn(
-    ft_get_print_clockwise_degrees(&w->print_file, frame));
+  ft_err error = {""};
+  return status_or_fail(w, qx_output_jpeg_abort(&w->output, handle, &error),
+                        &error);
 }
 
 int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                   const char* faul, size_t faul_n, const char* meta,
                   size_t meta_n, const char* description, size_t description_n,
                   const char* date_time, size_t date_time_n) {
-  static ft_share_metadata m;
-  char text[FT_DNG_STREAM_DESCRIPTION_MAX], stamp[DNG_DATE_TIME_BYTES];
-  const unsigned char* cb = (const unsigned char*)(const void*)cal;
-  ft_dng_stream_info info;
-  double profile[6];
-  int64_t box[FT_SHARE_BOX_COUNT];
-  long px, x, bin, ppi, lines;
-  size_t row, core_n, ring_n, at, hl;
-  frame_dng* d;
-  ft_err e;
-  int slot, rc = 0;
-
-  if(copy_dng_description_and_date(w, description, description_n, date_time,
-                                   date_time_n, text, stamp))
-    return -1;
-  if(frame == WHOLE_WINDOW_FRAME) {
-    px = qx_meta_whole_number_or_minus1(meta, meta_n, "px");
-    x = qx_meta_whole_number_or_minus1(meta, meta_n, "x");
-    bin = qx_meta_whole_number_or_minus1(meta, meta_n, "bin");
-    ppi = qx_meta_whole_number_or_minus1(meta, meta_n, "ppi");
-    lines = qx_meta_whole_number_or_minus1(meta, meta_n, "lines");
-    if(px < 1 || x < 0 || bin < 1 || ppi < 1 || lines < 1)
-      return fail(w, "dng: the window's px, x, bin, ppi and lines");
-    box[FT_SHARE_BOX_FIRST_ALIGNED_ROW] = 0;
-    box[FT_SHARE_BOX_FIRST_COLUMN] = 0;
-    box[FT_SHARE_BOX_ROWS] =
-      lines - 2 * (FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / bin);
-    box[FT_SHARE_BOX_COLUMNS] = px;
-    if(box[FT_SHARE_BOX_ROWS] < 1)
-      return fail(w, "dng: no rows after the realign");
-  } else {
-    if(ft_parse_share_metadata(meta, meta_n, &m, &e)) return fail_e(w, &e);
-    if(ft_locate_share_frame(&m, (uint32_t)frame, box, &e))
-      return fail_e(w, &e);
-    px = m.pixels_per_line;
-    x = (long)m.first_output_pixel_across;
-    bin = m.bin;
-    ppi = lround(m.ppi);
-  }
-  for(slot = 0; slot < FT_MAX_FRAMES_PER_STRIP; slot++) {
-    if(w->frame_dngs[slot] && w->frame_dngs[slot]->frame == frame)
-      return fail(w, "dng: that frame is open already");
-  }
-  for(slot = 0; slot < FT_MAX_FRAMES_PER_STRIP && w->frame_dngs[slot]; slot++);
-  if(slot == FT_MAX_FRAMES_PER_STRIP)
-    return fail(w, "dng: too many frames open");
-  row = (size_t)px * RAW_BYTES_PER_PIXEL;
-  if(!cal || cal_n % row || !(cal_n / row))
-    return fail(w, "dng: no calibration of whole lines");
-  core_n = ft_flatfield_core_bytes((uint32_t)px, (uint32_t)bin);
-  ring_n = ft_flatfield_ring_bytes((uint32_t)px, (uint32_t)bin);
-  if(!core_n || !ring_n) return fail(w, "dng: the window's px or bin");
-  d = calloc(1, sizeof *d);
-  if(!d) return fail(w, "out of memory");
-  d->frame = frame;
-  d->first_row = (long)box[FT_SHARE_BOX_FIRST_ALIGNED_ROW];
-  d->first_column = (long)box[FT_SHARE_BOX_FIRST_COLUMN];
-  d->row_count = (long)box[FT_SHARE_BOX_ROWS];
-  d->column_count = (long)box[FT_SHARE_BOX_COLUMNS];
-  d->flatfield_core = malloc(core_n);
-  d->flatfield_ring = malloc(ring_n);
-  if(!d->flatfield_core || !d->flatfield_ring) rc = fail(w, "out of memory");
-  if(!rc && ft_flatfield_init(&d->flatfield, d->flatfield_core, core_n,
-                              d->flatfield_ring, ring_n, (uint32_t)px,
-                              (uint32_t)bin, (int32_t)x, &e))
-    rc = fail_e(w, &e);
-  if(!rc && faul)
-    ft_flatfield_faulty_pixels(&d->flatfield, (const uint8_t*)faul,
-                               (uint32_t)faul_n);
-  for(at = 0; !rc && at < cal_n; at += row) {
-    if(ft_flatfield_calibration_line(&d->flatfield, cb + at, (uint32_t)row, &e))
-      rc = fail_e(w, &e);
-  }
-  if(!rc && ft_flatfield_calibration_done(&d->flatfield, &e))
-    rc = fail_e(w, &e);
-  if(!rc) {
-    info.width = (uint32_t)d->column_count;
-    info.height = (uint32_t)d->row_count;
-    info.ppi = (uint32_t)ppi;
-    info.description_or_empty = text;
-    info.date_time_exif_or_empty = stamp;
-    info.orientation = dng_orientation_as_print(w, frame);
-    info.noise_profile_or_null =
-      has_cal_noise_profile(cal, cal_n / row, px, profile) ? profile : NULL;
-    if(ft_dng_stream_init(&d->dng, &info, &e)) rc = fail_e(w, &e);
-  }
-  if(!rc) {
-    hl = ft_dng_stream_header_length(&d->dng);
-    qx_out_clear(&w->out);
-    if(out_room(w, hl)) {
-      rc = fail(w, "out of memory");
-    } else {
-      ft_dng_stream_read_header(&d->dng, 0, w->out.bytes, (uint32_t)hl);
-      qx_out_set_length(&w->out, hl);
-      ft_sha256_begin(&d->digest_of_bytes_out);
-      ft_sha256_add(&d->digest_of_bytes_out, w->out.bytes, hl);
-      d->bytes_out = hl;
-    }
-  }
-  if(rc) {
-    dng_free(d);
-    return -1;
-  }
-  snprintf(w->text, sizeof w->text, "box=%ld %ld %ld %ld\nppi=%ld\n",
-           d->first_row, d->first_column, d->row_count, d->column_count, ppi);
-  w->frame_dngs[slot] = d;
-  return slot + 1;
-}
-
-static frame_dng* dng_at(ftw* w, int handle) {
-  if(handle < 1 ||
-     handle > FT_MAX_FRAMES_PER_STRIP ||
-     !w->frame_dngs[handle - 1]) {
-    fail(w, "dng: no such handle");
-    return NULL;
-  }
-  return w->frame_dngs[handle - 1];
+  qx_output_window window = {cal, cal_n, faul, faul_n, meta, meta_n};
+  ft_err error = {""};
+  return status_or_fail(
+    w,
+    qx_output_dng_begin(&w->output, frame, &window, description, description_n,
+                        date_time, date_time_n, clockwise_degrees_of(w, frame),
+                        w->text, &w->out, &error),
+    &error);
 }
 
 int ftw_dng_lines(ftw* w, int handle, const unsigned short* raw, size_t n) {
-  frame_dng* d = dng_at(w, handle);
-  const unsigned char* rb = (const unsigned char*)(const void*)raw;
-  size_t row, lines, i, bytes;
-  ft_err e;
-  if(!d) return -1;
-  row = (size_t)d->flatfield.values_per_line * 2;
-  if(n % row) return fail(w, "dng: not whole lines");
-  lines = n / row;
-  bytes = (size_t)d->column_count * FT_DNG_STREAM_PIXEL_BYTES;
-  qx_out_clear(&w->out);
-  for(i = 0; i < lines && d->rows_out < d->row_count; i++) {
-    int32_t rows_ready =
-      ft_flatfield_image_line(&d->flatfield, rb + i * row, (uint32_t)row, &e);
-    long a;
-    if(rows_ready < 0) return fail_e(w, &e);
-    if(rows_ready == 0) continue;
-    a = d->aligned_rows_out++;
-    if(a < d->first_row) continue;
-    if(out_room(w, bytes)) return fail(w, "out of memory");
-    ft_dng_stream_read_row(
-      d->flatfield.corrected_line + (size_t)d->first_column * 3, 0,
-      w->out.bytes + w->out.length, (uint32_t)bytes);
-    ft_sha256_add(&d->digest_of_bytes_out, w->out.bytes + w->out.length, bytes);
-    d->bytes_out += bytes;
-    qx_out_set_length(&w->out, w->out.length + bytes);
-    d->rows_out++;
-  }
-  return (int)(d->row_count - d->rows_out);
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_output_dng_lines(&w->output, handle, raw, n, &w->out, &error),
+    &error);
 }
 
 int ftw_dng_end(ftw* w, int handle) {
-  frame_dng* d = dng_at(w, handle);
-  uint8_t digest[FT_SHA256_DIGEST_BYTES];
-  char hex[FT_SHA256_HEX_BYTES];
-  int rc = 0;
-  if(!d) return -1;
-  qx_out_clear(&w->out);
-  if(d->rows_out < d->row_count) {
-    snprintf(w->err, sizeof w->err, "dng: %ld of %ld rows", d->rows_out,
-             d->row_count);
-    rc = -1;
-  } else {
-    ft_sha256_end(&d->digest_of_bytes_out, digest);
-    ft_sha256_hex(digest, hex);
-    rc = outf(w,
-              "{\"sha256\":\"%s\",\"bytes\":%llu,\"columns\":%ld,"
-              "\"rows\":%ld}",
-              hex, (unsigned long long)d->bytes_out, d->column_count,
-              d->row_count);
-  }
-  dng_free(d);
-  w->frame_dngs[handle - 1] = NULL;
-  return rc;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_output_dng_end(&w->output, handle, &w->out, &error), &error);
 }
 
 int ftw_dng_abort(ftw* w, int handle) {
-  frame_dng* d = dng_at(w, handle);
-  if(!d) return -1;
-  dng_free(d);
-  w->frame_dngs[handle - 1] = NULL;
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(w, qx_output_dng_abort(&w->output, handle, &error),
+                        &error);
 }
 
-static void box_init(box_average* b) {
-  memset(b, 0, sizeof *b);
-  ft_init_image(&b->image);
-}
-
-static void box_reset(box_average* b) {
-  ft_free_image(&b->image);
-  ft_init_image(&b->image);
-  free(b->row_sums);
-  b->row_sums = NULL;
-  b->box_row = 0;
-  b->dng_rows_summed = b->dng_rows_in = 0;
-}
-
-static void box_free(box_average* b) {
-  box_reset(b);
-  free(b->box_column_of);
-  free(b->dng_columns_per_box);
-  box_init(b);
-}
-
-static int box_begin(box_average* b, long dng_rows, int dng_columns,
-                     int box_columns, int box_rows) {
-  int x;
-  box_init(b);
-  b->dng_rows = dng_rows;
-  b->dng_columns = dng_columns;
-  b->box_columns = box_columns;
-  b->add_dng_rows_to_boxes = box_rows;
-  b->box_column_of = malloc((size_t)dng_columns * sizeof *b->box_column_of);
-  b->dng_columns_per_box =
-    calloc((size_t)box_columns, sizeof *b->dng_columns_per_box);
-  if(!b->box_column_of || !b->dng_columns_per_box) {
-    box_free(b);
-    return -1;
-  }
-  for(x = 0; x < dng_columns; x++) {
-    b->box_column_of[x] = (int)((int64_t)x * box_columns / dng_columns);
-    b->dng_columns_per_box[b->box_column_of[x]]++;
-  }
-  return 0;
-}
-
-static void put_box_row_average(box_average* b) {
-  float* o = b->image.pixels + (size_t)b->box_row * b->box_columns * 3;
-  double* t = b->row_sums;
-  int x, k;
-  for(x = 0; x < b->box_columns; x++)
-    for(k = 0; k < 3; k++)
-      o[x * 3 + k] = (float)(t[x * 3 + k] / ((double)b->dng_rows_summed *
-                                             b->dng_columns_per_box[x]));
-  memset(t, 0, (size_t)b->box_columns * 3 * sizeof *t);
-  b->dng_rows_summed = 0;
-}
-
-static int add_dng_rows_to_boxes(box_average* b, const unsigned char* rows,
-                                 size_t count) {
-  size_t row_bytes = (size_t)b->dng_columns * FT_DNG_STREAM_PIXEL_BYTES, i;
-  ft_err e;
-  int x, k;
-  if(!b->image.pixels) {
-    b->row_sums = calloc((size_t)b->box_columns * 3, sizeof *b->row_sums);
-    if(!b->row_sums ||
-       ft_allocate_image(&b->image, (uint32_t)b->box_columns,
-                         (uint32_t)b->add_dng_rows_to_boxes, &e))
-      return -1;
-  }
-  for(i = 0; i < count && b->dng_rows_in < b->dng_rows; i++) {
-    const unsigned char* r = rows + i * row_bytes;
-    int at =
-      (int)((int64_t)b->dng_rows_in * b->add_dng_rows_to_boxes / b->dng_rows);
-    if(b->dng_rows_summed && at != b->box_row) put_box_row_average(b);
-    b->box_row = at;
-    for(x = 0; x < b->dng_columns; x++) {
-      double* t = b->row_sums + (size_t)b->box_column_of[x] * 3;
-      for(k = 0; k < 3; k++)
-        t[k] += ft_read_little_endian16(r + 2 * ((size_t)x * 3 + k)) /
-                (double)DNG_SAMPLE_FULL_SCALE;
-    }
-    b->dng_rows_summed++;
-    if(++b->dng_rows_in == b->dng_rows) put_box_row_average(b);
-  }
-  return 0;
-}
-
-#define DNG_HEAD_BYTES_THE_HEADER_FITS_IN 262144
-
-int ftw_dng_head_bytes(void) { return DNG_HEAD_BYTES_THE_HEADER_FITS_IN; }
+int ftw_dng_head_bytes(void) { return QX_OUTPUT_DNG_HEAD_BYTES; }
 
 int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
                      size_t head_n, size_t file_n, int thumb_long_edge) {
-  const ft_emulsion* em;
-  ft_dng_header h;
-  frame_jpeg* j;
-  ft_err e;
-  uint32_t pw, ph;
-  ftw_render_abort(w);
-  if(!(em = choose_print_emulsion(w))) return -1;
-  if(thumb_long_edge < 0) return fail(w, "render: a thumb's long edge is >= 0");
-  if(!head) return fail(w, "render: no DNG header");
-  if(ft_parse_dng_header(head, head_n, file_n, &h, &e)) return fail_e(w, &e);
-  if(h.row_bytes != h.columns * FT_DNG_STREAM_PIXEL_BYTES)
-    return fail(w, "render: not 16-bit RGB rows");
+  qx_frame_print print;
+  ft_err error = {""};
+  qx_output_render_abort(&w->output);
+  if(frame_print_of(w, frame, &print)) return -1;
   if(compile_jpeg_output_once(w)) return -1;
-  j = calloc(1, sizeof *j);
-  if(!j) return fail(w, "out of memory");
-  j->frame = frame;
-  j->row_count = (long)h.rows;
-  j->column_count = (int)h.columns;
-  j->has_noise_profile = h.has_noise_profile;
-  memcpy(j->noise_profile, h.noise_profile_slope_offset_rgb,
-         sizeof j->noise_profile);
-  j->render_ppi = h.ppi;
-  j->render_thumb_long_edge = thumb_long_edge;
-  ft_get_print_proxy_size(h.columns, h.rows, &pw, &ph);
-  j->balance_boxes = malloc(sizeof *j->balance_boxes);
-  if(!j->balance_boxes || box_begin(j->balance_boxes, j->row_count,
-                                    j->column_count, (int)pw, (int)ph)) {
-    free(j->balance_boxes);
-    j->balance_boxes = NULL;
-    jpeg_free(j);
-    return fail(w, "out of memory");
-  }
-  w->render = j;
-  qx_out_clear(&w->out);
-  snprintf(w->text, sizeof w->text,
-           "rows=%u\ncolumns=%u\ndata=%llu\nrow_bytes=%u\n", (unsigned)h.rows,
-           (unsigned)h.columns, (unsigned long long)h.data_offset,
-           (unsigned)h.row_bytes);
-  return 0;
+  return status_or_fail(
+    w,
+    qx_output_render_begin(&w->output, frame, head, head_n, file_n,
+                           thumb_long_edge, w->jpeg_output, w->text, &w->out,
+                           &error),
+    &error);
 }
 
 int ftw_render_measure(ftw* w, const unsigned char* rows, size_t n) {
-  frame_jpeg* j = w->render;
-  const ft_emulsion* em;
-  ft_print_roll roll;
-  ft_print_frame pf;
-  size_t row_bytes;
-  if(!j) return fail(w, "render: none begun");
-  if(!j->balance_boxes) return fail(w, "render: measured already");
-  row_bytes = (size_t)j->column_count * FT_DNG_STREAM_PIXEL_BYTES;
-  if(n % row_bytes || (n && !rows)) return fail(w, "render: not whole rows");
-  qx_out_clear(&w->out);
-  if(add_dng_rows_to_boxes(j->balance_boxes, rows, n / row_bytes))
-    return fail(w, "out of memory");
-  if(j->balance_boxes->dng_rows_in < j->row_count)
-    return (int)(j->row_count - j->balance_boxes->dng_rows_in);
-  if(!(em = choose_print_emulsion(w)) ||
-     measure_frame_balance(w, &w->base_job, em, &j->balance_boxes->image, &roll,
-                           &pf))
+  qx_frame_print print;
+  ft_err error = {""};
+  int32_t rows_still_to_come =
+    qx_output_render_measure_rows(&w->output, rows, n, &w->out, &error);
+  if(rows_still_to_come != 0)
+    return status_or_fail(w, rows_still_to_come, &error);
+  if(frame_print_of(w, qx_output_render_frame(&w->output), &print) ||
+     measure_frame_balance(w, &w->base_job, qx_frame_print_emulsion(&print),
+                           qx_output_render_balance_proxy(&w->output),
+                           &print.balance_roll, &print.balance_frame))
     return -1;
-  box_free(j->balance_boxes);
-  free(j->balance_boxes);
-  j->balance_boxes = NULL;
-  return open_frame_jpeg(w, j, em, &roll, &pf, j->render_ppi,
-                         j->render_thumb_long_edge);
+  return status_or_fail(
+    w, qx_output_render_open(&w->output, &print, &w->out, &error), &error);
 }
 
 int ftw_render_rows(ftw* w, const unsigned char* rows, size_t n) {
-  frame_jpeg* j = w->render;
-  size_t row_bytes, count, i, c;
-  if(!j) return fail(w, "render: none begun");
-  if(!j->jpeg_stream) return fail(w, "render: its rows measured first");
-  row_bytes = (size_t)j->column_count * FT_DNG_STREAM_PIXEL_BYTES;
-  if(n % row_bytes || (n && !rows)) return fail(w, "render: not whole rows");
-  count = n / row_bytes;
-  qx_out_clear(&w->out);
-  for(i = 0; i < count && j->rows_printed < j->row_count; i++) {
-    const unsigned char* row = rows + i * row_bytes;
-    for(c = 0; c < (size_t)j->column_count * 3; c++)
-      j->row[c] =
-        (float)ft_read_little_endian16(row + 2 * c) / DNG_SAMPLE_FULL_SCALE;
-    if(reduce_then_print_row(w, j)) return -1;
-  }
-  return (int)(j->row_count - j->rows_printed);
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_output_render_rows(&w->output, rows, n, &w->out, &error), &error);
 }
 
 int ftw_render_end(ftw* w) {
-  frame_jpeg* j = w->render;
-  int rc;
-  if(!j) return fail(w, "render: none begun");
-  if(!j->jpeg_stream) return fail(w, "render: its rows measured first");
-  rc = finish_jpeg_and_thumb(w, j);
-  jpeg_free(j);
-  w->render = NULL;
-  return rc;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_output_render_end(&w->output, w->text, &w->out, &error), &error);
 }
 
 int ftw_render_abort(ftw* w) {
-  jpeg_free(w->render);
-  w->render = NULL;
+  qx_output_render_abort(&w->output);
   return 0;
 }
 
@@ -2845,10 +2084,10 @@ static void look_free(editor_look* l) {
   int c;
   if(!l) return;
   for(c = 0; c < COPY_COUNT; c++) {
-    box_free(&l->copy[c]);
+    qx_box_average_free(&l->copy[c]);
     ft_free_image(&l->resized[c]);
   }
-  box_free(&l->balance_boxes);
+  qx_box_average_free(&l->balance_boxes);
   free(l);
 }
 
@@ -2899,12 +2138,13 @@ static int begin_look(ftw* w, int frame, const ft_dng_header* h, int long_edge,
   l->look_height = (int)dh;
   ft_init_image(&l->resized[COPY_AS_SCANNED]);
   ft_init_image(&l->resized[COPY_DUST_REMOVED]);
-  if(box_begin(&l->copy[COPY_AS_SCANNED], l->dng_rows_read, l->dng_columns,
-               l->look_width, l->look_height) ||
-     box_begin(&l->copy[COPY_DUST_REMOVED], l->look_height, l->look_width,
-               l->look_width, l->look_height) ||
-     box_begin(&l->balance_boxes, l->dng_rows_read, l->dng_columns, (int)pw,
-               (int)ph)) {
+  if(qx_box_average_begin(&l->copy[COPY_AS_SCANNED], l->dng_rows_read,
+                          l->dng_columns, l->look_width, l->look_height,
+                          NULL) ||
+     qx_box_average_begin(&l->copy[COPY_DUST_REMOVED], l->look_height,
+                          l->look_width, l->look_width, l->look_height, NULL) ||
+     qx_box_average_begin(&l->balance_boxes, l->dng_rows_read, l->dng_columns,
+                          (int)pw, (int)ph, NULL)) {
     look_free(l);
     return fail(w, "out of memory");
   }
@@ -2987,7 +2227,7 @@ int ftw_look_lone_dng(ftw* w, const unsigned char* head, size_t head_n,
 int ftw_look_rows(ftw* w, int cleaned, const unsigned char* rows, size_t n) {
   editor_look* l = w->look;
   look_copy c = cleaned ? COPY_DUST_REMOVED : COPY_AS_SCANNED;
-  box_average* b;
+  qx_box_average* b;
   size_t row_bytes, count;
   if(!l) return fail(w, "look: none begun");
   b = &l->copy[c];
@@ -2995,9 +2235,9 @@ int ftw_look_rows(ftw* w, int cleaned, const unsigned char* rows, size_t n) {
   ft_init_image(&l->resized[c]);
   l->resized_long_edge[c] = 0;
   if(!rows && !n) {
-    box_reset(b);
+    qx_box_average_reset(b);
     if(c == COPY_AS_SCANNED) {
-      box_reset(&l->balance_boxes);
+      qx_box_average_reset(&l->balance_boxes);
       l->balance_measured_for = NO_BALANCE;
     }
     return (int)b->dng_rows;
@@ -3005,9 +2245,9 @@ int ftw_look_rows(ftw* w, int cleaned, const unsigned char* rows, size_t n) {
   row_bytes = (size_t)b->dng_columns * FT_DNG_STREAM_PIXEL_BYTES;
   if(n % row_bytes || !rows) return fail(w, "look: not whole rows");
   count = n / row_bytes;
-  if(add_dng_rows_to_boxes(b, rows, count) ||
+  if(qx_box_average_add_dng_rows(b, rows, count, NULL) ||
      (c == COPY_AS_SCANNED &&
-      add_dng_rows_to_boxes(&l->balance_boxes, rows, count)))
+      qx_box_average_add_dng_rows(&l->balance_boxes, rows, count, NULL)))
     return fail(w, "out of memory");
   return (int)(b->dng_rows - b->dng_rows_in);
 }
@@ -3036,7 +2276,7 @@ static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
                       int* pw, int* ph) {
   editor_look* l = w->look;
   const ft_cmyd no_clicks = {0, 0, 0, 0};
-  const ft_emulsion* em;
+  qx_frame_print print;
   if(!l) return fail(w, "look: none begun");
   if(l->copy[c].dng_rows_in < l->copy[c].dng_rows)
     return fail(w, c == COPY_DUST_REMOVED
@@ -3045,10 +2285,11 @@ static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
   if(l->balance_boxes.dng_rows_in < l->balance_boxes.dng_rows)
     return fail(w, "look: the rows as scanned still to come (its balance)");
   if(long_edge < 16) return fail(w, "display: too small");
-  if(!(em = choose_print_emulsion(w))) return -1;
+  if(frame_print_of(w, l->frame, &print)) return -1;
   if(is_same_balance(l->balance_measured_for, find_balance_key(w)) == false) {
     l->balance_measured_for = NO_BALANCE;
-    if(measure_frame_balance(w, l->is_a_lone_dng ? NULL : &w->base_job, em,
+    if(measure_frame_balance(w, l->is_a_lone_dng ? NULL : &w->base_job,
+                             qx_frame_print_emulsion(&print),
                              &l->balance_boxes.image, &l->balance_roll,
                              &l->balance_frame))
       return -1;
@@ -3063,13 +2304,11 @@ static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
     l->resized_long_edge[c] = long_edge;
   }
   snprintf(w->text, sizeof w->text, "orientation=%u\n",
-           (unsigned)exif_orientation_after_turn(
-             l->dng_orientation,
-             ft_get_print_clockwise_degrees(&w->print_file, l->frame)));
-  return out_print_rgba(
-    w, em, &l->balance_roll, &l->balance_frame,
-    base_clicks ? no_clicks : ft_get_print_clicks(&w->print_file, l->frame),
-    &l->resized[c], 0, pw, ph);
+           (unsigned)qx_output_exif_orientation_after_turn(
+             l->dng_orientation, print.clockwise_degrees));
+  if(base_clicks) print.clicks = no_clicks;
+  qx_frame_print_set_balance(&print, &l->balance_roll, &l->balance_frame);
+  return out_print_rgba(w, &print, &l->resized[c], 0, pw, ph);
 }
 
 int ftw_look_print(ftw* w, int cleaned, int long_edge, int* pw, int* ph) {
@@ -3088,45 +2327,36 @@ int ftw_look_end(ftw* w) {
 }
 
 int ftw_sha256_begin(ftw* w) {
-  ft_sha256_begin(&w->file_digest);
-  w->file_digest_bytes = 0;
-  w->is_digesting = 1;
+  qx_output_digest_begin(&w->output);
   return 0;
 }
 
 int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n) {
-  if(!w->is_digesting) return fail(w, "sha256: none begun");
-  if(n && !bytes) return fail(w, "sha256: no bytes");
-  ft_sha256_add(&w->file_digest, bytes, n);
-  w->file_digest_bytes += n;
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(w, qx_output_digest_add(&w->output, bytes, n, &error),
+                        &error);
 }
 
 int ftw_sha256_end(ftw* w) {
-  uint8_t digest[FT_SHA256_DIGEST_BYTES];
-  char hex[FT_SHA256_HEX_BYTES];
-  if(!w->is_digesting) return fail(w, "sha256: none begun");
-  w->is_digesting = 0;
-  ft_sha256_end(&w->file_digest, digest);
-  ft_sha256_hex(digest, hex);
-  qx_out_clear(&w->out);
-  return outf(w, "{\"sha256\":\"%s\",\"bytes\":%llu}", hex,
-              (unsigned long long)w->file_digest_bytes);
+  ft_err error = {""};
+  return status_or_fail(w, qx_output_digest_end(&w->output, &w->out, &error),
+                        &error);
 }
 
 int ftw_strip_proxy(ftw* w, const char* description, size_t description_n,
                     const char* date_time, size_t date_time_n) {
-  char text[FT_DNG_STREAM_DESCRIPTION_MAX], stamp[DNG_DATE_TIME_BYTES];
+  char text[FT_DNG_STREAM_DESCRIPTION_MAX],
+    stamp[QX_OUTPUT_DNG_DATE_TIME_BYTES];
   ft_dng_stream dng;
   ft_dng_stream_info info;
   const strip_proxy* p = &w->proxy;
   size_t header, row, total;
   uint32_t y;
   ft_err e;
-  if(copy_dng_description_and_date(w, description, description_n, date_time,
-                                   date_time_n, text, stamp) ||
-     need_strip_proxy(w, "proxy: no strip preview rows"))
-    return -1;
+  if(qx_output_copy_dng_description_and_date(
+       description, description_n, date_time, date_time_n, text, stamp, &e))
+    return fail_e(w, &e);
+  if(need_strip_proxy(w, "proxy: no strip preview rows")) return -1;
   info.width = p->balance_image.width;
   info.height = p->balance_image.height;
   info.ppi = p->dng_ppi;
@@ -3231,8 +2461,8 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
     return -1;
   }
   w->stream_has_noise_profile =
-    has_cal_noise_profile(cal, cal_n / ((size_t)px * RAW_BYTES_PER_PIXEL), px,
-                          w->stream_noise_profile);
+    qx_flat_has_noise_profile(cal, cal_n / ((size_t)px * RAW_BYTES_PER_PIXEL),
+                              px, w->stream_noise_profile);
   ft_get_preview_axes(pm, f->first_pixel, &w->stream_axes);
   if(ft_init_stream_detector(&w->stream_detector, &w->stream_axes, (int)px,
                              film, h, &e)) {
