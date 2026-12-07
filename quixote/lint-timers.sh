@@ -27,9 +27,10 @@ knows, never on time; use the signal for what is awaited:
     session, microcode,          scanner:open, scanner:state,
     update)                      scanner:changed (detail: the part)
   a part of Sancho without     an sc_events_changed() call where its state
-    an event yet                 changes (sancho/sc_events.h), then the above
+    an event yet                 changes (sancho/api/sc_events.h), then the above
   a task's scan data / spool   its events             stream.js (td.on,
-                                                        SD.onspool, SD.onheld)
+                                                        SD.onspool,
+                                                        SD.onSpoolHeldByOtherTab)
   a write to scan.json         its chain              scanSave() review_scan.js
   trying again after a         retryPause(failures)   retry.js
     failure

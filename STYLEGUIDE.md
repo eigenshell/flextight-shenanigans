@@ -240,7 +240,7 @@ A function that answers a yes/no question returns `bool`
 
 Three or more outcomes get an `enum`, as in section 3. When an old `int`
 result grows into one, give the enum values the old numbers
-(`FT_PEAK_FOUND = 0`, `FT_PEAK_AT_END = 1`, `FT_PEAK_NONE = -1`), so no
+(`FT_NOISE_OK = 0`, `FT_NOISE_CLAMPED = 1`, `FT_NOISE_NONE = -1`), so no
 caller changes meaning.
 
 ### Closing is always safe
@@ -270,7 +270,7 @@ of a failing check rather than working around it.
 |---|---|---|
 | clang-format | layout drift (fixed and committed back on branches) | `.clang-format`, CI `format` |
 | comment ratchet | any comment but SPDX and named directives | `.forgejo/comments.py`, CI `hygiene` |
-| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, CHANGELOG, FEATURES, STYLEGUIDE; Python slicing calibration data at a fixed line; private IPs, tailnet names, home paths | `.forgejo/hygiene.sh` |
+| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, FEATURES, STYLEGUIDE, GLOSSARY, docs/agents and docs/adr; Python slicing calibration data at a fixed line; private IPs, tailnet names, home paths | `.forgejo/hygiene.sh` |
 | page only over HTTP | Quixote's C or scripts including, linking or naming Sancho code (a shared format is pinned by literals on both sides) | `quixote/sancho-only-over-http.sh`, CI `hygiene` |
 | no bare timer in the page | `setTimeout` and friends outside `clock.js` / `retry.js` | `quixote/lint-timers.sh` |
 | ESLint | page scripts' errors, WebGPU fallback adapters | `quixote/lint/` |

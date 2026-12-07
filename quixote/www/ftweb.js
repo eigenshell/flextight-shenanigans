@@ -273,17 +273,8 @@ const ops = {
   tasks: (strip) =>
     withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text()))),
   shareKeys: (frames, sharePx) => withInts(frames, (p, n) => (ok(X.ftw_share_keys(w, p, n, sharePx)), text())),
-  sweepReset: () => (X.ftw_sweep_reset(w), null),
   sweepAdd: (offset, raw, cal, meta, faul) =>
     withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_sweep_add(w, offset, ...a)), JSON.parse(text()))),
-  sweepPoint: (offset, sharp) => (ok(X.ftw_sweep_point(w, offset, sharp)), JSON.parse(text())),
-  searchDecide: (ppi, bin, centre, width, reference, typical, lean) =>
-    (ok(X.ftw_search_decide(w, ppi, bin, centre, width, reference, typical, lean)),
-     JSON.parse(text())),
-  searchAfter: (ppi, bin, offset, score) =>
-    (ok(X.ftw_search_after(w, ppi, bin, offset, score)), JSON.parse(text())),
-  focusmapLoad: (textOrNull) => withPut([textOrNull || null], (...a) => ok(X.ftw_focusmap_load(w, ...a))),
-  focusmapUnknown: () => (ok(X.ftw_focusmap_unknown(w)), JSON.parse(text())),
   focusmapUse: (holder) =>
     withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
   focusmapPeak: (bucket, offset, crops, miss, width, top, date) =>
@@ -304,8 +295,6 @@ const ops = {
   jpegBegin: (frame, cal, meta, faul, defects, thumbEdgePx) =>
     withPut([cal, faul || null, meta, defects || null], (...a) =>
       ({ handle: ok(X.ftw_jpeg_begin(w, frame, ...a, thumbEdgePx || 0)), jpg: out() })),
-  jpegLines: (handle, raw) => withPutWaiting([raw], async (...a) =>
-    ({ left: ok(await X.ftw_jpeg_lines(w, handle, ...a)), jpg: out() })),
   feed: (dngHandles, jpegHandles, raw) => withPutWaiting([raw], async (p, n) => {
     const each = async (hs, f, key) => {
       const got = [];
@@ -421,8 +410,6 @@ const ops = {
   lookPrint: (cleanedCopy, edgePx) => lookPrintOf((p) => X.ftw_look_print(lookEngine, cleanedCopy ? 1 : 0, edgePx, p, p + 4)),
   lookPrintBase: (edgePx) => lookPrintOf((p) => X.ftw_look_print_base(lookEngine, edgePx, p, p + 4)),
   lookEnd: () => (lookEngineFree(), null),
-  microcodeCheck: image =>
-    withPut([image], p => (ok(X.ftw_microcode_check(w, p, image.length)), JSON.parse(text()))),
   scanState: t => withPut([t], (...a) => (ok(X.ftw_scan_state(w, ...a)), JSON.parse(text()))),
   scanCheck: t => withPut([t], (...a) => (ok(X.ftw_scan_check(w, ...a)), text())),
   jobIsStructural: t => withPut([t], (...a) => X.ftw_job_is_structural(w, ...a) === 1),
@@ -509,13 +496,13 @@ const ops = {
 const ANSWER_BYTES_TRANSFERRED_BY_OP = {
   previewPrint: r => [r.rgba], liveRows: r => [r.rgba], stripPrint: r => [r.rgba], lookPrint: r => [r.rgba],
   lookPrintBase: r => [r.rgba], lookScannedRows: r => [r.rows],
-  jpegBegin: r => [r.jpg], jpegLines: r => [r.jpg], jpegEnd: r => [r.jpg],
+  jpegBegin: r => [r.jpg], jpegEnd: r => [r.jpg],
   renderBegin: r => [r.jpg], renderMeasure: r => [r.jpg], renderRows: r => [r.jpg], renderEnd: r => [r.jpg],
   dngBegin: r => [r.head],
   decodeTable: r => [r], darkOffsets: r => [r], stripProxy: r => [r],
 };
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
-const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "jpegLines", "feed", "renderMeasure", "renderRows",
+const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows"]);
 const QUICK_OPS = new Set(["queue", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",

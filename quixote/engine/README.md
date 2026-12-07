@@ -1,8 +1,8 @@
 # ftweb — the web page's engine
 
 The browser engine is C compiled to wasm. It does all the image
-work. The page's JS only passes bytes between `ftwebd`, the engine 
-and the DOM. The box never touches pixels.
+work. The page's JS only passes bytes between Sancho, the engine and
+the DOM. Sancho never touches pixels.
 
 - quixote/engine/ftweb.h: the API (ftw_*).
 - quixote/www: runs the engine in a worker. make www builds ftweb.wasm.

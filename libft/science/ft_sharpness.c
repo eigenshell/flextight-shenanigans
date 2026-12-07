@@ -11,22 +11,7 @@
 #define FOCUS_BAND_HALF_MM 0.5
 #define FOCUS_BAND_INSET_MM 2.0
 #define SOBEL_RAMP_STEP_DIVISOR 8
-#define BASE_MEDIAN_BINS 4096
-#define BASE_MEDIAN_TOP_TRANSMITTANCE 2.0
 #define SHOT_NOISE_MAX_WHITE_SHARE 1.5
-
-double ft_measure_green_sharpness(const float* transmittance_rgb, int lines,
-                                  int px) {
-  const float* t = transmittance_rgb;
-  size_t i, n = (size_t)lines * px;
-  float* gch = malloc((n ? n : 1) * sizeof *gch);
-  double s;
-  if(!gch) return NAN;
-  for(i = 0; i < n; i++) gch[i] = t[i * 3 + 1];
-  s = ft_measure_sharpness(gch, px, lines);
-  free(gch);
-  return s;
-}
 
 double ft_find_focus_band(const float* transmittance_rgb, int lines, int px,
                           const ft_axes* ax, const ft_job_frame* frame,
@@ -181,88 +166,4 @@ double ft_measure_grain_sharpness(const float* transmittance_rgb,
   if(!(mean > 0)) return NAN;
   double signal = (square_sum - noise_sum) / (double)pairs;
   return signal > 0 ? sqrt(signal) / mean : 0;
-}
-
-static double get_median_green_of_columns(const float* t, uint32_t lines,
-                                          uint32_t px, uint32_t first_column,
-                                          uint32_t end_column, uint32_t* bins) {
-  uint64_t total = 0;
-  for(uint32_t y = 0; y < lines; y++) {
-    for(uint32_t x = first_column; x < end_column; x++) {
-      double value = green_at(t, px, y, x);
-      int32_t bin =
-        (int32_t)(value / BASE_MEDIAN_TOP_TRANSMITTANCE * BASE_MEDIAN_BINS);
-      if(bin < 0) bin = 0;
-      if(bin >= BASE_MEDIAN_BINS) bin = BASE_MEDIAN_BINS - 1;
-      bins[bin]++;
-      total++;
-    }
-  }
-  uint64_t seen = 0;
-  uint32_t middle = 0;
-  while(middle < BASE_MEDIAN_BINS) {
-    seen += bins[middle];
-    if(seen * 2 >= total) break;
-    middle++;
-  }
-  return (middle + 0.5) * BASE_MEDIAN_TOP_TRANSMITTANCE / BASE_MEDIAN_BINS;
-}
-
-static void erode_once_dropping_the_border(const uint8_t* mask, uint8_t* eroded,
-                                           uint32_t lines, uint32_t px) {
-  for(uint32_t y = 0; y < lines; y++) {
-    for(uint32_t x = 0; x < px; x++) {
-      size_t at = (size_t)y * px + x;
-      bool is_inside = y > 0 && x > 0 && y + 1 < lines && x + 1 < px;
-      eroded[at] = is_inside &&
-                   mask[at] &&
-                   mask[at - 1] &&
-                   mask[at + 1] &&
-                   mask[at - px] &&
-                   mask[at + px];
-    }
-  }
-}
-
-uint32_t ft_mark_base_pixels(const float* transmittance_rgb, uint32_t lines,
-                             uint32_t px, uint32_t first_column,
-                             uint32_t end_column_exclusive,
-                             uint8_t* keep_mask_to_mark) {
-  const float* t = transmittance_rgb;
-  uint32_t end_column = end_column_exclusive;
-  uint8_t* keep = keep_mask_to_mark;
-  if(end_column > px) end_column = px;
-  if(first_column >= end_column || lines == 0) return 0;
-  size_t count = (size_t)lines * px;
-  uint32_t* bins = calloc(BASE_MEDIAN_BINS, sizeof *bins);
-  uint8_t* mask = calloc(count, 1);
-  uint8_t* eroded = malloc(count);
-  uint32_t marked = 0;
-  if(bins == NULL || mask == NULL || eroded == NULL) goto cleanup;
-  double median =
-    get_median_green_of_columns(t, lines, px, first_column, end_column, bins);
-  for(uint32_t y = 0; y < lines; y++) {
-    for(uint32_t x = first_column; x < end_column; x++) {
-      double value = green_at(t, px, y, x);
-      mask[(size_t)y * px + x] =
-        fabs(value - median) < FT_BASE_MEDIAN_SHARE_BAND * median;
-    }
-  }
-  for(uint32_t pass = 0; pass < FT_BASE_ERODE_PIXELS; pass++) {
-    erode_once_dropping_the_border(mask, eroded, lines, px);
-    uint8_t* swap = mask;
-    mask = eroded;
-    eroded = swap;
-  }
-  for(size_t at = 0; at < count; at++) {
-    if(mask[at]) {
-      keep[at] = 1;
-      marked++;
-    }
-  }
-cleanup:
-  free(bins);
-  free(mask);
-  free(eroded);
-  return marked;
 }

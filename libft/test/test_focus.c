@@ -99,31 +99,6 @@ static void test_carrier_gap_must_be_at_least_150000_while_scanning(void) {
   CHECK(!ft_are_positions_safe(1020000, 1021000));
 }
 
-static void test_peak_of_a_hardware_bracket_at_scale_4800(void) {
-  double pk;
-  int64_t x[5] = {378816, 379816, 380816, 381816, 382816};
-  double y[5] = {.0927, .1006, .1027, .0977, .0890};
-  CHECK(ft_find_peak(x, y, 5, &pk) == 0);
-  CHECK_NEAR(pk, 380612, 1);
-}
-
-static void test_peak_is_at_the_end_while_still_rising(void) {
-  double pk;
-  int64_t x[3] = {0, 1000, 2000};
-  double y[3] = {.1, .2, .3};
-  CHECK(ft_find_peak(x, y, 3, &pk) == 1);
-  CHECK_NEAR(pk, 2000, 1e-9);
-  CHECK(ft_find_peak(x, y, 2, &pk) == -1);
-}
-
-static void test_peak_of_a_non_finite_value_is_none_and_untouched(void) {
-  double pk = 7;
-  int64_t x[3] = {0, 1000, 2000};
-  double y[3] = {.1, NAN, .3};
-  CHECK(ft_find_peak(x, y, 3, &pk) == FT_PEAK_NONE);
-  CHECK(pk == 7);
-}
-
 static void test_tandem_focus_moves_ccd_and_lens_together(void) {
   int64_t c0, o0, c1, o1;
   CHECK(ft_find_optics_positions(&ft_lens_default, 6300, &c0, &o0) == 0);
@@ -419,9 +394,6 @@ int main(void) {
   test_safe_positions_are_the_fp_table_scanning_envelope();
   test_crossed_carriers_are_unsafe();
   test_carrier_gap_must_be_at_least_150000_while_scanning();
-  test_peak_of_a_hardware_bracket_at_scale_4800();
-  test_peak_is_at_the_end_while_still_rising();
-  test_peak_of_a_non_finite_value_is_none_and_untouched();
   test_tandem_focus_moves_ccd_and_lens_together();
   test_sharpness_prefers_crisp_and_ignores_gain();
   test_sharpness_beats_defocus_on_a_dense_noisy_slide();

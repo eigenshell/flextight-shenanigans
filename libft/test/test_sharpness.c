@@ -51,11 +51,6 @@ static void make_strip_raw_synth_strip(void) {
   for(i = 0; i < 64 * 64 * 3; i++) flat[i] = 0.5f;
 }
 
-static void test_green_sharpness_of_the_synth_strip_and_a_flat_one(void) {
-  CHECK(ft_measure_green_sharpness(strip, lines, px) == 0.098807832939984935);
-  CHECK(ft_measure_green_sharpness(flat, 64, 64) == 0);
-}
-
 static void test_focus_band_is_the_brightest_of_the_textured_ones(void) {
   const ft_job_frame* f = &frames[0];
   const int bright_candidate = 3;
@@ -91,7 +86,6 @@ static void test_flat_full_size_strip_has_no_textured_band(void) {
   int i;
   CHECK(ff != NULL);
   for(i = 0; i < (int)n; i++) ff[i] = 0.5f;
-  CHECK(ft_measure_green_sharpness(ff, lines, px) == 0);
   for(i = 0; i < 5; i++) {
     double score = -1;
     ft_find_focus_band(ff, lines, px, &ax, &frames[i], &score);
@@ -120,7 +114,6 @@ static void test_sharpness_is_independent_of_gain(void) {
 
 int main(void) {
   make_strip_raw_synth_strip();
-  test_green_sharpness_of_the_synth_strip_and_a_flat_one();
   test_focus_band_is_the_brightest_of_the_textured_ones();
   test_focus_band_of_too_small_a_strip_is_the_middle_scoring_0();
   test_flat_full_size_strip_has_no_textured_band();

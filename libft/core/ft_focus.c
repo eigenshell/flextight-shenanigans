@@ -132,35 +132,3 @@ bool ft_are_positions_safe(int64_t ccd_steps, int64_t lens_steps) {
          lens_steps <= FT_SCAN_LENS_MAX_STEPS &&
          lens_steps - ccd_steps >= FT_SCAN_GAP_MIN_STEPS;
 }
-
-static double find_parabola_top_through_three_points(double x0, double y0,
-                                                     double x1, double y1,
-                                                     double x2, double y2) {
-  double numerator =
-    (x1 - x0) * (x1 - x0) * (y1 - y2) - (x1 - x2) * (x1 - x2) * (y1 - y0);
-  double denominator = (x1 - x0) * (y1 - y2) - (x1 - x2) * (y1 - y0);
-  return denominator != 0 ? x1 - 0.5 * numerator / denominator : x1;
-}
-
-ft_peak_result ft_find_peak(const int64_t* positions_ascending,
-                            const double* values, uint32_t point_count,
-                            double* peak_position) {
-  if(point_count < 3) return FT_PEAK_NONE;
-  for(uint32_t index = 0; index < point_count; index++) {
-    if(isfinite(values[index]) == false) return FT_PEAK_NONE;
-  }
-  uint32_t top = 0;
-  for(uint32_t index = 1; index < point_count; index++) {
-    if(values[index] > values[top]) top = index;
-  }
-  if(top == 0 || top == point_count - 1) {
-    *peak_position = (double)positions_ascending[top];
-    return FT_PEAK_AT_END;
-  }
-
-  *peak_position = find_parabola_top_through_three_points(
-    (double)positions_ascending[top - 1], values[top - 1],
-    (double)positions_ascending[top], values[top],
-    (double)positions_ascending[top + 1], values[top + 1]);
-  return FT_PEAK_FOUND;
-}

@@ -66,7 +66,7 @@ done < <(git ls-tree -r -l HEAD)
 
 is_markdown_people_read() {
   case "$1" in
-    README.md | */README.md | CHANGELOG.md | FEATURES.md | STYLEGUIDE.md)
+    README.md | */README.md | FEATURES.md | STYLEGUIDE.md)
       return 0 ;;
     GLOSSARY.md | docs/agents/*.md | docs/adr/*.md)
       return 0 ;;
@@ -76,7 +76,7 @@ is_markdown_people_read() {
 
 while IFS= read -r markdown; do
   if ! is_markdown_people_read "$markdown"; then
-    fail "$markdown" "markdown outside READMEs, CHANGELOG, FEATURES, STYLEGUIDE, GLOSSARY, docs/agents and docs/adr; a rule becomes a check, a plan goes in notes/"
+    fail "$markdown" "markdown outside READMEs, FEATURES, STYLEGUIDE, GLOSSARY, docs/agents and docs/adr; a rule becomes a check, a plan goes in notes/"
   fi
 done < <(git ls-files '*.md')
 

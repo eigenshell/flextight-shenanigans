@@ -97,34 +97,3 @@ void ft_reduce_sensor_noise(float* rgb_in_place, uint32_t width,
     }
   }
 }
-
-void ft_reduce_grain(float* rgb_in_place, uint32_t width, uint32_t height,
-                     double luma_threshold_sigmas, void* scratch) {
-  float* pixels = rgb_in_place;
-  double k = luma_threshold_sigmas;
-  size_t pixel_count = (size_t)width * height;
-  float* luminance = scratch;
-  float* chroma1 = luminance + pixel_count;
-  float* chroma2 = chroma1 + pixel_count;
-  float* work = chroma2 + pixel_count;
-  if(!(k > 0) || width < FT_ATROUS_MIN_SIDE || height < FT_ATROUS_MIN_SIDE) {
-    return;
-  }
-  double sigma = ft_measure_grain_sigma(pixels, width, height, luminance);
-  for(size_t index = 0; index < pixel_count; index++) {
-    split_opponent(ft_get_density_floored(pixels[3 * index]),
-                   ft_get_density_floored(pixels[3 * index + 1]),
-                   ft_get_density_floored(pixels[3 * index + 2]), luminance,
-                   chroma1, chroma2, index);
-  }
-  ft_shrink_atrous(luminance, width, height, luminance, k, sigma, work);
-  ft_shrink_atrous(chroma1, width, height, chroma1, 0.5 * k, sigma, work);
-  ft_shrink_atrous(chroma2, width, height, chroma2, 0.5 * k, sigma, work);
-  for(size_t index = 0; index < pixel_count; index++) {
-    double values[3];
-    join_opponent(luminance, chroma1, chroma2, index, values);
-    for(uint32_t channel = 0; channel < 3; channel++) {
-      pixels[3 * index + channel] = (float)pow(10, -values[channel]);
-    }
-  }
-}

@@ -43,11 +43,6 @@ KW = set("""if for while switch return sizeof defined case else do typeof
 
 def rel(p): return os.path.relpath(p, ROOT)
 
-def comp_of(path):
-    d = os.path.dirname(path)
-    for c in COMPS:
-        if d in c[3]: return c[0]
-    return None
 
 def strip_code(s, keep_strings=False):
     s = re.sub(r"/\*.*?\*/", " ", s, flags=re.S)

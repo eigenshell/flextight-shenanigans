@@ -35,8 +35,7 @@ SANDBOX_OFF_AS_CHROMIUM_REFUSES_IT_TO_ROOT_IN_CI_CONTAINERS = (
     ["--no-sandbox"] if os.getuid() == 0 else [])
 RELATIVE_TOLERANCE_F32_ON_GPU_AGAINST_DOUBLE_IN_C = 1e-4
 FT_NR_CPU_FUNCTIONS_THE_REFERENCE_RENAMES = (
-    "ft_reduce_sensor_noise", "ft_get_noise_reduction_scratch_bytes",
-             "ft_reduce_grain")
+    "ft_reduce_sensor_noise", "ft_get_noise_reduction_scratch_bytes")
 
 
 def serve_on_localhost_collecting_posts(path_by_served_name, results):

@@ -163,47 +163,6 @@ static void test_dense_flat_patch_keeps_its_mean_within_0_2_percent(void) {
   CHECK_NEAR(mo / mn, 1.0, 0.002);
 }
 
-static void test_estimated_profile_of_gaussian_noise_over_a_step(void) {
-  int c, x, y;
-  for(y = 0; y < H; y++)
-    for(x = 0; x < W; x++)
-      for(c = 0; c < 3; c++)
-        noisy[3 * (y * W + x) + c] =
-          (float)((x < W / 2 ? 0.2 : 0.6) + 0.01 * gauss());
-  ft_estimate_noise_profile(noisy, W, H, prof, scratch);
-  for(c = 0; c < 3; c++) {
-    CHECK(prof[2 * c] == 0);
-    CHECK_NEAR(prof[2 * c + 1], 1e-4, 1e-5);
-  }
-}
-
-static void test_grain_sigma_threshold_0_and_smoothing_over_a_film_base(void) {
-  const double base[3] = {0.4, 0.7, 1.0}, sg = 0.02;
-  double before = 0, after = 0;
-  int c, x, y;
-  for(y = 0; y < H; y++)
-    for(x = 0; x < W; x++)
-      for(c = 0; c < 3; c++) {
-        double d = 0.5 + 0.3 * x / W + (x > W / 2 ? 0.8 : 0) + sg * gauss();
-        noisy[3 * (y * W + x) + c] = (float)pow(10, -(d + base[c]));
-      }
-  CHECK_NEAR(ft_measure_grain_sigma(noisy, W, H, scratch), sg, 0.1 * sg);
-  memcpy(out, noisy, sizeof out);
-  ft_reduce_grain(out, W, H, 0, scratch);
-  CHECK(memcmp(out, noisy, sizeof out) == 0);
-  memcpy(out, noisy, sizeof out);
-  ft_reduce_grain(out, W, H, 2, scratch);
-  for(y = 20; y < 100; y++)
-    for(x = 20; x < 100; x++) {
-      size_t at = 3 * (size_t)(y * W + x) + 1;
-      double a = log10(noisy[at]) - log10(noisy[at + 3]);
-      double b = log10(out[at]) - log10(out[at + 3]);
-      before += a * a;
-      after += b * b;
-    }
-  CHECK(after < 0.5 * before);
-}
-
 static void test_stabilise_with_slope_0_divides_by_sqrt_offset(void) {
   float value = 0.5f, stabilised, back;
   ft_stabilise_variance(&value, 1, 0, 0.04, &stabilised);
@@ -230,8 +189,6 @@ int main(void) {
   test_sensor_nr_reduces_chroma_harder_than_luma();
   test_sensor_nr_at_threshold_0_is_bit_identical();
   test_dense_flat_patch_keeps_its_mean_within_0_2_percent();
-  test_estimated_profile_of_gaussian_noise_over_a_step();
-  test_grain_sigma_threshold_0_and_smoothing_over_a_film_base();
   test_stabilise_with_slope_0_divides_by_sqrt_offset();
   test_unstabilise_at_or_below_2_sqrt_3_8_returns_0();
   return TEST_DONE();
