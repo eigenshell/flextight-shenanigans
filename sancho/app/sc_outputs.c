@@ -143,7 +143,7 @@ static void say_page_fell_behind(const scan_stream* stream, sc_data_type type) {
   snprintf(text, sizeof text,
            "data: the page let the scanner wait %" PRIu32
            " ms at record %" PRId64
-           ": failing this scan now, dropping its remaining lines\n",
+           ": failing this scan now, stopping the scanner\n",
            get_longest_wait_ms(type), stream->next_record_index);
   say_for_stream(stream, SC_MESSAGE_OUT, text);
 }
@@ -157,6 +157,7 @@ static int32_t push_waiting_while_full(scan_stream* stream, sc_data_type type,
     get_longest_wait_ms(type));
   if(pushed == SC_DATA_PUSH_GAVE_UP) {
     stream->is_dropping_lines_the_page_fell_behind_on = true;
+    sc_atomic_flag_set(g_config.running_scan_abort_flag);
     say_page_fell_behind(stream, type);
     char text[RECORD_TEXT_CAPACITY_BYTES];
     snprintf(text, sizeof text, "crop %" PRIu32 ": %s",
