@@ -678,26 +678,14 @@ static void test_focus_file_put_is_checked_then_stored(void) {
   finish();
 }
 
-static sc_api_route_result answer_extra_path_only(
-  void* context, const sc_conn_request* request, sc_api_reply* reply) {
-  CHECK(context == &g_config);
-  if(strcmp(request->head->decoded_path, "/extra") == 0) {
-    sc_api_reply_json(reply, 200, "{\"extra\":true}");
-  }
-  return SC_API_REPLIED;
-}
-
-static void test_extra_route_answers_first_or_passes(void) {
+static void test_setup_says_the_system_manages_the_network(void) {
   prepare();
-  g_config.extra_route_or_null = answer_extra_path_only;
-  g_config.extra_route_context = &g_config;
   start();
-  answer got = route("GET", "/extra", "");
+  answer got = route("GET", "/setup/status", "");
   CHECK(got.code == 200);
-  CHECK(strcmp(body_of(&got), "{\"extra\":true}") == 0);
+  CHECK(strcmp(body_of(&got), "{\"state\":\"managed\"}") == 0);
   got = route("GET", "/api/status", "");
   CHECK(got.code == 200);
-  CHECK(strcmp(body_of(&got), "{\"version\":\"" VERSION "\"}") == 0);
   finish();
 }
 
@@ -831,7 +819,7 @@ int main(void) {
   test_stop_parks_and_flushes();
   test_body_limits_and_connection_settings();
   test_focus_file_put_is_checked_then_stored();
-  test_extra_route_answers_first_or_passes();
+  test_setup_says_the_system_manages_the_network();
   test_the_hook_runs_once_before_the_first_open();
   test_a_names_change_remakes_the_certificate_at_the_next_look();
   test_a_failed_remake_is_tried_again_later_and_later_up_to_a_minute();

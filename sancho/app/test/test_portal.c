@@ -9,6 +9,7 @@
 #include "flash_ram.h"
 #include "sc_api_reply.h"
 #include "sc_conn.h"
+#include "sc_platform.h"
 #include "sc_portal.h"
 #include "sc_portal_page.h"
 #include "sc_setup.h"
@@ -55,8 +56,7 @@ typedef struct client {
 static radio_script g_script;
 static flash_ram g_ram;
 static sc_flash g_flash;
-static sc_setup g_setup;
-static sc_setup_device g_device;
+static sc_portal_wifi g_wifi;
 static client g_client;
 static sc_conn g_conn;
 static char g_in[PORT_80_IN_BYTES];
@@ -95,6 +95,8 @@ static sc_setup_join join_poll(void* ctx, sc_setup_reason* reason,
 
 static void ap_close(void* ctx) { (void)ctx; }
 
+static void ap_open(void* ctx) { (void)ctx; }
+
 static int32_t fill_counting_bytes(void* ctx, uint8_t* out, uint32_t length) {
   (void)ctx;
   for(uint32_t i = 0; i < length; i++) out[i] = (uint8_t)i;
@@ -116,21 +118,34 @@ static uint32_t the_ap(void) { return network_order(192, 168, 4, 1); }
 
 static uint32_t the_station(void) { return network_order(192, 0, 2, 7); }
 
-static void set_the_portal(sc_setup* setup_or_null, uint32_t ap_or_zero) {
-  sc_portal_config config = {setup_or_null, ap_or_zero};
-  sc_portal_set(&config);
+static uint32_t read_the_start_clock(void* context) {
+  (void)context;
+  return START_MS;
 }
+
+static void drop_the_line(void* context, const char* line) {
+  (void)context;
+  (void)line;
+}
+
+static const sc_platform g_platform = {
+  .now_ms = read_the_start_clock,
+  .log = drop_the_line,
+};
 
 static void fresh_portal_on_the_ap(void) {
   memset(&g_script, 0, sizeof g_script);
   flash_ram_init(&g_ram, &g_flash);
-  memset(&g_device, 0, sizeof g_device);
-  memcpy(g_device.unique_id_last_4_hex_upper, "1A2B", 5);
-  memcpy(g_device.ap_ssid, "Scanner-1A2B", sizeof "Scanner-1A2B");
-  g_device.kind = SC_SETUP_SELF_FLASHED;
-  memcpy(g_device.certificate_sha256_hex_or_empty, FINGERPRINT, 65);
-  CHECK(sc_setup_init(&g_setup, &g_flash, &g_radio, &g_device) == 0);
-  set_the_portal(&g_setup, the_ap());
+  memset(&g_wifi, 0, sizeof g_wifi);
+  g_wifi.radio = g_radio;
+  g_wifi.ap_open = ap_open;
+  g_wifi.saved_networks = &g_flash;
+  memcpy(g_wifi.device.unique_id_last_4_hex_upper, "1A2B", 5);
+  memcpy(g_wifi.device.ap_ssid, "Scanner-1A2B", sizeof "Scanner-1A2B");
+  g_wifi.device.kind = SC_SETUP_SELF_FLASHED;
+  memcpy(g_wifi.device.certificate_sha256_hex_or_empty, FINGERPRINT, 65);
+  g_wifi.platform = &g_platform;
+  CHECK(sc_portal_start(&g_wifi) == 0);
 }
 
 static int32_t read_what_the_client_sent(void* context, char* bytes, size_t n) {
@@ -343,16 +358,13 @@ static void test_the_longest_redirect_fits_the_port_80_buffers(void) {
 }
 
 static void test_portal_off_ap_address_gets_a_302(void) {
-  fresh_portal_on_the_ap();
-  set_the_portal(NULL, the_ap());
+  sc_portal_stop();
   check_redirected_to(get(the_ap(), AP, "/setup"), "https://" AP "/setup");
   check_redirected_to(
     get(the_ap(), "captive.apple.com", "/hotspot-detect.html"),
     "https://captive.apple.com/hotspot-detect.html");
-  set_the_portal(&g_setup, 0);
-  check_redirected_to(get(the_ap(), AP, "/setup"), "https://" AP "/setup");
+  fresh_portal_on_the_ap();
   check_redirected_to(get(0, AP, "/setup"), "https://" AP "/setup");
-  set_the_portal(&g_setup, the_ap());
   CHECK(status_of(get(the_ap(), AP, "/setup")) == 200);
 }
 

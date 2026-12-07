@@ -11,20 +11,14 @@
 #include "ft_microcode.h"
 #include "ftwebd.h"
 #include "sc_app.h"
-#include "sc_fake_portal.h"
-#include "sc_flash.h"
 #include "sc_machine_names.h"
+#include "scripted_wifi.h"
 
 #define ADDRESSES_FILE_LINE_BYTES 128
-
-typedef char the_fake_portals_lent_reply_leaves_whole_before_the_next_request
-  [FTWEBD_CONNECTION_OUT_BYTES >= SC_FAKE_PORTAL_CONNECTION_OUT_BYTES_MIN ? 1
-                                                                          : -1];
 
 static const char* g_setup_flash_path_or_null_for_a_temporary_file;
 static flash_file g_setup_flash_file;
 static sc_flash g_setup_flash;
-static sc_fake_portal_config g_fake_portal;
 
 static const ft_microcode_entry SYNTHETIC_TEST_IMAGE = {
   "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4",
@@ -36,19 +30,17 @@ static bool takes_the_setup_flash_option(const char* name, const char* value) {
   return true;
 }
 
-static int32_t start_the_fake_portal(const sc_platform* platform) {
+static int32_t start_the_scripted_wifi(const sc_platform* platform) {
   if(flash_file_open(
        &g_setup_flash_file, g_setup_flash_path_or_null_for_a_temporary_file,
-       SC_FAKE_PORTAL_FLASH_BYTES, SC_FAKE_PORTAL_FLASH_SECTOR_BYTES,
-       SC_FAKE_PORTAL_FLASH_PAGE_BYTES, &g_setup_flash) != 0) {
+       SCRIPTED_WIFI_FLASH_BYTES, SCRIPTED_WIFI_FLASH_SECTOR_BYTES,
+       SCRIPTED_WIFI_FLASH_PAGE_BYTES, &g_setup_flash) != 0) {
     fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
     return -1;
   }
-  g_fake_portal.platform = platform;
-  g_fake_portal.flash = &g_setup_flash;
-  if(sc_fake_portal_start(&g_fake_portal) != 0) {
+  if(scripted_wifi_start(platform, &g_setup_flash) != 0) {
     flash_file_close(&g_setup_flash_file);
-    fprintf(stderr, "ftwebd_fake: cannot start the fake portal\n");
+    fprintf(stderr, "ftwebd_fake: cannot start the scripted Wi-Fi\n");
     return -1;
   }
   return 0;
@@ -107,14 +99,13 @@ static void know_the_tested_images_and_the_synthetic_one(
 static void add_the_fakes_parts(sc_app_config* config) {
   know_the_tested_images_and_the_synthetic_one(config);
   fill_outputs_test_knobs_from_the_environment(&config->outputs_test_knobs);
-  config->extra_route_or_null = sc_fake_portal_extra_route;
 }
 
 static const ftwebd_variant ON_THE_SIMULATED_SCANNER = {
   "state",
   false,
   takes_the_setup_flash_option,
-  start_the_fake_portal,
+  start_the_scripted_wifi,
   read_the_addresses_a_test_gives,
   add_the_fakes_parts};
 

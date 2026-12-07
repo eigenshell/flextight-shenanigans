@@ -16,7 +16,6 @@
 #include "platform_browser.h"
 #include "sc_api.h"
 #include "sc_app.h"
-#include "sc_fake_portal.h"
 #include "sc_fiber.h"
 #include "sc_microcode_store.h"
 #include "sc_server.h"
@@ -48,14 +47,9 @@
 
 typedef char a_connection_holds_a_whole_pull_of_the_app
   [CONNECTION_OUT_BYTES >= SC_APP_CONNECTION_OUT_BYTES_MIN ? 1 : -1];
-typedef char the_fake_portals_lent_reply_leaves_whole_before_the_next_request
-  [CONNECTION_OUT_BYTES >= SC_FAKE_PORTAL_CONNECTION_OUT_BYTES_MIN ? 1 : -1];
 
 static flash_in_memory g_microcode_memory;
 static sc_flash g_microcode_flash;
-static flash_in_memory g_setup_memory;
-static sc_flash g_setup_flash;
-static sc_fake_portal_config g_fake_portal;
 static sc_app_config g_app;
 static sc_net g_net;
 static sc_server_config g_server_config;
@@ -76,16 +70,6 @@ static void open_the_microcode_flash(void) {
   fprintf(stderr, "ftwebd: no memory for the microcode store\n");
 }
 
-static int32_t start_the_fake_portal(void) {
-  if(flash_in_memory_open(&g_setup_memory, SC_FAKE_PORTAL_FLASH_BYTES,
-                          SC_FAKE_PORTAL_FLASH_SECTOR_BYTES,
-                          SC_FAKE_PORTAL_FLASH_PAGE_BYTES, &g_setup_flash) != 0)
-    return -1;
-  g_fake_portal.platform = platform_browser();
-  g_fake_portal.flash = &g_setup_flash;
-  return sc_fake_portal_start(&g_fake_portal);
-}
-
 static void list_no_address_a_browser_serves_no_tls(
   sc_machine_addresses* addresses) {
   (void)addresses;
@@ -94,10 +78,6 @@ static void list_no_address_a_browser_serves_no_tls(
 static int32_t start_the_platform(void) {
   setenv("FTIO_FAKE_DEVS", SCANNER_THE_FAKE_PLAYS,
          KEEP_A_SCANNER_THE_WORKER_CHOSE);
-  if(start_the_fake_portal() != 0) {
-    fprintf(stderr, "ftwebd: the setup portal did not start\n");
-    return -1;
-  }
   if(sc_ws_init_crypto() != 0) {
     fprintf(stderr, "ftwebd: crypto init failed (the data socket)\n");
     return -1;
@@ -126,7 +106,6 @@ static int32_t make_the_app_config(void) {
   g_app.controller_alive_ms = SC_SESSION_ALIVE_MS;
   g_app.data_socket_ping_ms = SC_API_SOCKET_PING_MS;
   g_app.redirect_fallback_host = NO_FALLBACK_HOST_IN_A_BROWSER;
-  g_app.extra_route_or_null = sc_fake_portal_extra_route;
   g_app.list_the_addresses = list_no_address_a_browser_serves_no_tls;
   return 0;
 }

@@ -16,6 +16,7 @@
 #include "sc_machine_names.h"
 #include "sc_outputs.h"
 #include "sc_platform.h"
+#include "sc_portal.h"
 #include "sc_server.h"
 #include "sc_tls.h"
 
@@ -31,11 +32,6 @@
 #define SC_APP_NO_HOST_ERROR "no Host: use https://"
 #define SC_APP_NOT_A_PATH_ERROR "the address is not a path"
 #define SC_APP_TOO_LONG_TO_REDIRECT_ERROR "the address is too long to redirect"
-#define SC_APP_UNANSWERED_REPLY_CODE 0
-
-typedef sc_api_route_result sc_app_extra_route(void* context,
-                                               const sc_conn_request* request,
-                                               sc_api_reply* reply);
 
 typedef struct sc_app_config {
   const sc_platform* platform;
@@ -49,8 +45,6 @@ typedef struct sc_app_config {
   uint32_t data_socket_ping_ms;
   const char* redirect_fallback_host;
   sc_outputs_test_knobs outputs_test_knobs;
-  sc_app_extra_route* extra_route_or_null;
-  void* extra_route_context;
   void (*before_the_first_open_or_null)(void);
   void (*list_the_addresses)(sc_machine_addresses* addresses);
 } sc_app_config;

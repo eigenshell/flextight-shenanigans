@@ -1,22 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "sc_fake_portal.h"
+#include "scripted_wifi.h"
 
-#include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "sc_api_reply.h"
 #include "sc_app.h"
-#include "sc_config.h"
-#include "sc_conn.h"
-#include "sc_flash.h"
-#include "sc_http.h"
 #include "sc_platform.h"
-#include "sc_portal.h"
-#include "sc_setup.h"
 
 #define SCRIPTED_SCAN_MS 1000
 #define SCRIPTED_JOIN_MS 1500
@@ -27,9 +19,6 @@
 #define LOG_LINE_BYTES 128
 #define MADE_UP_FINGERPRINT \
   "5ac0de005ac0de005ac0de005ac0de005ac0de005ac0de005ac0de005ac0de00"
-
-typedef char a_body_within_the_apps_cap_fits_uint32_t
-  [SC_APP_MICROCODE_BODY_MAX_BYTES <= UINT32_MAX ? 1 : -1];
 
 static const struct {
   const char* ssid;
@@ -49,13 +38,6 @@ typedef char scripted_count_fits_int32[SCRIPTED_COUNT <= INT32_MAX ? 1 : -1];
 
 static const uint8_t ADDRESS_A_SCRIPTED_JOIN_GETS[4] = {192, 168, 1, 77};
 
-static const char* const PORTAL_PATHS[] = {
-  "/setup", "/setup/scan", "/setup/join", "/setup/status", "/setup/done"};
-
-static const char* const
-  HOST_THE_FAKE_ANSWERS_AS_SO_NO_REQUEST_IS_A_CAPTIVE_PROBE =
-    SC_SETUP_AP_ADDRESS;
-
 typedef struct scripted_radio {
   bool has_scanned;
   uint32_t scan_started_ms;
@@ -65,18 +47,14 @@ typedef struct scripted_radio {
   sc_setup_reason reason;
 } scripted_radio;
 
-static const sc_fake_portal_config* g_config;
+static const sc_platform* g_platform;
 static scripted_radio g_radio_state;
-static sc_setup g_setup;
+static sc_portal_wifi g_wifi;
 
-static uint32_t now_ms(void) {
-  const sc_platform* platform = g_config->platform;
-  return platform->now_ms(platform->context);
-}
+static uint32_t now_ms(void) { return g_platform->now_ms(g_platform->context); }
 
 static void log_line(const char* line) {
-  const sc_platform* platform = g_config->platform;
-  platform->log(platform->context, line);
+  g_platform->log(g_platform->context, line);
 }
 
 static int32_t scripted_scan_start(void* ctx) {
@@ -134,7 +112,10 @@ static int32_t scripted_join_start(void* ctx, const char* ssid,
 static sc_setup_join scripted_join_poll(void* ctx, sc_setup_reason* reason,
                                         uint8_t ipv4[4]) {
   scripted_radio* radio = ctx;
-  if(radio->has_joined == false) return SC_SETUP_JOIN_BUSY;
+  if(radio->has_joined == false) {
+    *reason = SC_SETUP_REASON_OTHER;
+    return SC_SETUP_JOIN_FAILED;
+  }
   if(now_ms() - radio->join_started_ms < SCRIPTED_JOIN_MS)
     return SC_SETUP_JOIN_BUSY;
   *reason = radio->reason;
@@ -148,17 +129,15 @@ static void scripted_ap_close(void* ctx) {
   log_line("setup AP closed (the Pico stops its AP here)");
 }
 
-static int32_t scripted_fill_random(void* ctx, uint8_t* out, uint32_t length) {
+static void scripted_ap_open(void* ctx) {
   (void)ctx;
-  const sc_platform* platform = g_config->platform;
-  return platform->random(platform->context, out, length);
+  log_line("setup AP open (the Pico opens its AP here)");
 }
 
-static const sc_setup_radio g_radio = {
-  scripted_scan_start, scripted_scan_results, scripted_join_start,
-  scripted_join_poll,  scripted_ap_close,     scripted_fill_random,
-  &g_radio_state,
-};
+static int32_t scripted_fill_random(void* ctx, uint8_t* out, uint32_t length) {
+  (void)ctx;
+  return g_platform->random(g_platform->context, out, length);
+}
 
 static const sc_setup_device g_self_flashed_device = {
   "C0DE",
@@ -167,52 +146,18 @@ static const sc_setup_device g_self_flashed_device = {
   MADE_UP_FINGERPRINT,
 };
 
-int32_t sc_fake_portal_start(
-  const sc_fake_portal_config* config_outliving_the_portal) {
-  g_config = config_outliving_the_portal;
+int32_t scripted_wifi_start(const sc_platform* platform,
+                            const sc_flash* saved_networks) {
+  g_platform = platform;
   memset(&g_radio_state, 0, sizeof g_radio_state);
-  if(sc_setup_init(&g_setup, g_config->flash, &g_radio,
-                   &g_self_flashed_device) != 0)
-    return -1;
-  const sc_config* saved = sc_setup_saved_config(&g_setup);
-  if(saved != NULL) {
-    char line[LOG_LINE_BYTES];
-    snprintf(line, sizeof line, "setup record has %" PRIu32 " networks",
-             saved->network_count);
-    log_line(line);
-  }
-  return 0;
-}
-
-static bool is_portal_path(const char* path) {
-  for(size_t i = 0; i < sizeof PORTAL_PATHS / sizeof PORTAL_PATHS[0]; i++) {
-    if(strcmp(path, PORTAL_PATHS[i]) == 0) return true;
-  }
-  return false;
-}
-
-static uint32_t length_of_a_body_within_the_apps_cap(size_t length) {
-  return (uint32_t)length;
-}
-
-bool sc_fake_portal_route(const sc_conn_request* request, sc_api_reply* reply) {
-  const sc_http_request* head = request->head;
-  if(is_portal_path(head->decoded_path) == false) return false;
-  sc_setup_poll(&g_setup, now_ms());
-  sc_setup_reply answer;
-  sc_setup_handle(&g_setup, head->method,
-                  HOST_THE_FAKE_ANSWERS_AS_SO_NO_REQUEST_IS_A_CAPTIVE_PROBE,
-                  head->decoded_path, request->body,
-                  length_of_a_body_within_the_apps_cap(request->body_length),
-                  &answer);
-  sc_portal_reply_from_setup(reply, &answer);
-  return true;
-}
-
-sc_api_route_result sc_fake_portal_extra_route(void* unused_context,
-                                               const sc_conn_request* request,
-                                               sc_api_reply* reply) {
-  (void)unused_context;
-  sc_fake_portal_route(request, reply);
-  return SC_API_REPLIED;
+  g_wifi.radio = (sc_setup_radio){
+    scripted_scan_start, scripted_scan_results, scripted_join_start,
+    scripted_join_poll,  scripted_ap_close,     scripted_fill_random,
+    &g_radio_state,
+  };
+  g_wifi.ap_open = scripted_ap_open;
+  g_wifi.saved_networks = saved_networks;
+  g_wifi.device = g_self_flashed_device;
+  g_wifi.platform = platform;
+  return sc_portal_start(&g_wifi);
 }

@@ -65,8 +65,7 @@ POSIX_OBJ_PLAIN = $(call checked,$(POSIX:.c=.o))
 BROWSER_OBJ_PLAIN = $(call checked,$(BROWSER_THREAD:.c=.o))
 SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
 	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o)
-APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o) \
-	$(SANCHO_APP_PORTAL_UNITS:.c=.o) $(SANCHO_APP_FAKE_PORTAL_UNITS:.c=.o))
+APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o))
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
 	$(BROWSER_OBJ_PLAIN) $(SETUP_OBJ_PLAIN) \
 	$(APP_OBJ_PLAIN)
@@ -150,9 +149,7 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	api: $(API) $(API_TESTS:=.c) $(API_FUZZ:=.c) \
 	setup: $(SANCHO_SETUP_UNITS) $(SANCHO_MICROCODE_UNITS) \
 	$(SETUP_TESTS:=.c) $(SETUP_FUZZ:=.c) \
-	app: $(SANCHO_APP_UNITS) $(SANCHO_APP_PORTAL_UNITS) \
-	$(SANCHO_APP_FAKE_PORTAL_UNITS) $(APP_TESTS:=.c) \
-	$(APP_PORTAL_TESTS:=.c) \
+	app: $(SANCHO_APP_UNITS) $(APP_TESTS:=.c) \
 	simulated: $(SANCHO_SIMULATED_SCANNER) \
 	posix: $$($(MAKE) -s --no-print-directory -C posix units) \
 	browser: $$($(MAKE) -s --no-print-directory -C browser units) \
@@ -232,16 +229,15 @@ API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
 	app/test/test_app_microcode app/test/test_app app/test/test_tls \
-	app/test/test_server app/test/test_machine_names
-APP_PORTAL_TESTS = app/test/test_portal app/test/test_fake_portal
+	app/test/test_server app/test/test_machine_names app/test/test_portal \
+	app/test/test_portal_wifi
 SCANNER_HANDLE_LOG = app/test/test_scanner_handles.log
 SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
 APP_COMMAND_LOG = app/test/test_app_commands.log
 APP_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_LOG=$(APP_COMMAND_LOG)
 BROWSER_TESTS = browser/test/test_net_browser
 WASM_IMPORTS_AND_EXPORTS_THE_HOST_IGNORES = -Wno-attributes
-TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS) $(APP_PORTAL_TESTS) \
-	$(BROWSER_TESTS)
+TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS) $(BROWSER_TESTS)
 
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
 FUZZ_REQUIRE = $(LIBFT)/test/fuzz_require.h
@@ -271,10 +267,13 @@ APP_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -I$(LIBFT)/science
 APP_TEST_INC = $(APP_INC) -Isetup/test
 APP_TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(LIBFT_A) $(TLS_LIBS) -lm \
 	-pthread
+PORTAL_PAGE = setup/portal/sc_portal_page.c
 $(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
-		setup/test/flash_ram.h $(TEST_PREREQUISITES) $(LIBFT_A) | mbedtls-3.6
+		$(PORTAL_PAGE) setup/test/flash_ram.h $(TEST_PREREQUISITES) \
+		$(LIBFT_A) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
-		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(FAKE) $(APP_TEST_LIBS)
+		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(PORTAL_PAGE) $(FAKE) \
+		$(APP_TEST_LIBS)
 
 $(BROWSER_TESTS): %: %.c browser/net_browser.c browser/net_browser.h \
 		browser/sc_fiber.h app/sc_net.h $(LIBFT)/test/ftest.h
@@ -282,7 +281,6 @@ $(BROWSER_TESTS): %: %.c browser/net_browser.c browser/net_browser.h \
 		-Iapp -I$(LIBFT) -o $@ $< browser/net_browser.c
 
 SETUP_INC = -Icore -Isetup -I$(LIBFT)
-PORTAL_PAGE = setup/portal/sc_portal_page.c
 SETUP_TESTS = setup/test/test_record setup/test/test_config \
 	setup/test/test_setup
 SETUP_HEADERS = core/sc_flash.h setup/sc_record.h setup/sc_config.h \
@@ -291,16 +289,6 @@ SETUP_HEADERS = core/sc_flash.h setup/sc_record.h setup/sc_config.h \
 
 $(PORTAL_PAGE): setup/portal/setup.html setup/portal/embed.py
 	python3 setup/portal/embed.py setup/portal/setup.html $@
-
-APP_PORTAL_TEST_UNITS = $(SANCHO_APP_PORTAL_UNITS) \
-	$(SANCHO_APP_FAKE_PORTAL_UNITS) \
-	$(filter-out $(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS)) $(PORTAL_PAGE)
-$(APP_PORTAL_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
-		$(APP_PORTAL_TEST_UNITS) $(SETUP_HEADERS) $(TEST_PREREQUISITES) \
-		$(LIBFT_A) | mbedtls-3.6
-	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
-		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(APP_PORTAL_TEST_UNITS) \
-		$(FAKE) $(APP_TEST_LIBS)
 
 $(SETUP_TESTS): %: %.c $(SANCHO_SETUP_UNITS) $(SETUP_HEADERS) $(PORTAL_PAGE)
 	$(CC) $(CFLAGS) $(SETUP_INC) -o $@ $< $(SANCHO_SETUP_UNITS) $(PORTAL_PAGE)
@@ -383,7 +371,7 @@ test: $(TESTS) test-setup contract fuzz-replay
 	./app/test/test_server
 	./app/test/test_machine_names
 	./app/test/test_portal
-	./app/test/test_fake_portal
+	./app/test/test_portal_wifi
 	./browser/test/test_net_browser
 	./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
@@ -397,7 +385,7 @@ clean:
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
 		$(SCANNER_HANDLE_LOG) $(APP_COMMAND_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) \
-		$(APP_TESTS) $(APP_PORTAL_TESTS) $(FUZZ)
+		$(APP_TESTS) $(FUZZ)
 
 FORCE:
 .PHONY: prefix all check-core contract purity-core layering built test test-setup \

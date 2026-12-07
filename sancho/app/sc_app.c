@@ -22,6 +22,7 @@
 #include "sc_ledger.h"
 #include "sc_microcode.h"
 #include "sc_outputs.h"
+#include "sc_portal.h"
 #include "sc_queue.h"
 #include "sc_scanner.h"
 #include "sc_tls.h"
@@ -310,16 +311,6 @@ static void redirect_to_https_on_the_same_host(const sc_conn_request* request,
   sc_api_reply_redirect(reply, location);
 }
 
-static bool is_answered_by_the_extra_route(const sc_conn_request* request,
-                                           sc_api_reply* reply,
-                                           sc_api_route_result* result) {
-  if(g_config->extra_route_or_null == NULL) return false;
-  reply->head.code = SC_APP_UNANSWERED_REPLY_CODE;
-  *result = g_config->extra_route_or_null(g_config->extra_route_context,
-                                          request, reply);
-  return reply->head.code != SC_APP_UNANSWERED_REPLY_CODE;
-}
-
 static sc_api_route_result route(void* context, const sc_conn_request* request,
                                  sc_api_reply* reply) {
   (void)context;
@@ -332,8 +323,7 @@ static sc_api_route_result route(void* context, const sc_conn_request* request,
     route_microcode(request, reply);
     return SC_API_REPLIED;
   }
-  sc_api_route_result result = SC_API_REPLIED;
-  if(is_answered_by_the_extra_route(request, reply, &result)) return result;
+  if(sc_portal_route(request, reply)) return SC_API_REPLIED;
   sc_api_request api_request = {
     head->method,       head->decoded_path,  head->raw_query,
     head->token,        head->if_none_match, head->last_event_id,
