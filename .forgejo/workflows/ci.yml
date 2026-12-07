@@ -4,29 +4,17 @@ on:
   push:
   pull_request:
 
-env:
-  CLANG_FORMAT_VERSION: "23.1.3"
-  WASI_SDK_VERSION: "34"
-  WASI_SDK: /opt/wasi-sdk
-  ARM_TOOLCHAIN_VERSION: "14.2.rel1"
-  ARM_TOOLCHAIN_SHA256: 62a63b981fe391a9cbad7ef51b17e49aeaa3e7b0d029b36ca1e9c3b2a9b78823
-  ARM_TOOLCHAIN: /opt/arm-gnu-toolchain
-  PICO_SDK_VERSION: "2.2.0"
-  PICO_SDK_PATH: /opt/pico-sdk
-  PICOTOOL_VERSION: "2.2.0"
-  PICOTOOL: /opt/picotool
 
 jobs:
   format:
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - name: Check out with CI_PUSH_TOKEN, so a pushed format fix starts its own checked run
         uses: https://github.com/actions/checkout@v7
         with:
           token: ${{ secrets.CI_PUSH_TOKEN || github.token }}
-      - uses: https://github.com/astral-sh/setup-uv@v10.3.3
       - name: Format
         run: >-
           git ls-files -z '*.c' '*.h' |
@@ -55,7 +43,7 @@ jobs:
   hygiene:
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - name: Check out the whole history, for the paths each new commit added
         uses: https://github.com/actions/checkout@v7
@@ -75,6 +63,8 @@ jobs:
             range="origin/main..HEAD"
           fi
           .forgejo/hygiene.sh "$range"
+      - name: Every workflow runs in the CI image its Dockerfile names
+        run: tools/ci-image.sh check
       - name: No new comments, and each file's count only falls
         run: python3 .forgejo/comments.py check
       - name: No bare timer in the page
@@ -85,7 +75,7 @@ jobs:
   lint:
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: ESLint on quixote/www
@@ -97,13 +87,9 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - uses: https://github.com/actions/checkout@v7
-      - uses: ./.forgejo/actions/c-deps
-        with:
-          extra: chromium
-      - uses: ./.forgejo/actions/wasi-sdk
       - name: Every feature in the page's feature map works in a real browser
         run: make -C tools/page check WASI_SDK="$WASI_SDK"
       - name: A broken feature map still fails, so the check is not blind
@@ -112,35 +98,21 @@ jobs:
   model:
     runs-on: docker
     container:
-      image: node:26-trixie
-    env:
-      TLA_VERSION: v1.7.4
-      TLA_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+      image: ft-ci:0d7443207f23
     steps:
       - uses: https://github.com/actions/checkout@v7
-      - name: Java for the TLA+ model checker
-        run: |
-          apt-get update -q
-          apt-get install -yq --no-install-recommends default-jre-headless
-      - name: The pinned tla2tools.jar
-        run: |
-          curl -sSL -o /tmp/tla2tools.jar \
-            "https://github.com/tlaplus/tlaplus/releases/download/$TLA_VERSION/tla2tools.jar"
-          echo "$TLA_SHA256  /tmp/tla2tools.jar" | sha256sum -c
       - name: The page and Sancho never scan a frame twice or lose one
-        run: make -C tests/tla check TLA_JAR=/tmp/tla2tools.jar
+        run: make -C tests/tla check TLA_JAR="$TLA_JAR"
       - name: The model still catches the double scan without the page's guard
-        run: make -C tests/tla check-guard-matters TLA_JAR=/tmp/tla2tools.jar
+        run: make -C tests/tla check-guard-matters TLA_JAR="$TLA_JAR"
 
   build:
     if: github.event_name != 'pull_request'
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - uses: https://github.com/actions/checkout@v7
-      - uses: ./.forgejo/actions/c-deps
-      - uses: ./.forgejo/actions/wasi-sdk
       - name: Build everything, failing on any warning
         run: |
           set -o pipefail
@@ -156,10 +128,9 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - uses: https://github.com/actions/checkout@v7
-      - uses: ./.forgejo/actions/wasi-sdk
       - name: Sancho's browser platform builds to wasm without warnings; its fibers, its WASI runtime and the page bridge on the wasm scan server pass
         run: |
           set -o pipefail
@@ -175,14 +146,9 @@ jobs:
   pico:
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - uses: https://github.com/actions/checkout@v7
-      - uses: ./.forgejo/actions/c-deps
-        with:
-          extra: cmake ninja-build python3 xz-utils
-      - uses: ./.forgejo/actions/wasi-sdk
-      - uses: ./.forgejo/actions/pico-sdk
       - name: Pico host tests over the SDK's lwIP, plain (the required sanitize job runs them sanitized)
         run: make -C sancho/pico/test test
       - name: The Pico's static RAM stays within its budget
@@ -221,7 +187,7 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     env:
       CFLAGS: &asan_ubsan_and_debians_default_fortify_spelled_out_for_local_runs >-
         -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
@@ -229,9 +195,6 @@ jobs:
         -Wall -Wextra -Wpedantic
     steps:
       - uses: https://github.com/actions/checkout@v7
-      - uses: ./.forgejo/actions/c-deps
-        with:
-          extra: cmake ninja-build python3 xz-utils
       - name: libft tests
         run: make -C libft test
       - name: ftio and ft tests
@@ -240,10 +203,6 @@ jobs:
         run: make -C sancho test
       - name: ftwebd's JSON tests
         run: make -C sancho/posix test
-      - name: The pico-sdk for the Pico host tests, its tools built without the sanitizer flags
-        uses: ./.forgejo/actions/pico-sdk
-        env:
-          CFLAGS: ""
       - name: Every Pico host test, the SDK's lwIP ones included, in a job branch protection requires
         run: make -C sancho/pico/test sanitize
       - name: the engine's modules (the page's logic in C)
@@ -253,12 +212,9 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - uses: https://github.com/actions/checkout@v7
-      - uses: ./.forgejo/actions/c-deps
-      - uses: ./.forgejo/actions/wasi-sdk
-      - uses: https://github.com/astral-sh/setup-uv@v10.3.3
       - run: uv sync --extra test
       - name: Everything but the page and the GPU (the merge tier's), in the commit tier's 3 minutes
         run: |

@@ -13,7 +13,7 @@ jobs:
   atlas:
     runs-on: docker
     container:
-      image: node:26-trixie
+      image: ft-ci:0d7443207f23
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: Build, with dagre inlined so the iframe needs no CDN
@@ -26,8 +26,6 @@ jobs:
         env:
           ATLAS_PG_URL: ${{ secrets.ATLAS_PG_URL }}
         run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends postgresql-client >/dev/null
           tools/archmap/load_pg.sh /tmp/atlas-csv
       - name: Publish to the atlas branch with the automatic token, which starts no workflow run
         env:
