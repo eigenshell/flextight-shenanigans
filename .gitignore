@@ -42,8 +42,6 @@ docs/*
 !docs/agents/
 !docs/adr/
 
-libft/*/*.o
-libft/*/*.d
 libft/*.a
 libft/build/
 quixote/engine/build/
@@ -53,8 +51,6 @@ libft/test/window_dump
 libft/test/strip_raw
 libft/test/stream_dump
 libft/test/companding_gen
-libft/test/web/*.o
-libft/test/scanner/*.o
 
 notes/ssh-askpass.sh
 
@@ -75,16 +71,14 @@ sancho.crt
 sancho.tls
 connections.txt
 quixote/engine/ftdev
-quixote/engine/*.o
-quixote/engine/*.d
 quixote/engine/*.wasm
 quixote/engine/wasm/
 quixote/engine/test/test_*
 !quixote/engine/test/test_*.c
 quixote/www/ftweb.wasm
 
-sancho/*/*.o
-sancho/*/*.d
+*.o
+*.d
 sancho/libsancho.a
 sancho/build/
 sancho/*/test/fuzz_*
@@ -97,9 +91,11 @@ quixote/engine/test/fuzz_*
 sancho/core.syms
 sancho/*/test/test_*
 !sancho/*/test/test_*.c
-sancho/test/bad/*.o
+sancho/test/test_*
+!sancho/test/test_*.c
+!sancho/test/test_*.sh
+sancho/setup/portal/sc_*_page.c
 sancho/core/test/window.log
-sancho/setup/portal/sc_portal_page.c
 sancho/posix/sc_version.h
 ftio/test/test_sgio
 
