@@ -131,6 +131,9 @@ int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n);
 int ftw_sha256_end(ftw* w);
 
 int ftw_tasks(ftw* w, const char* strip);
+
+int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
+                       int frame_number);
 int ftw_share_keys(ftw* w, const int* frames, int n, double px);
 int ftw_sweep_reset(ftw* w);
 int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,

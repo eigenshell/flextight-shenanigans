@@ -14,6 +14,8 @@ import pytest
 
 from tests.conftest import (ROOT, SHARE_WINDOW_PPI, WASI_SDK, jpeg_size,
                             needs_cc, run_make)
+from tests.test_ftwebd import SRC as SANCHO_POSIX
+from tests.test_ftwebd import fake as sancho_fake
 
 LIBFT = ROOT / "libft"
 FTWEB = ROOT / "quixote" / "engine"
@@ -94,18 +96,19 @@ PREVIEW_FRAMES_START_LENGTH_MM = [(4, 36), (42, 36), (80, 36), (118, 36),
 
 
 def write_synthetic_preview(d, frames=PREVIEW_FRAMES_START_LENGTH_MM,
-                            px=666, lines=4797):
+                            px=666, lines=4797, extra_density_by_frame=None):
     np = pytest.importorskip("numpy")
     ym = 25.4 / 525
     dens = np.zeros((lines, px, 3))
     dens[:] = (0.21, 0.40, 0.60)
-    for y0, ln in frames:
+    for number, (y0, ln) in enumerate(frames, 1):
         l0, l1 = int(round(y0 / ym)), int(round((y0 + ln) / ym))
         ll = np.arange(l0, l1)[:, None]
         cc = np.arange(60, 560)[None, :]
         pat = 0.5 + 0.4 * np.sin(ll * 0.05 + y0) * np.cos(cc * 0.03)
         dens[l0:l1, 60:560] += (0.3 + 0.9 * pat)[..., None] * \
             np.array([1.0, 0.9, 0.8])
+        dens[l0:l1, 60:560] += (extra_density_by_frame or {}).get(number, 0)
     raw = PREVIEW_DARK + 10 ** -dens * (PREVIEW_WHITE - PREVIEW_DARK)
     cal = np.concatenate([np.full((200, px, 3), PREVIEW_DARK),
                           np.full((50, px, 3), PREVIEW_WHITE)])
@@ -2343,7 +2346,7 @@ def test_engine_64_frames_refuse_an_add_and_a_split_not_a_merge(tools,
 PAGE_WORKER_CALLS_IN_NODE_JS = r"""
 (async () => {
   const fs = require("fs"), vm = require("vm");
-  const [jsPath, wasmPath, calls] = process.argv.slice(1);
+  const [jsPath, wasmPath, calls, pv] = process.argv.slice(1);
   globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
     { headers: { "content-type": "application/wasm" } });
   const waits = new Map();
@@ -2363,6 +2366,13 @@ PAGE_WORKER_CALLS_IN_NODE_JS = r"""
     waits.set(id, [ok, no]);
     self.onmessage({ data: { id, op, a } });
   });
+  if (pv) {
+    const bytes = f => new Uint8Array(fs.readFileSync(f));
+    await ft("streamBegin", bytes(pv + ".raw.cal"),
+             fs.readFileSync(pv + ".raw.txt", "utf8"), null, 0);
+    await ft("streamFeed", bytes(pv + ".raw"));
+    await ft("streamEnd");
+  }
   const said = [];
   for (const [op, args] of JSON.parse(calls))
     said.push(await ft(op, ...args).catch(e => ({ error: e.message })));
@@ -2378,11 +2388,12 @@ def as_scan_write_writes_it(record):
     return json.dumps(record, indent=2) + "\n"
 
 
-def worker_ops(wasm, calls):
+def worker_ops(wasm, calls, preview=None):
     r = subprocess.run([NODE, "-e", PAGE_WORKER_CALLS_IN_NODE_JS,
                         str(ROOT / "quixote" / "www" / "ftweb.js"),
                         str(wasm.page_with_cpu_noise_reduction_for_node),
-                        json.dumps(calls)],
+                        json.dumps(calls),
+                        *([str(preview)] if preview else [])],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -2405,24 +2416,24 @@ def test_wasm_scan_record_ops(wasm):
                                  "nr_grain": 0, "sharpen": 0},
                       "focus": None, "raw": None, "failed": None,
                       "out": None}]}
-    want = dict(v2, schema=6, focus=None,
+    want = dict(v2, schema=7, focus=None,
                 frames=[dict(v2["frames"][0], dust=False, earlier=[],
-                             fastest=False)])
+                             fastest=False, hdr=False)])
     del want["focus_checked"]
     ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
         ["scanState", [json.dumps(v2)]],
         ["scanState", [json.dumps(dict(v2, ppi="x"))]],
-        ["scanState", ['{"schema": 7}']],
+        ["scanState", ['{"schema": 8}']],
         ["scanState", ["{"]],
         ["scanCheck", [as_scan_write_writes_it(want)]],
-        ["scanCheck", ['{"schema": 6}']]])
+        ["scanCheck", ['{"schema": 7}']]])
     assert ok == {"state": "ok", "why": "", "scan": want}
-    assert list(ok["scan"])[-1] == "focus", "v2 to v6 appends what it adds"
+    assert list(ok["scan"])[-1] == "focus", "v2 to v7 appends what it adds"
     assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
                      "number", "scan": None}
     assert newer["state"] == "read-only" and newer["why"] == (
-        "made by a newer version of this page (scan schema 7, this page "
-        "knows 6)")
+        "made by a newer version of this page (scan schema 8, this page "
+        "knows 7)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
 
@@ -2703,6 +2714,250 @@ def test_wasm_library_view_ops(wasm):
 
 
 
+def group_of_frame(text, n):
+    section = text.split("[frame %d]" % n)[1].split("[frame")[0]
+    return int(re.search(r"\ngroup = (\d+)", section)[1])
+
+
+HDR_DMAX_TXT = ("# scale dark_lines white_lines dark_r dark_g dark_b span_r"
+                " span_g span_b sigma_r sigma_g sigma_b taken\n"
+                "1500 200 50 300 310 320 12000 12000 12000 3.0 3.0 3.0"
+                " 2026-12-07\n"
+                "6000 200 50 300 310 320 3000 3000 3000 3.0 3.0 3.0"
+                " 2026-12-07\n")
+THIN, DENSE_ON_BOTH_SIDES, DENSE_ON_FAST_ONLY = 1, 2, 3
+HDR_PREVIEW_EXTRA_DENSITY = {DENSE_ON_BOTH_SIDES: 1.2, DENSE_ON_FAST_ONLY: 0.8}
+HDR_SPEC = {"planned": [1, 2, 3, 4, 5, 6], "some": 1, "ppi": {},
+            "scan_ppi": 2000, "px": [[2000, 2000]], "peek": {}, "peek_on": 0}
+
+
+@pytest.fixture(scope="module")
+def hdr_preview(tmp_path_factory):
+    return write_synthetic_preview(
+        tmp_path_factory.mktemp("hdr"),
+        extra_density_by_frame=HDR_PREVIEW_EXTRA_DENSITY)
+
+
+def hdr_worker_ops(wasm, preview, specs, then, dmax=HDR_DMAX_TXT):
+    calls = [["dmaxLoad", [dmax]]] if dmax else []
+    calls.append(["focusmapUse", ["24x217"]])
+    for spec in specs:
+        calls += [["planFrames", [spec]], *then]
+    said = worker_ops(wasm, calls, preview=preview)
+    return said[len(calls) - len(specs) * (len(then) + 1):]
+
+
+def hdr_tasks(wasm, preview, *specs, dmax=HDR_DMAX_TXT):
+    said = hdr_worker_ops(wasm, preview, specs, [["tasks", ["webtest"]]],
+                          dmax=dmax)
+    return said[1::2]
+
+
+def task_of_frame(tasks, n):
+    return next(t["task"] for t in tasks if n in t["task"]["frames"])
+
+
+@needs_cc
+@needs_wasm
+def test_hdr_task_carries_the_advised_exposure(wasm, hdr_preview):
+    n = DENSE_ON_BOTH_SIDES
+    off, on = hdr_tasks(wasm, hdr_preview, HDR_SPEC,
+                        dict(HDR_SPEC, hdr={str(n): 1}))
+    task = task_of_frame(on, n)
+    assert task["frames"] == [n]
+    assert 101 <= task["exposure"] <= 225
+    assert task["name"] != task_of_frame(off, n)["name"]
+    assert "exposure" not in task_of_frame(off, n)
+    assert list(task) == ["strip", "kind", "name", "window", "focus",
+                          "frames", "then", "exposure"]
+
+
+@needs_cc
+@needs_wasm
+def test_tasks_without_hdr_keep_their_names(wasm, hdr_preview):
+    plain, fast = hdr_tasks(wasm, hdr_preview, HDR_SPEC,
+                            dict(HDR_SPEC, fastest={"3": 1}))
+    assert [t["name"] for t in plain] == ["w01.02.03.04.05.06_h79f0d17f"]
+    assert [t["name"] for t in fast] == \
+        ["w01.02_h6490e245", "w03_hc1885fc9", "w04.05.06_hb9eaadb0"]
+    assert all("exposure" not in t["task"] for t in plain + fast)
+
+
+@needs_cc
+@needs_wasm
+def test_hdr_without_dmax_sends_stock(wasm, hdr_preview):
+    n = DENSE_ON_BOTH_SIDES
+    [tasks] = hdr_tasks(wasm, hdr_preview, dict(HDR_SPEC, hdr={str(n): 1}),
+                        dmax=None)
+    assert task_of_frame(tasks, n)["frames"] == [n]
+    assert all("exposure" not in t["task"] for t in tasks)
+
+
+def plan_texts_and_tasks(wasm, preview, specs, dmax=HDR_DMAX_TXT):
+    said = hdr_worker_ops(wasm, preview, specs, [["tasks", ["webtest"]]],
+                          dmax=dmax)
+    return [(said[i]["text"], said[i + 1]) for i in range(0, len(said), 2)]
+
+
+def estimates_of(wasm, preview, n, texts, dmax=HDR_DMAX_TXT, before=()):
+    calls = [["dmaxLoad", [dmax]]] if dmax else []
+    calls += [["focusmapUse", ["24x217"]], *before]
+    calls += [["frameEstimate", [text, n]] for text in texts]
+    return worker_ops(wasm, calls, preview=preview)[len(calls) - len(texts):]
+
+
+def frame_estimates(wasm, preview, n, *specs):
+    planned = plan_texts_and_tasks(wasm, preview, specs)
+    estimates = estimates_of(wasm, preview, n, [text for text, _ in planned])
+    return [(e, tasks) for e, (_, tasks) in zip(estimates, planned)]
+
+
+@needs_cc
+@needs_wasm
+def test_frame_estimate_follows_the_switch(wasm, hdr_preview):
+    [(dmax, _), (fast, _)] = frame_estimates(
+        wasm, hdr_preview, THIN, HDR_SPEC, dict(HDR_SPEC, fastest={"1": 1}))
+    assert 0 < fast["seconds"] < dmax["seconds"]
+
+
+@needs_cc
+@needs_wasm
+def test_frame_estimate_hdr_on_costs_time(wasm, hdr_preview):
+    n = DENSE_ON_BOTH_SIDES
+    [(off, _), (on, tasks)] = frame_estimates(
+        wasm, hdr_preview, n, HDR_SPEC, dict(HDR_SPEC, hdr={str(n): 1}))
+    assert on["hdr"]["usable"] is True and on["hdr"]["why"] is None
+    assert on["seconds"] > off["seconds"]
+    assert on["hdr"]["exposure"] == task_of_frame(tasks, n)["exposure"]
+
+
+@needs_cc
+@needs_wasm
+def test_frame_estimate_redoes_advice_per_side(wasm, hdr_preview):
+    n = DENSE_ON_FAST_ONLY
+    hdr = dict(HDR_SPEC, hdr={str(n): 1})
+    [(dmax, dmax_tasks), (fast, fast_tasks)] = frame_estimates(
+        wasm, hdr_preview, n, hdr, dict(hdr, fastest={str(n): 1}))
+    assert dmax["hdr"]["usable"] is False
+    assert "exposure" not in task_of_frame(dmax_tasks, n)
+    assert fast["hdr"]["usable"] is True
+    assert fast["hdr"]["exposure"] == task_of_frame(fast_tasks, n)["exposure"]
+    [(back, back_tasks)] = frame_estimates(wasm, hdr_preview, n, hdr)
+    assert back == dmax
+
+
+@needs_cc
+@needs_wasm
+def test_frame_estimate_not_needed_copy(wasm, hdr_preview):
+    [(thin, _)] = frame_estimates(wasm, hdr_preview, THIN,
+                                  dict(HDR_SPEC, hdr={str(THIN): 1}))
+    assert thin["hdr"]["usable"] is False
+    assert thin["hdr"]["why"] == "not needed, dmax above noise floor"
+    assert thin["seconds"] > 0
+
+
+@needs_cc
+@needs_wasm
+def test_frame_estimate_without_dmax_is_null_only_with_hdr_on(wasm,
+                                                              hdr_preview):
+    n = DENSE_ON_BOTH_SIDES
+    planned = plan_texts_and_tasks(
+        wasm, hdr_preview, [HDR_SPEC, dict(HDR_SPEC, hdr={str(n): 1})],
+        dmax=None)
+    off, on = estimates_of(wasm, hdr_preview, n,
+                           [text for text, _ in planned], dmax=None)
+    assert off["seconds"] > 0
+    assert on["seconds"] is None
+    assert on["hdr"]["why"] == "no dmax measured at this scale"
+
+
+@needs_cc
+@needs_wasm
+def test_frame_estimate_reads_the_scans_plan_not_the_last_batch(
+        wasm, hdr_preview):
+    [(whole, _)] = plan_texts_and_tasks(wasm, hdr_preview, [HDR_SPEC])
+    batch = ["planFrames", [dict(HDR_SPEC, planned=[THIN])]]
+    alone, = estimates_of(wasm, hdr_preview, DENSE_ON_FAST_ONLY, [whole])
+    after_the_batch, = estimates_of(wasm, hdr_preview, DENSE_ON_FAST_ONLY,
+                                    [whole], before=[batch])
+    assert alone["seconds"] > 0
+    assert after_the_batch == alone
+
+
+@needs_cc
+@needs_wasm
+def test_frame_estimate_unplanned_is_null(wasm, hdr_preview):
+    [(skipped, _)] = frame_estimates(wasm, hdr_preview, 4,
+                                     dict(HDR_SPEC, planned=[1, 2, 3, 5, 6]))
+    assert skipped["seconds"] is None
+
+
+@pytest.fixture(scope="module")
+def sancho(tmp_path_factory):
+    r = run_make("-C", SANCHO_POSIX, "ftwebd_fake")
+    assert r.returncode == 0, r.stdout + r.stderr
+    s = sancho_fake(SANCHO_POSIX / "ftwebd_fake",
+                    tmp_path_factory.mktemp("sancho"))
+    s.claim()
+    yield s
+    s.close()
+
+
+def hdr_spec_at(ppi, n):
+    length_mm = PREVIEW_FRAMES_START_LENGTH_MM[n - 1][1]
+    return dict(HDR_SPEC, scan_ppi=ppi, hdr={str(n): 1},
+                px=[[ppi, round(length_mm / 25.4 * ppi)]])
+
+
+@needs_cc
+@needs_wasm
+def test_hdr_exposure_is_capped_to_the_drums_reach(wasm, hdr_preview, sancho):
+    n = DENSE_ON_BOTH_SIDES
+    [(_, free_tasks), (capped, tasks)] = frame_estimates(
+        wasm, hdr_preview, n, hdr_spec_at(2000, n), hdr_spec_at(4000, n))
+    task = task_of_frame(tasks, n)
+    assert task["window"]["ppi"] == 4000
+    assert capped["hdr"]["usable"] is True
+    assert capped["hdr"]["exposure"] == task["exposure"]
+    assert 150 <= task["exposure"] < task_of_frame(free_tasks, n)["exposure"]
+    assert capped["seconds"] > 0
+    code, said = sancho.req("POST", "/api/tasks", task)
+    assert code == 202, said
+    past = dict(task, name=task["name"] + "x", exposure=task["exposure"] + 1)
+    code, said = sancho.req("POST", "/api/tasks", past)
+    assert code == 422 and "slower drum" in said["error"], said
+
+
+@needs_cc
+@needs_wasm
+def test_hdr_greyed_where_the_drum_cannot_slow(wasm, hdr_preview, sancho):
+    n = DENSE_ON_BOTH_SIDES
+    [(est, tasks)] = frame_estimates(wasm, hdr_preview, n,
+                                     hdr_spec_at(6300, n))
+    task = task_of_frame(tasks, n)
+    assert task["window"]["ppi"] == 6300
+    assert est["hdr"]["usable"] is False
+    assert est["hdr"]["why"] == "drum can't slow enough at this ppi"
+    assert est["seconds"] is None
+    assert "exposure" not in task
+    code, said = sancho.req("POST", "/api/tasks", task)
+    assert code == 202, said
+
+
+@needs_cc
+@needs_wasm
+def test_a_plan_past_every_bin_has_no_window(wasm, hdr_preview):
+    [planned] = hdr_worker_ops(wasm, hdr_preview, [HDR_SPEC], [])
+    text = re.sub(r"\nppi = [\d.]+", "\nppi = 7000", planned["text"])
+    text = re.sub(r"\nbin = \d+", "\nbin = 0", text)
+    tasks, estimate = worker_ops(wasm, [
+        ["focusmapUse", ["24x217"]], ["planLoad", [text]],
+        ["tasks", ["webtest"]], ["frameEstimate", [text, THIN]]],
+        preview=hdr_preview)[2:]
+    assert tasks == {"error": "tasks: no bin for 7000 ppi"}
+    assert estimate == {"seconds": None, "hdr": None}
+
+
 @needs_cc
 @needs_wasm
 def test_wasm_plan_ops(wasm):
@@ -2710,12 +2965,13 @@ def test_wasm_plan_ops(wasm):
     spec = {"planned": [2, 1], "some": 1,
             "ppi": {}, "scan_ppi": 1000, "px": [[1000, 1500]],
             "peek": {"2": 1}, "peek_on": 0}
-    (_, plan, frames, fast, none, dofs, band, replay, twice, names,
+    (_, plan, frames, fast, hdr, none, dofs, band, replay, twice, names,
      cut) = worker_ops(wasm, [
         ["job", [job]],
         ["plan", [[1500, 1500, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0]]],
         ["planFrames", [spec]],
         ["planFrames", [dict(spec, fastest={"1": 1})]],
+        ["planFrames", [dict(spec, hdr={"1": 1})]],
         ["planFrames", [dict(spec, planned=[])]],
         ["planDofs", [None]],
         ["searchBand", [1730, 2, 0, 0, 1000, 2000, 3000, 4000]],
@@ -2732,6 +2988,11 @@ def test_wasm_plan_ops(wasm):
         return int(re.search(r"\nbin = (\d+)", frame_1(text))[1])
     assert "fastest = yes" in frame_1(fast["text"])
     assert "fastest = " not in frame_1(plan["text"])
+    assert "hdr = yes" in frame_1(hdr["text"])
+    assert "hdr = " not in frame_1(plan["text"])
+    assert group_of_frame(hdr["text"], 1) not in \
+        [group_of_frame(hdr["text"], n) for n in (2, 3, 4, 5, 6)
+         if "[frame %d]" % n in hdr["text"]]
     assert bin_of(fast["text"]) > bin_of(plan["text"])
     assert band == {"y0": 129, "ny": 287, "x0": 68, "nx": 204}
     assert replay is None and twice == {"error": "sweep: an offset twice"}
@@ -2785,7 +3046,7 @@ def test_wasm_scan_change_ops(wasm):
                          "jpeg", "stock", "look", "proxy", "detected",
                          "job", "focus", "frames"]
     assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
-        (6, "2026-12-01T09:05:00", "0.9")
+        (7, "2026-12-01T09:05:00", "0.9")
     assert raw == {"frames": [{"n": 2, "raw": {
         "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
         "boot": 1, "columns": 4, "rows": 3}, "failed": None}],

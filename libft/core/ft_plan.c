@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "ft_geom.h"
+#include "ft_line_period.h"
 
 #define MM_PER_INCH 25.4
 #define SCALE_COMPARISON_SLACK 1e-6
@@ -54,9 +55,20 @@ double ft_estimate_line_seconds(double line_count, uint32_t bin) {
          FT_FIRMWARE_FULL_LINE_PIXELS_PER_SECOND;
 }
 
+double ft_estimate_stretched_scan_seconds(double ppi, uint32_t bin,
+                                          double length_along_strip_mm,
+                                          uint32_t line_stretch_x10000) {
+  double scan_lines = length_along_strip_mm / MM_PER_INCH * ppi;
+  double stock_line_seconds =
+    ft_estimate_line_seconds(scan_lines + FT_CALIBRATION_LINES, bin);
+  return FT_SCAN_HOLD_SETTLE_MOVE_SECONDS +
+         stock_line_seconds *
+           line_stretch_x10000 /
+           (double)FT_LINE_PERIOD_STRETCH_ONE_X10000;
+}
+
 double ft_estimate_scan_seconds(double ppi, uint32_t bin,
                                 double length_along_strip_mm) {
-  double scan_lines = length_along_strip_mm / MM_PER_INCH * ppi;
-  return FT_SCAN_HOLD_SETTLE_MOVE_SECONDS +
-         ft_estimate_line_seconds(scan_lines + FT_CALIBRATION_LINES, bin);
+  return ft_estimate_stretched_scan_seconds(ppi, bin, length_along_strip_mm,
+                                            FT_LINE_PERIOD_STRETCH_ONE_X10000);
 }

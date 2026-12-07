@@ -24,4 +24,8 @@ double ft_estimate_line_seconds(double line_count, uint32_t bin);
 double ft_estimate_scan_seconds(double ppi, uint32_t bin,
                                 double length_along_strip_mm);
 
+double ft_estimate_stretched_scan_seconds(double ppi, uint32_t bin,
+                                          double length_along_strip_mm,
+                                          uint32_t line_stretch_x10000);
+
 #endif

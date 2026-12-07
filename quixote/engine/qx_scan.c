@@ -93,6 +93,7 @@ static const field FRAME[] = {
   {"ppi", KIND_FINITE_NUMBER, true, NULL},
   {"peek", KIND_FOCUS_PEEK, true, NULL},
   {"fastest", KIND_BOOL, false, NULL},
+  {"hdr", KIND_BOOL, false, NULL},
   {"name", KIND_STRING, false, NULL},
   {"emulsion", KIND_STRING, true, NULL},
   {"cmyd", KIND_CMYD_CLICKS, false, NULL},
@@ -575,6 +576,16 @@ static int bring_up_v5_to_v6(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(6));
 }
 
+static int bring_up_v6_to_v7(qx_json* record) {
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    if(qx_json_is_object(frame) == false) continue;
+    if(qx_json_get(frame, "hdr") != NULL) continue;
+    if(qx_json_set(frame, "hdr", qx_json_new_bool(false)) != 0) return -1;
+  }
+  return qx_json_set(record, "schema", qx_json_new_number(7));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -659,6 +670,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(rc == 0 && number <= 3) rc = bring_up_v3_to_v4(record);
   if(rc == 0 && number <= 4) rc = bring_up_v4_to_v5(record);
   if(rc == 0 && number <= 5) rc = bring_up_v5_to_v6(record);
+  if(rc == 0 && number <= 6) rc = bring_up_v6_to_v7(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

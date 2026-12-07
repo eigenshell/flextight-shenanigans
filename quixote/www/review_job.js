@@ -46,6 +46,7 @@ async function putJob() {
     scanSave();
     scanHasPageJob = 1;
     jobWaitsForPreviewEnd = 0;
+    if (sel) estSay(sel);
   } catch (e) {
     st("job: " + e.message, 1);
   }

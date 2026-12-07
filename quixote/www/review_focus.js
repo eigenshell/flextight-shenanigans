@@ -42,6 +42,7 @@ function afterFollow(j, td) {
     await putLineTheEnginesMapAlreadyHas(
       await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, day),
     );
+    estRedo();
     await putTheFramesFocusForTheWindowsAfterIt(j, f.peak, f.top);
   };
   td.onEachInTurnWithReplay(async (e) => {

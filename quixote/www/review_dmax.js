@@ -6,6 +6,7 @@ async function dmaxFromFreshScan(cal, head) {
   if (!ctl()) return;
   try {
     const t = await ft("dmaxMeasure", cal, partHeaderOrStandard(head), today());
+    estRedo();
     await api("/api/dmax.txt", { method: "PUT", body: t });
     dmaxNotMeasuredWhy = "";
   } catch (e) {

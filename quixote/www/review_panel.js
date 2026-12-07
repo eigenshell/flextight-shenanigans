@@ -22,9 +22,11 @@ function frameCtrls(n) {
   $("fpk").disabled = locked;
   $("fpk").title = "a focus peek before its window (" + keyFor("peek") + ")";
   toggleSet($("ffast"), fastestOf(n));
-  $("ffast").disabled = locked;
-  $("ffast").title = "scan this frame binned on the sensor: fastest, less Dmax; " +
-    "off, the optics concentrate the light on fewer pixels: most Dmax, slower";
+  toggleSet($("fdmax"), !fastestOf(n));
+  $("ffast").disabled = $("fdmax").disabled = locked;
+  $("ffast").title = "scan this frame binned on the sensor: fastest, less Dmax";
+  $("fdmax").title = "the optics concentrate the light on fewer pixels: most Dmax, slower";
+  toggleSet($("fhdr"), hdrOf(n));
   toggleSet($("fdust"), dustOf(n));
   $("fdust").disabled = !f;
   $("fdust").title = "the dust taken off this frame's JPEG, on the GPU, from its DNG once written " +
@@ -35,6 +37,38 @@ function frameCtrls(n) {
     "stays as scanned); the preview shows it on its own noise at 525 ppi (best at 1:1, " +
     keyFor("zoom") + "), the JPEG at its own resolution";
   dustSay(n);
+  estSay(n);
+}
+const estText = (seconds) => {
+  if (seconds == null) return "#N/A";
+  const s = Math.round(seconds);
+  return s < 60 ? s + " s" : Math.floor(s / 60) + " m " + String(s % 60).padStart(2, "0") + " s";
+};
+const hdrTitle = (hdr) =>
+  !hdr ? "" : hdr.usable ? "longer exposure, x" + (hdr.exposure / 100).toFixed(2) + " from the preview" : hdr.why;
+let estAskedLast = 0;
+function estRedo() {
+  if (sel) estSay(sel);
+}
+async function estSay(n) {
+  if (n !== sel) return;
+  const asked = ++estAskedLast;
+  $("fest").textContent = "";
+  $("fest").classList.remove("na");
+  $("fhdr").disabled = true;
+  $("fhdr").classList.remove("greyed");
+  const plannedJobText = openScan && openScan.job;
+  const r = n && plannedJobText && !pvOpen() ? await ft("frameEstimate", plannedJobText, n).catch(() => null) : null;
+  if (asked !== estAskedLast || n !== sel) return;
+  const f = frame(n),
+    seconds = r ? r.seconds : null,
+    hdr = r ? r.hdr : null;
+  $("fest").textContent = estText(seconds);
+  $("fest").classList.toggle("na", seconds == null);
+  const isHdrUsable = !!(hdr && hdr.usable);
+  $("fhdr").disabled = !f || started(f) || !(isHdrUsable || hdrOf(n));
+  $("fhdr").classList.toggle("greyed", !$("fhdr").disabled && !isHdrUsable);
+  $("fhdr").title = hdrTitle(hdr);
 }
 async function frameSet(n, ppi, peek) {
   while (qStale()) await qSync();
@@ -52,6 +86,16 @@ async function fastestSet(n, on) {
   if (!f || started(f)) return;
   if (on) frameFastestOverride[n] = 1;
   else delete frameFastestOverride[n];
+  scanSave();
+  frameCtrls(n);
+  await putJob();
+}
+async function hdrSet(n, on) {
+  while (qStale()) await qSync();
+  const f = frame(n);
+  if (!f || started(f)) return;
+  if (on) frameHdrOverride[n] = 1;
+  else delete frameHdrOverride[n];
   scanSave();
   frameCtrls(n);
   await putJob();

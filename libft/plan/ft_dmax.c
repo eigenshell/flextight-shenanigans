@@ -35,7 +35,7 @@ bool ft_estimate_dmax(const ft_optics_limits* limits, double ppi,
   if(limits->measurements == NULL || limits->measurements->count == 0) {
     return false;
   }
-  if(isfinite(ppi) == false || ppi <= 0) return false;
+  if(ft_is_positive_and_finite(ppi) == false) return false;
 
   for(size_t index = 0;
       index < sizeof BINS_MOST_LIGHT_FIRST / sizeof BINS_MOST_LIGHT_FIRST[0];

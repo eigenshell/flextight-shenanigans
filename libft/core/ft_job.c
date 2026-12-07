@@ -59,12 +59,13 @@ typedef enum frame_key {
   FRAME_GROUP,
   FRAME_SHARE_PIXELS,
   FRAME_PEEK,
-  FRAME_FASTEST
+  FRAME_FASTEST,
+  FRAME_HDR
 } frame_key;
 static const char* const FRAME_KEYS[] = {
-  "type",      "include",    "ppi",        "window",       "tilt",
-  "sprockets", "straighten", "confidence", "focus_offset", "done",
-  "bin",       "group",      "share_px",   "peek",         "fastest"};
+  "type",       "include",    "ppi",          "window", "tilt", "sprockets",
+  "straighten", "confidence", "focus_offset", "done",   "bin",  "group",
+  "share_px",   "peek",       "fastest",      "hdr"};
 
 static const char* yes_or_no(bool value) { return value ? "yes" : "no"; }
 
@@ -139,6 +140,10 @@ static void append_frame(ft_text_buffer* out, const ft_job* job,
   if(frame->prefers_speed_over_dmax) {
     ft_append_format(
       out, "fastest = yes   # planned for speed, not the most light\n");
+  }
+  if(frame->wants_hdr) {
+    ft_append_format(out,
+                     "hdr = yes   # the preview's advised longer exposure\n");
   }
 }
 
@@ -350,6 +355,8 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
       return parse_yes_no(value, &frame->has_focus_peek_before_window);
     case FRAME_FASTEST:
       return parse_yes_no(value, &frame->prefers_speed_over_dmax);
+    case FRAME_HDR:
+      return parse_yes_no(value, &frame->wants_hdr);
   }
   return false;
 }
@@ -610,6 +617,10 @@ static int32_t check_share_groups(const ft_job* job, ft_err* error) {
     if(frame->prefers_speed_over_dmax !=
        previous_included->prefers_speed_over_dmax) {
       return ft_fail(error, "%s: frames of group %d differ in fastest", where,
+                     (int)frame->share_group_or_0);
+    }
+    if(frame->wants_hdr != previous_included->wants_hdr) {
+      return ft_fail(error, "%s: frames of group %d differ in hdr", where,
                      (int)frame->share_group_or_0);
     }
     previous_included = frame;

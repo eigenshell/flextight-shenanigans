@@ -155,7 +155,7 @@ static qx_json* parse(const char* text, size_t length, ft_err* error) {
 int qx_plan_sizes_read(const char* text, size_t length,
                        const int32_t* job_frame_numbers, size_t job_frame_count,
                        qx_plan_sizes* sizes, ft_err* error) {
-  *sizes = (qx_plan_sizes){NULL, NULL, NULL, 0, false};
+  *sizes = (qx_plan_sizes){NULL, NULL, NULL, NULL, 0, false};
   qx_json* spec = parse(text, length, error);
   if(spec == NULL) return -1;
   size_t count = job_frame_count;
@@ -165,9 +165,11 @@ int qx_plan_sizes_read(const char* text, size_t length,
     malloc((count ? count : 1) * sizeof *sizes->focus_peek_before_window);
   sizes->speed_over_dmax =
     malloc((count ? count : 1) * sizeof *sizes->speed_over_dmax);
+  sizes->wants_hdr = malloc((count ? count : 1) * sizeof *sizes->wants_hdr);
   if(sizes->share_long_side_px_or_0_unplanned == NULL ||
      sizes->focus_peek_before_window == NULL ||
-     sizes->speed_over_dmax == NULL) {
+     sizes->speed_over_dmax == NULL ||
+     sizes->wants_hdr == NULL) {
     qx_json_free(spec);
     qx_plan_sizes_free(sizes);
     return ft_fail(error, "out of memory");
@@ -203,6 +205,8 @@ int qx_plan_sizes_read(const char* text, size_t length,
       qx_plan_js_to_int32(number_as_passed_to_wasm(peek));
     sizes->speed_over_dmax[sizes->count] =
       js_truthy(member_named_by_number(qx_json_get(spec, "fastest"), n));
+    sizes->wants_hdr[sizes->count] =
+      js_truthy(member_named_by_number(qx_json_get(spec, "hdr"), n));
     sizes->count++;
     is_any = is_any || px > 0;
   }
@@ -215,7 +219,8 @@ void qx_plan_sizes_free(qx_plan_sizes* sizes) {
   free(sizes->share_long_side_px_or_0_unplanned);
   free(sizes->focus_peek_before_window);
   free(sizes->speed_over_dmax);
-  *sizes = (qx_plan_sizes){NULL, NULL, NULL, 0, false};
+  free(sizes->wants_hdr);
+  *sizes = (qx_plan_sizes){NULL, NULL, NULL, NULL, 0, false};
 }
 
 static int32_t write_dofs(const void* context, ft_text_buffer* buffer,

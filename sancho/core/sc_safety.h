@@ -7,6 +7,7 @@
 
 #include "ft_focus.h"
 #include "ft_geom.h"
+#include "ft_line_period.h"
 #include "sancho.h"
 
 #define SC_CROP_X_MAX_MM FT_CROP_ACROSS_MAX_MM
@@ -15,8 +16,9 @@
 bool sc_are_positions_ok(int64_t ccd, int64_t lens,
                          const sc_message_target* message);
 
-#define SC_LINE_PERIOD_STRETCH_ONE_X10000 10000
-#define SC_LINE_PERIOD_STRETCH_FLOOR_PER_UNIT_X10000 51
+#define SC_LINE_PERIOD_STRETCH_ONE_X10000 FT_LINE_PERIOD_STRETCH_ONE_X10000
+#define SC_LINE_PERIOD_STRETCH_FLOOR_PER_UNIT_X10000 \
+  FT_LINE_PERIOD_STRETCH_FLOOR_PER_UNIT_X10000
 
 uint32_t sc_get_line_period_stretch_x10000(uint8_t line_period_byte,
                                            uint32_t pixels_per_line);

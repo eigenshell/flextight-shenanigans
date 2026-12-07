@@ -16,6 +16,7 @@ typedef struct qx_plan_sizes {
   double* share_long_side_px_or_0_unplanned;
   int32_t* focus_peek_before_window;
   int32_t* speed_over_dmax;
+  int32_t* wants_hdr;
   size_t count;
   bool is_empty;
 } qx_plan_sizes;

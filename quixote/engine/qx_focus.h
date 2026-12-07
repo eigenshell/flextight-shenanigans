@@ -135,6 +135,16 @@ typedef struct qx_focus_search_start {
   int64_t crop_offsets_steps[2];
 } qx_focus_search_start;
 
+typedef struct qx_focus_group_verdict {
+  double scale;
+  int64_t step;
+  int32_t bucket;
+  qx_focus_window_verdict window;
+  qx_focus_search_start search;
+  bool is_sweep;
+  bool is_skipped;
+} qx_focus_group_verdict;
+
 typedef struct qx_focus_peak_result {
   int32_t bucket;
   double offset_steps;
@@ -209,6 +219,13 @@ qx_focus_window_verdict qx_focus_judge_window(
 qx_focus_search_start qx_focus_plan_search(
   const qx_focus* focus, const qx_focus_window_question* question,
   const qx_focus_window_verdict* verdict);
+
+qx_focus_group_verdict qx_focus_judge_group(const qx_focus* focus,
+                                            const ft_lens* lens,
+                                            const qx_strip_view* strip,
+                                            const ft_job* plan, int32_t group,
+                                            const ft_crop_request* request,
+                                            int64_t window_ppi);
 
 int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length);
 
