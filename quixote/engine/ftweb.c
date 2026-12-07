@@ -39,7 +39,6 @@
 #include "ft_pm.h"
 #include "ft_preview.h"
 #include "ft_print.h"
-#include "ft_print_file.h"
 #include "ft_resize.h"
 #include "ft_sha256.h"
 #include "ft_share.h"
@@ -66,6 +65,7 @@
 #include "qx_out.h"
 #include "qx_output.h"
 #include "qx_plan.h"
+#include "qx_print.h"
 #include "qx_queue.h"
 #include "qx_scan.h"
 #include "qx_scan_record.h"
@@ -87,7 +87,6 @@
 #define RAW_BYTES_PER_PIXEL 6
 #define PLANNER_DEFAULT_PPI 2000
 #define PAGE_PLANS_EVERY_FRAME_AT_STRIP_PPI true
-#define WHOLE_WINDOW_FRAME 0
 #define TAKEN_FRAME_INDEX 0
 #define MATCH_MIN_AREA_FRACTION 0.5
 #define MIN_CUT_SIDE_PIXELS 8
@@ -150,10 +149,7 @@ struct ftw {
   int has_base_job;
   ft_job planned_job;
   int has_planned_job;
-  ft_print_file print_file;
-  int has_print;
-  ft_emulsion paper_emulsion;
-  ft_finish_parameters print_finish;
+  qx_print print;
   int preview_frame_count;
   preview_frame preview_frames[FT_MAX_FRAMES_PER_STRIP];
   qx_flat live_bar_flat;
@@ -177,13 +173,7 @@ struct ftw {
   ft_print_frame strip_frame;
   strip_proxy proxy;
   qx_focus focus;
-  ft_output* jpeg_output;
   qx_output output;
-  struct {
-    int frame;
-    ft_look_detail detail;
-  } frame_details[FT_MAX_FRAMES_PER_STRIP];
-  int frame_detail_count;
   editor_look* look;
   qx_out out;
   char* fields_json;
@@ -202,7 +192,6 @@ static void keep_only_the_base(ft_job* j);
 static int recut_edited(ftw* w, int frame, ft_err* e);
 static void drop_preview_frame(ftw* w, int frame);
 static int refuse_open_preview(ftw* w);
-static ft_look_detail frame_detail_or_share_default(const ftw* w, int frame);
 
 static int fail(ftw* w, const char* msg) {
   snprintf(w->err, sizeof w->err, "%s", msg);
@@ -279,7 +268,7 @@ void ftw_free(ftw* w) {
   qx_output_free(&w->output);
   look_free(w->look);
   proxy_free(&w->proxy);
-  ft_free_output(w->jpeg_output);
+  qx_print_free(&w->print);
   qx_out_free(&w->out);
   free(w->fields_json);
   free(w);
@@ -1252,306 +1241,105 @@ int ftw_job_text(ftw* w) {
 }
 
 int ftw_print_load(ftw* w, const char* text, size_t n) {
-  static ft_print_file pf;
-  ft_err e;
-  if(ft_parse_print_file(text, n, &pf, &e)) return fail_e(w, &e);
-  w->print_file = pf;
-  w->has_print = 1;
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_load(&w->print, text, n, &error), &error);
 }
 
 int ftw_print_new(ftw* w, const char* emulsion) {
-  if(!ft_find_emulsion(emulsion)) return fail(w, "not an emulsion");
-  ft_init_print_file(&w->print_file, emulsion);
-  w->has_print = 1;
-  return 0;
-}
-
-static void keep_paper_if_it_prints(ft_print_file* print, const char* paper,
-                                    ft_err* e) {
-  if(paper[0]) ft_set_print_paper(print, paper, e);
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_new(&w->print, emulsion, &error), &error);
 }
 
 int ftw_print_emulsion(ftw* w, const char* emulsion) {
-  static ft_print_file pf;
-  const ft_emulsion* em = ft_find_emulsion(emulsion);
-  ft_err e;
-  int i, dropped = 0;
-  if(!w->has_print) return fail(w, "no strip.print");
-  if(!em) return fail(w, "not an emulsion");
-  ft_init_print_file(&pf, em->id);
-  for(i = 0; i < (int)w->print_file.frame_count; i++) {
-    if(ft_check_print_clicks(em, w->print_file.frames[i].clicks, &e) ||
-       ft_set_print_clicks(&pf, w->print_file.frames[i].frame_number,
-                           w->print_file.frames[i].clicks, &e))
-      dropped++;
-    ft_set_print_rotation(&pf, w->print_file.frames[i].frame_number,
-                          w->print_file.frames[i].clockwise_rotation_degrees,
-                          &e);
-    ft_set_print_name(&pf, w->print_file.frames[i].frame_number,
-                      w->print_file.frames[i].file_name_or_empty, &e);
-  }
-  keep_paper_if_it_prints(&pf, w->print_file.paper_id_or_empty, &e);
-  w->print_file = pf;
-  qx_out_clear(&w->out);
-  return outf(w, "%s", em->id) ? -1 : dropped;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_print_change_emulsion(&w->print, emulsion, &w->out, &error), &error);
 }
 
 int ftw_print_paper(ftw* w, const char* paper) {
-  ft_err e;
-  if(!w->has_print) return fail(w, "no strip.print");
-  if(ft_set_print_paper(&w->print_file, paper, &e)) return fail_e(w, &e);
-  qx_out_clear(&w->out);
-  return outf(w, "%s", w->print_file.paper_id_or_empty) ? -1 : 0;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_print_set_paper(&w->print, paper, &w->out, &error), &error);
 }
 
 int ftw_print_film(ftw* w) {
-  int rc;
-  if(!w->has_print) return fail(w, "no strip.print");
-  qx_out_clear(&w->out);
-  rc = outf(w, "{\"emulsion\":");
-  rc = rc ? rc : out_json_string(w, w->print_file.emulsion);
-  rc = rc ? rc : outf(w, ",\"paper\":");
-  rc = rc ? rc : out_json_string(w, w->print_file.paper_id_or_empty);
-  return rc ? rc : outf(w, "}");
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_film_json(&w->print, &w->out, &error),
+                        &error);
 }
 
 int ftw_print_get(ftw* w, int frame, int* cmyd) {
-  ft_cmyd k;
-  if(!w->has_print) return fail(w, "no strip.print");
-  k = ft_get_print_clicks(&w->print_file, frame);
-  cmyd[0] = k.cyan;
-  cmyd[1] = k.magenta;
-  cmyd[2] = k.yellow;
-  cmyd[3] = k.density;
+  ft_err error = {""};
+  ft_cmyd clicks;
+  if(qx_print_clicks_of(&w->print, frame, &clicks, &error))
+    return fail_e(w, &error);
+  cmyd[0] = clicks.cyan;
+  cmyd[1] = clicks.magenta;
+  cmyd[2] = clicks.yellow;
+  cmyd[3] = clicks.density;
   return 0;
 }
 
 int ftw_print_clicks(ftw* w, int frame, int c, int m, int y, int d) {
-  ft_cmyd k;
-  ft_err e;
-  k.cyan = c;
-  k.magenta = m;
-  k.yellow = y;
-  k.density = d;
-  if(!w->has_print) return fail(w, "no strip.print");
-  if(ft_check_print_clicks(ft_find_emulsion(w->print_file.emulsion), k, &e) ||
-     ft_set_print_clicks(&w->print_file, frame, k, &e))
-    return fail_e(w, &e);
-  return 0;
+  ft_cmyd clicks = {c, m, y, d};
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_print_set_clicks(&w->print, frame, clicks, &error), &error);
 }
 
 int ftw_print_rotate(ftw* w, int frame, int deg) {
-  ft_err e;
-  if(!w->has_print) return fail(w, "no strip.print");
-  if(ft_set_print_rotation(&w->print_file, frame, deg, &e))
-    return fail_e(w, &e);
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_set_rotation(&w->print, frame, deg, &error),
+                        &error);
 }
 
 int ftw_print_set_name(ftw* w, int frame, const char* name) {
-  ft_err e;
-  if(!w->has_print) return fail(w, "no strip.print");
-  if(ft_set_print_name(&w->print_file, frame, name, &e)) return fail_e(w, &e);
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_set_name(&w->print, frame, name, &error),
+                        &error);
 }
 
 int ftw_print_rotation(ftw* w, int frame) {
-  if(!w->has_print) return fail(w, "no strip.print");
-  return ft_get_print_clockwise_degrees(&w->print_file, frame);
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_rotation_of(&w->print, frame, &error),
+                        &error);
 }
 
 int ftw_print_text(ftw* w) {
-  size_t n;
-  if(!w->has_print) return fail(w, "no strip.print");
-  n = ft_format_print_file(&w->print_file, NULL, 0);
-  qx_out_clear(&w->out);
-  if(out_room(w, n)) return fail(w, "out of memory");
-  ft_format_print_file(&w->print_file, (char*)w->out.bytes, n + 1);
-  qx_out_set_length(&w->out, n);
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_text(&w->print, &w->out, &error), &error);
 }
 
 int ftw_print_state(ftw* w) {
-  int index, rc;
-  if(!w->has_print) return fail(w, "no strip.print");
-  qx_out_clear(&w->out);
-  rc = outf(w, "[");
-  for(index = 0; rc == 0 && index < (int)w->print_file.frame_count; index++) {
-    const ft_print_file_frame* frame = &w->print_file.frames[index];
-    rc =
-      outf(w, "%s{\"n\":%d,\"cmyd\":[%d,%d,%d,%d],\"rot\":%d,\"name\":",
-           index ? "," : "", (int)frame->frame_number, (int)frame->clicks.cyan,
-           (int)frame->clicks.magenta, (int)frame->clicks.yellow,
-           (int)frame->clicks.density, (int)frame->clockwise_rotation_degrees);
-    rc = rc ? rc : out_json_string(w, frame->file_name_or_empty);
-    rc = rc ? rc : outf(w, "}");
-  }
-  rc = rc ? rc : outf(w, "]");
-  return rc ? -1 : (int)w->print_file.frame_count;
-}
-
-static const ft_emulsion* choose_print_emulsion(ftw* w) {
-  const ft_emulsion* em;
-  const ft_paper* paper = NULL;
-  ft_err e;
-  if(!w->has_print) {
-    fail(w, "no strip.print");
-    return NULL;
-  }
-  em = ft_find_emulsion(w->print_file.emulsion);
-  if(!em) {
-    fail(w, "not an emulsion");
-    return NULL;
-  }
-  if(w->print_file.paper_id_or_empty[0] &&
-     !(paper = ft_find_paper(w->print_file.paper_id_or_empty))) {
-    fail(w, "not a paper");
-    return NULL;
-  }
-  if(ft_get_paper_emulsion(em, paper, &w->paper_emulsion, &w->print_finish,
-                           &e)) {
-    fail_e(w, &e);
-    return NULL;
-  }
-  return &w->paper_emulsion;
-}
-
-static void spread_rgb_at_row_end_to_rgba(unsigned char* row_rgba,
-                                          size_t width) {
-  size_t i;
-  for(i = 0; i < width; i++) {
-    const unsigned char* s = row_rgba + width + i * 3;
-    unsigned char t0 = s[0], t1 = s[1], t2 = s[2];
-    row_rgba[i * 4] = t0;
-    row_rgba[i * 4 + 1] = t1;
-    row_rgba[i * 4 + 2] = t2;
-    row_rgba[i * 4 + 3] = 255;
-  }
-}
-
-static int compile_jpeg_output_once(ftw* w) {
-  ft_err e;
-  if(w->jpeg_output) return 0;
-  w->jpeg_output = ft_new_output();
-  if(!w->jpeg_output) return fail(w, "out of memory");
-  if(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, w->jpeg_output, &e)) {
-    ft_free_output(w->jpeg_output);
-    w->jpeg_output = NULL;
-    return fail_e(w, &e);
-  }
-  return 0;
-}
-
-static int32_t clockwise_degrees_of(const ftw* w, int frame) {
-  if(frame == WHOLE_WINDOW_FRAME || !w->has_print) return 0;
-  return ft_get_print_clockwise_degrees(&w->print_file, frame);
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_state_json(&w->print, &w->out, &error),
+                        &error);
 }
 
 static int frame_print_of(ftw* w, int frame, qx_frame_print* print) {
-  const ft_emulsion* em = choose_print_emulsion(w);
-  if(!em) return -1;
-  qx_frame_print_init(
-    print, em,
-    em->print_parameters == &w->print_finish ? &w->print_finish : NULL,
-    ft_get_print_clicks(&w->print_file, frame), clockwise_degrees_of(w, frame),
-    frame_detail_or_share_default(w, frame));
-  return 0;
-}
-
-static int whole_strip_print_of(ftw* w, qx_frame_print* print) {
-  static const ft_cmyd no_clicks;
-  if(frame_print_of(w, WHOLE_WINDOW_FRAME, print)) return -1;
-  print->clicks = no_clicks;
-  print->clockwise_degrees = 0;
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_print_make_frame_print(&w->print, frame, print, &error), &error);
 }
 
 static int out_print_rgba(ftw* w, qx_frame_print* print,
                           const ft_image* transmittance, int turn_degrees,
                           int* width_out, int* height_out) {
-  const ft_emulsion* em = qx_frame_print_emulsion(print);
-  ft_print_render* pr;
-  ft_print_auto a;
-  ft_recipe r;
-  ft_err e;
-  float* px = NULL;
-  size_t npx;
-  int y, rw, rh;
-  if(compile_jpeg_output_once(w)) return -1;
-  if(ft_make_print_recipe(em, &print->balance_roll, &print->balance_frame,
-                          print->clicks, &r, &a, NULL, &e))
-    return fail_e(w, &e);
-  pr = ft_new_print_render();
-  if(!pr) return fail(w, "out of memory");
-  if(ft_compile_print(em, &r, pr, &e)) {
-    ft_free_print_render(pr);
-    return fail_e(w, &e);
-  }
-  npx = (size_t)transmittance->width * transmittance->height;
-  px = malloc(npx * 3 * sizeof *px);
-  qx_out_clear(&w->out);
-  if(!px || out_room(w, npx * 4)) {
-    ft_free_print_render(pr);
-    free(px);
-    return fail(w, "out of memory");
-  }
-  ft_apply_print(pr, transmittance->pixels, px, npx);
-  ft_free_print_render(pr);
-  rw = transmittance->width;
-  rh = transmittance->height;
-  if(turn_degrees) {
-    ft_image ia, ib;
-    ft_init_image(&ia);
-    ft_init_image(&ib);
-    ia.width = rw;
-    ia.height = rh;
-    ia.pixels = px;
-    if(ft_rotate_image(&ia, turn_degrees, &ib, &e)) {
-      free(px);
-      return fail_e(w, &e);
-    }
-    free(px);
-    px = ib.pixels;
-    rw = ib.width;
-    rh = ib.height;
-  }
-  for(y = 0; y < rh; y++) {
-    float* row = px + (size_t)y * rw * 3;
-    unsigned char* o = w->out.bytes + (size_t)y * rw * 4;
-    ft_apply_output(w->jpeg_output, row, row, (size_t)rw);
-    unsigned char* rgb_at_row_end = o + (size_t)rw;
-    ft_quantise_output8(row, rgb_at_row_end, (size_t)rw, (size_t)y * rw);
-    spread_rgb_at_row_end_to_rgba(o, (size_t)rw);
-  }
-  free(px);
-  qx_out_set_length(&w->out, npx * 4);
-  *width_out = rw;
-  *height_out = rh;
+  ft_err error = {""};
+  int32_t width, height;
+  if(qx_print_rgba(&w->print, print, transmittance, turn_degrees, &w->out,
+                   &width, &height, &error))
+    return fail_e(w, &error);
+  *width_out = width;
+  *height_out = height;
   return 0;
 }
 
 static int resize_to_long_edge_never_up(ftw* w, const ft_image* src,
                                         int long_edge, ft_image* dst) {
-  ft_err e;
-  void* scratch;
-  uint32_t dw, dh;
-  uint32_t big = src->width > src->height ? src->width : src->height;
-  double s = (double)long_edge / big;
-  ft_init_image(dst);
-  ft_get_resized_size(src->width, src->height, s > 1 ? 1 : s, &dw, &dh);
-  scratch =
-    malloc(ft_get_resize_scratch_bytes(src->width, src->height, dw, dh));
-  if(!scratch ||
-     ft_allocate_image(dst, dw, dh, &e) ||
-     ft_resize(src->pixels, src->width, src->height, dst->pixels, dw, dh,
-               scratch, &e)) {
-    free(scratch);
-    ft_free_image(dst);
-    return scratch ? fail_e(w, &e) : fail(w, "out of memory");
-  }
-  free(scratch);
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_print_shrink_to_long_edge(src, long_edge, dst, &error), &error);
 }
 
 typedef enum cut_result {
@@ -1611,28 +1399,14 @@ static cut_result cut_preview_frame(const float* aligned_rows, int line_count,
 static int measure_frame_balance(ftw* w, const ft_job* j_or_null,
                                  const ft_emulsion* em, const ft_image* proxy,
                                  ft_print_roll* roll, ft_print_frame* pf) {
-  const ft_image* one[1];
-  float base[3];
-  ft_err e;
-  if(j_or_null &&
-     (j_or_null->film == FT_FILM_SLIDE) != (em->mode == FT_RENDER_SLIDE))
-    return fail(w, j_or_null->film == FT_FILM_SLIDE
-                     ? "the strip is slide film; the emulsion prints "
-                       "negatives"
-                     : "the strip is negative film; the emulsion prints "
-                       "slides");
-  one[0] = proxy;
-  if(ft_choose_share_base(
-       j_or_null ? j_or_null->base_or_slide_black_density : NULL,
-       j_or_null ? j_or_null->has_film_base : 0, one, 1, em->mode, base, NULL,
-       &e) ||
-     ft_measure_share_balance(em, base, proxy, roll, pf, &e))
-    return fail_e(w, &e);
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_print_measure_balance(j_or_null, em, proxy, roll, pf, &error),
+    &error);
 }
 
 static balance_key find_balance_key(const ftw* w) {
-  balance_key key = {ft_find_emulsion(w->print_file.emulsion),
+  balance_key key = {qx_print_stock_or_null(&w->print),
                      w->film_base_generation};
   return key;
 }
@@ -1872,35 +1646,22 @@ static int need_strip_proxy(ftw* w, const char* why) {
 }
 
 static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
-  const ft_job* j = &w->base_job;
-  const ft_image* one[1];
   strip_proxy rows;
   const strip_proxy* source = &w->proxy;
   long over =
     w->proxy.balance_image.pixels ? BALANCE_OVER_PROXY : w->stream_row_count;
-  float base[3];
-  ft_err e;
   int rc;
   if(w->strip_balance_rows == over &&
      is_same_balance(w->strip_balance_measured_for, find_balance_key(w)))
     return 0;
-  if((j->film == FT_FILM_SLIDE) != (em->mode == FT_RENDER_SLIDE))
-    return fail(w, j->film == FT_FILM_SLIDE
-                     ? "the strip is slide film; the emulsion prints "
-                       "negatives"
-                     : "the strip is negative film; the emulsion prints "
-                       "slides");
   if(over != BALANCE_OVER_PROXY) {
     if(make_strip_proxy(w, &rows)) return -1;
     source = &rows;
   }
-  one[0] = &source->balance_image;
-  rc = ft_choose_share_base(j->base_or_slide_black_density, j->has_film_base,
-                            one, 1, em->mode, base, NULL, &e) ||
-       ft_measure_share_balance(em, base, &source->balance_image,
-                                &w->strip_roll, &w->strip_frame, &e);
+  rc = measure_frame_balance(w, &w->base_job, em, &source->balance_image,
+                             &w->strip_roll, &w->strip_frame);
   if(source == &rows) proxy_free(&rows);
-  if(rc) return fail_e(w, &e);
+  if(rc) return -1;
   w->strip_balance_rows = over;
   w->strip_balance_measured_for = find_balance_key(w);
   return 0;
@@ -1908,12 +1669,14 @@ static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
 
 int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
   qx_frame_print print;
+  ft_err error = {""};
   ft_image strip, d;
   int rc;
   if(w->stream == NO_STREAM || w->stream_row_count < 1)
     return fail(w, "strip: no preview rows");
   if(long_edge < 16) return fail(w, "display: too small");
-  if(whole_strip_print_of(w, &print) ||
+  if(status_or_fail(
+       w, qx_print_make_whole_strip_print(&w->print, &print, &error), &error) ||
      measure_strip_balance(w, qx_frame_print_emulsion(&print)))
     return -1;
   ft_init_image(&strip);
@@ -1927,33 +1690,11 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
   return rc ? rc : (int)w->stream_row_count;
 }
 
-static ft_look_detail frame_detail_or_share_default(const ftw* w, int frame) {
-  int i;
-  for(i = 0; i < w->frame_detail_count; i++)
-    if(w->frame_details[i].frame == frame) return w->frame_details[i].detail;
-  return ft_share_detail;
-}
-
 int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma) {
-  ft_look_detail d = ft_share_detail;
-  int i;
-  if(!(nr_sensor >= 0 && nr_sensor <= 16 && nr_chroma >= 0 && nr_chroma <= 16))
-    return fail(w, "detail: a strength from 0 to 16");
-  d.nr_sensor_sigmas = nr_sensor;
-  d.nr_chroma_times_sensor = nr_chroma;
-  for(i = 0; i < w->frame_detail_count && w->frame_details[i].frame != frame;
-      i++);
-  if(i == w->frame_detail_count) {
-    if(w->frame_detail_count == FT_MAX_FRAMES_PER_STRIP) {
-      memmove(w->frame_details, w->frame_details + 1,
-              (FT_MAX_FRAMES_PER_STRIP - 1) * sizeof w->frame_details[0]);
-      w->frame_detail_count--;
-    }
-    i = w->frame_detail_count++;
-  }
-  w->frame_details[i].frame = frame;
-  w->frame_details[i].detail = d;
-  return 0;
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_print_set_detail(&w->print, frame, nr_sensor, nr_chroma, &error),
+    &error);
 }
 
 int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
@@ -1962,6 +1703,7 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                    int thumb_long_edge) {
   qx_output_window window = {cal, cal_n, faul, faul_n, meta, meta_n};
   qx_frame_print print;
+  const ft_output* srgb;
   ft_err error = {""};
   int pv;
   if(frame_print_of(w, frame, &print)) return -1;
@@ -1974,11 +1716,12 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
     return -1;
   qx_frame_print_set_balance(&print, &w->preview_frames[pv].balance_roll,
                              &w->preview_frames[pv].balance_frame);
-  if(compile_jpeg_output_once(w)) return -1;
+  srgb = qx_print_srgb_or_null(&w->print, &error);
+  if(srgb == NULL) return fail_e(w, &error);
   return status_or_fail(
     w,
     qx_output_jpeg_begin(&w->output, frame, &window, defects, defects_n, &print,
-                         w->jpeg_output, thumb_long_edge, &w->out, &error),
+                         srgb, thumb_long_edge, &w->out, &error),
     &error);
 }
 
@@ -2011,8 +1754,9 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   return status_or_fail(
     w,
     qx_output_dng_begin(&w->output, frame, &window, description, description_n,
-                        date_time, date_time_n, clockwise_degrees_of(w, frame),
-                        w->text, &w->out, &error),
+                        date_time, date_time_n,
+                        qx_print_clockwise_degrees(&w->print, frame), w->text,
+                        &w->out, &error),
     &error);
 }
 
@@ -2040,15 +1784,16 @@ int ftw_dng_head_bytes(void) { return QX_OUTPUT_DNG_HEAD_BYTES; }
 int ftw_render_begin(ftw* w, int frame, const unsigned char* head,
                      size_t head_n, size_t file_n, int thumb_long_edge) {
   qx_frame_print print;
+  const ft_output* srgb;
   ft_err error = {""};
   qx_output_render_abort(&w->output);
   if(frame_print_of(w, frame, &print)) return -1;
-  if(compile_jpeg_output_once(w)) return -1;
+  srgb = qx_print_srgb_or_null(&w->print, &error);
+  if(srgb == NULL) return fail_e(w, &error);
   return status_or_fail(
     w,
     qx_output_render_begin(&w->output, frame, head, head_n, file_n,
-                           thumb_long_edge, w->jpeg_output, w->text, &w->out,
-                           &error),
+                           thumb_long_edge, srgb, w->text, &w->out, &error),
     &error);
 }
 
@@ -2166,8 +1911,9 @@ static int begin_look(ftw* w, int frame, const ft_dng_header* h, int long_edge,
 int ftw_look_begin(ftw* w, int frame, const unsigned char* head, size_t head_n,
                    size_t file_n, int long_edge) {
   ft_dng_header h;
+  qx_frame_print print_it_can_make;
   ftw_look_end(w);
-  if(!choose_print_emulsion(w) ||
+  if(frame_print_of(w, frame, &print_it_can_make) ||
      read_look_dng_header(w, head, head_n, file_n, long_edge, &h))
     return -1;
   return begin_look(w, frame, &h, long_edge, false);
@@ -3617,26 +3363,14 @@ int ftw_scan_out(ftw* w, const char* args, size_t n) {
 }
 
 int ftw_print_from(ftw* w, const char* scan, size_t n) {
-  qx_scan_record_print print;
-  ft_err error;
-  if(qx_scan_record_print_read(scan, n, &print, &error) != 0)
+  qx_scan_record_print record;
+  ft_err error = {""};
+  int32_t status;
+  if(qx_scan_record_print_read(scan, n, &record, &error) != 0)
     return fail_e(w, &error);
-  int rc = ftw_print_new(w, print.stock);
-  if(rc >= 0 && print.paper_or_null_for_stock_print != NULL)
-    rc = ftw_print_paper(w, print.paper_or_null_for_stock_print);
-  for(size_t i = 0; rc >= 0 && i < print.frame_count; i++) {
-    const qx_scan_record_print_frame* f = &print.frames[i];
-    if(f->has_clicks)
-      rc = ftw_print_clicks(w, f->frame_number, f->cmyd_clicks[0],
-                            f->cmyd_clicks[1], f->cmyd_clicks[2],
-                            f->cmyd_clicks[3]);
-    if(rc >= 0 && f->has_rotate)
-      rc = ftw_print_rotate(w, f->frame_number, f->rotate_degrees);
-    if(rc >= 0 && f->name != NULL)
-      rc = ftw_print_set_name(w, f->frame_number, f->name);
-  }
-  qx_scan_record_print_free(&print);
-  return rc < 0 ? -1 : 0;
+  status = qx_print_from_scan_record(&w->print, &record, &error);
+  qx_scan_record_print_free(&record);
+  return status_or_fail(w, status, &error);
 }
 
 int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,

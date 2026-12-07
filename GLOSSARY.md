@@ -118,6 +118,10 @@ _Avoid_: filter values, steps
 The tone and colour settings applied to a frame in the editor.
 _Avoid_: grade, filter
 
+**Strip print**:
+The strip's print choices, kept as strip.print: its stock and paper, and each frame's clicks, rotation, name and noise reduction. Every frame print is made from it.
+_Avoid_: print file, print state
+
 **Frame print**:
 Everything that decides how one frame prints: emulsion and paper finish, its measured balance, its clicks, rotation and noise reduction. Built in one place; the screen preview and every file written for the frame print from the same one.
 _Avoid_: print settings, print bundle
