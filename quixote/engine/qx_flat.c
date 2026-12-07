@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 
+#include "ft_noise_model.h"
 #include "qx_meta.h"
 
 #define RGB_CHANNELS 3
@@ -75,4 +76,14 @@ int32_t qx_flat_add_defects(qx_flat* flat, const ft_defects* defects_or_null,
     }
   }
   return 0;
+}
+
+bool qx_flat_has_noise_profile(const uint16_t* calibration,
+                               size_t calibration_lines,
+                               int64_t pixels_per_line,
+                               double variance_slope_offset_rgb[6]) {
+  ft_err error;
+  return ft_measure_noise_profile(
+           calibration, (uint32_t)calibration_lines, (uint32_t)pixels_per_line,
+           variance_slope_offset_rgb, &error) != FT_NOISE_NONE;
 }
