@@ -5,13 +5,16 @@ SANITIZE = -fsanitize=address,undefined -fno-sanitize-recover=all
 INC = -I.. -I../../../libft
 SOURCES = test_scsi.c ../sc_pico_scsi.c
 HEADERS = ../sc_pico_scsi.h ../../../libft/test/ftest.h
+DIARY_SOURCES = test_bus_diary.c ../sc_pico_bus_diary.c
+DIARY_HEADERS = ../sc_pico_bus_diary.h $(HEADERS)
 UPLOAD_INC = $(INC) -I../../core -I../../../ftio -I../../../libft/core
 UPLOAD_SOURCES = test_upload.c ../io_scsi_pico.c ../sc_pico_scsi.c \
+	../sc_pico_bus_diary.c \
 	../../core/sc_firmware.c ../../core/sc_commands.c ../../core/sc_connect.c \
 	../../core/sc_message.c ../../../libft/core/ft_upload.c ../../../libft/core/ft.c \
 	../../../libft/core/ft_bus_watchdog.c \
 	../../../libft/core/ft_format.c ../../../libft/core/ft_decimal.c
-UPLOAD_HEADERS = $(HEADERS) ../io_scsi_pico.h ../../../ftio/io_scsi.h \
+UPLOAD_HEADERS = $(HEADERS) ../io_scsi_pico.h ../sc_pico_bus_diary.h ../../../ftio/io_scsi.h \
 	../../core/sc_firmware.h ../../core/sc_commands.h ../../core/sc_internal.h \
 	../../core/sancho.h ../../../libft/core/ft_upload.h \
 	../../../libft/core/ft_bus_watchdog.h
@@ -70,19 +73,21 @@ USB_NET_TEST = no_lwip_for_test_usb_net
 NET_TCP_TEST = no_lwip_for_test_net_tcp
 endif
 
-test: test_scsi test_upload test_thread_pico $(DHCP_TEST) $(USB_NET_TEST) \
-		$(NET_TCP_TEST)
+test: test_scsi test_bus_diary test_upload test_thread_pico $(DHCP_TEST) \
+		$(USB_NET_TEST) $(NET_TCP_TEST)
 	./test_scsi
+	./test_bus_diary
 	./test_upload
 	./test_thread_pico
 	$(DHCP_RUN)
 	$(USB_NET_RUN)
 	$(NET_TCP_RUN)
 
-sanitize: test_scsi_sanitized test_upload_sanitized test_thread_pico_sanitized \
-		$(DHCP_TEST:%=%_sanitized) $(USB_NET_TEST:%=%_sanitized) \
-		$(NET_TCP_TEST:%=%_sanitized)
+sanitize: test_scsi_sanitized test_bus_diary_sanitized test_upload_sanitized \
+		test_thread_pico_sanitized $(DHCP_TEST:%=%_sanitized) \
+		$(USB_NET_TEST:%=%_sanitized) $(NET_TCP_TEST:%=%_sanitized)
 	./test_scsi_sanitized
+	./test_bus_diary_sanitized
 	./test_upload_sanitized
 	./test_thread_pico_sanitized
 	$(DHCP_RUN_SANITIZED)
@@ -94,6 +99,12 @@ test_scsi: $(SOURCES) $(HEADERS)
 
 test_scsi_sanitized: $(SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) $(SANITIZE) $(INC) -o $@ $(SOURCES)
+
+test_bus_diary: $(DIARY_SOURCES) $(DIARY_HEADERS)
+	$(CC) $(CFLAGS) $(INC) -o $@ $(DIARY_SOURCES)
+
+test_bus_diary_sanitized: $(DIARY_SOURCES) $(DIARY_HEADERS)
+	$(CC) $(CFLAGS) $(SANITIZE) $(INC) -o $@ $(DIARY_SOURCES)
 
 test_upload: $(UPLOAD_SOURCES) $(UPLOAD_HEADERS)
 	$(CC) $(CFLAGS) $(UPLOAD_INC) -o $@ $(UPLOAD_SOURCES)
@@ -135,7 +146,8 @@ no_lwip_for_test_net_tcp no_lwip_for_test_net_tcp_sanitized:
 	$(call say_not_run,test_net_tcp)
 
 clean:
-	rm -f test_scsi test_scsi_sanitized test_upload test_upload_sanitized \
+	rm -f test_scsi test_scsi_sanitized test_bus_diary test_bus_diary_sanitized \
+		test_upload test_upload_sanitized \
 		test_thread_pico test_thread_pico_sanitized \
 		test_dhcp test_dhcp_sanitized test_usb_net test_usb_net_sanitized \
 		test_net_tcp test_net_tcp_sanitized

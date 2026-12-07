@@ -13,7 +13,7 @@
 #include <string.h>
 
 #define LOG_RING_BYTES 8192u
-#define LOG_LINE_MAX_BYTES 160
+#define LOG_LINE_MAX_BYTES 256
 #define LOST_TEXT_MARKER "[log: older text lost]\n"
 #define IS_POWER_OF_TWO(value) (((value) & ((value) - 1)) == 0)
 

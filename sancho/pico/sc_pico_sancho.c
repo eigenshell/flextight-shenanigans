@@ -31,6 +31,7 @@
 #include "sc_version.h"
 
 #define STATION_LOOK_PERIOD_MS 1000
+#define WEDGE_TEXT_CAPACITY 2048
 #define MDNS_HOST "scanner"
 #define NO_STATION_ADDRESS 0u
 #define HTTPS_PORT 443
@@ -166,9 +167,43 @@ static void look_at_usb_link(void) {
               ip4addr_ntoa(netif_ip4_addr(usb)));
 }
 
+static char g_wedge_text[WEDGE_TEXT_CAPACITY];
+
+static void log_every_line(const char* heading, const char* text,
+                           size_t length) {
+  size_t start = 0;
+  while(start < length) {
+    size_t end = start;
+    while(end < length && text[end] != '\n') end++;
+    sc_pico_log("%s%.*s", heading, (int)(end - start), text + start);
+    start = end + 1;
+  }
+}
+
+static void say_the_kept_wedge_record(void) {
+  uint32_t length = 0;
+  const uint8_t* kept = sc_pico_store_find(SC_API_WEDGE_RECORD_NAME, &length);
+  if(kept == NULL) return;
+  sc_pico_log("wedge: the last kept record, from flash:");
+  log_every_line("wedge: ", (const char*)kept, length);
+}
+
+static void keep_a_new_wedge_record(void) {
+  if(io_scsi_pico_take_a_new_wedge_text(g_wedge_text, sizeof g_wedge_text) ==
+     false)
+    return;
+  size_t length = strlen(g_wedge_text);
+  sc_pico_log("wedge: the scanner holds the bus; record:");
+  log_every_line("wedge: ", g_wedge_text, length);
+  if(sc_pico_store_write_pausing_core1(
+       SC_API_WEDGE_RECORD_NAME, (const uint8_t*)g_wedge_text, length) != 0)
+    sc_pico_log("wedge: the record could not be kept in flash");
+}
+
 static void open_the_store(void) {
   if(sc_pico_store_open() != 0)
     sc_pico_log("flash below 4 MB: no store, nothing is kept");
+  say_the_kept_wedge_record();
   if(sc_pico_flash_open_data_partition(&g_data_flash) != 0)
     sc_pico_log("flash below 4 MB: no microcode store");
 }
@@ -280,6 +315,7 @@ bool sc_pico_sancho_poll_is_busy(void) {
   if(g_is_running == false) return is_port_80_busy;
   bool is_busy = sc_server_poll_is_busy(&g_https, now) || is_port_80_busy;
   sc_app_poll(now);
+  keep_a_new_wedge_record();
   look_at_station(now);
   look_at_usb_link();
   return is_busy;

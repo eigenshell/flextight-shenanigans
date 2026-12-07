@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "sc_api.h"
 #include "sc_flash.h"
 #include "sc_pico_flash.h"
 #include "sc_record.h"
@@ -21,12 +22,13 @@ static const place places[] = {
   {"focus.txt", 0x14000u, 0x2000u},
   {"dmax.txt", 0x18000u, 0x2000u},
   {"tls", 0x1C000u, 0x1000u},
+  {SC_API_WEDGE_RECORD_NAME, 0x1E000u, 0x1000u},
 };
 
 #define PLACE_COUNT (sizeof places / sizeof places[0])
 
-typedef char tls_place_ends_inside_store_partition
-  [0x1C000u + 2u * 0x1000u <= SC_PICO_STORE_PARTITION_BYTES ? 1 : -1];
+typedef char wedge_place_ends_inside_store_partition
+  [0x1E000u + 2u * 0x1000u <= SC_PICO_STORE_PARTITION_BYTES ? 1 : -1];
 
 static sc_flash store_flash;
 static bool is_open;

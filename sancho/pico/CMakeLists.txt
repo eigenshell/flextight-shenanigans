@@ -90,6 +90,7 @@ set(SERVER_SOURCES
   sc_pico_dhcp.c
   sc_pico_dns.c
   sc_pico_scsi.c
+  sc_pico_bus_diary.c
   sc_pico_scsi_bus.c
   io_scsi_pico.c
 )

@@ -1,0 +1,149 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "sc_pico_bus_diary.h"
+#include "sc_pico_scsi.h"
+#include "test/ftest.h"
+
+static const uint8_t READ10_OF_7200_BYTES[10] = {0x28, 0, 0,    0,    0x28,
+                                                 0,    0, 0x1c, 0x20, 0};
+
+static void test_no_wait_before_the_first_read_or_after_a_full_line(void) {
+  sc_pico_pace pace;
+  memset(&pace, 0, sizeof pace);
+  CHECK(sc_pico_pace_wait_ms_before_the_next_read(&pace) == 0);
+  sc_pico_pace_note_reply(&pace, true, 100);
+  CHECK(sc_pico_pace_wait_ms_before_the_next_read(&pace) == 0);
+}
+
+static void test_a_short_reply_before_any_full_line_waits_1_ms(void) {
+  sc_pico_pace pace;
+  memset(&pace, 0, sizeof pace);
+  sc_pico_pace_note_reply(&pace, false, 5);
+  CHECK(sc_pico_pace_wait_ms_before_the_next_read(&pace) == 1);
+}
+
+static void test_a_short_reply_waits_a_quarter_of_the_line_interval(void) {
+  sc_pico_pace pace;
+  memset(&pace, 0, sizeof pace);
+  sc_pico_pace_note_reply(&pace, true, 1000);
+  sc_pico_pace_note_reply(&pace, true, 1008);
+  sc_pico_pace_note_reply(&pace, false, 1009);
+  CHECK(sc_pico_pace_wait_ms_before_the_next_read(&pace) == 2);
+}
+
+static void test_slow_lines_wait_at_most_25_ms(void) {
+  sc_pico_pace pace;
+  memset(&pace, 0, sizeof pace);
+  sc_pico_pace_note_reply(&pace, true, 0);
+  sc_pico_pace_note_reply(&pace, true, 100);
+  sc_pico_pace_note_reply(&pace, false, 101);
+  CHECK(sc_pico_pace_wait_ms_before_the_next_read(&pace) == 25);
+}
+
+static void test_the_interval_follows_a_quarter_of_each_change(void) {
+  sc_pico_pace pace;
+  memset(&pace, 0, sizeof pace);
+  sc_pico_pace_note_reply(&pace, true, 0);
+  sc_pico_pace_note_reply(&pace, true, 40);
+  sc_pico_pace_note_reply(&pace, true, 40);
+  CHECK(pace.full_interval_ms == 30);
+}
+
+static void test_the_interval_survives_the_clock_wrap(void) {
+  sc_pico_pace pace;
+  memset(&pace, 0, sizeof pace);
+  sc_pico_pace_note_reply(&pace, true, UINT32_MAX - 1);
+  sc_pico_pace_note_reply(&pace, true, 28);
+  CHECK(pace.full_interval_ms == 30);
+}
+
+static sc_pico_diary_entry entry_of(uint32_t at_ms, uint8_t outcome,
+                                    uint32_t lines) {
+  sc_pico_diary_entry entry;
+  memset(&entry, 0, sizeof entry);
+  entry.at_ms = at_ms;
+  memcpy(entry.cdb, READ10_OF_7200_BYTES, sizeof entry.cdb);
+  entry.outcome = outcome;
+  entry.status = outcome == SC_PICO_SCSI_OK ? 0x00 : SC_PICO_SCSI_NO_BYTE;
+  entry.asked_bytes = 7200;
+  entry.moved_bytes = outcome == SC_PICO_SCSI_OK ? 7200 : 3000;
+  entry.elapsed_us = 900;
+  entry.asserted_lines_at_the_end = lines;
+  return entry;
+}
+
+static void test_one_wedge_is_kept_until_a_good_command(void) {
+  sc_pico_diary diary;
+  memset(&diary, 0, sizeof diary);
+  uint32_t held = SC_PICO_SCSI_LINE_BSY | SC_PICO_SCSI_LINE_IO;
+  sc_pico_diary_entry good = entry_of(1, SC_PICO_SCSI_OK, 0);
+  sc_pico_diary_entry stuck = entry_of(2, SC_PICO_SCSI_TIMEOUT, held);
+  sc_pico_diary_entry freed = entry_of(3, SC_PICO_SCSI_TIMEOUT, 0);
+  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &good, false) == false);
+  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &freed, false) == false);
+  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &stuck, true));
+  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &stuck, true) == false);
+  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &good, false) == false);
+  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &stuck, true));
+  CHECK(diary.outcome_counts[SC_PICO_SCSI_OK] == 2);
+  CHECK(diary.outcome_counts[SC_PICO_SCSI_TIMEOUT] == 4);
+}
+
+static void test_the_wedge_text_lists_the_last_8_commands_oldest_first(void) {
+  sc_pico_diary diary;
+  memset(&diary, 0, sizeof diary);
+  for(uint32_t index = 0; index < 11; index++) {
+    sc_pico_diary_entry good = entry_of(100 + index, SC_PICO_SCSI_OK, 0);
+    sc_pico_diary_note_is_a_new_wedge(&diary, &good, false);
+  }
+  sc_pico_diary_entry stuck =
+    entry_of(200, SC_PICO_SCSI_TIMEOUT,
+             SC_PICO_SCSI_LINE_BSY | SC_PICO_SCSI_LINE_IO | 0x3a);
+  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &stuck, true));
+  char out[2048];
+  sc_pico_diary_write_wedge_text(&diary, out, sizeof out);
+  CHECK(strncmp(out,
+                "commands since start: ok 11, no select 0, timeout 1, "
+                "parity 0, overrun 0, phase 0, bad request 0\n"
+                "last 8 commands, oldest first:\n"
+                "104 ms cdb 28 00 00 00 28 00 00 1c 20 00: ok status 00, "
+                "7200 of 7200 bytes, 900 us, lines data 00\n",
+                strlen("commands since start: ok 11, no select 0, timeout 1, "
+                       "parity 0, overrun 0, phase 0, bad request 0\n"
+                       "last 8 commands, oldest first:\n"
+                       "104 ms cdb 28 00 00 00 28 00 00 1c 20 00: ok status "
+                       "00, 7200 of 7200 bytes, 900 us, lines data 00\n")) ==
+        0);
+  CHECK(strstr(out,
+               "200 ms cdb 28 00 00 00 28 00 00 1c 20 00: timeout status "
+               "ff, 3000 of 7200 bytes, 900 us, lines BSY I/O data 3a\n") !=
+        NULL);
+  CHECK(strstr(out, "103 ms") == NULL);
+}
+
+static void test_a_small_buffer_is_cut_and_ended(void) {
+  sc_pico_diary diary;
+  memset(&diary, 0, sizeof diary);
+  char out[16];
+  memset(out, 'x', sizeof out);
+  size_t length = sc_pico_diary_write_counts(&diary, out, sizeof out);
+  CHECK(length == sizeof out - 1);
+  CHECK(out[sizeof out - 1] == '\0');
+  CHECK(strcmp(out, "ok 0, no select") == 0);
+}
+
+int main(void) {
+  test_no_wait_before_the_first_read_or_after_a_full_line();
+  test_a_short_reply_before_any_full_line_waits_1_ms();
+  test_a_short_reply_waits_a_quarter_of_the_line_interval();
+  test_slow_lines_wait_at_most_25_ms();
+  test_the_interval_follows_a_quarter_of_each_change();
+  test_the_interval_survives_the_clock_wrap();
+  test_one_wedge_is_kept_until_a_good_command();
+  test_the_wedge_text_lists_the_last_8_commands_oldest_first();
+  test_a_small_buffer_is_cut_and_ended();
+  return TEST_DONE();
+}

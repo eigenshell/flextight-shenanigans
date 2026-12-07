@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "io_scsi.h"
+#include "sc_pico_bus_diary.h"
 #include "sc_pico_scsi.h"
 
 #define TARGET_ID_COUNT SC_PICO_SCSI_OWN_ID
@@ -33,6 +34,10 @@ static bool is_clock_started = false;
 static sc_pico_scsi_result last_failure;
 static uint8_t last_failed_id = 0;
 static char error_text[ERROR_TEXT_CAPACITY];
+static sc_pico_diary live_diary;
+static sc_pico_diary wedge_snapshot;
+static uint32_t wedge_snapshots_published = 0;
+static uint32_t wedge_snapshots_taken = 0;
 
 static uint8_t get_candidate_id(uint32_t index) {
   if(last_answered_id == NO_ANSWERED_ID) return (uint8_t)index;
@@ -147,6 +152,43 @@ io_scanner_handle io_open_candidate(uint32_t index,
 
 void io_close_scanner(io_scanner_handle device) { (void)device; }
 
+static void note_in_the_diary(const uint8_t* cdb, int32_t cdb_length,
+                              uint32_t asked_bytes,
+                              const sc_pico_scsi_result* result) {
+  sc_pico_diary_entry entry;
+  memset(&entry, 0, sizeof entry);
+  entry.at_ms = io_monotonic_ms();
+  uint32_t kept_cdb_bytes = (uint32_t)cdb_length < sizeof entry.cdb
+                              ? (uint32_t)cdb_length
+                              : sizeof entry.cdb;
+  memcpy(entry.cdb, cdb, kept_cdb_bytes);
+  entry.outcome = (uint8_t)result->outcome;
+  entry.status = result->status;
+  entry.asked_bytes = asked_bytes;
+  entry.moved_bytes = result->transferred_bytes;
+  entry.elapsed_us = result->elapsed_us;
+  entry.asserted_lines_at_the_end = result->asserted_lines_at_the_end;
+  bool is_bus_still_busy = sc_pico_scsi_is_bus_idle() == false;
+  if(sc_pico_diary_note_is_a_new_wedge(&live_diary, &entry,
+                                       is_bus_still_busy) == false)
+    return;
+  wedge_snapshot = live_diary;
+  __atomic_add_fetch(&wedge_snapshots_published, 1, __ATOMIC_RELEASE);
+}
+
+bool io_scsi_pico_take_a_new_wedge_text(char* out, size_t capacity) {
+  uint32_t published =
+    __atomic_load_n(&wedge_snapshots_published, __ATOMIC_ACQUIRE);
+  if(published == wedge_snapshots_taken) return false;
+  wedge_snapshots_taken = published;
+  sc_pico_diary_write_wedge_text(&wedge_snapshot, out, capacity);
+  return true;
+}
+
+size_t io_scsi_pico_write_command_counts(char* out, size_t capacity) {
+  return sc_pico_diary_write_counts(&live_diary, out, capacity);
+}
+
 int32_t io_send_command(io_scanner_handle device, const uint8_t* cdb,
                         int32_t cdb_length, uint8_t dir, uint8_t* data,
                         uint32_t data_length, uint32_t timeout_ms) {
@@ -165,6 +207,7 @@ int32_t io_send_command(io_scanner_handle device, const uint8_t* cdb,
   sc_pico_scsi_result result =
     run_with_autosense(id, cdb, (uint8_t)cdb_length, dir, data, data_length,
                        timeout_ms, is_parity_check_off[id] == false);
+  note_in_the_diary(cdb, cdb_length, data_length, &result);
   return get_bytes_moved_or_io_result(id, &result);
 }
 
@@ -266,6 +309,7 @@ struct io_read_queue {
   io_failure_lines_function* say;
   void* context;
   uint8_t* one_block_every_slot_shares;
+  sc_pico_pace pace;
 };
 
 io_read_queue* io_read_queue_open(io_scanner_handle scanner, int32_t depth,
@@ -307,13 +351,17 @@ io_read_result io_read_queue_wait(io_read_queue* queue, int32_t slot, long seq,
                                   uint32_t timeout_ms, uint32_t* got) {
   (void)slot;
   (void)timeout_ms;
+  uint32_t wait_ms = sc_pico_pace_wait_ms_before_the_next_read(&queue->pace);
+  if(wait_ms > 0) io_sleep_ms(wait_ms);
   int32_t answer = io_send_command(
     queue->scanner, queue->cdb, sizeof queue->cdb, IO_FROM_DEVICE,
     queue->one_block_every_slot_shares, queue->block_length, queue->timeout_ms);
   *got = 0;
   if(answer >= 0) {
     *got = (uint32_t)answer;
-    return *got == queue->block_length ? IO_READ_FULL : IO_READ_UNDERRUN;
+    bool is_full = *got == queue->block_length;
+    sc_pico_pace_note_reply(&queue->pace, is_full, io_monotonic_ms());
+    return is_full ? IO_READ_FULL : IO_READ_UNDERRUN;
   }
   if(queue->say != NULL) {
     char line[160];

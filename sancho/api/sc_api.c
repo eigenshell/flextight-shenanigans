@@ -404,7 +404,8 @@ static bool is_viewer_route(int n, char** seg, method m) {
      (strcmp(seg[1], "status") == 0 ||
       strcmp(seg[1], "tasks") == 0 ||
       strcmp(seg[1], "ledger") == 0 ||
-      strcmp(seg[1], "data") == 0))
+      strcmp(seg[1], "data") == 0 ||
+      strcmp(seg[1], SC_API_WEDGE_RECORD_NAME) == 0))
     return true;
   if(n == 3 &&
      m.is_get &&
@@ -472,6 +473,11 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
   if(n == 2 &&
      (strcmp(name, "focus.txt") == 0 || strcmp(name, "dmax.txt") == 0) &&
      route_scanner_file(api, request, name, m, reply)) {
+    return SC_API_REPLIED;
+  }
+  if(n == 2 && strcmp(name, SC_API_WEDGE_RECORD_NAME) == 0 && m.is_get) {
+    api->config.platform->reply_record_no_store_or_404(
+      api->config.platform->context, reply, SC_API_WEDGE_RECORD_NAME);
     return SC_API_REPLIED;
   }
   if(n == 2 && strcmp(name, "status") == 0 && m.is_get) {
