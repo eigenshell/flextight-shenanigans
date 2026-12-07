@@ -604,6 +604,10 @@ static void test_routes(void) {
 
   route("GET", "/api/status", "", "", false);
   CHECK(code() == 200 && strcmp(body(), "{\"version\":\"1.2.3\"}") == 0);
+  route("GET", "/api/wedge.txt", "", "", false);
+  CHECK(code() == 200 && strcmp(body(), "wedge.txt") == 0);
+  route("PUT", "/api/wedge.txt", "", "x", false);
+  CHECK(code() == 401);
   route("POST", "/api/tasks", "", TASK_JSON, false);
   CHECK(code() == 401);
 

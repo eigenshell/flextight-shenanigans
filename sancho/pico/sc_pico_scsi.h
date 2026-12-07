@@ -72,6 +72,7 @@ typedef struct sc_pico_scsi_result {
   uint8_t sense[SC_PICO_SCSI_AUTOSENSE_BYTES];
   uint32_t transferred_bytes;
   uint32_t elapsed_us;
+  uint32_t asserted_lines_at_the_end;
 } sc_pico_scsi_result;
 
 void sc_pico_scsi_init(const sc_pico_scsi_bus_ops* bus_ops);

@@ -15,10 +15,11 @@
 #define RINGING_GAP_NS 5000u
 #define RINGING_JUNK_LINES 0x1a5u
 #define SCSI_DESKEW_DELAY_NS 45u
-#define SCSI_CABLE_SKEW_DELAY_NS 10u
-#define DATA_SETUP_BEFORE_ACK_NS \
-  (SCSI_DESKEW_DELAY_NS + SCSI_CABLE_SKEW_DELAY_NS)
 #define TWO_DESKEW_DELAYS_NS (2 * SCSI_DESKEW_DELAY_NS)
+#define DATA_SETUP_BEFORE_ACK_WITH_MARGIN_NS 500u
+#define IDS_SETUP_BEFORE_SEL_WITH_MARGIN_NS 500u
+#define QUIET_AFTER_BUS_FREE_BEFORE_SEL_NS 100000u
+#define BUS_FREE_LONG_BEFORE_THE_FIRST_COMMAND_NS 1000000000ull
 #define CLOCK_START_US_BEFORE_WRAP 500000u
 #define NS_PER_US 1000u
 #define NS_PER_MS 1000000u
@@ -83,6 +84,7 @@ typedef struct fake_bus {
   uint32_t initiator_control;
   uint32_t target_lines;
   uint64_t target_bsy_since_ns;
+  uint64_t bus_free_since_ns;
   bool target_drives_data;
   uint32_t target_data;
   int32_t target_id;
@@ -175,6 +177,7 @@ static bool step_selection(fake_bus* bus) {
 }
 
 static void go_bus_free(fake_bus* bus) {
+  bus->bus_free_since_ns = bus->now_ns;
   bus->target_lines = 0;
   bus->target_drives_data = false;
   bus->state = TARGET_WAIT_SELECTION;
@@ -343,8 +346,13 @@ static void check_sel_rising(fake_bus* bus) {
   }
   if(bus->initiator_drives_data == false) {
     note_violation(bus, "SEL without IDs on the data bus");
-  } else if(bus->now_ns - bus->initiator_data_since_ns < TWO_DESKEW_DELAYS_NS) {
-    note_violation(bus, "SEL less than two deskew delays after the IDs");
+  } else if(bus->now_ns - bus->initiator_data_since_ns <
+            IDS_SETUP_BEFORE_SEL_WITH_MARGIN_NS) {
+    note_violation(bus, "SEL less than 500 ns after the IDs");
+  }
+  if(bus->now_ns - bus->bus_free_since_ns <
+     QUIET_AFTER_BUS_FREE_BEFORE_SEL_NS) {
+    note_violation(bus, "SEL less than 100 us after the last bus free");
   }
 }
 
@@ -361,10 +369,10 @@ static void check_ack_rising(fake_bus* bus) {
   }
   bool is_out = (bus->target_lines & SC_PICO_SCSI_LINE_IO) == 0;
   bool is_set_up =
-    bus->initiator_drives_data &&
-    bus->now_ns - bus->initiator_data_since_ns >= DATA_SETUP_BEFORE_ACK_NS;
+    bus->initiator_drives_data && bus->now_ns - bus->initiator_data_since_ns >=
+                                    DATA_SETUP_BEFORE_ACK_WITH_MARGIN_NS;
   if(is_out && is_set_up == false) {
-    note_violation(bus, "ACK before the data was set up");
+    note_violation(bus, "ACK less than 500 ns after the data");
   }
 }
 
@@ -403,6 +411,8 @@ static void start_bus(void) {
   memset(&g_bus, 0, sizeof g_bus);
   g_bus.target_id = TARGET_ID;
   g_bus.now_ns = ns_just_before_the_clock_wrap();
+  g_bus.bus_free_since_ns =
+    g_bus.now_ns - BUS_FREE_LONG_BEFORE_THE_FIRST_COMMAND_NS;
   memset(&g_ops, 0, sizeof g_ops);
   g_ops.context = &g_bus;
   g_ops.read_asserted_lines = fake_read_asserted_lines;
@@ -536,6 +546,19 @@ static void test_inquiry(void) {
   CHECK(g_bus.selections == 1);
   CHECK(is_bus_clean());
   CHECK(sc_pico_scsi_is_bus_idle());
+}
+
+static void test_back_to_back_commands_leave_100_us_of_quiet_before_sel(void) {
+  start_bus();
+  for(uint32_t index = 0; index < 2; index++) {
+    target_script* script = new_script();
+    add_out(script, FAKE_COMMAND, NULL, 6);
+    add_status_and_complete(script, STATUS_GOOD);
+  }
+  sc_pico_scsi_command command = make_command(TEST_UNIT_READY_CDB, 6);
+  CHECK(run_and_check_the_bus_is_free(&command).outcome == SC_PICO_SCSI_OK);
+  CHECK(run_and_check_the_bus_is_free(&command).outcome == SC_PICO_SCSI_OK);
+  CHECK(g_bus.selections == 2);
 }
 
 static void test_selection_keeps_two_deskew_delays_around_sel(void) {
@@ -837,6 +860,12 @@ static void test_request_held_forever_times_out_the_handshake(void) {
   CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
   CHECK(result.transferred_bytes == 10);
   CHECK(result.elapsed_us >= 11000000 && result.elapsed_us < 11100000);
+  CHECK(result.asserted_lines_at_the_end ==
+        (SC_PICO_SCSI_LINE_BSY |
+         SC_PICO_SCSI_LINE_REQ |
+         SC_PICO_SCSI_LINE_IO |
+         (pattern_byte(10) & SC_PICO_SCSI_LINE_DATA) |
+         (with_parity(pattern_byte(10), false) & SC_PICO_SCSI_LINE_PARITY)));
   CHECK(is_bus_clean());
   CHECK(sc_pico_scsi_is_bus_idle() == false);
 }
@@ -1185,6 +1214,7 @@ int main(void) {
   test_run_before_any_init_is_a_bad_request();
   test_inquiry();
   test_selection_keeps_two_deskew_delays_around_sel();
+  test_back_to_back_commands_leave_100_us_of_quiet_before_sel();
   test_data_out_of_a_4_kib_microcode_chunk();
   test_short_data_in_is_good_and_keeps_status_out_of_the_buffer();
   test_check_condition_autosense();

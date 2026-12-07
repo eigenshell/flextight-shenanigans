@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "io_scsi_pico.h"
 #include "sc_api_reply.h"
 #include "sc_pico_log.h"
 #include "sc_pico_page.h"
@@ -19,6 +20,8 @@
 #include "sc_pico_wifi.h"
 #include "sc_platform.h"
 #include "sc_server.h"
+
+#define STATUS_SCSI_COUNTS_CAPACITY 112
 
 static uint32_t now_ms(void* context) {
   (void)context;
@@ -119,10 +122,12 @@ static int32_t get_signal_dbm_or_0_without_a_station(void) {
 
 static void append_status(void* context, char* out, size_t capacity) {
   (void)context;
+  char scsi_counts[STATUS_SCSI_COUNTS_CAPACITY];
+  io_scsi_pico_write_command_counts(scsi_counts, sizeof scsi_counts);
   snprintf(
     out, capacity,
     "heap free %u, stack core0 %u/%u core1 %u/%u, "
-    "https %u in use %u waiting, signal %ld dBm, usb %s",
+    "https %u in use %u waiting, signal %ld dBm, usb %s, scsi %s",
     (unsigned)sc_pico_heap_free_bytes(),
     (unsigned)sc_pico_core0_stack_peak_bytes(),
     (unsigned)SC_PICO_CORE0_STACK_BYTES,
@@ -131,7 +136,7 @@ static void append_status(void* context, char* out, size_t capacity) {
     (unsigned)sc_server_connections_in_use(sc_pico_sancho_https_server()),
     (unsigned)sc_server_connections_waiting(sc_pico_sancho_https_server()),
     (long)get_signal_dbm_or_0_without_a_station(),
-    sc_pico_usb_net_is_up() ? "up" : "down");
+    sc_pico_usb_net_is_up() ? "up" : "down", scsi_counts);
 }
 
 static const sc_platform PLATFORM = {

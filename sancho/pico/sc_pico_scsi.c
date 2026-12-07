@@ -17,12 +17,15 @@
 #define BUS_SETTLE_DELAY_NS 400u
 #define BUS_CLEAR_DELAY_NS 800u
 #define DESKEW_DELAY_NS 45u
-#define CABLE_SKEW_DELAY_NS 10u
+#define DATA_SETUP_BEFORE_ACK_WITH_MARGIN_NS 500u
+#define IDS_SETUP_BEFORE_SEL_WITH_MARGIN_NS 500u
+#define QUIET_AFTER_THE_LAST_COMMAND_BEFORE_SELECTING_US 100u
 #define SELECTION_TIMEOUT_US 250000u
 #define SELECTION_ABORT_TIME_US 200u
 
 #define RECOVERY_LIMIT_US 10000000u
 #define IDLE_INTERVAL_US 1000u
+#define NS_PER_US 1000u
 #define READS_PER_CLOCK_CHECK 16u
 #define AUTOSENSE_TIMEOUT_MS 3000u
 #define EXTENDED_MESSAGE_BYTES_WHEN_LENGTH_IS_ZERO 256u
@@ -106,6 +109,8 @@ typedef struct command_progress {
 } command_progress;
 
 static const sc_pico_scsi_bus_ops* bus_ops = NULL;
+static bool has_a_command_ended = false;
+static uint32_t last_command_ended_us = 0;
 
 static inline uint32_t read_asserted_lines(void) {
   return bus_ops->read_asserted_lines(bus_ops->context);
@@ -192,6 +197,14 @@ static bool RUN_FROM_RAM(is_bus_free)(void) {
   return (read_asserted_lines() & busy_lines) == 0;
 }
 
+static void wait_out_the_quiet_after_the_last_command(void) {
+  if(has_a_command_ended == false) return;
+  uint32_t quiet_us = now_us() - last_command_ended_us;
+  if(quiet_us >= QUIET_AFTER_THE_LAST_COMMAND_BEFORE_SELECTING_US) return;
+  delay_ns((QUIET_AFTER_THE_LAST_COMMAND_BEFORE_SELECTING_US - quiet_us) *
+           NS_PER_US);
+}
+
 static bool wait_for_bus_free(command_progress* progress) {
   for(;;) {
     if(is_bus_free()) {
@@ -248,7 +261,7 @@ static bool RUN_FROM_RAM(receive_byte)(command_progress* progress,
 
 static bool RUN_FROM_RAM(send_byte)(command_progress* progress, uint8_t byte) {
   drive_data(with_odd_parity(byte));
-  delay_ns(DESKEW_DELAY_NS + CABLE_SKEW_DELAY_NS);
+  delay_ns(DATA_SETUP_BEFORE_ACK_WITH_MARGIN_NS);
   drive_control(SC_PICO_SCSI_LINE_ACK);
   bool is_taken = wait_for_request_release(progress);
   release_data();
@@ -483,7 +496,7 @@ static void RUN_FROM_RAM_NEVER_INLINED(run_phases)(command_progress* progress) {
 static bool select_target(uint8_t target_id) {
   uint8_t ids = (uint8_t)((1u << SC_PICO_SCSI_OWN_ID) | (1u << target_id));
   drive_data(with_odd_parity(ids));
-  delay_ns(2 * DESKEW_DELAY_NS);
+  delay_ns(IDS_SETUP_BEFORE_SEL_WITH_MARGIN_NS);
   drive_control(SC_PICO_SCSI_LINE_SEL);
 
   uint32_t started_us = now_us();
@@ -575,8 +588,10 @@ static sc_pico_scsi_result run_command_without_autosense(
   if(timeout_ms == 0) timeout_ms = SC_PICO_SCSI_DEFAULT_TIMEOUT_MS;
   uint32_t timeout_us = timeout_ms * 1000u;
   start_deadline(&progress, timeout_us);
+  wait_out_the_quiet_after_the_last_command();
   if(wait_for_bus_free(&progress) == false) {
     progress.result.outcome = SC_PICO_SCSI_TIMEOUT;
+    progress.result.asserted_lines_at_the_end = read_asserted_lines();
     return progress.result;
   }
 
@@ -588,9 +603,12 @@ static sc_pico_scsi_result run_command_without_autosense(
   }
   start_deadline(&progress, timeout_us);
   run_phases(&progress);
+  progress.result.asserted_lines_at_the_end = read_asserted_lines();
   progress.result.transferred_bytes = get_callers_bytes_moved(&progress);
   progress.result.elapsed_us = now_us() - started_us;
   progress.result.outcome = decide_outcome(&progress);
+  has_a_command_ended = true;
+  last_command_ended_us = now_us();
   return progress.result;
 }
 
@@ -622,6 +640,7 @@ static void fetch_autosense(const sc_pico_scsi_command* failed,
 
 void sc_pico_scsi_init(const sc_pico_scsi_bus_ops* new_bus_ops) {
   bus_ops = new_bus_ops;
+  has_a_command_ended = false;
   if(bus_ops == NULL) return;
   drive_control(0);
   release_data();
