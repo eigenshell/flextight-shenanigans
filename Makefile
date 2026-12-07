@@ -13,6 +13,7 @@ ft sancho/posix: sancho
 
 test: all
 	quixote/lint-timers.sh
+	quixote/sancho-only-over-http.sh
 	$(MAKE) -C libft test
 	$(MAKE) -C sancho test LIBFT_BUILT=1
 	$(MAKE) -C sancho/posix test LIBFT_BUILT=1

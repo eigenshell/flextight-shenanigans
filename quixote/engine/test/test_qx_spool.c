@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <string.h>
 
-#include "../../../sancho/core/sc_data.h"
 #include "qx_spool.h"
 #include "test/ftest.h"
+
+#define WIRE_HEAD_BYTES 9
+#define WIRE_RECORD_TYPE_IMAGE 4
+#define WIRE_RECORD_TYPE_END 5
 
 static size_t put_record_returning_its_end(uint8_t* tail, size_t at,
                                            const char* text, uint8_t type) {
@@ -27,9 +30,9 @@ static bool ends_whole_with_end_record(size_t at, const char* text) {
   return qx_spool_ends_whole(tail, end);
 }
 
-static void test_record_head_and_end_type_are_sanchos(void) {
-  CHECK(QX_SPOOL_RECORD_TYPE_END == SC_DATA_END);
-  CHECK(QX_SPOOL_RECORD_HEAD_BYTES == SC_DATA_HEAD_BYTES);
+static void test_record_head_and_end_type_are_the_wire_formats(void) {
+  CHECK(QX_SPOOL_RECORD_TYPE_END == WIRE_RECORD_TYPE_END);
+  CHECK(QX_SPOOL_RECORD_HEAD_BYTES == WIRE_HEAD_BYTES);
 }
 
 static void test_an_end_of_crop_0_ends_whole(void) {
@@ -58,7 +61,8 @@ static void test_an_image_line_last_does_not_end_whole(void) {
   uint8_t tail[128];
   memset(tail, 0x41, sizeof tail);
   CHECK(!qx_spool_ends_whole(
-    tail, put_record_returning_its_end(tail, 20, "crop=0", SC_DATA_IMAGE)));
+    tail,
+    put_record_returning_its_end(tail, 20, "crop=0", WIRE_RECORD_TYPE_IMAGE)));
 }
 
 static void test_a_tail_shorter_than_a_head_does_not_end_whole(void) {
@@ -83,7 +87,7 @@ static void test_the_first_offset_whose_length_reaches_the_end_decides(void) {
 }
 
 int main(void) {
-  test_record_head_and_end_type_are_sanchos();
+  test_record_head_and_end_type_are_the_wire_formats();
   test_an_end_of_crop_0_ends_whole();
   test_a_non_ascii_byte_after_crop_0_ends_the_word();
   test_a_byte_order_mark_before_crop_0_is_dropped();
