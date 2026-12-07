@@ -1,7 +1,7 @@
 # flexcolor_decomp
 
 Replacement for the Imacon Flextight scanner's control software. Covers the
-scanner hardware, the bridge that drives it, and the browser page that
+scanner hardware, the software that drives it, and the browser page that
 users work in.
 
 ## Systems
@@ -11,9 +11,27 @@ The Imacon Flextight film scanner hardware.
 _Avoid_: device, box, unit
 
 **Sancho**:
-The scanner-side bridge: the program on a Pico or PC wired to the scanner that
-talks to it, streams scan data, and serves the page.
-_Avoid_: the box, poc, bridge server
+The software that runs the scanner and serves Quixote. It is one program, the
+same on every platform. Codename, not a product name.
+_Avoid_: the box, poc, bridge, bridge server, ftwebd
+
+**Platform**:
+What Sancho runs on: Linux, the Pico (RP2350), or the browser (a try-it demo
+with a simulated scanner). A platform holds only the bare minimum Sancho needs
+to run on that machine (clock, network, storage, threads, the SCSI bus) and
+never decides anything about scans or the page; Sancho behaves the same on
+every platform.
+_Avoid_: server, port, target
+
+**SCSI adapter**:
+The board or card that joins a platform to the scanner's SCSI bus: the
+Adaptec card on Linux, the adapter board on the Pico.
+_Avoid_: bridge, interface, Sancho board
+
+**Simulated scanner**:
+A software stand-in for the scanner that answers like the real one; the tests
+and the browser demo run Sancho against it.
+_Avoid_: fake scanner, mock, ftio_fake
 
 **Quixote**:
 The browser page and its wasm engine, where a user sets up, reviews, and prints scans.
@@ -34,7 +52,7 @@ The carrier that holds film strips in the scanner.
 _Avoid_: tray, slide
 
 **Strip**:
-A length of film in one holder, scanned as one unit.
+A physical piece of film holding one or more frames.
 _Avoid_: roll
 
 **Frame**:
@@ -56,11 +74,24 @@ The maximum density the film reaches, measured to set the scan's exposure range.
 
 **Job**:
 The set of frames and settings to scan or print, written to a job file.
-_Avoid_: project, batch
+_Avoid_: project, batch, job (for a function Sancho's queue runs)
+
+**Task**:
+One piece of a job sent to Sancho's queue: a preview, or one scan of a set of
+adjacent frames. Tasks run in the order they were added, and more can be added
+while one scans. A task is checked when added, may wait for an answer, and
+ends done, failed, or deleted.
+_Avoid_: job, request
 
 **Scan**:
-One acquisition run of the scanner over the frames of a job.
-_Avoid_: capture, read
+One pass of the scanner over a set of adjacent frames on a strip, at the
+resolution and settings they share; afterwards the page cuts it into frames.
+_Avoid_: capture, read, share scan, archive scan
+
+**Preview**:
+A quick low-resolution pass over the strip, used to find its frames and
+set them up before they are scanned.
+_Avoid_: prescan, overview
 
 **Microcode**:
 The firmware on the scanner's controller.
