@@ -78,7 +78,7 @@ its library.
 ## Debian
 
 The Linux scanner box (Debian 13, Adaptec 2940AU; the scanner is
-`/dev/sg1`). ftwebd talks SG_IO there (`ftio/io_scsi_posix.c`).
+`/dev/sg1`). ftwebd talks SG_IO there (`io_scsi_posix.c`).
 
 ```
 apt install build-essential pkg-config git libjpeg-dev liblcms2-dev \
@@ -316,8 +316,8 @@ TLS runs on the loop only.
 
 ## Linux
 
-`make` builds `ftwebd` (SG_IO); `make ftwebd_fake` the same on ftio's
-scripted fake scanner (`ftio/test/ftio_fake.c`), which
+`make` builds `ftwebd` (SG_IO); `make ftwebd_fake` the same on the
+simulated scanner (`sancho/simulated/simulated_scanner.c`), which
 `tests/test_ftwebd.py` drives. The fake's own parts (setup portal,
 `--setup-flash`, the `FTWEBD_FAKE_*` knobs, the synthetic microcode)
 live in `test/ftwebd_fake.c`, a variant of `ftwebd_main`; `make test` runs the JSON reader's own

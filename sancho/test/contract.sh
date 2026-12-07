@@ -14,7 +14,7 @@ seam_names_declared_in() {
     's/^[^#/* ].*[ *]((g_)?(io|sc_lock|sc_thread)_[a-z0-9_]+)[(;].*/\1/p' \
     "$@" | LC_ALL=C sort -u | paste -sd '|' -
 }
-core_seams=$(seam_names_declared_in ../ftio/io_scsi.h core/sc_thread.h)
+core_seams=$(seam_names_declared_in core/io_scsi.h core/sc_thread.h)
 thread_seams=$(seam_names_declared_in core/sc_thread.h)
 [ -n "$core_seams" ] && [ -n "$thread_seams" ] ||
   { echo "contract: no seams read"; exit 2; }

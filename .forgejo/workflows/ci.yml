@@ -172,7 +172,7 @@ jobs:
             -DPICO_SDK_PATH="$PICO_SDK_PATH" \
             -Dpicotool_DIR="$PICOTOOL/picotool" 2>&1 | tee pico.log
           cmake --build "$build" -j 2 2>&1 | tee -a pico.log
-          warning_in_our_tree='^(sancho|libft|ftio|quixote)/[^ :]+:[0-9]+(:[0-9]+)?: warning:'
+          warning_in_our_tree='^(sancho|libft|quixote)/[^ :]+:[0-9]+(:[0-9]+)?: warning:'
           if sed "s|^$PWD/||" pico.log | grep -En "$warning_in_our_tree"; then
             echo "::error::the firmware build printed warnings"
             exit 1

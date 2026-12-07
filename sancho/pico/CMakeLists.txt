@@ -179,7 +179,6 @@ target_include_directories(sancho_pico PRIVATE
   ${CMAKE_CURRENT_BINARY_DIR}
   ${SANCHO_INCLUDE_DIRS}
   ${SANCHO_DIR}/app
-  ${SANCHO_DIR}/../ftio
   ${LIBFT_DIR}
   ${LIBFT_DIR}/core
   ${LIBFT_DIR}/science

@@ -37,7 +37,7 @@ C has no namespaces: every public name shares one big pool.
 
 | prefix | layer |
 |---|---|
-| `io_` | ftio, the OS / wire layer |
+| `io_` | the SCSI driver and host (`sancho/core/io_scsi.h`, `io_host.h`): the OS / wire layer |
 | `sc_` | Sancho, the scanner bridge |
 | `qx_` | Quixote, the page |
 | `ft_` | libft, shared calculations |
@@ -65,7 +65,7 @@ browser (wasm) and the RP2350; these don't.
 ### Bytes are `uint8_t`, text is `char`
 Raw data (commands, scanner answers, image lines) is `uint8_t`. Text (file
 paths, names, messages) has to be `char`, because every text function
-(`open`, `printf`, `strcmp`) wants `char *`. Keep `char` at the edges (ftio),
+(`open`, `printf`, `strcmp`) wants `char *`. Keep `char` at the edges (the SCSI driver),
 so Sancho itself only handles numbers and bytes.
 
 ### `bool` for yes/no
@@ -227,7 +227,7 @@ older C.
 
 ### "Nothing found" is a value, not a crash
 Use one clear marker value (`IO_NO_SCANNER`) and say in the header which
-value means failure. Library code (libft, Sancho, ftio) **never prints and
+value means failure. Library code (libft, Sancho) **never prints and
 never calls `exit()`**: it hands the result back, and the caller decides
 what to tell the user.
 

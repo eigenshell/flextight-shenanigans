@@ -91,7 +91,7 @@ sancho/test/test_*
 sancho/setup/portal/sc_*_page.c
 sancho/core/test/window.log
 sancho/posix/sc_version.h
-ftio/test/test_sgio
+sancho/posix/test/test_sgio
 
 /strips/
 /*.log

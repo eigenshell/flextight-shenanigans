@@ -4,10 +4,9 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 quixote=${1:-$root/quixote}
 sancho=${2:-$root/sancho}
-ftio=${3:-$root/ftio}
 
 sancho_header_names=$(
-  for h in "$sancho"/*/*.h "$ftio"/*.h; do
+  for h in "$sancho"/*/*.h; do
     [ -f "$h" ] && basename "$h"
   done | sort -u
 )
@@ -33,9 +32,9 @@ ${f#"$root"/} includes $h, a Sancho header"
 done
 for mk in "$quixote"/engine/Makefile "$quixote"/engine/*.mk; do
   [ -f "$mk" ] || continue
-  if grep -nE '(^|[^[:alnum:]_])(sancho|ftio)/' "$mk" >/dev/null; then
+  if grep -nE '(^|[^[:alnum:]_])sancho/' "$mk" >/dev/null; then
     found="$found
-$(grep -nE '(^|[^[:alnum:]_])(sancho|ftio)/' "$mk" | sed "s|^|${mk#"$root"/}:|"): builds with Sancho's code"
+$(grep -nE '(^|[^[:alnum:]_])sancho/' "$mk" | sed "s|^|${mk#"$root"/}:|"): builds with Sancho's code"
   fi
 done
 for name in $browser_platform_names; do

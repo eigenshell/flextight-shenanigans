@@ -14,7 +14,7 @@ COMPS = [
  ("Sset", "sancho",  "Setup",              ["sancho/setup"], "one step: Wi-Fi setup, microcode upload"),
  ("Sapp", "sancho",  "Sancho app",         ["sancho/app"],      "one sc_*.c: a rule both platforms run, written once"),
  ("S2",   "sancho",  "Sancho core",        ["sancho/core"], "one sc_*.c: queue rule, motion limit, scan step"),
- ("S1",   "sancho",  "SCSI I/O (ftio)",    ["ftio"],            "io_scsi_posix.c: timeouts, sense handling"),
+ ("S1",   "sancho",  "SCSI I/O (Linux)",   ["sancho/posix/io_scsi_posix.c", "sancho/posix/sgio.c"], "io_scsi_posix.c: timeouts, sense handling"),
  ("Lplan","libft",   "Planning",           ["libft/plan"],      "one planner: share cut rule, Dmax"),
  ("Lsci", "libft",   "Image science",      ["libft/science"],   "one algorithm: detection, NR, print module"),
  ("Lcodec","libft",  "Codecs",             ["libft/codec"],     "one encoder: JPEG option, TIFF tag"),

@@ -28,7 +28,7 @@ static sc_fake_portal_config g_fake_portal;
 
 static const ft_microcode_entry SYNTHETIC_TEST_IMAGE = {
   "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4",
-  "synthetic (tests only)", "ftio's fake scanner"};
+  "synthetic (tests only)", "the simulated scanner"};
 
 static bool takes_the_setup_flash_option(const char* name, const char* value) {
   if(strcmp(name, "--setup-flash") != 0) return false;
@@ -110,7 +110,7 @@ static void add_the_fakes_parts(sc_app_config* config) {
   config->extra_route_or_null = sc_fake_portal_extra_route;
 }
 
-static const ftwebd_variant ON_FTIOS_FAKE_SCANNER = {
+static const ftwebd_variant ON_THE_SIMULATED_SCANNER = {
   "state",
   false,
   takes_the_setup_flash_option,
@@ -119,5 +119,5 @@ static const ftwebd_variant ON_FTIOS_FAKE_SCANNER = {
   add_the_fakes_parts};
 
 int main(int argc, char** argv) {
-  return ftwebd_main(argc, argv, &ON_FTIOS_FAKE_SCANNER);
+  return ftwebd_main(argc, argv, &ON_THE_SIMULATED_SCANNER);
 }
