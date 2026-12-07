@@ -29,7 +29,7 @@
 #define KNOWN_IMAGES 2
 #define FIRST_VERSION "synthetic (tests only)"
 #define SECOND_VERSION "second synthetic (tests only)"
-#define MODELS "ftio's fake scanner"
+#define MODELS "the simulated scanner"
 #define NOTHING_STORED_STATE \
   "{\"scanner\":\"none\",\"stored\":null,\"state\":\"idle\",\"error\":null}"
 

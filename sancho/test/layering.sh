@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 root=${1:-.}
-components="core posix api setup app pico browser"
+components="core posix api setup app pico browser simulated"
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
 headers_of_scan_behaviour="sc_queue.h sc_scan.h sc_window.h"
@@ -23,13 +23,14 @@ components_includable_by() {
     api | setup) echo "$1 core" ;;
     app) echo "app core api setup" ;;
     posix | pico | browser) echo "$1 core api setup app" ;;
+    simulated) echo "simulated core" ;;
   esac
 }
 is_platform() { case $1 in posix | pico | browser) return 0 ;; *) return 1 ;; esac; }
 may_include_libft_science() { case $1 in app | posix | pico) return 0 ;; *) return 1 ;; esac; }
-may_include_ftio_beyond_io_scsi() { case $1 in posix | pico | browser) return 0 ;; *) return 1 ;; esac; }
-names_sancho_libft_or_ftio_file() {
-  [ -f "$1" ] || [ -f "../$1" ] || [ -f "../libft/$1" ] || [ -f "../ftio/$1" ] \
+may_include_the_host_side() { case $1 in posix | browser | simulated) return 0 ;; *) return 1 ;; esac; }
+names_sancho_or_libft_file() {
+  [ -f "$1" ] || [ -f "../$1" ] || [ -f "../libft/$1" ] \
     && return 0
   for naming_component in $components; do
     [ -f "$naming_component/$1" ] && return 0
@@ -98,7 +99,7 @@ for un in $(echo "$names" | uniq); do
     *)
       ul=$(libft_component_holding_header "$un")
       [ "$ul" != none ] && theirs="libft's $ul/$un"
-      [ -f "../ftio/$un" ] && theirs="ftio's $un" ;;
+      ;;
   esac
   if [ -n "$theirs" ]; then
     echo "layering:" $(paths_of_header_named "$un") "has the name of $theirs"; bad=1
@@ -121,11 +122,15 @@ for c in $components; do
         */*)
           case $h in
             *..*) ;;
-            *) names_sancho_libft_or_ftio_file "$h" || continue ;;
+            *) names_sancho_or_libft_file "$h" || continue ;;
           esac
           echo "layering: $name includes $h (by path)"; bad=1; continue ;;
       esac
       [ "$h" = "$header_made_by_each_build" ] && continue
+      if [ "$h" = io_host.h ] && ! may_include_the_host_side $c; then
+        echo "layering: $name includes io_host.h ($c: io_host.h is the host side's: posix, browser and simulated only)"
+        bad=1; continue
+      fi
       if is_platform $c; then
         case " $headers_of_scan_behaviour " in
           *" $h "*)
@@ -154,9 +159,6 @@ for c in $components; do
           *) echo "layering: $name includes $hl/$h (libft's core and science only)"; bad=1 ;;
         esac
         continue
-      fi
-      if [ -f "../ftio/$h" ] && [ "$h" != io_scsi.h ] && ! may_include_ftio_beyond_io_scsi $c; then
-        echo "layering: $name includes $h ($c: of ftio, io_scsi.h only)"; bad=1
       fi
     done
   done

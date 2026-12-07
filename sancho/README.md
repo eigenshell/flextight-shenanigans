@@ -1,16 +1,17 @@
 # Sancho
 
-Sancho runs the scanner. It sends the commands and streams the image back line by line to whoever asked. It runs on Linux, on an RP2350 (the Pico 2 W) and in a browser (WebAssembly, on ftio's fake scanner).
+Sancho runs the scanner. It sends the commands and streams the image back line by line to whoever asked. It runs on Linux, on an RP2350 (the Pico 2 W) and in a browser (WebAssembly, on the simulated scanner).
 
 ## Folders
 
 | Folder | Contents | Runs on |
 |---|---|---|
-| `core/` | SCSI conversation, queue, data path | anywhere |
+| `core/` | SCSI conversation, queue, data path; `io_scsi.h`, what Sancho needs of a SCSI driver, and `io_host.h`, the host side the Linux driver and the simulated scanner share | anywhere |
 | `api/` | HTTP routes, events, WebSocket | anywhere |
 | `setup/` | Wi-Fi setup, microcode store | Pico, fake server |
 | `app/` | Sancho itself: start-up, the tick, routing, stop, the scanner, microcode, outputs, TLS, the connection table, the port-80 portal; the setup portal on a scripted radio for the platforms without Wi-Fi (`ftwebd_fake`, the browser) | anywhere |
-| `posix/` | the Linux platform: main (`ftwebd`), sockets, files, threads; a Mac later | Linux |
+| `posix/` | the Linux platform: main (`ftwebd`), sockets, files, threads, the SG_IO SCSI driver; a Mac later | Linux |
+| `simulated/` | the simulated scanner: answers like the real one, for the tests, `ftwebd_fake` and the browser | Linux, browser |
 | `pico/` | the Pico platform (Wi-Fi, USB, flash, the SCSI bus) | RP2350 |
 | `browser/` | the browser platform: a worker's scan server (`ftwebd_browser.wasm`), its connections carried over the page bridge, records in memory, threads as fibers, the WASI runtime | browser (wasm) |
 

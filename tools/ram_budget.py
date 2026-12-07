@@ -6,7 +6,7 @@ import sys
 DESCRIPTION = "The static RAM of the code the Pico will run (notes: the Pico port"
 
 EXCLUDED_WITH_REASON = {
-    "g_pad": "ftio/io_scsi_posix.c: SG_IO's padding (the Pico's ftio is "
+    "g_pad": "sancho/posix/io_scsi_posix.c: SG_IO's padding (the Pico's driver is "
              "io_scsi_pico)",
     "_GLOBAL_OFFSET_TABLE_": "the host's dynamic-linking table: one entry per "
                              "libc call (the Pico links statically)",

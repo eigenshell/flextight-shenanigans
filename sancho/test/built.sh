@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 root=$1
 shift
-components="core posix api setup app pico browser"
+components="core posix api setup app pico browser simulated"
 group=
 listed_component_paths=
 tests_run=

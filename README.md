@@ -46,7 +46,7 @@ From the top (GNU make; each directory also builds on its own, e.g.
 
     make            # libft, sancho, sancho/posix, quixote/engine (ftdev)
     make test       # the C tests: libft (suites, purity, layering), sancho,
-                    # sancho/posix (with ftio's SG_IO mapping), the engine
+                    # sancho/posix (with its SG_IO mapping), the engine
     make clean
     make CC=clang   # any of the above with clang
 

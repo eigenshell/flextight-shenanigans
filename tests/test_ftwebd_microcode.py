@@ -17,7 +17,7 @@ LOCK_CHECKER_SAYS = "sc_lock:"
 SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST = \
     "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4"
 STORED = {"sha256": SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST, "version": "synthetic (tests only)",
-          "models": "ftio's fake scanner"}
+          "models": "the simulated scanner"}
 
 
 def post(s, data, token=None):
