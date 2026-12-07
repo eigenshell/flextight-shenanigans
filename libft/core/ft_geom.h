@@ -23,6 +23,8 @@ double ft_get_ccd_pixel_from_mm(double across_holder_mm, double scale_ppi);
 
 int64_t ft_get_output_pixels_from_mm(double mm, double ppi);
 
+int64_t ft_get_window_pixels_from_um(int64_t um, int64_t ppi);
+
 double ft_get_across_mm_from_ccd_pixel(double ccd_pixel, double scale_ppi);
 
 double ft_get_ccd_pixel_from_output(double window_x_output_pixel,

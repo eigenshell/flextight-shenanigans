@@ -10,6 +10,7 @@
 #include "ft_endian.h"
 #include "ft_focus.h"
 #include "ft_geom.h"
+#include "ft_line_period.h"
 #include "ft_plan.h"
 #include "ft_preview.h"
 #include "sc_commands.h"
@@ -24,7 +25,7 @@
 #define FIRST_LINE_BE32_OFFSET 18
 #define PIXELS_BE32_OFFSET 22
 #define LINES_BE32_OFFSET 26
-#define RESOLUTION_PER_PPI 10000
+#define RESOLUTION_PER_PPI FT_RESOLUTION_FIELD_PER_PPI
 #define READ_EXT_MAX_BYTES 60000
 #define BYTES_PER_PIXEL 6
 #define CCD_FIRST_PIXEL 144
@@ -127,10 +128,6 @@ static int64_t get_first_pixel(const ccd_position* position, int64_t bin) {
   return quotient;
 }
 
-static int64_t get_lines_from_um(int64_t um, int64_t ppi) {
-  return (2 * um * ppi + SC_UM_PER_INCH) / (2 * SC_UM_PER_INCH);
-}
-
 static bool is_window_on_ccd(int64_t x_um, int64_t w_um, int64_t scale_ppi) {
   ccd_position position = get_ccd_position(x_um, scale_ppi);
   if(position.whole_pixels < 0) return false;
@@ -172,11 +169,6 @@ typedef struct drum_placement {
   uint32_t first_line_field;
 } drum_placement;
 
-static uint32_t stretched(uint32_t value, uint32_t stretch_x10000) {
-  uint64_t one = SC_LINE_PERIOD_STRETCH_ONE_X10000;
-  return (uint32_t)(((uint64_t)value * stretch_x10000 + one / 2) / one);
-}
-
 static int32_t place_the_drum(const sc_window_fields* fields,
                               drum_placement* placement,
                               const sc_message_target* message) {
@@ -185,8 +177,9 @@ static int32_t place_the_drum(const sc_window_fields* fields,
   if(fields->is_drum_slowed_to_the_line_period == false) return 0;
   uint32_t stretch = sc_get_line_period_stretch_x10000(
     fields->line_period_byte_or_0_to_leave_it, fields->pixels);
-  uint32_t resolution_field = stretched(fields->resolution, stretch);
-  if(resolution_field > (uint32_t)SC_WINDOW_PPI_MAX * RESOLUTION_PER_PPI) {
+  uint32_t resolution_field =
+    ft_get_stretched_drum_field(fields->resolution, stretch);
+  if(ft_is_drum_resolution_field_within_reach(resolution_field) == false) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: a x%.4f slower drum needs %.0f ppi in the resolution "
            "field, past the %d ppi the firmware was ever given\n",
@@ -195,8 +188,35 @@ static int32_t place_the_drum(const sc_window_fields* fields,
     return -1;
   }
   placement->resolution_field = resolution_field;
-  placement->first_line_field = stretched(fields->first_line, stretch);
+  placement->first_line_field =
+    ft_get_stretched_drum_field(fields->first_line, stretch);
   return 0;
+}
+
+static int32_t refuse_a_window_the_slower_drum_would_cap(
+  const sc_window_fields* fields, const drum_placement* placement,
+  const sc_message_target* message) {
+  sc_drum_travel travel;
+  travel.first_line = placement->first_line_field;
+  travel.lines_the_drum_starts_before_line_0 = 0;
+  travel.window_lines = fields->lines;
+  travel.pixels_per_line = fields->pixels;
+  travel.resolution_field_ppi_x10000 = placement->resolution_field;
+  travel.line_period_byte = fields->line_period_byte_or_0_to_leave_it;
+  uint32_t lines_that_fit = 0;
+  if(sc_fit_window_in_holder(&travel, &lines_that_fit, NULL) == 0 &&
+     lines_that_fit == fields->lines) {
+    return 0;
+  }
+  uint32_t stretch_bound = sc_get_line_period_stretch_bound_x10000(
+    travel.line_period_byte, travel.pixels_per_line);
+  sc_say(message, SC_MESSAGE_ERROR,
+         "window: lines %" PRIu32 "..%" PRIu32
+         " run past the holder end on a drum up to x%.4f slower; "
+         "end the window earlier or scan it without exposure\n",
+         fields->first_line, fields->first_line + fields->lines,
+         stretch_bound / (double)SC_LINE_PERIOD_STRETCH_ONE_X10000);
+  return -1;
 }
 
 static int32_t plan_exposure(const sc_window* window, sc_window_fields* fields,
@@ -222,7 +242,8 @@ static int32_t plan_exposure(const sc_window* window, sc_window_fields* fields,
   fields->line_period_byte_or_0_to_leave_it = line_period_byte;
   fields->is_drum_slowed_to_the_line_period = true;
   drum_placement placement;
-  return place_the_drum(fields, &placement, message);
+  if(place_the_drum(fields, &placement, message) != 0) return -1;
+  return refuse_a_window_the_slower_drum_would_cap(fields, &placement, message);
 }
 
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
@@ -258,7 +279,7 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   }
   int64_t ppi = window->ppi;
   int64_t scale = ppi * bin;
-  int64_t pixels = get_lines_from_um(window->w_um, ppi);
+  int64_t pixels = ft_get_window_pixels_from_um(window->w_um, ppi);
   if(pixels * BYTES_PER_PIXEL > READ_EXT_MAX_BYTES) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: line too long for one ReadExt\n");
@@ -288,8 +309,8 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   }
   ccd_position position = get_ccd_position(window->x_um, scale);
   int64_t first_pixel = get_first_pixel(&position, bin);
-  int64_t first_line = get_lines_from_um(window->y_um, ppi);
-  int64_t lines = get_lines_from_um(window->h_um, ppi);
+  int64_t first_line = ft_get_window_pixels_from_um(window->y_um, ppi);
+  int64_t lines = ft_get_window_pixels_from_um(window->h_um, ppi);
   bool do_the_rounded_fields_run_off_the_ccd =
     first_pixel < 0 || (first_pixel + pixels) * bin > FT_CCD_PIXELS_READ;
   if(do_the_rounded_fields_run_off_the_ccd) {

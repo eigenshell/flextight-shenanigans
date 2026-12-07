@@ -1821,8 +1821,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 7, this page "
-        "knows 6)")
+        "made by a newer version of this page (scan schema 8, this page "
+        "knows 7)")
     assert out["calls"] == {}
     assert out["after"] == out["before"]
     assert out["after"]["scans/2026-11-26_001/out/06.jpg"] == "edited by hand"
@@ -1859,11 +1859,11 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
     plain = [[False, False if n in (1, 4, 5, 6) else None]
              for n in range(1, 8)]
-    assert json.loads(ck["fromV2"]) == [6, None, False, plain]
-    assert json.loads(ck["fromDustV2"]) == [6, None, False,
+    assert json.loads(ck["fromV2"]) == [7, None, False, plain]
+    assert json.loads(ck["fromDustV2"]) == [7, None, False,
                                             [[True, False]] + plain[1:]]
     off = {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0, "sharpen": 0}
-    assert json.loads(ck["fromV3"]) == [6, [off if n in (1, 4, 5, 6) else
+    assert json.loads(ck["fromV3"]) == [7, [off if n in (1, 4, 5, 6) else
                                             None for n in range(1, 8)]]
     assert ck["detail"] == "frames[0].out.detail.nr_chroma is missing"
     for k, v in {
@@ -1892,8 +1892,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 7, "
-                          "this page knows 6)")
+                          "by a newer version of this page (scan schema 8, "
+                          "this page knows 7)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -2003,7 +2003,7 @@ def viewer_library(tmp):
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 7, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 8, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -2058,7 +2058,7 @@ def test_page_library_viewer_shows_each_frames_state_newest_scan_first(
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 7, this page knows 6): "
+                             "page (scan schema 8, this page knows 7): "
                              "nothing is rendered or written here")
 
 
@@ -2109,10 +2109,11 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
     want = json.loads((dl.parent / "lib" / "scans" / "2026-11-26_001" /
                        "scan.json").read_text())
-    want["schema"] = 6
+    want["schema"] = 7
     for f in want["frames"]:
         f["earlier"] = []
         f["fastest"] = False
+        f["hdr"] = False
         if f["raw"] is not None:
             f["raw"].update(columns=None, rows=None)
         if f["out"] is not None:
@@ -2165,7 +2166,7 @@ def test_page_library_viewer_renders_an_edited_raw_as_it_is(libviewer):
         header_then_bands_of_64_rows_twice(
             (made / "d" / "dng" / "dng_frame01.dng").read_bytes())
     sc2 = json.loads(ed["scan"])
-    assert sc2["schema"] == 6 and by_frame(sc2)[1]["dust"] is False
+    assert sc2["schema"] == 7 and by_frame(sc2)[1]["dust"] is False
     assert by_frame(sc2)[1]["earlier"] == ["out/01.jpg"]
     assert by_frame(sc2)[1]["out"]["file"] == "out/01-2.jpg"
     assert by_frame(sc2)[1]["out"]["dust"] is False
@@ -2260,6 +2261,112 @@ def check_live_jpeg(jpg):
     assert w > 100 and h > 100
 
 
+panel = run_fixture("panel", "panel", gate="preview")
+EST_TIME = r"\d+ s|\d+ m \d\d s"
+
+
+def est_seconds(text):
+    m = re.fullmatch(r"(?:(\d+) m )?(\d+) s", text)
+    return int(m[1] or 0) * 60 + int(m[2])
+
+
+@needs_chrome
+def test_switch_picks_one_side(panel):
+    out, _, _ = panel
+    assert (out["dmaxSide"]["fast"], out["dmaxSide"]["dmax"]) == (False, True)
+    assert (out["fastSide"]["fast"], out["fastSide"]["dmax"]) == (True, False)
+    assert out["backToDmax"] == out["dmaxSide"]
+
+
+@needs_chrome
+def test_est_follows_switch_and_hdr(panel):
+    out, _, _ = panel
+    assert out["estMid"] == {"open": True, "est": "#N/A"}
+    dmax, fast = out["dmaxSide"]["est"], out["fastSide"]["est"]
+    assert re.fullmatch(EST_TIME, dmax) and re.fullmatch(EST_TIME, fast)
+    assert est_seconds(fast) < est_seconds(dmax)
+
+
+@needs_chrome
+def test_hdr_greyed_with_reason(panel):
+    out, _, _ = panel
+    for side in ("dmaxSide", "fastSide"):
+        assert out[side]["hdrOff"] is True
+        assert out[side]["hdrTitle"] == "not needed, dmax above noise floor"
+
+
+@needs_chrome
+def test_locked_frame_keeps_est(panel):
+    out, _, _ = panel
+    locked = out["locked"]
+    assert locked["switchOff"] == [True, True] and locked["hdrOff"] is True
+    assert re.fullmatch(EST_TIME, locked["est"])
+
+
+@needs_chrome
+def test_est_after_confirm_for_pending_and_locked_frames(panel):
+    out, _, _ = panel
+    for n in ("2", "1"):
+        assert re.fullmatch(EST_TIME, out["afterTheQueue"][n]["est"]), n
+    assert out["afterTheQueue"]["1"]["switchOff"] == [True, True]
+    assert out["afterTheQueue"]["2"]["switchOff"] == [False, False]
+
+
+@needs_chrome
+def test_hdr_on_but_not_needed_can_be_turned_off(panel):
+    out, _, _ = panel
+    on = out["hdrOnNotNeeded"]
+    assert (on["hdr"], on["hdrOff"], on["greyed"]) == (True, False, True)
+    assert on["hdrTitle"] == "not needed, dmax above noise floor"
+    off = out["hdrTurnedOff"]
+    assert (off["hdr"], off["hdrOff"]) == (False, True)
+    assert off["hdrTitle"] == "not needed, dmax above noise floor"
+
+
+@needs_chrome
+def test_hdr_waits_for_the_frames_est_before_it_is_usable(panel):
+    out, _, _ = panel
+    assert out["hdrOnNotNeeded"]["hdrOff"] is False
+    assert out["hdrBeforeEst"]["off"] is True
+
+
+@needs_chrome
+def test_est_says_nothing_while_the_frames_answer_is_pending(panel):
+    out, _, _ = panel
+    assert re.fullmatch(EST_TIME, out["hdrOnNotNeeded"]["est"])
+    assert out["hdrBeforeEst"]["est"] == ""
+    assert re.fullmatch(EST_TIME, out["estOnceLetGo"])
+
+
+@needs_chrome
+def test_est_for_another_frame_keeps_the_selected_frames_answer(panel):
+    out, _, _ = panel
+    assert re.fullmatch(EST_TIME, out["estAfterAnotherFramesAsk"])
+
+
+@needs_chrome
+def test_est_is_redone_when_the_focus_map_or_dmax_change(panel):
+    out, _, _ = panel
+    assert out["dmaxWhy"] == ""
+    assert out["estRedone"] == {"focusMap": True, "dmax": True}
+
+
+@needs_chrome
+def test_toggle_grid_is_square(panel):
+    out, _, _ = panel
+    b = out["boxes"]
+    grid = [b[k] for k in ("fpk", "fhdr", "fdust", "fnr")]
+    assert {x["pressed"] for x in grid} == {True, False}, grid
+    assert all(x["fits"] for x in grid), grid
+    assert max(x["width"] for x in grid) - min(x["width"] for x in grid) <= 1
+    assert abs(b["fpk"]["left"] - b["fdust"]["left"]) <= 1
+    assert abs(b["fhdr"]["left"] - b["fnr"]["left"]) <= 1
+    for k in ("fhdr", "fnr"):
+        assert abs(b[k]["right"] - b["fppi"]["right"]) <= 1, (k, b)
+    assert abs(b["fpk"]["top"] - b["fhdr"]["top"]) <= 1
+    assert abs(b["fdust"]["top"] - b["fnr"]["top"]) <= 1
+
+
 dustpv = run_fixture("dustpv", "dustpv")
 
 
@@ -2332,7 +2439,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "stock", "look", "proxy", "detected", "job",
                         "focus", "frames"], list(sc)
-    assert sc["schema"] == 6
+    assert sc["schema"] == 7
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]
@@ -2349,9 +2456,10 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert sorted(fr) == [1, 2, 3, 4, 5, 6]
     win = out["task"]
     for n, f in fr.items():
-        assert list(f) == ["n", "decision", "ppi", "peek", "fastest", "name",
-                           "emulsion", "cmyd", "rotate", "dust", "detail",
-                           "focus", "raw", "failed", "out", "earlier"], list(f)
+        assert list(f) == ["n", "decision", "ppi", "peek", "fastest", "hdr",
+                           "name", "emulsion", "cmyd", "rotate", "dust",
+                           "detail", "focus", "raw", "failed", "out",
+                           "earlier"], list(f)
         assert f["dust"] is False, f
         assert (f["decision"], f["ppi"], f["peek"], f["name"],
                 f["emulsion"], f["cmyd"], f["rotate"], f["failed"]) == \

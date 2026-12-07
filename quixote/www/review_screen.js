@@ -37,7 +37,11 @@ aside{box-shadow:8px 8px 0 var(--blue);margin:0}aside .row{margin-top:10px}#fds:
 .k{display:grid;grid-template-columns:22px 3em minmax(0,1fr) 44px 44px;gap:8px;align-items:center;padding:6px 0;border-bottom:3px dashed #0002}
 .k i{font:900 22px var(--d)}.k button{padding:0}
 kbd{font:700 10px var(--m);background:var(--yel);color:var(--ink);border:2px solid var(--ink);padding:0 3px;margin-right:3px;white-space:nowrap;text-transform:none}
-.acts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}.acts button{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 2px}
+.acts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}.acts button{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 2px}#rv .acts.step{grid-template-columns:48px minmax(0,1fr) minmax(0,1.5fr) 48px}
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin-top:10px}.ctl>.full{grid-column:1/-1}.ctl .tog{font-size:12px;padding:2px 8px;white-space:nowrap;overflow:hidden}
+#rv .ctl [aria-pressed=true]:not(:disabled,.greyed){translate:none;box-shadow:4px 4px 0 var(--ink)}#rv .ctl .greyed{cursor:pointer}
+.seg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:var(--b);box-shadow:4px 4px 0 var(--ink)}.seg:has(:disabled){box-shadow:none}#rv .seg button{border:0;box-shadow:none;translate:none}#rv .seg button+button{border-left:var(--b)}
+.est{display:flex;align-items:baseline;justify-content:flex-end;gap:8px;margin:14px 0 0;padding-top:8px;border-top:3px dashed #0002}.est span{font:700 11px var(--m);text-transform:uppercase;color:var(--dim)}#fest{font:900 24px/1 var(--d);letter-spacing:.03em}#fest.na{color:var(--dim)}
 @media (hover:none){.k span,.acts kbd{visibility:hidden}}
 pre{white-space:pre-wrap;word-break:break-all;background:var(--bed);color:#eee;border:var(--b);padding:8px;font-size:12px}
 details{color:var(--dim);font-size:12px;margin-top:12px}
@@ -57,9 +61,10 @@ const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab">
 <div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper the strip prints on"></select></div>
 <div id="keys"></div>
 <div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button><select id="fppi" aria-label="Frame resolution"></select></div>
-<div class="row"><button class="tog" id="fpk" aria-pressed="false">Focus peek</button><button class="tog" id="ffast" aria-pressed="false">Fastest</button><button class="tog" id="fdust" aria-pressed="false">Dust removal</button><button class="tog" id="fnr" aria-pressed="false">Noise reduction</button></div>
+<div class="ctl"><div class="seg full" role="group" aria-label="Fast or Dmax"><button id="ffast" aria-pressed="false">Fast</button><button id="fdmax" aria-pressed="true">Dmax</button></div><button class="tog" id="fpk" aria-pressed="false">Focus peek</button><button class="tog" id="fhdr" aria-pressed="false" disabled>HDR</button><button class="tog" id="fdust" aria-pressed="false">Dust removal</button><button class="tog" id="fnr" aria-pressed="false">Noise reduction</button></div>
 <p class="note" id="fds" role="status"></p>
-<div class="row acts"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
+<p class="est"><span>est</span><b id="fest" class="na">#N/A</b></p>
+<div class="row acts step"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
 <div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>
 <p class="note"><a href="#" id="kh">keys (?)</a></p></div></aside></div>
 <section><h2>Jobs</h2><table id="jobs"></table></section><div id="fmw" class="note err" style="white-space:pre-line"></div>

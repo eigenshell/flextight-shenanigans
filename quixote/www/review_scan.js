@@ -46,6 +46,7 @@ function scanSync() {
       ppi: ppiOf(f.n),
       peek: peekOf(f.n),
       fastest: fastestOf(f.n),
+      hdr: hdrOf(f.n),
       dust: dustOf(f.n),
       detail: nrOf(f.n),
       print: printEditGenerations.isPrintRead ? { name: nm[f.n], cmyd: kOf(f.n), rotate: turnOf(f.n) } : undefined,
@@ -131,6 +132,7 @@ async function edits() {
   framePpiOverride = r.ppi;
   framePeekOverride = r.peek;
   frameFastestOverride = r.fastest;
+  frameHdrOverride = r.hdr;
   dusts = r.dust;
   nrs = r.detail;
   try {

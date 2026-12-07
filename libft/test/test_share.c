@@ -349,6 +349,29 @@ static void test_a_fastest_frame_runs_alone_on_the_largest_bin(void) {
   CHECK(ft_validate_job(&j, &ft_lens_default, &e) == 0);
 }
 
+static void setup_three_adjacent_frames(ft_job* j) {
+  memset(j, 0, sizeof *j);
+  snprintf(j->holder_type, sizeof j->holder_type, "24x217");
+  j->film = FT_FILM_NEGATIVE;
+  j->frame_count = 3;
+  for(int i = 0; i < 3; i++)
+    setup_job_frame(j, i, FT_FRAME_FULL, 4 + 38.0 * i, 36);
+}
+
+static void test_an_hdr_frame_scans_in_a_window_of_its_own(void) {
+  ft_job j;
+  double px[3] = {2000, 2000, 2000};
+  setup_three_adjacent_frames(&j);
+  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 1);
+  setup_three_adjacent_frames(&j);
+  j.frames[1].wants_hdr = true;
+  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 3);
+  CHECK(j.frames[0].share_group_or_0 != j.frames[1].share_group_or_0);
+  CHECK(j.frames[1].share_group_or_0 != j.frames[2].share_group_or_0);
+  CHECK(j.frames[1].wants_hdr == true);
+  CHECK(ft_validate_job(&j, &ft_lens_default, &e) == 0);
+}
+
 static void make_twelve_half_frame_job(ft_job* j) {
   memset(j, 0, sizeof *j);
   strcpy(j->holder_type, "24x217");
@@ -545,6 +568,7 @@ int main(void) {
   test_ties_in_light_go_to_the_faster_candidate();
   test_ties_in_time_go_to_the_brighter_candidate();
   test_a_fastest_frame_runs_alone_on_the_largest_bin();
+  test_an_hdr_frame_scans_in_a_window_of_its_own();
   test_plan_on_a_job_and_the_groups_windows();
   test_sizes_per_frame_runs_never_share_a_window();
   test_4mp_and_6mp_are_3_by_2_long_sides();

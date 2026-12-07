@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "ft_focus.h"
+#include "ft_line_period.h"
 #include "ft_progress.h"
 #include "sancho.h"
 #include "sc_run.h"
@@ -14,7 +15,7 @@
 #define SC_WINDOW_X_MAX_UM 32000
 #define SC_WINDOW_Y_MAX_UM 231000
 #define SC_WINDOW_PPI_MIN 525
-#define SC_WINDOW_PPI_MAX 6300
+#define SC_WINDOW_PPI_MAX FT_FIRMWARE_PPI_MAX
 #define SC_WINDOW_ALL_LINES 0
 
 typedef enum {

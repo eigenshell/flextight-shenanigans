@@ -17,6 +17,7 @@ async function mapBoot() {
   ]);
   fm.warn = "";
   fm.warn = await ft("focusmapBoot", t || "", s);
+  estRedo();
   fm.ok = 1;
 }
 const putLineTheEnginesMapAlreadyHas = (line) =>
@@ -41,6 +42,7 @@ function edgeFollow(j, td) {
           const cal = e.p.cal();
           if (!cal) throw new Error("no calibration before the image");
           if (focusMapHolderType) await ft("focusmapUse", focusMapHolderType);
+          estRedo();
           await ft("edgeBegin", j.bucket, cal, e.p.head, j.body.window.y / 1000, meta || null);
           edgeBegun = 1;
         }
@@ -49,6 +51,7 @@ function edgeFollow(j, td) {
         await edgeSay(j, await ft("edgeEnd"));
         const line = await ft("edgeJoin", stripsJoinedEdgeHistory.has(s) ? 0 : 1);
         if (line) {
+          estRedo();
           stripsJoinedEdgeHistory.add(s);
           await putLineTheEnginesMapAlreadyHas(line);
         }

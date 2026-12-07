@@ -22,6 +22,7 @@ async function review(s) {
   framePpiOverride = {};
   framePeekOverride = {};
   frameFastestOverride = {};
+  frameHdrOverride = {};
   dusts = {};
   nrs = {};
   framesWithDngInLibrary = [];
@@ -119,7 +120,9 @@ function wire() {
   $("name").onchange = setName;
   $("fppi").onchange = () => frameSet(sel, +$("fppi").value, peekOf(sel));
   toggleWire($("fpk"), (on) => frameSet(sel, ppiOf(sel), on ? 1 : 0));
-  toggleWire($("ffast"), (on) => fastestSet(sel, on));
+  $("ffast").onclick = () => fastestSet(sel, true);
+  $("fdmax").onclick = () => fastestSet(sel, false);
+  toggleWire($("fhdr"), (on) => hdrSet(sel, on));
   toggleWire($("fdust"), (on) => dustSet(sel, on));
   toggleWire($("fnr"), (on) => nrSet(sel, on));
   $("pfilm").onchange = () => setFilm("printEmulsion", $("pfilm").value);

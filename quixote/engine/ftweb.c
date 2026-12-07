@@ -52,6 +52,8 @@
 #include "qx_box_average.h"
 #include "qx_dust_model.h"
 #include "qx_dust_plan.h"
+#include "qx_estimate.h"
+#include "qx_exposure.h"
 #include "qx_fields.h"
 #include "qx_flat.h"
 #include "qx_focus.h"
@@ -1174,7 +1176,7 @@ int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
 
 static int plan_with_speed_or_dmax(ftw* w, const double* px, const int* peek,
                                    const int32_t* speed_over_dmax_or_null,
-                                   int n) {
+                                   const int32_t* hdr_or_null, int n) {
   static ft_job j;
   const ft_holder* h;
   ft_err e;
@@ -1187,6 +1189,7 @@ static int plan_with_speed_or_dmax(ftw* w, const double* px, const int* peek,
     j.frames[i].has_focus_peek_before_window = peek && peek[i] != 0;
     j.frames[i].prefers_speed_over_dmax =
       speed_over_dmax_or_null && speed_over_dmax_or_null[i] != 0;
+    j.frames[i].wants_hdr = hdr_or_null && hdr_or_null[i] != 0;
   }
   h = ft_find_holder(j.holder_type);
   if(!h) return fail(w, "plan: unknown holder");
@@ -1199,13 +1202,14 @@ static int plan_with_speed_or_dmax(ftw* w, const double* px, const int* peek,
 }
 
 int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
-  return plan_with_speed_or_dmax(w, px, peek, NULL, n);
+  return plan_with_speed_or_dmax(w, px, peek, NULL, NULL, n);
 }
 
 static void replan_with_the_plans_sizes(ftw* w) {
   static double px[FT_MAX_FRAMES_PER_STRIP];
   static int peek[FT_MAX_FRAMES_PER_STRIP];
   static int32_t speed_over_dmax[FT_MAX_FRAMES_PER_STRIP];
+  static int32_t hdr[FT_MAX_FRAMES_PER_STRIP];
   char error_before[sizeof w->err];
   const ft_job* plan = &w->planned_job;
   bool is_any_planned = false;
@@ -1223,11 +1227,12 @@ static void replan_with_the_plans_sizes(ftw* w) {
               : 0;
     peek[i] = f != NULL && f->has_focus_peek_before_window;
     speed_over_dmax[i] = f != NULL && f->prefers_speed_over_dmax;
+    hdr[i] = f != NULL && f->wants_hdr;
     is_any_planned = is_any_planned || px[i] > 0;
   }
   memcpy(error_before, w->err, sizeof error_before);
   if(!is_any_planned ||
-     plan_with_speed_or_dmax(w, px, peek, speed_over_dmax,
+     plan_with_speed_or_dmax(w, px, peek, speed_over_dmax, hdr,
                              (int)w->base_job.frame_count) < 0) {
     w->has_planned_job = 0;
   }
@@ -2737,15 +2742,17 @@ typedef enum focus_source { SOURCE_OFFSET, SOURCE_SEARCH } focus_source;
 
 static const char* SOURCES[] = {"offset", "search"};
 
-static int group_has_peek(const ft_job* j, int g) {
-  int i;
-  for(i = 0; i < (int)j->frame_count; i++) {
-    if(j->frames[i].is_included &&
-       j->frames[i].share_group_or_0 == g &&
-       j->frames[i].has_focus_peek_before_window)
-      return 1;
+static const ft_job_frame* find_group_hdr_frame_or_null(const ft_job* j,
+                                                        int g) {
+  for(int i = 0; i < (int)j->frame_count; i++) {
+    const ft_job_frame* f = &j->frames[i];
+    if(f->is_included && f->share_group_or_0 == g && f->wants_hdr) return f;
   }
-  return 0;
+  return NULL;
+}
+
+static bool has_a_bin(const ft_crop_request* q) {
+  return q->bin_or_0_fastest >= 1;
 }
 
 static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
@@ -2753,28 +2760,37 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   static char keys[WINDOW_SHARE_KEYS_BYTES_WITH_NUL];
   ft_crop_request q;
   int32_t window[4];
-  qx_focus_window_verdict focus;
-  qx_focus_search_start search;
-  double share = j->share_long_side_pixels_or_0, scale;
-  int32_t bucket;
+  double share = j->share_long_side_pixels_or_0;
   char name[64], numbers[96];
   size_t length;
   uint32_t hash = FNV1A32_OFFSET_BASIS;
-  long ppi, ppi_max, step;
-  int i, n = 0, rc, is_sweep, is_skipped, has_share = 0;
+  long ppi;
+  int i, n = 0, rc, has_share = 0;
+  const ft_job_frame* hdr_frame;
+  qx_frame_exposure exposure = {QX_HDR_NOT_NEEDED, FT_EXPOSURE_STOCK_X100};
 
   if(ft_make_share_request(j, h, g, &q) != 0)
     return fail(w, "tasks: a group without a frame");
-  ppi = lround(q.ppi);
-  ppi_max = (long)(FT_SCALE_MAX_PPI / q.bin_or_0_fastest);
-  if(ppi > ppi_max) ppi = ppi_max;
+  if(has_a_bin(&q) == false) {
+    snprintf(w->err, sizeof w->err, "tasks: no bin for %g ppi", q.ppi);
+    return -1;
+  }
+  ppi = (long)qx_get_window_ppi(&q);
   window[0] = mm_to_queue_um(q.x_mm);
   window[1] = mm_to_queue_um(q.y_mm);
   window[2] = mm_to_queue_um(q.w_mm);
   window[3] = mm_to_queue_um(q.h_mm);
-  snprintf(numbers, sizeof numbers, "%ld,%ld,%ld,%ld,%ld,%d", (long)window[0],
-           (long)window[1], (long)window[2], (long)window[3], ppi,
-           q.bin_or_0_fastest);
+  qx_strip_view strip_view = strip_view_of(w);
+  hdr_frame = find_group_hdr_frame_or_null(j, g);
+  if(hdr_frame != NULL)
+    exposure = qx_advise_frame_in_its_window(&strip_view, &w->measured_dmax,
+                                             &w->lens, hdr_frame, &q);
+  length = (size_t)snprintf(numbers, sizeof numbers, "%ld,%ld,%ld,%ld,%ld,%d",
+                            (long)window[0], (long)window[1], (long)window[2],
+                            (long)window[3], ppi, q.bin_or_0_fastest);
+  if(exposure.verdict == QX_HDR_USABLE)
+    snprintf(numbers + length, sizeof numbers - length, ",%lu",
+             (unsigned long)exposure.exposure_x100);
   for(i = 0; numbers[i] != 0; i++) {
     hash ^= (unsigned char)numbers[i];
     hash *= FNV1A32_PRIME;
@@ -2797,16 +2813,10 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
     return fail(w, "tasks: the share keys are too long");
   }
 
-  scale = q.ppi * q.bin_or_0_fastest;
-  step = ft_get_share_focus_step(&w->lens, scale, q.bin_or_0_fastest);
-  bucket = ft_get_focusmap_bucket((double)ppi, q.bin_or_0_fastest);
-  qx_strip_view strip_view = strip_view_of(w);
-  qx_focus_window_question question = {j, g, &q, step, bucket, scale};
-  focus = qx_focus_judge_window(&w->focus, &w->lens, &strip_view, &question);
-  memset(&search, 0, sizeof search);
-  is_sweep = group_has_peek(j, g) && focus.has_band && !focus.is_map_trusted;
-  is_skipped = group_has_peek(j, g) && focus.has_band && focus.is_map_trusted;
-  if(is_sweep) search = qx_focus_plan_search(&w->focus, &question, &focus);
+  qx_focus_group_verdict judged =
+    qx_focus_judge_group(&w->focus, &w->lens, &strip_view, j, g, &q, ppi);
+  const qx_focus_window_verdict* focus = &judged.window;
+  const qx_focus_search_start* search = &judged.search;
 
   rc = outf(w, "%s{", first ? "" : ",");
   rc = rc ? rc : outf(w, "\"task\":{\"strip\":");
@@ -2818,24 +2828,24 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
                  "\"ppi\":%ld,\"bin\":%d},",
                  (long)window[0], (long)window[1], (long)window[2],
                  (long)window[3], ppi, q.bin_or_0_fastest);
-  if(is_sweep) {
+  if(judged.is_sweep) {
     rc = rc ? rc : outf(w, "\"focus\":{\"sweep\":[");
-    for(i = 0; i < search.crop_count && rc == 0; i++) {
+    for(i = 0; i < search->crop_count && rc == 0; i++) {
       rc = outf(w, "%s%lld", i ? "," : "",
-                (long long)search.crop_offsets_steps[i]);
+                (long long)search->crop_offsets_steps[i]);
     }
     rc = rc ? rc
             : outf(w,
                    "],\"crop\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,"
                    "\"h\":%ld}},",
-                   (long)mm_to_queue_um(focus.crop_mm[0]),
-                   (long)mm_to_queue_um(focus.crop_mm[1]),
-                   (long)mm_to_queue_um(focus.crop_mm[2]),
-                   (long)mm_to_queue_um(focus.crop_mm[3]));
+                   (long)mm_to_queue_um(focus->crop_mm[0]),
+                   (long)mm_to_queue_um(focus->crop_mm[1]),
+                   (long)mm_to_queue_um(focus->crop_mm[2]),
+                   (long)mm_to_queue_um(focus->crop_mm[3]));
   } else {
     rc = rc ? rc
             : outf(w, "\"focus\":{\"offset\":%lld},",
-                   (long long)focus.offset_steps);
+                   (long long)focus->offset_steps);
   }
   rc = rc ? rc : outf(w, "\"frames\":[");
   for(i = 0, n = 0; i < (int)j->frame_count && rc == 0; i++) {
@@ -2844,31 +2854,36 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
     rc = outf(w, "%s%u", n ? "," : "", (unsigned)f->number);
     n++;
   }
-  rc = rc ? rc : outf(w, "],\"then\":\"wait\"},");
+  rc = rc ? rc : outf(w, "],\"then\":\"wait\"");
+  if(exposure.verdict == QX_HDR_USABLE)
+    rc =
+      rc ? rc
+         : outf(w, ",\"exposure\":%lu", (unsigned long)exposure.exposure_x100);
+  rc = rc ? rc : outf(w, "},");
   rc = rc ? rc : outf(w, "\"name\":\"%s\",\"keys\":", name);
   rc = rc ? rc : out_json_string(w, keys);
-  rc = rc
-         ? rc
-         : outf(w,
-                ",\"scale\":%g,\"step\":%ld,\"n\":%d,\"source\":\"%s\","
-                "\"bucket\":%ld,\"scan\":%lld,\"base\":%lld,"
-                "\"base_source\":%d,\"skipped\":%d",
-                scale, step, (int)search.crop_count,
-                SOURCES[is_sweep ? SOURCE_SEARCH : SOURCE_OFFSET], (long)bucket,
-                (long long)focus.offset_steps, (long long)focus.base_steps,
-                (int)focus.base_source, is_skipped);
-  if(focus.has_band) {
+  rc = rc ? rc
+          : outf(w,
+                 ",\"scale\":%g,\"step\":%ld,\"n\":%d,\"source\":\"%s\","
+                 "\"bucket\":%ld,\"scan\":%lld,\"base\":%lld,"
+                 "\"base_source\":%d,\"skipped\":%d",
+                 judged.scale, (long)judged.step, (int)search->crop_count,
+                 SOURCES[judged.is_sweep ? SOURCE_SEARCH : SOURCE_OFFSET],
+                 (long)judged.bucket, (long long)focus->offset_steps,
+                 (long long)focus->base_steps, (int)focus->base_source,
+                 judged.is_skipped);
+  if(focus->has_band) {
     rc = rc ? rc
-            : outf(w, ",\"frame\":%d,\"band\":%.3f", (int)focus.frame,
-                   focus.band_mm);
+            : outf(w, ",\"frame\":%d,\"band\":%.3f", (int)focus->frame,
+                   focus->band_mm);
   }
-  if(is_sweep) {
+  if(judged.is_sweep) {
     rc = rc ? rc
             : outf(w,
                    ",\"width\":%.3f,\"reference\":%.6f,\"typical\":%.6f,"
                    "\"lean\":%d",
-                   search.width, search.reference, search.typical,
-                   (int)focus.lean);
+                   search->width, search->reference, search->typical,
+                   (int)focus->lean);
   }
   return rc ? rc : outf(w, "}");
 }
@@ -2897,6 +2912,48 @@ int ftw_tasks(ftw* w, const char* strip) {
   }
   rc = rc ? rc : outf(w, "]");
   return rc ? -1 : count;
+}
+
+int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
+                       int frame_number) {
+  static ft_job planned;
+  ft_err error;
+  if(planned_job_text == NULL) return fail(w, "est: no planned job");
+  if(ft_parse_job(&planned, planned_job_text, text_bytes, &error) != 0)
+    return fail_e(w, &error);
+  const ft_job* j = &planned;
+  int at = find_frame_slot_or_minus1(j, frame_number);
+  const ft_job_frame* f = at >= 0 ? &j->frames[at] : NULL;
+  const ft_holder* h = ft_find_holder(j->holder_type);
+  ft_crop_request q;
+  qx_out_clear(&w->out);
+  if(f == NULL ||
+     !f->is_included ||
+     f->share_group_or_0 <= 0 ||
+     h == NULL ||
+     ft_make_share_request(j, h, f->share_group_or_0, &q) != 0 ||
+     has_a_bin(&q) == false)
+    return outf(w, "{\"seconds\":null,\"hdr\":null}") ? -1 : 0;
+  qx_strip_view strip_view = strip_view_of(w);
+  qx_focus_group_verdict judged =
+    qx_focus_judge_group(&w->focus, &w->lens, &strip_view, j,
+                         f->share_group_or_0, &q, qx_get_window_ppi(&q));
+  qx_frame_estimate estimate =
+    qx_estimate_frame(&strip_view, &w->measured_dmax, &w->lens, f, &q,
+                      judged.is_sweep ? (uint32_t)judged.search.crop_count : 0);
+  int rc = estimate.is_seconds_known
+             ? outf(w, "{\"seconds\":%.3f", estimate.seconds)
+             : outf(w, "{\"seconds\":null");
+  const char* why =
+    qx_say_why_hdr_is_not_usable_or_null(estimate.exposure.verdict);
+  rc = rc ? rc
+          : outf(w, ",\"hdr\":{\"usable\":%s,\"why\":",
+                 why == NULL ? "true" : "false");
+  rc = rc ? rc : why != NULL ? out_json_string(w, why) : outf(w, "null");
+  rc = rc ? rc
+          : outf(w, ",\"exposure\":%lu}}",
+                 (unsigned long)estimate.exposure.exposure_x100);
+  return rc ? -1 : 0;
 }
 
 int ftw_share_keys(ftw* w, const int* frames, int n, double px) {
@@ -3428,7 +3485,8 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
     rc = plan_with_speed_or_dmax(
       w, sizes.share_long_side_px_or_0_unplanned,
       sizes.count ? (const int*)sizes.focus_peek_before_window : NULL,
-      sizes.count ? sizes.speed_over_dmax : NULL, (int)sizes.count);
+      sizes.count ? sizes.speed_over_dmax : NULL,
+      sizes.count ? sizes.wants_hdr : NULL, (int)sizes.count);
     if(rc >= 0 && ftw_job_text(w) != 0) rc = -1;
   } else {
     w->has_planned_job = 0;

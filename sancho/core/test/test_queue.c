@@ -87,6 +87,7 @@ static void run_during_scan(void) {
 }
 
 static bool g_is_calibration_reused_per_scan[16];
+static int32_t g_exposure_x100_per_scan[16];
 static uint32_t g_window_scan_count;
 
 static sc_window_outcome scan_window(void* context, const sc_window* window,
@@ -96,6 +97,8 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
   (void)context;
   if(g_window_scan_count < sizeof g_is_calibration_reused_per_scan /
                              sizeof g_is_calibration_reused_per_scan[0]) {
+    g_exposure_x100_per_scan[g_window_scan_count] =
+      window->exposure_x100_or_0_for_stock;
     g_is_calibration_reused_per_scan[g_window_scan_count++] =
       task->is_calibration_reused;
   }
@@ -861,6 +864,36 @@ static void test_sweep_crops_then_answered_offset_scans_the_window(void) {
   finish_queue();
 }
 
+static void test_focus_crops_of_an_hdr_window_scan_at_stock_exposure(void) {
+  start_queue();
+  static const int64_t SWEEP[] = {-500, 0, 500};
+  sc_task task = make_sweep_task("w01", SWEEP, 3);
+  task.window.x_um = 1;
+  task.window.w_um = 31500;
+  task.window.ppi = 3500;
+  task.window.bin = 0;
+  task.window.exposure_x100_or_0_for_stock = 181;
+  task.focus.crop_x_um = 4000;
+  task.focus.crop_w_um = 24000;
+  uint32_t id = add(&task);
+  g_window_scan_count = 0;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(g_window_scan_count == 3);
+  for(uint32_t crop = 0; crop < 3; crop++) {
+    CHECK(g_exposure_x100_per_scan[crop] == 0);
+  }
+  sc_focus answer;
+  memset(&answer, 0, sizeof answer);
+  answer.form = SC_FOCUS_OFFSET;
+  char reason[SC_REASON_TEXT_BYTES];
+  CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
+        SC_ANSWER_ACCEPTED);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(g_window_scan_count == 4 && g_exposure_x100_per_scan[3] == 181);
+  expect_state(id, SC_TASK_DONE, "");
+  finish_queue();
+}
+
 static void test_snapshot_counts_the_crops_done(void) {
   start_queue();
   static const int64_t SWEEP[] = {-500, 0, 500};
@@ -1511,6 +1544,7 @@ int main(void) {
   test_hold_ends_on_time_across_the_clock_wrap();
   test_task_window_focus_offset_gives_way_to_its_focus();
   test_sweep_crops_then_answered_offset_scans_the_window();
+  test_focus_crops_of_an_hdr_window_scan_at_stock_exposure();
   test_snapshot_counts_the_crops_done();
   test_status_after_reads_the_next_task_by_id();
   test_answered_sweep_scans_more_crops_on_the_same_band();

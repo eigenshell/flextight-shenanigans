@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define MM_PER_INCH 25.4
+#define UM_PER_INCH 25400
 #define REFERENCE_SCALE_PPI 6000.0
 
 typedef struct optics_correction {
@@ -74,6 +75,10 @@ static effective_optics get_effective_optics(double scale_ppi) {
 
 int64_t ft_get_output_pixels_from_mm(double mm, double ppi) {
   return (int64_t)(mm / MM_PER_INCH * ppi + 0.5);
+}
+
+int64_t ft_get_window_pixels_from_um(int64_t um, int64_t ppi) {
+  return (2 * um * ppi + UM_PER_INCH) / (2 * UM_PER_INCH);
 }
 
 double ft_get_ccd_pixel_from_mm(double across_holder_mm, double scale_ppi) {

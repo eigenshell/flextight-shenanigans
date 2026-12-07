@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "ft_line_period.h"
 #include "io_scsi.h"
 
 #define SC_COMMAND_TIMEOUT_MS 5000
@@ -26,7 +27,7 @@ int32_t sc_write_and_let_the_main_loop_run_it(
   const uint8_t* packet, uint32_t packet_length_bytes, uint32_t timeout_ms,
   uint32_t settle_ms);
 
-#define SC_LINE_PERIOD_BYTE_STOCK 2
+#define SC_LINE_PERIOD_BYTE_STOCK FT_LINE_PERIOD_BYTE_STOCK
 
 int32_t sc_write_line_period_byte(io_scanner_handle scanner,
                                   uint8_t line_period_byte);

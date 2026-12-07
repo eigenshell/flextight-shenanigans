@@ -17,8 +17,8 @@ enum { TIME_PART_COUNT = 6, NUMBER_TEXT_BYTES = 40 };
 
 static const char NEW_FRAME_ENTRY[] =
   "{\"n\":0,\"decision\":\"pending\",\"ppi\":null,\"peek\":null,"
-  "\"fastest\":false,\"name\":\"\",\"emulsion\":null,\"cmyd\":[0,0,0,0],"
-  "\"rotate\":0,"
+  "\"fastest\":false,\"hdr\":false,\"name\":\"\",\"emulsion\":null,"
+  "\"cmyd\":[0,0,0,0],\"rotate\":0,"
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2,"
   "\"nr_grain\":0,\"sharpen\":0},\"focus\":null,\"raw\":null,"
   "\"failed\":null,\"out\":null,\"earlier\":[]}";
@@ -207,6 +207,7 @@ static int sync_frames(qx_json* frames, const qx_json* change,
     rc |=
       set_copy_or_remove_when_missing(entry, "peek", qx_json_get(c, "peek"));
     rc |= set_js_or(entry, "fastest", qx_json_get(c, "fastest"), "false");
+    rc |= set_js_or(entry, "hdr", qx_json_get(c, "hdr"), "false");
     rc |=
       set_copy_or_remove_when_missing(entry, "dust", qx_json_get(c, "dust"));
     rc |= set_copy_or_remove_when_missing(entry, "detail",
@@ -506,6 +507,8 @@ static int decode_frame(const qx_json* entry, qx_json* read) {
   if(is_js_truthy(qx_json_get(entry, "fastest")))
     rc |=
       qx_json_set(qx_json_get(read, "fastest"), key, qx_json_new_bool(true));
+  if(is_js_truthy(qx_json_get(entry, "hdr")))
+    rc |= qx_json_set(qx_json_get(read, "hdr"), key, qx_json_new_bool(true));
   const qx_json* detail = qx_json_get(entry, "detail");
   rc |= qx_json_set(qx_json_get(read, "detail"), key,
                     qx_json_is_object(detail) ? qx_json_new_copy(detail)
@@ -535,7 +538,8 @@ char* qx_scan_record_decode(const char* frames_json,
     read_frames_list(frames_json, frames_json_length_bytes, error);
   if(frames == NULL) return NULL;
   qx_json* read = parse_own_json_text(
-    "{\"dec\":{},\"ppi\":{},\"peek\":{},\"fastest\":{},\"dust\":{},"
+    "{\"dec\":{},\"ppi\":{},\"peek\":{},\"fastest\":{},\"hdr\":{},"
+    "\"dust\":{},"
     "\"detail\":{},"
     "\"ledger\":[],\"failed\":[],\"landed\":[]}");
   int rc = read == NULL ? -1 : 0;

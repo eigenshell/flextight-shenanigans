@@ -439,6 +439,22 @@ static void check_exposure_plans_a_slower_drum(void) {
                       "ever given\n");
 }
 
+static void check_exposure_refuses_a_window_the_slower_drum_runs_past(void) {
+  sc_window at_the_holder_end =
+    make_window(5000, 191000, 24000, 40000, 2000, 0, 0);
+  sc_window mid_holder = make_window(5000, 60000, 24000, 40000, 2000, 0, 0);
+  sc_window_fields stock = plan(at_the_holder_end);
+  sc_window_fields slowed_mid_holder = plan(with_exposure(mid_holder, 225));
+  CHECK(slowed_mid_holder.is_drum_slowed_to_the_line_period);
+  CHECK(stock.lines == slowed_mid_holder.lines);
+  sc_window_fields fields;
+  last_error[0] = 0;
+  sc_window slowed = with_exposure(at_the_holder_end, 225);
+  CHECK(sc_plan_window(&slowed, &ft_lens_default, &fields, &KEEP_MESSAGE) ==
+        -1);
+  CHECK(strstr(last_error, "past the holder end") != NULL);
+}
+
 static void test_pins(void) {
   CHECK(FT_CCD_PIXEL_AT_WINDOW_X_0 == 144.0);
   pin_ft_share_window_of_share_cdb_line_318();
@@ -452,6 +468,7 @@ static void test_pins(void) {
   check_line_period_stretch_bound_covers_the_model();
   check_exposure_finds_the_line_period_byte_for_the_width();
   check_exposure_plans_a_slower_drum();
+  check_exposure_refuses_a_window_the_slower_drum_runs_past();
   check_holder_fit_caps_a_stretched_window();
   check_bin_rule_takes_only_divisors_of_12();
 

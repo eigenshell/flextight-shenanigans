@@ -6,12 +6,12 @@
 #include "qx_scan_record.h"
 #include "test/ftest.h"
 
-#define NEW_ENTRY(n, rest)                                                \
-  "{\"n\":" n                                                             \
-  ",\"decision\":\"pending\",\"ppi\":null,\"peek\":null,"                 \
-  "\"fastest\":false,\"name\":\"\",\"emulsion\":null,\"cmyd\":[0,0,0,0]," \
-  "\"rotate\":0,"                                                         \
-  "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2,"           \
+#define NEW_ENTRY(n, rest)                                           \
+  "{\"n\":" n                                                        \
+  ",\"decision\":\"pending\",\"ppi\":null,\"peek\":null,"            \
+  "\"fastest\":false,\"hdr\":false,\"name\":\"\",\"emulsion\":null," \
+  "\"cmyd\":[0,0,0,0],\"rotate\":0,"                                 \
+  "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2,"      \
   "\"nr_grain\":0,\"sharpen\":0},\"focus\":null,\"raw\":null," rest "}"
 #define NOT_FAILED_NO_JPEG "\"failed\":null,\"out\":null,\"earlier\":[]"
 
@@ -38,7 +38,7 @@ static void test_new_record_from_the_landings_choices(void) {
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_new(args, strlen(args), "1.2", &error),
-    "{\"schema\":6,\"created\":\"2026-01-05T09:07:03\","
+    "{\"schema\":7,\"created\":\"2026-01-05T09:07:03\","
     "\"versions\":{\"libft\":\"1.2\",\"sancho\":\"0.9\"},"
     "\"holder\":{\"choice\":\"auto\",\"type\":null,\"code\":null,"
     "\"note\":\"\"},\"ppi\":1730,\"jpeg\":true,\"stock\":\"portra400\","
@@ -97,12 +97,13 @@ static void test_sync_defaults_as_js_or_print_once_read_and_film(void) {
     changed_frames("[]",
                    "{\"op\":\"sync\",\"frames\":[{\"n\":2,"
                    "\"decision\":\"\",\"ppi\":0,\"peek\":1,\"fastest\":true,"
+                   "\"hdr\":true,"
                    "\"dust\":true,\"detail\":{\"nr_sensor\":0,"
                    "\"nr_chroma\":0,\"nr_grain\":0,\"sharpen\":0},"
                    "\"print\":{\"cmyd\":[1,0,0,0],\"rotate\":90}}],"
                    "\"film\":{\"emulsion\":\"e\",\"paper\":\"\"}}"),
     "{\"frames\":[{\"n\":2,\"decision\":\"pending\",\"ppi\":null,"
-    "\"peek\":1,\"fastest\":true,\"name\":\"\",\"emulsion\":null,"
+    "\"peek\":1,\"fastest\":true,\"hdr\":true,\"name\":\"\",\"emulsion\":null,"
     "\"cmyd\":[1,0,0,0],"
     "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":0,"
     "\"nr_chroma\":0,\"nr_grain\":0,\"sharpen\":0},\"focus\":null,"
@@ -234,7 +235,7 @@ static void test_decode_maps_by_number_ledger_failed_and_landed_ascending(
   void) {
   const char* frames =
     "[{\"n\":3,\"decision\":\"confirmed\",\"ppi\":null,\"peek\":0,"
-    "\"fastest\":true,"
+    "\"fastest\":true,\"hdr\":true,"
     "\"dust\":true,\"detail\":{\"b\":1,\"a\":2},\"raw\":{\"file\":\"r\","
     "\"boot\":5,\"task\":9},\"failed\":null},{\"n\":1,\"decision\":"
     "\"skipped\",\"ppi\":3200,\"peek\":null,\"dust\":false,\"detail\":{},"
@@ -246,6 +247,7 @@ static void test_decode_maps_by_number_ledger_failed_and_landed_ascending(
     qx_scan_record_decode(frames, strlen(frames), &error),
     "{\"dec\":{\"3\":\"confirmed\",\"1\":\"skipped\",\"2\":\"pending\"},"
     "\"ppi\":{\"1\":3200},\"peek\":{\"3\":0},\"fastest\":{\"3\":true},"
+    "\"hdr\":{\"3\":true},"
     "\"dust\":{\"3\":true},"
     "\"detail\":{\"3\":{\"b\":1,\"a\":2},\"1\":{},\"2\":{}},"
     "\"ledger\":[[5,9,3],[null,2,1],[null,4,2]],\"failed\":[1],"
@@ -256,11 +258,12 @@ static void test_decode_detail_that_is_no_object_is_an_empty_object(void) {
   const char* frames =
     "[{\"n\":1,\"decision\":\"pending\",\"detail\":null,\"failed\":null}]";
   ft_err error;
-  CHECK(is_and_free(
-    qx_scan_record_decode(frames, strlen(frames), &error),
-    "{\"dec\":{\"1\":\"pending\"},\"ppi\":{},\"peek\":{},"
-    "\"fastest\":{},\"dust\":{},\"detail\":{\"1\":{}},\"ledger\":[],"
-    "\"failed\":[],\"landed\":[]}"));
+  CHECK(
+    is_and_free(qx_scan_record_decode(frames, strlen(frames), &error),
+                "{\"dec\":{\"1\":\"pending\"},\"ppi\":{},\"peek\":{},"
+                "\"fastest\":{},\"hdr\":{},\"dust\":{},\"detail\":{\"1\":{}},"
+                "\"ledger\":[],"
+                "\"failed\":[],\"landed\":[]}"));
 }
 
 static void test_print_read_sets_only_what_is_truthy(void) {

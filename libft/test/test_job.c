@@ -323,6 +323,10 @@ static void test_share_rules_group_ppi_bin_peek_order_and_no_split(void) {
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message, "differ in fastest") != NULL);
   b->frames[2].prefers_speed_over_dmax = false;
+  b->frames[2].wants_hdr = true;
+  CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
+  CHECK(strstr(e.message, "differ in hdr") != NULL);
+  b->frames[2].wants_hdr = false;
   b->frames[1].is_included = 1;
   b->frames[1].share_group_or_0 = 2;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
@@ -766,6 +770,38 @@ static void test_fastest_is_written_only_when_set_and_read_back(void) {
         back.frames[1].prefers_speed_over_dmax == true);
 }
 
+static void test_hdr_is_written_only_when_set_and_read_back(void) {
+  static ft_job hdr_job, back;
+  static char hdr_text[8192];
+  memset(&hdr_job, 0, sizeof hdr_job);
+  snprintf(hdr_job.holder_type, sizeof hdr_job.holder_type, "24x217");
+  hdr_job.film = FT_FILM_NEGATIVE;
+  hdr_job.next_frame_number = 3;
+  hdr_job.frame_count = 2;
+  for(uint32_t i = 0; i < 2; i++) {
+    ft_job_frame* f = &hdr_job.frames[i];
+    f->number = i + 1;
+    f->type = FT_FRAME_FULL;
+    f->is_included = true;
+    f->output_ppi = 2000;
+    f->along_start_mm = 4 + 38.0 * i;
+    f->across_start_mm = 4;
+    f->along_length_mm = 36;
+    f->across_width_mm = 24;
+  }
+  hdr_job.frames[1].wants_hdr = true;
+  size_t length = ft_format_job(&hdr_job, hdr_text, sizeof hdr_text);
+  CHECK(length < sizeof hdr_text);
+  const char* second = strstr(hdr_text, "[frame 2]");
+  CHECK(second != NULL);
+  const char* hdr_yes = strstr(hdr_text, "\nhdr = yes");
+  CHECK(hdr_yes > second);
+  CHECK(strstr(hdr_text, "\nhdr = ") == hdr_yes);
+  ft_err e;
+  CHECK(ft_parse_job(&back, hdr_text, length, &e) == 0);
+  CHECK(back.frames[0].wants_hdr == false && back.frames[1].wants_hdr == true);
+}
+
 int main(void) {
   test_job_round_trips_through_a_stream();
   test_bin_0_scans_with_the_fastest_bin();
@@ -801,5 +837,6 @@ int main(void) {
   test_a_nul_inside_the_text_is_refused();
   test_peek_is_written_only_when_set_and_read_back();
   test_fastest_is_written_only_when_set_and_read_back();
+  test_hdr_is_written_only_when_set_and_read_back();
   return TEST_DONE();
 }

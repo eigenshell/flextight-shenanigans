@@ -2,6 +2,7 @@
 #ifndef FT_H
 #define FT_H
 
+#include <float.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -13,6 +14,10 @@ typedef struct ft_err {
 __attribute__((format(printf, 2, 3)))
 #endif
 int32_t ft_fail(ft_err* error_or_null, const char* printf_format, ...);
+
+static inline bool ft_is_positive_and_finite(double value) {
+  return value > 0 && value <= DBL_MAX;
+}
 
 typedef enum ft_film { FT_FILM_NEGATIVE, FT_FILM_SLIDE } ft_film;
 

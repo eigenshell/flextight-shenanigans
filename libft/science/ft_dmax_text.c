@@ -20,8 +20,7 @@ static const char HEADER[] =
   " sigma_r sigma_g sigma_b taken\n";
 
 static bool could_ft_measure_dmax_have_measured(const ft_dmax_measure* row) {
-  if(isfinite(row->optical_scale_ppi) == false || !(row->optical_scale_ppi > 0))
-    return false;
+  if(ft_is_positive_and_finite(row->optical_scale_ppi) == false) return false;
   if(row->dark_lines < FT_NOISE_MIN_DARK_LINES) return false;
   if(row->white_lines < FT_NOISE_MIN_WHITE_LINES) return false;
   for(uint32_t channel = 0; channel < 3; channel++) {

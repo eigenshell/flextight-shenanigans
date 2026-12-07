@@ -134,8 +134,24 @@ static void test_crop_window_limits_are_32_by_231_mm(void) {
   CHECK(FT_CROP_ACROSS_MAX_MM == 32.0 && FT_CROP_ALONG_MAX_MM == 231.0);
 }
 
+static void test_window_pixels_from_um_count_in_integers(void) {
+  CHECK(ft_get_window_pixels_from_um(8636, 525) == 179);
+  CHECK(ft_get_window_pixels_from_um(2300, 635) == 58);
+  CHECK(ft_get_window_pixels_from_um(12699, 1) == 0);
+  CHECK(ft_get_window_pixels_from_um(12700, 1) == 1);
+  CHECK(ft_get_window_pixels_from_um(31980, 4000) == 5036);
+  for(int64_t ppi = 525; ppi <= 6300; ppi += 25) {
+    for(int64_t um = 1000; um <= 32000; um += 7) {
+      int64_t pixels = ft_get_window_pixels_from_um(um, ppi);
+      CHECK(pixels * 25400 * 2 <= 2 * um * ppi + 25400);
+      CHECK((pixels + 1) * 25400 * 2 > 2 * um * ppi + 25400);
+    }
+  }
+}
+
 int main(void) {
   test_output_pixels_from_mm_round_half_up_at_the_ppi();
+  test_window_pixels_from_um_count_in_integers();
   test_mm_map_straight_onto_ccd_pixels_from_144_at_scale_6000();
   test_optical_axis_is_the_fixed_point_of_every_scale();
   test_hardware_crop_at_13_mm_and_2400_ppi_bin_2_starts_at_1626();

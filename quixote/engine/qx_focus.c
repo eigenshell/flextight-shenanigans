@@ -522,6 +522,43 @@ qx_focus_search_start qx_focus_plan_search(
   return start;
 }
 
+static bool does_group_peek_before_its_window(const ft_job* plan,
+                                              int32_t group) {
+  for(uint32_t index = 0; index < plan->frame_count; index++) {
+    const ft_job_frame* frame = &plan->frames[index];
+    if(frame->is_included &&
+       frame->share_group_or_0 == group &&
+       frame->has_focus_peek_before_window)
+      return true;
+  }
+  return false;
+}
+
+qx_focus_group_verdict qx_focus_judge_group(const qx_focus* focus,
+                                            const ft_lens* lens,
+                                            const qx_strip_view* strip,
+                                            const ft_job* plan, int32_t group,
+                                            const ft_crop_request* request,
+                                            int64_t window_ppi) {
+  qx_focus_group_verdict judged;
+  memset(&judged.search, 0, sizeof judged.search);
+  judged.scale = request->ppi * request->bin_or_0_fastest;
+  judged.step =
+    ft_get_share_focus_step(lens, judged.scale, request->bin_or_0_fastest);
+  judged.bucket =
+    ft_get_focusmap_bucket((double)window_ppi, request->bin_or_0_fastest);
+  qx_focus_window_question question = {
+    plan, group, request, judged.step, judged.bucket, judged.scale};
+  judged.window = qx_focus_judge_window(focus, lens, strip, &question);
+  bool is_peek_with_band =
+    does_group_peek_before_its_window(plan, group) && judged.window.has_band;
+  judged.is_sweep = is_peek_with_band && !judged.window.is_map_trusted;
+  judged.is_skipped = is_peek_with_band && judged.window.is_map_trusted;
+  if(judged.is_sweep)
+    judged.search = qx_focus_plan_search(focus, &question, &judged.window);
+  return judged;
+}
+
 int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length) {
   size_t at = 0;
   focus->strip_frame_count = 0;

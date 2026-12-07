@@ -70,6 +70,7 @@ async function postPlan(frameNumbers, isRescan) {
       1,
     );
   await ft("focusmapUse", focusMapHolderType);
+  estRedo();
   const ds = await planFor(frameNumbers),
     ts = await ft("tasks", cur);
   for (const t of ts) {

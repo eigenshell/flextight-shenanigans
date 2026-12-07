@@ -193,6 +193,8 @@ const ops = {
   version: () => (ok(X.ftw_version(w)), text()),
   emulsions: () => (ok(X.ftw_emulsions(w)), JSON.parse(text())),
   papers: () => (ok(X.ftw_papers(w)), JSON.parse(text())),
+  frameEstimate: (plannedJobText, n) =>
+    withPut([plannedJobText], (p, k) => (ok(X.ftw_frame_estimate(w, p, k, n)), JSON.parse(text()))),
   resolutions: (ppis, dmaxNotMeasuredWhy) => withF64(ppis, (p, n) =>
     withPut([dmaxNotMeasuredWhy || ""], (q, k) => (ok(X.ftw_resolution_buttons(w, p, n, q, k)), JSON.parse(text())))),
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),

@@ -146,6 +146,7 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/core/ft_preview.c
   ${LIBFT_DIR}/core/ft_upload.c
   ${LIBFT_DIR}/core/ft_bus_watchdog.c
+  ${LIBFT_DIR}/core/ft_line_period.c
   ${LIBFT_DIR}/core/ft_focusmap.c
   ${LIBFT_DIR}/core/ft_companding.c
   ${LIBFT_DIR}/core/ft_holder_code.c

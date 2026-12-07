@@ -123,7 +123,7 @@ int32_t ft_measure_dmax(const uint16_t* calibration_raw, uint32_t lines,
     return ft_fail(error, "dmax: %u calibration lines of %u pixels",
                    (unsigned)lines, (unsigned)pixels);
   }
-  if(isfinite(scale_ppi) == false || !(scale_ppi > 0)) {
+  if(ft_is_positive_and_finite(scale_ppi) == false) {
     return ft_fail(error, "dmax: scale %g", scale_ppi);
   }
   uint8_t uses[FT_NOISE_MAX_CALIBRATION_LINES];

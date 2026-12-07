@@ -48,13 +48,15 @@ static sc_window window_at_offset(const sc_task* task, int64_t offset) {
   return window;
 }
 
-static sc_window crop_at_offset(const sc_task* task, int64_t offset) {
+static sc_window crop_at_stock_exposure_at_offset(const sc_task* task,
+                                                  int64_t offset) {
   sc_window window = task->window;
   window.x_um = task->focus.crop_x_um;
   window.y_um = task->focus.crop_y_um;
   window.w_um = task->focus.crop_w_um;
   window.h_um = task->focus.crop_h_um;
   window.focus_offset = offset;
+  window.exposure_x100_or_0_for_stock = 0;
   return window;
 }
 
@@ -117,7 +119,8 @@ static bool is_task_safe_locked(const sc_queue* queue, const sc_task* task,
   sc_window window = window_at_offset(task, 0);
   if(is_window_safe_locked(queue, &window, reason) == false) return false;
   for(uint32_t index = 0; index < focus->sweep_count; index++) {
-    sc_window crop = crop_at_offset(task, focus->sweep[index]);
+    sc_window crop =
+      crop_at_stock_exposure_at_offset(task, focus->sweep[index]);
     if(is_window_safe_locked(queue, &crop, reason) == false) return false;
   }
   return true;
@@ -401,7 +404,8 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
     }
     for(uint32_t index = 0;
         index < answer->sweep_count && result == SC_ANSWER_ACCEPTED; index++) {
-      sc_window crop = crop_at_offset(&slot->task, answer->sweep[index]);
+      sc_window crop =
+        crop_at_stock_exposure_at_offset(&slot->task, answer->sweep[index]);
       if(is_window_safe_locked(queue, &crop, reason) == false) {
         result = SC_ANSWER_UNSAFE_OFFSET;
       }
@@ -708,7 +712,7 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
     target.id = id;
     report_progress(&target, &event);
 
-    sc_window window = crop_at_offset(&task, offset);
+    sc_window window = crop_at_stock_exposure_at_offset(&task, offset);
     sc_scan_result result;
     scan_outcome outcome = scan_once(queue, id, &task, crop, &window, &result);
 
