@@ -8,7 +8,7 @@ CODENAME = re.compile(r"sancho|quixote", re.IGNORECASE)
 STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|`(?:[^`\\]|\\.)*`')
 WHOLE_FILE_SHOWN = (".html",)
 LITERALS_SHOWN = (".c", ".h", ".js")
-SHIPPED_TREES = ("libft/", "ft/", "sancho/", "quixote/")
+SHIPPED_TREES = ("libft/", "sancho/", "quixote/")
 NOT_SHIPPED = re.compile(r"(^|/)test/|^sancho/pico/.*\.py$")
 
 STORED_OR_WIRE_FORMAT_KEPT = {

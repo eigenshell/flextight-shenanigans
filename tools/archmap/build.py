@@ -19,19 +19,16 @@ COMPS = [
  ("Lsci", "libft",   "Image science",      ["libft/science"],   "one algorithm: detection, NR, print module"),
  ("Lcodec","libft",  "Codecs",             ["libft/codec"],     "one encoder: JPEG option, TIFF tag"),
  ("Lcore","libft",   "Core types & formats",["libft/core"],     "one ft_*.c: job key, focus text field"),
- ("ft",   "cli",     "ft (scanner console)",["ft"],             "one cmd file: a new flag"),
  ("Spico","sancho",  "Pico firmware",      ["sancho/pico"],     "one sc_pico_*.c: RP2350 SCSI, flash, Wi-Fi"),
 ]
 LAYERS = {
  "browser": "Quixote · browser page",
  "sancho":  "Sancho · scanner bridge",
  "libft":   "libft · shared C core",
- "cli":     "Command-line tools",
 }
 
 ENTRIES = [
  ("Scanner bridge", "sancho/posix/ftwebd.c", "main", "ftwebd: serves the page and /api, owns the scanner"),
- ("Console tool", "ft/main.c", "main", "ft: scanner commands from a terminal"),
  ("Engine on files", "quixote/engine/ftdev.c", "main", "ftdev: the page's engine on files (preview, share JPEG, DNG, Dmax)"),
  ("Page engine boot", "quixote/www/ftweb.js", "ready", "loads ftweb.wasm; every ft(...) call goes through here"),
  ("Engine handle", "quixote/engine/ftweb.c", "ftw_new", "creates the wasm engine the page drives"),

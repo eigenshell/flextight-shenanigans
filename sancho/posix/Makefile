@@ -68,7 +68,14 @@ ram-budget: ftwebd
 TESTS = test/test_file_write test/test_http
 IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
 
-test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
+FTIO_SGIO_TEST = $(FTIO)/test/test_sgio
+
+$(FTIO_SGIO_TEST): $(FTIO)/test/test_sgio.c $(FTIO)/sgio.c $(FTIO)/sgio.h
+	$(CC) $(CFLAGS) -I$(FTIO) -I$(LIBFT)/test -o $@ $(FTIO)/test/test_sgio.c \
+		$(FTIO)/sgio.c
+
+test: $(TESTS) $(FTIO_SGIO_TEST) $(if $(IS_SANITIZER_BUILD),,ram-budget)
+	$(FTIO_SGIO_TEST)
 	./test/test_file_write
 	./test/test_http
 
@@ -89,7 +96,7 @@ $(LIBFT)/libft.a: FORCE
 endif
 
 clean:
-	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS)
+	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS) $(FTIO_SGIO_TEST)
 
 FORCE:
 .PHONY: all test clean ram-budget units FORCE
