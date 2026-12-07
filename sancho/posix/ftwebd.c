@@ -2,6 +2,8 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
+#include "ftwebd.h"
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -38,10 +40,6 @@
 #include "sc_server.h"
 #include "sc_tls.h"
 #include "sc_ws.h"
-#ifdef FTWEBD_FAKE
-#include "http.h"
-#include "sc_fake_portal.h"
-#endif
 
 #define MICROCODE_FLASH_NAME "microcode.flash"
 #define OLD_STORED_MICROCODE_NAME FT_MICROCODE_FILE
@@ -66,37 +64,22 @@
 #define CONNECTION_SLOTS 64
 #define CONNECTIONS_WAITING_MAX 64
 #define CONNECTION_IN_BYTES 2048
-#define CONNECTION_OUT_BYTES 16384
 #define LISTEN_AND_WAKE_FDS 2
 #define WAKE_FD_INDEX 1
 #define NO_TICK_DUE UINT32_MAX
-#ifdef FTWEBD_FAKE
-#define NAMES_FILE_LINE_BYTES 128
-#endif
 
 typedef char a_connection_holds_a_whole_pull_of_the_app
-  [CONNECTION_OUT_BYTES >= SC_APP_CONNECTION_OUT_BYTES_MIN ? 1 : -1];
-#ifdef FTWEBD_FAKE
-typedef char the_fake_portals_lent_reply_leaves_whole_before_the_next_request
-  [CONNECTION_OUT_BYTES >= SC_FAKE_PORTAL_CONNECTION_OUT_BYTES_MIN ? 1 : -1];
-#endif
+  [FTWEBD_CONNECTION_OUT_BYTES >= SC_APP_CONNECTION_OUT_BYTES_MIN ? 1 : -1];
 
 static const char* g_www = "www";
-#ifdef FTWEBD_FAKE
-static const char* g_state_dir = "state";
-#else
-static const char* g_state_dir = "/var/lib/ftwebd";
-#endif
+static const ftwebd_variant* g_variant;
+static const char* g_state_dir;
 static flash_file g_microcode_flash_file;
 static sc_flash g_microcode_flash;
 static const char* g_microcode_to_import_or_null;
 static sc_app_config g_app;
 static bool g_has_said_the_microcode_sync_failed;
-#ifndef FTWEBD_FAKE
-static bool g_is_tls = true;
-#else
-static bool g_is_tls = false;
-#endif
+static bool g_is_tls;
 static net_posix g_net_posix;
 static sc_net g_net;
 static sc_server_config g_server_config;
@@ -119,93 +102,10 @@ static int make_dir(const char* p) {
   return mkdir(p, 0777) && errno != EEXIST ? -1 : 0;
 }
 
-#ifdef FTWEBD_FAKE
-static void fill_outputs_test_knobs_from_the_environment(
-  sc_outputs_test_knobs* knobs) {
-  const char* auto_ack = getenv("FTWEBD_FAKE_AUTO_ACK");
-  knobs->is_every_record_acked_at_once =
-    auto_ack != NULL && strcmp(auto_ack, "1") == 0;
-  const char* short_scan = getenv("FTWEBD_FAKE_SHORT_SCAN");
-  unsigned long scan_number = 0;
-  unsigned long long image_lines = 0;
-  if(short_scan != NULL &&
-     sscanf(short_scan, "%lu:%llu", &scan_number, &image_lines) == 2) {
-    knobs->scan_number_to_cut_short_or_zero = (uint32_t)scan_number;
-    knobs->image_lines_kept_in_the_cut_scan = image_lines;
-  }
-}
-
-static const ft_microcode_entry SYNTHETIC_TEST_IMAGE = {
-  "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4",
-  "synthetic (tests only)", "ftio's fake scanner"};
-
-static void know_the_tested_images_and_the_synthetic_one(
-  sc_app_config* config) {
-  uint32_t count = ft_microcode_tested_count + 1;
-  ft_microcode_entry* known = malloc(count * sizeof *known);
-  if(known == NULL) return;
-  memcpy(known, ft_microcode_tested, ft_microcode_tested_count * sizeof *known);
-  known[count - 1] = SYNTHETIC_TEST_IMAGE;
-  config->known_microcode = known;
-  config->known_microcode_count = count;
-}
-
-static flash_file g_setup_flash_file;
-static sc_flash g_setup_flash;
-static sc_fake_portal_config g_fake_portal;
-
-static int32_t start_the_fake_portal(
-  const char* flash_path_or_null_for_a_temporary_file) {
-  if(flash_file_open(
-       &g_setup_flash_file, flash_path_or_null_for_a_temporary_file,
-       SC_FAKE_PORTAL_FLASH_BYTES, SC_FAKE_PORTAL_FLASH_SECTOR_BYTES,
-       SC_FAKE_PORTAL_FLASH_PAGE_BYTES, &g_setup_flash) != 0)
-    return -1;
-  g_fake_portal.platform = platform_posix(g_www);
-  g_fake_portal.flash = &g_setup_flash;
-  if(sc_fake_portal_start(&g_fake_portal) != 0) {
-    flash_file_close(&g_setup_flash_file);
-    return -1;
-  }
-  return 0;
-}
-
-static sc_api_route_result route_the_fakes_own_paths(
-  void* context, const sc_conn_request* request, sc_api_reply* reply) {
-  (void)context;
-  sc_fake_portal_route(request, reply);
-  return SC_API_REPLIED;
-}
-
-static void trim_the_line_end(char* line) {
-  line[strcspn(line, "\r\n")] = '\0';
-}
-
-static bool read_names_a_test_gives(sc_tls_names* names) {
-  const char* path = getenv("FTWEBD_FAKE_TLS_NAMES");
-  if(path == NULL) return false;
-  FILE* file = fopen(path, "r");
-  if(file == NULL) return false;
-  char line[NAMES_FILE_LINE_BYTES];
-  memset(names, 0, sizeof *names);
-  while(fgets(line, sizeof line, file) != NULL) {
-    struct in_addr address;
-    trim_the_line_end(line);
-    if(inet_pton(AF_INET, line, &address) == 1) {
-      addresses_add_ipv4(names, address.s_addr);
-    } else {
-      addresses_add_dns_name(names, line);
-    }
-  }
-  fclose(file);
-  return true;
-}
-#endif
-
 static void name_this_machine(sc_tls_names* names) {
-#ifdef FTWEBD_FAKE
-  if(read_names_a_test_gives(names)) return;
-#endif
+  if(g_variant->names_this_machine_instead_or_null != NULL &&
+     g_variant->names_this_machine_instead_or_null(names))
+    return;
   addresses_name_this_machine(names);
 }
 
@@ -310,7 +210,7 @@ static int32_t start_the_connection_table(int listening_nonblocking_fd) {
   sc_server_slot* slots = calloc(CONNECTION_SLOTS, sc_server_slot_bytes());
   sc_net_handle* waiting = calloc(CONNECTIONS_WAITING_MAX, sizeof *waiting);
   char* in_buffers = calloc(CONNECTION_SLOTS, CONNECTION_IN_BYTES);
-  char* out_buffers = calloc(CONNECTION_SLOTS, CONNECTION_OUT_BYTES);
+  char* out_buffers = calloc(CONNECTION_SLOTS, FTWEBD_CONNECTION_OUT_BYTES);
   if(slots == NULL ||
      waiting == NULL ||
      in_buffers == NULL ||
@@ -335,7 +235,7 @@ static int32_t start_the_connection_table(int listening_nonblocking_fd) {
   g_server_config.in_buffers = in_buffers;
   g_server_config.in_bytes_per_slot = CONNECTION_IN_BYTES;
   g_server_config.out_buffers = out_buffers;
-  g_server_config.out_bytes_per_slot = CONNECTION_OUT_BYTES;
+  g_server_config.out_bytes_per_slot = FTWEBD_CONNECTION_OUT_BYTES;
   g_server_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_server, &g_server_config);
@@ -363,13 +263,14 @@ static void serve_until_stopped(void) {
 }
 
 static void usage(void) {
-  fprintf(stderr,
-          "usage: ftwebd [--port 8080] [--www www]\n"
-          "              [--microcode file]"
-          " [--session-alive-ms 30000]\n"
-          "              [--tls-dir .] [--no-tls] [--socket-ping-ms 15000]\n"
-          "              [--state-dir /var/lib/ftwebd]\n"
-          "       ftwebd --version\n");
+  fprintf(
+    stderr,
+    "usage: ftwebd [--port 8080] [--www www]\n"
+    "              [--microcode file]"
+    " [--session-alive-ms 30000]\n"
+    "              [--tls-dir .] [--tls | --no-tls] [--socket-ping-ms 15000]\n"
+    "              [--state-dir /var/lib/ftwebd]\n"
+    "       ftwebd --version\n");
 }
 
 static void open_the_microcode_flash(void) {
@@ -453,7 +354,6 @@ typedef struct ftwebd_options {
   const char* tls_dir;
   uint32_t alive_ms;
   uint32_t ping_ms;
-  const char* setup_flash_or_null;
 } ftwebd_options;
 
 static void stop_and_exit(void) {
@@ -487,12 +387,9 @@ static int32_t catch_stop(stop_signals* signals) {
 }
 
 static int32_t start_the_platform(const ftwebd_options* options) {
-#ifdef FTWEBD_FAKE
-  if(start_the_fake_portal(options->setup_flash_or_null) != 0) {
-    fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
+  if(g_variant->start_or_null != NULL &&
+     g_variant->start_or_null(platform_posix(g_www)) != 0)
     return -1;
-  }
-#endif
   if(g_is_tls && start_tls(options->tls_dir) != 0) {
     fprintf(stderr, "ftwebd: no https (--no-tls for plain http)\n");
     return -1;
@@ -543,11 +440,8 @@ static int32_t make_the_app_config(const ftwebd_options* options) {
     import_the_old_stored_file_then_the_given_one;
   g_app.name_this_machine = name_this_machine;
   g_app.after_a_new_certificate = drop_the_handshakes_for_the_new_certificate;
-#ifdef FTWEBD_FAKE
-  know_the_tested_images_and_the_synthetic_one(&g_app);
-  fill_outputs_test_knobs_from_the_environment(&g_app.outputs_test_knobs);
-  g_app.extra_route_or_null = route_the_fakes_own_paths;
-#endif
+  if(g_variant->adds_to_the_app_config_or_null != NULL)
+    g_variant->adds_to_the_app_config_or_null(&g_app);
   return 0;
 }
 
@@ -570,7 +464,7 @@ static int32_t start_ftwebd(const ftwebd_options* options,
   return 0;
 }
 
-int main(int argc, char** argv) {
+int ftwebd_main(int argc, char** argv, const ftwebd_variant* variant) {
   const char* microcode = NULL;
   const char* tls_dir = ".";
   struct sockaddr_in a;
@@ -579,10 +473,10 @@ int main(int argc, char** argv) {
   int i, port = 8080, one = 1;
   long alive_ms = SC_SESSION_ALIVE_MS;
   long ping_ms = SC_API_SOCKET_PING_MS;
-#ifdef FTWEBD_FAKE
-  const char* setup_flash = NULL;
-#endif
 
+  g_variant = variant;
+  g_state_dir = variant->default_state_dir;
+  g_is_tls = variant->is_tls_by_default;
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
     printf("ftwebd %s\n", FT_VERSION);
     return 0;
@@ -592,12 +486,10 @@ int main(int argc, char** argv) {
       g_is_tls = false;
       continue;
     }
-#ifdef FTWEBD_FAKE
     if(strcmp(argv[i], "--tls") == 0) {
       g_is_tls = true;
       continue;
     }
-#endif
     if(i + 1 >= argc) {
       usage();
       return 2;
@@ -616,10 +508,9 @@ int main(int argc, char** argv) {
       ping_ms = atol(argv[++i]);
     else if(strcmp(argv[i], "--state-dir") == 0)
       g_state_dir = argv[++i];
-#ifdef FTWEBD_FAKE
-    else if(strcmp(argv[i], "--setup-flash") == 0)
-      setup_flash = argv[++i];
-#endif
+    else if(variant->takes_option_with_value_or_null != NULL &&
+            variant->takes_option_with_value_or_null(argv[i], argv[i + 1]))
+      i++;
     else {
       usage();
       return 2;
@@ -650,9 +541,6 @@ int main(int argc, char** argv) {
   options.tls_dir = tls_dir;
   options.alive_ms = checked_alive_ms;
   options.ping_ms = checked_ping_ms;
-#ifdef FTWEBD_FAKE
-  options.setup_flash_or_null = setup_flash;
-#endif
   static stop_signals signals;
   if(start_ftwebd(&options, &signals) != 0) return 1;
 

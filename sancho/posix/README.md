@@ -318,7 +318,9 @@ TLS runs on the loop only.
 
 `make` builds `ftwebd` (SG_IO); `make ftwebd_fake` the same on ftio's
 scripted fake scanner (`ftio/test/ftio_fake.c`), which
-`tests/test_ftwebd.py` drives; `make test` runs the JSON reader's own
+`tests/test_ftwebd.py` drives. The fake's own parts (setup portal,
+`--setup-flash`, the `FTWEBD_FAKE_*` knobs, the synthetic microcode)
+live in `test/ftwebd_fake.c`, a variant of `ftwebd_main`; `make test` runs the JSON reader's own
 tests. A local run without a scanner:
 
 ```

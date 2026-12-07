@@ -29,17 +29,19 @@ DEPS = $(SRC) $(HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP) $(FTIO)/*.h \
 
 all: ftwebd
 
-ftwebd: $(DEPS) $(FTIO_POSIX) | mbedtls-3.6
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ $(SRC) $(FTIO_POSIX) $(LIBS)
+ftwebd: $(DEPS) main.c $(FTIO_POSIX) | mbedtls-3.6
+	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ main.c $(SRC) $(FTIO_POSIX) \
+		$(LIBS)
 
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
 SETUP_FAKE = $(addprefix $(SANCHO)/,$(filter-out \
 	$(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS)) \
 	$(SANCHO_APP_PORTAL_UNITS) $(SANCHO_APP_FAKE_PORTAL_UNITS)) $(PORTAL_PAGE)
+FAKE_MAIN = test/ftwebd_fake.c
 
-ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE) sc_version.h \
+ftwebd_fake: $(DEPS) $(FAKE_MAIN) $(FTIO_FAKE) $(SETUP_FAKE) sc_version.h \
 		$(CHECKED_THREAD) | mbedtls-3.6
-	$(CC) $(CFLAGS) -DFTWEBD_FAKE $(TLS_CFLAGS) $(INC) -o $@ $(SRC) \
+	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -o $@ $(FAKE_MAIN) $(SRC) \
 		$(SETUP_FAKE) $(FTIO_FAKE) $(CHECKED_THREAD) $(LIBS)
 
 $(PORTAL_PAGE): FORCE
@@ -71,7 +73,8 @@ test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
 	./test/test_http
 
 units:
-	@echo $(addprefix posix/,$(filter-out $(SANCHO)/%,$(SRC) $(SETUP_FAKE)) \
+	@echo $(addprefix posix/,$(filter-out $(SANCHO)/%,main.c $(SRC) $(SETUP_FAKE) \
+		$(FAKE_MAIN)) \
 		$(TESTS:=.c))
 
 $(LIBSANCHO): FORCE
