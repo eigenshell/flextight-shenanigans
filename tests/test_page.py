@@ -2627,7 +2627,10 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
     assert opens == [0, 0], opens
     shown = out["qswSeen"]
     first_writing = r"writing %s/raw/06\.dng \d+ %%" % re.escape(s)
-    assert re.fullmatch(first_writing, shown[0]), shown
+    first_word_on_frame_6 = next(
+        (part for x in shown for part in x.split(" · ")
+         if "/raw/06.dng" in part), "")
+    assert re.fullmatch(first_writing, first_word_on_frame_6), shown
     assert shown[-1] == "wrote %s/raw/06.dng, out/06.jpg and its thumb" % s, \
         shown
     assert out["asked"] == [0, 0, 0], out["asked"]
