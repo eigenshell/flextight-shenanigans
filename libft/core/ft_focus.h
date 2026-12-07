@@ -59,14 +59,4 @@ int32_t ft_find_focused_optics_positions(const ft_lens* lens, double scale_ppi,
 
 bool ft_are_positions_safe(int64_t ccd_steps, int64_t lens_steps);
 
-typedef enum ft_peak_result {
-  FT_PEAK_AT_END = 1,
-  FT_PEAK_FOUND = 0,
-  FT_PEAK_NONE = -1
-} ft_peak_result;
-
-ft_peak_result ft_find_peak(const int64_t* positions_ascending,
-                            const double* values, uint32_t point_count,
-                            double* peak_position);
-
 #endif

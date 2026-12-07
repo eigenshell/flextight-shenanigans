@@ -59,7 +59,7 @@ tests too).
 - `ft/` — `ft`, cli tool that drives the scanner on
   Linux over SG_IO see `ft/README.md`.
 - `sancho/` - bridge that talks to the scanner. Holds SCSI commands, firmware upload,
-  motion, scan streaming, safety checks and the task queue with its ledger and session lock. `ft` links the scan units, `ftwebd` links it in full. `ftwebd`, its web server, runs the page's scan tasks in the queue, serves the website and writes scans into its library.
+  motion, scan streaming, safety checks and the task queue with its ledger and session lock. `ft` links the scan units, `ftwebd` links it in full. `ftwebd`, its web server, runs the page's scan tasks in the queue and serves the website.
 - `quixote/` — the client side: the web page (`quixote/www/`), engine (`quixote/engine/`),
   libft compiled to wasm, which does the image work in the browser.
 - `tools/spti_logger/` — the DeviceIoControl tracer used to observe the protocol.

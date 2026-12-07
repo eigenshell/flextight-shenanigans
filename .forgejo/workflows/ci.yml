@@ -203,7 +203,7 @@ jobs:
         run: make -C ft test
       - name: Sancho tests
         run: make -C sancho test
-      - name: ftwebd's JSON tests
+      - name: Sancho's Linux platform tests
         run: make -C sancho/posix test
       - name: Every Pico host test, the SDK's lwIP ones included, in a job branch protection requires
         run: make -C sancho/pico/test sanitize

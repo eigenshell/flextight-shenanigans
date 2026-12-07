@@ -46,7 +46,6 @@ function onLine(t, id) {
   }
   const w = t.split(" ");
   if (w[0] !== "progress") return;
-  if (w[1] === "file") return;
   if (!j || cur !== j.strip && j.strip !== undefined) return;
   if (w[1] === "calibration") {
     const [k, n] = w[2].split("/").map(Number);

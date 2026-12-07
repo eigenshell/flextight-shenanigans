@@ -802,7 +802,6 @@ function sdPage() {
     onspool: null,
     onSpoolHeldByOtherTab: null,
     spoolCapBytesOrNull: null,
-    get: (strip, name) => byName.get(strip + "/" + name) || null,
     async list(strip) {
       const r = [];
       let dir;

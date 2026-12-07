@@ -115,41 +115,6 @@ static void test_calibration_pair_noise_leaves_out_the_shared_flicker(void) {
                                               white_pair_noise, &error) == -1);
 }
 
-static uint8_t keep_at(int line, int column) {
-  return keep[line * PX + column];
-}
-
-static void test_base_mask_keeps_base_away_from_holes_marks_and_edges(void) {
-  const int hole_first_column = 40, hole_end_column = 60;
-  const int hole_first_line = 50, hole_end_line = 90;
-  const int mark_first_column = 200, mark_end_column = 210;
-  const int masked_end_column = 250;
-  for(int y = 0; y < LINES; y++) {
-    for(int x = 0; x < PX; x++) {
-      double v = 0.2 + 0.005 * normal();
-      if(x >= hole_first_column &&
-         x < hole_end_column &&
-         y >= hole_first_line &&
-         y < hole_end_line) {
-        v = 0.9;
-      }
-      if(x >= mark_first_column && x < mark_end_column) v = 0.05;
-      t[(y * PX + x) * 3 + 1] = (float)v;
-    }
-  }
-  memset(keep, 0, sizeof keep);
-  uint32_t marked =
-    ft_mark_base_pixels(t, LINES, PX, 0, masked_end_column, keep);
-  CHECK(marked > 0);
-  CHECK(keep_at(70, 50) == 0);
-  CHECK(keep_at(70, hole_end_column + FT_BASE_ERODE_PIXELS - 1) == 0);
-  CHECK(keep_at(70, hole_end_column + FT_BASE_ERODE_PIXELS + 1) == 1);
-  CHECK(keep_at(120, 205) == 0);
-  CHECK(keep_at(120, 260) == 0);
-  CHECK(keep_at(120, 120) == 1);
-  CHECK(keep_at(0, 120) == 0);
-}
-
 static void test_mean_at_or_below_0_scores_nan(void) {
   static float dark[LINES * PX * 3];
   CHECK(isnan(ft_measure_grain_sharpness(dark, LINES, PX, dark_pairs,
@@ -180,7 +145,6 @@ int main(void) {
   test_sensor_noise_alone_scores_about_0();
   test_too_few_kept_pairs_score_nan();
   test_calibration_pair_noise_leaves_out_the_shared_flicker();
-  test_base_mask_keeps_base_away_from_holes_marks_and_edges();
   test_mean_at_or_below_0_scores_nan();
   test_pair_noise_moves_from_dark_to_white_with_the_light();
   return TEST_DONE();

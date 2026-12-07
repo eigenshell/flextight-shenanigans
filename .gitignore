@@ -59,13 +59,10 @@ CLAUDE.md
 ft/ft
 ft/ft_fake
 ft/test/test_maint
-ft/ft.exe
 
 sancho/posix/ftwebd
 sancho/posix/ftwebd_fake
 sancho/posix/test/test_file_write
-sancho/posix/ftwebd.exe
-target.txt
 sancho.key
 sancho.crt
 sancho.tls

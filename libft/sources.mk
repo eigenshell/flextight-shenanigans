@@ -13,7 +13,7 @@ SCIENCE = science/ft_calib.c science/ft_stream.c \
   science/ft_stream_detect.c science/ft_develop.c \
   science/ft_render.c science/ft_render_auto.c \
   science/ft_resize.c science/ft_atrous.c science/ft_noise_model.c science/ft_nr.c science/ft_nr_cpu.c science/ft_nr_stream.c \
-  science/ft_sharpen.c science/ft_print.c science/ft_pm_classic.c \
+  science/ft_print.c science/ft_pm_classic.c \
   science/ft_pm_stock.c science/ft_pm_frontier.c science/ft_pm_finish.c science/ft_paper.c science/ft_emulsion.c \
   science/ft_print_file.c science/ft_sharpness.c \
   science/ft_dmax_cal.c science/ft_dmax_text.c science/ft_flatfield.c \
@@ -26,7 +26,7 @@ PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
        core/ft_plan.o plan/ft_dmax.o plan/ft_exposure.o \
        core/ft_geom.o plan/ft_share.o codec/ft_output.o codec/ft_icc.o codec/ft_jpeg_blocks_cpu.o \
        science/ft_resize.o science/ft_atrous.o science/ft_noise_model.o \
-       science/ft_nr.o science/ft_nr_cpu.o science/ft_nr_stream.o science/ft_sharpen.o \
+       science/ft_nr.o science/ft_nr_cpu.o science/ft_nr_stream.o \
        science/ft_print.o science/ft_pm_classic.o science/ft_pm_stock.o \
        science/ft_pm_frontier.o science/ft_pm_finish.o science/ft_paper.o science/ft_emulsion.o \
        science/ft_print_file.o core/ft_endian.o core/ft_text.o core/ft_stats.o \
