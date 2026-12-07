@@ -167,6 +167,64 @@ static uint32_t field_checked_within_uint32(int64_t value_checked_above) {
   return (uint32_t)value_checked_above;
 }
 
+typedef struct drum_placement {
+  uint32_t resolution_field;
+  uint32_t first_line_field;
+} drum_placement;
+
+static uint32_t stretched(uint32_t value, uint32_t stretch_x10000) {
+  uint64_t one = SC_LINE_PERIOD_STRETCH_ONE_X10000;
+  return (uint32_t)(((uint64_t)value * stretch_x10000 + one / 2) / one);
+}
+
+static int32_t place_the_drum(const sc_window_fields* fields,
+                              drum_placement* placement,
+                              const sc_message_target* message) {
+  placement->resolution_field = fields->resolution;
+  placement->first_line_field = fields->first_line;
+  if(fields->is_drum_slowed_to_the_line_period == false) return 0;
+  uint32_t stretch = sc_get_line_period_stretch_x10000(
+    fields->line_period_byte_or_0_to_leave_it, fields->pixels);
+  uint32_t resolution_field = stretched(fields->resolution, stretch);
+  if(resolution_field > (uint32_t)SC_WINDOW_PPI_MAX * RESOLUTION_PER_PPI) {
+    sc_say(message, SC_MESSAGE_ERROR,
+           "window: a x%.4f slower drum needs %.0f ppi in the resolution "
+           "field, past the %d ppi the firmware was ever given\n",
+           stretch / (double)SC_LINE_PERIOD_STRETCH_ONE_X10000,
+           resolution_field / (double)RESOLUTION_PER_PPI, SC_WINDOW_PPI_MAX);
+    return -1;
+  }
+  placement->resolution_field = resolution_field;
+  placement->first_line_field = stretched(fields->first_line, stretch);
+  return 0;
+}
+
+static int32_t plan_exposure(const sc_window* window, sc_window_fields* fields,
+                             const sc_message_target* message) {
+  fields->line_period_byte_or_0_to_leave_it = 0;
+  fields->is_drum_slowed_to_the_line_period = false;
+  int32_t exposure = window->exposure_x100_or_0_for_stock;
+  if(exposure == 0 || exposure == FT_EXPOSURE_STOCK_X100) return 0;
+  uint8_t line_period_byte = SC_LINE_PERIOD_BYTE_STOCK;
+  if(exposure < FT_EXPOSURE_STOCK_X100 ||
+     sc_find_line_period_byte_for_exposure((uint32_t)exposure, fields->pixels,
+                                           &line_period_byte) != 0) {
+    sc_say(
+      message, SC_MESSAGE_ERROR,
+      "window: exposure x%.2f: x1.00..x%.2f, as far as the line period "
+      "reaches at %" PRIu32 " px\n",
+      exposure / (double)FT_EXPOSURE_STOCK_X100,
+      FT_EXPOSURE_MAX_MEASURED_LINEAR_X100 / (double)FT_EXPOSURE_STOCK_X100,
+      fields->pixels);
+    return -1;
+  }
+  if(line_period_byte == SC_LINE_PERIOD_BYTE_STOCK) return 0;
+  fields->line_period_byte_or_0_to_leave_it = line_period_byte;
+  fields->is_drum_slowed_to_the_line_period = true;
+  drum_placement placement;
+  return place_the_drum(fields, &placement, message);
+}
+
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
                        sc_window_fields* fields,
                        const sc_message_target* message) {
@@ -270,7 +328,7 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   fields->lines = field_checked_within_uint32(lines);
   fields->ccd = ccd;
   fields->lens = lens_position;
-  return 0;
+  return plan_exposure(window, fields, message);
 }
 
 static bool is_lamp_ok(const sc_task_context* context) {
@@ -361,12 +419,15 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
   if(sc_are_positions_ok(fields->ccd, fields->lens, message) == false) {
     return -1;
   }
+  drum_placement placement;
+  if(place_the_drum(fields, &placement, message) != 0) return -1;
   sc_copy_scan_template(SC_TEMPLATE_2000, descriptor, unused_end);
   ft_write_big_endian32(descriptor, SC_RESOLUTION_FIELD_BE32_OFFSET,
-                        fields->resolution);
+                        placement.resolution_field);
   ft_write_big_endian32(descriptor, FIRST_PIXEL_BE32_OFFSET,
                         fields->first_pixel);
-  ft_write_big_endian32(descriptor, FIRST_LINE_BE32_OFFSET, fields->first_line);
+  ft_write_big_endian32(descriptor, FIRST_LINE_BE32_OFFSET,
+                        placement.first_line_field);
   ft_write_big_endian32(descriptor, PIXELS_BE32_OFFSET, fields->pixels);
   ft_write_big_endian32(descriptor, LINES_BE32_OFFSET, fields->lines);
   uint32_t ccd_inside_safe_range = (uint32_t)fields->ccd;
@@ -394,9 +455,13 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
   request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
   request.wanted_lines_or_0_for_window = scan->keep_lines;
   request.line_period_byte_or_0_to_leave_it =
-    scan->line_period_byte_or_0_to_leave_it;
+    fields->line_period_byte_or_0_to_leave_it;
   request.hold_before_calibration_ms = scan->hold_ms;
-  return sc_scan_unchecked_descriptor(scanner, &request, context, result);
+  int32_t answer =
+    sc_scan_unchecked_descriptor(scanner, &request, context, result);
+  if(fields->is_drum_slowed_to_the_line_period)
+    result->resolution_ppi_x10000 = fields->resolution;
+  return answer;
 }
 
 sc_window_outcome sc_scan_window(io_scanner_handle scanner,

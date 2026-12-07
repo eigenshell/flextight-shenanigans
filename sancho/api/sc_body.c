@@ -302,11 +302,12 @@ typedef enum {
   TASK_WINDOW,
   TASK_FOCUS,
   TASK_FRAMES,
-  TASK_THEN
+  TASK_THEN,
+  TASK_EXPOSURE
 } task_key;
 static const char* const TASK_KEYS[] = {"strip", "kind",   "name", "window",
-                                        "focus", "frames", "then"};
-#define TASK_KEY_COUNT 7
+                                        "focus", "frames", "then", "exposure"};
+#define TASK_KEY_COUNT 8
 
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
   const char* const needed[] = {"strip", "kind", "name", "then"};
@@ -318,8 +319,8 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
   }
   switch(task->kind) {
     case SC_TASK_PREVIEW:
-      if(seen[TASK_WINDOW] || seen[TASK_FOCUS]) {
-        return refuse(r, "preview: no window and no focus");
+      if(seen[TASK_WINDOW] || seen[TASK_FOCUS] || seen[TASK_EXPOSURE]) {
+        return refuse(r, "preview: no window, focus or exposure");
       }
       break;
     case SC_TASK_SHARE:
@@ -393,6 +394,10 @@ int32_t sc_body_parse_task(const char* body_text, size_t body_length,
         break;
       case TASK_FRAMES:
         answer = read_frames(&r, task->frames);
+        break;
+      case TASK_EXPOSURE:
+        answer = read_int32(&r, &task->window.exposure_x100_or_0_for_stock,
+                            "exposure");
         break;
     }
     if(answer != 0) return -1;
