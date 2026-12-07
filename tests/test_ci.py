@@ -72,9 +72,10 @@ def test_the_format_job_pushes_its_fix_with_ci_push_token():
 
 def test_a_required_job_runs_every_pico_host_test_over_the_sdk():
     assert "sanitize" in JOBS_BRANCH_PROTECTION_REQUIRES
-    sanitize_job = ci_job("sanitize")
-    sdk = sanitize_job.index("uses: ./.forgejo/actions/pico-sdk")
-    assert sdk < sanitize_job.index("run: make -C sancho/pico/test sanitize")
+    assert "run: make -C sancho/pico/test sanitize" in ci_job("sanitize")
+    image = (ROOT / ".forgejo" / "ci-image" / "Dockerfile").read_text()
+    assert re.search(r"^\s+PICO_SDK_PATH=/opt/pico-sdk\b", image, re.M)
+    assert '--branch "$PICO_SDK_VERSION"' in image
 
 
 def test_sanitize_spells_out_fortify_beside_asan_and_ubsan():

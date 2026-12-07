@@ -168,6 +168,7 @@ cmd_draft() {
   the_one_commit_over_main
   refuse_a_new_pr_overlapping_an_open_one
   refuse_a_tree_ci_local_has_not_passed
+  tools/ci-image.sh runner
   push_with_title "$DRAFT_PREFIX$(git log -1 --format=%s)"
 }
 
