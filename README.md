@@ -42,24 +42,23 @@ this would be possible to reverse engineer and build a custsom, more modern appl
 ## Build
 
 From the top (GNU make; each directory also builds on its own, e.g.
-`make -C libft test`, `make -C ft ft ft_fake test`):
+`make -C libft test`, `make -C sancho/posix test`):
 
-    make            # libft, sancho, ft, sancho/posix, quixote/engine (ftdev)
-    make test       # the C tests: libft (suites, purity, layering), sancho, ft
+    make            # libft, sancho, sancho/posix, quixote/engine (ftdev)
+    make test       # the C tests: libft (suites, purity, layering), sancho,
+                    # sancho/posix (with ftio's SG_IO mapping), the engine
     make clean
     make CC=clang   # any of the above with clang
 
 The wasm engine needs the wasi-sdk: `make -C quixote/engine wasm`
 (quixote/engine/README.md). The Python tests: `uv run --extra test --with
-pytest pytest -q` (they build what they need, and run libft's and ft's C
-tests too).
+pytest pytest -q` (they build what they need, and run libft's C tests
+too).
 
 ## Components
 
-- `ft/` — `ft`, cli tool that drives the scanner on
-  Linux over SG_IO see `ft/README.md`.
 - `sancho/` - bridge that talks to the scanner. Holds SCSI commands, firmware upload,
-  motion, scan streaming, safety checks and the task queue with its ledger and session lock. `ft` links the scan units, `ftwebd` links it in full. `ftwebd`, its web server, runs the page's scan tasks in the queue and serves the website.
+  motion, scan streaming, safety checks and the task queue with its ledger and session lock. `ftwebd` links it in full. `ftwebd`, its web server, runs the page's scan tasks in the queue and serves the website.
 - `quixote/` — the client side: the web page (`quixote/www/`), engine (`quixote/engine/`),
   libft compiled to wasm, which does the image work in the browser.
 - `tools/spti_logger/` — the DeviceIoControl tracer used to observe the protocol.

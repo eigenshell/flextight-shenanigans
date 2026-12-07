@@ -78,7 +78,7 @@ its library.
 ## Debian
 
 The Linux scanner box (Debian 13, Adaptec 2940AU; the scanner is
-`/dev/sg1`). ft talks SG_IO there (`ft/README.md`: Linux).
+`/dev/sg1`). ftwebd talks SG_IO there (`ftio/io_scsi_posix.c`).
 
 ```
 apt install build-essential pkg-config git libjpeg-dev liblcms2-dev \

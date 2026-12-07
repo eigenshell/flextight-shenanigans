@@ -199,8 +199,6 @@ jobs:
       - uses: https://github.com/actions/checkout@v7
       - name: libft tests
         run: make -C libft test
-      - name: ftio and ft tests
-        run: make -C ft test
       - name: Sancho tests
         run: make -C sancho test
       - name: Sancho's Linux platform tests
