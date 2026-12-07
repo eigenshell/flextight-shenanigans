@@ -77,7 +77,9 @@ function endTheDataStreamAsTheServerEndedItsTask(j) {
     if (why) SD.stop(td, why);
     else SD.pullTheRestNow(td);
   } else if (j.srv === "done") SD.pullTheRestNow(td);
-  else if (td.state !== "done") SD.drop(td, why || "closed");
+  else if (td.state === "done") return;
+  else if (why) SD.endOnItsOwnSocketsLastWord(td, why);
+  else SD.drop(td, "closed");
 }
 async function done(j) {
   const s = cur,

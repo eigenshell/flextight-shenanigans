@@ -75,6 +75,7 @@ PREVIEW_IMAGE_LINES = 4795
 HOLD_UNDER_THE_SWEEP_TIMEOUT_S = 25
 GATE_MAX_S = 60
 REC_HEADER, REC_CAL, REC_FAUL, REC_IMAGE, REC_END = 1, 2, 3, 4, 5
+REC_ERROR = 6
 REC_PREFIX = "<BII"
 REC_PREFIX_BYTES = struct.calcsize(REC_PREFIX)
 
@@ -114,11 +115,15 @@ class Proxy:
         self.data_opened_at = []
         self.data_closed_with = []
         self.events_held = None
+        self.trace = []
         self.tasks = {}
         self.crops = []
         self.ls = socket.create_server(("127.0.0.1", 0))
         self.port = self.ls.getsockname()[1]
         threading.Thread(target=self.loop, daemon=True).start()
+
+    def note(self, what):
+        self.trace.append((time.time(), what))
 
     def loop(self):
         while True:
@@ -192,6 +197,11 @@ class Proxy:
                 while head.startswith("GET /api/tasks/events") and \
                         self.events_held and self.events_held():
                     time.sleep(0.02)
+                if head.startswith("GET /api/tasks/events") and \
+                        b"failed" in d:
+                    at = d.find(b"failed")
+                    self.note("events: " + d[max(0, at - 160):at + 80]
+                              .decode("latin-1").replace("\n", " "))
                 if n is not None and sent + len(d) >= n:
                     c.sendall(d[:n - sent])
                     break
@@ -275,11 +285,13 @@ class Proxy:
                         if line.startswith("WS open "):
                             self.heads.append(line)
                             self.data_opened_at.append((time.time(), line))
+                            self.note("data open: " + line)
                             shaper = self.ws_open(c, line)
                             if shaper is None:
                                 return drop()
                             with lock:
                                 cur["shaper"] = shaper
+                                cur["line"] = line
                         elif line.startswith("WS ack "):
                             self.heads.append(line)
                         u.sendall(raw)
@@ -307,12 +319,18 @@ class Proxy:
                     continue
                 op, payload, raw = f
                 if op == WS_CLOSE and len(payload) >= 2:
-                    self.data_closed_with.append(
-                        (time.time(), struct.unpack_from(">H", payload)[0]))
+                    code = struct.unpack_from(">H", payload)[0]
+                    self.data_closed_with.append((time.time(), code))
+                    self.note("data close %d" % code)
                 with lock:
                     shaper = cur["shaper"]
                 if op == WS_BINARY and shaper is not None:
                     t, i, k = struct.unpack_from(REC_PREFIX, payload)
+                    if t == REC_ERROR:
+                        self.note("data ERROR on %s: %s" % (
+                            cur.get("line", "?"),
+                            payload[REC_PREFIX_BYTES:REC_PREFIX_BYTES + k]
+                            .decode("latin-1")))
                     shaper.rec(t, i, payload[REC_PREFIX_BYTES:
                                              REC_PREFIX_BYTES + k])
                 else:
@@ -767,6 +785,7 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     out["dataOpenedAt"] = px.data_opened_at
     out["dataClosedWith"] = px.data_closed_with
     out["crops"] = px.crops
+    out["trace"] = px.trace
     return out, box, dl
 
 
@@ -2525,6 +2544,17 @@ def scanner_waits_per_scan(box):
 slowfolder = run_fixture("slowfolder", "slowfolder", alone=True)
 
 
+def order_of_the_failure(out, box):
+    trace = out.get("trace") or []
+    t0 = trace[0][0] if trace else 0
+    seen = ["%8.3f s  %s" % (t - t0, what) for t, what in trace]
+    log = (box / "ftwebd.out").read_text(errors="replace").splitlines()
+    told = [line for line in log
+            if re.search(r"data:|fail|fell behind|task", line)]
+    return ("\n--- the proxy saw, in order:\n" + "\n".join(seen[-40:]) +
+            "\n--- Sancho logged:\n" + "\n".join(told[-40:]))
+
+
 PAGE_FELL_BEHIND = ("crop 0: the page fell behind the scanner: this scan "
                     "failed. The scanner finishes its pass with the lines "
                     "dropped, then takes the next task")
@@ -2540,7 +2570,8 @@ def test_page_a_folder_slower_than_its_spool_stops_the_scan_and_says_why(
     assert all(out["sizes"][f] > 0 for f in out["files"])
     assert out["landed"] == [1], out["landed"]
     assert out["said"].endswith(
-        "frame 6: " + PAGE_FELL_BEHIND + ": nothing kept"), out["said"]
+        "frame 6: " + PAGE_FELL_BEHIND + ": nothing kept"), \
+        out["said"] + order_of_the_failure(out, box)
     assert out["retry"] == [6], out["retry"]
     assert page_lag_failures(box) == [1000], page_lag_failures(box)
     waits = scanner_waits_per_scan(box)
