@@ -57,6 +57,7 @@
 #include "qx_flat.h"
 #include "qx_focus.h"
 #include "qx_frame_print.h"
+#include "qx_frames.h"
 #include "qx_job_text.h"
 #include "qx_keymap.h"
 #include "qx_library.h"
@@ -70,6 +71,7 @@
 #include "qx_scan.h"
 #include "qx_scan_record.h"
 #include "qx_spool.h"
+#include "qx_stream.h"
 #include "qx_texts.h"
 #include "qx_view.h"
 #include "qx_words.h"
@@ -78,19 +80,10 @@
 #error "the page and the .cal take the engine's bytes as little-endian"
 #endif
 
-#define FRAME_MIN_ALONG_MM 3.0
-#define FRAME_MIN_ACROSS_MM (FT_FOCUS_BAND_MIN_WIDTH_MM + 1.0)
-#define TOUCH_TOLERANCE_MM 1e-6
-
 #define MM_PER_INCH 25.4
 #define DNG_SAMPLE_FULL_SCALE 65535.0f
 #define RAW_BYTES_PER_PIXEL 6
-#define PLANNER_DEFAULT_PPI 2000
-#define PAGE_PLANS_EVERY_FRAME_AT_STRIP_PPI true
-#define TAKEN_FRAME_INDEX 0
-#define MATCH_MIN_AREA_FRACTION 0.5
 #define MIN_CUT_SIDE_PIXELS 8
-#define SAME_WINDOW_MM 6e-4
 
 typedef struct balance_key {
   const ft_emulsion* emulsion;
@@ -140,35 +133,17 @@ typedef struct {
   uint32_t dng_ppi;
 } strip_proxy;
 
-typedef enum { NO_STREAM, STREAM_OPEN, STREAM_ENDED } stream_state;
-
 struct ftw {
   ft_lens lens;
   ft_dmax_table measured_dmax;
-  ft_job base_job;
-  int has_base_job;
-  ft_job planned_job;
-  int has_planned_job;
+  qx_frames frames;
   qx_print print;
   int preview_frame_count;
   preview_frame preview_frames[FT_MAX_FRAMES_PER_STRIP];
   qx_flat live_bar_flat;
-  stream_state stream;
-  int stream_pixels_per_line;
-  int detector_frames_taken;
-  ft_axes stream_axes;
-  qx_flat stream_flat;
-  int stream_has_noise_profile;
-  double stream_noise_profile[6];
-  float* last_two_flat_lines;
-  long stream_raw_lines_in;
-  float* stream_rows;
-  long stream_row_count, stream_row_capacity;
-  ft_stream_detector stream_detector;
-  int has_grid_frame;
+  qx_stream stream;
   long strip_balance_rows;
   balance_key strip_balance_measured_for;
-  uint32_t film_base_generation;
   ft_print_roll strip_roll;
   ft_print_frame strip_frame;
   strip_proxy proxy;
@@ -181,14 +156,9 @@ struct ftw {
   char err[sizeof(((ft_err*)0)->message)];
 };
 
-static const char* const* const TYPES = ft_frame_type_words;
-
 static void stream_free(ftw* w);
 static void proxy_free(strip_proxy* p);
 static int status_or_fail(ftw* w, int32_t status, const ft_err* error);
-static int recut_stream_frame(ftw* w, int frame, ft_err* e);
-static void replan_with_the_plans_sizes(ftw* w);
-static void keep_only_the_base(ft_job* j);
 static int recut_edited(ftw* w, int frame, ft_err* e);
 static void drop_preview_frame(ftw* w, int frame);
 static int refuse_open_preview(ftw* w);
@@ -450,794 +420,133 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   return outf(w, "%s", text);
 }
 
-static int job_parse(ftw* w, const char* text, size_t n, ft_job* to) {
-  static ft_job j;
-  ft_err e;
-  if(ft_parse_job(&j, text, n, &e)) return fail_e(w, &e);
-  *to = j;
-  return 0;
-}
-
 int ftw_job_load(ftw* w, const char* text, size_t n) {
-  if(job_parse(w, text, n, &w->base_job)) return -1;
-  keep_only_the_base(&w->base_job);
-  w->film_base_generation++;
+  ft_err error = {""};
+  if(qx_frames_load(&w->frames, text, n, &error)) return fail_e(w, &error);
   stream_free(w);
-  w->has_base_job = 1;
-  w->has_planned_job = 0;
   return 0;
 }
 
 int ftw_plan_load(ftw* w, const char* text, size_t n) {
-  if(job_parse(w, text, n, &w->planned_job)) return -1;
-  w->has_planned_job = 1;
+  ft_err error = {""};
+  return status_or_fail(w, qx_frames_load_plan(&w->frames, text, n, &error),
+                        &error);
+}
+
+static void drop_previews_not_in_the_job(ftw* w) {
+  for(int k = w->preview_frame_count - 1; k >= 0; k--)
+    if(qx_frames_find_slot_or_minus1(&w->frames.base,
+                                     (int)w->preview_frames[k].frame) < 0)
+      drop_preview_frame(w, (int)w->preview_frames[k].frame);
+}
+
+static int previews_follow_the_edit(ftw* w, const qx_frames_edit* edit) {
+  ft_err error = {""};
+  for(int32_t i = 0; i < edit->dropped_count; i++)
+    drop_preview_frame(w, edit->dropped[i]);
+  if(edit->drops_every_preview_not_in_the_job) drop_previews_not_in_the_job(w);
+  for(int32_t i = 0; i < edit->recut_count; i++)
+    if(recut_edited(w, edit->recut[i], &error)) return fail_e(w, &error);
   return 0;
 }
 
-static const ft_job* planned_else_base_job(const ftw* w) {
-  return w->has_planned_job ? &w->planned_job
-         : w->has_base_job  ? &w->base_job
-                            : NULL;
-}
-
-static long preview_x(const char* t, size_t n) {
-  return qx_meta_whole_number_or_minus1(t, n, "x");
-}
-
-static void preview_axes_of(const char* preview_txt, size_t n, ft_axes* ax) {
-  long x = preview_x(preview_txt, n);
-  ft_get_preview_axes(ft_find_preview("standard"),
-                      x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, ax);
-}
-
-static double round_to_job_text_grid_mm(double mm) {
-  return round(mm * 1000) / 1000;
-}
-
-static void preview_box_to_holder_mm(const ft_axes* ax, const double* box,
-                                     ft_job_frame* f) {
-  double along = round_to_job_text_grid_mm(ax->line_0_centre_along_mm +
-                                           box[0] * ax->mm_per_line);
-  double across = round_to_job_text_grid_mm(ax->pixel_0_centre_across_mm +
-                                            box[1] * ax->mm_per_pixel);
-  f->along_start_mm = along;
-  f->across_start_mm = across;
-  f->along_length_mm =
-    round_to_job_text_grid_mm(along + box[2] * ax->mm_per_line) - along;
-  f->across_width_mm =
-    round_to_job_text_grid_mm(across + box[3] * ax->mm_per_pixel) - across;
-}
-
-static double preview_along_to_holder_mm(const ft_axes* ax, double x) {
-  return ax->line_0_centre_along_mm + x * ax->mm_per_line;
-}
-
-static int find_frame_slot_or_minus1(const ft_job* j, int frame) {
-  int i;
-  for(i = 0; i < (int)j->frame_count && (int)j->frames[i].number != frame; i++);
-  return i < (int)j->frame_count ? i : -1;
-}
-
-static void sort_frames_into_strip_order(ft_job* j) {
-  uint32_t i;
-  for(i = 1; i < j->frame_count; i++) {
-    ft_job_frame f = j->frames[i];
-    uint32_t k = i;
-    while(k > 0 && (j->frames[k - 1].along_start_mm > f.along_start_mm ||
-                    (j->frames[k - 1].along_start_mm == f.along_start_mm &&
-                     j->frames[k - 1].number > f.number))) {
-      j->frames[k] = j->frames[k - 1];
-      k--;
-    }
-    j->frames[k] = f;
-  }
-}
-
-static bool ranges_overlap(double a0, double a1, double b0, double b1) {
-  double low = a0 > b0 ? a0 : b0;
-  double high = a1 < b1 ? a1 : b1;
-  return high - low > TOUCH_TOLERANCE_MM;
-}
-
-static bool frames_overlap(const ft_job_frame* a, const ft_job_frame* b) {
-  return ranges_overlap(
-           a->along_start_mm, a->along_start_mm + a->along_length_mm,
-           b->along_start_mm, b->along_start_mm + b->along_length_mm) &&
-         ranges_overlap(
-           a->across_start_mm, a->across_start_mm + a->across_width_mm,
-           b->across_start_mm, b->across_start_mm + b->across_width_mm);
-}
-
-static double overlap_area_mm2(const ft_job_frame* a, const ft_job_frame* b) {
-  double along_low = a->along_start_mm > b->along_start_mm ? a->along_start_mm
-                                                           : b->along_start_mm;
-  double along_high = a->along_start_mm + a->along_length_mm <
-                          b->along_start_mm + b->along_length_mm
-                        ? a->along_start_mm + a->along_length_mm
-                        : b->along_start_mm + b->along_length_mm;
-  double across_low = a->across_start_mm > b->across_start_mm
-                        ? a->across_start_mm
-                        : b->across_start_mm;
-  double across_high = a->across_start_mm + a->across_width_mm <
-                           b->across_start_mm + b->across_width_mm
-                         ? a->across_start_mm + a->across_width_mm
-                         : b->across_start_mm + b->across_width_mm;
-  if(along_high - along_low <= 0 || across_high - across_low <= 0) return 0;
-  return (along_high - along_low) * (across_high - across_low);
-}
-
-static double median_sorting_in_place(double* values, int n) {
-  int i;
-  for(i = 1; i < n; i++) {
-    double v = values[i];
-    int k = i;
-    while(k > 0 && values[k - 1] > v) {
-      values[k] = values[k - 1];
-      k--;
-    }
-    values[k] = v;
-  }
-  return n % 2 == 1 ? values[n / 2] : 0.5 * (values[n / 2 - 1] + values[n / 2]);
-}
-
-static void clear_frame_plan_fields(ft_job_frame* f) {
-  f->share_group_or_0 = 0;
-  f->share_long_side_pixels_or_0 = 0;
-}
-
-static void keep_only_the_base(ft_job* j) {
-  uint32_t index;
-  j->share_long_side_pixels_or_0 = 0;
-  for(index = 0; index < j->frame_count; index++) {
-    clear_frame_plan_fields(&j->frames[index]);
-  }
-}
-
-static void copy_base_job_in_strip_order(const ftw* w, ft_job* j) {
-  *j = w->base_job;
-  sort_frames_into_strip_order(j);
-}
-
-typedef enum frame_fit { FIT_OK, FIT_TOO_SMALL, FIT_OVERLAP } frame_fit;
-
-static int check_frame_fits(ftw* w, const ft_job* j, int slot, int skip_slot_a,
-                            int skip_slot_b,
-                            int number_or_minus1_for_new_frame) {
-  const ft_job_frame* f = &j->frames[slot];
-  char where[32], message[140];
-  frame_fit fit = FIT_OK;
-  int i, other = -1;
-  if(number_or_minus1_for_new_frame > 0) {
-    snprintf(where, sizeof where, "frame %d", number_or_minus1_for_new_frame);
-  } else {
-    snprintf(where, sizeof where, "the new frame");
-  }
-  if(!(f->along_length_mm >= FRAME_MIN_ALONG_MM) ||
-     !(f->across_width_mm >= FRAME_MIN_ACROSS_MM)) {
-    fit = FIT_TOO_SMALL;
-  }
-  for(i = 0; fit == FIT_OK && i < (int)j->frame_count; i++) {
-    if(i == slot || i == skip_slot_a || i == skip_slot_b) continue;
-    if(frames_overlap(f, &j->frames[i])) {
-      fit = FIT_OVERLAP;
-      other = i;
-    }
-  }
-  switch(fit) {
-    case FIT_OK:
-      return 0;
-    case FIT_TOO_SMALL:
-      snprintf(message, sizeof message,
-               "%s: %.1f x %.1f mm is under the minimum (%.0f x %.0f mm)",
-               where, f->along_length_mm, f->across_width_mm,
-               FRAME_MIN_ALONG_MM, FRAME_MIN_ACROSS_MM);
-      return fail(w, message);
-    case FIT_OVERLAP:
-      snprintf(message, sizeof message, "%s: it overlaps frame %d", where,
-               (int)j->frames[other].number);
-      return fail(w, message);
-  }
-  return 0;
-}
-
-static bool frame_edit_fields_same(const ft_job_frame* a,
-                                   const ft_job_frame* b) {
-  return a->type == b->type &&
-         a->is_included == b->is_included &&
-         a->along_start_mm == b->along_start_mm &&
-         a->across_start_mm == b->across_start_mm &&
-         a->along_length_mm == b->along_length_mm &&
-         a->across_width_mm == b->across_width_mm;
-}
-
-static void give_nearest_frames_ppi_and_bin(const ftw* w, ft_job_frame* f) {
-  double at = f->along_start_mm + f->along_length_mm / 2, best = HUGE_VAL;
-  int i, nearest = -1;
-  for(i = 0; i < (int)w->base_job.frame_count; i++) {
-    const ft_job_frame* other = &w->base_job.frames[i];
-    double centre = other->along_start_mm + other->along_length_mm / 2;
-    double distance = fabs(centre - at);
-    if(distance < best) {
-      best = distance;
-      nearest = i;
-    }
-  }
-  if(nearest >= 0) {
-    f->output_ppi = w->base_job.frames[nearest].output_ppi;
-    f->bin_or_0_fastest = w->base_job.frames[nearest].bin_or_0_fastest;
-  } else {
-    f->output_ppi = PLANNER_DEFAULT_PPI;
-    f->bin_or_0_fastest = 0;
-  }
-}
-
-static int out_job_text_as_json_string(ftw* w, const char* text) {
-  int rc = outf(w, "\"");
-  for(; *text && rc == 0; text++) {
-    switch(*text) {
-      case '"':
-      case '\\':
-        rc = outf(w, "\\%c", *text);
-        break;
-      case '\n':
-        rc = outf(w, "\\n");
-        break;
-      default:
-        rc = outf(w, "%c", *text);
-        break;
-    }
-  }
-  return rc ? rc : outf(w, "\"");
-}
-
-static int out_edit_result(ftw* w, const int* numbers, int count,
-                           const char* extra_keys_each_with_comma) {
-  size_t length = ft_format_job(&w->base_job, NULL, 0);
-  char* text;
-  int i, rc;
-  if(length == FT_JOB_FIELD_OUT_OF_RANGE)
-    return fail(w, "the job is out of range");
-  text = malloc(length + 1);
-  if(!text) return fail(w, "out of memory");
-  ft_format_job(&w->base_job, text, length + 1);
-  qx_out_clear(&w->out);
-  rc = outf(w, "{\"n\":[");
-  for(i = 0; !rc && i < count; i++) {
-    rc = outf(w, "%s%d", i ? "," : "", numbers[i]);
-  }
-  rc = rc ? rc : outf(w, "],%s\"text\":", extra_keys_each_with_comma);
-  rc = rc ? rc : out_job_text_as_json_string(w, text);
-  rc = rc ? rc : outf(w, "}");
-  free(text);
-  return rc ? -1 : 0;
-}
-
-static int op_out(ftw* w, const int* numbers, int count) {
-  return out_edit_result(w, numbers, count, "");
-}
-
-static int frame_json(ftw* w, const ft_job_frame* f, const ft_job* plan_or_null,
-                      const ft_axes* preview_axes, int first) {
-  const ft_job_frame* planned_frame = NULL;
-  double px = 0, dof = 0;
-  int g;
-  for(g = 0; plan_or_null && g < (int)plan_or_null->frame_count; g++)
-    if(plan_or_null->frames[g].number == f->number)
-      planned_frame = &plan_or_null->frames[g];
-  if(planned_frame &&
-     planned_frame->is_included &&
-     plan_or_null->share_long_side_pixels_or_0 > 0)
-    px = ft_get_frame_share_pixels(plan_or_null, planned_frame);
-  if(px > 0)
-    dof = ft_estimate_depth_of_field95_steps(
-      &w->lens, planned_frame->output_ppi * ft_get_frame_bin(planned_frame),
-      ft_get_frame_bin(planned_frame));
-  return outf(w,
-              "%s{\"n\":%d,\"type\":\"%s\",\"low\":%s,"
-              "\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,"
-              "\"px\":%g,\"ppi\":%g,\"group\":%d,\"done\":%s,"
-              "\"dof\":%.0f}",
-              first ? "" : ",", f->number,
-              (unsigned)f->type < FT_FRAME_TYPE_COUNT ? TYPES[f->type] : "full",
-              f->is_detection_unsure ? "true" : "false",
-              (f->along_start_mm - preview_axes->line_0_centre_along_mm) /
-                preview_axes->mm_per_line,
-              (f->across_start_mm - preview_axes->pixel_0_centre_across_mm) /
-                preview_axes->mm_per_pixel,
-              f->along_length_mm / preview_axes->mm_per_line,
-              f->across_width_mm / preview_axes->mm_per_pixel, px,
-              px > 0 ? planned_frame->output_ppi : 0,
-              px > 0 ? planned_frame->share_group_or_0 : 0,
-              px > 0 && planned_frame->was_scanned ? "true" : "false",
-              isfinite(dof) ? dof : 0);
+static int reply_with_the_edit(ftw* w, int32_t status, const ft_err* error,
+                               const qx_frames_edit* edit) {
+  ft_err reply_error = {""};
+  if(status < 0) return fail_e(w, error);
+  if(previews_follow_the_edit(w, edit)) return -1;
+  return status_or_fail(
+    w, qx_frames_edit_json(&w->frames, edit, &w->out, &reply_error),
+    &reply_error);
 }
 
 int ftw_job_json(ftw* w, const char* preview_txt, size_t n) {
-  const ft_job *j = &w->base_job,
-               *p = w->has_planned_job ? &w->planned_job : NULL;
-  const ft_preview* pm = ft_find_preview("standard");
-  long x = preview_x(preview_txt, n);
-  int i, g, rc, groups[FT_MAX_FRAMES_PER_STRIP], ng = 0;
-  ft_axes ax;
-  if(!w->has_base_job) return fail(w, "no strip.job");
-  ft_get_preview_axes(pm, x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, &ax);
-  for(i = 0; p && p->share_long_side_pixels_or_0 > 0 && i < (int)p->frame_count;
-      i++) {
-    if(!p->frames[i].is_included) continue;
-    for(g = 0; g < ng && groups[g] != p->frames[i].share_group_or_0; g++);
-    if(g == ng) groups[ng++] = p->frames[i].share_group_or_0;
-  }
-  qx_out_clear(&w->out);
-  rc = outf(w, "{\"film\":\"%s\",\"holder\":",
-            j->film == FT_FILM_SLIDE ? "slide" : "neg");
-  rc = rc ? rc : out_json_string(w, j->holder_type);
-  rc = rc ? rc : outf(w, ",\"windows\":%d,\"frames\":[", ng);
-  for(i = 0; !rc && i < (int)j->frame_count; i++)
-    rc = frame_json(w, &j->frames[i], p, &ax, i == 0);
-  return rc ? rc : outf(w, "]}");
+  ft_err error = {""};
+  return status_or_fail(
+    w,
+    qx_frames_job_json(&w->frames, &w->lens, preview_txt, n, &w->out, &error),
+    &error);
 }
 
 int ftw_frame_box(ftw* w, int frame, const double* box, const char* preview_txt,
                   size_t n) {
-  static ft_job j;
-  long x = preview_x(preview_txt, n);
-  ft_axes ax;
-  ft_err e;
-  size_t len;
-  int i;
-  if(!w->has_base_job) return fail(w, "no strip.job");
-  for(i = 0; i < (int)w->base_job.frame_count &&
-             (int)w->base_job.frames[i].number != frame;
-      i++);
-  if(i == (int)w->base_job.frame_count) {
-    snprintf(w->err, sizeof w->err, "frame %d is not in the job", frame);
-    return -1;
-  }
-  ft_get_preview_axes(ft_find_preview("standard"),
-                      x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, &ax);
-  copy_base_job_in_strip_order(w, &j);
-  i = find_frame_slot_or_minus1(&j, frame);
-  j.frames[i].along_start_mm =
-    ax.line_0_centre_along_mm + box[0] * ax.mm_per_line;
-  j.frames[i].across_start_mm =
-    ax.pixel_0_centre_across_mm + box[1] * ax.mm_per_pixel;
-  j.frames[i].along_length_mm = box[2] * ax.mm_per_line;
-  j.frames[i].across_width_mm = box[3] * ax.mm_per_pixel;
-  j.frames[i].was_scanned = false;
-  sort_frames_into_strip_order(&j);
-  if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
-  w->base_job = j;
-  replan_with_the_plans_sizes(w);
-  if(recut_stream_frame(w, frame, &e)) return fail_e(w, &e);
-  len = ft_format_job(&j, NULL, 0);
-  qx_out_clear(&w->out);
-  if(out_room(w, len)) return fail(w, "out of memory");
-  ft_format_job(&j, (char*)w->out.bytes, len + 1);
-  qx_out_set_length(&w->out, len);
-  return 0;
+  static qx_frames_edit edit;
+  ft_err error = {""};
+  if(qx_frames_move_box(&w->frames, &w->lens, frame, box, preview_txt, n, &edit,
+                        &error))
+    return fail_e(w, &error);
+  if(previews_follow_the_edit(w, &edit)) return -1;
+  return status_or_fail(w, qx_frames_job_text(&w->frames.base, &w->out, &error),
+                        &error);
 }
 
 int ftw_frames_set(ftw* w, const char* text, size_t n) {
-  static ft_job before, snapshot, j;
-  static int changed[FT_MAX_FRAMES_PER_STRIP];
-  ft_err e;
-  int i, k, count = 0;
-  if(!w->has_base_job) return fail(w, "no strip.job");
+  static qx_frames_edit edit;
+  ft_err error = {""};
   if(refuse_open_preview(w)) return -1;
-  if(ft_parse_job(&snapshot, text, n, &e)) return fail_e(w, &e);
-  before = w->base_job;
-  copy_base_job_in_strip_order(w, &j);
-  j.frame_count = snapshot.frame_count;
-  keep_only_the_base(&snapshot);
-  for(i = 0; i < (int)snapshot.frame_count; i++)
-    j.frames[i] = snapshot.frames[i];
-  if(snapshot.next_frame_number > j.next_frame_number)
-    j.next_frame_number = snapshot.next_frame_number;
-  sort_frames_into_strip_order(&j);
-  if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
-  w->base_job = j;
-  replan_with_the_plans_sizes(w);
-  for(i = 0; i < (int)j.frame_count; i++) {
-    int at = find_frame_slot_or_minus1(&before, (int)j.frames[i].number);
-    if(at < 0 || !frame_edit_fields_same(&before.frames[at], &j.frames[i])) {
-      changed[count++] = (int)j.frames[i].number;
-    }
-  }
-  for(k = 0; k < (int)before.frame_count; k++) {
-    if(find_frame_slot_or_minus1(&j, (int)before.frames[k].number) < 0) {
-      drop_preview_frame(w, (int)before.frames[k].number);
-    }
-  }
-  for(i = 0; i < count; i++) {
-    if(recut_edited(w, changed[i], &e)) return fail_e(w, &e);
-  }
-  return op_out(w, changed, count);
+  return reply_with_the_edit(
+    w, qx_frames_set(&w->frames, &w->lens, text, n, &edit, &error), &error,
+    &edit);
 }
 
 int ftw_frame_add(ftw* w, const double* box, const char* preview_txt,
                   size_t n) {
-  static ft_job j;
-  ft_job_frame added;
-  ft_axes ax;
-  ft_err e;
-  int made;
-  if(!w->has_base_job) return fail(w, "no strip.job");
+  static qx_frames_edit edit;
+  ft_err error = {""};
   if(refuse_open_preview(w)) return -1;
-  if(w->base_job.frame_count >= FT_MAX_FRAMES_PER_STRIP) {
-    return fail(w, "no room for another frame (64 at most)");
-  }
-  preview_axes_of(preview_txt, n, &ax);
-  memset(&added, 0, sizeof added);
-  preview_box_to_holder_mm(&ax, box, &added);
-  added.type = FT_FRAME_USER_EDITED;
-  added.is_included = true;
-  added.tilt_degrees = 0;
-  added.is_detection_unsure = false;
-  give_nearest_frames_ppi_and_bin(w, &added);
-  made = (int)w->base_job.next_frame_number;
-  added.number = (uint32_t)made;
-  copy_base_job_in_strip_order(w, &j);
-  j.frames[j.frame_count++] = added;
-  sort_frames_into_strip_order(&j);
-  if(check_frame_fits(w, &j, find_frame_slot_or_minus1(&j, made), -1, -1, -1))
-    return -1;
-  if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
-  j.next_frame_number++;
-  w->base_job = j;
-  replan_with_the_plans_sizes(w);
-  if(recut_edited(w, made, &e)) return fail_e(w, &e);
-  return op_out(w, &made, 1);
+  return reply_with_the_edit(
+    w, qx_frames_add(&w->frames, &w->lens, box, preview_txt, n, &edit, &error),
+    &error, &edit);
 }
 
 int ftw_frame_split(ftw* w, int frame, double at, const char* preview_txt,
                     size_t n) {
-  static ft_job j;
-  ft_axes ax;
-  ft_err e;
-  double start_mm, at_mm, end_mm;
-  int i, made, numbers[2];
-  if(!w->has_base_job) return fail(w, "no strip.job");
+  static qx_frames_edit edit;
+  ft_err error = {""};
   if(refuse_open_preview(w)) return -1;
-  i = find_frame_slot_or_minus1(&w->base_job, frame);
-  if(i < 0) {
-    char message[64];
-    snprintf(message, sizeof message, "frame %d is not in the job", frame);
-    return fail(w, message);
-  }
-  if(w->base_job.frame_count >= FT_MAX_FRAMES_PER_STRIP) {
-    return fail(w, "no room for another frame (64 at most)");
-  }
-  preview_axes_of(preview_txt, n, &ax);
-  start_mm = round_to_job_text_grid_mm(w->base_job.frames[i].along_start_mm);
-  at_mm = round_to_job_text_grid_mm(preview_along_to_holder_mm(&ax, at));
-  end_mm = round_to_job_text_grid_mm(w->base_job.frames[i].along_start_mm +
-                                     w->base_job.frames[i].along_length_mm);
-  if(!(at_mm - start_mm >= FRAME_MIN_ALONG_MM) ||
-     !(end_mm - at_mm >= FRAME_MIN_ALONG_MM)) {
-    char message[96];
-    snprintf(message, sizeof message,
-             "frame %d: the split leaves a part under %.0f mm along", frame,
-             FRAME_MIN_ALONG_MM);
-    return fail(w, message);
-  }
-  copy_base_job_in_strip_order(w, &j);
-  i = find_frame_slot_or_minus1(&j, frame);
-  made = (int)j.next_frame_number;
-  {
-    ft_job_frame right_part = j.frames[i];
-    right_part.number = (uint32_t)made;
-    right_part.along_start_mm = at_mm;
-    right_part.along_length_mm = end_mm - at_mm;
-    right_part.type = FT_FRAME_USER_EDITED;
-    right_part.is_detection_unsure = false;
-    right_part.is_included = true;
-    right_part.was_scanned = false;
-    j.frames[i].along_start_mm = start_mm;
-    j.frames[i].along_length_mm = at_mm - start_mm;
-    j.frames[i].type = FT_FRAME_USER_EDITED;
-    j.frames[i].is_detection_unsure = false;
-    j.frames[i].is_included = true;
-    j.frames[i].was_scanned = false;
-    j.frames[j.frame_count++] = right_part;
-  }
-  sort_frames_into_strip_order(&j);
-  if(check_frame_fits(w, &j, find_frame_slot_or_minus1(&j, frame), -1, -1,
-                      frame))
-    return -1;
-  if(check_frame_fits(w, &j, find_frame_slot_or_minus1(&j, made), -1, -1, made))
-    return -1;
-  if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
-  j.next_frame_number++;
-  w->base_job = j;
-  replan_with_the_plans_sizes(w);
-  if(recut_edited(w, frame, &e) || recut_edited(w, made, &e)) {
-    return fail_e(w, &e);
-  }
-  numbers[0] = frame;
-  numbers[1] = made;
-  return op_out(w, numbers, 2);
+  return reply_with_the_edit(w,
+                             qx_frames_split(&w->frames, &w->lens, frame, at,
+                                             preview_txt, n, &edit, &error),
+                             &error, &edit);
 }
 
 int ftw_frame_merge(ftw* w, int frame, const char* unused_preview_txt,
                     size_t unused_preview_txt_length) {
-  static ft_job j;
-  ft_err e;
-  int i, next, made, retired, k;
+  static qx_frames_edit edit;
+  ft_err error = {""};
   (void)unused_preview_txt;
   (void)unused_preview_txt_length;
-  if(!w->has_base_job) return fail(w, "no strip.job");
   if(refuse_open_preview(w)) return -1;
-  i = find_frame_slot_or_minus1(&w->base_job, frame);
-  if(i < 0) {
-    char message[64];
-    snprintf(message, sizeof message, "frame %d is not in the job", frame);
-    return fail(w, message);
-  }
-  copy_base_job_in_strip_order(w, &j);
-  i = find_frame_slot_or_minus1(&j, frame);
-  next = i + 1;
-  if(next >= (int)j.frame_count) {
-    char message[96];
-    snprintf(message, sizeof message,
-             "frame %d is the last frame in strip order: nothing to merge it "
-             "with",
-             frame);
-    return fail(w, message);
-  }
-  made = (int)j.frames[i].number < (int)j.frames[next].number
-           ? (int)j.frames[i].number
-           : (int)j.frames[next].number;
-  retired = made == (int)j.frames[i].number ? (int)j.frames[next].number
-                                            : (int)j.frames[i].number;
-  {
-    ft_job_frame unioned = j.frames[i];
-    const ft_job_frame* other = &j.frames[next];
-    double start = j.frames[i].along_start_mm;
-    double end = start + j.frames[i].along_length_mm;
-    double across = j.frames[i].across_start_mm;
-    double across_end = across + j.frames[i].across_width_mm;
-    if(other->along_start_mm < start) start = other->along_start_mm;
-    if(other->along_start_mm + other->along_length_mm > end) {
-      end = other->along_start_mm + other->along_length_mm;
-    }
-    if(other->across_start_mm < across) across = other->across_start_mm;
-    if(other->across_start_mm + other->across_width_mm > across_end) {
-      across_end = other->across_start_mm + other->across_width_mm;
-    }
-    start = round_to_job_text_grid_mm(start);
-    end = round_to_job_text_grid_mm(end);
-    across = round_to_job_text_grid_mm(across);
-    across_end = round_to_job_text_grid_mm(across_end);
-    unioned.number = (uint32_t)made;
-    unioned.along_start_mm = start;
-    unioned.along_length_mm = end - start;
-    unioned.across_start_mm = across;
-    unioned.across_width_mm = across_end - across;
-    unioned.type = FT_FRAME_USER_EDITED;
-    unioned.is_detection_unsure = false;
-    unioned.is_included = true;
-    unioned.was_scanned = false;
-    for(k = next; k + 1 < (int)j.frame_count; k++) {
-      j.frames[k] = j.frames[k + 1];
-    }
-    j.frame_count--;
-    for(k = i; k + 1 < (int)j.frame_count; k++) j.frames[k] = j.frames[k + 1];
-    j.frame_count--;
-    j.frames[j.frame_count++] = unioned;
-  }
-  sort_frames_into_strip_order(&j);
-  if(check_frame_fits(w, &j, find_frame_slot_or_minus1(&j, made), -1, -1, made))
-    return -1;
-  if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
-  w->base_job = j;
-  replan_with_the_plans_sizes(w);
-  if(recut_edited(w, made, &e)) return fail_e(w, &e);
-  drop_preview_frame(w, retired);
-  return op_out(w, &made, 1);
+  return reply_with_the_edit(
+    w, qx_frames_merge(&w->frames, &w->lens, frame, &edit, &error), &error,
+    &edit);
 }
 
 int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
                         const char* unused_preview_txt,
                         size_t unused_preview_txt_length) {
-  static ft_job old, j;
-  static ft_job_frame detected[FT_MAX_FRAMES_PER_STRIP],
-    user[FT_MAX_FRAMES_PER_STRIP];
-  static ft_job_frame installed[FT_MAX_FRAMES_PER_STRIP];
-  static double along_shift[FT_MAX_FRAMES_PER_STRIP],
-    across_shift[FT_MAX_FRAMES_PER_STRIP];
-  static int numbers[FT_MAX_FRAMES_PER_STRIP];
-  ft_err e;
-  const ft_holder* h;
-  int i, k, detected_count = 0, user_count = 0, installed_count = 0;
-  int shifts = 0, next_number, has_shift = 0;
-  double median_along = 0, median_across = 0;
-  char shift[80];
+  static qx_frames_edit edit;
+  ft_err error = {""};
   (void)unused_preview_txt;
   (void)unused_preview_txt_length;
-  if(!w->has_base_job) return fail(w, "no strip.job");
   if(refuse_open_preview(w)) return -1;
-  if(ft_parse_job(&old, old_text, n, &e)) return fail_e(w, &e);
-  h = ft_find_holder(w->base_job.holder_type);
-  if(!h) return fail(w, "unknown holder");
-  for(i = 0; i < (int)old.frame_count; i++) {
-    if(old.frames[i].type == FT_FRAME_USER_EDITED) {
-      user[user_count++] = old.frames[i];
-    } else {
-      detected[detected_count++] = old.frames[i];
-    }
-  }
-  next_number = (int)old.next_frame_number > (int)w->base_job.next_frame_number
-                  ? (int)old.next_frame_number
-                  : (int)w->base_job.next_frame_number;
-  for(i = 0; i < (int)w->base_job.frame_count; i++) {
-    ft_job_frame f = w->base_job.frames[i];
-    double best = 0;
-    int at = -1;
-    for(k = 0; k < detected_count; k++) {
-      double area;
-      if((int)detected[k].number == TAKEN_FRAME_INDEX) continue;
-      area = overlap_area_mm2(&f, &detected[k]);
-      if(area > best) {
-        best = area;
-        at = k;
-      }
-    }
-    if(at >= 0 &&
-       best > MATCH_MIN_AREA_FRACTION * f.along_length_mm * f.across_width_mm) {
-      f.number = detected[at].number;
-      along_shift[shifts] = f.along_start_mm - detected[at].along_start_mm;
-      across_shift[shifts] = f.across_start_mm - detected[at].across_start_mm;
-      shifts++;
-      detected[at].number = TAKEN_FRAME_INDEX;
-    } else {
-      f.number = (uint32_t)next_number++;
-    }
-    installed[installed_count++] = f;
-  }
-  if(shifts > 0) {
-    median_along = median_sorting_in_place(along_shift, shifts);
-    median_across = median_sorting_in_place(across_shift, shifts);
-    has_shift = 1;
-  }
-  for(i = 0; i < user_count; i++) {
-    ft_job_frame f = user[i];
-    if(has_shift) {
-      f.along_start_mm += median_along;
-      f.across_start_mm += median_across;
-      if(f.along_start_mm < 0) f.along_start_mm = 0;
-      if(f.across_start_mm < 0) f.across_start_mm = 0;
-      if(f.along_start_mm + f.along_length_mm > h->crop_along_max_mm) {
-        f.along_start_mm = h->crop_along_max_mm - f.along_length_mm;
-      }
-      if(f.across_start_mm + f.across_width_mm > h->crop_across_max_mm) {
-        f.across_start_mm = h->crop_across_max_mm - f.across_width_mm;
-      }
-    }
-    clear_frame_plan_fields(&f);
-    numbers[i] = (int)f.number;
-    user[i] = f;
-  }
-  for(i = 0; i < installed_count;) {
-    int drop = 0;
-    for(k = 0; k < user_count && drop == 0; k++) {
-      drop = frames_overlap(&installed[i], &user[k]);
-    }
-    if(drop) {
-      for(k = i; k + 1 < installed_count; k++) installed[k] = installed[k + 1];
-      installed_count--;
-    } else {
-      i++;
-    }
-  }
-  if(installed_count + user_count > FT_MAX_FRAMES_PER_STRIP) {
-    return fail(w, "re-detect: more than 64 frames");
-  }
-  for(i = 0; i < user_count; i++) installed[installed_count++] = user[i];
-  copy_base_job_in_strip_order(w, &j);
-  j.frame_count = (uint32_t)installed_count;
-  for(i = 0; i < installed_count; i++) j.frames[i] = installed[i];
-  j.next_frame_number = (uint32_t)next_number;
-  sort_frames_into_strip_order(&j);
-  for(i = 0; i < user_count; i++) {
-    if(check_frame_fits(w, &j, find_frame_slot_or_minus1(&j, numbers[i]), -1,
-                        -1, numbers[i])) {
-      return -1;
-    }
-  }
-  if(ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
-  w->base_job = j;
-  replan_with_the_plans_sizes(w);
-  for(k = w->preview_frame_count - 1; k >= 0; k--) {
-    if(find_frame_slot_or_minus1(&j, (int)w->preview_frames[k].frame) < 0)
-      drop_preview_frame(w, (int)w->preview_frames[k].frame);
-  }
-  for(i = 0; i < installed_count; i++) {
-    if(recut_edited(w, (int)j.frames[i].number, &e)) return fail_e(w, &e);
-  }
-  if(has_shift) {
-    snprintf(shift, sizeof shift, "\"shift\":[%.4f,%.4f],", median_along,
-             median_across);
-  } else {
-    snprintf(shift, sizeof shift, "\"shift\":null,");
-  }
-  return out_edit_result(w, numbers, user_count, shift);
-}
-
-static int plan_with_speed_or_dmax(ftw* w, const double* px, const int* peek,
-                                   const int32_t* speed_over_dmax_or_null,
-                                   const int32_t* hdr_or_null, int n) {
-  static ft_job j;
-  const ft_holder* h;
-  ft_err e;
-  int ng, i;
-  if(!w->has_base_job) return fail(w, "no strip.job");
-  if(n != (int)w->base_job.frame_count)
-    return fail(w, "plan: one size per frame of the job");
-  j = w->base_job;
-  for(i = 0; i < n; i++) {
-    j.frames[i].has_focus_peek_before_window = peek && peek[i] != 0;
-    j.frames[i].prefers_speed_over_dmax =
-      speed_over_dmax_or_null && speed_over_dmax_or_null[i] != 0;
-    j.frames[i].wants_hdr = hdr_or_null && hdr_or_null[i] != 0;
-  }
-  h = ft_find_holder(j.holder_type);
-  if(!h) return fail(w, "plan: unknown holder");
-  ng = ft_plan_share_sizes(&j, px, j.every_frame_at_strip_ppi, &w->lens,
-                           h->crop_along_max_mm, &e);
-  if(ng < 0 || ft_validate_job(&j, &w->lens, &e)) return fail_e(w, &e);
-  w->planned_job = j;
-  w->has_planned_job = 1;
-  return ng;
+  return reply_with_the_edit(
+    w, qx_frames_redetect(&w->frames, &w->lens, old_text, n, &edit, &error),
+    &error, &edit);
 }
 
 int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
-  return plan_with_speed_or_dmax(w, px, peek, NULL, NULL, n);
-}
-
-static void replan_with_the_plans_sizes(ftw* w) {
-  static double px[FT_MAX_FRAMES_PER_STRIP];
-  static int peek[FT_MAX_FRAMES_PER_STRIP];
-  static int32_t speed_over_dmax[FT_MAX_FRAMES_PER_STRIP];
-  static int32_t hdr[FT_MAX_FRAMES_PER_STRIP];
-  char error_before[sizeof w->err];
-  const ft_job* plan = &w->planned_job;
-  bool is_any_planned = false;
-  int i, at;
-  if(!w->has_planned_job) return;
-  for(i = 0; i < (int)w->base_job.frame_count; i++) {
-    const ft_job_frame* f = NULL;
-    at = find_frame_slot_or_minus1(plan, (int)w->base_job.frames[i].number);
-    if(at >= 0) f = &plan->frames[at];
-    px[i] = f != NULL &&
-                f->is_included &&
-                f->share_group_or_0 > 0 &&
-                plan->share_long_side_pixels_or_0 > 0
-              ? ft_get_frame_share_pixels(plan, f)
-              : 0;
-    peek[i] = f != NULL && f->has_focus_peek_before_window;
-    speed_over_dmax[i] = f != NULL && f->prefers_speed_over_dmax;
-    hdr[i] = f != NULL && f->wants_hdr;
-    is_any_planned = is_any_planned || px[i] > 0;
-  }
-  memcpy(error_before, w->err, sizeof error_before);
-  if(!is_any_planned ||
-     plan_with_speed_or_dmax(w, px, peek, speed_over_dmax, hdr,
-                             (int)w->base_job.frame_count) < 0) {
-    w->has_planned_job = 0;
-  }
-  memcpy(w->err, error_before, sizeof error_before);
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_frames_plan(&w->frames, &w->lens, px, peek, NULL, NULL, n, &error),
+    &error);
 }
 
 int ftw_job_text(ftw* w) {
-  const ft_job* j = planned_else_base_job(w);
-  size_t n;
+  const ft_job* j = qx_frames_plan_else_base_or_null(&w->frames);
+  ft_err error = {""};
   if(!j) return fail(w, "no strip.job");
-  n = ft_format_job(j, NULL, 0);
-  qx_out_clear(&w->out);
-  if(out_room(w, n)) return fail(w, "out of memory");
-  ft_format_job(j, (char*)w->out.bytes, n + 1);
-  qx_out_set_length(&w->out, n);
-  return 0;
+  return status_or_fail(w, qx_frames_job_text(j, &w->out, &error), &error);
 }
 
 int ftw_print_load(ftw* w, const char* text, size_t n) {
@@ -1407,7 +716,7 @@ static int measure_frame_balance(ftw* w, const ft_job* j_or_null,
 
 static balance_key find_balance_key(const ftw* w) {
   balance_key key = {qx_print_stock_or_null(&w->print),
-                     w->film_base_generation};
+                     w->frames.film_base_generation};
   return key;
 }
 
@@ -1423,7 +732,7 @@ static int measure_preview_frame_balance_once(ftw* w, const ft_emulsion* em,
   balance_key key = find_balance_key(w);
   if(is_same_balance(p->balance_measured_for, key)) return 0;
   p->balance_measured_for = NO_BALANCE;
-  if(measure_frame_balance(w, &w->base_job, em, &p->stats_proxy,
+  if(measure_frame_balance(w, &w->frames.base, em, &p->stats_proxy,
                            &p->balance_roll, &p->balance_frame))
     return -1;
   p->balance_measured_for = key;
@@ -1437,7 +746,7 @@ static const ft_image* choose_preview_pixels(ftw* w, preview_frame* p,
   size_t count = (size_t)src->width * src->height * 3, scratch_bytes;
   ft_image reduced;
   void* scratch;
-  if(!w->stream_has_noise_profile || !(d.nr_sensor_sigmas > 0)) return src;
+  if(!w->stream.has_noise_profile || !(d.nr_sensor_sigmas > 0)) return src;
   if(p->noise_reduced.pixels &&
      p->noise_reduced_for.nr_sensor_sigmas == d.nr_sensor_sigmas &&
      p->noise_reduced_for.nr_chroma_times_sensor == d.nr_chroma_times_sensor)
@@ -1455,7 +764,7 @@ static const ft_image* choose_preview_pixels(ftw* w, preview_frame* p,
   }
   memcpy(reduced.pixels, src->pixels, count * sizeof *reduced.pixels);
   ft_reduce_sensor_noise(
-    reduced.pixels, src->width, src->height, w->stream_noise_profile,
+    reduced.pixels, src->width, src->height, w->stream.noise_profile,
     d.nr_sensor_sigmas, d.nr_sensor_sigmas * d.nr_chroma_times_sensor, scratch);
   free(scratch);
   p->noise_reduced = reduced;
@@ -1603,9 +912,9 @@ static int make_strip_proxy(ftw* w, strip_proxy* p) {
   size_t count, i;
   double ppi;
   ft_init_image(&strip);
-  strip.width = (uint32_t)w->stream_pixels_per_line;
-  strip.height = (uint32_t)w->stream_row_count;
-  strip.pixels = w->stream_rows;
+  strip.width = (uint32_t)w->stream.pixels_per_line;
+  strip.height = (uint32_t)w->stream.row_count;
+  strip.pixels = w->stream.rows;
   memset(p, 0, sizeof *p);
   ft_init_image(&p->balance_image);
   if(ft_make_share_proxy(&strip, &p->balance_image, &e)) return fail_e(w, &e);
@@ -1621,9 +930,9 @@ static int make_strip_proxy(ftw* w, strip_proxy* p) {
       (float)p->dng_samples[i] / DNG_SAMPLE_FULL_SCALE;
   }
   ppi = MM_PER_INCH /
-        w->stream_axes.mm_per_line *
+        w->stream.axes.mm_per_line *
         p->balance_image.height /
-        (double)w->stream_row_count;
+        (double)w->stream.row_count;
   p->dng_ppi = ppi < 1 ? 1 : (uint32_t)lround(ppi);
   p->balance_image.output_ppi_or_0 = p->dng_ppi;
   return 0;
@@ -1640,7 +949,7 @@ static int keep_new_strip_proxy(ftw* w) {
 
 static int need_strip_proxy(ftw* w, const char* why) {
   if(w->proxy.balance_image.pixels) return 0;
-  if(w->stream != NO_STREAM && w->stream_row_count >= 1)
+  if(w->stream.state != QX_STREAM_NONE && w->stream.row_count >= 1)
     return keep_new_strip_proxy(w);
   return fail(w, why);
 }
@@ -1649,7 +958,7 @@ static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
   strip_proxy rows;
   const strip_proxy* source = &w->proxy;
   long over =
-    w->proxy.balance_image.pixels ? BALANCE_OVER_PROXY : w->stream_row_count;
+    w->proxy.balance_image.pixels ? BALANCE_OVER_PROXY : w->stream.row_count;
   int rc;
   if(w->strip_balance_rows == over &&
      is_same_balance(w->strip_balance_measured_for, find_balance_key(w)))
@@ -1658,7 +967,7 @@ static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
     if(make_strip_proxy(w, &rows)) return -1;
     source = &rows;
   }
-  rc = measure_frame_balance(w, &w->base_job, em, &source->balance_image,
+  rc = measure_frame_balance(w, &w->frames.base, em, &source->balance_image,
                              &w->strip_roll, &w->strip_frame);
   if(source == &rows) proxy_free(&rows);
   if(rc) return -1;
@@ -1672,7 +981,7 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
   ft_err error = {""};
   ft_image strip, d;
   int rc;
-  if(w->stream == NO_STREAM || w->stream_row_count < 1)
+  if(w->stream.state == QX_STREAM_NONE || w->stream.row_count < 1)
     return fail(w, "strip: no preview rows");
   if(long_edge < 16) return fail(w, "display: too small");
   if(status_or_fail(
@@ -1680,14 +989,14 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
      measure_strip_balance(w, qx_frame_print_emulsion(&print)))
     return -1;
   ft_init_image(&strip);
-  strip.width = (uint32_t)w->stream_pixels_per_line;
-  strip.height = (uint32_t)w->stream_row_count;
-  strip.pixels = w->stream_rows;
+  strip.width = (uint32_t)w->stream.pixels_per_line;
+  strip.height = (uint32_t)w->stream.row_count;
+  strip.pixels = w->stream.rows;
   if(resize_to_long_edge_never_up(w, &strip, long_edge, &d)) return -1;
   qx_frame_print_set_balance(&print, &w->strip_roll, &w->strip_frame);
   rc = out_print_rgba(w, &print, &d, 0, pw, ph);
   ft_free_image(&d);
-  return rc ? rc : (int)w->stream_row_count;
+  return rc ? rc : (int)w->stream.row_count;
 }
 
 int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma) {
@@ -1805,7 +1114,7 @@ int ftw_render_measure(ftw* w, const unsigned char* rows, size_t n) {
   if(rows_still_to_come != 0)
     return status_or_fail(w, rows_still_to_come, &error);
   if(frame_print_of(w, qx_output_render_frame(&w->output), &print) ||
-     measure_frame_balance(w, &w->base_job, qx_frame_print_emulsion(&print),
+     measure_frame_balance(w, &w->frames.base, qx_frame_print_emulsion(&print),
                            qx_output_render_balance_proxy(&w->output),
                            &print.balance_roll, &print.balance_frame))
     return -1;
@@ -2039,7 +1348,7 @@ static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
   if(frame_print_of(w, l->frame, &print)) return -1;
   if(is_same_balance(l->balance_measured_for, find_balance_key(w)) == false) {
     l->balance_measured_for = NO_BALANCE;
-    if(measure_frame_balance(w, l->is_a_lone_dng ? NULL : &w->base_job,
+    if(measure_frame_balance(w, l->is_a_lone_dng ? NULL : &w->frames.base,
                              qx_frame_print_emulsion(&print),
                              &l->balance_boxes.image, &l->balance_roll,
                              &l->balance_frame))
@@ -2170,221 +1479,87 @@ int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t n) {
 }
 
 static void stream_free(ftw* w) {
-  qx_flat_free(&w->stream_flat);
-  free(w->last_two_flat_lines);
-  free(w->stream_rows);
-  ft_free_stream_detector(&w->stream_detector);
-  w->last_two_flat_lines = w->stream_rows = NULL;
-  w->stream = NO_STREAM;
-  w->detector_frames_taken = 0;
-  w->stream_row_count = w->stream_row_capacity = w->stream_raw_lines_in =
-    w->strip_balance_rows = 0;
+  qx_stream_free(&w->stream);
+  w->strip_balance_rows = 0;
 }
 
 int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
                      const char* faul, size_t faul_n, const char* meta,
                      size_t meta_n, int slide) {
-  const ft_preview* pm = ft_find_preview("standard");
   const ft_holder* h = ft_find_holder("24x217");
-  qx_flat* f = &w->stream_flat;
   ft_film film = slide ? FT_FILM_SLIDE : FT_FILM_NEGATIVE;
-  ft_err e;
-  long px;
-
+  ft_err error = {""};
   stream_free(w);
   preview_free(w);
   proxy_free(&w->proxy);
   w->strip_balance_measured_for = NO_BALANCE;
-  qx_flat_read_meta(f, meta, meta_n);
-  px = f->pixels_per_line;
-  if(px < 1 || px > 20000 || f->first_pixel < 0 || f->bin != pm->bin)
-    return fail(w, "stream: not a standard preview (px, x, bin=12)");
-  if(!cal) return fail(w, "stream: no calibration yet");
-  w->last_two_flat_lines =
-    malloc((size_t)px * 6 * sizeof *w->last_two_flat_lines);
-  if(!w->last_two_flat_lines) {
-    stream_free(w);
-    return fail(w, "out of memory");
-  }
-  if(flat_begin(w, f, cal, cal_n / ((size_t)px * RAW_BYTES_PER_PIXEL), faul,
-                faul_n)) {
-    stream_free(w);
-    return -1;
-  }
-  w->stream_has_noise_profile =
-    qx_flat_has_noise_profile(cal, cal_n / ((size_t)px * RAW_BYTES_PER_PIXEL),
-                              px, w->stream_noise_profile);
-  ft_get_preview_axes(pm, f->first_pixel, &w->stream_axes);
-  if(ft_init_stream_detector(&w->stream_detector, &w->stream_axes, (int)px,
-                             film, h, &e)) {
-    stream_free(w);
-    return fail_e(w, &e);
-  }
-  w->stream_pixels_per_line = (int)px;
-  w->stream = STREAM_OPEN;
-  w->has_grid_frame = 0;
-  w->detector_frames_taken = 0;
-  memset(&w->base_job, 0, sizeof w->base_job);
-  w->film_base_generation++;
-  snprintf(w->base_job.holder_type, sizeof w->base_job.holder_type, "%s",
-           h->type_id);
-  w->base_job.film = film;
-  w->base_job.focus_mode = FT_FOCUS_SHIFTED_FROM_MEASURED;
-  w->base_job.every_frame_at_strip_ppi = PAGE_PLANS_EVERY_FRAME_AT_STRIP_PPI;
-  w->base_job.next_frame_number = 1;
-  w->has_base_job = 1;
-  w->has_planned_job = 0;
+  if(qx_stream_begin(&w->stream, cal, cal_n, faul, faul_n, meta, meta_n, film,
+                     h, &error))
+    return fail_e(w, &error);
+  qx_frames_begin_strip(&w->frames, h->type_id, film);
   return 0;
 }
 
-static int seal_detector_frame(ftw* w, const ft_stream_frame* f, ft_err* e) {
-  static ft_layout L;
-  static ft_job j;
-  const ft_holder* h = ft_find_holder("24x217");
-  int has_base;
-  memset(&L, 0, sizeof L);
-  has_base = ft_get_stream_base(&w->stream_detector, L.base_transmittance);
-  L.frame_count = 1;
-  L.frames[0].index = f->index;
-  L.frames[0].type = f->type;
-  L.frames[0].along_start_mm = f->along_start_mm;
-  L.frames[0].along_end_mm = f->along_end_mm;
-  L.frames[0].across_start_mm = f->across_start_mm;
-  L.frames[0].across_end_mm = f->across_end_mm;
-  L.frames[0].is_detection_unsure = f->is_from_grid;
-  ft_convert_layout_to_job(&L, h, w->base_job.film, PLANNER_DEFAULT_PPI, &j);
-  if(w->base_job.frame_count == FT_MAX_FRAMES_PER_STRIP ||
-     w->preview_frame_count == FT_MAX_FRAMES_PER_STRIP)
+static int32_t take_detected_frame(void* taker, const ft_stream_frame* detected,
+                                   const float base_transmittance[3],
+                                   bool has_film_base, ft_err* e) {
+  ftw* w = taker;
+  ft_job_frame added;
+  if(w->preview_frame_count == FT_MAX_FRAMES_PER_STRIP)
     return ft_fail(e, "stream: too many frames");
-  if(w->base_job.frame_count == 0) {
-    if(f->index + 1 > w->base_job.next_frame_number)
-      w->base_job.next_frame_number = f->index + 1;
-    j.frames[0].number = f->index;
-  } else {
-    j.frames[0].number = w->base_job.next_frame_number++;
-  }
-  if(w->base_job.frame_count == 0 && has_base) {
-    memcpy(w->base_job.base_or_slide_black_density,
-           j.base_or_slide_black_density, sizeof j.base_or_slide_black_density);
-    w->base_job.has_film_base = 1;
-    w->film_base_generation++;
-  }
-  w->base_job.frames[w->base_job.frame_count++] = j.frames[0];
-  w->has_grid_frame |= f->is_from_grid;
-  if(cut_preview_frame(w->stream_rows, (int)w->stream_row_count,
-                       w->stream_pixels_per_line, &w->stream_axes, &j.frames[0],
+  if(qx_frames_add_detected(&w->frames, detected, base_transmittance,
+                            has_film_base, &added, e))
+    return -1;
+  if(cut_preview_frame(w->stream.rows, (int)w->stream.row_count,
+                       w->stream.pixels_per_line, &w->stream.axes, &added,
                        &w->preview_frames[w->preview_frame_count], e) < 0)
     return -1;
-  if((int)w->preview_frames[w->preview_frame_count].frame == (int)f->index)
+  if((int)w->preview_frames[w->preview_frame_count].frame ==
+     (int)detected->index)
     w->preview_frame_count++;
   return 0;
 }
 
 static int out_frames_sealed_since(ftw* w, int from) {
+  const ft_job* j = &w->frames.base;
+  ft_err error = {""};
   int i, rc = 0;
   qx_out_clear(&w->out);
-  rc = outf(w, "{\"lines\":%ld,\"grid\":%s,\"frames\":[", w->stream_row_count,
-            w->has_grid_frame ? "true" : "false");
-  for(i = from; !rc && i < (int)w->base_job.frame_count; i++)
-    rc =
-      frame_json(w, &w->base_job.frames[i], NULL, &w->stream_axes, i == from);
+  rc = outf(w, "{\"lines\":%ld,\"grid\":%s,\"frames\":[",
+            (long)w->stream.row_count,
+            w->stream.has_grid_frame ? "true" : "false");
+  for(i = from; !rc && i < (int)j->frame_count; i++)
+    rc = qx_frames_frame_json(&j->frames[i], NULL, &w->stream.axes, &w->lens,
+                              i == from, &w->out, &error)
+           ? fail_e(w, &error)
+           : 0;
   rc = rc ? rc : outf(w, "]}");
-  return rc ? -1 : (int)w->base_job.frame_count - from;
-}
-
-static int refuse_unless_stream_open(ftw* w) {
-  switch(w->stream) {
-    case NO_STREAM:
-      return fail(w, "stream: not begun");
-    case STREAM_ENDED:
-      return fail(w, "stream: already ended");
-    case STREAM_OPEN:
-      break;
-  }
-  return 0;
+  return rc ? -1 : (int)j->frame_count - from;
 }
 
 int ftw_stream_feed(ftw* w, const unsigned short* raw, size_t n) {
-  size_t row = (size_t)w->stream_pixels_per_line * 3, lines, i;
-  int from = w->base_job.frame_count;
-  float* ff;
-  ft_err e;
-  if(refuse_unless_stream_open(w)) return -1;
-  if(n % (row * 2)) return fail(w, "stream: not whole lines");
-  lines = n / (row * 2);
-  if(w->stream_row_count + (long)lines > w->stream_row_capacity) {
-    long cap = w->stream_row_capacity ? w->stream_row_capacity : 1024;
-    float* nt;
-    while(cap < w->stream_row_count + (long)lines) cap *= 2;
-    nt = realloc(w->stream_rows, (size_t)cap * row * sizeof *nt);
-    if(!nt) return fail(w, "out of memory");
-    w->stream_rows = nt;
-    w->stream_row_capacity = cap;
-  }
-  ff = malloc((lines ? lines : 1) * row * sizeof *ff);
-  if(!ff) return fail(w, "out of memory");
-  if(qx_flat_flatten_lines(&w->stream_flat, raw, lines, ff)) {
-    free(ff);
-    return fail(w, "out of memory");
-  }
-  for(i = 0; i < lines; i++) {
-    const float* r = ff + i * row;
-    if(w->stream_raw_lines_in >= 2) {
-      float* o = w->stream_rows + (size_t)w->stream_row_count * row;
-      const float *g = w->last_two_flat_lines +
-                       ((w->stream_raw_lines_in - 1) % 2) * row,
-                  *b = w->last_two_flat_lines +
-                       ((w->stream_raw_lines_in - 2) % 2) * row;
-      size_t c;
-      for(c = 0; c < row; c += 3) {
-        o[c] = r[c];
-        o[c + 1] = g[c + 1];
-        o[c + 2] = b[c + 2];
-      }
-      w->stream_row_count++;
-      ft_detect_stream_line(&w->stream_detector, o);
-      while(w->detector_frames_taken < (int)w->stream_detector.frame_count) {
-        if(seal_detector_frame(
-             w, &w->stream_detector.frames[w->detector_frames_taken], &e)) {
-          free(ff);
-          return fail_e(w, &e);
-        }
-        w->detector_frames_taken++;
-      }
-    }
-    memcpy(w->last_two_flat_lines + (w->stream_raw_lines_in % 2) * row, r,
-           row * sizeof *r);
-    w->stream_raw_lines_in++;
-  }
-  free(ff);
+  int from = w->frames.base.frame_count;
+  ft_err error = {""};
+  if(qx_stream_feed(&w->stream, raw, n, take_detected_frame, w, &error))
+    return fail_e(w, &error);
   return out_frames_sealed_since(w, from);
 }
 
 int ftw_stream_end(ftw* w) {
-  int from = w->base_job.frame_count;
-  ft_err e;
-  if(refuse_unless_stream_open(w)) return -1;
-  ft_end_stream_detection(&w->stream_detector);
-  while(w->detector_frames_taken < (int)w->stream_detector.frame_count) {
-    if(seal_detector_frame(
-         w, &w->stream_detector.frames[w->detector_frames_taken], &e)) {
-      return fail_e(w, &e);
-    }
-    w->detector_frames_taken++;
-  }
-  w->stream = STREAM_ENDED;
-  if(w->stream_row_count >= 1 && keep_new_strip_proxy(w)) return -1;
+  int from = w->frames.base.frame_count;
+  ft_err error = {""};
+  if(qx_stream_end(&w->stream, take_detected_frame, w, &error))
+    return fail_e(w, &error);
+  if(w->stream.row_count >= 1 && keep_new_strip_proxy(w)) return -1;
   return out_frames_sealed_since(w, from);
 }
 
-static int recut_stream_frame(ftw* w, int frame, ft_err* e) {
-  int i, k;
-  for(i = 0; i < (int)w->base_job.frame_count &&
-             (int)w->base_job.frames[i].number != frame;
-      i++);
+static int recut_edited(ftw* w, int frame, ft_err* e) {
+  const ft_job* j = &w->frames.base;
+  int i = qx_frames_find_slot_or_minus1(j, frame), k;
   for(k = 0; k < w->preview_frame_count && w->preview_frames[k].frame != frame;
       k++);
-  if(w->stream == NO_STREAM || i == (int)w->base_job.frame_count) return 0;
+  if(w->stream.state == QX_STREAM_NONE || i < 0) return 0;
   if(k < w->preview_frame_count) {
     preview_frame_free(&w->preview_frames[k]);
   } else if(w->preview_frame_count < FT_MAX_FRAMES_PER_STRIP) {
@@ -2392,9 +1567,9 @@ static int recut_stream_frame(ftw* w, int frame, ft_err* e) {
   } else {
     return 0;
   }
-  if(cut_preview_frame(w->stream_rows, (int)w->stream_row_count,
-                       w->stream_pixels_per_line, &w->stream_axes,
-                       &w->base_job.frames[i], &w->preview_frames[k], e) < 0)
+  if(cut_preview_frame(w->stream.rows, (int)w->stream.row_count,
+                       w->stream.pixels_per_line, &w->stream.axes,
+                       &j->frames[i], &w->preview_frames[k], e) < 0)
     return -1;
   if(k == w->preview_frame_count && w->preview_frames[k].frame == frame)
     w->preview_frame_count++;
@@ -2404,11 +1579,6 @@ static int recut_stream_frame(ftw* w, int frame, ft_err* e) {
     w->preview_frame_count--;
   }
   return 0;
-}
-
-static int recut_edited(ftw* w, int frame, ft_err* e) {
-  if(w->stream == NO_STREAM) return 0;
-  return recut_stream_frame(w, frame, e);
 }
 
 static void drop_preview_frame(ftw* w, int frame) {
@@ -2423,38 +1593,19 @@ static void drop_preview_frame(ftw* w, int frame) {
 }
 
 static int refuse_open_preview(ftw* w) {
-  if(w->stream == STREAM_OPEN) return fail(w, "the preview is still coming");
+  if(w->stream.state == QX_STREAM_OPEN)
+    return fail(w, "the preview is still coming");
   return 0;
 }
 
 int ftw_stream_windows(ftw* w, const char* text, size_t n) {
-  static ft_job j;
-  ft_err e;
-  int i, k, got = 0;
-  if(!w->has_base_job) return fail(w, "no strip.job");
-  if(ft_parse_job(&j, text, n, &e)) return fail_e(w, &e);
-  for(i = 0; i < (int)j.frame_count; i++)
-    for(k = 0; k < (int)w->base_job.frame_count; k++) {
-      ft_job_frame* f = &w->base_job.frames[k];
-      if(f->number != j.frames[i].number) continue;
-      if(fabs(f->along_start_mm - j.frames[i].along_start_mm) >
-           SAME_WINDOW_MM ||
-         fabs(f->across_start_mm - j.frames[i].across_start_mm) >
-           SAME_WINDOW_MM ||
-         fabs(f->along_length_mm - j.frames[i].along_length_mm) >
-           SAME_WINDOW_MM ||
-         fabs(f->across_width_mm - j.frames[i].across_width_mm) >
-           SAME_WINDOW_MM) {
-        f->along_start_mm = j.frames[i].along_start_mm;
-        f->across_start_mm = j.frames[i].across_start_mm;
-        f->along_length_mm = j.frames[i].along_length_mm;
-        f->across_width_mm = j.frames[i].across_width_mm;
-        if(recut_stream_frame(w, f->number, &e)) return fail_e(w, &e);
-        got++;
-      }
-    }
-  if(got > 0) replan_with_the_plans_sizes(w);
-  return got;
+  static qx_frames_edit edit;
+  ft_err error = {""};
+  int32_t taken =
+    qx_frames_take_windows(&w->frames, &w->lens, text, n, &edit, &error);
+  if(taken < 0) return fail_e(w, &error);
+  if(previews_follow_the_edit(w, &edit)) return -1;
+  return taken;
 }
 
 #define UM_PER_MM 1000.0
@@ -2467,9 +1618,7 @@ static int status_or_fail(ftw* w, int32_t status, const ft_err* error) {
 }
 
 static qx_strip_view strip_view_of(const ftw* w) {
-  qx_strip_view strip = {w->stream_rows, w->stream_row_count,
-                         w->stream_pixels_per_line, &w->stream_axes};
-  return strip;
+  return qx_stream_strip_view(&w->stream);
 }
 
 static int32_t mm_to_queue_um(double mm) {
@@ -2635,7 +1784,7 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
 }
 
 int ftw_tasks(ftw* w, const char* strip) {
-  const ft_job* j = w->has_planned_job ? &w->planned_job : NULL;
+  const ft_job* j = qx_frames_plan_or_null(&w->frames);
   const ft_holder* h;
   int g, groups = 0, count = 0, rc, i;
   if(j == NULL) return fail(w, "tasks: no plan");
@@ -2668,7 +1817,7 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
   if(ft_parse_job(&planned, planned_job_text, text_bytes, &error) != 0)
     return fail_e(w, &error);
   const ft_job* j = &planned;
-  int at = find_frame_slot_or_minus1(j, frame_number);
+  int at = qx_frames_find_slot_or_minus1(j, frame_number);
   const ft_job_frame* f = at >= 0 ? &j->frames[at] : NULL;
   const ft_holder* h = ft_find_holder(j->holder_type);
   ft_crop_request q;
@@ -2704,7 +1853,7 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
 
 int ftw_share_keys(ftw* w, const int* frames, int n, double px) {
   static char keys[WINDOW_SHARE_KEYS_BYTES_WITH_NUL];
-  const ft_job* j = planned_else_base_job(w);
+  const ft_job* j = qx_frames_plan_else_base_or_null(&w->frames);
   int length;
   if(j == NULL) return fail(w, "no strip.job");
   if(n < 1 || !(px > 0)) return fail(w, "keys: frames and a px");
@@ -2827,7 +1976,7 @@ int ftw_edge_begin(ftw* w, int bucket, const unsigned short* cal, size_t cal_n,
                    const char* preview_txt, size_t preview_n) {
   ft_axes preview_axes;
   bool has_preview = preview_txt != NULL && preview_n > 0;
-  if(has_preview) preview_axes_of(preview_txt, preview_n, &preview_axes);
+  if(has_preview) qx_frames_preview_axes(preview_txt, preview_n, &preview_axes);
   qx_focus_edge_window window = {
     bucket,
     cal,
@@ -3219,23 +2368,27 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
   static int32_t numbers[FT_MAX_FRAMES_PER_STRIP];
   qx_plan_sizes sizes;
   ft_err error;
-  if(!w->has_base_job) return fail(w, "no strip.job");
-  for(uint32_t i = 0; i < w->base_job.frame_count; i++)
-    numbers[i] = (int32_t)w->base_job.frames[i].number;
-  if(qx_plan_sizes_read(text, n, numbers, w->base_job.frame_count, &sizes,
-                        &error) != 0)
+  const ft_job* base = qx_frames_base_or_null(&w->frames);
+  if(!base) return fail(w, "no strip.job");
+  for(uint32_t i = 0; i < base->frame_count; i++)
+    numbers[i] = (int32_t)base->frames[i].number;
+  if(qx_plan_sizes_read(text, n, numbers, base->frame_count, &sizes, &error) !=
+     0)
     return fail_e(w, &error);
   int rc = 0;
   qx_out_clear(&w->out);
   if(sizes.is_empty == false) {
-    rc = plan_with_speed_or_dmax(
-      w, sizes.share_long_side_px_or_0_unplanned,
-      sizes.count ? (const int*)sizes.focus_peek_before_window : NULL,
-      sizes.count ? sizes.speed_over_dmax : NULL,
-      sizes.count ? sizes.wants_hdr : NULL, (int)sizes.count);
+    rc = status_or_fail(
+      w,
+      qx_frames_plan(
+        &w->frames, &w->lens, sizes.share_long_side_px_or_0_unplanned,
+        sizes.count ? (const int*)sizes.focus_peek_before_window : NULL,
+        sizes.count ? sizes.speed_over_dmax : NULL,
+        sizes.count ? sizes.wants_hdr : NULL, (int32_t)sizes.count, &error),
+      &error);
     if(rc >= 0 && ftw_job_text(w) != 0) rc = -1;
   } else {
-    w->has_planned_job = 0;
+    qx_frames_forget_plan(&w->frames);
   }
   qx_plan_sizes_free(&sizes);
   return rc;
