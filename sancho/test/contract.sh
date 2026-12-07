@@ -23,8 +23,6 @@ request_head_and_numbers='strchr|strtoull'
 mbedtls_for_websocket_accept_key='(mbedtls|psa)_[a-z0-9_]+'
 mbedtls_for_tls='(mbedtls|psa)_[a-z0-9_]+'
 got_of_mbedtls_callbacks_taken_by_address='_GLOBAL_OFFSET_TABLE_'
-manifest_lines='strchr'
-mbedtls_psa_for_update_signature='psa_[a-z0-9_]+'
 pthreads_and_clock='pthread_[a-z0-9_]+|clock_gettime'
 fprintf_or_the_fwrite_it_becomes='(__)?fprintf(_chk)?|fwrite'
 fibers_and_a_loud_abort="sc_fiber_[a-z0-9_]+|$fprintf_or_the_fwrite_it_becomes|stderr|abort"
@@ -39,9 +37,6 @@ case $component in
   setup)
     extra=
     says="nothing past libft's rules" ;;
-  update)
-    extra="$manifest_lines|$mbedtls_psa_for_update_signature"
-    says="past libft's rules only strchr and mbedTLS's PSA" ;;
   app)
     extra="$core_seams|$snprintf_or_its_fortify_name|$request_head_and_numbers|malloc|free|$mbedtls_for_tls|$got_of_mbedtls_callbacks_taken_by_address"
     says="past libft's rules only the seams, snprintf, strchr,"

@@ -38,7 +38,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 <nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib"><i>03</i>Library</a><a href="#settings"><i>04</i>Setup</a></nav><div>
-<header><b>Flextight</b><span id="crumb">scan</span><b id="wn" class="err"></b><a id="upn" href="#settings" hidden></a><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
+<header><b>Flextight</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
 <main id="landing"><div class="land">
 <section class="film"><h2>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
 <section id="output"><h2>Library</h2></section>
@@ -48,7 +48,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <section class="recent"><h2>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table><p class="note"><a href="#lib">Every scan in the library</a></p></section>
 </div></main>
 <main id="settings" hidden><section><h2>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section>
-<section id="upd" hidden></section></main>
+</main>
 <main id="lib" hidden></main>
 <main id="rv"></main></div>
 <script src="clock.js" defer></script><script src="toggle.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
@@ -63,7 +63,6 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <script src="review_focusplot.js" defer></script><script src="review_library.js" defer></script><script src="review_writer.js" defer></script><script src="review_keys.js" defer></script>
 <script src="review.js" defer></script>
 <script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script><script src="dust.js" defer></script><script src="viewer.js" defer></script><script src="editor.js" defer></script>
-<script src="update.js" defer></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];

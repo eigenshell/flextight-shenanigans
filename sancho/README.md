@@ -9,7 +9,6 @@ Sancho runs the scanner. It sends the commands and streams the image back line b
 | `core/` | SCSI conversation, queue, data path | anywhere |
 | `api/` | HTTP routes, events, WebSocket | anywhere |
 | `setup/` | Wi-Fi setup, microcode store | Pico, fake server |
-| `update/` | Sancho's own update | Pico, fake server |
 | `app/` | Sancho itself: start-up, the tick, routing, stop, the scanner, microcode, outputs, TLS, the connection table, the port-80 portal; the setup portal on a scripted radio for the platforms without Wi-Fi (`ftwebd_fake`, the browser) | anywhere |
 | `posix/` | the Linux platform: main (`ftwebd`), sockets, files, threads; a Mac later | Linux |
 | `pico/` | the Pico platform (Wi-Fi, USB, flash, the SCSI bus) | RP2350 |

@@ -117,7 +117,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_dng_text ftw_day ftw_edge_said ftw_calibration_said ftw_redetect_said \
 	ftw_focusmap_boot ftw_holder_decide_end ftw_resolution_buttons \
 	ftw_dust_plan \
-	ftw_update_view ftw_microcode_status ftw_microcode_sent \
+	ftw_microcode_status ftw_microcode_sent \
 	ftw_microcode_picked ftw_spool_ends_whole ftw_text_fields \
 	ftw_library_view_words ftw_library_view_look ftw_library_view_tiles \
 	ftw_library_view_frame ftw_library_view_editor ftw_library_view_fit \

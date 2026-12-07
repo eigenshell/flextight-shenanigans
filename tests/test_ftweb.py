@@ -2628,10 +2628,6 @@ def test_wasm_dust_plan_ops(wasm):
 @needs_cc
 @needs_wasm
 def test_wasm_words_ops(wasm):
-    status = {"current": "1.2.0", "current_build": 40, "channel": "main",
-              "available": {"version": "1.3.0", "build": 41,
-                            "size": 1250000, "changelog": "a\n\nb"},
-              "state": "idle", "progress": 0, "error": None}
     end = list(b"crop=0 kept=1 wanted=1")
     tail = [5, 0, 0, 0, 0, len(end), 0, 0, 0] + end
     calls_with_bytes_as_uint8arrays_js = PAGE_WORKER_CALLS_IN_NODE_JS.replace(
@@ -2642,7 +2638,6 @@ def test_wasm_words_ops(wasm):
                         str(ROOT / "quixote" / "www" / "ftweb.js"),
                         str(wasm.page_with_cpu_noise_reduction_for_node),
                         json.dumps([
-        ["updateView", [json.dumps(status), ""]],
         ["microcodeStatus", ['{"scanner":"loader","stored":null,'
                              '"state":"idle","error":null}']],
         ["microcodeSent", [409, "{}"]],
@@ -2651,10 +2646,7 @@ def test_wasm_words_ops(wasm):
         ["spoolEndsWhole", [{"bytes": tail[:-1]}]]])],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    view, mc, sent, picked, whole, torn = json.loads(r.stdout)
-    assert (view["state"], view["size"], view["changelog"]) == \
-        ("update 1.3.0 available", "build 41, 1.3 MB", ["a", "b"])
-    assert view["why"]["busy"].startswith("a scan is queued or running")
+    mc, sent, picked, whole, torn = json.loads(r.stdout)
     assert (mc["needed"], mc["version"]) == (True, "none stored")
     assert sent["refusal"] == ("the scanner is busy (a scan): try again "
                                "when it is done")

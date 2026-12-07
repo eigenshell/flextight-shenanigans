@@ -10,16 +10,11 @@ TLS_CFLAGS = -I$(MBEDTLS_36_DIR)/include
 MBEDTLS_ARCHIVES = $(addprefix $(MBEDTLS_BUILD)/,libmbedtls.a libmbedx509.a \
 	libmbedcrypto.a)
 TLS_LIBS = $(MBEDTLS_ARCHIVES)
-PSA_CFLAGS = $(TLS_CFLAGS)
-PSA_LIBS = $(MBEDTLS_BUILD)/libmbedcrypto.a
 else
 TLS_PKG = mbedtls mbedx509 mbedcrypto
 TLS_CFLAGS := $(shell pkg-config --cflags $(TLS_PKG) 2>/dev/null)
 TLS_LIBS := $(shell pkg-config --libs $(TLS_PKG) 2>/dev/null || \
 	echo -lmbedtls -lmbedx509 -lmbedcrypto)
-PSA_CFLAGS := $(shell pkg-config --cflags mbedcrypto 2>/dev/null)
-PSA_LIBS := $(shell pkg-config --libs mbedcrypto 2>/dev/null || \
-	echo -lmbedcrypto)
 MBEDTLS_ARCHIVES =
 endif
 

@@ -49,7 +49,6 @@ typedef struct sc_app_config {
   sc_outputs_test_knobs outputs_test_knobs;
   sc_app_extra_route* extra_route_or_null;
   void* extra_route_context;
-  uint32_t (*extra_tick_or_null)(uint32_t now_ms);
   void (*before_the_first_open_or_null)(void);
   void (*name_this_machine)(sc_tls_names* names);
   void (*after_a_new_certificate)(void);
