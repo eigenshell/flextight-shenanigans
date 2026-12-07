@@ -626,6 +626,9 @@ def test_data_a_page_that_stops_acking_mid_scan_fails_the_scan(
         d.close()
         t = s.wait(tid)
         assert (t["state"], t["reason"]) == ("failed", "page fell behind"), t
+        output = s.output()
+        after_failure = output[output.index("failing this scan now"):]
+        assert "progress lines" not in after_failure, after_failure[-2000:]
         assert [(r["id"], r["result"], r["reason"], r["whole"])
                 for r in ledger_as_viewer(s)] == [
             (tid, "failed", "page fell behind", False)]
