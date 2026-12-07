@@ -40,7 +40,6 @@
 #define REAL_MS_PER_LOOK 5
 #define NS_PER_MS 1000000L
 #define MS_PER_SECOND 1000
-#define EXTRA_TICK_DUE_MS 5
 #define WEBSOCKET_REPLY_BYTES 256
 #define RFC_KEY "dGhlIHNhbXBsZSBub25jZQ=="
 #define CERTIFICATE_DAY 20000
@@ -691,16 +690,10 @@ static sc_api_route_result answer_extra_path_only(
   return SC_API_REPLIED;
 }
 
-static uint32_t tick_extra(uint32_t now_ms) {
-  (void)now_ms;
-  return EXTRA_TICK_DUE_MS;
-}
-
 static void test_extra_route_answers_first_or_passes(void) {
   prepare();
   g_config.extra_route_or_null = answer_extra_path_only;
   g_config.extra_route_context = &g_config;
-  g_config.extra_tick_or_null = tick_extra;
   start();
   answer got = route("GET", "/extra", "");
   CHECK(got.code == 200);
@@ -708,7 +701,6 @@ static void test_extra_route_answers_first_or_passes(void) {
   got = route("GET", "/api/status", "");
   CHECK(got.code == 200);
   CHECK(strcmp(body_of(&got), "{\"version\":\"" VERSION "\"}") == 0);
-  CHECK(sc_app_poll(read_real_clock(NULL)) <= EXTRA_TICK_DUE_MS);
   finish();
 }
 

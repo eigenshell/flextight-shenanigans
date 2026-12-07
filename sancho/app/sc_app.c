@@ -477,10 +477,6 @@ static uint32_t sooner_ms(uint32_t first_ms, uint32_t second_ms) {
 uint32_t sc_app_poll(uint32_t now_ms) {
   uint32_t due_ms = run_the_api_watchdog_when_due(now_ms);
   publish_the_queue_and_flush_the_focus_map_at_job_end();
-  uint32_t extra_due_ms = NOTHING_DUE_MS;
-  if(g_config->extra_tick_or_null != NULL)
-    extra_due_ms = g_config->extra_tick_or_null(now_ms);
-  due_ms = sooner_ms(due_ms, extra_due_ms);
   due_ms = sooner_ms(due_ms, look_at_the_names_when_due(now_ms));
   return sooner_ms(due_ms, log_the_status_when_due(now_ms));
 }

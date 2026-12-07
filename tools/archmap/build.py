@@ -11,7 +11,7 @@ COMPS = [
  ("Q2",   "browser", "Page engine (wasm)", ["quixote/engine"],  "one ftweb.c section: expose a libft step to the page"),
  ("S3",   "sancho",  "Web server (ftwebd)",["sancho/posix"],   "one Linux file: main, the sockets, files, threads"),
  ("Sapi", "sancho",  "HTTP API",           ["sancho/api"],      "one sc_api*.c: a route, an event, the data socket"),
- ("Sset", "sancho",  "Setup and update",   ["sancho/setup", "sancho/update"], "one step: Wi-Fi setup, microcode upload, own update"),
+ ("Sset", "sancho",  "Setup",              ["sancho/setup"], "one step: Wi-Fi setup, microcode upload"),
  ("Sapp", "sancho",  "Sancho app",         ["sancho/app"],      "one sc_*.c: a rule both platforms run, written once"),
  ("S2",   "sancho",  "Sancho core",        ["sancho/core"], "one sc_*.c: queue rule, motion limit, scan step"),
  ("S1",   "sancho",  "SCSI I/O (ftio)",    ["ftio"],            "io_scsi_posix.c: timeouts, sense handling"),

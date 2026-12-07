@@ -4101,10 +4101,6 @@ int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
   return out_take_owned_text(w, text);
 }
 
-int ftw_update_view(ftw* w, const char* status, size_t n, const char* running) {
-  return out_take_owned_text(w, qx_words_update_view(status, n, running));
-}
-
 int ftw_microcode_status(ftw* w, const char* status, size_t n) {
   return out_take_owned_text(w, qx_words_microcode_status(status, n));
 }

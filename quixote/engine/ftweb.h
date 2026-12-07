@@ -215,7 +215,6 @@ int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
 int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
                   int count);
 
-int ftw_update_view(ftw* w, const char* status, size_t n, const char* running);
 int ftw_microcode_status(ftw* w, const char* status, size_t n);
 int ftw_microcode_sent(ftw* w, int http_status, const char* answer, size_t n);
 int ftw_microcode_picked(ftw* w, const unsigned char* image, size_t n,

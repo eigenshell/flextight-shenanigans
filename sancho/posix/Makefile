@@ -17,14 +17,14 @@ FTIO_FAKE = $(FTIO)/test/ftio_fake.c
 LIBSANCHO = $(SANCHO)/libsancho.a
 CHECKED_THREAD = $(SANCHO)/posix/sc_thread_checked.o
 SANCHO_INC = -I$(SANCHO)/core -I$(SANCHO)/api -I$(SANCHO)/setup \
-	-I$(SANCHO)/update -I$(SANCHO)/app
+	-I$(SANCHO)/app
 INC = $(LIBFT_INC) -I$(FTIO) $(SANCHO_INC)
 LIBS = $(LIBSANCHO) $(LIBFT)/libft.a $(TLS_LIBS) -lm -pthread
 HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP = \
 	$(filter-out sc_version.h,$(wildcard *.h))
 DEPS = $(SRC) $(HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP) $(FTIO)/*.h \
 	$(SANCHO)/core/*.h $(SANCHO)/api/*.h $(SANCHO)/setup/*.h \
-	$(SANCHO)/update/*.h $(SANCHO)/app/*.h $(LIBSANCHO) $(LIBFT)/libft.a \
+	$(SANCHO)/app/*.h $(LIBSANCHO) $(LIBFT)/libft.a \
 	$(MBEDTLS_ARCHIVES)
 
 all: ftwebd
@@ -37,12 +37,10 @@ SETUP_FAKE = $(addprefix $(SANCHO)/,$(filter-out \
 	$(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS)) \
 	$(SANCHO_APP_PORTAL_UNITS) $(SANCHO_APP_FAKE_PORTAL_UNITS)) $(PORTAL_PAGE)
 
-UPDATE_FAKE = fake_update.c $(addprefix $(SANCHO)/,$(SANCHO_UPDATE_UNITS) \
-	$(SANCHO_UPDATE_PSA_UNITS))
-ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE) $(UPDATE_FAKE) sc_version.h \
+ftwebd_fake: $(DEPS) $(FTIO_FAKE) $(SETUP_FAKE) sc_version.h \
 		$(CHECKED_THREAD) | mbedtls-3.6
 	$(CC) $(CFLAGS) -DFTWEBD_FAKE $(TLS_CFLAGS) $(INC) -o $@ $(SRC) \
-		$(SETUP_FAKE) $(UPDATE_FAKE) $(FTIO_FAKE) $(CHECKED_THREAD) $(LIBS)
+		$(SETUP_FAKE) $(FTIO_FAKE) $(CHECKED_THREAD) $(LIBS)
 
 $(PORTAL_PAGE): FORCE
 	$(MAKE) -C $(SANCHO) setup/portal/sc_portal_page.c
@@ -73,8 +71,8 @@ test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
 	./test/test_http
 
 units:
-	@echo $(addprefix posix/,$(filter-out $(SANCHO)/%,$(SRC) $(SETUP_FAKE) \
-		$(UPDATE_FAKE)) $(TESTS:=.c))
+	@echo $(addprefix posix/,$(filter-out $(SANCHO)/%,$(SRC) $(SETUP_FAKE)) \
+		$(TESTS:=.c))
 
 $(LIBSANCHO): FORCE
 	$(MAKE) -C $(SANCHO) libsancho.a

@@ -464,8 +464,6 @@ const ops = {
     withPut([choice, endText || ""], (...a) => (ok(X.ftw_holder_decide_end(w, ...a)), JSON.parse(text()))),
   dustPlan: (columns, rows, ppi, networkWidthsOrNull) => withInts(networkWidthsOrNull, (p, n) =>
     (ok(X.ftw_dust_plan(w, columns, rows, ppi, p, n)), n ? JSON.parse(text()) : null)),
-  updateView: (status, otherVersionRunning) =>
-    withPut([status, otherVersionRunning], (s, n, r) => (ok(X.ftw_update_view(w, s, n, r)), JSON.parse(text()))),
   microcodeStatus: t => withPut([t], (...a) => (ok(X.ftw_microcode_status(w, ...a)), JSON.parse(text()))),
   microcodeSent: (status, t) =>
     withPut([t], (p, n) => (ok(X.ftw_microcode_sent(w, status, p, n)), JSON.parse(text()))),

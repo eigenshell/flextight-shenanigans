@@ -7,10 +7,6 @@
 
 #include "ft_microcode.h"
 
-char* qx_words_update_view(const char* sancho_update_status_json,
-                           size_t status_length_bytes,
-                           const char* running_version_if_other_or_empty);
-
 char* qx_words_microcode_status(const char* sancho_microcode_status_json,
                                 size_t status_length_bytes);
 

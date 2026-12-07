@@ -39,7 +39,6 @@
 #include "sc_tls.h"
 #include "sc_ws.h"
 #ifdef FTWEBD_FAKE
-#include "fake_update.h"
 #include "http.h"
 #include "sc_fake_portal.h"
 #endif
@@ -121,27 +120,6 @@ static int make_dir(const char* p) {
 }
 
 #ifdef FTWEBD_FAKE
-static int split_path_skipping_empty_segments(const char* path, char* copy,
-                                              size_t copy_capacity,
-                                              char** segments,
-                                              int segments_max) {
-  int n = 0;
-  char* p;
-  size_t length = strlen(path);
-  if(length >= copy_capacity) return -1;
-  memcpy(copy, path, length + 1);
-  for(p = copy; *p;) {
-    if(*p == '/') {
-      *p++ = 0;
-      continue;
-    }
-    if(n == segments_max) return -1;
-    segments[n++] = p;
-    while(*p && *p != '/') p++;
-  }
-  return n;
-}
-
 static void fill_outputs_test_knobs_from_the_environment(
   sc_outputs_test_knobs* knobs) {
   const char* auto_ack = getenv("FTWEBD_FAKE_AUTO_ACK");
@@ -172,36 +150,6 @@ static void know_the_tested_images_and_the_synthetic_one(
   config->known_microcode_count = count;
 }
 
-static bool is_answered_as_an_update_route(http_req* r, sc_api_reply* reply,
-                                           int n, char** seg, bool get,
-                                           bool post) {
-  if(update_is_on() == false || n < 2 || strcmp(seg[0], "api") != 0)
-    return false;
-  if(n == 2 && strcmp(seg[1], "status") == 0 && get) {
-    char version[SC_UPDATE_VERSION_MAX];
-    sc_app_touch(r->token);
-    update_current_version(version, sizeof version);
-    sc_api_reply_json(reply, 200, "{\"version\":\"%s\"}", version);
-    return true;
-  }
-  if(strcmp(seg[1], "update") != 0) return false;
-  sc_api_check check = sc_app_touch(r->token);
-  if(!(n == 2 && get)) {
-    switch(check) {
-      case SC_API_CONTROLLER:
-        break;
-      case SC_API_NO_TOKEN:
-        sc_api_reply_error(reply, 401, "no token: claim the session first");
-        return true;
-      case SC_API_WRONG_TOKEN:
-        sc_api_reply_error(reply, 403, "not the controller");
-        return true;
-    }
-  }
-  update_route(reply, r, n, seg, get, post);
-  return true;
-}
-
 static flash_file g_setup_flash_file;
 static sc_flash g_setup_flash;
 static sc_fake_portal_config g_fake_portal;
@@ -223,26 +171,10 @@ static int32_t start_the_fake_portal(
 }
 
 static sc_api_route_result route_the_fakes_own_paths(
-  void* context, const sc_conn_request* request_in, sc_api_reply* reply) {
-  http_req request_on_the_stack_off_the_ram_budget;
-  http_req* r = &request_on_the_stack_off_the_ram_budget;
-  char copy[512], *seg[8];
+  void* context, const sc_conn_request* request, sc_api_reply* reply) {
   (void)context;
-  if(sc_fake_portal_route(request_in, reply)) return SC_API_REPLIED;
-  http_fill_request(r, request_in->head);
-  r->body = request_in->body;
-  r->body_length_bytes = request_in->body_length;
-  int n =
-    split_path_skipping_empty_segments(r->path, copy, sizeof copy, seg, 8);
-  bool get = strcmp(r->method, "GET") == 0;
-  bool post = strcmp(r->method, "POST") == 0;
-  is_answered_as_an_update_route(r, reply, n, seg, get, post);
+  sc_fake_portal_route(request, reply);
   return SC_API_REPLIED;
-}
-
-static bool is_the_app_busy(void* context) {
-  (void)context;
-  return sc_app_has_job();
 }
 
 static void trim_the_line_end(char* line) {
@@ -522,7 +454,6 @@ typedef struct ftwebd_options {
   uint32_t alive_ms;
   uint32_t ping_ms;
   const char* setup_flash_or_null;
-  const char* update_dir_or_null;
 } ftwebd_options;
 
 static void stop_and_exit(void) {
@@ -616,7 +547,6 @@ static int32_t make_the_app_config(const ftwebd_options* options) {
   know_the_tested_images_and_the_synthetic_one(&g_app);
   fill_outputs_test_knobs_from_the_environment(&g_app.outputs_test_knobs);
   g_app.extra_route_or_null = route_the_fakes_own_paths;
-  g_app.extra_tick_or_null = update_step_then_ms_until_next;
 #endif
   return 0;
 }
@@ -633,12 +563,6 @@ static int32_t start_ftwebd(const ftwebd_options* options,
     fprintf(stderr, "ftwebd: cannot start its threads\n");
     return -1;
   }
-#ifdef FTWEBD_FAKE
-  if(options->update_dir_or_null != NULL &&
-     update_init(options->update_dir_or_null, is_the_app_busy, NULL,
-                 sc_app_events()) != 0)
-    return -1;
-#endif
   if(catch_stop(signals) != 0) {
     fprintf(stderr, "ftwebd: cannot start its threads\n");
     return -1;
@@ -657,7 +581,6 @@ int main(int argc, char** argv) {
   long ping_ms = SC_API_SOCKET_PING_MS;
 #ifdef FTWEBD_FAKE
   const char* setup_flash = NULL;
-  const char* update_dir_or_null = NULL;
 #endif
 
   if(argc >= 2 && strcmp(argv[1], "--version") == 0) {
@@ -696,8 +619,6 @@ int main(int argc, char** argv) {
 #ifdef FTWEBD_FAKE
     else if(strcmp(argv[i], "--setup-flash") == 0)
       setup_flash = argv[++i];
-    else if(strcmp(argv[i], "--update-dir") == 0)
-      update_dir_or_null = argv[++i];
 #endif
     else {
       usage();
@@ -731,7 +652,6 @@ int main(int argc, char** argv) {
   options.ping_ms = checked_ping_ms;
 #ifdef FTWEBD_FAKE
   options.setup_flash_or_null = setup_flash;
-  options.update_dir_or_null = update_dir_or_null;
 #endif
   static stop_signals signals;
   if(start_ftwebd(&options, &signals) != 0) return 1;

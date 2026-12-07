@@ -66,12 +66,10 @@ POSIX_OBJ_PLAIN = $(call checked,$(POSIX:.c=.o))
 BROWSER_OBJ_PLAIN = $(call checked,$(BROWSER_THREAD:.c=.o))
 SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
 	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o)
-UPDATE_OBJ_PLAIN = $(call checked,$(SANCHO_UPDATE_UNITS:.c=.o) \
-	$(SANCHO_UPDATE_PSA_UNITS:.c=.o))
 APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o) \
 	$(SANCHO_APP_PORTAL_UNITS:.c=.o) $(SANCHO_APP_FAKE_PORTAL_UNITS:.c=.o))
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
-	$(BROWSER_OBJ_PLAIN) $(SETUP_OBJ_PLAIN) $(UPDATE_OBJ_PLAIN) \
+	$(BROWSER_OBJ_PLAIN) $(SETUP_OBJ_PLAIN) \
 	$(APP_OBJ_PLAIN)
 CONTRACT = sh test/contract.sh
 prefix: $(CONTRACT_OBJ_PLAIN)
@@ -80,13 +78,12 @@ CONTRACT_DEFINERS = $(SCANNER_A) $(CORE_OBJ_PLAIN) --
 APP_CONTRACT_DEFINERS = $(LIBFT_A) $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) \
 	$(SETUP_OBJ_PLAIN) --
 CONTRACT_BAD = $(call checked,test/bad/core_bad.o test/bad/api_bad.o \
-	test/bad/setup_bad.o test/bad/update_bad.o test/bad/posix_bad.o \
+	test/bad/setup_bad.o test/bad/posix_bad.o \
 	test/bad/app_bad.o)
 CORE_BAD = malloc free fopen fprintf time exit pthread_mutex_lock \
 	io_host_init
 API_BAD = malloc fopen pthread_mutex_lock
 SETUP_BAD = malloc snprintf
-UPDATE_BAD = malloc mbedtls_base64_encode
 APP_BAD = fopen fprintf pthread_mutex_lock io_host_init
 POSIX_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count"
 BROWSER_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count" \
@@ -95,7 +92,6 @@ contract: $(SCANNER_A) $(LIBFT_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
 	@$(CONTRACT) core $(CONTRACT_DEFINERS) $(CORE_OBJ_PLAIN)
 	@$(CONTRACT) api $(CONTRACT_DEFINERS) $(API_OBJ_PLAIN)
 	@$(CONTRACT) setup $(CONTRACT_DEFINERS) $(SETUP_OBJ_PLAIN)
-	@$(CONTRACT) update $(CONTRACT_DEFINERS) $(UPDATE_OBJ_PLAIN)
 	@$(CONTRACT) posix $(CONTRACT_DEFINERS) $(POSIX_OBJ_PLAIN)
 	@$(CONTRACT) browser $(CONTRACT_DEFINERS) $(BROWSER_OBJ_PLAIN)
 	@$(CONTRACT) app $(APP_CONTRACT_DEFINERS) $(APP_OBJ_PLAIN)
@@ -108,9 +104,6 @@ contract: $(SCANNER_A) $(LIBFT_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
 	@$(call fails_importing_each_symbol,contract (setup),\
 	    $(CONTRACT) setup $(CONTRACT_DEFINERS) \
 	    $(CHECK)/test/bad/setup_bad.o,$(SETUP_BAD))
-	@$(call fails_importing_each_symbol,contract (update),\
-	    $(CONTRACT) update $(CONTRACT_DEFINERS) \
-	    $(CHECK)/test/bad/update_bad.o,$(UPDATE_BAD))
 	@$(call fails_importing_each_symbol,contract (app),\
 	    $(CONTRACT) app $(APP_CONTRACT_DEFINERS) \
 	    $(CHECK)/test/bad/app_bad.o,$(APP_BAD))
@@ -136,14 +129,14 @@ LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"core/sc_layering_bad.c includes ../api/sc_conn.h (by path)" \
 	"api/sc_layering_bad.c includes setup/sc_setup.h" \
 	"app/sc_layering_bad.c includes io_host.h (app: of ftio, io_scsi.h only)" \
-	"app/sc_layering_bad.c includes posix/net_posix.h (app: app core api setup update only)" \
-	"app/sc_layering_bad.c includes pico/sc_pico_store.h (app: app core api setup update only)" \
+	"app/sc_layering_bad.c includes posix/net_posix.h (app: app core api setup only)" \
+	"app/sc_layering_bad.c includes pico/sc_pico_store.h (app: app core api setup only)" \
 	"posix/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
 	"posix/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
 	"posix/sc_layering_bad.c includes sc_window.h: scan behaviour lives in app/" \
 	"pico/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
 	"browser/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
-	"browser/sc_layering_bad.c includes posix/net_posix.h (browser: browser core api setup update app only)"
+	"browser/sc_layering_bad.c includes posix/net_posix.h (browser: browser core api setup app only)"
 layering:
 	@sh test/layering.sh
 	@$(call fails_saying_each_line,layering,sh test/layering.sh test/bad_tree,$(LAYERING_BAD))
@@ -158,8 +151,6 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	api: $(API) $(API_TESTS:=.c) $(API_FUZZ:=.c) \
 	setup: $(SANCHO_SETUP_UNITS) $(SANCHO_MICROCODE_UNITS) \
 	$(SETUP_TESTS:=.c) $(SETUP_FUZZ:=.c) \
-	update: $(SANCHO_UPDATE_UNITS) $(SANCHO_UPDATE_PSA_UNITS) \
-	$(UPDATE_TESTS:=.c) \
 	app: $(SANCHO_APP_UNITS) $(SANCHO_APP_PORTAL_UNITS) \
 	$(SANCHO_APP_FAKE_PORTAL_UNITS) $(APP_TESTS:=.c) \
 	$(APP_PORTAL_TESTS:=.c) \
@@ -218,10 +209,7 @@ $(CHECK)/api/sc_ws.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC)
 $(CHECK)/setup/%.o: UNIT_INC = -Icore -Isetup -I$(LIBFT)/core
 $(CHECK)/app/%.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp \
 	-I$(LIBFT)/core -I$(LIBFT)/science
-$(CHECK)/update/%.o: UNIT_INC = -Icore -Iupdate -I$(LIBFT)/core
-$(CHECK)/update/sc_update_psa.o: UNIT_INC = $(PSA_CFLAGS) -Icore -Iupdate \
-	-I$(LIBFT)/core
-$(CHECK)/api/sc_ws.o $(CHECK)/update/sc_update_psa.o $(CHECK)/app/sc_tls.o: \
+$(CHECK)/api/sc_ws.o $(CHECK)/app/sc_tls.o: \
 	| mbedtls-3.6
 $(CHECK)/%.o: %.c
 	@mkdir -p $(@D)
@@ -322,22 +310,6 @@ test-setup: $(SETUP_TESTS)
 	./setup/test/test_config
 	./setup/test/test_setup
 
-UPDATE_HEADERS = core/sc_flash.h update/sc_slot.h update/sc_update.h \
-	update/sc_update_psa.h $(LIBFT)/core/ft.h $(LIBFT)/test/ftest.h
-
-UPDATE_TESTS = update/test/test_update
-$(UPDATE_TESTS): %: %.c $(SANCHO_UPDATE_UNITS) \
-		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c \
-		$(LIBFT)/core/ft_format.c $(LIBFT)/core/ft_decimal.c \
-		$(UPDATE_HEADERS) $(MBEDTLS_ARCHIVES) | mbedtls-3.6
-	$(CC) $(CFLAGS) $(PSA_CFLAGS) -Icore -Iupdate -I$(LIBFT) \
-		-I$(LIBFT)/core -o $@ $< $(SANCHO_UPDATE_UNITS) \
-		$(SANCHO_UPDATE_PSA_UNITS) $(LIBFT)/core/ft.c \
-		$(LIBFT)/core/ft_format.c $(LIBFT)/core/ft_decimal.c $(PSA_LIBS)
-
-test-update: $(UPDATE_TESTS)
-	./update/test/test_update
-
 $(API_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) $(FUZZ_INC) -o $@ $< \
 		$(FUZZ_REPLAY) $(FAKE) $(TEST_LIBS)
@@ -386,7 +358,7 @@ fuzz-keep:
 	kept=$$seeds/found-$$(sha1sum < $(INPUT) | cut -c1-12).hex; \
 	xxd -p $(INPUT) > $$kept && echo "fuzz-keep: $$kept"
 
-test: $(TESTS) test-setup test-update contract fuzz-replay
+test: $(TESTS) test-setup contract fuzz-replay
 	./core/test/test_ledger
 	./core/test/test_session
 	./core/test/test_queue
@@ -424,12 +396,12 @@ clean:
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
 		$(SCANNER_HANDLE_LOG) $(APP_COMMAND_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) \
-		$(UPDATE_TESTS) $(APP_TESTS) $(APP_PORTAL_TESTS) $(FUZZ)
+		$(APP_TESTS) $(APP_PORTAL_TESTS) $(FUZZ)
 
 FORCE:
 .PHONY: prefix all check-core contract purity-core layering built test test-setup \
 	fuzz fuzz-replay fuzz-keep \
-	test-update clean FORCE
+	clean FORCE
 
 HEADER_DEPENDENCY_RULES_IF_BUILT = $(OBJ:.o=.d) $(CHECKED_THREAD:.o=.d) \
 	$(CONTRACT_OBJ_PLAIN:.o=.d)
