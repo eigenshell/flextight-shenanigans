@@ -1156,6 +1156,7 @@ static void draw_frame_picture(int32_t frame_index, double u, double v,
 #define PHOTO_BASE_PERCENTILE 0.995
 #define PHOTO_MOST_SAMPLES_PER_AXIS 4
 #define PHOTO_VALUES 256
+#define PHOTO_DENSEST_DENSITY 3.0
 #define SRGB_LINEAR_BELOW 0.04045
 #define SRGB_LINEAR_SLOPE 12.92
 #define SRGB_OFFSET 0.055
@@ -1205,12 +1206,14 @@ static uint8_t* read_whole_file(const char* path, size_t* size) {
 }
 
 static void prepare_transmission_table(void) {
+  double densest_transmission = pow(10.0, -PHOTO_DENSEST_DENSITY);
   for(uint32_t value = 0; value < PHOTO_VALUES; value++) {
     double encoded = value / (double)(PHOTO_VALUES - 1);
+    double linear = encoded <= SRGB_LINEAR_BELOW
+                      ? encoded / SRGB_LINEAR_SLOPE
+                      : pow((encoded + SRGB_OFFSET) / SRGB_SCALE, SRGB_GAMMA);
     g_transmission_by_value[value] =
-      encoded <= SRGB_LINEAR_BELOW
-        ? encoded / SRGB_LINEAR_SLOPE
-        : pow((encoded + SRGB_OFFSET) / SRGB_SCALE, SRGB_GAMMA);
+      densest_transmission + linear * (1 - densest_transmission);
   }
 }
 
