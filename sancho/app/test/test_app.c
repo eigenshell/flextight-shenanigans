@@ -90,9 +90,9 @@ static flash_ram g_ram;
 static sc_flash g_flash;
 static sc_app_config g_config;
 static char g_token[TOKEN_TEXT_BYTES];
-static sc_tls_names g_machine_names;
+static sc_machine_addresses g_machine_addresses;
 static uint32_t g_names_looks;
-static uint32_t g_new_certificates;
+static uint32_t g_certificates_logged_before_the_looks;
 
 static uint32_t read_real_clock(void* context) {
   (void)context;
@@ -233,12 +233,10 @@ static const sc_platform g_platform = {
   .append_status = append_fake_status,
 };
 
-static void name_the_fake_machine(sc_tls_names* names) {
+static void list_the_fake_machines_addresses(sc_machine_addresses* addresses) {
   g_names_looks++;
-  *names = g_machine_names;
+  *addresses = g_machine_addresses;
 }
-
-static void count_the_new_certificate(void) { g_new_certificates++; }
 
 static bool is_logged(const char* text) {
   pthread_mutex_lock(&g_fake_lock);
@@ -304,8 +302,7 @@ static void make_config(void) {
   g_config.data_socket_ping_ms = DATA_SOCKET_PING_MS;
   g_config.redirect_fallback_host = FALLBACK_HOST;
   g_config.outputs_test_knobs.is_every_record_acked_at_once = true;
-  g_config.name_this_machine = name_the_fake_machine;
-  g_config.after_a_new_certificate = count_the_new_certificate;
+  g_config.list_the_addresses = list_the_fake_machines_addresses;
 }
 
 static void prepare(void) {
@@ -727,27 +724,34 @@ static uint32_t network_order(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
   return address;
 }
 
-static sc_tls_names the_machines_names(void) {
-  sc_tls_names names;
-  memset(&names, 0, sizeof names);
-  snprintf(names.dns[names.dns_count++], SC_TLS_DNS_NAME_BYTES, "%s",
-           MACHINE_DNS_NAME);
-  names.ipv4_network_order[names.ipv4_count++] = network_order(192, 0, 2, 10);
-  return names;
+static sc_machine_addresses the_machines_addresses(void) {
+  sc_machine_addresses addresses;
+  memset(&addresses, 0, sizeof addresses);
+  sc_machine_addresses_set_host_name(&addresses, MACHINE_DNS_NAME);
+  sc_machine_addresses_add_ipv4(&addresses, network_order(192, 0, 2, 10));
+  return addresses;
+}
+
+static uint32_t new_certificates(void) {
+  return count_log_lines_starting(NEW_CERTIFICATE_LOGGED) -
+         g_certificates_logged_before_the_looks;
 }
 
 static void start_with_tls_naming_the_machine(void) {
   prepare();
-  g_machine_names = the_machines_names();
+  g_machine_addresses = the_machines_addresses();
   g_names_looks = 0;
-  g_new_certificates = 0;
   sc_tls_config tls;
   memset(&tls, 0, sizeof tls);
   tls.platform = &g_platform;
   tls.certificate_day_since_1970 = CERTIFICATE_DAY;
-  CHECK(sc_tls_init(&tls, &g_machine_names) == 0);
+  sc_tls_names names;
+  sc_machine_names_of(&g_machine_addresses, &names);
+  CHECK(sc_tls_init(&tls, &names) == 0);
   start();
   sc_app_poll(NAMES_CLOCK_START_MS);
+  g_certificates_logged_before_the_looks =
+    count_log_lines_starting(NEW_CERTIFICATE_LOGGED);
 }
 
 static void test_a_names_change_remakes_the_certificate_at_the_next_look(void) {
@@ -757,22 +761,22 @@ static void test_a_names_change_remakes_the_certificate_at_the_next_look(void) {
   CHECK(g_names_looks == 0);
   sc_app_poll(look_ms);
   CHECK(g_names_looks == 1);
-  CHECK(g_new_certificates == 0);
-  g_machine_names.ipv4_network_order[g_machine_names.ipv4_count++] =
-    network_order(203, 0, 113, 5);
+  CHECK(new_certificates() == 0);
+  sc_machine_addresses_add_ipv4(&g_machine_addresses,
+                                network_order(203, 0, 113, 5));
   look_ms += SC_APP_NAMES_LOOK_PERIOD_MS;
   sc_app_poll(look_ms - 1);
   CHECK(g_names_looks == 1);
-  CHECK(g_new_certificates == 0);
+  CHECK(new_certificates() == 0);
   sc_app_poll(look_ms);
   CHECK(g_names_looks == 2);
-  CHECK(g_new_certificates == 1);
+  CHECK(new_certificates() == 1);
   CHECK(is_logged(NEW_CERTIFICATE_LOGGED MACHINE_DNS_NAME
                   ", 192.0.2.10, 203.0.113.5\n"));
   look_ms += SC_APP_NAMES_LOOK_PERIOD_MS;
   sc_app_poll(look_ms);
   CHECK(g_names_looks == 3);
-  CHECK(g_new_certificates == 1);
+  CHECK(new_certificates() == 1);
   finish();
 }
 
@@ -782,7 +786,7 @@ static const uint32_t SECONDS_TO_EACH_LOOK_WHILE_REMAKES_FAIL[] = {
 static void test_a_failed_remake_is_tried_again_later_and_later_up_to_a_minute(
   void) {
   start_with_tls_naming_the_machine();
-  memset(&g_machine_names, 0, sizeof g_machine_names);
+  memset(&g_machine_addresses, 0, sizeof g_machine_addresses);
   uint32_t looked_ms = NAMES_CLOCK_START_MS;
   uint32_t looks = 0;
   for(size_t index = 0;
@@ -799,17 +803,17 @@ static void test_a_failed_remake_is_tried_again_later_and_later_up_to_a_minute(
     looked_ms = look_ms;
   }
   CHECK(count_log_lines_starting(REMAKE_FAILED_LOGGED) == 1);
-  CHECK(g_new_certificates == 0);
-  g_machine_names = the_machines_names();
-  g_machine_names.ipv4_network_order[g_machine_names.ipv4_count++] =
-    network_order(203, 0, 113, 6);
+  CHECK(new_certificates() == 0);
+  g_machine_addresses = the_machines_addresses();
+  sc_machine_addresses_add_ipv4(&g_machine_addresses,
+                                network_order(203, 0, 113, 6));
   looked_ms += SC_APP_NAMES_LOOK_PERIOD_AFTER_FAILED_REMAKES_MAX_MS;
   sc_app_poll(looked_ms);
   CHECK(g_names_looks == ++looks);
-  CHECK(g_new_certificates == 1);
+  CHECK(new_certificates() == 1);
   sc_app_poll(looked_ms + SC_APP_NAMES_LOOK_PERIOD_MS);
   CHECK(g_names_looks == ++looks);
-  CHECK(g_new_certificates == 1);
+  CHECK(new_certificates() == 1);
   finish();
 }
 

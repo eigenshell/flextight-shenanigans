@@ -1047,7 +1047,7 @@ TLS_RECORD_KEY_LENGTH_AT = 4 + 8 + 32
 TLS_LENGTH_BYTES = 2
 OWNER_READ_AND_WRITE_ONLY = 0o600
 NEW_CERTIFICATE = "a new TLS certificate"
-NAMES_FILE_ENV = "FTWEBD_FAKE_TLS_NAMES"
+ADDRESSES_FILE_ENV = "FTWEBD_FAKE_ADDRESSES"
 TEST_NET_ADDRESS = "203.0.113.5"
 REAL_SECONDS_FOR_THE_NEXT_NAMES_LOOK_AT_MOST = 10
 
@@ -1096,9 +1096,9 @@ def test_a_tls_pair_left_half_written_is_remade_at_start(binary, tmp_path):
     assert NEW_CERTIFICATE in start_tls_and_stop(binary, a)
 
 
-def give_the_names(path, names):
+def give_the_addresses(path, addresses):
     written = path.with_suffix(".writing")
-    written.write_text("".join(name + "\n" for name in names))
+    written.write_text("".join(address + "\n" for address in addresses))
     written.replace(path)
 
 
@@ -1127,13 +1127,13 @@ def served_certificate(s):
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
 def test_an_old_pem_pair_is_imported_and_kept(binary, tmp_path):
     names = ["localhost", "127.0.0.1"]
-    names_file = tmp_path / "names.txt"
-    give_the_names(names_file, names)
+    addresses_file = tmp_path / "addresses.txt"
+    give_the_addresses(addresses_file, ["127.0.0.1"])
     make_a_pem_pair_with_openssl(tmp_path, names)
     pem = (tmp_path / "sancho.crt").read_text()
     for _ in range(2):
         s = Server(binary, tmp_path, args=("--tls",),
-                   env={NAMES_FILE_ENV: str(names_file)})
+                   env={ADDRESSES_FILE_ENV: str(addresses_file)})
         try:
             assert served_certificate(s) == ssl.PEM_cert_to_DER_cert(pem)
             assert NEW_CERTIFICATE not in s.output(), s.output()
@@ -1147,13 +1147,13 @@ def test_an_old_pem_pair_is_imported_and_kept(binary, tmp_path):
 def test_a_new_address_remakes_the_certificate_at_the_next_look(binary,
                                                                  tmp_path):
     names = ["localhost", "127.0.0.1"]
-    names_file = tmp_path / "names.txt"
-    give_the_names(names_file, names)
+    addresses_file = tmp_path / "addresses.txt"
+    give_the_addresses(addresses_file, ["127.0.0.1"])
     s = Server(binary, tmp_path, args=("--tls",),
-               env={NAMES_FILE_ENV: str(names_file)})
+               env={ADDRESSES_FILE_ENV: str(addresses_file)})
     try:
         before = served_certificate(s)
-        give_the_names(names_file, names + [TEST_NET_ADDRESS])
+        give_the_addresses(addresses_file, ["127.0.0.1", TEST_NET_ADDRESS])
         remade = "%s for %s" % (NEW_CERTIFICATE,
                                 ", ".join(names + [TEST_NET_ADDRESS]))
         t0 = time.time()

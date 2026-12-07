@@ -5,8 +5,8 @@
 #include <stdint.h>
 
 #include "sc_app.h"
+#include "sc_machine_names.h"
 #include "sc_platform.h"
-#include "sc_tls.h"
 
 #define FTWEBD_CONNECTION_OUT_BYTES 16384
 
@@ -15,7 +15,7 @@ typedef struct ftwebd_variant {
   bool is_tls_by_default;
   bool (*takes_option_with_value_or_null)(const char* name, const char* value);
   int32_t (*start_or_null)(const sc_platform* platform);
-  bool (*names_this_machine_instead_or_null)(sc_tls_names* names);
+  bool (*lists_the_addresses_instead_or_null)(sc_machine_addresses* addresses);
   void (*adds_to_the_app_config_or_null)(sc_app_config* config);
 } ftwebd_variant;
 
