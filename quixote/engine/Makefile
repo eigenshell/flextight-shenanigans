@@ -10,7 +10,8 @@ all: ftdev purity-web prefix
 QX_UNITS = qx_text qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_library \
 	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view \
 	qx_plan qx_scan_record qx_queue qx_out qx_meta qx_flat qx_focus \
-	qx_frame_print qx_box_average qx_output qx_exposure qx_estimate
+	qx_frame_print qx_box_average qx_output qx_exposure qx_estimate \
+	qx_print
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
