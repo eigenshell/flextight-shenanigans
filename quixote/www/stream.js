@@ -152,6 +152,15 @@ function sdWorker() {
       if (!o) return;
       o.skipTheNextRetryWait = 1;
       if (o.wake) o.wake();
+    } else if (m.op === "finish") {
+      const o = runs.get(m.k);
+      if (o) {
+        o.opensNoNewSocket = 1;
+        if (o.wake) o.wake();
+      } else {
+        closedBeforeRun.add(m.k);
+        self.postMessage({ k: m.k, ev: "close", ended: 0 });
+      }
     } else if (m.op === "rm") {
       runOwningSpool(m.strip + "/" + m.name, 0, () => rm(m)).catch(() => {});
     }
@@ -168,7 +177,8 @@ function sdWorker() {
   async function run(m) {
     if (closedBeforeRun.delete(m.k)) return;
     const o = { stop: 0, ab: null, wake: null, feed: null, ret: null, ack: null, drained: null,
-                socketOrder: 0, gotOnThisSocket: 0, yielded: 0, yieldSocket: null, skipTheNextRetryWait: 0 },
+                socketOrder: 0, gotOnThisSocket: 0, yielded: 0, yieldSocket: null, skipTheNextRetryWait: 0,
+                opensNoNewSocket: 0 },
       k = m.k;
     runs.set(k, o);
     let syncHandle = null,
@@ -408,11 +418,11 @@ function sdWorker() {
           await takeSocketTurn(o);
           let r = null;
           try {
-            if (!o.stop && !ended && !o.yielded) r = await pull();
+            if (!o.stop && !ended && !o.yielded && !o.opensNoNewSocket) r = await pull();
           } finally {
             freeSocketTurn();
           }
-          if (o.stop || ended) break;
+          if (o.stop || ended || o.opensNoNewSocket) break;
           if (gap) {
             say("gone", { gap: next });
             break;
@@ -713,6 +723,14 @@ function sdPage() {
       this.q = this.q.then(() => this.y(!!ok));
     }
   }
+  const A_FINISHING_SOCKET_ENDS_WITHIN_MS = 10000;
+  const unlistAndEmpty = (td) => {
+    const key = td.options.strip + "/" + td.options.name;
+    if (byName.get(key) === td) byName.delete(key);
+    byK.delete(td.k);
+    td.parts = {};
+    td.ls = [];
+  };
   const SD = {
     open(o) {
       const key = o.strip + "/" + o.name,
@@ -746,13 +764,21 @@ function sdPage() {
       const was = td.retry;
       td.retry = null;
       td.fin(0, why);
-      const key = td.options.strip + "/" + td.options.name;
-      if (byName.get(key) === td) byName.delete(key);
-      byK.delete(td.k);
-      td.parts = {};
-      td.ls = [];
+      unlistAndEmpty(td);
       IO.postMessage({ op: "close", k: td.k });
       if (was && SD.onRetryStateChange) SD.onRetryStateChange(td);
+    },
+    endOnItsOwnSocketsLastWord(td, whyIfTheSocketHangs) {
+      IO.postMessage({ op: "finish", k: td.k });
+      const stopWaiting = clockAfter(A_FINISHING_SOCKET_ENDS_WITHIN_MS, () =>
+        SD.drop(td, whyIfTheSocketHangs));
+      td.done.then(() => {
+        stopWaiting();
+        const was = td.retry;
+        td.retry = null;
+        unlistAndEmpty(td);
+        if (was && SD.onRetryStateChange) SD.onRetryStateChange(td);
+      });
     },
     stop(td, why) {
       if (td.state === "done") return;
