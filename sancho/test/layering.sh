@@ -27,6 +27,8 @@ components_includable_by() {
   esac
 }
 is_platform() { case $1 in posix | pico | browser) return 0 ;; *) return 1 ;; esac; }
+platform_allowlist="sc_app.h sc_platform.h sc_net.h sc_tls.h io_scsi.h"
+platform_allowlisted() { case " $platform_allowlist " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 may_include_libft_science() { case $1 in app | posix | pico) return 0 ;; *) return 1 ;; esac; }
 may_include_the_host_side() { case $1 in posix | browser | simulated) return 0 ;; *) return 1 ;; esac; }
 names_sancho_or_libft_file() {
@@ -62,6 +64,7 @@ conditional_lines_beyond_the_include_guard() {
     }' "$1"
 }
 bad=0
+platform_includes=
 for t in "$root"/*; do
   [ -e "$t" ] || continue
   top=${t##*/}
@@ -143,8 +146,15 @@ for c in $components; do
         case " $(components_includable_by $c) " in
           *" $hc "*) ;;
           *)
-            echo "layering: $name includes $hc/$h ($c: $(components_includable_by $c) only)"; bad=1 ;;
+            echo "layering: $name includes $hc/$h ($c: $(components_includable_by $c) only)"; bad=1; continue ;;
         esac
+      fi
+      if is_platform $c && [ "$hc" != "$c" ] && names_sancho_or_libft_file "$h" && ! platform_allowlisted "$h"; then
+        platform_includes="$platform_includes
+include $name $h"
+        continue
+      fi
+      if [ "$hc" != none ]; then
         continue
       fi
       hl=$(libft_component_holding_header "$h")
@@ -162,6 +172,38 @@ for c in $components; do
       fi
     done
   done
+done
+baseline="$root/test/platform_baseline.txt"
+[ -f "$baseline" ] || baseline=/dev/null
+while read -r entry; do
+  [ -z "$entry" ] && continue
+  echo "$platform_includes" | grep -qxF "$entry" && continue
+  echo "layering: ${entry#include } is no longer a violation: remove that line from test/platform_baseline.txt"
+  bad=1
+done <<EOF
+$(grep '^include ' "$baseline")
+EOF
+while read -r entry; do
+  [ -z "$entry" ] && continue
+  grep -qxF "$entry" "$baseline" && continue
+  file=$(echo "$entry" | cut -d' ' -f2)
+  header=$(echo "$entry" | cut -d' ' -f3)
+  echo "layering: $file includes $header: a platform holds only sc_app.h, sc_platform.h, sc_net.h, sc_tls.h, io_scsi.h and its own folder, so Sancho behaves the same everywhere. Move the code into app/ and call it through sc_app.h."
+  bad=1
+done <<EOF
+$platform_includes
+EOF
+for c in posix pico browser; do
+  now=$(cat "$root/$c"/*.[ch] 2>/dev/null | wc -l)
+  was=$(sed -n "s/^lines $c //p" "$baseline")
+  was=${was:-0}
+  if [ "$now" -gt "$was" ]; then
+    echo "layering: $c/ grew from $was to $now lines: platform code only shrinks. Move the new logic into app/."
+    bad=1
+  elif [ "$now" -lt "$was" ]; then
+    echo "layering: $c/ shrank from $was to $now lines: set its count in test/platform_baseline.txt to $now"
+    bad=1
+  fi
 done
 [ $bad = 0 ] && echo "layering: ok"
 exit $bad
