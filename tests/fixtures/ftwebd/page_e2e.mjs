@@ -1914,15 +1914,13 @@ const HOLD_EST = '(()=>{const asked=ft.t,held=[];' +
   'window.__estRelease=()=>{ft.t=asked;for(const go of held.splice(0))go()}})()';
 const COUNT_EST = '(()=>{const asked=ft.t;window.__estAsked=0;' +
   'ft.t=(op,...a)=>{if(op==="frameEstimate")window.__estAsked++;return asked(op,...a)}})()';
-const GREYED = (id) => 'document.getElementById("' + id + '").classList.contains("greyed")';
 const OFF = (id) => 'document.getElementById("' + id + '").disabled';
 const PANEL_STATE = "({fast:" + PRESSED("ffast") + ",dmax:" + PRESSED("fdmax") + ",est:" + EST +
-  ",hdr:" + PRESSED("fhdr") + ",hdrOff:" + OFF("fhdr") + ',hdrTitle:document.getElementById("fhdr").title' +
   ",switchOff:[" + OFF("ffast") + "," + OFF("fdmax") + "]})";
 const PANEL_BOXES = '(()=>{const box=(id)=>{const b=document.getElementById(id).getBoundingClientRect();' +
   "const e=document.getElementById(id);return {left:b.left,right:b.right,width:b.width,top:b.top," +
   'pressed:e.getAttribute("aria-pressed")==="true",fits:e.scrollWidth<=e.clientWidth,font:getComputedStyle(e).fontSize}};' +
-  'return Object.assign(Object.fromEntries(["fppi","fprobe","fhdr","fdust","fnr"].map((id)=>[id,box(id)])),' +
+  'return Object.assign(Object.fromEntries(["fppi","fprobe","fgap","fdust","fnr"].map((id)=>[id,box(id)])),' +
   '{landingProbeFont:getComputedStyle(document.getElementById("probe")).fontSize})})()';
 async function panel(out) {
   out.estMid = await ev("({open: !!pvOpen(), est: " + EST + "})");
@@ -1930,7 +1928,7 @@ async function panel(out) {
   await previewEnd();
   await ev('ft("dmaxLoad", ' + JSON.stringify(PANEL_DMAX_TXT) + ")");
   await pick(1);
-  await until(EST_IS_A_TIME + '&&document.getElementById("fhdr").title!==""', "est and HDR shown");
+  await until(EST_IS_A_TIME, "est shown");
   out.dmaxSide = await ev(PANEL_STATE);
   out.boxes = await ev(PANEL_BOXES);
   await ev('document.getElementById("ffast").click()');
@@ -1954,14 +1952,11 @@ async function panel(out) {
     out.afterTheQueue[n] = await ev(PANEL_STATE);
   }
   await pick(2);
-  await ev("hdrSet(2, true)");
-  await until(scanHas("F(2).hdr===true"), "HDR of frame 2 saved on");
-  await until("!" + OFF("fhdr") + "&&" + PRESSED("fhdr"), "HDR of frame 2 on though not needed", 20000);
-  out.hdrOnNotNeeded = await ev(PANEL_STATE);
-  out.hdrOnNotNeeded.greyed = await ev(GREYED("fhdr"));
+  await until(EST_IS_A_TIME, "est of frame 2", 20000);
+  out.estOfFrame2 = await ev(EST);
   await ev(HOLD_EST);
   await pick(3);
-  out.hdrBeforeEst = { off: await ev(OFF("fhdr")), est: await ev(EST) };
+  out.estWhileAsked = await ev(EST);
   await ev("__estRelease()");
   await until(EST_IS_A_TIME, "est of frame 3 once let go", 20000);
   out.estOnceLetGo = await ev(EST);
@@ -1971,12 +1966,6 @@ async function panel(out) {
   await ev("__estRelease()");
   await until(EST_IS_A_TIME, "est of frame 3 after one asked for frame 2", 5000).catch(() => null);
   out.estAfterAnotherFramesAsk = await ev(EST);
-  await pick(2);
-  await until("!" + OFF("fhdr") + "&&" + PRESSED("fhdr"), "HDR of frame 2 on again", 20000);
-  await ev('document.getElementById("fhdr").click()');
-  await until(scanHas("F(2).hdr===false"), "HDR of frame 2 turned off");
-  await until(OFF("fhdr") + "&&!(" + PRESSED("fhdr") + ")", "HDR of frame 2 off and greyed");
-  out.hdrTurnedOff = await ev(PANEL_STATE);
   await ev(COUNT_EST);
   out.estRedone = {};
   const DMAX_CAL = "(()=>{const u=new Uint16Array(250*666*3);for(let i=0;i<u.length;i++)" +
