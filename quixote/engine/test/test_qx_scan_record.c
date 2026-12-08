@@ -8,7 +8,7 @@
 
 #define NEW_ENTRY(n, rest)                                           \
   "{\"n\":" n                                                        \
-  ",\"decision\":\"pending\",\"ppi\":null,\"peek\":null,"            \
+  ",\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"     \
   "\"fastest\":false,\"hdr\":false,\"name\":\"\",\"emulsion\":null," \
   "\"cmyd\":[0,0,0,0],\"rotate\":0,"                                 \
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2,"      \
@@ -38,7 +38,7 @@ static void test_new_record_from_the_landings_choices(void) {
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_new(args, strlen(args), "1.2", &error),
-    "{\"schema\":7,\"created\":\"2026-01-05T09:07:03\","
+    "{\"schema\":8,\"created\":\"2026-01-05T09:07:03\","
     "\"versions\":{\"libft\":\"1.2\",\"sancho\":\"0.9\"},"
     "\"holder\":{\"choice\":\"auto\",\"type\":null,\"code\":null,"
     "\"note\":\"\"},\"ppi\":1730,\"jpeg\":true,\"stock\":\"portra400\","
@@ -94,16 +94,18 @@ static void test_entry_without_a_number_sorts_as_equal_to_its_neighbours(void) {
 
 static void test_sync_defaults_as_js_or_print_once_read_and_film(void) {
   CHECK(is_and_free(
-    changed_frames("[]",
-                   "{\"op\":\"sync\",\"frames\":[{\"n\":2,"
-                   "\"decision\":\"\",\"ppi\":0,\"peek\":1,\"fastest\":true,"
-                   "\"hdr\":true,"
-                   "\"dust\":true,\"detail\":{\"nr_sensor\":0,"
-                   "\"nr_chroma\":0,\"nr_grain\":0,\"sharpen\":0},"
-                   "\"print\":{\"cmyd\":[1,0,0,0],\"rotate\":90}}],"
-                   "\"film\":{\"emulsion\":\"e\",\"paper\":\"\"}}"),
+    changed_frames(
+      "[]",
+      "{\"op\":\"sync\",\"frames\":[{\"n\":2,"
+      "\"decision\":\"\",\"ppi\":0,\"focus_probe\":1,\"fastest\":true,"
+      "\"hdr\":true,"
+      "\"dust\":true,\"detail\":{\"nr_sensor\":0,"
+      "\"nr_chroma\":0,\"nr_grain\":0,\"sharpen\":0},"
+      "\"print\":{\"cmyd\":[1,0,0,0],\"rotate\":90}}],"
+      "\"film\":{\"emulsion\":\"e\",\"paper\":\"\"}}"),
     "{\"frames\":[{\"n\":2,\"decision\":\"pending\",\"ppi\":null,"
-    "\"peek\":1,\"fastest\":true,\"hdr\":true,\"name\":\"\",\"emulsion\":null,"
+    "\"focus_probe\":1,\"fastest\":true,\"hdr\":true,\"name\":\"\","
+    "\"emulsion\":null,"
     "\"cmyd\":[1,0,0,0],"
     "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":0,"
     "\"nr_chroma\":0,\"nr_grain\":0,\"sharpen\":0},\"focus\":null,"
@@ -207,23 +209,37 @@ static void test_jpeg_record_never_takes_dust_off_that_needs_the_whole_dng(
                     "\"detail\":{\"nr_sensor\":1}}"));
 }
 
-static void test_focus_record_with_empty_stats(void) {
+static void test_focus_record_keeps_the_probes_answer_write_only(void) {
+  CHECK(is_and_free(
+    changed_frames("[{\"n\":2,\"focus\":null}]",
+                   "{\"op\":\"focus\",\"frames\":[2],\"offset\":-1077,"
+                   "\"scale\":4900,\"source\":\"probe\",\"ccd\":0,"
+                   "\"lens\":30000,\"expected\":0,\"peak\":-1077.4,"
+                   "\"top\":0.12,\"crops\":[[-900,0.12]]}"),
+    "{\"frames\":[{\"n\":2,\"focus\":{\"offset\":-1077,\"scale\":4900,"
+    "\"source\":\"probe\",\"ccd\":0,\"lens\":30000,\"expected\":0,"
+    "\"peak\":-1077.4000000000001,\"top\":0.12,"
+    "\"crops\":[[-900,0.12]],\"check\":null}}],\"gone\":[],\"film\":false}"));
+}
+
+static void test_a_focus_without_a_probe_has_null_answers_and_no_crops(void) {
   CHECK(is_and_free(
     changed_frames("[{\"n\":2,\"focus\":null}]",
                    "{\"op\":\"focus\",\"frames\":[2],\"offset\":-3,"
-                   "\"scale\":20760,\"source\":\"search\",\"sweep\":[-20,0]}"),
+                   "\"scale\":20760,\"source\":\"offset\"}"),
     "{\"frames\":[{\"n\":2,\"focus\":{\"offset\":-3,\"scale\":20760,"
-    "\"source\":\"search\",\"sweep\":[-20,0],\"stats\":\"\"}}],"
+    "\"source\":\"offset\",\"ccd\":null,\"lens\":null,\"expected\":null,"
+    "\"peak\":null,\"top\":null,\"crops\":[],\"check\":null}}],"
     "\"gone\":[],\"film\":false}"));
 }
 
-static void test_stats_go_onto_a_focus_there_never_a_new_entry(void) {
+static void test_check_goes_onto_a_focus_there_never_a_new_entry(void) {
   CHECK(is_and_free(
-    changed_frames("[{\"n\":2,\"focus\":{\"stats\":\"\"}},{\"n\":3,"
+    changed_frames("[{\"n\":2,\"focus\":{\"check\":null}},{\"n\":3,"
                    "\"focus\":null}]",
-                   "{\"op\":\"stats\",\"frames\":[2,3,4],\"stats\":\"a\"}"),
-    "{\"frames\":[{\"n\":2,\"focus\":{\"stats\":\"a\"}},{\"n\":3,"
-    "\"focus\":null}],\"gone\":[],\"film\":false}"));
+                   "{\"op\":\"check\",\"frames\":[2,3,4],\"check\":0.965}"),
+    "{\"frames\":[{\"n\":2,\"focus\":{\"check\":0.96499999999999997}},"
+    "{\"n\":3,\"focus\":null}],\"gone\":[],\"film\":false}"));
 }
 
 static void test_unknown_change_or_frames_not_a_list_are_refused(void) {
@@ -234,19 +250,21 @@ static void test_unknown_change_or_frames_not_a_list_are_refused(void) {
 static void test_decode_maps_by_number_ledger_failed_and_landed_ascending(
   void) {
   const char* frames =
-    "[{\"n\":3,\"decision\":\"confirmed\",\"ppi\":null,\"peek\":0,"
+    "[{\"n\":3,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":0,"
     "\"fastest\":true,\"hdr\":true,"
     "\"dust\":true,\"detail\":{\"b\":1,\"a\":2},\"raw\":{\"file\":\"r\","
     "\"boot\":5,\"task\":9},\"failed\":null},{\"n\":1,\"decision\":"
-    "\"skipped\",\"ppi\":3200,\"peek\":null,\"dust\":false,\"detail\":{},"
+    "\"skipped\",\"ppi\":3200,\"focus_probe\":null,\"dust\":false,\"detail\":{}"
+    ","
     "\"raw\":{\"task\":2},\"failed\":\"x\"},{\"n\":2,\"decision\":"
-    "\"pending\",\"ppi\":null,\"peek\":null,\"dust\":false,\"detail\":{},"
+    "\"pending\",\"ppi\":null,\"focus_probe\":null,\"dust\":false,\"detail\":{}"
+    ","
     "\"raw\":{\"task\":4},\"failed\":null}]";
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_decode(frames, strlen(frames), &error),
     "{\"dec\":{\"3\":\"confirmed\",\"1\":\"skipped\",\"2\":\"pending\"},"
-    "\"ppi\":{\"1\":3200},\"peek\":{\"3\":0},\"fastest\":{\"3\":true},"
+    "\"ppi\":{\"1\":3200},\"focus_probe\":{\"3\":0},\"fastest\":{\"3\":true},"
     "\"hdr\":{\"3\":true},"
     "\"dust\":{\"3\":true},"
     "\"detail\":{\"3\":{\"b\":1,\"a\":2},\"1\":{},\"2\":{}},"
@@ -260,7 +278,7 @@ static void test_decode_detail_that_is_no_object_is_an_empty_object(void) {
   ft_err error;
   CHECK(
     is_and_free(qx_scan_record_decode(frames, strlen(frames), &error),
-                "{\"dec\":{\"1\":\"pending\"},\"ppi\":{},\"peek\":{},"
+                "{\"dec\":{\"1\":\"pending\"},\"ppi\":{},\"focus_probe\":{},"
                 "\"fastest\":{},\"hdr\":{},\"dust\":{},\"detail\":{\"1\":{}},"
                 "\"ledger\":[],"
                 "\"failed\":[],\"landed\":[]}"));
@@ -340,8 +358,9 @@ int main(void) {
   test_new_jpeg_keeping_its_thumb_name_lists_the_older_once();
   test_existing_jpeg_change_makes_no_entry();
   test_jpeg_record_never_takes_dust_off_that_needs_the_whole_dng();
-  test_focus_record_with_empty_stats();
-  test_stats_go_onto_a_focus_there_never_a_new_entry();
+  test_focus_record_keeps_the_probes_answer_write_only();
+  test_a_focus_without_a_probe_has_null_answers_and_no_crops();
+  test_check_goes_onto_a_focus_there_never_a_new_entry();
   test_unknown_change_or_frames_not_a_list_are_refused();
   test_decode_maps_by_number_ledger_failed_and_landed_ascending();
   test_decode_detail_that_is_no_object_is_an_empty_object();

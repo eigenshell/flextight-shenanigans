@@ -16,7 +16,7 @@
 enum { TIME_PART_COUNT = 6, NUMBER_TEXT_BYTES = 40 };
 
 static const char NEW_FRAME_ENTRY[] =
-  "{\"n\":0,\"decision\":\"pending\",\"ppi\":null,\"peek\":null,"
+  "{\"n\":0,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"
   "\"fastest\":false,\"hdr\":false,\"name\":\"\",\"emulsion\":null,"
   "\"cmyd\":[0,0,0,0],\"rotate\":0,"
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2,"
@@ -36,7 +36,7 @@ typedef enum change_kind {
   CHANGE_SYNC,
   CHANGE_PRUNE,
   CHANGE_FOCUS,
-  CHANGE_STATS,
+  CHANGE_CHECK,
   CHANGE_FAILED,
   CHANGE_RAW,
   CHANGE_OUT,
@@ -119,6 +119,14 @@ static int set_js_or(qx_json* object, const char* key, const qx_json* value,
   return qx_json_set(object, key, parse_own_json_text(fallback_json));
 }
 
+static int set_copy_or_json_when_missing(qx_json* object, const char* key,
+                                         const qx_json* value_or_null,
+                                         const char* json_when_missing) {
+  if(value_or_null == NULL || value_or_null->type == QX_JSON_NULL)
+    return qx_json_set(object, key, parse_own_json_text(json_when_missing));
+  return qx_json_set(object, key, qx_json_new_copy(value_or_null));
+}
+
 static int append_keyless_item(qx_json* array, qx_json* value_or_null) {
   qx_json* value = value_or_null;
   if(value == NULL) return -1;
@@ -185,7 +193,7 @@ static qx_json* find_or_make_frame_entry(qx_json* frames, const qx_json* n) {
 }
 
 static change_kind change_kind_of_op(const qx_json* change) {
-  static const char* const OPS[] = {"sync",   "prune", "focus", "stats",
+  static const char* const OPS[] = {"sync",   "prune", "focus", "check",
                                     "failed", "raw",   "out"};
   const qx_json* op = qx_json_get(change, "op");
   for(int kind = 0; kind < CHANGE_UNKNOWN; kind++)
@@ -204,8 +212,8 @@ static int sync_frames(qx_json* frames, const qx_json* change,
     rc |=
       set_js_or(entry, "decision", qx_json_get(c, "decision"), "\"pending\"");
     rc |= set_js_or(entry, "ppi", qx_json_get(c, "ppi"), "null");
-    rc |=
-      set_copy_or_remove_when_missing(entry, "peek", qx_json_get(c, "peek"));
+    rc |= set_copy_or_remove_when_missing(entry, "focus_probe",
+                                          qx_json_get(c, "focus_probe"));
     rc |= set_js_or(entry, "fastest", qx_json_get(c, "fastest"), "false");
     rc |= set_js_or(entry, "hdr", qx_json_get(c, "hdr"), "false");
     rc |=
@@ -273,7 +281,9 @@ static void prune_frames(qx_json* frames, const qx_json* change) {
 }
 
 static int focus_frames(qx_json* frames, const qx_json* change) {
-  static const char* const KEYS[] = {"offset", "scale", "source", "sweep"};
+  static const char* const KEYS[] = {"offset", "scale", "source"};
+  static const char* const KEYS_NULL_WHEN_UNKNOWN[] = {
+    "ccd", "lens", "expected", "peak", "top"};
   const qx_json* list = qx_json_get(change, "frames");
   for(const qx_json* n = list ? list->first : NULL; n != NULL; n = n->next) {
     qx_json* entry = find_or_make_frame_entry(frames, n);
@@ -282,8 +292,18 @@ static int focus_frames(qx_json* frames, const qx_json* change) {
     for(size_t i = 0; rc == 0 && i < sizeof KEYS / sizeof *KEYS; i++)
       rc = set_copy_or_remove_when_missing(focus, KEYS[i],
                                            qx_json_get(change, KEYS[i]));
-    rc =
-      rc ? rc : set_js_or(focus, "stats", qx_json_get(change, "stats"), "\"\"");
+    for(size_t i = 0; rc == 0 && i < sizeof KEYS_NULL_WHEN_UNKNOWN /
+                                       sizeof *KEYS_NULL_WHEN_UNKNOWN;
+        i++)
+      rc = set_copy_or_json_when_missing(
+        focus, KEYS_NULL_WHEN_UNKNOWN[i],
+        qx_json_get(change, KEYS_NULL_WHEN_UNKNOWN[i]), "null");
+    rc = rc ? rc
+            : set_copy_or_json_when_missing(focus, "crops",
+                                            qx_json_get(change, "crops"), "[]");
+    rc = rc ? rc
+            : set_copy_or_json_when_missing(
+                focus, "check", qx_json_get(change, "check"), "null");
     if(rc != 0) {
       qx_json_free(focus);
       return -1;
@@ -293,14 +313,14 @@ static int focus_frames(qx_json* frames, const qx_json* change) {
   return 0;
 }
 
-static int stats_frames(qx_json* frames, const qx_json* change) {
+static int check_frames(qx_json* frames, const qx_json* change) {
   const qx_json* list = qx_json_get(change, "frames");
   int rc = 0;
   for(const qx_json* n = list ? list->first : NULL; n != NULL; n = n->next) {
     qx_json* focus = qx_json_get(find_first_frame_entry(frames, n), "focus");
     if(qx_json_is_object(focus))
-      rc |= set_copy_or_remove_when_missing(focus, "stats",
-                                            qx_json_get(change, "stats"));
+      rc |= set_copy_or_json_when_missing(focus, "check",
+                                          qx_json_get(change, "check"), "null");
   }
   return rc;
 }
@@ -386,8 +406,8 @@ static int change_frames(qx_json* frames, const qx_json* change,
     case CHANGE_FOCUS:
       rc = focus_frames(frames, change);
       break;
-    case CHANGE_STATS:
-      rc = stats_frames(frames, change);
+    case CHANGE_CHECK:
+      rc = check_frames(frames, change);
       break;
     case CHANGE_FAILED: {
       qx_json* entry =
@@ -495,7 +515,7 @@ static int decode_frame(const qx_json* entry, qx_json* read) {
   write_js_string_of_number(n, key, sizeof key);
   int rc = set_copy_or_remove_when_missing(qx_json_get(read, "dec"), key,
                                            qx_json_get(entry, "decision"));
-  static const char* const KEPT[] = {"ppi", "peek"};
+  static const char* const KEPT[] = {"ppi", "focus_probe"};
   for(size_t i = 0; i < sizeof KEPT / sizeof *KEPT; i++) {
     const qx_json* value = qx_json_get(entry, KEPT[i]);
     if(value != NULL && value->type != QX_JSON_NULL)
@@ -538,7 +558,7 @@ char* qx_scan_record_decode(const char* frames_json,
     read_frames_list(frames_json, frames_json_length_bytes, error);
   if(frames == NULL) return NULL;
   qx_json* read = parse_own_json_text(
-    "{\"dec\":{},\"ppi\":{},\"peek\":{},\"fastest\":{},\"hdr\":{},"
+    "{\"dec\":{},\"ppi\":{},\"focus_probe\":{},\"fastest\":{},\"hdr\":{},"
     "\"dust\":{},"
     "\"detail\":{},"
     "\"ledger\":[],\"failed\":[],\"landed\":[]}");

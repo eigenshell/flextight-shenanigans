@@ -28,7 +28,7 @@ function act(a) {
     "merge-next": mergeNext,
     "res+": () => resStep(1),
     "res-": () => resStep(-1),
-    peek: () => sel && frameSet(sel, ppiOf(sel), peekOf(sel) ? 0 : 1),
+    "probe-focus": () => sel && frameSet(sel, ppiOf(sel), probeOf(sel) ? 0 : 1),
     invert: invToggle,
     "undo-edit": () => undoEdit(-1),
     "redo-edit": () => undoEdit(1),

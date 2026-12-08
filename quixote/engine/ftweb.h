@@ -30,7 +30,7 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
 int ftw_job_load(ftw* w, const char* base_job_text, size_t text_bytes);
 int ftw_plan_load(ftw* w, const char* planned_job_text, size_t text_bytes);
 int ftw_plan(ftw* w, const double* share_pixels_by_frame,
-             const int* has_peek_by_frame_or_null, int frame_count);
+             const int* has_probe_by_frame_or_null, int frame_count);
 int ftw_job_text(ftw* w);
 int ftw_job_json(ftw* w, const char* preview_txt_or_null,
                  size_t preview_txt_bytes);
@@ -135,17 +135,15 @@ int ftw_tasks(ftw* w, const char* strip);
 int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
                        int frame_number);
 int ftw_share_keys(ftw* w, const int* frames, int n, double px);
-int ftw_sweep_reset(ftw* w);
-int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
+int ftw_probe_reset(ftw* w);
+int ftw_probe_add(ftw* w, double offset, const unsigned short* raw,
                   size_t raw_bytes, const unsigned short* cal, size_t cal_bytes,
                   const char* faul_or_null, size_t faul_bytes,
                   const char* crop_txt, size_t crop_txt_bytes);
-int ftw_sweep_point(ftw* w, double offset, double sharpness);
+int ftw_probe_point(ftw* w, double offset, double sharpness);
 
-int ftw_search_decide(ftw* w, double ppi, int bin, double centre, double width,
-                      double reference, double typical, int lean);
-int ftw_search_after(ftw* w, double ppi, int bin, double window_offset,
-                     double window_score);
+int ftw_probe_judge(ftw* w, double ppi, int bin, double centre, double width,
+                    double reference, int lean);
 int ftw_region_sharpness(ftw* w, const unsigned short* band_lines_raw,
                          size_t band_lines_bytes, const unsigned short* cal,
                          size_t cal_bytes, const char* faul_or_null,
@@ -189,8 +187,8 @@ int ftw_scan_check(ftw* w, const char* text, size_t n);
 int ftw_job_is_structural(ftw* w, const char* text, size_t n);
 int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
                     size_t now_n);
-int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
-                       int count, int default_peek);
+int ftw_job_with_probes(ftw* w, const char* text, size_t n, const int* probes,
+                        int count, int default_probe);
 
 int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part);
 
@@ -239,16 +237,15 @@ int ftw_library_view_name(ftw* w, const char* text, size_t n);
 int ftw_plan_frames(ftw* w, const char* text, size_t n);
 int ftw_plan_dofs(ftw* w, const char* preview_txt, size_t n);
 int ftw_plan_task(ftw* w, const char* text, size_t n);
-int ftw_search_band(ftw* w, double ppi, double bin, double window_x,
-                    double window_y, double crop_x, double crop_y,
-                    double crop_w, double crop_h);
-int ftw_sweep_replay(ftw* w, const char* text, size_t n);
-int ftw_search_check(ftw* w, double ppi, double bin, double score,
-                     const char* sharp, size_t sharp_n, const char* found,
-                     size_t found_n, const char* what, size_t what_n);
-int ftw_search_answer(ftw* w, double ppi, double bin, double centre,
-                      double width, double reference, double typical, int lean,
-                      double dof, const char* what, size_t what_n);
+int ftw_probe_band(ftw* w, double ppi, double bin, double window_x,
+                   double window_y, double crop_x, double crop_y, double crop_w,
+                   double crop_h);
+int ftw_probe_replay(ftw* w, const char* text, size_t n);
+int ftw_probe_check(ftw* w, double band_score, const char* found,
+                    size_t found_n);
+int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
+                     double width, double reference, int lean, double dof,
+                     const char* what, size_t what_n);
 int ftw_frame_names(ftw* w, double frame);
 int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
                   double tap_x, double frame);

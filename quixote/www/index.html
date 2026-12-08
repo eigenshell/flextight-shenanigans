@@ -15,7 +15,7 @@ section,aside{position:relative;background:var(--plate);border:var(--b);box-shad
 h2{position:absolute;top:-4px;left:-4px;margin:0;background:var(--ink);color:var(--paper);font:900 17px var(--d);letter-spacing:.06em;padding:3px 12px}h2 em{font-style:normal;color:var(--yel);margin-right:8px}
 .land{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr);grid-template-areas:"film lib recent" "res res recent" "go go recent" "st st recent";gap:0 22px;align-items:start}.land>section{margin-bottom:20px}
 .film{grid-area:film}.film .row{flex-direction:column;align-items:stretch}.film select{flex:none;width:100%}#output{grid-area:lib}.resc{grid-area:res}.goes{grid-area:go;display:flex;gap:18px;margin-bottom:14px}.stc{grid-area:st}.recent{grid-area:recent}
-.togs{display:flex;flex-direction:column;justify-content:space-between;gap:12px}.tog{text-align:left}.tog::before{content:"\25a1";margin-right:8px}.tog[aria-pressed=true]::before{content:"\2713"}
+.togs{display:flex;flex-direction:column;justify-content:space-between;gap:12px}.tog{text-align:left;font-size:10px}.tog::before{content:"\25a1";margin-right:8px}.tog[aria-pressed=true]::before{content:"\2713"}
 button,select{font:700 13px var(--m);color:var(--ink);background:var(--plate);border:var(--b);min-height:44px;padding:6px 12px}select{flex:1;min-width:0}
 button{box-shadow:4px 4px 0 var(--ink);cursor:pointer;transition:translate .05s}nav,h2,header,button,th{text-transform:uppercase}.res,th{text-align:left}
 .go{flex:1;min-height:96px;background:var(--red);color:#fff;font:900 60px var(--d);letter-spacing:.1em;box-shadow:10px 10px 0 var(--ink)}
@@ -43,7 +43,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <section class="film"><h2>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
 <section id="output"><h2>Library</h2></section>
 <section class="resc"><h2>Resolution</h2><div id="res"></div></section>
-<div class="goes"><div class="togs"><button class="tog" id="peek" aria-pressed="false">Focus peek</button><button class="tog" id="skipdev" aria-pressed="false">Skip development</button></div><button id="scan" class="go" disabled>SCAN</button></div>
+<div class="goes"><div class="togs"><button class="tog" id="probe" aria-pressed="false">Probe focus</button><button class="tog" id="skipdev" aria-pressed="false">Skip development</button></div><button id="scan" class="go" disabled>SCAN</button></div>
 <div class="stc"><div id="st"></div><div id="cont" class="note"></div></div>
 <section class="recent"><h2>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table><p class="note"><a href="#lib">Every scan in the library</a></p></section>
 </div></main>

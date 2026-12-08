@@ -1461,7 +1461,7 @@ def cli_out(tools, *args):
 
 
 def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
-              holder="24x217", peeking_frames=(), strip_focus_text=None):
+              holder="24x217", probing_frames=(), strip_focus_text=None):
     m = "-"
     if fmap is not None:
         m = map_file(tmp_path, fmap)
@@ -1469,7 +1469,7 @@ def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
     if strip_focus_text is not None:
         f = tmp_path / "strip.focus"
         f.write_text(strip_focus_text)
-    sizes = ["%g%s" % (px, ":1" if i + 1 in peeking_frames else "")
+    sizes = ["%g%s" % (px, ":1" if i + 1 in probing_frames else "")
              for i, px in enumerate(REVIEW_SIZES_BY_FRAME)]
     return json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, strip, "-", m,
                               holder, f, *sizes))
@@ -1477,7 +1477,7 @@ def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
 
 @needs_cc
 def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
-    got = cli_tasks(tools, tmp_path, peeking_frames=(1, 2))
+    got = cli_tasks(tools, tmp_path, probing_frames=(1, 2))
     assert [t["name"] for t in got] == \
         ["w01_h7c400a0d", "w02_ha240c957", "w03_hda0e3130", "w05_h42b00719"]
     um = 1000
@@ -1499,7 +1499,7 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
                                     "focus", "frames", "then"]
     assert (got[0]["step"], got[0]["n"], got[0]["source"], got[0]["scan"],
             got[0]["frame"], got[0]["band"]) == \
-        (2150, 2, "search", 0, 1, 22.0)
+        (2150, 2, "probe", 0, 1, 22.0)
     assert (got[0]["base_source"], got[0]["width"], got[0]["reference"],
             got[0]["lean"]) == (3, 0.0, 0.0, 1)
     assert got[0]["keys"] == SHARE_KEYS_FRAMES_1_2.split("share_frame=2")[0]
@@ -1510,7 +1510,7 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
     assert (got[2]["step"], got[2]["n"], got[2]["source"]) == \
         (1550, 0, "offset")
     assert got[2]["task"]["focus"] == {"offset": 0}
-    assert cli_tasks(tools, tmp_path, peeking_frames=(1, 2)) == got
+    assert cli_tasks(tools, tmp_path, probing_frames=(1, 2)) == got
 
 
 @needs_cc
@@ -1527,8 +1527,8 @@ def test_engine_crop_band_at_high_ppi_is_the_grain_score_lines(tools):
 
 
 @needs_cc
-def test_engine_tasks_without_a_peek_never_crop_and_group_frames(tools,
-                                                                 tmp_path):
+def test_engine_tasks_without_a_probe_never_crop_and_group_frames(tools,
+                                                                  tmp_path):
     off = cli_tasks(tools, tmp_path)
     assert [t["name"] for t in off][0] == "w01.02_h7c3c0632"
     assert [(t["source"], t["n"], t["scan"]) for t in off] == \
@@ -1542,10 +1542,9 @@ def test_engine_share_keys_by_frames(tools):
         SHARE_KEYS_FRAMES_1_2
 
 
-def search(tools, ppi, b, centre, width, reference, points, lean=1,
-           typical=0):
-    return json.loads(cli_out(tools, "--search", ppi, b, centre, width,
-                              reference, typical, lean,
+def probe(tools, ppi, b, centre, width, reference, points, lean=1):
+    return json.loads(cli_out(tools, "--probe", ppi, b, centre, width,
+                              reference, lean,
                               *("%d=%s" % p for p in points)).splitlines()[-1])
 
 
@@ -1566,71 +1565,57 @@ def pair_peak_at_1729(low, high):
 
 
 @needs_cc
-def test_engine_search_pair_reaching_half_the_typical_score_is_done(tools):
-    r = search(tools, 1729, 1, centre=0, width=1, reference=0,
-               points=[(-2150, "0.25"), (2150, "0.26")], typical=0.3)
-    assert r["peak"] == pytest.approx(pair_peak_at_1729(0.25, 0.26),
-                                      abs=0.1)
-    assert (r["crops"], r["width"], r["step"]) == (2, 0, 2150)
-    assert r["stats"] == "sharp=-2150:0.2500,2150:0.2600"
+def test_engine_probe_never_stops_on_two_crops(tools):
+    for width in (0, 1):
+        for high in ("0.26", "0.27"):
+            r = probe(tools, 1729, 1, centre=0, width=width, reference=0,
+                      points=[(-2150, "0.25"), (2150, high)])
+            assert "next" in r and "peak" not in r, (width, high)
+    r = probe(tools, 1729, 1, centre=0, width=0, reference=0,
+              points=[(-2150, "0.25"), (2150, "0.27")])
+    assert r["next"] == 4300
 
 
 @needs_cc
-def test_engine_search_pair_without_half_a_typical_score_never_stops(tools):
-    for typical in (0, 0.6):
-        r = search(tools, 1729, 1, centre=0, width=1, reference=0,
-                   points=[(-2150, "0.25"), (2150, "0.26")], typical=typical)
-        assert "next" in r and "peak" not in r
-
-
-@needs_cc
-def test_engine_search_unmeasured_width_stops_only_within_012_dof95(tools):
-    assert pair_peak_at_1729(0.25, 0.26) < 0.12 * dof95(1729, 1) < \
-        pair_peak_at_1729(0.25, 0.27)
-    r = search(tools, 1729, 1, centre=0, width=0, reference=0,
-               points=[(-2150, "0.25"), (2150, "0.27")])
-    assert r["next"] == 4300 and "peak" not in r
-
-
-@needs_cc
-def test_engine_search_bracketed_takes_the_free_log_parabola(tools):
+def test_engine_probe_bracketed_takes_the_free_log_parabola(tools):
     pts = [(-2150, "0.20"), (0, "0.30"), (2150, "0.25")]
     top, score, kk = log_parabola_top_score_k(pts)
-    r = search(tools, 1729, 1, centre=0, width=0, reference=0, points=pts)
+    r = probe(tools, 1729, 1, centre=0, width=0, reference=0, points=pts)
     assert r["peak"] == pytest.approx(top, abs=0.1)
     assert r["top"] == pytest.approx(score, abs=1e-6)
     assert r["width"] == pytest.approx(kk / curve_k_at_1729(), abs=1e-3)
+    assert r["k"] == pytest.approx(kk, rel=1e-6)
     assert r["crops"] == 3
 
 
 @needs_cc
-def test_engine_search_rising_toward_the_reach_is_an_edge(tools):
-    r = search(tools, 1729, 1, centre=3000, width=0, reference=0,
+def test_engine_probe_rising_toward_the_reach_is_an_edge(tools):
+    r = probe(tools, 1729, 1, centre=3000, width=0, reference=0,
                points=[(850, "0.2"), (5150, "0.4")])
-    assert r == {"none": "no peak inside the reach", "edge": 1,
-                 "step": 2150, "stats": "sharp=850:0.2000,5150:0.4000"}
+    assert r == {"none": "unable to determine focus, the sharpest place is "
+                         "out of reach.", "edge": 1, "step": 2150}
 
 
 @needs_cc
-def test_engine_search_flat_under_3_percent_over_2_dof95_is_no_texture(
+def test_engine_probe_flat_under_3_percent_over_2_dof95_is_no_texture(
         tools):
-    r = search(tools, 1729, 1, centre=0, width=0, reference=0,
+    r = probe(tools, 1729, 1, centre=0, width=0, reference=0,
                points=[(-4400, "0.300"), (0, "0.301"), (4400, "0.302")])
     assert (r["none"], r["edge"]) == \
-        ("flat response: no texture to focus on", 0)
+        ("unable to determine focus, no suitable texture found.", 0)
 
 
 @needs_cc
-def test_engine_search_one_crop_at_99_percent_of_the_reference_is_done(
+def test_engine_probe_one_crop_at_99_percent_of_the_reference_is_done(
         tools):
-    r = search(tools, 1729, 1, centre=-620, width=1, reference=0.30,
+    r = probe(tools, 1729, 1, centre=-620, width=1, reference=0.30,
                points=[(-620, "0.299")])
     assert (r["peak"], r["crops"]) == (-620, 1)
 
 
 @needs_cc
-def test_engine_search_short_of_the_reference_steps_to_the_lean_side(tools):
-    r = search(tools, 1729, 1, centre=-620, width=1, reference=0.30,
+def test_engine_probe_short_of_the_reference_steps_to_the_lean_side(tools):
+    r = probe(tools, 1729, 1, centre=-620, width=1, reference=0.30,
                points=[(-620, "0.27")], lean=-1)
     d = math.sqrt(math.log(0.30 / 0.27) / curve_k_at_1729())
     assert r["next"] == -620 - round(d)
@@ -1656,7 +1641,7 @@ SHARP_EDGE_CROP = [[1000] * 8 + [4000] * 8] * 40
 
 
 @needs_cc
-def test_engine_search_scores_even_0_and_a_sharp_edge_over_a_blurred_one(
+def test_engine_probe_scores_even_0_and_a_sharp_edge_over_a_blurred_one(
         tools, tmp_path):
     pytest.importorskip("numpy")
     import numpy as np
@@ -1664,21 +1649,21 @@ def test_engine_search_scores_even_0_and_a_sharp_edge_over_a_blurred_one(
     paths = [write_focus_crop(tmp_path, n, r) for n, r in
              (("e.raw", EVEN_CROP), ("s.raw", SHARP_EDGE_CROP),
               ("b.raw", blurred))]
-    out = cli_out(tools, "--search", 1729, 1, 0, 0, 0, 0, 1, "-500@%s" % paths[0],
+    out = cli_out(tools, "--probe", 1729, 1, 0, 0, 0, 1, "-500@%s" % paths[0],
                   "0@%s" % paths[1], "500@%s" % paths[2]).splitlines()
     scores = [json.loads(l)["sharp"] for l in out[:3]]
     assert scores[0] == 0 and scores[1] > scores[2] > 0
 
 
 @needs_cc
-def test_engine_search_three_even_crops_over_2_dof95_are_flat(tools,
-                                                              tmp_path):
+def test_engine_probe_three_even_crops_over_2_dof95_are_flat(tools,
+                                                             tmp_path):
     pytest.importorskip("numpy")
     even = write_focus_crop(tmp_path, "e.raw", EVEN_CROP)
-    out = cli_out(tools, "--search", 1729, 1, 0, 0, 0, 0, 1,
+    out = cli_out(tools, "--probe", 1729, 1, 0, 0, 0, 1,
                   *("%d@%s" % (o, even) for o in (-4400, 0, 4400)))
     assert json.loads(out.splitlines()[-1])["none"] == \
-        "flat response: no texture to focus on"
+        "unable to determine focus, no suitable texture found."
 
 
 FOCUS_MAP_V2_1750_2100 = ("# focusmap 2\n"
@@ -1796,15 +1781,15 @@ def test_engine_tasks_scan_at_their_buckets_offset(tools, tmp_path):
 
 
 @needs_cc
-def test_engine_peek_windows_search_from_the_prior_on_the_middle_band(
+def test_engine_probe_windows_start_from_the_prior_on_the_middle_band(
         tools, tmp_path):
     got = cli_tasks(tools, tmp_path, fmap=FOCUS_MAP_V2_1750_2100,
-                    peeking_frames=(1, 2))
+                    probing_frames=(1, 2))
     assert got[0]["task"]["focus"] == {
         "sweep": [-2770, 1530],
         "crop": {"x": 1600, "y": 21500, "w": 24400, "h": 1000}}
     assert [(t["source"], t["n"], t["scan"]) for t in got] == \
-        [("search", 2, -620), ("search", 2, -620), ("offset", 0, 450),
+        [("probe", 2, -620), ("probe", 2, -620), ("offset", 0, 450),
          ("offset", 0, -620)]
 
 
@@ -1854,18 +1839,18 @@ def test_engine_strip_deviation_moves_every_prior_and_sets_the_reference(
     assert [(t["scan"], t["scan"] - t["base"]) for t in got] == \
         [(-420, 200), (650, 200), (-420, 200)]
     got = cli_tasks(tools, tmp_path, fmap=FOCUS_MAP_V2_1750_2100,
-                    strip_focus_text=measured, peeking_frames=(1,))
+                    strip_focus_text=measured, probing_frames=(1,))
     assert got[0]["task"]["focus"]["sweep"] == [-420]
     assert (got[0]["n"], got[0]["reference"]) == (1, 0.08)
 
 
 @needs_cc
-def test_engine_eight_results_within_a_quarter_dof95_drop_the_peek(
+def test_engine_eight_results_within_a_quarter_dof95_drop_the_probe(
         tools, tmp_path):
     assert round(dof95(1729, 1) / 4) == 1084
     quiet = ("# focusmap 3\n24x217 1750 peaks " +
              " ".join("0/202611%02d/2/100/0" % d for d in range(1, 9)) + "\n")
-    got = cli_tasks(tools, tmp_path, fmap=quiet, peeking_frames=(1, 2))
+    got = cli_tasks(tools, tmp_path, fmap=quiet, probing_frames=(1, 2))
     assert [(t["source"], t["skipped"]) for t in got][:2] == \
         [("offset", 1), ("offset", 1)]
     assert got[0]["task"]["focus"] == {"offset": 0}
@@ -1883,8 +1868,8 @@ def test_engine_tasks_refuse_auto_and_unsupported_holders(tools):
 
 
 @needs_cc
-def test_engine_peek_without_room_for_a_crop_scans_at_the_prior(tools,
-                                                                tmp_path):
+def test_engine_probe_without_room_for_a_crop_scans_at_the_prior(tools,
+                                                                 tmp_path):
     narrower_than_ft_focus_w_min_mm = "1.000"
     job = tmp_path / "narrow.job"
     job.write_text(PREVIEW_JOB.read_text()
@@ -1895,15 +1880,15 @@ def test_engine_peek_without_room_for_a_crop_scans_at_the_prior(tools,
                             "window = 42.000 1.600 36.000 " +
                             narrower_than_ft_focus_w_min_mm))
 
-    def tasks(fmap, peek):
+    def tasks(fmap, probing):
         m = map_file(tmp_path, fmap)
-        sizes = ["%g%s" % (px, ":1" if i + 1 in peek else "")
+        sizes = ["%g%s" % (px, ":1" if i + 1 in probing else "")
                  for i, px in enumerate(REVIEW_SIZES_BY_FRAME)]
         return json.loads(cli_out(tools, "--tasks", job, "webtest", "-", m,
                                   "24x217", "-", *sizes))
     got = tasks(FOCUS_MAP_V2_1750_2100, (1, 2, 3))
     assert [(t["source"], t["n"], t["scan"]) for t in got] == \
-        [("offset", 0, -620), ("offset", 0, -620), ("search", 2, 450),
+        [("offset", 0, -620), ("offset", 0, -620), ("probe", 2, 450),
          ("offset", 0, -620)]
     assert got[0]["task"]["focus"] == {"offset": -620}
     got = tasks("# focusmap 3\n", (1, 2, 3))
@@ -1971,30 +1956,6 @@ def test_engine_edge_check_without_history_learns_every_block(tools,
 
 
 @needs_cc
-def test_engine_search_after_fits_the_window_score_with_the_crops(tools):
-    pts = [(-2150, "0.20"), (2150, "0.25")]
-    top, score, kk = log_parabola_top_score_k([(-2150, 0.20), (0, 0.30),
-                                               (2150, 0.25)])
-    r = json.loads(cli_out(tools, "--after", 1729, 1, 0, 0.30,
-                           *("%d=%s" % p for p in pts)))
-    assert r["peak"] == pytest.approx(top, abs=0.1)
-    assert (r["soft"], r["off"]) == (0, round(abs(top)))
-
-
-@needs_cc
-def test_engine_search_after_over_half_a_dof95_off_is_soft(tools):
-    r = json.loads(cli_out(tools, "--after", 1729, 1, 4300, 0.05,
-                           "0=0.30", "2150=0.20"))
-    assert r["soft"] == 1 and r["off"] > dof95(1729, 1) / 2
-
-
-@needs_cc
-def test_engine_search_after_with_too_few_points_is_none(tools):
-    assert json.loads(cli_out(tools, "--after", 1729, 1, 0, 0.3,
-                              "2150=0.2")) == {"none": 1}
-
-
-@needs_cc
 def test_engine_strip_focus_keeps_one_line_per_measured_frame(tools,
                                                               tmp_path):
     one = cli_out(tools, "--strip-focus", "-", 3, 98.0, 2100, 650, 0.12)
@@ -2017,15 +1978,64 @@ def test_engine_region_scores_as_its_crop_and_an_even_half_0(tools,
     pytest.importorskip("numpy")
     p = write_focus_crop(tmp_path, "s.raw", SHARP_EDGE_CROP)
     whole = json.loads(cli_out(tools, "--region", 0, 16, p))
-    swept = json.loads(cli_out(tools, "--search", 1729, 1, 0, 0, 0, 0, 1,
-                               "0@%s" % p, "1=0.1").splitlines()[0])
-    assert whole == swept and whole["sharp"] > 0
+    probed = json.loads(cli_out(tools, "--probe", 1729, 1, 0, 0, 0, 1,
+                                "0@%s" % p, "1=0.1").splitlines()[0])
+    assert whole == probed and whole["sharp"] > 0
     assert json.loads(cli_out(tools, "--region", 8, 8, p)) == \
         {"sharp": 0.0}
     r = subprocess.run([str(tools), "--region", "10", "8",
                         str(p)], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == \
         (1, "ftdev: columns outside the scan\n")
+
+
+def write_scan_with_its_own_calibration(path, rgb, calibration, first_pixel,
+                                        faulty_columns):
+    path.write_bytes(rgb.astype("<u2").tobytes())
+    (path.parent / (path.name + ".cal")).write_bytes(
+        calibration.astype("<u2").tobytes())
+    (path.parent / (path.name + ".txt")).write_text(
+        "preset=crop\npx=%d\nx=%d\nbin=1\n" % (rgb.shape[1], first_pixel))
+    ccd = [c + REF_CCD_LEAD_IN_PIXELS for c in faulty_columns]
+    (path.parent / (path.name + ".faul")).write_bytes(
+        ("Faul Pixs\n100\t0\n%d\t+999\n100\t0\n100\t0\n%d\t+999\n"
+         "%d\t+999\n" % tuple(ccd)).encode())
+    return path
+
+
+@needs_cc
+def test_engine_a_crop_scores_as_the_same_pixels_inside_its_frame_scan(
+        tools, tmp_path):
+    np = pytest.importorskip("numpy")
+    rng = np.random.default_rng(2026_12_08)
+    px, lines, first_pixel = 96, 120, 300
+    dark = 250 + rng.integers(0, 80, size=(1, px, 3))
+    white = 4200 + rng.integers(0, 900, size=(1, px, 3))
+    calibration = np.concatenate([
+        dark + rng.normal(0, 6, size=(200, px, 3)),
+        white + rng.normal(0, 25, size=(50, px, 3))]).round()
+    grain = rng.normal(0.45, 0.08, size=(lines, px, 1)).clip(0.05, 0.95)
+    frame = (dark + grain * (white - dark) +
+             rng.normal(0, 8, size=(lines, px, 3))).round()
+    faulty_inside_the_crop = (first_pixel + 30, first_pixel + 41,
+                              first_pixel + 57)
+    whole = write_scan_with_its_own_calibration(
+        tmp_path / "frame.raw", frame, calibration, first_pixel,
+        faulty_inside_the_crop)
+    y0, ny, x0, nx = 20, 80, 24, 48
+    band = write_scan_with_its_own_calibration(
+        tmp_path / "band.raw", frame[y0:y0 + ny], calibration, first_pixel,
+        faulty_inside_the_crop)
+    crop = write_scan_with_its_own_calibration(
+        tmp_path / "crop.raw", frame[y0:y0 + ny, x0:x0 + nx],
+        calibration[:, x0:x0 + nx], first_pixel + x0, faulty_inside_the_crop)
+    in_frame = json.loads(cli_out(tools, "--region", x0, nx, band))["sharp"]
+    as_crop = json.loads(cli_out(tools, "--probe", 1729, 1, 0, 0, 0, 1,
+                                 "0@%s" % crop, "1=0.1").splitlines()[0])
+    assert in_frame > 0
+    assert as_crop["sharp"] == pytest.approx(in_frame, rel=1e-5)
+    assert json.loads(cli_out(tools, "--region", x0, nx, whole))["sharp"] != \
+        pytest.approx(in_frame, rel=1e-5)
 
 
 def edit_preview_job(tmp, *args):
@@ -2416,24 +2426,25 @@ def test_wasm_scan_record_ops(wasm):
                                  "nr_grain": 0, "sharpen": 0},
                       "focus": None, "raw": None, "failed": None,
                       "out": None}]}
-    want = dict(v2, schema=7, focus=None,
+    want = dict(v2, schema=8, focus=None,
                 frames=[dict(v2["frames"][0], dust=False, earlier=[],
-                             fastest=False, hdr=False)])
+                             fastest=False, hdr=False, focus_probe=None)])
     del want["focus_checked"]
+    del want["frames"][0]["peek"]
     ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
         ["scanState", [json.dumps(v2)]],
         ["scanState", [json.dumps(dict(v2, ppi="x"))]],
-        ["scanState", ['{"schema": 8}']],
+        ["scanState", ['{"schema": 9}']],
         ["scanState", ["{"]],
         ["scanCheck", [as_scan_write_writes_it(want)]],
-        ["scanCheck", ['{"schema": 7}']]])
+        ["scanCheck", ['{"schema": 8}']]])
     assert ok == {"state": "ok", "why": "", "scan": want}
-    assert list(ok["scan"])[-1] == "focus", "v2 to v7 appends what it adds"
+    assert list(ok["scan"])[-1] == "focus", "v2 to v8 appends what it adds"
     assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
                      "number", "scan": None}
     assert newer["state"] == "read-only" and newer["why"] == (
-        "made by a newer version of this page (scan schema 8, this page "
-        "knows 7)")
+        "made by a newer version of this page (scan schema 9, this page "
+        "knows 8)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
 
@@ -2443,19 +2454,19 @@ def test_wasm_scan_record_ops(wasm):
 @needs_wasm
 def test_wasm_job_text_ops(wasm):
     was = "[frame 1]\ntype = full\nwindow = 1 2 3 4\n\n[frame 2]\n" \
-          "type = full\npeek = yes\n"
+          "type = full\nfocus_probe = yes\n"
     now = "[frame 1]\ntype = full\nwindow = 1 2 3 5\n\n[frame 3]\n" \
           "type = user\nnext_frame = 4\n"
     assert worker_ops(wasm, [
         ["jobIsStructural", [was]], ["jobIsStructural", [now]],
         ["jobChanged", [was, now]],
-        ["jobWithPeeks", [was, [1, 1, 2, 0], 0]],
-        ["jobWithPeeks", [was, [], 1]]]) == [
+        ["jobWithProbes", [was, [1, 1, 2, 0], 0]],
+        ["jobWithProbes", [was, [], 1]]]) == [
         False, True, [1, 2, 3],
-        "[frame 1]\npeek = yes\ntype = full\nwindow = 1 2 3 4\n\n"
+        "[frame 1]\nfocus_probe = yes\ntype = full\nwindow = 1 2 3 4\n\n"
         "[frame 2]\ntype = full\n",
-        "[frame 1]\npeek = yes\ntype = full\nwindow = 1 2 3 4\n\n"
-        "[frame 2]\npeek = yes\ntype = full\n"]
+        "[frame 1]\nfocus_probe = yes\ntype = full\nwindow = 1 2 3 4\n\n"
+        "[frame 2]\nfocus_probe = yes\ntype = full\n"]
 
 
 
@@ -2589,11 +2600,11 @@ def test_wasm_texts_ops(wasm):
                              "out of its usual sharpness (spread 12.3 um, "
                              "band -0.0-10.0): focus may have drifted"],
                     "marks": [[1.5, 2]]}
-    assert calib == ("focus calibration required at 3200: the map's median "
-                     "offset -120 steps is past DOF95 43")
+    assert calib == ("focus at 3200: the focus map has drifted far from "
+                     "the lens model, calibrate focus.")
     assert note == "user frames kept (film shifted 1.3, -0.8 mm)"
-    assert boot == ("focus map corrupt (kept as focusmap.txt.bad): starting "
-                    "empty, first strips will sweep")
+    assert boot == ("focus map corrupt (kept as focusmap.txt.bad), scan "
+                    "will build a new one.")
     assert none is None
     assert holder == {"error": "holder_code: 4 hex digits, none or unclear"}
     assert res["ppi"] == 6300 and res["dmax"] is None
@@ -2728,7 +2739,8 @@ HDR_DMAX_TXT = ("# scale dark_lines white_lines dark_r dark_g dark_b span_r"
 THIN, DENSE_ON_BOTH_SIDES, DENSE_ON_FAST_ONLY = 1, 2, 3
 HDR_PREVIEW_EXTRA_DENSITY = {DENSE_ON_BOTH_SIDES: 1.2, DENSE_ON_FAST_ONLY: 0.8}
 HDR_SPEC = {"planned": [1, 2, 3, 4, 5, 6], "some": 1, "ppi": {},
-            "scan_ppi": 2000, "px": [[2000, 2000]], "peek": {}, "peek_on": 0}
+            "scan_ppi": 2000, "px": [[2000, 2000]], "focus_probe": {},
+            "focus_probe_on": 0}
 
 
 @pytest.fixture(scope="module")
@@ -2964,7 +2976,7 @@ def test_wasm_plan_ops(wasm):
     job = PREVIEW_JOB.read_text()
     spec = {"planned": [2, 1], "some": 1,
             "ppi": {}, "scan_ppi": 1000, "px": [[1000, 1500]],
-            "peek": {"2": 1}, "peek_on": 0}
+            "focus_probe": {"2": 1}, "focus_probe_on": 0}
     (_, plan, frames, fast, hdr, none, dofs, band, replay, twice, names,
      cut) = worker_ops(wasm, [
         ["job", [job]],
@@ -2974,9 +2986,9 @@ def test_wasm_plan_ops(wasm):
         ["planFrames", [dict(spec, hdr={"1": 1})]],
         ["planFrames", [dict(spec, planned=[])]],
         ["planDofs", [None]],
-        ["searchBand", [1730, 2, 0, 0, 1000, 2000, 3000, 4000]],
-        ["sweepReplay", [[[0, 0.1], [10, None]]]],
-        ["sweepReplay", [[[0, 0.1], [0, 0.2]]]],
+        ["probeBand", [1730, 2, 0, 0, 1000, 2000, 3000, 4000]],
+        ["probeReplay", [[[0, 0.1], [10, None]]]],
+        ["probeReplay", [[[0, 0.1], [0, 0.2]]]],
         ["frameNames", [7]],
         ["splitCut", [10, 20, 0, 1, 12, 1]]])
     assert frames == plan and "text" in plan and none is None
@@ -2995,7 +3007,7 @@ def test_wasm_plan_ops(wasm):
          if "[frame %d]" % n in hdr["text"]]
     assert bin_of(fast["text"]) > bin_of(plan["text"])
     assert band == {"y0": 129, "ny": 287, "x0": 68, "nx": 204}
-    assert replay is None and twice == {"error": "sweep: an offset twice"}
+    assert replay is None and twice == {"error": "focus probe: an offset twice"}
     assert names["names"][:2] == ["07", "07_2"] and len(names["names"]) == 999
     assert names["full"] == "library: too many 07 files"
     assert cut == 12
@@ -3012,9 +3024,11 @@ def test_wasm_plan_ops(wasm):
     assert p["record"]["name"] == p["record"]["body"]["name"] == \
         "w01_h0badf00d_g1"
     assert p["record"]["dof"] == 30 and p["record"]["lean"] == 1
-    assert p["say"] == ("frame 1 · focus +4 from history (the peek is not "
-                        "needed at this resolution)")
-    assert p["focus"] == {"offset": 4, "scale": 2000, "source": "offset"}
+    assert p["say"] == "frame 1: using focus map."
+    assert p["focus"] == {"offset": 4, "scale": 2000, "source": "offset",
+                          "ccd": None, "lens": None, "expected": 4,
+                          "peak": None, "top": None, "crops": [],
+                          "check": None}
     assert isinstance(dofs, dict)
 
 
@@ -3032,7 +3046,7 @@ def test_wasm_scan_change_ops(wasm):
                          "sha256": "s", "task": 7, "boot": 1, "columns": 4,
                          "rows": 3}]],
         ["scanDecode", [[{"n": 2, "decision": "confirmed", "ppi": None,
-                          "peek": 1, "dust": True, "detail": {},
+                          "focus_probe": 1, "dust": True, "detail": {},
                           "raw": {"boot": 1, "task": 7},
                           "failed": None}]]],
         ["scanOut", [{"base": "02", "libft": "1", "stock": "s",
@@ -3046,13 +3060,13 @@ def test_wasm_scan_change_ops(wasm):
                          "jpeg", "stock", "look", "proxy", "detected",
                          "job", "focus", "frames"]
     assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
-        (7, "2026-12-01T09:05:00", "0.9")
+        (8, "2026-12-01T09:05:00", "0.9")
     assert raw == {"frames": [{"n": 2, "raw": {
         "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
         "boot": 1, "columns": 4, "rows": 3}, "failed": None}],
         "gone": ["raw/02.dng"],
         "film": False}
-    assert (read["dec"], read["peek"], read["ledger"], read["landed"]) == \
+    assert (read["dec"], read["focus_probe"], read["ledger"], read["landed"]) == \
         ({"2": "confirmed"}, {"2": 1}, [[1, 7, 2]], [2])
     assert (out["file"], out["thumb"], out["dust"]) == \
         ("out/02.jpg", "out/thumbs/02.jpg", False)
@@ -3653,8 +3667,8 @@ def test_engine_plan_sizes_the_ith_frame_by_px_i_and_returns_the_windows(
 
 @needs_cc
 @needs_wasm
-def test_engine_plan_frames_with_another_peek_never_share_a_window(wasm):
-    without_peek, peek_on_frame_1 = engine_exports(wasm, """
+def test_engine_plan_frames_with_another_probe_never_share_a_window(wasm):
+    without_probe, probe_on_frame_1 = engine_exports(wasm, """
         X.ftw_job_load(w, ...s(data));
         const sizes = f64(%s)[0];
         X.ftw_plan(w, sizes, 0, 6);
@@ -3664,8 +3678,8 @@ def test_engine_plan_frames_with_another_peek_never_share_a_window(wasm):
         X.ftw_job_json(w, 0, 0);
         return [without, json().frames.map(f => f.group)];""" %
         PLANNED_SIZES_BY_FRAME, PREVIEW_JOB.read_text())
-    assert without_peek[0] == without_peek[1]
-    assert peek_on_frame_1[0] != peek_on_frame_1[1]
+    assert without_probe[0] == without_probe[1]
+    assert probe_on_frame_1[0] != probe_on_frame_1[1]
 
 
 @needs_cc
@@ -3783,8 +3797,8 @@ def test_engine_nothing_left_to_plan_drops_the_plan_and_edits_keep_none(
     planned, emptied, after_edit = engine_exports(wasm, """
         X.ftw_job_load(w, ...s(data));
         const spec = (planned) => s(JSON.stringify({planned, some: 1,
-            ppi: {}, scan_ppi: 1000, px: [[1000, 1500]], peek: {},
-            peek_on: 0}));
+            ppi: {}, scan_ppi: 1000, px: [[1000, 1500]], focus_probe: {},
+            focus_probe_on: 0}));
         X.ftw_plan_frames(w, ...spec([3, 1, 2]));
         X.ftw_job_json(w, 0, 0);
         const planned = json().windows;

@@ -58,13 +58,7 @@ function onLine(t, id) {
     const headerGaveTheImageLines = !!(streamedPreview.p && streamedPreview.p.lines);
     if (j.kind === "preview" && ctl() && !headerGaveTheImageLines) liveSize(linesWithTheBarcodeLead);
   } else if (w[1] === "focus") {
-    const o = offsetsOf(j)[+w[2] - 1];
-    st(
-      what(j) +
-        " · focusing · crop " +
-        w[2] +
-        (o === undefined ? "" : " at " + (o > 0 ? "+" : "") + o),
-    );
+    st(what(j) + " · probing focus · crop " + w[2]);
   }
 }
 const whyTheServerFailed = (j) => (j.srv === "failed" ? j.reason || "failed" : "");

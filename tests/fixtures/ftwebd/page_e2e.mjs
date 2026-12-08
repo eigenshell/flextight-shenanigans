@@ -216,7 +216,7 @@ async function quiet(quietPastDebouncedSavesMs = 700, max = 60000) {
 
 const STUB_WAKE_LOCK = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
 const COUNTDOWN_NEVER_ENDS = "countdownMs=1e9";
-const MODES_WITHOUT_PEEK = ["peekoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff"];
+const MODES_WITHOUT_PROBE = ["probeoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff"];
 async function scan(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await cdp("Page.navigate", { url: R().url }, R().sid);
@@ -236,7 +236,7 @@ async function scan(out) {
   out.picked = await ev('[choice.ppi, document.querySelector("#res [aria-pressed=true]").dataset.ppi]');
   await ev("pickRes(525)");
   await ev('(()=>{const h=document.getElementById("holder");h.value="24x217";h.dispatchEvent(new Event("change"))})()');
-  if (!MODES_WITHOUT_PEEK.includes(R().mode)) await ev('ls("peekBeforeScan","1");toggleSet(document.getElementById("peek"),true)');
+  if (!MODES_WITHOUT_PROBE.includes(R().mode)) await ev('ls("focusProbeBeforeScan","1");toggleSet(document.getElementById("probe"),true)');
   await ev('(()=>{const s=document.getElementById("skipdev");if(toggleOn(s)!==' + (R().mode === "slowfolder") + ')s.click()})()');
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
@@ -285,11 +285,11 @@ async function full(out) {
   await until("sel === 4", "frame 4");
   await pick(5);
   await key("m");
-  await until(scanHas('F(5).decision==="pending"&&F(5).ppi===525&&F(5).peek===0'), "5 no peek");
-  out.panel5 = await ev('({ppi: document.getElementById("fppi").value, peek: toggleOn(document.getElementById("fpk")), off: document.getElementById("fppi").disabled})');
+  await until(scanHas('F(5).decision==="pending"&&F(5).ppi===525&&F(5).focus_probe===0'), "5 no probe");
+  out.panel5 = await ev('({ppi: document.getElementById("fppi").value, probe: toggleOn(document.getElementById("fprobe")), off: document.getElementById("fppi").disabled})');
   await pick(6);
   await key("m");
-  await until(scanHas('F(6).decision==="pending"&&F(6).ppi===525&&F(6).peek===0'), "6 no peek");
+  await until(scanHas('F(6).decision==="pending"&&F(6).ppi===525&&F(6).focus_probe===0'), "6 no probe");
   out.halfBefore = (await badges([6]))[0];
   await key("Enter");
   await until(decIs(6, "confirmed"), "6 confirmed");
@@ -320,7 +320,7 @@ async function full(out) {
                files: await ev(LIB_NAMES) };
   out.dng1 = await fileB64("scans/" + out.strip + "/raw/01.dng");
   out.jpg1 = await fileB64("scans/" + out.strip + "/out/01.jpg");
-  await ev("framePeekOverride[1]=0");
+  await ev("frameProbeOverride[1]=0");
   await pick(1);
   await dragSelectedRightEdgeLeft(20);
   await until('document.getElementById("dlg").open', "rescan dialog");
@@ -440,7 +440,7 @@ async function batch(out) {
   for (const n of [1, 2, 4, 5]) {
     await pick(n);
     await key("m");
-    await until(scanHas('F(' + n + ').peek===0'), n + " no peek");
+    await until(scanHas('F(' + n + ').focus_probe===0'), n + " no probe");
   }
   await holdQueueHead(out);
   await pick(1);
@@ -850,7 +850,7 @@ async function framesMode(out) {
   await editSettled();
   out.buttons = await ev("frames.map(f=>f.n)");
   await ev('window.undo0=frames.map(f=>[f.n,f.type,f.x]).join("|")');
-  await ev('window.pk7=(t)=>(t.split("[frame 7]")[1]||"").split("[frame ")[0].includes("peek = yes")');
+  await ev('window.pk7=(t)=>(t.split("[frame 7]")[1]||"").split("[frame ")[0].includes("focus_probe = yes")');
   await ev("window.e0=undo.up[undo.up.length-1].text");
   await ev("frameSet(7, ppiOf(7), pk7(e0) ? 0 : 1)");
   await sleep(400);
@@ -858,9 +858,9 @@ async function framesMode(out) {
   await until('frames.map(f=>[f.n,f.type,f.x]).join("|") !== undo0', "undone");
   await editSettled();
   out.undone = await ev("frames.map(f=>f.n)");
-  out.undoPeek = await ev('(async()=>{const b=pk7;' +
+  out.undoProbe = await ev('(async()=>{const b=pk7;' +
     'const sc=await ' + SCAN_NOW + ';' +
-    'return [b(e0),b(await peeksNow(e0)),b(sc.job),b(await ft("jobText")),sc.frames.find(f=>f.n===7).peek]})()');
+    'return [b(e0),b(await probesNow(e0)),b(sc.job),b(await ft("jobText")),sc.frames.find(f=>f.n===7).focus_probe]})()');
   await ev('document.getElementById("rd").click()');
   await until('frames.map(f=>[f.n,f.type,f.x]).join("|") === undo0', "redone");
   await editSettled();
@@ -886,7 +886,7 @@ async function framesMode(out) {
   const nn = await ev('frames.map(f=>f.n).find(n=>!ns0.split(",").map(Number).includes(n))');
   await pick(nn);
   await key("m");
-  await until("framePeekOverride[" + nn + "] === 0", "own frame no peek");
+  await until("frameProbeOverride[" + nn + "] === 0", "own frame no probe");
   await key("Enter");
   await until("dec[" + nn + "] === \"confirmed\"", "own frame confirmed");
   await releaseQueueHead(out);
@@ -904,7 +904,7 @@ async function framesMode(out) {
   await pick(6);
   out.halfBefore = (await badges([6]))[0];
   await key("m");
-  await until("framePeekOverride[6] === 0", "6 no peek");
+  await until("frameProbeOverride[6] === 0", "6 no probe");
   await key("Enter");
   await until(decIs(6, "confirmed"), "6 confirmed");
   out.halfState = (await badges([6]))[0];
@@ -1071,12 +1071,12 @@ async function mapCheck(out, near = 0) {
   out.seed = await ev('(async()=>{await planFor([1]);await ft("focusmapUse",focusMapHolderType);' +
     'const t=(await ft("tasks",cur))[0];' +
     'await api("/api/focusmap",{method:"PUT",body:focusMapHolderType+" "+(t.bucket+' + near + ')+" peaks 0/20261101/3/0/0/' + SEED_IN_FOCUS_SCORE_MILLIONTHS + '\\n"});' +
-    'ls("peekBeforeScan","1");toggleSet(document.getElementById("peek"),true);' +
+    'ls("focusProbeBeforeScan","1");toggleSet(document.getElementById("probe"),true);' +
     'fm.ok=0;await mapBoot();return {bucket:t.bucket,step:t.step}})()');
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent+" |band "+(focusTakenWithHalfDof&&focusTakenWithHalfDof[2]))).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})');
   await ev("window.plotted=0;{const p0=plot;plot=()=>{plotted=!document.getElementById(\"fz\").hidden||1;p0()}}");
   await onlyFrame1();
-  await until(SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA, "search posted", 30000);
+  await until(SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA, "probe posted", 30000);
   out.body = await ev(share1 + ".body");
   await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
               "window ended", 120000);
@@ -1100,7 +1100,7 @@ async function mapok(out) {
 }
 const mapsearch = (out) => mapCheck(out);
 const mapnear = (out) => mapCheck(out, 50);
-async function peekoff(out) {
+async function probeoff(out) {
   await ev(COUNTDOWN_NEVER_ENDS);
   await previewEnd();
   await onlyFrame1();
@@ -1115,7 +1115,7 @@ async function edge(out) {
   await ev(COUNTDOWN_NEVER_ENDS);
   await previewEnd();
   await onlyFrame1();
-  await until('/focus calibration required/.test(document.getElementById("fmw").textContent)',
+  await until('/calibrate focus/.test(document.getElementById("fmw").textContent)',
               "calibration warning", 120000);
   out.fmw = await ev('document.getElementById("fmw").textContent');
   out.body = await ev(share1 + ".body");
@@ -1470,20 +1470,20 @@ async function recover(out) {
 
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
 const NN2 = (n) => String(n).padStart(2, "0");
-const V7_FRAME = (n, o = {}) => Object.assign({
-  n, decision: "confirmed", ppi: null, peek: null, fastest: false, hdr: false, name: "",
+const V8_FRAME = (n, o = {}) => Object.assign({
+  n, decision: "confirmed", ppi: null, focus_probe: null, fastest: false, hdr: false, name: "",
   emulsion: null,
   cmyd: [0, 0, 0, 0],
   rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
   raw: null, failed: null, out: null, earlier: [] }, o);
-const V7_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+const V8_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
                                 task: 7, boot: 1, columns: null, rows: null });
-const V7_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+const V8_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
                          libft: "1.0.0-alpha1", stock: "portra400", look: "", cmyd: [0, 0, 0, 0],
                          rotate: 0, dust: false,
                          detail: { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 } });
-const V7_SCAN = (frames, o = {}) => Object.assign({
-  schema: 7, created: "2026-11-26T10:00:00",
+const V8_SCAN = (frames, o = {}) => Object.assign({
+  schema: 8, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   stock: "portra400", look: "", proxy: null, detected: null, job: null, focus: null,
@@ -1503,16 +1503,16 @@ async function library(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
   await ev(KIT);
-  const s1 = V7_SCAN([
-    V7_FRAME(1, { raw: V7_RAW(1, 10), out: V7_OUT(1) }),
-    V7_FRAME(2, { raw: V7_RAW(2, 10) }),
-    V7_FRAME(3, { raw: V7_RAW(3, 10) }),
-    V7_FRAME(4, { raw: V7_RAW(4, 10), out: V7_OUT(4) }),
-    V7_FRAME(5, { raw: V7_RAW(5, 10), out: V7_OUT(5) }),
-    V7_FRAME(6, { raw: V7_RAW(6, 10), out: V7_OUT(6) }),
-    V7_FRAME(7, { decision: "pending" }),
+  const s1 = V8_SCAN([
+    V8_FRAME(1, { raw: V8_RAW(1, 10), out: V8_OUT(1) }),
+    V8_FRAME(2, { raw: V8_RAW(2, 10) }),
+    V8_FRAME(3, { raw: V8_RAW(3, 10) }),
+    V8_FRAME(4, { raw: V8_RAW(4, 10), out: V8_OUT(4) }),
+    V8_FRAME(5, { raw: V8_RAW(5, 10), out: V8_OUT(5) }),
+    V8_FRAME(6, { raw: V8_RAW(6, 10), out: V8_OUT(6) }),
+    V8_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V7_SCAN([V7_FRAME(1, { raw: V7_RAW(1, 4) })]);
+  const one = V8_SCAN([V8_FRAME(1, { raw: V8_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   await inPage(async (s1, one, lib1) => {
     const P = __kit.put, J = (o) => JSON.stringify(o, null, 2);
@@ -1547,7 +1547,7 @@ async function library(out) {
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 8, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 9, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -1646,15 +1646,20 @@ async function library(out) {
     r.jpeg = await c((o) => (o.jpeg = "yes"));
     r.frames = await c((o) => (o.frames = {}));
     r.thumb = await c((o) => (o.frames[0].out.thumb = "out/01.jpg"));
-    r.focus = await c((o) => (o.frames[0].focus = { offset: -12, scale: 1.5, source: "search",
-                                              sweep: [-20, 0, 20], stats: "" }));
+    r.focus = await c((o) => (o.frames[0].focus = { offset: -12, scale: 1.5, source: "probe",
+                                              ccd: 300000, lens: 600000, expected: 0, peak: -12.4,
+                                              top: 0.2, crops: [[-20, 0.1], [0, 0.2], [20, 0.15]],
+                                              check: 0.97 }));
     r.source = await c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
-                                               sweep: [], stats: "" }));
+                                               ccd: null, lens: null, expected: null, peak: null,
+                                               top: null, crops: [], check: null }));
     const s1BeforeFastestAndHdr = () => {
       const o = JSON.parse(JSON.stringify(s1));
       for (const x of o.frames) {
         delete x.fastest;
         delete x.hdr;
+        x.peek = x.focus_probe;
+        delete x.focus_probe;
       }
       return o;
     };
@@ -1909,8 +1914,9 @@ const PANEL_STATE = "({fast:" + PRESSED("ffast") + ",dmax:" + PRESSED("fdmax") +
   ",switchOff:[" + OFF("ffast") + "," + OFF("fdmax") + "]})";
 const PANEL_BOXES = '(()=>{const box=(id)=>{const b=document.getElementById(id).getBoundingClientRect();' +
   "const e=document.getElementById(id);return {left:b.left,right:b.right,width:b.width,top:b.top," +
-  'pressed:e.getAttribute("aria-pressed")==="true",fits:e.scrollWidth<=e.clientWidth}};' +
-  'return Object.fromEntries(["fppi","fpk","fhdr","fdust","fnr"].map((id)=>[id,box(id)]))})()';
+  'pressed:e.getAttribute("aria-pressed")==="true",fits:e.scrollWidth<=e.clientWidth,font:getComputedStyle(e).fontSize}};' +
+  'return Object.assign(Object.fromEntries(["fppi","fprobe","fhdr","fdust","fnr"].map((id)=>[id,box(id)])),' +
+  '{landingProbeFont:getComputedStyle(document.getElementById("probe")).fontSize})})()';
 async function panel(out) {
   out.estMid = await ev("({open: !!pvOpen(), est: " + EST + "})");
   releaseGatedStream();
@@ -1982,7 +1988,7 @@ async function landing(out) {
   await look(out.look = {});
 }
 
-const MODES = { panel, dustpv, full, replay, reopen, batch, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, peekoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { panel, dustpv, full, replay, reopen, batch, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
   if (!["landing", "library", "libviewer"].includes(R().mode))
     await scan(out);

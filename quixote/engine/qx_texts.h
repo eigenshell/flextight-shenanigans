@@ -31,7 +31,7 @@ int32_t qx_texts_edge(const char* task_name, const char* edge_result_json,
 
 int32_t qx_texts_calibration(const char* calibration_result_json,
                              size_t calibration_result_length_bytes,
-                             bool is_no_peak_inside_sweep_reach,
+                             bool is_no_peak_inside_probe_reach,
                              char** new_text, ft_err* error);
 
 int32_t qx_texts_redetect(const char* redetect_result_json,

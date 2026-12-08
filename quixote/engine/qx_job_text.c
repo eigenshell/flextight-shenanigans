@@ -253,28 +253,28 @@ done:
   return text;
 }
 
-static bool does_peek(double number, const int32_t* frame_and_peek_pairs,
-                      size_t pair_count, int32_t default_peek) {
+static bool does_probe(double number, const int32_t* frame_and_probe_pairs,
+                       size_t pair_count, int32_t default_probe) {
   for(size_t i = 0; i < pair_count; i++) {
-    if(frame_and_peek_pairs[2 * i] == number)
-      return frame_and_peek_pairs[2 * i + 1] != 0;
+    if(frame_and_probe_pairs[2 * i] == number)
+      return frame_and_probe_pairs[2 * i + 1] != 0;
   }
-  return default_peek != 0;
+  return default_probe != 0;
 }
 
-static const char PEEK_LINE[] = "\npeek = yes";
+static const char PROBE_LINE[] = "\nfocus_probe = yes";
 
-static size_t capacity_for_a_peek_line_after_every_line(const char* text,
-                                                        size_t length) {
+static size_t capacity_for_a_probe_line_after_every_line(const char* text,
+                                                         size_t length) {
   size_t lines = 1;
   for(size_t i = 0; i < length; i++) lines += text[i] == '\n';
-  return length + lines * (sizeof PEEK_LINE - 1) + 1;
+  return length + lines * (sizeof PROBE_LINE - 1) + 1;
 }
 
-char* qx_job_text_with_peeks(const char* text, size_t length,
-                             const int32_t* frame_and_peek_pairs,
-                             size_t pair_count, int32_t default_peek) {
-  char* out = malloc(capacity_for_a_peek_line_after_every_line(text, length));
+char* qx_job_text_with_probes(const char* text, size_t length,
+                              const int32_t* frame_and_probe_pairs,
+                              size_t pair_count, int32_t default_probe) {
+  char* out = malloc(capacity_for_a_probe_line_after_every_line(text, length));
   if(out == NULL) return NULL;
   size_t used = 0;
   bool first = true;
@@ -282,16 +282,16 @@ char* qx_job_text_with_peeks(const char* text, size_t length,
   bool done = false;
   line l;
   while(next_line(text, length, &at, &done, &l)) {
-    if(starts_with(&l, "peek = ")) continue;
+    if(starts_with(&l, "focus_probe = ")) continue;
     if(first == false) out[used++] = '\n';
     first = false;
     memcpy(out + used, l.start, l.length);
     used += l.length;
     double number = 0;
     if(is_frame_line(&l, true, &number) &&
-       does_peek(number, frame_and_peek_pairs, pair_count, default_peek)) {
-      memcpy(out + used, PEEK_LINE, sizeof PEEK_LINE - 1);
-      used += sizeof PEEK_LINE - 1;
+       does_probe(number, frame_and_probe_pairs, pair_count, default_probe)) {
+      memcpy(out + used, PROBE_LINE, sizeof PROBE_LINE - 1);
+      used += sizeof PROBE_LINE - 1;
     }
   }
   out[used] = '\0';

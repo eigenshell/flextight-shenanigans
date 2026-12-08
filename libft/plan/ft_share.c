@@ -271,7 +271,7 @@ int32_t ft_plan_share_sizes(ft_job* job,
                             double scan_length_mm, ft_err* error) {
   ft_share_frame selected_in_strip_order[FT_MAX_FRAMES_PER_STRIP];
   double targets[FT_MAX_FRAMES_PER_STRIP];
-  bool peeks[FT_MAX_FRAMES_PER_STRIP];
+  bool probes[FT_MAX_FRAMES_PER_STRIP];
   bool speeds_over_dmax[FT_MAX_FRAMES_PER_STRIP];
   bool hdrs[FT_MAX_FRAMES_PER_STRIP];
   double smallest_target = 0;
@@ -291,14 +291,14 @@ int32_t ft_plan_share_sizes(ft_job* job,
                             share.along_start_mm) {
       selected_in_strip_order[position] = selected_in_strip_order[position - 1];
       targets[position] = targets[position - 1];
-      peeks[position] = peeks[position - 1];
+      probes[position] = probes[position - 1];
       speeds_over_dmax[position] = speeds_over_dmax[position - 1];
       hdrs[position] = hdrs[position - 1];
       position--;
     }
     selected_in_strip_order[position] = share;
     targets[position] = target;
-    peeks[position] = frame->has_focus_peek_before_window;
+    probes[position] = frame->has_focus_probe_before_window;
     speeds_over_dmax[position] = frame->prefers_speed_over_dmax;
     hdrs[position] = frame->wants_hdr;
     selected_count++;
@@ -319,11 +319,11 @@ int32_t ft_plan_share_sizes(ft_job* job,
   for(uint32_t run_start = 0; run_start < selected_count;
       run_start = run_end + 1) {
     run_end = run_start;
-    bool is_run_of_its_own = peeks[run_start] || hdrs[run_start];
+    bool is_run_of_its_own = probes[run_start] || hdrs[run_start];
     while(is_run_of_its_own == false &&
           run_end + 1 < selected_count &&
           targets[run_end + 1] == targets[run_start] &&
-          peeks[run_end + 1] == peeks[run_start] &&
+          probes[run_end + 1] == probes[run_start] &&
           speeds_over_dmax[run_end + 1] == speeds_over_dmax[run_start] &&
           hdrs[run_end + 1] == false) {
       run_end++;

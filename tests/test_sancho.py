@@ -48,9 +48,9 @@ def define_value(header, name):
 
 
 def test_sancho_takes_as_many_focus_crops_as_libft_plans():
-    libft_plan = ROOT / "libft" / "plan" / "ft_focus_search.h"
+    libft_plan = ROOT / "libft" / "plan" / "ft_focus_probe.h"
     sancho_queue = SANCHO / "core" / "sc_queue.h"
-    assert define_value(libft_plan, "FT_SEARCH_CROPS_MAX") == \
+    assert define_value(libft_plan, "FT_PROBE_CROPS_MAX") == \
         define_value(sancho_queue, "SC_FOCUS_CROPS_MAX")
 
 

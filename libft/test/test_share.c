@@ -138,7 +138,8 @@ static void test_plan_puts_every_type_at_one_ppi_strips_own_target(void) {
   CHECK(j.share_long_side_pixels_or_0 == 2000);
 }
 
-static void test_same_size_neighbours_share_a_window_unless_peeks_differ(void) {
+static void test_same_size_neighbours_share_a_window_unless_probes_differ(
+  void) {
   ft_job j;
   double px[2] = {2000, 2000};
   memset(&j, 0, sizeof j);
@@ -151,14 +152,14 @@ static void test_same_size_neighbours_share_a_window_unless_peeks_differ(void) {
   CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 1);
   CHECK(j.frames[0].share_group_or_0 == j.frames[1].share_group_or_0);
   for(int i = 0; i < 2; i++) j.frames[i].share_group_or_0 = 0;
-  j.frames[1].has_focus_peek_before_window = true;
+  j.frames[1].has_focus_probe_before_window = true;
   CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
   CHECK(j.frames[0].share_group_or_0 != j.frames[1].share_group_or_0);
-  CHECK(j.frames[0].has_focus_peek_before_window == false &&
-        j.frames[1].has_focus_peek_before_window == true);
+  CHECK(j.frames[0].has_focus_probe_before_window == false &&
+        j.frames[1].has_focus_probe_before_window == true);
 }
 
-static void test_each_peek_frame_is_a_run_of_its_own(void) {
+static void test_each_probe_frame_is_a_run_of_its_own(void) {
   ft_job j;
   double px[2] = {2000, 2000};
   memset(&j, 0, sizeof j);
@@ -167,7 +168,7 @@ static void test_each_peek_frame_is_a_run_of_its_own(void) {
   j.frame_count = 2;
   for(int i = 0; i < 2; i++) {
     setup_job_frame(&j, i, FT_FRAME_FULL, 4 + 38.0 * i, 36);
-    j.frames[i].has_focus_peek_before_window = true;
+    j.frames[i].has_focus_probe_before_window = true;
   }
   CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
   CHECK(j.frames[0].share_group_or_0 != j.frames[1].share_group_or_0);
@@ -556,8 +557,8 @@ int main(void) {
   test_long_side_full_along_half_across_rounded_up();
   test_every_type_at_the_strips_ppi_prices_alike();
   test_plan_puts_every_type_at_one_ppi_strips_own_target();
-  test_same_size_neighbours_share_a_window_unless_peeks_differ();
-  test_each_peek_frame_is_a_run_of_its_own();
+  test_same_size_neighbours_share_a_window_unless_probes_differ();
+  test_each_probe_frame_is_a_run_of_its_own();
   test_one_full_frame_one_window_margins_included_and_clipped();
   test_twelve_halves_without_2_and_7_take_three_windows();
   test_touching_frames_stay_one_window();

@@ -104,7 +104,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_sha256_begin ftw_sha256_update ftw_sha256_end \
 	ftw_stream_begin ftw_stream_feed \
 	ftw_stream_end ftw_stream_windows ftw_decode_table ftw_dark_offsets \
-	ftw_tasks ftw_frame_estimate ftw_share_keys ftw_sweep_add \
+	ftw_tasks ftw_frame_estimate ftw_share_keys ftw_probe_add \
 	ftw_release \
 	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
 	ftw_focusmap_peak \
@@ -114,7 +114,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
 	ftw_microcode_check \
 	ftw_scan_state ftw_scan_check \
-	ftw_job_is_structural ftw_job_changed ftw_job_with_peeks \
+	ftw_job_is_structural ftw_job_changed ftw_job_with_probes \
 	ftw_dust_model ftw_keymaps ftw_library_state ftw_library_new \
 	ftw_view \
 	ftw_dng_text ftw_day ftw_edge_said ftw_calibration_said ftw_redetect_said \
@@ -125,8 +125,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_library_view_words ftw_library_view_look ftw_library_view_tiles \
 	ftw_library_view_frame ftw_library_view_editor ftw_library_view_fit \
 	ftw_library_view_canvas ftw_library_view_merge ftw_library_view_name \
-	ftw_plan_frames ftw_plan_dofs ftw_plan_task ftw_search_band \
-	ftw_sweep_replay ftw_search_check ftw_search_answer ftw_frame_names \
+	ftw_plan_frames ftw_plan_dofs ftw_plan_task ftw_probe_band \
+	ftw_probe_replay ftw_probe_check ftw_probe_answer ftw_frame_names \
 	ftw_split_cut \
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
 	ftw_queue

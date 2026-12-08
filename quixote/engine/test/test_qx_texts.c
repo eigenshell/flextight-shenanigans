@@ -152,7 +152,7 @@ static void test_to_fixed_from_1e21_writes_as_js_string_does(void) {
                            "(spread 1e+21 um"));
 }
 
-static void test_calibration_rule_b_median_past_dof95_when_warn(void) {
+static void test_calibration_rule_b_map_far_from_the_model_when_warn(void) {
   ft_err error;
   char* text = NULL;
   const char* warn =
@@ -160,11 +160,11 @@ static void test_calibration_rule_b_median_past_dof95_when_warn(void) {
     "\"dof95\":42.5,\"warn\":1}";
   CHECK(is_text_then_free(
     qx_texts_calibration(warn, strlen(warn), false, &text, &error), &text,
-    "focus calibration required at 3200: the map's median offset -120 "
-    "steps is past DOF95 43"));
+    "focus at 3200: the focus map has drifted far from the lens model, "
+    "calibrate focus."));
 }
 
-static void test_calibration_rule_a_no_peak_inside_the_sweep_reach(void) {
+static void test_calibration_rule_a_no_peak_inside_the_probe_reach(void) {
   ft_err error;
   char* text = NULL;
   const char* warn =
@@ -172,8 +172,8 @@ static void test_calibration_rule_a_no_peak_inside_the_sweep_reach(void) {
     "\"dof95\":42.5,\"warn\":1}";
   CHECK(is_text_then_free(
     qx_texts_calibration(warn, strlen(warn), true, &text, &error), &text,
-    "focus calibration required at 3200: no peak inside the "
-    "sweep's reach"));
+    "focus at 3200: the sharpest place lies out of reach, calibrate "
+    "focus."));
 }
 
 static void test_calibration_without_warn_says_nothing(void) {
@@ -186,16 +186,19 @@ static void test_calibration_without_warn_says_nothing(void) {
     qx_texts_calibration(calm, strlen(calm), false, &text, &error), &text, ""));
 }
 
-static void test_math_round_takes_the_larger_on_a_tie(void) {
+static void test_no_calibration_text_says_steps_or_dof95(void) {
   ft_err error;
   char* text = NULL;
-  const char* negative_tie =
-    "{\"bucket\":3200,\"median\":0,\"dof95\":-2.5,"
-    "\"warn\":1}";
-  CHECK(
-    contains_then_free(qx_texts_calibration(negative_tie, strlen(negative_tie),
-                                            false, &text, &error),
-                       &text, "past DOF95 -2"));
+  const char* warn =
+    "{\"bucket\":3200,\"median\":-120,\"dof95\":42.5,\"warn\":1}";
+  for(int reach = 0; reach < 2; reach++) {
+    CHECK(qx_texts_calibration(warn, strlen(warn), reach, &text, &error) == 0);
+    CHECK(strstr(text, "steps") == NULL &&
+          strstr(text, "DOF") == NULL &&
+          strstr(text, "-120") == NULL);
+    free(text);
+    text = NULL;
+  }
 }
 
 static void test_redetect_says_the_shift_or_frames_kept_in_place(void) {
@@ -240,7 +243,7 @@ static void test_focusmap_warning_the_last_that_applies_wins(void) {
   CHECK(
     is_text_then_free(qx_texts_focusmap_warning(NULL, old, strlen(old), missing,
                                                 strlen(missing), &text, &error),
-                      &text, "no focus map: first strips will sweep"));
+                      &text, "no focus map found, scan will build one."));
   const char* counted = "{\"state\":\"missing\",\"records\":2}";
   CHECK(
     is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, counted,
@@ -251,8 +254,8 @@ static void test_focusmap_warning_the_last_that_applies_wins(void) {
     is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, corrupt,
                                                 strlen(corrupt), &text, &error),
                       &text,
-                      "focus map corrupt (kept as focusmap.txt.bad): "
-                      "starting empty, first strips will sweep"));
+                      "focus map corrupt (kept as focusmap.txt.bad), scan "
+                      "will build a new one."));
   const char* unsaved = "{\"state\":\"corrupt\",\"store_failed\":true}";
   CHECK(
     is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, unsaved,
@@ -342,10 +345,10 @@ int main(void) {
   test_minus_zero_is_written_0();
   test_a_missing_list_member_is_written_undefined();
   test_to_fixed_from_1e21_writes_as_js_string_does();
-  test_calibration_rule_b_median_past_dof95_when_warn();
-  test_calibration_rule_a_no_peak_inside_the_sweep_reach();
+  test_calibration_rule_b_map_far_from_the_model_when_warn();
+  test_calibration_rule_a_no_peak_inside_the_probe_reach();
   test_calibration_without_warn_says_nothing();
-  test_math_round_takes_the_larger_on_a_tie();
+  test_no_calibration_text_says_steps_or_dof95();
   test_redetect_says_the_shift_or_frames_kept_in_place();
   test_redetect_without_user_frames_says_nothing();
   test_focusmap_warning_the_last_that_applies_wins();

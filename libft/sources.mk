@@ -20,7 +20,7 @@ SCIENCE = science/ft_calib.c science/ft_stream.c \
   science/ft_dmax_cal.c science/ft_dmax_text.c science/ft_flatfield.c \
   science/ft_print_heap.c
 PLAN = plan/ft_dmax.c plan/ft_exposure.c plan/ft_share.c plan/ft_share_cut.c \
-  plan/ft_share_print.c plan/ft_share_job.c plan/ft_focus_search.c \
+  plan/ft_share_print.c plan/ft_share_job.c plan/ft_focus_probe.c \
   plan/ft_scan_time.c
 
 PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
@@ -33,7 +33,7 @@ PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
        science/ft_pm_frontier.o science/ft_pm_finish.o science/ft_paper.o science/ft_emulsion.o \
        science/ft_print_file.o core/ft_endian.o core/ft_text.o core/ft_stats.o \
        science/ft_dmax_cal.o core/ft_companding.o core/ft_sha256.o \
-       core/ft_microcode.o plan/ft_focus_search.o core/ft_label.o \
+       core/ft_microcode.o plan/ft_focus_probe.o core/ft_label.o \
        core/ft_bus_watchdog.o core/ft_line_period.o plan/ft_scan_time.o
 
 SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \

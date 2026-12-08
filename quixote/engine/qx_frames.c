@@ -300,7 +300,7 @@ static void ask_drop(qx_frames_edit* edit, int32_t number) {
 }
 
 int32_t qx_frames_plan(qx_frames* frames, const ft_lens* lens,
-                       const double* share_pixels, const int* peek,
+                       const double* share_pixels, const int* probe,
                        const int32_t* speed_over_dmax_or_null,
                        const int32_t* hdr_or_null, int32_t count,
                        ft_err* error_or_null) {
@@ -312,7 +312,7 @@ int32_t qx_frames_plan(qx_frames* frames, const ft_lens* lens,
     return ft_fail(error_or_null, "plan: one size per frame of the job");
   job = frames->base;
   for(int32_t i = 0; i < count; i++) {
-    job.frames[i].has_focus_peek_before_window = peek && peek[i] != 0;
+    job.frames[i].has_focus_probe_before_window = probe && probe[i] != 0;
     job.frames[i].prefers_speed_over_dmax =
       speed_over_dmax_or_null && speed_over_dmax_or_null[i] != 0;
     job.frames[i].wants_hdr = hdr_or_null && hdr_or_null[i] != 0;
@@ -330,7 +330,7 @@ int32_t qx_frames_plan(qx_frames* frames, const ft_lens* lens,
 static void replan_with_the_plans_sizes(qx_frames* frames,
                                         const ft_lens* lens) {
   static double share_pixels[FT_MAX_FRAMES_PER_STRIP];
-  static int peek[FT_MAX_FRAMES_PER_STRIP];
+  static int probe[FT_MAX_FRAMES_PER_STRIP];
   static int32_t speed_over_dmax[FT_MAX_FRAMES_PER_STRIP];
   static int32_t hdr[FT_MAX_FRAMES_PER_STRIP];
   const ft_job* plan = &frames->plan;
@@ -347,13 +347,13 @@ static void replan_with_the_plans_sizes(qx_frames* frames,
                           plan->share_long_side_pixels_or_0 > 0
                         ? ft_get_frame_share_pixels(plan, planned)
                         : 0;
-    peek[i] = planned != NULL && planned->has_focus_peek_before_window;
+    probe[i] = planned != NULL && planned->has_focus_probe_before_window;
     speed_over_dmax[i] = planned != NULL && planned->prefers_speed_over_dmax;
     hdr[i] = planned != NULL && planned->wants_hdr;
     is_any_planned = is_any_planned || share_pixels[i] > 0;
   }
   if(is_any_planned == false ||
-     qx_frames_plan(frames, lens, share_pixels, peek, speed_over_dmax, hdr,
+     qx_frames_plan(frames, lens, share_pixels, probe, speed_over_dmax, hdr,
                     (int32_t)frames->base.frame_count, NULL) < 0)
     frames->has_plan = false;
 }

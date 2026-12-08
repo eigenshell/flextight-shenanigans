@@ -71,12 +71,24 @@ _Avoid_: roll
 One image area on a strip.
 _Avoid_: exposure, picture
 
+**Focus offset**:
+How far the lens and the CCD, moved together, sit from the calculated in-focus position for a scale, in motor steps.
+_Avoid_: tandem offset, focus shift
+
 **Focus map**:
-The per-holder record of focus positions across a strip.
+The scanner's record of recent focus peaks per holder and scale; where focus starts when nothing closer is known.
 _Avoid_: focus table
 
+**Strip focus**:
+The focus peak found for each frame of one strip, kept with the scan; where the next frame's focus starts.
+_Avoid_: focus history
+
+**Focus probe**:
+Scanning one band of a frame at several focus offsets to find the offset where it is sharpest.
+_Avoid_: focus peek, sweep, focus search, focus run
+
 **Focus verdict**:
-What the focus module concludes from a sweep, a scanned window or the focus map: next crop, peak found or no focus (with why), soft or sharp, trusted or not. Focus only judges; the caller decides what to scan next.
+What the focus module concludes from a focus probe or the focus map: next crop, peak found, or no focus (with why). Focus only judges; the caller decides what to scan next.
 _Avoid_: focus decision, focus result
 
 **Dmax**:

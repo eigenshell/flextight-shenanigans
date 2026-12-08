@@ -56,8 +56,8 @@ async function load() {
   jobs();
   while (qStale()) await qSync();
   const first = frames.find((f) => stateOf(f) === "pending") || frames[0];
-  if (first) await pick(first.n);
   st("");
+  if (first) await pick(first.n);
 }
 async function spoolSweep(s, ws) {
   const spools = (await SD.list(s)).map(([name, id, boot]) => [name, id, boot]);

@@ -49,10 +49,10 @@ async function recentShow() {
   }
   return ids;
 }
-const peekOn = () => ls("peekBeforeScan") === "1",
+const probeOn = () => ls("focusProbeBeforeScan") === "1",
   skipDevelopment = () => ls("skipDevelopment") === "1";
-toggleSet($("peek"), peekOn());
-toggleWire($("peek"), (on) => ls("peekBeforeScan", on ? "1" : "0"));
+toggleSet($("probe"), probeOn());
+toggleWire($("probe"), (on) => ls("focusProbeBeforeScan", on ? "1" : "0"));
 toggleSet($("skipdev"), skipDevelopment());
 toggleWire($("skipdev"), (on) => ls("skipDevelopment", on ? "1" : "0"));
 function pickRes(ppi) {

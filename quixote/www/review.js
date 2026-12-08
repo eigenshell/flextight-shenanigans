@@ -20,7 +20,7 @@ async function review(s) {
   undo = { up: [], re: [] };
   dec = {};
   framePpiOverride = {};
-  framePeekOverride = {};
+  frameProbeOverride = {};
   frameFastestOverride = {};
   frameHdrOverride = {};
   dusts = {};
@@ -118,8 +118,8 @@ function wire() {
     drawBig();
   };
   $("name").onchange = setName;
-  $("fppi").onchange = () => frameSet(sel, +$("fppi").value, peekOf(sel));
-  toggleWire($("fpk"), (on) => frameSet(sel, ppiOf(sel), on ? 1 : 0));
+  $("fppi").onchange = () => frameSet(sel, +$("fppi").value, probeOf(sel));
+  toggleWire($("fprobe"), (on) => frameSet(sel, ppiOf(sel), on ? 1 : 0));
   $("ffast").onclick = () => fastestSet(sel, true);
   $("fdmax").onclick = () => fastestSet(sel, false);
   toggleWire($("fhdr"), (on) => hdrSet(sel, on));
