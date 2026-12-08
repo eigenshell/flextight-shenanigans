@@ -346,7 +346,7 @@ fuzz-keep:
 	kept=$$seeds/found-$$(sha1sum < $(INPUT) | cut -c1-12).hex; \
 	xxd -p $(INPUT) > $$kept && echo "fuzz-keep: $$kept"
 
-test: $(TESTS) test-setup contract fuzz-replay
+test: layering $(TESTS) test-setup contract fuzz-replay
 	./core/test/test_ledger
 	./core/test/test_session
 	./core/test/test_queue
