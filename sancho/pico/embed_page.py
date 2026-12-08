@@ -4,6 +4,7 @@ import argparse
 import gzip
 import hashlib
 import pathlib
+import re
 import sys
 
 CONTENT_TYPE_BY_SUFFIX = {
@@ -19,6 +20,35 @@ CONTENT_TYPE_BY_SUFFIX = {
 }
 PAGE_REQUIRED_FILES = ("index.html", "ftweb.js", "ftweb.wasm")
 ETAG_HEX_DIGITS = 16
+BUNDLE_NAME = "page.js"
+DEFERRED_LOCAL_SCRIPT = re.compile(
+    r'<script src="([A-Za-z0-9_.-]+\.js)" defer></script>')
+STATEMENT_BREAK_BETWEEN_BUNDLED_FILES = "\n;\n"
+
+
+def bundle_the_deferred_scripts(www, index_html):
+    names = DEFERRED_LOCAL_SCRIPT.findall(index_html)
+    if not names:
+        return index_html, None
+    bundle = STATEMENT_BREAK_BETWEEN_BUNDLED_FILES.join(
+        (www / name).read_text() for name in names)
+    the_first_tag_only = iter([f'<script src="{BUNDLE_NAME}" defer></script>'])
+    index_html = DEFERRED_LOCAL_SCRIPT.sub(
+        lambda found: next(the_first_tag_only, ""), index_html)
+    return index_html, bundle.encode()
+
+
+def page_bytes_by_name(www, files):
+    by_name = {p.name: p.read_bytes() for p in files}
+    if BUNDLE_NAME in by_name:
+        sys.exit(f"embed_page.py: {www} has its own {BUNDLE_NAME}, the name "
+                 "the bundle of the deferred scripts is served at")
+    index_html, bundle = bundle_the_deferred_scripts(
+        www, by_name["index.html"].decode())
+    by_name["index.html"] = index_html.encode()
+    if bundle is not None:
+        by_name[BUNDLE_NAME] = bundle
+    return by_name
 
 
 def c_bytes(data):
@@ -47,28 +77,29 @@ def main():
            "#include <stdint.h>", "", '#include "sc_pico_page.h"', ""]
     table = []
     total = 0
-    for index, path in enumerate(files):
-        raw = path.read_bytes()
+    by_name = page_bytes_by_name(www, files)
+    for index, name in enumerate(sorted(by_name)):
+        raw = by_name[name]
         packed = gzip.compress(raw, compresslevel=9, mtime=0)
         total += len(packed)
         digest = hashlib.sha256(raw).hexdigest()
         quoted_etag = '\\"' + digest[:ETAG_HEX_DIGITS] + '\\"'
-        kind = CONTENT_TYPE_BY_SUFFIX.get(path.suffix,
+        kind = CONTENT_TYPE_BY_SUFFIX.get(pathlib.Path(name).suffix,
                                           "application/octet-stream")
         out.append(f"static const uint8_t file_{index}[{len(packed)}] = {{")
         out.append(c_bytes(packed))
         out.append("};")
-        table.append(f'  {{"{path.name}", "{kind}", "{quoted_etag}", '
+        table.append(f'  {{"{name}", "{kind}", "{quoted_etag}", '
                      f'file_{index}, '
                      f"{len(packed)}u}},")
     out.append("")
     out.append("const sc_pico_page_file sc_pico_page_files[] = {")
     out.extend(table)
     out.append("};")
-    out.append(f"const uint32_t sc_pico_page_file_count = {len(files)}u;")
+    out.append(f"const uint32_t sc_pico_page_file_count = {len(by_name)}u;")
     out.append(f"const uint32_t sc_pico_page_gzipped_bytes = {total}u;")
     pathlib.Path(args.out).write_text("\n".join(out) + "\n")
-    print(f"embed_page.py: {len(files)} files, {total} bytes gzipped")
+    print(f"embed_page.py: {len(by_name)} files, {total} bytes gzipped")
     if args.max_gzipped_bytes and total > args.max_gzipped_bytes:
         sys.exit(f"embed_page.py: the page is {total} bytes gzipped, over "
                  f"its budget of {args.max_gzipped_bytes}")
