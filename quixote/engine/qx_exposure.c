@@ -58,7 +58,8 @@ static const char* const WHY_HDR_IS_NOT_USABLE_OR_NULL[] = {
   [QX_HDR_NOT_NEEDED] = "not needed, dmax above noise floor",
   [QX_HDR_NO_DMAX] = "no dmax measured at this scale",
   [QX_HDR_NO_PREVIEW] = "no preview for this frame",
-  [QX_HDR_TOO_NARROW] = "window too narrow for this exposure",
+  [QX_HDR_LINE_TIME_NOT_MEASURED] =
+    "line time not measured at this bin and width",
   [QX_HDR_DRUM_CANNOT_SLOW] = "drum can't slow enough at this ppi"};
 
 typedef char why_hdr_is_not_usable_covers_every_verdict
@@ -76,7 +77,7 @@ static qx_hdr_verdict judge_hdr(const qx_strip_view* strip,
                                 const ft_dmax_table* dmax, const ft_lens* lens,
                                 const ft_job_frame* frame,
                                 double planned_scale_ppi, uint32_t window_ppi,
-                                uint32_t pixels_per_line,
+                                ft_line_period_setting setting,
                                 uint32_t* usable_exposure_x100) {
   ft_preview_frame box;
   if(find_preview_box(strip, frame, &box) == false) return QX_HDR_NO_PREVIEW;
@@ -87,11 +88,9 @@ static qx_hdr_verdict judge_hdr(const qx_strip_view* strip,
     return QX_HDR_NO_DMAX;
   if(frame_advice.exposure_x100 <= FT_EXPOSURE_STOCK_X100)
     return QX_HDR_NOT_NEEDED;
-  uint8_t line_period_byte;
-  if(ft_find_line_period_byte_for_exposure(
-       frame_advice.exposure_x100, pixels_per_line, &line_period_byte) != 0)
-    return QX_HDR_TOO_NARROW;
-  uint32_t reach = ft_find_exposure_reach_x100(window_ppi, pixels_per_line);
+  if(ft_is_line_period_measured(setting) == false)
+    return QX_HDR_LINE_TIME_NOT_MEASURED;
+  uint32_t reach = ft_find_exposure_reach_x100(window_ppi, setting);
   uint32_t exposure =
     frame_advice.exposure_x100 < reach ? frame_advice.exposure_x100 : reach;
   if(exposure < FT_EXPOSURE_LEAST_WORTH_THE_TIME_X100)
@@ -104,12 +103,11 @@ void qx_advise_frame_exposure(const qx_strip_view* strip,
                               const ft_dmax_table* dmax, const ft_lens* lens,
                               const ft_job_frame* frame,
                               double planned_scale_ppi, uint32_t window_ppi,
-                              uint32_t pixels_per_line,
+                              ft_line_period_setting setting,
                               qx_frame_exposure* advice) {
   advice->exposure_x100 = FT_EXPOSURE_STOCK_X100;
-  advice->verdict =
-    judge_hdr(strip, dmax, lens, frame, planned_scale_ppi, window_ppi,
-              pixels_per_line, &advice->exposure_x100);
+  advice->verdict = judge_hdr(strip, dmax, lens, frame, planned_scale_ppi,
+                              window_ppi, setting, &advice->exposure_x100);
 }
 
 int64_t qx_get_window_ppi(const ft_crop_request* request) {
@@ -125,6 +123,13 @@ uint32_t qx_get_window_pixels_per_line(const ft_crop_request* request) {
                                                 qx_get_window_ppi(request));
 }
 
+ft_line_period_setting qx_get_window_line_period_setting(
+  const ft_crop_request* request) {
+  ft_line_period_setting setting = {(uint32_t)request->bin_or_0_fastest,
+                                    qx_get_window_pixels_per_line(request)};
+  return setting;
+}
+
 qx_frame_exposure qx_advise_frame_in_its_window(
   const qx_strip_view* strip, const ft_dmax_table* dmax, const ft_lens* lens,
   const ft_job_frame* frame, const ft_crop_request* request) {
@@ -132,6 +137,6 @@ qx_frame_exposure qx_advise_frame_in_its_window(
   qx_advise_frame_exposure(strip, dmax, lens, frame,
                            request->ppi * request->bin_or_0_fastest,
                            (uint32_t)qx_get_window_ppi(request),
-                           qx_get_window_pixels_per_line(request), &advice);
+                           qx_get_window_line_period_setting(request), &advice);
   return advice;
 }

@@ -34,20 +34,19 @@ bool sc_are_positions_ok(int64_t ccd, int64_t lens,
 }
 
 uint32_t sc_get_line_period_stretch_x10000(uint8_t line_period_byte,
-                                           uint32_t pixels_per_line) {
-  return ft_get_line_period_stretch_x10000(line_period_byte, pixels_per_line);
+                                           ft_line_period_setting setting) {
+  return ft_get_line_period_stretch_x10000(line_period_byte, setting);
 }
 
-uint32_t sc_get_line_period_stretch_bound_x10000(uint8_t line_period_byte,
-                                                 uint32_t pixels_per_line) {
-  return ft_get_line_period_stretch_bound_x10000(line_period_byte,
-                                                 pixels_per_line);
+uint32_t sc_get_line_period_stretch_bound_x10000(
+  uint8_t line_period_byte, ft_line_period_setting setting) {
+  return ft_get_line_period_stretch_bound_x10000(line_period_byte, setting);
 }
 
 int32_t sc_find_line_period_byte_for_exposure(uint32_t exposure_x100,
-                                              uint32_t pixels_per_line,
+                                              ft_line_period_setting setting,
                                               uint8_t* line_period_byte) {
-  return ft_find_line_period_byte_for_exposure(exposure_x100, pixels_per_line,
+  return ft_find_line_period_byte_for_exposure(exposure_x100, setting,
                                                line_period_byte);
 }
 
@@ -69,7 +68,7 @@ int32_t sc_fit_window_in_holder(const sc_drum_travel* travel,
     return -1;
   }
   uint32_t stretch = sc_get_line_period_stretch_bound_x10000(
-    travel->line_period_byte, travel->pixels_per_line);
+    travel->line_period_byte, travel->line_period_setting);
   int64_t lines_the_stretch_allows =
     lines_left * SC_LINE_PERIOD_STRETCH_ONE_X10000 / stretch;
   if(lines_the_stretch_allows <= 0) {

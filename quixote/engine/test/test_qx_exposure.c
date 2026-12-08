@@ -14,6 +14,8 @@
 #define CLEAR 0.5f
 #define WIDE_WINDOW_PIXELS 2000
 #define NARROW_WINDOW_PIXELS 100
+#define DMAX_BIN 1
+#define FAST_BIN 3
 #define WINDOW_PPI_THE_DRUM_SLOWS_FREELY 2000
 #define WINDOW_PPI_THE_DRUM_SLOWS_PART_WAY 4000
 
@@ -49,29 +51,33 @@ static ft_job_frame frame_at(double along_mm, double across_mm) {
   return frame;
 }
 
+static ft_line_period_setting dmax(uint32_t pixels_per_line) {
+  ft_line_period_setting setting = {DMAX_BIN, pixels_per_line};
+  return setting;
+}
+
 static qx_frame_exposure advise_at(const ft_job_frame* frame,
                                    uint32_t window_ppi,
-                                   uint32_t pixels_per_line) {
+                                   ft_line_period_setting setting) {
   qx_strip_view strip = {rows, LINES, PIXELS, &ONE_MM_A_PIXEL};
   qx_frame_exposure advice;
   qx_advise_frame_exposure(&strip, &table, &ft_lens_default, frame, 6000,
-                           window_ppi, pixels_per_line, &advice);
+                           window_ppi, setting, &advice);
   return advice;
 }
 
 static qx_frame_exposure advise(const ft_job_frame* frame,
-                                uint32_t pixels_per_line) {
-  return advise_at(frame, WINDOW_PPI_THE_DRUM_SLOWS_FREELY, pixels_per_line);
+                                ft_line_period_setting setting) {
+  return advise_at(frame, WINDOW_PPI_THE_DRUM_SLOWS_FREELY, setting);
 }
 
 static bool does_sancho_place_the_drum(uint32_t window_ppi,
                                        uint32_t exposure_x100,
-                                       uint32_t pixels_per_line) {
+                                       ft_line_period_setting setting) {
   uint8_t byte = FT_LINE_PERIOD_BYTE_STOCK;
-  if(ft_find_line_period_byte_for_exposure(exposure_x100, pixels_per_line,
-                                           &byte) != 0)
+  if(ft_find_line_period_byte_for_exposure(exposure_x100, setting, &byte) != 0)
     return false;
-  uint32_t stretch = ft_get_line_period_stretch_x10000(byte, pixels_per_line);
+  uint32_t stretch = ft_get_line_period_stretch_x10000(byte, setting);
   return ft_is_drum_resolution_field_within_reach(ft_get_stretched_drum_field(
     window_ppi * FT_RESOLUTION_FIELD_PER_PPI, stretch));
 }
@@ -90,7 +96,8 @@ static void test_each_verdict_says_its_reason(void) {
   CHECK(says(QX_HDR_NOT_NEEDED, "not needed, dmax above noise floor"));
   CHECK(says(QX_HDR_NO_DMAX, "no dmax measured at this scale"));
   CHECK(says(QX_HDR_NO_PREVIEW, "no preview for this frame"));
-  CHECK(says(QX_HDR_TOO_NARROW, "window too narrow for this exposure"));
+  CHECK(says(QX_HDR_LINE_TIME_NOT_MEASURED,
+             "line time not measured at this bin and width"));
   CHECK(says(QX_HDR_DRUM_CANNOT_SLOW, "drum can't slow enough at this ppi"));
 }
 
@@ -98,7 +105,7 @@ static void test_a_dense_frame_gets_the_advised_exposure(void) {
   measure_one_row();
   fill(DENSE);
   ft_job_frame frame = frame_at(10, 10);
-  qx_frame_exposure advice = advise(&frame, WIDE_WINDOW_PIXELS);
+  qx_frame_exposure advice = advise(&frame, dmax(WIDE_WINDOW_PIXELS));
   CHECK(advice.verdict == QX_HDR_USABLE);
   CHECK(advice.exposure_x100 > FT_EXPOSURE_STOCK_X100 &&
         advice.exposure_x100 <= FT_EXPOSURE_MAX_MEASURED_LINEAR_X100);
@@ -108,19 +115,19 @@ static void test_a_thin_frame_does_not_need_hdr(void) {
   measure_one_row();
   fill(CLEAR);
   ft_job_frame frame = frame_at(10, 10);
-  expect_refused(advise(&frame, WIDE_WINDOW_PIXELS), QX_HDR_NOT_NEEDED);
+  expect_refused(advise(&frame, dmax(WIDE_WINDOW_PIXELS)), QX_HDR_NOT_NEEDED);
 }
 
 static void test_a_frame_off_the_preview_has_no_advice(void) {
   measure_one_row();
   fill(DENSE);
   ft_job_frame frame = frame_at(LINES + 5, 10);
-  expect_refused(advise(&frame, WIDE_WINDOW_PIXELS), QX_HDR_NO_PREVIEW);
+  expect_refused(advise(&frame, dmax(WIDE_WINDOW_PIXELS)), QX_HDR_NO_PREVIEW);
   qx_frame_exposure advice;
   frame = frame_at(10, 10);
   qx_advise_frame_exposure(NULL, &table, &ft_lens_default, &frame, 6000,
-                           WINDOW_PPI_THE_DRUM_SLOWS_FREELY, WIDE_WINDOW_PIXELS,
-                           &advice);
+                           WINDOW_PPI_THE_DRUM_SLOWS_FREELY,
+                           dmax(WIDE_WINDOW_PIXELS), &advice);
   expect_refused(advice, QX_HDR_NO_PREVIEW);
 }
 
@@ -128,42 +135,47 @@ static void test_no_dmax_measured_means_no_hdr(void) {
   memset(&table, 0, sizeof table);
   fill(DENSE);
   ft_job_frame frame = frame_at(10, 10);
-  expect_refused(advise(&frame, WIDE_WINDOW_PIXELS), QX_HDR_NO_DMAX);
+  expect_refused(advise(&frame, dmax(WIDE_WINDOW_PIXELS)), QX_HDR_NO_DMAX);
 }
 
-static void test_a_narrow_window_cannot_reach_the_exposure(void) {
+static void test_a_setting_never_measured_gets_no_hdr(void) {
   measure_one_row();
   fill(DENSE);
   ft_job_frame frame = frame_at(10, 10);
-  expect_refused(advise(&frame, NARROW_WINDOW_PIXELS), QX_HDR_TOO_NARROW);
+  expect_refused(advise(&frame, dmax(NARROW_WINDOW_PIXELS)),
+                 QX_HDR_LINE_TIME_NOT_MEASURED);
+  ft_line_period_setting fast = {FAST_BIN, WIDE_WINDOW_PIXELS};
+  expect_refused(advise(&frame, fast), QX_HDR_LINE_TIME_NOT_MEASURED);
 }
 
 static void test_the_exposure_is_capped_to_the_drums_reach(void) {
   measure_one_row();
   fill(DENSE);
   ft_job_frame frame = frame_at(10, 10);
-  qx_frame_exposure free = advise(&frame, WIDE_WINDOW_PIXELS);
-  qx_frame_exposure capped =
-    advise_at(&frame, WINDOW_PPI_THE_DRUM_SLOWS_PART_WAY, WIDE_WINDOW_PIXELS);
+  qx_frame_exposure free = advise(&frame, dmax(WIDE_WINDOW_PIXELS));
+  qx_frame_exposure capped = advise_at(
+    &frame, WINDOW_PPI_THE_DRUM_SLOWS_PART_WAY, dmax(WIDE_WINDOW_PIXELS));
   uint32_t reach = ft_find_exposure_reach_x100(
-    WINDOW_PPI_THE_DRUM_SLOWS_PART_WAY, WIDE_WINDOW_PIXELS);
+    WINDOW_PPI_THE_DRUM_SLOWS_PART_WAY, dmax(WIDE_WINDOW_PIXELS));
   CHECK(capped.verdict == QX_HDR_USABLE);
   CHECK(capped.exposure_x100 < free.exposure_x100);
   CHECK(capped.exposure_x100 <= reach);
   CHECK(capped.exposure_x100 >= FT_EXPOSURE_LEAST_WORTH_THE_TIME_X100);
   CHECK(does_sancho_place_the_drum(WINDOW_PPI_THE_DRUM_SLOWS_PART_WAY,
-                                   capped.exposure_x100, WIDE_WINDOW_PIXELS));
+                                   capped.exposure_x100,
+                                   dmax(WIDE_WINDOW_PIXELS)));
   CHECK(does_sancho_place_the_drum(WINDOW_PPI_THE_DRUM_SLOWS_PART_WAY,
                                    free.exposure_x100,
-                                   WIDE_WINDOW_PIXELS) == false);
+                                   dmax(WIDE_WINDOW_PIXELS)) == false);
 }
 
 static void test_at_the_firmware_ppi_the_drum_cannot_slow(void) {
   measure_one_row();
   fill(DENSE);
   ft_job_frame frame = frame_at(10, 10);
-  expect_refused(advise_at(&frame, FT_FIRMWARE_PPI_MAX, WIDE_WINDOW_PIXELS),
-                 QX_HDR_DRUM_CANNOT_SLOW);
+  expect_refused(
+    advise_at(&frame, FT_FIRMWARE_PPI_MAX, dmax(WIDE_WINDOW_PIXELS)),
+    QX_HDR_DRUM_CANNOT_SLOW);
 }
 
 int main(void) {
@@ -172,7 +184,7 @@ int main(void) {
   test_a_thin_frame_does_not_need_hdr();
   test_a_frame_off_the_preview_has_no_advice();
   test_no_dmax_measured_means_no_hdr();
-  test_a_narrow_window_cannot_reach_the_exposure();
+  test_a_setting_never_measured_gets_no_hdr();
   test_the_exposure_is_capped_to_the_drums_reach();
   test_at_the_firmware_ppi_the_drum_cannot_slow();
   return TEST_DONE();

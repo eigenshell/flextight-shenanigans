@@ -525,7 +525,8 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
   travel.lines_the_drum_starts_before_line_0 =
     request->lines_the_drum_starts_before_line_0;
   travel.window_lines = lines;
-  travel.pixels_per_line = pixels;
+  travel.line_period_setting.bin = descriptor[SC_RUN_BIN_OFFSET];
+  travel.line_period_setting.pixels_per_line = pixels;
   travel.resolution_field_ppi_x10000 = resolution;
   travel.line_period_byte = line_period_byte_for(request);
   if(sc_fit_window_in_holder(&travel, &lines, message) != 0) return -1;

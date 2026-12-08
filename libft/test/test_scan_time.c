@@ -10,6 +10,10 @@
 
 #define FRAME_LONG_MM 36.0
 #define FRAME_PIXELS 1890
+#define DMAX_BIN 1
+#define FAST_BIN 3
+
+static const ft_line_period_setting DMAX_FRAME = {DMAX_BIN, FRAME_PIXELS};
 
 static ft_frame_time_inputs stock_frame(uint32_t bin) {
   ft_frame_time_inputs inputs;
@@ -49,12 +53,12 @@ static void test_stock_without_focus_is_ft_estimate_scan_seconds(void) {
 }
 
 static void test_exposure_stretches_lines_and_calibration_only(void) {
-  ft_frame_time_inputs inputs = stock_frame(3);
+  ft_frame_time_inputs inputs = stock_frame(DMAX_BIN);
   double stock = seconds_of(&inputs);
   inputs.exposure_x100 = 200;
   uint8_t byte = 0;
-  CHECK(ft_find_line_period_byte_for_exposure(200, FRAME_PIXELS, &byte) == 0);
-  uint32_t stretch = ft_get_line_period_stretch_x10000(byte, FRAME_PIXELS);
+  CHECK(ft_find_line_period_byte_for_exposure(200, DMAX_FRAME, &byte) == 0);
+  uint32_t stretch = ft_get_line_period_stretch_x10000(byte, DMAX_FRAME);
   CHECK(stretch > FT_LINE_PERIOD_STRETCH_ONE_X10000);
   CHECK_NEAR(seconds_of(&inputs) - FT_SCAN_HOLD_SETTLE_MOVE_SECONDS,
              (stock - FT_SCAN_HOLD_SETTLE_MOVE_SECONDS) * stretch / 10000.0,
@@ -62,18 +66,18 @@ static void test_exposure_stretches_lines_and_calibration_only(void) {
 }
 
 static void test_frame_and_planner_share_one_scan_time(void) {
-  ft_frame_time_inputs inputs = stock_frame(3);
-  CHECK(ft_estimate_scan_seconds(2000, 3, FRAME_LONG_MM) ==
-        ft_estimate_stretched_scan_seconds(2000, 3, FRAME_LONG_MM,
+  ft_frame_time_inputs inputs = stock_frame(DMAX_BIN);
+  CHECK(ft_estimate_scan_seconds(2000, DMAX_BIN, FRAME_LONG_MM) ==
+        ft_estimate_stretched_scan_seconds(2000, DMAX_BIN, FRAME_LONG_MM,
                                            FT_LINE_PERIOD_STRETCH_ONE_X10000));
   CHECK(seconds_of(&inputs) ==
-        ft_estimate_scan_seconds(2000, 3, FRAME_LONG_MM));
+        ft_estimate_scan_seconds(2000, DMAX_BIN, FRAME_LONG_MM));
   inputs.exposure_x100 = 200;
   uint8_t byte = 0;
-  CHECK(ft_find_line_period_byte_for_exposure(200, FRAME_PIXELS, &byte) == 0);
-  uint32_t stretch = ft_get_line_period_stretch_x10000(byte, FRAME_PIXELS);
-  CHECK(seconds_of(&inputs) ==
-        ft_estimate_stretched_scan_seconds(2000, 3, FRAME_LONG_MM, stretch));
+  CHECK(ft_find_line_period_byte_for_exposure(200, DMAX_FRAME, &byte) == 0);
+  uint32_t stretch = ft_get_line_period_stretch_x10000(byte, DMAX_FRAME);
+  CHECK(seconds_of(&inputs) == ft_estimate_stretched_scan_seconds(
+                                 2000, DMAX_BIN, FRAME_LONG_MM, stretch));
 }
 
 static void test_each_focus_crop_adds_its_seconds(void) {
@@ -88,6 +92,12 @@ static void test_unreachable_exposure_fails(void) {
   ft_frame_time_inputs inputs = stock_frame(3);
   inputs.exposure_x100 = 225;
   inputs.pixels_per_line = 100;
+  expect_refused(&inputs, "exposure");
+}
+
+static void test_fast_bin_exposure_fails_as_never_measured(void) {
+  ft_frame_time_inputs inputs = stock_frame(FAST_BIN);
+  inputs.exposure_x100 = 150;
   expect_refused(&inputs, "exposure");
 }
 
@@ -109,6 +119,7 @@ int main(void) {
   test_frame_and_planner_share_one_scan_time();
   test_each_focus_crop_adds_its_seconds();
   test_unreachable_exposure_fails();
+  test_fast_bin_exposure_fails_as_never_measured();
   test_bin_unusable_at_this_ppi_fails();
   test_exposure_below_stock_fails();
   return TEST_DONE();

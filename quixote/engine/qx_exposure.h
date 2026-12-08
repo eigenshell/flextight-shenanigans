@@ -8,6 +8,7 @@
 #include "ft_dmax_cal.h"
 #include "ft_focus.h"
 #include "ft_job.h"
+#include "ft_line_period.h"
 #include "ft_share_job.h"
 #include "qx_strip_view.h"
 
@@ -16,7 +17,7 @@ typedef enum qx_hdr_verdict {
   QX_HDR_NOT_NEEDED,
   QX_HDR_NO_DMAX,
   QX_HDR_NO_PREVIEW,
-  QX_HDR_TOO_NARROW,
+  QX_HDR_LINE_TIME_NOT_MEASURED,
   QX_HDR_DRUM_CANNOT_SLOW,
   QX_HDR_VERDICT_COUNT
 } qx_hdr_verdict;
@@ -32,12 +33,15 @@ void qx_advise_frame_exposure(const qx_strip_view* strip,
                               const ft_dmax_table* dmax, const ft_lens* lens,
                               const ft_job_frame* frame,
                               double planned_scale_ppi, uint32_t window_ppi,
-                              uint32_t pixels_per_line,
+                              ft_line_period_setting setting,
                               qx_frame_exposure* advice);
 
 int64_t qx_get_window_ppi(const ft_crop_request* request);
 
 uint32_t qx_get_window_pixels_per_line(const ft_crop_request* request);
+
+ft_line_period_setting qx_get_window_line_period_setting(
+  const ft_crop_request* request);
 
 qx_frame_exposure qx_advise_frame_in_its_window(const qx_strip_view* strip,
                                                 const ft_dmax_table* dmax,

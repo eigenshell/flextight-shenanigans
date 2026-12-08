@@ -164,6 +164,12 @@ static uint32_t field_checked_within_uint32(int64_t value_checked_above) {
   return (uint32_t)value_checked_above;
 }
 
+ft_line_period_setting sc_get_window_line_period_setting(
+  const sc_window_fields* fields) {
+  ft_line_period_setting setting = {fields->bin, fields->pixels};
+  return setting;
+}
+
 typedef struct drum_placement {
   uint32_t resolution_field;
   uint32_t first_line_field;
@@ -176,7 +182,8 @@ static int32_t place_the_drum(const sc_window_fields* fields,
   placement->first_line_field = fields->first_line;
   if(fields->is_drum_slowed_to_the_line_period == false) return 0;
   uint32_t stretch = sc_get_line_period_stretch_x10000(
-    fields->line_period_byte_or_0_to_leave_it, fields->pixels);
+    fields->line_period_byte_or_0_to_leave_it,
+    sc_get_window_line_period_setting(fields));
   uint32_t resolution_field =
     ft_get_stretched_drum_field(fields->resolution, stretch);
   if(ft_is_drum_resolution_field_within_reach(resolution_field) == false) {
@@ -200,7 +207,7 @@ static int32_t refuse_a_window_the_slower_drum_would_cap(
   travel.first_line = placement->first_line_field;
   travel.lines_the_drum_starts_before_line_0 = 0;
   travel.window_lines = fields->lines;
-  travel.pixels_per_line = fields->pixels;
+  travel.line_period_setting = sc_get_window_line_period_setting(fields);
   travel.resolution_field_ppi_x10000 = placement->resolution_field;
   travel.line_period_byte = fields->line_period_byte_or_0_to_leave_it;
   uint32_t lines_that_fit = 0;
@@ -209,7 +216,7 @@ static int32_t refuse_a_window_the_slower_drum_would_cap(
     return 0;
   }
   uint32_t stretch_bound = sc_get_line_period_stretch_bound_x10000(
-    travel.line_period_byte, travel.pixels_per_line);
+    travel.line_period_byte, travel.line_period_setting);
   sc_say(message, SC_MESSAGE_ERROR,
          "window: lines %" PRIu32 "..%" PRIu32
          " run past the holder end on a drum up to x%.4f slower; "
@@ -227,15 +234,18 @@ static int32_t plan_exposure(const sc_window* window, sc_window_fields* fields,
   if(exposure == 0 || exposure == FT_EXPOSURE_STOCK_X100) return 0;
   uint8_t line_period_byte = SC_LINE_PERIOD_BYTE_STOCK;
   if(exposure < FT_EXPOSURE_STOCK_X100 ||
-     sc_find_line_period_byte_for_exposure((uint32_t)exposure, fields->pixels,
-                                           &line_period_byte) != 0) {
+     sc_find_line_period_byte_for_exposure(
+       (uint32_t)exposure, sc_get_window_line_period_setting(fields),
+       &line_period_byte) != 0) {
     sc_say(
       message, SC_MESSAGE_ERROR,
-      "window: exposure x%.2f: x1.00..x%.2f, as far as the line period "
-      "reaches at %" PRIu32 " px\n",
+      "window: exposure x%.2f is outside the measured line times "
+      "(x1.00..x%.2f at bin 1, %u..%u px; this window: bin %" PRIu32
+      ", %" PRIu32 " px)\n",
       exposure / (double)FT_EXPOSURE_STOCK_X100,
       FT_EXPOSURE_MAX_MEASURED_LINEAR_X100 / (double)FT_EXPOSURE_STOCK_X100,
-      fields->pixels);
+      FT_LINE_PERIOD_BIN_1_PIXELS_MIN, FT_LINE_PERIOD_BIN_1_PIXELS_MAX,
+      fields->bin, fields->pixels);
     return -1;
   }
   if(line_period_byte == SC_LINE_PERIOD_BYTE_STOCK) return 0;
