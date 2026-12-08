@@ -5,7 +5,6 @@ include browser/main_browser.c ft_microcode.h
 include browser/main_browser.c ft_version.h
 include browser/main_browser.c io_host.h
 include browser/main_browser.c sc_api.h
-include browser/main_browser.c sc_fake_portal.h
 include browser/main_browser.c sc_microcode_store.h
 include browser/main_browser.c sc_server.h
 include browser/main_browser.c sc_session.h
@@ -22,15 +21,11 @@ include pico/sc_pico_sancho.c ft_microcode.h
 include pico/sc_pico_sancho.c sc_api.h
 include pico/sc_pico_sancho.c sc_flash.h
 include pico/sc_pico_sancho.c sc_machine_names.h
-include pico/sc_pico_sancho.c sc_portal.h
 include pico/sc_pico_sancho.c sc_server.h
 include pico/sc_pico_sancho.h sc_server.h
 include pico/sc_pico_store.c sc_api.h
 include pico/sc_pico_store.c sc_flash.h
 include pico/sc_pico_store.c sc_record.h
-include pico/sc_pico_wifi.c sc_config.h
-include pico/sc_pico_wifi.c sc_portal.h
-include pico/sc_pico_wifi.c sc_setup.h
 include pico/sc_thread_pico.c sc_thread.h
 include pico/test/test_thread_pico.c sc_thread.h
 include pico/test/test_upload.c ft_upload.h
@@ -60,11 +55,9 @@ include posix/platform.c sc_server.h
 include posix/platform.h sc_server.h
 include posix/sc_thread.c sc_thread.h
 include posix/test/ftwebd_fake.c ft_microcode.h
-include posix/test/ftwebd_fake.c sc_fake_portal.h
-include posix/test/ftwebd_fake.c sc_flash.h
 include posix/test/ftwebd_fake.c sc_machine_names.h
 include posix/test/test_http.c sc_api_reply.h
 include posix/test/test_http.c sc_http.h
 lines posix 2492
-lines pico 5065
-lines browser 1211
+lines pico 4984
+lines browser 1190

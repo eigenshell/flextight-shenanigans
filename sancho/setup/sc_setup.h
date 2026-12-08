@@ -9,6 +9,7 @@
 #include "sc_flash.h"
 
 #define SC_SETUP_AP_ADDRESS "192.168.4.1"
+#define SC_SETUP_AP_ADDRESS_BYTES {192, 168, 4, 1}
 #define SC_SETUP_JOIN_TIMEOUT_MS 30000
 #define SC_SETUP_CLOSE_AFTER_MS 10000
 #define SC_SETUP_SCAN_MAX 24
@@ -18,6 +19,8 @@
 #define SC_SETUP_BODY_TOO_LONG_MESSAGE \
   "body: at most " SC_SETUP_TEXT_OF_THE_VALUE(SC_SETUP_BODY_MAX) " bytes"
 #define SC_SETUP_REPLY_MAX 4096
+#define SC_SETUP_MANAGED_BY_THE_SYSTEM_MESSAGE \
+  "the system this runs on manages its network"
 
 typedef enum sc_setup_auth {
   SC_SETUP_AUTH_OPEN,
@@ -123,6 +126,9 @@ void sc_setup_handle(sc_setup* setup, const char* method,
                      const char* host_header_or_empty, const char* path,
                      const char* body_or_null, uint32_t body_length,
                      sc_setup_reply* reply);
+
+void sc_setup_handle_managed_by_the_system(const char* method, const char* path,
+                                           sc_setup_reply* reply);
 
 void sc_setup_poll(sc_setup* setup, uint32_t now_ms);
 

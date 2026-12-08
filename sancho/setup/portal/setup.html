@@ -120,10 +120,18 @@ a{color:inherit;font-weight:700;word-break:break-all}
   <p class="dim">The setup Wi-Fi closes in a few seconds.</p>
 </section>
 
+<section id="managed" class="hide">
+  <h2>Network</h2>
+  <p>The computer Scanner runs on manages its network: Scanner is on
+    whatever network that computer is on. Change it in that computer's
+    settings.</p>
+</section>
+
 <script>
 (function () {
   "use strict";
-  var SECTIONS = ["pick", "form", "wait", "joined", "failed", "done"];
+  var SECTIONS = ["pick", "form", "wait", "joined", "failed", "done",
+    "managed"];
   var REASONS = {
     password: "Wrong password.",
     no_network: "Network not found: out of range, or the name is wrong.",
@@ -308,6 +316,9 @@ a{color:inherit;font-weight:700;word-break:break-all}
           break;
         case "done":
           finish();
+          break;
+        case "managed":
+          show("managed");
           break;
         default:
           scan();

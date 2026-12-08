@@ -19,12 +19,11 @@
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
 #include "lwip/sys.h"
-#include "sc_config.h"
+#include "sc_app.h"
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
 #include "sc_pico_net.h"
-#include "sc_portal.h"
-#include "sc_setup.h"
+#include "sc_pico_platform.h"
 
 #define SETUP_POLL_PERIOD_MS 100
 #define DEAUTH_STATIONS_MAX 8
@@ -39,9 +38,6 @@
 #define DEAUTH_FRAMES_DRAIN_MS 50
 #define JOIN_TIMEOUT_MS 20000
 #define DHCP_LEASE_AFTER_ASSOCIATION_TIMEOUT_MS 10000
-#define SAVED_NETWORKS_RETRY_PAUSE_MS 10000
-#define SAVED_NETWORKS_RETRY_PAUSE_WITH_AP_OPEN_MS 60000
-#define RECOVERY_PORTAL_QUIET_MS (5u * 60u * 1000u)
 #define NETWORK_RESET_BOOTSEL_HOLD_MS 5000
 #define NETWORK_RESET_WINDOW_AFTER_BOOT_MS 30000
 #define AP_PASSWORD_LENGTH 10
@@ -70,19 +66,16 @@ typedef struct cyw43_requests_deferred_out_of_lwip_callbacks {
   bool is_scan_requested;
   bool is_join_requested;
   bool is_ap_close_requested;
+  bool is_ap_open_requested;
   sc_config_network join_target;
 } cyw43_requests_deferred_out_of_lwip_callbacks;
 
 typedef struct wifi_state {
   bool is_enabled;
   sc_flash flash;
-  sc_setup setup;
-  bool is_setup_ready;
-  sc_setup_device device;
-  sc_setup_radio radio;
+  sc_portal_wifi for_sancho;
   char ap_password[AP_PASSWORD_LENGTH + 1];
   bool is_ap_open;
-  bool is_ap_opened_for_recovery;
   cyw43_requests_deferred_out_of_lwip_callbacks deferred;
   scanned_network last_scan[SCAN_MAX];
   uint32_t scan_count;
@@ -93,11 +86,6 @@ typedef struct wifi_state {
   uint32_t join_started_ms;
   bool is_waiting_for_dhcp;
   uint32_t associated_ms;
-  bool is_portal_driving;
-  uint32_t portal_request_ms;
-  uint32_t next_saved_network_index;
-  bool is_pausing;
-  uint32_t pause_started_ms;
   uint32_t boot_ms;
   uint32_t last_poll_ms;
   bool is_bootsel_timed;
@@ -146,13 +134,14 @@ static int32_t make_identity(void) {
   for(uint32_t i = 0; i < 4; i++) {
     char digit = last_four[i];
     digit = hex_digit_to_upper(digit);
-    wifi.device.unique_id_last_4_hex_upper[i] = digit;
+    wifi.for_sancho.device.unique_id_last_4_hex_upper[i] = digit;
   }
-  wifi.device.unique_id_last_4_hex_upper[4] = 0;
-  snprintf(wifi.device.ap_ssid, sizeof wifi.device.ap_ssid, "Scanner-%s",
-           wifi.device.unique_id_last_4_hex_upper);
-  wifi.device.kind = SC_SETUP_SELF_FLASHED;
-  wifi.device.certificate_sha256_hex_or_empty[0] = 0;
+  wifi.for_sancho.device.unique_id_last_4_hex_upper[4] = 0;
+  snprintf(wifi.for_sancho.device.ap_ssid,
+           sizeof wifi.for_sancho.device.ap_ssid, "Scanner-%s",
+           wifi.for_sancho.device.unique_id_last_4_hex_upper);
+  wifi.for_sancho.device.kind = SC_SETUP_SELF_FLASHED;
+  wifi.for_sancho.device.certificate_sha256_hex_or_empty[0] = 0;
 
   char seed[sizeof PASSWORD_SEED_PREFIX + sizeof hex];
   snprintf(seed, sizeof seed, "%s%s", PASSWORD_SEED_PREFIX, hex);
@@ -186,7 +175,7 @@ static struct netif* get_station_interface(void) {
 
 static void configure_station_after_enable(void) {
   struct netif* station = get_station_interface();
-  netif_set_hostname(station, wifi.device.ap_ssid);
+  netif_set_hostname(station, wifi.for_sancho.device.ap_ssid);
   netif_set_default(station);
   cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
 }
@@ -200,31 +189,15 @@ static void turn_interface_off_and_out_of_lwip(int interface) {
   cyw43_cb_tcpip_deinit(&cyw43_state, interface);
 }
 
-static void serve_the_portal_on(struct netif* ap) {
-  sc_portal_config portal = {&wifi.setup, ip4_addr_get_u32(netif_ip4_addr(ap))};
-  sc_portal_set(&portal);
-}
-
-static void stop_serving_the_portal(void) {
-  sc_portal_config nothing_served = {NULL, 0};
-  sc_portal_set(&nothing_served);
-}
-
 static void restart_station_without_address(void) {
   turn_interface_off_and_out_of_lwip(CYW43_ITF_STA);
   cyw43_arch_enable_sta_mode();
   configure_station_after_enable();
 }
 
-static void open_setup_ap(bool is_recovery) {
+static void open_setup_ap(void) {
   if(wifi.is_ap_open) return;
-  wifi.is_setup_ready =
-    sc_setup_init(&wifi.setup, &wifi.flash, &wifi.radio, &wifi.device) == 0;
-  if(wifi.is_setup_ready == false) {
-    sc_pico_log("Wi-Fi: no data partition, the setup AP stays closed");
-    return;
-  }
-  cyw43_arch_enable_ap_mode(wifi.device.ap_ssid, wifi.ap_password,
+  cyw43_arch_enable_ap_mode(wifi.for_sancho.device.ap_ssid, wifi.ap_password,
                             CYW43_AUTH_WPA2_AES_PSK);
   if(cyw43_state.itf_state & (1u << CYW43_ITF_STA)) {
     configure_station_after_enable();
@@ -233,11 +206,8 @@ static void open_setup_ap(bool is_recovery) {
   bool is_dhcp_serving =
     sc_pico_dhcp_start(&ap_dhcp, ap, THE_AP_IS_THE_PHONES_ROUTER_AND_DNS) == 0;
   bool is_serving = is_dhcp_serving && sc_pico_dns_start(ap) == 0;
-  serve_the_portal_on(ap);
   wifi.is_ap_open = true;
-  wifi.is_ap_opened_for_recovery = is_recovery;
-  wifi.is_portal_driving = false;
-  sc_pico_log("Wi-Fi: setup AP %s open on %s%s", wifi.device.ap_ssid,
+  sc_pico_log("Wi-Fi: setup AP %s open on %s%s", wifi.for_sancho.device.ap_ssid,
               ip4addr_ntoa(netif_ip4_addr(ap)),
               is_serving ? "" : ", but a server failed to start");
   uint8_t mac[6];
@@ -281,15 +251,12 @@ static void close_setup_ap(void) {
     uint32_t until_ms = sys_now() + DEAUTH_FRAMES_DRAIN_MS;
     while((int32_t)(until_ms - sys_now()) > 0) cyw43_arch_poll();
   }
-  stop_serving_the_portal();
   sc_pico_dns_stop();
   sc_pico_dhcp_stop(&ap_dhcp);
   turn_interface_off_and_out_of_lwip(CYW43_ITF_AP);
   if(cyw43_state.itf_state & (1u << CYW43_ITF_STA))
     netif_set_default(get_station_interface());
   wifi.is_ap_open = false;
-  wifi.is_ap_opened_for_recovery = false;
-  wifi.is_portal_driving = false;
   sc_pico_log("Wi-Fi: setup AP closed");
 }
 
@@ -388,48 +355,6 @@ static void poll_station(uint32_t now_ms) {
     fail_station(SC_SETUP_REASON_TIMEOUT);
 }
 
-static void manage_saved_networks(uint32_t now_ms) {
-  if(wifi.is_setup_ready == false) return;
-  if(sc_setup_has_network(&wifi.setup) == false) return;
-  if(wifi.is_portal_driving) {
-    if(wifi.is_ap_opened_for_recovery == false) return;
-    if(now_ms - wifi.portal_request_ms < RECOVERY_PORTAL_QUIET_MS) return;
-    wifi.is_portal_driving = false;
-  }
-  if(wifi.phase == STATION_UP_WITH_ADDRESS) {
-    if(wifi.is_ap_open && wifi.is_ap_opened_for_recovery) close_setup_ap();
-    wifi.next_saved_network_index = 0;
-    wifi.is_pausing = false;
-    return;
-  }
-  if(wifi.phase == STATION_JOINING) return;
-  if(wifi.is_pausing) {
-    uint32_t pause_ms = wifi.is_ap_open
-                          ? SAVED_NETWORKS_RETRY_PAUSE_WITH_AP_OPEN_MS
-                          : SAVED_NETWORKS_RETRY_PAUSE_MS;
-    if(now_ms - wifi.pause_started_ms < pause_ms) return;
-    wifi.is_pausing = false;
-  }
-  const sc_config* config = sc_setup_saved_config(&wifi.setup);
-  if(config == NULL || config->network_count == 0) return;
-  if(wifi.next_saved_network_index >= config->network_count) {
-    if(wifi.is_ap_open == false) {
-      sc_pico_log("Wi-Fi: no saved network reachable, opening the setup AP");
-      open_setup_ap(true);
-    }
-    wifi.next_saved_network_index = 0;
-    wifi.is_pausing = true;
-    wifi.pause_started_ms = now_ms;
-    return;
-  }
-  sc_config_network network_copied_as_the_join_may_reload_the_record =
-    config->networks[wifi.next_saved_network_index];
-  wifi.next_saved_network_index++;
-  start_station_join(network_copied_as_the_join_may_reload_the_record.ssid,
-                     network_copied_as_the_join_may_reload_the_record.psk);
-  wipe_passphrase_copy(&network_copied_as_the_join_may_reload_the_record);
-}
-
 static void blank_hidden_network_ssid(char* ssid, uint32_t length) {
   for(uint32_t i = 0; i < length; i++) {
     if(ssid[i] == 0) {
@@ -480,8 +405,6 @@ static int32_t radio_scan_start(void* ctx) {
   (void)ctx;
   if(wifi.deferred.is_scan_requested || wifi.is_scan_running) return -1;
   wifi.deferred.is_scan_requested = true;
-  wifi.is_portal_driving = true;
-  wifi.portal_request_ms = sys_now();
   return 0;
 }
 
@@ -503,8 +426,6 @@ static int32_t radio_join_start(void* ctx, const char* ssid, const char* psk) {
   snprintf(target->ssid, sizeof target->ssid, "%s", ssid);
   snprintf(target->psk, sizeof target->psk, "%s", psk);
   wifi.deferred.is_join_requested = true;
-  wifi.is_portal_driving = true;
-  wifi.portal_request_ms = sys_now();
   wifi.phase = STATION_JOINING;
   wifi.failure = SC_SETUP_REASON_NONE;
   return 0;
@@ -534,6 +455,11 @@ static sc_setup_join radio_join_poll(void* ctx, sc_setup_reason* reason,
 static void radio_ap_close(void* ctx) {
   (void)ctx;
   wifi.deferred.is_ap_close_requested = true;
+}
+
+static void radio_ap_open(void* ctx) {
+  (void)ctx;
+  wifi.deferred.is_ap_open_requested = true;
 }
 
 static int32_t radio_fill_random(void* ctx, uint8_t* out, uint32_t length) {
@@ -567,6 +493,10 @@ static void carry_out_requests_outside_lwip_callbacks(void) {
   if(take_before_cyw43_reenters_the_portal(
        &wifi.deferred.is_ap_close_requested)) {
     close_setup_ap();
+  }
+  if(take_before_cyw43_reenters_the_portal(
+       &wifi.deferred.is_ap_open_requested)) {
+    open_setup_ap();
   }
   sc_config_network target;
   if(take_join_before_cyw43_reenters_the_portal(&target)) {
@@ -635,15 +565,13 @@ static void poll_network_reset_button(uint32_t now_ms) {
   }
   if(now_ms - wifi.bootsel_since_ms < NETWORK_RESET_BOOTSEL_HOLD_MS) return;
   wifi.is_network_reset_done = true;
-  if(sc_config_wipe(&wifi.flash) != 0) {
+  if(sc_portal_forget_the_networks() != 0) {
     sc_pico_log("Wi-Fi: network reset failed (flash)");
     return;
   }
   sc_pico_log("Wi-Fi: network reset: saved networks wiped");
-  close_setup_ap();
   wifi.phase = STATION_IDLE;
   restart_station_without_address();
-  open_setup_ap(false);
 }
 
 void sc_pico_wifi_setup(void) {
@@ -660,23 +588,24 @@ void sc_pico_wifi_setup(void) {
     return;
   }
   sc_pico_log("Wi-Fi: device %s, AP SSID %s, password %s",
-              wifi.device.unique_id_last_4_hex_upper, wifi.device.ap_ssid,
-              wifi.ap_password);
-  sc_pico_log("Wi-Fi: QR WIFI:S:%s;T:WPA;P:%s;;", wifi.device.ap_ssid,
-              wifi.ap_password);
+              wifi.for_sancho.device.unique_id_last_4_hex_upper,
+              wifi.for_sancho.device.ap_ssid, wifi.ap_password);
+  sc_pico_log("Wi-Fi: QR WIFI:S:%s;T:WPA;P:%s;;",
+              wifi.for_sancho.device.ap_ssid, wifi.ap_password);
 
   if(sc_pico_flash_open_data_partition(&wifi.flash) != 0)
     sc_pico_log("Wi-Fi: flash below 4 MB, no data partition");
 
-  wifi.radio.scan_start = radio_scan_start;
-  wifi.radio.scan_results = radio_scan_results;
-  wifi.radio.join_start = radio_join_start;
-  wifi.radio.join_poll = radio_join_poll;
-  wifi.radio.ap_close = radio_ap_close;
-  wifi.radio.fill_random = radio_fill_random;
-  wifi.radio.ctx = NULL;
-  wifi.is_setup_ready =
-    sc_setup_init(&wifi.setup, &wifi.flash, &wifi.radio, &wifi.device) == 0;
+  wifi.for_sancho.radio = (sc_setup_radio){radio_scan_start,
+                                           radio_scan_results,
+                                           radio_join_start,
+                                           radio_join_poll,
+                                           radio_ap_close,
+                                           radio_fill_random,
+                                           NULL};
+  wifi.for_sancho.ap_open = radio_ap_open;
+  wifi.for_sancho.saved_networks = &wifi.flash;
+  wifi.for_sancho.platform = sc_pico_platform();
 
   cyw43_arch_enable_sta_mode();
   if((cyw43_state.itf_state & (1u << CYW43_ITF_STA)) == 0) {
@@ -685,15 +614,7 @@ void sc_pico_wifi_setup(void) {
     return;
   }
   configure_station_after_enable();
-  if(wifi.is_setup_ready && sc_setup_has_network(&wifi.setup)) {
-    const sc_config* config = sc_setup_saved_config(&wifi.setup);
-    sc_pico_log("Wi-Fi: %u saved network(s), joining as a station",
-                (unsigned)config->network_count);
-    manage_saved_networks(wifi.boot_ms);
-    return;
-  }
-  sc_pico_log("Wi-Fi: no saved network, starting the setup AP");
-  open_setup_ap(false);
+  sc_portal_start(&wifi.for_sancho);
 }
 
 void sc_pico_wifi_poll_network(void) {
@@ -701,8 +622,8 @@ void sc_pico_wifi_poll_network(void) {
   cyw43_arch_poll();
 }
 
-static void poll_setup_then_carry_out_what_it_asked(uint32_t now_ms) {
-  if(wifi.is_setup_ready) sc_setup_poll(&wifi.setup, now_ms);
+static void poll_the_portal_then_carry_out_what_it_asked(uint32_t now_ms) {
+  sc_portal_poll(now_ms);
   carry_out_requests_outside_lwip_callbacks();
 }
 
@@ -713,8 +634,7 @@ void sc_pico_wifi_poll_outside_commands(void) {
   if(now_ms - wifi.last_poll_ms < SETUP_POLL_PERIOD_MS) return;
   wifi.last_poll_ms = now_ms;
   poll_station(now_ms);
-  poll_setup_then_carry_out_what_it_asked(now_ms);
-  manage_saved_networks(now_ms);
+  poll_the_portal_then_carry_out_what_it_asked(now_ms);
   poll_network_reset_button(now_ms);
 }
 

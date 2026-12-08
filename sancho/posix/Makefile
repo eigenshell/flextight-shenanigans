@@ -8,9 +8,10 @@ SANCHO = ..
 include $(SANCHO)/sources.mk
 include $(SANCHO)/mbedtls.mk
 include ../../mk/archive.mk
+PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
 SRC = ftwebd.c http.c file_write.c control.c platform.c net_posix.c addresses.c \
 	flash_file.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
-	$(SANCHO_APP_SETUP_UNITS))
+	$(SANCHO_APP_SETUP_UNITS)) $(PORTAL_PAGE)
 SCSI_DRIVER = io_scsi_posix.c io_host_posix.c sgio.c
 SIMULATED_SCANNER = $(SANCHO)/$(SANCHO_SIMULATED_SCANNER)
 LIBSANCHO = $(SANCHO)/libsancho.a
@@ -32,10 +33,7 @@ ftwebd: $(DEPS) main.c $(SCSI_DRIVER) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ main.c $(SRC) $(SCSI_DRIVER) \
 		$(LIBS)
 
-PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
-SETUP_FAKE = $(addprefix $(SANCHO)/,$(filter-out \
-	$(SANCHO_APP_SETUP_UNITS),$(SANCHO_SETUP_UNITS)) \
-	$(SANCHO_APP_PORTAL_UNITS) $(SANCHO_APP_FAKE_PORTAL_UNITS)) $(PORTAL_PAGE)
+SETUP_FAKE = test/scripted_wifi.c
 FAKE_MAIN = test/ftwebd_fake.c
 
 ftwebd_fake: $(DEPS) $(FAKE_MAIN) $(SIMULATED_SCANNER) $(SETUP_FAKE) sc_version.h \

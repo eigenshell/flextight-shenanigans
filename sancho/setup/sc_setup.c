@@ -826,15 +826,19 @@ int32_t sc_setup_init(sc_setup* setup, const sc_flash* flash,
   return 0;
 }
 
-void sc_setup_handle(sc_setup* setup, const char* method, const char* host,
-                     const char* path, const char* body, uint32_t body_length,
-                     sc_setup_reply* reply) {
+static void start_reply(sc_setup_reply* reply) {
   reply->status = 500;
   reply->content_type = TEXT_TYPE;
   reply->body = NULL;
   reply->body_length = 0;
   reply->content_encoding = NULL;
   reply->location = NULL;
+}
+
+void sc_setup_handle(sc_setup* setup, const char* method, const char* host,
+                     const char* path, const char* body, uint32_t body_length,
+                     sc_setup_reply* reply) {
+  start_reply(reply);
   if(is_ap_host(host) == false) {
     reply_redirect(reply);
     return;
@@ -886,6 +890,54 @@ void sc_setup_handle(sc_setup* setup, const char* method, const char* host,
       return;
   }
   reply_error(setup, reply, 405, "method not allowed");
+}
+
+static void reply_constant_json(sc_setup_reply* reply, uint16_t status,
+                                const char* json, size_t length) {
+  reply->status = status;
+  reply->content_type = JSON_TYPE;
+  reply->body = (const uint8_t*)json;
+  reply->body_length = (uint32_t)length;
+}
+
+static const char managed_status[] = "{\"state\":\"managed\"}";
+static const char managed_refusal[] =
+  "{\"error\":\"" SC_SETUP_MANAGED_BY_THE_SYSTEM_MESSAGE "\"}";
+static const char managed_not_found[] = "{\"error\":\"not found\"}";
+static const char managed_wrong_method[] = "{\"error\":\"method not allowed\"}";
+
+void sc_setup_handle_managed_by_the_system(const char* method, const char* path,
+                                           sc_setup_reply* reply) {
+  start_reply(reply);
+  bool is_get = classify_method(method) == METHOD_GET;
+  switch(classify_route(path)) {
+    case ROUTE_PAGE:
+      if(is_get) {
+        reply_page(reply);
+        return;
+      }
+      break;
+    case ROUTE_STATUS:
+      if(is_get) {
+        reply_constant_json(reply, 200, managed_status,
+                            sizeof managed_status - 1);
+        return;
+      }
+      break;
+    case ROUTE_SCAN:
+    case ROUTE_JOIN:
+    case ROUTE_DONE:
+      reply_constant_json(reply, 409, managed_refusal,
+                          sizeof managed_refusal - 1);
+      return;
+    case ROUTE_ROOT:
+    case ROUTE_UNKNOWN:
+      reply_constant_json(reply, 404, managed_not_found,
+                          sizeof managed_not_found - 1);
+      return;
+  }
+  reply_constant_json(reply, 405, managed_wrong_method,
+                      sizeof managed_wrong_method - 1);
 }
 
 static void poll_join(sc_setup* setup, uint32_t now_ms) {

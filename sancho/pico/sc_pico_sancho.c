@@ -26,7 +26,6 @@
 #include "sc_pico_store.h"
 #include "sc_pico_usb_net.h"
 #include "sc_pico_wifi.h"
-#include "sc_portal.h"
 #include "sc_server.h"
 #include "sc_tls.h"
 #include "sc_version.h"
@@ -62,7 +61,7 @@ _Static_assert(HTTP_SLOTS == 1,
                "one exchange at a time on port 80");
 _Static_assert(HTTP_WAITING <= UINT8_MAX, "lwIP's listen backlog is a u8_t");
 
-static const uint8_t SETUP_AP_ADDRESS[4] = {192, 168, 4, 1};
+static const uint8_t SETUP_AP_ADDRESS[4] = SC_SETUP_AP_ADDRESS_BYTES;
 
 static sc_flash g_data_flash;
 static sc_app_config g_app;
