@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 #define QX_LIBRARY_FORMAT "flextight-library"
-#define QX_LIBRARY_SCHEMA 1
+#define QX_LIBRARY_SCHEMA 2
 
 char* qx_library_state(const char* library_json, size_t length);
 

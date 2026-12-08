@@ -2,11 +2,12 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Flextight</title>
+<title>vd_stack</title>
 <style>
 :root{--paper:#f1ebdd;--plate:#fff;--ink:#111;--dim:#5e584d;--red:#d92e1f;--blue:#1f4fd8;--yel:#ffd100;--bed:#161616;--bed2:#262626;--d:Impact,Haettenschweiler,"Arial Narrow Bold","DejaVu Sans Condensed",sans-serif;--m:ui-monospace,"SF Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,Menlo,monospace;--b:4px solid var(--ink);--s:8px 8px 0 var(--ink)}
 *{box-sizing:border-box}[hidden]{display:none!important}a{color:inherit}body{margin:0;background:var(--paper);color:var(--ink);font:13px/1.45 var(--m);display:grid;grid-template-columns:92px 1fr}
 nav{background:var(--ink);display:flex;flex-direction:column;gap:10px;padding:8px;position:sticky;top:0;height:100vh}
+nav>b,header>b:first-child{text-transform:none}
 nav b{color:var(--yel);font:900 22px var(--d);writing-mode:vertical-rl;rotate:180deg;margin:4px auto 10px}
 nav a{background:var(--bed2);color:var(--paper);border:3px solid #000;min-height:66px;font:700 10px var(--m);padding:4px;text-align:center;text-decoration:none}
 nav i{display:block;font:900 26px var(--d)}[aria-current=page]{background:var(--yel);color:var(--ink)}nav :focus-visible{outline-color:var(--yel)}body>div{padding:16px;min-width:0;max-width:1150px}
@@ -37,8 +38,8 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 #res{grid-template-columns:1fr 1fr}.res:nth-child(odd){border-right:3px dashed var(--ink)}.res:nth-child(even){border-right:0}.res:nth-child(-n+6){border-bottom:3px dashed var(--ink)}.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
-<nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib"><i>03</i>Library</a><a href="#settings"><i>04</i>Setup</a></nav><div>
-<header><b>Flextight</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
+<nav aria-label="screens"><b>vd_stack</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib"><i>03</i>Library</a><a href="#settings"><i>04</i>Setup</a></nav><div>
+<header><b>vd_stack</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
 <main id="landing"><div class="land">
 <section class="film"><h2>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
 <section id="output"><h2>Library</h2></section>

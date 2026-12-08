@@ -36,7 +36,7 @@ function libPut(handle) {
   }));
 }
 
-const lib = { dir: null, permission: "", state: "", why: "" };
+const lib = { dir: null, permission: "", state: "", why: "", path: "" };
 const libWritable = () => !!lib.dir && lib.permission === "granted" && lib.state === "library";
 function libErr(e) {
   if (e && e.name === "NotFoundError")
@@ -179,7 +179,7 @@ async function libOpen(dir) {
 }
 async function libRefresh() {
   const dir = lib.dir,
-    now = { permission: "", state: "", why: "" };
+    now = { permission: "", state: "", why: "", path: "" };
   if (dir)
     try {
       now.permission = await dir.queryPermission({ mode: "readwrite" });
@@ -192,6 +192,7 @@ async function libRefresh() {
   lib.permission = now.permission;
   lib.state = now.state;
   lib.why = now.why;
+  lib.path = now.path || "";
   if (typeof outShow === "function") {
     outEnableScanWhenReady();
     await outShow();
@@ -246,6 +247,17 @@ async function libCreateOnClick() {
 async function makeScansThenTheLibraryJsonMarkerLast(dir) {
   await dir.getDirectoryHandle("scans", { create: true });
   await libWrite(dir, "library.json", await ft("libraryNew"));
+}
+async function libSetPath(path) {
+  const dir = lib.dir;
+  if (!libWritable()) throw new Error("no library open for writing");
+  const now = await libOpen(dir);
+  if (now.state !== "library") throw new Error("library.json changed meanwhile: " + (now.why || now.state));
+  const text = JSON.stringify(Object.assign(JSON.parse(await ft("libraryNew")), path ? { path } : {}), null, 2) + "\n",
+    checked = await ft("libraryState", text);
+  if (checked.state !== "library") throw new Error("library.json not written: " + checked.why);
+  await libWrite(dir, "library.json", text);
+  return libRefresh();
 }
 function libAskPersistentStorage() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

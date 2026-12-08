@@ -1723,10 +1723,17 @@ def test_page_library_card_choose_create_and_refusals(landing):
     assert made["path"] == "lib" and made["off"] is False, made
     assert made["say"] == "library open: read and write allowed", made
     assert not made["err"] and not made["create"] and not made["allow"]
-    marker = '{\n  "format": "flextight-library",\n  "schema": 1\n}\n'
+    marker = '{\n  "format": "flextight-library",\n  "schema": 2\n}\n'
     assert made["files"] == {"library.json": {"size": len(marker),
                                               "text": marker}}, made["files"]
     assert made["calls"] == {"library.json": 1} and made["scans"] is True
+    assert out["setPathButton"] == "Set full path\u2026"
+    fp = out["fullPath"]
+    full = ('{\n  "format": "flextight-library",\n  "schema": 2,\n'
+            '  "path": "/srv/scans/lib"\n}\n')
+    assert fp["path"] == "/srv/scans/lib" and not fp["err"], fp
+    assert fp["files"] == {"library.json": {"size": len(full), "text": full}}
+    assert fp["formHidden"] is True and fp["button"] == "Change full path\u2026"
     assert out["repick"]["path"] == "lib2"
     assert out["repick"]["say"].startswith("not a library yet")
     assert out["repick"]["off"] is True and out["repick"]["picked"] == 2
@@ -1736,8 +1743,8 @@ def test_page_library_card_choose_create_and_refusals(landing):
                                "page): choose it again")
     assert out["newer"] == dict(off, err=True, files={"library.json": {
         "size": len(out["newerText"]), "text": out["newerText"]}},
-        path="lib3", say="made by a newer version of this page (library schema 2, "
-            "this page knows 1): read only, nothing is written (update this "
+        path="lib3", say="made by a newer version of this page (library schema 3, "
+            "this page knows 2): read only, nothing is written (update this "
             "page)")
     br = out["broken"]
     assert br["path"] == "lib4"
@@ -1748,7 +1755,7 @@ def test_page_library_card_choose_create_and_refusals(landing):
                                             "text": out["brokenText"]}}
     assert br["calls"] == {}
     assert out["back"]["say"] == "library open: read and write allowed"
-    assert out["back"]["path"] == "lib" and not out["back"]["off"]
+    assert out["back"]["path"] == "/srv/scans/lib" and not out["back"]["off"]
     assert out["back"]["db"] == ["library"] and out["back"]["same"] is True
     assert out["tab"] == dict(off, allow=True, err=False, path="lib",
                               say="remembered: the browser asks once more "
@@ -1760,7 +1767,7 @@ def test_page_library_card_choose_create_and_refusals(landing):
                                   "access, or Choose other location…")
     al = out["allowed"]
     assert al["say"] == "library open: read and write allowed", al
-    assert al["path"] == "lib" and al["off"] is False, al
+    assert al["path"] == "/srv/scans/lib" and al["off"] is False, al
     assert al["requested"] == 2
     nd = out["noDir"]
     assert "no folder write API" in nd["say"], nd["say"]
@@ -1797,7 +1804,8 @@ def test_page_a_failed_scan_json_save_keeps_the_older_dng(library):
 def test_page_library_table_reports_altered_folders_never_repairs(
         library):
     out = library[0]
-    assert out["open"] == {"state": "library", "why": "", "schema": 1}
+    assert out["open"] == {"state": "library", "why": "", "schema": 1,
+                           "path": ""}
     sc = out["scans"]
     by = {x["id"]: x for x in sc["scans"]}
     assert list(by) == ["2026-11-25_010", "2026-11-26_001", "2026-11-26_002",
@@ -1832,7 +1840,7 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     nl = {"state": "not-a-library", "why": "no library.json in this folder",
           "schema": 0}
     assert st["e"] == nl and st["j"] == nl
-    assert st["n"]["state"] == "newer" and st["n"]["schema"] == 2
+    assert st["n"]["state"] == "newer" and st["n"]["schema"] == 3
     assert st["b1"]["state"] == "broken" and \
         st["b1"]["why"].startswith("library.json is not JSON (")
     assert st["b2"]["why"] == 'library.json has no "format": "flextight-library"'
@@ -1850,12 +1858,12 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     cr = out["create"]
     assert cr["state"] == "library"
     assert cr["texts"] == {"library.json": '{\n  "format": '
-                           '"flextight-library",\n  "schema": 1\n}\n'}
+                           '"flextight-library",\n  "schema": 2\n}\n'}
     assert cr["dirs"] == ["scans/"] and cr["calls"] == {"library.json": 1}
     assert cr["again"] == "this folder has a library.json already: " \
                           "nothing changed"
     assert cr["newer"] == cr["again"]
-    assert cr["newerText"] == '{"format": "flextight-library", "schema": 2, ' \
+    assert cr["newerText"] == '{"format": "flextight-library", "schema": 3, ' \
                               '"more": 1}'
     ck = out["check"]
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
