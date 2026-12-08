@@ -10,12 +10,10 @@ let frames = [],
 let framePpiOverride = {},
   frameProbeOverride = {},
   frameFastestOverride = {},
-  frameHdrOverride = {},
   longSidePxByPpi = new Map();
 const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
   probeOf = (n) => (frameProbeOverride[n] != null ? frameProbeOverride[n] : probeOn() ? 1 : 0),
   fastestOf = (n) => !!frameFastestOverride[n],
-  hdrOf = (n) => !!frameHdrOverride[n],
   pxOf = (n) => longSidePxByPpi.get(ppiOf(n)) || 0,
   planSpec = (planned, emptyPlanIsNothing) => ({
     planned,
@@ -26,7 +24,6 @@ const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
     focus_probe: frameProbeOverride,
     focus_probe_on: probeOn() ? 1 : 0,
     fastest: frameFastestOverride,
-    hdr: frameHdrOverride,
   });
 let dusts = {};
 const dustOf = (n) => !!dusts[n];

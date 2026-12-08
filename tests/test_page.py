@@ -2290,7 +2290,7 @@ def test_switch_picks_one_side(panel):
 
 
 @needs_chrome
-def test_est_follows_switch_and_hdr(panel):
+def test_est_follows_the_switch(panel):
     out, _, _ = panel
     assert out["estMid"] == {"open": True, "est": "#N/A"}
     dmax, fast = out["dmaxSide"]["est"], out["fastSide"]["est"]
@@ -2299,18 +2299,10 @@ def test_est_follows_switch_and_hdr(panel):
 
 
 @needs_chrome
-def test_hdr_greyed_with_reason(panel):
-    out, _, _ = panel
-    for side in ("dmaxSide", "fastSide"):
-        assert out[side]["hdrOff"] is True
-        assert out[side]["hdrTitle"] == "not needed, dmax above noise floor"
-
-
-@needs_chrome
 def test_locked_frame_keeps_est(panel):
     out, _, _ = panel
     locked = out["locked"]
-    assert locked["switchOff"] == [True, True] and locked["hdrOff"] is True
+    assert locked["switchOff"] == [True, True]
     assert re.fullmatch(EST_TIME, locked["est"])
 
 
@@ -2324,28 +2316,10 @@ def test_est_after_confirm_for_pending_and_locked_frames(panel):
 
 
 @needs_chrome
-def test_hdr_on_but_not_needed_can_be_turned_off(panel):
-    out, _, _ = panel
-    on = out["hdrOnNotNeeded"]
-    assert (on["hdr"], on["hdrOff"], on["greyed"]) == (True, False, True)
-    assert on["hdrTitle"] == "not needed, dmax above noise floor"
-    off = out["hdrTurnedOff"]
-    assert (off["hdr"], off["hdrOff"]) == (False, True)
-    assert off["hdrTitle"] == "not needed, dmax above noise floor"
-
-
-@needs_chrome
-def test_hdr_waits_for_the_frames_est_before_it_is_usable(panel):
-    out, _, _ = panel
-    assert out["hdrOnNotNeeded"]["hdrOff"] is False
-    assert out["hdrBeforeEst"]["off"] is True
-
-
-@needs_chrome
 def test_est_says_nothing_while_the_frames_answer_is_pending(panel):
     out, _, _ = panel
-    assert re.fullmatch(EST_TIME, out["hdrOnNotNeeded"]["est"])
-    assert out["hdrBeforeEst"]["est"] == ""
+    assert re.fullmatch(EST_TIME, out["estOfFrame2"])
+    assert out["estWhileAsked"] == ""
     assert re.fullmatch(EST_TIME, out["estOnceLetGo"])
 
 
@@ -2366,17 +2340,18 @@ def test_est_is_redone_when_the_focus_map_or_dmax_change(panel):
 def test_toggle_grid_is_square(panel):
     out, _, _ = panel
     b = out["boxes"]
-    grid = [b[k] for k in ("fprobe", "fhdr", "fdust", "fnr")]
-    assert {x["pressed"] for x in grid} == {True, False}, grid
-    assert all(x["fits"] for x in grid), grid
-    assert max(x["width"] for x in grid) - min(x["width"] for x in grid) <= 1
+    toggles = [b[k] for k in ("fprobe", "fdust", "fnr")]
+    assert {x["pressed"] for x in toggles} == {True, False}, toggles
+    assert all(x["fits"] for x in toggles), toggles
+    cells = toggles + [b["fgap"]]
+    assert max(x["width"] for x in cells) - min(x["width"] for x in cells) <= 1
     assert abs(b["fprobe"]["left"] - b["fdust"]["left"]) <= 1
-    assert abs(b["fhdr"]["left"] - b["fnr"]["left"]) <= 1
-    for k in ("fhdr", "fnr"):
+    assert abs(b["fgap"]["left"] - b["fnr"]["left"]) <= 1
+    for k in ("fgap", "fnr"):
         assert abs(b[k]["right"] - b["fppi"]["right"]) <= 1, (k, b)
-    assert abs(b["fprobe"]["top"] - b["fhdr"]["top"]) <= 1
+    assert abs(b["fprobe"]["top"] - b["fgap"]["top"]) <= 1
     assert abs(b["fdust"]["top"] - b["fnr"]["top"]) <= 1
-    assert {x["font"] for x in grid} == {b["landingProbeFont"]}, b
+    assert {x["font"] for x in toggles} == {b["landingProbeFont"]}, b
 
 
 dustpv = run_fixture("dustpv", "dustpv")
