@@ -70,17 +70,13 @@ static void stop_core1s_own_alarm(void) {
     hardware_alarm_cancel((unsigned int)core1s_own_alarm);
 }
 
-static void take_rechecking_without_trusting_the_others_wake(sc_lock* lock) {
+void sc_lock_take(sc_lock* lock) {
   if(mutex_try_enter(&lock->mutex, NULL)) return;
   do {
     wait_for_an_event_or_the_deadline(
       make_timeout_time_ms(LOCK_RECHECK_MS_SO_A_LOST_WAKE_COSTS_NO_MORE));
   } while(mutex_try_enter(&lock->mutex, NULL) == false);
   stop_core1s_own_alarm();
-}
-
-void sc_lock_take(sc_lock* lock) {
-  take_rechecking_without_trusting_the_others_wake(lock);
 }
 
 static uint32_t read_wake_count(const sc_lock* lock) {
@@ -96,7 +92,7 @@ void sc_lock_wait(sc_lock* lock, uint32_t timeout_ms) {
     is_timed_out = wait_for_an_event_or_the_deadline(deadline);
   }
   stop_core1s_own_alarm();
-  take_rechecking_without_trusting_the_others_wake(lock);
+  sc_lock_take(lock);
 }
 
 void sc_lock_wake(sc_lock* lock) {

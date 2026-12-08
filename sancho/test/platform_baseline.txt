@@ -59,5 +59,5 @@ include posix/test/ftwebd_fake.c sc_machine_names.h
 include posix/test/test_http.c sc_api_reply.h
 include posix/test/test_http.c sc_http.h
 lines posix 2492
-lines pico 4984
+lines pico 4992
 lines browser 1190

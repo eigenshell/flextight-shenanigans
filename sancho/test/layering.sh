@@ -194,7 +194,9 @@ done <<EOF
 $platform_includes
 EOF
 for c in posix pico browser; do
-  now=$(cat "$root/$c"/*.[ch] 2>/dev/null | wc -l)
+  now=$(for source in "$root/$c"/*.[ch]; do
+    [ -f "$source" ] && [ "${source##*/}" != "$header_made_by_each_build" ] && cat "$source"
+  done | wc -l)
   was=$(sed -n "s/^lines $c //p" "$baseline")
   was=${was:-0}
   if [ "$now" -gt "$was" ]; then
