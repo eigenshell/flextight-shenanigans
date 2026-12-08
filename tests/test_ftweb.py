@@ -2850,10 +2850,10 @@ def test_frame_estimate_redoes_advice_per_side(wasm, hdr_preview):
     hdr = dict(HDR_SPEC, hdr={str(n): 1})
     [(dmax, dmax_tasks), (fast, fast_tasks)] = frame_estimates(
         wasm, hdr_preview, n, hdr, dict(hdr, fastest={str(n): 1}))
-    assert dmax["hdr"]["usable"] is False
+    assert dmax["hdr"]["why"] == "not needed, dmax above noise floor"
     assert "exposure" not in task_of_frame(dmax_tasks, n)
-    assert fast["hdr"]["usable"] is True
-    assert fast["hdr"]["exposure"] == task_of_frame(fast_tasks, n)["exposure"]
+    assert fast["hdr"]["why"] == LINE_TIME_NOT_MEASURED
+    assert "exposure" not in task_of_frame(fast_tasks, n)
     [(back, back_tasks)] = frame_estimates(wasm, hdr_preview, n, hdr)
     assert back == dmax
 
@@ -2915,6 +2915,10 @@ def sancho(tmp_path_factory):
     s.close()
 
 
+LAST_PPI_WITH_A_MEASURED_LINE_TIME = 1731
+LINE_TIME_NOT_MEASURED = "line time not measured at this bin and width"
+
+
 def hdr_spec_at(ppi, n):
     length_mm = PREVIEW_FRAMES_START_LENGTH_MM[n - 1][1]
     return dict(HDR_SPEC, scan_ppi=ppi, hdr={str(n): 1},
@@ -2923,37 +2927,27 @@ def hdr_spec_at(ppi, n):
 
 @needs_cc
 @needs_wasm
-def test_hdr_exposure_is_capped_to_the_drums_reach(wasm, hdr_preview, sancho):
+def test_hdr_only_where_the_line_time_was_measured(wasm, hdr_preview, sancho):
     n = DENSE_ON_BOTH_SIDES
-    [(_, free_tasks), (capped, tasks)] = frame_estimates(
-        wasm, hdr_preview, n, hdr_spec_at(2000, n), hdr_spec_at(4000, n))
+    [(measured, tasks), (fine, fine_tasks)] = frame_estimates(
+        wasm, hdr_preview, n, hdr_spec_at(LAST_PPI_WITH_A_MEASURED_LINE_TIME, n),
+        hdr_spec_at(4000, n))
     task = task_of_frame(tasks, n)
-    assert task["window"]["ppi"] == 4000
-    assert capped["hdr"]["usable"] is True
-    assert capped["hdr"]["exposure"] == task["exposure"]
-    assert 150 <= task["exposure"] < task_of_frame(free_tasks, n)["exposure"]
-    assert capped["seconds"] > 0
+    assert measured["hdr"]["usable"] is True
+    assert 150 <= task["exposure"] == measured["hdr"]["exposure"]
     code, said = sancho.req("POST", "/api/tasks", task)
     assert code == 202, said
-    past = dict(task, name=task["name"] + "x", exposure=task["exposure"] + 1)
+    assert fine["hdr"]["usable"] is False
+    assert fine["hdr"]["why"] == LINE_TIME_NOT_MEASURED
+    assert fine["seconds"] is None
+    fine_task = task_of_frame(fine_tasks, n)
+    assert "exposure" not in fine_task
+    code, said = sancho.req("POST", "/api/tasks", fine_task)
+    assert code == 202, said
+    past = dict(fine_task, name=fine_task["name"] + "x",
+                exposure=task["exposure"])
     code, said = sancho.req("POST", "/api/tasks", past)
-    assert code == 422 and "slower drum" in said["error"], said
-
-
-@needs_cc
-@needs_wasm
-def test_hdr_greyed_where_the_drum_cannot_slow(wasm, hdr_preview, sancho):
-    n = DENSE_ON_BOTH_SIDES
-    [(est, tasks)] = frame_estimates(wasm, hdr_preview, n,
-                                     hdr_spec_at(6300, n))
-    task = task_of_frame(tasks, n)
-    assert task["window"]["ppi"] == 6300
-    assert est["hdr"]["usable"] is False
-    assert est["hdr"]["why"] == "drum can't slow enough at this ppi"
-    assert est["seconds"] is None
-    assert "exposure" not in task
-    code, said = sancho.req("POST", "/api/tasks", task)
-    assert code == 202, said
+    assert code == 422 and "measured line times" in said["error"], said
 
 
 @needs_cc

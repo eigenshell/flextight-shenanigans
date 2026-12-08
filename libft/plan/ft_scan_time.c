@@ -19,16 +19,17 @@ int32_t ft_estimate_frame_seconds(const ft_frame_time_inputs* inputs,
   if(inputs->exposure_x100 < FT_EXPOSURE_STOCK_X100)
     return ft_fail(error, "scan time: exposure x%.2f is below stock",
                    inputs->exposure_x100 / 100.0);
+  ft_line_period_setting setting = {inputs->bin, inputs->pixels_per_line};
   uint8_t line_period_byte = FT_LINE_PERIOD_BYTE_STOCK;
-  if(ft_find_line_period_byte_for_exposure(
-       inputs->exposure_x100, inputs->pixels_per_line, &line_period_byte) != 0)
+  if(ft_find_line_period_byte_for_exposure(inputs->exposure_x100, setting,
+                                           &line_period_byte) != 0)
     return ft_fail(error,
                    "scan time: exposure x%.2f is out of reach at %u pixels a "
                    "line",
                    inputs->exposure_x100 / 100.0,
                    (unsigned)inputs->pixels_per_line);
-  uint32_t stretch_x10000 = ft_get_line_period_stretch_x10000(
-    line_period_byte, inputs->pixels_per_line);
+  uint32_t stretch_x10000 =
+    ft_get_line_period_stretch_x10000(line_period_byte, setting);
   *seconds =
     inputs->focus_crop_count * FT_SHARE_FOCUS_CROP_SECONDS +
     ft_estimate_stretched_scan_seconds(inputs->output_ppi, inputs->bin,

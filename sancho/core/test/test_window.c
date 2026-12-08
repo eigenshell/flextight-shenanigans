@@ -320,56 +320,74 @@ static void check_cap_lines_never_reads_past_the_window(void) {
 #define PREVIEW_PIXELS 666
 #define CROP_2000_PIXELS 630
 #define PRESET_2000_PIXELS 1818
+#define PREVIEW_BIN 12
+#define DMAX_BIN 1
+
+static ft_line_period_setting preview(uint32_t pixels_per_line) {
+  ft_line_period_setting setting = {PREVIEW_BIN, pixels_per_line};
+  return setting;
+}
 
 static bool is_within(uint32_t got, uint32_t want, uint32_t tolerance) {
   return got + tolerance >= want && got <= want + tolerance;
 }
 
 static void check_line_period_stretch_follows_the_measured_line_time(void) {
-  CHECK(sc_get_line_period_stretch_x10000(0, PREVIEW_PIXELS) == 10000);
-  CHECK(sc_get_line_period_stretch_x10000(2, PREVIEW_PIXELS) == 10000);
-  CHECK(is_within(sc_get_line_period_stretch_x10000(64, PREVIEW_PIXELS), 13057,
-                  30));
-  CHECK(is_within(sc_get_line_period_stretch_x10000(128, PREVIEW_PIXELS), 16250,
-                  30));
-  CHECK(is_within(sc_get_line_period_stretch_x10000(255, PREVIEW_PIXELS), 22463,
-                  70));
-  CHECK(is_within(sc_get_line_period_stretch_x10000(7, CROP_2000_PIXELS), 10240,
-                  10));
+  CHECK(sc_get_line_period_stretch_x10000(0, preview(PREVIEW_PIXELS)) == 10000);
+  CHECK(sc_get_line_period_stretch_x10000(2, preview(PREVIEW_PIXELS)) == 10000);
+  CHECK(is_within(
+    sc_get_line_period_stretch_x10000(64, preview(PREVIEW_PIXELS)), 13057, 30));
+  CHECK(
+    is_within(sc_get_line_period_stretch_x10000(128, preview(PREVIEW_PIXELS)),
+              16250, 30));
+  CHECK(
+    is_within(sc_get_line_period_stretch_x10000(255, preview(PREVIEW_PIXELS)),
+              22463, 70));
+  CHECK(
+    is_within(sc_get_line_period_stretch_x10000(7, preview(CROP_2000_PIXELS)),
+              10240, 10));
 }
 
 static void check_line_period_stretch_bound_covers_the_model(void) {
-  CHECK(sc_get_line_period_stretch_bound_x10000(2, PRESET_2000_PIXELS) ==
-        10000);
-  CHECK(sc_get_line_period_stretch_bound_x10000(3, 1) == 10051);
+  CHECK(sc_get_line_period_stretch_bound_x10000(
+          2, preview(PRESET_2000_PIXELS)) == 10000);
+  CHECK(sc_get_line_period_stretch_bound_x10000(3, preview(1)) == 10051);
   for(uint32_t pixels = 1; pixels <= 10000; pixels += 37) {
     for(uint32_t byte = 3; byte <= 255; byte++) {
       uint32_t bound =
-        sc_get_line_period_stretch_bound_x10000((uint8_t)byte, pixels);
-      CHECK(bound >= sc_get_line_period_stretch_x10000((uint8_t)byte, pixels));
+        sc_get_line_period_stretch_bound_x10000((uint8_t)byte, preview(pixels));
+      CHECK(bound >=
+            sc_get_line_period_stretch_x10000((uint8_t)byte, preview(pixels)));
       CHECK(bound >= 10000 + (byte - 2) * 51);
     }
   }
-  CHECK(sc_get_line_period_stretch_bound_x10000(255, PREVIEW_PIXELS) >= 22700);
-  CHECK(sc_get_line_period_stretch_x10000(255, PRESET_2000_PIXELS) > 40000);
+  CHECK(sc_get_line_period_stretch_bound_x10000(255, preview(PREVIEW_PIXELS)) >=
+        22700);
+  CHECK(sc_get_line_period_stretch_x10000(255, preview(PRESET_2000_PIXELS)) >
+        40000);
 }
 
 static void check_exposure_finds_the_line_period_byte_for_the_width(void) {
   uint8_t byte = 0;
-  CHECK(sc_find_line_period_byte_for_exposure(0, PREVIEW_PIXELS, &byte) == 0);
+  CHECK(sc_find_line_period_byte_for_exposure(0, preview(PREVIEW_PIXELS),
+                                              &byte) == 0);
   CHECK(byte == 2);
-  CHECK(sc_find_line_period_byte_for_exposure(100, PREVIEW_PIXELS, &byte) == 0);
+  CHECK(sc_find_line_period_byte_for_exposure(100, preview(PREVIEW_PIXELS),
+                                              &byte) == 0);
   CHECK(byte == 2);
-  CHECK(sc_find_line_period_byte_for_exposure(200, PRESET_2000_PIXELS, &byte) ==
-        0);
-  CHECK(is_within(sc_get_line_period_stretch_x10000(byte, PRESET_2000_PIXELS),
-                  20000, 70));
-  CHECK(sc_find_line_period_byte_for_exposure(225, PREVIEW_PIXELS, &byte) == 0);
-  CHECK(is_within(sc_get_line_period_stretch_x10000(byte, PREVIEW_PIXELS),
-                  22500, 70));
-  CHECK(sc_find_line_period_byte_for_exposure(226, PRESET_2000_PIXELS, &byte) ==
-        -1);
-  CHECK(sc_find_line_period_byte_for_exposure(225, 100, &byte) == -1);
+  CHECK(sc_find_line_period_byte_for_exposure(200, preview(PRESET_2000_PIXELS),
+                                              &byte) == 0);
+  CHECK(is_within(
+    sc_get_line_period_stretch_x10000(byte, preview(PRESET_2000_PIXELS)), 20000,
+    70));
+  CHECK(sc_find_line_period_byte_for_exposure(225, preview(PREVIEW_PIXELS),
+                                              &byte) == 0);
+  CHECK(
+    is_within(sc_get_line_period_stretch_x10000(byte, preview(PREVIEW_PIXELS)),
+              22500, 70));
+  CHECK(sc_find_line_period_byte_for_exposure(226, preview(PRESET_2000_PIXELS),
+                                              &byte) == -1);
+  CHECK(sc_find_line_period_byte_for_exposure(225, preview(100), &byte) == -1);
 }
 
 static sc_drum_travel preview_travel(uint8_t line_period_byte) {
@@ -377,7 +395,7 @@ static sc_drum_travel preview_travel(uint8_t line_period_byte) {
   travel.first_line = 0;
   travel.lines_the_drum_starts_before_line_0 = 658;
   travel.window_lines = PREVIEW_LINES_WITH_BARCODE_LEAD;
-  travel.pixels_per_line = PREVIEW_PIXELS;
+  travel.line_period_setting = preview(PREVIEW_PIXELS);
   travel.resolution_field_ppi_x10000 = 5250000;
   travel.line_period_byte = line_period_byte;
   return travel;
@@ -390,10 +408,11 @@ static void check_holder_fit_caps_a_stretched_window(void) {
   CHECK(lines == PREVIEW_LINES_WITH_BARCODE_LEAD);
   travel = preview_travel(255);
   CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
-  uint32_t bound = sc_get_line_period_stretch_bound_x10000(255, PREVIEW_PIXELS);
+  uint32_t bound =
+    sc_get_line_period_stretch_bound_x10000(255, preview(PREVIEW_PIXELS));
   CHECK(lines == PREVIEW_LINES_WITH_BARCODE_LEAD * 10000ull / bound);
   CHECK(lines < 2380);
-  travel.pixels_per_line = PRESET_2000_PIXELS;
+  travel.line_period_setting = preview(PRESET_2000_PIXELS);
   CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
   CHECK(lines < 1300);
   travel = preview_travel(2);
@@ -413,7 +432,7 @@ static void check_bin_rule_takes_only_divisors_of_12(void) {
 }
 
 static void check_exposure_plans_a_slower_drum(void) {
-  sc_window stock = make_window(5000, 60000, 24000, 36000, 2000, 0, 0);
+  sc_window stock = make_window(5000, 60000, 24000, 36000, 2000, DMAX_BIN, 0);
   sc_window_fields at_stock = plan(stock);
   CHECK(at_stock.line_period_byte_or_0_to_leave_it == 0);
   CHECK(at_stock.is_drum_slowed_to_the_line_period == false);
@@ -427,29 +446,36 @@ static void check_exposure_plans_a_slower_drum(void) {
   CHECK(longer.lines == at_stock.lines);
   CHECK(longer.pixels == at_stock.pixels);
   expect_plan_refusal(with_exposure(stock, 99),
-                      "window: exposure x0.99: x1.00..x2.25, as far as the "
-                      "line period reaches at 1890 px\n");
-  expect_plan_refusal(with_exposure(stock, 226),
-                      "window: exposure x2.26: x1.00..x2.25, as far as the "
-                      "line period reaches at 1890 px\n");
-  sc_window fine = make_window(5000, 60000, 24000, 36000, 3150, 0, 0);
-  expect_plan_refusal(with_exposure(fine, 225),
-                      "window: a x2.2395 slower drum needs 7054 ppi in the "
+                      "window: exposure x0.99 is outside the measured line "
+                      "times (x1.00..x2.25 at bin 1, 1889..2179 px; this "
+                      "window: bin 1, 1890 px)\n");
+  expect_plan_refusal(with_exposure(stock, 223),
+                      "window: exposure x2.23 is outside the measured line "
+                      "times (x1.00..x2.25 at bin 1, 1889..2179 px; this "
+                      "window: bin 1, 1890 px)\n");
+  expect_plan_refusal(
+    with_exposure(make_window(5000, 60000, 24000, 36000, 2000, 3, 0), 150),
+    "window: exposure x1.50 is outside the measured line times "
+    "(x1.00..x2.25 at bin 1, 1889..2179 px; this window: bin 3, 1890 px)\n");
+  sc_window fine = make_window(5000, 60000, 16000, 36000, 3150, DMAX_BIN, 0);
+  expect_plan_refusal(with_exposure(fine, 222),
+                      "window: a x2.2210 slower drum needs 6996 ppi in the "
                       "resolution field, past the 6300 ppi the firmware was "
                       "ever given\n");
 }
 
 static void check_exposure_refuses_a_window_the_slower_drum_runs_past(void) {
   sc_window at_the_holder_end =
-    make_window(5000, 191000, 24000, 40000, 2000, 0, 0);
-  sc_window mid_holder = make_window(5000, 60000, 24000, 40000, 2000, 0, 0);
+    make_window(5000, 191000, 24000, 40000, 2000, DMAX_BIN, 0);
+  sc_window mid_holder =
+    make_window(5000, 60000, 24000, 40000, 2000, DMAX_BIN, 0);
   sc_window_fields stock = plan(at_the_holder_end);
-  sc_window_fields slowed_mid_holder = plan(with_exposure(mid_holder, 225));
+  sc_window_fields slowed_mid_holder = plan(with_exposure(mid_holder, 222));
   CHECK(slowed_mid_holder.is_drum_slowed_to_the_line_period);
   CHECK(stock.lines == slowed_mid_holder.lines);
   sc_window_fields fields;
   last_error[0] = 0;
-  sc_window slowed = with_exposure(at_the_holder_end, 225);
+  sc_window slowed = with_exposure(at_the_holder_end, 222);
   CHECK(sc_plan_window(&slowed, &ft_lens_default, &fields, &KEEP_MESSAGE) ==
         -1);
   CHECK(strstr(last_error, "past the holder end") != NULL);
@@ -1098,11 +1124,12 @@ static void test_exposure_slows_the_drum_in_the_descriptor(void) {
   const char* log_path = getenv("FTIO_FAKE_LOG");
   CHECK(log_path != NULL);
   open_scanner_in_a_fresh_session();
-  sc_window window =
-    with_exposure(make_window(5000, 60000, 24000, 3000, 2000, 0, 0), 200);
+  sc_window window = with_exposure(
+    make_window(5000, 60000, 24000, 3000, 2000, DMAX_BIN, 0), 200);
   sc_window_fields fields = plan(window);
   uint32_t stretch = sc_get_line_period_stretch_x10000(
-    fields.line_period_byte_or_0_to_leave_it, fields.pixels);
+    fields.line_period_byte_or_0_to_leave_it,
+    sc_get_window_line_period_setting(&fields));
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
   CHECK(sc_scan_window(g_scanner, &window, 3, JOB_HOLD_MS, &context, &result) ==

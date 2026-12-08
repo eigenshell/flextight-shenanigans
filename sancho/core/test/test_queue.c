@@ -870,8 +870,8 @@ static void test_focus_crops_of_an_hdr_window_scan_at_stock_exposure(void) {
   sc_task task = make_sweep_task("w01", SWEEP, 3);
   task.window.x_um = 1;
   task.window.w_um = 31500;
-  task.window.ppi = 3500;
-  task.window.bin = 0;
+  task.window.ppi = 1729;
+  task.window.bin = 1;
   task.window.exposure_x100_or_0_for_stock = 181;
   task.focus.crop_x_um = 4000;
   task.focus.crop_w_um = 24000;
