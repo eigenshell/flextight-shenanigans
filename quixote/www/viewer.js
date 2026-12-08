@@ -245,12 +245,17 @@ function vwButtons() {
 }
 
 let vwRenderQueue = Promise.resolve();
-function vwRender(id, n, tell) {
+function vwRender(id, n, tell, stillWantedOrNull) {
   if (!vw.renderingFrameKey) {
     vw.renderingFrameKey = id + "/" + n;
     vwButtons();
   }
-  vwRenderQueue = vwRenderQueue.then(() => vwRenderNow(id, n, tell)).catch(() => {});
+  const renderUnlessMadeMeanwhile = () => {
+    if (!stillWantedOrNull || stillWantedOrNull()) return vwRenderNow(id, n, tell);
+    if (tell) tell("its JPEG is already made this way: not rendered again");
+    return vwRedrawThenEndTheRender();
+  };
+  vwRenderQueue = vwRenderQueue.then(renderUnlessMadeMeanwhile).catch(() => {});
   return vwRenderQueue;
 }
 async function vwCheck(scanReadAnswer, n, rawSizeBytesOrNull, outFolderNames) {
