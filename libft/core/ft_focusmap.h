@@ -132,8 +132,8 @@ double ft_get_focusmap_width(const ft_focusmap* map, const char* holder,
 double ft_get_focusmap_typical(const ft_focusmap* map, const char* holder,
                                int32_t bucket);
 
-#define FT_FOCUSMAP_SKIP_NEWEST_SEARCHES 20
-#define FT_FOCUSMAP_SKIP_MIN_SEARCHES 8
+#define FT_FOCUSMAP_SKIP_NEWEST_PROBES 20
+#define FT_FOCUSMAP_SKIP_MIN_PROBES 8
 
 bool ft_can_skip_focus_crops(const ft_focusmap* map, const char* holder,
                              double dof95_steps);

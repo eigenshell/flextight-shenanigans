@@ -11,7 +11,7 @@ static const char THREE_DETECTED_FRAMES[] =
   "window = 1.000 2.000 36.000 24.000   # y0 x0 length width, mm\n"
   "\n[frame 2]\ntype = full\ninclude = yes\nppi = 0\n"
   "window = 1.000 40.000 36.000 24.000   # y0 x0 length width, mm\n"
-  "peek = yes   # a focus peek before its window\n"
+  "focus_probe = yes   # a focus probe before its window\n"
   "\n[frame 3]\ntype = full\ninclude = yes\nppi = 0\n"
   "window = 1.000 78.000 36.000 24.000   # y0 x0 length width, mm\n";
 
@@ -77,7 +77,7 @@ static void test_a_crop_changes_the_window_but_its_comment_and_spaces_do_not(
   free(spaced);
 }
 
-static void test_ppi_and_peek_are_not_compared(void) {
+static void test_ppi_and_probe_are_not_compared(void) {
   char* quiet = job_with("[frame 3]\ntype = full\ninclude = yes\nppi = 0",
                          "[frame 3]\ntype = full\nppi = 300");
   CHECK(changed_is(THREE_DETECTED_FRAMES, quiet, "[]"));
@@ -126,41 +126,42 @@ static void test_a_frame_line_with_more_on_it_is_not_a_section(void) {
   CHECK(changed_is("[frame 1] x\n", "", "[]"));
 }
 
-static int peeks_are(const char* text, const int32_t* frame_and_peek_pairs,
-                     size_t pair_count, int32_t default_peek,
-                     const char* want) {
-  char* got = qx_job_text_with_peeks(text, strlen(text), frame_and_peek_pairs,
-                                     pair_count, default_peek);
+static int probes_are(const char* text, const int32_t* frame_and_probe_pairs,
+                      size_t pair_count, int32_t default_probe,
+                      const char* want) {
+  char* got = qx_job_text_with_probes(text, strlen(text), frame_and_probe_pairs,
+                                      pair_count, default_probe);
   int same = got != NULL && strcmp(got, want) == 0;
-  if(same == 0) fprintf(stderr, "peeks:\n%s\nwant:\n%s\n", got, want);
+  if(same == 0) fprintf(stderr, "probes:\n%s\nwant:\n%s\n", got, want);
   free(got);
   return same;
 }
 
-static const char PEEK_TEXT[] =
+static const char PROBE_TEXT[] =
   "[strip]\nfilm = negative\n\n[frame 1]\ntype = full\n"
-  "peek = yes   # a focus peek\n\n[frame 2]\ntype = full\n";
+  "focus_probe = yes   # a focus probe\n\n[frame 2]\ntype = full\n";
 
-static void test_the_pages_peeks_replace_the_texts(void) {
-  static const int32_t FRAME_2_PEEKS_FRAME_1_NOT[] = {1, 0, 2, 1};
-  CHECK(peeks_are(PEEK_TEXT, FRAME_2_PEEKS_FRAME_1_NOT, 2, 0,
-                  "[strip]\nfilm = negative\n\n[frame 1]\ntype = full\n"
-                  "\n[frame 2]\npeek = yes\ntype = full\n"));
+static void test_the_pages_probes_replace_the_texts(void) {
+  static const int32_t FRAME_2_PROBES_FRAME_1_NOT[] = {1, 0, 2, 1};
+  CHECK(probes_are(PROBE_TEXT, FRAME_2_PROBES_FRAME_1_NOT, 2, 0,
+                   "[strip]\nfilm = negative\n\n[frame 1]\ntype = full\n"
+                   "\n[frame 2]\nfocus_probe = yes\ntype = full\n"));
 }
 
 static void test_with_no_pairs_held_every_frame_takes_the_default(void) {
-  CHECK(peeks_are(PEEK_TEXT, NULL, 0, 1,
-                  "[strip]\nfilm = negative\n\n[frame 1]\npeek = yes\n"
-                  "type = full\n\n[frame 2]\npeek = yes\ntype = full\n"));
-  CHECK(peeks_are(PEEK_TEXT, NULL, 0, 0,
-                  "[strip]\nfilm = negative\n\n[frame 1]\ntype = full\n"
-                  "\n[frame 2]\ntype = full\n"));
+  CHECK(
+    probes_are(PROBE_TEXT, NULL, 0, 1,
+               "[strip]\nfilm = negative\n\n[frame 1]\nfocus_probe = yes\n"
+               "type = full\n\n[frame 2]\nfocus_probe = yes\ntype = full\n"));
+  CHECK(probes_are(PROBE_TEXT, NULL, 0, 0,
+                   "[strip]\nfilm = negative\n\n[frame 1]\ntype = full\n"
+                   "\n[frame 2]\ntype = full\n"));
 }
 
 static void test_no_final_newline_stays_so_and_an_empty_text_stays_empty(void) {
-  CHECK(peeks_are("[frame 3]", NULL, 0, 1, "[frame 3]\npeek = yes"));
-  CHECK(peeks_are("", NULL, 0, 1, ""));
-  CHECK(peeks_are("peek = yes\n", NULL, 0, 1, ""));
+  CHECK(probes_are("[frame 3]", NULL, 0, 1, "[frame 3]\nfocus_probe = yes"));
+  CHECK(probes_are("", NULL, 0, 1, ""));
+  CHECK(probes_are("focus_probe = yes\n", NULL, 0, 1, ""));
 }
 
 int main(void) {
@@ -170,7 +171,7 @@ int main(void) {
   test_is_structural_reads_frame_n_at_line_start_whatever_follows();
   test_a_job_against_itself_has_no_change();
   test_a_crop_changes_the_window_but_its_comment_and_spaces_do_not();
-  test_ppi_and_peek_are_not_compared();
+  test_ppi_and_probe_are_not_compared();
   test_include_is_not_compared_so_a_frame_skipped_since_an_edit_is_not_undone();
   test_gone_and_new_frames_list_the_old_texts_first();
   test_numbers_past_the_largest_array_index_follow_in_text_order();
@@ -178,7 +179,7 @@ int main(void) {
   test_lines_after_another_section_are_still_the_last_frames();
   test_frame_0_is_a_frame_without_lines();
   test_a_frame_line_with_more_on_it_is_not_a_section();
-  test_the_pages_peeks_replace_the_texts();
+  test_the_pages_probes_replace_the_texts();
   test_with_no_pairs_held_every_frame_takes_the_default();
   test_no_final_newline_stays_so_and_an_empty_text_stays_empty();
   return TEST_DONE();

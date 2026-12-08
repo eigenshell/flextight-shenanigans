@@ -718,7 +718,7 @@ static int sha256(ftw* w, const char* path,
 
 static int tasks(ftw* w, int argc, char** argv) {
   double px[64];
-  int peek[64], n = 0, i;
+  int probe[64], n = 0, i;
   if(argc < 7) return EXIT_BAD_COMMAND_LINE;
   if(strcmp(argv[2], "-") != 0 && pass_text_file_to(w, argv[2], ftw_lens))
     return 1;
@@ -735,9 +735,9 @@ static int tasks(ftw* w, int argc, char** argv) {
   for(i = 6; i < argc && n < 64; i++) {
     const char* colon = strchr(argv[i], ':');
     px[n] = atof(argv[i]);
-    peek[n++] = colon != NULL && atoi(colon + 1) != 0;
+    probe[n++] = colon != NULL && atoi(colon + 1) != 0;
   }
-  if(ftw_plan(w, px, peek, n) < 0) return report_engine_error(w);
+  if(ftw_plan(w, px, probe, n) < 0) return report_engine_error(w);
   if(ftw_tasks(w, argv[1]) < 0) return report_engine_error(w);
   printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
   return 0;
@@ -757,13 +757,13 @@ static int keys(ftw* w, int argc, char** argv) {
 static int replay_crops(ftw* w, int count, char** items) {
   char path[1024];
   int i;
-  ftw_sweep_reset(w);
+  ftw_probe_reset(w);
   for(i = 0; i < count; i++) {
     char* at = strchr(items[i], '@');
     char* eq = strchr(items[i], '=');
     double offset = atof(items[i]);
     if(eq) {
-      if(ftw_sweep_point(w, offset, atof(eq + 1)) < 0)
+      if(ftw_probe_point(w, offset, atof(eq + 1)) < 0)
         return report_engine_error(w);
     } else if(at) {
       size_t nr, nc, nm, nfa = 0;
@@ -776,7 +776,7 @@ static int replay_crops(ftw* w, int count, char** items) {
       snprintf(path, sizeof path, "%s.faul", at + 1);
       faul = read_whole_file_or_null(path, &nfa);
       rc = raw && cal && meta
-             ? ftw_sweep_add(w, offset, raw, nr, cal, nc, faul, nfa, meta, nm)
+             ? ftw_probe_add(w, offset, raw, nr, cal, nc, faul, nfa, meta, nm)
              : -1;
       if(rc >= 0)
         printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
@@ -812,25 +812,12 @@ static int strip_focus(ftw* w, int argc, char** argv) {
   return 0;
 }
 
-static int search(ftw* w, int argc, char** argv) {
+static int probe(ftw* w, int argc, char** argv) {
   int rc;
-  if(argc < 7) return EXIT_BAD_COMMAND_LINE;
-  if((rc = replay_crops(w, argc - 7, argv + 7)) != 0) return rc;
-  if(ftw_search_decide(w, atof(argv[0]), atoi(argv[1]), atof(argv[2]),
-                       atof(argv[3]), atof(argv[4]), atof(argv[5]),
-                       atoi(argv[6])) < 0) {
-    return report_engine_error(w);
-  }
-  printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
-  return 0;
-}
-
-static int after(ftw* w, int argc, char** argv) {
-  int rc;
-  if(argc < 4) return EXIT_BAD_COMMAND_LINE;
-  if((rc = replay_crops(w, argc - 4, argv + 4)) != 0) return rc;
-  if(ftw_search_after(w, atof(argv[0]), atoi(argv[1]), atof(argv[2]),
-                      atof(argv[3])) < 0) {
+  if(argc < 6) return EXIT_BAD_COMMAND_LINE;
+  if((rc = replay_crops(w, argc - 6, argv + 6)) != 0) return rc;
+  if(ftw_probe_judge(w, atof(argv[0]), atoi(argv[1]), atof(argv[2]),
+                     atof(argv[3]), atof(argv[4]), atoi(argv[5])) < 0) {
     return report_engine_error(w);
   }
   printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
@@ -1053,10 +1040,8 @@ static void usage(void) {
           "       ftdev --tasks job strip lens|- map|- holder"
           " strip.focus|- px[:1]...\n"
           "       ftdev --keys job px frame...\n"
-          "       ftdev --search ppi bin centre width reference typical"
+          "       ftdev --probe ppi bin centre width reference"
           " lean item...\n"
-          "       ftdev --after ppi bin window_offset window_score"
-          " item...\n"
           "       ftdev --strip-focus strip.focus|- frame band bucket"
           " offset top\n"
           "       ftdev --focusmap map|- holder unknown"
@@ -1229,8 +1214,7 @@ int main(int argc, char** argv) {
   if(argc > 1 && (strcmp(argv[1], "--tasks") == 0 ||
                   strcmp(argv[1], "--keys") == 0 ||
                   strcmp(argv[1], "--strip-focus") == 0 ||
-                  strcmp(argv[1], "--search") == 0 ||
-                  strcmp(argv[1], "--after") == 0 ||
+                  strcmp(argv[1], "--probe") == 0 ||
                   strcmp(argv[1], "--focusmap") == 0 ||
                   strcmp(argv[1], "--edge") == 0 ||
                   strcmp(argv[1], "--exposure-advice") == 0 ||
@@ -1242,8 +1226,7 @@ int main(int argc, char** argv) {
          : strcmp(argv[1], "--region") == 0   ? region(w, argc - 2, argv + 2)
          : strcmp(argv[1], "--exposure-advice") == 0
            ? exposure_advice(argc - 2, argv + 2)
-         : strcmp(argv[1], "--search") == 0 ? search(w, argc - 2, argv + 2)
-         : strcmp(argv[1], "--after") == 0 ? after(w, argc - 2, argv + 2)
+         : strcmp(argv[1], "--probe") == 0 ? probe(w, argc - 2, argv + 2)
                                            : strip_focus(w, argc - 2, argv + 2);
     if(rc == EXIT_BAD_COMMAND_LINE) usage();
     ftw_free(w);

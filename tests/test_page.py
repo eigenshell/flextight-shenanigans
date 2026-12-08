@@ -866,9 +866,9 @@ def focus_map_bucket(window):
 
 
 @needs_chrome
-def test_page_each_peeking_frame_searches_from_the_last_result(full):
+def test_page_each_probing_frame_starts_from_the_last_result(full):
     _, out, box, _ = full
-    searched = [t for t in out["tasks"] if t["src"] == "search"]
+    searched = [t for t in out["tasks"] if t["src"] == "probe"]
     assert [t["body"]["frames"] for t in searched] == [[1], [2], [3]]
     fr = by_frame(out["scanLanded"])
     found = []
@@ -877,13 +877,13 @@ def test_page_each_peeking_frame_searches_from_the_last_result(full):
         assert t["body"]["focus"]["sweep"] == [c - s, c + s]
         assert t["more"] == [c + 2 * s]
         fo = fr[t["body"]["frames"][0]]["focus"]
-        assert fo["source"] == "search"
+        assert fo["source"] == "probe"
         w = t["body"]["window"]
         assert fo["scale"] == w["ppi"] * w["bin"]
         assert abs(fo["offset"] - (c + bracketed_peak_of_crops_1_2_3(s))) \
             <= 1, (fo, c, s)
-        assert fo["sweep"] == [c - s, c + s, c + 2 * s]
-        assert fo["stats"].startswith("sharp="), fo
+        assert [o for o, _ in fo["crops"]] == [c - s, c + s, c + 2 * s]
+        assert fo["expected"] == c and fo["peak"] is not None, fo
         found.append(fo["offset"])
     assert searched[0]["scan"] == 0
     for t, f in zip(searched[1:], found):
@@ -1214,7 +1214,7 @@ def test_page_one_task_per_window_queue(batchq):
     assert fr[1]["raw"] is None
     assert fr[2]["raw"]["file"] == "raw/02.dng"
     assert fr[2]["focus"]["offset"] == -300 and \
-        fr[2]["focus"]["source"] == "offset" and fr[2]["focus"]["sweep"] == []
+        fr[2]["focus"]["source"] == "offset" and fr[2]["focus"]["crops"] == []
     assert "name" not in out["ops"], out["ops"]
 
 
@@ -1318,9 +1318,9 @@ def test_page_frame_edits_end_to_end(built, edits):
     assert out["dvorak"] == out["merge"] and out["buttons"] == out["merge"]
     assert len(out["undone"]) == 8 and len(out["redone"]) == 7, out
     assert 10 in out["undone"] and 10 not in out["redone"], out
-    entry, rederived, job, engine, peek = out["undoPeek"]
-    assert [rederived, job, engine] == [not entry] * 3, out["undoPeek"]
-    assert peek == int(not entry), out["undoPeek"]
+    entry, rederived, job, engine, probe = out["undoProbe"]
+    assert [rederived, job, engine] == [not entry] * 3, out["undoProbe"]
+    assert probe == int(not entry), out["undoProbe"]
     undo_stack_max = 50
     assert 0 < out["cap"] <= undo_stack_max, out
     assert out["capOldGone"] is True, out
@@ -1518,12 +1518,12 @@ def check_end_to_end(tmp_path, out, box):
         (3, "", [0, 0, 0, 0], 0), (4, "", [0, 0, 0, 0], 0),
         (5, "", [0, 0, 0, 0], 0), (6, "", [0, 0, 0, 0], 0)]
     fr = by_frame(out["scanLanded"])
-    assert [(n, f["decision"], f["ppi"], f["peek"]) for n, f in
+    assert [(n, f["decision"], f["ppi"], f["focus_probe"]) for n, f in
             sorted(fr.items())] == [
         (1, "confirmed", 525, 1), (2, "confirmed", 525, 1),
         (3, "confirmed", 525, 1), (4, "skipped", 525, 1),
         (5, "confirmed", 525, 0), (6, "confirmed", 525, 0)]
-    assert out["panel5"] == {"ppi": "525", "peek": False, "off": False}
+    assert out["panel5"] == {"ppi": "525", "probe": False, "off": False}
     assert out["wakeScan"]["req"] >= 1 and out["wakeScan"]["held"] == 1
     assert out["wakeEnd"]["held"] == 0 and out["wakeEnd"]["rel"] >= 1
     assert out["halfBefore"] == "pending"
@@ -1550,12 +1550,11 @@ def check_end_to_end(tmp_path, out, box):
     assert out["labelsLanded"] == ["1 done", "2 done", "3 done",
                                    "4 skipped", "5 done", "6 done"]
     seen = "\n".join(out["seen"])
-    assert re.search(r"frame 1 · focusing · crop 2 at \+?-?\d+", seen), seen
+    assert "frame 1 · probing focus · crop 2" in seen, seen
     w = t1["body"]["window"]
-    m = re.search(r"frame 1 · focus \+?(-?\d+) \(3 crops\) · DOF ±(\d+)"
-                  r" steps \|band (\d+)", seen)
-    assert m and m.group(2) == m.group(3)
-    assert abs(int(m.group(2)) - dof95(w["ppi"] * w["bin"], w["bin"]) / 2) \
+    m = re.search(r"frame 1: focus found\. \|band (\d+)", seen)
+    assert m, seen
+    assert abs(int(m.group(1)) - dof95(w["ppi"] * w["bin"], w["bin"]) / 2) \
         < 2
     assert out["plot"]
     assert out["live"]["err"] is False, out["live"]["said"]
@@ -1623,34 +1622,35 @@ def answer_crops_with_amplitudes(table):
 
 
 mapok = run_fixture("mapok", "mapok",
-                    rule=answer_crops_with_amplitudes({1: 400, 2: 400}))
+                    rule=answer_crops_with_amplitudes({1: 400, 2: 400, 3: 300}))
 
 
 @needs_chrome
-def test_page_two_agreeing_crops_near_the_typical_score_are_in_focus(
-        mapok):
+def test_page_two_agreeing_crops_never_stop_the_probe(mapok):
     out, box, _ = mapok
     seed, s = out["seed"], out["seed"]["step"]
     assert out["body"]["focus"]["sweep"] == [-s, s]
-    assert out["more"] == []
-    assert 2 in out["crops"] and 3 not in out["crops"]
-    assert (out["found"]["peak"], out["found"]["crops"]) == (0, 2)
+    assert len(out["more"]) == 1 and out["more"][0] in (-2 * s, 2 * s)
+    assert 3 in out["crops"]
+    assert out["found"]["crops"] == 3
+    assert abs(out["found"]["peak"]) < s / 2, out["found"]
     f1 = by_frame(out["scanEnd"])[1]
-    assert f1["raw"] and (f1["focus"]["offset"], f1["focus"]["source"],
-                          f1["focus"]["sweep"]) == (0, "search", [-s, s]), \
-        f1["focus"]
+    assert f1["raw"] and f1["focus"]["source"] == "probe", f1["focus"]
+    assert [o for o, _ in f1["focus"]["crops"]] == [-s, s] + out["more"]
+    assert f1["focus"]["offset"] == round(out["found"]["peak"]), f1["focus"]
     assert re.search(r"(?m)^24x217 %d peaks 0/20261101/3/0/0/170000 "
-                     r"0/\d{8}/2/0/" % seed["bucket"], out["map"]), out["map"]
-    assert re.search(r"(?m)^frame 1 = [\d.]+ %d 0 [\d.]+$" % seed["bucket"],
-                     out["scanEnd"]["focus"]), out["scanEnd"]["focus"]
-    assert out["again"] == [["search", 1, True, 1]]
+                     r"-?\d+/\d{8}/3/" % seed["bucket"], out["map"]), out["map"]
+    assert re.search(r"(?m)^frame 1 = [\d.]+ %d -?\d+ [\d.]+$" %
+                     seed["bucket"], out["scanEnd"]["focus"]), \
+        out["scanEnd"]["focus"]
+    assert out["again"] == [["probe", 1, True, 1]]
 
 
 mapsearch = run_fixture("mapsearch", "mapsearch")
 
 
 @needs_chrome
-def test_page_search_brackets_the_peak(mapsearch):
+def test_page_probe_brackets_the_peak(mapsearch):
     out, box, _ = mapsearch
     seed, s = out["seed"], out["seed"]["step"]
     assert out["body"]["focus"]["sweep"] == [-s, s]
@@ -1659,43 +1659,45 @@ def test_page_search_brackets_the_peak(mapsearch):
     assert abs(out["found"]["peak"] - bracketed_peak_of_crops_1_2_3(s)) < 1
     f1 = by_frame(out["scanEnd"])[1]
     assert f1["raw"] and (f1["focus"]["offset"], f1["focus"]["source"],
-                          f1["focus"]["sweep"]) == \
-        (peak, "search", [-s, s, 2 * s]), f1["focus"]
+                          [o for o, _ in f1["focus"]["crops"]]) == \
+        (peak, "probe", [-s, s, 2 * s]), f1["focus"]
     seen = "\n".join(out["seen"])
-    assert re.search(r"frame 1 · focus \+%d \(3 crops\) · DOF ±\d+ steps" %
-                     peak, seen), seen
+    assert "frame 1: focus found." in seen, seen
+    assert not re.search(r"DOF|steps|\d\.\d{3}", seen), seen
     assert out["plot"]
     assert "calibration" not in out["fmw"]
 
 
-peekoff = run_fixture("peekoff", "peekoff")
+probeoff = run_fixture("probeoff", "probeoff")
 
 
 @needs_chrome
-def test_page_peek_off_takes_no_crops(peekoff):
-    out, box, _ = peekoff
+def test_page_probe_off_takes_no_crops(probeoff):
+    out, box, _ = probeoff
     assert out["body"]["focus"] == {"offset": 0}
     assert out["crops"] == []
     assert not re.search(r"(?m)^24x217 \d+ (offset|peaks) ", out["map"] or "")
     f1 = by_frame(out["scanEnd"])[1]
-    assert f1["raw"] and f1["focus"] == {
+    fo = f1["focus"]
+    assert f1["raw"] and dict(fo, ccd=None, lens=None) == {
         "offset": 0, "scale": out["body"]["window"]["ppi"] *
-        out["body"]["window"]["bin"], "source": "offset", "sweep": [],
-        "stats": ""}, f1["focus"]
+        out["body"]["window"]["bin"], "source": "offset", "ccd": None,
+        "lens": None, "expected": 0, "peak": None, "top": None, "crops": [],
+        "check": None}, fo
     assert out["scanEnd"]["focus"] is None
 
 
 mapnear = run_fixture("mapnear", "mapnear",
-                      rule=answer_crops_with_amplitudes({1: 400, 2: 400}))
+                      rule=answer_crops_with_amplitudes({1: 400, 2: 400, 3: 300}))
 
 
 @needs_chrome
-def test_page_search_from_the_nearest_bucket(mapnear):
+def test_page_probe_from_the_nearest_bucket(mapnear):
     out, box, _ = mapnear
     seed, s = out["seed"], out["seed"]["step"]
     assert out["body"]["focus"]["sweep"] == [-s, s]
-    assert re.search(r"(?m)^24x217 %d peaks 0/\d{8}/2/0/" % seed["bucket"],
-                     out["map"]), out["map"]
+    assert re.search(r"(?m)^24x217 %d peaks -?\d+/\d{8}/3/" %
+                     seed["bucket"], out["map"]), out["map"]
     assert re.search(r"(?m)^24x217 %d peaks 0/20261101/3/0/0/170000$" %
                      (seed["bucket"] + 50), out["map"]), out["map"]
 
@@ -1821,8 +1823,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 8, this page "
-        "knows 7)")
+        "made by a newer version of this page (scan schema 9, this page "
+        "knows 8)")
     assert out["calls"] == {}
     assert out["after"] == out["before"]
     assert out["after"]["scans/2026-11-26_001/out/06.jpg"] == "edited by hand"
@@ -1859,11 +1861,11 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
     plain = [[False, False if n in (1, 4, 5, 6) else None]
              for n in range(1, 8)]
-    assert json.loads(ck["fromV2"]) == [7, None, False, plain]
-    assert json.loads(ck["fromDustV2"]) == [7, None, False,
+    assert json.loads(ck["fromV2"]) == [8, None, False, plain]
+    assert json.loads(ck["fromDustV2"]) == [8, None, False,
                                             [[True, False]] + plain[1:]]
     off = {"nr_sensor": 0, "nr_chroma": 0, "nr_grain": 0, "sharpen": 0}
-    assert json.loads(ck["fromV3"]) == [7, [off if n in (1, 4, 5, 6) else
+    assert json.loads(ck["fromV3"]) == [8, [off if n in (1, 4, 5, 6) else
                                             None for n in range(1, 8)]]
     assert ck["detail"] == "frames[0].out.detail.nr_chroma is missing"
     for k, v in {
@@ -1884,7 +1886,7 @@ def test_page_library_table_reports_altered_folders_never_repairs(
         "frames": "frames is not a list",
         "thumb": "frames[0].out.thumb is not a file in out/thumbs/",
         "source": 'frames[0].focus.source is not one of "offset", '
-                  '"check", "sweep", "search"'}.items():
+                  '"probe"'}.items():
         assert ck[k] == v, (k, ck[k])
     w = out["write"]
     assert w["state"] == "library"
@@ -1892,8 +1894,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 8, "
-                          "this page knows 7)")
+                          "by a newer version of this page (scan schema 9, "
+                          "this page knows 8)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -2003,7 +2005,7 @@ def viewer_library(tmp):
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 8, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 9, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -2058,7 +2060,7 @@ def test_page_library_viewer_shows_each_frames_state_newest_scan_first(
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 8, this page knows 7): "
+                             "page (scan schema 9, this page knows 8): "
                              "nothing is rendered or written here")
 
 
@@ -2109,8 +2111,9 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
     want = json.loads((dl.parent / "lib" / "scans" / "2026-11-26_001" /
                        "scan.json").read_text())
-    want["schema"] = 7
+    want["schema"] = 8
     for f in want["frames"]:
+        f["focus_probe"] = f.pop("peek")
         f["earlier"] = []
         f["fastest"] = False
         f["hdr"] = False
@@ -2166,7 +2169,7 @@ def test_page_library_viewer_renders_an_edited_raw_as_it_is(libviewer):
         header_then_bands_of_64_rows_twice(
             (made / "d" / "dng" / "dng_frame01.dng").read_bytes())
     sc2 = json.loads(ed["scan"])
-    assert sc2["schema"] == 7 and by_frame(sc2)[1]["dust"] is False
+    assert sc2["schema"] == 8 and by_frame(sc2)[1]["dust"] is False
     assert by_frame(sc2)[1]["earlier"] == ["out/01.jpg"]
     assert by_frame(sc2)[1]["out"]["file"] == "out/01-2.jpg"
     assert by_frame(sc2)[1]["out"]["dust"] is False
@@ -2355,16 +2358,17 @@ def test_est_is_redone_when_the_focus_map_or_dmax_change(panel):
 def test_toggle_grid_is_square(panel):
     out, _, _ = panel
     b = out["boxes"]
-    grid = [b[k] for k in ("fpk", "fhdr", "fdust", "fnr")]
+    grid = [b[k] for k in ("fprobe", "fhdr", "fdust", "fnr")]
     assert {x["pressed"] for x in grid} == {True, False}, grid
     assert all(x["fits"] for x in grid), grid
     assert max(x["width"] for x in grid) - min(x["width"] for x in grid) <= 1
-    assert abs(b["fpk"]["left"] - b["fdust"]["left"]) <= 1
+    assert abs(b["fprobe"]["left"] - b["fdust"]["left"]) <= 1
     assert abs(b["fhdr"]["left"] - b["fnr"]["left"]) <= 1
     for k in ("fhdr", "fnr"):
         assert abs(b[k]["right"] - b["fppi"]["right"]) <= 1, (k, b)
-    assert abs(b["fpk"]["top"] - b["fhdr"]["top"]) <= 1
+    assert abs(b["fprobe"]["top"] - b["fhdr"]["top"]) <= 1
     assert abs(b["fdust"]["top"] - b["fnr"]["top"]) <= 1
+    assert {x["font"] for x in grid} == {b["landingProbeFont"]}, b
 
 
 dustpv = run_fixture("dustpv", "dustpv")
@@ -2439,7 +2443,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "stock", "look", "proxy", "detected", "job",
                         "focus", "frames"], list(sc)
-    assert sc["schema"] == 7
+    assert sc["schema"] == 8
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]
@@ -2456,12 +2460,13 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert sorted(fr) == [1, 2, 3, 4, 5, 6]
     win = out["task"]
     for n, f in fr.items():
-        assert list(f) == ["n", "decision", "ppi", "peek", "fastest", "hdr",
+        assert list(f) == ["n", "decision", "ppi", "focus_probe", "fastest",
+                           "hdr",
                            "name", "emulsion", "cmyd", "rotate", "dust",
                            "detail", "focus", "raw", "failed", "out",
                            "earlier"], list(f)
         assert f["dust"] is False, f
-        assert (f["decision"], f["ppi"], f["peek"], f["name"],
+        assert (f["decision"], f["ppi"], f["focus_probe"], f["name"],
                 f["emulsion"], f["cmyd"], f["rotate"], f["failed"]) == \
             ({1: "confirmed", 6: "pending"}.get(n, "skipped"), 525, 1, "",
              None, [0, 0, 0, 0], 0, None), f
@@ -2471,9 +2476,13 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     f1 = fr[1]
     fo = f1["focus"]
     assert (fo["offset"], fo["scale"], fo["source"]) == \
-        (win["offset"], win["ppi"] * win["bin"], "search"), fo
-    assert isinstance(fo["offset"], int) and fo["sweep"] == win["sweep"]
-    assert re.match(r"sharp=", fo["stats"]), fo
+        (win["offset"], win["ppi"] * win["bin"], "probe"), fo
+    assert list(fo) == ["offset", "scale", "source", "ccd", "lens",
+                        "expected", "peak", "top", "crops", "check"], fo
+    assert isinstance(fo["offset"], int)
+    assert sorted(c[0] for c in fo["crops"]) == sorted(win["sweep"]), fo
+    assert all(c[1] > 0 for c in fo["crops"]), fo
+    assert round(fo["peak"]) == fo["offset"] and fo["top"] > 0, fo
     assert f1["raw"] == {"file": "raw/01.dng", "bytes": len(dng),
                          "sha256": hashlib.sha256(dng).hexdigest(),
                          "task": win["id"], "boot": win["boot"],
@@ -2565,11 +2574,11 @@ caledge = run_fixture("caledge", "edge",
 
 
 @needs_chrome
-def test_page_search_rising_at_the_reach_asks_for_calibration(caledge):
+def test_page_probe_rising_at_the_reach_asks_for_calibration(caledge):
     out, box, _ = caledge
     b = focus_map_bucket(out["body"]["window"])
-    assert ("focus calibration required at %d: no peak inside the sweep's "
-            "reach" % b) in out["fmw"]
+    assert ("focus at %d: the sharpest place lies out of reach, calibrate "
+            "focus." % b) in out["fmw"]
     assert out["map"].count("\n") == 4
     assert out["state1"] == "retry"
 

@@ -74,7 +74,7 @@ async function postPlan(frameNumbers, isRescan) {
   const ds = await planFor(frameNumbers),
     ts = await ft("tasks", cur);
   for (const t of ts) {
-    if (sweeping()) return;
+    if (probing()) return;
     const p = await ft("planTask", {
       task: t,
       open: [...stripTasksById.values()].filter((j) => !j.closed).map((j) => j.name),
@@ -110,7 +110,7 @@ function ownSentTaskMergedIntoTheEventThatCameFirst(j) {
   return j;
 }
 const FOCUS_MAP_TASK_KEYS = ["src", "bucket", "scan", "step", "width", "reference",
-  "typical", "lean", "frame", "band", "found"];
+  "lean", "frame", "band", "found"];
 const TASK_KEYS_ONLY_THE_SENDING_PAGE_KNOWS = ["body", "keys", "dof", "rescan", ...FOCUS_MAP_TASK_KEYS];
 const keep = (j) =>
   ss(

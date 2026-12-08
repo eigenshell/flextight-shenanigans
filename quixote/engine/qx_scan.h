@@ -4,7 +4,7 @@
 
 #include <stddef.h>
 
-#define QX_SCAN_SCHEMA 7
+#define QX_SCAN_SCHEMA 8
 
 char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes);
 

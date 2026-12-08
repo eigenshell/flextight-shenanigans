@@ -18,9 +18,9 @@ function frameCtrls(n) {
   s.value = String(ppiOf(n));
   s.disabled = locked;
   s.title = "resolution of this frame (" + keyFor("res-") + " / " + keyFor("res+") + ")";
-  toggleSet($("fpk"), !!peekOf(n));
-  $("fpk").disabled = locked;
-  $("fpk").title = "a focus peek before its window (" + keyFor("peek") + ")";
+  toggleSet($("fprobe"), !!probeOf(n));
+  $("fprobe").disabled = locked;
+  $("fprobe").title = "a focus probe before its window (" + keyFor("probe-focus") + ")";
   toggleSet($("ffast"), fastestOf(n));
   toggleSet($("fdmax"), !fastestOf(n));
   $("ffast").disabled = $("fdmax").disabled = locked;
@@ -70,12 +70,12 @@ async function estSay(n) {
   $("fhdr").classList.toggle("greyed", !$("fhdr").disabled && !isHdrUsable);
   $("fhdr").title = hdrTitle(hdr);
 }
-async function frameSet(n, ppi, peek) {
+async function frameSet(n, ppi, probe) {
   while (qStale()) await qSync();
   const f = frame(n);
   if (!f || started(f)) return;
   framePpiOverride[n] = ppi;
-  framePeekOverride[n] = peek ? 1 : 0;
+  frameProbeOverride[n] = probe ? 1 : 0;
   scanSave();
   frameCtrls(n);
   await putJob();
@@ -103,7 +103,7 @@ async function hdrSet(n, on) {
 const resStep = (d) => {
   const ps = [...longSidePxByPpi.keys()].sort((a, b) => a - b),
     i = ps.indexOf(ppiOf(sel)) + d;
-  if (sel && i >= 0 && i < ps.length) frameSet(sel, ps[i], peekOf(sel));
+  if (sel && i >= 0 && i < ps.length) frameSet(sel, ps[i], probeOf(sel));
 };
 async function pick(n) {
   preDrop();

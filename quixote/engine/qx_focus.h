@@ -9,7 +9,7 @@
 #include "ft.h"
 #include "ft_edgeband.h"
 #include "ft_focus.h"
-#include "ft_focus_search.h"
+#include "ft_focus_probe.h"
 #include "ft_focusmap.h"
 #include "ft_geom.h"
 #include "ft_job.h"
@@ -18,8 +18,7 @@
 #include "qx_out.h"
 #include "qx_strip_view.h"
 
-#define QX_FOCUS_SWEEP_CROPS_MAX 16
-#define QX_FOCUS_LEDGER_STATS_BYTES 160
+#define QX_FOCUS_PROBE_CROPS_MAX 16
 
 typedef struct qx_focus_strip_frame {
   int32_t frame_number;
@@ -30,9 +29,9 @@ typedef struct qx_focus_strip_frame {
 } qx_focus_strip_frame;
 
 typedef struct qx_focus {
-  int64_t sweep_offsets_ascending_steps[QX_FOCUS_SWEEP_CROPS_MAX];
-  double sweep_sharpness[QX_FOCUS_SWEEP_CROPS_MAX];
-  int32_t sweep_count;
+  int64_t probe_offsets_ascending_steps[QX_FOCUS_PROBE_CROPS_MAX];
+  double probe_sharpness[QX_FOCUS_PROBE_CROPS_MAX];
+  int32_t probe_crop_count;
   ft_focusmap map;
   char holder[FT_FOCUSMAP_HOLDER_MAX];
   qx_focus_strip_frame strip_frames[FT_MAX_FRAMES_PER_STRIP];
@@ -58,44 +57,26 @@ typedef struct qx_focus_raw_scan {
   size_t meta_length;
 } qx_focus_raw_scan;
 
-typedef struct qx_focus_search_question {
+typedef struct qx_focus_probe_question {
   double ppi;
   int32_t bin;
   double centre_steps;
   double width;
   double reference;
-  double typical;
   int32_t lean;
-} qx_focus_search_question;
+} qx_focus_probe_question;
 
-typedef struct qx_focus_search_verdict {
-  ft_search_outcome outcome;
+typedef struct qx_focus_probe_verdict {
+  ft_probe_outcome outcome;
   int64_t next_crop_offset_steps;
   double peak_steps;
   double top;
   double width_per_model;
+  double curve_k;
   int32_t crop_count;
-  ft_search_why why_no_focus;
+  ft_probe_why why_no_focus;
   int64_t crop_spacing_steps;
-  char stats[QX_FOCUS_LEDGER_STATS_BYTES];
-} qx_focus_search_verdict;
-
-typedef struct qx_focus_after_question {
-  double ppi;
-  int32_t bin;
-  double window_offset_steps;
-  double window_score;
-} qx_focus_after_question;
-
-typedef struct qx_focus_after_verdict {
-  bool has_peak;
-  double peak_steps;
-  double top;
-  double width_per_model;
-  double off_steps;
-  double dof95_steps;
-  bool is_soft;
-} qx_focus_after_verdict;
+} qx_focus_probe_verdict;
 
 typedef struct qx_focus_calibration_verdict {
   int32_t bucket;
@@ -127,21 +108,20 @@ typedef struct qx_focus_window_verdict {
   bool is_map_trusted;
 } qx_focus_window_verdict;
 
-typedef struct qx_focus_search_start {
+typedef struct qx_focus_probe_start {
   double width;
-  double typical;
   double reference;
   int32_t crop_count;
   int64_t crop_offsets_steps[2];
-} qx_focus_search_start;
+} qx_focus_probe_start;
 
 typedef struct qx_focus_group_verdict {
   double scale;
   int64_t step;
   int32_t bucket;
   qx_focus_window_verdict window;
-  qx_focus_search_start search;
-  bool is_sweep;
+  qx_focus_probe_start probe;
+  bool is_probe;
   bool is_skipped;
 } qx_focus_group_verdict;
 
@@ -167,10 +147,10 @@ typedef struct qx_focus_edge_window {
 
 void qx_focus_free(qx_focus* focus);
 
-void qx_focus_sweep_reset(qx_focus* focus);
+void qx_focus_probe_reset(qx_focus* focus);
 
-int32_t qx_focus_sweep_add_point(qx_focus* focus, double offset_steps,
-                                 double sharpness, ft_err* error_or_null);
+int32_t qx_focus_probe_add_crop(qx_focus* focus, double offset_steps,
+                                double sharpness, ft_err* error_or_null);
 
 int32_t qx_focus_measure_region_sharpness(const qx_focus_raw_scan* scan,
                                           int64_t first_column,
@@ -185,22 +165,13 @@ int32_t qx_focus_measure_whole_width_sharpness(const qx_focus_raw_scan* scan,
 int32_t qx_focus_reply_sharpness(qx_out* reply, double sharpness,
                                  ft_err* error_or_null);
 
-int32_t qx_focus_decide_search(const qx_focus* focus, const ft_lens* lens,
-                               const qx_focus_search_question* question,
-                               qx_focus_search_verdict* verdict_out,
-                               ft_err* error_or_null);
+int32_t qx_focus_judge_probe(const qx_focus* focus, const ft_lens* lens,
+                             const qx_focus_probe_question* question,
+                             qx_focus_probe_verdict* verdict_out,
+                             ft_err* error_or_null);
 
-int32_t qx_focus_reply_search_verdict(qx_out* reply,
-                                      const qx_focus_search_verdict* verdict,
-                                      ft_err* error_or_null);
-
-int32_t qx_focus_check_after_scan(const qx_focus* focus, const ft_lens* lens,
-                                  const qx_focus_after_question* question,
-                                  qx_focus_after_verdict* verdict_out,
-                                  ft_err* error_or_null);
-
-int32_t qx_focus_reply_after_verdict(qx_out* reply,
-                                     const qx_focus_after_verdict* verdict,
+int32_t qx_focus_reply_probe_verdict(qx_out* reply,
+                                     const qx_focus_probe_verdict* verdict,
                                      ft_err* error_or_null);
 
 int32_t qx_focus_judge_calibration(const qx_focus* focus, const ft_lens* lens,
@@ -216,7 +187,7 @@ qx_focus_window_verdict qx_focus_judge_window(
   const qx_focus* focus, const ft_lens* lens, const qx_strip_view* strip,
   const qx_focus_window_question* question);
 
-qx_focus_search_start qx_focus_plan_search(
+qx_focus_probe_start qx_focus_plan_probe(
   const qx_focus* focus, const qx_focus_window_question* question,
   const qx_focus_window_verdict* verdict);
 

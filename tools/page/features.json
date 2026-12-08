@@ -221,6 +221,9 @@
         },
         {
           "fitsScreen": true
+        },
+        {
+          "noneClipped": "#landing button"
         }
       ],
       "withinMs": 2500
@@ -248,6 +251,9 @@
         },
         {
           "fitsScreen": true
+        },
+        {
+          "noneClipped": "#landing button"
         }
       ],
       "withinMs": 2500

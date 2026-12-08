@@ -17,7 +17,7 @@
 #define CROP_BIN_MAX 12
 #define EDGE_PX_MIN 8
 #define REGION_MIN_LINES_AND_COLUMNS 8
-#define SEARCH_REACH_STEPS 4
+#define PROBE_REACH_STEPS 4
 #define FOCUS_BAND_MAX_MM 1.0
 #define SAME_BAND_PLACE_MM (FOCUS_BAND_MAX_MM / 4)
 #define FOCUS_BAND_SCORED_LINES 64
@@ -25,7 +25,6 @@
 #define MM_PER_INCH 25.4
 #define STRIP_LINE_BYTES 160
 #define STRIP_VALUES_PER_FRAME 4
-#define SWEEP_STATS_ONE_BYTES 48
 
 static const char* const EDGE_VERDICT_WORDS[] = {"none", "learning", "in",
                                                  "out"};
@@ -47,8 +46,8 @@ static int64_t round_offset_half_away_from_zero(double offset_steps) {
   return (int64_t)round(offset_steps);
 }
 
-static int64_t search_reach_steps(int64_t step) {
-  int64_t reach = SEARCH_REACH_STEPS * step;
+static int64_t probe_reach_steps(int64_t step) {
+  int64_t reach = PROBE_REACH_STEPS * step;
   return reach > FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS
            ? reach
            : FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS;
@@ -62,31 +61,31 @@ static void stop_edge_scan(qx_focus* focus) {
 
 void qx_focus_free(qx_focus* focus) { stop_edge_scan(focus); }
 
-void qx_focus_sweep_reset(qx_focus* focus) { focus->sweep_count = 0; }
+void qx_focus_probe_reset(qx_focus* focus) { focus->probe_crop_count = 0; }
 
-int32_t qx_focus_sweep_add_point(qx_focus* focus, double offset_steps,
-                                 double sharpness, ft_err* error_or_null) {
+int32_t qx_focus_probe_add_crop(qx_focus* focus, double offset_steps,
+                                double sharpness, ft_err* error_or_null) {
   int64_t offset;
   int32_t k;
   if(!isfinite(offset_steps) || offset_steps != floor(offset_steps)) {
-    return ft_fail(error_or_null, "sweep: an offset is a whole number");
+    return ft_fail(error_or_null, "focus probe: an offset is a whole number");
   }
   offset = (int64_t)offset_steps;
-  if(focus->sweep_count == QX_FOCUS_SWEEP_CROPS_MAX)
-    return ft_fail(error_or_null, "sweep: too many crops");
-  for(k = 0; k < focus->sweep_count; k++) {
-    if(focus->sweep_offsets_ascending_steps[k] == offset)
-      return ft_fail(error_or_null, "sweep: an offset twice");
+  if(focus->probe_crop_count == QX_FOCUS_PROBE_CROPS_MAX)
+    return ft_fail(error_or_null, "focus probe: too many crops");
+  for(k = 0; k < focus->probe_crop_count; k++) {
+    if(focus->probe_offsets_ascending_steps[k] == offset)
+      return ft_fail(error_or_null, "focus probe: an offset twice");
   }
-  for(k = focus->sweep_count;
-      k > 0 && focus->sweep_offsets_ascending_steps[k - 1] > offset; k--) {
-    focus->sweep_offsets_ascending_steps[k] =
-      focus->sweep_offsets_ascending_steps[k - 1];
-    focus->sweep_sharpness[k] = focus->sweep_sharpness[k - 1];
+  for(k = focus->probe_crop_count;
+      k > 0 && focus->probe_offsets_ascending_steps[k - 1] > offset; k--) {
+    focus->probe_offsets_ascending_steps[k] =
+      focus->probe_offsets_ascending_steps[k - 1];
+    focus->probe_sharpness[k] = focus->probe_sharpness[k - 1];
   }
-  focus->sweep_offsets_ascending_steps[k] = offset;
-  focus->sweep_sharpness[k] = sharpness;
-  focus->sweep_count++;
+  focus->probe_offsets_ascending_steps[k] = offset;
+  focus->probe_sharpness[k] = sharpness;
+  focus->probe_crop_count++;
   return 0;
 }
 
@@ -200,157 +199,91 @@ int32_t qx_focus_reply_sharpness(qx_out* reply, double sharpness,
            : append(reply, error_or_null, "{\"sharp\":null}");
 }
 
-static void format_sweep_stats(const qx_focus* focus,
-                               char stats[QX_FOCUS_LEDGER_STATS_BYTES]) {
-  size_t length =
-    (size_t)snprintf(stats, QX_FOCUS_LEDGER_STATS_BYTES, "sharp=");
-  for(int32_t k = 0; k < focus->sweep_count; k++) {
-    char one[SWEEP_STATS_ONE_BYTES];
-    int written = snprintf(one, sizeof one, "%s%lld:%.4f", k ? "," : "",
-                           (long long)focus->sweep_offsets_ascending_steps[k],
-                           focus->sweep_sharpness[k]);
-    if(written < 0 || length + (size_t)written >= QX_FOCUS_LEDGER_STATS_BYTES)
-      break;
-    memcpy(stats + length, one, (size_t)written + 1);
-    length += (size_t)written;
-  }
-}
-
-static void replay_sweep_into_search(const qx_focus* focus, const ft_lens* lens,
-                                     double ppi, int32_t bin,
-                                     double centre_steps, double width,
-                                     double reference, int32_t lean,
-                                     ft_focus_search* search) {
+static void replay_crops_into_probe(const qx_focus* focus, const ft_lens* lens,
+                                    double ppi, int32_t bin,
+                                    double centre_steps, double width,
+                                    double reference, int32_t lean,
+                                    ft_focus_probe* probe) {
   double scale = ppi * bin;
   int64_t step = ft_get_share_focus_step(lens, scale, bin);
   double dof95 = ft_estimate_depth_of_field95_steps(lens, scale, bin);
-  ft_begin_focus_search(search, dof95, step,
-                        round_offset_half_away_from_zero(centre_steps), width,
-                        reference, lean, search_reach_steps(step));
-  for(int32_t k = 0; k < focus->sweep_count; k++) {
-    ft_add_focus_crop(search, focus->sweep_offsets_ascending_steps[k],
-                      focus->sweep_sharpness[k]);
+  ft_begin_focus_probe(probe, dof95, step,
+                       round_offset_half_away_from_zero(centre_steps), width,
+                       reference, lean, probe_reach_steps(step));
+  for(int32_t k = 0; k < focus->probe_crop_count; k++) {
+    ft_add_focus_crop(probe, focus->probe_offsets_ascending_steps[k],
+                      focus->probe_sharpness[k]);
   }
 }
 
-int32_t qx_focus_decide_search(const qx_focus* focus, const ft_lens* lens,
-                               const qx_focus_search_question* question,
-                               qx_focus_search_verdict* verdict_out,
-                               ft_err* error_or_null) {
-  ft_focus_search search;
+int32_t qx_focus_judge_probe(const qx_focus* focus, const ft_lens* lens,
+                             const qx_focus_probe_question* question,
+                             qx_focus_probe_verdict* verdict_out,
+                             ft_err* error_or_null) {
+  ft_focus_probe probe;
   if(!(question->ppi > 0) ||
      question->bin < 1 ||
      !isfinite(question->centre_steps) ||
      !(question->width >= 0) ||
-     !(question->reference >= 0) ||
-     !(question->typical >= 0)) {
+     !(question->reference >= 0)) {
     return ft_fail(error_or_null,
-                   "search: ppi, bin, centre, width, reference, typical");
+                   "focus probe: ppi, bin, centre, width, reference");
   }
-  if(focus->sweep_count > FT_SEARCH_CROPS_MAX)
-    return ft_fail(error_or_null, "search: too many crops");
-  replay_sweep_into_search(focus, lens, question->ppi, question->bin,
-                           question->centre_steps, question->width,
-                           question->reference, question->lean, &search);
-  ft_set_focus_typical(&search, question->typical);
-  ft_search_decision decision = ft_decide_focus_search(&search);
-  double model = ft_get_focus_width_k(search.dof95_steps);
+  if(focus->probe_crop_count > FT_PROBE_CROPS_MAX)
+    return ft_fail(error_or_null, "focus probe: too many crops");
+  replay_crops_into_probe(focus, lens, question->ppi, question->bin,
+                          question->centre_steps, question->width,
+                          question->reference, question->lean, &probe);
+  ft_focus_verdict probed = ft_judge_focus_probe(&probe);
+  double model = ft_get_focus_width_k(probe.dof95_steps);
   memset(verdict_out, 0, sizeof *verdict_out);
-  verdict_out->outcome = decision.outcome;
-  verdict_out->next_crop_offset_steps = decision.next_crop_offset_steps;
-  verdict_out->peak_steps = decision.focus_peak_steps;
-  verdict_out->top = decision.in_focus_score_estimate;
-  verdict_out->width_per_model =
-    decision.bracketed_curve_k_or_0 > 0 && model > 0
-      ? decision.bracketed_curve_k_or_0 / model
-      : 0.0;
-  verdict_out->crop_count = focus->sweep_count;
-  verdict_out->why_no_focus = decision.why_no_focus;
-  verdict_out->crop_spacing_steps = search.crop_spacing_steps;
-  format_sweep_stats(focus, verdict_out->stats);
+  verdict_out->outcome = probed.outcome;
+  verdict_out->next_crop_offset_steps = probed.next_crop_offset_steps;
+  verdict_out->peak_steps = probed.focus_peak_steps;
+  verdict_out->top = probed.in_focus_score_estimate;
+  verdict_out->width_per_model = probed.bracketed_curve_k_or_0 > 0 && model > 0
+                                   ? probed.bracketed_curve_k_or_0 / model
+                                   : 0.0;
+  verdict_out->curve_k = probed.curve_k;
+  verdict_out->crop_count = focus->probe_crop_count;
+  verdict_out->why_no_focus = probed.why_no_focus;
+  verdict_out->crop_spacing_steps = probe.crop_spacing_steps;
   return 0;
 }
 
-int32_t qx_focus_reply_search_verdict(qx_out* reply,
-                                      const qx_focus_search_verdict* verdict,
-                                      ft_err* error_or_null) {
+int32_t qx_focus_reply_probe_verdict(qx_out* reply,
+                                     const qx_focus_probe_verdict* verdict,
+                                     ft_err* error_or_null) {
   int32_t status;
   qx_out_clear(reply);
   switch(verdict->outcome) {
-    case FT_SEARCH_NEXT:
+    case FT_PROBE_NEXT:
       status = append(reply, error_or_null, "{\"next\":%lld,",
                       (long long)verdict->next_crop_offset_steps);
       break;
-    case FT_SEARCH_DONE:
-      status = append(reply, error_or_null,
-                      "{\"peak\":%.1f,\"top\":%.6f,\"width\":%.3f,"
-                      "\"crops\":%d,",
-                      verdict->peak_steps, verdict->top,
-                      verdict->width_per_model, (int)verdict->crop_count);
+    case FT_PROBE_DONE:
+      status =
+        append(reply, error_or_null,
+               "{\"peak\":%.1f,\"top\":%.6f,\"width\":%.3f,"
+               "\"k\":%.9g,\"crops\":%d,",
+               verdict->peak_steps, verdict->top, verdict->width_per_model,
+               verdict->curve_k, (int)verdict->crop_count);
       break;
-    case FT_SEARCH_NONE:
+    case FT_PROBE_NONE:
     default:
       status = append(reply, error_or_null, "{\"none\":");
       status = status ? status
                       : qx_out_append_json_string(
-                          reply, ft_describe_search_why(verdict->why_no_focus),
+                          reply, ft_describe_probe_why(verdict->why_no_focus),
                           error_or_null);
       status = status ? status
                       : append(reply, error_or_null, ",\"edge\":%d,",
-                               verdict->why_no_focus == FT_SEARCH_WHY_REACH);
+                               verdict->why_no_focus == FT_PROBE_WHY_REACH);
       break;
   }
-  status = status ? status
-                  : append(reply, error_or_null, "\"step\":%ld,\"stats\":",
-                           (long)verdict->crop_spacing_steps);
-  status = status
-             ? status
-             : qx_out_append_json_string(reply, verdict->stats, error_or_null);
-  return status ? status : append(reply, error_or_null, "}");
-}
-
-int32_t qx_focus_check_after_scan(const qx_focus* focus, const ft_lens* lens,
-                                  const qx_focus_after_question* question,
-                                  qx_focus_after_verdict* verdict_out,
-                                  ft_err* error_or_null) {
-  ft_focus_search search;
-  double peak, measured_k, top;
-  if(!(question->ppi > 0) ||
-     question->bin < 1 ||
-     !isfinite(question->window_offset_steps)) {
-    return ft_fail(error_or_null, "after: ppi, bin and the window's offset");
-  }
-  replay_sweep_into_search(focus, lens, question->ppi, question->bin,
-                           question->window_offset_steps, 0, 0, 1, &search);
-  memset(verdict_out, 0, sizeof *verdict_out);
-  if(!ft_check_focus_after_scan(
-       &search, round_offset_half_away_from_zero(question->window_offset_steps),
-       question->window_score, &peak, &measured_k, &top)) {
-    return 0;
-  }
-  double model = ft_get_focus_width_k(search.dof95_steps);
-  double off = fabs(peak - question->window_offset_steps);
-  verdict_out->has_peak = true;
-  verdict_out->peak_steps = peak;
-  verdict_out->top = top;
-  verdict_out->width_per_model = model > 0 ? measured_k / model : 0.0;
-  verdict_out->off_steps = off;
-  verdict_out->dof95_steps = search.dof95_steps;
-  verdict_out->is_soft = off > search.dof95_steps / 2;
-  return 0;
-}
-
-int32_t qx_focus_reply_after_verdict(qx_out* reply,
-                                     const qx_focus_after_verdict* verdict,
-                                     ft_err* error_or_null) {
-  qx_out_clear(reply);
-  if(!verdict->has_peak) return append(reply, error_or_null, "{\"none\":1}");
-  return append(reply, error_or_null,
-                "{\"peak\":%.1f,\"top\":%.6f,\"width\":%.3f,\"off\":%.0f,"
-                "\"dof\":%.1f,\"soft\":%d}",
-                verdict->peak_steps, verdict->top, verdict->width_per_model,
-                verdict->off_steps, verdict->dof95_steps,
-                verdict->is_soft ? 1 : 0);
+  return status ? status
+                : append(reply, error_or_null, "\"step\":%ld}",
+                         (long)verdict->crop_spacing_steps);
 }
 
 int32_t qx_focus_judge_calibration(const qx_focus* focus, const ft_lens* lens,
@@ -502,33 +435,31 @@ qx_focus_window_verdict qx_focus_judge_window(
   return verdict;
 }
 
-qx_focus_search_start qx_focus_plan_search(
+qx_focus_probe_start qx_focus_plan_probe(
   const qx_focus* focus, const qx_focus_window_question* question,
   const qx_focus_window_verdict* verdict) {
-  qx_focus_search_start start;
-  ft_focus_search search;
+  qx_focus_probe_start start;
+  ft_focus_probe probe;
   memset(&start, 0, sizeof start);
   start.width =
     ft_get_focusmap_width(&focus->map, focus->holder, question->bucket);
-  start.typical =
-    ft_get_focusmap_typical(&focus->map, focus->holder, question->bucket);
   start.reference = strip_reference_score(focus, verdict->frame,
                                           question->bucket, verdict->band_mm);
-  ft_begin_focus_search(&search, verdict->dof95_steps, question->step,
-                        verdict->offset_steps, start.width, start.reference,
-                        verdict->lean, search_reach_steps(question->step));
+  ft_begin_focus_probe(&probe, verdict->dof95_steps, question->step,
+                       verdict->offset_steps, start.width, start.reference,
+                       verdict->lean, probe_reach_steps(question->step));
   start.crop_count =
-    (int32_t)ft_get_first_focus_crops(&search, start.crop_offsets_steps);
+    (int32_t)ft_get_first_focus_crops(&probe, start.crop_offsets_steps);
   return start;
 }
 
-static bool does_group_peek_before_its_window(const ft_job* plan,
-                                              int32_t group) {
+static bool does_group_probe_before_its_window(const ft_job* plan,
+                                               int32_t group) {
   for(uint32_t index = 0; index < plan->frame_count; index++) {
     const ft_job_frame* frame = &plan->frames[index];
     if(frame->is_included &&
        frame->share_group_or_0 == group &&
-       frame->has_focus_peek_before_window)
+       frame->has_focus_probe_before_window)
       return true;
   }
   return false;
@@ -541,7 +472,7 @@ qx_focus_group_verdict qx_focus_judge_group(const qx_focus* focus,
                                             const ft_crop_request* request,
                                             int64_t window_ppi) {
   qx_focus_group_verdict judged;
-  memset(&judged.search, 0, sizeof judged.search);
+  memset(&judged.probe, 0, sizeof judged.probe);
   judged.scale = request->ppi * request->bin_or_0_fastest;
   judged.step =
     ft_get_share_focus_step(lens, judged.scale, request->bin_or_0_fastest);
@@ -550,12 +481,12 @@ qx_focus_group_verdict qx_focus_judge_group(const qx_focus* focus,
   qx_focus_window_question question = {
     plan, group, request, judged.step, judged.bucket, judged.scale};
   judged.window = qx_focus_judge_window(focus, lens, strip, &question);
-  bool is_peek_with_band =
-    does_group_peek_before_its_window(plan, group) && judged.window.has_band;
-  judged.is_sweep = is_peek_with_band && !judged.window.is_map_trusted;
-  judged.is_skipped = is_peek_with_band && judged.window.is_map_trusted;
-  if(judged.is_sweep)
-    judged.search = qx_focus_plan_search(focus, &question, &judged.window);
+  bool is_probe_with_band =
+    does_group_probe_before_its_window(plan, group) && judged.window.has_band;
+  judged.is_probe = is_probe_with_band && !judged.window.is_map_trusted;
+  judged.is_skipped = is_probe_with_band && judged.window.is_map_trusted;
+  if(judged.is_probe)
+    judged.probe = qx_focus_plan_probe(focus, &question, &judged.window);
   return judged;
 }
 

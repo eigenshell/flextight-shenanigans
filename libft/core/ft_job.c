@@ -58,14 +58,14 @@ typedef enum frame_key {
   FRAME_BIN,
   FRAME_GROUP,
   FRAME_SHARE_PIXELS,
-  FRAME_PEEK,
+  FRAME_FOCUS_PROBE,
   FRAME_FASTEST,
   FRAME_HDR
 } frame_key;
 static const char* const FRAME_KEYS[] = {
-  "type",       "include",    "ppi",          "window", "tilt", "sprockets",
-  "straighten", "confidence", "focus_offset", "done",   "bin",  "group",
-  "share_px",   "peek",       "fastest",      "hdr"};
+  "type",       "include",     "ppi",          "window", "tilt", "sprockets",
+  "straighten", "confidence",  "focus_offset", "done",   "bin",  "group",
+  "share_px",   "focus_probe", "fastest",      "hdr"};
 
 static const char* yes_or_no(bool value) { return value ? "yes" : "no"; }
 
@@ -134,8 +134,9 @@ static void append_frame(ft_text_buffer* out, const ft_job* job,
       out, "share_px = %g   # this frame's target, px on its long side\n",
       frame->share_long_side_pixels_or_0);
   }
-  if(frame->has_focus_peek_before_window) {
-    ft_append_format(out, "peek = yes   # a focus peek before its window\n");
+  if(frame->has_focus_probe_before_window) {
+    ft_append_format(out,
+                     "focus_probe = yes   # a focus probe before its window\n");
   }
   if(frame->prefers_speed_over_dmax) {
     ft_append_format(
@@ -351,8 +352,8 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
     case FRAME_SHARE_PIXELS:
       return ft_parse_number(value, &frame->share_long_side_pixels_or_0) &&
              is_share_in_range(frame->share_long_side_pixels_or_0);
-    case FRAME_PEEK:
-      return parse_yes_no(value, &frame->has_focus_peek_before_window);
+    case FRAME_FOCUS_PROBE:
+      return parse_yes_no(value, &frame->has_focus_probe_before_window);
     case FRAME_FASTEST:
       return parse_yes_no(value, &frame->prefers_speed_over_dmax);
     case FRAME_HDR:
@@ -609,10 +610,10 @@ static int32_t check_share_groups(const ft_job* job, ft_err* error) {
       return ft_fail(error, "%s: frames of group %d differ in share_px", where,
                      (int)frame->share_group_or_0);
     }
-    if(frame->has_focus_peek_before_window !=
-       previous_included->has_focus_peek_before_window) {
-      return ft_fail(error, "%s: frames of group %d differ in peek", where,
-                     (int)frame->share_group_or_0);
+    if(frame->has_focus_probe_before_window !=
+       previous_included->has_focus_probe_before_window) {
+      return ft_fail(error, "%s: frames of group %d differ in focus_probe",
+                     where, (int)frame->share_group_or_0);
     }
     if(frame->prefers_speed_over_dmax !=
        previous_included->prefers_speed_over_dmax) {

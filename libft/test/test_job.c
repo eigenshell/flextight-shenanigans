@@ -300,7 +300,7 @@ static void test_an_ordinary_job_writes_no_share_keys_and_no_groups(void) {
   CHECK(!strstr(buf, "share") && !strstr(buf, "group"));
 }
 
-static void test_share_rules_group_ppi_bin_peek_order_and_no_split(void) {
+static void test_share_rules_group_ppi_bin_probe_order_and_no_split(void) {
   ft_job* b = &g_back;
   ft_err e;
   read_back_share_job(b);
@@ -315,10 +315,10 @@ static void test_share_rules_group_ppi_bin_peek_order_and_no_split(void) {
   CHECK(strstr(e.message, "differ") != NULL);
   b->frames[2].bin_or_0_fastest = 1;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == 0);
-  b->frames[2].has_focus_peek_before_window = true;
+  b->frames[2].has_focus_probe_before_window = true;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
-  CHECK(strstr(e.message, "differ in peek") != NULL);
-  b->frames[2].has_focus_peek_before_window = false;
+  CHECK(strstr(e.message, "differ in focus_probe") != NULL);
+  b->frames[2].has_focus_probe_before_window = false;
   b->frames[2].prefers_speed_over_dmax = true;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message, "differ in fastest") != NULL);
@@ -701,16 +701,16 @@ static void test_a_nul_inside_the_text_is_refused(void) {
         strcmp(e.message, "line 2: NUL byte") == 0);
 }
 
-static void test_peek_is_written_only_when_set_and_read_back(void) {
-  static ft_job peek_job, back;
-  static char peek_text[8192];
-  memset(&peek_job, 0, sizeof peek_job);
-  snprintf(peek_job.holder_type, sizeof peek_job.holder_type, "24x217");
-  peek_job.film = FT_FILM_NEGATIVE;
-  peek_job.next_frame_number = 3;
-  peek_job.frame_count = 2;
+static void test_probe_is_written_only_when_set_and_read_back(void) {
+  static ft_job probe_job, back;
+  static char probe_text[8192];
+  memset(&probe_job, 0, sizeof probe_job);
+  snprintf(probe_job.holder_type, sizeof probe_job.holder_type, "24x217");
+  probe_job.film = FT_FILM_NEGATIVE;
+  probe_job.next_frame_number = 3;
+  probe_job.frame_count = 2;
   for(uint32_t i = 0; i < 2; i++) {
-    ft_job_frame* f = &peek_job.frames[i];
+    ft_job_frame* f = &probe_job.frames[i];
     f->number = i + 1;
     f->type = FT_FRAME_FULL;
     f->is_included = true;
@@ -720,21 +720,21 @@ static void test_peek_is_written_only_when_set_and_read_back(void) {
     f->along_length_mm = 36;
     f->across_width_mm = 24;
   }
-  peek_job.frames[1].has_focus_peek_before_window = true;
-  size_t length = ft_format_job(&peek_job, peek_text, sizeof peek_text);
-  CHECK(length < sizeof peek_text);
-  const char* second = strstr(peek_text, "[frame 2]");
+  probe_job.frames[1].has_focus_probe_before_window = true;
+  size_t length = ft_format_job(&probe_job, probe_text, sizeof probe_text);
+  CHECK(length < sizeof probe_text);
+  const char* second = strstr(probe_text, "[frame 2]");
   CHECK(second != NULL);
-  const char* peek_yes = strstr(peek_text, "\npeek = yes");
-  CHECK(peek_yes > second);
-  CHECK(strstr(peek_text, "\npeek = ") == peek_yes);
+  const char* probe_yes = strstr(probe_text, "\nfocus_probe = yes");
+  CHECK(probe_yes > second);
+  CHECK(strstr(probe_text, "\nfocus_probe = ") == probe_yes);
   ft_err e;
-  CHECK(ft_parse_job(&back, peek_text, length, &e) == 0);
-  CHECK(back.frames[0].has_focus_peek_before_window == false &&
-        back.frames[1].has_focus_peek_before_window == true);
-  char* bad = strstr(peek_text, "peek = yes");
-  memcpy(bad, "peek = ys ", 10);
-  CHECK(ft_parse_job(&back, peek_text, length, &e) == -1);
+  CHECK(ft_parse_job(&back, probe_text, length, &e) == 0);
+  CHECK(back.frames[0].has_focus_probe_before_window == false &&
+        back.frames[1].has_focus_probe_before_window == true);
+  char* bad = strstr(probe_text, "focus_probe = yes");
+  memcpy(bad, "focus_probe = ys ", 17);
+  CHECK(ft_parse_job(&back, probe_text, length, &e) == -1);
 }
 
 static void test_fastest_is_written_only_when_set_and_read_back(void) {
@@ -815,7 +815,7 @@ int main(void) {
   test_share_keys_and_groups_round_trip();
   test_every_frame_at_strip_ppi_keeps_the_hf_half_res_key_and_its_no();
   test_an_ordinary_job_writes_no_share_keys_and_no_groups();
-  test_share_rules_group_ppi_bin_peek_order_and_no_split();
+  test_share_rules_group_ppi_bin_probe_order_and_no_split();
   test_share_reader_limits();
   test_share_px_is_written_only_when_set_one_target_per_group();
   test_share_px_below_the_range_names_its_line();
@@ -835,7 +835,7 @@ int main(void) {
   test_a_last_line_without_newline_is_read();
   test_line_of_255_characters_is_too_long_254_is_fine();
   test_a_nul_inside_the_text_is_refused();
-  test_peek_is_written_only_when_set_and_read_back();
+  test_probe_is_written_only_when_set_and_read_back();
   test_fastest_is_written_only_when_set_and_read_back();
   test_hdr_is_written_only_when_set_and_read_back();
   return TEST_DONE();

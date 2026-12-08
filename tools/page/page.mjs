@@ -260,6 +260,7 @@ const PROOF_KINDS = {
   current: (t) => "(document.querySelector('nav [aria-current=page]') || {textContent: ''}).textContent.toLowerCase().includes(" + JSON.stringify(t.toLowerCase()) + ")",
   fitsWidth: () => "document.scrollingElement.scrollWidth <= innerWidth + 1",
   fitsScreen: () => "document.scrollingElement.scrollWidth <= innerWidth + 1 && document.scrollingElement.scrollHeight <= innerHeight + 1",
+  noneClipped: (s) => "[...document.querySelectorAll(" + JSON.stringify(s) + ")].filter((e) => e.getClientRects().length > 0).every((e) => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1)",
 };
 
 const SCROLLING_PARTS = `() => [...document.querySelectorAll("body *")].filter((el) => {

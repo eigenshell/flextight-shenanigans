@@ -117,11 +117,6 @@ static void write_js_to_fixed(double number, int32_t places,
   ft_append_text(buffer, exact_digits);
 }
 
-static double js_math_round(double number) {
-  double below = floor(number);
-  return number - below >= 0.5 ? below + 1 : below;
-}
-
 static void write_js_join(const qx_json* list, const char* separator,
                           ft_text_buffer* buffer);
 
@@ -370,38 +365,35 @@ int32_t qx_texts_edge(const char* task_name, const char* result, size_t length,
 
 typedef struct calibration {
   const qx_json* calibration_result;
-  bool is_no_peak_inside_sweep_reach;
+  bool is_no_peak_inside_probe_reach;
 } calibration;
 
 static int32_t write_calibration(const void* context, ft_text_buffer* buffer,
                                  ft_err* error) {
   const calibration* c = context;
-  if(c->is_no_peak_inside_sweep_reach == false &&
+  if(c->is_no_peak_inside_probe_reach == false &&
      is_js_truthy(qx_json_get(c->calibration_result, "warn")) == false)
     return 0;
-  ft_append_text(buffer, "focus calibration required at ");
+  (void)error;
+  ft_append_text(buffer, "focus at ");
   write_js_value(qx_json_get(c->calibration_result, "bucket"), buffer);
-  if(c->is_no_peak_inside_sweep_reach) {
-    ft_append_text(buffer, ": no peak inside the sweep's reach");
+  if(c->is_no_peak_inside_probe_reach) {
+    ft_append_text(buffer,
+                   ": the sharpest place lies out of reach, calibrate focus.");
     return 0;
   }
-  const qx_json* dof95 = qx_json_get(c->calibration_result, "dof95");
-  if(dof95 == NULL || dof95->type != QX_JSON_NUMBER) {
-    return ft_fail(error, "a number missing in the engine's result");
-  }
-  ft_append_text(buffer, ": the map's median offset ");
-  write_js_value(qx_json_get(c->calibration_result, "median"), buffer);
-  ft_append_text(buffer, " steps is past DOF95 ");
-  write_js_string_of_number(js_math_round(dof95->number), buffer);
+  ft_append_text(buffer,
+                 ": the focus map has drifted far from the lens model, "
+                 "calibrate focus.");
   return 0;
 }
 
 int32_t qx_texts_calibration(const char* result, size_t length,
-                             bool is_no_peak_inside_sweep_reach, char** text,
+                             bool is_no_peak_inside_probe_reach, char** text,
                              ft_err* error) {
   qx_json* parsed = NULL;
   if(parse(result, length, &parsed, error) != 0) return -1;
-  calibration c = {parsed, is_no_peak_inside_sweep_reach};
+  calibration c = {parsed, is_no_peak_inside_probe_reach};
   *text = qx_write_into_new_text(write_calibration, &c, error);
   int32_t rc = *text != NULL ? 0 : -1;
   qx_json_free(parsed);
@@ -465,11 +457,11 @@ static int32_t write_focusmap_warning(const void* context,
                    "focus map not saved to flash: retried at the next job end");
   } else if(is_state(status, "corrupt")) {
     ft_append_text(buffer,
-                   "focus map corrupt (kept as focusmap.txt.bad): "
-                   "starting empty, first strips will sweep");
+                   "focus map corrupt (kept as focusmap.txt.bad), scan "
+                   "will build a new one.");
   } else if(is_state(status, "missing") &&
             is_js_truthy(qx_json_get(status, "records")) == false) {
-    ft_append_text(buffer, "no focus map: first strips will sweep");
+    ft_append_text(buffer, "no focus map found, scan will build one.");
   } else if(boot->unknown_holder_keys->count > 0) {
     ft_append_text(buffer, "focus map: rows of ");
     write_js_join(boot->unknown_holder_keys, ", ", buffer);

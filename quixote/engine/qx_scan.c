@@ -21,7 +21,7 @@ typedef enum field_kind {
   KIND_BOOL,
   KIND_ROTATE_DEGREES,
   KIND_DECISION,
-  KIND_FOCUS_PEEK,
+  KIND_FOCUS_PROBE,
   KIND_FOCUS_SOURCE,
   KIND_SCHEMA,
   KIND_LOCAL_TIME,
@@ -33,6 +33,7 @@ typedef enum field_kind {
   KIND_THUMB_FILE,
   KIND_CMYD_CLICKS,
   KIND_WHOLE_NUMBER_LIST,
+  KIND_CROP_LIST,
   KIND_FRAMES,
   KIND_OBJECT
 } field_kind;
@@ -58,8 +59,13 @@ static const field FRAME_FOCUS[] = {
   {"offset", KIND_WHOLE_NUMBER, false, NULL},
   {"scale", KIND_FINITE_NUMBER, false, NULL},
   {"source", KIND_FOCUS_SOURCE, false, NULL},
-  {"sweep", KIND_WHOLE_NUMBER_LIST, false, NULL},
-  {"stats", KIND_STRING, false, NULL},
+  {"ccd", KIND_WHOLE_NUMBER, true, NULL},
+  {"lens", KIND_WHOLE_NUMBER, true, NULL},
+  {"expected", KIND_FINITE_NUMBER, true, NULL},
+  {"peak", KIND_FINITE_NUMBER, true, NULL},
+  {"top", KIND_FINITE_NUMBER, true, NULL},
+  {"crops", KIND_CROP_LIST, false, NULL},
+  {"check", KIND_FINITE_NUMBER, true, NULL},
   END_OF_SHAPE,
 };
 
@@ -91,7 +97,7 @@ static const field FRAME[] = {
   {"n", KIND_FRAME_NUMBER, false, NULL},
   {"decision", KIND_DECISION, false, NULL},
   {"ppi", KIND_FINITE_NUMBER, true, NULL},
-  {"peek", KIND_FOCUS_PEEK, true, NULL},
+  {"focus_probe", KIND_FOCUS_PROBE, true, NULL},
   {"fastest", KIND_BOOL, false, NULL},
   {"hdr", KIND_BOOL, false, NULL},
   {"name", KIND_STRING, false, NULL},
@@ -281,6 +287,24 @@ static bool check_whole_number_list(const qx_json* value,
   return true;
 }
 
+static bool check_crop_list(const qx_json* value, const value_path* at,
+                            ft_text_buffer* why) {
+  if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
+  size_t index = 0;
+  for(const qx_json* crop = value->first; crop != NULL;
+      crop = crop->next, index++) {
+    value_path crop_at = {at, NULL, 0, index};
+    bool is_offset_and_score = crop->type == QX_JSON_ARRAY &&
+                               crop->count == 2 &&
+                               is_js_integer(crop->first) &&
+                               crop->first->next->type == QX_JSON_NUMBER &&
+                               isfinite(crop->first->next->number);
+    if(is_offset_and_score == false)
+      return fail_saying_is_not(why, &crop_at, "[offset, score]");
+  }
+  return true;
+}
+
 static bool check_out_file_list(const qx_json* value, const value_path* at,
                                 ft_text_buffer* why) {
   if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
@@ -371,10 +395,10 @@ static bool check_frames(const qx_json* value, const field* shape,
 static bool check_value(const qx_json* value, const field* rule,
                         const value_path* at, ft_text_buffer* why) {
   static const double TURNS[] = {0, 90, 180, 270};
-  static const double PEEKS[] = {0, 1};
+  static const double PROBES[] = {0, 1};
   static const double SCHEMAS[] = {QX_SCAN_SCHEMA};
   static const char* const DECISIONS[] = {"pending", "confirmed", "skipped"};
-  static const char* const SOURCES[] = {"offset", "check", "sweep", "search"};
+  static const char* const SOURCES[] = {"offset", "probe"};
   if(rule->may_be_null && value->type == QX_JSON_NULL) return true;
   switch(rule->kind) {
     case KIND_WHOLE_NUMBER:
@@ -402,13 +426,12 @@ static bool check_value(const qx_json* value, const field* rule,
       return is_one_of_texts(value, DECISIONS, 3) ||
              fail_saying_is_not(
                why, at, "one of \"pending\", \"confirmed\", \"skipped\"");
-    case KIND_FOCUS_PEEK:
-      return is_one_of_numbers(value, PEEKS, 2) ||
+    case KIND_FOCUS_PROBE:
+      return is_one_of_numbers(value, PROBES, 2) ||
              fail_saying_is_not(why, at, "one of 0, 1");
     case KIND_FOCUS_SOURCE:
-      return is_one_of_texts(value, SOURCES, 4) ||
-             fail_saying_is_not(
-               why, at, "one of \"offset\", \"check\", \"sweep\", \"search\"");
+      return is_one_of_texts(value, SOURCES, 2) ||
+             fail_saying_is_not(why, at, "one of \"offset\", \"probe\"");
     case KIND_SCHEMA:
       return is_one_of_numbers(value, SCHEMAS, 1) ||
              fail_saying_is_not(why, at, "one of 4");
@@ -436,6 +459,8 @@ static bool check_value(const qx_json* value, const field* rule,
       return check_whole_number_list(value, 4, at, why);
     case KIND_WHOLE_NUMBER_LIST:
       return check_whole_number_list(value, 0, at, why);
+    case KIND_CROP_LIST:
+      return check_crop_list(value, at, why);
     case KIND_FRAMES:
       return check_frames(value, rule->object_shape, at, why);
     case KIND_OBJECT:
@@ -586,6 +611,135 @@ static int bring_up_v6_to_v7(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(7));
 }
 
+static const char V7_PROBE_STATS_PREFIX[] = "sharp=";
+
+static int32_t write_crops_of_v7_stats(const void* context,
+                                       ft_text_buffer* buffer, ft_err* error) {
+  (void)error;
+  const qx_json* stats = context;
+  ft_append_text(buffer, "[");
+  if(stats != NULL &&
+     stats->type == QX_JSON_STRING &&
+     strncmp(stats->string, V7_PROBE_STATS_PREFIX,
+             sizeof V7_PROBE_STATS_PREFIX - 1) == 0) {
+    const char* at = stats->string + sizeof V7_PROBE_STATS_PREFIX - 1;
+    bool is_first = true;
+    for(;;) {
+      char* after_offset;
+      char* after_score;
+      double offset = strtod(at, &after_offset);
+      if(after_offset == at || *after_offset != ':') break;
+      double score = strtod(after_offset + 1, &after_score);
+      if(after_score == after_offset + 1 ||
+         isfinite(score) == false ||
+         floor(offset) != offset)
+        break;
+      ft_append_text(buffer, is_first ? "[" : ",[");
+      qx_json_write_js_whole(offset, buffer);
+      ft_append_format(buffer, ",%.17g]", score);
+      is_first = false;
+      if(*after_score != ',') break;
+      at = after_score + 1;
+    }
+  }
+  ft_append_text(buffer, "]");
+  return 0;
+}
+
+static qx_json* new_parsed_or_null(char* owned_text) {
+  if(owned_text == NULL) return NULL;
+  ft_err error;
+  qx_json* value = qx_json_parse(owned_text, strlen(owned_text), &error);
+  free(owned_text);
+  return value;
+}
+
+static int bring_up_v7_focus(qx_json* focus) {
+  static const char* const NEW_KEYS_UNKNOWN_FOR_V7[] = {
+    "ccd", "lens", "expected", "peak", "top", "check"};
+  const qx_json* source = qx_json_get(focus, "source");
+  static const char PROBE_SOURCE_JSON[] = "\"probe\"";
+  ft_err error;
+  bool is_a_v7_probe_source =
+    source != NULL && (qx_json_string_is(source, "check") ||
+                       qx_json_string_is(source, "sweep") ||
+                       qx_json_string_is(source, "search"));
+  if(is_a_v7_probe_source &&
+     qx_json_set(focus, "source",
+                 qx_json_parse(PROBE_SOURCE_JSON, sizeof PROBE_SOURCE_JSON - 1,
+                               &error)) != 0)
+    return -1;
+  qx_json* crops = new_parsed_or_null(qx_write_into_new_text(
+    write_crops_of_v7_stats, qx_json_get(focus, "stats"), NULL));
+  if(qx_json_set(focus, "crops", crops) != 0) return -1;
+  qx_json_remove(focus, "sweep");
+  qx_json_remove(focus, "stats");
+  for(size_t k = 0;
+      k < sizeof NEW_KEYS_UNKNOWN_FOR_V7 / sizeof *NEW_KEYS_UNKNOWN_FOR_V7;
+      k++) {
+    if(qx_json_get(focus, NEW_KEYS_UNKNOWN_FOR_V7[k]) == NULL &&
+       qx_json_set(focus, NEW_KEYS_UNKNOWN_FOR_V7[k], qx_json_new_null()) != 0)
+      return -1;
+  }
+  return 0;
+}
+
+static const char V7_PROBE_JOB_KEY[] = "peek = ";
+static const char V8_PROBE_JOB_KEY[] = "focus_probe = ";
+
+static int32_t write_job_with_v8_probe_key(const void* context,
+                                           ft_text_buffer* buffer,
+                                           ft_err* error) {
+  const qx_json* job = context;
+  size_t longer_per_key = sizeof V8_PROBE_JOB_KEY - sizeof V7_PROBE_JOB_KEY;
+  size_t lines = 1;
+  for(size_t at = 0; at < job->string_length; at++)
+    lines += job->string[at] == '\n';
+  char* text = malloc(job->string_length + lines * longer_per_key + 1);
+  if(text == NULL) return ft_fail(error, "out of memory");
+  size_t length = 0;
+  for(size_t at = 0; at < job->string_length;) {
+    bool is_line_start = at == 0 || job->string[at - 1] == '\n';
+    size_t left = job->string_length - at;
+    if(is_line_start &&
+       left >= sizeof V7_PROBE_JOB_KEY - 1 &&
+       memcmp(job->string + at, V7_PROBE_JOB_KEY,
+              sizeof V7_PROBE_JOB_KEY - 1) == 0) {
+      memcpy(text + length, V8_PROBE_JOB_KEY, sizeof V8_PROBE_JOB_KEY - 1);
+      length += sizeof V8_PROBE_JOB_KEY - 1;
+      at += sizeof V7_PROBE_JOB_KEY - 1;
+      continue;
+    }
+    text[length++] = job->string[at++];
+  }
+  qx_json_write_string_bytes(text, length, buffer);
+  free(text);
+  return 0;
+}
+
+static int bring_up_v7_to_v8(qx_json* record) {
+  const qx_json* job = qx_json_get(record, "job");
+  if(job != NULL &&
+     job->type == QX_JSON_STRING &&
+     qx_json_set(record, "job",
+                 new_parsed_or_null(qx_write_into_new_text(
+                   write_job_with_v8_probe_key, job, NULL))) != 0)
+    return -1;
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    if(qx_json_is_object(frame) == false) continue;
+    const qx_json* probe = qx_json_get(frame, "peek");
+    if(probe != NULL) {
+      if(qx_json_set(frame, "focus_probe", qx_json_new_copy(probe)) != 0)
+        return -1;
+      qx_json_remove(frame, "peek");
+    }
+    qx_json* focus = qx_json_get(frame, "focus");
+    if(qx_json_is_object(focus) && bring_up_v7_focus(focus) != 0) return -1;
+  }
+  return qx_json_set(record, "schema", qx_json_new_number(8));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -671,6 +825,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(rc == 0 && number <= 4) rc = bring_up_v4_to_v5(record);
   if(rc == 0 && number <= 5) rc = bring_up_v5_to_v6(record);
   if(rc == 0 && number <= 6) rc = bring_up_v6_to_v7(record);
+  if(rc == 0 && number <= 7) rc = bring_up_v7_to_v8(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

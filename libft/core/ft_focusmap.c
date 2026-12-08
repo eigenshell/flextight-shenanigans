@@ -899,8 +899,8 @@ bool ft_can_skip_focus_crops(const ft_focusmap* map, const char* holder,
       count++;
     }
   }
-  count = keep_newest(dates, misses, count, FT_FOCUSMAP_SKIP_NEWEST_SEARCHES);
-  if(count < FT_FOCUSMAP_SKIP_MIN_SEARCHES) return false;
+  count = keep_newest(dates, misses, count, FT_FOCUSMAP_SKIP_NEWEST_PROBES);
+  if(count < FT_FOCUSMAP_SKIP_MIN_PROBES) return false;
   uint32_t k = index_of_90th_percentile(count);
   return (double)kth_smallest(misses, count, k) <= dof95_steps / 4;
 }

@@ -20,7 +20,7 @@
 #include "ft_endian.h"
 #include "ft_flatfield.h"
 #include "ft_focus.h"
-#include "ft_focus_search.h"
+#include "ft_focus_probe.h"
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
 #include "ft_geom.h"
@@ -535,10 +535,10 @@ int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
     &error, &edit);
 }
 
-int ftw_plan(ftw* w, const double* px, const int* peek, int n) {
+int ftw_plan(ftw* w, const double* px, const int* probe, int n) {
   ft_err error = {""};
   return status_or_fail(
-    w, qx_frames_plan(&w->frames, &w->lens, px, peek, NULL, NULL, n, &error),
+    w, qx_frames_plan(&w->frames, &w->lens, px, probe, NULL, NULL, n, &error),
     &error);
 }
 
@@ -1633,9 +1633,9 @@ static int share_keys_text(const ft_job* j, int group_or_0, const int* frames,
   return (size_t)length < capacity ? (int)length : -1;
 }
 
-typedef enum focus_source { SOURCE_OFFSET, SOURCE_SEARCH } focus_source;
+typedef enum focus_source { SOURCE_OFFSET, SOURCE_PROBE } focus_source;
 
-static const char* SOURCES[] = {"offset", "search"};
+static const char* SOURCES[] = {"offset", "probe"};
 
 static const ft_job_frame* find_group_hdr_frame_or_null(const ft_job* j,
                                                         int g) {
@@ -1648,6 +1648,15 @@ static const ft_job_frame* find_group_hdr_frame_or_null(const ft_job* j,
 
 static bool has_a_bin(const ft_crop_request* q) {
   return q->bin_or_0_fastest >= 1;
+}
+
+static int out_optics_at(ftw* w, double scale, int64_t offset_steps) {
+  int64_t ccd, lens;
+  if(ft_find_focused_optics_positions(&w->lens, scale, offset_steps, &ccd,
+                                      &lens) != 0)
+    return outf(w, ",\"ccd\":null,\"lens\":null");
+  return outf(w, ",\"ccd\":%lld,\"lens\":%lld", (long long)ccd,
+              (long long)lens);
 }
 
 static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
@@ -1711,7 +1720,7 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   qx_focus_group_verdict judged =
     qx_focus_judge_group(&w->focus, &w->lens, &strip_view, j, g, &q, ppi);
   const qx_focus_window_verdict* focus = &judged.window;
-  const qx_focus_search_start* search = &judged.search;
+  const qx_focus_probe_start* probe = &judged.probe;
 
   rc = outf(w, "%s{", first ? "" : ",");
   rc = rc ? rc : outf(w, "\"task\":{\"strip\":");
@@ -1723,11 +1732,11 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
                  "\"ppi\":%ld,\"bin\":%d},",
                  (long)window[0], (long)window[1], (long)window[2],
                  (long)window[3], ppi, q.bin_or_0_fastest);
-  if(judged.is_sweep) {
+  if(judged.is_probe) {
     rc = rc ? rc : outf(w, "\"focus\":{\"sweep\":[");
-    for(i = 0; i < search->crop_count && rc == 0; i++) {
+    for(i = 0; i < probe->crop_count && rc == 0; i++) {
       rc = outf(w, "%s%lld", i ? "," : "",
-                (long long)search->crop_offsets_steps[i]);
+                (long long)probe->crop_offsets_steps[i]);
     }
     rc = rc ? rc
             : outf(w,
@@ -1762,23 +1771,21 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
                  ",\"scale\":%g,\"step\":%ld,\"n\":%d,\"source\":\"%s\","
                  "\"bucket\":%ld,\"scan\":%lld,\"base\":%lld,"
                  "\"base_source\":%d,\"skipped\":%d",
-                 judged.scale, (long)judged.step, (int)search->crop_count,
-                 SOURCES[judged.is_sweep ? SOURCE_SEARCH : SOURCE_OFFSET],
+                 judged.scale, (long)judged.step, (int)probe->crop_count,
+                 SOURCES[judged.is_probe ? SOURCE_PROBE : SOURCE_OFFSET],
                  (long)judged.bucket, (long long)focus->offset_steps,
                  (long long)focus->base_steps, (int)focus->base_source,
                  judged.is_skipped);
+  rc = rc ? rc : out_optics_at(w, judged.scale, focus->offset_steps);
   if(focus->has_band) {
     rc = rc ? rc
             : outf(w, ",\"frame\":%d,\"band\":%.3f", (int)focus->frame,
                    focus->band_mm);
   }
-  if(judged.is_sweep) {
+  if(judged.is_probe) {
     rc = rc ? rc
-            : outf(w,
-                   ",\"width\":%.3f,\"reference\":%.6f,\"typical\":%.6f,"
-                   "\"lean\":%d",
-                   search->width, search->reference, search->typical,
-                   (int)focus->lean);
+            : outf(w, ",\"width\":%.3f,\"reference\":%.6f,\"lean\":%d",
+                   probe->width, probe->reference, (int)focus->lean);
   }
   return rc ? rc : outf(w, "}");
 }
@@ -1835,7 +1842,7 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
                          f->share_group_or_0, &q, qx_get_window_ppi(&q));
   qx_frame_estimate estimate =
     qx_estimate_frame(&strip_view, &w->measured_dmax, &w->lens, f, &q,
-                      judged.is_sweep ? (uint32_t)judged.search.crop_count : 0);
+                      judged.is_probe ? (uint32_t)judged.probe.crop_count : 0);
   int rc = estimate.is_seconds_known
              ? outf(w, "{\"seconds\":%.3f", estimate.seconds)
              : outf(w, "{\"seconds\":null");
@@ -1863,14 +1870,14 @@ int ftw_share_keys(ftw* w, const int* frames, int n, double px) {
   return outf(w, "%s", keys);
 }
 
-int ftw_sweep_reset(ftw* w) {
-  qx_focus_sweep_reset(&w->focus);
+int ftw_probe_reset(ftw* w) {
+  qx_focus_probe_reset(&w->focus);
   return 0;
 }
 
-int ftw_sweep_point(ftw* w, double offset, double sharpness) {
+int ftw_probe_point(ftw* w, double offset, double sharpness) {
   ft_err error = {""};
-  if(qx_focus_sweep_add_point(&w->focus, offset, sharpness, &error) != 0)
+  if(qx_focus_probe_add_crop(&w->focus, offset, sharpness, &error) != 0)
     return fail_e(w, &error);
   return status_or_fail(w, qx_focus_reply_sharpness(&w->out, sharpness, &error),
                         &error);
@@ -1884,7 +1891,7 @@ static qx_focus_raw_scan raw_scan_of(const unsigned short* raw, size_t raw_n,
   return scan;
 }
 
-int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
+int ftw_probe_add(ftw* w, double offset, const unsigned short* raw,
                   size_t raw_n, const unsigned short* cal, size_t cal_n,
                   const char* faul, size_t faul_n, const char* meta,
                   size_t meta_n) {
@@ -1894,32 +1901,19 @@ int ftw_sweep_add(ftw* w, double offset, const unsigned short* raw,
   double sharpness;
   if(qx_focus_measure_whole_width_sharpness(&scan, &sharpness, &error) != 0)
     return fail_e(w, &error);
-  return ftw_sweep_point(w, offset, sharpness);
+  return ftw_probe_point(w, offset, sharpness);
 }
 
-int ftw_search_decide(ftw* w, double ppi, int bin, double centre, double width,
-                      double reference, double typical, int lean) {
-  qx_focus_search_question question = {ppi,       bin,     centre, width,
-                                       reference, typical, lean};
-  qx_focus_search_verdict verdict;
+int ftw_probe_judge(ftw* w, double ppi, int bin, double centre, double width,
+                    double reference, int lean) {
+  qx_focus_probe_question question = {ppi, bin, centre, width, reference, lean};
+  qx_focus_probe_verdict verdict;
   ft_err error = {""};
-  if(qx_focus_decide_search(&w->focus, &w->lens, &question, &verdict, &error) !=
+  if(qx_focus_judge_probe(&w->focus, &w->lens, &question, &verdict, &error) !=
      0)
     return fail_e(w, &error);
   return status_or_fail(
-    w, qx_focus_reply_search_verdict(&w->out, &verdict, &error), &error);
-}
-
-int ftw_search_after(ftw* w, double ppi, int bin, double window_offset,
-                     double window_score) {
-  qx_focus_after_question question = {ppi, bin, window_offset, window_score};
-  qx_focus_after_verdict verdict;
-  ft_err error = {""};
-  if(qx_focus_check_after_scan(&w->focus, &w->lens, &question, &verdict,
-                               &error) != 0)
-    return fail_e(w, &error);
-  return status_or_fail(
-    w, qx_focus_reply_after_verdict(&w->out, &verdict, &error), &error);
+    w, qx_focus_reply_probe_verdict(&w->out, &verdict, &error), &error);
 }
 
 int ftw_focus_strip_load(ftw* w, const char* text, size_t n) {
@@ -2112,12 +2106,12 @@ int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
   return out_take_owned_text(w, qx_job_text_changed(was, was_n, now, now_n));
 }
 
-int ftw_job_with_peeks(ftw* w, const char* text, size_t n, const int* peeks,
-                       int count, int default_peek) {
+int ftw_job_with_probes(ftw* w, const char* text, size_t n, const int* probes,
+                        int count, int default_probe) {
   size_t pairs = count_or_zero(count);
   return out_take_owned_text(
-    w, qx_job_text_with_peeks(text, n, (const int32_t*)peeks, pairs,
-                              default_peek));
+    w, qx_job_text_with_probes(text, n, (const int32_t*)probes, pairs,
+                               default_probe));
 }
 
 int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part) {
@@ -2382,7 +2376,7 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
       w,
       qx_frames_plan(
         &w->frames, &w->lens, sizes.share_long_side_px_or_0_unplanned,
-        sizes.count ? (const int*)sizes.focus_peek_before_window : NULL,
+        sizes.count ? (const int*)sizes.focus_probe_before_window : NULL,
         sizes.count ? sizes.speed_over_dmax : NULL,
         sizes.count ? sizes.wants_hdr : NULL, (int32_t)sizes.count, &error),
       &error);
@@ -2406,75 +2400,52 @@ int ftw_plan_task(ftw* w, const char* text, size_t n) {
   return plan_out(w, qx_plan_task(text, n, &error), &error);
 }
 
-int ftw_search_band(ftw* w, double ppi, double bin, double window_x,
-                    double window_y, double crop_x, double crop_y,
-                    double crop_w, double crop_h) {
+int ftw_probe_band(ftw* w, double ppi, double bin, double window_x,
+                   double window_y, double crop_x, double crop_y, double crop_w,
+                   double crop_h) {
   const double numbers[8] = {ppi,    bin,    window_x, window_y,
                              crop_x, crop_y, crop_w,   crop_h};
   ft_err error;
   return plan_out(w, qx_plan_band(numbers, &error), &error);
 }
 
-static int replay_crops_keeping_first_refusal(ftw* w, const char* text,
-                                              size_t n, double* best_out) {
+int ftw_probe_replay(ftw* w, const char* text, size_t n) {
   qx_plan_sharp sharp;
   ft_err error;
   char said[sizeof w->err];
   int rc = 0;
   if(qx_plan_sharp_read(text, n, &sharp, &error) != 0) return fail_e(w, &error);
-  ftw_sweep_reset(w);
+  ftw_probe_reset(w);
   for(size_t k = 0; k < sharp.count; k++) {
-    if(ftw_sweep_point(w, sharp.offsets[k], sharp.scores[k]) != 0 && rc == 0) {
+    if(ftw_probe_point(w, sharp.offsets[k], sharp.scores[k]) != 0 && rc == 0) {
       memcpy(said, w->err, sizeof said);
       rc = -1;
     }
   }
   if(rc != 0) memcpy(w->err, said, sizeof said);
-  *best_out = sharp.best;
   qx_plan_sharp_free(&sharp);
   return rc;
 }
 
-int ftw_sweep_replay(ftw* w, const char* text, size_t n) {
-  double best;
-  return replay_crops_keeping_first_refusal(w, text, n, &best);
-}
-
-int ftw_search_check(ftw* w, double ppi, double bin, double score,
-                     const char* sharp, size_t sharp_n, const char* found,
-                     size_t found_n, const char* what, size_t what_n) {
-  static const char NONE[] = "{\"none\":1}";
-  const char* after = NONE;
-  size_t after_n = sizeof NONE - 1;
-  double best;
+int ftw_probe_check(ftw* w, double band_score, const char* found,
+                    size_t found_n) {
   ft_err error;
-  (void)what_n;
-  if(replay_crops_keeping_first_refusal(w, sharp, sharp_n, &best) != 0)
-    return -1;
-  if(!isnan(score)) {
-    if(ftw_search_after(w, ppi, qx_plan_js_to_int32(bin),
-                        qx_plan_found_offset(found, found_n), score) != 0)
-      return -1;
-    after = (const char*)w->out.bytes;
-    after_n = w->out.length;
-  }
-  return plan_out(w,
-                  qx_plan_after(after, after_n, score, best, found, found_n,
-                                what ? what : "", &error),
+  return plan_out(w, qx_plan_probe_check(band_score, found, found_n, &error),
                   &error);
 }
 
-int ftw_search_answer(ftw* w, double ppi, double bin, double centre,
-                      double width, double reference, double typical, int lean,
-                      double dof, const char* what, size_t what_n) {
+int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
+                     double width, double reference, int lean, double dof,
+                     const char* what, size_t what_n) {
   ft_err error;
   (void)what_n;
-  if(ftw_search_decide(w, ppi, qx_plan_js_to_int32(bin), centre, width,
-                       reference, typical, lean) != 0)
+  if(ftw_probe_judge(w, ppi, qx_plan_js_to_int32(bin), centre, width, reference,
+                     lean) != 0)
     return -1;
+  qx_plan_probe_asked asked = {dof, ppi, bin, centre, &w->lens};
   return plan_out(w,
-                  qx_plan_answer((const char*)w->out.bytes, w->out.length, dof,
-                                 ppi, bin, what ? what : "", &error),
+                  qx_plan_answer((const char*)w->out.bytes, w->out.length,
+                                 &asked, what ? what : "", &error),
                   &error);
 }
 

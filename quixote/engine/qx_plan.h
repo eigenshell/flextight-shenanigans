@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_focus.h"
 
 int32_t qx_plan_js_to_int32(double number);
 
@@ -14,7 +15,7 @@ double qx_plan_js_math_round(double number);
 
 typedef struct qx_plan_sizes {
   double* share_long_side_px_or_0_unplanned;
-  int32_t* focus_peek_before_window;
+  int32_t* focus_probe_before_window;
   int32_t* speed_over_dmax;
   int32_t* wants_hdr;
   size_t count;
@@ -37,23 +38,26 @@ typedef struct qx_plan_sharp {
   double* offsets;
   double* scores;
   size_t count;
-  double best;
 } qx_plan_sharp;
 
 int qx_plan_sharp_read(const char* text, size_t length, qx_plan_sharp* sharp,
                        ft_err* error);
 void qx_plan_sharp_free(qx_plan_sharp* sharp);
 
-double qx_plan_found_offset(const char* found_json, size_t length);
+char* qx_plan_probe_check(double band_score, const char* found_json,
+                          size_t found_length, ft_err* error);
 
-char* qx_plan_after(const char* after_json, size_t after_length,
-                    double band_score, double best_crop_score,
-                    const char* found_json, size_t found_length,
-                    const char* frames_said, ft_err* error);
+typedef struct qx_plan_probe_asked {
+  double depth_of_field_steps;
+  double ppi;
+  double bin;
+  double centre_steps;
+  const ft_lens* lens;
+} qx_plan_probe_asked;
 
 char* qx_plan_answer(const char* decide_json, size_t length,
-                     double depth_of_field_steps, double ppi, double bin,
-                     const char* frames_said, ft_err* error);
+                     const qx_plan_probe_asked* asked, const char* frames_said,
+                     ft_err* error);
 
 char* qx_plan_frame_names(double frame);
 

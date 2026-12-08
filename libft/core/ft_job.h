@@ -28,7 +28,7 @@ typedef struct ft_job_frame {
   int64_t measured_focus_offset_steps;
   int32_t share_group_or_0;
   double share_long_side_pixels_or_0;
-  bool has_focus_peek_before_window;
+  bool has_focus_probe_before_window;
   bool prefers_speed_over_dmax;
   bool wants_hdr;
 } ft_job_frame;

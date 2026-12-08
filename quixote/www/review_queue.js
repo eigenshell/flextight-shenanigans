@@ -34,7 +34,7 @@ const jobOf = (n) =>
   );
 const pvOpen = () =>
   [...stripTasksById.values()].find((j) => j.kind === "preview" && !j.closed);
-const sweeping = () =>
+const probing = () =>
   [...stripTasksById.values()].some(
     (j) => !j.closed && j.body && j.body.focus.sweep && !j.answered,
   );

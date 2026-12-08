@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_focus.h"
+#include "ft_focus_probe.h"
 #include "ft_text.h"
 #include "qx_json.h"
 #include "qx_text.h"
@@ -161,13 +163,13 @@ int qx_plan_sizes_read(const char* text, size_t length,
   size_t count = job_frame_count;
   sizes->share_long_side_px_or_0_unplanned = malloc(
     (count ? count : 1) * sizeof *sizes->share_long_side_px_or_0_unplanned);
-  sizes->focus_peek_before_window =
-    malloc((count ? count : 1) * sizeof *sizes->focus_peek_before_window);
+  sizes->focus_probe_before_window =
+    malloc((count ? count : 1) * sizeof *sizes->focus_probe_before_window);
   sizes->speed_over_dmax =
     malloc((count ? count : 1) * sizeof *sizes->speed_over_dmax);
   sizes->wants_hdr = malloc((count ? count : 1) * sizeof *sizes->wants_hdr);
   if(sizes->share_long_side_px_or_0_unplanned == NULL ||
-     sizes->focus_peek_before_window == NULL ||
+     sizes->focus_probe_before_window == NULL ||
      sizes->speed_over_dmax == NULL ||
      sizes->wants_hdr == NULL) {
     qx_json_free(spec);
@@ -197,12 +199,13 @@ int qx_plan_sizes_read(const char* text, size_t length,
         px = number_as_passed_to_wasm(key->next);
       if(is_same) break;
     }
-    const qx_json* peek = member_named_by_number(qx_json_get(spec, "peek"), n);
-    if(peek == NULL || peek->type == QX_JSON_NULL)
-      peek = qx_json_get(spec, "peek_on");
+    const qx_json* probe =
+      member_named_by_number(qx_json_get(spec, "focus_probe"), n);
+    if(probe == NULL || probe->type == QX_JSON_NULL)
+      probe = qx_json_get(spec, "focus_probe_on");
     sizes->share_long_side_px_or_0_unplanned[sizes->count] = px;
-    sizes->focus_peek_before_window[sizes->count] =
-      qx_plan_js_to_int32(number_as_passed_to_wasm(peek));
+    sizes->focus_probe_before_window[sizes->count] =
+      qx_plan_js_to_int32(number_as_passed_to_wasm(probe));
     sizes->speed_over_dmax[sizes->count] =
       js_truthy(member_named_by_number(qx_json_get(spec, "fastest"), n));
     sizes->wants_hdr[sizes->count] =
@@ -217,7 +220,7 @@ int qx_plan_sizes_read(const char* text, size_t length,
 
 void qx_plan_sizes_free(qx_plan_sizes* sizes) {
   free(sizes->share_long_side_px_or_0_unplanned);
-  free(sizes->focus_peek_before_window);
+  free(sizes->focus_probe_before_window);
   free(sizes->speed_over_dmax);
   free(sizes->wants_hdr);
   *sizes = (qx_plan_sizes){NULL, NULL, NULL, NULL, 0, false};
@@ -325,13 +328,26 @@ typedef struct record_field {
   const char* json_if_falsy_or_null_to_copy_as_is;
 } record_field;
 
-static const record_field RECORD_FIELDS[] = {
-  {"keys", "keys", NULL},          {"src", "source", NULL},
-  {"bucket", "bucket", NULL},      {"scan", "scan", NULL},
-  {"step", "step", NULL},          {"width", "width", "0"},
-  {"reference", "reference", "0"}, {"typical", "typical", "0"},
-  {"lean", "lean", "1"},           {"frame", "frame", "0"},
-  {"band", "band", NULL},          {"dof", NULL, "0"}};
+static const record_field RECORD_FIELDS[] = {{"keys", "keys", NULL},
+                                             {"src", "source", NULL},
+                                             {"bucket", "bucket", NULL},
+                                             {"scan", "scan", NULL},
+                                             {"step", "step", NULL},
+                                             {"width", "width", "0"},
+                                             {"reference", "reference", "0"},
+                                             {"lean", "lean", "1"},
+                                             {"frame", "frame", "0"},
+                                             {"band", "band", NULL},
+                                             {"dof", NULL, "0"}};
+
+static void write_json_or_null(const qx_json* value_or_null,
+                               ft_text_buffer* buffer) {
+  if(value_or_null == NULL) {
+    ft_append_text(buffer, "null");
+  } else {
+    qx_json_write(value_or_null, buffer);
+  }
+}
 
 static int32_t write_task(const void* context, ft_text_buffer* buffer,
                           ft_err* error) {
@@ -371,13 +387,7 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
     char said[256];
     ft_text_buffer say = {said, sizeof said, 0};
     write_frames_said(p->frames, &say);
-    ft_append_text(&say, " \xc2\xb7 focus ");
-    if(scan && scan->type == QX_JSON_NUMBER && scan->number > 0)
-      ft_append_text(&say, "+");
-    write_as_js_text(scan, &say, false);
-    ft_append_text(&say,
-                   " from history (the peek is not needed at this "
-                   "resolution)");
+    ft_append_text(&say, ": using focus map.");
     qx_json_write_string(said, buffer);
   } else {
     ft_append_text(buffer, "\"\"");
@@ -395,7 +405,15 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
       number_as_passed_to_wasm(qx_json_get(window, "ppi")) *
         number_as_passed_to_wasm(qx_json_get(window, "bin")),
       buffer);
-    ft_append_text(buffer, ",\"source\":\"offset\"}");
+    ft_append_text(buffer, ",\"source\":\"offset\",\"ccd\":");
+    write_json_or_null(qx_json_get(t, "ccd"), buffer);
+    ft_append_text(buffer, ",\"lens\":");
+    write_json_or_null(qx_json_get(t, "lens"), buffer);
+    ft_append_text(buffer, ",\"expected\":");
+    write_json_or_null(scan, buffer);
+    ft_append_text(buffer,
+                   ",\"peak\":null,\"top\":null,\"crops\":[],"
+                   "\"check\":null}");
   } else {
     ft_append_text(buffer, "null");
   }
@@ -506,19 +524,19 @@ char* qx_plan_band(const double ppi_bin_window_xy_um_crop_xywh_um[8],
 
 int qx_plan_sharp_read(const char* text, size_t length, qx_plan_sharp* sharp,
                        ft_err* error) {
-  *sharp = (qx_plan_sharp){NULL, NULL, 0, -INFINITY};
+  *sharp = (qx_plan_sharp){NULL, NULL, 0};
   qx_json* list = parse(text, length, error);
   if(list == NULL) return -1;
   size_t count = list->type == QX_JSON_ARRAY ? list->count : 0;
   sharp->offsets = malloc((count ? count : 1) * sizeof *sharp->offsets);
   sharp->scores = malloc((count ? count : 1) * sizeof *sharp->scores);
   int rc = 0;
-  if(list->type != QX_JSON_ARRAY) rc = ft_fail(error, "sweep: no crops");
+  if(list->type != QX_JSON_ARRAY) rc = ft_fail(error, "focus probe: no crops");
   if(rc == 0 && (sharp->offsets == NULL || sharp->scores == NULL))
     rc = ft_fail(error, "out of memory");
   for(const qx_json* m = list->first; m != NULL && rc == 0; m = m->next) {
     if(m->type != QX_JSON_ARRAY) {
-      rc = ft_fail(error, "sweep: a crop is no [offset, score]");
+      rc = ft_fail(error, "focus probe: a crop is no [offset, score]");
       break;
     }
     const qx_json* offset = m->first;
@@ -527,8 +545,6 @@ int qx_plan_sharp_read(const char* text, size_t length, qx_plan_sharp* sharp,
     sharp->scores[sharp->count] = score == NULL || score->type == QX_JSON_NULL
                                     ? NAN
                                     : number_as_passed_to_wasm(score);
-    double best = js_truthy(score) ? number_as_passed_to_wasm(score) : 0;
-    if(best > sharp->best || isnan(best)) sharp->best = best;
     sharp->count++;
   }
   qx_json_free(list);
@@ -539,98 +555,60 @@ int qx_plan_sharp_read(const char* text, size_t length, qx_plan_sharp* sharp,
 void qx_plan_sharp_free(qx_plan_sharp* sharp) {
   free(sharp->offsets);
   free(sharp->scores);
-  *sharp = (qx_plan_sharp){NULL, NULL, 0, -INFINITY};
+  *sharp = (qx_plan_sharp){NULL, NULL, 0};
 }
 
-double qx_plan_found_offset(const char* found_json, size_t length) {
-  qx_json* value = found_json ? qx_json_parse(found_json, length, NULL) : NULL;
-  double peak = number_as_passed_to_wasm(qx_json_get(value, "peak"));
-  qx_json_free(value);
-  return qx_plan_js_math_round(peak);
+static double number_named_or_nan(const qx_json* object, const char* key) {
+  const qx_json* value = qx_json_get(object, key);
+  return value != NULL && value->type == QX_JSON_NUMBER ? value->number : NAN;
 }
 
-typedef struct after_parts {
-  const qx_json* after_check;
-  const qx_json* found_search;
-  const char* frames_said;
-  double band_score, best_crop_score;
-} after_parts;
-
-static int32_t write_after(const void* context, ft_text_buffer* buffer,
+static int32_t write_check(const void* context, ft_text_buffer* buffer,
                            ft_err* error) {
   (void)error;
-  const after_parts* p = context;
-  const qx_json* a = p->after_check;
-  double off = number_as_passed_to_wasm(qx_json_get(a, "off"));
-  double dof = number_as_passed_to_wasm(qx_json_get(a, "dof"));
-  bool is_trusted = js_truthy(qx_json_get(a, "none")) == false &&
-                    off <= 2 * dof &&
-                    p->band_score >= p->best_crop_score / 2 &&
-                    p->band_score <= p->best_crop_score * 2;
-  bool is_soft = js_truthy(qx_json_get(a, "soft"));
-  ft_append_text(buffer, "{\"say\":");
-  if(is_trusted && is_soft) {
-    char said[256];
-    ft_text_buffer say = {said, sizeof said, 0};
-    ft_append_text(&say, p->frames_said);
-    ft_append_text(&say, ": its focus was off by ");
-    write_as_js_string_of_number(off, &say);
-    ft_append_text(&say, " steps (more than DOF95/2 = ");
-    write_as_js_string_of_number(qx_plan_js_math_round(dof / 2), &say);
-    ft_append_text(&say, "): soft, rescan it");
-    qx_json_write_string(said, buffer);
+  const double* check = context;
+  ft_append_text(buffer, "{\"check\":");
+  if(isfinite(*check)) {
+    write_round_trip_number(*check, buffer);
   } else {
-    ft_append_text(buffer, "\"\"");
+    ft_append_text(buffer, "null");
   }
-  if(is_trusted == false) {
-    write_member_unless_undefined("peak", qx_json_get(p->found_search, "peak"),
-                                  buffer);
-    write_member_unless_undefined("top", qx_json_get(p->found_search, "top"),
-                                  buffer);
-    write_member_unless_undefined(
-      "width", qx_json_get(p->found_search, "width"), buffer);
-  } else {
-    write_member_unless_undefined("peak", qx_json_get(a, "peak"), buffer);
-    write_key("top", false, buffer);
-    if(is_soft && qx_json_get(a, "top") != NULL) {
-      qx_json_write(qx_json_get(a, "top"), buffer);
-    } else if(is_soft) {
-      ft_append_text(buffer, "null");
-    } else {
-      write_round_trip_number(p->band_score, buffer);
-    }
-    const qx_json* width = qx_json_get(a, "width");
-    write_member_unless_undefined(
-      "width", js_truthy(width) ? width : qx_json_get(p->found_search, "width"),
-      buffer);
-  }
-  write_member_unless_undefined("crops", qx_json_get(p->found_search, "crops"),
-                                buffer);
   ft_append_text(buffer, "}");
   return 0;
 }
 
-char* qx_plan_after(const char* after_json, size_t after_length,
-                    double band_score, double best_crop_score,
-                    const char* found_json, size_t found_length,
-                    const char* frames_said, ft_err* error) {
-  qx_json* a = parse(after_json, after_length, error);
-  qx_json* f = a ? parse(found_json, found_length, error) : NULL;
-  char* text = NULL;
-  if(f != NULL) {
-    after_parts p = {a, f, frames_said, band_score, best_crop_score};
-    text = qx_write_into_new_text(write_after, &p, error);
-  }
-  qx_json_free(a);
-  qx_json_free(f);
-  return text;
+char* qx_plan_probe_check(double band_score, const char* found_json,
+                          size_t found_length, ft_err* error) {
+  qx_json* found = parse(found_json, found_length, error);
+  if(found == NULL) return NULL;
+  double peak = number_named_or_nan(found, "peak");
+  double scanned_at = qx_plan_js_math_round(peak);
+  double at_scan =
+    ft_get_probe_curve_score(peak, number_named_or_nan(found, "top"),
+                             number_named_or_nan(found, "k"), scanned_at);
+  double check = band_score > 0 && at_scan > 0 ? band_score / at_scan : NAN;
+  qx_json_free(found);
+  return qx_write_into_new_text(write_check, &check, error);
 }
 
 typedef struct answer_parts {
   const qx_json* decide;
   const char* frames_said;
-  double depth_of_field_steps, ppi, bin;
+  const qx_plan_probe_asked* asked;
 } answer_parts;
+
+static void write_optics_at(const answer_parts* p, double offset,
+                            ft_text_buffer* buffer) {
+  int64_t ccd, lens;
+  if(ft_find_focused_optics_positions(p->asked->lens,
+                                      p->asked->ppi * p->asked->bin,
+                                      (int64_t)offset, &ccd, &lens) != 0) {
+    ft_append_text(buffer, ",\"ccd\":null,\"lens\":null");
+    return;
+  }
+  ft_append_format(buffer, ",\"ccd\":%lld,\"lens\":%lld", (long long)ccd,
+                   (long long)lens);
+}
 
 static int32_t write_answer(const void* context, ft_text_buffer* buffer,
                             ft_err* error) {
@@ -652,24 +630,12 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
   }
   ft_append_text(&say, p->frames_said);
   if(peak != NULL && peak->type != QX_JSON_NULL) {
+    double depth_of_field_steps = p->asked->depth_of_field_steps;
     double offset = qx_plan_js_math_round(number_as_passed_to_wasm(peak));
-    double half =
-      p->depth_of_field_steps != 0 && !isnan(p->depth_of_field_steps)
-        ? qx_plan_js_math_round(p->depth_of_field_steps / 2)
-        : 0;
-    const qx_json* crops = qx_json_get(d, "crops");
-    ft_append_text(&say, " \xc2\xb7 focus ");
-    if(offset > 0) ft_append_text(&say, "+");
-    write_as_js_string_of_number(offset, &say);
-    ft_append_text(&say, " (");
-    write_as_js_text(crops, &say, false);
-    ft_append_text(&say,
-                   number_as_passed_to_wasm(crops) > 1 ? " crops)" : " crop)");
-    if(half != 0) {
-      ft_append_text(&say, " \xc2\xb7 DOF \xc2\xb1");
-      write_as_js_string_of_number(half, &say);
-      ft_append_text(&say, " steps");
-    }
+    double half = depth_of_field_steps != 0 && !isnan(depth_of_field_steps)
+                    ? qx_plan_js_math_round(depth_of_field_steps / 2)
+                    : 0;
+    ft_append_text(&say, ": focus found.");
     ft_append_text(buffer, ",\"offset\":");
     write_round_trip_number(offset, buffer);
     ft_append_text(buffer, ",\"half\":");
@@ -677,12 +643,20 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
     ft_append_text(buffer, ",\"focus\":{\"offset\":");
     write_round_trip_number(offset, buffer);
     ft_append_text(buffer, ",\"scale\":");
-    write_round_trip_number(p->ppi * p->bin, buffer);
-    ft_append_text(buffer, ",\"source\":\"search\"}");
+    write_round_trip_number(p->asked->ppi * p->asked->bin, buffer);
+    ft_append_text(buffer, ",\"source\":\"probe\"");
+    write_optics_at(p, offset, buffer);
+    ft_append_text(buffer, ",\"expected\":");
+    write_round_trip_number(p->asked->centre_steps, buffer);
+    ft_append_text(buffer, ",\"peak\":");
+    qx_json_write(peak, buffer);
+    ft_append_text(buffer, ",\"top\":");
+    write_json_or_null(qx_json_get(d, "top"), buffer);
+    ft_append_text(buffer, ",\"check\":null}");
   } else {
-    ft_append_text(&say, ": no focus peak (");
+    ft_append_text(&say, ": ");
     write_as_js_text(qx_json_get(d, "none"), &say, false);
-    ft_append_text(&say, "): not scanned; Confirm sends them again");
+    ft_append_text(&say, " Not scanned; Confirm sends them again.");
   }
   ft_append_text(buffer, ",\"say\":");
   qx_json_write_string(said, buffer);
@@ -691,15 +665,15 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
 }
 
 char* qx_plan_answer(const char* decide_json, size_t length,
-                     double depth_of_field_steps, double ppi, double bin,
-                     const char* frames_said, ft_err* error) {
+                     const qx_plan_probe_asked* asked, const char* frames_said,
+                     ft_err* error) {
   qx_json* d = parse(decide_json, length, error);
   if(d == NULL) return NULL;
   char* text = NULL;
   if(qx_json_is_object(d) == false) {
-    ft_fail(error, "answer: the search's result is no object");
+    ft_fail(error, "answer: the focus probe's result is no object");
   } else {
-    answer_parts p = {d, frames_said, depth_of_field_steps, ppi, bin};
+    answer_parts p = {d, frames_said, asked};
     text = qx_write_into_new_text(write_answer, &p, error);
   }
   qx_json_free(d);

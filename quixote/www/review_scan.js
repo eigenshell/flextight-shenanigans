@@ -44,7 +44,7 @@ function scanSync() {
       n: f.n,
       decision: dec[f.n],
       ppi: ppiOf(f.n),
-      peek: peekOf(f.n),
+      focus_probe: probeOf(f.n),
       fastest: fastestOf(f.n),
       hdr: hdrOf(f.n),
       dust: dustOf(f.n),
@@ -130,7 +130,7 @@ async function edits() {
   if (!r || s !== cur || openScan !== sc) return;
   dec = r.dec;
   framePpiOverride = r.ppi;
-  framePeekOverride = r.peek;
+  frameProbeOverride = r.focus_probe;
   frameFastestOverride = r.fastest;
   frameHdrOverride = r.hdr;
   dusts = r.dust;

@@ -206,8 +206,8 @@ const ops = {
     withPut([calBytes, metaText, takenDate], (...a) => (ok(X.ftw_dmax_measure(w, ...a)), text())),
   job: t => load(X.ftw_job_load)(t),
   planLoad: t => load(X.ftw_plan_load)(t),
-  plan: (previewPxPerFrame, peekPerFrame) => withF64(previewPxPerFrame, (p, n) => {
-    const windows = withInts(peekPerFrame, (pk) => ok(X.ftw_plan(w, p, pk, n)));
+  plan: (previewPxPerFrame, probePerFrame) => withF64(previewPxPerFrame, (p, n) => {
+    const windows = withInts(probePerFrame, (pk) => ok(X.ftw_plan(w, p, pk, n)));
     ok(X.ftw_job_text(w));
     return { windows, text: text() };
   }),
@@ -275,8 +275,8 @@ const ops = {
   tasks: (strip) =>
     withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text()))),
   shareKeys: (frames, sharePx) => withInts(frames, (p, n) => (ok(X.ftw_share_keys(w, p, n, sharePx)), text())),
-  sweepAdd: (offset, raw, cal, meta, faul) =>
-    withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_sweep_add(w, offset, ...a)), JSON.parse(text()))),
+  probeAdd: (offset, raw, cal, meta, faul) =>
+    withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_probe_add(w, offset, ...a)), JSON.parse(text()))),
   focusmapUse: (holder) =>
     withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
   focusmapPeak: (bucket, offset, crops, miss, width, top, date) =>
@@ -417,8 +417,8 @@ const ops = {
   jobIsStructural: t => withPut([t], (...a) => X.ftw_job_is_structural(w, ...a) === 1),
   jobChanged: (was, now) =>
     withPut([was, now], (...a) => (ok(X.ftw_job_changed(w, ...a)), JSON.parse(text()))),
-  jobWithPeeks: (jobText, framePeekPairs, peekDefault) => withPut([jobText], (p, n) => withInts(framePeekPairs, (q, k) =>
-    (ok(X.ftw_job_with_peeks(w, p, n, q, k >> 1, peekDefault)), text()))),
+  jobWithProbes: (jobText, frameProbePairs, probeDefault) => withPut([jobText], (p, n) => withInts(frameProbePairs, (q, k) =>
+    (ok(X.ftw_job_with_probes(w, p, n, q, k >> 1, probeDefault)), text()))),
   libraryState: t => withPut([t], (...a) => (ok(X.ftw_library_state(w, ...a)), JSON.parse(text()))),
   libraryNew: () => (ok(X.ftw_library_new(w)), text()),
   keymaps: () => (ok(X.ftw_keymaps(w)), JSON.parse(text())),
@@ -475,13 +475,13 @@ const ops = {
   }),
   planDofs: (meta) => withPut([meta || null], (...a) => (ok(X.ftw_plan_dofs(w, ...a)), JSON.parse(text()))),
   planTask: (spec) => withPut([JSON.stringify(spec)], (...a) => (ok(X.ftw_plan_task(w, ...a)), JSON.parse(text()))),
-  searchBand: (...n) => (ok(X.ftw_search_band(w, ...n)), JSON.parse(text())),
-  sweepReplay: (sharp) => withPut([JSON.stringify(sharp)], (...a) => (ok(X.ftw_sweep_replay(w, ...a)), null)),
-  searchCheck: (ppi, bin, score, sharp, found, what) =>
-    withPut([JSON.stringify(sharp), JSON.stringify(found), what], (...a) =>
-      (ok(X.ftw_search_check(w, ppi, bin, score == null ? NaN : score, ...a)), JSON.parse(text()))),
-  searchAnswer: (ppi, bin, centre, width, reference, typical, lean, dof, what) =>
-    withPut([what], (...a) => (ok(X.ftw_search_answer(w, ppi, bin, centre, width, reference, typical, lean, dof, ...a)),
+  probeBand: (...n) => (ok(X.ftw_probe_band(w, ...n)), JSON.parse(text())),
+  probeReplay: (sharp) => withPut([JSON.stringify(sharp)], (...a) => (ok(X.ftw_probe_replay(w, ...a)), null)),
+  probeCheck: (bandScore, found) =>
+    withPut([JSON.stringify(found)], (...a) =>
+      (ok(X.ftw_probe_check(w, bandScore == null ? NaN : bandScore, ...a)), JSON.parse(text()))),
+  probeAnswer: (ppi, bin, centre, width, reference, lean, dof, what) =>
+    withPut([what], (...a) => (ok(X.ftw_probe_answer(w, ppi, bin, centre, width, reference, lean, dof, ...a)),
       JSON.parse(text()))),
   frameNames: (n) => (ok(X.ftw_frame_names(w, n)), JSON.parse(text())),
   splitCut: (x, fw, cut, tapN, tapX, n) => (ok(X.ftw_split_cut(w, x, fw, cut, tapN, tapX, n)), JSON.parse(text())),

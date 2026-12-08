@@ -55,7 +55,7 @@ async function undoStep(dir) {
     was = frame(sel);
   let r;
   try {
-    r = await ft("framesSet", await peeksNow(e.text));
+    r = await ft("framesSet", await probesNow(e.text));
   } catch (err) {
     return st(err.message, 1);
   }
@@ -79,12 +79,12 @@ async function undoStep(dir) {
   if (frame(sel)) pick(sel);
   return r;
 }
-const peeksNow = (t) =>
+const probesNow = (t) =>
   ft(
-    "jobWithPeeks",
+    "jobWithProbes",
     t,
-    Object.entries(framePeekOverride).flatMap(([n, v]) => [+n, v ? 1 : 0]),
-    peekOn() ? 1 : 0,
+    Object.entries(frameProbeOverride).flatMap(([n, v]) => [+n, v ? 1 : 0]),
+    probeOn() ? 1 : 0,
   );
 const nearest = (f) =>
   queueCallUntilInputHolds(
