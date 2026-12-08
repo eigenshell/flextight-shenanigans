@@ -24,6 +24,7 @@ uint32_t sc_pico_core1_stack[SC_PICO_CORE1_STACK_BYTES / sizeof(uint32_t)];
 static bool g_is_event_set;
 static uint32_t g_timeouts;
 static sc_lock* g_wake_on_next_unlock;
+static mutex_t* g_freed_without_a_wake_on_next_timeout;
 static unsigned int g_core;
 static uint32_t g_alarm_claims;
 static uint32_t g_alarm_targets;
@@ -76,9 +77,11 @@ static void wake_as_the_other_core(sc_lock* lock) {
 
 void mutex_init(mutex_t* mutex) { mutex->is_owned = false; }
 
-void mutex_enter_blocking(mutex_t* mutex) {
-  CHECK(mutex->is_owned == false);
+bool mutex_try_enter(mutex_t* mutex, uint32_t* owner_out) {
+  CHECK(owner_out == NULL);
+  if(mutex->is_owned) return false;
   mutex->is_owned = true;
+  return true;
 }
 
 void mutex_exit(mutex_t* mutex) {
@@ -100,6 +103,10 @@ bool best_effort_wfe_or_timeout(absolute_time_t deadline) {
     return false;
   }
   g_timeouts++;
+  if(g_freed_without_a_wake_on_next_timeout != NULL) {
+    g_freed_without_a_wake_on_next_timeout->is_owned = false;
+    g_freed_without_a_wake_on_next_timeout = NULL;
+  }
   return true;
 }
 
@@ -138,6 +145,18 @@ static void test_a_wake_between_the_unlock_and_the_sleep_ends_the_wait(void) {
   sc_lock_wait(&lock, WAIT_MS);
   CHECK(g_wake_on_next_unlock == NULL);
   CHECK(g_timeouts == 0);
+  CHECK(lock.mutex.is_owned);
+  sc_lock_give(&lock);
+}
+
+static void test_a_lock_freed_without_a_wake_is_still_taken(void) {
+  sc_lock lock;
+  start_waiting(&lock);
+  g_timeouts = 0;
+  g_freed_without_a_wake_on_next_timeout = &lock.mutex;
+  sc_lock_take(&lock);
+  CHECK(g_timeouts == 1);
+  CHECK(g_freed_without_a_wake_on_next_timeout == NULL);
   CHECK(lock.mutex.is_owned);
   sc_lock_give(&lock);
 }
@@ -203,6 +222,7 @@ static void test_a_wake_on_core1_ends_the_wait_and_its_alarm(void) {
 
 int main(void) {
   test_a_wake_between_the_unlock_and_the_sleep_ends_the_wait();
+  test_a_lock_freed_without_a_wake_is_still_taken();
   test_a_wait_nobody_wakes_ends_at_its_timeout();
   test_a_wake_before_the_wait_does_not_end_it();
   test_core1_times_out_on_its_own_alarm_not_core0s_pool();
