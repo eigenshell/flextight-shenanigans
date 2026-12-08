@@ -244,7 +244,7 @@ static void test_post_while_a_task_is_queued_409(void) {
   CHECK(strcmp(posted.body,
                "{\"error\":\"busy: a task is queued or running\"}") == 0);
   CHECK(strcmp(get().body, NOTHING_STORED_STATE) == 0);
-  CHECK(sc_queue_step(&g_queue) != SC_STEP_JOB);
+  CHECK(sc_queue_step(&g_queue) != SC_STEP_QUEUED_CALL);
   finish();
 }
 
@@ -276,7 +276,7 @@ static void test_post_with_the_scanner_running_stores_without_upload(void) {
                    "idle", "null");
   CHECK(state.code == 200);
   CHECK(strcmp(state.body, expected) == 0);
-  CHECK(sc_queue_step(&g_queue) != SC_STEP_JOB);
+  CHECK(sc_queue_step(&g_queue) != SC_STEP_QUEUED_CALL);
   finish();
 }
 
@@ -292,8 +292,8 @@ static void test_post_with_a_loader_posts_the_bring_up_and_ends_with_an_event(
   CHECK(strstr(posted.body, "\"uploading\":true") != NULL);
   CHECK(strcmp(posted.body, expected) == 0);
   CHECK(strstr(get().body, "\"state\":\"uploading\"") != NULL);
-  uint64_t events_before_the_job = sc_events_top(&g_events);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_JOB);
+  uint64_t events_before_the_call = sc_events_top(&g_events);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_QUEUED_CALL);
   reply_seen state = get();
   bool is_ended = strstr(state.body, "\"state\":\"idle\"") != NULL ||
                   strstr(state.body, "\"state\":\"failed\"") != NULL;
@@ -301,7 +301,7 @@ static void test_post_with_a_loader_posts_the_bring_up_and_ends_with_an_event(
   write_state_json(expected, sizeof expected, "microcode", g_first_sha256,
                    "idle", "null");
   CHECK(strcmp(state.body, expected) == 0);
-  CHECK(sc_events_top(&g_events) != events_before_the_job);
+  CHECK(sc_events_top(&g_events) != events_before_the_call);
   finish();
 }
 
@@ -310,13 +310,13 @@ static void test_a_bring_up_that_finds_no_scanner_ends_with_an_event(void) {
   reply_seen posted = post(g_first_image, FT_MICROCODE_BYTES, false);
   CHECK(posted.code == 202);
   CHECK(strstr(posted.body, "\"uploading\":true") != NULL);
-  uint64_t events_before_the_job = sc_events_top(&g_events);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_JOB);
+  uint64_t events_before_the_call = sc_events_top(&g_events);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_QUEUED_CALL);
   char expected[EXPECTED_TEXT_BYTES];
   write_state_json(expected, sizeof expected, "none", g_first_sha256, "failed",
                    "\"no scanner answered\"");
   CHECK(strcmp(get().body, expected) == 0);
-  CHECK(sc_events_top(&g_events) != events_before_the_job);
+  CHECK(sc_events_top(&g_events) != events_before_the_call);
   finish();
 }
 
@@ -474,7 +474,7 @@ static void test_import_only_when_none_stored(void) {
   init_keeping_the_flash(false);
   CHECK(strcmp(get().body, expected) == 0);
   CHECK(sc_microcode_is_stored());
-  CHECK(sc_queue_step(&g_queue) != SC_STEP_JOB);
+  CHECK(sc_queue_step(&g_queue) != SC_STEP_QUEUED_CALL);
   finish();
 }
 

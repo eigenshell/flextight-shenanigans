@@ -96,7 +96,7 @@ typedef enum {
   SC_STEP_HOLDING,
   SC_STEP_PARKED,
   SC_STEP_ENDED_JOB,
-  SC_STEP_JOB,
+  SC_STEP_QUEUED_CALL,
   SC_STEP_PARK_FAILED
 } sc_step_result;
 
@@ -137,7 +137,7 @@ typedef struct sc_queue_outputs {
   sc_task_progress* progress;
 } sc_queue_outputs;
 
-typedef void sc_queue_job_function(void* context);
+typedef void sc_queued_call(void* context);
 
 typedef struct sc_queue_config {
   void (*changed)(void* context);
@@ -197,8 +197,8 @@ typedef struct sc_queue {
   uint32_t park_tried_ms;
   bool is_thread_running, is_stop_asked;
   sc_thread thread;
-  sc_queue_job_function* posted_job;
-  void* posted_job_context;
+  sc_queued_call* posted_call;
+  void* posted_call_context;
   sc_lock lock;
 } sc_queue;
 
@@ -232,8 +232,8 @@ bool sc_queue_status_after(sc_queue* queue, uint32_t after_id,
 uint64_t sc_queue_wait_for_change(sc_queue* queue, uint64_t since_revision,
                                   uint32_t timeout_ms);
 
-bool sc_queue_post_job(sc_queue* queue, sc_queue_job_function* function,
-                       void* context);
+bool sc_queue_post_call(sc_queue* queue, sc_queued_call* function,
+                        void* context);
 
 sc_step_result sc_queue_step(sc_queue* queue);
 
