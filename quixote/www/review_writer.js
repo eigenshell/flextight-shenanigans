@@ -133,7 +133,8 @@ async function wrBegin(q, p) {
   if (jpg) await pvHeld(q.s);
   for (const n of q.todo) {
     if (q.dead) return;
-    const f = { n, base: "", dng: null, jpg: null, heightRows: 0, done: 0, dead: 0, why: "", recipe: null };
+    const f = { n, base: "", dng: null, jpg: null, heightRows: 0, done: 0, dead: 0, why: "", recipe: null,
+                jpegOnlyFromWholeDng: jpg && dustOf(n) };
     q.fs.push(f);
     f.base = await frameBase(q.dir, n, jpg);
     const t = await dngText(q.s, n, p.kv),
@@ -143,7 +144,7 @@ async function wrBegin(q, p) {
     f.dng.sink = await fileSink(q.dir.raw, f.base + ".dng");
     if (await letGoIfWriterDied(q, f)) return;
     await f.dng.sink.put(new Uint8Array(d.head));
-    if (jpg) {
+    if (jpg && !f.jpegOnlyFromWholeDng) {
       const nr = nrOf(n),
         rec = ft("scanOut", { base: f.base, libft: libftVersion, stock: film ? film.emulsion : openScan.stock,
                               look: film ? film.paper : openScan.look, cmyd: kOf(n), rotate: turnOf(n), detail: nr });
@@ -255,10 +256,9 @@ function wrDone(q, f) {
   framesWhoseLastDngFailed.delete(f.n);
   scanning.delete(f.n);
   const out = f.jpg && f.jpg.done && f.jpg.out;
-  if (out && openScan && openScanId === q.s) {
-    deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, scanChange({ op: "out", n: f.n, out }));
-    const jpegAgainFromWholeDng = dustOf(f.n) || !sameDetail(out.detail, nrOf(f.n));
-    if (jpegAgainFromWholeDng) outRender(q.s, f.n);
+  if ((out || f.jpegOnlyFromWholeDng) && openScan && openScanId === q.s) {
+    if (out) deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, scanChange({ op: "out", n: f.n, out }));
+    if (!outMadeAsAsked(out, f.n)) outRender(q.s, f.n);
   }
   const j = out ? ", out/" + f.base + ".jpg and its thumb" : "";
   wrSay(f.n, "wrote " + q.s + "/raw/" + f.base + ".dng" + j + (f.why ? "; " + f.why : ""), !!f.why);

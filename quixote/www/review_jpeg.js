@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
+function outMadeAsAsked(out, n) {
+  return !!out && !!out.dust === dustOf(n) && sameDetail(out.detail, nrOf(n));
+}
 function dustSet(n, on) {
   const e = openScan && openScan.frames.find((x) => x.n === n);
   if (!frame(n) || !openScan || !ctl()) {
@@ -13,7 +16,7 @@ function dustSet(n, on) {
   scanSave();
   frameCtrls(n);
   redraw();
-  const jpegMadeTheOtherWay = e && e.raw && e.out && e.out.dust !== on;
+  const jpegMadeTheOtherWay = e && e.raw && e.out && !outMadeAsAsked(e.out, n);
   if (jpegMadeTheOtherWay) outRender(openScanId, n);
 }
 function nrSet(n, on) {
@@ -27,12 +30,16 @@ function nrSet(n, on) {
   scanSave();
   frameCtrls(n);
   redraw();
-  const jpegMadeTheOtherWay = e && e.raw && e.out && !sameDetail(e.out.detail, nrs[n]);
+  const jpegMadeTheOtherWay = e && e.raw && e.out && !outMadeAsAsked(e.out, n);
   if (jpegMadeTheOtherWay) outRender(openScanId, n);
 }
 function outRender(id, n) {
   const say = (m, bad) => wrSay(n, "frame " + n + ": " + m, bad);
-  say("its JPEG made again (dust removal " + (dustOf(n) ? "on" : "off") + ", noise reduction " +
+  say("its JPEG from the DNG (dust removal " + (dustOf(n) ? "on" : "off") + ", noise reduction " +
       (nrOn(n) ? "on" : "off") + "): queued");
-  scanSave().then(() => vwRender(id, n, say));
+  const stillMadeTheOtherWay = () => {
+    const e = openScanId === id && openScan && openScan.frames.find((x) => x.n === n);
+    return !e || !outMadeAsAsked(e.out, n);
+  };
+  scanSave().then(() => vwRender(id, n, say, stillMadeTheOtherWay));
 }
