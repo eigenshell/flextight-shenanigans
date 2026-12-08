@@ -11,9 +11,9 @@ const FRAME_STATE_COLOURS = {
   skipped: "#8f8f8f",
 };
 const BED_FILL_COLOUR = "#161616";
-const REVIEW_CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto auto minmax(0,1fr);gap:8px 20px;height:calc(100dvh - var(--top,0px) - 12px);min-height:480px;margin-bottom:26px}
+const REVIEW_CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto auto minmax(0,1fr);gap:8px 20px;min-height:max(480px,calc(100dvh - var(--top,0px) - 12px));margin-bottom:26px}
 .work>.bar{grid-area:1/1}.work>.pr{grid-area:2/1}.work>.sts{grid-area:3/1;min-width:0}.work>#bw{grid-area:4/1}
-.work>aside{grid-area:1/2/5/3;align-self:start;max-height:100%;display:flex;flex-direction:column;padding:30px 10px 10px 14px}.pan{min-height:0;min-width:0}
+.work>aside{grid-area:1/2/5/3;align-self:start;display:flex;flex-direction:column;padding:30px 10px 10px 14px}.pan{min-height:0;min-width:0}
 #rv .bar{background:var(--bed);border:var(--b);border-bottom-width:10px;border-bottom-color:var(--bed2);box-shadow:var(--s);padding:0 0 6px}
 #flab{position:relative;height:22px;background:var(--bed2);margin-bottom:6px}.fl{position:absolute;top:2px;translate:-50% 0;font:700 12px/16px var(--m);padding:0 6px;background:var(--c);color:var(--ink);border:1px solid #000;cursor:pointer;white-space:nowrap}.fl.on{outline:2px solid #fff;outline-offset:1px}
 .sw{position:relative}#live{display:block;width:100%;height:auto;max-height:28vh;object-fit:contain;cursor:pointer;image-rendering:auto;touch-action:none}#live[width="1"]{aspect-ratio:7}
@@ -29,7 +29,7 @@ ${Object.entries(FRAME_STATE_COLOURS)
   .map(([k, c]) => "." + k.split(" ")[0] + "{--c:" + c + "}")
   .join("")}
 .tag{display:inline-block;font:700 11px var(--m);background:var(--c,var(--plate));border:2px solid var(--ink);padding:1px 6px;text-transform:uppercase}
-#bw{background:var(--bed);border:var(--b);box-shadow:var(--s);overflow:hidden;min-height:0;display:flex;align-items:center;justify-content:center}#bw.z{display:block;overflow:auto}
+#bw{background:var(--bed);border:var(--b);box-shadow:var(--s);overflow:hidden;min-height:0;contain:size;display:flex;align-items:center;justify-content:center}#bw.z{display:block;overflow:auto}
 #big{max-width:100%;vertical-align:top;touch-action:none;flex:none}#bw.z #big{max-width:none}
 aside{box-shadow:8px 8px 0 var(--blue);margin:0}aside .row{margin-top:10px}#fds:empty{display:none}#fds{margin:8px 0 0}
 .n{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;align-items:end;justify-items:start;border-bottom:3px dashed #0003;padding-bottom:6px}#fno{font:900 44px/.9 var(--d);grid-row:span 2}
@@ -51,7 +51,7 @@ dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 
 #km{position:fixed;inset:4% 6% auto;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:12px;z-index:6;columns:2 300px}
 #km .row{column-span:all}#km table{display:contents}#km tr{display:block;break-inside:avoid}#km td{padding:1px 10px 1px 0;border:0}
 @media (min-width:701px){#rv :is(.pr,.sts) button{min-height:30px;padding:2px 12px}#rv aside :is(button,select){min-height:34px}#rv .k button{min-height:30px}#rv aside .row{margin-top:6px;gap:6px 10px}#rv .k{padding:2px 0}#rv .acts{gap:8px}#rv .acts button{padding:3px 2px}}
-@media (max-width:700px){#rv .work{display:block;height:auto;min-height:0}.work>*{margin-bottom:14px}.work>aside{max-height:none}#bw{display:block;text-align:center}#bw.z{max-height:80vh;text-align:left}#toast{left:16px}}`;
+@media (max-width:700px){#rv .work{display:block;height:auto;min-height:0}.work>*{margin-bottom:14px}#bw{display:block;text-align:center}#bw.z{max-height:80vh;text-align:left}#toast{left:16px}}`;
 const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab"></div><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
 <div class="pr"><div class="prog"><div id="pb"></div></div><button id="stop" class="stop" disabled>Stop</button></div>
 <div class="sts"><div class="row"><span class="st" id="rst"></span><span class="note" id="bat"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="clr" hidden>Clear queue</button><button id="alw" hidden>Allow the folder and go on</button><button id="again" hidden>Preview again</button><span class="note" id="qsw" role="status" aria-live="polite"></span></div>
