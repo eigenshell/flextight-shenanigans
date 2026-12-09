@@ -286,7 +286,7 @@ static sc_task make_offset_task(const char* strip, const char* name,
   memset(&task, 0, sizeof task);
   snprintf(task.strip_label, sizeof task.strip_label, "%s", strip);
   snprintf(task.name, sizeof task.name, "%s", name);
-  task.kind = SC_TASK_SHARE;
+  task.kind = SC_TASK_SCAN;
   task.window.x_um = 1200;
   task.window.y_um = 38500;
   task.window.w_um = 24600;
@@ -450,8 +450,8 @@ static void test_delete_while_scanning_stops_discards_and_parks(void) {
                           "close 2 crop 0 keep\n");
   expect_state(2, SC_TASK_DONE, "");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 stopped deleted\n"
-               "2 s1 share frame=3 done whole\n") == 0);
+               "1 s1 scan frame=3 stopped deleted\n"
+               "2 s1 scan frame=3 done whole\n") == 0);
   finish_queue();
 }
 
@@ -615,7 +615,7 @@ static void test_output_that_does_not_open_fails_the_task(void) {
   expect_trace_then_clear("open 1 crop 0 failed\n");
   expect_state(1, SC_TASK_FAILED, "output: cannot open");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 failed output: cannot open\n") == 0);
+               "1 s1 scan frame=3 failed output: cannot open\n") == 0);
   finish_queue();
 }
 
@@ -645,8 +645,8 @@ static void test_a_dropped_output_fails_the_task_page_fell_behind(void) {
   expect_state(1, SC_TASK_FAILED, "page fell behind");
   expect_state(2, SC_TASK_DONE, "");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 failed page fell behind\n"
-               "2 s1 share frame=3 done whole\n") == 0);
+               "1 s1 scan frame=3 failed page fell behind\n"
+               "2 s1 scan frame=3 done whole\n") == 0);
   finish_queue();
 
   start_queue();
@@ -660,7 +660,7 @@ static void test_a_dropped_output_fails_the_task_page_fell_behind(void) {
     "open 1 crop 1\n" CROP_SCAN("-500") "close 1 crop 1 keep\n");
   expect_state(id, SC_TASK_FAILED, "page fell behind");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 failed page fell behind\n") == 0);
+               "1 s1 scan frame=3 failed page fell behind\n") == 0);
   finish_queue();
 }
 
@@ -676,7 +676,7 @@ static void test_a_scan_failing_after_its_output_dropped_fails_page_fell_behind(
                           "close 1 crop 0 drop\n");
   expect_state(1, SC_TASK_FAILED, "page fell behind");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 failed page fell behind\n") == 0);
+               "1 s1 scan frame=3 failed page fell behind\n") == 0);
   finish_queue();
 }
 
@@ -793,9 +793,9 @@ static void test_then_home_parks_at_once_then_wait_holds_30_s(void) {
   expect_trace_then_clear(
     "open 5 crop 0\nscan preview\nclose 5 crop 0 keep\npark\n");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "2 s1 share frame=3 done whole\n"
-               "3 s1 share frame=3 done whole\n"
-               "4 s1 share frame=3 done whole\n"
+               "2 s1 scan frame=3 done whole\n"
+               "3 s1 scan frame=3 done whole\n"
+               "4 s1 scan frame=3 done whole\n"
                "5 s1 preview frame=0 done whole\n") == 0);
   finish_queue();
 }
@@ -859,8 +859,8 @@ static void test_sweep_crops_then_answered_offset_scans_the_window(void) {
   CHECK(g_window_scan_count == 4 &&
         g_is_calibration_reused_per_scan[3] == false);
   expect_state(id, SC_TASK_DONE, "");
-  CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 done whole\n") == 0);
+  CHECK(strcmp(write_ledger_oldest_first(), "1 s1 scan frame=3 done whole\n") ==
+        0);
   finish_queue();
 }
 
@@ -1070,8 +1070,8 @@ static void test_end_job_stops_running_and_queued_and_frees_names(void) {
   expect_state(other, SC_TASK_STOPPED, "job ended");
   CHECK(sc_queue_has_job(&g_queue) == false);
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 done whole\n"
-               "2 s1 share frame=3 stopped job ended\n") == 0);
+               "1 s1 scan frame=3 done whole\n"
+               "2 s1 scan frame=3 stopped job ended\n") == 0);
   task = make_offset_task("s1", "w02", SC_THEN_WAIT);
   add(&task);
   finish_queue();
@@ -1102,8 +1102,8 @@ static void test_task_added_after_end_job_belongs_to_next_job(void) {
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
   expect_trace_then_clear("park\n");
   expect_state(other, SC_TASK_STOPPED, "job ended");
-  CHECK(strcmp(write_ledger_oldest_first(),
-               "3 s1 share frame=3 done whole\n") == 0);
+  CHECK(strcmp(write_ledger_oldest_first(), "3 s1 scan frame=3 done whole\n") ==
+        0);
   finish_queue();
 }
 
@@ -1125,8 +1125,8 @@ static void test_only_tasks_that_ran_get_a_ledger_record(void) {
   sc_queue_end_job(&g_queue);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_ENDED_JOB);
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 done whole\n"
-               "2 s1 share frame=3 done whole\n") == 0);
+               "1 s1 scan frame=3 done whole\n"
+               "2 s1 scan frame=3 done whole\n") == 0);
   finish_queue();
 }
 
@@ -1136,8 +1136,8 @@ static void test_ledger_frame_past_16_bits_is_0(void) {
   snprintf(task.frames, sizeof task.frames, "70000, 2");
   add(&task);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=0 done whole\n") == 0);
+  CHECK(strcmp(write_ledger_oldest_first(), "1 s1 scan frame=0 done whole\n") ==
+        0);
   finish_queue();
 }
 
@@ -1278,7 +1278,7 @@ static void test_stop_ends_a_waiting_task_stopped_and_restarts(void) {
             "discard 1\npark\n");
   expect_state(id, SC_TASK_STOPPED, "queue stopped");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 stopped queue stopped\n") == 0);
+               "1 s1 scan frame=3 stopped queue stopped\n") == 0);
   CHECK(sc_queue_start(&g_queue) == 0);
   CHECK(sc_queue_stop(&g_queue) == 0);
   g_use_real_clock = false;
@@ -1323,8 +1323,8 @@ static void test_delete_after_the_window_scan_leaves_it_done(void) {
   expect_trace_then_clear("open 1 crop 0\n" OFFSET_SCAN
                           "close 1 crop 0 keep\n");
   expect_state(g_target_id, SC_TASK_DONE, "");
-  CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 done whole\n") == 0);
+  CHECK(strcmp(write_ledger_oldest_first(), "1 s1 scan frame=3 done whole\n") ==
+        0);
   task = make_offset_task("s1", "w02", SC_THEN_WAIT);
   add(&task);
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
@@ -1347,7 +1347,7 @@ static void test_delete_during_sweep_stops_further_crops(void) {
             "discard 1\npark\n");
   expect_state(g_target_id, SC_TASK_STOPPED, "deleted");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 stopped deleted\n") == 0);
+               "1 s1 scan frame=3 stopped deleted\n") == 0);
   finish_queue();
 }
 
@@ -1365,7 +1365,7 @@ static void test_end_job_stops_a_waiting_task(void) {
   expect_trace_then_clear("discard 1\npark\n");
   expect_state(id, SC_TASK_STOPPED, "job ended");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 stopped job ended\n") == 0);
+               "1 s1 scan frame=3 stopped job ended\n") == 0);
   CHECK(sc_queue_has_job(&g_queue) == false);
   finish_queue();
 }
@@ -1383,7 +1383,7 @@ static void test_a_failing_park_after_end_job_keeps_the_ended_tasks(void) {
   expect_trace_then_clear("discard 1\npark failed\n");
   expect_state(id, SC_TASK_STOPPED, "job ended");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 share frame=3 stopped job ended\n") == 0);
+               "1 s1 scan frame=3 stopped job ended\n") == 0);
   CHECK(sc_queue_has_job(&g_queue) == false);
   CHECK(read_status().is_park_failed);
   finish_queue();
@@ -1403,7 +1403,7 @@ static void test_ids_start_at_1_every_run(void) {
   g_next_window_outcome = SC_WINDOW_FAILED;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s2 share frame=12 failed scan failed\n") == 0);
+               "1 s2 scan frame=12 failed scan failed\n") == 0);
   finish_queue();
 }
 
@@ -1479,7 +1479,7 @@ static void test_name_is_1_to_63_letters_digits_dot_dash_underscore(void) {
 
 static void test_state_words_and_which_states_are_ended(void) {
   CHECK(strcmp(sc_task_kind_word(SC_TASK_PREVIEW), "preview") == 0);
-  CHECK(strcmp(sc_task_kind_word(SC_TASK_SHARE), "share") == 0);
+  CHECK(strcmp(sc_task_kind_word(SC_TASK_SCAN), "scan") == 0);
   CHECK(strcmp(sc_task_state_word(SC_TASK_QUEUED), "queued") == 0);
   CHECK(strcmp(sc_task_state_word(SC_TASK_RUNNING), "running") == 0);
   CHECK(strcmp(sc_task_state_word(SC_TASK_WAITING), "waiting") == 0);
@@ -1512,7 +1512,7 @@ static void test_checks_from_two_threads_are_all_counted(void) {
 }
 
 static void test_kind_state_and_reason_fit_a_ledger_byte(void) {
-  CHECK(SC_TASK_SHARE <= UINT8_MAX);
+  CHECK(SC_TASK_SCAN <= UINT8_MAX);
   CHECK(SC_TASK_STOPPED <= UINT8_MAX);
   CHECK(SC_END_PAGE_FELL_BEHIND <= UINT8_MAX);
 }

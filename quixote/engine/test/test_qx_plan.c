@@ -109,16 +109,16 @@ static void test_some_asked_and_no_px_above_0_is_nothing_to_plan(void) {
   qx_plan_sizes_free(&sizes);
 }
 
-static void test_dofs_list_each_frame_in_a_window_group_not_0(void) {
+static void test_dofs_list_each_frame_in_a_scan_not_0(void) {
   static const char JOB[] =
-    "{\"frames\":[{\"n\":1,\"group\":1,\"dof\":37},"
-    "{\"n\":2,\"group\":0,\"dof\":12},{\"n\":12,\"group\":2,\"dof\":0}]}";
+    "{\"frames\":[{\"n\":1,\"scan\":1,\"dof\":37},"
+    "{\"n\":2,\"scan\":0,\"dof\":12},{\"n\":12,\"scan\":2,\"dof\":0}]}";
   CHECK(is_text_and_free_it(qx_plan_dofs(JOB, strlen(JOB), NULL),
                             "{\"1\":37,\"12\":0}"));
 }
 
 #define OFFSET_WINDOW_TASK_FROM_FTW_TASKS                                 \
-  "{\"task\":{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"w01.02_"      \
+  "{\"task\":{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"w01.02_"       \
   "h0badf00d\",\"window\":{\"x\":1,\"y\":2,\"w\":3,\"h\":4,\"ppi\":1730," \
   "\"bin\":2},\"focus\":{\"offset\":-5},\"frames\":[1,2]},"               \
   "\"name\":\"w01.02_h0badf00d\",\"keys\":\"k\",\"source\":\"offset\","   \
@@ -131,9 +131,9 @@ static void test_a_window_task_posts_its_record_with_the_history_focus(void) {
                             "\"dofs\":{\"1\":40},\"asked\":[1,2]}";
   CHECK(is_text_and_free_it(
     qx_plan_task(ASK, strlen(ASK), NULL),
-    "{\"record\":{\"kind\":\"share\",\"op\":\"scan\",\"name\":\"w01.02_"
+    "{\"record\":{\"kind\":\"scan\",\"op\":\"scan\",\"name\":\"w01.02_"
     "h0badf00d\",\"state\":\"queued\",\"srv\":\"queued\",\"frames\":[1,2],"
-    "\"body\":{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"w01.02_"
+    "\"body\":{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"w01.02_"
     "h0badf00d\",\"window\":{\"x\":1,\"y\":2,\"w\":3,\"h\":4,\"ppi\":1730,"
     "\"bin\":2},\"focus\":{\"offset\":-5},\"frames\":[1,2]},\"keys\":\"k\","
     "\"src\":\"offset\",\"bucket\":7,\"scan\":-5,\"step\":10,\"width\":0,"
@@ -370,7 +370,7 @@ int main(void) {
   test_a_frame_wants_hdr_only_when_its_own_says_so();
   test_sizes_follow_the_jobs_frame_numbers_in_any_order();
   test_some_asked_and_no_px_above_0_is_nothing_to_plan();
-  test_dofs_list_each_frame_in_a_window_group_not_0();
+  test_dofs_list_each_frame_in_a_scan_not_0();
   test_a_window_task_posts_its_record_with_the_history_focus();
   test_without_history_or_offset_source_say_is_empty_focus_null();
   test_a_task_open_already_or_done_and_not_rescanned_is_not_posted();

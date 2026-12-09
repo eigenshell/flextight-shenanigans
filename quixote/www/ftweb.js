@@ -390,7 +390,7 @@ const ops = {
     try {
       withPut([dng_head], (p, n) => lookOk(X.ftw_look_lone_dng(lookEngine, p, n, dng_size_bytes, recipe.edge)));
       const said = JSON.parse(dec.decode(outOf(lookEngine))), fields = fieldsOf(lookEngine),
-        emulsion = said.stock || recipe.emulsion;
+        emulsion = said.emulsion || recipe.emulsion;
       lookRecipe({ ...recipe, frame: said.frame, emulsion });
       return { rows: fields.rows, columns: fields.columns, data: fields.data, rowBytes: fields.row_bytes,
                rowStep: fields.row_step, width: fields.width, height: fields.height, lookPpi: fields.look_ppi,

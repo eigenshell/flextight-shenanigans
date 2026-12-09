@@ -831,7 +831,7 @@ int32_t qx_frames_frame_json(const ft_job_frame* frame,
     reply, error_or_null,
     "%s{\"n\":%d,\"type\":\"%s\",\"low\":%s,"
     "\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,"
-    "\"px\":%g,\"ppi\":%g,\"group\":%d,\"done\":%s,"
+    "\"px\":%g,\"ppi\":%g,\"scan\":%d,\"done\":%s,"
     "\"dof\":%.0f}",
     is_first ? "" : ",", frame->number,
     (unsigned)frame->type < FT_FRAME_TYPE_COUNT

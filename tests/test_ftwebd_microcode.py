@@ -7,7 +7,7 @@ import urllib.request
 from test_ftwebd import (SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST,  # noqa: F401
                          EventStream, binary,
                          controller_stream_keeping_the_session_alive, fake,
-                         preview, server_keeping_data_until_acked, share,
+                         preview, scan_task, server_keeping_data_until_acked,
                          sock_all, sweep)
 
 SYNTHETIC = SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST
@@ -191,7 +191,7 @@ def test_post_during_a_scan_is_409_without_a_lock_failure(binary, tmp_path):
         assert post(s, SYNTHETIC) == busy
         sock_all(s, pv)
         assert s.wait(pv)["state"] == "done"
-        sh = s.add(share())
+        sh = s.add(scan_task())
         assert post(s, SYNTHETIC) == busy
         sock_all(s, sh)
         assert s.wait(sh)["state"] == "failed"

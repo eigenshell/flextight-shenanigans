@@ -30,7 +30,7 @@ function fmSay(m) {
   if (!old.includes(m)) el.textContent = old.concat(m).join("\n");
 }
 function edgeFollow(j, td) {
-  if (j.kind !== "share" || j.srv === "done" || !j.bucket || !j.body) return;
+  if (j.kind !== "scan" || j.srv === "done" || !j.bucket || !j.body) return;
   const s = cur;
   let edgeBegun = 0,
     bad = 0;

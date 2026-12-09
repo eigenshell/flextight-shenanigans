@@ -351,7 +351,7 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
       }
     }
   }
-  ft_append_text(out, ",\"bat\":\"");
+  ft_append_text(out, ",\"job_left\":\"");
   if(left.count > 0) {
     ft_append_format(out, "Scanning \xc2\xb7 %lu frame%s left",
                      (unsigned long)left.count, left.count > 1 ? "s" : "");
@@ -775,7 +775,7 @@ static const qx_json* latest_frame_record_covering(const recover_facts* facts,
                                                    double number) {
   const qx_json* latest = NULL;
   FOR_EACH_MEMBER(r, get(facts->in, "ring")) {
-    if(is(get(r, "kind"), "share") &&
+    if(is(get(r, "kind"), "scan") &&
        record_covers_frame(
          r, frames_of_the_records_task_or_null(facts->page, facts->in, r),
          number)) {
@@ -794,7 +794,7 @@ static bool is_scanned_again_after_this_failed_record(
 
 static bool is_said_scanned_again(const recover_facts* facts,
                                   const qx_json* r) {
-  if(!is(get(r, "kind"), "share") || !is(get(r, "result"), "failed"))
+  if(!is(get(r, "kind"), "scan") || !is(get(r, "result"), "failed"))
     return false;
   FOR_EACH_MEMBER(f, facts->page->frame_numbers_in_strip_order) {
     if(is_number(f) &&
@@ -893,7 +893,7 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
     const qx_json* j = page_task_of_the_record_this_boot(&page, in, r);
     const qx_json* task_frames =
       frames_of_the_records_task_or_null(&page, in, r);
-    bool skip = !is(get(r, "kind"), "share") ||
+    bool skip = !is(get(r, "kind"), "scan") ||
                 !has_an_unwritten_frame(&page, r, task_frames) ||
                 (j != NULL && !qx_json_is_js_truthy(get(j, "seenEnded")));
     FOR_EACH_MEMBER(k, get(in, "said"))

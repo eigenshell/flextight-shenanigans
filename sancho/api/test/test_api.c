@@ -365,7 +365,7 @@ static sc_task make_task(const char* name) {
   memset(&task, 0, sizeof task);
   snprintf(task.strip_label, sizeof task.strip_label, "a");
   snprintf(task.name, sizeof task.name, "%s", name);
-  task.kind = SC_TASK_SHARE;
+  task.kind = SC_TASK_SCAN;
   task.window.x_um = 1200;
   task.window.y_um = 38500;
   task.window.w_um = 24600;
@@ -573,7 +573,7 @@ static int code(void) {
 static const char* body(void) { return strstr(g_got, "\r\n\r\n") + 4; }
 
 static const char TASK_JSON[] =
-  "{\"strip\":\"a\",\"kind\":\"share\",\"name\":\"w01\","
+  "{\"strip\":\"a\",\"kind\":\"scan\",\"name\":\"w01\","
   "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,\"ppi\":1000,"
   "\"bin\":0},\"focus\":{\"offset\":0},\"frames\":[3,4],\"then\":\"home\"}";
 

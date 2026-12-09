@@ -24,7 +24,7 @@
 #define REPLY_PULL 4096
 #define SESSION_TOKEN "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
 #define TASK_JSON                                                            \
-  "{\"strip\":\"a\",\"kind\":\"share\",\"name\":\"w01\",\"window\":{\"x\":"  \
+  "{\"strip\":\"a\",\"kind\":\"scan\",\"name\":\"w01\",\"window\":{\"x\":"   \
   "5000,\"y\":5000,\"w\":2000,\"h\":1000,\"ppi\":1000,\"bin\":0},\"focus\":" \
   "{\"offset\":0},\"frames\":[3,4],\"then\":\"home\"}"
 

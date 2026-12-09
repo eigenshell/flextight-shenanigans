@@ -84,7 +84,7 @@ static sc_add_result check_fields(const sc_task* task,
   }
   if(bad == NULL &&
      task->kind != SC_TASK_PREVIEW &&
-     task->kind != SC_TASK_SHARE) {
+     task->kind != SC_TASK_SCAN) {
     bad = "bad kind";
   }
   if(bad == NULL) {
@@ -96,7 +96,7 @@ static sc_add_result check_fields(const sc_task* task,
       case SC_TASK_PREVIEW:
         if(focus->form != SC_FOCUS_NONE) bad = "bad focus";
         break;
-      case SC_TASK_SHARE:
+      case SC_TASK_SCAN:
         if(focus->form != SC_FOCUS_OFFSET && is_sweep_ok == false) {
           bad = "bad focus";
         }

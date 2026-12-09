@@ -25,7 +25,7 @@ large as it will print (the preview printed with its clicks and turn;
 once scanned, the scan's print), its name (the files' name; empty: the
 strip's `<strip>_frameNN`), a crop (drag its edges or the box in the
 large view, the strip around it shown), a turn, C/M/Y/D, Confirm and
-Skip. Confirmed frames go to the box's batch 3 s after the last decision
+Skip. Confirmed frames go into a job 3 s after the last decision
 (each decision restarts the countdown; Cancel or Esc holds them back):
 the first confirm starts a scan, and frames confirmed while it runs
 collect into the next job, which runs right after it. Backspace (or
@@ -38,7 +38,7 @@ the status: "Scanning · N frames left" (nothing when idle; jobs are
 never shown), and Clear queue while a job waits (it drops every queued
 job on the box). A crop on a frame already queued, scanning or scanned
 asks: Rescan (that frame in a job of its own), Keep old crop, Cancel.
-Reloading the page (or another tab) rebuilds the batch from the box: its
+Reloading the page (or another tab) rebuilds the job from the box: its
 snapshot plus each job's file; a box restart loses it (the frames show
 as not scanned). The page is never locked by a task. Download (JPEG + `.txt`) and All (zip) for the
 scanned frames; `1:1` (or the zoom key) shows the print one image pixel
@@ -66,8 +66,8 @@ for their whole run: they show "under construction" (skipped, Confirm
 refused) until per-frame resolution.
 
 The box does no image or planning work. The page does, in C compiled to
-wasm (`quixote/engine`, `ftweb.wasm` in a worker): it plans the share
-windows, cuts each window scan as it lands, measures each frame's colour
+wasm (`quixote/engine`, `ftweb.wasm` in a worker): it plans the
+scans, cuts each window scan as it lands, measures each frame's colour
 balance and prints (one frame a call; `ftdev` runs the same engine on
 files). ftwebd owns the scanner: it runs the page's
 tasks (one scan window each) through Sancho's queue in its own process,
@@ -117,7 +117,7 @@ scan: the link means the next start runs the new binary.
 ### HTTPS
 
 The page needs a secure context (OPFS for the data stream, the File
-System Access API for the share folder), and plain http on a LAN IP is
+System Access API for the library folder), and plain http on a LAN IP is
 not one, so ftwebd serves https on `--port` (8080): open
 `https://<box address>:8080/`. A plain `http://` request on that port
 gets a 302 to the same URL as https. The certificate is self-signed:
@@ -154,7 +154,7 @@ daemon-reload && systemctl enable --now ftwebd` (stop the `setsid` one
 first: both want port 8080).
 
 Sancho keeps no scan data (and no image in memory past the page's
-ack): a preview or share task's lines go to the page through its data
+ack): a preview or scan task's lines go to the page through its data
 stream (below), and the page writes them into its library. A task's
 `strip` is the page's scan id, a label only. Its own files are the
 scanner's: `focus.txt`, `dmax.txt` and `focusmap.txt`. Every file
@@ -163,7 +163,7 @@ a write gets the old file or the new one, whole.
 
 ## Data stream
 
-Each preview and share task streams its scan data to the page
+Each preview and scan task streams its scan data to the page
 from a fixed ring in RAM (`sancho/core/sc_data.h`, `SC_DATA_RING_BYTES`:
 128 KiB on Linux, 96 KiB on the Pico, no heap: 2 of the widest bin-1
 lines, 32 mm at 6300 ppi = 47622 B, or 5 (the Pico: 4) of the widest
@@ -224,12 +224,12 @@ it: the worker calibrates the raw lines the data stream brings
 detector (`libft/science/ft_stream_detect`); a sealed frame prints with its own
 balance and can be named, turned, nudged, cropped, confirmed or skipped
 at once; it stays as shown (later lines only add frames). Frames
-confirmed while the preview runs go to the batch once it has ended.
+confirmed while the preview runs go into a job once it has ended.
 
 ## Tasks
 
 A task is one scan window: `preview` (the whole holder, the standard
-525 ppi preview), `share` (a window in micrometres at a ppi
+525 ppi preview), `scan` (a window in micrometres at a ppi
 and bin, at a focus offset, or after a focus sweep the page scores and
 answers). The queue holds 32; they run one after the other on one
 executor thread; a failed task is marked so and the next runs; a task
@@ -304,7 +304,7 @@ TLS runs on the loop only.
 | `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
 | `DELETE /api/session` | release; 409 `busy` during a job |
 | `GET /api/tasks` | *viewer*; `{rev, boot, is_park_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
-| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"share","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; `"exposure":200` asks a share for 2x the light per line at 2x the time, 100..225, by a longer line period with the drum slowed to match): 202 `{id}` (ids start at 1 each run); `strip` is the page's scan id, a label (`[A-Za-z0-9._-]`, 1..63, not starting with `.`); 422 a bad body or an unsafe window or offset; 409 the name exists; 507 the queue is full |
+| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"scan","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait"}` (a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; `"exposure":200` asks a scan for 2x the light per line at 2x the time, 100..225, by a longer line period with the drum slowed to match): 202 `{id}` (ids start at 1 each run); `strip` is the page's scan id, a label (`[A-Za-z0-9._-]`, 1..63, not starting with `.`); 422 a bad body or an unsafe window or offset; 409 the name exists; 507 the queue is full |
 | `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
 | `GET /api/data` | *viewer* at the HTTP level (its `hello` carries the token); the data socket, a WebSocket (Data stream, above); 400 without `Upgrade`; 503 while two are not yet greeted |
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
@@ -312,7 +312,7 @@ TLS runs on the loop only.
 | `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens; one controller stream (a newer one takes over, the older ends) and two viewers' (a third: 503) at a time |
 | `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next start; GET 404: none (the built-in curve) |
 | `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
-| `GET /api/ledger` | *viewer*; the last 4 tasks that ended (and ran), oldest first: `[{"boot":B,"id":7,"scan":H,"kind":"share","frame":3,"result":"done","reason":"","whole":true}]` (scan: the task's strip label's FNV-1a 32-bit hash; frame: its first frame, 0 for a preview; id: its low 16 bits; whole: its window was scanned to its end). RAM only: empty after a restart |
+| `GET /api/ledger` | *viewer*; the last 4 tasks that ended (and ran), oldest first: `[{"boot":B,"id":7,"scan":H,"kind":"scan","frame":3,"result":"done","reason":"","whole":true}]` (scan: the task's strip label's FNV-1a 32-bit hash; frame: its first frame, 0 for a preview; id: its low 16 bits; whole: its window was scanned to its end). RAM only: empty after a restart |
 | `GET\|PUT /api/focusmap` | the focus map, text (chunked: a record a piece; `focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop |
 | `GET /api/focusmap/status` | `{"state":"missing\|loaded\|corrupt","records","dirty","store_failed"}` (state: how the map started) |
 

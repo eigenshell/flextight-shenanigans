@@ -21,17 +21,17 @@ static void expect_refused(const char* text, const char* reason) {
   CHECK(strcmp(g_reason, reason) == 0);
 }
 
-static const char* const SHARE =
-  "{\"strip\":\"webtest\",\"kind\":\"share\",\"name\":\"w03\",\n"
+static const char* const SCAN_TASK =
+  "{\"strip\":\"webtest\",\"kind\":\"scan\",\"name\":\"w03\",\n"
   " \"window\":{\"x\":1200,\"y\":38500,\"w\":24600,\"h\":37000,\"ppi\":3200,"
   "\"bin\":1},\n"
   " \"focus\":{\"offset\":-1180},\"frames\":[3,4],\"then\":\"wait\"}";
 
-static void test_share_task_every_field(void) {
+static void test_scan_task_every_field(void) {
   sc_task task;
-  CHECK(parse(SHARE, &task) == 0);
+  CHECK(parse(SCAN_TASK, &task) == 0);
   CHECK(strcmp(task.strip_label, "webtest") == 0);
-  CHECK(task.kind == SC_TASK_SHARE);
+  CHECK(task.kind == SC_TASK_SCAN);
   CHECK(strcmp(task.name, "w03") == 0);
   CHECK(task.window.x_um == 1200 && task.window.y_um == 38500);
   CHECK(task.window.w_um == 24600 && task.window.h_um == 37000);
@@ -45,9 +45,9 @@ static void test_share_task_every_field(void) {
 
 static void test_exposure_reaches_the_window(void) {
   sc_task task;
-  CHECK(parse(SHARE, &task) == 0);
+  CHECK(parse(SCAN_TASK, &task) == 0);
   CHECK(task.window.exposure_x100_or_0_for_stock == 0);
-  CHECK(parse("{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\","
+  CHECK(parse("{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"a\","
               "\"then\":\"home\",\"exposure\":200,\"window\":{\"x\":0,"
               "\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
               "\"focus\":{\"offset\":0}}",
@@ -61,7 +61,7 @@ static void test_sweep_preview(void) {
   CHECK(parse("{\"then\":\"home\",\"focus\":{\"crop\":{\"h\":1000,\"w\":2000,"
               "\"y\":5000,\"x\":5000},\"sweep\":[-500,0,500]},\"name\":\"a\","
               "\"window\":{\"bin\":0,\"ppi\":1000,\"h\":1000,\"w\":2000,"
-              "\"y\":5000,\"x\":5000},\"kind\":\"share\",\"strip\":\"s\"}",
+              "\"y\":5000,\"x\":5000},\"kind\":\"scan\",\"strip\":\"s\"}",
               &task) == 0);
   CHECK(task.focus.form == SC_FOCUS_SWEEP && task.focus.sweep_count == 3);
   CHECK(task.focus.sweep[0] == -500 && task.focus.sweep[2] == 500);
@@ -88,7 +88,7 @@ static void test_archive_is_no_kind_and_dir_note_out_are_no_keys(void) {
     "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
     "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
     "\"bin\":2},\"focus\":{\"offset\":0},\"then\":\"home\"}",
-    "kind: preview or share");
+    "kind: preview or scan");
   expect_refused("{\"out\":\"local\"}", "unknown key \"out\"");
   expect_refused("{\"note\":\"frame=1\"}", "unknown key \"note\"");
   expect_refused("{\"dir\":\"x\"}", "unknown key \"dir\"");
@@ -110,19 +110,19 @@ static void test_every_refusal_text(void) {
     "{\"strip\":\"0123456789012345678901234567890123456789012345678"
     "9012345678901234\"}",
     "strip: too long");
-  expect_refused("{\"kind\":\"scan\"}", "kind: preview or share");
-  expect_refused("{\"kind\":\"focus\"}", "kind: preview or share");
+  expect_refused("{\"kind\":\"share\"}", "kind: preview or scan");
+  expect_refused("{\"kind\":\"focus\"}", "kind: preview or scan");
   expect_refused("{\"then\":\"later\"}", "then: wait or home");
   expect_refused("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\"}",
                  "needs then");
   expect_refused("{\"kind\":\"preview\",\"name\":\"a\",\"then\":\"home\"}",
                  "needs strip");
   expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\","
+    "{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"a\","
     "\"then\":\"home\",\"focus\":{\"offset\":0}}",
     "needs window");
   expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"share\",\"name\":\"a\","
+    "{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"a\","
     "\"then\":\"home\",\"window\":{\"x\":0,\"y\":0,\"w\":1,"
     "\"h\":1,\"ppi\":1000,\"bin\":0}}",
     "needs focus");
@@ -205,7 +205,7 @@ static void test_writers(void) {
   snprintf(tasks[0].strip_label, sizeof tasks[0].strip_label, "webtest");
   snprintf(tasks[0].name, sizeof tasks[0].name, "w03");
   snprintf(tasks[0].frames, sizeof tasks[0].frames, "3,4");
-  tasks[0].kind = SC_TASK_SHARE;
+  tasks[0].kind = SC_TASK_SCAN;
   tasks[0].state = SC_TASK_WAITING;
   tasks[0].crops_done = 5;
   tasks[1].id = 8;
@@ -233,7 +233,7 @@ static void test_writers(void) {
   out[length] = 0;
   const char* want =
     "{\"rev\":12,\"boot\":99,\"is_park_failed\":true,\"tasks\":[{"
-    "\"id\":7,\"strip\":\"webtest\",\"kind\":\"share\","
+    "\"id\":7,\"strip\":\"webtest\",\"kind\":\"scan\","
     "\"name\":\"w03\",\"frames\":[3,4],\"state\":\"waiting\",\"reason\":\"\","
     "\"crops\":5},{\"id\":8,\"strip\":\"webtest\",\"kind\":\"preview\","
     "\"name\":\"strip\",\"frames\":[],\"state\":\"failed\","
@@ -276,7 +276,7 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
   records[0].strip_label_hash = 0xE40C292Cu;
   records[0].task_id = 7;
   records[0].first_frame_or_0 = 3;
-  records[0].task_kind = SC_TASK_SHARE;
+  records[0].task_kind = SC_TASK_SCAN;
   records[0].end_state = SC_TASK_DONE;
   records[0].end_reason = SC_END_NONE;
   records[0].flags = SC_LEDGER_FLAG_ENDED_WHOLE;
@@ -292,7 +292,7 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
   CHECK(strcmp(out, "[]") == 0);
   int32_t length = sc_body_write_ledger(records, 2, out, sizeof out);
   const char* want =
-    "[{\"boot\":99,\"id\":7,\"scan\":3826002220,\"kind\":\"share\","
+    "[{\"boot\":99,\"id\":7,\"scan\":3826002220,\"kind\":\"scan\","
     "\"frame\":3,\"result\":\"done\",\"reason\":\"\",\"whole\":true},"
     "{\"boot\":99,\"id\":8,\"scan\":1,\"kind\":\"preview\",\"frame\":0,"
     "\"result\":\"stopped\",\"reason\":\"job ended\",\"whole\":false}]";
@@ -313,7 +313,7 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
 }
 
 int main(void) {
-  test_share_task_every_field();
+  test_scan_task_every_field();
   test_exposure_reaches_the_window();
   test_sweep_preview();
   test_quote_and_backslash_escapes_are_read();

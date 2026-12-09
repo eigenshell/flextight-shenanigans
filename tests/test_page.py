@@ -552,7 +552,7 @@ def is_preview(px, head):
 
 def is_window(px, head):
     t = task_of_a_data_open(px, head)
-    return bool(t) and t["kind"] == "share" and \
+    return bool(t) and t["kind"] == "scan" and \
         bool(WINDOW_TASK_NAME.match(t["name"]))
 
 
@@ -1460,9 +1460,9 @@ def test_page_take_over_queues_the_rest(two):
                for r in led), led
     stopped = [r for r in led if r["result"] == "stopped"]
     assert [(r["kind"], r["frame"], r["reason"], r["whole"])
-            for r in stopped] == [("share", 1, "job ended", False)], led
+            for r in stopped] == [("scan", 1, "job ended", False)], led
     assert led[-1] == {"boot": out["bBoot"], "id": last[0] & 0xffff,
-                       "scan": fnv1a_32(s), "kind": "share",
+                       "scan": fnv1a_32(s), "kind": "scan",
                        "frame": 1, "result": "done", "reason": "",
                        "whole": True}, led
 
@@ -1540,7 +1540,7 @@ def check_end_to_end(tmp_path, out, box):
         assert list(b) == ["strip", "kind", "name", "window", "focus",
                            "frames", "then"]
         assert (b["strip"], b["kind"], b["name"], b["then"]) == \
-            (s, "share", t["name"], "wait")
+            (s, "scan", t["name"], "wait")
         assert all(isinstance(v, int) for v in b["window"].values())
         assert re.fullmatch(r"w\d\d(\.\d\d)*_h[0-9a-f]{8}", t["name"])
     assert t1["body"]["window"]["ppi"] == t2["body"]["window"]["ppi"] > 525

@@ -147,7 +147,7 @@ static bool is_logged_starting(const char* text) {
 static void open_a_crop_scan(line_pusher* pusher) {
   sc_task task;
   memset(&task, 0, sizeof task);
-  task.kind = SC_TASK_SHARE;
+  task.kind = SC_TASK_SCAN;
   sc_queue_outputs outputs = sc_outputs_for_queue();
   CHECK(outputs.open(outputs.context, TASK_ID, &task, CROP, &pusher->sinks) ==
         0);

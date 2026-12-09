@@ -465,7 +465,7 @@ def cmd_gate1(box, a, out):
         say("spot %d/%d %s y %.2f h %.2f x %.2f..%.2f, offsets %s" %
             (si + 1, len(plan), label, y, h, x0, x1, offs))
         t0 = time.time()
-        task = {"strip": a.strip, "kind": "share", "name": name,
+        task = {"strip": a.strip, "kind": "scan", "name": name,
                 "window": dict(band, ppi=a.ppi, bin=b),
                 "focus": {"sweep": offs, "crop": band}, "then": "home"}
         t, crops = post_and_stream_task(box, task, out, decide)
@@ -573,7 +573,7 @@ def cmd_repeat(box, a, out):
                 return {"offset": prior}
             t0 = time.time()
             name = "r%d_f%02d_%d_%s" % (a.ppi, n, rnd, TASK_NAME_STAMP)
-            task = {"strip": a.strip, "kind": "share", "name": name,
+            task = {"strip": a.strip, "kind": "scan", "name": name,
                     "window": dict(band, ppi=a.ppi, bin=b),
                     "focus": {"sweep": first, "crop": band}, "then": "home"}
             say("round %d frame %d band %.2f prior %+d" % (rnd, n, y, prior))
@@ -633,7 +633,7 @@ def cmd_caltest(box, a, out):
         if len(crops) < len(plan):
             return {"sweep": [plan[len(crops)]]}
         return {"offset": c}
-    task = {"strip": a.strip, "kind": "share", "name": name,
+    task = {"strip": a.strip, "kind": "scan", "name": name,
             "window": dict(band, ppi=a.ppi, bin=b),
             "focus": {"sweep": [plan[0]], "crop": band}, "then": "home"}
     say("frame %d band %.2f h %.2f mm; crops at %s" % (a.frame, y, h, plan))

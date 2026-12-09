@@ -233,7 +233,7 @@ static int32_t write_dofs(const void* context, ft_text_buffer* buffer,
   ft_append_text(buffer, "{");
   for(const qx_json* f = frames ? frames->first : NULL; f; f = f->next) {
     const qx_json* dof = qx_json_get(f, "dof");
-    if(qx_json_is_js_truthy(qx_json_get(f, "group")) == false) continue;
+    if(qx_json_is_js_truthy(qx_json_get(f, "scan")) == false) continue;
     char key[32];
     ft_text_buffer key_buffer = {key, sizeof key, 0};
     write_as_js_text(qx_json_get(f, "n"), &key_buffer, false);
@@ -342,7 +342,7 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
   const qx_json* t = p->task_entry;
   const qx_json* window = qx_json_get(qx_json_get(t, "task"), "window");
   const qx_json* scan = qx_json_get(t, "scan");
-  ft_append_text(buffer, "{\"record\":{\"kind\":\"share\",\"op\":\"scan\"");
+  ft_append_text(buffer, "{\"record\":{\"kind\":\"scan\",\"op\":\"scan\"");
   write_key("name", false, buffer);
   qx_json_write_string(p->posted_name, buffer);
   ft_append_text(buffer, ",\"state\":\"queued\",\"srv\":\"queued\"");

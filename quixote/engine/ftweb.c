@@ -1269,24 +1269,25 @@ static int out_dng_word_or_null(ftw* w, const char* key, const char* value,
 int ftw_look_lone_dng(ftw* w, const unsigned char* head, size_t head_n,
                       size_t file_n, int long_edge) {
   ft_dng_header h;
-  char frame_word[16], stock[FT_DNG_DESCRIPTION_BYTES],
+  char frame_word[16], emulsion[FT_DNG_DESCRIPTION_BYTES],
     scan[FT_DNG_DESCRIPTION_BYTES];
   long frame = 0;
-  bool has_stock, has_scan;
+  bool has_emulsion, has_scan;
   ftw_look_end(w);
   if(read_look_dng_header(w, head, head_n, file_n, long_edge, &h)) return -1;
   if(find_dng_word(h.description, "frame", frame_word, sizeof frame_word))
     frame = strtol(frame_word, NULL, 10);
   if(frame < 1 || frame > INT32_MAX) frame = 1;
-  has_stock = find_dng_word(h.description, "emulsion", stock, sizeof stock) &&
-              ft_find_emulsion(stock) != NULL;
+  has_emulsion =
+    find_dng_word(h.description, "emulsion", emulsion, sizeof emulsion) &&
+    ft_find_emulsion(emulsion) != NULL;
   has_scan = find_dng_word(h.description, "scan", scan, sizeof scan);
   if(begin_look(w, (int)frame, &h, long_edge, true)) return -1;
   w->look->is_a_lone_dng = true;
   w->look->dng_orientation = h.orientation;
   qx_out_clear(&w->out);
   if(outf(w, "{\"frame\":%ld", frame) ||
-     out_dng_word_or_null(w, "stock", stock, has_stock) ||
+     out_dng_word_or_null(w, "emulsion", emulsion, has_emulsion) ||
      out_dng_word_or_null(w, "scan", scan, has_scan) ||
      outf(w, "}")) {
     ftw_look_end(w);
@@ -1683,7 +1684,7 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
   rc = outf(w, "%s{", first ? "" : ",");
   rc = rc ? rc : outf(w, "\"task\":{\"strip\":");
   rc = rc ? rc : out_json_string(w, strip);
-  rc = rc ? rc : outf(w, ",\"kind\":\"share\",\"name\":\"%s\",", name);
+  rc = rc ? rc : outf(w, ",\"kind\":\"scan\",\"name\":\"%s\",", name);
   rc = rc ? rc
           : outf(w,
                  "\"window\":{\"x\":%ld,\"y\":%ld,\"w\":%ld,\"h\":%ld,"
