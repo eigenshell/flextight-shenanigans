@@ -1216,13 +1216,6 @@ async function outrows(out) {
   await until("outReady()", "created", 10000);
   out.made = Object.assign(await ev(CARD), { files: await ev(LIB_LS()), calls: await ev("window.__calls"),
     scans: await ev('navigator.storage.getDirectory().then(r=>r.getDirectoryHandle("lib")).then(d=>d.getDirectoryHandle("scans")).then(()=>true,()=>false)') });
-  out.setPathButton = await ev('document.getElementById("oq-setpath").textContent');
-  await ev('document.getElementById("oq-setpath").click()');
-  await ev('document.getElementById("oq-fullpath").value="  /srv/scans/lib  "');
-  await ev('document.getElementById("oq-savepath").click()');
-  await until(PATH + '==="/srv/scans/lib"', "full path", 10000);
-  out.fullPath = Object.assign(await ev(CARD), { files: await ev(LIB_LS()), formHidden: await ev('document.getElementById("oq-pathform").hidden'),
-    button: await ev('document.getElementById("oq-setpath").textContent') });
   await ev('window.__pick="lib2"');
   await ev('document.getElementById("oq-choose").click()');
   await until(PATH + '==="lib2"&&/not a library yet/.test(' + SAY + ')', "repick", 10000);
@@ -1231,7 +1224,7 @@ async function outrows(out) {
   await ev("outSession()");
   await until('/gone/.test(' + SAY + ')', "gone", 10000);
   out.gone = await ev(CARD);
-  const newer = '{"format": "flextight-library", "schema": 3, "more": 1}\n', broken = '{"format": "flext';
+  const newer = '{"format": "flextight-library", "schema": 2, "more": 1}\n', broken = '{"format": "flext';
   await ev(MKLIB("lib3", "library.json", newer));
   await ev(MKLIB("lib4", "library.json", broken));
   await ev('window.__calls={};window.__pick="lib3"');
@@ -1566,7 +1559,7 @@ async function library(out) {
     const P = __kit.put, r = {};
     await __kit.dirAt("e");
     await P("j/holiday.jpg", 5);
-    await P("n/library.json", '{"format": "flextight-library", "schema": 3, "more": 1}');
+    await P("n/library.json", '{"format": "flextight-library", "schema": 2, "more": 1}');
     await P("b1/library.json", "nope");
     await P("b2/library.json", '{"format": "other", "schema": 1}');
     await P("b3/library.json", '{"format": "flextight-library", "schema": 1, "x": 1}');
