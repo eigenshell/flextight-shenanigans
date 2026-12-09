@@ -29,7 +29,8 @@
 #define NS_PER_MS 1000000
 
 typedef struct socket_reading {
-  const qx_cli_data_task* task;
+  const qx_cli_data_tasks* tasks;
+  qx_cli_data_task* task;
   qx_cli_connection* connection;
   int random_descriptor;
   uint32_t next_index;
@@ -155,10 +156,10 @@ static void wait_ms_unless_stopped(uint32_t milliseconds,
 
 static int32_t ack_what_is_written(socket_reading* reading, ft_err* error) {
   if(reading->has_unacked_records == false) return 0;
-  uint32_t stall_ms = reading->task->test_stall_before_the_first_image_ack_ms;
+  uint32_t stall_ms = reading->tasks->test_stall_before_the_first_image_ack_ms;
   if(reading->has_image && reading->has_stalled == false && stall_ms > 0) {
     reading->has_stalled = true;
-    wait_ms_unless_stopped(stall_ms, reading->task->client->stop_or_null);
+    wait_ms_unless_stopped(stall_ms, reading->tasks->client->stop_or_null);
   }
   if(qx_cli_spool_commit(reading->task->spool, &reading->spool_error) != 0) {
     reading->has_spool_failed = true;
@@ -183,7 +184,7 @@ static int32_t upgrade(socket_reading* reading, ft_err* error) {
   }
   char request[WORDS_BYTES_MAX + QX_CLI_AUTHORITY_BYTES];
   int32_t request_length = qx_cli_websocket_format_upgrade(
-    DATA_SOCKET_PATH, reading->task->client->address.authority, key, request,
+    DATA_SOCKET_PATH, reading->tasks->client->address.authority, key, request,
     sizeof request);
   if(request_length < 0 ||
      qx_cli_connection_write_all(reading->connection, (const uint8_t*)request,
@@ -200,7 +201,7 @@ static int32_t upgrade(socket_reading* reading, ft_err* error) {
     size_t got = 0;
     qx_cli_read_result read = qx_cli_connection_read(
       reading->connection, (uint8_t*)head + head_length, 1, SEND_TIMEOUT_MS,
-      reading->task->client->stop_or_null, &got, error);
+      reading->tasks->client->stop_or_null, &got, error);
     if(read != QX_CLI_READ_BYTES) {
       return ft_fail(error, "data socket: no reply to the upgrade");
     }
@@ -239,7 +240,7 @@ static qx_cli_data_outcome read_records(socket_reading* reading,
     size_t got = 0;
     qx_cli_read_result read = qx_cli_connection_read(
       reading->connection, chunk, READ_CHUNK_BYTES, SILENT_AT_MOST_MS,
-      reading->task->client->stop_or_null, &got, error);
+      reading->tasks->client->stop_or_null, &got, error);
     if(read == QX_CLI_READ_STOPPED) {
       send_close(reading, QX_CLI_WEBSOCKET_CLOSE_NORMAL);
       outcome = QX_CLI_DATA_STOPPED;
@@ -264,7 +265,6 @@ static qx_cli_data_outcome read_records(socket_reading* reading,
       break;
     }
     if(reading->has_ended) {
-      send_close(reading, QX_CLI_WEBSOCKET_CLOSE_NORMAL);
       outcome = QX_CLI_DATA_ENDED;
       is_reading = false;
     } else if(reading->has_gap) {
@@ -282,45 +282,111 @@ static qx_cli_data_outcome read_records(socket_reading* reading,
   return outcome;
 }
 
-qx_cli_data_outcome qx_cli_data_read_task(const qx_cli_data_task* task,
-                                          ft_err* error) {
+static void begin_task(socket_reading* reading, qx_cli_data_task* task) {
+  reading->task = task;
+  reading->next_index = 0;
+  reading->has_unacked_records = false;
+  reading->has_image = false;
+  reading->has_ended = false;
+  reading->has_gap = false;
+  task->outcome = QX_CLI_DATA_LOST;
+}
+
+static bool is_socket_left_open(qx_cli_data_outcome outcome) {
+  return outcome == QX_CLI_DATA_ENDED;
+}
+
+static qx_cli_data_outcome outcome_of_a_refused_open(qx_cli_exchange exchange) {
+  return exchange == QX_CLI_STOPPED ? QX_CLI_DATA_STOPPED : QX_CLI_DATA_LOST;
+}
+
+static bool connect_and_greet(socket_reading* reading,
+                              qx_cli_websocket_reader* frames,
+                              qx_cli_data_task* task) {
+  const qx_cli_data_tasks* tasks = reading->tasks;
+  qx_cli_exchange exchange = qx_cli_client_open(tasks->client, &task->error);
+  if(exchange != QX_CLI_EXCHANGED) {
+    task->outcome = outcome_of_a_refused_open(exchange);
+    return false;
+  }
+  qx_cli_websocket_reader_begin(frames, QX_CLI_WEBSOCKET_MESSAGE_BYTES_MAX,
+                                take_message, reading);
+  char words[WORDS_BYTES_MAX];
+  snprintf(words, sizeof words, "hello %s", tasks->token);
+  if(upgrade(reading, &task->error) == 0 &&
+     send_words(reading, words, &task->error) == 0) {
+    return true;
+  }
+  task->outcome = qx_cli_is_stop_asked(tasks->client->stop_or_null)
+                    ? QX_CLI_DATA_STOPPED
+                    : QX_CLI_DATA_LOST;
+  qx_cli_websocket_reader_end(frames);
+  qx_cli_client_close(tasks->client);
+  return false;
+}
+
+static void read_one_task(socket_reading* reading,
+                          qx_cli_websocket_reader* frames,
+                          qx_cli_data_task* task) {
+  begin_task(reading, task);
+  char words[WORDS_BYTES_MAX];
+  snprintf(words, sizeof words, "open %u 0", (unsigned)task->task_id);
+  if(send_words(reading, words, &task->error) != 0) {
+    task->outcome = qx_cli_is_stop_asked(reading->tasks->client->stop_or_null)
+                      ? QX_CLI_DATA_STOPPED
+                      : QX_CLI_DATA_LOST;
+    return;
+  }
+  task->outcome = read_records(reading, frames, &task->error);
+}
+
+static void stop_the_tasks_left(const qx_cli_data_tasks* tasks, uint32_t from,
+                                qx_cli_data_outcome outcome,
+                                const ft_err* error) {
+  for(uint32_t index = from; index < tasks->count; index++) {
+    tasks->tasks[index].outcome = outcome;
+    tasks->tasks[index].error = *error;
+    qx_cli_spool_finish(tasks->tasks[index].spool);
+  }
+}
+
+void qx_cli_data_read_tasks(const qx_cli_data_tasks* tasks) {
   socket_reading reading;
   memset(&reading, 0, sizeof reading);
-  reading.task = task;
-  reading.connection = &task->client->connection;
+  reading.tasks = tasks;
+  reading.connection = &tasks->client->connection;
   reading.random_descriptor = open(RANDOM_SOURCE, O_RDONLY);
   if(reading.random_descriptor < 0) {
-    ft_fail(error, "%s: %s", RANDOM_SOURCE, strerror(errno));
-    return QX_CLI_DATA_LOST;
+    ft_err error = {""};
+    ft_fail(&error, "%s: %s", RANDOM_SOURCE, strerror(errno));
+    stop_the_tasks_left(tasks, 0, QX_CLI_DATA_LOST, &error);
+    return;
   }
-  qx_cli_data_outcome outcome = QX_CLI_DATA_LOST;
-  switch(qx_cli_client_open(task->client, error)) {
-    case QX_CLI_EXCHANGED:
-      break;
-    case QX_CLI_STOPPED:
-      close(reading.random_descriptor);
-      return QX_CLI_DATA_STOPPED;
-    case QX_CLI_REFUSED:
-    case QX_CLI_UNREACHABLE:
-      close(reading.random_descriptor);
-      return QX_CLI_DATA_LOST;
-  }
-  char words[WORDS_BYTES_MAX];
   qx_cli_websocket_reader frames;
-  qx_cli_websocket_reader_begin(&frames, QX_CLI_WEBSOCKET_MESSAGE_BYTES_MAX,
-                                take_message, &reading);
-  snprintf(words, sizeof words, "hello %s", task->token);
-  int32_t opened = upgrade(&reading, error);
-  if(opened == 0) opened = send_words(&reading, words, error);
-  snprintf(words, sizeof words, "open %u 0", (unsigned)task->task_id);
-  if(opened == 0) opened = send_words(&reading, words, error);
-  if(opened == 0) {
-    outcome = read_records(&reading, &frames, error);
-  } else if(qx_cli_is_stop_asked(task->client->stop_or_null)) {
-    outcome = QX_CLI_DATA_STOPPED;
+  bool is_connected = false;
+  for(uint32_t index = 0; index < tasks->count; index++) {
+    qx_cli_data_task* task = &tasks->tasks[index];
+    if(is_connected == false) {
+      is_connected = connect_and_greet(&reading, &frames, task);
+    }
+    if(is_connected) read_one_task(&reading, &frames, task);
+    qx_cli_spool_finish(task->spool);
+    bool is_stopped = task->outcome == QX_CLI_DATA_STOPPED;
+    if(is_stopped) {
+      stop_the_tasks_left(tasks, index + 1, QX_CLI_DATA_STOPPED, &task->error);
+    }
+    if(is_connected &&
+       (is_stopped || is_socket_left_open(task->outcome) == false)) {
+      qx_cli_websocket_reader_end(&frames);
+      qx_cli_client_close(tasks->client);
+      is_connected = false;
+    }
+    if(is_stopped) break;
   }
-  qx_cli_websocket_reader_end(&frames);
-  qx_cli_client_close(task->client);
+  if(is_connected) {
+    send_close(&reading, QX_CLI_WEBSOCKET_CLOSE_NORMAL);
+    qx_cli_websocket_reader_end(&frames);
+    qx_cli_client_close(tasks->client);
+  }
   close(reading.random_descriptor);
-  return outcome;
 }

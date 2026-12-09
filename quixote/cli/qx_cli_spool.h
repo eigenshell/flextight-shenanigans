@@ -12,6 +12,7 @@
 #include "qx_cli_record.h"
 
 #define QX_CLI_SPOOL_PATH_BYTES 1024
+#define QX_CLI_SPOOL_NAME_BYTES 128
 
 typedef struct qx_cli_spool {
   char path[QX_CLI_SPOOL_PATH_BYTES];
@@ -39,6 +40,17 @@ typedef enum qx_cli_spool_wait {
 int32_t qx_cli_spool_path(const char* strip, const char* name, uint32_t boot,
                           uint32_t task_id, char path[QX_CLI_SPOOL_PATH_BYTES],
                           ft_err* error);
+
+typedef struct qx_cli_spool_named {
+  char folder[QX_CLI_SPOOL_PATH_BYTES];
+  char strip[QX_CLI_SPOOL_NAME_BYTES];
+  char name[QX_CLI_SPOOL_NAME_BYTES];
+  uint32_t boot;
+  uint32_t task_id;
+} qx_cli_spool_named;
+
+int32_t qx_cli_spool_parse_path(const char* path, qx_cli_spool_named* named,
+                                ft_err* error);
 
 int32_t qx_cli_spool_create(qx_cli_spool* spool, const char* path,
                             ft_err* error);

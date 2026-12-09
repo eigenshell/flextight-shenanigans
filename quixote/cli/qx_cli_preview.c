@@ -1,150 +1,82 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#define _POSIX_C_SOURCE 200809L
 #include "qx_cli_preview.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-#define WINDOW_CROP 0
-#define NO_CROP (-1)
-#define SAMPLE_BYTES 2
-#define COMPANDED_BITS 8
-#define LINEAR_BITS 16
+#include "qx_cli_engine.h"
+#include "qx_json.h"
+#include "qx_text.h"
+
 #define LINES_FED_AT_ONCE_BYTES (4 * 1024 * 1024)
-#define FIRST_BUFFER_BYTES 65536
+#define MS_PER_SECOND 1000
+#define NS_PER_MS 1000000
+
+typedef struct header_facts {
+  const char* part_header;
+  double preview_px;
+} header_facts;
 
 static int32_t engine_failure(const ftw* engine, const char* what,
                               ft_err* error) {
   return ft_fail(error, "%s: %s", what, ftw_error(engine));
 }
 
-static int32_t make_room(uint8_t** buffer, size_t length, size_t* capacity,
-                         size_t count, ft_err* error) {
-  if(length + count <= *capacity) return 0;
-  size_t grown_capacity = *capacity == 0 ? FIRST_BUFFER_BYTES : *capacity;
-  while(grown_capacity < length + count) grown_capacity *= 2;
-  uint8_t* grown = realloc(*buffer, grown_capacity);
-  if(grown == NULL) return ft_fail(error, "out of memory for scan data");
-  *buffer = grown;
-  *capacity = grown_capacity;
+static int32_t write_header_facts(const void* context, ft_text_buffer* buffer,
+                                  ft_err* error) {
+  (void)error;
+  const header_facts* facts = context;
+  ft_append_text(buffer, "{\"head\":");
+  qx_json_write_string(facts->part_header, buffer);
+  ft_append_text(buffer, ",\"px\":");
+  qx_json_write_js_number(facts->preview_px, buffer);
+  ft_append_text(buffer, "}");
   return 0;
 }
 
-static int32_t append_bytes(uint8_t** buffer, size_t* length, size_t* capacity,
-                            const uint8_t* bytes, size_t count, ft_err* error) {
-  if(make_room(buffer, *length, capacity, count, error) != 0) return -1;
-  memcpy(*buffer + *length, bytes, count);
-  *length += count;
-  return 0;
-}
-
-static void free_part(qx_cli_scan_part* part) {
-  free(part->header);
-  free(part->cal);
-  free(part->faul);
-  memset(part, 0, sizeof *part);
-}
-
-static const qx_cli_scan_part* part_holding_the_calibration(
-  const qx_cli_preview* preview, const qx_cli_scan_part* part) {
-  uint32_t from = part->cal_from_crop;
-  if(from == 0 || from >= QX_CLI_PREVIEW_CROPS) return part;
-  return &preview->parts[from];
-}
-
-static int32_t read_sample_encoding(qx_cli_preview* preview,
-                                    qx_cli_scan_part* part, ft_err* error) {
-  uint32_t bits =
-    qx_cli_record_header_number_or_0(part->header, part->header_length, "bits");
-  char encoding[QX_CLI_RECORD_WORD_BYTES];
-  qx_cli_record_header_word(part->header, part->header_length, "encoding",
-                            encoding);
-  if(bits == COMPANDED_BITS) {
-    if(ftw_decode_table(preview->engine, encoding) != 0 ||
-       ftw_out_len(preview->engine) != sizeof part->decode_table) {
-      return ft_fail(error, "scan data: no decoder for encoding=%s", encoding);
+char* qx_cli_preview_header_or_standard(ftw* engine, const char* part_header,
+                                        ft_err* error) {
+  header_facts facts = {part_header != NULL ? part_header : "",
+                        (double)ftw_preview_px()};
+  qx_json* answer =
+    qx_cli_engine_rule(engine, "header", write_header_facts, &facts, error);
+  if(answer == NULL) return NULL;
+  const qx_json* header = qx_json_get(answer, "header");
+  char* text = NULL;
+  if(header == NULL || header->type != QX_JSON_STRING) {
+    ft_fail(error, "scan rules: no header");
+  } else {
+    text = malloc(header->string_length + 1);
+    if(text == NULL) {
+      ft_fail(error, "out of memory");
+    } else {
+      memcpy(text, header->string, header->string_length + 1);
     }
-    memcpy(part->decode_table, ftw_out(preview->engine),
-           sizeof part->decode_table);
-    part->is_companded = true;
-    return 0;
   }
-  if(bits != 0 && bits != LINEAR_BITS) {
-    return ft_fail(error, "scan data: bits=%u", (unsigned)bits);
-  }
-  return 0;
+  qx_json_free(answer);
+  return text;
 }
 
-static int32_t take_header(qx_cli_preview* preview, const qx_cli_record* record,
-                           ft_err* error) {
-  const char* text = (const char*)record->body;
-  uint32_t crop =
-    qx_cli_record_header_number_or_0(text, record->length, "crop");
-  if(crop >= QX_CLI_PREVIEW_CROPS) {
-    return ft_fail(error, "scan data: crop=%u", (unsigned)crop);
-  }
-  qx_cli_scan_part* part = &preview->parts[crop];
-  free_part(part);
-  part->is_seen = true;
-  part->header = malloc((size_t)record->length + 1);
-  if(part->header == NULL) return ft_fail(error, "out of memory");
-  memcpy(part->header, record->body, record->length);
-  part->header[record->length] = '\0';
-  part->header_length = record->length;
-  part->cal_from_crop =
-    qx_cli_record_header_number_or_0(text, record->length, "cal_from");
-  part->samples_per_line =
-    qx_cli_record_header_number_or_0(text, record->length, "px") *
-    FT_COMPANDING_RGB_CHANNELS;
-  preview->current_crop = (int32_t)crop;
-  return read_sample_encoding(preview, part, error);
-}
-
-static int32_t find_dark_offsets(qx_cli_preview* preview,
-                                 qx_cli_scan_part* part, ft_err* error) {
-  const qx_cli_scan_part* calibrated =
-    part_holding_the_calibration(preview, part);
-  if(ftw_dark_offsets(preview->engine, calibrated->cal, calibrated->cal_length,
-                      (int)part->samples_per_line) != 0 ||
-     ftw_out_len(preview->engine) != sizeof part->dark_offsets) {
-    return engine_failure(preview->engine, "scan data: dark offsets", error);
-  }
-  const uint8_t* offsets = ftw_out(preview->engine);
-  for(int32_t channel = 0; channel < FT_COMPANDING_RGB_CHANNELS; channel++) {
-    part->dark_offsets[channel] =
-      (uint16_t)(offsets[SAMPLE_BYTES * channel] |
-                 offsets[SAMPLE_BYTES * channel + 1] << 8);
-  }
-  part->has_dark_offsets = true;
-  return 0;
-}
-
-static bool has_line_starting(const char* header, const char* start) {
-  size_t length = strlen(start);
-  for(const char* line = header; line != NULL; line = strchr(line, '\n')) {
-    if(*line == '\n') line++;
-    if(strncmp(line, start, length) == 0) return true;
-  }
-  return false;
-}
-
-static int32_t begin_stream(qx_cli_preview* preview,
-                            const qx_cli_scan_part* part, ft_err* error) {
-  const qx_cli_scan_part* calibrated =
-    part_holding_the_calibration(preview, part);
+static int32_t begin_stream(qx_cli_preview* preview, ft_err* error) {
+  const qx_cli_part* window = qx_cli_parts_window_or_null(&preview->parts);
+  if(window == NULL) return ft_fail(error, "preview frames: no header");
+  const qx_cli_part* calibrated =
+    qx_cli_parts_calibration_of(&preview->parts, window);
   if(calibrated->cal_length == 0) {
     return ft_fail(error, "preview frames: no calibration before the image");
   }
-  if(has_line_starting(part->header, "px=") == false ||
-     has_line_starting(part->header, "x=") == false ||
-     has_line_starting(part->header, "bin=") == false) {
-    return ft_fail(error,
-                   "preview frames: the preview's header has no px, x "
-                   "or bin");
-  }
+  free(preview->header);
+  preview->header =
+    qx_cli_preview_header_or_standard(preview->engine, window->header, error);
+  if(preview->header == NULL) return -1;
   if(ftw_stream_begin(
        preview->engine, (const unsigned short*)(const void*)calibrated->cal,
-       calibrated->cal_length, part->has_faul ? (const char*)part->faul : NULL,
-       part->faul_length, part->header, part->header_length,
+       calibrated->cal_length,
+       window->has_faul ? (const char*)window->faul : NULL, window->faul_length,
+       preview->header, strlen(preview->header),
        preview->is_slide ? 1 : 0) != 0) {
     return engine_failure(preview->engine, "preview frames", error);
   }
@@ -164,67 +96,19 @@ static void hand_on_sealed_frames(qx_cli_preview* preview, int32_t sealed) {
 
 int32_t qx_cli_preview_feed_waiting_lines(qx_cli_preview* preview,
                                           ft_err* error) {
-  if(preview->lines_length == 0) return 0;
+  qx_cli_parts* parts = &preview->parts;
+  if(parts->window_lines_length == 0) return 0;
+  if(preview->is_stream_begun == false && begin_stream(preview, error) != 0) {
+    return -1;
+  }
   int32_t sealed = ftw_stream_feed(
-    preview->engine, (const unsigned short*)(const void*)preview->lines,
-    preview->lines_length);
-  preview->lines_length = 0;
-  if(sealed < 0)
+    preview->engine, (const unsigned short*)(const void*)parts->window_lines,
+    parts->window_lines_length);
+  qx_cli_parts_forget_window_lines(parts);
+  if(sealed < 0) {
     return engine_failure(preview->engine, "preview frames", error);
+  }
   hand_on_sealed_frames(preview, sealed);
-  return 0;
-}
-
-static int32_t take_window_line(qx_cli_preview* preview,
-                                const qx_cli_scan_part* part,
-                                const qx_cli_record* record, ft_err* error) {
-  if(preview->is_stream_begun == false &&
-     begin_stream(preview, part, error) != 0) {
-    return -1;
-  }
-  if(part->is_companded == false) {
-    if(append_bytes(&preview->lines, &preview->lines_length,
-                    &preview->lines_capacity, record->body, record->length,
-                    error) != 0) {
-      return -1;
-    }
-  } else {
-    size_t decoded_bytes = (size_t)record->length * SAMPLE_BYTES;
-    if(make_room(&preview->lines, preview->lines_length,
-                 &preview->lines_capacity, decoded_bytes, error) != 0) {
-      return -1;
-    }
-    ft_decode_companded(record->body, record->length, part->decode_table,
-                        part->dark_offsets,
-                        preview->lines + preview->lines_length);
-    preview->lines_length += decoded_bytes;
-  }
-  if(preview->lines_length < LINES_FED_AT_ONCE_BYTES) return 0;
-  return qx_cli_preview_feed_waiting_lines(preview, error);
-}
-
-static int32_t take_image(qx_cli_preview* preview, const qx_cli_record* record,
-                          ft_err* error) {
-  if(preview->current_crop == NO_CROP) return 0;
-  qx_cli_scan_part* part = &preview->parts[preview->current_crop];
-  if(part->is_companded &&
-     part->has_dark_offsets == false &&
-     find_dark_offsets(preview, part, error) != 0) {
-    return -1;
-  }
-  if(preview->current_crop != WINDOW_CROP) return 0;
-  return take_window_line(preview, part, record, error);
-}
-
-static int32_t take_end(qx_cli_preview* preview, const qx_cli_record* record,
-                        ft_err* error) {
-  if(qx_cli_record_ends_task_data(record) == false) return 0;
-  free(preview->end_text);
-  preview->end_text = malloc((size_t)record->length + 1);
-  if(preview->end_text == NULL) return ft_fail(error, "out of memory");
-  memcpy(preview->end_text, record->body, record->length);
-  preview->end_text[record->length] = '\0';
-  preview->is_ended = true;
   return 0;
 }
 
@@ -234,44 +118,31 @@ void qx_cli_preview_begin(qx_cli_preview* preview, ftw* engine, bool is_slide,
   memset(preview, 0, sizeof *preview);
   preview->engine = engine;
   preview->is_slide = is_slide;
-  preview->current_crop = NO_CROP;
+  qx_cli_parts_begin(&preview->parts, engine);
   preview->on_frames = on_frames;
   preview->frames_context = frames_context;
 }
 
 int32_t qx_cli_preview_take(qx_cli_preview* preview,
                             const qx_cli_record* record, ft_err* error) {
-  qx_cli_scan_part* part = preview->current_crop == NO_CROP
-                             ? NULL
-                             : &preview->parts[preview->current_crop];
-  switch((qx_cli_record_type)record->type) {
-    case QX_CLI_RECORD_HEADER:
-      if(qx_cli_preview_feed_waiting_lines(preview, error) != 0) return -1;
-      return take_header(preview, record, error);
-    case QX_CLI_RECORD_CAL:
-      if(part == NULL) return 0;
-      return append_bytes(&part->cal, &part->cal_length, &part->cal_capacity,
-                          record->body, record->length, error);
-    case QX_CLI_RECORD_FAUL:
-      if(part == NULL) return 0;
-      free(part->faul);
-      part->faul = malloc(record->length == 0 ? 1 : record->length);
-      if(part->faul == NULL) return ft_fail(error, "out of memory");
-      memcpy(part->faul, record->body, record->length);
-      part->faul_length = record->length;
-      part->has_faul = true;
-      return 0;
-    case QX_CLI_RECORD_IMAGE:
-      return take_image(preview, record, error);
-    case QX_CLI_RECORD_END:
-      if(qx_cli_preview_feed_waiting_lines(preview, error) != 0) return -1;
-      return take_end(preview, record, error);
-    case QX_CLI_RECORD_ERROR:
-      if(record->length == 0) return ft_fail(error, "scan failed");
-      return ft_fail(error, "%.*s", (int)record->length,
-                     (const char*)record->body);
+  if(qx_cli_parts_record_needs_lines_fed_first(record) &&
+     qx_cli_preview_feed_waiting_lines(preview, error) != 0) {
+    return -1;
   }
-  return 0;
+  if(qx_cli_parts_take(&preview->parts, record, error) != 0) return -1;
+  if(preview->parts.is_failed) {
+    return ft_fail(error, "%s", preview->parts.failed_why.message);
+  }
+  if(preview->parts.window_lines_length < LINES_FED_AT_ONCE_BYTES) return 0;
+  return qx_cli_preview_feed_waiting_lines(preview, error);
+}
+
+bool qx_cli_preview_is_ended(const qx_cli_preview* preview) {
+  return preview->parts.is_ended;
+}
+
+const char* qx_cli_preview_end_text(const qx_cli_preview* preview) {
+  return preview->parts.end_text != NULL ? preview->parts.end_text : "";
 }
 
 int32_t qx_cli_preview_end(qx_cli_preview* preview, ft_err* error) {
@@ -286,11 +157,47 @@ int32_t qx_cli_preview_end(qx_cli_preview* preview, ft_err* error) {
 }
 
 void qx_cli_preview_free(qx_cli_preview* preview) {
-  for(int32_t crop = 0; crop < QX_CLI_PREVIEW_CROPS; crop++) {
-    free_part(&preview->parts[crop]);
+  qx_cli_parts_free(&preview->parts);
+  free(preview->header);
+  preview->header = NULL;
+}
+
+static void wait_ms(uint32_t milliseconds) {
+  struct timespec pause = {(time_t)(milliseconds / MS_PER_SECOND),
+                           (long)(milliseconds % MS_PER_SECOND) * NS_PER_MS};
+  while(nanosleep(&pause, &pause) != 0 && errno == EINTR) {
   }
-  free(preview->lines);
-  free(preview->end_text);
-  preview->lines = NULL;
-  preview->end_text = NULL;
+}
+
+static qx_cli_replay_step take_into_the_preview(void* context,
+                                                const qx_cli_record* record,
+                                                ft_err* error) {
+  qx_cli_preview* preview = context;
+  if(record->type == QX_CLI_RECORD_IMAGE &&
+     preview->is_stream_begun == false &&
+     preview->test_stall_before_the_image_ms > 0) {
+    wait_ms(preview->test_stall_before_the_image_ms);
+    preview->test_stall_before_the_image_ms = 0;
+  }
+  if(qx_cli_preview_take(preview, record, error) != 0) {
+    return QX_CLI_REPLAY_BROKEN;
+  }
+  return preview->parts.is_ended ? QX_CLI_REPLAY_ENOUGH : QX_CLI_REPLAY_MORE;
+}
+
+static qx_cli_replay_step feed_the_preview(void* context, ft_err* error) {
+  return qx_cli_preview_feed_waiting_lines(context, error) == 0
+           ? QX_CLI_REPLAY_MORE
+           : QX_CLI_REPLAY_BROKEN;
+}
+
+qx_cli_replay_outcome qx_cli_preview_replay(qx_cli_preview* preview,
+                                            qx_cli_spool* live_or_null,
+                                            const char* path,
+                                            qx_cli_stop_flag* stop_or_null,
+                                            ft_err* error) {
+  qx_cli_replay_source source = {live_or_null,     path,
+                                 stop_or_null,     take_into_the_preview,
+                                 feed_the_preview, preview};
+  return qx_cli_replay(&source, error);
 }

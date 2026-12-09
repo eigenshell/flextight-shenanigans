@@ -15,7 +15,9 @@ PARSER_UNITS = qx_cli_http qx_cli_sse qx_cli_address qx_cli_trust \
 FRAME_UNITS_ON_TLS_HASHES = qx_cli_websocket
 NETWORK_UNITS = qx_cli_connection qx_cli_client qx_cli_session qx_cli_data \
 	qx_cli_keeper qx_cli_command
-SCAN_UNITS = qx_cli_spool qx_cli_preview qx_cli_library qx_cli_scan
+SCAN_UNITS = qx_cli_spool qx_cli_replay qx_cli_engine qx_cli_part \
+	qx_cli_preview qx_cli_library qx_cli_scan_file qx_cli_writer \
+	qx_cli_frames qx_cli_tasks qx_cli_develop qx_cli_scan
 CLI_UNITS = $(PARSER_UNITS) $(FRAME_UNITS_ON_TLS_HASHES) $(NETWORK_UNITS) \
 	$(SCAN_UNITS)
 include $(ENGINE)/qx_units.mk

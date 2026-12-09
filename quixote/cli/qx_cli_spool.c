@@ -17,6 +17,8 @@
 #define MS_PER_SECOND 1000
 #define NS_PER_MS 1000000
 #define NS_PER_SECOND 1000000000L
+#define SPOOL_FILE_ENDING ".rec"
+#define DECIMAL_BASE 10
 
 static int32_t make_folder_unless_there(const char* path, ft_err* error) {
   if(mkdir(path, PRIVATE_FOLDER_MODE) == 0 || errno == EEXIST) return 0;
@@ -190,4 +192,57 @@ void qx_cli_spool_reader_close(qx_cli_spool_reader* reader) {
   if(reader->file != NULL) fclose(reader->file);
   free(reader->body);
   memset(reader, 0, sizeof *reader);
+}
+
+static int32_t copy_part(const char* from, size_t length, char* into,
+                         size_t into_bytes, ft_err* error) {
+  if(length == 0 || length >= into_bytes) {
+    return ft_fail(error, "not a spool qx wrote");
+  }
+  memcpy(into, from, length);
+  into[length] = '\0';
+  return 0;
+}
+
+static int32_t read_number(const char* from, const char* end, uint32_t* number,
+                           ft_err* error) {
+  char* stopped = NULL;
+  unsigned long value = strtoul(from, &stopped, DECIMAL_BASE);
+  if(stopped != end || from == end) {
+    return ft_fail(error, "not a spool qx wrote");
+  }
+  *number = (uint32_t)value;
+  return 0;
+}
+
+int32_t qx_cli_spool_parse_path(const char* path, qx_cli_spool_named* named,
+                                ft_err* error) {
+  memset(named, 0, sizeof *named);
+  const char* file = strrchr(path, '/');
+  file = file != NULL ? file + 1 : path;
+  size_t folder_length = (size_t)(file - path);
+  const char* strip_end = folder_length > 0 ? file - 1 : path;
+  const char* strip = strip_end;
+  while(strip > path && strip[-1] != '/') strip--;
+  const char* at = strchr(file, '@');
+  const char* dot = at != NULL ? strchr(at, '.') : NULL;
+  const char* ending = strstr(file, SPOOL_FILE_ENDING);
+  if(at == NULL ||
+     dot == NULL ||
+     ending == NULL ||
+     strcmp(ending, SPOOL_FILE_ENDING) != 0 ||
+     ending < dot) {
+    return ft_fail(error, "%s: not a spool qx wrote", path);
+  }
+  if(copy_part(path, folder_length, named->folder, sizeof named->folder,
+               error) != 0 ||
+     copy_part(strip, (size_t)(strip_end - strip), named->strip,
+               sizeof named->strip, error) != 0 ||
+     copy_part(file, (size_t)(at - file), named->name, sizeof named->name,
+               error) != 0 ||
+     read_number(at + 1, dot, &named->boot, error) != 0 ||
+     read_number(dot + 1, ending, &named->task_id, error) != 0) {
+    return ft_fail(error, "%s: not a spool qx wrote", path);
+  }
+  return 0;
 }

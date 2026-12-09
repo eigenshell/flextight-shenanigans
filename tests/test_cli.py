@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import socket
@@ -17,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_make
+from tests.test_ftweb import needs_wasm, wasm, worker_ops
 from tests.test_ftwebd import (PHOTO_FRAME_COLOURS, Server,
                                controller_stream_keeping_the_session_alive,
                                fake, has_the_first_open_sent_its_inquiry,
@@ -116,15 +118,20 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     ["--sancho", "https://127.0.0.1:1", "stop", "three"],
     ["--sancho", "https://127.0.0.1:1", "stop", "3", "--queued"],
     ["--sancho", "https://127.0.0.1:1", "frobnicate"],
-    ["--sancho", "https://127.0.0.1:1", "scan", "--emulsion", "generic-neg",
-     "--ppi", "1730", "--library", "x"],
+    ["--sancho", "https://127.0.0.1:1", "scan", "--preview-only",
+     "--frames", "1", "--emulsion", "generic-neg", "--ppi", "1730",
+     "--library", "x"],
+    ["--sancho", "https://127.0.0.1:1", "scan", "--fastest", "--most-dmax",
+     "--emulsion", "generic-neg", "--ppi", "1730", "--library", "x"],
+    ["--library", "x", "develop"],
     ["--sancho", "https://127.0.0.1:1", "scan", "--preview-only",
      "--emulsion", "generic-neg", "--ppi", "-3", "--library", "x"],
     ["--sancho", "https://127.0.0.1:1", "--holder", "auto", "status"],
     ["library", "make", "x"],
 ], ids=["none", "no-address", "plain-unasked", "no-tls-on-https", "ftp",
         "short-fingerprint", "take-over-a-viewer", "bad-id", "id-and-queued",
-        "unknown", "scan-whole-strip", "negative-ppi", "holder-for-status",
+        "unknown", "frames-of-a-preview", "fastest-and-most-dmax",
+        "develop-no-spool", "negative-ppi", "holder-for-status",
         "library-make"])
 def test_command_line_mistakes(tools, tmp_path, args):
     r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
@@ -400,3 +407,192 @@ def test_ctrl_c_deletes_the_task_and_releases(tools, film, tmp_path):
     [ended] = film.wait_for(lambda: ledger_as_viewer(film))
     assert (ended["id"], ended["result"]) == (task["id"], "stopped"), ended
     assert film.req("POST", "/api/session", token="")[0] == 200
+
+
+WHOLE_SCAN_OPTIONS = ("scan", "--frames", "all", "--emulsion", "generic-neg",
+                      "--ppi", "1000")
+DNG_DATE = rb"\d{4}:\d\d:\d\d \d\d:\d\d:\d\d"
+TIFF_IMAGE_DESCRIPTION = 270
+
+
+@pytest.fixture(scope="module")
+def scanned(tools, tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("scanned")
+    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+               env={"FTIO_FAKE_FILM": "strip"})
+    try:
+        s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+        folder = library(tools, tmp_path)
+        r = qx(tools, s, "--json", *WHOLE_SCAN_OPTIONS, "--library",
+               str(folder), "--keep-spool", config=tmp_path,
+               env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
+        assert r.returncode == 0, r.stderr
+        events = json_lines(r.stdout)
+        [made] = [e for e in events if e["event"] == "scan"]
+        yield (tmp_path, folder / "scans" / made["id"], events,
+               tmp_path / "cache" / "qx" / "spool" / made["id"],
+               ledger_as_viewer(s))
+    finally:
+        s.close()
+
+
+def tiff_ascii(dng, wanted):
+    ifd = struct.unpack_from("<I", dng, 4)[0]
+    for at in range(struct.unpack_from("<H", dng, ifd)[0]):
+        tag, _, count, value = struct.unpack_from("<HHII", dng,
+                                                  ifd + 2 + 12 * at)
+        if tag == wanted:
+            return dng[value:value + count].rstrip(b"\0")
+    return None
+
+
+def spool_as_files(spool, base, keys=b""):
+    records = spooled_records(spool)
+    for suffix, kind, tail in ((".raw", IMAGE, b""), (".raw.cal", CAL, b""),
+                               (".raw.txt", HEADER, keys),
+                               (".raw.faul", FAUL, b"")):
+        Path(str(base) + suffix).write_bytes(
+            b"".join(body for k, body in records if k == kind) + tail)
+
+
+def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
+    tmp_path, at, events, spools, ledger = scanned
+    sj = json.loads((at / "scan.json").read_text())
+    numbers = [f["n"] for f in sj["frames"]]
+    assert numbers == list(range(1, 7)) and sj["job"].startswith("[strip]")
+    assert sj["proxy"] == "raw/strip.dng" and (at / "raw/strip.dng").exists()
+    [task] = [e for e in events if e["event"] == "task" and
+              e["kind"] == "scan"]
+    assert [(t["id"], t["result"]) for t in ledger][-1] == \
+        (task["id"], "done")
+    assert events[-1] == {"event": "done", "id": at.name, "frames": 6,
+                          "written": 6}
+    [strip] = spools.glob("strip@*.rec")
+    [window] = spools.glob("w*@*.%d.rec" % task["id"])
+    work = tmp_path / "ftdev"
+    work.mkdir()
+    (work / "job.txt").write_text(sj["job"])
+    px = re.search(r"(?m)^target_px = (\d+)", sj["job"])[1]
+    keys = subprocess.run([str(ftdev), "--keys", str(work / "job.txt"), px,
+                           *map(str, numbers)], capture_output=True,
+                          timeout=60)
+    assert keys.returncode == 0, keys.stderr
+    spool_as_files(strip, work / "pv")
+    spool_as_files(window, work / "win", keys.stdout)
+    for f in sj["frames"]:
+        n, raw, out = f["n"], f["raw"], f["out"]
+        dng = (at / raw["file"]).read_bytes()
+        assert (raw["task"], raw["bytes"]) == (task["id"], len(dng))
+        assert raw["sha256"] == hashlib.sha256(dng).hexdigest()
+        (work / "win.raw.desc").write_bytes(
+            tiff_ascii(dng, TIFF_IMAGE_DESCRIPTION) + b"\n" +
+            re.search(DNG_DATE, dng)[0])
+        r = subprocess.run([str(ftdev), "--dng", "--frame", str(n), "-o",
+                            str(work), str(work / "win.raw")],
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        assert dng == (work / ("dng_frame%02d.dng" % n)).read_bytes(), n
+        assert (out["file"], out["thumb"]) == ("out/%02d.jpg" % n,
+                                               "out/thumbs/%02d.jpg" % n)
+    (work / "strip.print").write_text("emulsion = generic-neg\n")
+    r = subprocess.run([str(ftdev), "--quick", str(work / "pv"), "--codes",
+                        "--print", str(work / "strip.print"), "--thumb",
+                        "512", "-o", str(work), str(work / "win.raw")],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    for n in numbers:
+        assert (at / ("out/%02d.jpg" % n)).read_bytes() == \
+            (work / ("quick_frame%02d.jpg" % n)).read_bytes(), n
+        assert (at / ("out/thumbs/%02d.jpg" % n)).read_bytes() == \
+            (work / ("quick_frame%02d.thumb.jpg" % n)).read_bytes(), n
+
+
+@needs_wasm
+def test_the_pages_library_reads_the_scan(wasm, scanned):
+    _, at, _, _, _ = scanned
+    files = sorted(p.relative_to(at).as_posix() for p in at.rglob("*")
+                   if p.is_file())
+    [state] = worker_ops(wasm, [["scanState", [(at / "scan.json")
+                                               .read_text()]]])
+    assert (state["state"], state["why"]) == ("ok", "")
+    sizes = {f["raw"]["file"]: f["raw"]["bytes"]
+             for f in state["scan"]["frames"]}
+    [look] = worker_ops(wasm, [["libraryLook", [{
+        "scan": state["scan"],
+        "files": [[p, sizes.get(p)] for p in files]}]]])
+    assert (look["proxy"], look["unknown"]) == ("ok", [])
+    assert look["frames"] == [{"n": n, "raw": "ok", "out": "rendered"}
+                              for n in range(1, 7)]
+
+
+def without_the_date(dng):
+    return re.sub(DNG_DATE, b"", dng)
+
+
+def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
+    _, at, _, spools, _ = scanned
+    folder = tmp_path / "library"
+    shutil.copytree(at.parent.parent, folder)
+    again = folder / "scans" / at.name
+    sj = json.loads((again / "scan.json").read_text())
+    for f in sj["frames"]:
+        f["raw"] = f["out"] = None
+    (again / "scan.json").write_text(json.dumps(sj))
+    for p in [*again.glob("raw/0*.dng"), *again.rglob("*.jpg")]:
+        p.unlink()
+    [window] = spools.glob("w*@*.rec")
+    r = subprocess.run([str(tools[1]), "--json", "--library", str(folder),
+                        "--keep-spool", "develop", str(window)],
+                       capture_output=True, text=True, timeout=120,
+                       env=environment(tmp_path))
+    assert r.returncode == 0, r.stderr
+    assert window.exists()
+    written = [e["file"] for e in json_lines(r.stdout)
+               if e["event"] == "written"]
+    assert len(written) == 6 * 3
+    for name in written:
+        inside = name.split("/", 2)[2]
+        a, b = (at / inside).read_bytes(), (again / inside).read_bytes()
+        assert without_the_date(a) == without_the_date(b), inside
+    frames = json.loads((again / "scan.json").read_text())["frames"]
+    assert [(f["raw"]["file"], f["out"]) for f in frames] == \
+        [(f["raw"]["file"], f["out"]) for f in json.loads(
+            (at / "scan.json").read_text())["frames"]]
+
+
+def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
+    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+               env={"FTIO_FAKE_FILM": "strip"})
+    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+    folder = library(tools, tmp_path)
+    env = dict(environment(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"),
+               QX_TEST_READER_STALL_MS=str(
+                   READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS))
+    scan = subprocess.Popen(
+        [str(tools[1]), *address_options(s), "--json", *WHOLE_SCAN_OPTIONS,
+         "--library", str(folder)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        lines = lines_as_they_come(scan.stdout)
+        seen = events_until(lines, lambda e: e["event"] == "say")
+        [task] = [e for e in seen if e.get("kind") == "scan"]
+        scan.send_signal(signal.SIGINT)
+        assert scan.wait(timeout=20) == EXIT_FAILED
+        stderr = scan.stderr.read()
+        assert "task %d deleted" % task["id"] in stderr, stderr
+        assert "control released" in stderr
+        ended = s.wait_for(lambda: [t for t in ledger_as_viewer(s)
+                                    if t["id"] == task["id"]])
+        assert ended[0]["result"] == "stopped", ended
+        assert s.req("POST", "/api/session", token="")[0] == 200
+        scans = folder / "scans"
+        [made] = scans.iterdir()
+        assert not list(made.glob("raw/0*.dng"))
+        assert not list(made.rglob("*.jpg"))
+    finally:
+        if scan.poll() is None:
+            scan.kill()
+        scan.wait()
+        scan.stdout.close()
+        scan.stderr.close()
+        s.close()

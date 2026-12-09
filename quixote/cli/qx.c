@@ -11,6 +11,7 @@
 #include "qx_cli_address.h"
 #include "qx_cli_client.h"
 #include "qx_cli_command.h"
+#include "qx_cli_develop.h"
 #include "qx_cli_library.h"
 #include "qx_cli_scan.h"
 #include "qx_cli_session.h"
@@ -37,6 +38,7 @@ typedef enum command {
   COMMAND_STOP,
   COMMAND_LIBRARY,
   COMMAND_SCAN,
+  COMMAND_DEVELOP,
   COMMAND_HELP
 } command;
 
@@ -50,6 +52,9 @@ typedef struct options {
   const char* holder_or_null;
   const char* emulsion_or_null;
   const char* ppi_or_null;
+  const char* frames_or_null;
+  const char* job_file_or_null;
+  const char* spool_or_null;
   bool is_plain_http_allowed;
   bool is_json;
   bool is_take_over;
@@ -57,6 +62,8 @@ typedef struct options {
   bool is_preview_only;
   bool is_spool_kept;
   bool is_jpeg_skipped;
+  bool is_fastest;
+  bool is_most_dmax;
 } options;
 
 typedef struct watch_state {
@@ -90,10 +97,12 @@ static void print_usage(FILE* out) {
           "       qx [options] watch\n"
           "       qx [options] [--take-over] stop [ID | --queued]\n"
           "       qx library init DIR\n"
-          "       qx [options] [--take-over] scan --preview-only --emulsion E "
-          "--ppi N\n"
-          "              [--holder H] [--library DIR] [--keep-spool] "
-          "[--no-jpeg]\n"
+          "       qx [options] [--take-over] scan --emulsion E --ppi N "
+          "[--holder H]\n"
+          "              [--library DIR] [--preview-only | --frames LIST]\n"
+          "              [--fastest | --most-dmax] [--job FILE] "
+          "[--keep-spool] [--no-jpeg]\n"
+          "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL\n"
           "\n"
           "  %s URL         the scanner, https://host[:port] (or %s)\n"
           "  --fingerprint SHA  trust only the certificate with this SHA-256\n"
@@ -110,8 +119,16 @@ static void print_usage(FILE* out) {
           "library init DIR  make DIR a library the page opens\n"
           "scan     a new scan in the library (--library or %s): the "
           "preview,\n"
-          "         its frames found and scans/<id>/scan.json; --holder auto "
-          "by default\n"
+          "         its frames, then each frame's raw/*.dng and out/*.jpg; "
+          "--holder auto\n"
+          "         by default; --frames 1-4,6 or all (the default); "
+          "--preview-only stops\n"
+          "         after the preview; --job FILE takes the job text "
+          "--preview-only wrote;\n"
+          "         --fastest bins on the sensor, --most-dmax (the default) "
+          "does not\n"
+          "develop  write a kept window spool's frames into its scan "
+          "again\n"
           "\n"
           "exit: 0 done, 1 failed, 2 bad command line, 3 another is in "
           "control,\n"
@@ -131,6 +148,7 @@ static command command_named(const char* name) {
   if(strcmp(name, "stop") == 0) return COMMAND_STOP;
   if(strcmp(name, "library") == 0) return COMMAND_LIBRARY;
   if(strcmp(name, "scan") == 0) return COMMAND_SCAN;
+  if(strcmp(name, "develop") == 0) return COMMAND_DEVELOP;
   if(strcmp(name, "help") == 0) return COMMAND_HELP;
   return COMMAND_NONE;
 }
@@ -166,6 +184,10 @@ static bool takes_positional(const char* argument, options* chosen) {
     chosen->task_id_or_null = argument;
     return true;
   }
+  if(chosen->chosen == COMMAND_DEVELOP && chosen->spool_or_null == NULL) {
+    chosen->spool_or_null = argument;
+    return true;
+  }
   if(chosen->chosen == COMMAND_LIBRARY &&
      chosen->library_action_or_null == NULL) {
     chosen->library_action_or_null = argument;
@@ -185,21 +207,45 @@ static bool is_ppi(const char* text) {
   return end != text && *end == '\0' && ppi > 0;
 }
 
+static bool has_frame_choices(const options* chosen) {
+  return chosen->frames_or_null != NULL ||
+         chosen->job_file_or_null != NULL ||
+         chosen->is_fastest ||
+         chosen->is_most_dmax;
+}
+
+static const char* develop_mistake_or_null(const options* chosen) {
+  if(chosen->chosen != COMMAND_DEVELOP) return NULL;
+  if(chosen->spool_or_null == NULL) return "develop needs a SPOOL";
+  if(chosen->library_folder_or_null == NULL ||
+     chosen->library_folder_or_null[0] == '\0') {
+    return "develop needs a library: --library DIR or " QX_CLI_LIBRARY_VARIABLE;
+  }
+  return NULL;
+}
+
 static const char* scan_mistake_or_null(const options* chosen) {
   if(chosen->chosen != COMMAND_SCAN) {
     if(chosen->is_preview_only ||
-       chosen->is_spool_kept ||
        chosen->is_jpeg_skipped ||
+       has_frame_choices(chosen) ||
        chosen->holder_or_null != NULL ||
        chosen->emulsion_or_null != NULL ||
        chosen->ppi_or_null != NULL) {
-      return "--preview-only, --keep-spool, --no-jpeg, --holder, --emulsion "
-             "and --ppi are for scan";
+      return "--preview-only, --frames, --job, --fastest, --most-dmax, "
+             "--no-jpeg, --holder, --emulsion and --ppi are for scan";
     }
-    return NULL;
+    if(chosen->is_spool_kept && chosen->chosen != COMMAND_DEVELOP) {
+      return "--keep-spool is for scan and develop";
+    }
+    return develop_mistake_or_null(chosen);
   }
-  if(chosen->is_preview_only == false) {
-    return "scan scans frames in a later qx: pass --preview-only";
+  if(chosen->is_preview_only && has_frame_choices(chosen)) {
+    return "--preview-only scans no frames: --frames, --job, --fastest and "
+           "--most-dmax are for a whole scan";
+  }
+  if(chosen->is_fastest && chosen->is_most_dmax) {
+    return "--fastest or --most-dmax, not both";
   }
   if(chosen->emulsion_or_null == NULL) return "scan needs --emulsion";
   if(chosen->ppi_or_null == NULL || is_ppi(chosen->ppi_or_null) == false) {
@@ -242,7 +288,12 @@ static const char* command_line_mistake_or_null(const options* chosen) {
   const char* mistake = library_mistake_or_null(chosen);
   if(mistake == NULL) mistake = scan_mistake_or_null(chosen);
   if(mistake != NULL) return mistake;
-  if(chosen->chosen == COMMAND_LIBRARY) return NULL;
+  if(chosen->chosen == COMMAND_LIBRARY || chosen->chosen == COMMAND_DEVELOP) {
+    if(chosen->is_take_over || chosen->is_queued_only) {
+      return "--take-over and --queued are for the scanner's commands";
+    }
+    return NULL;
+  }
   if(chosen->is_queued_only && chosen->chosen != COMMAND_STOP) {
     return "--queued is for stop";
   }
@@ -284,6 +335,11 @@ static bool read_command_line(int argc, char** argv, options* chosen,
       takes_flag(argument, "--preview-only", &chosen->is_preview_only) ||
       takes_flag(argument, "--keep-spool", &chosen->is_spool_kept) ||
       takes_flag(argument, "--no-jpeg", &chosen->is_jpeg_skipped) ||
+      takes_option_value(argc, argv, &at, "--frames",
+                         &chosen->frames_or_null) ||
+      takes_option_value(argc, argv, &at, "--job", &chosen->job_file_or_null) ||
+      takes_flag(argument, "--fastest", &chosen->is_fastest) ||
+      takes_flag(argument, "--most-dmax", &chosen->is_most_dmax) ||
       takes_positional(argument, chosen);
     if(strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0) {
       chosen->chosen = COMMAND_HELP;
@@ -299,7 +355,9 @@ static bool read_command_line(int argc, char** argv, options* chosen,
   if(chosen->url_or_null == NULL) {
     chosen->url_or_null = getenv(ADDRESS_VARIABLE);
   }
-  if(chosen->chosen == COMMAND_SCAN && chosen->library_folder_or_null == NULL) {
+  bool needs_library =
+    chosen->chosen == COMMAND_SCAN || chosen->chosen == COMMAND_DEVELOP;
+  if(needs_library && chosen->library_folder_or_null == NULL) {
     chosen->library_folder_or_null = getenv(QX_CLI_LIBRARY_VARIABLE);
   }
   *mistake = command_line_mistake_or_null(chosen);
@@ -651,12 +709,23 @@ static uint32_t milliseconds_from_the_environment(const char* name) {
   return (uint32_t)strtoul(text, NULL, 10);
 }
 
-static qx_cli_exit scan_preview(qx_cli_client* client, const options* chosen) {
+static qx_cli_exit develop(const options* chosen) {
+  qx_cli_develop_options develop_options = {
+    chosen->spool_or_null, chosen->library_folder_or_null,
+    chosen->is_spool_kept, chosen->is_json};
+  return qx_cli_develop(&develop_options);
+}
+
+static qx_cli_exit scan(qx_cli_client* client, const options* chosen) {
   qx_cli_scan_options scan = {
     chosen->library_folder_or_null,
     chosen->holder_or_null != NULL ? chosen->holder_or_null : "auto",
     chosen->emulsion_or_null,
     strtod(chosen->ppi_or_null, NULL),
+    chosen->is_preview_only,
+    chosen->frames_or_null,
+    chosen->job_file_or_null,
+    chosen->is_fastest,
     chosen->is_jpeg_skipped == false,
     chosen->is_spool_kept,
     chosen->is_json,
@@ -664,7 +733,7 @@ static qx_cli_exit scan_preview(qx_cli_client* client, const options* chosen) {
     milliseconds_from_the_environment(ENGINE_STALL_VARIABLE),
     milliseconds_from_the_environment(READER_STALL_VARIABLE),
     &g_stop_requested};
-  return qx_cli_scan_preview(client, &scan);
+  return qx_cli_scan(client, &scan);
 }
 
 static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
@@ -676,8 +745,9 @@ static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
     case COMMAND_STOP:
       return stop_tasks(client, chosen);
     case COMMAND_SCAN:
-      return scan_preview(client, chosen);
+      return scan(client, chosen);
     case COMMAND_LIBRARY:
+    case COMMAND_DEVELOP:
     case COMMAND_NONE:
     case COMMAND_HELP:
       break;
@@ -696,6 +766,7 @@ int main(int argc, char** argv) {
     return QX_CLI_EXIT_OK;
   }
   if(chosen.chosen == COMMAND_LIBRARY) return init_library(&chosen);
+  if(chosen.chosen == COMMAND_DEVELOP) return develop(&chosen);
   catch_stop_signals();
   qx_cli_client client;
   qx_cli_exit set_up = set_up_client(&chosen, &client);

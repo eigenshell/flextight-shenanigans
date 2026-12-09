@@ -518,7 +518,8 @@ out:
 }
 
 static int quick_scan(ftw* w, const char* base, const char* proxy_path_or_null,
-                      const window_options* o, int nw, const char** wins) {
+                      int raw_holds_sqrt1_codes, const window_options* o,
+                      int nw, const char** wins) {
   char raw_path[1024];
   size_t row = (size_t)ftw_preview_px() * 6;
   scan_files files;
@@ -526,6 +527,9 @@ static int quick_scan(ftw* w, const char* base, const char* proxy_path_or_null,
   snprintf(raw_path, sizeof raw_path, "%s.raw", base);
   if(read_scan_files(raw_path, &files) == false) {
     fprintf(stderr, "ftdev: %s: files missing\n", base);
+  } else if(raw_holds_sqrt1_codes &&
+            widen_sqrt1_codes_as_the_page_does(w, &files)) {
+    rc = 1;
   } else if(ftw_stream_begin(w, files.cal, files.cal_bytes, files.faul,
                              files.faul_bytes, files.meta, files.meta_bytes,
                              0) ||
@@ -938,7 +942,8 @@ static void usage(void) {
           " [--codes] [--print strip.print --strip-print N out.rgba]"
           " [--proxy out.dng]\n"
           "       ftdev --quick <base> --print strip.print [--chunk N]"
-          " [--thumb N] [--proxy strip.dng] -o outdir window.raw...\n"
+          " [--codes] [--thumb N] [--proxy strip.dng] -o outdir"
+          " window.raw...\n"
           "       ftdev --dng [--chunk N] [--frame N] [--print strip.print]"
           " -o outdir window.raw...\n"
           "       ftdev --dng [--chunk N] --frame 0 -o outdir window.raw\n"
@@ -1278,7 +1283,7 @@ int main(int argc, char** argv) {
                         .thumb_long_side_px_or_0 = thumb,
                         .only_frame_or_minus_1 = -1,
                         .outdir = outdir};
-    rc = quick_scan(w, quick, proxy, &o, nw, wins);
+    rc = quick_scan(w, quick, proxy, is_codes, &o, nw, wins);
   }
 out:
   ftw_free(w);
