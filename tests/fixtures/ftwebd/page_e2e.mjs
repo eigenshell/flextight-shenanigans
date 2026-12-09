@@ -633,7 +633,7 @@ async function live(out) {
   await until(invOff, "plain once more");
   out.back = await ev(barNow);
   out.togglePrints = (await ev("__ops.stripPrint||0")) - out.stripPrints;
-  await ev('(async()=>{openScan.stock="generic-bw";await ft("printEmulsion","generic-bw")})()');
+  await ev('(async()=>{openScan.emulsion="generic-bw";await ft("printEmulsion","generic-bw")})()');
   await ev('invToggle()');
   await until(invOn + ' && inv.key.includes("|generic-bw|")', "inverted, generic-bw", 30000);
   out.emulsionPrints = (await ev("__ops.stripPrint||0")) - out.stripPrints;
@@ -645,10 +645,10 @@ async function live(out) {
   out.paperOff = await ev('document.getElementById("ppaper").disabled');
   const n0 = await ev("__ops.stripPrint||0");
   await ev(pickOpt("pfilm", "kodak-t-max-100"));
-  await until(scanHas('s.stock==="kodak-t-max-100"'), "film saved");
+  await until(scanHas('s.emulsion==="kodak-t-max-100"'), "film saved");
   out.papers = await ev(opts("ppaper"));
   await ev(pickOpt("ppaper", "ilford-fb-grade-4"));
-  await until(scanHas('s.stock==="kodak-t-max-100"&&s.look==="ilford-fb-grade-4"'), "paper saved");
+  await until(scanHas('s.emulsion==="kodak-t-max-100"&&s.paper==="ilford-fb-grade-4"'), "paper saved");
   await until(invOn + ' && inv.key.includes("|kodak-t-max-100+ilford-fb-grade-4|")',
               "inverted on the paper", 30000);
   out.paperPrints = (await ev("__ops.stripPrint||0")) - n0;
@@ -1477,23 +1477,22 @@ async function recover(out) {
 
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
 const NN2 = (n) => String(n).padStart(2, "0");
-const V8_FRAME = (n, o = {}) => Object.assign({
+const V9_FRAME = (n, o = {}) => Object.assign({
   n, decision: "confirmed", ppi: null, focus_probe: null, fastest: false, hdr: false, name: "",
-  emulsion: null,
   cmyd: [0, 0, 0, 0],
-  rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 }, focus: null,
+  rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0 }, focus: null,
   raw: null, failed: null, out: null, earlier: [] }, o);
-const V8_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+const V9_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
                                 task: 7, boot: 1, columns: null, rows: null });
-const V8_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
-                         libft: "1.0.0-alpha1", stock: "portra400", look: "", cmyd: [0, 0, 0, 0],
+const V9_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+                         libft: "1.0.0-alpha1", emulsion: "portra400", paper: "", cmyd: [0, 0, 0, 0],
                          rotate: 0, dust: false,
-                         detail: { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 } });
-const V8_SCAN = (frames, o = {}) => Object.assign({
-  schema: 8, created: "2026-11-26T10:00:00",
+                         detail: { nr_sensor: 1, nr_chroma: 2 } });
+const V9_SCAN = (frames, o = {}) => Object.assign({
+  schema: 9, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
-  stock: "portra400", look: "", proxy: null, detected: null, job: null, focus: null,
+  emulsion: "portra400", paper: "", proxy: null, detected: null, job: null, focus: null,
   frames }, o);
 const KIT = `(()=>{const root=()=>navigator.storage.getDirectory();
   const dirAt=async p=>{let d=await root();for(const x of p.split("/").filter(Boolean))d=await d.getDirectoryHandle(x,{create:true});return d};
@@ -1510,16 +1509,16 @@ async function library(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
   await ev(KIT);
-  const s1 = V8_SCAN([
-    V8_FRAME(1, { raw: V8_RAW(1, 10), out: V8_OUT(1) }),
-    V8_FRAME(2, { raw: V8_RAW(2, 10) }),
-    V8_FRAME(3, { raw: V8_RAW(3, 10) }),
-    V8_FRAME(4, { raw: V8_RAW(4, 10), out: V8_OUT(4) }),
-    V8_FRAME(5, { raw: V8_RAW(5, 10), out: V8_OUT(5) }),
-    V8_FRAME(6, { raw: V8_RAW(6, 10), out: V8_OUT(6) }),
-    V8_FRAME(7, { decision: "pending" }),
+  const s1 = V9_SCAN([
+    V9_FRAME(1, { raw: V9_RAW(1, 10), out: V9_OUT(1) }),
+    V9_FRAME(2, { raw: V9_RAW(2, 10) }),
+    V9_FRAME(3, { raw: V9_RAW(3, 10) }),
+    V9_FRAME(4, { raw: V9_RAW(4, 10), out: V9_OUT(4) }),
+    V9_FRAME(5, { raw: V9_RAW(5, 10), out: V9_OUT(5) }),
+    V9_FRAME(6, { raw: V9_RAW(6, 10), out: V9_OUT(6) }),
+    V9_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V8_SCAN([V8_FRAME(1, { raw: V8_RAW(1, 4) })]);
+  const one = V9_SCAN([V9_FRAME(1, { raw: V9_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   await inPage(async (s1, one, lib1) => {
     const P = __kit.put, J = (o) => JSON.stringify(o, null, 2);
@@ -1554,7 +1553,7 @@ async function library(out) {
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 9, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 10, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -1660,9 +1659,17 @@ async function library(out) {
     r.source = await c((o) => (o.frames[0].focus = { offset: 0, scale: 1, source: "guess",
                                                ccd: null, lens: null, expected: null, peak: null,
                                                top: null, crops: [], check: null }));
+    const v8Print = (o) => {
+      const { emulsion, paper, ...rest } = o;
+      return Object.assign({}, rest, { stock: emulsion, look: paper });
+    };
+    const v8Detail = (d) => Object.assign({}, d, { nr_grain: 0, sharpen: 0 });
     const s1BeforeFastestAndHdr = () => {
-      const o = JSON.parse(JSON.stringify(s1));
+      const o = v8Print(JSON.parse(JSON.stringify(s1)));
       for (const x of o.frames) {
+        x.emulsion = null;
+        x.detail = v8Detail(x.detail);
+        if (x.out) x.out = Object.assign(v8Print(x.out), { detail: v8Detail(x.out.detail) });
         delete x.fastest;
         delete x.hdr;
         x.peek = x.focus_probe;
@@ -1723,9 +1730,9 @@ async function library(out) {
     r.read = await scanRead(id);
     r.taken = await said(scanWrite(id, one, true));
     const ps = ["a", "b", "c", "d", "e"].map((look) =>
-      said(scanWrite(id, Object.assign({}, one, { look }))));
+      said(scanWrite(id, Object.assign({}, one, { paper: look }))));
     r.chain = await Promise.all(ps);
-    r.last = (await scanRead(id)).scan.look;
+    r.last = (await scanRead(id)).scan.paper;
     const f = "scans/" + id + "/scan.json";
     r.calls = window.__calls[f];
     r.peak = window.__peak[f];

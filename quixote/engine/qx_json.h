@@ -49,6 +49,9 @@ int qx_json_set(qx_json* object, const char* key, qx_json* owned_value);
 
 void qx_json_remove(qx_json* object, const char* key);
 
+int qx_json_rename_in_place(qx_json* object, const char* old_key,
+                            const char* new_key);
+
 bool qx_json_is_index_key(const qx_json* member, double* index);
 
 void qx_json_write_js_whole(double whole_number, ft_text_buffer* buffer);

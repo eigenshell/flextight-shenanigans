@@ -43,8 +43,8 @@ function edBuild() {
   d.innerHTML = ED_HTML;
   $("lib").prepend(d);
   $("ed-close").onclick = () => edClose();
-  $("ed-film").onchange = () => edChange(() => (ed.scan.stock = $("ed-film").value));
-  $("ed-paper").onchange = () => edChange(() => (ed.scan.look = $("ed-paper").value));
+  $("ed-film").onchange = () => edChange(() => (ed.scan.emulsion = $("ed-film").value));
+  $("ed-paper").onchange = () => edChange(() => (ed.scan.paper = $("ed-paper").value));
   $("ed-tl").onclick = () => edTurn(-90);
   $("ed-tr").onclick = () => edTurn(90);
   $("ed-cmp").onclick = async () => {
@@ -93,7 +93,7 @@ async function edCtrls() {
   $("ed-no").textContent = ed.n;
   $("ed-tab").textContent = NN(ed.n);
   if (!ed.frame) return;
-  const v = await ft("editorView", { stock: ed.scan.stock, look: ed.scan.look, frame: ed.frame });
+  const v = await ft("editorView", { emulsion: ed.scan.emulsion, paper: ed.scan.paper, frame: ed.frame });
   if (ed !== e || thisCall !== edCtrlsLatestCall) return;
   const f = ed.frame,
     on = ed.ready && !vw.renderingFrameKey;
@@ -210,7 +210,7 @@ async function edOpen(id, n) {
   edRedraw();
 }
 function edRecipe() {
-  return { frame: ed.n, stock: ed.scan.stock, look: ed.scan.look, cmyd: ed.frame.cmyd.slice(),
+  return { frame: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(),
            rotate: ed.frame.rotate, job: ed.scan.job || ed.scan.detected, edge: ED_LOOK_LONG_SIDE_PX };
 }
 async function edReadRowsOneIn(rowStep, firstKeptRow, keptRowCount) {
@@ -322,12 +322,12 @@ async function edDrawNow() {
 
 async function edChange(applyChange) {
   if (!ed || !ed.ready) return;
-  const recipeBefore = JSON.stringify([ed.scan.stock, ed.scan.look, ed.frame.cmyd, ed.frame.rotate]);
+  const recipeBefore = JSON.stringify([ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.rotate]);
   applyChange();
   try {
     await ft("lookSet", edRecipe());
   } catch (e) {
-    [ed.scan.stock, ed.scan.look, ed.frame.cmyd, ed.frame.rotate] = JSON.parse(recipeBefore);
+    [ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.rotate] = JSON.parse(recipeBefore);
     await ft("lookSet", edRecipe()).catch(() => {});
     await edCtrls();
     return edSay(e.message, true);
@@ -380,7 +380,7 @@ async function edNr(on) {
 let edPendingWrite = null,
   edWriteInFlight = null;
 function edSave() {
-  const want = { id: ed.id, n: ed.n, stock: ed.scan.stock, look: ed.scan.look, cmyd: ed.frame.cmyd.slice(),
+  const want = { id: ed.id, n: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(),
                  rotate: ed.frame.rotate, dust: ed.frame.dust, detail: Object.assign({}, ed.frame.detail) };
   const pendingIsOtherFrame = edPendingWrite && (edPendingWrite.want.id !== want.id || edPendingWrite.want.n !== want.n);
   if (pendingIsOtherFrame) edFlush();

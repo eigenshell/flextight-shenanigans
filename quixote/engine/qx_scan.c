@@ -50,8 +50,6 @@ typedef struct field {
 static const field DETAIL_NOISE_REDUCTION[] = {
   {"nr_sensor", KIND_FINITE_NUMBER, false, NULL},
   {"nr_chroma", KIND_FINITE_NUMBER, false, NULL},
-  {"nr_grain", KIND_FINITE_NUMBER, false, NULL},
-  {"sharpen", KIND_FINITE_NUMBER, false, NULL},
   END_OF_SHAPE,
 };
 
@@ -84,8 +82,8 @@ static const field OUT_JPEG_AND_RECIPE[] = {
   {"file", KIND_OUT_FILE, false, NULL},
   {"thumb", KIND_THUMB_FILE, false, NULL},
   {"libft", KIND_STRING, false, NULL},
-  {"stock", KIND_STRING, false, NULL},
-  {"look", KIND_STRING, false, NULL},
+  {"emulsion", KIND_STRING, false, NULL},
+  {"paper", KIND_STRING, false, NULL},
   {"cmyd", KIND_CMYD_CLICKS, false, NULL},
   {"rotate", KIND_ROTATE_DEGREES, false, NULL},
   {"dust", KIND_BOOL, false, NULL},
@@ -101,7 +99,6 @@ static const field FRAME[] = {
   {"fastest", KIND_BOOL, false, NULL},
   {"hdr", KIND_BOOL, false, NULL},
   {"name", KIND_STRING, false, NULL},
-  {"emulsion", KIND_STRING, true, NULL},
   {"cmyd", KIND_CMYD_CLICKS, false, NULL},
   {"rotate", KIND_ROTATE_DEGREES, false, NULL},
   {"dust", KIND_BOOL, false, NULL},
@@ -135,8 +132,8 @@ static const field SCAN[] = {
   {"holder", KIND_OBJECT, false, HOLDER_PICKED_AND_READ},
   {"ppi", KIND_FINITE_NUMBER, false, NULL},
   {"jpeg", KIND_BOOL, false, NULL},
-  {"stock", KIND_STRING, false, NULL},
-  {"look", KIND_STRING, false, NULL},
+  {"emulsion", KIND_STRING, false, NULL},
+  {"paper", KIND_STRING, false, NULL},
   {"proxy", KIND_RAW_FILE, true, NULL},
   {"detected", KIND_STRING, true, NULL},
   {"job", KIND_STRING, true, NULL},
@@ -740,6 +737,31 @@ static int bring_up_v7_to_v8(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(8));
 }
 
+static int rename_v8_print_keys(qx_json* object) {
+  if(qx_json_rename_in_place(object, "stock", "emulsion") != 0) return -1;
+  return qx_json_rename_in_place(object, "look", "paper");
+}
+
+static void remove_v8_detail_keys_always_0(qx_json* detail) {
+  qx_json_remove(detail, "nr_grain");
+  qx_json_remove(detail, "sharpen");
+}
+
+static int bring_up_v8_to_v9(qx_json* record) {
+  if(rename_v8_print_keys(record) != 0) return -1;
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    if(qx_json_is_object(frame) == false) continue;
+    qx_json_remove(frame, "emulsion");
+    remove_v8_detail_keys_always_0(qx_json_get(frame, "detail"));
+    qx_json* out = qx_json_get(frame, "out");
+    if(qx_json_is_object(out) == false) continue;
+    if(rename_v8_print_keys(out) != 0) return -1;
+    remove_v8_detail_keys_always_0(qx_json_get(out, "detail"));
+  }
+  return qx_json_set(record, "schema", qx_json_new_number(9));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -826,6 +848,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(rc == 0 && number <= 5) rc = bring_up_v5_to_v6(record);
   if(rc == 0 && number <= 6) rc = bring_up_v6_to_v7(record);
   if(rc == 0 && number <= 7) rc = bring_up_v7_to_v8(record);
+  if(rc == 0 && number <= 8) rc = bring_up_v8_to_v9(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

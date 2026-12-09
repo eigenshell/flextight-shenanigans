@@ -166,8 +166,8 @@ function lookPrintOf(printInto) {
   }
 }
 function lookRecipe(recipe) {
-  withPut([recipe.stock], p => lookOk(X.ftw_print_new(lookEngine, p)));
-  withPut([recipe.look], p => lookOk(X.ftw_print_paper(lookEngine, p)));
+  withPut([recipe.emulsion], p => lookOk(X.ftw_print_new(lookEngine, p)));
+  withPut([recipe.paper], p => lookOk(X.ftw_print_paper(lookEngine, p)));
   lookOk(X.ftw_print_clicks(lookEngine, recipe.frame, recipe.cmyd[0], recipe.cmyd[1], recipe.cmyd[2], recipe.cmyd[3]));
   lookOk(X.ftw_print_rotate(lookEngine, recipe.frame, recipe.rotate));
 }
@@ -334,8 +334,8 @@ const ops = {
     renderEngineFree();
     renderEngine = X.ftw_new();
     try {
-      withPut([recipe.stock], p => renderOk(X.ftw_print_new(renderEngine, p)));
-      withPut([recipe.look], p => renderOk(X.ftw_print_paper(renderEngine, p)));
+      withPut([recipe.emulsion], p => renderOk(X.ftw_print_new(renderEngine, p)));
+      withPut([recipe.paper], p => renderOk(X.ftw_print_paper(renderEngine, p)));
       renderOk(X.ftw_print_clicks(renderEngine, recipe.frame, recipe.cmyd[0], recipe.cmyd[1], recipe.cmyd[2], recipe.cmyd[3]));
       renderOk(X.ftw_print_rotate(renderEngine, recipe.frame, recipe.rotate));
       if (recipe.detail) renderOk(X.ftw_detail(renderEngine, recipe.frame, recipe.detail.nr_sensor, recipe.detail.nr_chroma));
@@ -390,11 +390,11 @@ const ops = {
     try {
       withPut([dng_head], (p, n) => lookOk(X.ftw_look_lone_dng(lookEngine, p, n, dng_size_bytes, recipe.edge)));
       const said = JSON.parse(dec.decode(outOf(lookEngine))), fields = fieldsOf(lookEngine),
-        stock = said.stock || recipe.stock;
-      lookRecipe({ ...recipe, frame: said.frame, stock });
+        emulsion = said.stock || recipe.emulsion;
+      lookRecipe({ ...recipe, frame: said.frame, emulsion });
       return { rows: fields.rows, columns: fields.columns, data: fields.data, rowBytes: fields.row_bytes,
                rowStep: fields.row_step, width: fields.width, height: fields.height, lookPpi: fields.look_ppi,
-               frame: said.frame, stock, scan: said.scan };
+               frame: said.frame, emulsion, scan: said.scan };
     } catch (e) {
       lookEngineFree();
       throw e;

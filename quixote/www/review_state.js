@@ -27,8 +27,8 @@ const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
   });
 let dusts = {};
 const dustOf = (n) => !!dusts[n];
-const NR_ON = { nr_sensor: 1, nr_chroma: 2, nr_grain: 0, sharpen: 0 },
-  NR_OFF = { nr_sensor: 0, nr_chroma: 0, nr_grain: 0, sharpen: 0 };
+const NR_ON = { nr_sensor: 1, nr_chroma: 2 },
+  NR_OFF = { nr_sensor: 0, nr_chroma: 0 };
 let nrs = {};
 const nrOf = (n) => nrs[n] || NR_ON,
   nrOn = (n) => nrOf(n).nr_sensor > 0,

@@ -17,17 +17,17 @@ enum { TIME_PART_COUNT = 6, NUMBER_TEXT_BYTES = 40 };
 
 static const char NEW_FRAME_ENTRY[] =
   "{\"n\":0,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"
-  "\"fastest\":false,\"hdr\":false,\"name\":\"\",\"emulsion\":null,"
+  "\"fastest\":false,\"hdr\":false,\"name\":\"\","
   "\"cmyd\":[0,0,0,0],\"rotate\":0,"
-  "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2,"
-  "\"nr_grain\":0,\"sharpen\":0},\"focus\":null,\"raw\":null,"
+  "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
+  "\"focus\":null,\"raw\":null,"
   "\"failed\":null,\"out\":null,\"earlier\":[]}";
 
 static const char NEW_SCAN_RECORD[] =
   "{\"schema\":" MACRO_VALUE_AS_STRING_LITERAL(QX_SCAN_SCHEMA) ",\"created\":\"\","
   "\"versions\":{\"libft\":\"\"},\"holder\":{\"choice\":null,"
   "\"type\":null,\"code\":null,\"note\":\"\"},\"ppi\":null,"
-  "\"jpeg\":null,\"stock\":null,\"look\":\"\",\"proxy\":null,"
+  "\"jpeg\":null,\"emulsion\":null,\"paper\":\"\",\"proxy\":null,"
   "\"detected\":null,\"job\":null,\"focus\":null,\"frames\":[]}";
 
 static const char REPLACEMENT_CHARACTER_UTF8[] = "\xef\xbf\xbd";
@@ -232,9 +232,9 @@ static int sync_frames(qx_json* frames, const qx_json* change,
   const qx_json* film = qx_json_get(change, "film");
   if(is_js_truthy(film)) {
     rc |= qx_json_set(result, "film", qx_json_new_bool(true));
-    rc |= set_copy_or_remove_when_missing(result, "stock",
+    rc |= set_copy_or_remove_when_missing(result, "emulsion",
                                           qx_json_get(film, "emulsion"));
-    rc |= set_copy_or_remove_when_missing(result, "look",
+    rc |= set_copy_or_remove_when_missing(result, "paper",
                                           qx_json_get(film, "paper"));
   }
   return rc;
@@ -475,7 +475,7 @@ char* qx_scan_record_change(const char* frames_json,
 
 char* qx_scan_record_out(const char* args_json, size_t args_json_length_bytes,
                          ft_err* error) {
-  static const char* const KEYS[] = {"libft", "stock", "look", "cmyd",
+  static const char* const KEYS[] = {"libft", "emulsion", "paper", "cmyd",
                                      "rotate"};
   qx_json* args = qx_json_parse(args_json, args_json_length_bytes, error);
   qx_json* out = parse_own_json_text("{}");
@@ -583,7 +583,7 @@ char* qx_scan_record_new(const char* args_json, size_t args_json_length_bytes,
                          const char* libft_version, ft_err* error) {
   static const char* const SEPARATORS[TIME_PART_COUNT] = {"",  "-", "-",
                                                           "T", ":", ":"};
-  static const char* const KEYS[] = {"ppi", "jpeg", "stock"};
+  static const char* const KEYS[] = {"ppi", "jpeg", "emulsion"};
   qx_json* args = qx_json_parse(args_json, args_json_length_bytes, error);
   qx_json* scan = parse_own_json_text(NEW_SCAN_RECORD);
   const qx_json* created = qx_json_get(args, "created");
@@ -668,20 +668,20 @@ int qx_scan_record_print_read(const char* record_json,
   qx_json* scan = qx_json_parse(record_json, record_json_length_bytes, error);
   if(scan == NULL) return -1;
   const qx_json* frames = qx_json_get(scan, "frames");
-  const qx_json* stock = qx_json_get(scan, "stock");
-  const qx_json* look = qx_json_get(scan, "look");
+  const qx_json* emulsion = qx_json_get(scan, "emulsion");
+  const qx_json* paper = qx_json_get(scan, "paper");
   int rc = frames != NULL && frames->type == QX_JSON_ARRAY
              ? 0
              : ft_fail(error, "scan record: its frames are not a list");
   if(rc == 0) {
-    print->stock = copy_text_lone_surrogates_replaced(stock);
-    if(is_js_truthy(look))
+    print->stock = copy_text_lone_surrogates_replaced(emulsion);
+    if(is_js_truthy(paper))
       print->paper_or_null_for_stock_print =
-        copy_text_lone_surrogates_replaced(look);
+        copy_text_lone_surrogates_replaced(paper);
     print->frames = calloc(frames->count + 1, sizeof *print->frames);
     if(print->stock == NULL ||
        print->frames == NULL ||
-       (is_js_truthy(look) && print->paper_or_null_for_stock_print == NULL))
+       (is_js_truthy(paper) && print->paper_or_null_for_stock_print == NULL))
       rc = ft_fail(error, "out of memory");
   }
   for(const qx_json* e = rc == 0 ? frames->first : NULL; rc == 0 && e != NULL;

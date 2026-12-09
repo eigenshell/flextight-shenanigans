@@ -229,6 +229,20 @@ void qx_json_remove(qx_json* object, const char* key) {
   }
 }
 
+int qx_json_rename_in_place(qx_json* object, const char* old_key,
+                            const char* new_key) {
+  qx_json* member = qx_json_get(object, old_key);
+  if(member == NULL || strcmp(old_key, new_key) == 0) return 0;
+  size_t new_key_length = strlen(new_key);
+  char* new_key_copy = copy_bytes_nul_terminated(new_key, new_key_length);
+  if(new_key_copy == NULL) return -1;
+  qx_json_remove(object, new_key);
+  free(member->key);
+  member->key = new_key_copy;
+  member->key_length = new_key_length;
+  return 0;
+}
+
 static bool has_failed(const reader* r) {
   return r->first_error->message[0] != '\0';
 }

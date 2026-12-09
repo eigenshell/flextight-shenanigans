@@ -294,7 +294,7 @@ async function vwRenderNow(id, n, tell) {
     await vwCheck(r, n, raw.size);
     const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
       head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer()),
-      recipe = { frame: n, stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
+      recipe = { frame: n, emulsion: s.emulsion, paper: s.paper, cmyd: f.cmyd.slice(), rotate: f.rotate,
                  detail: f.detail, job: s.job || s.detected, thumb: THUMB_LONG_SIDE_PX };
     rendering = true;
     const layout = await ft.t("renderBegin", [proxy.buffer, head.buffer], recipe, proxy, head, raw.size);
@@ -348,7 +348,7 @@ async function vwRenderNow(id, n, tell) {
     written = jpgPath + " and its thumb written";
     if (!vw.libftVersion) vw.libftVersion = await ft("version");
     await vwRecord(id, n, { file: jpgPath, thumb: thumbPath, libft: vw.libftVersion,
-                           stock: s.stock, look: s.look, cmyd: f.cmyd.slice(), rotate: f.rotate,
+                           emulsion: s.emulsion, paper: s.paper, cmyd: f.cmyd.slice(), rotate: f.rotate,
                            dust: f.dust, detail: Object.assign({}, f.detail) },
                    { columns: layout.columns, rows: layout.rows });
     say("rendered " + jpgPath + (f.dust ? " with dust removal" : "") +
