@@ -221,7 +221,7 @@ int32_t qx_print_set_detail(qx_print* print, int32_t frame,
                             double nr_sensor_sigmas,
                             double nr_chroma_times_sensor,
                             ft_err* error_or_null) {
-  ft_look_detail detail = ft_share_detail;
+  ft_look_detail detail = ft_default_look_detail;
   int32_t i;
   if(is_a_detail_strength(nr_sensor_sigmas) == false ||
      is_a_detail_strength(nr_chroma_times_sensor) == false)
@@ -246,7 +246,7 @@ static ft_look_detail detail_of_frame_or_share_default(const qx_print* print,
   for(int32_t i = 0; i < print->frame_detail_count; i++)
     if(print->frame_details[i].frame == frame)
       return print->frame_details[i].detail;
-  return ft_share_detail;
+  return ft_default_look_detail;
 }
 
 const ft_emulsion* qx_print_stock_or_null(const qx_print* print) {
@@ -342,11 +342,11 @@ int32_t qx_print_measure_balance(const ft_job* job_or_null,
                      ? "the strip is slide film; the emulsion prints negatives"
                      : "the strip is negative film; the emulsion prints "
                        "slides");
-  if(ft_choose_share_base(
+  if(ft_choose_print_base(
        job_or_null ? job_or_null->base_or_slide_black_density : NULL,
        job_or_null ? job_or_null->has_film_base : 0, one, 1, emulsion->mode,
        base, NULL, error_or_null) ||
-     ft_measure_share_balance(emulsion, base, proxy, roll, balance_frame,
+     ft_measure_frame_balance(emulsion, base, proxy, roll, balance_frame,
                               error_or_null))
     return -1;
   return 0;

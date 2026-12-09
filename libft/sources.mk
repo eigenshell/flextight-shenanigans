@@ -19,14 +19,14 @@ SCIENCE = science/ft_calib.c science/ft_stream.c \
   science/ft_print_file.c science/ft_sharpness.c \
   science/ft_dmax_cal.c science/ft_dmax_text.c science/ft_flatfield.c \
   science/ft_print_heap.c
-PLAN = plan/ft_dmax.c plan/ft_exposure.c plan/ft_share.c plan/ft_share_cut.c \
-  plan/ft_share_print.c plan/ft_share_job.c plan/ft_focus_probe.c \
+PLAN = plan/ft_dmax.c plan/ft_exposure.c plan/ft_scan_plan.c plan/ft_scan_cut.c \
+  plan/ft_frame_print.c plan/ft_scan_request.c plan/ft_focus_probe.c \
   plan/ft_scan_time.c
 
 PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
        science/ft_render.o science/ft_render_auto.o \
        core/ft_plan.o plan/ft_dmax.o plan/ft_exposure.o \
-       core/ft_geom.o plan/ft_share.o codec/ft_output.o codec/ft_icc.o codec/ft_jpeg_blocks_cpu.o \
+       core/ft_geom.o plan/ft_scan_plan.o codec/ft_output.o codec/ft_icc.o codec/ft_jpeg_blocks_cpu.o \
        science/ft_resize.o science/ft_atrous.o science/ft_noise_model.o \
        science/ft_nr.o science/ft_nr_cpu.o science/ft_nr_stream.o \
        science/ft_print.o science/ft_pm_classic.o science/ft_pm_stock.o \
@@ -46,10 +46,10 @@ SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
 
 WEB = $(PURE) core/ft_image.o core/ft_job.o core/ft_focus.o \
       core/ft_focus_text.o core/ft_holder.o core/ft_progress.o \
-      codec/ft_jpeg.o plan/ft_share_cut.o codec/ft_dng.o \
+      codec/ft_jpeg.o plan/ft_scan_cut.o codec/ft_dng.o \
       science/ft_calib.o science/ft_develop.o \
-      core/ft_preview.o plan/ft_share_print.o science/ft_stream_detect.o \
-      plan/ft_share_job.o \
+      core/ft_preview.o plan/ft_frame_print.o science/ft_stream_detect.o \
+      plan/ft_scan_request.o \
       science/ft_sharpness.o core/ft_focusmap.o \
       core/ft_edgeband.o science/ft_dmax_text.o science/ft_flatfield.o \
       codec/ft_dng_stream.o core/ft_holder_code.o codec/ft_output_heap.o \

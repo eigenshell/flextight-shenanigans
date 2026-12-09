@@ -26,8 +26,8 @@ typedef struct ft_job_frame {
   bool is_detection_unsure;
   bool was_scanned;
   int64_t measured_focus_offset_steps;
-  int32_t share_group_or_0;
-  double share_long_side_pixels_or_0;
+  int32_t scan_or_0;
+  double target_long_side_pixels_or_0;
   bool has_focus_probe_before_window;
   bool prefers_speed_over_dmax;
   bool wants_hdr;
@@ -40,7 +40,7 @@ typedef struct ft_job {
   int64_t shifted_focus_offset_steps;
   bool has_film_base;
   double base_or_slide_black_density[3];
-  double share_long_side_pixels_or_0;
+  double target_long_side_pixels_or_0;
   bool every_frame_at_strip_ppi;
   uint32_t next_frame_number;
   uint32_t frame_count;
@@ -48,7 +48,7 @@ typedef struct ft_job {
 } ft_job;
 
 #define FT_JOB_FIELD_OUT_OF_RANGE ((size_t)-1)
-#define FT_WIDENED_HF_HALF_RES_KEY "hf_half_res"
+#define FT_EVERY_FRAME_AT_STRIP_PPI_KEY "hf_half_res"
 
 size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity);
 
@@ -59,6 +59,7 @@ int32_t ft_validate_job(const ft_job* job, const ft_lens* lens, ft_err* error);
 
 int32_t ft_get_frame_bin(const ft_job_frame* frame);
 
-double ft_get_frame_share_pixels(const ft_job* job, const ft_job_frame* frame);
+double ft_get_frame_target_long_side_pixels(const ft_job* job,
+                                            const ft_job_frame* frame);
 
 #endif

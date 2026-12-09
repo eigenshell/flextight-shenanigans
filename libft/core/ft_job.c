@@ -18,8 +18,8 @@
 
 #define MAX_LINE_BYTES 256
 #define MAX_FRAME_NUMBER 1000000
-#define MIN_SHARE_PIXELS 100
-#define MAX_SHARE_PIXELS 20000
+#define MIN_TARGET_LONG_SIDE_PIXELS 100
+#define MAX_TARGET_LONG_SIDE_PIXELS 20000
 #define MAX_FILM_BASE_DENSITY 4.5
 #define MAX_TILT_DEGREES 45
 #define MAX_BIN 12
@@ -41,7 +41,7 @@ static const char* const STRIP_KEYS[] = {"holder",
                                          "focus_offset",
                                          "film_base",
                                          "share",
-                                         FT_WIDENED_HF_HALF_RES_KEY,
+                                         FT_EVERY_FRAME_AT_STRIP_PPI_KEY,
                                          "next_frame"};
 
 typedef enum frame_key {
@@ -74,10 +74,11 @@ int32_t ft_get_frame_bin(const ft_job_frame* frame) {
   return ft_get_bin_for_ppi(frame->output_ppi);
 }
 
-double ft_get_frame_share_pixels(const ft_job* job, const ft_job_frame* frame) {
-  if(frame->share_long_side_pixels_or_0 > 0)
-    return frame->share_long_side_pixels_or_0;
-  return job->share_long_side_pixels_or_0;
+double ft_get_frame_target_long_side_pixels(const ft_job* job,
+                                            const ft_job_frame* frame) {
+  if(frame->target_long_side_pixels_or_0 > 0)
+    return frame->target_long_side_pixels_or_0;
+  return job->target_long_side_pixels_or_0;
 }
 
 static void append_bin_options(ft_text_buffer* out, const ft_job_frame* frame) {
@@ -124,15 +125,15 @@ static void append_frame(ft_text_buffer* out, const ft_job* job,
     yes_or_no(frame->should_straighten),
     frame->is_detection_unsure ? "low" : "high",
     frame->measured_focus_offset_steps, yes_or_no(frame->was_scanned));
-  if(job->share_long_side_pixels_or_0 > 0) {
+  if(job->target_long_side_pixels_or_0 > 0) {
     ft_append_format(
       out, "group = %d   # window: frames of one group scan together\n",
-      (int)frame->share_group_or_0);
+      (int)frame->scan_or_0);
   }
-  if(frame->share_long_side_pixels_or_0 > 0) {
+  if(frame->target_long_side_pixels_or_0 > 0) {
     ft_append_format(
       out, "share_px = %g   # this frame's target, px on its long side\n",
-      frame->share_long_side_pixels_or_0);
+      frame->target_long_side_pixels_or_0);
   }
   if(frame->has_focus_probe_before_window) {
     ft_append_format(out,
@@ -176,11 +177,11 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity) {
       job->base_or_slide_black_density[0], job->base_or_slide_black_density[1],
       job->base_or_slide_black_density[2]);
   }
-  if(job->share_long_side_pixels_or_0 > 0) {
+  if(job->target_long_side_pixels_or_0 > 0) {
     ft_append_format(out,
                      "share = %g   # scan to share: px on each frame's long "
-                     "side\n" FT_WIDENED_HF_HALF_RES_KEY " = %s\n",
-                     job->share_long_side_pixels_or_0,
+                     "side\n" FT_EVERY_FRAME_AT_STRIP_PPI_KEY " = %s\n",
+                     job->target_long_side_pixels_or_0,
                      yes_or_no(job->every_frame_at_strip_ppi));
   }
   if(job->next_frame_number > find_highest_frame_index(job) + 1) {
@@ -243,8 +244,9 @@ static int32_t find_key(const char* const* keys, size_t key_count,
   return NOT_A_KEY;
 }
 
-static bool is_share_in_range(double share_pixels) {
-  return share_pixels >= MIN_SHARE_PIXELS && share_pixels <= MAX_SHARE_PIXELS;
+static bool is_target_long_side_in_range(double target_long_side_pixels) {
+  return target_long_side_pixels >= MIN_TARGET_LONG_SIDE_PIXELS &&
+         target_long_side_pixels <= MAX_TARGET_LONG_SIDE_PIXELS;
 }
 
 static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
@@ -281,8 +283,8 @@ static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
       return is_valid;
     }
     case STRIP_SHARE:
-      return ft_parse_number(value, &job->share_long_side_pixels_or_0) &&
-             is_share_in_range(job->share_long_side_pixels_or_0);
+      return ft_parse_number(value, &job->target_long_side_pixels_or_0) &&
+             is_target_long_side_in_range(job->target_long_side_pixels_or_0);
     case STRIP_EVERY_FRAME_AT_STRIP_PPI:
       return parse_yes_no(value, &job->every_frame_at_strip_ppi);
     case STRIP_NEXT_FRAME: {
@@ -348,10 +350,10 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
       return parse_integer_in(value, 0, MAX_BIN, &frame->bin_or_0_fastest);
     case FRAME_GROUP:
       return parse_integer_in(value, 0, FT_MAX_FRAMES_PER_STRIP,
-                              &frame->share_group_or_0);
+                              &frame->scan_or_0);
     case FRAME_SHARE_PIXELS:
-      return ft_parse_number(value, &frame->share_long_side_pixels_or_0) &&
-             is_share_in_range(frame->share_long_side_pixels_or_0);
+      return ft_parse_number(value, &frame->target_long_side_pixels_or_0) &&
+             is_target_long_side_in_range(frame->target_long_side_pixels_or_0);
     case FRAME_FOCUS_PROBE:
       return parse_yes_no(value, &frame->has_focus_probe_before_window);
     case FRAME_FASTEST:
@@ -550,16 +552,16 @@ static void describe_frame(char* text, size_t capacity,
   }
 }
 
-static int32_t check_no_share(const ft_job* job, ft_err* error) {
+static int32_t check_no_scans(const ft_job* job, ft_err* error) {
   char where[WHERE_BYTES];
   for(uint32_t index = 0; index < job->frame_count; index++) {
-    if(job->frames[index].share_group_or_0 != 0) {
+    if(job->frames[index].scan_or_0 != 0) {
       describe_frame(where, sizeof where, &job->frames[index]);
       return ft_fail(error, "%s: group without share in [strip]", where);
     }
   }
   for(uint32_t index = 0; index < job->frame_count; index++) {
-    if(job->frames[index].share_long_side_pixels_or_0 > 0) {
+    if(job->frames[index].target_long_side_pixels_or_0 > 0) {
       describe_frame(where, sizeof where, &job->frames[index]);
       return ft_fail(error, "%s: share_px without share in [strip]", where);
     }
@@ -567,8 +569,9 @@ static int32_t check_no_share(const ft_job* job, ft_err* error) {
   return 0;
 }
 
-static int32_t check_share_groups(const ft_job* job, ft_err* error) {
-  if(!(job->share_long_side_pixels_or_0 > 0)) return check_no_share(job, error);
+static int32_t check_scans(const ft_job* job, ft_err* error) {
+  if(!(job->target_long_side_pixels_or_0 > 0))
+    return check_no_scans(job, error);
 
   const ft_job_frame* previous_included = NULL;
   for(uint32_t index = 0; index < job->frame_count; index++) {
@@ -576,7 +579,7 @@ static int32_t check_share_groups(const ft_job* job, ft_err* error) {
     if(frame->is_included == false) continue;
     char where[WHERE_BYTES];
     describe_frame(where, sizeof where, frame);
-    if(frame->share_group_or_0 < 1) {
+    if(frame->scan_or_0 < 1) {
       return ft_fail(error, "%s: share job frame without a group", where);
     }
     if(previous_included == NULL) {
@@ -587,14 +590,13 @@ static int32_t check_share_groups(const ft_job* job, ft_err* error) {
       return ft_fail(error, "%s: share job frames must follow the strip",
                      where);
     }
-    if(frame->share_group_or_0 != previous_included->share_group_or_0) {
+    if(frame->scan_or_0 != previous_included->scan_or_0) {
       for(const ft_job_frame* earlier = job->frames;
           earlier < previous_included; earlier++) {
-        if(earlier->is_included &&
-           earlier->share_group_or_0 == frame->share_group_or_0) {
+        if(earlier->is_included && earlier->scan_or_0 == frame->scan_or_0) {
           return ft_fail(error, "%s: group %d is split by group %d", where,
-                         (int)frame->share_group_or_0,
-                         (int)previous_included->share_group_or_0);
+                         (int)frame->scan_or_0,
+                         (int)previous_included->scan_or_0);
         }
       }
       previous_included = frame;
@@ -603,26 +605,26 @@ static int32_t check_share_groups(const ft_job* job, ft_err* error) {
     if(frame->output_ppi != previous_included->output_ppi ||
        frame->bin_or_0_fastest != previous_included->bin_or_0_fastest) {
       return ft_fail(error, "%s: frames of group %d differ in ppi or bin",
-                     where, (int)frame->share_group_or_0);
+                     where, (int)frame->scan_or_0);
     }
-    if(ft_get_frame_share_pixels(job, frame) !=
-       ft_get_frame_share_pixels(job, previous_included)) {
+    if(ft_get_frame_target_long_side_pixels(job, frame) !=
+       ft_get_frame_target_long_side_pixels(job, previous_included)) {
       return ft_fail(error, "%s: frames of group %d differ in share_px", where,
-                     (int)frame->share_group_or_0);
+                     (int)frame->scan_or_0);
     }
     if(frame->has_focus_probe_before_window !=
        previous_included->has_focus_probe_before_window) {
       return ft_fail(error, "%s: frames of group %d differ in focus_probe",
-                     where, (int)frame->share_group_or_0);
+                     where, (int)frame->scan_or_0);
     }
     if(frame->prefers_speed_over_dmax !=
        previous_included->prefers_speed_over_dmax) {
       return ft_fail(error, "%s: frames of group %d differ in fastest", where,
-                     (int)frame->share_group_or_0);
+                     (int)frame->scan_or_0);
     }
     if(frame->wants_hdr != previous_included->wants_hdr) {
       return ft_fail(error, "%s: frames of group %d differ in hdr", where,
-                     (int)frame->share_group_or_0);
+                     (int)frame->scan_or_0);
     }
     previous_included = frame;
   }
@@ -695,7 +697,7 @@ int32_t ft_validate_job(const ft_job* job, const ft_lens* lens, ft_err* error) {
   if(holder == NULL)
     return ft_fail(error, "unknown holder '%s'", job->holder_type);
   if(job->frame_count == 0) return ft_fail(error, "no frames");
-  if(check_share_groups(job, error) != 0) return -1;
+  if(check_scans(job, error) != 0) return -1;
   for(uint32_t index = 0; index < job->frame_count; index++) {
     if(job->frames[index].is_included == false) continue;
     if(check_frame(job, index, holder, lens, error) != 0) return -1;

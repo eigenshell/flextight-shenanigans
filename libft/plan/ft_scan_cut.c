@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "ft_share_cut.h"
+#include "ft_scan_cut.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -18,8 +18,8 @@
 #define MAX_PPI 6300
 #define MAX_PIXELS 20000
 #define MAX_BIN 12
-#define MIN_SHARE_PIXELS 100
-#define MAX_SHARE_PIXELS 20000
+#define MIN_TARGET_LONG_SIDE_PIXELS 100
+#define MAX_TARGET_LONG_SIDE_PIXELS 20000
 #define MAX_FILM_BASE_DENSITY 4.5
 #define KEY_BYTES 32
 #define VALUE_BYTES 160
@@ -112,9 +112,9 @@ enum required_key_bit {
   SEEN_ALL = 63
 };
 
-static int32_t parse_next_share_frame(ft_share_metadata* metadata,
-                                      const char* value, ft_err* error) {
-  ft_share_frame* frame = &metadata->preview_frames[metadata->frame_count];
+static int32_t parse_next_scan_frame(ft_scan_metadata* metadata,
+                                     const char* value, ft_err* error) {
+  ft_scan_frame* frame = &metadata->preview_frames[metadata->frame_count];
   char type_word[16];
   char extra;
   int index;
@@ -142,8 +142,8 @@ static int32_t parse_next_share_frame(ft_share_metadata* metadata,
   return 0;
 }
 
-int32_t ft_parse_share_metadata(const char* text, size_t text_length,
-                                ft_share_metadata* metadata, ft_err* error) {
+int32_t ft_parse_scan_metadata(const char* text, size_t text_length,
+                               ft_scan_metadata* metadata, ft_err* error) {
   char key[KEY_BYTES];
   char value[VALUE_BYTES];
   size_t position = 0;
@@ -189,11 +189,12 @@ int32_t ft_parse_share_metadata(const char* text, size_t text_length,
       metadata->bin = (int32_t)number;
       seen |= SEEN_BIN;
     } else if(strcmp(key, "share") == 0) {
-      is_valid = parse_whole_finite_number(value, &metadata->share_pixels) &&
-                 metadata->share_pixels >= MIN_SHARE_PIXELS &&
-                 metadata->share_pixels <= MAX_SHARE_PIXELS;
+      is_valid =
+        parse_whole_finite_number(value, &metadata->target_long_side_pixels) &&
+        metadata->target_long_side_pixels >= MIN_TARGET_LONG_SIDE_PIXELS &&
+        metadata->target_long_side_pixels <= MAX_TARGET_LONG_SIDE_PIXELS;
       seen |= SEEN_SHARE;
-    } else if(strcmp(key, FT_WIDENED_HF_HALF_RES_KEY) == 0) {
+    } else if(strcmp(key, FT_EVERY_FRAME_AT_STRIP_PPI_KEY) == 0) {
       is_valid = parse_0_or_1(value, &metadata->every_frame_at_strip_ppi);
     } else if(strcmp(key, "film") == 0) {
       is_valid = ft_parse_film(value, &metadata->film);
@@ -209,7 +210,7 @@ int32_t ft_parse_share_metadata(const char* text, size_t text_length,
         return ft_fail(error, "share meta: more than %d share_frame",
                        FT_MAX_FRAMES_PER_STRIP);
       }
-      if(parse_next_share_frame(metadata, value, error) != 0) return -1;
+      if(parse_next_scan_frame(metadata, value, error) != 0) return -1;
     }
     if(is_valid == false) {
       return ft_fail(error, "share meta: bad %s=%s", key, value);
@@ -243,7 +244,7 @@ static int64_t round_half_up_to_int64(double value) {
   return (int64_t)floor(value + 0.5);
 }
 
-static int64_t get_aligned_row_from_along_mm(const ft_share_metadata* metadata,
+static int64_t get_aligned_row_from_along_mm(const ft_scan_metadata* metadata,
                                              double along_mm,
                                              int32_t row_offset) {
   return round_half_up_to_int64(along_mm / MM_PER_INCH * metadata->ppi) -
@@ -252,16 +253,16 @@ static int64_t get_aligned_row_from_along_mm(const ft_share_metadata* metadata,
 }
 
 static int64_t get_output_column_from_across_mm(
-  const ft_share_metadata* metadata, double across_mm, double scale_ppi) {
+  const ft_scan_metadata* metadata, double across_mm, double scale_ppi) {
   double ccd_pixel = ft_get_ccd_pixel_from_mm(across_mm, scale_ppi);
   return round_half_up_to_int64((ccd_pixel - FT_CCD_PIXEL_AT_WINDOW_X_0) /
                                 metadata->bin) -
          metadata->first_output_pixel_across;
 }
 
-int32_t ft_locate_share_frame(const ft_share_metadata* metadata, uint32_t index,
-                              int64_t box[FT_SHARE_BOX_COUNT], ft_err* error) {
-  const ft_share_frame* preview = NULL;
+int32_t ft_locate_scan_frame(const ft_scan_metadata* metadata, uint32_t index,
+                             int64_t box[FT_FRAME_BOX_COUNT], ft_err* error) {
+  const ft_scan_frame* preview = NULL;
   for(uint32_t slot = 0; slot < metadata->frame_count; slot++) {
     if(metadata->preview_frames[slot].job_frame_number == index)
       preview = &metadata->preview_frames[slot];
@@ -292,39 +293,37 @@ int32_t ft_locate_share_frame(const ft_share_metadata* metadata, uint32_t index,
     return ft_fail(error, "share: frame %u is outside the scanned window",
                    (unsigned)index);
   }
-  box[FT_SHARE_BOX_FIRST_ALIGNED_ROW] = first_row;
-  box[FT_SHARE_BOX_FIRST_COLUMN] = first_column;
-  box[FT_SHARE_BOX_ROWS] = end_row - first_row;
-  box[FT_SHARE_BOX_COLUMNS] = end_column - first_column;
+  box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] = first_row;
+  box[FT_FRAME_BOX_FIRST_COLUMN] = first_column;
+  box[FT_FRAME_BOX_ROWS] = end_row - first_row;
+  box[FT_FRAME_BOX_COLUMNS] = end_column - first_column;
   return 0;
 }
 
-static bool is_listed_in_share_keys(const ft_job_frame* frame,
-                                    int32_t group_or_0,
-                                    const int32_t* frame_numbers_without_group,
-                                    int32_t frame_number_count) {
-  if(group_or_0 > 0)
-    return frame->is_included && frame->share_group_or_0 == group_or_0;
+static bool is_listed_in_scan_metadata(
+  const ft_job_frame* frame, int32_t scan_or_0,
+  const int32_t* frame_numbers_without_scan, int32_t frame_number_count) {
+  if(scan_or_0 > 0) return frame->is_included && frame->scan_or_0 == scan_or_0;
   for(int32_t index = 0; index < frame_number_count; index++) {
-    if(frame_numbers_without_group[index] == (int32_t)frame->number) {
+    if(frame_numbers_without_scan[index] == (int32_t)frame->number) {
       return true;
     }
   }
   return false;
 }
 
-int32_t ft_format_share_metadata(char* text_or_null, size_t capacity,
-                                 const ft_job* job, int32_t group_or_0,
-                                 const int32_t* frame_numbers_without_group,
-                                 int32_t frame_number_count,
-                                 double share_pixels) {
+int32_t ft_format_scan_metadata(char* text_or_null, size_t capacity,
+                                const ft_job* job, int32_t scan_or_0,
+                                const int32_t* frame_numbers_without_scan,
+                                int32_t frame_number_count,
+                                double target_long_side_pixels) {
   ft_text_buffer buffer = {
     .text = text_or_null, .capacity = capacity, .length = 0};
   if(text_or_null != NULL && capacity > 0) text_or_null[0] = '\0';
   ft_append_format(&buffer, "film=%s\nholder=%s\nshare=%g\n",
                    job->film == FT_FILM_SLIDE ? "slide" : "negative",
-                   job->holder_type, share_pixels);
-  ft_append_format(&buffer, FT_WIDENED_HF_HALF_RES_KEY "=%d\n",
+                   job->holder_type, target_long_side_pixels);
+  ft_append_format(&buffer, FT_EVERY_FRAME_AT_STRIP_PPI_KEY "=%d\n",
                    job->every_frame_at_strip_ppi ? 1 : 0);
   if(job->has_film_base) {
     ft_append_format(&buffer, "film_base=%.4f %.4f %.4f\n",
@@ -334,8 +333,8 @@ int32_t ft_format_share_metadata(char* text_or_null, size_t capacity,
   }
   for(uint32_t index = 0; index < job->frame_count; index++) {
     const ft_job_frame* frame = &job->frames[index];
-    if(is_listed_in_share_keys(frame, group_or_0, frame_numbers_without_group,
-                               frame_number_count) == false ||
+    if(is_listed_in_scan_metadata(frame, scan_or_0, frame_numbers_without_scan,
+                                  frame_number_count) == false ||
        !ft_is_frame_type_known(frame->type)) {
       continue;
     }

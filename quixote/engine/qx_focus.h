@@ -13,7 +13,7 @@
 #include "ft_focusmap.h"
 #include "ft_geom.h"
 #include "ft_job.h"
-#include "ft_share_job.h"
+#include "ft_scan_request.h"
 #include "qx_flat.h"
 #include "qx_out.h"
 #include "qx_strip_view.h"

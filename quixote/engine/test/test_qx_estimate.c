@@ -4,8 +4,8 @@
 #include <string.h>
 
 #include "ft_plan.h"
+#include "ft_scan_plan.h"
 #include "ft_scan_time.h"
-#include "ft_share.h"
 #include "qx_estimate.h"
 #include "test/ftest.h"
 
@@ -57,8 +57,8 @@ static ft_crop_request window_of(const ft_job_frame* frame) {
   request.ppi = WINDOW_PPI;
   request.bin_or_0_fastest = BIN_TO_THE_MEASURED_SCALE;
   request.w_mm = WINDOW_ONE_INCH_WIDE_MM;
-  request.y_mm = frame->along_start_mm - FT_SHARE_CREEP_MARGIN_ALONG_MM;
-  request.h_mm = frame->along_length_mm + 2 * FT_SHARE_CREEP_MARGIN_ALONG_MM;
+  request.y_mm = frame->along_start_mm - FT_SCAN_CREEP_MARGIN_ALONG_MM;
+  request.h_mm = frame->along_length_mm + 2 * FT_SCAN_CREEP_MARGIN_ALONG_MM;
   return request;
 }
 
@@ -126,7 +126,7 @@ static void test_focus_crops_add_their_seconds(void) {
   CHECK(plain.is_seconds_known && searched.is_seconds_known);
   CHECK(fabs(searched.seconds -
              plain.seconds -
-             TWO_FOCUS_CROPS * FT_SHARE_FOCUS_CROP_SECONDS) < 1e-9);
+             TWO_FOCUS_CROPS * FT_SCAN_FOCUS_CROP_SECONDS) < 1e-9);
 }
 
 static void test_a_frame_off_the_preview_has_no_seconds(void) {

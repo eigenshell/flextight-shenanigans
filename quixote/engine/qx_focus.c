@@ -205,7 +205,7 @@ static void replay_crops_into_probe(const qx_focus* focus, const ft_lens* lens,
                                     double reference, int32_t lean,
                                     ft_focus_probe* probe) {
   double scale = ppi * bin;
-  int64_t step = ft_get_share_focus_step(lens, scale, bin);
+  int64_t step = ft_get_scan_focus_step(lens, scale, bin);
   double dof95 = ft_estimate_depth_of_field95_steps(lens, scale, bin);
   ft_begin_focus_probe(probe, dof95, step,
                        round_offset_half_away_from_zero(centre_steps), width,
@@ -337,8 +337,7 @@ static bool find_focus_crop(const qx_strip_view* strip,
     const ft_job_frame* frame = &plan->frames[i];
     double low, high,
       middle = frame->along_start_mm + frame->along_length_mm / 2, score;
-    if(!frame->is_included || frame->share_group_or_0 != question->group)
-      continue;
+    if(!frame->is_included || frame->scan_or_0 != question->group) continue;
     low =
       frame->across_start_mm > reach_low ? frame->across_start_mm : reach_low;
     high = frame->across_start_mm + frame->across_width_mm < reach_high
@@ -458,7 +457,7 @@ static bool does_group_probe_before_its_window(const ft_job* plan,
   for(uint32_t index = 0; index < plan->frame_count; index++) {
     const ft_job_frame* frame = &plan->frames[index];
     if(frame->is_included &&
-       frame->share_group_or_0 == group &&
+       frame->scan_or_0 == group &&
        frame->has_focus_probe_before_window)
       return true;
   }
@@ -475,7 +474,7 @@ qx_focus_group_verdict qx_focus_judge_group(const qx_focus* focus,
   memset(&judged.probe, 0, sizeof judged.probe);
   judged.scale = request->ppi * request->bin_or_0_fastest;
   judged.step =
-    ft_get_share_focus_step(lens, judged.scale, request->bin_or_0_fastest);
+    ft_get_scan_focus_step(lens, judged.scale, request->bin_or_0_fastest);
   judged.bucket =
     ft_get_focusmap_bucket((double)window_ppi, request->bin_or_0_fastest);
   qx_focus_window_question question = {

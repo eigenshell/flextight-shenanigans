@@ -9,7 +9,7 @@
 #include "ft_focus.h"
 #include "ft_job.h"
 #include "ft_line_period.h"
-#include "ft_share_job.h"
+#include "ft_scan_request.h"
 #include "qx_strip_view.h"
 
 typedef enum qx_hdr_verdict {

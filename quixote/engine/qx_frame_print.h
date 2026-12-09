@@ -5,9 +5,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ft_frame_print.h"
 #include "ft_pm.h"
 #include "ft_print.h"
-#include "ft_share_print.h"
 
 typedef struct qx_frame_print {
   ft_emulsion emulsion;

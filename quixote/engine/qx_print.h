@@ -7,13 +7,13 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_frame_print.h"
 #include "ft_image.h"
 #include "ft_job.h"
 #include "ft_output.h"
 #include "ft_pm.h"
 #include "ft_print.h"
 #include "ft_print_file.h"
-#include "ft_share_print.h"
 #include "qx_frame_print.h"
 #include "qx_out.h"
 #include "qx_scan_record.h"
