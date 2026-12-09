@@ -10,7 +10,6 @@ const CLICK_NAMES = ["C", "M", "Y", "D"];
 const CLICK_TITLES = ["Cyan", "Magenta", "Yellow", "Density"];
 const MODE_TITLES = { negative: "Colour negative", slide: "Slide", bw: "Black and white" };
 const FIRST_FILM_FOR_MODE = { negative: "kodak-portra-400", slide: "fujichrome-velvia-100", bw: "kodak-t-max-100" };
-const TEST_FRAME_NAMES = { 1: "Colour chart", 2: "Outdoors", 3: "Outdoors, dusty" };
 const ENGINE_FILES_RELATIVE_URLS = ["importScripts(\"gpu.js\")", "fetch(\"ftweb.wasm\")"];
 
 const $ = (id) => document.getElementById(id);
@@ -66,6 +65,7 @@ const state = {
   frames: [],
   clicks_by_frame: new Map(),
   strip: null,
+  film: null,
   source: "test",
   own: null,
   cleaned_rows_by_frame: new Map(),
@@ -137,7 +137,7 @@ function fill_frame_buttons() {
   for (const frame of state.frames) {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = state.source === "test" ? TEST_FRAME_NAMES[frame] || "Frame " + frame : "Frame " + frame;
+    button.textContent = "Frame " + frame;
     button.setAttribute("aria-pressed", frame === state.frame);
     button.onclick = () => select_frame(frame);
     group.appendChild(button);
@@ -288,7 +288,7 @@ async function draw_everything() {
 
 function describe_source() {
   const film = emulsion_by_id(state.emulsion), paper = state.papers.find((p) => p.id === state.paper);
-  const where = state.source === "own" ? "Your DNG " + state.own.name : "The test strip";
+  const where = state.source === "own" ? "Your DNG " + state.own.name : "The film strip";
   return where + " on " + (film ? film.name : state.emulsion) + (paper ? ", printed on " + paper.name : "") + ".";
 }
 
@@ -297,9 +297,21 @@ function redraw() {
   return drawing;
 }
 
+async function start_print() {
+  await ft("printNew", state.emulsion);
+  for (const frame of state.frames_found) {
+    const degrees = state.film.rotate[frame.n - 1];
+    if (degrees) await ft("rotate", frame.n, degrees);
+  }
+}
+
 async function stream_test_strip(mode) {
-  say("Making the " + MODE_TITLES[mode].toLowerCase() + " test strip and reading it…");
-  state.strip = make_test_strip(mode);
+  if (!state.film) {
+    say("Loading the film's frames…");
+    state.film = await read_film_frames();
+  }
+  say("Making the " + MODE_TITLES[mode].toLowerCase() + " strip and reading it…");
+  state.strip = make_strip(mode, state.film.photos);
   state.cleaned_rows_by_frame.clear();
   await ft("streamBegin", state.strip.calibration, state.strip.meta, null, mode === "slide");
   const found = [];
@@ -309,12 +321,12 @@ async function stream_test_strip(mode) {
     found.push(...answer.frames);
   }
   found.push(...(await ft("streamEnd")).frames);
-  if (!found.length) throw new Error("the engine found no frames on the test strip");
+  if (!found.length) throw new Error("the engine found no frames on the film strip");
   state.frames_found = found;
   state.frames = found.map((f) => f.n);
   state.dust_frame = state.strip.frame_with_dust;
   if (!state.frames.includes(state.frame)) state.frame = state.frames[0];
-  await ft("printNew", state.emulsion);
+  await start_print();
   if (state.paper) await ft("printPaper", state.paper);
   for (const frame of state.frames) await ft("detail", frame, { nr_sensor: 0, nr_chroma: 0 });
 }
@@ -457,7 +469,7 @@ async function back_to_test_strip() {
   state.paper = "";
   $("film").value = state.emulsion;
   fill_paper_picker();
-  await ft("printNew", state.emulsion);
+  await start_print();
   fill_frame_buttons();
   fill_click_controls();
   $("own-back").hidden = true;
