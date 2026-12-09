@@ -33,6 +33,7 @@
 #define API_WATCHDOG_PERIOD_MAX_MS 1000
 #define LOG_LINE_BYTES 256
 #define STATUS_LINE_START "status: "
+#define STALL_STATUS_LINE_START "status as the page fell behind: "
 #define LENS_RECORD "focus.txt"
 #define FOCUSMAP_RECORD "focusmap"
 #define HTTPS_SCHEME "https://"
@@ -416,6 +417,21 @@ static void publish_the_queue_and_flush_the_focus_map_at_job_end(void) {
   g_poll.had_job = has_job;
 }
 
+static void log_a_status_line_starting(const char* start) {
+  const sc_platform* platform = g_config->platform;
+  char line[LOG_LINE_BYTES];
+  size_t start_length = (size_t)snprintf(line, sizeof line, "%s", start);
+  platform->append_status(platform->context, line + start_length,
+                          sizeof line - start_length);
+  platform->log(platform->context, line);
+}
+
+static void log_the_status_as_the_page_fell_behind_if_wished(void) {
+  if(sc_outputs_take_the_stall_status_wish()) {
+    log_a_status_line_starting(STALL_STATUS_LINE_START);
+  }
+}
+
 static uint32_t log_the_status_when_due(uint32_t now_ms) {
   if(g_poll.has_status_clock == false) {
     g_poll.has_status_clock = true;
@@ -426,12 +442,7 @@ static uint32_t log_the_status_when_due(uint32_t now_ms) {
     return SC_APP_STATUS_LOG_PERIOD_MS - since_ms;
   }
   g_poll.status_logged_ms = now_ms;
-  const sc_platform* platform = g_config->platform;
-  char line[LOG_LINE_BYTES] = STATUS_LINE_START;
-  size_t start_length = strlen(line);
-  platform->append_status(platform->context, line + start_length,
-                          sizeof line - start_length);
-  platform->log(platform->context, line);
+  log_a_status_line_starting(STATUS_LINE_START);
   return SC_APP_STATUS_LOG_PERIOD_MS;
 }
 
@@ -512,6 +523,7 @@ static uint32_t sooner_ms(uint32_t first_ms, uint32_t second_ms) {
 
 uint32_t sc_app_poll(uint32_t now_ms) {
   uint32_t due_ms = run_the_api_watchdog_when_due(now_ms);
+  log_the_status_as_the_page_fell_behind_if_wished();
   publish_the_queue_and_flush_the_focus_map_at_job_end();
   due_ms = sooner_ms(due_ms, look_at_the_names_when_due(now_ms));
   return sooner_ms(due_ms, log_the_status_when_due(now_ms));

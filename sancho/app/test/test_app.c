@@ -425,6 +425,20 @@ static void wait_until_the_task_is_done_without_polling(void) {
   CHECK(is_task_done());
 }
 
+static bool is_task_failed(void) {
+  answer got = route("GET", "/api/tasks", "");
+  return strstr(body_of(&got), "\"state\":\"failed\"") != NULL;
+}
+
+static void wait_until_the_task_failed_without_polling(void) {
+  for(uint32_t waited_ms = 0; waited_ms < REAL_MS_FOR_A_FAKE_TASK_AT_MOST;
+      waited_ms += REAL_MS_PER_LOOK) {
+    if(is_task_failed()) return;
+    sleep_one_look();
+  }
+  CHECK(is_task_failed());
+}
+
 static void test_lens_from_the_record(void) {
   prepare();
   store_record_before_the_start("focus.txt", GOOD_FOCUS_TEXT);
@@ -603,6 +617,21 @@ static void test_status_line_once_a_minute(void) {
   CHECK(is_status_line_ending_with_the_fake_text());
   sc_app_poll(SC_APP_STATUS_LOG_PERIOD_MS + 1);
   CHECK(count_log_lines_starting("status: ") == 1);
+  finish();
+}
+
+static void test_a_stall_logs_the_status_on_the_next_poll(void) {
+  prepare();
+  g_config.outputs_test_knobs.is_every_record_acked_at_once = false;
+  start();
+  claim_the_session();
+  CHECK(route("POST", "/api/tasks", PREVIEW_THEN_WAIT).code == 202);
+  wait_until_the_task_failed_without_polling();
+  CHECK(count_log_lines_starting("status as the page fell behind: ") == 0);
+  sc_app_poll(0);
+  CHECK(is_logged("status as the page fell behind: " FAKE_STATUS_TEXT "\n"));
+  sc_app_poll(1);
+  CHECK(count_log_lines_starting("status as the page fell behind: ") == 1);
   finish();
 }
 
@@ -816,6 +845,7 @@ int main(void) {
   test_an_empty_host_without_a_fallback_gets_400();
   test_microcode_route_is_exact();
   test_status_line_once_a_minute();
+  test_a_stall_logs_the_status_on_the_next_poll();
   test_stop_parks_and_flushes();
   test_body_limits_and_connection_settings();
   test_focus_file_put_is_checked_then_stored();

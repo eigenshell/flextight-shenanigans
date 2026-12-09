@@ -148,6 +148,20 @@ static void say_page_fell_behind(const scan_stream* stream, sc_data_type type) {
   say_for_stream(stream, SC_MESSAGE_OUT, text);
 }
 
+static sc_atomic_flag g_is_the_stall_status_wished;
+
+static void wish_core0_logs_the_status_as_the_page_fell_behind(void) {
+  const sc_platform* platform = g_config.platform;
+  sc_atomic_flag_set(&g_is_the_stall_status_wished);
+  platform->wake(platform->context);
+}
+
+bool sc_outputs_take_the_stall_status_wish(void) {
+  bool is_wished = sc_atomic_flag_is_set(&g_is_the_stall_status_wished);
+  if(is_wished) sc_atomic_flag_clear(&g_is_the_stall_status_wished);
+  return is_wished;
+}
+
 static int32_t push_waiting_while_full(scan_stream* stream, sc_data_type type,
                                        const uint8_t* bytes, uint32_t length) {
   if(stream->is_broken) return -1;
@@ -159,6 +173,7 @@ static int32_t push_waiting_while_full(scan_stream* stream, sc_data_type type,
     stream->is_dropping_lines_the_page_fell_behind_on = true;
     sc_atomic_flag_set(g_config.running_scan_abort_flag);
     say_page_fell_behind(stream, type);
+    wish_core0_logs_the_status_as_the_page_fell_behind();
     char text[RECORD_TEXT_CAPACITY_BYTES];
     snprintf(text, sizeof text, "crop %" PRIu32 ": %s",
              stream->focus_crop_or_zero_for_the_window, PAGE_FELL_BEHIND_TEXT);

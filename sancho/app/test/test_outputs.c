@@ -48,7 +48,18 @@ static void fake_log(void* context, const char* line_without_newline) {
   g_fake_log_count++;
 }
 
-static const sc_platform g_fake_platform = {.log = fake_log};
+static uint32_t g_status_appends;
+
+static void count_status_appends(void* context, char* out, size_t capacity) {
+  (void)context;
+  g_status_appends++;
+  snprintf(out, capacity, "heap free 20768, https 4 in use");
+}
+
+static void wake_nobody(void* context) { (void)context; }
+
+static const sc_platform g_fake_platform = {
+  .log = fake_log, .wake = wake_nobody, .append_status = count_status_appends};
 
 static void start_outputs(void) {
   sc_outputs_config config;
@@ -187,6 +198,9 @@ static void fail_after_the_page_lets_the_scanner_wait(
   if(has_failed_the_scan == false) sc_atomic_flag_set(&g_abort);
   sc_thread_join(&scanner);
   CHECK(is_logged_starting(failure_logged));
+  CHECK(sc_outputs_take_the_stall_status_wish());
+  CHECK(sc_outputs_take_the_stall_status_wish() == false);
+  CHECK(g_status_appends == 0);
   CHECK(sc_data_get_stalls(sc_outputs_data_ring()).longest_ms ==
         wait_that_fails_the_scan_ms);
   CHECK(close_the_crop_scan(true) == SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND);
