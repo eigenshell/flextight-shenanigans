@@ -26,6 +26,9 @@ int ftw_dmax_load(ftw* w, const char* text, size_t n);
 int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
                      const char* meta, size_t meta_n, const char* taken,
                      size_t taken_n);
+int ftw_dmax_fresh(ftw* w, const unsigned char* cal, size_t cal_n,
+                   const char* part_head, size_t part_head_n, double preview_px,
+                   const char* taken, size_t taken_n);
 
 int ftw_job_load(ftw* w, const char* base_job_text, size_t text_bytes);
 int ftw_plan_load(ftw* w, const char* planned_job_text, size_t text_bytes);
@@ -161,6 +164,7 @@ int ftw_focusmap_unknown(ftw* w);
 int ftw_focusmap_use(ftw* w, const char* holder);
 int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
                       double width, double top, int date_yyyymmdd);
+int ftw_focusmap_found(ftw* w, const char* task, size_t task_n, int date);
 
 int ftw_edge_begin(ftw* w, int bucket, const unsigned short* cal,
                    size_t cal_bytes, const char* window_txt,
@@ -169,6 +173,7 @@ int ftw_edge_begin(ftw* w, int bucket, const unsigned short* cal,
 int ftw_edge_lines(ftw* w, const unsigned short* raw, size_t raw_bytes);
 int ftw_edge_end(ftw* w);
 int ftw_edge_join(ftw* w, int is_new_strip);
+int ftw_edge_join_strip(ftw* w, const char* strip, size_t strip_n);
 
 int ftw_focus_calibration(ftw* w, double ppi, int bin);
 
@@ -257,6 +262,7 @@ int ftw_scan_change(ftw* w, const char* frames, size_t frames_n,
 int ftw_scan_decode(ftw* w, const char* frames, size_t n);
 int ftw_scan_out(ftw* w, const char* args, size_t n);
 int ftw_print_from(ftw* w, const char* scan, size_t n);
+int ftw_print_open(ftw* w, const char* scan, size_t n);
 
 int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,
               size_t n);
@@ -264,5 +270,9 @@ int ftw_writer(ftw* w, const char* call, size_t call_n, const char* text,
                size_t n);
 int ftw_scan_rules(ftw* w, const char* call, size_t call_n, const char* text,
                    size_t n);
+
+int ftw_window(ftw* w, const char* call, size_t call_n, const char* text,
+               size_t n);
+int ftw_thumb_long_side_px(void);
 
 #endif

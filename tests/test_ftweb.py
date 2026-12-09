@@ -3202,6 +3202,89 @@ def test_wasm_scan_rules_op(wasm):
     assert refused["error"] == "no scan rule nothing"
 
 
+@needs_cc
+@needs_wasm
+def test_wasm_window_op(wasm):
+    body = {"window": {"x": 100, "y": 2500, "w": 36000, "h": 24000,
+                       "ppi": 3200, "bin": 1},
+            "focus": {"sweep": [1, 2],
+                      "crop": {"x": 200, "y": 3000, "w": 5000, "h": 800}}}
+    probed = {"name": "w01.02_h0123abcd", "kind": "scan", "srv": "running",
+              "bucket": 12, "src": "probe", "body": body}
+    tasks = [{"name": "w01_h11111111", "task": {"frames": [1]}, "keys": "a"},
+             {"name": "w02.03_h22222222", "task": {"frames": [2, 3]},
+              "keys": "b"}]
+    frames, none, follow, done, band, past, planned, refused = worker_ops(
+        wasm, [
+            ["window", ["frames", json.dumps({"name": "w02.05_h00000000"})]],
+            ["window", ["frames", json.dumps({"name": "strip"})]],
+            ["window", ["follow", json.dumps({"task": probed})]],
+            ["window", ["follow", json.dumps({"task": dict(
+                probed, name="w01_h0123abcd", srv="done")})]],
+            ["window", ["band", json.dumps({
+                "band": {"x0": 10, "nx": 200}, "px": 100, "bytes": 9600})]],
+            ["window", ["band", json.dumps({
+                "band": {"x0": 10, "nx": 20}, "px": 100, "bytes": 9000})]],
+            ["window", ["planned", json.dumps({
+                "name": "w02.03_h99999999_g1", "tasks": tasks})]],
+            ["window", ["nothing", "{}"]]])
+    assert frames == {"frames": [2, 5]} and none == {"frames": None}
+    assert follow == {"frames": [1, 2],
+                      "edge": {"bucket": 12, "along_mm": 2.5},
+                      "probe_band": [3200, 1, 100, 2500, 200, 3000, 5000,
+                                     800]}
+    assert done == {"frames": [1], "edge": None, "probe_band": None}
+    assert band == {"region": {"x0": 10, "nx": 90}}
+    assert past == {"region": None}
+    assert planned == {"planned": tasks[1], "same_name": False}
+    assert refused["error"] == "no window call nothing"
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_page_rules_the_cli_shares(wasm):
+    ended = [{"id": 1, "strip": "s", "name": "strip", "state": "done"},
+             {"id": 2, "strip": "s", "name": "strip", "state": "running"},
+             {"id": 3, "strip": "t", "name": "strip", "state": "failed"},
+             {"id": 5, "strip": "s", "name": "strip", "state": "stopped"}]
+    found = {"bucket": 7, "scan": -40,
+             "found": {"peak": -25.5, "crops": 5, "width": None, "top": 0.8}}
+    redo, thumb, opened, fell_back, film, no_cal, joined, found_line = \
+        worker_ops(wasm, [
+            ["queue", ["redo", json.dumps({"tasks": ended, "strip": "s",
+                                           "name": "strip"})]],
+            ["thumbPx", []],
+            ["printOpen", [{"emulsion": "generic-neg", "frames": []}]],
+            ["printOpen", [{"emulsion": "nope", "frames": []}]],
+            ["printFilm", []],
+            ["dmaxFresh", [[], "ppi=525\n", 0, "2026-12-09"]],
+            ["edgeJoinStrip", ["s"]],
+            ["focusmapFound", [found, 20261209]]])
+    peak_line, emulsions = worker_ops(wasm, [
+        ["focusmapPeak", [7, -25.5, 5, 14.5, 0, 0.8, 20261209]],
+        ["emulsions", []]])
+    cal = [(index * 37) % 251 for index in range(666 * 6 * 4)]
+    fresh, = worker_ops(wasm, [
+        ["dmaxFresh", [cal, "ppi=525\n", 0, "2026-12-09"]]])
+    measured, = worker_ops(wasm, [
+        ["dmaxMeasure", [cal, "px=666\nx=2\nbin=12\nppi=525\n",
+                         "2026-12-09"]]])
+    if isinstance(measured, dict):
+        assert fresh == {"put": None, "why": measured["error"]}
+    else:
+        assert fresh == {"put": measured, "why": ""}
+    first_negative = next(e for e in emulsions if e["mode"] == "negative")
+    assert redo == {"delete": [1, 5]}
+    assert thumb == 512
+    assert opened == {"why": "", "emulsion": None}
+    assert fell_back == {"why": "not an emulsion",
+                         "emulsion": first_negative["id"]}
+    assert film["emulsion"] == first_negative["id"]
+    assert no_cal == {"put": None, "why": "dmax: the .txt's px, ppi and "
+                      "bin do not fit the .cal"}
+    assert joined == {"error": "edge check: not begun"}
+    assert found_line == peak_line
+
 
 ENGINE_EXPORTS_IN_NODE_JS = r"""
 (async () => {

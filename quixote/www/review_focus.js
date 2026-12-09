@@ -2,39 +2,35 @@
 "use strict";
 
 const replaySharp = (j) => ft("probeReplay", j.sharp);
-function afterFollow(j, td) {
-  if (j.kind !== "scan" || j.srv === "done" || j.src !== "probe") return;
-  if (!j.body || !j.body.focus.crop) return;
-  const s = cur,
-    win = j.body.window,
-    crop = j.body.focus.crop;
+function afterFollow(j, td, checks) {
+  const s = cur;
   let seen = 0,
     part = null,
     band = null,
     got = 0,
     g = null;
-  const bandAsked = ft("probeBand", win.ppi, win.bin, win.x, win.y, crop.x, crop.y, crop.w, crop.h).catch(() => null);
+  const bandAsked = checks.then(async (c) =>
+    c.probe_band ? { band: await ft("probeBand", ...c.probe_band).catch(() => null) } : null,
+  );
   const bandScoreOrNull = async (raw) => {
     const px = +(part.kv.px || 0),
-      lines = px ? raw.length / (px * 6) : 0;
-    const bandReachesPastWindow = !g || lines < 16 || g.x0 >= px;
-    if (bandReachesPastWindow) return null;
+      region = (await ft("window", "band", JSON.stringify({ band: g, px, bytes: raw.length }))).region;
+    if (!region) return null;
     const r = await ft(
       "regionSharp",
       raw,
       part.cal(),
       await partHeaderOrStandard(part.head),
       part.faul,
-      g.x0,
-      Math.min(g.nx, px - g.x0),
+      region.x0,
+      region.nx,
     );
     return r.sharp;
   };
   const putTheProbesPeakIntoTheMap = async () => {
-    const f = j.found,
-      day = await ft("day", localClock());
+    const day = await ft("day", localClock());
     await putLineTheEnginesMapAlreadyHas(
-      await ft("focusmapPeak", j.bucket, f.peak, f.crops, Math.abs(f.peak - j.scan), f.width || 0, f.top || 0, day),
+      await ft("focusmapFound", { bucket: j.bucket, scan: j.scan, found: j.found }, day),
     );
     estRedo();
   };
@@ -45,8 +41,10 @@ function afterFollow(j, td) {
   };
   td.onEachInTurnWithReplay(async (e) => {
     if (s !== cur || (e.p && e.p.crop)) return;
+    const probed = await bandAsked;
+    if (!probed) return;
     if (e.ev === "lines") {
-      if (!g) g = await bandAsked;
+      if (!g) g = probed.band;
       part = e.p;
       const len = e.b.length / e.n;
       const from = g ? Math.max(g.y0, seen) : 0,
@@ -141,11 +139,11 @@ async function answer(j) {
       j.dof,
       what(j),
     );
-    if (d.next != null) {
+    if (d.act === "sweep") {
       j.more = j.more.concat(d.focus_body.sweep);
       keep(j);
       await api(P, { method: "PUT", body: JSON.stringify(d.focus_body) });
-    } else if (d.peak != null) {
+    } else if (d.act === "focus") {
       const offset = d.offset;
       j.found = d.found;
       keep(j);
@@ -156,14 +154,14 @@ async function answer(j) {
       plot();
       st(d.say);
       focusPut(j, Object.assign({}, d.focus, { crops: j.sharp }));
-      await calibCheck(win, 0);
+      await calibCheck(win, d.calibration);
       while (qStale()) await qSync();
       enqueue(todoFrames());
     } else {
       j.nopeak = 1;
       await api("/api/tasks/" + j.id, { method: "DELETE" });
       st(d.say, 1);
-      if (d.edge) await calibCheck(win, 1);
+      if (d.calibration !== null) await calibCheck(win, d.calibration);
     }
   } catch (e) {
     j.nopeak = 1;

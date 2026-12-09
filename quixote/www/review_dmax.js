@@ -5,9 +5,10 @@ let dmaxNotMeasuredWhy = "";
 async function dmaxFromFreshScan(cal, head) {
   if (!ctl()) return;
   try {
-    const t = await ft("dmaxMeasure", cal, await partHeaderOrStandard(head), today());
+    const fresh = await ft("dmaxFresh", cal, head || "", liveBar.px, today());
+    if (fresh.put === null) throw new Error(fresh.why);
     estRedo();
-    await api("/api/dmax.txt", { method: "PUT", body: t });
+    await api("/api/dmax.txt", { method: "PUT", body: fresh.put });
     dmaxNotMeasuredWhy = "";
   } catch (e) {
     dmaxNotMeasuredWhy = e.message;

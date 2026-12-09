@@ -10,6 +10,7 @@
 #include "ft_text.h"
 #include "qx_json.h"
 #include "qx_text.h"
+#include "qx_window.h"
 
 #define UM_PER_INCH 25400
 #define COLOUR_ROW_ALIGNMENT_DROPPED_LINES 12
@@ -259,32 +260,11 @@ char* qx_plan_dofs(const char* job_json, size_t length, ft_err* error) {
 
 static int first_frame_of_window_name_or_minus_one(const qx_json* name) {
   if(name == NULL || name->type != QX_JSON_STRING) return -1;
-  const char* s = name->string;
-  size_t length = name->string_length, at = 1;
-  if(length < 3 || s[0] != 'w') return -1;
-  for(;;) {
-    bool is_pair = at + 2 <= length &&
-                   s[at] >= '0' &&
-                   s[at] <= '9' &&
-                   s[at + 1] >= '0' &&
-                   s[at + 1] <= '9';
-    if(is_pair == false) return -1;
-    at += 2;
-    if(at >= length || s[at] != '.') break;
-    at++;
-  }
-  if(at + 10 > length || s[at] != '_' || s[at + 1] != 'h') return -1;
-  for(size_t k = at + 2; k < at + 10; k++) {
-    bool is_hex = (s[k] >= '0' && s[k] <= '9') || (s[k] >= 'a' && s[k] <= 'f');
-    if(is_hex == false) return -1;
-  }
-  at += 10;
-  if(at < length) {
-    if(at + 3 > length || s[at] != '_' || s[at + 1] != 'g') return -1;
-    for(at += 2; at < length; at++)
-      if(s[at] < '0' || s[at] > '9') return -1;
-  }
-  return (s[1] - '0') * 10 + (s[2] - '0');
+  uint32_t frames[QX_WINDOW_FRAMES_MAX];
+  if(qx_window_frames_of_name(name->string, name->string_length, frames) ==
+     QX_WINDOW_NOT_A_WINDOW_NAME)
+    return -1;
+  return (int)frames[0];
 }
 
 typedef struct task_parts {
@@ -348,6 +328,7 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
   ft_append_text(buffer, "{\"record\":{\"kind\":\"scan\",\"op\":\"scan\"");
   write_key("name", false, buffer);
   qx_json_write_string(p->posted_name, buffer);
+  ft_append_text(buffer, ",\"window\":true");
   ft_append_text(buffer, ",\"state\":\"queued\",\"srv\":\"queued\"");
   write_member_unless_undefined("frames", p->frames, buffer);
   write_key("body", false, buffer);
@@ -607,7 +588,7 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
   if(next != NULL && next->type != QX_JSON_NULL) {
     ft_append_text(buffer, ",\"focus_body\":{\"sweep\":[");
     qx_json_write(next, buffer);
-    ft_append_text(buffer, "]}}");
+    ft_append_text(buffer, "]},\"act\":\"sweep\",\"calibration\":null}");
     return 0;
   }
   ft_append_text(&say, p->frames_said);
@@ -642,7 +623,11 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
     ft_append_text(buffer, ",\"top\":");
     write_json_or_null(qx_json_get(d, "top"), buffer);
     ft_append_text(buffer, ",\"check\":null}");
+    ft_append_text(buffer, ",\"act\":\"focus\",\"calibration\":0");
   } else {
+    ft_append_format(
+      buffer, ",\"act\":\"drop\",\"calibration\":%s",
+      qx_json_is_js_truthy(qx_json_get(d, "edge")) ? "1" : "null");
     ft_append_text(&say, ": ");
     write_as_js_text(qx_json_get(d, "none"), &say, false);
     ft_append_text(&say, " Not scanned; Confirm sends them again.");

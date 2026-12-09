@@ -7,15 +7,20 @@ function pull(j) {
     keep = j.kind === "preview";
   j.td = SD.open({ strip: s, name: j.name, id: j.id, boot: lastQ.boot || 0, live: 1, keep });
   if (j.kind === "preview") pvFollow(j.td);
-  else if (WINDOW_TASK_NAME.test(j.name)) {
-    const td = j.td;
-    edgeFollow(j, td);
-    afterFollow(j, td);
+  else if (j.window) {
+    const td = j.td,
+      checks = windowChecks(j);
+    edgeFollow(j, td, checks);
+    afterFollow(j, td, checks);
     if (j.kind === "scan") wrFollow(s, j.name, j.id, j.frames, td);
   }
   else if (!keep) j.td.done.then(() => SD.drop(j.td));
   return j.td;
 }
+const windowChecks = (j) =>
+  ft("window", "follow", JSON.stringify({
+    task: { name: j.name, kind: j.kind, srv: j.srv, bucket: j.bucket, body: j.body, src: j.src },
+  })).catch(() => ({ edge: null, probe_band: null }));
 function follow(j) {
   if (task !== j) {
     $("log").textContent = "";
@@ -89,8 +94,9 @@ async function done(j) {
   if (writerFinishedByKey.has(wk)) await writerFinishedByKey.get(wk);
   if (j.td && j.kind !== "preview" && j.srv !== "done" && !keepSpoolsForTests)
     SD.remove(s, j.name);
+  const isWholeWindow = j.srv === "done" && (await windowFrames(j.name)) !== null;
   if (s !== cur) return;
-  if (j.srv === "done" && WINDOW_TASK_NAME.test(j.name)) windowsScannedWhole.add(j.name);
+  if (isWholeWindow) windowsScannedWhole.add(j.name);
   if (j.kind === "preview") {
     await previewDone(j.srv === "done", j);
     maybeStart();

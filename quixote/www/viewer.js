@@ -295,7 +295,7 @@ async function vwRenderNow(id, n, tell) {
     const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
       head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer()),
       recipe = { frame: n, emulsion: s.emulsion, paper: s.paper, cmyd: f.cmyd.slice(), rotate: f.rotate,
-                 detail: f.detail, job: s.job || s.detected, thumb: THUMB_LONG_SIDE_PX };
+                 detail: f.detail, job: s.job || s.detected, thumb: await thumbLongSidePx() };
     rendering = true;
     const layout = await ft.t("renderBegin", [proxy.buffer, head.buffer], recipe, proxy, head, raw.size);
     const jpgPath = v.jpg_path,
