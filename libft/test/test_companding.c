@@ -189,6 +189,20 @@ static void test_round_trip_with_dark_offsets_below_offset_is_code_0(void) {
   }
 }
 
+static void test_decode_adds_each_channels_offset_and_stops_at_65535(void) {
+  const uint16_t offsets[FT_COMPANDING_RGB_CHANNELS] = {300, 310, 65000};
+  const uint8_t codes[6] = {0, 128, 255, 255, 2, 0};
+  uint8_t samples[2 * 6];
+  ft_decode_companded(codes, 6, decode, offsets, samples);
+  uint32_t want[6] = {300 + decode[0],   310 + decode[128], UINT16_MAX,
+                      300 + decode[255], 310 + decode[2],   65000 + decode[0]};
+  for(uint32_t index = 0; index < 6; index++) {
+    uint32_t got =
+      (uint32_t)samples[2 * index] | (uint32_t)samples[2 * index + 1] << 8;
+    CHECK(got == want[index]);
+  }
+}
+
 static void test_dark_calibration_lines_end_before_the_bin1_white_calibration(
   void) {
   CHECK(FT_COMPANDING_DARK_CALIBRATION_LINES <
@@ -208,6 +222,7 @@ int main(void) {
   test_dark_offsets_ignore_lines_after_the_dark_lines();
   test_dark_offsets_from_fewer_lines_than_dark_lines();
   test_round_trip_with_dark_offsets_below_offset_is_code_0();
+  test_decode_adds_each_channels_offset_and_stops_at_65535();
   test_dark_calibration_lines_end_before_the_bin1_white_calibration();
   return TEST_DONE();
 }

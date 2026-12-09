@@ -7,6 +7,7 @@ import shutil
 import signal
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -16,13 +17,16 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_make
-from tests.test_ftwebd import (controller_stream_keeping_the_session_alive,
+from tests.test_ftwebd import (PHOTO_FRAME_COLOURS, Server,
+                               controller_stream_keeping_the_session_alive,
                                fake, has_the_first_open_sent_its_inquiry,
-                               preview, sweep)
+                               ledger_as_viewer, photo_frames_file, preview,
+                               sweep)
 
 ROOT = Path(__file__).resolve().parent.parent
 SANCHO_POSIX = ROOT / "sancho" / "posix"
 CLI = ROOT / "quixote" / "cli"
+ENGINE = ROOT / "quixote" / "engine"
 pytestmark = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or
     sys.platform == "win32", reason="needs make, a C compiler and POSIX")
@@ -39,6 +43,13 @@ def tools():
         r = run_make("-C", directory, target)
         assert r.returncode == 0, r.stdout + r.stderr
     return SANCHO_POSIX / "ftwebd_simulated", CLI / "qx"
+
+
+@pytest.fixture(scope="module")
+def ftdev():
+    r = run_make("-s", "-C", ENGINE, "ftdev")
+    assert r.returncode == 0, r.stdout + r.stderr
+    return ENGINE / "ftdev"
 
 
 @pytest.fixture
@@ -60,10 +71,10 @@ def address_options(s):
     return ["--sancho", url] + (["--no-tls"] if s.scheme == "http" else [])
 
 
-def qx(tools, s, *args, config):
+def qx(tools, s, *args, config, env=None):
     return subprocess.run([str(tools[1]), *address_options(s), *args],
                           capture_output=True, text=True, timeout=30,
-                          env=environment(config))
+                          env=dict(environment(config), **(env or {})))
 
 
 def json_lines(text):
@@ -105,9 +116,16 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     ["--sancho", "https://127.0.0.1:1", "stop", "three"],
     ["--sancho", "https://127.0.0.1:1", "stop", "3", "--queued"],
     ["--sancho", "https://127.0.0.1:1", "frobnicate"],
+    ["--sancho", "https://127.0.0.1:1", "scan", "--emulsion", "generic-neg",
+     "--ppi", "1730", "--library", "x"],
+    ["--sancho", "https://127.0.0.1:1", "scan", "--preview-only",
+     "--emulsion", "generic-neg", "--ppi", "-3", "--library", "x"],
+    ["--sancho", "https://127.0.0.1:1", "--holder", "auto", "status"],
+    ["library", "make", "x"],
 ], ids=["none", "no-address", "plain-unasked", "no-tls-on-https", "ftp",
         "short-fingerprint", "take-over-a-viewer", "bad-id", "id-and-queued",
-        "unknown"])
+        "unknown", "scan-whole-strip", "negative-ppi", "holder-for-status",
+        "library-make"])
 def test_command_line_mistakes(tools, tmp_path, args):
     r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
                        timeout=30, env=environment(tmp_path))
@@ -249,3 +267,136 @@ def test_tls_trusts_on_first_use_refuses_a_new_certificate_and_pins(
         assert r.returncode == 0 and r.stderr == ""
     finally:
         s.close()
+
+
+ENGINE_STALL_PAST_THE_SCANNERS_PATIENCE_MS = 3000
+READER_STALL_PAST_THE_SCANNERS_PATIENCE_MS = 4000
+READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS = 900
+SCAN_OPTIONS = ("scan", "--preview-only", "--emulsion", "generic-neg",
+                "--ppi", "1730")
+HEADER, CAL, FAUL, IMAGE, END = 1, 2, 3, 4, 5
+
+
+@pytest.fixture
+def film(tools, tmp_path):
+    frames = tmp_path / "frames.vdf"
+    frames.write_bytes(photo_frames_file(PHOTO_FRAME_COLOURS))
+    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+               env={"FTIO_FAKE_FILM": "strip",
+                    "FTIO_FAKE_FILM_FRAMES": str(frames)})
+    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+    yield s
+    s.close()
+
+
+def library(tools, tmp_path):
+    folder = tmp_path / "library"
+    r = subprocess.run([str(tools[1]), "library", "init", str(folder)],
+                       capture_output=True, text=True, timeout=30,
+                       env=environment(tmp_path))
+    assert r.returncode == 0, r.stderr
+    return folder
+
+
+def scan_previewed(tools, s, tmp_path, *args, env=None):
+    folder = library(tools, tmp_path)
+    env = dict(env or {}, XDG_CACHE_HOME=str(tmp_path / "cache"))
+    r = qx(tools, s, "--json", *SCAN_OPTIONS, "--library", str(folder),
+           *args, config=tmp_path, env=env)
+    return r, folder
+
+
+def spooled_records(path):
+    data, at, records = path.read_bytes(), 0, []
+    while at < len(data):
+        kind, index, length = struct.unpack_from("<BII", data, at)
+        records.append((kind, data[at + 9:at + 9 + length]))
+        at += 9 + length
+    return records
+
+
+def preview_job_from_the_engine(ftdev, spool, base):
+    records = spooled_records(spool)
+    for suffix, kind in ((".raw", IMAGE), (".raw.cal", CAL),
+                         (".raw.txt", HEADER), (".raw.faul", FAUL)):
+        Path(str(base) + suffix).write_bytes(
+            b"".join(body for k, body in records if k == kind))
+    r = subprocess.run([str(ftdev), "--stream", str(base), "--codes"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return r.stdout[r.stdout.index("\n", r.stdout.index("end: ")) + 1:]
+
+
+def test_scan_preview_writes_what_the_engine_finds(tools, ftdev, film,
+                                                   tmp_path):
+    r, folder = scan_previewed(tools, film, tmp_path, "--keep-spool")
+    assert r.returncode == 0, r.stderr
+    events = json_lines(r.stdout)
+    [made] = [e for e in events if e["event"] == "scan"]
+    [task] = [e for e in events if e["event"] == "task"]
+    frames = [e["data"] for e in events if e["event"] == "frame"]
+    assert [f["n"] for f in frames] == list(range(1, len(frames) + 1))
+    assert events[-1] == {"event": "preview", "id": made["id"],
+                          "frames": len(frames)}
+    assert "control released" in r.stderr
+    scan = json.loads((folder / "scans" / made["id"] / "scan.json")
+                      .read_text())
+    assert (scan["ppi"], scan["emulsion"], scan["jpeg"], scan["frames"]) == \
+        (1730, "generic-neg", True, [])
+    assert scan["holder"]["choice"] == "auto" and scan["holder"]["type"]
+    assert scan["versions"]["sancho"] == \
+        film.req("GET", "/api/status")[1]["version"]
+    [spool] = (tmp_path / "cache" / "qx" / "spool" / made["id"]).glob(
+        "strip@*.%d.rec" % task["id"])
+    assert scan["detected"] == preview_job_from_the_engine(
+        ftdev, spool, tmp_path / "reference")
+    assert scan["detected"].count("[frame ") == len(frames) > 0
+    assert [(t["id"], t["result"]) for t in ledger_as_viewer(film)] == \
+        [(task["id"], "done")]
+
+
+def test_an_engine_that_sleeps_never_fails_the_scan(tools, film, tmp_path):
+    r, _ = scan_previewed(tools, film, tmp_path, env={
+        "QX_TEST_ENGINE_STALL_MS":
+            str(ENGINE_STALL_PAST_THE_SCANNERS_PATIENCE_MS)})
+    assert r.returncode == 0, r.stderr
+    assert not list((tmp_path / "cache" / "qx" / "spool").glob("*/*.rec"))
+    assert [t["result"] for t in ledger_as_viewer(film)] == ["done"]
+
+
+def test_a_reader_that_sleeps_fails_the_scan(tools, film, tmp_path):
+    r, _ = scan_previewed(tools, film, tmp_path, env={
+        "QX_TEST_READER_STALL_MS":
+            str(READER_STALL_PAST_THE_SCANNERS_PATIENCE_MS)})
+    assert r.returncode == EXIT_FAILED
+    assert "the page fell behind the scanner" in r.stderr, r.stderr
+    assert [(t["result"], t["reason"]) for t in ledger_as_viewer(film)] == \
+        [("failed", "page fell behind")]
+
+
+def test_ctrl_c_deletes_the_task_and_releases(tools, film, tmp_path):
+    folder = library(tools, tmp_path)
+    env = dict(environment(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"),
+               QX_TEST_READER_STALL_MS=str(
+                   READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS))
+    scan = subprocess.Popen(
+        [str(tools[1]), *address_options(film), "--json", *SCAN_OPTIONS,
+         "--library", str(folder)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        lines = lines_as_they_come(scan.stdout)
+        [*_, task] = events_until(lines, lambda e: e["event"] == "task")
+        scan.send_signal(signal.SIGINT)
+        assert scan.wait(timeout=10) == EXIT_FAILED
+        stderr = scan.stderr.read()
+    finally:
+        if scan.poll() is None:
+            scan.kill()
+        scan.wait()
+        scan.stdout.close()
+        scan.stderr.close()
+    assert "task %d deleted" % task["id"] in stderr, stderr
+    assert "control released" in stderr
+    [ended] = film.wait_for(lambda: ledger_as_viewer(film))
+    assert (ended["id"], ended["result"]) == (task["id"], "stopped"), ended
+    assert film.req("POST", "/api/session", token="")[0] == 200

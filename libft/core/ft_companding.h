@@ -35,4 +35,9 @@ void ft_encode_sqrt1(const uint8_t* pixel_aligned_rgb_samples_little_endian,
 
 const uint16_t* ft_find_decode_table(const char* header_encoding_or_null);
 
+void ft_decode_companded(const uint8_t* codes, uint32_t sample_count,
+                         const uint16_t decode_table[FT_COMPANDING_CODES],
+                         const uint16_t rgb_offsets[FT_COMPANDING_RGB_CHANNELS],
+                         uint8_t* rgb_samples_little_endian);
+
 #endif

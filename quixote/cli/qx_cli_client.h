@@ -46,6 +46,13 @@ qx_cli_exchange qx_cli_client_request(qx_cli_client* client, const char* method,
                                       const char* token_or_empty,
                                       qx_cli_reply* reply, ft_err* error);
 
+qx_cli_exchange qx_cli_client_send(qx_cli_client* client, const char* method,
+                                   const char* path, const char* token_or_empty,
+                                   const char* json_body, qx_cli_reply* reply,
+                                   ft_err* error);
+
+qx_cli_exchange qx_cli_client_open(qx_cli_client* client, ft_err* error);
+
 qx_cli_exchange qx_cli_client_stream(qx_cli_client* client, const char* path,
                                      uint32_t idle_timeout_ms,
                                      qx_cli_http_body_function* on_body,

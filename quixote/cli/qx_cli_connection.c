@@ -12,6 +12,7 @@
 #include <netdb.h>
 #include <poll.h>
 #include <psa/crypto.h>
+#include <pthread.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -39,6 +40,8 @@ static struct {
   mbedtls_ssl_config settings;
 } g_tls;
 
+static pthread_mutex_t g_tls_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static uint64_t now_ms(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
@@ -46,8 +49,13 @@ static uint64_t now_ms(void) {
          (uint64_t)now.tv_nsec / NS_PER_MS;
 }
 
-static bool is_stop_requested(qx_cli_stop_flag* stop_or_null) {
-  return stop_or_null != NULL && *stop_or_null != 0;
+bool qx_cli_is_stop_asked(qx_cli_stop_flag* stop_or_null) {
+  return stop_or_null != NULL &&
+         __atomic_load_n(stop_or_null, __ATOMIC_SEQ_CST) != 0;
+}
+
+void qx_cli_ask_to_stop(volatile sig_atomic_t* stop) {
+  __atomic_store_n(stop, 1, __ATOMIC_SEQ_CST);
 }
 
 static socket_wait wait_for_socket(int32_t socket_descriptor, int16_t events,
@@ -55,7 +63,7 @@ static socket_wait wait_for_socket(int32_t socket_descriptor, int16_t events,
                                    qx_cli_stop_flag* stop_or_null) {
   uint64_t deadline_ms = now_ms() + timeout_ms;
   for(;;) {
-    if(is_stop_requested(stop_or_null)) return SOCKET_STOPPED;
+    if(qx_cli_is_stop_asked(stop_or_null)) return SOCKET_STOPPED;
     uint64_t now = now_ms();
     if(now >= deadline_ms) return SOCKET_TIMED_OUT;
     uint64_t left_ms = deadline_ms - now;
@@ -204,21 +212,38 @@ static int32_t keep_certificate_fingerprint(qx_cli_connection* connection,
   return 0;
 }
 
+static int32_t set_up_tls(qx_cli_connection* connection,
+                          const qx_cli_address* address, ft_err* error) {
+  pthread_mutex_lock(&g_tls_lock);
+  int32_t result = start_tls_settings(error);
+  if(result == 0) {
+    mbedtls_ssl_init(&connection->tls);
+    connection->is_tls = true;
+    if(mbedtls_ssl_setup(&connection->tls, &g_tls.settings) != 0 ||
+       mbedtls_ssl_set_hostname(&connection->tls, address->host) != 0) {
+      result = ft_fail(error, "TLS: cannot set up the connection");
+    }
+  }
+  pthread_mutex_unlock(&g_tls_lock);
+  return result;
+}
+
+static int handshake_step(qx_cli_connection* connection) {
+  pthread_mutex_lock(&g_tls_lock);
+  int code = mbedtls_ssl_handshake(&connection->tls);
+  pthread_mutex_unlock(&g_tls_lock);
+  return code;
+}
+
 static int32_t shake_hands(qx_cli_connection* connection,
                            const qx_cli_address* address, uint32_t timeout_ms,
                            qx_cli_stop_flag* stop_or_null, ft_err* error) {
-  if(start_tls_settings(error) != 0) return -1;
-  mbedtls_ssl_init(&connection->tls);
-  connection->is_tls = true;
-  if(mbedtls_ssl_setup(&connection->tls, &g_tls.settings) != 0 ||
-     mbedtls_ssl_set_hostname(&connection->tls, address->host) != 0) {
-    return ft_fail(error, "TLS: cannot set up the connection");
-  }
+  if(set_up_tls(connection, address, error) != 0) return -1;
   mbedtls_ssl_set_bio(&connection->tls, connection, send_to_socket,
                       receive_from_socket, NULL);
   uint64_t deadline_ms = now_ms() + timeout_ms;
   for(;;) {
-    int code = mbedtls_ssl_handshake(&connection->tls);
+    int code = handshake_step(connection);
     if(code == 0) break;
     uint64_t now = now_ms();
     if(is_tls_waiting(code) == false || now >= deadline_ms) {
@@ -257,7 +282,9 @@ int32_t qx_cli_connection_open(qx_cli_connection* connection,
 static int32_t write_some(qx_cli_connection* connection, const uint8_t* bytes,
                           size_t length) {
   if(connection->is_tls) {
+    pthread_mutex_lock(&g_tls_lock);
     int written = mbedtls_ssl_write(&connection->tls, bytes, length);
+    pthread_mutex_unlock(&g_tls_lock);
     if(is_tls_waiting(written)) return 0;
     return written;
   }
@@ -294,7 +321,9 @@ static read_try read_what_is_there(qx_cli_connection* connection,
                                    uint8_t* buffer, size_t capacity,
                                    size_t* read_bytes) {
   if(connection->is_tls) {
+    pthread_mutex_lock(&g_tls_lock);
     int got = mbedtls_ssl_read(&connection->tls, buffer, capacity);
+    pthread_mutex_unlock(&g_tls_lock);
     if(got > 0) {
       *read_bytes = (size_t)got;
       return READ_TRY_GOT_BYTES;
@@ -363,8 +392,10 @@ qx_cli_read_result qx_cli_connection_read(qx_cli_connection* connection,
 void qx_cli_connection_close(qx_cli_connection* connection) {
   if(connection->is_open == false) return;
   if(connection->is_tls) {
+    pthread_mutex_lock(&g_tls_lock);
     mbedtls_ssl_close_notify(&connection->tls);
     mbedtls_ssl_free(&connection->tls);
+    pthread_mutex_unlock(&g_tls_lock);
   }
   close(connection->socket_descriptor);
   connection->socket_descriptor = NO_SOCKET;

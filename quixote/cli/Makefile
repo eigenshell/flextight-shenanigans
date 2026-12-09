@@ -10,20 +10,28 @@ include ../../mk/archive.mk
 
 all: qx prefix
 
-PARSER_UNITS = qx_cli_http qx_cli_sse qx_cli_address qx_cli_trust
-NETWORK_UNITS = qx_cli_connection qx_cli_client qx_cli_session
-CLI_UNITS = $(PARSER_UNITS) $(NETWORK_UNITS)
-ENGINE_UNITS_READING_JSON = qx_json qx_text
+PARSER_UNITS = qx_cli_http qx_cli_sse qx_cli_address qx_cli_trust \
+	qx_cli_record
+FRAME_UNITS_ON_TLS_HASHES = qx_cli_websocket
+NETWORK_UNITS = qx_cli_connection qx_cli_client qx_cli_session qx_cli_data \
+	qx_cli_keeper qx_cli_command
+SCAN_UNITS = qx_cli_spool qx_cli_preview qx_cli_library qx_cli_scan
+CLI_UNITS = $(PARSER_UNITS) $(FRAME_UNITS_ON_TLS_HASHES) $(NETWORK_UNITS) \
+	$(SCAN_UNITS)
+include $(ENGINE)/qx_units.mk
+ENGINE_UNITS = ftweb $(QX_UNITS)
 BUILD = build
 CLI_OBJ = $(addprefix $(BUILD)/,$(CLI_UNITS:=.o))
 PARSER_OBJ = $(addprefix $(BUILD)/,$(PARSER_UNITS:=.o))
-ENGINE_OBJ = $(addprefix $(BUILD)/engine/,$(ENGINE_UNITS_READING_JSON:=.o))
+ENGINE_OBJ = $(addprefix $(BUILD)/engine/,$(ENGINE_UNITS:=.o))
 INC = $(LIBFT_INC) -I$(ENGINE) -I.
+THREADS = -pthread
 WRITE_HEADER_DEPENDENCY_FILES = -MMD -MP
 
 $(BUILD)/%.o: %.c | mbedtls-3.6
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) $(INC) \
+	$(CC) $(CFLAGS) $(THREADS) $(TLS_CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) \
+	    $(INC) \
 	    -c -o $@ $<
 
 $(BUILD)/engine/%.o: $(ENGINE)/%.c
@@ -32,17 +40,26 @@ $(BUILD)/engine/%.o: $(ENGINE)/%.c
 
 qx: $(BUILD)/qx.o $(CLI_OBJ) $(ENGINE_OBJ) $(LIBFT)/libft.a \
 		$(MBEDTLS_ARCHIVES)
-	$(CC) $(CFLAGS) -o $@ $(BUILD)/qx.o $(CLI_OBJ) $(ENGINE_OBJ) \
+	$(CC) $(CFLAGS) $(THREADS) -o $@ $(BUILD)/qx.o $(CLI_OBJ) $(ENGINE_OBJ) \
 	    $(LIBFT)/libft.a $(TLS_LIBS) -lm
 
 prefix: $(CLI_OBJ)
 	@sh $(LIBFT)/test/prefix.sh 'qx_cli_|QX_CLI_' $(CLI_OBJ)
 
-TESTS = test/test_qx_cli_http test/test_qx_cli_sse test/test_qx_cli_trust
-$(TESTS): test/%: test/%.c $(PARSER_UNITS:=.c) $(PARSER_UNITS:=.h) \
+PARSER_TESTS = test/test_qx_cli_http test/test_qx_cli_sse \
+	test/test_qx_cli_trust test/test_qx_cli_record
+FRAME_TESTS = test/test_qx_cli_websocket
+TESTS = $(PARSER_TESTS) $(FRAME_TESTS)
+$(PARSER_TESTS): test/%: test/%.c $(PARSER_UNITS:=.c) $(PARSER_UNITS:=.h) \
 		$(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(INC) -I$(LIBFT) -o $@ $< $(PARSER_UNITS:=.c) \
 	    $(LIBFT)/libft.a -lm
+
+$(FRAME_TESTS): test/%: test/%.c $(FRAME_UNITS_ON_TLS_HASHES:=.c) \
+		$(FRAME_UNITS_ON_TLS_HASHES:=.h) $(LIBFT)/libft.a \
+		$(MBEDTLS_ARCHIVES) | mbedtls-3.6
+	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I$(LIBFT) -o $@ $< \
+	    $(FRAME_UNITS_ON_TLS_HASHES:=.c) $(LIBFT)/libft.a $(TLS_LIBS) -lm
 
 test: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done

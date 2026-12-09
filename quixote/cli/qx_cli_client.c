@@ -120,12 +120,23 @@ static int32_t open_trusted_connection(qx_cli_client* client, ft_err* error) {
   return 0;
 }
 
+typedef struct request_body {
+  const char* bytes_or_null;
+  size_t length;
+} request_body;
+
+static const request_body NO_BODY = {NULL, 0};
+
 static int32_t send_request(qx_cli_client* client, const char* method,
                             const char* path, const char* token_or_empty,
-                            ft_err* error) {
+                            const request_body* body, ft_err* error) {
   char request_text[REQUEST_BYTES_MAX];
-  qx_cli_http_request request = {
-    method, path, client->address.authority, token_or_empty, NULL, 0};
+  qx_cli_http_request request = {method,
+                                 path,
+                                 client->address.authority,
+                                 token_or_empty,
+                                 body->bytes_or_null,
+                                 body->length};
   int32_t length =
     qx_cli_http_format_request(&request, request_text, sizeof request_text);
   if(length < 0) return ft_fail(error, "%s %s: request too long", method, path);
@@ -179,8 +190,9 @@ static exchange_try read_reply(qx_cli_client* client,
 
 static exchange_try exchange_once(qx_cli_client* client, const char* method,
                                   const char* path, const char* token_or_empty,
-                                  qx_cli_reply* reply, ft_err* error) {
-  if(send_request(client, method, path, token_or_empty, error) != 0) {
+                                  const request_body* sent, qx_cli_reply* reply,
+                                  ft_err* error) {
+  if(send_request(client, method, path, token_or_empty, sent, error) != 0) {
     return EXCHANGE_TRY_NOTHING_HEARD;
   }
   body_collector body = {NULL, 0, 0};
@@ -210,27 +222,51 @@ static exchange_try exchange_once(qx_cli_client* client, const char* method,
   return result;
 }
 
-qx_cli_exchange qx_cli_client_request(qx_cli_client* client, const char* method,
-                                      const char* path,
-                                      const char* token_or_empty,
-                                      qx_cli_reply* reply, ft_err* error) {
+static qx_cli_exchange exchange_with_body(qx_cli_client* client,
+                                          const char* method, const char* path,
+                                          const char* token_or_empty,
+                                          const request_body* sent,
+                                          qx_cli_reply* reply, ft_err* error) {
   memset(reply, 0, sizeof *reply);
   for(int32_t attempt = 0; attempt < ATTEMPTS_A_STALE_KEPT_CONNECTION_MAY_COST;
       attempt++) {
     bool is_kept_connection = client->connection.is_open;
     if(open_trusted_connection(client, error) != 0) {
-      return client->stop_or_null != NULL && *client->stop_or_null != 0
-               ? QX_CLI_STOPPED
-               : QX_CLI_UNREACHABLE;
+      return qx_cli_is_stop_asked(client->stop_or_null) ? QX_CLI_STOPPED
+                                                        : QX_CLI_UNREACHABLE;
     }
     exchange_try result =
-      exchange_once(client, method, path, token_or_empty, reply, error);
+      exchange_once(client, method, path, token_or_empty, sent, reply, error);
     if(result == EXCHANGE_TRY_WHOLE) return QX_CLI_EXCHANGED;
     qx_cli_connection_close(&client->connection);
     if(result == EXCHANGE_TRY_STOPPED) return QX_CLI_STOPPED;
     if(result == EXCHANGE_TRY_BROKEN || is_kept_connection == false) break;
   }
   return QX_CLI_UNREACHABLE;
+}
+
+qx_cli_exchange qx_cli_client_request(qx_cli_client* client, const char* method,
+                                      const char* path,
+                                      const char* token_or_empty,
+                                      qx_cli_reply* reply, ft_err* error) {
+  return exchange_with_body(client, method, path, token_or_empty, &NO_BODY,
+                            reply, error);
+}
+
+qx_cli_exchange qx_cli_client_send(qx_cli_client* client, const char* method,
+                                   const char* path, const char* token_or_empty,
+                                   const char* json_body, qx_cli_reply* reply,
+                                   ft_err* error) {
+  request_body sent = {json_body, strlen(json_body)};
+  return exchange_with_body(client, method, path, token_or_empty, &sent, reply,
+                            error);
+}
+
+qx_cli_exchange qx_cli_client_open(qx_cli_client* client, ft_err* error) {
+  qx_cli_connection_close(&client->connection);
+  if(open_trusted_connection(client, error) == 0) return QX_CLI_EXCHANGED;
+  return qx_cli_is_stop_asked(client->stop_or_null) ? QX_CLI_STOPPED
+                                                    : QX_CLI_UNREACHABLE;
 }
 
 typedef struct stream_relay {
@@ -262,7 +298,7 @@ qx_cli_exchange qx_cli_client_stream(qx_cli_client* client, const char* path,
                                      void* body_context, ft_err* error) {
   qx_cli_connection_close(&client->connection);
   if(open_trusted_connection(client, error) != 0) return QX_CLI_UNREACHABLE;
-  if(send_request(client, "GET", path, "", error) != 0) {
+  if(send_request(client, "GET", path, "", &NO_BODY, error) != 0) {
     qx_cli_connection_close(&client->connection);
     return QX_CLI_UNREACHABLE;
   }

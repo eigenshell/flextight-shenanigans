@@ -3,8 +3,9 @@
 `qx` drives the scan server through the same HTTP API the page uses
 (`sancho/posix/README.md`, "API"), so a script can do what the page does.
 It never reaches the scanner any other way: no scan server code, no SCSI
-(`quixote/sancho-only-over-http.sh` checks it). Phase 1 of issue #161:
-status, watch and stop; scanning comes later.
+(`quixote/sancho-only-over-http.sh` checks it). Issue #161, phases 1
+to 3: status, watch, stop, a library and a scan's preview; scanning
+frames comes later.
 
 ```
 make -C quixote/cli            # ./qx (needs mbedTLS 3.6, as ftwebd does)
@@ -12,6 +13,8 @@ qx --sancho https://scanner.local:8080 status
 qx watch                       # address from SANCHO_URL
 qx --take-over stop 7          # stop task 7, taking control from a page
 qx stop --queued --json        # drop the queued tasks, a JSON line out
+qx library init ~/Film         # a library the page opens too
+QX_LIBRARY=~/Film qx scan --preview-only --emulsion generic-neg --ppi 3200
 ```
 
 | command | API | |
@@ -20,11 +23,27 @@ qx stop --queued --json        # drop the queued tasks, a JSON line out
 | `watch` | `GET /api/tasks/events` | the queue, session and line events as they come, until Ctrl-C; a viewer, no session |
 | `stop [ID]` | `POST /api/session`, `DELETE /api/tasks/ID`, `DELETE /api/session` | task ID, or every running or waiting task |
 | `stop --queued` | `DELETE /api/tasks?state=queued` | the queued tasks |
+| `library init DIR` | none | `library.json` and `scans/`, as the page makes them |
+| `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<id>/scan.json` |
 
-`stop` holds a session for as long as it runs: it claims control (409:
-another page or client is in control, exit 3, unless `--take-over`, which
-ends that one's job as the page's Take over does), and releases it at the
-end, on Ctrl-C and on SIGTERM too; while a stopped task winds down it asks
+`scan` checks `--holder` (`auto` by default), `--emulsion` and `--ppi`
+against the engine's lists, claims control, keeps the session alive on
+the controller event stream, refuses a busy scanner, names the scan and
+writes `scan.json` as the page does, posts the preview, then streams it.
+A reader thread takes the data socket's records, appends each to a spool
+file (`$XDG_CACHE_HOME/qx/spool/<scan>/<name>@<boot>.<task>.rec`, else
+`~/.cache`) and acks it once written; the engine reads the spool behind
+it, so a slow engine never makes the scan server wait. The preview's
+frames go to stdout (`frame` events with `--json`), what was detected
+and the holder into `scan.json`. The spool is deleted at the end unless `--keep-spool`.
+Ctrl-C deletes the task and releases control. A preview-only scan has no
+`job`, frames or `raw/strip.dng` yet: the page's rules for those live in
+its JavaScript.
+
+`stop` and `scan` hold a session for as long as they run: each claims
+control (409: another page or client is in control, exit 3, unless
+`--take-over`, which ends that one's job as the page's Take over does),
+and releases it at the end, on Ctrl-C and on SIGTERM too; while a stopped task winds down it asks
 again (each request keeps the session alive) for up to 10 s.
 
 `--json` writes one event per line on stdout (`{"event":"queue","id":12,
@@ -49,5 +68,10 @@ it is meant (ftwebd_simulated, tests).
 `qx_cli_sse` (the event stream) read bytes as they come, in any split;
 `qx_cli_address`, `qx_cli_trust`, `qx_cli_connection` (TCP and mbedTLS),
 `qx_cli_client` (requests over one kept connection), `qx_cli_session`.
-JSON is the engine's reader (`qx_json`). `make test` runs the readers'
-tests; `tests/test_cli.py` runs `qx` against ftwebd_simulated.
+`qx_cli_websocket` (RFC 6455 frames, handshake) and `qx_cli_record`
+(the data socket's records) read in any split too; `qx_cli_data` is the
+reader thread, `qx_cli_spool` the hand-off, `qx_cli_preview` feeds the
+engine (`ftweb.c` and the `qx_*` modules, linked natively, CPU only),
+`qx_cli_library` and `qx_cli_scan` do the rest. `make test` runs the
+readers' tests under whatever `CFLAGS` gives (CI: the sanitizers);
+`tests/test_cli.py` runs `qx` against ftwebd_simulated.

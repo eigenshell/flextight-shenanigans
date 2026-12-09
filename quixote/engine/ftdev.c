@@ -95,6 +95,7 @@ typedef struct {
   int lines_per_call_or_0_for_random;
   int is_slide;
   int round_trip_sqrt1_first;
+  int raw_holds_sqrt1_codes;
   const char* strip_print_path_or_null;
   int strip_print_px_along;
   const char* strip_rgba_path_or_null;
@@ -138,6 +139,36 @@ static int round_trip_sqrt1_as_sancho_sends_and_page_widens(
     raw[2 * i + 1] = (unsigned char)(v >> 8);
   }
   free(codes);
+  return 0;
+}
+
+static int widen_sqrt1_codes_as_the_page_does(ftw* w, scan_files* files) {
+  uint16_t table[FT_COMPANDING_CODES], offsets[FT_COMPANDING_RGB_CHANNELS];
+  const unsigned char* o;
+  unsigned char* wide;
+  int c;
+  if(ftw_decode_table(w, FT_COMPANDING_HEADER_ENCODING_SQRT1) ||
+     ftw_out_len(w) != sizeof table)
+    return report_engine_error(w);
+  o = ftw_out(w);
+  for(c = 0; c < FT_COMPANDING_CODES; c++)
+    table[c] = (uint16_t)(o[2 * c] | o[2 * c + 1] << 8);
+  if(ftw_dark_offsets(w, files->cal, files->cal_bytes, ftw_preview_px() * 3) ||
+     ftw_out_len(w) != FT_COMPANDING_RGB_CHANNELS * 2)
+    return report_engine_error(w);
+  o = ftw_out(w);
+  for(c = 0; c < FT_COMPANDING_RGB_CHANNELS; c++)
+    offsets[c] = (uint16_t)(o[2 * c] | o[2 * c + 1] << 8);
+  wide = malloc(files->raw_bytes * 2 + 1);
+  if(!wide) {
+    fprintf(stderr, "ftdev: out of memory\n");
+    return 1;
+  }
+  ft_decode_companded(files->raw, (uint32_t)files->raw_bytes, table, offsets,
+                      wide);
+  free(files->raw);
+  files->raw = wide;
+  files->raw_bytes *= 2;
   return 0;
 }
 
@@ -215,6 +246,8 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
   }
   if(o->strip_print_path_or_null &&
      load_strip_print_into_engine(w, o->strip_print_path_or_null))
+    goto out;
+  if(o->raw_holds_sqrt1_codes && widen_sqrt1_codes_as_the_page_does(w, &files))
     goto out;
   if(o->round_trip_sqrt1_first &&
      round_trip_sqrt1_as_sancho_sends_and_page_widens(
@@ -902,7 +935,7 @@ done:
 static void usage(void) {
   fprintf(stderr,
           "usage: ftdev --stream <base> [--chunk N] [--slide] [--sqrt1]"
-          " [--print strip.print --strip-print N out.rgba]"
+          " [--codes] [--print strip.print --strip-print N out.rgba]"
           " [--proxy out.dng]\n"
           "       ftdev --quick <base> --print strip.print [--chunk N]"
           " [--thumb N] [--proxy strip.dng] -o outdir window.raw...\n"
@@ -1123,7 +1156,7 @@ int main(int argc, char** argv) {
   const char *strip_out = NULL, *proxy = NULL, *job = NULL;
   int chunk = 0, slide = 0, thumb = 0;
   int dng = 0, dng_frame_only = -1, is_render = 0, is_sha256 = 0;
-  int is_sqrt1 = 0, strip_px = 0;
+  int is_sqrt1 = 0, is_codes = 0, strip_px = 0;
   const char* wins[64];
   int nw = 0, i, rc = 1;
   ftw* w;
@@ -1159,6 +1192,8 @@ int main(int argc, char** argv) {
       strip_out = argv[++i];
     } else if(strcmp(argv[i], "--sqrt1") == 0) {
       is_sqrt1 = 1;
+    } else if(strcmp(argv[i], "--codes") == 0) {
+      is_codes = 1;
     } else if(strcmp(argv[i], "--dng") == 0)
       dng = 1;
     else if(strcmp(argv[i], "--render") == 0)
@@ -1186,6 +1221,7 @@ int main(int argc, char** argv) {
     o.lines_per_call_or_0_for_random = chunk;
     o.is_slide = slide;
     o.round_trip_sqrt1_first = is_sqrt1;
+    o.raw_holds_sqrt1_codes = is_codes;
     o.strip_print_path_or_null = print;
     o.strip_print_px_along = strip_px;
     o.strip_rgba_path_or_null = strip_out;
