@@ -27,12 +27,6 @@ void qx_stream_free(qx_stream* stream) {
   stream->raw_lines_in = 0;
 }
 
-static int32_t free_and_fail(qx_stream* stream, ft_err* error_or_null,
-                             const char* message) {
-  qx_stream_free(stream);
-  return ft_fail(error_or_null, "%s", message);
-}
-
 int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
                         size_t calibration_bytes, const char* faulty_text,
                         size_t faulty_text_length, const char* meta,
@@ -57,8 +51,10 @@ int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
                                        RGB_SAMPLES_PER_PIXEL *
                                        FLAT_LINES_KEPT_FOR_THE_REALIGN *
                                        sizeof *stream->last_two_flat_lines);
-  if(stream->last_two_flat_lines == NULL)
-    return free_and_fail(stream, error_or_null, "out of memory");
+  if(stream->last_two_flat_lines == NULL) {
+    qx_stream_free(stream);
+    return ft_fail(error_or_null, "out of memory");
+  }
   calibration_lines =
     calibration_bytes / ((size_t)pixels * RAW_BYTES_PER_PIXEL);
   if(qx_flat_begin(flat, calibration, calibration_lines, faulty_text,
@@ -77,7 +73,6 @@ int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
   stream->pixels_per_line = (int32_t)pixels;
   stream->state = QX_STREAM_OPEN;
   stream->has_grid_frame = false;
-  stream->detector_frames_taken = 0;
   return 0;
 }
 

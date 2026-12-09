@@ -10,7 +10,7 @@
 #define DNG_SAMPLE_FULL_SCALE 65535.0f
 #define RGB_CHANNELS 3
 
-void qx_box_average_init(qx_box_average* boxes) {
+static void init_boxes(qx_box_average* boxes) {
   memset(boxes, 0, sizeof *boxes);
   ft_init_image(&boxes->image);
 }
@@ -28,14 +28,14 @@ void qx_box_average_free(qx_box_average* boxes) {
   qx_box_average_reset(boxes);
   free(boxes->box_column_of);
   free(boxes->dng_columns_per_box);
-  qx_box_average_init(boxes);
+  init_boxes(boxes);
 }
 
 int32_t qx_box_average_begin(qx_box_average* boxes, int64_t dng_rows,
                              int32_t dng_columns, int32_t box_columns,
                              int32_t box_rows, ft_err* error_or_null) {
   int32_t x;
-  qx_box_average_init(boxes);
+  init_boxes(boxes);
   boxes->dng_rows = dng_rows;
   boxes->dng_columns = dng_columns;
   boxes->box_columns = box_columns;

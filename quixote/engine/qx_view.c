@@ -62,12 +62,6 @@ static qx_view_map make_turned_scaled_map(double turn_degrees, double scale,
   return map;
 }
 
-void qx_view_map_point(const qx_view_map* map, double x, double y,
-                       double* mapped_x, double* mapped_y) {
-  *mapped_x = map->x_at_origin + (map->x_per_x * x + map->x_per_y * y);
-  *mapped_y = map->y_at_origin + (map->y_per_x * x + map->y_per_y * y);
-}
-
 qx_view qx_view_make(const qx_view_input* input) {
   qx_view view;
   double frame_long =

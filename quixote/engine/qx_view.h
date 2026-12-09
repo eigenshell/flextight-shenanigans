@@ -35,9 +35,6 @@ typedef struct qx_view {
 
 qx_view qx_view_make(const qx_view_input* input);
 
-void qx_view_map_point(const qx_view_map* map, double x, double y,
-                       double* mapped_x, double* mapped_y);
-
 enum { QX_VIEW_INPUTS = 13, QX_VIEW_NUMBERS = 32 };
 
 int qx_view_input_read(const double* numbers, size_t count,

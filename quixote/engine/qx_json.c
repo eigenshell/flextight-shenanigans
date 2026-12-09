@@ -10,6 +10,7 @@
 #define MAX_NESTED_ARRAYS_AND_OBJECTS 256
 #define MAX_NUMBER_TEXT_BYTES 400
 #define DOUBLE_ROUND_TRIP_DIGITS 17
+#define JS_PLAIN_MOST_INTEGER_DIGITS 21
 
 typedef struct reader {
   const char* text;
@@ -112,19 +113,24 @@ bool qx_json_is_object(const qx_json* value) {
 }
 
 static qx_json* find_member(const qx_json* object, const char* key,
-                            size_t key_length) {
-  if(qx_json_is_object(object) == false) return NULL;
+                            size_t key_length, qx_json** previous_out) {
+  qx_json* previous = NULL;
   for(qx_json* member = object->first; member != NULL; member = member->next) {
     if(member->key_length == key_length &&
        memcmp(member->key, key, key_length) == 0) {
+      *previous_out = previous;
       return member;
     }
+    previous = member;
   }
   return NULL;
 }
 
 qx_json* qx_json_get(const qx_json* object, const char* key) {
-  return find_member(object, key, strlen(key));
+  size_t key_length = strlen(key);
+  if(qx_json_is_object(object) == false) return NULL;
+  qx_json* previous = NULL;
+  return find_member(object, key, key_length, &previous);
 }
 
 bool qx_json_is_index_key(const qx_json* member, double* index) {
@@ -160,6 +166,80 @@ void qx_json_write_js_whole(double whole_number, ft_text_buffer* buffer) {
   }
 }
 
+void qx_json_write_js_number(double number, ft_text_buffer* buffer) {
+  if(isnan(number)) {
+    ft_append_text(buffer, "NaN");
+    return;
+  }
+  if(isinf(number)) {
+    ft_append_text(buffer, number < 0 ? "-Infinity" : "Infinity");
+    return;
+  }
+  if(number == 0) {
+    ft_append_text(buffer, "0");
+    return;
+  }
+  if(number < 0) {
+    ft_append_text(buffer, "-");
+    number = -number;
+  }
+  char shortest_scientific[32];
+  for(int32_t precision = 0; precision < DOUBLE_ROUND_TRIP_DIGITS;
+      precision++) {
+    ft_text_buffer attempt = {shortest_scientific, sizeof shortest_scientific,
+                              0};
+    ft_append_format(&attempt, "%.*e", (int)precision, number);
+    if(strtod(shortest_scientific, NULL) == number) break;
+  }
+  char digits[DOUBLE_ROUND_TRIP_DIGITS + 1];
+  int32_t count = 0;
+  const char* at = shortest_scientific;
+  for(; *at != 'e'; at++) {
+    if(*at != '.') digits[count++] = *at;
+  }
+  digits[count] = 0;
+  int32_t digits_before_point = (int32_t)strtol(at + 1, NULL, 10) + 1;
+  if(count <= digits_before_point &&
+     digits_before_point <= JS_PLAIN_MOST_INTEGER_DIGITS) {
+    ft_append_text(buffer, digits);
+    for(int32_t i = count; i < digits_before_point; i++)
+      ft_append_text(buffer, "0");
+  } else if(0 < digits_before_point &&
+            digits_before_point <= JS_PLAIN_MOST_INTEGER_DIGITS) {
+    ft_append_format(buffer, "%.*s.%s", (int)digits_before_point, digits,
+                     digits + digits_before_point);
+  } else if(digits_before_point > -6 && digits_before_point <= 0) {
+    ft_append_text(buffer, "0.");
+    for(int32_t i = digits_before_point; i < 0; i++)
+      ft_append_text(buffer, "0");
+    ft_append_text(buffer, digits);
+  } else {
+    ft_append_format(buffer, "%c", digits[0]);
+    if(count > 1) ft_append_format(buffer, ".%s", digits + 1);
+    ft_append_format(buffer, "e%c%d", digits_before_point - 1 >= 0 ? '+' : '-',
+                     (int)abs(digits_before_point - 1));
+  }
+}
+
+bool qx_json_is_js_truthy(const qx_json* value_or_null_for_undefined) {
+  const qx_json* value = value_or_null_for_undefined;
+  if(value == NULL) return false;
+  switch(value->type) {
+    case QX_JSON_NULL:
+      return false;
+    case QX_JSON_BOOL:
+      return value->is_true;
+    case QX_JSON_NUMBER:
+      return value->number != 0 && isnan(value->number) == false;
+    case QX_JSON_STRING:
+      return value->string_length > 0;
+    case QX_JSON_ARRAY:
+    case QX_JSON_OBJECT:
+      return true;
+  }
+  return false;
+}
+
 bool qx_json_string_is(const qx_json* value, const char* text) {
   if(value == NULL || value->type != QX_JSON_STRING) return false;
   size_t length = strlen(text);
@@ -170,27 +250,22 @@ bool qx_json_string_is(const qx_json* value, const char* text) {
 static int assign_member(qx_json* object, char* owned_key, size_t key_length,
                          qx_json* value) {
   qx_json* previous = NULL;
-  for(qx_json* member = object->first; member != NULL; member = member->next) {
-    if(member->key_length == key_length &&
-       memcmp(member->key, owned_key, key_length) == 0) {
-      value->key = owned_key;
-      value->key_length = key_length;
-      value->next = member->next;
-      if(previous == NULL) {
-        object->first = value;
-      } else {
-        previous->next = value;
-      }
-      if(object->last == member) object->last = value;
-      member->next = NULL;
-      qx_json_free(member);
-      return 0;
-    }
-    previous = member;
-  }
+  qx_json* member = find_member(object, owned_key, key_length, &previous);
   value->key = owned_key;
   value->key_length = key_length;
-  append_member_without_key_check(object, value);
+  if(member == NULL) {
+    append_member_without_key_check(object, value);
+    return 0;
+  }
+  value->next = member->next;
+  if(previous == NULL) {
+    object->first = value;
+  } else {
+    previous->next = value;
+  }
+  if(object->last == member) object->last = value;
+  member->next = NULL;
+  qx_json_free(member);
   return 0;
 }
 
@@ -209,24 +284,18 @@ int qx_json_set(qx_json* object, const char* key, qx_json* owned_value) {
 
 void qx_json_remove(qx_json* object, const char* key) {
   if(qx_json_is_object(object) == false) return;
-  size_t key_length = strlen(key);
   qx_json* previous = NULL;
-  for(qx_json* member = object->first; member != NULL; member = member->next) {
-    if(member->key_length == key_length &&
-       memcmp(member->key, key, key_length) == 0) {
-      if(previous == NULL) {
-        object->first = member->next;
-      } else {
-        previous->next = member->next;
-      }
-      if(object->last == member) object->last = previous;
-      object->count--;
-      member->next = NULL;
-      qx_json_free(member);
-      return;
-    }
-    previous = member;
+  qx_json* member = find_member(object, key, strlen(key), &previous);
+  if(member == NULL) return;
+  if(previous == NULL) {
+    object->first = member->next;
+  } else {
+    previous->next = member->next;
   }
+  if(object->last == member) object->last = previous;
+  object->count--;
+  member->next = NULL;
+  qx_json_free(member);
 }
 
 int qx_json_rename_in_place(qx_json* object, const char* old_key,
@@ -285,6 +354,12 @@ static bool step_over_word(reader* r, const char* word) {
   return true;
 }
 
+static bool step_over_byte(reader* r, char byte) {
+  if(r->next_byte >= r->length || r->text[r->next_byte] != byte) return false;
+  r->next_byte++;
+  return true;
+}
+
 static bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
 static bool is_control_character(unsigned char c) { return c < 0x20; }
@@ -298,22 +373,13 @@ static bool step_over_digits(reader* r) {
 
 static qx_json* read_number(reader* r) {
   size_t start = r->next_byte;
-  if(r->text[r->next_byte] == '-') r->next_byte++;
-  if(r->next_byte < r->length && r->text[r->next_byte] == '0') {
-    r->next_byte++;
-  } else if(step_over_digits(r) == false) {
+  step_over_byte(r, '-');
+  if(step_over_byte(r, '0') == false && step_over_digits(r) == false)
     return fail_at_next_byte(r);
-  }
-  if(r->next_byte < r->length && r->text[r->next_byte] == '.') {
-    r->next_byte++;
-    if(step_over_digits(r) == false) return fail_at_next_byte(r);
-  }
-  if(r->next_byte < r->length &&
-     (r->text[r->next_byte] == 'e' || r->text[r->next_byte] == 'E')) {
-    r->next_byte++;
-    if(r->next_byte < r->length &&
-       (r->text[r->next_byte] == '+' || r->text[r->next_byte] == '-'))
-      r->next_byte++;
+  if(step_over_byte(r, '.') && step_over_digits(r) == false)
+    return fail_at_next_byte(r);
+  if(step_over_byte(r, 'e') || step_over_byte(r, 'E')) {
+    if(step_over_byte(r, '+') == false) step_over_byte(r, '-');
     if(step_over_digits(r) == false) return fail_at_next_byte(r);
   }
   size_t length = r->next_byte - start;
@@ -476,23 +542,14 @@ static qx_json* read_array(reader* r) {
   qx_json* array = new_value(QX_JSON_ARRAY);
   if(array == NULL) return fail_memory(r);
   skip_white_space(r);
-  if(r->next_byte < r->length && r->text[r->next_byte] == ']') {
-    r->next_byte++;
-    return array;
-  }
+  if(step_over_byte(r, ']')) return array;
   while(true) {
     qx_json* member = read_value(r);
     if(member == NULL) break;
     append_member_without_key_check(array, member);
     skip_white_space(r);
-    if(r->next_byte < r->length && r->text[r->next_byte] == ',') {
-      r->next_byte++;
-      continue;
-    }
-    if(r->next_byte < r->length && r->text[r->next_byte] == ']') {
-      r->next_byte++;
-      return array;
-    }
+    if(step_over_byte(r, ',')) continue;
+    if(step_over_byte(r, ']')) return array;
     fail_at_next_byte(r);
     break;
   }
@@ -504,27 +561,22 @@ static qx_json* read_object(reader* r) {
   qx_json* object = new_value(QX_JSON_OBJECT);
   if(object == NULL) return fail_memory(r);
   skip_white_space(r);
-  if(r->next_byte < r->length && r->text[r->next_byte] == '}') {
-    r->next_byte++;
-    return object;
-  }
+  if(step_over_byte(r, '}')) return object;
   while(true) {
     skip_white_space(r);
-    if(r->next_byte >= r->length || r->text[r->next_byte] != '"') {
+    if(step_over_byte(r, '"') == false) {
       fail_at_next_byte(r);
       break;
     }
-    r->next_byte++;
     char* key = NULL;
     size_t key_length = 0;
     if(read_string_after_opening_quote(r, &key, &key_length) == false) break;
     skip_white_space(r);
-    if(r->next_byte >= r->length || r->text[r->next_byte] != ':') {
+    if(step_over_byte(r, ':') == false) {
       free(key);
       fail_at_next_byte(r);
       break;
     }
-    r->next_byte++;
     qx_json* member = read_value(r);
     if(member == NULL) {
       free(key);
@@ -532,14 +584,8 @@ static qx_json* read_object(reader* r) {
     }
     assign_member(object, key, key_length, member);
     skip_white_space(r);
-    if(r->next_byte < r->length && r->text[r->next_byte] == ',') {
-      r->next_byte++;
-      continue;
-    }
-    if(r->next_byte < r->length && r->text[r->next_byte] == '}') {
-      r->next_byte++;
-      return object;
-    }
+    if(step_over_byte(r, ',')) continue;
+    if(step_over_byte(r, '}')) return object;
     fail_at_next_byte(r);
     break;
   }
@@ -586,11 +632,7 @@ qx_json* qx_json_parse(const char* text, size_t length, ft_err* error) {
   reader r = {text, length, 0, 0, error != NULL ? error : &ignored};
   r.first_error->message[0] = '\0';
   qx_json* value = read_value(&r);
-  if(value == NULL) {
-    if(r.first_error->message[0] == '\0')
-      ft_fail(r.first_error, "out of memory");
-    return NULL;
-  }
+  if(value == NULL) return fail_memory(&r);
   skip_white_space(&r);
   if(r.next_byte < r.length) {
     qx_json_free(value);
@@ -613,8 +655,8 @@ static uint32_t surrogate_of_utf8_encoding(const char* three_bytes) {
          ((uint32_t)three_bytes[2] & 0x3f);
 }
 
-static void write_escaped_json_string(const char* bytes, size_t length,
-                                      ft_text_buffer* buffer) {
+void qx_json_write_string_bytes(const char* bytes, size_t length,
+                                ft_text_buffer* buffer) {
   ft_append_text(buffer, "\"");
   for(size_t i = 0; i < length; i++) {
     unsigned char c = (unsigned char)bytes[i];
@@ -658,12 +700,7 @@ static void write_escaped_json_string(const char* bytes, size_t length,
 }
 
 void qx_json_write_string(const char* text, ft_text_buffer* buffer) {
-  write_escaped_json_string(text, strlen(text), buffer);
-}
-
-void qx_json_write_string_bytes(const char* bytes, size_t length,
-                                ft_text_buffer* buffer) {
-  write_escaped_json_string(bytes, length, buffer);
+  qx_json_write_string_bytes(text, strlen(text), buffer);
 }
 
 static int32_t write_json(const void* context, ft_text_buffer* buffer,
@@ -694,7 +731,7 @@ void qx_json_write(const qx_json* value, ft_text_buffer* buffer) {
       }
       return;
     case QX_JSON_STRING:
-      write_escaped_json_string(value->string, value->string_length, buffer);
+      qx_json_write_string_bytes(value->string, value->string_length, buffer);
       return;
     case QX_JSON_ARRAY:
       ft_append_text(buffer, "[");
@@ -709,7 +746,7 @@ void qx_json_write(const qx_json* value, ft_text_buffer* buffer) {
       ft_append_text(buffer, "{");
       for(const qx_json* member = value->first; member != NULL;
           member = member->next) {
-        write_escaped_json_string(member->key, member->key_length, buffer);
+        qx_json_write_string_bytes(member->key, member->key_length, buffer);
         ft_append_text(buffer, ":");
         qx_json_write(member, buffer);
         if(member->next != NULL) ft_append_text(buffer, ",");

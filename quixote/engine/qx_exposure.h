@@ -40,9 +40,6 @@ int64_t qx_get_window_ppi(const ft_crop_request* request);
 
 uint32_t qx_get_window_pixels_per_line(const ft_crop_request* request);
 
-ft_line_period_setting qx_get_window_line_period_setting(
-  const ft_crop_request* request);
-
 qx_frame_exposure qx_advise_frame_in_its_window(const qx_strip_view* strip,
                                                 const ft_dmax_table* dmax,
                                                 const ft_lens* lens,

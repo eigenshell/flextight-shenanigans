@@ -49,6 +49,16 @@ int32_t qx_out_append_vprintf(qx_out* out, const char* format,
   return 0;
 }
 
+int32_t qx_out_append_format(qx_out* out, ft_err* error_or_null,
+                             const char* format, ...) {
+  va_list arguments;
+  int32_t status;
+  va_start(arguments, format);
+  status = qx_out_append_vprintf(out, format, arguments, error_or_null);
+  va_end(arguments);
+  return status;
+}
+
 int32_t qx_out_append_json_string(qx_out* out, const char* text,
                                   ft_err* error_or_null) {
   int32_t status = qx_out_append_bytes(out, "\"", 1, error_or_null);

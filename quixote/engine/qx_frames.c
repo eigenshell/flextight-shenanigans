@@ -2,7 +2,6 @@
 #include "qx_frames.h"
 
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,16 +22,6 @@
 #define JOB_TEXT_GRID_PER_MM 1000
 #define PAGE_PLANS_EVERY_FRAME_AT_STRIP_PPI true
 #define SHIFT_KEY_BYTES 80
-
-static int32_t append_printf(qx_out* reply, ft_err* error_or_null,
-                             const char* format, ...) {
-  va_list arguments;
-  int32_t status;
-  va_start(arguments, format);
-  status = qx_out_append_vprintf(reply, format, arguments, error_or_null);
-  va_end(arguments);
-  return status;
-}
 
 static int32_t parse_job(const char* text, size_t length, ft_job* job,
                          ft_err* error_or_null) {
@@ -132,13 +121,9 @@ static void copy_base_in_strip_order(const qx_frames* frames, ft_job* job) {
   sort_frames_into_strip_order(job);
 }
 
-static long preview_x(const char* preview_meta, size_t meta_length) {
-  return qx_meta_whole_number_or_minus1(preview_meta, meta_length, "x");
-}
-
 void qx_frames_preview_axes(const char* preview_meta, size_t meta_length,
                             ft_axes* axes) {
-  long x = preview_x(preview_meta, meta_length);
+  long x = qx_meta_whole_number_or_minus1(preview_meta, meta_length, "x");
   ft_get_preview_axes(ft_find_preview("standard"),
                       x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, axes);
 }
@@ -165,49 +150,41 @@ static double preview_along_to_holder_mm(const ft_axes* axes, double x) {
   return axes->line_0_centre_along_mm + x * axes->mm_per_line;
 }
 
-static bool ranges_overlap(double a0, double a1, double b0, double b1) {
-  double low = a0 > b0 ? a0 : b0;
-  double high = a1 < b1 ? a1 : b1;
-  return high - low > TOUCH_TOLERANCE_MM;
+static double overlap_mm(double a_start, double a_length, double b_start,
+                         double b_length) {
+  double low = a_start > b_start ? a_start : b_start;
+  double high = a_start + a_length < b_start + b_length ? a_start + a_length
+                                                        : b_start + b_length;
+  return high - low;
+}
+
+static double along_overlap_mm(const ft_job_frame* a, const ft_job_frame* b) {
+  return overlap_mm(a->along_start_mm, a->along_length_mm, b->along_start_mm,
+                    b->along_length_mm);
+}
+
+static double across_overlap_mm(const ft_job_frame* a, const ft_job_frame* b) {
+  return overlap_mm(a->across_start_mm, a->across_width_mm, b->across_start_mm,
+                    b->across_width_mm);
 }
 
 static bool frames_overlap(const ft_job_frame* a, const ft_job_frame* b) {
-  return ranges_overlap(
-           a->along_start_mm, a->along_start_mm + a->along_length_mm,
-           b->along_start_mm, b->along_start_mm + b->along_length_mm) &&
-         ranges_overlap(
-           a->across_start_mm, a->across_start_mm + a->across_width_mm,
-           b->across_start_mm, b->across_start_mm + b->across_width_mm);
+  return along_overlap_mm(a, b) > TOUCH_TOLERANCE_MM &&
+         across_overlap_mm(a, b) > TOUCH_TOLERANCE_MM;
 }
 
 static double overlap_area_mm2(const ft_job_frame* a, const ft_job_frame* b) {
-  double along_low = a->along_start_mm > b->along_start_mm ? a->along_start_mm
-                                                           : b->along_start_mm;
-  double along_high = a->along_start_mm + a->along_length_mm <
-                          b->along_start_mm + b->along_length_mm
-                        ? a->along_start_mm + a->along_length_mm
-                        : b->along_start_mm + b->along_length_mm;
-  double across_low = a->across_start_mm > b->across_start_mm
-                        ? a->across_start_mm
-                        : b->across_start_mm;
-  double across_high = a->across_start_mm + a->across_width_mm <
-                           b->across_start_mm + b->across_width_mm
-                         ? a->across_start_mm + a->across_width_mm
-                         : b->across_start_mm + b->across_width_mm;
-  if(along_high - along_low <= 0 || across_high - across_low <= 0) return 0;
-  return (along_high - along_low) * (across_high - across_low);
+  double along = along_overlap_mm(a, b), across = across_overlap_mm(a, b);
+  return along <= 0 || across <= 0 ? 0 : along * across;
+}
+
+static int compare_doubles_for_qsort(const void* a, const void* b) {
+  double first = *(const double*)a, second = *(const double*)b;
+  return (first > second) - (first < second);
 }
 
 static double median_sorting_in_place(double* values, int32_t count) {
-  for(int32_t i = 1; i < count; i++) {
-    double value = values[i];
-    int32_t k = i;
-    while(k > 0 && values[k - 1] > value) {
-      values[k] = values[k - 1];
-      k--;
-    }
-    values[k] = value;
-  }
+  qsort(values, (size_t)count, sizeof *values, compare_doubles_for_qsort);
   return count % 2 == 1 ? values[count / 2]
                         : 0.5 * (values[count / 2 - 1] + values[count / 2]);
 }
@@ -285,7 +262,11 @@ static void give_nearest_frames_ppi_and_bin(const ft_job* base,
   }
 }
 
-static void begin_edit(qx_frames_edit* edit) { memset(edit, 0, sizeof *edit); }
+static int32_t begin_edit(const qx_frames* frames, qx_frames_edit* edit,
+                          ft_err* error_or_null) {
+  memset(edit, 0, sizeof *edit);
+  return frames->has_base ? 0 : fail_without_a_job(error_or_null);
+}
 
 static void report_number(qx_frames_edit* edit, int32_t number) {
   edit->numbers[edit->number_count++] = number;
@@ -358,9 +339,10 @@ static void replan_with_the_plans_sizes(qx_frames* frames,
     frames->has_plan = false;
 }
 
-static int32_t install_base(qx_frames* frames, const ft_lens* lens,
-                            const ft_job* job, ft_err* error_or_null) {
+static int32_t install_base(qx_frames* frames, const ft_lens* lens, ft_job* job,
+                            uint32_t new_numbers_taken, ft_err* error_or_null) {
   if(ft_validate_job(job, lens, error_or_null)) return -1;
+  job->next_frame_number += new_numbers_taken;
   frames->base = *job;
   replan_with_the_plans_sizes(frames, lens);
   return 0;
@@ -420,8 +402,7 @@ int32_t qx_frames_take_windows(qx_frames* frames, const ft_lens* lens,
                                const char* text, size_t length,
                                qx_frames_edit* edit, ft_err* error_or_null) {
   static ft_job said;
-  begin_edit(edit);
-  if(frames->has_base == false) return fail_without_a_job(error_or_null);
+  if(begin_edit(frames, edit, error_or_null)) return -1;
   if(ft_parse_job(&said, text, length, error_or_null)) return -1;
   for(uint32_t i = 0; i < said.frame_count; i++)
     for(uint32_t k = 0; k < frames->base.frame_count; k++) {
@@ -446,8 +427,7 @@ int32_t qx_frames_move_box(qx_frames* frames, const ft_lens* lens,
   static ft_job job;
   ft_axes axes;
   int32_t slot;
-  begin_edit(edit);
-  if(frames->has_base == false) return fail_without_a_job(error_or_null);
+  if(begin_edit(frames, edit, error_or_null)) return -1;
   if(qx_frames_find_slot_or_minus1(&frames->base, frame) < 0)
     return ft_fail(error_or_null, "frame %d is not in the job", (int)frame);
   qx_frames_preview_axes(preview_meta, meta_length, &axes);
@@ -461,7 +441,7 @@ int32_t qx_frames_move_box(qx_frames* frames, const ft_lens* lens,
   job.frames[slot].across_width_mm = box[3] * axes.mm_per_pixel;
   job.frames[slot].was_scanned = false;
   sort_frames_into_strip_order(&job);
-  if(install_base(frames, lens, &job, error_or_null)) return -1;
+  if(install_base(frames, lens, &job, 0, error_or_null)) return -1;
   ask_recut(edit, frame);
   report_number(edit, frame);
   return 0;
@@ -471,8 +451,7 @@ int32_t qx_frames_set(qx_frames* frames, const ft_lens* lens, const char* text,
                       size_t length, qx_frames_edit* edit,
                       ft_err* error_or_null) {
   static ft_job before, snapshot, job;
-  begin_edit(edit);
-  if(frames->has_base == false) return fail_without_a_job(error_or_null);
+  if(begin_edit(frames, edit, error_or_null)) return -1;
   if(ft_parse_job(&snapshot, text, length, error_or_null)) return -1;
   before = frames->base;
   copy_base_in_strip_order(frames, &job);
@@ -483,7 +462,7 @@ int32_t qx_frames_set(qx_frames* frames, const ft_lens* lens, const char* text,
   if(snapshot.next_frame_number > job.next_frame_number)
     job.next_frame_number = snapshot.next_frame_number;
   sort_frames_into_strip_order(&job);
-  if(install_base(frames, lens, &job, error_or_null)) return -1;
+  if(install_base(frames, lens, &job, 0, error_or_null)) return -1;
   for(uint32_t i = 0; i < job.frame_count; i++) {
     int32_t at =
       qx_frames_find_slot_or_minus1(&before, (int32_t)job.frames[i].number);
@@ -500,6 +479,13 @@ int32_t qx_frames_set(qx_frames* frames, const ft_lens* lens, const char* text,
   return 0;
 }
 
+static void make_user_edited(ft_job_frame* frame) {
+  frame->type = FT_FRAME_USER_EDITED;
+  frame->is_detection_unsure = false;
+  frame->is_included = true;
+  frame->was_scanned = false;
+}
+
 int32_t qx_frames_add(qx_frames* frames, const ft_lens* lens, const double* box,
                       const char* preview_meta, size_t meta_length,
                       qx_frames_edit* edit, ft_err* error_or_null) {
@@ -507,17 +493,13 @@ int32_t qx_frames_add(qx_frames* frames, const ft_lens* lens, const double* box,
   ft_job_frame added;
   ft_axes axes;
   int32_t made;
-  begin_edit(edit);
-  if(frames->has_base == false) return fail_without_a_job(error_or_null);
+  if(begin_edit(frames, edit, error_or_null)) return -1;
   if(frames->base.frame_count >= FT_MAX_FRAMES_PER_STRIP)
     return ft_fail(error_or_null, "no room for another frame (64 at most)");
   qx_frames_preview_axes(preview_meta, meta_length, &axes);
   memset(&added, 0, sizeof added);
   preview_box_to_holder_mm(&axes, box, &added);
-  added.type = FT_FRAME_USER_EDITED;
-  added.is_included = true;
-  added.tilt_degrees = 0;
-  added.is_detection_unsure = false;
+  make_user_edited(&added);
   give_nearest_frames_ppi_and_bin(&frames->base, &added);
   made = (int32_t)frames->base.next_frame_number;
   added.number = (uint32_t)made;
@@ -526,21 +508,11 @@ int32_t qx_frames_add(qx_frames* frames, const ft_lens* lens, const double* box,
   sort_frames_into_strip_order(&job);
   if(check_frame_fits(&job, qx_frames_find_slot_or_minus1(&job, made), -1,
                       error_or_null) ||
-     ft_validate_job(&job, lens, error_or_null))
+     install_base(frames, lens, &job, 1, error_or_null))
     return -1;
-  job.next_frame_number++;
-  frames->base = job;
-  replan_with_the_plans_sizes(frames, lens);
   ask_recut(edit, made);
   report_number(edit, made);
   return 0;
-}
-
-static void make_user_edited(ft_job_frame* frame) {
-  frame->type = FT_FRAME_USER_EDITED;
-  frame->is_detection_unsure = false;
-  frame->is_included = true;
-  frame->was_scanned = false;
 }
 
 int32_t qx_frames_split(qx_frames* frames, const ft_lens* lens, int32_t frame,
@@ -550,8 +522,7 @@ int32_t qx_frames_split(qx_frames* frames, const ft_lens* lens, int32_t frame,
   ft_axes axes;
   double start_mm, at_mm, end_mm;
   int32_t slot, made;
-  begin_edit(edit);
-  if(frames->has_base == false) return fail_without_a_job(error_or_null);
+  if(begin_edit(frames, edit, error_or_null)) return -1;
   slot = qx_frames_find_slot_or_minus1(&frames->base, frame);
   if(slot < 0)
     return ft_fail(error_or_null, "frame %d is not in the job", (int)frame);
@@ -585,11 +556,8 @@ int32_t qx_frames_split(qx_frames* frames, const ft_lens* lens, int32_t frame,
                       error_or_null) ||
      check_frame_fits(&job, qx_frames_find_slot_or_minus1(&job, made), made,
                       error_or_null) ||
-     ft_validate_job(&job, lens, error_or_null))
+     install_base(frames, lens, &job, 1, error_or_null))
     return -1;
-  job.next_frame_number++;
-  frames->base = job;
-  replan_with_the_plans_sizes(frames, lens);
   ask_recut(edit, frame);
   ask_recut(edit, made);
   report_number(edit, frame);
@@ -634,8 +602,7 @@ int32_t qx_frames_merge(qx_frames* frames, const ft_lens* lens, int32_t frame,
   static ft_job job;
   int32_t slot, next, made, retired;
   ft_job_frame unioned;
-  begin_edit(edit);
-  if(frames->has_base == false) return fail_without_a_job(error_or_null);
+  if(begin_edit(frames, edit, error_or_null)) return -1;
   if(qx_frames_find_slot_or_minus1(&frames->base, frame) < 0)
     return ft_fail(error_or_null, "frame %d is not in the job", (int)frame);
   copy_base_in_strip_order(frames, &job);
@@ -646,12 +613,10 @@ int32_t qx_frames_merge(qx_frames* frames, const ft_lens* lens, int32_t frame,
                    "frame %d is the last frame in strip order: nothing to "
                    "merge it with",
                    (int)frame);
-  made = (int32_t)job.frames[slot].number < (int32_t)job.frames[next].number
-           ? (int32_t)job.frames[slot].number
-           : (int32_t)job.frames[next].number;
-  retired = made == (int32_t)job.frames[slot].number
-              ? (int32_t)job.frames[next].number
-              : (int32_t)job.frames[slot].number;
+  int32_t own = (int32_t)job.frames[slot].number;
+  int32_t neighbour = (int32_t)job.frames[next].number;
+  made = own < neighbour ? own : neighbour;
+  retired = own < neighbour ? neighbour : own;
   unioned = union_of(&job.frames[slot], &job.frames[next], made);
   remove_slot(&job, next);
   remove_slot(&job, slot);
@@ -659,7 +624,7 @@ int32_t qx_frames_merge(qx_frames* frames, const ft_lens* lens, int32_t frame,
   sort_frames_into_strip_order(&job);
   if(check_frame_fits(&job, qx_frames_find_slot_or_minus1(&job, made), made,
                       error_or_null) ||
-     install_base(frames, lens, &job, error_or_null))
+     install_base(frames, lens, &job, 0, error_or_null))
     return -1;
   ask_drop(edit, retired);
   ask_recut(edit, made);
@@ -692,9 +657,9 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
   const ft_holder* holder;
   int32_t detected_count = 0, user_count = 0, installed_count = 0;
   int32_t shifts = 0, next_number;
-  begin_edit(edit);
+  int32_t status = begin_edit(frames, edit, error_or_null);
   edit->reports_shift = true;
-  if(frames->has_base == false) return fail_without_a_job(error_or_null);
+  if(status) return -1;
   if(ft_parse_job(&old, old_text, length, error_or_null)) return -1;
   holder = ft_find_holder(frames->base.holder_type);
   if(holder == NULL) return ft_fail(error_or_null, "unknown holder");
@@ -747,18 +712,14 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
     clear_frame_plan_fields(&user[i]);
     report_number(edit, (int32_t)user[i].number);
   }
-  for(int32_t i = 0; i < installed_count;) {
+  int32_t kept_count = 0;
+  for(int32_t i = 0; i < installed_count; i++) {
     bool drop = false;
     for(int32_t k = 0; k < user_count && drop == false; k++)
       drop = frames_overlap(&installed[i], &user[k]);
-    if(drop) {
-      for(int32_t k = i; k + 1 < installed_count; k++)
-        installed[k] = installed[k + 1];
-      installed_count--;
-    } else {
-      i++;
-    }
+    if(drop == false) installed[kept_count++] = installed[i];
   }
+  installed_count = kept_count;
   if(installed_count + user_count > FT_MAX_FRAMES_PER_STRIP)
     return ft_fail(error_or_null, "re-detect: more than 64 frames");
   for(int32_t i = 0; i < user_count; i++)
@@ -773,7 +734,7 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
                         qx_frames_find_slot_or_minus1(&job, edit->numbers[i]),
                         edit->numbers[i], error_or_null))
       return -1;
-  if(install_base(frames, lens, &job, error_or_null)) return -1;
+  if(install_base(frames, lens, &job, 0, error_or_null)) return -1;
   edit->drops_every_preview_not_in_the_job = true;
   for(int32_t i = 0; i < installed_count; i++)
     ask_recut(edit, (int32_t)job.frames[i].number);
@@ -782,22 +743,22 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
 
 static int32_t append_job_text_as_json_string(qx_out* reply, const char* text,
                                               ft_err* error_or_null) {
-  int32_t status = append_printf(reply, error_or_null, "\"");
+  int32_t status = qx_out_append_format(reply, error_or_null, "\"");
   for(; *text && status == 0; text++) {
     switch(*text) {
       case '"':
       case '\\':
-        status = append_printf(reply, error_or_null, "\\%c", *text);
+        status = qx_out_append_format(reply, error_or_null, "\\%c", *text);
         break;
       case '\n':
-        status = append_printf(reply, error_or_null, "\\n");
+        status = qx_out_append_format(reply, error_or_null, "\\n");
         break;
       default:
-        status = append_printf(reply, error_or_null, "%c", *text);
+        status = qx_out_append_format(reply, error_or_null, "%c", *text);
         break;
     }
   }
-  return status ? status : append_printf(reply, error_or_null, "\"");
+  return status ? status : qx_out_append_format(reply, error_or_null, "\"");
 }
 
 static void shift_key_of(const qx_frames_edit* edit,
@@ -824,15 +785,15 @@ int32_t qx_frames_edit_json(const qx_frames* frames, const qx_frames_edit* edit,
   ft_format_job(&frames->base, text, length + 1);
   shift_key_of(edit, shift);
   qx_out_clear(reply);
-  status = append_printf(reply, error_or_null, "{\"n\":[");
+  status = qx_out_append_format(reply, error_or_null, "{\"n\":[");
   for(int32_t i = 0; status == 0 && i < edit->number_count; i++)
-    status = append_printf(reply, error_or_null, "%s%d", i ? "," : "",
-                           (int)edit->numbers[i]);
+    status = qx_out_append_format(reply, error_or_null, "%s%d", i ? "," : "",
+                                  (int)edit->numbers[i]);
   if(status == 0)
-    status = append_printf(reply, error_or_null, "],%s\"text\":", shift);
+    status = qx_out_append_format(reply, error_or_null, "],%s\"text\":", shift);
   if(status == 0)
     status = append_job_text_as_json_string(reply, text, error_or_null);
-  if(status == 0) status = append_printf(reply, error_or_null, "}");
+  if(status == 0) status = qx_out_append_format(reply, error_or_null, "}");
   free(text);
   return status ? -1 : 0;
 }
@@ -866,7 +827,7 @@ int32_t qx_frames_frame_json(const ft_job_frame* frame,
     depth_of_field = ft_estimate_depth_of_field95_steps(
       lens, planned->output_ppi * ft_get_frame_bin(planned),
       ft_get_frame_bin(planned));
-  return append_printf(
+  return qx_out_append_format(
     reply, error_or_null,
     "%s{\"n\":%d,\"type\":\"%s\",\"low\":%s,"
     "\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,"
@@ -910,15 +871,16 @@ int32_t qx_frames_job_json(const qx_frames* frames, const ft_lens* lens,
       scans[scan_count++] = (int32_t)plan->frames[i].scan_or_0;
   }
   qx_out_clear(reply);
-  status = append_printf(reply, error_or_null, "{\"film\":\"%s\",\"holder\":",
+  status =
+    qx_out_append_format(reply, error_or_null, "{\"film\":\"%s\",\"holder\":",
                          job->film == FT_FILM_SLIDE ? "slide" : "neg");
   if(status == 0)
     status = qx_out_append_json_string(reply, job->holder_type, error_or_null);
   if(status == 0)
-    status = append_printf(reply, error_or_null, ",\"windows\":%d,\"frames\":[",
-                           (int)scan_count);
+    status = qx_out_append_format(
+      reply, error_or_null, ",\"windows\":%d,\"frames\":[", (int)scan_count);
   for(uint32_t i = 0; status == 0 && i < job->frame_count; i++)
     status = qx_frames_frame_json(&job->frames[i], plan, &axes, lens, i == 0,
                                   reply, error_or_null);
-  return status ? status : append_printf(reply, error_or_null, "]}");
+  return status ? status : qx_out_append_format(reply, error_or_null, "]}");
 }

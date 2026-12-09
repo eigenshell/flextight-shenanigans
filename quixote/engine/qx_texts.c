@@ -12,7 +12,6 @@
 #define JS_EXPONENT_AND_NO_TO_FIXED_FROM 1e21
 #define FRACTION_DIGITS_OF_SMALLEST_DOUBLE_2_TO_MINUS_1074 1074
 #define JS_PLAIN_MOST_INTEGER_DIGITS 21
-#define DOUBLE_ROUND_TRIP_DIGITS 17
 #define MIDDLE_DOT "\xc2\xb7"
 
 static int32_t write_as_json_string(qx_write_function* write,
@@ -25,65 +24,10 @@ static int32_t write_as_json_string(qx_write_function* write,
   return 0;
 }
 
-static void write_js_string_of_number(double number, ft_text_buffer* buffer) {
-  if(isnan(number)) {
-    ft_append_text(buffer, "NaN");
-    return;
-  }
-  if(isinf(number)) {
-    ft_append_text(buffer, number < 0 ? "-Infinity" : "Infinity");
-    return;
-  }
-  if(number == 0) {
-    ft_append_text(buffer, "0");
-    return;
-  }
-  if(number < 0) {
-    ft_append_text(buffer, "-");
-    number = -number;
-  }
-  char shortest_scientific[32];
-  for(int32_t precision = 0; precision < DOUBLE_ROUND_TRIP_DIGITS;
-      precision++) {
-    ft_text_buffer attempt = {shortest_scientific, sizeof shortest_scientific,
-                              0};
-    ft_append_format(&attempt, "%.*e", (int)precision, number);
-    if(strtod(shortest_scientific, NULL) == number) break;
-  }
-  char digits[DOUBLE_ROUND_TRIP_DIGITS + 1];
-  int32_t count = 0;
-  const char* at = shortest_scientific;
-  for(; *at != 'e'; at++) {
-    if(*at != '.') digits[count++] = *at;
-  }
-  digits[count] = 0;
-  int32_t digits_before_point = (int32_t)strtol(at + 1, NULL, 10) + 1;
-  if(count <= digits_before_point &&
-     digits_before_point <= JS_PLAIN_MOST_INTEGER_DIGITS) {
-    ft_append_text(buffer, digits);
-    for(int32_t i = count; i < digits_before_point; i++)
-      ft_append_text(buffer, "0");
-  } else if(0 < digits_before_point &&
-            digits_before_point <= JS_PLAIN_MOST_INTEGER_DIGITS) {
-    ft_append_format(buffer, "%.*s.%s", (int)digits_before_point, digits,
-                     digits + digits_before_point);
-  } else if(digits_before_point > -6 && digits_before_point <= 0) {
-    ft_append_text(buffer, "0.");
-    for(int32_t i = digits_before_point; i < 0; i++)
-      ft_append_text(buffer, "0");
-    ft_append_text(buffer, digits);
-  } else {
-    ft_append_format(buffer, "%c", digits[0]);
-    if(count > 1) ft_append_format(buffer, ".%s", digits + 1);
-    ft_append_format(buffer, "e%c%d", digits_before_point - 1 >= 0 ? '+' : '-',
-                     (int)abs(digits_before_point - 1));
-  }
-}
-
 static void write_js_to_fixed(double number, int32_t places,
                               ft_text_buffer* buffer) {
   if(isnan(number) || fabs(number) >= JS_EXPONENT_AND_NO_TO_FIXED_FROM) {
-    write_js_string_of_number(number, buffer);
+    qx_json_write_js_number(number, buffer);
     return;
   }
   if(number < 0) {
@@ -133,7 +77,7 @@ static void write_js_value(const qx_json* value, ft_text_buffer* buffer) {
       ft_append_text(buffer, value->is_true ? "true" : "false");
       return;
     case QX_JSON_NUMBER:
-      write_js_string_of_number(value->number, buffer);
+      qx_json_write_js_number(value->number, buffer);
       return;
     case QX_JSON_STRING:
       ft_append_text(buffer, value->string);
@@ -156,24 +100,6 @@ static void write_js_join(const qx_json* list, const char* separator,
   }
 }
 
-static bool is_js_truthy(const qx_json* value) {
-  if(value == NULL) return false;
-  switch(value->type) {
-    case QX_JSON_NULL:
-      return false;
-    case QX_JSON_BOOL:
-      return value->is_true;
-    case QX_JSON_NUMBER:
-      return value->number != 0 && isnan(value->number) == false;
-    case QX_JSON_STRING:
-      return value->string_length > 0;
-    case QX_JSON_ARRAY:
-    case QX_JSON_OBJECT:
-      return true;
-  }
-  return false;
-}
-
 static int32_t write_to_fixed_of_number(const qx_json* number_value,
                                         int32_t places, ft_text_buffer* buffer,
                                         ft_err* error) {
@@ -184,12 +110,17 @@ static int32_t write_to_fixed_of_number(const qx_json* number_value,
   return 0;
 }
 
+static int32_t check_is_list(const qx_json* value, ft_err* error) {
+  if(value == NULL || value->type != QX_JSON_ARRAY) {
+    return ft_fail(error, "a list missing in the engine's result");
+  }
+  return 0;
+}
+
 static int32_t get_element_or_undefined(const qx_json* list, size_t index,
                                         const qx_json** element_or_null,
                                         ft_err* error) {
-  if(list == NULL || list->type != QX_JSON_ARRAY) {
-    return ft_fail(error, "a list missing in the engine's result");
-  }
+  if(check_is_list(list, error) != 0) return -1;
   const qx_json* member = list->first;
   for(size_t i = 0; i < index && member != NULL; i++) member = member->next;
   *element_or_null = member;
@@ -200,6 +131,14 @@ static int32_t parse(const char* text, size_t length_bytes, qx_json** new_value,
                      ft_err* error) {
   *new_value = qx_json_parse(text != NULL ? text : "", length_bytes, error);
   return *new_value != NULL ? 0 : -1;
+}
+
+static int32_t write_new_text_and_free(qx_write_function* write,
+                                       const void* context, qx_json* parsed,
+                                       char** text, ft_err* error) {
+  *text = qx_write_into_new_text(write, context, error);
+  qx_json_free(parsed);
+  return *text != NULL ? 0 : -1;
 }
 
 static const char* const DNG_DESCRIPTION_KEYS_IN_ORDER[] = {
@@ -263,10 +202,7 @@ int32_t qx_texts_dng(const char* words, size_t length, const int32_t* clock,
     return ft_fail(error, "DNG text: the words are no object");
   }
   dng_text dng = {parsed, clock};
-  *text = qx_write_into_new_text(write_dng, &dng, error);
-  int32_t rc = *text != NULL ? 0 : -1;
-  qx_json_free(parsed);
-  return rc;
+  return write_new_text_and_free(write_dng, &dng, parsed, text, error);
 }
 
 int32_t qx_texts_day(const int32_t* clock, size_t count, ft_err* error) {
@@ -326,9 +262,7 @@ static int32_t write_edge(const void* context, ft_text_buffer* buffer,
                           ft_err* error) {
   const edge_marks_context* marks = context;
   const qx_json* blocks = qx_json_get(marks->edge_result, "blocks");
-  if(blocks == NULL || blocks->type != QX_JSON_ARRAY) {
-    return ft_fail(error, "a list missing in the engine's result");
-  }
+  if(check_is_list(blocks, error) != 0) return -1;
   ft_append_text(buffer, "{\"said\":[");
   bool is_first = true;
   for(const qx_json* b = blocks->first; b != NULL; b = b->next) {
@@ -343,7 +277,7 @@ static int32_t write_edge(const void* context, ft_text_buffer* buffer,
   is_first = true;
   for(const qx_json* b = blocks->first; b != NULL; b = b->next) {
     const qx_json* at = qx_json_get(b, "at");
-    if(is_out(b) == false || is_js_truthy(at) == false) continue;
+    if(is_out(b) == false || qx_json_is_js_truthy(at) == false) continue;
     if(is_first == false) ft_append_text(buffer, ",");
     qx_json_write(at, buffer);
     is_first = false;
@@ -357,10 +291,7 @@ int32_t qx_texts_edge(const char* task_name, const char* result, size_t length,
   qx_json* parsed = NULL;
   if(parse(result, length, &parsed, error) != 0) return -1;
   edge_marks_context marks = {task_name != NULL ? task_name : "", parsed};
-  *text = qx_write_into_new_text(write_edge, &marks, error);
-  int32_t rc = *text != NULL ? 0 : -1;
-  qx_json_free(parsed);
-  return rc;
+  return write_new_text_and_free(write_edge, &marks, parsed, text, error);
 }
 
 typedef struct calibration {
@@ -372,7 +303,7 @@ static int32_t write_calibration(const void* context, ft_text_buffer* buffer,
                                  ft_err* error) {
   const calibration* c = context;
   if(c->is_no_peak_inside_probe_reach == false &&
-     is_js_truthy(qx_json_get(c->calibration_result, "warn")) == false)
+     qx_json_is_js_truthy(qx_json_get(c->calibration_result, "warn")) == false)
     return 0;
   (void)error;
   ft_append_text(buffer, "focus at ");
@@ -394,17 +325,14 @@ int32_t qx_texts_calibration(const char* result, size_t length,
   qx_json* parsed = NULL;
   if(parse(result, length, &parsed, error) != 0) return -1;
   calibration c = {parsed, is_no_peak_inside_probe_reach};
-  *text = qx_write_into_new_text(write_calibration, &c, error);
-  int32_t rc = *text != NULL ? 0 : -1;
-  qx_json_free(parsed);
-  return rc;
+  return write_new_text_and_free(write_calibration, &c, parsed, text, error);
 }
 
 static int32_t write_redetect(const void* context, ft_text_buffer* buffer,
                               ft_err* error) {
   const qx_json* result = context;
   const qx_json* shift = qx_json_get(result, "shift");
-  if(is_js_truthy(shift)) {
+  if(qx_json_is_js_truthy(shift)) {
     const qx_json* along = NULL;
     const qx_json* across = NULL;
     if(get_element_or_undefined(shift, 0, &along, error) != 0) return -1;
@@ -417,9 +345,7 @@ static int32_t write_redetect(const void* context, ft_text_buffer* buffer,
     return 0;
   }
   const qx_json* user_frames = qx_json_get(result, "n");
-  if(user_frames == NULL || user_frames->type != QX_JSON_ARRAY) {
-    return ft_fail(error, "a list missing in the engine's result");
-  }
+  if(check_is_list(user_frames, error) != 0) return -1;
   if(user_frames->count > 0) {
     ft_append_text(buffer,
                    "user frames kept in place: no detected frame matched");
@@ -431,10 +357,7 @@ int32_t qx_texts_redetect(const char* result, size_t length, char** text,
                           ft_err* error) {
   qx_json* parsed = NULL;
   if(parse(result, length, &parsed, error) != 0) return -1;
-  *text = qx_write_into_new_text(write_redetect, parsed, error);
-  int32_t rc = *text != NULL ? 0 : -1;
-  qx_json_free(parsed);
-  return rc;
+  return write_new_text_and_free(write_redetect, parsed, parsed, text, error);
 }
 
 typedef struct focusmap_boot {
@@ -452,7 +375,7 @@ static int32_t write_focusmap_warning(const void* context,
   (void)error;
   const focusmap_boot* boot = context;
   const qx_json* status = boot->sancho_status_or_json_null;
-  if(is_js_truthy(qx_json_get(status, "store_failed"))) {
+  if(qx_json_is_js_truthy(qx_json_get(status, "store_failed"))) {
     ft_append_text(buffer,
                    "focus map not saved to flash: retried at the next job end");
   } else if(is_state(status, "corrupt")) {
@@ -460,7 +383,7 @@ static int32_t write_focusmap_warning(const void* context,
                    "focus map corrupt (kept as focusmap.txt.bad), scan "
                    "will build a new one.");
   } else if(is_state(status, "missing") &&
-            is_js_truthy(qx_json_get(status, "records")) == false) {
+            qx_json_is_js_truthy(qx_json_get(status, "records")) == false) {
     ft_append_text(buffer, "no focus map found, scan will build one.");
   } else if(boot->unknown_holder_keys->count > 0) {
     ft_append_text(buffer, "focus map: rows of ");
@@ -480,11 +403,8 @@ int32_t qx_texts_focusmap_warning(const char* load_error_or_null,
   qx_json* unknown_list = NULL;
   qx_json* status_value = NULL;
   if(parse(unknown, unknown_length, &unknown_list, error) != 0) return -1;
-  if(unknown_list->type != QX_JSON_ARRAY) {
-    qx_json_free(unknown_list);
-    return ft_fail(error, "a list missing in the engine's result");
-  }
-  if(parse(status, status_length, &status_value, error) != 0) {
+  if(check_is_list(unknown_list, error) != 0 ||
+     parse(status, status_length, &status_value, error) != 0) {
     qx_json_free(unknown_list);
     return -1;
   }
@@ -628,15 +548,12 @@ int32_t qx_texts_resolutions(const char* resolutions, size_t length,
                              char** text, ft_err* error) {
   qx_json* parsed = NULL;
   if(parse(resolutions, length, &parsed, error) != 0) return -1;
-  if(parsed->type != QX_JSON_ARRAY) {
+  if(check_is_list(parsed, error) != 0) {
     qx_json_free(parsed);
-    return ft_fail(error, "a list missing in the engine's result");
+    return -1;
   }
   resolution_list_context all = {parsed, why_dmax_unmeasured_or_empty != NULL
                                            ? why_dmax_unmeasured_or_empty
                                            : ""};
-  *text = qx_write_into_new_text(write_resolutions, &all, error);
-  int32_t rc = *text != NULL ? 0 : -1;
-  qx_json_free(parsed);
-  return rc;
+  return write_new_text_and_free(write_resolutions, &all, parsed, text, error);
 }

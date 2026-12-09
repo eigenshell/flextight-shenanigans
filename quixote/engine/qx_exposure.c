@@ -123,7 +123,7 @@ uint32_t qx_get_window_pixels_per_line(const ft_crop_request* request) {
                                                 qx_get_window_ppi(request));
 }
 
-ft_line_period_setting qx_get_window_line_period_setting(
+static ft_line_period_setting get_window_line_period_setting(
   const ft_crop_request* request) {
   ft_line_period_setting setting = {(uint32_t)request->bin_or_0_fastest,
                                     qx_get_window_pixels_per_line(request)};
@@ -137,6 +137,6 @@ qx_frame_exposure qx_advise_frame_in_its_window(
   qx_advise_frame_exposure(strip, dmax, lens, frame,
                            request->ppi * request->bin_or_0_fastest,
                            (uint32_t)qx_get_window_ppi(request),
-                           qx_get_window_line_period_setting(request), &advice);
+                           get_window_line_period_setting(request), &advice);
   return advice;
 }

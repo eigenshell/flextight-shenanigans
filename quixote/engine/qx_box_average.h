@@ -22,8 +22,6 @@ typedef struct qx_box_average {
   int64_t dng_rows_in;
 } qx_box_average;
 
-void qx_box_average_init(qx_box_average* boxes);
-
 int32_t qx_box_average_begin(qx_box_average* boxes, int64_t dng_rows,
                              int32_t dng_columns, int32_t box_columns,
                              int32_t box_rows, ft_err* error_or_null);

@@ -2,7 +2,6 @@
 #include "qx_focus.h"
 
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,19 +27,6 @@
 
 static const char* const EDGE_VERDICT_WORDS[] = {"none", "learning", "in",
                                                  "out"};
-
-#ifdef __GNUC__
-__attribute__((format(printf, 3, 4)))
-#endif
-static int32_t append(qx_out* reply, ft_err* error_or_null, const char* format,
-                      ...) {
-  va_list arguments;
-  int32_t status;
-  va_start(arguments, format);
-  status = qx_out_append_vprintf(reply, format, arguments, error_or_null);
-  va_end(arguments);
-  return status;
-}
 
 static int64_t round_offset_half_away_from_zero(double offset_steps) {
   return (int64_t)round(offset_steps);
@@ -195,8 +181,9 @@ int32_t qx_focus_reply_sharpness(qx_out* reply, double sharpness,
                                  ft_err* error_or_null) {
   qx_out_clear(reply);
   return isfinite(sharpness)
-           ? append(reply, error_or_null, "{\"sharp\":%.6f}", sharpness)
-           : append(reply, error_or_null, "{\"sharp\":null}");
+           ? qx_out_append_format(reply, error_or_null, "{\"sharp\":%.6f}",
+                                  sharpness)
+           : qx_out_append_format(reply, error_or_null, "{\"sharp\":null}");
 }
 
 static void replay_crops_into_probe(const qx_focus* focus, const ft_lens* lens,
@@ -258,32 +245,33 @@ int32_t qx_focus_reply_probe_verdict(qx_out* reply,
   qx_out_clear(reply);
   switch(verdict->outcome) {
     case FT_PROBE_NEXT:
-      status = append(reply, error_or_null, "{\"next\":%lld,",
-                      (long long)verdict->next_crop_offset_steps);
+      status = qx_out_append_format(reply, error_or_null, "{\"next\":%lld,",
+                                    (long long)verdict->next_crop_offset_steps);
       break;
     case FT_PROBE_DONE:
-      status =
-        append(reply, error_or_null,
-               "{\"peak\":%.1f,\"top\":%.6f,\"width\":%.3f,"
-               "\"k\":%.9g,\"crops\":%d,",
-               verdict->peak_steps, verdict->top, verdict->width_per_model,
-               verdict->curve_k, (int)verdict->crop_count);
+      status = qx_out_append_format(
+        reply, error_or_null,
+        "{\"peak\":%.1f,\"top\":%.6f,\"width\":%.3f,"
+        "\"k\":%.9g,\"crops\":%d,",
+        verdict->peak_steps, verdict->top, verdict->width_per_model,
+        verdict->curve_k, (int)verdict->crop_count);
       break;
     case FT_PROBE_NONE:
     default:
-      status = append(reply, error_or_null, "{\"none\":");
+      status = qx_out_append_format(reply, error_or_null, "{\"none\":");
       status = status ? status
                       : qx_out_append_json_string(
                           reply, ft_describe_probe_why(verdict->why_no_focus),
                           error_or_null);
       status = status ? status
-                      : append(reply, error_or_null, ",\"edge\":%d,",
-                               verdict->why_no_focus == FT_PROBE_WHY_REACH);
+                      : qx_out_append_format(
+                          reply, error_or_null, ",\"edge\":%d,",
+                          verdict->why_no_focus == FT_PROBE_WHY_REACH);
       break;
   }
   return status ? status
-                : append(reply, error_or_null, "\"step\":%ld}",
-                         (long)verdict->crop_spacing_steps);
+                : qx_out_append_format(reply, error_or_null, "\"step\":%ld}",
+                                       (long)verdict->crop_spacing_steps);
 }
 
 int32_t qx_focus_judge_calibration(const qx_focus* focus, const ft_lens* lens,
@@ -309,12 +297,13 @@ int32_t qx_focus_reply_calibration_verdict(
   qx_out* reply, const qx_focus_calibration_verdict* verdict,
   ft_err* error_or_null) {
   qx_out_clear(reply);
-  return append(reply, error_or_null,
-                "{\"bucket\":%ld,\"results\":%u,\"median\":%lld,"
-                "\"dof95\":%.1f,\"warn\":%d}",
-                (long)verdict->bucket, (unsigned)verdict->result_count,
-                (long long)verdict->median_steps, verdict->dof95_steps,
-                verdict->needs_calibration ? 1 : 0);
+  return qx_out_append_format(
+    reply, error_or_null,
+    "{\"bucket\":%ld,\"results\":%u,\"median\":%lld,"
+    "\"dof95\":%.1f,\"warn\":%d}",
+    (long)verdict->bucket, (unsigned)verdict->result_count,
+    (long long)verdict->median_steps, verdict->dof95_steps,
+    verdict->needs_calibration ? 1 : 0);
 }
 
 static double focus_band_height_mm(double ppi, int32_t bin) {
@@ -559,16 +548,18 @@ int32_t qx_focus_strip_put(qx_focus* focus, int32_t frame_number,
   result->focus_offset_steps = round_offset_half_away_from_zero(offset_steps);
   result->in_focus_score = top;
   qx_out_clear(reply);
-  status = append(reply, error_or_null,
-                  "# focus per frame (spec 2026-11-25): band_mm bucket offset "
-                  "top\n");
+  status = qx_out_append_format(
+    reply, error_or_null,
+    "# focus per frame (spec 2026-11-25): band_mm bucket offset "
+    "top\n");
   for(i = 0; i < focus->strip_frame_count && status == 0; i++) {
-    status = append(reply, error_or_null, "frame %d = %.3f %ld %lld %.6f\n",
-                    (int)focus->strip_frames[i].frame_number,
-                    focus->strip_frames[i].band_middle_along_mm,
-                    (long)focus->strip_frames[i].scale_bucket,
-                    (long long)focus->strip_frames[i].focus_offset_steps,
-                    focus->strip_frames[i].in_focus_score);
+    status = qx_out_append_format(
+      reply, error_or_null, "frame %d = %.3f %ld %lld %.6f\n",
+      (int)focus->strip_frames[i].frame_number,
+      focus->strip_frames[i].band_middle_along_mm,
+      (long)focus->strip_frames[i].scale_bucket,
+      (long long)focus->strip_frames[i].focus_offset_steps,
+      focus->strip_frames[i].in_focus_score);
   }
   return status;
 }
@@ -593,7 +584,7 @@ int32_t qx_focus_reply_unknown_holders(const qx_focus* focus, qx_out* reply,
   const char* previous_holder_in_sorted_records = NULL;
   int32_t status, count = 0;
   qx_out_clear(reply);
-  status = append(reply, error_or_null, "[");
+  status = qx_out_append_format(reply, error_or_null, "[");
   for(uint32_t at = 0; status == 0 && at < map->trust_count; at++) {
     const char* id = map->trusts[at].holder;
     if(previous_holder_in_sorted_records != NULL &&
@@ -601,12 +592,12 @@ int32_t qx_focus_reply_unknown_holders(const qx_focus* focus, qx_out* reply,
       continue;
     previous_holder_in_sorted_records = id;
     if(ft_find_holder(id) != NULL) continue;
-    status = append(reply, error_or_null, "%s", count ? "," : "");
+    status = qx_out_append_format(reply, error_or_null, "%s", count ? "," : "");
     status =
       status ? status : qx_out_append_json_string(reply, id, error_or_null);
     count++;
   }
-  status = status ? status : append(reply, error_or_null, "]");
+  status = status ? status : qx_out_append_format(reply, error_or_null, "]");
   return status ? -1 : count;
 }
 
@@ -651,7 +642,7 @@ int32_t qx_focus_record_peak(qx_focus* focus, const qx_focus_peak_result* peak,
     case FT_FOCUSMAP_OK:
       ft_format_focusmap_peaks(&trust, line);
       qx_out_clear(reply);
-      return append(reply, error_or_null, "%s", line);
+      return qx_out_append_format(reply, error_or_null, "%s", line);
     case FT_FOCUSMAP_FULL:
       return ft_fail(error_or_null, "focus map: full");
     case FT_FOCUSMAP_BAD:
@@ -712,48 +703,53 @@ static int32_t reply_new_edge_blocks(qx_focus* focus, qx_out* reply,
   double low, high;
   int32_t status, told_now = 0;
   qx_out_clear(reply);
-  status = append(reply, error_or_null, "{\"blocks\":[");
+  status = qx_out_append_format(reply, error_or_null, "{\"blocks\":[");
   for(; status == 0 && focus->edge_blocks_told < focus->edge_scan.count;
       focus->edge_blocks_told++, told_now++) {
     const ft_edge_block* block =
       &focus->edge_scan.blocks[focus->edge_blocks_told];
     double start_mm = block->block * FT_EDGE_BLOCK_ALONG_MM,
            end_mm = start_mm + FT_EDGE_BLOCK_ALONG_MM;
-    status = append(reply, error_or_null, "%s{\"block\":%ld,\"mm\":[%g,%g],",
-                    told_now ? "," : "", (long)block->block, start_mm, end_mm);
+    status = qx_out_append_format(
+      reply, error_or_null, "%s{\"block\":%ld,\"mm\":[%g,%g],",
+      told_now ? "," : "", (long)block->block, start_mm, end_mm);
     if(status == 0 && focus->has_edge_preview_axes) {
-      status =
-        append(reply, error_or_null, "\"at\":[%.1f,%.1f],",
-               (start_mm - axes->line_0_centre_along_mm) / axes->mm_per_line,
-               (end_mm - axes->line_0_centre_along_mm) / axes->mm_per_line);
+      status = qx_out_append_format(
+        reply, error_or_null, "\"at\":[%.1f,%.1f],",
+        (start_mm - axes->line_0_centre_along_mm) / axes->mm_per_line,
+        (end_mm - axes->line_0_centre_along_mm) / axes->mm_per_line);
     }
-    status = status
-               ? status
-               : append(reply, error_or_null,
+    status = status ? status
+                    : qx_out_append_format(
+                        reply, error_or_null,
                         "\"edges\":%u,\"spread\":", (unsigned)block->edges);
     if(isfinite(block->spread_um)) {
       status = status ? status
-                      : append(reply, error_or_null, "%.2f", block->spread_um);
+                      : qx_out_append_format(reply, error_or_null, "%.2f",
+                                             block->spread_um);
     } else {
-      status = status ? status : append(reply, error_or_null, "null");
+      status =
+        status ? status : qx_out_append_format(reply, error_or_null, "null");
     }
     status = status ? status
-                    : append(reply, error_or_null, ",\"verdict\":\"%s\"}",
-                             EDGE_VERDICT_WORDS[block->verdict]);
+                    : qx_out_append_format(reply, error_or_null,
+                                           ",\"verdict\":\"%s\"}",
+                                           EDGE_VERDICT_WORDS[block->verdict]);
   }
-  status = status ? status : append(reply, error_or_null, "],");
+  status = status ? status : qx_out_append_format(reply, error_or_null, "],");
   if(ft_get_edgeband_limits(history, &low, &high)) {
-    status = status ? status
-                    : append(reply, error_or_null,
-                             "\"low\":%.2f,\"high\":%.2f,", low, high);
-  } else {
     status = status
                ? status
-               : append(reply, error_or_null, "\"low\":null,\"high\":null,");
+               : qx_out_append_format(reply, error_or_null,
+                                      "\"low\":%.2f,\"high\":%.2f,", low, high);
+  } else {
+    status = status ? status
+                    : qx_out_append_format(reply, error_or_null,
+                                           "\"low\":null,\"high\":null,");
   }
   return status ? status
-                : append(reply, error_or_null, "\"strips\":%u}",
-                         (unsigned)history->strip_count);
+                : qx_out_append_format(reply, error_or_null, "\"strips\":%u}",
+                                       (unsigned)history->strip_count);
 }
 
 int32_t qx_focus_edge_add_lines(qx_focus* focus, const uint16_t* raw,
@@ -814,7 +810,7 @@ int32_t qx_focus_edge_join(qx_focus* focus, bool is_new_strip, qx_out* reply,
                      "focus map: the edge history not kept (full)");
     }
     ft_format_focusmap_edges(&written, line);
-    append(reply, error_or_null, "%s", line);
+    qx_out_append_format(reply, error_or_null, "%s", line);
   }
   stop_edge_scan(focus);
   return (int32_t)joined;

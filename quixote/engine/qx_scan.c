@@ -32,8 +32,8 @@ typedef enum field_kind {
   KIND_OUT_FILE_LIST,
   KIND_THUMB_FILE,
   KIND_CMYD_CLICKS,
-  KIND_WHOLE_NUMBER_LIST,
   KIND_CROP_LIST,
+  KIND_OFFSET_AND_SCORE,
   KIND_FRAMES,
   KIND_OBJECT
 } field_kind;
@@ -264,55 +264,38 @@ static bool is_unhidden_file_right_in_folder(const qx_json* value,
 static bool check_value(const qx_json* value, const field* rule,
                         const value_path* at, ft_text_buffer* why);
 
-static bool check_whole_number_list(const qx_json* value,
-                                    size_t required_count_or_0_for_any,
+static bool check_each_element(const qx_json* value, field_kind element_kind,
+                               const field* element_shape, const value_path* at,
+                               ft_text_buffer* why) {
+  if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
+  field element_rule = {NULL, element_kind, false, element_shape};
+  size_t index = 0;
+  for(const qx_json* element = value->first; element != NULL;
+      element = element->next, index++) {
+    value_path element_at = {at, NULL, 0, index};
+    if(check_value(element, &element_rule, &element_at, why) == false)
+      return false;
+  }
+  return true;
+}
+
+static bool check_whole_number_list(const qx_json* value, size_t required_count,
                                     const value_path* at, ft_text_buffer* why) {
   if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
-  if(required_count_or_0_for_any > 0 &&
-     value->count != required_count_or_0_for_any) {
+  if(value->count != required_count) {
     append_path(why, at);
-    ft_append_format(why, " does not hold %zu", required_count_or_0_for_any);
+    ft_append_format(why, " does not hold %zu", required_count);
     return false;
   }
-  size_t index = 0;
-  for(const qx_json* element = value->first; element != NULL;
-      element = element->next, index++) {
-    value_path element_at = {at, NULL, 0, index};
-    if(is_js_integer(element) == false)
-      return fail_saying_is_not(why, &element_at, "a whole number");
-  }
-  return true;
+  return check_each_element(value, KIND_WHOLE_NUMBER, NULL, at, why);
 }
 
-static bool check_crop_list(const qx_json* value, const value_path* at,
-                            ft_text_buffer* why) {
-  if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
-  size_t index = 0;
-  for(const qx_json* crop = value->first; crop != NULL;
-      crop = crop->next, index++) {
-    value_path crop_at = {at, NULL, 0, index};
-    bool is_offset_and_score = crop->type == QX_JSON_ARRAY &&
-                               crop->count == 2 &&
-                               is_js_integer(crop->first) &&
-                               crop->first->next->type == QX_JSON_NUMBER &&
-                               isfinite(crop->first->next->number);
-    if(is_offset_and_score == false)
-      return fail_saying_is_not(why, &crop_at, "[offset, score]");
-  }
-  return true;
-}
-
-static bool check_out_file_list(const qx_json* value, const value_path* at,
-                                ft_text_buffer* why) {
-  if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
-  size_t index = 0;
-  for(const qx_json* element = value->first; element != NULL;
-      element = element->next, index++) {
-    value_path element_at = {at, NULL, 0, index};
-    if(is_unhidden_file_right_in_folder(element, "out") == false)
-      return fail_saying_is_not(why, &element_at, "a file in out/");
-  }
-  return true;
+static bool is_offset_and_score(const qx_json* value) {
+  return value->type == QX_JSON_ARRAY &&
+         value->count == 2 &&
+         is_js_integer(value->first) &&
+         value->first->next->type == QX_JSON_NUMBER &&
+         isfinite(value->first->next->number);
 }
 
 static bool is_in_shape(const qx_json* member, const field* shape) {
@@ -377,18 +360,6 @@ static bool check_object(const qx_json* value, const field* shape,
   return true;
 }
 
-static bool check_frames(const qx_json* value, const field* shape,
-                         const value_path* at, ft_text_buffer* why) {
-  if(value->type != QX_JSON_ARRAY) return fail_saying_is_not(why, at, "a list");
-  size_t index = 0;
-  for(const qx_json* element = value->first; element != NULL;
-      element = element->next, index++) {
-    value_path element_at = {at, NULL, 0, index};
-    if(check_object(element, shape, &element_at, why) == false) return false;
-  }
-  return true;
-}
-
 static bool check_value(const qx_json* value, const field* rule,
                         const value_path* at, ft_text_buffer* why) {
   static const double TURNS[] = {0, 90, 180, 270};
@@ -448,18 +419,20 @@ static bool check_value(const qx_json* value, const field* rule,
       return is_unhidden_file_right_in_folder(value, "out") ||
              fail_saying_is_not(why, at, "a file in out/");
     case KIND_OUT_FILE_LIST:
-      return check_out_file_list(value, at, why);
+      return check_each_element(value, KIND_OUT_FILE, NULL, at, why);
     case KIND_THUMB_FILE:
       return is_unhidden_file_right_in_folder(value, "out/thumbs") ||
              fail_saying_is_not(why, at, "a file in out/thumbs/");
     case KIND_CMYD_CLICKS:
       return check_whole_number_list(value, 4, at, why);
-    case KIND_WHOLE_NUMBER_LIST:
-      return check_whole_number_list(value, 0, at, why);
     case KIND_CROP_LIST:
-      return check_crop_list(value, at, why);
+      return check_each_element(value, KIND_OFFSET_AND_SCORE, NULL, at, why);
+    case KIND_OFFSET_AND_SCORE:
+      return is_offset_and_score(value) ||
+             fail_saying_is_not(why, at, "[offset, score]");
     case KIND_FRAMES:
-      return check_frames(value, rule->object_shape, at, why);
+      return check_each_element(value, KIND_OBJECT, rule->object_shape, at,
+                                why);
     case KIND_OBJECT:
       return check_object(value, rule->object_shape, at, why);
   }
@@ -588,23 +561,23 @@ static int bring_up_v4_to_v5(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(5));
 }
 
-static int bring_up_v5_to_v6(qx_json* record) {
+static int add_false_to_each_frame_lacking(qx_json* record, const char* key) {
   for(qx_json* frame = first_frame_or_null(record); frame != NULL;
       frame = frame->next) {
     if(qx_json_is_object(frame) == false) continue;
-    if(qx_json_get(frame, "fastest") != NULL) continue;
-    if(qx_json_set(frame, "fastest", qx_json_new_bool(false)) != 0) return -1;
+    if(qx_json_get(frame, key) != NULL) continue;
+    if(qx_json_set(frame, key, qx_json_new_bool(false)) != 0) return -1;
   }
+  return 0;
+}
+
+static int bring_up_v5_to_v6(qx_json* record) {
+  if(add_false_to_each_frame_lacking(record, "fastest") != 0) return -1;
   return qx_json_set(record, "schema", qx_json_new_number(6));
 }
 
 static int bring_up_v6_to_v7(qx_json* record) {
-  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
-      frame = frame->next) {
-    if(qx_json_is_object(frame) == false) continue;
-    if(qx_json_get(frame, "hdr") != NULL) continue;
-    if(qx_json_set(frame, "hdr", qx_json_new_bool(false)) != 0) return -1;
-  }
+  if(add_false_to_each_frame_lacking(record, "hdr") != 0) return -1;
   return qx_json_set(record, "schema", qx_json_new_number(7));
 }
 
@@ -862,14 +835,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(why[0] == '\0') {
     state = new_state_text("ok", "", record);
   } else {
-    char* what = malloc(strlen(why) + sizeof "scan.json ");
-    if(what != NULL) {
-      ft_text_buffer buffer = {what, strlen(why) + sizeof "scan.json ", 0};
-      ft_append_text(&buffer, "scan.json ");
-      ft_append_text(&buffer, why);
-      state = new_state_text("broken", what, NULL);
-      free(what);
-    }
+    state = new_broken_state_text_scan_json(why);
   }
   free(why);
   qx_json_free(record);

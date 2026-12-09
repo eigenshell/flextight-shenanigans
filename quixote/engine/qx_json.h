@@ -8,6 +8,8 @@
 #include "ft.h"
 #include "ft_text.h"
 
+#define QX_JSON_JS_NUMBER_TEXT_BYTES 32
+
 typedef enum qx_json_type {
   QX_JSON_NULL,
   QX_JSON_BOOL,
@@ -55,6 +57,10 @@ int qx_json_rename_in_place(qx_json* object, const char* old_key,
 bool qx_json_is_index_key(const qx_json* member, double* index);
 
 void qx_json_write_js_whole(double whole_number, ft_text_buffer* buffer);
+
+void qx_json_write_js_number(double number, ft_text_buffer* buffer);
+
+bool qx_json_is_js_truthy(const qx_json* value_or_null_for_undefined);
 
 bool qx_json_string_is(const qx_json* value, const char* text);
 
