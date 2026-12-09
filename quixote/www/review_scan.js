@@ -19,8 +19,8 @@ function scanChange(change) {
     const r = await ft("scanChange", sc.frames, change);
     sc.frames = r.frames;
     if (r.film) {
-      sc.stock = r.stock;
-      sc.look = r.look;
+      sc.emulsion = r.emulsion;
+      sc.paper = r.paper;
     }
     return r;
   }).catch((e) => {

@@ -244,7 +244,7 @@ function draw_negative() {
 }
 
 function recipe_for_own(frame) {
-  return { frame, stock: state.emulsion, look: state.paper, cmyd: clicks_of(frame).slice(), rotate: 0,
+  return { frame, emulsion: state.emulsion, paper: state.paper, cmyd: clicks_of(frame).slice(), rotate: 0,
            edge: OWN_LOOK_LONG_SIDE_PX };
 }
 
@@ -437,7 +437,7 @@ async function open_own_dng(file) {
   state.frame = layout.frame;
   state.clicks_by_frame.clear();
   state.clicks_by_frame.set(layout.frame, clicks);
-  state.emulsion = layout.stock;
+  state.emulsion = layout.emulsion;
   $("film").value = state.emulsion;
   fill_paper_picker();
   fill_frame_buttons();

@@ -101,14 +101,14 @@ static void test_words_refuse_input_that_is_not_json(void) {
 }
 
 static const char SCAN[] =
-  "{\"created\":\"2026-11-26T10:00:00\",\"stock\":\"generic-neg\","
-  "\"look\":\"\",\"ppi\":1730.5,\"proxy\":\"raw/strip.dng\",\"frames\":["
+  "{\"created\":\"2026-11-26T10:00:00\",\"emulsion\":\"generic-neg\","
+  "\"paper\":\"\",\"ppi\":1730.5,\"proxy\":\"raw/strip.dng\",\"frames\":["
   "{\"n\":1,\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
   "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
   "\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":100,\"columns\":4000,"
   "\"rows\":3000},"
   "\"out\":{\"file\":\"out/01.jpg\",\"thumb\":\"out/thumbs/01.jpg\","
-  "\"libft\":\"1.0\",\"stock\":\"generic-neg\",\"look\":\"\","
+  "\"libft\":\"1.0\",\"emulsion\":\"generic-neg\",\"paper\":\"\","
   "\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
   "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},"
   "\"earlier\":[\"out/01-2.jpg\"]},"
@@ -268,19 +268,19 @@ static void test_frame(void) {
 }
 
 static void test_editor(void) {
-  CHECK(
-    view_output_contains(qx_library_view_editor,
-                         "{\"stock\":\"generic-neg\",\"look\":\"\",\"frame\":{"
-                         "\"out\":null}}",
-                         "{\"state\":\"not rendered\",\"films\":[{\"id\":"
-                         "\"generic-neg\",\"name\":\"Generic colour negative\","
-                         "\"selected\":true}"));
-  CHECK(
-    view_gives_exactly(qx_library_view_editor,
-                       "{\"stock\":\"nothing\",\"look\":\"x\",\"frame\":{}}",
-                       "{\"state\":\"not rendered\",\"films\":[],\"own\":\"No "
-                       "papers for this film\",\"own_selected\":false,"
-                       "\"papers\":[]}"));
+  CHECK(view_output_contains(
+    qx_library_view_editor,
+    "{\"emulsion\":\"generic-neg\",\"paper\":\"\",\"frame\":{"
+    "\"out\":null}}",
+    "{\"state\":\"not rendered\",\"films\":[{\"id\":"
+    "\"generic-neg\",\"name\":\"Generic colour negative\","
+    "\"selected\":true}"));
+  CHECK(view_gives_exactly(
+    qx_library_view_editor,
+    "{\"emulsion\":\"nothing\",\"paper\":\"x\",\"frame\":{}}",
+    "{\"state\":\"not rendered\",\"films\":[],\"own\":\"No "
+    "papers for this film\",\"own_selected\":false,"
+    "\"papers\":[]}"));
 }
 
 static void test_fit_turn_0_swaps_the_sides_at_2_px_per_css_px(void) {
@@ -312,16 +312,14 @@ static void test_merge(void) {
   CHECK(view_gives_exactly(
     qx_library_view_merge,
     "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"
-    "\"stock\":\"a\",\"look\":\"\",\"frames\":[{\"n\":1,"
+    "\"emulsion\":\"a\",\"paper\":\"\",\"frames\":[{\"n\":1,"
     "\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":"
-    "{\"nr_sensor\":0,\"sharpen\":1}}]}},\"want\":{\"n\":1,"
-    "\"stock\":\"b\",\"look\":\"p\",\"cmyd\":[1,2,3,4],"
-    "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":1,"
-    "\"nr_chroma\":2}}}",
-    "{\"why\":\"\",\"scan\":{\"stock\":\"b\",\"look\":\"p\","
+    "{\"nr_sensor\":0,\"nr_chroma\":3}}]}},\"want\":{\"n\":1,"
+    "\"emulsion\":\"b\",\"paper\":\"p\",\"cmyd\":[1,2,3,4],"
+    "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":1}}}",
+    "{\"why\":\"\",\"scan\":{\"emulsion\":\"b\",\"paper\":\"p\","
     "\"frames\":[{\"n\":1,\"cmyd\":[1,2,3,4],\"rotate\":90,"
-    "\"dust\":true,\"detail\":{\"nr_sensor\":1,\"sharpen\":1,"
-    "\"nr_chroma\":2}}]}}"));
+    "\"dust\":true,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":3}}]}}"));
   CHECK(view_gives_exactly(qx_library_view_merge,
                            "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"
                            "\"frames\":[]}},\"want\":{\"n\":4}}",
@@ -350,8 +348,8 @@ static void tile_ppi_reads(const char* ppi, const char* want) {
   snprintf(input, sizeof input,
            "{\"look\":{\"state\":\"ok\",\"proxy\":\"ok\",\"frames\":["
            "{\"n\":1,\"raw\":\"ok\"}],"
-           "\"scan\":{\"created\":\"2026-11-26T10:00:00\",\"stock\":"
-           "\"generic-neg\",\"look\":\"\",\"frames\":[{\"n\":1,\"raw\":"
+           "\"scan\":{\"created\":\"2026-11-26T10:00:00\",\"emulsion\":"
+           "\"generic-neg\",\"paper\":\"\",\"frames\":[{\"n\":1,\"raw\":"
            "{\"file\":\"raw/01.dng\"}}]%s%s}}}",
            ppi[0] != '\0' ? ",\"ppi\":" : "", ppi);
   CHECK(view_output_contains(qx_library_view_tiles, input, want));
@@ -373,7 +371,7 @@ static void test_note_names_an_unknown_stock_by_its_id(void) {
   CHECK(view_output_contains(
     qx_library_view_tiles,
     "{\"look\":{\"state\":\"ok\",\"proxy\":\"ok\",\"frames\":[],"
-    "\"scan\":{\"created\":\"x\",\"stock\":\"made-up\",\"look\":"
+    "\"scan\":{\"created\":\"x\",\"emulsion\":\"made-up\",\"paper\":"
     "\"\",\"ppi\":1}}}",
     "\"note\":\"x \xc2\xb7 made-up \xc2\xb7 "));
 }
@@ -390,9 +388,9 @@ static void test_editor_frame_with_a_jpeg_is_rendered_whatever_its_recipe(
   void) {
   CHECK(view_output_contains(
     qx_library_view_editor,
-    "{\"stock\":\"generic-neg\",\"look\":\"\",\"frame\":{\"cmyd\":"
-    "[0,0,0,0],\"rotate\":90,\"dust\":false,\"out\":{\"stock\":"
-    "\"generic-neg\",\"look\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
+    "{\"emulsion\":\"generic-neg\",\"paper\":\"\",\"frame\":{\"cmyd\":"
+    "[0,0,0,0],\"rotate\":90,\"dust\":false,\"out\":{\"emulsion\":"
+    "\"generic-neg\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
     "\"dust\":false}}}",
     "{\"state\":\"rendered\""));
 }
@@ -400,10 +398,10 @@ static void test_editor_frame_with_a_jpeg_is_rendered_whatever_its_recipe(
 static void test_merge_drops_a_choice_the_editor_left_undefined(void) {
   CHECK(view_output_contains(
     qx_library_view_merge,
-    "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{\"stock\":"
-    "\"a\",\"look\":\"p\",\"frames\":[{\"n\":1}]}},\"want\":{\"n\":1,"
-    "\"stock\":\"b\"}}",
-    "\"scan\":{\"stock\":\"b\",\"frames\":"));
+    "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{\"emulsion\":"
+    "\"a\",\"paper\":\"p\",\"frames\":[{\"n\":1}]}},\"want\":{\"n\":1,"
+    "\"emulsion\":\"b\"}}",
+    "\"scan\":{\"emulsion\":\"b\",\"frames\":"));
 }
 
 int main(void) {

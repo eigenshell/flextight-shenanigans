@@ -120,6 +120,19 @@ static void test_set_keeps_an_old_keys_place_and_puts_a_new_key_last(void) {
   qx_json_free(value);
 }
 
+static void test_rename_keeps_the_place_and_drops_a_clashing_key(void) {
+  qx_json* value = parse("{\"a\":1,\"b\":2,\"c\":3}");
+  CHECK(value != NULL);
+  CHECK(qx_json_rename_in_place(value, "a", "c") == 0);
+  CHECK(qx_json_rename_in_place(value, "nothing", "d") == 0);
+  CHECK(qx_json_rename_in_place(NULL, "a", "d") == 0);
+  char* text = qx_json_to_text(value);
+  CHECK(text != NULL && strcmp(text, "{\"c\":1,\"b\":2}") == 0);
+  free(text);
+  CHECK(value->count == 2 && value->last == qx_json_get(value, "b"));
+  qx_json_free(value);
+}
+
 static void test_set_on_a_non_object_is_refused_and_frees_the_value(void) {
   qx_json* value = parse("{\"a\":1}");
   CHECK(qx_json_set(qx_json_get(value, "a"), "x", qx_json_new_null()) == -1);
@@ -212,6 +225,7 @@ int main(void) {
   test_a_high_surrogate_before_a_non_low_escape_stays_lone();
   test_a_key_given_twice_keeps_its_first_place_and_last_value();
   test_set_keeps_an_old_keys_place_and_puts_a_new_key_last();
+  test_rename_keeps_the_place_and_drops_a_clashing_key();
   test_set_on_a_non_object_is_refused_and_frees_the_value();
   test_get_on_a_non_object_is_null();
   test_freeing_null_does_nothing();

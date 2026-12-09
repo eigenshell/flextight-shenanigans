@@ -1277,7 +1277,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
   const digest = await ft("sha256End");
   const noneBegun = await said(ft("sha256Update", b.subarray(0, 4)));
   const head = b.subarray(0, Math.min(b.length, 262144));
-  const r = await ft("renderBegin", { frame: 2, stock: "generic-neg", look: "",
+  const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
     cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
     thumb: 96 }, bytes(proxy), head, b.length);
   const parts = [r.jpg];
@@ -1305,8 +1305,8 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     layout: [r.rows, r.columns, r.data, r.rowBytes],
     after: await said(ft("renderRows", b.subarray(0, 6))),
     review: await ft("printGet", 2),
-    bad: await said(ft("renderBegin", { frame: 1, stock: "generic-neg",
-      look: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null, thumb: 0 },
+    bad: await said(ft("renderBegin", { frame: 1, emulsion: "generic-neg",
+      paper: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null, thumb: 0 },
       new TextEncoder().encode("not a dng"), head, b.length)) }));
 })().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
@@ -2426,25 +2426,29 @@ def test_wasm_scan_record_ops(wasm):
                                  "nr_grain": 0, "sharpen": 0},
                       "focus": None, "raw": None, "failed": None,
                       "out": None}]}
-    want = dict(v2, schema=8, focus=None,
+    renamed = {"stock": "emulsion", "look": "paper"}
+    want = {renamed.get(k, k): v for k, v in v2.items()}
+    want.update(schema=9, focus=None,
                 frames=[dict(v2["frames"][0], dust=False, earlier=[],
-                             fastest=False, hdr=False, focus_probe=None)])
+                             fastest=False, hdr=False, focus_probe=None,
+                             detail={"nr_sensor": 0.5, "nr_chroma": 0})])
     del want["focus_checked"]
     del want["frames"][0]["peek"]
+    del want["frames"][0]["emulsion"]
     ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
         ["scanState", [json.dumps(v2)]],
         ["scanState", [json.dumps(dict(v2, ppi="x"))]],
-        ["scanState", ['{"schema": 9}']],
+        ["scanState", ['{"schema": 10}']],
         ["scanState", ["{"]],
         ["scanCheck", [as_scan_write_writes_it(want)]],
-        ["scanCheck", ['{"schema": 8}']]])
+        ["scanCheck", ['{"schema": 9}']]])
     assert ok == {"state": "ok", "why": "", "scan": want}
-    assert list(ok["scan"])[-1] == "focus", "v2 to v8 appends what it adds"
+    assert list(ok["scan"])[-1] == "focus", "v2 to v9 appends what it adds"
     assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
                      "number", "scan": None}
     assert newer["state"] == "read-only" and newer["why"] == (
-        "made by a newer version of this page (scan schema 9, this page "
-        "knows 8)")
+        "made by a newer version of this page (scan schema 10, this page "
+        "knows 9)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
 
@@ -2681,8 +2685,8 @@ def test_wasm_words_ops(wasm):
 @needs_cc
 @needs_wasm
 def test_wasm_library_view_ops(wasm):
-    scan = {"created": "2026-11-26T10:00:00", "stock": "generic-neg",
-            "look": "", "ppi": 1730, "proxy": "raw/strip.dng",
+    scan = {"created": "2026-11-26T10:00:00", "emulsion": "generic-neg",
+            "paper": "", "ppi": 1730, "proxy": "raw/strip.dng",
             "frames": [{"n": 1, "name": "a", "cmyd": [0, 0, 0, 0],
                         "rotate": 0, "dust": False,
                         "detail": {"nr_sensor": 1, "nr_chroma": 2},
@@ -3033,7 +3037,7 @@ def test_wasm_scan_change_ops(wasm):
     new, raw, read, out, printed, state, unknown = worker_ops(wasm, [
         ["scanNew", [{"created": [2026, 12, 1, 9, 5, 0], "sancho": "0.9",
                       "holder": "auto", "ppi": 1730, "jpeg": True,
-                      "stock": "generic-neg"}]],
+                      "emulsion": "generic-neg"}]],
         ["scanChange", [[{"n": 2, "raw": {"file": "raw/02.dng"},
                           "failed": "x"}],
                         {"op": "raw", "n": 2, "base": "02_2", "bytes": 9,
@@ -3043,18 +3047,18 @@ def test_wasm_scan_change_ops(wasm):
                           "focus_probe": 1, "dust": True, "detail": {},
                           "raw": {"boot": 1, "task": 7},
                           "failed": None}]]],
-        ["scanOut", [{"base": "02", "libft": "1", "stock": "s",
-                      "look": "", "cmyd": [0, 0, 0, 0], "rotate": 0,
+        ["scanOut", [{"base": "02", "libft": "1", "emulsion": "s",
+                      "paper": "", "cmyd": [0, 0, 0, 0], "rotate": 0,
                       "detail": {"nr_sensor": 1}}]],
-        ["printFrom", [{"stock": "generic-neg", "look": "", "frames": [
+        ["printFrom", [{"emulsion": "generic-neg", "paper": "", "frames": [
             {"n": 3, "cmyd": [0, 0, 0, 0], "rotate": 90, "name": "x"}]}]],
         ["printState", []],
-        ["printFrom", [{"stock": "nope", "frames": []}]]])
+        ["printFrom", [{"emulsion": "nope", "frames": []}]]])
     assert list(new) == ["schema", "created", "versions", "holder", "ppi",
-                         "jpeg", "stock", "look", "proxy", "detected",
+                         "jpeg", "emulsion", "paper", "proxy", "detected",
                          "job", "focus", "frames"]
     assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
-        (8, "2026-12-01T09:05:00", "0.9")
+        (9, "2026-12-01T09:05:00", "0.9")
     assert raw == {"frames": [{"n": 2, "raw": {
         "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
         "boot": 1, "columns": 4, "rows": 3}, "failed": None}],

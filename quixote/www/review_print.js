@@ -26,7 +26,7 @@ async function printSync() {
   G.isPrintRead = 1;
 }
 const scanStockId = () =>
-  (openScan && openScan.stock) || (ems.find((e) => e.mode === "negative") || ems[0]).id;
+  (openScan && openScan.emulsion) || (ems.find((e) => e.mode === "negative") || ems[0]).id;
 function printFrom(sc) {
   const p = lastScanStep.then(() => ft("printFrom", sc));
   lastScanStep = p.catch(() => null);

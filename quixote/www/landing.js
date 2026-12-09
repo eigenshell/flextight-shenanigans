@@ -6,10 +6,10 @@ async function get(path, asBytes) {
   if (!response.ok) return null;
   return asBytes ? new Uint8Array(await response.arrayBuffer()) : response.text();
 }
-async function scanNew(ppi, holder, stock, jpeg) {
+async function scanNew(ppi, holder, emulsion, jpeg) {
   const d = new Date(),
     created = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
-  return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, stock });
+  return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, emulsion });
 }
 const RECENT_SCANS_MAX = 8;
 function sortScanIdsNewestFirst(scanIdsStartingWithDate) {
@@ -44,8 +44,8 @@ async function recentShow() {
       row([a, r.state + ": " + r.why, ""]);
       continue;
     }
-    const em = ems.find((e) => e.id === o.stock);
-    row([a, o.holder.type || o.holder.choice, em ? em.name : o.stock]);
+    const em = ems.find((e) => e.id === o.emulsion);
+    row([a, o.holder.type || o.holder.choice, em ? em.name : o.emulsion]);
   }
   return ids;
 }

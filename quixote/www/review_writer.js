@@ -146,8 +146,8 @@ async function wrBegin(q, p) {
     await f.dng.sink.put(new Uint8Array(d.head));
     if (jpg && !f.jpegOnlyFromWholeDng) {
       const nr = nrOf(n),
-        rec = ft("scanOut", { base: f.base, libft: libftVersion, stock: film ? film.emulsion : openScan.stock,
-                              look: film ? film.paper : openScan.look, cmyd: kOf(n), rotate: turnOf(n), detail: nr });
+        rec = ft("scanOut", { base: f.base, libft: libftVersion, emulsion: film ? film.emulsion : openScan.emulsion,
+                              paper: film ? film.paper : openScan.paper, cmyd: kOf(n), rotate: turnOf(n), detail: nr });
       await ft("detail", n, nr);
       f.recipe = await rec;
       const r = await ft("jpegBegin", n, cal, mt, p.faul, null, THUMB_LONG_SIDE_PX);
