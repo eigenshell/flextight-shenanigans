@@ -31,10 +31,10 @@ function jobs() {
     if (r.cells[1].textContent !== name) r.cells[1].textContent = name;
     if (s !== undefined && r.cells[2].textContent !== s) r.cells[2].innerHTML = tag(s, s);
   }
-  batInd();
+  showJobLeft();
   wakeHold();
 }
-function batInd() {
-  $("bat").textContent = queueTable.bat;
+function showJobLeft() {
+  $("jobLeft").textContent = queueTable.bat;
   $("clr").hidden = !queueTable.clear;
 }

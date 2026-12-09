@@ -423,7 +423,7 @@ const seedOffset = (o) => ev('(async()=>{const bs=new Set(),ns=frames.map(f=>f.n
   'for(const t of await ft("tasks",cur))if(t.bucket)bs.add(t.bucket)}' +
   'await api("/api/focusmap",{method:"PUT",body:[...bs].map(b=>focusMapHolderType+" "+b+" offset ' + o + ' 1 20261101\\n").join("")});' +
   'fm.ok=0;await mapBoot()})()');
-async function batch(out) {
+async function jobQueue(out) {
   await previewEnd();
   await ev("keepSpoolsForTests=1");
   await ev("countdownMs=200");
@@ -473,7 +473,7 @@ async function batch(out) {
   await ev(COUNT_WORKER_CALLS);
   out.after = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
   out.badgesAfter = await badges([1, 2, 4, 5]);
-  out.bat = await ev('document.getElementById("bat").textContent');
+  out.jobLeft = await ev('document.getElementById("jobLeft").textContent');
   await until('!document.getElementById("clr").hidden', "clear shown");
   await ev('document.getElementById("clr").click()');
   await until(markIs(2, "retry"), "cleared", 20000);
@@ -1984,7 +1984,7 @@ async function landing(out) {
   await look(out.look = {});
 }
 
-const MODES = { panel, dustpv, full, replay, reopen, batch, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
   if (!["landing", "library", "libviewer"].includes(R().mode))
     await scan(out);

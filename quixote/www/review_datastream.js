@@ -30,7 +30,7 @@ SD.onRetryStateChange = async (td) => {
   const why = td.cancelled ? "data stream cancelled" : td.why;
   if (!/^(queued|running|waiting)$/.test(j.srv)) return st(what(j) + ": " + why, 1);
   if (!td.cancelled)
-    return st(what(j) + ": " + why + ": the box keeps the task: reload to go on", 1);
+    return st(what(j) + ": " + why + ": the scanner keeps the task: reload to go on", 1);
   try {
     await api("/api/tasks/" + j.id, { method: "DELETE" });
     st(what(j) + ": " + why + ": the task is stopped", 1);

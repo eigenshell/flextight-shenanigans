@@ -1176,12 +1176,12 @@ def test_page_strip_missing_from_opfs_is_said_never_read_back(reopened):
     assert not (box / "strips").exists()
 
 
-batchq = run_fixture("batchq", "batch")
+job_queue = run_fixture("job_queue", "jobQueue")
 
 
 @needs_chrome
-def test_page_one_task_per_window_queue(batchq):
-    out, box, dl = batchq
+def test_page_one_task_per_window_queue(job_queue):
+    out, box, dl = job_queue
     s = out["strip"]
     assert out["blockerBeforeDelete"] == "waiting", out["blockerBeforeDelete"]
     assert out["stopOn"] == [False, "scanning"]
@@ -1199,7 +1199,7 @@ def test_page_one_task_per_window_queue(batchq):
     assert out["badge5"] == "pending"
     assert out["before"] == out["after"] == after
     assert out["badgesAfter"] == ["queued", "queued", "queued", "pending"]
-    assert out["bat"] == "Scanning · 3 frames left"
+    assert out["jobLeft"] == "Scanning · 3 frames left"
     assert out["cleared"] == ["retry", "retry", "retry"]
     assert out["labelsCleared"] == ["1 retry", "2 retry", "3 pending",
                                     "4 retry", "5 pending", "6 pending"]
