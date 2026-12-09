@@ -143,3 +143,36 @@ def test_node_scripts_in_tests_exit_only_once_stdout_drains():
     assert not cut_short, (
         f"process.exit(0) can cut piped stdout short: use "
         f"{EXIT_ONCE_STDOUT_DRAINS} in {cut_short}")
+
+
+CODENAME_CHECKED_AS_USERS_SEE_IT = [
+    ("README.md", "# Sancho\n", True),
+    ("sancho/README.md", "Runs the\nscanner. Quixote reads it.\n", True),
+    ("FEATURES.md", "| Wi-Fi | Sancho's access point |\n", True),
+    ("README.md", "Build with `make -C sancho/posix`.\n", False),
+    ("README.md", "See [Linux](sancho/posix/README.md).\n", False),
+    ("README.md", "Copy `sancho/x` and\n`quixote/y` over.\n", False),
+    ("README.md", "Build:\n\n    make -C sancho\n    cp quixote x\n", False),
+    ("README.md", "1. Build:\n\n       make -C sancho\n", False),
+    ("README.md", "```\nmake -C sancho\n```\n", False),
+    ("GLOSSARY.md", "**Sancho**: the scan server's codename\n", False),
+    ("sancho/pico/CMakeLists.txt", 'add(x\n  USB_PRODUCT="Sancho"\n)\n', True),
+    ("sancho/posix/Makefile", "CFLAGS += -DNAME=\\\"quixote\\\"\n", True),
+    ("sancho/Makefile", "all: libsancho.a\n", False),
+    ("tools/site/hub.html", "<title>Sancho demo</title>\n", True),
+    ("quixote/www/view.css", ".a::after { content: 'Quixote' }\n", True),
+    ("quixote/www/x.js", 'const sanchoSay = say("scanner:state");\n', False),
+]
+
+
+@pytest.mark.parametrize("path, text, refused",
+                         CODENAME_CHECKED_AS_USERS_SEE_IT)
+def test_no_codename_reaches_what_users_see(tmp_path, path, text, refused):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text(text)
+    subprocess.run(["git", "add", path], cwd=tmp_path, check=True)
+    check = subprocess.run(
+        ["python3", str(ROOT / ".forgejo" / "codenames.py")],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert (check.returncode != 0) == refused, check.stdout

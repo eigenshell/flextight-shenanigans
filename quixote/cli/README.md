@@ -1,8 +1,8 @@
-# qx — Quixote from a command line
+# qx — the scan client from a command line
 
-`qx` drives Sancho through the same HTTP API the page uses
-(sancho/posix/README.md, "API"), so a script can do what the page does.
-It never reaches the scanner any other way: no Sancho code, no SCSI
+`qx` drives the scan server through the same HTTP API the page uses
+(`sancho/posix/README.md`, "API"), so a script can do what the page does.
+It never reaches the scanner any other way: no scan server code, no SCSI
 (`quixote/sancho-only-over-http.sh` checks it). Phase 1 of issue #161:
 status, watch and stop; scanning comes later.
 
@@ -30,17 +30,17 @@ again (each request keeps the session alive) for up to 10 s.
 `--json` writes one event per line on stdout (`{"event":"queue","id":12,
 "data":{...}}`, `{"event":"stop","id":7,"was":"stopping"}`); what `qx` is
 doing goes to stderr. Exit codes: 0 done, 1 failed, 2 bad command line, 3
-another page or client is in control, 4 Sancho unreachable or its
+another page or client is in control, 4 the scan server unreachable or its
 certificate refused.
 
 ## Trust
 
-Sancho's certificate is self-signed. The first connection to a host keeps
+The scan server's certificate is self-signed. The first connection to a host keeps
 the certificate's SHA-256 in `$XDG_CONFIG_HOME/qx/known_sanchos` (else
 `~/.config/qx/known_sanchos`), one `host sha256` line per host; a
 different certificate later is refused (exit 4). `--fingerprint SHA`
 trusts only that certificate (hex, colons allowed) and keeps it, e.g.
-after Sancho made a new one. `http://` is refused unless `--no-tls` says
+after the scan server made a new one. `http://` is refused unless `--no-tls` says
 it is meant (ftwebd_simulated, tests).
 
 ## Parts

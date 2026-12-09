@@ -10,7 +10,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 
 | Feature | How to reach it | Works when |
 |---|---|---|
-| Wi-Fi setup | Sancho's own access point, captive portal page "Scanner setup": choose network, password, optional name, Join | "Scanner is on your Wi-Fi", Finish; the page then loads from the home network |
+| Wi-Fi setup | the scanner's own access point (Scanner-XXXX), captive portal page "Scanner setup": choose network, password, optional name, Join | "Scanner is on your Wi-Fi", Finish; the page then loads from the home network |
 | Microcode step | Shown instead of every screen while the scanner has no microcode: "Choose MICROCOD.3XX…" (`#mc-pick`) | the file is accepted, the step closes and the Scan screen opens |
 | One controller | The first page to open controls the scanner; any other is a viewer ("viewer" in the header) | a viewer's "Take over" (`#tko`) makes it the controller; the other page turns viewer |
 

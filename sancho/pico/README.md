@@ -1,6 +1,6 @@
-# Sancho on the Pico
+# The scan server on the Pico
 
-The Pico image: Sancho, the page and its engine in one file for a
+The Pico image: the scan server, the page and its engine in one file for a
 Raspberry Pi Pico 2 W (RP2350 with Wi-Fi) on the SCSI adapter board.
 Once flashed it needs no other computer: browsers reach it over a USB
 cable or over Wi-Fi.
@@ -19,7 +19,7 @@ toolchain (`arm-none-eabi-gcc` on PATH).
 
 2. Flash it: hold the Pico's BOOTSEL button while plugging it into the
    computer. It shows up as a drive named `RP2350`; copy
-   `sancho_pico.uf2` onto it and the Pico restarts into Sancho. On Linux,
+   `sancho_pico.uf2` onto it and the Pico restarts into the scan server. On Linux,
    `tools/pico/flash_when_bootsel.sh sancho/build/pico/sancho_pico.uf2`
    waits for the drive and copies. A newer image is flashed the same way
    and replaces the old one.
