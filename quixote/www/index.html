@@ -81,7 +81,7 @@ const H=h=>Object.assign({},h,sessionToken?{"X-Scanner-Token":sessionToken}:{}),
 async function api(p,o){o=Object.assign({},o);o.headers=H(o.headers);const r=await fetch(p,o),t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
  if(!r.ok)throw new Error(j&&j.error?j.error:r.status+" "+r.statusText);return j}
 const post=(p,o)=>api(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(o)});
-async function redo(strip,name){for(const task of(await api("/api/tasks")).tasks)if(task.strip===strip&&task.name===name&&/^(done|failed|stopped)$/.test(task.state))await api("/api/tasks/"+task.id,{method:"DELETE"})}
+async function redo(strip,name){const{tasks}=await api("/api/tasks");for(const id of(await ft("queue","redo",JSON.stringify({tasks,strip,name}))).delete)await api("/api/tasks/"+id,{method:"DELETE"})}
 async function claim(force){const r=await fetch("/api/session"+(force?"?force=1":""),{method:"POST",headers:H()}),j=await r.json().catch(()=>({}));
  if(r.ok){sessionToken=j.token;epoch=j.epoch}else sessionToken="";ss("tok",sessionToken);if(typeof outSession==="function")outSession();$("vw").hidden=ctl();return r.ok||j.error}
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};

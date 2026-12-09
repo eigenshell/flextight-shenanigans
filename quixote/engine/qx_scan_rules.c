@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qx_scan_rules.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +73,11 @@ static const ft_emulsion* first_negative_or_first_emulsion(void) {
   return ft_get_emulsion_at(0);
 }
 
+const char* qx_scan_rules_standard_stock(void) {
+  const ft_emulsion* standard = first_negative_or_first_emulsion();
+  return standard != NULL ? standard->id : "";
+}
+
 static const char* stock_of(const qx_json* scan) {
   const qx_json* emulsion = qx_json_get(scan, "emulsion");
   if(is_string(emulsion) && qx_json_is_js_truthy(emulsion))
@@ -125,40 +131,48 @@ static bool has_line_starting(const char* text, size_t length,
   return false;
 }
 
-static bool is_whole_preview_header(const qx_json* head) {
-  if(is_string(head) == false) return false;
-  return has_line_starting(head->string, head->string_length, "px=") &&
-         has_line_starting(head->string, head->string_length, "x=") &&
-         has_line_starting(head->string, head->string_length, "bin=");
+static bool is_whole_preview_header(const char* head, size_t head_bytes) {
+  return has_line_starting(head, head_bytes, "px=") &&
+         has_line_starting(head, head_bytes, "x=") &&
+         has_line_starting(head, head_bytes, "bin=");
+}
+
+char* qx_scan_rules_part_header(const char* part_head_or_null,
+                                size_t part_head_bytes,
+                                double preview_px_or_0) {
+  const char* head = part_head_or_null != NULL ? part_head_or_null : "";
+  size_t head_bytes = part_head_or_null != NULL ? part_head_bytes : 0;
+  char standard[2 * QX_JSON_JS_NUMBER_TEXT_BYTES];
+  ft_text_buffer header = {standard, sizeof standard, 0};
+  if(is_whole_preview_header(head, head_bytes) == false) {
+    ft_append_text(&header, "px=");
+    if(preview_px_or_0 != 0 && !isnan(preview_px_or_0)) {
+      qx_json_write_js_number(preview_px_or_0, &header);
+    } else {
+      qx_json_write_js_whole(QX_SCAN_RULES_STANDARD_PREVIEW_PX, &header);
+    }
+    ft_append_text(&header, STANDARD_PREVIEW_HEADER_AFTER_PX);
+  }
+  char* whole = malloc(header.length + head_bytes + 1);
+  if(whole == NULL) return NULL;
+  memcpy(whole, standard, header.length);
+  if(head_bytes > 0) memcpy(whole + header.length, head, head_bytes);
+  whole[header.length + head_bytes] = 0;
+  return whole;
 }
 
 static int32_t call_header(const qx_json* in, ft_text_buffer* out) {
   const qx_json* head = qx_json_get(in, "head");
   const qx_json* px = qx_json_get(in, "px");
-  ft_append_text(out, "{\"header\":");
-  if(is_whole_preview_header(head)) {
-    qx_json_write_string_bytes(head->string, head->string_length, out);
-    ft_append_text(out, "}");
-    return 0;
-  }
-  char standard[2 * QX_JSON_JS_NUMBER_TEXT_BYTES];
-  ft_text_buffer header = {standard, sizeof standard, 0};
-  ft_append_text(&header, "px=");
-  if(is_number(px) && qx_json_is_js_truthy(px)) {
-    qx_json_write_js_number(px->number, &header);
-  } else {
-    qx_json_write_js_whole(QX_SCAN_RULES_STANDARD_PREVIEW_PX, &header);
-  }
-  ft_append_text(&header, STANDARD_PREVIEW_HEADER_AFTER_PX);
-  size_t head_length = is_string(head) ? head->string_length : 0;
-  size_t length = header.length + head_length;
-  char* whole = malloc(length);
+  bool has_head = is_string(head);
+  char* whole = qx_scan_rules_part_header(has_head ? head->string : NULL,
+                                          has_head ? head->string_length : 0,
+                                          is_number(px) ? px->number : 0);
   if(whole == NULL) return -1;
-  memcpy(whole, standard, header.length);
-  if(head_length > 0) memcpy(whole + header.length, head->string, head_length);
-  qx_json_write_string_bytes(whole, length, out);
-  free(whole);
+  ft_append_text(out, "{\"header\":");
+  qx_json_write_string(whole, out);
   ft_append_text(out, "}");
+  free(whole);
   return 0;
 }
 

@@ -94,6 +94,18 @@ static void test_header_keeps_a_whole_part_header_else_the_standard(void) {
                            "px=1\\nbin=2\\n\"}"));
   CHECK(call_gives_exactly("header", "{\"head\":null}",
                            "{\"header\":\"px=666\\nx=2\\nbin=12\\n\"}"));
+  char* header = qx_scan_rules_part_header("cal_from=2\n", 11, 900);
+  CHECK(header != NULL &&
+        strcmp(header, "px=900\nx=2\nbin=12\ncal_from=2\n") == 0);
+  free(header);
+  header = qx_scan_rules_part_header(NULL, 0, 0);
+  CHECK(header != NULL && strcmp(header, "px=666\nx=2\nbin=12\n") == 0);
+  free(header);
+}
+
+static void test_the_standard_stock_is_the_first_negative(void) {
+  CHECK(strcmp(qx_scan_rules_standard_stock(),
+               first_stock_of_mode(FT_RENDER_NEGATIVE)) == 0);
 }
 
 static void test_sync_fills_each_frames_defaults(void) {
@@ -142,6 +154,7 @@ int main(void) {
   test_stock_is_the_scans_else_the_first_negative();
   test_proxy_is_raw_strip_dng_with_the_scans_words();
   test_header_keeps_a_whole_part_header_else_the_standard();
+  test_the_standard_stock_is_the_first_negative();
   test_sync_fills_each_frames_defaults();
   test_sync_writes_the_print_only_once_it_is_read();
   test_an_unknown_call_or_bad_json_is_refused();

@@ -51,7 +51,7 @@ async function load() {
   for (const [n] of ws) windowsScannedWhole.add(n);
   const have = await spoolSweep(s, ws).catch(() => new Set());
   if (s !== cur) return;
-  for (const [n, id, b] of ws) if (have.has(n)) spoolWrite(s, n, id, b);
+  for (const [n, id, b] of ws) if (have.has(n)) await spoolWrite(s, n, id, b);
   drawStrip();
   jobs();
   while (qStale()) await qSync();
@@ -77,9 +77,9 @@ async function spoolSweep(s, ws) {
     },
   );
 }
-function spoolWrite(s, name, id, boot) {
-  const fr = framesOf(name).filter((n) => !framesWithDngInLibrary.includes(n));
-  if (!fr.length) return;
+async function spoolWrite(s, name, id, boot) {
+  const fr = (await windowFrames(name)).filter((n) => !framesWithDngInLibrary.includes(n));
+  if (s !== cur || !fr.length) return;
   wrFollow(s, name, id, fr, SD.open(Object.assign(sdOpen(s, name), { keep: false })), boot);
   const fin = writerFinishedByKey.get(wrKey(name, boot, id));
   if (fin)

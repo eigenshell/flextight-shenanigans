@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const edgeMarks = [],
-  stripsJoinedEdgeHistory = new Set();
+const edgeMarks = [];
 const fm = { ok: 0, warn: "" };
 let focusMapHolderType = "";
 const localClock = () => {
@@ -29,13 +28,14 @@ function fmSay(m) {
     old = el.textContent ? el.textContent.split("\n") : [];
   if (!old.includes(m)) el.textContent = old.concat(m).join("\n");
 }
-function edgeFollow(j, td) {
-  if (j.kind !== "scan" || j.srv === "done" || !j.bucket || !j.body) return;
+function edgeFollow(j, td, checks) {
   const s = cur;
   let edgeBegun = 0,
     bad = 0;
   td.onEachInTurnWithReplay(async (e) => {
     if (s !== cur || bad || (e.p && e.p.crop)) return;
+    const edge = (await checks).edge;
+    if (!edge) return;
     try {
       if (e.ev === "lines") {
         if (!edgeBegun) {
@@ -43,16 +43,15 @@ function edgeFollow(j, td) {
           if (!cal) throw new Error("no calibration before the image");
           if (focusMapHolderType) await ft("focusmapUse", focusMapHolderType);
           estRedo();
-          await ft("edgeBegin", j.bucket, cal, e.p.head, j.body.window.y / 1000, meta || null);
+          await ft("edgeBegin", edge.bucket, cal, e.p.head, edge.along_mm, meta || null);
           edgeBegun = 1;
         }
         await edgeSay(j, await ft("edgeLines", e.b));
       } else if (e.ev === "end" && edgeBegun) {
         await edgeSay(j, await ft("edgeEnd"));
-        const line = await ft("edgeJoin", stripsJoinedEdgeHistory.has(s) ? 0 : 1);
+        const line = await ft("edgeJoinStrip", s);
         if (line) {
           estRedo();
-          stripsJoinedEdgeHistory.add(s);
           await putLineTheEnginesMapAlreadyHas(line);
         }
       }

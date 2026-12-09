@@ -10,8 +10,7 @@ const sdOpen = (s, name) => {
   const t = taskOf(s, name);
   return { strip: s, name, id: t ? t.id : 0, boot: t ? lastQ.boot || 0 : 0, live: 1 };
 };
-const WINDOW_TASK_NAME = /^w(\d\d(?:\.\d\d)*)_h[0-9a-f]{8}(?:_g\d+)?$/,
-  framesOf = (n) => n.match(WINDOW_TASK_NAME)[1].split(".").map(Number);
+const windowFrames = async (name) => (await ft("window", "frames", JSON.stringify({ name }))).frames;
 const clearQ = () =>
   (queueChangesInTurn = queueChangesInTurn
     .then(async () => {

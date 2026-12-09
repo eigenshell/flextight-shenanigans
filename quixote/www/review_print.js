@@ -24,8 +24,8 @@ async function printSync() {
   G.isPrintRead = 1;
 }
 const scanStockId = () => scanFacts().emulsion;
-function printFrom(sc) {
-  const p = lastScanStep.then(() => ft("printFrom", sc));
+function printOpen(sc) {
+  const p = lastScanStep.then(() => ft("printOpen", sc));
   lastScanStep = p.catch(() => null);
   return p;
 }

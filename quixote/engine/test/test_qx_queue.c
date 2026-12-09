@@ -141,13 +141,15 @@ test_step_new_waiting_task_ended_unseen_task_dropped_task_and_freed_slot(void) {
     "\"kept\":[{\"body\":{\"a\":1},\"sharp\":[[0.1,2]],\"fm\":{\"src\":"
     "\"map\"}},null,null],\"now\":1000}",
     "{\"do\":[[\"seen\",[3,9]],[\"warn\"],[\"new\",{\"id\":3,\"kind\":"
-    "\"scan\",\"op\":\"scan\",\"name\":\"w01_h0000000a\",\"state\":"
+    "\"scan\",\"op\":\"scan\",\"name\":\"w01_h0000000a\",\"window\":true,"
+    "\"state\":"
     "\"waiting\",\"srv\":\"waiting\",\"frames\":[1],\"body\":{\"a\":1},"
     "\"sharp\":[[0.10000000000000001,2]],\"more\":[],\"src\":\"map\"},"
     "[[\"keys\"],[\"wait\"]]],[\"set\",3,{\"srv\":\"waiting\",\"crops\":2,"
     "\"wait\":[2,1000],\"state\":\"waiting\"},[[\"reason\"]]],[\"keep\",3],"
     "[\"pull\",3],[\"follow\",3],[\"answer\",3],[\"new\",{\"id\":4,\"kind\":"
-    "\"scan\",\"op\":\"scan\",\"name\":\"w02_h0000000b\",\"state\":"
+    "\"scan\",\"op\":\"scan\",\"name\":\"w02_h0000000b\",\"window\":true,"
+    "\"state\":"
     "\"failed\",\"srv\":\"failed\",\"frames\":[2,5],\"sharp\":[],\"more\":[],"
     "\"closed\":1,\"seenEnded\":1},[[\"body\"],[\"keys\"],[\"wait\"]]],"
     "[\"fail\",2],[\"drop\",2],[\"show\"],[\"start\"]]}"));
@@ -186,7 +188,8 @@ test_step_a_task_failed_page_fell_behind_carries_its_reason_and_fails_unseen(
     "\"reason\":\"page fell behind\",\"crops\":0,\"state\":\"failed\"},[]],"
     "[\"pull\",1],[\"set\",1,{\"ending\":1},[]],[\"done\",1],[\"new\",{"
     "\"id\":2,\"kind\":\"scan\",\"op\":\"scan\",\"name\":"
-    "\"w06_h0000000b\",\"state\":\"failed\",\"srv\":\"failed\",\"frames\":"
+    "\"w06_h0000000b\",\"window\":true,\"state\":\"failed\",\"srv\":\"failed\","
+    "\"frames\":"
     "[6],\"sharp\":[],\"more\":[],\"closed\":1,\"seenEnded\":1},[[\"body\"],"
     "[\"keys\"],[\"wait\"]]],[\"fail\",6],[\"show\"]]}"));
 }
@@ -400,7 +403,8 @@ static void test_step_a_preview_ended_while_live_is_not_closed_unseen(void) {
     "\"control\":true,\"reviewed\":\"s\",\"preview_live\":true,"
     "\"tasks\":[],\"kept\":[null]}",
     "{\"do\":[[\"seen\",[]],[\"warn\"],[\"new\",{\"id\":5,\"kind\":"
-    "\"preview\",\"op\":\"preview\",\"state\":\"done\",\"srv\":\"done\","
+    "\"preview\",\"op\":\"preview\",\"window\":false,\"state\":\"done\","
+    "\"srv\":\"done\","
     "\"sharp\":[],\"more\":[]},[[\"name\"],[\"frames\"],[\"body\"],"
     "[\"keys\"],[\"wait\"]]],[\"set\",5,{\"srv\":\"done\"},[[\"reason\"],"
     "[\"crops\"]]],[\"pull\",5],[\"set\",5,{\"ending\":1},[]],[\"done\",5],"
@@ -440,6 +444,22 @@ static void test_window_names_are_w_two_digit_frames_h_8_hex_optional_g(void) {
     "[0,1]"));
 }
 
+static void test_redo_deletes_only_the_ended_tasks_of_that_name(void) {
+  CHECK(call_gives_exactly(
+    "redo",
+    "{\"strip\":\"s\",\"name\":\"strip\",\"tasks\":["
+    "{\"id\":1,\"strip\":\"s\",\"name\":\"strip\",\"state\":\"done\"},"
+    "{\"id\":2,\"strip\":\"s\",\"name\":\"strip\",\"state\":\"running\"},"
+    "{\"id\":3,\"strip\":\"t\",\"name\":\"strip\",\"state\":\"failed\"},"
+    "{\"id\":4,\"strip\":\"s\",\"name\":\"w01_h0000000a\","
+    "\"state\":\"stopped\"},"
+    "{\"id\":5,\"strip\":\"s\",\"name\":\"strip\",\"state\":\"stopped\"},"
+    "{\"id\":6,\"strip\":\"s\",\"name\":\"strip\",\"state\":\"failed\"}]}",
+    "{\"delete\":[1,5,6]}"));
+  CHECK(call_gives_exactly("redo", "{\"strip\":\"s\",\"name\":\"strip\"}",
+                           "{\"delete\":[]}"));
+}
+
 int main(void) {
   test_ledger_lists_only_the_records_whose_scan_is_the_labels_hash();
   test_table_of_the_page();
@@ -469,5 +489,6 @@ int main(void) {
   test_undo_refusal_names_a_frame_started_since();
   test_nearest_frame_by_middle_first_of_equals();
   test_queue_refuses_an_unknown_call_and_input_not_json();
+  test_redo_deletes_only_the_ended_tasks_of_that_name();
   return TEST_DONE();
 }

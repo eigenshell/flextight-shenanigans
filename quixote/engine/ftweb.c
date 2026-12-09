@@ -75,6 +75,7 @@
 #include "qx_stream.h"
 #include "qx_texts.h"
 #include "qx_view.h"
+#include "qx_window.h"
 #include "qx_words.h"
 #include "qx_writer.h"
 
@@ -144,6 +145,15 @@ typedef struct {
   uint32_t dng_ppi;
 } strip_proxy;
 
+#define EDGE_JOINED_STRIPS_KEPT 64
+#define STRIP_NAME_BYTES_WITH_NUL 128
+
+typedef struct edge_joined_strips {
+  char names[EDGE_JOINED_STRIPS_KEPT][STRIP_NAME_BYTES_WITH_NUL];
+  uint32_t count;
+  uint32_t next_slot;
+} edge_joined_strips;
+
 struct ftw {
   ft_lens lens;
   ft_dmax_table measured_dmax;
@@ -159,6 +169,7 @@ struct ftw {
   ft_print_frame strip_frame;
   strip_proxy proxy;
   qx_focus focus;
+  edge_joined_strips edge_joined;
   qx_output output;
   editor_look* look;
   qx_out out;
@@ -434,6 +445,39 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   if(len >= sizeof text) return fail(w, "dmax: the table does not fit");
   qx_out_clear(&w->out);
   return outf(w, "%s", text);
+}
+
+static char* copy_of_out_text_or_null(const ftw* w) {
+  char* copy = malloc(w->out.length + 1);
+  if(copy == NULL) return NULL;
+  if(w->out.length > 0) memcpy(copy, w->out.bytes, w->out.length);
+  copy[w->out.length] = 0;
+  return copy;
+}
+
+int ftw_dmax_fresh(ftw* w, const unsigned char* cal, size_t cal_n,
+                   const char* part_head, size_t part_head_n, double preview_px,
+                   const char* taken, size_t taken_n) {
+  char* header = qx_scan_rules_part_header(part_head, part_head_n, preview_px);
+  if(header == NULL) return fail(w, "out of memory");
+  int measured =
+    ftw_dmax_measure(w, cal, cal_n, header, strlen(header), taken, taken_n);
+  free(header);
+  if(measured != 0) {
+    char why[sizeof w->err];
+    memcpy(why, w->err, sizeof why);
+    qx_out_clear(&w->out);
+    int rc = outf(w, "{\"put\":null,\"why\":");
+    rc = rc ? rc : out_json_string(w, why);
+    return rc ? rc : outf(w, "}");
+  }
+  char* table = copy_of_out_text_or_null(w);
+  if(table == NULL) return fail(w, "out of memory");
+  qx_out_clear(&w->out);
+  int rc = outf(w, "{\"put\":");
+  rc = rc ? rc : out_json_string(w, table);
+  free(table);
+  return rc ? rc : outf(w, ",\"why\":\"\"}");
 }
 
 int ftw_job_load(ftw* w, const char* text, size_t n) {
@@ -1907,6 +1951,15 @@ int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
     w, qx_focus_record_peak(&w->focus, &peak, &w->out, &error), &error);
 }
 
+int ftw_focusmap_found(ftw* w, const char* task, size_t task_n, int date) {
+  qx_focus_peak_result peak;
+  ft_err error = {""};
+  if(qx_window_read_found_peak(task, task_n, date, &peak, &error) != 0)
+    return fail_e(w, &error);
+  return status_or_fail(
+    w, qx_focus_record_peak(&w->focus, &peak, &w->out, &error), &error);
+}
+
 int ftw_focus_calibration(ftw* w, double ppi, int bin) {
   qx_focus_calibration_verdict verdict;
   ft_err error = {""};
@@ -1953,6 +2006,38 @@ int ftw_edge_join(ftw* w, int is_new_strip) {
   return status_or_fail(
     w, qx_focus_edge_join(&w->focus, is_new_strip != 0, &w->out, &error),
     &error);
+}
+
+static bool is_edge_history_joined_for(const edge_joined_strips* joined,
+                                       const char* strip) {
+  for(uint32_t slot = 0; slot < joined->count; slot++) {
+    if(strcmp(joined->names[slot], strip) == 0) return true;
+  }
+  return false;
+}
+
+static void remember_edge_history_joined_for(edge_joined_strips* joined,
+                                             const char* strip) {
+  snprintf(joined->names[joined->next_slot], STRIP_NAME_BYTES_WITH_NUL, "%s",
+           strip);
+  joined->next_slot = (joined->next_slot + 1) % EDGE_JOINED_STRIPS_KEPT;
+  if(joined->count < EDGE_JOINED_STRIPS_KEPT) joined->count++;
+}
+
+int ftw_edge_join_strip(ftw* w, const char* strip, size_t strip_n) {
+  char name[STRIP_NAME_BYTES_WITH_NUL];
+  if(strip == NULL || strip_n >= sizeof name)
+    return fail(w, "edge check: no strip, or its name is too long");
+  memcpy(name, strip, strip_n);
+  name[strip_n] = 0;
+  bool is_new_strip =
+    is_edge_history_joined_for(&w->edge_joined, name) == false;
+  ft_err error = {""};
+  int32_t joined = qx_focus_edge_join(&w->focus, is_new_strip, &w->out, &error);
+  if(joined < 0) return fail_e(w, &error);
+  if(joined > 0 && is_new_strip)
+    remember_edge_history_joined_for(&w->edge_joined, name);
+  return (int)joined;
 }
 
 int ftw_region_sharpness(ftw* w, const unsigned short* band_lines_raw,
@@ -2441,6 +2526,24 @@ int ftw_print_from(ftw* w, const char* scan, size_t n) {
   return status_or_fail(w, status, &error);
 }
 
+int ftw_print_open(ftw* w, const char* scan, size_t n) {
+  if(ftw_print_from(w, scan, n) == 0) {
+    qx_out_clear(&w->out);
+    return outf(w, "{\"why\":\"\",\"emulsion\":null}");
+  }
+  char why[sizeof w->err];
+  memcpy(why, w->err, sizeof why);
+  const char* standard = qx_scan_rules_standard_stock();
+  ft_err error = {""};
+  if(qx_print_new(&w->print, standard, &error) != 0) return fail_e(w, &error);
+  qx_out_clear(&w->out);
+  int rc = outf(w, "{\"why\":");
+  rc = rc ? rc : out_json_string(w, why);
+  rc = rc ? rc : outf(w, ",\"emulsion\":");
+  rc = rc ? rc : out_json_string(w, standard);
+  return rc ? rc : outf(w, "}");
+}
+
 int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,
               size_t n) {
   (void)call_n;
@@ -2464,3 +2567,13 @@ int ftw_scan_rules(ftw* w, const char* call, size_t call_n, const char* text,
   return out_take_owned_text_or_fail(w, qx_scan_rules(call, text, n, &error),
                                      &error);
 }
+
+int ftw_window(ftw* w, const char* call, size_t call_n, const char* text,
+               size_t n) {
+  (void)call_n;
+  ft_err error;
+  return out_take_owned_text_or_fail(w, qx_window(call, text, n, &error),
+                                     &error);
+}
+
+int ftw_thumb_long_side_px(void) { return QX_OUTPUT_THUMB_LONG_SIDE_PX; }

@@ -10,6 +10,7 @@
 #include "ft_text.h"
 #include "qx_json.h"
 #include "qx_text.h"
+#include "qx_window.h"
 
 #define THIS_RUN_RANK_ABOVE_ANY_TASK_ID 4294967296.0
 #define UNDO_ENTRY_BYTES_BESIDE_JOB_TEXT 48
@@ -456,6 +457,13 @@ static bool in_snapshot(const qx_json* snapshot, double id) {
   return false;
 }
 
+static int32_t frames_of_window_name(const qx_json* name,
+                                     uint32_t frames[QX_WINDOW_FRAMES_MAX]) {
+  if(name == NULL || name->type != QX_JSON_STRING)
+    return QX_WINDOW_NOT_A_WINDOW_NAME;
+  return qx_window_frames_of_name(name->string, name->string_length, frames);
+}
+
 static int write_new(const qx_json* x, const qx_json* kept, bool unseen_end,
                      ft_text_buffer* out) {
   char undefined_text[160];
@@ -469,6 +477,12 @@ static int write_new(const qx_json* x, const qx_json* kept, bool unseen_end,
   ft_append_text(out,
                  is(get(x, "kind"), "preview") ? "\"preview\"" : "\"scan\"");
   write_member("name", get(x, "name"), &first, out, &undefined);
+  uint32_t frames[QX_WINDOW_FRAMES_MAX];
+  write_key_with_comma_unless_first("window", &first, out);
+  ft_append_text(out, frames_of_window_name(get(x, "name"), frames) ==
+                          QX_WINDOW_NOT_A_WINDOW_NAME
+                        ? "false"
+                        : "true");
   write_member("state", get(x, "state"), &first, out, &undefined);
   write_member("srv", get(x, "state"), &first, out, &undefined);
   write_member("frames", get(x, "frames"), &first, out, &undefined);
@@ -978,32 +992,6 @@ static int call_ledger(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   return 0;
 }
 
-static bool is_digit(char c) { return c >= '0' && c <= '9'; }
-
-static bool is_window_name(const qx_json* name, size_t* frame_digits_end) {
-  if(name == NULL || name->type != QX_JSON_STRING) return false;
-  const char* at = name->string;
-  const char* end = at + name->string_length;
-  if(at == end || *at++ != 'w') return false;
-  for(;;) {
-    if(end - at < 2 || !is_digit(at[0]) || !is_digit(at[1])) return false;
-    at += 2;
-    if(at == end || *at != '.') break;
-    at++;
-  }
-  *frame_digits_end = (size_t)(at - name->string);
-  if(end - at < 10 || at[0] != '_' || at[1] != 'h') return false;
-  at += 2;
-  for(int i = 0; i < 8; i++, at++) {
-    if(!is_digit(*at) && !(*at >= 'a' && *at <= 'f')) return false;
-  }
-  if(at == end) return true;
-  if(end - at < 3 || at[0] != '_' || at[1] != 'g') return false;
-  for(at += 2; at < end; at++)
-    if(!is_digit(*at)) return false;
-  return true;
-}
-
 static double rank_of(const qx_json* whole, const qx_json* boot) {
   const qx_json* task_id = whole->first->next;
   return (is_js_strictly_equal(task_id->next, boot)
@@ -1041,8 +1029,9 @@ static int call_win_files(const qx_json* in, ft_text_buffer* out) {
   size_t kept_count = 0;
   size_t at = 0;
   FOR_EACH_MEMBER(w, wholes) {
-    size_t frame_digits_end = 0;
-    if(count_of(w) == 3 && is_window_name(w->first, &frame_digits_end)) {
+    uint32_t frames[QX_WINDOW_FRAMES_MAX];
+    if(count_of(w) == 3 &&
+       frames_of_window_name(w->first, frames) != QX_WINDOW_NOT_A_WINDOW_NAME) {
       size_t slot = 0;
       while(slot < kept_count &&
             !is_js_strictly_equal(kept[slot]->first, w->first))
@@ -1064,12 +1053,6 @@ static int call_win_files(const qx_json* in, ft_text_buffer* out) {
   free(kept);
   free(index);
   return 0;
-}
-
-static double digits_value(const char* at, const char* end) {
-  double value = 0;
-  for(; at < end; at++) value = value * 10 + (*at - '0');
-  return value;
 }
 
 static void add_name_once(const qx_json* value, const qx_json** names,
@@ -1121,11 +1104,10 @@ static int call_spool_sweep(const qx_json* in, ft_text_buffer* out) {
          !is_js_strictly_equal(w->last, boot)) {
         continue;
       }
-      size_t frame_digits_end = 0;
-      if(!is_window_name(name, &frame_digits_end)) break;
-      for(size_t at = 1; at + 2 <= frame_digits_end && !keep; at += 3)
-        keep = !js_includes_number(
-          landed, digits_value(name->string + at, name->string + at + 2));
+      uint32_t frames[QX_WINDOW_FRAMES_MAX];
+      int32_t frame_count = frames_of_window_name(name, frames);
+      for(int32_t at = 0; at < frame_count && !keep; at++)
+        keep = !js_includes_number(landed, frames[at]);
       break;
     }
     if(keep) {
@@ -1273,6 +1255,24 @@ static int call_post(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
+static int call_redo(const qx_json* in, ft_text_buffer* out) {
+  const qx_json* strip = get(in, "strip");
+  const qx_json* name = get(in, "name");
+  bool first = true;
+  ft_append_text(out, "{\"delete\":[");
+  FOR_EACH_MEMBER(x, get(in, "tasks")) {
+    if(is_js_strictly_equal(get(x, "strip"), strip) == false ||
+       is_js_strictly_equal(get(x, "name"), name) == false ||
+       ended(get(x, "state")) == false ||
+       get(x, "id") == NULL)
+      continue;
+    write_comma_unless_first(&first, out);
+    qx_json_write(get(x, "id"), out);
+  }
+  ft_append_text(out, "]}");
+  return 0;
+}
+
 typedef enum call_kind {
   CALL_TABLE,
   CALL_STEP,
@@ -1284,12 +1284,13 @@ typedef enum call_kind {
   CALL_UNDO_REFUSAL,
   CALL_NEAREST,
   CALL_POST,
+  CALL_REDO,
   CALL_COUNT
 } call_kind;
 
 static const char* const CALL_NAMES[CALL_COUNT] = {
-  "table",      "step",     "recover",     "ledger",  "winFiles",
-  "spoolSweep", "undoTrim", "undoRefusal", "nearest", "post",
+  "table",    "step",        "recover", "ledger", "winFiles", "spoolSweep",
+  "undoTrim", "undoRefusal", "nearest", "post",   "redo",
 };
 
 typedef struct queue_call {
@@ -1322,6 +1323,8 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
       return call_nearest(in, out, error);
     case CALL_POST:
       return call_post(in, out);
+    case CALL_REDO:
+      return call_redo(in, out);
     case CALL_COUNT:
       break;
   }

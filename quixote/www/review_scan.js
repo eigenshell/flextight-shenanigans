@@ -151,13 +151,8 @@ async function edits() {
   frameFastestOverride = r.fastest;
   dusts = r.dust;
   nrs = r.detail;
-  try {
-    await printFrom(sc);
-  } catch (e) {
-    st("print: " + e.message, 1);
-    const unknownStockFallsBackTo = ems.find((x) => x.mode === "negative") || ems[0];
-    await ft("printNew", unknownStockFallsBackTo.id);
-  }
+  const opened = await printOpen(sc);
+  if (opened.why) st("print: " + opened.why, 1);
   if (s !== cur) return;
   await printSync();
   await filmCtrls();

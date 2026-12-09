@@ -144,7 +144,8 @@ static void test_a_window_task_posts_its_record_with_the_history_focus(void) {
   CHECK(is_text_and_free_it(
     qx_plan_task(ASK, strlen(ASK), NULL),
     "{\"record\":{\"kind\":\"scan\",\"op\":\"scan\",\"name\":\"w01.02_"
-    "h0badf00d\",\"state\":\"queued\",\"srv\":\"queued\",\"frames\":[1,2],"
+    "h0badf00d\",\"window\":true,\"state\":\"queued\",\"srv\":\"queued\","
+    "\"frames\":[1,2],"
     "\"body\":{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"w01.02_"
     "h0badf00d\",\"window\":{\"x\":1,\"y\":2,\"w\":3,\"h\":4,\"ppi\":1730,"
     "\"bin\":2},\"focus\":{\"offset\":-5},\"frames\":[1,2]},\"keys\":\"k\","
@@ -315,6 +316,8 @@ static void test_an_answer_on_a_peak_adds_offset_half_dof_focus_and_say(void) {
   CHECK_NEAR(qx_json_get(focus, "peak")->number, -0.4, 1e-12);
   CHECK(qx_json_get(focus, "top")->number == 0.5);
   CHECK(qx_json_get(focus, "check")->type == QX_JSON_NULL);
+  CHECK(qx_json_string_is(qx_json_get(value, "act"), "focus"));
+  CHECK(qx_json_get(value, "calibration")->number == 0);
   qx_json_free(value);
   free(text);
 }
@@ -341,6 +344,16 @@ static void test_an_answer_without_a_peak_says_why_and_not_scanned(void) {
                           "frame 1: unable to determine focus, no suitable "
                           "texture found. Not scanned; Confirm sends them "
                           "again."));
+  CHECK(qx_json_string_is(qx_json_get(value, "act"), "drop"));
+  CHECK(qx_json_get(value, "calibration")->type == QX_JSON_NULL);
+  qx_json_free(value);
+  free(text);
+  snprintf(none, sizeof none, "{\"none\":\"%s\",\"edge\":1}",
+           ft_describe_probe_why(FT_PROBE_WHY_FLAT));
+  text = qx_plan_answer(none, strlen(none), &asked, "frame 1", NULL);
+  value = qx_json_parse(text, strlen(text), NULL);
+  CHECK(qx_json_string_is(qx_json_get(value, "act"), "drop"));
+  CHECK(qx_json_get(value, "calibration")->number == 1);
   qx_json_free(value);
   free(text);
 }
@@ -350,7 +363,8 @@ static void test_an_answer_with_a_next_crop_puts_a_sweep_of_it(void) {
   qx_plan_probe_asked asked = asked_at(41, 1730, 1, 0);
   CHECK(is_text_and_free_it(
     qx_plan_answer(NEXT, strlen(NEXT), &asked, "frame 1", NULL),
-    "{\"next\":20,\"step\":5,\"focus_body\":{\"sweep\":[20]}}"));
+    "{\"next\":20,\"step\":5,\"focus_body\":{\"sweep\":[20]},"
+    "\"act\":\"sweep\",\"calibration\":null}"));
 }
 
 static void test_an_answer_on_a_peak_puts_its_offset_and_keeps_found(void) {

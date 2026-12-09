@@ -30,7 +30,8 @@ const dngText = (s, n, kv) =>
   ft("dngText", { holder: holderOf(), ppi: kv.ppi || "", bin: kv.bin || "", scan: s, emulsion: scanStockId(), frame: n },
     localClock());
 const jpegOn = () => !!openScan && openScan.jpeg;
-const THUMB_LONG_SIDE_PX = 512;
+let thumbLongSidePxAsked = null;
+const thumbLongSidePx = () => (thumbLongSidePxAsked = thumbLongSidePxAsked || ft("thumbPx"));
 const errText = (e) => (e && e.message) || String(e);
 const wrAsk = (call, input) => ft("writer", call, JSON.stringify(input));
 const wrFramesNow = (q) =>
@@ -130,7 +131,7 @@ async function wrBegin(q, p) {
   if (!cal) throw new Error("no calibration before the image");
   q.chunkBytes = (await wrAsk("chunk", { line_bytes: p.lineBytes })).bytes;
   dmaxFromFreshScan(cal, p.head);
-  const fr = framesOf(q.name),
+  const fr = await windowFrames(q.name),
     ks = keysOf(q.name) || (await ft("scanKeys", fr, pxOf(fr[0]))),
     mt = (await partHeaderOrStandard(p.head)) + ks;
   q.dir = await scanDirs(q.s);
@@ -158,7 +159,7 @@ async function wrBegin(q, p) {
                               paper: film ? film.paper : openScan.paper, cmyd: kOf(n), rotate: turnOf(n), detail: nr });
       await ft("detail", n, nr);
       f.recipe = await rec;
-      const r = await ft("jpegBegin", n, cal, mt, p.faul, null, THUMB_LONG_SIDE_PX);
+      const r = await ft("jpegBegin", n, cal, mt, p.faul, null, await thumbLongSidePx());
       f.jpg = { h: r.handle, sink: null, done: 0, out: null };
       if (await letGoIfWriterDied(q, f)) return;
       f.jpg.sink = await fileSink(q.dir.out, f.base + ".jpg");
@@ -312,9 +313,10 @@ async function wrFail(q, why) {
   writersByWindowTask.delete(q.k);
   SD.feed(q.td, 0);
   for (const f of q.fs) await wrDrop(q, f, why);
-  const now = { short: q.short, todo: q.todo, begun: q.fs.map((f) => f.n), frames: framesOf(q.name), why };
+  const begun = q.fs.map((f) => f.n);
   try {
-    const left = await wrAsk("not_written", now);
+    const now = { short: q.short, todo: q.todo, begun, frames: await windowFrames(q.name), why },
+      left = await wrAsk("not_written", now);
     for (const n of left.failed) scanFailed(q, n, why);
     if (left.say) wrSay(0, left.say, 1);
   } catch (e) {

@@ -12,4 +12,9 @@
 char* qx_scan_rules(const char* call_name, const char* facts_json,
                     size_t facts_json_bytes, ft_err* error);
 
+const char* qx_scan_rules_standard_stock(void);
+
+char* qx_scan_rules_part_header(const char* part_head_or_null,
+                                size_t part_head_bytes, double preview_px_or_0);
+
 #endif
