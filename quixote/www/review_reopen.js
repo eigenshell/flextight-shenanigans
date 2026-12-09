@@ -22,7 +22,7 @@ async function load() {
     else if (!$("rst").classList.contains("err")) st("no preview yet");
     return;
   }
-  meta = partHeaderOrStandard(partHeader);
+  meta = await partHeaderOrStandard(partHeader);
   await edits();
   if (s !== cur) return;
   const rawLineBytes = +(meta.match(/^px=(\d+)/m) || [0, 666])[1] * 6;

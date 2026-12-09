@@ -70,6 +70,7 @@
 #include "qx_queue.h"
 #include "qx_scan.h"
 #include "qx_scan_record.h"
+#include "qx_scan_rules.h"
 #include "qx_spool.h"
 #include "qx_stream.h"
 #include "qx_texts.h"
@@ -2453,5 +2454,13 @@ int ftw_writer(ftw* w, const char* call, size_t call_n, const char* text,
   (void)call_n;
   ft_err error;
   return out_take_owned_text_or_fail(w, qx_writer(call, text, n, &error),
+                                     &error);
+}
+
+int ftw_scan_rules(ftw* w, const char* call, size_t call_n, const char* text,
+                   size_t n) {
+  (void)call_n;
+  ft_err error;
+  return out_take_owned_text_or_fail(w, qx_scan_rules(call, text, n, &error),
                                      &error);
 }

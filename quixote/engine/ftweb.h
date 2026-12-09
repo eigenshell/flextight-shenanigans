@@ -262,5 +262,7 @@ int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,
               size_t n);
 int ftw_writer(ftw* w, const char* call, size_t call_n, const char* text,
                size_t n);
+int ftw_scan_rules(ftw* w, const char* call, size_t call_n, const char* text,
+                   size_t n);
 
 #endif

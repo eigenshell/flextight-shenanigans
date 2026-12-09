@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const holderOf = () =>
-  !openScan ? "" : openScan.holder.type || (openScan.holder.choice !== "auto" ? openScan.holder.choice : "");
+const holderOf = () => scanFacts().holder;
 function holderSay() {
   focusMapHolderType = holderOf();
   if (openScan && openScan.holder.note) st("holder: " + openScan.holder.note, 1);
@@ -18,9 +17,19 @@ async function holderCheck() {
     return st("holder: " + e.message, 1);
   }
   if (!d || s !== cur || !openScan) return;
+  const sc = openScan,
+    decided = { ...h, type: d.type, code: d.code, note: d.note };
+  let facts;
+  try {
+    facts = await scanRule("facts", { scan: { ...sc, holder: decided } });
+  } catch (e) {
+    return st("holder: " + e.message, 1);
+  }
+  if (s !== cur || openScan !== sc) return;
   h.type = d.type;
   h.code = d.code;
   h.note = d.note;
+  factsByScan.set(sc, facts);
   holderSay();
   scanSave();
 }

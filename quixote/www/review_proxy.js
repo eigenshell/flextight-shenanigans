@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const STRIP_PROXY_FILE = "strip.dng";
 async function proxyWrite(s) {
+  let proxy = { proxy: "the strip proxy" };
   try {
-    const t = await ft("dngText", { holder: holderOf(), scan: s, emulsion: scanStockId(), proxy: "strip" }, localClock()),
+    proxy = await scanRule("proxy", { scan: openScan, id: s });
+    const t = await ft("dngText", proxy.words, localClock()),
       b = await ft("stripProxy", t.description, t.date),
       dirs = await scanDirs(s);
-    await libWrite(dirs.raw, STRIP_PROXY_FILE, b);
+    await libWrite(dirs.raw, proxy.file, b);
     if (s !== cur || !openScan) return;
-    openScan.proxy = "raw/" + STRIP_PROXY_FILE;
+    openScan.proxy = proxy.proxy;
     scanSave();
   } catch (e) {
-    st("raw/" + STRIP_PROXY_FILE + ": " + errText(e), 1);
+    st(proxy.proxy + ": " + errText(e), 1);
   }
 }
 async function replaceTheEndedStreamsProxyWithTheScans(s) {

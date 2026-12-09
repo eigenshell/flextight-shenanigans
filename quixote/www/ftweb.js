@@ -496,6 +496,8 @@ const ops = {
     withPut([call, input], (...a) => (ok(X.ftw_queue(w, ...a)), JSON.parse(text()))),
   writer: (call, input) =>
     withPut([call, input], (...a) => (ok(X.ftw_writer(w, ...a)), JSON.parse(text()))),
+  scanRules: (call, input) =>
+    withPut([call, input], (...a) => (ok(X.ftw_scan_rules(w, ...a)), JSON.parse(text()))),
 };
 
 const ANSWER_BYTES_TRANSFERRED_BY_OP = {
@@ -509,7 +511,7 @@ const ANSWER_BYTES_TRANSFERRED_BY_OP = {
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows"]);
-const QUICK_OPS = new Set(["queue", "writer", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
+const QUICK_OPS = new Set(["queue", "writer", "scanRules", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint", "lookPrintBase",
                       "view", "libraryWords", "editorView", "editorFit", "editorCanvas", "detail"]);

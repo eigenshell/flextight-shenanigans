@@ -15,9 +15,10 @@ const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
   probeOf = (n) => (frameProbeOverride[n] != null ? frameProbeOverride[n] : probeOn() ? 1 : 0),
   fastestOf = (n) => !!frameFastestOverride[n],
   pxOf = (n) => longSidePxByPpi.get(ppiOf(n)) || 0,
-  planSpec = (planned, emptyPlanIsNothing) => ({
+  planSpec = (planned, emptyPlanIsNothing, decision) => ({
     planned,
     some: emptyPlanIsNothing,
+    decision,
     ppi: framePpiOverride,
     scan_ppi: openScan ? openScan.ppi : 0,
     px: [...longSidePxByPpi],
