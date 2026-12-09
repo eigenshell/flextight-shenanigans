@@ -28,10 +28,9 @@ static bool starts_with_the_word_crop_zero(const uint8_t* utf8_text,
 }
 
 bool qx_spool_ends_whole(const uint8_t* spool_tail, size_t tail_length) {
-  const uint8_t* tail = spool_tail;
   for(size_t at = 0; at + QX_SPOOL_RECORD_HEAD_BYTES <= tail_length; at++) {
     size_t rest = tail_length - at - QX_SPOOL_RECORD_HEAD_BYTES;
-    const uint8_t* head = tail + at;
+    const uint8_t* head = spool_tail + at;
     if(head[QX_SPOOL_HEAD_TYPE_OFFSET] == QX_SPOOL_RECORD_TYPE_END &&
        ft_read_little_endian32(head + QX_SPOOL_HEAD_LENGTH_OFFSET) == rest) {
       return starts_with_the_word_crop_zero(head + QX_SPOOL_RECORD_HEAD_BYTES,

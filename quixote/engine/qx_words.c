@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qx_words.h"
 
-#include <math.h>
 #include <stdbool.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "ft_text.h"
@@ -11,8 +9,6 @@
 #include "qx_text.h"
 
 #define ELLIPSIS "\xe2\x80\xa6"
-#define DOUBLE_ROUND_TRIP_DIGITS 17
-#define JS_PLAIN_MOST_INTEGER_DIGITS 21
 
 static void append_escaped(ft_text_buffer* buffer, const char* text,
                            size_t length) {
@@ -34,58 +30,6 @@ static void add_text(ft_text_buffer* buffer, const char* text) {
   append_escaped(buffer, text, strlen(text));
 }
 
-static void append_js_string_of_number(ft_text_buffer* buffer, double number) {
-  if(isnan(number)) {
-    ft_append_text(buffer, "NaN");
-    return;
-  }
-  if(isinf(number)) {
-    ft_append_text(buffer, number > 0 ? "Infinity" : "-Infinity");
-    return;
-  }
-  if(number == 0) {
-    ft_append_text(buffer, "0");
-    return;
-  }
-  char scientific[40];
-  for(int digits = 1; digits <= DOUBLE_ROUND_TRIP_DIGITS; digits++) {
-    ft_text_buffer attempt = {scientific, sizeof scientific, 0};
-    ft_append_format(&attempt, "%.*e", digits - 1, number);
-    if(strtod(scientific, NULL) == number) break;
-  }
-  const char* at = scientific;
-  if(*at == '-') {
-    ft_append_text(buffer, "-");
-    at++;
-  }
-  char digits[20];
-  int count = 0;
-  for(; *at != 'e'; at++) {
-    if(*at != '.') digits[count++] = *at;
-  }
-  digits[count] = '\0';
-  int digits_before_point = (int)strtol(at + 1, NULL, 10) + 1;
-  if(count <= digits_before_point &&
-     digits_before_point <= JS_PLAIN_MOST_INTEGER_DIGITS) {
-    ft_append_text(buffer, digits);
-    for(int i = count; i < digits_before_point; i++)
-      ft_append_text(buffer, "0");
-  } else if(0 < digits_before_point &&
-            digits_before_point <= JS_PLAIN_MOST_INTEGER_DIGITS) {
-    ft_append_format(buffer, "%.*s.%s", digits_before_point, digits,
-                     digits + digits_before_point);
-  } else if(-6 < digits_before_point && digits_before_point <= 0) {
-    ft_append_text(buffer, "0.");
-    for(int i = digits_before_point; i < 0; i++) ft_append_text(buffer, "0");
-    ft_append_text(buffer, digits);
-  } else {
-    ft_append_format(buffer, "%c", digits[0]);
-    if(count > 1) ft_append_format(buffer, ".%s", digits + 1);
-    ft_append_format(buffer, "e%c%d", digits_before_point - 1 >= 0 ? '+' : '-',
-                     abs(digits_before_point - 1));
-  }
-}
-
 static void add_js_string_of_value(ft_text_buffer* buffer,
                                    const qx_json* value) {
   if(value == NULL) {
@@ -100,7 +44,7 @@ static void add_js_string_of_value(ft_text_buffer* buffer,
       ft_append_text(buffer, value->is_true ? "true" : "false");
       break;
     case QX_JSON_NUMBER:
-      append_js_string_of_number(buffer, value->number);
+      qx_json_write_js_number(value->number, buffer);
       break;
     case QX_JSON_STRING:
       append_escaped(buffer, value->string, value->string_length);
@@ -122,24 +66,6 @@ static void add_as_text_content(ft_text_buffer* buffer, const qx_json* value) {
   add_js_string_of_value(buffer, value);
 }
 
-static bool is_truthy(const qx_json* value) {
-  if(value == NULL) return false;
-  switch(value->type) {
-    case QX_JSON_NULL:
-      return false;
-    case QX_JSON_BOOL:
-      return value->is_true;
-    case QX_JSON_NUMBER:
-      return value->number != 0 && isnan(value->number) == false;
-    case QX_JSON_STRING:
-      return value->string_length > 0;
-    case QX_JSON_ARRAY:
-    case QX_JSON_OBJECT:
-      return true;
-  }
-  return false;
-}
-
 static void append_bool(ft_text_buffer* buffer, bool is_true) {
   ft_append_text(buffer, is_true ? "true" : "false");
 }
@@ -147,7 +73,7 @@ static void append_bool(ft_text_buffer* buffer, bool is_true) {
 static void add_upload_failed(ft_text_buffer* buffer, const qx_json* error,
                               const char* way_on) {
   add_text(buffer, "the upload failed: ");
-  if(is_truthy(error)) {
+  if(qx_json_is_js_truthy(error)) {
     add_js_string_of_value(buffer, error);
   } else {
     add_text(buffer, "the scanner did not start its microcode");
@@ -199,13 +125,14 @@ static int32_t write_microcode_status(const void* context,
     ft_append_text(buffer, "null");
   }
   ft_append_text(buffer, ",\"version\":\"");
-  if(is_truthy(stored)) {
+  if(qx_json_is_js_truthy(stored)) {
     add_as_text_content(buffer, qx_json_get(stored, "version"));
   } else {
     add_text(buffer, "none stored");
   }
   ft_append_text(buffer, "\",\"replace\":\"");
-  add_text(buffer, is_truthy(stored) ? "Replace" : "Choose" ELLIPSIS);
+  add_text(buffer,
+           qx_json_is_js_truthy(stored) ? "Replace" : "Choose" ELLIPSIS);
   ft_append_text(buffer, "\"}");
   return 0;
 }
@@ -245,7 +172,7 @@ static void add_refusal(ft_text_buffer* buffer, const microcode_sent* sent) {
       return;
     case 409:
       add_text(buffer, "the scanner is busy (");
-      if(is_truthy(error)) {
+      if(qx_json_is_js_truthy(error)) {
         add_js_string_of_value(buffer, error);
       } else {
         add_text(buffer, "a scan");
@@ -254,7 +181,7 @@ static void add_refusal(ft_text_buffer* buffer, const microcode_sent* sent) {
       return;
   }
   ft_append_format(buffer, "Scanner: %ld", (long)sent->http_status);
-  if(is_truthy(error)) {
+  if(qx_json_is_js_truthy(error)) {
     add_text(buffer, " ");
     add_js_string_of_value(buffer, error);
   }
@@ -273,8 +200,8 @@ static int32_t write_microcode_sent(const void* context, ft_text_buffer* buffer,
   ft_append_text(buffer, ",\"refusal\":\"");
   if(is_accepted == false) add_refusal(buffer, sent);
   ft_append_text(buffer, "\",\"uploading\":");
-  append_bool(buffer, is_truthy(qx_json_get(sent->answer_or_null_if_not_json,
-                                            "uploading")));
+  append_bool(buffer, qx_json_is_js_truthy(qx_json_get(
+                        sent->answer_or_null_if_not_json, "uploading")));
   ft_append_text(buffer, ",\"stored\":\"");
   add_text(buffer, "stored: ");
   add_js_string_of_value(buffer, version);

@@ -43,25 +43,6 @@ typedef enum change_kind {
   CHANGE_UNKNOWN
 } change_kind;
 
-static bool is_js_truthy(const qx_json* value_or_null_for_undefined) {
-  const qx_json* value = value_or_null_for_undefined;
-  if(value == NULL) return false;
-  switch(value->type) {
-    case QX_JSON_NULL:
-      return false;
-    case QX_JSON_BOOL:
-      return value->is_true;
-    case QX_JSON_NUMBER:
-      return value->number != 0 && isnan(value->number) == false;
-    case QX_JSON_STRING:
-      return value->string_length > 0;
-    case QX_JSON_ARRAY:
-    case QX_JSON_OBJECT:
-      return true;
-  }
-  return false;
-}
-
 static double number_or_nan(const qx_json* value) {
   if(value == NULL || value->type != QX_JSON_NUMBER) return NAN;
   return value->number;
@@ -114,7 +95,7 @@ static int set_copy_or_remove_when_missing(qx_json* object, const char* key,
 
 static int set_js_or(qx_json* object, const char* key, const qx_json* value,
                      const char* fallback_json) {
-  if(is_js_truthy(value))
+  if(qx_json_is_js_truthy(value))
     return set_copy_or_remove_when_missing(object, key, value);
   return qx_json_set(object, key, parse_own_json_text(fallback_json));
 }
@@ -230,7 +211,7 @@ static int sync_frames(qx_json* frames, const qx_json* change,
     }
   }
   const qx_json* film = qx_json_get(change, "film");
-  if(is_js_truthy(film)) {
+  if(qx_json_is_js_truthy(film)) {
     rc |= qx_json_set(result, "film", qx_json_new_bool(true));
     rc |= set_copy_or_remove_when_missing(result, "emulsion",
                                           qx_json_get(film, "emulsion"));
@@ -262,8 +243,8 @@ static void prune_frames(qx_json* frames, const qx_json* change) {
     qx_json* entry = *at;
     const qx_json* failed = qx_json_get(entry, "failed");
     bool stays = is_number_kept(keep, qx_json_get(entry, "n")) ||
-                 is_js_truthy(qx_json_get(entry, "raw")) ||
-                 is_js_truthy(qx_json_get(entry, "out")) ||
+                 qx_json_is_js_truthy(qx_json_get(entry, "raw")) ||
+                 qx_json_is_js_truthy(qx_json_get(entry, "out")) ||
                  has_earlier_renders(entry) ||
                  failed == NULL ||
                  failed->type != QX_JSON_NULL;
@@ -331,6 +312,14 @@ static int append_copy_unless_missing(qx_json* list,
   return append_keyless_item(list, qx_json_new_copy(value_or_null));
 }
 
+static bool is_replaced(const qx_json* old, const qx_json* new_record,
+                        const char* key) {
+  const qx_json* old_value = qx_json_get(old, key);
+  const qx_json* new_value = qx_json_get(new_record, key);
+  return qx_json_is_js_truthy(old) &&
+         is_same_string(old_value, new_value) == false;
+}
+
 static int raw_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   static const char* const KEYS[] = {"bytes", "sha256", "task", "boot"};
   qx_json* entry = find_or_make_frame_entry(frames, qx_json_get(change, "n"));
@@ -351,10 +340,8 @@ static int raw_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
     return -1;
   }
   const qx_json* old = qx_json_get(entry, "raw");
-  const qx_json* old_file = qx_json_get(old, "file");
-  if(is_js_truthy(old) &&
-     is_same_string(old_file, qx_json_get(raw, "file")) == false)
-    rc |= append_copy_unless_missing(gone, old_file);
+  if(is_replaced(old, raw, "file"))
+    rc |= append_copy_unless_missing(gone, qx_json_get(old, "file"));
   rc |= qx_json_set(entry, "raw", raw);
   return rc | qx_json_set(entry, "failed", qx_json_new_null());
 }
@@ -373,21 +360,19 @@ static int keep_as_earlier_render(qx_json* entry, const qx_json* file) {
 static int out_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   const qx_json* n = qx_json_get(change, "n");
   const qx_json* out = qx_json_get(change, "out");
-  bool existing = is_js_truthy(qx_json_get(change, "existing"));
+  bool existing = qx_json_is_js_truthy(qx_json_get(change, "existing"));
   qx_json* entry = existing ? find_first_frame_entry(frames, n)
                             : find_or_make_frame_entry(frames, n);
   if(entry == NULL) return existing ? 0 : -1;
   const qx_json* old = qx_json_get(entry, "out");
   int rc = 0;
   bool keeps_the_older_jpeg =
-    is_js_truthy(qx_json_get(change, "keeps_the_older_jpeg"));
-  if(is_js_truthy(old) && is_same_string(qx_json_get(old, "file"),
-                                         qx_json_get(out, "file")) == false)
+    qx_json_is_js_truthy(qx_json_get(change, "keeps_the_older_jpeg"));
+  if(is_replaced(old, out, "file"))
     rc |= keeps_the_older_jpeg
             ? keep_as_earlier_render(entry, qx_json_get(old, "file"))
             : append_copy_unless_missing(gone, qx_json_get(old, "file"));
-  if(is_js_truthy(old) && is_same_string(qx_json_get(old, "thumb"),
-                                         qx_json_get(out, "thumb")) == false)
+  if(is_replaced(old, out, "thumb"))
     rc |= append_copy_unless_missing(gone, qx_json_get(old, "thumb"));
   return rc | set_copy_or_remove_when_missing(entry, "out", out);
 }
@@ -522,19 +507,17 @@ static int decode_frame(const qx_json* entry, qx_json* read) {
       rc |=
         set_copy_or_remove_when_missing(qx_json_get(read, KEPT[i]), key, value);
   }
-  if(is_js_truthy(qx_json_get(entry, "dust")))
-    rc |= qx_json_set(qx_json_get(read, "dust"), key, qx_json_new_bool(true));
-  if(is_js_truthy(qx_json_get(entry, "fastest")))
-    rc |=
-      qx_json_set(qx_json_get(read, "fastest"), key, qx_json_new_bool(true));
-  if(is_js_truthy(qx_json_get(entry, "hdr")))
-    rc |= qx_json_set(qx_json_get(read, "hdr"), key, qx_json_new_bool(true));
+  static const char* const FLAGS[] = {"dust", "fastest", "hdr"};
+  for(size_t i = 0; i < sizeof FLAGS / sizeof *FLAGS; i++)
+    if(qx_json_is_js_truthy(qx_json_get(entry, FLAGS[i])))
+      rc |=
+        qx_json_set(qx_json_get(read, FLAGS[i]), key, qx_json_new_bool(true));
   const qx_json* detail = qx_json_get(entry, "detail");
   rc |= qx_json_set(qx_json_get(read, "detail"), key,
                     qx_json_is_object(detail) ? qx_json_new_copy(detail)
                                               : parse_own_json_text("{}"));
   const qx_json* raw = qx_json_get(entry, "raw");
-  if(is_js_truthy(raw)) {
+  if(qx_json_is_js_truthy(raw)) {
     qx_json* row = parse_own_json_text("[]");
     const qx_json* parts[] = {qx_json_get(raw, "boot"),
                               qx_json_get(raw, "task"), n};
@@ -546,7 +529,7 @@ static int decode_frame(const qx_json* entry, qx_json* read) {
   const qx_json* failed = qx_json_get(entry, "failed");
   if(failed == NULL || failed->type != QX_JSON_NULL) {
     rc |= append_copy_unless_missing(qx_json_get(read, "failed"), n);
-  } else if(is_js_truthy(raw)) {
+  } else if(qx_json_is_js_truthy(raw)) {
     rc |= append_copy_unless_missing(qx_json_get(read, "landed"), n);
   }
   return rc;
@@ -651,10 +634,10 @@ static int read_print_frame(const qx_json* entry,
     if(click->type != QX_JSON_NUMBER || click->number != 0)
       frame->has_clicks = true;
   const qx_json* rotate = qx_json_get(entry, "rotate");
-  frame->has_rotate = is_js_truthy(rotate);
+  frame->has_rotate = qx_json_is_js_truthy(rotate);
   frame->rotate_degrees = js_to_int32(rotate);
   const qx_json* name = qx_json_get(entry, "name");
-  if(is_js_truthy(name) && name->type == QX_JSON_STRING) {
+  if(qx_json_is_js_truthy(name) && name->type == QX_JSON_STRING) {
     frame->name = copy_text_lone_surrogates_replaced(name);
     if(frame->name == NULL) return ft_fail(error, "out of memory");
   }
@@ -675,13 +658,14 @@ int qx_scan_record_print_read(const char* record_json,
              : ft_fail(error, "scan record: its frames are not a list");
   if(rc == 0) {
     print->stock = copy_text_lone_surrogates_replaced(emulsion);
-    if(is_js_truthy(paper))
+    if(qx_json_is_js_truthy(paper))
       print->paper_or_null_for_stock_print =
         copy_text_lone_surrogates_replaced(paper);
     print->frames = calloc(frames->count + 1, sizeof *print->frames);
     if(print->stock == NULL ||
        print->frames == NULL ||
-       (is_js_truthy(paper) && print->paper_or_null_for_stock_print == NULL))
+       (qx_json_is_js_truthy(paper) &&
+        print->paper_or_null_for_stock_print == NULL))
       rc = ft_fail(error, "out of memory");
   }
   for(const qx_json* e = rc == 0 ? frames->first : NULL; rc == 0 && e != NULL;

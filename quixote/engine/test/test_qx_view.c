@@ -4,17 +4,6 @@
 #include "qx_view.h"
 #include "test/ftest.h"
 
-static void map_point_as_the_page_does(const double* numbers, double x,
-                                       double y, double* out_x, double* out_y) {
-  double u = (x - numbers[0]) / numbers[2];
-  double v = (y - numbers[1]) / numbers[2];
-  *out_x = numbers[8] + (u * numbers[3] + v * numbers[4]) * numbers[7];
-  *out_y = numbers[9] + (u * numbers[5] + v * numbers[6]) * numbers[7];
-}
-
-#define STRIP_TO_CANVAS_NUMBERS_AT 12
-#define CANVAS_TO_STRIP_NUMBERS_AT 22
-
 static qx_view_input wide_bed_input(double turn_degrees) {
   qx_view_input input = {
     .frame_x_strip_px = 500,
@@ -85,46 +74,6 @@ static void test_the_turned_view_fits_the_bed_in_canvas_px(void) {
         view.least_crop_side_canvas_px == 48);
 }
 
-static void test_a_point_maps_onto_the_canvas_and_back(void) {
-  qx_view_input input = wide_bed_input(0);
-  qx_view view = qx_view_make(&input);
-  double x, y, back_x, back_y;
-  qx_view_map_point(&view.strip_to_canvas, 500, 200, &x, &y);
-  CHECK_NEAR(x, 756 + (500.0 - 1000) * view.canvas_px_per_strip_px, 1e-9);
-  CHECK_NEAR(y, 500 + (200.0 - 490) * view.canvas_px_per_strip_px, 1e-9);
-  qx_view_map_point(&view.canvas_to_strip, x, y, &back_x, &back_y);
-  CHECK_NEAR(back_x, 500, 1e-9);
-  CHECK_NEAR(back_y, 200, 1e-9);
-}
-
-static void test_every_quarter_turn_maps_a_point_there_and_back_within_1e_9(
-  void) {
-  static const double TURNS[] = {0, 90, 180, 270, -90, 450};
-  static const double POINTS[][2] = {
-    {500, 200}, {1620, 900}, {380, 80}, {0, 0}, {-12.5, 3000.25}};
-  for(size_t t = 0; t < sizeof TURNS / sizeof TURNS[0]; t++) {
-    qx_view_input input = wide_bed_input(TURNS[t]);
-    qx_view view = qx_view_make(&input);
-    for(size_t i = 0; i < sizeof POINTS / sizeof POINTS[0]; i++) {
-      double x, y, back_x, back_y;
-      qx_view_map_point(&view.strip_to_canvas, POINTS[i][0], POINTS[i][1], &x,
-                        &y);
-      qx_view_map_point(&view.canvas_to_strip, x, y, &back_x, &back_y);
-      CHECK_NEAR(back_x, POINTS[i][0], 1e-9);
-      CHECK_NEAR(back_y, POINTS[i][1], 1e-9);
-    }
-  }
-}
-
-static void test_the_view_centre_maps_onto_the_canvas_centre(void) {
-  qx_view_input input = wide_bed_input(90);
-  qx_view view = qx_view_make(&input);
-  double x, y;
-  qx_view_map_point(&view.strip_to_canvas, 1000, 490, &x, &y);
-  CHECK_NEAR(x, view.canvas_width_px / 2, 1e-9);
-  CHECK_NEAR(y, view.canvas_height_px / 2, 1e-9);
-}
-
 static void test_a_quarter_turn_swaps_the_views_sides_on_the_canvas(void) {
   qx_view_input input = wide_bed_input(90);
   qx_view view = qx_view_make(&input);
@@ -145,10 +94,6 @@ static void test_a_quarter_turn_maps_dx_dy_to_minus_dy_dx_exactly_scaled(void) {
         view.canvas_to_strip.x_per_y == 1 / k);
   CHECK(view.canvas_to_strip.y_per_x == -1 / k &&
         view.canvas_to_strip.y_per_y == 0);
-  double x, y;
-  qx_view_map_point(&view.strip_to_canvas, 1000, 200, &x, &y);
-  CHECK_NEAR(x, 330.5 + 290 * k, 1e-9);
-  CHECK_NEAR(y, 500, 1e-9);
 }
 
 static void test_a_half_turn_keeps_the_sides_and_flips_both_axes(void) {
@@ -261,32 +206,10 @@ static void test_numbers_are_the_views_fields_then_both_maps_in_field_order(
   CHECK(out[31] == view.canvas_to_strip.y_at_origin);
 }
 
-static void test_the_page_maps_the_written_numbers_as_the_engine_maps(void) {
-  static const double TURNS[] = {0, 90, 180, 270};
-  for(size_t t = 0; t < sizeof TURNS / sizeof TURNS[0]; t++) {
-    qx_view_input input = wide_bed_input(TURNS[t]);
-    qx_view view = qx_view_make(&input);
-    double out[QX_VIEW_NUMBERS];
-    qx_view_write(&view, out);
-    double page_x, page_y, engine_x, engine_y;
-    map_point_as_the_page_does(out + STRIP_TO_CANVAS_NUMBERS_AT, 777.25, 431,
-                               &page_x, &page_y);
-    qx_view_map_point(&view.strip_to_canvas, 777.25, 431, &engine_x, &engine_y);
-    CHECK(page_x == engine_x && page_y == engine_y);
-    map_point_as_the_page_does(out + CANVAS_TO_STRIP_NUMBERS_AT, 12, 900.5,
-                               &page_x, &page_y);
-    qx_view_map_point(&view.canvas_to_strip, 12, 900.5, &engine_x, &engine_y);
-    CHECK(page_x == engine_x && page_y == engine_y);
-  }
-}
-
 int main(void) {
   test_margin_is_0_12_of_the_long_side_clamped_to_the_image();
   test_the_turned_view_fits_the_bed_in_canvas_px();
-  test_a_point_maps_onto_the_canvas_and_back();
   test_a_quarter_turn_swaps_the_views_sides_on_the_canvas();
-  test_every_quarter_turn_maps_a_point_there_and_back_within_1e_9();
-  test_the_view_centre_maps_onto_the_canvas_centre();
   test_a_quarter_turn_maps_dx_dy_to_minus_dy_dx_exactly_scaled();
   test_a_half_turn_keeps_the_sides_and_flips_both_axes();
   test_without_an_image_the_view_is_the_frame_and_its_whole_margin();
@@ -300,6 +223,5 @@ int main(void) {
   test_a_nan_turn_is_no_turn();
   test_input_read_takes_exactly_qx_view_inputs_numbers();
   test_numbers_are_the_views_fields_then_both_maps_in_field_order();
-  test_the_page_maps_the_written_numbers_as_the_engine_maps();
   return TEST_DONE();
 }

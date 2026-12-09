@@ -24,10 +24,6 @@
   "(Chrome: " LEFT_QUOTE "Allow on every visit" RIGHT_QUOTE               \
   " keeps it allowed)"
 
-#define DOUBLE_ROUND_TRIP_DIGITS 17
-#define JS_MOST_DIGITS_BEFORE_POINT 21
-#define JS_FEWEST_DIGITS_BEFORE_POINT -6
-
 typedef struct heap_text {
   char* bytes;
   size_t length;
@@ -81,12 +77,29 @@ static void grow_json_string(heap_text* text, const char* bytes,
   text->length += counting_pass.length;
 }
 
-static void grow_json_text(heap_text* text, const heap_text* words) {
+static void grow_text_then_json_text(heap_text* text, const char* before,
+                                     const heap_text* words) {
+  grow_text(text, before);
   grow_json_string(text, words->bytes, words->length);
 }
 
-static void grow_json_bool(heap_text* text, bool is_true) {
+static void grow_text_then_bool(heap_text* text, const char* before,
+                                bool is_true) {
+  grow_text(text, before);
   grow_text(text, is_true ? "true" : "false");
+}
+
+static void grow_json_or_null(heap_text* text, const qx_json* value_or_null) {
+  if(value_or_null != NULL) {
+    grow_json(text, value_or_null);
+  } else {
+    grow_text(text, "null");
+  }
+}
+
+static void free_helper_text(heap_text* text, heap_text* helper) {
+  if(helper->ran_out_of_memory) text->ran_out_of_memory = true;
+  free(helper->bytes);
 }
 
 static void grow_json_number(heap_text* text, double number) {
@@ -108,74 +121,11 @@ static char* grow_take(heap_text* text, ft_err* error) {
   return text->bytes;
 }
 
-static void write_shortest_round_trip_scientific(char* scientific,
-                                                 size_t capacity,
-                                                 double number) {
-  for(int digits = 1; digits <= DOUBLE_ROUND_TRIP_DIGITS; digits++) {
-    ft_text_buffer buffer = {scientific, capacity, 0};
-    ft_append_format(&buffer, "%.*e", digits - 1, number);
-    if(strtod(scientific, NULL) == number) break;
-  }
-}
-
 static void grow_js_string_of_number(heap_text* text, double number) {
-  if(isnan(number)) {
-    grow_text(text, "NaN");
-    return;
-  }
-  if(number == 0) {
-    grow_text(text, "0");
-    return;
-  }
-  if(number < 0) {
-    grow_text(text, "-");
-    number = -number;
-  }
-  if(isinf(number)) {
-    grow_text(text, "Infinity");
-    return;
-  }
-  char scientific[40];
-  write_shortest_round_trip_scientific(scientific, sizeof scientific, number);
-  char digit_list[DOUBLE_ROUND_TRIP_DIGITS + 1];
-  int32_t digit_count = 0;
-  const char* at = scientific;
-  for(; *at != 'e' && *at != '\0'; at++) {
-    if(*at != '.') digit_list[digit_count++] = *at;
-  }
-  int32_t power_of_ten_of_first_digit =
-    *at == 'e' ? (int32_t)strtol(at + 1, NULL, 10) : 0;
-  while(digit_count > 1 && digit_list[digit_count - 1] == '0') digit_count--;
-  int32_t digits_before_point = power_of_ten_of_first_digit + 1;
-  if(digit_count <= digits_before_point &&
-     digits_before_point <= JS_MOST_DIGITS_BEFORE_POINT) {
-    grow_bytes(text, digit_list, (size_t)digit_count);
-    for(int32_t i = digit_count; i < digits_before_point; i++)
-      grow_text(text, "0");
-  } else if(0 < digits_before_point &&
-            digits_before_point <= JS_MOST_DIGITS_BEFORE_POINT) {
-    grow_bytes(text, digit_list, (size_t)digits_before_point);
-    grow_text(text, ".");
-    grow_bytes(text, digit_list + digits_before_point,
-               (size_t)(digit_count - digits_before_point));
-  } else if(JS_FEWEST_DIGITS_BEFORE_POINT < digits_before_point &&
-            digits_before_point <= 0) {
-    grow_text(text, "0.");
-    for(int32_t i = digits_before_point; i < 0; i++) grow_text(text, "0");
-    grow_bytes(text, digit_list, (size_t)digit_count);
-  } else {
-    grow_bytes(text, digit_list, 1);
-    if(digit_count > 1) {
-      grow_text(text, ".");
-      grow_bytes(text, digit_list + 1, (size_t)(digit_count - 1));
-    }
-    char power[16];
-    ft_text_buffer buffer = {power, sizeof power, 0};
-    ft_append_format(&buffer, "e%c%d",
-                     power_of_ten_of_first_digit >= 0 ? '+' : '-',
-                     abs(power_of_ten_of_first_digit));
-    grow_text(text, power);
-  }
+  char words[QX_JSON_JS_NUMBER_TEXT_BYTES];
+  ft_text_buffer buffer = {words, sizeof words, 0};
+  qx_json_write_js_number(number, &buffer);
+  grow_text(text, words);
 }
 
 static void grow_js_string_of(heap_text* text,
@@ -210,24 +160,6 @@ static void grow_js_string_of(heap_text* text,
   }
 }
 
-static bool is_js_truthy(const qx_json* value) {
-  if(value == NULL) return false;
-  switch(value->type) {
-    case QX_JSON_NULL:
-      return false;
-    case QX_JSON_BOOL:
-      return value->is_true;
-    case QX_JSON_NUMBER:
-      return value->number != 0 && isnan(value->number) == false;
-    case QX_JSON_STRING:
-      return value->string_length > 0;
-    case QX_JSON_ARRAY:
-    case QX_JSON_OBJECT:
-      return true;
-  }
-  return false;
-}
-
 static bool is_js_strictly_equal(const qx_json* a, const qx_json* b) {
   if(a == NULL || b == NULL) return a == b;
   if(a->type != b->type) return false;
@@ -253,12 +185,15 @@ static bool is_text(const qx_json* value, const char* words) {
 }
 
 static const qx_json* member(const qx_json* object, const char* key) {
-  return qx_json_is_object(object) ? qx_json_get(object, key) : NULL;
+  return qx_json_get(object, key);
+}
+
+static qx_json* first_item_or_null(const qx_json* list) {
+  return list != NULL && list->type == QX_JSON_ARRAY ? list->first : NULL;
 }
 
 static qx_json* find_frame(const qx_json* list, const qx_json* n) {
-  if(list == NULL || list->type != QX_JSON_ARRAY) return NULL;
-  for(qx_json* m = list->first; m != NULL; m = m->next) {
+  for(qx_json* m = first_item_or_null(list); m != NULL; m = m->next) {
     if(is_js_strictly_equal(member(m, "n"), n)) return m;
   }
   return NULL;
@@ -288,14 +223,14 @@ typedef enum library_case {
 static library_case classify_library(const qx_json* in) {
   const qx_json* state = member(in, "state");
   const qx_json* dir = member(in, "dir");
-  if(is_js_truthy(member(in, "api")) == false)
+  if(qx_json_is_js_truthy(member(in, "api")) == false)
     return LIBRARY_BROWSER_HAS_NO_DIRECTORY_PICKER;
   if(dir == NULL || dir->type != QX_JSON_STRING)
     return LIBRARY_NO_FOLDER_CHOSEN;
   if(is_text(member(in, "perm"), "prompt"))
     return LIBRARY_REMEMBERED_ASKS_AGAIN;
   if(is_text(member(in, "perm"), "denied")) return LIBRARY_ACCESS_REFUSED;
-  if(is_js_truthy(state) == false) return LIBRARY_NOT_OPENED;
+  if(qx_json_is_js_truthy(state) == false) return LIBRARY_NOT_OPENED;
   if(is_text(state, "library")) return LIBRARY_OPEN;
   if(is_text(state, "not-a-library")) return LIBRARY_NOT_A_LIBRARY;
   if(is_text(state, "newer")) return LIBRARY_NEWER_SCHEMA_READ_ONLY;
@@ -305,7 +240,7 @@ static library_case classify_library(const qx_json* in) {
 
 static void grow_why_or(heap_text* text, const qx_json* why,
                         const char* otherwise) {
-  if(is_js_truthy(why)) {
+  if(qx_json_is_js_truthy(why)) {
     grow_js_string_of(text, why);
   } else {
     grow_text(text, otherwise);
@@ -329,7 +264,7 @@ static void write_card_c_words(const qx_json* in, library_case where,
       grow_why_or(words, why,
                   "no library chosen: Choose" ELLIPSIS
                   " a folder (an empty one becomes a new library)");
-      *is_error = is_js_truthy(why);
+      *is_error = qx_json_is_js_truthy(why);
       break;
     case LIBRARY_REMEMBERED_ASKS_AGAIN:
       *shows_allow_access = true;
@@ -385,7 +320,7 @@ static bool write_viewer_words_unless_listable(const qx_json* in,
       grow_why_or(words, why,
                   "no library chosen: choose its folder on the scan screen "
                   "(the Library card)");
-      *is_error = is_js_truthy(why);
+      *is_error = qx_json_is_js_truthy(why);
       return true;
     case LIBRARY_REMEMBERED_ASKS_AGAIN:
       grow_js_string_of(words, dir);
@@ -433,11 +368,11 @@ char* qx_library_view_words(const char* text, size_t length, ft_err* error) {
   bool make = false;
   write_card_c_words(in, where, &card, &card_bad, &allow, &make);
   const qx_json* last_click_outcome = member(in, "said");
-  if(is_js_truthy(last_click_outcome)) {
+  if(qx_json_is_js_truthy(last_click_outcome)) {
     grow_text(&card, " " MIDDLE_DOT " ");
     grow_js_string_of(&card, last_click_outcome);
   }
-  card_bad = card_bad || is_js_truthy(member(in, "said_bad"));
+  card_bad = card_bad || qx_json_is_js_truthy(member(in, "said_bad"));
   heap_text viewer = {NULL, 0, 0, false};
   bool viewer_bad = false;
   bool has_words =
@@ -452,41 +387,30 @@ char* qx_library_view_words(const char* text, size_t length, ft_err* error) {
   } else {
     grow_text(&out, "\"no folder chosen\"");
   }
-  grow_text(&out, ",\"path_none\":");
-  grow_json_bool(&out, has_dir == false);
-  grow_text(&out, ",\"path_ok\":");
-  grow_json_bool(&out, where == LIBRARY_OPEN);
-  grow_text(&out, ",\"pick_hidden\":");
-  grow_json_bool(&out, where == LIBRARY_BROWSER_HAS_NO_DIRECTORY_PICKER);
+  grow_text_then_bool(&out, ",\"path_none\":", has_dir == false);
+  grow_text_then_bool(&out, ",\"path_ok\":", where == LIBRARY_OPEN);
+  grow_text_then_bool(&out, ",\"pick_hidden\":",
+                      where == LIBRARY_BROWSER_HAS_NO_DIRECTORY_PICKER);
   grow_text(&out, ",\"pick_label\":");
   grow_text(&out, has_dir ? "\"Choose other location" ELLIPSIS "\""
                           : "\"Choose" ELLIPSIS "\"");
-  grow_text(&out, ",\"make_hidden\":");
-  grow_json_bool(&out, make == false);
-  grow_text(&out, ",\"allow_hidden\":");
-  grow_json_bool(&out, allow == false);
-  grow_text(&out, ",\"text\":");
-  grow_json_text(&out, &card);
-  grow_text(&out, ",\"bad\":");
-  grow_json_bool(&out, card_bad);
+  grow_text_then_bool(&out, ",\"make_hidden\":", make == false);
+  grow_text_then_bool(&out, ",\"allow_hidden\":", allow == false);
+  grow_text_then_json_text(&out, ",\"text\":", &card);
+  grow_text_then_bool(&out, ",\"bad\":", card_bad);
   grow_text(&out, "},\"viewer\":{\"words\":");
   if(has_words) {
-    grow_text(&out, "{\"text\":");
-    grow_json_text(&out, &viewer);
-    grow_text(&out, ",\"bad\":");
-    grow_json_bool(&out, viewer_bad);
+    grow_text_then_json_text(&out, "{\"text\":", &viewer);
+    grow_text_then_bool(&out, ",\"bad\":", viewer_bad);
     grow_text(&out, "}");
   } else {
     grow_text(&out, "null");
   }
-  grow_text(&out, ",\"allow\":");
-  grow_json_bool(&out, has_dir && perm_asks);
+  grow_text_then_bool(&out, ",\"allow\":", has_dir && perm_asks);
   grow_text(&out, "}}");
-  free(card.bytes);
-  free(viewer.bytes);
+  free_helper_text(&out, &card);
+  free_helper_text(&out, &viewer);
   qx_json_free(in);
-  if(card.ran_out_of_memory || viewer.ran_out_of_memory)
-    out.ran_out_of_memory = true;
   return grow_take(&out, error);
 }
 
@@ -590,8 +514,7 @@ static int compare_listed_file_paths_for_qsort(const void* a, const void* b) {
 }
 
 static void write_look(heap_text* out, const qx_json* scan, listed_file* files,
-                       size_t file_count, ft_err* error) {
-  (void)error;
+                       size_t file_count) {
   for(size_t i = 0; i < file_count; i++) {
     if(is_text(files[i].path_from_scan_folder, "scan.json"))
       files[i].is_named_by_scan_json = true;
@@ -605,15 +528,13 @@ static void write_look(heap_text* out, const qx_json* scan, listed_file* files,
   grow_text(out, "{\"proxy\":\"");
   grow_text(out, proxy);
   grow_text(out, "\",\"frames\":[");
-  const qx_json* frames = member(scan, "frames");
   bool first = true;
-  for(const qx_json* f =
-        frames != NULL && frames->type == QX_JSON_ARRAY ? frames->first : NULL;
-      f != NULL; f = f->next) {
+  for(const qx_json* f = first_item_or_null(member(scan, "frames")); f != NULL;
+      f = f->next) {
     const char* raw = "none";
     const char* rendered = "not rendered";
     const qx_json* raw_record = member(f, "raw");
-    if(is_js_truthy(raw_record)) {
+    if(qx_json_is_js_truthy(raw_record)) {
       const qx_json* raw_path = member(raw_record, "file");
       listed_file* file = find_file(files, file_count, raw_path);
       if(file == NULL) {
@@ -626,28 +547,20 @@ static void write_look(heap_text* out, const qx_json* scan, listed_file* files,
       }
     }
     const qx_json* out_record = member(f, "out");
-    if(is_js_truthy(out_record)) {
+    if(qx_json_is_js_truthy(out_record)) {
       bool has_jpeg =
         mark_named_if_listed(files, file_count, member(out_record, "file"));
       bool has_thumb =
         mark_named_if_listed(files, file_count, member(out_record, "thumb"));
       if(has_jpeg && has_thumb) rendered = "rendered";
     }
-    const qx_json* earlier = member(f, "earlier");
-    for(const qx_json* e = earlier != NULL && earlier->type == QX_JSON_ARRAY
-                             ? earlier->first
-                             : NULL;
-        e != NULL; e = e->next)
+    for(const qx_json* e = first_item_or_null(member(f, "earlier")); e != NULL;
+        e = e->next)
       mark_named_if_listed(files, file_count, e);
     if(first == false) grow_text(out, ",");
     first = false;
     grow_text(out, "{\"n\":");
-    const qx_json* n = member(f, "n");
-    if(n != NULL) {
-      grow_json(out, n);
-    } else {
-      grow_text(out, "null");
-    }
+    grow_json_or_null(out, member(f, "n"));
     grow_text(out, ",\"raw\":\"");
     grow_text(out, raw);
     grow_text(out, "\",\"out\":\"");
@@ -687,9 +600,8 @@ char* qx_library_view_look(const char* text, size_t length, ft_err* error) {
     return NULL;
   }
   size_t file_count = 0;
-  for(const qx_json* m = count > 0 ? list->first : NULL; m != NULL;
-      m = m->next) {
-    const qx_json* path = m->type == QX_JSON_ARRAY ? m->first : NULL;
+  for(const qx_json* m = first_item_or_null(list); m != NULL; m = m->next) {
+    const qx_json* path = first_item_or_null(m);
     if(path == NULL || path->type != QX_JSON_STRING) continue;
     files[file_count].path_from_scan_folder = path;
     files[file_count].size_bytes_or_null = path->next;
@@ -697,7 +609,7 @@ char* qx_library_view_look(const char* text, size_t length, ft_err* error) {
     file_count++;
   }
   heap_text out = {NULL, 0, 0, false};
-  write_look(&out, member(in, "scan"), files, file_count, error);
+  write_look(&out, member(in, "scan"), files, file_count);
   free(files);
   qx_json_free(in);
   return grow_take(&out, error);
@@ -713,7 +625,8 @@ typedef enum frame_state {
 
 static frame_state classify_frame(const qx_json* frame,
                                   const qx_json* frame_look) {
-  if(is_js_truthy(member(frame, "raw")) == false) return FRAME_NOT_SCANNED;
+  if(qx_json_is_js_truthy(member(frame, "raw")) == false)
+    return FRAME_NOT_SCANNED;
   if(is_text(member(frame_look, "raw"), "missing")) return FRAME_RAW_MISSING;
   if(is_text(member(frame_look, "raw"), "size changed"))
     return FRAME_RAW_CHANGED;
@@ -742,7 +655,7 @@ static void grow_frame_size(heap_text* words, const qx_json* scan,
                             const qx_json* frame) {
   static const double PIXELS_PER_MEGAPIXEL = 1e6;
   const qx_json* raw = member(frame, "raw");
-  if(is_js_truthy(raw) == false) return;
+  if(qx_json_is_js_truthy(raw) == false) return;
   const qx_json* ppi = frame_ppi_or_strip_ppi(scan, frame);
   if(ppi == NULL || ppi->type != QX_JSON_NUMBER) return;
   grow_js_string_of(words, ppi);
@@ -788,53 +701,44 @@ static void write_tile(heap_text* out, const qx_json* scan,
   heap_text label = {NULL, 0, 0, false};
   grow_padded_to_two_digits(&label, member(frame, "n"));
   const qx_json* name = member(frame, "name");
-  if(is_js_truthy(name)) {
+  if(qx_json_is_js_truthy(name)) {
     grow_text(&label, " ");
     grow_js_string_of(&label, name);
   }
   grow_text(out, "{\"n\":");
-  const qx_json* n = member(frame, "n");
-  if(n != NULL) {
-    grow_json(out, n);
-  } else {
-    grow_text(out, "null");
-  }
-  grow_text(out, ",\"label\":");
-  grow_json_text(out, &label);
+  grow_json_or_null(out, member(frame, "n"));
+  grow_text_then_json_text(out, ",\"label\":", &label);
   grow_text(out, ",\"state\":\"");
   grow_text(out, state);
   grow_text(out, "\"");
   heap_text size = {NULL, 0, 0, false};
   grow_frame_size(&size, scan, frame);
-  grow_text(out, ",\"size\":");
-  grow_json_text(out, &size);
-  if(size.ran_out_of_memory) out->ran_out_of_memory = true;
-  free(size.bytes);
-  grow_text(out, ",\"edit\":");
-  grow_json_bool(out, can_edit && is_text(member(look, "raw"), "ok"));
+  grow_text_then_json_text(out, ",\"size\":", &size);
+  free_helper_text(out, &size);
+  bool is_raw_ok = is_text(member(look, "raw"), "ok");
+  grow_text_then_bool(out, ",\"edit\":", can_edit && is_raw_ok);
   grow_text(out, ",\"thumb\":");
-  const qx_json* thumb = member(out_record, "thumb");
-  if(is_text(member(look, "out"), "rendered") && thumb != NULL) {
-    grow_json(out, thumb);
-  } else {
-    grow_text(out, "null");
-  }
+  bool is_rendered = is_text(member(look, "out"), "rendered");
+  grow_json_or_null(out, is_rendered ? member(out_record, "thumb") : NULL);
   grow_text(out, "}");
-  if(label.ran_out_of_memory) out->ran_out_of_memory = true;
-  free(label.bytes);
+  free_helper_text(out, &label);
+}
+
+static const ft_emulsion* find_emulsion(const qx_json* id) {
+  for(uint32_t i = 0; ft_get_emulsion_at(i) != NULL; i++) {
+    const ft_emulsion* emulsion = ft_get_emulsion_at(i);
+    if(qx_json_string_is(id, emulsion->id)) return emulsion;
+  }
+  return NULL;
 }
 
 static void grow_stock_name(heap_text* text, const qx_json* stock) {
-  if(stock != NULL && stock->type == QX_JSON_STRING) {
-    for(uint32_t i = 0; ft_get_emulsion_at(i) != NULL; i++) {
-      const ft_emulsion* emulsion = ft_get_emulsion_at(i);
-      if(qx_json_string_is(stock, emulsion->id)) {
-        grow_text(text, emulsion->display_name);
-        return;
-      }
-    }
+  const ft_emulsion* emulsion = find_emulsion(stock);
+  if(emulsion != NULL) {
+    grow_text(text, emulsion->display_name);
+  } else {
+    grow_js_string_of(text, stock);
   }
-  grow_js_string_of(text, stock);
 }
 
 static void replace_first_t_with_space(heap_text* text) {
@@ -858,7 +762,7 @@ static void scan_note(heap_text* note, const qx_json* look,
   grow_stock_name(note, member(scan, "emulsion"));
   grow_text(note, " " MIDDLE_DOT " ");
   const qx_json* paper = member(scan, "paper");
-  if(is_js_truthy(paper)) {
+  if(qx_json_is_js_truthy(paper)) {
     grow_text(note, "on ");
     grow_js_string_of(note, paper);
   } else {
@@ -888,23 +792,18 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
     grow_js_string_of(&note, why);
     grow_text(&note, is_read_only ? ": nothing is rendered or written here"
                                   : ": shown as it is, never written over");
-    grow_text(&out, "{\"note\":");
-    grow_json_text(&out, &note);
-    grow_text(&out, ",\"bad\":");
-    grow_json_bool(&out, is_text(state, "broken"));
+    grow_text_then_json_text(&out, "{\"note\":", &note);
+    grow_text_then_bool(&out, ",\"bad\":", is_text(state, "broken"));
     grow_text(&out, ",\"tiles\":null,\"unknown\":\"\"}");
   } else {
-    bool can_edit = is_js_truthy(member(in, "read_only")) == false &&
-                    is_js_truthy(member(in, "writable")) &&
+    bool can_edit = qx_json_is_js_truthy(member(in, "read_only")) == false &&
+                    qx_json_is_js_truthy(member(in, "writable")) &&
                     is_text(member(look, "proxy"), "ok");
     scan_note(&note, look, scan);
-    grow_text(&out, "{\"note\":");
-    grow_json_text(&out, &note);
+    grow_text_then_json_text(&out, "{\"note\":", &note);
     grow_text(&out, ",\"bad\":false,\"tiles\":[");
-    const qx_json* looks = member(look, "frames");
     bool first = true;
-    for(const qx_json* f =
-          looks != NULL && looks->type == QX_JSON_ARRAY ? looks->first : NULL;
+    for(const qx_json* f = first_item_or_null(member(look, "frames"));
         f != NULL; f = f->next) {
       const qx_json* frame = find_frame(member(scan, "frames"), member(f, "n"));
       if(frame == NULL) continue;
@@ -913,28 +812,24 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
       write_tile(&out, scan, frame, f, can_edit);
     }
     grow_text(&out, "],\"unknown\":");
-    const qx_json* unknown = member(look, "unknown");
-    if(unknown != NULL &&
-       unknown->type == QX_JSON_ARRAY &&
-       unknown->count > 0) {
+    const qx_json* first_unknown = first_item_or_null(member(look, "unknown"));
+    if(first_unknown != NULL) {
       heap_text words = {NULL, 0, 0, false};
       grow_text(&words,
                 "files this scan does not name (left as they are, "
                 "never used): ");
-      for(const qx_json* m = unknown->first; m != NULL; m = m->next) {
+      for(const qx_json* m = first_unknown; m != NULL; m = m->next) {
         if(m->type != QX_JSON_NULL) grow_js_string_of(&words, m);
         if(m->next != NULL) grow_text(&words, ", ");
       }
-      grow_json_text(&out, &words);
-      if(words.ran_out_of_memory) out.ran_out_of_memory = true;
-      free(words.bytes);
+      grow_json_string(&out, words.bytes, words.length);
+      free_helper_text(&out, &words);
     } else {
       grow_text(&out, "\"\"");
     }
     grow_text(&out, "}");
   }
-  if(note.ran_out_of_memory) out.ran_out_of_memory = true;
-  free(note.bytes);
+  free_helper_text(&out, &note);
   qx_json_free(in);
   return grow_take(&out, error);
 }
@@ -952,13 +847,13 @@ static void write_why_frame_cannot_open(heap_text* why, const qx_json* read,
     return;
   }
   const qx_json* f = find_frame(member(scan, "frames"), n);
-  if(f == NULL || is_js_truthy(member(f, "raw")) == false) {
+  if(f == NULL || qx_json_is_js_truthy(member(f, "raw")) == false) {
     grow_text(why, "frame ");
     grow_js_string_of(why, n);
     grow_text(why, " has no raw in scan.json");
     return;
   }
-  if(is_js_truthy(member(scan, "proxy")) == false) {
+  if(qx_json_is_js_truthy(member(scan, "proxy")) == false) {
     grow_text(why, "scan.json names no strip proxy (the strip's balance)");
     return;
   }
@@ -985,18 +880,12 @@ static bool is_jpeg_path_kept_or_in_the_folder(
   const heap_text* path, const qx_json* frame,
   const qx_json* out_folder_names) {
   static const size_t OUT_FOLDER_PREFIX_BYTES = sizeof "out/" - 1;
-  const qx_json* earlier = member(frame, "earlier");
-  for(const qx_json* e = earlier != NULL && earlier->type == QX_JSON_ARRAY
-                           ? earlier->first
-                           : NULL;
+  for(const qx_json* e = first_item_or_null(member(frame, "earlier"));
       e != NULL; e = e->next)
     if(is_heap_text(e, path)) return true;
   heap_text name = {path->bytes + OUT_FOLDER_PREFIX_BYTES,
                     path->length - OUT_FOLDER_PREFIX_BYTES, 0, false};
-  for(const qx_json* listed =
-        out_folder_names != NULL && out_folder_names->type == QX_JSON_ARRAY
-          ? out_folder_names->first
-          : NULL;
+  for(const qx_json* listed = first_item_or_null(out_folder_names);
       listed != NULL; listed = listed->next)
     if(is_heap_text(listed, &name)) return true;
   return false;
@@ -1031,8 +920,7 @@ char* qx_library_view_frame(const char* text, size_t length, ft_err* error) {
   write_why_frame_cannot_open(&why, read, member(in, "n"), member(in, "size"),
                               &frame);
   heap_text out = {NULL, 0, 0, false};
-  grow_text(&out, "{\"why\":");
-  grow_json_text(&out, &why);
+  grow_text_then_json_text(&out, "{\"why\":", &why);
   if(why.length == 0 && frame != NULL) {
     const qx_json* raw = member(frame, "raw");
     const qx_json* out_record = member(frame, "out");
@@ -1049,7 +937,7 @@ char* qx_library_view_frame(const char* text, size_t length, ft_err* error) {
     heap_text jpg = {NULL, 0, 0, false};
     heap_text thumb = {NULL, 0, 0, false};
     grow_first_free_jpeg_path(&jpg, &base, frame, member(in, "names"));
-    if(is_js_truthy(out_record)) {
+    if(qx_json_is_js_truthy(out_record)) {
       grow_js_string_of(&thumb, member(out_record, "thumb"));
     } else {
       grow_text(&thumb, "out/thumbs/");
@@ -1062,10 +950,8 @@ char* qx_library_view_frame(const char* text, size_t length, ft_err* error) {
     grow_json(&out, member(raw, "bytes"));
     grow_text(&out, ",\"proxy\":");
     grow_json(&out, member(member(read, "scan"), "proxy"));
-    grow_text(&out, ",\"jpg_path\":");
-    grow_json_text(&out, &jpg);
-    grow_text(&out, ",\"thumb_path\":");
-    grow_json_text(&out, &thumb);
+    grow_text_then_json_text(&out, ",\"jpg_path\":", &jpg);
+    grow_text_then_json_text(&out, ",\"thumb_path\":", &thumb);
     size_t jpg_from = sizeof "out/" - 1;
     size_t thumb_from = sizeof "out/thumbs/" - 1;
     grow_text(&out, ",\"jpg_name\":");
@@ -1075,17 +961,12 @@ char* qx_library_view_frame(const char* text, size_t length, ft_err* error) {
     grow_json_string(&out,
                      thumb.length > thumb_from ? thumb.bytes + thumb_from : "",
                      thumb.length > thumb_from ? thumb.length - thumb_from : 0);
-    if(base.ran_out_of_memory ||
-       jpg.ran_out_of_memory ||
-       thumb.ran_out_of_memory)
-      out.ran_out_of_memory = true;
-    free(base.bytes);
-    free(jpg.bytes);
-    free(thumb.bytes);
+    free_helper_text(&out, &base);
+    free_helper_text(&out, &jpg);
+    free_helper_text(&out, &thumb);
   }
   grow_text(&out, "}");
-  if(why.ran_out_of_memory) out.ran_out_of_memory = true;
-  free(why.bytes);
+  free_helper_text(&out, &why);
   qx_json_free(in);
   return grow_take(&out, error);
 }
@@ -1096,8 +977,7 @@ static void write_select_option(heap_text* out, const char* id,
   grow_json_string(out, id, strlen(id));
   grow_text(out, ",\"name\":");
   grow_json_string(out, name, strlen(name));
-  grow_text(out, ",\"selected\":");
-  grow_json_bool(out, is_selected);
+  grow_text_then_bool(out, ",\"selected\":", is_selected);
   grow_text(out, "}");
 }
 
@@ -1109,18 +989,11 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
   const qx_json* frame = member(in, "frame");
   heap_text out = {NULL, 0, 0, false};
   const char* state =
-    is_js_truthy(member(frame, "out")) ? "rendered" : "not rendered";
+    qx_json_is_js_truthy(member(frame, "out")) ? "rendered" : "not rendered";
   grow_text(&out, "{\"state\":\"");
   grow_text(&out, state);
   grow_text(&out, "\",\"films\":[");
-  const ft_emulsion* own = NULL;
-  for(uint32_t i = 0; ft_get_emulsion_at(i) != NULL; i++) {
-    const ft_emulsion* emulsion = ft_get_emulsion_at(i);
-    if(qx_json_string_is(scan_emulsion, emulsion->id)) {
-      own = emulsion;
-      break;
-    }
-  }
+  const ft_emulsion* own = find_emulsion(scan_emulsion);
   bool first = true;
   for(uint32_t i = 0; own != NULL && ft_get_emulsion_at(i) != NULL; i++) {
     const ft_emulsion* emulsion = ft_get_emulsion_at(i);
@@ -1135,8 +1008,8 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
   grow_text(&out, "],\"own\":");
   grow_text(&out, takes_papers_through_finish ? "\"The stock's own print\""
                                               : "\"No papers for this film\"");
-  grow_text(&out, ",\"own_selected\":");
-  grow_json_bool(&out, is_js_truthy(scan_paper) == false);
+  bool is_own_print = qx_json_is_js_truthy(scan_paper) == false;
+  grow_text_then_bool(&out, ",\"own_selected\":", is_own_print);
   grow_text(&out, ",\"papers\":[");
   first = true;
   for(uint32_t i = 0; takes_papers_through_finish && ft_get_paper_at(i) != NULL;
@@ -1182,7 +1055,7 @@ static double js_round(double number) {
 char* qx_library_view_fit(const char* text, size_t length, ft_err* error) {
   qx_json* in = qx_json_parse(text, length, error);
   if(in == NULL) return NULL;
-  bool compare = is_js_truthy(member(in, "compare"));
+  bool compare = qx_json_is_js_truthy(member(in, "compare"));
   double bed_width = number_or_nan(in, "bed_width");
   double bed_height = number_or_nan(in, "bed_height");
   double dpr = number_or_nan(in, "dpr");
@@ -1228,9 +1101,7 @@ char* qx_library_view_canvas(const char* text, size_t length, ft_err* error) {
   const qx_json* prints = member(in, "prints");
   heap_text out = {NULL, 0, 0, false};
   grow_text(&out, "[");
-  for(const qx_json* d =
-        prints != NULL && prints->type == QX_JSON_ARRAY ? prints->first : NULL;
-      d != NULL; d = d->next) {
+  for(const qx_json* d = first_item_or_null(prints); d != NULL; d = d->next) {
     bool sideways =
       number_or_nan(d, "orientation") >= FIRST_SIDE_SWAPPING_EXIF_ORIENTATION;
     double canvas_width =
@@ -1267,15 +1138,11 @@ static int set_copy_or_drop_undefined(qx_json* object, const char* key,
 
 static int merge_choices(qx_json* scan, qx_json* frame, const qx_json* want) {
   if(set_copy_or_drop_undefined(scan, "emulsion", member(want, "emulsion")) !=
-     0)
-    return -1;
-  if(set_copy_or_drop_undefined(scan, "paper", member(want, "paper")) != 0)
-    return -1;
-  if(set_copy_or_drop_undefined(frame, "cmyd", member(want, "cmyd")) != 0)
-    return -1;
-  if(set_copy_or_drop_undefined(frame, "rotate", member(want, "rotate")) != 0)
-    return -1;
-  if(set_copy_or_drop_undefined(frame, "dust", member(want, "dust")) != 0)
+       0 ||
+     set_copy_or_drop_undefined(scan, "paper", member(want, "paper")) != 0 ||
+     set_copy_or_drop_undefined(frame, "cmyd", member(want, "cmyd")) != 0 ||
+     set_copy_or_drop_undefined(frame, "rotate", member(want, "rotate")) != 0 ||
+     set_copy_or_drop_undefined(frame, "dust", member(want, "dust")) != 0)
     return -1;
   qx_json* detail = qx_json_get(frame, "detail");
   qx_json* merged = qx_json_is_object(detail) ? qx_json_new_copy(detail) : NULL;
@@ -1320,17 +1187,11 @@ char* qx_library_view_merge(const char* text, size_t length, ft_err* error) {
   }
   if(frame != NULL && merge_choices(scan, frame, want) != 0)
     out.ran_out_of_memory = true;
-  grow_text(&out, "{\"why\":");
-  grow_json_text(&out, &why);
+  grow_text_then_json_text(&out, "{\"why\":", &why);
   grow_text(&out, ",\"scan\":");
-  if(frame != NULL) {
-    grow_json(&out, scan);
-  } else {
-    grow_text(&out, "null");
-  }
+  grow_json_or_null(&out, frame != NULL ? scan : NULL);
   grow_text(&out, "}");
-  if(why.ran_out_of_memory) out.ran_out_of_memory = true;
-  free(why.bytes);
+  free_helper_text(&out, &why);
   qx_json_free(in);
   return grow_take(&out, error);
 }
@@ -1372,11 +1233,9 @@ char* qx_library_view_name(const char* text, size_t length, ft_err* error) {
   qx_json* in = qx_json_parse(text, length, error);
   if(in == NULL) return NULL;
   const qx_json* date = member(in, "date");
-  const qx_json* names = member(in, "names");
   double top = 0;
-  for(const qx_json* m =
-        names != NULL && names->type == QX_JSON_ARRAY ? names->first : NULL;
-      m != NULL; m = m->next) {
+  for(const qx_json* m = first_item_or_null(member(in, "names")); m != NULL;
+      m = m->next) {
     double number = 0;
     if(read_day_number(m, date, &number)) top = js_max(top, number);
   }
@@ -1388,11 +1247,9 @@ char* qx_library_view_name(const char* text, size_t length, ft_err* error) {
   for(size_t i = number.length; i < 3; i++) grow_text(&id, "0");
   grow_bytes(&id, number.bytes, number.length);
   heap_text out = {NULL, 0, 0, false};
-  grow_json_text(&out, &id);
-  if(number.ran_out_of_memory || id.ran_out_of_memory)
-    out.ran_out_of_memory = true;
-  free(number.bytes);
-  free(id.bytes);
+  grow_json_string(&out, id.bytes, id.length);
+  free_helper_text(&out, &number);
+  free_helper_text(&out, &id);
   qx_json_free(in);
   return grow_take(&out, error);
 }

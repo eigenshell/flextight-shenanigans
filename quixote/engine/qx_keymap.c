@@ -2,7 +2,6 @@
 #include "qx_keymap.h"
 
 #include <stdbool.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "ft_text.h"

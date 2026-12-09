@@ -29,24 +29,6 @@ double qx_plan_js_math_round(double number) {
   return rounded == 0 ? copysign(0.0, number) : rounded;
 }
 
-static bool js_truthy(const qx_json* value) {
-  if(value == NULL) return false;
-  switch(value->type) {
-    case QX_JSON_NULL:
-      return false;
-    case QX_JSON_BOOL:
-      return value->is_true;
-    case QX_JSON_NUMBER:
-      return value->number != 0 && !isnan(value->number);
-    case QX_JSON_STRING:
-      return value->string_length > 0;
-    case QX_JSON_ARRAY:
-    case QX_JSON_OBJECT:
-      return true;
-  }
-  return true;
-}
-
 static double number_as_passed_to_wasm(const qx_json* value) {
   if(value == NULL) return NAN;
   if(value->type == QX_JSON_NUMBER) return value->number;
@@ -102,8 +84,10 @@ static void write_as_js_text(const qx_json* value, ft_text_buffer* buffer,
 }
 
 static void write_frames_said(const qx_json* frames, ft_text_buffer* buffer) {
-  ft_append_text(buffer, frames->count > 1 ? "frames " : "frame ");
-  for(const qx_json* m = frames->first; m != NULL; m = m->next) {
+  ft_append_text(buffer,
+                 frames != NULL && frames->count > 1 ? "frames " : "frame ");
+  for(const qx_json* m = frames != NULL ? frames->first : NULL; m != NULL;
+      m = m->next) {
     if(m != frames->first) ft_append_text(buffer, ", ");
     write_as_js_text(m, buffer, true);
   }
@@ -118,6 +102,21 @@ static void write_key(const char* key, bool is_first_member,
   if(is_first_member == false) ft_append_text(buffer, ",");
   qx_json_write_string(key, buffer);
   ft_append_text(buffer, ":");
+}
+
+static void write_number_member(const char* key, double number,
+                                ft_text_buffer* buffer) {
+  write_key(key, false, buffer);
+  write_round_trip_number(number, buffer);
+}
+
+static void write_json_or_null(const qx_json* value_or_null,
+                               ft_text_buffer* buffer) {
+  if(value_or_null == NULL) {
+    ft_append_text(buffer, "null");
+  } else {
+    qx_json_write(value_or_null, buffer);
+  }
 }
 
 static void write_member_unless_undefined(const char* key, const qx_json* value,
@@ -160,14 +159,13 @@ int qx_plan_sizes_read(const char* text, size_t length,
   *sizes = (qx_plan_sizes){NULL, NULL, NULL, NULL, 0, false};
   qx_json* spec = parse(text, length, error);
   if(spec == NULL) return -1;
-  size_t count = job_frame_count;
-  sizes->target_long_side_px_or_0_unplanned = malloc(
-    (count ? count : 1) * sizeof *sizes->target_long_side_px_or_0_unplanned);
+  size_t slots = job_frame_count ? job_frame_count : 1;
+  sizes->target_long_side_px_or_0_unplanned =
+    malloc(slots * sizeof *sizes->target_long_side_px_or_0_unplanned);
   sizes->focus_probe_before_window =
-    malloc((count ? count : 1) * sizeof *sizes->focus_probe_before_window);
-  sizes->speed_over_dmax =
-    malloc((count ? count : 1) * sizeof *sizes->speed_over_dmax);
-  sizes->wants_hdr = malloc((count ? count : 1) * sizeof *sizes->wants_hdr);
+    malloc(slots * sizeof *sizes->focus_probe_before_window);
+  sizes->speed_over_dmax = malloc(slots * sizeof *sizes->speed_over_dmax);
+  sizes->wants_hdr = malloc(slots * sizeof *sizes->wants_hdr);
   if(sizes->target_long_side_px_or_0_unplanned == NULL ||
      sizes->focus_probe_before_window == NULL ||
      sizes->speed_over_dmax == NULL ||
@@ -186,7 +184,7 @@ int qx_plan_sizes_read(const char* text, size_t length,
     for(const qx_json* p = planned ? planned->first : NULL; p; p = p->next)
       is_planned = is_planned || number_as_passed_to_wasm(p) == n;
     const qx_json* ppi = member_named_by_number(qx_json_get(spec, "ppi"), n);
-    if(js_truthy(ppi) == false) ppi = qx_json_get(spec, "scan_ppi");
+    if(qx_json_is_js_truthy(ppi) == false) ppi = qx_json_get(spec, "scan_ppi");
     for(const qx_json* p = pairs ? pairs->first : NULL; p && is_planned;
         p = p->next) {
       const qx_json* key = p->first;
@@ -195,7 +193,7 @@ int qx_plan_sizes_read(const char* text, size_t length,
                      key->type == QX_JSON_NUMBER &&
                      ppi->type == QX_JSON_NUMBER &&
                      key->number == ppi->number;
-      if(is_same && js_truthy(key->next))
+      if(is_same && qx_json_is_js_truthy(key->next))
         px = number_as_passed_to_wasm(key->next);
       if(is_same) break;
     }
@@ -206,14 +204,15 @@ int qx_plan_sizes_read(const char* text, size_t length,
     sizes->target_long_side_px_or_0_unplanned[sizes->count] = px;
     sizes->focus_probe_before_window[sizes->count] =
       qx_plan_js_to_int32(number_as_passed_to_wasm(probe));
-    sizes->speed_over_dmax[sizes->count] =
-      js_truthy(member_named_by_number(qx_json_get(spec, "fastest"), n));
+    sizes->speed_over_dmax[sizes->count] = qx_json_is_js_truthy(
+      member_named_by_number(qx_json_get(spec, "fastest"), n));
     sizes->wants_hdr[sizes->count] =
-      js_truthy(member_named_by_number(qx_json_get(spec, "hdr"), n));
+      qx_json_is_js_truthy(member_named_by_number(qx_json_get(spec, "hdr"), n));
     sizes->count++;
     is_any = is_any || px > 0;
   }
-  sizes->is_empty = js_truthy(qx_json_get(spec, "some")) && is_any == false;
+  sizes->is_empty =
+    qx_json_is_js_truthy(qx_json_get(spec, "some")) && is_any == false;
   qx_json_free(spec);
   return 0;
 }
@@ -234,16 +233,12 @@ static int32_t write_dofs(const void* context, ft_text_buffer* buffer,
   ft_append_text(buffer, "{");
   for(const qx_json* f = frames ? frames->first : NULL; f; f = f->next) {
     const qx_json* dof = qx_json_get(f, "dof");
-    if(js_truthy(qx_json_get(f, "group")) == false) continue;
+    if(qx_json_is_js_truthy(qx_json_get(f, "group")) == false) continue;
     char key[32];
     ft_text_buffer key_buffer = {key, sizeof key, 0};
     write_as_js_text(qx_json_get(f, "n"), &key_buffer, false);
     write_key(key, first, buffer);
-    if(dof != NULL) {
-      qx_json_write(dof, buffer);
-    } else {
-      ft_append_text(buffer, "null");
-    }
+    write_json_or_null(dof, buffer);
     first = false;
   }
   ft_append_text(buffer, "}");
@@ -340,15 +335,6 @@ static const record_field RECORD_FIELDS[] = {{"keys", "keys", NULL},
                                              {"band", "band", NULL},
                                              {"dof", NULL, "0"}};
 
-static void write_json_or_null(const qx_json* value_or_null,
-                               ft_text_buffer* buffer) {
-  if(value_or_null == NULL) {
-    ft_append_text(buffer, "null");
-  } else {
-    qx_json_write(value_or_null, buffer);
-  }
-}
-
 static int32_t write_task(const void* context, ft_text_buffer* buffer,
                           ft_err* error) {
   (void)error;
@@ -373,7 +359,7 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
       write_member_unless_undefined(f->record_key, value, buffer);
     } else {
       write_key(f->record_key, false, buffer);
-      if(js_truthy(value)) {
+      if(qx_json_is_js_truthy(value)) {
         qx_json_write(value, buffer);
       } else {
         ft_append_text(buffer, f->json_if_falsy_or_null_to_copy_as_is);
@@ -383,7 +369,7 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
   write_member_unless_undefined("rescan", qx_json_get(p->input, "rescan"),
                                 buffer);
   ft_append_text(buffer, ",\"sharp\":[],\"more\":[]},\"say\":");
-  if(js_truthy(qx_json_get(t, "skipped"))) {
+  if(qx_json_is_js_truthy(qx_json_get(t, "skipped"))) {
     char said[256];
     ft_text_buffer say = {said, sizeof said, 0};
     write_frames_said(p->frames, &say);
@@ -395,16 +381,11 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
   ft_append_text(buffer, ",\"focus\":");
   if(qx_json_string_is(qx_json_get(t, "source"), "offset")) {
     ft_append_text(buffer, "{\"offset\":");
-    if(scan != NULL) {
-      qx_json_write(scan, buffer);
-    } else {
-      ft_append_text(buffer, "null");
-    }
-    ft_append_text(buffer, ",\"scale\":");
-    write_round_trip_number(
-      number_as_passed_to_wasm(qx_json_get(window, "ppi")) *
-        number_as_passed_to_wasm(qx_json_get(window, "bin")),
-      buffer);
+    write_json_or_null(scan, buffer);
+    write_number_member("scale",
+                        number_as_passed_to_wasm(qx_json_get(window, "ppi")) *
+                          number_as_passed_to_wasm(qx_json_get(window, "bin")),
+                        buffer);
     ft_append_text(buffer, ",\"source\":\"offset\",\"ccd\":");
     write_json_or_null(qx_json_get(t, "ccd"), buffer);
     ft_append_text(buffer, ",\"lens\":");
@@ -420,12 +401,8 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
   const qx_json* asked = qx_json_get(p->input, "asked");
   char said[256];
   ft_text_buffer full = {said, sizeof said, 0};
-  ft_append_text(&full, "the queue is full: frame");
-  ft_append_text(&full, asked && asked->count > 1 ? "s " : " ");
-  for(const qx_json* m = asked ? asked->first : NULL; m; m = m->next) {
-    if(m != asked->first) ft_append_text(&full, ", ");
-    write_as_js_text(m, &full, true);
-  }
+  ft_append_text(&full, "the queue is full: ");
+  write_frames_said(asked, &full);
   ft_append_text(&full, " wait for a task to end");
   ft_append_text(buffer, ",\"full\":");
   qx_json_write_string(said, buffer);
@@ -453,7 +430,7 @@ static bool is_done_and_not_asked_again(const qx_json* in,
                                         const qx_json* name) {
   return array_holds_string(qx_json_get(in, "wins"), name->string,
                             name->string_length) &&
-         js_truthy(qx_json_get(in, "rescan")) == false;
+         qx_json_is_js_truthy(qx_json_get(in, "rescan")) == false;
 }
 
 char* qx_plan_task(const char* text, size_t length, ft_err* error) {
@@ -493,12 +470,9 @@ static int32_t write_band(const void* context, ft_text_buffer* buffer,
   const double* band = context;
   ft_append_text(buffer, "{\"y0\":");
   write_round_trip_number(band[0], buffer);
-  ft_append_text(buffer, ",\"ny\":");
-  write_round_trip_number(band[1], buffer);
-  ft_append_text(buffer, ",\"x0\":");
-  write_round_trip_number(band[2], buffer);
-  ft_append_text(buffer, ",\"nx\":");
-  write_round_trip_number(band[3], buffer);
+  write_number_member("ny", band[1], buffer);
+  write_number_member("x0", band[2], buffer);
+  write_number_member("nx", band[3], buffer);
   ft_append_text(buffer, "}");
   return 0;
 }
@@ -636,18 +610,14 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
                     ? qx_plan_js_math_round(depth_of_field_steps / 2)
                     : 0;
     ft_append_text(&say, ": focus found.");
-    ft_append_text(buffer, ",\"offset\":");
-    write_round_trip_number(offset, buffer);
-    ft_append_text(buffer, ",\"half\":");
-    write_round_trip_number(half, buffer);
+    write_number_member("offset", offset, buffer);
+    write_number_member("half", half, buffer);
     ft_append_text(buffer, ",\"focus\":{\"offset\":");
     write_round_trip_number(offset, buffer);
-    ft_append_text(buffer, ",\"scale\":");
-    write_round_trip_number(p->asked->ppi * p->asked->bin, buffer);
+    write_number_member("scale", p->asked->ppi * p->asked->bin, buffer);
     ft_append_text(buffer, ",\"source\":\"probe\"");
     write_optics_at(p, offset, buffer);
-    ft_append_text(buffer, ",\"expected\":");
-    write_round_trip_number(p->asked->centre_steps, buffer);
+    write_number_member("expected", p->asked->centre_steps, buffer);
     ft_append_text(buffer, ",\"peak\":");
     qx_json_write(peak, buffer);
     ft_append_text(buffer, ",\"top\":");

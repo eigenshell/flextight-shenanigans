@@ -2,7 +2,6 @@
 #include "qx_output.h"
 
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,19 +79,6 @@ static int32_t fail_because(ft_err* error_or_null, const ft_err* cause) {
   return ft_fail(error_or_null, "%s", cause->message);
 }
 
-#ifdef __GNUC__
-__attribute__((format(printf, 3, 4)))
-#endif
-static int32_t append(qx_out* reply, ft_err* error_or_null, const char* format,
-                      ...) {
-  va_list arguments;
-  int32_t status;
-  va_start(arguments, format);
-  status = qx_out_append_vprintf(reply, format, arguments, error_or_null);
-  va_end(arguments);
-  return status;
-}
-
 static void jpeg_free(qx_output_jpeg* j) {
   if(!j) return;
   qx_flat_free(&j->flat);
@@ -129,8 +115,7 @@ void qx_output_free(qx_output* output) {
     dng_free(output->dngs[i]);
     output->dngs[i] = NULL;
   }
-  jpeg_free(output->render);
-  output->render = NULL;
+  qx_output_render_abort(output);
 }
 
 static int32_t jpeg_sink_to_reply(void* context, const uint8_t* bytes,
@@ -548,8 +533,7 @@ int32_t qx_output_jpeg_end(qx_output* output, int32_t handle,
   if(!j) return -1;
   j->reply = reply;
   status = finish_jpeg_and_thumb(j, text_out, error_or_null);
-  jpeg_free(j);
-  output->jpegs[handle - 1] = NULL;
+  qx_output_jpeg_abort(output, handle, NULL);
   return status;
 }
 
@@ -774,14 +758,13 @@ int32_t qx_output_dng_end(qx_output* output, int32_t handle, qx_out* reply,
   } else {
     ft_sha256_end(&d->digest_of_bytes_out, digest);
     ft_sha256_hex(digest, hex);
-    status = append(reply, error_or_null,
-                    "{\"sha256\":\"%s\",\"bytes\":%llu,\"columns\":%ld,"
-                    "\"rows\":%ld}",
-                    hex, (unsigned long long)d->bytes_out, d->column_count,
-                    d->row_count);
+    status = qx_out_append_format(
+      reply, error_or_null,
+      "{\"sha256\":\"%s\",\"bytes\":%llu,\"columns\":%ld,"
+      "\"rows\":%ld}",
+      hex, (unsigned long long)d->bytes_out, d->column_count, d->row_count);
   }
-  dng_free(d);
-  output->dngs[handle - 1] = NULL;
+  qx_output_dng_abort(output, handle, NULL);
   return status;
 }
 
@@ -834,8 +817,6 @@ int32_t qx_output_render_begin(qx_output* output, int32_t frame,
   if(!j->balance_boxes ||
      qx_box_average_begin(j->balance_boxes, j->row_count, j->column_count,
                           (int32_t)pw, (int32_t)ph, NULL)) {
-    free(j->balance_boxes);
-    j->balance_boxes = NULL;
     jpeg_free(j);
     return ft_fail(error_or_null, "out of memory");
   }
@@ -951,6 +932,7 @@ int32_t qx_output_digest_end(qx_output* output, qx_out* reply,
   ft_sha256_end(&output->digest, digest);
   ft_sha256_hex(digest, hex);
   qx_out_clear(reply);
-  return append(reply, error_or_null, "{\"sha256\":\"%s\",\"bytes\":%llu}", hex,
-                (unsigned long long)output->digest_bytes);
+  return qx_out_append_format(reply, error_or_null,
+                              "{\"sha256\":\"%s\",\"bytes\":%llu}", hex,
+                              (unsigned long long)output->digest_bytes);
 }

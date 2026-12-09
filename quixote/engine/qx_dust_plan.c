@@ -36,6 +36,7 @@ static const int32_t MEASURED_PPIS[] = {525,  1220, 1730, 2450, 3000,
 #define SPOT_GROW_RADIUS 2
 #define GATE_EDGE_GROW_RADIUS 1
 #define WEIGHT_GROW_RADIUS 2
+#define MEASURED_PPI_COUNT (sizeof MEASURED_PPIS / sizeof MEASURED_PPIS[0])
 
 enum blur_axis { BLUR_ALONG_X = 0, BLUR_ALONG_Y = 1 };
 
@@ -72,9 +73,8 @@ static void write_like_js_string_of_number(double number,
 }
 
 double qx_dust_measured_ppi_for_a_look(double scan_ppi, double wanted_ppi) {
-  size_t count = sizeof MEASURED_PPIS / sizeof MEASURED_PPIS[0];
   double chosen = 0;
-  for(size_t n = 0; n < count; n++) {
+  for(size_t n = 0; n < MEASURED_PPI_COUNT; n++) {
     double measured = MEASURED_PPIS[n];
     if(measured <= wanted_ppi && measured <= scan_ppi) chosen = measured;
   }
@@ -92,8 +92,7 @@ int qx_dust_plan_check(int32_t frame_columns, int32_t frame_rows,
                    "removal",
                    (long)frame_columns, (long)frame_rows);
   }
-  size_t count = sizeof MEASURED_PPIS / sizeof MEASURED_PPIS[0];
-  for(size_t n = 0; n < count; n++) {
+  for(size_t n = 0; n < MEASURED_PPI_COUNT; n++) {
     if(scan_ppi == MEASURED_PPIS[n]) return 0;
   }
   char text[160];
@@ -101,7 +100,7 @@ int qx_dust_plan_check(int32_t frame_columns, int32_t frame_rows,
   ft_append_text(&refusal, "dust removal is not measured at ");
   write_like_js_string_of_number(scan_ppi, &refusal);
   ft_append_text(&refusal, " ppi (only ");
-  for(size_t n = 0; n < count; n++) {
+  for(size_t n = 0; n < MEASURED_PPI_COUNT; n++) {
     ft_append_format(&refusal, "%s%ld", n > 0 ? ", " : "",
                      (long)MEASURED_PPIS[n]);
   }
@@ -179,16 +178,21 @@ static size_t blur_words(uint32_t* words, uint32_t width, uint32_t rows,
   return sizeof values / sizeof values[0];
 }
 
-static size_t conv_3x3_words(uint32_t* words, const qx_dust_model* network,
-                             int conv_index, uint32_t width, uint32_t height,
-                             bool is_first_of_up_block_reading_level_below,
-                             int level, uint32_t below_width,
-                             uint32_t below_height) {
+static void write_conv_3x3(ft_text_buffer* buffer, const qx_dust_model* network,
+                           int conv_index, int level,
+                           const uint32_t level_widths[QX_DUST_LEVELS],
+                           const uint32_t level_heights[QX_DUST_LEVELS],
+                           bool is_first_of_up_block_reading_level_below) {
   const qx_dust_conv_shape* shape = &network->conv_shapes[conv_index];
+  uint32_t width = level_widths[level];
+  uint32_t height = level_heights[level];
   uint32_t weights_offset_vec4s =
     network->weights_offset_floats[conv_index] / FLOATS_PER_VEC4;
   uint32_t biases_offset_floats = network->biases_offset_floats[conv_index];
   const uint32_t FOLLOWED_BY_RELU = 1;
+  const uint32_t groups[3] = {
+    workgroups_covering(width), workgroups_covering(height),
+    network->channels_per_level[level] / WORKGROUP_SIDE};
   if(is_first_of_up_block_reading_level_below) {
     const uint32_t values[] = {width,
                                height,
@@ -198,11 +202,12 @@ static size_t conv_3x3_words(uint32_t* words, const qx_dust_model* network,
                                weights_offset_vec4s,
                                biases_offset_floats,
                                FOLLOWED_BY_RELU,
-                               below_width,
-                               below_height,
+                               level_widths[level + 1],
+                               level_heights[level + 1],
                                1};
-    memcpy(words, values, sizeof values);
-    return sizeof values / sizeof values[0];
+    write_dispatch(buffer, false, "conv", conv_index, groups, values,
+                   sizeof values / sizeof values[0]);
+    return;
   }
   const uint32_t values[] = {width,
                              height,
@@ -215,8 +220,8 @@ static size_t conv_3x3_words(uint32_t* words, const qx_dust_model* network,
                              0,
                              0,
                              0};
-  memcpy(words, values, sizeof values);
-  return sizeof values / sizeof values[0];
+  write_dispatch(buffer, false, "conv", conv_index, groups, values,
+                 sizeof values / sizeof values[0]);
 }
 
 static void write_tile(const frame_plan* plan, ft_text_buffer* buffer,
@@ -224,21 +229,19 @@ static void write_tile(const frame_plan* plan, ft_text_buffer* buffer,
                        uint32_t band_and_lift_top_row,
                        uint32_t tile_left_column, uint32_t lift_index,
                        bool is_first) {
-  uint32_t band_top = band_and_lift_top_row;
-  uint32_t left = tile_left_column;
   uint32_t context_top = largest_frame_coordinate(
     (int64_t)tile_top_row - QX_DUST_TILE_CONTEXT_PIXELS, 0);
   uint32_t context_bottom =
     smallest(plan->rows, tile_end_row + QX_DUST_TILE_CONTEXT_PIXELS);
-  uint32_t context_left =
-    largest_frame_coordinate((int64_t)left - QX_DUST_TILE_CONTEXT_PIXELS, 0);
-  uint32_t context_right =
-    smallest(plan->columns,
-             left + QX_DUST_TILE_SIDE_PIXELS + QX_DUST_TILE_CONTEXT_PIXELS);
+  uint32_t context_left = largest_frame_coordinate(
+    (int64_t)tile_left_column - QX_DUST_TILE_CONTEXT_PIXELS, 0);
+  uint32_t context_right = smallest(
+    plan->columns,
+    tile_left_column + QX_DUST_TILE_SIDE_PIXELS + QX_DUST_TILE_CONTEXT_PIXELS);
   uint32_t width = context_right - context_left;
   uint32_t height = context_bottom - context_top;
   uint32_t own_columns =
-    smallest(QX_DUST_TILE_SIDE_PIXELS, plan->columns - left);
+    smallest(QX_DUST_TILE_SIDE_PIXELS, plan->columns - tile_left_column);
   uint32_t level_widths[QX_DUST_LEVELS];
   uint32_t level_heights[QX_DUST_LEVELS];
   level_widths[0] = width;
@@ -258,7 +261,7 @@ static void write_tile(const frame_plan* plan, ft_text_buffer* buffer,
   const uint32_t MEDIAN_FILLED_IN_BY_PAGE = 0;
   const uint32_t prep[] = {plan->columns,
                            context_left,
-                           context_top - band_top,
+                           context_top - band_and_lift_top_row,
                            width,
                            height,
                            MEDIAN_FILLED_IN_BY_PAGE,
@@ -285,39 +288,26 @@ static void write_tile(const frame_plan* plan, ft_text_buffer* buffer,
                                        network->channels_per_level[k - 1]};
       write_dispatch(buffer, false, "pool", k, pool_groups, pool, 4);
     }
-    const uint32_t conv_groups[3] = {
-      workgroups_covering(level_widths[k]),
-      workgroups_covering(level_heights[k]),
-      network->channels_per_level[k] / WORKGROUP_SIDE};
     for(int q = 0; q < 2; q++, n++) {
-      count = conv_3x3_words(words, network, n, level_widths[k],
-                             level_heights[k], false, k, 0, 0);
-      write_dispatch(buffer, false, "conv", n, conv_groups, words, count);
+      write_conv_3x3(buffer, network, n, k, level_widths, level_heights, false);
     }
   }
   for(int k = QX_DUST_LEVELS - 2; k >= 0; k--) {
-    const uint32_t conv_groups[3] = {
-      workgroups_covering(level_widths[k]),
-      workgroups_covering(level_heights[k]),
-      network->channels_per_level[k] / WORKGROUP_SIDE};
     for(int q = 0; q < 2; q++, n++) {
-      count =
-        conv_3x3_words(words, network, n, level_widths[k], level_heights[k],
-                       q == 0, k, level_widths[k + 1], level_heights[k + 1]);
-      write_dispatch(buffer, false, "conv", n, conv_groups, words, count);
+      write_conv_3x3(buffer, network, n, k, level_widths, level_heights,
+                     q == 0);
     }
   }
-  const uint32_t head_weights_offset_floats = network->weights_offset_floats[n];
   const uint32_t head[] = {width,
                            height,
-                           left - context_left,
+                           tile_left_column - context_left,
                            tile_top_row - context_top,
                            own_columns,
                            tile_end_row - tile_top_row,
                            plan->columns,
-                           left,
-                           tile_top_row - band_top,
-                           head_weights_offset_floats,
+                           tile_left_column,
+                           tile_top_row - band_and_lift_top_row,
+                           network->weights_offset_floats[n],
                            network->biases_offset_floats[n]};
   const uint32_t head_groups[3] = {
     workgroups_covering(own_columns),
@@ -327,80 +317,77 @@ static void write_tile(const frame_plan* plan, ft_text_buffer* buffer,
   ft_append_text(buffer, "]}");
 }
 
-static size_t add_grow_words(uint32_t* words, size_t repair_word_count,
-                             uint32_t grow_radius, uint32_t ellipse_bits) {
+static void write_grow(const frame_plan* plan, ft_text_buffer* buffer,
+                       const char* slot_name, const uint32_t groups[3],
+                       const uint32_t* repair_words, size_t repair_word_count,
+                       uint32_t grow_radius) {
+  uint32_t words[MOST_UNIFORM_WORDS];
+  memcpy(words, repair_words, repair_word_count * sizeof words[0]);
   words[repair_word_count] = grow_radius;
-  words[repair_word_count + 1] = ellipse_bits;
-  return repair_word_count + 2;
+  words[repair_word_count + 1] = plan->ellipse_bits_by_radius[grow_radius];
+  write_dispatch(buffer, false, slot_name, -1, groups, words,
+                 repair_word_count + 2);
+}
+
+static void write_sub_band_blur(const frame_plan* plan, ft_text_buffer* buffer,
+                                const uint32_t groups[3], uint32_t sub_top,
+                                uint32_t rows, uint32_t planes,
+                                qx_dust_blur blur, const char* x_slot_name,
+                                const char* y_slot_name) {
+  const qx_dust_kernel_span* kernel = &plan->blur_kernels[blur];
+  uint32_t words[MOST_UNIFORM_WORDS];
+  size_t count = blur_words(words, plan->columns, rows, planes, BLUR_ALONG_X,
+                            sub_top, plan->rows, kernel, 0, 0);
+  write_dispatch(buffer, false, x_slot_name, -1, groups, words, count);
+  count = blur_words(words, plan->columns, rows, planes, BLUR_ALONG_Y, sub_top,
+                     plan->rows, kernel, 0, 0);
+  write_dispatch(buffer, false, y_slot_name, -1, groups, words, count);
 }
 
 static void write_sub_band(const frame_plan* plan, ft_text_buffer* buffer,
                            uint32_t from_row, uint32_t end_row,
                            uint32_t band_and_lift_top_row, uint32_t lift_index,
                            bool is_first) {
-  uint32_t from = from_row;
-  uint32_t to = end_row;
-  uint32_t band_top = band_and_lift_top_row;
   uint32_t width = plan->columns;
   uint32_t frame_rows = plan->rows;
   uint32_t sub_top =
-    largest_frame_coordinate((int64_t)from - QX_DUST_REPAIR_REACH_ROWS, 0);
+    largest_frame_coordinate((int64_t)from_row - QX_DUST_REPAIR_REACH_ROWS, 0);
   uint32_t rows =
-    smallest(frame_rows, to + QX_DUST_REPAIR_REACH_ROWS) - sub_top;
-  uint64_t samples = (uint64_t)(to - from) * width * SAMPLES_PER_PIXEL;
+    smallest(frame_rows, end_row + QX_DUST_REPAIR_REACH_ROWS) - sub_top;
+  uint64_t samples = (uint64_t)(end_row - from_row) * width * SAMPLES_PER_PIXEL;
   uint32_t out_words = sub_band_out_words(samples);
   ft_append_format(buffer, "%s{\"read\":%lu,\"bytes\":%llu,\"dispatches\":[",
                    is_first ? "" : ",", (unsigned long)out_words * 4,
                    (unsigned long long)samples * 2);
-  const uint32_t lift_top_row = band_top;
-  const uint32_t repair_words[] = {width,        rows,     sub_top, frame_rows,
-                                   lift_top_row, band_top, from,    to - from};
+  const uint32_t repair_words[] = {width,
+                                   rows,
+                                   sub_top,
+                                   frame_rows,
+                                   band_and_lift_top_row,
+                                   band_and_lift_top_row,
+                                   from_row,
+                                   end_row - from_row};
   size_t repair_word_count = sizeof repair_words / sizeof repair_words[0];
-  uint32_t words[MOST_UNIFORM_WORDS];
-  memcpy(words, repair_words, sizeof repair_words);
   const uint32_t groups[3] = {workgroups_covering(width),
                               workgroups_covering(rows), 1};
   write_dispatch(buffer, true, "accept", (int32_t)lift_index, groups,
                  repair_words, repair_word_count);
   write_dispatch(buffer, false, "spots", -1, groups, repair_words,
                  repair_word_count);
-  size_t grow_count =
-    add_grow_words(words, repair_word_count, SPOT_GROW_RADIUS,
-                   plan->ellipse_bits_by_radius[SPOT_GROW_RADIUS]);
-  write_dispatch(buffer, false, "grow", -1, groups, words, grow_count);
-  grow_count =
-    add_grow_words(words, repair_word_count, GATE_EDGE_GROW_RADIUS,
-                   plan->ellipse_bits_by_radius[GATE_EDGE_GROW_RADIUS]);
-  write_dispatch(buffer, false, "edgeGrow", -1, groups, words, grow_count);
-  uint32_t blur[MOST_UNIFORM_WORDS];
-  const qx_dust_kernel_span* gate = &plan->blur_kernels[QX_DUST_BLUR_GATE_EDGE];
-  const qx_dust_kernel_span* weight =
-    &plan->blur_kernels[QX_DUST_BLUR_COLOUR_WEIGHT_EDGE];
-  const qx_dust_kernel_span* colour =
-    &plan->blur_kernels[QX_DUST_BLUR_COLOUR_SMOOTHING];
-  size_t count = blur_words(blur, width, rows, 1, BLUR_ALONG_X, sub_top,
-                            frame_rows, gate, 0, 0);
-  write_dispatch(buffer, false, "edgeX", -1, groups, blur, count);
-  blur_words(blur, width, rows, 1, BLUR_ALONG_Y, sub_top, frame_rows, gate, 0,
-             0);
-  write_dispatch(buffer, false, "edgeY", -1, groups, blur, count);
-  grow_count = add_grow_words(words, repair_word_count, WEIGHT_GROW_RADIUS,
-                              plan->ellipse_bits_by_radius[WEIGHT_GROW_RADIUS]);
-  write_dispatch(buffer, false, "weightGrow", -1, groups, words, grow_count);
-  blur_words(blur, width, rows, 1, BLUR_ALONG_X, sub_top, frame_rows, weight, 0,
-             0);
-  write_dispatch(buffer, false, "weightX", -1, groups, blur, count);
-  blur_words(blur, width, rows, 1, BLUR_ALONG_Y, sub_top, frame_rows, weight, 0,
-             0);
-  write_dispatch(buffer, false, "weightY", -1, groups, blur, count);
+  write_grow(plan, buffer, "grow", groups, repair_words, repair_word_count,
+             SPOT_GROW_RADIUS);
+  write_grow(plan, buffer, "edgeGrow", groups, repair_words, repair_word_count,
+             GATE_EDGE_GROW_RADIUS);
+  write_sub_band_blur(plan, buffer, groups, sub_top, rows, 1,
+                      QX_DUST_BLUR_GATE_EDGE, "edgeX", "edgeY");
+  write_grow(plan, buffer, "weightGrow", groups, repair_words,
+             repair_word_count, WEIGHT_GROW_RADIUS);
+  write_sub_band_blur(plan, buffer, groups, sub_top, rows, 1,
+                      QX_DUST_BLUR_COLOUR_WEIGHT_EDGE, "weightX", "weightY");
   write_dispatch(buffer, false, "lifted", (int32_t)lift_index, groups,
                  repair_words, repair_word_count);
-  blur_words(blur, width, rows, 3, BLUR_ALONG_X, sub_top, frame_rows, colour, 0,
-             0);
-  write_dispatch(buffer, false, "colourX", -1, groups, blur, count);
-  blur_words(blur, width, rows, 3, BLUR_ALONG_Y, sub_top, frame_rows, colour, 0,
-             0);
-  write_dispatch(buffer, false, "colourY", -1, groups, blur, count);
+  write_sub_band_blur(plan, buffer, groups, sub_top, rows, 3,
+                      QX_DUST_BLUR_COLOUR_SMOOTHING, "colourX", "colourY");
   const uint32_t out_groups[3] = {
     (out_words + OUT_SHADER_WORKGROUP_SIZE - 1) / OUT_SHADER_WORKGROUP_SIZE, 1,
     1};
@@ -411,10 +398,9 @@ static void write_sub_band(const frame_plan* plan, ft_text_buffer* buffer,
 
 static void write_tile_row(const frame_plan* plan, ft_text_buffer* buffer,
                            uint32_t tile_row_index, uint32_t tile_row_count) {
-  uint32_t row = tile_row_index;
   uint32_t frame_rows = plan->rows;
   uint32_t row_samples = plan->columns * SAMPLES_PER_PIXEL;
-  uint32_t tile_top = row * QX_DUST_TILE_SIDE_PIXELS;
+  uint32_t tile_top = tile_row_index * QX_DUST_TILE_SIDE_PIXELS;
   uint32_t tile_end = smallest(frame_rows, tile_top + QX_DUST_TILE_SIDE_PIXELS);
   uint32_t band_top =
     largest_frame_coordinate((int64_t)tile_top - CARRIED_ROWS, 0);
@@ -425,12 +411,12 @@ static void write_tile_row(const frame_plan* plan, ft_text_buffer* buffer,
     smallest(frame_rows,
              tile_top + QX_DUST_TILE_SIDE_PIXELS + QX_DUST_TILE_CONTEXT_PIXELS);
   uint32_t next_band_top_row = largest_frame_coordinate(
-    (int64_t)(row + 1) * QX_DUST_TILE_SIDE_PIXELS - CARRIED_ROWS, 0);
-  uint32_t lift_index = row % LIFT_COUNT;
+    (int64_t)(tile_row_index + 1) * QX_DUST_TILE_SIDE_PIXELS - CARRIED_ROWS, 0);
+  uint32_t lift_index = tile_row_index % LIFT_COUNT;
   ft_append_format(buffer,
                    "%s{\"ready\":%lu,\"keep\":%lu,\"top\":%lu,"
                    "\"samples\":%llu,\"lift\":%lu,\"carry\":",
-                   row > 0 ? "," : "", (unsigned long)ready_rows,
+                   tile_row_index > 0 ? "," : "", (unsigned long)ready_rows,
                    (unsigned long)next_band_top_row, (unsigned long)band_top,
                    (unsigned long long)(samples + (samples & 1)),
                    (unsigned long)lift_index);
@@ -453,8 +439,8 @@ static void write_tile_row(const frame_plan* plan, ft_text_buffer* buffer,
   }
   ft_append_text(buffer, "],\"subs\":[");
   uint32_t first_finished_row =
-    row > 0 ? tile_top - QX_DUST_REPAIR_REACH_ROWS : 0;
-  uint32_t end_finished_row = row + 1 == tile_row_count
+    tile_row_index > 0 ? tile_top - QX_DUST_REPAIR_REACH_ROWS : 0;
+  uint32_t end_finished_row = tile_row_index + 1 == tile_row_count
                                 ? frame_rows
                                 : tile_end - QX_DUST_REPAIR_REACH_ROWS;
   for(uint32_t from = first_finished_row; from < end_finished_row;

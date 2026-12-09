@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qx_print.h"
 
-#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,16 +20,6 @@ static int32_t fail_without_a_print(ft_err* error_or_null) {
 static int32_t append_text(qx_out* reply, const char* text,
                            ft_err* error_or_null) {
   return qx_out_append_bytes(reply, text, strlen(text), error_or_null);
-}
-
-static int32_t append_printf(qx_out* reply, ft_err* error_or_null,
-                             const char* format, ...) {
-  va_list arguments;
-  int32_t status;
-  va_start(arguments, format);
-  status = qx_out_append_vprintf(reply, format, arguments, error_or_null);
-  va_end(arguments);
-  return status;
 }
 
 void qx_print_free(qx_print* print) {
@@ -165,7 +154,7 @@ int32_t qx_print_state_json(const qx_print* print, qx_out* reply,
   for(uint32_t index = 0; status == 0 && index < print->file.frame_count;
       index++) {
     const ft_print_file_frame* frame = &print->file.frames[index];
-    status = append_printf(
+    status = qx_out_append_format(
       reply, error_or_null,
       "%s{\"n\":%d,\"cmyd\":[%d,%d,%d,%d],\"rot\":%d,\"name\":",
       index ? "," : "", (int)frame->frame_number, (int)frame->clicks.cyan,
