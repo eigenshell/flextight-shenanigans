@@ -234,7 +234,7 @@ static void check_refused_plan_leaves_fields_untouched(void) {
   CHECK(memcmp(&fields, &before, sizeof fields) == 0);
 }
 
-static void pin_ft_scan_window_of_share_cdb_line_318(void) {
+static void pin_ft_scan_window_of_scan_cdb_line_318(void) {
   sc_window_fields fields =
     plan(make_window(10, 2000, 31980, 192000, 1729, 1, 0));
   CHECK(fields.resolution == 17290000);
@@ -247,7 +247,7 @@ static void pin_ft_scan_window_of_share_cdb_line_318(void) {
   CHECK(fields.lens == 619301);
 }
 
-static void pin_ft_scan_focus_crops_of_share_cdb_lines_8_and_163(void) {
+static void pin_ft_scan_focus_crops_of_scan_cdb_lines_8_and_163(void) {
   sc_window_fields fields =
     plan(make_window(1600, 21500, 24400, 1000, 1729, 1, -4300));
   CHECK(fields.first_pixel == 2956);
@@ -483,8 +483,8 @@ static void check_exposure_refuses_a_window_the_slower_drum_runs_past(void) {
 
 static void test_pins(void) {
   CHECK(FT_CCD_PIXEL_AT_WINDOW_X_0 == 144.0);
-  pin_ft_scan_window_of_share_cdb_line_318();
-  pin_ft_scan_focus_crops_of_share_cdb_lines_8_and_163();
+  pin_ft_scan_window_of_scan_cdb_line_318();
+  pin_ft_scan_focus_crops_of_scan_cdb_lines_8_and_163();
   pin_ft_detail_pass_of_detail_cdb_line_8();
   check_every_flexcolor_template_calibrates_230_lines();
   check_every_flexcolor_template_has_bin_times_divider_12();
@@ -802,7 +802,7 @@ static void test_refused_window_sends_nothing(void) {
     5, "raw: bin byte 5 is not one of 1, 2, 3, 4, 6, 12\n");
 }
 
-static void test_share(void) {
+static void test_scan(void) {
   static const int64_t OFFSETS[] = {-4300, -2150, 0, 2150, 4300};
   static const int32_t BANDS_UM[] = {21500, 59500};
   sc_task_context context = make_context(JOB_LAMP, 0);
@@ -995,7 +995,7 @@ static const struct {
   const char* word;
   void (*run)(void);
 } WINDOW_CASES[] = {
-  {"share", test_share},
+  {"scan", test_scan},
   {"detail", test_detail},
   {"preview", test_preview},
   {"crop", test_crop},

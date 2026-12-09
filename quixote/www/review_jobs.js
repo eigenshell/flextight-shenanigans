@@ -35,6 +35,6 @@ function jobs() {
   wakeHold();
 }
 function showJobLeft() {
-  $("jobLeft").textContent = queueTable.bat;
+  $("jobLeft").textContent = queueTable.job_left;
   $("clr").hidden = !queueTable.clear;
 }

@@ -190,15 +190,15 @@ def preview(name="pv", strip="a", then="home"):
     return {"strip": strip, "kind": "preview", "name": name, "then": then}
 
 
-def share(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
+def scan_task(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
           window=QUICK_WINDOW):
-    return {"strip": strip, "kind": "share", "name": name, "window": window,
+    return {"strip": strip, "kind": "scan", "name": name, "window": window,
             "focus": {"offset": offset}, "frames": list(frames),
             "then": then}
 
 
 def sweep(name="w01", strip="a", offsets=(-500, 0, 500), then="home"):
-    return {"strip": strip, "kind": "share", "name": name, "window": QUICK_WINDOW,
+    return {"strip": strip, "kind": "scan", "name": name, "window": QUICK_WINDOW,
             "focus": {"sweep": list(offsets), "crop": CROP},
             "frames": [2], "then": then}
 
@@ -559,7 +559,7 @@ def test_data_full_ring_pauses_the_scanner(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         big = dict(QUICK_WINDOW, w=20000, h=4000)
-        tid = s.add(share(window=big))
+        tid = s.add(scan_task(window=big))
         d = DataSocket(s)
         d.open(tid)
         def reads():
@@ -599,7 +599,7 @@ def test_data_a_page_that_stops_acking_mid_scan_fails_the_scan(
         binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:
-        tid = s.add(share(window=dict(QUICK_WINDOW, w=20000, h=4000)))
+        tid = s.add(scan_task(window=dict(QUICK_WINDOW, w=20000, h=4000)))
         d = DataSocket(s)
         d.open(tid)
         got = []
@@ -636,7 +636,7 @@ def test_data_a_page_that_stops_acking_mid_scan_fails_the_scan(
         s.close()
 
 
-def test_data_no_scan_files_after_preview_and_share(binary, tmp_path):
+def test_data_no_scan_files_after_preview_and_scan(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:
         pv = s.add(preview(then="wait"))
@@ -646,7 +646,7 @@ def test_data_no_scan_files_after_preview_and_share(binary, tmp_path):
         assert sc["header"]["preset"] == "preview"
         assert sc["header"]["ppi"] == "525"
         assert len(sc["image"]) == 4795
-        sh = s.add(share())
+        sh = s.add(scan_task())
         sock_all(s, sh)
         assert s.wait(sh)["state"] == "done"
         assert_sancho_keeps_no_scan_file(s)
@@ -705,7 +705,7 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
         assert want[0][3:5] == b"\xff\xff"
         assert all(len(l) == 3996 for l in sc["cal"])
         assert len(sc["cal"]) == 250 and len(sc["faul"]) == 318
-        sh = s.add(share())
+        sh = s.add(scan_task())
         hs = records_per_scan(sock_all(s, sh))[0]["header"]
         assert s.wait(sh)["state"] == "done"
         assert (hs["bits"], hs["encoding"]) == ("16", "linear")
@@ -770,7 +770,7 @@ def test_scan_of_a_photo_value_of_zero_stays_above_the_dark_counts(
     s = server_keeping_data_until_acked(binary, tmp_path, env={
         "FTIO_FAKE_FILM": "strip", "FTIO_FAKE_FILM_FRAMES": str(frames)})
     try:
-        sh = s.add(share())
+        sh = s.add(scan_task())
         sc = records_per_scan(sock_all(s, sh))[0]
         assert s.wait(sh)["state"] == "done"
         assert (sc["header"]["bits"], sc["header"]["encoding"]) == \
@@ -895,7 +895,7 @@ def test_socket_refusals(ctl):
 def test_socket_from_zero_then_gone(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:
-        tid = s.add(share())
+        tid = s.add(scan_task())
         recs = sock_all(s, tid)
         assert s.wait(tid)["state"] == "done"
         assert [r[1] for r in recs] == list(range(len(recs)))
@@ -917,7 +917,7 @@ def test_socket_from_zero_then_gone(binary, tmp_path):
 def test_socket_newer_takes_over_and_resumes(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:
-        tid = s.add(share())
+        tid = s.add(scan_task())
         first = DataSocket(s)
         first.open(tid)
         got = [first.record() for _ in range(100)]
@@ -982,7 +982,7 @@ def test_socket_over_tls(binary, tmp_path):
     s = Server(binary, tmp_path, args=("--tls",), alive_ms=5000)
     try:
         s.claim()
-        tid = s.add(share())
+        tid = s.add(scan_task())
         recs = sock_all(s, tid, tls=True)
         assert [r[1] for r in recs] == list(range(len(recs)))
         assert recs[-1][0] == END
@@ -1196,7 +1196,7 @@ def test_socket_hello_deadline_and_pending_cap(ctl):
 def test_socket_close_code_survives_acks(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:
-        tid = s.add(share())
+        tid = s.add(scan_task())
         recs = sock_all(s, tid)
         assert s.wait(tid)["state"] == "done"
         for _ in range(3):
@@ -1403,7 +1403,7 @@ def test_share_window_files_equal_ft(binary, tmp_path):
     image.write_bytes(bytes((i * 7 + 3) & 0xff for i in range(4093)))
     s = server_keeping_data_until_acked(binary, tmp_path, env={"FTIO_FAKE_IMAGE": str(image)})
     try:
-        tid = s.add(share(window=fx["window"]))
+        tid = s.add(scan_task(window=fx["window"]))
         files = scan_as_ft_files(records_per_scan(sock_all(s, tid))[0])
         assert s.wait(tid)["state"] == "done"
         for name, want in fx["files"].items():
@@ -1418,10 +1418,10 @@ def test_share_window_files_equal_ft(binary, tmp_path):
 
 @pytest.mark.parametrize("body, reason", [
     ("{", "bad JSON at byte 1"),
-    ('{"strip":"a","kind":"scan","name":"x","then":"home"}',
-     "kind: preview or share"),
+    ('{"strip":"a","kind":"share","name":"x","then":"home"}',
+     "kind: preview or scan"),
     ('{"strip":"a","kind":"focus","name":"x","then":"home"}',
-     "kind: preview or share"),
+     "kind: preview or scan"),
     ('{"strip":"a","kind":"preview","name":"x"}', "needs then"),
     ('{"strip":"a","kind":"preview","name":"x","then":"home","rm":1}',
      'unknown key "rm"'),
@@ -1435,11 +1435,11 @@ def test_task_refused(ctl, body, reason):
 
 
 def test_one_window_kind(ctl):
-    assert ctl.req("POST", "/api/tasks", dict(share(), kind="archive")) == \
-        (422, {"error": "kind: preview or share"})
-    assert ctl.req("POST", "/api/tasks", dict(share(), note="frame=1")) == \
+    assert ctl.req("POST", "/api/tasks", dict(scan_task(), kind="archive")) == \
+        (422, {"error": "kind: preview or scan"})
+    assert ctl.req("POST", "/api/tasks", dict(scan_task(), note="frame=1")) == \
         (422, {"error": 'unknown key "note"'})
-    assert ctl.req("POST", "/api/tasks", dict(share(), dir="a")) == \
+    assert ctl.req("POST", "/api/tasks", dict(scan_task(), dir="a")) == \
         (422, {"error": 'unknown key "dir"'})
     assert ctl.tasks()["tasks"] == []
 
@@ -1448,16 +1448,16 @@ def test_task_refusals_by_the_queue(ctl):
     page = controller_stream_keeping_the_session_alive(ctl)
     before = len(ctl.cdb())
     code, e = ctl.req("POST", "/api/tasks",
-                      share(window=dict(QUICK_WINDOW, ppi=100)))
+                      scan_task(window=dict(QUICK_WINDOW, ppi=100)))
     assert (code, e) == (422, {"error": "window: ppi 525..6300"})
-    code, e = ctl.req("POST", "/api/tasks", share(offset=10 ** 9))
+    code, e = ctl.req("POST", "/api/tasks", scan_task(offset=10 ** 9))
     assert code == 422 and e["error"]
     assert len(ctl.cdb()) == before
     assert ctl.req("POST", "/api/tasks", preview(strip=".nope")) == \
         (422, {"error": "bad strip"})
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
-    assert ctl.req("POST", "/api/tasks", share()) == \
+    assert ctl.req("POST", "/api/tasks", scan_task()) == \
         (409, {"error": "name exists"})
     for k in range(2, STRIPS_WITH_TASKS_MOST + 1):
         ctl.add(preview(strip="s%d" % k))
@@ -1501,7 +1501,7 @@ def test_sweep_waiting_answer(ctl):
     assert ctl.wait(tid)["state"] == "done"
     assert_sancho_keeps_no_scan_file(ctl)
     assert ledger_as_viewer(ctl) == [{"boot": ctl.tasks()["boot"], "id": 1,
-                            "scan": scan_label_fnv1a_32("a"), "kind": "share", "frame": 2,
+                            "scan": scan_label_fnv1a_32("a"), "kind": "scan", "frame": 2,
                             "result": "done", "reason": "", "whole": True}]
 
 
@@ -1549,7 +1549,7 @@ def test_fake_short_scan(binary, tmp_path):
         pv = s.add(preview(then="wait"))
         sock_all(s, pv)
         assert s.wait(pv)["state"] == "done"
-        sh = s.add(share())
+        sh = s.add(scan_task())
         recs = sock_all(s, sh)
         assert s.wait(sh)["state"] == "failed"
         assert recs[-1][0] == ERROR
@@ -1564,7 +1564,7 @@ def test_controller_gone_ends_the_job(ctl):
     done = ctl.add(preview(then="wait"))
     ctl.wait(done)
     waiting = ctl.add(sweep())
-    queued = ctl.add(share(name="w02"))
+    queued = ctl.add(scan_task(name="w02"))
     ctl.wait(waiting, ("waiting",))
     t = ctl.wait(waiting, ("stopped",), secs=5)
     assert t["reason"] == "job ended"
@@ -1577,7 +1577,7 @@ def test_controller_gone_ends_the_job(ctl):
     assert [(r["id"], r["kind"], r["frame"], r["result"], r["reason"],
              r["whole"], r["boot"]) for r in ledger_as_viewer(ctl)] == [
         (done, "preview", 0, "done", "", True, boot),
-        (waiting, "share", 2, "stopped", "job ended", False, boot)]
+        (waiting, "scan", 2, "stopped", "job ended", False, boot)]
 
 
 def test_open_stream_keeps_the_controller(ctl):
@@ -1764,16 +1764,16 @@ def test_ledger_ring(ctl):
     assert ledger_as_viewer(ctl) == []
     ids = [ctl.wait(ctl.add(preview(name="pv%d" % k, then="wait")))["id"]
            for k in range(3)]
-    other = ctl.add(share(name="w07", strip="2026-11-27_001", frames=(7, 8)))
+    other = ctl.add(scan_task(name="w07", strip="2026-11-27_001", frames=(7, 8)))
     assert ctl.wait(other)["state"] == "done"
     boot = ctl.tasks()["boot"]
     assert [r["id"] for r in ledger_as_viewer(ctl)] == ids + [other]
-    last = ctl.add(share(name="w10", frames=(10, 11)))
+    last = ctl.add(scan_task(name="w10", frames=(10, 11)))
     assert ctl.wait(last)["state"] == "done"
     led = ledger_as_viewer(ctl)
     assert [r["id"] for r in led] == ids[1:] + [other, last]
     assert led[2] == {"boot": boot, "id": other, "scan":
-                      scan_label_fnv1a_32("2026-11-27_001"), "kind": "share", "frame": 7,
+                      scan_label_fnv1a_32("2026-11-27_001"), "kind": "scan", "frame": 7,
                       "result": "done", "reason": "", "whole": True}
     assert led[0] == {"boot": boot, "id": ids[1], "scan": scan_label_fnv1a_32("a"),
                       "kind": "preview", "frame": 0, "result": "done",
@@ -2001,7 +2001,7 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code):
         assert recs[-1][2] == b"crop=0 kept=4795 wanted=4795 holder_code=" + \
             (code or "770C").encode()
         assert sc["end"]["holder_code"] == (code or "770C")
-        sh = s.add(share(strip="h"))
+        sh = s.add(scan_task(strip="h"))
         assert records_per_scan(sock_all(s, sh))[0]["end"].keys() == \
             {"crop", "kept", "wanted"}
         assert_sancho_keeps_no_scan_file(s)

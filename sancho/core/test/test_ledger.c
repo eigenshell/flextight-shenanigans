@@ -11,7 +11,7 @@
 
 static sc_ledger g_ledger;
 
-static sc_ledger_record make_ended_share_on_scan_a_frame_id_plus_1(
+static sc_ledger_record make_ended_scan_of_a_frame_id_plus_1(
   uint16_t id_below_uint16_max) {
   uint16_t id = id_below_uint16_max;
   sc_ledger_record record;
@@ -20,7 +20,7 @@ static sc_ledger_record make_ended_share_on_scan_a_frame_id_plus_1(
   record.strip_label_hash = ft_hash_label("a", 1);
   record.task_id = id;
   record.first_frame_or_0 = (uint16_t)(id + 1);
-  record.task_kind = SC_TASK_SHARE;
+  record.task_kind = SC_TASK_SCAN;
   record.end_state = SC_TASK_DONE;
   record.end_reason = SC_END_NONE;
   record.flags = SC_LEDGER_FLAG_ENDED_WHOLE;
@@ -39,7 +39,7 @@ static void test_ring_reads_oldest_first_each_with_the_run_boot_id(void) {
   sc_ledger_init(&g_ledger, SOME_RUN_BOOT_ID);
   CHECK(sc_ledger_read(&g_ledger, records) == 0);
   for(uint16_t id = 1; id <= 3; id++) {
-    sc_ledger_record record = make_ended_share_on_scan_a_frame_id_plus_1(id);
+    sc_ledger_record record = make_ended_scan_of_a_frame_id_plus_1(id);
     sc_ledger_add(&g_ledger, &record);
   }
   CHECK(sc_ledger_read(&g_ledger, records) == 3);
@@ -53,12 +53,12 @@ static void test_ring_reads_oldest_first_each_with_the_run_boot_id(void) {
 
 static void test_ring_past_four_pushes_the_oldest_out(void) {
   sc_ledger_record records[SC_LEDGER_TASKS];
-  sc_ledger_record stopped = make_ended_share_on_scan_a_frame_id_plus_1(4);
+  sc_ledger_record stopped = make_ended_scan_of_a_frame_id_plus_1(4);
   stopped.end_state = SC_TASK_STOPPED;
   stopped.end_reason = SC_END_JOB_ENDED;
   stopped.flags = 0;
   sc_ledger_add(&g_ledger, &stopped);
-  sc_ledger_record fifth = make_ended_share_on_scan_a_frame_id_plus_1(5);
+  sc_ledger_record fifth = make_ended_scan_of_a_frame_id_plus_1(5);
   sc_ledger_add(&g_ledger, &fifth);
   CHECK(sc_ledger_read(&g_ledger, records) == SC_LEDGER_TASKS);
   CHECK(records[0].task_id == 2 && records[1].task_id == 3);
@@ -71,7 +71,7 @@ static void test_ring_past_four_pushes_the_oldest_out(void) {
 static void test_ring_always_keeps_the_last_four(void) {
   sc_ledger_record records[SC_LEDGER_TASKS];
   for(uint16_t id = 6; id <= 103; id++) {
-    sc_ledger_record record = make_ended_share_on_scan_a_frame_id_plus_1(id);
+    sc_ledger_record record = make_ended_scan_of_a_frame_id_plus_1(id);
     sc_ledger_add(&g_ledger, &record);
   }
   CHECK(sc_ledger_read(&g_ledger, records) == SC_LEDGER_TASKS);
@@ -83,7 +83,7 @@ static void test_new_run_starts_empty_with_its_own_boot_id(void) {
   sc_ledger_record records[SC_LEDGER_TASKS];
   sc_ledger_init(&g_ledger, SOME_RUN_BOOT_ID + 1);
   CHECK(sc_ledger_read(&g_ledger, records) == 0);
-  sc_ledger_record first = make_ended_share_on_scan_a_frame_id_plus_1(1);
+  sc_ledger_record first = make_ended_scan_of_a_frame_id_plus_1(1);
   sc_ledger_add(&g_ledger, &first);
   CHECK(sc_ledger_read(&g_ledger, records) == 1);
   CHECK(records[0].boot_id == SOME_RUN_BOOT_ID + 1 && records[0].task_id == 1);

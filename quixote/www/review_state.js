@@ -58,7 +58,7 @@ const NN = (n) => String(n).padStart(2, "0"),
 const autoName = (n) => cur + "_frame" + NN(n);
 const stateOf = (f) => queueTable.state[f.n];
 const started = (f) => /queued|scanning|done/.test(stateOf(f));
-let queueTable = { key: "", state: {}, todo: [], started: [], bat: "", clear: false, decide: {} },
+let queueTable = { key: "", state: {}, todo: [], started: [], job_left: "", clear: false, decide: {} },
   queueTableRun = null,
   staleDrawingBits = 0;
 const STALE_MARKS = 1,

@@ -1490,7 +1490,7 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
     assert half_dof95_down_to_50(1729) == 2150
     assert round((FRAME1_MIDDLE_MM - FOCUS_CROP_BAND_MM / 2) * um) == 21500
     assert got[0]["task"] == {
-        "strip": "webtest", "kind": "share", "name": "w01_h7c400a0d",
+        "strip": "webtest", "kind": "scan", "name": "w01_h7c400a0d",
         "window": {"x": 10, "y": 2000, "w": 31980, "h": 40000, "ppi": 1729,
                    "bin": 1},
         "focus": {"sweep": [-2150, 2150],
@@ -3081,7 +3081,7 @@ def test_wasm_scan_change_ops(wasm):
 def test_wasm_queue_op(wasm):
     page = {"frames": [1, 2], "dec": {"1": "confirmed"}, "landed": [],
             "rescan": [], "scanning": [], "failed": [],
-            "tasks": [{"id": 3, "kind": "share", "state": "queued",
+            "tasks": [{"id": 3, "kind": "scan", "state": "queued",
                        "closed": False, "frames": [1]}]}
     step = {"q": {"boot": 1, "rev": 2, "tasks": [
                 {"id": 5, "strip": "t", "state": "running"}]},
@@ -3093,7 +3093,7 @@ def test_wasm_queue_op(wasm):
         ["queue", ["step", json.dumps(step)]],
         ["queue", ["nearest", '{"frames": [], "f": [0, 1]}']]])
     assert table["state"] == {"1": "queued", "2": "pending"}
-    assert table["bat"] == "Scanning \u00b7 1 frame left"
+    assert table["job_left"] == "Scanning \u00b7 1 frame left"
     assert table["decide"]["1"] == {"next": 2, "confirmed": "set",
                                     "skipped": "unconfirm",
                                     "pending": "unconfirm",
@@ -3330,8 +3330,8 @@ def test_engine_job_json_frames_unplanned_are_0_0_0_false_0(wasm):
         ("neg", "24x217", 0)
     for f in job["frames"]:
         assert list(f) == ["n", "type", "low", "x", "y", "w", "h", "px",
-                           "ppi", "group", "done", "dof"]
-        assert (f["px"], f["ppi"], f["group"], f["done"], f["dof"]) == \
+                           "ppi", "scan", "done", "dof"]
+        assert (f["px"], f["ppi"], f["scan"], f["done"], f["dof"]) == \
             (0, 0, 0, False, 0)
 
 
@@ -3656,7 +3656,7 @@ def test_engine_plan_sizes_the_ith_frame_by_px_i_and_returns_the_windows(
         X.ftw_job_load(w, ...s(data));
         const windows = X.ftw_plan(w, f64(%s)[0], 0, 6);
         X.ftw_job_json(w, 0, 0);
-        return [windows, json().frames.map(f => [f.n, f.px, f.group])];""" %
+        return [windows, json().frames.map(f => [f.n, f.px, f.scan])];""" %
         PLANNED_SIZES_BY_FRAME, PREVIEW_JOB.read_text())
     assert [n for n, _, _ in frames] == [1, 2, 3, 4, 5, 6]
     assert [px for _, px, _ in frames] == list(REVIEW_SIZES_BY_FRAME)
@@ -3672,10 +3672,10 @@ def test_engine_plan_frames_with_another_probe_never_share_a_window(wasm):
         const sizes = f64(%s)[0];
         X.ftw_plan(w, sizes, 0, 6);
         X.ftw_job_json(w, 0, 0);
-        const without = json().frames.map(f => f.group);
+        const without = json().frames.map(f => f.scan);
         X.ftw_plan(w, sizes, i32([1, 0, 0, 0, 0, 0])[0], 6);
         X.ftw_job_json(w, 0, 0);
-        return [without, json().frames.map(f => f.group)];""" %
+        return [without, json().frames.map(f => f.scan)];""" %
         PLANNED_SIZES_BY_FRAME, PREVIEW_JOB.read_text())
     assert without_probe[0] == without_probe[1]
     assert probe_on_frame_1[0] != probe_on_frame_1[1]
@@ -3719,7 +3719,7 @@ def test_engine_job_load_keeps_the_base_a_plan_in_the_text_is_plan_loads(
         X.ftw_job_json(w, 0, 0);
         return [afterLoad, json()];""", PREVIEW_JOB.read_text())
     assert after_load["windows"] == 0
-    assert {f["group"] for f in after_load["frames"]} == {0}
+    assert {f["scan"] for f in after_load["frames"]} == {0}
     assert after_plan_load["windows"] > 0
 
 
@@ -4760,7 +4760,7 @@ def test_engine_look_of_a_lone_dng_takes_frame_and_film_from_its_words_at_a_dust
         return [opened, slide, negative, turned,
                 [X.ftw_look_print(w, 0, 300, size, size + 4), err()]];""",
         {"dng": lone_frame_dng, "frame": 4})
-    assert opened == [0, {"frame": 4, "stock": "fujichrome-velvia-100",
+    assert opened == [0, {"frame": 4, "emulsion": "fujichrome-velvia-100",
                           "scan": "2026-12-05_001"}, 525, 1]
     assert slide == [0, "orientation=5\n"]
     assert negative == [0, "orientation=5\n"]
@@ -4800,7 +4800,8 @@ def test_engine_look_of_a_lone_dng_without_words_turns_from_its_orientation(
                  err()],
                 [X.ftw_look_print(w, 0, 300, size, size + 4), err()]];""",
         {"dng": upright, "not_linear": not_linear, "frame": 1})
-    assert opened == [0, {"frame": 1, "stock": None, "scan": None}, 525, 1]
+    assert opened == [0, {"frame": 1, "emulsion": None, "scan": None}, 525,
+                      1]
     assert printed == [0, "orientation=1\n"]
     assert turned == [0, "orientation=6\n"]
     assert refused == [REFUSED,

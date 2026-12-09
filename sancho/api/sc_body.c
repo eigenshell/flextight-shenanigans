@@ -323,7 +323,7 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
         return refuse(r, "preview: no window, focus or exposure");
       }
       break;
-    case SC_TASK_SHARE:
+    case SC_TASK_SCAN:
       if(seen[TASK_WINDOW] == false) return refuse(r, "needs window");
       if(seen[TASK_FOCUS] == false) return refuse(r, "needs focus");
       break;
@@ -362,10 +362,10 @@ int32_t sc_body_parse_task(const char* body_text, size_t body_length,
         if(answer != 0) break;
         if(strcmp(word, "preview") == 0) {
           task->kind = SC_TASK_PREVIEW;
-        } else if(strcmp(word, "share") == 0) {
-          task->kind = SC_TASK_SHARE;
+        } else if(strcmp(word, "scan") == 0) {
+          task->kind = SC_TASK_SCAN;
         } else {
-          answer = refuse(&r, "kind: preview or share");
+          answer = refuse(&r, "kind: preview or scan");
         }
         break;
       case TASK_THEN:

@@ -11,7 +11,7 @@ function pull(j) {
     const td = j.td;
     edgeFollow(j, td);
     afterFollow(j, td);
-    if (j.kind === "share") wrFollow(s, j.name, j.id, j.frames, td);
+    if (j.kind === "scan") wrFollow(s, j.name, j.id, j.frames, td);
   }
   else if (!keep) j.td.done.then(() => SD.drop(j.td));
   return j.td;

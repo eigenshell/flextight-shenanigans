@@ -170,7 +170,7 @@ const FSA = (query = "granted", request = "granted", fail = "") =>
     w.write=async b=>{await window.__fail(n);window.__writes++;
       window.__calls[n]=(window.__calls[n]||0)+1;return wr(b)};
     w.close=async()=>{await cl();window.__open[n]--;
-      window.__closed[n]=typeof stripTasksById==="object"&&[...stripTasksById.values()].some(j=>j.kind==="share"&&j.td&&j.td.state==="open")};
+      window.__closed[n]=typeof stripTasksById==="object"&&[...stripTasksById.values()].some(j=>j.kind==="scan"&&j.td&&j.td.state==="open")};
     w.abort=async r=>{window.__aborts++;window.__open[n]--;return ab(r)};
     return w;
   };
@@ -301,12 +301,12 @@ async function full(out) {
   await ev("window.plotted=0;{const p0=plot;plot=()=>{plotted=!document.getElementById(\"fz\").hidden||1;p0()}}");
   await ev("countdownMs=300");
   await key("Enter");
-  await until('!document.getElementById("toast").hidden || [...stripTasksById.values()].some(j=>j.kind==="share")', "starting toast");
-  await until('[...stripTasksById.values()].some(j=>j.kind==="share"&&j.srv==="running")', "a window running", 60000);
+  await until('!document.getElementById("toast").hidden || [...stripTasksById.values()].some(j=>j.kind==="scan")', "starting toast");
+  await until('[...stripTasksById.values()].some(j=>j.kind==="scan"&&j.srv==="running")', "a window running", 60000);
   out.wakeScan = await ev("({...__wake})");
-  await until('[...stripTasksById.values()].filter(j=>j.kind==="share").length === 4 && [1, 2, 3, 5].every(n=>framesWithDngInLibrary.includes(n)) && [...stripTasksById.values()].every(j=>j.closed)', "windows landed", 180000);
+  await until('[...stripTasksById.values()].filter(j=>j.kind==="scan").length === 4 && [1, 2, 3, 5].every(n=>framesWithDngInLibrary.includes(n)) && [...stripTasksById.values()].every(j=>j.closed)', "windows landed", 180000);
   await ev(WR_IDLE);
-  out.tasks = await ev('[...stripTasksById.values()].filter(j=>j.kind==="share").sort((a,b)=>a.id-b.id).map(j=>({id:j.id,name:j.name,body:j.body,keys:j.keys,state:j.state,src:j.src,scan:j.scan,step:j.step,more:j.more,found:j.found||null}))');
+  out.tasks = await ev('[...stripTasksById.values()].filter(j=>j.kind==="scan").sort((a,b)=>a.id-b.id).map(j=>({id:j.id,name:j.name,body:j.body,keys:j.keys,state:j.state,src:j.src,scan:j.scan,step:j.step,more:j.more,found:j.found||null}))');
   out.scanLanded = await scanNow();
   out.map = await ev('get("/api/focusmap")');
   out.landed1 = await ev("framesWithDngInLibrary.slice()");
@@ -326,12 +326,12 @@ async function full(out) {
   await until('document.getElementById("dlg").open', "rescan dialog");
   out.question = await ev('document.getElementById("dq").textContent');
   await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "r", text: "r" }, R().sid);
-  await until('[...stripTasksById.values()].filter(j=>j.kind==="share").length === 5', "rescan posted", 30000);
+  await until('[...stripTasksById.values()].filter(j=>j.kind==="scan").length === 5', "rescan posted", 30000);
   await until('[...stripTasksById.values()].every(j=>j.closed) && !rescan.size', "rescan landed", 90000);
   out.focusFileEnd = (await scanNow()).focus;
   await ev(WR_IDLE);
   out.keymapText = await ev('(()=>{keymap();const t=document.getElementById("km").textContent;keymap();return t})()');
-  out.rescanTask = await ev('[...stripTasksById.values()].filter(j=>j.kind==="share").sort((a,b)=>b.id-a.id).map(j=>({name:j.name,frames:j.frames,focus:j.body.focus,window:j.body.window}))[0]');
+  out.rescanTask = await ev('[...stripTasksById.values()].filter(j=>j.kind==="scan").sort((a,b)=>b.id-a.id).map(j=>({name:j.name,frames:j.frames,focus:j.body.focus,window:j.body.window}))[0]');
   out.landed = await ev("framesWithDngInLibrary.slice()");
   out.seen = await ev("stSeen");
   out.scanLast = await scanNow();
@@ -403,7 +403,7 @@ async function missing(out, strip) {
   out.opfs = await ev(opfsLs(strip));
 }
 
-const HOLD_QUEUE_HEAD_WAITING_FOR_A_FOCUS_ANSWER = '(async()=>{return (await post("/api/tasks",{strip:"zz-block",kind:"share",name:"blk",' +
+const HOLD_QUEUE_HEAD_WAITING_FOR_A_FOCUS_ANSWER = '(async()=>{return (await post("/api/tasks",{strip:"zz-block",kind:"scan",name:"blk",' +
   'window:{x:5000,y:5000,w:2000,h:1000,ppi:1000,bin:0},focus:{sweep:[-500,0,500],crop:{x:5000,y:5000,w:200,h:500}},frames:[],then:"wait"})).id})()';
 
 const BLOCKER_HELD = (id) => '(async()=>{const t=(await api("/api/tasks")).tasks.find(t=>t.id===' + id + ');return t?t.state:"gone"})()';
@@ -430,11 +430,11 @@ async function jobQueue(out) {
   keepSweepsWaitingForTheirFocusAnswer();
   await pick(1);
   await key("Enter");
-  await until('task && task.state === "running" && task.kind === "share" && !document.getElementById("stop").disabled', "sweep running", 30000);
+  await until('task && task.state === "running" && task.kind === "scan" && !document.getElementById("stop").disabled', "sweep running", 30000);
   out.stopOn = await ev(afterQueueTableSync('[document.getElementById("stop").disabled,stateOf(frame(1))]'));
   await ev('document.getElementById("stop").click()');
   await until(markIs(1, "retry"), "frame 1 to retry", 30000);
-  out.stopped = await ev('[...stripTasksById.values()].filter(j=>j.kind==="share").map(j=>[j.state,j.reason])');
+  out.stopped = await ev('[...stripTasksById.values()].filter(j=>j.kind==="scan").map(j=>[j.state,j.reason])');
   letFocusAnswersThrough();
   await seedOffset(-300);
   for (const n of [1, 2, 4, 5]) {
@@ -468,7 +468,7 @@ async function jobQueue(out) {
   await until(decIs(5, "pending"), "review kept");
   out.before = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
   await reload();
-  await until('typeof stripTasksById === "object" && drawnFrameMarks.length === 6 && [...stripTasksById.values()].filter(j=>j.kind==="share"&&!j.closed).length === 3', "rebuilt", 30000);
+  await until('typeof stripTasksById === "object" && drawnFrameMarks.length === 6 && [...stripTasksById.values()].filter(j=>j.kind==="scan"&&!j.closed).length === 3', "rebuilt", 30000);
   await ev("keepSpoolsForTests=1");
   await ev(COUNT_WORKER_CALLS);
   out.after = await ev(tasksNow + '.filter(x=>x[1]==="queued")');
@@ -511,13 +511,13 @@ async function fail(out) {
   await sleep(500);
   out.bad = await ev('document.getElementById("qsw").textContent');
   out.landedFail = await ev("framesWithDngInLibrary.slice()");
-  out.restarted = await ev('!document.getElementById("toast").hidden || !!cancelCountdown || [...stripTasksById.values()].filter(j=>j.kind==="share").length > 1');
-  out.name = await ev('[...stripTasksById.values()].find(j=>j.kind==="share").name');
-  out.tid = await ev('[...stripTasksById.values()].find(j=>j.kind==="share").id');
+  out.restarted = await ev('!document.getElementById("toast").hidden || !!cancelCountdown || [...stripTasksById.values()].filter(j=>j.kind==="scan").length > 1');
+  out.name = await ev('[...stripTasksById.values()].find(j=>j.kind==="scan").name');
+  out.tid = await ev('[...stripTasksById.values()].find(j=>j.kind==="scan").id');
   await until('/page fell behind/.test(document.getElementById("rst").textContent)', "the stopped scan said", 30000);
   await sleep(500);
   out.said = await ev('document.getElementById("rst").textContent');
-  out.state = await ev('(async()=>(await api("/api/tasks")).tasks.filter(t=>t.kind==="share").map(t=>[t.state,t.reason]))()');
+  out.state = await ev('(async()=>(await api("/api/tasks")).tasks.filter(t=>t.kind==="scan").map(t=>[t.state,t.reason]))()');
   out.landed = await ev("framesWithDngInLibrary.slice()");
 }
 
@@ -536,7 +536,7 @@ async function again(out) {
   out.nf = await ev("frames.length");
 }
 
-const SWEEP_WAITS_FOR_THE_ANSWER_HELD_AT_THE_PROXY = 'task && task.kind === "share" && task.state === "waiting" && !!task.answering';
+const SWEEP_WAITS_FOR_THE_ANSWER_HELD_AT_THE_PROXY = 'task && task.kind === "scan" && task.state === "waiting" && !!task.answering';
 async function viewer(out) {
   await previewEnd();
   keepSweepsWaitingForTheirFocusAnswer();
@@ -568,7 +568,7 @@ async function viewer(out) {
   out.aSt = await ev('document.getElementById("rst").textContent');
   out.aTko = await ev('!document.getElementById("vw").hidden');
   out.aTasks = await ev('get("/api/tasks").then(t=>JSON.parse(t).tasks.map(x=>[x.name,x.state,x.reason]))', b);
-  await until('[...stripTasksById.values()].some(j=>j.kind==="share"&&!j.closed&&j.frames.includes(1))', "queued again", 60000, b);
+  await until('[...stripTasksById.values()].some(j=>j.kind==="scan"&&!j.closed&&j.frames.includes(1))', "queued again", 60000, b);
   out.requeued = await ev(tasksNow, b);
   await ev('window.stSeen=[];new MutationObserver(()=>stSeen.push(document.getElementById("rst").textContent)).observe(document.getElementById("rst"),{childList:true,characterData:true,subtree:true})', b);
   letFocusAnswersThrough();
@@ -688,7 +688,7 @@ async function speed(out) {
   await ev("countdownMs=300");
   await ev("maybeStart()");
   await until('framesWithDngInLibrary.includes(1) && framesWithDngInLibrary.includes(2) && ' +
-              '[...stripTasksById.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
+              '[...stripTasksById.values()].filter(j=>j.kind==="scan").every(j=>j.closed)',
               "window landed", 180000);
   await ev(WR_IDLE);
   await until(IDLE, "idle after landing");
@@ -909,7 +909,7 @@ async function framesMode(out) {
   await until(decIs(6, "confirmed"), "6 confirmed");
   out.halfState = (await badges([6]))[0];
   await until("framesWithDngInLibrary.includes(6) && [...stripTasksById.values()].every(j=>j.closed)", "landed", 120000);
-  out.halfTask = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="share"&&j.frames.includes(6));return j&&{frames:j.frames,body:j.body,state:j.state}})()');
+  out.halfTask = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="scan"&&j.frames.includes(6));return j&&{frames:j.frames,body:j.body,state:j.state}})()');
   out.halfJob = await ev("openScan.job");
   await ev(WR_IDLE);
   out.halfJpeg = await fileB64("scans/" + out.strip + "/out/06.jpg");
@@ -1062,7 +1062,7 @@ async function frames2Mode(out) {
   await until("rescan.has(1)", "undo over 1 allowed", 20000).catch(() => {});
   out.doneAllowed = [await rst(), await ev("rescan.has(1)")];
 }
-const share1 = '[...stripTasksById.values()].find(j=>j.kind==="share")';
+const share1 = '[...stripTasksById.values()].find(j=>j.kind==="scan")';
 const SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA = "!!" + share1;
 const SEED_IN_FOCUS_SCORE_MILLIONTHS = 170000;
 async function mapCheck(out, near = 0) {
@@ -1078,7 +1078,7 @@ async function mapCheck(out, near = 0) {
   await onlyFrame1();
   await until(SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA, "probe posted", 30000);
   out.body = await ev(share1 + ".body");
-  await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
+  await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].filter(j=>j.kind==="scan").every(j=>j.closed)',
               "window ended", 120000);
   await ev(WR_IDLE);
   out.more = await ev(share1 + ".more");
@@ -1106,7 +1106,7 @@ async function probeoff(out) {
   await onlyFrame1();
   await until(SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA, "window posted", 30000);
   out.body = await ev(share1 + ".body");
-  await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].filter(j=>j.kind==="share").every(j=>j.closed)',
+  await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].filter(j=>j.kind==="scan").every(j=>j.closed)',
               "window ended", 120000);
   out.map = await ev('get("/api/focusmap")');
   out.scanEnd = await scanNow();
@@ -1119,7 +1119,7 @@ async function edge(out) {
               "calibration warning", 120000);
   out.fmw = await ev('document.getElementById("fmw").textContent');
   out.body = await ev(share1 + ".body");
-  await until('[...stripTasksById.values()].filter(j=>j.kind==="share").every(j=>j.closed)', "window ended", 60000);
+  await until('[...stripTasksById.values()].filter(j=>j.kind==="scan").every(j=>j.closed)', "window ended", 60000);
   out.map = await ev('get("/api/focusmap")');
   out.state1 = await ev(afterQueueTableSync("stateOf(frame(1))"));
 }
@@ -1174,12 +1174,12 @@ async function folder(out) {
   out.liveThumb = await fileB64(at + "out/thumbs/01.jpg");
   out.liveDng = await fileB64(at + "raw/01.dng");
   out.proxy = await fileB64(at + "raw/strip.dng");
-  out.task = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="share");return {id:j.id,' +
+  out.task = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="scan");return {id:j.id,' +
     'boot:lastQ.boot||0,offset:focusTakenWithHalfDof&&focusTakenWithHalfDof[0],sweep:offsetsOf(j),ppi:j.body.window.ppi,bin:j.body.window.bin}})()');
   out.versions = { libft: await ev('ft("version")'), sancho: await ev('api("/api/status").then(j=>j.version)') };
-  const win = await ev('[...stripTasksById.values()].find(j=>j.kind==="share").name');
+  const win = await ev('[...stripTasksById.values()].find(j=>j.kind==="scan").name');
   await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith(' + JSON.stringify(win + "@") + ')))', "spool removed", 30000).catch(() => {});
-  out.spool = { keep: await ev('[...stripTasksById.values()].filter(j=>j.kind==="share").map(j=>j.td && j.td.options.keep)'),
+  out.spool = { keep: await ev('[...stripTasksById.values()].filter(j=>j.kind==="scan").map(j=>j.td && j.td.options.keep)'),
                 said: await ev("__spool"), qsw: await ev("__qsw"), win,
                 opfs: (await ev(opfsLs(out.strip))).map(f => f.name) };
   await ev('location.hash=""');
@@ -1321,7 +1321,7 @@ async function slowfolder(out) {
   await ev("SD.spoolCapBytesOrNull=64<<10");
   await pick(6);
   await key("Enter");
-  await until('[...stripTasksById.values()].filter(j=>j.kind==="share").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "frame 6 window ended", 120000);
+  await until('[...stripTasksById.values()].filter(j=>j.kind==="scan").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "frame 6 window ended", 120000);
   await ev(WR_IDLE);
   out.spool6 = await ev("__spool.splice(0)");
   await until('/frame 6: .*: nothing kept$/.test(' + QSW + ')', "frame 6 said", 30000);
@@ -1335,7 +1335,7 @@ async function slowfolder(out) {
 async function short(out) {
   await previewEnd();
   await onlyFrame1();
-  const shares = '[...stripTasksById.values()].filter(j=>j.kind==="share")';
+  const shares = '[...stripTasksById.values()].filter(j=>j.kind==="scan")';
   await until(shares + '.length && ' + shares + '.every(j=>j.closed)', "window ended", 180000);
   await ev(WR_IDLE);
   out.win = await ev(shares + '[0].name');
@@ -1350,7 +1350,7 @@ async function short(out) {
 async function broken(out) {
   await previewEnd();
   await onlyFrame1();
-  await until('[...stripTasksById.values()].some(j=>j.kind==="share") && [...stripTasksById.values()].every(j=>j.closed)', "frame 1 window ended", 120000);
+  await until('[...stripTasksById.values()].some(j=>j.kind==="scan") && [...stripTasksById.values()].every(j=>j.closed)', "frame 1 window ended", 120000);
   await ev(WR_IDLE);
   await until('/frame 1: .*: nothing kept$/.test(' + QSW + ')', "frame 1 said", 30000);
   out.said = await ev(QSW);
@@ -1379,7 +1379,7 @@ async function cutnext(out) {
   await previewEnd();
   await ev(KEEP_WHEN_EACH_TASK_RAN);
   await scanFrames1And6();
-  await until('[1,6].every(n=>framesWithDngInLibrary.includes(n)) && [...stripTasksById.values()].filter(j=>j.kind==="share").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "frames 1 and 6 written", 120000);
+  await until('[1,6].every(n=>framesWithDngInLibrary.includes(n)) && [...stripTasksById.values()].filter(j=>j.kind==="scan").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "frames 1 and 6 written", 120000);
   await ev(WR_IDLE);
   out.ranAtMs = await ev("ranAtMs");
   out.tasks = await ev(tasksNow);
@@ -1391,7 +1391,7 @@ async function goneunseen(out) {
   await previewEnd();
   await ev(RETRIES_THAT_MEET_THE_NEXT_TASK_BEFORE_ITS_SCANNER_GIVES_UP);
   await scanFrames1And6();
-  await until('[...stripTasksById.values()].filter(j=>j.kind==="share").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "both windows ended", 120000);
+  await until('[...stripTasksById.values()].filter(j=>j.kind==="scan").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "both windows ended", 120000);
   await ev(WR_IDLE);
   await until('/frame 1: /.test(' + QSW + ')', "frame 1 said", 30000);
   out.said = await ev(QSW);
@@ -1404,7 +1404,7 @@ async function gonebackoff(out) {
   await previewEnd();
   await ev(RETRIES_THAT_MEET_THE_NEXT_TASK_BEFORE_ITS_SCANNER_GIVES_UP);
   await scanFrames1And6();
-  await until('[...stripTasksById.values()].some(j=>j.kind==="share"&&j.td&&j.td.retry)', "frame 1 retries its data", 120000);
+  await until('[...stripTasksById.values()].some(j=>j.kind==="scan"&&j.td&&j.td.retry)', "frame 1 retries its data", 120000);
   await ev(EVENT_STREAM_BACKS_OFF_PAST_THE_30_S_BOUND);
   await until('/frame 1: /.test(' + QSW + ')', "frame 1 said", THE_PAGE_SAYS_WHY_BEFORE_ITS_30_S_BOUND_MS);
   out.said = await ev(QSW);
@@ -1433,7 +1433,7 @@ async function recover(out) {
   out.asked = await ev("[window.__writes, Object.keys(window.__calls).length, window.__requested]");
   out.askedFiles = await ev(LIB_NAMES);
   await ev('document.getElementById("alw").click()');
-  await until('typeof framesWithDngInLibrary === "object" && framesWithDngInLibrary.includes(6) && [...stripTasksById.values()].some(j=>j.kind==="share") && [...stripTasksById.values()].every(j=>j.closed)', "frame 6 written after the reload", 120000);
+  await until('typeof framesWithDngInLibrary === "object" && framesWithDngInLibrary.includes(6) && [...stripTasksById.values()].some(j=>j.kind==="scan") && [...stripTasksById.values()].every(j=>j.closed)', "frame 6 written after the reload", 120000);
   await ev(WR_IDLE);
   await scanNow();
   await until("qswSeen[qswSeen.length - 1] === " + QSW, "the writer status sampled", 5000);
@@ -1461,7 +1461,7 @@ async function recover(out) {
   await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith("strip@")))', "preview spool removed", 10000);
   await reload();
   await until('typeof streamedPreview === "object" && !!streamedPreview.keep', "preview for the screen", 30000);
-  await until('framesWithDngInLibrary.includes(3) && [...stripTasksById.values()].some(j=>j.kind==="share") && [...stripTasksById.values()].every(j=>j.closed)', "frame 3 written", 180000);
+  await until('framesWithDngInLibrary.includes(3) && [...stripTasksById.values()].some(j=>j.kind==="scan") && [...stripTasksById.values()].every(j=>j.closed)', "frame 3 written", 180000);
   await ev(WR_IDLE);
   await scanNow();
   out.again = { files: await ev(LIB_NAMES), calls: await ev("Object.keys(window.__calls).sort()"),

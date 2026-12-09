@@ -40,8 +40,8 @@ const char* sc_task_kind_word(sc_task_kind kind) {
   switch(kind) {
     case SC_TASK_PREVIEW:
       return "preview";
-    case SC_TASK_SHARE:
-      return "share";
+    case SC_TASK_SCAN:
+      return "scan";
   }
   return "?";
 }

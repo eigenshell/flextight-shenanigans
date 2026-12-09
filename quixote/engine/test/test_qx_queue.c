@@ -43,7 +43,7 @@ static const char* const PAGE =
   "\"frames\":[1,2,3,4,5],\"dec\":{\"1\":\"confirmed\",\"2\":\"confirmed\","
   "\"3\":\"confirmed\",\"4\":\"confirmed\",\"5\":\"skipped\"},"
   "\"landed\":[1,6],\"rescan\":[6],\"scanning\":[6],\"failed\":[3],"
-  "\"tasks\":[{\"id\":7,\"kind\":\"share\",\"state\":\"queued\","
+  "\"tasks\":[{\"id\":7,\"kind\":\"scan\",\"state\":\"queued\","
   "\"closed\":false,\"frames\":[2]},{\"id\":8,\"kind\":\"preview\","
   "\"state\":\"running\",\"closed\":false,\"frames\":[4]}]";
 
@@ -61,7 +61,8 @@ static void test_table_of_the_page(void) {
     "table", input,
     "{\"state\":{\"1\":\"done\",\"2\":\"queued\",\"3\":\"retry\",\"4\":"
     "\"confirmed\",\"5\":\"skipped\"},\"todo\":[4],\"started\":[1,2,6],"
-    "\"bat\":\"Scanning \xc2\xb7 1 frame left\",\"clear\":true,\"decide\":{"
+    "\"job_left\":\"Scanning \xc2\xb7 1 frame "
+    "left\",\"clear\":true,\"decide\":{"
     "\"1\":{\"next\":null,\"confirmed\":\"set\",\"skipped\":\"set\","
     "\"pending\":\"frame 1 is done: its decision "
     "stays\"" AFTER_EVERY_DECISION_STAYS(
@@ -85,9 +86,10 @@ static void test_table_next_pending_frame_wraps_and_running_task_needs_stop(
   CHECK(call_gives_exactly(
     "table",
     "{\"frames\":[3,1,2],\"dec\":{\"2\":\"confirmed\"},\"tasks\":[{\"id\":1,"
-    "\"kind\":\"share\",\"state\":\"running\",\"frames\":[2,9]}]}",
+    "\"kind\":\"scan\",\"state\":\"running\",\"frames\":[2,9]}]}",
     "{\"state\":{\"3\":\"pending\",\"1\":\"pending\",\"2\":\"queued\"},"
-    "\"todo\":[],\"started\":[2],\"bat\":\"Scanning \xc2\xb7 2 frames left\","
+    "\"todo\":[],\"started\":[2],\"job_left\":\"Scanning \xc2\xb7 2 frames "
+    "left\","
     "\"clear\":false,\"decide\":{\"3\":{\"next\":1,\"confirmed\":\"set\","
     "\"skipped\":\"set\",\"pending\":\"set\"" AFTER_EACH_DECISION_ITSELF
     "},\"1\":{\"next\":3,\"confirmed\":\"set\",\"skipped\":\"set\","
@@ -128,24 +130,24 @@ test_step_new_waiting_task_ended_unseen_task_dropped_task_and_freed_slot(void) {
   CHECK(call_gives_exactly(
     "step",
     "{\"q\":{\"boot\":1,\"rev\":4,\"tasks\":[{\"id\":3,\"strip\":\"s\","
-    "\"kind\":\"share\",\"name\":\"w01_h0000000a\",\"state\":\"waiting\","
+    "\"kind\":\"scan\",\"name\":\"w01_h0000000a\",\"state\":\"waiting\","
     "\"frames\":[1],\"crops\":2},{\"id\":4,\"strip\":\"s\",\"kind\":"
-    "\"share\",\"name\":\"w02_h0000000b\",\"state\":\"failed\",\"reason\":"
+    "\"scan\",\"name\":\"w02_h0000000b\",\"state\":\"failed\",\"reason\":"
     "\"x\",\"frames\":[2,5]},{\"id\":9,\"strip\":\"t\",\"state\":\"queued\"}]},"
     "\"last\":{\"boot\":1,\"rev\":3},\"live\":[2,3],\"strip\":\"s\","
     "\"review\":true,\"control\":true,\"reviewed\":\"s\",\"full\":1,"
     "\"landed\":[5],\"dec\":{\"2\":\"confirmed\",\"5\":\"confirmed\"},"
-    "\"tasks\":[{\"id\":2,\"kind\":\"share\",\"state\":\"queued\"}],"
+    "\"tasks\":[{\"id\":2,\"kind\":\"scan\",\"state\":\"queued\"}],"
     "\"kept\":[{\"body\":{\"a\":1},\"sharp\":[[0.1,2]],\"fm\":{\"src\":"
     "\"map\"}},null,null],\"now\":1000}",
     "{\"do\":[[\"seen\",[3,9]],[\"warn\"],[\"new\",{\"id\":3,\"kind\":"
-    "\"share\",\"op\":\"scan\",\"name\":\"w01_h0000000a\",\"state\":"
+    "\"scan\",\"op\":\"scan\",\"name\":\"w01_h0000000a\",\"state\":"
     "\"waiting\",\"srv\":\"waiting\",\"frames\":[1],\"body\":{\"a\":1},"
     "\"sharp\":[[0.10000000000000001,2]],\"more\":[],\"src\":\"map\"},"
     "[[\"keys\"],[\"wait\"]]],[\"set\",3,{\"srv\":\"waiting\",\"crops\":2,"
     "\"wait\":[2,1000],\"state\":\"waiting\"},[[\"reason\"]]],[\"keep\",3],"
     "[\"pull\",3],[\"follow\",3],[\"answer\",3],[\"new\",{\"id\":4,\"kind\":"
-    "\"share\",\"op\":\"scan\",\"name\":\"w02_h0000000b\",\"state\":"
+    "\"scan\",\"op\":\"scan\",\"name\":\"w02_h0000000b\",\"state\":"
     "\"failed\",\"srv\":\"failed\",\"frames\":[2,5],\"sharp\":[],\"more\":[],"
     "\"closed\":1,\"seenEnded\":1},[[\"body\"],[\"keys\"],[\"wait\"]]],"
     "[\"fail\",2],[\"drop\",2],[\"show\"],[\"start\"]]}"));
@@ -158,7 +160,7 @@ static void test_step_followed_task_ends_once_and_preview_stays_running(void) {
     "\"state\":\"done\",\"crops\":0},{\"id\":2,\"strip\":\"s\",\"state\":"
     "\"stopped\"}]},\"last\":{},\"strip\":\"s\",\"review\":true,\"control\":"
     "true,\"reviewed\":\"s\",\"took_over\":[2],\"tasks\":[{\"id\":1,\"kind\":"
-    "\"preview\",\"state\":\"running\"},{\"id\":2,\"kind\":\"share\","
+    "\"preview\",\"state\":\"running\"},{\"id\":2,\"kind\":\"scan\","
     "\"state\":\"running\",\"ending\":true}],\"kept\":[null,null]}",
     "{\"do\":[[\"seen\",[]],[\"warn\"],[\"set\",1,{\"srv\":\"done\","
     "\"crops\":0},[[\"reason\"]]],[\"pull\",1],[\"set\",1,{\"ending\":1},[]],"
@@ -172,18 +174,18 @@ test_step_a_task_failed_page_fell_behind_carries_its_reason_and_fails_unseen(
   CHECK(call_gives_exactly(
     "step",
     "{\"q\":{\"boot\":1,\"rev\":5,\"tasks\":[{\"id\":1,\"strip\":\"s\","
-    "\"kind\":\"share\",\"name\":\"w01_h0000000a\",\"state\":\"failed\","
+    "\"kind\":\"scan\",\"name\":\"w01_h0000000a\",\"state\":\"failed\","
     "\"reason\":\"page fell behind\",\"frames\":[1],\"crops\":0},{\"id\":2,"
-    "\"strip\":\"s\",\"kind\":\"share\",\"name\":\"w06_h0000000b\","
+    "\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"w06_h0000000b\","
     "\"state\":\"failed\",\"reason\":\"page fell behind\",\"frames\":[6]}]},"
     "\"last\":{\"boot\":1,\"rev\":4},\"strip\":\"s\",\"review\":true,"
     "\"control\":true,\"reviewed\":\"s\",\"dec\":{\"1\":\"confirmed\","
-    "\"6\":\"confirmed\"},\"tasks\":[{\"id\":1,\"kind\":\"share\","
+    "\"6\":\"confirmed\"},\"tasks\":[{\"id\":1,\"kind\":\"scan\","
     "\"state\":\"running\"}],\"kept\":[null,null]}",
     "{\"do\":[[\"seen\",[]],[\"warn\"],[\"set\",1,{\"srv\":\"failed\","
     "\"reason\":\"page fell behind\",\"crops\":0,\"state\":\"failed\"},[]],"
     "[\"pull\",1],[\"set\",1,{\"ending\":1},[]],[\"done\",1],[\"new\",{"
-    "\"id\":2,\"kind\":\"share\",\"op\":\"scan\",\"name\":"
+    "\"id\":2,\"kind\":\"scan\",\"op\":\"scan\",\"name\":"
     "\"w06_h0000000b\",\"state\":\"failed\",\"srv\":\"failed\",\"frames\":"
     "[6],\"sharp\":[],\"more\":[],\"closed\":1,\"seenEnded\":1},[[\"body\"],"
     "[\"keys\"],[\"wait\"]]],[\"fail\",6],[\"show\"]]}"));
@@ -197,9 +199,9 @@ static void test_recover_says_what_ended_while_away_and_the_frames_left(void) {
     "\"strip\":\"s\",\"q\":{\"boot\":1,\"tasks\":[{\"id\":65537,\"strip\":"
     "\"s\",\"state\":\"running\",\"frames\":[1]},{\"id\":5,\"strip\":\"s\","
     "\"state\":\"running\",\"frames\":[2]}]},\"ring\":[{\"boot\":1,\"id\":1,"
-    "\"kind\":\"share\",\"frame\":1,\"result\":\"failed\",\"reason\":\"lost\"},"
-    "{\"boot\":1,\"id\":1,\"kind\":\"share\",\"frame\":1,\"result\":\"x\"},"
-    "{\"boot\":1,\"id\":3,\"kind\":\"share\",\"frame\":3,\"result\":\"done\"}],"
+    "\"kind\":\"scan\",\"frame\":1,\"result\":\"failed\",\"reason\":\"lost\"},"
+    "{\"boot\":1,\"id\":1,\"kind\":\"scan\",\"frame\":1,\"result\":\"x\"},"
+    "{\"boot\":1,\"id\":3,\"kind\":\"scan\",\"frame\":3,\"result\":\"done\"}],"
     "\"keys\":[\"1.1\",\"1.1\",\"1.3\"],\"said\":[\"1.3\"],\"boot\":1,"
     "\"writing\":[[4]],\"led_failed\":[]}",
     "{\"said\":[0],\"text\":\"while away: frame 1 failed (lost)\",\"left\":"
@@ -208,11 +210,11 @@ static void test_recover_says_what_ended_while_away_and_the_frames_left(void) {
 
 #define WINDOW_5_6_FAILED_WHILE_AWAY                                       \
   "\"frames\":[5,6],\"dec\":{\"5\":\"confirmed\",\"6\":\"confirmed\"},"    \
-  "\"tasks\":[{\"id\":4,\"kind\":\"share\",\"state\":\"failed\","          \
+  "\"tasks\":[{\"id\":4,\"kind\":\"scan\",\"state\":\"failed\","           \
   "\"closed\":true,\"frames\":[5,6],\"seenEnded\":true}],\"strip\":\"s\"," \
   "\"q\":{\"boot\":1,\"tasks\":[{\"id\":4,\"strip\":\"s\",\"state\":"      \
   "\"failed\",\"frames\":[5,6]}]},\"ring\":[{\"boot\":1,\"id\":4,"         \
-  "\"kind\":\"share\",\"frame\":5,\"result\":\"failed\",\"reason\":"       \
+  "\"kind\":\"scan\",\"frame\":5,\"result\":\"failed\",\"reason\":"        \
   "\"page fell behind\"}],\"keys\":[\"1.4\"],\"said\":[],\"boot\":1,"      \
   "\"writing\":[],\"led_failed\":[]"
 
@@ -231,9 +233,9 @@ static void test_recover_never_scans_a_failed_frame_again_unsaid(void) {
   CHECK(call_gives_exactly(
     "recover",
     "{\"frames\":[6],\"dec\":{\"6\":\"confirmed\"},\"landed\":[],"
-    "\"tasks\":[{\"id\":2,\"kind\":\"share\",\"state\":\"failed\","
+    "\"tasks\":[{\"id\":2,\"kind\":\"scan\",\"state\":\"failed\","
     "\"closed\":true,\"frames\":[6]}],\"strip\":\"s\",\"q\":{\"boot\":1,"
-    "\"tasks\":[]},\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"share\","
+    "\"tasks\":[]},\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"scan\","
     "\"frame\":6,\"result\":\"failed\",\"reason\":\"page fell behind\"}],"
     "\"keys\":[\"1.2\"],\"said\":[],\"boot\":1,\"writing\":[],"
     "\"led_failed\":[]}",
@@ -243,11 +245,11 @@ static void test_recover_never_scans_a_failed_frame_again_unsaid(void) {
     "recover",
     "{\"frames\":[3,6],\"dec\":{\"3\":\"confirmed\",\"6\":\"confirmed\"},"
     "\"landed\":[],\"tasks\":[],\"strip\":\"s\",\"q\":{\"boot\":1,"
-    "\"tasks\":[]},\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"share\","
+    "\"tasks\":[]},\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"scan\","
     "\"frame\":6,\"result\":\"failed\",\"reason\":\"scan failed\"},"
-    "{\"boot\":1,\"id\":3,\"kind\":\"share\",\"frame\":3,\"result\":"
+    "{\"boot\":1,\"id\":3,\"kind\":\"scan\",\"frame\":3,\"result\":"
     "\"failed\",\"reason\":\"page fell behind\"},{\"boot\":1,\"id\":5,"
-    "\"kind\":\"share\",\"frame\":6,\"result\":\"failed\",\"reason\":"
+    "\"kind\":\"scan\",\"frame\":6,\"result\":\"failed\",\"reason\":"
     "\"page fell behind\"}],\"keys\":[\"1.2\",\"1.3\",\"1.5\"],\"said\":"
     "[\"1.2\",\"1.5\"],\"boot\":1,\"writing\":[],\"led_failed\":[]}",
     "{\"said\":[1,2],\"text\":\"while away: frame 3 failed (page fell "
@@ -257,9 +259,9 @@ static void test_recover_never_scans_a_failed_frame_again_unsaid(void) {
     "recover",
     "{\"frames\":[6],\"dec\":{\"6\":\"confirmed\"},\"landed\":[],"
     "\"tasks\":[],\"strip\":\"s\",\"q\":{\"boot\":1,\"tasks\":[]},"
-    "\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"share\",\"frame\":6,"
+    "\"ring\":[{\"boot\":1,\"id\":2,\"kind\":\"scan\",\"frame\":6,"
     "\"result\":\"failed\",\"reason\":\"page fell behind\"},{\"boot\":1,"
-    "\"id\":5,\"kind\":\"share\",\"frame\":6,\"result\":\"done\"}],"
+    "\"id\":5,\"kind\":\"scan\",\"frame\":6,\"result\":\"done\"}],"
     "\"keys\":[\"1.2\",\"1.5\"],\"said\":[\"1.2\",\"1.5\"],\"boot\":1,"
     "\"writing\":[],\"led_failed\":[]}",
     "{\"said\":[],\"text\":\"\",\"left\":[6]}"));
@@ -273,7 +275,7 @@ test_recover_keeps_a_live_task_busy_past_an_old_record_sharing_its_low_16_id_bit
     "{\"frames\":[1],\"dec\":{\"1\":\"confirmed\"},\"landed\":[],"
     "\"tasks\":[],\"strip\":\"s\",\"q\":{\"boot\":1,\"tasks\":[{\"id\":"
     "65537,\"strip\":\"s\",\"state\":\"running\",\"frames\":[1]}]},"
-    "\"ring\":[{\"boot\":1,\"id\":1,\"kind\":\"share\",\"frame\":1,"
+    "\"ring\":[{\"boot\":1,\"id\":1,\"kind\":\"scan\",\"frame\":1,"
     "\"result\":\"done\"}],\"keys\":[\"1.1\"],\"said\":[\"1.1\"],"
     "\"boot\":1,\"writing\":[],\"led_failed\":[]}",
     "{\"said\":[],\"text\":\"\",\"left\":[]}"));
@@ -360,9 +362,9 @@ static void test_step_keeps_a_queued_task_newer_than_the_snapshot(void) {
     "step",
     "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"state\":\"queued\"}]},"
     "\"last\":{},\"strip\":\"s\",\"review\":true,\"control\":true,"
-    "\"reviewed\":\"s\",\"tasks\":[{\"id\":3,\"kind\":\"share\",\"state\":"
-    "\"queued\"},{\"id\":4,\"kind\":\"share\",\"state\":\"queued\"},"
-    "{\"id\":2,\"kind\":\"share\",\"state\":\"queued\"}],\"kept\":[null]}",
+    "\"reviewed\":\"s\",\"tasks\":[{\"id\":3,\"kind\":\"scan\",\"state\":"
+    "\"queued\"},{\"id\":4,\"kind\":\"scan\",\"state\":\"queued\"},"
+    "{\"id\":2,\"kind\":\"scan\",\"state\":\"queued\"}],\"kept\":[null]}",
     "{\"do\":[[\"seen\",[3]],[\"warn\"],[\"set\",3,{\"srv\":\"queued\","
     "\"state\":\"queued\"},[[\"reason\"],[\"crops\"]]],[\"drop\",2],"
     "[\"show\"]]}"));
@@ -386,20 +388,20 @@ static void test_step_a_preview_ended_while_live_is_not_closed_unseen(void) {
 static void test_step_stamps_a_wait_only_for_crops_not_seen_waiting(void) {
   CHECK(call_gives_exactly(
     "step",
-    "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"kind\":\"share\","
+    "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"kind\":\"scan\","
     "\"state\":\"waiting\",\"crops\":2}]},\"last\":{},\"strip\":\"s\","
     "\"review\":true,\"control\":true,\"reviewed\":\"s\",\"tasks\":[{\"id\":"
-    "3,\"kind\":\"share\",\"state\":\"waiting\",\"wait\":[2],\"body\":true}],"
+    "3,\"kind\":\"scan\",\"state\":\"waiting\",\"wait\":[2],\"body\":true}],"
     "\"kept\":[null],\"now\":5}",
     "{\"do\":[[\"seen\",[3]],[\"warn\"],[\"set\",3,{\"srv\":\"waiting\","
     "\"crops\":2,\"state\":\"waiting\"},[[\"reason\"]]],[\"pull\",3],"
     "[\"follow\",3],[\"answer\",3],[\"show\"]]}"));
   CHECK(call_gives_exactly(
     "step",
-    "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"kind\":\"share\","
+    "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"kind\":\"scan\","
     "\"state\":\"waiting\",\"crops\":4}]},\"last\":{},\"strip\":\"s\","
     "\"review\":true,\"control\":true,\"reviewed\":\"s\",\"tasks\":[{\"id\":"
-    "3,\"kind\":\"share\",\"state\":\"waiting\",\"wait\":[2],\"body\":true}],"
+    "3,\"kind\":\"scan\",\"state\":\"waiting\",\"wait\":[2],\"body\":true}],"
     "\"kept\":[null],\"now\":5}",
     "{\"do\":[[\"seen\",[3]],[\"warn\"],[\"set\",3,{\"srv\":\"waiting\","
     "\"crops\":4,\"wait\":[4,5],\"state\":\"waiting\"},[[\"reason\"]]],"

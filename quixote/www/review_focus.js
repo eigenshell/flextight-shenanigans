@@ -5,7 +5,7 @@ const offsetsOf = (j) =>
   j.body && j.body.focus.sweep ? j.body.focus.sweep.concat(j.more || []) : [];
 const replaySharp = (j) => ft("probeReplay", j.sharp);
 function afterFollow(j, td) {
-  if (j.kind !== "share" || j.srv === "done" || j.src !== "probe") return;
+  if (j.kind !== "scan" || j.srv === "done" || j.src !== "probe") return;
   if (!j.body || !j.body.focus.crop) return;
   const s = cur,
     win = j.body.window,

@@ -6,7 +6,7 @@
 
 #define SC_TASK_NAME_MAX 64
 
-typedef enum { SC_TASK_PREVIEW, SC_TASK_SHARE } sc_task_kind;
+typedef enum { SC_TASK_PREVIEW, SC_TASK_SCAN } sc_task_kind;
 
 typedef enum {
   SC_TASK_QUEUED,
