@@ -1,5 +1,18 @@
 # Virtual Drum Stack (vdstack/VDS)
 
+## Install
+
+Sancho runs the scanner from one of three platforms; you then scan from
+a browser on any device that can reach it:
+
+- [Linux](sancho/posix/README.md): a PC with a SCSI card, on Debian 13.
+- [Windows](sancho/windows/README.md): a PC set up so FlexColor sees the
+  scanner.
+- [Pico](sancho/pico/README.md): a Raspberry Pi Pico 2 W on the SCSI
+  adapter board, reached over USB or Wi-Fi.
+
+## How it started
+
 Some time ago I managed to get my hands on an old 1999 Flextight Precision II
 scanner that was sold as is without any guarantees for quite a reasonable price.
 
@@ -53,7 +66,8 @@ From the top (GNU make; each directory also builds on its own, e.g.
 The wasm engine needs the wasi-sdk: `make -C quixote/engine wasm`
 (quixote/engine/README.md). The Python tests: `uv run --extra test --with
 pytest pytest -q` (they build what they need, and run libft's C tests
-too).
+too). Windows is cross-built with mingw-w64: `make -C sancho/windows`
+(sancho/windows/README.md).
 
 ## Components
 

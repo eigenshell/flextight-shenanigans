@@ -39,6 +39,17 @@ typedef struct sc_thread {
   int32_t fiber;
   bool is_finished;
 } sc_thread;
+#elif defined(SC_THREAD_WINDOWS)
+typedef struct sc_lock {
+  void* slim_reader_writer_lock;
+  void* condition_variable;
+} sc_lock;
+
+typedef struct sc_thread {
+  void (*function)(void* argument);
+  void* argument;
+  void* thread_handle;
+} sc_thread;
 #else
 #include <pthread.h>
 

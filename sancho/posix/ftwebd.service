@@ -7,7 +7,7 @@ Wants=network-online.target
 [Service]
 User=root
 WorkingDirectory=/root/run
-ExecStart=/root/run/ftwebd --microcode /root/run/MICROCOD.3XX
+ExecStart=/root/run/ftwebd
 TimeoutStopSec=60
 Restart=on-failure
 RestartSec=5

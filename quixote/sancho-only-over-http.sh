@@ -65,8 +65,8 @@ cat >&2 <<'EOF'
 sancho-only-over-http: Quixote reached into Sancho (above). Quixote's
 wasm, scripts and command line (qx) never link or call Sancho code nor
 the SCSI driver: they talk to Sancho
-over the HTTP API it serves on Linux, the Pico and the browser demo, so it
-behaves the same on all three. Call the route instead (api() in the page,
+over the HTTP API it serves on Linux, Windows, the Pico and the browser
+demo, so it behaves the same on each. Call the route instead (api() in the page,
 sancho/posix/README.md lists them); a missing answer is a new route in
 sancho/api/. A test that pins a format both share pins its literal bytes,
 on each side. Only tools/site/build.py puts the browser platform's bundle
