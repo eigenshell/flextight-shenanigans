@@ -333,11 +333,77 @@ static void test_an_answer_without_a_peak_says_why_and_not_scanned(void) {
   free(text);
 }
 
-static void test_an_answer_with_a_next_crop_is_as_it_is(void) {
+static void test_an_answer_with_a_next_crop_puts_a_sweep_of_it(void) {
   static const char NEXT[] = "{\"next\":20,\"step\":5}";
   qx_plan_probe_asked asked = asked_at(41, 1730, 1, 0);
   CHECK(is_text_and_free_it(
-    qx_plan_answer(NEXT, strlen(NEXT), &asked, "frame 1", NULL), NEXT));
+    qx_plan_answer(NEXT, strlen(NEXT), &asked, "frame 1", NULL),
+    "{\"next\":20,\"step\":5,\"focus_body\":{\"sweep\":[20]}}"));
+}
+
+static void test_an_answer_on_a_peak_puts_its_offset_and_keeps_found(void) {
+  static const char PEAK[] =
+    "{\"peak\":12.6,\"top\":0.5,\"width\":1,\"k\":0.001,\"crops\":3}";
+  qx_plan_probe_asked asked = asked_at(0, 1730, 2, 0);
+  char* text = qx_plan_answer(PEAK, strlen(PEAK), &asked, "frame 1", NULL);
+  CHECK(strstr(text,
+               ",\"focus_body\":{\"offset\":13},\"found\":{"
+               "\"peak\":12.6,\"top\":0.5,\"width\":1,\"crops\":3,"
+               "\"k\":0.001}") != NULL);
+  free(text);
+}
+
+static void test_an_answer_without_a_peak_puts_nothing(void) {
+  static const char NONE[] = "{\"none\":\"flat\",\"edge\":0}";
+  qx_plan_probe_asked asked = asked_at(41, 1730, 1, 0);
+  char* text = qx_plan_answer(NONE, strlen(NONE), &asked, "frame 1", NULL);
+  CHECK(strstr(text, "focus_body") == NULL && strstr(text, "found") == NULL);
+  free(text);
+}
+
+static int step_gives_exactly(const char* input, const char* want) {
+  ft_err error;
+  char* got = qx_plan_probe_step(input, strlen(input), &error);
+  if(got == NULL) fprintf(stderr, "step refused: %s\n", error.message);
+  return got != NULL && is_text_and_free_it(got, want);
+}
+
+static int step_is_refused_with(const char* input, const char* why) {
+  ft_err error;
+  char* got = qx_plan_probe_step(input, strlen(input), &error);
+  int refused = got == NULL && strncmp(error.message, why, strlen(why)) == 0;
+  if(refused == 0) fprintf(stderr, "step gave %s\n", got ? got : "-");
+  free(got);
+  return refused;
+}
+
+static void test_a_step_measures_each_crop_arrived_at_its_sweep_offset(void) {
+  CHECK(step_gives_exactly(
+    "{\"sweep\":[-10,10],\"more\":[30],\"crops\":3,\"measured\":1}",
+    "{\"measure\":[[2,10],[3,30]]}"));
+  CHECK(step_gives_exactly("{\"sweep\":[-10,10],\"crops\":1,\"measured\":0}",
+                           "{\"measure\":[[1,-10]]}"));
+}
+
+static void test_a_step_waits_until_a_crop_arrives_past_those_measured(void) {
+  CHECK(step_gives_exactly(
+    "{\"sweep\":[-10,10],\"more\":[],\"crops\":2,\"measured\":2}",
+    "{\"measure\":[]}"));
+  CHECK(step_gives_exactly("{\"sweep\":[-10,10],\"more\":[],\"measured\":0}",
+                           "{\"measure\":[]}"));
+}
+
+static void test_a_step_refuses_a_probe_sent_from_another_page(void) {
+  CHECK(step_is_refused_with("{\"sweep\":null,\"crops\":2,\"measured\":0}",
+                             "its focus probe waits for an answer this page "
+                             "cannot give (the probe was sent from another "
+                             "page)"));
+}
+
+static void test_a_step_refuses_a_crop_past_every_offset_asked(void) {
+  CHECK(step_is_refused_with(
+    "{\"sweep\":[-10],\"more\":[],\"crops\":2,\"measured\":0}",
+    "focus probe: crop 2 has no offset"));
 }
 
 static void test_frame_names_are_nn_zero_padded_then_nn_2_up_to_nn_999(void) {
@@ -386,7 +452,13 @@ int main(void) {
   test_an_answer_on_a_peak_adds_offset_half_dof_focus_and_say();
   test_no_focus_say_tells_steps_dof_or_scores();
   test_an_answer_without_a_peak_says_why_and_not_scanned();
-  test_an_answer_with_a_next_crop_is_as_it_is();
+  test_an_answer_with_a_next_crop_puts_a_sweep_of_it();
+  test_an_answer_on_a_peak_puts_its_offset_and_keeps_found();
+  test_an_answer_without_a_peak_puts_nothing();
+  test_a_step_measures_each_crop_arrived_at_its_sweep_offset();
+  test_a_step_waits_until_a_crop_arrives_past_those_measured();
+  test_a_step_refuses_a_probe_sent_from_another_page();
+  test_a_step_refuses_a_crop_past_every_offset_asked();
   test_frame_names_are_nn_zero_padded_then_nn_2_up_to_nn_999();
   test_split_cut_is_the_hover_line_else_the_last_tap_else_middle();
   return TEST_DONE();

@@ -126,8 +126,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_library_view_frame ftw_library_view_editor ftw_library_view_fit \
 	ftw_library_view_canvas ftw_library_view_merge ftw_library_view_name \
 	ftw_plan_frames ftw_plan_dofs ftw_plan_task ftw_probe_band \
-	ftw_probe_replay ftw_probe_check ftw_probe_answer ftw_frame_names \
-	ftw_split_cut \
+	ftw_probe_replay ftw_probe_check ftw_probe_step ftw_probe_answer \
+	ftw_frame_names ftw_split_cut \
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
 	ftw_queue
 

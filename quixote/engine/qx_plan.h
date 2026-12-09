@@ -59,6 +59,8 @@ char* qx_plan_answer(const char* decide_json, size_t length,
                      const qx_plan_probe_asked* asked, const char* frames_said,
                      ft_err* error);
 
+char* qx_plan_probe_step(const char* text, size_t length, ft_err* error);
+
 char* qx_plan_frame_names(double frame);
 
 double qx_plan_split_cut(double x, double width, double hover_cut_x,

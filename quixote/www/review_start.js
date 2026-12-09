@@ -51,12 +51,13 @@ function cancelStart() {
 const enqueue = (todo) =>
   (queueChangesInTurn = queueChangesInTurn
     .then(async () => {
-      todo = todo.filter((n) => !jobOf(n) && dec[n] === "confirmed");
-      if (!todo.length) return;
-      const re = todo.filter((n) => rescan.has(n)),
-        add = todo.filter((n) => !rescan.has(n));
-      if (re.length) await postPlan(re, 1);
-      if (add.length) await postPlan(add, 0);
+      const groups = await queueCallUntilInputHolds(
+        "post",
+        () => JSON.stringify(Object.assign(qPage(), { todo })),
+        (r) => r,
+      );
+      if (!groups.length) return;
+      for (const g of groups) await postPlan(g.frames, g.rescan);
       jobs();
       drawMarks();
     })

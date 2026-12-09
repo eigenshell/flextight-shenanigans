@@ -243,6 +243,7 @@ int ftw_probe_band(ftw* w, double ppi, double bin, double window_x,
 int ftw_probe_replay(ftw* w, const char* text, size_t n);
 int ftw_probe_check(ftw* w, double band_score, const char* found,
                     size_t found_n);
+int ftw_probe_step(ftw* w, const char* text, size_t n);
 int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
                      double width, double reference, int lean, double dof,
                      const char* what, size_t what_n);

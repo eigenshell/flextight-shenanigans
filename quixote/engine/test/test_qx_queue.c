@@ -345,6 +345,28 @@ static void test_nearest_frame_by_middle_first_of_equals(void) {
                              "Reduce of empty"));
 }
 
+static void test_post_sends_rescans_first_then_adds_in_todo_order(void) {
+  CHECK(call_gives_exactly(
+    "post",
+    "{\"frames\":[1,2,3,4],\"dec\":{\"1\":\"confirmed\",\"2\":"
+    "\"confirmed\",\"3\":\"confirmed\",\"4\":\"confirmed\"},\"rescan\":[3,1],"
+    "\"tasks\":[],\"todo\":[4,3,2,1]}",
+    "[{\"frames\":[3,1],\"rescan\":1},{\"frames\":[4,2],\"rescan\":0}]"));
+}
+
+static void test_post_drops_a_frame_unconfirmed_or_in_an_open_window(void) {
+  CHECK(call_gives_exactly(
+    "post",
+    "{\"dec\":{\"1\":\"confirmed\",\"2\":\"skipped\",\"3\":\"confirmed\","
+    "\"4\":\"confirmed\"},\"rescan\":[],\"tasks\":[{\"id\":7,\"kind\":"
+    "\"scan\",\"closed\":false,\"frames\":[3]},{\"id\":8,\"kind\":"
+    "\"preview\",\"closed\":false,\"frames\":[4]},{\"id\":9,\"kind\":"
+    "\"scan\",\"closed\":true,\"frames\":[1]}],\"todo\":[1,2,3,4]}",
+    "[{\"frames\":[1,4],\"rescan\":0}]"));
+  CHECK(call_gives_exactly("post", "{\"dec\":{\"2\":\"pending\"},\"todo\":[2]}",
+                           "[]"));
+}
+
 static void test_queue_refuses_an_unknown_call_and_input_not_json(void) {
   CHECK(call_is_refused_with("table", "{", "unexpected end"));
   CHECK(call_is_refused_with("other", "{}", "no queue call other"));
@@ -421,6 +443,8 @@ static void test_window_names_are_w_two_digit_frames_h_8_hex_optional_g(void) {
 int main(void) {
   test_ledger_lists_only_the_records_whose_scan_is_the_labels_hash();
   test_table_of_the_page();
+  test_post_sends_rescans_first_then_adds_in_todo_order();
+  test_post_drops_a_frame_unconfirmed_or_in_an_open_window();
   test_table_next_pending_frame_wraps_and_running_task_needs_stop();
   test_step_on_a_stale_snapshot_does_nothing();
   test_step_of_another_run_off_the_review_only_sees();

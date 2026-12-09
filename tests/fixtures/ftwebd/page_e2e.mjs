@@ -1175,7 +1175,7 @@ async function folder(out) {
   out.liveDng = await fileB64(at + "raw/01.dng");
   out.proxy = await fileB64(at + "raw/strip.dng");
   out.task = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="scan");return {id:j.id,' +
-    'boot:lastQ.boot||0,offset:focusTakenWithHalfDof&&focusTakenWithHalfDof[0],sweep:offsetsOf(j),ppi:j.body.window.ppi,bin:j.body.window.bin}})()');
+    'boot:lastQ.boot||0,offset:focusTakenWithHalfDof&&focusTakenWithHalfDof[0],sweep:j.body.focus.sweep.concat(j.more||[]),ppi:j.body.window.ppi,bin:j.body.window.bin}})()');
   out.versions = { libft: await ev('ft("version")'), sancho: await ev('api("/api/status").then(j=>j.version)') };
   const win = await ev('[...stripTasksById.values()].find(j=>j.kind==="scan").name');
   await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith(' + JSON.stringify(win + "@") + ')))', "spool removed", 30000).catch(() => {});

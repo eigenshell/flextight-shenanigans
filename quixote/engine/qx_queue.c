@@ -1219,6 +1219,60 @@ static int call_nearest(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   return 0;
 }
 
+typedef enum post_group {
+  POST_RESCANS,
+  POST_ADDS,
+  POST_GROUP_COUNT
+} post_group;
+
+static bool is_frame_to_post_now(const page_facts* page, double number) {
+  return is(decision_of_frame(page, number), "confirmed") &&
+         first_open_window_task_of_frame(page, number) == NULL;
+}
+
+static bool is_in_post_group(const page_facts* page, double number,
+                             post_group group) {
+  bool is_rescan = js_includes_number(page->rescan_frames, number);
+  switch(group) {
+    case POST_RESCANS:
+      return is_rescan;
+    case POST_ADDS:
+      return is_rescan == false;
+    case POST_GROUP_COUNT:
+      break;
+  }
+  return false;
+}
+
+static int call_post(const qx_json* in, ft_text_buffer* out) {
+  page_facts page;
+  facts_read(in, &page);
+  const qx_json* todo = get(in, "todo");
+  bool first_group = true;
+  ft_append_text(out, "[");
+  for(int group = POST_RESCANS; group < POST_GROUP_COUNT; group++) {
+    bool first_frame = true;
+    FOR_EACH_MEMBER(f, todo) {
+      if(is_number(f) == false ||
+         is_frame_to_post_now(&page, f->number) == false ||
+         is_in_post_group(&page, f->number, (post_group)group) == false)
+        continue;
+      if(first_frame) {
+        write_comma_unless_first(&first_group, out);
+        ft_append_text(out, "{\"frames\":[");
+      } else {
+        ft_append_text(out, ",");
+      }
+      write_json_number(f->number, out);
+      first_frame = false;
+    }
+    if(first_frame == false)
+      ft_append_format(out, "],\"rescan\":%d}", group == POST_RESCANS);
+  }
+  ft_append_text(out, "]");
+  return 0;
+}
+
 typedef enum call_kind {
   CALL_TABLE,
   CALL_STEP,
@@ -1229,12 +1283,13 @@ typedef enum call_kind {
   CALL_UNDO_TRIM,
   CALL_UNDO_REFUSAL,
   CALL_NEAREST,
+  CALL_POST,
   CALL_COUNT
 } call_kind;
 
 static const char* const CALL_NAMES[CALL_COUNT] = {
   "table",      "step",     "recover",     "ledger",  "winFiles",
-  "spoolSweep", "undoTrim", "undoRefusal", "nearest",
+  "spoolSweep", "undoTrim", "undoRefusal", "nearest", "post",
 };
 
 typedef struct queue_call {
@@ -1265,6 +1320,8 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
       return call_undo_refusal(in, out);
     case CALL_NEAREST:
       return call_nearest(in, out, error);
+    case CALL_POST:
+      return call_post(in, out);
     case CALL_COUNT:
       break;
   }

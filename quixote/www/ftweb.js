@@ -480,6 +480,7 @@ const ops = {
   probeCheck: (bandScore, found) =>
     withPut([JSON.stringify(found)], (...a) =>
       (ok(X.ftw_probe_check(w, bandScore == null ? NaN : bandScore, ...a)), JSON.parse(text()))),
+  probeStep: (taskJson) => withPut([taskJson], (...a) => (ok(X.ftw_probe_step(w, ...a)), JSON.parse(text()))),
   probeAnswer: (ppi, bin, centre, width, reference, lean, dof, what) =>
     withPut([what], (...a) => (ok(X.ftw_probe_answer(w, ppi, bin, centre, width, reference, lean, dof, ...a)),
       JSON.parse(text()))),
@@ -506,7 +507,7 @@ const ANSWER_BYTES_TRANSFERRED_BY_OP = {
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows"]);
-const QUICK_OPS = new Set(["queue", "clicks", "rotate", "setName", "printGet", "rotation",
+const QUICK_OPS = new Set(["queue", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint", "lookPrintBase",
                       "view", "libraryWords", "editorView", "editorFit", "editorCanvas", "detail"]);
