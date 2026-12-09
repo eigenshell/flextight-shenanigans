@@ -308,7 +308,7 @@ NAS.
 ## API
 
 LAN; JSON answers (errors: `{"error": "..."}`) unless said. A request
-carries the controller's token as the header `X-Sancho-Token` or the
+carries the controller's token as the header `X-Scanner-Token` or the
 query's `token=` (an EventSource cannot send headers); routes marked
 *viewer* answer without one, the rest say 401 (no token) or 403 (another
 token). Bodies are JSON or text, at most 16 KiB (413), the microcode's

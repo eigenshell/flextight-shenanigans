@@ -29,6 +29,10 @@ typedef enum qx_cli_read_result {
 
 typedef const volatile sig_atomic_t qx_cli_stop_flag;
 
+bool qx_cli_is_stop_asked(qx_cli_stop_flag* stop_or_null);
+
+void qx_cli_ask_to_stop(volatile sig_atomic_t* stop);
+
 int32_t qx_cli_connection_open(qx_cli_connection* connection,
                                const qx_cli_address* address,
                                uint32_t timeout_ms,

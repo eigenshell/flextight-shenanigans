@@ -67,6 +67,20 @@ void ft_encode_sqrt1(const uint8_t* pixel_aligned_rgb_samples_little_endian,
   }
 }
 
+void ft_decode_companded(const uint8_t* codes, uint32_t sample_count,
+                         const uint16_t decode_table[FT_COMPANDING_CODES],
+                         const uint16_t rgb_offsets[FT_COMPANDING_RGB_CHANNELS],
+                         uint8_t* rgb_samples_little_endian) {
+  for(uint32_t index = 0; index < sample_count; index++) {
+    uint32_t sample =
+      (uint32_t)rgb_offsets[index % FT_COMPANDING_RGB_CHANNELS] +
+      decode_table[codes[index]];
+    if(sample > UINT16_MAX) sample = UINT16_MAX;
+    rgb_samples_little_endian[2 * index] = (uint8_t)(sample & 0xff);
+    rgb_samples_little_endian[2 * index + 1] = (uint8_t)(sample >> 8);
+  }
+}
+
 const uint16_t* ft_find_decode_table(const char* header_encoding_or_null) {
   if(header_encoding_or_null == NULL) return NULL;
   if(strcmp(header_encoding_or_null, FT_COMPANDING_HEADER_ENCODING_SQRT1) ==

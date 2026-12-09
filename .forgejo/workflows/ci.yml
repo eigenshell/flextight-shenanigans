@@ -227,7 +227,7 @@ jobs:
         run: make -C sancho/pico/test sanitize
       - name: the engine's modules (the page's logic in C)
         run: make -C quixote/engine test
-      - name: qx's HTTP, event stream and trust readers
+      - name: qx's HTTP, event stream, trust, record and WebSocket readers
         run: make -C quixote/cli test
 
   pytest:
