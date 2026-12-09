@@ -5,7 +5,8 @@
 It never reaches the scanner any other way: no scan server code, no SCSI
 (`quixote/sancho-only-over-http.sh` checks it). Issue #161, phases 1
 to 4: status, watch, stop, a library, a whole scan without a focus probe,
-and developing a kept spool again.
+and developing a kept spool again; from phase 5 the Library's commands:
+`ls`, `render`, `rm`, `print` and `look`.
 
 ```
 make -C quixote/cli            # ./qx (needs mbedTLS 3.6, as ftwebd does)
@@ -16,6 +17,9 @@ qx stop --queued --json        # drop the queued tasks, a JSON line out
 qx library init ~/Film         # a library the page opens too
 QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --frames 1-4,6
 QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001/w01.02_h1a2b3c4d@7.3.rec
+QX_LIBRARY=~/Film qx ls
+QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 1,0,-1,0 --rotate 90
+QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
 ```
 
 | command | API | |
@@ -28,6 +32,30 @@ QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001/w01.02_h1a2b3c4d@7
 | `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<id>/scan.json` |
 | `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/*.dng`, `out/*.jpg`, `out/thumbs/`, `raw/strip.dng`, `scan.json` with its job and frames |
 | `develop SPOOL` | none | a kept window spool's frames written into its scan again |
+| `ls` | none | the library's scans, newest first, each frame as the page's Library tiles it |
+| `render SCAN [--frame N]` | none | the JPEG and thumb of each frame that has none, or of frame N again |
+| `rm SCAN` | `GET /api/tasks` when a scanner is named | the scan's folder, as the page's Delete scan removes it |
+| `print SCAN` | none | the print changed as the scan screen changes it, then the frame (or every scanned frame) rendered again |
+| `look SCAN --frame N` | none | the Library editor's choices for the frame, changed and kept; `--compare DIR` its looks |
+
+The Library's commands run without a scanner and ask the engine what
+the page asks it. `ls` reads each scan as the Library does (the engine's
+look and tiles). `render` writes a frame's JPEG and thumb from its DNG as
+the Library's Render button does: the frame's print from `scan.json`, the
+strip's balance (`raw/strip.dng`), a new name (`out/03-2.jpg`) when one
+is there already, the older one kept in `earlier`, and `scan.json`'s
+`out`. A frame with dust removal on is refused: dust removal needs the
+GPU (phase 7). `rm` deletes the scan's folder and all in it, as the
+page does; with `--sancho` or `SANCHO_URL` it first refuses a scan a task
+still scans. `print` takes the scan screen's print rules (`--emulsion`
+drops the clicks a film cannot take, `--paper own` is the stock's own
+print, `--name ""` the automatic name) and keeps them in `scan.json`
+as the scan screen does, then renders. `look` shows the editor's film,
+paper, clicks, turn and state for a frame; `--emulsion`, `--paper`,
+`--clicks` and `--rotate` change them as the editor does (checked by the
+engine, kept in `scan.json`, not rendered: `render --frame N` does
+that); `--compare DIR` writes the editor's look (`current.ppm`) and its
+base without clicks (`base.ppm`), turned as shown.
 
 `scan` checks `--holder` (`auto` by default), `--emulsion` and `--ppi`
 against the engine's lists, claims control, keeps the session alive on
@@ -94,6 +122,9 @@ feeds the engine (`ftweb.c` and the `qx_*` modules, linked natively, CPU
 only) the preview and `qx_cli_writer` a window's frames;
 `qx_cli_scan_file` keeps `scan.json`, `qx_cli_frames` sets up the job,
 `qx_cli_tasks` posts the tasks, `qx_cli_engine` asks the engine's rules,
-and `qx_cli_library`, `qx_cli_scan` and `qx_cli_develop` do the rest. `make test` runs the
+and `qx_cli_library`, `qx_cli_scan` and `qx_cli_develop` do the rest.
+`qx_cli_viewer` lists and deletes as the Library does, `qx_cli_recipe`
+opens a frame's files and sets its print on an engine, `qx_cli_render`
+renders a frame, `qx_cli_print` and `qx_cli_look` change prints. `make test` runs the
 readers' tests under whatever `CFLAGS` gives (CI: the sanitizers);
 `tests/test_cli.py` runs `qx` against ftwebd_simulated.

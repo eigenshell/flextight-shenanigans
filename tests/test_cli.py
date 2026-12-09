@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_make
-from tests.test_ftweb import needs_wasm, wasm, worker_ops
+from tests.test_ftweb import NODE, needs_wasm, wasm, worker_ops
 from tests.test_ftwebd import (PHOTO_FRAME_COLOURS, Server,
                                controller_stream_keeping_the_session_alive,
                                fake, has_the_first_open_sent_its_inquiry,
@@ -128,11 +128,20 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
      "--emulsion", "generic-neg", "--ppi", "-3", "--library", "x"],
     ["--sancho", "https://127.0.0.1:1", "--holder", "auto", "status"],
     ["library", "make", "x"],
+    ["--library", "x", "render"],
+    ["--library", "x", "look", "s"],
+    ["--library", "x", "print", "s", "--clicks", "1,0,0,0"],
+    ["--library", "x", "print", "s", "--frame", "1", "--clicks", "1,0,0"],
+    ["--library", "x", "ls", "--paper", "own"],
+    ["--library", "x", "look", "s", "--frame", "1", "--name", "n"],
+    ["--library", "x", "render", "s", "--frame", "0"],
 ], ids=["none", "no-address", "plain-unasked", "no-tls-on-https", "ftp",
         "short-fingerprint", "take-over-a-viewer", "bad-id", "id-and-queued",
         "unknown", "frames-of-a-preview", "fastest-and-most-dmax",
         "develop-no-spool", "negative-ppi", "holder-for-status",
-        "library-make"])
+        "library-make", "render-no-scan", "look-no-frame",
+        "clicks-no-frame", "three-clicks", "paper-for-ls", "name-for-look",
+        "frame-zero"])
 def test_command_line_mistakes(tools, tmp_path, args):
     r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
                        timeout=30, env=environment(tmp_path))
@@ -596,3 +605,183 @@ def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
         scan.stdout.close()
         scan.stderr.close()
         s.close()
+
+
+def library_copy(scanned, tmp_path):
+    _, at, _, _, _ = scanned
+    folder = tmp_path / "library"
+    shutil.copytree(at.parent.parent, folder)
+    return folder, folder / "scans" / at.name
+
+
+def qx_offline(tools, folder, *args, config):
+    return subprocess.run([str(tools[1]), "--library", str(folder), *args],
+                          capture_output=True, text=True, timeout=120,
+                          env=environment(config))
+
+
+def scan_record(at):
+    return json.loads((at / "scan.json").read_text())
+
+
+def test_ls_lists_each_scan_as_the_pages_library_tiles_it(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path)
+    (folder / "scans" / "notes.txt").write_text("not a scan")
+    r = qx_offline(tools, folder, "--json", "ls", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    library, scan = json_lines(r.stdout)
+    assert (library["event"], library["scans"], library["unknown"]) == \
+        ("library", 1, ["scans/notes.txt"])
+    assert (scan["id"], scan["state"], scan["bad"]) == (at.name, "ok", False)
+    assert [(t["label"], t["state"], t["thumb"]) for t in scan["tiles"]] == \
+        [("%02d" % n, "rendered", "out/thumbs/%02d.jpg" % n)
+         for n in range(1, 7)]
+    r = qx_offline(tools, folder, "ls", config=tmp_path)
+    assert r.returncode == 0 and "  01  rendered  1000 ppi" in r.stdout, \
+        r.stdout + r.stderr
+
+
+PAGE_LIBRARY_RENDER_IN_NODE_JS = r"""
+(async () => {
+  const fs = require("fs"), vm = require("vm");
+  const [jsPath, wasmPath, at, frames, outDir] = process.argv.slice(1);
+  const bytes = f => new Uint8Array(fs.readFileSync(f));
+  globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
+    { headers: { "content-type": "application/wasm" } });
+  const waits = new Map();
+  let next = 1;
+  globalThis.importScripts = () => {};
+  globalThis.self = {
+    postMessage(m) {
+      const [ok, no] = waits.get(m.id);
+      waits.delete(m.id);
+      if (m.err) no(new Error(m.err));
+      else ok(m.r);
+    },
+  };
+  vm.runInThisContext(fs.readFileSync(jsPath, "utf8"), { filename: jsPath });
+  const ft = (op, ...a) => new Promise((ok, no) => {
+    const id = next++;
+    waits.set(id, [ok, no]);
+    self.onmessage({ data: { id, op, a } });
+  });
+  const s = (await ft("scanState",
+                      fs.readFileSync(at + "/scan.json", "utf8"))).scan;
+  for (const n of JSON.parse(frames)) {
+    const f = s.frames.find((x) => x.n === n),
+      raw = bytes(at + "/" + f.raw.file),
+      head = raw.slice(0, await ft("dngHeadBytes")),
+      recipe = { frame: n, emulsion: s.emulsion, paper: s.paper,
+                 cmyd: f.cmyd.slice(), rotate: f.rotate, detail: f.detail,
+                 job: s.job || s.detected, thumb: 512 },
+      layout = await ft("renderBegin", recipe, bytes(at + "/" + s.proxy),
+                        head, raw.length),
+      parts = [];
+    for (const op of ["renderMeasure", "renderRows"])
+      for (let row = 0; row < layout.rows; row += 64) {
+        const from = layout.data + row * layout.rowBytes,
+          to = from + Math.min(64, layout.rows - row) * layout.rowBytes;
+        parts.push((await ft(op, raw.slice(from, to))).jpg);
+      }
+    const e = await ft("renderEnd");
+    parts.push(e.jpg);
+    fs.writeFileSync(outDir + "/" + n + ".jpg", Buffer.concat(parts));
+    fs.writeFileSync(outDir + "/" + n + ".thumb.jpg", e.thumb);
+  }
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+def the_pages_render(wasm, at, frames, out):
+    out.mkdir()
+    r = subprocess.run([NODE, "-e", PAGE_LIBRARY_RENDER_IN_NODE_JS,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm.page_with_cpu_noise_reduction_for_node),
+                        str(at), json.dumps(frames), str(out)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return {n: ((out / ("%d.jpg" % n)).read_bytes(),
+                (out / ("%d.thumb.jpg" % n)).read_bytes()) for n in frames}
+
+
+@needs_wasm
+def test_render_and_print_write_the_jpegs_the_pages_library_writes(
+        wasm, tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path)
+    (at / "out/01.jpg").unlink()
+    (at / "out/thumbs/01.jpg").unlink()
+    r = qx_offline(tools, folder, "--json", "render", at.name,
+                   config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert [e["file"] for e in json_lines(r.stdout)
+            if e["event"] == "written"] == \
+        ["scans/%s/out/01.jpg" % at.name,
+         "scans/%s/out/thumbs/01.jpg" % at.name]
+    r = qx_offline(tools, folder, "print", at.name, "--frame", "2",
+                   "--clicks", "1,0,-1,2", "--rotate", "90", "--name",
+                   "Night", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    frames = {f["n"]: f for f in scan_record(at)["frames"]}
+    one, two = frames[1], frames[2]
+    assert (one["out"]["file"], one["earlier"]) == ("out/01.jpg", [])
+    assert (two["cmyd"], two["rotate"], two["name"]) == \
+        ([1, 0, -1, 2], 90, "Night")
+    assert (two["out"]["file"], two["out"]["thumb"], two["earlier"]) == \
+        ("out/02-2.jpg", "out/thumbs/02.jpg", ["out/02.jpg"])
+    assert (two["out"]["cmyd"], two["out"]["rotate"]) == ([1, 0, -1, 2], 90)
+    assert (at / "out/02.jpg").exists()
+    page = the_pages_render(wasm, at, [1, 2], tmp_path / "page")
+    for n, jpg in ((1, "out/01.jpg"), (2, "out/02-2.jpg")):
+        assert (at / jpg).read_bytes() == page[n][0], n
+        thumb = at / frames[n]["out"]["thumb"]
+        assert thumb.read_bytes() == page[n][1], n
+
+
+def test_look_keeps_the_editors_choices_and_draws_its_looks(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path)
+    r = qx_offline(tools, folder, "--json", "look", at.name, "--frame", "3",
+                   config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    [look] = json_lines(r.stdout)
+    assert (look["emulsion"], look["view"]["state"]) == \
+        ("generic-neg", "rendered")
+    assert [f["id"] for f in look["view"]["films"] if f["selected"]] == \
+        ["generic-neg"]
+    before = scan_record(at)
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "3",
+                   "--rotate", "45", config=tmp_path)
+    assert r.returncode == EXIT_FAILED and "not kept" in r.stderr, r.stderr
+    assert scan_record(at) == before
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "3",
+                   "--clicks", "0,2,0,0", "--rotate", "270", "--compare",
+                   str(tmp_path / "looks"), config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    three = [f for f in scan_record(at)["frames"] if f["n"] == 3][0]
+    assert (three["cmyd"], three["rotate"]) == ([0, 2, 0, 0], 270)
+    assert three["out"] == [f for f in before["frames"]
+                            if f["n"] == 3][0]["out"]
+    current, base = [(tmp_path / "looks" / name).read_bytes()
+                     for name in ("current.ppm", "base.ppm")]
+    assert current.startswith(b"P6\n") and base.startswith(b"P6\n")
+    assert current != base
+
+
+def test_rm_deletes_the_scans_folder_and_nothing_else(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path)
+    files = len([p for p in at.rglob("*") if p.is_file()])
+    r = qx_offline(tools, folder, "--json", "rm", at.name, config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert json_lines(r.stdout) == [{"event": "deleted", "id": at.name,
+                                     "files": files}]
+    assert not at.exists() and (folder / "library.json").exists()
+    assert list((folder / "scans").iterdir()) == []
+    r = qx_offline(tools, folder, "rm", at.name, config=tmp_path)
+    assert r.returncode == EXIT_FAILED and "not in the library" in r.stderr
+    r = qx_offline(tools, folder, "rm", "..", config=tmp_path)
+    assert r.returncode == EXIT_FAILED and "not a scan's name" in r.stderr
