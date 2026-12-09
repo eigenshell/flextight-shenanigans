@@ -2,8 +2,8 @@
 
 ## Install
 
-Sancho runs the scanner from one of three platforms; you then scan from
-a browser on any device that can reach it:
+The scan server runs the scanner from one of three platforms; you then
+scan from a browser on any device that can reach it:
 
 - [Linux](sancho/posix/README.md): a PC with a SCSI card, on Debian 13.
 - [Windows](sancho/windows/README.md): a PC set up so FlexColor sees the
@@ -64,10 +64,10 @@ From the top (GNU make; each directory also builds on its own, e.g.
     make CC=clang   # any of the above with clang
 
 The wasm engine needs the wasi-sdk: `make -C quixote/engine wasm`
-(quixote/engine/README.md). The Python tests: `uv run --extra test --with
+(`quixote/engine/README.md`). The Python tests: `uv run --extra test --with
 pytest pytest -q` (they build what they need, and run libft's C tests
 too). Windows is cross-built with mingw-w64: `make -C sancho/windows`
-(sancho/windows/README.md).
+(`sancho/windows/README.md`).
 
 ## Components
 

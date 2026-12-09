@@ -26,6 +26,12 @@ SECP256K1_OID_DER = bytes.fromhex("06052b8104000a")
 PUBLIC_KEY_BYTES = 65
 SCALAR_BYTES = 32
 SIG_LINE_BYTES = len("sig ") + 2 * 2 * SCALAR_BYTES + 1
+CODENAME = re.compile(r"sancho|quixote", re.IGNORECASE)
+SUBJECT_AREAS = re.compile(r"^[\w./-]+(, ?[\w./-]+)*: ")
+USER_WORD_FOR = (
+    (re.compile(r"\bsancho\b(?![/._-])", re.IGNORECASE), "the scan server"),
+    (re.compile(r"\bquixote\b(?![/._-])", re.IGNORECASE), "the scan client"),
+)
 CHECKOUT_FOLDER_OF_THIS_FILE = os.path.dirname(os.path.abspath(__file__))
 STAMP_VERSION_OUTSIDE_GIT = "unknown"
 
@@ -187,7 +193,8 @@ def commit_subjects_newest_first(revision_range, limit=None):
     output = git_output_or_none(*command, revision_range)
     if output is None:
         fail("git log " + revision_range + " failed")
-    return [x for x in output.splitlines() if x != CI_FORMAT_COMMIT_SUBJECT]
+    return [SUBJECT_AREAS.sub("", x) for x in output.splitlines()
+            if x != CI_FORMAT_COMMIT_SUBJECT]
 
 
 def changelog_lines(tag, changelog_file):
@@ -225,6 +232,17 @@ def clean_changelog_line(text):
     return data.decode("utf-8", errors="ignore").rstrip()
 
 
+def in_user_words(text):
+    for codename, words in USER_WORD_FOR:
+        text = codename.sub(lambda m, w=words: w.capitalize() if m.start() == 0
+                            else w, text)
+    if CODENAME.search(text):
+        print("release: left out of the changelog, it names a codename: " +
+              text, file=sys.stderr)
+        return ""
+    return text
+
+
 def manifest_head(version, build, channel, image, url):
     return [MAGIC_LINE,
             "version " + version,
@@ -247,7 +265,8 @@ def fits_manifest_and_changelog_limits(head, lines):
 
 
 def fit_changelog(head, lines):
-    lines = [x for x in (clean_changelog_line(x) for x in lines) if x]
+    lines = [x for x in (in_user_words(clean_changelog_line(x))
+                         for x in lines) if x]
     kept = []
     for index, text in enumerate(lines):
         left = len(lines) - index - 1

@@ -12,7 +12,7 @@ _Avoid_: device, box, unit
 
 **Sancho**:
 The software that runs the scanner and serves Quixote. It is one program, the
-same on every platform. Codename, not a product name.
+same on every platform. Codename, not a product name: users read "scan server".
 _Avoid_: the box, poc, bridge, bridge server, ftwebd
 
 **Platform**:
@@ -47,6 +47,7 @@ _Avoid_: fake scanner, mock, ftio_fake
 
 **Quixote**:
 The browser page and its wasm engine, where a user sets up, reviews, and prints scans.
+Codename: users read "scan client".
 _Avoid_: UI, frontend
 
 **Quixote CLI**:

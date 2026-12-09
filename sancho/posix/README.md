@@ -5,7 +5,7 @@
 A Linux PC with a SCSI card Linux supports (an Adaptec 2940AU here) and
 the scanner on its bus. On Debian 13:
 
-1. Build Sancho and the page's engine:
+1. Build the scan server and the page's engine:
 
        apt install build-essential pkg-config git curl libjpeg-dev liblcms2-dev libmbedtls-dev
        git clone <this repo> /root/flexcolor && cd /root/flexcolor
@@ -25,7 +25,7 @@ the scanner on its bus. On Debian 13:
 3. Open `https://<the PC>:8080/` from any device on the network. The
    browser warns once about the self-signed certificate (HTTPS below).
    The first time, the page asks for the scanner's microcode,
-   `MICROCOD.3XX` (any FlexColor from 3.6.6 to 4.8.13 has it); Sancho
+   `MICROCOD.3XX` (any FlexColor from 3.6.6 to 4.8.13 has it); the scan server
    keeps a copy in `/var/lib/ftwebd`. Ctrl+C stops it: a running scan
    is aborted and the scanner parked.
 
@@ -36,15 +36,15 @@ the scanner on its bus. On Debian 13:
 
 Debian, below, is the scanner box as it runs now.
 
-> **In transition.** ftwebd now runs the scanner itself (Sancho's task
-> queue, in-process: it never starts `ft`) and speaks the JSON task
+> **In transition.** ftwebd now runs the scanner itself (the scan server's
+> task queue, in-process: it never starts `ft`) and speaks the JSON task
 > routes below, with a session token. The review page described here
 > still uses the old routes and does not work against this server until
 > it is moved to the new ones.
 
 A landing page and a review screen (spec: the 2026-10-18 landing /
-review design). One scan path (2026-11-17 one-scan-path spec): Sancho
-drives the scanner and streams records; the page writes every file. The
+review design). One scan path (2026-11-17 one-scan-path spec): the scan
+server drives the scanner and streams records; the page writes every file. The
 landing page: a resolution per strip in ppi with the 36x24 frame's MP (Dmax: #N/A, no
 estimator yet), the holder, the emulsion, the output (local storage;
 network and cloud not yet), recent scans and SCAN: a new scan in the
@@ -106,9 +106,9 @@ wasm (`quixote/engine`, `ftweb.wasm` in a worker): it plans the
 scans, cuts each window scan as it lands, measures each frame's colour
 balance and prints (one frame a call; `ftdev` runs the same engine on
 files). ftwebd owns the scanner: it runs the page's
-tasks (one scan window each) through Sancho's queue in its own process,
+tasks (one scan window each) through the scan server's queue in its own process,
 streams what happens and keeps the last 4 ended tasks in RAM (the
-ledger). Sancho stores no user data: the page writes every scan into
+ledger). The scan server stores no user data: the page writes every scan into
 its library.
 
 ## Debian
@@ -191,7 +191,7 @@ enabled on the box):
 daemon-reload && systemctl enable --now ftwebd` (stop the `setsid` one
 first: both want port 8080).
 
-Sancho keeps no scan data (and no image in memory past the page's
+The scan server keeps no scan data (and no image in memory past the page's
 ack): a preview or scan task's lines go to the page through its data
 stream (below), and the page writes them into its library. A task's
 `strip` is the page's scan id, a label only. Its own files are the
@@ -206,7 +206,7 @@ from a fixed ring in RAM (`sancho/core/sc_data.h`, `SC_DATA_RING_BYTES`:
 128 KiB on Linux, 96 KiB on the Pico, no heap: 2 of the widest bin-1
 lines, 32 mm at 6300 ppi = 47622 B, or 5 (the Pico: 4) of the widest
 bin-2 lines, 23814 B). When the ring is full the scan waits for the
-page's ack: Sancho stops reading and the scanner pauses. A wait over
+page's ack: the scan server stops reading and the scanner pauses. A wait over
 1 s (2 s during calibration) fails the scan, on both platforms: its
 remaining lines are dropped while the scanner finishes its pass, the
 stream ends with an ERROR record and the task ends `failed`, reason
@@ -217,7 +217,7 @@ watchdog's bound) lets those records go; a page back within it still
 reads them.
 
 The data socket, `GET /api/data` upgraded to a WebSocket
-(`sancho/api/sc_api.h`, the data socket: libsancho's, the Pico's too),
+(`sancho/api/sc_api.h`, the data socket: `libsancho.a`'s, the Pico's too),
 carries the records: one binary
 message per record, as below. The page says `hello <token>` first (no
 token 4401, another's 4403), then `open <task> <from>` (the records
@@ -226,8 +226,8 @@ from index `from` on; those below are freed: the page has them) and
 all). One data socket at a time: a newer one's hello takes over (4000
 to the older, at once). 4404 no such task, 4410 the task
 ended and the ring holds none of its records from `from` on. After the
-task's last record the socket stays open; the page closes it. Sancho
-pings every 15 s; nothing heard for 30 s, the socket ends. Received
+task's last record the socket stays open; the page closes it. The scan
+server pings every 15 s; nothing heard for 30 s, the socket ends. Received
 frames and sent records keep the controller alive; an idle socket does
 not (the event stream does).
 
@@ -317,7 +317,7 @@ handshake for many requests) until the peer closes, sends `Connection:
 close`, or idles 30 s; the event stream and the data socket keep theirs
 to themselves. `GET /api/tasks` and `GET /api/focusmap` come chunked
 (rendered a task or a record at a time, never copied whole); the rest carry a
-`Content-Length`. The routes are libsancho's (`sancho/api/sc_api.c`, the
+`Content-Length`. The routes are `libsancho.a`'s (`sancho/api/sc_api.c`, the
 Pico's too); the app adds the microcode's and the setup portal's
 (`sancho/app/sc_portal.c`: here it says the system manages the network;
 ftwebd_simulated gives it a scripted radio, `test/scripted_wifi.c`). ftwebd
@@ -328,7 +328,7 @@ the first byte deciding TLS or plain, 10 s for it and the handshake, an
 idle kept connection given up for a waiting one, and one that sent
 nothing 2 s after its handshake for a waiting one that has; nothing
 waits on one page; TLS stepped without waiting); `net_posix.c` is its
-sockets. Each connection's HTTP is libsancho's state machine
+sockets. Each connection's HTTP is `libsancho.a`'s state machine
 (`sancho/api/sc_conn.c`); its other threads are the executor's (which
 also runs the microcode's upload after a POST) and the stop signal's.
 TLS runs on the loop only.

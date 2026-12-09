@@ -187,7 +187,6 @@ target_include_directories(sancho_pico PRIVATE
 target_compile_definitions(sancho_pico PRIVATE
   SC_THREAD_PICO=1
   SC_DATA_RING_BYTES=98304
-  SC_PICO_USB_PRODUCT="Sancho"
   SC_SAY_TEXT_ON_THE_STACK_BYTES_LONGER_IS_CUT=1024
   PICO_STACK_SIZE=0x800
   PICO_MALLOC_PANIC=0

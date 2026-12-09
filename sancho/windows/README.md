@@ -1,10 +1,10 @@
-# Sancho on Windows
+# The scan server on Windows
 
-`ftwebd.exe`: Sancho on a Windows PC with the scanner on its SCSI card,
+`ftwebd.exe`: the scan server on a Windows PC with the scanner on its SCSI card,
 the same program as on Linux and the Pico. It talks to the scanner the
 way FlexColor does: the 44-byte SRB through `scsiscan.sys`
 (`\\.\Scanner0` to `\\.\Scanner15`), so whatever lets FlexColor see the
-scanner lets Sancho see it. That SRB carries 32-bit pointers, so
+scanner lets the scan server see it. That SRB carries 32-bit pointers, so
 `ftwebd.exe` is a 32-bit program, as FlexColor is; it runs on 64-bit
 Windows 10 and 11.
 
@@ -36,14 +36,14 @@ Imaging devices.
    from another device. The browser warns once about the self-signed
    certificate. The first time, the page asks for the scanner's
    microcode, `MICROCOD.3XX` (any FlexColor from 3.6.6 to 4.8.13 has
-   it); Sancho keeps a copy in the folder. Ctrl+C or closing the window
+   it); the scan server keeps a copy in the folder. Ctrl+C or closing the window
    stops it: a running scan is aborted and the scanner parked.
 
 ## Running it
 
 Options as on Linux (`ftwebd.exe --help` lists them). Every default is
 the working folder, which is the exe's folder when double-clicked:
-`www\` for the page, and Sancho's own files: `sancho.tls` (its HTTPS key
+`www\` for the page, and the scan server's own files: `sancho.tls` (its HTTPS key
 and certificate), `microcode.flash` (the microcode the page handed
 over), `focus.txt`, `dmax.txt` and `focusmap.txt`.
 
@@ -51,7 +51,7 @@ On the PC alone, `ftwebd.exe --no-tls` and `http://localhost:8080/`
 need no certificate warning: a browser treats localhost as secure.
 
 `make -C sancho/windows` alone builds `ftwebd.exe` and
-`ftwebd_simulated.exe` (Sancho on the simulated scanner, for the tests).
+`ftwebd_simulated.exe` (the scan server on the simulated scanner, for the tests).
 
 ## Tests
 

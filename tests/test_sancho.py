@@ -97,3 +97,23 @@ def test_a_release_cut_short_at_the_image_leaves_no_manifest(
     release.publish(release_arguments(tmp_path, out))
     assert sorted(p.name for p in out.iterdir()) == [
         "release.manifest", "sancho-1.0.0.bin", "update.pub"]
+
+
+@pytest.mark.parametrize("subject, line", [
+    ("Sancho runs on Windows again", "The scan server runs on Windows again"),
+    ("sancho, quixote: the ledger keeps the whole task id",
+     "the ledger keeps the whole task id"),
+    ("qx, Quixote's command line: status over Sancho's API",
+     "qx, the scan client's command line: status over the scan server's API"),
+])
+def test_the_changelog_says_what_users_call_it(subject, line):
+    release = load_release_py()
+    assert release.fit_changelog(
+        [], [release.SUBJECT_AREAS.sub("", subject)]) == [line]
+
+
+def test_a_line_the_changelog_cannot_reword_is_left_out(capsys):
+    release = load_release_py()
+    assert release.fit_changelog(
+        [], ["Dissolve ftio into sancho/", "a change"]) == ["a change"]
+    assert "Dissolve ftio into sancho/" in capsys.readouterr().err

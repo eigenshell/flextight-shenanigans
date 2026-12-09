@@ -1,11 +1,11 @@
 # ftweb — the web page's engine
 
 The browser engine is C compiled to wasm. It does all the image
-work. The page's JS only passes bytes between Sancho, the engine and
-the DOM. Sancho never touches pixels.
+work. The page's JS only passes bytes between the scan server, the engine
+and the DOM. The scan server never touches pixels.
 
-- quixote/engine/ftweb.h: the API (ftw_*).
-- quixote/www: runs the engine in a worker. make www builds ftweb.wasm.
+- `quixote/engine/ftweb.h`: the API (`ftw_*`).
+- `quixote/www`: runs the engine in a worker. `make www` builds `ftweb.wasm`.
 - ftdev.c: the same engine on files, for a PC.
 - tests/test_ftweb.py: tests the engine and checks the wasm build against native.
 
