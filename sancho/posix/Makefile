@@ -6,7 +6,7 @@ LIBFT = ../../libft
 include $(LIBFT)/libft.mk
 SANCHO = ..
 include $(SANCHO)/sources.mk
-include $(SANCHO)/mbedtls.mk
+include ../../mk/mbedtls.mk
 include ../../mk/archive.mk
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
 SRC = ftwebd.c http.c file_write.c control.c platform.c net_posix.c addresses.c \

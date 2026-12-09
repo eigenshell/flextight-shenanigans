@@ -144,7 +144,7 @@ the Pico. `--no-tls` serves plain http as before (and needs no key).
 `http://127.0.0.1`).
 
 The build needs mbedTLS 3.6: the system's when it is 3.6 or a later 3.x
-(Debian trixie), else a 3.6 source tree built into `sancho/build/`:
+(Debian trixie), else a 3.6 source tree built into `mk/build/`:
 `make -C sancho/posix MBEDTLS_36_DIR=$PICO_SDK_PATH/lib/mbedtls`.
 
 `ftwebd.service` runs the same from systemd (`systemd-analyze verify`

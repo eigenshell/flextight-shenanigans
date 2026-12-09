@@ -26,7 +26,7 @@ SCANNER_A = $(LIBFT)/libft_scanner.a
 LIBFT_A = $(LIBFT)/libft.a
 
 include sources.mk
-include mbedtls.mk
+include ../mk/mbedtls.mk
 include ../mk/archive.mk
 
 all: libsancho.a check-core contract layering built prefix
