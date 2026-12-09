@@ -70,11 +70,16 @@ quixote/engine/wasm/
 quixote/engine/test/test_*
 !quixote/engine/test/test_*.c
 quixote/www/ftweb.wasm
+quixote/cli/qx
+quixote/cli/build/
+quixote/cli/test/test_*
+!quixote/cli/test/test_*.c
 
 *.o
 *.d
 sancho/libsancho.a
 sancho/build/
+mk/build/
 sancho/*/test/fuzz_*
 !sancho/*/test/fuzz_*.c
 libft/test/fuzz_*

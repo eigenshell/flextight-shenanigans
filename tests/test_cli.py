@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import hashlib
+import json
+import os
+import queue
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import run_make
+from tests.test_ftwebd import (controller_stream_keeping_the_session_alive,
+                               fake, has_the_first_open_sent_its_inquiry,
+                               preview, sweep)
+
+ROOT = Path(__file__).resolve().parent.parent
+SANCHO_POSIX = ROOT / "sancho" / "posix"
+CLI = ROOT / "quixote" / "cli"
+pytestmark = pytest.mark.skipif(
+    shutil.which("make") is None or shutil.which("cc") is None or
+    sys.platform == "win32", reason="needs make, a C compiler and POSIX")
+
+ALIVE_MS_LONGER_THAN_A_PREVIEW = 5000
+EXIT_FAILED, EXIT_BAD_COMMAND_LINE, EXIT_SESSION_REFUSED, EXIT_UNREACHABLE = \
+    1, 2, 3, 4
+
+
+@pytest.fixture(scope="module")
+def tools():
+    for directory, target in ((SANCHO_POSIX, "ftwebd_simulated"),
+                              (CLI, "qx")):
+        r = run_make("-C", directory, target)
+        assert r.returncode == 0, r.stdout + r.stderr
+    return SANCHO_POSIX / "ftwebd_simulated", CLI / "qx"
+
+
+@pytest.fixture
+def srv(tools, tmp_path):
+    s = fake(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW)
+    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+    yield s
+    s.close()
+
+
+def environment(config):
+    env = dict(os.environ, XDG_CONFIG_HOME=str(config))
+    env.pop("SANCHO_URL", None)
+    return env
+
+
+def address_options(s):
+    url = "%s://127.0.0.1:%d" % (s.scheme, s.port)
+    return ["--sancho", url] + (["--no-tls"] if s.scheme == "http" else [])
+
+
+def qx(tools, s, *args, config):
+    return subprocess.run([str(tools[1]), *address_options(s), *args],
+                          capture_output=True, text=True, timeout=30,
+                          env=environment(config))
+
+
+def json_lines(text):
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def certificate_sha256(s):
+    pem = ssl.get_server_certificate(("127.0.0.1", s.port))
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def a_port_nothing_listens_on():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
+    version = srv.req("GET", "/api/status")[1]["version"]
+    r = qx(tools, srv, "status", config=tmp_path)
+    assert (r.returncode, r.stdout) == (0, "version %s\n" % version), r.stderr
+    r = qx(tools, srv, "--json", "status", config=tmp_path)
+    assert json_lines(r.stdout) == [{"event": "status", "version": version}]
+    env = dict(environment(tmp_path),
+               SANCHO_URL="http://127.0.0.1:%d" % srv.port)
+    r = subprocess.run([str(tools[1]), "--no-tls", "status"], env=env,
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and version in r.stdout, r.stderr
+
+
+@pytest.mark.parametrize("args", [
+    [],
+    ["status"],
+    ["--sancho", "http://127.0.0.1:1", "status"],
+    ["--sancho", "https://127.0.0.1:1", "--no-tls", "status"],
+    ["--sancho", "ftp://127.0.0.1:1", "status"],
+    ["--sancho", "https://127.0.0.1:1", "--fingerprint", "00", "status"],
+    ["--sancho", "https://127.0.0.1:1", "--take-over", "watch"],
+    ["--sancho", "https://127.0.0.1:1", "stop", "three"],
+    ["--sancho", "https://127.0.0.1:1", "stop", "3", "--queued"],
+    ["--sancho", "https://127.0.0.1:1", "frobnicate"],
+], ids=["none", "no-address", "plain-unasked", "no-tls-on-https", "ftp",
+        "short-fingerprint", "take-over-a-viewer", "bad-id", "id-and-queued",
+        "unknown"])
+def test_command_line_mistakes(tools, tmp_path, args):
+    r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
+                       timeout=30, env=environment(tmp_path))
+    assert r.returncode == EXIT_BAD_COMMAND_LINE, r.stderr
+    assert "usage: qx" in r.stderr
+
+
+def test_nothing_listening_is_unreachable(tools, tmp_path):
+    r = subprocess.run([str(tools[1]), "--sancho",
+                        "http://127.0.0.1:%d" % a_port_nothing_listens_on(),
+                        "--no-tls", "status"],
+                       capture_output=True, text=True, timeout=30,
+                       env=environment(tmp_path))
+    assert r.returncode == EXIT_UNREACHABLE, r.stderr
+
+
+def lines_as_they_come(stream):
+    lines = queue.Queue()
+
+    def read():
+        for line in stream:
+            lines.put(line)
+    threading.Thread(target=read, daemon=True).start()
+    return lines
+
+
+def events_until(lines, ok, secs=20):
+    seen = []
+    t_end = time.time() + secs
+    while time.time() < t_end:
+        try:
+            event = json.loads(lines.get(timeout=max(0.01, t_end - time.time())))
+        except queue.Empty:
+            break
+        seen.append(event)
+        if ok(event):
+            return seen
+    raise AssertionError("not seen in %r" % seen)
+
+
+def test_watch_shows_the_queue_session_and_lines_until_interrupted(
+        tools, srv, tmp_path):
+    watch = subprocess.Popen(
+        [str(tools[1]), *address_options(srv), "--json", "watch"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env=environment(tmp_path))
+    try:
+        lines = lines_as_they_come(watch.stdout)
+        first = events_until(lines, lambda e: e["event"] == "session")
+        assert {e["event"] for e in first} <= {"queue", "session"}
+        assert first[-1]["data"]["has_controller"] is False
+        srv.claim()
+        tid = srv.add(preview())
+        seen = events_until(lines, lambda e: e["event"] == "queue" and any(
+            t["id"] == tid and t["state"] == "done" for t in e["data"]["tasks"]))
+        ids = [e["id"] for e in seen]
+        assert ids == sorted(ids)
+        assert any(e["event"] == "line" and e["data"]["id"] == tid and
+                   e["data"]["text"].startswith("progress lines ")
+                   for e in seen)
+        watch.send_signal(signal.SIGINT)
+        assert watch.wait(timeout=10) == 0
+    finally:
+        if watch.poll() is None:
+            watch.kill()
+        watch.wait()
+        watch.stdout.close()
+        watch.stderr.close()
+
+
+def test_stop_is_refused_while_a_page_controls_then_takes_over(
+        tools, srv, tmp_path):
+    srv.claim()
+    page = controller_stream_keeping_the_session_alive(srv)
+    try:
+        tid = srv.add(sweep())
+        srv.wait(tid, ("waiting",))
+        r = qx(tools, srv, "stop", config=tmp_path)
+        assert r.returncode == EXIT_SESSION_REFUSED, r.stderr
+        assert "--take-over" in r.stderr
+        assert srv.task(tid)["state"] == "waiting"
+        r = qx(tools, srv, "--json", "--take-over", "stop", config=tmp_path)
+        assert r.returncode == 0, r.stderr
+        [stopped] = json_lines(r.stdout)
+        assert stopped["event"] == "stop" and stopped["id"] == tid
+        assert stopped["was"] in ("stopping", "dropped")
+        assert "control released" in r.stderr
+    finally:
+        page.close()
+    [ended] = srv.wait_for(lambda: [
+        t for t in srv.req("GET", "/api/ledger")[1] if t["id"] == tid])
+    assert (ended["result"], ended["reason"]) == ("stopped", "job ended")
+    assert srv.req("POST", "/api/session", token="")[0] == 200
+
+
+def test_stop_without_a_page(tools, srv, tmp_path):
+    r = qx(tools, srv, "stop", config=tmp_path)
+    assert r.returncode == 0 and "no task running" in r.stderr, r.stderr
+    r = qx(tools, srv, "stop", "99", config=tmp_path)
+    assert r.returncode == EXIT_FAILED and "no task 99" in r.stderr
+    r = qx(tools, srv, "--json", "stop", "--queued", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert json_lines(r.stdout) == [{"event": "dropped", "count": 0}]
+    assert "control released" in r.stderr
+    assert srv.req("POST", "/api/session", token="")[0] == 200
+
+
+def test_tls_trusts_on_first_use_refuses_a_new_certificate_and_pins(
+        tools, tmp_path):
+    config = tmp_path / "config"
+    known = config / "qx" / "known_sanchos"
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    s = fake(tools[0], tmp_path / "a", args=("--tls",))
+    try:
+        first = certificate_sha256(s)
+        r = qx(tools, s, "status", config=config)
+        assert r.returncode == 0 and "trusted on first use" in r.stderr, \
+            r.stderr
+        assert known.read_text() == "127.0.0.1 %s\n" % first
+        r = qx(tools, s, "status", config=config)
+        assert r.returncode == 0 and r.stderr == ""
+    finally:
+        s.close()
+    s = fake(tools[0], tmp_path / "b", args=("--tls",))
+    try:
+        remade = certificate_sha256(s)
+        assert remade != first
+        r = qx(tools, s, "status", config=config)
+        assert r.returncode == EXIT_UNREACHABLE and "changed" in r.stderr
+        with_colons = ":".join(first[i:i + 2] for i in range(0, 64, 2))
+        r = qx(tools, s, "--fingerprint", with_colons.upper(), "status",
+               config=config)
+        assert r.returncode == EXIT_UNREACHABLE and "not the pinned" in r.stderr
+        r = qx(tools, s, "--fingerprint", remade, "status", config=config)
+        assert r.returncode == 0 and "pinned" in r.stderr, r.stderr
+        assert known.read_text() == "127.0.0.1 %s\n" % remade
+        r = qx(tools, s, "status", config=config)
+        assert r.returncode == 0 and r.stderr == ""
+    finally:
+        s.close()

@@ -19,22 +19,32 @@ browser_platform_names=$(
 )
 
 found=
-for f in "$quixote"/engine/*.[ch] "$quixote"/engine/test/*.[ch]; do
+for f in "$quixote"/engine/*.[ch] "$quixote"/engine/test/*.[ch] \
+         "$quixote"/cli/*.[ch] "$quixote"/cli/test/*.[ch]; do
   [ -f "$f" ] || continue
-  for h in $(sed -n -E 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*"([^"]*)".*/\1/p' "$f"); do
+  for h in $(sed -n -E 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"]([^">]*)[">].*/\1/p' "$f"); do
     if echo "$sancho_header_names" | grep -Fxq "${h##*/}" &&
-       [ ! -f "$quixote/engine/${h##*/}" ] && [ ! -f "$root/libft/$h" ] &&
+       [ ! -f "$quixote/engine/${h##*/}" ] && [ ! -f "$quixote/cli/${h##*/}" ] &&
+       [ ! -f "$root/libft/$h" ] &&
        ! ls "$root"/libft/*/"${h##*/}" >/dev/null 2>&1; then
       found="$found
 ${f#"$root"/} includes $h, a Sancho header"
     fi
   done
 done
-for mk in "$quixote"/engine/Makefile "$quixote"/engine/*.mk; do
+for mk in "$quixote"/engine/Makefile "$quixote"/engine/*.mk \
+          "$quixote"/cli/Makefile; do
   [ -f "$mk" ] || continue
   if grep -nE '(^|[^[:alnum:]_])sancho/' "$mk" >/dev/null; then
     found="$found
 $(grep -nE '(^|[^[:alnum:]_])sancho/' "$mk" | sed "s|^|${mk#"$root"/}:|"): builds with Sancho's code"
+  fi
+done
+for f in "$quixote"/cli/*.[ch] "$quixote"/cli/test/*.[ch] "$quixote"/cli/Makefile; do
+  [ -f "$f" ] || continue
+  if grep -nE 'io_scsi|io_host' "$f" >/dev/null; then
+    found="$found
+$(grep -nE 'io_scsi|io_host' "$f" | sed "s|^|${f#"$root"/}:|"): names the SCSI driver"
   fi
 done
 for name in $browser_platform_names; do
@@ -45,15 +55,16 @@ $(echo "$hits" | sed "s|^$root/||"): names the browser platform's $name"
 done
 
 if [ -z "$found" ]; then
-  echo "sancho-only-over-http: the page reaches Sancho only through its HTTP API"
+  echo "sancho-only-over-http: the page and qx reach Sancho only through its HTTP API"
   exit 0
 fi
 
 echo "$found" | sed '/^$/d'
 cat >&2 <<'EOF'
 
-sancho-only-over-http: the page reached into Sancho (above). Quixote's
-wasm and scripts never link or call Sancho code: the page talks to Sancho
+sancho-only-over-http: Quixote reached into Sancho (above). Quixote's
+wasm, scripts and command line (qx) never link or call Sancho code nor
+the SCSI driver: they talk to Sancho
 over the HTTP API it serves on Linux, the Pico and the browser demo, so it
 behaves the same on all three. Call the route instead (api() in the page,
 sancho/posix/README.md lists them); a missing answer is a new route in

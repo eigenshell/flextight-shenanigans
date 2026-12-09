@@ -2,7 +2,7 @@
 MBEDTLS_MK_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 MBEDTLS_BUILD = $(MBEDTLS_MK_DIR)/build/mbedtls
 MBEDTLS_VERSION_PROBE = $(MBEDTLS_BUILD)/version_probe
-MBEDTLS_NEEDS_3_6 = sancho needs mbedTLS 3.6: install it, or make \
+MBEDTLS_NEEDS_3_6 = the build needs mbedTLS 3.6: install it, or make \
 	MBEDTLS_36_DIR=<a 3.6 source tree, e.g. $$PICO_SDK_PATH/lib/mbedtls>
 
 ifdef MBEDTLS_36_DIR

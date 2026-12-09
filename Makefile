@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-DIRECTORIES_ON_LIBFT = sancho sancho/posix quixote/engine
+DIRECTORIES_ON_LIBFT = sancho sancho/posix quixote/engine quixote/cli
 
 all: libft $(DIRECTORIES_ON_LIBFT)
 
@@ -10,6 +10,7 @@ $(DIRECTORIES_ON_LIBFT): libft
 	$(MAKE) -C $@ LIBFT_BUILT=1
 
 sancho/posix: sancho
+quixote/cli: sancho/posix
 
 test: all
 	quixote/lint-timers.sh
@@ -19,6 +20,7 @@ test: all
 	$(MAKE) -C sancho/posix test LIBFT_BUILT=1
 	$(MAKE) -C sancho/pico/test
 	$(MAKE) -C quixote/engine test LIBFT_BUILT=1
+	$(MAKE) -C quixote/cli test LIBFT_BUILT=1
 
 lint:
 	$(MAKE) -C quixote/lint
@@ -32,5 +34,6 @@ clean:
 	$(MAKE) -C sancho/posix clean
 	$(MAKE) -C sancho/browser clean
 	$(MAKE) -C quixote/engine clean
+	$(MAKE) -C quixote/cli clean
 
 .PHONY: all test lint check-comments clean libft $(DIRECTORIES_ON_LIBFT)

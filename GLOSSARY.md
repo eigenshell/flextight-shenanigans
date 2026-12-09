@@ -49,6 +49,10 @@ _Avoid_: fake scanner, mock, ftio_fake
 The browser page and its wasm engine, where a user sets up, reviews, and prints scans.
 _Avoid_: UI, frontend
 
+**Quixote CLI**:
+Quixote driven from a command line instead of the page.
+_Avoid_: ft, client
+
 **libft**:
 The shared C library that holds the image, print, and job logic used by Sancho and Quixote.
 _Avoid_: core, common library

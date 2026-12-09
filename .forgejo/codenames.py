@@ -18,6 +18,9 @@ STORED_OR_WIRE_FORMAT_KEPT = {
     ("sancho/posix/platform.c", '"sancho.tls"'),
     ("quixote/engine/qx_scan.c", '"sancho"'),
     ("quixote/engine/qx_scan_record.c", '"sancho"'),
+    ("quixote/cli/qx.c", '"--sancho"'),
+    ("quixote/cli/qx.c", '"SANCHO_URL"'),
+    ("quixote/cli/qx_cli_trust.c", '"qx/known_sanchos"'),
 }
 
 
