@@ -88,7 +88,7 @@ typedef struct qx_focus_calibration_verdict {
 
 typedef struct qx_focus_window_question {
   const ft_job* plan;
-  int32_t group;
+  int32_t scan;
   const ft_crop_request* request;
   int64_t step;
   int32_t bucket;
@@ -115,7 +115,7 @@ typedef struct qx_focus_probe_start {
   int64_t crop_offsets_steps[2];
 } qx_focus_probe_start;
 
-typedef struct qx_focus_group_verdict {
+typedef struct qx_focus_scan_verdict {
   double scale;
   int64_t step;
   int32_t bucket;
@@ -123,7 +123,7 @@ typedef struct qx_focus_group_verdict {
   qx_focus_probe_start probe;
   bool is_probe;
   bool is_skipped;
-} qx_focus_group_verdict;
+} qx_focus_scan_verdict;
 
 typedef struct qx_focus_peak_result {
   int32_t bucket;
@@ -191,12 +191,12 @@ qx_focus_probe_start qx_focus_plan_probe(
   const qx_focus* focus, const qx_focus_window_question* question,
   const qx_focus_window_verdict* verdict);
 
-qx_focus_group_verdict qx_focus_judge_group(const qx_focus* focus,
-                                            const ft_lens* lens,
-                                            const qx_strip_view* strip,
-                                            const ft_job* plan, int32_t group,
-                                            const ft_crop_request* request,
-                                            int64_t window_ppi);
+qx_focus_scan_verdict qx_focus_judge_scan(const qx_focus* focus,
+                                          const ft_lens* lens,
+                                          const qx_strip_view* strip,
+                                          const ft_job* plan, int32_t scan,
+                                          const ft_crop_request* request,
+                                          int64_t window_ppi);
 
 int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length);
 

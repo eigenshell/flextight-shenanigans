@@ -274,7 +274,7 @@ const ops = {
   proxyLoad: dng => withPut([dng], (...a) => (ok(X.ftw_proxy_load(w, ...a)), null)),
   tasks: (strip) =>
     withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text()))),
-  shareKeys: (frames, sharePx) => withInts(frames, (p, n) => (ok(X.ftw_share_keys(w, p, n, sharePx)), text())),
+  scanKeys: (frames, targetPx) => withInts(frames, (p, n) => (ok(X.ftw_scan_keys(w, p, n, targetPx)), text())),
   probeAdd: (offset, raw, cal, meta, faul) =>
     withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_probe_add(w, offset, ...a)), JSON.parse(text()))),
   focusmapUse: (holder) =>

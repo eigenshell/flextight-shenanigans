@@ -29,7 +29,7 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
 
 int ftw_job_load(ftw* w, const char* base_job_text, size_t text_bytes);
 int ftw_plan_load(ftw* w, const char* planned_job_text, size_t text_bytes);
-int ftw_plan(ftw* w, const double* share_pixels_by_frame,
+int ftw_plan(ftw* w, const double* target_pixels_by_frame,
              const int* has_probe_by_frame_or_null, int frame_count);
 int ftw_job_text(ftw* w);
 int ftw_job_json(ftw* w, const char* preview_txt_or_null,
@@ -134,7 +134,7 @@ int ftw_tasks(ftw* w, const char* strip);
 
 int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
                        int frame_number);
-int ftw_share_keys(ftw* w, const int* frames, int n, double px);
+int ftw_scan_keys(ftw* w, const int* frames, int n, double px);
 int ftw_probe_reset(ftw* w);
 int ftw_probe_add(ftw* w, double offset, const unsigned short* raw,
                   size_t raw_bytes, const unsigned short* cal, size_t cal_bytes,

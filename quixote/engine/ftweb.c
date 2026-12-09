@@ -1605,7 +1605,7 @@ int ftw_stream_windows(ftw* w, const char* text, size_t n) {
 #define UM_PER_MM 1000.0
 #define FNV1A32_OFFSET_BASIS 2166136261u
 #define FNV1A32_PRIME 16777619u
-#define WINDOW_SHARE_KEYS_BYTES_WITH_NUL 8192
+#define SCAN_KEYS_BYTES_WITH_NUL 8192
 
 static int status_or_fail(ftw* w, int32_t status, const ft_err* error) {
   return status >= 0 ? (int)status : fail_e(w, error);
@@ -1619,11 +1619,11 @@ static int32_t mm_to_queue_um(double mm) {
   return (int32_t)lround(mm * UM_PER_MM);
 }
 
-static int share_keys_text(const ft_job* j, int scan_or_0, const int* frames,
-                           int n, double share_px, char* text,
-                           size_t capacity) {
+static int scan_keys_text(const ft_job* j, int scan_or_0, const int* frames,
+                          int n, double target_px, char* text,
+                          size_t capacity) {
   int32_t length =
-    ft_format_scan_metadata(text, capacity, j, scan_or_0, frames, n, share_px);
+    ft_format_scan_metadata(text, capacity, j, scan_or_0, frames, n, target_px);
   return (size_t)length < capacity ? (int)length : -1;
 }
 
@@ -1631,11 +1631,11 @@ typedef enum focus_source { SOURCE_OFFSET, SOURCE_PROBE } focus_source;
 
 static const char* SOURCES[] = {"offset", "probe"};
 
-static const ft_job_frame* find_group_hdr_frame_or_null(const ft_job* j,
-                                                        int g) {
+static const ft_job_frame* find_scan_hdr_frame_or_null(const ft_job* j,
+                                                       int scan) {
   for(int i = 0; i < (int)j->frame_count; i++) {
     const ft_job_frame* f = &j->frames[i];
-    if(f->is_included && f->scan_or_0 == g && f->wants_hdr) return f;
+    if(f->is_included && f->scan_or_0 == scan && f->wants_hdr) return f;
   }
   return NULL;
 }
@@ -1653,22 +1653,22 @@ static int out_optics_at(ftw* w, double scale, int64_t offset_steps) {
               (long long)lens);
 }
 
-static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
-                          const char* strip, int first) {
-  static char keys[WINDOW_SHARE_KEYS_BYTES_WITH_NUL];
+static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
+                         const char* strip, int first) {
+  static char keys[SCAN_KEYS_BYTES_WITH_NUL];
   ft_crop_request q;
   int32_t window[4];
-  double share = j->target_long_side_pixels_or_0;
+  double target_px = j->target_long_side_pixels_or_0;
   char name[64], numbers[96];
   size_t length;
   uint32_t hash = FNV1A32_OFFSET_BASIS;
   long ppi;
-  int i, n = 0, rc, has_share = 0;
+  int i, n = 0, rc, has_target_px = 0;
   const ft_job_frame* hdr_frame;
   qx_frame_exposure exposure = {QX_HDR_NOT_NEEDED, FT_EXPOSURE_STOCK_X100};
 
-  if(ft_make_scan_request(j, h, g, &q) != 0)
-    return fail(w, "tasks: a group without a frame");
+  if(ft_make_scan_request(j, h, scan, &q) != 0)
+    return fail(w, "tasks: a scan without a frame");
   if(has_a_bin(&q) == false) {
     snprintf(w->err, sizeof w->err, "tasks: no bin for %g ppi", q.ppi);
     return -1;
@@ -1679,7 +1679,7 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   window[2] = mm_to_queue_um(q.w_mm);
   window[3] = mm_to_queue_um(q.h_mm);
   qx_strip_view strip_view = strip_view_of(w);
-  hdr_frame = find_group_hdr_frame_or_null(j, g);
+  hdr_frame = find_scan_hdr_frame_or_null(j, scan);
   if(hdr_frame != NULL)
     exposure = qx_advise_frame_in_its_window(&strip_view, &w->measured_dmax,
                                              &w->lens, hdr_frame, &q);
@@ -1696,9 +1696,10 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   length = (size_t)snprintf(name, sizeof name, "w");
   for(i = 0; i < (int)j->frame_count; i++) {
     const ft_job_frame* f = &j->frames[i];
-    if(!f->is_included || f->scan_or_0 != g) continue;
-    if(has_share == 0) share = ft_get_frame_target_long_side_pixels(j, f);
-    has_share = 1;
+    if(!f->is_included || f->scan_or_0 != scan) continue;
+    if(has_target_px == 0)
+      target_px = ft_get_frame_target_long_side_pixels(j, f);
+    has_target_px = 1;
     if(length + 8 >= sizeof name)
       return fail(w, "tasks: too many frames in a window");
     length += (size_t)snprintf(name + length, sizeof name - length, "%s%02u",
@@ -1707,12 +1708,12 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   if(length + 11 >= sizeof name)
     return fail(w, "tasks: too many frames in a window");
   snprintf(name + length, sizeof name - length, "_h%08lx", (unsigned long)hash);
-  if(share_keys_text(j, g, NULL, 0, share, keys, sizeof keys) < 0) {
-    return fail(w, "tasks: the share keys are too long");
+  if(scan_keys_text(j, scan, NULL, 0, target_px, keys, sizeof keys) < 0) {
+    return fail(w, "tasks: the scan keys are too long");
   }
 
-  qx_focus_group_verdict judged =
-    qx_focus_judge_group(&w->focus, &w->lens, &strip_view, j, g, &q, ppi);
+  qx_focus_scan_verdict judged =
+    qx_focus_judge_scan(&w->focus, &w->lens, &strip_view, j, scan, &q, ppi);
   const qx_focus_window_verdict* focus = &judged.window;
   const qx_focus_probe_start* probe = &judged.probe;
 
@@ -1748,7 +1749,7 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   rc = rc ? rc : outf(w, "\"frames\":[");
   for(i = 0, n = 0; i < (int)j->frame_count && rc == 0; i++) {
     const ft_job_frame* f = &j->frames[i];
-    if(!f->is_included || f->scan_or_0 != g) continue;
+    if(!f->is_included || f->scan_or_0 != scan) continue;
     rc = outf(w, "%s%u", n ? "," : "", (unsigned)f->number);
     n++;
   }
@@ -1787,7 +1788,7 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
 int ftw_tasks(ftw* w, const char* strip) {
   const ft_job* j = qx_frames_plan_or_null(&w->frames);
   const ft_holder* h;
-  int g, groups = 0, count = 0, rc, i;
+  int scan, scans = 0, count = 0, rc, i;
   if(j == NULL) return fail(w, "tasks: no plan");
   if(!qx_focus_has_holder(&w->focus)) {
     return fail(w, "tasks: no holder picked (the focus map needs it)");
@@ -1795,15 +1796,15 @@ int ftw_tasks(ftw* w, const char* strip) {
   h = ft_find_holder(j->holder_type);
   if(h == NULL) return fail(w, "tasks: unknown holder");
   for(i = 0; i < (int)j->frame_count; i++) {
-    if(j->frames[i].is_included && j->frames[i].scan_or_0 > groups) {
-      groups = j->frames[i].scan_or_0;
+    if(j->frames[i].is_included && j->frames[i].scan_or_0 > scans) {
+      scans = j->frames[i].scan_or_0;
     }
   }
   qx_out_clear(&w->out);
   rc = outf(w, "[");
-  for(g = 1; g <= groups && rc == 0; g++) {
-    if(ft_get_scan_todo(j, g) == 0) continue;
-    rc = out_group_task(w, j, h, g, strip, count == 0);
+  for(scan = 1; scan <= scans && rc == 0; scan++) {
+    if(ft_get_scan_todo(j, scan) == 0) continue;
+    rc = out_scan_task(w, j, h, scan, strip, count == 0);
     count++;
   }
   rc = rc ? rc : outf(w, "]");
@@ -1831,9 +1832,9 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
      has_a_bin(&q) == false)
     return outf(w, "{\"seconds\":null,\"hdr\":null}") ? -1 : 0;
   qx_strip_view strip_view = strip_view_of(w);
-  qx_focus_group_verdict judged =
-    qx_focus_judge_group(&w->focus, &w->lens, &strip_view, j, f->scan_or_0, &q,
-                         qx_get_window_ppi(&q));
+  qx_focus_scan_verdict judged =
+    qx_focus_judge_scan(&w->focus, &w->lens, &strip_view, j, f->scan_or_0, &q,
+                        qx_get_window_ppi(&q));
   qx_frame_estimate estimate =
     qx_estimate_frame(&strip_view, &w->measured_dmax, &w->lens, f, &q,
                       judged.is_probe ? (uint32_t)judged.probe.crop_count : 0);
@@ -1852,13 +1853,13 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
   return rc ? -1 : 0;
 }
 
-int ftw_share_keys(ftw* w, const int* frames, int n, double px) {
-  static char keys[WINDOW_SHARE_KEYS_BYTES_WITH_NUL];
+int ftw_scan_keys(ftw* w, const int* frames, int n, double px) {
+  static char keys[SCAN_KEYS_BYTES_WITH_NUL];
   const ft_job* j = qx_frames_plan_else_base_or_null(&w->frames);
   int length;
   if(j == NULL) return fail(w, "no strip.job");
   if(n < 1 || !(px > 0)) return fail(w, "keys: frames and a px");
-  length = share_keys_text(j, 0, frames, n, px, keys, sizeof keys);
+  length = scan_keys_text(j, 0, frames, n, px, keys, sizeof keys);
   if(length < 0) return fail(w, "keys: too long");
   qx_out_clear(&w->out);
   return outf(w, "%s", keys);
@@ -2369,7 +2370,7 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
     rc = status_or_fail(
       w,
       qx_frames_plan(
-        &w->frames, &w->lens, sizes.share_long_side_px_or_0_unplanned,
+        &w->frames, &w->lens, sizes.target_long_side_px_or_0_unplanned,
         sizes.count ? (const int*)sizes.focus_probe_before_window : NULL,
         sizes.count ? sizes.speed_over_dmax : NULL,
         sizes.count ? sizes.wants_hdr : NULL, (int32_t)sizes.count, &error),

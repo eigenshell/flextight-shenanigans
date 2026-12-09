@@ -74,9 +74,9 @@ int main(int argc, char** argv) {
     fprintf(f,
             "preset=crop\nppi=%d\npx=%d\nx=%ld\nlines=%d\ny=%ld\n"
             "bin=1\nkept=%d\nfilm=negative\nholder=24x217\n"
-            "share=%d\nhf_half_res=0\n"
+            "target_px=%d\nevery_frame_at_strip_ppi=0\n"
             "film_base=%.4f %.4f %.4f\n"
-            "share_frame=1 full 101.000 36.000 4.100 24.000\n",
+            "scan_frame=1 full 101.000 36.000 4.100 24.000\n",
             (int)w.ppi, s.px, s.first_output_pixel, s.lines, s.first_line,
             s.lines, get_target_long_side_pixels_scaled_with_ppi(w.ppi),
             -log10(s.base_transmittance[0]), -log10(s.base_transmittance[1]),

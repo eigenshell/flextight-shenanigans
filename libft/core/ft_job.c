@@ -31,7 +31,7 @@ typedef enum strip_key {
   STRIP_FOCUS,
   STRIP_FOCUS_OFFSET,
   STRIP_FILM_BASE,
-  STRIP_SHARE,
+  STRIP_TARGET_PIXELS,
   STRIP_EVERY_FRAME_AT_STRIP_PPI,
   STRIP_NEXT_FRAME
 } strip_key;
@@ -40,7 +40,7 @@ static const char* const STRIP_KEYS[] = {"holder",
                                          "focus",
                                          "focus_offset",
                                          "film_base",
-                                         "share",
+                                         FT_TARGET_PIXELS_KEY,
                                          FT_EVERY_FRAME_AT_STRIP_PPI_KEY,
                                          "next_frame"};
 
@@ -56,16 +56,39 @@ typedef enum frame_key {
   FRAME_FOCUS_OFFSET,
   FRAME_DONE,
   FRAME_BIN,
-  FRAME_GROUP,
-  FRAME_SHARE_PIXELS,
+  FRAME_SCAN,
+  FRAME_TARGET_PIXELS,
   FRAME_FOCUS_PROBE,
   FRAME_FASTEST,
   FRAME_HDR
 } frame_key;
-static const char* const FRAME_KEYS[] = {
-  "type",       "include",     "ppi",          "window", "tilt", "sprockets",
-  "straighten", "confidence",  "focus_offset", "done",   "bin",  "group",
-  "share_px",   "focus_probe", "fastest",      "hdr"};
+static const char* const FRAME_KEYS[] = {"type",
+                                         "include",
+                                         "ppi",
+                                         "window",
+                                         "tilt",
+                                         "sprockets",
+                                         "straighten",
+                                         "confidence",
+                                         "focus_offset",
+                                         "done",
+                                         "bin",
+                                         "scan",
+                                         FT_TARGET_PIXELS_KEY,
+                                         "focus_probe",
+                                         "fastest",
+                                         "hdr"};
+
+typedef struct key_of_older_files {
+  const char* word;
+  int32_t key_index;
+} key_of_older_files;
+static const key_of_older_files STRIP_KEYS_OF_OLDER_FILES[] = {
+  {FT_TARGET_PIXELS_KEY_OF_OLDER_FILES, STRIP_TARGET_PIXELS},
+  {FT_EVERY_FRAME_AT_STRIP_PPI_KEY_OF_OLDER_FILES,
+   STRIP_EVERY_FRAME_AT_STRIP_PPI}};
+static const key_of_older_files FRAME_KEYS_OF_OLDER_FILES[] = {
+  {"group", FRAME_SCAN}, {"share_px", FRAME_TARGET_PIXELS}};
 
 static const char* yes_or_no(bool value) { return value ? "yes" : "no"; }
 
@@ -127,13 +150,14 @@ static void append_frame(ft_text_buffer* out, const ft_job* job,
     frame->measured_focus_offset_steps, yes_or_no(frame->was_scanned));
   if(job->target_long_side_pixels_or_0 > 0) {
     ft_append_format(
-      out, "group = %d   # window: frames of one group scan together\n",
+      out, "scan = %d   # frames with one scan number are scanned together\n",
       (int)frame->scan_or_0);
   }
   if(frame->target_long_side_pixels_or_0 > 0) {
-    ft_append_format(
-      out, "share_px = %g   # this frame's target, px on its long side\n",
-      frame->target_long_side_pixels_or_0);
+    ft_append_format(out,
+                     FT_TARGET_PIXELS_KEY
+                     " = %g   # this frame's target, px on its long side\n",
+                     frame->target_long_side_pixels_or_0);
   }
   if(frame->has_focus_probe_before_window) {
     ft_append_format(out,
@@ -179,7 +203,8 @@ size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity) {
   }
   if(job->target_long_side_pixels_or_0 > 0) {
     ft_append_format(out,
-                     "share = %g   # scan to share: px on each frame's long "
+                     FT_TARGET_PIXELS_KEY
+                     " = %g   # target: px on each frame's long "
                      "side\n" FT_EVERY_FRAME_AT_STRIP_PPI_KEY " = %s\n",
                      job->target_long_side_pixels_or_0,
                      yes_or_no(job->every_frame_at_strip_ppi));
@@ -244,6 +269,20 @@ static int32_t find_key(const char* const* keys, size_t key_count,
   return NOT_A_KEY;
 }
 
+static int32_t find_key_or_its_older_word(const char* const* keys,
+                                          size_t key_count,
+                                          const key_of_older_files* older_keys,
+                                          size_t older_key_count,
+                                          const char* key) {
+  int32_t key_index = find_key(keys, key_count, key);
+  for(size_t index = 0; index < older_key_count && key_index == NOT_A_KEY;
+      index++) {
+    if(strcmp(older_keys[index].word, key) == 0)
+      key_index = older_keys[index].key_index;
+  }
+  return key_index;
+}
+
 static bool is_target_long_side_in_range(double target_long_side_pixels) {
   return target_long_side_pixels >= MIN_TARGET_LONG_SIDE_PIXELS &&
          target_long_side_pixels <= MAX_TARGET_LONG_SIDE_PIXELS;
@@ -282,7 +321,7 @@ static bool parse_strip_value(ft_job* job, strip_key key, const char* value) {
       job->has_film_base = is_valid;
       return is_valid;
     }
-    case STRIP_SHARE:
+    case STRIP_TARGET_PIXELS:
       return ft_parse_number(value, &job->target_long_side_pixels_or_0) &&
              is_target_long_side_in_range(job->target_long_side_pixels_or_0);
     case STRIP_EVERY_FRAME_AT_STRIP_PPI:
@@ -348,10 +387,10 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
       return parse_yes_no(value, &frame->was_scanned);
     case FRAME_BIN:
       return parse_integer_in(value, 0, MAX_BIN, &frame->bin_or_0_fastest);
-    case FRAME_GROUP:
+    case FRAME_SCAN:
       return parse_integer_in(value, 0, FT_MAX_FRAMES_PER_STRIP,
                               &frame->scan_or_0);
-    case FRAME_SHARE_PIXELS:
+    case FRAME_TARGET_PIXELS:
       return ft_parse_number(value, &frame->target_long_side_pixels_or_0) &&
              is_target_long_side_in_range(frame->target_long_side_pixels_or_0);
     case FRAME_FOCUS_PROBE:
@@ -502,9 +541,13 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
 
     int32_t key_index;
     if(is_in_strip) {
-      key_index = find_key(STRIP_KEYS, WORD_COUNT(STRIP_KEYS), key);
+      key_index = find_key_or_its_older_word(
+        STRIP_KEYS, WORD_COUNT(STRIP_KEYS), STRIP_KEYS_OF_OLDER_FILES,
+        WORD_COUNT(STRIP_KEYS_OF_OLDER_FILES), key);
     } else if(current_frame != NULL) {
-      key_index = find_key(FRAME_KEYS, WORD_COUNT(FRAME_KEYS), key);
+      key_index = find_key_or_its_older_word(
+        FRAME_KEYS, WORD_COUNT(FRAME_KEYS), FRAME_KEYS_OF_OLDER_FILES,
+        WORD_COUNT(FRAME_KEYS_OF_OLDER_FILES), key);
     } else {
       return ft_fail(error, "line %u: %s outside a section",
                      (unsigned)line_number, key);
@@ -557,13 +600,17 @@ static int32_t check_no_scans(const ft_job* job, ft_err* error) {
   for(uint32_t index = 0; index < job->frame_count; index++) {
     if(job->frames[index].scan_or_0 != 0) {
       describe_frame(where, sizeof where, &job->frames[index]);
-      return ft_fail(error, "%s: group without share in [strip]", where);
+      return ft_fail(
+        error, "%s: scan without " FT_TARGET_PIXELS_KEY " in [strip]", where);
     }
   }
   for(uint32_t index = 0; index < job->frame_count; index++) {
     if(job->frames[index].target_long_side_pixels_or_0 > 0) {
       describe_frame(where, sizeof where, &job->frames[index]);
-      return ft_fail(error, "%s: share_px without share in [strip]", where);
+      return ft_fail(error,
+                     "%s: frame " FT_TARGET_PIXELS_KEY
+                     " without " FT_TARGET_PIXELS_KEY " in [strip]",
+                     where);
     }
   }
   return 0;
@@ -580,21 +627,20 @@ static int32_t check_scans(const ft_job* job, ft_err* error) {
     char where[WHERE_BYTES];
     describe_frame(where, sizeof where, frame);
     if(frame->scan_or_0 < 1) {
-      return ft_fail(error, "%s: share job frame without a group", where);
+      return ft_fail(error, "%s: frame without a scan number", where);
     }
     if(previous_included == NULL) {
       previous_included = frame;
       continue;
     }
     if(frame->along_start_mm < previous_included->along_start_mm) {
-      return ft_fail(error, "%s: share job frames must follow the strip",
-                     where);
+      return ft_fail(error, "%s: scanned frames must follow the strip", where);
     }
     if(frame->scan_or_0 != previous_included->scan_or_0) {
       for(const ft_job_frame* earlier = job->frames;
           earlier < previous_included; earlier++) {
         if(earlier->is_included && earlier->scan_or_0 == frame->scan_or_0) {
-          return ft_fail(error, "%s: group %d is split by group %d", where,
+          return ft_fail(error, "%s: scan %d is split by scan %d", where,
                          (int)frame->scan_or_0,
                          (int)previous_included->scan_or_0);
         }
@@ -604,26 +650,27 @@ static int32_t check_scans(const ft_job* job, ft_err* error) {
     }
     if(frame->output_ppi != previous_included->output_ppi ||
        frame->bin_or_0_fastest != previous_included->bin_or_0_fastest) {
-      return ft_fail(error, "%s: frames of group %d differ in ppi or bin",
-                     where, (int)frame->scan_or_0);
+      return ft_fail(error, "%s: frames of scan %d differ in ppi or bin", where,
+                     (int)frame->scan_or_0);
     }
     if(ft_get_frame_target_long_side_pixels(job, frame) !=
        ft_get_frame_target_long_side_pixels(job, previous_included)) {
-      return ft_fail(error, "%s: frames of group %d differ in share_px", where,
-                     (int)frame->scan_or_0);
+      return ft_fail(error,
+                     "%s: frames of scan %d differ in " FT_TARGET_PIXELS_KEY,
+                     where, (int)frame->scan_or_0);
     }
     if(frame->has_focus_probe_before_window !=
        previous_included->has_focus_probe_before_window) {
-      return ft_fail(error, "%s: frames of group %d differ in focus_probe",
+      return ft_fail(error, "%s: frames of scan %d differ in focus_probe",
                      where, (int)frame->scan_or_0);
     }
     if(frame->prefers_speed_over_dmax !=
        previous_included->prefers_speed_over_dmax) {
-      return ft_fail(error, "%s: frames of group %d differ in fastest", where,
+      return ft_fail(error, "%s: frames of scan %d differ in fastest", where,
                      (int)frame->scan_or_0);
     }
     if(frame->wants_hdr != previous_included->wants_hdr) {
-      return ft_fail(error, "%s: frames of group %d differ in hdr", where,
+      return ft_fail(error, "%s: frames of scan %d differ in hdr", where,
                      (int)frame->scan_or_0);
     }
     previous_included = frame;

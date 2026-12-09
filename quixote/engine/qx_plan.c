@@ -161,14 +161,14 @@ int qx_plan_sizes_read(const char* text, size_t length,
   qx_json* spec = parse(text, length, error);
   if(spec == NULL) return -1;
   size_t count = job_frame_count;
-  sizes->share_long_side_px_or_0_unplanned = malloc(
-    (count ? count : 1) * sizeof *sizes->share_long_side_px_or_0_unplanned);
+  sizes->target_long_side_px_or_0_unplanned = malloc(
+    (count ? count : 1) * sizeof *sizes->target_long_side_px_or_0_unplanned);
   sizes->focus_probe_before_window =
     malloc((count ? count : 1) * sizeof *sizes->focus_probe_before_window);
   sizes->speed_over_dmax =
     malloc((count ? count : 1) * sizeof *sizes->speed_over_dmax);
   sizes->wants_hdr = malloc((count ? count : 1) * sizeof *sizes->wants_hdr);
-  if(sizes->share_long_side_px_or_0_unplanned == NULL ||
+  if(sizes->target_long_side_px_or_0_unplanned == NULL ||
      sizes->focus_probe_before_window == NULL ||
      sizes->speed_over_dmax == NULL ||
      sizes->wants_hdr == NULL) {
@@ -203,7 +203,7 @@ int qx_plan_sizes_read(const char* text, size_t length,
       member_named_by_number(qx_json_get(spec, "focus_probe"), n);
     if(probe == NULL || probe->type == QX_JSON_NULL)
       probe = qx_json_get(spec, "focus_probe_on");
-    sizes->share_long_side_px_or_0_unplanned[sizes->count] = px;
+    sizes->target_long_side_px_or_0_unplanned[sizes->count] = px;
     sizes->focus_probe_before_window[sizes->count] =
       qx_plan_js_to_int32(number_as_passed_to_wasm(probe));
     sizes->speed_over_dmax[sizes->count] =
@@ -219,7 +219,7 @@ int qx_plan_sizes_read(const char* text, size_t length,
 }
 
 void qx_plan_sizes_free(qx_plan_sizes* sizes) {
-  free(sizes->share_long_side_px_or_0_unplanned);
+  free(sizes->target_long_side_px_or_0_unplanned);
   free(sizes->focus_probe_before_window);
   free(sizes->speed_over_dmax);
   free(sizes->wants_hdr);

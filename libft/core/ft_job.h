@@ -48,7 +48,10 @@ typedef struct ft_job {
 } ft_job;
 
 #define FT_JOB_FIELD_OUT_OF_RANGE ((size_t)-1)
-#define FT_EVERY_FRAME_AT_STRIP_PPI_KEY "hf_half_res"
+#define FT_TARGET_PIXELS_KEY "target_px"
+#define FT_TARGET_PIXELS_KEY_OF_OLDER_FILES "share"
+#define FT_EVERY_FRAME_AT_STRIP_PPI_KEY "every_frame_at_strip_ppi"
+#define FT_EVERY_FRAME_AT_STRIP_PPI_KEY_OF_OLDER_FILES "hf_half_res"
 
 size_t ft_format_job(const ft_job* job, char* text, size_t text_capacity);
 

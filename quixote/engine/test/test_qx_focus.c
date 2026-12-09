@@ -184,7 +184,7 @@ typedef struct window_case {
 #define FRAME_ACROSS_WIDTH_MM 24.0
 #define WINDOW_WIDTH_MM 30.0
 
-static window_case make_window_case(int32_t group) {
+static window_case make_window_case(int32_t scan) {
   window_case c;
   memset(&c, 0, sizeof c);
   c.plan = calloc(1, sizeof *c.plan);
@@ -200,7 +200,7 @@ static window_case make_window_case(int32_t group) {
   c.request.w_mm = WINDOW_WIDTH_MM;
   c.request.bin_or_0_fastest = PROBE_BIN;
   c.question.plan = c.plan;
-  c.question.group = group;
+  c.question.scan = scan;
   c.question.step = crop_spacing_steps();
   c.question.bucket = ft_get_focusmap_bucket(PROBE_PPI, PROBE_BIN);
   c.question.scale = PROBE_PPI * PROBE_BIN;

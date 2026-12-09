@@ -23,6 +23,8 @@
 #define MAX_FILM_BASE_DENSITY 4.5
 #define KEY_BYTES 32
 #define VALUE_BYTES 160
+#define SCAN_FRAME_KEY "scan_frame"
+#define SCAN_FRAME_KEY_OF_OLDER_FILES "share_frame"
 
 static bool parse_type(const char* word, ft_frame_type* type) {
   for(size_t index = 0; index < FT_FRAME_TYPE_COUNT; index++) {
@@ -108,7 +110,7 @@ enum required_key_bit {
   SEEN_X = 4,
   SEEN_Y = 8,
   SEEN_BIN = 16,
-  SEEN_SHARE = 32,
+  SEEN_TARGET_PIXELS = 32,
   SEEN_ALL = 63
 };
 
@@ -129,17 +131,22 @@ static int32_t parse_next_scan_frame(ft_scan_metadata* metadata,
     isfinite(frame->along_start_mm) &&
     isfinite(frame->across_start_mm);
   if(is_valid == false) {
-    return ft_fail(error, "share meta: bad share_frame=%s", value);
+    return ft_fail(error, "scan meta: bad " SCAN_FRAME_KEY "=%s", value);
   }
   frame->job_frame_number = (uint32_t)index;
   for(uint32_t other = 0; other < metadata->frame_count; other++) {
     if(metadata->preview_frames[other].job_frame_number ==
        frame->job_frame_number) {
-      return ft_fail(error, "share meta: frame %d listed twice", index);
+      return ft_fail(error, "scan meta: frame %d listed twice", index);
     }
   }
   metadata->frame_count++;
   return 0;
+}
+
+static bool is_key_or_its_older_word(const char* key, const char* word,
+                                     const char* older_word) {
+  return strcmp(key, word) == 0 || strcmp(key, older_word) == 0;
 }
 
 int32_t ft_parse_scan_metadata(const char* text, size_t text_length,
@@ -188,13 +195,16 @@ int32_t ft_parse_scan_metadata(const char* text, size_t text_length,
       is_valid = does_bin_divide_12;
       metadata->bin = (int32_t)number;
       seen |= SEEN_BIN;
-    } else if(strcmp(key, "share") == 0) {
+    } else if(is_key_or_its_older_word(key, FT_TARGET_PIXELS_KEY,
+                                       FT_TARGET_PIXELS_KEY_OF_OLDER_FILES)) {
       is_valid =
         parse_whole_finite_number(value, &metadata->target_long_side_pixels) &&
         metadata->target_long_side_pixels >= MIN_TARGET_LONG_SIDE_PIXELS &&
         metadata->target_long_side_pixels <= MAX_TARGET_LONG_SIDE_PIXELS;
-      seen |= SEEN_SHARE;
-    } else if(strcmp(key, FT_EVERY_FRAME_AT_STRIP_PPI_KEY) == 0) {
+      seen |= SEEN_TARGET_PIXELS;
+    } else if(is_key_or_its_older_word(
+                key, FT_EVERY_FRAME_AT_STRIP_PPI_KEY,
+                FT_EVERY_FRAME_AT_STRIP_PPI_KEY_OF_OLDER_FILES)) {
       is_valid = parse_0_or_1(value, &metadata->every_frame_at_strip_ppi);
     } else if(strcmp(key, "film") == 0) {
       is_valid = ft_parse_film(value, &metadata->film);
@@ -205,19 +215,20 @@ int32_t ft_parse_scan_metadata(const char* text, size_t text_length,
       is_valid =
         parse_three_film_base_densities(value, metadata->film_base_density);
       metadata->has_film_base = is_valid;
-    } else if(strcmp(key, "share_frame") == 0) {
+    } else if(is_key_or_its_older_word(key, SCAN_FRAME_KEY,
+                                       SCAN_FRAME_KEY_OF_OLDER_FILES)) {
       if(metadata->frame_count == FT_MAX_FRAMES_PER_STRIP) {
-        return ft_fail(error, "share meta: more than %d share_frame",
+        return ft_fail(error, "scan meta: more than %d " SCAN_FRAME_KEY,
                        FT_MAX_FRAMES_PER_STRIP);
       }
       if(parse_next_scan_frame(metadata, value, error) != 0) return -1;
     }
     if(is_valid == false) {
-      return ft_fail(error, "share meta: bad %s=%s", key, value);
+      return ft_fail(error, "scan meta: bad %s=%s", key, value);
     }
   }
   if((seen & SEEN_ALL) != SEEN_ALL) {
-    const char* missing = "share";
+    const char* missing = FT_TARGET_PIXELS_KEY;
     if((seen & SEEN_PPI) == 0) {
       missing = "ppi";
     } else if((seen & SEEN_PIXELS) == 0) {
@@ -229,13 +240,13 @@ int32_t ft_parse_scan_metadata(const char* text, size_t text_length,
     } else if((seen & SEEN_BIN) == 0) {
       missing = "bin";
     }
-    return ft_fail(error, "share meta: missing %s", missing);
+    return ft_fail(error, "scan meta: missing %s", missing);
   }
   if(metadata->frame_count == 0) {
-    return ft_fail(error, "share meta: no share_frame");
+    return ft_fail(error, "scan meta: no " SCAN_FRAME_KEY);
   }
   if(ft_find_holder(metadata->holder) == NULL) {
-    return ft_fail(error, "share meta: unknown holder %s", metadata->holder);
+    return ft_fail(error, "scan meta: unknown holder %s", metadata->holder);
   }
   return 0;
 }
@@ -268,7 +279,7 @@ int32_t ft_locate_scan_frame(const ft_scan_metadata* metadata, uint32_t index,
       preview = &metadata->preview_frames[slot];
   }
   if(preview == NULL) {
-    return ft_fail(error, "share: frame %u is not in the window",
+    return ft_fail(error, "scan: frame %u is not in the window",
                    (unsigned)index);
   }
   int32_t row_offset = FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / metadata->bin;
@@ -290,7 +301,7 @@ int32_t ft_locate_scan_frame(const ft_scan_metadata* metadata, uint32_t index,
     end_column = metadata->pixels_per_line;
   if(end_row - first_row < MIN_LOCATED_FRAME_SIDE_PIXELS ||
      end_column - first_column < MIN_LOCATED_FRAME_SIDE_PIXELS) {
-    return ft_fail(error, "share: frame %u is outside the scanned window",
+    return ft_fail(error, "scan: frame %u is outside the scanned window",
                    (unsigned)index);
   }
   box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] = first_row;
@@ -320,7 +331,7 @@ int32_t ft_format_scan_metadata(char* text_or_null, size_t capacity,
   ft_text_buffer buffer = {
     .text = text_or_null, .capacity = capacity, .length = 0};
   if(text_or_null != NULL && capacity > 0) text_or_null[0] = '\0';
-  ft_append_format(&buffer, "film=%s\nholder=%s\nshare=%g\n",
+  ft_append_format(&buffer, "film=%s\nholder=%s\n" FT_TARGET_PIXELS_KEY "=%g\n",
                    job->film == FT_FILM_SLIDE ? "slide" : "negative",
                    job->holder_type, target_long_side_pixels);
   ft_append_format(&buffer, FT_EVERY_FRAME_AT_STRIP_PPI_KEY "=%d\n",
@@ -338,7 +349,7 @@ int32_t ft_format_scan_metadata(char* text_or_null, size_t capacity,
        !ft_is_frame_type_known(frame->type)) {
       continue;
     }
-    ft_append_format(&buffer, "share_frame=%u %s %.3f %.3f %.3f %.3f\n",
+    ft_append_format(&buffer, SCAN_FRAME_KEY "=%u %s %.3f %.3f %.3f %.3f\n",
                      (unsigned)frame->number, ft_frame_type_words[frame->type],
                      frame->along_start_mm, frame->along_length_mm,
                      frame->across_start_mm, frame->across_width_mm);

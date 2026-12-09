@@ -300,13 +300,13 @@ static void ask_drop(qx_frames_edit* edit, int32_t number) {
 }
 
 int32_t qx_frames_plan(qx_frames* frames, const ft_lens* lens,
-                       const double* share_pixels, const int* probe,
+                       const double* target_pixels, const int* probe,
                        const int32_t* speed_over_dmax_or_null,
                        const int32_t* hdr_or_null, int32_t count,
                        ft_err* error_or_null) {
   static ft_job job;
   const ft_holder* holder;
-  int32_t groups;
+  int32_t scans;
   if(frames->has_base == false) return fail_without_a_job(error_or_null);
   if(count != (int32_t)frames->base.frame_count)
     return ft_fail(error_or_null, "plan: one size per frame of the job");
@@ -319,17 +319,17 @@ int32_t qx_frames_plan(qx_frames* frames, const ft_lens* lens,
   }
   holder = ft_find_holder(job.holder_type);
   if(holder == NULL) return ft_fail(error_or_null, "plan: unknown holder");
-  groups = ft_plan_scans(&job, share_pixels, job.every_frame_at_strip_ppi, lens,
-                         holder->crop_along_max_mm, error_or_null);
-  if(groups < 0 || ft_validate_job(&job, lens, error_or_null)) return -1;
+  scans = ft_plan_scans(&job, target_pixels, job.every_frame_at_strip_ppi, lens,
+                        holder->crop_along_max_mm, error_or_null);
+  if(scans < 0 || ft_validate_job(&job, lens, error_or_null)) return -1;
   frames->plan = job;
   frames->has_plan = true;
-  return groups;
+  return scans;
 }
 
 static void replan_with_the_plans_sizes(qx_frames* frames,
                                         const ft_lens* lens) {
-  static double share_pixels[FT_MAX_FRAMES_PER_STRIP];
+  static double target_pixels[FT_MAX_FRAMES_PER_STRIP];
   static int probe[FT_MAX_FRAMES_PER_STRIP];
   static int32_t speed_over_dmax[FT_MAX_FRAMES_PER_STRIP];
   static int32_t hdr[FT_MAX_FRAMES_PER_STRIP];
@@ -341,19 +341,19 @@ static void replan_with_the_plans_sizes(qx_frames* frames,
     int32_t at = qx_frames_find_slot_or_minus1(
       plan, (int32_t)frames->base.frames[i].number);
     if(at >= 0) planned = &plan->frames[at];
-    share_pixels[i] = planned != NULL &&
-                          planned->is_included &&
-                          planned->scan_or_0 > 0 &&
-                          plan->target_long_side_pixels_or_0 > 0
-                        ? ft_get_frame_target_long_side_pixels(plan, planned)
-                        : 0;
+    target_pixels[i] = planned != NULL &&
+                           planned->is_included &&
+                           planned->scan_or_0 > 0 &&
+                           plan->target_long_side_pixels_or_0 > 0
+                         ? ft_get_frame_target_long_side_pixels(plan, planned)
+                         : 0;
     probe[i] = planned != NULL && planned->has_focus_probe_before_window;
     speed_over_dmax[i] = planned != NULL && planned->prefers_speed_over_dmax;
     hdr[i] = planned != NULL && planned->wants_hdr;
-    is_any_planned = is_any_planned || share_pixels[i] > 0;
+    is_any_planned = is_any_planned || target_pixels[i] > 0;
   }
   if(is_any_planned == false ||
-     qx_frames_plan(frames, lens, share_pixels, probe, speed_over_dmax, hdr,
+     qx_frames_plan(frames, lens, target_pixels, probe, speed_over_dmax, hdr,
                     (int32_t)frames->base.frame_count, NULL) < 0)
     frames->has_plan = false;
 }
@@ -854,15 +854,15 @@ int32_t qx_frames_frame_json(const ft_job_frame* frame,
                              bool is_first, qx_out* reply,
                              ft_err* error_or_null) {
   const ft_job_frame* planned = NULL;
-  double share_pixels = 0, depth_of_field = 0;
+  double target_pixels = 0, depth_of_field = 0;
   for(uint32_t g = 0; plan_or_null && g < plan_or_null->frame_count; g++)
     if(plan_or_null->frames[g].number == frame->number)
       planned = &plan_or_null->frames[g];
   if(planned &&
      planned->is_included &&
      plan_or_null->target_long_side_pixels_or_0 > 0)
-    share_pixels = ft_get_frame_target_long_side_pixels(plan_or_null, planned);
-  if(share_pixels > 0)
+    target_pixels = ft_get_frame_target_long_side_pixels(plan_or_null, planned);
+  if(target_pixels > 0)
     depth_of_field = ft_estimate_depth_of_field95_steps(
       lens, planned->output_ppi * ft_get_frame_bin(planned),
       ft_get_frame_bin(planned));
@@ -882,10 +882,10 @@ int32_t qx_frames_frame_json(const ft_job_frame* frame,
     (frame->across_start_mm - preview_axes->pixel_0_centre_across_mm) /
       preview_axes->mm_per_pixel,
     frame->along_length_mm / preview_axes->mm_per_line,
-    frame->across_width_mm / preview_axes->mm_per_pixel, share_pixels,
-    share_pixels > 0 ? planned->output_ppi : 0,
-    share_pixels > 0 ? planned->scan_or_0 : 0,
-    share_pixels > 0 && planned->was_scanned ? "true" : "false",
+    frame->across_width_mm / preview_axes->mm_per_pixel, target_pixels,
+    target_pixels > 0 ? planned->output_ppi : 0,
+    target_pixels > 0 ? planned->scan_or_0 : 0,
+    target_pixels > 0 && planned->was_scanned ? "true" : "false",
     isfinite(depth_of_field) ? depth_of_field : 0);
 }
 
@@ -894,20 +894,20 @@ int32_t qx_frames_job_json(const qx_frames* frames, const ft_lens* lens,
                            qx_out* reply, ft_err* error_or_null) {
   const ft_job* job = &frames->base;
   const ft_job* plan = qx_frames_plan_or_null(frames);
-  int32_t groups[FT_MAX_FRAMES_PER_STRIP], group_count = 0, status;
+  int32_t scans[FT_MAX_FRAMES_PER_STRIP], scan_count = 0, status;
   ft_axes axes;
   if(frames->has_base == false) return fail_without_a_job(error_or_null);
   qx_frames_preview_axes(preview_meta, meta_length, &axes);
   for(uint32_t i = 0;
       plan && plan->target_long_side_pixels_or_0 > 0 && i < plan->frame_count;
       i++) {
-    int32_t g;
+    int32_t seen;
     if(plan->frames[i].is_included == false) continue;
-    for(g = 0;
-        g < group_count && groups[g] != (int32_t)plan->frames[i].scan_or_0;
-        g++);
-    if(g == group_count)
-      groups[group_count++] = (int32_t)plan->frames[i].scan_or_0;
+    for(seen = 0;
+        seen < scan_count && scans[seen] != (int32_t)plan->frames[i].scan_or_0;
+        seen++);
+    if(seen == scan_count)
+      scans[scan_count++] = (int32_t)plan->frames[i].scan_or_0;
   }
   qx_out_clear(reply);
   status = append_printf(reply, error_or_null, "{\"film\":\"%s\",\"holder\":",
@@ -916,7 +916,7 @@ int32_t qx_frames_job_json(const qx_frames* frames, const ft_lens* lens,
     status = qx_out_append_json_string(reply, job->holder_type, error_or_null);
   if(status == 0)
     status = append_printf(reply, error_or_null, ",\"windows\":%d,\"frames\":[",
-                           (int)group_count);
+                           (int)scan_count);
   for(uint32_t i = 0; status == 0 && i < job->frame_count; i++)
     status = qx_frames_frame_json(&job->frames[i], plan, &axes, lens, i == 0,
                                   reply, error_or_null);
