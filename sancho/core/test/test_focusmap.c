@@ -59,14 +59,37 @@ static int32_t store_text_in_ram(void* context, const char* text,
   return 0;
 }
 
+static bool g_is_out_of_memory;
+static uint32_t g_allocations;
+static uint32_t g_releases;
+static size_t g_asked_bytes;
+
+static char* allocate_the_flush_text(void* context, size_t bytes) {
+  (void)context;
+  g_asked_bytes = bytes;
+  if(g_is_out_of_memory || bytes > sizeof g_flush_text) return NULL;
+  g_allocations++;
+  return g_flush_text;
+}
+
+static void release_the_flush_text(void* context, char* bytes) {
+  (void)context;
+  CHECK(bytes == g_flush_text);
+  g_releases++;
+}
+
+static const sc_focusmap_buffer g_buffer = {allocate_the_flush_text,
+                                            release_the_flush_text, NULL};
+
 static int32_t flush_map(sc_focusmap* focusmap) {
-  return sc_focusmap_flush(focusmap, g_flush_text, sizeof g_flush_text);
+  return sc_focusmap_flush(focusmap, &g_buffer);
 }
 
 static void test_missing_file_gives_an_empty_clean_map(void) {
   char reason[SC_FOCUSMAP_REASON_MAX], text[FT_FOCUSMAP_TEXT_BYTES];
   CHECK(sc_focusmap_load(&g_focusmap, NULL, 0, reason) == SC_FOCUSMAP_MISSING);
   CHECK(flush_map(&g_focusmap) == 0 && g_stores == 0);
+  CHECK(g_allocations == 0);
   CHECK(sc_focusmap_text(&g_focusmap, text, sizeof text) == strlen(HEADER));
   CHECK(strcmp(text, HEADER) == 0);
 }
@@ -83,11 +106,13 @@ static void test_merge_is_dirty_and_stored_only_on_flush(void) {
         !status.is_store_failed);
   CHECK(flush_map(&g_focusmap) == 0 && g_stores == 1);
   CHECK(strcmp(g_stored, ONE) == 0);
+  CHECK(g_asked_bytes == sizeof ONE && g_allocations == 1 && g_releases == 1);
   CHECK(!sc_focusmap_get_status(&g_focusmap).is_dirty);
 }
 
 static void test_flush_of_a_clean_map_stores_nothing(void) {
   CHECK(flush_map(&g_focusmap) == 0 && g_stores == 1);
+  CHECK(g_allocations == 1);
 }
 
 static void test_bad_line_merges_nothing_and_says_why(void) {
@@ -264,19 +289,22 @@ static void test_the_store_may_call_back_and_a_merge_meanwhile_stays_dirty(
   CHECK(sc_focusmap_get_status(&g_focusmap).is_dirty == false);
 }
 
-static void test_no_room_for_the_text_fails_the_store_and_stays_dirty(void) {
+static void test_out_of_memory_stores_nothing_and_stays_dirty(void) {
   const char* line = "24x217 7000 offset -330 1 20261116\n";
   char reason[SC_FOCUSMAP_REASON_MAX];
   uint32_t changed = 0;
   CHECK(sc_focusmap_merge(&g_focusmap, line, strlen(line), &changed, reason) ==
         FT_FOCUSMAP_OK);
   uint32_t stores_before = g_stores;
-  CHECK(sc_focusmap_flush(&g_focusmap, NULL, 0) == -1);
-  char too_small[8];
-  CHECK(sc_focusmap_flush(&g_focusmap, too_small, sizeof too_small) == -1);
+  uint32_t releases_before = g_releases;
+  g_is_out_of_memory = true;
+  CHECK(flush_map(&g_focusmap) == SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY);
+  g_is_out_of_memory = false;
   sc_focusmap_status status = sc_focusmap_get_status(&g_focusmap);
   CHECK(status.is_dirty && status.is_store_failed && g_stores == stores_before);
-  CHECK(flush_map(&g_focusmap) == 0);
+  CHECK(g_releases == releases_before);
+  CHECK(flush_map(&g_focusmap) == 0 && g_stores == stores_before + 1);
+  CHECK(g_asked_bytes == strlen(g_stored) + 1);
 }
 
 static void test_flush_without_a_store_only_clears_dirty(void) {
@@ -313,7 +341,7 @@ int main(void) {
   test_edge_line_alone_changes_history_and_keeps_offset();
   test_old_cells_dropped_on_load_clean_and_left_out_of_next_store();
   test_the_store_may_call_back_and_a_merge_meanwhile_stays_dirty();
-  test_no_room_for_the_text_fails_the_store_and_stays_dirty();
+  test_out_of_memory_stores_nothing_and_stays_dirty();
   sc_focusmap_destroy(&g_focusmap);
   test_flush_without_a_store_only_clears_dirty();
   return TEST_DONE();

@@ -55,8 +55,16 @@ ft_focusmap_result sc_focusmap_merge(sc_focusmap* focusmap, const char* text,
                                      size_t length, uint32_t* changed,
                                      char reason[SC_FOCUSMAP_REASON_MAX]);
 
-int32_t sc_focusmap_flush(sc_focusmap* focusmap, char* text_or_null,
-                          size_t text_capacity);
+typedef struct sc_focusmap_buffer {
+  char* (*allocate_or_null)(void* context, size_t bytes);
+  void (*release)(void* context, char* bytes);
+  void* context;
+} sc_focusmap_buffer;
+
+#define SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY (-2)
+
+int32_t sc_focusmap_flush(sc_focusmap* focusmap,
+                          const sc_focusmap_buffer* buffer);
 
 size_t sc_focusmap_text(sc_focusmap* focusmap, char* text, size_t capacity);
 
