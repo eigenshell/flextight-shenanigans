@@ -75,6 +75,7 @@
 #include "qx_texts.h"
 #include "qx_view.h"
 #include "qx_words.h"
+#include "qx_writer.h"
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "the page and the .cal take the engine's bytes as little-endian"
@@ -2444,5 +2445,13 @@ int ftw_queue(ftw* w, const char* call, size_t call_n, const char* text,
   (void)call_n;
   ft_err error;
   return out_take_owned_text_or_fail(w, qx_queue(call, text, n, &error),
+                                     &error);
+}
+
+int ftw_writer(ftw* w, const char* call, size_t call_n, const char* text,
+               size_t n) {
+  (void)call_n;
+  ft_err error;
+  return out_take_owned_text_or_fail(w, qx_writer(call, text, n, &error),
                                      &error);
 }

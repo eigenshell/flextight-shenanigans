@@ -32,7 +32,9 @@ const dngText = (s, n, kv) =>
 const jpegOn = () => !!openScan && openScan.jpeg;
 const THUMB_LONG_SIDE_PX = 512;
 const errText = (e) => (e && e.message) || String(e);
-const FEED_CHUNK_BYTES = 1 << 20;
+const wrAsk = (call, input) => ft("writer", call, JSON.stringify(input));
+const wrFramesNow = (q) =>
+  q.fs.map((f) => ({ n: f.n, dng_done: f.dng && f.dng.done ? 1 : 0, done: f.done, dead: f.dead }));
 const writerFinishedByKey = new Map(),
   wrKey = (name, boot, id) => name + "@" + taskKey(boot, id);
 let keepSpoolsForTests = 0;
@@ -44,7 +46,7 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
   if (!todo.length) return;
   const q = { s, name, id, boot, k, td, p: null, dir: null, fs: [], dead: 0, begun: 0, chain: Promise.resolve(),
               blks: [], at: 0, last: 0, ended: 0, draining: 0, halt: 0,
-              wb: 0, t0: 0, fin: null, n: todo.length, todo, short: 0 };
+              wb: 0, t0: 0, fin: null, n: todo.length, todo, short: 0, chunkBytes: 0 };
   writerFinishedByKey.set(k, new Promise((y) => (q.fin = y)));
   writersByWindowTask.set(k, q);
   const run = (f) => {
@@ -61,9 +63,8 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
       if (q.blks.length && !q.begun) await wrBegin(q, q.p);
       if (!q.t0) q.t0 = Date.now();
       while (!q.dead && !q.halt && q.blks.length) {
-        const p = q.p,
-          b = q.blks[0],
-          chunkCopyNotView = b.slice(q.at, q.at + Math.max(1, Math.floor(FEED_CHUNK_BYTES / p.lineBytes)) * p.lineBytes);
+        const b = q.blks[0],
+          chunkCopyNotView = b.slice(q.at, q.at + q.chunkBytes);
         q.at += chunkCopyNotView.length;
         await wrFeed(q, chunkCopyNotView);
         q.wb += chunkCopyNotView.length;
@@ -121,13 +122,14 @@ async function wrBegin(q, p) {
   q.begun = 1;
   const cal = p.cal();
   if (!cal) throw new Error("no calibration before the image");
+  q.chunkBytes = (await wrAsk("chunk", { line_bytes: p.lineBytes })).bytes;
   dmaxFromFreshScan(cal, p.head);
   const fr = framesOf(q.name),
     ks = keysOf(q.name) || (await ft("scanKeys", fr, pxOf(fr[0]))),
     mt = partHeaderOrStandard(p.head) + ks;
   q.dir = await scanDirs(q.s);
   const was = framesWrittenByTask.get(taskKey(q.boot, q.id)) || new Set();
-  q.todo = q.todo.filter((n) => !was.has(n));
+  q.todo = await wrAsk("todo", { frames: q.todo, written: [...was] });
   q.n = q.todo.length;
   const jpg = jpegOn();
   if (jpg) await pvHeld(q.s);
@@ -274,20 +276,23 @@ async function wrDrop(q, f, why) {
   if (files.length) scanFailed(q, f.n, why);
   framesToRetry.add(f.n);
   wrSay(f.n, "frame " + f.n + ": " + why + (files.length ? ": nothing kept" : ""), 1);
-  if (!q.halt && q.fs.length === q.n && q.fs.every((x) => x.dead) && q.td.state === "open")
+  const now = { halted: q.halt, open: q.td.state === "open", frames_to_write: q.n, frames: wrFramesNow(q) };
+  const stopLeftToSanchoWhenTheEngineCannotAnswer = { stop: false };
+  if ((await wrAsk("stop", now).catch(() => stopLeftToSanchoWhenTheEngineCannotAnswer)).stop)
     api("/api/tasks/" + q.id, { method: "DELETE" }).catch(() => {});
 }
 async function wrEnd(q) {
   if (q.dead) return;
+  const acts = await wrAsk("end", { frames: wrFramesNow(q) });
+  if (q.dead) return;
   q.dead = 1;
-  for (const f of q.fs) {
-    if (f.done || f.dead) continue;
-    if (!f.dng.done) {
-      await wrDrop(q, f, "the window ended before its last row");
-      continue;
+  for (const [i, f] of q.fs.entries()) {
+    const a = acts[i];
+    if (a.act === "drop") await wrDrop(q, f, a.why);
+    else if (a.act === "keep_dng") {
+      await wrJpegDrop(q, f, a.why);
+      wrDone(q, f);
     }
-    await wrJpegDrop(q, f, "the window ended before its last row");
-    wrDone(q, f);
   }
   writersByWindowTask.delete(q.k);
   SD.feed(q.td, 0);
