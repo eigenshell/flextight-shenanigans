@@ -814,13 +814,13 @@ static sc_step_result end_job_and_unlock(sc_queue* queue) {
   return SC_STEP_ENDED_JOB;
 }
 
-bool sc_queue_post_job(sc_queue* queue, sc_queue_job_function* function,
-                       void* context) {
+bool sc_queue_post_call(sc_queue* queue, sc_queued_call* function,
+                        void* context) {
   sc_lock_take(&queue->lock);
-  bool is_free = queue->posted_job == NULL;
+  bool is_free = queue->posted_call == NULL;
   if(is_free) {
-    queue->posted_job = function;
-    queue->posted_job_context = context;
+    queue->posted_call = function;
+    queue->posted_call_context = context;
     sc_lock_wake(&queue->lock);
   }
   give_lock_then_tell(queue, NULL);
@@ -834,15 +834,15 @@ sc_step_result sc_queue_step(sc_queue* queue) {
   if(head != NULL && head->is_delete_asked) {
     return stop_deleted_task_and_unlock(queue, head);
   }
-  if(queue->posted_job != NULL &&
+  if(queue->posted_call != NULL &&
      queue->is_stop_asked == false &&
      (head == NULL || head->state == SC_TASK_QUEUED)) {
-    sc_queue_job_function* job = queue->posted_job;
-    void* context = queue->posted_job_context;
-    queue->posted_job = NULL;
+    sc_queued_call* call = queue->posted_call;
+    void* context = queue->posted_call_context;
+    queue->posted_call = NULL;
     give_lock_then_tell(queue, NULL);
-    job(context);
-    return SC_STEP_JOB;
+    call(context);
+    return SC_STEP_QUEUED_CALL;
   }
   uint32_t now_ms = read_clock(queue);
   if(head != NULL && head->state == SC_TASK_WAITING) {

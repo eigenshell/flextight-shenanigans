@@ -243,7 +243,7 @@ static void test_the_first_open_is_a_job_that_says_each_task_tries_again(void) {
   sc_queue_init(&queue, &config);
   CHECK(sc_scanner_post_first_open(&queue));
   CHECK(g_call_count == 0);
-  CHECK(sc_queue_step(&queue) == SC_STEP_JOB);
+  CHECK(sc_queue_step(&queue) == SC_STEP_QUEUED_CALL);
   const watcher_call* seen = find_last_call(CALL_SEEN);
   CHECK(seen != NULL && seen->seen == SC_SCANNER_SEEN_NONE);
   CHECK(strstr(g_said, "no scanner yet; each task tries again\n") != NULL);

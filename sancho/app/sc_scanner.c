@@ -261,7 +261,7 @@ sc_queue_scanner sc_scanner_for_queue(void) {
   return scanner;
 }
 
-static void open_first_job(void* context) {
+static void open_the_scanner_first(void* context) {
   (void)context;
   if(reopen_uploading_to_a_loader() != 0) {
     say("no scanner yet; each task tries again\n");
@@ -269,7 +269,7 @@ static void open_first_job(void* context) {
 }
 
 bool sc_scanner_post_first_open(sc_queue* queue) {
-  return sc_queue_post_job(queue, open_first_job, NULL);
+  return sc_queue_post_call(queue, open_the_scanner_first, NULL);
 }
 
 static void forget_the_last_open_so_this_one_is_said(void) {

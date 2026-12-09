@@ -1430,34 +1430,34 @@ static void test_executor_thread_runs_a_task(void) {
   finish_queue();
 }
 
-static int g_job_runs;
-static void add_context_to_job_runs(void* context) {
-  g_job_runs += *(const int*)context;
+static int g_call_runs;
+static void add_context_to_call_runs(void* context) {
+  g_call_runs += *(const int*)context;
 }
 
-static void test_posted_job_runs_before_queued_but_after_waiting_task(void) {
+static void test_posted_call_runs_before_queued_but_after_waiting_task(void) {
   static const int64_t SWEEP[] = {-500, 0, 500};
   static int one = 1;
   start_queue();
-  g_job_runs = 0;
-  CHECK(sc_queue_post_job(&g_queue, add_context_to_job_runs, &one));
-  CHECK(sc_queue_post_job(&g_queue, add_context_to_job_runs, &one) == false);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_JOB && g_job_runs == 1);
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE && g_job_runs == 1);
+  g_call_runs = 0;
+  CHECK(sc_queue_post_call(&g_queue, add_context_to_call_runs, &one));
+  CHECK(sc_queue_post_call(&g_queue, add_context_to_call_runs, &one) == false);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_QUEUED_CALL && g_call_runs == 1);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE && g_call_runs == 1);
   sc_task task = make_sweep_task("w01", SWEEP, 3);
   uint32_t id = add(&task);
-  CHECK(sc_queue_post_job(&g_queue, add_context_to_job_runs, &one));
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_JOB && g_job_runs == 2);
+  CHECK(sc_queue_post_call(&g_queue, add_context_to_call_runs, &one));
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_QUEUED_CALL && g_call_runs == 2);
   expect_state(id, SC_TASK_QUEUED, "");
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  CHECK(sc_queue_post_job(&g_queue, add_context_to_job_runs, &one));
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_WAITING && g_job_runs == 2);
+  CHECK(sc_queue_post_call(&g_queue, add_context_to_call_runs, &one));
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_WAITING && g_call_runs == 2);
   CHECK(sc_queue_delete(&g_queue, id) == SC_DELETE_STOPPING);
   sc_step_result step = SC_STEP_IDLE;
-  for(int k = 0; k < 4 && step != SC_STEP_JOB; k++) {
+  for(int k = 0; k < 4 && step != SC_STEP_QUEUED_CALL; k++) {
     step = sc_queue_step(&g_queue);
   }
-  CHECK(step == SC_STEP_JOB && g_job_runs == 3);
+  CHECK(step == SC_STEP_QUEUED_CALL && g_call_runs == 3);
   expect_state(id, SC_TASK_STOPPED, "deleted");
   finish_queue();
 }
@@ -1522,7 +1522,7 @@ int main(void) {
   test_state_words_and_which_states_are_ended();
   test_kind_state_and_reason_fit_a_ledger_byte();
   test_tasks_run_in_id_order_and_snapshot_echoes_frames();
-  test_posted_job_runs_before_queued_but_after_waiting_task();
+  test_posted_call_runs_before_queued_but_after_waiting_task();
   test_delete_drops_a_queued_task_and_clear_drops_all_queued();
   test_delete_while_scanning_stops_discards_and_parks();
   test_hooks_run_after_the_lock_and_may_call_the_queue();

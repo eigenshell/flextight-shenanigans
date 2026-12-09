@@ -338,8 +338,8 @@ void sc_microcode_post(sc_api_reply* reply, const char* body,
   log_line("microcode stored, %s", match.entry->version);
 
   if(is_upload_asked &&
-     sc_queue_post_job(g_microcode.config->queue, bring_up_then_tell_the_page,
-                       NULL) == false) {
+     sc_queue_post_call(g_microcode.config->queue, bring_up_then_tell_the_page,
+                        NULL) == false) {
     note_upload(NULL, SC_SCANNER_UPLOAD_FAILED, CANNOT_START_THE_UPLOAD_REASON);
   }
   char stored[STORED_JSON_CAPACITY_BYTES];
