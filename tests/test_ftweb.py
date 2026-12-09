@@ -2548,10 +2548,10 @@ def test_wasm_library_ops(wasm):
         ["libraryState", ['{"format": "flextight-library", "schema": 1, '
                           '"x": 0}']],
         ["libraryNew", []]])
-    assert ok == {"state": "library", "why": "", "schema": 1, "path": ""}
-    assert unknown == {"state": "broken", "schema": 0, "path": "",
+    assert ok == {"state": "library", "why": "", "schema": 1}
+    assert unknown == {"state": "broken", "schema": 0,
                        "why": 'library.json has an unknown key "x"'}
-    assert new == '{\n  "format": "flextight-library",\n  "schema": 2\n}\n'
+    assert new == '{\n  "format": "flextight-library",\n  "schema": 1\n}\n'
 
 
 @needs_cc

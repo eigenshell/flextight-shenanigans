@@ -14,14 +14,11 @@
 #define MACRO_VALUE_AS_STRING_LITERAL(x) TOKENS_AS_STRING_LITERAL(x)
 
 #define FIRST_LIBRARY_SCHEMA 1
-#define FIRST_LIBRARY_SCHEMA_WITH_A_PATH 2
 
 typedef struct library_state {
   const char* state;
   const char* why;
   double schema;
-  const char* path;
-  size_t path_length;
 } library_state;
 
 static int32_t write_state(const void* context, ft_text_buffer* buffer,
@@ -32,16 +29,12 @@ static int32_t write_state(const void* context, ft_text_buffer* buffer,
   qx_json_write_string(library->state, buffer);
   ft_append_text(buffer, ",\"why\":");
   qx_json_write_string(library->why, buffer);
-  ft_append_format(buffer, ",\"schema\":%.17g", library->schema);
-  ft_append_text(buffer, ",\"path\":");
-  qx_json_write_string_bytes(library->path, library->path_length, buffer);
-  ft_append_text(buffer, "}");
+  ft_append_format(buffer, ",\"schema\":%.17g}", library->schema);
   return 0;
 }
 
-static char* state_text(const char* state, const char* why, double schema,
-                        const char* path, size_t path_length) {
-  library_state library = {state, why, schema, path, path_length};
+static char* state_text(const char* state, const char* why, double schema) {
+  library_state library = {state, why, schema};
   return qx_write_into_new_text(write_state, &library, NULL);
 }
 
@@ -60,13 +53,13 @@ static char* broken_state_saying(const char* what) {
   ft_text_buffer buffer = {why, length, 0};
   ft_append_text(&buffer, "library.json ");
   ft_append_text(&buffer, what);
-  char* state = state_text("broken", why, 0, "", 0);
+  char* state = state_text("broken", why, 0);
   free(why);
   return state;
 }
 
 static const qx_json* first_unknown_key_in_object_keys_order(
-  const qx_json* object, double schema) {
+  const qx_json* object) {
   const qx_json* smallest = NULL;
   double smallest_index = 0;
   for(const qx_json* m = object->first; m != NULL; m = m->next) {
@@ -80,10 +73,7 @@ static const qx_json* first_unknown_key_in_object_keys_order(
   if(smallest != NULL) return smallest;
   for(const qx_json* m = object->first; m != NULL; m = m->next) {
     bool known = (m->key_length == 6 && memcmp(m->key, "format", 6) == 0) ||
-                 (m->key_length == 6 && memcmp(m->key, "schema", 6) == 0) ||
-                 (schema >= FIRST_LIBRARY_SCHEMA_WITH_A_PATH &&
-                  m->key_length == 4 &&
-                  memcmp(m->key, "path", 4) == 0);
+                 (m->key_length == 6 && memcmp(m->key, "schema", 6) == 0);
     if(known == false) return m;
   }
   return NULL;
@@ -108,10 +98,9 @@ static char* state_of_library_object(const qx_json* o) {
                    "made by a newer version of this page (library schema ");
     qx_json_write_js_whole(schema->number, &buffer);
     ft_append_format(&buffer, ", this page knows %d)", QX_LIBRARY_SCHEMA);
-    return state_text("newer", why, schema->number, "", 0);
+    return state_text("newer", why, schema->number);
   }
-  const qx_json* extra =
-    first_unknown_key_in_object_keys_order(o, schema->number);
+  const qx_json* extra = first_unknown_key_in_object_keys_order(o);
   if(extra != NULL) {
     char* what = qx_write_into_new_text(write_unknown_key, extra->key, NULL);
     if(what == NULL) return NULL;
@@ -119,12 +108,7 @@ static char* state_of_library_object(const qx_json* o) {
     free(what);
     return state;
   }
-  const qx_json* path = qx_json_get(o, "path");
-  if(path != NULL && path->type != QX_JSON_STRING)
-    return broken_state_saying("has a path that is not text");
-  return state_text("library", "", schema->number,
-                    path != NULL ? path->string : "",
-                    path != NULL ? path->string_length : 0);
+  return state_text("library", "", schema->number);
 }
 
 char* qx_library_state(const char* library_json, size_t length) {
