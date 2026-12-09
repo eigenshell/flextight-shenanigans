@@ -2555,6 +2555,9 @@ def test_page_look(landing):
             assert (dl / ("%s-%d.png" % (scr, px))).stat().st_size > 0
         p = out[scr]["phone"]
         assert p["nav"] < 100 and p["btn"] >= 44, (scr, p)
+    for w in ("wide", "phone"):
+        r = out["review"][w]
+        assert r["big"] > 0 and r["bwh"] >= r["big"], (w, r)
     r = out["review"]["wide"]
     assert r["bw"] == rgb("#161616"), r
     assert r["fst"] == rgb(r["sc"][r["state"]]), r
