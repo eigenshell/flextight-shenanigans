@@ -189,10 +189,10 @@ def test_post_during_a_scan_is_409_without_a_lock_failure(binary, tmp_path):
         busy = (409, {"error": "busy: a task is queued or running"})
         pv = s.add(preview(then="wait"))
         assert post(s, SYNTHETIC) == busy
-        sock_all(s, pv)
-        assert s.wait(pv)["state"] == "done"
         sh = s.add(scan_task())
         assert post(s, SYNTHETIC) == busy
+        sock_all(s, pv)
+        assert s.wait(pv)["state"] == "done"
         sock_all(s, sh)
         assert s.wait(sh)["state"] == "failed"
         assert s.p.poll() is None
