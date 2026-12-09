@@ -11,7 +11,7 @@ QX_UNITS = qx_text qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_librar
 	qx_view qx_texts qx_dust_plan qx_words qx_spool qx_fields qx_library_view \
 	qx_plan qx_scan_record qx_queue qx_out qx_meta qx_flat qx_focus \
 	qx_frame_print qx_box_average qx_output qx_exposure qx_estimate \
-	qx_frames qx_stream \
+	qx_frames qx_stream qx_writer \
 	qx_print
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
@@ -129,7 +129,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_probe_replay ftw_probe_check ftw_probe_step ftw_probe_answer \
 	ftw_frame_names ftw_split_cut \
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
-	ftw_queue
+	ftw_queue ftw_writer
 
 wasm: ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm
 

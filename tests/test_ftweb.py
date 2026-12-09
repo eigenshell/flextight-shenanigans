@@ -3120,6 +3120,30 @@ def test_wasm_queue_op(wasm):
     assert refused["error"].startswith("Reduce of empty array")
 
 
+@needs_cc
+@needs_wasm
+def test_wasm_writer_op(wasm):
+    ended = [{"n": 1, "dng_done": 0, "done": 0, "dead": 0},
+             {"n": 2, "dng_done": 1, "done": 0, "dead": 0},
+             {"n": 3, "dng_done": 1, "done": 1, "dead": 0}]
+    why = "the window ended before its last row"
+    todo, chunk, end, stop, refused = worker_ops(wasm, [
+        ["writer", ["todo", json.dumps({"frames": [3, 1, 2],
+                                        "written": [1]})]],
+        ["writer", ["chunk", json.dumps({"line_bytes": 1000})]],
+        ["writer", ["end", json.dumps({"frames": ended})]],
+        ["writer", ["stop", json.dumps({"halted": 0, "open": True,
+                                        "frames_to_write": 1,
+                                        "frames": [{"dead": 1}]})]],
+        ["writer", ["chunk", "{}"]]])
+    assert todo == [3, 2]
+    assert chunk == {"bytes": 1048000}
+    assert end == [{"act": "drop", "why": why},
+                   {"act": "keep_dng", "why": why}, {"act": "leave"}]
+    assert stop == {"stop": True}
+    assert refused["error"].startswith("writer: line_bytes")
+
+
 
 ENGINE_EXPORTS_IN_NODE_JS = r"""
 (async () => {
