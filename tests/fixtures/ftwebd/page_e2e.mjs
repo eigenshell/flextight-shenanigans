@@ -1130,7 +1130,8 @@ const LOOK = `(()=>{const q=s=>document.querySelector(s),bg=e=>e&&getComputedSty
   btn:Math.min(...hs),body:bg(document.body),bw:bg(q("#bw")),fst:bg(q("#fst")),
   state:q("#fst")&&q("#fst").textContent,sc:typeof FRAME_STATE_COLOURS==="object"?FRAME_STATE_COLOURS:null,
   pb:q("#pb")&&getComputedStyle(q("#pb")).animationName,
-  kbd:[...document.querySelectorAll("#keys kbd,.acts kbd")].map(k=>k.textContent).join()}})()`;
+  kbd:[...document.querySelectorAll("#keys kbd,.acts kbd")].map(k=>k.textContent).join(),
+  big:q("#big")&&q("#big").getBoundingClientRect().height,bwh:q("#bw")&&q("#bw").clientHeight}})()`;
 async function look1(name, width, height) {
   await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }, R().sid);
   await ev("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))");
