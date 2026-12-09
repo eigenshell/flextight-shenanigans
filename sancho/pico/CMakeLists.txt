@@ -97,7 +97,7 @@ set(SERVER_SOURCES
 set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/core/sc_connect.c
   ${SANCHO_DIR}/core/sc_commands.c
-  ${SANCHO_DIR}/core/sc_firmware.c
+  ${SANCHO_DIR}/core/sc_microcode_upload.c
   ${SANCHO_DIR}/core/sc_message.c
   ${SANCHO_DIR}/core/sc_motion.c
   ${SANCHO_DIR}/core/sc_stream.c

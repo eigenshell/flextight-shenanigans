@@ -52,9 +52,9 @@ SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST = bytes(
 
 @pytest.fixture(scope="module")
 def binary():
-    r = run_make("-C", SRC, "ftwebd_fake")
+    r = run_make("-C", SRC, "ftwebd_simulated")
     assert r.returncode == 0, r.stdout + r.stderr
-    return SRC / "ftwebd_fake"
+    return SRC / "ftwebd_simulated"
 
 
 def fake_line_after_its_stale_or_lead_marker_byte(line):
@@ -82,7 +82,7 @@ class Server:
                    FTIO_FAKE_LOG=str(self.log), **(env or {}))
         env.setdefault("FTIO_FAKE_IMAGE", "")
         if ack_each_record_as_pushed:
-            env.setdefault("FTWEBD_FAKE_AUTO_ACK", "1")
+            env.setdefault("FTWEBD_SIMULATED_AUTO_ACK", "1")
         self.token = ""
         self.scheme = "https" if "--tls" in [str(a) for a in args] \
             else "http"
@@ -1050,7 +1050,7 @@ TLS_RECORD_KEY_LENGTH_AT = 4 + 8 + 32
 TLS_LENGTH_BYTES = 2
 OWNER_READ_AND_WRITE_ONLY = 0o600
 NEW_CERTIFICATE = "a new TLS certificate"
-ADDRESSES_FILE_ENV = "FTWEBD_FAKE_ADDRESSES"
+ADDRESSES_FILE_ENV = "FTWEBD_SIMULATED_ADDRESSES"
 TEST_NET_ADDRESS = "203.0.113.5"
 REAL_SECONDS_FOR_THE_NEXT_NAMES_LOOK_AT_MOST = 10
 
@@ -1544,7 +1544,7 @@ def test_failed_scan_sends_error(binary, tmp_path):
 
 def test_fake_short_scan(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path,
-                    env={"FTWEBD_FAKE_SHORT_SCAN": "2:10"})
+                    env={"FTWEBD_SIMULATED_SHORT_SCAN": "2:10"})
     try:
         pv = s.add(preview(then="wait"))
         sock_all(s, pv)

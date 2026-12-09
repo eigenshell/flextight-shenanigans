@@ -11,7 +11,7 @@ const ROOT = resolve(HERE, "..", "..");
 const SESSION_DIR = process.env.PAGE_SESSION_DIR || join(HERE, ".session");
 const STATE_FILE = join(SESSION_DIR, "state.json");
 const FEATURES_FILE = join(HERE, "features.json");
-const SERVER = join(ROOT, "sancho", "posix", "ftwebd_fake");
+const SERVER = join(ROOT, "sancho", "posix", "ftwebd_simulated");
 const WWW = join(ROOT, "quixote", "www");
 const START_WAIT_MS = 20000;
 const STEP_WAIT_MS = 10000;
@@ -78,13 +78,13 @@ function serveSiteFolder(folder) {
 
 function startServer(box) {
   if (process.env.PAGE_SITE_DIR) return serveSiteFolder(resolve(process.env.PAGE_SITE_DIR));
-  if (!existsSync(SERVER)) throw new Error("build it first: make -C sancho/posix ftwebd_fake");
+  if (!existsSync(SERVER)) throw new Error("build it first: make -C sancho/posix ftwebd_simulated");
   if (!existsSync(join(WWW, "ftweb.wasm"))) throw new Error("build it first: make -C quixote/engine www");
   const server = spawn(SERVER, ["--port", "0", "--www", WWW], {
     cwd: box,
     env: { ...process.env, FTIO_FAKE_DEVS: "micro-scan", FTIO_FAKE_IMAGE: "", FTIO_FAKE_LOG: join(box, "cdb.log") },
   });
-  return { server, port: waitForLine(server, /ftwebd: https?:\/\/[^:]+:(\d+)\//, "ftwebd_fake").then((m) => Number(m[1])) };
+  return { server, port: waitForLine(server, /ftwebd: https?:\/\/[^:]+:(\d+)\//, "ftwebd_simulated").then((m) => Number(m[1])) };
 }
 
 function startChrome(profile) {

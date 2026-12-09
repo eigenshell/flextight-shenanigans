@@ -10,12 +10,12 @@ DIARY_HEADERS = ../sc_pico_bus_diary.h $(HEADERS)
 UPLOAD_INC = $(INC) -I../../core -I../../../libft/core
 UPLOAD_SOURCES = test_upload.c ../io_scsi_pico.c ../sc_pico_scsi.c \
 	../sc_pico_bus_diary.c \
-	../../core/sc_firmware.c ../../core/sc_commands.c ../../core/sc_connect.c \
+	../../core/sc_microcode_upload.c ../../core/sc_commands.c ../../core/sc_connect.c \
 	../../core/sc_message.c ../../../libft/core/ft_upload.c ../../../libft/core/ft.c \
 	../../../libft/core/ft_bus_watchdog.c \
 	../../../libft/core/ft_format.c ../../../libft/core/ft_decimal.c
 UPLOAD_HEADERS = $(HEADERS) ../io_scsi_pico.h ../sc_pico_bus_diary.h ../../core/io_scsi.h \
-	../../core/sc_firmware.h ../../core/sc_commands.h ../../core/sc_internal.h \
+	../../core/sc_microcode_upload.h ../../core/sc_commands.h ../../core/sc_internal.h \
 	../../core/sancho.h ../../../libft/core/ft_upload.h \
 	../../../libft/core/ft_bus_watchdog.h
 THREAD_INC = -DSC_THREAD_PICO -Isdk -I.. -I../../core -I../../../libft

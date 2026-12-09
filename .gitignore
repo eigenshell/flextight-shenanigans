@@ -58,7 +58,7 @@ CLAUDE.md
 
 
 sancho/posix/ftwebd
-sancho/posix/ftwebd_fake
+sancho/posix/ftwebd_simulated
 sancho/posix/test/test_file_write
 sancho.key
 sancho.crt

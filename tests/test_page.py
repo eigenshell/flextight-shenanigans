@@ -45,7 +45,7 @@ pytestmark = [pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def built():
     make("-C", ROOT / "quixote" / "engine", "www", "WASI_SDK=%s" % WASI_SDK)
-    make("-C", ROOT / "sancho" / "posix", "ftwebd_fake")
+    make("-C", ROOT / "sancho" / "posix", "ftwebd_simulated")
     return WWW / "ftweb.wasm"
 
 
@@ -758,7 +758,7 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     gf = tmp_path / "gate"
     if gate:
         gf.write_text("")
-    srv = Server(ROOT / "sancho" / "posix" / "ftwebd_fake", box,
+    srv = Server(ROOT / "sancho" / "posix" / "ftwebd_simulated", box,
                  env=dict(env or {}, FTIO_FAKE_IMAGE=str(pages.raw)),
                  alive_ms=30000, args=args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
@@ -2704,7 +2704,7 @@ def test_page_a_folder_slower_than_its_spool_stops_the_scan_and_says_why(
 
 
 short = run_fixture("short", "short",
-                    env={"FTWEBD_FAKE_SHORT_SCAN": "2:300"})
+                    env={"FTWEBD_SIMULATED_SHORT_SCAN": "2:300"})
 
 
 @needs_chrome

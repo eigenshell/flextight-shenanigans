@@ -8,7 +8,7 @@
 #include "io_scsi.h"
 #include "io_scsi_pico.h"
 #include "sancho.h"
-#include "sc_firmware.h"
+#include "sc_microcode_upload.h"
 #include "sc_pico_scsi.h"
 #include "test/ftest.h"
 

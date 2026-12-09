@@ -35,12 +35,12 @@ static int32_t start_the_scripted_wifi(const sc_platform* platform) {
        &g_setup_flash_file, g_setup_flash_path_or_null_for_a_temporary_file,
        SCRIPTED_WIFI_FLASH_BYTES, SCRIPTED_WIFI_FLASH_SECTOR_BYTES,
        SCRIPTED_WIFI_FLASH_PAGE_BYTES, &g_setup_flash) != 0) {
-    fprintf(stderr, "ftwebd_fake: cannot open the setup flash file\n");
+    fprintf(stderr, "ftwebd_simulated: cannot open the setup flash file\n");
     return -1;
   }
   if(scripted_wifi_start(platform, &g_setup_flash) != 0) {
     flash_file_close(&g_setup_flash_file);
-    fprintf(stderr, "ftwebd_fake: cannot start the scripted Wi-Fi\n");
+    fprintf(stderr, "ftwebd_simulated: cannot start the scripted Wi-Fi\n");
     return -1;
   }
   return 0;
@@ -51,7 +51,7 @@ static void trim_the_line_end(char* line) {
 }
 
 static bool read_the_addresses_a_test_gives(sc_machine_addresses* addresses) {
-  const char* path = getenv("FTWEBD_FAKE_ADDRESSES");
+  const char* path = getenv("FTWEBD_SIMULATED_ADDRESSES");
   if(path == NULL) return false;
   FILE* file = fopen(path, "r");
   if(file == NULL) return false;
@@ -72,10 +72,10 @@ static bool read_the_addresses_a_test_gives(sc_machine_addresses* addresses) {
 
 static void fill_outputs_test_knobs_from_the_environment(
   sc_outputs_test_knobs* knobs) {
-  const char* auto_ack = getenv("FTWEBD_FAKE_AUTO_ACK");
+  const char* auto_ack = getenv("FTWEBD_SIMULATED_AUTO_ACK");
   knobs->is_every_record_acked_at_once =
     auto_ack != NULL && strcmp(auto_ack, "1") == 0;
-  const char* short_scan = getenv("FTWEBD_FAKE_SHORT_SCAN");
+  const char* short_scan = getenv("FTWEBD_SIMULATED_SHORT_SCAN");
   unsigned long scan_number = 0;
   unsigned long long image_lines = 0;
   if(short_scan != NULL &&

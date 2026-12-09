@@ -13,7 +13,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..", "..");
 const BRIDGE_FOLDER = join(HERE, "..", "www");
 const BRIDGE_SCRIPTS = ["http_client.js", "event_source.js", "web_socket.js", "page_bridge.js"];
-const SERVER = join(ROOT, "sancho", "posix", "ftwebd_fake");
+const SERVER = join(ROOT, "sancho", "posix", "ftwebd_simulated");
 const WASM_SERVER = join(HERE, "..", "ftwebd_browser.asyncified.wasm");
 const WASM_SERVER_RELAY = join(HERE, "wasm_server_relay.mjs");
 const IS_THE_WASM_SERVER_CHECKED = process.argv[2] === "wasm";
@@ -147,7 +147,7 @@ const run_thread_side = async () => {
 
 const native_server_command = (port_or_0) => {
   if (!existsSync(SERVER)) {
-    throw new Error("build it first: make -C libft && make -C sancho && make -C sancho/posix ftwebd_fake");
+    throw new Error("build it first: make -C libft && make -C sancho && make -C sancho/posix ftwebd_simulated");
   }
   return [SERVER, ["--port", String(port_or_0), "--www", WWW, "--socket-ping-ms", String(SOCKET_PING_MS)]];
 };
@@ -864,7 +864,7 @@ const main = async () => {
     if (server && server.exitCode === null) server.kill("SIGKILL");
   }
   if (failures === 0) rmSync(box, { recursive: true, force: true });
-  const server_kind = IS_THE_WASM_SERVER_CHECKED ? "the wasm scan server" : "ftwebd_fake";
+  const server_kind = IS_THE_WASM_SERVER_CHECKED ? "the wasm scan server" : "ftwebd_simulated";
   console.log(failures === 0 ? "page bridge on " + server_kind + ": all checks passed" : "page bridge on " + server_kind + ": " + failures + " checks failed (server folder " + box + ")");
   process.exit(failures === 0 ? 0 : 1);
 };

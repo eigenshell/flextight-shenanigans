@@ -140,7 +140,7 @@ they are a pair naming every current address, so a browser that
 trusted them does not warn again; they are left in place. TLS 1.2 only
 (ChaCha20-Poly1305 first, then AES-128-GCM) with session tickets, as on
 the Pico. `--no-tls` serves plain http as before (and needs no key).
-`ftwebd_fake` is plain unless given `--tls` (the tests speak
+`ftwebd_simulated` is plain unless given `--tls` (the tests speak
 `http://127.0.0.1`).
 
 The build needs mbedTLS 3.6: the system's when it is 3.6 or a later 3.x
@@ -282,7 +282,7 @@ to themselves. `GET /api/tasks` and `GET /api/focusmap` come chunked
 `Content-Length`. The routes are libsancho's (`sancho/api/sc_api.c`, the
 Pico's too); the app adds the microcode's and the setup portal's
 (`sancho/app/sc_portal.c`: here it says the system manages the network;
-ftwebd_fake gives it a scripted radio, `test/scripted_wifi.c`). ftwebd
+ftwebd_simulated gives it a scripted radio, `test/scripted_wifi.c`). ftwebd
 serves every connection from one poll
 loop in `ftwebd.c` over the app's connection table
 (`sancho/app/sc_server.c`, the Pico's too: 64 slots and 64 waiting here,
@@ -318,17 +318,17 @@ TLS runs on the loop only.
 
 ## Linux
 
-`make` builds `ftwebd` (SG_IO); `make ftwebd_fake` the same on the
+`make` builds `ftwebd` (SG_IO); `make ftwebd_simulated` the same on the
 simulated scanner (`sancho/simulated/simulated_scanner.c`), which
 `tests/test_ftwebd.py` drives. The fake's own parts (setup portal,
-`--setup-flash`, the `FTWEBD_FAKE_*` knobs, the synthetic microcode)
-live in `test/ftwebd_fake.c`, a variant of `ftwebd_main`; `make test` runs the JSON reader's own
+`--setup-flash`, the `FTWEBD_SIMULATED_*` knobs, the synthetic microcode)
+live in `test/ftwebd_simulated.c`, a variant of `ftwebd_main`; `make test` runs the JSON reader's own
 tests. A local run without a scanner:
 
 ```
-make -C quixote/engine www && make -C sancho/posix ftwebd_fake
+make -C quixote/engine www && make -C sancho/posix ftwebd_simulated
 mkdir -p /tmp/run && cd /tmp/run
-FTIO_FAKE_DEVS=micro-scan <repo>/sancho/posix/ftwebd_fake --www <repo>/quixote/www
+FTIO_FAKE_DEVS=micro-scan <repo>/sancho/posix/ftwebd_simulated --www <repo>/quixote/www
 ```
 
 `http://127.0.0.1:8080/` then (the fake is plain; `--tls` for https).
