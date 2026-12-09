@@ -13,10 +13,14 @@
 #include "qx_cli_command.h"
 #include "qx_cli_develop.h"
 #include "qx_cli_library.h"
+#include "qx_cli_look.h"
+#include "qx_cli_print.h"
+#include "qx_cli_render.h"
 #include "qx_cli_scan.h"
 #include "qx_cli_session.h"
 #include "qx_cli_sse.h"
 #include "qx_cli_trust.h"
+#include "qx_cli_viewer.h"
 #include "qx_json.h"
 
 #define ADDRESS_OPTION "--sancho"
@@ -39,6 +43,11 @@ typedef enum command {
   COMMAND_LIBRARY,
   COMMAND_SCAN,
   COMMAND_DEVELOP,
+  COMMAND_LIST,
+  COMMAND_RENDER,
+  COMMAND_DELETE,
+  COMMAND_PRINT,
+  COMMAND_LOOK,
   COMMAND_HELP
 } command;
 
@@ -55,6 +64,13 @@ typedef struct options {
   const char* frames_or_null;
   const char* job_file_or_null;
   const char* spool_or_null;
+  const char* scan_or_null;
+  const char* frame_or_null;
+  const char* clicks_or_null;
+  const char* rotate_or_null;
+  const char* name_or_null;
+  const char* paper_or_null;
+  const char* compare_or_null;
   bool is_plain_http_allowed;
   bool is_json;
   bool is_take_over;
@@ -103,6 +119,17 @@ static void print_usage(FILE* out) {
           "              [--fastest | --most-dmax] [--job FILE] "
           "[--keep-spool] [--no-jpeg]\n"
           "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL\n"
+          "       qx [--library DIR] [--json] ls\n"
+          "       qx [--library DIR] [--json] render SCAN [--frame N]\n"
+          "       qx [--library DIR] [--json] [options] rm SCAN\n"
+          "       qx [--library DIR] [--json] print SCAN [--frame N] "
+          "[--clicks c,m,y,d]\n"
+          "              [--rotate 0|90|180|270] [--name T] [--emulsion E] "
+          "[--paper P|own]\n"
+          "       qx [--library DIR] [--json] look SCAN --frame N "
+          "[--emulsion E] [--paper P|own]\n"
+          "              [--clicks c,m,y,d] [--rotate 0|90|180|270] "
+          "[--compare DIR]\n"
           "\n"
           "  %s URL         the scanner, https://host[:port] (or %s)\n"
           "  --fingerprint SHA  trust only the certificate with this SHA-256\n"
@@ -129,11 +156,30 @@ static void print_usage(FILE* out) {
           "does not\n"
           "develop  write a kept window spool's frames into its scan "
           "again\n"
+          "ls       the library's scans and frames, as the page's Library "
+          "lists them\n"
+          "render   the JPEG and thumb of each frame that has none (or of "
+          "--frame N)\n"
+          "rm       delete the scan's folder (a scanner named by %s or %s "
+          "is asked\n"
+          "         first whether a task still scans it)\n"
+          "print    change the print as the scan screen does, then render "
+          "the frame\n"
+          "         (--frame N) or every scanned frame again; --clicks, "
+          "--rotate and\n"
+          "         --name need --frame\n"
+          "look     the frame's choices in the Library's editor; --emulsion, "
+          "--paper,\n"
+          "         --clicks, --rotate keep new ones (not rendered); "
+          "--compare DIR writes\n"
+          "         its look and the base look as DIR/current.ppm and "
+          "DIR/base.ppm\n"
           "\n"
           "exit: 0 done, 1 failed, 2 bad command line, 3 another is in "
           "control,\n"
           "      4 scanner unreachable or its certificate refused\n",
-          ADDRESS_OPTION, ADDRESS_VARIABLE, QX_CLI_LIBRARY_VARIABLE);
+          ADDRESS_OPTION, ADDRESS_VARIABLE, QX_CLI_LIBRARY_VARIABLE,
+          ADDRESS_OPTION, ADDRESS_VARIABLE);
 }
 
 static qx_cli_exit refuse_command_line(const char* reason) {
@@ -149,6 +195,11 @@ static command command_named(const char* name) {
   if(strcmp(name, "library") == 0) return COMMAND_LIBRARY;
   if(strcmp(name, "scan") == 0) return COMMAND_SCAN;
   if(strcmp(name, "develop") == 0) return COMMAND_DEVELOP;
+  if(strcmp(name, "ls") == 0) return COMMAND_LIST;
+  if(strcmp(name, "render") == 0) return COMMAND_RENDER;
+  if(strcmp(name, "rm") == 0) return COMMAND_DELETE;
+  if(strcmp(name, "print") == 0) return COMMAND_PRINT;
+  if(strcmp(name, "look") == 0) return COMMAND_LOOK;
   if(strcmp(name, "help") == 0) return COMMAND_HELP;
   return COMMAND_NONE;
 }
@@ -174,11 +225,29 @@ static bool takes_flag(const char* argument, const char* name, bool* flag) {
   return true;
 }
 
+static bool is_library_viewer_command(command chosen) {
+  return chosen == COMMAND_LIST ||
+         chosen == COMMAND_RENDER ||
+         chosen == COMMAND_DELETE ||
+         chosen == COMMAND_PRINT ||
+         chosen == COMMAND_LOOK;
+}
+
+static bool is_print_command(command chosen) {
+  return chosen == COMMAND_PRINT || chosen == COMMAND_LOOK;
+}
+
 static bool takes_positional(const char* argument, options* chosen) {
   if(argument[0] == '-') return false;
   if(chosen->chosen == COMMAND_NONE) {
     chosen->chosen = command_named(argument);
     return chosen->chosen != COMMAND_NONE;
+  }
+  if(is_library_viewer_command(chosen->chosen) &&
+     chosen->chosen != COMMAND_LIST &&
+     chosen->scan_or_null == NULL) {
+    chosen->scan_or_null = argument;
+    return true;
   }
   if(chosen->chosen == COMMAND_STOP && chosen->task_id_or_null == NULL) {
     chosen->task_id_or_null = argument;
@@ -230,10 +299,12 @@ static const char* scan_mistake_or_null(const options* chosen) {
        chosen->is_jpeg_skipped ||
        has_frame_choices(chosen) ||
        chosen->holder_or_null != NULL ||
-       chosen->emulsion_or_null != NULL ||
+       (chosen->emulsion_or_null != NULL &&
+        is_print_command(chosen->chosen) == false) ||
        chosen->ppi_or_null != NULL) {
       return "--preview-only, --frames, --job, --fastest, --most-dmax, "
-             "--no-jpeg, --holder, --emulsion and --ppi are for scan";
+             "--no-jpeg, --holder and --ppi are for scan, --emulsion for "
+             "scan, print and look";
     }
     if(chosen->is_spool_kept && chosen->chosen != COMMAND_DEVELOP) {
       return "--keep-spool is for scan and develop";
@@ -268,6 +339,61 @@ static const char* library_mistake_or_null(const options* chosen) {
   return NULL;
 }
 
+static bool is_frame_number(const char* text) {
+  char* end = NULL;
+  long frame = strtol(text, &end, 10);
+  return end != text && *end == '\0' && frame > 0 && frame <= INT32_MAX;
+}
+
+static const char* print_option_mistake_or_null(const options* chosen) {
+  bool has_print_options = chosen->clicks_or_null != NULL ||
+                           chosen->rotate_or_null != NULL ||
+                           chosen->paper_or_null != NULL;
+  if(has_print_options && is_print_command(chosen->chosen) == false) {
+    return "--clicks, --rotate and --paper are for print and look";
+  }
+  if(chosen->name_or_null != NULL && chosen->chosen != COMMAND_PRINT) {
+    return "--name is for print";
+  }
+  if(chosen->compare_or_null != NULL && chosen->chosen != COMMAND_LOOK) {
+    return "--compare is for look";
+  }
+  bool needs_a_frame = chosen->chosen == COMMAND_LOOK ||
+                       chosen->clicks_or_null != NULL ||
+                       chosen->rotate_or_null != NULL ||
+                       chosen->name_or_null != NULL;
+  if(needs_a_frame && chosen->frame_or_null == NULL) {
+    return "look, --clicks, --rotate and --name need --frame N";
+  }
+  return NULL;
+}
+
+static const char* viewer_mistake_or_null(const options* chosen) {
+  bool is_viewer = is_library_viewer_command(chosen->chosen);
+  if(chosen->frame_or_null != NULL &&
+     chosen->chosen != COMMAND_RENDER &&
+     is_print_command(chosen->chosen) == false) {
+    return "--frame is for render, print and look";
+  }
+  if(chosen->frame_or_null != NULL &&
+     is_frame_number(chosen->frame_or_null) == false) {
+    return "--frame: a frame number is a whole number from 1";
+  }
+  const char* mistake = print_option_mistake_or_null(chosen);
+  if(mistake != NULL || is_viewer == false) return mistake;
+  if(chosen->chosen != COMMAND_LIST && chosen->scan_or_null == NULL) {
+    return "render, rm, print and look need a SCAN (its name in scans/)";
+  }
+  if(chosen->library_folder_or_null == NULL ||
+     chosen->library_folder_or_null[0] == '\0') {
+    return "a library: --library DIR or " QX_CLI_LIBRARY_VARIABLE;
+  }
+  if(chosen->is_take_over || chosen->is_queued_only) {
+    return "--take-over and --queued are for the scanner's commands";
+  }
+  return NULL;
+}
+
 static bool is_task_id(const char* text) {
   size_t digits = strlen(text);
   if(digits == 0 || digits > TASK_ID_DIGITS_MAX) return false;
@@ -287,7 +413,9 @@ static const char* command_line_mistake_or_null(const options* chosen) {
   }
   const char* mistake = library_mistake_or_null(chosen);
   if(mistake == NULL) mistake = scan_mistake_or_null(chosen);
+  if(mistake == NULL) mistake = viewer_mistake_or_null(chosen);
   if(mistake != NULL) return mistake;
+  if(is_library_viewer_command(chosen->chosen)) return NULL;
   if(chosen->chosen == COMMAND_LIBRARY || chosen->chosen == COMMAND_DEVELOP) {
     if(chosen->is_take_over || chosen->is_queued_only) {
       return "--take-over and --queued are for the scanner's commands";
@@ -340,6 +468,15 @@ static bool read_command_line(int argc, char** argv, options* chosen,
       takes_option_value(argc, argv, &at, "--job", &chosen->job_file_or_null) ||
       takes_flag(argument, "--fastest", &chosen->is_fastest) ||
       takes_flag(argument, "--most-dmax", &chosen->is_most_dmax) ||
+      takes_option_value(argc, argv, &at, "--frame", &chosen->frame_or_null) ||
+      takes_option_value(argc, argv, &at, "--clicks",
+                         &chosen->clicks_or_null) ||
+      takes_option_value(argc, argv, &at, "--rotate",
+                         &chosen->rotate_or_null) ||
+      takes_option_value(argc, argv, &at, "--name", &chosen->name_or_null) ||
+      takes_option_value(argc, argv, &at, "--paper", &chosen->paper_or_null) ||
+      takes_option_value(argc, argv, &at, "--compare",
+                         &chosen->compare_or_null) ||
       takes_positional(argument, chosen);
     if(strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0) {
       chosen->chosen = COMMAND_HELP;
@@ -355,8 +492,9 @@ static bool read_command_line(int argc, char** argv, options* chosen,
   if(chosen->url_or_null == NULL) {
     chosen->url_or_null = getenv(ADDRESS_VARIABLE);
   }
-  bool needs_library =
-    chosen->chosen == COMMAND_SCAN || chosen->chosen == COMMAND_DEVELOP;
+  bool needs_library = chosen->chosen == COMMAND_SCAN ||
+                       chosen->chosen == COMMAND_DEVELOP ||
+                       is_library_viewer_command(chosen->chosen);
   if(needs_library && chosen->library_folder_or_null == NULL) {
     chosen->library_folder_or_null = getenv(QX_CLI_LIBRARY_VARIABLE);
   }
@@ -736,6 +874,157 @@ static qx_cli_exit scan(qx_cli_client* client, const options* chosen) {
   return qx_cli_scan(client, &scan);
 }
 
+static int32_t read_print_settings(const options* chosen,
+                                   qx_cli_print_settings* settings,
+                                   ft_err* error) {
+  memset(settings, 0, sizeof *settings);
+  settings->emulsion_or_null = chosen->emulsion_or_null;
+  settings->paper_or_null = chosen->paper_or_null;
+  settings->name_or_null = chosen->name_or_null;
+  settings->has_clicks = chosen->clicks_or_null != NULL;
+  settings->has_rotate = chosen->rotate_or_null != NULL;
+  if(settings->has_clicks &&
+     qx_cli_print_read_clicks(chosen->clicks_or_null, settings->cmyd_clicks,
+                              error) != 0) {
+    return -1;
+  }
+  if(settings->has_rotate &&
+     qx_cli_print_read_whole_number(chosen->rotate_or_null, "--rotate",
+                                    &settings->clockwise_degrees, error) != 0) {
+    return -1;
+  }
+  return 0;
+}
+
+static int32_t chosen_frame_or_0(const options* chosen) {
+  if(chosen->frame_or_null == NULL) return 0;
+  return (int32_t)strtol(chosen->frame_or_null, NULL, 10);
+}
+
+static qx_cli_exit print_again(const options* chosen) {
+  qx_cli_print_options print = {chosen->library_folder_or_null,
+                                chosen->scan_or_null,
+                                chosen_frame_or_0(chosen),
+                                {0},
+                                chosen->is_json};
+  ft_err error = {""};
+  if(read_print_settings(chosen, &print.settings, &error) != 0) {
+    return refuse_command_line(error.message);
+  }
+  return qx_cli_print(&print);
+}
+
+static qx_cli_exit look_at_a_frame(const options* chosen) {
+  qx_cli_look_options look = {
+    chosen->library_folder_or_null, chosen->scan_or_null,
+    chosen_frame_or_0(chosen),      {0},
+    chosen->compare_or_null,        chosen->is_json};
+  ft_err error = {""};
+  if(read_print_settings(chosen, &look.settings, &error) != 0) {
+    return refuse_command_line(error.message);
+  }
+  return qx_cli_look(&look);
+}
+
+static bool is_task_scanning_the_strip(const qx_json* task,
+                                       const char* scan_id) {
+  static const char* const ENDED_STATES_THE_PAGES_DELETE_ALLOWS[] = {
+    "done", "failed", "stopped"};
+  if(strcmp(qx_cli_text_member_or_empty(task, "strip"), scan_id) != 0) {
+    return false;
+  }
+  const char* state = qx_cli_text_member_or_empty(task, "state");
+  for(size_t index = 0;
+      index < sizeof ENDED_STATES_THE_PAGES_DELETE_ALLOWS /
+                sizeof ENDED_STATES_THE_PAGES_DELETE_ALLOWS[0];
+      index++) {
+    if(strcmp(state, ENDED_STATES_THE_PAGES_DELETE_ALLOWS[index]) == 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static qx_cli_exit check_no_task_scans(qx_cli_client* client,
+                                       const char* scan_id) {
+  ft_err error = {""};
+  qx_cli_reply reply;
+  qx_cli_exchange exchange =
+    qx_cli_client_request(client, "GET", "/api/tasks", "", &reply, &error);
+  if(exchange != QX_CLI_EXCHANGED)
+    return qx_cli_exit_for_exchange(exchange, &error);
+  qx_json* queue = qx_json_parse(reply.body, reply.body_length, NULL);
+  const qx_json* tasks = qx_json_get(queue, "tasks");
+  qx_cli_exit result = QX_CLI_EXIT_OK;
+  if(reply.status_code != HTTP_OK ||
+     tasks == NULL ||
+     tasks->type != QX_JSON_ARRAY) {
+    result = qx_cli_say_unexpected_reply("GET /api/tasks", &reply);
+  }
+  for(const qx_json* task = result == QX_CLI_EXIT_OK ? tasks->first : NULL;
+      task != NULL && result == QX_CLI_EXIT_OK; task = task->next) {
+    if(is_task_scanning_the_strip(task, scan_id)) {
+      fprintf(stderr, "qx: delete %s: %s has a %s %s: stop it first\n", scan_id,
+              scan_id, qx_cli_text_member_or_empty(task, "kind"),
+              qx_cli_text_member_or_empty(task, "state"));
+      result = QX_CLI_EXIT_FAILED;
+    }
+  }
+  qx_json_free(queue);
+  qx_cli_reply_free(&reply);
+  return result;
+}
+
+static qx_cli_exit delete_a_scan(const options* chosen) {
+  bool is_scanner_named =
+    chosen->url_or_null != NULL && chosen->url_or_null[0] != '\0';
+  if(is_scanner_named) {
+    catch_stop_signals();
+    qx_cli_client client;
+    qx_cli_exit set_up = set_up_client(chosen, &client);
+    if(set_up != QX_CLI_EXIT_OK) return set_up;
+    qx_cli_exit checked = check_no_task_scans(&client, chosen->scan_or_null);
+    qx_cli_client_close(&client);
+    if(checked != QX_CLI_EXIT_OK) return checked;
+  } else {
+    fprintf(stderr,
+            "qx: no scanner named (%s or %s): not asked whether a "
+            "task still scans %s\n",
+            ADDRESS_OPTION, ADDRESS_VARIABLE, chosen->scan_or_null);
+  }
+  return qx_cli_viewer_delete(chosen->library_folder_or_null,
+                              chosen->scan_or_null, chosen->is_json);
+}
+
+static qx_cli_exit run_library_viewer_command(const options* chosen) {
+  qx_cli_render_options render = {chosen->library_folder_or_null,
+                                  chosen->scan_or_null,
+                                  chosen_frame_or_0(chosen), chosen->is_json};
+  switch(chosen->chosen) {
+    case COMMAND_LIST:
+      return qx_cli_viewer_list(chosen->library_folder_or_null,
+                                chosen->is_json);
+    case COMMAND_RENDER:
+      return qx_cli_render(&render);
+    case COMMAND_DELETE:
+      return delete_a_scan(chosen);
+    case COMMAND_PRINT:
+      return print_again(chosen);
+    case COMMAND_LOOK:
+      return look_at_a_frame(chosen);
+    case COMMAND_NONE:
+    case COMMAND_STATUS:
+    case COMMAND_WATCH:
+    case COMMAND_STOP:
+    case COMMAND_LIBRARY:
+    case COMMAND_SCAN:
+    case COMMAND_DEVELOP:
+    case COMMAND_HELP:
+      break;
+  }
+  return QX_CLI_EXIT_BAD_COMMAND_LINE;
+}
+
 static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
   switch(chosen->chosen) {
     case COMMAND_STATUS:
@@ -748,6 +1037,11 @@ static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
       return scan(client, chosen);
     case COMMAND_LIBRARY:
     case COMMAND_DEVELOP:
+    case COMMAND_LIST:
+    case COMMAND_RENDER:
+    case COMMAND_DELETE:
+    case COMMAND_PRINT:
+    case COMMAND_LOOK:
     case COMMAND_NONE:
     case COMMAND_HELP:
       break;
@@ -767,6 +1061,9 @@ int main(int argc, char** argv) {
   }
   if(chosen.chosen == COMMAND_LIBRARY) return init_library(&chosen);
   if(chosen.chosen == COMMAND_DEVELOP) return develop(&chosen);
+  if(is_library_viewer_command(chosen.chosen)) {
+    return run_library_viewer_command(&chosen);
+  }
   catch_stop_signals();
   qx_cli_client client;
   qx_cli_exit set_up = set_up_client(&chosen, &client);

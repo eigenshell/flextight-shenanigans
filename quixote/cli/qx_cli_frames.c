@@ -367,6 +367,17 @@ static void write_print_map(const qx_json* state, const char* key,
   ft_append_text(out, "}");
 }
 
+void qx_cli_frames_write_print(const qx_json* print_state,
+                               ft_text_buffer* out) {
+  ft_append_text(out, "{\"name\":");
+  write_print_map(print_state, "name", out);
+  ft_append_text(out, ",\"cmyd\":");
+  write_print_map(print_state, "cmyd", out);
+  ft_append_text(out, ",\"rotate\":");
+  write_print_map(print_state, "rot", out);
+  ft_append_text(out, "}");
+}
+
 static void write_json_or_empty_object(const qx_json* value,
                                        ft_text_buffer* out) {
   if(qx_json_is_object(value)) {
@@ -395,13 +406,9 @@ static int32_t write_sync_facts(const void* context, ft_text_buffer* out,
   write_json_or_empty_object(qx_json_get(call->decoded, "dust"), out);
   ft_append_text(out, ",\"detail\":");
   write_json_or_empty_object(qx_json_get(call->decoded, "detail"), out);
-  ft_append_text(out, ",\"print\":{\"name\":");
-  write_print_map(call->print_state, "name", out);
-  ft_append_text(out, ",\"cmyd\":");
-  write_print_map(call->print_state, "cmyd", out);
-  ft_append_text(out, ",\"rotate\":");
-  write_print_map(call->print_state, "rot", out);
-  ft_append_text(out, "},\"film\":");
+  ft_append_text(out, ",\"print\":");
+  qx_cli_frames_write_print(call->print_state, out);
+  ft_append_text(out, ",\"film\":");
   qx_json_write(call->film, out);
   ft_append_text(out, "}");
   return 0;

@@ -50,6 +50,8 @@ int32_t qx_cli_frames_set_up(ftw* engine, qx_cli_scan_file* scan,
 void qx_cli_frames_write_plan_spec(const qx_cli_frames_plan* plan,
                                    ft_text_buffer* out);
 
+void qx_cli_frames_write_print(const qx_json* print_state, ft_text_buffer* out);
+
 void qx_cli_frames_write_decisions(const qx_cli_frames* frames,
                                    ft_text_buffer* out);
 
