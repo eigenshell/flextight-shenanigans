@@ -14,7 +14,7 @@ int32_t qx_plan_js_to_int32(double number);
 double qx_plan_js_math_round(double number);
 
 typedef struct qx_plan_sizes {
-  double* share_long_side_px_or_0_unplanned;
+  double* target_long_side_px_or_0_unplanned;
   int32_t* focus_probe_before_window;
   int32_t* speed_over_dmax;
   int32_t* wants_hdr;

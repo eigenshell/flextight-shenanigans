@@ -492,11 +492,11 @@ static void test_sizes_per_frame_runs_never_share_a_window(void) {
 
   for(int i = 0; i < 5; i++) tg[i] = 0;
   CHECK(ft_plan_scans(&s, tg, 0, &ft_lens_default, 231.0, &e) == -1);
-  CHECK(strcmp(e.message, "share: no frames selected") == 0);
+  CHECK(strcmp(e.message, "scan: no frames selected") == 0);
   tg[1] = 50;
   CHECK(ft_plan_scans(&s, tg, 0, &ft_lens_default, 231.0, &e) == -1);
   CHECK(strcmp(e.message,
-               "share: frame 2: 50 px is out of range "
+               "scan: frame 2: 50 px is out of range "
                "(100..20000)") == 0);
 }
 

@@ -261,13 +261,14 @@ static void read_back_job_with_scans(ft_job* b) {
   CHECK(read_text(b, buf, &e) == 0);
 }
 
-static void test_share_keys_and_groups_round_trip(void) {
+static void test_target_and_scan_keys_round_trip(void) {
   ft_err e;
   char buf[4096];
   make_job_with_scans(&g_job);
   write_to_buffer(&g_job, buf, sizeof buf);
-  CHECK(strstr(buf, "share = 2000") && strstr(buf, "hf_half_res = yes"));
-  CHECK(strstr(buf, "group = 2") != NULL);
+  CHECK(strstr(buf, "\ntarget_px = 2000") &&
+        strstr(buf, "\nevery_frame_at_strip_ppi = yes"));
+  CHECK(strstr(buf, "\nscan = 2") != NULL);
   CHECK(read_text(&g_back, buf, &e) == 0);
   CHECK(g_back.target_long_side_pixels_or_0 == 2000 &&
         g_back.every_frame_at_strip_ppi);
@@ -277,14 +278,13 @@ static void test_share_keys_and_groups_round_trip(void) {
   CHECK(ft_validate_job(&g_back, &ft_lens_default, &e) == 0);
 }
 
-static void test_every_frame_at_strip_ppi_keeps_the_hf_half_res_key_and_its_no(
-  void) {
+static void test_every_frame_at_strip_ppi_writes_its_no(void) {
   ft_err e;
   char buf[4096];
   make_job_with_scans(&g_job);
   g_job.every_frame_at_strip_ppi = false;
   write_to_buffer(&g_job, buf, sizeof buf);
-  CHECK(strstr(buf, "\nhf_half_res = no\n") != NULL);
+  CHECK(strstr(buf, "\nevery_frame_at_strip_ppi = no\n") != NULL);
   CHECK(read_text(&g_back, buf, &e) == 0);
   CHECK(g_back.every_frame_at_strip_ppi == false);
   g_job.every_frame_at_strip_ppi = true;
@@ -293,11 +293,11 @@ static void test_every_frame_at_strip_ppi_keeps_the_hf_half_res_key_and_its_no(
   CHECK(g_back.every_frame_at_strip_ppi == true);
 }
 
-static void test_an_ordinary_job_writes_no_share_keys_and_no_groups(void) {
+static void test_an_ordinary_job_writes_no_target_and_no_scan_keys(void) {
   char buf[4096];
   make_two_frame_job(&g_job);
   write_to_buffer(&g_job, buf, sizeof buf);
-  CHECK(!strstr(buf, "share") && !strstr(buf, "group"));
+  CHECK(!strstr(buf, "target_px") && !strstr(buf, "\nscan = "));
 }
 
 static void test_scan_rules_ppi_bin_probe_order_and_no_split(void) {
@@ -306,7 +306,7 @@ static void test_scan_rules_ppi_bin_probe_order_and_no_split(void) {
   read_back_job_with_scans(b);
   b->frames[2].scan_or_0 = 0;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
-  CHECK(strstr(e.message, "without a group") != NULL);
+  CHECK(strstr(e.message, "without a scan number") != NULL);
   b->frames[2].scan_or_0 = 2;
   b->frames[2].bin_or_0_fastest = 2;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == 0);
@@ -338,21 +338,25 @@ static void test_scan_rules_ppi_bin_probe_order_and_no_split(void) {
   b->frames[0].along_start_mm = 3;
   b->target_long_side_pixels_or_0 = 0;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
-  CHECK(strstr(e.message, "group without share") != NULL);
+  CHECK(strstr(e.message, "scan without target_px") != NULL);
 }
 
-static void test_share_reader_limits(void) {
+static void test_target_and_scan_reader_limits(void) {
   ft_err e;
-  CHECK(read_text(&g_back, "[strip]\nholder = 24x217\nshare = 50\n", &e) == -1);
-  CHECK(read_text(&g_back, "[strip]\nholder = 24x217\nhf_half_res = maybe\n",
+  CHECK(read_text(&g_back, "[strip]\nholder = 24x217\ntarget_px = 50\n", &e) ==
+        -1);
+  CHECK(read_text(&g_back,
+                  "[strip]\nholder = 24x217\n"
+                  "every_frame_at_strip_ppi = maybe\n",
                   &e) == -1);
   CHECK(read_text(&g_back,
                   "[strip]\nholder = 24x217\n[frame 1]\nppi = 1500\n"
-                  "window = 50 4 36 24\ngroup = -1\n",
+                  "window = 50 4 36 24\nscan = -1\n",
                   &e) == -1);
 }
 
-static void test_share_px_is_written_only_when_set_one_target_per_group(void) {
+static void test_frame_target_is_written_only_when_set_one_target_per_scan(
+  void) {
   ft_job* b = &g_back;
   ft_err e;
   char buf[4096];
@@ -363,10 +367,12 @@ static void test_share_px_is_written_only_when_set_one_target_per_group(void) {
   size_t n = ft_format_job(b, buf, sizeof buf);
   CHECK(n < sizeof buf);
   CHECK(strstr(buf,
-               "group = 2   # window: frames of one group scan "
-               "together\nshare_px = 3000   # this frame's "
+               "scan = 2   # frames with one scan number are scanned "
+               "together\ntarget_px = 3000   # this frame's "
                "target, px on its long side\n") != NULL);
-  CHECK(strstr(strstr(buf, "share_px") + 1, "share_px") == NULL);
+  const char* frame_section = strstr(buf, "[frame");
+  const char* first_target = strstr(frame_section, "target_px");
+  CHECK(strstr(first_target + 1, "target_px") == NULL);
   ft_job* d = &g_job;
   CHECK(ft_parse_job(d, buf, n, &e) == 0);
   CHECK(d->frames[0].target_long_side_pixels_or_0 == 0 &&
@@ -375,25 +381,25 @@ static void test_share_px_is_written_only_when_set_one_target_per_group(void) {
   d->frames[0].scan_or_0 = 2;
   CHECK(ft_validate_job(d, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message,
-               "(frame 3): frames of group 2 differ in "
-               "share_px") != NULL);
+               "(frame 3): frames of scan 2 differ in "
+               "target_px") != NULL);
   d->frames[0].target_long_side_pixels_or_0 = 3000;
   CHECK(ft_validate_job(d, &ft_lens_default, &e) == 0);
   d->target_long_side_pixels_or_0 = 0;
   d->frames[0].scan_or_0 = d->frames[2].scan_or_0 = 0;
   CHECK(ft_validate_job(d, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message,
-               "(frame 1): share_px without share in "
+               "(frame 1): frame target_px without target_px in "
                "[strip]") != NULL);
 }
 
-static void test_share_px_below_the_range_names_its_line(void) {
+static void test_frame_target_below_the_range_names_its_line(void) {
   ft_err e;
   CHECK(read_text(&g_back,
-                  "[strip]\nholder = 24x217\nshare = 2000\n[frame 1]\n"
-                  "ppi = 1500\nwindow = 50 4 36 24\nshare_px = 50\n",
+                  "[strip]\nholder = 24x217\ntarget_px = 2000\n[frame 1]\n"
+                  "ppi = 1500\nwindow = 50 4 36 24\ntarget_px = 50\n",
                   &e) == -1 &&
-        strcmp(e.message, "line 7: bad value for share_px: 50") == 0);
+        strcmp(e.message, "line 7: bad value for target_px: 50") == 0);
 }
 
 static void test_job_without_bin_keys_scans_with_the_fastest_bin(void) {
@@ -542,6 +548,47 @@ static const char GOLDEN[] =
   "focus = shifted\n"
   "focus_offset = -1200\n"
   "film_base = 0.2512 0.6000 0.9123   # D r g b: unexposed film\n"
+  "target_px = 2450   # target: px on each frame's long side\n"
+  "every_frame_at_strip_ppi = yes\n"
+  "\n"
+  "[frame 1]\n"
+  "type = full\n"
+  "include = yes\n"
+  "ppi = 1729.5\n"
+  "bin = 2   # 0 = fastest; smaller = more light, slower\n"
+  "# bin options at 1729.5 ppi (time, light): 3: 96 s 1.3x "
+  "| "
+  "2: 139 s 2.1x | 1: 268 s 4.0x\n"
+  "window = 4.100 1.600 36.200 24.400   # y0 x0 length width, mm\n"
+  "tilt = 0.12\n"
+  "sprockets = no\n"
+  "straighten = no\n"
+  "confidence = high\n"
+  "focus_offset = 0\n"
+  "done = no\n"
+  "scan = 1   # frames with one scan number are scanned together\n"
+  "\n"
+  "[frame 7]\n"
+  "type = half\n"
+  "include = no\n"
+  "ppi = 6300\n"
+  "bin = 0   # 0 = fastest; smaller = more light, slower\n"
+  "window = 42.000 4.100 18.000 24.000   # y0 x0 length width, mm\n"
+  "tilt = 0.00\n"
+  "sprockets = yes\n"
+  "straighten = yes\n"
+  "confidence = low\n"
+  "focus_offset = -800\n"
+  "done = yes\n"
+  "scan = 2   # frames with one scan number are scanned together\n";
+
+static const char GOLDEN_WRITTEN_BEFORE_THE_GLOSSARY_KEYS[] =
+  "[strip]\n"
+  "holder = 24x217\n"
+  "film = negative\n"
+  "focus = shifted\n"
+  "focus_offset = -1200\n"
+  "film_base = 0.2512 0.6000 0.9123   # D r g b: unexposed film\n"
   "share = 2450   # scan to share: px on each frame's long side\n"
   "hf_half_res = yes\n"
   "\n"
@@ -561,6 +608,7 @@ static const char GOLDEN[] =
   "focus_offset = 0\n"
   "done = no\n"
   "group = 1   # window: frames of one group scan together\n"
+  "share_px = 2450\n"
   "\n"
   "[frame 7]\n"
   "type = half\n"
@@ -660,6 +708,35 @@ static void test_parse_reads_exactly_n_bytes_and_round_trips_byte_stable(void) {
   CHECK(ft_format_job(&g_back, buf2, sizeof buf2) == n &&
         strcmp(buf2, GOLDEN) == 0);
   CHECK(read_text(&g_back, GOLDEN, &e) == 0 && g_back.frames[1].was_scanned);
+}
+
+static void test_a_job_file_with_the_older_keys_still_loads(void) {
+  ft_err e;
+  CHECK(read_text(&g_back, GOLDEN_WRITTEN_BEFORE_THE_GLOSSARY_KEYS, &e) == 0);
+  CHECK(g_back.target_long_side_pixels_or_0 == 2450 &&
+        g_back.every_frame_at_strip_ppi &&
+        g_back.frames[0].scan_or_0 == 1 &&
+        g_back.frames[0].target_long_side_pixels_or_0 == 2450 &&
+        g_back.frames[1].scan_or_0 == 2);
+  CHECK(ft_validate_job(&g_back, &ft_lens_default, &e) == 0);
+  g_back.frames[0].target_long_side_pixels_or_0 = 0;
+  static char buf[8192];
+  CHECK(ft_format_job(&g_back, buf, sizeof buf) == sizeof GOLDEN - 1 &&
+        strcmp(buf, GOLDEN) == 0);
+}
+
+static void test_an_older_key_next_to_its_new_word_is_a_duplicate(void) {
+  ft_err e;
+  CHECK(read_text(&g_back,
+                  "[strip]\nholder = 24x217\ntarget_px = 2000\n"
+                  "share = 2000\n",
+                  &e) == -1 &&
+        strcmp(e.message, "line 4: duplicate key share") == 0);
+  CHECK(read_text(&g_back,
+                  "[strip]\nholder = 24x217\n[frame 1]\nppi = 1500\n"
+                  "window = 50 4 36 24\ngroup = 1\nscan = 1\n",
+                  &e) == -1 &&
+        strcmp(e.message, "line 7: duplicate key scan") == 0);
 }
 
 static void test_buffer_parse_errors_name_the_line(void) {
@@ -812,13 +889,13 @@ int main(void) {
   test_bin_is_written_read_back_and_its_options_listed();
   test_film_base_round_trips_and_absent_means_not_set();
   test_film_base_is_three_densities_from_0_to_4_5();
-  test_share_keys_and_groups_round_trip();
-  test_every_frame_at_strip_ppi_keeps_the_hf_half_res_key_and_its_no();
-  test_an_ordinary_job_writes_no_share_keys_and_no_groups();
+  test_target_and_scan_keys_round_trip();
+  test_every_frame_at_strip_ppi_writes_its_no();
+  test_an_ordinary_job_writes_no_target_and_no_scan_keys();
   test_scan_rules_ppi_bin_probe_order_and_no_split();
-  test_share_reader_limits();
-  test_share_px_is_written_only_when_set_one_target_per_group();
-  test_share_px_below_the_range_names_its_line();
+  test_target_and_scan_reader_limits();
+  test_frame_target_is_written_only_when_set_one_target_per_scan();
+  test_frame_target_below_the_range_names_its_line();
   test_job_without_bin_keys_scans_with_the_fastest_bin();
   test_parse_errors_carry_the_line_number();
   test_validation_checks_holder_ppi_window_and_optics();
@@ -828,6 +905,8 @@ int main(void) {
   test_hash_starts_a_comment_after_a_value();
   test_validation_refuses_offsets_tilt_nan_and_no_frames();
   test_buffer_writer_matches_the_golden_and_the_stream_writer();
+  test_a_job_file_with_the_older_keys_still_loads();
+  test_an_older_key_next_to_its_new_word_is_a_duplicate();
   test_format_too_small_returns_the_length_and_cuts_the_text();
   test_a_bad_frame_type_writes_nothing();
   test_parse_reads_exactly_n_bytes_and_round_trips_byte_stable();

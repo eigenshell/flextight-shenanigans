@@ -63,7 +63,7 @@ def test_synthetic_share_window_scans_one_full_frame_its_box_1_mm_off_100(
     keys = window_txt_keys(synthetic_share_window_scan)
     frame_at_holder_mm, frame_long_mm = 100.0, 36.0
     preview_box_offset_mm = 1.0
-    number, kind, along_mm, length_mm = keys["share_frame"].split()[:4]
+    number, kind, along_mm, length_mm = keys["scan_frame"].split()[:4]
     assert (number, kind) == ("1", "full")
     assert float(along_mm) == frame_at_holder_mm + preview_box_offset_mm
     assert float(length_mm) == frame_long_mm
@@ -81,7 +81,7 @@ def three_window_scans(d, scan):
         shutil.copy(d / "job_win01.raw", w)
         shutil.copy(d / "job_win01.raw.cal", str(w) + ".cal")
         txt = (d / "job_win01.raw.txt").read_text()
-        txt = txt.replace("share_frame=1 ", "share_frame=%d " % n)
+        txt = txt.replace("scan_frame=1 ", "scan_frame=%d " % n)
         if n == 3:
             txt = txt.replace("film_base=0.2076 0.3979 0.6021",
                               THIRD_WINDOW_FILM_BASE)
@@ -1437,10 +1437,11 @@ def test_wasm_holder_decide(wasm):
 PREVIEW_JOB = ROOT / "tests" / "fixtures" / "ftwebd" / "preview.job"
 PX_4MP, PX_6MP, SKIPPED = 2450, 3000, 0
 REVIEW_SIZES_BY_FRAME = (PX_4MP, PX_4MP, PX_6MP, SKIPPED, PX_4MP, SKIPPED)
-SHARE_KEYS_FRAMES_1_2 = (
-    "film=negative\nholder=24x217\nshare=2450\nhf_half_res=0\n"
-    "share_frame=1 full 4.000 36.000 1.600 24.400\n"
-    "share_frame=2 full 42.000 36.000 1.600 24.400\n")
+SCAN_KEYS_FRAMES_1_2 = (
+    "film=negative\nholder=24x217\ntarget_px=2450\n"
+    "every_frame_at_strip_ppi=0\n"
+    "scan_frame=1 full 4.000 36.000 1.600 24.400\n"
+    "scan_frame=2 full 42.000 36.000 1.600 24.400\n")
 FT_CROP_REACH_ROUNDING_INSET_MM = 0.01
 HOLDER_24X217_ACROSS_MM = 32.0
 SHARE_MARGIN_MM = 2.0
@@ -1502,7 +1503,7 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
         (2150, 2, "probe", 0, 1, 22.0)
     assert (got[0]["base_source"], got[0]["width"], got[0]["reference"],
             got[0]["lean"]) == (3, 0.0, 0.0, 1)
-    assert got[0]["keys"] == SHARE_KEYS_FRAMES_1_2.split("share_frame=2")[0]
+    assert got[0]["keys"] == SCAN_KEYS_FRAMES_1_2.split("scan_frame=2")[0]
     assert got[1]["task"]["window"]["y"] == 40000
     assert got[1]["task"]["frames"] == [2]
     assert got[2]["task"]["window"]["ppi"] == 2117
@@ -1527,8 +1528,8 @@ def test_engine_crop_band_at_high_ppi_is_the_grain_score_lines(tools):
 
 
 @needs_cc
-def test_engine_tasks_without_a_probe_never_crop_and_group_frames(tools,
-                                                                  tmp_path):
+def test_engine_tasks_without_a_probe_never_crop_and_scan_frames_together(
+        tools, tmp_path):
     off = cli_tasks(tools, tmp_path)
     assert [t["name"] for t in off][0] == "w01.02_h7c3c0632"
     assert [(t["source"], t["n"], t["scan"]) for t in off] == \
@@ -1537,9 +1538,9 @@ def test_engine_tasks_without_a_probe_never_crop_and_group_frames(tools,
 
 
 @needs_cc
-def test_engine_share_keys_by_frames(tools):
+def test_engine_scan_keys_by_frames(tools):
     assert cli_out(tools, "--keys", PREVIEW_JOB, 2450, 1, 2) == \
-        SHARE_KEYS_FRAMES_1_2
+        SCAN_KEYS_FRAMES_1_2
 
 
 def probe(tools, ppi, b, centre, width, reference, points, lean=1):
@@ -2729,9 +2730,9 @@ def test_wasm_library_view_ops(wasm):
 
 
 
-def group_of_frame(text, n):
+def scan_of_frame(text, n):
     section = text.split("[frame %d]" % n)[1].split("[frame")[0]
-    return int(re.search(r"\ngroup = (\d+)", section)[1])
+    return int(re.search(r"\nscan = (\d+)", section)[1])
 
 
 HDR_DMAX_TXT = ("# scale dark_lines white_lines dark_r dark_g dark_b span_r"
@@ -3000,8 +3001,8 @@ def test_wasm_plan_ops(wasm):
     assert "fastest = " not in frame_1(plan["text"])
     assert "hdr = yes" in frame_1(hdr["text"])
     assert "hdr = " not in frame_1(plan["text"])
-    assert group_of_frame(hdr["text"], 1) not in \
-        [group_of_frame(hdr["text"], n) for n in (2, 3, 4, 5, 6)
+    assert scan_of_frame(hdr["text"], 1) not in \
+        [scan_of_frame(hdr["text"], n) for n in (2, 3, 4, 5, 6)
          if "[frame %d]" % n in hdr["text"]]
     assert bin_of(fast["text"]) > bin_of(plan["text"])
     assert band == {"y0": 129, "ny": 287, "x0": 68, "nx": 204}
@@ -3701,9 +3702,9 @@ def test_engine_job_text_is_the_plan_once_planned_else_the_base(wasm):
         X.ftw_job_text(w);
         return [base, text()];""" % PLANNED_SIZES_BY_FRAME,
         PREVIEW_JOB.read_text())
-    groups = lambda t: set(re.findall(r"^group = (\d+)", t, re.M))
-    assert groups(base) == set() and "share = " not in base
-    assert groups(planned) == {"0", "1", "2", "3"}
+    scans = lambda t: set(re.findall(r"^scan = (\d+)", t, re.M))
+    assert scans(base) == set() and "target_px = " not in base
+    assert scans(planned) == {"0", "1", "2", "3"}
 
 
 @needs_cc
@@ -4376,7 +4377,7 @@ def test_engine_page_plans_every_frame_at_strip_ppi_old_jobs_keep_no(
         wasm, three_frame_preview):
     streamed, reloaded = engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
         const sizes = () => f64([2450, 2450, 2450])[0];
-        const key = () => /^hf_half_res = .*$/m.exec(text())[0];
+        const key = () => /^every_frame_at_strip_ppi = .*$/m.exec(text())[0];
         X.ftw_plan(w, sizes(), 0, 3);
         X.ftw_job_text(w);
         const streamed = key();
@@ -4384,7 +4385,8 @@ def test_engine_page_plans_every_frame_at_strip_ppi_old_jobs_keep_no(
         X.ftw_plan(w, sizes(), 0, 3);
         X.ftw_job_text(w);
         return [streamed, key()];""", three_frame_preview)
-    assert (streamed, reloaded) == ("hf_half_res = yes", "hf_half_res = no")
+    assert (streamed, reloaded) == ("every_frame_at_strip_ppi = yes",
+                                  "every_frame_at_strip_ppi = no")
 
 
 def window_files(scan):
@@ -4437,7 +4439,7 @@ def test_engine_jpeg_handles_take_raw_lines_and_count_the_rows_to_come(
     assert head.startswith(JPEG_SOI) and len(head) == sos + 2 + \
         sos_header_bytes
     assert twice == [REFUSED, "jpeg: that frame is open already"]
-    assert not_in_window == [REFUSED, "share: frame 2 is not in the window"]
+    assert not_in_window == [REFUSED, "scan: frame 2 is not in the window"]
     assert left == sorted(left, reverse=True) and left[-1] == 0
     assert after_last == [0, 0]
     assert tail[:jpeg_bytes].endswith(JPEG_EOI)

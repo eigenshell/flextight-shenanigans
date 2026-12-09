@@ -104,7 +104,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_sha256_begin ftw_sha256_update ftw_sha256_end \
 	ftw_stream_begin ftw_stream_feed \
 	ftw_stream_end ftw_stream_windows ftw_decode_table ftw_dark_offsets \
-	ftw_tasks ftw_frame_estimate ftw_share_keys ftw_probe_add \
+	ftw_tasks ftw_frame_estimate ftw_scan_keys ftw_probe_add \
 	ftw_release \
 	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
 	ftw_focusmap_peak \

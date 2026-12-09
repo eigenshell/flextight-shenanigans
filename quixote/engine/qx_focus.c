@@ -337,7 +337,7 @@ static bool find_focus_crop(const qx_strip_view* strip,
     const ft_job_frame* frame = &plan->frames[i];
     double low, high,
       middle = frame->along_start_mm + frame->along_length_mm / 2, score;
-    if(!frame->is_included || frame->scan_or_0 != question->group) continue;
+    if(!frame->is_included || frame->scan_or_0 != question->scan) continue;
     low =
       frame->across_start_mm > reach_low ? frame->across_start_mm : reach_low;
     high = frame->across_start_mm + frame->across_width_mm < reach_high
@@ -452,25 +452,25 @@ qx_focus_probe_start qx_focus_plan_probe(
   return start;
 }
 
-static bool does_group_probe_before_its_window(const ft_job* plan,
-                                               int32_t group) {
+static bool does_scan_probe_before_its_window(const ft_job* plan,
+                                              int32_t scan) {
   for(uint32_t index = 0; index < plan->frame_count; index++) {
     const ft_job_frame* frame = &plan->frames[index];
     if(frame->is_included &&
-       frame->scan_or_0 == group &&
+       frame->scan_or_0 == scan &&
        frame->has_focus_probe_before_window)
       return true;
   }
   return false;
 }
 
-qx_focus_group_verdict qx_focus_judge_group(const qx_focus* focus,
-                                            const ft_lens* lens,
-                                            const qx_strip_view* strip,
-                                            const ft_job* plan, int32_t group,
-                                            const ft_crop_request* request,
-                                            int64_t window_ppi) {
-  qx_focus_group_verdict judged;
+qx_focus_scan_verdict qx_focus_judge_scan(const qx_focus* focus,
+                                          const ft_lens* lens,
+                                          const qx_strip_view* strip,
+                                          const ft_job* plan, int32_t scan,
+                                          const ft_crop_request* request,
+                                          int64_t window_ppi) {
+  qx_focus_scan_verdict judged;
   memset(&judged.probe, 0, sizeof judged.probe);
   judged.scale = request->ppi * request->bin_or_0_fastest;
   judged.step =
@@ -478,10 +478,10 @@ qx_focus_group_verdict qx_focus_judge_group(const qx_focus* focus,
   judged.bucket =
     ft_get_focusmap_bucket((double)window_ppi, request->bin_or_0_fastest);
   qx_focus_window_question question = {
-    plan, group, request, judged.step, judged.bucket, judged.scale};
+    plan, scan, request, judged.step, judged.bucket, judged.scale};
   judged.window = qx_focus_judge_window(focus, lens, strip, &question);
   bool is_probe_with_band =
-    does_group_probe_before_its_window(plan, group) && judged.window.has_band;
+    does_scan_probe_before_its_window(plan, scan) && judged.window.has_band;
   judged.is_probe = is_probe_with_band && !judged.window.is_map_trusted;
   judged.is_skipped = is_probe_with_band && judged.window.is_map_trusted;
   if(judged.is_probe)

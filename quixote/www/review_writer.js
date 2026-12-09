@@ -123,7 +123,7 @@ async function wrBegin(q, p) {
   if (!cal) throw new Error("no calibration before the image");
   dmaxFromFreshScan(cal, p.head);
   const fr = framesOf(q.name),
-    ks = keysOf(q.name) || (await ft("shareKeys", fr, pxOf(fr[0]))),
+    ks = keysOf(q.name) || (await ft("scanKeys", fr, pxOf(fr[0]))),
     mt = partHeaderOrStandard(p.head) + ks;
   q.dir = await scanDirs(q.s);
   const was = framesWrittenByTask.get(taskKey(q.boot, q.id)) || new Set();

@@ -11,6 +11,7 @@
 #include "ft_dmax.h"
 #include "ft_dmax_text.h"
 #include "ft_exposure.h"
+#include "ft_scan_cut.h"
 #include "ft_version.h"
 #include "ftweb.h"
 
@@ -302,6 +303,20 @@ static char* copy_with_newline_before_and_nul_after(const void* text,
   return copy;
 }
 
+static int read_scan_frame_numbers(const void* meta, size_t length,
+                                   int* numbers, int capacity) {
+  static ft_scan_metadata metadata;
+  ft_err error;
+  int count = 0;
+  if(ft_parse_scan_metadata(meta, length, &metadata, &error) != 0) {
+    fprintf(stderr, "ftdev: %s\n", error.message);
+    return -1;
+  }
+  for(uint32_t i = 0; i < metadata.frame_count && count < capacity; i++)
+    numbers[count++] = (int)metadata.preview_frames[i].job_frame_number;
+  return count;
+}
+
 static int quick_window(ftw* w, const char* win,
                         int lines_per_call_or_0_for_random,
                         int thumb_long_side_px_or_0, const char* outdir) {
@@ -329,8 +344,11 @@ static int quick_window(ftw* w, const char* win,
   t = strstr(text, "\npx=");
   px = t ? atoi(t + 4) : 0;
   row = (size_t)px * 6;
-  for(t = text; (t = strstr(t, "\nshare_frame=")) != NULL && n < 64; t++) {
-    q[n].frame = atoi(t + 13);
+  int numbers[64];
+  int number_count = read_scan_frame_numbers(meta, nm, numbers, 64);
+  if(number_count < 0) goto out;
+  for(i = 0; i < number_count; i++) {
+    q[n].frame = numbers[i];
     q[n].pieces = q[n].bytes = 0;
     q[n].handle = ftw_jpeg_begin(w, q[n].frame, cal, nc, faul, nfa, meta, nm,
                                  NULL, 0, thumb_long_side_px_or_0);
@@ -487,8 +505,8 @@ static int dng_window(ftw* w, const char* win,
   if(only_frame_or_minus_1 >= 0) {
     frames[nf++] = only_frame_or_minus_1;
   } else {
-    for(t = text; (t = strstr(t, "\nshare_frame=")) != NULL && nf < 64; t++)
-      frames[nf++] = atoi(t + 13);
+    nf = read_scan_frame_numbers(meta, nm, frames, 64);
+    if(nf < 0) goto out;
   }
   for(i = 0; i < nf; i++) {
     const char* d = desc ? desc : "";
@@ -748,7 +766,7 @@ static int keys(ftw* w, int argc, char** argv) {
   if(argc < 3) return EXIT_BAD_COMMAND_LINE;
   if(pass_text_file_to(w, argv[0], ftw_job_load)) return 1;
   for(i = 2; i < argc && n < 64; i++) frames[n++] = atoi(argv[i]);
-  if(ftw_share_keys(w, frames, n, atof(argv[1])) < 0)
+  if(ftw_scan_keys(w, frames, n, atof(argv[1])) < 0)
     return report_engine_error(w);
   printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
   return 0;

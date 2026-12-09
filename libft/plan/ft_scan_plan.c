@@ -74,7 +74,7 @@ static int32_t check_scan_input(const ft_scan_frame* frames,
                                 uint32_t frame_count,
                                 const ft_scan_options* options, ft_err* error) {
   if(frame_count < 1 || frame_count > FT_MAX_FRAMES_PER_STRIP) {
-    return ft_fail(error, "share: %u frames selected (1..%d)",
+    return ft_fail(error, "scan: %u frames selected (1..%d)",
                    (unsigned)frame_count, FT_MAX_FRAMES_PER_STRIP);
   }
   bool are_options_valid =
@@ -83,7 +83,7 @@ static int32_t check_scan_input(const ft_scan_frame* frames,
     options->window_end_margin_mm >= 0 &&
     options->window_end_margin_mm <= MAX_MARGIN_MM &&
     options->holder_scan_length_mm > 0;
-  if(are_options_valid == false) return ft_fail(error, "share: bad options");
+  if(are_options_valid == false) return ft_fail(error, "scan: bad options");
   for(uint32_t index = 0; index < frame_count; index++) {
     const ft_scan_frame* frame = &frames[index];
     bool is_inside = frame->length_mm > 0 &&
@@ -92,14 +92,14 @@ static int32_t check_scan_input(const ft_scan_frame* frames,
                      frame->along_start_mm + frame->length_mm <=
                        options->holder_scan_length_mm;
     if(is_inside == false) {
-      return ft_fail(error, "share: frame %u outside the holder",
+      return ft_fail(error, "scan: frame %u outside the holder",
                      (unsigned)frame->job_frame_number);
     }
     if(index == 0) continue;
     const ft_scan_frame* previous = &frames[index - 1];
     if(!(frame->along_start_mm >=
          previous->along_start_mm + previous->length_mm - COMPARE_TOLERANCE)) {
-      return ft_fail(error, "share: frame %u overlaps or precedes frame %u",
+      return ft_fail(error, "scan: frame %u overlaps or precedes frame %u",
                      (unsigned)frame->job_frame_number,
                      (unsigned)previous->job_frame_number);
     }
@@ -132,7 +132,7 @@ int32_t ft_estimate_scan(const ft_scan_frame* selected_frames_ascending,
   double scale_ppi = ppi * bin;
   if(is_bin_usable(bin, scale_ppi) == false) {
     return ft_fail(
-      error, "share: %g ppi x bin %d = optics %g, outside %.0f..%.0f", ppi,
+      error, "scan: %g ppi x bin %d = optics %g, outside %.0f..%.0f", ppi,
       (int)bin, scale_ppi, FT_CURVE_TRUSTED_MIN_SCALE_PPI, FT_SCALE_MAX_PPI);
   }
   memset(estimate, 0, sizeof *estimate);
@@ -182,9 +182,9 @@ int32_t ft_find_scan_candidates(const ft_scan_frame* frames,
                                 const ft_scan_options* options,
                                 const ft_lens* lens,
                                 ft_scan_estimate candidates[6], ft_err* error) {
-  if(frame_count < 1) return ft_fail(error, "share: no frames selected");
+  if(frame_count < 1) return ft_fail(error, "scan: no frames selected");
   double needed = ft_get_scan_ppi_needed(frames, frame_count, options);
-  if(!(needed > 0)) return ft_fail(error, "share: frames have no size");
+  if(!(needed > 0)) return ft_fail(error, "scan: frames have no size");
   int32_t candidate_count = 0;
   for(size_t index = 0; index < BIN_COUNT; index++) {
     int32_t bin = BINS_LARGEST_FIRST[index];
@@ -203,7 +203,7 @@ int32_t ft_find_scan_candidates(const ft_scan_frame* frames,
     candidate_count++;
   }
   if(candidate_count == 0) {
-    return ft_fail(error, "share: %g ppi is beyond the optics (max %.0f)",
+    return ft_fail(error, "scan: %g ppi is beyond the optics (max %.0f)",
                    needed, FT_SCALE_MAX_PPI);
   }
   return candidate_count;
@@ -278,7 +278,7 @@ int32_t ft_plan_scans(ft_job* job,
     if(target == 0) continue;
     if(!(target >= MIN_TARGET_PIXELS && target <= MAX_TARGET_PIXELS)) {
       return ft_fail(error,
-                     "share: frame %u: %g px is out of range (100..20000)",
+                     "scan: frame %u: %g px is out of range (100..20000)",
                      (unsigned)frame->number, target);
     }
     ft_scan_frame scan_frame = make_scan_frame_from_job_frame(frame);
@@ -302,7 +302,7 @@ int32_t ft_plan_scans(ft_job* job,
       smallest_target = target;
     }
   }
-  if(selected_count == 0) return ft_fail(error, "share: no frames selected");
+  if(selected_count == 0) return ft_fail(error, "scan: no frames selected");
   for(uint32_t index = 0; index < job->frame_count; index++) {
     job->frames[index].is_included = false;
     job->frames[index].scan_or_0 = 0;

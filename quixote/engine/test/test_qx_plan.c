@@ -44,9 +44,9 @@ static void test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans(void) {
   CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), JOB_FRAMES, 3,
                            &sizes, NULL) == 0);
   CHECK(sizes.count == 3 && sizes.is_empty == false);
-  CHECK(sizes.share_long_side_px_or_0_unplanned[0] == 2450 &&
-        sizes.share_long_side_px_or_0_unplanned[1] == 0 &&
-        sizes.share_long_side_px_or_0_unplanned[2] == 4500);
+  CHECK(sizes.target_long_side_px_or_0_unplanned[0] == 2450 &&
+        sizes.target_long_side_px_or_0_unplanned[1] == 0 &&
+        sizes.target_long_side_px_or_0_unplanned[2] == 4500);
   qx_plan_sizes_free(&sizes);
 }
 
@@ -86,9 +86,9 @@ static void test_sizes_follow_the_jobs_frame_numbers_in_any_order(void) {
   CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), JOB_FRAMES_SHUFFLED,
                            3, &sizes, NULL) == 0);
   CHECK(sizes.count == 3);
-  CHECK(sizes.share_long_side_px_or_0_unplanned[0] == 4500 &&
-        sizes.share_long_side_px_or_0_unplanned[1] == 2450 &&
-        sizes.share_long_side_px_or_0_unplanned[2] == 0);
+  CHECK(sizes.target_long_side_px_or_0_unplanned[0] == 4500 &&
+        sizes.target_long_side_px_or_0_unplanned[1] == 2450 &&
+        sizes.target_long_side_px_or_0_unplanned[2] == 0);
   CHECK(sizes.focus_probe_before_window[0] == 0 &&
         sizes.focus_probe_before_window[1] == 0 &&
         sizes.focus_probe_before_window[2] == 1);
@@ -104,7 +104,7 @@ static void test_some_asked_and_no_px_above_0_is_nothing_to_plan(void) {
   CHECK(qx_plan_sizes_read(NO_PX_FOR_THE_PPI, strlen(NO_PX_FOR_THE_PPI),
                            JOB_FRAMES, 1, &sizes, NULL) == 0);
   CHECK(sizes.is_empty &&
-        sizes.share_long_side_px_or_0_unplanned[0] == 0 &&
+        sizes.target_long_side_px_or_0_unplanned[0] == 0 &&
         sizes.focus_probe_before_window[0] == 1);
   qx_plan_sizes_free(&sizes);
 }

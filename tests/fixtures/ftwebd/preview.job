@@ -3,8 +3,8 @@ holder = 24x217
 film = negative
 focus = shifted
 focus_offset = 0
-share = 2450   # scan to share: px on each frame's long side
-hf_half_res = no
+target_px = 2450   # target: px on each frame's long side
+every_frame_at_strip_ppi = no
 
 [frame 1]
 type = full
@@ -19,7 +19,7 @@ straighten = no
 confidence = high
 focus_offset = 0
 done = no
-group = 1   # window: frames of one group scan together
+scan = 1   # frames with one scan number are scanned together
 
 [frame 2]
 type = full
@@ -34,7 +34,7 @@ straighten = no
 confidence = high
 focus_offset = 0
 done = no
-group = 1   # window: frames of one group scan together
+scan = 1   # frames with one scan number are scanned together
 
 [frame 3]
 type = full
@@ -49,7 +49,7 @@ straighten = no
 confidence = high
 focus_offset = 0
 done = no
-group = 1   # window: frames of one group scan together
+scan = 1   # frames with one scan number are scanned together
 
 [frame 4]
 type = full
@@ -64,7 +64,7 @@ straighten = no
 confidence = high
 focus_offset = 0
 done = no
-group = 1   # window: frames of one group scan together
+scan = 1   # frames with one scan number are scanned together
 
 [frame 5]
 type = full
@@ -79,7 +79,7 @@ straighten = no
 confidence = high
 focus_offset = 0
 done = no
-group = 1   # window: frames of one group scan together
+scan = 1   # frames with one scan number are scanned together
 
 [frame 6]
 type = partial
@@ -94,4 +94,4 @@ straighten = no
 confidence = high
 focus_offset = 0
 done = no
-group = 0   # window: frames of one group scan together
+scan = 0   # frames with one scan number are scanned together
