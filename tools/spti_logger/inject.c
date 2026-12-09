@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <windows.h>
 #include <stdio.h>
 #include <string.h>
-#include <windows.h>
 
 #define LOADLIBRARY_WAIT_PAST_ANTIVIRUS_STALLS INFINITE
 

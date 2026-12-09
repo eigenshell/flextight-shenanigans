@@ -16,8 +16,8 @@ same on every platform. Codename, not a product name.
 _Avoid_: the box, poc, bridge, bridge server, ftwebd
 
 **Platform**:
-What Sancho runs on: Linux, the Pico (RP2350), or the browser (a try-it demo
-with a simulated scanner). A platform holds only the bare minimum Sancho needs
+What Sancho runs on: Linux, Windows, the Pico (RP2350), or the browser (a
+try-it demo with a simulated scanner). A platform holds only the bare minimum Sancho needs
 to run on that machine (clock, network, storage, threads, the SCSI bus) and
 never decides anything about scans or the page; Sancho behaves the same on
 every platform.
@@ -37,7 +37,7 @@ _Avoid_: USB mode, Wi-Fi mode, USB firmware
 
 **SCSI adapter**:
 The board or card that joins a platform to the scanner's SCSI bus: the
-Adaptec card on Linux, the adapter board on the Pico.
+Adaptec card on Linux and Windows, the adapter board on the Pico.
 _Avoid_: bridge, interface, Sancho board
 
 **Simulated scanner**:

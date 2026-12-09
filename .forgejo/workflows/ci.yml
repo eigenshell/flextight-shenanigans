@@ -145,6 +145,26 @@ jobs:
           make -C sancho/browser test
           node sancho/browser/test/test_page_bridge.mjs wasm
 
+  windows:
+    if: github.event_name != 'pull_request'
+    runs-on: docker
+    container:
+      image: ft-ci:0d7443207f23
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - name: Sancho's Windows platform cross-builds, 32-bit as FlexColor's SCSI calls need, without warnings
+        run: |
+          set -o pipefail
+          apt-get update -q
+          apt-get install -yq --no-install-recommends gcc-mingw-w64-i686
+          make -C sancho/windows -j 2 MBEDTLS_36_DIR="$PICO_SDK_PATH/lib/mbedtls" 2>&1 | tee windows.log
+          if grep -n "warning:" windows.log; then
+            echo "::error::the Windows build printed warnings"
+            exit 1
+          fi
+          test -s sancho/windows/ftwebd.exe
+          test -s sancho/windows/ftwebd_simulated.exe
+
   pico:
     runs-on: docker
     container:

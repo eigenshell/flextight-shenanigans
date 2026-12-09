@@ -1,5 +1,41 @@
 # ftwebd — the scanner box's web server
 
+## Install
+
+A Linux PC with a SCSI card Linux supports (an Adaptec 2940AU here) and
+the scanner on its bus. On Debian 13:
+
+1. Build Sancho and the page's engine:
+
+       apt install build-essential pkg-config git curl libjpeg-dev liblcms2-dev libmbedtls-dev
+       git clone <this repo> /root/flexcolor && cd /root/flexcolor
+       make -C sancho/posix                                         # sancho/posix/ftwebd
+       eval "$(tools/site/deps.sh)" && make -C quixote/engine www   # quixote/www/ftweb.wasm
+
+   (Or build `ftweb.wasm` on another PC and copy it into
+   `/root/flexcolor/quixote/www/`.)
+
+2. Give it a folder and start it as root (the scanner's `/dev/sgN` is
+   root's):
+
+       mkdir -p /root/run && cd /root/run
+       ln -s /root/flexcolor/sancho/posix/ftwebd . && ln -s /root/flexcolor/quixote/www www
+       ./ftwebd
+
+3. Open `https://<the PC>:8080/` from any device on the network. The
+   browser warns once about the self-signed certificate (HTTPS below).
+   The first time, the page asks for the scanner's microcode,
+   `MICROCOD.3XX` (any FlexColor from 3.6.6 to 4.8.13 has it); Sancho
+   keeps a copy in `/var/lib/ftwebd`. Ctrl+C stops it: a running scan
+   is aborted and the scanner parked.
+
+4. To start it with the PC instead:
+
+       cp /root/flexcolor/sancho/posix/ftwebd.service /etc/systemd/system/
+       systemctl daemon-reload && systemctl enable --now ftwebd
+
+Debian, below, is the scanner box as it runs now.
+
 > **In transition.** ftwebd now runs the scanner itself (Sancho's task
 > queue, in-process: it never starts `ft`) and speaks the JSON task
 > routes below, with a session token. The review page described here
@@ -147,8 +183,10 @@ The build needs mbedTLS 3.6: the system's when it is 3.6 or a later 3.x
 (Debian trixie), else a 3.6 source tree built into `mk/build/`:
 `make -C sancho/posix MBEDTLS_36_DIR=$PICO_SDK_PATH/lib/mbedtls`.
 
-`ftwebd.service` runs the same from systemd (`systemd-analyze verify`
-accepts it; not yet enabled on the box):
+`ftwebd.service` runs it from systemd without `--microcode`, as the
+Pico runs: the stored image, else `MICROCOD.3XX` in `--state-dir`, else
+the page's setup step (`systemd-analyze verify` accepts it; not yet
+enabled on the box):
 `cp sancho/posix/ftwebd.service /etc/systemd/system/ && systemctl
 daemon-reload && systemctl enable --now ftwebd` (stop the `setsid` one
 first: both want port 8080).

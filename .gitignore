@@ -80,6 +80,8 @@ quixote/cli/test/test_*
 sancho/libsancho.a
 sancho/build/
 mk/build/
+sancho/windows/build/
+sancho/windows/dist/
 sancho/*/test/fuzz_*
 !sancho/*/test/fuzz_*.c
 libft/test/fuzz_*

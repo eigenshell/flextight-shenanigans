@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <windows.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <tlhelp32.h>
-#include <windows.h>
 
 #define UIEV_LOG_NAME "flextrace_uiev.jsonl"
 #define UIEV_TITLE_POLL_MS 250

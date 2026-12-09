@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 root=${1:-.}
-components="core posix api setup app pico browser simulated"
+components="core posix api setup app pico browser windows simulated"
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
 headers_of_scan_behaviour="sc_queue.h sc_scan.h sc_window.h"
@@ -22,11 +22,11 @@ components_includable_by() {
     core) echo core ;;
     api | setup) echo "$1 core" ;;
     app) echo "app core api setup" ;;
-    posix | pico | browser) echo "$1 core api setup app" ;;
+    posix | pico | browser | windows) echo "$1 core api setup app" ;;
     simulated) echo "simulated core" ;;
   esac
 }
-is_platform() { case $1 in posix | pico | browser) return 0 ;; *) return 1 ;; esac; }
+is_platform() { case $1 in posix | pico | browser | windows) return 0 ;; *) return 1 ;; esac; }
 platform_allowlist="sc_app.h sc_platform.h sc_net.h sc_tls.h io_scsi.h"
 platform_allowlisted() { case " $platform_allowlist " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 may_include_libft_science() { case $1 in app | posix | pico) return 0 ;; *) return 1 ;; esac; }
@@ -193,7 +193,7 @@ while read -r entry; do
 done <<EOF
 $platform_includes
 EOF
-for c in posix pico browser; do
+for c in posix pico browser windows; do
   now=$(for source in "$root/$c"/*.[ch]; do
     [ -f "$source" ] && [ "${source##*/}" != "$header_made_by_each_build" ] && cat "$source"
   done | wc -l)

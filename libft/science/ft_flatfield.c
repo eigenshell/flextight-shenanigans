@@ -60,9 +60,10 @@ int32_t ft_flatfield_init(ft_flatfield* flatfield, void* core,
      ring == NULL ||
      core_bytes < core_needed ||
      ring_bytes < ring_needed) {
-    ft_fail(error, "flatfield: %zu + %zu B needed, %zu + %zu given",
-            core_needed, ring_needed, core == NULL ? 0 : core_bytes,
-            ring == NULL ? 0 : ring_bytes);
+    ft_fail(error, "flatfield: %lu + %lu B needed, %lu + %lu given",
+            (unsigned long)core_needed, (unsigned long)ring_needed,
+            (unsigned long)(core == NULL ? 0 : core_bytes),
+            (unsigned long)(ring == NULL ? 0 : ring_bytes));
     return -1;
   }
   memset(flatfield, 0, sizeof *flatfield);

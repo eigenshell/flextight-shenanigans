@@ -1283,6 +1283,11 @@ def test_ftwebd_service_runs_as_root_since_dev_sg_is_root_only_on_the_box():
     assert "User=root" in unit
 
 
+def test_ftwebd_service_starts_without_a_microcode_file_as_the_pico_does():
+    unit = (SRC / "ftwebd.service").read_text()
+    assert "--microcode" not in unit
+
+
 
 def test_claim_table(binary, tmp_path):
     s = fake(binary, tmp_path)

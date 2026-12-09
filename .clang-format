@@ -159,6 +159,22 @@ IncludeCategories:
     Priority: 2
     SortPriority: 0
     CaseSensitive: false
+  - Regex: ^<winsock2\.h>$
+    Priority: 1
+    SortPriority: -4
+    CaseSensitive: false
+  - Regex: ^<ws2tcpip\.h>$
+    Priority: 1
+    SortPriority: -3
+    CaseSensitive: false
+  - Regex: ^<windows\.h>$
+    Priority: 1
+    SortPriority: -2
+    CaseSensitive: false
+  - Regex: ^<(bcrypt|iphlpapi|mmsystem|ntddscsi|winioctl)\.h>$
+    Priority: 1
+    SortPriority: -1
+    CaseSensitive: false
   - Regex: ^<.*\.h>
     Priority: 1
     SortPriority: 0

@@ -16,6 +16,7 @@ STORED_OR_WIRE_FORMAT_KEPT = {
     ("sancho/posix/ftwebd.c", '"sancho.key"'),
     ("sancho/posix/ftwebd.c", '"sancho.crt"'),
     ("sancho/posix/platform.c", '"sancho.tls"'),
+    ("sancho/windows/platform_windows.c", '"sancho.tls"'),
     ("quixote/engine/qx_scan.c", '"sancho"'),
     ("quixote/engine/qx_scan_record.c", '"sancho"'),
     ("quixote/cli/qx.c", '"--sancho"'),

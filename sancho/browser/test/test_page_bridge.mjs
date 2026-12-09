@@ -17,6 +17,8 @@ const SERVER = join(ROOT, "sancho", "posix", "ftwebd_simulated");
 const WASM_SERVER = join(HERE, "..", "ftwebd_browser.asyncified.wasm");
 const WASM_SERVER_RELAY = join(HERE, "wasm_server_relay.mjs");
 const IS_THE_WASM_SERVER_CHECKED = process.argv[2] === "wasm";
+const WINDOWS_SERVER = join(ROOT, "sancho", "windows", "ftwebd_simulated.exe");
+const IS_THE_WINDOWS_SERVER_CHECKED = process.argv[2] === "windows";
 const WWW = join(ROOT, "quixote", "www");
 const SERVER_START_WAIT_MS = 20000;
 const CHECK_WAIT_MS = 60000;
@@ -145,11 +147,13 @@ const run_thread_side = async () => {
   expect(typeof bridge.install === "function", "the bridge is loaded in the thread");
 };
 
+const server_arguments = (port_or_0) => ["--port", String(port_or_0), "--www", WWW, "--socket-ping-ms", String(SOCKET_PING_MS)];
+
 const native_server_command = (port_or_0) => {
   if (!existsSync(SERVER)) {
     throw new Error("build it first: make -C libft && make -C sancho && make -C sancho/posix ftwebd_simulated");
   }
-  return [SERVER, ["--port", String(port_or_0), "--www", WWW, "--socket-ping-ms", String(SOCKET_PING_MS)]];
+  return [SERVER, server_arguments(port_or_0)];
 };
 
 const wasm_server_command = (port_or_0) => {
@@ -157,8 +161,20 @@ const wasm_server_command = (port_or_0) => {
   return [process.execPath, [WASM_SERVER_RELAY, WASM_SERVER, String(port_or_0)]];
 };
 
+const windows_server_under_wine_command = (port_or_0) => {
+  if (!existsSync(WINDOWS_SERVER)) throw new Error("build it first: make -C sancho/windows (mingw-w64); run it with wine on PATH");
+  const plain_http_as_the_linux_simulated_server_speaks = "--no-tls";
+  return ["wine", [WINDOWS_SERVER, plain_http_as_the_linux_simulated_server_speaks, ...server_arguments(port_or_0)]];
+};
+
+const scan_server_command = (port_or_0) => {
+  if (IS_THE_WASM_SERVER_CHECKED) return wasm_server_command(port_or_0);
+  if (IS_THE_WINDOWS_SERVER_CHECKED) return windows_server_under_wine_command(port_or_0);
+  return native_server_command(port_or_0);
+};
+
 const start_scan_server = (box, port_or_0) => {
-  const [command, args] = IS_THE_WASM_SERVER_CHECKED ? wasm_server_command(port_or_0) : native_server_command(port_or_0);
+  const [command, args] = scan_server_command(port_or_0);
   const server = spawn(command, args, {
     cwd: box,
     env: { ...process.env, FTIO_FAKE_DEVS: "micro-scan", FTIO_FAKE_IMAGE: "", FTIO_FAKE_LOG: join(box, "cdb.log") },
@@ -864,7 +880,11 @@ const main = async () => {
     if (server && server.exitCode === null) server.kill("SIGKILL");
   }
   if (failures === 0) rmSync(box, { recursive: true, force: true });
-  const server_kind = IS_THE_WASM_SERVER_CHECKED ? "the wasm scan server" : "ftwebd_simulated";
+  const server_kind = IS_THE_WASM_SERVER_CHECKED
+    ? "the wasm scan server"
+    : IS_THE_WINDOWS_SERVER_CHECKED
+      ? "ftwebd_simulated.exe under wine"
+      : "ftwebd_simulated";
   console.log(failures === 0 ? "page bridge on " + server_kind + ": all checks passed" : "page bridge on " + server_kind + ": " + failures + " checks failed (server folder " + box + ")");
   process.exit(failures === 0 ? 0 : 1);
 };

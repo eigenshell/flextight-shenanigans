@@ -154,6 +154,7 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	posix: $$($(MAKE) -s --no-print-directory -C posix units) \
 	browser: $$($(MAKE) -s --no-print-directory -C browser units) \
 	$(BROWSER_TESTS:=.c) \
+	windows: $$($(MAKE) -s --no-print-directory -C windows units) \
 	pico: $$($(PICO_UNITS_IN_CMAKE_SOURCES_LISTS)) \
 	run: $$($(DRY_RUN) test | $(TESTS_RUN_BY_RECIPE)) \
 	$$($(DRY_RUN) -C posix test | $(TESTS_RUN_BY_RECIPE) | sed 's|^|posix/|') \

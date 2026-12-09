@@ -120,7 +120,9 @@ int32_t io_scsi_init(io_failure_lines_function* say, void* context) {
 }
 
 static void survive_a_closed_stdout_to_send_the_end_descriptor(void) {
+#ifdef SIGPIPE
   signal(SIGPIPE, SIG_IGN);
+#endif
 }
 
 void io_host_init(void) {
